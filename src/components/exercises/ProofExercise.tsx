@@ -1,0 +1,130 @@
+import { useState } from 'react';
+import { CheckCircle2, RotateCcw } from 'lucide-react';
+import { RichText } from '@/components/math/Tex';
+import { ExerciseShell, Feedback, Hints, useExerciseRecord, exerciseStyles as s } from './shared';
+
+export interface ProofStep {
+  /** pregunta que guía el paso, por ejemplo "¿Qué propiedad usamos ahora?" */
+  prompt?: string;
+  options: string[];
+  answer: number;
+  /** explicación por opción (por qué cada una es o no el paso correcto) */
+  optionNotes?: string[];
+  /** cómo queda escrito el paso en la demostración (por defecto, la opción correcta) */
+  written?: string;
+}
+
+export interface ProofExerciseProps {
+  id: string;
+  /** enunciado a demostrar */
+  statement: string;
+  /** planteamiento inicial (hipótesis, qué hay que probar) */
+  setup?: string;
+  steps: ProofStep[];
+  /** cierre de la demostración */
+  conclusion?: string;
+  hints?: string[];
+  title?: string;
+  difficulty?: 1 | 2 | 3;
+}
+
+/** Demostración guiada: el usuario construye la prueba eligiendo el paso siguiente correcto. */
+export default function ProofExercise({ id, statement, setup, steps, conclusion, hints, title, difficulty }: ProofExerciseProps) {
+  const [current, setCurrent] = useState(0);
+  const [picked, setPicked] = useState<number | null>(null);
+  const [mistakes, setMistakes] = useState(0);
+  const record = useExerciseRecord(id);
+  const finished = current >= steps.length;
+  const step = steps[current];
+
+  const pick = (i: number) => {
+    if (!step || picked === step.answer) return;
+    setPicked(i);
+    if (i === step.answer) {
+      setTimeout(() => {
+        const next = current + 1;
+        setCurrent(next);
+        setPicked(null);
+        if (next >= steps.length) record.save(true);
+      }, 650);
+    } else {
+      setMistakes((m) => m + 1);
+    }
+  };
+
+  const restart = () => {
+    setCurrent(0);
+    setPicked(null);
+    setMistakes(0);
+  };
+
+  return (
+    <ExerciseShell kind="proof" id={id} title={title} difficulty={difficulty} solved={finished || record.solvedBefore}>
+      <div className={s.prompt}>
+        <strong>Demuestra: </strong>
+        <RichText text={statement} />
+      </div>
+      <div className={s.proofSoFar}>
+        {setup && (
+          <div className={s.proofStep}>
+            <span className={s.stepNum}>0</span>
+            <RichText text={setup} as="div" />
+          </div>
+        )}
+        {steps.slice(0, current).map((st, i) => (
+          <div key={i} className={s.proofStep}>
+            <span className={s.stepNum}>{i + 1}</span>
+            <RichText text={st.written ?? st.options[st.answer]} as="div" />
+          </div>
+        ))}
+        {finished && conclusion && (
+          <div className={s.proofStep}>
+            <span className={s.stepNum}>∎</span>
+            <RichText text={conclusion} as="div" />
+          </div>
+        )}
+        {!setup && current === 0 && <span className={s.preview}>La demostración se irá escribiendo aquí.</span>}
+      </div>
+
+      {!finished && step && (
+        <>
+          <p className={s.stepPrompt}>
+            Paso {current + 1} de {steps.length}. {step.prompt ? <RichText text={step.prompt} /> : '¿Cuál es el siguiente paso válido?'}
+          </p>
+          <ul className={s.options}>
+            {step.options.map((opt, i) => {
+              const res = picked === i ? (i === step.answer ? 'correct' : 'wrong') : undefined;
+              return (
+                <li key={`${current}-${i}`}>
+                  <button type="button" className={s.option} data-result={res} onClick={() => pick(i)}>
+                    <span className={s.marker}>{'ABCDEFGH'[i]}</span>
+                    <span>
+                      <RichText text={opt} />
+                      {res && step.optionNotes?.[i] && <RichText text={step.optionNotes[i]} as="span" className={s.optionNote} />}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <Feedback state={picked === null ? null : picked === step.answer ? 'correct' : 'wrong'}>
+            {picked !== null && picked !== step.answer && !step.optionNotes?.[picked] && 'Ese paso no se sigue de lo anterior. Prueba otra opción.'}
+          </Feedback>
+          <Hints hints={hints} />
+        </>
+      )}
+
+      {finished && (
+        <div className={s.actions}>
+          <span className={s.done}>
+            <CheckCircle2 size={18} aria-hidden="true" />
+            Demostración completa {mistakes === 0 ? 'sin errores' : `con ${mistakes} paso${mistakes > 1 ? 's' : ''} en falso`}.
+          </span>
+          <button type="button" className={s.secondary} onClick={restart}>
+            <RotateCcw size={14} aria-hidden="true" /> Repetir
+          </button>
+        </div>
+      )}
+    </ExerciseShell>
+  );
+}

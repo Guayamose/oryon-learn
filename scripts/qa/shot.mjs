@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+// Captura de pantalla y chequeo de una página del servidor de desarrollo (QA visual para humanos y agentes).
+//
+// Uso:
+//   node scripts/qa/shot.mjs /m02-algebra-lineal/09-svd/ [--theme light|dark|both] [--width 1440] [--height 900]
+//        [--full] [--out .reports/shots] [--wait 1500] [--run-cells] [--base http://localhost:4321] [--selector "#id"]
+//
+// Imprime un resumen JSON: errores de consola, errores de página, peticiones fallidas, fórmulas KaTeX con error,
+// referencias rotas, celdas con error tras ejecutarlas (--run-cells) y rutas de las capturas.
+
+import { chromium } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+const args = process.argv.slice(2);
+// Git Bash convierte "/ruta" en "C:/Program Files/Git/ruta": se deshace y se admite también "ruta" sin barra.
+const paths = args
+  .filter((a, i) => !a.startsWith('--') && !(args[i - 1] ?? '').match(/^--(theme|width|height|out|wait|base|selector)$/))
+  .map((p) => p.replace(/^[A-Za-z]:\/.*?\/Git(?=\/|$)/, '').replace(/^(?!\/)/, '/'));
+const opt = (name, def) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : def;
+};
+const flag = (name) => args.includes(`--${name}`);
+const base = opt('base', 'http://localhost:4321');
+const themeArg = opt('theme', 'light');
+const themes = themeArg === 'both' ? ['light', 'dark'] : [themeArg];
+const width = Number(opt('width', 1440));
+const height = Number(opt('height', 900));
+const outDir = opt('out', '.reports/shots');
+const wait = Number(opt('wait', 1200));
+const selector = opt('selector', null);
+mkdirSync(outDir, { recursive: true });
+
+const browser = await chromium.launch();
+const report = [];
+for (const path of paths.length ? paths : ['/']) {
+  for (const theme of themes) {
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: theme });
+    await ctx.addInitScript((t) => {
+      try {
+        localStorage.setItem('atlas-theme', t);
+      } catch {}
+    }, theme);
+    const page = await ctx.newPage();
+    const consoleErrors = [];
+    const pageErrors = [];
+    const failed = [];
+    page.on('console', (m) => {
+      if (m.type() === 'error' || m.type() === 'warning') consoleErrors.push(`${m.type()}: ${m.text()}`.slice(0, 400));
+    });
+    page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 400)));
+    page.on('requestfailed', (r) => failed.push(`${r.url()} ${r.failure()?.errorText ?? ''}`));
+    page.on('response', (r) => {
+      if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
+    });
+    const url = base + path;
+    let status = 0;
+    try {
+      const resp = await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+      status = resp?.status() ?? 0;
+    } catch (e) {
+      pageErrors.push(`navegación: ${e.message}`);
+    }
+    await page.waitForTimeout(wait);
+
+    let cellErrors = [];
+    if (flag('run-cells')) {
+      const buttons = await page.$$('[data-runtime="pyodide"] button[title^="Ejecutar"]');
+      for (const b of buttons) {
+        await b.scrollIntoViewIfNeeded();
+        await b.click();
+        await page.waitForFunction(() => !document.querySelector('[data-running]'), null, { timeout: 180000 }).catch(() => undefined);
+      }
+      cellErrors = await page.$$eval('[data-runtime] [role="alert"]', (els) => els.map((e) => e.textContent?.slice(0, 300)));
+    }
+
+    const checks = await page.evaluate(() => ({
+      katexErrors: [...document.querySelectorAll('.katex-error')].map((e) => e.getAttribute('title') ?? e.textContent).slice(0, 20),
+      brokenRefs: [...document.querySelectorAll('.ref.broken')].map((e) => e.getAttribute('title')).slice(0, 20),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+      title: document.title,
+    }));
+    const slug = (path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'home') + (selector ? '-sel' : '');
+    const file = join(outDir, `${slug}-${theme}-${width}.png`);
+    if (selector) {
+      const el = await page.$(selector);
+      if (el) {
+        await el.scrollIntoViewIfNeeded();
+        await el.screenshot({ path: file });
+      } else pageErrors.push(`no existe el selector ${selector}`);
+    } else {
+      await page.screenshot({ path: file, fullPage: flag('full') });
+    }
+    report.push({ url, theme, status, file, ...checks, consoleErrors, pageErrors, failedRequests: failed, cellErrors });
+    await ctx.close();
+  }
+}
+await browser.close();
+console.log(JSON.stringify(report, null, 2));
