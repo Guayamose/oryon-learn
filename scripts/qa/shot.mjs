@@ -106,4 +106,17 @@ for (const path of paths.length ? paths : ['/']) {
   }
 }
 await browser.close();
-console.log(JSON.stringify(report, null, 2));
+if (flag('summary')) {
+  for (const r of report) {
+    const problems = [
+      ...r.katexErrors.map((k) => `KaTeX: ${k}`),
+      ...r.brokenRefs,
+      ...r.consoleErrors,
+      ...r.pageErrors,
+      ...r.failedRequests.map((f) => `petición: ${f}`),
+      ...(r.overflowX ? ['desbordamiento horizontal'] : []),
+      ...r.cellErrors.map((c) => `celda: ${c}`),
+    ];
+    console.log(`${r.status} ${r.theme} ${r.file} ${problems.length ? `\n  - ${problems.join('\n  - ')}` : 'OK'}`);
+  }
+} else console.log(JSON.stringify(report, null, 2));

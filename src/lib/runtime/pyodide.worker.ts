@@ -29,7 +29,8 @@ let booting: Promise<void> | null = null;
 async function resolveIndexURL(): Promise<string> {
   const local = new URL('/pyodide/', ctx.location.origin).href;
   try {
-    const r = await fetch(`${local}pyodide-lock.json`, { method: 'HEAD' });
+    // GET (no HEAD): el servidor de desarrollo aborta los HEAD de ficheros estáticos; el fichero se cachea igualmente
+    const r = await fetch(`${local}pyodide-lock.json`);
     if (r.ok) return local;
   } catch {
     /* sin copia local: se usa el CDN */
