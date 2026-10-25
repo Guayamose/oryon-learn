@@ -47,6 +47,8 @@ for (const path of paths.length ? paths : ['/']) {
     const pageErrors = [];
     const failed = [];
     page.on('console', (m) => {
+      // Playwright inyecta caret-color en los inputs durante la hidratación: falso aviso de React
+      if (/caret-color|THREE.Clock|GL Driver Message/.test(m.text())) return;
       if (m.type() === 'error' || m.type() === 'warning') consoleErrors.push(`${m.type()}: ${m.text()}`.slice(0, 400));
     });
     page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 400)));
@@ -55,23 +57,32 @@ for (const path of paths.length ? paths : ['/']) {
       if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
     });
     const url = base + path;
+    // varios intentos: con varias lecciones editándose a la vez, una recarga en caliente puede abortar la navegación
     let status = 0;
-    try {
-      const resp = await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
-      status = resp?.status() ?? 0;
-    } catch (e) {
-      pageErrors.push(`navegación: ${e.message}`);
-    }
-    // recorre la página para que se hidraten las islas client:visible y vuelve arriba
-    await page.evaluate(async () => {
-      const step = Math.max(300, window.innerHeight * 0.8);
-      for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
-        window.scrollTo(0, y);
-        await new Promise((r) => setTimeout(r, 120));
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const resp = await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 });
+        status = resp?.status() ?? 0;
+        // recorre la página para que se hidraten las islas client:visible y vuelve arriba
+        await page.evaluate(async () => {
+          const step = Math.max(300, window.innerHeight * 0.8);
+          for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+            window.scrollTo(0, y);
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          window.scrollTo(0, 0);
+        });
+        await page.waitForTimeout(wait);
+        break;
+      } catch (e) {
+        if (attempt === 3) pageErrors.push(`navegación: ${e.message}`);
+        else {
+          consoleErrors.length = 0;
+          pageErrors.length = 0;
+          await page.waitForTimeout(2500);
+        }
       }
-      window.scrollTo(0, 0);
-    });
-    await page.waitForTimeout(wait);
+    }
 
     let cellErrors = [];
     if (flag('run-cells')) {

@@ -22,12 +22,14 @@ export interface Scene3DProps {
   extent?: number;
   grid?: boolean;
   axes?: boolean;
+  /** rótulos x, y, z en los extremos de los ejes */
+  axisLabels?: boolean;
   /** rotación automática lenta */
   autoRotate?: boolean;
   ariaLabel?: string;
 }
 
-export function Scene3D({ children, height = 420, camera = [6, -8, 5], extent = 4, grid = true, axes = true, autoRotate = false, ariaLabel }: Scene3DProps) {
+export function Scene3D({ children, height = 420, camera = [6, -8, 5], extent = 4, grid = true, axes = true, axisLabels = true, autoRotate = false, ariaLabel }: Scene3DProps) {
   const t = useThemeTokens();
   return (
     <div className={styles.scene3d} style={{ height }} role="img" aria-label={ariaLabel}>
@@ -43,7 +45,8 @@ export function Scene3D({ children, height = 420, camera = [6, -8, 5], extent = 
         <directionalLight position={[5, -4, 8]} intensity={0.9} />
         <directionalLight position={[-6, 5, 3]} intensity={0.3} />
         {grid && <GridXY extent={extent} color={t.grid} />}
-        {axes && <Axes3D extent={extent} color={t.axis} labelColor={t.ink2} />}
+        {axes && <Axes3D extent={extent} color={t.axis} labelColor={t.ink2} labels={axisLabels} />}
+        <CameraSync position={camera} />
         {children}
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} autoRotate={autoRotate} autoRotateSpeed={0.6} />
       </Canvas>
@@ -69,16 +72,30 @@ function GridXY({ extent, color }: { extent: number; color: string }) {
   );
 }
 
-function Axes3D({ extent, color, labelColor }: { extent: number; color: string; labelColor: string }) {
+/** Aplica la prop camera también después de montar (por ejemplo, otra cámara en móvil). */
+function CameraSync({ position }: { position: Vec3 }) {
+  const { camera } = useThree();
+  useEffect(() => {
+    camera.position.set(position[0], position[1], position[2]);
+    camera.lookAt(0, 0, 0);
+  }, [camera, position[0], position[1], position[2]]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
+
+function Axes3D({ extent, color, labelColor, labels = true }: { extent: number; color: string; labelColor: string; labels?: boolean }) {
   const e = extent + 0.6;
   return (
     <group>
       <Line points={[[-e, 0, 0], [e, 0, 0]]} color={color} lineWidth={1.5} />
       <Line points={[[0, -e, 0], [0, e, 0]]} color={color} lineWidth={1.5} />
       <Line points={[[0, 0, -e], [0, 0, e]]} color={color} lineWidth={1.5} />
-      <Label3D at={[e + 0.3, 0, 0]} tex="x" color={labelColor} />
-      <Label3D at={[0, e + 0.3, 0]} tex="y" color={labelColor} />
-      <Label3D at={[0, 0, e + 0.3]} tex="z" color={labelColor} />
+      {labels && (
+        <>
+          <Label3D at={[e + 0.3, 0, 0]} tex="x" color={labelColor} />
+          <Label3D at={[0, e + 0.3, 0]} tex="y" color={labelColor} />
+          <Label3D at={[0, 0, e + 0.3]} tex="z" color={labelColor} />
+        </>
+      )}
     </group>
   );
 }
@@ -131,11 +148,11 @@ export function Arrow3D({ from = [0, 0, 0], to, color, width = 0.045, label }: {
     <group position={position} quaternion={quaternion}>
       <mesh position={[0, (length - head) / 2, 0]}>
         <cylinderGeometry args={[width, width, length - head, 16]} />
-        <meshStandardMaterial color={color} roughness={0.5} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.55} roughness={0.6} />
       </mesh>
       <mesh position={[0, length - head / 2, 0]}>
         <coneGeometry args={[width * 2.8, head, 24]} />
-        <meshStandardMaterial color={color} roughness={0.5} />
+        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.55} roughness={0.6} />
       </mesh>
       {label && <Label3D at={[0, length + 0.25, 0]} tex={label} />}
     </group>

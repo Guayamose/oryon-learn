@@ -67,6 +67,9 @@ export interface PlotProps {
   yLabel?: string;
   /** márgenes interiores en píxeles (para etiquetas de ejes en gráficos de datos) */
   margin?: { top?: number; right?: number; bottom?: number; left?: number };
+  /** paso de la rejilla y las marcas en x e y (por defecto, automático y separado por eje) */
+  xStep?: number;
+  yStep?: number;
   /** permite zoom con la rueda y desplazamiento arrastrando el fondo */
   zoomable?: boolean;
   /** se llama al pulsar en el fondo, con las coordenadas matemáticas */
@@ -93,6 +96,8 @@ export function Plot({
   xLabel,
   yLabel,
   margin,
+  xStep,
+  yStep,
   zoomable = false,
   onClick,
   onHover,
@@ -209,7 +214,7 @@ export function Plot({
 
   return (
     <Ctx.Provider value={ctx}>
-      <div ref={wrap} className={styles.plot} style={{ height: totalH }}>
+      <div ref={wrap} className={styles.plot} style={{ aspectRatio: `${width} / ${totalH}` }}>
         <svg
           ref={setSvg}
           viewBox={`0 0 ${width} ${totalH}`}
@@ -235,8 +240,8 @@ export function Plot({
             onPointerLeave={() => onHover?.(null)}
             style={{ cursor: zoomable ? 'move' : onClick ? 'crosshair' : 'default' }}
           />
-          {grid && <GridLines major={grid === 'major'} />}
-          {axes && <Axes ticks={ticks} xLabel={xLabel} yLabel={yLabel} />}
+          {grid && <GridLines major={grid === 'major'} xStep={xStep} yStep={yStep} />}
+          {axes && <Axes ticks={ticks} xLabel={xLabel} yLabel={yLabel} xStep={xStep} yStep={yStep} />}
           <g clipPath={`url(#${clipId})`} style={{ pointerEvents: 'none' }}>
             <g style={{ pointerEvents: 'auto' }}>{children}</g>
           </g>
@@ -255,27 +260,36 @@ function niceStep(span: number, px: number, target = 60) {
   return (n < 1.5 ? 1 : n < 3.5 ? 2 : n < 7.5 ? 5 : 10) * pow;
 }
 
-function GridLines({ major }: { major: boolean }) {
-  const { xDomain, yDomain, sx, sy, width } = usePlot();
-  const step = niceStep(xDomain[1] - xDomain[0], width);
-  const minor = step / 5;
+/** Pasos de rejilla de cada eje: el de y se calcula con su propia altura (no con el de x). */
+function useSteps(xStep?: number, yStep?: number) {
+  const { xDomain, yDomain, width, height } = usePlot();
+  return {
+    sxStep: xStep ?? niceStep(xDomain[1] - xDomain[0], width),
+    syStep: yStep ?? niceStep(yDomain[1] - yDomain[0], height),
+  };
+}
+
+function GridLines({ major, xStep, yStep }: { major: boolean; xStep?: number; yStep?: number }) {
+  const { xDomain, yDomain, sx, sy } = usePlot();
+  const { sxStep, syStep } = useSteps(xStep, yStep);
   const lines: ReactNode[] = [];
-  const draw = (s: number, cls: string, keyp: string) => {
-    for (let v = Math.ceil(xDomain[0] / s) * s; v <= xDomain[1] + 1e-9; v += s)
+  const draw = (stx: number, sty: number, cls: string, keyp: string) => {
+    for (let v = Math.ceil(xDomain[0] / stx) * stx; v <= xDomain[1] + 1e-9; v += stx)
       lines.push(<line key={`${keyp}x${v.toFixed(6)}`} className={cls} x1={sx(v)} x2={sx(v)} y1={sy(yDomain[0])} y2={sy(yDomain[1])} />);
-    for (let v = Math.ceil(yDomain[0] / s) * s; v <= yDomain[1] + 1e-9; v += s)
+    for (let v = Math.ceil(yDomain[0] / sty) * sty; v <= yDomain[1] + 1e-9; v += sty)
       lines.push(<line key={`${keyp}y${v.toFixed(6)}`} className={cls} y1={sy(v)} y2={sy(v)} x1={sx(xDomain[0])} x2={sx(xDomain[1])} />);
   };
-  if (!major && (xDomain[1] - xDomain[0]) / minor < 120) draw(minor, styles.gridMinor, 'm');
-  draw(step, styles.gridMajor, 'M');
+  const minorOk = (xDomain[1] - xDomain[0]) / (sxStep / 5) < 120 && (yDomain[1] - yDomain[0]) / (syStep / 5) < 120;
+  if (!major && minorOk) draw(sxStep / 5, syStep / 5, styles.gridMinor, 'm');
+  draw(sxStep, syStep, styles.gridMajor, 'M');
   return <g aria-hidden="true">{lines}</g>;
 }
 
-function Axes({ ticks, xLabel, yLabel }: { ticks: boolean; xLabel?: string; yLabel?: string }) {
-  const { xDomain, yDomain, sx, sy, width } = usePlot();
+function Axes({ ticks, xLabel, yLabel, xStep, yStep }: { ticks: boolean; xLabel?: string; yLabel?: string; xStep?: number; yStep?: number }) {
+  const { xDomain, yDomain, sx, sy } = usePlot();
+  const { sxStep, syStep } = useSteps(xStep, yStep);
   const x0 = clamp(0, xDomain[0], xDomain[1]);
   const y0 = clamp(0, yDomain[0], yDomain[1]);
-  const step = niceStep(xDomain[1] - xDomain[0], width);
   const fmtTick = (v: number) => {
     const r = Math.abs(v) < 1e-9 ? 0 : Number(v.toPrecision(6));
     const s = String(r);
@@ -283,8 +297,8 @@ function Axes({ ticks, xLabel, yLabel }: { ticks: boolean; xLabel?: string; yLab
   };
   const xt: number[] = [];
   const yt: number[] = [];
-  for (let v = Math.ceil(xDomain[0] / step) * step; v <= xDomain[1] + 1e-9; v += step) if (Math.abs(v) > 1e-9) xt.push(v);
-  for (let v = Math.ceil(yDomain[0] / step) * step; v <= yDomain[1] + 1e-9; v += step) if (Math.abs(v) > 1e-9) yt.push(v);
+  for (let v = Math.ceil(xDomain[0] / sxStep) * sxStep; v <= xDomain[1] + 1e-9; v += sxStep) if (Math.abs(v) > 1e-9) xt.push(v);
+  for (let v = Math.ceil(yDomain[0] / syStep) * syStep; v <= yDomain[1] + 1e-9; v += syStep) if (Math.abs(v) > 1e-9) yt.push(v);
   const yAxisAtEdge = x0 !== 0;
   const xAxisAtEdge = y0 !== 0;
   return (
@@ -669,7 +683,7 @@ export function Draggable({ value, onChange, color = 'var(--viz-1)', r = 7, labe
 }
 
 /** Vector arrastrable desde un origen (por defecto 0): flecha + asa en la punta. */
-export function DraggableVector({ value, onChange, origin = [0, 0], color = 'var(--viz-1)', label, snap, constrain, name, width = 2.75 }: Omit<DraggableProps, 'r'> & { origin?: Vec2; width?: number }) {
+export function DraggableVector({ value, onChange, origin = [0, 0], color = 'var(--viz-1)', label, labelOffset, snap, constrain, name, width = 2.75 }: Omit<DraggableProps, 'r'> & { origin?: Vec2; width?: number }) {
   return (
     <g>
       <Arrow from={origin} to={[origin[0] + value[0], origin[1] + value[1]]} color={color} width={width} />
@@ -679,6 +693,7 @@ export function DraggableVector({ value, onChange, origin = [0, 0], color = 'var
         color={color}
         r={6}
         label={label}
+        labelOffset={labelOffset}
         snap={snap}
         constrain={constrain ? (p) => { const q = constrain([p[0] - origin[0], p[1] - origin[1]]); return [q[0] + origin[0], q[1] + origin[1]]; } : undefined}
         name={name}
