@@ -15,10 +15,10 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 |---|---|---|
 | 0 | Plataforma: diseño, lecciones MDX, Python en navegador y GPU local, ejercicios, progreso, buscador | hecho |
 | 0b | Kit de interactivos y guías (contenido, notación, diseño, kit) y comprobador de lecciones | hecho |
-| 1 | Diseño del temario completo (m00 a m31 + proyectos) | en curso: 14 de 33 diseñados, resto relanzado |
+| 1 | Diseño del temario completo (m00 a m31 + proyectos) | en curso: 20 de 33 diseñados (faltan m08, m16, m22 a m31 y proyectos) |
 | 1b | Resolución de prerrequisitos entre módulos (requiresExternal a ids), grafo sin ciclos, revisión de cobertura por bloque | pendiente |
-| 2 | Páginas de la app: grafo de conceptos, progreso (exportar e importar), laboratorio, glosario, notación | pendiente |
-| 3 | Módulo piloto m02 Álgebra lineal completo (25 lecciones) con revisión adversarial | pendiente |
+| 2 | Páginas de la app: grafo de conceptos, progreso (exportar e importar), laboratorio, glosario, notación | hecho |
+| 3 | Módulo piloto m02 Álgebra lineal completo (25 lecciones) con revisión adversarial | en curso: l01 a l03 (calibración) |
 | 4 | Resto de módulos en orden de dependencias: m00, m01, m03 a m09, después bloques II a VII y proyectos | pendiente |
 | 5 | Pruebas de extremo a extremo, rendimiento, accesibilidad y preparación del despliegue (sin desplegar) | pendiente |
 
@@ -41,3 +41,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 ## Registro
 
 - 2026-10-25: plataforma base, kit de interactivos, guías, comprobador. Diseño del temario interrumpido por límite de sesión del plan y relanzado a las 14:00.
+- 2026-10-25 14:45: segundo corte por límite de sesión del plan (reinicio 18:50). Relanzado a las 20:41: lecciones piloto m02-l01 a l03 continúan desde sus borradores.

@@ -3,7 +3,8 @@
 //
 // Uso:
 //   node scripts/curriculum/validate.mjs                     valida todo (fase final)
-//   node scripts/curriculum/validate.mjs --stage design      admite requiresExternal pendientes
+//   node scripts/curriculum/validate.mjs --stage design      admite requiresExternal pendientes (requires solo del propio módulo)
+//   node scripts/curriculum/validate.mjs --stage resolve     admite requires de otros módulos y requiresExternal pendientes
 //   node scripts/curriculum/validate.mjs --module m02        solo ese módulo (requires externos no se comprueban)
 //   node scripts/curriculum/validate.mjs --index             además escribe scripts/curriculum/out/concept-index.{json,txt}
 //   node scripts/curriculum/validate.mjs --json              informe en JSON por stdout
@@ -184,12 +185,13 @@ function checkRequires(mods, conceptHome) {
         const home = conceptHome.get(r);
         const sameModule = r.startsWith(`${m.id}.`);
         if (!home) {
-          if (sameModule || !onlyModule) err(w, `requires apunta a un concepto inexistente: ${r}`);
+          if (sameModule || !onlyModule || stage === 'resolve') err(w, `requires apunta a un concepto inexistente: ${r}`);
           continue;
         }
         if (stage === 'design' && !sameModule) err(w, `en fase design, requires solo admite conceptos del propio módulo (${r}); usa requiresExternal`);
         if (sameModule && home.order >= l.order) err(w, `requiere ${r}, que se enseña en ${home.lesson} (no anterior)`);
       }
+      // en design y resolve se admiten requiresExternal pendientes; en final no
       if (stage === 'final' && (l.requiresExternal ?? []).length > 0)
         err(w, `quedan ${l.requiresExternal.length} requiresExternal sin resolver`);
     }
