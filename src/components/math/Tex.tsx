@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import katex from 'katex';
 import { KATEX_MACROS } from '@/lib/math/macros.mjs';
+import { tokenizeInline } from '@/lib/math/inline';
 
 const cache = new Map<string, string>();
 
@@ -28,26 +29,7 @@ export const Tex = memo(function Tex({ children, display = false, className }: {
   return <Tag className={className} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-type Token = { kind: 'text' | 'math' | 'display' | 'code' | 'bold' | 'italic'; value: string };
-
-/** Tokeniza texto con $...$, $$...$$, `código`, **negrita** y *cursiva*. */
-function tokenize(src: string): Token[] {
-  const out: Token[] = [];
-  const re = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\n]+)\*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(src))) {
-    if (m.index > last) out.push({ kind: 'text', value: src.slice(last, m.index) });
-    if (m[1] !== undefined) out.push({ kind: 'display', value: m[1] });
-    else if (m[2] !== undefined) out.push({ kind: 'math', value: m[2] });
-    else if (m[3] !== undefined) out.push({ kind: 'code', value: m[3] });
-    else if (m[4] !== undefined) out.push({ kind: 'bold', value: m[4] });
-    else if (m[5] !== undefined) out.push({ kind: 'italic', value: m[5] });
-    last = re.lastIndex;
-  }
-  if (last < src.length) out.push({ kind: 'text', value: src.slice(last) });
-  return out;
-}
+const tokenize = tokenizeInline;
 
 /** Texto enriquecido para enunciados, opciones y pistas: admite matemáticas y un markdown mínimo. */
 export const RichText = memo(function RichText({ text, as: Tag = 'span', className }: { text: string; as?: 'span' | 'div' | 'p'; className?: string }) {

@@ -62,6 +62,15 @@ for (const path of paths.length ? paths : ['/']) {
     } catch (e) {
       pageErrors.push(`navegación: ${e.message}`);
     }
+    // recorre la página para que se hidraten las islas client:visible y vuelve arriba
+    await page.evaluate(async () => {
+      const step = Math.max(300, window.innerHeight * 0.8);
+      for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
+        window.scrollTo(0, y);
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      window.scrollTo(0, 0);
+    });
     await page.waitForTimeout(wait);
 
     let cellErrors = [];
