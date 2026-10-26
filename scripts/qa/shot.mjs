@@ -106,7 +106,11 @@ for (const path of paths.length ? paths : ['/']) {
     if (selector) {
       const el = await page.$(selector);
       if (el) {
+        // oculta la cabecera fija y el botón flotante del índice para que no tapen la figura
+        await page.addStyleTag({ content: '.site-header, .mobile-toggle { visibility: hidden !important; }' });
         await el.scrollIntoViewIfNeeded();
+        // espera a que las escenas WebGL se repinten tras el desplazamiento (si no, salen en blanco)
+        await page.waitForTimeout(Math.max(1200, Math.min(wait, 3000)));
         await el.screenshot({ path: file });
       } else pageErrors.push(`no existe el selector ${selector}`);
     } else {
