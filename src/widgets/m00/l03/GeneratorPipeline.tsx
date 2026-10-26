@@ -165,7 +165,7 @@ export default function GeneratorPipeline() {
         </>
       }
     >
-      <CodeView lines={codeLines(modes, sink)} fontSize={narrow ? '0.72rem' : '0.8rem'} />
+      <CodeView lines={codeLines(modes, sink).map((l) => (narrow ? { ...l, note: undefined } : l))} fontSize={narrow ? '0.72rem' : '0.8rem'} />
       <div style={{ padding: '0.55rem 0.1rem 0.1rem' }}>
         <Legend
           items={[

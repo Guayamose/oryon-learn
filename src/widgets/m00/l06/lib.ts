@@ -226,11 +226,22 @@ function partitionDesc(a: number[], lo: number, hi: number, pIdx: number): numbe
   return store;
 }
 
-/** quicksort descendente con pivote aleatorio: un fotograma por partición */
-export function traceQuicksort(values: number[], seed: number): PartitionFrame[] {
+/**
+ * Pivote aleatorio pero determinado por el rango: los dos carriles eligen el mismo pivote cuando particionan el mismo
+ * rango, así que las particiones de quickselect son exactamente un subconjunto de las de quicksort.
+ */
+const pivotFor = (seed: number, lo: number, hi: number) =>
+  lo + Math.floor(rng((seed * 7919 + lo * 131 + hi * 65537) >>> 0).uniform() * (hi - lo + 1));
+
+/**
+ * quicksort descendente con pivote aleatorio: un fotograma por partición. Recorre primero el lado que contiene la
+ * frontera `k` (si se da), de modo que sus primeros fotogramas son los mismos que los de quickselect; el total de
+ * comparaciones no depende de `k` porque el conjunto de particiones es el mismo.
+ */
+export function traceQuicksort(values: number[], seed: number, k = 1): PartitionFrame[] {
   const a = [...values];
   const n = a.length;
-  const rand = rng(seed).uniform;
+  const target = k - 1;
   const fixed = new Array(n).fill(false);
   const frames: PartitionFrame[] = [{ arr: [...a], lo: -1, hi: -1, p: -1, comps: 0, fixed: [...fixed], done: false }];
   let comps = 0;
@@ -242,16 +253,21 @@ export function traceQuicksort(values: number[], seed: number): PartitionFrame[]
       fixed[lo] = true;
       continue;
     }
-    const pIdx = lo + Math.floor(rand() * (hi - lo + 1));
-    const p = partitionDesc(a, lo, hi, pIdx);
+    const p = partitionDesc(a, lo, hi, pivotFor(seed, lo, hi));
     comps += hi - lo;
     fixed[p] = true;
     // los subrangos de tamaño 1 quedan fijos sin comparar
     if (p - 1 === lo) fixed[lo] = true;
     if (p + 1 === hi) fixed[hi] = true;
     frames.push({ arr: [...a], lo, hi, p, comps, fixed: [...fixed], done: false });
-    stack.push([p + 1, hi]);
-    stack.push([lo, p - 1]);
+    // se apila al final (y se procesa antes) el lado que contiene la frontera, como haría quickselect
+    if (target > p) {
+      stack.push([lo, p - 1]);
+      stack.push([p + 1, hi]);
+    } else {
+      stack.push([p + 1, hi]);
+      stack.push([lo, p - 1]);
+    }
   }
   frames[frames.length - 1].done = true;
   for (let i = 0; i < n; i++) fixed[i] = true;
@@ -263,7 +279,6 @@ export function traceQuicksort(values: number[], seed: number): PartitionFrame[]
 export function traceQuickselect(values: number[], k: number, seed: number): PartitionFrame[] {
   const a = [...values];
   const n = a.length;
-  const rand = rng(seed).uniform;
   const fixed = new Array(n).fill(false);
   const frames: PartitionFrame[] = [{ arr: [...a], lo: -1, hi: -1, p: -1, comps: 0, fixed: [...fixed], nextLo: 0, nextHi: n - 1, done: false }];
   let comps = 0;
@@ -277,8 +292,7 @@ export function traceQuickselect(values: number[], k: number, seed: number): Par
       frames.push({ ...last, arr: [...a], fixed: [...fixed], p: lo, lo, hi, nextLo: lo, nextHi: hi, done: true });
       break;
     }
-    const pIdx = lo + Math.floor(rand() * (hi - lo + 1));
-    const p = partitionDesc(a, lo, hi, pIdx);
+    const p = partitionDesc(a, lo, hi, pivotFor(seed, lo, hi));
     comps += hi - lo;
     let nlo = lo;
     let nhi = hi;

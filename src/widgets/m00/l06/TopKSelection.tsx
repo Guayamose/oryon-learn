@@ -31,11 +31,12 @@ const fmtInt = (x: number) => Math.round(x).toLocaleString('es-ES').replace(/\./
 export default function TopKSelection() {
   const [n, setN] = useState(24);
   const [k, setK] = useState(5);
-  const [seed, setSeed] = useState(3);
+  // semilla inicial elegida por ser representativa: 89 comparaciones para ordenar (esperado 92.8) y 44 para seleccionar (52.5)
+  const [seed, setSeed] = useState(20);
   const [ref, W] = useElementWidth<HTMLDivElement>(600);
 
   const values = useMemo(() => makeValues(n, seed), [n, seed]);
-  const fSort = useMemo(() => traceQuicksort(values, seed * 31 + 7), [values, seed]);
+  const fSort = useMemo(() => traceQuicksort(values, seed * 31 + 7, k), [values, k, seed]);
   const fSel = useMemo(() => traceQuickselect(values, k, seed * 31 + 7), [values, k, seed]);
   const total = Math.max(fSort.length, fSel.length);
   const stepper = useStepper(total, { interval: 650, startAtEnd: true });
@@ -159,11 +160,11 @@ export default function TopKSelection() {
   return (
     <Widget
       layout="bottom"
-      hint="Pulsa reproducir. Los dos carriles hacen las mismas particiones; quickselect descarta un lado cada vez. Cambia $n$, $k$ y los datos."
+      hint="Pulsa reproducir. Los dos carriles empiezan con las mismas particiones; quickselect para en cuanto un pivote cae en $k$. Cambia $n$, $k$ y los datos."
       onReset={() => {
         setN(24);
         setK(5);
-        setSeed(3);
+        setSeed(20);
         restart();
       }}
       controls={
@@ -210,7 +211,7 @@ export default function TopKSelection() {
         <>
           <Readout label="Ordenar todo: comparaciones" value={`${fs.comps} de ${sortTotal}  (esperado ${expectedSort(n).toFixed(1)})`} />
           <Readout label="Seleccionar el top-k: comparaciones" value={`${fq.comps} de ${selTotal}  (esperado ${expectedSelect(n, k).toFixed(1)})`} emphasis />
-          <Readout label="Particiones" value={`${fSort.length - 1} frente a ${fSel.length - 1}`} />
+          <Readout label="Particiones" value={`${fSort.length - 1} frente a ${fSel.filter((f) => f.hi > f.lo).length}`} />
           <Readout label={`Con $n = 50\\,000$ y $k = ${VOCAB_K}$`} value={`${fmtInt(vocab.sort)} frente a ${fmtInt(vocab.select)} (×${(vocab.sort / vocab.select).toFixed(1)})`} />
           <Callout tone="info">
             <RichText text={`Esperado: $2(n+1)H_n - 4n \\approx 2n\\ln n$ para ordenar y menos de $3.39\\,n$ para seleccionar. Con $n = 50\\,000$: ${fmtInt(expectedSort(VOCAB))} frente a ${fmtInt(expectedSelect(VOCAB, VOCAB_K))}.`} />

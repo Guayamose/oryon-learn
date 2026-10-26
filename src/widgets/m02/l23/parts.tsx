@@ -209,6 +209,8 @@ interface MatrixHeatProps {
   ariaLabel: string;
   /** reserva de ancho a la derecha para las barras */
   sideWidth?: number;
+  /** colores de las celdas [positivo, negativo] */
+  colors?: [string, string];
 }
 
 export function MatrixHeat({
@@ -228,6 +230,7 @@ export function MatrixHeat({
   colLabel,
   ariaLabel,
   sideWidth = 64,
+  colors,
 }: MatrixHeatProps) {
   const [wrap, W] = useElementWidth<HTMLDivElement>(300);
   const rows = M.length;
@@ -260,7 +263,7 @@ export function MatrixHeat({
           ))}
         {M.map((row, i) =>
           row.map((v, j) => {
-            const hs = heatStyle(v, vm);
+            const hs = heatStyle(v, vm, colors);
             return (
               <g key={`${i}-${j}`}>
                 <rect x={px(padL + j * cell + 0.5)} y={px(padT + i * cell + 0.5)} width={cell - 1} height={cell - 1} rx={2} fill={hs.fill} opacity={hs.opacity} />

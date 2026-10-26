@@ -113,10 +113,11 @@ for (const path of paths.length ? paths : ['/']) {
         await el.scrollIntoViewIfNeeded();
         // espera a que las escenas WebGL se repinten tras el desplazamiento (si no, salen en blanco)
         await page.waitForTimeout(Math.max(1200, Math.min(wait, 3000)));
-        await el.screenshot({ path: file });
+        await el.screenshot({ path: file, timeout: 120000 });
       } else pageErrors.push(`no existe el selector ${selector}`);
     } else {
-      await page.screenshot({ path: file, fullPage: flag('full') });
+      // las lecciones largas (más de 40 000 px) tardan en capturarse a página completa
+      await page.screenshot({ path: file, fullPage: flag("full"), timeout: 120000 });
     }
     report.push({ url, theme, status, file, ...checks, consoleErrors, pageErrors, failedRequests: failed, cellErrors });
     await ctx.close();

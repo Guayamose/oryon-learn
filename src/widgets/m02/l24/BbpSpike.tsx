@@ -173,7 +173,8 @@ export default function BbpSpike() {
           </g>
           {/* mayor autovalor de la muestra */}
           <line x1={px(s.sx(smp.top))} x2={px(s.sx(smp.top))} y1={px(s.y0)} y2={px(s.y0 - 30)} stroke={ACCENT} strokeWidth={4} strokeLinecap="round" />
-          <text x={px(s.sx(smp.top) + (limLam >= smp.top ? -7 : 7))} y={px(s.y0 - 34)} textAnchor={limLam >= smp.top ? 'end' : 'start'} style={{ ...haloStyle, fill: 'var(--ink)' }}>
+          <line x1={px(s.sx(smp.top))} x2={px(s.sx(smp.top))} y1={px(s.y0 - 30)} y2={px(s.y1 + 24)} stroke={ACCENT} strokeWidth={1} opacity={0.6} />
+          <text x={px(s.sx(smp.top) + (limLam >= smp.top ? -7 : 7))} y={px(s.y1 + 34)} textAnchor={limLam >= smp.top ? 'end' : 'start'} style={{ ...haloStyle, fill: 'var(--ink)' }}>
             λ₁ = {num(smp.top, 2)}
           </text>
         </g>

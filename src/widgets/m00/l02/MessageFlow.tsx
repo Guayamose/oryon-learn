@@ -148,7 +148,7 @@ const S2: Step[] = [
   {
     from: 'K', to: 'B', channel: 'shell', type: 'execute_reply', busy: false, cells: two('8', [E0, E1, KI], ' '), queue: [],
     msg: hdr('execute_reply', PB, 'shell', { status: 'aborted' }),
-    note: '…pero B **no se ejecuta**. Como A acabó en error y las peticiones llevaban `stop_on_error`, el kernel descarta lo que esperaba en la cola: B recibe `status: "aborted"` sin número de ejecución. Es lo que hace que «ejecutar todo» se detenga en el primer error.',
+    note: '…pero B **no se ejecuta**. Como A acabó en error y las peticiones llevaban `stop_on_error`, el kernel descarta lo que esperaba en la cola: B recibe `status: "aborted"` sin número de ejecución (ipykernel lo acompaña de un par `status` busy e idle de B por IOPub, pero no hay `execute_input`). Es lo que hace que «ejecutar todo» se detenga en el primer error.',
   },
 ];
 

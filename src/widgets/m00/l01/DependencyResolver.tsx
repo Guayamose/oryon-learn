@@ -66,10 +66,10 @@ interface Scenario {
 const ANY = { modelkit: '', vizlib: '', numpy: '' };
 const SCENARIOS: Record<ScenarioKey, Scenario> = {
   jan: { label: 'Instalar en enero', month: 1, lock: false, specs: ANY },
-  jun: { label: 'Reinstalar en junio sin lockfile', month: 6, lock: false, specs: ANY },
-  junLock: { label: 'Reinstalar en junio con el uv.lock', month: 6, lock: true, specs: ANY },
-  deep: { label: 'Junio con vizlib>=1.5', month: 6, lock: false, specs: { ...ANY, vizlib: '>=1.5' } },
-  conflict: { label: 'Conflicto: numpy>=2.0 y vizlib>=1.5', month: 6, lock: false, specs: { ...ANY, vizlib: '>=1.5', numpy: '>=2.0' } },
+  jun: { label: 'Junio, sin lockfile', month: 6, lock: false, specs: ANY },
+  junLock: { label: 'Junio, con el uv.lock', month: 6, lock: true, specs: ANY },
+  deep: { label: 'Junio, vizlib>=1.5', month: 6, lock: false, specs: { ...ANY, vizlib: '>=1.5' } },
+  conflict: { label: 'Conflicto: numpy>=2', month: 6, lock: false, specs: { ...ANY, vizlib: '>=1.5', numpy: '>=2.0' } },
 };
 
 const rootReqs = (specs: Record<RootPkg, string>): Requirement[] => ROOT_PKGS.map((p) => ({ pkg: p, spec: specs[p], from: 'la raíz' }));

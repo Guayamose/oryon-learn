@@ -113,14 +113,15 @@ export default function StridesMemoryExplorer() {
   /* --------------------------- geometría --------------------------- */
   const PAD = 26;
   // posiciones de las celdas lógicas
-  const geom = gridGeom(l.shape, CW, narrow ? 11 : 15);
+  // en móvil, filas de 6 u 8 celdas: con 12 o 24 por fila el SVG se encoge hasta hacer ilegibles los textos
+  const geom = gridGeom(l.shape, CW, narrow ? 8 : 15, narrow ? (N > 12 ? 8 : 6) : 12);
   const logical = geom.cells;
   const labels = geom.labels;
   const lw = geom.w;
   const lh = geom.h;
 
   // tiras de memoria
-  const per = narrow && N > 12 ? 12 : N;
+  const per = narrow ? (N > 12 ? 8 : 6) : N;
   const stripRows = Math.ceil(N / per);
   const ROWH = stripRows > 1 ? CW + 72 : CW + 40; // celda, etiquetas de bytes, offset y hueco para los arcos de la fila siguiente
   const stripW = per * CW;
@@ -128,13 +129,16 @@ export default function StridesMemoryExplorer() {
   const lx = PAD + (width - 2 * PAD - lw) / 2;
   const ly = 8;
   const strip1Y = ly + lh + 58; // y de la primera fila de la tira original (deja sitio a los arcos)
-  const stripH = stripRows * ROWH;
-  const strip2Y = strip1Y + stripH + 40;
-  const height = (st.onCopy ? strip2Y + stripH : strip1Y + stripH) + 8;
+  const stripH = (stripRows - 1) * ROWH + CW + 40; // la última fila no necesita hueco para arcos posteriores
+  // con copia, la tira de la vista (el buffer nuevo) queda arriba, junto a la forma lógica, y el buffer de a,
+  // ya sin usar, debajo: así la conexión del elemento seleccionado nunca cruza celdas ajenas
+  const oldY = strip1Y + stripH + 28;
+  const OLD_ROWH = CW + 18; // el buffer sin usar no lleva arcos ni offset: filas compactas
+  const height = (st.onCopy ? oldY + (stripRows - 1) * OLD_ROWH + CW + 14 : strip1Y + stripH) + 8;
   const sx = PAD + (width - 2 * PAD - stripW) / 2;
-  const cellPos = (k: number, y0: number) => ({ x: sx + (k % per) * CW, y: y0 + Math.floor(k / per) * ROWH });
+  const cellPos = (k: number, y0: number, rowH = ROWH) => ({ x: sx + (k % per) * CW, y: y0 + Math.floor(k / per) * rowH });
 
-  const viewY = st.onCopy ? strip2Y : strip1Y;
+  const viewY = strip1Y;
   const referenced = new Set(els.map((e) => e.addr / itemsize));
   const selEl = selIdx !== null ? els[selIdx] : null;
   const selK = selEl ? selEl.addr / itemsize : null;
@@ -158,16 +162,23 @@ export default function StridesMemoryExplorer() {
     }
   }
 
-  const stripTitle = (y: number, t: string) => (
-    <text x={sx} y={y - (showPath ? 40 : 10)} fontSize={11.5} fill="var(--ink-2)" fontWeight={600}>
+  const stripTitle = (y: number, t: string, arcsAbove = true) => (
+    <text
+      x={sx}
+      y={y - (showPath && arcsAbove ? 40 : 10)}
+      fontSize={11.5}
+      fill="var(--ink-2)"
+      fontWeight={600}
+      style={{ paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 5, strokeLinejoin: 'round', pointerEvents: 'none' }}
+    >
       {t}
     </text>
   );
 
-  const strip = (y0: number, isView: boolean, valueAtK: (k: number) => number, isCopy: boolean) => (
+  const strip = (y0: number, isView: boolean, valueAtK: (k: number) => number, isCopy: boolean, count = N, rowH = ROWH) => (
     <g>
-      {Array.from({ length: N }, (_, k) => {
-        const p = cellPos(k, y0);
+      {Array.from({ length: count }, (_, k) => {
+        const p = cellPos(k, y0, rowH);
         const v = valueAtK(k);
         const used = isView && referenced.has(k);
         const isSel = isView && selK === k;
@@ -338,15 +349,15 @@ export default function StridesMemoryExplorer() {
           })}
         </g>
         {/* memoria */}
-        {stripTitle(strip1Y, st.onCopy ? 'buffer de a (ya no lo usa esta vista)' : 'buffer de a: posición en memoria y byte inicial')}
-        {showPath && !st.onCopy && arcs.map((a, i) => <path key={i} d={a.d} fill="none" stroke={a.contiguous ? 'var(--ink-3)' : 'var(--viz-5)'} strokeWidth={a.contiguous ? 1.2 : 1.6} strokeDasharray={a.contiguous ? undefined : '4 3'} opacity={0.9} />)}
-        {strip(strip1Y, !st.onCopy, (k) => k, false)}
-        {st.onCopy && st.copyVals && (
+        {showPath && arcs.map((a, i) => <path key={i} d={a.d} fill="none" stroke={a.contiguous ? 'var(--ink-3)' : 'var(--viz-5)'} strokeWidth={a.contiguous ? 1.2 : 1.6} strokeDasharray={a.contiguous ? undefined : '4 3'} opacity={0.9} />)}
+        {st.onCopy && st.copyVals ? (
           <>
-            {stripTitle(strip2Y, 'buffer nuevo (copia)')}
-            {showPath && arcs.map((a, i) => <path key={i} d={a.d} fill="none" stroke={a.contiguous ? 'var(--ink-3)' : 'var(--viz-5)'} strokeWidth={a.contiguous ? 1.2 : 1.6} strokeDasharray={a.contiguous ? undefined : '4 3'} opacity={0.9} />)}
-            {strip(strip2Y, true, (k) => (st.copyVals as number[])[k] ?? 0, true)}
+            {/* el buffer nuevo tiene exactamente los elementos copiados, que pueden ser menos que los de a */}
+            {strip(strip1Y, true, (k) => (st.copyVals as number[])[k], true, st.copyVals.length)}
+            {strip(oldY, false, (k) => k, false, N, OLD_ROWH)}
           </>
+        ) : (
+          strip(strip1Y, true, (k) => k, false)
         )}
         {/* offset */}
         <g>
@@ -367,6 +378,12 @@ export default function StridesMemoryExplorer() {
             return <line x1={r2(x1)} y1={r2(y1)} x2={r2(x2)} y2={r2(y2)} stroke="var(--ink)" strokeWidth={1.4} strokeDasharray="2 3" opacity={0.75} pointerEvents="none" />;
           })()
         )}
+        {/* títulos de las tiras al final, con halo, para que la conexión pase por debajo */}
+        {stripTitle(
+          strip1Y,
+          st.onCopy ? (narrow ? 'buffer nuevo (copia)' : 'buffer nuevo (copia): valor y byte inicial') : narrow ? 'buffer de a y bytes' : 'buffer de a: posición en memoria y byte inicial',
+        )}
+        {st.onCopy && stripTitle(oldY, narrow ? 'buffer de a (sin usar)' : 'buffer de a (ya no lo usa esta vista)', false)}
       </svg>
       <div style={{ padding: '0.35rem 0.25rem 0', minWidth: 0 }}>
         <Legend

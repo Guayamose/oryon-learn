@@ -338,7 +338,7 @@ export default function CorrelationCleaning() {
   return (
     <Widget
       onReset={reset}
-      hint="Compara el riesgo realizado de la cartera de mínima varianza con la matriz cruda y con la limpia. Acerca $p/T$ a 1 y pulsa «Barrer $T$»: la cruda se desploma, la limpia aguanta."
+      hint="Compara el riesgo realizado de la cartera de mínima varianza con la matriz cruda y con la limpia. Acerca $p/T$ a 1 y pulsa «Barrer $T$»: el riesgo de la cruda se dispara y el de la limpia aguanta."
       controls={
         <>
           <Segmented<Method>
@@ -501,7 +501,7 @@ export default function CorrelationCleaning() {
             { label: 'matriz cruda', color: COL_RAW, kind: 'line' },
             { label: method === 'manual' ? 'matriz limpia (umbral manual)' : 'matriz limpia (recorte MP)', color: COL_CLEAN, kind: 'line' },
             { label: 'óptimo (1)', color: 'var(--ink-3)', kind: 'dash' },
-            { label: 'referencia $1/\\sqrt{1-q}$ (exacta si $\\mat{C}=\\mat{I}$)', color: 'var(--ink-3)', kind: 'dot' },
+            { label: 'referencia $1/\\sqrt{1-q}$ (límite si $\\mat{C}=\\mat{I}$)', color: 'var(--ink-3)', kind: 'dot' },
           ]}
         />
       </div>

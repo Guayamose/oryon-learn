@@ -222,7 +222,7 @@ export default function ReductionCube() {
   };
 
   // geometría
-  const cam: Vec3 = mode === 'cubo' ? (narrow ? [7.2, -10.8, 6.4] : [6.2, -9.4, 5.5]) : narrow ? [8.4, -17, 8.6] : [5.6, -12.4, 6.2];
+  const cam: Vec3 = mode === 'cubo' ? (narrow ? [6.5, -9.7, 5.75] : [5.5, -8.3, 4.85]) : narrow ? [8.4, -17, 8.6] : [5.6, -12.4, 6.2];
   const origin0 = (() => {
     const p = place(mode, shape.map(() => 0));
     return [p[0] - 0.5, p[1] - 0.5, p[2] + 0.5] as Vec3;
@@ -234,6 +234,11 @@ export default function ReductionCube() {
   const axisLen = (k: number) => (mode === 'imagenes' && k === 0 ? CFG.imagenes.shape[3] + GAP_N : shape[k]);
   const axisStart = (k: number): Vec3 => {
     if (mode === 'imagenes' && k === 0) return [origin0[0] + 2.5, origin0[1], origin0[2] + 0.9];
+    if (mode === 'cubo') {
+      // cada flecha se separa un poco de la arista que recorre, hacia fuera del cubo, para que las celdas no la tapen
+      const off = ([[-0.28, 0, 0.28], [-0.28, -0.28, 0], [0, -0.28, 0.28]] as Vec3[])[k];
+      return [origin0[0] + off[0], origin0[1] + off[1], origin0[2] + off[2]];
+    }
     return origin0;
   };
 
@@ -330,7 +335,7 @@ export default function ReductionCube() {
           <Readout label="Forma de x" value={shapeStr(shape)} />
           <Readout label="Forma de r" value={argmaxBad ? 'TypeError' : shapeStr(outShape)} emphasis color="var(--viz-5)" />
           {!argmaxBad && <Readout label="Valores por salida" value={String(resultVals[0]?.n ?? 0)} />}
-          {!argmaxBad && resultVals.length <= 6 && <Readout label="Valores de r" value={resultVals.map((r) => fmtV(r.v)).join(' · ')} />}
+          {!argmaxBad && resultVals.length <= 6 && <Readout label="Valores de r" value={resultVals.map((r) => fmtV(r.v)).join(', ')} />}
           {argmaxBad && (
             <Callout tone="warn">
               <RichText text="np.argmax solo acepta un eje (o None): con varios, el índice del máximo no tendría una sola coordenada." />

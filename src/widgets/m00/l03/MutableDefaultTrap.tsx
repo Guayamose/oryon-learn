@@ -67,23 +67,23 @@ const SCRIPTS: Record<Mode, Step[]> = {
     { code: 'a = Config()', heap: { a: 'A', objs: [C('A', 0, 'L1'), Lst('L1', 0, [])] }, note: 'Lista nueva, como antes.' },
     { code: 'a.tags.append("aug")', heap: { a: 'A', objs: [C('A', 0, 'L1'), Lst('L1', 0, ['"aug"'])] }, note: '¡Funciona! `frozen` impide **reasignar** `a.tags`, no **mutar** la lista a la que apunta: la congelación es superficial.' },
     { code: 'b = Config()', heap: { a: 'A', b: 'B', objs: [C('A', 0, 'L1'), C('B', 2, 'L2'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: '`b` recibe su propia lista.' },
-    { code: 'b.lr = 3e-4', out: FROZEN_ERR, err: true, heap: { a: 'A', b: 'B', objs: [C('A', 0, 'L1'), C('B', 2, 'L2'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: 'La reasignación accidental se detiene en el acto, en la línea culpable.' },
+    { code: 'b.lr = 3e-4          # lanza; seguimos como en otra celda', out: FROZEN_ERR, err: true, heap: { a: 'A', b: 'B', objs: [C('A', 0, 'L1'), C('B', 2, 'L2'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: 'La reasignación accidental se detiene en el acto, en la línea culpable.' },
     { code: 'b = replace(b, lr=3e-4)', heap: { a: 'A', b: 'B2', objs: [C('A', 0, 'L1'), C('B', 2, 'L2', '0.001', true), C('B2', 1, 'L2', '0.0003'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: '`replace` crea un objeto nuevo. Ojo: copia superficial, el nuevo comparte la lista `tags` con el viejo.' },
-    { code: 'print(a.tags is b.tags)', out: 'False', heap: { a: 'A', b: 'B2', objs: [C('A', 0, 'L1'), C('B', 2, 'L2', '0.001', true), C('B2', 1, 'L2', '0.0003'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: 'El objeto viejo ya no tiene nombres que lo apunten: el recolector lo liberará.' },
+    { code: 'print(a.tags is b.tags)', out: 'False', heap: { a: 'A', b: 'B2', objs: [C('A', 0, 'L1'), C('B2', 1, 'L2', '0.0003'), Lst('L1', 0, ['"aug"']), Lst('L2', 2, [])] }, note: 'Cada experimento tiene su lista. El objeto viejo se quedó sin referencias al reasignar `b`, y CPython, que cuenta referencias, lo liberó en ese mismo instante.' },
   ],
   tupla: [
     { code: '# (se ejecuta class: () es inmutable, así que compartirlo es inocuo)', heap: { objs: [] }, note: 'Una tupla no se puede modificar: no hace falta `default_factory`, y la configuración queda congelada de verdad.' },
     { code: 'a = Config()', heap: { a: 'A', objs: [C('A', 0, 'T0'), Tup('T0', 1, [])] }, note: 'Todas las instancias comparten la tupla vacía, y da igual: nadie puede cambiarla.' },
     { code: 'a = replace(a, tags=a.tags + ("aug",))', heap: { a: 'A2', objs: [C('A', 1, 'T0', '0.001', true), C('A2', 0, 'T1'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: '«Modificar» es construir un objeto nuevo con `replace`; el antiguo queda intacto (y sin referencias).' },
     { code: 'b = Config()', heap: { a: 'A2', b: 'B', objs: [C('A2', 0, 'T1'), C('B', 2, 'T0'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: '`b` empieza limpio.' },
-    { code: 'b.lr = 3e-4', out: FROZEN_ERR, err: true, heap: { a: 'A2', b: 'B', objs: [C('A2', 0, 'T1'), C('B', 2, 'T0'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: 'Asignar sigue prohibido.' },
+    { code: 'b.lr = 3e-4          # lanza; seguimos como en otra celda', out: FROZEN_ERR, err: true, heap: { a: 'A2', b: 'B', objs: [C('A2', 0, 'T1'), C('B', 2, 'T0'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: 'Asignar sigue prohibido.' },
     { code: 'b = replace(b, lr=3e-4)', heap: { a: 'A2', b: 'B2', objs: [C('A2', 0, 'T1'), C('B', 2, 'T0', '0.001', true), C('B2', 1, 'T0', '0.0003'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: 'Compartir `T0` entre objetos es seguro porque es inmutable.' },
-    { code: 'print(a.tags, b.tags)', out: "('aug',) ()", heap: { a: 'A2', b: 'B2', objs: [C('A2', 0, 'T1'), C('B', 2, 'T0', '0.001', true), C('B2', 1, 'T0', '0.0003'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: 'Cada experimento tiene exactamente lo que se le dio.' },
+    { code: 'print(a.tags, b.tags)', out: "('aug',) ()", heap: { a: 'A2', b: 'B2', objs: [C('A2', 0, 'T1'), C('B2', 1, 'T0', '0.0003'), Tup('T0', 1, []), Tup('T1', 0, ['"aug"'])] }, note: 'Cada experimento tiene exactamente lo que se le dio.' },
   ],
 };
 
 const OPTIONS: { value: Mode; label: string }[] = [
-  { value: 'clase', label: 'clase, `tags=[]`' },
+  { value: 'clase', label: '`tags=[]`' },
   { value: 'factory', label: '`default_factory`' },
   { value: 'frozen', label: '`frozen`' },
   { value: 'tupla', label: '`frozen` + tupla' },

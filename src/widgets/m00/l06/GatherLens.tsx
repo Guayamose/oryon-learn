@@ -25,7 +25,7 @@ const PRESETS: Record<string, { label: string; axis: Axis; idx: number[][] }> = 
 };
 
 const mono = 'var(--font-mono)';
-const fmt = (x: number) => (Math.abs(x) < 1e-9 ? '0' : x.toFixed(1).replace('-', '−'));
+const fmt = (x: number) => (Math.abs(x) < 1e-9 ? '0.0' : x.toFixed(1).replace('-', '−'));
 
 interface Hover {
   i: number;
@@ -136,7 +136,7 @@ export default function GatherLens() {
   const gradX = X.map((r, a) => r.map((_, b) => hits[a][b].length));
 
   const cell = (key: string, b: Block, i: number, j: number, text: string, opts: { fill?: string; hl?: boolean; dim?: boolean; badge?: string; onClick?: () => void; onEnter?: () => void }) => (
-    <g key={key} onClick={opts.onClick} onMouseEnter={opts.onEnter} onMouseLeave={() => opts.onEnter && setHover(null)} style={{ cursor: opts.onClick || opts.onEnter ? 'pointer' : undefined }}>
+    <g key={key} onClick={opts.onClick} onMouseEnter={opts.onEnter} onTouchStart={opts.onEnter} onMouseLeave={() => opts.onEnter && setHover(null)} style={{ cursor: opts.onClick || opts.onEnter ? 'pointer' : undefined }}>
       <rect
         x={r2(b.x + j * b.c + 1)}
         y={r2(b.y + i * b.c + 1)}
@@ -210,7 +210,7 @@ export default function GatherLens() {
 
   /* ------------------------------ lecturas ------------------------------ */
   const formula = axis === '1' ? 'out[i, j] = x[i, idx[i, j]]' : 'out[i, j] = x[idx[i, j], j]';
-  let hoverText = 'Pasa el puntero por una celda de out.';
+  let hoverText = 'Pasa el puntero (o toca) una celda de out.';
   if (hover) {
     const [a, b] = srcOf(hover.i, hover.j);
     hoverText = axis === '1' ? `out[${hover.i}, ${hover.j}] = x[${hover.i}, idx[${hover.i}, ${hover.j}]] = x[${a}, ${b}] = ${fmt(X[a][b])}` : `out[${hover.i}, ${hover.j}] = x[idx[${hover.i}, ${hover.j}], ${hover.j}] = x[${a}, ${b}] = ${fmt(X[a][b])}`;

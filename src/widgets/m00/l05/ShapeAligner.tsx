@@ -33,7 +33,10 @@ const PRESETS: Record<Exclude<PresetKey, 'custom'>, { label: string; shapes: str
   'tres-bien': { label: 'Tres operandos compatibles', shapes: ['(2, 1, 1)', '(3, 1)', '(4,)'] },
   'tres-mal': { label: 'Tres operandos: error intermedio', shapes: ['(3, 1)', '(1, 4)', '(5,)'] },
 };
-const INITIAL: PresetKey = 'tabla';
+const INITIAL: Exclude<PresetKey, 'custom'> = 'tabla';
+
+/** «a y b», «a, b y c». */
+const listaY = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} y ${xs[xs.length - 1]}`);
 
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' };
 
@@ -310,7 +313,12 @@ export default function ShapeAligner() {
         <>
           <Readout label="Forma del resultado" value={!allValid ? 'forma no válida' : res ? shapeStr(res) : 'error'} emphasis color={res ? RES : BAD} />
           {res && <Readout label="Elementos del resultado" value={fmtInt(resSize)} />}
-          {res && <Readout label={`Elementos guardados en ${OP.slice(0, active).map((o) => o.name).join(', ')}`} value={sizes.map(fmtInt).join(' · ')} />}
+          {res && (
+            <Readout
+              label={`Elementos guardados en ${listaY(OP.slice(0, active).map((o) => o.name))}`}
+              value={listaY(sizes.map(fmtInt))}
+            />
+          )}
           {silent && (
             <Callout tone="warn">
               <RichText text={`Sin error, pero los dos operandos tienen ${sizes[0]} elementos y el resultado ${resSize}. Si querías restar elemento a elemento, esto es un fallo silencioso.`} />

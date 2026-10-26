@@ -198,6 +198,7 @@ export default function CirculantEigenvectors() {
 
   const tex = (() => {
     if (input === 'fourier') return String.raw`\mat{C}\,\vb{w}_{${m}} = \underbrace{(${ctex(lamSel)})}_{\lambda_{${m}}}\,\vb{w}_{${m}}`;
+    if (isEig) return String.raw`\mat{C}\vb{x} = (${ctex(lamHat)})\,\vb{x}`;
     return String.raw`\mat{C}\vb{x} \neq \lambda\,\vb{x}\ \text{para todo } \lambda`;
   })();
 
@@ -234,7 +235,9 @@ export default function CirculantEigenvectors() {
           <Callout tone={isEig ? 'good' : 'warn'}>
             <RichText
               text={
-                isEig
+                isEig && input !== 'fourier'
+                  ? 'Con esta $\\vb{c}$ la salida es un múltiplo de la entrada: $\\mat{C}$ actúa sobre ella como un escalar y también es autovector. Prueba con otra $\\vb{c}$.'
+                  : isEig
                   ? 'La salida es **la misma onda**: amplitud $\\times\\abs{\\lambda_m}$ y desfase $\\arg\\lambda_m$. Es un autovector de $\\mat{C}$.'
                   : 'La forma **cambia**: este vector no es un autovector de $\\mat{C}$, ninguna escala compleja lo reproduce.'
               }
@@ -248,7 +251,7 @@ export default function CirculantEigenvectors() {
           <div style={panelTitle}>
             <RichText text="Matriz circulante $\mat{C}$ (cada columna es la anterior desplazada)" />
           </div>
-          <MatrixHeat M={Cm} maxCell={36} showValues decimals={1} hiCols={[0]} ariaLabel="Mapa de calor de la matriz circulante 8 por 8" rowLabel={(i) => String(i)} colLabel={(j) => String(j)} />
+          <MatrixHeat M={Cm} maxCell={36} showValues decimals={1} hiCols={[0]} colors={[ROLE.e1, ROLE.e3]} ariaLabel="Mapa de calor de la matriz circulante 8 por 8" rowLabel={(i) => String(i)} colLabel={(j) => String(j)} />
         </div>
         <div style={{ minWidth: 0 }}>
           <div style={panelTitle}>

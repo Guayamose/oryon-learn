@@ -16,7 +16,9 @@ import { fmtBytes, fmtGiB, fmtTime, fmtInt, useElementWidth } from './lib';
 const RAM = 32e9;
 // constantes del modelo (segundos)
 const C_LOOP = 7.5e-6; // por par (i, j): tres operaciones de NumPy sobre vectores de longitud d
+const C_LOOP_D = 1.2e-8; // por par y por dimensión: el trabajo del bucle crece algo con d
 const C_NAIVE = 8e-9; // por elemento del tensor (n, m, d): restar, elevar al cuadrado, sumar
+const C_NAIVE_PAIR = 3e-8; // por par: la suma sobre un eje corto y el argmin dominan con d pequeño
 const C_DOT_PAIR = 12e-9; // por par: pasadas elemento a elemento sobre la matriz (n, m) y argmin
 const GEMM_FLOPS = 1e11; // X @ Y.T
 const C_BLOCK = 4e-5; // sobrecarga fija por bloque
@@ -32,20 +34,21 @@ const I_B = 2; // 256 MB
 type Method = { key: string; name: string; code: string; color: string; time: number; mem: number; blocks?: number; rows?: number; fails: boolean; failShape?: string };
 
 function model(n: number, m: number, d: number, chunk: boolean, budget: number) {
-  const tLoop = n * m * C_LOOP;
+  const tLoop = n * m * (C_LOOP + d * C_LOOP_D);
+  const tNaive = n * m * (C_NAIVE_PAIR + d * C_NAIVE);
   const memLoop = 8 * n;
   let naive: Omit<Method, 'key' | 'name' | 'code' | 'color'>;
   let dot: Omit<Method, 'key' | 'name' | 'code' | 'color'>;
   if (!chunk) {
     const mem = 2 * n * m * d * 8;
-    naive = { time: n * m * d * C_NAIVE, mem, fails: mem > RAM, failShape: `(${n}, ${m}, ${d})` };
+    naive = { time: tNaive, mem, fails: mem > RAM, failShape: `(${n}, ${m}, ${d})` };
     const memD = 3 * n * m * 8;
     dot = { time: n * m * (C_DOT_PAIR + (2 * d) / GEMM_FLOPS), mem: memD, fails: memD > RAM, failShape: `(${n}, ${m})` };
   } else {
     const rowsN = Math.max(1, Math.min(n, Math.floor(budget / (2 * m * d * 8))));
     const blocksN = Math.ceil(n / rowsN);
     const memN = 2 * rowsN * m * d * 8 + 8 * n;
-    naive = { time: n * m * d * C_NAIVE + blocksN * C_BLOCK, mem: memN, fails: memN > RAM, blocks: blocksN, rows: rowsN, failShape: `(${rowsN}, ${m}, ${d})` };
+    naive = { time: tNaive + blocksN * C_BLOCK, mem: memN, fails: memN > RAM, blocks: blocksN, rows: rowsN, failShape: `(${rowsN}, ${m}, ${d})` };
     const rowsD = Math.max(1, Math.min(n, Math.floor(budget / (3 * m * 8))));
     const blocksD = Math.ceil(n / rowsD);
     const memD = 3 * rowsD * m * 8 + 8 * n;
@@ -179,8 +182,8 @@ export default function PairwiseMemory() {
         <>
           <Readout label="Datos de entrada $\mat{X}$, $\mat{Y}$" value={fmtBytes(inputs)} />
           <Readout label={chunk ? 'Tensor intermedio por bloque' : 'Tensor intermedio $(n, m, d)$'} value={fmtBytes((chunk ? naive.rows! : n) * m * d * 8)} />
-          {chunk && <Readout label="Filas por bloque (ingenua · identidad)" value={`${fmtInt(methods[1].rows!)} · ${fmtInt(methods[2].rows!)}`} />}
-          {chunk && <Readout label="Bloques (ingenua · identidad)" value={`${fmtInt(methods[1].blocks!)} · ${fmtInt(methods[2].blocks!)}`} />}
+          {chunk && <Readout label="Filas por bloque (ingenua / identidad)" value={`${fmtInt(methods[1].rows!)} / ${fmtInt(methods[2].rows!)}`} />}
+          {chunk && <Readout label="Bloques (ingenua / identidad)" value={`${fmtInt(methods[1].blocks!)} / ${fmtInt(methods[2].blocks!)}`} />}
           <Readout label="Ingenua frente a identidad" value={`× ${(naive.time / methods[2].time).toFixed(0)} más lenta`} />
           {chunk && methods[1].rows === 1 && 2 * m * d * 8 > budget && (
             <Callout tone="warn">
@@ -198,7 +201,7 @@ export default function PairwiseMemory() {
           {!narrow && (
             <>
               <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)' }}>Tiempo estimado</span>
-              <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)' }}>Memoria pico (la línea negra: 32 GB de RAM)</span>
+              <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600, color: 'var(--ink-2)' }}>Memoria pico (la marca vertical: 32 GB de RAM)</span>
             </>
           )}
           {methods.map((mt) => (

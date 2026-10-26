@@ -139,11 +139,14 @@ export const maxAbs = (M: number[][] | number[]) => {
   return m;
 };
 
-/** Relleno de una celda de matriz con signo: azul positivo, naranja negativo, intensidad según |v|/vmax. */
-export function heatStyle(v: number, vmax: number): { fill: string; opacity: number } {
+/**
+ * Relleno de una celda de matriz con signo, intensidad según |v|/vmax. Por defecto azul positivo y naranja
+ * negativo; `colors` = [positivo, negativo] permite usar el color del vector que generan las entradas.
+ */
+export function heatStyle(v: number, vmax: number, colors: [string, string] = ['var(--viz-1)', 'var(--viz-2)']): { fill: string; opacity: number } {
   const t = vmax > 0 ? Math.min(1, Math.abs(v) / vmax) : 0;
   if (t < 1e-9) return { fill: 'var(--viz-grid)', opacity: 0.18 };
-  return { fill: v >= 0 ? 'var(--viz-1)' : 'var(--viz-2)', opacity: 0.14 + 0.82 * t };
+  return { fill: v >= 0 ? colors[0] : colors[1], opacity: 0.14 + 0.82 * t };
 }
 
 /* ------------------------------------------------------------------ */

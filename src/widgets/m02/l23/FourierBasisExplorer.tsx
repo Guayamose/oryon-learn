@@ -1,6 +1,6 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Widget, Plot, Arrow, Parametric, PointMark, Slider, Toggle, Select, Readout, Callout, Legend, RichText, useAnimationFrame, rng, ROLE } from '@/widgets/kit';
-import { TWO_PI, type C, cabs, cexp, cmul, dft, num, panelTitle, prefersReducedMotion, px, r6, svgText, useElementWidth, useMounted, useNarrow } from './lib';
+import { TWO_PI, type C, cabs, cexp, cmul, dft, num, panelTitle, short, prefersReducedMotion, px, r6, svgText, useElementWidth, useMounted, useNarrow } from './lib';
 import { BarEditor, type BarGeom } from './parts';
 
 /*
@@ -42,7 +42,7 @@ function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Se
   const innerW = W - padL - padR;
   const sw = innerW / N;
   const emax = Math.max(1e-9, ...energy);
-  const top = Math.max(0.5, Math.ceil(emax * 2 * 10) / 20);
+  const top = Math.max(0.5, Math.ceil(emax * 2 - 1e-9) / 2);
   const sy = (v: number) => px(padT + (1 - v / top) * (height - padT - padB));
   const ticks = [0, top / 2, top];
   return (
@@ -52,7 +52,7 @@ function Spectrum({ energy, kept, onPick, height }: { energy: number[]; kept: Se
           <g key={t}>
             <line x1={padL} x2={W - padR} y1={sy(t)} y2={sy(t)} stroke="var(--viz-grid)" strokeWidth={1} />
             <text x={padL - 4} y={px(sy(t) + 3.5)} textAnchor="end" style={{ ...svgText, fontSize: 10 }}>
-              {num(t, 1)}
+              {short(t, 2)}
             </text>
           </g>
         ))}

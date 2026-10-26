@@ -51,8 +51,9 @@ export default function MarchenkoPasturHistogram() {
   const [dist, setDist] = useState<EntryDist>('gauss');
   const [seed, setSeed] = useState(7);
   const [ghost, setGhost] = useState<Ghost | null>(null);
-  const [scenario, setScenario] = useState<Scenario>('base');
   const narrow = useNarrow();
+  // el escenario se resalta solo si los controles coinciden con él (al mover un deslizador deja de estarlo)
+  const scenario = ((Object.keys(SCENARIOS) as Scenario[]).find((k) => SCENARIOS[k].n === n && SCENARIOS[k].p === p && SCENARIOS[k].dist === dist) ?? '') as Scenario;
 
   const g = p / n;
   const [lo, hi] = mpEdges(g);
@@ -97,7 +98,6 @@ export default function MarchenkoPasturHistogram() {
 
   const preset = (k: Scenario) => {
     const s = SCENARIOS[k];
-    setScenario(k);
     setN(s.n);
     setP(s.p);
     setDist(s.dist);
@@ -109,7 +109,8 @@ export default function MarchenkoPasturHistogram() {
     setGhost(null);
   };
 
-  const bulkLabelY = 14;
+  // las etiquetas de los bordes van en el margen superior, para no chocar con las marcas del eje vertical
+  const bulkLabelY = -8;
   const legendItems = [
     { label: 'autovalores de $\\mat{S}$', color: 'var(--viz-1)', kind: 'area' as const },
     { label: 'densidad de Marchenko-Pastur', color: 'var(--ink)', kind: 'line' as const },
@@ -135,10 +136,7 @@ export default function MarchenkoPasturHistogram() {
             label="Entradas de $\mat{X}$ (media 0, varianza 1)"
             value={dist}
             options={(Object.keys(DIST_LABEL) as EntryDist[]).map((k) => ({ value: k, label: DIST_LABEL[k] }))}
-            onChange={(k) => {
-              setDist(k);
-              setScenario('base');
-            }}
+            onChange={setDist}
           />
           <ControlGroup>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -177,6 +175,7 @@ export default function MarchenkoPasturHistogram() {
         xLabel="autovalor λ de la covarianza muestral"
         yLabel="densidad"
         yFormat={yFmt}
+        margin={{ top: 26 }}
         ariaLabel={`Histograma de los ${p} autovalores de la covarianza muestral con ${n} observaciones y densidad de Marchenko-Pastur`}
       >
         {(s) => (
@@ -224,7 +223,7 @@ export default function MarchenkoPasturHistogram() {
                 </g>
               ))}
             {nz.length > 0 && lmax > hi * 1.0001 && (
-              <text x={px(Math.min(s.sx(Math.min(lmax, x1d)) - 6, s.x1 - 4))} y={px(s.y1 + 34)} textAnchor="end" style={{ ...haloStyle, fill: 'var(--viz-8)' }}>
+              <text x={px(Math.min(s.sx(Math.min(lmax, x1d)) - 6, s.x1 - 4))} y={px(s.y1 + 16)} textAnchor="end" style={{ ...haloStyle, fill: 'var(--viz-8)' }}>
                 {overflow ? `λmax = ${num(lmax, 2)} →` : `λmax = ${num(lmax, 2)}`}
               </text>
             )}

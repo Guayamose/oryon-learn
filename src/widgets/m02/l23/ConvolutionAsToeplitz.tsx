@@ -217,7 +217,11 @@ export default function ConvolutionAsToeplitz() {
             colLabel={(c) => String(c)}
             ariaLabel="Matriz de Toeplitz de la convolución y vector de salida"
             vmax={Math.max(0.5, ...h.map(Math.abs))}
+            colors={[ROLE.e1, ROLE.e3]}
           />
+          <div style={{ ...panelTitle, marginTop: '0.3rem', fontWeight: 400 }}>
+            <RichText text="Cada celda es una entrada $h_l$ del núcleo (naranja si es positiva, violeta si es negativa); a la derecha, las barras de la salida $\vb{y}$ por filas." />
+          </div>
         </div>
       </div>
       <div style={{ marginTop: '0.4rem' }}>

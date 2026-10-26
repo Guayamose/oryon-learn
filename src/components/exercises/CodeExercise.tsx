@@ -66,7 +66,7 @@ export default function CodeExercise(props: CodeExerciseProps) {
     });
     view.current = v;
     setMounted(true);
-    if (runtime === 'pyodide') warmupPyodide();
+    if (runtime === 'pyodide') warmupPyodide(`${starter}\n${tests}`);
     return () => v.destroy();
   }, [starter, storageKey, runtime]);
 

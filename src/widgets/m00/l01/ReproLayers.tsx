@@ -1,6 +1,18 @@
 import { useState } from 'react';
 import { Widget, Readout, Callout, RichText } from '@/widgets/kit';
-import { soft, useNarrow } from './lib';
+import { soft } from './lib';
+
+/* Disposición de cada capa según el ancho del propio interactivo (consulta de contenedor, válida ya en el HTML del
+   servidor): tres columnas en escritorio; en estrecho, el ejemplo pasa debajo del nombre. */
+const ROW_CSS = `
+.rl-rows { container-type: inline-size; display: grid; gap: 3px; }
+.rl-row { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 7rem; }
+.rl-ex-in { display: none; }
+@container (max-width: 520px) {
+  .rl-row { grid-template-columns: minmax(0, 1fr) 6.6rem; }
+  .rl-ex-in { display: block; }
+  .rl-ex-out { display: none; }
+}`;
 
 /*
   Interactivo 3 de m00-l01: capas de reproducibilidad del entorno.
@@ -76,8 +88,8 @@ const LAYERS: LayerDef[] = [
   {
     id: 'system',
     name: 'Librerías del sistema',
-    example: 'glibc, runtime de MSVC, libgomp',
-    cells: { image: 'fix', report: 'part' },
+    example: 'glibc, libstdc++, runtime de MSVC',
+    cells: { image: 'fix', report: 'rec' },
     why: 'Las que las wheels esperan encontrar en el sistema. Ningún lockfile de Python las describe. Una imagen las congela; un informe puede anotar las más relevantes.',
   },
   {
@@ -125,7 +137,6 @@ function combine(layer: LayerDef, active: Set<Tool>): { cell: Cell; by: Tool[] }
 export default function ReproLayers() {
   const [active, setActive] = useState<Set<Tool>>(new Set(['git', 'lock']));
   const [selected, setSelected] = useState('driver');
-  const narrow = useNarrow();
 
   const toggle = (t: Tool) =>
     setActive((s) => {
@@ -195,7 +206,8 @@ export default function ReproLayers() {
         </div>
 
         {/* capas */}
-        <div style={{ display: 'grid', gap: 3 }}>
+        <style>{ROW_CSS}</style>
+        <div className="rl-rows">
           {LAYERS.map((l, i) => {
             const s = states[i];
             const c = CELL_COLOR[s.cell];
@@ -206,9 +218,9 @@ export default function ReproLayers() {
                 type="button"
                 onClick={() => setSelected(l.id)}
                 aria-pressed={isSel}
+                className="rl-row"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: narrow ? 'minmax(0, 1fr) 6.6rem' : 'minmax(0, 1.1fr) minmax(0, 1fr) 7rem',
                   alignItems: 'center',
                   gap: '0.5rem',
                   textAlign: 'left',
@@ -224,9 +236,9 @@ export default function ReproLayers() {
               >
                 <span style={{ display: 'grid', minWidth: 0 }}>
                   <span style={{ font: '650 0.8rem var(--font-sans)' }}>{l.name}</span>
-                  {narrow && <span style={{ font: '500 0.68rem var(--font-sans)', color: 'var(--ink-3)' }}>{l.example}</span>}
+                  <span className="rl-ex-in" style={{ font: '500 0.68rem var(--font-sans)', color: 'var(--ink-3)' }}>{l.example}</span>
                 </span>
-                {!narrow && <span style={{ font: '500 0.72rem var(--font-sans)', color: 'var(--ink-3)', minWidth: 0 }}>{l.example}</span>}
+                <span className="rl-ex-out" style={{ font: '500 0.72rem var(--font-sans)', color: 'var(--ink-3)', minWidth: 0 }}>{l.example}</span>
                 <span style={{ display: 'grid', justifyItems: 'end', gap: 1 }}>
                   <span style={{ font: '700 0.7rem var(--font-sans)', color: 'var(--ink)', whiteSpace: 'nowrap' }}>{CELL_LABEL[s.cell]}</span>
                   {s.by.length > 0 && <span style={{ font: '500 0.66rem var(--font-mono)', color: 'var(--ink-2)', whiteSpace: 'nowrap' }}>{s.by.map(toolShort).join(' + ')}</span>}

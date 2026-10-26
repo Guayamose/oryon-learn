@@ -15,7 +15,7 @@ type Mod = 'numpy' | 'atlas_lab' | 'json';
 
 const PROJ = 'C:\\Users\\tu\\atlas-lab';
 const VENV = `${PROJ}\\.venv`;
-const UVPY = 'C:\\Users\\tu\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none';
+const UVPY = 'C:\\Users\\tu\\AppData\\Roaming\\uv\\python\\cpython-3.12.13-windows-x86_64-none';
 const SYS = 'C:\\Python313';
 const USERSITE = 'C:\\Users\\tu\\AppData\\Roaming\\Python\\Python313\\site-packages';
 
@@ -26,7 +26,7 @@ interface Entry {
 }
 
 const shorten = (p: string) =>
-  p.replace(UVPY, '…\\uv\\python\\cpython-3.12').replace(USERSITE, '…\\Roaming\\Python\\Python313\\site-packages').replace(PROJ, '~\\atlas-lab');
+  p.replace(UVPY, '%APPDATA%\\uv\\python\\cpython-3.12.13').replace(USERSITE, '%APPDATA%\\Python\\Python313\\site-packages').replace(PROJ, '~\\atlas-lab');
 
 export default function VenvAnatomy() {
   const [launch, setLaunch] = useState<Launch>('plain');
@@ -69,6 +69,9 @@ export default function VenvAnatomy() {
 
   const hitIdx = sysPath.findIndex((e) => e.has[mod]);
   const hit = hitIdx >= 0 ? sysPath[hitIdx] : null;
+  // color del acierto, coherente con el veredicto: rojo si es tu numpy.py, ámbar si es el numpy viejo del usuario
+  const hitStatus: 'ok' | 'warn' | 'bad' = hitIdx === 0 && mod === 'numpy' ? 'bad' : !inVenv && mod === 'numpy' ? 'warn' : 'ok';
+  const hitColor = hitStatus === 'bad' ? 'var(--status-critical)' : hitStatus === 'warn' ? 'var(--status-warning)' : 'var(--status-good)';
 
   const result: { tone: 'good' | 'warn' | 'info'; text: string } = !hit
     ? {
@@ -205,7 +208,7 @@ export default function VenvAnatomy() {
                     alignItems: 'center',
                     padding: '0.2rem 0.35rem',
                     borderRadius: 6,
-                    background: isHit ? soft(hitIdx === 0 && mod === 'numpy' ? 'var(--status-critical)' : 'var(--status-good)', 18) : 'transparent',
+                    background: isHit ? soft(hitColor, 18) : 'transparent',
                     opacity: after && !shadowed ? 0.45 : 1,
                     minWidth: 0,
                   }}
@@ -216,7 +219,7 @@ export default function VenvAnatomy() {
                     <span style={{ font: '450 0.66rem var(--font-sans)', color: 'var(--ink-3)' }}>{e.note}</span>
                   </span>
                   {isHit ? (
-                    <StatusPill status={hitIdx === 0 && mod === 'numpy' ? 'bad' : 'ok'}>{e.has[mod]!}</StatusPill>
+                    <StatusPill status={hitStatus}>{e.has[mod]!}</StatusPill>
                   ) : shadowed ? (
                     <StatusPill status="idle">{`${e.has[mod]} (tapado)`}</StatusPill>
                   ) : hitIdx < 0 || i < hitIdx ? (

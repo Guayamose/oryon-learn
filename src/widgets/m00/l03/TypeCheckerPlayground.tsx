@@ -143,7 +143,8 @@ function Card({ tool, v }: { tool: (typeof TOOLS)[number]; v: Verdict }) {
   );
 }
 
-const cellStyle: CSSProperties = { padding: '0.22rem 0.15rem', textAlign: 'center', borderTop: '1px solid var(--line)', whiteSpace: 'nowrap' };
+const cellStyle: CSSProperties = { padding: '0.22rem 0.15rem', textAlign: 'center', borderTop: '1px solid var(--line)', whiteSpace: 'nowrap', background: 'none' };
+const headStyle: CSSProperties = { padding: '0 0.15rem 0.2rem', textAlign: 'center', fontWeight: 500, whiteSpace: 'nowrap', background: 'none', border: 0 };
 
 /**
  * Interactivo 2 de m00-l03: el verificador de tipos como compañero.
@@ -192,32 +193,26 @@ export default function TypeCheckerPlayground() {
         <>
           <Select label="Error introducido" value={String(bug)} onChange={(s) => choose(Number(s) as Bug, sizes)} options={BUGS.map((b, i) => ({ value: String(i), label: b.label }))} />
           <Segmented
-            label="Tamaños de los datos"
+            label="Forma de x, (B, D)"
             value={sizes}
             onChange={(s) => choose(bug, s)}
             options={[
-              { value: 'rect', label: '$B = 32,\\ D = 64$' },
-              { value: 'square', label: '$B = D = 64$' },
+              { value: 'rect', label: '(32, 64)' },
+              { value: 'square', label: '(64, 64)' },
             ]}
           />
         </>
       }
       readouts={
-        <div style={{ fontSize: '0.8rem' }}>
+        <div style={{ fontSize: '0.8rem', minWidth: 0, maxWidth: '100%' }}>
           <div style={{ fontWeight: 600, color: 'var(--ink-2)', marginBottom: '0.3rem' }}>Lo que has descubierto</div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: '0.78rem' }}>
-            <colgroup>
-              <col style={{ width: '40%' }} />
-              <col style={{ width: '17%' }} />
-              <col style={{ width: '19%' }} />
-              <col style={{ width: '24%' }} />
-            </colgroup>
+          <table style={{ display: 'table', width: '100%', minWidth: 0, margin: 0, borderCollapse: 'collapse', fontSize: '0.78rem' }}>
             <thead>
               <tr style={{ color: 'var(--ink-3)' }}>
-                <th style={{ textAlign: 'left', fontWeight: 500 }}>error</th>
-                <th style={{ fontWeight: 500 }}>mypy</th>
-                <th style={{ fontWeight: 500 }}>formas</th>
-                <th style={{ fontWeight: 500 }}>Python</th>
+                <th style={{ ...headStyle, textAlign: 'left' }}>error</th>
+                <th style={headStyle}>mypy</th>
+                <th style={headStyle}>formas</th>
+                <th style={headStyle}>Python</th>
               </tr>
             </thead>
             <tbody>
@@ -227,7 +222,7 @@ export default function TypeCheckerPlayground() {
                 const active = r.b === bug && (r.b !== 5 || r.s === sizes);
                 return (
                   <tr key={r.key} style={{ background: active ? 'var(--accent-softer)' : undefined, cursor: 'pointer' }} onClick={() => choose(r.b, r.s)}>
-                    <td style={{ ...cellStyle, textAlign: 'left', whiteSpace: 'nowrap' }}>{r.label}</td>
+                    <td style={{ ...cellStyle, textAlign: 'left', whiteSpace: 'normal' }}>{r.label}</td>
                     {[0, 1, 2].map((k) => (
                       <td key={k} style={cellStyle}>
                         {shown ? short(vv[k], k) : <span style={{ color: 'var(--ink-3)' }}>?</span>}

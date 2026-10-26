@@ -91,7 +91,7 @@ export default function SlidingWindowStrides() {
   const cells = Math.max(SERIES.length + extra, Math.min(Math.ceil(maxEnd / 8), SERIES.length + 8));
   const PAD = 16;
   const stripW = cells * CW;
-  const fs = narrow ? 1.35 : 1; // en móvil la figura se reduce mucho: textos más grandes en unidades SVG
+  const fs = narrow ? 1.5 : 1; // en móvil la figura se reduce mucho: textos más grandes en unidades SVG
   const MW = narrow ? 36 : 30; // celda de la matriz de ventanas
   const meanW = narrow ? 66 : 54;
   const matW = 22 + k * MW + meanW;
@@ -199,7 +199,7 @@ export default function SlidingWindowStrides() {
           )}
           {mode === 'swv' ? (
             <Callout tone="info">
-              <RichText text={`Filas: $m = \\lfloor (12 - ${k}) / ${s} \\rfloor + 1 = ${rows}$. Cada byte de $x$ aparece en hasta $\\lceil ${k}/${s} \\rceil = ${Math.ceil(k / s)}$ ventanas sin estar repetido en memoria.`} />
+              <RichText text={`Filas: $m = \\lfloor (12 - ${k}) / ${s} \\rfloor + 1 = ${rows}$. El elemento más compartido aparece en ${Math.max(...coverage)} ventanas (nunca más de $\\lceil k/s \\rceil = ${Math.ceil(k / s)}$) sin estar repetido en memoria.`} />
             </Callout>
           ) : nOut || nMis ? (
             <Callout tone="warn">

@@ -187,12 +187,12 @@ export function gridGeom(shape: number[], cw: number, maxCols: number, wrap = 12
   const labels: GridGeom['labels'] = [];
   if (shape.length === 1) {
     const per = Math.min(shape[0], wrap);
-    const rowH = cw + 15;
+    const rowH = cw + 20; // deja aire entre la fila de celdas y los índices de la fila siguiente
     for (let f = 0; f < n; f++) {
       cells.push({ x: (f % per) * cw, y: 14 + Math.floor(f / per) * rowH });
       labels.push({ x: (f % per) * cw + cw / 2, y: 9 + Math.floor(f / per) * rowH, t: `${f}`, anchor: 'middle' });
     }
-    return { cells, labels, w: per * cw, h: 14 + Math.ceil(n / per) * rowH - 15 };
+    return { cells, labels, w: per * cw, h: 14 + Math.ceil(n / per) * rowH - 20 };
   }
   if (shape.length === 2) {
     const [R, C] = shape;
@@ -331,7 +331,7 @@ export const ROUNDS: Round[] = [
     F: true,
     writeable: true,
     cat: 'reshape',
-    why: 'Recorrer `a.T` en orden lógico visita las posiciones $0, 6, 12, 18, 1, \\dots$: saltos de $48$ bytes y luego un retroceso. Una sola stride no describe esa secuencia, así que aplanar tiene que copiar.',
+    why: 'Recorrer `a.T` en orden lógico visita las posiciones $0, 6, 12, 18, 1, \\dots$: saltos de $48$ bytes y luego un retroceso. Un solo stride no describe esa secuencia, así que aplanar tiene que copiar.',
   },
   {
     expr: 'a.T.reshape(3, 2, 4)',

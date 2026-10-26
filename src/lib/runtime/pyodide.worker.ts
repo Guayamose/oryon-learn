@@ -8,6 +8,7 @@ import type { RunEvent, TestResult } from './types';
 
 type InMsg =
   | { type: 'init' }
+  | { type: 'preload'; code: string }
   | { type: 'run'; id: number; code: string; tests?: string; theme: 'light' | 'dark' }
   | { type: 'reset' };
 
@@ -118,6 +119,16 @@ ctx.onmessage = (ev: MessageEvent<InMsg>) => {
   const msg = ev.data;
   if (msg.type === 'init') {
     chain = chain.then(() => ensureBooted()).catch(() => undefined);
+  } else if (msg.type === 'preload') {
+    // precarga en segundo plano los paquetes que importará la celda (matplotlib tarda unos 6 s la primera vez)
+    chain = chain
+      .then(async () => {
+        await ensureBooted();
+        await loadImports(msg.code);
+        if (/matplotlib/.test(msg.code)) py.runPython('import os\nos.environ.setdefault("MPLBACKEND", "AGG")\nimport matplotlib.pyplot');
+        post({ type: 'status', state: 'ready' });
+      })
+      .catch(() => undefined);
   } else if (msg.type === 'run') {
     chain = chain.then(() => run(msg.id, msg.code, msg.tests, msg.theme));
   } else if (msg.type === 'reset') {

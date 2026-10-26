@@ -293,13 +293,34 @@ export default function HiddenStateNotebook() {
   const maxCount = s.counter - 1;
   const gaps = maxCount - shown.length;
   const countsText = counts.map((c) => (c === undefined ? '·' : String(c))).join(', ');
+  const lastRestart = s.history.map((h) => !!h.restart).lastIndexOf(true);
+  // contadores que proceden de un kernel anterior al último reinicio: no dicen nada del kernel actual
+  const fromOldKernel = order.some((id) => s.views[id]?.lastExec !== undefined && s.views[id].lastExec! < lastRestart);
+  // celdas cuyo texto cambió después de su última ejecución: el certificado de los contadores no se aplica
+  const anyEdited = order.some((id) => {
+    const t = s.views[id]?.lastExec;
+    return t !== undefined && (s.history[t] as ExecItem).version !== s.version[id];
+  });
+  const countsReading =
+    shown.length === 0
+      ? 'sin ejecutar'
+      : fromOldKernel
+        ? 'de un kernel anterior'
+        : !increasing
+          ? 'fuera de orden'
+          : gaps > 0
+            ? `${gaps} ejecución${gaps > 1 ? 'es' : ''} oculta${gaps > 1 ? 's' : ''}`
+            : shown.length < order.length
+              ? 'incompleta'
+              : anyEdited
+                ? 'sin huecos, pero con ediciones'
+                : 'limpia';
 
   const execLabel = (t: number) => {
     const h = s.history[t] as ExecItem;
     return `[${h.count}] celda ${CELL[h.cellId].label}${s.deleted.includes(h.cellId) ? ' (borrada)' : ''}`;
   };
 
-  const lastRestart = s.history.map((h) => !!h.restart).lastIndexOf(true);
   const visibleHistory = s.history.map((h, t) => ({ h, t })).filter(({ t }) => t > lastRestart);
 
   return (
@@ -329,8 +350,8 @@ export default function HiddenStateNotebook() {
           <Readout label="Contadores de arriba abajo" value={countsText} />
           <Readout
             label="Lectura de los contadores"
-            value={shown.length === 0 ? 'sin ejecutar' : !increasing ? 'fuera de orden' : gaps > 0 ? `${gaps} ejecución${gaps > 1 ? 'es' : ''} oculta${gaps > 1 ? 's' : ''}` : shown.length < order.length ? 'incompleta' : 'limpia'}
-            emphasis={!increasing || gaps > 0}
+            value={countsReading}
+            emphasis={shown.length > 0 && countsReading !== 'limpia' && countsReading !== 'incompleta'}
           />
           <Readout label="Salidas no reproducibles" value={String(staleCells.length)} color={staleCells.length ? C_STALE : undefined} emphasis={staleCells.length > 0} />
           {cleanFail ? (
@@ -347,7 +368,9 @@ export default function HiddenStateNotebook() {
                 text={
                   sameState
                     ? 'Las variables coinciden con una ejecución limpia, pero hay salidas en pantalla que no se reproducirían.'
-                    : 'El kernel guarda un estado que el texto del notebook no produce: estado oculto.'
+                    : Object.keys(s.env).length === 0
+                      ? 'La memoria del kernel está vacía, pero las salidas siguen en pantalla: las produjo un kernel anterior y nada lo indica.'
+                      : 'El kernel guarda un estado que el texto del notebook no produce: estado oculto.'
                 }
               />
             </Callout>

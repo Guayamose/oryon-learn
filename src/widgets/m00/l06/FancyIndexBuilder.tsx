@@ -41,14 +41,14 @@ interface Preset {
   ix: boolean;
 }
 const PRESETS: Record<string, Preset> = {
-  p1: { label: 'a[[0, 2], :, [1, 2]]: no adyacentes', slots: ['a02', 'all', 'a12'], ix: false },
-  p2: { label: 'a[:, [0, 2], [1, 2]]: adyacentes', slots: ['all', 'a02', 'a12'], ix: false },
-  p3: { label: 'a[0, :, [1, 2]]: el entero cuenta', slots: ['i0', 'all', 'a12'], ix: false },
-  p4: { label: 'a[[[0], [2]], :, [0, 1, 2]]: difusión 2D', slots: ['c02', 'all', 'a012'], ix: false },
-  p5: { label: 'np.ix_: producto cartesiano', slots: ['a02', 'all', 'a12'], ix: true },
-  p6: { label: 'a[1, 1:3, ::2]: solo básicos (vista)', slots: ['i1', 's13', 'st2'], ix: false },
-  p7: { label: 'a[[2, 0, 2]]: filas repetidas', slots: ['a202', 'all', 'all'], ix: false },
-  p8: { label: 'a[[[0, 1], [1, 2]], :, [0, 1, 2]]: error', slots: ['m', 'all', 'a012'], ix: false },
+  p1: { label: '1. Avanzados separados', slots: ['a02', 'all', 'a12'], ix: false },
+  p2: { label: '2. Avanzados juntos', slots: ['all', 'a02', 'a12'], ix: false },
+  p3: { label: '3. El entero cuenta', slots: ['i0', 'all', 'a12'], ix: false },
+  p4: { label: '4. Difusión 2D de índices', slots: ['c02', 'all', 'a012'], ix: false },
+  p5: { label: '5. Producto cartesiano (ix_)', slots: ['all', 'a02', 'a12'], ix: true },
+  p6: { label: '6. Solo básicos: una vista', slots: ['i1', 's13', 'st2'], ix: false },
+  p7: { label: '7. Filas repetidas', slots: ['a202', 'all', 'all'], ix: false },
+  p8: { label: '8. Formas incompatibles', slots: ['m', 'all', 'a012'], ix: false },
 };
 const DEFAULT = PRESETS.p1;
 
@@ -65,7 +65,8 @@ function toIx(spec: IndexSpec[]): IndexSpec[] {
     if (s.kind !== 'arr') return s;
     const j = arrAxes.indexOf(d);
     const shape = Array.from({ length: m }, (_, i) => (i === j ? s.shape[0] : 1));
-    return { ...s, shape, code: j === 0 ? `np.array(${s.code})[:, None]` : `np.array(${s.code})[None, :]` };
+    const sub = shape.map((_, i) => (i === j ? ':' : 'None')).join(', ');
+    return { ...s, shape, code: `np.array(${s.code})[${sub}]` };
   });
 }
 
@@ -253,8 +254,13 @@ export default function FancyIndexBuilder() {
     advText = res.advanced.map((d) => `eje ${d}: ${shapeStr((spec[d] as IndexSpec).kind === 'arr' ? (spec[d] as Extract<IndexSpec, { kind: 'arr' }>).shape : [])}`).join(' · ');
     ruleText = res.advanced.length === 1 ? 'un solo avanzado: B ocupa su sitio' : res.adjacent ? 'adyacentes: B ocupa su sitio' : 'no adyacentes: B va delante';
     if (rawSpec.some((s) => s.kind === 'int'))
-      note = 'El entero se trata como un índice avanzado de forma $()$: separa o une a los demás avanzados. Aquí deja $B$ delante, aunque «el eje 0 desaparezca».';
-    else if (ix && ixApplicable) note = 'Con `np.ix_` cada array ocupa su propio eje de $B$: se combinan todas las parejas (producto cartesiano), como al indexar eje a eje.';
+      note = res.adjacent
+        ? 'El entero se trata como un índice avanzado de forma $()$. Aquí está junto a los demás avanzados, así que $B$ ocupa su sitio.'
+        : 'El entero se trata como un índice avanzado de forma $()$ y queda separado de los demás avanzados: $B$ va delante, aunque «el eje del entero desaparezca».';
+    else if (ix && ixApplicable)
+      note = res.adjacent
+        ? 'Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$: se combinan todas las parejas (producto cartesiano).'
+        : 'Con los arrays orientados como hace `np.ix_`, cada uno ocupa su propio eje de $B$ y se combinan todas las parejas. Pero siguen separados por `:`, así que $B$ va delante; `a[np.ix_([0, 2], range(4), [1, 2])]`, con un array en cada eje, daría $(2, 4, 2)$.';
     else if (!res.adjacent) note = 'Los índices avanzados no están juntos: NumPy no sabe dónde poner los ejes de $B$ y los coloca al principio.';
     else note = 'Los índices avanzados están juntos: los ejes de $B$ sustituyen a los ejes indexados, en su sitio.';
   } else if (res.ok) note = 'Sin arrays de índices el resultado es una vista: comparte memoria con $a$.';
@@ -271,7 +277,7 @@ export default function FancyIndexBuilder() {
       );
     });
 
-  let hoverText = 'Pasa el puntero por una celda del resultado.';
+  let hoverText = 'Pasa el puntero (o toca) una celda del resultado.';
   if (res.ok && hover?.kind === 'res') {
     const pos = unravel(hover.flat, res.shape);
     const s = res.src[hover.flat];

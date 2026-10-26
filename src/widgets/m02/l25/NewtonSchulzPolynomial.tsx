@@ -255,6 +255,7 @@ export default function NewtonSchulzPolynomial() {
             { label: '$p(\\sigma)$', color: ROLE.w, kind: 'line' },
             { label: 'diagonal $p(\\sigma) = \\sigma$', color: 'var(--ink-3)', kind: 'dash' },
             { label: 'borde de la cuenca', color: ROLE.v, kind: 'dash' },
+            { label: 'escalera del $\\sigma$ de prueba', color: ROLE.u, kind: 'line' },
             { label: '$\\sigma_i$: del mayor (azul) al menor (naranja); hueco si es negativo', color: colorOf(4), kind: 'dot' },
           ]}
         />

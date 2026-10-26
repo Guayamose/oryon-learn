@@ -58,7 +58,8 @@ export default function SteepestDescentNorms() {
   const nF = Math.hypot(s1, s2);
   const dF: Vec2 = [s1 / nF, s2 / nF];
   const dS: Vec2 = [1, s2 > 1e-3 ? 1 : 0];
-  const dN: Vec2 = [1, s1 - s2 < 1e-3 ? 1 : 0];
+  // con σ₁ = σ₂ vale todo el lado del rombo; se marca su punto medio, que está en la bola nuclear
+  const dN: Vec2 = s1 - s2 < 1e-3 ? [0.5, 0.5] : [1, 0];
   const nucUnique = s1 - s2 >= 1e-3;
   const specUnique = s2 > 1e-3;
   // Schatten p: el dual es Schatten q, 1/p + 1/q = 1, y el maximizador es d_i ∝ σ_i^{q−1}
@@ -136,7 +137,7 @@ export default function SteepestDescentNorms() {
             <Arrow to={dN} color={C_N} width={2.25} />
             {showP && <Arrow to={dP} color={C_P} width={2} />}
             <PointMark at={dS} color={C_S} r={5} label="\mat{U}\mat{V}\T" labelOffset={[8, -14]} />
-            <PointMark at={dN} color={C_N} r={4.5} label="\vb{u}_1\vb{v}_1\T" labelOffset={[8, 14]} />
+            <PointMark at={dN} color={C_N} r={4.5} label="\vb{u}_1\vb{v}_1\T" labelOffset={[10, 26]} />
             <PointMark at={dF} color={C_F} r={4.5} />
             <Segment from={[0, 0]} to={g} color={C_G} width={1.5} dashed />
             <Draggable

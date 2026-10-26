@@ -200,7 +200,13 @@ export default function CellDependencyGraph() {
             </Callout>
           ) : edited !== null && mode === 'jupyter' ? (
             <Callout tone="warn">
-              <RichText text={`Jupyter no recalcula nada: ${staleCount} celda${staleCount === 1 ? '' : 's'} muestra${staleCount === 1 ? '' : 'n'} salidas que ya no corresponden al texto.`} />
+              <RichText
+                text={
+                  staleCount === 0
+                    ? 'Ninguna celda lee lo que escribe esta: la edición no deja nada obsoleto, salvo la propia celda hasta que la ejecutes.'
+                    : `Jupyter no recalcula nada: ${staleCount} celda${staleCount === 1 ? '' : 's'} queda${staleCount === 1 ? '' : 'n'} obsoleta${staleCount === 1 ? '' : 's'}, con un estado que ya no corresponde al texto, y nada lo marca en pantalla.`
+                }
+              />
             </Callout>
           ) : edited !== null && mode === 'marimo' ? (
             <Callout tone={staleCount === 0 ? 'good' : 'info'}>

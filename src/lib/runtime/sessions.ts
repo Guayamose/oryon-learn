@@ -24,7 +24,8 @@ export function getSession(runtime: Runtime): Session {
   return local;
 }
 
-export function warmupPyodide() {
+/** Precalienta Pyodide; si se pasa el código de una celda, precarga también sus paquetes. */
+export function warmupPyodide(code?: string) {
   pyodide ??= new PyodideSession();
-  pyodide.warmup();
+  pyodide.warmup(code);
 }

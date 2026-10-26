@@ -323,7 +323,7 @@ export function wignerTridiag(n: number, seed: number): Float64Array {
   const e = new Float64Array(Math.max(0, n - 1));
   for (let i = 0; i < n; i++) d[i] = Math.SQRT2 * r.normal();
   for (let k = 0; k < n - 1; k++) {
-    // χ_m con m = n−1−k grados de libertad: √(suma de m cuadrados gaussianos); para m grande, aproximación exacta vía Wilson-Hilferty no hace falta
+    // χ_m con m = n−1−k grados de libertad: √(suma de m cuadrados gaussianos) si m es pequeño; si no, χ²_m = 2·Gamma(m/2) exacta
     const m = n - 1 - k;
     let q = 0;
     if (m <= 40) {

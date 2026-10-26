@@ -121,7 +121,7 @@ export default function CodeCell(props: CodeCellProps) {
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          warmupPyodide();
+          warmupPyodide(props.code);
           if (truthy(props.autorun) && !ranRef.current) runRef.current();
           io.disconnect();
         }

@@ -12,13 +12,13 @@ import { DRIVERS, WHEELS, GPUS, ccStr, pickSass, driverVsRuntime, driverBranch, 
 
 type ScenarioKey = 'course' | 'pypi' | 'olddriver' | 'minor' | 'pascal' | 'blackwell' | 'volta' | 'dropped' | 'nogpu';
 const SCENARIOS: Record<ScenarioKey, { label: string; driver: string; wheel: string; gpu: string }> = {
-  pypi: { label: 'uv add torch sin índice, en Windows', driver: '596', wheel: 'cpu', gpu: '4060' },
+  pypi: { label: 'uv add torch en Windows', driver: '596', wheel: 'cpu', gpu: '4060' },
   course: { label: 'El portátil del curso', driver: '596', wheel: 'cu128', gpu: '4060' },
-  olddriver: { label: 'Driver de CUDA 12.6 con cu130', driver: '560', wheel: 'cu130', gpu: '4060' },
+  olddriver: { label: 'Driver CUDA 12.6 y cu130', driver: '560', wheel: 'cu130', gpu: '4060' },
   minor: { label: 'Driver 12.0 con cu128', driver: '527', wheel: 'cu128', gpu: '3090' },
   pascal: { label: 'GTX 1080 con cu128', driver: '576', wheel: 'cu128', gpu: '1080' },
   blackwell: { label: 'RTX 5090 con cu126', driver: '596', wheel: 'cu126', gpu: '5090' },
-  volta: { label: 'V100 con cu128: is_available() es True', driver: '576', wheel: 'cu128', gpu: 'v100' },
+  volta: { label: 'V100 con cu128', driver: '576', wheel: 'cu128', gpu: 'v100' },
   dropped: { label: 'V100 con el driver 596', driver: '596', wheel: 'cu126', gpu: 'v100' },
   nogpu: { label: 'Portátil sin GPU NVIDIA', driver: '596', wheel: 'cu128', gpu: 'none' },
 };

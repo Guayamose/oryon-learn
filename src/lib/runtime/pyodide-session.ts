@@ -35,9 +35,15 @@ export class PyodideSession implements Session {
     return w;
   }
 
-  /** Arranca Python en segundo plano (por ejemplo, cuando la celda entra en pantalla). */
-  warmup() {
-    this.ensureWorker();
+  private preloaded = new Set<string>();
+
+  /** Arranca Python en segundo plano (por ejemplo, cuando la celda entra en pantalla) y precarga sus importaciones. */
+  warmup(code?: string) {
+    const w = this.ensureWorker();
+    if (code && !this.preloaded.has(code)) {
+      this.preloaded.add(code);
+      w.postMessage({ type: 'preload', code });
+    }
   }
 
   run(req: RunRequest): Promise<RunOutcome> {

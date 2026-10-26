@@ -19,6 +19,12 @@ const py = await loadPyodide({ indexURL, stdout: () => {}, stderr: () => {} });
 const allCode = plan.map((it) => [it.code, it.starter, it.tests, it.solution].filter(Boolean).join('\n')).join('\n');
 await py.loadPackagesFromImports(allCode, { messageCallback: () => {} });
 
+// la primera importación de matplotlib tarda unos 6 s en Pyodide (fuentes, caché): se hace antes de medir las celdas,
+// igual que en el navegador, donde la sesión se precalienta al acercarse a la primera celda
+if (/matplotlib/.test(allCode)) {
+  await py.runPythonAsync('import os\nos.environ["MPLBACKEND"] = "AGG"\nimport matplotlib.pyplot as _plt\n_plt.figure(); _plt.close("all")');
+}
+
 py.runPython(`
 import os, sys, io, time, json, traceback, contextlib
 os.environ["MPLBACKEND"] = "AGG"
