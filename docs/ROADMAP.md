@@ -29,6 +29,17 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 3. Corrección de los hallazgos y nueva comprobación.
 4. `status: completa` cuando todo pasa.
 
+## Bucle de producción (autónomo)
+
+Cada ciclo del bucle hace lo siguiente:
+
+1. `node scripts/production/next-batch.mjs --status` para ver el estado.
+2. Si hay un flujo de producción en marcha, esperar a que termine.
+3. Si ha terminado: `node scripts/qa/check-all.mjs <módulo>` para confirmar 0 errores; commit de las lecciones `completa` y sus widgets (con la identidad del usuario, sin coautoría).
+4. Si se cortó por el límite de uso del plan: reanudar el mismo flujo (`resumeFromRunId`) cuando se reinicie el límite. Los autores continúan desde sus borradores.
+5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args; el flujo es `scripts/production/lesson-production.workflow.js` (autor, tres revisiones independientes, corrección).
+6. Actualizar el registro de esta hoja de ruta.
+
 ## Cómo arrancar
 
 ```
