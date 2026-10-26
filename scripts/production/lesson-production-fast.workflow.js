@@ -94,8 +94,11 @@ const results = await pipeline(
   lessons,
   // l.authorModel permite elegir el modelo del autor por lección (por ejemplo 'sonnet' en pruebas A/B);
   // el revisor usa siempre el modelo principal de la sesión
+  // l.skipAuthor: el autor ya terminó en una ejecución anterior (por ejemplo antes de una pausa): pasa directo al revisor
   (l) =>
-    agent(authorPrompt(l), {
+    l.skipAuthor
+      ? Promise.resolve({ lesson: l.id, widgets: [], checkErrors: -1, notes: 'El autor terminó la lección en una ejecución anterior (antes de una pausa); revísala tal como está en disco.', kitIssues: '' })
+      : agent(authorPrompt(l), {
       label: `autor${l.authorModel ? `-${l.authorModel}` : ''}:${l.id}`,
       phase: 'Autoría',
       schema: AUTHOR,
