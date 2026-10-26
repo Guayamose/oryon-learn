@@ -265,8 +265,13 @@ let python = null;
 if (!flag('no-python')) {
   const py = process.platform === 'win32' ? join(ROOT, '.venv', 'Scripts', 'python.exe') : join(ROOT, '.venv', 'bin', 'python');
   const runLocal = flag('local');
-  const plan = items.filter((it) => (it.kind === 'cell' ? !it.noTest : true)).map((it) => ({ ...it, skip: it.runtime === 'local' && !runLocal }));
+  // Cada runtime tiene su propia sesión, como en el navegador: lo de Pyodide se ejecuta en Pyodide real
+  // (sin BLAS, un hilo, reloj grueso) y lo local en el Python del laboratorio.
+  const base = items.filter((it) => (it.kind === 'cell' ? !it.noTest : true));
+  const planPyodide = base.map((it) => ({ ...it, skip: it.runtime !== 'pyodide' }));
+  const plan = base.map((it) => ({ ...it, skip: it.runtime !== 'local' || !runLocal }));
   writeFileSync(join(outDir, 'plan.json'), JSON.stringify(plan));
+  writeFileSync(join(outDir, 'plan-pyodide.json'), JSON.stringify(planPyodide));
   const runner = `
 import json, sys, time, traceback, os, io, contextlib
 os.environ["MPLBACKEND"] = "Agg"
@@ -315,21 +320,36 @@ for i, it in enumerate(plan):
 print(json.dumps(res))
 `;
   writeFileSync(join(outDir, 'runner.py'), runner);
-  if (!existsSync(py)) W('no existe .venv: no se ejecuta el código');
-  else if (plan.length) {
-    const r = spawnSync(py, [join(outDir, 'runner.py'), join(outDir, 'plan.json')], { cwd: outDir, encoding: 'utf8', timeout: 20 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
-    if (r.status !== 0) E(`el ejecutor de Python falló: ${(r.stderr || '').slice(-800)}`);
-    else {
-      try {
-        python = JSON.parse(r.stdout.trim().split('\n').pop());
-      } catch {
-        E(`salida del ejecutor no válida: ${r.stdout.slice(-400)}`);
-      }
+  const parseOut = (r, who) => {
+    if (r.status !== 0) {
+      E(`el ejecutor de ${who} falló: ${(r.stderr || r.stdout || '').slice(-800)}`);
+      return [];
     }
+    try {
+      return JSON.parse(r.stdout.trim().split('\n').pop());
+    } catch {
+      E(`salida del ejecutor de ${who} no válida: ${r.stdout.slice(-400)}`);
+      return [];
+    }
+  };
+  const merged = base.map((_, i) => ({ i, skipped: true }));
+  if (planPyodide.some((x) => !x.skip)) {
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'qa', 'pyodide-runner.mjs'), join(outDir, 'plan-pyodide.json')], { cwd: ROOT, encoding: 'utf8', timeout: 20 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+    for (const x of parseOut(r, 'Pyodide')) if (!x.skipped) merged[x.i] = { ...x, runtime: 'Pyodide' };
+  }
+  if (plan.some((x) => !x.skip)) {
+    if (!existsSync(py)) W('no existe .venv: no se ejecutan las celdas runtime=local');
+    else {
+      const r = spawnSync(py, [join(outDir, 'runner.py'), join(outDir, 'plan.json')], { cwd: outDir, encoding: 'utf8', timeout: 20 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+      for (const x of parseOut(r, 'Python local')) if (!x.skipped) merged[x.i] = { ...x, runtime: 'local' };
+    }
+  }
+  python = merged;
+  {
     for (const x of python ?? []) {
       if (x.skipped) continue;
-      if (x.kind === 'cell' && !x.ok) E(`celda ${x.i} (línea ${x.line}) falla:\n${x.error}`);
-      if (x.kind === 'cell' && x.ok && x.secs > 8) W(`celda ${x.i} (línea ${x.line}) tarda ${x.secs}s en CPython (en Pyodide será más lenta)`);
+      if (x.kind === 'cell' && !x.ok) E(`celda ${x.i} (línea ${x.line}, ${x.runtime}) falla:\n${x.error}`);
+      if (x.kind === 'cell' && x.ok && x.runtime === 'Pyodide' && x.secs > 5) W(`celda ${x.i} (línea ${x.line}) tarda ${x.secs}s en Pyodide (objetivo: menos de 5 s)`);
       if (x.kind === 'exercise') {
         if (x.solution.total === 0) E(`ejercicio ${x.id}: los tests no definen ninguna función test_*`);
         else if (x.solution.passed !== x.solution.total) E(`ejercicio ${x.id}: la solución no pasa los tests: ${JSON.stringify(x.solution.fails)}`);

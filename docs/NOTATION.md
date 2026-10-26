@@ -36,6 +36,21 @@ Una sola notación en toda la plataforma. Si una lección necesita un símbolo q
 | Funciones de activación | | `\softmax \relu \sigmoid` | $\softmax(\vb{z})$ |
 | Épsilon | variante | `\eps` | $\eps > 0$ |
 
+## Álgebra lineal: bases, coordenadas y aplicaciones
+
+| Objeto | Notación | Nota |
+|---|---|---|
+| Producto escalar en $\R^n$ | $\vb{x}\T\vb{y}$ o $\inner{\vb{x}}{\vb{y}}$ | $\inner{\cdot}{\cdot}$ para productos internos generales |
+| Coordenadas de $\vb{v}$ en la base $\mathcal{B}$ | $[\vb{v}]_{\mathcal{B}}$ | vector columna |
+| Matriz de $T: V \to W$ de la base $\mathcal{B}$ a la $\mathcal{C}$ | $[T]_{\mathcal{C} \leftarrow \mathcal{B}}$ | de modo que $[T\vb{v}]_{\mathcal{C}} = [T]_{\mathcal{C} \leftarrow \mathcal{B}} [\vb{v}]_{\mathcal{B}}$ |
+| Aplicaciones lineales de $V$ en $W$ | $\mathcal{L}(V, W)$ | |
+| Identidad | $\operatorname{id}_V$, $\mat{I}_n$ | |
+| Polinomios de grado $\le n$ | $\mathcal{P}_n$ | dimensión $n + 1$ |
+| Fila $i$ de $\mat{A}$ como vector columna | $\tilde{\vb{a}}_i$ | $\mat{A} = [\tilde{\vb{a}}_1 \cdots \tilde{\vb{a}}_m]\T$ |
+| Columna $j$ de $\mat{A}$ | $\vb{a}_j$ | |
+| Movimientos rígidos | $SE(2)$, $SE(3)$ | rotación más traslación |
+| Dimensiones de una capa | $d_{\text{in}}$, $d_{\text{out}}$ | $\mat{W} \in \R^{d_{\text{out}} \times d_{\text{in}}}$ |
+
 ## Convenciones de ML (se mantienen en todos los módulos)
 
 - Datos: $n$ ejemplos, $d$ características. Matriz de diseño $\mat{X} \in \R^{n \times d}$ con un ejemplo por fila; $\vb{x}_i \in \R^d$ es la fila $i$ como vector columna.

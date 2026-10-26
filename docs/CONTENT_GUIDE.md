@@ -57,6 +57,10 @@ Extensión orientativa: 3000 a 6000 palabras de texto, más interactivos, códig
 - Usa siempre las macros de [NOTATION.md](NOTATION.md): `\vb{x}`, `\mat{A}`, `\T`, `\R`, `\norm{}`, `\E`, `\Pr`, `\grad`, `\argmin`...
 - Ecuaciones alineadas: `\begin{aligned} ... \end{aligned}` dentro de `$$`.
 
+### Regla crítica: edita el LaTeX solo con las herramientas de edición
+
+Nunca escribas ni modifiques MDX o widgets con LaTeX mediante `sed`, heredocs de la shell o `echo`: la shell puede convertir `\\` en `\` y romper fórmulas sin avisar. Usa siempre las herramientas de edición y escritura de ficheros.
+
 ### Regla crítica: barras invertidas dentro de `{...}`
 
 Dentro de expresiones JavaScript en atributos MDX (`options={[...]}`, `steps={[...]}`), las cadenas normales pierden las barras invertidas. **Toda cadena con LaTeX dentro de `{...}` se escribe con `String.raw`**:
@@ -196,7 +200,7 @@ node scripts/qa/check-lesson.mjs m02-l09
 Hace, y debe pasar sin errores:
 
 1. Validación del MDX: frontmatter, `<Concept>` de todos los conceptos del diseño, `String.raw`, ids de ejercicios únicos, ausencia de guiones largos, imports de widgets existentes.
-2. Ejecución de todas las celdas Pyodide en orden con el Python del laboratorio (y las `runtime=local` con `--local`).
+2. Ejecución de todas las celdas en orden en su propio runtime: las de navegador en **Pyodide real** (sin BLAS, un solo hilo, reloj de baja resolución: lo que funcione o tarde en el portátil puede comportarse distinto aquí) y las `runtime=local` en el Python del laboratorio con `--local`. Las afirmaciones de rendimiento del texto deben ser ciertas en el runtime de la celda que las demuestra.
 3. Ejercicios de código: la solución pasa los tests y el código inicial no.
 4. Compilación y capturas de la página (claro, oscuro, móvil) con detección de errores de consola, fórmulas KaTeX con error y referencias rotas. Las capturas quedan en `.reports/shots/`: **ábrelas y revísalas**; los interactivos 3D se revisan con `node scripts/qa/shot.mjs <ruta> --selector "<selector>"` porque la captura de página completa no dibuja WebGL.
 
