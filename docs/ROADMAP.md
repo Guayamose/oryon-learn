@@ -24,10 +24,11 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 
 ## Proceso de producción de una lección
 
-1. Autor: escribe el MDX y los widgets siguiendo `docs/CONTENT_GUIDE.md`; `node scripts/qa/check-lesson.mjs <id>` sin errores; revisa capturas.
-2. Revisión en paralelo con tres enfoques: corrección matemática, pedagogía y cobertura, calidad visual e interactiva.
-3. Corrección de los hallazgos y nueva comprobación.
-4. `status: completa` cuando todo pasa.
+1. Autor (esfuerzo alto): escribe el MDX y los widgets siguiendo `docs/CONTENT_GUIDE.md`; `node scripts/qa/check-lesson.mjs <id>` sin errores; revisa capturas.
+2. Revisor independiente (esfuerzo alto): comprueba matemáticas (recalculando con Python), pedagogía y cobertura, y calidad visual; corrige él mismo y vuelve a comprobar.
+3. `status: completa` cuando todo pasa.
+
+Decisión del usuario (2026-10-26): de tres revisiones a un revisor que corrige, para reducir el coste por lección de unos 1,5 M a unos 0,8 a 0,9 M de tokens. Las lecciones m02-l01 a l03 se hicieron con tres revisiones.
 
 ## Bucle de producción (autónomo)
 
@@ -37,7 +38,7 @@ Cada ciclo del bucle hace lo siguiente:
 2. Si hay un flujo de producción en marcha, esperar a que termine.
 3. Si ha terminado: `node scripts/qa/check-all.mjs <módulo>` para confirmar 0 errores; commit de las lecciones `completa` y sus widgets (con la identidad del usuario, sin coautoría).
 4. Si se cortó por el límite de uso del plan: reanudar el mismo flujo (`resumeFromRunId`) cuando se reinicie el límite. Los autores continúan desde sus borradores.
-5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args; el flujo es `scripts/production/lesson-production.workflow.js` (autor, tres revisiones independientes, corrección).
+5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args; el flujo es `scripts/production/lesson-production-fast.workflow.js` (autor y un revisor independiente que corrige). El flujo de tres revisiones (`lesson-production.workflow.js`) queda para lecciones que lo necesiten.
 6. Actualizar el registro de esta hoja de ruta.
 
 ## Cómo arrancar
@@ -54,3 +55,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-25: plataforma base, kit de interactivos, guías, comprobador. Diseño del temario interrumpido por límite de sesión del plan y relanzado a las 14:00.
 - 2026-10-25 14:45: segundo corte por límite de sesión del plan (reinicio 18:50). Relanzado a las 20:41: lecciones piloto m02-l01 a l03 continúan desde sus borradores.
 - 2026-10-26 01:00: piloto l01 a l03 completo (45 a 58 correcciones por lección). QA con Pyodide real. Lote l04 a l09 lanzado. Coste medido: unos 1,5 M de tokens por lección.
+- 2026-10-26 05:05: proceso de producción cambiado a autor + un revisor que corrige. Lote m02 l04 a l09 relanzado con el nuevo proceso.

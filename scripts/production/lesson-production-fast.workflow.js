@@ -1,0 +1,103 @@
+export const meta = {
+  name: 'lesson-production-fast',
+  description: 'Escribe lecciones de Atlas (MDX + interactivos) y las revisa y corrige con un único revisor independiente',
+  phases: [
+    { title: 'Autoría', detail: 'un agente por lección escribe MDX e interactivos y pasa el comprobador' },
+    { title: 'Revisión y corrección', detail: 'un revisor independiente comprueba matemáticas, pedagogía y visual y corrige' },
+  ],
+}
+
+// args: { lessons: [{ id, module, file, moduleSlugPath, title, order, slug }] }
+const lessons = args.lessons
+
+const ROOT = 'C:\\Users\\Rafa Pradillo\\Desktop\\proyecto_web'
+const common = `Trabajas en el repositorio ${ROOT} (Atlas: plataforma web personal de aprendizaje, un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas como su propio GPT o AlphaZero).
+Escribe en español correcto con tildes. Prohibido el guion largo y el semilargo (— –) en cualquier texto.
+No ejecutes git. No modifiques ficheros fuera de los que te corresponden. El servidor de desarrollo ya está en marcha en http://localhost:4321: no lo pares ni arranques otro. El Python del laboratorio está en .venv\\Scripts\\python.exe (numpy, scipy, sympy, pandas, scikit-learn, matplotlib, torch con CUDA...): úsalo para verificar cálculos.
+Eficiencia: el presupuesto de uso es limitado. Lee cada guía una sola vez, no releas la lección entera varias veces (usa lecturas por rangos y Grep), y para mirar interactivos usa capturas de la figura concreta (--selector) en lugar de capturas de página completa repetidas.`
+
+const AUTHOR = {
+  type: 'object',
+  properties: {
+    lesson: { type: 'string' },
+    widgets: { type: 'array', items: { type: 'string' } },
+    checkErrors: { type: 'number' },
+    notes: { type: 'string' },
+    kitIssues: { type: 'string' },
+  },
+  required: ['lesson', 'widgets', 'checkErrors', 'notes', 'kitIssues'],
+}
+
+const REVIEW = {
+  type: 'object',
+  properties: {
+    lesson: { type: 'string' },
+    status: { type: 'string', enum: ['completa', 'revision'] },
+    checkErrors: { type: 'number' },
+    found: { type: 'number' },
+    fixed: { type: 'number' },
+    critical: { type: 'string' },
+    notes: { type: 'string' },
+    kitIssues: { type: 'string' },
+  },
+  required: ['lesson', 'status', 'checkErrors', 'found', 'fixed', 'critical', 'notes', 'kitIssues'],
+}
+
+const files = (l) => {
+  const nn = String(l.order).padStart(2, '0')
+  return { mdx: `src/content/lessons/${l.module}/l${nn}-${l.slug}.mdx`, widgets: `src/widgets/${l.module}/l${nn}/`, url: `/${l.moduleSlugPath}/${nn}-${l.slug}/` }
+}
+
+const authorPrompt = (l) => {
+  const f = files(l)
+  return `${common}
+
+Tu tarea: escribir la lección ${l.id} "${l.title}" con calidad de publicación (Distill.pub + Brilliant; el usuario exige una calidad absurdamente alta en lo visual, la comprensión y la interactividad).
+
+Lee primero, una vez: docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md, docs/DESIGN_SYSTEM.md y la sección 1 de docs/CURRICULUM_GUIDE.md. Lee el diseño de tu lección en src/content/modules/${l.file} (la entrada con id ${l.id}) y, como contexto, los títulos y conceptos del resto de lecciones del módulo. Si te ayuda, mira como referencia de calidad una lección ya completa del mismo módulo o de src/content/lessons/m02 y alguno de sus widgets (solo lo necesario).
+
+Entregables (solo estos ficheros):
+1. ${f.mdx} con frontmatter lesson: ${l.id} y status: revision.
+2. Todos los interactivos del diseño en ${f.widgets} (un .tsx por interactivo; utilidades en ${f.widgets}lib.ts si hacen falta).
+
+Si ya existen el MDX o widgets de una ejecución anterior que se interrumpió, continúa desde ellos: complétalos y corrígelos en lugar de empezar de cero.
+Si el kit (src/widgets/kit) tiene un fallo o le falta algo, no lo modifiques: impleméntalo dentro de tu carpeta y descríbelo en kitIssues.
+
+Proceso:
+a) Planifica el arco completo y cada interactivo: qué pregunta responde, qué manipula el usuario, qué descubre, qué lecturas en vivo muestra.
+b) Escribe widgets y MDX. Profundidad de especialista, rigor total, intuición visual primero, código desde cero y luego librerías, ejercicios exigentes con feedback por opción.
+c) Ejecuta node scripts/qa/check-lesson.mjs ${l.id} (añade --local si hay celdas runtime=local) y corrige hasta 0 errores.
+d) Revisa las capturas de cada figura (node scripts/qa/shot.mjs ${f.url.slice(1)} --selector "figure:nth-of-type(N)", en claro y con --theme dark) y la de móvil que genera el comprobador. Corrige solapes, textos cortados y proporciones.
+e) Verifica numéricamente con Python las respuestas de los ejercicios y los resultados que afirma el texto.
+
+Devuelve el resumen estructurado (notes: decisiones relevantes, en 3 a 6 frases).`
+}
+
+const reviewPrompt = (l, author) => {
+  const f = files(l)
+  return `${common}
+
+Eres el revisor independiente y responsable final de la lección ${l.id} ("${l.title}"): ${f.mdx} y sus widgets en ${f.widgets}. No la has escrito tú. Notas del autor: ${author?.notes ?? '(sin notas)'}.
+Conoces las guías del proyecto (docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md); consúltalas solo si lo necesitas. El diseño de la lección está en src/content/modules/${l.file} (entrada ${l.id}).
+
+Revisa con tres miradas, en este orden, y CORRIGE TÚ MISMO cada problema real que encuentres (solo puedes modificar ${f.mdx} y los ficheros de ${f.widgets}):
+1. Matemáticas (implacable, nivel catedrático): definiciones, hipótesis de los teoremas, cada paso de demostraciones y derivaciones, signos, índices, dimensiones, afirmaciones factuales e históricas, respuestas de los ejercicios numéricos (recalcúlalas con Python), opciones y notas de los tests, pasos de las demostraciones guiadas, soluciones y tests de los ejercicios de código, y que lo que dibujan los widgets sea correcto (lee su código).
+2. Pedagogía: cobertura completa del diseño (objetivos, conceptos, recorrido, interactivos, laboratorios, ejercicios, errores típicos), profundidad de especialista, claridad, intuición antes del formalismo, ejercicios exigentes con feedback por opción, sin relleno, estilo (sin guiones largos, términos en inglés la primera vez).
+3. Visual e interacción: capturas de cada figura en claro y oscuro (node scripts/qa/shot.mjs ${f.url.slice(1)} --selector "figure:nth-of-type(N)" y con --theme dark) y la de móvil a 390 px (--width 390 --height 844 --full); busca solapes, textos cortados, colores incoherentes con el texto, leyendas que faltan, estados iniciales poco instructivos y desbordes.
+
+Después de corregir, ejecuta node scripts/qa/check-lesson.mjs ${l.id} (con --local si hay celdas runtime=local) hasta 0 errores. Si la lección queda a la altura de una publicación de referencia, cambia el frontmatter a status: completa; si queda algo pendiente que no puedas resolver, deja status: revision y explícalo.
+
+Devuelve el resumen estructurado: found (problemas reales encontrados), fixed (corregidos), critical (los más graves que encontraste, en una o dos frases), notes y kitIssues (fallos del kit o de la plataforma fuera de tu alcance).`
+}
+
+const results = await pipeline(
+  lessons,
+  (l) => agent(authorPrompt(l), { label: `autor:${l.id}`, phase: 'Autoría', schema: AUTHOR, effort: 'high' }),
+  (author, l) =>
+    agent(reviewPrompt(l, author), { label: `revisión:${l.id}`, phase: 'Revisión y corrección', schema: REVIEW, effort: 'high' }).then((review) => ({
+      lesson: l.id,
+      author,
+      review,
+    })),
+)
+return results
