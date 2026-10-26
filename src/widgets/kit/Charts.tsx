@@ -3,6 +3,7 @@ import { scaleLinear, scaleLog, scaleBand, type ScaleLinear, type ScaleLogarithm
 import { line as d3line, area as d3area, curveMonotoneX, curveLinear } from 'd3-shape';
 import { bin as d3bin, extent as d3extent } from 'd3-array';
 import { Legend } from './Widget';
+import { RichText } from '@/components/math/Tex';
 import styles from './kit.module.css';
 
 /*
@@ -203,7 +204,7 @@ export function LineChart({ series, x, y, height = 280, marker, endDots = true, 
           {colored.map((s) => (
             <div key={s.name} className={styles.ttRow}>
               <span className={styles.swatch} style={{ background: s.color }} />
-              {s.name}: {(y?.format ?? defaultFmt)(nearest(s, hx)[1])}
+              <RichText text={s.name} />: {(y?.format ?? defaultFmt)(nearest(s, hx)[1])}
             </div>
           ))}
         </div>

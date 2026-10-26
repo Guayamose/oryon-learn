@@ -101,7 +101,9 @@ for (const path of paths.length ? paths : ['/']) {
       overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
       title: document.title,
     }));
-    const slug = (path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'home') + (selector ? '-sel' : '');
+    // con --selector el nombre incluye el selector: capturas de figuras distintas no se pisan
+    const selTag = selector ? `-sel-${selector.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '')}` : '';
+    const slug = (path.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'home') + selTag;
     const file = join(outDir, `${slug}-${theme}-${width}.png`);
     if (selector) {
       const el = await page.$(selector);
