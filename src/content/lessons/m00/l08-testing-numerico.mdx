@@ -1,0 +1,1152 @@
+---
+lesson: m00-l08
+status: completa
+---
+
+import ToleranceZone from '@/widgets/m00/l08/ToleranceZone';
+import HypothesisShrink from '@/widgets/m00/l08/HypothesisShrink';
+import BugHunt from '@/widgets/m00/l08/BugHunt';
+
+## Motivación: el bug que no lanza excepciones
+
+Un error de sintaxis se ve. Un índice fuera de rango lanza una excepción. Pero el error típico del código numérico no hace ninguna de las dos cosas: devuelve números de la forma correcta, del tamaño correcto y con un aspecto perfectamente razonable. Están mal, y nada lo dice.
+
+El caso más citado es el de Geoffrey Chang, cristalógrafo del Scripps Research Institute. En 2006 retiró cinco artículos, tres de ellos en *Science*, publicados entre 2001 y 2005: un programa de análisis escrito en el propio laboratorio intercambiaba dos columnas de datos, lo que invertía el mapa de densidad electrónica del que salían las estructuras de las proteínas (G. Miller, «A Scientist's Nightmare: Software Problem Leads to Five Retractions», *Science* 314, 2006). El programa no fallaba. Producía estructuras coherentes que pasaron la revisión por pares y que otros grupos usaron durante años, hasta que otro laboratorio publicó la estructura de una proteína homóloga y resultó incompatible con las suyas.
+
+En aprendizaje automático el problema es aún más traicionero, porque el entrenamiento compensa: una red con una softmax mal normalizada, una máscara de atención desplazada una posición o una pérdida que difunde formas sin querer sigue aprendiendo algo, y la curva de pérdida baja. Mira este ejemplo:
+
+```python run title="Un bug que pasa los tests ingenuos"
+import numpy as np
+
+def softmax_filas(X):
+    """Softmax de cada fila de X (una fila = los logits de un ejemplo)."""
+    E = np.exp(X - X.max(axis=1, keepdims=True))
+    return E / E.sum(axis=0, keepdims=True)        # bug: debería ser axis=1
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(4, 4))
+P = softmax_filas(X)
+
+print("forma correcta:              ", P.shape == X.shape)
+print("valores en [0, 1]:           ", bool(((P >= 0) & (P <= 1)).all()))
+print("suma total = número de filas:", bool(np.isclose(P.sum(), X.shape[0])))
+
+def softmax_referencia(fila):          # una fila con un bucle: lenta, pero obviamente correcta
+    e = [np.exp(v) for v in fila]
+    s = sum(e)
+    return [v / s for v in e]
+
+R = np.array([softmax_referencia(fila) for fila in X])
+print("\nerror máximo frente a la referencia:", np.abs(P - R).max())
+print("suma de cada fila:", P.sum(axis=1))
+```
+
+Los tres primeros controles son los que uno escribe con prisa, y los tres pasan: la forma es la buena, todos los valores son probabilidades y la suma total es la esperada (porque la matriz es cuadrada y normalizar columnas también reparte una unidad de masa por columna). Solo la comparación con una implementación obvia, fila a fila, delata un error del orden de 0.2. Esta lección construye una estrategia de testing pensada para código numérico, que tiene tres problemas propios:
+
+1. **No hay igualdad exacta.** Dos implementaciones correctas de la misma fórmula dan resultados distintos en los últimos bits. Hace falta una igualdad aproximada con tolerancias justificadas, ni tan estrictas que fallen con el redondeo ni tan laxas que acepten bugs.
+2. **A menudo no hay oráculo.** Si supieras el resultado exacto no necesitarías el programa. Hay que fabricar oráculos parciales: implementaciones de referencia, casos con solución cerrada y relaciones que deben cumplirse aunque no se conozca el resultado.
+3. **Los fallos viven en los extremos.** Desbordamientos, ceros, arrays vacíos, valores repetidos: casi nunca aparecen con `rng.normal`. Hay que generar entradas que los busquen a propósito.
+
+## pytest en serio
+
+pytest es la herramienta estándar de testing en Python. Su modelo es sencillo: un test es una función cuyo nombre empieza por `test_` y que falla si lanza una excepción, normalmente un `AssertionError`.
+
+- **Descubrimiento.** `pytest` recorre los directorios indicados (o los de `testpaths` en la configuración) y recoge los ficheros `test_*.py` o `*_test.py`; dentro de ellos, las funciones `test_*` y los métodos `test_*` de las clases `Test*` sin `__init__`.
+- **Aserciones.** Basta un `assert` normal. pytest reescribe las aserciones al importar el módulo de test y, cuando una falla, muestra los valores intermedios de la expresión. No hace falta `self.assertEqual`.
+- **Excepciones y avisos esperados.** `with pytest.raises(ValueError, match="forma"):` y `with pytest.warns(RuntimeWarning):` fallan si el bloque *no* lanza lo esperado.
+
+Las tres piezas que convierten un montón de funciones en una batería mantenible son las fixtures, la parametrización y las marcas.
+
+<Definition title="Fixtures y parametrización">
+Una **fixture** es una función decorada con `@pytest.fixture` que prepara un recurso (datos, un generador aleatorio, un directorio temporal, un modelo cargado). Un test la pide **declarando un argumento con su nombre**, y pytest la resuelve por inyección de dependencias: calcula la fixture, y antes las fixtures que ella pida, y pasa el valor. Si la fixture usa `yield` en lugar de `return`, el código posterior al `yield` se ejecuta como limpieza al terminar. Su **alcance** (`scope`) decide cuánto se reutiliza el valor: `"function"` (por defecto, uno nuevo por test), `"class"`, `"module"`, `"package"` o `"session"` (uno para toda la ejecución).
+
+La **parametrización**, `@pytest.mark.parametrize("nombres", valores)`, genera un test por cada valor de la lista, con un identificador propio. Apilar varios decoradores genera el producto cartesiano de las listas.
+
+Estas dos herramientas, junto con las marcas y el fichero `conftest.py`, son lo que llamamos <Concept id="m00.pytest-fixtures-parametrization">fixtures y parametrización de pytest</Concept>.
+</Definition>
+
+Las dos son <Ref to="m00.decorators">decoradores</Ref> en el sentido de la lección 3: `parametrize` no ejecuta nada, solo deja anotada la función para que el recolector genere los casos. La mejor forma de perderles el respeto es escribirlos. Este es un ejecutor mínimo con fixtures inyectadas por nombre, fixtures con `yield` y parametrización apilable:
+
+```python run title="Un mini pytest desde cero"
+import inspect
+
+FIXTURES = {}
+
+def fixture(fn):
+    """Registra una fixture: se inyecta en los tests que tengan un argumento con su nombre."""
+    FIXTURES[fn.__name__] = fn
+    return fn
+
+def parametrize(nombres, valores):
+    """Como pytest.mark.parametrize: guarda los casos en un atributo de la función."""
+    nombres = [n.strip() for n in nombres.split(",")]
+    def decorador(fn):
+        previos = getattr(fn, "_casos", [{}])
+        nuevos = [dict(zip(nombres, v if len(nombres) > 1 else (v,))) for v in valores]
+        fn._casos = [{**p, **n} for p in previos for n in nuevos]    # apilar = producto cartesiano
+        return fn
+    return decorador
+
+def resolver(nombre, cache, pendientes):
+    """Valor de una fixture, resolviendo antes las fixtures de las que depende."""
+    if nombre not in cache:
+        fn = FIXTURES[nombre]
+        args = {p: resolver(p, cache, pendientes) for p in inspect.signature(fn).parameters}
+        valor = fn(**args)
+        if inspect.isgenerator(valor):          # fixture con yield: lo que sigue al yield es la limpieza
+            pendientes.append(valor)
+            valor = next(valor)
+        cache[nombre] = valor
+    return cache[nombre]
+
+def ejecutar(espacio):
+    resultados = []
+    for nombre, fn in list(espacio.items()):
+        if not (nombre.startswith("test_") and callable(fn)):
+            continue
+        for caso in getattr(fn, "_casos", [{}]):
+            ident = nombre + (f"[{'-'.join(map(str, caso.values()))}]" if caso else "")
+            cache, pendientes = {}, []             # alcance «function»: fixtures nuevas en cada caso
+            try:
+                args = {p: caso[p] if p in caso else resolver(p, cache, pendientes)
+                        for p in inspect.signature(fn).parameters}
+                fn(**args)
+                resultados.append(("PASA", ident, ""))
+            except AssertionError as e:
+                resultados.append(("FALLA", ident, str(e)))
+            except Exception as e:
+                resultados.append(("ERROR", ident, f"{type(e).__name__}: {e}"))
+            finally:
+                for gen in reversed(pendientes):  # limpieza en orden inverso al montaje
+                    next(gen, None)
+    return resultados
+```
+
+Con unas pocas decenas de líneas ya tenemos lo esencial. Probémoslo con tres tests: uno parametrizado con dos decoradores apilados, uno que falla y uno que lanza una excepción inesperada.
+
+```python run title="El mini pytest en acción"
+import numpy as np
+
+@fixture
+def rng():
+    return np.random.default_rng(0)
+
+@fixture
+def datos(rng):
+    print("  montaje: datos nuevos")
+    yield rng.normal(size=(5, 3))
+    print("  limpieza")
+
+@parametrize("eje", [0, 1])
+@parametrize("escala", [1.0, 1e6])
+def test_media_traslada(datos, eje, escala):
+    x = escala * datos
+    assert np.allclose((x + 7).mean(axis=eje), x.mean(axis=eje) + 7), "la media no se traslada"
+
+def test_igualdad_exacta():
+    assert 0.1 + 0.2 == 0.3, f"0.1 + 0.2 = {0.1 + 0.2!r}"
+
+def test_formas(datos):
+    datos @ datos                               # (5, 3) @ (5, 3)
+
+for estado, ident, msg in ejecutar(dict(globals())):
+    print(f"{estado:5s} {ident}  {msg}")
+
+# pytest importa cada fichero de tests como un módulo aparte; aquí todas las celdas comparten
+# un mismo espacio de nombres, así que retiramos estos tests para que no se mezclen con otros
+for nombre in [n for n in globals() if n.startswith("test_")]:
+    del globals()[nombre]
+```
+
+Fíjate en tres detalles que pytest hace igual. La fixture `datos` se monta y se limpia una vez por caso: con alcance de función, cada test recibe datos nuevos y ningún test puede contaminar a otro. `datos` pide a su vez `rng`, y el ejecutor resuelve la cadena por nombres. Y hay dos clases de fallo distintas: un `assert` que no se cumple (FALLA) y una excepción inesperada (ERROR); pytest también las distingue en su informe.
+
+Lo que nuestro ejecutor no hace es lo que hace útil a pytest en un proyecto real:
+
+- **`conftest.py`.** Un fichero con ese nombre en cualquier directorio de tests define fixtures y *hooks* que ven todos los tests de ese directorio y de sus subdirectorios, sin importarlo. Ahí viven el generador aleatorio compartido, los datos de prueba y la configuración de marcas.
+- **Marcas.** `@pytest.mark.slow` o `@pytest.mark.gpu` etiquetan tests, y `-m "not slow"` selecciona por etiquetas con expresiones booleanas. `-k "softmax and not grande"` selecciona por subcadenas del nombre. Las marcas propias se declaran (en `pyproject.toml` o en `pytest_configure`) y `--strict-markers` convierte en error una marca mal escrita.
+- **Marcas integradas.** `skip`, `skipif(condición, reason=...)` y `xfail` (fallo esperado; con `strict=True`, pasar inesperadamente también es un error).
+- **Fixtures integradas.** `tmp_path` (un directorio temporal único por test), `monkeypatch` (sustituir atributos o variables de entorno durante un test), `capsys` (capturar la salida) y `request` (información del test que pide la fixture).
+
+En el navegador tienes pytest de verdad. La celda siguiente escribe un `conftest.py` y un fichero de tests en un directorio temporal y ejecuta pytest tres veces, como lo harías en la terminal:
+
+```python run title="pytest de verdad: conftest, parametrize, marcas y selección"
+import os, io, textwrap, tempfile, contextlib
+import numpy as np
+import pytest
+
+carpeta = tempfile.mkdtemp()
+def escribe(nombre, codigo):
+    with open(os.path.join(carpeta, nombre), "w", encoding="utf-8") as f:
+        f.write(textwrap.dedent(codigo))
+
+escribe("conftest.py", '''
+    import numpy as np
+    import pytest
+
+    def pytest_configure(config):
+        config.addinivalue_line("markers", "slow: test lento")
+
+    @pytest.fixture(scope="session")
+    def datos():
+        return np.random.default_rng(0).normal(size=(200, 3))
+''')
+
+escribe("test_estandarizar.py", '''
+    import numpy as np
+    import pytest
+
+    def estandarizar(X):
+        s = X.std(axis=0)
+        if np.any(s == 0):
+            raise ValueError("columna constante: no se puede estandarizar")
+        return (X - X.mean(axis=0)) / s
+
+    @pytest.mark.parametrize("escala", [1e-3, 1.0, 1e3])
+    @pytest.mark.parametrize("desplazamiento", [0.0, 50.0])
+    def test_invariante_afin(datos, escala, desplazamiento):
+        Z = estandarizar(escala * datos + desplazamiento)
+        np.testing.assert_allclose(Z, estandarizar(datos), rtol=1e-9, atol=1e-12)
+
+    def test_media_cero_y_varianza_uno(datos):
+        Z = estandarizar(datos)
+        assert Z.mean(axis=0) == pytest.approx(0, abs=1e-12)
+        assert Z.std(axis=0) == pytest.approx(1)
+
+    def test_columna_constante_falla():
+        with pytest.raises(ValueError, match="constante"):
+            estandarizar(np.ones((4, 2)))
+
+    @pytest.mark.slow
+    def test_muchos_datos():
+        X = np.random.default_rng(1).normal(size=(10**6, 3))
+        assert abs(estandarizar(X).mean()) < 1e-12
+''')
+
+def pytest_(*args):
+    salida = io.StringIO()
+    with contextlib.redirect_stdout(salida):
+        codigo = pytest.main(["-p", "no:cacheprovider", *args])
+    print(f"$ pytest {' '.join(args)}    (código de salida {int(codigo)})")
+    print(salida.getvalue().strip(), "\n")
+
+anterior = os.getcwd()
+os.chdir(carpeta)
+try:
+    pytest_("--collect-only", "-q")
+    pytest_("-q", "-m", "not slow", "--tb=line")
+    pytest_("-q", "-k", "media or constante")
+finally:
+    os.chdir(anterior)
+```
+
+La recolección muestra nueve tests a partir de cuatro funciones: los dos `parametrize` apilados generan $2 \times 3 = 6$ casos, con identificadores como `[50.0-0.001]` que puedes pasar a `-k`. La segunda ejecución deselecciona el test lento y, sobre todo, encuentra un fallo real: `test_invariante_afin[50.0-0.001]`. La estandarización es invariante a transformaciones afines en aritmética exacta, pero con desplazamiento 50 y escala $10^{-3}$, restar la media cancela casi todas las cifras: cada dato lleva un redondeo absoluto de unos $u \cdot 50$, que al dividir por la desviación típica, $10^{-3}$, se convierte en un error de $\mat{Z}$ del orden de $5\cdot 10^{4}\,u \approx 10^{-11}$. En los elementos de $\mat{Z}$ de tamaño 1 ese error cabe en $\texttt{rtol} = 10^{-9}$, pero en los cercanos a 0 solo queda la tolerancia absoluta pedida, $10^{-12}$, que es más estricta: los elementos que fallan son precisamente los de valor pequeño. El código no tiene ningún bug; lo que está mal es la tolerancia del test. Las siguientes secciones explican cómo elegirla.
+
+## Igualdad aproximada
+
+### La condición de assert_allclose
+
+Si $a$ es el valor obtenido y $d$ el deseado, el **error absoluto** es $\abs{a - d}$ y el **error relativo**, $\abs{a - d}/\abs{d}$ (definido si $d \neq 0$). El relativo es el natural para números en coma flotante, cuyo redondeo es relativo: por el <Ref to="m09.standard-model-floating-point">modelo estándar</Ref>, cada operación cumple $\operatorname{fl}(x \circ y) = (x \circ y)(1 + \delta)$ con $\abs{\delta} \le u$, donde $u$ es la <Ref to="m09.machine-epsilon">unidad de redondeo</Ref>: $u = 2^{-24} \approx 6.0\cdot 10^{-8}$ en float32 y $u = 2^{-53} \approx 1.1\cdot 10^{-16}$ en float64 (el épsilon de máquina que devuelve `np.finfo(dtype).eps` es $2u$). Pero el error relativo explota cuando $d$ se acerca a cero, y un resultado que debería ser exactamente 0 casi nunca lo es.
+
+<Definition title="Aserción con tolerancia">
+Una <Concept id="m00.tolerance-based-assertions">aserción con tolerancia</Concept> acepta el valor obtenido $a$ frente al deseado $d$ si
+
+$$
+\abs{a - d} \le \texttt{atol} + \texttt{rtol}\cdot\abs{d},
+$$
+
+elemento a elemento. Es la condición de `np.isclose(a, d)`, `np.allclose` y `np.testing.assert_allclose(a, d)`. $\texttt{rtol}$ es la tolerancia relativa y $\texttt{atol}$, la absoluta, que tiene **las mismas unidades que $d$**. Los valores `NaN` solo son iguales entre sí si se pide (`equal_nan`), y los infinitos solo son iguales a un infinito del mismo signo.
+</Definition>
+
+Geométricamente, en el plano (deseado, obtenido) la región aceptada rodea la diagonal $a = d$: un cono de pendiente $\texttt{rtol}$ que se cierra en $d = 0$, ensanchado por una banda de semiancho $\texttt{atol}$. Para $\abs{d} \ll \texttt{atol}/\texttt{rtol}$ manda la banda; para $\abs{d} \gg \texttt{atol}/\texttt{rtol}$, el cono. En escala logarítmica la frontera es un palo de hockey: horizontal a la altura de $\texttt{atol}$ y después una recta de pendiente 1.
+
+<Figure title="La zona de aceptación de assert_allclose" interactive caption="Trece resultados reales calculados con NumPy, en float32 y en float64, frente a su valor exacto. Los círculos son cálculos correctos, con solo error de redondeo; los rombos tienen un bug. En horizontal, el valor esperado; en vertical, el error; los valores que deberían ser exactamente 0 tienen su propia columna a la izquierda, donde solo cuenta atol, y los resultados sin ningún error, su propia fila abajo. La región sombreada es la que acepta la condición $\abs{a - d} \le \texttt{atol} + \texttt{rtol}\,\abs{d}$, y el anillo discontinuo marca las decisiones equivocadas. Empieza con los valores por defecto de assert_allclose y prueba las demás configuraciones. Busca, en float64, una pareja que acepte todo el redondeo y rechace los cinco bugs; después intenta lo mismo en float32. En la vista «Geometría», arrastra un resultado de prueba y mira cómo se reparten el trabajo la banda y el cono.">
+  <ToleranceZone client:visible />
+</Figure>
+
+Tres lecciones salen del interactivo. Primera: **sin atol no hay forma de aceptar un cero redondeado**. $\sin(\pi)$ da $1.2\cdot 10^{-16}$ en float64, porque $\pi$ no es representable, y con $\texttt{atol} = 0$ la tolerancia en $d = 0$ es nula. Segunda: **atol tiene unidades**. Con $\texttt{atol} = 10^{-8}$, el valor por defecto de `np.isclose`, una densidad normal evaluada en $x = 6$, que vale $6.1\cdot 10^{-9}$, pasa el test aunque le falte el factor $1/\sqrt{2\pi}$ y se equivoque en un 151 %. Tercera: **el redondeo y los bugs suelen estar separados por órdenes de magnitud**. En float64 los errores de redondeo están por debajo de $10^{-15}$ en términos relativos y los bugs por encima de $10^{-6}$, así que casi cualquier $\texttt{rtol}$ intermedia funciona. En float32 el margen se estrecha a menos de un orden de magnitud, y ninguna pareja acierta los trece casos: los ceros redondeados necesitan $\texttt{atol} \ge 7.2\cdot 10^{-7}$ y la densidad necesita $\texttt{atol} < 9.2\cdot 10^{-9}$. La conclusión práctica es que **cada test debe elegir su propia tolerancia**, en función de la escala de su problema; una tolerancia global para toda la batería no funciona.
+
+<Warning title="Los valores por defecto no coinciden entre librerías">
+| Función | rtol | atol | Condición |
+|---|---|---|---|
+| `np.isclose`, `np.allclose` | $10^{-5}$ | $10^{-8}$ | $\abs{a - d} \le \texttt{atol} + \texttt{rtol}\abs{d}$ |
+| `np.testing.assert_allclose` | $10^{-7}$ | $0$ | la misma |
+| `math.isclose` | $10^{-9}$ | $0$ | $\abs{a - d} \le \max(\texttt{rel}\cdot\max(\abs{a}, \abs{d}), \texttt{abs})$ |
+| `pytest.approx` | $10^{-6}$ | $10^{-12}$ | $\abs{a - d} \le \max(\texttt{rel}\abs{d}, \texttt{abs})$ |
+| `torch.testing.assert_close`, float32 | $1.3\cdot 10^{-6}$ | $10^{-5}$ | $\abs{a - d} \le \texttt{atol} + \texttt{rtol}\abs{d}$ |
+| `torch.testing.assert_close`, float64 | $10^{-7}$ | $10^{-7}$ | la misma |
+| `torch.testing.assert_close`, float16 / bfloat16 | $10^{-3}$ / $1.6\cdot 10^{-2}$ | $10^{-5}$ | la misma |
+
+`assert_allclose` y `np.isclose` difieren en sus valores por defecto aunque usen la misma fórmula, y las dos son **asimétricas**: el término relativo usa $\abs{d}$, el segundo argumento. `np.isclose(1.1, 1.0, rtol=0.095, atol=0)` es falso y `np.isclose(1.0, 1.1, rtol=0.095, atol=0)` es verdadero. `math.isclose` es simétrica. `torch.testing.assert_close` elige las tolerancias según el dtype, comprueba además que coincidan dtype y dispositivo y acepta estructuras anidadas de tensores.
+</Warning>
+
+### Cuánto error produce un cálculo correcto
+
+Las tolerancias no se eligen probando valores hasta que el test pase: se deducen del cálculo. El caso modelo es la suma, que aparece dentro de casi todo (medias, productos escalares, productos de matrices, normalizaciones).
+
+<Theorem title="Error de la suma recursiva">
+Sean $x_1, \dots, x_n$ números en coma flotante y sea $\hat s$ el resultado de sumarlos de izquierda a derecha, $\hat s_1 = x_1$, $\hat s_k = \operatorname{fl}(\hat s_{k-1} + x_k)$. Si $(n - 1)u < 1$,
+
+$$
+\abs{\hat s - \sum_{i=1}^n x_i} \le \gamma_{n-1}\sum_{i=1}^n \abs{x_i}, \qquad \gamma_k = \frac{k u}{1 - k u} = k u + \bigO(u^2).
+$$
+
+Si todos los $x_i$ tienen el mismo signo, el error relativo es como mucho $\gamma_{n-1}$. En general, el error relativo está acotado por $\gamma_{n-1}\,\kappa$ con $\kappa = \sum_i\abs{x_i} / \abs{\sum_i x_i}$, el número de condición de la suma.
+</Theorem>
+
+La demostración es una inducción corta sobre el modelo estándar que harás paso a paso en el ejercicio guiado del final. El teorema dice tres cosas útiles para elegir $\texttt{rtol}$:
+
+- **La cota crece con $n$, pero es pesimista.** Supone que todos los redondeos se alinean en el peor sentido. Si los errores de redondeo se comportan como variables independientes y centradas, el error típico crece como $\sqrt{n}\,u$; Higham y Mary (2019) lo convirtieron en un teorema probabilístico con cotas de la forma $\lambda\sqrt{n}\,u$ válidas con alta probabilidad.
+- **El orden importa.** La <Ref to="m09.pairwise-summation">suma por pares</Ref>, que divide el array en dos mitades, suma cada una recursivamente y suma los resultados, tiene cota $\gamma_{\lceil\log_2 n\rceil}$. `np.sum` usa una versión por bloques de este esquema cuando reduce a lo largo de un eje contiguo, y por eso es mucho más precisa que un bucle.
+- **La cancelación manda.** Cuando $\sum_i x_i$ es pequeña frente a $\sum_i\abs{x_i}$, el error relativo puede ser enorme aunque el error absoluto sea minúsculo. Ese es el régimen en el que hay que usar $\texttt{atol}$, y el teorema dice cuál: el error absoluto es del orden de $u\sum_i\abs{x_i}$, es decir, $u$ por la **escala de los datos**, no la del resultado.
+
+```python run title="El error de sumar en float32, medido"
+import math
+import numpy as np
+import matplotlib.pyplot as plt
+
+u32 = 2.0**-24                                    # unidad de redondeo de float32
+rng = np.random.default_rng(1)
+ns = np.unique(np.logspace(1, 6, 16).astype(int))
+err_rec, err_pares = [], []
+for n in ns:
+    x = rng.uniform(0, 1, n).astype(np.float32)
+    exacta = math.fsum(x.astype(np.float64))         # suma exacta de esos mismos float32
+    recursiva = float(np.cumsum(x, dtype=np.float32)[-1])   # s = s + x[i], uno detrás de otro
+    por_pares = float(np.sum(x, dtype=np.float32))          # np.sum: suma por pares
+    err_rec.append(abs(recursiva - exacta) / exacta)
+    err_pares.append(max(abs(por_pares - exacta) / exacta, 1e-10))   # 1e-10 = «exacta»
+
+for n, a, b in zip(ns[::3], err_rec[::3], err_pares[::3]):
+    print(f"n = {n:>7d}   recursiva {a:.1e}   np.sum {b:.1e}   √n·u = {math.sqrt(n) * u32:.1e}   (n-1)u = {(n - 1) * u32:.1e}")
+
+plt.loglog(ns, err_rec, "o-", label="suma recursiva (bucle)")
+plt.loglog(ns, err_pares, "s-", label="np.sum (por pares)")
+plt.loglog(ns, (ns - 1) * u32, "k--", label="cota del peor caso (n − 1)u")
+plt.loglog(ns, np.sqrt(ns) * u32, "k:", label="√n · u")
+plt.xlabel("n"); plt.ylabel("error relativo en float32"); plt.legend(); plt.show()
+```
+
+Hay un detalle en la celda que es en sí mismo una lección de testing: los resultados se convierten con `float(...)` antes de restar. Si se resta un `np.float32` y un `float` de Python, las reglas de <Ref to="m00.numpy-dtypes-promotion">promoción de NumPy 2</Ref> tratan el `float` como un escalar «débil» y hacen la resta en float32, así que el valor exacto se redondea a float32 antes de compararlo y el error medido sale 0 justo cuando más se necesita. Un test que mide errores en el dtype equivocado no mide nada.
+
+Las medidas confirman la teoría: la suma recursiva se queda muy por debajo de la cota del peor caso, incluso por debajo de $\sqrt{n}\,u$, y `np.sum` apenas acumula error. Con esto se puede escribir una regla para elegir tolerancias.
+
+<Note title="Una receta para elegir rtol y atol">
+1. Estima el error de un cálculo correcto: $u$ del dtype de **cálculo** (no el de los datos de entrada), multiplicado por un factor que dependa de la longitud de las reducciones ($\sqrt{n}$ es una buena estimación típica, $n$ el peor caso; $\log_2 n$ con suma por pares) y por el condicionamiento del problema si lo conoces.
+2. Toma $\texttt{rtol}$ entre 10 y 100 veces esa estimación: margen para variaciones de plataforma (otro BLAS, otra GPU, otro orden de reducción), pero muy por debajo del efecto relativo de los bugs que te preocupan.
+3. Si el resultado puede valer 0 o tener cancelación, pon $\texttt{atol} = \texttt{rtol}\cdot S$, donde $S$ es la escala de los datos de entrada o de los términos que se suman ($\sum_i\abs{x_i}$, $\norm{\vb{x}}^2$, $\max_i\abs{x_i}$), no la del resultado.
+4. Escribe la justificación en un comentario junto a la tolerancia. Un `rtol=1e-3` sin explicación es una tolerancia elegida a ojo hasta que el test pasó.
+</Note>
+
+## Oráculos: ¿contra qué comparas?
+
+Una aserción necesita un valor deseado. En el vocabulario del testing, el mecanismo que dice cuál es el resultado correcto para una entrada se llama **oráculo**, y el problema del oráculo es particularmente duro en el software científico, como documentan Kanewala y Bieman (2014) en su revisión sistemática: el programa existe precisamente porque no conocemos la respuesta. Hay tres fuentes clásicas de oráculos parciales.
+
+<Definition title="Test contra una implementación de referencia">
+Un <Concept id="m00.reference-implementation-testing">test contra una implementación de referencia</Concept> compara la implementación optimizada $f$ con otra implementación $f_{\text{ref}}$ de la misma especificación, sobre muchas entradas, con una tolerancia justificada. Para que el test signifique algo, $f_{\text{ref}}$ debe ser **obvia** (escrita directamente a partir de la definición, aunque sea lenta: bucles, sumas explícitas, aritmética en float64 o exacta) e **independiente** (sin compartir código, fórmula ni atajos con $f$).
+</Definition>
+
+Las variantes habituales son:
+
+- **La definición en bucles.** La <Ref to="m00.vectorization">vectorización</Ref> de la lección 5 reescribe bucles como operaciones sobre arrays enteros; el bucle original es la referencia natural. Lento no importa: el test lo ejecuta sobre entradas pequeñas.
+- **Casos con solución cerrada.** Entradas para las que el resultado se conoce analíticamente: la softmax de un vector constante es uniforme, la regresión sobre datos sin ruido recupera los coeficientes, el gradiente de $\frac12\norm{\vb{x}}^2$ es $\vb{x}$, la desviación típica de $(1, 2, 3)$ es 1. Son baratos y muy expresivos, pero cubren pocos puntos del espacio de entradas.
+- **Una librería establecida o más precisión.** SciPy, `math.fsum` (suma exacta redondeada una sola vez), float64 frente a float32, `mpmath` con 50 cifras, o la versión de CPU frente a la de GPU. Es lo que se llama *testing diferencial*.
+
+La referencia también sirve para elegir tolerancias, porque muestra cuánto se separan dos implementaciones correctas. A veces la sorpresa es que la implementación «rápida» no es tan correcta como creías:
+
+```python run title="La referencia destapa una cancelación"
+import numpy as np
+
+def dists_vectorizada(X, Y):
+    return (X**2).sum(1)[:, None] + (Y**2).sum(1)[None, :] - 2 * X @ Y.T
+
+def dists_bucles(X, Y):                       # la referencia: la definición, en float64
+    return np.array([[float(np.sum((x.astype(np.float64) - y.astype(np.float64))**2)) for y in Y] for x in X])
+
+rng = np.random.default_rng(0)
+for centro in [0.0, 100.0]:
+    X = (centro + rng.normal(size=(3, 8))).astype(np.float32)
+    Y = X + np.float32(1e-3) * rng.normal(size=(3, 8)).astype(np.float32)   # puntos muy cercanos
+    V, R = dists_vectorizada(X, Y), dists_bucles(X, Y)
+    escala = float((X.astype(np.float64)**2).sum(1).max())
+    print(f"centro {centro:5.0f}: diagonal vectorizada  {np.diag(V)}")
+    print(f"              diagonal de referencia  {np.diag(R).astype(np.float32)}")
+    print(f"              error máximo {np.abs(V - R).max():.1e}   u·escala = {2**-24 * escala:.1e}\n")
+```
+
+La fórmula $\norm{\vb{x}}^2 + \norm{\vb{y}}^2 - 2\vb{x}\T\vb{y}$ es la forma estándar de vectorizar distancias (la usaste en la lección 5), pero resta números de tamaño $\norm{\vb{x}}^2$ para obtener uno de tamaño $\norm{\vb{x} - \vb{y}}^2$: una <Ref to="m09.catastrophic-cancellation">cancelación catastrófica</Ref>. Con puntos centrados en 100, las distancias de $10^{-5}$ salen 0 o incluso **negativas**, y un `np.sqrt` posterior daría `NaN`. El error está en la escala $u\norm{\vb{x}}^2$ que predice la teoría, así que un test bien escrito usa `atol` proporcional a $\norm{\vb{x}}^2$; y la implementación debería recortar en 0 (`np.maximum(D, 0)`) y avisar en su documentación de que las distancias pequeñas no tienen cifras correctas. `torch.cdist` usa este mismo truco para conjuntos grandes y ofrece `compute_mode="donot_use_mm_for_euclid_dist"` para calcular por la vía directa cuando hace falta precisión.
+
+<Warning title="Una referencia que comparte el bug no es una referencia">
+Si la referencia es «la misma fórmula escrita de otra manera», los dos lados del test fallan a la vez y el test pasa. Un ejemplo real: comparar una desviación típica muestral con `np.std(x)`, que por defecto usa `ddof=0`, cuando la especificación pedía $n - 1$ en el denominador (`torch.std` usa por defecto la corrección $n - 1$). La referencia debe salir de la definición matemática, no del código que se está probando, y conviene complementarla con al menos un caso de solución cerrada.
+</Warning>
+
+## Relaciones metamórficas
+
+¿Y si no hay ninguna referencia? Una solución numérica de una ecuación diferencial, el entrenamiento de un modelo, un algoritmo aleatorizado: a menudo no existe un cálculo independiente con el que comparar. Lo que sí suele haber son **relaciones entre ejecuciones**: aunque no sepas cuánto vale $f(x)$, sabes cómo debe cambiar cuando transformas $x$.
+
+<Definition title="Relación metamórfica">
+Una <Concept id="m00.metamorphic-testing">relación metamórfica</Concept> de una función $f$ es un par $(T, R)$ formado por una transformación de las entradas $T$ y una relación $R$ entre salidas tal que, para toda entrada válida $x$,
+
+$$
+R\big(f(x),\, f(T(x))\big).
+$$
+
+Un test metamórfico ejecuta $f$ sobre $x$ y sobre $T(x)$ y comprueba $R$, sin conocer el valor correcto de ninguna de las dos salidas.
+</Definition>
+
+La idea la formularon T. Y. Chen y sus coautores en 1998 para el problema del oráculo, y la revisión de Chen y coautores (2018) recoge su uso en compiladores, bioinformática, simulación y aprendizaje automático. Las relaciones que más se usan en código numérico salen de las simetrías del problema:
+
+| Función | Transformación $T$ | Relación $R$ que debe cumplirse |
+|---|---|---|
+| Distancias por pares $\mat{D}(\mat{X}, \mat{Y})$ | permutar las filas de $\mat{X}$ con $\mat{P}$ | $\mat{D}(\mat{P}\mat{X}, \mat{Y}) = \mat{P}\mat{D}(\mat{X}, \mat{Y})$ |
+| | trasladar $\mat{X}$ e $\mat{Y}$ por el mismo $\vb{v}$ | $\mat{D}$ no cambia |
+| | escalar $\mat{X}$ e $\mat{Y}$ por $c$ | $\mat{D}$ se multiplica por $c^2$ |
+| | intercambiar $\mat{X}$ e $\mat{Y}$ | $\mat{D}$ se traspone |
+| softmax | sumar una constante a todos los logits | no cambia |
+| | permutar los logits | permuta las probabilidades |
+| Regresión con término independiente | permutar los ejemplos | mismos coeficientes |
+| | sumar $c$ a $\vb{y}$ | mismo $\vb{w}$; $b$ aumenta en $c$ |
+| | duplicar el conjunto de datos | mismos coeficientes (sin regularización) |
+| Integración numérica $\int_a^b f$ | partir el intervalo en $c$ | $\int_a^c + \int_c^b = \int_a^b$ |
+| Un optimizador | reescalar la pérdida por $c > 0$ | mismo mínimo (con el paso adaptado, si el método no es invariante) |
+| Una simulación física | rotar el sistema | rota el resultado; la energía se conserva |
+
+Las relaciones de **conservación** (masa, energía, probabilidad total), de **idempotencia** ($f(f(x)) = f(x)$ para proyecciones, normalizaciones y ordenaciones) y de **inversa** ($g(f(x)) = x$, como codificar y decodificar) también son metamórficas en sentido amplio. Su gran ventaja es que convierten cada entrada de prueba en un test, sin necesidad de saber la respuesta. Su limitación es que son condiciones necesarias: una implementación puede cumplir todas las relaciones que hayas escrito y seguir estando mal (la función nula es invariante a casi todo).
+
+El ejemplo siguiente es un bug clásico de regresión ridge: añadir una columna de unos para el término independiente y regularizar todos los coeficientes, incluido ese. El resultado es razonable y el error de entrenamiento es pequeño, pero el modelo ya no es equivariante por traslación: el término independiente se encoge hacia 0.
+
+```python run title="Relaciones metamórficas para una regresión ridge"
+import numpy as np
+
+def ridge(X, y, lam):
+    """Ridge con término independiente (bug: también penaliza el término independiente)."""
+    A = np.column_stack([X, np.ones(len(X))])
+    w = np.linalg.solve(A.T @ A + lam * np.eye(A.shape[1]), A.T @ y)
+    return w[:-1], w[-1]
+
+def ridge_bien(X, y, lam):
+    """Correcta: centrar X e y saca el término independiente del problema penalizado."""
+    mx, my = X.mean(0), y.mean()
+    Xc, yc = X - mx, y - my
+    w = np.linalg.solve(Xc.T @ Xc + lam * np.eye(X.shape[1]), Xc.T @ yc)
+    return w, my - mx @ w
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(50, 3))
+y = X @ np.array([1.0, -2.0, 0.5]) + 3 + 0.1 * rng.normal(size=50)
+p = rng.permutation(50)
+
+for nombre, f in [("con bug", ridge), ("correcta", ridge_bien)]:
+    w, b = f(X, y, 5.0)
+    w2, b2 = f(X, y + 10, 5.0)
+    relaciones = {
+        "permutar filas": np.allclose(f(X[p], y[p], 5.0)[0], w),
+        "y + 10 => b + 10": np.allclose(w2, w) and np.isclose(b2, b + 10),
+        "X + 1.5 => mismo w": np.allclose(f(X + 1.5, y, 5.0)[0], w),
+        "2y => 2w": np.allclose(f(X, 2 * y, 5.0)[0], 2 * w),
+    }
+    print(f"{nombre:9s}", "   ".join(f"{k}: {'sí' if v else 'NO'}" for k, v in relaciones.items()))
+```
+
+Observa qué relaciones detectan el bug y cuáles no. La permutación y el escalado se cumplen con las dos versiones (la penalización al término independiente es invariante a ambas), así que esos tests no ven nada. Las dos traslaciones lo delatan. Elegir relaciones metamórficas es pensar qué simetría rompería cada bug plausible.
+
+## Tests de propiedades con Hypothesis
+
+Un test con ejemplos fijos comprueba los casos en los que pensaste. Los bugs viven en los que no pensaste. Los tests basados en propiedades invierten el planteamiento: en lugar de casos, escribes una afirmación que debe cumplirse para todas las entradas válidas, y una herramienta busca contraejemplos.
+
+<Definition title="Test basado en propiedades">
+Un <Concept id="m00.property-based-testing">test basado en propiedades</Concept> consta de una **propiedad**, un predicado $P(x, f(x))$ que debe valer para toda $x$ de un dominio $\mathcal{X}$, y de una **estrategia**, una forma de generar elementos de $\mathcal{X}$. La herramienta genera muchas entradas, ejecuta la propiedad y, si encuentra una que falla, la **reduce** (*shrinking*): busca otra entrada más simple que siga fallando, hasta llegar a una que ya no se puede simplificar, y la muestra como contraejemplo.
+</Definition>
+
+La idea nació con QuickCheck, la librería de Haskell de Claessen y Hughes (2000). En Python, la herramienta es Hypothesis (MacIver, Hatfield-Dodds y colaboradores, 2019). Las propiedades útiles en código numérico son de los tipos que ya has visto: invariantes y cotas (las probabilidades suman 1, una distancia no es negativa, $\max_i x_i \le \operatorname{LSE}(\vb{x}) \le \max_i x_i + \log n$), relaciones metamórficas y comparación con una referencia sobre entradas generadas. Lo nuevo son las entradas.
+
+### Por qué generar no es lo mismo que muestrear
+
+Una estrategia de Hypothesis no muestrea de una distribución «natural»: busca los rincones. Para los floats genera con frecuencia el cero, valores enteros, los extremos del rango, exponentes de todo tipo, subnormales e infinitos y `NaN` si no los excluyes. Para los arrays, formas vacías, de un solo elemento y con ejes de longitud 1. Esa elección importa muchísimo. La softmax ingenua, $e^{x_k}/\sum_l e^{x_l}$ sin restar el máximo (la viste en la lección 5; su análisis numérico es el <Ref to="m09.log-sum-exp-trick">truco log-sum-exp</Ref>), desborda en float64 cuando algún $x_k$ supera $\log(\text{máximo float}) \approx 709.78$. Con datos `rng.normal(size=5) * 10` hace falta una desviación de 71 sigmas, que no ocurrirá nunca. En cambio, casi la mitad de los floats positivos representables son mayores que 709.78, y una estrategia que recorre exponentes los encuentra enseguida.
+
+La segunda mitad del método, la reducción, es lo que hace legible el resultado. El primer array que falla suele ser algo como `[4.37, -67.0, 2.1e-222, 4.19e+287, 7.37]`. Saber que falla es útil; saber que el array mínimo que falla es `[710.0]` es un diagnóstico.
+
+<Figure title="Cómo encuentra Hypothesis el contraejemplo mínimo" interactive caption="Arriba, el código de la propiedad. Cada círculo es un ejemplo generado: verde si la propiedad se cumple, rojo si falla. Los primeros ejemplos son pequeños y sencillos y después llegan los extremos. Al primer fallo empieza la reducción: borrar elementos, poner valores a 0, cambiar el signo y bajar la magnitud por bisección, primero en el exponente y después en los enteros. Cada intento se acepta solo si el test sigue fallando. La recta inferior, en doble escala logarítmica, muestra para qué arrays de un elemento falla la propiedad (en rojo); las marcas son los valores probados. Reproduce la animación, cambia de semilla (el primer fallo cambia, el mínimo no) y compara las dos funciones.">
+  <HypothesisShrink client:visible />
+</Figure>
+
+El reductor es un descenso voraz: parte del contraejemplo y prueba transformaciones que lo simplifican según un orden fijado (menos elementos, valores más cercanos a 0, positivos antes que negativos, enteros antes que decimales); acepta la primera que sigue fallando y repite hasta que ninguna funciona. El resultado es un **mínimo local** para ese orden: no existe una simplificación de un paso que siga fallando. No es necesariamente el único contraejemplo, ni el mínimo global. En la normalización, `[0.0]` es el representante más simple de una clase de fallos que incluye también vectores cuya norma se desborda o se anula por subdesbordamiento, como `[1e200]` o `[1e-200]`: el cuadrado de cada componente sale de float64 aunque la componente no.
+
+Hypothesis no reduce los valores directamente, sino la secuencia de decisiones aleatorias que llevó a generarlos (MacIver y Donaldson describen este reductor «interno» en un artículo de 2020). Eso le permite reducir cualquier estrategia, incluidas las que construyes tú combinando otras, sin escribir un reductor para cada tipo. La versión casera de la celda siguiente trabaja sobre los valores, que basta para entender la idea:
+
+```python run title="Generar y reducir desde cero"
+import numpy as np
+
+def generar(rng):
+    """Array 1-D «a lo Hypothesis»: valores corrientes, enteros, el cero, extremos y diminutos."""
+    def valor():
+        r, s = rng.random(), rng.choice([-1.0, 1.0])
+        if r < 0.30: return round(rng.uniform(-10, 10), 2)
+        if r < 0.48: return s * float(rng.integers(0, 100))
+        if r < 0.58: return 0.0
+        if r < 0.80: return s * 10 ** rng.uniform(0, 6)
+        if r < 0.92: return s * 10 ** rng.uniform(0, 308)
+        return s * 10 ** -rng.uniform(0, 320)
+    return [valor() for _ in range(rng.integers(1, 6))]
+
+def falla(prop, x):
+    try:
+        with np.errstate(all="ignore"):
+            prop(np.array(x))
+        return False
+    except AssertionError:
+        return True
+
+def reducir(prop, x):
+    """Reducción voraz: acepta cualquier simplificación que siga fallando, hasta que ninguna lo haga."""
+    intentos = 0
+    def sigue(c):
+        nonlocal intentos
+        intentos += 1
+        return falla(prop, c)
+    cambio = True
+    while cambio:
+        cambio = False
+        i = 0
+        while i < len(x) and len(x) > 1:                        # 1. borrar elementos
+            if sigue(x[:i] + x[i + 1:]):
+                x, cambio = x[:i] + x[i + 1:], True
+            else:
+                i += 1
+        for i, v in enumerate(x):                               # 2. simplificar valores
+            poner = lambda w: x[:i] + [w] + x[i + 1:]
+            if v != 0 and sigue(poner(0.0)):
+                x, cambio = poner(0.0), True
+                continue
+            if v < 0 and sigue(poner(-v)):                      # preferimos positivos
+                x, cambio, v = poner(-v), True, -v
+            a, s = abs(v), np.sign(v)
+            if a >= 2:                                          # bisección en el exponente...
+                lo, hi = 0, int(np.floor(np.log2(a)))
+                if sigue(poner(s * 2.0**hi)):
+                    x, cambio = poner(s * 2.0**hi), True
+                    while hi - lo > 1:
+                        m = (lo + hi) // 2
+                        if sigue(poner(s * 2.0**m)):
+                            x, hi = poner(s * 2.0**m), m
+                        else:
+                            lo = m
+                    lo, hi = 2**lo, 2**hi
+                else:                                           # 2^hi ya pasa: el borde está entre 2^hi y a
+                    lo, hi = 2**hi, a
+                while hi - lo > 1:                              # ...y después en los enteros
+                    m = (lo + hi) // 2
+                    if sigue(poner(s * float(m))):
+                        x, hi, cambio = poner(s * float(m)), m, True
+                    else:
+                        lo = m
+    return x, intentos
+
+def comprobar(prop, n_ejemplos=200, semilla=0):
+    rng = np.random.default_rng(semilla)
+    for k in range(1, n_ejemplos + 1):
+        x = generar(rng)
+        if falla(prop, x):
+            minimo, intentos = reducir(prop, x)
+            print(f"  falla en el ejemplo {k}: {np.array(x)}")
+            print(f"  reducido en {intentos} intento{'s' if intentos != 1 else ''} a x = {np.array(minimo)}")
+            return
+    print(f"  {n_ejemplos} ejemplos sin fallos")
+
+def softmax_ingenua(x):
+    e = np.exp(x)
+    return e / e.sum()
+
+def prop_softmax(x):
+    p = softmax_ingenua(x)
+    assert np.isfinite(p).all() and np.isclose(p.sum(), 1)
+
+def prop_normalizar(x):
+    y = x / np.linalg.norm(x)
+    assert np.isclose(np.linalg.norm(y), 1)
+
+for nombre, prop in [("softmax ingenua", prop_softmax), ("normalizar", prop_normalizar)]:
+    print(nombre)
+    for semilla in range(3):
+        comprobar(prop, semilla=semilla)
+
+rng = np.random.default_rng(0)
+fallos = sum(falla(prop_softmax, list(rng.normal(size=5) * 10)) for _ in range(10_000))
+print("\nfallos de la softmax ingenua con 10 000 arrays normales (σ = 10):", fallos)
+```
+
+Tres arranques distintos llegan al mismo contraejemplo, `[710.]`, que es el menor entero que desborda $e^x$ en float64. Y diez mil arrays normales no encuentran nada: la estrategia de generación es la mitad del test.
+
+### Hypothesis en la práctica
+
+Con Hypothesis, la propiedad de la softmax se escribe así (este código necesita `pip install hypothesis` o `uv add --dev hypothesis`; lo ejecutarás en el laboratorio local del final):
+
+```python
+import numpy as np
+from hypothesis import given, settings, example, strategies as st
+from hypothesis.extra import numpy as hnp
+
+floats = st.floats(allow_nan=False, allow_infinity=False)
+
+@given(hnp.arrays(np.float64, st.integers(1, 10), elements=floats))
+def test_softmax_es_una_distribucion(x):
+    p = softmax(x)
+    assert np.isfinite(p).all()
+    np.testing.assert_allclose(p.sum(), 1, rtol=1e-12)
+```
+
+Con la versión ingenua, pytest informa:
+
+```text
+Falsifying example: test_softmax_es_una_distribucion(
+    x=array([710.]),
+)
+```
+
+Las piezas que más se usan:
+
+- **Estrategias básicas.** `st.integers(a, b)`, `st.floats(a, b, allow_nan=..., allow_infinity=..., width=32)`, `st.lists(...)`, `st.tuples(...)`, `st.sampled_from([...])`, y los combinadores `.map(f)`, `.filter(pred)` y `st.builds(Clase, ...)`. `width=32` genera floats representables en float32.
+- **Arrays.** `hnp.arrays(dtype, shape, elements=...)` genera arrays; `shape` puede ser una forma fija o una estrategia como `hnp.array_shapes(min_dims=1, max_dims=3, max_side=8)`. `hnp.floating_dtypes()` genera dtypes, `hnp.mutually_broadcastable_shapes(num_shapes=2)` genera formas compatibles para probar el <Ref to="m00.broadcasting-rules">broadcasting</Ref> y `hnp.basic_indices(shape)` genera índices. Ojo: con un dtype de coma flotante y sin `elements`, los arrays incluyen `NaN` e infinitos.
+- **Dependencias entre valores.** `st.data()` permite extraer valores dentro del test (por ejemplo, un `k` que dependa de la longitud del array); `@st.composite` define estrategias propias.
+- **Supuestos.** `assume(cond)` descarta un ejemplo que no cumple una precondición. Si descartas demasiados, Hypothesis lo avisa con un *health check*: es mejor construir la estrategia para que genere directamente entradas válidas.
+- **Ejemplos explícitos.** `@example(np.array([0.0]))` añade un caso que siempre se prueba: es la forma de convertir un contraejemplo encontrado en un test de regresión.
+- **Configuración.** `@settings(max_examples=..., deadline=...)`; por defecto son 100 ejemplos y un límite de 200 ms por ejemplo, que conviene desactivar (`deadline=None`) para funciones numéricas con tiempos variables.
+
+<Note title="Reproducir un fallo">
+Hypothesis guarda cada contraejemplo en una base de datos local (el directorio `.hypothesis/`) y lo prueba primero en la siguiente ejecución, así que un fallo encontrado una vez reaparece hasta que se corrige. Para reproducirlo en otra máquina puedes fijar la semilla con `pytest --hypothesis-seed=1234`, pedir el blob de reproducción con `@settings(print_blob=True)` y pegar el `@reproduce_failure(...)` que imprime, o, lo más robusto, añadir el contraejemplo como `@example`. En integración continua, `derandomize=True` hace que la búsqueda sea determinista.
+</Note>
+
+## Caza de bugs: ningún tipo de test basta
+
+Tienes ya cuatro tipos de test: contra una referencia, metamórficos, de propiedades y de casos con solución cerrada. ¿Hay uno que lo cubra todo? El interactivo siguiente plantea cinco funciones con bugs sutiles, del tipo que sobrevive meses en un repositorio, y aplica de verdad los cuatro tipos de test a la versión correcta y a la versión con el bug. Las implementaciones se ejecutan en float32, como lo haría un kernel de GPU, y las referencias, en float64.
+
+<Figure title="Caza de bugs con tests" interactive caption="Cada fila es una función con un bug plantado y cada columna, un tipo de test; los tests se ejecutan de verdad sobre datos aleatorios, con la versión correcta y con la que tiene el bug. «Detecta» significa que el test pasa con la correcta y falla con la del bug; «falsa alarma», que falla incluso con la correcta. Pulsa una celda para ver el código del test y sus errores. Empieza con una batería de solo tests de referencia: ¿qué bug se escapa y por qué? Baja rtol para intentar atraparlo. Después combina tipos hasta detectar los cinco sin falsas alarmas.">
+  <BugHunt client:visible />
+</Figure>
+
+Lo que muestra la tabla:
+
+- **La referencia es el test más potente, pero no infalible.** Detecta cuatro de los cinco bugs. El quinto, dividir entre $n$ en lugar de $n - 1$ en una desviación típica con $n = 2\cdot 10^5$, cambia el resultado en un factor $\sqrt{n/(n-1)}$, es decir, un error relativo de $1/(2n) = 2.5\cdot 10^{-6}$. Pero la versión correcta, con sus sumas secuenciales en float32 de $2\cdot 10^5$ términos, ya se equivoca en unos $2\cdot 10^{-5}$ en términos relativos: el bug es ocho veces más pequeño que el redondeo. Con algunos datos el redondeo y el bug empujan en el mismo sentido y queda una rendija estrecha entre el error de la versión buena y el de la mala (con varias semillas, rtol $\approx 1.8\cdot 10^{-5}$ detecta el bug sin falsa alarma), pero la rendija se mueve con los datos: ninguna rtol detecta el bug con todas las semillas sin dar falsas alarmas con alguna. Una tolerancia ajustada hasta que el test distingue las dos versiones con unos datos concretos no es un test, es una coincidencia.
+- **El caso cerrado atrapa justo ese bug.** La desviación típica de $(1, 2, 3)$ es 1 con $n - 1$ y $\sqrt{2/3} \approx 0.82$ con $n$: con $n = 3$ el bug tiene un efecto del 18 %. Los bugs que dependen de $n$ se ven mejor con $n$ pequeño.
+- **Los tests metamórficos y de propiedades ven poco aquí, pero no son prescindibles.** La traspuesta olvidada de la capa lineal sigue siendo lineal, así que la relación de linealidad no la ve; y con $\mat{W} = \mat{I}$ tampoco el caso cerrado, porque $\mat{I}\T = \mat{I}$. Solo la referencia, con una $\mat{W}$ no simétrica, la detecta. En cambio, el MSE que difunde $(n, 1)$ con $(n,)$ a $(n, n)$ es invariante a permutar a la vez predicciones y etiquetas (el test metamórfico pasa), pero viola la propiedad más elemental de un error: $\operatorname{MSE}(\vb{y}, \vb{y}) = 0$.
+- **Cada tipo de test tiene puntos ciegos distintos**, así que su combinación cubre mucho más que cualquiera por separado. Los casos de diseño de la batería se parecen a los de un buen experimento: variedad de entradas (cuadradas y no cuadradas, simétricas y no simétricas, $n$ pequeño y grande) y variedad de comprobaciones.
+
+<Warning title="Testear formas en lugar de valores">
+`assert out.shape == (n, d)` y `assert np.isfinite(out).all()` son comprobaciones de cordura útiles, pero no son tests de corrección: en la tabla, la propiedad de la capa lineal solo comprueba eso y no detecta nada. Tampoco ayuda usar matrices cuadradas en los tests, que esconden los ejes cambiados y las traspuestas olvidadas porque cualquier resultado tiene la forma correcta. Usa formas con todos los ejes de longitudes distintas, como $(5, 3, 7)$, para que un eje equivocado dé un error de forma.
+</Warning>
+
+## Tests de código estocástico
+
+Muestreadores, *dropout*, inicializaciones, aumentos de datos, algoritmos aleatorizados: su salida es aleatoria y cualquier test sobre ella es, en el fondo, un <Ref to="m05.hypothesis-test">contraste de hipótesis</Ref>. Hay dos estrategias, y conviene usar las dos.
+
+**Semilla fija.** Con un generador sembrado (`np.random.default_rng(1234)` o `torch.Generator().manual_seed(1234)`), el código estocástico es determinista y se testea como cualquier otro: contra una referencia, con relaciones metamórficas o comprobando que el resultado no cambia entre versiones (*test de regresión*). Es rápido y no falla nunca de forma espuria. Su limitación es que solo comprueba una realización: no dice si la distribución es la correcta. Una muestra de 1000 valores de un muestreador con la media desplazada puede pasar un test con semilla fija si nadie comprueba la media.
+
+**Umbral estadístico.** Comprueba una propiedad de la distribución con un estadístico y un umbral. Si la media teórica es $\mu$ y la varianza $\sigma^2$, la media muestral de $n$ valores independientes tiene, por el <Ref to="m04.central-limit-theorem">teorema central del límite</Ref>, una distribución aproximadamente normal, y el test
+
+$$
+\text{falla si}\quad \abs{z} = \frac{\abs{\bar x_n - \mu}}{\sigma/\sqrt{n}} > k
+$$
+
+falla con probabilidad $\alpha = \Pr(\abs{Z} > k) = 2(1 - \Phi(k))$ **aunque el código sea correcto**. Es el error de tipo I del contraste (<Ref to="m05.type-i-ii-errors">errores de tipo I y II</Ref>), y no se puede eliminar, solo controlar.
+
+<Theorem title="Falsas alarmas y potencia de un test estocástico">
+Sea un test que falla cuando $\abs{z} > k$, con $z$ aproximadamente $\Normal(0, 1)$ si el código es correcto.
+
+1. Si la batería contiene $m$ tests de este tipo y se ejecuta $R$ veces, el número esperado de fallos espurios es $m R\alpha$, con $\alpha = 2(1 - \Phi(k))$.
+2. Sin suponer normalidad, la desigualdad de <Ref to="m04.chebyshev-inequality">Chebyshev</Ref> garantiza $\alpha \le 1/k^2$ si $\sigma$ es la desviación típica verdadera.
+3. Si un bug desplaza la media en $\delta$, el test lo detecta con probabilidad $1 - \Phi(k - \delta\sqrt{n}/\sigma) + \Phi(-k - \delta\sqrt{n}/\sigma)$. Para detectarlo con probabilidad al menos $1 - \beta$ basta (aproximadamente, despreciando la cola opuesta) $n \ge \big((k + z_{1-\beta})\,\sigma/\delta\big)^2$.
+</Theorem>
+
+<Proof>
+(1) Cada ejecución de cada test es una Bernoulli de parámetro $\alpha$; la esperanza de la suma es la suma de las esperanzas, $mR\alpha$, sin necesidad de independencia. (2) Chebyshev: $\Pr(\abs{\bar x_n - \mu} > k\sigma/\sqrt{n}) \le \Var(\bar x_n)/(k\sigma/\sqrt{n})^2 = (\sigma^2/n)/(k^2\sigma^2/n) = 1/k^2$. (3) Con el bug, $z \approx \Normal(\delta\sqrt{n}/\sigma, 1)$, y $\Pr(\abs{z} > k)$ es la suma de las dos colas. La potencia supera $1 - \beta$ si $\delta\sqrt{n}/\sigma - k \ge z_{1-\beta}$, que es la condición sobre $n$.
+</Proof>
+
+Con números: un umbral de 3 desviaciones típicas tiene $\alpha = 0.0027$. Parece poco, pero una batería con 20 tests así, ejecutada 50 veces al día por un equipo, produce $20 \cdot 50 \cdot 0.0027 = 2.7$ fallos espurios diarios. Y un test que falla sin motivo varias veces por semana acaba ignorándose, que es peor que no tenerlo. La cota de Chebyshev muestra además por qué no conviene improvisar: sin normalidad, «3 sigmas» solo garantiza $\alpha \le 1/9 \approx 0.11$. Es el <Ref to="m05.multiple-testing-problem">problema de las comparaciones múltiples</Ref> aplicado a tu propia batería.
+
+```python run title="Falsas alarmas y potencia, simuladas"
+import numpy as np
+from math import erf, sqrt
+
+Phi = lambda z: 0.5 * (1 + erf(z / sqrt(2)))
+
+R, n, sesgo = 4000, 1000, 0.06          # 4000 ejecuciones del test; un bug que desplaza la media 0.06σ
+rng = np.random.default_rng(0)
+z_bien = np.array([rng.normal(size=n).mean() * sqrt(n) for _ in range(R)])
+z_bug = np.array([(rng.normal(size=n) + sesgo).mean() * sqrt(n) for _ in range(R)])
+d = sesgo * sqrt(n)
+
+for k in [2, 3, 4, 5]:
+    alfa = 2 * (1 - Phi(k))
+    potencia = 1 - Phi(k - d) + Phi(-k - d)
+    print(f"k = {k}:  falsas alarmas {np.mean(np.abs(z_bien) > k):.4f} (teoría {alfa:.4f})   "
+          f"detecta el bug {np.mean(np.abs(z_bug) > k):.3f} (teoría {potencia:.3f})")
+
+beta_z = 1.2816                          # z_{0.9}: potencia del 90 %
+for k in [3, 5]:
+    print(f"muestras para detectar el sesgo con probabilidad 0.9 y k = {k}: {((k + beta_z) / sesgo) ** 2:,.0f}")
+```
+
+La simulación coincide con la teoría y muestra el compromiso: subir el umbral de 3 a 5 baja las falsas alarmas de $2.7\cdot 10^{-3}$ a $5.7\cdot 10^{-7}$, pero con las mismas muestras la potencia frente a ese sesgo cae del 13 % al 0.1 %. Para detectarlo con probabilidad 0.9 hacen falta unas 5100 muestras con $k = 3$ y unas 11 000 con $k = 5$: poco más del doble, y generar 11 000 normales cuesta menos de un milisegundo. La regla práctica:
+
+<KeyIdea>
+Para código estocástico, combina un test rápido con semilla fija, determinista, en la batería de cada cambio, con tests estadísticos de umbral exigente ($k \ge 5$, o $\alpha$ corregida por el número de tests) y muestras suficientes para la potencia que necesitas, marcados como lentos y con su tasa de falsas alarmas calculada y escrita en un comentario.
+</KeyIdea>
+
+Fija también la semilla de esos tests estadísticos y cámbiala solo a propósito: así un fallo es reproducible, y la tasa de falsas alarmas se refiere a lo que pasaría al cambiarla, no a cada ejecución. Las lecciones de <Ref to="m00.seeding-strategy">siembra</Ref> y de <Ref to="m00.prng-generators-streams">generadores y flujos</Ref> tratan cómo dar a cada test su propio flujo de números aleatorios sin que dependan del orden de ejecución; la fixture `rng` del laboratorio de abajo lo hace derivando la semilla del identificador del test.
+
+## Una batería rápida
+
+Una batería que tarda diez minutos no se ejecuta antes de cada cambio, y una que no se ejecuta no detecta nada. La organización habitual separa tres niveles:
+
+- **Rápidos** (segundos): tests unitarios, de referencia sobre entradas pequeñas, metamórficos y de propiedades con pocos ejemplos. Se ejecutan en cada cambio, también antes de cada *commit*.
+- **Lentos** (minutos): entradas grandes, tests estadísticos con muchas muestras, Hypothesis con miles de ejemplos, un entrenamiento corto de extremo a extremo. Se marcan con `@pytest.mark.slow` y se ejecutan en integración continua o antes de una fusión.
+- **De GPU**: se marcan con `@pytest.mark.gpu` y se saltan automáticamente si no hay CUDA.
+
+La configuración vive en el `pyproject.toml` del proyecto (<Ref to="m00.pyproject-packaging">la lección 1</Ref>):
+
+```toml
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: tarda más de un segundo; excluir con -m 'not slow'",
+    "gpu: necesita CUDA",
+]
+filterwarnings = ["error::RuntimeWarning"]
+```
+
+La última línea merece atención: convierte en error cualquier `RuntimeWarning`, y en NumPy esos son los avisos de desbordamiento, división por cero y operaciones inválidas que preceden a un `NaN`. Un test que provoca `overflow encountered in exp` fallará aunque nadie compruebe el resultado. Si un test debe producir un aviso, lo declara con `pytest.warns`. (Los avisos dependen de que el procesador señale las excepciones de coma flotante; en WebAssembly no lo hace, y por eso el NumPy de las celdas del navegador no los emite. Un test que dependa de ellos debe ejecutarse en tu entorno local.)
+
+Para ejecutar los rápidos antes de cada *commit*, un *hook* local de pre-commit (lo verás con más detalle en la <Ref to="m00.quality-automation">automatización de calidad</Ref>):
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: tests-rapidos
+        name: tests rápidos
+        entry: pytest -m "not slow and not gpu" -x -q
+        language: system
+        pass_filenames: false
+        types: [python]
+```
+
+Tres opciones más que ayudan a mantener la batería rápida: `--durations=10` lista los tests más lentos, `-x` para en el primer fallo y `pytest-xdist` (`-n auto`) reparte los tests entre núcleos. Para Hypothesis, los perfiles de configuración permiten pocos ejemplos en local y muchos en integración continua sin tocar los tests.
+
+El laboratorio siguiente junta todo sobre funciones de las lecciones anteriores: distancias por pares, softmax, top-k y agregación por grupos. Escribe una pequeña librería, un `conftest.py` con marcas, una fixture `rng` por test y perfiles de Hypothesis, un fichero de tests de referencia y metamórficos (con un test lento y uno de GPU) y otro de propiedades con Hypothesis. Si Hypothesis no está instalado en tu entorno, ese módulo se salta con `pytest.importorskip` y lo verás en el informe; instálalo con `uv add --dev hypothesis`.
+
+```python run runtime=local title="La batería de tests de la librería del curso"
+import os, sys, io, textwrap, tempfile, contextlib
+import numpy as np
+import pytest
+
+d = tempfile.mkdtemp(prefix="atlas_tests_")
+def escribe(nombre, codigo):
+    with open(os.path.join(d, nombre), "w", encoding="utf-8") as f:
+        f.write(textwrap.dedent(codigo))
+
+# 1. la librería que se va a testear (funciones de las lecciones 5 y 6)
+escribe("atlas_lib.py", '''
+    import numpy as np
+
+    def pairwise_sq_dists(X, Y):
+        """D[i, j] = ||X[i] - Y[j]||^2 sin bucles: ||x||^2 + ||y||^2 - 2 x.y"""
+        D = (X**2).sum(1)[:, None] + (Y**2).sum(1)[None, :] - 2 * X @ Y.T
+        return np.maximum(D, 0)          # la cancelación puede dejar valores como -1e-13
+
+    def softmax(x, axis=-1):
+        z = x - x.max(axis=axis, keepdims=True)
+        e = np.exp(z)
+        return e / e.sum(axis=axis, keepdims=True)
+
+    def topk(x, k):
+        idx = np.argpartition(-x, k - 1, axis=-1)[..., :k]
+        vals = np.take_along_axis(x, idx, -1)
+        orden = np.argsort(-vals, axis=-1, kind="stable")
+        return np.take_along_axis(vals, orden, -1), np.take_along_axis(idx, orden, -1)
+
+    def groupby_sum(claves, valores):
+        grupos, cod = np.unique(claves, return_inverse=True)
+        return grupos, np.bincount(cod, weights=valores, minlength=len(grupos))
+''')
+
+# 2. configuración compartida: marcas, una semilla por test y perfiles de Hypothesis
+escribe("conftest.py", '''
+    import zlib
+    import numpy as np
+    import pytest
+
+    def pytest_configure(config):
+        config.addinivalue_line("markers", "slow: tarda más de un segundo")
+        config.addinivalue_line("markers", "gpu: necesita CUDA")
+
+    def pytest_collection_modifyitems(config, items):
+        try:
+            import torch
+            hay_cuda = torch.cuda.is_available()
+        except ImportError:
+            hay_cuda = False
+        if not hay_cuda:
+            saltar = pytest.mark.skip(reason="no hay CUDA")
+            for item in items:
+                if "gpu" in item.keywords:
+                    item.add_marker(saltar)
+
+    @pytest.fixture
+    def rng(request):
+        """Generador propio de cada test: distinto entre tests, idéntico entre ejecuciones."""
+        return np.random.default_rng(zlib.crc32(request.node.nodeid.encode()))
+
+    try:
+        from hypothesis import settings
+        settings.register_profile("rapido", max_examples=60, deadline=None)
+        settings.register_profile("ci", max_examples=1000, deadline=None, derandomize=True)
+        settings.load_profile("rapido")
+    except ImportError:
+        pass
+''')
+
+# 3. referencias lentas pero obvias y relaciones metamórficas
+escribe("test_referencia.py", '''
+    import numpy as np
+    import pytest
+    from atlas_lib import pairwise_sq_dists, softmax, topk, groupby_sum
+
+    EPS = np.finfo(np.float64).eps
+
+    def dists_bucles(X, Y):
+        return np.array([[sum((a - b) ** 2 for a, b in zip(x, y)) for y in Y] for x in X])
+
+    @pytest.mark.parametrize("n, m, d", [(1, 1, 1), (5, 3, 2), (7, 7, 16)])
+    def test_dists_referencia(rng, n, m, d):
+        X, Y = rng.normal(size=(n, d)), rng.normal(size=(m, d))
+        # la cancelación de ||x||^2 + ||y||^2 - 2 x.y deja un error absoluto del orden de eps * escala
+        escala = (X**2).sum(1).max() + (Y**2).sum(1).max()
+        np.testing.assert_allclose(pairwise_sq_dists(X, Y), dists_bucles(X, Y), rtol=1e-12, atol=16 * EPS * escala)
+
+    def test_dists_metamorficas(rng):
+        X, Y = rng.normal(size=(6, 4)), rng.normal(size=(5, 4))
+        D = pairwise_sq_dists(X, Y)
+        p = rng.permutation(6)
+        np.testing.assert_allclose(pairwise_sq_dists(X[p], Y), D[p])            # permutar filas
+        np.testing.assert_allclose(pairwise_sq_dists(Y, X), D.T)                # intercambiar
+        np.testing.assert_allclose(pairwise_sq_dists(3 * X, 3 * Y), 9 * D)      # escalar
+        v = rng.normal(size=4)
+        np.testing.assert_allclose(pairwise_sq_dists(X + v, Y + v), D, atol=1e-12)  # trasladar
+
+    @pytest.mark.parametrize("forma", [(5,), (3, 4), (2, 3, 6)])
+    def test_softmax_relaciones(rng, forma):
+        x = rng.normal(size=forma) * 5
+        p = softmax(x)
+        np.testing.assert_allclose(p.sum(-1), 1, rtol=1e-13)
+        np.testing.assert_allclose(softmax(x + 100.0), p, rtol=1e-12, atol=1e-15)   # invariancia
+        np.testing.assert_allclose(softmax(x[..., ::-1]), p[..., ::-1])              # equivariancia
+
+    def test_topk_frente_a_ordenar(rng):
+        x = rng.normal(size=(4, 50))
+        vals, idx = topk(x, 5)
+        np.testing.assert_array_equal(vals, -np.sort(-x, axis=-1)[:, :5])
+        np.testing.assert_array_equal(np.take_along_axis(x, idx, -1), vals)
+
+    def test_groupby_frente_a_diccionario(rng):
+        claves = rng.integers(0, 6, size=200)
+        valores = rng.normal(size=200)
+        ref = {}
+        for c, v in zip(claves, valores):
+            ref[c] = ref.get(c, 0.0) + v
+        grupos, sumas = groupby_sum(claves, valores)
+        np.testing.assert_allclose(sumas, [ref[g] for g in grupos], rtol=1e-12)
+
+    @pytest.mark.slow
+    def test_dists_grande_float32(rng):
+        X = rng.normal(size=(2000, 64)).astype(np.float32)
+        D = pairwise_sq_dists(X, X)
+        X64 = X.astype(np.float64)
+        D64 = pairwise_sq_dists(X64, X64)
+        escala = 2 * (X64**2).sum(1).max()
+        np.testing.assert_allclose(D, D64, rtol=1e-5, atol=32 * np.finfo(np.float32).eps * escala)
+
+    @pytest.mark.gpu
+    def test_dists_gpu_frente_a_numpy(rng):
+        import torch
+        X = rng.normal(size=(500, 32)).astype(np.float32)
+        Dt = torch.cdist(torch.from_numpy(X).cuda(), torch.from_numpy(X).cuda()).pow(2).cpu()
+        escala = 2 * float((X.astype(np.float64)**2).sum(1).max())
+        torch.testing.assert_close(Dt, torch.from_numpy(pairwise_sq_dists(X, X)),
+                                   rtol=1e-4, atol=64 * float(np.finfo(np.float32).eps) * escala)
+''')
+
+# 4. propiedades con Hypothesis sobre arrays generados
+escribe("test_propiedades.py", '''
+    import numpy as np
+    import pytest
+    hypothesis = pytest.importorskip("hypothesis")    # si no está instalado, el módulo se salta
+    from hypothesis import given, strategies as st
+    from hypothesis.extra import numpy as hnp
+    from atlas_lib import pairwise_sq_dists, softmax, topk
+
+    finitos = st.floats(-1e3, 1e3, allow_nan=False, allow_infinity=False)
+    matrices = hnp.arrays(np.float64, hnp.array_shapes(min_dims=2, max_dims=2, max_side=8), elements=finitos)
+
+    @given(matrices)
+    def test_dists_no_negativas_y_simetricas(X):
+        D = pairwise_sq_dists(X, X)
+        escala = 4 * (X**2).sum(1).max()
+        # residuo de la cancelación, más tiny: con subnormales el redondeo deja de ser relativo
+        tol = 64 * np.finfo(float).eps * escala + np.finfo(float).tiny
+        assert (D >= 0).all()
+        np.testing.assert_allclose(D, D.T, atol=tol)  # X @ X.T no es exactamente simétrica
+        assert np.abs(np.diag(D)).max() <= tol
+
+    @given(hnp.arrays(np.float64, hnp.array_shapes(min_dims=1, max_dims=3, max_side=6),
+                      elements=st.floats(-1e4, 1e4)))
+    def test_softmax_es_una_distribucion(x):
+        p = softmax(x)
+        assert np.isfinite(p).all() and (p >= 0).all()
+        np.testing.assert_allclose(p.sum(-1), 1, rtol=1e-12)
+
+    @given(hnp.arrays(np.float64, st.integers(1, 30), elements=finitos), st.data())
+    def test_topk_son_los_mayores(x, data):
+        k = data.draw(st.integers(1, x.size), label="k")
+        vals, idx = topk(x, k)
+        assert (np.diff(vals) <= 0).all()                           # en orden descendente
+        assert len(set(idx.tolist())) == k                          # sin índices repetidos
+        assert vals[-1] >= np.delete(x, idx).max(initial=-np.inf)   # nadie fuera es mayor
+''')
+
+# 5. ejecución: primero la batería rápida, después los lentos y los de GPU
+anterior = os.getcwd()
+os.chdir(d)
+sys.path.insert(0, d)
+try:
+    for titulo, args in [("rápidos", ["-m", "not slow and not gpu"]),
+                         ("lentos y GPU", ["-m", "slow or gpu", "--durations=2"])]:
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            codigo = pytest.main(["-q", "-p", "no:cacheprovider", "-rs", *args])
+        print(f"--- {titulo}: código de salida {int(codigo)}")
+        print(salida.getvalue().strip())
+finally:
+    os.chdir(anterior)
+    sys.path.remove(d)
+```
+
+Algunos detalles del laboratorio que conviene copiar en tus proyectos. Las tolerancias de las distancias son absolutas y proporcionales a la escala $\norm{\vb{x}}^2$, por la cancelación que viste antes. Las referencias no comparten código con la librería: la de las distancias es la definición con un bucle, y la de la agregación, un diccionario. La propiedad de las distancias necesita `atol` incluso para comprobar la simetría, porque `X @ X.T` no sale exactamente simétrica y el residuo de la cancelación es del orden de $u\norm{\vb{x}}^2$; y le hace falta un suelo absoluto, `np.finfo(float).tiny`, porque Hypothesis genera filas como `[9.3e-162]`, cuyo cuadrado es subnormal y ya no tiene error relativo acotado por $u$. Las dos correcciones salieron de contraejemplos reales de Hypothesis al escribir esta batería. El test de propiedades de top-k comprueba las tres cosas que definen el resultado (orden, ausencia de repetidos y que nada fuera supere al último) en lugar de compararlo con una ordenación, y por eso es válido con empates. Y la fixture `rng` deriva la semilla del identificador del test: cada test tiene su flujo de números aleatorios, y añadir o reordenar tests no cambia los datos de los demás.
+
+## Errores típicos
+
+<Warning title="Comparar floats con == o, al revés, con tolerancias que nunca fallan">
+`assert a == b` con floats falla con el redondeo legítimo, y `np.allclose(a, b, rtol=1e-2)` puesto «para que pase» acepta errores del 1 %, que es el tamaño de muchos bugs. La tolerancia sale del dtype y del cálculo (sección de igualdad aproximada) y va justificada en un comentario. Si nunca has visto fallar un test, comprueba que puede fallar: rompe a propósito la implementación y mira que lo detecta.
+</Warning>
+
+<Warning title="Usar solo atol o solo rtol">
+Solo $\texttt{rtol}$: un resultado que debería ser 0 nunca pasa. Solo $\texttt{atol}$: con valores grandes la tolerancia es más estricta que el redondeo y con valores pequeños acepta cualquier cosa; $\texttt{atol} = 10^{-8}$ no distingue $10^{-9}$ de $10^{-10}$. `assert_allclose` tiene $\texttt{atol} = 0$ por defecto y `np.isclose`, $10^{-8}$: ninguno de los dos es un valor neutral.
+</Warning>
+
+<Warning title="Una referencia que comparte el bug">
+Una referencia escrita copiando la fórmula de la implementación, o usando la misma librería con los mismos valores por defecto, falla con ella. Escríbela desde la definición, en otro estilo (bucles, otra precisión, otra librería) y acompáñala de casos con solución cerrada.
+</Warning>
+
+<Warning title="Tests estocásticos sin semilla">
+Un test que depende de `np.random` global sin sembrar falla de vez en cuando, nadie consigue reproducirlo y acaba marcado como `xfail` o borrado. Siembra siempre, y si el test es estadístico calcula su tasa de falsas alarmas y su potencia.
+</Warning>
+
+<Warning title="Testear solo formas">
+Un test que comprueba `shape` y `dtype` pasa con cualquier resultado de la forma correcta, incluido el de una función con el eje equivocado. Comprueba valores, y usa formas con todos los ejes distintos para que los errores de eje se conviertan en errores de forma.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="tolerancia-1000" title="La tolerancia en 1000" difficulty={1} question="Con `rtol = 1e-5` y `atol = 1e-8`, ¿cuál es la máxima diferencia $\abs{a - d}$ que acepta `np.testing.assert_allclose(a, d, rtol=1e-5, atol=1e-8)` cuando el valor deseado es $d = 1000$?" answer={0.01000001} rtol={1e-3} hints={[String.raw`La condición es $\abs{a - d} \le \texttt{atol} + \texttt{rtol}\cdot\abs{d}$.`]} solution="$\texttt{atol} + \texttt{rtol}\cdot\abs{d} = 10^{-8} + 10^{-5}\cdot 1000 = 0.01 + 10^{-8} \approx 0.01$. A esta escala la tolerancia absoluta es irrelevante: manda la relativa. Por ejemplo, `np.isclose(1000.01000001, 1000)` es verdadero y `np.isclose(1000.0100001, 1000)` es falso." commonMistakes={{ "0.00001": String.raw`Eso es rtol sin multiplicar por $\abs{d}$: la tolerancia relativa se escala con el valor deseado.`, "1e-8": String.raw`Eso es solo atol. Falta el término relativo, $10^{-5}\cdot 1000$.`, "10": String.raw`Eso es $10^{-2}\cdot 1000$: has tomado como rtol el resultado del término relativo. Con $\texttt{rtol} = 10^{-5}$, ese término vale $10^{-5}\cdot 1000 = 10^{-2}$.` }} />
+
+<NumericExercise id="cota-suma-float32" title="La cota de una suma en float32" difficulty={2} question="Según el teorema del error de la suma recursiva, ¿cuál es la cota $\gamma_{n-1}$ del error relativo al sumar en float32, de izquierda a derecha, $n = 10^4$ números positivos? Usa $u = 2^{-24}$." answer={0.0005963422552472483} rtol={2e-4} hints={[String.raw`Con números positivos, $\sum\abs{x_i} = \abs{\sum x_i}$ y la cota relativa es $\gamma_{n-1} = (n-1)u/(1 - (n-1)u)$.`, String.raw`$2^{-24} \approx 5.96\cdot 10^{-8}$.`]} solution="$(n - 1)u = 9999\cdot 2^{-24} \approx 5.960\cdot 10^{-4}$, y $\gamma_{9999} = 5.960\cdot 10^{-4}/(1 - 5.960\cdot 10^{-4}) \approx 5.963\cdot 10^{-4}$. Es una cota del peor caso: en la celda de la lección, el error medido para $n = 10^4$ es de unos $2.4\cdot 10^{-6}$, 250 veces menor, y con `np.sum` (suma por pares) es menor todavía. Por eso una $\texttt{rtol}$ basada en $\sqrt{n}\,u \approx 6\cdot 10^{-6}$ con un margen de 10 es razonable, y una basada en la cota del peor caso sería demasiado laxa." commonMistakes={{ "0.000596": String.raw`Es $(n-1)u$: correcto en primer orden, pero $\gamma_{n-1}$ incluye el denominador $1 - (n-1)u$.`, "0.0000059604644775390625": String.raw`Eso es $\sqrt{n}\,u$, la estimación típica, no la cota del peor caso.`, "0.0011920928955078125": "Has usado el épsilon de máquina $2^{-23}$ en lugar de la unidad de redondeo $u = 2^{-24}$." }} />
+
+<Quiz id="metamorfica-distancias" title="Una relación metamórfica para las distancias" difficulty={1} question="Sea $\mat{D}(\mat{X}, \mat{Y})$ la matriz de distancias euclídeas al cuadrado entre las filas de $\mat{X} \in \R^{n\times d}$ y las de $\mat{Y} \in \R^{m\times d}$. ¿Cuál de estas relaciones metamórficas es correcta para todas las entradas?" options={[String.raw`Si $\mat{P}$ es una matriz de permutación $n\times n$, $\mat{D}(\mat{P}\mat{X}, \mat{Y}) = \mat{P}\,\mat{D}(\mat{X}, \mat{Y})$.`, String.raw`$\mat{D}(\mat{X}, \mat{Y}) = \mat{D}(\mat{Y}, \mat{X})$.`, String.raw`$\mat{D}(c\mat{X}, \mat{Y}) = c^2\,\mat{D}(\mat{X}, \mat{Y})$ para todo $c > 0$.`, String.raw`$\mat{D}(\mat{X} + \mathbf{1}\vb{v}\T, \mat{Y}) = \mat{D}(\mat{X}, \mat{Y})$ para todo $\vb{v} \in \R^d$.`]} answer={0} optionNotes={[String.raw`Correcta: la fila $i$ de $\mat{P}\mat{X}$ es la fila $\pi(i)$ de $\mat{X}$, así que la fila $i$ del resultado son las distancias de ese punto: la fila $\pi(i)$ de $\mat{D}$. Detecta, por ejemplo, un eje de reducción equivocado.`, String.raw`Solo si $n = m$ y $\mat{X} = \mat{Y}$. En general, $\mat{D}(\mat{Y}, \mat{X})$ es $m\times n$ y es la traspuesta: $\mat{D}(\mat{Y}, \mat{X}) = \mat{D}(\mat{X}, \mat{Y})\T$.`, String.raw`Hay que escalar los dos conjuntos: $\mat{D}(c\mat{X}, c\mat{Y}) = c^2\mat{D}(\mat{X}, \mat{Y})$. Escalando solo $\mat{X}$, $\norm{c\vb{x} - \vb{y}}^2$ no es $c^2\norm{\vb{x} - \vb{y}}^2$.`, String.raw`Hay que trasladar los dos: las distancias son invariantes si $\mat{X}$ e $\mat{Y}$ se mueven con el mismo $\vb{v}$. Trasladando solo $\mat{X}$ cambian todas.`]} explanation="Las relaciones metamórficas salen de las simetrías del problema: las distancias son equivariantes a permutaciones de cada conjunto e invariantes a movimientos rígidos aplicados a los dos conjuntos a la vez." />
+
+<Quiz id="contraejemplo-minimo" title="Leer un contraejemplo" difficulty={2} question="Hypothesis informa de que `test_normalizar` falla con `x=array([0.])`. ¿Qué conclusión es correcta?" options={["La función solo falla con el vector nulo: basta añadir un `if` para ese caso.", "El vector nulo es el representante más simple de los fallos encontrados; puede haber otros (por ejemplo, vectores cuya norma se desborda), y hay que comprobarlo tras corregir este.", "Hypothesis ha probado un único ejemplo, el array `[0.]`.", "El test es intermitente: con otra semilla habría pasado."]} answer={1} optionNotes={["El reductor devuelve un mínimo local, no la lista de fallos. `[1e200]` también falla, porque $10^{400}$ se desborda al calcular la norma, y un `if` para el cero no lo arregla.", "Correcto: tras proteger el caso nulo, vuelve a ejecutar el test. Hypothesis encontrará otro contraejemplo (un vector con componentes tan grandes que su cuadrado se desborda, o tan pequeñas que se anula) y te llevará a calcular la norma con reescalado, como hace la rutina `nrm2` de BLAS que usa `scipy.linalg.norm`.", "Probó muchos ejemplos hasta que uno falló y después lo redujo; el informe solo muestra el resultado de la reducción.", "Los contraejemplos se guardan en la base de datos `.hypothesis/` y se repiten en la siguiente ejecución. Y la función falla de forma determinista con esa entrada."]} explanation="El contraejemplo mínimo es un diagnóstico, no un inventario. Corrige, vuelve a ejecutar y convierte cada contraejemplo en un `@example` para que quede como test de regresión." />
+
+<NumericExercise id="falsas-alarmas-dia" title="Fallos espurios al día" difficulty={1} question="Un test estocástico falla cuando la media muestral se aleja más de 3 errores típicos de su valor teórico. No tiene semilla fija y se ejecuta 200 veces al día. Suponiendo el estadístico normal, ¿cuántos fallos espurios cabe esperar al día con un código correcto?" answer={0.5399592126520373} rtol={0.1} hints={[String.raw`$\alpha = \Pr(\abs{Z} > 3) = 2(1 - \Phi(3))$, con $\Phi(3) \approx 0.99865$.`, String.raw`La esperanza del número de fallos es $200\,\alpha$.`]} solution="$\alpha = 2(1 - 0.99865) \approx 0.0027$ y $200\cdot 0.0027 \approx 0.54$: un fallo espurio cada dos días. En un año, unos 197 fallos sin bug." commonMistakes={{ "0.27": String.raw`Has usado una sola cola, $1 - \Phi(3) \approx 0.00135$. El test falla tanto si la media se va hacia arriba como hacia abajo.`, "0.0027": "Esa es la probabilidad de fallo de una ejecución, no el número esperado en 200 ejecuciones.", "22.2": "Has usado la cota de Chebyshev $1/9$, que no supone normalidad. Con estadístico normal la tasa es mucho menor." }} />
+
+<Quiz id="corregir-test-estocastico" title="¿Cómo lo arreglas?" difficulty={2} question="Siguiendo con el test anterior, que da unos 0.5 fallos espurios al día, ¿qué cambios son buenas soluciones?" options={["Ninguno: si el generador es correcto, el test no puede fallar.", "Fijar la semilla en la batería rápida y llevar el contraste estadístico a un test marcado como lento, con un umbral más exigente y más muestras.", "Reintentar el test hasta tres veces y darlo por bueno si alguna pasa.", "Bajar el umbral a 2 errores típicos para que sea más sensible.", String.raw`Subir el umbral a $5$ y multiplicar el número de muestras por $(5/3)^2 \approx 2.8$, de modo que el sesgo que se detecta con probabilidad $1/2$ siga siendo el mismo.`]} answer={[1, 4]} optionNotes={[String.raw`Falso: con un código correcto el estadístico supera el umbral con probabilidad $\alpha = 0.0027$ en cada ejecución. Es el error de tipo I.`, String.raw`Correcto: el test con semilla es determinista y no da falsas alarmas; el estadístico, con $\alpha$ pequeña y potencia suficiente, comprueba la distribución donde el tiempo no importa.`, String.raw`Reduce las falsas alarmas a $\alpha^3$, pero también reduce la potencia frente a bugs pequeños (el bug tiene que manifestarse tres veces seguidas) y normaliza los tests inestables. Es un parche, no una solución.`, String.raw`Al revés: $\alpha$ sube a 0.046 y los fallos espurios a unos 9 al día.`, String.raw`Correcto: el sesgo $\delta$ que se detecta con probabilidad 1/2 cumple $\delta\sqrt{n}/\sigma = k$; pasar de $k = 3$ a $k = 5$ conservándolo exige $n' = n(5/3)^2$. Las falsas alarmas bajan a $1.1\cdot 10^{-4}$ al día.`]} explanation="Un test estocástico tiene dos tasas que controlar: la de falsas alarmas ($\alpha$, por el umbral) y la potencia (por el tamaño muestral). Subir el umbral sin más muestras compra tranquilidad a costa de no detectar nada." />
+
+<CodeExercise id="my-isclose" title="np.isclose desde cero" difficulty={2} prompt="Implementa `my_isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False)` con la semántica de `np.isclose` (salvo el caso patológico en que `atol + rtol * abs(b)` se desborda a infinito): acepta escalares o arrays (con broadcasting) y devuelve un array de booleanos con $\abs{a - b} \le \texttt{atol} + \texttt{rtol}\abs{b}$ elemento a elemento. Los infinitos solo son cercanos a un infinito **del mismo signo** (aunque la fórmula diga otra cosa), `NaN` nunca es cercano a nada salvo que `equal_nan=True` y los dos sean `NaN`, y no debe emitir avisos. Los tests comparan con `np.isclose` en casos límite." starter={`import numpy as np
+
+def my_isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    # tu código: casos finitos con la fórmula; infinitos; NaN
+    return np.abs(a - b) <= atol + rtol * np.abs(b)`} tests={`import numpy as np
+import warnings
+
+inf, nan = np.inf, np.nan
+
+def _igual(a, b, **kw):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mio = np.asarray(my_isclose(a, b, **kw))
+    ref = np.isclose(a, b, **kw)
+    assert mio.shape == np.shape(ref), f"forma {mio.shape} frente a {np.shape(ref)} para a={a}, b={b}"
+    assert np.array_equal(mio, ref), f"a={a}, b={b}, {kw}: {mio} frente a {ref}"
+
+def test_finitos():
+    "La fórmula con números finitos, incluida su asimetría"
+    _igual(1000.0, 1000.01)
+    _igual(1.1, 1.0, rtol=0.095, atol=0)
+    _igual(1.0, 1.1, rtol=0.095, atol=0)
+    _igual(1e-9, 2e-9)
+    _igual(1e-9, 2e-9, atol=0)
+    _igual(0.0, -0.0)
+
+def test_infinitos():
+    "Infinitos: solo cercanos a un infinito del mismo signo"
+    _igual(inf, inf)
+    _igual(inf, -inf)
+    _igual(-inf, -inf)
+    _igual(1e308, inf, rtol=10)
+    _igual(inf, 1e300)
+
+def test_nan():
+    "NaN, con y sin equal_nan"
+    _igual(nan, nan)
+    _igual(nan, nan, equal_nan=True)
+    _igual(nan, 1.0, equal_nan=True)
+    _igual(1.0, nan)
+
+def test_broadcasting():
+    "Arrays que se difunden"
+    a = np.array([[0.0, 1.0, inf, nan]]).T
+    b = np.array([0.0, 1.0 + 1e-6, inf, -inf, nan])
+    _igual(a, b)
+    _igual(a, b, equal_nan=True)
+
+def test_aleatorio():
+    "Coincide con np.isclose en 2000 parejas con valores especiales"
+    rng = np.random.default_rng(0)
+    especiales = np.array([0.0, -0.0, 1.0, -1.0, 1e-9, 1e300, inf, -inf, nan])
+    a = np.where(rng.random(2000) < 0.3, rng.choice(especiales, 2000), rng.normal(size=2000))
+    b = np.where(rng.random(2000) < 0.3, rng.choice(especiales, 2000), a * (1 + rng.normal(size=2000) * 1e-5))
+    for kw in [{}, {"rtol": 1e-3, "atol": 0}, {"equal_nan": True}]:
+        _igual(a, b, **kw)
+`} solution={`import numpy as np
+
+def my_isclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=False):
+    a, b = np.broadcast_arrays(np.asarray(a, dtype=float), np.asarray(b, dtype=float))
+    finitos = np.isfinite(a) & np.isfinite(b)
+    with np.errstate(invalid="ignore", over="ignore"):
+        cerca = np.abs(a - b) <= atol + rtol * np.abs(b)
+    res = np.where(finitos, cerca, a == b)      # inf == inf; inf != -inf; NaN != todo
+    if equal_nan:
+        res = res | (np.isnan(a) & np.isnan(b))
+    return res`} hints={["Separa los pares en los que los dos valores son finitos (`np.isfinite`) de los demás.", "Para los no finitos, la igualdad `a == b` hace exactamente lo pedido: `inf == inf` es cierto, `inf == -inf` falso y `NaN == NaN` falso.", "`inf - inf` da `NaN` y un aviso: calcula la fórmula dentro de `np.errstate(invalid='ignore')`."]} />
+
+<CodeExercise id="lse-propiedades" title="Propiedades que destapan un desbordamiento" difficulty={3} prompt="Las funciones `lse_ingenua` y `lse_estable` calculan $\operatorname{LSE}(\vb{x}) = \log\sum_i e^{x_i}$. Escribe las tres piezas de un test de propiedades, que los tests ejecutarán con un bucle de 300 ejemplos al estilo de Hypothesis: `gen_x(rng)`, que devuelva un array 1-D de floats de longitud entre 1 y 8 capaz de llegar a la zona de desbordamiento (los tests le pasan un `np.random.Generator`); `prop_acotada(lse, x)`, que compruebe con `assert` que `lse(x)` es finito y está entre $\max_i x_i$ y $\max_i x_i + \log n$ con una tolerancia relativa pequeña; y `prop_traslacion(lse, x, c)`, que compruebe $\operatorname{LSE}(\vb{x} + c) = \operatorname{LSE}(\vb{x}) + c$ con una tolerancia proporcional a la escala de $\vb{x}$ y $c$. Tus propiedades deben fallar con la versión ingenua, pasar siempre con la estable (los tests usan $\abs{c} \le 10^4$) y rechazar implementaciones equivocadas." starter={`import numpy as np
+
+def lse_ingenua(x):
+    return np.log(np.sum(np.exp(x)))
+
+def lse_estable(x):
+    m = np.max(x)
+    return m + np.log(np.sum(np.exp(x - m)))
+
+def gen_x(rng):
+    # tu código: arrays 1-D de longitud 1 a 8 que lleguen a la zona de desbordamiento
+    return rng.normal(size=rng.integers(1, 9))
+
+def prop_acotada(lse, x):
+    # tu código: finito y entre max(x) y max(x) + log(n), con tolerancia
+    assert np.isfinite(lse(x))
+
+def prop_traslacion(lse, x, c):
+    # tu código: lse(x + c) = lse(x) + c, con tolerancia
+    pass`} tests={`import numpy as np
+import warnings
+
+C = [0.0, 1.0, -3.5, 50.0, 800.0, -1000.0, 1e4]
+
+def _busca(prop, n=300, semilla=0, con_c=False):
+    rng = np.random.default_rng(semilla)
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore")
+        for i in range(n):
+            x = np.asarray(gen_x(rng), dtype=float)
+            args = (x, C[i % len(C)]) if con_c else (x,)
+            try:
+                prop(*args)
+            except AssertionError:
+                return args
+    return None
+
+def test_generador():
+    "gen_x devuelve arrays 1-D de floats, de longitud 1 a 8, de varias longitudes"
+    rng = np.random.default_rng(1)
+    longitudes = set()
+    for _ in range(200):
+        x = np.asarray(gen_x(rng))
+        assert x.ndim == 1 and 1 <= x.size <= 8, f"forma no válida: {x.shape}"
+        assert np.issubdtype(x.dtype, np.floating) and np.isfinite(x).all(), "deben ser floats finitos"
+        longitudes.add(x.size)
+    assert 1 in longitudes and len(longitudes) >= 4, f"longitudes generadas: {sorted(longitudes)}"
+
+def test_encuentra_el_desbordamiento():
+    "prop_acotada encuentra un contraejemplo de lse_ingenua"
+    assert _busca(lambda x: prop_acotada(lse_ingenua, x)) is not None, "300 ejemplos sin fallo: el generador no llega a valores > 709.78"
+
+def test_la_estable_pasa():
+    "Las dos propiedades se cumplen siempre con lse_estable"
+    for s in range(3):
+        f1 = _busca(lambda x: prop_acotada(lse_estable, x), semilla=s)
+        assert f1 is None, f"prop_acotada falla con la versión estable en x = {f1}"
+        f2 = _busca(lambda x, c: prop_traslacion(lse_estable, x, c), semilla=s, con_c=True)
+        assert f2 is None, f"prop_traslacion falla con la versión estable en (x, c) = {f2}"
+
+def test_traslacion_ve_el_bug():
+    "prop_traslacion encuentra un contraejemplo de lse_ingenua"
+    assert _busca(lambda x, c: prop_traslacion(lse_ingenua, x, c), con_c=True) is not None
+
+def test_rechaza_implementaciones_equivocadas():
+    "Las propiedades rechazan la suma, un desplazamiento de −1 y un factor de escala"
+    assert _busca(lambda x: prop_acotada(np.sum, x)) is not None or _busca(lambda x, c: prop_traslacion(np.sum, x, c), con_c=True) is not None, "np.sum no es un LSE"
+    assert _busca(lambda x: prop_acotada(lambda v: lse_estable(v) - 1, x)) is not None, "LSE - 1 queda por debajo de max(x)"
+    assert _busca(lambda x, c: prop_traslacion(lambda v: 1.0001 * lse_estable(v), x, c), con_c=True) is not None, "1.0001·LSE no es equivariante"
+`} solution={`import numpy as np
+
+def lse_ingenua(x):
+    return np.log(np.sum(np.exp(x)))
+
+def lse_estable(x):
+    m = np.max(x)
+    return m + np.log(np.sum(np.exp(x - m)))
+
+def gen_x(rng):
+    n = rng.integers(1, 9)
+    magnitud = 10.0 ** rng.uniform(-2, 4, size=n)      # de 0.01 a 10^4: cruza 709.78
+    return rng.choice([-1.0, 1.0], size=n) * magnitud
+
+def prop_acotada(lse, x):
+    m, n = np.max(x), len(x)
+    v = lse(x)
+    tol = 1e-12 * (1 + abs(m))
+    assert np.isfinite(v), f"no finito: {v}"
+    assert m - tol <= v <= m + np.log(n) + tol, (v, m, n)
+
+def prop_traslacion(lse, x, c):
+    izq, der = lse(x + c), lse(x) + c
+    assert np.isfinite(izq) and np.isfinite(der), (izq, der)
+    assert abs(izq - der) <= 1e-12 * (1 + np.abs(x).max() + abs(c)), (izq, der)`} hints={["Para el generador, elige magnitudes con distribución log-uniforme, por ejemplo `10.0 ** rng.uniform(-2, 4)`, y signos al azar: así hay valores pequeños y valores por encima de 709.78.", String.raw`La cota inferior se debe a que $\sum_i e^{x_i} \ge e^{\max x}$ y la superior, a que $\sum_i e^{x_i} \le n\,e^{\max x}$.`, String.raw`La tolerancia de la traslación debe crecer con $\abs{c}$ y con $\max\abs{x_i}$: calcular $x + c$ ya redondea en esa escala.`]} />
+
+<ProofExercise id="cota-suma-recursiva" title="El error de la suma recursiva" difficulty={3} statement="Si $\hat s$ es la suma de izquierda a derecha de $x_1, \dots, x_n$ en coma flotante y $(n-1)u < 1$, entonces $\abs{\hat s - \sum_i x_i} \le \gamma_{n-1}\sum_i\abs{x_i}$, con $\gamma_k = ku/(1 - ku)$." setup="Por el modelo estándar, $\hat s_1 = x_1$ y $\hat s_k = (\hat s_{k-1} + x_k)(1 + \delta_k)$ con $\abs{\delta_k} \le u$ para $k = 2, \dots, n$." steps={[
+  { prompt: String.raw`¿Qué expresión cerrada tiene $\hat s = \hat s_n$?`, options: [String.raw`$\hat s = \sum_{i=1}^n x_i \prod_{k=\max(i,2)}^{n}(1 + \delta_k)$: cada $x_i$ arrastra los factores de todas las sumas en las que interviene, desde la suya hasta la última.`, String.raw`$\hat s = \big(\sum_{i=1}^n x_i\big)\prod_{k=2}^{n}(1 + \delta_k)$.`, String.raw`$\hat s = \sum_{i=1}^n x_i(1 + \delta_i)$.`], answer: 0, optionNotes: [String.raw`Correcto, por inducción: si vale para $\hat s_{k-1}$, multiplicar $\hat s_{k-1} + x_k$ por $(1 + \delta_k)$ añade ese factor a todos los términos anteriores y da a $x_k$ el suyo. $x_1$ y $x_2$ llevan $n - 1$ factores; $x_n$, uno.`, String.raw`Los términos no llevan todos los mismos factores: $x_n$ solo pasa por la última suma, mientras que $x_1$ pasa por todas.`, String.raw`Cada redondeo afecta a la suma parcial entera, no solo al término que se añade: $\delta_k$ multiplica también a $x_1, \dots, x_{k-1}$.`] },
+  { prompt: String.raw`¿Cómo acotas $\theta = \prod_{k=1}^{m}(1 + \delta_k) - 1$ con $\abs{\delta_k} \le u$ y $mu < 1$?`, options: [String.raw`$\abs{\theta} \le (1 + u)^m - 1 \le \frac{mu}{1 - mu} = \gamma_m$, porque $(1 + u)^m \le e^{mu} \le \frac{1}{1 - mu}$.`, String.raw`$\abs{\theta} \le mu$ exactamente, sumando los $\delta_k$.`, String.raw`$\abs{\theta} \le u$, porque el producto de números cercanos a 1 sigue cerca de 1.`], answer: 0, optionNotes: [String.raw`Correcto. La primera desigualdad sale de desarrollar el producto y acotar cada término por su valor absoluto (el lado negativo, $1 - (1 - u)^m$, es aún menor). La segunda, de $e^{x} \le 1/(1 - x)$ para $0 \le x < 1$.`, String.raw`$mu$ es el término de primer orden, pero los productos cruzados $\delta_j\delta_k$ suman términos de orden $u^2$: la cota exacta necesita el denominador $1 - mu$.`, String.raw`Los errores se acumulan: si todos los $\delta_k$ valen $u$, el producto se aleja de 1 en $(1 + u)^m - 1 \ge mu$.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`$\hat s - \sum_i x_i = \sum_i x_i\theta_i$ con $\abs{\theta_i} \le \gamma_{n-1}$, porque cada producto tiene como mucho $n - 1$ factores y $\gamma_m$ crece con $m$. Por la desigualdad triangular, $\abs{\hat s - \sum_i x_i} \le \gamma_{n-1}\sum_i\abs{x_i}$.`, String.raw`$\abs{\hat s - \sum_i x_i} \le \gamma_{n-1}\abs{\sum_i x_i}$, sacando factor común.`, String.raw`$\abs{\hat s - \sum_i x_i} \le n\gamma_{n-1}\sum_i\abs{x_i}$, porque hay $n$ términos.`], answer: 0, optionNotes: [String.raw`Correcto. Fíjate en que la cota es sobre $\sum_i\abs{x_i}$: cada término lleva su propio $\theta_i$, y los signos no se cancelan en el peor caso.`, String.raw`No se puede sacar factor común porque cada $x_i$ tiene un $\theta_i$ distinto. Con cancelación, $\abs{\sum_i x_i}$ puede ser mucho menor que $\sum_i\abs{x_i}$, y esa es la razón de que el error relativo pueda ser enorme.`, String.raw`El factor $n$ sobra: la desigualdad triangular da $\sum_i\abs{x_i}\abs{\theta_i} \le \gamma_{n-1}\sum_i\abs{x_i}$, sin multiplicar por el número de términos.`] }
+]} conclusion="Por tanto $\abs{\hat s - \sum_i x_i} \le \gamma_{n-1}\sum_i\abs{x_i}$. Dividiendo por $\abs{\sum_i x_i}$, el error relativo es como mucho $\gamma_{n-1}\kappa$, con $\kappa = \sum_i\abs{x_i}/\abs{\sum_i x_i}$; si todos los términos tienen el mismo signo, $\kappa = 1$." />
+
+## Resumen
+
+<KeyIdea>El código numérico falla en silencio, así que un buen test no comprueba que el resultado sea plausible sino que coincida, con una tolerancia justificada, con algo que sabes que es cierto: una referencia obvia, una solución cerrada, una relación entre ejecuciones o una propiedad que debe cumplirse para toda entrada.</KeyIdea>
+
+- pytest descubre funciones `test_*`, reescribe los `assert` para explicar los fallos e inyecta fixtures por nombre de argumento. `parametrize` multiplica casos, las marcas (`slow`, `gpu`) y `-m` / `-k` seleccionan qué ejecutar, y `conftest.py` comparte fixtures y configuración por directorio.
+- La igualdad aproximada es $\abs{a - d} \le \texttt{atol} + \texttt{rtol}\abs{d}$: un cono que se cierra en 0 más una banda. $\texttt{rtol}$ sale de $u$ del dtype de cálculo por el crecimiento del error (de $\sqrt{n}$ típico a $n$ en el peor caso) y el condicionamiento; $\texttt{atol}$, de $\texttt{rtol}$ por la escala de los datos. Los valores por defecto de cada librería son distintos y ninguno es neutral.
+- Una referencia debe ser obvia e independiente; si comparte la fórmula, comparte el bug. Los casos con solución cerrada atrapan lo que la referencia no puede distinguir del redondeo.
+- Las relaciones metamórficas (permutar, trasladar, escalar, reflejar, conservar, idempotencia) testean sin oráculo; cada una ve los bugs que rompen su simetría.
+- Los tests de propiedades generan entradas que buscan los extremos y reducen el primer fallo a un contraejemplo mínimo. En Python, Hypothesis con `hypothesis.extra.numpy`; guarda cada contraejemplo como `@example`.
+- Un test estocástico es un contraste de hipótesis: semilla fija para la batería rápida y, para la distribución, umbrales con tasa de falsas alarmas calculada ($mR\alpha$) y tamaño muestral suficiente para la potencia deseada.
+- Ningún tipo de test basta solo: combina tipos, usa formas con ejes distintos y comprueba que cada test es capaz de fallar.

@@ -1,0 +1,761 @@
+---
+lesson: m00-l10
+status: completa
+---
+
+import LookaheadLeak from '@/widgets/m00/l10/LookaheadLeak';
+import ResampleBins from '@/widgets/m00/l10/ResampleBins';
+import EwmVsRolling from '@/widgets/m00/l10/EwmVsRolling';
+import AsofJoin from '@/widgets/m00/l10/AsofJoin';
+
+## Motivación: la estrategia espectacular que solo era un shift olvidado
+
+Simula diez años de precios diarios como un paseo aleatorio puro: cada día el precio se multiplica por $e^{\varepsilon_t}$ con $\varepsilon_t \sim \Normal(0, 0.01^2)$ independientes. Por construcción no hay nada que predecir: ninguna regla que use solo el pasado puede ganar en promedio. Ahora aplica la regla más clásica del análisis técnico, comprado si el precio está por encima de su media de 20 días y vendido si está por debajo, y mide su ratio de Sharpe.
+
+```python run title="Una estrategia demasiado buena"
+import numpy as np
+import pandas as pd
+
+rng = np.random.default_rng(7)
+dias = pd.bdate_range("2015-01-01", periods=2520)                # diez años de días hábiles
+precio = pd.Series(100 * np.exp(np.cumsum(rng.normal(0, 0.01, len(dias)))), index=dias)
+ret = precio.pct_change()                                        # retorno del día t: de t-1 a t
+
+senal = np.sign(precio - precio.rolling(20).mean())              # +1 encima de su media, -1 debajo
+
+def sharpe(pnl):
+    pnl = pnl.dropna()
+    return np.sqrt(252) * pnl.mean() / pnl.std()
+
+print("sin shift:", round(sharpe(senal * ret), 2), "  capital final x", round((1 + senal * ret).prod()))
+print("con shift:", round(sharpe(senal.shift(1) * ret), 2), "  capital final x", round((1 + senal.shift(1) * ret).prod(), 2))
+```
+
+Sin `shift` sale un Sharpe de 5.1 y el capital se multiplica por más de 1700 en diez años: mejor que cualquier fondo de la historia. Con `shift(1)`, 0.35, que es ruido (repitiendo con 300 semillas, la media es 0.02 con desviación 0.32). La diferencia es una sola llamada. `senal * ret` multiplica la señal calculada con el **cierre del día $t$** por el retorno que va del cierre $t - 1$ al cierre $t$: para tener esa posición durante ese día habría que haberla decidido en el cierre $t - 1$, cuando el precio de $t$ aún no existía. Como la señal mira si el precio está por encima de su media y el retorno de hoy es justo lo que acaba de empujarlo hacia arriba o hacia abajo, señal y retorno están correlados por construcción.
+
+Este es el error más caro y más frecuente del trabajo con datos temporales, y casi nunca es tan visible. La figura siguiente reproduce cuatro variantes reales de la misma fuga sobre una estrategia que, sin fugas, no puede ganar.
+
+<Figure title="La señal que veía el futuro" interactive caption="Precios simulados como paseo aleatorio, con rachas de días sin dato (bandas rayadas). La estrategia combina tendencia (pendiente de una media móvil de 5 días) y valor (distancia del precio a su media en desviaciones típicas). Empieza con la ejecución al mismo cierre y compara con la curva gris, la misma estrategia sin fugas. Después prueba cada fuga por separado: ¿cuáles producen curvas espectaculares y cuáles solo un Sharpe «creíble»? La tira inferior marca, para el día que elijas, qué datos usa la posición que cobra el retorno de ese día; en rojo, los que aún no existían al decidir. Al activar el relleno hacia atrás, la tira salta al primer día sin dato, que es donde actúa.">
+  <LookaheadLeak client:visible />
+</Figure>
+
+Las cuatro fugas tienen la misma estructura: un valor fechado en $t$ que depende de algo posterior a $t$. Esa es la idea que organiza esta lección. pandas trae herramientas excelentes para datos indexados por tiempo (índices de instantes con zona horaria, calendarios, cambio de frecuencia, ventanas móviles, uniones as-of), y casi todas tienen un parámetro cuyo valor por defecto, o cuyo mal uso, mete el futuro en el pasado. Aprenderás cada herramienta con la pregunta «¿qué sabía yo en el instante que dice esta etiqueta?» siempre delante, y terminarás con dos pruebas automáticas que detectan fugas sin tener que razonar caso por caso.
+
+## El tiempo en pandas: instantes, duraciones y periodos
+
+pandas distingue tres objetos que en el lenguaje cotidiano llamamos «tiempo»:
+
+| Objeto | Qué representa | Ejemplo |
+|---|---|---|
+| `Timestamp` | un instante | `pd.Timestamp("2024-03-30 12:00", tz="Europe/Madrid")` |
+| `Timedelta` | una duración absoluta | `pd.Timedelta(hours=1)`, `pd.Timedelta("90s")` |
+| `DateOffset` | un desplazamiento de calendario | `pd.DateOffset(months=1)`, `pd.offsets.BDay(3)` |
+| `Period` | un intervalo con nombre | `pd.Period("2024-03", freq="M")`, del 1 al 31 de marzo |
+
+Un `Timestamp` es un entero de 64 bits que cuenta unidades (la **resolución**: segundos, milisegundos, microsegundos o nanosegundos) desde el 1 de enero de 1970 en UTC, más una zona horaria opcional. La resolución forma parte del tipo, `datetime64[us]` o `datetime64[ns]`, y limita el rango: con nanosegundos, 64 bits solo cubren de 1677 a 2262, lo que es más que suficiente para precios pero no para fechas geológicas. Una `Timedelta` es una diferencia de dos instantes, siempre la misma cantidad de segundos. Un `DateOffset` es una regla de calendario: «un mes más» lleva (en 2024) del 31 de enero al 29 de febrero y del 15 de enero al 15 de febrero, cantidades distintas de segundos. Y un `Period` es el objeto natural para datos que se refieren a un intervalo: el IPC de marzo no ocurre en un instante, describe un mes entero, y su `end_time` es el último nanosegundo de marzo. Veremos que confundir el periodo al que se refiere un dato con el instante en que se publica es una de las fugas más comunes.
+
+<Definition title="Índice temporal">
+Un `DatetimeIndex` es un índice de pandas cuyas etiquetas son instantes de un mismo tipo `datetime64[unidad]` o `datetime64[unidad, zona]`. Sobre una serie con <Concept id="m00.datetime-index">índice temporal</Concept> ordenado, pandas ofrece:
+
+- **selección por cadenas parciales**: `s.loc["2024-03"]` devuelve todo marzo, y `s.loc["2024-03-04 09:00":"2024-03-04 09:30"]` un intervalo cerrado por los dos lados;
+- **alineación por instantes**: `a + b` empareja filas con la misma marca de tiempo, igual que la <Ref to="m00.pandas-index-alignment">alineación por índice</Ref> de cualquier serie, y deja `NaN` donde una de las dos no tiene dato;
+- **atributos de calendario** vectorizados (`.hour`, `.dayofweek`, `.is_month_end`) y una frecuencia opcional `freq` cuando las marcas forman una rejilla regular;
+- **operaciones temporales**: `shift`, `resample`, `rolling` con ventanas de tiempo y `asof`.
+</Definition>
+
+La alineación por etiquetas es lo que hace que `shift` sea seguro: `s.shift(1)` desplaza los **valores** una posición hacia el futuro manteniendo el índice, de modo que la fila $t$ pasa a contener el valor de $t - 1$. Si después multiplicas por otra serie con el mismo índice, pandas empareja por fecha y el retraso se conserva. Si en cambio desplazas el **índice** (`s.shift(1, freq="D")` cambia las etiquetas y no los valores) o conviertes a array de NumPy antes de operar, la alineación desaparece y un error de una posición pasa sin ruido.
+
+### Zonas horarias y horario de verano
+
+Un `Timestamp` sin zona es **ingenuo**: dice «las 12:00 del 30 de marzo», pero no en qué lugar, y por tanto no identifica un instante. Uno con zona es **consciente** y sí lo identifica. Las dos operaciones básicas hacen cosas opuestas:
+
+- `tz_localize(zona)` **interpreta** una hora ingenua como hora de pared de esa zona. No cambia los números del reloj; añade la información que faltaba.
+- `tz_convert(zona)` **traduce** un instante ya consciente a la hora de pared de otra zona. No cambia el instante; cambia los números del reloj.
+
+Llamar a `tz_convert` sobre datos ingenuos es un error (pandas no sabe desde dónde convertir) y llamar a `tz_localize` sobre datos que en realidad estaban en UTC los desplaza una o dos horas sin avisar. El horario de verano complica `tz_localize` en dos noches al año. En Madrid, el 31 de marzo de 2024 los relojes saltaron de las 02:00 a las 03:00: las horas entre las 02:00 y las 02:59 **no existen**. El 27 de octubre de 2024 volvieron de las 03:00 a las 02:00: esas mismas horas **existen dos veces**, una en horario de verano (UTC+2) y otra en horario de invierno (UTC+1), y una hora de pared ingenua no basta para saber cuál es.
+
+```python run title="Instantes, duraciones y horario de verano"
+import tzdata  # en el navegador carga la base de datos de zonas horarias; en tu máquina no hace falta
+import pandas as pd
+
+t = pd.Timestamp("2024-03-30 12:00")              # ingenua: no dice en qué zona
+print(t, "| tz:", t.tz, "| resolución:", t.unit)
+madrid = t.tz_localize("Europe/Madrid")           # misma hora de pared, ahora es un instante
+print(madrid, "->", madrid.tz_convert("UTC"))     # mismo instante, otra hora de pared
+
+# el 31 de marzo de 2024 dura 23 horas en Madrid
+print("Timedelta(days=1): ", madrid + pd.Timedelta(days=1))    # duración absoluta
+print("DateOffset(days=1):", madrid + pd.DateOffset(days=1))   # día de calendario
+
+# la hora que no existe y la que existe dos veces
+for s in ["2024-03-31 02:30", "2024-10-27 02:30"]:
+    try:
+        pd.Timestamp(s).tz_localize("Europe/Madrid")
+    except Exception as e:
+        print(f"{s}: {type(e).__name__}: {str(e)[:58]}...")
+otono = pd.Timestamp("2024-10-27 02:30")
+print(otono.tz_localize("Europe/Madrid", ambiguous=True), "(la primera, horario de verano)")
+print(otono.tz_localize("Europe/Madrid", ambiguous=False), "(la segunda, horario de invierno)")
+
+# en UTC no hay huecos ni repeticiones: convertir siempre funciona
+utc = pd.date_range("2024-10-27 00:00", periods=4, freq="h", tz="UTC")
+print(utc.tz_convert("Europe/Madrid").strftime("%H:%M %Z").tolist())
+```
+
+Fíjate en las dos sumas: `Timedelta(days=1)` añade 24 horas exactas y aterriza a las 13:00, porque ese día solo tuvo 23; `DateOffset(days=1)` respeta el calendario y aterriza a las 12:00. Ninguna es la correcta en abstracto: si cuentas horas de exposición de una posición quieres la primera, si programas una tarea diaria quieres la segunda. Y fíjate en la última línea: cuatro horas consecutivas en UTC se leen en Madrid como 02:00, 02:00, 03:00 y 04:00. Por eso la regla práctica es **almacenar y calcular en UTC y convertir a hora local solo para mostrar o para definir sesiones** (una bolsa abre a las 09:00 hora local, y ese instante cambia en UTC dos veces al año). Cuando recibes datos locales ingenuos con la noche de octubre dentro, `tz_localize(..., ambiguous="infer")` deduce cuál de las dos 02:30 es cuál si las marcas están ordenadas y la hora repetida aparece dos veces; si no, hay que pasarle un array de booleanos o marcar esas filas como `NaT` y decidir a mano.
+
+## Frecuencias, días hábiles y calendarios
+
+Una frecuencia es un `DateOffset` con nombre corto. Las más usadas:
+
+| Alias | Significado | Alias | Significado |
+|---|---|---|---|
+| `"s"`, `"min"`, `"h"` | segundo, minuto, hora | `"W-FRI"` | semanas que terminan en viernes |
+| `"D"` | día natural | `"ME"`, `"MS"` | fin, inicio de mes |
+| `"B"` | día hábil (lunes a viernes) | `"QE"`, `"YE"` | fin de trimestre, de año |
+| `"ms"`, `"us"`, `"ns"` | mili, micro, nanosegundo | `CustomBusinessDay(...)` | días hábiles con festivos propios |
+
+Los offsets **anclados** (fin de mes, viernes, fin de trimestre) no suman una cantidad fija: avanzan hasta el siguiente ancla. `Timestamp("2024-01-15") + MonthEnd(1)` es el 31 de enero, y `Timestamp("2024-01-31") + MonthEnd(1)` es el 29 de febrero. Los días hábiles `"B"` solo saben de fines de semana; para los festivos de un mercado concreto hay que construir un calendario.
+
+```python run title="Frecuencias, calendarios y huecos"
+import pandas as pd
+from pandas.tseries.holiday import AbstractHolidayCalendar, Holiday, GoodFriday, EasterMonday
+from pandas.tseries.offsets import CustomBusinessDay
+
+pd.set_option("display.width", 120)
+print(pd.date_range("2024-01-29", periods=3, freq="ME").strftime("%d %b").tolist())   # fin de mes
+print(pd.date_range("2024-01-29", periods=3, freq="MS").strftime("%d %b").tolist())   # inicio de mes
+print(pd.date_range("2024-01-01", periods=3, freq="W-FRI").strftime("%a %d").tolist())
+# un offset anclado avanza hasta el siguiente ancla, no suma una cantidad fija
+print(pd.Timestamp("2024-01-15") + pd.offsets.MonthEnd(1), pd.Timestamp("2024-01-31") + pd.offsets.MonthEnd(1))
+
+class CalendarioTARGET(AbstractHolidayCalendar):     # días de cierre del sistema de pagos del euro
+    rules = [Holiday("Año Nuevo", month=1, day=1), GoodFriday, EasterMonday,
+             Holiday("Día del Trabajo", month=5, day=1),
+             Holiday("Navidad", month=12, day=25), Holiday("San Esteban", month=12, day=26)]
+
+sesion = CustomBusinessDay(calendar=CalendarioTARGET())
+print(pd.date_range("2024-03-25", "2024-04-05", freq=sesion).strftime("%a %d").tolist())
+print("días hábiles en 2024:", len(pd.date_range("2024-01-01", "2024-12-31", freq="B")),
+      "  con festivos TARGET:", len(pd.date_range("2024-01-01", "2024-12-31", freq=sesion)))
+
+# huecos: una serie diaria a la que le faltan días
+s = pd.Series([1.0, 2.0, 4.0], index=pd.to_datetime(["2024-01-01", "2024-01-02", "2024-01-05"]))
+print("frecuencia inferida:", s.index.inferred_freq)
+print(pd.DataFrame({"asfreq": s.asfreq("D"), "ffill": s.asfreq("D").ffill(), "bfill": s.asfreq("D").bfill()}))
+```
+
+El calendario se salta el Viernes Santo (29 de marzo) y el Lunes de Pascua (1 de abril) de 2024, y deja 256 sesiones en lugar de 262. Si anualizas una volatilidad o cuentas días hasta un vencimiento, ese 2 % importa.
+
+La última tabla muestra el problema de los **huecos**. Una serie con días que faltan no tiene frecuencia (`inferred_freq` es `None`) y la mayoría de las operaciones posicionales, como `shift(1)` o `rolling(5)`, cuentan **filas**, no tiempo: el día anterior al 5 de enero pasa a ser el 2. `asfreq("D")` hace explícitos los huecos como `NaN`, y después hay que decidir con qué rellenarlos. `ffill` repite el último valor conocido y es causal: el 3 de enero solo usa información del 2. `bfill` copia el valor del 5 de enero en el 3 y el 4, días en los que ese valor todavía no existía. Rellenar hacia atrás es casi siempre una fuga; la única excepción razonable es un dato que de verdad era conocido antes de su marca (un calendario de eventos programados, por ejemplo).
+
+## resample: de ticks a barras
+
+Los datos de mercado llegan como **ticks**: un registro por operación o por cambio de cotización, en instantes irregulares. Casi todos los modelos trabajan con **barras**: resúmenes por intervalos regulares, como el precio de apertura, el máximo, el mínimo y el cierre (OHLC) de cada minuto, y el volumen negociado. Pasar de una frecuencia a otra es cambiar de frecuencia, y en pandas lo hace `resample`.
+
+<Definition title="Remuestreo a una rejilla">
+Sean un origen $o$, un paso $\Delta > 0$ y los bordes $b_k = o + k\Delta$, $k \in \Z$. El <Concept id="m00.resampling">remuestreo</Concept> `s.resample(Δ, closed, label)` asigna cada observación $(t_i, x_i)$ al intervalo
+
+$$
+I_k = \begin{cases} [\,b_k,\ b_{k+1}) & \text{si } \texttt{closed} = \texttt{"left"},\\ (\,b_k,\ b_{k+1}] & \text{si } \texttt{closed} = \texttt{"right"}, \end{cases}
+$$
+
+aplica una agregación (`first`, `max`, `min`, `last`, `sum`, `count`, `ohlc`, `mean`...) a las observaciones de cada intervalo y etiqueta el resultado con $b_k$ si `label="left"` o con $b_{k+1}$ si `label="right"`.
+</Definition>
+
+Es, literalmente, un <Ref to="m00.split-apply-combine">split-apply-combine</Ref> en el que la clave de grupo es el índice del intervalo, $k(t) = \lfloor (t - o)/\Delta \rfloor$ con `closed="left"` o $\lceil (t - o)/\Delta \rceil - 1$ con `closed="right"`; por eso `resample` admite todo lo que admite `groupby` (`agg`, `apply`, `transform`). El origen por defecto es la medianoche del primer día (`origin="start_day"`), así que las barras de 5 minutos empiezan en :00, :05, :10.
+
+Los valores por defecto dependen de la frecuencia: `closed="left"` y `label="left"` para casi todas, y `"right"` en ambos parámetros para las que terminan en un ancla de fin de periodo (`"ME"`, `"QE"`, `"YE"`, `"W"`). Una barra diaria etiquetada con su fecha (la medianoche en que empieza) o una de cinco minutos etiquetada a las 09:00 contiene, por defecto, lo que pasó **después** de su etiqueta. La pregunta de causalidad es simple: ¿están todas las observaciones de una barra en o antes de su etiqueta?
+
+<Figure title="¿A qué barra pertenece este tick?" interactive caption="Quince ticks entre las 09:00 y las 09:20, cuatro de ellos exactamente sobre un borde de la rejilla (09:00:00, 09:05:00, 09:10:00 y 09:15:00). Cada tick toma el color de la barra a la que lo asigna resample, y la flecha bajo el eje marca la etiqueta con la que aparece esa barra en el resultado. Los ticks rodeados en rojo son posteriores a la etiqueta de su barra. Recorre las cuatro combinaciones: ¿cuáles dejan algún tick en rojo? ¿A qué barra va el tick de las 09:05:00 en cada caso?">
+  <ResampleBins client:visible />
+</Figure>
+
+La figura deja tres conclusiones:
+
+1. **`label` decide la causalidad.** Con `label="left"` la etiqueta es el comienzo del intervalo y casi todo lo que contiene es posterior a ella. Con `label="right"` la etiqueta es el final y nada es posterior. La convención de pandas no es «incorrecta» (etiquetar un periodo por su inicio es natural en estadística descriptiva), pero en cuanto unes las barras con señales, órdenes u otras series por su marca de tiempo, la etiqueta pasa a significar «esto se sabía a esta hora».
+2. **`closed` decide los bordes.** Con `closed="left"` el tick de las 09:05:00 abre la barra siguiente; con `closed="right"` cierra la anterior. Con `closed="right", label="right"` la barra de las 09:05 incluye el tick de las 09:05:00 exactas: es causal (no hay nada posterior a su etiqueta), pero ninguna decisión tomada «a las 09:05» puede haber procesado ese tick. `closed="left", label="right"` es la convención más segura: cada barra contiene solo ticks **estrictamente anteriores** a su etiqueta.
+3. **Las barras vacías existen.** Si un intervalo no tiene ticks, `resample` produce una fila con `NaN` (o con `0` en `sum` y `count`). Eliminarla desplaza todo lo que se calcule después por posición.
+
+```python run title="Barras OHLC, volumen y VWAP"
+import numpy as np
+import pandas as pd
+
+hora = ["09:00:00", "09:01:12", "09:02:40", "09:04:58", "09:05:00",
+        "09:06:31", "09:08:05", "09:09:59", "09:10:00"]
+ticks = pd.Series([100.00, 100.05, 99.98, 100.04, 100.10, 100.20, 100.16, 100.25, 100.30],
+                  index=pd.to_datetime(["2024-01-02 " + h for h in hora]))
+
+for closed in ["left", "right"]:
+    for label in ["left", "right"]:
+        b = ticks.resample("5min", closed=closed, label=label).agg(["count", "last"])
+        filas = "  ".join(f"{t:%H:%M}: n={int(n)}, close={c:.2f}" for t, n, c in b.itertuples())
+        print(f"closed={closed:5s} label={label:5s} | {filas}")
+
+volumen = pd.Series([3, 1, 4, 1, 5, 9, 2, 6, 5], index=ticks.index) * 100
+r = dict(rule="5min", closed="left", label="right")
+barras = ticks.resample(**r).ohlc()
+barras["volumen"] = volumen.resample(**r).sum()
+barras["vwap"] = (ticks * volumen).resample(**r).sum() / barras["volumen"]
+print(barras.round(3))
+
+# de mensual a diario: rellenar hacia delante frente a interpolar
+mensual = pd.Series([1.0, 3.0, 2.0], index=pd.to_datetime(["2024-01-31", "2024-02-29", "2024-03-31"]))
+diario = mensual.resample("D")
+print(pd.DataFrame({"ffill": diario.ffill(), "interpolate": diario.interpolate()}).loc["2024-02-14":"2024-02-16"])
+```
+
+El VWAP (precio medio ponderado por volumen, $\sum_i p_i v_i / \sum_i v_i$ sobre los ticks de la barra) se obtiene como cociente de dos remuestreos de sumas, porque la media ponderada no es una agregación estándar. Y la última tabla muestra el remuestreo hacia **arriba** (upsampling), de mensual a diario. `ffill` repite el dato de enero durante febrero, que es lo que de verdad se sabía. `interpolate` traza una recta entre el 31 de enero y el 29 de febrero, así que el 14 de febrero ya vale casi 2, a medio camino de un valor (3) que no se conocerá hasta final de mes. Interpolar es otra fuga, y muy difícil de ver en un gráfico porque la serie interpolada «parece» más correcta.
+
+<MarginNote label="Otras barras">Las barras de tiempo no son la única opción. López de Prado (2018, cap. 2) argumenta que las barras de volumen o de importe negociado, que cierran cada vez que se acumula una cantidad fija, muestrean más en los momentos de actividad y producen retornos más cercanos a iid. Con pandas se construyen agrupando por `volumen.cumsum() // umbral`.</MarginNote>
+
+## Ventanas móviles, expansivas y exponenciales
+
+Una vez en una rejilla, casi toda característica temporal es un estadístico sobre una ventana del pasado: la media de las últimas 20 sesiones, la volatilidad de la última hora, el máximo desde el inicio. pandas ofrece tres familias.
+
+<Definition title="Ventanas móviles, expansivas y exponenciales">
+Sea una serie $x_1, x_2, \dots$ con marcas $t_1 < t_2 < \cdots$. Las <Concept id="m00.rolling-windows">ventanas móviles y exponenciales</Concept> de pandas calculan, para cada $i$, un estadístico sobre un conjunto de observaciones que termina en $i$:
+
+- **Móvil por número**, `rolling(n)`: $W_i = \{i - n + 1, \dots, i\}$. La media es $m_i = \frac{1}{n}\sum_{j \in W_i} x_j$, y vale `NaN` mientras haya menos de `min_periods` observaciones válidas (por defecto, $n$).
+- **Móvil por tiempo**, `rolling("5min")`: $W_i = \{j : t_i - w < t_j \le t_i\}$, el intervalo $(t_i - w, t_i]$. El número de observaciones varía con la densidad de los datos; `closed` cambia qué extremos entran.
+- **Expansiva**, `expanding()`: $W_i = \{1, \dots, i\}$, todo el pasado.
+- **Exponencial**, `ewm(alpha=α)`: todas las observaciones pasadas con pesos $w_{ij} = (1 - \alpha)^{i - j}$, normalizados:
+
+$$
+\text{adjust=True:}\quad y_i = \frac{\sum_{j \le i} (1-\alpha)^{i-j} x_j}{\sum_{j \le i} (1-\alpha)^{i-j}}, \qquad \text{adjust=False:}\quad y_i = (1-\alpha)\,y_{i-1} + \alpha\,x_i,\ \ y_1 = x_1.
+$$
+
+Con `center=True`, una ventana móvil se desplaza para quedar centrada en $i$: incluye $\lfloor (n-1)/2 \rfloor$ observaciones posteriores (2 con $n = 5$, 9 con $n = 20$).
+</Definition>
+
+Las dos versiones de la exponencial solo difieren al principio: `adjust=True` reparte el peso entre las observaciones que existen, y `adjust=False` arranca de $y_1 = x_1$, que pesa $(1-\alpha)^{i-1}$, más de lo que le correspondería. Cuando $(1 - \alpha)^i$ es despreciable coinciden. pandas acepta cuatro parametrizaciones equivalentes de la misma $\alpha$:
+
+$$
+\alpha = \frac{1}{1 + \text{com}} = \frac{2}{\text{span} + 1} = 1 - 2^{-1/\text{halflife}}.
+$$
+
+La semivida (halflife) es el número de pasos en que un peso se reduce a la mitad. El nombre `com` (center of mass) no es casual: es el retardo medio de los pesos, como demuestra el resultado siguiente. Y el `span` está elegido para que una EWMA de span $n$ tenga el mismo retardo medio que una media móvil de $n$ (y, de regalo, la misma varianza).
+
+<Theorem title="span = n iguala retardo y ruido">
+Sea $x_t = \mu + \varepsilon_t$ con $\varepsilon_t$ ruido blanco de varianza $\sigma^2$. Para la media móvil de $n$ observaciones y para la EWMA estacionaria (`adjust=False`, lejos del arranque) con $\alpha = 2/(n+1)$:
+
+1. **Mismo retardo medio.** El centro de masas de los pesos, $\sum_k k\,w_k$ con $k$ la antigüedad, vale $(n-1)/2$ en los dos casos.
+2. **Misma varianza.** Las dos estiman $\mu$ sin sesgo y con varianza $\sigma^2/n$.
+</Theorem>
+
+<Proof>
+La media móvil tiene pesos $w_k = 1/n$ para $k = 0, \dots, n-1$: centro de masas $\frac1n\sum_{k=0}^{n-1} k = \frac{n-1}{2}$ y varianza $\sum_k w_k^2\sigma^2 = \sigma^2/n$. La EWMA estacionaria tiene pesos $w_k = \alpha(1-\alpha)^k$, $k \ge 0$, que suman 1 (luego no hay sesgo). Su centro de masas es
+
+$$
+\sum_{k\ge0} k\,\alpha(1-\alpha)^k = \alpha(1-\alpha)\sum_{k\ge1} k(1-\alpha)^{k-1} = \frac{\alpha(1-\alpha)}{\alpha^2} = \frac{1-\alpha}{\alpha},
+$$
+
+que con $\alpha = 2/(n+1)$ es $\frac{(n-1)/(n+1)}{2/(n+1)} = \frac{n-1}{2}$. Su varianza es
+
+$$
+\sigma^2\sum_{k\ge0}\alpha^2(1-\alpha)^{2k} = \frac{\sigma^2\alpha^2}{1 - (1-\alpha)^2} = \frac{\sigma^2\alpha}{2 - \alpha},
+$$
+
+y como $2 - \alpha = \frac{2n}{n+1}$, queda $\sigma^2 \cdot \frac{2}{n+1}\cdot\frac{n+1}{2n} = \frac{\sigma^2}{n}$.
+</Proof>
+
+El teorema explica el nombre `com`, porque $\text{com} = (1-\alpha)/\alpha$ es exactamente el centro de masas, y dice que, en ruido estacionario, ventana y exponencial con span $n$ son indistinguibles por sus dos primeros momentos. Lo que las separa es la **forma** de los pesos, y eso solo se nota cuando la serie cambia.
+
+<Figure title="Ventana fija frente a memoria exponencial" interactive caption="Datos con ruido de desviación 0.25 sobre un nivel que salta en $t = 60$ y sube en rampa desde $t = 110$. En naranja, la media móvil de $n$; en aguamarina, la EWMA. Debajo, sobre el mismo eje, el peso que cada estimador da a cada observación en el instante marcado, con su centro de masas (triángulos). Con «span $= n$» activado, los centros de masas y las desviaciones coinciden: compara cómo responden al salto. Coloca el instante justo después del salto y mira dónde están los pesos. Desactiva el ajuste y prueba una semivida corta y una larga: ¿qué ganas y qué pierdes?">
+  <EwmVsRolling client:visible />
+</Figure>
+
+Ante un salto, la media móvil sube en línea recta y llega al nuevo nivel exactamente $n$ pasos después: ese es el momento en que la última observación antigua sale de la ventana. La EWMA sube más deprisa al principio (pone más peso en lo más reciente), pero se acerca al nuevo nivel de forma geométrica y no lo alcanza nunca del todo: para llegar al 90 % necesita $\lceil \ln 0.1 / \ln(1-\alpha) \rceil$ pasos, que con $n = 10$ son 12 frente a los 9 de la ventana. En la rampa manda el primer punto del teorema: si $x_t = a + bt$ y los pesos suman 1, el estimador vale $\sum_k w_k\,(a + b(t - k)) = a + b\,(t - \sum_k k\,w_k)$, así que las dos van por detrás de la recta verdadera la misma distancia, $b\,(n-1)/2$: pendiente por centro de masas. La ventana tiene además un defecto propio: una observación extrema produce **dos** saltos, uno al entrar y otro, $n$ pasos después, al salir, aunque no haya pasado nada en ese momento. La EWMA olvida suavemente y no tiene ese efecto fantasma.
+
+Las ventanas por tiempo son las correctas cuando los datos son irregulares: `rolling("5min")` siempre mira cinco minutos, mientras que `rolling(5)` mira cinco ticks, que pueden ser dos segundos o una hora. Para la exponencial con marcas irregulares existe `ewm(halflife="10min", times=s.index)`, que hace decaer cada peso según el tiempo transcurrido, $w_{ij} = 2^{-(t_i - t_j)/h}$; la implementarás en un ejercicio.
+
+```python run title="rolling, expanding y ewm por dentro"
+import numpy as np
+import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
+
+pd.set_option("display.width", 120)
+rng = np.random.default_rng(0)
+x = rng.normal(size=1_000)
+n = 20
+a = pd.Series(x).rolling(n).mean().to_numpy()
+b = sliding_window_view(x, n).mean(axis=1)            # fila i = x[i : i + n]
+print("NaN iniciales:", np.isnan(a).sum(), "| iguales:", np.allclose(a[n - 1:], b))
+
+# ventanas por número de observaciones y por tiempo, sobre datos irregulares
+t = pd.to_datetime(["2024-01-02 " + h for h in ["09:00", "09:02", "09:05", "09:06", "09:20"]])
+s = pd.Series([1.0, 10.0, 100.0, 1000.0, 10000.0], index=t)
+print(pd.DataFrame({"x": s, "rolling(2)": s.rolling(2).sum(), "rolling('5min')": s.rolling("5min").sum(),
+                    "n": s.rolling("5min").count(), "expanding": s.expanding().sum()}))
+
+# adjust=True frente a adjust=False, escritos a mano
+y = pd.Series([1.0, 0.0, 0.0, 4.0])
+alfa = 0.5
+w = (1 - alfa) ** np.arange(len(y))[::-1]               # pesos de y_0 ... y_3 vistos desde t = 3
+print("adjust=True :", y.ewm(alpha=alfa).mean().iloc[-1], (w * y).sum() / w.sum())
+m = y.iloc[0]
+for v in y.iloc[1:]:
+    m = alfa * v + (1 - alfa) * m
+print("adjust=False:", y.ewm(alpha=alfa, adjust=False).mean().iloc[-1], m)
+
+# span = n: misma varianza que la media móvil de n (el teorema, comprobado)
+ruido = pd.Series(rng.normal(size=200_000))
+for n in [5, 20, 60]:
+    sd_roll = ruido.rolling(n).mean().std()
+    sd_ewm = ruido.ewm(span=n, adjust=False).mean().iloc[1_000:].std()
+    print(f"n = {n:2d}: sqrt(n)·sd rolling = {sd_roll * np.sqrt(n):.3f}   sqrt(n)·sd ewm(span=n) = {sd_ewm * np.sqrt(n):.3f}")
+```
+
+La primera línea conecta con la lección del ndarray: `rolling(n).mean()` da los mismos números que la media por filas de la <Ref to="m00.sliding-window-views">vista de ventanas deslizantes</Ref>, solo que alineados al **final** de cada ventana y precedidos de $n - 1$ valores `NaN`. La diferencia está en el coste: la vista con strides no copia memoria pero la media por filas hace $\bigO(Nn)$ operaciones, mientras que pandas actualiza sumas acumuladas al entrar y salir cada observación (con compensación de errores de redondeo) y hace $\bigO(N)$ para medias, varianzas y sumas. Para estadísticos sin actualización barata (mediana, cuantiles) el coste vuelve a crecer con la ventana.
+
+La tabla de ventanas por tiempo muestra el intervalo semiabierto $(t - w, t]$: a las 09:05 la ventana de cinco minutos contiene 09:02 y 09:05 pero no 09:00, y a las 09:20 contiene solo su propia observación. Las ventanas son estimadores con su propio compromiso entre sesgo y varianza: una ventana larga reduce el ruido como $1/n$ pero responde tarde a los cambios. Ese compromiso es el mismo de la <Ref to="m13.bias-variance-decomposition">descomposición sesgo-varianza</Ref>, y en series temporales reaparece al elegir la ventana para estimar la volatilidad (<Ref to="m26.volatility-forecasting">predicción de la volatilidad</Ref>).
+
+## Retornos simples y logarítmicos
+
+Con precios $P_t$, el **retorno simple** y el **retorno logarítmico** del periodo $t$ son
+
+$$
+R_t = \frac{P_t}{P_{t-1}} - 1, \qquad r_t = \ln\frac{P_t}{P_{t-1}} = \ln(1 + R_t).
+$$
+
+En pandas, `p.pct_change()` y `np.log(p).diff()`. Cada uno se agrega bien en una dirección distinta:
+
+- **En el tiempo, los logarítmicos suman.** El retorno de $0$ a $T$ es $\prod_t(1 + R_t) - 1$ en simples, que hay que calcular con `(1 + R).prod() - 1` o `cumprod`, y $\sum_t r_t$ en logarítmicos, con `r.sum()` o `cumsum`. Esa aditividad es lo que hace que la volatilidad de $T$ periodos iid sea $\sigma\sqrt{T}$ (de ahí el $\sqrt{252}$ para anualizar desde datos diarios) y que los modelos de series trabajen casi siempre con <Ref to="m28.log-returns">retornos logarítmicos</Ref>.
+- **Entre activos, los simples suman.** Una cartera con pesos $w_a$ tiene retorno simple $\sum_a w_a R_{a,t}$ exactamente; el logarítmico de la cartera **no** es $\sum_a w_a r_{a,t}$.
+
+Para retornos pequeños, $r = \ln(1 + R) = R - R^2/2 + \bigO(R^3)$, así que las dos medidas casi coinciden día a día. Pero esa diferencia de segundo orden se acumula: si los $R_t$ son iid con media $\mu$ y varianza $\sigma^2$ pequeñas, $\E[r_t] \approx \mu - \sigma^2/2$. El crecimiento real de una inversión lo da la media de los logarítmicos, no la de los simples, y la diferencia ($\sigma^2/2$) es el **arrastre de la volatilidad**: subir un 10 % y bajar un 10 % deja una pérdida del 1 %.
+
+```python run title="Retornos: agregación en el tiempo y entre activos"
+import numpy as np
+import pandas as pd
+
+p = pd.Series([100.0, 110.0, 99.0])
+R = p.pct_change()                 # simples: P_t / P_{t-1} - 1
+r = np.log(p).diff()               # logarítmicos: log(P_t / P_{t-1})
+print("simples:", R.round(5).tolist(), "  log:", r.round(5).tolist())
+print("acumulado simple:", (1 + R).prod() - 1, "  log:", r.sum(), "  exp(log) - 1:", np.exp(r.sum()) - 1)
+
+# entre activos se agregan los simples, no los logarítmicos
+pesos = np.array([0.5, 0.5])
+R_activos = np.array([0.50, -0.40])
+print("cartera:", pesos @ R_activos, "  promediando log:", np.exp(pesos @ np.log1p(R_activos)) - 1)
+
+# arrastre de la volatilidad: media aritmética frente a crecimiento real
+rng = np.random.default_rng(1)
+R = pd.Series(rng.normal(0.0005, 0.02, 252 * 40))
+print(f"media simple diaria: {R.mean():.6f}  media log: {np.log1p(R).mean():.6f}  "
+      f"media - sigma²/2: {R.mean() - R.var() / 2:.6f}")
+```
+
+Con 40 años simulados de retornos diarios con media 0.05 % y volatilidad 2 %, la media de los logarítmicos es menos de un tercio de la de los simples, y la aproximación $\mu - \sigma^2/2$ la reproduce hasta la sexta cifra. Dos detalles de pandas: el primer retorno siempre es `NaN` (no hay precio anterior), y `pct_change` ya no rellena huecos por su cuenta (`fill_method=None` en pandas 3; en versiones anteriores rellenaba hacia delante en silencio, comportamiento declarado obsoleto en la 2.1). Un `NaN` en el precio produce dos retornos `NaN`, el de ese día y el del siguiente, que es lo honesto. Los retornos tienen además regularidades empíricas propias (colas pesadas, agrupamiento de la volatilidad) que estudiarás como <Ref to="m26.stylized-facts-returns">hechos estilizados de los retornos</Ref>.
+
+## Fugas del futuro
+
+Ya tienes todas las piezas para formular el problema con precisión. Cada dato tiene dos tiempos: el instante al que **se refiere** y el instante en que **está disponible** para ti. Un precio de cierre se refiere al cierre y está disponible un instante después; el PIB del primer trimestre se refiere a enero a marzo y se publica semanas más tarde (y se revisa después). Llamemos $\mathcal{I}_t$ al conjunto de todos los registros disponibles en el instante $t$.
+
+<Definition title="Característica causal y prevención de fugas">
+Una característica $f_t$ es **causal** si es función solo de la información disponible en $t$: $f_t = g_t(\mathcal{I}_t)$. Una posición tomada en $t$ cobra el retorno **siguiente**, de $t$ a $t + 1$, así que su beneficio es $\text{pnl}_{t+1} = p_t\,R_{t+1}$; en pandas, `posicion.shift(1) * ret`. La <Concept id="m00.lookahead-bias-prevention">prevención del sesgo de anticipación</Concept> (lookahead bias) consiste en garantizar, por construcción y con pruebas, que todas las características y posiciones son causales.
+</Definition>
+
+Con esta definición, cada fuga de la primera figura es una violación concreta:
+
+| Fuga | En código | Qué dato futuro usa |
+|---|---|---|
+| Ejecutar al mismo cierre | `senal * ret` | el cierre de $t$ decide la posición que cobra el retorno de $t - 1$ a $t$ |
+| Ventana centrada | `rolling(5, center=True)` | las $\lfloor (n-1)/2 \rfloor$ observaciones siguientes |
+| Normalizar con toda la muestra | `(x - x.mean()) / x.std()` | la media y la desviación de todo el futuro |
+| Rellenar hacia atrás o interpolar | `bfill()`, `interpolate()` | el siguiente valor observado |
+| Barras etiquetadas por su inicio | `resample("5min").last()` | hasta el final del intervalo |
+| Fecha de referencia como fecha de uso | unir el PIB del trimestre en su último día | todo el retraso de publicación |
+| Datos revisados | usar la serie actual del PIB | las revisiones posteriores |
+
+Las fugas no son igual de visibles. En la figura del principio, con 40 mercados simulados, ejecutar al mismo cierre o usar la media centrada dan Sharpe medios de 2.9 y 4.1: ningún analista con experiencia se lo cree. La normalización global sube el Sharpe medio en unos 0.7 puntos respecto al de la estrategia limpia y el relleno hacia atrás en unos 0.3, mejoras que cualquiera aceptaría como modestas pero reales (y que en un solo mercado quedan enterradas en el ruido de $\pm 0.7$ del propio Sharpe). Las fugas grandes se detectan por incredulidad; las pequeñas solo con pruebas. La normalización global es además la forma temporal de un error general de todo el aprendizaje automático: ajustar cualquier transformación (un escalado, una imputación, una selección de variables) con datos que luego se usan para evaluar, la <Ref to="m11.data-leakage">fuga de datos</Ref>. Su versión correcta es expansiva, `x.expanding(min_periods).mean()`, o ajustada solo en el tramo de entrenamiento.
+
+<Warning title="La fuga que sobrevive a los shift">
+Aunque todas las características sean causales, la validación puede filtrar el futuro: si la etiqueta de un ejemplo es el retorno de los próximos 5 días y separas entrenamiento y prueba por una fecha, los últimos ejemplos de entrenamiento tienen etiquetas que se solapan con el periodo de prueba. La solución es purgar esos ejemplos y dejar un margen, el <Ref to="m28.embargo">embargo</Ref>, y validar con particiones que respeten el tiempo, como la <Ref to="m28.combinatorial-purged-cv">validación cruzada purgada combinatoria</Ref>.
+</Warning>
+
+### Dos pruebas que no necesitan razonar
+
+Revisar cada línea buscando fugas no escala. La definición de causalidad sugiere dos pruebas mecánicas, que son <Ref to="m00.metamorphic-testing">pruebas metamórficas</Ref>: no comparan con un valor correcto (que no conocemos), sino que exigen una relación entre dos ejecuciones.
+
+<Theorem title="Causalidad como invariancia ante el futuro">
+Sea una función determinista que transforma datos $D$ con marcas de tiempo en características $f(D)_t$. Son equivalentes:
+
+1. $f$ es causal: $f(D)_t$ depende solo de los registros de $D$ con marca $\le t$.
+2. **Truncar no cambia nada**: $f(D)_t = f(D_{\le t})_t$ para todo $t$, donde $D_{\le t}$ elimina los registros posteriores a $t$.
+3. **Perturbar el futuro no cambia nada**: $f(D)_t = f(D')_t$ para todo $t$ y todo $D'$ que coincida con $D$ hasta $t$.
+</Theorem>
+
+<Proof>
+(1 ⇒ 3) Si $f(D)_t = g_t(D_{\le t})$ y $D'_{\le t} = D_{\le t}$, entonces $f(D')_t = g_t(D'_{\le t}) = g_t(D_{\le t}) = f(D)_t$. (3 ⇒ 1) Define $g_t(E) = f(E)_t$ para cualquier historia $E$ hasta $t$ completada de cualquier forma; por (3) el valor no depende de la forma de completarla, así que $f(D)_t = g_t(D_{\le t})$. (2) es el caso particular de (3) con $D' = D_{\le t}$, siempre que $f$ esté definida sobre datos truncados; y (2 ⇒ 1) porque $f(D_{\le t})_t$ solo puede depender de $D_{\le t}$.
+</Proof>
+
+En la práctica no se pueden probar todos los $D'$, así que las pruebas son condiciones **necesarias**: una perturbación aleatoria puede no tocar justo lo que la característica usa del futuro (si la fuga solo actúa en los días con hueco, hay que perturbar alrededor de algún hueco). Pero son baratas y se ejecutan en cada cambio del código, como cualquier test. En el laboratorio siguiente usarás la truncación sobre un pipeline completo de barras; en los ejercicios escribirás la versión por perturbación.
+
+### Laboratorio: de ticks a barras sin trampas
+
+Una sesión de mercado sintética: ticks con llegadas de Poisson (uno cada 4 segundos de media) entre las 09:00 y las 17:30, precios con paseo aleatorio y volúmenes en lotes de 100. El pipeline construye barras de un minuto con OHLC, volumen, número de ticks y VWAP, y sobre ellas tres características: una media móvil de 15 barras, una volatilidad exponencial con semivida de 10 barras y un z-score expansivo del volumen. La prueba recalcula todo con los ticks conocidos a la hora $T$ para doce $T$ al azar y exige la misma fila $T$.
+
+```python run title="De ticks a barras sin trampas"
+import numpy as np
+import pandas as pd
+
+pd.set_option("display.width", 120)
+rng = np.random.default_rng(42)
+inicio, dur = pd.Timestamp("2024-03-04 09:00"), 8.5 * 3600         # sesión de 09:00 a 17:30
+seg = np.cumsum(rng.exponential(4.0, size=int(dur / 4 * 1.2)))      # llegadas de Poisson, una cada 4 s
+seg = seg[seg < dur]
+ticks = pd.DataFrame({"precio": 50 * np.exp(np.cumsum(rng.normal(0, 3e-4, len(seg)))),
+                      "volumen": rng.integers(1, 20, len(seg)) * 100},
+                     index=inicio + pd.to_timedelta(seg, unit="s"))
+print(len(ticks), "ticks")
+
+def barras(ticks, freq="1min", label="right"):
+    r = dict(rule=freq, closed="left", label=label)
+    b = ticks["precio"].resample(**r).ohlc()
+    b["volumen"] = ticks["volumen"].resample(**r).sum()
+    b["n"] = ticks["precio"].resample(**r).count()
+    b["vwap"] = (ticks["precio"] * ticks["volumen"]).resample(**r).sum() / b["volumen"]
+    return b
+
+def caracteristicas(b):
+    f = pd.DataFrame(index=b.index)
+    close = b["close"].ffill()                          # una barra sin ticks hereda el último cierre conocido
+    ret = np.log(close).diff()
+    f["sma_15"] = close.rolling(15).mean()
+    f["vol_ewm"] = ret.ewm(halflife=10, min_periods=10).std()
+    f["z_volumen"] = (b["volumen"] - b["volumen"].expanding(30).mean()) / b["volumen"].expanding(30).std()
+    return f
+
+B = barras(ticks)
+print(B.head(3).round(4))
+print(caracteristicas(B).dropna().head(3).round(5))
+
+def comprobar_sin_futuro(hacer_barras, n_cortes=12, seed=0):
+    """Recalcula todo con los ticks conocidos a la hora T y exige la misma fila T."""
+    g = np.random.default_rng(seed)
+    completo = caracteristicas(hacer_barras(ticks))
+    for i in g.choice(np.arange(40, len(completo) - 1), n_cortes, replace=False):
+        T = completo.index[i]
+        conocido = ticks[ticks.index <= T]
+        parcial = caracteristicas(hacer_barras(conocido)).reindex(completo.index)
+        a, b = completo.loc[T].to_numpy(), parcial.loc[T].to_numpy()
+        assert np.allclose(a, b, equal_nan=True), f"fuga en la fila {T:%H:%M}: {a.round(4)} frente a {b.round(4)}"
+
+comprobar_sin_futuro(barras)
+print("label='right': ninguna fila cambia al quitar el futuro")
+try:
+    comprobar_sin_futuro(lambda tk: barras(tk, label="left"))
+except AssertionError as e:
+    print("label='left':", e)
+```
+
+Con `label="right"` las doce filas coinciden. Con `label="left"` la prueba falla a la primera: la fila etiquetada a una hora $T$ resume el minuto que **empieza** en $T$, y con los ticks conocidos a esa hora la fila ni siquiera puede calcularse (sale `NaN`), mientras que el pipeline completo le daba valores. Fíjate en dos detalles del diseño que hacen que la prueba sea significativa. Primero, compara filas **completas** de características, no solo las barras: una característica causal sobre barras con fuga hereda la fuga. Segundo, recalcula desde los **ticks**, la fuente más cruda, para que nada del pipeline quede fuera de la prueba.
+
+## merge_asof: unir series asíncronas
+
+La última pieza es combinar fuentes que no comparten marcas de tiempo: operaciones y cotizaciones de un mismo activo, precios intradía y un indicador que se publica una vez al día, características de distintos proveedores. Una unión exacta (`merge` por igualdad de fecha) casi nunca encuentra pareja; lo que se quiere es, para cada fila de la izquierda, **el último dato de la derecha disponible en ese momento**.
+
+<Definition title="Unión as-of">
+Sean $a_1 \le \dots \le a_m$ las marcas de la tabla izquierda y $b_1 \le \dots \le b_k$ las de la derecha. La <Concept id="m00.asof-alignment">unión as-of</Concept> hacia atrás asigna a cada fila $i$ de la izquierda la fila
+
+$$
+j^*(i) = \max\{\,j : b_j \le a_i\,\}
+$$
+
+de la derecha (con $<$ si `allow_exact_matches=False`), o ninguna si el conjunto es vacío o si $a_i - b_{j^*} > \tau$ con una tolerancia $\tau$ (`tolerance`). Con `by="clave"` la búsqueda se hace solo entre filas con la misma clave. `direction="forward"` toma el primer $b_j \ge a_i$ y `"nearest"` el más cercano de los dos (con empate, el anterior).
+</Definition>
+
+`pd.merge_asof(left, right, on="t", by="activo", tolerance=..., direction="backward")` exige las dos tablas ordenadas por `on`. Solo `direction="backward"` es causal; `forward` y `nearest` son útiles para **evaluar** (¿cuál fue el precio 5 segundos después de mi orden?) y fugas si se usan para construir características. La tolerancia evita otro error silencioso: sin ella, una operación de las 16:00 puede recibir una cotización de las 09:00 si el activo dejó de cotizar, y ese dato rancio entra en el modelo como si fuera actual.
+
+La sutileza importante está en **qué columna** se usa como `on`. Si las cotizaciones llevan la hora de la bolsa pero llegan a tu sistema 250 ms después, unir por la hora de la bolsa asigna a algunas operaciones cotizaciones que, en el instante de la operación, aún no habías recibido. Es la misma fuga que unir el PIB del primer trimestre fechado el 31 de marzo cuando no se publicó hasta finales de abril. La regla es unir siempre por el **instante de disponibilidad**: añade una columna con la hora de llegada o de publicación (si solo conoces el periodo de referencia, súmale el retraso de publicación conservador) y úsala como `on`.
+
+<Figure title="merge_asof paso a paso" interactive caption="Arriba, seis cotizaciones: el círculo hueco es la hora de la bolsa y el relleno, la hora a la que llegan a tu sistema. Abajo, siete operaciones, cada una con el bid que le asigna la unión. El estado inicial une hacia atrás por la hora de la bolsa con un retraso de 0.75 s: dos uniones salen rojas aunque la dirección sea backward. Activa «Unir por la hora de llegada» y observa qué cotización recibe ahora la operación de $t = 4$. Después prueba forward y nearest, desactiva allow_exact_matches y añade una tolerancia: ¿qué operaciones se quedan sin pareja y por qué es lo correcto?">
+  <AsofJoin client:visible />
+</Figure>
+
+### Laboratorio: merge_asof desde cero
+
+La definición se traduce directamente en una búsqueda binaria. Para cada $a_i$, `np.searchsorted(b, a_i, side="right")` devuelve el número de $b_j \le a_i$, así que restándole 1 se obtiene $j^*(i)$, o $-1$ si no hay ninguno; con `side="left"` cuenta los $b_j < a_i$, que es `allow_exact_matches=False`. Es la misma herramienta de la <Ref to="m00.indirect-sorting">ordenación indirecta y la búsqueda en arrays ordenados</Ref>, vectorizada sobre todas las filas de la izquierda a la vez: $\bigO(m \log k)$. Para la agrupación por clave basta repetirlo dentro de cada grupo, porque el subconjunto de una tabla ordenada sigue ordenado.
+
+```python run title="merge_asof desde cero"
+import numpy as np
+import pandas as pd
+
+def asof_indices(t_left, t_right, tolerance=None, allow_exact_matches=True):
+    """Para cada t de t_left, índice de la última fila de t_right con t_right <= t (o < t); -1 si no hay."""
+    lado = "right" if allow_exact_matches else "left"
+    j = np.searchsorted(t_right, t_left, side=lado) - 1
+    ok = j >= 0
+    if tolerance is not None:
+        ok &= (t_left - t_right[np.maximum(j, 0)]) <= tolerance
+    return np.where(ok, j, -1)
+
+def merge_asof_np(left, right, on, by=None, tolerance=None, allow_exact_matches=True):
+    """Unión as-of hacia atrás. left y right ordenados por `on`; columnas de right numéricas."""
+    cols = [c for c in right.columns if c not in (on, by)]
+    out = {c: np.full(len(left), np.nan) for c in cols}
+    if by is None:
+        grupos = [(np.arange(len(left)), np.arange(len(right)))]
+    else:
+        filas_r = right.groupby(by, sort=False).indices          # clave -> posiciones (en orden)
+        grupos = [(li, filas_r[k]) for k, li in left.groupby(by, sort=False).indices.items() if k in filas_r]
+    tl_all, tr_all = left[on].to_numpy(), right[on].to_numpy()
+    for li, ri in grupos:
+        j = asof_indices(tl_all[li], tr_all[ri], tolerance, allow_exact_matches)
+        hit = j >= 0
+        for c in cols:
+            out[c][li[hit]] = right[c].to_numpy(dtype=float)[ri[j[hit]]]
+    res = left.copy()
+    for c in cols:
+        res[c] = out[c]
+    return res
+
+# datos sintéticos: tres activos, cotizaciones y operaciones en instantes irregulares durante una hora
+rng = np.random.default_rng(5)
+inicio = pd.Timestamp("2024-03-04 09:00")
+def instantes(n, dur_s=3600):
+    return inicio + pd.to_timedelta(np.sort(rng.uniform(0, dur_s, n)), unit="s")
+quotes = pd.DataFrame({"t": instantes(4000), "sym": rng.choice(["AAA", "BBB", "CCC"], 4000)})
+quotes["mid"] = 50 + rng.normal(0, 0.01, len(quotes)).cumsum()
+quotes["spread"] = rng.choice([0.01, 0.02, 0.03], len(quotes))
+trades = pd.DataFrame({"t": instantes(2000), "sym": rng.choice(["AAA", "BBB", "CCC"], 2000)})
+trades["qty"] = rng.integers(1, 10, len(trades)) * 100
+
+for kw in [dict(), dict(tolerance=pd.Timedelta("2s")), dict(allow_exact_matches=False)]:
+    ref = pd.merge_asof(trades, quotes, on="t", by="sym", **kw)
+    mio = merge_asof_np(trades, quotes, on="t", by="sym",
+                        tolerance=kw.get("tolerance"), allow_exact_matches=kw.get("allow_exact_matches", True))
+    iguales = all(np.allclose(ref[c], mio[c], equal_nan=True) for c in ["mid", "spread"])
+    print(f"{str(kw):45s} iguales: {iguales}   sin cotización: {mio['mid'].isna().sum()}")
+
+# aplicación: las cotizaciones llegan a tu sistema 250 ms después de su hora de bolsa
+quotes["llegada_s"] = (quotes["t"] - inicio).dt.total_seconds() + 0.25
+t_trade_s = (trades["t"] - inicio).dt.total_seconds().to_numpy()
+por_bolsa = merge_asof_np(trades, quotes, on="t", by="sym")
+print("unión por hora de bolsa:   usa una cotización aún no recibida en",
+      f"{np.mean(por_bolsa['llegada_s'].to_numpy() > t_trade_s):.1%} de las operaciones")
+q_llegada = quotes.assign(t=inicio + pd.to_timedelta(quotes["llegada_s"], unit="s"))
+por_llegada = merge_asof_np(trades, q_llegada, on="t", by="sym")
+print("unión por hora de llegada: usa una cotización aún no recibida en",
+      f"{np.mean(por_llegada['llegada_s'].to_numpy() > t_trade_s):.1%} de las operaciones")
+```
+
+Las tres variantes coinciden con pandas, incluida la tolerancia, que es inclusiva ($a_i - b_{j^*} \le \tau$ se acepta). Con 2 segundos de tolerancia, casi la mitad de las operaciones se quedan sin cotización: con unas 1300 cotizaciones por activo en una hora, el hueco medio entre cotizaciones es de casi 3 segundos. Y la aplicación cuantifica la fuga de la figura: con solo 250 ms de latencia, casi 9 de cada 100 operaciones (el 8.6 %) habrían usado una cotización que todavía no había llegado. Es lo esperable: con un hueco medio de 2.7 s entre cotizaciones de un activo, la probabilidad de que la última llegara en los 250 ms anteriores es $1 - e^{-0.25/2.7} \approx 0.09$. Para un modelo que predice el signo de la siguiente operación, ese 9 % basta para inventar una ventaja.
+
+<Note>
+Para una sola serie sin claves, la unión as-of hacia atrás es `s.reindex(instantes, method="ffill", tolerance=...)` o `s.asof(instantes)`. `merge_asof` añade la agrupación por clave, las direcciones y el trabajo con tablas completas.
+</Note>
+
+## Errores típicos
+
+<Warning title="Señales calculadas al cierre y ejecutadas al mismo cierre">
+`senal * ret` usa el precio de cierre de $t$ para una posición que cobra el retorno que termina en ese cierre. La versión correcta es `senal.shift(1) * ret`, y si la ejecución real ocurre en la apertura siguiente, el retorno a usar es el de apertura a apertura, no el de cierre a cierre. Escríbelo una vez en una función `pnl(posicion, ret)` que haga el `shift` dentro y no vuelvas a escribirlo a mano.
+</Warning>
+
+<Warning title="Normalizar o rellenar con estadísticos de toda la muestra">
+`(x - x.mean()) / x.std()`, `x.fillna(x.median())`, un `StandardScaler` ajustado antes de separar entrenamiento y prueba: todos usan el futuro. Usa versiones expansivas (`x.expanding(min_periods).mean()`) o ajusta las transformaciones solo con el tramo de entrenamiento de cada partición.
+</Warning>
+
+<Warning title="Mezclar marcas con y sin zona horaria">
+Ordenar o restar un `Timestamp` ingenuo y uno consciente (`<`, `-`, unir sus índices) lanza un `TypeError`, y eso es lo bueno; ojo con `==`, que devuelve `False` sin avisar. Lo malo es localizar en la zona equivocada: `tz_localize("UTC")` sobre horas que eran de Madrid desplaza todo una o dos horas según la época del año, y las barras diarias pasan a cortar a mitad de sesión. Normaliza a UTC al leer, localizando con la zona real de la fuente, y decide explícitamente qué hacer con las horas ambiguas y las inexistentes.
+</Warning>
+
+<Warning title="Rellenar hacia atrás datos que se publicaron más tarde">
+`bfill`, `interpolate` o un `merge_asof` por fecha de referencia ponen un dato antes de que existiera. Guarda siempre la fecha de disponibilidad (publicación, llegada) junto al dato y une por ella. Con datos macroeconómicos, además, la serie que descargas hoy está revisada: los valores que se conocían en su momento (las «vintages») pueden ser distintos.
+</Warning>
+
+<Warning title="Eliminar los NaN iniciales y desalinear">
+`rolling(20)` deja 19 `NaN` al principio. Si haces `.dropna()` en una columna y luego la combinas con otra **por posición** (con `.to_numpy()`, `np.column_stack` o un `DataFrame` construido desde arrays), todo queda desplazado 19 filas: cada fila combina la característica de un día con la etiqueta de otro. Combina siempre por índice, y elimina los `NaN` una sola vez, al final, sobre la tabla completa.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="retorno-log-acumulado" title="Retorno logarítmico acumulado" difficulty={1} question="Un precio pasa de 100 a 110 y después a 99. ¿Cuál es el retorno logarítmico acumulado de los dos periodos?" answer={-0.01005033585} rtol={1e-4} hints={["Los retornos logarítmicos se suman en el tiempo.", "La suma telescópica deja solo el primer y el último precio."]} solution="$r_1 + r_2 = \ln(110/100) + \ln(99/110) = \ln(99/100) \approx 0.09531 - 0.10536 = -0.01005$. Solo importan el precio inicial y el final. El retorno simple acumulado es $99/100 - 1 = -0.01$, y la diferencia ($-0.01005$ frente a $-0.01$) es el término de segundo orden de $\ln(1 + R) = R - R^2/2 + \dots$" commonMistakes={{ "0": "Has sumado los retornos simples, +10 % y −10 %, que no se suman en el tiempo. El precio ha bajado.", "-0.01": String.raw`Ese es el retorno simple acumulado, $99/100 - 1$. El logarítmico es $\ln(0.99)$.`, "-0.1053605157": String.raw`Ese es solo el retorno logarítmico del segundo periodo, $\ln(99/110)$. Falta sumarle el del primero, $\ln(110/100)$.` }} />
+
+<NumericExercise id="ewm-ruido" title="Cuánto ruido deja pasar una EWMA" difficulty={2} question="Una serie es ruido blanco de desviación típica 1. Le aplicas `ewm(halflife=10, adjust=False).mean()` y miras lejos del arranque. ¿Cuál es la desviación típica del resultado?" answer={0.1861276166} rtol={2e-3} hints={[String.raw`Convierte la semivida en $\alpha = 1 - 2^{-1/10}$.`, String.raw`La varianza estacionaria de la EWMA es $\sigma^2\alpha/(2 - \alpha)$.`]} solution="$\alpha = 1 - 2^{-0.1} = 0.066967$. La varianza es $\alpha/(2 - \alpha) = 0.066967/1.933033 = 0.034643$, y la desviación, su raíz: $0.1861$. Equivale a una media móvil de $n = (2 - \alpha)/\alpha \approx 28.9$ observaciones, que es también el span: $2/\alpha - 1 = 28.87$. Una simulación con 400 000 observaciones da 0.1856." commonMistakes={{ "0.0346": "Esa es la varianza; falta la raíz cuadrada.", "0.3162": String.raw`Has usado $1/\sqrt{10}$, como si la semivida fuera el tamaño de una ventana equivalente. La ventana equivalente es mucho mayor, unas 29 observaciones.`, "0.2588": String.raw`Has usado $\sqrt{\alpha}$ sin el factor $1/(2 - \alpha)$.` }} />
+
+Los cuatro fragmentos siguientes calculan una posición diaria a partir de series de pandas con índice de días hábiles: `precio`, `ret = precio.pct_change()` y, en el C, una tabla `fundamentales` con una fila por trimestre fechada en el **último día del trimestre** al que se refieren los datos (las empresas publican sus resultados entre cuatro y seis semanas después).
+
+```python
+# A
+z = (precio - precio.rolling(60).mean()) / precio.rolling(60).std()
+posicion_A = np.sign(z).shift(1)
+
+# B
+vol = ret.rolling(20, center=True).std()
+posicion_B = (0.10 / vol).clip(upper=3).shift(1)
+
+# C
+beneficio = fundamentales["beneficio"].reindex(precio.index, method="ffill")
+posicion_C = np.sign(beneficio.pct_change(63)).shift(1)
+
+# D
+media, desv = ret.expanding(250).mean(), ret.expanding(250).std()
+posicion_D = ((ret - media) / desv).clip(-2, 2).shift(1)
+```
+
+<Quiz id="detectar-fugas" title="¿Cuáles ven el futuro?" difficulty={2} question="¿Qué fragmentos usan información que no estaba disponible al tomar la posición? Marca todos los que tengan fuga." options={["A: z-score de 60 días del precio.", "B: volatilidad de 20 días para dimensionar la posición.", "C: crecimiento del beneficio trimestral.", "D: z-score expansivo del retorno."]} answer={[1, 2]} optionNotes={["Sin fuga: la media y la desviación de la ventana usan los 60 cierres hasta $t$, y el `shift(1)` hace que la posición de $t$ se decida con datos hasta $t - 1$.", "Fuga: `center=True` hace que la volatilidad de $t$ incluya los retornos de los 9 días siguientes. El `shift(1)` posterior no lo arregla, porque desplaza un valor que ya contenía el futuro. Dimensionar por volatilidad es una práctica habitual y la fuga hace que la cartera se reduzca justo antes de las tormentas.", "Fuga: los datos están fechados al cierre del trimestre, pero no existían hasta semanas después. El `ffill` es causal respecto a la fecha del índice, no respecto a la fecha de publicación: hay que fechar cada fila con su día de publicación (o el cierre del trimestre más un retraso conservador) antes de reindexar.", "Sin fuga: la media y la desviación expansivas en $t$ usan solo retornos hasta $t$, y $r_t$ se conoce al cierre de $t$. El `shift(1)` alinea la posición con el retorno siguiente."]} explanation="Las dos fugas sobreviven al `shift(1)` final: el desplazamiento solo corrige el desfase entre señal y ejecución, no un valor que ya contenía el futuro en su construcción. Ese es el motivo para probar la causalidad de cada característica por separado, con la prueba de perturbación." />
+
+<Quiz id="localize-convert" title="Horas locales de una noche de octubre" difficulty={2} question="Tienes una serie con horas locales de Madrid ingenuas (sin zona), registradas cada 30 minutos y ordenadas, que incluye la noche del 27 de octubre de 2024. Quieres pasarla a UTC. ¿Qué es correcto?" options={["`s.tz_convert('UTC')`: convertir es precisamente pasar de una zona a otra.", "`s.tz_localize('Europe/Madrid', ambiguous='infer').tz_convert('UTC')`: las horas de 02:00 a 02:59 aparecen dos veces y hay que decidir cuál es cuál.", "`s.tz_localize('UTC')`: así ya están en UTC.", "`s.tz_localize('Europe/Madrid').tz_convert('UTC')` funciona sin más; el problema solo existe en la noche de marzo."]} answer={1} optionNotes={["`tz_convert` traduce instantes que ya tienen zona; sobre datos ingenuos lanza un `TypeError` (pandas no sabe desde qué zona convertir).", "Correcto. `tz_localize` interpreta la hora de pared en Madrid, y como a las 03:00 los relojes volvieron a las 02:00, cada hora entre las 02:00 y las 02:59 corresponde a dos instantes (UTC+2 y UTC+1). Con las marcas ordenadas y la hora repetida dos veces, `'infer'` asigna la primera aparición al horario de verano y la segunda al de invierno.", "Eso afirma que las horas ya eran de UTC: los números del reloj no cambian y todo queda desplazado dos horas (una en invierno) respecto a los instantes reales.", "En octubre las horas no faltan, se repiten: son ambiguas, y `tz_localize` sin `ambiguous` lanza un error. En marzo el problema es el contrario, las horas inexistentes, que se tratan con `nonexistent`."]} explanation="`tz_localize` añade una zona a horas de pared ingenuas (y ahí aparecen las horas ambiguas e inexistentes); `tz_convert` traduce un instante ya determinado a otra zona, y nunca falla. Por eso se localiza una vez, al leer, y después se trabaja en UTC." />
+
+<Quiz id="barras-causales" title="Las barras que puedes usar a su hora" difficulty={1} question="Vas a construir barras de 5 minutos con `resample` y unirlas a órdenes que se envían en la hora exacta de cada etiqueta. ¿Qué combinación garantiza que cada barra solo contiene ticks estrictamente anteriores a su etiqueta?" options={["`closed='left', label='left'` (lo que hace pandas por defecto).", "`closed='left', label='right'`.", "`closed='right', label='left'`.", "`closed='right', label='right'`."]} answer={1} optionNotes={["La barra etiquetada a las 09:00 contiene los ticks de 09:00 a 09:04:59: casi todo es posterior a su etiqueta.", "Correcto: el intervalo es $[b_k, b_{k+1})$ y la etiqueta, $b_{k+1}$. Todo tick de la barra es anterior a su etiqueta, incluido el último posible.", "La peor: el intervalo es $(b_k, b_{k+1}]$ y la etiqueta su inicio, así que todos los ticks son posteriores a la etiqueta.", "Casi: no hay nada posterior a la etiqueta, pero un tick que llegue exactamente en $b_{k+1}$ pertenece a la barra etiquetada $b_{k+1}$, y una orden enviada en ese mismo instante no puede haberlo procesado. Pedías ticks estrictamente anteriores."]} explanation="`label` decide si la etiqueta es el principio o el final del intervalo (y por tanto si la barra contiene el futuro de su etiqueta); `closed` decide a qué barra va un tick que cae justo en un borde." />
+
+<Quiz id="publicacion-asof" title="El dato macro y su fecha" difficulty={2} question="Un indicador mensual viene fechado el último día del mes de referencia y se publica unos 15 días después. Lo unes a precios diarios con `pd.merge_asof(precios, indicador, on='fecha')`. ¿Qué ocurre?" options={["Nada grave: merge_asof hacia atrás nunca usa información futura.", "Durante unos 15 días al mes, cada precio recibe un dato que aún no se había publicado.", "Ningún precio recibe el dato del mes corriente, así que se pierde información pero no hay fuga.", "La unión falla porque las fechas no coinciden exactamente."]} answer={1} optionNotes={["merge_asof es causal respecto a la columna `on`, no respecto a la realidad. Si la columna es la fecha de referencia, la causalidad es aparente.", "Correcto: entre el último día del mes y la publicación, la unión asigna el dato de ese mes, que nadie conocía. La solución es añadir la columna de fecha de publicación (si no la tienes, fecha de referencia más un retraso conservador) y unir por ella.", "Al contrario: el dato de marzo, fechado el 31 de marzo, se asigna a los precios del 31 de marzo en adelante, antes de su publicación a mediados de abril.", "merge_asof está precisamente para fechas que no coinciden: toma la última anterior."]} explanation="Toda unión temporal debe hacerse por el instante de disponibilidad del dato. La fecha de referencia sirve para describirlo, no para usarlo." />
+
+<CodeExercise id="ewm-irregular" title="EWMA con marcas de tiempo irregulares" difficulty={2} prompt="Implementa `ewm_irregular(x, t, halflife)`: la media exponencial con `adjust=True` en la que el peso de la observación $j$ visto desde $i$ es $2^{-(t_i - t_j)/h}$, donde `t` son instantes en segundos (crecientes) y `halflife` la semivida en segundos. Debe coincidir con `pd.Series(x).ewm(halflife=pd.Timedelta(seconds=h), times=...).mean()`, recorrer los datos una sola vez ($\bigO(n)$) y no desbordarse aunque la serie abarque millones de semividas." starter={`import numpy as np
+
+def ewm_irregular(x, t, halflife):
+    """EWMA (adjust=True) con decaimiento según el tiempo transcurrido entre observaciones."""
+    x = np.asarray(x, dtype=float)
+    t = np.asarray(t, dtype=float)
+    out = np.zeros_like(x)
+    # tu código: mantén un numerador y un denominador y hazlos decaer con el tiempo transcurrido
+    return out`} tests={`import numpy as np
+import pandas as pd
+
+def _ref(x, t, h):
+    tiempos = pd.to_datetime(np.asarray(t, dtype=float), unit="s")
+    return pd.Series(x).ewm(halflife=pd.Timedelta(seconds=h), times=tiempos).mean().to_numpy()
+
+def test_dos_puntos():
+    "Una semivida después, la primera observación pesa la mitad"
+    y = ewm_irregular([1.0, 0.0], [0.0, 10.0], 10.0)
+    assert abs(y[0] - 1.0) < 1e-12, f"el primer valor debe ser x[0], obtuve {y[0]}"
+    assert abs(y[1] - 1 / 3) < 1e-12, f"esperaba 0.5 / 1.5 = 1/3, obtuve {y[1]}"
+
+def test_regular():
+    "Con marcas equiespaciadas coincide con ewm(halflife=h) por observaciones"
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=300)
+    y = ewm_irregular(x, np.arange(300.0), 7.0)
+    ref = pd.Series(x).ewm(halflife=7.0).mean().to_numpy()
+    assert np.allclose(y, ref), f"máxima diferencia {np.max(np.abs(y - ref)):.2e}"
+
+def test_irregular():
+    "Coincide con pandas con marcas irregulares"
+    rng = np.random.default_rng(1)
+    t = np.cumsum(rng.exponential(3.0, size=500))
+    x = rng.normal(size=500).cumsum()
+    y = ewm_irregular(x, t, 12.0)
+    ref = _ref(x, t, 12.0)
+    assert np.allclose(y, ref), f"máxima diferencia {np.max(np.abs(y - ref)):.2e}"
+
+def test_sin_desbordamiento():
+    "Sin overflow aunque el tiempo total sea de muchísimas semividas"
+    rng = np.random.default_rng(2)
+    t = np.cumsum(rng.exponential(50.0, size=2000))
+    x = rng.normal(size=2000)
+    y = ewm_irregular(x, t, 1.0)
+    assert np.all(np.isfinite(y)), "hay valores no finitos: no calcules potencias de 2 respecto al primer instante"
+    assert np.allclose(y, _ref(x, t, 1.0))
+
+def test_huecos_largos():
+    "Tras un hueco largo, el pasado casi no pesa"
+    y = ewm_irregular([5.0, 5.0, 0.0], [0.0, 1.0, 1001.0], 10.0)
+    assert abs(y[2]) < 1e-20, f"tras 100 semividas el valor debe ser prácticamente 0, obtuve {y[2]}"
+`} solution={`import numpy as np
+
+def ewm_irregular(x, t, halflife):
+    x = np.asarray(x, dtype=float)
+    t = np.asarray(t, dtype=float)
+    out = np.empty_like(x)
+    num = den = 0.0
+    for i in range(len(x)):
+        if i > 0:
+            d = 0.5 ** ((t[i] - t[i - 1]) / halflife)   # decaimiento desde la observación anterior
+            num *= d
+            den *= d
+        num += x[i]
+        den += 1.0
+        out[i] = num / den
+    return out`} hints={[String.raw`Escribe $y_i = S_i / W_i$ con $S_i = \sum_{j \le i} 2^{-(t_i - t_j)/h} x_j$ y $W_i$ la misma suma sin $x_j$.`, String.raw`Al pasar de $i - 1$ a $i$, todos los pesos antiguos se multiplican por el mismo factor $d_i = 2^{-(t_i - t_{i-1})/h}$: $S_i = d_i S_{i-1} + x_i$.`, "Calcular $2^{t_j/h}$ respecto al primer instante desborda en cuanto la serie es larga; el factor por pasos siempre está entre 0 y 1."]} />
+
+<CodeExercise id="check-no-lookahead" title="Un detector de fugas por perturbación" difficulty={3} prompt="Implementa `check_no_lookahead(feature_fn, df, seed=0)`. `df` es un `DataFrame` numérico con índice temporal ordenado (puede tener `NaN`) y `feature_fn(df)` devuelve una `Series` o un `DataFrame` con el mismo índice. Para cada fila $i$ (salvo la última), construye una copia de `df` en la que **todas las filas posteriores** a $i$ se han perturbado (por ejemplo, sumando ruido proporcional a su tamaño, de modo que los `NaN` sigan siendo `NaN`), recalcula las características y compara la fila $i$ con la original (`np.allclose` con `equal_nan=True`). Devuelve `False` en cuanto alguna fila cambie y `True` si ninguna cambia. No debe modificar el `df` recibido." starter={`import numpy as np
+import pandas as pd
+
+def check_no_lookahead(feature_fn, df, seed=0):
+    """True si ninguna fila de feature_fn(df) cambia al perturbar los datos posteriores a ella."""
+    rng = np.random.default_rng(seed)
+    base = feature_fn(df.copy())
+    # tu código: para cada fila i, perturba df.iloc[i + 1:], recalcula y compara la fila i
+    return True`} tests={`import numpy as np
+import pandas as pd
+
+def _datos(seed=1, n=40):
+    g = np.random.default_rng(seed)
+    idx = pd.date_range("2024-01-01", periods=n, freq="D")
+    df = pd.DataFrame({"precio": 100 + np.cumsum(g.normal(size=n)), "volumen": g.integers(1, 100, n).astype(float)}, index=idx)
+    df.iloc[[7, 8, 25], 0] = np.nan
+    return df
+
+CAUSALES = {
+    "media móvil": lambda d: d["precio"].rolling(5, min_periods=1).mean(),
+    "retorno retrasado": lambda d: d["precio"].pct_change().shift(1),
+    "z expansivo": lambda d: (d["volumen"] - d["volumen"].expanding().mean()) / d["volumen"].expanding().std(),
+    "ewm de la tabla": lambda d: d.ffill().ewm(span=10).mean(),
+    "ffill": lambda d: d["precio"].ffill(),
+}
+CON_FUGA = {
+    "ventana centrada": lambda d: d["precio"].rolling(5, center=True, min_periods=1).mean(),
+    "z global": lambda d: (d["volumen"] - d["volumen"].mean()) / d["volumen"].std(),
+    "bfill": lambda d: d["precio"].bfill(),
+    "shift(-1)": lambda d: d["volumen"].shift(-1),
+}
+
+def test_causales():
+    "Las características causales pasan"
+    df = _datos()
+    for nombre, f in CAUSALES.items():
+        assert check_no_lookahead(f, df) is True, f"«{nombre}» es causal y la has marcado como fuga"
+
+def test_con_fuga():
+    "Las características con fuga se detectan"
+    df = _datos()
+    for nombre, f in CON_FUGA.items():
+        assert check_no_lookahead(f, df) is False, f"«{nombre}» tiene fuga y no la has detectado"
+
+def test_fuga_puntual():
+    "Detecta una fuga que solo afecta a una fila"
+    df = _datos()
+    def f(d):
+        out = d["volumen"].rolling(3, min_periods=1).mean()
+        out.iloc[30] = d["volumen"].iloc[31]
+        return out
+    assert check_no_lookahead(f, df) is False, "la fila 30 usa la 31: hay que comprobar todas las filas"
+
+def test_no_modifica():
+    "No modifica el DataFrame de entrada"
+    df = _datos()
+    copia = df.copy()
+    check_no_lookahead(CON_FUGA["bfill"], df)
+    check_no_lookahead(CAUSALES["media móvil"], df)
+    assert df.equals(copia), "has modificado df"
+`} solution={`import numpy as np
+import pandas as pd
+
+def check_no_lookahead(feature_fn, df, seed=0):
+    rng = np.random.default_rng(seed)
+    base = feature_fn(df.copy())
+    for i in range(len(df) - 1):
+        alt = df.copy()
+        cola = alt.iloc[i + 1:]
+        alt.iloc[i + 1:] = cola + rng.normal(size=cola.shape) * (1 + cola.abs())
+        f = feature_fn(alt)
+        a = np.asarray(base.iloc[i], dtype=float)
+        b = np.asarray(f.iloc[i], dtype=float)
+        if not np.allclose(a, b, equal_nan=True):
+            return False
+    return True`} hints={["`df.iloc[i + 1:]` selecciona las filas posteriores a la $i$; súmales ruido en una copia.", "Ruido como `rng.normal(size=cola.shape) * (1 + cola.abs())` conserva los `NaN` y cambia todos los demás valores.", "`np.asarray(base.iloc[i], dtype=float)` sirve igual para una Series (un escalar) que para un DataFrame (una fila)."]} />
+
+## Resumen
+
+<KeyIdea>Cada valor de una serie temporal lleva una pregunta implícita: ¿se sabía esto en el instante que dice su etiqueta? Casi todas las herramientas de pandas para el tiempo tienen un parámetro que puede responder «no» sin avisar, y la única defensa fiable es construir con convenciones causales y comprobarlo con pruebas que perturban o eliminan el futuro.</KeyIdea>
+
+- Un `Timestamp` es un instante solo si tiene zona. `tz_localize` interpreta horas de pared (y ahí aparecen las horas ambiguas e inexistentes del horario de verano); `tz_convert` traduce instantes. Calcula en UTC. `Timedelta` es una duración y `DateOffset`, una regla de calendario.
+- `resample` es un groupby por intervalos $[b_k, b_{k+1})$ o $(b_k, b_{k+1}]$. Para unir barras con decisiones, etiquétalas con su final: `closed="left", label="right"`. Rellena hacia delante al subir de frecuencia; interpolar y `bfill` usan el futuro.
+- `rolling` (por número o por tiempo), `expanding` y `ewm` son estimadores causales salvo con `center=True`. Una EWMA de span $n$ tiene el mismo retardo medio, $(n - 1)/2$, y la misma varianza, $\sigma^2/n$, que la media móvil de $n$; difieren en cómo responden a los cambios.
+- Los retornos logarítmicos suman en el tiempo; los simples, entre activos. La media de los logarítmicos es la de los simples menos el arrastre $\sigma^2/2$.
+- Una característica es causal si truncar o perturbar el futuro no la cambia: esa equivalencia da pruebas automáticas que detectan fugas grandes y pequeñas.
+- `merge_asof` hacia atrás une cada fila con el último dato anterior, por grupos y con tolerancia, y es una búsqueda binaria con `searchsorted`. Une siempre por el instante de **disponibilidad** del dato, no por el de referencia.
