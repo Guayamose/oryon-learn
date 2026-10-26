@@ -1,0 +1,935 @@
+---
+lesson: m00-l02
+status: revision
+---
+
+import HiddenStateNotebook from '@/widgets/m00/l02/HiddenStateNotebook';
+import MessageFlow from '@/widgets/m00/l02/MessageFlow';
+import CellDependencyGraph from '@/widgets/m00/l02/CellDependencyGraph';
+
+## Motivación: el notebook que funcionaba ayer
+
+Abres el notebook con el que ayer obtuviste un buen resultado. Las celdas están en su sitio, las salidas también: la tabla de métricas, la figura de la curva de pérdida, el número que pensabas poner en el informe. Reinicias el kernel, pulsas «ejecutar todo» y la cuarta celda falla con un `NameError`. O, peor, no falla nada y el número final es otro.
+
+No es mala suerte. Pimentel, Murta, Braganholo y Freire descargaron en 2019 cerca de 1.4 millones de notebooks públicos de GitHub y los volvieron a ejecutar: en torno a uno de cada cuatro llegó al final sin errores, y solo alrededor de un 4 % reprodujo los mismos resultados que tenía guardados. Entre las causas que identifican están las dependencias que faltan y, justo detrás, el **estado oculto** y la **ejecución fuera de orden**: notebooks cuyas salidas se produjeron con un orden de ejecución que el documento no registra.
+
+La raíz del problema es que un notebook son dos cosas distintas que parecen una sola:
+
+- **El documento**: una lista de celdas con su texto y las últimas salidas que se guardaron. Es lo que lees y lo que subes a git.
+- **El proceso**: un intérprete de Python vivo, el kernel, con todas las variables que ha ido creando cualquier celda que hayas ejecutado alguna vez, en el orden en que lo hiciste, incluidas las que ya has borrado o cambiado.
+
+Mientras trabajas, el segundo se separa poco a poco del primero, y nada en la pantalla te avisa. Esta lección va de entender la máquina que hay debajo para que eso no te pase: qué procesos intervienen y qué mensajes se intercambian, cómo saber qué intérprete ejecuta tus celdas, un modelo preciso de cuándo una salida es reproducible, las herramientas de IPython para medir, perfilar y depurar, y una forma de trabajar en la que el notebook explora y el código fiable vive en un paquete. Empieza por ver el problema con tus propios ojos.
+
+<Figure title="El notebook con trampa" interactive caption="A la izquierda, el notebook tal como lo lees, con el contador de ejecución de cada celda; a la derecha, lo que hay de verdad en la memoria del kernel y el historial de ejecuciones. El estado de partida parece correcto, pero mira los contadores: falta el 3. Ejecuta celdas en cualquier orden, cambia el texto de la celda 2 sin ejecutarla o borra la 2 o la 5, y observa la columna «¿limpio?», que compara cada variable con lo que daría ejecutar el notebook de arriba abajo en un kernel recién arrancado. Termina siempre con «Reiniciar y ejecutar todo»: las etiquetas «antes» muestran qué salidas no sobrevivieron.">
+  <HiddenStateNotebook client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **El hueco en los contadores delata la trampa.** La celda 3 muestra `[4]` y la 2 muestra `[2]`: alguien ejecutó algo con el número 3 que ya no se ve. Fue la propia celda 3, ejecutada dos veces. Como `x = [v / escala for v in x]` lee `x` y la vuelve a escribir, cada ejecución divide otra vez, y la media que ves, `1.25`, no es la del texto, `2.5`.
+- **Una celda puede ser correcta y su salida no.** La celda 6 imprime fielmente el valor de `media` que había en memoria. El fallo está aguas arriba, y se propaga a todo lo que depende de él.
+- **Editar sin ejecutar crea estado oculto de inmediato.** Cambia la celda 2 a `escala = 4`: el texto dice 4 y el kernel sigue teniendo 2.
+- **Borrar una celda no borra sus variables.** Borra la celda 2 después de ejecutarla y todo sigue funcionando... hasta que reinicias. Entonces la celda 3 falla con `NameError`, y «ejecutar todo» se detiene ahí.
+- **Reiniciar el kernel no borra las salidas.** Tras «Reiniciar kernel» la memoria queda vacía, pero las salidas antiguas siguen en pantalla, con sus contadores, como si nada.
+
+## Arquitectura: quién ejecuta tu código
+
+Jupyter no es un programa sino una arquitectura de procesos que se comunican por mensajes. Separar la interfaz de la ejecución es lo que permite que el mismo notebook funcione en un navegador, en VS Code o en un servidor remoto con GPU, y con kernels de Python, Julia o R.
+
+<Definition title="Arquitectura de Jupyter">
+
+La <Concept id="m00.jupyter-kernel-architecture">arquitectura de Jupyter</Concept> (Jupyter client, server and kernel architecture) separa tres procesos:
+
+1. **El cliente** (frontend): JupyterLab en el navegador, VS Code o cualquier programa que hable el protocolo. Edita el documento y muestra las salidas, pero no ejecuta código del usuario.
+2. **El servidor** (`jupyter_server`): guarda y lee los ficheros `.ipynb`, arranca y detiene kernels y hace de puente entre el cliente, al que habla por HTTP y WebSocket, y los kernels, a los que habla por ZeroMQ.
+3. **El kernel**: un proceso independiente que ejecuta el código y guarda el estado. Para Python es `ipykernel`, un intérprete de IPython conectado a cinco sockets.
+
+Cada notebook abierto tiene su propio kernel, y los tres procesos se comunican mediante el **protocolo de mensajes de Jupyter**, cuya versión actual es la 5.x.
+
+</Definition>
+
+Un mensaje es un diccionario JSON con cinco partes: `header` (identificador único `msg_id`, tipo `msg_type`, sesión, fecha y versión del protocolo), `parent_header` (la cabecera del mensaje al que responde), `metadata`, `content` (lo específico de cada tipo) y `buffers` (datos binarios opcionales). Entre servidor y kernel viaja además firmado con HMAC, con una clave que el kernel lee al arrancar de su fichero de conexión: un JSON con los cinco puertos, la dirección IP y esa clave. Los cinco canales tienen funciones muy distintas:
+
+| Canal | Patrón ZeroMQ | Para qué sirve |
+|---|---|---|
+| shell | petición y respuesta | `execute_request`, completado, inspección, información del kernel; la respuesta va solo a quien pregunta |
+| IOPub | publicación y suscripción | todo lo que produce la ejecución (`stream`, `display_data`, `execute_result`, `error`, `status`), difundido a **todos** los clientes |
+| stdin | petición y respuesta, iniciada por el kernel | `input()` y `getpass()`: el kernel pregunta al cliente que hizo la petición |
+| control | petición y respuesta | apagar, reiniciar, interrumpir (en kernels que lo admiten) o depurar; tiene su propia cola para no quedar atascado detrás del código |
+| heartbeat | eco | latido periódico para saber si el proceso del kernel sigue vivo |
+
+La siguiente figura sigue, mensaje a mensaje, lo que ocurre cuando pulsas Shift+Enter. Los mensajes son los reales: se capturaron con `jupyter_client` contra un `ipykernel` 7, y los repetirás tú en el laboratorio local.
+
+<Figure title="Qué viaja cuando pulsas Shift+Enter" interactive caption="Tres calles: navegador, servidor y kernel. Cada flecha es un mensaje, con el color de su canal; un punto en la calle del servidor indica que este solo lo reenvía. Debajo, la celda tal como la pinta el cliente y el JSON resumido del mensaje actual. En el primer escenario, una celda imprime en un bucle, dibuja una figura y lanza una excepción. En «Kernel ocupado», una segunda celda espera en la cola mientras la primera corre, y la interrupción llega por un camino distinto del canal shell. En «input()», el kernel pregunta por el canal stdin.">
+  <MessageFlow client:visible />
+</Figure>
+
+De la animación se deducen varios comportamientos que en el día a día parecen misteriosos:
+
+- **El contador `[n]` es del proceso, no del documento.** Lo asigna el kernel al empezar cada ejecución (`execute_input`) y solo crece. Por eso un hueco en los números es información: hubo ejecuciones que ya no ves.
+- **La salida llega a trozos.** `ipykernel` no envía un mensaje por cada `print`: acumula lo escrito en stdout y lo vacía como mucho cada 0.2 segundos. Una barra de progreso o un registro de entrenamiento aparecen en ráfagas por eso, no porque tu bucle vaya a tirones.
+- **Un kernel ocupado no congela la interfaz.** Son procesos distintos: puedes desplazarte, editar y guardar mientras el kernel trabaja. Lo que no puedes es ejecutar otra cosa a la vez, porque el kernel atiende las peticiones de shell de una en una, en un solo hilo; la segunda celda espera en la cola con `[*]`.
+- **Interrumpir no pasa por la cola.** La interrupción entra por la API REST del servidor, que envía una señal al proceso (o un mensaje por el canal control). En Python se convierte en un `KeyboardInterrupt` que salta en la siguiente instrucción de bytecode; si el hilo está dentro de una operación larga de una extensión en C, puede tardar en atenderse, y entonces solo queda reiniciar.
+- **Tras un error, lo que esperaba en la cola se descarta.** Las peticiones de JupyterLab llevan `stop_on_error`, y el kernel responde a todo lo encolado con `status: "aborted"` sin ejecutarlo. Es el mecanismo que detiene «ejecutar todo» en la primera celda que falla.
+- **Una figura es un paquete de representaciones.** `display_data` lleva el mismo objeto en varios tipos MIME (PNG, texto, a veces HTML o SVG) y el cliente elige el más rico que sabe pintar. Así funcionan también los `DataFrame` como tabla HTML y los widgets interactivos.
+
+<Connection>
+
+Las celdas `runtime=local` de esta misma plataforma son un cliente de Jupyter. Cuando arrancas el laboratorio local, el navegador pide al `jupyter_server` un kernel por la API REST, abre un WebSocket en `/api/kernels/<id>/channels` y envía un `execute_request` por cada celda. Después enruta las respuestas por su `parent_header` y da la celda por terminada cuando ha recibido **a la vez** el `execute_reply` y el `status: idle`, porque llegan por canales distintos y no hay garantía sobre cuál llega antes.
+
+</Connection>
+
+### El ciclo de vida de un kernel
+
+Un kernel nace cuando abres el notebook (o eliges uno en el selector), vive mientras el notebook está abierto y muere cuando lo cierras o lo apagas. Las cuatro operaciones que el cliente puede pedir sobre él tienen efectos muy distintos sobre el estado:
+
+| Operación | Qué hace | Estado de Python | Salidas en pantalla | Contador |
+|---|---|---|---|---|
+| Interrumpir | señal al proceso | se conserva | se conservan | sigue |
+| Reiniciar | mata el proceso y arranca otro | se pierde | se conservan | vuelve a 1 |
+| Reiniciar y ejecutar todo | reinicia y envía todas las celdas en orden | se reconstruye desde el texto | se sustituyen | 1, 2, 3... |
+| Apagar | mata el proceso | se pierde | se conservan | |
+
+La penúltima fila es la única operación que relaciona de forma fiable el documento con el estado: el resto conserva en pantalla salidas que el kernel actual no ha producido.
+
+## El kernel de tu proyecto
+
+En la <Ref to="m00-l01">lección anterior</Ref> creaste el <Ref to="m00.virtual-environment">entorno virtual</Ref> del proyecto con uv, con sus dependencias fijadas en el lockfile y el propio proyecto declarado como <Ref to="m00.pyproject-packaging">paquete instalable</Ref>. Ahora hay que conseguir que las celdas se ejecuten **en ese** entorno y no en otro Python cualquiera de la máquina.
+
+El servidor sabe qué kernels existen gracias a las **especificaciones de kernel** (kernelspecs): carpetas con un fichero `kernel.json` cuyo campo `argv` es, literalmente, la orden que lanza el proceso. Registrar el entorno del proyecto como kernel es escribir una de esas carpetas:
+
+```bash
+uv add --dev ipykernel                      # ipykernel en el entorno del proyecto, como dependencia de desarrollo
+uv run python -m ipykernel install --user --name atlas --display-name "Python (atlas)"
+uv run --with jupyterlab jupyter lab        # o tu JupyterLab de siempre: el kernel aparece en el selector
+```
+
+La segunda orden crea `kernels/atlas/kernel.json` en la carpeta de datos de Jupyter del usuario (`%APPDATA%\jupyter` en Windows, `~/.local/share/jupyter` en Linux). Su contenido, en el laboratorio de esta máquina, es:
+
+```json
+{
+  "argv": ["C:\\Users\\...\\proyecto\\.venv\\Scripts\\python.exe", "-Xfrozen_modules=off",
+           "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+  "display_name": "Python (atlas)",
+  "language": "python",
+  "kernel_protocol_version": "5.5"
+}
+```
+
+Lo importante es la ruta absoluta del ejecutable en `argv`: ese kernel usará el Python del `.venv`, lo lance quien lo lance. `jupyter kernelspec list` muestra los kernels registrados y dónde está cada uno; si mueves o recreas el entorno, vuelve a registrarlo. VS Code se salta este paso: su selector de kernel ofrece directamente los intérpretes que encuentra, incluido el `.venv` del proyecto.
+
+La comprobación que debería abrir cualquier notebook de un proyecto serio es preguntar al propio kernel quién es:
+
+```python
+import sys
+print(sys.executable)      # ruta del intérprete que ejecuta ESTA celda
+print(sys.prefix)          # raíz del entorno: debe ser el .venv del proyecto
+```
+
+<Warning>
+
+**`!pip install` puede instalar en otro Python.** El prefijo `!` pasa la línea a un intérprete de comandos del sistema, y ese intérprete ejecuta el primer `pip` que encuentra en el `PATH` del proceso del kernel, que no tiene por qué pertenecer al entorno del kernel. El paquete se instala, el mensaje dice «Successfully installed» y `import` sigue fallando. `%pip install` evita ese problema porque ejecuta `sys.executable -m pip`, es decir, el pip del intérprete del kernel. Pero en un proyecto gestionado con uv ninguno de los dos es lo correcto: lo que instalas desde el notebook no queda en `pyproject.toml` ni en `uv.lock`, y el entorno se separa del lockfile. Es estado oculto, esta vez del entorno. Usa `uv add paquete` en una terminal y reinicia el kernel.
+
+</Warning>
+
+## Estado oculto: el texto no es el programa
+
+El interactivo del principio sugiere una pregunta precisa: ¿cuándo puedo fiarme de una salida que veo en pantalla? Para contestarla hace falta un modelo de lo que hace un notebook.
+
+<Definition title="Notebook, historial y ejecución limpia">
+
+Un notebook es una sucesión de celdas $c_1, \dots, c_n$, cada una con su texto actual. El kernel guarda un **estado** $\sigma$, una asignación parcial de nombres a valores, que empieza vacío ($\sigma_0$). El **historial** desde el último arranque es la sucesión de ejecuciones $e_1, \dots, e_k$, donde $e_t = (p_t, s_t)$ dice que en el instante $t$ se ejecutó el texto $s_t$ de la celda que ocupa la posición $p_t$; $t$ es el contador que muestra el notebook. La **ejecución limpia** es el historial $(1, c_1), (2, c_2), \dots, (n, c_n)$: arrancar el kernel y ejecutar el documento actual de arriba abajo.
+
+Hay <Concept id="m00.notebook-hidden-state">estado oculto</Concept> (notebook hidden state) cuando el estado del kernel tras el historial real, o alguna de las salidas visibles, difiere de lo que produce la ejecución limpia.
+
+</Definition>
+
+Para razonar sobre celdas concretas, cada celda $c$ tiene un conjunto de **lecturas** $R(c)$, los nombres que usa antes de asignarlos dentro de la propia celda, y de **escrituras** $W(c)$, los nombres que asigna. Para `x = [v / escala for v in x]`, $R = \{\texttt{x}, \texttt{escala}\}$ y $W = \{\texttt{x}\}$. En la ejecución limpia, el valor de $x$ que lee la celda $j$ es el que escribió la última celda anterior que escribe $x$, su **definición alcanzante** (reaching definition):
+
+$$
+r(j, x) = \max\{\, i < j : x \in W(c_i) \,\},
+$$
+
+o ninguna, si el conjunto es vacío (y entonces la ejecución limpia falla con `NameError`). Una ejecución del historial es de fiar si leyó cada nombre de esa misma celda, y si esa celda, a su vez, era de fiar cuando lo escribió. La recursión es esencial: no basta con que el valor venga de la celda correcta.
+
+<Definition title="Ejecución fresca">
+
+La ejecución $e_t = (p, s)$ es **fresca** si $s$ es el texto actual de $c_p$ y, para cada $x \in R(c_p)$, siendo $e_w$ la última ejecución anterior a $t$ que escribió $x$:
+
+- si $r(p, x)$ existe, $e_w$ existe, es una ejecución de la celda $r(p, x)$ y es fresca;
+- si $r(p, x)$ no existe, ninguna ejecución anterior a $t$ escribió $x$.
+
+Una salida visible es **reproducible** si la produjo una ejecución fresca.
+
+</Definition>
+
+Los cuatro modos de fallo del interactivo son incumplimientos de esta definición: la celda 3 ejecutada dos veces lee `x` de sí misma y no de la celda 1; editar la celda 2 cambia su texto; borrarla hace que `escala` venga de una celda que ya no existe; ejecutar la 5 antes que la 3 hace que `escala` venga de una celda posterior. Que la definición captura exactamente lo que importa lo dice el siguiente resultado, que necesita dos hipótesis explícitas:
+
+- **(H1) Determinismo.** El efecto de una celda (sus escrituras y su salida) depende solo del texto y de los valores que lee.
+- **(H2) Efectos visibles.** Una celda solo interactúa con el resto a través de los nombres de $R(c)$ y $W(c)$: no muta objetos que otras celdas comparten, no escribe ficheros que otras leen y no consulta el reloj, la red ni un generador aleatorio sin semilla.
+
+<Theorem label="Proposición" title="Las ejecuciones frescas reproducen la ejecución limpia">
+
+Bajo (H1) y (H2), toda ejecución fresca de la celda $c_j$ lee los mismos valores y produce las mismas escrituras y la misma salida que $c_j$ en la ejecución limpia.
+
+</Theorem>
+
+<Proof>
+
+Por inducción fuerte sobre el instante $t$ de la ejecución. Sea $e_t = (j, s)$ fresca; por definición $s$ es el texto actual de $c_j$. Toma $x \in R(c_j)$.
+
+Si $r = r(j, x)$ existe, la última escritura de $x$ antes de $t$ la hizo una ejecución fresca $e_w$ de $c_r$, con $w < t$. Por la hipótesis de inducción, $e_w$ escribió en $x$ el mismo valor que $c_r$ en la ejecución limpia. En esa ejecución limpia, ninguna celda entre $r$ y $j$ escribe $x$ (por la definición de $r$ como máximo), así que $c_j$ lee justo ese valor. En el kernel, $e_w$ fue la última escritura de $x$ antes de $t$, así que $e_t$ también lo lee.
+
+Si $r(j, x)$ no existe, $x$ no está definido cuando $c_j$ se ejecuta en la ejecución limpia, y tampoco en el kernel, porque nadie lo escribió desde el arranque. Las dos ejecuciones fallan igual al leerlo.
+
+Así, $e_t$ y $c_j$ ejecutan el mismo texto sobre los mismos valores de entrada, y por (H1) y (H2) producen las mismas escrituras y la misma salida.
+
+</Proof>
+
+La proposición no dice nada si fallan las hipótesis, y en la práctica fallan a menudo: un `lista.append(3)` en otra celda muta un objeto sin reasignar ningún nombre, una celda que lee un CSV depende de un fichero que puede haber cambiado y una inicialización de pesos sin semilla no es determinista. Por eso el análisis estático de nombres es una aproximación y la única comprobación definitiva es la ejecución limpia en sí. Aun así, el modelo da un certificado barato que puedes leer directamente en la pantalla:
+
+<Theorem label="Corolario" title="Contadores que certifican">
+
+Supón (H1) y (H2) y que ninguna celda se ha editado después de ejecutarse. Si los contadores leídos de arriba abajo son exactamente $1, 2, \dots, n$ y la próxima ejecución recibiría el número $n + 1$, el estado del kernel y todas las salidas coinciden con los de la ejecución limpia.
+
+</Theorem>
+
+La demostración es un argumento de conteo que harás en los ejercicios. Fíjate en lo que **no** dice. Unos contadores desordenados no implican estado oculto: reejecutar una celda idempotente como `import numpy as np` no hace daño. Y unos contadores crecientes con huecos tampoco certifican nada, como en el interactivo, donde $1, 2, 4, 5, 6$ escondía una segunda ejecución de la celda 3. El certificado necesita la sucesión completa, sin huecos y sin nada después.
+
+### El grafo de dependencias
+
+Las definiciones alcanzantes forman un grafo: hay una arista de $c_i$ a $c_j$ cuando $i = r(j, x)$ para algún $x$ que $c_j$ lee. Como $r(j, x) < j$, todas las aristas apuntan hacia abajo y el grafo es acíclico, con el orden del documento como orden topológico. El grafo responde a la pregunta práctica de qué hay que volver a ejecutar cuando cambias una celda: ella y todos sus descendientes.
+
+<Figure title="Grafo de dependencias entre celdas" interactive caption="Un pequeño análisis de datos en siete celdas. Cada arco va de la celda que escribe un nombre a la que lo lee, rotulado con ese nombre. Toca una celda: en azul lo que lee y de quién depende, en violeta quién usa lo que escribe. Pulsa «Editar esta celda» en modo Jupyter y mira cuántas salidas quedan obsoletas; repite en modo reactivo y verás cómo se recalculan sus descendientes en orden topológico. Activa la celda 8, que reasigna X: en modo Jupyter aparecen arcos rojos hacia arriba, dependencias que solo existen según el orden en que ejecutes; en modo reactivo, el programa se rechaza.">
+  <CellDependencyGraph client:visible />
+</Figure>
+
+Dos observaciones. La primera, que una edición en la celda 4 deja obsoletas tres salidas que siguen en pantalla con su aspecto de siempre: en Jupyter nada marca una salida como antigua. La segunda, que la celda 8 rompe el modelo: con dos celdas que escriben `X`, lo que lee la celda 4 depende de cuál se ejecutó por última vez, y el grafo deja de ser una función del texto. Es exactamente la situación que generó el interactivo del principio, donde dos celdas escribían `escala`.
+
+### Laboratorio: un detector de estado oculto
+
+Vamos a construir desde cero el análisis anterior. Lo primero son $R(c)$ y $W(c)$. El módulo `ast` de la biblioteca estándar convierte el texto en un árbol sintáctico; recorriéndolo **en orden de evaluación** (el lado derecho de una asignación antes que el izquierdo, el iterable de un `for` antes que su variable) se distingue lo que la celda lee de fuera de lo que escribe. Hay tres sutilezas: `x += 1` lee y escribe, `a[i] = v` muta `a` y lo contamos como escritura, y las comprensiones tienen su propio ámbito, salvo el primer iterable, que se evalúa fuera.
+
+```python run title="Lecturas y escrituras de una celda con ast"
+import ast, builtins
+
+BUILTINS = set(dir(builtins))
+
+class LecturasEscrituras(ast.NodeVisitor):
+    """Recorre una celda en orden de evaluación y separa lo que lee de fuera de lo que escribe."""
+    def __init__(self):
+        self.lee, self.escribe = [], []
+
+    def leer(self, n):
+        if n not in self.escribe and n not in self.lee and n not in BUILTINS:
+            self.lee.append(n)
+
+    def escribir(self, n):
+        if n not in self.escribe:
+            self.escribe.append(n)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load):
+            self.leer(node.id)
+        else:
+            self.escribir(node.id)
+
+    def _destino(self, t):
+        self.visit(t)
+        while isinstance(t, (ast.Subscript, ast.Attribute)):   # a[i] = ... o a.b = ...: muta a
+            t = t.value
+        if isinstance(t, ast.Name):
+            self.escribir(t.id)
+
+    def visit_Assign(self, node):
+        self.visit(node.value)                                  # primero el lado derecho
+        for t in node.targets:
+            self._destino(t)
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+        self._destino(node.target)
+
+    def visit_AugAssign(self, node):                            # x += 1 lee x y lo escribe
+        base = node.target
+        while isinstance(base, (ast.Subscript, ast.Attribute)):
+            base = base.value
+        if isinstance(base, ast.Name):
+            self.leer(base.id)
+        self.visit(node.value)
+        self._destino(node.target)
+
+    def visit_For(self, node):
+        self.visit(node.iter)
+        self._destino(node.target)
+        for s in node.body + node.orelse:
+            self.visit(s)
+
+    def visit_Import(self, node):
+        for a in node.names:
+            self.escribir(a.asname or a.name.split(".")[0])
+
+    def visit_ImportFrom(self, node):
+        for a in node.names:
+            self.escribir(a.asname or a.name)
+
+    def visit_FunctionDef(self, node):
+        for d in node.decorator_list + node.args.defaults:
+            self.visit(d)
+        self.escribir(node.name)
+        interior = LecturasEscrituras()
+        interior.escribe = [a.arg for a in node.args.args + node.args.kwonlyargs]
+        for s in node.body:
+            interior.visit(s)
+        for n in interior.lee:              # globales del cuerpo: se leen cuando se llama a la función
+            self.leer(n)
+
+    def _libres(self, nodo, locales):
+        for n in ast.walk(nodo):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in locales:
+                self.leer(n.id)
+
+    def _comprension(self, node, partes):
+        locales = set()
+        for k, g in enumerate(node.generators):
+            if k == 0:
+                self.visit(g.iter)          # el primer iterable se evalúa en el ámbito de la celda
+            else:
+                self._libres(g.iter, locales)
+            locales |= {n.id for n in ast.walk(g.target) if isinstance(n, ast.Name)}
+            for c in g.ifs:
+                self._libres(c, locales)
+        for p in partes:
+            self._libres(p, locales)
+
+    def visit_ListComp(self, node):
+        self._comprension(node, [node.elt])
+    visit_SetComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_DictComp(self, node):
+        self._comprension(node, [node.key, node.value])
+
+
+def lecturas_escrituras(src):
+    v = LecturasEscrituras()
+    v.visit(ast.parse(src))
+    return v.lee, v.escribe
+
+trampa = ["x = [2.0, 4.0, 6.0, 8.0]", "escala = 2", "x = [v / escala for v in x]",
+          "media = sum(x) / len(x)\nmedia", "escala = 10  # prueba rápida", 'print("media =", media)']
+for i, c in enumerate(trampa, 1):
+    R, W = lecturas_escrituras(c)
+    print(f"celda {i}: lee {R!s:20} escribe {W}")
+print()
+for c in ["n += 1", "a[0] = b", "total = 0\nfor v in xs:\n    total += v", "def f(t):\n    return t * k + np.pi"]:
+    print(repr(c), "->", lecturas_escrituras(c))
+```
+
+Las seis primeras líneas son las lecturas y escrituras que usa el interactivo del principio, y las mismas reglas producen los arcos del grafo. Con ellas, diagnosticar un historial es aplicar la definición de ejecución fresca. Esta primera versión señala solo las **causas directas**, la razón concreta por la que una lectura no viene de donde debería; la propagación a los descendientes la escribirás tú en los ejercicios.
+
+```python run title="Diagnóstico de un historial"
+def definicion_alcanzante(celdas, j, x):
+    """Posición de la última celda anterior a j que escribe x en el documento actual, o None."""
+    for i in range(j - 1, -1, -1):
+        if x in lecturas_escrituras(celdas[i])[1]:
+            return i
+    return None
+
+def diagnostico(celdas, historial):
+    """historial: lista de (posición actual o None si la celda se borró, texto ejecutado)."""
+    ultimo = {}                                   # nombre -> instante de su última escritura
+    for t, (p, s) in enumerate(historial, 1):     # t es el contador de ejecución
+        lee, escribe = lecturas_escrituras(s)
+        quien = f"[{t}] celda {p + 1}" if p is not None else f"[{t}] celda borrada"
+        if p is None:
+            print(f"{quien}: ya no está en el documento")
+        elif s != celdas[p]:
+            print(f"{quien}: se ejecutó un texto que ya no es el actual")
+        for x in lee if p is not None else []:
+            r = definicion_alcanzante(celdas, p, x)
+            w = ultimo.get(x)
+            if w is None and r is not None:
+                print(f"{quien}: lee '{x}' antes de que la celda {r + 1} lo escriba")
+            elif w is not None:
+                pw = historial[w - 1][0]
+                if r is None:
+                    origen = "una celda borrada" if pw is None else f"la celda {pw + 1}"
+                    print(f"{quien}: lee '{x}', que en una ejecución limpia no existiría (viene de {origen})")
+                elif pw != r:
+                    origen = "una celda borrada" if pw is None else f"la celda {pw + 1}"
+                    print(f"{quien}: lee '{x}' de {origen}, pero en el documento lo define la celda {r + 1}")
+        for x in escribe:
+            ultimo[x] = t
+
+print("Historial de partida del interactivo (la celda 3, dos veces):")
+diagnostico(trampa, [(i, trampa[i]) for i in [0, 1, 2, 2, 3, 5]])
+
+print("\nLa celda 5 se ejecutó antes que la 3:")
+diagnostico(trampa, [(i, trampa[i]) for i in [0, 1, 4, 2, 3, 5]])
+
+print("\nLa celda 2 se ejecutó, se borró y después se ejecutó la antigua celda 3, que ahora es la 2:")
+sin_2 = [c for k, c in enumerate(trampa) if k != 1]          # el documento actual: cinco celdas
+diagnostico(sin_2, [(0, trampa[0]), (None, trampa[1]), (1, trampa[2])])
+```
+
+El primer diagnóstico encuentra una sola causa directa, la doble ejecución, aunque el interactivo marcaba tres celdas: las celdas 4 y 6 leen de la celda correcta, pero de una ejecución que no era fresca. Distinguir la causa de sus consecuencias es justo lo que añade la recursión de la definición.
+
+## Magics: el kernel también entiende órdenes
+
+IPython, el intérprete que hay dentro de `ipykernel`, acepta además de Python unas órdenes que empiezan por `%`. No son Python: antes de ejecutar la celda, IPython las reescribe como llamadas a métodos del intérprete.
+
+<Definition title="Magics de IPython">
+
+Las <Concept id="m00.ipython-magics">magics de IPython</Concept> (IPython magics) son órdenes del kernel que se escriben con prefijo: `%nombre argumentos` es una magic de línea, que actúa sobre el resto de la línea, y `%%nombre` en la primera línea de una celda es una magic de celda, que recibe la celda entera como texto. IPython las traduce a llamadas de su API antes de ejecutar: `%timeit f(x)` se convierte en `get_ipython().run_line_magic('timeit', 'f(x)')`.
+
+</Definition>
+
+Esa traducción tiene dos consecuencias prácticas. Las magics solo existen en kernels de IPython: un script `.py` con `%timeit` no compila. Y todo lo que hacen se puede hacer desde código normal, que es como las usarás dentro de funciones o en el laboratorio local. Con `!orden` pasa lo mismo: se traduce a `get_ipython().system('orden')`, que la ejecuta en un intérprete de comandos del sistema.
+
+Estas son las que usarás a diario:
+
+| Magic | Para qué | Nota |
+|---|---|---|
+| `%time expr`, `%%time` | medir una ejecución, con tiempo de reloj y de CPU | para cosas que tardan segundos |
+| `%timeit expr`, `%%timeit` | medir algo rápido, muchas veces y con estadística | calibra el número de bucles solo |
+| `%prun expr` | perfilar con `cProfile`: tiempo por función | `-s cumulative`, `-l 10` |
+| `%debug` | abrir el depurador en la última excepción | post mortem |
+| `%pdb on` | abrir el depurador automáticamente en cada excepción | |
+| `%load_ext autoreload`, `%autoreload 2` | recargar los módulos editados antes de cada celda | |
+| `%pip`, `%uv` | instalar con el pip (o el uv) del intérprete del kernel | mejor `uv add` en el proyecto |
+| `%who`, `%whos` | listar las variables del kernel | ver el estado oculto |
+
+### Medir: %time frente a %timeit
+
+`%time` ejecuta una vez y te dice cuánto tardó. `%timeit` resuelve un problema más difícil: medir con precisión algo que tarda microsegundos con un reloj cuya resolución puede ser peor y en una máquina que hace otras cosas a la vez. Su algoritmo, que puedes leer en el código de IPython, es:
+
+1. **Calibrar.** Prueba a ejecutar la expresión $N = 1, 10, 100, \dots$ veces seguidas hasta que el total tarde al menos 0.2 segundos. Así el error del reloj se reparte entre $N$ llamadas.
+2. **Repetir.** Mide 7 veces (`-r`) un bloque de $N$ llamadas y divide cada total entre $N$: siete estimaciones del tiempo por llamada.
+3. **Aislar.** Durante cada bloque desactiva el recolector de basura cíclico con `gc.disable()` y lo restaura al terminar. El módulo `timeit` de la biblioteca estándar hace lo mismo.
+4. **Resumir.** Informa de la media y la desviación típica de las siete estimaciones: `mean ± std. dev. of 7 runs, N loops each`.
+
+El paso 3 se entiende con un modelo del ruido. Cada medida es $T = \tau + \varepsilon$, donde $\tau$ es el coste intrínseco de tu código y $\varepsilon \ge 0$ es todo lo que se le suma desde fuera: otros procesos, interrupciones, fallos de caché y, en CPython, las pasadas del recolector cíclico. El recolector se dispara cuando el número de asignaciones de objetos supera un umbral, así que una pasada puede caer dentro de tu bloque por culpa de objetos que creó otra celda hace un rato; al apagarlo se elimina la fuente de ruido más grande que depende del estado del intérprete. El precio es que, si tu código genera mucha basura cíclica, `%timeit` no incluye el coste de recogerla. La documentación de `timeit` sugiere en ese caso volver a activarlo en la sentencia de preparación, con `timeit.Timer(stmt, "gc.enable()")`.
+
+Dos lecturas finas del resultado. Como $\varepsilon \ge 0$, el mínimo de las siete estimaciones es la cota más estable de $\tau$, y la documentación de `timeit` recomienda fijarse en él; IPython da la media, que incluye la interferencia típica, y guarda el mínimo en el objeto que devuelve `%timeit -o`. Y el $\pm$ no es la variabilidad de una llamada: cada estimación es una media de $N$ llamadas, así que si estas tuvieran desviación $s$ independiente, la de cada estimación sería $s/\sqrt{N}$. Mide la estabilidad entre bloques, no la dispersión de tu función.
+
+La implementación desde cero cabe en unas líneas. Para que la celda sea rápida en el navegador usamos un objetivo de 0.02 segundos en lugar de 0.2 y la secuencia $1, 2, 5, 10, 20, \dots$ del módulo `timeit`, con la que el bloque elegido rebasa el objetivo por menos que con potencias de 10. Además contamos con `gc.callbacks` cuántas veces se dispara el recolector durante la medida:
+
+```python run title="timeit desde cero"
+import gc, time, statistics
+
+pasadas = []                              # pasadas del recolector que caen DENTRO de un bloque medido
+midiendo = False
+gc.callbacks.append(lambda fase, info: pasadas.append(1) if fase == "start" and midiendo else None)
+
+def mi_timeit(f, repeticiones=7, objetivo=0.02, con_gc=False):
+    """Lo que hace %timeit: calibrar N, repetir bloques de N llamadas y apagar el recolector."""
+    def bloque(n):
+        global midiendo
+        estaba = gc.isenabled()
+        if not con_gc:
+            gc.disable()
+        try:
+            midiendo = True
+            t0 = time.perf_counter()
+            for _ in range(n):
+                f()
+            return time.perf_counter() - t0
+        finally:
+            midiendo = False
+            if estaba:
+                gc.enable()
+    n, k = 1, 0
+    while bloque(n) < objetivo:          # 1, 2, 5, 10, 20, ... como timeit.autorange (IPython: 1, 10, 100, ...)
+        k += 1
+        n = (1, 2, 5)[k % 3] * 10 ** (k // 3)
+    return n, [bloque(n) / n for _ in range(repeticiones)]
+
+# resolución efectiva del reloj: el menor salto positivo entre dos lecturas seguidas
+saltos = []
+while len(saltos) < 30:
+    a, b = time.perf_counter(), time.perf_counter()
+    if b > a:
+        saltos.append(b - a)
+print(f"resolución observada del reloj: {min(saltos) * 1e6:.1f} µs")
+
+def ciclos():
+    for _ in range(100):
+        a = []
+        a.append(a)                     # un ciclo de referencias: solo lo libera el recolector
+
+for con_gc in (False, True):
+    pasadas.clear()
+    n, ts = mi_timeit(ciclos, con_gc=con_gc)
+    print(f"recolector {'activo ' if con_gc else 'apagado'}: N = {n:5d}, "
+          f"media {statistics.mean(ts) * 1e6:7.1f} µs, mínimo {min(ts) * 1e6:7.1f} µs, "
+          f"pasadas del recolector durante la medida: {len(pasadas)}")
+gc.callbacks.clear()
+gc.collect()
+```
+
+Con el recolector apagado no hay ninguna pasada durante la medida, y la basura cíclica se acumula hasta que el bloque termina; con él activo, las pasadas caen dentro de los bloques y su coste se reparte de forma irregular entre las siete estimaciones. Cuál de las dos cifras quieres depende de la pregunta: el coste del código aislado o el coste real dentro de un programa que genera basura.
+
+### Perfilar: %prun
+
+`%timeit` dice cuánto tarda algo; `%prun` dice **dónde** se va el tiempo. Ejecuta la expresión bajo `cProfile`, un perfilador determinista que intercepta cada llamada y cada retorno de función, y ordena el resultado. Las dos columnas clave son `tottime`, el tiempo dentro de la propia función, sin contar las que llama, y `cumtime`, el tiempo incluyendo todo lo que cuelga de ella. Como intercepta cada llamada, añade un coste fijo por llamada que infla las funciones pequeñas y muy llamadas; para eso existen los perfiladores por muestreo, que verás en la lección de <Ref to="m00.deterministic-vs-sampling-profilers">profiling</Ref>.
+
+```python run title="Lo que hace %prun: cProfile y pstats"
+import cProfile, pstats, io, math
+
+def distancia(p, q):
+    return math.sqrt(sum((a - b) ** 2 for a, b in zip(p, q)))
+
+def vecino_mas_cercano(puntos, q):
+    return min(range(len(puntos)), key=lambda i: distancia(puntos[i], q))
+
+def experimento(n=300):
+    puntos = [(math.sin(i), math.cos(3 * i), i % 7) for i in range(n)]
+    return [vecino_mas_cercano(puntos, q) for q in puntos[:40]]
+
+perfil = cProfile.Profile()
+perfil.enable()
+experimento()
+perfil.disable()
+
+salida = io.StringIO()
+pstats.Stats(perfil, stream=salida).sort_stats("tottime").print_stats(6)
+print("\n".join(l for l in salida.getvalue().splitlines() if l.strip())[:2500])
+```
+
+La tabla cuenta una historia que `%timeit` no puede contar: `distancia` se llama $40 \times 300 = 12\,000$ veces, y el tiempo propio se reparte entre ella, `sum` y la expresión generadora que produce los cuadrados, que aparece con $48\,000$ llamadas porque cProfile cuenta cada reanudación de un generador (tres elementos y el final de la iteración, cuatro por llamada). Ninguna de esas funciones es lenta; lo lento es llamarlas tantas veces desde Python. La optimización buena no es acelerar `distancia`, sino no llamarla una vez por pareja: vectorizar el cálculo de todas las distancias de golpe, que es el tema de la lección de <Ref to="m00.vectorization">vectorización</Ref>.
+
+### Depurar: %debug después del error
+
+Cuando una celda lanza una excepción, el traceback te dice dónde, pero no con qué valores. `%debug`, ejecutado en la celda siguiente, abre el depurador `pdb` sobre la última excepción, **con todos los marcos de la pila intactos**: puedes subir y bajar por la pila (`u`, `d`), imprimir variables (`p`, `pp`), ver el código alrededor (`l`) y salir (`q`). Es la <Ref to="m00.post-mortem-debugging">depuración post mortem</Ref>, y funciona porque Python guarda en el objeto traceback una referencia a cada marco con sus variables locales. Esto es lo que hace `%debug` por dentro, sin depurador:
+
+```python run title="Lo que hace %debug: recorrer el traceback"
+import sys
+
+def normalizar(fila):
+    total = sum(fila)
+    return [v / total for v in fila]
+
+def preparar(tabla):
+    return [normalizar(f) for f in tabla]
+
+try:
+    preparar([[1, 2, 3], [4, 4], [2, -2], [5, 5]])
+except ZeroDivisionError:
+    tipo, valor, tb = sys.exc_info()       # IPython lo guarda también en sys.last_traceback
+
+marcos = []
+while tb is not None:                       # la pila, de la celda hacia la función que falló
+    marcos.append(tb.tb_frame)
+    tb = tb.tb_next
+for m in marcos:
+    if m.f_code.co_name == "<module>":
+        continue
+    visibles = {k: v for k, v in m.f_locals.items() if k in ("fila", "total", "tabla")}
+    print(f"{m.f_code.co_name:>10} línea {m.f_lineno}: {visibles}")
+print("excepción:", tipo.__name__, valor)
+```
+
+El marco más profundo enseña la causa sin volver a ejecutar nada: `fila = [2, -2]`, cuya suma es cero. `pdb.post_mortem(tb)` abre una sesión interactiva sobre esos mismos marcos, y `%debug` no es más que esa llamada aplicada a `sys.last_traceback`. Con `%pdb on` se abre sola en cada excepción, cómodo durante una sesión de depuración y molesto el resto del tiempo.
+
+### Recargar: autoreload
+
+Python importa cada módulo una vez por proceso: si editas `src/atlas/metricas.py` después de importarlo, el kernel sigue usando la versión antigua. Reiniciar arregla eso a costa de perder el estado, que puede ser un modelo cargado o un conjunto de datos que tardó minutos en prepararse. La extensión `autoreload` resuelve el caso habitual:
+
+```python
+%load_ext autoreload
+%autoreload 2            # o %autoreload all: recarga todo módulo modificado antes de cada celda
+from atlas.metricas import rmse
+```
+
+Antes de ejecutar cada celda, comprueba la fecha de modificación de los ficheros de los módulos importados; si alguno cambió, lo vuelve a ejecutar y, en lugar de crear objetos nuevos, **reemplaza el código** de las funciones y de los métodos de las clases existentes. Por eso el nombre `rmse` importado con `from` ve la versión nueva, y por eso un objeto creado antes ejecuta los métodos nuevos. Lo que no puede hacer es volver a ejecutar lo que ya pasó: los atributos que puso un `__init__` antiguo en objetos vivos se quedan como estaban, y las extensiones en C no se recargan. Lo comprobarás en el laboratorio local.
+
+### Laboratorio local: el protocolo, la ejecución limpia y las magics de verdad
+
+Las celdas siguientes se ejecutan en el Python de tu laboratorio, donde hay un Jupyter real. La primera arranca un kernel nuevo con `jupyter_client`, el mismo paquete que usa el servidor, le envía una celda y registra todos los mensajes que vuelven, como en la segunda figura:
+
+```python run runtime=local title="Un kernel de verdad: los mensajes de una ejecución"
+import time, queue
+from jupyter_client.manager import KernelManager
+from jupyter_client.kernelspec import KernelSpecManager
+
+print("kernels registrados:", sorted(KernelSpecManager().find_kernel_specs()))
+km = KernelManager(kernel_name="python3")
+km.start_kernel()
+kc = km.client()
+kc.start_channels()
+kc.wait_for_ready(timeout=60)
+
+codigo = "import sys, time\nprint(sys.executable)\nfor i in range(4):\n    print('paso', i); time.sleep(0.1)\n41 + 1\n"
+mid = kc.execute(codigo)
+t0, eventos, respuesta, inactivo = time.time(), [], False, False
+while not (respuesta and inactivo) and time.time() - t0 < 30:
+    for canal, leer in (("iopub", kc.get_iopub_msg), ("shell", kc.get_shell_msg)):
+        try:
+            m = leer(timeout=0.02)
+        except queue.Empty:
+            continue
+        if m["parent_header"].get("msg_id") != mid:
+            continue
+        c = m["content"]
+        resumen = c.get("execution_state") or c.get("text") or c.get("data", {}).get("text/plain") or c.get("status")
+        eventos.append((round(time.time() - t0, 3), canal, m["msg_type"], repr(resumen)[:60]))
+        respuesta |= m["msg_type"] == "execute_reply"
+        inactivo |= m["msg_type"] == "status" and c["execution_state"] == "idle"
+for e in eventos:
+    print(f"{e[0]:6.3f} s  {e[1]:6}  {e[2]:14}  {e[3]}")
+kc.stop_channels()
+km.shutdown_kernel(now=True)
+```
+
+La primera línea del `stream` es la ruta del intérprete del kernel, que debe ser la de tu `.venv`. Fíjate también en cuántos mensajes `stream` llegan para cuatro `print` y en el instante de cada uno.
+
+La segunda celda automatiza «Reiniciar y ejecutar todo». Construye con `nbformat` un notebook cuyas salidas guardadas se obtuvieron con estado oculto, como el del principio con la celda 2 borrada, y lo ejecuta con `nbclient` en un kernel limpio. Es la comprobación que puedes poner en integración continua para cada notebook del repositorio:
+
+```python run runtime=local title="Reiniciar y ejecutar todo, automatizado"
+import nbformat
+from nbclient import NotebookClient
+from nbclient.exceptions import CellExecutionError
+
+nb = nbformat.v4.new_notebook()
+nb.cells = [nbformat.v4.new_code_cell(s) for s in [
+    "x = [2.0, 4.0, 6.0, 8.0]",
+    "x = [v / escala for v in x]",          # 'escala' la definía una celda que ya se borró
+    "media = sum(x) / len(x)\nmedia",
+]]
+try:
+    NotebookClient(nb, timeout=60, kernel_name="python3").execute()
+    print("el notebook se ejecuta de principio a fin")
+except CellExecutionError as e:
+    fallo = next(i for i, c in enumerate(nb.cells) if any(o.get("output_type") == "error" for o in c.get("outputs", [])))
+    print(f"falla la celda {fallo + 1}:", str(e).strip().splitlines()[-1][:120])
+    print("contadores tras la ejecución limpia:", [c.get("execution_count") for c in nb.cells])
+```
+
+La última celda usa las magics desde código, con la misma API a la que IPython traduce los `%`. Dentro del laboratorio ya estás en un kernel de IPython; si ejecutas el código en un Python normal, `InteractiveShell.instance()` crea un intérprete de IPython para la ocasión:
+
+```python run runtime=local title="Magics desde código: traducción, %timeit, %prun y autoreload"
+import os, sys, time, shutil, tempfile, textwrap
+from pathlib import Path
+from IPython import get_ipython
+from IPython.core.interactiveshell import InteractiveShell
+
+ip = get_ipython() or InteractiveShell.instance()
+for linea in ["%timeit f(x)", "!pip install rich", "%pip install rich", "datos = !dir"]:
+    print(f"{linea:20} ->  {ip.transform_cell(linea).strip()}")
+print("\nintérprete del kernel :", sys.executable)
+print("'pip' según el PATH   :", shutil.which("pip"))
+
+# %timeit -o devuelve el objeto con todas las medidas
+r = ip.run_line_magic("timeit", "-o -q sorted(range(2000, 0, -1))")
+print(f"\n%timeit: N = {r.loops} bucles, {r.repeat} repeticiones, media {r.average * 1e6:.1f} µs, "
+      f"desviación {r.stdev * 1e6:.2f} µs, mínimo {r.best * 1e6:.1f} µs")
+
+# %prun -r devuelve las estadísticas de cProfile
+def lento():
+    return sum(sorted([i * i % 97 for i in range(20000)]))
+ip.user_ns["lento"] = lento                 # las magics evalúan en el espacio de nombres del intérprete
+st = ip.run_line_magic("prun", "-q -r lento()")
+st.sort_stats("tottime").print_stats(3)
+
+# autoreload sobre un paquete de juguete
+tmp = Path(tempfile.mkdtemp())
+(tmp / "milab").mkdir()
+(tmp / "milab" / "__init__.py").write_text("")
+modulo = tmp / "milab" / "metricas.py"
+def escribir(cuerpo, segundos):
+    modulo.write_text(textwrap.dedent(cuerpo), encoding="utf-8")
+    t = time.time() + segundos
+    os.utime(modulo, (t, t))                # fecha de modificación distinta: autoreload la compara
+escribir("""
+    def error(y, yhat):
+        return sum((a - b) ** 2 for a, b in zip(y, yhat)) / len(y)
+
+    class Escalador:
+        def __init__(self, k):
+            self.k = k
+        def aplicar(self, x):
+            return [self.k * v for v in x]
+""", 0)
+sys.path.insert(0, str(tmp))
+ip.run_line_magic("load_ext", "autoreload")
+ip.run_line_magic("autoreload", "2")
+from milab.metricas import error, Escalador
+e = Escalador(2)
+print("\nantes   :", error([1, 2, 3], [1, 2, 5]), e.aplicar([1, 2]), "k =", e.k)
+escribir("""
+    def error(y, yhat):
+        return sum(abs(a - b) for a, b in zip(y, yhat)) / len(y)
+
+    class Escalador:
+        def __init__(self, k):
+            self.k = 10 * k
+        def aplicar(self, x):
+            return [self.k * v + 0.5 for v in x]
+""", 5)
+ip.run_line_magic("autoreload", "now")      # lo que el kernel hace solo antes de cada celda con %autoreload 2
+print("después :", error([1, 2, 3], [1, 2, 5]), e.aplicar([1, 2]), "k =", e.k)
+```
+
+Lee la última línea con atención. `error` ya calcula el error absoluto medio aunque se importó con `from` antes del cambio, y el objeto `e`, creado antes, ejecuta el `aplicar` nuevo (suma 0.5). Pero `e.k` sigue valiendo 2 y no 20: el `__init__` nuevo no se ha ejecutado para un objeto que ya existía. Cuando tras una recarga algo se comporta de forma rara, el remedio es el de siempre: reiniciar.
+
+## Exploración y consolidación
+
+Todo lo anterior apunta a una forma de trabajar en la que cada cosa vive donde mejor funciona.
+
+**El notebook explora.** Es el sitio para cargar datos, mirar distribuciones, probar tres ideas en diez minutos y dibujar. Ahí el estado oculto es un precio aceptable, porque lo que importa es la velocidad.
+
+**El paquete consolida.** En cuanto una función se usa dos veces, o un resultado va a acabar en un informe, el código se mueve a `src/<paquete>/`, el paquete del proyecto que uv instala en modo editable, y se importa desde el notebook con `autoreload` activo. En el paquete el código tiene nombre, documentación, tests y una sola versión. Copiar una función de un notebook a otro produce, unas semanas después, tres versiones ligeramente distintas de la misma función y ninguna forma de saber cuál generó cada resultado.
+
+**El notebook registra.** Una vez consolidado, el notebook queda como cuaderno de resultados: importa del paquete, ejecuta, muestra. Sus celdas son cortas, casi todas lecturas de funciones probadas, y por eso es fácil que se ejecute de arriba abajo. Es la idea del <Ref to="m00.lab-notebook">cuaderno de laboratorio</Ref> que formalizarás al diseñar la estructura de un proyecto de investigación.
+
+<Intuition>
+
+Una regla práctica: si una celda tiene más de quince líneas o un bucle con lógica, es una función que todavía no ha encontrado su módulo.
+
+</Intuition>
+
+## Higiene
+
+Tres hábitos convierten un notebook en algo de lo que te puedes fiar:
+
+1. **Reiniciar y ejecutar todo antes de creer un resultado.** Es la única forma de que el corolario de los contadores se cumpla por construcción. Si tarda demasiado, es una señal de que el cálculo pesado debería guardar sus resultados en disco desde un script. En integración continua, `jupyter nbconvert --to notebook --execute notebook.ipynb` o el `NotebookClient` del laboratorio hacen lo mismo sin pantalla.
+2. **Fijar la aleatoriedad.** La hipótesis (H1) exige determinismo: una <Ref to="m00.seeding-strategy">semilla</Ref> explícita al principio del notebook, o un generador por experimento.
+3. **Limpiar las salidas antes de git.** Un `.ipynb` es JSON con las salidas dentro, las imágenes en base64 incluidas. Con salidas, cada ejecución cambia el fichero aunque no hayas tocado el código: los diffs se vuelven ilegibles y el repositorio crece con cada figura. `jupyter nbconvert --clear-output --inplace notebook.ipynb` las limpia a mano, y `nbstripout --install` instala un filtro de git que lo hace en cada commit. Si quieres un diff realmente legible, `jupytext` empareja cada notebook con un `.py` en formato de celdas `# %%`, que es lo que versionas.
+
+## Frontera: notebooks reactivos
+
+La proposición de esta lección sugiere un diseño distinto: si el entorno conoce el grafo de dependencias, puede garantizar que todas las ejecuciones sean frescas. Es lo que hacen los **notebooks reactivos**, de los que marimo es el ejemplo más extendido en Python. Su modelo, según su documentación, es exactamente el de la figura en modo reactivo:
+
+- Analiza cada celda **sin ejecutarla** para saber qué nombres globales define y cuáles referencia, y construye con ello un grafo dirigido acíclico.
+- Cuando ejecutas una celda, ejecuta automáticamente todas las que referencian lo que define, en orden topológico, sin importar su posición en la página. Con la configuración perezosa, en lugar de ejecutarlas las marca como obsoletas.
+- Borrar una celda borra sus variables de la memoria.
+- Exige que cada variable global la defina **una sola** celda: la celda 8 del interactivo es un error, porque con dos definiciones el grafo dependería del orden de ejecución.
+- **No rastrea mutaciones**: `datos.append(x)` en otra celda no avisa a quienes leen `datos`. Es la hipótesis (H2) de la proposición, y su documentación recomienda mutar un objeto solo en la celda que lo define.
+- Guarda el notebook como un fichero `.py` normal, que se puede importar, ejecutar como script y comparar en git sin filtros.
+
+En el lenguaje de esta lección: un notebook reactivo mantiene, por construcción, que la última ejecución de cada celda es fresca, y a cambio te pide escribir celdas sin reasignaciones entre ellas. No elimina la necesidad de semillas ni de cuidado con los ficheros externos, que siguen fuera del grafo.
+
+<Connection>
+
+Decidir qué recalcular cuando cambia una celda es calcular los descendientes de un nodo en un grafo dirigido acíclico y recorrerlos en <Ref to="m08.topological-sort">orden topológico</Ref>, el mismo problema que resuelven `make`, los sistemas de compilación incremental y los grafos de cálculo de las hojas de cálculo. Y la reproducibilidad de un estudio entero, de la que un notebook que se ejecuta de principio a fin en un entorno limpio es el primer escalón, la tratarás con su terminología precisa en <Ref to="m31.reproducibility-terminology">reproducibilidad en investigación</Ref>.
+
+</Connection>
+
+## Errores típicos
+
+<Warning>
+
+**Confiar en un notebook que nunca se ha ejecutado de arriba abajo en un kernel limpio.** Las salidas guardadas pueden proceder de celdas borradas, de versiones antiguas del texto o de ejecuciones repetidas. Mira los contadores: un hueco o un desorden son motivo para reiniciar y ejecutar todo antes de usar ningún número.
+
+</Warning>
+
+<Warning>
+
+**Instalar con `!pip` en un intérprete distinto del kernel.** `!` ejecuta el `pip` que encuentre el sistema, no el del kernel. Comprueba siempre con `sys.executable` qué Python ejecuta tus celdas, y en un proyecto con uv instala con `uv add` y reinicia: así el entorno no se separa del lockfile.
+
+</Warning>
+
+<Warning>
+
+**Copiar funciones entre notebooks.** Cada copia evoluciona por su lado y acabas con versiones divergentes del mismo código, sin saber cuál produjo cada resultado. Una función que se usa dos veces se mueve al paquete y se importa.
+
+</Warning>
+
+<Warning>
+
+**Hacer commit de notebooks con salidas enormes.** Las imágenes en base64 y las tablas largas inflan el repositorio para siempre (git guarda cada versión) y vuelven ilegibles los diffs. Limpia las salidas con `nbstripout` o versiona el `.py` emparejado de `jupytext`.
+
+</Warning>
+
+<Warning>
+
+**Esperar que autoreload lo arregle todo.** Reemplaza el código de funciones y métodos, pero no vuelve a ejecutar `__init__` en objetos vivos, no recarga extensiones en C y puede fallar al convertir una propiedad en método o al cambiar enumeraciones. Ante un comportamiento extraño tras editar un módulo, reinicia el kernel.
+
+</Warning>
+
+## Ejercicios
+
+<Quiz id="contadores-valor" title="¿Qué vale x en el kernel?" difficulty={2} question="Un notebook tiene cuatro celdas, de arriba abajo: `x = 2` con contador [3], `x = 5` con [1], `x = x + 1` con [5] e `y = x * 10` con [2]. No se ha borrado ninguna celda, no se ha limpiado ninguna salida, nada se ha editado y el kernel no ha ejecutado nada más desde el arranque. ¿Qué valen ahora `x` e `y` en el kernel?" options={["`x = 4`, `y = 50`", "`x = 3`, `y = 50`", "`x = 6`, `y = 60`", "`x = 3`, `y = 30`", "No se puede saber: falta la ejecución número 4."]} answer={0} optionNotes={["Correcto. Por orden de contador: [1] `x = 5`; [2] `y = 50`; [3] `x = 2`. La ejecución [4] tuvo que ser de una celda cuyo último contador es mayor que 4, y la única es `x = x + 1`: [4] da `x = 3` y [5] da `x = 4`. La `y` se calculó en [2] y no ha cambiado.", "Has ignorado el hueco: si `x = x + 1` solo se hubiera ejecutado en [5], ¿qué ejecución tuvo el número 4?", "Ese es el resultado de la ejecución limpia, de arriba abajo. El kernel no ejecutó en ese orden.", "La `y` se calculó en la ejecución [2], cuando `x` valía 5, y no se ha vuelto a calcular.", "Sí se puede deducir. Cada celda muestra el número de su última ejecución, así que la ejecución [4] fue de una celda que se volvió a ejecutar después, con un número mayor que 4. Solo hay una candidata."]} explanation="El contador de una celda es el de su **última** ejecución. Ordenar las celdas por contador reconstruye el final del historial, y los huecos señalan ejecuciones repetidas de celdas que hoy muestran un número mayor. Fíjate en que el texto diría `x = 6` e `y = 60`." />
+
+<Quiz id="pip-en-notebook" title="Instalado, pero no importable" difficulty={1} question="Abres un notebook con el kernel «Python (atlas)», registrado desde el entorno uv del proyecto. Ejecutas `!pip install rich`, que termina con «Successfully installed rich», y a continuación `import rich` falla con `ModuleNotFoundError`. ¿Qué ha pasado y qué deberías haber hecho?" options={["`!` lanza un intérprete de comandos que ejecuta el primer `pip` del `PATH`, que puede ser el de otro Python: el paquete se instaló en otro entorno. En un proyecto uv, lo correcto es `uv add rich` en una terminal y reiniciar el kernel; `%pip` al menos instalaría en el intérprete del kernel.", "Hay que reiniciar el kernel después de instalar cualquier paquete para poder importarlo.", "pip no puede instalar paquetes mientras el kernel está en marcha; hay que apagarlo antes.", "`!pip` instala siempre en el entorno del servidor Jupyter, que nunca coincide con el del kernel."]} answer={0} optionNotes={["Correcto. `%pip` ejecuta `sys.executable -m pip`, el pip del intérprete del kernel (si el entorno lo tiene: los entornos de uv no traen pip por defecto). Pero `uv add` además deja constancia en `pyproject.toml` y `uv.lock`, y el entorno sigue siendo reproducible.", "Un paquete **nuevo** se puede importar sin reiniciar: Python busca en disco al importar. Reiniciar hace falta cuando actualizas un paquete que ya estaba importado. Y aquí reiniciar no arreglaría nada, porque el paquete no está en este entorno.", "pip escribe ficheros en el disco del entorno; el kernel no lo impide. El problema es en qué entorno escribe.", "El `PATH` lo hereda el kernel de quien lo lanzó, y puede apuntar o no al entorno correcto. «Siempre» y «nunca» son falsos: por eso el fallo es intermitente y desconcertante."]} explanation="Compruébalo en tu máquina: `sys.executable` frente a `shutil.which('pip')`, como en el laboratorio local. Si no son del mismo entorno, `!pip` instala en otro sitio." />
+
+<Quiz id="time-o-timeit" title="¿%time o %timeit?" difficulty={2} question="Tres mediciones: (a) una época de entrenamiento que tarda unos 40 s; (b) dos formas de seleccionar elementos de un array de 1000 componentes, que tardan unos microsegundos; (c) la primera llamada a una función que se compila en su primera ejecución (con `torch.compile` o numba). ¿Qué usarías en cada una?" options={["(a) `%time`, (b) `%timeit`, (c) `%time`", "(a) `%timeit`, (b) `%timeit`, (c) `%timeit`", "(a) `%time`, (b) `%time`, (c) `%timeit`", "(a) `%timeit`, (b) `%time`, (c) `%time`"]} answer={0} optionNotes={["Correcto. (a) Un bloque de 40 s ya supera 0.2 s con una sola llamada, así que `%timeit` haría 1 + 7 = 8 ejecuciones, más de cinco minutos, para medir algo cuyo ruido relativo es pequeño. (b) Microsegundos frente a un reloj imperfecto y al ruido del sistema: hacen falta muchas llamadas y repeticiones. (c) Lo que quieres medir es precisamente la primera llamada; `%timeit` la diluiría entre todas las demás, que ya usan el código compilado.", "`%timeit` en (a) cuesta más de cinco minutos, y en (c) mide el régimen ya compilado, no la compilación que querías ver.", "Una sola medida de microsegundos con `%time` está dominada por la resolución del reloj y por el ruido; y en (c) se pierde el coste de la primera llamada.", "Al revés: el problema de precisión está en (b), no en (a)."]} explanation="`%time` responde «¿cuánto tardó esta ejecución?»; `%timeit`, «¿cuánto tarda típicamente una llamada?». Para lo segundo calibra el número de bucles y repite, lo que solo tiene sentido si cada llamada es corta y equivalente a las demás." />
+
+<Quiz id="timeit-gc" title="¿Por qué timeit apaga el recolector?" difficulty={2} question="Durante cada bloque de medida, `%timeit` y el módulo `timeit` llaman a `gc.disable()`. ¿Cuál es la razón principal?" options={["Para que el tiempo medido no incluya pasadas del recolector cíclico, que se disparan por umbrales de asignaciones que pueden deberse a objetos creados fuera del código medido, y añaden un ruido grande y dependiente del estado del intérprete.", "Porque el recolector de basura es el responsable de liberar toda la memoria en CPython, y apagarlo hace el código más rápido.", "Para evitar que el recolector libere los objetos que el código medido necesita entre llamadas.", "Porque `time.perf_counter` no es fiable mientras el recolector está activo."]} answer={0} optionNotes={["Correcto. El precio es que, si tu código produce mucha basura cíclica, la medida no incluye el coste de recogerla; entonces conviene reactivarlo con `timeit.Timer(stmt, 'gc.enable()')`.", "La mayoría de los objetos se liberan por recuento de referencias, que sigue activo. `gc.disable()` solo apaga el recolector de **ciclos**.", "El recolector nunca libera objetos alcanzables; no hay ningún riesgo de ese tipo.", "El reloj no se ve afectado. Lo que se ve afectado es lo que ocurre entre dos lecturas del reloj."]} explanation="Es una decisión de diseño sobre qué se mide: el coste del código aislado, sin el ruido de colecciones provocadas por la historia del intérprete." />
+
+<NumericExercise id="timeit-coste-total" title="Lo que cuesta medir" difficulty={2} question="Ejecutas `%timeit f()` sin opciones sobre una función que tarda siempre exactamente 0.9 ms. IPython prueba con $N = 1, 10, 100, \dots$ llamadas hasta que un bloque tarda al menos 0.2 s y después mide 7 bloques de $N$ llamadas. Ignorando cualquier otro coste, ¿cuántos segundos tarda en total la celda?" answer={7.2999} rtol={2e-3} hints={[String.raw`Primero averigua $N$: ¿qué potencia de 10 es la primera con $N \times 0.9$ ms $\ge 0.2$ s?`, "Suma las llamadas de la calibración y las de las 7 repeticiones."]} solution="Calibración: $1 \times 0.9$ ms, $10 \times 0.9 = 9$ ms y $100 \times 0.9 = 90$ ms se quedan por debajo de 0.2 s; $1000 \times 0.9$ ms $= 0.9$ s la supera, así que $N = 1000$. Llamadas totales: $1 + 10 + 100 + 1000 = 1111$ de calibración más $7 \times 1000 = 7000$ de medida, $8111$ en total, que a 0.9 ms son $7.2999 \approx 7.3$ s. Medir una función de un milisegundo cuesta siete segundos: por eso para cosas lentas se usa `%time` o se fija el número de bucles con `-n` y `-r`." commonMistakes={{ "6.3": "Has contado solo las 7 repeticiones de 1000 llamadas: la calibración también ejecuta la función, y su último intento, de 1000 llamadas, cuesta casi un segundo.", "0.9999": "Esa es solo la calibración. Faltan las 7 repeticiones.", "3.9492": "Has usado la secuencia 1, 2, 5, 10, 20, ... del método `autorange` del módulo `timeit`, que aquí se quedaría en N = 500; `%timeit` usa potencias de 10." }} />
+
+<Quiz id="kernel-ocupado" title="Un kernel ocupado" difficulty={2} question="Una celda A lleva diez minutos entrenando un modelo. Ejecutas la celda B, que solo imprime `len(datos)`, y después pulsas el botón de interrumpir. A termina con `KeyboardInterrupt`. ¿Qué le pasa a B?" options={["No se ejecuta: estaba en la cola de shell detrás de A y, como A acabó en error y la petición llevaba `stop_on_error`, el kernel responde a B con `status: aborted`.", "Se ejecuta inmediatamente después de la interrupción, porque ya estaba en la cola.", "Se había ejecutado en paralelo con A, en otro hilo del kernel, y su salida ya está en pantalla.", "La interrupción va por la cola de shell, así que no llega hasta que B termina."]} answer={0} optionNotes={["Correcto. Es el mismo mecanismo que detiene «ejecutar todo» en el primer error. Si quieres B, tendrás que volver a ejecutarla.", "Sería así sin `stop_on_error`. JupyterLab lo envía activado precisamente para que un error no deje correr celdas que contaban con su resultado.", "El kernel ejecuta las peticiones de shell de una en una. Lo que sí sigue respondiendo es la interfaz, que es otro proceso.", "La interrupción no pasa por shell: va por la API REST del servidor, que envía una señal al proceso del kernel (o un mensaje por control)."]} explanation="Recorre el escenario «Kernel ocupado» de la segunda figura: el `execute_reply` de B llega con `aborted` y sin número de ejecución." />
+
+<Quiz id="autoreload-instancia" title="Lo que autoreload no puede hacer" difficulty={2} question="Con `%autoreload 2` activo, creaste `m = Modelo(capas=3)`. Editas `modelo.py`: el `__init__` ahora guarda `self.capas = capas + 1` y el método `resumen()` ahora imprime también el número de parámetros. En la celda siguiente ejecutas `m.resumen()`. ¿Qué ocurre?" options={["Se ejecuta el `resumen()` nuevo, que imprime los parámetros, pero `m.capas` sigue valiendo 3.", "Se ejecuta el `resumen()` antiguo, porque `m` se creó antes del cambio.", "Se ejecuta el `resumen()` nuevo y `m.capas` pasa a valer 4.", "Falla, porque autoreload invalida los objetos creados antes de recargar."]} answer={0} optionNotes={["Correcto. autoreload reemplaza el código de los métodos de la clase existente, así que los objetos viejos ejecutan los métodos nuevos. Pero el `__init__` ya se ejecutó para `m` y no se vuelve a ejecutar: su estado es el de antes. Es lo que viste en el laboratorio local con `e.k`.", "Eso pasaría con un `importlib.reload` a secas, que crea una clase nueva. autoreload parchea la clase existente para que no ocurra.", "Para eso habría que volver a ejecutar `__init__` sobre un objeto vivo, y nada lo hace.", "Los objetos siguen siendo válidos: autoreload modifica la clase in situ."]} explanation="Cuando el cambio afecta al estado de los objetos y no solo a su código, autoreload no basta: vuelve a crear los objetos o reinicia el kernel." />
+
+<ProofExercise id="certificado-contadores" title="El certificado de los contadores" difficulty={2} statement="Supón (H1), (H2) y que ninguna celda se ha editado tras ejecutarse. Si los contadores de arriba abajo son exactamente $1, 2, \dots, n$ y la próxima ejecución recibiría el número $n + 1$, el estado del kernel y las salidas coinciden con los de la ejecución limpia." setup="El contador visible de cada celda es el de su última ejecución desde el arranque, y cada ejecución recibe el siguiente número del contador del kernel." steps={[
+  { prompt: "¿Cuántas ejecuciones ha habido desde el arranque?", options: [String.raw`Exactamente $n$: la próxima recibiría $n + 1$, y los números se asignan consecutivamente desde 1.`, String.raw`Al menos $n$, porque hay $n$ contadores distintos, pero podrían ser más.`, String.raw`No se puede saber sin el historial completo.`], answer: 0, optionNotes: ["Correcto: el historial tiene longitud $k = n$.", String.raw`Sin la hipótesis sobre el próximo número sería así. Con ella, la longitud del historial es exactamente $n$.`, "El contador del kernel es precisamente el tamaño del historial."] },
+  { prompt: "¿Cuántas veces se ha ejecutado cada celda?", options: [String.raw`Exactamente una: las $n$ celdas muestran $n$ contadores distintos, así que cada una tiene al menos una ejecución propia, y solo hay $n$ ejecuciones.`, String.raw`Al menos una, sin más información.`, String.raw`Una o ninguna, porque alguna ejecución podría ser de una celda borrada.`], answer: 0, optionNotes: ["Correcto: es el principio del palomar en su forma más simple.", String.raw`Si alguna se hubiera ejecutado dos veces, harían falta $n + 1$ ejecuciones.`, String.raw`Todas las celdas muestran contador, así que todas se ejecutaron; y no queda ninguna ejecución libre para una celda borrada.`] },
+  { prompt: String.raw`¿En qué orden se ejecutaron?`, options: [String.raw`La celda en la posición $j$ muestra el contador $j$ y se ejecutó una sola vez, así que fue la ejecución número $j$: el historial es $(1, c_1), \dots, (n, c_n)$.`, String.raw`En un orden cualquiera: los contadores no dicen nada sobre el orden.`, String.raw`De abajo arriba, porque el contador mayor está en la última celda.`], answer: 0, optionNotes: ["Correcto, y como nada se editó, los textos ejecutados son los actuales.", "Con una sola ejecución por celda, el contador es exactamente el instante en que se ejecutó.", "El contador mayor es el de la ejecución más reciente, que es la de la última celda: de arriba abajo."] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`El historial coincide con la ejecución limpia, así que todas las ejecuciones son frescas, y por la proposición (con H1 y H2) producen las mismas escrituras y salidas.`, String.raw`Como los contadores son crecientes, no puede haber estado oculto.`, String.raw`Basta con que la última celda sea fresca.`], answer: 0, optionNotes: ["Correcto. De hecho no hace falta ni la proposición: el historial **es** la ejecución limpia, y por H1 y H2 produce lo mismo.", String.raw`Crecientes no basta: $1, 2, 4, 5, 6$ también es creciente y escondía una doble ejecución. Hace falta la sucesión completa y la condición sobre el próximo número.`, "Hace falta que lo sean todas para hablar del estado completo y de todas las salidas."] }
+]} conclusion="Luego el estado del kernel y las salidas son los de la ejecución limpia. Las tres hipótesis sobre los contadores son necesarias: sin huecos, sin desorden y sin ejecuciones posteriores invisibles." />
+
+<CodeExercise id="stale-cells" title="Celdas con salidas no reproducibles" difficulty={3} prompt="Implementa `stale_cells(cells, order)`. `cells` es la lista con el texto **actual** de las celdas, en orden de documento. `order` es el historial desde el arranque: una lista de pares `(posición, texto)`, donde `posición` es el índice de la celda en `cells` (desde 0), o `None` si esa celda se ha borrado, y `texto` es el texto que tenía cuando se ejecutó. Devuelve la lista ordenada de posiciones cuya **última** ejecución no es fresca, según la definición de la lección; las celdas que nunca se han ejecutado no se incluyen. Usa `reads_writes(src)`, que ya está escrita y devuelve las listas de nombres leídos y escritos, y toma como definición alcanzante la última celda anterior **del documento actual** cuyo texto escribe el nombre. Supón que ninguna celda lanza excepciones." starter={`import ast, builtins
+
+_B = set(dir(builtins))
+
+def reads_writes(src):
+    "Nombres que la celda lee antes de escribirlos y nombres que escribe (versión simplificada)."
+    reads, writes = [], []
+    class V(ast.NodeVisitor):
+        def visit_Name(self, n):
+            if isinstance(n.ctx, ast.Load):
+                if n.id not in writes and n.id not in reads and n.id not in _B:
+                    reads.append(n.id)
+            elif n.id not in writes:
+                writes.append(n.id)
+        def visit_Assign(self, n):
+            self.visit(n.value)
+            for t in n.targets:
+                self.visit(t)
+        def visit_AugAssign(self, n):
+            if isinstance(n.target, ast.Name) and n.target.id not in writes and n.target.id not in reads:
+                reads.append(n.target.id)
+            self.visit(n.value)
+            self.visit(n.target)
+        def visit_ListComp(self, n):
+            self.visit(n.generators[0].iter)
+            local = {t.id for g in n.generators for t in ast.walk(g.target) if isinstance(t, ast.Name)}
+            for t in ast.walk(n.elt):
+                if isinstance(t, ast.Name) and t.id not in local:
+                    self.visit(t)
+    V().visit(ast.parse(src))
+    return reads, writes
+
+def stale_cells(cells, order):
+    # recorre el historial en orden, decide si cada ejecución es fresca
+    # y devuelve las posiciones cuya última ejecución no lo es
+    return []`} tests={`def _h(cells, posiciones):
+    return [(p, cells[p]) for p in posiciones]
+
+def test_ejecucion_limpia():
+    "De arriba abajo, una vez cada celda: nada obsoleto"
+    cells = ["a = 1", "b = a + 1", "c = b * 2"]
+    r = stale_cells(cells, _h(cells, [0, 1, 2]))
+    assert r == [], f"esperaba [], obtuve {r}"
+
+def test_celda_ejecutada_dos_veces():
+    "El notebook con trampa: la celda 3 se ejecutó dos veces"
+    cells = ["x = [2.0, 4.0, 6.0, 8.0]", "escala = 2", "x = [v / escala for v in x]",
+             "media = sum(x) / len(x)", "escala = 10", 'print("media =", media)']
+    r = stale_cells(cells, _h(cells, [0, 1, 2, 2, 3, 5]))
+    assert r == [2, 3, 5], f"esperaba [2, 3, 5] (la doble ejecución contamina a sus descendientes), obtuve {r}"
+
+def test_celda_editada():
+    "Una celda editada después de ejecutarla, y lo que depende de ella"
+    cells = ["x = 2", "y = x + 1", "z = 5"]
+    order = [(0, "x = 1"), (1, "y = x + 1"), (2, "z = 5")]
+    r = stale_cells(cells, order)
+    assert r == [0, 1], f"esperaba [0, 1], obtuve {r}"
+
+def test_celda_borrada():
+    "Una variable que solo existe porque la escribió una celda ya borrada"
+    cells = ["y = x + 1", "z = y * 2"]
+    order = [(None, "x = 5"), (0, "y = x + 1"), (1, "z = y * 2")]
+    r = stale_cells(cells, order)
+    assert r == [0, 1], f"esperaba [0, 1], obtuve {r}"
+
+def test_definida_mas_abajo():
+    "Una lectura servida por una celda posterior del documento, y su propagación"
+    cells = ["x = 1", "y = x * 10", "x = 2", "z = y + 1"]
+    r = stale_cells(cells, _h(cells, [0, 2, 1, 3]))
+    assert r == [1, 3], f"esperaba [1, 3], obtuve {r}"
+
+def test_sin_definicion_previa():
+    "Leer un nombre que ninguna celda anterior define solo funciona gracias al estado oculto"
+    cells = ["print(x)", "x = 3"]
+    r = stale_cells(cells, _h(cells, [1, 0]))
+    assert r == [0], f"esperaba [0], obtuve {r}"
+
+def test_reejecutar_repara():
+    "Volver a ejecutar en orden deja frescas todas las últimas ejecuciones"
+    cells = ["x = 1", "y = x * 10", "x = 2", "z = y + 1"]
+    r = stale_cells(cells, _h(cells, [0, 2, 1, 3, 0, 1, 2, 3]))
+    assert r == [], f"esperaba [], obtuve {r}"
+
+def test_escritor_correcto_pero_obsoleto():
+    "El escritor es la celda correcta, pero esa ejecución no era fresca"
+    cells = ["a = 1", "b = a + 1", "c = b + 1"]
+    order = [(1, "b = a + 1"), (0, "a = 1"), (2, "c = b + 1")]
+    r = stale_cells(cells, order)
+    assert r == [1, 2], f"esperaba [1, 2], obtuve {r}"
+`} solution={`import ast, builtins
+
+_B = set(dir(builtins))
+
+def reads_writes(src):
+    "Nombres que la celda lee antes de escribirlos y nombres que escribe (versión simplificada)."
+    reads, writes = [], []
+    class V(ast.NodeVisitor):
+        def visit_Name(self, n):
+            if isinstance(n.ctx, ast.Load):
+                if n.id not in writes and n.id not in reads and n.id not in _B:
+                    reads.append(n.id)
+            elif n.id not in writes:
+                writes.append(n.id)
+        def visit_Assign(self, n):
+            self.visit(n.value)
+            for t in n.targets:
+                self.visit(t)
+        def visit_AugAssign(self, n):
+            if isinstance(n.target, ast.Name) and n.target.id not in writes and n.target.id not in reads:
+                reads.append(n.target.id)
+            self.visit(n.value)
+            self.visit(n.target)
+        def visit_ListComp(self, n):
+            self.visit(n.generators[0].iter)
+            local = {t.id for g in n.generators for t in ast.walk(g.target) if isinstance(t, ast.Name)}
+            for t in ast.walk(n.elt):
+                if isinstance(t, ast.Name) and t.id not in local:
+                    self.visit(t)
+    V().visit(ast.parse(src))
+    return reads, writes
+
+def stale_cells(cells, order):
+    W = [set(reads_writes(c)[1]) for c in cells]
+
+    def reaching(j, x):
+        for i in range(j - 1, -1, -1):
+            if x in W[i]:
+                return i
+        return None
+
+    fresh = []          # fresh[t]: ¿la ejecución t es fresca?
+    last_writer = {}    # nombre -> instante de su última escritura
+    last_exec = {}      # posición -> instante de su última ejecución
+    for t, (pos, src) in enumerate(order):
+        reads, writes = reads_writes(src)
+        ok = pos is not None and src == cells[pos]
+        if ok:
+            for x in reads:
+                r = reaching(pos, x)
+                w = last_writer.get(x)
+                if r is None:
+                    ok = w is None
+                else:
+                    ok = w is not None and order[w][0] == r and fresh[w]
+                if not ok:
+                    break
+        fresh.append(ok)
+        for x in writes:
+            last_writer[x] = t
+        if pos is not None:
+            last_exec[pos] = t
+    return sorted(p for p, t in last_exec.items() if not fresh[t])`} hints={["Recorre `order` en orden temporal manteniendo `last_writer`, un diccionario de nombre a instante de su última escritura, y una lista `fresh` con un booleano por ejecución.", "Una ejecución solo puede ser fresca si `pos` no es `None` y su texto coincide con `cells[pos]`. Después, para cada nombre leído, compara la celda de su último escritor con la definición alcanzante en el documento **actual**.", "No basta con que el último escritor sea la celda correcta: tiene que ser una ejecución fresca. Por eso necesitas `fresh[w]`, y por eso el recorrido debe ser cronológico."]} />
+
+## Resumen
+
+<KeyIdea>Un notebook es un documento y un proceso que se separan mientras trabajas. Una salida es de fiar si su ejecución fue fresca: leyó cada nombre de la celda que lo define en el documento actual, y esa ejecución también era fresca. La única forma de garantizarlo por construcción es reiniciar y ejecutar todo, o usar un entorno que recalcule el grafo de dependencias por ti.</KeyIdea>
+
+- **Arquitectura.** Cliente, servidor y un kernel por notebook, comunicados por un protocolo de mensajes JSON en cinco canales: shell para peticiones y respuestas, IOPub para difundir salidas y estado, stdin para `input()`, control para interrumpir y apagar, heartbeat para saber si el kernel vive. El contador de ejecución lo asigna el kernel.
+- **El kernel del proyecto** es un `kernel.json` cuyo `argv` apunta al Python del `.venv`. Verifica siempre `sys.executable`, e instala dependencias con `uv add`, no con `!pip`.
+- **Estado oculto** es la diferencia entre el kernel y la ejecución limpia. Bajo determinismo y efectos visibles, las ejecuciones frescas reproducen la ejecución limpia; unos contadores $1, \dots, n$ sin nada después lo certifican, y un hueco es una alarma.
+- **Magics**: `%time` para una ejecución larga, `%timeit` para algo corto (calibra $N$, repite 7 veces y apaga el recolector cíclico), `%prun` para saber dónde se va el tiempo, `%debug` para inspeccionar la pila tras un error y `%autoreload 2` para desarrollar en módulos sin reiniciar, conociendo sus límites.
+- **Flujo**: el notebook explora y registra, el paquete consolida. Antes de confiar en un número, reinicia y ejecuta todo; antes de git, limpia las salidas. Los notebooks reactivos como marimo aplican el grafo de dependencias automáticamente, a cambio de una sola definición por variable.

@@ -200,7 +200,9 @@ function Inner() {
   const val64 = (e: number) => data.c64[Math.round((e + 14) * 10)][1];
   if (!bug) {
     notes.push({ at: [1e-13, Math.min(10, val64(-13) * 4)], text: 'redondeo ∝ 1/h', dy: -4, anchor: 'start' });
-    if (fk !== 'quad' || method === 'f') notes.push({ at: [10 ** -0.4, Math.max(1e-15, val64(-0.4))], text: method === 'c' ? 'truncamiento ∝ h²' : 'truncamiento ∝ h', anchor: 'end', dx: -8, dy: -8 });
+    // en móvil el rótulo junto a la curva pisa la rama de float32: se sube a la franja libre de arriba
+    if (fk !== 'quad' || method === 'f')
+      notes.push({ at: [10 ** -0.4, narrow ? 10 ** 0.3 : Math.max(1e-15, val64(-0.4))], text: method === 'c' ? 'truncamiento ∝ h²' : 'truncamiento ∝ h', anchor: 'end', dx: -8, dy: narrow ? 0 : -8 });
   } else notes.push({ at: [1e-13, data.bugRel], text: 'tamaño del fallo', dy: -7, anchor: 'start' });
 
   const legend: LegendItem[] = [

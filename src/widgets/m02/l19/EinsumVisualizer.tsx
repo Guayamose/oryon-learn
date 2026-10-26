@@ -292,7 +292,9 @@ function Body({
     const tot = shapes.reduce((a, s) => a + gridSize(s, c).w, 0) + gridSize(outShape, c).w + 28 * nT;
     return tot <= width;
   });
-  const cell = pick ?? (width < 420 ? 19 : 22);
+  // si no caben en una fila, los tensores se apilan: basta con que quepa el más ancho (con su flecha)
+  const widest = (c: number) => Math.max(...shapes.map((s) => gridSize(s, c).w), gridSize(outShape, c).w) + 28;
+  const cell = pick ?? [30, 26, 22, 19, 17].find((c) => widest(c) <= width) ?? 17;
 
   const opLook =
     (k: number) =>

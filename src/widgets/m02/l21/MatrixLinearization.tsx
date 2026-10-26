@@ -264,7 +264,7 @@ function Inner() {
           </div>
           <div style={{ minWidth: 0 }}>
             <PanelTitle>
-              Salida: <Tex>{fTex}</Tex>
+              Salida: <Tex>{fTex}</Tex>; columnas de <Tex>{String.raw`f(\mat{X})`}</Tex> discontinuas
             </PanelTitle>
             <Plot x={[-rOut, rOut]} y={[-rOut, rOut]} height={plotH} grid ticks={false} ariaLabel="Columnas de f(X + dX) y su predicción lineal">
               {fX && <TransformedGrid matrix={[[fX[0][0], fX[0][1]], [fX[1][0], fX[1][1]]]} extent={6} color="var(--ink-3)" opacity={0.18} />}

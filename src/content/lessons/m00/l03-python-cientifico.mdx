@@ -1,0 +1,1156 @@
+---
+lesson: m00-l03
+status: revision
+---
+
+import DataModelTrace from '@/widgets/m00/l03/DataModelTrace';
+import GeneratorPipeline from '@/widgets/m00/l03/GeneratorPipeline';
+import MutableDefaultTrap from '@/widgets/m00/l03/MutableDefaultTrap';
+import TypeCheckerPlayground from '@/widgets/m00/l03/TypeCheckerPlayground';
+
+## Motivación: código que se reescribe sin parar
+
+El código de investigación no se escribe una vez: se reescribe cada semana. Cambias la arquitectura, añades un término a la pérdida, pruebas otra normalización, renombras un hiperparámetro. Cada cambio es una oportunidad para tres errores que no rompen nada y lo estropean todo:
+
+- **Una configuración como diccionario suelto.** Escribes `cfg["lerning_rate"] = 1e-3` con una errata. Python crea una clave nueva, el entrenamiento sigue usando la tasa antigua y tú pasas una tarde comparando curvas que no deberían parecerse.
+- **Un iterador que se agota.** Pasas el mismo generador de ejemplos de validación a dos métricas. La segunda recibe una secuencia vacía, devuelve `0` o `nan` y el informe lo imprime sin quejarse.
+- **Dos ejes intercambiados.** Un tensor de forma `(batch, dim)` llega traspuesto a una función que hace broadcasting. Si `batch == dim`, no hay ni un error de formas: solo un modelo que aprende peor.
+
+Python no te protege de nada de esto por defecto, pero ofrece las herramientas para que el código diga explícitamente qué espera, y para que una máquina lo compruebe. Esta lección recorre esas herramientas en el orden en que se apoyan unas en otras. Primero el **modelo de datos**, que explica por qué `for`, `with` o `model(x)` funcionan como funcionan. Después **generadores**, para procesar flujos de datos con memoria constante, y **decoradores**, para añadir comportamiento sin tocar el código. Luego **tipos** comprobados por un verificador estático, **dataclasses** inmutables para configuraciones y **anotaciones de forma** para los arrays. Cerramos con la pregunta de cuándo Python puro deja de bastar.
+
+No es un curso de Python desde cero: suponemos que sabes escribir funciones, clases y comprensiones. El objetivo es entender el mecanismo, no memorizar la sintaxis, porque el mecanismo es lo que te permite leer el código de PyTorch y escribir el tuyo con la misma solidez.
+
+## El modelo de datos: la sintaxis es azúcar sobre métodos especiales
+
+Cuando escribes `for x in data`, `len(ds)`, `a @ b` o `with open(p) as f`, Python no hace nada mágico: traduce cada construcción a una llamada a un **método especial** (special method, también llamado *dunder* por sus dobles guiones bajos) del tipo del objeto. Cualquier clase que defina esos métodos participa en la sintaxis del lenguaje como si fuera nativa.
+
+<Definition title="Modelo de datos de Python">
+
+El <Concept id="m00.python-data-model">modelo de datos de Python</Concept> (Python data model) es el conjunto de protocolos, cada uno formado por uno o varios métodos especiales, a través de los cuales el intérprete implementa la sintaxis. Un objeto «es iterable», «es un gestor de contexto» o «es invocable» exactamente cuando su tipo define los métodos del protocolo correspondiente. Las llamadas implícitas buscan el método **en el tipo**, no en la instancia: `len(x)` equivale a `type(x).__len__(x)`.
+
+</Definition>
+
+La tabla resume los protocolos que más aparecen en código numérico:
+
+| Escribes | Python ejecuta | Dónde lo verás |
+|---|---|---|
+| `for x in obj` | `it = type(obj).__iter__(obj)` y luego `type(it).__next__(it)` hasta `StopIteration` | `DataLoader`, ficheros, generadores |
+| `with mgr as v` | `v = type(mgr).__enter__(mgr)`; al salir, siempre, `type(mgr).__exit__(mgr, tipo, exc, tb)` | `torch.no_grad()`, `open`, temporizadores |
+| `obj(x)` | `type(obj).__call__(obj, x)` | `nn.Module`, funciones de pérdida, decoradores |
+| `obj.a`, `obj.a = v` | `__getattribute__`, y `__getattr__` si falla; `__setattr__` | registro de parámetros en `nn.Module` |
+| `len(obj)`, `obj[i]` | `__len__`, `__getitem__` | `Dataset` de PyTorch |
+| `a + b`, `a @ b` | `__add__`/`__radd__`, `__matmul__`/`__rmatmul__` | arrays, tensores, polinomios |
+| `repr(obj)`, `a == b`, `hash(a)` | `__repr__`, `__eq__`, `__hash__` | depuración, claves de diccionarios |
+
+Dos detalles de esta tabla explican muchos comportamientos que, si no, parecen arbitrarios.
+
+**Iterable no es lo mismo que iterador.** Un *iterable* es un objeto con `__iter__`, que devuelve un iterador; un *iterador* es un objeto con `__next__` (y con un `__iter__` que se devuelve a sí mismo). Una lista o un `DataLoader` son iterables: cada `for` pide un iterador **nuevo**, así que puedes recorrerlos tantas veces como quieras. Un generador es un iterador: se recorre una vez y queda agotado.
+
+**`__exit__` se ejecuta siempre.** Si el cuerpo de un `with` lanza una excepción, `__exit__` la recibe como argumento antes de que se propague; si devuelve un valor verdadero, la excepción se suprime. Por eso `with torch.no_grad():` restaura el modo de gradiente aunque la evaluación falle a mitad, y por eso es la forma correcta de gestionar cualquier recurso o modo temporal: ficheros, bloqueos, semillas, opciones globales.
+
+<Figure title="Qué ejecuta Python por debajo de la sintaxis" interactive caption="Elige una construcción y avanza paso a paso. A la izquierda, lo que escribes; a la derecha, su equivalente explícito, con la línea activa resaltada; en el panel, el registro de métodos especiales llamados. Compara el `with` con y sin excepción: el modo de gradiente se restaura en los dos casos. En `model.w = ...`, fíjate en que `__getattr__` solo entra en juego cuando la búsqueda normal falla.">
+  <DataModelTrace client:visible />
+</Figure>
+
+Con estas piezas puedes escribir en veinte líneas el esqueleto de lo que hace `nn.Module`: interceptar las asignaciones para registrar parámetros, recuperarlos con `__getattr__` y envolver `forward` en un `__call__` que ejecuta *hooks*. Es exactamente el mecanismo de PyTorch, sin los detalles.
+
+```python run title="Un mini nn.Module con el modelo de datos"
+class Parameter:
+    def __init__(self, value):
+        self.value = value
+    def __repr__(self):
+        return f"Parameter({self.value!r})"
+
+class Module:
+    """Esqueleto de nn.Module: registra parámetros al asignarlos y envuelve forward en __call__."""
+    def __init__(self):
+        object.__setattr__(self, "_parameters", {})   # sin pasar por nuestro __setattr__
+        object.__setattr__(self, "_hooks", [])
+
+    def __setattr__(self, name, value):
+        if isinstance(value, Parameter):
+            self._parameters[name] = value             # se registra y NO va a __dict__
+        else:
+            object.__setattr__(self, name, value)
+
+    def __getattr__(self, name):                       # solo se llama si la búsqueda normal falla
+        params = self.__dict__["_parameters"]
+        if name in params:
+            return params[name]
+        raise AttributeError(f"{type(self).__name__!r} no tiene el atributo {name!r}")
+
+    def __call__(self, *args):
+        out = self.forward(*args)
+        for hook in self._hooks:
+            hook(self, args, out)
+        return out
+
+    def parameters(self):
+        return list(self._parameters.values())
+
+class Affine(Module):
+    def __init__(self, w, b):
+        super().__init__()
+        self.w = Parameter(w)
+        self.b = Parameter(b)
+        self.name = "afín"                             # no es un Parameter: atributo normal
+
+    def forward(self, x):
+        return self.w.value * x + self.b.value
+
+m = Affine(2.0, 1.0)
+m._hooks.append(lambda mod, args, out: print(f"hook: {type(mod).__name__}{args} -> {out}"))
+print("m(3.0) =", m(3.0))
+print("parámetros:", m.parameters())
+print("¿'w' en m.__dict__?", "w" in m.__dict__, "| m.w =", m.w)
+
+m.__dict__["__len__"] = lambda: 99                     # en la instancia: len() lo ignora
+try:
+    len(m)
+except TypeError as e:
+    print("len(m):", e)
+```
+
+La última línea ilustra la regla de búsqueda en el tipo: un `__len__` puesto en la instancia no cuenta, porque `len` consulta `type(m)`. Ahora el protocolo de contexto, con una versión casera de `no_grad`, y el de iteración, con un cargador que, como `DataLoader`, es iterable y no iterador:
+
+```python run title="Contexto e iteración: no_grad y un cargador"
+_GRAD_ENABLED = True                     # en PyTorch es un estado por hilo
+
+class no_grad:
+    def __enter__(self):
+        global _GRAD_ENABLED
+        self.prev, _GRAD_ENABLED = _GRAD_ENABLED, False
+    def __exit__(self, exc_type, exc, tb):
+        global _GRAD_ENABLED
+        _GRAD_ENABLED = self.prev        # se restaura SIEMPRE, también si hubo excepción
+        return False                     # False: la excepción, si la hay, se propaga
+
+try:
+    with no_grad():
+        print("dentro del with:", _GRAD_ENABLED)
+        raise RuntimeError("fallo a mitad de la evaluación")
+except RuntimeError as e:
+    print("excepción propagada:", e)
+print("después del with:", _GRAD_ENABLED)
+
+class Loader:
+    """Iterable, como DataLoader: cada for llama a __iter__ y obtiene un iterador nuevo."""
+    def __init__(self, data, batch_size):
+        self.data, self.batch_size = data, batch_size
+    def __len__(self):
+        return -(-len(self.data) // self.batch_size)       # división hacia arriba
+    def __iter__(self):
+        for i in range(0, len(self.data), self.batch_size):
+            yield self.data[i:i + self.batch_size]
+
+loader = Loader(list(range(7)), batch_size=3)
+it = iter(loader)                        # lo que hace el for por dentro
+while True:
+    try:
+        batch = next(it)
+    except StopIteration:
+        break
+    print("lote", batch)
+print("len(loader) =", len(loader))
+print("dos épocas sobre el iterable:", [sum(len(b) for b in loader) for _ in range(2)])
+gen = iter(loader)
+print("dos pasadas sobre el iterador:", [sum(len(b) for b in gen) for _ in range(2)])
+```
+
+La última línea es el segundo error de la motivación en miniatura: la primera pasada sobre el iterador cuenta los 7 elementos y la segunda, 0, sin ningún aviso.
+
+<Connection>
+
+El `Dataset` de PyTorch de tipo mapa es exactamente el protocolo `__len__` más `__getitem__`, y el `DataLoader` es un iterable que combina un *sampler* de índices con ese protocolo (lo verás en <Ref to="m00.dataset-protocols">los protocolos de Dataset</Ref>). `torch.no_grad()` es un gestor de contexto que guarda y restaura el modo de gradiente, la herramienta básica para <Ref to="m00.graph-cutting">cortar el grafo de autograd</Ref>. Y `nn.Module` usa `__setattr__`, `__getattr__` y `__call__` como en la celda anterior: lo estudiarás en <Ref to="m00.nn-module">nn.Module</Ref>.
+
+</Connection>
+
+## Generadores y pipelines perezosos
+
+Un generador es la forma más barata de escribir un iterador: una función con `yield`. Al llamarla no se ejecuta nada; se obtiene un objeto generador. Cada `next` reanuda la función hasta el siguiente `yield`, entrega ese valor y **congela** el marco de ejecución (variables locales, punto exacto del código) hasta la siguiente petición.
+
+<Definition title="Generador y pipeline perezoso">
+
+Una función generadora es una función que contiene `yield`; al llamarla devuelve un iterador que produce sus valores bajo demanda. Una expresión generadora, `(f(x) for x in xs)`, es la versión en una línea. Un <Concept id="m00.generators-lazy-pipelines">pipeline perezoso</Concept> (lazy pipeline) es una cadena de generadores en la que cada etapa consume la anterior elemento a elemento: ningún resultado intermedio se construye entero, y el consumidor final es quien tira de toda la cadena.
+
+</Definition>
+
+La diferencia con una lista no es de sintaxis, sino de **orden de ejecución**. `[parse(l) for l in lines]` parsea todas las líneas antes de entregar la primera; `(parse(l) for l in lines)` no parsea ninguna hasta que alguien pide un elemento, y entonces parsea solo esa. En un pipeline de varias etapas, esa diferencia decide cuánta memoria hace falta.
+
+<Theorem label="Proposición" title="Memoria de un pipeline">
+
+Sea un pipeline de etapas $E_1, \dots, E_k$ seguido de un consumidor que agrega en memoria constante (una suma, un contador), sobre una fuente de $N$ elementos. Si todas las etapas son perezosas y cada una procesa un elemento en memoria acotada, el número de elementos vivos en cualquier instante está acotado por una constante que no depende de $N$, y es como mucho uno por etapa. Si alguna etapa $E_j$ es ansiosa (construye una lista), en algún instante hay al menos $N_j$ elementos vivos, donde $N_j$ es el número de elementos que produce $E_j$.
+
+</Theorem>
+
+<Proof>
+
+Caso perezoso. El consumidor pide un elemento a $E_k$; esta, para producirlo, pide elementos a $E_{k-1}$ y así hasta la fuente. Cada etapa solo guarda en su marco congelado el elemento que está procesando: cuando entrega su resultado y es reanudada, la variable local se reasigna y el elemento anterior deja de estar referenciado. Ninguna etapa guarda elementos ya entregados, así que en cualquier instante hay a lo sumo un elemento por etapa, más el estado acotado del consumidor.
+
+Caso ansioso. La lista de $E_j$ contiene, justo al terminar de construirse, sus $N_j$ elementos, y todos siguen referenciados por la lista. Además, como la lista se construye entera antes de entregar nada, ninguna etapa posterior recibe un solo elemento antes de que $E_j$ haya consumido todo lo anterior.
+
+</Proof>
+
+La segunda mitad del caso ansioso es la que suele sorprender: no solo cuesta memoria, también rompe el **intercalado**. Una sola etapa ansiosa en medio de un pipeline perezoso basta para que todo lo que hay antes se ejecute por bloques.
+
+<Figure title="Lista contra generador: la memoria en directo" interactive caption="Cada fila de la traza es una etapa, y cada marca, el momento en que esa etapa procesa un elemento; las líneas grises unen los pasos de un mismo elemento. Con todo perezoso, cada línea recorre el pipeline de arriba abajo antes de leer la siguiente, y la memoria no se mueve de cero. Cambia una sola etapa a lista: la traza se parte en bloques, el primer dato llega tarde al agregador y la memoria crece hasta el número de elementos de esa lista. Sube $N$ para ver qué escala con el tamaño del fichero. Prueba por último `sorted`: hay operaciones que necesitan ver todos los datos.">
+  <GeneratorPipeline client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Con todo perezoso, la traza es una escalera.** Cada línea del fichero baja por todas las etapas antes de que se lea la siguiente, y el agregador recibe su primer dato en el paso 4 (o algo después, si las primeras líneas no pasan el filtro). Las líneas que el filtro descarta no llegan al agregador.
+- **Una lista en `parsear` convierte la escalera en bloques.** Primero se leen y parsean todas las líneas; después se filtra; el agregador espera hasta el final. El pico de memoria es $N$ y crece con el fichero: con 20 GB de datos, ese pico es todo el fichero en objetos de Python, que ocupan varias veces más que el texto original.
+- **Las listas se acumulan.** Cada lista está ligada a un nombre (`lines`, `records`, `valid`) y sigue viva mientras ese nombre exista, aunque ya nadie la vaya a recorrer: con dos o tres etapas ansiosas, el pico es la suma de todas. Si escribieras el pipeline como una sola expresión anidada, cada lista intermedia se liberaría al terminar de construirse la siguiente, pero las dos coexistirían durante esa construcción.
+- **`sorted` es ansiosa por naturaleza.** No puede devolver el menor elemento sin haber visto todos. Ningún truco de generadores la vuelve perezosa: si necesitas ordenar 20 GB, necesitas otro algoritmo (ordenación externa por bloques, o un top-$k$ con un montículo de tamaño $k$).
+
+### El error más silencioso: consumir dos veces
+
+Un generador agotado no lanza ningún error cuando lo vuelves a recorrer: simplemente no produce nada. `sum(g)` sobre un generador ya consumido vale `0`, `list(g)` vale `[]` y un bucle `for` no ejecuta su cuerpo. La regla práctica: si una secuencia se va a recorrer más de una vez, pasa un **iterable** (una lista, un `Dataset`, un objeto con `__iter__`), no un iterador; o bien una función que fabrique un generador nuevo en cada llamada.
+
+### `yield from` y generadores que reciben valores
+
+Dos extensiones completan el protocolo. `yield from sub` delega en otro iterable: entrega todos sus elementos como si estuvieran escritos en el generador exterior, y es la forma natural de encadenar fuentes (varios ficheros, varios fragmentos de un conjunto de datos). Y un generador puede **recibir** valores con `send`: la expresión `x = yield y` entrega `y` y se queda esperando el siguiente valor enviado. Es la base de las corrutinas, útil para acumuladores con estado.
+
+```python run title="yield from y un generador que recibe valores"
+import itertools
+
+def read_shard(name, n):
+    for i in range(n):
+        yield f"{name}:{i}"
+
+def read_all(shards):
+    for name, n in shards:
+        yield from read_shard(name, n)          # delega: entrega todo lo de cada fragmento
+
+print(list(read_all([("a", 2), ("b", 3)])))
+print(list(itertools.islice(read_all([("a", 10**9)]), 3)))   # perezoso: solo genera 3 de mil millones
+print(list(itertools.batched(range(7), 3)))  # lotes (Python ≥ 3.12)
+
+def running_mean():
+    total, n, mean = 0.0, 0, None
+    while True:
+        x = yield mean                          # entrega la media y espera el siguiente valor
+        total, n = total + x, n + 1
+        mean = total / n
+
+avg = running_mean()
+next(avg)                                       # «cebar»: avanzar hasta el primer yield
+print([avg.send(x) for x in [2.0, 4.0, 9.0]])
+```
+
+### Laboratorio: un CSV grande con memoria constante
+
+Ahora medimos de verdad. Generamos un CSV sintético de lecturas de sensores, lo procesamos de las dos formas (todo en listas o todo con generadores) y medimos el pico de memoria con `tracemalloc`, que registra cada asignación de memoria del intérprete. El navegador limita el tamaño del experimento a decenas de miles de filas; lo que importa es cómo escala cada versión al cuadruplicar el fichero.
+
+```python run title="Pipeline perezoso sobre un CSV: memoria con tracemalloc"
+import random, tracemalloc, time
+
+def make_csv(path, n, seed=0):
+    rng = random.Random(seed)
+    with open(path, "w") as f:
+        f.write("id,sensor,value,ok\n")
+        for i in range(n):
+            f.write(f"{i},s{rng.randrange(8)},{rng.gauss(0, 1):.6f},{int(rng.random() < 0.9)}\n")
+
+def parse(line):
+    i, sensor, value, ok = line.split(",")
+    return int(i), sensor, float(value), ok.strip() == "1"
+
+def mean_eager(path):
+    with open(path) as f:
+        lines = f.readlines()[1:]                 # todo el fichero en una lista
+    records = [parse(l) for l in lines]           # otra lista, más pesada
+    valid = [r for r in records if r[3]]
+    return sum(r[2] for r in valid) / len(valid)
+
+def mean_lazy(path):
+    with open(path) as f:
+        next(f)                                   # saltar la cabecera
+        records = (parse(l) for l in f)
+        valid = (r for r in records if r[3])
+        total = count = 0
+        for r in valid:
+            total += r[2]
+            count += 1
+    return total / count
+
+def peak_mib(fn, *args):
+    tracemalloc.start()
+    out = fn(*args)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    return out, peak / 2**20
+
+for n in (10_000, 40_000):
+    make_csv("/tmp/sensores.csv", n)
+    (m1, p1), (m2, p2) = peak_mib(mean_eager, "/tmp/sensores.csv"), peak_mib(mean_lazy, "/tmp/sensores.csv")
+    print(f"N = {n:6d}   listas: {p1:6.2f} MiB   generadores: {p2:5.3f} MiB   (media {m1:.5f} = {m2:.5f})")
+```
+
+Las dos versiones calculan la misma media. La de listas multiplica su memoria por cuatro al cuadruplicar $N$, y ocupa unas siete veces lo que el propio fichero (el CSV de 40 000 filas ocupa 0.8 MiB): cada número de texto se ha convertido en un objeto de Python, con su cabecera, dentro de una tupla, dentro de una lista. La de generadores se queda en la misma fracción de MiB, el búfer de lectura y un registro en curso. Con un fichero de 20 GB, la primera necesitaría más de cien GB de RAM; la segunda lo procesa en la misma fracción de MiB, a la velocidad del disco.
+
+<Note>
+
+`tracemalloc` mide la memoria que se asigna a través del intérprete y la que las extensiones le notifican (NumPy lo hace con los datos de sus arrays), pero no la de bibliotecas que gestionan la suya por su cuenta ni, por supuesto, la de la GPU. Para perfiles completos de memoria verás herramientas específicas en <Ref to="m00.memory-profiling">perfilado de memoria</Ref>.
+
+</Note>
+
+## Texto en Python: Unicode, expresiones regulares y recuentos
+
+Los datos de texto atraviesan todo el curso, desde los registros de entrenamiento que parseas para dibujar curvas hasta el tokenizador de tu GPT. Tres ideas bastan para no equivocarse.
+
+<Definition title="Procesamiento de texto en Python">
+
+Un `str` es una secuencia de **puntos de código** Unicode (code points); un `bytes` es una secuencia de enteros entre 0 y 255. Se pasa de uno a otro con una codificación: `s.encode("utf-8")` y `b.decode("utf-8")`. UTF-8 usa de 1 a 4 bytes por punto de código (1 para ASCII). El <Concept id="m00.python-text-processing">procesamiento de texto en Python</Concept> combina estas operaciones con la normalización Unicode (`unicodedata.normalize`), las expresiones regulares del módulo `re` y los recuentos con `collections.Counter`.
+
+</Definition>
+
+**La longitud depende de lo que cuentes.** `len("café")` vale 4 puntos de código, pero `len("café".encode("utf-8"))` vale 5 bytes, porque «é» ocupa dos. Y hay dos formas de escribir «é»: un solo punto de código (U+00E9) o una «e» seguida de un acento combinante (U+0301). Se ven igual, pero no son iguales para `==` ni tienen la misma longitud. La normalización NFC compone los caracteres y NFD los descompone; normaliza siempre antes de comparar o contar.
+
+**Las expresiones regulares se compilan una vez y se escriben como cadenas crudas.** `re.compile(r"\d+")` evita que `\d` se interprete como escape de Python. Con `findall` obtienes todas las coincidencias, con `finditer` objetos con posiciones, y con grupos con nombre, `(?P<loss>...)`, extraes campos legibles.
+
+**`Counter` es un diccionario que cuenta.** `Counter(tokens).most_common(k)` da las $k$ claves más frecuentes, y dos contadores se suman y restan como multiconjuntos.
+
+```python run title="Unicode, expresiones regulares y Counter"
+import re, unicodedata
+from collections import Counter
+
+s1 = "café"                      # «é» precompuesta, U+00E9
+s2 = "café"                # «e» + acento combinante, U+0301
+print(s1 == s2, len(s1), len(s2), "| tras NFC:", unicodedata.normalize("NFC", s2) == s1)
+print("bytes UTF-8 de 'café':", list(s1.encode("utf-8")))
+print("Straße".lower(), "|", "Straße".casefold())   # casefold: comparación sin mayúsculas, ß -> ss
+
+text = """El 3 de mayo el modelo GPT-2 obtuvo 0.92 de exactitud; el 4 de mayo, 0.95.
+¿Mejora real o ruido? Repetimos con 5 semillas: 0.93, 0.94, 0.95, 0.92 y 0.94."""
+TOKEN = re.compile(r"\d+(?:\.\d+)?|\w+(?:-\w+)*|[^\w\s]")
+tokens = TOKEN.findall(text.lower())
+print(tokens[:12])
+print(Counter(t for t in tokens if t.isalpha()).most_common(4))
+scores = [float(x) for x in re.findall(r"\b0\.\d+\b", text)]
+print("exactitudes:", scores, "media:", round(sum(scores) / len(scores), 4))
+
+LOG = re.compile(r"epoch=(?P<epoch>\d+)\s+loss=(?P<loss>[\d.]+)")
+log = "epoch=1 loss=2.31\nepoch=2 loss=1.87\naviso: lr muy bajo\nepoch=3 loss=1.52"
+print([(int(m["epoch"]), float(m["loss"])) for m in LOG.finditer(log)])
+```
+
+<Connection>
+
+Los tokenizadores modernos trabajan sobre los **bytes** UTF-8, no sobre los caracteres, para que cualquier texto sea representable con un vocabulario base de 256 símbolos: es el <Ref to="m20.byte-level-bpe">BPE a nivel de bytes</Ref>. Antes de aplicar BPE, una expresión regular trocea el texto en palabras, números y signos: la <Ref to="m20.pretokenization">pretokenización</Ref>. La de GPT-2 usa clases como `\p{L}` (cualquier letra Unicode), que el módulo `re` de la biblioteca estándar no admite; por eso se usa el paquete externo `regex`. Cómo funcionan los motores de expresiones regulares por dentro, y por qué algunos patrones tardan un tiempo exponencial, se ve en <Ref to="m08.regex-engine-design">motores de expresiones regulares</Ref>.
+
+</Connection>
+
+## Decoradores: comportamiento añadido sin tocar el código
+
+Las funciones de Python son objetos: se pasan como argumentos, se devuelven y se guardan en diccionarios. Un decorador explota eso.
+
+<Definition title="Decorador">
+
+Un <Concept id="m00.decorators">decorador</Concept> (decorator) es un invocable que recibe una función (o una clase) y devuelve otra que la sustituye. La sintaxis
+
+```python
+@d
+def f(x): ...
+```
+
+es exactamente `f = d(f)`, ejecutado una sola vez, al definir `f`. Un decorador con argumentos, `@d(arg)`, es una función que devuelve el decorador: `f = d(arg)(f)`.
+
+</Definition>
+
+El patrón habitual define dentro del decorador una función envoltorio (wrapper) que hace algo antes y después de llamar a la original. El problema es que, sin más, la función resultante **es el envoltorio**: se llama `wrapper`, no tiene la documentación de la original y su nombre cualificado, `timed.<locals>.wrapper`, no se puede localizar desde el módulo. Eso rompe la introspección, la ayuda del editor, los mensajes de los tests y `pickle`, que serializa las funciones por su nombre. Y `pickle` es lo que usa un `DataLoader` con varios procesos trabajadores para enviar funciones a los procesos hijos en Windows y macOS.
+
+`functools.wraps(fn)` lo arregla: copia en el envoltorio el nombre, el nombre cualificado, el módulo, la documentación y las anotaciones de `fn`, actualiza su `__dict__` y guarda la función original en `__wrapped__`.
+
+```python run title="Decoradores: medición, registro, caché y argumentos"
+import functools, time
+
+def timed(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        t0 = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:                                   # se mide también si fn lanza una excepción
+            print(f"  [{fn.__name__}: {1e3 * (time.perf_counter() - t0):.1f} ms]")
+    return wrapper
+
+@timed
+def loss(n):
+    "Suma de cuadrados: una pérdida de juguete."
+    return sum(i * i for i in range(n))
+
+print(loss(200_000), "|", loss.__qualname__, "|", loss.__doc__, "|", loss.__wrapped__)
+
+def naive(fn):                                     # el mismo decorador, sin functools.wraps
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs)
+    return wrapper
+
+@naive
+def loss2(n):
+    "Esta documentación se pierde."
+    return n
+print("sin wraps:", loss2.__qualname__, "|", loss2.__doc__)   # pickle busca la función por este nombre
+
+# registro de componentes: el decorador guarda la clase y la devuelve intacta
+MODELS = {}
+def register(name):
+    def deco(cls):
+        MODELS[name] = cls
+        return cls
+    return deco
+
+@register("mlp")
+class MLP: ...
+@register("cnn")
+class CNN: ...
+print("modelos registrados:", MODELS)
+
+# caché: lru_cache memoriza resultados por argumentos (que deben ser hashables)
+calls = 0
+@functools.lru_cache(maxsize=None)
+def fib(n):
+    global calls
+    calls += 1
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print("fib(80) =", fib(80), "con", calls, "llamadas reales |", fib.cache_info())
+
+# decorador con argumentos: tres niveles de funciones
+def retry(times):
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            for attempt in range(1, times + 1):
+                try:
+                    return fn(*args, **kwargs)
+                except IOError as e:
+                    print(f"  intento {attempt} fallido: {e}")
+            raise RuntimeError(f"{fn.__name__} falló {times} veces")
+        return wrapper
+    return deco
+
+state = {"n": 0}
+@retry(times=3)
+def flaky_read():
+    state["n"] += 1
+    if state["n"] < 3:
+        raise IOError("disco ocupado")
+    return "datos"
+print(flaky_read())
+```
+
+Sin caché, `fib(n)` hace $C(n) = 1 + C(n-1) + C(n-2)$ llamadas, con $C(0) = C(1) = 1$, que crece como la propia sucesión de Fibonacci (en el primer ejercicio numérico calcularás cuánto exactamente). Con `lru_cache` hace $n + 1$ llamadas reales. El precio: la caché guarda **todos** los argumentos vistos, que deben ser hashables (un `np.ndarray` no lo es) y que permanecen vivos mientras viva la función. Usa `maxsize` para acotarla.
+
+<Warning>
+
+**Decorar métodos con `lru_cache`.** La caché es un atributo de la función, compartido por todas las instancias, y guarda `self` como parte de la clave: las instancias no se liberan mientras la caché las referencie. Para métodos, usa `functools.cached_property` (un valor por instancia) o una caché explícita en el objeto.
+
+</Warning>
+
+## Tipos: anotaciones que se comprueban antes de ejecutar
+
+Python es dinámico: una variable puede contener cualquier cosa y los errores de tipo aparecen al ejecutar, a veces tras horas de entrenamiento. Las anotaciones de tipo cambian eso sin cambiar el lenguaje.
+
+<Definition title="Anotaciones de tipo y comprobación estática">
+
+Una anotación (type hint) declara el tipo esperado de un parámetro, un valor de retorno o una variable: `def f(x: float, n: int) -> list[float]`. Python **no las comprueba**: las guarda en `f.__annotations__` y ejecuta el código igual. La <Concept id="m00.static-type-checking">comprobación estática de tipos</Concept> (static type checking) es el análisis que hace una herramienta externa, como `mypy` o `pyright`, que lee el código sin ejecutarlo y deduce si alguna operación puede recibir un tipo incompatible con las anotaciones.
+
+</Definition>
+
+El sistema es **gradual**: lo que no anotas tiene tipo `Any`, compatible con todo, así que puedes anotar un proyecto poco a poco. Las piezas que más se usan en código numérico:
+
+- **Genéricos.** `list[float]`, `dict[str, int]`, `tuple[int, ...]`. Una función genérica relaciona los tipos de entrada y salida con una variable de tipo: `def first[T](xs: Sequence[T]) -> T` (sintaxis de Python 3.12; antes, `T = TypeVar("T")`). El verificador sabe que `first([1, 2])` es un `int`.
+- **Opcionales.** `int | None` (antes `Optional[int]`) obliga a comprobar `None` antes de usar el valor. Tras un `if x is not None:`, el verificador **estrecha** (narrowing) el tipo a `int` dentro del bloque.
+- **Literal.** `how: Literal["mean", "sum"]` admite solo esas cadenas. Convierte las erratas en opciones de configuración en errores detectables.
+- **Protocol.** Un protocolo describe un tipo por los métodos que tiene, no por su herencia: es el *duck typing* hecho comprobable (PEP 544). Cualquier clase con un método `step(self) -> None` satisface `class Scheduler(Protocol): def step(self) -> None: ...`, sin heredar de nada.
+- **Callable.** `Callable[[float], float]` para funciones que se pasan como argumento, como una función de activación o un programador de la tasa de aprendizaje.
+
+Un detalle que distingue a quien entiende el sistema: los contenedores mutables son **invariantes**. Una función que recibe `list[float]` no acepta un `list[int]`, aunque todo `int` valga donde se espera un `float`. Si lo aceptara, la función podría hacer `xs.append(0.5)` y la lista de enteros del llamante contendría un `float`. `mypy` lo explica en su mensaje (`"list" is invariant`) y propone `Sequence[float]`, que es de solo lectura y por tanto **covariante**: acepta `list[int]` sin riesgo.
+
+```python run title="Las anotaciones no se comprueban en ejecución"
+from typing import Protocol, Sequence, runtime_checkable
+
+def scale(x: float, k: int) -> float:
+    return x * k
+
+print(repr(scale("ab", 3)))                  # 'ababab': Python no comprueba nada
+print(scale.__annotations__)
+
+def first[T](xs: Sequence[T]) -> T:          # genérico con la sintaxis de Python 3.12
+    return xs[0]
+print(first([3, 1, 2]), first("hola"))
+
+@runtime_checkable
+class Scheduler(Protocol):
+    def step(self) -> None: ...
+
+class Cosine:                                # no hereda de Scheduler
+    def step(self) -> None:
+        print("  lr actualizado")
+class Warmup:
+    def step(self, epoch: int) -> None: ...
+
+for obj in (Cosine(), Warmup(), 3):
+    print(type(obj).__name__, isinstance(obj, Scheduler))
+```
+
+La última línea muestra un límite: `isinstance` con un protocolo `runtime_checkable` solo comprueba que el método **exista**, no su firma. `Warmup` pasa en ejecución, aunque su `step` exige un argumento; `mypy`, en cambio, lo rechaza y señala exactamente qué miembro no coincide. Esa es la división del trabajo: el verificador estático razona sobre firmas, y la ejecución solo ve objetos concretos.
+
+La configuración vive en `pyproject.toml`, junto al resto del <Ref to="m00.pyproject-packaging">empaquetado del proyecto</Ref>, y conviene lanzarla en cada cambio, desde el editor y en la <Ref to="m00.quality-automation">automatización de calidad</Ref> del repositorio:
+
+```toml
+[tool.mypy]
+python_version = "3.12"
+strict = true                 # sin Any implícitos, retornos comprobados, Optional estricto
+warn_unreachable = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "sklearn.*"]
+ignore_missing_imports = true # bibliotecas sin anotaciones
+
+[tool.pyright]
+typeCheckingMode = "strict"
+```
+
+## dataclasses: configuraciones y resultados con forma explícita
+
+Volvamos al primer error de la motivación: la configuración como diccionario. Un diccionario acepta cualquier clave, no documenta qué campos existen ni de qué tipo son, y cualquier función puede modificarlo. Una clase con atributos lo resuelve, pero escribir a mano `__init__`, `__repr__` y `__eq__` para cada configuración es tedioso y propenso a errores.
+
+<Definition title="Dataclass">
+
+Una <Concept id="m00.dataclasses">dataclass</Concept> es una clase decorada con `@dataclass` (PEP 557) cuyos campos se declaran como anotaciones de clase. El decorador genera `__init__`, `__repr__` y `__eq__` a partir de ellos. Opciones principales: `frozen=True` hace que asignar un campo lance `FrozenInstanceError` (y, junto con `eq=True`, genera `__hash__`); `slots=True` usa `__slots__`, de modo que la instancia no admite atributos no declarados y ocupa menos memoria; `kw_only=True` obliga a pasar los campos por nombre. `field(default_factory=f)` da un valor por defecto nuevo, `f()`, en cada construcción, y `__post_init__` se ejecuta al final del `__init__` generado, el lugar natural para validar.
+
+</Definition>
+
+El detalle más importante es el de los valores por defecto. En una función o un `__init__` escritos a mano, `def __init__(self, tags=[])` evalúa `[]` **una sola vez**, al ejecutar el `def`, y guarda esa lista en los valores por defecto de la función. Todas las instancias que usen el valor por defecto comparten la misma lista. Las dataclasses prohíben ese error: `tags: list[str] = []` lanza `ValueError: mutable default <class 'list'> for field tags is not allowed: use default_factory` al definir la clase (desde Python 3.11, con cualquier valor por defecto no hashable).
+
+<Figure title="El valor por defecto compartido" interactive caption="El mismo guion con cuatro definiciones de `Config`; el interactivo empieza al final, así que retrocede al principio y avanza línea a línea. A la izquierda, los nombres; en el centro, los objetos `Config`; a la derecha, los contenedores de `tags`. Con la clase normal, la flecha discontinua roja sale de `Config.__init__.__defaults__`: es la lista que todas las instancias comparten. Con `default_factory`, cada objeto recibe la suya. Con `frozen`, la asignación `b.lr = 3e-4` falla en el acto, pero `a.tags.append` sigue funcionando: la congelación es superficial. Solo con una tupla la configuración es inmutable de verdad.">
+  <MutableDefaultTrap client:visible />
+</Figure>
+
+La lección del tercer modo merece repetirse: `frozen=True` impide **reasignar** los campos, no **mutar** los objetos a los que apuntan. Una configuración inmutable de verdad usa tipos inmutables en sus campos: tuplas en lugar de listas, `frozenset` en lugar de `set`, otras dataclasses congeladas en lugar de diccionarios. Para «modificarla» se crea una copia con `dataclasses.replace(cfg, lr=3e-4)`, que llama de nuevo a `__init__` y, por tanto, vuelve a validar en `__post_init__`. Además, una dataclass congelada con campos inmutables es hashable: puede ser clave de un diccionario de resultados o entrar en un `lru_cache`.
+
+**¿Y `NamedTuple` o pydantic?** Un `typing.NamedTuple` también es inmutable y ligero, pero es una tupla: se indexa por posición, se desempaqueta y se compara igual a cualquier tupla con los mismos valores, `Point(1, 2) == (1, 2)`, lo que en una configuración suele ser un inconveniente. pydantic va en la dirección contraria: **valida y convierte** los tipos en ejecución (la cadena `"3e-4"` se convierte en `float`), lo que es valioso en la frontera del sistema, donde entran ficheros YAML, JSON o peticiones HTTP. La regla práctica: dataclasses congeladas para el interior del código, y validación explícita (pydantic o tu propio `__post_init__`) donde entran datos externos.
+
+### Laboratorio: configuración de experimentos tipada
+
+Diseñamos la configuración de los experimentos del resto del módulo: tres bloques (datos, modelo y optimización), todos congelados, con validación en `__post_init__`, conversión a diccionario y JSON y reconstrucción desde JSON con conversión de tipos. La pieza que falta, las sobrescrituras anidadas del tipo `optim.lr=3e-4`, la escribirás tú en los ejercicios.
+
+```python run title="Configuración de experimentos con dataclasses congeladas"
+import json, typing
+from dataclasses import dataclass, field, asdict, replace, fields, is_dataclass, FrozenInstanceError
+
+@dataclass(frozen=True, slots=True)
+class DataConfig:
+    path: str = "data/train.bin"
+    seq_len: int = 256
+    splits: tuple[float, ...] = (0.9, 0.1)
+    def __post_init__(self):
+        if self.seq_len <= 0:
+            raise ValueError(f"seq_len debe ser positivo, no {self.seq_len}")
+        if abs(sum(self.splits) - 1) > 1e-9:
+            raise ValueError(f"las particiones deben sumar 1, suman {sum(self.splits)}")
+
+@dataclass(frozen=True, slots=True)
+class ModelConfig:
+    d_model: int = 256
+    n_layers: int = 4
+    dropout: float = 0.1
+    def __post_init__(self):
+        if not 0 <= self.dropout < 1:
+            raise ValueError(f"dropout debe estar en [0, 1), no {self.dropout}")
+
+@dataclass(frozen=True, slots=True)
+class OptimConfig:
+    lr: float = 3e-4
+    betas: tuple[float, float] = (0.9, 0.95)
+    schedule: typing.Literal["cosine", "constant"] = "cosine"
+    def __post_init__(self):
+        if self.lr <= 0:
+            raise ValueError(f"lr debe ser positivo, no {self.lr}")
+
+@dataclass(frozen=True, slots=True)
+class ExperimentConfig:
+    name: str = "baseline"
+    seed: int = 0
+    data: DataConfig = field(default_factory=DataConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    optim: OptimConfig = field(default_factory=OptimConfig)
+
+def from_dict(cls, d):
+    """Reconstruye una dataclass (anidada) desde un dict, convirtiendo listas a tuplas según las anotaciones."""
+    hints = typing.get_type_hints(cls)
+    kwargs = {}
+    for f in fields(cls):
+        if f.name not in d:
+            continue                                   # usa el valor por defecto
+        tp, v = hints[f.name], d[f.name]
+        if is_dataclass(tp):
+            v = from_dict(tp, v)
+        elif typing.get_origin(tp) is tuple:
+            v = tuple(v)
+        kwargs[f.name] = v
+    unknown = set(d) - {f.name for f in fields(cls)}
+    if unknown:
+        raise KeyError(f"campos desconocidos en {cls.__name__}: {sorted(unknown)}")
+    return cls(**kwargs)
+
+cfg = ExperimentConfig(name="gpt-pequeño", model=ModelConfig(d_model=384, n_layers=6))
+print(cfg.model)
+text = json.dumps(asdict(cfg), ensure_ascii=False)
+print(text[:96], "...")
+assert from_dict(ExperimentConfig, json.loads(text)) == cfg        # ida y vuelta exacta
+print("hashable:", hash(cfg) == hash(replace(cfg)))
+
+for intento in (lambda: replace(cfg, optim=replace(cfg.optim, lr=-1.0)),
+                lambda: from_dict(ExperimentConfig, {"optim": {"lerning_rate": 1e-3}}),
+                lambda: setattr(cfg, "seed", 1)):
+    try:
+        intento()
+    except (ValueError, KeyError, FrozenInstanceError) as e:
+        print(f"{type(e).__name__}: {e}")
+```
+
+Las tres líneas finales son los tres errores que una configuración como diccionario dejaría pasar: un valor inválido, una errata en una clave y una modificación accidental. Aquí los tres se detienen en el acto, con un mensaje que dice qué y dónde. Cómo encajar esto con ficheros de configuración, sobrescrituras desde la línea de comandos y el registro de cada ejecución se ve en <Ref to="m00.config-management">gestión de la configuración</Ref>.
+
+## Formas en los tipos: anotar las dimensiones de los arrays
+
+Para `mypy`, un array de forma `(32, 64)` y otro de forma `(64, 32)` tienen el mismo tipo: `ndarray`. Pero la mayoría de los errores de código numérico son errores de **forma**: ejes intercambiados, un eje de más, una reducción por el eje equivocado. Y el broadcasting de NumPy y PyTorch los vuelve silenciosos siempre que las dimensiones encajen por casualidad.
+
+<Definition title="Anotaciones de forma y dtype">
+
+Una <Concept id="m00.array-shape-annotations">anotación de forma</Concept> (shape annotation) declara en el tipo de un array su dtype y sus ejes con nombres simbólicos, por ejemplo `Float[Array, "batch dim"]` en la biblioteca jaxtyping. Dentro de una misma llamada, cada nombre de eje se liga al primer tamaño que se encuentra y todas sus apariciones deben coincidir. La anotación documenta siempre; se **comprueba** solo en ejecución, cuando la función se decora con un verificador de tipos en tiempo de ejecución como beartype.
+
+</Definition>
+
+La sintaxis de jaxtyping cubre los casos habituales: tamaños fijos (`"n 3"`), ejes variádicos con nombre (`"*batch dim"`, cualquier número de ejes iniciales, coherentes entre argumentos), ejes que admiten broadcasting (`"#dim"`, tamaño `dim` o 1), ejes anónimos que no se comprueban (`"_ dim"`) y expresiones (`"n-1"`, la salida de `np.diff`). El dtype va en el nombre: `Float`, `Int`, `Bool` o `Shaped` (cualquiera).
+
+Antes de usar la biblioteca, construyamos el mecanismo desde cero. Solo necesitamos tres piezas de Python: `typing.Annotated`, que adjunta metadatos a un tipo; `typing.get_type_hints`, que los recupera, e `inspect.signature`, que asocia argumentos y parámetros. El decorador liga los nombres de ejes en un diccionario por llamada.
+
+```python run title="Un verificador de formas desde cero"
+import functools, inspect, typing
+from typing import Annotated
+import numpy as np
+
+class Dims:
+    def __init__(self, spec):
+        self.names = spec.split()
+def Arr(spec):
+    return Annotated[np.ndarray, Dims(spec)]    # para mypy es un ndarray; los Dims son metadatos
+
+def check_shapes(fn):
+    hints = typing.get_type_hints(fn, include_extras=True)
+    specs = {name: m.names for name, h in hints.items()
+             for m in getattr(h, "__metadata__", ()) if isinstance(m, Dims)}
+    sig = inspect.signature(fn)
+
+    def check(where, value, names, env):
+        if not isinstance(value, np.ndarray):
+            raise TypeError(f"{fn.__name__}: {where} debe ser ndarray, no {type(value).__name__}")
+        if value.ndim != len(names):
+            raise TypeError(f"{fn.__name__}: {where} tiene {value.ndim} ejes, se esperaban {len(names)} ({' '.join(names)})")
+        for axis, (name, size) in enumerate(zip(names, value.shape)):
+            expected = int(name) if name.isdigit() else env.setdefault(name, size)
+            if size != expected:
+                raise TypeError(f"{fn.__name__}: eje {axis} de {where} ('{name}') vale {size}, pero {name} = {expected}")
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        env = {}                                     # ligaduras de esta llamada
+        for name, value in sig.bind(*args, **kwargs).arguments.items():
+            if name in specs:
+                check(name, value, specs[name], env)
+        out = fn(*args, **kwargs)
+        if "return" in specs:
+            check("la salida", out, specs["return"], env)
+        return out
+    return wrapper
+
+@check_shapes
+def attention(q: Arr("b t d"), k: Arr("b s d"), v: Arr("b s e")) -> Arr("b t e"):
+    w = q @ k.transpose(0, 2, 1) / np.sqrt(q.shape[-1])
+    w = np.exp(w - w.max(axis=-1, keepdims=True))
+    w /= w.sum(axis=-1, keepdims=True)
+    return w @ v
+
+rng = np.random.default_rng(0)
+q, k, v = rng.normal(size=(2, 5, 8)), rng.normal(size=(2, 7, 8)), rng.normal(size=(2, 7, 4))
+print("salida:", attention(q, k, v).shape)
+for nombre, args in [("k traspuesta", (q, k.transpose(0, 2, 1), v)),
+                     ("v con otro s", (q, k, v[:, :6])),
+                     ("q sin lote", (q[0], k, v))]:
+    try:
+        attention(*args)
+    except TypeError as e:
+        print(f"{nombre:13s} -> {e}")
+```
+
+Cada mensaje dice qué argumento, qué eje y qué valor se esperaba, en la llamada culpable y no tres funciones más abajo. Es la idea de jaxtyping, que la lleva mucho más lejos (ejes variádicos, dtypes, expresiones, integración con `mypy`, NumPy, PyTorch y JAX). En el paquete del curso, con las dependencias de desarrollo instaladas, la versión profesional de la misma función es:
+
+```python
+import torch
+from jaxtyping import Float, jaxtyped
+from beartype import beartype
+
+@jaxtyped(typechecker=beartype)
+def attention(q: Float[torch.Tensor, "*batch t d"],
+              k: Float[torch.Tensor, "*batch s d"],
+              v: Float[torch.Tensor, "*batch s e"]) -> Float[torch.Tensor, "*batch t e"]:
+    w = torch.softmax(q @ k.transpose(-2, -1) / q.shape[-1] ** 0.5, dim=-1)
+    return w @ v
+
+# Para no decorar función a función, todo un paquete en las pruebas:
+#   from jaxtyping import install_import_hook
+#   with install_import_hook("atlas", "beartype.beartype"):
+#       import atlas
+```
+
+El coste de la comprobación es de microsegundos por llamada, irrelevante frente a una multiplicación de matrices grande pero no frente a un bucle de millones de llamadas pequeñas. Lo habitual es activarla en los tests y en las ejecuciones de depuración y desactivarla en los entrenamientos largos.
+
+El siguiente interactivo pone las tres capas frente a errores reales. Los mensajes son los que producen de verdad mypy 2.4, jaxtyping 0.3 y beartype 0.23 sobre este código, abreviados.
+
+<Figure title="El verificador de tipos como compañero" interactive caption="Introduce cada error en el módulo anotado y compara qué dicen las tres capas: `mypy` antes de ejecutar, la comprobación de tipos y formas en ejecución, y Python sin ayuda. La tabla del panel se rellena con lo que vas descubriendo. En el error 5, cambia a $B = D$: la comprobación de formas deja de verlo, porque las formas siguen siendo coherentes. El error 6 no lo ve ninguna herramienta.">
+  <TypeCheckerPlayground client:visible />
+</Figure>
+
+El resultado se resume en una frase por capa:
+
+- **El verificador estático** atrapa todo lo que se puede decidir leyendo firmas: tipos de argumentos, `None` sin comprobar, cadenas fuera de un `Literal`, protocolos incumplidos. Y lo hace antes de ejecutar, en todas las ramas, también en las que tus pruebas no recorren. No ve las formas.
+- **La comprobación de formas en ejecución** atrapa las incoherencias entre ejes con nombre, con un mensaje que nombra el eje culpable. Solo ve las llamadas que se ejecutan, y solo cuando los tamaños concretos delatan el error: con $B = D$, unos ejes intercambiados son indistinguibles.
+- **Nada sustituye a un test de la propiedad que importa.** Normalizar por el eje equivocado produce un array del tipo, el dtype y la forma correctos. Solo una comprobación de lo que la función **debe** cumplir (que cada fila tenga norma 1) lo detecta. Es el tema de los <Ref to="m00.property-based-testing">tests basados en propiedades</Ref>.
+
+Un truco práctico que se deduce del segundo punto: en los tests, usa tamaños **distintos y primos entre sí** para cada eje (por ejemplo, lote 3, secuencia 5, dimensión 7). Así cualquier confusión de ejes produce una forma incoherente y salta.
+
+<Connection>
+
+Las implementaciones de atención multicabeza encadenan reshapes y trasposiciones (`(B, T, d) -> (B, T, h, d_k) -> (B, h, T, d_k)`) donde un solo eje fuera de sitio produce un modelo que entrena, pero mal. Las anotaciones de forma son la versión ejecutable de la <Ref to="m18.tensor-shape-notation">notación de formas para atención</Ref>, y `einops` (que verás en <Ref to="m00.einops">einops</Ref>) es su complemento: operaciones que nombran los ejes en lugar de numerarlos.
+
+</Connection>
+
+## Cuándo Python puro no basta
+
+Todo lo anterior hace el código **correcto y mantenible**. Lo que no lo hace es rápido. Cada operación de Python sobre un número es una cadena de trabajo del intérprete: decodificar la instrucción, buscar el método especial en el tipo (`float.__mul__`), crear un objeto nuevo para el resultado (24 bytes en CPython, con su contador de referencias y su puntero al tipo) y destruir los intermedios. Eso son decenas de nanosegundos por elemento, frente a uno o dos de un bucle compilado que recorre un bloque de `float64` contiguos.
+
+```python run title="El coste por elemento del intérprete"
+import time
+import numpy as np
+
+n = 200_000
+xs = [float(i) for i in range(n)]
+a = np.arange(n, dtype=np.float64)
+
+def best_time(f, reps):
+    """Mejor tiempo de varias repeticiones, en segundos por llamada (el reloj del navegador es grueso)."""
+    best = float("inf")
+    for _ in range(5):
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            f()
+        best = min(best, (time.perf_counter() - t0) / reps)
+    return best
+
+t_py = best_time(lambda: sum(x * x for x in xs), reps=1)
+t_np = best_time(lambda: float(np.dot(a, a)), reps=200)
+print(f"Python puro: {1e9 * t_py / n:6.1f} ns por elemento")
+print(f"NumPy:       {1e9 * t_np / n:6.2f} ns por elemento")
+print(f"cociente:    {t_py / t_np:,.0f} veces")
+```
+
+En el navegador, la diferencia ronda las 60 veces (en una máquina de escritorio con CPython medimos unas 25: los dos lados van más deprisa). No se arregla con un Python más ordenado: es el coste fijo de interpretar cada operación por separado. Tampoco desaparece con más trabajo por elemento: con cuatro operaciones aritméticas en lugar de una, los dos lados se encarecen (cada operación añade a Python una decena de nanosegundos y a NumPy, uno, porque crea un array temporal) y el cociente se queda en decenas. La salida es trasladar el bucle a código compilado que procesa arrays enteros, la **vectorización**. Las próximas lecciones abren esa caja: cómo guarda NumPy los datos en memoria (<Ref to="m00.ndarray-memory-model">el modelo de memoria del ndarray</Ref>), cómo se escriben los cálculos como operaciones sobre arrays (<Ref to="m00.vectorization">vectorización</Ref>) y, más adelante, de dónde sale exactamente el <Ref to="m09.interpreter-overhead">sobrecoste del intérprete</Ref> y cuándo compensa escribir una extensión en C++.
+
+## Errores típicos
+
+<Warning>
+
+**Valores por defecto mutables.** `def f(x, acc=[])` y `def __init__(self, tags=[])` crean la lista una vez, al ejecutar `def`, y la comparten todas las llamadas. Usa `None` como centinela (`acc = [] if acc is None else acc`) o, en una dataclass, `field(default_factory=list)`.
+
+</Warning>
+
+<Warning>
+
+**Consumir un generador dos veces.** La segunda pasada está vacía y no hay error: `sum` da 0, `max` lanza `ValueError` y un `for` no hace nada. Si algo se recorre más de una vez, pásalo como lista o como iterable que fabrique iteradores nuevos.
+
+</Warning>
+
+<Warning>
+
+**Creer que las anotaciones se comprueban en ejecución.** `def f(x: int)` acepta una cadena sin protestar. Las anotaciones solo sirven si una herramienta las lee: `mypy` o `pyright` antes de ejecutar, o un decorador como beartype en ejecución.
+
+</Warning>
+
+<Warning>
+
+**Decoradores sin `functools.wraps`.** La función decorada pierde su nombre, su documentación y su firma; los tests y los perfiles muestran `wrapper` por todas partes, y `pickle` no la encuentra, lo que rompe los `DataLoader` con procesos trabajadores en Windows y macOS.
+
+</Warning>
+
+<Warning>
+
+**Configuraciones como diccionarios sueltos.** Una errata en una clave crea en silencio un hiperparámetro nuevo, y cualquier función puede modificar la configuración de todos. Una dataclass congelada con validación convierte los tres fallos en excepciones inmediatas.
+
+</Warning>
+
+<Warning>
+
+**Confiar en `frozen=True` para congelar listas.** La congelación es superficial: `cfg.tags.append(...)` funciona en una dataclass congelada. Usa tuplas y otras estructuras inmutables en los campos.
+
+</Warning>
+
+## Ejercicios
+
+Para los dos primeros, el fragmento es:
+
+```python
+g = (x * x for x in range(4))
+print(sum(g), sum(g))
+```
+
+<Quiz id="generador-dos-veces" title="Un generador, dos sumas" difficulty={1} question="¿Qué imprime el fragmento?" options={["`14 14`", "`14 0`", "`0 0`", "Lanza `StopIteration` en la segunda suma."]} answer={1} optionNotes={["Eso ocurriría con una lista: `[x * x for x in range(4)]` se puede recorrer cuantas veces quieras.", "Correcto. La primera suma agota el generador ($0 + 1 + 4 + 9 = 14$); la segunda recorre un iterador vacío y devuelve el valor inicial de `sum`, 0.", "La primera suma sí ve los cuatro elementos: el generador empieza fresco.", "`StopIteration` es la señal interna con la que el iterador avisa de que se ha agotado; `sum`, como un `for`, la atrapa y termina con normalidad."]} explanation="Un generador es un iterador de un solo uso. Recorrerlo de nuevo no da error: no produce nada. Es uno de los fallos más difíciles de ver en código de evaluación." />
+
+<Quiz id="sum-luego-max" title="Ahora con max" difficulty={1} question="Con un generador recién creado, `g = (x * x for x in range(4))`, ejecutas `total = sum(g)` y después `m = max(g)`. ¿Qué ocurre?" options={["`m` vale 9.", "`m` vale 0.", "`m` vale `None`.", "`max(g)` lanza `ValueError`."]} answer={3} optionNotes={["Valdría 9 si `g` fuera una lista. Pero `sum` ya lo ha agotado.", "`max` no tiene valor inicial, a diferencia de `sum`: no hay ningún 0 que devolver.", "Ninguna función de reducción de la biblioteca estándar devuelve `None` en silencio por una secuencia vacía.", "Correcto: `ValueError: max() iterable argument is empty`. Aquí al menos hay error. Con `max(g, default=0)` desaparecería, y volverías al fallo silencioso."]} explanation="`sum` tiene elemento neutro (0) y lo devuelve con un iterable vacío; `max` y `min` no lo tienen y lanzan `ValueError` salvo que pases `default`. El mismo generador agotado produce un 0 silencioso en un sitio y una excepción en otro." />
+
+<Quiz id="iterable-iterador" title="¿Por qué un DataLoader sí se puede recorrer cada época?" difficulty={2} question="En un bucle de entrenamiento escribes `for epoch in range(10): for batch in loader: ...`. Con un `DataLoader` funciona, y con `loader = (b for b in batches)` solo se entrena la primera época. ¿Cuál es la explicación precisa?" options={["El `DataLoader` copia los datos en cada época.", "El `DataLoader` es un iterable: cada `for` llama a su `__iter__` y obtiene un iterador nuevo. Un generador es un iterador, y su `__iter__` se devuelve a sí mismo, ya agotado.", "Los generadores se reinician solos al terminar, pero el `for` interior no lo detecta.", "El `DataLoader` captura la excepción `StopIteration` y vuelve a empezar."]} answer={1} optionNotes={["No copia nada: el `Dataset` no cambia, y lo que se crea en cada época es un iterador que recorre los índices del sampler.", "Correcto: es la distinción entre los protocolos `__iter__` (iterable) y `__next__` (iterador).", "Un generador nunca se reinicia: cuando su función termina, queda agotado para siempre.", "Es el `for` quien captura `StopIteration` al final de cada época; el `DataLoader` no interviene ahí."]} explanation="Si necesitas recorrer una fuente perezosa varias veces, envuelve el generador en una clase con `__iter__` que lo cree de nuevo en cada llamada, como el `Loader` de la lección." />
+
+<Quiz id="defecto-mutable" title="El acumulador que recuerda" difficulty={1} question="Con `def add(x, acc=[]): acc.append(x); return acc`, ¿qué devuelve la tercera llamada en la secuencia `add(1)`, `add(2)`, `add(3, [])`?" options={["`[3]`", "`[1, 2, 3]`", "`[2, 3]`", "`[1, 2]`"]} answer={0} optionNotes={["Correcto: la tercera llamada pasa una lista nueva y no toca la compartida. Pero `add(1)` y `add(2)` han devuelto la **misma** lista, que ahora vale `[1, 2]`.", "Eso devolvería una tercera llamada sin argumento: `add(3)` añadiría a la lista compartida, que ya contiene 1 y 2.", "Ninguna llamada produce esa lista: la compartida contiene 1 y 2, y la nueva solo 3.", "Ese es el contenido de la lista por defecto tras las dos primeras llamadas, no lo que devuelve la tercera."]} explanation="El valor por defecto se evalúa una vez, al ejecutar `def`, y vive en `add.__defaults__`. Toda llamada que no pase `acc` comparte esa lista." />
+
+<NumericExercise id="llamadas-fib" title="El precio de no cachear" difficulty={2} question="Con la definición recursiva `fib(n) = n if n < 2 else fib(n - 1) + fib(n - 2)` y **sin** caché, ¿cuántas llamadas a `fib` en total (incluida la inicial) hace `fib(25)`?" answer={242785} hints={["Llama $C(n)$ al número de llamadas. Entonces $C(0) = C(1) = 1$ y $C(n) = 1 + C(n-1) + C(n-2)$.", "Prueba que $C(n) + 1$ cumple la recurrencia de Fibonacci: $C(n) + 1 = 2F(n+1)$, con $F(1) = F(2) = 1$."]} solution="Sea $D(n) = C(n) + 1$. Entonces $D(n) = D(n-1) + D(n-2)$ con $D(0) = D(1) = 2$, así que $D(n) = 2F(n+1)$ y $C(n) = 2F(n+1) - 1$. Con $F(26) = 121393$, $C(25) = 2 \cdot 121393 - 1 = 242785$. Con `lru_cache` se hacen 26 llamadas reales, una por cada valor de $0$ a $25$: casi diez mil veces menos." commonMistakes={{ "121393": "Ese es $F(26)$: falta multiplicar por 2 y restar 1.", "75025": "Ese es $F(25)$, el resultado de `fib(25)`, no el número de llamadas.", "26": "Esas son las llamadas reales con `lru_cache`, no sin caché." }} />
+
+<NumericExercise id="bytes-utf8" title="Puntos de código y bytes" difficulty={1} question="¿Cuántos bytes ocupa en UTF-8 la cadena `'naïve λ ≤ 1€'`? (Tiene 12 puntos de código, con tres espacios.)" answer={18} hints={["ASCII ocupa 1 byte. Los puntos de código entre U+0080 y U+07FF ocupan 2, y entre U+0800 y U+FFFF, 3.", "«ï» es U+00EF, «λ» es U+03BB, «≤» es U+2264 y «€» es U+20AC."]} solution="Hay 8 caracteres ASCII (n, a, v, e, los tres espacios y el 1), que ocupan 8 bytes. «ï» (U+00EF) y «λ» (U+03BB) ocupan 2 cada uno, y «≤» (U+2264) y «€» (U+20AC), 3 cada uno. Total: $8 + 4 + 6 = 18$ bytes, frente a `len(s) == 12`." commonMistakes={{ "12": "Eso es `len(s)`: puntos de código, no bytes.", "16": "Has contado «≤» y «€» como de 2 bytes: a partir de U+0800 hacen falta 3.", "24": "Has contado 2 bytes por carácter: UTF-8 es de longitud variable, y el ASCII ocupa 1." }} />
+
+<Quiz id="que-ve-mypy" title="¿Qué atrapa el verificador estático?" difficulty={2} question="En este módulo, `first(xs: Sequence[T]) -> T` devuelve `xs[0]`, `find(names: list[str], key: str) -> int | None` devuelve el índice o `None`, `load_names() -> list[str]` puede devolver una lista vacía, `cfg: dict[str, float]` y `Scheduler` es un `Protocol` con `def step(self) -> None`. ¿Qué líneas marca `mypy` como error?" options={["`a = first([1, 2, 3]) + 'x'`", "`print(find(['a'], 'b') + 1)`", "`s: Scheduler = Warmup()`, con `Warmup.step(self, epoch: int)`", "`x = first(load_names())`", "`lr = cfg['lerning_rate']`", "`n: int = first([1.5, 2.5])`"]} answer={[0, 1, 2, 5]} optionNotes={["Sí: `first` devuelve `int` y `int + str` no está definido. `Unsupported operand types for +`.", "Sí: el resultado es `int | None` y `None + 1` no está definido. Hay que estrechar el tipo con `if i is not None` antes de operar.", "Sí: la firma de `step` no coincide con la del protocolo, y `mypy` muestra la esperada y la recibida.", "No: los tipos cuadran (`list[str]` es una `Sequence[str]`). Si la lista llega vacía, `xs[0]` lanza `IndexError` en ejecución. Los tipos no dicen nada de las longitudes.", "No: la clave es un `str`, que es lo que exige `dict[str, float]`. La errata es un `KeyError` en ejecución. Por eso las configuraciones se modelan con dataclasses, cuyos campos sí conoce el verificador.", "Sí: `first` devuelve `float` y se asigna a una variable declarada `int`."]} explanation="Comprobado con mypy 2.4. El verificador razona sobre tipos y firmas, no sobre valores: no sabe si una lista está vacía ni qué claves tiene un diccionario. Lo que se quiere comprobado estáticamente hay que subirlo al tipo: un campo de dataclass en lugar de una clave de diccionario, un `Literal` en lugar de una cadena libre." />
+
+<Quiz id="invariancia" title="¿Por qué list[int] no es list[float]?" difficulty={3} question="`def mean(xs: list[float]) -> float` y `ints: list[int] = [1, 2, 3]`. `mypy` rechaza `mean(ints)`, aunque todo `int` se acepta donde se espera un `float`. ¿Por qué es correcta esa decisión?" options={["Porque `int` y `float` tienen representaciones distintas en memoria.", "Porque si `list[int]` fuera subtipo de `list[float]`, una función que recibe `list[float]` podría añadirle un `0.5`, y la lista del llamante, declarada de enteros, contendría un `float`.", "Porque `mypy` no admite subtipos entre tipos numéricos.", "Es un error de `mypy`: la llamada es segura porque `mean` no modifica la lista."]} answer={1} optionNotes={["La representación no interviene en el sistema de tipos; además, en Python los dos son objetos.", "Correcto: los contenedores mutables deben ser invariantes para que el sistema sea consistente. `Sequence[float]` es de solo lectura y, por tanto, covariante: con ella la llamada se acepta.", "Sí los admite: `int` es compatible con `float` por una regla explícita de la PEP 484. Lo que no se propaga es esa compatibilidad a través de `list`.", "El verificador juzga la firma, no el cuerpo: `list[float]` promete que la función **puede** escribir floats en la lista. Si no lo hace, la firma correcta es `Sequence[float]`."]} explanation="La variancia es la propiedad que dice cuándo `C[A]` es subtipo de `C[B]` si `A` lo es de `B`. Lectura sola: covariante (`Sequence`, `Mapping` en sus valores, `tuple`). Lectura y escritura: invariante (`list`, `dict`). La regla de oro para firmas: pide el tipo más abstracto que te baste." />
+
+<CodeExercise id="timed-decorador" title="Un decorador con y sin argumentos" difficulty={2} prompt="Implementa `timed`, que registra la duración en segundos de cada llamada en el diccionario global `TIMINGS`, bajo la clave `label` si se da y, si no, bajo el nombre de la función, en una lista (`TIMINGS[clave]`, que se crea si no existe). Debe funcionar como `@timed`, como `@timed()` y como `@timed(label='paso')`; conservar nombre y documentación con `functools.wraps`; devolver el resultado de la función, y registrar la duración también cuando la función lanza una excepción, que debe propagarse." starter={`import functools, time
+
+TIMINGS = {}
+
+def timed(fn=None, *, label=None):
+    # @timed llega aquí con fn = la función; @timed(...) llega con fn = None
+    pass`} tests={`import time
+
+def test_sin_parentesis():
+    "@timed sin paréntesis registra con el nombre de la función"
+    TIMINGS.clear()
+    @timed
+    def f(x):
+        "doc de f"
+        return x + 1
+    assert f is not None and callable(f), "@timed debe devolver una función"
+    assert f(1) == 2, "debe devolver el resultado de la función original"
+    assert list(TIMINGS) == ["f"], f"claves registradas: {list(TIMINGS)}"
+    assert len(TIMINGS["f"]) == 1 and TIMINGS["f"][0] >= 0
+
+def test_wraps():
+    "Conserva nombre, documentación y la función original"
+    @timed
+    def g():
+        "doc de g"
+    assert g is not None, "@timed debe devolver una función"
+    assert g.__name__ == "g", f"el nombre es {g.__name__!r}: usa functools.wraps"
+    assert g.__doc__ == "doc de g", "la documentación se ha perdido"
+    assert hasattr(g, "__wrapped__"), "falta __wrapped__"
+
+def test_con_etiqueta():
+    "@timed(label=...) registra bajo la etiqueta, una entrada por llamada"
+    TIMINGS.clear()
+    @timed(label="paso")
+    def h(n):
+        return sum(range(n))
+    assert h is not None, "@timed(label=...) debe devolver una función"
+    assert h(10) == 45 and h(0) == 0
+    assert list(TIMINGS) == ["paso"], f"claves: {list(TIMINGS)}"
+    assert len(TIMINGS["paso"]) == 2, f"esperaba 2 duraciones, hay {len(TIMINGS['paso'])}"
+    assert all(isinstance(t, float) and t >= 0 for t in TIMINGS["paso"]), "las duraciones son segundos (float)"
+
+def test_parentesis_vacios():
+    "@timed() también funciona"
+    TIMINGS.clear()
+    @timed()
+    def k():
+        return 7
+    assert k is not None and k() == 7
+    assert list(TIMINGS) == ["k"]
+
+def test_excepcion():
+    "Registra la duración aunque la función lance, y deja pasar la excepción"
+    TIMINGS.clear()
+    @timed
+    def boom():
+        raise ValueError("fallo")
+    assert boom is not None
+    try:
+        boom()
+        raised = False
+    except ValueError:
+        raised = True
+    assert raised, "la excepción debe propagarse"
+    assert len(TIMINGS.get("boom", [])) == 1, "la llamada fallida también se registra"
+`} solution={`import functools, time
+
+TIMINGS = {}
+
+def timed(fn=None, *, label=None):
+    def deco(f):
+        key = label or f.__name__
+        @functools.wraps(f)
+        def wrapper(*args, **kwargs):
+            t0 = time.perf_counter()
+            try:
+                return f(*args, **kwargs)
+            finally:
+                TIMINGS.setdefault(key, []).append(time.perf_counter() - t0)
+        return wrapper
+    if fn is not None:          # usado como @timed
+        return deco(fn)
+    return deco                 # usado como @timed() o @timed(label=...)`} hints={["Escribe primero un decorador normal, `deco(f)`, que use `label` desde el ámbito exterior. Después decide qué devolver según `fn` sea `None` o no.", "Para registrar también cuando hay excepción, añade la duración en un bloque `finally`.", "El asterisco de la firma, `timed(fn=None, *, label=None)`, obliga a pasar `label` por nombre: así `@timed('paso')` no se confunde con `@timed(funcion)`."]} />
+
+<CodeExercise id="contexto-opcion" title="Un modo temporal que siempre se restaura" difficulty={2} prompt="El diccionario global `OPTIONS` guarda opciones como `precision` o `deterministic`. Implementa dos versiones de un gestor de contexto que cambia temporalmente una opción: la clase `OverrideOption(name, value)`, con `__enter__` y `__exit__`, y la función `override_option(name, value)` con `contextlib.contextmanager`. Las dos deben: fijar `OPTIONS[name] = value` al entrar; entregar con `as` el valor anterior (o `None` si la opción no existía); al salir, restaurar el valor anterior, o eliminar la opción si no existía, **también si el cuerpo lanza una excepción**, que debe propagarse; y funcionar anidadas." starter={`import contextlib
+
+OPTIONS = {"precision": "float32", "deterministic": False}
+
+class OverrideOption:
+    def __init__(self, name, value):
+        self.name, self.value = name, value
+
+    def __enter__(self):
+        pass
+
+    def __exit__(self, exc_type, exc, tb):
+        pass
+
+@contextlib.contextmanager
+def override_option(name, value):
+    yield`} tests={`def _reset():
+    OPTIONS.clear()
+    OPTIONS.update({"precision": "float32", "deterministic": False})
+
+def _both():
+    return [("clase", OverrideOption), ("contextmanager", override_option)]
+
+def test_cambia_y_restaura():
+    "Cambia la opción dentro y la restaura al salir"
+    for nombre, cm in _both():
+        _reset()
+        with cm("precision", "bfloat16") as old:
+            assert OPTIONS["precision"] == "bfloat16", f"{nombre}: no cambia la opción dentro del with"
+            assert old == "float32", f"{nombre}: 'as' debe dar el valor anterior, dio {old!r}"
+        assert OPTIONS["precision"] == "float32", f"{nombre}: no restaura al salir"
+
+def test_excepcion():
+    "Restaura aunque haya excepción, y la propaga"
+    for nombre, cm in _both():
+        _reset()
+        try:
+            with cm("deterministic", True):
+                raise RuntimeError("fallo dentro")
+            propagated = False
+        except RuntimeError:
+            propagated = True
+        assert propagated, f"{nombre}: la excepción no se ha propagado"
+        assert OPTIONS["deterministic"] is False, f"{nombre}: no restaura tras la excepción"
+
+def test_opcion_nueva():
+    "Una opción que no existía se elimina al salir"
+    for nombre, cm in _both():
+        _reset()
+        with cm("seed", 123) as old:
+            assert old is None, f"{nombre}: sin valor previo, 'as' debe dar None"
+            assert OPTIONS["seed"] == 123
+        assert "seed" not in OPTIONS, f"{nombre}: la opción nueva debe desaparecer al salir"
+
+def test_anidado():
+    "Los contextos anidados se deshacen en orden"
+    for nombre, cm in _both():
+        _reset()
+        with cm("precision", "float16"):
+            with cm("precision", "float64"):
+                assert OPTIONS["precision"] == "float64"
+            assert OPTIONS["precision"] == "float16", f"{nombre}: el contexto interior no restaura el exterior"
+        assert OPTIONS["precision"] == "float32"
+`} solution={`import contextlib
+
+OPTIONS = {"precision": "float32", "deterministic": False}
+_MISSING = object()          # centinela: distingue "no existía" de "valía None"
+
+class OverrideOption:
+    def __init__(self, name, value):
+        self.name, self.value = name, value
+
+    def __enter__(self):
+        self.prev = OPTIONS.get(self.name, _MISSING)
+        OPTIONS[self.name] = self.value
+        return None if self.prev is _MISSING else self.prev
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.prev is _MISSING:
+            OPTIONS.pop(self.name, None)
+        else:
+            OPTIONS[self.name] = self.prev
+        return False         # no suprime la excepción
+
+@contextlib.contextmanager
+def override_option(name, value):
+    prev = OPTIONS.get(name, _MISSING)
+    OPTIONS[name] = value
+    try:
+        yield None if prev is _MISSING else prev
+    finally:                 # se ejecuta también si el cuerpo del with lanza
+        if prev is _MISSING:
+            OPTIONS.pop(name, None)
+        else:
+            OPTIONS[name] = prev`} hints={["Guarda el valor anterior en `__enter__` (en `self`) para poder restaurarlo en `__exit__`.", "Para distinguir «la opción no existía» de «valía `None`», usa un objeto centinela: `_MISSING = object()`.", "En la versión con `contextmanager`, la excepción del cuerpo del `with` se relanza en el punto del `yield`: rodéalo con `try`/`finally`."]} />
+
+<CodeExercise id="config-override" title="Configuración congelada con sobrescrituras" difficulty={3} prompt="Completa la jerarquía de configuración. `OptimConfig` debe lanzar `ValueError` si `lr` no es positivo, y `ModelConfig`, si `dropout` no está en $[0, 1)$. Después implementa `override(cfg, assignment)`, que recibe una asignación como `'optim.lr=1e-3'` o `'seed=3'` y devuelve una **copia** modificada (la original no cambia), convirtiendo el texto al tipo anotado del campo (`int`, `float`, `bool` o `str`). Para `bool`, acepta `true`/`false`/`1`/`0` sin distinguir mayúsculas (¡ojo!: `bool('false')` es `True`). Un campo inexistente debe lanzar `KeyError`, y un valor inválido, el `ValueError` de la validación." starter={`import typing
+from dataclasses import dataclass, field, fields, replace
+
+@dataclass(frozen=True)
+class OptimConfig:
+    lr: float = 3e-4
+    weight_decay: float = 0.0
+
+@dataclass(frozen=True)
+class ModelConfig:
+    d_model: int = 256
+    dropout: float = 0.1
+    bias: bool = True
+
+@dataclass(frozen=True)
+class Config:
+    seed: int = 0
+    name: str = "baseline"
+    model: ModelConfig = field(default_factory=ModelConfig)
+    optim: OptimConfig = field(default_factory=OptimConfig)
+
+def override(cfg, assignment):
+    # 'optim.lr=1e-3' -> copia de cfg con cfg.optim.lr == 0.001
+    return cfg`} tests={`from dataclasses import FrozenInstanceError
+
+def test_validacion():
+    "lr no positivo y dropout fuera de [0, 1) lanzan ValueError"
+    for bad in (lambda: OptimConfig(lr=0.0), lambda: OptimConfig(lr=-1e-3), lambda: ModelConfig(dropout=1.0), lambda: ModelConfig(dropout=-0.1)):
+        try:
+            bad()
+            ok = False
+        except ValueError:
+            ok = True
+        assert ok, "falta validar en __post_init__"
+    ModelConfig(dropout=0.0)
+
+def test_anidado_float():
+    "Sobrescribe un campo anidado, con conversión a float, sin tocar el original"
+    cfg = Config()
+    new = override(cfg, "optim.lr=1e-3")
+    assert new is not cfg, "debe devolver una copia"
+    assert isinstance(new.optim.lr, float) and new.optim.lr == 1e-3, f"lr = {new.optim.lr!r}"
+    assert cfg.optim.lr == 3e-4, "la configuración original no debe cambiar"
+    assert new.model == cfg.model, "el resto de campos se conserva"
+
+def test_int_y_str():
+    "Convierte a int y deja las cadenas como cadenas"
+    new = override(override(Config(), "model.d_model=512"), "name=gpt-mini")
+    assert new.model.d_model == 512 and isinstance(new.model.d_model, int), f"d_model = {new.model.d_model!r}"
+    assert new.name == "gpt-mini"
+    assert override(Config(), "seed=7").seed == 7
+
+def test_bool():
+    "Los booleanos se interpretan bien (bool('false') sería True)"
+    assert override(Config(), "model.bias=false").model.bias is False
+    assert override(Config(), "model.bias=True").model.bias is True
+    assert override(Config(), "model.bias=0").model.bias is False
+
+def test_errores():
+    "Campo desconocido: KeyError. Valor inválido: ValueError"
+    try:
+        override(Config(), "optim.lerning_rate=1e-3")
+        ok = False
+    except KeyError:
+        ok = True
+    assert ok, "una errata en el nombre debe lanzar KeyError"
+    try:
+        override(Config(), "optim.lr=-1")
+        ok = False
+    except ValueError:
+        ok = True
+    assert ok, "la copia también debe validarse"
+
+def test_congelada():
+    "La configuración sigue siendo inmutable"
+    new = override(Config(), "seed=1")
+    try:
+        new.seed = 2
+        ok = False
+    except FrozenInstanceError:
+        ok = True
+    assert ok
+`} solution={`import typing
+from dataclasses import dataclass, field, fields, replace
+
+@dataclass(frozen=True)
+class OptimConfig:
+    lr: float = 3e-4
+    weight_decay: float = 0.0
+
+    def __post_init__(self):
+        if not self.lr > 0:
+            raise ValueError(f"lr debe ser positivo, no {self.lr}")
+
+@dataclass(frozen=True)
+class ModelConfig:
+    d_model: int = 256
+    dropout: float = 0.1
+    bias: bool = True
+
+    def __post_init__(self):
+        if not 0 <= self.dropout < 1:
+            raise ValueError(f"dropout debe estar en [0, 1), no {self.dropout}")
+
+@dataclass(frozen=True)
+class Config:
+    seed: int = 0
+    name: str = "baseline"
+    model: ModelConfig = field(default_factory=ModelConfig)
+    optim: OptimConfig = field(default_factory=OptimConfig)
+
+def _convert(text, tp):
+    if tp is bool:
+        low = text.strip().lower()
+        if low in ("true", "1"):
+            return True
+        if low in ("false", "0"):
+            return False
+        raise ValueError(f"no es un booleano: {text!r}")
+    return tp(text.strip())
+
+def override(cfg, assignment):
+    path, sep, text = assignment.partition("=")
+    if not sep:
+        raise ValueError(f"se esperaba clave=valor: {assignment!r}")
+    keys = path.strip().split(".")
+
+    def rec(obj, keys):
+        name = keys[0]
+        if name not in {f.name for f in fields(obj)}:
+            raise KeyError(f"{type(obj).__name__} no tiene el campo {name!r}")
+        if len(keys) == 1:
+            tp = typing.get_type_hints(type(obj))[name]
+            return replace(obj, **{name: _convert(text, tp)})
+        return replace(obj, **{name: rec(getattr(obj, name), keys[1:])})
+
+    return rec(cfg, keys)`} hints={["Separa la clave del valor con `str.partition('=')` y la ruta con `split('.')`.", "Recorre la ruta recursivamente: en el último nivel, `replace(obj, **{nombre: valor})`; en los intermedios, `replace(obj, **{nombre: rec(getattr(obj, nombre), resto)})`.", "El tipo anotado de un campo lo da `typing.get_type_hints(type(obj))[nombre]`. Y `replace` llama a `__init__`, así que la validación de `__post_init__` se repite sola."]} />
+
+## Resumen
+
+<KeyIdea>Python deja que el código diga lo que espera, y que una máquina lo compruebe: los protocolos del modelo de datos explican la sintaxis, los generadores hacen explícito cuándo se calcula cada cosa, los tipos y las dataclasses congeladas convierten erratas y mutaciones en errores inmediatos, y las anotaciones de forma vigilan los ejes. Lo que ninguna herramienta ve lo atrapa un test de la propiedad que importa.</KeyIdea>
+
+- **Modelo de datos.** `for`, `with`, `obj(x)`, `obj.a`, `len`, `[]` y los operadores llaman a métodos especiales buscados en el tipo. Un iterable fabrica iteradores; un iterador se agota. `__exit__` se ejecuta siempre, con la excepción como argumento.
+- **Generadores.** Un pipeline perezoso usa memoria acotada independientemente de $N$; una sola etapa ansiosa la hace crecer con $N$ y rompe el intercalado. Un generador consumido dos veces está vacío sin dar error.
+- **Texto.** `str` son puntos de código y `bytes` son bytes; normaliza (NFC) antes de comparar, compila las expresiones regulares como cadenas crudas y cuenta con `Counter`.
+- **Decoradores.** `@d` es `f = d(f)`. Usa siempre `functools.wraps`; `lru_cache` cambia tiempo por memoria y exige argumentos hashables.
+- **Tipos.** Python ignora las anotaciones; `mypy` y `pyright` las comprueban sin ejecutar, en todas las ramas. Genéricos, `X | None` con estrechamiento, `Literal` y `Protocol` cubren casi todo el código numérico. Los contenedores mutables son invariantes.
+- **Dataclasses.** `frozen=True`, `slots=True`, `default_factory` y validación en `__post_init__`; se modifican con `replace`. La congelación es superficial: usa campos inmutables.
+- **Formas.** jaxtyping con beartype comprueba en ejecución los ejes con nombre en cada llamada; prueba con tamaños distintos por eje para que las confusiones salten.
+- **Rendimiento.** El intérprete cuesta decenas de nanosegundos por operación; la salida es vectorizar.

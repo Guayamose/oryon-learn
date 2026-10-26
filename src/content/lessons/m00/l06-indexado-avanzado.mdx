@@ -1,0 +1,885 @@
+---
+lesson: m00-l06
+status: revision
+---
+
+import FancyIndexBuilder from '@/widgets/m00/l06/FancyIndexBuilder';
+import GatherLens from '@/widgets/m00/l06/GatherLens';
+import ScatterCollision from '@/widgets/m00/l06/ScatterCollision';
+import TopKSelection from '@/widgets/m00/l06/TopKSelection';
+
+## Motivación: tres problemas que son uno
+
+Tres operaciones que vas a escribir decenas de veces en este curso, aparentemente sin relación:
+
+- **El lookup de embeddings.** La primera capa de tu GPT recibe un lote de identificadores de token, `ids` de forma $B \times T$, y devuelve un vector de dimensión $d$ por token. La «capa» es una tabla $\mat{E} \in \R^{V \times d}$ con una fila por palabra del vocabulario, y la operación entera es `E[ids]`: un array de forma $B \times T \times d$ construido **leyendo filas** de la tabla según unos índices.
+- **El top-k de un modelo de lenguaje.** Para generar texto con muestreo top-k hay que quedarse con los $k$ tokens más probables de entre $V = 50\,000$. Ordenar el vocabulario entero en cada paso de generación es tirar el trabajo: solo hace falta **saber qué índices** quedan arriba, no ordenar los demás.
+- **El histograma de una columna.** Contar cuántas veces aparece cada valor, o sumar un importe por cliente, es **escribir** en un array de contadores en las posiciones que dictan los datos, con muchas escrituras en la misma posición.
+
+Las tres son la misma familia de operaciones: arrays de **índices** que dicen de dónde leer (gather, «recoger»), dónde escribir (scatter, «dispersar») o en qué orden mirar los datos (ordenación indirecta). Ninguna necesita un bucle de Python, y las tres tienen trampas de semántica que producen resultados silenciosamente incorrectos: formas inesperadas, copias donde esperabas vistas, incrementos que se pierden.
+
+```python run title="Tres problemas, una familia"
+import numpy as np
+rng = np.random.default_rng(0)
+
+V, d = 1000, 8                               # vocabulario y dimensión
+E = rng.standard_normal((V, d))              # tabla de embeddings
+ids = np.array([[5, 17, 5], [999, 0, 17]])   # lote de 2 secuencias de 3 tokens
+X = E[ids]                                   # lookup: gather de filas
+print("lookup:", ids.shape, "->", X.shape)
+
+logits = rng.standard_normal(V)
+k = 5
+top = np.argpartition(logits, -k)[-k:]       # los k mayores, sin ordenar
+top = top[np.argsort(logits[top])[::-1]]     # ordenar solo esos k
+print("top-5:", top, np.round(logits[top], 3))
+
+edad = rng.integers(18, 80, size=10_000)
+conteo = np.bincount(edad // 10)             # histograma por décadas: scatter de unos
+print("décadas:", {10 * i: int(c) for i, c in enumerate(conteo) if c})
+```
+
+Esta lección convierte esas tres líneas en algo que dominas: sabrás predecir la forma de cualquier expresión de indexado, cuándo NumPy copia, por qué `a[idx] += 1` es incorrecto con índices repetidos, por qué el top-k cuesta tiempo lineal y cómo se traduce todo a PyTorch. Un convenio antes de empezar: como todo lo que sigue es código, **los índices empiezan en 0 también en las fórmulas**.
+
+## Indexado con arrays de enteros
+
+En <Ref to="m00-l04">la lección del ndarray</Ref> viste el indexado **básico**: enteros y porciones (slices) como `a[1, 2:5, ::2]`. Cada porción selecciona una progresión aritmética en su eje, así que el resultado se describe con un desplazamiento y unos strides nuevos y es una <Ref to="m00.views-vs-copies">vista</Ref> que comparte memoria con `a`. El indexado **avanzado** rompe esa estructura: con un array de índices puedes pedir las posiciones en cualquier orden y repetidas, `a[[3, 0, 3]]`, y eso ya no es una progresión aritmética. NumPy no tiene más remedio que construir un array nuevo.
+
+<Definition title="Indexado avanzado con enteros">
+
+Sea `a` un array de forma $(n_0, \dots, n_{D-1})$ indexado con un objeto por eje. Si al menos uno es un array de enteros, se trata de <Concept id="m00.fancy-indexing">indexado avanzado</Concept> (advanced o fancy indexing), con estas reglas:
+
+1. **Índices avanzados.** Son los arrays de enteros y, cuando hay al menos un array, también los enteros sueltos, que cuentan como arrays de forma $()$. Sea $A$ el conjunto de ejes con índice avanzado e $\mat{I}_k$ el índice del eje $k \in A$.
+2. **Difusión.** Los $\mat{I}_k$ se <Ref to="m00.broadcasting-rules">difunden</Ref> entre sí hasta una forma común $B$. Si no son compatibles, `IndexError`.
+3. **Forma del resultado.** Los ejes con porción conservan su longitud $\ell_k$. Si los ejes de $A$ son **contiguos**, los ejes de $B$ ocupan su lugar; si no, van **al principio**:
+$$
+\text{contiguos: } (\ell_{k})_{k < \min A} \,\Vert\, B \,\Vert\, (\ell_{k})_{k > \max A}, \qquad \text{no contiguos: } B \,\Vert\, (\ell_{k})_{k \notin A},
+$$
+donde $\Vert$ concatena tuplas.
+4. **Valores.** Si $\beta$ recorre $B$ y $\sigma$ recorre las porciones, $\text{res}[\beta, \sigma] = a[\iota_0, \dots, \iota_{D-1}]$ con $\iota_k = \mat{I}_k[\beta]$ (difundido) para $k \in A$ y $\iota_k$ el elemento $\sigma_k$ de la porción en los demás ejes (en el caso contiguo, $\beta$ va en medio de $\sigma$).
+5. **Memoria.** El resultado es siempre una copia.
+
+</Definition>
+
+Las dos primeras reglas son las que hacen potente el mecanismo: los arrays de índices **no se combinan como un producto cartesiano, sino elemento a elemento**, como una cremallera. `a[[0, 2], [1, 3]]` selecciona dos elementos, `a[0, 1]` y `a[2, 3]`, no un bloque de $2 \times 2$. Si quieres el bloque, difunde tú los índices con formas ortogonales, `a[[[0], [2]], [1, 3]]`, o deja que lo haga `np.ix_`.
+
+La regla 3 es la sorprendente. Cuando los índices avanzados están separados por una porción, como en `a[[0, 2], :, [1, 2]]`, no hay un sitio natural para los ejes de $B$: ¿donde estaba el eje 0, o donde estaba el eje 2? NumPy elige no elegir y los pone delante. Compruébalo.
+
+<Figure title="Constructor de índices" interactive caption="El array es `a = np.arange(60).reshape(3, 4, 5)`: cada celda muestra su propio índice plano, así que el valor delata de dónde viene. Elige un índice por eje y observa qué celdas se seleccionan; cada color es una posición de la forma difundida $B$, y el número pequeño indica cuántas veces se lee una celda. Pasa el puntero por el resultado para ver el origen de cada valor. Recorre los ejemplos: el mismo par de índices da $(2, 4)$ o $(3, 2)$ según estén juntos o separados, y un simple `0` en el eje 0 cambia de sitio la dimensión nueva.">
+  <FancyIndexBuilder client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **La forma del resultado la manda $B$**, no los arrays por separado. Con `[[0], [2]]` (forma $(2, 1)$) en el eje 0 y `[0, 1, 2]` (forma $(3,)$) en el eje 2, $B = (2, 3)$ y se seleccionan seis «hilos» de longitud 4, uno por color.
+- **Juntos o separados.** `a[:, [0, 2], [1, 2]]` tiene forma $(3, 2)$: los avanzados son contiguos y $B$ sustituye a los ejes 1 y 2 en su sitio. `a[[0, 2], :, [1, 2]]` tiene forma $(2, 4)$: separados por `:`, $B$ va delante.
+- **Un entero puede ser un índice avanzado.** `a[0, :, [1, 2]]` tiene forma $(2, 4)$ y no $(4, 2)$, que es lo que sale de `a[0][:, [1, 2]]`. Con un array presente, el `0` cuenta como avanzado y está separado del otro por `:`. Es la versión de la regla que más errores produce en código real.
+- **Sin arrays no hay copia.** `a[1, 1:3, ::2]` solo usa índices básicos: es una vista, aunque seleccione celdas salteadas.
+- **Las repeticiones son legítimas al leer.** `a[[2, 0, 2]]` devuelve tres bloques, dos de ellos iguales. Al escribir, como verás, las repeticiones son otra historia.
+
+```python run title="La regla de la forma, comprobada"
+a = np.arange(60).reshape(3, 4, 5)
+casos = {
+    "a[[0, 2], :, [1, 2]]": a[[0, 2], :, [1, 2]],
+    "a[:, [0, 2], [1, 2]]": a[:, [0, 2], [1, 2]],
+    "a[0, :, [1, 2]]": a[0, :, [1, 2]],
+    "a[[[0], [2]], :, [0, 1, 2]]": a[[[0], [2]], :, [0, 1, 2]],
+    "a[np.ix_([0, 2], range(4), [1, 2])]": a[np.ix_([0, 2], range(4), [1, 2])],
+    "a[1, 1:3, ::2]": a[1, 1:3, ::2],
+}
+for expr, r in casos.items():
+    print(f"{expr:38s} forma {str(r.shape):11s} comparte memoria: {np.shares_memory(a, r)}")
+
+# la regla 4, elemento a elemento: res[i, j] = a[I[i], j, J[i]] cuando B va delante
+I, J = np.array([0, 2]), np.array([1, 2])
+res = np.empty((2, 4), dtype=a.dtype)
+for i in range(2):
+    for j in range(4):
+        res[i, j] = a[I[i], j, J[i]]
+print("coincide con la definición:", np.array_equal(res, a[I, :, J]))
+```
+
+<MarginNote label="Diseño">La regla de los índices no adyacentes es una de las decisiones más discutidas de NumPy. La propuesta [NEP 21](https://numpy.org/neps/nep-0021-advanced-indexing.html), hoy aplazada, plantea añadir `arr.oindex` (indexado ortogonal) y `arr.vindex` (vectorizado, siempre con $B$ delante) para hacer explícita la intención.</MarginNote>
+
+### Componer índices y permutaciones
+
+Indexar con un array de enteros es componer funciones. Un array `p` de longitud $m$ con valores en $\{0, \dots, n-1\}$ es una función $p: \{0, \dots, m-1\} \to \{0, \dots, n-1\}$, y `x[p]` es la composición $x \circ p$: la posición $i$ del resultado lee la posición $p(i)$ de `x`. De ahí sale una regla de cálculo que conviene tener interiorizada.
+
+<Theorem label="Proposición" title="Indexar dos veces es componer los índices">
+
+Para un array 1D `x` y arrays de enteros `p` y `q` con valores válidos, `x[p][q]` es igual a `x[p[q]]`. Si además `p` es una permutación de $\{0, \dots, n-1\}$ y `q` cumple `q[p] = arange(n)`, entonces `q` es la permutación inversa: `p[q] = q[p] = arange(n)`.
+
+</Theorem>
+
+<Proof>
+
+Por la regla 4, `x[p][q]` en la posición $i$ vale `x[p][q[i]]` $= x[p[q[i]]]$, que es la posición $i$ de `x[p[q]]`: $(x \circ p) \circ q = x \circ (p \circ q)$. Para la segunda parte, `q[p] = arange(n)` dice que $q \circ p = \operatorname{id}$. Una permutación es biyectiva, así que su inversa por la izquierda es también su inversa por la derecha: $p \circ q = \operatorname{id}$.
+
+</Proof>
+
+La línea `q[p] = np.arange(n)` es la forma idiomática de invertir una permutación en tiempo lineal, y la usarás para calcular rangos más adelante. Ojo: ahí `q[p]` aparece a la **izquierda** de una asignación, y eso no es leer.
+
+```python run title="Composición, inversa y asignación"
+x = np.array([40, 10, 30, 20, 50])
+p = np.argsort(x)                    # permutación que ordena
+print("p =", p, " x[p] =", x[p])
+
+q = np.empty_like(p)
+q[p] = np.arange(len(p))             # inversa: q[p[i]] = i
+print("q =", q, " p[q] =", p[q], " q es el rango de cada elemento")
+
+i, j = np.array([4, 0, 2, 2]), np.array([3, 0, 1])
+print("componer índices:", x[i][j], "==", x[i[j]])
+
+b = x[[0, 1]]
+b[0] = -1                            # modifica la copia, no x
+x[[0, 1]] = -1                       # esto sí escribe en x (__setitem__)
+print("x =", x)
+```
+
+La diferencia entre las dos últimas asignaciones es sintáctica, y por eso engaña. `x[idx]` a la derecha de un `=` llama a `x.__getitem__(idx)`, que devuelve una copia nueva. `x[idx] = v` es otra operación, `x.__setitem__(idx, v)`, que escribe en `x` directamente. En `x[idx][0] = v` se ejecuta primero el `__getitem__` (una copia) y después un `__setitem__` sobre esa copia, que se pierde.
+
+## Máscaras booleanas
+
+El segundo tipo de índice avanzado es un array de booleanos. Responde a preguntas de la forma «¿qué elementos cumplen tal condición?», y es la forma vectorizada del `if`.
+
+<Definition title="Máscara booleana">
+
+Una <Concept id="m00.boolean-masking">máscara booleana</Concept> (boolean mask) es un array `m` de `dtype=bool` cuya forma coincide con los primeros ejes de `a`. Indexar `a[m]` equivale a `a[np.nonzero(m)]`: se sustituye la máscara por un array de enteros por cada eje que cubre, con las coordenadas de los `True` en orden de filas (orden C). Si `m` cubre los $q$ primeros ejes y tiene $c$ valores `True`, `a[m]` tiene forma $(c,) \Vert (n_q, \dots, n_{D-1})$ y es una copia. Como asignación, `a[m] = v` escribe solo en las posiciones marcadas.
+
+</Definition>
+
+Que una máscara sea un índice entero disfrazado tiene dos consecuencias. La primera: **la forma del resultado depende de los datos**, porque $c$ no se conoce hasta evaluar la condición. Es la razón por la que las máscaras son incómodas para los compiladores (JAX exige que las formas se conozcan de antemano) y por la que, dentro de un modelo, se prefiere *enmascarar sin seleccionar*, sustituyendo valores en lugar de quitarlos. La segunda: en un array 2D, `a[m]` con `m` de forma $(n_0, n_1)$ aplana el resultado. Para quedarte con **filas** enteras, la máscara tiene que ser 1D sobre el eje 0: `X[y == 3]` devuelve las filas de la clase 3.
+
+Tres funciones completan la caja de herramientas:
+
+- **`np.nonzero(m)`** devuelve la tupla de arrays de coordenadas de los `True` (y `np.flatnonzero`, los índices planos). `np.argwhere(m)` da lo mismo traspuesto, una fila por elemento.
+- **`np.where(c, x, y)`**, con tres argumentos, elige elemento a elemento entre `x` e `y` según `c`, difundiendo los tres. No selecciona: el resultado tiene la forma difundida y no pierde posiciones.
+- **`np.select(conds, valores, default)`** generaliza `where` a varias regiones: en cada posición toma el valor de la **primera** condición verdadera, o `default` si no hay ninguna.
+
+Las tres operaciones aritméticas sobre máscaras más útiles son triviales una vez que recuerdas que `True` vale 1: `m.sum()` cuenta, `m.mean()` da la fracción y `m.any()` / `m.all()` responden preguntas de existencia. Y las máscaras se combinan con `&`, `|` y `~`, nunca con `and`, `or` y `not`, que intentan convertir el array entero en un único booleano y fallan.
+
+```python run title="Máscaras, where y select"
+x = np.array([-2.0, -0.5, 0.0, 0.5, 1.0, 2.5, np.nan])
+
+m = x > 0
+print("máscara:", m, " cuántos:", m.sum(), " fracción:", round(m.mean(), 3))
+print("x[m] =", x[m], "  np.nonzero(m) =", np.nonzero(m)[0])
+print("NaN > 0:", np.nan > 0, " NaN <= 0:", np.nan <= 0, " -> el NaN no está en ninguna de las dos")
+
+# función por tramos: 0 si x < 0, x² si 0 <= x < 1, 2x − 1 si x >= 1
+f_select = np.select([x < 0, x < 1], [0.0, x**2], default=2 * x - 1)
+f_where = np.where(x < 0, 0.0, np.where(x < 1, x**2, 2 * x - 1))
+print("select:", f_select)
+print("where :", f_where)
+
+# np.where no evita calcular la rama descartada: 1/x se evalúa en TODO x, también en x = 0
+ramas = 1 / x
+print("1/x en x = 0:", ramas[2], " (np.where lo descarta, pero se ha calculado)")
+seguro = np.divide(1.0, x, out=np.zeros_like(x), where=(x != 0))
+print("división solo donde x != 0:", seguro)
+```
+
+Dos detalles de esa salida merecen atención. El `NaN` del final no cumple `x > 0` ni `x <= 0`: cualquier comparación con `NaN` es falsa (salvo `!=`), así que una máscara y su «complementaria» escrita como otra comparación no cubren todo el array. Y las dos versiones de la función por tramos devuelven `nan` en la última posición, porque `np.select` y `np.where` no tienen ninguna rama que lo capture: las condiciones son falsas y el `default` se evalúa en `NaN`. Si los `NaN` son posibles, trátalos explícitamente con `np.isnan`.
+
+<Warning>
+
+**`np.where` evalúa las dos ramas en todo el array.** `np.where(x > 0, np.log(x), 0)` calcula `np.log` también en los negativos y luego descarta el resultado. En NumPy solo produce avisos, pero en un framework con diferenciación automática es un error grave: el gradiente de `torch.where(x > 0, torch.log(x), 0)` respecto a `x` vale `nan` en las posiciones descartadas, porque la regla de la cadena multiplica $0$ por la derivada infinita o indefinida de la rama que no se usa, y $0 \cdot \infty$ es `nan`. La solución es sanear la entrada antes: `torch.log(torch.where(x > 0, x, 1))`.
+
+</Warning>
+
+<Connection>
+
+La **máscara causal** de un transformer es exactamente esto. Las puntuaciones de atención forman una matriz $T \times T$ y el token $t$ no debe ver los posteriores, así que se sustituyen por $-\infty$ las entradas por encima de la diagonal antes de la softmax: `scores.masked_fill(~causal, float("-inf"))` con `causal = torch.tril(torch.ones(T, T, dtype=torch.bool))`. Enmascarar sin seleccionar: la forma no cambia y $e^{-\infty} = 0$ hace el resto. Lo construirás en la <Ref to="m18.causal-mask">atención causal</Ref>.
+
+</Connection>
+
+## Gather y scatter: leer y escribir según índices
+
+El indexado avanzado tiene dos usos tan frecuentes que tienen nombre propio en todos los frameworks.
+
+<Definition title="Gather y scatter-add">
+
+Sea $\vb{x} \in \R^n$ y un array de índices $\iota = (\iota_0, \dots, \iota_{m-1})$ con $\iota_j \in \{0, \dots, n-1\}$, que puede tener repetidos. El <Concept id="m00.gather-scatter">gather y el scatter-add</Concept> asociados a $\iota$ son las aplicaciones
+$$
+\operatorname{gather}_\iota: \R^n \to \R^m,\quad (\operatorname{gather}_\iota \vb{x})_j = x_{\iota_j}; \qquad \operatorname{scatter}_\iota: \R^m \to \R^n,\quad (\operatorname{scatter}_\iota \vb{y})_i = \sum_{j \,:\, \iota_j = i} y_j.
+$$
+Gather **lee** de las posiciones $\iota_j$; scatter-add **suma** cada $y_j$ en la posición $\iota_j$, acumulando cuando varios $j$ apuntan al mismo sitio. Las versiones por filas actúan independientemente en cada fila de una matriz: $\text{out}_{ij} = X_{i,\, \iota_{ij}}$.
+
+</Definition>
+
+En NumPy, el gather 1D es `x[idx]` o `np.take(x, idx)`; con filas de una tabla, `E[ids]` o `np.take(E, ids, axis=0)`. El gather **por filas**, donde cada fila tiene sus propios índices, es `np.take_along_axis(X, idx, axis=1)`, que equivale a indexar con dos arrays difundidos: `X[np.arange(n)[:, None], idx]`. El ejemplo canónico es la entropía cruzada. Con logits $\mat{Z} \in \R^{n \times K}$ y etiquetas $y_i$, la pérdida necesita el logit de la clase correcta de cada ejemplo, $Z_{i, y_i}$: un elemento por fila, en columnas distintas.
+
+```python run title="Gather por filas: la entropía cruzada sin bucles"
+logits = np.array([[2.1, 0.3, -1.0, 4.2, 0.0, 1.5],
+                   [0.5, 3.3, 1.2, -0.4, 2.8, 0.1],
+                   [-1.2, 0.8, 0.6, 1.9, -0.3, 5.0],
+                   [1.4, 1.4, 2.2, 0.7, 3.6, -2.0]])
+y = np.array([3, 1, 5, 2])                       # clase correcta de cada ejemplo
+n = len(y)
+
+pick1 = logits[np.arange(n), y]                  # dos arrays de índices difundidos: (n,) y (n,)
+pick2 = np.take_along_axis(logits, y[:, None], axis=1)[:, 0]
+print("logit correcto:", pick1, np.array_equal(pick1, pick2))
+
+# entropía cruzada media con log-sum-exp estable: mean_i (logsumexp(z_i) − z_{i, y_i})
+mx = logits.max(axis=1, keepdims=True)
+lse = mx[:, 0] + np.log(np.exp(logits - mx).sum(axis=1))
+print("entropía cruzada:", round(np.mean(lse - pick1), 6))
+
+top2 = np.argsort(-logits, axis=1)[:, :2]         # top-2 de cada fila: índices por fila
+print("top-2:", top2.tolist(), " valores:", np.take_along_axis(logits, top2, axis=1).tolist())
+print("np.take, en cambio, cruza todas las filas con todos los índices:", np.take(logits, y, axis=1).shape)
+```
+
+La última línea es la confusión más habitual. `np.take(X, idx, axis=1)` aplica **los mismos** índices a todas las filas, como `X[:, idx]`, y su forma es $n \times \text{len}(idx)$. `take_along_axis` y `torch.gather` usan índices **distintos en cada fila**, y por eso piden que el array de índices tenga tantos ejes como `X`: su forma es la forma de la salida. Es la <Ref to="m07.softmax-cross-entropy">entropía cruzada con softmax</Ref> que implementarás más adelante, y su gradiente esconde una sorpresa que descubrirás en el siguiente interactivo.
+
+<Figure title="Gather por filas y su gradiente" interactive caption="Cada celda de `out` lee `x` en la fila que le corresponde y en la columna que dice `idx`: el índice tiene la forma de la salida, como en `torch.gather`. Pulsa las celdas de `idx` para cambiarlas y pasa el puntero por `out`. Después activa el backward: con $g = \partial L / \partial \text{out}$ igual a unos, el gradiente respecto a `x` cuenta cuántas veces se ha leído cada celda. Elige el ejemplo de índices repetidos y mira qué ocurre en `grad_x`.">
+  <GatherLens client:visible />
+</Figure>
+
+El backward que acabas de ver no es una casualidad del ejemplo: gather y scatter-add son, literalmente, una matriz y su traspuesta.
+
+<Theorem title="El adjunto de gather es scatter-add">
+
+Sea $\mat{P}_\iota \in \{0, 1\}^{m \times n}$ la matriz de selección con $(\mat{P}_\iota)_{ji} = \ind[\iota_j = i]$. Entonces $\operatorname{gather}_\iota \vb{x} = \mat{P}_\iota\vb{x}$ y $\operatorname{scatter}_\iota \vb{y} = \mat{P}_\iota\T\vb{y}$; equivalentemente, para todos $\vb{x} \in \R^n$ e $\vb{y} \in \R^m$,
+$$
+\inner{\operatorname{gather}_\iota \vb{x}}{\vb{y}} = \inner{\vb{x}}{\operatorname{scatter}_\iota \vb{y}}.
+$$
+En consecuencia, si una pérdida $L$ depende de $\vb{x}$ a través de $\vb{z} = \operatorname{gather}_\iota \vb{x}$, su gradiente es $\grad_{\vb{x}} L = \operatorname{scatter}_\iota(\grad_{\vb{z}} L)$.
+
+</Theorem>
+
+La primera parte es una cuenta de una línea que haces tú en el ejercicio guiado. La segunda es la regla de la cadena: la jacobiana de $\vb{x} \mapsto \mat{P}_\iota\vb{x}$ es $\mat{P}_\iota$, y el gradiente se propaga multiplicando por su traspuesta.
+
+<ProofExercise id="adjunto-gather" title="Gather y scatter-add son adjuntos" difficulty={2} statement="Para todo $\vb{x} \in \R^n$, $\vb{y} \in \R^m$ y todo array de índices $\iota$, se cumple $\inner{\operatorname{gather}_\iota \vb{x}}{\vb{y}} = \inner{\vb{x}}{\operatorname{scatter}_\iota \vb{y}}$." setup="Recuerda que $(\operatorname{gather}_\iota \vb{x})_j = x_{\iota_j}$ y que $(\operatorname{scatter}_\iota \vb{y})_i = \sum_{j : \iota_j = i} y_j$." steps={[
+  { prompt: String.raw`Escribe el lado izquierdo como una suma.`, options: [String.raw`$\sum_{j=0}^{m-1} x_{\iota_j}\, y_j$`, String.raw`$\sum_{i=0}^{n-1} x_i\, y_i$`, String.raw`$\sum_{j=0}^{m-1} x_j\, y_{\iota_j}$`], answer: 0, optionNotes: [String.raw`Correcto: el producto escalar en $\R^m$ suma sobre las posiciones $j$ de la salida del gather.`, String.raw`Ni siquiera tiene sentido en general: $\vb{y}$ vive en $\R^m$ y $\vb{x}$ en $\R^n$, con $m \ne n$.`, String.raw`Has aplicado los índices a $\vb{y}$ en lugar de a $\vb{x}$: eso sería otro gather.`] },
+  { prompt: String.raw`¿Cómo reorganizas esa suma?`, options: [String.raw`Agrupando los sumandos según el valor de $\iota_j$: $\sum_{i=0}^{n-1} \sum_{j : \iota_j = i} x_{\iota_j}\, y_j$.`, String.raw`Cambiando $j$ por $\iota_j$ en el índice de la suma, porque $\iota$ es una biyección.`, String.raw`Sacando factor común $\sum_j x_{\iota_j}$, porque no depende de $\vb{y}$.`], answer: 0, optionNotes: [String.raw`Correcto: cada $j$ tiene un único $\iota_j$, así que los conjuntos $\{j : \iota_j = i\}$ forman una partición de $\{0, \dots, m-1\}$ (algunos pueden estar vacíos).`, String.raw`$\iota$ no tiene por qué ser biyectiva: puede repetir valores (es justo el caso interesante) y no tocar algunas posiciones.`, String.raw`El factor $x_{\iota_j}$ depende de $j$, igual que $y_j$: no se puede separar la suma en un producto de sumas.`] },
+  { prompt: String.raw`Dentro de cada grupo, $x_{\iota_j} = x_i$. ¿Qué queda?`, options: [String.raw`$\sum_{i} x_i \sum_{j : \iota_j = i} y_j = \sum_i x_i\,(\operatorname{scatter}_\iota \vb{y})_i = \inner{\vb{x}}{\operatorname{scatter}_\iota \vb{y}}$.`, String.raw`$\sum_i x_i\, y_i$, porque en el grupo $i$ solo queda un sumando.`, String.raw`$\sum_i x_i \max_{j : \iota_j = i} y_j$, porque una posición solo conserva la última escritura.`], answer: 0, optionNotes: ["Correcto: la suma interior es, por definición, el scatter-add.", String.raw`Un grupo puede tener varios $j$ (índices repetidos) o ninguno: es lo que distingue el scatter-add de una permutación.`, String.raw`Eso describe lo que hace por error ` + "`a[idx] = v`" + String.raw` con repetidos (y ni siquiera es un máximo, sino la última escritura). El adjunto suma todas las contribuciones.`] }
+]} conclusion="Por tanto $\operatorname{scatter}_\iota = \operatorname{gather}_\iota\T$. Con índices repetidos, el adjunto acumula: cualquier implementación del backward que asigne en lugar de sumar pierde gradiente." />
+
+## Scatter: escribir cuando los índices chocan
+
+Al leer, los índices repetidos no plantean ningún problema. Al escribir, sí. La expresión natural para «sumar 1 en cada posición de `idx`» es `a[idx] += 1`, y con repetidos es incorrecta. La razón está en cómo Python traduce el operador aumentado:
+
+$$
+\texttt{a[idx] += v} \quad\Longrightarrow\quad \texttt{tmp = a.\_\_getitem\_\_(idx)};\;\; \texttt{tmp = tmp + v};\;\; \texttt{a.\_\_setitem\_\_(idx, tmp)}.
+$$
+
+El `__getitem__` lee **todas** las posiciones a la vez, antes de escribir ninguna. Si la posición 4 aparece tres veces en `idx`, `tmp` contiene tres copias del valor antiguo, las tres se incrementan en 1 por separado y el `__setitem__` escribe tres veces el mismo número en la misma celda. El resultado es una única actualización por posición, la de la última escritura (NumPy ni siquiera garantiza cuál es la última). No es un fallo de NumPy: la operación es correcta, pero no es la que querías.
+
+La operación correcta es **sin búfer**: cada contribución debe leer el valor actual, sumar y escribir antes de que llegue la siguiente. NumPy la ofrece como método `.at` de cualquier ufunc (ver <Ref to="m00.ufuncs-reductions">ufuncs y reducciones</Ref>): `np.add.at(a, idx, v)`, `np.maximum.at(a, idx, v)`, `np.multiply.at(...)`. Y para el caso más frecuente, sumar en un array 1D que empieza en cero, existe una función especializada: `np.bincount(idx, weights=v, minlength=n)`, que cuenta (o suma pesos) por cada valor entero de `idx`.
+
+<Figure title="Colisiones en scatter" interactive caption="Arriba, `a[idx] += v`: primero se lee `tmp = a[idx]` entero, después se suma y al final se escribe en orden; cada escritura en una posición repetida pisa a la anterior, y la tachada es una contribución perdida. Abajo, `np.add.at`: cada contribución lee el valor actual. Pulsa reproducir y compara las dos filas `a`. Después elige «float32» y pulsa varias veces «Otro orden de llegada»: con números en coma flotante, el resultado de una suma acumulada depende del orden, y una GPU no garantiza ninguno.">
+  <ScatterCollision client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Las contribuciones perdidas son exactamente las repeticiones.** Con sumas de 1, `a[idx] += 1` deja un 1 en cada posición tocada, así que pierde `len(idx) − len(np.unique(idx))` incrementos. Con valores distintos, «gana» el último.
+- **`add.at` y `bincount` coinciden siempre**, y con enteros no importa el orden de las contribuciones: la suma de enteros es asociativa y conmutativa.
+- **En coma flotante, el orden importa.** En float32, el espaciado entre números representables cerca de $10^8$ es 8, así que $10^8 + 1 = 10^8$. Sumar los unos antes o después del $10^8$, o antes o después del $-10^8$, cambia el resultado entre 1 y 3.
+
+El último punto es la raíz de un fenómeno que encontrarás al entrenar en GPU. `scatter_add_` y `index_add_` de PyTorch en CUDA se implementan con **sumas atómicas**: miles de hilos suman a la vez en la misma posición de memoria y el hardware las serializa en un orden que depende de la planificación. Cada ejecución puede sumar en otro orden y dar un resultado distinto en los últimos bits. Es una de las fuentes del <Ref to="m00.gpu-nondeterminism">no determinismo en GPU</Ref>, y lo medirás en la sección de PyTorch.
+
+```python run title="a[idx] += 1 frente a add.at y bincount"
+a = np.zeros(6)
+idx = np.array([4, 1, 4, 0, 4, 1])
+a[idx] += 1
+print("a[idx] += 1      ->", a)
+a = np.zeros(6)
+np.add.at(a, idx, 1)
+print("np.add.at        ->", a)
+print("np.bincount      ->", np.bincount(idx, minlength=6))
+w = np.array([1.0, 2, 3, 4, 5, 6])
+print("con pesos        ->", np.bincount(idx, weights=w, minlength=6))
+b = np.zeros(6)
+b[idx] = w
+print("b[idx] = w       ->", b, " (NumPy no garantiza qué escritura gana)")
+
+# en 2D: sumar filas con repetición, el backward de una capa de embedding
+G = np.zeros((4, 3))
+np.add.at(G, [2, 0, 2], np.ones((3, 3)))
+print(G)
+```
+
+`bincount` es más restrictivo que `add.at` (solo 1D, índices no negativos, resultado nuevo en `float64` o entero) y a cambio es más rápido: es un único bucle en C sin la maquinaria general de las ufuncs. Midámoslo contra un bucle de Python sobre medio millón de contribuciones:
+
+```python run title="Cuánto cuesta un scatter"
+import time
+rng = np.random.default_rng(1)
+m, n = 500_000, 1000
+idx = rng.integers(0, n, size=m)
+w = rng.standard_normal(m)
+
+def bucle(idx, w, n):
+    out = [0.0] * n
+    for i, v in zip(idx.tolist(), w.tolist()):
+        out[i] += v
+    return np.array(out)
+
+def con_add_at(idx, w, n):
+    out = np.zeros(n)
+    np.add.at(out, idx, w)
+    return out
+
+def medir(f, *args, rep=3):
+    best = float("inf")
+    for _ in range(rep):
+        t = time.perf_counter(); r = f(*args); best = min(best, time.perf_counter() - t)
+    return r, best
+
+r1, t1 = medir(bucle, idx, w, n)
+r2, t2 = medir(con_add_at, idx, w, n)
+r3, t3 = medir(lambda i, v, k: np.bincount(i, weights=v, minlength=k), idx, w, n)
+for nombre, t in [("bucle de Python", t1), ("np.add.at", t2), ("np.bincount", t3)]:
+    print(f"{nombre:16s} {t * 1e3:7.1f} ms   ({t1 / t:5.1f}x frente al bucle)")
+print("iguales:", np.allclose(r1, r2), np.allclose(r1, r3))
+```
+
+El bucle de Python es decenas de veces más lento que cualquiera de las dos versiones vectorizadas, y `bincount` gana a `add.at`. Durante años `np.add.at` fue notoriamente lento; desde [NumPy 1.25](https://numpy.org/doc/stable/release/1.25.0-notes.html) tiene bucles indexados específicos que lo aceleran hasta 60 veces en los casos sencillos (operandos alineados y sin conversión de tipo), pero `bincount` sigue siendo la opción para sumar en 1D.
+
+La comprobación numérica del teorema de adjunción cierra la sección. La matriz de selección explícita es útil para razonar y para probar, nunca para calcular: tiene $m \times n$ entradas para guardar $m$ números.
+
+```python run title="Gather y scatter-add son una matriz y su traspuesta"
+rng = np.random.default_rng(2)
+n, d, B, k = 7, 3, 5, 2
+x = rng.standard_normal((n, d))
+idx = rng.integers(0, n, size=(B, k))          # con repetidos, casi seguro
+y = rng.standard_normal((B, k, d))
+
+gx = x[idx]                                    # gather de filas: (B, k, d)
+sy = np.zeros_like(x)
+np.add.at(sy, idx, y)                          # scatter-add de filas: (n, d)
+print("<G x, y> =", np.sum(gx * y))
+print("<x, S y> =", np.sum(x * sy))
+
+S = np.zeros((B * k, n))
+S[np.arange(B * k), idx.ravel()] = 1           # matriz de selección P
+print("P x es el gather:", np.allclose(S @ x, gx.reshape(-1, d)))
+print("Pᵀ y es el scatter-add:", np.allclose(S.T @ y.reshape(-1, d), sy))
+```
+
+<Connection>
+
+El **message passing** de una red neuronal de grafos es un gather seguido de un scatter: cada arista $(u, v)$ lee el estado de su nodo origen, `h[src]`, calcula un mensaje y lo suma en su nodo destino, `index_add_(0, dst, mensajes)`. Por el teorema, el backward de una capa es otra pasada de gather y scatter con los papeles cambiados. Lo verás en las <Ref to="m25.scatter-gather-ops">operaciones scatter y gather de las GNN</Ref>.
+
+</Connection>
+
+## Ordenación indirecta
+
+Ordenar un array devuelve los valores ordenados y olvida de dónde venía cada uno. Casi siempre interesa lo contrario: **qué permutación** ordena los datos, para aplicarla a otros arrays (ordenar las filas de una tabla por una columna) o para saber qué posición ocupa cada elemento.
+
+<Definition title="Ordenación indirecta">
+
+La <Concept id="m00.indirect-sorting">ordenación indirecta</Concept> (indirect sorting) de un array `x` de longitud $n$ es una permutación $p$ de $\{0, \dots, n-1\}$ tal que $x_{p_0} \le x_{p_1} \le \dots \le x_{p_{n-1}}$, es decir, `x[p]` está ordenado; en NumPy, `p = np.argsort(x)`. Es **estable** si los elementos iguales conservan su orden relativo: $x_{p_i} = x_{p_j}$ con $i < j$ implica $p_i < p_j$. El **rango** de cada elemento es la permutación inversa, $r_{p_i} = i$.
+
+</Definition>
+
+Cuando hay empates, varias permutaciones ordenan `x`, y solo una de ellas es estable. `np.argsort` usa por defecto `kind="quicksort"`, que en realidad es introsort, rápido y **no estable**; según la plataforma y el tamaño del array, a veces lo parece, lo que hace el error más traicionero. Con `kind="stable"` NumPy usa timsort o radix sort, que sí lo son (la <Ref to="m08.sort-stability">estabilidad</Ref> se estudia a fondo en el módulo de algoritmos). Importa cuando el orden de los empates tiene significado: ordenar por una clave secundaria, desempatar rangos por orden de llegada o reproducir un resultado exacto.
+
+```python run title="argsort estable, rangos y varias claves"
+v = np.array([3, 1, 3, 1, 2, 3, 1, 2])
+print("estable:", np.argsort(v, kind="stable"))
+print("        ", np.argsort(-v, kind="stable"), "(descendente estable: negar, no invertir)")
+print("¡ojo!   ", np.argsort(v, kind="stable")[::-1], "(invertir rompe el orden de los empates)")
+
+r = np.empty_like(v)
+r[np.argsort(v, kind="stable")] = np.arange(len(v))
+print("rangos:", r, " (los empates se desempatan por posición)")
+
+# ordenar por dos claves: lexsort ordena por la ÚLTIMA clave y desempata con las anteriores
+apellido = np.array(["ruiz", "gil", "ruiz", "gil", "paz"])
+edad = np.array([40, 35, 22, 35, 51])
+orden = np.lexsort((edad, apellido))           # por apellido y, a igualdad, por edad
+print([f"{apellido[i]} {edad[i]}" for i in orden])
+```
+
+### Top-k en tiempo lineal: argpartition
+
+Para quedarte con los $k$ mayores no necesitas el orden de los demás. `np.argpartition(x, kth)` devuelve una permutación $p$ con una garantía mucho más débil que la de `argsort`: el elemento en la posición `kth` de `x[p]` es el que estaría ahí si se ordenara todo, los anteriores son menores o iguales y los posteriores, mayores o iguales, sin ningún orden entre ellos. Con `kth = -k`, los $k$ últimos índices de $p$ son los del top-k. Si además los quieres ordenados, ordenas solo esos $k$: `top[np.argsort(-x[top])]`, que cuesta $\bigO(k \log k)$.
+
+El algoritmo detrás es la **selección rápida** (quickselect, <Ref to="m08.quickselect">en el módulo de algoritmos</Ref>). Usa la misma partición que quicksort: se elige un pivote, se colocan a un lado los mayores y al otro los menores, y el pivote queda en su posición definitiva. Quicksort sigue particionando **los dos** lados. Quickselect mira dónde ha caído el pivote respecto a la frontera $k$ y sigue solo por **el lado que la contiene**; el otro ya está decidido.
+
+<Figure title="Top-k sin ordenarlo todo" interactive caption="Los dos carriles aplican las mismas particiones con pivote aleatorio a los mismos datos: tras cada partición, el pivote (naranja) queda en su sitio definitivo, con los mayores (verde) a su izquierda y los menores (azul) a su derecha. El estado inicial es el final: pulsa reproducir para verlo paso a paso. Quicksort continúa por los dos lados; quickselect descarta el que no contiene la frontera $k$ (línea discontinua) y termina cuando un pivote cae justo en ella. Compara las comparaciones acumuladas de los dos carriles. Cambia $k$: ordenar no depende de $k$, seleccionar apenas. La última lectura repite el experimento con el vocabulario de un modelo de lenguaje.">
+  <TopKSelection client:visible />
+</Figure>
+
+Lo que deberías haber visto: quickselect termina en un puñado de particiones, cada una sobre un rango que encoge más o menos geométricamente, mientras quicksort necesita del orden de $n$ particiones. Con $n = 50\,000$ y $k = 50$, el valor esperado es de unas $9.4 \times 10^5$ comparaciones para ordenar y de unas $1.0 \times 10^5$ para seleccionar. El teorema siguiente explica por qué la selección es lineal para cualquier $k$.
+
+<Theorem title="Quickselect es lineal en esperanza">
+
+Si en cada paso el pivote se elige uniformemente al azar dentro del rango vivo, el número esperado de comparaciones que hace quickselect para encontrar el $k$-ésimo mayor de $n$ elementos distintos es menor que $8n$, para cualquier $k$.
+
+</Theorem>
+
+<Proof>
+
+Particionar un rango de $s$ elementos cuesta $s - 1 < s$ comparaciones. Agrupa la ejecución en **fases**: la fase $j \ge 0$ son los pasos en los que el tamaño $s$ del rango vivo cumple $(3/4)^{j+1} n < s \le (3/4)^j n$. Cada paso de la fase $j$ cuesta menos de $(3/4)^j n$ comparaciones.
+
+Llama **central** a un pivote que cae entre el cuartil inferior y el superior del rango vivo. Al menos la mitad de los elementos lo son, así que cada pivote es central con probabilidad al menos $1/2$, independientemente de lo ocurrido antes. Si el pivote es central, cada lado tiene como mucho $3s/4$ elementos, el rango vivo pasa a medir como mucho $3s/4$ y la fase actual termina. El número de pasos de una fase está dominado, por tanto, por una variable geométrica de parámetro $1/2$, cuya media es 2. Sumando sobre las fases,
+$$
+\E[\text{comparaciones}] < \sum_{j \ge 0} 2 \left(\tfrac{3}{4}\right)^j n = 2n \cdot \frac{1}{1 - 3/4} = 8n.
+$$
+
+</Proof>
+
+La cota es holgada. Para $k = 1$ (el máximo) el valor exacto se obtiene de una recurrencia. Si el pivote resulta ser el $r$-ésimo mayor, con $r$ uniforme en $\{1, \dots, n\}$: para $r = 1$ el algoritmo termina, y para $r > 1$ sigue con los $r - 1$ elementos mayores que el pivote. Llamando $C(n)$ al número esperado de comparaciones, con $C(1) = 0$, intenta predecir cada paso:
+
+<Derivation steps={[
+  { tex: String.raw`C(n) = (n - 1) + \frac{1}{n}\sum_{m=1}^{n-1} C(m)`, note: String.raw`La primera partición cuesta $n - 1$; con probabilidad $1/n$ sigue por un rango de tamaño $m = r - 1$, para cada $m = 1, \dots, n-1$ (y con $r = 1$ no sigue).` },
+  { tex: String.raw`n\,C(n) - (n-1)\,C(n-1) = 2(n-1) + C(n-1)`, note: String.raw`Multiplica por $n$, escribe la misma igualdad para $n - 1$ y réstalas: la suma desaparece salvo su último término, y $n(n-1) - (n-1)(n-2) = 2(n-1)$.` },
+  { tex: String.raw`C(n) = C(n-1) + 2 - \frac{2}{n}`, note: String.raw`Despeja: $n\,C(n) = n\,C(n-1) + 2(n-1)$ y divide entre $n$.` },
+  { tex: String.raw`C(n) = \sum_{m=2}^{n}\Big(2 - \frac{2}{m}\Big) = 2(n - 1) - 2(H_n - 1) = 2(n - H_n)`, note: String.raw`Telescópica con $C(1) = 0$, donde $H_n = \sum_{m=1}^{n} 1/m \approx \ln n + 0.577$ es el número armónico.` }
+]} />
+
+Resolviendo la recurrencia general se llega a la fórmula exacta para cualquier $k$, que el interactivo usa como «esperado»: $C(n, k) = 2\big[(n+1)H_n - (n+3-k)H_{n+1-k} - (k+2)H_k + n + 3\big]$. Va de $2n$ para $k$ extremo a unos $2(1 + \ln 2)\,n \approx 3.39\,n$ para la mediana. Quicksort, en cambio, hace en esperanza $2(n+1)H_n - 4n \approx 2n\ln n$ comparaciones, un factor $\ln n$ más. NumPy no usa el quickselect puro sino **introselect**: quickselect con un respaldo, la mediana de medianas, que entra en juego si detecta demasiadas particiones malas y garantiza tiempo lineal también en el peor caso.
+
+```python run title="argpartition, searchsorted y muestreo por la inversa"
+rng = np.random.default_rng(3)
+x = rng.standard_normal(1_000)
+k = 10
+part = np.argpartition(x, -k)
+print("¿los k últimos son los k mayores?", set(part[-k:]) == set(np.argsort(x)[-k:]))
+print("frontera en su sitio:", x[part[-k]] == np.sort(x)[-k])
+print("a la izquierda, todo <= frontera:", np.all(x[part[:-k]] <= x[part[-k]]))
+
+# searchsorted: búsqueda binaria de la posición de inserción en un array ORDENADO
+bordes = np.array([0, 18, 30, 45, 65])
+edades = np.array([5, 18, 29, 30, 64, 65, 90])
+print("tramo (side='right') :", np.searchsorted(bordes, edades, side="right") - 1)
+print("np.digitize          :", np.digitize(edades, bordes) - 1)
+
+# muestreo de una distribución discreta: buscar u ~ U(0, 1) en la función de distribución
+p = np.array([0.5, 0.2, 0.2, 0.1])
+cdf = np.cumsum(p)
+u = rng.random(100_000)
+muestras = np.searchsorted(cdf, u, side="right")
+print("frecuencias:", np.bincount(muestras, minlength=4) / len(u))
+```
+
+La tercera herramienta de esta sección, `np.searchsorted(a, v, side)`, hace una búsqueda binaria vectorizada: para cada valor de `v` devuelve la posición en la que habría que insertarlo en el array **ordenado** `a` para que siga ordenado, con `side="left"` antes de los iguales y `side="right"` después, en $\bigO(\log n)$ por consulta. Sirve para asignar cada dato a su tramo (es lo que hace `np.digitize`), para contar cuántos elementos hay en un intervalo, `searchsorted(a, hi, "right") - searchsorted(a, lo, "left")`, y para muestrear: si $u \sim \Unif(0, 1)$, la posición de $u$ en la función de distribución acumulada es una muestra de la distribución. Es el <Ref to="m09.inverse-transform-sampling">método de la inversa</Ref>, y es lo que hace por dentro cualquier `random.choice` con probabilidades.
+
+<Connection>
+
+El **muestreo top-k y top-p** de un modelo de lenguaje combina las tres herramientas: `argpartition` o `topk` para quedarse con los candidatos, una máscara que pone a $-\infty$ los logits descartados y `searchsorted` sobre la distribución acumulada para muestrear. Lo implementarás en el <Ref to="m21.top-k-sampling">muestreo top-k</Ref>. Y el enrutado de un mixture of experts, que manda cada token a sus $k$ expertos más afines, es un top-k por filas seguido de un scatter de tokens a expertos: el <Ref to="m18.top-k-routing">enrutado top-k</Ref>.
+
+</Connection>
+
+## Laboratorio: groupby desde cero
+
+La agregación por grupos (sumar los importes de cada cliente, contar los eventos de cada usuario, promediar por categoría) es la operación central del análisis de datos tabulares. pandas la ofrece como `groupby`, pero por debajo es un patrón que ya tienes completo:
+
+1. **Factorizar las claves.** `np.unique(claves, return_inverse=True)` devuelve los grupos distintos ordenados y, para cada fila, el **código** de su grupo, un entero en $\{0, \dots, G-1\}$. Es imprescindible porque `bincount` necesita índices pequeños y no negativos, y las claves reales son identificadores arbitrarios, cadenas o enteros enormes.
+2. **Dispersar.** `bincount(cod)` da los tamaños; `bincount(cod, weights=valores)`, las sumas; su cociente, las medias. Para el máximo no hay `bincount`, pero sí `np.maximum.at`.
+3. **Alternativa por ordenación.** Si ordenas las filas por clave, cada grupo es un tramo contiguo, y `np.add.reduceat(v, inicios)` reduce cada tramo de una vez.
+
+```python run title="groupby con unique, bincount y reduceat"
+rng = np.random.default_rng(4)
+n = 150_000
+clientes = rng.choice(10**9, size=5_000, replace=False)       # identificadores arbitrarios
+cliente = clientes[rng.integers(0, len(clientes), size=n)]
+importe = np.round(rng.gamma(2.0, 25.0, size=n), 2)
+
+def groupby_bincount(claves, valores):
+    grupos, cod = np.unique(claves, return_inverse=True)       # factorizar
+    G = len(grupos)
+    cuenta = np.bincount(cod, minlength=G)                      # scatter de unos
+    suma = np.bincount(cod, weights=valores, minlength=G)       # scatter de valores
+    maximo = np.full(G, -np.inf)
+    np.maximum.at(maximo, cod, valores)                         # scatter con otra ufunc
+    return grupos, cuenta, suma, suma / cuenta, maximo
+
+def groupby_reduceat(claves, valores):
+    orden = np.argsort(claves, kind="stable")
+    k, v = claves[orden], valores[orden]
+    inicio = np.flatnonzero(np.r_[True, k[1:] != k[:-1]])       # donde empieza cada grupo
+    cuenta = np.diff(np.r_[inicio, len(k)])
+    suma = np.add.reduceat(v, inicio)
+    return k[inicio], cuenta, suma, suma / cuenta, np.maximum.reduceat(v, inicio)
+
+g, cnt, s, mu, mx = groupby_bincount(cliente, importe)
+print(f"{len(g)} grupos; el primero, {g[0]}: {cnt[0]} filas, suma {s[0]:.2f}, media {mu[0]:.2f}, máximo {mx[0]:.2f}")
+print("las dos versiones coinciden:", all(np.allclose(a, b) for a, b in zip(groupby_bincount(cliente, importe), groupby_reduceat(cliente, importe))))
+```
+
+Ahora la verificación contra pandas, que es la implementación de referencia, y la comparación de tiempos con la versión que escribiría alguien sin NumPy, un diccionario:
+
+```python run title="Verificación contra pandas y tiempos"
+import pandas as pd
+
+ref = pd.DataFrame({"c": cliente, "x": importe}).groupby("c")["x"].agg(["count", "sum", "mean", "max"])
+for f in (groupby_bincount, groupby_reduceat):
+    g, cnt, s, mu, mx = f(cliente, importe)
+    ok = (np.array_equal(g, ref.index.to_numpy()) and np.array_equal(cnt, ref["count"].to_numpy())
+          and np.allclose(s, ref["sum"]) and np.allclose(mu, ref["mean"]) and np.array_equal(mx, ref["max"].to_numpy()))
+    print(f"{f.__name__:18s} coincide con pandas: {ok}")
+
+def groupby_dict(claves, valores):
+    acc = {}
+    for c, v in zip(claves.tolist(), valores.tolist()):
+        e = acc.get(c)
+        if e is None:
+            acc[c] = [1, v, v]
+        else:
+            e[0] += 1; e[1] += v
+            if v > e[2]: e[2] = v
+    return acc
+
+_, cod = np.unique(cliente, return_inverse=True)
+for nombre, f in [("diccionario", groupby_dict),
+                  ("unique + bincount", groupby_bincount),
+                  ("argsort + reduceat", groupby_reduceat),
+                  ("solo bincount (con códigos)", lambda c, x: np.bincount(cod, weights=x)),
+                  ("pandas", lambda c, x: pd.DataFrame({"c": c, "x": x}).groupby("c")["x"].agg(["count", "sum", "mean", "max"]))]:
+    _, t = medir(f, cliente, importe)
+    print(f"{nombre:28s} {t * 1e3:7.1f} ms")
+```
+
+La lectura de los tiempos tiene matices. Las dos versiones de NumPy le ganan al diccionario, pero pandas les gana a ellas, y la línea «solo bincount» explica por qué: el scatter cuesta muy poco; lo caro es **factorizar**. `np.unique` factoriza ordenando, en $\bigO(n \log n)$, mientras que pandas factoriza con una tabla hash, en $\bigO(n)$ esperado. Si tus claves ya son códigos pequeños (los ids de token de un vocabulario, el índice de un nodo, una categoría codificada), te ahorras ese paso y `bincount` es imbatible. Volverás a este patrón con todas sus variantes en <Ref to="m00.split-apply-combine">split-apply-combine</Ref>.
+
+## Laboratorio: embeddings, vecinos y gradientes dispersos
+
+El segundo laboratorio reúne toda la lección en la primera capa de un modelo de lenguaje. Construimos una tabla de embeddings con tres «casi sinónimos» del token 7 (sus filas son la del 7 más un poco de ruido), hacemos el lookup de un lote y buscamos los vecinos más cercanos por similitud coseno contra **todo** el vocabulario, con un top-k por filas.
+
+```python run title="Lookup y vecinos por similitud coseno"
+rng = np.random.default_rng(5)
+V, d = 5_000, 32
+E = rng.standard_normal((V, d)).astype(np.float32)
+E[[100, 200, 300]] = E[7] + 0.3 * rng.standard_normal((3, d)).astype(np.float32)   # tres casi sinónimos del 7
+
+ids = np.array([[7, 42, 7, 999],
+                [3, 7, 100, 0]])
+X = E[ids]                                     # lookup: (B, T) -> (B, T, d)
+print("lookup:", ids.shape, "->", X.shape, X.dtype)
+
+def vecinos(E, consultas, k):
+    En = E / np.linalg.norm(E, axis=1, keepdims=True)
+    S = En[consultas] @ En.T                                   # coseno contra todo el vocabulario: (q, V)
+    top = np.argpartition(-S, k - 1, axis=1)[:, :k]            # top-k por filas, sin ordenar
+    s_top = np.take_along_axis(S, top, axis=1)
+    orden = np.argsort(-s_top, axis=1, kind="stable")          # ordenar solo k por fila
+    return np.take_along_axis(top, orden, axis=1), np.take_along_axis(s_top, orden, axis=1)
+
+idx, sim = vecinos(E, np.array([7, 42]), k=5)
+print("vecinos de 7: ", idx[0], np.round(sim[0], 3))
+print("vecinos de 42:", idx[1], np.round(sim[1], 3))
+```
+
+El token 7 encuentra a sus tres sinónimos con similitudes en torno a $0.94$, y después el vecino «genuino» más cercano, con unos $0.6$. Ese valor no es casualidad: el coseno entre vectores gaussianos independientes de dimensión $d = 32$ tiene desviación típica de aproximadamente $1/\sqrt{d} \approx 0.18$, y el máximo de 5000 de ellos queda unas tres o cuatro desviaciones por encima de cero. Es lo que verás en un espacio de embeddings sin entrenar.
+
+Ahora el backward. Si la pérdida depende de la tabla solo a través de `X = E[ids]`, el teorema de adjunción dice que $\partial L / \partial \mat{E}$ es el scatter-add de $\partial L / \partial \mat{X}$ sobre las filas `ids`. Lo comprobamos contra la formulación densa, en la que el lookup es un producto por una matriz de one-hot $\mat{O}$ de forma $BT \times V$, $\mat{X} = \mat{O}\mat{E}$, y por tanto $\partial L/\partial \mat{E} = \mat{O}\T\, \partial L/\partial \mat{X}$:
+
+```python run title="El gradiente de una capa de embedding"
+dX = rng.standard_normal(X.shape).astype(np.float32)   # gradiente que llega de las capas superiores
+
+dE = np.zeros_like(E)
+np.add.at(dE, ids, dX)                                   # scatter-add de filas
+
+O = np.zeros((ids.size, V), dtype=np.float32)            # one-hot de los ids: (B·T, V)
+O[np.arange(ids.size), ids.ravel()] = 1
+dE_densa = O.T @ dX.reshape(-1, d)
+print("add.at == Oᵀ dX:", np.allclose(dE, dE_densa, atol=1e-5))
+print("filas con gradiente:", np.flatnonzero(np.any(dE != 0, axis=1)), "de", V)
+
+dE_mal = np.zeros_like(E)
+dE_mal[ids] += dX                                        # el error clásico
+err = np.abs(dE_mal - dE).max(axis=1)
+print("error de dE[ids] += dX en las filas 7 y 42:", err[[7, 42]])
+
+# actualización dispersa: solo se tocan las filas presentes en el lote
+lr = 0.1
+filas, cod = np.unique(ids, return_inverse=True)
+G = np.zeros((len(filas), d), dtype=np.float32)
+np.add.at(G, cod.ravel(), dX.reshape(-1, d))
+E_nueva = E.copy()
+E_nueva[filas] -= lr * G                                 # aquí sí vale: filas no tiene repetidos
+print("actualización dispersa == densa:", np.allclose(E_nueva, E - lr * dE, atol=1e-6))
+```
+
+Tres observaciones. El gradiente solo es distinto de cero en **6 filas de 5000**: es disperso, y por eso los frameworks ofrecen gradientes dispersos para embeddings (`nn.Embedding(sparse=True)` en PyTorch) y optimizadores que solo actualizan las filas tocadas. El token 7 aparece tres veces en el lote y `dE[ids] += dX` se queda con una sola de sus contribuciones: el error en su fila es grande, mientras que la fila 42, que aparece una vez, sale bien. Y la actualización final usa una asignación con índices avanzados, que es correcta porque `np.unique` garantiza que `filas` no tiene repetidos: la regla no es «nunca uses `a[idx] -=`», sino «nunca con índices repetidos». Es lo que hace la <Ref to="m18.token-embedding-layer">capa de embedding de tokens</Ref> de tu GPT, y la <Ref to="m17.embedding-lookup">búsqueda en una tabla de embeddings</Ref> en general.
+
+## La versión de PyTorch
+
+Todo lo anterior existe en PyTorch con nombres propios. La traducción es casi literal, salvo en un punto: las funciones `gather` y `scatter` de PyTorch siguen la semántica de `take_along_axis` (índice con la forma de la salida, del mismo número de ejes que la entrada), no la de `np.take`.
+
+| NumPy | PyTorch | Nota |
+|---|---|---|
+| `x[idx]`, `np.take(x, idx, axis)` | `x[idx]`, `torch.index_select(x, dim, idx)` | `index_select` exige `idx` 1D |
+| `np.take_along_axis(x, idx, axis)` | `torch.gather(x, dim, idx)` | `idx` tiene la forma de la salida |
+| `np.put_along_axis(x, idx, v, axis)` | `x.scatter_(dim, idx, v)` | con repetidos, el resultado no está definido |
+| `np.add.at(x, idx, v)` | `x.index_add_(0, idx, v)`, `x.scatter_add_(dim, idx, v)` | `x.index_put_((idx,), v, accumulate=True)` también |
+| `np.bincount(idx, weights, minlength)` | `torch.bincount(idx, weights, minlength)` | |
+| `np.where(m, x, y)`, `x[m] = v` | `torch.where(m, x, y)`, `x.masked_fill(m, v)` | `m` se difunde con `x`; no cambia la forma |
+| `np.argsort(x, kind="stable")` | `torch.argsort(x, stable=True)` | |
+| `argpartition` + `take_along_axis` | `torch.topk(x, k, dim)` | devuelve valores e índices, ordenados |
+| `np.searchsorted(a, v, side)` | `torch.searchsorted(a, v, right=...)` | |
+
+Y el mismo error con otro nombre: en PyTorch, `x[idx] += 1` también se traduce a un `index_put_` sin acumulación y pierde las repeticiones. La celda siguiente comprueba la tabla y mide el no determinismo de `scatter_add_` en la GPU del laboratorio; necesita PyTorch, así que se ejecuta en local.
+
+```python run runtime=local title="Equivalencias y no determinismo en GPU"
+import numpy as np
+import torch
+
+rng = np.random.default_rng(0)
+x_np = rng.standard_normal((4, 6)).astype(np.float32)
+idx_np = np.argsort(-x_np, axis=1)[:, :2]
+x, idx = torch.from_numpy(x_np), torch.from_numpy(idx_np)
+
+ids = torch.tensor([4, 1, 4, 0, 4, 1])
+a = torch.zeros(6)
+a[ids] += 1                                                  # el mismo error que en NumPy
+comprobaciones = {
+    "gather == take_along_axis": np.allclose(torch.gather(x, 1, idx).numpy(), np.take_along_axis(x_np, idx_np, axis=1)),
+    "topk == argsort[:k]": torch.equal(torch.topk(x, 2, dim=1).indices, idx),
+    "index_select == take": np.allclose(torch.index_select(x, 1, torch.tensor([0, 5])).numpy(), np.take(x_np, [0, 5], axis=1)),
+    "masked_fill == where": np.allclose(x.masked_fill(x < 0, 0).numpy(), np.where(x_np < 0, 0, x_np)),
+    "scatter_add_ == add.at": torch.equal(torch.zeros(6).scatter_add_(0, ids, torch.ones(6)), torch.tensor([1., 2, 0, 0, 3, 0])),
+    "index_add_ == add.at": torch.equal(torch.zeros(6).index_add_(0, ids, torch.ones(6)), torch.tensor([1., 2, 0, 0, 3, 0])),
+    "x[ids] += 1 pierde repetidos": torch.equal(a, torch.tensor([1., 1, 0, 0, 1, 0])),
+}
+for nombre, ok in comprobaciones.items():
+    print(f"{nombre:30s} {ok}")
+
+if torch.cuda.is_available():
+    g = torch.Generator(device="cuda").manual_seed(0)
+    dst = torch.randint(0, 10, (1_000_000,), device="cuda", generator=g)
+    w = torch.randn(1_000_000, device="cuda", generator=g)
+    def cinco():
+        return [torch.zeros(10, device="cuda").scatter_add_(0, dst, w) for _ in range(5)]
+    r = cinco()
+    print("\nscatter_add_ en CUDA, ¿idénticas bit a bit?", [torch.equal(r[0], ri) for ri in r])
+    print("diferencia máxima entre ejecuciones:", max((r[0] - ri).abs().max().item() for ri in r))
+    torch.use_deterministic_algorithms(True)
+    r = cinco()
+    print("con use_deterministic_algorithms(True):", [torch.equal(r[0], ri) for ri in r])
+    torch.use_deterministic_algorithms(False)
+```
+
+Con un millón de contribuciones sobre diez posiciones, las sumas atómicas casi siempre dan resultados que difieren en la tercera o cuarta cifra decimal entre ejecuciones (cada posición suma unos $10^5$ números, con un valor del orden de $10^2$ y un error relativo del orden de $10^{-5}$). Con `torch.use_deterministic_algorithms(True)`, PyTorch cambia a una implementación determinista, más lenta. No todas las operaciones la tienen: `torch.bincount` con pesos en CUDA, por ejemplo, lanza un error en modo determinista. Cuándo vale la pena pagar ese precio lo decidirás en la lección de <Ref to="m00.gpu-nondeterminism">no determinismo en GPU</Ref>.
+
+## Errores típicos
+
+<Warning>
+
+**Esperar una vista del indexado avanzado.** `a[idx]` y `a[mask]` siempre copian, así que `a[idx][0] = v` y `b = a[mask]; b[:] = 0` no modifican `a`. Escribe en una sola expresión, `a[idx[0]] = v` o `a[mask] = 0`, que llama a `__setitem__` sobre el propio `a`. Y la copia cuesta memoria: `E[ids]` con un lote grande materializa un tensor $B \times T \times d$ nuevo.
+
+</Warning>
+
+<Warning>
+
+**`a[idx] += v` con índices repetidos.** Aplica una sola actualización por posición. Usa `np.add.at(a, idx, v)`, `np.bincount` o, en PyTorch, `index_add_` o `scatter_add_`. Lo mismo vale para `-=`, `*=` y compañía, y para el backward de cualquier gather que escribas a mano.
+
+</Warning>
+
+<Warning>
+
+**Contar con la estabilidad de `argsort` por defecto.** `np.argsort` y `np.sort` usan por defecto un algoritmo no estable. Si el orden de los empates importa (claves secundarias, rangos, reproducibilidad exacta), pide `kind="stable"`. Y para el orden descendente estable, ordena `-x` (o usa `lexsort`), no inviertas el resultado ascendente: invertir pone los empates al revés.
+
+</Warning>
+
+<Warning>
+
+**Máscaras con NaN.** Toda comparación con `NaN` es falsa, así que `x[x > 0]` y `x[x <= 0]` no reparten el array: los `NaN` desaparecen de los dos. Y `np.argsort` coloca los `NaN` al final, de modo que un top-k por `argpartition` sobre datos con `NaN` los devuelve como «los mayores». Decide qué significan antes de filtrar u ordenar, con `np.isnan`.
+
+</Warning>
+
+<Warning>
+
+**Confundir `torch.gather` con `np.take`.** `np.take(x, idx, axis=1)` usa los mismos índices en todas las filas y devuelve $n \times \text{len}(idx)$. `torch.gather(x, 1, idx)` usa una fila de índices por fila de `x`: `idx` debe tener los mismos ejes que `x` y la salida tiene la forma de `idx`. El equivalente de `np.take` en PyTorch es `index_select`.
+
+</Warning>
+
+<Warning>
+
+**Olvidar la regla de los índices no adyacentes.** `a[0, :, idx]` no tiene la misma forma que `a[0][:, idx]`. Si la forma de un resultado no es la que esperas, cuenta los índices avanzados, incluidos los enteros, y mira si están juntos. Cuando la intención sea el producto cartesiano de índices, escríbelo con `np.ix_`.
+
+</Warning>
+
+## Ejercicios
+
+<Quiz id="forma-no-adyacente" title="La forma de un indexado mixto" difficulty={1} question="Sea `a` un array de forma $(5, 6, 7)$. ¿Qué forma tiene `a[[0, 1], :, [2, 3]]`?" options={["$(2, 6)$", "$(6, 2)$", "$(2, 6, 2)$", "$(2, 2, 6)$"]} answer={0} optionNotes={["Correcto: los dos arrays, de forma $(2,)$, se difunden a $B = (2,)$; están separados por `:`, así que $B$ va delante y el eje 1 conserva su longitud 6. El resultado son los «hilos» `a[0, :, 2]` y `a[1, :, 3]`.", "Sería la forma si $B$ ocupara el sitio del último eje avanzado. NumPy no elige entre el sitio del eje 0 y el del eje 2: con avanzados no adyacentes, $B$ va al principio.", "Es lo que darías con el producto cartesiano, `a[np.ix_([0, 1], range(6), [2, 3])]`. Los arrays de índices se combinan elemento a elemento, no todos con todos.", "Has contado un eje por cada array de índices. Se difunden juntos a una sola forma $B = (2,)$."]} explanation="Regla práctica: difunde todos los índices avanzados a $B$; si son contiguos, $B$ ocupa su lugar; si no, va delante. Aquí, `a[:, [0, 1], [2, 3]]` sí tendría forma $(5, 2)$." />
+
+<Quiz id="formas-dificiles" title="Cinco formas" difficulty={2} question="Sea `a` un array de forma $(8, 9, 10, 11)$. ¿Cuáles de estas afirmaciones son correctas?" options={["`a[:, [[0], [1]], [0, 1, 2], :]` tiene forma $(8, 2, 3, 11)$.", "`a[:, [[0], [1]], :, [0, 1, 2]]` tiene forma $(8, 2, 3, 10)$.", "`a[0, :, [0, 1, 2], :]` tiene forma $(3, 9, 11)$.", "`a[..., [0, 1]]` tiene forma $(8, 9, 10, 2)$.", "`a[[0, 1]][:, [0, 1]]` tiene forma $(2, 10, 11)$."]} answer={[0, 2, 3]} optionNotes={["Correcta: $(2, 1)$ y $(3,)$ se difunden a $B = (2, 3)$, que ocupa el sitio de los ejes 1 y 2 porque son contiguos.", "Los ejes avanzados (1 y 3) no son contiguos, así que $B = (2, 3)$ va delante: la forma es $(2, 3, 8, 10)$.", "Correcta, y es la trampa: el `0` cuenta como índice avanzado, está separado del array por `:` y $B = (3,)$ va delante. En cambio, `a[0][:, [0, 1, 2], :]` tiene forma $(9, 3, 11)$.", "Correcta: un solo índice avanzado, en el último eje; $B = (2,)$ ocupa su sitio.", "Son dos indexados sucesivos: `a[[0, 1]]` tiene forma $(2, 9, 10, 11)$ y después se eligen dos posiciones del eje 1, con forma $(2, 2, 10, 11)$. La forma $(2, 10, 11)$ es la de `a[[0, 1], [0, 1]]`, en una sola expresión."]} explanation="Encadenar indexados no es lo mismo que indexar a la vez: `a[i][:, j]` combina `i` y `j` como producto cartesiano, y `a[i, j]` los combina elemento a elemento." hints={["Para cada expresión: ¿qué índices son avanzados (incluidos los enteros)?, ¿a qué forma se difunden?, ¿son contiguos?"]} />
+
+<NumericExercise id="colision-mas-igual" title="Un incremento con colisiones" difficulty={1} question="Tras `a = np.zeros(5)` y `a[[1, 1, 3, 1]] += 1`, ¿cuánto vale `a[1]`?" answer={1} hints={["Escribe la operación aumentada como lectura, suma y escritura."]} solution="La expresión equivale a `tmp = a[[1, 1, 3, 1]]` (que vale `[0, 0, 0, 0]`), `tmp = tmp + 1` y `a[[1, 1, 3, 1]] = tmp`. Las tres escrituras en la posición 1 escriben el mismo 1, así que `a = [0, 1, 0, 1, 0]`. Para acumular, `np.add.at(a, [1, 1, 3, 1], 1)` da `a[1] = 3`." commonMistakes={{ "3": "Eso es lo que haría `np.add.at`: con `+=` el valor antiguo se lee una sola vez para todas las repeticiones." }} />
+
+<Quiz id="que-modifica" title="¿Qué escribe en el array original?" difficulty={2} question="Partiendo cada vez de `a = np.arange(10.0)`, ¿cuáles de estas instrucciones modifican `a`?" options={["`a[[1, 3]] = 0`", "`a[[1, 3]][0] = 0`", "`a[1:4][0] = 0`", "`a[a > 5] *= 2`", "`b = a[a > 5]; b[:] = 0`", "`np.add.at(a[[1, 3]], 0, 1)`"]} answer={[0, 2, 3]} optionNotes={["Sí: es `a.__setitem__([1, 3], 0)`, una escritura sobre `a`.", "No: `a[[1, 3]]` es una copia y el `[0] = 0` escribe en ella.", "Sí: la porción `a[1:4]` es una vista, así que escribir en ella escribe en `a`.", "Sí: el operador aumentado se traduce a `a[m] = a[m] * 2`, cuyo último paso es un `__setitem__` sobre `a`. Aquí no hay índices repetidos, así que el resultado es el esperado.", "No: `b` es una copia de los elementos seleccionados.", "No: `np.add.at` acumula sobre la copia que devuelve `a[[1, 3]]`, que después se descarta."]} explanation="La pregunta clave es siempre la misma: ¿el último paso es un `__setitem__` sobre `a`, o una escritura sobre un array intermedio? Las porciones dan vistas; los índices avanzados y las máscaras, copias." />
+
+<Quiz id="tramos" title="Una función con tres tramos" difficulty={2} question="Quieres evaluar, para un array `x` de floats sin `NaN`, la función $f(x) = 0$ si $x < 0$, $f(x) = x^2$ si $0 \le x < 1$ y $f(x) = 2x - 1$ si $x \ge 1$. ¿Qué implementaciones son correctas?" options={["`np.select([x < 0, x < 1], [0, x**2], default=2*x - 1)`", "`np.where(x < 0, 0, np.where(x < 1, x**2, 2*x - 1))`", "`y = 2*x - 1; y[x < 1] = x[x < 1]**2; y[x < 0] = 0`", "`np.select([x < 1, x < 0], [x**2, 0], default=2*x - 1)`", "`(x >= 0) * x**2 + (x >= 1) * (2*x - 1)`", "`0 if x < 0 else (x**2 if x < 1 else 2*x - 1)`"]} answer={[0, 1, 2]} optionNotes={["Correcta: `np.select` toma la primera condición verdadera, así que `x < 1` solo actúa sobre los que no cumplen `x < 0`. Es la más legible con tres o más tramos.", "Correcta: los `where` anidados implementan el mismo «primera condición verdadera». Con muchos tramos se vuelve ilegible.", "Correcta: cada asignación con máscara sobrescribe la anterior, de modo que el orden importa y aquí es el bueno. Es la que menos memoria intermedia usa.", "Incorrecta: para $x < 0$ la primera condición, `x < 1`, ya es verdadera y devuelve $x^2$ en lugar de 0. En `np.select` el orden de las condiciones es parte de la semántica.", String.raw`Incorrecta: para $x \ge 1$ suma los dos tramos, $x^2 + 2x - 1$. Las indicadoras solo sirven si los tramos son disjuntos: ` + "`(0 <= x) & (x < 1)`" + ".", "Incorrecta: `x < 0` es un array y Python no puede convertirlo en un único booleano; lanza `ValueError: The truth value of an array ... is ambiguous`."]} explanation="Las tres correctas evalúan cada tramo sobre todo el array (o sobre la parte seleccionada) y eligen después. Con funciones caras o que pueden fallar en algún tramo (logaritmos, divisiones), la versión con máscaras permite calcular cada tramo solo donde se usa." />
+
+<NumericExercise id="rango-estable" title="El rango de un empate" difficulty={2} question="Sea `x = np.array([30, 10, 20, 10, 50])`. Se calcula `r = np.empty(5, dtype=int)` y `r[np.argsort(x, kind='stable')] = np.arange(5)`. ¿Cuánto vale `r[3]`?" answer={1} hints={["Calcula primero `p = np.argsort(x, kind='stable')`: los dos 10 conservan su orden de aparición.", "`r` es la permutación inversa de `p`: `r[p[i]] = i`."]} solution="La permutación estable es `p = [1, 3, 2, 0, 4]` (primero el 10 de la posición 1 y después el de la posición 3). La asignación hace `r[1] = 0`, `r[3] = 1`, `r[2] = 2`, `r[0] = 3` y `r[4] = 4`, así que `r = [3, 0, 2, 1, 4]` y `r[3] = 1`: el segundo 10 ocupa el segundo puesto." commonMistakes={{ "0": "Ese es `p[3]`, el índice del cuarto elemento en orden, no el rango del elemento 3. Rango y argsort son permutaciones inversas.", "2": "Has contado los rangos empezando en 1. Con `np.arange(5)` empiezan en 0." }} />
+
+<NumericExercise id="codigos-grupo" title="Sumar por grupos" difficulty={1} question="Con `claves = np.array([7, 3, 7, 9, 3, 7])` y `valores = np.array([1., 2., 3., 4., 5., 6.])`, se hace `g, cod = np.unique(claves, return_inverse=True)`. ¿Cuánto vale `np.bincount(cod, weights=valores)[1]`?" answer={10} hints={["`np.unique` devuelve los grupos **ordenados**. ¿Qué clave tiene el código 1?"]} solution="Los grupos ordenados son `g = [3, 7, 9]` y los códigos, `cod = [1, 0, 1, 2, 0, 1]`. El código 1 corresponde a la clave 7, que aparece en las posiciones 0, 2 y 5: $1 + 3 + 6 = 10$." commonMistakes={{ "7": "Has supuesto que los códigos siguen el orden de aparición (7 → 0, 3 → 1). `np.unique` ordena; el orden de aparición es lo que da `pd.factorize`.", "3": "Eso es el número de filas del grupo, `np.bincount(cod)[1]`, sin pesos." }} />
+
+<NumericExercise id="ahorro-quickselect" title="Lo que ahorra seleccionar" difficulty={2} question="Con pivote aleatorio, ¿cuántas comparaciones esperadas ahorra quickselect para encontrar el máximo ($k = 1$) frente a ordenar con quicksort, para $n = 10$? Usa $2(n+1)H_n - 4n$ para quicksort." answer={10.2952380952} rtol={2e-3} hints={["Para $k = 1$, la lección deriva $C(n) = 2(n - H_n)$.", String.raw`$H_{10} = 7381/2520 \approx 2.92897$.`]} solution="Quicksort: $2 \cdot 11 \cdot H_{10} - 40 \approx 64.4373 - 40 = 24.4373$. Quickselect: $2(10 - H_{10}) \approx 14.1421$. La diferencia es $\approx 10.295$ comparaciones. Con $n$ pequeño el ahorro es modesto; el cociente crece como $\ln n$ y con $n = 50\,000$ ya es de casi un orden de magnitud." commonMistakes={{ "14.142": "Ese es el coste esperado de quickselect, no el ahorro.", "24.437": "Ese es el coste esperado de quicksort, no el ahorro." }} />
+
+<Quiz id="torch-gather-forma" title="torch.gather" difficulty={2} question="Sea `x = torch.arange(15.).reshape(3, 5)` e `idx = torch.tensor([[4], [0], [2]])`. ¿Qué devuelve `torch.gather(x, 1, idx)`?" options={["Un tensor de forma $(3, 1)$ con `x[i, idx[i, 0]]` en cada fila: `[[4.], [5.], [12.]]`.", "Un tensor de forma $(3, 3)$: las columnas 4, 0 y 2 de todas las filas.", "Un tensor de forma $(1, 5)$ con las filas 4, 0 y 2 combinadas.", "Un error, porque `idx` debe tener la misma forma que `x`."]} answer={0} optionNotes={["Correcto: la salida tiene la forma de `idx`, y cada fila lee la columna que indica su propia fila de `idx`. Es `np.take_along_axis(x, idx, axis=1)`.", "Eso es `torch.index_select(x, 1, torch.tensor([4, 0, 2]))`, el equivalente de `np.take`: los mismos índices para todas las filas.", "No hay nada que combinar a lo largo de las filas: con `dim=1` se indexa el eje de las columnas.", "Solo se exige el mismo número de ejes y que `idx.size(d) <= x.size(d)` en los ejes distintos de `dim`. Por eso `idx` puede tener 1 columna o 7."]} explanation="Regla de `torch.gather(x, dim, idx)`: `out[i][j] = x[i][idx[i][j]]` para `dim=1` y `out[i][j] = x[idx[i][j]][j]` para `dim=0`. La forma de la salida es la de `idx`." />
+
+<CodeExercise id="topk-argpartition" title="topk con argpartition" difficulty={2} prompt="Implementa `topk(x, k, axis=-1)` que devuelva `(valores, indices)` con los `k` mayores elementos de `x` a lo largo de `axis`, en orden **descendente**, de modo que `np.take_along_axis(x, indices, axis)` reproduzca `valores`. Usa `np.argpartition` para no ordenar el eje entero y `np.take_along_axis` para recoger. Los tests comparan con una ordenación completa, incluyen empates (entre empatados vale cualquier índice, pero sin repetir) y el caso `k` igual al tamaño del eje." starter={`import numpy as np
+
+def topk(x, k, axis=-1):
+    # 1) argpartition para separar los k mayores
+    # 2) take_along_axis para leer sus valores
+    # 3) ordenar SOLO esos k, de mayor a menor
+    pass`} tests={`import numpy as np
+
+def _ref(x, k, axis):
+    s = -np.sort(-np.asarray(x), axis=axis)
+    return np.take(s, np.arange(k), axis=axis)
+
+def test_forma():
+    "Forma de valores e índices"
+    x = np.random.default_rng(0).standard_normal((3, 10))
+    r = topk(x, 4, axis=1)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.shape(v) == (3, 4) and np.shape(i) == (3, 4), f"formas {np.shape(v)} y {np.shape(i)}, esperaba (3, 4)"
+
+def test_valores():
+    "Valores en orden descendente, como una ordenación completa"
+    x = np.random.default_rng(1).standard_normal((5, 50))
+    r = topk(x, 7, axis=1)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.allclose(v, _ref(x, 7, 1)), "los valores no coinciden con los 7 mayores ordenados de mayor a menor"
+
+def test_indices():
+    "Los índices apuntan a los valores y no se repiten"
+    x = np.random.default_rng(2).standard_normal((4, 30))
+    r = topk(x, 5, axis=1)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.allclose(np.take_along_axis(x, np.asarray(i), axis=1), v), "take_along_axis(x, indices) no reproduce los valores"
+    assert all(len(set(fila)) == 5 for fila in np.asarray(i).tolist()), "hay índices repetidos en una fila"
+
+def test_eje0():
+    "Funciona a lo largo de axis=0"
+    x = np.random.default_rng(3).standard_normal((20, 3))
+    r = topk(x, 3, axis=0)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.shape(v) == (3, 3), f"forma {np.shape(v)}, esperaba (3, 3)"
+    assert np.allclose(v, _ref(x, 3, 0)), "valores incorrectos con axis=0"
+    assert np.allclose(np.take_along_axis(x, np.asarray(i), axis=0), v), "índices incoherentes con axis=0"
+
+def test_empates():
+    "Empates: valores correctos e índices distintos"
+    x = np.array([[1, 3, 3, 2, 3, 0], [5, 5, 5, 5, 5, 5]])
+    r = topk(x, 2, axis=-1)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.array_equal(v, [[3, 3], [5, 5]]), f"valores {np.asarray(v).tolist()}, esperaba [[3, 3], [5, 5]]"
+    i = np.asarray(i)
+    assert set(i[0].tolist()) <= {1, 2, 4} and len(set(i[0].tolist())) == 2, f"índices de la fila 0: {i[0].tolist()}"
+    assert len(set(i[1].tolist())) == 2, "índices repetidos en la fila de empates"
+
+def test_k_igual_n():
+    "k igual al tamaño del eje: una ordenación completa"
+    x = np.array([2.0, -1.0, 7.0, 0.5])
+    r = topk(x, 4)
+    assert r is not None, "la función no devuelve nada"
+    v, i = r
+    assert np.allclose(v, [7, 2, 0.5, -1]), f"valores {np.asarray(v).tolist()}"
+    assert np.asarray(i).tolist() == [2, 0, 3, 1], f"índices {np.asarray(i).tolist()}"
+`} solution={`import numpy as np
+
+def topk(x, k, axis=-1):
+    x = np.asarray(x)
+    # los k mayores de x son los k menores de -x: quedan en las posiciones 0..k-1
+    part = np.argpartition(-x, k - 1, axis=axis)
+    idx = np.take(part, np.arange(k), axis=axis)
+    vals = np.take_along_axis(x, idx, axis=axis)
+    # ordenar solo los k candidatos, de mayor a menor
+    orden = np.argsort(-vals, axis=axis, kind="stable")
+    idx = np.take_along_axis(idx, orden, axis=axis)
+    return np.take_along_axis(x, idx, axis=axis), idx`} hints={["`np.argpartition(-x, k - 1, axis=axis)` deja los índices de los `k` mayores de `x` en las primeras `k` posiciones del eje, en orden arbitrario.", "Para quedarte con esas `k` posiciones a lo largo de un eje cualquiera, `np.take(part, np.arange(k), axis=axis)`.", "Ordena los `k` valores con `np.argsort(-vals, axis=axis)` y reordena los índices con `take_along_axis` usando esa permutación."]} />
+
+<CodeExercise id="onehot-hist" title="one-hot, su inversa y un histograma ponderado" difficulty={2} prompt="Implementa, sin bucles: `one_hot(y, K)`, que para un array de enteros `y` en $[0, K)$ de cualquier forma devuelve un array de floats de forma `y.shape + (K,)` con un 1 en la posición de cada etiqueta; `from_one_hot(Y)`, su inversa (la posición del 1 en el último eje); y `weighted_hist(x, edges, w)`, que debe coincidir con `np.histogram(x, bins=edges, weights=w)[0]`: intervalos $[e_i, e_{i+1})$ salvo el último, que es cerrado, y los valores fuera de $[e_0, e_{\text{último}}]$ se ignoran. Usa `np.searchsorted` y `np.bincount`." starter={`import numpy as np
+
+def one_hot(y, K):
+    pass
+
+def from_one_hot(Y):
+    pass
+
+def weighted_hist(x, edges, w):
+    pass`} tests={`import numpy as np
+
+def test_one_hot_basico():
+    "one_hot de un vector"
+    Y = one_hot(np.array([2, 0, 1]), 4)
+    assert Y is not None, "one_hot no devuelve nada"
+    Y = np.asarray(Y)
+    assert Y.shape == (3, 4), f"forma {Y.shape}, esperaba (3, 4)"
+    assert np.issubdtype(Y.dtype, np.floating), f"dtype {Y.dtype}, esperaba float"
+    assert np.array_equal(Y, [[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0]]), f"obtuve {Y.tolist()}"
+
+def test_one_hot_2d():
+    "one_hot conserva la forma de y y añade un eje"
+    y = np.array([[1, 0], [3, 3]])
+    Y = one_hot(y, 4)
+    assert Y is not None, "one_hot no devuelve nada"
+    Y = np.asarray(Y)
+    assert Y.shape == (2, 2, 4), f"forma {Y.shape}, esperaba (2, 2, 4)"
+    assert np.all(Y.sum(axis=-1) == 1) and Y[1, 0, 3] == 1
+
+def test_inversa():
+    "from_one_hot deshace one_hot"
+    y = np.random.default_rng(0).integers(0, 7, size=(5, 3))
+    r = from_one_hot(one_hot(y, 7))
+    assert r is not None, "from_one_hot no devuelve nada"
+    assert np.array_equal(r, y), "from_one_hot(one_hot(y)) no devuelve y"
+
+def test_hist_contra_numpy():
+    "weighted_hist coincide con np.histogram en datos aleatorios"
+    rng = np.random.default_rng(1)
+    x = rng.uniform(-1, 11, size=1000)
+    w = rng.standard_normal(1000)
+    edges = np.array([0.0, 1.0, 2.5, 5.0, 10.0])
+    h = weighted_hist(x, edges, w)
+    assert h is not None, "weighted_hist no devuelve nada"
+    ref = np.histogram(x, bins=edges, weights=w)[0]
+    assert np.shape(h) == ref.shape, f"forma {np.shape(h)}, esperaba {ref.shape}"
+    assert np.allclose(h, ref), "no coincide con np.histogram"
+
+def test_hist_bordes():
+    "Bordes: el primero y los interiores abren intervalo, el último lo cierra"
+    edges = np.array([0.0, 5.0, 10.0])
+    h = weighted_hist(np.array([0.0, 5.0, 10.0]), edges, np.array([1.0, 2.0, 4.0]))
+    assert h is not None, "weighted_hist no devuelve nada"
+    assert np.allclose(h, [1.0, 6.0]), f"obtuve {np.asarray(h).tolist()}, esperaba [1, 6]"
+
+def test_hist_fuera_de_rango():
+    "Los valores fuera de los bordes se ignoran"
+    h = weighted_hist(np.array([-3.0, 12.0, 10.5]), np.array([0.0, 5.0, 10.0]), np.ones(3))
+    assert h is not None, "weighted_hist no devuelve nada"
+    assert np.allclose(h, [0.0, 0.0]), f"obtuve {np.asarray(h).tolist()}"
+`} solution={`import numpy as np
+
+def one_hot(y, K):
+    # la fila y de la identidad es el one-hot de y; con y de cualquier forma, gather de filas
+    return np.eye(K)[np.asarray(y)]
+
+def from_one_hot(Y):
+    return np.asarray(Y).argmax(axis=-1)
+
+def weighted_hist(x, edges, w):
+    x = np.asarray(x, dtype=float)
+    edges = np.asarray(edges, dtype=float)
+    w = np.asarray(w, dtype=float)
+    nb = len(edges) - 1
+    b = np.searchsorted(edges, x, side="right") - 1   # intervalo [e_b, e_b+1)
+    b[x == edges[-1]] = nb - 1                         # el último intervalo es cerrado
+    ok = (b >= 0) & (b < nb)
+    return np.bincount(b[ok], weights=w[ok], minlength=nb)`} hints={["`np.eye(K)[y]` es un gather de filas de la identidad: funciona con `y` de cualquier forma.", "`np.searchsorted(edges, x, side='right') - 1` da el índice del intervalo $[e_i, e_{i+1})$ que contiene a `x`, o $-1$ y `len(edges) - 1` si está fuera.", "El valor igual al último borde cae fuera con esa fórmula: muévelo al último intervalo antes de filtrar con una máscara y llamar a `np.bincount(..., minlength=...)`."]} />
+
+## Resumen
+
+<KeyIdea>Un array de índices es una función de posiciones: leer con él es un gather, escribir acumulando es un scatter-add (su traspuesta, y por tanto su gradiente), y ordenar indirectamente es calcular la permutación que hay que aplicar. Las tres operaciones son vectorizadas y lineales en el tamaño de los datos, y las tres tienen una trampa de semántica: la forma de $B$, la copia y las colisiones.</KeyIdea>
+
+- **Indexado avanzado.** Los arrays de enteros (y los enteros, si hay algún array) se difunden juntos a una forma $B$ y se combinan elemento a elemento. Si son contiguos, $B$ ocupa su sitio; si no, va delante. El resultado es siempre una copia; `a[idx] = v` escribe en `a`, `a[idx][0] = v` no. Para el producto cartesiano, `np.ix_`.
+- **Máscaras.** `a[m]` equivale a `a[np.nonzero(m)]` y su forma depende de los datos. `np.where(c, x, y)` y `np.select` eligen sin cambiar la forma, pero evalúan todas las ramas. Las comparaciones con `NaN` son falsas.
+- **Gather y scatter.** `take_along_axis` y `torch.gather` leen con un índice de la forma de la salida; `np.take` y `index_select`, con los mismos índices para todas las filas. Con índices repetidos, `a[idx] += v` pierde contribuciones; `np.add.at`, `bincount`, `index_add_` y `scatter_add_` acumulan. En GPU, el orden de acumulación no está fijado y los resultados en coma flotante pueden variar.
+- **Ordenación indirecta.** `argsort` da la permutación que ordena; su inversa, `r[p] = arange(n)`, da los rangos; `kind="stable"` cuando importan los empates. `argpartition` resuelve el top-k en tiempo lineal esperado (quickselect hace menos de $8n$ comparaciones, y en la práctica entre $2n$ y $3.4n$) y `searchsorted` busca en un array ordenado en tiempo logarítmico.
+- **Patrones.** groupby es factorizar (`unique` con `return_inverse`) y dispersar (`bincount`, `ufunc.at`, `reduceat`); el lookup de embeddings es un gather de filas y su backward, un scatter-add disperso.

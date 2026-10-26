@@ -369,7 +369,7 @@ function Inner() {
           />
           <div style={{ minHeight: '1.3em', fontSize: '0.8rem', color: 'var(--ink-2)', fontFamily: 'var(--font-mono)', textAlign: 'center' }}>
             {hoverIdx && hoverAddr !== null
-              ? `x[${hoverIdx.join(', ')}] → dirección ${hoverIdx.map((i, k) => `${i}·${t.strides[k]}`).join(' + ')} = ${hoverAddr}`
+              ? `${step === 0 ? 'x' : 'vista'}[${hoverIdx.join(', ')}] → dirección ${hoverIdx.map((i, k) => `${i}·${t.strides[k]}`).join(' + ')} = ${hoverAddr}`
               : 'pasa el ratón por una celda'}
           </div>
         </div>

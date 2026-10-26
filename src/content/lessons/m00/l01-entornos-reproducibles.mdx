@@ -1,0 +1,910 @@
+---
+lesson: m00-l01
+status: revision
+---
+
+import VenvAnatomy from '@/widgets/m00/l01/VenvAnatomy';
+import DependencyResolver from '@/widgets/m00/l01/DependencyResolver';
+import GpuStack from '@/widgets/m00/l01/GpuStack';
+import ReproLayers from '@/widgets/m00/l01/ReproLayers';
+
+## Motivación: el experimento que funcionaba el mes pasado
+
+Entrenas un modelo, apuntas el resultado y pasas a otra cosa. Un mes después quieres repetirlo para una comparación y el script ni siquiera arranca: `ImportError` en una librería que no has tocado. O arranca, pero la pérdida final no coincide con la de tu cuaderno. No has cambiado una línea de tu código. Ha cambiado todo lo demás.
+
+El caso más sonado de los últimos años es la llegada de NumPy 2.0, en junio de 2024. Cambió la interfaz binaria con la que se compilan las extensiones en C, y cualquier paquete compilado contra NumPy 1.x que se cargase con NumPy 2 fallaba al importar con un mensaje que empezaba por «A module that was compiled using NumPy 1.x cannot be run in NumPy 2.0.0 as it may crash». Quien tenía en su proyecto una línea `numpy` sin versión y reinstaló el entorno esa semana se encontró con el error; quien tenía una lista de versiones exactas, no. Ese fenómeno, el entorno que se mueve debajo de tu código aunque tu código no se mueva, se llama **deriva de dependencias**.
+
+En aprendizaje automático el problema tiene una capa más. Debajo de Python hay una pila de software nativo (el driver de la GPU, el runtime de CUDA, cuBLAS, cuDNN) con sus propias reglas de compatibilidad, y una instalación puede «funcionar» sin usar la GPU en absoluto: `torch.cuda.is_available()` devuelve `False`, nada falla y el entrenamiento corre en la CPU sin que nada lo avise.
+
+Esta lección construye el entorno de trabajo del curso desde los cimientos, entendiendo cada pieza:
+
+1. Qué es un entorno virtual y qué aísla exactamente (y qué no).
+2. Cómo se declara un proyecto en `pyproject.toml` y cómo se convierte esa declaración en versiones concretas: el problema de **resolución de dependencias**, que es NP-completo, y el **lockfile** que fija su solución.
+3. Cómo encajan driver, runtime de CUDA, wheel de PyTorch y arquitectura de la GPU, para diagnosticar una instalación rota en lugar de reinstalar a ciegas.
+4. Qué queda fuera de cualquier lockfile y cómo registrarlo.
+
+Al final tendrás creado el esqueleto del proyecto del curso con `uv`, PyTorch con CUDA funcionando en la RTX 4060 y un script de diagnóstico que acompañará a cada experimento.
+
+## Intérprete, site-packages y entornos virtuales
+
+Cuando escribes `import numpy`, Python no busca «numpy» en ningún registro global. Recorre una lista de directorios, `sys.path`, en orden, y carga el primer `numpy` que encuentra. Esa lista la construye el intérprete al arrancar a partir de dónde está su propio ejecutable. Todo lo que hace un entorno virtual se reduce a manipular ese punto de partida.
+
+El proceso completo tiene tres etapas:
+
+1. **Qué ejecutable se lanza.** Al escribir `python` en la terminal, el shell recorre las carpetas de la variable `PATH` y ejecuta el primer `python.exe` que encuentra. No hay más magia: «activar» un entorno solo antepone su carpeta de ejecutables al `PATH`.
+2. **Dónde está su prefijo.** Al arrancar, el intérprete busca un fichero `pyvenv.cfg` junto a su ejecutable (o en la carpeta superior). Si lo encuentra, fija `sys.prefix` a la carpeta del entorno y toma la biblioteca estándar del intérprete base que indica la clave `home`. Si no, `sys.prefix` es su propio directorio de instalación.
+3. **Qué directorios mira `import`.** `sys.path` contiene, en este orden: la carpeta del script (o la actual, con `python -c` o en un intérprete interactivo), la biblioteca estándar del intérprete base y el `site-packages` de `sys.prefix`, más las rutas que añadan los ficheros `.pth` que haya dentro de él.
+
+<Figure title="De la terminal al módulo importado" interactive caption="Cambia la forma de lanzar Python y el módulo que importas. Arriba, el PATH (o la decisión de uv); en medio, el pyvenv.cfg que convierte una carpeta en un entorno; abajo, el recorrido de sys.path con el primer acierto resaltado. Empieza con el Python del sistema: ¿qué numpy carga y por qué no el global? Después pon un numpy.py en la carpeta actual, y por último desactiva la instalación editable e importa atlas_lab desde el entorno.">
+  <VenvAnatomy client:visible />
+</Figure>
+
+<Definition title="Entorno virtual">
+Un <Concept id="m00.virtual-environment">entorno virtual</Concept> (virtual environment, venv) es un directorio que contiene un fichero `pyvenv.cfg` con la ruta de un intérprete base, una carpeta de ejecutables (`Scripts` en Windows, `bin` en Linux y macOS) y un `site-packages` propio. Un intérprete lanzado desde esa carpeta toma la biblioteca estándar del intérprete base, pero instala e importa los paquetes de terceros solo desde el `site-packages` del entorno. Se reconoce desde Python porque `sys.prefix != sys.base_prefix`.
+</Definition>
+
+Dos consecuencias de la definición que conviene tener presentes. La primera: un venv no copia Python, lo reutiliza. Por eso crearlo es casi instantáneo (con uv, milisegundos; `python -m venv` tarda algo más porque instala pip dentro) y por eso, si borras o actualizas el intérprete base, el entorno se rompe. La segunda: un venv es desechable. No se edita a mano, no se copia de una máquina a otra y no se sube al repositorio. Se **regenera** a partir de una descripción, y toda la reproducibilidad está en esa descripción.
+
+La figura muestra además tres trampas reales. Con el Python del sistema, el `site-packages` del usuario (donde escribe `pip install --user`) va **antes** que el global, así que una versión vieja instalada hace años tapa la nueva. Un fichero tuyo llamado `numpy.py` en la carpeta actual tapa la librería entera, porque la carpeta actual va primero. Y tu propio paquete solo es importable desde cualquier sitio si está instalado: la instalación editable deja en `site-packages` un fichero `.pth` con la ruta de tu carpeta `src`, que Python añade a `sys.path` al arrancar.
+
+Lo que un entorno virtual **no** aísla es igual de importante:
+
+- **El driver de la GPU y las librerías del sistema.** Son del sistema operativo; todos los entornos los comparten.
+- **Las variables de entorno.** `PYTHONPATH` sigue añadiendo rutas a `sys.path` dentro de cualquier entorno, y `CUDA_VISIBLE_DEVICES` decide qué GPU ve PyTorch en todos ellos.
+- **Las herramientas del PATH.** Un compilador, `nvcc` o `git` son los del sistema.
+- **El estado de un kernel de Jupyter ya arrancado.** Un cuaderno ejecuta el intérprete con el que se lanzó su kernel, no el del entorno que tengas activado en la terminal (lo verás con detalle en <Ref to="m00.notebook-hidden-state">el estado oculto de los notebooks</Ref>).
+
+El intérprete en el que corren las celdas de esta página, Pyodide, es también un Python con su propio prefijo. Puedes preguntarle lo mismo que a cualquier otro:
+
+```python run title="¿Qué intérprete soy y de dónde importo?"
+import sys, os, tempfile, importlib.util
+
+print("sys.prefix:      ", sys.prefix)
+print("sys.base_prefix: ", sys.base_prefix, "  ¿entorno virtual?", sys.prefix != sys.base_prefix)
+print("sys.path:")
+for p in sys.path:
+    print("   ", repr(p))
+print("numpy se cargaría desde:", importlib.util.find_spec("numpy").origin)
+
+# Un módulo con el nombre de uno de la biblioteca estándar, en una carpeta que va primero en sys.path
+carpeta = tempfile.mkdtemp()
+with open(os.path.join(carpeta, "statistics.py"), "w") as f:
+    f.write("def mean(x):\n    return 'soy un impostor'\n")
+sys.path.insert(0, carpeta)
+sys.modules.pop("statistics", None)
+import statistics
+print("\nstatistics.mean([1, 2, 3]) =", statistics.mean([1, 2, 3]), " <-", statistics.__file__)
+
+# deshacer: quitar la carpeta y olvidar el módulo cargado
+sys.path.remove(carpeta)
+sys.modules.pop("statistics")
+import statistics
+print("statistics.mean([1, 2, 3]) =", statistics.mean([1, 2, 3]), " <-", statistics.__file__)
+```
+
+Fíjate en el último paso: no basta con quitar la carpeta de `sys.path`, porque el módulo ya cargado vive en la caché `sys.modules` y `import` devuelve el de la caché sin buscar nada. Es la misma razón por la que, tras reinstalar un paquete, un cuaderno sigue usando la versión vieja hasta que reinicias el kernel.
+
+## pyproject.toml: la descripción del proyecto
+
+La descripción a partir de la que se regenera el entorno vive en `pyproject.toml`, el fichero estándar de configuración de un proyecto de Python. Es lo que crea `uv init`:
+
+```bash
+uv init --package atlas-lab --python 3.12
+```
+
+```text
+atlas-lab/
+├── .gitignore            # ya ignora .venv, __pycache__, dist...
+├── .python-version       # 3.12
+├── README.md
+├── pyproject.toml
+└── src/
+    └── atlas_lab/
+        └── __init__.py
+```
+
+<Definition title="pyproject.toml y empaquetado">
+El fichero `pyproject.toml` declara un proyecto con tres tablas estándar, lo que agrupamos bajo el nombre de <Concept id="m00.pyproject-packaging">pyproject.toml y empaquetado del proyecto</Concept>:
+
+- `[project]` (PEP 621): nombre, versión, versiones de Python admitidas (`requires-python`) y dependencias, cada una con un **especificador de versión** (PEP 440) como `numpy>=2.0` o `vizlib>=1.5,<2`. Las **dependencias opcionales** (extras), en `[project.optional-dependencies]`, son grupos que quien instala el paquete puede pedir explícitamente.
+- `[dependency-groups]` (PEP 735): dependencias de desarrollo (tests, notebooks, linters) que no forman parte del paquete publicado.
+- `[build-system]` (PEP 517 y 518): con qué herramienta se construye el paquete a partir del código fuente.
+
+Con `[build-system]` presente, el proyecto es un **paquete instalable**. Una **instalación editable** lo instala en el entorno de modo que el import apunta a tu carpeta `src`: los cambios en el código se ven sin reinstalar.
+</Definition>
+
+Para el curso el fichero queda así (lo completaremos con PyTorch más abajo):
+
+```toml
+[project]
+name = "atlas-lab"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+]
+
+[project.optional-dependencies]
+rl = ["gymnasium>=1.0"]          # uv sync --extra rl
+
+[dependency-groups]
+dev = ["pytest>=8", "jupyterlab>=4", "ipykernel>=6"]   # uv sync los instala por defecto
+
+[build-system]
+requires = ["uv_build>=0.10.11,<0.11.0"]
+build-backend = "uv_build"
+```
+
+¿Por qué un paquete y no una carpeta de scripts? Porque el diseño con `src/` y la instalación editable resuelven de raíz el problema del import. Sin ellos, `from atlas_lab.data import cargar` funciona si ejecutas desde la raíz del proyecto y falla desde `notebooks/` o desde `scripts/`, y acabas escribiendo `sys.path.append("..")` en cada cuaderno. Con ellos, `atlas_lab` es un paquete instalado más y se importa igual desde cualquier sitio. `uv sync` instala el proyecto en modo editable por defecto; puedes comprobarlo buscando `atlas_lab.pth` en `site-packages`, que contiene una sola línea: la ruta absoluta de tu carpeta `src`.
+
+Fíjate en qué dicen los especificadores. `numpy>=2.0` no es una versión: es un **conjunto** de versiones aceptables. El proyecto declara restricciones; alguien tiene que elegir una versión concreta de cada paquete que las cumpla todas, y también las de las dependencias de las dependencias. Eso es lo siguiente.
+
+## Resolver dependencias
+
+Antes de resolver nada hay que saber comparar versiones, y la primera sorpresa es que no son cadenas: `"1.10.0" < "1.9.0"` es cierto como cadena y falso como versión. PEP 440 define el orden comparando los componentes numéricos uno a uno, y los especificadores como intersecciones de cláusulas.
+
+```python run title="Versiones y especificadores desde cero"
+import re
+
+def parse_version(s):
+    """'1.26.4' -> (1, 26, 4). Subconjunto de PEP 440: solo números separados por puntos."""
+    return tuple(int(p) for p in s.split("."))
+
+def _cumple(v, op, w):
+    # las tuplas se comparan componente a componente; se rellenan con ceros: 2.0 == 2.0.0
+    n = max(len(v), len(w))
+    v, w = v + (0,) * (n - len(v)), w + (0,) * (n - len(w))
+    if op == "==": return v == w
+    if op == "!=": return v != w
+    if op == ">=": return v >= w
+    if op == "<=": return v <= w
+    if op == ">":  return v > w
+    if op == "<":  return v < w
+    raise ValueError(op)
+
+def satisfies(version, spec):
+    """¿Cumple 'version' el especificador 'spec'? Ejemplo: satisfies('1.26.4', '>=1.24,<2')."""
+    v = parse_version(version)
+    for clausula in filter(None, (c.strip() for c in spec.split(","))):
+        op, w = re.fullmatch(r"(~=|==|!=|>=|<=|>|<)\s*([\d.]+)", clausula).groups()
+        w = parse_version(w)
+        if op == "~=":                      # ~=X.Y.Z  equivale a  >=X.Y.Z, ==X.Y.*
+            if not (_cumple(v, ">=", w) and v[:len(w) - 1] == w[:-1]):
+                return False
+        elif not _cumple(v, op, w):
+            return False
+    return True
+
+versiones = ["1.9.0", "1.10.0", "1.26.4", "2.0.2", "2.1.3", "1.24.4"]
+print("orden de cadenas:  ", sorted(versiones))
+print("orden de versiones:", sorted(versiones, key=parse_version))
+for spec in [">=1.24,<2", "~=1.26", "~=1.26.0", "!=2.0.2,>=2"]:
+    print(f"{spec:12s} ->", [v for v in versiones if satisfies(v, spec)])
+```
+
+El operador `~=` («versión compatible») merece atención: `~=1.26` significa «al menos 1.26 y dentro de 1.*», mientras que `~=1.26.0` significa «al menos 1.26.0 y dentro de 1.26.*». Un solo componente más cambia de «cualquier 1.x posterior» a «solo parches de 1.26».
+
+### El problema
+
+Un **índice** de paquetes (PyPI, o el de PyTorch) es un conjunto de pares (paquete, versión), y cada par publica sus propias dependencias como especificadores. Tu proyecto añade las restricciones de la raíz.
+
+<Definition title="Resolución de dependencias y lockfile">
+Dadas las restricciones de la raíz y un índice, una **instalación** es una asignación que da **una única versión** a cada paquete de un conjunto $S$ tal que: (i) $S$ contiene todos los paquetes que exige la raíz y sus versiones cumplen los especificadores de la raíz; (ii) si un paquete de $S$ depende de otro, ese otro está en $S$ y su versión cumple el especificador correspondiente. La <Concept id="m00.dependency-resolution-locking">resolución de dependencias y el bloqueo</Concept> consisten en encontrar una instalación (o demostrar que no existe) y guardarla en un **lockfile**: un fichero que fija la versión exacta de cada paquete del grafo, directo o indirecto, y la identidad de cada artefacto que se descargará (URL y hash).
+</Definition>
+
+Entre todas las instalaciones válidas, los resolvedores suelen preferir las versiones más nuevas, y aquí aparece la deriva: el índice cambia con el tiempo, así que la «mejor» solución también. Los especificadores de `pyproject.toml` dicen qué aceptas; el lockfile dice qué elegiste. Lo primero es para humanos que razonan sobre compatibilidad; lo segundo, para máquinas que tienen que reproducir un entorno.
+
+La forma más directa de buscar una instalación es una búsqueda en profundidad con retroceso: decide los paquetes en el orden en que aparecen, prueba cada versión de la más nueva a la más antigua, descarta las que chocan con lo ya decidido y, si un paquete se queda sin candidatos, deshaz la última decisión y prueba la siguiente.
+
+<Figure title="El resolvedor de dependencias paso a paso" interactive caption="Un índice de juguete con cuatro paquetes: modelkit y vizlib dependen de numpy, y vizlib 1.5 y 1.6 exigen numpy anterior a 2.0. El estado inicial es el resultado de reinstalar en junio, con el mismo pyproject.toml que en enero y sin lockfile: compáralo con el lockfile de enero. Reprodúcelo para ver de dónde salen los dos retrocesos. Después activa el lockfile, exige vizlib 1.5 o posterior y, por último, añade numpy 2.0 o posterior y lee el conflicto.">
+  <DependencyResolver client:visible />
+</Figure>
+
+Tres lecciones salen de la figura. Primera, **una restricción estrecha en una dependencia indirecta bloquea todo el entorno**: tu proyecto no menciona la cota `numpy<2.0`, pero vizlib la impone y arrastra a numpy, que arrastra a modelkit. Segunda, **sin lockfile, el mismo `pyproject.toml` produce entornos distintos en fechas distintas**, y no solo en el paquete que cambió: la llegada de modelkit 3.0 hace que vizlib baje de 1.6 a 1.4. Tercera, la más traicionera: **el resolvedor retrocede a versiones antiguas sin cota superior**. vizlib 1.4 no dice nada de numpy 2 porque se publicó antes de que existiera; el resolvedor la toma como compatible y el error aparece en tiempo de ejecución. Es exactamente lo que ocurrió con muchos paquetes cuando salió NumPy 2.0.
+
+Este es el resolvedor de la figura en Python, con un contador de candidatos y una lista de las restricciones que han descartado alguno:
+
+```python run title="Un resolvedor de dependencias de juguete"
+def resolver(raiz, indice, traza=False):
+    """
+    Resolvedor por retroceso. raiz: {paquete: especificador}; indice: {paquete: {versión: {dep: especificador}}}.
+    Devuelve (asignación o None, estadísticas). Decide los paquetes en el orden en que se descubren y prueba
+    sus versiones de la más nueva a la más antigua.
+    """
+    restricciones = [(p, s, "raíz") for p, s in raiz.items()]   # (paquete, especificador, quién la impone)
+    elegido, orden = {}, list(raiz)
+    stats = {"probados": 0, "retrocesos": 0, "culpables": set()}
+
+    def buscar(nivel):
+        pendiente = next((p for p in orden if p not in elegido), None)
+        if pendiente is None:
+            return True                                          # todos decididos: solución
+        for v in sorted(indice.get(pendiente, {}), key=parse_version, reverse=True):
+            stats["probados"] += 1
+            viola = [(s, quien) for p, s, quien in restricciones if p == pendiente and not satisfies(v, s)]
+            if viola:
+                stats["culpables"].add(f"{viola[0][1]} exige {pendiente}{viola[0][0]}")
+                continue
+            deps = indice[pendiente][v]
+            choque = [(d, s) for d, s in deps.items() if d in elegido and not satisfies(elegido[d], s)]
+            if choque:
+                stats["culpables"].add(f"{pendiente} {v} exige {choque[0][0]}{choque[0][1]}")
+                continue
+            if traza:
+                print("  " * nivel + f"{pendiente} {v}")
+            elegido[pendiente] = v
+            restricciones.extend((d, s, f"{pendiente} {v}") for d, s in deps.items())
+            n_orden = len(orden)
+            orden.extend(d for d in deps if d not in orden)
+            if buscar(nivel + 1):
+                return True
+            # deshacer la decisión y probar la siguiente versión
+            del elegido[pendiente]
+            del restricciones[len(restricciones) - len(deps):]
+            del orden[n_orden:]
+            stats["retrocesos"] += 1
+        return False
+
+    ok = buscar(0)
+    return (dict(elegido) if ok else None), stats
+
+# el índice de juguete del interactivo, tal como está en junio
+indice = {
+    "modelkit":   {"3.0": {"numpy": ">=2.0", "tensorcore": ">=2.1"},
+                   "2.4": {"numpy": ">=1.24", "tensorcore": ">=2.0"},
+                   "2.3": {"numpy": ">=1.24", "tensorcore": ">=1.9"}},
+    "vizlib":     {"1.6": {"numpy": ">=1.24,<2.0"}, "1.5": {"numpy": ">=1.24,<2.0"}, "1.4": {"numpy": ">=1.20"}},
+    "numpy":      {v: {} for v in ["2.2", "2.1", "2.0", "1.26", "1.24"]},
+    "tensorcore": {"2.1": {"numpy": ">=1.26"}, "2.0": {"numpy": ">=1.24"}, "1.9": {"numpy": ">=1.24"}},
+}
+nuevas = {("modelkit", "3.0"), ("numpy", "2.2")}            # publicadas en junio
+enero = {p: {v: d for v, d in vs.items() if (p, v) not in nuevas} for p, vs in indice.items()}
+
+raiz = {"modelkit": "", "vizlib": "", "numpy": ""}
+for nombre, idx, r in [("enero", enero, raiz), ("junio", indice, raiz),
+                       ("junio, vizlib>=1.5", indice, {**raiz, "vizlib": ">=1.5"}),
+                       ("junio, vizlib>=1.5 y numpy>=2.0", indice, {**raiz, "vizlib": ">=1.5", "numpy": ">=2.0"})]:
+    sol, st = resolver(r, idx)
+    print(f"{nombre:32s} probados={st['probados']:2d} retrocesos={st['retrocesos']}  ->", sol)
+    if sol is None:
+        print("   restricciones implicadas:", sorted(st["culpables"]))
+
+print("\ntraza de junio (cada nivel de sangría es una decisión):")
+resolver(raiz, indice, traza=True);
+```
+
+En la traza se ven los dos retrocesos de junio: con modelkit 3.0 elegido, vizlib 1.6 y 1.5 dejan a numpy sin candidatos y se deshacen, y vizlib 1.4 sí deja hueco. El conjunto de restricciones implicadas del caso imposible es, en miniatura, lo que imprimen `pip` o `uv` cuando fallan: no una línea culpable, sino una cadena de restricciones que juntas no se pueden cumplir.
+
+### Por qué resolver es difícil
+
+En el índice de juguete la búsqueda termina enseguida. ¿Es siempre así? No, y no por falta de ingenio: el problema es intrínsecamente difícil.
+
+<Theorem title="La resolución de versiones es NP-completa">
+Supongamos que (a) en una instalación cada paquete tiene **una sola** versión y (b) una versión puede exigir que otro paquete tenga una versión concreta (`==`). Entonces decidir si existe una instalación es un problema <Ref to="m08.np-completeness">NP-completo</Ref>.
+</Theorem>
+
+La demostración es una <Ref to="m08.polynomial-reduction">reducción polinómica</Ref> desde 3-SAT, el problema de decidir si una fórmula booleana en forma normal conjuntiva con tres literales por cláusula es satisfacible (el <Ref to="m01.sat-problem">problema SAT</Ref>). La construcción, tal como la presenta [Russ Cox (2016)](https://research.swtch.com/version-sat), es esta. Dada una fórmula $\varphi$ con variables $x_1, \dots, x_n$ y cláusulas $C_1, \dots, C_m$:
+
+- Por cada variable $x_i$, un paquete `x_i` con dos versiones: `1.0` significa falso y `2.0` significa verdadero.
+- Por cada cláusula $C_j = \ell_1 \lor \ell_2 \lor \ell_3$, un paquete `c_j` con tres versiones. La versión $k$ exige la versión de la variable de $\ell_k$ que hace cierto $\ell_k$: `==2.0` si $\ell_k = x_i$ y `==1.0` si $\ell_k = \lnot x_i$.
+- La raíz exige todos los `c_j`, con cualquier versión.
+
+Elegir una versión de `c_j` es elegir qué literal de la cláusula se compromete a ser cierto, y la hipótesis (a) obliga a que todos esos compromisos sean coherentes. Demostrarás que la equivalencia funciona en los dos sentidos en el ejercicio guiado del final. El índice tiene $2n + 3m$ versiones, así que la reducción es polinómica.
+
+La hipótesis (a) no es un tecnicismo: Python no puede cargar dos versiones del mismo paquete en un proceso, así que pip, uv y conda la cumplen. npm, en cambio, permite instalar copias distintas de una librería para cada paquete que la usa, y con eso su problema de resolución deja de ser difícil (salvo en las `peerDependencies`, que vuelven a exigir una sola copia).
+
+```python run title="Una fórmula booleana disfrazada de índice de paquetes"
+import time
+
+def indice_desde_cnf(clausulas, n):
+    """Reducción de 3-SAT: x{i} con 1.0 (falso) y 2.0 (verdadero); c{j} con una versión por literal."""
+    indice = {f"x{i}": {"1.0": {}, "2.0": {}} for i in range(1, n + 1)}
+    for j, clausula in enumerate(clausulas, 1):
+        indice[f"c{j}"] = {f"{k}.0": {f"x{abs(lit)}": "==2.0" if lit > 0 else "==1.0"}
+                           for k, lit in enumerate(clausula, 1)}
+    raiz = {f"c{j}": "" for j in range(1, len(clausulas) + 1)}
+    return raiz, indice
+
+# (x1 ∨ ¬x2 ∨ x3) ∧ (¬x1 ∨ x2) ∧ (¬x3 ∨ ¬x2) ∧ (x2 ∨ x3)
+cnf = [[1, -2, 3], [-1, 2], [-3, -2], [2, 3]]
+sol, st = resolver(*indice_desde_cnf(cnf, 3))
+asignacion = {k: v == "2.0" for k, v in sorted(sol.items()) if k.startswith("x")}
+print("instalación:", sol)
+print("asignación: ", asignacion)
+print("¿satisface la fórmula?", all(any(asignacion[f"x{abs(l)}"] == (l > 0) for l in c) for c in cnf))
+
+# insatisfacible: (x1) ∧ (¬x1 ∨ x2) ∧ (¬x2)
+sol, st = resolver(*indice_desde_cnf([[1], [-1, 2], [-2]], 2))
+print("\ninsatisfacible ->", sol, "  restricciones implicadas:", sorted(st["culpables"]))
+
+# El peor caso del retroceso cronológico: k paquetes libres de 2 versiones y, al final, un conflicto
+# (a exige b>=2.0 y no existe) que no depende de ellos. El resolvedor prueba las 2^k combinaciones.
+def trampa(k):
+    indice = {f"p{i}": {"2.0": {}, "1.0": {}} for i in range(k)}
+    indice["a"] = {"1.0": {"b": ">=2.0"}}
+    indice["b"] = {"1.0": {}}
+    return {**{f"p{i}": "" for i in range(k)}, "a": ""}, indice
+
+print("\n k   probados   retrocesos   segundos")
+for k in [4, 8, 10, 12]:
+    t0 = time.perf_counter()
+    sol, st = resolver(*trampa(k))
+    print(f"{k:2d} {st['probados']:10d} {st['retrocesos']:12d} {time.perf_counter() - t0:10.3f}")
+```
+
+La tabla final muestra la debilidad del retroceso cronológico. El conflicto entre `a` y `b` no tiene nada que ver con los paquetes `p0`, `p1`, ..., pero el resolvedor lo redescubre en cada una de las $2^k$ combinaciones de esos paquetes: prueba exactamente $2^{k+2} - 2$ candidatos (los $2^{k+1} - 2$ del árbol binario de los `p` más dos por cada una de sus $2^k$ hojas). Que el problema sea NP-completo dice que algún índice será difícil para cualquier algoritmo; que este índice concreto sea difícil es culpa de nuestro algoritmo.
+
+Los resolvedores reales atacan eso último. uv usa [PubGrub](https://docs.astral.sh/uv/reference/internals/resolver/), un algoritmo que, al encontrar un conflicto, deriva una **incompatibilidad** («a 1.0 no puede instalarse») y la recuerda, de modo que no vuelve a explorar ninguna rama que la contenga; es la misma idea del aprendizaje de cláusulas de los resolvedores SAT modernos. Además, cuando ya existe un lockfile, uv prefiere las versiones bloqueadas, y entonces casi no hay que buscar nada. Escribirás esa preferencia en el ejercicio de código.
+
+## uv en la práctica
+
+[uv](https://docs.astral.sh/uv/) es un gestor de proyectos de Python escrito en Rust que reúne lo que antes hacían varias herramientas: instala intérpretes de Python, crea entornos, resuelve, bloquea, sincroniza y ejecuta. Su lockfile, `uv.lock`, es **universal**: una sola resolución vale para Linux, Windows y macOS a la vez, con marcadores como `sys_platform == 'win32'` donde las dependencias difieren. Por ejemplo, pytest depende de colorama solo en Windows, y el lockfile lo registra así:
+
+```toml
+[[package]]
+name = "pytest"
+version = "9.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "iniconfig" },
+    { name = "packaging" },
+    { name = "pluggy" },
+    { name = "pygments" },
+]
+sdist = { url = "https://files.pythonhosted.org/.../pytest-9.1.1.tar.gz", hash = "sha256:1088fbde...", size = 1636369 }
+wheels = [
+    { url = "https://files.pythonhosted.org/.../pytest-9.1.1-py3-none-any.whl", hash = "sha256:37a86b45...", size = 386536 },
+]
+```
+
+Cada artefacto lleva su `sha256`: si el índice sirviera mañana un fichero distinto con el mismo número de versión, la instalación fallaría en lugar de continuar en silencio. Un paquete con extensiones nativas como numpy aparece con decenas de wheels, una por combinación de sistema operativo, arquitectura y versión de Python.
+
+Los comandos que usarás a diario:
+
+| Comando | Qué hace |
+|---|---|
+| `uv init --package nombre` | crea el proyecto con `src/`, `pyproject.toml` y `.python-version` |
+| `uv python install 3.12`, `uv python pin 3.12` | instala un intérprete gestionado por uv y lo fija en `.python-version` |
+| `uv add "numpy>=2"` | añade la restricción a `pyproject.toml`, vuelve a resolver, actualiza `uv.lock` y sincroniza |
+| `uv add --dev pytest`, `uv add --optional rl gymnasium` | lo mismo, en un grupo de desarrollo o en un extra |
+| `uv lock` | resuelve y escribe `uv.lock` sin instalar nada |
+| `uv lock --upgrade-package numpy` | vuelve a resolver permitiendo cambiar solo numpy (y lo que haga falta) |
+| `uv sync` | hace que `.venv` coincida **exactamente** con `uv.lock`: instala lo que falta y desinstala lo que sobra |
+| `uv sync --locked` | como `uv sync`, pero falla si `uv.lock` no está al día con `pyproject.toml` (para integración continua) |
+| `uv run script.py` | comprueba el lockfile, sincroniza si hace falta y ejecuta con el intérprete del entorno |
+| `uv tree` | muestra el grafo de dependencias resuelto |
+
+El flujo es siempre el mismo: **declaras** en `pyproject.toml` (a mano o con `uv add`), **resuelves** con `uv lock` y **materializas** con `uv sync`. `uv run` encadena las dos últimas antes de ejecutar, así que, si siempre ejecutas con `uv run`, el entorno nunca se queda desfasado respecto al lockfile. Instalar los paquetes cuesta poco: uv los descarga una vez a una caché global y los enlaza desde ella en cada entorno.
+
+<Warning title="No mezcles pip y uv en el mismo entorno">
+`pip install rich` dentro de `.venv` funciona hoy, pero `rich` no está en `pyproject.toml` ni en `uv.lock`: el lockfile ha dejado de describir el entorno. Y como `uv sync` hace el entorno idéntico al lockfile, la próxima sincronización lo desinstalará. Toda dependencia entra con `uv add`.
+</Warning>
+
+## La pila de la GPU
+
+Instalar PyTorch con soporte de GPU es donde más instalaciones se rompen, y casi siempre por no saber qué depende de qué. Cuando escribes `x.to("cuda")`, la petición atraviesa varias capas de software, cada una con su versión.
+
+<Definition title="Pila de software de la GPU">
+La <Concept id="m00.gpu-software-stack">pila de software de la GPU</Concept> de PyTorch está formada, de abajo arriba, por:
+
+1. **La GPU**, identificada por su **compute capability** $M.m$: la versión de su conjunto de instrucciones. La RTX 4060 (arquitectura Ada Lovelace) tiene la 8.9, y su código máquina se llama `sm_89`.
+2. **El driver de NVIDIA**, que forma parte del sistema operativo. Cada versión del driver soporta hasta una versión de CUDA, la que `nvidia-smi` muestra como «CUDA Version».
+3. **El runtime de CUDA y las librerías matemáticas** (cudart, cuBLAS, cuDNN...). Las wheels de PyTorch **las incluyen**: en Windows, como DLL dentro de `torch/lib`; en Linux, como paquetes `nvidia-*` que se instalan como dependencias.
+4. **Los kernels de PyTorch**, compilados de antemano para una lista de arquitecturas (`torch.cuda.get_arch_list()`).
+5. **Tu código.**
+
+El **CUDA Toolkit** (el compilador `nvcc` y las cabeceras) no forma parte de la pila de ejecución: solo hace falta para compilar código CUDA propio.
+</Definition>
+
+Para que una operación llegue a la GPU tienen que cumplirse tres condiciones, cada una entre dos capas:
+
+<Theorem title="Reglas de compatibilidad" label="Proposición">
+Una wheel de PyTorch con runtime CUDA $X.Y$ ejecuta kernels en una GPU de compute capability $M.m$ si y solo si:
+
+1. **Driver, GPU y runtime.** El driver reconoce la GPU y soporta CUDA $X.Y$ o posterior. Lo primero no es automático con GPU antiguas: la rama R580 del driver es la última que soporta las arquitecturas Maxwell, Pascal y Volta, y con un driver más nuevo esas GPU desaparecen. (Desde CUDA 11 existe además la **compatibilidad de versión menor**: dentro de una misma versión mayor, un driver más antiguo, de la rama 525 o posterior en CUDA 12 o de la 580 o posterior en CUDA 13, puede ejecutar el runtime, sin compilación JIT de PTX y sin las funciones que exijan un driver más nuevo.)
+2. **Código para la arquitectura.** La wheel contiene código máquina para alguna `sm_Mk` con la **misma versión mayor** $M$ y $k \le m$. El código máquina es compatible hacia delante dentro de una versión mayor, pero nunca entre versiones mayores. (Hay excepciones en las GPU integradas de las placas Jetson: la 8.7, por ejemplo, no ejecuta `sm_80` ni `sm_86`. Si la wheel incluyera código PTX intermedio, el driver podría compilarlo para GPU más nuevas; la wheel cu128 del laboratorio no lo incluye: `torch.cuda.get_arch_list()` solo lista arquitecturas `sm_`.)
+3. **La wheel es de CUDA.** Una wheel solo CPU no trae runtime ni kernels: `torch.version.cuda` es `None`.
+</Theorem>
+
+Ninguna de las tres condiciones menciona el CUDA Toolkit del sistema. Es el error de instalación más extendido: ante un fallo, instalar el Toolkit, que ocupa varios gigabytes y no cambia nada, porque PyTorch usa el runtime de su propia wheel. Las versiones mínimas del driver salen de la [tabla de NVIDIA](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) y las arquitecturas de cada variante de la wheel, de la [matriz de soporte de PyTorch 2.11](https://github.com/pytorch/pytorch/issues/172663).
+
+<Figure title="¿Funcionará mi GPU?" interactive caption="Cada pieza de la pila es una capa y cada comprobante entre capas, una de las reglas de compatibilidad. Empieza por el caso más común en Windows: la GPU y el driver están bien, pero torch.cuda.is_available() es False. Después recorre los demás casos y fíjate en qué comprobante se pone rojo, en el código máquina que usa la RTX 4060 (no hay sm_89 en la wheel) y en lo que cambia al activar el CUDA Toolkit: nada. El caso de la V100 con cu128 esconde una sutileza: ¿por qué torch.cuda.is_available() devuelve True si nada puede ejecutarse?">
+  <GpuStack client:visible />
+</Figure>
+
+El caso de la V100 merece una explicación. La wheel cu128 trae `sm_75`, de la misma versión mayor que la V100 (7.0) pero de versión menor superior, así que ese código no puede ejecutarse en una 7.0. Y, sin embargo, `torch.cuda.is_available()` devuelve `True`: solo comprueba que el driver ve alguna GPU, no que haya código para ella. Al inicializar CUDA, PyTorch 2.11 aplica la regla exacta y emite un `UserWarning` que empieza por «Found GPU0 ... which is of compute capability (CC) 7.0», pero un aviso no detiene nada (y en un script con muchos avisos pasa inadvertido). El error llega con el primer kernel: «no kernel image is available for execution on the device». La lección: `is_available()` no basta como prueba de humo; hay que ejecutar una operación en la GPU, como hace el diagnóstico de más abajo.
+
+En el portátil del curso la situación es la del caso «El portátil del curso». La wheel `cu128` no incluye `sm_89`, pero sí `sm_86`, que la 4060 ejecuta por compatibilidad dentro de la versión mayor 8. Eso vale para los kernels propios de PyTorch; las librerías de NVIDIA que viajan en la wheel, como cuBLAS y cuDNN, se distribuyen con su propio código para cada arquitectura que soportan.
+
+## Instalar PyTorch con CUDA en Windows
+
+Si añades `torch` sin más, uv lo busca en PyPI. Según la [documentación de uv](https://docs.astral.sh/uv/guides/integration/pytorch/), PyPI publica wheels con CUDA para Linux (CUDA 13.0 desde PyTorch 2.11) pero **solo CPU para Windows y macOS**. En el portátil del curso, `uv add torch` instala sin error una wheel que no usa la GPU. Las variantes con CUDA están en un índice propio de PyTorch, una URL por versión de CUDA (`https://download.pytorch.org/whl/cu128`, `.../cu130`...), y hay que decirle a uv que saque `torch` de ahí y solo `torch`:
+
+```toml
+[project]
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "torch>=2.11",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true        # este índice solo se usa para los paquetes que lo piden en [tool.uv.sources]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+```
+
+`explicit = true` evita que uv busque en ese índice cualquier otro paquete (el índice de PyTorch también aloja copias de numpy y otros, y no queremos que entren por ahí), y el marcador hace que en macOS, donde no hay CUDA, `torch` siga viniendo de PyPI. ¿Por qué `cu128` y no `cu130`? Las dos funcionan en la 4060 con el driver actual; `cu128` es la que está instalada y verificada en el laboratorio. Lo que nunca debes hacer es elegir una variante más nueva que la que soporta tu driver (compruébalo con `nvidia-smi`). Ten en cuenta también el tamaño: la carpeta `torch/lib` del laboratorio ocupa unos 4 GB, casi todo librerías de CUDA, y por eso conviene que la caché de uv esté en un disco con espacio.
+
+Después de `uv sync`, la verificación se hace siempre desde Python, con el intérprete del entorno. Este es el diagnóstico del laboratorio local:
+
+```python run runtime=local title="Diagnóstico de la pila CUDA del laboratorio"
+import os, platform, shutil, subprocess, sys
+import torch
+
+print("python     ", platform.python_version(), " en", sys.prefix)
+print("¿venv?     ", sys.prefix != sys.base_prefix)
+print("torch      ", torch.__version__, "  CUDA de la wheel:", torch.version.cuda, "  cuDNN:", torch.backends.cudnn.version())
+
+# las librerías de CUDA viajan dentro de la wheel (en Linux, como paquetes nvidia-* aparte)
+lib = os.path.join(os.path.dirname(torch.__file__), "lib")
+if os.path.isdir(lib):
+    print("DLL de CUDA en torch/lib:", sorted(f for f in os.listdir(lib) if f.startswith(("cudart", "cudnn64", "cublas64"))))
+
+# el driver, visto por nvidia-smi
+smi = shutil.which("nvidia-smi")
+if smi:
+    q = subprocess.run([smi, "--query-gpu=name,driver_version,compute_cap,memory.total", "--format=csv,noheader"],
+                       capture_output=True, text=True, timeout=30)
+    print("nvidia-smi ", q.stdout.strip())
+
+if torch.cuda.is_available():
+    cap = torch.cuda.get_device_capability(0)
+    sms = [int(a[3:]) for a in torch.cuda.get_arch_list() if a.startswith("sm_")]
+    usable = [s for s in sms if s // 10 == cap[0] and s % 10 <= cap[1]]
+    print("GPU        ", torch.cuda.get_device_name(0), f"  compute capability {cap[0]}.{cap[1]}")
+    print("arch list  ", torch.cuda.get_arch_list(), "  código que se ejecutará:",
+          f"sm_{max(usable)}" if usable else "ninguno (el primer kernel fallará)")
+    torch.manual_seed(0)
+    a = torch.randn(1024, 1024, device="cuda")
+    print("matmul GPU frente a CPU, diferencia máxima:", (a @ a).cpu().sub(a.cpu() @ a.cpu()).abs().max().item())
+else:
+    print("CUDA no disponible: revisa la variante de la wheel (torch.version.cuda) y el driver")
+
+# toolchain nativa (solo hace falta para compilar extensiones propias)
+for tool in ["cl", "cmake", "ninja", "nvcc", "gcc"]:
+    print(f"{tool:6s}", shutil.which(tool) or "no está en el PATH")
+```
+
+En el portátil del curso imprime `torch 2.11.0+cu128`, el driver 596.49 con compute capability 8.9 y la lista `sm_75` a `sm_120` sin `sm_89`: el código que se ejecuta es el de `sm_86`, como predice la regla 2. La última línea de la GPU es un adelanto de la sección final: el mismo producto de matrices en GPU y en CPU difiere en el orden de $10^{-5}$, con el mismo entorno y la misma semilla.
+
+## Toolchain nativa: compilador y CMake
+
+Casi nunca compilarás nada para usar PyTorch, pero el curso lo hará en algunos momentos: extensiones de C++ para acelerar un bucle, kernels de CUDA propios en el <Ref to="m21.cuda-extension-kernels">módulo de escala</Ref> o paquetes sin wheel para tu plataforma, que pip y uv compilan desde el código fuente. Para eso hace falta una toolchain nativa, y en Windows es la parte que más se atasca.
+
+<Definition title="Toolchain de C++">
+La <Concept id="m00.cpp-toolchain-setup">toolchain de C++</Concept> es el conjunto de compilador, enlazador y cabeceras del sistema con el que se construyen extensiones nativas de Python. En Windows es MSVC (`cl.exe`) de las Build Tools de Visual Studio, con la carga de trabajo «Desarrollo para el escritorio con C++»; las extensiones de Python para Windows se compilan con MSVC, el mismo compilador con el que se construye el intérprete oficial. En Linux es GCC (paquete `build-essential` en Debian y Ubuntu) o Clang. CMake genera los proyectos de compilación de forma portable y Ninja los ejecuta rápido. El CUDA Toolkit (`nvcc`) solo hace falta para compilar código CUDA, y su versión mayor debe coincidir con la de `torch.version.cuda`.
+</Definition>
+
+En Windows, `cl.exe` no está en el `PATH` por defecto: lo añade el script `vcvars64.bat`, que se ejecuta al abrir «x64 Native Tools Command Prompt» o «Developer PowerShell for VS». Por eso el diagnóstico anterior dice «no está en el PATH» aunque Visual Studio esté instalado. La comprobación en dos pasos, desde esa terminal:
+
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install Kitware.CMake
+
+# 1. un programa mínimo
+"int main() { return 0; }" | Out-File -Encoding ascii hola.cpp
+cl /nologo /EHsc hola.cpp; .\hola.exe; echo "código de salida: $LASTEXITCODE"
+
+# 2. una extensión mínima de PyTorch (compila con cl y ninja la primera vez)
+uv add --dev ninja
+uv run python -c "from torch.utils.cpp_extension import load_inline; m = load_inline(name='suma', cpp_sources='int suma(int a, int b) { return a + b; }', functions=['suma']); print(m.suma(2, 3))"
+```
+
+Si el segundo paso imprime `5`, la cadena completa funciona: compilador, cabeceras de Python y de PyTorch, y carga de la DLL resultante. Si falla, el mensaje casi siempre dice cuál de los tres eslabones falta.
+
+## Lo que el lockfile no captura
+
+Con `pyproject.toml`, `uv.lock` y `.python-version` en el repositorio, `uv sync` reproduce el entorno de Python en cualquier máquina. ¿Basta para reproducir un experimento? Recorre las capas de abajo arriba y verás que no.
+
+<Figure title="Capas de reproducibilidad del entorno" interactive caption="Diez capas, del código al hardware. Activa herramientas y mira qué fija cada una. El estado inicial es el del curso, git más uv.lock: ¿qué queda libre? Compara pip freeze con uv.lock en la capa de artefactos, añade una imagen de contenedor y comprueba qué capas siguen sin fijar incluso entonces. Pulsa una capa para ver por qué.">
+  <ReproLayers client:visible />
+</Figure>
+
+Lo que ninguna herramienta de Python fija (el driver, el sistema operativo, la GPU) no se puede congelar, pero sí **registrar**. Si un resultado cambia dentro de seis meses, la primera pregunta será qué cambió, y solo podrás responderla si lo anotaste. Por eso cada experimento del curso guardará, junto a sus métricas, un **informe de entorno**: versiones de Python y de las librerías clave, variante CUDA de la wheel, driver, GPU y compute capability. Lo escribirás en el ejercicio de código, y en la lección de <Ref to="m00.run-provenance">procedencia de los experimentos</Ref> se integrará en el registro de cada ejecución.
+
+Incluso con todo registrado, dos ejecuciones pueden no dar los mismos bits. La diferencia de $10^{-5}$ entre GPU y CPU de la celda anterior no es un error: cada una suma los productos en un orden distinto y la suma en coma flotante no es asociativa (lo formaliza <Ref to="m09.floating-point-representation">la representación en coma flotante</Ref>). Distinguir reproducibilidad del entorno, de los resultados estadísticos y de los bits es el tema de <Ref to="m00.reproducibility-levels">los niveles de reproducibilidad</Ref>, y las fuentes de variación propias de la GPU, de <Ref to="m00.gpu-nondeterminism">el no determinismo en la GPU</Ref>.
+
+## Montar el entorno del curso
+
+Con todo lo anterior, el procedimiento completo, desde una máquina con el driver de NVIDIA instalado y nada más. No hace falta tener Python: uv descarga el intérprete.
+
+```powershell
+# 0. uv (una sola vez por máquina)
+winget install astral-sh.uv
+
+# 1. el proyecto
+uv init --package atlas-lab --python 3.12
+cd atlas-lab
+uv add "numpy>=2.0" "pandas>=2.2" "matplotlib>=3.9"
+uv add --dev pytest jupyterlab ipykernel
+
+# 2. PyTorch desde el índice CUDA: añade [[tool.uv.index]] y [tool.uv.sources] a pyproject.toml
+#    (bloque de la sección anterior) y después
+uv add "torch>=2.11"
+uv run python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+
+# 3. al repositorio: el código y la descripción del entorno, nunca .venv
+git init
+git add pyproject.toml uv.lock .python-version .gitignore README.md src
+git commit -m "Esqueleto del proyecto"
+```
+
+La prueba de fuego de la reproducibilidad es regenerar el entorno desde cero en otra carpeta y comprobar que es idéntico:
+
+```powershell
+git clone atlas-lab atlas-lab-copia
+cd atlas-lab-copia
+uv sync --locked                    # falla si uv.lock no corresponde a pyproject.toml
+uv pip freeze --exclude-editable > ..\copia.txt
+cd ..\atlas-lab
+uv pip freeze --exclude-editable > ..\original.txt
+Compare-Object (Get-Content ..\original.txt) (Get-Content ..\copia.txt)   # sin salida: idénticos
+```
+
+Una salida vacía significa que las dos carpetas tienen exactamente los mismos paquetes con las mismas versiones. Se excluye el propio proyecto, instalado en modo editable, porque su ruta es distinta en cada copia. Con eso el esqueleto queda listo; su estructura interna (carpetas de datos, configuraciones, scripts) se completa en <Ref to="m00.research-project-layout">la anatomía de un proyecto de investigación</Ref>.
+
+## Errores típicos
+
+<Warning title="La wheel solo CPU que nadie pidió">
+`uv add torch` sin configurar el índice de PyTorch instala en Windows la wheel de PyPI, que es solo CPU. No hay error: `torch.cuda.is_available()` devuelve `False` y todo corre en la CPU. El síntoma inequívoco es `torch.version.cuda` igual a `None` y un `torch.__version__` sin sufijo `+cu...`.
+</Warning>
+
+<Warning title="Instalar el CUDA Toolkit para arreglar PyTorch">
+El Toolkit no interviene al ejecutar PyTorch: la wheel trae su runtime. Si el problema es el driver, se actualiza el driver; si es la variante de la wheel, se cambia el índice. El Toolkit solo hace falta para compilar código CUDA propio, y entonces su versión mayor debe coincidir con la de `torch.version.cuda`.
+</Warning>
+
+<Warning title="Mezclar pip install y uv add">
+Lo instalado con `pip` (o con `uv pip install`) no queda en `pyproject.toml` ni en `uv.lock`: el entorno deja de ser reproducible y la siguiente `uv sync` lo borra. En un proyecto gestionado por uv, las dependencias entran con `uv add`.
+</Warning>
+
+<Warning title="Subir .venv al repositorio, o no subir uv.lock">
+`.venv` contiene rutas absolutas y binarios de tu sistema: copiado a otra máquina no funciona, y ocupa gigabytes. `uv.lock` es lo contrario: pequeño, portable y lo único que hace reproducible la resolución. La regla es subir la descripción (`pyproject.toml`, `uv.lock`, `.python-version`) y regenerar el resultado (`.venv`).
+</Warning>
+
+<Warning title="Creer que el lockfile garantiza resultados idénticos">
+El lockfile fija el entorno de Python, no el driver, la GPU ni el orden de las operaciones en coma flotante. Dos máquinas con el mismo `uv.lock` pueden dar pérdidas que difieren en los últimos dígitos, y a veces en más si el entrenamiento amplifica las diferencias. Registra lo que el lockfile no fija.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="driver-insuficiente" title="Driver insuficiente" difficulty={1} question="Al ejecutar un script aparece «CUDA driver version is insufficient for CUDA runtime version». La wheel instalada es torch 2.11+cu130 y nvidia-smi muestra «CUDA Version: 12.6». ¿Qué arreglas?" options={["Actualizo el driver de NVIDIA a una versión que soporte CUDA 13.0 o posterior.", "Instalo el CUDA Toolkit 13.0 y añado su carpeta bin al PATH.", "Reinstalo PyTorch con la misma variante cu130 porque la instalación está corrupta.", "Bajo la versión de Python del entorno."]} answer={0} optionNotes={["Correcto: el runtime de la wheel (13.0) es más nuevo de lo que el driver soporta (12.6), y entre versiones mayores distintas no hay compatibilidad de versión menor. La alternativa válida sería instalar una variante de la wheel que el driver soporte, como cu126.", "El Toolkit no cambia el driver ni lo usa PyTorch: la wheel trae su propio runtime 13.0, y es ese runtime el que el driver rechaza.", "La instalación no está corrupta: es coherente y pide un driver más nuevo. Reinstalar lo mismo produce el mismo error.", "La versión de Python no interviene en la relación entre el runtime de CUDA y el driver."]} explanation="El mensaje corresponde al error cudaErrorInsufficientDriver: el driver es más antiguo que el runtime con el que se compiló la aplicación. Se arregla por abajo (driver) o eligiendo una wheel con un runtime que el driver soporte." />
+
+<Quiz id="ficheros-repositorio" title="¿Qué va al repositorio?" difficulty={1} question="En un proyecto gestionado con uv, ¿qué ficheros deben ir al control de versiones?" options={["pyproject.toml", "uv.lock", ".python-version", ".venv/", "__pycache__/"]} answer={[0, 1, 2]} optionNotes={["Sí: declara el proyecto y sus restricciones.", "Sí: es la resolución exacta, con hashes, que hace reproducible el entorno. Sin él, cada máquina resuelve por su cuenta en su fecha.", "Sí: fija la versión menor de Python con la que trabaja el proyecto, y uv la usa para elegir o descargar el intérprete.", "No: es el resultado de aplicar uv.lock, con rutas absolutas y binarios de tu máquina. Se regenera con uv sync.", "No: bytecode compilado por el intérprete, distinto para cada versión de Python. El .gitignore de uv init ya lo excluye."]} explanation="Se versiona la descripción (pyproject.toml, uv.lock, .python-version) y se regenera todo lo derivado (.venv, cachés)." />
+
+<Quiz id="is-available-false" title="La GPU que no aparece" difficulty={1} question="En el portátil del curso, recién creado el proyecto, ejecutas uv add torch y después torch.cuda.is_available() devuelve False. nvidia-smi funciona y muestra la RTX 4060. ¿Qué compruebas primero?" options={["torch.version.cuda: si es None, la wheel es solo CPU porque se instaló desde PyPI.", "La versión del CUDA Toolkit instalado.", "Que la RTX 4060 tenga compute capability 8.9 y la wheel no incluya sm_89.", "Que el entorno virtual esté activado."]} answer={0} optionNotes={["Correcto: en Windows PyPI solo publica wheels CPU. Hay que configurar el índice de PyTorch en pyproject.toml y volver a sincronizar.", "El Toolkit no interviene al ejecutar PyTorch.", "La falta de sm_89 no impide nada: la wheel incluye sm_86, que la 8.9 ejecuta. Y un problema de arquitectura no haría que is_available devolviera False.", "Si ejecutas con uv run, se usa el intérprete del proyecto con o sin activar; y si el intérprete fuera otro sin torch, el import fallaría, no devolvería False."]} explanation="El orden de diagnóstico recorre la pila: primero la variante de la wheel (torch.version.cuda), después el driver (nvidia-smi) y por último la arquitectura (get_arch_list frente a get_device_capability)." />
+
+<Quiz id="version-compatible" title="La versión compatible" difficulty={2} question="¿Qué versiones cumplen el especificador numpy~=1.26?" options={["1.26.4", "1.27.0", "2.0.0", "1.25.2"]} answer={[0, 1]} optionNotes={["Sí: es al menos 1.26 y su primer componente es 1.", String.raw`Sí: ~=1.26 equivale a >=1.26 y ==1.*, así que admite cualquier 1.x posterior. Para quedarte en los parches de 1.26 habría que escribir ~=1.26.0.`, "No: el primer componente cambia de 1 a 2.", "No: es anterior a 1.26."]} explanation="El operador ~= quita el último componente del número para formar el prefijo: ~=X.Y significa >=X.Y y ==X.*, y ~=X.Y.Z significa >=X.Y.Z y ==X.Y.*." />
+
+<Quiz id="pip-y-sync" title="El paquete que desaparece" difficulty={2} question="Dentro del .venv de un proyecto de uv ejecutas pip install rich y tu script, que importa rich, funciona. Al día siguiente ejecutas uv sync. ¿Qué ocurre?" options={["uv sync desinstala rich, porque no está en uv.lock, y el script deja de funcionar.", "uv sync añade rich a pyproject.toml y a uv.lock.", "uv sync no toca rich porque no lo instaló uv.", "uv sync falla con un error de conflicto."]} answer={0} optionNotes={["Correcto: uv sync deja el entorno exactamente igual que el lockfile, lo que incluye eliminar lo que sobra. La forma correcta era uv add rich.", "uv nunca inspecciona el entorno para modificar la declaración del proyecto: la dirección es pyproject.toml → uv.lock → .venv.", "La sincronización es exacta por defecto: lo que no está en el lockfile se elimina, lo instalara quien lo instalase.", "No hay conflicto que resolver: rich simplemente no figura en la resolución."]} explanation="La dirección de la información es siempre pyproject.toml, después uv.lock, después .venv. Cualquier cambio hecho directamente en .venv se pierde en la siguiente sincronización." />
+
+<Quiz id="lockfile-bits" title="El mismo lockfile, otro resultado" difficulty={2} question="Dos compañeros sincronizan el mismo uv.lock, ejecutan el mismo script con la misma semilla y obtienen pérdidas finales que difieren en la cuarta cifra. ¿Cuál es la explicación más probable?" options={["Tienen GPU o drivers distintos, que ejecutan kernels diferentes y suman en otro orden.", "Uno de los dos tiene otra versión de numpy, porque uv.lock no fija las dependencias indirectas.", "La semilla no se aplica cuando se usa uv run.", "uv.lock no fija la versión de PyTorch porque viene de otro índice."]} answer={0} optionNotes={["Correcto: hardware y driver están fuera del lockfile, y la suma en coma flotante depende del orden. A lo largo de miles de pasos, diferencias de 1e-7 pueden crecer hasta la cuarta cifra.", "uv.lock fija todo el grafo, dependencias indirectas incluidas, con sus hashes.", "uv run no interviene en el código del script: la semilla se aplica igual.", "Los paquetes de índices adicionales también quedan bloqueados, con la URL del índice y el hash de cada wheel."]} explanation="El lockfile reproduce el entorno de Python, no la ejecución: hardware, driver y orden de las operaciones en coma flotante siguen pudiendo cambiar el resultado." />
+
+<NumericExercise id="combinaciones" title="El tamaño del espacio de búsqueda" difficulty={1} question="Un resolvedor ingenuo prueba todas las combinaciones de versiones de 5 paquetes, cada uno con 4 versiones candidatas. ¿Cuántas asignaciones completas hay en el peor caso?" answer={1024} hints={["Cada paquete elige su versión con independencia de los demás.", "Es un producto: 4 · 4 · 4 · 4 · 4."]} solution="Cada uno de los 5 paquetes puede tomar 4 valores, así que hay $4^5 = 1024$ asignaciones. El crecimiento es exponencial en el número de paquetes: con 50 paquetes serían $4^{50} \approx 1.3\times 10^{30}$, y por eso un resolvedor no puede enumerarlas, tiene que podar." commonMistakes={{ "20": "Has sumado (4 · 5) en lugar de multiplicar: las elecciones se combinan entre sí.", "625": "Eso es $5^4$: has intercambiado la base y el exponente. Son 5 paquetes con 4 opciones cada uno.", "120": "Eso es $5!$, el número de órdenes de los paquetes, no de asignaciones de versiones." }} />
+
+<NumericExercise id="codigo-maquina" title="¿Qué código ejecuta la GPU?" difficulty={2} question="Una wheel incluye código máquina para sm_75, sm_80, sm_86, sm_90, sm_100 y sm_120, y ningún PTX. ¿Qué compute capability tiene el código que ejecutará una GPU de compute capability 8.9? Responde con el número (por ejemplo, 7.5)." answer={8.6} rtol={1e-6} hints={["El código máquina solo es compatible dentro de la misma versión mayor.", "Dentro de la versión mayor 8, sirve cualquier versión menor que no supere 9; se elige la más alta."]} solution="Los candidatos deben tener versión mayor 8: sm_80 y sm_86. Ambos tienen versión menor $\le 9$, y se usa la más alta, sm_86. sm_90 no sirve aunque sea «más cercana» numéricamente: 9.0 es otra versión mayor y su código no corre en una 8.9." commonMistakes={{ "9": "sm_90 es de otra versión mayor (Hopper): el código máquina no es compatible entre versiones mayores.", "8": "sm_80 también es compatible, pero se elige la versión menor más alta que no supere a la de la GPU: sm_86.", "8.9": "La wheel no incluye sm_89. Sin PTX, la GPU solo puede ejecutar uno de los binarios incluidos." }} />
+
+<NumericExercise id="trampa-retroceso" title="El precio del retroceso cronológico" difficulty={3} question="En el índice trampa del laboratorio (k paquetes libres de 2 versiones, después a 1.0 que exige b>=2.0, y solo existe b 1.0), ¿cuántos candidatos prueba el resolvedor con k = 20?" answer={4194302} rtol={1e-9} hints={["Cuenta por separado los candidatos de los paquetes p y los de a y b.", String.raw`Los $p$ forman un árbol binario completo: en el nivel $i$ hay $2^i$ nodos y en cada uno se prueban las dos versiones. En cada una de las $2^k$ hojas se prueban a 1.0 y b 1.0.`]} solution="Los paquetes $p_0, \dots, p_{k-1}$ forman un árbol binario completo: en el nivel $i$ se llega $2^i$ veces y cada vez se prueban 2 versiones, en total $\sum_{i=0}^{k-1} 2^{i+1} = 2^{k+1} - 2$. En cada una de las $2^k$ hojas se prueba a 1.0 (que se elige) y b 1.0 (que se descarta): 2 más por hoja, $2^{k+1}$. Total: $2^{k+2} - 2$, que para $k = 20$ es $4\,194\,302$. Coincide con la tabla de la celda (62, 1022, 4094 y 16382 para k = 4, 8, 10 y 12). PubGrub aprende la incompatibilidad de a 1.0 al primer intento y lo resuelve con unas pocas decenas de pasos." commonMistakes={{ "1048576": String.raw`Eso es $2^{20}$, el número de hojas; en cada nodo interno también se prueban candidatos.`, "2097150": String.raw`Ese es $2^{k+1} - 2$, los candidatos de los paquetes $p$; faltan los 2 de cada hoja.`, "4194304": String.raw`Casi: la suma geométrica da $2^{k+2} - 2$, no $2^{k+2}$.` }} />
+
+<ProofExercise id="reduccion-sat" title="Resolver versiones es NP-completo" difficulty={3} statement="Con una sola versión por paquete y restricciones de igualdad, decidir si existe una instalación es NP-completo." setup="Sea $\varphi$ una fórmula 3-CNF con variables $x_1, \dots, x_n$ y cláusulas $C_1, \dots, C_m$, y sea $I_\varphi$ el índice de la construcción: paquetes x_i con versiones 1.0 (falso) y 2.0 (verdadero), y paquetes c_j cuya versión k exige la versión de la variable que hace cierto el literal k de $C_j$; la raíz exige todos los c_j." steps={[
+  { prompt: "¿Por qué el problema está en NP?", options: [String.raw`Una instalación es un certificado de tamaño polinómico, y comprobar que cumple la raíz y todas las dependencias de los paquetes elegidos cuesta tiempo polinómico.`, String.raw`Porque el resolvedor por retroceso termina siempre.`, String.raw`Porque el número de instalaciones posibles es finito.`], answer: 0, optionNotes: ["Correcto: la definición de NP es exactamente esa, verificación en tiempo polinómico de un certificado polinómico.", "Terminar no dice nada sobre el tiempo: el retroceso puede tardar un tiempo exponencial, como en el índice trampa.", String.raw`Finito no es polinómico: hay hasta $\prod_p (\text{versiones de } p)$ instalaciones, una cantidad exponencial.`] },
+  { prompt: String.raw`Si $\varphi$ tiene una asignación $a$ que la satisface, ¿qué instalación construyes?`, options: [String.raw`x_i en 2.0 si $a(x_i)$ es verdadero y en 1.0 si es falso; y para cada c_j, la versión k de algún literal $\ell_k$ de $C_j$ que $a$ haga cierto, que existe porque $a$ satisface $C_j$.`, String.raw`Todas las versiones de cada c_j a la vez, para cubrir todos los literales.`, String.raw`x_i en 2.0 para todo i, y c_j en su versión 1.0.`], answer: 0, optionNotes: [String.raw`Correcto: la dependencia de c_j en su versión k pide justo la versión de x_i que $a$ ha elegido, así que se cumple. Las x_i tienen una sola versión cada una y la raíz está satisfecha.`, "Una instalación tiene una sola versión por paquete: es la hipótesis del teorema.", String.raw`Eso solo funciona si todos los primeros literales son positivos; en general c_j 1.0 puede exigir x_i==1.0 y chocar.`] },
+  { prompt: "Recíprocamente, si existe una instalación, ¿cómo obtienes una asignación que satisface la fórmula?", options: [String.raw`Defino $a(x_i)$ = verdadero si x_i está en 2.0 y falso en otro caso. Cada c_j está instalado (lo exige la raíz) en alguna versión k, que exige que x_i tenga la versión que hace cierto $\ell_k$; luego $a$ hace cierto $\ell_k$ y satisface $C_j$.`, String.raw`Tomo la asignación que hace verdaderas todas las variables.`, String.raw`Leo la asignación de las versiones de los c_j: c_j en la versión k significa $x_k$ verdadero.`], answer: 0, optionNotes: [String.raw`Correcto. Las variables que ninguna cláusula usa pueden no estar instaladas; darles cualquier valor no cambia nada.`, String.raw`No tiene por qué satisfacer $\varphi$: basta una cláusula con todos sus literales negados.`, String.raw`La versión k de c_j indica el literal k de la cláusula $C_j$, que puede ser de cualquier variable y estar negado; la asignación se lee de las x_i.`] },
+  { prompt: "¿Dónde se ha usado que cada paquete tiene una sola versión?", options: [String.raw`En que $a$ está bien definida: si x_i pudiera instalarse a la vez en 1.0 y en 2.0, una cláusula podría usar x_i verdadero y otra x_i falso, y toda fórmula tendría instalación.`, String.raw`En que la reducción es polinómica.`, String.raw`En ningún sitio: la construcción funciona igual con varias versiones.`], answer: 0, optionNotes: ["Exacto: con versiones múltiples (como en npm) cada cláusula elegiría su propia versión de cada variable, la equivalencia se rompe y el problema se vuelve fácil.", String.raw`El tamaño del índice, $2n + 3m$ versiones, no depende de esa hipótesis.`, "Sí que se usa: sin ella, el recíproco falla. Las fórmulas insatisfacibles tendrían instalación."] }
+]} conclusion="Por tanto $\varphi$ es satisfacible si y solo si $I_\varphi$ admite una instalación. Como $I_\varphi$ se construye en tiempo polinómico y 3-SAT es NP-completo, la resolución de versiones es NP-difícil, y con la pertenencia a NP, NP-completa." />
+
+<CodeExercise id="resolver-con-lockfile" title="Un resolvedor que respeta el lockfile" difficulty={3} prompt="Implementa `resolve(root, index, locked=None)`. `root` es un diccionario `{paquete: especificador}`, `index` es `{paquete: {versión: {dependencia: especificador}}}` y `locked` es un lockfile anterior `{paquete: versión}` o `None`. Devuelve `{paquete: versión}` con exactamente los paquetes alcanzables desde la raíz, o `None` si no hay solución. Busca en profundidad con retroceso decidiendo los paquetes en el orden en que se descubren; para cada paquete prueba primero su versión bloqueada (si existe en el índice) y después las demás, de la más nueva a la más antigua. Así un lockfile se conserva mientras sea compatible y, si deja de serlo, solo cambia lo necesario. `parse_version` y `satisfies` ya están escritas." starter={`def parse_version(s):
+    return tuple(int(p) for p in s.split("."))
+
+def satisfies(version, spec):
+    """Especificadores separados por comas con ==, !=, >=, <=, >, <. La cadena vacía no restringe."""
+    v = parse_version(version)
+    ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, ">=": lambda a, b: a >= b,
+           "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b}
+    for c in filter(None, (c.strip() for c in spec.split(","))):
+        op = next(o for o in ("==", "!=", ">=", "<=", ">", "<") if c.startswith(o))
+        w = parse_version(c[len(op):])
+        n = max(len(v), len(w))
+        if not ops[op](v + (0,) * (n - len(v)), w + (0,) * (n - len(w))):
+            return False
+    return True
+
+def resolve(root, index, locked=None):
+    """Devuelve {paquete: versión} o None. Prueba primero la versión de locked y luego de la más nueva a la más antigua."""
+    # tu código: búsqueda en profundidad con retroceso
+    return {}
+`} tests={`def _valida(root, index, sol):
+    assert isinstance(sol, dict), f"esperaba un diccionario, obtuve {sol!r}"
+    for p, s in root.items():
+        assert p in sol, f"falta {p}, que exige la raíz"
+        assert satisfies(sol[p], s), f"{p} {sol[p]} no cumple {p}{s} de la raíz"
+    for p, v in sol.items():
+        assert p in index and v in index[p], f"{p} {v} no está en el índice"
+        for d, s in index[p][v].items():
+            assert d in sol, f"{p} {v} necesita {d} y no está en la solución"
+            assert satisfies(sol[d], s), f"{p} {v} exige {d}{s}, pero la solución tiene {d} {sol[d]}"
+    alcanzables, pila = set(root), list(root)
+    while pila:
+        p = pila.pop()
+        for d in index[p][sol[p]]:
+            if d not in alcanzables:
+                alcanzables.add(d)
+                pila.append(d)
+    sobran = set(sol) - alcanzables
+    assert not sobran, f"la solución incluye paquetes que nadie necesita: {sorted(sobran)}"
+
+IDX = {
+    "app": {"2.0": {"lib": ">=2.0"}, "1.0": {"lib": ">=1.0"}},
+    "lib": {"2.1": {"core": ">=3.0"}, "2.0": {"core": ">=2.0"}, "1.0": {"core": "<2.0"}},
+    "core": {"3.0": {}, "2.0": {}, "1.5": {}},
+    "extra": {"1.0": {}},
+}
+
+def test_mas_nueva():
+    "Sin lockfile, elige las versiones más nuevas compatibles"
+    sol = resolve({"app": ""}, IDX)
+    _valida({"app": ""}, IDX, sol)
+    assert sol == {"app": "2.0", "lib": "2.1", "core": "3.0"}, f"obtuve {sol}"
+
+def test_retroceso():
+    "Retrocede cuando una dependencia indirecta choca con la raíz"
+    root = {"app": "", "core": "<2.0"}
+    sol = resolve(root, IDX)
+    _valida(root, IDX, sol)
+    assert sol == {"app": "1.0", "lib": "1.0", "core": "1.5"}, f"obtuve {sol}"
+
+def test_conflicto():
+    "Devuelve None si no hay solución"
+    assert resolve({"app": ">=2.0", "core": "<2.0"}, IDX) is None, "app>=2.0 exige lib>=2.0, que exige core>=2.0"
+    assert resolve({"app": "", "fantasma": ""}, IDX) is None, "un paquete que no está en el índice no tiene candidatos"
+
+def test_lockfile_se_respeta():
+    "Con lockfile, conserva las versiones bloqueadas aunque haya otras más nuevas"
+    locked = {"app": "1.0", "lib": "1.0", "core": "1.5"}
+    sol = resolve({"app": ""}, IDX, locked)
+    _valida({"app": ""}, IDX, sol)
+    assert sol == locked, f"esperaba el lockfile {locked}, obtuve {sol}"
+
+def test_lockfile_cambio_minimo():
+    "Si la raíz ya no admite una versión bloqueada, cambia solo lo necesario"
+    idx = {
+        "app": {"1.0": {"lib": "", "util": ""}},
+        "lib": {"2.0": {"core": ">=2.0"}, "1.0": {"core": ""}},
+        "core": {"3.0": {}, "2.0": {}, "1.0": {}},
+        "util": {"2.0": {}, "1.0": {}},
+    }
+    locked = {"app": "1.0", "lib": "1.0", "core": "1.0", "util": "1.0"}
+    root = {"app": "", "core": ">=2.0"}
+    sol = resolve(root, idx, locked)
+    _valida(root, idx, sol)
+    assert sol["util"] == "1.0", f"util no tenía por qué cambiar: obtuve util {sol['util']}"
+    assert sol["lib"] == "1.0", f"lib 1.0 admite core>=2.0, no había que cambiarla: obtuve lib {sol['lib']}"
+    assert sol["core"] == "3.0", f"core 1.0 ya no vale y la siguiente opción es la más nueva, 3.0: obtuve {sol['core']}"
+
+def test_lockfile_obsoleto():
+    "Ignora versiones bloqueadas que ya no existen en el índice"
+    sol = resolve({"app": ""}, IDX, {"app": "0.9", "lib": "2.1"})
+    _valida({"app": ""}, IDX, sol)
+    assert sol == {"app": "2.0", "lib": "2.1", "core": "3.0"}, f"obtuve {sol}"
+
+def test_sat():
+    "Resuelve una fórmula 3-SAT codificada como índice y detecta una insatisfacible"
+    def cnf(clausulas, n):
+        idx = {f"x{i}": {"1.0": {}, "2.0": {}} for i in range(1, n + 1)}
+        for j, c in enumerate(clausulas, 1):
+            idx[f"c{j}"] = {f"{k}.0": {f"x{abs(l)}": "==2.0" if l > 0 else "==1.0"} for k, l in enumerate(c, 1)}
+        return {f"c{j}": "" for j in range(1, len(clausulas) + 1)}, idx
+    f = [[1, 2, -3], [-1, 3], [-2, -3], [3, 2], [-1, -2]]
+    root, idx = cnf(f, 3)
+    sol = resolve(root, idx)
+    _valida(root, idx, sol)
+    val = {i: sol[f"x{i}"] == "2.0" for i in range(1, 4)}
+    assert all(any(val[abs(l)] == (l > 0) for l in c) for c in f), f"la asignación {val} no satisface la fórmula"
+    root, idx = cnf([[1, 2], [-1, 2], [1, -2], [-1, -2]], 2)
+    assert resolve(root, idx) is None, "esa fórmula es insatisfacible"
+`} solution={`def parse_version(s):
+    return tuple(int(p) for p in s.split("."))
+
+def satisfies(version, spec):
+    v = parse_version(version)
+    ops = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b, ">=": lambda a, b: a >= b,
+           "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b}
+    for c in filter(None, (c.strip() for c in spec.split(","))):
+        op = next(o for o in ("==", "!=", ">=", "<=", ">", "<") if c.startswith(o))
+        w = parse_version(c[len(op):])
+        n = max(len(v), len(w))
+        if not ops[op](v + (0,) * (n - len(v)), w + (0,) * (n - len(w))):
+            return False
+    return True
+
+def resolve(root, index, locked=None):
+    locked = locked or {}
+    reqs = list(root.items())
+    chosen, order = {}, list(root)
+
+    def candidates(pkg):
+        vs = sorted(index.get(pkg, {}), key=parse_version, reverse=True)
+        pref = locked.get(pkg)
+        return ([pref] + [v for v in vs if v != pref]) if pref in vs else vs
+
+    def solve():
+        pkg = next((p for p in order if p not in chosen), None)
+        if pkg is None:
+            return True
+        for v in candidates(pkg):
+            if not all(satisfies(v, s) for p, s in reqs if p == pkg):
+                continue
+            deps = index[pkg][v]
+            if any(d in chosen and not satisfies(chosen[d], s) for d, s in deps.items()):
+                continue
+            chosen[pkg] = v
+            reqs.extend(deps.items())
+            n0 = len(order)
+            order.extend(d for d in deps if d not in order)
+            if solve():
+                return True
+            del chosen[pkg]
+            del reqs[len(reqs) - len(deps):]
+            del order[n0:]
+        return False
+
+    return dict(chosen) if solve() else None
+`} hints={["Mantén tres estructuras: las versiones elegidas, la lista de restricciones vigentes (de la raíz y de los paquetes elegidos) y el orden en que se han descubierto los paquetes.", "Al elegir una versión, añade sus dependencias a las restricciones y los paquetes nuevos al orden; al retroceder, deshaz exactamente lo que añadiste.", "La única diferencia con el resolvedor del laboratorio está en la lista de candidatos: la versión bloqueada primero, si existe en el índice, y después el resto de la más nueva a la más antigua."]} />
+
+<CodeExercise id="informe-entorno" title="Un informe de entorno a prueba de fallos" difficulty={2} prompt="Escribe `env_report()`, que devuelva un diccionario con las claves `python` (`platform.python_version()`), `numpy` y `torch` (sus `__version__`, o `None`), `cuda` (`torch.version.cuda`, o `None`), `gpu` (`torch.cuda.is_available()`, `False` si no hay torch), `gpu_name` y `capability` (por ejemplo `'8.9'`, o `None`), `memory_gib` (memoria total del dispositivo 0 en GiB redondeada a un decimal, o `None`) y `error` (`None` o un texto que diga qué falló). No debe lanzar nunca una excepción: tiene que funcionar sin torch, con la wheel solo CPU y si importar torch lanza `OSError` (una DLL que no carga). Y no debe consultar el dispositivo si `is_available()` es `False`. Los tests sustituyen `torch` por módulos falsos para simular cada situación." starter={`import platform
+
+def env_report():
+    """Diccionario con versiones, CUDA y GPU; nunca lanza una excepción."""
+    rep = {"python": platform.python_version()}
+    # tu código
+    return rep
+`} tests={`import sys
+import types
+import platform
+
+CLAVES = {"python", "numpy", "torch", "cuda", "gpu", "gpu_name", "capability", "memory_gib", "error"}
+
+def _con_torch(fake, fn):
+    """Ejecuta fn con fake haciendo de módulo torch (None: torch no instalado) y restaura sys.modules."""
+    previo = sys.modules.get("torch", "ausente")
+    sys.modules["torch"] = fake
+    try:
+        return fn()
+    finally:
+        if previo == "ausente":
+            sys.modules.pop("torch", None)
+        else:
+            sys.modules["torch"] = previo
+
+def _torch_falso(cuda_version, disponible, nombre="NVIDIA GeForce RTX 4060 Laptop GPU", cap=(8, 9), mem=8585216000):
+    def solo_si_hay_gpu(valor):
+        def f(*args):
+            if not disponible:
+                raise RuntimeError("no se debe consultar el dispositivo si torch.cuda.is_available() es False")
+            return valor
+        return f
+    t = types.ModuleType("torch")
+    t.__version__ = "2.11.0+" + (("cu" + cuda_version.replace(".", "")) if cuda_version else "cpu")
+    t.version = types.SimpleNamespace(cuda=cuda_version)
+    t.cuda = types.SimpleNamespace(
+        is_available=lambda: disponible,
+        get_device_name=solo_si_hay_gpu(nombre),
+        get_device_capability=solo_si_hay_gpu(cap),
+        get_device_properties=solo_si_hay_gpu(types.SimpleNamespace(total_memory=mem)),
+    )
+    return t
+
+def test_claves():
+    "Devuelve un diccionario con todas las claves"
+    rep = _con_torch(None, env_report)
+    assert isinstance(rep, dict), f"esperaba un dict, obtuve {type(rep).__name__}"
+    faltan = CLAVES - set(rep)
+    assert not faltan, f"faltan claves: {sorted(faltan)}"
+    assert rep["python"] == platform.python_version(), f"python: esperaba {platform.python_version()}, obtuve {rep['python']}"
+    import numpy
+    assert rep["numpy"] == numpy.__version__, f"numpy: esperaba {numpy.__version__}, obtuve {rep['numpy']}"
+
+def test_sin_torch():
+    "Sin torch instalado no falla: torch y cuda son None, gpu es False"
+    rep = _con_torch(None, env_report)
+    assert rep["torch"] is None and rep["cuda"] is None, f"obtuve torch={rep['torch']}, cuda={rep['cuda']}"
+    assert rep["gpu"] is False, f"gpu debe ser False, obtuve {rep['gpu']}"
+    assert rep["error"], "anota en 'error' por qué no se pudo importar torch"
+
+def test_wheel_cpu():
+    "Con la wheel solo CPU, cuda es None y no se consulta el dispositivo"
+    rep = _con_torch(_torch_falso(None, False), env_report)
+    assert rep["torch"] == "2.11.0+cpu", f"torch: obtuve {rep['torch']}"
+    assert rep["cuda"] is None and rep["gpu"] is False, f"obtuve cuda={rep['cuda']}, gpu={rep['gpu']}"
+    assert rep["gpu_name"] is None and rep["capability"] is None, "sin GPU, gpu_name y capability son None"
+
+def test_gpu():
+    "Con GPU: nombre, compute capability 'M.m' y memoria en GiB con un decimal"
+    rep = _con_torch(_torch_falso("12.8", True), env_report)
+    assert rep["cuda"] == "12.8" and rep["gpu"] is True, f"obtuve cuda={rep['cuda']}, gpu={rep['gpu']}"
+    assert rep["gpu_name"] == "NVIDIA GeForce RTX 4060 Laptop GPU", f"gpu_name: obtuve {rep['gpu_name']}"
+    assert rep["capability"] == "8.9", f"capability: esperaba '8.9', obtuve {rep['capability']!r}"
+    assert rep["memory_gib"] == 8.0, f"memory_gib: 8585216000 B son 8.0 GiB, obtuve {rep['memory_gib']}"
+    assert rep["error"] is None, f"sin problemas, error debe ser None: obtuve {rep['error']}"
+
+def test_driver_viejo():
+    "Wheel CUDA pero is_available() es False (driver antiguo): no consulta el dispositivo"
+    rep = _con_torch(_torch_falso("13.0", False), env_report)
+    assert rep["cuda"] == "13.0" and rep["gpu"] is False, f"obtuve cuda={rep['cuda']}, gpu={rep['gpu']}"
+    assert rep["gpu_name"] is None, "no hay que pedir el nombre de un dispositivo no disponible"
+
+def test_dll_rota():
+    "Si importar torch lanza OSError (una DLL que no carga), lo anota en lugar de fallar"
+    class Rota:
+        def find_spec(self, name, path=None, target=None):
+            if name == "torch":
+                raise OSError("[WinError 126] No se puede encontrar el módulo especificado: fbgemm.dll")
+            return None
+    previo = sys.modules.pop("torch", "ausente")
+    sys.meta_path.insert(0, Rota())
+    try:
+        rep = env_report()
+    finally:
+        sys.meta_path.pop(0)
+        if previo != "ausente":
+            sys.modules["torch"] = previo
+    assert rep["torch"] is None and rep["gpu"] is False, f"obtuve torch={rep['torch']}, gpu={rep['gpu']}"
+    assert rep["error"] and "OSError" in rep["error"], f"error debe mencionar el OSError: obtuve {rep['error']!r}"
+`} solution={`import importlib
+import platform
+
+def env_report():
+    rep = {"python": platform.python_version(), "numpy": None, "torch": None, "cuda": None,
+           "gpu": False, "gpu_name": None, "capability": None, "memory_gib": None, "error": None}
+    try:
+        import numpy
+        rep["numpy"] = numpy.__version__
+    except ImportError:
+        pass
+    try:
+        torch = importlib.import_module("torch")
+    except Exception as e:            # ImportError, o OSError si falla la carga de una DLL
+        rep["error"] = f"{type(e).__name__}: {e}"
+        return rep
+    rep["torch"] = torch.__version__
+    rep["cuda"] = torch.version.cuda
+    try:
+        rep["gpu"] = bool(torch.cuda.is_available())
+        if rep["gpu"]:
+            rep["gpu_name"] = torch.cuda.get_device_name(0)
+            major, minor = torch.cuda.get_device_capability(0)
+            rep["capability"] = f"{major}.{minor}"
+            rep["memory_gib"] = round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1)
+    except Exception as e:
+        rep["gpu"] = False
+        rep["error"] = f"{type(e).__name__}: {e}"
+    return rep
+`} hints={["Inicializa el diccionario con todas las claves a None (y gpu a False) y ve rellenando: así cualquier salida temprana devuelve un informe completo.", "Captura Exception al importar torch, no solo ImportError: en Windows, una DLL que no carga produce OSError.", "Consulta nombre, capacidad y memoria solo dentro de un if torch.cuda.is_available(). Un GiB son 2**30 bytes."]} />
+
+## Resumen
+
+<KeyIdea>Un entorno reproducible no se copia: se regenera a partir de una descripción. pyproject.toml declara qué aceptas, uv.lock fija qué se eligió (versiones y hashes de todo el grafo) y todo lo que queda por debajo de Python (driver, GPU, sistema) se registra porque no se puede bloquear.</KeyIdea>
+
+- Un entorno virtual es una carpeta con `pyvenv.cfg` y su propio `site-packages`; `import` recorre `sys.path` en orden y gana el primer acierto. No aísla el driver, las librerías del sistema ni las variables de entorno.
+- `pyproject.toml` declara el proyecto (dependencias, extras, grupos de desarrollo, sistema de construcción); con `src/` y la instalación editable, tu paquete se importa igual desde cualquier sitio.
+- Resolver dependencias es buscar una versión por paquete que cumpla todas las restricciones. Con una versión por paquete es NP-completo (reducción desde 3-SAT); el retroceso cronológico puede ser exponencial y los resolvedores reales, como PubGrub en uv, aprenden incompatibilidades.
+- Sin lockfile, el mismo `pyproject.toml` da entornos distintos en fechas distintas, a veces retrocediendo a versiones antiguas sin cotas. `uv.lock` es universal y guarda el hash de cada artefacto; `uv sync` hace el entorno idéntico a él.
+- La pila CUDA tiene tres reglas: driver con soporte para el runtime de la wheel, código máquina de la misma versión mayor y menor no superior a la de la GPU (la 4060, 8.9, ejecuta `sm_86`), y una wheel que sea de CUDA. En Windows, PyPI solo tiene wheels CPU: hay que configurar el índice de PyTorch. El CUDA Toolkit no hace falta salvo para compilar.
+- La toolchain nativa (MSVC o GCC, CMake, Ninja) solo es necesaria para compilar extensiones, y se comprueba compilando un programa y una extensión mínimos.
