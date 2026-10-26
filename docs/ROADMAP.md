@@ -18,7 +18,7 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 | 1 | Diseño del temario completo (m00 a m31 + proyectos) | hecho: 46 módulos (32 + 14 proyectos), 969 lecciones |
 | 1b | Resolución de prerrequisitos entre módulos (requiresExternal a ids), grafo sin ciclos | hecho: 5162 conceptos, grafo acíclico |
 | 2 | Páginas de la app: grafo de conceptos, progreso (exportar e importar), laboratorio, glosario, notación | hecho |
-| 3 | Módulo piloto m02 Álgebra lineal completo (25 lecciones) con revisión adversarial | en curso: l01 a l09 completas; l10 a l15 en producción |
+| 3 | Módulo piloto m02 Álgebra lineal completo (25 lecciones) con revisión adversarial | en curso: l01 a l15 completas; l16 a l21 en producción |
 | 4 | Resto de módulos en orden de dependencias: m00, m01, m03 a m09, después bloques II a VII y proyectos | pendiente |
 | 5 | Pruebas de extremo a extremo, rendimiento, accesibilidad y preparación del despliegue (sin desplegar) | pendiente |
 
@@ -57,3 +57,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 01:00: piloto l01 a l03 completo (45 a 58 correcciones por lección). QA con Pyodide real. Lote l04 a l09 lanzado. Coste medido: unos 1,5 M de tokens por lección.
 - 2026-10-26 05:05: proceso de producción cambiado a autor + un revisor que corrige. Lote m02 l04 a l09 relanzado con el nuevo proceso.
 - 2026-10-26 05:45: m02-l04 a l09 completas con el proceso rápido (0 errores). Lote l10 a l15 lanzado.
+- 2026-10-26 07:05: m02-l10 a l15 completas. Coste real del proceso rápido: unos 0,55 M de tokens por lección escrita desde cero. Lote l16 a l21 lanzado.
