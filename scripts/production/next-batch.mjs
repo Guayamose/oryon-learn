@@ -45,9 +45,9 @@ for (const id of ORDER) {
       title: l.title,
       order: l.order,
       slug: l.slug,
-      // política mixta (2026-10-26): Sonnet escribe las lecciones de repaso y núcleo; Opus las avanzadas y de investigación.
-      // El revisor es siempre el modelo principal (Opus). Con --opus-only se desactiva.
-      ...(!args.includes('--opus-only') && (l.level === 'repaso' || l.level === 'core') ? { authorModel: 'sonnet' } : {}),
+      // decisión del usuario (2026-10-26): autor y revisor con Opus. Con --mixed, Sonnet escribe las lecciones de repaso
+      // y núcleo (política probada en la prueba A/B, desactivada por defecto)
+      ...(args.includes('--mixed') && (l.level === 'repaso' || l.level === 'core') ? { authorModel: 'sonnet' } : {}),
       status: lessonStatus(m, l),
     });
 }

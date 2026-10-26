@@ -39,9 +39,9 @@ Pausa pedida por el usuario para apagar el ordenador. Flujos detenidos de forma 
 - m00: l01 a l06 escritas (borradores en revisión), sin revisar.
 - Para reanudar: arrancar `npm run dev` (y `npm run lab` si hacen falta celdas de GPU), y decir a Claude «continúa». El siguiente lote (`node scripts/production/next-batch.mjs`) recoge primero las lecciones en revisión: sus autores continúan desde el borrador y después pasa el revisor.
 
-## Política de modelos (desde 2026-10-26 17:30)
+## Política de modelos
 
-Resultado de la prueba A/B: los borradores de Sonnet (m02-l23 y l24) llegaron al revisor con más problemas (16 y 12, frente a 9,9 de media con autor Opus, rango 3 a 17), pero el revisor Opus los dejó al mismo nivel (completas, 0 errores, mismo tamaño y riqueza). Política mixta: **Sonnet escribe las lecciones de repaso y núcleo; Opus las avanzadas y de investigación; el revisor siempre es Opus** (`next-batch.mjs` lo aplica; `--opus-only` lo desactiva). Medir lecciones por ventana: si el ritmo no sube, volver a Opus.
+**Autor y revisor con Opus** (decisión del usuario, 2026-10-26 17:40). La prueba A/B mostró que los borradores de Sonnet (m02-l23 y l24) llegan con más problemas (16 y 12 frente a 9,9 de media con Opus) aunque el revisor Opus los deja al mismo nivel. La política mixta queda disponible con `next-batch.mjs --mixed`. El revisor no se suprime: en unas 20 de 26 lecciones de autor Opus encontró errores reales (enunciados matemáticos falsos, hipótesis que faltaban, datos erróneos, interactivos que contradecían el texto, ejercicios con la respuesta adelantada).
 
 ## Bucle de producción (autónomo)
 
@@ -74,3 +74,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 13:40: corte de 08:03 a 13:40 sin reanudar (el bucle comparte cuota). Mejoras: ficha docs/AUTHOR_BRIEF.md con lecciones de referencia, despertar a la hora exacta de reinicio, prueba A/B de autor Sonnet con revisor Opus en m02-l23 y l24. Decisión del usuario: sin límite de interactivos ni ejercicios.
 - 2026-10-26 14:55: pausa por apagado. m02 l01 a l22 completas; l23 a l25 y m00 l01 a l06 en revisión. Prueba A/B (Sonnet en l23 y l24) pendiente de evaluar.
 - 2026-10-26 17:30: m02 completo (25 de 25) y m00 l01 a l06 completas: 31 lecciones. Prueba A/B evaluada; política mixta Sonnet (repaso y núcleo) y Opus (avanzadas) con revisor Opus. Precarga de paquetes en Pyodide al acercarse a una celda.
+- 2026-10-26 17:40: decisión del usuario: Opus como autor y revisor. El lote m00 l07 a l12 (autores Sonnet en l08 a l12, revisor Opus) se deja terminar; los siguientes lotes, todo Opus.
