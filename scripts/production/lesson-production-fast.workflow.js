@@ -54,7 +54,7 @@ const authorPrompt = (l) => {
 
 Tu tarea: escribir la lección ${l.id} "${l.title}" con calidad de publicación (Distill.pub + Brilliant; el usuario exige una calidad absurdamente alta en lo visual, la comprensión y la interactividad).
 
-Lee primero, una vez: docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md, docs/DESIGN_SYSTEM.md y la sección 1 de docs/CURRICULUM_GUIDE.md. Lee el diseño de tu lección en src/content/modules/${l.file} (la entrada con id ${l.id}) y, como contexto, los títulos y conceptos del resto de lecciones del módulo. Si te ayuda, mira como referencia de calidad una lección ya completa del mismo módulo o de src/content/lessons/m02 y alguno de sus widgets (solo lo necesario).
+Lee primero, una vez: docs/AUTHOR_BRIEF.md (la ficha operativa: contiene todo lo necesario) y docs/NOTATION.md. Después lee entera UNA de las lecciones de referencia que indica la ficha y dos de sus widgets, e imita su estructura, densidad y patrones. Consulta docs/CONTENT_GUIDE.md o docs/WIDGET_KIT.md solo si necesitas un detalle concreto. Lee el diseño de tu lección en src/content/modules/${l.file} (la entrada con id ${l.id}) y, como contexto, los títulos y conceptos del resto de lecciones del módulo.
 
 Entregables (solo estos ficheros):
 1. ${f.mdx} con frontmatter lesson: ${l.id} y status: revision.
@@ -78,7 +78,7 @@ const reviewPrompt = (l, author) => {
   return `${common}
 
 Eres el revisor independiente y responsable final de la lección ${l.id} ("${l.title}"): ${f.mdx} y sus widgets en ${f.widgets}. No la has escrito tú. Notas del autor: ${author?.notes ?? '(sin notas)'}.
-Conoces las guías del proyecto (docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md); consúltalas solo si lo necesitas. El diseño de la lección está en src/content/modules/${l.file} (entrada ${l.id}).
+Las reglas del proyecto están resumidas en docs/AUTHOR_BRIEF.md (léela) y el listón de calidad lo fijan las lecciones de referencia que cita; las guías completas (docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md) consúltalas solo si lo necesitas. El diseño de la lección está en src/content/modules/${l.file} (entrada ${l.id}).
 
 Revisa con tres miradas, en este orden, y CORRIGE TÚ MISMO cada problema real que encuentres (solo puedes modificar ${f.mdx} y los ficheros de ${f.widgets}):
 1. Matemáticas (implacable, nivel catedrático): definiciones, hipótesis de los teoremas, cada paso de demostraciones y derivaciones, signos, índices, dimensiones, afirmaciones factuales e históricas, respuestas de los ejercicios numéricos (recalcúlalas con Python), opciones y notas de los tests, pasos de las demostraciones guiadas, soluciones y tests de los ejercicios de código, y que lo que dibujan los widgets sea correcto (lee su código).
@@ -92,7 +92,16 @@ Devuelve el resumen estructurado: found (problemas reales encontrados), fixed (c
 
 const results = await pipeline(
   lessons,
-  (l) => agent(authorPrompt(l), { label: `autor:${l.id}`, phase: 'Autoría', schema: AUTHOR, effort: 'high' }),
+  // l.authorModel permite elegir el modelo del autor por lección (por ejemplo 'sonnet' en pruebas A/B);
+  // el revisor usa siempre el modelo principal de la sesión
+  (l) =>
+    agent(authorPrompt(l), {
+      label: `autor${l.authorModel ? `-${l.authorModel}` : ''}:${l.id}`,
+      phase: 'Autoría',
+      schema: AUTHOR,
+      effort: 'high',
+      ...(l.authorModel ? { model: l.authorModel } : {}),
+    }),
   (author, l) =>
     agent(reviewPrompt(l, author), { label: `revisión:${l.id}`, phase: 'Revisión y corrección', schema: REVIEW, effort: 'high' }).then((review) => ({
       lesson: l.id,
