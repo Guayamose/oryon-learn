@@ -19,7 +19,7 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 | 1b | Resolución de prerrequisitos entre módulos (requiresExternal a ids), grafo sin ciclos | hecho: 5162 conceptos, grafo acíclico |
 | 2 | Páginas de la app: grafo de conceptos, progreso (exportar e importar), laboratorio, glosario, notación | hecho |
 | 3 | Módulo piloto m02 Álgebra lineal completo (25 lecciones) con revisión adversarial | hecho: 25 de 25 |
-| 4 | Resto de módulos en orden de dependencias: m00, m01, m03 a m09, después bloques II a VII y proyectos | en curso: m00 l01 a l06 completas |
+| 4 | Resto de módulos en orden de dependencias: m00, m01, m03 a m09, después bloques II a VII y proyectos | en curso: m00 11 de 24 completas |
 | 5 | Pruebas de extremo a extremo, rendimiento, accesibilidad y preparación del despliegue (sin desplegar) | pendiente |
 
 ## Proceso de producción de una lección
@@ -30,14 +30,13 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 
 Decisión del usuario (2026-10-26): de tres revisiones a un revisor que corrige, para reducir el coste por lección de unos 1,5 M a unos 0,8 a 0,9 M de tokens. Las lecciones m02-l01 a l03 se hicieron con tres revisiones.
 
-## Estado al pausar (2026-10-26 14:55)
+## Estado al pausar (2026-10-26 19:50)
 
-Pausa pedida por el usuario para apagar el ordenador. Flujos detenidos de forma ordenada; borradores guardados.
+Pausa pedida por el usuario para apagar el ordenador. Flujos detenidos de forma ordenada; borradores guardados en git.
 
-- m02: l01 a l22 completas. l23, l24 y l25 escritas y pendientes de revisión.
-  - Prueba A/B: **l23 y l24 las escribió Sonnet** (autor) y l22 y l25 Opus. Al reanudar, revisarlas con el revisor Opus y comparar profundidad, rigor e interactivos con las de referencia (l03, l10) antes de decidir si se adopta Sonnet como autor.
-- m00: l01 a l06 escritas (borradores en revisión), sin revisar.
-- Para reanudar: arrancar `npm run dev` (y `npm run lab` si hacen falta celdas de GPU), y decir a Claude «continúa». El siguiente lote (`node scripts/production/next-batch.mjs`) recoge primero las lecciones en revisión: sus autores continúan desde el borrador y después pasa el revisor.
+- m02: completo (25 de 25).
+- m00: l01 a l06 y l08 a l12 completas. **l07 (einsum) escrita y pendiente de revisión** (el revisor se cortó a mitad).
+- Para reanudar: decir a Claude «continúa». Claude arranca `npm run dev` y `npm run lab`, lanza el siguiente lote con `node scripts/production/next-batch.mjs` (recoge primero m00-l07; conviene pasarla con `skipAuthor: true` para que vaya directa al revisor) y reactiva el bucle.
 
 ## Política de modelos
 
@@ -75,3 +74,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 14:55: pausa por apagado. m02 l01 a l22 completas; l23 a l25 y m00 l01 a l06 en revisión. Prueba A/B (Sonnet en l23 y l24) pendiente de evaluar.
 - 2026-10-26 17:30: m02 completo (25 de 25) y m00 l01 a l06 completas: 31 lecciones. Prueba A/B evaluada; política mixta Sonnet (repaso y núcleo) y Opus (avanzadas) con revisor Opus. Precarga de paquetes en Pyodide al acercarse a una celda.
 - 2026-10-26 17:40: decisión del usuario: Opus como autor y revisor. El lote m00 l07 a l12 (autores Sonnet en l08 a l12, revisor Opus) se deja terminar; los siguientes lotes, todo Opus.
+- 2026-10-26 19:50: pausa por apagado. 36 lecciones completas (m02 entero y m00 11 de 24); m00-l07 pendiente de revisión.

@@ -1,0 +1,946 @@
+---
+lesson: m00-l07
+status: revision
+---
+
+import EinsumLoops from '@/widgets/m00/l07/EinsumLoops';
+import ContractionOrder from '@/widgets/m00/l07/ContractionOrder';
+import PatchRearrange from '@/widgets/m00/l07/PatchRearrange';
+
+## Motivación: la fórmula del paper y el código que nadie entiende
+
+Abre cualquier artículo sobre transformers y encontrarás las puntuaciones de la atención multi-cabeza escritas así:
+
+$$
+S_{bhts} = \frac{1}{\sqrt{d_k}} \sum_{c=1}^{d_k} Q_{bhtc}\, K_{bhsc},
+$$
+
+con $b$ el ejemplo del lote, $h$ la cabeza, $t$ la posición que pregunta, $s$ la posición que responde y $c$ la coordenada dentro de la cabeza. Cinco índices, una suma, y la fórmula lo dice todo: qué ejes sobreviven, cuál se suma y que lote y cabeza nunca se mezclan. Ahora abre la implementación. Lo habitual es algo como esto:
+
+```python
+q = (x @ Wq).reshape(B, T, H, dk).transpose(0, 2, 1, 3)
+k = (x @ Wk).reshape(B, T, H, dk).transpose(0, 2, 1, 3)
+s = q @ k.transpose(0, 1, 3, 2) / np.sqrt(dk)
+```
+
+Dos `reshape`, tres `transpose` y tres `@`, y para saber si está bien hay que reconstruir mentalmente la forma después de cada paso. Peor: si alguien «simplifica» la primera línea a `(x @ Wq).reshape(B, H, T, dk)`, el código sigue funcionando, las formas siguen cuadrando y el resultado es basura. Ningún error, ningún aviso.
+
+```python run title="Tres versiones de las mismas puntuaciones"
+import numpy as np
+rng = np.random.default_rng(0)
+
+B, T, d, H = 2, 5, 12, 3            # lote, posiciones, dimensión del modelo, cabezas
+dk = d // H                          # 4 dimensiones por cabeza
+x = rng.standard_normal((B, T, d))
+Wq, Wk = rng.standard_normal((2, d, d)) / np.sqrt(d)
+
+# 1) la versión habitual: dos reshape, tres transpose y tres @
+q = (x @ Wq).reshape(B, T, H, dk).transpose(0, 2, 1, 3)
+k = (x @ Wk).reshape(B, T, H, dk).transpose(0, 2, 1, 3)
+s1 = q @ k.transpose(0, 1, 3, 2) / np.sqrt(dk)
+
+# 2) la fórmula, letra a letra: S[b,h,t,s] = sum_c Q[b,h,t,c] K[b,h,s,c] / sqrt(dk)
+s2 = np.einsum("bhtc,bhsc->bhts", q, k) / np.sqrt(dk)
+
+# 3) el error clásico: separar las cabezas con un reshape sin transpose
+q_mal = (x @ Wq).reshape(B, H, T, dk)
+k_mal = (x @ Wk).reshape(B, H, T, dk)
+s3 = np.einsum("bhtc,bhsc->bhts", q_mal, k_mal) / np.sqrt(dk)
+
+print("formas:", s1.shape, s2.shape, s3.shape)
+print("einsum == versión habitual:", np.allclose(s1, s2))
+print("reshape sin transpose      :", np.allclose(s1, s3), "  error máximo:", np.abs(s1 - s3).max().round(2))
+```
+
+La segunda línea es la fórmula del paper copiada letra a letra: `"bhtc,bhsc->bhts"`. Esa cadena es un lenguaje completo para describir productos, sumas, trazas, transposiciones y contracciones de tensores, y es el lenguaje en el que se escriben la atención, muchas capas modernas y buena parte de las fórmulas que vas a leer. Esta lección te lo enseña a tres niveles:
+
+1. **Leer y escribir `einsum` con fluidez**, sabiendo exactamente qué bucles ejecuta y qué forma devuelve.
+2. **Estimar su coste** y elegir el orden en que se contraen varios operandos, que puede cambiar el tiempo de cálculo en órdenes de magnitud.
+3. **Reorganizar ejes con nombres** con einops, en lugar de cadenas de `reshape` y `transpose` que nadie puede revisar.
+
+El módulo de álgebra lineal estudia el mismo objeto desde el otro lado, como <Ref to="m02.tensor-contraction">contracción de tensores</Ref> en el sentido multilineal; aquí el punto de vista es el de quien escribe y depura código. Un convenio: como todo lo que sigue se ejecuta, **los índices concretos empiezan en 0** también en el texto.
+
+## La convención de Einstein
+
+En 1916, en su artículo de fundamentos de la relatividad general, Einstein introdujo una regla para no escribir sumatorios: si un índice aparece repetido en un término, se suma sobre él. Así, $y_i = A_{ij} x_j$ significa $y_i = \sum_j A_{ij} x_j$, el <Ref to="m02.matrix-multiplication">producto de una matriz por un vector</Ref>, y $C_{ik} = A_{ij} B_{jk}$ es el producto de matrices. Los índices que aparecen una sola vez se llaman **libres** y recorren las componentes del resultado; los repetidos, **mudos** o **sumados**, desaparecen.
+
+`einsum` convierte esa regla en un pequeño lenguaje. La cadena `"ij,jk->ik"` dice: el primer operando tiene ejes llamados `i` y `j`; el segundo, `j` y `k`; la salida tiene ejes `i` y `k`, en ese orden. Todo lo demás se deduce.
+
+<Definition title="einsum">
+
+Una llamada `np.einsum("t₁,t₂,…,tₚ->o", A1, …, Ap)` aplica la <Concept id="m00.einsum-notation">notación de Einstein</Concept> (Einstein summation) con estas reglas:
+
+1. Cada término $t_q$ tiene exactamente una letra por eje del operando $A^{(q)}$.
+2. Una letra es una variable de bucle. Donde aparezca, los ejes que nombra deben tener el mismo tamaño (NumPy y PyTorch admiten además tamaño 1 y lo difunden, con la regla de <Ref to="m00.broadcasting-rules">broadcasting</Ref>).
+3. Las letras de la salida $o$ son los índices **libres**, en ese orden; no pueden repetirse.
+4. Las letras que no están en la salida se **suman**.
+5. Una letra repetida dentro de un mismo término recorre la **diagonal** de esos ejes.
+
+El resultado es
+
+$$
+R[o] = \sum_{\text{letras fuera de } o} \; \prod_{q=1}^{p} A^{(q)}[t_q].
+$$
+
+Sin flecha (**modo implícito**), la salida son las letras que aparecen exactamente una vez en toda la cadena, **en orden alfabético**. Con flecha (**modo explícito**) decides tú, y puedes conservar una letra repetida (diagonal) o sumar una que solo aparece una vez.
+
+</Definition>
+
+La fórmula se lee como un programa. Cada letra es un bucle `for`; los bucles de las letras libres van por fuera y recorren las celdas de la salida, los de las letras sumadas van por dentro y acumulan:
+
+```python
+R = np.zeros((nb, ni, nk))
+for b in range(nb):
+    for i in range(ni):
+        for k in range(nk):
+            for j in range(nj):              # j no está en la salida: se suma
+                R[b, i, k] += A[b, i, j] * B[b, j, k]
+```
+
+Esa traducción literal es la semántica de `einsum`, y tiene una consecuencia de coste inmediata: el bucle hace una iteración por cada combinación de valores de **todas** las letras, con $p - 1$ multiplicaciones en cada una. Evaluado así, un einsum cuesta
+
+$$
+(p - 1) \prod_{\ell \,\in\, \text{letras}} n_\ell \quad \text{multiplicaciones},
+$$
+
+dependa o no cada letra de la salida. Recórrelo.
+
+<Figure title="einsum como bucles anidados" interactive caption="La cadena se traduce a bucles: una variable por letra, las libres (azul) por fuera y en el orden de la salida, las sumadas (naranja) por dentro. Pulsa reproducir: en cada iteración se iluminan en amarillo los elementos que se multiplican y en magenta la celda de $R$ que acumula el producto; en amarillo tenue, todos los que contribuirán a esa celda. Pulsa la letra `j` para dejarla libre y mira cómo cambia la forma de $R$ sin que cambie el número de iteraciones. Invierte el orden de la salida. Prueba después la traza, la diagonal y los dos ejemplos en modo implícito, y escribe tus propias cadenas.">
+  <EinsumLoops client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **La forma de la salida es la lista de letras libres, en su orden, y nada más.** En `bij,bjk->bik` sale $(2, 2, 2)$. Si liberas `j`, la salida pasa a `bikj`, de forma $(2, 2, 2, 3)$: ya no se suma nada y cada celda guarda un único producto. Si sumas `b`, obtienes la suma de los productos del lote, `(A @ B).sum(axis=0)`.
+- **El número de iteraciones no depende de qué letras son libres.** Son los mismos bucles; lo único que cambia es en qué celda se acumula cada producto. El coste de la evaluación ingenua depende de todas las letras, no de la salida.
+- **Invertir la salida no cambia ningún número de sitio dentro de la suma: solo traspone el resultado.** `ij,jk->ki` es $(\mat{A}\mat{B})\T$. Si las dimensiones coinciden, nada te avisa de que querías la otra.
+- **La traza recorre un solo bucle.** En `ii->` hay una única variable `i` que indexa las dos posiciones del término, así que solo se leen las celdas de la diagonal. `ii->i` deja `i` libre y devuelve la diagonal.
+- **El modo implícito ordena alfabéticamente.** `ij,jk` es un producto de matrices porque `i` va antes que `k`; `ba` es una **traspuesta**, porque la salida implícita es `ab`. Escribe siempre la flecha.
+
+### Leer una cadena en tres preguntas
+
+Con la definición, cualquier cadena se descifra respondiendo, en este orden: ¿qué letras sobreviven y en qué orden? (la forma); ¿cuáles se suman? (lo que se contrae); ¿hay letras repetidas dentro de un término? (diagonales). La tabla recoge las cadenas que más vas a ver; todas son instancias de la misma fórmula.
+
+| Operación | Fórmula | einsum | Equivalente |
+|---|---|---|---|
+| Traza | $\sum_i A_{ii}$ | `ii->` | `np.trace(A)` |
+| Diagonal | $A_{ii}$ | `ii->i` | `np.diag(A)` |
+| Traspuesta | $A_{ji}$ | `ij->ji` | `A.T` |
+| Suma por columnas | $\sum_i A_{ij}$ | `ij->j` | `A.sum(axis=0)` |
+| Producto escalar | $\sum_i x_i y_i$ | `i,i->` | `x @ y` |
+| Producto exterior | $x_i y_j$ | `i,j->ij` | `np.outer(x, y)` |
+| Producto de matrices | $\sum_j A_{ij} B_{jk}$ | `ij,jk->ik` | `A @ B` |
+| Traza de un producto | $\sum_{ij} A_{ij} B_{ji}$ | `ij,ji->` | `np.trace(A @ B)` |
+| Frobenius | $\sum_{ij} A_{ij} B_{ij}$ | `ij,ij->` | `(A * B).sum()` |
+| Forma bilineal | $\sum_{ij} x_i A_{ij} y_j$ | `i,ij,j->` | `x @ A @ y` |
+| Producto por lotes | $\sum_j A_{bij} B_{bjk}$ | `bij,bjk->bik` | `A @ B` |
+| Bilineal por lotes | $\sum_{ij} X_{bi} A_{ij} Y_{bj}$ | `bi,ij,bj->b` | `((X @ A) * Y).sum(1)` |
+| Gram de las filas | $\sum_i X_{bi} X_{ci}$ | `bi,ci->bc` | `X @ X.T` |
+| Contracción doble | $\sum_{jk} T_{ijk} U_{jkl}$ | `ijk,jkl->il` | `np.tensordot(T, U, axes=2)` |
+
+Tres filas merecen un comentario. La traza de un producto, `ij,ji->`, nunca forma $\mat{A}\mat{B}$: suma $n^2$ productos en lugar de hacer $n^3$ multiplicaciones y quedarse con la diagonal. El producto exterior, `i,j->ij`, es la matriz de <Ref to="m02.rank-one-matrix">rango uno</Ref> $\vb{x}\vb{y}\T$, y aparece en cuanto derivas una capa lineal. Y la diagonal `ii->i` no copia nada: es una vista con un único paso igual a la suma de los pasos de los dos ejes, exactamente lo que estudiaste con los <Ref to="m00.strides">strides</Ref>. La celda comprueba la tabla entera y ese detalle.
+
+```python run title="El catálogo, comprobado"
+import numpy as np
+rng = np.random.default_rng(1)
+A, B = rng.standard_normal((2, 4, 4))
+x, y = rng.standard_normal((2, 4))
+Ab, Bb = rng.standard_normal((5, 4, 3)), rng.standard_normal((5, 3, 2))   # lotes de 5 matrices
+X, Y = rng.standard_normal((2, 5, 4))                                       # lotes de 5 vectores de R^4
+T3, U3 = rng.standard_normal((4, 3, 2)), rng.standard_normal((3, 2, 6))
+
+catalogo = {
+    "ii->            traza":               (np.einsum("ii->", A), np.trace(A)),
+    "ii->i           diagonal":            (np.einsum("ii->i", A), np.diag(A)),
+    "ij->ji          traspuesta":          (np.einsum("ij->ji", A), A.T),
+    "ij->            suma total":          (np.einsum("ij->", A), A.sum()),
+    "ij->j           suma por columnas":   (np.einsum("ij->j", A), A.sum(axis=0)),
+    "i,i->           producto escalar":    (np.einsum("i,i->", x, y), x @ y),
+    "i,j->ij         producto exterior":   (np.einsum("i,j->ij", x, y), np.outer(x, y)),
+    "ij,j->i         matriz por vector":   (np.einsum("ij,j->i", A, x), A @ x),
+    "ij,jk->ik       producto":            (np.einsum("ij,jk->ik", A, B), A @ B),
+    "ij,ji->         tr(AB)":              (np.einsum("ij,ji->", A, B), np.trace(A @ B)),
+    "ij,ij->         Frobenius":           (np.einsum("ij,ij->", A, B), (A * B).sum()),
+    "i,ij,j->        forma bilineal":      (np.einsum("i,ij,j->", x, A, y), x @ A @ y),
+    "bij,bjk->bik    producto por lotes":  (np.einsum("bij,bjk->bik", Ab, Bb), Ab @ Bb),
+    "bi,ij,bj->b     bilineal por lotes":  (np.einsum("bi,ij,bj->b", X, A, Y), ((X @ A) * Y).sum(axis=1)),
+    "bi,ci->bc       Gram de las filas":   (np.einsum("bi,ci->bc", X, X), X @ X.T),
+    "ijk,jkl->il     contracción doble":   (np.einsum("ijk,jkl->il", T3, U3), np.tensordot(T3, U3, axes=2)),
+}
+for nombre, (a, b) in catalogo.items():
+    print(f"{nombre:38s} {np.allclose(a, b)}")
+d = np.einsum("ii->i", A)
+print("\n¿la diagonal es una vista?", np.shares_memory(d, A), " strides:", A.strides, "->", d.strides)
+```
+
+### Dos operandos son un producto de matrices
+
+La tabla sugiere algo más fuerte: casi todas las filas con dos operandos son un `@` disfrazado. No es casualidad, y entenderlo explica cuándo un einsum corre a la velocidad de BLAS y cuándo no.
+
+<Theorem label="Proposición" title="Toda contracción de dos operandos es un producto de matrices por lotes">
+
+Sea `einsum("tA,tB->o", A, B)` sin letras repetidas dentro de un término y tal que toda letra aparece en al menos dos de los tres lugares $t_A$, $t_B$, $o$. Clasifica las letras en cuatro grupos: **lote** $\beta$ (en $t_A$, $t_B$ y $o$), **contraídas** $\kappa$ (en $t_A$ y $t_B$, no en $o$), **propias de A** $\alpha$ (en $t_A$ y $o$) y **propias de B** $\gamma$ (en $t_B$ y $o$). Entonces, tras permutar los ejes de A a $(\beta, \alpha, \kappa)$ y los de B a $(\beta, \kappa, \gamma)$ y agrupar cada bloque de letras en un solo eje,
+
+$$
+\tilde R_{b\,a\,c} = \sum_{k} \tilde A_{b\,a\,k}\, \tilde B_{b\,k\,c},
+$$
+
+un producto de matrices por lotes de tamaño $\big(\prod \beta\big) \times \big(\prod \alpha\big) \times \big(\prod \kappa\big)$ por $\big(\prod \kappa\big) \times \big(\prod \gamma\big)$, y $R$ se obtiene deshaciendo la agrupación y permutando a $o$.
+
+</Theorem>
+
+<Proof>
+
+Por la regla 4 de la definición, $R[\beta, \alpha, \gamma] = \sum_{\kappa} A[\beta, \alpha, \kappa]\, B[\beta, \kappa, \gamma]$, donde cada letra griega denota la lista de índices de su grupo y hemos escrito los ejes ya permutados (permutar ejes no cambia ningún valor, solo dónde vive). La hipótesis de que cada letra aparece en dos lugares garantiza que no hay más casos: una letra solo en $t_A$ y fuera de $o$ se sumaría dentro de A antes de multiplicar. Agrupar en orden row-major una lista de índices $(i_1, \dots, i_r)$ con tamaños $(n_1, \dots, n_r)$ en el índice $\sum_m i_m \prod_{m' > m} n_{m'}$ es una biyección entre las tuplas y $\{0, \dots, \prod n_m - 1\}$. Sustituir cada grupo por su índice agrupado transforma la suma múltiple sobre $\kappa$ en una suma simple sobre $k$ con los mismos sumandos, que es la fórmula del enunciado.
+
+</Proof>
+
+La demostración es también el algoritmo que usan las librerías: `torch.einsum` contrae por parejas y ejecuta cada pareja como un `bmm` tras permutar y agrupar, y `np.einsum` hace lo mismo cuando le pides que optimice. La celda lo hace a mano con una contracción de letras desordenadas a propósito.
+
+```python run title="Una contracción cualquiera, convertida en un solo matmul"
+import numpy as np
+rng = np.random.default_rng(2)
+# R[b,i,k,l] = sum_{j,m} A[b,j,i,m] C[m,b,l,j,k]   (letras desordenadas a propósito)
+A = rng.standard_normal((3, 4, 5, 6))       # ejes b j i m
+C = rng.standard_normal((6, 3, 2, 4, 7))    # ejes m b l j k
+R = np.einsum("bjim,mbljk->bikl", A, C)
+
+# lote: b · contraídas: j, m · solo de A: i · solo de C: l, k
+A2 = A.transpose(0, 2, 1, 3).reshape(3, 5, 4 * 6)          # (b, i, (j m))
+C2 = C.transpose(1, 3, 0, 2, 4).reshape(3, 4 * 6, 2 * 7)    # (b, (j m), (l k))
+R2 = (A2 @ C2).reshape(3, 5, 2, 7).transpose(0, 1, 3, 2)    # (b, i, l, k) -> (b, i, k, l)
+
+print("einsum == un único producto por lotes:", np.allclose(R, R2))
+print("A2 comparte memoria con A:", np.shares_memory(A, A2), "· C2 con C:", np.shares_memory(C, C2))
+print("forma del producto de matrices:", A2.shape, "@", C2.shape, "->", (A2 @ C2).shape)
+```
+
+Fíjate en la segunda línea de la salida. El `transpose` es una vista, pero el `reshape` posterior no puede agrupar ejes que ya no son contiguos en memoria y hace una copia (lo viste en <Ref to="m00.views-vs-copies">vistas y copias</Ref>). Por eso el rendimiento de un einsum depende también de la disposición de sus operandos: si los ejes contraídos ya son los últimos y contiguos, la contracción es un `@` directo; si no, se paga una copia antes. En una GPU la copia suele ser barata comparada con el producto, pero no gratis.
+
+<Note>
+
+Las hipótesis excluyen dos casos que también se resuelven, con un paso previo. Una letra repetida en un término (diagonal) se convierte en una vista con `np.diagonal`. Una letra que solo está en un operando y no en la salida se suma antes, con una <Ref to="m00.ufuncs-reductions">reducción</Ref> sobre ese eje: `ij,k->i` es `A.sum(1) * B.sum()`, y formar el producto completo sería tirar el trabajo.
+
+</Note>
+
+### El gradiente de un einsum es otro einsum
+
+Hay una razón más para escribir modelos con einsum: su derivada se escribe en el mismo lenguaje, sin pensar.
+
+<Theorem label="Proposición" title="Regla del gradiente">
+
+Sea $R = $ `einsum("t₁,…,tₚ->o", A1, …, Ap)`, sea $L$ un escalar que depende de $R$ y $G = \partial L / \partial R$, con la forma de $R$. Supón que el término $t_q$ no tiene letras repetidas y que cada una de sus letras aparece en algún otro término o en $o$. Entonces
+
+$$
+\frac{\partial L}{\partial A^{(q)}} = \texttt{einsum}\big(\text{"}o,\,t_1,\dots,\widehat{t_q},\dots,t_p \to t_q\text{"},\; G,\, A^{(1)}, \dots, \widehat{A^{(q)}}, \dots, A^{(p)}\big),
+$$
+
+donde el circunflejo indica que se omite ese término.
+
+</Theorem>
+
+<Proof>
+
+$R[o]$ es una suma de productos en la que $A^{(q)}$ aparece exactamente una vez como factor, así que es lineal en $A^{(q)}$ y $\partial R[o] / \partial A^{(q)}[t_q]$ es el producto de los demás factores, sumado sobre las letras que no están ni en $o$ ni en $t_q$ (si $t_q$ fija esas letras, el resto sigue libre). Por la regla de la cadena, $\partial L / \partial A^{(q)}[t_q] = \sum_{o} G[o]\, \partial R[o] / \partial A^{(q)}[t_q]$, es decir, la suma, sobre todas las letras que no están en $t_q$, de $G[o] \prod_{r \ne q} A^{(r)}[t_r]$. Eso es literalmente el einsum del enunciado. La hipótesis sobre las letras de $t_q$ garantiza que todas tienen tamaño conocido en los operandos nuevos; si una letra solo estuviera en $t_q$, la derivada sería constante a lo largo de ese eje y habría que difundirla, y si $t_q$ tuviera una letra repetida, la derivada solo viviría en la diagonal.
+
+</Proof>
+
+Para `ij,jk->ik` la regla da `ik,jk->ij` respecto de A, es decir, $\mat{G}\mat{B}\T$, y `ik,ij->jk` respecto de B, $\mat{A}\T\mat{G}$: las fórmulas de la retropropagación de una capa lineal salen sin dibujar ninguna matriz. Es la forma de calcular un <Ref to="m02.vector-jacobian-product">producto vector-jacobiano</Ref> que verás implementada dentro de autograd.
+
+```python run title="La regla del gradiente frente a diferencias finitas"
+import numpy as np
+rng = np.random.default_rng(4)
+X, Y = rng.standard_normal((2, 6, 3))            # lotes de 6 vectores
+A = rng.standard_normal((3, 3))
+G = rng.standard_normal(6)                        # G = dL/dR, lo que llega desde arriba
+
+R = lambda X, A, Y: np.einsum("bi,ij,bj->b", X, A, Y)
+L = lambda X, A, Y: G @ R(X, A, Y)                # una pérdida lineal en R: dL/dR = G
+
+# regla: el gradiente respecto de un operando es el einsum de G con los demás, con la salida en su término
+dA = np.einsum("b,bi,bj->ij", G, X, Y)
+dX = np.einsum("b,ij,bj->bi", G, A, Y)
+
+def numerico(f, Z, h=1e-6):
+    g = np.zeros_like(Z)
+    for idx in np.ndindex(Z.shape):
+        E = np.zeros_like(Z); E[idx] = h
+        g[idx] = (f(Z + E) - f(Z - E)) / (2 * h)
+    return g
+
+print("dL/dA:", np.allclose(dA, numerico(lambda Z: L(X, Z, Y), A)))
+print("dL/dX:", np.allclose(dX, numerico(lambda Z: L(Z, A, Y), X)))
+```
+
+## Un einsum de juguete, desde cero
+
+La mejor forma de no tener dudas sobre la semántica es implementarla. Bastan tres ideas que ya dominas: tomar diagonales para eliminar letras repetidas, alinear todos los operandos en un orden global de letras con ejes nuevos de tamaño 1, y dejar que el broadcasting construya el producto sobre el espacio de índices entero antes de sumar los ejes contraídos.
+
+```python run title="my_einsum: parsear, alinear, multiplicar y sumar"
+import numpy as np
+from collections import Counter
+
+def parse(spec):
+    spec = spec.replace(" ", "")
+    if "->" in spec:
+        lhs, out = spec.split("->")
+    else:                                            # modo implícito
+        lhs = spec
+        n = Counter(lhs.replace(",", ""))
+        out = "".join(sorted(c for c in n if n[c] == 1))
+    return lhs.split(","), out
+
+def quitar_repetidas(x, term):
+    """Toma diagonales hasta que cada letra aparece una vez: ('ii', A) -> ('i', diag A)."""
+    while len(set(term)) < len(term):
+        c = next(c for c in term if term.count(c) > 1)
+        i = term.index(c)
+        j = term.index(c, i + 1)
+        x = np.diagonal(x, axis1=i, axis2=j)         # una vista; la diagonal pasa al final
+        term = term[:i] + term[i + 1:j] + term[j + 1:] + c
+    return x, term
+
+def my_einsum(spec, *ops):
+    terms, out = parse(spec)
+    assert len(terms) == len(ops), "hace falta un término por operando"
+    pares = [quitar_repetidas(np.asarray(x), t) for x, t in zip(ops, terms)]
+    todas = {c for _, t in pares for c in t}
+    letras = list(out) + sorted(todas - set(out))    # libres primero, sumadas al final
+    alineados = []
+    for x, t in pares:
+        presentes = [c for c in letras if c in t]
+        x = x.transpose([t.index(c) for c in presentes])                        # ejes en el orden global
+        x = x.reshape([x.shape[presentes.index(c)] if c in t else 1 for c in letras])  # ejes nuevos de tamaño 1
+        alineados.append(x)
+    producto = alineados[0]
+    for x in alineados[1:]:
+        producto = producto * x                      # broadcasting: el espacio de índices entero
+    return producto.sum(axis=tuple(range(len(out), len(letras))))
+
+rng = np.random.default_rng(3)
+r = lambda *s: rng.standard_normal(s)
+A = r(3, 3)
+casos = [
+    ("ij,jk->ik", (r(2, 3), r(3, 4))), ("ii->", (A,)), ("ii->i", (A,)), ("ij->ji", (A,)),
+    ("ij", (A,)), ("ba", (r(3, 2),)), ("i,j->ij", (r(3), r(4))), ("i,ij,j->", (r(3), A, r(3))),
+    ("bij,bjk->bik", (r(5, 2, 3), r(5, 3, 4))), ("iij->ji", (r(3, 3, 2),)), ("ij,jk", (r(2, 3), r(3, 4))),
+    ("ij,j->i", (r(2, 1), r(5))), ("bhtc,bhsc->bhts", (r(2, 3, 4, 5), r(2, 3, 6, 5))),
+]
+for spec, ops in casos:
+    print(f"{spec:18s} {np.allclose(my_einsum(spec, *ops), np.einsum(spec, *ops))}")
+```
+
+Trece casos, incluidos la diagonal de un tensor de orden 3 (`iij->ji`), los dos modos implícitos y un eje de tamaño 1 que se difunde (`ij,j->i` con formas $(2, 1)$ y $(5,)$, que NumPy acepta). La comparación contra una implementación de referencia es la técnica que formalizarás en la lección de <Ref to="m00.reference-implementation-testing">pruebas contra una referencia</Ref>.
+
+`my_einsum` es correcto, pero materializa el producto sobre **todas** las letras antes de sumar: para un producto de matrices $n \times n$, un array de $n^3$ elementos. La siguiente celda lo mide.
+
+```python run title="El precio de materializar el espacio de índices"
+import time
+n = 120
+A, B = rng.standard_normal((2, n, n))
+t0 = time.perf_counter(); C1 = my_einsum("ij,jk->ik", A, B)
+t1 = time.perf_counter(); C2 = np.einsum("ij,jk->ik", A, B)
+t2 = time.perf_counter(); C3 = A @ B
+t3 = time.perf_counter()
+print(f"intermedio de my_einsum: {n**3:,} elementos ({n**3 * 8 / 1e6:.1f} MB); la salida tiene {n * n:,}".replace(",", " "))
+print(f"my_einsum {1e3 * (t1 - t0):6.1f} ms   np.einsum {1e3 * (t2 - t1):6.1f} ms   A @ B {1e3 * (t3 - t2):6.1f} ms")
+print("iguales:", np.allclose(C1, C2) and np.allclose(C2, C3))
+```
+
+El intermedio pesa 120 veces más que la salida, y con las formas de un transformer pequeño sería imposible: las puntuaciones `bhtc,bhsc->bhts` con $B = 8$, $H = 12$, $T = 1024$ y $d_k = 64$ necesitarían decenas de gigabytes (lo calcularás en los ejercicios). `np.einsum` no tiene ese problema porque recorre los bucles en C y acumula sobre la marcha, sin guardar los productos. Pero tiene otro, que aparece en cuanto hay más de dos operandos.
+
+## Coste y orden de contracción
+
+Un einsum de tres o más operandos se puede calcular de muchas formas. La literal, un único anidamiento de bucles sobre todas las letras, cuesta el producto de todos los tamaños. La alternativa es contraer **por parejas**: elegir dos operandos, contraerlos en un tensor intermedio, y repetir hasta que quede uno. El resultado es el mismo en aritmética exacta porque la suma y el producto son asociativos y conmutativos; el coste no.
+
+<Definition title="Orden de contracción y su coste">
+
+Un **orden de contracción** de `einsum("t₁,…,tₚ->o", …)` es un árbol binario cuyas hojas son los operandos y cuyos nodos internos son contracciones por parejas. En un nodo que contrae dos tensores con letras $S_1$ y $S_2$:
+
+- el resultado conserva las letras de $S_1 \cup S_2$ que todavía se necesitan, es decir, las que están en $o$ o en algún operando que no cuelga de ese nodo; las demás se suman en ese paso;
+- el coste es $\prod_{\ell \in S_1 \cup S_2} n_\ell$ multiplicaciones, el tamaño del espacio de índices de esa contracción;
+- la memoria es el número de elementos del resultado.
+
+El coste total del orden es la suma sobre los nodos, y su memoria intermedia, el mayor de los resultados que no son la salida. Elegir el árbol es el problema del <Concept id="m00.contraction-order">orden de contracción</Concept> (contraction order).
+
+</Definition>
+
+El ejemplo más simple ya enseña todo. Un lote de 2 vectores de dimensión 10 atraviesa tres capas lineales sin activación: $\mat{A} \in \R^{2 \times 10}$, $\mat{B} \in \R^{10 \times 100}$, $\mat{C} \in \R^{100 \times 1000}$, $\mat{D} \in \R^{1000 \times 1000}$, y queremos `ij,jk,kl,lm->im`. De izquierda a derecha, $((\mat{A}\mat{B})\mat{C})\mat{D}$ cuesta
+
+$$
+2 \cdot 10 \cdot 100 + 2 \cdot 100 \cdot 1000 + 2 \cdot 1000 \cdot 1000 = 2\,202\,000
+$$
+
+multiplicaciones, y nunca forma nada mayor que $2 \times 1000$. De derecha a izquierda, $\mat{A}(\mat{B}(\mat{C}\mat{D}))$ empieza multiplicando las dos matrices grandes: $100 \cdot 1000 \cdot 1000 = 10^8$ multiplicaciones solo en el primer paso, 45 veces más que todo el orden anterior. Y el bucle único hace $2 \cdot 10 \cdot 100 \cdot 1000 \cdot 1000 = 2 \cdot 10^9$ iteraciones con tres productos cada una.
+
+<Theorem label="Proposición" title="Cuántos órdenes hay">
+
+Una cadena de $p$ matrices admite $C_{p-1} = \frac{1}{p}\binom{2p-2}{p-1}$ parentizaciones (el número de Catalan): 5 para cuatro matrices, 4862 para diez. Si se permite contraer cualquier pareja, también las que no comparten índices, los órdenes de $p$ tensores son los árboles binarios con $p$ hojas etiquetadas, $(2p-3)!! = 1 \cdot 3 \cdots (2p-3)$: 15 para cuatro operandos.
+
+</Theorem>
+
+<Proof collapsed>
+
+Parentizaciones: la última multiplicación parte la cadena en un prefijo de $k$ matrices y un sufijo de $p - k$, cada uno parentizado de forma independiente, así que $N(p) = \sum_{k=1}^{p-1} N(k)\,N(p - k)$ con $N(1) = 1$, que es la recurrencia de los números de Catalan con $N(p) = C_{p-1}$. Árboles: cada árbol con $p + 1$ hojas sale de exactamente uno con $p$ hojas al insertar la hoja nueva en una de sus $2p - 2$ aristas o encima de la raíz, $2p - 1$ posibilidades; con $N(2) = 1$ queda $N(p) = (2p - 3)!!$.
+
+</Proof>
+
+Para una cadena, el orden óptimo se encuentra en $\bigO(p^3)$ con la <Ref to="m08.matrix-chain-ordering">programación dinámica del orden de multiplicación de matrices</Ref>: es lo que hace `np.linalg.multi_dot`. Para una red de tensores general, encontrar el orden óptimo es NP-difícil (Lam, Sadayappan y Wenger, 1997), y las librerías combinan búsqueda exhaustiva para pocos operandos con heurísticas. La de NumPy, `einsum_path(..., optimize="greedy")`, que es también lo que hace `optimize=True`, es esta:
+
+1. Considera las parejas de operandos que comparten alguna letra (los productos exteriores solo si no queda otra cosa).
+2. Descarta las que crearían un intermedio mayor que el **límite de memoria**, que por defecto es el tamaño del mayor operando o de la salida.
+3. Entre las restantes, contrae la que **más elementos elimina**, tamaño de los dos operandos menos tamaño del resultado, y desempata por coste.
+4. Repite con el nuevo tensor.
+
+Es razonable y rápido, pero no mira el futuro. En la cadena anterior, contraer $\mat{C}\mat{D}$ elimina $10^5 + 10^6 - 10^5 = 10^6$ elementos, muchos más que cualquier otra pareja, así que el greedy empieza justo por la contracción más cara.
+
+<Figure title="El orden sí importa" interactive caption="Cada barra es un orden de contracción, con sus multiplicaciones en escala logarítmica; pulsa una para ver su árbol, con la forma, el coste y el índice sumado de cada nodo (en rojo, los intermedios que superan el límite de memoria de `einsum_path`). El estado inicial es la cadena del texto: el greedy elige $A(B(CD))$, 46 veces más caro que el óptimo. Mueve $d_0$ hasta 1000 y mira cómo cambia el ganador. Después pasa a $QK^{\mathsf T}V$, el núcleo de la atención lineal (sin softmax), y sube la longitud $T$: un orden crece como $T^2$ y el otro como $T$.">
+  <ContractionOrder client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Los costes de los cinco órdenes de la cadena abarcan casi dos órdenes de magnitud**, y la diferencia la decide el tamaño de los intermedios: el óptimo nunca forma nada mayor que $2 \times 1000$.
+- **El greedy falla en el caso más natural**, un lote pequeño que atraviesa capas grandes, porque premia eliminar mucha memoria de golpe sin mirar cuánto cuesta. `optimize="optimal"` acierta aquí. Cuando el intermedio del óptimo es mayor que el límite por defecto (el mayor operando o la salida), ni siquiera `optimal` lo encuentra: hay que subirlo con `optimize=("optimal", limite)`.
+- **En $\mat{Q}\mat{K}\T\mat{V}$ el orden es la diferencia entre un modelo cuadrático y uno lineal.** $(\mat{Q}\mat{K}\T)\mat{V}$ forma la matriz $T \times S$ de puntuaciones, con coste $T S (d_k + d_v)$; $\mat{Q}(\mat{K}\T\mat{V})$ forma una matriz $d_k \times d_v$, con coste $(T + S)\,d_k d_v$. Sin softmax las dos dan lo mismo: es la idea de la <Ref to="m18.linear-attention">atención lineal</Ref>. Con softmax entre medias, la reordenación deja de ser válida, y por eso la atención estándar es cuadrática.
+
+### Qué hacen las librerías
+
+- **NumPy no optimiza por defecto.** `np.einsum` tiene `optimize=False`: con tres o más operandos ejecuta el bucle único. `optimize=True` equivale a `"greedy"`; también acepta `"optimal"` y un camino precalculado, que `np.einsum_path` devuelve junto con un informe. En ese informe, «FLOP» cuenta multiplicaciones más sumas: una contracción con índices sumados cuenta el doble que nuestras multiplicaciones.
+- **opt_einsum** (Smith y Gray, 2018) es la librería especializada: `oe.contract` con estrategias `"auto"`, `"greedy"`, `"dp"`, `"branch-2"` u `"optimal"`, límites de memoria explícitos y `oe.contract_expression` para fijar el camino una vez y reutilizarlo en cada paso de entrenamiento.
+- **PyTorch** usa opt_einsum para ordenar las contracciones de tres o más operandos **si está instalado** (`torch.backends.opt_einsum.is_available()`); si no, contrae de izquierda a derecha. **JAX** depende de opt_einsum y `jnp.einsum` optimiza el orden por defecto.
+
+```python run title="einsum_path en la cadena del interactivo"
+import numpy as np, time
+rng = np.random.default_rng(5)
+A = rng.standard_normal((2, 10))      # un lote de 2 vectores...
+B = rng.standard_normal((10, 100))    # ...que atraviesa tres capas lineales
+C = rng.standard_normal((100, 1000))
+D = rng.standard_normal((1000, 1000))
+spec = "ij,jk,kl,lm->im"
+
+camino, informe = np.einsum_path(spec, A, B, C, D, optimize="greedy")
+print(informe)
+print("camino óptimo:", np.einsum_path(spec, A, B, C, D, optimize="optimal")[0])
+
+def ms(f, rep=3):
+    f(); t0 = time.perf_counter()
+    for _ in range(rep): f()
+    return 1e3 * (time.perf_counter() - t0) / rep
+
+print(f"\noptimize='greedy'   {ms(lambda: np.einsum(spec, A, B, C, D, optimize='greedy')):7.1f} ms")
+print(f"optimize='optimal'  {ms(lambda: np.einsum(spec, A, B, C, D, optimize='optimal')):7.1f} ms")
+print(f"A @ B @ C @ D       {ms(lambda: A @ B @ C @ D):7.1f} ms   (Python asocia por la izquierda)")
+print(f"multi_dot           {ms(lambda: np.linalg.multi_dot([A, B, C, D])):7.1f} ms   (programación dinámica)")
+```
+
+El informe lista los pasos del greedy: primero `lm,kl->km` (es decir, $\mat{C}\mat{D}$), después con $\mat{B}$ y al final con $\mat{A}$. Los caminos se escriben como parejas de posiciones en la lista de operandos que queda en cada paso, con el resultado añadido al final: `(0, 1), (0, 2), (0, 1)` es $\mat{A}\mat{B}$, luego con $\mat{C}$ y luego con $\mat{D}$. La medida confirma la teoría: el greedy es decenas de veces más lento. Y falta el caso ingenuo, que con estas formas no terminaría a tiempo:
+
+```python run title="optimize=False: el bucle único"
+Cs, Ds = C[:, :100], D[:100, :50]     # recortadas: con las formas originales serían 2·10⁹ iteraciones
+t_ing = ms(lambda: np.einsum(spec, A, B, Cs, Ds), rep=1)
+t_opt = ms(lambda: np.einsum(spec, A, B, Cs, Ds, optimize=True))
+print(f"formas recortadas: {2 * 10 * 100 * 100 * 50:,} iteraciones con optimize=False".replace(",", " "))
+print(f"optimize=False {t_ing:8.1f} ms   optimize=True {t_opt:6.2f} ms   iguales:",
+      np.allclose(np.einsum(spec, A, B, Cs, Ds), np.einsum(spec, A, B, Cs, Ds, optimize=True)))
+```
+
+## einops: ejes con nombre
+
+`einsum` resuelve las contracciones, pero buena parte del código de tensores no contrae nada: **reorganiza** ejes. Separar cabezas, juntarlas, cortar una imagen en parches, pasar los canales al final, aplanar. En NumPy y PyTorch eso se hace con `reshape`, `transpose`, `permute` y `view`, y produce las líneas ilegibles del principio. einops (Rogozhnikov, 2022) es una alternativa con la misma filosofía que einsum: describir la operación con nombres de ejes.
+
+<Definition title="rearrange, reduce y repeat">
+
+En <Concept id="m00.einops">einops</Concept>, un patrón `"izquierda -> derecha"` nombra los ejes de la entrada y de la salida. Un nombre suelto es un eje; un grupo entre paréntesis `(a b)` es un eje cuyo índice recorre las parejas $(a, b)$ en orden row-major, con `a` como eje lento; `1` o `()` es un eje de tamaño 1. Los tamaños que no se pueden deducir se pasan como argumentos con nombre.
+
+- `rearrange(x, patron, **tamanos)`: los dos lados contienen exactamente los mismos nombres. Equivale a un `reshape` que descompone los grupos de la izquierda, un `transpose` al orden de la derecha y un `reshape` que compone los grupos de la derecha.
+- `reduce(x, patron, op, **tamanos)`: los nombres que faltan a la derecha se reducen con `op` (`"sum"`, `"mean"`, `"max"`, `"min"`, `"prod"`).
+- `repeat(x, patron, **tamanos)`: los nombres nuevos de la derecha crean ejes y copian los datos a lo largo de ellos.
+
+En la izquierda, cada grupo puede tener a lo sumo un tamaño desconocido, que se deduce dividiendo. einops comprueba todas las formas y lanza un error explicativo si algo no encaja.
+
+</Definition>
+
+<Theorem label="Proposición" title="Qué significa un grupo">
+
+Si un eje de tamaño $n_a n_b$ se describe como `(a b)` con tamaños $n_a$ y $n_b$, su elemento de índice $m$ corresponde a $a = \lfloor m / n_b \rfloor$ y $b = m \bmod n_b$. En particular, si `h` y `p` tienen tamaños $n_h$ y $n_p$, `(h p)` agrupa bloques **contiguos** de $n_p$ elementos, mientras que `(p h)` toma elementos separados $n_h$ posiciones.
+
+</Theorem>
+
+<Proof>
+
+`reshape` en orden C numera los elementos en orden row-major, con el último eje como el que varía más rápido (en un array contiguo, eso es reinterpretar la misma memoria con nuevos <Ref to="m00.strides">strides</Ref>): el elemento $m$ de un eje de longitud $n_a n_b$ pasa a la posición $(a, b)$ con $m = a\,n_b + b$ y $0 \le b < n_b$. La división euclídea de $m$ entre $n_b$ da $a$ y $b$ de forma única. Con `(h p)`, los $n_p$ elementos con el mismo valor $h$ son $h\,n_p, h\,n_p + 1, \dots, h\,n_p + n_p - 1$, consecutivos; con `(p h)` son $p\,n_h + h$ para $p = 0, \dots, n_p - 1$, separados por $n_h$.
+
+</Proof>
+
+La proposición es la clave de la tokenización de un <Ref to="m16.vision-transformer">Vision Transformer</Ref>. Una imagen de $C \times H \times W$ se corta en parches de $p \times p$ y cada parche se aplana en un token de $p^2 C$ números: es `rearrange(img, "b c (h p1) (w p2) -> b (h w) (p1 p2 c)", p1=p, p2=p)`. El grupo `(h p1)` dice que la fila de píxel se descompone en fila de parche (lenta) y fila dentro del parche (rápida); `(h w)` numera los parches por filas; `(p1 p2 c)` fija el orden de los números dentro de cada token.
+
+<Figure title="rearrange con dibujos" interactive caption="La entrada son dos imágenes RGB de $4 \times 4$, forma $(b, c, h, w) = (2, 3, 4, 4)$. El tono de cada elemento dice de qué imagen y de qué cuadrante $2 \times 2$ viene, su intensidad la posición dentro del cuadrante y la letra el canal. Pulsa «Ver el movimiento»: cada elemento viaja a su sitio en la salida. Con los parches de ViT, cada fila de la salida es un token y tiene un solo tono. Prueba «Parches mal partidos», que solo cambia `(h p1) (w p2)` por `(p1 h) (p2 w)`: la forma es idéntica y cada token mezcla los cuatro cuadrantes. Lee la cadena `reshape` y `transpose` equivalente de cada patrón y provoca los tres errores.">
+  <PatchRearrange client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **La forma no basta para saber si un patrón es correcto.** Los parches bien y mal partidos dan $(2, 4, 12)$; solo los datos delatan el error. Es la misma trampa que el `reshape` sin `transpose` del principio, y el motivo por el que conviene un test que compare un token concreto con su parche.
+- **Todo rearrange es la misma receta de tres pasos**: descomponer con `reshape`, reordenar con `transpose`, componer con `reshape`. El patrón es más corto que la receta y, sobre todo, se puede revisar: los nombres dicen la intención.
+- **El orden dentro del token es una convención con consecuencias.** `(p1 p2 c)` y `(c p1 p2)` son dos tokenizaciones válidas, pero los pesos de la proyección de parches solo sirven para una de ellas.
+- **Los errores de einops explican qué falta**: un eje que no se puede dividir, un nombre que solo está a un lado (rearrange no suma, para eso está `reduce`), dos incógnitas en un grupo.
+
+### La proyección de parches es un einsum, y una convolución
+
+La celda escribe la tokenización y su inversa con `reshape` y `transpose`, y comprueba la última observación: la <Ref to="m16.patch-embedding">proyección de parches</Ref> de un ViT, un producto de los tokens por una matriz $\mat{W} \in \R^{p^2 C \times d}$, es exactamente una convolución con núcleo $p \times p$ y paso $p$, siempre que los pesos se reordenen al orden `(d, c, p1, p2)` que usa una capa convolucional.
+
+```python run title="Tokenización de ViT con reshape y transpose"
+import numpy as np
+rng = np.random.default_rng(6)
+B, C, H, W, p = 8, 3, 32, 32, 8              # 8 imágenes RGB de 32×32, parches de 8×8
+h, w = H // p, W // p                        # rejilla de 4×4 parches
+img = rng.standard_normal((B, C, H, W))
+
+# 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)'
+tok = img.reshape(B, C, h, p, w, p).transpose(0, 2, 4, 3, 5, 1).reshape(B, h * w, p * p * C)
+print("tokens:", tok.shape)
+
+# comprobación directa: el token 6 de la imagen 0 es el parche de la fila 1 y la columna 2
+parche = img[0, :, 1 * p:2 * p, 2 * p:3 * p]                  # (c, p1, p2)
+print("token 6 == parche (1, 2):", np.array_equal(tok[0, 1 * w + 2], parche.transpose(1, 2, 0).ravel()))
+
+# y la vuelta: 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)'
+vuelta = tok.reshape(B, h, w, p, p, C).transpose(0, 5, 1, 3, 2, 4).reshape(B, C, H, W)
+print("ida y vuelta exacta:", np.array_equal(vuelta, img))
+
+# la proyección de parches: un einsum sobre los tokens...
+dm = 64
+Wp = rng.standard_normal((p * p * C, dm)) / np.sqrt(p * p * C)
+emb = np.einsum("bnf,fd->bnd", tok, Wp)
+# ...o una convolución con núcleo y paso p, cuyos pesos viven en el orden (d, c, p1, p2)
+Wconv = Wp.reshape(p, p, C, dm).transpose(3, 2, 0, 1)
+emb_conv = np.einsum("bcxpyq,dcpq->bxyd", img.reshape(B, C, h, p, w, p), Wconv)
+print("proyección == convolución:", np.allclose(emb, emb_conv.reshape(B, h * w, dm)))
+```
+
+La última contracción, `bcxpyq,dcpq->bxyd`, es una convolución escrita como einsum: con paso igual al núcleo, las ventanas no se solapan y basta un `reshape` para extraerlas. Con ventanas solapadas hace falta una vista con <Ref to="m00.sliding-window-views">ventanas deslizantes</Ref>, y la contracción es la misma.
+
+## Laboratorio: atención multi-cabeza solo con einsum
+
+Ya tienes todas las piezas para escribir la atención multi-cabeza causal sin un solo bucle. La versión de referencia recorre lotes y cabezas con bucles de Python y trabaja con matrices; la versión con einsum es la fórmula del paper. Los mecanismos (por qué se escala por $\sqrt{d_k}$, qué hace la máscara causal, por qué varias cabezas) se estudian en la lección de <Ref to="m18.multi-head-attention">atención multi-cabeza</Ref>; aquí interesa solo su álgebra de índices.
+
+```python run title="Atención: bucles, einsum y einsum sin reshape"
+import numpy as np, time
+rng = np.random.default_rng(7)
+B, T, d, H = 2, 16, 32, 4
+dk = d // H
+X = rng.standard_normal((B, T, d))
+Wq, Wk, Wv, Wo = rng.standard_normal((4, d, d)) / np.sqrt(d)
+causal = np.triu(np.ones((T, T), dtype=bool), k=1)       # True donde s > t: prohibido
+
+def softmax(z):
+    z = z - z.max(axis=-1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=-1, keepdims=True)
+
+def atencion_bucles(X):
+    Y = np.zeros((B, T, d))
+    for b in range(B):
+        cabezas = []
+        for h in range(H):
+            cols = slice(h * dk, (h + 1) * dk)                 # las columnas de la cabeza h
+            q, k, v = X[b] @ Wq[:, cols], X[b] @ Wk[:, cols], X[b] @ Wv[:, cols]
+            s = q @ k.T / np.sqrt(dk)
+            s[causal] = -np.inf
+            cabezas.append(softmax(s) @ v)
+        Y[b] = np.concatenate(cabezas, axis=1) @ Wo
+    return Y
+
+def atencion_einsum(X):
+    # proyectar y separar cabezas: reshape (B, T, H, dk) y después transpose
+    Q, K, V = (np.einsum("btd,de->bte", X, W).reshape(B, T, H, dk).transpose(0, 2, 1, 3) for W in (Wq, Wk, Wv))
+    S = np.einsum("bhtc,bhsc->bhts", Q, K) / np.sqrt(dk)
+    P = softmax(np.where(causal, -np.inf, S))
+    O = np.einsum("bhts,bhsc->bhtc", P, V)
+    return O.transpose(0, 2, 1, 3).reshape(B, T, d) @ Wo     # juntar cabezas y proyectar
+
+def atencion_einsum_sin_reshape(X):
+    # los pesos vistos como tensores (d, H, dk) y (H, dk, d): ni un reshape de activaciones
+    Wq3, Wk3, Wv3 = (W.reshape(d, H, dk) for W in (Wq, Wk, Wv))
+    Q, K, V = (np.einsum("btd,dhc->bhtc", X, W3) for W3 in (Wq3, Wk3, Wv3))
+    P = softmax(np.where(causal, -np.inf, np.einsum("bhtc,bhsc->bhts", Q, K) / np.sqrt(dk)))
+    O = np.einsum("bhts,bhsc->bhtc", P, V)
+    return np.einsum("bhtc,hcd->btd", O, Wo.reshape(H, dk, d))   # suma sobre cabezas
+
+ref = atencion_bucles(X)
+print("einsum         == bucles:", np.allclose(atencion_einsum(X), ref))
+print("sin reshape    == bucles:", np.allclose(atencion_einsum_sin_reshape(X), ref))
+```
+
+La tercera versión merece atención. Si ves $\mat{W}^Q \in \R^{d \times d}$ como un tensor $d \times H \times d_k$ (un `reshape` de los pesos, que es una vista), la proyección y la separación en cabezas son una sola contracción, `btd,dhc->bhtc`, que ya devuelve el orden $(B, H, T, d_k)$. Y la proyección de salida, `bhtc,hcd->btd`, junta las cabezas y proyecta en un paso, haciendo visible algo que el `reshape` esconde: la salida de la atención es una **suma sobre cabezas** de la contribución de cada una (la <Ref to="m18.output-projection-head-sum">proyección de salida como suma por cabezas</Ref>), un hecho central para la interpretabilidad.
+
+Queda el parámetro `optimize`. Las puntuaciones se pueden escribir directamente desde $\mat{X}$, en una sola cadena de cuatro operandos. Sin optimizar, NumPy recorre las siete letras a la vez.
+
+```python run title="Cuatro operandos: el efecto de optimize"
+Wq3, Wk3 = Wq.reshape(d, H, dk), Wk.reshape(d, H, dk)
+spec = "btd,dhc,bse,ehc->bhts"
+def ms(f, rep=3):
+    f(); t0 = time.perf_counter()
+    for _ in range(rep): f()
+    return 1e3 * (time.perf_counter() - t0) / rep
+S_ingenuo = np.einsum(spec, X, Wq3, X, Wk3)
+S_opt = np.einsum(spec, X, Wq3, X, Wk3, optimize=True)
+print("iguales:", np.allclose(S_ingenuo, S_opt))
+print(f"optimize=False {ms(lambda: np.einsum(spec, X, Wq3, X, Wk3), rep=1):7.1f} ms")
+print(f"optimize=True  {ms(lambda: np.einsum(spec, X, Wq3, X, Wk3, optimize=True)):7.2f} ms")
+print(np.einsum_path(spec, X, Wq3, X, Wk3, optimize=True)[1].split("\n")[3:7])
+```
+
+El informe predice una aceleración de unas 400 veces: el bucle único recorre $B\,T\,d\,H\,d_k\,S\,d = 2 \cdot 16 \cdot 32 \cdot 4 \cdot 8 \cdot 16 \cdot 32 \approx 1.7 \cdot 10^7$ combinaciones, mientras que el camino optimizado calcula $\mat{Q}$ y $\mat{K}$ por separado y después las contrae. La medida real queda en el mismo orden de magnitud: con varios operandos, `optimize=True` no es un detalle.
+
+## La versión de PyTorch, con einops
+
+En PyTorch la traducción es literal: `torch.einsum` acepta las mismas cadenas, y einops funciona igual sobre tensores de NumPy, PyTorch o JAX. La celda reescribe la atención con einops para separar y juntar cabezas, la compara con `F.scaled_dot_product_attention` usando `torch.testing.assert_close`, y muestra los errores de einops; necesita PyTorch y einops, así que se ejecuta en local.
+
+```python run runtime=local title="einops y torch.einsum en la GPU"
+import time
+import numpy as np
+import torch
+import torch.nn.functional as F
+from einops import rearrange, reduce, repeat, EinopsError
+
+img = np.arange(96.0).reshape(2, 3, 4, 4)
+print(rearrange(img, "b c (h p1) (w p2) -> b (h w) (p1 p2 c)", p1=2, p2=2).shape)
+print(reduce(img, "b c (h 2) (w 2) -> b c h w", "max").shape, "  (max-pooling 2×2)")
+print(reduce(img, "b c h w -> b c", "mean").shape, "        (media global)")
+print(repeat(img, "b c h w -> b c (h 2) (w 2)").shape, "  (sobremuestreo por vecino más cercano)")
+for patron, tam in [("b c (h p1) (w p2) -> b (h w) (p1 p2 c)", dict(p1=3, p2=3)), ("b c h w -> b (h w)", {})]:
+    try:
+        rearrange(img, patron, **tam)
+    except EinopsError as e:
+        print("\nEinopsError:", str(e).strip().splitlines()[-1][:160])
+
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+torch.manual_seed(0)
+B, T, d, H = 8, 512, 512, 8
+dk = d // H
+X = torch.randn(B, T, d, device=dev)
+Wq, Wk, Wv, Wo = (torch.randn(d, d, device=dev) / d**0.5 for _ in range(4))
+causal = torch.triu(torch.ones(T, T, dtype=torch.bool, device=dev), diagonal=1)
+
+def atencion_einops(X):
+    q, k, v = (rearrange(X @ W, "b t (h c) -> b h t c", h=H) for W in (Wq, Wk, Wv))
+    S = torch.einsum("bhtc,bhsc->bhts", q, k) / dk**0.5
+    O = torch.einsum("bhts,bhsc->bhtc", S.masked_fill(causal, float("-inf")).softmax(-1), v)
+    return rearrange(O, "b h t c -> b t (h c)") @ Wo
+
+def atencion_sdpa(X):
+    q, k, v = ((X @ W).view(B, T, H, dk).transpose(1, 2) for W in (Wq, Wk, Wv))
+    O = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    return O.transpose(1, 2).reshape(B, T, d) @ Wo
+
+torch.testing.assert_close(atencion_einops(X), atencion_sdpa(X), rtol=1e-4, atol=1e-4)
+print("\neinops + torch.einsum == scaled_dot_product_attention  (en", dev + ")")
+
+def ms(f, rep=20):
+    f()
+    if dev == "cuda": torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(rep): f()
+    if dev == "cuda": torch.cuda.synchronize()
+    return 1e3 * (time.perf_counter() - t0) / rep
+
+print(f"einops + einsum               {ms(lambda: atencion_einops(X)):6.2f} ms")
+print(f"scaled_dot_product_attention  {ms(lambda: atencion_sdpa(X)):6.2f} ms")
+```
+
+Las dos versiones calculan lo mismo, y la de einsum es legible y fácil de verificar. La de `scaled_dot_product_attention` es más rápida porque, según el tipo de datos y la GPU, despacha a un kernel fusionado que no materializa la matriz $T \times T$ en memoria global: es la idea de <Ref to="m18.flash-attention">FlashAttention</Ref>, que recorre $\mat{K}$ y $\mat{V}$ por bloques con una softmax calculada en línea. Ningún einsum lo consigue: cada einsum es una contracción separada, y la softmax entre las dos obliga a materializar entera la matriz de puntuaciones (y también impide reordenarlas como en la atención lineal). La lección práctica: escribe con einsum y einops para entender y verificar, y sustituye las piezas críticas por kernels especializados cuando el perfilador lo justifique. Los `@` y los einsum de dos operandos acaban en las mismas llamadas a cuBLAS; einops añade solo vistas o, como mucho, una copia.
+
+La segunda celda comprueba el comportamiento de `torch.einsum` con tres operandos. Imprime si opt_einsum está disponible; si no lo está, PyTorch contrae de izquierda a derecha, y en `ij,jk,k->i` eso significa formar $\mat{A}\mat{B}$, con $n^3$ multiplicaciones, en lugar de dos productos matriz por vector.
+
+```python run runtime=local title="torch.einsum con tres operandos"
+import time, torch
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+print("opt_einsum disponible para torch.einsum:", torch.backends.opt_einsum.is_available())
+n = 4096
+A, Bm = torch.randn(2, n, n, device=dev)
+x = torch.randn(n, device=dev)
+
+def ms(f, rep=10):
+    f()
+    if dev == "cuda": torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(rep): f()
+    if dev == "cuda": torch.cuda.synchronize()
+    return 1e3 * (time.perf_counter() - t0) / rep
+
+print(f"einsum('ij,jk,k->i')  {ms(lambda: torch.einsum('ij,jk,k->i', A, Bm, x)):8.3f} ms")
+print(f"(A @ B) @ x           {ms(lambda: (A @ Bm) @ x):8.3f} ms")
+print(f"A @ (B @ x)           {ms(lambda: A @ (Bm @ x)):8.3f} ms")
+```
+
+Sin opt_einsum, el einsum tarda lo mismo que $(\mat{A}\mat{B})\vb{x}$, decenas de veces más que $\mat{A}(\mat{B}\vb{x})$. Con `uv add opt-einsum`, PyTorch elegirá el buen orden automáticamente; mientras tanto, con tres o más operandos, escribe tú el orden o comprueba el entorno.
+
+## Hacia tensores con nombre
+
+einsum y einops ponen nombres a los ejes, pero solo dentro de una cadena: el tensor sigue siendo un array con ejes posicionales, y que el eje 1 sea «tiempo» es una convención privada entre quien escribe y quien lee. En «Tensor Considered Harmful» (2019), Alexander Rush argumentó que esa es la raíz de los errores de esta lección (transpuestas silenciosas, `reshape` que mezclan ejes, broadcasting accidental) y propuso **tensores con nombre**: cada eje lleva un nombre que viaja con los datos, las operaciones se refieren a ejes por su nombre y el broadcasting se hace por nombre, no por posición.
+
+La idea tiene herederos de distinto alcance. xarray, en computación científica, lleva años usando dimensiones con nombre. PyTorch incluyó tensores con nombre como característica experimental, que no llegó a extenderse. En el ecosistema de JAX hay librerías construidas enteramente sobre ejes con nombre. Y einops es el término medio pragmático que se ha impuesto: no cambia el tipo de los tensores, pero obliga a nombrar los ejes en cada operación de forma, y comprueba las formas al ejecutarse. Junto con las <Ref to="m00.array-shape-annotations">anotaciones de forma</Ref> en las firmas de las funciones, cubre la mayor parte del beneficio con un coste de adopción mínimo.
+
+## Errores típicos
+
+<Warning>
+
+**La salida en otro orden.** `np.einsum("ij,jk->ki", A, B)` devuelve $(\mat{A}\mat{B})\T$. Si la salida es cuadrada, ninguna forma te avisa. Lee la cadena de salida como lo que es: el orden de los ejes del resultado.
+
+</Warning>
+
+<Warning>
+
+**Muchos operandos sin optimizar.** `np.einsum` usa `optimize=False` por defecto: con tres o más operandos recorre el producto de todos los tamaños, y puede tardar horas lo que con buen orden tarda milisegundos. Pasa `optimize=True`, o `"optimal"` con pocos operandos, o precalcula el camino con `np.einsum_path`. Y desconfía del greedy cuando hay operandos de tamaños muy distintos.
+
+</Warning>
+
+<Warning>
+
+**El modo implícito.** Sin flecha, la salida son las letras únicas en orden alfabético. `np.einsum("ba", A)` es `A.T` y `np.einsum("ij", A)` es `A`, no su suma. Escribe siempre `->`.
+
+</Warning>
+
+<Warning>
+
+**Separar cabezas con un reshape sin transpose.** `x.reshape(B, H, T, dk)` sobre un tensor $(B, T, d)$ tiene la forma correcta y los datos mezclados: cada «cabeza» contiene trozos de varias posiciones. La separación correcta es `x.reshape(B, T, H, dk).transpose(0, 2, 1, 3)`, o mejor `rearrange(x, "b t (h c) -> b h t c", h=H)`, que además documenta que las características van agrupadas por cabeza (es el <Ref to="m18.head-split-merge">reparto y fusión de cabezas</Ref>).
+
+</Warning>
+
+<Warning>
+
+**Ejes de tamaño 1 que se difunden en silencio.** NumPy y PyTorch aceptan que una letra tenga tamaño 1 en un operando y $n$ en otro. `np.einsum("ij,jk->ik", A, B)` con `A` de forma $(3, 1)$ y `B` de forma $(5, 4)$ no da error: calcula `A * B.sum(0)`, de forma $(3, 4)$, porque el eje `j` de `A` se difunde. Un `keepdims` olvidado en una reducción anterior basta para provocarlo.
+
+</Warning>
+
+<Warning>
+
+**El tipo de acumulación.** `einsum` acumula en el tipo de sus operandos. Con `uint8`, `np.einsum("i,i->", a, a)` para 300 elementos iguales a 100 devuelve 192 en lugar de 3 000 000, sin avisar. Convierte antes o pasa `dtype=np.int64`.
+
+</Warning>
+
+## Ejercicios
+
+<Quiz id="einsum-seis-cadenas" title="Seis cadenas" difficulty={1} question="¿Cuáles de estas afirmaciones son correctas?" options={["`np.einsum('ii', A)` devuelve la diagonal de `A`.", "`np.einsum('ii->i', A)` devuelve la diagonal de `A`, y es una vista.", "`np.einsum('i,j', x, y)` es el producto escalar de `x` e `y`.", "`np.einsum('i,ij,j->', x, A, y)` es la forma bilineal " + String.raw`$\vb{x}\T\mat{A}\vb{y}$.`, "`np.einsum('bij,bjk->bik', A, B)` es `A @ B` para lotes de matrices.", "`np.einsum('ij->', A)` y `np.einsum('ij', A)` dan la suma de todos los elementos."]} answer={[1, 3, 4]} optionNotes={["En modo implícito, `i` aparece dos veces y se suma: es la **traza**. La diagonal es `'ii->i'`.", "Correcta: con la flecha, `i` queda libre y recorre la diagonal. NumPy la devuelve como vista, con paso igual a la suma de los pasos de los dos ejes.", String.raw`Cada letra aparece una vez y ambas sobreviven, en orden alfabético: es el producto **exterior** $\vb{x}\vb{y}\T$. El escalar sería ` + "`'i,i'`.", String.raw`Correcta: $\sum_{ij} x_i A_{ij} y_j$, sin formar ningún producto intermedio en la evaluación ingenua.`, "Correcta: `b` sobrevive en todos, `j` se contrae.", "La primera sí es la suma total; la segunda, en modo implícito, tiene salida `ij`: es una vista de `A` sin sumar nada."]} explanation="Las tres preguntas: ¿qué letras sobreviven (y en qué orden)?, ¿cuáles se suman?, ¿hay letras repetidas en un término? En modo implícito, sobreviven las que aparecen una sola vez, en orden alfabético." />
+
+<NumericExercise id="einsum-cadena-100" title="El orden de una cadena de tres" difficulty={1} question="Sean $\mat{A} \in \R^{10 \times 1000}$, $\mat{B} \in \R^{1000 \times 10}$ y $\mat{C} \in \R^{10 \times 1000}$. ¿Cuántas veces más multiplicaciones escalares requiere $\mat{A}(\mat{B}\mat{C})$ que $(\mat{A}\mat{B})\mat{C}$?" answer={100} hints={[String.raw`Multiplicar una matriz $m \times k$ por una $k \times n$ cuesta $mkn$ multiplicaciones.`, "Calcula también el tamaño del primer intermedio de cada orden: ahí está la diferencia."]} solution="$(\mat{A}\mat{B})\mat{C}$: $\mat{A}\mat{B}$ cuesta $10 \cdot 1000 \cdot 10 = 10^5$ y da una matriz $10 \times 10$; multiplicarla por $\mat{C}$ cuesta $10 \cdot 10 \cdot 1000 = 10^5$. Total, $2 \cdot 10^5$. $\mat{A}(\mat{B}\mat{C})$: $\mat{B}\mat{C}$ cuesta $1000 \cdot 10 \cdot 1000 = 10^7$ y crea una matriz $1000 \times 1000$; multiplicar $\mat{A}$ por ella cuesta otros $10^7$. Total, $2 \cdot 10^7$, cien veces más. Además, $\mat{B}\mat{C}$ tiene $10^6$ elementos, cien veces el mayor operando: `np.einsum_path` ni siquiera lo consideraría con su límite de memoria por defecto." commonMistakes={{ "50": String.raw`Has contado solo el primer paso de $\mat{A}(\mat{B}\mat{C})$, $10^7$, frente al total de $(\mat{A}\mat{B})\mat{C}$, $2 \cdot 10^5$. Multiplicar $\mat{A}$ por la matriz $1000 \times 1000$ cuesta otros $10^7$.`, "0.01": String.raw`Es el cociente al revés: $(\mat{A}\mat{B})\mat{C}$ es el barato.` }} />
+
+<NumericExercise id="einsum-qkv-cociente" title="Atención con y sin la matriz de puntuaciones" difficulty={2} question="En la contracción `td,sd,se->te` (es decir, $\mat{Q}\mat{K}\T\mat{V}$ sin softmax) con $T = S = 1000$, $d_k = 128$ (letra `d`) y $d_v = 64$ (letra `e`), ¿cuántas veces más multiplicaciones requiere $(\mat{Q}\mat{K}\T)\mat{V}$ que $\mat{Q}(\mat{K}\T\mat{V})$?" answer={11.71875} rtol={1e-3} hints={["Cada contracción por parejas cuesta el producto de los tamaños de todas las letras que intervienen en ella.", String.raw`$(\mat{Q}\mat{K}\T)\mat{V}$: primero las letras $t, s, d$; después $t, s, e$.`]} solution="$(\mat{Q}\mat{K}\T)\mat{V}$ cuesta $T S d_k + T S d_v = 10^6 \cdot 192 = 1.92 \cdot 10^8$. $\mat{Q}(\mat{K}\T\mat{V})$ cuesta $S d_k d_v + T d_k d_v = 2 \cdot 1000 \cdot 8192 = 1.6384 \cdot 10^7$. El cociente es $\frac{T(d_k + d_v)}{2 d_k d_v} = \frac{1000 \cdot 192}{16384} \approx 11.72$. Crece linealmente con $T$: con $T = 10^5$ serían más de mil veces." commonMistakes={{ "15.625": String.raw`Has tomado $d_k = d_v = 64$: con esas dimensiones el cociente sería $T / d_v$. Aquí $d_k = 128$, que encarece los dos órdenes, pero no en la misma proporción.`, "7.8125": String.raw`Has olvidado uno de los dos pasos de $(\mat{Q}\mat{K}\T)\mat{V}$ y contado solo $TSd_k$.` }} />
+
+<NumericExercise id="einsum-memoria-ingenua" title="Lo que costaría materializar" difficulty={2} question="`my_einsum` materializa el producto sobre todas las letras antes de sumar. Para las puntuaciones `bhtc,bhsc->bhts` con $B = 8$, $H = 12$, $T = S = 1024$ y $d_k = 64$ en `float32`, ¿cuántos GB ocuparía ese intermedio? (1 GB $= 10^9$ bytes)" answer={25.769803776} rtol={2e-3} hints={["Las letras son $b, h, t, s, c$: el intermedio tiene una celda por combinación.", "Cada `float32` ocupa 4 bytes."]} solution="El intermedio tiene $8 \cdot 12 \cdot 1024 \cdot 1024 \cdot 64 \approx 6.44 \cdot 10^9$ elementos; a 4 bytes, unos $25.8$ GB. La salida, en cambio, tiene $8 \cdot 12 \cdot 1024^2 \approx 10^8$ elementos, 403 MB: 64 veces menos, el tamaño de la letra sumada. Por eso los einsum reales acumulan sin materializar, o se reducen a un producto de matrices." commonMistakes={{ "0.402653184": "Ese es el tamaño de la salida $(B, H, T, S)$. El intermedio ingenuo incluye además la letra sumada $c$.", "51.539607552": "Has usado 8 bytes por elemento, el tamaño de `float64`." }} />
+
+<Quiz id="einsum-gradiente" title="El gradiente de un producto por lotes" difficulty={2} question="Sea $R = $ `einsum('bij,bjk->bik', A, B)` y $G = \partial L/\partial R$. ¿Qué es $\partial L / \partial B$?" options={["`einsum('bik,bij->bjk', G, A)`", "`einsum('bik,bij->bkj', G, A)`", "`einsum('bik,bjk->bij', G, B)`", "`G @ A`"]} answer={0} optionNotes={["Correcto: la regla dice que se toma el einsum de $G$ (letras `bik`) con los demás operandos (`bij`) y salida el término de $B$, `bjk`. Por lotes, es " + String.raw`$\mat{A}\T\mat{G}$.`, "Tiene los mismos números, pero en el orden `bkj`: es la traspuesta del gradiente. La salida debe ser exactamente el término del operando, `bjk`.", String.raw`Esa es la regla aplicada al otro operando: es $\partial L / \partial A = \mat{G}\mat{B}\T$.`, String.raw`Las formas no encajan en general ($\mat{G}$ es $i \times k$ y $\mat{A}$ es $i \times j$ en cada lote), y aunque lo hicieran, faltaría la traspuesta.`]} explanation="Regla práctica: el gradiente respecto de un operando es el einsum de $G$ con los demás operandos, con salida el término de ese operando. La forma del gradiente es siempre la del operando." />
+
+<CodeExercise id="einsum-bilineal-gram" title="Forma bilineal y matriz de Gram por lotes" difficulty={1} prompt="Implementa, cada una con **una sola llamada** a `np.einsum`: `bilineal_por_lotes(X, A, Y)`, que para `X` de forma $(B, m)$, `A` de forma $(m, n)$ e `Y` de forma $(B, n)$ devuelve el vector de forma $(B,)$ con $\vb{x}_b\T \mat{A} \vb{y}_b$ en cada posición; y `gram_por_lotes(X)`, que para `X` de forma $(B, n, d)$ devuelve la matriz de Gram de cada lote, de forma $(B, n, n)$, con $G_b = \mat{X}_b \mat{X}_b\T$. Los tests usan formas aleatorias, matrices rectangulares y comprueban que cada Gram es simétrica." starter={`import numpy as np
+
+def bilineal_por_lotes(X, A, Y):
+    # una sola llamada a np.einsum
+    pass
+
+def gram_por_lotes(X):
+    # una sola llamada a np.einsum
+    pass`} tests={`import numpy as np
+
+def test_bilineal_forma():
+    "Forma (B,) con A rectangular"
+    rng = np.random.default_rng(0)
+    X, A, Y = rng.standard_normal((7, 3)), rng.standard_normal((3, 5)), rng.standard_normal((7, 5))
+    r = bilineal_por_lotes(X, A, Y)
+    assert r is not None, "la función no devuelve nada"
+    assert np.shape(r) == (7,), f"forma {np.shape(r)}, esperaba (7,)"
+
+def test_bilineal_valores():
+    "x_b^T A y_b con formas aleatorias"
+    rng = np.random.default_rng(1)
+    for _ in range(5):
+        B, m, n = (int(v) for v in rng.integers(1, 9, size=3))
+        X, A, Y = rng.standard_normal((B, m)), rng.standard_normal((m, n)), rng.standard_normal((B, n))
+        r = bilineal_por_lotes(X, A, Y)
+        assert r is not None, "la función no devuelve nada"
+        esperado = np.array([X[b] @ A @ Y[b] for b in range(B)])
+        assert np.allclose(r, esperado), f"valores incorrectos con B={B}, m={m}, n={n}"
+
+def test_gram_forma():
+    "Forma (B, n, n): una matriz n x n por lote, no d x d"
+    X = np.random.default_rng(2).standard_normal((4, 6, 3))
+    G = gram_por_lotes(X)
+    assert G is not None, "la función no devuelve nada"
+    assert np.shape(G) == (4, 6, 6), f"forma {np.shape(G)}, esperaba (4, 6, 6)"
+
+def test_gram_valores():
+    "G_b = X_b X_b^T con formas aleatorias, simétrica"
+    rng = np.random.default_rng(3)
+    for _ in range(5):
+        B, n, d = (int(v) for v in rng.integers(1, 8, size=3))
+        X = rng.standard_normal((B, n, d))
+        G = gram_por_lotes(X)
+        assert G is not None, "la función no devuelve nada"
+        assert np.allclose(G, np.stack([X[b] @ X[b].T for b in range(B)])), f"valores incorrectos con forma {(B, n, d)}"
+        assert np.allclose(G, np.swapaxes(G, 1, 2)), "cada matriz de Gram debe ser simétrica"
+`} solution={`import numpy as np
+
+def bilineal_por_lotes(X, A, Y):
+    # b sobrevive; i y j se suman
+    return np.einsum("bi,ij,bj->b", X, A, Y)
+
+def gram_por_lotes(X):
+    # productos escalares entre filas del mismo lote: se suma la característica d
+    return np.einsum("bnd,bmd->bnm", X, X)`} hints={["En la forma bilineal, ¿qué letra sobrevive y cuáles se suman?", "En la Gram, las dos copias de `X` comparten el lote y la característica; las filas necesitan letras distintas, `n` y `m`."]} />
+
+<Quiz id="einsum-separar-cabezas" title="Separar cabezas" difficulty={2} question="Sea `x` un array de forma $(B, T, H \cdot d_k)$ cuyas características están agrupadas por cabeza: la característica $h\,d_k + c$ es la coordenada $c$ de la cabeza $h$. ¿Qué expresiones devuelven el array $(B, H, T, d_k)$ correcto?" options={["`x.reshape(B, T, H, dk).transpose(0, 2, 1, 3)`", "`x.reshape(B, H, T, dk)`", "`x.reshape(B, T, dk, H).transpose(0, 3, 1, 2)`", "`rearrange(x, 'b t (h c) -> b h t c', h=H)`", "`rearrange(x, 'b t (c h) -> b h t c', h=H)`", "`x.transpose(0, 2, 1).reshape(B, H, dk, T).transpose(0, 1, 3, 2)`"]} answer={[0, 3, 5]} optionNotes={["Correcta: el reshape parte el último eje en $(h, c)$ con $h$ lento, como manda la agrupación, y el transpose lleva $h$ delante de $t$.", "Forma correcta, datos mezclados: reinterpreta la memoria de $(T, H d_k)$ como $(H, T, d_k)$, así que la «cabeza 0» contiene las $T/H$ primeras posiciones, cada una con las características de todas las cabezas.", String.raw`Supone la agrupación contraria, característica $c\,H + h$: el reshape pone $c$ como eje lento.`, "Correcta: `(h c)` dice exactamente que $h$ es el eje lento del grupo.", "Es la agrupación contraria, como la opción C: `(c h)` hace lento a $c$.", "Correcta, aunque retorcida: tras traspornerlo, el eje de características queda delante de $T$, y el reshape lo parte en $(h, c)$ con $h$ lento; el último transpose recoloca $T$ y $d_k$."]} explanation="Dos preguntas para cada expresión: ¿parte el eje de características en el orden $(h, c)$ con $h$ lento? ¿Termina con los ejes en el orden $(b, h, t, c)$? La forma por sí sola no responde a ninguna." />
+
+<Quiz id="einsum-patrones-einops" title="Patrones de einops" difficulty={2} question="Sea `x` un array de forma $(8, 3, 32, 32)$. ¿Cuáles de estas afirmaciones son correctas?" options={["`rearrange(x, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=8, p2=8)` tiene forma $(8, 16, 192)$.", "`rearrange(x, 'b c h w -> b (h w)')` tiene forma $(8, 1024)$.", "`reduce(x, 'b c (h 2) (w 2) -> b c h w', 'max')` es un max-pooling " + String.raw`$2 \times 2$` + " de forma $(8, 3, 16, 16)$.", "`repeat(x, 'b c h w -> b (c 2) h w')` tiene forma $(8, 6, 32, 32)$ con los canales en el orden 0, 1, 2, 0, 1, 2.", "`rearrange(x, 'b c (h p) w -> b c h w', p=4)` tiene forma $(8, 3, 8, 32)$.", "`reduce(x, 'b c h w -> b c', 'mean')` es la media global por canal, de forma $(8, 3)$."]} answer={[0, 2, 5]} optionNotes={[String.raw`Correcta: $4 \times 4 = 16$ parches por imagen, cada uno con $8 \cdot 8 \cdot 3 = 192$ números.`, "Error: `c` está solo a la izquierda. rearrange no hace desaparecer ejes; para sumarlos o promediarlos está `reduce`.", "Correcta: los ejes anónimos `2` de la izquierda no están a la derecha y se reducen con el máximo.", "La forma es correcta, pero en `(c 2)` el canal es el eje lento: el orden es 0, 0, 1, 1, 2, 2. El orden 0, 1, 2, 0, 1, 2 sería `(2 c)`.", "Error: `p` está solo a la izquierda. Para quedarte con un elemento de cada bloque tendrías que indexar; para combinarlos, `reduce`.", "Correcta: `h` y `w` faltan a la derecha y se reducen con la media."]} explanation="En rearrange, los dos lados tienen los mismos nombres. En reduce, los que faltan a la derecha se reducen. En repeat, los nuevos de la derecha se crean. Y dentro de un grupo, el primer nombre es el eje lento." />
+
+<CodeExercise id="einsum-rearrange-minimo" title="Un rearrange mínimo" difficulty={3} prompt="Implementa `rearrange(x, patron, **tamanos)` con la semántica de einops para patrones sin `...`: cada lado es una lista de ejes, y un eje es un nombre o un grupo de nombres entre paréntesis. Usa solo `reshape` y `transpose`: descompón con el primer `reshape` usando los tamaños dados o deducidos (como mucho un tamaño desconocido por grupo de la izquierda), reordena con `transpose` y compón con el segundo `reshape`. Lanza `ValueError` con un mensaje claro si los dos lados no tienen los mismos nombres, si el número de ejes de la izquierda no coincide con `x.ndim`, si un eje no es divisible o si un grupo tiene dos tamaños desconocidos. El analizador del patrón ya está escrito." starter={`import numpy as np
+
+def _ejes(lado):
+    """'b c (h p1) w' -> [['b'], ['c'], ['h', 'p1'], ['w']]"""
+    ejes, grupo = [], None
+    for tok in lado.replace("(", " ( ").replace(")", " ) ").split():
+        if tok == "(":
+            if grupo is not None:
+                raise ValueError("los paréntesis no se pueden anidar")
+            grupo = []
+        elif tok == ")":
+            if grupo is None:
+                raise ValueError("')' sin su '('")
+            ejes.append(grupo)
+            grupo = None
+        elif grupo is not None:
+            grupo.append(tok)
+        else:
+            ejes.append([tok])
+    if grupo is not None:
+        raise ValueError("falta cerrar un paréntesis")
+    return ejes
+
+def rearrange(x, patron, **tamanos):
+    x = np.asarray(x)
+    izq, der = (_ejes(s) for s in patron.split("->"))
+    # 1) comprobar nombres y número de ejes
+    # 2) deducir el tamaño de cada nombre de la izquierda
+    # 3) reshape, transpose, reshape
+    pass`} tests={`import numpy as np
+
+def _x(*s):
+    return np.arange(int(np.prod(s))).reshape(s)
+
+def test_traspuesta():
+    "Reordenar sin agrupar: b c h w -> b h w c"
+    x = _x(2, 3, 4, 5)
+    y = rearrange(x, "b c h w -> b h w c")
+    assert y is not None, "la función no devuelve nada"
+    assert np.array_equal(y, x.transpose(0, 2, 3, 1)), f"forma {np.shape(y)}; esperaba (2, 4, 5, 3), igual a x.transpose(0, 2, 3, 1)"
+
+def test_aplanar():
+    "Componer: b c h w -> b (c h w)"
+    x = _x(2, 3, 4, 5)
+    y = rearrange(x, "b c h w -> b (c h w)")
+    assert y is not None, "la función no devuelve nada"
+    assert np.array_equal(y, x.reshape(2, 60)), "debería coincidir con x.reshape(2, 60)"
+
+def test_orden_en_grupo():
+    "En (h p), h es el eje lento"
+    y = rearrange(_x(6), "(h p) -> p h", p=2)
+    assert y is not None, "la función no devuelve nada"
+    assert np.array_equal(y, [[0, 2, 4], [1, 3, 5]]), f"obtuve {np.asarray(y).tolist()}, esperaba [[0, 2, 4], [1, 3, 5]]"
+
+def test_vit():
+    "Parches de ViT"
+    x = _x(2, 3, 8, 12)
+    y = rearrange(x, "b c (h p1) (w p2) -> b (h w) (p1 p2 c)", p1=4, p2=4)
+    assert y is not None, "la función no devuelve nada"
+    assert np.shape(y) == (2, 6, 48), f"forma {np.shape(y)}, esperaba (2, 6, 48)"
+    esperado = x.reshape(2, 3, 2, 4, 3, 4).transpose(0, 2, 4, 3, 5, 1).reshape(2, 6, 48)
+    assert np.array_equal(y, esperado), "la forma es correcta, pero los elementos no están donde deben"
+
+def test_ida_y_vuelta():
+    "La inversa de los parches deduce w y c"
+    x = _x(2, 3, 8, 12)
+    t = rearrange(x, "b c (h p1) (w p2) -> b (h w) (p1 p2 c)", p1=4, p2=4)
+    assert t is not None, "la función no devuelve nada"
+    y = rearrange(t, "b (h w) (p1 p2 c) -> b c (h p1) (w p2)", h=2, p1=4, p2=4)
+    assert y is not None, "la función no devuelve nada"
+    assert np.array_equal(y, x), "la ida y vuelta no reproduce x"
+
+def test_errores():
+    "ValueError si no divide, si sobran ejes, si un nombre está en un solo lado o si hay dos incógnitas"
+    x = _x(2, 3, 8, 12)
+    malos = [("b c (h p1) (w p2) -> b (h w) (p1 p2 c)", dict(p1=3, p2=4)),
+             ("b c h -> b c h", {}),
+             ("b c h w -> b (h w)", {}),
+             ("b c (h p1) (w p2) -> b (h w) (p1 p2 c)", {})]
+    for patron, tam in malos:
+        try:
+            rearrange(x, patron, **tam)
+        except ValueError:
+            continue
+        raise AssertionError(f"«{patron}» con {tam} debería lanzar ValueError")
+`} solution={`import numpy as np
+
+def _ejes(lado):
+    """'b c (h p1) w' -> [['b'], ['c'], ['h', 'p1'], ['w']]"""
+    ejes, grupo = [], None
+    for tok in lado.replace("(", " ( ").replace(")", " ) ").split():
+        if tok == "(":
+            if grupo is not None:
+                raise ValueError("los paréntesis no se pueden anidar")
+            grupo = []
+        elif tok == ")":
+            if grupo is None:
+                raise ValueError("')' sin su '('")
+            ejes.append(grupo)
+            grupo = None
+        elif grupo is not None:
+            grupo.append(tok)
+        else:
+            ejes.append([tok])
+    if grupo is not None:
+        raise ValueError("falta cerrar un paréntesis")
+    return ejes
+
+def rearrange(x, patron, **tamanos):
+    x = np.asarray(x)
+    izq, der = (_ejes(s) for s in patron.split("->"))
+    ni = [n for g in izq for n in g]
+    nd = [n for g in der for n in g]
+    if len(set(ni)) != len(ni) or len(set(nd)) != len(nd):
+        raise ValueError("un nombre aparece dos veces en el mismo lado")
+    if set(ni) != set(nd):
+        raise ValueError(f"nombres en un solo lado: {sorted(set(ni) ^ set(nd))}")
+    if len(izq) != x.ndim:
+        raise ValueError(f"el patrón describe {len(izq)} ejes y x tiene {x.ndim}")
+    tam = {}
+    for grupo, n in zip(izq, x.shape):
+        desconocidos = [a for a in grupo if a not in tamanos]
+        conocido = int(np.prod([tamanos[a] for a in grupo if a in tamanos]))
+        if len(desconocidos) > 1:
+            raise ValueError(f"no se pueden deducir a la vez {desconocidos}: pasa sus tamaños")
+        if desconocidos:
+            if n % conocido:
+                raise ValueError(f"no se puede partir un eje de {n} en {grupo}: {n} no es divisible por {conocido}")
+            tam[desconocidos[0]] = n // conocido
+        elif conocido != n:
+            raise ValueError(f"{grupo} da {conocido}, pero el eje mide {n}")
+        tam.update({a: tamanos[a] for a in grupo if a in tamanos})
+    y = x.reshape([tam[a] for a in ni])                                  # 1) descomponer
+    y = y.transpose([ni.index(a) for a in nd])                           # 2) reordenar
+    return y.reshape([int(np.prod([tam[a] for a in g])) for g in der])   # 3) componer`} hints={["Aplana los grupos de cada lado en listas de nombres, `ni` y `nd`; la permutación del `transpose` es `[ni.index(a) for a in nd]`.", "Para cada grupo de la izquierda: el producto de los tamaños conocidos divide la longitud del eje; el cociente es el tamaño del único desconocido, si lo hay.", "El último `reshape` usa, para cada grupo de la derecha, el producto de los tamaños de sus nombres; `int(np.prod([]))` vale 1."]} />
+
+<ProofExercise id="einsum-traza-ciclica" title="La traza es cíclica, con índices" difficulty={1} statement="Sean $\mat{A} \in \R^{m \times n}$, $\mat{B} \in \R^{n \times p}$ y $\mat{C} \in \R^{p \times m}$. Entonces $\tr(\mat{A}\mat{B}\mat{C}) = \tr(\mat{C}\mat{A}\mat{B})$." setup="Usa la definición de la traza, $\tr(\mat{M}) = \sum_i M_{ii}$, y la del producto de matrices." steps={[
+  { prompt: String.raw`¿Cómo se escribe $\tr(\mat{A}\mat{B}\mat{C})$ con índices?`, options: [String.raw`$\sum_{i,j,k} A_{ij} B_{jk} C_{ki}$, es decir, ` + "`ij,jk,ki->`.", String.raw`$\sum_{i,j,k} A_{ij} B_{ij} C_{ij}$.`, String.raw`$\sum_i A_{ii} B_{ii} C_{ii}$.`], answer: 0, optionNotes: [String.raw`Correcto: $(\mat{A}\mat{B}\mat{C})_{ii} = \sum_{j,k} A_{ij} B_{jk} C_{ki}$, y la traza suma sobre $i$. Cada índice aparece dos veces: no queda ninguno libre.`, "Eso es un producto de Hadamard sumado, que ni siquiera tiene sentido con formas rectangulares distintas.", "Solo usa las diagonales: sería la traza del producto de Hadamard de tres matrices cuadradas, no la del producto de matrices."] },
+  { prompt: String.raw`¿Y $\tr(\mat{C}\mat{A}\mat{B})$?`, options: [String.raw`$\sum_{k,i,j} C_{ki} A_{ij} B_{jk}$`, String.raw`$\sum_{k,i,j} C_{ik} A_{ij} B_{jk}$`, String.raw`$\sum_{k} C_{kk} \sum_i A_{ii} \sum_j B_{jj}$`], answer: 0, optionNotes: [String.raw`Correcto: con índices de nombres convenientes, $(\mat{C}\mat{A}\mat{B})_{kk} = \sum_{i,j} C_{ki} A_{ij} B_{jk}$.`, String.raw`Esa suma empareja $\mat{C}$ con $\mat{A}\mat{B}$ elemento a elemento, $\sum_{ik} C_{ik} (\mat{A}\mat{B})_{ik}$: sería $\tr(\mat{C}\T\mat{A}\mat{B})$, y ni siquiera tiene sentido si $\mat{C}$ es $p \times m$ con $p \ne m$. En un producto, el segundo índice de cada factor es el primero del siguiente.`, "La traza de un producto no es el producto de las trazas."] },
+  { prompt: "¿Por qué las dos sumas son iguales?", options: ["Porque son sumas finitas de los mismos productos de números reales, y el producto de reales es conmutativo: el orden de los factores y de los sumatorios no importa.", "Porque las matrices conmutan bajo la traza.", String.raw`Porque $\mat{A}$, $\mat{B}$ y $\mat{C}$ son cuadradas.`], answer: 0, optionNotes: ["Correcto: término a término, $A_{ij} B_{jk} C_{ki} = C_{ki} A_{ij} B_{jk}$, y las dos sumas recorren el mismo conjunto de triples $(i, j, k)$.", String.raw`Las matrices no conmutan: $\mat{A}\mat{B}\mat{C} \ne \mat{C}\mat{A}\mat{B}$ en general, y pueden ni tener la misma forma ($m \times m$ frente a $p \times p$). Lo que conmuta son los números $A_{ij}$, $B_{jk}$, $C_{ki}$.`, "No hace falta: el enunciado admite formas rectangulares, y solo los productos completos son cuadrados."] },
+  { prompt: String.raw`¿Implica el mismo argumento que $\tr(\mat{A}\mat{B}\mat{C}) = \tr(\mat{A}\mat{C}\mat{B})$ cuando todas son cuadradas?`, options: [String.raw`No: $\tr(\mat{A}\mat{C}\mat{B}) = \sum_{i,j,k} A_{ij} C_{jk} B_{ki}$ empareja los índices de otra forma, y no se obtiene reordenando los sumandos de $\sum_{i,j,k} A_{ij} B_{jk} C_{ki}$.`, "Sí: el producto de reales es conmutativo, así que cualquier permutación de los factores vale.", String.raw`Sí, porque $\tr(\mat{X}) = \tr(\mat{X}\T)$ para toda matriz cuadrada.`], answer: 0, optionNotes: [String.raw`Correcto. Un contraejemplo: con $\mat{A} = \begin{bmatrix} 1 & 0 \\ 0 & 0 \end{bmatrix}$, $\mat{B} = \begin{bmatrix} 0 & 1 \\ 0 & 0 \end{bmatrix}$ y $\mat{C} = \mat{B}\T$, se tiene $\mat{A}\mat{B}\mat{C} = \mat{A}$, con traza 1, y $\mat{A}\mat{C}\mat{B} = \mat{0}$, con traza 0.`, "La conmutatividad reordena los factores de cada sumando, pero no cambia qué índices comparten los factores: eso lo fija la cadena, y una permutación no cíclica la cambia.", String.raw`Trasponer da $\tr(\mat{A}\mat{C}\mat{B}) = \tr(\mat{B}\T\mat{C}\T\mat{A}\T)$, que involucra las traspuestas: solo coincide con $\tr(\mat{A}\mat{B}\mat{C})$ en casos particulares, como el de matrices simétricas.`] }
+]} conclusion="En notación de índices, la traza de un producto es una contracción cerrada, sin índices libres, que forma un ciclo: $i \to j \to k \to i$. Cualquier rotación del ciclo es la misma contracción con los operandos reordenados, y por eso la traza es invariante bajo permutaciones cíclicas, pero no bajo las demás." />
+
+## Resumen
+
+- Una cadena einsum es un programa: una variable de bucle por letra, las libres forman la salida en el orden escrito, las demás se suman y una letra repetida en un término recorre una diagonal. Sin flecha, la salida va en orden alfabético.
+- Toda contracción de dos operandos es un producto de matrices por lotes tras permutar y agrupar ejes; así la ejecutan las librerías. Y el gradiente de un einsum respecto de un operando es otro einsum, con $G$ en lugar del operando y su término como salida.
+- Con tres o más operandos, el orden de contracción decide el coste y la memoria intermedia, a veces por órdenes de magnitud. NumPy no optimiza por defecto, su greedy puede fallar, y PyTorch solo optimiza si opt_einsum está instalado.
+- einops describe reorganizaciones de ejes con nombres: `rearrange` es reshape, transpose y reshape; `reduce` y `repeat` reducen y crean ejes. En un grupo, el primer nombre es el eje lento, y la forma correcta no garantiza datos correctos.
+
+<KeyIdea>Escribe los tensores como en el paper: con índices. Una cadena einsum dice qué ejes sobreviven, cuáles se suman y cuáles comparten diagonal; un patrón de einops dice cómo se agrupan y en qué orden van. Las dos cosas se pueden leer, verificar y derivar, al contrario que una cadena de reshape y transpose. Y cuando hay tres operandos o más, el resultado no depende del orden de contracción, pero el coste sí, por órdenes de magnitud.</KeyIdea>
