@@ -32,6 +32,7 @@ export default function ReadingTracker({ lessonId, url, title }: { lessonId: str
   return (
     <div
       aria-hidden="true"
+      className="reading-progress"
       style={{ position: 'fixed', top: 'var(--header-h)', left: 0, right: 0, height: '2px', zIndex: 49, pointerEvents: 'none' }}
     >
       <div

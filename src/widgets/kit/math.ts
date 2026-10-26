@@ -59,6 +59,19 @@ export function eig2(m: Mat2): { real: boolean; values: [number, number]; imag: 
   const s = Math.sqrt(disc);
   const l1 = (tr + s) / 2;
   const l2 = (tr - s) / 2;
+  const scale = Math.max(1, Math.abs(m[0][0]), Math.abs(m[0][1]), Math.abs(m[1][0]), Math.abs(m[1][1]));
+  if (Math.abs(l1 - l2) < 1e-9 * scale) {
+    // autovalor doble: si A = λI todo vector es propio (se devuelve la base canónica);
+    // si no, A es defectiva y hay una sola dirección propia (se devuelve repetida)
+    const a = m[0][0] - l1;
+    const d = m[1][1] - l1;
+    if (Math.abs(a) + Math.abs(m[0][1]) + Math.abs(m[1][0]) + Math.abs(d) < 1e-9 * scale)
+      return { real: true, values: [l1, l2], imag: 0, vectors: [[1, 0], [0, 1]] };
+    let v: Vec2 = Math.abs(m[0][1]) > Math.abs(m[1][0]) || Math.abs(a) > 1e-12 ? [-m[0][1], a] : [-d, m[1][0]];
+    if (norm2(v) < 1e-12) v = [m[0][1] !== 0 ? 1 : 0, m[0][1] !== 0 ? 0 : 1];
+    v = scale2(v, 1 / norm2(v));
+    return { real: true, values: [l1, l2], imag: 0, vectors: [v, v] };
+  }
   const vec = (l: number): Vec2 => {
     const a = m[0][0] - l;
     const b = m[0][1];

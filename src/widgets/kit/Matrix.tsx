@@ -44,7 +44,7 @@ export function MatrixInput({ value, onChange, columnColors, step = 0.1, min = -
                 }}
               />
             ) : (
-              <span key={`${i}-${j}`} className={styles.cell} style={{ '--col': columnColors?.[j] } as CSSProperties}>
+              <span key={`${i}-${j}`} className={styles.cell} style={columnColors?.[j] ? ({ '--col': columnColors[j] } as CSSProperties) : undefined}>
                 {fmt(v, digits)}
               </span>
             ),
@@ -63,7 +63,7 @@ function ScrubCell({ value, onChange, color, step, min, max, digits, label }: { 
   return (
     <input
       className={styles.cell}
-      style={{ '--col': color } as CSSProperties}
+      style={color ? ({ '--col': color } as CSSProperties) : undefined}
       aria-label={label}
       inputMode="decimal"
       value={text ?? fmt(value, digits).replace('−', '-')}

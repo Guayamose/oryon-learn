@@ -141,7 +141,7 @@ export function LineChart({ series, x, y, height = 280, marker, endDots = true, 
     return best;
   };
   return (
-    <div ref={ref} style={{ position: 'relative', width: '100%' }}>
+    <div ref={ref} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       {colored.length > 1 && (
         <div style={{ marginBottom: 6 }}>
           <Legend items={colored.map((s) => ({ label: s.name, color: s.color, kind: s.dashed ? 'dash' : 'line' }))} />
@@ -248,7 +248,7 @@ export function Histogram({ values, bins = 30, domain, density = false, color = 
   const xs = scaleLinear().domain(safeDom).range([M.left, width - M.right]);
   const ys = scaleLinear().domain([0, y?.domain?.[1] ?? ymax * 1.08]).range([height - M.bottom, M.top]);
   return (
-    <div ref={ref} style={{ position: 'relative', width: '100%' }}>
+    <div ref={ref} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       {overlay && (
         <div style={{ marginBottom: 6 }}>
           <Legend items={[{ label: name, color, kind: 'area' }, { label: overlay.name, color: overlay.color ?? 'var(--viz-2)', kind: 'line' }]} />
@@ -310,7 +310,7 @@ export function ScatterPlot({ points, groups, x, y, height = 300, r = 4 }: { poi
   const ys = makeScale(y, yd[0] === undefined ? [0, 1] : yd, [height - M.bottom, M.top]);
   const color = (g?: number) => `var(--viz-${Math.min((g ?? 0) + 1, 3)})`;
   return (
-    <div ref={ref} style={{ position: 'relative', width: '100%' }}>
+    <div ref={ref} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       {groups && groups.length > 1 && (
         <div style={{ marginBottom: 6 }}>
           <Legend items={groups.map((g, i) => ({ label: g, color: color(i), kind: 'dot' }))} />
@@ -355,7 +355,7 @@ export function BarChart({ data, height = 260, color = 'var(--viz-1)', y, format
   const ys = scaleLinear().domain(y?.domain ?? [vmin, vmax * 1.1]).nice().range([height - M.bottom, M.top]);
   const bw = Math.min(24, xs.bandwidth());
   return (
-    <div ref={ref} style={{ position: 'relative', width: '100%' }}>
+    <div ref={ref} style={{ position: 'relative', width: '100%', minWidth: 0 }}>
       <svg viewBox={`0 0 ${width} ${height}`} width={width} height={height} style={{ display: 'block', width: '100%', height: 'auto', overflow: 'visible' }}>
         {ys.ticks(5).map((t) => (
           <g key={t}>

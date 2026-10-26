@@ -84,3 +84,5 @@ import { Scene3D, Surface, Arrow3D } from '@/widgets/kit/Scene3D'; // solo si ha
 6. Rendimiento: nada de cálculos de más de ~10 ms por interacción; memoiza con `useMemo`.
 7. Debe verse bien a 360px y en tema oscuro.
 8. Se usa desde la lección dentro de una `<Figure title interactive caption>` con `client:visible`.
+9. En rejillas CSS propias usa columnas `minmax(0, 1fr)` (no `1fr`) y `min-width: 0` en los hijos: si no, un `Plot` o un gráfico no puede encogerse al pasar a una columna en móvil.
+10. Redondea a centésimas las coordenadas de SVG que calcules a mano (`Math.round(x * 100) / 100`): servidor y navegador pueden diferir en el último decimal y React avisaría de un fallo de hidratación.
