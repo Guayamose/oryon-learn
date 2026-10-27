@@ -58,7 +58,7 @@ Cada ciclo del bucle hace lo siguiente:
 4. Si se cortó por el límite de uso del plan: el mensaje del fallo indica la hora de reinicio («resets 9:50am»). Programar el despertar para esa hora exacta (encadenando esperas de hasta 1 h) y reanudar el mismo flujo (`resumeFromRunId`). Los autores continúan desde sus borradores. Mantener al mínimo el consumo propio del bucle para no gastar la ventana.
 5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args (cada lección admite `authorModel`, por ejemplo `sonnet`); el flujo es `scripts/production/lesson-production-fast.workflow.js` (autor y un revisor independiente que corrige). El flujo de tres revisiones (`lesson-production.workflow.js`) queda para lecciones que lo necesiten.
 6. Actualizar el registro de esta hoja de ruta.
-7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa` y aún sin commit pasan por la revisión cruzada de Opus (flujo rápido con `skipAuthor: true` y `authorNotes`); tras ella, `check-lesson` y commit. El piloto (p14-l01) mostró que sin esa revisión no llegan al listón. Leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
+7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa` y aún sin commit pasan por la revisión cruzada de Opus. Antes de lanzarla, añadir sus ids al campo `review` de `claims.json` (así Codex no las vuelve a coger si el revisor las deja en `revision`) y generar los args con `next-batch.mjs --ids <ids> --author-notes "..."`, nunca a mano. Tras la revisión, `check-lesson`, commit y quitar los ids de `review`. El piloto (p14-l01) mostró que sin esa revisión no llegan al listón. Leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
 
 ## Trabajo en paralelo con Codex
 
@@ -93,6 +93,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-27 13:25: el lote m00-l24 y m01 l01 a l05 se cortó a las 09:30 por el límite de sesión (reinicio 10:40) y no se reanudó hasta las 13:25 (unas 2,5 h perdidas). Reanudado con resumeFromRunId; los autores continúan desde sus borradores.
 
 - 2026-10-27 15:45: m00 completo (24) y m01 l01 a l11 completas. Codex en paralelo: piloto p14-l01 y l02, que la revisión cruzada de Opus juzgó claramente inferiores al listón tal como llegaron (prosa genérica, sin cifras del paper, interactivos sin modelo, un exponente inventado) y dejó completas con 11 y 16 correcciones. La revisión cruzada cuesta unos 0,15 M de tokens por lección, mucho menos que escribirla. 64 lecciones completas. Lote m01 l12 a l17 en marcha.
+
+- 2026-10-27 23:20: reanudado. Lote m01 l13 a l16 (solo revisión), l17 y l18, y revisión cruzada de p14 l03 a l05 (Codex). Arreglado un choque: la revisión cruzada dejó p14-l03 en `revision` y Codex la volvió a coger; ahora las lecciones en revisión cruzada se excluyen con el campo `review` de `claims.json`.
 
 ## Decisiones pendientes del usuario
 

@@ -5,12 +5,13 @@
 //   node scripts/production/next-batch.mjs --size 4   tamaño del lote (por defecto 6)
 //   node scripts/production/next-batch.mjs --status   resumen del estado de producción por módulo
 //   node scripts/production/next-batch.mjs --agent codex [--size 1] [--dry-run]   siguiente lección para Codex
+//   node scripts/production/next-batch.mjs --ids p14-l03,p14-l04 [--author-notes "..."]   args de revisión de esas lecciones
 //
 // El orden de producción es el de estudio: m02 (piloto), m00, m01, m03 ... m31 y después los proyectos.
 // Una lección está pendiente si no tiene MDX o su status no es "completa". Las lecciones con MDX en
 // "borrador" o "revision" van primero (son lotes interrumpidos que hay que terminar).
 //
-// Reparto con Codex (scripts/production/claims.json): Claude avanza desde el principio del orden y nunca toca los
+// Reparto con Codex (scripts/production/claims.json, campo codex): Claude avanza desde el principio del orden y nunca toca los
 // módulos reservados para Codex; Codex trabaja solo en los suyos y, cuando los termina, reserva el último módulo del
 // orden que nadie ha empezado (empieza por los proyectos y avanza hacia atrás). Con --dry-run no escribe la reserva.
 
@@ -39,6 +40,8 @@ function lessonStatus(m, l) {
 const CLAIMS = join(ROOT, 'scripts', 'production', 'claims.json');
 const claims = existsSync(CLAIMS) ? JSON.parse(readFileSync(CLAIMS, 'utf8')) : { codex: [] };
 claims.codex ??= [];
+// lecciones de Codex en revisión cruzada de Claude: Codex no las recibe aunque su status vuelva a "revision"
+claims.review ??= [];
 const agentName = args.includes('--agent') ? args[args.indexOf('--agent') + 1] : 'claude';
 
 const rows = [];
@@ -85,11 +88,22 @@ if (args.includes('--status')) {
   process.exit(0);
 }
 
+// --ids a,b,c: los args de esas lecciones concretas (por ejemplo, para la revisión cruzada de las de Codex),
+// con skipAuthor y, si se da --author-notes "...", esas notas para el revisor
+if (args.includes('--ids')) {
+  const ids = args[args.indexOf('--ids') + 1].split(',');
+  const notes = args.includes('--author-notes') ? args[args.indexOf('--author-notes') + 1] : undefined;
+  const picked = ids.map((id) => rows.find((r) => r.id === id) ?? (console.error(`no existe la lección ${id}`), process.exit(1)));
+  const out = picked.map(({ status, mdx, widgets, url, ...r }) => ({ ...r, skipAuthor: true, ...(notes ? { authorNotes: notes } : {}) }));
+  console.log(JSON.stringify({ lessons: out }));
+  process.exit(0);
+}
+
 const unfinishedOf = (rs) => rs.filter((r) => r.status === 'revision' || r.status === 'borrador');
 const pendingOf = (rs) => rs.filter((r) => r.status === 'pendiente');
 let pool;
 if (agentName === 'codex') {
-  pool = rows.filter((r) => claims.codex.includes(r.module));
+  pool = rows.filter((r) => claims.codex.includes(r.module) && !claims.review.includes(r.id));
   if (!unfinishedOf(pool).length && !pendingOf(pool).length) {
     // reserva el último módulo del orden que nadie ha empezado
     const started = new Set(rows.filter((r) => r.status !== 'pendiente').map((r) => r.module));
