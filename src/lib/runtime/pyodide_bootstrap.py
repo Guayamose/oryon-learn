@@ -19,6 +19,21 @@ _atlas_theme = "light"
 _atlas_cell_counter = 0
 
 
+def _atlas_preimport(src):
+    """Importa los módulos de las líneas import/from de nivel superior de una celda, ignorando los fallos.
+
+    Las importaciones quedan en sys.modules: cuando se ejecute la celda, su import es inmediato.
+    """
+    for line in src.splitlines():
+        s = line.strip()
+        if line[:1].isspace() or not (s.startswith("import ") or s.startswith("from ")) or s.startswith("from ."):
+            continue
+        try:
+            exec(s, {})
+        except BaseException:  # noqa: BLE001 (un import que falla aquí fallará igual, con su error, al ejecutar la celda)
+            pass
+
+
 def _atlas_new_namespace():
     """Espacio de nombres de la lección: un módulo __main__ registrado en sys.modules, como en Jupyter.
 

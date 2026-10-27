@@ -126,6 +126,9 @@ ctx.onmessage = (ev: MessageEvent<InMsg>) => {
         await ensureBooted();
         await loadImports(msg.code);
         if (/matplotlib/.test(msg.code)) py.runPython('import os\nos.environ.setdefault("MPLBACKEND", "AGG")\nimport matplotlib.pyplot');
+        // importa ya los módulos de la celda (sympy tarda unos 5 s en importarse): al ejecutarla solo cuesta su cálculo
+        py.globals.set('_atlas_preimport_src', msg.code);
+        await py.runPythonAsync('_atlas_preimport(_atlas_preimport_src)');
         post({ type: 'status', state: 'ready' });
       })
       .catch(() => undefined);

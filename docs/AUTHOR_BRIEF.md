@@ -30,7 +30,7 @@ Motivación (problema real), intuición con el primer interactivo pronto, defini
 2. Prerrequisitos de otras lecciones con `<Ref to="mNN.concepto">texto</Ref>` (o `to="mNN-lNN"`).
 3. Dentro de `{...}`, toda cadena con `\` va en `String.raw`: `options={[String.raw`$\mat{A}$`, "texto"]}`. Los atributos con comillas normales (`question="... $\vb{x}$ ..."`) sí conservan las barras.
 4. Interactivos: `import X from '@/widgets/mNN/lNN/X';` tras el frontmatter y `<Figure title="..." interactive caption="..."><X client:visible /></Figure>`.
-5. Celdas: ```` ```python run title="..." ```` (navegador, Pyodide) o `run runtime=local` (PyTorch/GPU). Se ejecutan en orden en **Pyodide real** (sin BLAS, un hilo, reloj grueso): cada celda menos de 5 s; las afirmaciones de rendimiento deben ser ciertas allí.
+5. Celdas: ```` ```python run title="..." ```` (navegador, Pyodide) o `run runtime=local` (PyTorch/GPU). Se ejecutan en orden en **Pyodide real** (sin BLAS, un hilo, reloj grueso): cada celda menos de 5 s; las afirmaciones de rendimiento deben ser ciertas allí. Los `import` de nivel superior de cada celda se hacen por adelantado (en el navegador, cuando la celda se acerca a la pantalla; en el comprobador, antes de medir): importar sympy o matplotlib no cuenta en esos 5 s, así que no hace falta repartir las importaciones en celdas aparte.
 6. Ejercicios con `id` único: `Quiz` (con `optionNotes` por opción), `NumericExercise` (respuesta verificada con Python), `CodeExercise` (la solución pasa los tests `test_*` y el código inicial no), `ProofExercise` (distractores plausibles con nota), `Derivation`.
 7. Prohibido el guion largo y el semilargo (— –).
 8. Nunca edites LaTeX con la shell (sed, heredoc, echo): solo con las herramientas de edición de ficheros.

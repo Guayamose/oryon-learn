@@ -19,11 +19,22 @@ const py = await loadPyodide({ indexURL, stdout: () => {}, stderr: () => {} });
 const allCode = plan.map((it) => [it.code, it.starter, it.tests, it.solution].filter(Boolean).join('\n')).join('\n');
 await py.loadPackagesFromImports(allCode, { messageCallback: () => {} });
 
-// la primera importación de matplotlib tarda unos 6 s en Pyodide (fuentes, caché): se hace antes de medir las celdas,
-// igual que en el navegador, donde la sesión se precalienta al acercarse a la primera celda
+// la primera importación de matplotlib tarda unos 6 s en Pyodide (fuentes, caché) y la de sympy unos 5 s: se hacen antes
+// de medir las celdas, igual que en el navegador, donde cada celda importa sus módulos al acercarse a la pantalla
 if (/matplotlib/.test(allCode)) {
   await py.runPythonAsync('import os\nos.environ["MPLBACKEND"] = "AGG"\nimport matplotlib.pyplot as _plt\n_plt.figure(); _plt.close("all")');
 }
+py.globals.set('_preimport_src', allCode);
+await py.runPythonAsync(`
+for _line in _preimport_src.splitlines():
+    _s = _line.strip()
+    if _line[:1].isspace() or not (_s.startswith("import ") or _s.startswith("from ")) or _s.startswith("from ."):
+        continue
+    try:
+        exec(_s, {})
+    except BaseException:
+        pass
+`);
 
 py.runPython(`
 import os, sys, io, time, json, traceback, contextlib, linecache, types
