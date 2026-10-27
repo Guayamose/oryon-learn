@@ -49,6 +49,11 @@ Cada ciclo del bucle hace lo siguiente:
 4. Si se cortó por el límite de uso del plan: el mensaje del fallo indica la hora de reinicio («resets 9:50am»). Programar el despertar para esa hora exacta (encadenando esperas de hasta 1 h) y reanudar el mismo flujo (`resumeFromRunId`). Los autores continúan desde sus borradores. Mantener al mínimo el consumo propio del bucle para no gastar la ventana.
 5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args (cada lección admite `authorModel`, por ejemplo `sonnet`); el flujo es `scripts/production/lesson-production-fast.workflow.js` (autor y un revisor independiente que corrige). El flujo de tres revisiones (`lesson-production.workflow.js`) queda para lecciones que lo necesiten.
 6. Actualizar el registro de esta hoja de ruta.
+7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa`, pasarlas por `check-lesson` y hacer commit; leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
+
+## Trabajo en paralelo con Codex
+
+Codex sigue `docs/CODEX.md`: pide su lección con `next-batch.mjs --agent codex`, trabaja solo en sus módulos reservados (empieza por los proyectos, de p14 hacia atrás), hace autor y revisión y no ejecuta git. Claude nunca toca los módulos reservados para Codex y hace los commits de ambos. El servidor de desarrollo es compartido: antes de arrancarlo, comprobar si ya responde.
 
 ## Cómo arrancar
 
@@ -75,6 +80,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-27 05:50: reanudado. Lote m00-l07 (solo revisión) y l13 a l17 lanzado, todo Opus (run wf_fec39b43-e2e).
 - 2026-10-27 07:30: m00-l07 y l13 a l17 completas (8 a 22 correcciones por lección): 42 lecciones. Lote l18 a l23 lanzado. Mejoras a partir de lo que reportaron los agentes: el comprobador detecta páginas cortadas por un fallo en SSR y guarda la salida de las celdas (--show-output); capturas con reintento ante recargas HMR y figuras altas bien medidas; Pyodide con un `__main__` real (pickle, inspect); `useWidth`, `useNarrow` y formato en el kit; código sin ligaduras.
 - 2026-10-27 09:05: m00 l18 a l23 completas: 48 lecciones (m00 23 de 24). Lote m00-l24 y m01 l01 a l05 lanzado. En m00-l21 el clasificador de seguridad cortó al autor al escribir el interior de cargas pickle maliciosas; la lección se terminó con enfoque defensivo (weights_only, listas permitidas, safetensors) y el interactivo de opcodes quedó fuera del repositorio (copia en el scratchpad de la sesión). Desde ahora, el encargo pide enfoque defensivo en temas de seguridad.
+
+- 2026-10-27 13:25: el lote m00-l24 y m01 l01 a l05 se cortó a las 09:30 por el límite de sesión (reinicio 10:40) y no se reanudó hasta las 13:25 (unas 2,5 h perdidas). Reanudado con resumeFromRunId; los autores continúan desde sus borradores.
 
 ## Decisiones pendientes del usuario
 

@@ -1,0 +1,67 @@
+# Encargo para Codex: producción de lecciones de Atlas
+
+Trabajas en el repositorio `C:\Users\Rafa Pradillo\Desktop\proyecto_web`. Atlas es una plataforma web personal de aprendizaje (Astro + React + MDX + KaTeX + Pyodide) con un temario de 969 lecciones: matemáticas, ML, deep learning, LLMs, RL, finanzas cuantitativas, simulación, seguridad, investigación y 14 proyectos finales. El lector es un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas reales (su propio GPT, AlphaZero, un motor de backtesting). El listón de calidad es el de Distill.pub y Brilliant: rigor total, intuición visual primero, interactivos que enseñan de verdad y ejercicios exigentes.
+
+Tu trabajo: escribir lecciones completas (MDX + interactivos en React) y revisarlas con ojo independiente hasta dejarlas publicables, una tras otra, sin parar mientras haya lecciones.
+
+## Coordinación con Claude (importante)
+
+Claude produce lecciones a la vez en este mismo repositorio, desde el principio del temario hacia delante. Para no pisaros:
+
+- Trabajas **solo** en los módulos reservados para ti en `scripts/production/claims.json`. Nunca crees ni modifiques ficheros de lecciones de otros módulos.
+- Pide siempre tu siguiente lección con `node scripts/production/next-batch.mjs --agent codex --size 1`. Devuelve primero tus lecciones a medias; cuando terminas tus módulos, reserva automáticamente el siguiente libre (empiezas por los proyectos, de p14 hacia atrás). No edites `claims.json` a mano.
+- **No ejecutes git** (ni add, ni commit, ni checkout, ni stash). Claude comprueba y hace commit de tus lecciones terminadas.
+- Solo puedes escribir en: el MDX de tu lección, la carpeta de widgets de tu lección y `.reports/codex/`. No modifiques el kit (`src/widgets/kit`), `src/components`, `src/lib`, `scripts`, `docs` ni la configuración. Si el kit tiene un fallo o le falta algo, impleméntalo dentro de la carpeta de tu lección y anótalo en `.reports/codex/kit-issues.md` (fecha, lección, problema, propuesta).
+- Ficheros temporales: en `.reports/codex/<id-de-la-lección>/`.
+- El servidor de desarrollo es compartido: `http://localhost:4321`. Antes de usarlo, comprueba que responde. Si no responde, arráncalo una sola vez en segundo plano (`npm run dev`, con la salida en `.reports/dev-codex.log`) y espera a que esté listo. Nunca lo pares.
+- Si una captura falla con «Execution context was destroyed» o `ERR_ABORTED`, es una recarga del servidor por cambios de otro agente: repítela.
+- La GPU (RTX 4060, 8 GB) y la CPU se comparten con otros procesos: los tiempos absolutos que midas varían mucho. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas y mantén modesto el uso de memoria de CUDA.
+
+## Bucle de trabajo
+
+Repite para cada lección:
+
+1. `node scripts/production/next-batch.mjs --agent codex --size 1`. Te da `id`, `title`, `file` (JSON del módulo con el diseño), `mdx` (ruta del MDX), `widgets` (carpeta de interactivos) y `url` (ruta en el servidor). Si la lista sale vacía, has terminado: para.
+2. **Fase A: autor.** Sigue la sección «Autor».
+3. **Fase B: revisor independiente.** Cuando el autor termina, cambia de papel: revisa como si la lección la hubiera escrito otra persona y desconfía de ella. Sigue la sección «Revisor».
+4. Solo si todo pasa, pon `status: completa` en el frontmatter. Si queda algo que no puedes resolver, deja `status: revision` y explícalo en el registro.
+5. Añade una entrada a `.reports/codex/log.md`: fecha y hora, id, palabras, interactivos, ejercicios, problemas encontrados en la revisión (cuántos y los dos más graves) y lo que quede pendiente.
+6. Vuelve al paso 1.
+
+Si te cortan a mitad (límite de uso, reinicio), al volver el paso 1 te devuelve la misma lección: continúa desde lo que hay en disco, no empieces de cero.
+
+## Autor
+
+Lee primero, una vez: `docs/AUTHOR_BRIEF.md` (la ficha operativa, contiene todo lo necesario) y `docs/NOTATION.md`. Después lee entera UNA de las lecciones de referencia que indica la ficha y dos de sus widgets, e imita su estructura, densidad y patrones. Consulta `docs/CONTENT_GUIDE.md` y `docs/WIDGET_KIT.md` solo para detalles concretos. Lee el diseño de tu lección en `src/content/modules/<file>` (la entrada con tu `id`) y, como contexto, los títulos y conceptos del resto del módulo. Mira también una o dos lecciones ya terminadas del módulo anterior en el orden, si existen, para mantener la continuidad.
+
+Entregables: el MDX con frontmatter `lesson: <id>` y `status: revision`, y todos los interactivos del diseño en la carpeta de widgets (un `.tsx` por interactivo, utilidades en `lib.ts`).
+
+Proceso:
+
+a) Planifica el arco completo y cada interactivo: qué pregunta responde, qué manipula el usuario, qué descubre, qué lecturas en vivo muestra.
+b) Escribe widgets y MDX. Profundidad de especialista, rigor total (hipótesis completas, demostraciones de verdad), intuición visual primero, código desde cero y después con librerías, ejercicios exigentes con feedback por opción. Entre 3000 y 6000 palabras de prosa.
+c) `node scripts/qa/check-lesson.mjs <id>` (añade `--local` si hay celdas `runtime=local`) hasta 0 errores. Con `--no-shots --show-output` ves lo que imprime cada celda.
+d) Revisa las capturas de cada figura en claro y oscuro: `node scripts/qa/shot.mjs <url> --selector "figure.interactive >> nth=K"` (K desde 0) y lo mismo con `--theme dark`; y la de móvil, `--width 390 --height 844`. Las capturas quedan en `.reports/shots/`: ábrelas y míralas de verdad. Corrige solapes, textos cortados y proporciones.
+e) Verifica con Python (`.venv\Scripts\python.exe`: numpy, scipy, sympy, pandas, scikit-learn, matplotlib, torch con CUDA) las respuestas de los ejercicios y cada cifra que afirma el texto.
+
+## Revisor
+
+Relee la lección desde el principio con tres miradas, en este orden, y corrige tú mismo cada problema real:
+
+1. **Matemáticas (implacable, nivel catedrático):** definiciones, hipótesis de los teoremas, cada paso de demostraciones y derivaciones, signos, índices, dimensiones, afirmaciones factuales e históricas, respuestas de los ejercicios numéricos (recalcúlalas con Python, sin fiarte de lo que hay escrito), opciones y notas de los tests, pasos de las demostraciones guiadas, soluciones y tests de los ejercicios de código, y que lo que dibujan los widgets sea correcto (lee su código).
+2. **Pedagogía:** cobertura completa del diseño (objetivos, conceptos, recorrido, interactivos, laboratorios, ejercicios, errores típicos), profundidad de especialista, claridad, intuición antes del formalismo, ejercicios que no regalan la respuesta, sin relleno.
+3. **Visual e interacción:** capturas de cada figura en claro, oscuro y a 390 px; busca solapes, textos cortados, colores que no coinciden con el texto, leyendas que faltan, estados iniciales poco instructivos y desbordes. Prueba los controles: el estado tras mover un deslizador o cambiar de modo también debe ser correcto.
+
+Errores que la revisión de Claude encuentra a menudo y que debes buscar expresamente: enunciados matemáticos falsos o sin una hipótesis necesaria, cifras del texto que no coinciden con lo que calculan las celdas, interactivos que contradicen el texto, ejercicios cuya respuesta se adelanta en el enunciado, notas de opciones incorrectas y afirmaciones de rendimiento falsas en Pyodide.
+
+Termina con `node scripts/qa/check-lesson.mjs <id>` (con `--local` si procede) en 0 errores.
+
+## Reglas que no se negocian
+
+- Español correcto con tildes. **Prohibido el guion largo y el semilargo** (— –) en cualquier texto, también en comentarios y widgets.
+- Dentro de `{...}` en MDX, toda cadena con `\` va en ``String.raw`...` ``. El LaTeX se edita solo con tu herramienta de edición de ficheros, nunca con la shell (sed, echo, heredoc).
+- Las celdas `python run` se ejecutan en Pyodide real (sin BLAS, un hilo): menos de 5 s cada una, y las afirmaciones de rendimiento deben ser ciertas allí.
+- Sin `Math.random()` en widgets (usa `rng(seed)` del kit). Colores solo con tokens. Del kit, usa `useWidth`, `useNarrow`, `r2` y los formateadores (`num`, `pct`, `fmtTime`, `fmtBytes`, `fmtCount`) en lugar de copiarlos.
+- Nada de afirmaciones sin comprobar: ni cifras, ni referencias, ni hechos históricos inventados.
+- Temas de seguridad: enfoque defensivo. Explica el mecanismo de forma conceptual, cómo se detecta y cómo se mitiga. No escribas cargas funcionales ni código de explotación; si hace falta una demostración, que sea inocua (por ejemplo, un `print`).
+- En Windows, al escribir ficheros de texto desde Python pasa siempre `encoding="utf-8"`.

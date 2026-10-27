@@ -4,12 +4,17 @@
 //   node scripts/production/next-batch.mjs            imprime los args del siguiente lote ({ lessons: [...] })
 //   node scripts/production/next-batch.mjs --size 4   tamaño del lote (por defecto 6)
 //   node scripts/production/next-batch.mjs --status   resumen del estado de producción por módulo
+//   node scripts/production/next-batch.mjs --agent codex [--size 1] [--dry-run]   siguiente lección para Codex
 //
 // El orden de producción es el de estudio: m02 (piloto), m00, m01, m03 ... m31 y después los proyectos.
 // Una lección está pendiente si no tiene MDX o su status no es "completa". Las lecciones con MDX en
 // "borrador" o "revision" van primero (son lotes interrumpidos que hay que terminar).
+//
+// Reparto con Codex (scripts/production/claims.json): Claude avanza desde el principio del orden y nunca toca los
+// módulos reservados para Codex; Codex trabaja solo en los suyos y, cuando los termina, reserva el último módulo del
+// orden que nadie ha empezado (empieza por los proyectos y avanza hacia atrás). Con --dry-run no escribe la reserva.
 
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,12 +36,18 @@ function lessonStatus(m, l) {
   return fm?.[1] ?? 'borrador';
 }
 
+const CLAIMS = join(ROOT, 'scripts', 'production', 'claims.json');
+const claims = existsSync(CLAIMS) ? JSON.parse(readFileSync(CLAIMS, 'utf8')) : { codex: [] };
+claims.codex ??= [];
+const agentName = args.includes('--agent') ? args[args.indexOf('--agent') + 1] : 'claude';
+
 const rows = [];
 for (const id of ORDER) {
   const entry = mods.get(id);
   if (!entry) continue;
   const { file, m } = entry;
-  for (const l of m.lessons)
+  for (const l of m.lessons) {
+    const nn = String(l.order).padStart(2, '0');
     rows.push({
       id: l.id,
       module: m.id,
@@ -45,11 +56,15 @@ for (const id of ORDER) {
       title: l.title,
       order: l.order,
       slug: l.slug,
+      mdx: `src/content/lessons/${m.id}/l${nn}-${l.slug}.mdx`,
+      widgets: `src/widgets/${m.id}/l${nn}/`,
+      url: `/${m.id}-${m.slug}/${nn}-${l.slug}/`,
       // decisión del usuario (2026-10-26): autor y revisor con Opus. Con --mixed, Sonnet escribe las lecciones de repaso
       // y núcleo (política probada en la prueba A/B, desactivada por defecto)
       ...(args.includes('--mixed') && (l.level === 'repaso' || l.level === 'core') ? { authorModel: 'sonnet' } : {}),
       status: lessonStatus(m, l),
     });
+  }
 }
 
 if (args.includes('--status')) {
@@ -66,10 +81,27 @@ if (args.includes('--status')) {
     if (s.completa || s.revision || s.borrador) console.log(`${mod}: ${s.completa} completas, ${s.revision} en revisión, ${s.borrador} borradores, ${s.pendiente} pendientes de ${s.total}`);
   }
   console.log(`TOTAL: ${tot.completa} completas, ${tot.revision} en revisión, ${tot.borrador} borradores, ${tot.pendiente} pendientes de ${tot.total}`);
+  if (claims.codex.length) console.log(`Reservados para Codex: ${claims.codex.join(', ')}`);
   process.exit(0);
 }
 
-const unfinished = rows.filter((r) => r.status === 'revision' || r.status === 'borrador');
-const pending = rows.filter((r) => r.status === 'pendiente');
-const batch = [...unfinished, ...pending].slice(0, size).map(({ status, ...r }) => r);
+const unfinishedOf = (rs) => rs.filter((r) => r.status === 'revision' || r.status === 'borrador');
+const pendingOf = (rs) => rs.filter((r) => r.status === 'pendiente');
+let pool;
+if (agentName === 'codex') {
+  pool = rows.filter((r) => claims.codex.includes(r.module));
+  if (!unfinishedOf(pool).length && !pendingOf(pool).length) {
+    // reserva el último módulo del orden que nadie ha empezado
+    const started = new Set(rows.filter((r) => r.status !== 'pendiente').map((r) => r.module));
+    const free = [...ORDER].reverse().find((id) => mods.has(id) && !started.has(id) && !claims.codex.includes(id));
+    if (free) {
+      if (!args.includes('--dry-run')) {
+        claims.codex.push(free);
+        writeFileSync(CLAIMS, `${JSON.stringify(claims, null, 2)}\n`);
+      }
+      pool = rows.filter((r) => r.module === free);
+    }
+  }
+} else pool = rows.filter((r) => !claims.codex.includes(r.module));
+const batch = [...unfinishedOf(pool), ...pendingOf(pool)].slice(0, size).map(({ status, ...r }) => r);
 console.log(JSON.stringify({ lessons: batch }));
