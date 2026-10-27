@@ -49,7 +49,7 @@ Cada ciclo del bucle hace lo siguiente:
 4. Si se cortó por el límite de uso del plan: el mensaje del fallo indica la hora de reinicio («resets 9:50am»). Programar el despertar para esa hora exacta (encadenando esperas de hasta 1 h) y reanudar el mismo flujo (`resumeFromRunId`). Los autores continúan desde sus borradores. Mantener al mínimo el consumo propio del bucle para no gastar la ventana.
 5. Lanzar el siguiente lote: `node scripts/production/next-batch.mjs` da los args (cada lección admite `authorModel`, por ejemplo `sonnet`); el flujo es `scripts/production/lesson-production-fast.workflow.js` (autor y un revisor independiente que corrige). El flujo de tres revisiones (`lesson-production.workflow.js`) queda para lecciones que lo necesiten.
 6. Actualizar el registro de esta hoja de ruta.
-7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa`, pasarlas por `check-lesson` y hacer commit; leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
+7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa` y aún sin commit pasan por la revisión cruzada de Opus (flujo rápido con `skipAuthor: true` y `authorNotes`); tras ella, `check-lesson` y commit. El piloto (p14-l01) mostró que sin esa revisión no llegan al listón. Leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
 
 ## Trabajo en paralelo con Codex
 

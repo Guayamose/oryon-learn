@@ -17,6 +17,19 @@ Claude produce lecciones a la vez en este mismo repositorio, desde el principio 
 - Si una captura falla con «Execution context was destroyed» o `ERR_ABORTED`, es una recarga del servidor por cambios de otro agente: repítela.
 - La GPU (RTX 4060, 8 GB) y la CPU se comparten con otros procesos: los tiempos absolutos que midas varían mucho. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas y mantén modesto el uso de memoria de CUDA.
 
+## Listón: lo que falló en el piloto
+
+La revisión independiente de tus dos primeras lecciones (p14-l01 y l02) concluyó que eran correctas pero claramente inferiores a las de referencia. Mira cómo quedó `src/content/lessons/p14/l01-leer-y-planificar.mdx` tras la revisión y no repitas esto:
+
+- **Prosa genérica, sin datos concretos.** Cada afirmación sobre un paper o un método lleva sus números (exponentes, tablas, presupuestos, resultados) extraídos de la fuente y comprobados en ella.
+- **Secciones del diseño sin cubrir.** El diseño del JSON es el mínimo: cada objetivo, cada paso del recorrido y cada laboratorio tienen su sección. Repásalo punto por punto antes de terminar.
+- **Interactivos pobres.** Una tabla no es un interactivo: tiene que ser una visualización que el lector manipula y en la que descubre algo (mira `EigenHunt.tsx` o `GridTransformer.tsx`). Puedes y debes añadir más interactivos y ejercicios de los que pide el diseño si enseñan algo: no hay límite.
+- **Ejercicios mecánicos.** Deben exigir razonar, con distractores plausibles y una nota por opción que explique el error.
+- **Afirmaciones sin contrastar con la literatura.** Si explicas por qué dos resultados difieren, cita lo que dicen los trabajos que lo estudian, no una explicación plausible.
+- Extensión orientativa: entre 4500 y 6000 palabras de prosa.
+
+Antes de poner `completa`, compárala con la lección de referencia: si no encajaría a su lado, no está terminada.
+
 ## Bucle de trabajo
 
 Repite para cada lección:
