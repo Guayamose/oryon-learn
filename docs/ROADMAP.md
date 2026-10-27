@@ -83,6 +83,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-27 13:25: el lote m00-l24 y m01 l01 a l05 se cortó a las 09:30 por el límite de sesión (reinicio 10:40) y no se reanudó hasta las 13:25 (unas 2,5 h perdidas). Reanudado con resumeFromRunId; los autores continúan desde sus borradores.
 
+- 2026-10-27 15:45: m00 completo (24) y m01 l01 a l11 completas. Codex en paralelo: piloto p14-l01 y l02, que la revisión cruzada de Opus juzgó claramente inferiores al listón tal como llegaron (prosa genérica, sin cifras del paper, interactivos sin modelo, un exponente inventado) y dejó completas con 11 y 16 correcciones. La revisión cruzada cuesta unos 0,15 M de tokens por lección, mucho menos que escribirla. 64 lecciones completas. Lote m01 l12 a l17 en marcha.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
