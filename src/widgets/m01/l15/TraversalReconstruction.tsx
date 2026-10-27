@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Widget, Button, Readout, Segmented, Select, Player, useStepper, RichText, useWidth, useNarrow, rng, r2 } from '@/widgets/kit';
 import {
   MATH_FONT,
@@ -67,8 +67,9 @@ const C_IN = 'var(--viz-3)';
 const C_POST = 'var(--viz-2)';
 const KIND_COLOR: Record<TourKind, string> = { pre: C_PRE, in: C_IN, post: C_POST };
 const KIND_NAME: Record<TourKind, string> = { pre: 'preorden', in: 'inorden', post: 'postorden' };
-const C_LEFT = 'var(--viz-2)';
-const C_RIGHT = 'var(--viz-3)';
+// los subárboles usan colores distintos de los de los tres recorridos (azul, aguamarina, naranja)
+const C_LEFT = 'var(--viz-4)';
+const C_RIGHT = 'var(--viz-7)';
 
 export default function TraversalReconstruction() {
   const [preset, setPreset] = useState<PresetKey>('unico');
@@ -93,6 +94,11 @@ export default function TraversalReconstruction() {
   const total = mode === 'tour' ? tour.length + 1 : mode === 'prepost' ? 1 : n + 1;
   const stepper = useStepper(total, { interval: mode === 'tour' ? 450 : 1300 });
   const s = Math.min(stepper.step, total - 1);
+  // estado inicial instructivo: la primera llamada ya parte el inorden en los dos subárboles
+  useEffect(() => {
+    stepper.setStep(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const load = (t: BT, p: PresetKey) => {
     setTree(t);
@@ -104,6 +110,7 @@ export default function TraversalReconstruction() {
     load(PRESETS.unico.t, 'unico');
     setMode('prein');
     setSeed(5);
+    stepper.setStep(1);
   };
 
   // geometría: columnas = posición en el inorden

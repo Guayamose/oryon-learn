@@ -12,7 +12,7 @@ import { type Cube, bitsOf, cubeDim, cubeKey, cubePieces, cubeTex, cubeVertices,
   Los vértices de {0,1}^n son las entradas; pulsar un vértice cambia f en él. Los implicantes primos se dibujan como
   subcubos (aristas, caras, cubos) y el deslizador «Desplegar» lleva cada vértice a su celda del mapa de Karnaugh:
   las aristas que se estiran de lado a lado del mapa son las adyacencias que el mapa representa pegando los bordes.
-  Con n = 4 se ve una proyección del teseracto: un cubo interior (a = 0) y uno exterior (a = 1).
+  Con n = 4 se ve una proyección del teseracto: dos cubos (a = 0 y a = 1) unidos vértice a vértice.
 */
 
 type N = 3 | 4;
@@ -21,9 +21,9 @@ type PresetKey = 'maj' | 'avbc' | 'ciclica' | 'paridad3' | 'texto' | 'ciclica4' 
 const PRESETS: Record<PresetKey, { n: N; label: string; ones: number[] }> = {
   maj: { n: 3, label: 'Mayoría de a, b, c', ones: [3, 5, 6, 7] },
   avbc: { n: 3, label: 'a ∨ b̄c', ones: [1, 4, 5, 6, 7] },
-  ciclica: { n: 3, label: 'Núcleo cíclico Σm(0, 1, 2, 5, 6, 7)', ones: [0, 1, 2, 5, 6, 7] },
+  ciclica: { n: 3, label: 'Núcleo cíclico', ones: [0, 1, 2, 5, 6, 7] },
   paridad3: { n: 3, label: 'Paridad a ⊕ b ⊕ c', ones: [1, 2, 4, 7] },
-  texto: { n: 4, label: 'Ejemplo del texto Σm(0, 1, 2, 5, 8, 9, 10)', ones: [0, 1, 2, 5, 8, 9, 10] },
+  texto: { n: 4, label: 'Ejemplo del texto', ones: [0, 1, 2, 5, 8, 9, 10] },
   ciclica4: { n: 4, label: 'Núcleo cíclico de 4 variables', ones: [1, 2, 4, 5, 6, 8, 9, 10] },
   esquinas: { n: 4, label: 'Esquinas y centro: b̄d̄ ∨ bd', ones: [0, 2, 8, 10, 5, 7, 13, 15] },
   paridad4: { n: 4, label: 'Paridad de 4 variables', ones: [1, 2, 4, 7, 8, 11, 13, 14] },
@@ -35,6 +35,8 @@ const PI_CSS = ['var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)', 'var(--viz-5)', 
 const lerp3 = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
+const TWIN: Vec3 = [1.45, 0.55, 0.75];
+
 /** Posición en el cubo (n = 3) o en la proyección del teseracto (n = 4). */
 function cubePos(x: number, n: N): Vec3 {
   if (n === 3) {
@@ -43,12 +45,13 @@ function cubePos(x: number, n: N): Vec3 {
     const c = x & 1;
     return [2 * b - 1, 2 * c - 1, 2 * a - 1];
   }
+  // dos cubos de 3 variables (a = 0 y a = 1) desplazados en diagonal; las aristas de a unen cada vértice con su gemelo
   const a = (x >> 3) & 1;
-  const s = a ? 1.5 : 0.62;
   const b = (x >> 2) & 1;
   const c = (x >> 1) & 1;
   const d = x & 1;
-  return [(2 * c - 1) * s, (2 * d - 1) * s, (2 * b - 1) * s];
+  const sg = 2 * a - 1;
+  return [(2 * c - 1) * 0.95 + sg * TWIN[0], (2 * d - 1) * 0.95 + sg * TWIN[1], (2 * b - 1) * 0.95 + sg * TWIN[2]];
 }
 
 const CELL = { 3: 1.15, 4: 1.0 } as const;
@@ -132,8 +135,9 @@ export default function BooleanCube3D() {
   };
 
   // cámara: en perspectiva para el cubo, casi cenital para el mapa
-  const camCube: Vec3 = n === 3 ? (narrow ? [4.0, -5.8, 3.4] : [3.3, -4.8, 2.9]) : narrow ? [5.4, -7.8, 4.4] : [4.6, -6.6, 3.9];
-  const camMap: Vec3 = n === 3 ? (narrow ? [0, -1.4, 9.6] : [0, -1.1, 7.6]) : narrow ? [0, -1.6, 11.2] : [0, -1.3, 8.6];
+  // la cámara no mira por la diagonal (1, −1, 1): así 110 no tapa a 001
+  const camCube: Vec3 = n === 3 ? (narrow ? [2.9, -6.6, 3.1] : [2.4, -5.5, 2.6]) : narrow ? [3.4, -9.8, 4.6] : [3.0, -8.6, 3.5];
+  const camMap: Vec3 = n === 3 ? (narrow ? [0, -1.4, 9.6] : [0, -1.1, 7.6]) : narrow ? [0, -1.2, 8.6] : [0, -1.3, 8.6];
   const cam = lerp3(camCube, camMap, st).map((v) => Math.round(v * 100) / 100) as Vec3;
 
   const hexPI = (i: number) => tk.viz[PI_VIZ[i % PI_VIZ.length]];
@@ -185,9 +189,10 @@ export default function BooleanCube3D() {
           { at: [-1.4, 0, -1.35], tex: 'c' },
         ]
       : [
-          { at: [-1.75, -1.75, 0], tex: 'b' },
-          { at: [0, -1.85, -1.75], tex: 'c' },
-          { at: [-1.85, 0, -1.75], tex: 'd' },
+          { at: [-1.25 - TWIN[0], -1.25 - TWIN[1], -TWIN[2]], tex: 'b' },
+          { at: [-TWIN[0], -1.3 - TWIN[1], -1.25 - TWIN[2]], tex: 'c' },
+          { at: [-1.3 - TWIN[0], -TWIN[1], -1.25 - TWIN[2]], tex: 'd' },
+          { at: [-0.95, -1.2, -1.2], tex: 'a' },
         ];
 
   const dimCounts = primes.reduce<Record<number, number>>((acc, c) => ({ ...acc, [cubeDim(c)]: (acc[cubeDim(c)] ?? 0) + 1 }), {});
@@ -222,7 +227,7 @@ export default function BooleanCube3D() {
             onChange={(k) => k !== 'custom' && loadPreset(k)}
           />
           <Button variant="primary" onClick={() => setAnim(t < 0.5 ? 1 : 0)} disabled={anim !== null}>
-            {t < 0.5 ? 'Desplegar en mapa de Karnaugh' : 'Plegar en cubo'}
+            {t < 0.5 ? 'Desplegar en el mapa' : 'Plegar en el cubo'}
           </Button>
           <Slider label="Desplegado" value={t} min={0} max={1} step={0.01} onChange={(v) => { setAnim(null); setT(v); }} format={(v) => `${Math.round(v * 100)} %`} />
           <Toggle label="Mostrar implicantes primos" checked={showPI} onChange={setShowPI} />
@@ -257,7 +262,7 @@ export default function BooleanCube3D() {
         </>
       }
     >
-      <Scene3D height={narrow ? 360 : 460} camera={cam} grid={false} axes={false} ariaLabel="Hipercubo booleano con la función coloreada en los vértices">
+      <Scene3D height={narrow ? (n === 4 ? 330 : 360) : 460} camera={cam} grid={false} axes={false} ariaLabel="Hipercubo booleano con la función coloreada en los vértices">
         {/* aristas del hipercubo; las que el mapa corta se resaltan al desplegar */}
         {edges.map(([x, y]) => {
           const wrap = !isMapAdj(x, y);
@@ -351,9 +356,24 @@ export default function BooleanCube3D() {
         })}
         {/* etiquetas de los vértices */}
         {Array.from({ length: N2 }, (_, x) => {
-          const c = cubePos(x, n);
+          // desplazamiento hacia fuera, sin la componente en la dirección de la cámara (si no, la etiqueta de un
+          // vértice que apunta a la cámara cae encima de su esfera); si queda casi nulo, arriba o abajo
+          // posición respecto del centro de su propio cubo (con n = 4 hay dos)
+          const p0 = cubePos(x, n);
+          const sa = n === 4 ? 2 * ((x >> 3) & 1) - 1 : 0;
+          const c: Vec3 = [p0[0] - sa * TWIN[0], p0[1] - sa * TWIN[1], p0[2] - sa * TWIN[2]];
           const nrm = Math.hypot(...c) || 1;
-          const out: Vec3 = [(c[0] / nrm) * 0.42, (c[1] / nrm) * 0.42, (c[2] / nrm) * 0.42];
+          const vn = Math.hypot(...camCube);
+          const v: Vec3 = [camCube[0] / vn, camCube[1] / vn, camCube[2] / vn];
+          const proj = (w: Vec3): Vec3 => {
+            const d = w[0] * v[0] + w[1] * v[1] + w[2] * v[2];
+            return [w[0] - d * v[0], w[1] - d * v[1], w[2] - d * v[2]];
+          };
+          let dir = proj([c[0] / nrm, c[1] / nrm, c[2] / nrm]);
+          if (Math.hypot(...dir) < 0.5) dir = proj([0, 0, c[2] >= 0 ? 1 : -1]);
+          const dl = Math.hypot(...dir) || 1;
+          const r = n === 4 ? 0.3 : 0.36;
+          const out: Vec3 = [(dir[0] / dl) * r, (dir[1] / dl) * r, (dir[2] / dl) * r];
           const off = lerp3(out, [0, 0.3 * s, 0], st);
           const p = P(x);
           return <Label3D key={`l${x}`} at={[p[0] + off[0], p[1] + off[1], p[2] + off[2]]} text={bitsOf(x, n)} color={ones.includes(x) ? tk.ink : tk.ink3} />;
@@ -368,7 +388,7 @@ export default function BooleanCube3D() {
             {Array.from({ length: L.rows }, (_, r) => (
               <Label3D key={`rh${r}`} at={[(-L.cols / 2) * s - 0.38, ((L.rows - 1) / 2 - r) * s, 0]} text={L.rowLabel(r)} color={tk.ink2} />
             ))}
-            <Label3D at={[(-L.cols / 2) * s - 0.38, (L.rows / 2) * s + 0.32, 0]} text={n === 3 ? 'a \\ bc' : 'ab \\ cd'} color={tk.ink3} />
+            <Label3D at={[(-L.cols / 2) * s - 0.5, (L.rows / 2) * s + 0.62, 0]} text={n === 3 ? 'a \\ bc' : 'ab \\ cd'} color={tk.ink3} />
           </>
         )}
       </Scene3D>
@@ -376,7 +396,7 @@ export default function BooleanCube3D() {
         <RichText text={`$f = \\Sigma m(${ones.join(', ') || '\\,'})$, con suma mínima $f = ${sopTex(mins[0], n)}$`} />
         {n === 4 && st < 0.5 && (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-3)' }}>
-            <RichText text="Proyección del teseracto: el cubo interior es $a = 0$ y el exterior $a = 1$; cada vértice interior se une con su gemelo exterior." />
+            <RichText text="Proyección del teseracto: el cubo de la izquierda es $a = 0$ y el de la derecha $a = 1$; cada vértice se une con su gemelo, que solo difiere en $a$." />
           </div>
         )}
       </div>

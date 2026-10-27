@@ -290,7 +290,29 @@ export default function BddVariableOrder() {
                 const [x1, y1] = P(u);
                 const [x2, y2] = P(c);
                 const onPath = pathEdges.has(`${u}-${c}`);
-                return <line key={`${u}-${c}-${hi}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke={onPath ? C_PATH : hi ? C_HI : C_LO} strokeWidth={onPath ? 3 : hi ? 1.6 : 1.3} strokeDasharray={hi ? undefined : '4 3'} opacity={onPath ? 1 : focus !== null ? 0.3 : c < 2 ? 0.45 : 0.9} />;
+                // si el segmento recto atraviesa otro nodo (aristas que saltan niveles), se curva hacia un lado:
+                // las ramas 0 a la izquierda y las 1 a la derecha
+                const dx = x2 - x1;
+                const dy = y2 - y1;
+                const len = Math.hypot(dx, dy) || 1;
+                const blocked = layout.nodes.some((w) => {
+                  if (w === u || w === c) return false;
+                  const [px, py] = P(w);
+                  const t = ((px - x1) * dx + (py - y1) * dy) / (len * len);
+                  if (t <= 0.02 || t >= 0.98) return false;
+                  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) < nodeR + 3;
+                });
+                const bend = blocked ? (hi ? 1 : -1) * Math.min(64, 0.5 * len) : 0;
+                // las aristas siempre bajan (dy > 0), así que (dy, −dx) apunta a la derecha
+                const qx = r2((x1 + x2) / 2 + (dy / len) * bend);
+                const qy = r2((y1 + y2) / 2 - (dx / len) * bend);
+                const stroke = onPath ? C_PATH : hi ? C_HI : C_LO;
+                const common = { stroke, strokeWidth: onPath ? 3 : hi ? 1.6 : 1.3, strokeDasharray: hi ? undefined : '4 3', opacity: onPath ? 1 : focus !== null ? 0.3 : c < 2 ? 0.45 : 0.9 };
+                return blocked ? (
+                  <path key={`${u}-${c}-${hi}`} d={`M${x1} ${y1} Q${qx} ${qy} ${x2} ${y2}`} fill="none" {...common} />
+                ) : (
+                  <line key={`${u}-${c}-${hi}`} x1={x1} y1={y1} x2={x2} y2={y2} {...common} />
+                );
               }),
             )}
           {/* nodos */}

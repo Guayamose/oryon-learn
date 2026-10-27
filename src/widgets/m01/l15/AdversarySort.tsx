@@ -266,7 +266,7 @@ export default function AdversarySort() {
               text={`Ordenado: ${all
                 .find((_, i) => alive[i])!
                 .map((_, r) => `$${NAMES[all.find((__, i) => alive[i])!.indexOf(r)]}$`)
-                .join(' < ')} con **${hist.length}** comparaciones. ${hist.length === bound ? `Has alcanzado la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$: nadie puede hacerlo mejor en el peor caso.` : hist.length < bound ? 'Por debajo de la cota: el orden oculto te ha favorecido. Contra el adversario no habría pasado.' : `La cota es ${bound}: ¿qué comparación no partió el conjunto por la mitad?`}`}
+                .join(' < ')} con **${hist.length}** comparaciones. ${hist.length === bound ? `Has alcanzado la cota $\\lceil \\log_2 ${n}! \\rceil = ${bound}$: nadie puede hacerlo mejor en el peor caso.` : hist.length < bound ? 'Por debajo de la cota: el orden oculto te ha favorecido. Contra el adversario no habría pasado.' : `La cota es ${bound}. Mira las cifras de las respuestas: ¿qué comparación dejó bastante más de la mitad de los órdenes?`}`}
             />
           </Callout>
         ) : wasted ? (

@@ -37,10 +37,10 @@ const L = kLayout(N);
 const GROUP_COLORS = ['var(--viz-2)', 'var(--viz-3)', 'var(--viz-7)', 'var(--viz-5)', 'var(--viz-4)', 'var(--viz-6)', 'var(--viz-8)', 'var(--viz-1)'];
 
 const PRESETS: Record<PresetKey, { label: string; ones: number[]; dc?: number[] }> = {
-  texto: { label: 'Ejemplo del texto: Σm(0, 1, 2, 5, 8, 9, 10)', ones: [0, 1, 2, 5, 8, 9, 10] },
-  primo: { label: '¿Dígito BCD primo? (10 a 15 indiferentes)', ones: [2, 3, 5, 7], dc: [10, 11, 12, 13, 14, 15] },
+  texto: { label: 'Ejemplo del texto', ones: [0, 1, 2, 5, 8, 9, 10] },
+  primo: { label: '¿Dígito BCD primo?', ones: [2, 3, 5, 7], dc: [10, 11, 12, 13, 14, 15] },
   esquinas: { label: 'Esquinas y centro', ones: [0, 2, 8, 10, 5, 7, 13, 15] },
-  ciclico: { label: 'Núcleo cíclico (ningún primo esencial)', ones: [1, 2, 4, 5, 6, 8, 9, 10] },
+  ciclico: { label: 'Núcleo cíclico', ones: [1, 2, 4, 5, 6, 8, 9, 10] },
   paridad: { label: 'Paridad a ⊕ b ⊕ c ⊕ d', ones: [1, 2, 4, 7, 8, 11, 13, 14] },
   vacia: { label: 'Vacía', ones: [] },
 };

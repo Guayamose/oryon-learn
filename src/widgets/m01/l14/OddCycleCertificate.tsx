@@ -79,7 +79,8 @@ export default function OddCycleCertificate() {
   const n = pos.length;
   const g: Graph = useMemo(() => ({ n, edges, directed: false }), [n, edges]);
   const snaps = useMemo(() => bipartiteSnaps(g, root, vname), [g, root]);
-  const stepper = useStepper(snaps.length, { interval: 650 });
+  // empieza en el final, con el certificado ya a la vista; reproducir vuelve al principio
+  const stepper = useStepper(snaps.length, { interval: 650, startAtEnd: true });
   const s = snaps[Math.min(stepper.step, snaps.length - 1)];
   const last = snaps[snaps.length - 1];
   const mix = useMix(layered);

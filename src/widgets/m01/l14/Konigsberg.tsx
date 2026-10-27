@@ -191,7 +191,7 @@ export default function Konigsberg() {
   });
 
   const map = (
-    <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Mapa esquemático de Königsberg con el río Pregel, la isla y los puentes">
+    <svg viewBox={`0 0 ${MW} ${MH}`} width="100%" style={{ display: 'block', overflow: 'hidden', background: 'var(--viz-surface)', border: '1px solid var(--line)', borderRadius: 8 }} role="img" aria-label="Mapa esquemático de Königsberg con el río Pregel, la isla y los puentes">
       {river}
       {landLabel(0, [300, 52])}
       {landLabel(1, [300, 302])}

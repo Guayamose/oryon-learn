@@ -152,9 +152,9 @@ function Panel({ title, g, pos, root, onNode, edgeStyle, nodeFill, badge, overla
               </text>
               {b && (
                 <text
-                  x={r2(p[0] > PW - 58 ? p[0] - R - 3 : p[0] + R + 3)}
-                  y={r2(p[1] - R + 2)}
-                  textAnchor={p[0] > PW - 58 ? 'end' : 'start'}
+                  x={r2(p[0] > PW - 58 ? p[0] : p[0] + R + 3)}
+                  y={r2(p[0] > PW - 58 ? p[1] + R + 13 : p[1] - R + 2)}
+                  textAnchor={p[0] > PW - 58 ? 'middle' : 'start'}
                   style={{ font: '600 10.5px var(--font-mono)', fill: 'var(--ink-2)', pointerEvents: 'none', paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3.5, strokeLinejoin: 'round' }}
                 >
                   {b}
@@ -201,7 +201,8 @@ export default function BfsDfsTrees() {
   const bfs = useMemo(() => bfsSnaps(g, root, vname), [g, root]);
   const dfs = useMemo(() => dfsSnaps(g, root, vname), [g, root]);
   const total = Math.max(bfs.length, dfs.length);
-  const stepper = useStepper(total, { interval: 750 });
+  // empieza en el final: se ven ya los dos árboles terminados y la clase de cada arista; reproducir vuelve al principio
+  const stepper = useStepper(total, { interval: 750, startAtEnd: true });
   const b: BfsSnap = bfs[Math.min(stepper.step, bfs.length - 1)];
   const d: DfsSnap = dfs[Math.min(stepper.step, dfs.length - 1)];
   const bEnd = bfs[bfs.length - 1];
@@ -376,6 +377,7 @@ export default function BfsDfsTrees() {
             { label: 'árbol BFS', color: C.bfsTree, kind: 'line' },
             { label: 'BFS: misma capa', color: C.same, kind: 'dash' },
             { label: 'BFS: capa siguiente', color: C.next, kind: 'dash' },
+            ...(g.directed ? [{ label: 'BFS: a una capa anterior (punteada)', color: C.next, kind: 'dash' as const }] : []),
             { label: 'árbol DFS', color: C.dfsTree, kind: 'line' },
             { label: 'DFS: retroceso', color: C.back, kind: 'dash' },
             ...(g.directed

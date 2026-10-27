@@ -20,7 +20,8 @@ interface State {
   branch: number; // punto de ramificación (modo sqrt)
 }
 const PRESETS: Record<string, { label: string; s: State }> = {
-  fib: { label: 'Fibonacci: 1/(1 − x − x²)', s: { mode: 'poles', poles: [[0.618, 0], [-1.618, 0]], branch: 0.25 } },
+  // polos exactos 1/φ y −φ, para que los coeficientes sean los de Fibonacci (a_30 = F_31 = 1 346 269)
+  fib: { label: 'Fibonacci: 1/(1 − x − x²)', s: { mode: 'poles', poles: [[(Math.sqrt(5) - 1) / 2, 0], [-(1 + Math.sqrt(5)) / 2, 0]], branch: 0.25 } },
   neg: { label: 'Polo negativo dominante', s: { mode: 'poles', poles: [[-0.55, 0], [1.25, 0]], branch: 0.25 } },
   pair: { label: 'Par complejo dominante', s: { mode: 'poles', poles: [[0.4, 0.6], [1.3, 0]], branch: 0.25 } },
   near: { label: 'Dos polos casi igual de cerca', s: { mode: 'poles', poles: [[0.7, 0], [-0.76, 0]], branch: 0.25 } },
@@ -226,7 +227,10 @@ export default function DominantSingularity() {
 
   return (
     <Widget
-      onReset={() => apply(preset)}
+      onReset={() => {
+        apply(preset);
+        setN(30);
+      }}
       hint="Arrastra los polos (puntos) o el punto de ramificación (punto magenta sobre el eje real). Si separas un polo del eje real aparece su conjugado."
       controls={
         <>

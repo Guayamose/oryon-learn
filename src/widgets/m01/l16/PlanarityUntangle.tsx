@@ -331,6 +331,7 @@ export default function PlanarityUntangle() {
           { label: 'arista sin cruces', color: 'var(--ink-2)', kind: 'line' },
           { label: 'arista que se cruza', color: BAD, kind: 'line' },
           ...(kurOn ? [{ label: key === 'k5' ? '$K_5$' : 'subdivisión de $K_{3,3}$ (bandos naranja y aguamarina)', color: KUR, kind: 'line' as const }] : []),
+          ...(kurOn && key === 'petersen' ? [{ label: 'vértice que subdivide una arista', color: 'var(--ink-3)', kind: 'dot' as const }] : []),
         ]}
       />
     </Widget>

@@ -101,6 +101,19 @@ export default function PartitionFerrers() {
   };
 
   const fmtP = (p: number[]) => (p.length ? `(${p.join(', ')})` : '∅');
+  // lecturas en TeX; con muchas partes, notación de multiplicidades (5, 3^2, 1^4) para que no se desborden
+  const texP = (p: number[]) => {
+    if (!p.length) return String.raw`\varnothing`;
+    if (p.length <= 6) return `(${p.join(',\\ ')})`;
+    const groups: string[] = [];
+    for (let i = 0; i < p.length; ) {
+      let j = i;
+      while (j < p.length && p[j] === p[i]) j++;
+      groups.push(j - i > 1 ? `${p[i]}^{${j - i}}` : String(p[i]));
+      i = j;
+    }
+    return `(${groups.join(',\\ ')})`;
+  };
 
   return (
     <Widget
@@ -171,8 +184,8 @@ export default function PartitionFerrers() {
       readouts={
         mode === 'conj' ? (
           <>
-            <Readout label="$\lambda$" value={fmtP(lam)} emphasis />
-            <Readout label="$\lambda'$ (conjugada)" value={fmtP(conj)} />
+            <Readout label="$\lambda$" value={texP(lam)} tex emphasis />
+            <Readout label="$\lambda'$ (conjugada)" value={texP(conj)} tex />
             <Readout label="Partes de $\lambda$ = mayor parte de $\lambda'$" value={`${lam.length} = ${conj[0] ?? 0}`} />
             <Readout label="Cuadrado de Durfee" value={`${d} × ${d}`} />
             <Readout label={`Posición entre las $p(${n})$`} value={`${idx + 1} de ${all.length}`} />
@@ -184,9 +197,9 @@ export default function PartitionFerrers() {
           </>
         ) : (
           <>
-            <Readout label="Partes distintas $\mu$" value={fmtP(mu)} />
-            <Readout label="Estado actual" value={fmtP(cur)} emphasis />
-            <Readout label="Partes impares (final)" value={fmtP(chain[chain.length - 1])} />
+            <Readout label="Partes distintas $\mu$" value={texP(mu)} tex />
+            <Readout label="Estado actual" value={texP(cur)} tex emphasis />
+            <Readout label="Partes impares (final)" value={texP(chain[chain.length - 1])} tex />
             <Readout label={`Con partes distintas / impares (n = ${gn})`} value={`${distinctList.length} / ${oddCount}`} />
             <Readout label="Partición elegida" value={`${Math.min(gIdx, distinctList.length - 1) + 1} de ${distinctList.length}`} />
           </>
@@ -297,7 +310,7 @@ export default function PartitionFerrers() {
               })}
             </svg>
             <div style={{ marginTop: '0.5rem', font: '0.8rem var(--font-sans)', color: 'var(--ink-2)' }}>
-              <RichText text="El color de una fila es su parte impar $m$ (con $d = 2^e m$) y no cambia. Las líneas verticales marcan los $2^e$ bloques de longitud $m$ en que acabará partida cada fila, y en el paso activo la etiqueta lo escribe como $2^e \cdot m$." />
+              <RichText text="El color de una fila es su parte impar $m$ (con $d = 2^e m$) y no cambia. Las líneas verticales marcan los $2^e$ bloques de longitud $m$ en que acabará partida cada fila, y en el paso activo la etiqueta lo escribe como $2^e \cdot m$. En las lecturas, $1^4$ abrevia cuatro partes iguales a 1." />
             </div>
           </>
         )}
