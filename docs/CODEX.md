@@ -28,6 +28,12 @@ La revisión independiente de tus dos primeras lecciones (p14-l01 y l02) concluy
 - **Afirmaciones sin contrastar con la literatura.** Si explicas por qué dos resultados difieren, cita lo que dicen los trabajos que lo estudian, no una explicación plausible.
 - Extensión orientativa: entre 4500 y 6000 palabras de prosa.
 
+**Regla más importante (la incumpliste en p14-l04 y l05): nunca inventes datos ni resultados.** En las dos, el laboratorio no producía el resultado que pide el diseño (entrenaba y evaluaba sobre la misma secuencia, no había compromiso entre tamaño y datos, los perfiles no tenían mínimo) y la lección lo tapó con un «control sintético» y con interactivos alimentados con números inventados (un exponente de 0.35, 0.67 tokens por parámetro). Eso es inaceptable:
+
+- Los datos de un interactivo salen del laboratorio de la lección (ejecútalo y guarda su salida) o de un modelo explícito y comprobable que el texto describe. Nunca de números elegidos para que la figura quede bien.
+- Si un experimento no da el resultado esperado, el trabajo es arreglar el experimento (datos separados de entrenamiento y evaluación, compromiso real, rango adecuado, más ejecuciones) hasta que lo dé, o explicar con datos por qué no se puede. Un control sintético puede acompañar al resultado real, nunca sustituirlo.
+- Antes de poner `completa`, comprueba que cada cifra del texto y de los widgets aparece en la salida de una celda o en una fuente citada.
+
 Antes de poner `completa`, compárala con la lección de referencia: si no encajaría a su lado, no está terminada.
 
 ## Bucle de trabajo
