@@ -14,7 +14,8 @@ const ROOT = 'C:\\Users\\Rafa Pradillo\\Desktop\\proyecto_web'
 const common = `Trabajas en el repositorio ${ROOT} (Atlas: plataforma web personal de aprendizaje, un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas como su propio GPT o AlphaZero).
 Escribe en español correcto con tildes. Prohibido el guion largo y el semilargo (— –) en cualquier texto.
 No ejecutes git. No modifiques ficheros fuera de los que te corresponden. El servidor de desarrollo ya está en marcha en http://localhost:4321: no lo pares ni arranques otro. El Python del laboratorio está en .venv\\Scripts\\python.exe (numpy, scipy, sympy, pandas, scikit-learn, matplotlib, torch con CUDA...): úsalo para verificar cálculos.
-Eficiencia: el presupuesto de uso es limitado. Lee cada guía una sola vez, no releas la lección entera varias veces (usa lecturas por rangos y Grep), y para mirar interactivos usa capturas de la figura concreta (--selector) en lugar de capturas de página completa repetidas.`
+Eficiencia: el presupuesto de uso es limitado. Lee cada guía una sola vez, no releas la lección entera varias veces (usa lecturas por rangos y Grep), y para mirar interactivos usa capturas de la figura concreta (--selector) en lugar de capturas de página completa repetidas.
+Trabajo en paralelo: otros agentes escriben otras lecciones a la vez. Tus ficheros temporales van en una subcarpeta del scratchpad con el id de tu lección (por ejemplo scratchpad/m00-l18), nunca en su raíz. Si una captura falla con «Execution context was destroyed» o ERR_ABORTED, es una recarga del servidor por cambios de otro agente: repítela. Para capturar la figura K (desde 0) usa --selector "figure.interactive >> nth=K".`
 
 const AUTHOR = {
   type: 'object',

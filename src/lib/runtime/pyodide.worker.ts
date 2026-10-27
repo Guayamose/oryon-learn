@@ -57,7 +57,7 @@ async function boot() {
   });
   py.runPython(styleSource);
   py.runPython(bootstrapSource);
-  ns = py.globals.get('dict')();
+  ns = py.globals.get('_atlas_new_namespace')();
   post({ type: 'status', state: 'ready' });
 }
 
@@ -133,7 +133,7 @@ ctx.onmessage = (ev: MessageEvent<InMsg>) => {
     chain = chain.then(() => run(msg.id, msg.code, msg.tests, msg.theme));
   } else if (msg.type === 'reset') {
     chain = chain.then(async () => {
-      if (py) ns = py.globals.get('dict')();
+      if (py) ns = py.globals.get('_atlas_new_namespace')();
     });
   }
 };

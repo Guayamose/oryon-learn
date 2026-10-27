@@ -2,9 +2,11 @@
 # última expresión mostrada, display(), figuras de matplotlib en orden y tests de ejercicios.
 import base64
 import io
+import linecache
 import os
 import sys
 import traceback
+import types
 
 os.environ.setdefault("MPLBACKEND", "AGG")
 
@@ -14,6 +16,17 @@ import warnings  # noqa: E402
 warnings.filterwarnings("ignore", message=r".*parameter as float was deprecated.*")
 
 _atlas_theme = "light"
+_atlas_cell_counter = 0
+
+
+def _atlas_new_namespace():
+    """Espacio de nombres de la lección: un módulo __main__ registrado en sys.modules, como en Jupyter.
+
+    Así pickle encuentra las clases y funciones definidas en las celdas (su __module__ es "__main__").
+    """
+    mod = types.ModuleType("__main__")
+    sys.modules["__main__"] = mod
+    return mod.__dict__
 
 
 def _atlas_emit(kind, payload):
@@ -85,10 +98,14 @@ def _atlas_format_error(exc):
 
 
 async def _atlas_run(src, ns, theme, filename="<celda>"):
-    global _atlas_theme
+    global _atlas_theme, _atlas_cell_counter
     from pyodide.code import eval_code_async
 
     _atlas_theme = theme
+    # nombre único por ejecución y fuente en linecache: inspect.getsource funciona con lo definido en la celda
+    _atlas_cell_counter += 1
+    filename = f"{filename[:-1]}-{_atlas_cell_counter}>"
+    linecache.cache[filename] = (len(src), None, src.splitlines(True), filename)
     _atlas_prepare_matplotlib()
     ns.setdefault("display", display)
     try:

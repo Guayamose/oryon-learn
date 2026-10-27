@@ -113,11 +113,23 @@ export function Slider({ label, value, min, max, step = 0.01, onChange, format, 
   );
 }
 
-export function Toggle({ label, checked, onChange, color }: { label: string; checked: boolean; onChange: (v: boolean) => void; color?: string }) {
+export function Toggle({
+  label,
+  checked,
+  onChange,
+  color,
+  disabled,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  color?: string;
+  disabled?: boolean;
+}) {
   const id = useId();
   return (
-    <label className={styles.toggle} htmlFor={id} style={{ '--track': color ?? 'var(--accent)' } as CSSProperties}>
-      <input id={id} type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className={styles.toggle} htmlFor={id} data-disabled={disabled || undefined} style={{ '--track': color ?? 'var(--accent)' } as CSSProperties}>
+      <input id={id} type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span className={styles.switch} aria-hidden="true" />
       <RichText text={label} />
     </label>

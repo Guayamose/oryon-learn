@@ -7,5 +7,7 @@ export * from './Player';
 export * from './Charts';
 export * from './math';
 export * from './theme';
+export * from './layout';
+export * from './format';
 export { Tex, RichText } from '@/components/math/Tex';
 // Scene3D se importa aparte ('@/widgets/kit/Scene3D') para no cargar three.js en widgets 2D.

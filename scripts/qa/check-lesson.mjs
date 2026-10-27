@@ -7,12 +7,17 @@
 //   --local      ejecuta también las celdas y ejercicios runtime=local (PyTorch/GPU) con el Python de .venv
 //   --no-shots   no hace capturas (no necesita el servidor de desarrollo)
 //   --no-python  no ejecuta código
+//   --show-output imprime la salida (print) de cada celda, para comparar las cifras del texto con lo que calcula
+//
+// Comprueba también, si el servidor responde, que el HTML renderizado está completo (un widget que lanza una
+// excepción en SSR corta la página sin otro aviso). La salida de las celdas se guarda siempre en el informe.
 //
 // Escribe el informe en .reports/check/<id>.json y sale con código 1 si hay errores.
 
 import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { get as httpGet } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -251,7 +256,14 @@ for (const r of refs) if (!allConcepts.has(r) && !allLessons.has(r)) E(`<Ref to=
 if (interactiveFigures < spec.interactives.length) W(`${interactiveFigures} figuras interactivas para ${spec.interactives.length} interactivos diseñados`);
 const exCount = exerciseIds.size;
 if (exCount < spec.exercises.length) W(`${exCount} ejercicios para ${spec.exercises.length} diseñados`);
-const words = bodyNoCode.replace(/<[^>]+>/g, ' ').replace(/\$[^$]*\$/g, ' x ').split(/\s+/).filter(Boolean).length;
+// primero fórmulas y código en línea (pueden contener «<»), después las etiquetas
+const words = bodyNoCode
+  .replace(/\$\$[\s\S]*?\$\$/g, ' x ')
+  .replace(/\$[^$\n]*\$/g, ' x ')
+  .replace(/`[^`\n]*`/g, ' x ')
+  .replace(/<\/?[A-Za-z][^>]*>/g, ' ')
+  .split(/\s+/)
+  .filter(Boolean).length;
 if (words < 2500) W(`texto corto: ~${words} palabras (orientativo: 3000 a 6000)`);
 info.push(`~${words} palabras, ${figures} figuras (${interactiveFigures} interactivas), ${items.filter((i) => i.kind === 'cell').length} celdas, ${exCount} ejercicios, ${conceptsFound.length} conceptos marcados`);
 
@@ -273,10 +285,26 @@ if (!flag('no-python')) {
   writeFileSync(join(outDir, 'plan.json'), JSON.stringify(plan));
   writeFileSync(join(outDir, 'plan-pyodide.json'), JSON.stringify(planPyodide));
   const runner = `
-import json, sys, time, traceback, os, io, contextlib
+import json, sys, time, traceback, os, io, contextlib, linecache, types
 os.environ["MPLBACKEND"] = "Agg"
 plan = json.load(open(sys.argv[1], encoding="utf-8"))
-ns = {"__name__": "__main__", "display": lambda *a, **k: None}
+# como en Jupyter: las celdas viven en un módulo __main__ registrado (pickle) y su fuente en linecache (inspect)
+main = types.ModuleType("__main__")
+runner_main = sys.modules["__main__"]
+sys.modules["__main__"] = main
+ns = main.__dict__
+ns["display"] = lambda *a, **k: None
+counter = [0]
+def register(src, base):
+    counter[0] += 1
+    fn = f"{base[:-1]}-{counter[0]}>"
+    linecache.cache[fn] = (len(src), None, src.splitlines(True), fn)
+    return fn
+def exercise_env():
+    m = types.ModuleType("__main__")
+    m.__dict__.update(ns)
+    sys.modules["__main__"] = m
+    return m.__dict__
 res = []
 def run_tests(env):
     out = []
@@ -295,10 +323,10 @@ for i, it in enumerate(plan):
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
-                exec(compile(it["code"], f"<celda {i} línea {it.get('line')}>", "exec"), ns)
-            res.append({"i": i, "kind": "cell", "ok": True, "secs": round(time.time() - t0, 2), "line": it.get("line")})
+                exec(compile(it["code"], register(it["code"], f"<celda {i} línea {it.get('line')}>"), "exec"), ns)
+            res.append({"i": i, "kind": "cell", "ok": True, "secs": round(time.time() - t0, 2), "line": it.get("line"), "out": buf.getvalue()[-3000:]})
         except BaseException:
-            res.append({"i": i, "kind": "cell", "ok": False, "line": it.get("line"), "error": traceback.format_exc(limit=3)[-1500:]})
+            res.append({"i": i, "kind": "cell", "ok": False, "line": it.get("line"), "out": buf.getvalue()[-3000:], "error": traceback.format_exc(limit=3)[-1500:]})
         try:
             import matplotlib.pyplot as plt; plt.close("all")
         except Exception:
@@ -306,17 +334,21 @@ for i, it in enumerate(plan):
     else:
         r = {"i": i, "kind": "exercise", "id": it["id"]}
         for label, code in (("solution", it.get("solution") or ""), ("starter", it.get("starter") or "")):
-            env = dict(ns)
+            env = exercise_env()
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    exec(compile(code, f"<{label}>", "exec"), env)
-                    exec(compile(it.get("tests") or "", "<tests>", "exec"), env)
+                    exec(compile(code, register(code, f"<{label}>"), "exec"), env)
+                    t_src = it.get("tests") or ""
+                    exec(compile(t_src, register(t_src, "<tests>"), "exec"), env)
                     tests = run_tests(env)
             except BaseException as e:
                 tests = [("ejecución", False, f"{type(e).__name__}: {e}")]
+            finally:
+                sys.modules["__main__"] = main
             r[label] = {"passed": sum(1 for t in tests if t[1]), "total": len(tests), "fails": [t for t in tests if not t[1]][:4]}
         r["secs"] = round(time.time() - t0, 2)
         res.append(r)
+sys.modules["__main__"] = runner_main
 print(json.dumps(res))
 `;
   writeFileSync(join(outDir, 'runner.py'), runner);
@@ -358,6 +390,40 @@ print(json.dumps(res))
     }
     const skipped = (python ?? []).filter((x) => x.skipped).length;
     if (skipped) info.push(`${skipped} elementos runtime=local no ejecutados (usa --local)`);
+    if (flag('show-output'))
+      for (const x of python ?? []) if (x.kind === 'cell' && x.out?.trim()) info.push(`salida de la celda ${x.i} (línea ${x.line}, ${x.runtime}):\n${x.out.trimEnd()}`);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Renderizado: un widget que lanza en SSR corta el HTML en silencio   */
+/* ------------------------------------------------------------------ */
+
+{
+  const base = opt('base', 'http://localhost:4321');
+  let html = null;
+  try {
+    // http.get sin keep-alive: con fetch, process.exit con un socket abierto aborta Node en Windows (libuv)
+    const res = await new Promise((resolve, reject) => {
+      const req = httpGet(base + url, { agent: false, timeout: 180_000 }, (r) => {
+        let body = '';
+        r.setEncoding('utf8');
+        r.on('data', (d) => (body += d));
+        r.on('end', () => resolve({ status: r.statusCode, body }));
+      });
+      req.on('timeout', () => req.destroy(new Error('timeout')));
+      req.on('error', reject);
+    });
+    html = res.status === 200 ? res.body : null;
+    if (res.status !== 200) E(`la página respondió ${res.status} al pedir el HTML`);
+  } catch {
+    (flag('no-shots') ? (m) => info.push(m) : E)(`no se pudo pedir el HTML a ${base} (¿está el servidor en marcha?): sin comprobación de renderizado`);
+  }
+  if (html) {
+    const rendered = (html.match(/<figure[\s>]/g) ?? []).length;
+    if (!/<\/html>\s*$/.test(html)) E('el HTML está cortado (no termina en </html>): probablemente un widget lanza una excepción en SSR; mira .reports/dev.log');
+    if (!html.includes('lesson-prose')) E('la página no tiene el cuerpo de la lección (.lesson-prose)');
+    if (rendered < figures) E(`el HTML tiene ${rendered} <figure> para ${figures} <Figure> del MDX: algún widget falla al renderizar; mira .reports/dev.log`);
   }
 }
 
@@ -391,6 +457,7 @@ if (!flag('no-shots')) {
     for (const p of s.pageErrors) E(`error de página: ${p} (${tag})`);
     for (const f of s.failedRequests) if (!/pyodide-lock\.json/.test(f)) W(`petición fallida: ${f}`);
     if (s.overflowX) E(`desbordamiento horizontal (${tag})`);
+    if (s.viteOverlay) W(`aviso de compilación de Vite durante la captura (puede ser de otra lección en edición): ${s.viteOverlay} (${tag})`);
   }
   info.push(`capturas: ${shots.map((s) => s.file).join(', ')}`);
 }

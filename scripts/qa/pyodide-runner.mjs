@@ -26,9 +26,27 @@ if (/matplotlib/.test(allCode)) {
 }
 
 py.runPython(`
-import os, sys, io, time, json, traceback, contextlib
+import os, sys, io, time, json, traceback, contextlib, linecache, types
 os.environ["MPLBACKEND"] = "AGG"
-_ns = {"__name__": "__main__", "display": lambda *a, **k: None}
+# como en el navegador: las celdas viven en un módulo __main__ registrado (pickle) y su fuente en linecache (inspect)
+_main = types.ModuleType("__main__")
+sys.modules["__main__"] = _main
+_ns = _main.__dict__
+_ns["display"] = lambda *a, **k: None
+_counter = 0
+
+def _register(src, base):
+    global _counter
+    _counter += 1
+    fn = f"{base[:-1]}-{_counter}>"
+    linecache.cache[fn] = (len(src), None, src.splitlines(True), fn)
+    return fn
+
+def _exercise_env():
+    m = types.ModuleType("__main__")
+    m.__dict__.update(_ns)
+    sys.modules["__main__"] = m
+    return m.__dict__
 
 def _close_figs():
     if "matplotlib.pyplot" in sys.modules:
@@ -60,10 +78,10 @@ from pyodide.code import eval_code_async
 _buf = io.StringIO()
 try:
     with contextlib.redirect_stdout(_buf):
-        await eval_code_async(_item["code"], _ns, filename=f"<celda línea {_item.get('line')}>")
-    _r = {"ok": True}
+        await eval_code_async(_item["code"], _ns, filename=_register(_item["code"], f"<celda línea {_item.get('line')}>"))
+    _r = {"ok": True, "out": _buf.getvalue()[-3000:]}
 except BaseException:
-    _r = {"ok": False, "error": traceback.format_exc(limit=3)[-1500:]}
+    _r = {"ok": False, "out": _buf.getvalue()[-3000:], "error": traceback.format_exc(limit=3)[-1500:]}
 _close_figs()
 json.dumps(_r)
 `);
@@ -72,14 +90,18 @@ json.dumps(_r)
     const r = await py.runPythonAsync(`
 _res = {}
 for _label in ("solution", "starter"):
-    _env = dict(_ns)
+    _env = _exercise_env()
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            exec(compile(_item.get(_label) or "", f"<{_label}>", "exec"), _env)
-            exec(compile(_item.get("tests") or "", "<tests>", "exec"), _env)
+            _src = _item.get(_label) or ""
+            exec(compile(_src, _register(_src, f"<{_label}>"), "exec"), _env)
+            _src = _item.get("tests") or ""
+            exec(compile(_src, _register(_src, "<tests>"), "exec"), _env)
             _t = _run_tests(_env)
     except BaseException as e:
         _t = [["ejecución", False, f"{type(e).__name__}: {e}"]]
+    finally:
+        sys.modules["__main__"] = _main
     _res[_label] = {"passed": sum(1 for x in _t if x[1]), "total": len(_t), "fails": [x for x in _t if not x[1]][:4]}
 _close_figs()
 json.dumps(_res)

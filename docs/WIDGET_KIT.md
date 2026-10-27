@@ -13,7 +13,7 @@ import { Scene3D, Surface, Arrow3D } from '@/widgets/kit/Scene3D'; // solo si ha
 |---|---|---|
 | `Widget` | `children` (lienzo), `controls`, `readouts`, `hint`, `onReset`, `layout: 'side' \| 'bottom'`, `expandable` | Contenedor estándar. `side` en escritorio pone el panel a la derecha (15.5rem); `bottom` para lienzos anchos (gráficos de datos). |
 | `Slider` | `label` (admite `$...$`), `value`, `min`, `max`, `step`, `onChange`, `format`, `color` | Parámetro continuo. Usa `color` si el parámetro "pertenece" a un objeto coloreado. |
-| `Toggle` | `label`, `checked`, `onChange` | Mostrar u ocultar capas. |
+| `Toggle` | `label`, `checked`, `onChange`, `disabled?` | Mostrar u ocultar capas. |
 | `Segmented` | `label`, `options: {value,label}[]`, `value`, `onChange` | Elegir entre 2 a 4 modos. |
 | `Select` | igual que Segmented | Más de 4 opciones. |
 | `Button` | `onClick`, `variant: 'default' \| 'primary'` | Acciones (nuevas muestras, paso). |
@@ -73,6 +73,15 @@ import { Scene3D, Surface, Arrow3D } from '@/widgets/kit/Scene3D'; // solo si ha
 ## Utilidades numéricas (`math.ts`)
 
 `Vec2`, `Mat2`, `add2`, `sub2`, `scale2`, `dot2`, `norm2`, `cross2`, `matVec2`, `matMul2`, `det2`, `inv2`, `transpose2`, `rotation2`, `identity2`, `lerpMat2`, `eig2`, `svd2`, `linspace`, `range`, `clamp`, `lerp`, `rng(seed)` (con `uniform`, `normal`, `int`), `fmt(x, digits)`, `texNum`.
+
+## SVG propio y formato (`layout.ts`, `format.ts`)
+
+Para widgets que dibujan su propio SVG (diagramas, líneas de tiempo, árboles) en lugar de `Plot` o `Charts`. No los copies en el `lib.ts` de la lección: impórtalos del kit.
+
+- `const [ref, w] = useWidth<HTMLDivElement>(initial?, min?)`: ancho del contenedor (ref de callback, mide al montar, en el siguiente fotograma y con `ResizeObserver`). `<div ref={ref}><svg width={w} …/></div>`.
+- `useNarrow(query?)`: `true` en pantallas de 560 px o menos (para reordenar o abreviar etiquetas).
+- `r2(x)`: redondeo a centésimas para coordenadas de SVG (regla 10).
+- `num(x, digits)` (signo menos tipográfico, sin «−0»), `pct(fracción)`, `fmtTime(segundos)` (ns, µs, ms, s), `fmtBytes(b)` (B, KiB, MiB, GiB), `fmtCount(n)` (k, M, B).
 
 ## Reglas para escribir un widget
 
