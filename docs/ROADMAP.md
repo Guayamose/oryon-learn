@@ -74,3 +74,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 19:50: pausa por apagado. 36 lecciones completas (m02 entero y m00 11 de 24); m00-l07 pendiente de revisión.
 - 2026-10-27 05:50: reanudado. Lote m00-l07 (solo revisión) y l13 a l17 lanzado, todo Opus (run wf_fec39b43-e2e).
 - 2026-10-27 07:30: m00-l07 y l13 a l17 completas (8 a 22 correcciones por lección): 42 lecciones. Lote l18 a l23 lanzado. Mejoras a partir de lo que reportaron los agentes: el comprobador detecta páginas cortadas por un fallo en SSR y guarda la salida de las celdas (--show-output); capturas con reintento ante recargas HMR y figuras altas bien medidas; Pyodide con un `__main__` real (pickle, inspect); `useWidth`, `useNarrow` y formato en el kit; código sin ligaduras.
+- 2026-10-27 09:05: m00 l18 a l23 completas: 48 lecciones (m00 23 de 24). Lote m00-l24 y m01 l01 a l05 lanzado. En m00-l21 el clasificador de seguridad cortó al autor al escribir el interior de cargas pickle maliciosas; la lección se terminó con enfoque defensivo (weights_only, listas permitidas, safetensors) y el interactivo de opcodes quedó fuera del repositorio (copia en el scratchpad de la sesión). Desde ahora, el encargo pide enfoque defensivo en temas de seguridad.
+
+## Decisiones pendientes del usuario
+
+- m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
