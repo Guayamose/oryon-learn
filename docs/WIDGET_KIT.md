@@ -86,3 +86,4 @@ import { Scene3D, Surface, Arrow3D } from '@/widgets/kit/Scene3D'; // solo si ha
 8. Se usa desde la lección dentro de una `<Figure title interactive caption>` con `client:visible`.
 9. En rejillas CSS propias usa columnas `minmax(0, 1fr)` (no `1fr`) y `min-width: 0` en los hijos: si no, un `Plot` o un gráfico no puede encogerse al pasar a una columna en móvil.
 10. Redondea a centésimas las coordenadas de SVG que calcules a mano (`Math.round(x * 100) / 100`): servidor y navegador pueden diferir en el último decimal y React avisaría de un fallo de hidratación.
+11. Texto pequeño (etiquetas, marcas como «optimal», lecturas) en `--ink`, `--ink-2` o `--viz-text`, con una muestra de color al lado si hace falta identificar la serie. Los colores `--viz-*` son para marcas (líneas, puntos, áreas): algunos, como `--viz-6` en oscuro, no llegan a 4,5:1 sobre el fondo para texto de 12 px.

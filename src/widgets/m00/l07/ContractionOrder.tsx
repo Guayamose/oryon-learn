@@ -16,11 +16,13 @@ const GREEDY = 'var(--viz-2)';
 
 type Mode = 'chain' | 'qkv';
 
-const CHAIN_VALUES = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+// sin el tamaño 1: con ejes de tamaño 1, la cuenta de FLOP de NumPy (doble para las contracciones con suma, simple
+// para los productos exteriores) puede preferir un producto exterior y deja de coincidir con la de multiplicaciones
+const CHAIN_VALUES = [2, 5, 10, 20, 50, 100, 200, 500, 1000];
 const T_VALUES = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192];
 const D_VALUES = [8, 16, 32, 64, 128, 256];
 
-const DEFAULT_CHAIN = [1, 3, 6, 9, 9]; // índices en CHAIN_VALUES: (2, 10, 100, 1000, 1000)
+const DEFAULT_CHAIN = [0, 2, 5, 8, 8]; // índices en CHAIN_VALUES: (2, 10, 100, 1000, 1000)
 const DEFAULT_QKV = { t: 8, d: 3, e: 3 }; // T = 4096, d = e = 64
 
 const QKV_LABEL: Record<string, string> = { '(QK)V': '(QKᵀ)V', 'Q(KV)': 'Q(KᵀV)', '(QV)K': '(Q⊗V)·K' };
@@ -122,7 +124,7 @@ export default function ContractionOrder() {
   // con empates de coste, el camino de NumPy puede ser otro árbol igual de barato: solo se avisa si es más caro
   const greedyWorse = !gTree || gTree.mults > best.mults;
   const oTree = all.find((t) => t.key === oKey);
-  const optimalWorse = !oTree || oTree.mults > best.mults;
+  const optimalWorse = (!oTree || oTree.mults > best.mults) && best.maxInter > limit;
 
   /* barras en escala logarítmica */
   const lo = Math.log10(best.mults) - 0.25;
@@ -227,7 +229,7 @@ export default function ContractionOrder() {
 
         <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--ink-2)', margin: '0.2rem 0 0' }}>
           Árbol de {labelOf(selected.key)}
-          {selected.key === best.key && <span style={{ color: OPT }}> · óptimo</span>}
+          {selected.key === best.key && <span style={{ color: 'var(--ink)' }}> · óptimo</span>}
         </div>
         <TreeDiagram root={selected.root} W={W} dims={dims} limit={limit} />
 
@@ -258,7 +260,7 @@ export default function ContractionOrder() {
                   {fmtBig(r.cost)}
                 </text>
                 {tags.length > 0 && (
-                  <text x={r2(Math.min(labelW + barW(r.cost) + 6, W - valueW - 8))} y={r2(y + rowH / 2 + 1)} fontSize={9.5} fontWeight={700} fill={r.key === gKey ? GREEDY : OPT} textAnchor={labelW + barW(r.cost) + 6 > W - valueW - 8 ? 'end' : 'start'}>
+                  <text x={r2(Math.min(labelW + barW(r.cost) + 6, W - valueW - 8))} y={r2(y + rowH / 2 + 1)} fontSize={9.5} fontWeight={700} fill="var(--ink-2)" textAnchor={labelW + barW(r.cost) + 6 > W - valueW - 8 ? 'end' : 'start'}>
                     {tags.join(' · ')}
                   </text>
                 )}

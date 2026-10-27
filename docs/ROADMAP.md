@@ -30,13 +30,10 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 
 Decisión del usuario (2026-10-26): de tres revisiones a un revisor que corrige, para reducir el coste por lección de unos 1,5 M a unos 0,8 a 0,9 M de tokens. Las lecciones m02-l01 a l03 se hicieron con tres revisiones.
 
-## Estado al pausar (2026-10-26 19:50)
+## Cómo pausar y reanudar
 
-Pausa pedida por el usuario para apagar el ordenador. Flujos detenidos de forma ordenada; borradores guardados en git.
-
-- m02: completo (25 de 25).
-- m00: l01 a l06 y l08 a l12 completas. **l07 (einsum) escrita y pendiente de revisión** (el revisor se cortó a mitad).
-- Para reanudar: decir a Claude «continúa». Claude arranca `npm run dev` y `npm run lab`, lanza el siguiente lote con `node scripts/production/next-batch.mjs` (recoge primero m00-l07; conviene pasarla con `skipAuthor: true` para que vaya directa al revisor) y reactiva el bucle.
+- Pausar: pedir a Claude que pare. Claude detiene el flujo y el bucle, guarda en git los borradores y las lecciones completas y apaga el servidor y el laboratorio.
+- Reanudar: decir a Claude «continúa». Claude arranca `npm run dev` y `npm run lab`, lanza el siguiente lote con `node scripts/production/next-batch.mjs` (las lecciones en `revision` cuyo autor ya terminó van con `skipAuthor: true`, directas al revisor) y reactiva el bucle.
 
 ## Política de modelos
 
@@ -75,3 +72,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 17:30: m02 completo (25 de 25) y m00 l01 a l06 completas: 31 lecciones. Prueba A/B evaluada; política mixta Sonnet (repaso y núcleo) y Opus (avanzadas) con revisor Opus. Precarga de paquetes en Pyodide al acercarse a una celda.
 - 2026-10-26 17:40: decisión del usuario: Opus como autor y revisor. El lote m00 l07 a l12 (autores Sonnet en l08 a l12, revisor Opus) se deja terminar; los siguientes lotes, todo Opus.
 - 2026-10-26 19:50: pausa por apagado. 36 lecciones completas (m02 entero y m00 11 de 24); m00-l07 pendiente de revisión.
+- 2026-10-27 05:50: reanudado. Lote m00-l07 (solo revisión) y l13 a l17 lanzado, todo Opus (run wf_fec39b43-e2e).

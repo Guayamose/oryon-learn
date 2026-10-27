@@ -18,17 +18,18 @@ const MAX_ITERS = 600;
 const MAX_SIZE = 4;
 
 const PRESETS: { value: string; label: string; spec: string }[] = [
-  { value: 'bmm', label: 'Producto de matrices por lotes', spec: 'bij,bjk->bik' },
+  // etiquetas cortas: la cadena completa ya se ve en el campo de texto y el desplegable es estrecho
+  { value: 'bmm', label: 'Producto por lotes', spec: 'bij,bjk->bik' },
   { value: 'mm', label: 'Producto de matrices', spec: 'ij,jk->ik' },
-  { value: 'tr', label: 'Traza', spec: 'ii->' },
-  { value: 'diag', label: 'Diagonal', spec: 'ii->i' },
-  { value: 'T', label: 'Traspuesta', spec: 'ij->ji' },
+  { value: 'tr', label: 'Traza: ii->', spec: 'ii->' },
+  { value: 'diag', label: 'Diagonal: ii->i', spec: 'ii->i' },
+  { value: 'T', label: 'Traspuesta: ij->ji', spec: 'ij->ji' },
   { value: 'outer', label: 'Producto exterior', spec: 'i,j->ij' },
   { value: 'bil', label: 'Forma bilineal', spec: 'i,ij,j->' },
-  { value: 'sum', label: 'Suma total', spec: 'ij->' },
-  { value: 'imp', label: 'Modo implícito: ij,jk', spec: 'ij,jk' },
-  { value: 'impT', label: 'Modo implícito: ba', spec: 'ba' },
-  { value: 'swap', label: 'Salida en otro orden', spec: 'ij,jk->ki' },
+  { value: 'sum', label: 'Suma total: ij->', spec: 'ij->' },
+  { value: 'imp', label: 'Implícito: ij,jk', spec: 'ij,jk' },
+  { value: 'impT', label: 'Implícito: ba', spec: 'ba' },
+  { value: 'swap', label: 'Salida invertida', spec: 'ij,jk->ki' },
 ];
 const DEFAULT_SPEC = PRESETS[0].spec;
 const DEFAULT_SIZES: Record<string, number> = { b: 2, i: 2, j: 3, k: 2 };
@@ -311,7 +312,7 @@ export default function EinsumLoops() {
                 if (pr) changeSpec(pr.spec, v);
                 else setPreset(v);
               }}
-              options={[...PRESETS.map((x) => ({ value: x.value, label: `${x.label}: ${x.spec}` })), { value: 'custom', label: 'Personalizada' }]}
+              options={[...PRESETS.map((x) => ({ value: x.value, label: x.label })), { value: 'custom', label: 'Personalizada' }]}
             />
           </ControlGroup>
           <ControlGroup title="Salida">
