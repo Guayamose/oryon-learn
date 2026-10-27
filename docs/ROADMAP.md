@@ -98,6 +98,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-28 00:50: revisión cruzada de p14 l03 a l05 (Codex). l03 llegó al listón; l04 y l05 no: sus laboratorios no producían el resultado del diseño y la lección lo tapaba con un control sintético e interactivos con datos inventados. Opus rehízo los laboratorios con experimentos reales (unos 0,21 M de tokens por lección). Añadida a docs/CODEX.md una regla explícita contra datos inventados. Codex terminó p14 y sigue con p13.
 
+- 2026-10-28 01:15: el usuario pide subir el ritmo como sea. Tres lotes de Claude en paralelo (m01 l19 a l22 con m03 l01 y l02; m03 l03 a l08; m03 l09 a l14, ya con autores Sonnet en repaso y núcleo), Codex en p13 y opción de más sesiones de Codex (codex2, codex3). Si se toca el límite del plan, volver a dos lotes.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
