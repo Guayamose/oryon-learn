@@ -30,6 +30,15 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 
 Decisión del usuario (2026-10-26): de tres revisiones a un revisor que corrige, para reducir el coste por lección de unos 1,5 M a unos 0,8 a 0,9 M de tokens. Las lecciones m02-l01 a l03 se hicieron con tres revisiones.
 
+## Estado al pausar (2026-10-27 16:10)
+
+Pausa pedida por el usuario para apagar el ordenador. Flujos y bucle detenidos; borradores de Claude guardados en git.
+
+- 65 lecciones completas: m02 (25), m00 (24), m01 l01 a l12, p14 l01 y l02.
+- m01 l13 a l16: el autor terminó; falta el revisor. Al reanudar, lanzarlas con `skipAuthor: true`.
+- m01-l17: el autor no terminó; al reanudar va con autor (continúa desde su borrador).
+- Codex (sin commit, en disco): p14 l03, l04 y l05 escritas por Codex y pendientes de la revisión cruzada de Opus (la de l03 se cortó a mitad); Codex seguía con p14-l06.
+
 ## Cómo pausar y reanudar
 
 - Pausar: pedir a Claude que pare. Claude detiene el flujo y el bucle, guarda en git los borradores y las lecciones completas y apaga el servidor y el laboratorio.
