@@ -1,0 +1,1310 @@
+---
+lesson: m00-l17
+status: completa
+---
+
+import BenchmarkNoise from '@/widgets/m00/l17/BenchmarkNoise';
+import FlameGraphExplorer from '@/widgets/m00/l17/FlameGraphExplorer';
+import GpuTraceReader from '@/widgets/m00/l17/GpuTraceReader';
+
+## Motivación: optimizar la función equivocada
+
+Tienes un script que prepara un conjunto de datos con NumPy y después agrupa los puntos con un k-medias escrito con bucles de Python. Tarda demasiado. La intuición señala al culpable evidente: el bucle de Python, que llama a una función diminuta decenas de miles de veces. Pasas una tarde vectorizándolo, lo aceleras cien veces y el script entero gana un 17 %. El bucle era solo el 15 % del tiempo; el 85 % restante estaba en NumPy generando y estandarizando datos, y ahí no has tocado nada.
+
+La historia se repite con entrenamientos. Un paso tarda unos 5 ms en una GPU capaz de hacer miles de millones de operaciones por milisegundo, y lo natural es sospechar de la arquitectura, de la precisión o de la pérdida. En el caso completo del final de esta lección, la traza dirá otra cosa: la GPU está ocupada menos del 5 % del tiempo, ejecutando kernels de unos pocos microsegundos, y el resto del paso lo pasa esperando a que Python le encargue el siguiente. Ninguna mejora del cómputo puede ganar más de un 5 % ahí. Cambiar la forma de lanzar el trabajo gana un orden de magnitud.
+
+Las dos situaciones son la misma ley.
+
+<Theorem title="Ley de Amdahl">
+Si una parte del programa ocupa una fracción $p \in [0, 1]$ del tiempo total y se acelera por un factor $s > 0$, dejando el resto igual, la aceleración del programa es
+
+$$
+S(p, s) = \frac{1}{(1 - p) + p/s}, \qquad \text{y} \qquad S(p, s) \le \lim_{s \to \infty} S(p, s) = \frac{1}{1 - p}.
+$$
+</Theorem>
+
+<Proof>
+Normaliza el tiempo original a 1. La parte no acelerada sigue costando $1 - p$ y la acelerada pasa de $p$ a $p/s$, así que el tiempo nuevo es $(1 - p) + p/s$ y la aceleración, su inverso. La expresión es creciente en $s$ y su límite es $1/(1 - p)$.
+</Proof>
+
+Con $p = 0.15$ y $s = 100$, $S = 1/(0.85 + 0.0015) \approx 1.17$; ni con $s = \infty$ se superaría $1/0.85 \approx 1.18$. La <Ref to="m09.amdahl-gustafson-laws">ley de Amdahl</Ref> se suele citar para la paralelización, pero su contenido es más básico: **la ganancia posible la fija la fracción $p$, y $p$ no se adivina, se mide**. Esta lección es el método para medirla bien y actuar en consecuencia:
+
+1. **Medir** el tiempo total con un benchmark fiable, porque sin una cifra de partida con su variabilidad no sabrás si una mejora es real.
+2. **Localizar** dónde se va el tiempo (y la memoria) con un perfilador, sabiendo qué distorsiona cada uno.
+3. **Clasificar** el cuello de botella: sobrecarga del intérprete o de los lanzamientos, ancho de banda de memoria, cómputo o datos.
+4. **Remediar** con lo que corresponde a esa clase, y **volver a medir**, porque al quitar un cuello de botella aparece el siguiente.
+
+<MarginNote label="Knuth, 1974">«Deberíamos olvidarnos de las pequeñas eficiencias, digamos el 97 % de las veces: la optimización prematura es la raíz de todos los males. Pero no deberíamos dejar pasar nuestras oportunidades en ese 3 % crítico». D. E. Knuth, *Structured Programming with go to Statements*, Computing Surveys, 1974. La segunda frase, que se cita mucho menos, es la que justifica perfilar.</MarginNote>
+
+## Medir un tiempo: el benchmark
+
+### De dónde viene el ruido
+
+En la lección de Jupyter viste cómo trabaja `%timeit` por dentro y por qué apaga el recolector de basura (<Ref to="m00.ipython-magics">magics de IPython</Ref>). Aquí necesitamos un modelo más completo de lo que estropea una medida, porque el objetivo ya no es una cifra suelta sino comparar dos versiones y decidir si una es más rápida. Si $\tau$ es el coste intrínseco del código, la medida $i$-ésima se parece a
+
+$$
+T_i = \tau \,(1 + \eta_i)\, d(t_i) + w_i + \varepsilon_i,
+$$
+
+con cuatro ingredientes de naturaleza muy distinta:
+
+- **Calentamiento** $w_i$, grande en las primeras medidas y nulo después. Cachés de datos e instrucciones frías, páginas de memoria que el sistema operativo entrega en el primer acceso, importaciones perezosas, tablas que se calculan la primera vez (los factores de una FFT de un tamaño nuevo), la elección de algoritmo de cuDNN, la compilación JIT. La primera llamada a `np.fft.rfft` en la celda de más abajo tarda diez veces más que las siguientes.
+- **Atípicos** $\varepsilon_i \ge 0$, raros pero enormes: una interrupción, otro proceso que se lleva el núcleo, una pasada del recolector, un fallo de página. Solo suman, nunca restan.
+- **Deriva** $d(t)$, lenta y sistemática: la frecuencia de la CPU sube en turbo y baja al calentarse el chip (en un portátil, un 10 % en pocos minutos es habitual), la batería cambia de modo, otro trabajo arranca a mitad de la sesión.
+- **Ruido simétrico** $\eta_i$, pequeño y de los dos signos: alineación de memoria, colisiones en la caché, la resolución del reloj, la planificación del sistema.
+
+Cada ingrediente pide un remedio distinto. El calentamiento se descarta. Los atípicos piden un estadístico que no se deje arrastrar por ellos. La deriva no se cura repitiendo, porque es un sesgo: si mides todas las repeticiones de A y después todas las de B, B carga con la máquina más caliente, y hay que **intercalar** las versiones. Y el ruido simétrico solo se reduce con más repeticiones.
+
+<Definition title="Benchmark fiable">
+Un benchmark es un experimento cuyo resultado es una estimación de $\tau$ con su incertidumbre. La <Concept id="m00.benchmarking-methodology">metodología de benchmarking</Concept> consiste en controlar el modelo anterior:
+
+1. **Entorno representativo y fijo**: tamaños de entrada reales, el mismo hardware y software, la máquina sin otras cargas y con la alimentación conectada.
+2. **Calentar y descartar** las primeras ejecuciones.
+3. **Bloques de $N$ llamadas** si una llamada dura menos que unas mil veces la resolución del reloj, para que el reloj no domine.
+4. **$n$ repeticiones** independientes, con $n$ elegido por la precisión que se busca, no por costumbre.
+5. **Intercalar** las versiones que se comparan (ABAB… o en orden aleatorio).
+6. **Resumir con estadísticos robustos**: la mediana como centro y el rango intercuartílico (IQR, la distancia entre los cuantiles 0.25 y 0.75) como dispersión, e informar de los dos.
+</Definition>
+
+### Media, mínimo y mediana
+
+¿Qué estadístico resume mejor $T_1, \dots, T_n$? Depende del ruido, y conviene entender por qué.
+
+La **media** es la mejor opción si solo hay ruido simétrico de varianza finita, pero su **punto de ruptura** es cero: un único atípico de tamaño $M$ la desplaza $M/n$, y con atípicos de cola pesada su varianza puede ser enorme. La **mediana** aguanta que casi la mitad de las medidas estén contaminadas, y su precisión se conoce.
+
+<Theorem title="Normalidad asintótica de la mediana muestral">
+Sean $T_1, \dots, T_n$ independientes con función de distribución $F$, mediana $m$ y densidad $f$ continua en $m$ con $f(m) > 0$. Entonces la mediana muestral $\hat{m}_n$ cumple
+
+$$
+\sqrt{n}\,(\hat{m}_n - m) \xrightarrow{d} \Normal\!\left(0, \frac{1}{4 f(m)^2}\right).
+$$
+
+En particular, si $T_i \sim \Normal(\tau, \sigma^2)$, $f(m) = 1/(\sigma\sqrt{2\pi})$ y la desviación típica de $\hat{m}_n$ es $\sigma\sqrt{\pi/(2n)} \approx 1.2533\,\sigma/\sqrt{n}$.
+</Theorem>
+
+<Proof>
+Fija $x$ y llama $t_n = m + x/\sqrt{n}$. La mediana queda por debajo de $t_n$ si y solo si al menos la mitad de las medidas lo están: con $K_n = \#\{i : T_i \le t_n\} \sim \Bin(n, F(t_n))$, $\Pr(\hat{m}_n \le t_n) = \Pr(K_n \ge n/2)$ (salvo un término de redondeo que no afecta al límite). Por el desarrollo de Taylor, $F(t_n) = \tfrac12 + f(m)\,x/\sqrt{n} + o(1/\sqrt{n})$. Tipificando la binomial,
+
+$$
+\Pr(K_n \ge n/2) = \Pr\!\left(\frac{K_n - nF(t_n)}{\sqrt{nF(t_n)(1 - F(t_n))}} \ge \frac{n/2 - nF(t_n)}{\sqrt{nF(t_n)(1 - F(t_n))}}\right),
+$$
+
+y el lado derecho de la desigualdad tiende a $-f(m)x/(1/2) = -2f(m)x$. Por el teorema central del límite (en su versión para arrays triangulares de Bernoulli, que se aplica porque $F(t_n)$ converge a $1/2$), la probabilidad tiende a $1 - \Phi(-2f(m)x) = \Phi(2f(m)x)$, que es la función de distribución de una $\Normal(0, 1/(4f(m)^2))$ evaluada en $x$.
+</Proof>
+
+Con ruido gaussiano puro la mediana pierde algo frente a la media (necesita $\pi/2 \approx 1.57$ veces más medidas para la misma precisión), pero con un solo atípico por sesión la media ya pierde con creces. Es el precio de un seguro barato.
+
+El **mínimo** merece un análisis aparte, porque la documentación de `timeit` lo recomienda: si todo el ruido es aditivo y positivo, $T_i = \tau + \varepsilon_i$ con $\varepsilon_i \ge 0$, el mínimo es la cota más estable de $\tau$. En efecto, $\Pr(\min_i T_i > \tau + t) = (1 - G(t))^n$, donde $G$ es la distribución de $\varepsilon$; si $G(t) \approx g_0 t$ cerca de 0, entonces $n(\min_i T_i - \tau)$ converge a una exponencial de parámetro $g_0$ y el error decrece como $1/n$, más deprisa que el $1/\sqrt{n}$ de la mediana. Pero esa ventaja descansa en que no haya ruido simétrico. Si lo hay, el mínimo de $n$ gaussianas se aleja del centro como $\sigma\sqrt{2\ln n}$ en orden principal y fluctúa con una escala que solo decrece como $\sigma/\sqrt{2\ln n}$. El mínimo estima entonces «el mejor caso», que no es lo mismo que $\tau$, y converge muy despacio. Con la variabilidad de frecuencia de una CPU moderna o de una GPU, ese ruido de los dos signos siempre está.
+
+### ¿Cuántas repeticiones hacen falta?
+
+Comparemos dos versiones con estimadores $S_A$ y $S_B$ de sus tiempos y estimemos la mejora relativa $\hat{\delta} = 1 - S_B/S_A$. Si cada estimador se calcula con $n$ medidas independientes con coeficiente de variación $c$ (la desviación típica relativa del ruido), el método delta da
+
+$$
+\operatorname{sd}(\hat{\delta}) \approx \sqrt{2}\,\kappa\,\frac{c}{\sqrt{n}}, \qquad \kappa = \begin{cases} 1 & \text{media}, \\ \sqrt{\pi/2} & \text{mediana (ruido gaussiano)}. \end{cases}
+$$
+
+Para que, con probabilidad 0.95, el error de $\hat{\delta}$ sea menor que $\epsilon$, hace falta $1.96\operatorname{sd}(\hat{\delta}) \le \epsilon$, es decir,
+
+$$
+n \ \ge\ 2\left(\frac{1.96\,\kappa\,c}{\epsilon}\right)^2 .
+$$
+
+Con un ruido del 2 % y una tolerancia de 2.5 puntos (suficiente para distinguir una mejora del 5 % de ninguna), salen 5 repeticiones con la media y 8 con la mediana. Con un ruido del 5 %, 31 y 49. La dependencia en $c^2/\epsilon^2$ es la lección: **reducir el ruido a la mitad divide por cuatro las medidas necesarias**, y ningún otro ajuste rinde tanto. Por eso se cierran el navegador y los demás procesos, se fija la frecuencia cuando se puede y se mide en bloques largos.
+
+Pero esa fórmula supone que el ruido es simétrico e independiente. El simulador siguiente añade los otros tres ingredientes.
+
+<Figure title="El benchmark ruidoso" interactive caption="Cada sesión mide $n$ veces dos versiones A y B de una función de 10 ms, con $\tau_B = \tau_A(1 - \delta)$. Arriba, una sesión en el orden en que se tomaron las medidas; las líneas discontinuas son el estadístico de cada versión. Abajo, la mejora estimada $\hat\delta = 1 - S(B)/S(A)$ en 400 sesiones independientes: su anchura es el ruido y su desplazamiento respecto a la línea de $\delta$, el sesgo. Empiezas con $\delta = 0$ (dos versiones idénticas), la media y las medidas por tandas (todas las de A y después todas las de B): ¿cuántas sesiones «encuentran» una diferencia? Prueba la mediana, intercala las versiones, descarta el calentamiento y apaga una a una las fuentes de ruido. Después pon $\delta = 5\,\%$ y busca la combinación que necesita menos repeticiones; con las tres fuentes apagadas, compara el $n$ simulado con la predicción gaussiana.">
+  <BenchmarkNoise client:visible />
+</Figure>
+
+Lo que muestra la figura, de peor a mejor:
+
+- **Con las versiones medidas por tandas (A…A B…B) y deriva térmica, más repeticiones no sirven.** El histograma no se estrecha alrededor de 0 sino de un valor negativo: B parece un 4 % más lenta porque se midió después, con la máquina más caliente. Es un sesgo y no baja con $n$. Intercalar lo elimina.
+- **La media es esclava de los atípicos.** Con un 6 % de interrupciones de media $0.8\tau$ y 50 repeticiones por versión, casi todas las sesiones tienen alguno, y la media salta varios puntos de una sesión a otra. La mediana ni se inmuta.
+- **El calentamiento contamina las primeras medidas de cada versión**, y con pocas repeticiones arrastra incluso a la mediana. Descartarlo cuesta $5$ medidas y vale la pena.
+- **El mínimo, que parecía robusto, necesita muchísimas repeticiones**: es inmune a los atípicos, pero el ruido simétrico del simulador lo hace converger muy despacio, como predice el análisis anterior.
+
+Con las tres fuentes apagadas y las versiones intercaladas, el $n$ simulado coincide con la fórmula salvo por la discretización de la rejilla de valores de $n$ que prueba la figura, con una excepción instructiva: con la mediana y pocas repeticiones (ruido del 2 %), la simulación se conforma con menos medidas de las que predice la fórmula, porque el factor $\sqrt{\pi/2}$ es asintótico y con cinco o seis medidas la mediana pierde bastante menos frente a la media (con seis, su varianza es solo unas 1.3 veces la de la media, no 1.57). En la práctica nunca estás en ese caso ideal, y la receta que funciona es la de la definición: calentar, intercalar, mediana e IQR.
+
+### Un benchmark desde cero
+
+La función siguiente implementa la receta y la usa para tres cosas: ver el calentamiento, comprobar que una sola medida no sirve para comparar (una prueba A/A, la misma función medida dos veces) y comparar tres formas de calcular una suma de cuadrados. La celda corre en el navegador, cuyo reloj tiene una resolución gruesa, y por eso mide en bloques de $N$ llamadas.
+
+```python run title="Un benchmark honesto desde cero"
+import time, timeit
+import numpy as np
+
+def medir(f, calentamiento=3, repeticiones=21, objetivo=0.004):
+    """Tiempos por llamada de f: calienta, calibra un bloque de N llamadas que dure al menos `objetivo` y repite."""
+    for _ in range(calentamiento):
+        f()
+    n = 1
+    while True:                                   # bloques de N llamadas: el reloj del navegador es grueso
+        t0 = time.perf_counter()
+        for _ in range(n):
+            f()
+        if time.perf_counter() - t0 >= objetivo:
+            break
+        n *= 2
+    tiempos = []
+    for _ in range(repeticiones):
+        t0 = time.perf_counter()
+        for _ in range(n):
+            f()
+        tiempos.append((time.perf_counter() - t0) / n)
+    return np.array(tiempos)
+
+def resumen(ts):
+    q1, q2, q3 = np.quantile(ts, [0.25, 0.5, 0.75])
+    return f"mediana {q2 * 1e6:7.1f} µs  IQR {(q3 - q1) * 1e6:5.1f}  media {ts.mean() * 1e6:7.1f}  mín {ts.min() * 1e6:7.1f}"
+
+# 1) calentamiento: las primeras llamadas no se parecen a las demás
+x = np.random.default_rng(0).random(3 * 2**14)
+primeras = []
+for _ in range(6):
+    t0 = time.perf_counter()
+    np.fft.rfft(x)
+    primeras.append((time.perf_counter() - t0) * 1e3)
+print("rfft, seis llamadas seguidas (ms):", " ".join(f"{t:.2f}" for t in primeras))
+
+# 2) prueba A/A: la misma función medida dos veces
+y = np.random.default_rng(1).random(50_000)
+f = lambda: np.sort(y)
+aa = []
+for _ in range(8):
+    t0 = time.perf_counter(); f(); a = time.perf_counter() - t0
+    t0 = time.perf_counter(); f(); b = time.perf_counter() - t0
+    aa.append(100 * (1 - b / a))
+print("A/A con una llamada: «mejora» de B =", " ".join(f"{d:+.0f}%" for d in aa))
+ta, tb = medir(f), medir(f)
+print(f"A/A con medir():   «mejora» de B = {100 * (1 - np.median(tb) / np.median(ta)):+.1f}%")
+
+# 3) tres formas de la suma de cuadrados
+z = np.random.default_rng(2).random(100_000)
+for nombre, g in [("np.sum(z**2)", lambda: np.sum(z**2)), ("z @ z", lambda: z @ z), ("einsum", lambda: np.einsum("i,i->", z, z))]:
+    print(f"{nombre:13s}", resumen(medir(g)))
+
+# lo mismo con la biblioteca estándar: repeat devuelve el tiempo de cada bloque de `number` llamadas
+bloques = np.array(timeit.Timer(lambda: z @ z).repeat(repeat=7, number=200)) / 200
+print(f"timeit: mediana {np.median(bloques) * 1e6:.1f} µs, mínimo {bloques.min() * 1e6:.1f} µs")
+```
+
+La primera vez que ejecutes la celda, la primera FFT tarda del orden de diez veces más que las siguientes (si la vuelves a ejecutar, ya no: los factores del tamaño están en caché). Las ocho pruebas A/A de una sola llamada oscilan varios puntos, a veces decenas: con una medida suelta puedes «demostrar» cualquier mejora. Con `medir`, las dos medianas de la misma función quedan a pocos puntos, que es el ruido residual de la sesión; para resolver diferencias del 5 % con seguridad harían falta intercalar y más repeticiones, como acabas de ver en la simulación. Y el orden de las tres sumas de cuadrados depende de la plataforma: en Pyodide, sin una BLAS optimizada, `einsum` gana a `z @ z`, y `np.sum(z**2)` pierde porque crea un temporal. En otra máquina el orden puede ser otro. Es la razón para medir en el entorno donde va a correr el código, y para no generalizar un benchmark a otro hardware.
+
+<Note>
+`timeit.Timer.autorange()` hace la calibración del paso 3 (busca el $N$ con el que un bloque supera 0.2 s, con la secuencia 1, 2, 5, 10, 20…) y `repeat(repeat, number)` devuelve una lista con el tiempo de cada bloque. `%timeit` hace una calibración parecida, con potencias de 10. Para código de PyTorch hay algo mejor, que veremos ahora.
+</Note>
+
+### En PyTorch: asincronía y torch.utils.benchmark
+
+Con la GPU aparece una trampa nueva. Como viste en la lección de la GPU local, las operaciones de CUDA son <Ref to="m00.cuda-async-execution">asíncronas</Ref>: `A @ B` encola un kernel y devuelve el control a Python antes de que la GPU haya empezado. Un reloj de pared alrededor mide lo que tarda la CPU en encolar, no lo que tarda la GPU en calcular. Hay que sincronizar antes y después, o usar eventos CUDA, que son marcas de tiempo insertadas en la propia cola.
+
+`torch.utils.benchmark.Timer` hace todo esto por ti: calienta (importante, porque buena parte de PyTorch se inicializa de forma perezosa), sincroniza la GPU cuando hace falta, fija el número de hilos de la CPU para que las comparaciones sean justas y elige el tamaño del bloque. `blocked_autorange(min_run_time)` devuelve un objeto `Measurement` con `median`, `mean`, `iqr` y la lista `times`, y `benchmark.Compare` organiza varias medidas en una tabla.
+
+```python run runtime=local title="torch.utils.benchmark y la trampa de la asincronía"
+import time
+import torch
+from torch.utils import benchmark
+
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+sincronizar = torch.cuda.synchronize if dev.type == "cuda" else (lambda: None)
+A = torch.randn(4096, 4096, device=dev)
+B = torch.randn(4096, 4096, device=dev)
+
+# 1) reloj de pared sin sincronizar: mide lo que tarda la CPU en ENCOLAR el kernel
+ingenuo = []
+for _ in range(3):
+    t0 = time.perf_counter()
+    C = A @ B
+    ingenuo.append((time.perf_counter() - t0) * 1e3)
+sincronizar()
+print("sin sincronizar (ms):", " ".join(f"{t:.3f}" for t in ingenuo))
+
+# 2) sincronizando antes y después
+sincronizar(); t0 = time.perf_counter(); C = A @ B; sincronizar()
+print(f"sincronizando:        {(time.perf_counter() - t0) * 1e3:.2f} ms")
+
+# 3) eventos CUDA: marcas en la propia cola de la GPU
+if dev.type == "cuda":
+    ini, fin = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    ini.record(); C = A @ B; fin.record(); fin.synchronize()
+    print(f"eventos CUDA:         {ini.elapsed_time(fin):.2f} ms")
+
+# 4) torch.utils.benchmark: calienta, sincroniza, elige el tamaño de bloque y repite
+m = benchmark.Timer(stmt="A @ B", globals={"A": A, "B": B}, label="matmul 4096", description="float32").blocked_autorange(min_run_time=0.5)
+print(m)
+print(f"-> {2 * 4096**3 / m.median / 1e12:.2f} TFLOP/s")
+
+# 5) varias variantes en una tabla
+resultados = []
+for n in (1024, 4096):
+    for dtype in (torch.float32, torch.float16):
+        X = torch.randn(n, n, device=dev, dtype=dtype)
+        resultados.append(benchmark.Timer(stmt="X @ X", globals={"X": X}, label="matmul", sub_label=f"n = {n}",
+                                          description=str(dtype).replace("torch.", "")).blocked_autorange(min_run_time=0.3))
+benchmark.Compare(resultados).print()
+
+# 6) ojo: en CPU, Timer usa UN hilo salvo que se le pida otra cosa
+Ac = torch.randn(1024, 1024)
+uno = benchmark.Timer(stmt="Ac @ Ac", globals={"Ac": Ac}).blocked_autorange(min_run_time=0.3)
+todos = benchmark.Timer(stmt="Ac @ Ac", globals={"Ac": Ac}, num_threads=torch.get_num_threads()).blocked_autorange(min_run_time=0.3)
+print(f"CPU 1024: {uno.median * 1e3:.2f} ms con {uno.task_spec.num_threads} hilo, {todos.median * 1e3:.2f} ms con {todos.task_spec.num_threads}")
+```
+
+En la RTX 4060 del laboratorio, la primera llamada sin sincronizar tarda decenas de milisegundos (incluye la inicialización perezosa de cuBLAS), y en cuanto la inicialización termina, las siguientes bajan a fracciones de milisegundo y después a decenas de microsegundos: lo que cuesta encolar. La cifra real, de 20 a 24 ms, solo aparece al sincronizar, y los eventos CUDA la confirman. Fíjate también en la última línea: `Timer` mide en CPU con **un hilo** salvo que le pases `num_threads`, una elección deliberada de sus autores (el rendimiento con un hilo es un buen indicador de la eficiencia intrínseca y evita comparar configuraciones distintas sin querer), pero que sorprende si lo comparas con lo que ves en producción.
+
+## Dónde se va el tiempo: perfiladores
+
+Un benchmark dice **cuánto**; un perfilador dice **dónde**. Para hablar con precisión de «dónde», fijemos qué se mide. Sea $\mathcal{S}(t)$ la pila de llamadas en el instante $t \in [0, T]$, la lista de funciones activas desde la raíz hasta la que se está ejecutando.
+
+<Definition title="Tiempo propio y tiempo acumulado">
+Para una función $f$, su **tiempo propio** (en cProfile, `tottime`) es la medida del conjunto de instantes en que $f$ está en la cima de la pila, y su **tiempo acumulado** (`cumtime`) es la medida del conjunto de instantes en que $f$ está en algún lugar de la pila:
+
+$$
+T_{\text{propio}}(f) = \big|\{t : \operatorname{cima}\mathcal{S}(t) = f\}\big|, \qquad T_{\text{acum}}(f) = \big|\{t : f \in \mathcal{S}(t)\}\big|.
+$$
+</Definition>
+
+Dos consecuencias inmediatas. Los tiempos propios suman el total, $\sum_f T_{\text{propio}}(f) = T$, porque en cada instante hay exactamente una cima; los acumulados no, porque una función y su llamador comparten instantes. Y una función recursiva cuenta su tiempo acumulado **una sola vez** aunque aparezca varias veces en la pila (por eso cProfile escribe `3/1` en la columna de llamadas: tres llamadas, una de ellas no recursiva).
+
+Hay dos formas de estimar estas cantidades, y la diferencia entre ellas es la de esta sección.
+
+<Definition title="Perfiladores deterministas y por muestreo">
+Un perfilador **determinista** instrumenta el programa: el intérprete avisa en cada llamada y en cada retorno de función (o en cada línea), y el perfilador lee el reloj en cada evento. Así funcionan `cProfile` y `line_profiler`. Un perfilador **por muestreo** deja el programa en paz y, cada cierto intervalo, observa la pila y anota qué hay en ella; las fracciones de muestras estiman las fracciones de tiempo. Así funciona `py-spy`. Esta distinción entre <Concept id="m00.deterministic-vs-sampling-profilers">perfiladores deterministas y por muestreo</Concept> decide qué coste tiene perfilar y qué sesgo tiene el resultado.
+</Definition>
+
+### El perfilador determinista, desde cero
+
+Python expone el gancho que usan los perfiladores deterministas: `sys.setprofile(gancho)` hace que el intérprete llame a `gancho(marco, evento, arg)` en cada `call` y `return` de una función de Python y en cada `c_call` y `c_return` de una función de C (los builtins y los métodos de NumPy). Con una pila de marcos abiertos basta para calcular las dos columnas: al salir de una función, su tiempo total es el transcurrido desde la entrada, y su tiempo propio, ese total menos el de sus hijos. Guardando además la ruta completa de la pila se obtiene el árbol de llamadas, que es lo que dibuja un flame graph.
+
+```python run title="Un perfilador determinista de juguete"
+import sys, time
+from collections import defaultdict
+import numpy as np
+import matplotlib.pyplot as plt
+
+class PerfiladorDeterminista:
+    """Tiempo propio, acumulado y árbol de llamadas con sys.setprofile (lo que hace cProfile, en Python)."""
+    def __init__(self, reloj=time.perf_counter):
+        self.reloj = reloj
+        self.pila = []                         # marcos abiertos: [nombre, t_entrada, t_de_los_hijos]
+        self.llamadas = defaultdict(int)
+        self.propio = defaultdict(float)       # tottime
+        self.acumulado = defaultdict(float)    # cumtime (sin contar dos veces la recursión)
+        self.arbol = defaultdict(float)        # ruta de la pila (tupla) -> tiempo propio en esa ruta
+
+    @staticmethod
+    def nombre(marco, evento, arg):
+        if evento.startswith("c_"):            # funciones de C: builtins y métodos de NumPy
+            return getattr(arg, "__qualname__", str(arg)) + " [C]"
+        return marco.f_code.co_qualname
+
+    def gancho(self, marco, evento, arg):
+        t = self.reloj()
+        if evento in ("call", "c_call"):
+            self.pila.append([self.nombre(marco, evento, arg), t, 0.0])
+        elif self.pila:                        # return, c_return, c_exception
+            nombre, t0, hijos = self.pila.pop()
+            total = t - t0
+            self.llamadas[nombre] += 1
+            self.propio[nombre] += total - hijos
+            if all(m[0] != nombre for m in self.pila):
+                self.acumulado[nombre] += total
+            self.arbol[tuple(m[0] for m in self.pila) + (nombre,)] += total - hijos
+            if self.pila:
+                self.pila[-1][2] += total
+
+    def __enter__(self):
+        sys.setprofile(self.gancho)
+        return self
+
+    def __exit__(self, *exc):
+        sys.setprofile(None)
+
+# el programa que vamos a perfilar: preparar datos con NumPy y un k-medias escrito con bucles
+def estandarizar(X):
+    return (X - X.mean(axis=0)) / X.std(axis=0)
+
+def preparar(n=200_000, d=8, semilla=0):
+    X = np.random.default_rng(semilla).normal(size=(n, d)).cumsum(axis=0)
+    return estandarizar(X)
+
+def distancia2(p, q):
+    return (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2
+
+def mas_cercano(p, centros):
+    return min(range(len(centros)), key=lambda j: distancia2(p, centros[j]))
+
+def kmeans_lento(puntos, k=4, iteraciones=3):
+    centros = puntos[:k]
+    for _ in range(iteraciones):
+        etiquetas = [mas_cercano(p, centros) for p in puntos]
+        centros = [tuple(np.mean([p for p, e in zip(puntos, etiquetas) if e == j], axis=0)) for j in range(k)]
+    return etiquetas
+
+def experimento():
+    X = preparar()
+    puntos = [tuple(fila) for fila in X[:1500, :2].tolist()]
+    return np.bincount(kmeans_lento(puntos))
+
+experimento()                                      # calentamiento: la primera ejecución no cuenta
+with PerfiladorDeterminista() as perf:
+    experimento()
+
+print(f"{'función':30s} {'llamadas':>9s} {'propio (ms)':>12s} {'acumulado (ms)':>15s}")
+for f in sorted(perf.propio, key=perf.propio.get, reverse=True)[:8]:
+    print(f"{f[:30]:30s} {perf.llamadas[f]:9d} {perf.propio[f] * 1e3:12.1f} {perf.acumulado[f] * 1e3:15.1f}")
+
+def dibujar_flame(arbol, ax, umbral=0.004):
+    """Flame graph a partir de {ruta: tiempo propio}: anchura = tiempo acumulado del marco, raíz abajo."""
+    acum = defaultdict(float)
+    for ruta, t in arbol.items():
+        for k in range(1, len(ruta) + 1):
+            acum[ruta[:k]] += t                    # el tiempo propio de una ruta cuenta para todos sus prefijos
+    total = sum(t for ruta, t in acum.items() if len(ruta) == 1)
+    inicio, siguiente = {(): 0.0}, {}
+    for ruta in sorted(acum, key=lambda r: (len(r), r)):   # por niveles y, dentro de cada uno, alfabético
+        padre = ruta[:-1]
+        x0 = siguiente.get(padre, inicio[padre])
+        w = acum[ruta] / total
+        inicio[ruta], siguiente[padre] = x0, x0 + w
+        if w < umbral:
+            continue
+        ax.barh(len(ruta) - 1, w, left=x0, height=0.92, color=plt.cm.YlOrRd(0.2 + 0.1 * len(ruta)), edgecolor="white")
+        if w > 0.05:
+            ax.text(x0 + 0.004, len(ruta) - 1, ruta[-1][: int(w * 110)], va="center", fontsize=7)
+    ax.set_xlim(0, 1); ax.set_yticks([])
+    ax.set_xlabel("fracción del tiempo total (los hermanos van en orden alfabético, no temporal)")
+
+fig, ax = plt.subplots(figsize=(9, 3.2))
+dibujar_flame(perf.arbol, ax)
+ax.set_title("experimento() bajo el perfilador de juguete")
+plt.tight_layout(); plt.show()
+```
+
+La tabla y el flame graph cuentan la misma historia que verías con `%prun`: arriba aparecen la `<lambda>` que `min` llama con cada centro, `min`, `mas_cercano` y `distancia2`, las funciones del k-medias, con decenas de miles de llamadas. Parece que el k-medias es lo caro. ¿Lo es?
+
+### La sobrecarga distorsiona
+
+Cada evento cuesta: leer el reloj, buscar el nombre, actualizar diccionarios. Llamemos $h$ al coste por llamada (en el de juguete, varios microsegundos, porque está escrito en Python; en cProfile, que está en C, del orden de un microsegundo o menos). Ese coste se mide como si fuera tiempo de la función. Si $f$ tiene $c_f$ llamadas y tiempo propio real $T_f$, el perfil mide aproximadamente $T_f + c_f h$, y la fracción que atribuye a $f$ es
+
+$$
+\tilde{p}_f = \frac{T_f + c_f h}{T + C h}, \qquad C = \sum_g c_g .
+$$
+
+La distorsión relativa de $f$ frente al resto la decide su tiempo por llamada, $T_f/c_f$: si es comparable a $h$, el perfil la infla; si es mucho mayor, apenas la toca. Las funciones pequeñas y muy llamadas, que son justo las de los bucles de Python, salen siempre peor de lo que son, y las llamadas largas de NumPy, mejor. El módulo `profile` (la versión en Python puro de cProfile) incluye por eso un método de calibración que estima $h$ y lo resta; cProfile no lo hace. Midamos la verdad: el tiempo de cada fase sin perfilador, con la mediana de cinco ejecuciones.
+
+```python run title="La sobrecarga distorsiona el perfil"
+import cProfile, pstats, statistics
+
+def mediana_ms(f, repeticiones=5):
+    ts = []
+    for _ in range(repeticiones):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return statistics.median(ts) * 1e3
+
+X = preparar()
+puntos = [tuple(fila) for fila in X[:1500, :2].tolist()]
+tp, tk = mediana_ms(preparar), mediana_ms(lambda: kmeans_lento(puntos))
+print(f"verdad (sin perfilador): preparar {tp:.1f} ms, kmeans {tk:.1f} ms -> kmeans = {tk / (tp + tk):.0%}")
+
+perfil = cProfile.Profile()
+t0 = time.perf_counter(); perfil.runcall(experimento); t_cp = (time.perf_counter() - t0) * 1e3
+st = {clave[2]: v for clave, v in pstats.Stats(perfil).stats.items()}   # (archivo, línea, función) -> estadísticas
+cp, ck = st["preparar"][3] * 1e3, st["kmeans_lento"][3] * 1e3
+print(f"cProfile:  una ejecución tarda {t_cp:.0f} ms; preparar {cp:.1f}, kmeans {ck:.1f} -> kmeans = {ck / (cp + ck):.0%}")
+
+with PerfiladorDeterminista() as perf:
+    t0 = time.perf_counter(); experimento(); t_j = (time.perf_counter() - t0) * 1e3
+jp, jk = perf.acumulado["preparar"] * 1e3, perf.acumulado["kmeans_lento"] * 1e3
+print(f"de juguete: una ejecución tarda {t_j:.0f} ms; preparar {jp:.1f}, kmeans {jk:.1f} -> kmeans = {jk / (jp + jk):.0%}")
+
+def vacia():
+    pass
+def bucle(n=20_000):
+    for _ in range(n):
+        vacia()
+libre = mediana_ms(bucle)
+perfil = cProfile.Profile(); perfil.enable()
+t0 = time.perf_counter(); bucle(); con = (time.perf_counter() - t0) * 1e3
+perfil.disable()
+print(f"20 000 llamadas vacías: {libre:.2f} ms libre, {con:.2f} ms con cProfile -> h ≈ {(con - libre) / 20_000 * 1e3:.2f} µs por llamada")
+```
+
+En Pyodide, el k-medias es en torno al 15 % del tiempo real (la cifra exacta depende de la carga de la máquina). cProfile dice que es alrededor del 40 %, y el perfilador de juguete, cerca del 75 %. Ninguno se equivoca al contar: los dos miden fielmente un programa que no es el tuyo, sino el tuyo con medio microsegundo (o varios) añadido a cada una de sus unas 50 000 llamadas. Con el perfil de cProfile en la mano, alguien razonable optimizaría el k-medias y ganaría, como en la motivación, un 17 %.
+
+<Warning>
+Una regla práctica para leer un perfil determinista: divide `tottime` entre `ncalls`. Si el tiempo por llamada de una función es de pocos microsegundos o menos, su porcentaje está inflado y debes confirmarlo con un perfilador por muestreo o con un benchmark de la función aislada antes de dedicarle una tarde.
+</Warning>
+
+`line_profiler` lleva la idea al nivel de línea: con el decorador `@profile` y `kernprof -l -v script.py` (o `%lprun` en Jupyter), mide el tiempo entre eventos de línea consecutivos y lo acumula por línea, con las columnas `Hits`, `Time`, `Per Hit` y `% Time`. Es imprescindible cuando una función larga es la cara y no sabes qué línea, y tiene la misma enfermedad multiplicada: el gancho salta en **cada línea**. Su versión mínima cabe en una celda (como `line_profiler`, trabaja sobre un fichero de código fuente, así que escribimos la función en un módulo):
+
+```python run title="Un perfilador de líneas mínimo"
+import importlib, inspect, os, tempfile
+
+def perfilar_lineas(f, *args):
+    """Lo que hace line_profiler: tiempo entre eventos «line» consecutivos de f, acumulado por línea."""
+    codigo = f.__code__
+    tiempo, visitas = defaultdict(float), defaultdict(int)
+    actual = [None, 0.0]                             # línea en curso y cuándo empezó
+    def traza(marco, evento, arg):
+        if marco.f_code is not codigo:
+            return None                              # no se trazan las funciones a las que llama f
+        if evento in ("line", "return"):
+            t = time.perf_counter()
+            if actual[0] is not None:
+                tiempo[actual[0]] += t - actual[1]
+            actual[0] = marco.f_lineno if evento == "line" else None
+            if evento == "line":
+                visitas[marco.f_lineno] += 1
+            actual[1] = time.perf_counter()          # no se cobra a la línea el tiempo de este gancho
+        return traza
+    sys.settrace(traza)
+    try:
+        f(*args)
+    finally:
+        sys.settrace(None)
+    lineas, primera = inspect.getsourcelines(f)
+    total = sum(tiempo.values())
+    print(f"{'línea':>5s} {'visitas':>8s} {'ms':>8s} {'%':>6s}  código")
+    for i, texto in enumerate(lineas):
+        if primera + i in visitas:
+            n = primera + i
+            print(f"{i:5d} {visitas[n]:8d} {tiempo[n] * 1e3:8.2f} {100 * tiempo[n] / total:6.1f}  {texto.rstrip()}")
+
+fuente = """
+import numpy as np
+
+def normalizar_filas(X):
+    salida = np.empty_like(X)
+    for i in range(X.shape[0]):
+        fila = X[i]
+        norma = np.sqrt((fila * fila).sum())
+        salida[i] = fila / norma
+    medias = salida.mean(axis=0)
+    return salida - medias
+"""
+carpeta = tempfile.mkdtemp()
+with open(os.path.join(carpeta, "filas.py"), "w") as fichero:
+    fichero.write(fuente)
+sys.path.insert(0, carpeta)
+filas = importlib.import_module("filas")
+perfilar_lineas(filas.normalizar_filas, np.random.default_rng(0).random((2000, 64)))
+```
+
+La línea de la norma se lleva la mitad del tiempo y la de la división, más de una cuarta parte, pero el diagnóstico correcto no es «la norma es cara»: cada una de esas líneas hace un puñado de operaciones de NumPy sobre 64 números, y lo que cuesta es la sobrecarga de lanzarlas 2000 veces. La función entera se reescribe en una línea, `X / np.linalg.norm(X, axis=1, keepdims=True)`, que es <Ref to="m00.vectorization">vectorización</Ref>.
+
+### El perfilador por muestreo
+
+El muestreo ataca el problema por el otro lado: en lugar de interceptar cada llamada, mira la pila de vez en cuando. Si las miradas no tienen nada que ver con lo que hace el programa, la fracción de miradas en que $f$ está en la pila estima su fracción de tiempo acumulado, y sin coste por llamada.
+
+<Theorem title="El estimador por muestreo">
+Sean $U_1, \dots, U_N$ instantes independientes y uniformes en $[0, T]$ y sea $p_f = T_{\text{acum}}(f)/T$. El estimador
+
+$$
+\hat{p}_f = \frac{1}{N}\sum_{k=1}^N \ind\big[f \in \mathcal{S}(U_k)\big]
+$$
+
+es insesgado, $\E[\hat{p}_f] = p_f$, con $\Var(\hat{p}_f) = p_f(1 - p_f)/N$. Lo mismo vale para el tiempo propio con $\ind[\operatorname{cima}\mathcal{S}(U_k) = f]$.
+</Theorem>
+
+<Proof>
+Cada indicadora es una Bernoulli: vale 1 cuando $U_k$ cae en el conjunto de instantes con $f$ en la pila, cuya medida es $T_{\text{acum}}(f)$, así que su probabilidad es $p_f$. La media de $N$ Bernoulli independientes de parámetro $p_f$ tiene esperanza $p_f$ y varianza $p_f(1 - p_f)/N$.
+</Proof>
+
+El error típico es como mucho $1/(2\sqrt{N})$: con 2500 muestras, un punto porcentual. A los 100 Hz que usa `py-spy` por defecto, eso son 25 segundos de programa. Por eso un perfil por muestreo necesita una ejecución larga (y representativa), y no sirve para una función que dura 50 ms. En la práctica las muestras se toman a intervalos regulares, no al azar; el estimador sigue siendo bueno mientras el programa no tenga una periodicidad sincronizada con la del muestreo. Para evitar ese efecto de aliasing, `py-spy` sortea los intervalos entre muestras (con distribución exponencial), de modo que los instantes de muestreo no guardan relación con el programa, que es justo la hipótesis del teorema.
+
+`py-spy` tiene además una ventaja de diseño: es **otro proceso**. Lee la memoria del intérprete objetivo desde fuera, reconstruye la pila de Python y no necesita que el programa coopere ni que cambie una línea de código, así que su sobrecarga sobre el programa es prácticamente nula y se puede enganchar a un entrenamiento que ya está corriendo. Los usos típicos:
+
+```bash
+py-spy record -o perfil.svg -- python entrenar.py          # flame graph SVG de una ejecución
+py-spy record --format speedscope -o perfil.json --pid 4242  # engancharse a un proceso vivo
+py-spy top --pid 4242                                      # «top» de funciones, en directo
+py-spy dump --pid 4242                                     # la pila de cada hilo, ahora (¿dónde se ha colgado?)
+```
+
+Opciones que importan en código numérico: `--native` añade los marcos de C y C++ (sin ella, el tiempo dentro de NumPy o de PyTorch aparece en la línea de Python que los llama), `--subprocesses` sigue a los procesos hijos (los trabajadores de un `DataLoader`), `--idle` incluye los hilos dormidos, `--gil` muestrea solo cuando el hilo tiene el GIL, `--rate` cambia la frecuencia y `--nonblocking` evita pausar el proceso al leer cada muestra, a costa de alguna pila incoherente.
+
+Podemos escribir un perfilador por muestreo en una celda, aunque dentro del proceso: un hilo que duerme un milisegundo, copia la pila del hilo principal con `sys._current_frames()` y vuelve a dormir. Corre en el Python local porque el navegador no tiene hilos, así que repite el script del k-medias.
+
+```python run runtime=local title="Un perfilador por muestreo desde cero"
+import sys, threading, time, statistics, cProfile, pstats
+from collections import Counter
+import numpy as np
+
+# el script de antes (esta celda corre en el Python local, que no comparte sesión con el navegador)
+def estandarizar(X):
+    return (X - X.mean(axis=0)) / X.std(axis=0)
+
+def preparar(n=200_000, d=8, semilla=0):
+    X = np.random.default_rng(semilla).normal(size=(n, d)).cumsum(axis=0)
+    return estandarizar(X)
+
+def distancia2(p, q):
+    return (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2
+
+def mas_cercano(p, centros):
+    return min(range(len(centros)), key=lambda j: distancia2(p, centros[j]))
+
+def kmeans_lento(puntos, k=4, iteraciones=3):
+    centros = puntos[:k]
+    for _ in range(iteraciones):
+        etiquetas = [mas_cercano(p, centros) for p in puntos]
+        centros = [tuple(np.mean([p for p, e in zip(puntos, etiquetas) if e == j], axis=0)) for j in range(k)]
+    return etiquetas
+
+def experimento():
+    X = preparar()
+    puntos = [tuple(fila) for fila in X[:1500, :2].tolist()]
+    return np.bincount(kmeans_lento(puntos))
+
+class PerfiladorMuestreo:
+    """Cada `intervalo` segundos, otro hilo copia la pila del hilo principal (la idea de py-spy, dentro del proceso)."""
+    def __init__(self, intervalo=0.001):
+        self.intervalo = intervalo
+        self.muestras = Counter()                    # pila (de la raíz a la hoja) -> número de muestras
+        self.pesos = Counter()                       # pila -> segundos de reloj que representa
+        self.objetivo = threading.main_thread().ident
+        self.parar = threading.Event()
+
+    def _bucle(self):
+        antes = time.perf_counter()
+        while not self.parar.is_set():
+            marco = sys._current_frames().get(self.objetivo)   # necesita el GIL: puede llegar tarde
+            ahora = time.perf_counter()
+            pila = []
+            while marco is not None:
+                pila.append(marco.f_code.co_qualname)
+                marco = marco.f_back
+            pila = tuple(reversed(pila))
+            self.muestras[pila] += 1
+            self.pesos[pila] += ahora - antes                 # cada muestra vale el tiempo desde la anterior
+            antes = ahora
+            time.sleep(self.intervalo)
+
+    def __enter__(self):
+        self.gil = sys.getswitchinterval()
+        sys.setswitchinterval(self.intervalo / 4)    # el hilo principal cede el GIL a menudo
+        self.hilo = threading.Thread(target=self._bucle, daemon=True)
+        self.hilo.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.parar.set()
+        self.hilo.join()
+        sys.setswitchinterval(self.gil)
+
+    def fraccion(self, funcion, ponderar=True):
+        """Fracción del tiempo con `funcion` en la pila (su tiempo acumulado relativo)."""
+        c = self.pesos if ponderar else self.muestras
+        return sum(v for pila, v in c.items() if funcion in pila) / sum(c.values())
+
+def mediana_ms(f, repeticiones=5):
+    ts = []
+    for _ in range(repeticiones):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return statistics.median(ts) * 1e3
+
+X = preparar()
+puntos = [tuple(fila) for fila in X[:1500, :2].tolist()]
+experimento()                                           # calentamiento
+tp, tk, te = mediana_ms(preparar), mediana_ms(lambda: kmeans_lento(puntos)), mediana_ms(experimento)
+print(f"verdad (sin perfilador):  una ejecución tarda {te:.0f} ms; preparar {tp:.1f}, kmeans {tk:.1f} -> kmeans = {tk / (tp + tk):.1%}")
+
+perfil = cProfile.Profile()
+t0 = time.perf_counter(); perfil.runcall(experimento); t_cp = (time.perf_counter() - t0) * 1e3
+st = {clave[2]: v for clave, v in pstats.Stats(perfil).stats.items()}
+cp, ck = st["preparar"][3], st["kmeans_lento"][3]
+print(f"cProfile:                 una ejecución tarda {t_cp:.0f} ms -> kmeans = {ck / (cp + ck):.1%}")
+
+for intento in range(3):
+    with PerfiladorMuestreo() as m:
+        t0 = time.perf_counter()
+        for _ in range(10):
+            experimento()
+        t_m = (time.perf_counter() - t0) * 1e2
+    N = sum(m.muestras.values())
+    q = m.fraccion("kmeans_lento", False) / (m.fraccion("kmeans_lento", False) + m.fraccion("preparar", False))
+    p = m.fraccion("kmeans_lento") / (m.fraccion("kmeans_lento") + m.fraccion("preparar"))
+    print(f"muestreo, intento {intento}: {N} muestras, {t_m:.0f} ms por ejecución -> "
+          f"kmeans = {q:.1%} contando, {p:.1%} ponderando (± {(p * (1 - p) / N) ** 0.5:.1%})")
+
+hojas = Counter()
+for pila, w in m.pesos.items():
+    hojas[pila[-1]] += w
+total = sum(hojas.values())
+print("tiempo propio por muestreo:", ", ".join(f"{f} {w / total:.0%}" for f, w in hojas.most_common(4)))
+```
+
+El resultado tiene tres lecturas. La ejecución bajo el muestreador tarda casi lo mismo que sin él: la sobrecarga es pequeña y, sobre todo, no depende del número de llamadas. La fracción del k-medias **ponderada** queda a un punto o dos de la verdad, dentro de su error de muestreo, frente al doble que daba cProfile. Y la fracción **contando muestras** sale unos puntos alta, por una razón instructiva: para leer la pila, el hilo muestreador necesita el GIL, y mientras el hilo principal está dentro de una llamada larga de NumPy que no lo suelta, el muestreador espera. Las muestras de las fases largas de C llegan tarde y se pierden; las de un bucle de Python, que cede el GIL a menudo, llegan a tiempo. Ponderar cada muestra por el tiempo transcurrido desde la anterior compensa casi todo el sesgo. `py-spy` no tiene ese problema porque no necesita el GIL: lee la memoria desde fuera.
+
+### Leer un perfil: flame graphs
+
+Una tabla ordenada por `tottime` responde a «¿qué función es cara?», y ordenada por `cumtime`, a «¿qué subsistema es caro?». El flame graph de Brendan Gregg responde a las dos a la vez. Cada rectángulo es un marco de la pila; su fila, la profundidad; su anchura, el tiempo acumulado (las muestras en que aparece). Los hijos se apilan encima del padre y la parte del padre que no tapan es su tiempo propio. **El eje horizontal no es el tiempo**: los hermanos van en orden alfabético para que las pilas iguales se fusionen. Se lee buscando **mesetas anchas en lo alto**, marcos con mucho tiempo propio, y bajando desde ellas para ver quién las llama. La variante invertida, con la raíz arriba, se llama gráfico de carámbanos (icicle); es la que dibuja `snakeviz` a partir de un perfil de cProfile guardado con `python -m cProfile -o perfil.prof script.py`.
+
+<Figure title="Explorador de flame graphs" interactive caption="El script de la lección (preparar datos con NumPy y un k-medias con bucles de Python) tal y como lo ve cada perfilador. Los tiempos están calibrados con la celda «La sobrecarga distorsiona el perfil» en el navegador; el reparto interno de cada fase es un modelo. Empiezas en cProfile con `distancia2` seleccionada y la vista de tiempo propio: el tramo intenso de cada marco es la parte que no tapan sus hijos. Pulsa «Verdad» y observa cómo se encoge el k-medias; vuelve a cProfile y sube la sobrecarga $h$. Pasa a py-spy: el perfil se parece a la verdad, pero con ruido; baja la duración a 1 s, pulsa «Otra ejecución» varias veces y mira cuánto baila cada porcentaje. Activa `--native` para ver los marcos de C. Pulsa un marco para hacer zoom en su subárbol, y su base para volver.">
+  <FlameGraphExplorer client:visible />
+</Figure>
+
+Tres cosas que conviene haber visto en la figura:
+
+1. **En cProfile, las funciones del k-medias se tiñen de rojo.** Su tiempo propio está inflado más de un 80 %, y `distancia2`, la función más inocente del programa, pasa a ser de las más anchas. El programa entero tarda además un 40 % más que sin perfilador.
+2. **En py-spy, con 10 s a 100 Hz, los porcentajes bailan alrededor del punto.** Con 1 s, varios puntos. El error es el del teorema anterior y se lee en la columna del marco seleccionado.
+3. **Sin `--native`, `min`, `len` y los métodos de NumPy desaparecen** y su tiempo se suma a la función de Python que los llama. No es un error: para decidir qué reescribir, a menudo es justo lo que quieres saber.
+
+<Quiz id="leer-cprofile" title="Leer la salida de cProfile" difficulty={2} question="Un entrenamiento de juguete da esta salida de `pstats` ordenada por tottime (tiempos en segundos): `decodificar` con 51 200 llamadas, tottime 2.38 y cumtime 2.98; `numpy.frombuffer` con 51 200 llamadas, tottime 0.60; `paso` con 200 llamadas, tottime 0.01 y cumtime 1.05; `ndarray.dot` con 400 llamadas, tottime 1.02; `cargar_lote` con 200 llamadas, tottime 0.015 y cumtime 3.11; `entrenar` con 1 llamada y cumtime 4.21. ¿Por dónde empiezas?" options={["Por `entrenar`, que tiene el mayor cumtime.", "Por `decodificar`: su tiempo propio es más de la mitad del total y, a unos 46 µs por llamada, la sobrecarga del perfilador no explica esa cifra.", "Por `ndarray.dot`, porque el cálculo numérico es lo que domina un entrenamiento.", "Por `numpy.frombuffer`, porque es la que más veces se llama junto con `decodificar`."]} answer={1} optionNotes={["El cumtime de la raíz es siempre el total: no dice nada sobre dónde está el tiempo. Sirve para bajar por el árbol, no para elegir.", "Correcto. 2.38 s de 4.21 es el 57 % en tiempo propio. Con 51 200 llamadas y una sobrecarga de cProfile del orden de 1 µs por llamada, el perfilador añade unos 0.05 s: el porcentaje es real. Además, `cargar_lote` acumula 3.11 s, el 74 %: el programa está limitado por los datos, y el modelo (`paso`, 1.05 s) apenas importa todavía.", String.raw`El producto de matrices se lleva 1.02 s, menos de un cuarto. Aunque lo hicieras infinitamente rápido, por Amdahl ganarías como mucho $1/(1 - 0.24) \approx 1.3$ veces.`, "Que se llame mucho no la hace cara: 0.60 s en 51 200 llamadas son unos 12 µs por llamada, y una parte de eso es la propia sobrecarga de cProfile, que infla justo a las funciones pequeñas y muy llamadas."]} explanation="La estrategia general: el cumtime te dice qué subsistema domina (aquí, la carga de datos, el 74 %) y el tottime, qué función concreta dentro de él gasta el tiempo (`decodificar`). Antes de creerte un tottime, divide entre ncalls para ver si la sobrecarga del perfilador puede explicarlo." />
+
+## Memoria: dónde están los bytes
+
+El tiempo no es lo único que se acaba. Un programa numérico que no cabe en memoria no es lento: no termina. Y la memoria y el tiempo están ligados, porque cada temporal que se crea hay que pedirlo, escribirlo, leerlo y devolverlo.
+
+<Definition title="Memoria pico y temporales">
+La **memoria pico** de un fragmento de código es el máximo, a lo largo de su ejecución, de la memoria asignada viva, menos la que ya había al empezar. Un **temporal** es un array que se crea para guardar un resultado intermedio y se libera en cuanto deja de usarse. El <Concept id="m00.memory-profiling">perfilado de memoria</Concept> mide la memoria pico y la actual y atribuye las asignaciones al código que las hizo: en CPU, con `tracemalloc`; en GPU, con las estadísticas y las instantáneas del asignador de PyTorch.
+</Definition>
+
+`tracemalloc` intercepta los asignadores de Python y registra cada bloque con la pila que lo pidió; NumPy le informa además de los búferes de datos de sus arrays (en un dominio propio, `np.lib.tracemalloc_domain`). `get_traced_memory()` devuelve la memoria actual y la pico, `reset_peak()` reinicia el pico y `take_snapshot()` permite comparar dos instantes por línea de código con `compare_to`. No ve la memoria que no pasa por esos asignadores, como los búferes internos de una BLAS o un fichero mapeado en memoria; para eso están herramientas que interceptan también el `malloc` de C, como `memray`.
+
+¿Cuánta memoria pico necesita `a * x**2 + b * x + c` con `x` de $n$ elementos float64? Más de lo que parece, y se puede calcular.
+
+<Theorem title="Temporales de una expresión">
+Evalúa un árbol de expresión de izquierda a derecha, de modo que cada nodo interno reserva un array nuevo para su resultado y libera los temporales de sus operandos después de calcularlo. Sea $t(v) = 1$ si el resultado de $v$ es un temporal ($v$ es una operación) y $t(v) = 0$ si es un array que ya existía o un escalar. El número máximo de temporales vivos durante la evaluación de $v$ (incluido su resultado), $r(v)$, cumple $r(\text{hoja}) = 0$ y
+
+$$
+r(\operatorname{op}(u)) = \max\big(r(u),\ t(u) + 1\big), \qquad
+r(\operatorname{op}(u, w)) = \max\big(r(u),\ t(u) + r(w),\ t(u) + t(w) + 1\big).
+$$
+</Theorem>
+
+<Proof>
+Por inducción sobre el árbol. Para un nodo binario, la evaluación tiene tres fases. Mientras se evalúa $u$, el máximo es $r(u)$ por hipótesis de inducción. Mientras se evalúa $w$, el resultado de $u$ sigue vivo y aporta $t(u)$, y $w$ aporta como mucho $r(w)$. Al calcular $v$ conviven los dos operandos y el resultado nuevo: $t(u) + t(w) + 1$. Después se liberan los operandos y queda solo el resultado. El nodo unario es el caso $w$ hoja con $t(w) = 0$, y un escalar o un array preexistente no cuenta. El máximo sobre las tres fases es $r(v)$.
+</Proof>
+
+La recurrencia es una variante del número de Sethi y Ullman (1970), que cuenta los registros que necesita un compilador para evaluar una expresión. Allí además se elige el orden óptimo de los operandos (evaluar primero el más exigente); aquí el orden lo fija Python, de izquierda a derecha.
+
+Para `a * x**2 + b * x + c`, el árbol es $((a \cdot x^2) + (b \cdot x)) + c$: `x**2` deja un temporal ($r = 1$), `a * ...` necesita dos a la vez ($r = 2$), `b * x` otro mientras vive el primero, y la suma tiene tres vivos: el pico son **tres arrays**. La forma de Horner, `(a * x + b) * x + c`, nunca tiene más de dos, y con operaciones en el sitio (`y = x * a; y += b; y *= x; y += c`) basta uno, el resultado. Con `np.multiply(x, a, out=y)` sobre un `y` reservado de antemano, ninguno. Y si lo que querías era una reducción, como la media de la expresión, se puede trabajar por bloques de tamaño fijo, la <Ref to="m00.chunked-vectorization">vectorización por bloques</Ref>, y el pico deja de depender de $n$.
+
+```python run title="Memoria pico de expresiones NumPy"
+import tracemalloc, time
+import numpy as np
+
+n = 1_000_000
+ARRAY = 8 * n                                  # bytes de un array de n float64
+x = np.random.default_rng(0).random(n)
+a, b, c = 2.0, -3.0, 0.5
+
+def pico(f, *args):
+    """Memoria pico y final que reserva f, en múltiplos de un array de n float64."""
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    base = tracemalloc.get_traced_memory()[0]
+    resultado = f(*args)
+    actual, maximo = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    return (maximo - base) / ARRAY, (actual - base) / ARRAY
+
+def ingenua(x):
+    return a * x**2 + b * x + c
+
+def horner(x):
+    return (a * x + b) * x + c
+
+def en_el_sitio(x):
+    y = x * a                                  # el único array nuevo: el resultado
+    y += b
+    y *= x
+    y += c
+    return y
+
+def con_out(x, y):
+    np.multiply(x, a, out=y); y += b; y *= x; y += c
+    return y
+
+def media_ingenua(x):
+    return float(np.mean(a * x**2 + b * x + c))
+
+def media_por_bloques(x, bloque=65_536):
+    total, tmp = 0.0, np.empty(bloque)
+    for i in range(0, len(x), bloque):
+        xb = x[i:i + bloque]
+        t = tmp[:len(xb)]
+        np.multiply(xb, a, out=t); t += b; t *= xb; t += c
+        total += t.sum()
+    return total / len(x)
+
+y = np.empty(n)
+print(f"{'versión':18s} {'pico':>6s} {'queda':>6s} {'tiempo':>9s}   (en arrays de n float64)")
+for nombre, f, args in [("ingenua", ingenua, (x,)), ("horner", horner, (x,)), ("en_el_sitio", en_el_sitio, (x,)),
+                        ("con_out", con_out, (x, y)), ("media_ingenua", media_ingenua, (x,)),
+                        ("media_por_bloques", media_por_bloques, (x,))]:
+    p, queda = pico(f, *args)
+    t0 = time.perf_counter()
+    for _ in range(5):
+        f(*args)
+    print(f"{nombre:18s} {p:6.2f} {queda:6.2f} {(time.perf_counter() - t0) / 5 * 1e3:7.1f} ms")
+print("mismo resultado:", np.allclose(ingenua(x), en_el_sitio(x)), abs(media_ingenua(x) - media_por_bloques(x)) < 1e-12)
+```
+
+Los picos son exactamente los que predice el teorema: 3, 2, 1 y 0 arrays, y 3 frente a menos de una décima para la media. Los tiempos en el navegador apenas separan las versiones (la ingenua es la más lenta, y las demás quedan cerca unas de otras), porque la memoria de WebAssembly ya está reservada. En un sistema operativo de verdad, cada temporal nuevo de 8 MB obliga además a pedir páginas al sistema y a rellenarlas en el primer acceso: con el Python local del laboratorio, en Windows, la versión ingenua tarda unos 14 ms y la de `out`, unos 1.4. Diez veces, solo por no crear temporales.
+
+<Note>
+NumPy puede reutilizar en el sitio el búfer de un temporal que nadie más referencia (temporary elision), lo que rebajaría estos picos. Solo lo hace para arrays grandes y en plataformas donde puede inspeccionar la pila de C para comprobar que es seguro, como Linux; en el navegador y en Windows, como acabas de medir, no ocurre. Una expresión fusionada, que recorre los datos una vez y no materializa intermedios, elimina el problema de raíz: es lo que hacen `numexpr` y la <Ref to="m00.operator-fusion">fusión de operaciones</Ref> de `torch.compile`.
+</Note>
+
+En la GPU, la memoria es más escasa y el asignador de PyTorch guarda una caché de bloques, así que hay que distinguir lo **asignado** (tensores vivos) de lo **reservado** (lo que la caché ha pedido a CUDA y no ha devuelto), como viste al estudiar el <Ref to="m00.caching-allocator">asignador con caché</Ref>. Las funciones clave son `torch.cuda.memory_allocated`, `max_memory_allocated` con `reset_peak_memory_stats` para el pico de un fragmento, `memory_reserved` y `memory_summary`. Para ver quién asignó qué y cuándo, `torch.cuda.memory._record_memory_history()` seguido de `torch.cuda.memory._dump_snapshot("instantanea.pickle")` guarda una instantánea que se arrastra a `pytorch.org/memory_viz` y muestra cada asignación con su pila. En entrenamiento, el consumo más grande suele ser el de las activaciones que autograd guarda para el backward.
+
+```python run runtime=local title="Memoria pico en la GPU"
+import torch
+dev = torch.device("cuda")
+MiB = 2**20
+
+def pico_gpu(f):
+    """Memoria pico que reserva f en la GPU por encima de lo ya asignado, y la que queda al terminar, en MiB."""
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    r = f()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - base) / MiB, (torch.cuda.memory_allocated() - base) / MiB, r
+
+x = torch.rand(2**24, device=dev)                       # 64 MiB de float32
+a, b, c = 2.0, -3.0, 0.5
+def en_el_sitio():
+    y = x * a; y += b; y *= x; y += c
+    return y
+for nombre, f in [("a*x**2 + b*x + c", lambda: a * x**2 + b * x + c), ("en el sitio", en_el_sitio)]:
+    p, queda, _ = pico_gpu(f)
+    print(f"{nombre:18s} pico {p:6.0f} MiB   queda {queda:5.0f} MiB")
+
+# entrenamiento: autograd guarda tensores del forward hasta el backward
+L, d = 8, 2048
+modelo = torch.nn.Sequential(*[torch.nn.Sequential(torch.nn.Linear(d, d), torch.nn.GELU()) for _ in range(L)]).to(dev)
+for lote in (256, 1024, 4096):
+    entrada = torch.randn(lote, d, device=dev)
+    with torch.no_grad():
+        p_inf, _, _ = pico_gpu(lambda: modelo(entrada))
+    p_ent, guardado, salida = pico_gpu(lambda: modelo(entrada))
+    del salida                                          # libera el grafo y lo que guardaba
+    teoria = 2 * L * lote * d * 4 / MiB                 # Linear guarda su entrada; GELU, la suya
+    print(f"lote {lote:5d}: sin grafo pico {p_inf:5.0f} MiB | con grafo pico {p_ent:6.0f} MiB, "
+          f"retenido {guardado:6.0f} MiB (2·L·B·d·4 bytes = {teoria:5.0f})")
+print(f"asignado {torch.cuda.memory_allocated() / MiB:.0f} MiB, reservado por la caché {torch.cuda.memory_reserved() / MiB:.0f} MiB")
+```
+
+La expresión ingenua tiene en la GPU el mismo pico de tres arrays que en la CPU (192 MiB para un tensor de 64), porque PyTorch en modo eager evalúa exactamente igual. Y la memoria retenida por el grafo coincide al megabyte con la cuenta $2LBd \cdot 4$ bytes: cada `Linear` guarda su entrada y cada `GELU` la suya, $2L$ tensores de $B \times d$. Sin grafo (`torch.no_grad`), el pico son unos pocos tensores de una capa. Esta cuenta lineal en el tamaño del lote es la que decide cuánto lote cabe en los 8 GB de la GPU local (lo viste como <Ref to="m00.gpu-memory-budget">presupuesto de memoria</Ref>), y la que atacan la recomputación de activaciones y la precisión mixta.
+
+## torch.profiler: la traza de un paso
+
+Para código de PyTorch, ni cProfile ni py-spy bastan: ven la CPU, y la mitad de la historia ocurre en la GPU, en otro momento. `torch.profiler` registra las dos cosas a la vez: los operadores de ATen y las llamadas al runtime de CUDA en la CPU, y los kernels y las copias en la GPU, con las flechas que unen cada lanzamiento con su kernel. El resultado se resume en tablas o se exporta como una **traza**, un registro de intervalos con su fila, su inicio y su duración, que se abre en Perfetto (`ui.perfetto.dev`).
+
+<Definition title="Traza de torch.profiler">
+Una <Concept id="m00.torch-profiler-traces">traza de torch.profiler</Concept> es el registro, paso a paso de entrenamiento, de la actividad de la CPU (operadores, `record_function` del usuario, llamadas al runtime como `cudaLaunchKernel` o `cudaStreamSynchronize`) y de la GPU (kernels, copias entre memorias), con tiempos en una escala común. Se configura con:
+
+- `activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]`: qué se registra.
+- `schedule=schedule(wait=w, warmup=u, active=a, repeat=r)`: en cada ciclo, $w$ pasos sin hacer nada, $u$ pasos perfilando sin guardar (el perfilador también tiene calentamiento) y $a$ pasos grabados; $r$ ciclos (0, indefinidamente). El bucle avisa del final de cada paso con `prof.step()`.
+- `on_trace_ready`: qué hacer al terminar cada ciclo, por ejemplo `tensorboard_trace_handler(carpeta)` o `lambda p: p.export_chrome_trace(ruta)`.
+- `record_shapes`, `profile_memory` y `with_stack` añaden formas de los tensores, asignaciones y pilas de Python, a cambio de más sobrecarga.
+</Definition>
+
+Las etiquetas `with record_function("datos"):` aparecen como intervalos con nombre en la traza, y son la forma de separar la carga de datos del cómputo. `prof.key_averages()` agrega por operador (con `group_by_input_shape=True`, por operador y forma) y `.table(sort_by="self_device_time_total")` da la tabla clásica (en versiones antiguas, `self_cuda_time_total`, un nombre que hoy está obsoleto).
+
+Vamos a perfilar un bucle de entrenamiento escrito como se escribe la primera vez (el bucle de la lección de <Ref to="m00.training-loop">nn.Module y el bucle de entrenamiento</Ref>, con un `Dataset` que fabrica cada ejemplo en `__getitem__`, como uno que decodifica y aumenta muestra a muestra), y a leer la traza con un programa en lugar de a ojo.
+
+```python run runtime=local title="Perfilar el bucle de entrenamiento con torch.profiler"
+import json, os, statistics, tempfile
+import numpy as np
+import torch, torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from torch.profiler import profile, schedule, record_function, ProfilerActivity
+
+dev = torch.device("cuda")
+D, CLASES = 256, 10
+
+class Sinteticos(Dataset):
+    """Cada ejemplo se fabrica en __getitem__ con NumPy, como un dataset que decodifica y aumenta muestra a muestra."""
+    def __init__(self, n=8192, semilla=0):
+        g = np.random.default_rng(semilla)
+        self.X = g.normal(size=(n, D)).astype(np.float32)
+        self.y = (self.X @ g.normal(size=(D, CLASES)).astype(np.float32)).argmax(1)
+    def __len__(self):
+        return len(self.X)
+    def __getitem__(self, i):
+        ruido = np.random.standard_normal(D).astype(np.float32)
+        return torch.from_numpy(self.X[i] + np.float32(0.01) * ruido), int(self.y[i])
+
+def nuevo_modelo():
+    torch.manual_seed(0)
+    m = nn.Sequential(nn.Linear(D, 512), nn.ReLU(), nn.LayerNorm(512),
+                      nn.Linear(512, 512), nn.ReLU(), nn.LayerNorm(512), nn.Linear(512, CLASES)).to(dev)
+    return m, torch.optim.AdamW(m.parameters(), lr=1e-3)
+
+datos = Sinteticos()
+perdida_fn = nn.CrossEntropyLoss()
+
+def bucle_base(modelo, opt, pasos, lote=64, prof=None):
+    """El bucle de entrenamiento tal y como se escribe la primera vez."""
+    registro = []
+    lotes = iter(DataLoader(datos, batch_size=lote, shuffle=True))
+    for _ in range(pasos):
+        with record_function("datos"):
+            x, y = next(lotes)
+        with record_function("computo"):
+            x, y = x.to(dev), y.to(dev)
+            perdida = perdida_fn(modelo(x), y)
+            opt.zero_grad(set_to_none=True)
+            perdida.backward()
+            opt.step()
+            registro.append(perdida.item())          # sincroniza en cada paso
+        if prof is not None:
+            prof.step()
+    return registro
+
+ruta = os.path.join(tempfile.gettempdir(), "atlas_traza_base.json")
+modelo, opt = nuevo_modelo()
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+             schedule=schedule(wait=2, warmup=3, active=6),     # 2 pasos ignorados, 3 de calentamiento, 6 grabados
+             on_trace_ready=lambda p: p.export_chrome_trace(ruta)) as prof:
+    bucle_base(modelo, opt, 11, prof=prof)
+
+ops = [e for e in prof.key_averages() if e.key.startswith("aten::")]
+print(f"{'operador':26s} {'llamadas':>8s} {'CPU propio (ms)':>16s} {'GPU propio (ms)':>16s}")
+for e in sorted(ops, key=lambda e: -e.self_cpu_time_total)[:6]:
+    print(f"{e.key:26s} {e.count:8d} {e.self_cpu_time_total / 1e3:16.2f} {e.self_device_time_total / 1e3:16.3f}")
+print("traza para Perfetto:", ruta, f"({os.path.getsize(ruta) / 1e6:.1f} MB)")
+
+def resumen_traza(ruta):
+    """Las cifras que buscarías a ojo en Perfetto, calculadas sobre los pasos grabados."""
+    ev = [e for e in json.load(open(ruta))["traceEvents"] if e.get("ph") == "X"]
+    pasos = [e for e in ev if e.get("cat") == "user_annotation" and e["name"].startswith("ProfilerStep")]
+    t0, t1 = min(e["ts"] for e in pasos), max(e["ts"] + e["dur"] for e in pasos)
+    gpu = sorted((e["ts"], e["ts"] + e["dur"]) for e in ev if e.get("cat") in ("kernel", "gpu_memcpy", "gpu_memset"))
+    ocupado, fin = 0.0, t0                    # longitud de la unión de los intervalos de la GPU
+    for a, b in gpu:
+        a, b = max(a, fin), min(b, t1)
+        if b > a:
+            ocupado += b - a
+            fin = b
+    kernels = [e["dur"] for e in ev if e.get("cat") == "kernel"]
+    suma = lambda nombre: sum(e["dur"] for e in ev if e["name"] == nombre) / len(pasos) / 1e3
+    cuenta = lambda nombre: sum(e["name"] == nombre for e in ev) / len(pasos)
+    return {"paso (ms)": (t1 - t0) / len(pasos) / 1e3, "GPU ocupada": ocupado / (t1 - t0),
+            "kernels por paso": len(kernels) / len(pasos), "kernel mediano (µs)": statistics.median(kernels),
+            "datos (ms por paso)": suma("datos"), "sincronizaciones por paso": cuenta("cudaStreamSynchronize")}
+
+for k, v in resumen_traza(ruta).items():
+    print(f"{k:28s} {v:8.3f}")
+```
+
+Si abres la traza en Perfetto verás una fila por hilo de la CPU y una por cola (stream) de la GPU. Lo que hay que buscar, y lo que el resumen calcula:
+
+- **La ocupación de la GPU**: la fracción del paso en que hay algún kernel o copia en marcha. Aquí, entre el 3 y el 5 %. La GPU está casi siempre parada.
+- **Kernels diminutos**: unos 40 por paso con una duración mediana de pocos microsegundos. Un kernel que dura menos que su propio lanzamiento es pura sobrecarga.
+- **La carga de datos**: el intervalo `datos` dura entre 1 y 2 ms por paso, una fracción visible pero no la mayoría.
+- **Las sincronizaciones**: tres `cudaStreamSynchronize` por paso. Una es `perdida.item()`; las otras dos son las copias `x.to(dev)` e `y.to(dev)` desde memoria paginable, que en PyTorch esperan a que la copia termine. En Perfetto se ven como un hueco en la fila de la CPU que coincide con el final de la cola de la GPU.
+- **La tabla de operadores** confirma la misma imagen desde otro ángulo: el tiempo propio de CPU de cada operador es de decenas de microsegundos por llamada, y el de GPU, de unos pocos. Lo caro es pedir las operaciones, no hacerlas.
+
+<Warning title="El perfilador también mide de más">
+Bajo `torch.profiler` el paso dura bastante más que sin él (en nuestras ejecuciones, entre un 30 % y el doble), porque registrar cada operador cuesta. Las proporciones entre filas siguen siendo informativas, pero las cifras absolutas de un benchmark se toman siempre con el perfilador apagado. Y no perfiles más pasos de los necesarios: con `with_stack` y `record_shapes`, una traza de unos pocos pasos ya ocupa decenas de megabytes y el navegador sufre para abrirla.
+</Warning>
+
+## Diagnóstico: cuatro regímenes y sus remedios
+
+Horace He resumió el rendimiento en GPU en tres regímenes, según qué recurso se agota primero: la **sobrecarga** (el tiempo en que la GPU no hace nada porque Python, el despachador de PyTorch o el lanzamiento de kernels no le dan trabajo suficientemente deprisa), el **ancho de banda** (la GPU mueve bytes entre su memoria y sus núcleos al máximo y los núcleos esperan) y el **cómputo** (los núcleos hacen operaciones al máximo). En entrenamiento hay un cuarto, previo a los tres: los **datos**, cuando la GPU espera el siguiente lote. Para distinguirlos con una medida y no con una corazonada hace falta un modelo del paso.
+
+<Definition title="Clasificación del cuello de botella">
+Sean $T_{\text{datos}}$ el tiempo entre lotes que puede entregar la carga, $T_{\text{CPU}}$ el tiempo de CPU que necesita un paso para ejecutar Python y lanzar sus kernels y $T_{\text{GPU}}$ la suma de las duraciones de sus kernels. La <Concept id="m00.bottleneck-classification">clasificación de cuellos de botella</Concept> asigna el paso al régimen del término que domina $\max(T_{\text{datos}}, T_{\text{CPU}}, T_{\text{GPU}})$; si domina $T_{\text{GPU}}$, se distingue entre **memoria** y **cómputo** según la intensidad aritmética de los kernels dominantes, $I = \text{FLOPs}/\text{bytes movidos}$, comparada con el punto de cresta $P/B$ del hardware ($P$, operaciones por segundo; $B$, bytes por segundo).
+</Definition>
+
+¿Por qué el máximo? Porque las tres cosas pueden solaparse. Los trabajadores del `DataLoader` preparan lotes en paralelo con el hilo principal (<Ref to="m00.dataloader-workers">trabajadores del DataLoader</Ref>), y la CPU encola kernels que la GPU ejecuta cuando le llegan.
+
+<Theorem title="Modelo de solapamiento del paso">
+Supón una tubería en régimen estacionario: la carga entrega un lote cada $T_{\text{datos}}$ con capacidad de adelantarse, la CPU tarda $T_{\text{CPU}}$ en encolar un paso sin esperar a la GPU, y la GPU ejecuta la cola en orden en $T_{\text{GPU}}$ por paso. Entonces el tiempo por paso es $T_{\text{paso}} = \max(T_{\text{datos}}, T_{\text{CPU}}, T_{\text{GPU}})$. Si en cada paso la CPU espera a que la GPU vacíe la cola (una sincronización al final), el paso pasa a ser $T_{\text{paso}} = \max\big(T_{\text{datos}},\ T_{\text{CPU}} + T_{\text{GPU}}^{\text{cola}}\big)$, donde $T_{\text{GPU}}^{\text{cola}}$ es el trabajo que queda en la cola cuando la CPU termina de encolar, entre 0 y $T_{\text{GPU}}$.
+</Theorem>
+
+<Proof>
+Cada etapa de una tubería con colas es un servidor que procesa los pasos en orden. Si la etapa $j$ tarda $T_j$ por paso, en $k$ pasos no puede terminar antes de $kT_j$, así que el ritmo estacionario no puede superar $1/\max_j T_j$. Recíprocamente, con colas que permiten adelantarse, la etapa más lenta nunca espera a las demás una vez llenas las colas y fija el ritmo: $T_{\text{paso}} = \max_j T_j$. Una sincronización al final del paso impide que la CPU encole el paso $k + 1$ antes de que la GPU termine el $k$; la CPU y la GPU dejan de ser etapas independientes y se convierten en una sola, cuyo tiempo es lo que tarda la CPU en encolar más lo que le queda a la GPU por hacer cuando la CPU acaba.
+</Proof>
+
+Lo mismo ocurre si la carga se hace en el propio hilo principal (`num_workers=0`): datos y CPU forman una sola etapa y sus tiempos se suman. Es el punto de partida del interactivo de más abajo.
+
+El modelo tiene una consecuencia práctica muy útil: **cada régimen responde de forma distinta a un mismo experimento**, así que el diagnóstico se confirma cambiando una cosa y midiendo.
+
+| Régimen | Síntoma en la traza | Prueba que lo confirma | Remedios |
+|---|---|---|---|
+| Datos | huecos de la GPU alineados con la espera del lote | iterar el `DataLoader` sin modelo da el mismo ritmo que el entrenamiento | más trabajadores, `pin_memory`, decodificar o aumentar en la GPU, cachear, formatos más rápidos |
+| Sobrecarga | GPU poco ocupada, kernels de pocos µs, CPU siempre ocupada lanzando | duplicar el lote apenas cambia el tiempo por paso | lote mayor, fusión (`torch.compile`), optimizador `fused`, CUDA graphs, menos `.item()` |
+| Memoria | GPU ocupada, dominan elementwise, normalizaciones, copias | el ancho de banda conseguido se acerca al máximo de la GPU | fusionar, menor precisión (bf16), evitar copias y transposiciones |
+| Cómputo | GPU ocupada, dominan matmul y convoluciones | los FLOP/s conseguidos se acercan al máximo | TF32 o precisión mixta (tensor cores), menos FLOPs, mejores algoritmos |
+
+Las dos últimas filas son el <Ref to="m09.roofline-model">modelo roofline</Ref>: un kernel de intensidad $I$ no puede superar $\min(P,\ I \cdot B)$ operaciones por segundo, y está limitado por memoria si $I < P/B$ y por cómputo si $I > P/B$. Medir $P$, $B$ y el coste de una operación diminuta en tu máquina convierte la tabla en números.
+
+```python run runtime=local title="Los techos de tu GPU y cuatro operaciones clasificadas"
+from torch.utils import benchmark
+
+def medir_us(stmt, **variables):
+    return benchmark.Timer(stmt=stmt, globals=variables).blocked_autorange(min_run_time=0.4).median * 1e6
+
+# los tres techos de esta máquina
+x = torch.randn(2**26, device=dev)                                # 256 MiB
+B_pico = 2 * x.numel() * 4 / (medir_us("x * 2.0", x=x) * 1e-6)    # lee y escribe 4 bytes por elemento
+M = torch.randn(4096, 4096, device=dev)
+P_pico = 2 * 4096**3 / (medir_us("M @ M", M=M) * 1e-6)
+uno = torch.ones(1, device=dev)
+sobrecarga = medir_us("uno * 2.0", uno=uno)
+print(f"ancho de banda {B_pico / 1e9:.0f} GB/s, cómputo FP32 {P_pico / 1e12:.2f} TFLOP/s, "
+      f"op diminuta {sobrecarga:.1f} µs, punto de cresta {P_pico / B_pico:.0f} FLOP/byte")
+
+def clasificar(nombre, stmt, flops, bytes_, **variables):
+    t = medir_us(stmt, **variables) * 1e-6
+    f_bw, f_comp = bytes_ / t / B_pico, flops / t / P_pico
+    regimen = ("sobrecarga" if t * 1e6 < 3 * sobrecarga and max(f_bw, f_comp) < 0.3 else
+               "memoria" if f_bw >= f_comp else "cómputo")
+    print(f"{nombre:26s} {t * 1e6:9.1f} µs  intensidad {flops / bytes_:6.1f} FLOP/B  "
+          f"{f_bw:5.0%} del ancho de banda  {f_comp:5.0%} del cómputo  -> {regimen}")
+
+h = torch.randn(64, 512, device=dev); W = torch.randn(512, 512, device=dev)
+clasificar("matmul del caso, lote 64", "h @ W", 2 * 64 * 512 * 512, 4 * (64 * 512 * 2 + 512 * 512), h=h, W=W)
+h2 = torch.randn(8192, 512, device=dev)
+clasificar("la misma, lote 8192", "h2 @ W", 2 * 8192 * 512 * 512, 4 * (8192 * 512 * 2 + 512 * 512), h2=h2, W=W)
+clasificar("GELU de 64 M elementos", "torch.nn.functional.gelu(x)", 8 * x.numel(), 8 * x.numel(), x=x)
+clasificar("matmul 4096", "M @ M", 2 * 4096**3, 3 * 4 * 4096**2, M=M)
+```
+
+En la RTX 4060 del laboratorio salen entre 170 y 200 GB/s, unos 6 TFLOP/s en FP32 y un punto de cresta de unas 30 operaciones por byte. La operación diminuta cuesta de 20 a 30 µs: es el suelo de **cualquier** operación de PyTorch en esta máquina, el coste de Python, del despachador y del lanzamiento. La matmul del caso, con lote 64, tarda poco más que ese suelo y aprovecha una pequeña fracción de cualquiera de los dos techos: está en régimen de sobrecarga. La misma matmul con lote 8192 se acerca al techo de cómputo, la GELU se acerca al de ancho de banda (hace pocas operaciones por byte; la cifra de 8 FLOPs por elemento es orientativa) y la matmul de 4096 está en el techo de cómputo por definición, porque con ella hemos medido $P$.
+
+El interactivo siguiente junta todas las piezas en una traza simulada, como la de Perfetto, con el modelo de solapamiento del teorema.
+
+<Figure title="Leer una traza de entrenamiento" interactive caption="Ocho pasos de entrenamiento en régimen estacionario: arriba, los trabajadores del DataLoader (si los hay); en medio, el hilo principal de Python, que carga los lotes si no hay trabajadores, ejecuta el bucle y lanza los kernels; abajo, la cola de la GPU con los kernels coloreados por tipo. Las bandas rojas son los huecos de la GPU y las líneas discontinuas, las sincronizaciones de `.item()`. Empiezas con el bucle ingenuo: limitado por los datos. Aplica un remedio cada vez y sigue el diagnóstico: cuatro trabajadores (¿qué pasa a dominar?), quita el `.item()` (¿cuánto ganas, y por qué tan poco?), compila, y por último sube el lote a 512. Pulsa un bloque para ver su duración.">
+  <GpuTraceReader client:visible />
+</Figure>
+
+El camino que propone la figura enseña la regla más importante de esta sección: **al quitar un cuello de botella aparece el siguiente, y el remedio de uno no sirve para otro**.
+
+- **Base, limitado por los datos, por poco.** El hilo principal carga cada lote (1.44 ms) antes de lanzar el paso (1.38 ms de Python y lanzamientos). Las dos etapas van en serie y la carga es la mayor, aunque apenas; la GPU pasa más de tres cuartas partes del tiempo parada.
+- **Con cuatro trabajadores, limitado por la sobrecarga.** Los lotes llegan antes de que se necesiten, el paso se reduce a la mitad y la fila de la CPU queda llena de lanzamientos: 52 kernels a 25 µs cada uno son 1.3 ms, más del doble de los 0.6 ms que la GPU necesita para ejecutarlos.
+- **Sin `.item()`, casi nada.** Con la GPU ociosa la mayor parte del paso, cuando la CPU llega a la sincronización la cola ya está casi vacía: esperar no cuesta. El remedio es correcto en general y aquí no importa, que es justo lo que la medida tiene que decirte antes de que lo celebres.
+- **Compilando, la GPU pasa a ser el cuello de botella.** Menos kernels, más grandes y más baratos de lanzar: la CPU deja de ser el límite y la GPU se llena. Ahora sí, volver a poner el `.item()` cuesta un 25 %, porque serializa una CPU y una GPU que ya estaban equilibradas.
+- **Con lote 512, otra vez los datos.** Cada paso necesita dieciséis veces más ejemplos, y cuatro trabajadores ya no dan abasto. El rendimiento en ejemplos por segundo es ocho veces el inicial, y el siguiente remedio vuelve a estar en la carga.
+
+Para el régimen de datos hay una prueba que no necesita traza: iterar el `DataLoader` solo, sin modelo, y comparar su ritmo con el del entrenamiento. Si coinciden, la carga marca el paso; es la <Ref to="m00.input-pipeline-bottleneck">medición del cuello de botella de datos</Ref> que viste con el pipeline de entrada.
+
+<Quiz id="gpu-35" title="La GPU al 35 %" difficulty={2} question="En la traza de un entrenamiento, la GPU está ocupada el 35 % del tiempo y sus huecos coinciden con el intervalo en que el bucle espera el siguiente lote (`next(iter(loader))`). ¿Qué remedio aplicas y qué medida lo confirmaría?" options={["Subir el tamaño del lote para que cada kernel haga más trabajo, y confirmar que sube la ocupación de la GPU.", "Aumentar `num_workers` (con `pin_memory=True`) o abaratar la carga, y confirmar que el ritmo del DataLoader iterado sin modelo supera al del paso de GPU y que en la traza desaparece la espera del lote.", "Activar la precisión mixta para que el cómputo sea más rápido, y confirmar con el tiempo por paso.", "Compilar el modelo con `torch.compile` para reducir la sobrecarga de lanzamiento, y confirmar que hay menos kernels por paso."]} answer={1} optionNotes={["Un lote mayor necesita más datos por paso: si la carga ya es el límite, el tiempo por paso crece en proporción y la GPU sigue esperando. Es el último paso de la figura anterior.", "Correcto. Los huecos alineados con la espera del lote señalan los datos. La prueba de que la carga va a dejar de limitar es medirla sola: si el DataLoader sin modelo entrega lotes más deprisa que lo que tarda el paso de GPU, el entrenamiento pasará a estar limitado por la GPU, y en la traza la espera desaparecerá.", "Acelerar la GPU reduce solo el 35 % del tiempo en que trabaja; por Amdahl, aunque fuera infinitamente rápida, el paso no bajaría del 65 % del actual. Y la GPU pasaría aún más tiempo parada.", "Ese es el remedio de la sobrecarga, cuyo síntoma son kernels diminutos con la CPU lanzando sin parar. Aquí la CPU no está lanzando: está esperando datos."]} explanation="El diagnóstico sale de qué coincide con los huecos de la GPU, y la confirmación, de una medida que aísla la etapa sospechosa: el DataLoader sin modelo para los datos, duplicar el lote para la sobrecarga, el ancho de banda o los FLOP/s conseguidos para los regímenes de GPU." />
+
+## Caso completo: perfilar el bucle y ganar un factor medible
+
+Volvamos al bucle perfilado con `torch.profiler`. La traza decía: GPU ocupada menos del 5 % del paso, unos 40 kernels de pocos microsegundos por paso, la carga de datos en una fracción del paso y tres sincronizaciones. El diagnóstico es **sobrecarga**, con una contribución menor de los **datos**. Aplicamos los remedios uno a uno y medimos cada versión con `torch.utils.benchmark`, en ejemplos por segundo, con la mediana y el IQR de los pasos.
+
+Los remedios son tres, en el orden en que la traza los sugiere. Para los datos, como el conjunto entero cabe en la GPU, lo movemos allí una vez y hacemos el «aumento» por lotes en la propia GPU (si no cupiera, el remedio serían más trabajadores y `pin_memory`). Después quitamos el `.item()` de cada paso, acumulando la pérdida en la GPU. Y para la sobrecarga, la herramienta más directa: grabar el paso entero (forward, backward y optimizador) como un **CUDA graph**, de modo que cada paso sea una sola llamada que lanza todos sus kernels de golpe, sin pasar por Python ni por el despachador. Los CUDA graphs exigen formas y direcciones de memoria fijas y que no haya sincronizaciones dentro, por eso las entradas se copian en tensores estáticos y el optimizador se crea con `capturable=True`; los verás a fondo con los <Ref to="m00.compile-modes-cuda-graphs">modos de compilación y CUDA graphs</Ref>, porque es lo que hace `torch.compile(mode="reduce-overhead")` por ti.
+
+```python run runtime=local title="Tres remedios, cada uno medido"
+from torch.utils import benchmark
+
+class LotesEnGPU:
+    """Remedio para los datos: el dataset entero vive en la GPU y el «aumento» se hace allí, por lotes."""
+    def __init__(self, ds):
+        self.X = torch.from_numpy(ds.X).to(dev)
+        self.y = torch.from_numpy(ds.y).to(dev)
+    def __call__(self, lote):
+        while True:
+            orden = torch.randperm(len(self.X), device=dev)
+            for i in range(0, len(orden) - lote + 1, lote):
+                idx = orden[i:i + lote]
+                yield self.X[idx] + 0.01 * torch.randn(lote, D, device=dev), self.y[idx]
+lotes_gpu = LotesEnGPU(datos)
+
+def bucle_mejorado(modelo, opt, pasos, lote=64, item=True):
+    acumulada, registro = torch.zeros((), device=dev), []
+    lotes = lotes_gpu(lote)
+    for _ in range(pasos):
+        x, y = next(lotes)
+        perdida = perdida_fn(modelo(x), y)
+        opt.zero_grad(set_to_none=True)
+        perdida.backward()
+        opt.step()
+        if item:
+            registro.append(perdida.item())
+        else:
+            acumulada += perdida.detach()            # se queda en la GPU; se lee una vez al final
+    return registro if item else [acumulada.item() / pasos]
+
+class PasoGrafo:
+    """Remedio para la sobrecarga: el paso entero (forward, backward y optimizador) grabado como un CUDA graph."""
+    def __init__(self, modelo, opt, lote):
+        self.x = torch.zeros(lote, D, device=dev)             # entradas estáticas: el grafo lee siempre de aquí
+        self.y = torch.zeros(lote, dtype=torch.long, device=dev)
+        lateral = torch.cuda.Stream()
+        lateral.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(lateral):                      # calentamiento fuera del grafo, como pide la documentación
+            for _ in range(3):
+                opt.zero_grad(set_to_none=True)
+                perdida_fn(modelo(self.x), self.y).backward()
+                opt.step()
+        torch.cuda.current_stream().wait_stream(lateral)
+        opt.zero_grad(set_to_none=True)
+        self.grafo = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.grafo):
+            self.perdida = perdida_fn(modelo(self.x), self.y)
+            self.perdida.backward()
+            opt.step()
+    def __call__(self, x, y):
+        self.x.copy_(x)
+        self.y.copy_(y)
+        self.grafo.replay()                                   # una llamada lanza todos los kernels del paso
+        return self.perdida
+
+grafos = {}
+def bucle_grafo(modelo, opt, pasos, lote=64):
+    if id(opt) not in grafos:
+        grafos[id(opt)] = PasoGrafo(modelo, opt, lote)
+    paso, acumulada, lotes = grafos[id(opt)], torch.zeros((), device=dev), lotes_gpu(lote)
+    for _ in range(pasos):
+        acumulada += paso(*next(lotes)).detach()
+    return [acumulada.item() / pasos]
+
+def modelo_capturable():
+    m, _ = nuevo_modelo()
+    return m, torch.optim.AdamW(m.parameters(), lr=1e-3, capturable=True)
+
+def rendimiento(nombre, bucle, lote=64, crear=nuevo_modelo, pasos=20, **kw):
+    modelo, opt = crear()
+    bucle(modelo, opt, 3, lote=lote, **kw)              # calentamiento (y captura del grafo)
+    m = benchmark.Timer(stmt="bucle(modelo, opt, pasos, lote=lote, **kw)",
+                        globals=dict(bucle=bucle, modelo=modelo, opt=opt, pasos=pasos, lote=lote, kw=kw)).blocked_autorange(min_run_time=1.0)
+    q1, q3 = np.quantile(m.times, [0.25, 0.75])
+    print(f"{nombre:28s} paso {m.median / pasos * 1e3:6.2f} ms (IQR {(q3 - q1) / pasos * 1e3:4.2f})  "
+          f"{lote * pasos / m.median:9.0f} ejemplos/s")
+    return lote * pasos / m.median
+
+base = rendimiento("0. base", bucle_base)
+r1 = rendimiento("1. datos en la GPU", bucle_mejorado)
+r2 = rendimiento("2. + sin .item() por paso", bucle_mejorado, item=False)
+r3 = rendimiento("3. + CUDA graph del paso", bucle_grafo, crear=modelo_capturable)
+r4 = rendimiento("4. + lote 512", bucle_grafo, lote=512, crear=modelo_capturable)
+print("aceleración en ejemplos/s: " + "  ".join(f"{r / base:.1f}x" for r in (r1, r2, r3, r4)))
+```
+
+Las cifras exactas cambian de una ejecución a otra (fíjate en el IQR, y en que este portátil no es una máquina de benchmarks), pero el patrón es estable y es el que predijo el diagnóstico:
+
+1. **Los datos en la GPU** ganan del orden de un 20 a un 70 %: lo que costaba la carga en serie, que era una fracción del paso.
+2. **Quitar el `.item()`** gana poco o nada, dentro del ruido, por la misma razón que en el interactivo: con la GPU ociosa, sincronizar no cuesta.
+3. **El CUDA graph** divide el tiempo por paso por un factor de siete a diez: elimina casi toda la sobrecarga de Python y de lanzamiento, que era la mayor parte del paso.
+4. **Con el grafo, un lote ocho veces mayor** cuesta menos del doble por paso, porque la GPU seguía teniendo hueco: en ejemplos por segundo, varias decenas de veces la base.
+
+Cada mejora se justifica con una medida antes y después, y el informe honesto de una aceleración incluye la variabilidad: «de unos 13 000 a unos 700 000 ejemplos por segundo, mediana de los bloques de 20 pasos medidos durante 1 s por versión, IQR entre el 5 y el 20 % de la mediana» se puede reproducir y discutir; «50 veces más rápido» no.
+
+<Warning title="Rendimiento no es lo mismo que progreso">
+Cambiar el tamaño del lote cambia el problema de optimización: con lote 512 hay ocho veces menos pasos por época, el ruido del gradiente es menor y la tasa de aprendizaje adecuada es otra. Los ejemplos por segundo miden el hardware, no el aprendizaje. La métrica que importa al final es el tiempo hasta una pérdida o una precisión dada, con la tasa de aprendizaje reajustada; los remedios 1 a 3, en cambio, no cambian las matemáticas del entrenamiento.
+</Warning>
+
+## Errores típicos
+
+<Warning title="Optimizar sin perfilar, o perfilar un juguete">
+La intuición sobre dónde se va el tiempo falla de forma sistemática, sobre todo con NumPy y PyTorch, donde una línea puede costar un microsegundo o un segundo. Y perfilar una ejecución que no representa la real (diez ejemplos en lugar de diez mil, un modelo diminuto, la primera época con el disco frío) produce un perfil exacto de otro programa. Perfila con tamaños, datos y hardware de verdad, o con una reducción que conserve las proporciones.
+</Warning>
+
+<Warning title="Medir una vez, o resumir con la media">
+Una medida suelta lleva dentro el calentamiento, el ruido y cualquier atípico. Repite, descarta el calentamiento, intercala las versiones y resume con la mediana y el IQR. Si dos versiones difieren en menos de lo que varía cada una entre sesiones, no has demostrado nada.
+</Warning>
+
+<Warning title="Fiarse de cProfile en funciones pequeñas y muy llamadas">
+Su sobrecarga por llamada las infla, a veces varias veces. Divide `tottime` entre `ncalls`: si salen pocos microsegundos, confirma con py-spy o con un benchmark de la función aislada.
+</Warning>
+
+<Warning title="Medir código de GPU sin sincronizar, o con el calentamiento dentro">
+Un reloj de pared alrededor de una operación de CUDA mide cuánto tarda en encolarse. La primera llamada incluye además la inicialización de cuBLAS o cuDNN, y con `torch.backends.cudnn.benchmark = True` o `torch.compile`, la búsqueda de algoritmos o la compilación. Usa `torch.utils.benchmark` o eventos CUDA, y calienta. Para cazar sincronizaciones escondidas en un bucle, `torch.cuda.set_sync_debug_mode("warn")` avisa de cada operación que sincroniza.
+</Warning>
+
+<Warning title="Dejar el perfilador encendido durante todo el entrenamiento">
+`torch.profiler` sin `schedule` registra cada paso: la traza crece sin límite, el entrenamiento se ralentiza y Perfetto no puede abrir el resultado. Usa `schedule(wait, warmup, active)` con unos pocos pasos activos, lejos del arranque, y `repeat` si necesitas varias ventanas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="amdahl" title="Acelerar el 70 %" difficulty={1} question="El 70 % del tiempo de un programa se pasa en una función, y consigues acelerarla 10 veces sin tocar el resto. ¿Cuál es la aceleración total del programa?" answer={2.7027027027} rtol={2e-3} hints={["Normaliza el tiempo original a 1 y calcula el nuevo: la parte no acelerada no cambia.", String.raw`$S = 1/((1 - p) + p/s)$ con $p = 0.7$ y $s = 10$.`]} solution="El tiempo nuevo es $(1 - 0.7) + 0.7/10 = 0.3 + 0.07 = 0.37$, así que la aceleración es $1/0.37 \approx 2.70$. Aunque la función pasara a costar cero, el programa no bajaría de $0.3$ y la aceleración no superaría $1/0.3 \approx 3.33$: el 30 % que no tocaste ya es el 81 % del programa nuevo." commonMistakes={{ "7": String.raw`Has multiplicado la fracción por el factor ($0.7 \cdot 10$). La aceleración es el cociente entre el tiempo viejo y el nuevo.`, "10": "Esa es la aceleración de la función, no la del programa: el 30 % restante no se ha movido.", "3.3333333333": String.raw`Ese es el límite con $s \to \infty$. Con $s = 10$ la función aún cuesta $0.07$.`, "0.37": "Ese es el tiempo nuevo relativo al viejo; la aceleración es su inverso." }} />
+
+<NumericExercise id="repeticiones-mediana" title="¿Cuántas repeticiones?" difficulty={2} question="Las medidas de dos versiones tienen un ruido gaussiano con coeficiente de variación del 3 %. Comparas sus medianas y quieres que, con probabilidad 0.95, el error de la mejora estimada sea menor que 2 puntos porcentuales. Con la aproximación de la lección, ¿cuál es el menor número de repeticiones por versión?" answer={28} rtol={1e-6} hints={[String.raw`$\operatorname{sd}(\hat\delta) \approx \sqrt{2}\,\kappa\,c/\sqrt{n}$, con $\kappa = \sqrt{\pi/2}$ para la mediana.`, String.raw`Impón $1.96\operatorname{sd}(\hat\delta) \le 0.02$ y despeja $n$; redondea hacia arriba.`]} solution="$n \ge 2\,(1.96\cdot\sqrt{\pi/2}\cdot 0.03/0.02)^2 = 2\cdot(2.4565\cdot 1.5)^2 = 2\cdot 13.58 = 27.15$, así que hacen falta 28 repeticiones por versión. Con la media bastarían $2\,(1.96\cdot 1.5)^2 = 17.3$, es decir, 18, pero solo si no hay ni un atípico. Reducir el ruido al 1.5 % dividiría las dos cifras por cuatro." commonMistakes={{ "14": "Te falta el factor 2: la mejora compara dos estimaciones, y sus varianzas se suman.", "18": String.raw`Ese es el número para la media. La mediana necesita $\pi/2$ veces más medidas con ruido gaussiano.`, "27": "$27.15$ se redondea hacia arriba: con 27 el error típico todavía es algo mayor que el pedido." }} />
+
+<NumericExercise id="muestras-pyspy" title="¿Cuánto tiempo hay que muestrear?" difficulty={2} question="Perfilas con py-spy a 100 muestras por segundo una función que ocupa en torno al 20 % del tiempo. ¿Cuántos segundos de programa hay que muestrear para que el error típico de su fracción estimada sea de 1 punto porcentual?" answer={16} rtol={1e-6} hints={[String.raw`El error típico es $\sqrt{p(1 - p)/N}$, con $N$ el número de muestras.`, "Despeja $N$ y divide entre la frecuencia."]} solution="$\sqrt{0.2\cdot 0.8/N} = 0.01$ da $N = 0.16/10^{-4} = 1600$ muestras, que a 100 Hz son 16 segundos. Para una función del 50 % harían falta 2500 muestras (25 s), el peor caso; y para bajar a medio punto, cuatro veces más." commonMistakes={{ "1600": "Ese es el número de muestras; la pregunta pide segundos a 100 muestras por segundo.", "0.4": String.raw`Has usado el error típico sin elevar al cuadrado: $N = p(1 - p)/\text{se}^2$, no $\sqrt{p(1 - p)}/\text{se}$, que da 40 muestras.`, "25": "Ese es el peor caso, con $p = 0.5$. Con $p = 0.2$ la varianza $p(1 - p)$ es menor." }} />
+
+<NumericExercise id="temporales" title="Contar temporales" difficulty={2} question="Con `x` un array de $n$ float64 y sin reutilización de temporales, ¿cuántos arrays de $n$ float64, como máximo, están vivos a la vez (sin contar `x`) al evaluar `np.exp(-x**2) * np.sin(3 * x) + x`?" answer={3} rtol={1e-6} hints={["Python evalúa de izquierda a derecha: primero todo `np.exp(-x**2)`, después `np.sin(3 * x)` con el anterior vivo.", "Aplica la recurrencia de los temporales de una expresión: en el producto conviven los dos operandos y el resultado."]} solution="`x**2` crea un temporal; `-` crea otro mientras vive el primero ($r = 2$) y libera el primero; `np.exp` igual ($r = 2$, queda 1). Mientras vive ese resultado se evalúa `np.sin(3 * x)`, que necesita 2 a la vez: $1 + 2 = 3$. El producto tiene vivos sus dos operandos y su resultado: $1 + 1 + 1 = 3$. La suma con `x` necesita el producto y su resultado: 2. El pico son 3 arrays, 24 MB por cada millón de elementos. Con `y = x**2; np.negative(y, out=y); np.exp(y, out=y); z = 3 * x; np.sin(z, out=z); y *= z; y += x` serían 2." commonMistakes={{ "6": "Has contado todas las operaciones como si ningún temporal se liberara. Cada uno muere en cuanto lo consume su operación.", "2": "Te falta el momento del producto (o el de `np.sin` con el primer factor vivo): ahí conviven tres arrays.", "4": "En ningún momento hay cuatro: el temporal de `x**2` ya se ha liberado cuando se evalúa el segundo factor." }} />
+
+<Quiz id="regimen-lote" title="Duplicar el lote" difficulty={2} question="En un entrenamiento en GPU, pasar el lote de 64 a 128 cambia el tiempo por paso de 4.0 ms a 4.1 ms, y el perfilador da una ocupación de la GPU del 8 %. ¿En qué régimen está el paso?" options={["Limitado por el cómputo.", "Limitado por el ancho de banda de memoria.", "Limitado por la sobrecarga de Python y de los lanzamientos.", "Limitado por los datos."]} answer={2} optionNotes={["Si lo estuviera, duplicar el trabajo duplicaría casi el tiempo, y la GPU estaría ocupada casi todo el paso. Con un 8 % de ocupación, los núcleos están casi siempre parados.", "El régimen de memoria también exige una GPU ocupada: los kernels elementwise duplicarían su duración con el doble de datos.", "Correcto. El tiempo por paso no depende del trabajo, que se ha duplicado: lo fija algo que no escala con el lote, el número de operaciones que Python tiene que despachar y lanzar. Por eso un lote mayor sale casi gratis, y la fusión, los CUDA graphs o un optimizador fused son los remedios.", "Con datos como límite, duplicar el lote duplicaría el tiempo de carga y el paso crecería en proporción. Aquí crece un 2.5 %."]} explanation="Cambiar una variable y ver cómo responde el tiempo es la forma más barata de clasificar un paso: un tiempo que no se mueve con el trabajo es sobrecarga; uno que crece con él es GPU (memoria o cómputo, según la intensidad) o datos (según dónde estén los huecos)." />
+
+<CodeExercise id="decorador-benchmark" title="Un decorador de benchmark" difficulty={2} prompt="Implementa `benchmark(calentamiento, tiempo_min, reps_min, reps_max, reloj)`, una fábrica de decoradores. La función decorada, al llamarla con unos argumentos, ejecuta la original `calentamiento` veces sin medir y después la mide llamada a llamada con `reloj` (por defecto `time.perf_counter`), repitiendo hasta que se cumplan a la vez **al menos `reps_min` repeticiones y al menos `tiempo_min` segundos medidos en total**, sin pasar nunca de `reps_max`. Devuelve un diccionario con `mediana`, `iqr` (cuantil 0.75 menos cuantil 0.25, con la interpolación lineal de `np.quantile`), `n` y `tiempos` (la lista de tiempos medidos). Usa `functools.wraps`. Los tests usan un reloj falso para no depender de la máquina." starter={`import functools, time
+import numpy as np
+
+def benchmark(calentamiento=2, tiempo_min=0.05, reps_min=5, reps_max=10_000, reloj=time.perf_counter):
+    def decorador(f):
+        def medir(*args, **kwargs):
+            # tu código: calentamiento sin medir, repeticiones adaptativas, mediana e IQR
+            t0 = reloj()
+            f(*args, **kwargs)
+            dt = reloj() - t0
+            return {"mediana": dt, "iqr": 0.0, "n": 1, "tiempos": [dt]}
+        return medir
+    return decorador`} tests={`import numpy as np
+
+class _Reloj:
+    def __init__(self):
+        self.t = 0.0
+    def __call__(self):
+        return self.t
+
+def _funcion(duraciones):
+    reloj, llamadas = _Reloj(), []
+    def f(*args, **kwargs):
+        reloj.t += duraciones(len(llamadas))
+        llamadas.append((args, kwargs))
+        return 42
+    return reloj, f, llamadas
+
+def test_calentamiento():
+    "El calentamiento se ejecuta pero no se mide"
+    reloj, f, llamadas = _funcion(lambda k: 1.0 if k < 2 else 0.125)
+    r = benchmark(calentamiento=2, tiempo_min=0.5, reps_min=3, reloj=reloj)(f)()
+    assert r["mediana"] == 0.125, f"la mediana debería ser 0.125 (sin el calentamiento), es {r['mediana']}"
+    assert len(llamadas) == 2 + r["n"], f"{len(llamadas)} llamadas en total para {r['n']} medidas y 2 de calentamiento"
+
+def test_adaptativo():
+    "Repite hasta acumular tiempo_min y al menos reps_min"
+    reloj, f, _ = _funcion(lambda k: 0.0625)
+    r = benchmark(calentamiento=0, tiempo_min=1.0, reps_min=3, reloj=reloj)(f)()
+    assert r["n"] == 16, f"con llamadas de 0.0625 s y tiempo_min = 1 hacen falta 16 medidas, no {r['n']}"
+    reloj, f, _ = _funcion(lambda k: 0.5)
+    r = benchmark(calentamiento=0, tiempo_min=1.0, reps_min=5, reloj=reloj)(f)()
+    assert r["n"] == 5, f"aunque el tiempo ya basta, reps_min = 5 obliga a 5 medidas, no {r['n']}"
+
+def test_maximo():
+    "Nunca pasa de reps_max"
+    reloj, f, _ = _funcion(lambda k: 0.001)
+    r = benchmark(calentamiento=0, tiempo_min=100.0, reps_min=1, reps_max=50, reloj=reloj)(f)()
+    assert r["n"] == 50 and len(r["tiempos"]) == 50, f"reps_max = 50, pero n = {r['n']}"
+
+def test_estadisticos():
+    "Mediana e IQR robustos frente a un atípico"
+    ds = [0.25, 0.125, 0.5, 0.125, 8.0, 0.25, 0.125, 0.25]
+    reloj, f, _ = _funcion(lambda k: ds[k])
+    r = benchmark(calentamiento=0, tiempo_min=0.0, reps_min=8, reloj=reloj)(f)()
+    q1, q2, q3 = np.quantile(ds, [0.25, 0.5, 0.75])
+    assert sorted(r["tiempos"]) == sorted(ds), f"tiempos medidos: {r['tiempos']}"
+    assert abs(r["mediana"] - q2) < 1e-12, f"mediana {r['mediana']}, esperaba {q2}"
+    assert abs(r["iqr"] - (q3 - q1)) < 1e-12, f"IQR {r['iqr']}, esperaba {q3 - q1}"
+
+def test_argumentos_y_nombre():
+    "Pasa los argumentos y conserva el nombre de la función"
+    reloj, f, llamadas = _funcion(lambda k: 0.125)
+    def suma(a, b=0):
+        return f(a, b=b)
+    medida = benchmark(calentamiento=1, tiempo_min=0.0, reps_min=2, reloj=reloj)(suma)
+    medida(3, b=4)
+    assert medida.__name__ == "suma", "usa functools.wraps"
+    assert all(c == ((3,), {"b": 4}) for c in llamadas), f"argumentos recibidos: {llamadas[:2]}"
+`} solution={`import functools, time
+import numpy as np
+
+def benchmark(calentamiento=2, tiempo_min=0.05, reps_min=5, reps_max=10_000, reloj=time.perf_counter):
+    def decorador(f):
+        @functools.wraps(f)
+        def medir(*args, **kwargs):
+            for _ in range(calentamiento):
+                f(*args, **kwargs)
+            tiempos, total = [], 0.0
+            while (len(tiempos) < reps_min or total < tiempo_min) and len(tiempos) < reps_max:
+                t0 = reloj()
+                f(*args, **kwargs)
+                dt = reloj() - t0
+                tiempos.append(dt)
+                total += dt
+            q1, q2, q3 = np.quantile(tiempos, [0.25, 0.5, 0.75])
+            return {"mediana": float(q2), "iqr": float(q3 - q1), "n": len(tiempos), "tiempos": tiempos}
+        return medir
+    return decorador`} hints={["La condición para seguir midiendo es: faltan repeticiones o falta tiempo, y no se ha llegado al máximo.", "Mide cada llamada por separado con `reloj()` antes y después; el calentamiento va antes del bucle y no se guarda.", "`np.quantile(tiempos, [0.25, 0.5, 0.75])` da los tres cuantiles de una vez."]} />
+
+<CodeExercise id="tres-ineficiencias" title="Tres ineficiencias plantadas" difficulty={3} runtime="local" prompt="`confianza_media(X, W, b)` calcula, para cada fila de `X` (en la GPU), la probabilidad máxima de `softmax(X @ W + b)` y devuelve su media como un tensor escalar en el dispositivo de `X`. El código inicial es correcto pero tiene tres ineficiencias típicas: un bucle de Python sobre las filas, una copia de ida y vuelta a la CPU en cada iteración y una sincronización (`.item()`) en cada iteración. Encuéntralas (puedes perfilarlo con `torch.profiler` o con `torch.cuda.set_sync_debug_mode('warn')`) y elimínalas. Los tests comprueban el resultado, que la función no sincronice nunca con la CPU y que sea al menos 20 veces más rápida que la original." starter={`import torch
+
+def confianza_media(X, W, b):
+    """Media sobre las filas de X de la probabilidad máxima de softmax(X W + b), como tensor escalar en X.device."""
+    probs = []
+    for i in range(X.shape[0]):
+        x = torch.tensor(X[i].cpu().numpy())
+        z = x.to(X.device) @ W + b
+        probs.append(torch.softmax(z, dim=0).max().item())
+    return torch.tensor(sum(probs) / len(probs), device=X.device)`} tests={`import time
+import torch
+
+_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def _datos(n, d=256, k=10, semilla=0):
+    g = torch.Generator().manual_seed(semilla)
+    X = torch.randn(n, d, generator=g).to(_dev)
+    W = (torch.randn(d, k, generator=g) / d**0.5).to(_dev)
+    b = torch.randn(k, generator=g).to(_dev)
+    return X, W, b
+
+def _original(X, W, b):
+    probs = []
+    for i in range(X.shape[0]):
+        x = torch.tensor(X[i].cpu().numpy())
+        z = x.to(X.device) @ W + b
+        probs.append(torch.softmax(z, dim=0).max().item())
+    return torch.tensor(sum(probs) / len(probs), device=X.device)
+
+def _mediana_s(f, repeticiones=5):
+    f()
+    ts = []
+    for _ in range(repeticiones):
+        if _dev.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        f()
+        if _dev.type == "cuda":
+            torch.cuda.synchronize()
+        ts.append(time.perf_counter() - t0)
+    return sorted(ts)[len(ts) // 2]
+
+def test_resultado():
+    "Devuelve la media correcta como tensor escalar en el dispositivo de X"
+    X, W, b = _datos(64)
+    r = confianza_media(X, W, b)
+    ref = torch.softmax(X.double() @ W.double() + b.double(), dim=1).amax(dim=1).mean()
+    assert isinstance(r, torch.Tensor) and r.dim() == 0, "debe devolver un tensor escalar (dim 0)"
+    assert r.device.type == _dev.type, f"el resultado está en {r.device}, no en {_dev}"
+    assert abs(float(r) - float(ref)) < 1e-5, f"{float(r)} frente a {float(ref)}"
+
+def test_no_sincroniza():
+    "No sincroniza con la CPU (ni .item(), ni .cpu(), ni copias a la CPU)"
+    if _dev.type != "cuda":
+        return
+    X, W, b = _datos(256)
+    torch.cuda.synchronize()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        confianza_media(X, W, b)
+    except RuntimeError as e:
+        raise AssertionError(f"la función sincroniza: {str(e)[:120]}")
+    finally:
+        torch.cuda.set_sync_debug_mode(0)
+    torch.cuda.synchronize()
+
+def test_rapida():
+    "Al menos 20 veces más rápida que la original con 2000 filas"
+    X, W, b = _datos(2000)
+    lenta = _mediana_s(lambda: _original(X, W, b), repeticiones=3)
+    rapida = _mediana_s(lambda: confianza_media(X, W, b))
+    assert lenta / rapida >= 20, f"solo {lenta / rapida:.1f} veces más rápida ({rapida * 1e3:.2f} ms frente a {lenta * 1e3:.1f} ms)"
+`} solution={`import torch
+
+def confianza_media(X, W, b):
+    """Media sobre las filas de X de la probabilidad máxima de softmax(X W + b), como tensor escalar en X.device."""
+    return torch.softmax(X @ W + b, dim=1).amax(dim=1).mean()`} hints={["Las tres ineficiencias están en el cuerpo del bucle: ¿qué línea mueve datos a la CPU, cuál espera a la GPU y por qué hace falta el bucle?", "`X @ W + b` calcula los logits de todas las filas a la vez; `softmax` y `amax` aceptan `dim=1`.", "Si devuelves el resultado de `.mean()` sin convertirlo a número de Python, nunca sincronizas."]} />
+
+## Resumen
+
+<KeyIdea>Medir antes de optimizar: la ganancia posible la fija la fracción del tiempo que se ataca (Amdahl), esa fracción solo se conoce con un perfil fiable, y el remedio correcto depende de qué recurso se agota primero (sobrecarga, ancho de banda, cómputo o datos), algo que se confirma cambiando una variable y volviendo a medir.</KeyIdea>
+
+- Un benchmark fiable calienta y descarta, mide en bloques si el reloj es grueso, repite tantas veces como pide la precisión ($n \propto c^2/\epsilon^2$), intercala las versiones para que la deriva no se convierta en sesgo y resume con mediana e IQR. El mínimo solo es buen estimador si el ruido es puramente aditivo.
+- En GPU, un reloj sin sincronizar mide el encolado. `torch.utils.benchmark` calienta, sincroniza y fija los hilos (uno por defecto en CPU).
+- Los perfiladores deterministas (cProfile, line_profiler) lo ven todo pero añaden un coste por llamada que infla las funciones pequeñas y muy llamadas; los de muestreo (py-spy) apenas perturban y su error es binomial, $\sqrt{p(1 - p)/N}$, pero necesitan ejecuciones largas. El tiempo propio dice qué función es cara; el acumulado, qué subsistema.
+- La memoria pico de una expresión NumPy la fija el número de temporales vivos a la vez, que se calcula con una recurrencia sobre el árbol de la expresión; las operaciones en el sitio, `out=` y el trabajo por bloques la reducen, y en un sistema operativo real también reducen el tiempo. En la GPU, `max_memory_allocated` mide el pico, y en entrenamiento lo dominan las activaciones guardadas para el backward.
+- `torch.profiler` con `schedule` y `record_function` produce una traza de CPU y GPU que se abre en Perfetto. Se buscan huecos en la GPU, kernels diminutos, sincronizaciones y la espera de datos.
+- Con todo solapado, el paso dura $\max(T_{\text{datos}}, T_{\text{CPU}}, T_{\text{GPU}})$; cada sincronización convierte el máximo en suma. Quitar un cuello de botella destapa el siguiente.

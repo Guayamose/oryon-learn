@@ -1,0 +1,1062 @@
+---
+lesson: m00-l13
+status: completa
+---
+
+import AutogradGraphBuilder from '@/widgets/m00/l13/AutogradGraphBuilder';
+import GradAccumulationTrap from '@/widgets/m00/l13/GradAccumulationTrap';
+import GraphScissors from '@/widgets/m00/l13/GraphScissors';
+
+## Motivación: el gradiente que es None, cero o NaN
+
+Tarde o temprano, un entrenamiento que debería aprender no aprende, y al imprimir el gradiente aparece una de estas tres cosas:
+
+```python
+print(modelo.encoder.weight.grad)   # None
+print(modelo.cabeza.weight.grad)    # tensor([[0., 0., ..., 0.]])
+print(perdida.item())               # nan
+```
+
+Las tres tienen causas distintas y cada una se diagnostica con una pieza diferente de autograd. Un `None` significa que ningún camino del grafo une ese parámetro con la pérdida: alguien lo cortó con un `detach`, lo calculó dentro de `torch.no_grad()`, el parámetro no tiene `requires_grad`, o estás mirando un tensor que no es hoja. Un cero significa que el camino existe pero el gradiente que lo recorre se anula: una ReLU muerta, un `clamp` saturado, una máscara. Un NaN significa que alguna derivada local se ha evaluado fuera de su dominio, y autograd la ha propagado sin quejarse hasta las hojas. Hay más síntomas: un `.grad` que crece cada iteración aunque el modelo no cambie, una memoria que sube sin parar mientras solo registras la pérdida, o un `RuntimeError` que habla de «versiones» de un tensor que no recuerdas haber tocado.
+
+Ninguno de esos problemas se resuelve sabiendo la teoría de la diferenciación automática, que estudiarás a fondo en el <Ref to="m09.reverse-mode-ad">modo reverse</Ref>, ni derivando backpropagation a mano, que harás con la <Ref to="m15.backpropagation">backpropagation</Ref> de una red densa. Se resuelven sabiendo qué hace exactamente la herramienta: qué registra durante el forward, qué guarda, en qué orden recorre el registro, dónde escribe el resultado y qué borra al terminar. Esta lección te da ese modelo mental con la precisión suficiente para predecir, antes de ejecutar, qué tensores tendrán `.grad`, cuánto valdrá y qué error saltará. Después lo usarás para cosas que los tutoriales no enseñan: cortar gradientes a propósito (redes objetivo, encoders congelados), calcular gradientes de gradientes (penalizaciones, productos hessiano-vector), transformar funciones con `torch.func` y escribir tus propias funciones diferenciables con un backward analítico verificado.
+
+## El grafo que registra autograd
+
+Recuerda de la lección anterior que un <Ref to="m00.torch-tensor">tensor de PyTorch</Ref> es memoria más metadatos. Autograd añade a esos metadatos tres campos: `requires_grad` (un booleano), `grad_fn` (una referencia al nodo que lo produjo) y `grad` (donde se acumulará su gradiente). Con ellos construye, mientras el programa se ejecuta, un registro de todo lo que hace falta para derivar después.
+
+<Definition title="Grafo de autograd">
+Durante el forward, cada operación diferenciable cuya entrada tenga `requires_grad=True` crea un **nodo** (un objeto `Node`, el `grad_fn` del tensor que devuelve) con dos cosas:
+
+1. Las **aristas** hacia los nodos que produjeron sus entradas, en `grad_fn.next_functions`: una por entrada tensorial, con `None` si esa entrada no requiere gradiente.
+2. Los **tensores guardados** que necesitará su derivada local, en los atributos `_saved_*`.
+
+Las **hojas** son los tensores que no produjo ninguna operación registrada (`is_leaf` es cierto y `grad_fn` es `None`). A cada hoja con `requires_grad=True` le corresponde un nodo especial, `AccumulateGrad`, que es donde terminan las aristas y el que escribe en el `.grad` de esa hoja. Este grafo dirigido y acíclico, que va de la salida a las hojas y se construye de nuevo en cada ejecución, es el <Concept id="m00.autograd-dynamic-graph">grafo dinámico de autograd</Concept> (autograd dynamic graph).
+</Definition>
+
+Dos reglas determinan qué entra en el grafo. La primera es de **propagación**: el resultado de una operación requiere gradiente si y solo si alguna de sus entradas lo requiere (y el registro está activado; veremos cómo desactivarlo). La segunda es de **origen**: solo los tensores que creas tú pueden ser hojas con `requires_grad=True`; los parámetros de un `nn.Module` lo son por construcción, y los datos, por defecto, no. Por eso en `y = (w * x + b).relu().sum()` con `w` y `b` parámetros y `x` un dato, el grafo tiene cuatro nodos de operación y dos `AccumulateGrad`, y la arista de `MulBackward0` hacia `x` es `None`.
+
+Fíjate en la dirección: el grafo de autograd no es el grafo del forward, sino el que se recorrerá hacia atrás. Sus nodos son funciones de backward (`MulBackward0` sabe multiplicar el gradiente que llega por el otro factor) y sus aristas apuntan desde cada resultado hacia sus entradas.
+
+<Figure title="El grafo que construye autograd" interactive caption="Cada caja azul es un nodo del grafo de backward: su nombre de clase, la subexpresión que calcula y el valor del tensor que produjo; la insignia de la esquina cuenta los tensores que guarda (una × cuando ya se han liberado). Abajo están las hojas. Pulsa ▶ desde el principio: el forward crea un nodo por operación y el backward los recorre en el orden del motor de PyTorch, con el gradiente que viaja escrito en cada arista. Prueba «Una hoja usada dos veces»: ¿qué hace `AccumulateGrad` con las dos contribuciones? Quita `requires_grad` a `b` y mira qué desaparece. Al terminar, pulsa «backward otra vez» con y sin `retain_graph`, y «otra iteración» varias veces antes de un `zero_grad()`. Escribe tus propias expresiones: `(w * x).sqrt()` sin `.sum()`, `b.detach() * w` o `torch.sigmoid(u).log().sum()`.">
+  <AutogradGraphBuilder client:visible />
+</Figure>
+
+Tres observaciones de la figura que conviene fijar. Primera: el nombre de cada nodo es el de la operación seguida de `Backward` y un número de variante (`RsubBackward1` es `1 - w`, la resta con el número delante), y lo que guarda depende de quién requiere gradiente: `MulBackward0` en `w * x` guarda solo `x` (`_saved_other`), porque para derivar respecto a `w` hace falta el otro factor y nadie pide la derivada respecto a `x`. Segunda: `ReluBackward0`, `ExpBackward0` y `TanhBackward0` guardan su **salida**, no su entrada, porque la derivada se expresa con ella ($\tanh' = 1 - \tanh^2$, $\exp' = \exp$); es un detalle que importará con las operaciones in-place. Tercera: con salida no escalar, `backward()` sin argumentos falla, y con ninguna hoja que requiera gradiente también; los dos errores son los de PyTorch, palabra por palabra.
+
+### El grafo desde el código
+
+Todo lo que dibuja la figura es accesible desde Python. Esta celda recorre el grafo de la neurona ReLU siguiendo `next_functions` e imprime qué guarda cada nodo:
+
+```python run runtime=local title="Recorrer el grafo de una expresión"
+import torch
+
+x = torch.tensor([1.0, -2.0, 3.0])
+w = torch.tensor(2.0, requires_grad=True)
+b = torch.tensor(-1.0, requires_grad=True)
+y = (w * x + b).relu().sum()
+
+def recorrer(fn, nivel=0):
+    """Imprime el grafo de backward desde fn siguiendo next_functions."""
+    if fn is None:
+        print("    " * nivel + "None")
+        return
+    # dir() lista los atributos posibles; solo algunos están rellenos
+    guardados = [a for a in dir(fn) if a.startswith("_saved_") and getattr(fn, a) is not None]
+    extra = f"  hoja de forma {tuple(fn.variable.shape)}" if type(fn).__name__ == "AccumulateGrad" else ""
+    print("    " * nivel + type(fn).__name__, guardados or "", extra)
+    for siguiente, _ in fn.next_functions:
+        recorrer(siguiente, nivel + 1)
+
+recorrer(y.grad_fn)
+relu = y.grad_fn.next_functions[0][0]
+acc_w = relu.next_functions[0][0].next_functions[0][0].next_functions[0][0]
+print("\nis_leaf:", w.is_leaf, x.is_leaf, y.is_leaf, "| requires_grad:", w.requires_grad, x.requires_grad, y.requires_grad)
+print("el AccumulateGrad apunta a w:", acc_w.variable is w)
+print("ReluBackward0 guarda su salida:", relu._saved_result)
+y.backward()
+print("w.grad =", w.grad, "  b.grad =", b.grad, "  x.grad =", x.grad)
+try:
+    relu._saved_result
+except RuntimeError as e:
+    print("tras backward:", str(e)[:68], "...")
+```
+
+El último intento de leer `_saved_result` falla con el mismo mensaje que un segundo `backward`: los tensores guardados ya no existen. Volveremos a ello.
+
+### Un grafo nuevo en cada forward
+
+La palabra «dinámico» es literal. PyTorch no compila tu función: ejecuta el código Python línea a línea y cada operación añade su nodo en el momento. El grafo registra el **camino que ha seguido la ejecución**, no el programa. Si hay un `if` o un bucle que depende de los datos, cada llamada produce un grafo distinto, y el backward deriva exactamente la rama que se tomó.
+
+```python run runtime=local title="El grafo depende de los datos"
+import torch
+
+def crecer(x, w, umbral=100.0):
+    """Multiplica por w hasta superar el umbral: el número de operaciones depende de los datos."""
+    y, pasos = x, 0
+    while y.abs() < umbral:
+        y = y * w
+        pasos += 1
+    return y, pasos
+
+def longitud(fn):
+    n = 0
+    while fn is not None and type(fn).__name__ != "AccumulateGrad":
+        n += 1
+        fn = next((f for f, _ in fn.next_functions if f is not None), None)
+    return n
+
+w = torch.tensor(2.0, requires_grad=True)
+for x0 in [1.5, 30.0, 0.01]:
+    y, k = crecer(torch.tensor(x0), w)
+    (g,) = torch.autograd.grad(y, w)
+    print(f"x = {x0:5}: {k:2d} productos, {longitud(y.grad_fn):2d} nodos en el grafo, "
+          f"dy/dw = {g.item():8.1f}  (k x w^(k-1) = {k * x0 * 2.0 ** (k - 1):8.1f})")
+```
+
+Cada entrada genera una cadena de longitud distinta, y en cada caso el gradiente es la derivada de $y = x\,w^k$ con el $k$ que tocó. Ojo con lo que eso significa: autograd deriva la función **a trozos** que define el código, sin ver que $k$ depende de $w$. En los puntos donde $k$ salta, la función real es discontinua y la derivada que devuelve autograd es la de la pieza activa.
+
+<MarginNote label="Define-by-run">El término es de Chainer (2015), que popularizó la idea; PyTorch, publicado a principios de 2017, la adoptó, y el artículo de Paszke y colaboradores de ese año describe su diseño. TensorFlow 1 construía antes un grafo estático y luego lo ejecutaba.</MarginNote>
+
+Este diseño es el que hace a PyTorch cómodo de depurar (un `print` o un punto de ruptura en medio del forward funcionan como en cualquier programa) y es también su coste: el intérprete de Python está en el camino de cada operación. Capturar el grafo una vez para optimizarlo es el trabajo de <Ref to="m00.graph-capture-dynamo">TorchDynamo</Ref>, en la lección sobre `torch.compile`.
+
+## backward: el grafo recorrido al revés
+
+Llamar a `L.backward()` sobre una pérdida escalar pone en marcha el **motor** de autograd. Su trabajo es aplicar la <Ref to="m03.multivariable-chain-rule">regla de la cadena multivariable</Ref> nodo a nodo, desde la salida hacia las hojas. Cada nodo sabe calcular un <Ref to="m03.vector-jacobian-product">producto vector-jacobiano</Ref>: si produjo $\vb{y} = \phi(\vb{a}, \vb{b})$ y le llega $\bar{\vb{y}} = \partial L/\partial\vb{y}$, devuelve
+
+$$
+\bar{\vb{a}} = \bar{\vb{y}}\T\,\frac{\partial\phi}{\partial\vb{a}}, \qquad \bar{\vb{b}} = \bar{\vb{y}}\T\,\frac{\partial\phi}{\partial\vb{b}},
+$$
+
+sin formar nunca los jacobianos. Para `MulBackward0` eso es $\bar{\vb{a}} = \bar{\vb{y}} \odot \vb{b}$; para `SumBackward0`, copiar el escalar que llega en todas las posiciones; para una operación con <Ref to="m00.broadcasting-rules">broadcasting</Ref>, sumar sobre los ejes expandidos (en la figura, el gradiente de `b` es la suma de tres contribuciones).
+
+<Theorem title="Lo que calcula backward">
+Sea $L$ un tensor escalar con `grad_fn`, construido por operaciones diferenciables en los valores en que se evaluaron, y sea $\ell$ una hoja con `requires_grad=True`. Tras `L.backward()`, `ℓ.grad` se incrementa en $\partial L/\partial\ell$ si $\ell$ está conectada a $L$ por aristas del grafo, y no cambia en caso contrario. Más en detalle, el motor ejecuta cada nodo una sola vez, después de que hayan terminado todos los nodos que le envían gradiente, y le pasa la **suma** de lo recibido.
+</Theorem>
+
+<Proof>
+Numera los tensores del grafo en un orden topológico inverso: primero $L$, y cada tensor después de todos los que lo consumen. Afirmamos que, cuando el motor ejecuta el nodo del tensor $\vb{v}$, su buffer de entrada vale $\partial L/\partial\vb{v}$. Para $L$ es cierto, porque el motor arranca con el gradiente 1. Supón que es cierto para todos los tensores anteriores a $\vb{v}$. Cada consumidor $\vb{c}_k = \phi_k(\dots, \vb{v}, \dots)$ es anterior, ya se ejecutó con $\partial L/\partial\vb{c}_k$ en su buffer y envió a $\vb{v}$ el producto $(\partial L/\partial\vb{c}_k)\T\,\partial\phi_k/\partial\vb{v}$. El motor solo ejecuta $\vb{v}$ cuando su contador de dependencias llega a cero, es decir, cuando han llegado todas esas contribuciones, y las suma. Por la regla de la cadena multivariable, como $L$ depende de $\vb{v}$ solo a través de sus consumidores, esa suma es $\partial L/\partial\vb{v}$. En una hoja, el nodo es su `AccumulateGrad`, que suma su buffer a `.grad`. Si $\ell$ no está conectada, ningún camino lleva gradiente hasta ella y su `AccumulateGrad` no se ejecuta.
+</Proof>
+
+El teorema dice tres cosas que se usan a diario. Que el resultado es la derivada **en el punto** en que se ejecutó el forward (por eso un NaN en el forward contamina el backward). Que una hoja usada varias veces recibe la suma de todas sus contribuciones, que es exactamente la regla de la cadena: en la figura, `(w * x).sum() + w ** 2` da `w.grad` $= \sum_i x_i + 2w = 6$. Y que el resultado se **suma** a `.grad`, no lo sustituye. La primera es la explicación del NaN de la motivación. En el ejemplo «Un NaN que se propaga» de la figura, `(w * x).sqrt()` evalúa $\sqrt{-4}$, que es `nan`, y `SqrtBackward0` divide el gradiente entrante por $2\sqrt{-4}$: la componente envenenada llega a `w.grad` sumada con las sanas, y el resultado entero es `nan` aunque solo un elemento de tres esté fuera del dominio. Para localizar la operación culpable en un modelo grande, `torch.autograd.set_detect_anomaly(True)` registra en el forward la pila de llamadas de cada nodo y hace que el backward se detenga en el primero que produce un NaN, señalando la línea del forward que lo creó; es lento, y por eso solo se activa para depurar (lo usarás con el <Ref to="m00.nan-inf-tracing">rastreo de NaN e Inf</Ref>).
+
+El motor de verdad hace además una elección de orden que no cambia los valores pero sí lo que ves en un hook o un perfil: entre los nodos listos, ejecuta antes el de mayor número de secuencia (el más reciente del forward), y los `AccumulateGrad` en cuanto están listos.
+
+### Acumular, liberar, retener
+
+Las reglas que fijan qué pasa con los gradientes y con el grafo forman la <Concept id="m00.backward-semantics">semántica de backward</Concept> (backward semantics):
+
+1. **Acumulación.** `backward` hace `ℓ.grad += ∂L/∂ℓ` en cada hoja. Si `.grad` es `None`, lo crea. Nada lo pone a cero salvo tú: `optimizer.zero_grad()` (que desde PyTorch 2.0 lo vuelve a poner a `None` por defecto) o `p.grad = None`.
+2. **Solo hojas.** Los tensores intermedios no guardan `.grad`; leerlo devuelve `None` y un aviso. Para conservarlo, `t.retain_grad()` antes del backward; para inspeccionarlo sin guardarlo, un hook.
+3. **Liberación.** Al terminar, el motor libera los tensores guardados de cada nodo que ejecutó (por defecto, `retain_graph=False`). Un segundo `backward` por el mismo grafo falla con `Trying to backward through the graph a second time` en cuanto algún nodo del recorrido necesita un tensor guardado, que es lo normal (un grafo de solo sumas y negaciones, que no guarda nada, se puede recorrer otra vez sin queja; la figura lo reproduce con `(w + b).sum()`). Con `retain_graph=True`, los guardados sobreviven y puedes repetir, a cambio de memoria.
+
+La liberación existe porque los tensores guardados son la mayor parte de la memoria de un entrenamiento: son las activaciones de todas las capas, que el forward tiene que conservar hasta que el backward las use. Liberarlas en cuanto se han usado es lo que permite que el pico de memoria esté en el cambio de forward a backward y no crezca con cada iteración (lo cuantificarás con el <Ref to="m09.reverse-mode-memory-cost">coste de memoria del modo reverse</Ref> y con el <Ref to="m00.gpu-memory-budget">presupuesto de memoria</Ref> de la GPU).
+
+```python run runtime=local title="Acumulación, retain_graph y la memoria del logging"
+import torch
+
+w = torch.tensor(1.5, requires_grad=True)
+L = 2 * w ** 2                         # dL/dw = 4w = 6
+for i in range(3):
+    L.backward(retain_graph=True)
+    print(f"backward {i + 1}: w.grad = {w.grad.item()}")
+L.backward()                           # el último puede liberar el grafo
+try:
+    L.backward()
+except RuntimeError as e:
+    print("quinto backward:", str(e)[:58], "...")
+
+# acumulación deliberada: 4 micro-lotes con la pérdida dividida por 4 dan el gradiente del lote
+torch.manual_seed(0)
+X, y = torch.randn(64, 3), torch.randn(64)
+p = torch.zeros(3, requires_grad=True)
+def perdida(xb, yb):
+    return ((xb @ p - yb) ** 2).mean()
+
+perdida(X, y).backward()
+g_lote = p.grad.clone()
+p.grad = None                          # lo mismo que optimizer.zero_grad()
+for xb, yb in zip(X.split(16), y.split(16)):
+    (perdida(xb, yb) / 4).backward()   # cada micro-lote crea y libera su propio grafo
+print("micro-lotes = lote completo:", torch.allclose(p.grad, g_lote), "  error máximo:", (p.grad - g_lote).abs().max().item())
+
+# el error del logging: sumar pérdidas como tensores encadena todos los grafos
+def nodos(t):
+    vistos, pila = set(), [t.grad_fn]
+    while pila:
+        fn = pila.pop()
+        if fn is None or fn in vistos:
+            continue
+        vistos.add(fn)
+        pila.extend(f for f, _ in fn.next_functions)
+    return len(vistos)
+
+total_mal, total_bien = 0.0, 0.0
+for paso in range(100):
+    loss = perdida(X, y)
+    total_mal = total_mal + loss       # tensor: mantiene vivo el grafo de cada paso
+    total_bien += loss.item()          # número de Python: el grafo se libera
+print("nodos que mantiene vivos total_mal:", nodos(total_mal), " | total_bien es", type(total_bien).__name__)
+```
+
+La celda muestra las dos caras de la acumulación. La útil: como el gradiente de una suma es la suma de los gradientes, acumular $k$ micro-lotes con la pérdida dividida por $k$ da exactamente el gradiente del lote completo (salvo redondeo), y así se entrena con lotes efectivos que no caben en la memoria. La peligrosa: `total_mal` es un tensor con un grafo que cuelga de las 100 pérdidas, 501 nodos con sus tensores guardados que nunca se liberan. En un entrenamiento real esa línea es una fuga de memoria que crece con cada paso.
+
+### La trampa de la acumulación
+
+¿Qué le pasa exactamente al entrenamiento si olvidas `zero_grad`? La respuesta es más interesante que «va mal».
+
+<Figure title="El .grad que no se borra" interactive caption="Un único parámetro $w$ ajusta la media de ocho datos, con pérdida $L(w) = \frac{1}{8}\sum_i \frac12 (w - y_i)^2$ y gradiente $w - 3$. La gráfica superior compara la trayectoria de $w$ con el descenso por gradiente correcto (gris); la inferior, el `w.grad` que usa `optimizer.step()` (barras) con el gradiente verdadero en ese punto (círculos). Empieza sin `zero_grad`: el parámetro oscila alrededor de $w^\star = 3$ sin acercarse nunca, y las barras no se parecen a los círculos. Activa `zero_grad`. Pasa a «2 sobre la misma» y quita `retain_graph`. Después, «4 micro-lotes»: con la pérdida dividida por 4 la trayectoria coincide con la gris; sin dividir, el mismo $\eta = 0.6$ diverge. ¿A partir de qué $\eta$ ocurre?">
+  <GradAccumulationTrap client:visible />
+</Figure>
+
+La oscilación de la figura no es un accidente de los números elegidos.
+
+<Theorem title="Sin zero_grad, el descenso por gradiente es un oscilador sin amortiguar">
+Sea $L(w) = \frac{a}{2}(w - w^\star)^2$ con $a > 0$, y sea el bucle `loss.backward(); optimizer.step()` sin `zero_grad`, con SGD de paso $\eta$ y $w_0 \neq w^\star$. Llama $e_t = w_t - w^\star$ y $c = 2 - \eta a$. Entonces, para $t \ge 1$,
+
+$$
+e_{t+1} = c\,e_t - e_{t-1}, \qquad e_1 = (1 - \eta a)\,e_0,
+$$
+
+y la cantidad $E_t = e_t^2 + e_{t-1}^2 - c\,e_t e_{t-1}$ es constante e igual a $\eta a\,e_0^2$. Si $0 < \eta a < 4$, $w_t$ queda acotado pero no converge: $\max(\abs{e_t}, \abs{e_{t-1}}) \ge \sqrt{\eta a/(2 + \abs{c})}\,\abs{e_0}$ para todo $t$. Si $\eta a \ge 4$, diverge.
+</Theorem>
+
+<Proof>
+Sin `zero_grad`, en la iteración $t$ el gradiente acumulado es $S_t = \sum_{s=0}^{t} a\,e_s$ y el paso es $e_{t+1} = e_t - \eta S_t$. En $t = 0$ eso da $e_1 = (1 - \eta a)e_0$. Restando el paso $t - 1$ del paso $t$: $e_{t+1} - e_t = e_t - e_{t-1} - \eta(S_t - S_{t-1}) = e_t - e_{t-1} - \eta a\,e_t$, que reordenado es la recurrencia. Para la invariante, usa la recurrencia en la forma $e_{t+1} - c\,e_t = -e_{t-1}$: $E_{t+1} = e_t^2 + e_{t+1}(e_{t+1} - c\,e_t) = e_t^2 - e_{t+1}e_{t-1}$, y también $E_t = e_t^2 + e_{t-1}(e_{t-1} - c\,e_t) = e_t^2 - e_{t-1}e_{t+1}$. Son iguales. Evaluando en $t = 1$, $E_1 = e_0^2\big((c - 1)^2 + 1 - c(c - 1)\big) = (2 - c)\,e_0^2 = \eta a\,e_0^2$. La forma cuadrática $q(u, v) = u^2 + v^2 - c\,uv$ tiene autovalores $1 \pm c/2$, así que $(1 - \abs{c}/2)(u^2 + v^2) \le q(u, v) \le (1 + \abs{c}/2)(u^2 + v^2) \le (2 + \abs{c})\max(u^2, v^2)$. Si $\abs{c} < 2$, la cota inferior es positiva y, como $q(e_t, e_{t-1}) = \eta a\,e_0^2$ para todo $t$, da $e_t^2 \le \eta a\,e_0^2/(1 - \abs{c}/2)$: la sucesión está acotada. La cota superior da la desigualdad del enunciado, y como $\eta a\,e_0^2 > 0$, el máximo no puede tender a cero. Si $\eta a > 4$, $c < -2$ y la ecuación característica $r^2 - c\,r + 1 = 0$ tiene dos raíces reales negativas de producto 1, $r_+ \in (-1, 0)$ y $r_- < -1$, y $e_t = A\,r_-^t + B\,r_+^t$. El coeficiente $A$ solo se anula si $e_1 = r_+ e_0$, pero $e_1/e_0 = c - 1 < -3 < r_+$; luego $A \neq 0$ y $\abs{e_t} \to \infty$. Con $\eta a = 4$, la raíz doble $-1$ da $e_t = (-1)^t(1 + 2t)\,e_0$, que crece linealmente. En ambos casos $e_t$ no está acotado.
+</Proof>
+
+Con $\eta a = 0.6$ (el estado inicial de la figura), $c = 1.4$ y la oscilación tiene periodo $2\pi/\arccos(0.7) \approx 7.9$ iteraciones. El `.grad` acumulado es un momento con $\beta = 1$: el método del <Ref to="m06.heavy-ball-momentum">momento de Polyak</Ref> amortigua porque multiplica el historial por $\beta < 1$, y sin ese factor no hay disipación. Hay dos lecciones prácticas. Una, que un entrenamiento sin `zero_grad` puede parecer que aprende durante unas iteraciones antes de oscilar, lo que lo hace difícil de detectar. Dos, que llamar a `backward` $k$ veces antes de cada paso, sobre la misma pérdida o sobre $k$ micro-lotes sin dividir, multiplica el paso efectivo por $k$: un $\eta$ estable puede volverse divergente sin que cambies el optimizador.
+
+## Un autograd de bolsillo, desde cero
+
+Nada de lo anterior es magia, y la mejor forma de comprobarlo es escribirlo. La celda siguiente implementa, en NumPy y en unas cien líneas, el mismo diseño que PyTorch: tensores con `requires_grad`, `grad_fn` y contador de versiones; nodos con `next_functions` y tensores guardados; un `AccumulateGrad` compartido por todos los usos de una hoja; y un motor que cuenta dependencias, ejecuta primero el nodo listo de mayor número de secuencia, suma lo que llega a cada nodo y libera lo guardado al terminar. Se ejecuta en el navegador.
+
+```python run title="Autograd en cien líneas"
+import numpy as np
+
+class Tensor:
+    def __init__(self, data, requires_grad=False):
+        self.data = np.asarray(data, dtype=float)
+        self.requires_grad = requires_grad
+        self.grad_fn = None      # el Node que lo creó; None en las hojas
+        self.grad = None
+        self._version = 0        # contador de versiones: sube con cada in-place
+        self._acc = None         # AccumulateGrad de la hoja, compartido por todos sus usos
+
+    @property
+    def is_leaf(self):
+        return self.grad_fn is None
+
+    def add_(self, c):           # operación in-place
+        self.data += c
+        self._version += 1
+        return self
+
+    def __mul__(self, o): return op(MulBackward, self, lift(o))
+    __rmul__ = __mul__
+    def __add__(self, o): return op(AddBackward, self, lift(o))
+    __radd__ = __add__
+    def relu(self): return op(ReluBackward, self)
+    def sum(self): return op(SumBackward, self)
+    def __repr__(self):
+        fn = f", grad_fn=<{type(self.grad_fn).__name__}>" if self.grad_fn else ""
+        return f"tensor({np.round(self.data, 4).tolist()}{fn})"
+
+def lift(o):
+    return o if isinstance(o, Tensor) else Tensor(o)
+
+def unbroadcast(g, shape):
+    """Suma g sobre los ejes que el broadcasting expandió (el sum_to_size de PyTorch)."""
+    while g.ndim > len(shape):
+        g = g.sum(axis=0)
+    for ax, n in enumerate(shape):
+        if n == 1 and g.shape[ax] != 1:
+            g = g.sum(axis=ax, keepdims=True)
+    return g
+
+class Node:
+    contador = 0
+    def __init__(self, inputs, saved=()):
+        self.next_functions = [arista(t) for t in inputs]
+        self.shapes = [t.data.shape for t in inputs]
+        self._saved = [(t, t._version) for t in saved]   # guarda el tensor y su versión
+        self.seq = Node.contador
+        Node.contador += 1
+
+    def saved_tensors(self):
+        if self._saved is None:
+            raise RuntimeError("Trying to backward through the graph a second time")
+        for t, v in self._saved:
+            if t._version != v:
+                raise RuntimeError(f"one of the variables needed for gradient computation has been "
+                                   f"modified by an inplace operation: is at version {t._version}; expected version {v}")
+        return [t.data for t, _ in self._saved]
+
+class AccumulateGrad:
+    seq = float("inf")          # en cuanto está listo, se ejecuta
+    next_functions = []
+    def __init__(self, variable):
+        self.variable = variable
+    def apply(self, g):
+        v = self.variable
+        v.grad = g.copy() if v.grad is None else v.grad + g    # acumula, no sobrescribe
+        return []
+
+def arista(t):
+    if not t.requires_grad:
+        return None
+    if t.is_leaf:
+        if t._acc is None:
+            t._acc = AccumulateGrad(t)
+        return t._acc
+    return t.grad_fn
+
+class MulBackward(Node):
+    def apply(self, g):
+        a, b = self.saved_tensors()
+        return [unbroadcast(g * b, self.shapes[0]), unbroadcast(g * a, self.shapes[1])]
+
+class AddBackward(Node):
+    def apply(self, g):
+        return [unbroadcast(g, s) for s in self.shapes]
+
+class ReluBackward(Node):
+    def apply(self, g):
+        (r,) = self.saved_tensors()
+        return [g * (r > 0)]
+
+class SumBackward(Node):
+    def apply(self, g):
+        return [np.broadcast_to(g, self.shapes[0]).copy()]
+
+def op(cls, *inputs):
+    a = [t.data for t in inputs]
+    out_data = {MulBackward: lambda: a[0] * a[1], AddBackward: lambda: a[0] + a[1],
+                ReluBackward: lambda: np.maximum(a[0], 0), SumBackward: lambda: a[0].sum()}[cls]()
+    out = Tensor(out_data, requires_grad=any(t.requires_grad for t in inputs))
+    if out.requires_grad:        # solo se registra si alguna entrada requiere gradiente
+        saved = {MulBackward: inputs, ReluBackward: (out,)}.get(cls, ())
+        out.grad_fn = cls(inputs, saved)
+    return out
+
+def backward(y, retain_graph=False):
+    if y.grad_fn is None:
+        raise RuntimeError("element 0 of tensors does not require grad and does not have a grad_fn")
+    if y.data.size != 1:
+        raise RuntimeError("grad can be implicitly created only for scalar outputs")
+    # 1) cuántas aristas llegan a cada nodo alcanzable desde la raíz
+    deps, pila, vistos = {}, [y.grad_fn], set()
+    while pila:
+        n = pila.pop()
+        if n in vistos:
+            continue
+        vistos.add(n)
+        for m in n.next_functions:
+            if m is not None:
+                deps[m] = deps.get(m, 0) + 1
+                pila.append(m)
+    # 2) ejecutar los nodos listos, el de mayor número de secuencia primero
+    buffers, listos, orden = {y.grad_fn: np.ones_like(y.data)}, [y.grad_fn], []
+    while listos:
+        listos.sort(key=lambda n: n.seq)
+        n = listos.pop()
+        g = buffers.pop(n)                 # suma de todo lo que ha llegado a este nodo
+        orden.append(type(n).__name__)
+        for m, gm in zip(n.next_functions, n.apply(g)):
+            if m is None:
+                continue
+            buffers[m] = gm if m not in buffers else buffers[m] + gm
+            deps[m] -= 1
+            if deps[m] == 0:
+                listos.append(m)
+        if not retain_graph and isinstance(n, Node):
+            n._saved = None                # libera los tensores guardados
+    return orden
+
+# 1) el ejemplo de la figura
+x = Tensor([1.0, -2.0, 3.0])
+w = Tensor(2.0, requires_grad=True)
+b = Tensor(-1.0, requires_grad=True)
+y = (w * x + b).relu().sum()
+print("y =", y)
+print("orden del backward:", backward(y))
+print("w.grad =", w.grad, " b.grad =", b.grad, " x.grad =", x.grad)
+
+# 2) una hoja usada dos veces: el buffer suma antes de AccumulateGrad
+w.grad = None
+y2 = (w * x).sum() + w * w
+print("\norden:", backward(y2), "  w.grad =", w.grad, " (sum(x) + 2w = 6)")
+
+# 3) comprobación contra diferencias centrales
+def f(wv, bv):
+    return np.maximum(wv * x.data + bv, 0).sum()
+h = 1e-6
+print("\ndiferencias finitas:", (f(2 + h, -1) - f(2 - h, -1)) / (2 * h), (f(2, -1 + h) - f(2, -1 - h)) / (2 * h))
+
+# 4) los tres errores clásicos
+for nombre, prueba in [
+    ("segundo backward", lambda: backward(y)),
+    ("salida no escalar", lambda: backward(w * x)),
+    ("nada requiere grad", lambda: backward((x * x).sum())),
+]:
+    try:
+        prueba()
+    except RuntimeError as e:
+        print(f"{nombre:20s} RuntimeError: {e}")
+
+# 5) retain_graph acumula, y un in-place sobre un tensor guardado rompe el backward
+w.grad = None
+y3 = (w * x + b).relu().sum()
+backward(y3, retain_graph=True)
+backward(y3)
+print("\ndos backward con retain_graph: w.grad =", w.grad)
+z = (w * x + b).relu()
+z.add_(1.0)                                # z es el resultado guardado de ReluBackward
+try:
+    backward(z.sum())
+except RuntimeError as e:
+    print("in-place:", e)
+```
+
+Compara el orden que imprime el primer ejemplo con el de la figura: `SumBackward`, `ReluBackward`, `AddBackward`, y entonces el `AccumulateGrad` de `b`, que ya está listo y tiene prioridad máxima, antes que `MulBackward`. En el segundo, el `AccumulateGrad` de `w` recibe tres contribuciones (dos de `w * w` y una del primer producto) y se ejecuta una sola vez, con su suma. Lo que este motor no tiene y PyTorch sí: cientos de derivadas escritas en C++, ejecución en varios hilos y en la GPU, gestión de tensores guardados que son salidas del propio nodo, gradientes de orden superior y todo lo que veremos a partir de aquí.
+
+## Salidas no escalares: backward es un VJP
+
+Si $\vb{y} = f(\vb{x})$ con $\vb{y} \in \R^m$, no hay un único «gradiente»: hay un <Ref to="m03.jacobian-matrix">jacobiano</Ref> $\mat{J} \in \R^{m\times n}$. Lo que el motor sabe hacer es propagar un vector desde la salida, así que `y.backward(gradient=v)` (o `torch.autograd.grad(y, x, grad_outputs=v)`) calcula
+
+$$
+\texttt{x.grad} \mathrel{+}= \vb{v}\T\mat{J}, \qquad \vb{v} \in \R^m,
+$$
+
+el producto vector-jacobiano. Es lo mismo que derivar el escalar $\vb{v}\T\vb{y}$, y por eso con una salida escalar el `gradient` implícito es 1. La consecuencia de coste es inmediata: un backward da **una fila** combinada del jacobiano al precio de un forward, más o menos. Para el jacobiano completo hacen falta $m$ backward, uno por cada vector de la base de $\R^m$. Para una pérdida ($m = 1$) es imbatible; para una función de $\R^{1000}$ en $\R^{1000}$, mil pasadas. El modo forward hace lo contrario, una columna por pasada, y lo verás con `torch.func.jacfwd` y en las <Ref to="m09.jacobian-computation-strategies">estrategias para calcular jacobianos</Ref>.
+
+```python run runtime=local title="El jacobiano fila a fila"
+import torch
+
+def f(x):
+    return torch.stack([x[0] * x[1], torch.sin(x[2]), (x ** 2).sum()])
+
+x = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
+y = f(x)
+
+# el jacobiano fila a fila: un VJP con cada vector de la base
+filas = []
+for i in range(3):
+    e_i = torch.zeros(3)
+    e_i[i] = 1.0
+    (fila,) = torch.autograd.grad(y, x, grad_outputs=e_i, retain_graph=True)
+    filas.append(fila)
+J = torch.stack(filas)
+print("J por filas:\n", J)
+print("igual a autograd.functional.jacobian:", torch.allclose(J, torch.autograd.functional.jacobian(f, x)))
+
+# las tres filas en una sola llamada, vectorizada
+(J_lote,) = torch.autograd.grad(y, x, grad_outputs=torch.eye(3), retain_graph=True, is_grads_batched=True)
+print("con is_grads_batched:", torch.allclose(J_lote, J))
+
+# backward con gradient: x.grad = v^T J
+v = torch.tensor([1.0, 0.5, -1.0])
+y.backward(gradient=v)
+print("x.grad =", x.grad, "   v @ J =", v @ J)
+```
+
+`retain_graph=True` en el bucle es imprescindible: cada VJP recorre el mismo grafo. `is_grads_batched=True` hace las tres pasadas de golpe con `vmap` por debajo, que es lo que `torch.func` generaliza.
+
+## Cortar el grafo
+
+Hasta ahora el problema era conseguir gradientes. Muchas veces el problema es el contrario: hay tensores que **no** deben recibirlos, o cálculos que no deben registrarse. Las herramientas para hacerlo son lo que llamamos <Concept id="m00.graph-cutting">cortar el grafo</Concept> (graph cutting), y cada una corta en un sitio distinto:
+
+| Herramienta | Qué hace | Coste del forward | Uso típico |
+|---|---|---|---|
+| `with torch.no_grad():` | no registra nada de lo que se calcula dentro; los resultados no requieren grad | sin grafo ni tensores guardados | evaluación, objetivos, actualizar parámetros a mano |
+| `with torch.inference_mode():` | como `no_grad`, y además marca los tensores como de inferencia: sin contador de versiones ni metadatos de vistas | el más barato | inferencia pura, cuyos resultados no vuelven a autograd |
+| `t.detach()` | devuelve un tensor que comparte memoria **y contador de versiones** con `t`, sin historia: una hoja nueva sin `requires_grad` | el grafo hasta `t` ya se construyó | cortar un uso concreto de un tensor |
+| `p.requires_grad_(False)` | la hoja deja de requerir gradiente; solo vale para hojas | lo que dependa solo de `p` no se registra | congelar parámetros |
+| `t.data` | acceso a la memoria sin pasar por autograd ni por el contador de versiones | | **no lo uses**: rompe el grafo en silencio |
+
+`torch.set_grad_enabled(flag)` es la versión condicional de `no_grad`, y `torch.enable_grad()` lo reactiva dentro de un bloque `no_grad`. Las diferencias importan en cuanto el grafo tiene dos ramas, que es lo normal.
+
+<Figure title="Tijeras sobre el grafo" interactive caption="Tres grafos escalares con dos ramas cada uno. Pulsa las tijeras de una arista para cortar ese uso con `.detach()`, la pestaña de un bloque para envolverlo en `torch.no_grad()` o un parámetro para quitarle `requires_grad`. Las aristas por las que fluye gradiente se iluminan con el valor que transportan, y el código de abajo es el que corresponde a tus cortes. En «Ajuste fino», corta solo la arista de $h$ a $E$: ¿por qué sigue llegando gradiente a $\theta_e$? En «Objetivo TD», compara el gradiente sin cortes con el semigradiente. En «Actor-crítico», prueba las tres herramientas y descubre cuál deja al actor aprender sin tocar al crítico.">
+  <GraphScissors client:visible />
+</Figure>
+
+Los tres escenarios son patrones que reaparecerán en todo el temario:
+
+- **Ajuste fino.** Con un encoder preentrenado y una cabeza nueva, congelar el encoder (`requires_grad_(False)` en sus parámetros o su forward dentro de `no_grad`) evita calcular y guardar su grafo, que es casi toda la memoria. Un `detach` en la salida del encoder da los mismos gradientes, pero después de haber construido el grafo para nada; y si las características se usan dos veces, como en la figura, un `detach` en un solo uso no basta. Lo verás con las <Ref to="m16.fine-tuning-strategies">estrategias de ajuste fino</Ref>.
+- **Objetivos en TD.** El objetivo $y = r + \gamma\,Q_\theta(s', a')$ depende de los mismos parámetros que la predicción. Derivar a través de él da el gradiente residual; los métodos TD, y DQN, usan el semigradiente, que trata $y$ como constante: se calcula con `no_grad` (o con `detach`) y, en DQN, además con unos parámetros copiados, la <Ref to="m22.target-network">red objetivo</Ref>.
+- **Actor-crítico.** Para actualizar el actor con $-Q_\psi(s, \pi_\phi(s))$, el gradiente tiene que **atravesar** el crítico hasta la acción y llegar a $\phi$. Congelar el crítico con `no_grad` o cortar la acción lo impide; lo correcto es que sus parámetros no requieran gradiente (o, en la práctica, no aplicar su optimizador y borrar su `.grad`).
+
+La regla general: `no_grad` y `requires_grad_(False)` deciden qué se **registra**; `detach` decide por dónde **pasa** el gradiente en un uso concreto. Y lo que no se registra no ocupa memoria.
+
+### In-place y el contador de versiones
+
+Una operación in-place (`add_`, `mul_`, `relu_`, asignaciones como `t[0] = 1`, y las escrituras en vistas que viste en la <Ref to="m00.tensor-view-semantics">semántica de vistas e in-place</Ref>) modifica la memoria de un tensor que el grafo puede haber guardado. Si `ExpBackward0` guardó su salida $\vb{e} = \exp(\vb{w})$ y después alguien hace `e.add_(1)`, el backward multiplicaría por $\exp(\vb{w}) + 1$ en lugar de $\exp(\vb{w})$ y daría un gradiente falso. Para impedirlo, cada tensor lleva un **contador de versiones** (`t._version`) que cualquier in-place incrementa; al guardarlo, el nodo apunta también la versión, y al usarlo en el backward la compara. Si no coincide, el backward falla en lugar de devolver basura.
+
+Tres consecuencias que sorprenden. Una: el error solo salta si el tensor modificado **estaba guardado**. `y = w * 2; y.add_(1)` funciona, porque `MulBackward0` con un número guarda el número, no `y`. Dos: `detach()` comparte el contador con el original, así que modificar in-place la versión separada también rompe el backward; `.data` no lo comparte, y por eso el mismo error pasa en silencio. Tres: actualizar parámetros a mano dentro de `no_grad` (`w -= lr * w.grad`) incrementa su versión, así que un grafo construido antes con `w` guardado ya no puede usarse.
+
+```python run runtime=local title="detach, no_grad, inference_mode y el contador de versiones"
+import torch
+
+w = torch.tensor([0.5, -1.0, 2.0], requires_grad=True)
+
+with torch.no_grad():
+    a = w * 2
+print("no_grad:        requires_grad =", a.requires_grad, " grad_fn =", a.grad_fn)
+d = (w * 2).detach()
+print("detach:         requires_grad =", d.requires_grad, " is_leaf =", d.is_leaf)
+with torch.inference_mode():
+    t = w * 2
+print("inference_mode: requires_grad =", t.requires_grad, " is_inference =", t.is_inference())
+
+# detach comparte memoria y contador de versiones con el original
+e = w.exp()
+e_det = e.detach()
+print("\nmisma memoria:", e_det.data_ptr() == e.data_ptr(), "| versiones:", e._version, e_det._version)
+e_det.mul_(2)
+print("tras e_det.mul_(2):", e._version, e_det._version)
+try:
+    e.sum().backward()
+except RuntimeError as err:
+    print("backward:", str(err)[:96], "...")
+
+# .data no tiene contador de versiones: el mismo error pasa en silencio
+e = w.exp()
+e.data.mul_(2)
+e.sum().backward()
+print("\ncon .data, w.grad =", w.grad, " (correcto: exp(w) =", w.exp().detach(), ")")
+
+# un tensor de inference_mode no puede guardarse para el backward
+q = torch.tensor(0.7, requires_grad=True)
+with torch.inference_mode():
+    y = torch.tensor(1.8)
+((q - y) ** 2).backward()            # la resta no guarda y: funciona
+try:
+    (q * y).backward()               # el producto necesita guardar y
+except RuntimeError as err:
+    print("inference_mode:", str(err)[:52], "...")
+
+# requires_grad_(False) solo vale para hojas
+try:
+    (w * 2).requires_grad_(False)
+except RuntimeError as err:
+    print("no hoja:", str(err)[:64], "...")
+```
+
+El caso de `inference_mode` merece una frase: un objetivo calculado en modo inferencia funciona mientras solo se reste a la predicción, y deja de funcionar el día que alguien lo multiplica por unos pesos de importancia. Para resultados que vuelven a entrar en una pérdida, `no_grad` es la opción robusta.
+
+## Gradientes de gradientes
+
+`backward` escribe en `.grad` y descarta el grafo del propio cálculo del gradiente. A veces el gradiente es un paso intermedio: quieres derivarlo otra vez, o meterlo en una pérdida. Para eso están los <Concept id="m00.higher-order-autograd">gradientes de orden superior y `torch.func`</Concept> (higher-order gradients and torch.func).
+
+La pieza básica es `torch.autograd.grad(outputs, inputs, grad_outputs=None, retain_graph=None, create_graph=False, allow_unused=None)`. Se diferencia de `backward` en tres cosas: **devuelve** los gradientes como una tupla en lugar de acumularlos en `.grad` (no toca el estado de nadie); acepta como `inputs` cualquier tensor del grafo, también los no hoja; y con `create_graph=True`, el propio cálculo del backward se registra, de modo que el gradiente devuelto tiene `grad_fn` y es derivable. Si algún `input` no participa en el grafo, falla salvo con `allow_unused=True`, que devuelve `None` en su lugar.
+
+```python run runtime=local title="create_graph: derivadas segundas, Hv y penalizaciones"
+import torch
+
+# derivada segunda: create_graph=True hace que el gradiente tenga su propio grafo
+x = torch.tensor(2.0, requires_grad=True)
+y = x ** 3
+(g,) = torch.autograd.grad(y, x, create_graph=True)
+(g2,) = torch.autograd.grad(g, x)
+print(f"dy/dx = {g.item()} (grad_fn={type(g.grad_fn).__name__}),  d2y/dx2 = {g2.item()},  x.grad = {x.grad}")
+
+# producto hessiano-vector sin formar el hessiano: H v = grad(grad f · v)
+def f(x):
+    return (x ** 4).sum() / 4 + x[0] * x[1] * x[2]
+
+x = torch.tensor([1.0, -2.0, 0.5], requires_grad=True)
+v = torch.tensor([1.0, 0.0, -1.0])
+(gx,) = torch.autograd.grad(f(x), x, create_graph=True)
+(Hv,) = torch.autograd.grad(gx @ v, x)
+H = torch.autograd.functional.hessian(f, x)
+print("Hv =", Hv, "   H @ v =", H @ v)
+
+# penalización del gradiente: media de ||grad_x D(x)||^2, derivable respecto a los parámetros de D
+torch.manual_seed(0)
+D = torch.nn.Sequential(torch.nn.Linear(2, 16), torch.nn.Tanh(), torch.nn.Linear(16, 1))
+xb = torch.randn(8, 2, requires_grad=True)
+(gx,) = torch.autograd.grad(D(xb).sum(), xb, create_graph=True)
+penal = (gx.norm(dim=1) ** 2).mean()
+penal.backward()
+print(f"penalización = {penal.item():.4f}  |  norma de dP/dW1 = {D[0].weight.grad.norm().item():.4f}")
+```
+
+La segunda parte de la celda usa una identidad que conviene tener demostrada, porque es la base de todos los métodos de segundo orden a gran escala.
+
+<Theorem title="Producto hessiano-vector con dos gradientes">
+Sea $f: \R^n \to \R$ de clase $C^2$ en un entorno de $\vb{x}$, y $\vb{v} \in \R^n$ un vector que no depende de $\vb{x}$. Entonces
+
+$$
+\mat{H}_f(\vb{x})\,\vb{v} = \grad_{\vb{x}}\big(\grad f(\vb{x})\T\vb{v}\big).
+$$
+
+Con autograd en modo reverse, el lado derecho cuesta un número constante de veces lo que cuesta evaluar $f$, independiente de $n$, y memoria $\bigO(n)$ más la del grafo; formar $\mat{H}_f$ cuesta $n$ veces más y $n^2$ números.
+</Theorem>
+
+<Proof>
+Sea $g(\vb{x}) = \grad f(\vb{x})\T\vb{v} = \sum_j \partial_j f(\vb{x})\,v_j$. Como $\vb{v}$ es constante, $\partial_i g = \sum_j \partial_i\partial_j f(\vb{x})\,v_j = (\mat{H}_f\vb{v})_i$, donde se usa que las derivadas segundas existen (y, por ser continuas, el teorema de Schwarz hace $\mat{H}_f$ simétrica, así que el orden de derivación no importa). El coste: el primer `grad` con `create_graph=True` construye un grafo para $\grad f$ de tamaño proporcional al del forward (cada nodo del backward es una operación registrada más), el producto escalar con $\vb{v}$ añade $\bigO(n)$, y el segundo `grad` recorre ese grafo una vez. Cada recorrido cuesta un múltiplo constante del forward, que es la cota del modo reverse que se demuestra en <Ref to="m09.reverse-mode-ad">diferenciación automática en modo reverse</Ref>.
+</Proof>
+
+Este truco, publicado por Pearlmutter en 1994, es lo que permite calcular la curvatura de una red de millones de parámetros sin el hessiano, mediante iteraciones de Lanczos o de la potencia sobre productos <Ref to="m03.hessian-vector-product">hessiano-vector</Ref> (lo usarás para estudiar el <Ref to="m06.hessian-spectrum">espectro del hessiano</Ref> de redes reales). La tercera parte de la celda es una <Ref to="m19.gradient-penalty">penalización del gradiente</Ref>, de la familia de WGAN-GP (que penaliza $(\norm{\grad_{\vb{x}} D} - 1)^2$ en puntos interpolados) y de la penalización R1 (que penaliza $\norm{\grad_{\vb{x}} D}^2$ en los datos reales, como aquí): la pérdida contiene un gradiente respecto a la entrada, y su backward necesita derivarlo respecto a los parámetros. Sin `create_graph=True`, `gx` no tendría grafo y la penalización no movería nada.
+
+## torch.func: autograd como transformación de funciones
+
+`torch.autograd.grad` trabaja sobre tensores que ya tienen historia. `torch.func` (antes functorch) ofrece la vista alternativa, la de JAX: transformaciones que toman una **función** y devuelven otra.
+
+| Transformación | Devuelve | Coste por llamada |
+|---|---|---|
+| `grad(f)` | $\vb{x} \mapsto \grad f(\vb{x})$, para $f$ escalar | un forward y un backward |
+| `jacrev(f)` | el jacobiano, por filas (VJP) | $m$ VJP, vectorizados |
+| `jacfwd(f)` | el jacobiano, por columnas (JVP, <Ref to="m09.forward-mode-ad">modo forward</Ref>) | $n$ JVP, vectorizados |
+| `hessian(f)` | `jacfwd(jacrev(f))` | |
+| `jvp(f, (x,), (v,))`, `vjp(f, x)` | productos sueltos | uno |
+| `vmap(f)` | $f$ aplicada a cada elemento de un lote, sin bucle | una llamada vectorizada |
+| `functional_call(modulo, params, args)` | el módulo como función pura de sus parámetros | |
+
+Se componen: `vmap(grad(perdida))` da gradientes **por ejemplo** (imposibles con un solo `backward` sobre la media, y necesarios en privacidad diferencial o en la estimación del ruido del gradiente), y `jvp(grad(f), (x,), (v,))` da $\mat{H}\vb{v}$ con modo forward sobre reverse, que suele ser más eficiente que reverse sobre reverse. Regla para elegir entre `jacrev` y `jacfwd`: el que haga menos pasadas, es decir, `jacrev` si hay pocas salidas ($m < n$) y `jacfwd` si hay pocas entradas.
+
+```python run runtime=local title="Jacobianos y productos hessiano-vector con torch.func"
+import time
+import torch
+from torch.func import functional_call, grad, jacrev, jacfwd, vmap, jvp
+
+torch.manual_seed(0)
+net = torch.nn.Sequential(torch.nn.Linear(4, 32), torch.nn.Tanh(), torch.nn.Linear(32, 3))
+params = {k: v.detach() for k, v in net.named_parameters()}
+
+# el modelo como función pura de (parámetros, entrada)
+def modelo(p, x):
+    return functional_call(net, p, (x,))
+
+# jacobiano de la salida (3) respecto a la entrada (4), para cada ejemplo de un lote
+X = torch.randn(256, 4)
+J = vmap(jacrev(modelo, argnums=1), in_dims=(None, 0))(params, X)
+print("jacobianos por ejemplo:", tuple(J.shape))
+J0 = torch.autograd.functional.jacobian(lambda x: net(x), X[0])
+print("coincide con el de autograd en el ejemplo 0:", torch.allclose(J[0], J0, atol=1e-6))
+print("jacfwd da lo mismo:", torch.allclose(vmap(jacfwd(modelo, argnums=1), in_dims=(None, 0))(params, X), J, atol=1e-6))
+
+# gradientes por ejemplo, imposibles con un solo backward sobre la media
+y = torch.randn(256, 3)
+def perdida(p, x, t):
+    return ((modelo(p, x) - t) ** 2).sum()
+g_ej = vmap(grad(perdida), in_dims=(None, 0, 0))(params, X, y)
+print("gradiente por ejemplo de la primera capa:", tuple(g_ej["0.weight"].shape))
+
+# producto hessiano-vector frente al hessiano explícito, en una función de n variables
+def f(x):
+    return torch.log(torch.cosh(x)).sum() + 0.5 * (x[1:] * x[:-1]).sum()
+
+def hvp(f, x, v):
+    return jvp(grad(f), (x,), (v,))[1]          # forward sobre reverse: H v
+
+def medir(fn, rep=5):
+    fn()                                         # calentamiento
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); r = fn(); ts.append(time.perf_counter() - t0)
+    return r, 1e3 * sorted(ts)[rep // 2]          # mediana en ms
+
+for n in [500, 2000, 4000]:
+    x, v = torch.randn(n), torch.randn(n)
+    Hv, t_hvp = medir(lambda: hvp(f, x, v))
+    H, t_h = medir(lambda: torch.func.hessian(f)(x), rep=3)
+    print(f"n = {n:4d}: hvp {t_hvp:6.2f} ms | hessiano {t_h:7.1f} ms y {4 * n * n / 2**20:5.1f} MiB "
+          f"| iguales: {torch.allclose(Hv, H @ v, atol=1e-4)}")
+```
+
+En el portátil del laboratorio, el tiempo del producto hessiano-vector apenas cambia entre $n = 500$ y $n = 4000$ (lo domina la sobrecarga de lanzar unas pocas operaciones pequeñas), mientras que el hessiano explícito crece de forma aproximadamente cuadrática en tiempo y exactamente cuadrática en memoria: 61 MiB para $n = 4000$, y 3.6 TiB para una red de un millón de parámetros. El estilo funcional es también la puerta a JAX, donde es el único estilo, y lo retomarás con las <Ref to="m00.jax-function-transformations">transformaciones de funciones en JAX</Ref>.
+
+## Funciones autograd propias
+
+Hay tres razones para escribir tu propio backward: la derivada que obtendría autograd encadenando operaciones es numéricamente mala o cara (log-sum-exp, una norma cerca de cero); la operación no es diferenciable y quieres un gradiente sustituto (el redondeo); o quieres modificar el gradiente que pasa (recortarlo, invertirlo, escalarlo). Las tres se resuelven con una <Concept id="m00.custom-autograd-function">función autograd propia</Concept> (custom autograd function), una subclase de `torch.autograd.Function` con dos métodos estáticos:
+
+- `forward(ctx, *args)` calcula la salida con operaciones normales (dentro de él no se registra nada) y guarda lo que necesite el backward: tensores con `ctx.save_for_backward(...)`, que respeta el contador de versiones y la liberación; números y otros objetos como atributos de `ctx`.
+- `backward(ctx, *grad_outputs)` recibe un gradiente por cada salida y devuelve **uno por cada entrada** de `forward`, con `None` para las que no son tensores o no lo necesitan (`ctx.needs_input_grad` dice cuáles lo piden).
+
+Se usa con `MiFuncion.apply(...)`, nunca instanciándola, y crea un nodo `MiFuncionBackward` en el grafo. Si el backward se escribe con operaciones de torch, es a su vez diferenciable y admite gradientes de orden superior. Para que funcione también con `torch.func`, la documentación pide separar `forward(*args)` de `setup_context(ctx, inputs, output)`; el estilo con `ctx` en `forward` sigue siendo válido para autograd normal.
+
+### gradcheck: comprobar un backward contra diferencias finitas
+
+Un backward escrito a mano puede estar mal de mil maneras silenciosas. `torch.autograd.gradcheck(f, inputs)` lo compara con el jacobiano numérico por <Ref to="m09.finite-differences">diferencias finitas</Ref> centrales: perturba cada componente de la entrada en $\pm\eps$ (por defecto $\eps = 10^{-6}$), y exige que cada entrada del jacobiano analítico, construido con VJPs, cumpla $\abs{J_{\text{num}} - J_{\text{an}}} \le \text{atol} + \text{rtol}\,\abs{J_{\text{num}}}$ con $\text{atol} = 10^{-5}$ y $\text{rtol} = 10^{-3}$. `gradgradcheck` hace lo mismo con el backward del backward.
+
+Esas tolerancias solo tienen sentido en `float64`. El error de una diferencia central tiene dos términos: el de truncamiento, del orden de $\eps^2\abs{f'''}/6 \approx 10^{-12}$, y el de redondeo, del orden de $u\abs{f}/\eps$, donde $u$ es el redondeo unidad. En `float32`, $u \approx 6\cdot 10^{-8}$ y el redondeo da $\approx 0.06\abs{f}$: miles de veces la tolerancia. En `float64`, $u \approx 1.1\cdot 10^{-16}$ y queda en $10^{-10}$. Es el mismo razonamiento de las <Ref to="m00.tolerance-based-assertions">aserciones con tolerancia</Ref>: la tolerancia tiene que estar por encima del error del método de referencia, y en `float32` el método de referencia es peor que lo que quieres comprobar.
+
+```python run runtime=local title="LogSumExp, straight-through y recorte con backward propio"
+import warnings
+import torch
+from torch.autograd import Function, gradcheck, gradgradcheck
+
+class LogSumExp(Function):
+    """log Σ exp(x_i) sobre el último eje, estable, con backward analítico."""
+    @staticmethod
+    def forward(ctx, x):
+        m = x.max(dim=-1, keepdim=True).values
+        out = m.squeeze(-1) + torch.log(torch.exp(x - m).sum(dim=-1))
+        ctx.save_for_backward(x, out)
+        return out
+
+    @staticmethod
+    def backward(ctx, g):
+        x, out = ctx.saved_tensors
+        # d lse / dx = softmax(x); escrito con operaciones de torch, el backward es a su vez derivable
+        return g.unsqueeze(-1) * torch.exp(x - out.unsqueeze(-1))
+
+class RedondeoST(Function):
+    """Redondea en el forward y deja pasar el gradiente intacto (straight-through)."""
+    @staticmethod
+    def forward(ctx, x):
+        return torch.round(x)
+
+    @staticmethod
+    def backward(ctx, g):
+        return g
+
+class RecorteGrad(Function):
+    """Identidad en el forward; recorta el gradiente a [-c, c] en el backward."""
+    @staticmethod
+    def forward(ctx, x, c):
+        ctx.c = c                                   # un número de Python va en ctx, no en save_for_backward
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx, g):
+        return g.clamp(-ctx.c, ctx.c), None         # un gradiente por cada entrada de forward
+
+lse = LogSumExp.apply
+x = torch.tensor([[1000.0, 1000.5, 999.0], [-3.0, 0.0, 2.0]], dtype=torch.float64, requires_grad=True)
+print("lse:", lse(x).detach(), " ingenua:", torch.log(torch.exp(x).sum(-1)).detach())
+print("igual que torch.logsumexp:", torch.allclose(lse(x), torch.logsumexp(x, -1)))
+
+x64 = torch.randn(4, 5, dtype=torch.float64, requires_grad=True)
+print("gradcheck float64:", gradcheck(lse, (x64,)), "| gradgradcheck:", gradgradcheck(lse, (x64,)))
+x32 = x64.detach().float().requires_grad_()
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    print("gradcheck float32:", gradcheck(lse, (x32,), raise_exception=False))
+
+# el straight-through y el recorte NO son el gradiente de su forward: gradcheck tiene que fallar
+z = torch.tensor([-1.4, -0.6, 0.3, 0.7, 1.6], dtype=torch.float64, requires_grad=True)
+print("\nround ST:", RedondeoST.apply(z).detach().tolist())
+RedondeoST.apply(z).sum().backward()
+print("gradiente ST:", z.grad.tolist())
+print("gradcheck del ST (falla, como debe):", gradcheck(RedondeoST.apply, (z,), raise_exception=False))
+
+u = torch.tensor([0.5, -2.0, 3.0], dtype=torch.float64, requires_grad=True)
+(RecorteGrad.apply(u, 1.0) * torch.tensor([0.3, 4.0, -7.0], dtype=torch.float64)).sum().backward()
+print("gradiente recortado:", u.grad.tolist())
+```
+
+La función log-sum-exp aplica el <Ref to="m09.log-sum-exp-trick">truco log-sum-exp</Ref> en el forward y aprovecha que su derivada es la softmax, que se obtiene de la salida sin recalcular nada: guarda `x` y `out` y nada más. La versión ingenua desborda a `inf` con entradas de 1000. Con `gradcheck` pasa en `float64` y falla en `float32` con el mismo código, que es justo la trampa que avisa la tabla de errores. Las otras dos funciones **deben** fallar `gradcheck`, porque su backward no es la derivada de su forward por diseño: el <Ref to="m19.straight-through-estimator">estimador straight-through</Ref> (Bengio, Léonard y Courville, 2013) trata el redondeo como la identidad en el backward, y el recorte limita lo que pasa, en el espíritu del <Ref to="m15.gradient-clipping">recorte de gradientes</Ref>. Para ellas, el test correcto es comprobar el gradiente que defines tú.
+
+<Warning title="ctx y la memoria">
+Guarda tensores con `ctx.save_for_backward`, nunca como `ctx.x = x`: lo primero comprueba versiones, se libera tras el backward y no crea ciclos de referencias; lo segundo mantiene vivo el tensor (y, si es una salida, a veces el grafo entero) y no detecta in-place. Los números de Python y otros objetos pequeños sí van como atributos de `ctx`.
+</Warning>
+
+### Hooks: mirar y tocar el gradiente al pasar
+
+`t.register_hook(fn)` registra una función que el motor llama con el gradiente que llega a `t` cuando lo calcula; si devuelve un tensor, lo sustituye. Es la herramienta para inspeccionar gradientes intermedios sin `retain_grad` (que los guarda todos), para registrar normas por capa o para modificar el gradiente sin escribir una `Function` (un `lambda g: g.clamp(-1, 1)` en una activación). Los hooks sobre módulos, que se apoyan en estos, son de la <Ref to="m00.module-hooks">lección siguiente</Ref>; su uso para instrumentar un entrenamiento, de la de <Ref to="m00.training-instrumentation">depuración</Ref>.
+
+El laboratorio final de esta parte recorre el grafo de una red pequeña, como haría una herramienta de visualización, registra un hook y provoca a propósito los tres errores clásicos:
+
+```python run runtime=local title="Explorar y romper el grafo de una red"
+import warnings
+import torch
+
+torch.manual_seed(0)
+net = torch.nn.Sequential(torch.nn.Linear(3, 4), torch.nn.ReLU(), torch.nn.Linear(4, 1))
+nombres = {p: n for n, p in net.named_parameters()}
+X, y = torch.randn(8, 3), torch.randn(8, 1)
+loss = ((net(X) - y) ** 2).mean()
+
+def grafo(raiz):
+    """Lista de aristas (nodo -> entrada) del grafo de backward, recorrido en anchura."""
+    ids, aristas, cola = {}, [], [raiz]
+    def nombre(fn):
+        if fn not in ids:
+            base = type(fn).__name__
+            if base == "AccumulateGrad":
+                base += f"[{nombres.get(fn.variable, '?')}]"
+            ids[fn] = f"{base}#{len(ids)}"
+        return ids[fn]
+    nombre(raiz)
+    while cola:
+        fn = cola.pop(0)
+        for sig, _ in fn.next_functions:
+            if sig is None:
+                continue
+            nuevo = sig not in ids
+            aristas.append((nombre(fn), nombre(sig)))
+            if nuevo:
+                cola.append(sig)
+    return aristas
+
+for a, b in grafo(loss.grad_fn):
+    print(f"{a:28s} -> {b}")
+
+# hooks: ver (y modificar) el gradiente que llega a un tensor intermedio
+h = net[1](net[0](X))
+h.register_hook(lambda g: print(f"\nhook: gradiente en la salida de la ReLU, norma {g.norm():.4f}"))
+h.retain_grad()
+((net[2](h) - y) ** 2).mean().backward()
+print("h.grad guardado con retain_grad:", tuple(h.grad.shape))
+
+# tres errores clásicos, provocados a propósito
+def prueba(nombre, fn):
+    try:
+        with warnings.catch_warnings(record=True) as avisos:
+            warnings.simplefilter("always")
+            r = fn()
+        aviso = f"  aviso: {str(avisos[0].message)[:60]}..." if avisos else ""
+        print(f"{nombre:22s} sin error, devuelve {r}{aviso}")
+    except RuntimeError as e:
+        print(f"{nombre:22s} RuntimeError: {str(e)[:70]}...")
+
+def inplace():
+    z = torch.sigmoid(net(X))      # SigmoidBackward0 guarda su salida
+    z.mul_(2)                       # la modifica: versión 1
+    z.sum().backward()
+
+def dos_veces():
+    l = net(X).sum()
+    l.backward()
+    l.backward()
+
+def grad_no_hoja():
+    z = net(X)
+    z.sum().backward()
+    return z.grad
+
+prueba("in-place en guardado", inplace)
+prueba("backward dos veces", dos_veces)
+prueba(".grad de un no hoja", grad_no_hoja)
+```
+
+El grafo de la red muestra cómo se descompone una capa lineal: `AddmmBackward0` (el sesgo más $\mat{X}\mat{W}\T$ en una sola operación) con tres aristas, al sesgo, a la entrada y a `TBackward0`, la traspuesta del peso. En la primera capa, la entrada es `X`, que no requiere gradiente, y su arista no aparece. Cuando un `.grad` sea `None` en tu modelo, este recorrido es la forma más rápida de ver dónde se corta el camino.
+
+## Errores típicos
+
+<Warning title="Olvidar zero_grad">
+`backward` suma en `.grad`. Sin `optimizer.zero_grad()` en cada iteración, el gradiente que usa el optimizador es la suma de todos los anteriores y el descenso por gradiente se convierte en un oscilador que no converge (o diverge). Ponlo al principio de la iteración, no al final, para que una excepción a mitad no deje gradientes viejos.
+</Warning>
+
+<Warning title="Acumular la pérdida para el registro como tensor">
+`total += loss` con `loss` un tensor encadena el grafo de cada iteración y lo mantiene vivo: la memoria crece sin parar. Registra `loss.item()` (que sincroniza con la GPU) o acumula `loss.detach()` en la GPU y conviértelo de vez en cuando.
+</Warning>
+
+<Warning title="Modificar in-place un tensor guardado">
+`RuntimeError: one of the variables needed for gradient computation has been modified by an inplace operation` significa que un nodo guardó un tensor cuya versión ha cambiado. Busca el in-place sobre una salida de `exp`, `sigmoid`, `tanh`, `relu` o una entrada de un producto, o una escritura en una vista suya; el mensaje dice qué nodo era. `torch.autograd.set_detect_anomaly(True)` señala la operación del forward culpable, a cambio de ir mucho más lento.
+</Warning>
+
+<Warning title="Esperar .grad en tensores intermedios">
+Solo las hojas guardan `.grad`. Para un intermedio, `t.retain_grad()` antes del backward, un hook, o `torch.autograd.grad(L, t)`. Y si un parámetro tiene `.grad` igual a `None`, comprueba en este orden: `requires_grad`, si se usó dentro de `no_grad`, si hay un `detach` en el camino y si realmente participa en la pérdida.
+</Warning>
+
+<Warning title="gradcheck en float32">
+Con `float32`, el error de redondeo de las diferencias finitas supera la tolerancia de `gradcheck` y el test falla aunque el backward esté bien. Pasa las entradas a `float64` (`x.double()`) para comprobar, y evita los puntos de no derivabilidad (el codo de una ReLU) a menos que tu definición de gradiente allí sea la intención.
+</Warning>
+
+<Warning title="Usar .data para saltarse autograd">
+`.data` da acceso a la memoria sin historia ni contador de versiones: si modificas por esa vía un tensor guardado, el backward devuelve un gradiente falso sin ningún aviso. Para leer sin registrar, `detach()`; para modificar parámetros, `with torch.no_grad():`.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="hojas-con-grad" title="¿Quién tiene .grad?" difficulty={1} question="Tras ejecutar `w = torch.randn(3, requires_grad=True)`, `x = torch.randn(3)`, `h = w * x`, `h.retain_grad()`, `z = h.sum()`, `s = torch.tensor(0.5, requires_grad=True)`, `v = (w * 2).detach().requires_grad_()`, `L = z * s + (v * x).sum()` y `L.backward()`, ¿qué tensores tienen un `.grad` distinto de `None`? Puede haber varios." options={["`w`", "`x`", "`h`", "`z`", "`s`", "`v`"]} answer={[0, 2, 4, 5]} optionNotes={["Sí: es una hoja con `requires_grad=True` conectada a `L` a través de `h` y `z`.", "No: `x` es una hoja sin `requires_grad`. En el grafo, la arista hacia ella es `None`.", "Sí, pero solo por el `retain_grad()`: sin él, un tensor intermedio no conserva su gradiente.", "No: `z` es un intermedio sin `retain_grad`. Leer `z.grad` devuelve `None` con un aviso.", "Sí: es una hoja que requiere gradiente y multiplica a `z` en la pérdida.", "Sí: `detach()` crea una hoja nueva sin historia y `requires_grad_()` la convierte en una hoja que requiere gradiente. Su gradiente es `x`, y no llega nada a `w` por este camino."]} explanation="Reciben `.grad` las hojas con `requires_grad=True` conectadas a la pérdida, más los intermedios con `retain_grad`. `detach().requires_grad_()` es la forma idiomática de crear una hoja nueva a partir de un resultado." />
+
+<NumericExercise id="tres-backward" title="Tres backward sin zero_grad" difficulty={1} question="Con `w = torch.tensor(1.5, requires_grad=True)` y `L = 2 * w ** 2`, se llama tres veces a `L.backward(retain_graph=True)` sin poner a cero los gradientes. ¿Cuánto vale `w.grad`?" answer={18} hints={["Calcula $dL/dw$ en $w = 1.5$.", "Cada backward suma esa derivada a `.grad`."]} solution="$dL/dw = 4w = 6$ en $w = 1.5$. Como `.grad` empieza en `None` y cada `backward` suma, tras tres llamadas vale $3 \cdot 6 = 18$. El `retain_graph=True` solo evita que la segunda llamada falle; no cambia el valor de cada contribución." commonMistakes={{ "6": "Ese es el gradiente de una sola llamada: `backward` acumula, no sobrescribe.", "12": "Son tres llamadas, no dos: con `retain_graph=True` todas funcionan.", "4.5": "Has calculado $3w$; la derivada de $2w^2$ es $4w$." }} />
+
+<NumericExercise id="periodo-sin-zero-grad" title="El periodo de la oscilación" difficulty={2} question="En el modelo de la figura de la acumulación ($L(w) = \frac{a}{2}(w - w^\star)^2$, SGD sin `zero_grad`), con $\eta a = 1$ y $w_0 \neq w^\star$, la sucesión $w_t$ es periódica. ¿Cuál es su periodo, es decir, el menor $p > 0$ con $w_{t+p} = w_t$ para todo $t$?" answer={6} hints={[String.raw`Con $\eta a = 1$, la recurrencia es $e_{t+1} = e_t - e_{t-1}$.`, String.raw`Escribe los primeros términos desde $e_0$ y $e_1 = (1 - \eta a)e_0 = 0$.`]} solution="Con $c = 2 - \eta a = 1$, $e_{t+1} = e_t - e_{t-1}$, y $e_1 = 0$. Desde $e_0$: $e_0, 0, -e_0, -e_0, 0, e_0, e_0, 0, \dots$, que se repite cada 6 pasos. Las raíces de $r^2 - r + 1 = 0$ son $e^{\pm i\pi/3}$, rotaciones de $60°$: seis pasos dan la vuelta completa. En general, el periodo es $2\pi/\arccos(c/2)$, que solo es entero para algunos $c$." commonMistakes={{ "3": "En tres pasos se llega a $-e_0$, el opuesto. Hacen falta otros tres para volver.", "2": String.raw`Periodo 2 exigiría que las dos raíces fueran $-1$, es decir, $c = -2$ ($\eta a = 4$), y ahí la raíz doble hace crecer el error linealmente. Con $c = 1$ las raíces son $e^{\pm i\pi/3}$.`, "5": String.raw`Es cierto que $e_5 = e_0$, pero $e_6 = e_0 \neq e_1 = 0$, así que 5 no es un periodo: la sucesión $e_0, 0, -e_0, -e_0, 0, e_0, e_0, 0, \dots$ repite su bloque cada 6 pasos.`, "4": String.raw`Periodo 4 corresponde a $c = 0$, es decir, $\eta a = 2$.` }} />
+
+<NumericExercise id="micro-lotes-sin-dividir" title="Micro-lotes sin dividir" difficulty={2} question="En la figura de la acumulación ($L(w) = \frac{1}{8}\sum_i \frac12(w - y_i)^2$, curvatura $a = 1$), con `zero_grad` activado, 4 micro-lotes por iteración sin dividir la pérdida por 4 y $\eta = 0.6$, ¿por qué factor se multiplica $\abs{w_t - w^\star}$ en cada iteración?" answer={1.4} rtol={1e-6} hints={["La suma de los gradientes de los 4 micro-lotes es 4 veces el gradiente del lote completo.", String.raw`El paso efectivo es $4\eta$; el error se multiplica por $1 - 4\eta a$.`]} solution="Cada micro-lote aporta $w - m_j$, donde $m_j$ es su media, y la suma es $4(w - \bar{y}) = 4\nabla L(w)$. El paso es $e_{t+1} = e_t - 0.6 \cdot 4\,e_t = (1 - 2.4)\,e_t = -1.4\,e_t$: el error cambia de signo y crece un 40 % por iteración, así que el entrenamiento diverge. Dividiendo la pérdida por 4, el factor sería $1 - 0.6 = 0.4$ y convergería." commonMistakes={{ "0.4": "Ese es el factor dividiendo la pérdida por 4. Sin dividir, el gradiente es 4 veces mayor.", "-1.4": String.raw`El factor de $w_t - w^\star$ es $-1.4$, pero la pregunta es por el valor absoluto.`, "2.4": String.raw`2.4 es el paso efectivo $4\eta$; el error se multiplica por $1 - 2.4$.` }} />
+
+<Quiz id="contador-versiones" title="¿Salta el contador de versiones?" difficulty={2} question="Con `w = torch.randn(3, requires_grad=True)`, ¿cuáles de estos fragmentos lanzan el error del contador de versiones al llamar a `backward`? Puede haber varios." options={["`y = w.exp(); y.add_(1); y.sum().backward()`", "`y = w * 2; y.add_(1); y.sum().backward()`", "`y = w.sigmoid(); z = y * 3; y.zero_(); z.sum().backward()`", "`h = w.tanh(); h2 = h.detach(); h2.mul_(2); h.sum().backward()`", "`x = torch.randn(3); L = (w * x).sum()`, luego `with torch.no_grad(): w.add_(1)` y `L.backward()`", "`L = (w ** 2).sum()`, luego `with torch.no_grad(): w.add_(1)` y `L.backward()`"]} answer={[0, 2, 3, 5]} optionNotes={["Lanza: `ExpBackward0` guarda su salida `y`, y el `add_` la cambia de versión.", "No lanza: `MulBackward0` con un número guarda el número, no `y`. El in-place sobre una salida no guardada es legal y su gradiente es 2.", "Lanza: `SigmoidBackward0` guardó `y` para calcular " + String.raw`$\sigma(1 - \sigma)$.`, "Lanza: `detach` comparte el contador de versiones, y `TanhBackward0` guardó `h`. Con `h.data.mul_(2)` no lanzaría y el gradiente sería falso.", "No lanza: `w * x` guarda `x` (para derivar respecto a `w` hace falta el otro factor) y no guarda `w`, porque `x` no requiere gradiente.", "Lanza: `PowBackward0` guarda su base `w`, que el `add_` ha cambiado. Es el error típico de actualizar parámetros a mano antes del backward."]} explanation="El error solo aparece si el tensor modificado **estaba guardado** por algún nodo. Saber qué guarda cada operación (la salida en exp, sigmoid, tanh y relu; el otro factor en un producto; la base en una potencia) permite predecirlo." />
+
+<Quiz id="elegir-corte" title="no_grad, inference_mode o detach" difficulty={2} question="Elige la herramienta más adecuada para cada escenario: (A) evaluar un modelo sobre el conjunto de validación; (B) calcular el objetivo $r + \gamma \max_a Q_{\theta^-}(s', a)$ con una red objetivo congelada, que luego entra en una pérdida multiplicado por unos pesos de importancia que requieren gradiente; (C) guardar el valor de la pérdida de cada paso en una lista para dibujarla al final del epoch, sin sincronizar con la GPU." options={["A: `inference_mode`, B: `no_grad`, C: `detach`", "A: `detach`, B: `inference_mode`, C: `no_grad`", "A: `no_grad`, B: `inference_mode`, C: `inference_mode`", "A: `inference_mode`, B: `detach` sobre la pérdida, C: `item()` en cada paso"]} answer={0} optionNotes={["Correcto. (A) La validación no vuelve a autograd: `inference_mode` es lo más barato (`no_grad` también serviría). (B) El objetivo vuelve a una pérdida: con `inference_mode`, el producto por unos pesos que requieren gradiente intenta guardarlo y falla; `no_grad` no registra nada y sus resultados son tensores normales. (C) `loss.detach()` guarda el valor en la GPU sin el grafo ni sincronizar.", "`detach` en la evaluación llega tarde: el forward ya construyó el grafo entero. Y en (C), `no_grad` no aplica a un tensor ya calculado.", "En (B), un tensor de inferencia que alguien multiplica por algo que requiere gradiente no puede guardarse para el backward. Y en (C) la pérdida ya existe: no hay ningún cálculo que envolver.", "`detach` sobre la pérdida anularía todo el aprendizaje: lo que hay que cortar es el objetivo, no la pérdida. Y `item()` sincroniza en cada paso, que es lo que el enunciado quería evitar."]} explanation="`no_grad` e `inference_mode` actúan sobre un bloque de cálculo antes de hacerlo; `detach` actúa sobre un tensor ya calculado. `inference_mode` gana en coste, pero sus tensores no pueden volver a un cálculo que autograd tenga que guardar." />
+
+<NumericExercise id="hvp-forma-cuadratica" title="Un producto hessiano-vector" difficulty={2} question="Sea $f(x_1, x_2) = x_1^2 x_2 + x_2^3$. Con `g = grad(f(x), x, create_graph=True)` en $\vb{x} = (1, 2)$ y `Hv = grad(g @ v, x)` con $\vb{v} = (1, -1)$, ¿cuánto vale $\vb{v}\T(\mat{H}\vb{v})$?" answer={12} hints={[String.raw`$\grad f = (2x_1x_2,\; x_1^2 + 3x_2^2)$.`, String.raw`$\mat{H} = \begin{bmatrix} 2x_2 & 2x_1 \\ 2x_1 & 6x_2 \end{bmatrix}$; evalúalo en $(1, 2)$.`]} solution="$\mat{H}(1, 2) = \begin{bmatrix} 4 & 2 \\ 2 & 12 \end{bmatrix}$, así que $\mat{H}\vb{v} = (4 - 2,\; 2 - 12) = (2, -10)$ y $\vb{v}\T\mat{H}\vb{v} = 2 + 10 = 12$. Es la curvatura de $f$ en la dirección de $\vb{v}$ (multiplicada por $\norm{\vb{v}}^2 = 2$). El código no forma $\mat{H}$: el segundo `grad` deriva $g(\vb{x})\T\vb{v} = 2x_1x_2 - x_1^2 - 3x_2^2$." commonMistakes={{ "-8": String.raw`Has sumado las componentes de $\mat{H}\vb{v} = (2, -10)$ en lugar de hacer el producto escalar con $\vb{v} = (1, -1)$.`, "2": String.raw`Esa es la primera componente de $\mat{H}\vb{v}$, no $\vb{v}\T\mat{H}\vb{v}$.`, "-9": String.raw`Ese es $\grad f\T\vb{v} = 4 - 13$, la derivada direccional de primer orden.` }} />
+
+<ProofExercise id="sin-zero-grad-no-converge" title="Por qué no converge sin zero_grad" difficulty={3} statement="Con $L(w) = \frac{a}{2}(w - w^\star)^2$, SGD de paso $\eta$, $0 < \eta a < 4$ y sin `zero_grad`, el error $e_t = w_t - w^\star$ no tiende a cero si $e_0 \neq 0$." setup="Sea $S_t = a\sum_{s \le t} e_s$ el gradiente acumulado, de modo que $e_{t+1} = e_t - \eta S_t$, y sea $c = 2 - \eta a \in (-2, 2)$." steps={[
+  { prompt: "¿Qué recurrencia cumple el error?", options: [String.raw`Restando dos pasos consecutivos: $e_{t+1} = c\,e_t - e_{t-1}$ para $t \ge 1$, con $e_1 = (1 - \eta a)e_0$.`, String.raw`$e_{t+1} = (1 - \eta a)\,e_t$, como en el descenso por gradiente.`, String.raw`$e_{t+1} = e_t - \eta a\,t\,e_t$, porque se han sumado $t$ gradientes.`], answer: 0, optionNotes: [String.raw`Correcto: $e_{t+1} - e_t = -\eta S_t$ y $e_t - e_{t-1} = -\eta S_{t-1}$; su diferencia es $-\eta a\,e_t$.`, "Esa es la recurrencia con `zero_grad`. Sin él, el paso depende de todos los errores pasados, no solo del último.", String.raw`Los $t$ gradientes son distintos (se evaluaron en $e_0, e_1, \dots$), así que la suma no es $t$ veces el último.`] },
+  { prompt: "¿Qué cantidad se conserva?", options: [String.raw`$E_t = e_t^2 + e_{t-1}^2 - c\,e_te_{t-1}$, porque tanto $E_{t+1}$ como $E_t$ valen $e_t^2 - e_{t-1}e_{t+1}$.`, String.raw`$e_t^2 + e_{t-1}^2$, la «energía» habitual de un oscilador.`, String.raw`$S_t$, el gradiente acumulado.`], answer: 0, optionNotes: [String.raw`Exacto. Se usa la recurrencia dos veces, en la forma $e_{t+1} - c\,e_t = -e_{t-1}$.`, String.raw`No: con $c \neq 0$ esa suma cambia de un paso a otro. La forma conservada incluye el término cruzado.`, String.raw`$S_t$ cambia en cada paso: $S_t - S_{t-1} = a\,e_t$.`] },
+  { prompt: "¿Cuánto vale esa cantidad?", options: [String.raw`$E_1 = \big((c - 1)^2 + 1 - c(c - 1)\big)e_0^2 = (2 - c)\,e_0^2 = \eta a\,e_0^2 > 0$.`, String.raw`$E_1 = 0$, porque $e_1 = 0$ cuando $\eta a = 1$.`, String.raw`$E_1 = e_0^2$, porque solo cuenta la condición inicial.`], answer: 0, optionNotes: [String.raw`Correcto: se sustituye $e_1 = (c - 1)e_0$. Es positiva porque $\eta a > 0$ y $e_0 \neq 0$.`, String.raw`Aunque $e_1 = 0$, $E_1 = e_0^2 \neq 0$. Y el argumento debe valer para todo $\eta a$ del intervalo.`, String.raw`Falta tener en cuenta $e_1$ y el término cruzado; el resultado depende de $\eta a$.`] },
+  { prompt: "¿Cómo se concluye?", options: [String.raw`La forma $q(u, v) = u^2 + v^2 - c\,uv$ tiene autovalores $1 \pm c/2 > 0$, así que $q \le (2 + \abs{c})\max(u^2, v^2)$; como $q(e_t, e_{t-1}) = \eta a\,e_0^2$, $\max(\abs{e_t}, \abs{e_{t-1}})$ está acotado inferiormente y $e_t \not\to 0$.`, String.raw`Como $E_t$ es constante, $e_t$ es constante.`, String.raw`Como $\abs{c} < 2$, las raíces de $r^2 - cr + 1$ tienen módulo menor que 1 y $e_t \to 0$.`], answer: 0, optionNotes: [String.raw`Exacto: si $e_t \to 0$, también $q(e_t, e_{t-1}) \to 0$, en contradicción con la conservación.`, String.raw`Lo constante es la forma cuadrática, no el error: $(e_t, e_{t-1})$ recorre una elipse.`, String.raw`El producto de las dos raíces es 1, así que si son complejas conjugadas tienen módulo exactamente 1: ni crecen ni decrecen.`] }
+]} conclusion="Por tanto, sin `zero_grad` el par $(e_t, e_{t-1})$ recorre para siempre la elipse $q = \eta a\,e_0^2$: el parámetro oscila alrededor del óptimo sin acercarse. El `.grad` acumulado es un momento con $\beta = 1$, sin disipación." />
+
+<CodeExercise id="huber-function" title="La pérdida de Huber con backward propio" difficulty={2} runtime="local" prompt="Implementa `Huber`, una `torch.autograd.Function` que calcule elemento a elemento la pérdida de Huber $\rho_\delta(r) = \frac12 r^2$ si $\abs{r} \le \delta$ y $\delta(\abs{r} - \frac12\delta)$ si no, con un backward analítico: $\rho_\delta'(r) = \operatorname{clamp}(r, -\delta, \delta)$. `delta` es un número de Python. El backward debe estar escrito con operaciones de torch (para que pase `gradgradcheck`) y devolver un gradiente por cada entrada de `forward`. La función `huber(r, delta)` ya está escrita." starter={`import torch
+from torch.autograd import Function
+
+class Huber(Function):
+    @staticmethod
+    def forward(ctx, r, delta):
+        # tu código: el valor elemento a elemento y lo que necesite el backward
+        raise NotImplementedError
+
+    @staticmethod
+    def backward(ctx, g):
+        # tu código: un gradiente por cada entrada de forward
+        raise NotImplementedError
+
+def huber(r, delta=1.0):
+    return Huber.apply(r, delta)`} tests={`import torch
+from torch.autograd import gradcheck, gradgradcheck
+
+def _puntos(n=40, delta=1.0, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    r = (torch.rand(n, generator=g, dtype=torch.float64) - 0.5) * 6 * delta
+    lejos = (r.abs() - delta).abs() > 1e-3          # lejos de los codos |r| = delta
+    return r[lejos].clone().requires_grad_()
+
+def test_valores():
+    "El forward coincide con la definición de Huber"
+    r = torch.tensor([-3.0, -1.0, -0.4, 0.0, 0.7, 1.0, 2.5], dtype=torch.float64)
+    for delta in (1.0, 0.5, 2.0):
+        a = r.abs()
+        esperado = torch.where(a <= delta, 0.5 * r ** 2, delta * (a - 0.5 * delta))
+        out = huber(r, delta)
+        assert out.shape == r.shape, f"forma {tuple(out.shape)}, esperaba {tuple(r.shape)}"
+        assert torch.allclose(out, esperado), f"delta={delta}: {out.tolist()} frente a {esperado.tolist()}"
+
+def test_backward_propio():
+    "El grafo usa tu backward analítico (HuberBackward), no el de las operaciones internas"
+    r = torch.randn(5, dtype=torch.float64, requires_grad=True)
+    out = huber(r, 1.0)
+    assert out.grad_fn is not None and "Huber" in type(out.grad_fn).__name__, f"grad_fn = {out.grad_fn}"
+
+def test_gradiente():
+    "El backward da clamp(r, -delta, delta) multiplicado por el gradiente que llega"
+    r = torch.tensor([-3.0, -0.5, 0.25, 4.0], dtype=torch.float64, requires_grad=True)
+    w = torch.tensor([1.0, 2.0, -1.0, 0.5], dtype=torch.float64)
+    (huber(r, 1.0) * w).sum().backward()
+    esperado = torch.tensor([-1.0, -1.0, -0.25, 0.5], dtype=torch.float64)
+    assert torch.allclose(r.grad, esperado), f"r.grad = {r.grad.tolist()}, esperaba {esperado.tolist()}"
+
+def test_gradcheck():
+    "gradcheck y gradgradcheck en float64, con varios delta"
+    for delta in (1.0, 0.3, 2.5):
+        r = _puntos(delta=delta, seed=int(10 * delta))
+        assert gradcheck(lambda t: huber(t, delta), (r,)), f"gradcheck falla con delta={delta}"
+        assert gradgradcheck(lambda t: huber(t, delta), (r,)), f"gradgradcheck falla con delta={delta}"
+
+def test_delta_sin_gradiente():
+    "delta es un número de Python: su gradiente es None y no rompe nada"
+    r = torch.randn(3, 4, dtype=torch.float64, requires_grad=True)
+    huber(r, 1.0).sum().backward()
+    assert r.grad.shape == r.shape
+`} solution={`import torch
+from torch.autograd import Function
+
+class Huber(Function):
+    @staticmethod
+    def forward(ctx, r, delta):
+        a = r.abs()
+        out = torch.where(a <= delta, 0.5 * r * r, delta * (a - 0.5 * delta))
+        ctx.save_for_backward(r)
+        ctx.delta = delta
+        return out
+
+    @staticmethod
+    def backward(ctx, g):
+        (r,) = ctx.saved_tensors
+        # rho'(r) = clamp(r, -delta, delta); con operaciones de torch el backward es derivable
+        return g * r.clamp(-ctx.delta, ctx.delta), None
+
+def huber(r, delta=1.0):
+    return Huber.apply(r, delta)`} hints={["En `forward`, `torch.where(r.abs() <= delta, ..., ...)` evalúa las dos ramas; guarda `r` con `ctx.save_for_backward(r)` y `delta` como atributo de `ctx`.", "`backward` recibe el gradiente de la salida y devuelve dos cosas: el de `r` y `None` para `delta`.", "Para que `gradgradcheck` funcione, el backward tiene que ser derivable: `g * r.clamp(-delta, delta)` lo es."]} />
+
+La pérdida de Huber, que verás como el <Ref to="m05.huber-estimator">estimador de Huber</Ref> en estadística robusta y como la <Ref to="m22.td-loss-huber">pérdida TD de DQN</Ref>, es cuadrática cerca de cero y lineal lejos: su derivada es un recorte, que es exactamente lo que se escribe en el backward.
+
+<CodeExercise id="penalizacion-gradiente" title="Penalización del gradiente" difficulty={3} runtime="local" prompt="Implementa `penalizacion_gradiente(f, x)`, donde `f` aplica una red a un lote `x` de forma `(B, d)` y devuelve un escalar por ejemplo, de forma `(B,)`, sin mezclar ejemplos. Debe devolver el escalar $P = \frac{1}{B}\sum_i \norm{\grad_{\vb{x}_i} f(\vb{x})_i}^2$, derivable respecto a los parámetros de `f` (para que `P.backward()` los actualice), sin modificar `x` ni hacer que requiera gradiente, y sin bucles sobre los ejemplos. Los tests lo comparan con diferencias finitas." starter={`import torch
+
+def penalizacion_gradiente(f, x):
+    """Media sobre el lote de ||grad_x f(x)_i||^2, derivable respecto a los parámetros de f."""
+    # tu código: no modifiques x; usa torch.autograd.grad con create_graph=True
+    return torch.zeros(())`} tests={`import torch
+
+def _red(seed=0):
+    torch.manual_seed(seed)
+    net = torch.nn.Sequential(torch.nn.Linear(3, 8), torch.nn.Tanh(), torch.nn.Linear(8, 1)).double()
+    return net, (lambda x: net(x).squeeze(-1))
+
+def _penal_df(f, x, h=1e-6):
+    # gradiente de cada salida respecto a su ejemplo por diferencias centrales
+    B, d = x.shape
+    G = torch.zeros(B, d, dtype=x.dtype)
+    with torch.no_grad():
+        for j in range(d):
+            e = torch.zeros(d, dtype=x.dtype)
+            e[j] = h
+            G[:, j] = (f(x + e) - f(x - e)) / (2 * h)
+    return (G ** 2).sum(dim=1).mean()
+
+def test_valor():
+    "El valor coincide con el de diferencias finitas"
+    net, f = _red()
+    x = torch.randn(6, 3, dtype=torch.float64)
+    p = penalizacion_gradiente(f, x)
+    ref = _penal_df(f, x)
+    assert p.shape == (), f"debe ser un escalar, tiene forma {tuple(p.shape)}"
+    assert torch.allclose(p, ref, rtol=1e-6, atol=1e-9), f"{p.item():.8f} frente a {ref.item():.8f}"
+
+def test_derivable():
+    "La penalización tiene grafo: depende de los parámetros de f"
+    net, f = _red(1)
+    p = penalizacion_gradiente(f, torch.randn(4, 3, dtype=torch.float64))
+    assert p.requires_grad and p.grad_fn is not None, "sin create_graph=True el resultado no es derivable"
+
+def test_gradiente_parametros():
+    "dP/dW coincide con diferencias finitas sobre un peso de la primera capa"
+    net, f = _red(2)
+    x = torch.randn(5, 3, dtype=torch.float64)
+    net.zero_grad()
+    penalizacion_gradiente(f, x).backward()
+    g = net[0].weight.grad[1, 2].item()
+    h = 1e-5
+    W = net[0].weight
+    with torch.no_grad():
+        W[1, 2] += h
+    pmas = penalizacion_gradiente(f, x).item()
+    with torch.no_grad():
+        W[1, 2] -= 2 * h
+    pmenos = penalizacion_gradiente(f, x).item()
+    with torch.no_grad():
+        W[1, 2] += h
+    df = (pmas - pmenos) / (2 * h)
+    assert abs(g - df) < 1e-6 * max(1.0, abs(df)), f"autograd {g:.8f} frente a diferencias finitas {df:.8f}"
+
+def test_no_toca_x():
+    "x del llamador no se modifica ni adquiere requires_grad ni .grad"
+    net, f = _red(3)
+    x = torch.randn(4, 3, dtype=torch.float64)
+    x0 = x.clone()
+    penalizacion_gradiente(f, x).backward()
+    assert not x.requires_grad and x.grad is None, "la entrada del llamador no debe cambiar"
+    assert torch.equal(x, x0)
+
+def test_lineal():
+    "Para f(x) = a·x la penalización es ||a||^2 exactamente"
+    a = torch.tensor([1.0, -2.0, 0.5], dtype=torch.float64, requires_grad=True)
+    p = penalizacion_gradiente(lambda x: x @ a, torch.randn(7, 3, dtype=torch.float64))
+    assert torch.allclose(p, (a ** 2).sum()), f"{p.item()} frente a {(a ** 2).sum().item()}"
+    p.backward()
+    assert torch.allclose(a.grad, 2 * a.detach()), f"dP/da = {a.grad.tolist()}, esperaba 2a"
+`} solution={`import torch
+
+def penalizacion_gradiente(f, x):
+    x = x.detach().requires_grad_(True)       # una hoja nueva: no toca la x del llamador
+    salida = f(x)                             # forma (B,): un escalar por ejemplo
+    # como cada salida depende solo de su ejemplo, el gradiente de la suma da los B gradientes a la vez
+    (g,) = torch.autograd.grad(salida.sum(), x, create_graph=True)
+    return g.pow(2).sum(dim=1).mean()`} hints={["Crea una hoja nueva con `x.detach().requires_grad_(True)`: así puedes derivar respecto a ella sin tocar la del llamador.", "Si la salida $i$ solo depende del ejemplo $i$, el gradiente de `f(x).sum()` respecto a `x` tiene en la fila $i$ el gradiente de la salida $i$: un solo `grad` basta.", "Sin `create_graph=True`, el gradiente que devuelve `autograd.grad` no tiene grafo y la penalización no depende de los parámetros."]} />
+
+## Resumen
+
+<KeyIdea>Autograd registra, mientras tu código se ejecuta, un grafo de funciones de backward con los tensores que cada una necesita; `backward` lo recorre al revés sumando productos vector-jacobiano, acumula el resultado en el `.grad` de las hojas y lo libera. Todo `None`, todo cero y todo error de autograd se explica con esas cuatro palabras: registrar, recorrer, acumular, liberar.</KeyIdea>
+
+- El grafo nace de las hojas con `requires_grad=True`: cada operación con alguna entrada que lo requiera crea un `grad_fn` con aristas (`next_functions`) y tensores guardados (`_saved_*`). Se construye de nuevo en cada forward y registra el camino que siguió la ejecución.
+- `backward` ejecuta cada nodo cuando ha recibido todas sus contribuciones y le pasa su suma: es la regla de la cadena multivariable. Escribe `ℓ.grad += ∂L/∂ℓ` solo en hojas, y libera lo guardado salvo con `retain_graph=True`.
+- La acumulación es una herramienta (micro-lotes con la pérdida dividida por $k$) y una trampa: sin `zero_grad`, el descenso por gradiente es un oscilador sin amortiguar que conserva $e_t^2 + e_{t-1}^2 - c\,e_te_{t-1}$.
+- Con salida no escalar, `backward(v)` calcula $\vb{v}\T\mat{J}$; el jacobiano completo cuesta una pasada por fila.
+- `no_grad` e `inference_mode` deciden qué se registra; `detach` corta un uso concreto; `requires_grad_(False)` congela hojas; `.data` no se usa. El contador de versiones protege los tensores guardados de los in-place, y `detach` lo comparte.
+- `torch.autograd.grad` con `create_graph=True` da gradientes derivables: derivadas segundas, $\mat{H}\vb{v} = \grad(\grad f\T\vb{v})$ sin el hessiano y penalizaciones de gradiente. `torch.func` ofrece lo mismo como transformaciones componibles: `grad`, `jacrev`, `jacfwd`, `vmap`, `functional_call`.
+- Una `torch.autograd.Function` fija el backward a mano (estabilidad, straight-through, recortes); se verifica con `gradcheck` y `gradgradcheck` en `float64`, salvo cuando el gradiente sustituto es intencionado.

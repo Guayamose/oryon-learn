@@ -1,0 +1,867 @@
+---
+lesson: m00-l16
+status: completa
+---
+
+import AsyncTimingTrap from '@/widgets/m00/l16/AsyncTimingTrap';
+import VramBudgetCalculator from '@/widgets/m00/l16/VramBudgetCalculator';
+import CachingAllocatorBlocks from '@/widgets/m00/l16/CachingAllocatorBlocks';
+import AmpDtypeFlow from '@/widgets/m00/l16/AmpDtypeFlow';
+
+## Motivación: dos números que no cuadran
+
+El laboratorio de este curso es un portátil con una RTX 4060 de 8 GiB. Dos experimentos de cinco minutos bastan para descubrir que la intuición que traes de la CPU no sirve aquí.
+
+**El primero es un benchmark.** Multiplicas dos matrices de $4096 \times 4096$ en `float32` y cronometras con `time.perf_counter()` antes y después. Sale 0.07 ms. El producto cuesta $2 \cdot 4096^3 \approx 1.4 \cdot 10^{11}$ operaciones, así que la tarjeta habría alcanzado unos 2000 TFLOP/s, un orden de magnitud más que la GPU más cara del mercado. El número es falso: la llamada no ha esperado a que la GPU haga nada. Con la medida correcta salen unos 22 ms, unas 300 veces más.
+
+**El segundo es una cuenta.** GPT-2 small tiene 124 millones de parámetros, que en `float32` ocupan medio GiB. Debería caber de sobra. Lanzas el entrenamiento con contexto 1024 y lote 8, y el proceso pide más de 15 GiB. En Linux verías un `OutOfMemoryError`. En Windows, con la configuración por defecto del driver, ni siquiera eso: el entrenamiento arranca y va inexplicablemente lento, porque lo que no cabe se desborda a la RAM a través del bus PCIe.
+
+Detrás de los dos hay tres mecanismos que esta lección desmonta pieza a pieza: el **modelo de ejecución asíncrona** de CUDA (la CPU encola trabajo y la GPU lo ejecuta después), la **contabilidad de memoria** de un paso de entrenamiento y el **asignador con caché** de PyTorch, que decide qué ve `nvidia-smi`. Con ellos entenderás la herramienta que más rinde en una GPU de consumo: la **precisión mixta**, que en este portátil duplica la velocidad de un transformer pequeño. Partimos de lo que ya sabes sobre <Ref to="m00.device-placement">ubicación en dispositivo</Ref> y sobre el <Ref to="m00.training-loop">bucle de entrenamiento</Ref>. La teoría de los formatos de coma flotante vive en <Ref to="m09.ieee-754-formats">formatos IEEE 754</Ref>; aquí los usaremos a nivel de ingeniero. El escalado a muchas GPUs es el tema de m21.
+
+## La GPU como una cola de trabajo
+
+Cuando Python ejecuta `y = a @ b` con tensores en la GPU, PyTorch comprueba formas y dtypes, elige un kernel de cuBLAS y le pide al driver que lo **lance**. Lanzar significa escribir una orden en una cola. La función vuelve en cuanto la orden está escrita, mucho antes de que la GPU empiece a multiplicar. `y` es un tensor perfectamente válido cuyo contenido todavía no existe.
+
+<Definition title="Ejecución asíncrona en CUDA">
+
+Un **stream** es una cola FIFO de operaciones de GPU (kernels, copias, eventos). Las operaciones de un mismo stream se ejecutan en el orden en que se encolaron, cada una después de que termine la anterior; las de streams distintos pueden solaparse. La <Concept id="m00.cuda-async-execution">ejecución asíncrona en CUDA</Concept> (CUDA asynchronous execution) es el modelo en el que el host (la CPU) encola operaciones en un stream y sigue ejecutando Python sin esperar; la GPU las consume a su ritmo. La CPU solo espera en un **punto de sincronización**: cuando necesita un valor calculado en la GPU o lo pide explícitamente.
+
+</Definition>
+
+PyTorch usa por defecto un único stream por dispositivo, así que, salvo que crees streams tú, todo tu programa es una sola cola: el orden de ejecución en la GPU es el orden de tu código, y nunca hace falta sincronizar para que el resultado sea **correcto**. La asincronía solo cambia **cuándo** ocurren las cosas, y por tanto qué mide un cronómetro y dónde se pierde tiempo.
+
+Lanzar un kernel no es gratis. En este portátil con Windows cuesta entre 10 y 40 µs de CPU según el estado de energía, medidos en la celda de más abajo. Un kernel de GPU sobre un tensor pequeño dura bastante menos, y entonces es la CPU la que no da abasto. Los puntos de sincronización habituales son:
+
+- **Leer un valor:** `t.item()`, `t.tolist()`, `t.cpu()`, `t.numpy()` sobre un tensor de la GPU, `print(t)` y `f"{t:.3f}"`, `float(t)`, `if t > 0:` (que llama a `bool`).
+- **Salidas de tamaño dependiente de los datos:** `torch.nonzero(m)`, `x[mascara]` con una máscara booleana, `torch.unique`. La CPU tiene que conocer el tamaño para reservar la salida.
+- **Explícitos:** `torch.cuda.synchronize()` (espera a todo el dispositivo), `evento.synchronize()` (espera a un evento), `stream.synchronize()`.
+- **Escondidos:** copias de la GPU a memoria paginable de la CPU, `torch.cuda.empty_cache()` (llama a `cudaFree`, que sincroniza) y, en la práctica, las reservas nuevas que el asignador tiene que pedir al driver, que pueden bloquear la CPU.
+
+Hay una consecuencia que conviene tener presente desde ya: los **errores también son asíncronos**. Un índice fuera de rango dentro de un kernel (`device-side assert triggered`) se detecta cuando la GPU ejecuta el kernel y se informa en la siguiente llamada que sincroniza, que puede estar muchas líneas más abajo. Para depurar, `CUDA_LAUNCH_BLOCKING=1` en el entorno hace que cada lanzamiento espere a su kernel y el error aparezca en la línea culpable. Es lentísimo: nunca lo dejes puesto.
+
+### Una línea de tiempo
+
+Modelemos un bucle de $n$ kernels idénticos. Lanzar cada uno cuesta $\ell$ de CPU, ejecutarlo cuesta $g$ de GPU y entre lanzamientos la CPU hace $c$ de trabajo propio (preparar datos, lógica de Python). Llama $r_i$ al instante en que el kernel $i$ llega a la cola y $e_i$ al instante en que termina en la GPU.
+
+<Theorem title="Cuándo termina la GPU" label="Proposición">
+Sin puntos de sincronización, $r_i = i\ell + (i - 1)c$ y $e_i = \max(r_i, e_{i-1}) + g$ con $e_0 = 0$. Entonces
+
+$$
+e_n = \max_{1 \le k \le n}\big(r_k + (n - k + 1)\,g\big) = \max\big(\ell + n g,\; n\ell + (n - 1)c + g\big).
+$$
+
+Si en cambio cada iteración lee el resultado con un `.item()` justo después de lanzar su kernel (por ejemplo, para registrar la pérdida antes de preparar el lote siguiente), con un coste $\sigma$ de ida y vuelta, cada iteración dura $\ell + g + \sigma + c$ y la fracción de tiempo en que la GPU trabaja es $g / (\ell + g + \sigma + c)$.
+</Theorem>
+
+<Proof>
+Por inducción sobre $n$. Para $n = 1$, $e_1 = r_1 + g$. Si la fórmula vale para $n - 1$, entonces $e_n = \max(r_n, e_{n-1}) + g = \max\big(r_n + g,\ \max_{k \le n-1}(r_k + (n - k)g) + g\big)$, que es el máximo sobre $k \le n$ de $r_k + (n - k + 1)g$. La expresión es afín en $k$ con pendiente $(\ell + c) - g$, así que el máximo se alcanza en un extremo: en $k = 1$ (la GPU es el cuello de botella y está ocupada sin pausa desde el primer kernel) o en $k = n$ (la CPU es el cuello de botella y la GPU termina $g$ después del último lanzamiento). Con `.item()`, la cola está vacía cuando la CPU lanza cada kernel, porque la iteración anterior esperó al suyo. La CPU lanza (tiempo $\ell$), espera a que la GPU lo ejecute ($g$), paga $\sigma$ y solo entonces hace su trabajo propio ($c$), durante el cual la GPU no tiene nada en la cola. La GPU trabaja $g$ de cada intervalo de $\ell + g + \sigma + c$.
+</Proof>
+
+La proposición dice tres cosas que vas a ver en la figura. Si $g > \ell + c$, la cola se llena y el tiempo total es $\approx ng$: la GPU va al 100 %. Si $g \lt \ell + c$, la GPU espera a la CPU y está ociosa una fracción $1 - g/(\ell + c)$ del tiempo: es el régimen de los modelos pequeños, donde la solución es lanzar menos kernels (fusionarlos con <Ref to="m00.compile-modes-cuda-graphs">torch.compile y CUDA Graphs</Ref>) y no comprar una GPU mayor. Y un `.item()` por paso convierte el $\max(\ell + c, g)$ de cada iteración en la **suma** $\ell + g + \sigma + c$: el tiempo de CPU y el de GPU dejan de solaparse.
+
+<Figure title="El cronómetro que miente" interactive caption="Dos líneas de tiempo: la CPU lanza kernels (barras finas azules) y la GPU los ejecuta en orden (naranja); las líneas tenues unen cada lanzamiento con el inicio de su kernel y la fila de cuadros es la cola del stream. La barra verde de arriba es el intervalo que mide el cronómetro elegido y la línea discontinua, el instante en que la GPU termina de verdad. Reproduce la animación con `perf_counter` sin sincronizar: ¿qué fracción del trabajo ha medido? Cambia a `synchronize` y a eventos. Después activa `.item()` y mira aparecer las burbujas en la GPU, sube el trabajo de CPU hasta que supere la duración de los kernels y quita el calentamiento (la primera llamada real cuesta decenas de milisegundos; aquí está comprimida).">
+  <AsyncTimingTrap client:visible />
+</Figure>
+
+## Medir el tiempo de la GPU
+
+De la línea de tiempo salen las reglas de un benchmark de GPU honesto.
+
+1. **Sincroniza antes de leer el reloj.** `torch.cuda.synchronize()` antes de arrancar (para no cargar en tu medida trabajo encolado antes) y después de terminar (para esperar al tuyo). O mejor, usa eventos.
+2. **Usa eventos CUDA.** `torch.cuda.Event(enable_timing=True)` crea un evento; `evento.record()` lo encola en el stream como una operación más, y la GPU anota la hora cuando lo alcanza. `ini.elapsed_time(fin)` devuelve los milisegundos de GPU entre dos sellos, con una resolución de alrededor de medio microsegundo según la documentación de CUDA. Como los sellos los pone la propia GPU, no miden el coste de sincronizar ni las interrupciones del planificador de la CPU. Antes de leer `elapsed_time` hay que esperar a `fin` con `fin.synchronize()`.
+3. **Calienta.** La primera llamada a cada operación paga inicializaciones perezosas: crear el manejador de cuBLAS, cargar el módulo del kernel (CUDA carga los kernels bajo demanda), elegir algoritmo. Con `torch.backends.cudnn.benchmark = True`, además, las primeras convoluciones de cada forma prueban varios algoritmos. Descarta unas cuantas iteraciones.
+4. **Repite y resume con la mediana.** La frecuencia de una GPU de portátil sube y baja con la temperatura y el límite de potencia. Mide muchas iteraciones dentro de un mismo par de eventos y repite el experimento.
+
+La versión de librería de todo esto es `torch.utils.benchmark.Timer`, que sincroniza, calienta y elige el número de repeticiones por ti; el estudio sistemático de cómo medir es la lección de <Ref to="m00.benchmarking-methodology">metodología de benchmarking</Ref>. Aquí lo hacemos a mano para ver cada pieza.
+
+```python run runtime=local title="Tres cronómetros para la misma multiplicación"
+import time
+import torch
+
+assert torch.cuda.is_available(), "esta lección necesita una GPU NVIDIA"
+dev = torch.device("cuda")
+print(torch.cuda.get_device_name(), "| PyTorch", torch.__version__, "| CUDA", torch.version.cuda)
+
+a = torch.randn(4096, 4096, device=dev)
+b = torch.randn(4096, 4096, device=dev)
+
+def ingenuo(f):
+    t0 = time.perf_counter(); f(); return (time.perf_counter() - t0) * 1e3
+
+def sincronizado(f):
+    torch.cuda.synchronize()                      # que no quede trabajo previo en la cola
+    t0 = time.perf_counter(); f(); torch.cuda.synchronize()
+    return (time.perf_counter() - t0) * 1e3
+
+def eventos(f, rep=10):
+    ini, fin = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    ini.record()                                  # se encola en el stream, como un kernel más
+    for _ in range(rep):
+        f()
+    fin.record()
+    fin.synchronize()                             # espera solo a ese evento
+    return ini.elapsed_time(fin) / rep            # milisegundos de GPU entre los dos sellos
+
+mm = lambda: a @ b
+print(f"\nprimera llamada, sincronizada:  {sincronizado(mm):8.3f} ms   (incluye inicializar cuBLAS)")
+for _ in range(3):
+    mm()                                          # calentamiento
+print(f"perf_counter sin sincronizar:    {ingenuo(mm):8.3f} ms   <- solo el encolado")
+torch.cuda.synchronize()
+print(f"perf_counter con synchronize:    {sincronizado(mm):8.3f} ms")
+print(f"eventos CUDA (media de 10):      {eventos(mm):8.3f} ms")
+
+# lanzar kernels diminutos: el coste lo pone la CPU
+z = torch.zeros(1, device=dev)
+for _ in range(100):
+    z.add_(1)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(5000):
+    z.add_(1)
+t_encolar = time.perf_counter() - t0
+torch.cuda.synchronize()
+t_total = time.perf_counter() - t0
+print(f"\n5000 sumas de un elemento: {t_encolar / 5000 * 1e6:.1f} µs por lanzamiento (encolar), "
+      f"{t_total / 5000 * 1e6:.1f} µs por suma en total")
+
+# un .item() por paso: burbujas en la GPU
+def bucle(leer, pasos=200):
+    torch.cuda.synchronize(); t0 = time.perf_counter()
+    acum = torch.zeros((), device=dev)
+    for _ in range(pasos):
+        y = torch.tanh(a[:1024] @ b)              # unos 6 ms de GPU
+        p = y.mean()
+        if leer:
+            acum += p.item()                      # la CPU espera a la GPU en cada paso
+        else:
+            acum += p                             # se queda en la GPU, sin esperar
+        _ = sum(i * i for i in range(20_000))     # trabajo de CPU entre pasos, ~1-2 ms
+    float(acum)                                   # una sola sincronización al final
+    return (time.perf_counter() - t0) / pasos * 1e3
+bucle(False, 5)
+print(f"\ncon .item() en cada paso: {bucle(True):.2f} ms/paso;  acumulando en la GPU: {bucle(False):.2f} ms/paso")
+```
+
+En el portátil del laboratorio la primera llamada tarda entre 100 y 300 ms, el cronómetro ingenuo marca 0.07 ms y los otros dos coinciden en unos 22 ms. En las sumas diminutas, encolar y terminar cuestan lo mismo: cada kernel dura menos que su lanzamiento, la cola nunca se llena y el coste por operación es el de la CPU. En el último experimento, el `.item()` por paso sube el tiempo de unos 6.2 ms a entre 7.5 y 9.5 ms, según la carga de la máquina: es la suma frente al máximo de la proposición (unos 6 ms de GPU más 1 o 2 ms de CPU que ya no se solapan).
+
+Para encontrar sincronizaciones escondidas en un bucle de verdad, `torch.cuda.set_sync_debug_mode("warn")` emite un aviso cada vez que una operación sincroniza (y `"error"` lanza una excepción). La lección de <Ref to="m00.torch-profiler-traces">trazas de torch.profiler</Ref> te enseñará a verlas en una línea de tiempo real como la de la figura.
+
+## El presupuesto de memoria de un paso de entrenamiento
+
+Pasemos del tiempo al espacio. Durante un paso de entrenamiento conviven en la GPU cinco tipos de objetos, y casi todos los errores de memoria se explican por haber olvidado uno.
+
+<Definition title="Presupuesto de memoria">
+
+Para un modelo con $P$ parámetros, el <Concept id="m00.gpu-memory-budget">presupuesto de memoria de un entrenamiento</Concept> (training memory budget) es
+
+$$
+M = \underbrace{M_{\text{pesos}} + M_{\text{grad}} + M_{\text{opt}}}_{\text{estado: proporcional a } P} + \underbrace{M_{\text{act}} + M_{\text{trabajo}}}_{\text{proporcional al lote}},
+$$
+
+donde $M_{\text{act}}$ son los tensores que autograd guarda en el forward para usarlos en el backward y $M_{\text{trabajo}}$ es la memoria transitoria de las propias operaciones: gradientes intermedios del backward, espacios de trabajo de cuBLAS y cuDNN, temporales del optimizador. La parte de estado se puede calcular antes de lanzar nada; la parte de activaciones, también, si se sabe qué guarda cada operación.
+
+</Definition>
+
+### El estado: bytes por parámetro
+
+Con los parámetros en `float32`, cada parámetro aporta 4 bytes de peso y 4 de gradiente. El estado del optimizador depende de cuál uses (lo viste en la <Ref to="m00.optimizer-api">API de optimizadores</Ref>): SGD no guarda nada, SGD con momentum guarda un búfer de velocidad y Adam guarda dos momentos, $m$ y $v$, del tamaño de los parámetros.
+
+| Optimizador | Pesos | Gradientes | Estado | Total por parámetro |
+|---|---|---|---|---|
+| SGD | 4 | 4 | 0 | 8 bytes |
+| SGD con momentum | 4 | 4 | 4 | 12 bytes |
+| Adam, AdamW | 4 | 4 | 8 | **16 bytes** |
+
+Los 16 bytes por parámetro de Adam son la cifra que hay que tener en la cabeza: es la misma contabilidad con la que arranca el artículo de ZeRO (Rajbhandari et al., 2020). Un modelo de 124 millones de parámetros necesita 1.99 GB solo de estado antes de ver un solo ejemplo, y uno de 1 300 millones no cabe en 8 GiB ni con lote cero.
+
+Hay dos matices que la tabla esconde. El primero es que `opt.step()` también necesita memoria transitoria: la implementación por defecto de Adam en CUDA (`foreach=True`) procesa todos los parámetros a la vez y crea temporales del tamaño de una copia de los parámetros, 4 bytes más por parámetro durante el paso; con `fused=True` los cálculos se hacen dentro de un único kernel sin temporales. El segundo es que, como verás en la sección de precisión mixta, **autocast no cambia esta tabla**: los parámetros siguen en `float32`.
+
+### Las activaciones: lo que autograd guarda
+
+El backward de cada operación necesita algunos de sus tensores del forward: una capa lineal $\vb{y} = \mat{W}\vb{x}$ necesita $\vb{x}$ para calcular $\partial \Loss / \partial \mat{W}$; una ReLU necesita saber qué entradas eran positivas (guarda su salida); un softmax guarda su salida. Esos tensores viven desde el forward hasta que el backward pasa por su operación, y son, con diferencia, el término dominante en cuanto el lote o el contexto crecen.
+
+Para un bloque de transformer pre-LN con lote $b$, contexto $s$, dimensión $h$ y $a$ cabezas, contar qué guarda cada operación da, en `float32` y con la atención escrita a mano:
+
+- la entrada de cada `layer_norm` y de cada capa lineal de dimensión $h$: cinco tensores de $bsh$ elementos (las dos normalizaciones y las entradas de las proyecciones $QKV$, de salida, y de la primera capa del MLP; la entrada de la segunda capa del MLP es la salida de la GELU, que se cuenta abajo);
+- $\mat{Q}$, $\mat{K}$ y $\mat{V}$, tres tensores de $bsh$ que el producto por lotes guarda como copias contiguas;
+- la entrada y la salida de la GELU del MLP, dos tensores de $4bsh$;
+- la salida del softmax de la atención, $a \cdot b \cdot s^2$ elementos.
+
+En total, $(5 + 3 + 8)\,bsh + a b s^2 = 16\,bsh + a b s^2$ elementos por capa, es decir $64\,bsh + 4\,a b s^2$ bytes. La cabeza de lenguaje con vocabulario $V$ guarda la salida del log-softmax, $4\,bsV$ bytes, y en el backward el gradiente de los logits ocupa unos $8\,bsV$ más de espacio de trabajo. Los coeficientes no salen de un libro: la celda de más abajo los mide con `torch.autograd.graph.saved_tensors_hooks`, que intercepta cada tensor que autograd decide guardar.
+
+<Intuition>
+El término $4\,abs^2$ es el de la matriz de atención, cuadrático en el contexto. Con $h/a = 64$ (la dimensión por cabeza de casi todos los modelos), iguala al término lineal $64\,bsh$ cuando $s = 16h/a = 1024$. Por encima de ese contexto la atención explícita domina la memoria; por eso `torch.nn.functional.scaled_dot_product_attention`, que en la GPU usa núcleos que no materializan la matriz (FlashAttention o la variante eficiente en memoria, según la plataforma y los dtypes) (los estudiarás en <Ref to="m18.flash-attention">FlashAttention</Ref>), es la primera palanca de cualquier transformer.
+</Intuition>
+
+<Figure title="¿Cabe en 8 GB?" interactive caption="Memoria de un paso de entrenamiento frente a los 8 GiB de la RTX 4060, con los coeficientes medidos en el laboratorio de esta lección. Empieza con GPT-2 small en `float32`, contexto 1024 y lote 8: más de 15 GiB. Cambia a autocast bf16 y observa qué barras se mueven y cuáles no: ¿baja el total? Activa la atención eficiente y repite. Después usa la lista de palancas, que se reordena en cada estado: ¿cuál libera más en cada caso? Prueba también el modo «Solo parámetros» con Adam y 1 300 millones de parámetros.">
+  <VramBudgetCalculator client:visible />
+</Figure>
+
+El estado inicial de la figura es el segundo número de la motivación: 15.5 GiB, que son 1.85 de estado, 10.5 de activaciones guardadas y 3.1 de espacio de trabajo. La cabeza de lenguaje sola se lleva 4.6 de ellos (1.5 del log-softmax guardado y 3.1 del gradiente de los logits, sobre 50 257 tokens). Autocast sin más apenas lo cambia (15.2 GiB): la matriz de atención crece y el resto encoge. Autocast con atención eficiente baja a 8.45 GiB, y con lote 4 ya entra con margen. Fíjate en que ninguna de esas palancas toca los 1.99 GB de estado.
+
+### Predicción contra medida
+
+La celda escribe el estimador desde cero, cuenta las activaciones con un hook y compara el pico predicho con `torch.cuda.max_memory_allocated()` en un GPT pequeño (6 capas, $h = 384$, contexto 256, vocabulario 8192). El modelo usa pesos atados entre el embedding y la cabeza, como GPT-2, y `fused=True` en Adam para no contar temporales del optimizador.
+
+```python run runtime=local title="Presupuesto de memoria: predicción contra medida"
+import math
+import torch.nn as nn
+import torch.nn.functional as F
+
+MiB = 2**20
+
+# ---- 1. el estimador, desde cero --------------------------------------------------------
+BYTES_ESTADO = {"sgd": 0, "momentum": 1, "adam": 2}          # copias del tamaño de los parámetros
+
+def memoria_estado(P, opt="adam", pesos_bytes=4):
+    """Pesos, gradientes y estado del optimizador (bytes). Con autocast los pesos siguen en fp32."""
+    return {"pesos": pesos_bytes * P, "gradientes": pesos_bytes * P,
+            "optimizador": BYTES_ESTADO[opt] * pesos_bytes * P}
+
+# bytes guardados por capa: (coef. de b·s·h, coef. de a·b·s², coef. de b·s·V en la cabeza)
+COEF = {"fp32": (64, 4, 4), "amp": (36, 6, 6)}
+
+def activaciones_gpt(b, s, h, L, a, V, modo="fp32", sdpa=False):
+    c_h, c_att, c_v = COEF[modo]
+    por_capa = c_h * b * s * h + (0 if sdpa else c_att * a * b * s * s)
+    return L * por_capa + c_v * b * s * V
+
+def pico_gpt(P, P_mat, b, s, h, L, a, V, modo="fp32", sdpa=False, opt="adam"):
+    """Pico de un paso: estado + activaciones + copias de 16 bits + gradiente de los logits en el backward."""
+    copias = 2 * P_mat if modo == "amp" else 0
+    trabajo = (8 if modo == "fp32" else 4) * b * s * V
+    return sum(memoria_estado(P, opt).values()) + activaciones_gpt(b, s, h, L, a, V, modo, sdpa) + copias + trabajo
+
+# ---- 2. lo que autograd guarda de verdad, contado con un hook --------------------------
+def bytes_guardados(modelo, *entradas, autocast=None):
+    """Suma los storages distintos que autograd guardaría para el backward (sin los parámetros).
+    El hook retiene los storages (como haría el grafo) y devuelve None: no se podrá hacer backward,
+    pero tampoco queda un ciclo de referencias que mantenga vivo el grafo al terminar."""
+    params = {p.untyped_storage().data_ptr() for p in modelo.parameters()}
+    vistos = {}
+    def pack(t):
+        st = t.untyped_storage()
+        if st.data_ptr() not in params:
+            vistos[st.data_ptr()] = st
+    with torch.autograd.graph.saved_tensors_hooks(pack, lambda _: None):
+        with torch.autocast("cuda", dtype=autocast or torch.float16, enabled=autocast is not None):
+            modelo(*entradas)
+    return sum(st.nbytes() for st in vistos.values())
+
+# ---- 3. un GPT pequeño (pre-LN, atención explícita o SDPA, cabeza atada) ----------------
+class Bloque(nn.Module):
+    def __init__(self, h, a, sdpa):
+        super().__init__()
+        self.a, self.sdpa = a, sdpa
+        self.ln1, self.ln2 = nn.LayerNorm(h), nn.LayerNorm(h)
+        self.qkv, self.proj = nn.Linear(h, 3 * h), nn.Linear(h, h)
+        self.fc, self.fc2 = nn.Linear(h, 4 * h), nn.Linear(4 * h, h)
+    def forward(self, x):
+        B, T, H = x.shape
+        q, k, v = (t.view(B, T, self.a, H // self.a).transpose(1, 2) for t in self.qkv(self.ln1(x)).split(H, 2))
+        if self.sdpa:
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        else:
+            att = (q @ k.transpose(-2, -1)) / math.sqrt(H // self.a)
+            att = att.masked_fill(torch.ones(T, T, dtype=torch.bool, device=x.device).triu(1), float("-inf"))
+            y = F.softmax(att, dim=-1) @ v
+        x = x + self.proj(y.transpose(1, 2).reshape(B, T, H))
+        return x + self.fc2(F.gelu(self.fc(self.ln2(x))))
+
+class GPT(nn.Module):
+    def __init__(self, V, s, h, L, a, sdpa=False):
+        super().__init__()
+        self.tok, self.pos = nn.Embedding(V, h), nn.Embedding(s, h)
+        self.bloques = nn.ModuleList(Bloque(h, a, sdpa) for _ in range(L))
+        self.ln, self.cabeza = nn.LayerNorm(h), nn.Linear(h, V, bias=False)
+        self.cabeza.weight = self.tok.weight                   # pesos atados, como en GPT-2
+    def forward(self, idx, objetivo):
+        x = self.tok(idx) + self.pos(torch.arange(idx.shape[1], device=idx.device))
+        for blq in self.bloques:
+            x = blq(x)
+        return F.cross_entropy(self.cabeza(self.ln(x)).flatten(0, 1), objetivo.flatten())
+
+def pico_de_un_paso(modelo, *entradas, autocast=None, **kw_opt):
+    opt = torch.optim.Adam(modelo.parameters(), lr=1e-4, **kw_opt)
+    for _ in range(2):                                         # el 2.º paso ya tiene el estado de Adam
+        torch.cuda.reset_peak_memory_stats()
+        with torch.autocast("cuda", dtype=autocast or torch.float16, enabled=autocast is not None):
+            perdida = modelo(*entradas)
+        perdida.backward(); opt.step(); opt.zero_grad(set_to_none=True)
+    return torch.cuda.max_memory_allocated() - sum(t.nbytes for t in entradas)
+
+V, s, h, L, a, b = 8192, 256, 384, 6, 6, 16
+idx = torch.randint(0, V, (b, s), device=dev); obj = torch.randint(0, V, (b, s), device=dev)
+print(f"GPT: V={V}, s={s}, h={h}, L={L}, a={a}, lote b={b}")
+print(f"{'':14s}{'activaciones: predichas':>25s}{'medidas':>9s}{'pico: predicho':>17s}{'medido':>9s}")
+for modo, ac, sdpa in (("fp32", None, False), ("fp32", None, True), ("amp", torch.bfloat16, False), ("amp", torch.bfloat16, True)):
+    torch.manual_seed(0)
+    gpt = GPT(V, s, h, L, a, sdpa).to(dev)
+    P = sum(p.numel() for p in gpt.parameters())
+    pred = activaciones_gpt(b, s, h, L, a, V, modo, sdpa)
+    medido = bytes_guardados(gpt, idx, obj, autocast=ac)
+    P_mat = P - gpt.pos.weight.numel() - sum(p.numel() for n, p in gpt.named_parameters() if "ln" in n)
+    if ac is not None:
+        medido -= 2 * P_mat                                    # las copias de 16 bits de los pesos, aparte
+    pico = pico_de_un_paso(gpt, idx, obj, autocast=ac, fused=True)
+    pred_pico = pico_gpt(P, P_mat, b, s, h, L, a, V, modo, sdpa)
+    etiqueta = f"{modo}{' + SDPA' if sdpa else ''}"
+    print(f"{etiqueta:14s}{pred / MiB:21.0f} MiB{medido / MiB:5.0f} MiB{pred_pico / MiB:13.0f} MiB{pico / MiB:5.0f} MiB")
+    del gpt
+print(f"P = {P / 1e6:.2f} M parámetros: pesos + gradientes + Adam = 16P = {16 * P / MiB:.1f} MiB")
+```
+
+Las activaciones predichas y las medidas coinciden en un 2 % (848 frente a 861 MiB en `float32`; la diferencia son tensores pequeños como las estadísticas de `layer_norm`), y el pico predicho queda entre un 1 y un 5 % por encima del medido, según la ejecución, que es el lado bueno para equivocarse. Dos lecturas de la tabla que importan. Primera: el pico de `float32` (unos 1290 MiB) es seis veces el estado (212 MiB); en un modelo pequeño con contexto largo, el estado es casi irrelevante. Segunda: con autocast y atención explícita las activaciones bajan solo un 14 %, mientras que con SDPA bajan un 27 %; la razón está en el término de atención, y la verás en la sección de precisión mixta.
+
+<Warning title="En Windows, un OOM puede ser un entrenamiento lento">
+Desde la versión 536.40 del driver de NVIDIA para Windows, cuando la memoria de la GPU se agota, las reservas de CUDA pueden desbordarse a la memoria compartida del sistema en lugar de fallar. En este portátil, reservar tensores de 1 GiB uno tras otro funciona hasta 12 GiB sin un solo error, pero el ancho de banda de los que caen fuera baja de unos 205 GB/s a unos 11 GB/s: la velocidad del bus PCIe. Desde la versión 546.01 el comportamiento se controla en el Panel de control de NVIDIA, en «Administrar la configuración 3D», opción «CUDA - Sysmem Fallback Policy», donde «Prefer No Sysmem Fallback» restaura los errores de memoria (lo documenta, por ejemplo, [Cognex](https://docs.cognex.com/deep-learning_400/web/EN/deep-learning/Content/Topics/optimization/gpu-disable-shared.htm)). Desde Python, `torch.cuda.set_per_process_memory_fraction(f)` hace que el asignador de PyTorch lance `OutOfMemoryError` cuando lo reservado llega a la fracción $f$ de la memoria total, antes de que el driver desborde nada. Ojo: la fracción es de la memoria **total**, no de la libre, y el escritorio ya ocupa alrededor de 1 GiB, así que el 90 % de 8 GiB aún puede desbordar. Calcúlala a partir de lo libre: `libre, total = torch.cuda.mem_get_info()` y `set_per_process_memory_fraction(0.9 * libre / total)`. Úsalo siempre que busques el lote máximo.
+</Warning>
+
+## El asignador con caché
+
+`cudaMalloc` y `cudaFree` son caros: en este portátil, una reserva nueva cuesta entre 0.3 ms (2 MiB) y 2 ms (1 GiB), frente a unos 20 µs cuando se sirve de la caché, y `cudaFree` además sincroniza todo el dispositivo. Un paso de entrenamiento crea y destruye miles de tensores; pedir cada uno al driver convertiría el bucle en una sucesión de esperas. PyTorch se interpone.
+
+<Definition title="Asignador con caché">
+
+El <Concept id="m00.caching-allocator">asignador con caché</Concept> (caching allocator) de PyTorch pide al driver memoria en **segmentos** grandes con `cudaMalloc` y la reparte en **bloques**, uno por tensor. Cuando un tensor muere, su bloque no se devuelve al driver: queda libre **en la caché** del asignador, disponible para la siguiente reserva del mismo stream. Dos contadores lo describen:
+
+- `torch.cuda.memory_allocated()`: bytes en bloques ocupados por tensores vivos.
+- `torch.cuda.memory_reserved()`: bytes en segmentos pedidos al driver, ocupados o libres en caché.
+
+Siempre $\text{allocated} \le \text{reserved}$, y la diferencia es memoria que tu proceso tiene pero ningún tensor usa.
+
+</Definition>
+
+Las reglas para elegir y partir bloques, según la documentación y el código del asignador:
+
+- Toda reserva se redondea a un múltiplo de 512 bytes.
+- Las reservas de hasta 1 MiB van a un *pool* pequeño, que pide segmentos de 2 MiB y los reparte. Entre 1 y 10 MiB se piden segmentos de 20 MiB. Por encima, el segmento es la reserva redondeada a un múltiplo de 2 MiB.
+- Para servir una reserva se busca en la caché el bloque libre **más pequeño que baste** (mejor ajuste). Si sobra, se parte en dos y el resto queda libre. Los bloques libres contiguos del mismo segmento se fusionan; los de segmentos distintos, nunca.
+- Si no hay bloque que sirva, se llama a `cudaMalloc`. Si `cudaMalloc` falla, el asignador libera todos los segmentos que están **enteros** libres y reintenta. Si vuelve a fallar, lanza `torch.cuda.OutOfMemoryError`.
+
+`nvidia-smi` no sabe nada de bloques ni de tensores. Ve la memoria que cada proceso tiene pedida al driver: lo reservado por el asignador, más el contexto CUDA (los kernels cargados y las estructuras del driver, unos 100 MiB en este portátil), más lo de los demás procesos, que en un portátil con Windows incluye el escritorio y el navegador (aquí, alrededor de 1 GiB). Por eso `nvidia-smi` siempre marca más que `memory_allocated()`, y por eso la cifra que te interesa para depurar es la del asignador. La memoria libre según el driver la da `torch.cuda.mem_get_info()`.
+
+La regla de partir bloques tiene una consecuencia incómoda: **fragmentación**. Si un bloque grande se ha partido y solo uno de los trozos se ha liberado, ese hueco no sirve para una reserva mayor que él, y su segmento no se puede devolver al driver porque contiene un tensor vivo. Puedes tener gigas libres en total y fallar al pedir una cantidad menor.
+
+<Figure title="El asignador con caché" interactive caption="La memoria de la GPU como una franja de 8 GiB: cada rectángulo de borde negro es un segmento (un `cudaMalloc`), dentro, los bloques de color son tensores vivos y los rayados son bloques libres en la caché. A la derecha, lo que ocupan otros procesos; la línea roja es el límite del proceso fijado con `set_per_process_memory_fraction`. El recorrido guiado reproduce el experimento de la celda siguiente: avanza paso a paso y observa cómo divergen `memory_allocated()`, `memory_reserved()` y lo que vería nvidia-smi, y por qué la reserva de 2 GiB del paso 7 falla con 2.5 GiB libres. Activa `expandable_segments` y vuelve a ese paso. En modo libre, reserva y libera tus propios tensores e intenta provocar otro OOM por fragmentación. La posición de los segmentos en la franja es ilustrativa: el driver no sufre fragmentación gracias a la memoria virtual; la que importa es la de dentro de los segmentos.">
+  <CachingAllocatorBlocks client:visible />
+</Figure>
+
+El mensaje de un `OutOfMemoryError` contiene todo el diagnóstico si sabes leerlo: cuánto se ha pedido, cuánto le queda al driver, cuánto está ocupado por tensores (`allocated by PyTorch`) y cuánto está reservado pero libre (`reserved by PyTorch but unallocated`). Si este último número es grande comparado con la petición, el problema es la fragmentación y no la falta de memoria. En Linux, `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` sustituye los segmentos fijos por uno que crece mapeando páginas de memoria física, de modo que los huecos se pueden devolver y reutilizar; en Windows esa opción no está soportada y PyTorch la ignora con un aviso. La otra opción relevante, `max_split_size_mb`, impide partir bloques mayores que un umbral para que los bloques grandes no se fragmenten.
+
+Para diagnosticar, tres herramientas de menos a más detalle:
+
+1. `torch.cuda.memory_summary()` imprime una tabla con lo asignado, reservado y no liberable, en uso actual y pico, y cuántas veces ha tenido el asignador que liberar caché y reintentar (`cudaMalloc retries`). Muchos reintentos significan que estás al borde y el rendimiento sufre.
+2. `torch.cuda.memory_stats()` da los mismos contadores como diccionario, útil para registrarlos durante el entrenamiento.
+3. Las **instantáneas de memoria**: `torch.cuda.memory._record_memory_history()` empieza a registrar cada reserva y liberación con la traza de Python que la causó, y `torch.cuda.memory._dump_snapshot("snap.pickle")` vuelca el registro. Arrastrando el fichero a [pytorch.org/memory_viz](https://pytorch.org/memory_viz) verás una gráfica de memoria a lo largo del tiempo en la que cada banda es un tensor y al pasar el ratón aparece la línea de código que lo creó. Es la forma más rápida de encontrar el tensor que no debería estar ahí. El guion de *Understanding GPU Memory* (Shi y DeVito) recorre un caso completo.
+
+```python run runtime=local title="El asignador por dentro: redondeos, caché, fragmentación e instantánea"
+import gc, os, tempfile
+
+def estado(txt):
+    print(f"{txt:30s} allocated {torch.cuda.memory_allocated() / MiB:7.1f} MiB   reserved {torch.cuda.memory_reserved() / MiB:7.1f} MiB")
+
+def segmento_de(t):
+    """Tamaño del segmento (un cudaMalloc) que contiene el tensor t."""
+    for sg in torch.cuda.memory._snapshot()["segments"]:
+        if sg["address"] <= t.data_ptr() < sg["address"] + sg["total_size"]:
+            return sg["total_size"]
+
+gc.collect(); torch.cuda.empty_cache()
+estado("al empezar")
+for nbytes in (4000, 3 * MiB + 4, 25 * MiB):
+    antes = torch.cuda.memory_allocated()
+    t = torch.empty(nbytes, dtype=torch.uint8, device=dev)
+    print(f"pido {nbytes:>10,d} B -> allocated +{torch.cuda.memory_allocated() - antes:>10,d} B, "
+          f"en un segmento de {segmento_de(t) / MiB:4.0f} MiB")
+    del t
+
+# empty_cache no libera lo que sigue referenciado
+w = torch.empty(512 * MiB // 4, device=dev)
+vista = w[:10]                                  # una vista mantiene vivo el storage entero
+del w; torch.cuda.empty_cache();                estado("del w, pero queda una vista")
+del vista; torch.cuda.empty_cache();            estado("del vista; empty_cache()")
+
+# fragmentación: un OOM con memoria libre de sobra, en total
+GiB = 2**30
+gc.collect(); torch.cuda.empty_cache()
+total = torch.cuda.get_device_properties(0).total_memory
+base = torch.cuda.memory_reserved()
+torch.cuda.set_per_process_memory_fraction((base + 6 * GiB) / total)   # límite: lo que hay + 6 GiB
+print(f"\nlímite del proceso: {(base + 6 * GiB) / GiB:.2f} GiB")
+try:
+    ty = torch.empty(2 * GiB // 4, device=dev)
+    tx = torch.empty(3 * GiB // 4, device=dev); del tx          # su segmento de 3 GiB queda en caché
+    ta = torch.empty(3 * GiB // 8, device=dev)                 # 1.5 GiB: parte el bloque de 3 GiB
+    tb = torch.empty(3 * GiB // 8, device=dev)                 # otros 1.5 GiB del mismo segmento
+    del ta                                                     # hueco de 1.5 GiB delante de tb
+    estado("ty (2 GiB) y tb (1.5 GiB) vivos")
+    libre = (base + 6 * GiB) - torch.cuda.memory_allocated()
+    print(f"libre dentro del límite: {libre / GiB:.2f} GiB; pido 2 GiB...")
+    tc = torch.empty(2 * GiB // 4, device=dev)
+    print("¡cupo!")
+except torch.cuda.OutOfMemoryError as e:
+    print("OutOfMemoryError:", str(e).split(". If reserved")[0])
+finally:
+    ty = tb = tc = None
+    gc.collect(); torch.cuda.empty_cache()
+    torch.cuda.set_per_process_memory_fraction(1.0)
+
+# una instantánea de memoria de dos pasos de entrenamiento
+torch.cuda.memory._record_memory_history(max_entries=100_000)
+gpt = GPT(V, s, h, L, a).to(dev)
+opt = torch.optim.Adam(gpt.parameters(), fused=True)
+for _ in range(2):
+    gpt(idx, obj).backward(); opt.step(); opt.zero_grad(set_to_none=True)
+ruta = os.path.join(tempfile.gettempdir(), "atlas_snapshot.pickle")
+torch.cuda.memory._dump_snapshot(ruta)
+torch.cuda.memory._record_memory_history(enabled=None)
+print(f"\ninstantánea en {ruta} ({os.path.getsize(ruta) / MiB:.1f} MiB): ábrela en https://pytorch.org/memory_viz")
+print(torch.cuda.memory_summary(abbreviated=True).split("\n")[3])
+del gpt, opt
+```
+
+Los tres primeros renglones confirman las reglas: 4000 bytes ocupan 4096 en un segmento de 2 MiB; 3 MiB y 4 bytes ocupan $3\,145\,728 + 512$ en un segmento de 20 MiB; 25 MiB van a un segmento propio de 26 MiB, y como el sobrante de 1 MiB no llega al mínimo para partir un bloque grande, el tensor se queda el bloque entero y `allocated` sube 26 MiB. La vista demuestra que `empty_cache()` no puede devolver memoria de un storage referenciado. El experimento de fragmentación termina con el mismo mensaje que la figura: unos 2.5 GiB libres dentro del límite (1.5 de ellos en la caché, como `reserved by PyTorch but unallocated`) y, aun así, `Tried to allocate 2.00 GiB`.
+
+## Precisión mixta automática
+
+Los Tensor Cores de una GPU Ada multiplican matrices de 16 bits a un ritmo varias veces mayor que la ruta de `float32`, y un tensor de 16 bits ocupa la mitad y se lee en la mitad de tiempo. Pero entrenar todo en 16 bits falla de dos formas: por **rango** (números demasiado pequeños o grandes para el formato) y por **precisión** (sumas que se pierden). La precisión mixta usa 16 bits donde es seguro y 32 donde no.
+
+### Cuatro formatos
+
+Recuerda de <Ref to="m09.ieee-754-formats">formatos IEEE 754</Ref> que un número normal es $\pm 1.f \times 2^{e}$: los bits de exponente fijan el rango y los de mantisa, la precisión relativa.
+
+| Formato | Signo, exponente, mantisa | Mayor finito | Menor normal | Menor subnormal | $\eps$ (distancia de 1 al siguiente) |
+|---|---|---|---|---|---|
+| `float32` | 1, 8, 23 | $3.4 \cdot 10^{38}$ | $2^{-126} \approx 1.2 \cdot 10^{-38}$ | $2^{-149}$ | $2^{-23} \approx 1.2 \cdot 10^{-7}$ |
+| TF32 (solo en Tensor Cores) | 1, 8, 10 | como `float32` | como `float32` | | $2^{-10} \approx 9.8 \cdot 10^{-4}$ |
+| `float16` | 1, 5, 10 | $65504$ | $2^{-14} \approx 6.1 \cdot 10^{-5}$ | $2^{-24} \approx 6.0 \cdot 10^{-8}$ | $2^{-10} \approx 9.8 \cdot 10^{-4}$ |
+| `bfloat16` | 1, 8, 7 | $3.4 \cdot 10^{38}$ | $2^{-126}$ | $2^{-133}$ | $2^{-7} \approx 7.8 \cdot 10^{-3}$ |
+
+`float16` tiene más precisión que `bfloat16` (10 bits de mantisa frente a 7) pero muchísimo menos rango: por debajo de $2^{-14}$ entra en <Ref to="m09.special-values-subnormals">subnormales</Ref>, que pierden bits de precisión, y por debajo de $2^{-25}$ se redondea a cero. `bfloat16` es literalmente la mitad superior de un `float32`: mismo exponente, mantisa truncada. Su rango es el de `float32`.
+
+De la columna de $\eps$ sale el primer principio: **los pesos se actualizan en `float32`**. Adam mueve cada peso del orden de la tasa de aprendizaje; con tasas pequeñas, o ya decaídas al final del entrenamiento, eso es $10^{-4}$ veces el peso o menos. En `float16`, $1 + 10^{-4}$ se redondea a $1$, porque el siguiente número representable después de 1 está a $9.8 \cdot 10^{-4}$; en `bfloat16` se pierde incluso $1 + 10^{-3}$. Un entrenamiento con pesos en 16 bits y actualizaciones pequeñas se estanca sin dar ningún error. Por eso la receta de Micikevicius et al. (2018) mantiene una **copia maestra** de los pesos en `float32`, y PyTorch la lleva más lejos: los parámetros del modelo **son** la copia maestra y nunca dejan de ser `float32`.
+
+### autocast
+
+<Definition title="Precisión mixta automática">
+
+La <Concept id="m00.amp-autocast-usage">precisión mixta automática en PyTorch</Concept> (automatic mixed precision) consiste en ejecutar el forward dentro de `torch.autocast("cuda", dtype=...)`, que intercepta cada operación y decide su dtype según tres listas, con los parámetros y el optimizador en `float32`; en `float16` se añade `torch.amp.GradScaler` para escalar la pérdida. Las listas para CUDA son:
+
+- **Bajan a 16 bits** (las que aprovechan Tensor Cores): `matmul`, `mm`, `bmm`, `addmm`, `linear`, las convoluciones, las celdas recurrentes, `scaled_dot_product_attention`.
+- **Suben a `float32`** (las que necesitan rango o precisión): `softmax`, `log_softmax`, `layer_norm`, `group_norm`, `exp`, `log`, `pow`, `sum`, `prod`, `cumsum`, `norm` y casi todas las pérdidas (`cross_entropy`, `mse_loss`, `nll_loss`...).
+- **Se ejecutan en el dtype más ancho de sus entradas**: `cat`, `stack`, `addcmul`, `index_put`... Todas las demás (`relu`, `gelu`, `tanh`, `dropout`, `mean`, `max`, sumas elemento a elemento) se ejecutan en el dtype que reciben.
+
+</Definition>
+
+Autocast actúa solo sobre operaciones, nunca sobre tensores ya existentes: no convierte el modelo ni los datos. Para cada operación de la primera lista convierte las entradas a 16 bits, y si una entrada es un parámetro, **guarda la copia** en una caché que dura mientras estés dentro del bloque `with`, de modo que una capa usada varias veces se convierte una sola vez. El backward se ejecuta **fuera** del bloque: autograd recorre las mismas operaciones en los dtypes que se usaron en el forward. El gradiente respecto a un tensor de 16 bits es de 16 bits; el backward de la conversión de un parámetro `float32` a 16 bits vuelve a convertir a `float32`, así que **`W.grad` es siempre `float32`**.
+
+Con eso puedes rehacer la cuenta de memoria. Pesos, gradientes y estado de Adam: exactamente lo mismo que sin autocast, 16 bytes por parámetro. Las copias de 16 bits de los pesos: 2 bytes más por parámetro que se multiplica, mientras dura el paso. Las activaciones de las operaciones de 16 bits: la mitad. Pero no todas lo son. El flujo residual de un transformer es `float32` (la suma de un tensor `float32` y uno de 16 bits da `float32`), así que las entradas de `layer_norm` se guardan en `float32`; y el softmax de la atención se calcula en `float32`, guarda su salida en `float32` y el producto siguiente guarda además su copia en 16 bits. Medido con el hook: $36\,bsh + 6\,abs^2$ bytes por capa frente a $64\,bsh + 4\,abs^2$. Autocast reduce un 44 % el término lineal y **aumenta un 50 %** el de la atención explícita, y por eso solo combinado con SDPA da todo su ahorro.
+
+<Figure title="Qué precisión usa cada operación bajo autocast" interactive caption="Un paso de entrenamiento de un bloque pequeño, operación a operación, con el dtype de cada salida tal como lo devuelve PyTorch 2.11 (la celda de abajo se lo pregunta a PyTorch). Recórrelo en `float16` y en `bfloat16` y fíjate en qué operaciones cambian de color y cuáles no. Debajo, la distribución de los gradientes de activaciones en el backward en escala $\log_2$ (sintética, la misma que en la celda de NumPy de más abajo), frente al rango de `float16`. Sin GradScaler, ¿qué fracción se vuelve cero? Actívalo y busca la escala mínima que deja casi todo en el rango normal. Sube la escala hasta 24: ¿qué pasa? Por último, cambia a `bfloat16`.">
+  <AmpDtypeFlow client:visible />
+</Figure>
+
+```python run runtime=local title="El dtype de cada operación bajo autocast, preguntado a PyTorch"
+torch.manual_seed(0)
+W1 = torch.randn(64, 32, device=dev, requires_grad=True)
+W2 = torch.randn(10, 64, device=dev, requires_grad=True)
+xb = torch.randn(8, 32, device=dev)                  # el lote, en float32
+yb = torch.randint(0, 10, (8,), device=dev)
+nombre = {torch.float32: "float32", torch.float16: "float16", torch.bfloat16: "bfloat16"}
+for dt in (torch.float16, torch.bfloat16):
+    with torch.autocast("cuda", dtype=dt):
+        hb = F.linear(xb, W1); rb = F.relu(hb); nb = F.layer_norm(rb, (64,))
+        zb = F.linear(nb, W2); Lb = F.cross_entropy(zb, yb)
+    hb.retain_grad()
+    Lb.backward()                                    # fuera del bloque autocast
+    print(f"autocast {nombre[dt]}")
+    for k, v in {"h = linear(x, W1)": hb, "relu(h)": rb, "layer_norm(r)": nb, "z = linear(n, W2)": zb,
+                 "cross_entropy(z, y)": Lb, "dL/dh": hb.grad, "W1.grad": W1.grad}.items():
+        print(f"   {k:20s} {nombre[v.dtype]}")
+    W1.grad = W2.grad = None
+```
+
+### Por qué `float16` necesita GradScaler
+
+Los gradientes de las activaciones de una red profunda son, en su mayoría, números pequeños: productos de muchos factores menores que uno. Micikevicius et al. muestran histogramas de gradientes de activaciones de redes reales en los que una parte apreciable de la masa queda por debajo de $2^{-24}$, el menor subnormal de `float16`. En `float16` los menores que $2^{-25}$ (la mitad del menor subnormal) se redondean a cero, y los que quedan entre $2^{-25}$ y $2^{-14}$ pierden bits.
+
+La solución es tan simple como elegante. La pérdida $\Loss$ es un escalar y el backward es lineal en ella: si multiplicas la pérdida por una constante $S$, por la regla de la cadena **todos** los gradientes del backward salen multiplicados por $S$. Con $S = 2^{k}$ la multiplicación es exacta (solo cambia el exponente) y el histograma entero se desplaza $k$ posiciones a la derecha en la escala $\log_2$, lejos de la zona de subdesbordamiento. Antes del paso del optimizador se divide por $S$ en `float32`, donde no hay problema de rango. Si $S$ es demasiado grande, los gradientes mayores desbordan a `inf`: entonces se descarta el paso y se reduce $S$.
+
+`torch.amp.GradScaler` automatiza las tres cosas. `scaler.scale(loss)` multiplica por $S$ (al principio, $2^{16}$). `scaler.step(opt)` llama a `unscale_` si no lo has hecho tú (divide los gradientes por $S$ y busca `inf` o `NaN`), y solo si no hay ninguno llama a `opt.step()`. `scaler.update()` multiplica $S$ por 0.5 si hubo `inf` y por 2 tras 2000 pasos seguidos sin ellos. La escala oscila así cerca del mayor valor que no desborda. Que se salten unos pocos pasos al principio del entrenamiento, mientras la escala se ajusta, es normal.
+
+`bfloat16` no necesita nada de esto: su exponente tiene 8 bits, como el de `float32`, y su menor normal es $2^{-126}$. Ningún gradiente realista se anula. Lo que pierde es precisión (7 bits de mantisa), y en la práctica eso afecta poco a las activaciones y gradientes de una red. Las GPU de NVIDIA lo soportan en hardware desde Ampere; en la RTX 4060 (Ada) ambos formatos van igual de rápido, y `bfloat16` es la opción por defecto razonable. `float16` sigue teniendo sentido en GPUs anteriores a Ampere y cuando su mantisa extra importa.
+
+La celda siguiente, que se ejecuta en el navegador, construye ambos formatos desde cero con NumPy: `float16` existe en NumPy, y `bfloat16` se obtiene redondeando un `float32` a sus 16 bits superiores con aritmética de enteros sobre su representación.
+
+```python run title="float16, bfloat16 y el subdesbordamiento, desde cero"
+import numpy as np
+
+def a_bf16(x):
+    """Redondea float32 a bfloat16 (al más cercano, empates al par) y lo devuelve como float32."""
+    u = np.asarray(x, dtype=np.float32).view(np.uint32).astype(np.uint64)
+    u = (u + 0x7FFF + ((u >> 16) & 1)) & 0xFFFF0000          # suma media unidad del bit 16 y trunca
+    return u.astype(np.uint32).view(np.float32)
+
+with np.errstate(over="ignore"):
+    for nombre, f in (("float16", lambda v: np.float32(np.float16(v))), ("bfloat16", lambda v: a_bf16(np.float32(v)))):
+        print(f"{nombre:9s} 1 + 1e-3 = {f(1 + 1e-3):.6f}   1 + 1e-4 = {f(1 + 1e-4):.6f}   "
+              f"3e-8 -> {f(3e-8):.3e}   2e-8 -> {f(2e-8):.3e}   1e5 -> {f(1e5):.4g}")
+
+# gradientes de activaciones sintéticos: log2|g| es una mezcla de dos normales (como en la figura)
+rng = np.random.default_rng(0)
+n = 200_000
+log2g = np.where(rng.random(n) < 0.7, rng.normal(-21, 3.5, n), rng.normal(-13, 3, n))
+g = (np.exp2(log2g) * rng.choice([-1.0, 1.0], n)).astype(np.float32)
+
+def balance(S):
+    with np.errstate(over="ignore", invalid="ignore"):
+        g16 = (g * np.float32(S)).astype(np.float16)            # el backward en float16, con escala S
+        vuelta = g16.astype(np.float32) / np.float32(S)          # unscale_ en float32
+    ceros = np.mean((g16 == 0) & (g != 0))
+    sub = np.mean((np.abs(g16) < 2.0**-14) & (g16 != 0))
+    infs = np.mean(np.isinf(g16))
+    ok = np.isfinite(vuelta)
+    err = np.median(np.abs(vuelta[ok] - g[ok]) / np.abs(g[ok]))
+    return ceros, sub, infs, err
+
+print(f"\n{'escala S':>10s}{'a cero':>9s}{'subnormales':>13s}{'inf':>8s}{'error rel. mediano':>21s}")
+for k in (0, 8, 16, 24):
+    c, s_, i, e = balance(2.0**k)
+    print(f"{'2^' + str(k):>10s}{c:9.1%}{s_:13.1%}{i:8.2%}{e:21.1e}")
+eb = np.median(np.abs(a_bf16(g) - g) / np.abs(g))
+print(f"{'bfloat16':>10s}{np.mean(a_bf16(g) == 0):9.1%}{'0.0%':>13s}{'0.00%':>8s}{eb:21.1e}   (sin escala)")
+```
+
+La primera tabla es el argumento de las copias maestras ($1 + 10^{-4}$ desaparece en los dos formatos) y del rango ($2 \cdot 10^{-8}$ se anula en `float16` y $10^{5}$ desborda). La segunda es el GradScaler en miniatura: sin escala, el 8.8 % de los gradientes se vuelve cero y el 71 % queda en subnormales, con un error relativo mediano del 0.6 %; con $S = 2^{16}$, casi todo está en el rango normal y el error baja al nivel del redondeo de `float16`, $1.7 \cdot 10^{-4}$; con $S = 2^{24}$ el 1.5 % desborda y GradScaler descartaría el paso. `bfloat16` no pierde nada por rango, pero su error relativo de redondeo, $1.4 \cdot 10^{-3}$, es ocho veces el de `float16`: son los 3 bits de mantisa de diferencia.
+
+### El bucle con precisión mixta
+
+Al bucle canónico se le añaden cuatro líneas. Con `bfloat16` basta con el bloque `autocast` y el GradScaler sobra (puedes crearlo con `enabled=False` para que el mismo código sirva para los dos casos):
+
+```python
+scaler = torch.amp.GradScaler("cuda", enabled=(dtype == torch.float16))
+for x, y in loader:
+    x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+    with torch.autocast("cuda", dtype=dtype):    # solo el forward y la pérdida
+        loss = loss_fn(model(x), y)
+    scaler.scale(loss).backward()                # el backward, fuera del bloque
+    scaler.unscale_(opt)                         # antes de recortar: gradientes en su escala real
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    scaler.step(opt)                             # se salta el paso si hay inf o NaN
+    scaler.update()
+    opt.zero_grad(set_to_none=True)
+```
+
+Tres detalles que se olvidan. El recorte de gradientes tiene que ir después de `unscale_`, o recortarás gradientes multiplicados por $S$. El estado del scaler (`scaler.state_dict()`) forma parte del checkpoint de entrenamiento, o al reanudar la escala volverá a $2^{16}$. Y la evaluación también puede ir bajo autocast, dentro de `torch.no_grad()`.
+
+```python run runtime=local title="Entrenar con precisión mixta: fp32, TF32, fp16 y bf16"
+import numpy as np
+import matplotlib.pyplot as plt
+
+# datos sintéticos aprendibles: una cadena de Markov en la que cada token tiene 4 sucesores probables
+V2, s2, b2 = 512, 256, 32
+g_datos = torch.Generator(device="cpu").manual_seed(0)
+sucesores = torch.randint(0, V2, (V2, 4), generator=g_datos)
+def lote(gen):
+    x = torch.empty(b2, s2 + 1, dtype=torch.long)
+    x[:, 0] = torch.randint(0, V2, (b2,), generator=gen)
+    for t in range(s2):
+        x[:, t + 1] = sucesores[x[:, t], torch.randint(0, 4, (b2,), generator=gen)]
+    return x[:, :-1].to(dev, non_blocking=True), x[:, 1:].to(dev, non_blocking=True)
+
+def entrenar(modo, pasos=150):
+    torch.backends.cuda.matmul.fp32_precision = "tf32" if modo == "tf32" else "ieee"
+    torch.manual_seed(0)
+    base = torch.cuda.memory_allocated()                       # lo que ya ocupan las celdas anteriores
+    modelo = GPT(V2, s2, h=256, L=4, a=4, sdpa=True).to(dev)
+    opt = torch.optim.AdamW(modelo.parameters(), lr=1e-3, fused=True)
+    dt = {"fp16": torch.float16, "bf16": torch.bfloat16}.get(modo)
+    scaler = torch.amp.GradScaler("cuda", enabled=(modo == "fp16"))
+    gen = torch.Generator().manual_seed(1)                     # los mismos lotes en los cuatro modos
+    datos = [lote(gen) for _ in range(pasos)]
+    perdidas, escalas = [], []
+    torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
+    ini, fin = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    for paso, (x, y) in enumerate(datos):
+        if paso == 20:
+            ini.record()                                       # 20 pasos de calentamiento fuera de la medida
+        with torch.autocast("cuda", dtype=dt or torch.float16, enabled=dt is not None):
+            perdida = modelo(x, y)
+        scaler.scale(perdida).backward()                       # si enabled=False, scale() no hace nada
+        scaler.unscale_(opt)
+        torch.nn.utils.clip_grad_norm_(modelo.parameters(), 1.0)
+        scaler.step(opt)
+        scaler.update()
+        opt.zero_grad(set_to_none=True)
+        perdidas.append(perdida.detach())                      # sin .item(): nada de sincronizar
+        escalas.append(scaler.get_scale() if modo == "fp16" else 1.0)
+    fin.record(); fin.synchronize()
+    torch.backends.cuda.matmul.fp32_precision = "ieee"
+    return {"ms": ini.elapsed_time(fin) / (pasos - 20), "pico": (torch.cuda.max_memory_allocated() - base) / MiB,
+            "perdidas": torch.stack(perdidas).float().cpu().numpy(), "escalas": escalas}
+
+res = {m: entrenar(m) for m in ("fp32", "tf32", "fp16", "bf16")}
+print(f"{'modo':6s}{'ms/paso':>9s}{'pico':>11s}{'pérdida final':>15s}")
+for m, r in res.items():
+    print(f"{m:6s}{r['ms']:9.1f}{r['pico']:7.0f} MiB{r['perdidas'][-10:].mean():15.3f}")
+esc = res["fp16"]["escalas"]
+print("escala del GradScaler: inicial", esc[0], " final", esc[-1],
+      " pasos saltados:", sum(1 for e0, e1 in zip(esc, esc[1:]) if e1 < e0))
+print(f"suelo teórico de la pérdida: ln 4 = {np.log(4):.3f}")
+
+fig, ax = plt.subplots(figsize=(6.5, 3.2))
+for m, r in res.items():
+    ax.plot(r["perdidas"], label=m, lw=1.3)
+ax.axhline(np.log(4), color="gray", ls="--", lw=1, label="ln 4")
+ax.set_xlabel("paso"); ax.set_ylabel("pérdida"); ax.set_ylim(1, 7); ax.legend(ncols=5, fontsize=8); plt.show()
+```
+
+En el laboratorio, un GPT de 4 capas con $h = 256$, lote 32 y contexto 256 tarda unos 50 ms por paso en `float32`, unos 41 con TF32 y entre 21 y 25 con autocast, en `float16` o en `bfloat16` (las cifras bailan unos milisegundos de una ejecución a otra): la precisión mixta duplica la velocidad. El pico de memoria del entrenamiento, descontado lo que ya ocupaban las celdas anteriores, baja de 652 a 422 MiB. Las cuatro curvas de pérdida son prácticamente indistinguibles (todas terminan en torno a 1.9 tras 150 pasos, camino del suelo $\ln 4 \approx 1.39$ que fija la propia cadena de Markov). La escala del GradScaler se queda en $2^{16}$ todo el rato: en este modelo no desborda y, como crece cada 2000 pasos, no llega a cambiar. Si quieres verla moverse, crea el scaler con `init_scale=2**24` o `growth_interval=10` y registra `scaler.get_scale()`.
+
+## TF32: multiplicar `float32` en Tensor Cores
+
+Desde Ampere, los Tensor Cores aceptan un cuarto formato, TF32: el exponente de 8 bits de `float32` y la mantisa de 10 bits de `float16`. Si lo activas, las multiplicaciones de matrices y convoluciones en `float32` redondean internamente las entradas a TF32, las multiplican en Tensor Cores y acumulan en `float32`. Tu código, tus tensores y tus dtypes no cambian: solo la precisión interna del producto.
+
+PyTorch no lo activa por defecto para `matmul` (sí para las convoluciones de cuDNN), porque cambia los resultados de código que alguien escribió esperando `float32` exacto. Hay dos interfaces: la clásica, `torch.set_float32_matmul_precision("high")` (o `torch.backends.cuda.matmul.allow_tf32 = True`), y la nueva desde PyTorch 2.9, `torch.backends.cuda.matmul.fp32_precision = "tf32"` (con `"ieee"` para desactivarlo). Elige una y úsala siempre: en PyTorch 2.11, consultar el estado con una tras haberlo fijado con la otra lanza un `RuntimeError` que pide no mezclarlas.
+
+```python run runtime=local title="Medir la RTX 4060 de verdad: TFLOP/s y error por formato"
+def tiempo_ms(f, rep=10, calentar=3):
+    for _ in range(calentar):
+        f()
+    ini, fin = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    ini.record()
+    for _ in range(rep):
+        f()
+    fin.record(); fin.synchronize()
+    return ini.elapsed_time(fin) / rep
+
+MODOS = {"fp32": (torch.float32, "ieee"), "tf32": (torch.float32, "tf32"),
+         "fp16": (torch.float16, "ieee"), "bf16": (torch.bfloat16, "ieee")}
+print("TFLOP/s alcanzados (2n³ / tiempo, eventos CUDA)")
+print("    n " + "".join(f"{m:>8s}" for m in MODOS) + "   ingenuo fp32")
+for n in (256, 1024, 2048, 4096):
+    fila = []
+    for nombre, (dt, prec) in MODOS.items():
+        torch.backends.cuda.matmul.fp32_precision = prec
+        x = torch.randn(n, n, device=dev, dtype=dt); y = torch.randn(n, n, device=dev, dtype=dt)
+        fila.append(2 * n**3 / tiempo_ms(lambda: x @ y, rep=50 if n <= 1024 else 10) / 1e9)
+    torch.backends.cuda.matmul.fp32_precision = "ieee"
+    x = torch.randn(n, n, device=dev); y = torch.randn(n, n, device=dev)
+    x @ y; torch.cuda.synchronize()
+    t0 = time.perf_counter(); x @ y; t_ing = (time.perf_counter() - t0) * 1e3
+    torch.cuda.synchronize()
+    ingenuo = 2 * n**3 / t_ing / 1e9
+    aviso = "  <- imposible" if ingenuo > 2 * max(fila) else ""
+    print(f"{n:5d} " + "".join(f"{v:8.1f}" for v in fila) + f"   {ingenuo:10.0f}{aviso}")
+
+# exactitud: error relativo frente a float64 en un producto 2048 x 2048
+n = 2048
+x64 = torch.randn(n, n, device=dev, dtype=torch.float64); y64 = torch.randn(n, n, device=dev, dtype=torch.float64)
+ref = x64 @ y64
+print("\nerror relativo ‖C - C64‖ / ‖C64‖ con n = 2048:")
+for nombre, (dt, prec) in MODOS.items():
+    torch.backends.cuda.matmul.fp32_precision = prec
+    c = (x64.to(dt) @ y64.to(dt)).double()
+    print(f"  {nombre}: {((c - ref).norm() / ref.norm()).item():.1e}")
+torch.backends.cuda.matmul.fp32_precision = "ieee"
+```
+
+En la RTX 4060 del laboratorio, con matrices de 2048 o más, `float32` da unos 5.7 TFLOP/s, TF32 unos 9, y `float16` y `bfloat16` unos 18: un factor 1.6 por activar TF32 sin tocar el código y un factor 3 por pasar a 16 bits. Con $n = 256$ ningún formato pasa de 1.5 o 2 TFLOP/s: el producto es tan pequeño que dominan el lanzamiento y la falta de paralelismo. El cronómetro ingenuo, en cambio, llega a cientos de TFLOP/s imposibles. El precio de TF32 es el error: $3 \cdot 10^{-4}$ frente a $8 \cdot 10^{-7}$ en `float32`, el mismo orden que `float16` (los dos tienen 10 bits de mantisa) y diez veces menos que `bfloat16`. Para entrenar redes es irrelevante; para resolver un sistema lineal mal condicionado o comprobar un gradiente con diferencias finitas, no.
+
+<Note>
+Por qué los Tensor Cores ganan, y por qué no ganan siempre, es una cuestión de intensidad aritmética: operaciones por byte leído de memoria. Un producto $n \times n$ hace $2n^3$ operaciones sobre $3n^2$ datos; una suma elemento a elemento, una operación por cada tres datos. Las segundas están limitadas por el ancho de banda (unos 205 GB/s medidos en esta tarjeta, la cifra del aviso de Windows) y 16 bits las acelera solo por leer la mitad de bytes. El marco para razonar sobre esto es el <Ref to="m09.roofline-model">modelo roofline</Ref>.
+</Note>
+
+## Una receta para 8 GB
+
+Con todo lo anterior, el procedimiento para sacar el máximo de la tarjeta antes de lanzar un entrenamiento largo:
+
+1. **Fija un techo.** Al principio del script, `libre, total = torch.cuda.mem_get_info()` y `torch.cuda.set_per_process_memory_fraction(0.9 * libre / total)`, para que un exceso sea un `OutOfMemoryError` y no un desbordamiento silencioso a la RAM. La fracción se aplica a la memoria total, así que tiene que descontar lo que ya ocupa el escritorio.
+2. **Activa lo gratuito.** `bfloat16` con autocast, `scaled_dot_product_attention` para la atención, TF32 para lo que quede en `float32` y `fused=True` en Adam.
+3. **Estima.** Con el estimador de la lección (o la figura) calcula el estado y las activaciones por ejemplo. Si el estado solo ya no cabe, ninguna palanca de lote te salvará: necesitas otro optimizador, pesos de menor precisión o las técnicas de m21.
+4. **Mide el lote máximo.** Una búsqueda binaria sobre el tamaño de lote que capture `torch.cuda.OutOfMemoryError` (la implementas en un ejercicio) y comprueba el pico con `max_memory_allocated()`. Deja un margen del 10 % para la fragmentación y los picos de tamaños variables.
+5. **Si el lote que cabe es menor que el que quieres,** no reduzcas el lote efectivo: acumula gradientes de varios lotes pequeños antes de cada `opt.step()` (<Ref to="m21.gradient-accumulation">acumulación de gradientes</Ref>). Si ni el lote mínimo cabe, recalcula activaciones en el backward en lugar de guardarlas (<Ref to="m21.gradient-checkpointing">checkpointing de activaciones</Ref>).
+6. **No retengas memoria sin querer.** Libera referencias a tensores grandes con `del`, usa `zero_grad(set_to_none=True)` (el valor por defecto) y acumula pérdidas con `perdida.detach()`, nunca con `perdida` a secas: un tensor con historia mantiene vivo **todo el grafo** del paso, activaciones incluidas.
+
+## Errores típicos
+
+<Warning title="Cronometrar la GPU sin sincronizar">
+`time.perf_counter()` alrededor de código de GPU mide lo que tarda la CPU en encolar, no lo que tarda la GPU en calcular. El error puede ser de varios órdenes de magnitud (0.07 ms frente a 22 ms en la celda). Sincroniza antes de cada lectura del reloj o, mejor, usa `torch.cuda.Event(enable_timing=True)` con calentamiento.
+</Warning>
+
+<Warning title="Sincronizaciones escondidas en el bucle">
+Un `.item()` para registrar la pérdida, un `print` de un tensor, un `if torch.isnan(loss)` o un indexado con máscara booleana obligan a la CPU a esperar a la GPU en cada paso, y el tiempo por paso pasa del máximo de CPU y GPU a su suma. Acumula en la GPU (`total += loss.detach()`), lee los valores cada muchos pasos y usa `torch.cuda.set_sync_debug_mode("warn")` para encontrar las que no ves.
+</Warning>
+
+<Warning title="Leer nvidia-smi como memoria usada por tensores">
+`nvidia-smi` cuenta la memoria reservada por el asignador (incluidos los bloques libres en su caché), el contexto CUDA y los demás procesos. Para saber cuánto ocupan tus tensores usa `torch.cuda.memory_allocated()`; para el pico de un paso, `torch.cuda.max_memory_allocated()` tras `reset_peak_memory_stats()`.
+</Warning>
+
+<Warning title="Esperar que autocast reduzca la memoria de pesos y optimizador">
+Bajo autocast los parámetros, sus gradientes y el estado de Adam siguen en `float32`: 16 bytes por parámetro, como sin autocast, más 2 bytes de copias de 16 bits durante el paso. El ahorro está en las activaciones de las operaciones de 16 bits y en el tiempo. Si tu problema es el estado, autocast no lo resuelve.
+</Warning>
+
+<Warning title="Usar float16 sin GradScaler">
+En `float16` los gradientes por debajo de $2^{-25}$ se vuelven cero y por debajo de $2^{-14}$ pierden precisión. El entrenamiento no da error: simplemente aprende peor o deja de aprender. Con `float16` usa siempre `GradScaler`; con `bfloat16` no hace falta.
+</Warning>
+
+<Warning title="Llamar a empty_cache() para arreglar un OOM">
+`torch.cuda.empty_cache()` devuelve al driver los segmentos enteros libres de la caché; no libera ningún tensor que siga referenciado, y el propio asignador ya hace eso antes de lanzar el `OutOfMemoryError`. Si te quedas sin memoria, busca qué retiene tensores (una lista de pérdidas sin `detach`, un tensor guardado en un atributo, el traceback de una excepción) con una instantánea de memoria. `empty_cache()` solo sirve para devolver memoria a otros procesos, y sincroniza.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="memoria-adam-350m" title="El estado de un modelo de 350 M" difficulty={1} question="¿Cuántos GB ($10^9$ bytes) ocupan los pesos, los gradientes y los dos momentos de Adam, todo en `float32`, de un modelo de 350 millones de parámetros? No cuentes activaciones." answer={5.6} rtol={0.005} hints={["Cuatro copias del tamaño de los parámetros, de 4 bytes cada una."]} solution="Pesos, gradientes, $m$ y $v$: $4 \cdot 4 = 16$ bytes por parámetro. $16 \cdot 350 \cdot 10^6 = 5.6 \cdot 10^9$ bytes, 5.6 GB (5.22 GiB). En una tarjeta de 8 GiB quedan unos 2 GiB para las activaciones después de descontar el escritorio: GPT-2 medium solo entrena aquí con lotes diminutos, autocast, SDPA y probablemente checkpointing." commonMistakes={{ "1.4": "Solo has contado los pesos: faltan gradientes y los dos momentos de Adam.", "4.2": "Has contado tres copias: Adam guarda dos momentos, más pesos y gradientes, cuatro en total.", "5.215": "Eso son GiB ($2^{30}$ bytes); la pregunta pide GB de $10^9$ bytes.", "2.8": "Has usado 2 bytes por valor: con autocast los parámetros y el estado del optimizador siguen en `float32`." }} />
+
+<NumericExercise id="bytes-autocast" title="Bytes por parámetro con autocast" difficulty={1} question="Entrenas con `torch.autocast(dtype=torch.bfloat16)`, parámetros del modelo en `float32` y Adam. ¿Cuántos bytes por parámetro ocupan, entre los tres, los pesos, los gradientes y el estado del optimizador?" answer={16} hints={["¿En qué dtype están los parámetros? ¿Y `W.grad`? ¿Y los momentos de Adam, que tienen el dtype de los parámetros?"]} solution="16, exactamente lo mismo que sin autocast. Los parámetros son `float32` (4), sus gradientes también (4), porque el backward del cast a 16 bits vuelve a `float32`, y los dos momentos de Adam tienen el dtype de los parámetros (8). Autocast añade además copias transitorias de 16 bits de los pesos que se multiplican (2 bytes por parámetro mientras dura el paso), pero eso es memoria de trabajo, no estado." commonMistakes={{ "8": "Has supuesto que autocast pasa todo a 16 bits. Autocast no toca los parámetros ni el optimizador: solo el dtype de las operaciones del forward.", "18": "Has sumado las copias de 16 bits de los pesos, que son transitorias. La pregunta pide pesos, gradientes y estado del optimizador.", "14": "Has puesto los gradientes en 16 bits: `W.grad` es `float32` porque el parámetro lo es.", "12": "Has contado un solo momento de Adam, o has olvidado los gradientes: son 4 de pesos, 4 de gradientes y 8 de los dos momentos." }} />
+
+<Quiz id="cuatro-cronometros" title="Cuatro cronómetros" difficulty={2} question="Quieres medir el tiempo de un forward `y = modelo(x)` en la GPU. ¿Cuál de estas formas lo mide correctamente?" options={["`t0 = time.perf_counter(); y = modelo(x); t = time.perf_counter() - t0`", "`torch.cuda.synchronize(); t0 = time.perf_counter(); y = modelo(x); torch.cuda.synchronize(); t = time.perf_counter() - t0`, ejecutado una sola vez nada más cargar el modelo.", "Tres forwards de calentamiento; luego `ini.record()`, 50 forwards, `fin.record()`, `fin.synchronize()` y `t = ini.elapsed_time(fin) / 50`, con eventos creados con `enable_timing=True`.", "`t0 = time.perf_counter(); y = modelo(x); print(y.sum()); t = time.perf_counter() - t0`"]} answer={2} optionNotes={["Mide el encolado: lo que tarda Python en lanzar los kernels del forward. Si el modelo es grande, la GPU seguirá trabajando mucho después de que el cronómetro se pare.", "La sincronización es correcta, pero mide la primera llamada: inicialización de cuBLAS y cuDNN, carga perezosa de kernels y, con `cudnn.benchmark`, la búsqueda de algoritmos. Puede ser decenas de veces más lento que el régimen estacionario, y una sola medida no dice nada de la variabilidad.", "Correcto: calentamiento, muchos forwards entre dos sellos que pone la propia GPU, y espera al evento final antes de leer `elapsed_time`. Mide tiempo de GPU sin el coste de sincronizar.", "Casi: `print` sincroniza, así que la GPU termina antes de la segunda lectura. Pero mide también la suma, la copia del resultado a la CPU, el formateo del texto y la escritura en la consola, y es una sola llamada sin calentar."]} explanation="Toda medida de GPU necesita tres cosas: esperar a que la GPU termine (sincronizar o, mejor, eventos), descartar las primeras llamadas y repetir muchas veces. `torch.utils.benchmark.Timer` lo hace por ti." />
+
+<Quiz id="bf16-sin-scaler" title="¿Por qué bfloat16 no necesita GradScaler?" difficulty={2} question="¿Cuál es la razón por la que, con autocast en `bfloat16`, normalmente no hace falta GradScaler y con `float16` sí?" options={[String.raw`bfloat16 tiene 8 bits de exponente, como float32: su menor número normal es $2^{-126}$ y los gradientes pequeños no se anulan. float16 tiene 5 bits de exponente y se anula por debajo de $2^{-25}$.`, "bfloat16 tiene más bits de mantisa que float16, así que redondea mejor los gradientes pequeños.", "Con bfloat16, autocast hace el backward en float32 y con float16 no.", "GradScaler no es compatible con bfloat16, así que PyTorch hace el escalado de otra forma."]} answer={0} optionNotes={["Correcto. El problema que resuelve el escalado es de rango, no de precisión, y el rango lo fija el exponente. bfloat16 comparte el de float32.", "Al revés: bfloat16 tiene 7 bits de mantisa y float16 tiene 10. bfloat16 redondea peor; lo que tiene es más rango.", String.raw`El backward usa los dtypes del forward en los dos casos: el gradiente respecto a un tensor bfloat16 es bfloat16. Solo los gradientes de los parámetros salen en float32, en ambos formatos.`, "GradScaler funciona igual con bfloat16 (multiplica por una potencia de 2 y divide después); simplemente no aporta nada, porque no hay subdesbordamiento que evitar."]} explanation="Escalar la pérdida por $S = 2^k$ desplaza todos los gradientes $k$ octavas hacia arriba sin cambiar sus mantisas. Sirve cuando el formato se queda corto de rango por abajo, que es el caso de float16 y no el de bfloat16." />
+
+<Quiz id="oom-fragmentado" title="Un OOM con memoria libre" difficulty={2} question="Un entrenamiento falla con `Tried to allocate 2.00 GiB`. En ese momento `memory_allocated()` marca 3.5 GiB, `memory_reserved()` 5.0 GiB y nvidia-smi 6.2 GiB, en una tarjeta de 8 GiB con un límite de proceso de 6 GiB. ¿Qué afirmaciones son ciertas? Puede haber varias." options={["Llamar a `torch.cuda.empty_cache()` justo antes de esa reserva la habría hecho entrar.", "Los 1.5 GiB entre reservado y asignado son bloques libres de la caché, y ninguno llega a 2 GiB contiguos.", "La diferencia entre nvidia-smi y `memory_reserved()` es el contexto CUDA y la memoria de otros procesos.", "Hay necesariamente una fuga de memoria: algún tensor que debería haberse liberado.", "En Linux, con `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, esa misma reserva podría haber entrado."]} answer={[1, 2, 4]} optionNotes={["Falsa: el asignador ya libera los segmentos enteros libres antes de rendirse. Los bloques libres que quedan están en segmentos que contienen tensores vivos, y `empty_cache()` no puede devolverlos.", String.raw`Cierta: dentro del límite quedan $6 - 3.5 = 2.5$ GiB, pero fragmentados en huecos de la caché y memoria del driver; ningún trozo llega a 2 GiB.`, "Cierta: nvidia-smi ve lo que el proceso pide al driver más el contexto y todo lo demás que usa la GPU.", "Falsa: un patrón de reservas y liberaciones perfectamente legítimo produce fragmentación. Puede haber una fuga, pero estos números no la demuestran.", "Cierta: con segmentos expandibles, las páginas físicas de los huecos se pueden devolver y volver a mapear donde hagan falta, así que lo que cuenta es la memoria libre total."]} explanation="Si `reserved - allocated` es grande comparado con la reserva que falla, el problema es la fragmentación y no la falta de memoria. Es el caso que reproducen la figura del asignador y su celda." />
+
+<NumericExercise id="contexto-equilibrio" title="Cuándo domina la atención" difficulty={2} question="Con autocast y la atención escrita a mano, una capa de transformer guarda $36\,bsh + 6\,abs^2$ bytes de activaciones. Con dimensión por cabeza $h/a = 64$, ¿para qué longitud de contexto $s$ el término de la atención iguala al resto?" answer={384} hints={[String.raw`Iguala $6\,abs^2 = 36\,bsh$ y despeja $s$.`, String.raw`Queda $s = 6h/a$.`]} solution="$6\,abs^2 = 36\,bsh$ da $s = 6h/a = 6 \cdot 64 = 384$. En `float32` la misma cuenta con $64\,bsh + 4\,abs^2$ da $s = 16h/a = 1024$. Autocast adelanta el punto en que la atención explícita domina, de 1024 a 384 tokens: con autocast, la atención eficiente deja de ser opcional en cuanto el contexto pasa de unos cientos de tokens." commonMistakes={{ "1024": "Esa es la cuenta en `float32`, con coeficientes 64 y 4. Con autocast son 36 y 6.", "6": "Has olvidado multiplicar por $h/a = 64$.", "2304": String.raw`Has calculado $36\,h/a$: falta dividir por el 6 del término de atención, $s = (36/6)(h/a)$.` }} />
+
+<NumericExercise id="activaciones-por-secuencia" title="Lo que cuesta un ejemplo más" difficulty={3} question="GPT-2 small ($L = 12$, $h = 768$, $V = 50\,257$) entrena con contexto $s = 1024$, autocast y SDPA. Con los coeficientes de la lección (por capa $36\,bsh$; en la cabeza, $6\,bsV$ guardados y $4\,bsV$ de trabajo en el backward), ¿cuántos GiB ($2^{30}$ bytes) añade cada secuencia más del lote?" answer={0.7957} rtol={0.01} hints={[String.raw`Con $b = 1$: $12 \cdot 36 \cdot 1024 \cdot 768 + (6 + 4) \cdot 1024 \cdot 50\,257$ bytes.`, "Divide por $2^{30}$."]} solution="Las capas aportan $12 \cdot 36 \cdot 1024 \cdot 768 = 339\,738\,624$ bytes y la cabeza $10 \cdot 1024 \cdot 50\,257 = 514\,631\,680$: en total $854\,370\,304$ bytes, 0.796 GiB. El estado (16 bytes por cada uno de los 124.4 M parámetros) más las copias de 16 bits son 2.08 GiB, así que con 7 GiB disponibles el lote máximo es $\lfloor (7 - 2.08)/0.796 \rfloor = 6$. Fíjate en que la cabeza pesa más que las doce capas juntas: con un vocabulario de 50 257 tokens, los logits son el cuello de botella de memoria de un GPT pequeño." commonMistakes={{ "0.6041": String.raw`Has olvidado el espacio de trabajo del backward en la cabeza, $4\,bsV$.`, "0.8544": "Ese número son GB de $10^9$ bytes; la pregunta pide GiB.", "0.3164": "Solo has contado las capas: falta la cabeza de lenguaje, que es la mayor parte." }} />
+
+<CodeExercise id="lote-maximo" title="Buscar el lote máximo" difficulty={3} runtime="local" prompt="Implementa `find_max_batch_size(make_model, make_batch, train_step=None, max_bs=4096)`, que devuelva el mayor tamaño de lote `bs` en `[1, max_bs]` para el que un paso de entrenamiento no lanza `torch.cuda.OutOfMemoryError`, o 0 si ni `bs = 1` cabe. Cada intento crea un modelo nuevo con `make_model()`, un lote con `make_batch(bs)` y ejecuta `train_step(modelo, lote)` (por defecto, `modelo(lote).float().mean().backward()`). Supón que caber es monótono en `bs` y usa una búsqueda en dos fases: duplicar desde 1 hasta fallar o llegar a `max_bs`, y después bisección. Requisitos: captura solo `OutOfMemoryError` (cualquier otro error se propaga); entre intentos suelta todas las referencias al modelo y al lote del intento anterior, llama a `gc.collect()` y a `torch.cuda.empty_cache()` si hay CUDA, y **no** reintentes dentro del bloque `except` (el traceback mantiene vivos los tensores del intento fallido). Los tests simulan la GPU con un límite artificial, así que no hace falta que tengas una." starter={`import gc
+import torch
+
+def find_max_batch_size(make_model, make_batch, train_step=None, max_bs=4096):
+    paso = train_step or (lambda modelo, lote: modelo(lote).float().mean().backward())
+    # tu código: una función que pruebe un tamaño y diga si cabe (liberando todo al salir),
+    # fase 1 duplicando desde 1 y fase 2 por bisección
+    return 0`} tests={`import gc
+import math
+import weakref
+import torch
+
+class _Laboratorio:
+    """Simula una GPU con límite: un lote de tamaño mayor que limite no cabe y lanza OutOfMemoryError."""
+    def __init__(self, limite, donde="batch"):
+        self.limite, self.donde = limite, donde
+        self.vivos = []
+        self.intentos = []
+    def make_model(self):
+        gc.collect()
+        vivos = [r for r in self.vivos if r() is not None]
+        assert not vivos, f"al empezar el intento {len(self.intentos) + 1} siguen vivos {len(vivos)} modelos de intentos anteriores: suelta las referencias (y no reintentes dentro del except)"
+        m = torch.nn.Linear(4, 1)
+        self.vivos.append(weakref.ref(m))
+        return m
+    def make_batch(self, bs):
+        self.intentos.append(bs)
+        if self.donde == "batch" and bs > self.limite:
+            raise torch.cuda.OutOfMemoryError(f"CUDA out of memory. Tried to allocate {bs} MiB")
+        return torch.randn(bs, 4)
+    def train_step(self, modelo, lote):
+        if self.donde == "step" and lote.shape[0] > self.limite:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory (en el backward)")
+        modelo(lote).float().mean().backward()
+
+def test_limite_exacto():
+    "Encuentra exactamente el mayor lote que cabe"
+    for limite in (1, 2, 37, 100, 1000, 3000):
+        lab = _Laboratorio(limite)
+        r = find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step)
+        assert r == limite, f"con límite {limite} devolvió {r}"
+
+def test_oom_en_el_paso():
+    "El OOM puede llegar en el forward o en el backward, no solo al crear el lote"
+    lab = _Laboratorio(77, donde="step")
+    r = find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step)
+    assert r == 77, f"esperaba 77, obtuve {r}"
+
+def test_ni_uno():
+    "Si ni el lote 1 cabe, devuelve 0"
+    lab = _Laboratorio(0)
+    assert find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step) == 0
+
+def test_tope():
+    "No pasa de max_bs aunque quepa más"
+    lab = _Laboratorio(10**9)
+    r = find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step, max_bs=512)
+    assert r == 512, f"esperaba 512, obtuve {r}"
+    assert max(lab.intentos) <= 512, f"probó un lote de {max(lab.intentos)}, mayor que max_bs"
+
+def test_numero_de_intentos():
+    "Búsqueda logarítmica: unos 2 log2(límite) intentos, no un barrido lineal"
+    lab = _Laboratorio(1000)
+    find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step)
+    cota = 2 * math.ceil(math.log2(1000)) + 2
+    assert len(lab.intentos) <= cota, f"{len(lab.intentos)} intentos; con duplicar y bisecar bastan {cota}"
+
+def test_libera_entre_intentos():
+    "Los modelos de los intentos no siguen vivos al terminar"
+    lab = _Laboratorio(300)
+    find_max_batch_size(lab.make_model, lab.make_batch, lab.train_step)
+    gc.collect()
+    assert all(r() is None for r in lab.vivos), "al terminar sigue vivo algún modelo de los intentos"
+
+def test_no_traga_otros_errores():
+    "Solo se captura OutOfMemoryError: un error de forma tiene que propagarse"
+    def roto(bs):
+        raise ValueError("forma incorrecta")
+    try:
+        find_max_batch_size(lambda: torch.nn.Linear(4, 1), roto)
+    except ValueError:
+        return
+    raise AssertionError("se ha tragado un ValueError: captura solo torch.cuda.OutOfMemoryError")
+`} solution={`import gc
+import torch
+
+def _paso_por_defecto(modelo, lote):
+    modelo(lote).float().mean().backward()
+
+def _cabe(make_model, make_batch, bs, train_step):
+    modelo = lote = None
+    try:
+        modelo = make_model()
+        lote = make_batch(bs)
+        train_step(modelo, lote)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()          # un OOM asíncrono afloraría aquí
+        return True
+    except torch.cuda.OutOfMemoryError:
+        return False                          # salir del except antes de reintentar
+    finally:
+        del modelo, lote                      # soltar las referencias de este intento
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+def find_max_batch_size(make_model, make_batch, train_step=None, max_bs=4096):
+    paso = train_step or _paso_por_defecto
+    if not _cabe(make_model, make_batch, 1, paso):
+        return 0
+    ok = 1
+    while ok < max_bs:                        # fase 1: duplicar hasta fallar
+        prueba = min(2 * ok, max_bs)
+        if not _cabe(make_model, make_batch, prueba, paso):
+            malo = prueba
+            break
+        ok = prueba
+    else:
+        return ok
+    while malo - ok > 1:                      # fase 2: bisección en (ok, malo)
+        medio = (ok + malo) // 2
+        if _cabe(make_model, make_batch, medio, paso):
+            ok = medio
+        else:
+            malo = medio
+    return ok`} hints={["Escribe primero `_cabe(bs)`, que devuelva `True` o `False` y libere todo en un `finally`. El resto es una búsqueda sobre una función booleana monótona.", "Fase 1: `ok = 1` y duplica mientras quepa, sin pasar de `max_bs`; el primer fallo es `malo`. Fase 2: mientras `malo - ok > 1`, prueba el punto medio.", "Si llamas al siguiente intento desde dentro del `except`, el traceback de la excepción todavía referencia el marco del intento fallido, y con él su modelo y su lote: devuelve `False` y deja que el bucle de fuera decida."]} />
+
+## Resumen
+
+<KeyIdea>En una GPU, el tiempo y el espacio se rigen por reglas que no se ven en el código: la CPU encola y la GPU ejecuta después, así que solo los eventos CUDA miden de verdad; la memoria de un paso es estado (16 bytes por parámetro con Adam) más activaciones proporcionales al lote, repartida por un asignador que guarda en caché lo que liberas; y la precisión mixta baja a 16 bits las operaciones que lo toleran, deja en float32 los parámetros y las operaciones delicadas, y en float16 escala la pérdida para que los gradientes no se anulen.</KeyIdea>
+
+- Las operaciones de GPU se encolan en un stream y se ejecutan en orden; la CPU solo espera en los puntos de sincronización (`.item()`, `print`, `.cpu()`, salidas de tamaño variable, `synchronize`). Sin sincronizar, el tiempo de un bucle es el máximo de CPU y GPU; con un `.item()` por paso, su suma.
+- Para medir: eventos CUDA con `enable_timing=True`, calentamiento y muchas repeticiones. `perf_counter` sin sincronizar mide el encolado.
+- Memoria de un paso: pesos, gradientes y optimizador (8, 12 o 16 bytes por parámetro con SGD, momentum o Adam), activaciones guardadas ($64\,bsh + 4\,abs^2$ bytes por capa en un transformer en `float32`) y espacio de trabajo. En un modelo pequeño con contexto largo, el estado es lo de menos.
+- El asignador con caché reserva segmentos y reparte bloques; `memory_allocated` cuenta los tensores, `memory_reserved` lo pedido al driver y nvidia-smi suma además el contexto y otros procesos. Un OOM con mucha memoria «reservada pero no asignada» es fragmentación; `empty_cache` no lo arregla.
+- Autocast baja a 16 bits matmuls y convoluciones, sube a `float32` normalizaciones, softmax y pérdidas, y deja los parámetros en `float32`. Reduce activaciones y tiempo, no el estado. `float16` necesita `GradScaler` por su falta de rango; `bfloat16` no.
+- TF32 acelera las matmuls de `float32` un 60 % en esta tarjeta a cambio de una precisión de 10 bits; se activa con `set_float32_matmul_precision("high")` o con `fp32_precision = "tf32"`, sin mezclar las dos interfaces.
+- En Windows, fija un techo con `set_per_process_memory_fraction`, calculado sobre la memoria libre, para que un exceso de memoria sea un error y no un desbordamiento silencioso a la RAM.

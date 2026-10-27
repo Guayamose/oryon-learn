@@ -1,0 +1,1164 @@
+---
+lesson: m00-l15
+status: completa
+---
+
+import PipelineTimeline from '@/widgets/m00/l15/PipelineTimeline';
+import SamplerOrder from '@/widgets/m00/l15/SamplerOrder';
+import PaddingWaste from '@/widgets/m00/l15/PaddingWaste';
+
+## Motivación: la GPU al 30 % mientras la CPU descomprime imágenes
+
+Entrenas una red convolucional pequeña con imágenes de 224 × 224 en la RTX 4060. Un paso de entrenamiento con lotes de 64 imágenes (forward, pérdida, backward y optimizador) tarda 15 ms en la GPU. Pero cada imagen está en disco como JPEG: hay que leerla, descomprimirla, recortarla, voltearla y normalizarla, y todo eso lo hace la CPU, pongamos que en 0.75 ms por imagen. Con el bucle más ingenuo, el proceso de Python prepara el lote entero (64 × 0.75 = 48 ms, más unos 4 ms para apilarlo), se lo pasa a la GPU y vuelve a empezar. `nvidia-smi` marca una utilización que oscila alrededor del 30 %, la CPU tiene un solo núcleo al 100 % y otros 23 mirando, y la época tarda más de tres veces lo que debería.
+
+Nada de esto se arregla en el modelo. El cuello de botella está antes: en cómo llegan los datos a la GPU. PyTorch lo resuelve con dos abstracciones, `Dataset` y `DataLoader`, que esta lección desmonta pieza a pieza:
+
+- qué protocolo implementa un conjunto de datos y cómo leerlo de disco sin cargarlo entero;
+- quién decide el orden de las muestras, cómo se agrupan en lotes y qué pasa con el último lote;
+- cómo se juntan en un tensor secuencias de longitudes distintas sin desperdiciar la mitad del cómputo en relleno;
+- cómo se reparte la carga entre procesos trabajadores, por qué en Windows eso obliga a escribir el código de una manera concreta y cuántos trabajadores hacen falta;
+- cómo se mide si la GPU espera a los datos, que es lo único que justifica tocar todo lo anterior.
+
+Al final saturarás de verdad la GPU del laboratorio con un `Dataset` que lee de disco, y documentarás la configuración que funciona en esta máquina.
+
+## Intuición: una cadena de producción
+
+Un entrenamiento es un sistema productor-consumidor. Los productores cargan y transforman lotes en la CPU; el consumidor es la GPU, que ejecuta un paso por lote. Entre los dos hay una cola. El ritmo del conjunto lo marca la etapa más lenta, y la GPU solo está ocupada si siempre hay un lote listo cuando termina el anterior.
+
+<Figure title="La línea temporal del pipeline" interactive caption="Simulación de un `DataLoader` real: cada trabajador carga lotes enteros en turno rotatorio, hay como mucho `num_workers × prefetch_factor` lotes en vuelo y se entregan en orden. Los anchos de banda de las copias son los medidos en el equipo del laboratorio. Con `num_workers = 0` el propio proceso principal carga cada lote y la fila de la GPU está llena de huecos rayados. Sube los trabajadores de uno en uno: los huecos se cierran hasta que la GPU es el cuello de botella, y a partir de ahí la curva inferior se aplana. Mueve después el coste por muestra, el cómputo por paso y la variabilidad, y observa dónde queda el codo y qué hace `prefetch_factor`.">
+  <PipelineTimeline client:visible />
+</Figure>
+
+Tres cosas que la figura muestra y que el resto de la lección justifica:
+
+1. **Con `num_workers = 0` un solo proceso prepara todos los lotes.** Las llamadas a CUDA son asíncronas, así que el proceso principal ya carga el lote siguiente mientras la GPU calcula el actual; aun así, cada lote tarda unos 55 ms en estar listo y la GPU calcula 15 ms de cada 55: menos del 30 %.
+2. **Hay un número de trabajadores a partir del cual añadir más no sirve.** Con 4 trabajadores, cada uno tarda 52 ms en su lote pero entre todos entregan uno cada 13 ms, más deprisa de lo que la GPU los consume. El techo lo pone entonces el propio paso de la GPU, copia incluida.
+3. **La cola absorbe la variabilidad, no la falta de capacidad.** `prefetch_factor` no cambia cuántos lotes por segundo se producen en media; cambia cuánto margen hay cuando un lote sale más lento que otro.
+
+## Dos protocolos para un conjunto de datos
+
+PyTorch no exige heredar de nada especial: le basta con que el objeto hable uno de dos protocolos del <Ref to="m00.python-data-model">modelo de datos de Python</Ref>.
+
+<Definition title="Dataset de acceso por índice e IterableDataset">
+Un **dataset de acceso por índice** (map-style dataset) es un objeto con `__len__`, que devuelve el número de muestras $n$, y `__getitem__(i)`, que devuelve la muestra $i$ para $0 \le i \lt n$. Un **dataset iterable** (iterable-style dataset) es un objeto con `__iter__`, que devuelve un iterador sobre las muestras, sin longitud ni acceso aleatorio obligatorios. En PyTorch se escriben heredando de `torch.utils.data.Dataset` o de `torch.utils.data.IterableDataset`. Estos dos <Concept id="m00.dataset-protocols">protocolos de dataset</Concept> deciden qué puede hacer el cargador con los datos.
+</Definition>
+
+La diferencia no es de sintaxis, sino de qué información tiene el cargador. Con acceso por índice, el cargador conoce $n$ y puede pedir las muestras en el orden que quiera: barajar, repartir índices entre procesos, saltarse muestras, empezar por la mitad. Con un iterable, solo puede pedir «la siguiente». A cambio, un iterable puede representar cosas que no tienen índice: un flujo de datos que llega por la red, un corpus de terabytes partido en ficheros que se leen en secuencia, un generador que sintetiza ejemplos sin fin. Es la versión de PyTorch de los <Ref to="m00.generators-lazy-pipelines">pipelines perezosos con generadores</Ref>.
+
+En ambos casos la regla de oro es la misma: **el dataset guarda cómo obtener los datos, no los datos.** Su constructor guarda rutas, índices y metadatos; `__getitem__` lee de disco la muestra que se le pide, la transforma y la devuelve. Así la memoria no depende del tamaño del conjunto, y el objeto es barato de copiar a otros procesos, que es exactamente lo que va a pasar en cuanto haya trabajadores.
+
+### Lectura perezosa: el desplazamiento de la fila $i$
+
+Si las muestras son arrays de forma fija guardados uno detrás de otro, la muestra $i$ empieza en el byte
+
+$$
+\text{offset}(i) = h + i \cdot s, \qquad s = \text{itemsize} \cdot \prod_{j \ge 1} d_j,
+$$
+
+donde $h$ es el tamaño de la cabecera del fichero y $(d_0, d_1, \dots)$ la forma del array. Leer una muestra es un `seek` y un `read` de $s$ bytes. Es la misma aritmética de strides que viste con el <Ref to="m00.ndarray-memory-model">modelo de memoria del ndarray</Ref>, pero sobre un fichero en lugar de sobre la RAM. `np.memmap` (o `np.load(ruta, mmap_mode="r")`) hace exactamente eso por ti: devuelve un objeto con la interfaz de un ndarray cuyos datos viven en disco, y el sistema operativo trae a memoria solo las páginas que tocas.
+
+La celda siguiente escribe los dos protocolos en Python puro y un lector perezoso de ficheros `.npy` hecho a mano (el navegador no permite `mmap`, así que aquí el `seek` es explícito).
+
+```python run title="Los dos protocolos y una lectura perezosa"
+import itertools, os, pickle, tempfile
+import numpy as np
+
+class Cuadrados:
+    """Acceso por índice: basta con __len__ y __getitem__."""
+    def __init__(self, n):
+        self.n = n
+    def __len__(self):
+        return self.n
+    def __getitem__(self, i):
+        if not 0 <= i < self.n:
+            raise IndexError(i)
+        return i, i * i
+
+class Contador:
+    """Iterable: solo __iter__. No tiene longitud ni acceso aleatorio."""
+    def __init__(self, n):
+        self.n = n
+    def __iter__(self):
+        for i in range(self.n):
+            yield i, i * i
+
+ds = Cuadrados(5)
+print("len:", len(ds), "  ds[3]:", ds[3], "  list(ds):", list(ds))   # list() usa __getitem__ hasta IndexError
+print("los tres primeros de un flujo de 10^12:", list(itertools.islice(Contador(10**12), 3)))
+
+# Un .npy con 2000 secuencias de 64 tokens uint16 (250 KiB) y un lector perezoso
+ruta = os.path.join(tempfile.gettempdir(), "tokens_l15.npy")
+np.save(ruta, np.random.default_rng(0).integers(0, 50_000, size=(2000, 64), dtype=np.uint16))
+
+class FilasNPY:
+    """Lee la fila i de un .npy sin cargar el fichero: offset = cabecera + i * bytes por fila."""
+    def __init__(self, ruta):
+        self.ruta = ruta
+        with open(ruta, "rb") as f:
+            version = np.lib.format.read_magic(f)
+            leer = np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0
+            self.forma, _, self.dtype = leer(f)
+            self.cabecera = f.tell()
+        self.bytes_fila = int(np.prod(self.forma[1:])) * self.dtype.itemsize
+        self.leidos = 0
+        self._f = None                     # el fichero se abre al primer acceso, en el proceso que lo use
+
+    def __len__(self):
+        return self.forma[0]
+
+    def __getitem__(self, i):
+        if self._f is None:
+            self._f = open(self.ruta, "rb")
+        self._f.seek(self.cabecera + i * self.bytes_fila)
+        buf = self._f.read(self.bytes_fila)
+        self.leidos += len(buf)
+        return np.frombuffer(buf, dtype=self.dtype).reshape(self.forma[1:])
+
+lector = FilasNPY(ruta)
+completo = np.load(ruta)
+print("\nforma:", lector.forma, "  cabecera:", lector.cabecera, "B   fila:", lector.bytes_fila, "B")
+print("la fila 1234 coincide con la del array en memoria:", np.array_equal(lector[1234], completo[1234]))
+lector.leidos = 0
+_ = lector[0], lector[7], lector[1999]
+print("bytes leídos para 3 filas:", lector.leidos, "de", os.path.getsize(ruta))
+
+# pickle guarda la clase por su nombre y el objeto por su estado, __getstate__(): eso es lo que viaja
+# a cada trabajador cuando spawn envía el Dataset
+try:
+    pickle.dumps(lector.__getstate__())
+except TypeError as e:
+    print("\npickle del estado con el fichero abierto ->", e)
+
+def sin_fichero(self):                  # la solución: no serializar el descriptor
+    estado = self.__dict__.copy()
+    estado["_f"] = None
+    return estado
+FilasNPY.__getstate__ = sin_fichero
+datos = pickle.dumps(lector.__getstate__())
+copia = FilasNPY.__new__(FilasNPY)      # lo que hace pickle al otro lado: objeto vacío y estado
+copia.__dict__.update(pickle.loads(datos))
+print("con __getstate__:", len(datos), "B serializados; la copia lee bien:", np.array_equal(copia[5], completo[5]))
+```
+
+Tres detalles de la celda importan más de lo que parece. Primero, `list(ds)` funciona sin `__iter__`: si un objeto no lo define, Python itera llamando a `__getitem__(0)`, `__getitem__(1)`... hasta que salta `IndexError`. Por eso un `__getitem__` que no comprueba los límites produce bucles infinitos. Segundo, el fichero se abre en el primer acceso y no en el constructor. Y tercero, un objeto con un fichero abierto no se puede serializar con `pickle`, y serializar el dataset es justo lo que hace PyTorch para enviarlo a cada proceso trabajador. `__getstate__` decide qué viaja: aquí, rutas y metadatos, no el descriptor. Con `np.memmap` ocurre algo peor que un error: un memmap **sí** se serializa, pero copiando todos sus datos. En el laboratorio lo comprobarás con un fichero de 108 MiB.
+
+## Del índice al lote: sampler, batch_sampler y collate_fn
+
+`DataLoader` no es un objeto monolítico, sino la composición de tres piezas que puedes sustituir por separado. Con acceso por índice y lotes automáticos, su núcleo es este bucle:
+
+```python
+for indices in batch_sampler:                       # 1. qué muestras forman el lote: p. ej. [17, 3, 42, ...]
+    muestras = [dataset[i] for i in indices]        # 2. el Dataset trae cada una
+    lote = collate_fn(muestras)                     # 3. se juntan en tensores
+    if pin_memory:
+        lote = pin(lote)                            # 4. copia a memoria fijada (más abajo)
+    yield lote
+```
+
+<Definition title="Sampler y batch sampler">
+Un **sampler** es un iterable de índices de $\{0, \dots, n - 1\}$ que define el orden en que se visitan las muestras en una época. Un **batch sampler** es un iterable de listas de índices: los lotes. Juntos son los <Concept id="m00.samplers">samplers</Concept> del cargador. Por defecto, `DataLoader` usa `SequentialSampler` ($0, 1, \dots, n - 1$) o, con `shuffle=True`, `RandomSampler` (una permutación nueva en cada época), y los agrupa con `BatchSampler(sampler, batch_size, drop_last)`, que corta la secuencia en trozos de `batch_size` y, si `drop_last=True`, descarta el último trozo cuando sale incompleto.
+</Definition>
+
+Las opciones del constructor son atajos para construir esas piezas, y por eso algunas se excluyen entre sí: `shuffle=True` con un `sampler` propio da `ValueError`, y quien pasa un `batch_sampler` no puede pasar `batch_size`, `shuffle`, `sampler` ni `drop_last`. Cada vez que escribes `for lote in dl`, `DataLoader` crea un iterador nuevo que vuelve a recorrer el sampler: eso es una época.
+
+<Theorem title="Pasos por época y muestras descartadas">
+Sean $n$ muestras y lotes de tamaño $B$, con $n = qB + r$, $0 \le r \lt B$.
+
+1. Una época tiene $q = \lfloor n/B \rfloor$ pasos si `drop_last=True` y $\lceil n/B \rceil$ si no; en este caso, si $r > 0$, el último lote tiene $r$ muestras.
+2. Con `shuffle=True` y `drop_last=True`, cada muestra queda fuera de una época dada con probabilidad $r/n$, y fuera de todas las de $E$ épocas independientes, con probabilidad $(r/n)^E$.
+3. Con el sampler secuencial y `drop_last=True`, las $r$ últimas muestras no se ven nunca.
+</Theorem>
+
+<Proof>
+(1) El batch sampler corta la secuencia de $n$ índices en $q$ trozos completos y, si $r > 0$, uno de $r$; `drop_last` decide si este último se entrega. (2) Una permutación uniforme coloca cada índice en cada una de las $n$ posiciones con probabilidad $1/n$, y el índice se descarta si cae en una de las $r$ últimas. Las permutaciones de épocas distintas son independientes, así que las probabilidades se multiplican. (3) El orden secuencial siempre coloca los índices $qB, \dots, n - 1$ en el trozo incompleto.
+</Proof>
+
+Con $n = 10\,001$ y $B = 64$ hay $q = 156$ pasos y $r = 17$: barajando, cada muestra se pierde en una época con probabilidad $0.17\,\%$, y en dos seguidas con probabilidad $2.9 \times 10^{-6}$. Sin barajar, las mismas 17 no se ven jamás. El último lote incompleto, si se conserva, tampoco es gratis: un gradiente estimado con 17 muestras en lugar de 64 tiene una varianza casi cuatro veces mayor, y un lote de una sola muestra hace fallar a `BatchNorm` en modo entrenamiento.
+
+### Qué ve el modelo en cada época
+
+El orden no es un detalle de implementación. El descenso de gradiente estocástico supone que cada lote es una muestra representativa de los datos; si los datos están guardados ordenados por clase, por fecha o por longitud y no se barajan, los primeros pasos de cada época solo ven una parte de la distribución y el gradiente está sesgado.
+
+<Figure title="¿Qué ve el modelo en cada época?" interactive caption="Veinte muestras guardadas por clase: las 15 primeras son de la clase A y las 5 últimas de la B. Cada fila es una época, cada caja un lote y cada casilla un índice; pulsa reproducir para verlos caer. Debajo, cuántas veces ve el modelo cada muestra en cada época: los bordes rojos señalan repeticiones y las casillas vacías, muestras que no se ven. Compara el sampler secuencial con el aleatorio, mira qué hace el reemplazo, fíjate en cómo el ponderado equilibra las clases a base de repetir, y activa «Volver a sembrar» para ver qué pasa con el generador.">
+  <SamplerOrder client:visible />
+</Figure>
+
+Los cuatro samplers responden a necesidades distintas:
+
+- **Secuencial**: para evaluar, donde el orden da igual y conviene que sea reproducible.
+- **Aleatorio sin reemplazo** (`shuffle=True`): el estándar para entrenar. Cada época es una permutación, así que cada muestra se ve exactamente una vez (salvo lo que descarte `drop_last`).
+- **Aleatorio con reemplazo** (`RandomSampler(ds, replacement=True)`): cada índice se sortea de forma independiente. Es el muestreo del bootstrap, útil para remuestreo y para épocas de tamaño arbitrario, pero deja fuera una fracción sorprendentemente grande de los datos.
+- **Ponderado** (`WeightedRandomSampler(pesos, num_samples)`): sortea con probabilidad proporcional a un peso por muestra, por defecto con reemplazo. Con pesos inversos a la frecuencia de la clase, cada clase sale con la misma probabilidad.
+
+<Theorem title="Lo que el reemplazo deja fuera">
+Si una época consiste en $n$ extracciones independientes y uniformes de $\{0, \dots, n - 1\}$, la probabilidad de que una muestra concreta no salga nunca es $(1 - 1/n)^n$, que crece con $n$ y tiende a $e^{-1} \approx 0.368$. En particular, la fracción esperada de muestras distintas que se ven en una época es $1 - (1 - 1/n)^n \ge 1 - e^{-1} \approx 0.632$, y para $n$ grande se acerca a esa cota.
+</Theorem>
+
+<Proof>
+Cada extracción evita la muestra $i$ con probabilidad $1 - 1/n$, y las $n$ extracciones son independientes, así que la probabilidad de evitarla siempre es $(1 - 1/n)^n$. Como $\log(1 - x) \le -x$ para $x \in [0, 1)$, se tiene $n\log(1 - 1/n) \le -1$, es decir, $(1 - 1/n)^n \le e^{-1}$. La sucesión es creciente (por la desigualdad entre las medias aritmética y geométrica aplicada a $n$ copias de $1 - 1/n$ y un 1) y, por el desarrollo $n\log(1 - 1/n) = -1 - \tfrac{1}{2n} + \bigO(n^{-2})$, converge a $e^{-1}$. La fracción esperada de muestras vistas es, por linealidad de la esperanza, $\frac{1}{n}\sum_i \Pr(i \text{ sale}) = 1 - (1 - 1/n)^n$.
+</Proof>
+
+El sampler ponderado tiene la misma propiedad, agravada: con dos clases equilibradas a la fuerza, cada una de las 5 muestras de la clase B del interactivo sale en media $20 \cdot \tfrac{1}{2} \cdot \tfrac{1}{5} = 2$ veces por época, y cada una de las 15 de la A, $2/3$ de vez. El modelo ve las mismas imágenes minoritarias una y otra vez, lo que se parece mucho a sobreajustarlas. Ponderar en la pérdida (`CrossEntropyLoss(weight=...)`) es la alternativa que no repite datos; cuál conviene depende del problema.
+
+Queda el generador. Sin `generator` explícito, `RandomSampler` saca al empezar cada época una semilla nueva del generador global de PyTorch. Por eso un único `torch.manual_seed(0)` antes del bucle de épocas hace reproducible la secuencia completa de épocas, y uno dentro del bucle hace que **todas** las épocas sean idénticas. Lo segundo es un error frecuente al «fijar la semilla para reproducibilidad», y la casilla de la figura lo muestra. La estrategia completa de semillas, incluida la de los trabajadores, es tema de <Ref to="m00.seeding-strategy">la lección de reproducibilidad</Ref>.
+
+### collate_fn: de una lista de muestras a un lote
+
+<Definition title="Función collate">
+Una **función collate** recibe la lista de muestras que devuelve el dataset para los índices de un lote y devuelve el lote: normalmente, tensores con una dimensión nueva delante, la del lote. Es la pieza que implementa el <Concept id="m00.collate-batching">batching y las funciones collate</Concept>. La de PyTorch, `default_collate`, recorre la estructura de la primera muestra de forma recursiva: apila tensores y arrays de NumPy con `torch.stack`, convierte números en un tensor, deja las cadenas en una lista y aplica lo mismo a cada campo de tuplas, `namedtuple` y diccionarios.
+</Definition>
+
+Así, si cada muestra es `(imagen, etiqueta)` con la imagen de forma $3 \times 224 \times 224$, el lote es `(imágenes, etiquetas)` con formas $B \times 3 \times 224 \times 224$ y $B$. Dos consecuencias menos obvias: un array de NumPy en `float64` se convierte en un tensor `float64`, que choca con los pesos `float32` del modelo o, si el modelo también pasa a `float64`, hace que una GPU de consumo como la del laboratorio calcule decenas de veces más despacio (es la <Ref to="m00.numpy-dtypes-promotion">promoción de dtypes</Ref> de siempre, ahora escondida dentro del cargador), y `torch.stack` exige que todas las piezas tengan la misma forma. Con secuencias de longitudes distintas falla con `RuntimeError: stack expects each tensor to be equal size`.
+
+## Secuencias de longitud variable
+
+Frases, documentos, series temporales de duración distinta, moléculas con distinto número de átomos: muchas muestras no tienen forma fija. Para operar con ellas en un tensor hay que llevarlas a una longitud común.
+
+<Definition title="Relleno, máscara y longitudes">
+Dado un lote de secuencias $s_1, \dots, s_B$ de longitudes $\ell_1, \dots, \ell_B$, sea $T = \max_b \ell_b$. El lote con **relleno** (padding) es el tensor $\mat{X} \in \mathbb{Z}^{B \times T}$ con $X_{bt} = s_b[t]$ si $t \lt \ell_b$ y un valor de relleno fijo en el resto. La **máscara** es $M_{bt} = \ind[t \lt \ell_b]$ y el vector de **longitudes** es $\boldsymbol{\ell} = (\ell_1, \dots, \ell_B)$. Una collate para secuencias devuelve los tres: el relleno da la forma, y la máscara y las longitudes permiten que el modelo ignore lo rellenado en la atención, en las pérdidas y en las medias.
+</Definition>
+
+La máscara y las longitudes contienen la misma información ($M_{bt} = \ind[t \lt \ell_b]$, que en NumPy es `lengths[:, None] > np.arange(T)`), pero distintas capas piden una u otra: la atención usa máscaras, las RNN empaquetadas (`pack_padded_sequence`) usan longitudes. Lo que ninguna capa hace sola es saber qué es relleno. Si la pérdida o una media recorren el tensor entero, el relleno contamina el resultado; lo verás con detalle en la <Ref to="m18.padding-mask">máscara de relleno</Ref> de los transformers.
+
+<Warning title="La máscara de PyTorch no significa lo mismo en todas partes">
+En `nn.MultiheadAttention` y `nn.Transformer`, `key_padding_mask=True` significa **ignorar** esa posición. En `F.scaled_dot_product_attention`, una `attn_mask` booleana con `True` significa **participar**. Pasar la misma máscara a las dos invierte el significado en una de ellas, y el síntoma no siempre es un error: una secuencia sin relleno queda con todas sus claves enmascaradas y sale `nan`, o la salida es un vector de ceros perfectamente silencioso. La celda de PyTorch de más abajo reproduce los dos casos. Decide una convención (aquí, `True` = token real) y conviértela explícitamente en el borde de cada capa.
+</Warning>
+
+### Cuánto cuesta el relleno
+
+El relleno no es gratis: el modelo hace las mismas operaciones con un token de relleno que con uno real. Si una secuencia de longitud $\ell$ cuesta $\ell^k$ ($k = 1$ para capas que procesan cada token por separado, como una MLP o una convolución; $k = 2$ para la atención, cuyo coste crece con el cuadrado de la longitud), la fracción del cómputo de una época que se desperdicia en relleno es
+
+$$
+\omega_k = 1 - \frac{\sum_{\text{lotes}} \sum_{b} \ell_b^k}{\sum_{\text{lotes}} B \cdot T_{\text{lote}}^k}.
+$$
+
+Basta una secuencia larga para que todo el lote pague su longitud. ¿Cuánto se pierde con lotes aleatorios?
+
+<Theorem title="Relleno con longitudes uniformes">
+Si las longitudes son variables independientes con distribución uniforme en $(0, L)$ y los lotes de tamaño $B$ se forman al azar, entonces, cuando el número de lotes tiende a infinito, $\omega_k$ converge casi seguro a
+
+$$
+\omega_k^\ast = 1 - \frac{B + k}{(k + 1)\,B}.
+$$
+
+Para $k = 1$ vale $\frac{B - 1}{2B}$, que tiende a $\frac{1}{2}$; para $k = 2$ vale $\frac{2(B - 1)}{3B}$, que tiende a $\frac{2}{3}$.
+</Theorem>
+
+<Proof>
+Por la ley de los grandes números aplicada al numerador y al denominador de $\omega_k$ divididos por el número de lotes, $\omega_k \to 1 - B\,\E[\ell^k] / (B\,\E[T^k])$, con $T$ el máximo de $B$ longitudes independientes. Para $\ell \sim \Unif(0, L)$, $\E[\ell^k] = \frac{1}{L}\int_0^L x^k \dd x = \frac{L^k}{k + 1}$. El máximo cumple $\Pr(T \le x) = (x/L)^B$, luego tiene densidad $B x^{B-1}/L^B$ en $(0, L)$ y
+$$
+\E[T^k] = \int_0^L x^k \, \frac{B x^{B-1}}{L^B} \dd x = \frac{B}{B + k} L^k.
+$$
+El cociente es $\E[\ell^k]/\E[T^k] = \frac{B + k}{(k + 1)B}$.
+</Proof>
+
+Con lotes de 64 y atención, dos tercios del cómputo se van en relleno. Las longitudes reales no son uniformes, sino de cola larga (muchas frases cortas y alguna muy larga), y eso empeora las cosas: el máximo de un lote lo marca casi siempre la cola.
+
+<Figure title="Relleno desperdiciado" interactive caption="Un lote de secuencias dibujado fila a fila: azul, tokens reales; rayado, relleno hasta la más larga. Cada fila es también una fila de la máscara. Debajo, el relleno de todos los lotes de una época de 1024 secuencias. Con lotes aleatorios y longitudes lognormales, más de la mitad del cómputo es relleno; cambia a «Por cubos» y recorre los lotes. Prueba también el coste de la atención, las longitudes uniformes (la predicción teórica aparece entre las lecturas) y el orden global, que casi elimina el relleno pero tiene un precio.">
+  <PaddingWaste client:visible />
+</Figure>
+
+### Agrupar por longitud
+
+La solución es formar lotes con secuencias de longitud parecida. Ordenar todo el conjunto por longitud minimiza el relleno, pero destruye la aleatoriedad: los lotes son siempre los mismos y, si se entregan en orden, el modelo ve primero todas las frases cortas y luego todas las largas. La **agrupación por cubos** (bucketing) es el compromiso estándar:
+
+1. baraja los índices;
+2. pártelos en cubos de $m \cdot B$ índices consecutivos;
+3. ordena cada cubo por longitud y córtalo en $m$ lotes;
+4. baraja los lotes.
+
+Cada época sigue siendo distinta y cada índice aparece exactamente una vez, pero dentro de un lote las longitudes son similares. Con $m = 50$ y longitudes lognormales, la celda de más abajo mide que el relleno con $B = 16$ baja del 60.5 % al 6.1 %: el cómputo pagado por cada token útil pasa de $1/(1 - 0.605) \approx 2.5$ veces a $1.07$, casi dos veces y media menos cómputo por época para el mismo modelo. El precio es una correlación entre lote y longitud que el SGD no espera (los lotes de frases largas tienen pérdidas y gradientes de otro tamaño); en la práctica es inocua con $m$ moderado. Con lotes de tamaño variable, otra opción es fijar el número de tokens por lote en lugar del número de secuencias, y para preentrenar LLMs se suele ir más lejos: se concatenan documentos sin rellenar y una máscara de documento impide que se atiendan entre sí (es el <Ref to="m18.sequence-packing-mask">empaquetado de secuencias</Ref>).
+
+## Implementación desde cero
+
+Todo lo anterior cabe en cuarenta líneas de Python. La celda siguiente implementa un cargador con la misma semántica que el de PyTorch (sampler, batch sampler, `shuffle`, `drop_last` y una collate con relleno, máscara y longitudes) y la comprueba durante tres épocas.
+
+```python run title="Un DataLoader mínimo"
+import random
+import numpy as np
+
+class SamplerSecuencial:
+    def __init__(self, n):
+        self.n = n
+    def __iter__(self):
+        return iter(range(self.n))
+    def __len__(self):
+        return self.n
+
+class SamplerAleatorio:
+    """Una permutación nueva en cada época, sacada de un generador que avanza."""
+    def __init__(self, n, generador):
+        self.n, self.g = n, generador
+    def __iter__(self):
+        idx = list(range(self.n))
+        self.g.shuffle(idx)
+        return iter(idx)
+    def __len__(self):
+        return self.n
+
+class BatchSampler:
+    def __init__(self, sampler, batch_size, drop_last):
+        self.sampler, self.B, self.drop_last = sampler, batch_size, drop_last
+    def __iter__(self):
+        lote = []
+        for i in self.sampler:
+            lote.append(i)
+            if len(lote) == self.B:
+                yield lote
+                lote = []
+        if lote and not self.drop_last:
+            yield lote
+    def __len__(self):
+        n = len(self.sampler)
+        return n // self.B if self.drop_last else -(-n // self.B)
+
+def collate_pad(muestras, pad=0):
+    """[(secuencia, etiqueta), ...] -> x (B, T) con relleno, mask (B, T), lengths (B,), y (B,)."""
+    seqs, ys = zip(*muestras)
+    lengths = np.array([len(s) for s in seqs], dtype=np.int64)
+    T = int(lengths.max())
+    x = np.full((len(seqs), T), pad, dtype=np.int64)
+    for b, s in enumerate(seqs):
+        x[b, :len(s)] = s
+    mask = np.arange(T) < lengths[:, None]               # True en los tokens reales
+    return {"x": x, "mask": mask, "lengths": lengths, "y": np.array(ys)}
+
+class MiniLoader:
+    def __init__(self, dataset, batch_size=1, shuffle=False, drop_last=False, collate_fn=collate_pad, semilla=0):
+        sampler = SamplerAleatorio(len(dataset), random.Random(semilla)) if shuffle else SamplerSecuencial(len(dataset))
+        self.dataset, self.collate_fn = dataset, collate_fn
+        self.batch_sampler = BatchSampler(sampler, batch_size, drop_last)
+    def __iter__(self):
+        for indices in self.batch_sampler:                # 1. el sampler decide qué índices
+            muestras = [self.dataset[i] for i in indices]  # 2. el Dataset trae cada muestra
+            yield self.collate_fn(muestras)              # 3. collate las junta en un lote
+    def __len__(self):
+        return len(self.batch_sampler)
+
+class Frases:
+    """Dataset de acceso por índice con secuencias de longitud variable."""
+    def __init__(self, n, semilla=0):
+        g = np.random.default_rng(semilla)
+        self.lens = np.clip(g.lognormal(3.0, 0.6, size=n).astype(int), 1, 200)
+        self.y = g.integers(0, 2, size=n)
+    def __len__(self):
+        return len(self.lens)
+    def __getitem__(self, i):
+        return list(range(1, self.lens[i] + 1)), int(self.y[i])   # tokens 1..l; el 0 es el relleno
+
+lote = next(iter(MiniLoader(Frases(10), batch_size=4)))
+print("longitudes:", lote["lengths"], "  x:", lote["x"].shape, "  mask.sum(1):", lote["mask"].sum(1))
+print("máscara, columnas 14 a 28:\n", lote["mask"][:, 14:].astype(int))
+
+# semántica de shuffle y drop_last durante tres épocas
+ds = Frases(103)
+for drop_last in (False, True):
+    dl = MiniLoader(ds, batch_size=10, shuffle=True, drop_last=drop_last, semilla=1)
+    print(f"\ndrop_last={drop_last}: len(dl) = {len(dl)}")
+    for e in range(3):
+        idx = [i for lote in dl.batch_sampler for i in lote]
+        print(f"  época {e}: {len(idx)} índices, {len(set(idx))} distintos, empieza por {idx[:5]}")
+```
+
+Con 103 muestras y lotes de 10, sin `drop_last` hay 11 pasos y el último lleva 3 muestras; con `drop_last` hay 10 y cada época deja fuera 3 muestras distintas. El generador avanza de época en época, así que las permutaciones cambian, y con la misma semilla la secuencia completa se repite. Ahora, la pérdida por relleno: la teoría para longitudes uniformes y los cubos frente a los lotes aleatorios en un corpus de cola larga.
+
+```python run title="Relleno: teoría, cubos y orden global"
+import numpy as np
+
+def desperdicio(lotes, lens, k=1):
+    """lotes: (num_lotes, B) de índices. Fracción del cómputo en relleno si una secuencia de longitud l cuesta l**k."""
+    L = lens[lotes].astype(float)
+    return 1 - (L ** k).sum() / (L.shape[1] * (L.max(axis=1) ** k).sum())
+
+def lotes_aleatorios(n, B, g):
+    return g.permutation(n).reshape(-1, B)
+
+def lotes_por_cubos(lens, B, cubo, g):
+    """Baraja, ordena por longitud dentro de cada cubo de cubo*B índices, trocea en lotes y baraja los lotes."""
+    p = g.permutation(len(lens))
+    partes = [p[s:s + cubo * B] for s in range(0, len(p), cubo * B)]
+    lotes = np.concatenate([q[np.argsort(lens[q], kind="stable")] for q in partes]).reshape(-1, B)
+    return lotes[g.permutation(len(lotes))]
+
+g = np.random.default_rng(0)
+uni = g.uniform(0, 1, size=196_608)                # longitudes continuas U(0, 1): la escala no importa
+print("longitudes uniformes, lotes aleatorios: simulación frente a teoría")
+for B in (4, 16, 64):
+    lotes = lotes_aleatorios(len(uni), B, g)
+    for k in (1, 2):
+        print(f"  B = {B:2d}, coste l^{k}: {desperdicio(lotes, uni, k):.4f}   teoría 1 - (B+k)/((k+1)B) = {1 - (B + k) / ((k + 1) * B):.4f}")
+
+lens = np.clip(np.round(np.exp(g.normal(3.2, 0.6, size=49_152))), 1, 512).astype(np.int64)   # como frases de un corpus
+print(f"\nlongitudes lognormales: media {lens.mean():.1f}, mediana {np.median(lens):.0f}, máximo {lens.max()}")
+for B in (16, 64):
+    a = lotes_aleatorios(len(lens), B, g)
+    c = lotes_por_cubos(lens, B, 50, g)
+    s = np.argsort(lens, kind="stable").reshape(-1, B)
+    for k in (1, 2):
+        print(f"  B = {B}, coste l^{k}: aleatorio {desperdicio(a, lens, k):.1%}   por cubos {desperdicio(c, lens, k):.1%}   orden global {desperdicio(s, lens, k):.1%}")
+print("\npor cubos, cada índice exactamente una vez:", np.array_equal(np.sort(c.ravel()), np.arange(len(lens))))
+```
+
+La simulación reproduce la fórmula con un error de una milésima o menos. En el corpus lognormal, con $B = 64$ y atención, los lotes aleatorios tiran el 89 % del cómputo; los cubos lo bajan al 32 % y el orden global al 3 %. La diferencia entre cubos y orden global está en los lotes de la cola: dentro de un cubo de 3200 secuencias hay pocas largas y de longitudes muy distintas, y con coste cuadrático esas diferencias pesan mucho. Cubos más grandes acercan el resultado al orden global a cambio de menos aleatoriedad.
+
+## Paralelismo: procesos trabajadores
+
+Con `num_workers = 0`, el bucle de la sección anterior se ejecuta en el proceso principal, el mismo que lanza los kernels de la GPU. Con `num_workers = W > 0`, PyTorch arranca $W$ procesos de Python y les reparte el trabajo.
+
+<Definition title="Procesos trabajadores, prefetch y memoria fijada">
+Con `num_workers = W > 0`, `DataLoader` crea $W$ procesos trabajadores, cada uno con su propia copia del dataset y de la `collate_fn`. El proceso principal recorre el batch sampler y envía cada lista de índices a un trabajador en turno rotatorio (el lote $j$ va al trabajador $j \bmod W$); el trabajador llama a `dataset[i]` para cada índice, aplica la collate y devuelve el lote por memoria compartida. Nunca hay más de `prefetch_factor` × $W$ lotes pedidos y sin consumir (`prefetch_factor` vale 2 por defecto), y los lotes se entregan en el orden del sampler aunque terminen desordenados. Con `persistent_workers=True` los procesos sobreviven de una época a la siguiente, y con `pin_memory=True` un hilo del proceso principal copia cada lote a memoria fijada. Estos son los <Concept id="m00.dataloader-workers">procesos trabajadores, el prefetch y la memoria fijada</Concept>.
+</Definition>
+
+Son procesos y no hilos por el GIL: la carga y las transformaciones suelen ser código de Python (o de librerías que no liberan el GIL todo el tiempo), y en hilos se ejecutarían de uno en uno. Cada trabajador ejecuta `torch.set_num_threads(1)` al arrancar, para que $W$ procesos no lancen cada uno tantos hilos como núcleos tiene la máquina.
+
+¿Cuántos trabajadores hacen falta? Sea $L$ el tiempo que tarda un trabajador en preparar un lote y $G$ el tiempo que la GPU tarda en consumirlo (copia más cómputo).
+
+<Theorem title="El ritmo del pipeline">
+Supón tiempos constantes $L$ y $G$, $W \ge 1$ trabajadores con un núcleo cada uno, `prefetch_factor = 1` y un bucle de entrenamiento que pide el lote $k$ cuando la GPU termina el paso $k - 1$. Sea $O_k$ el instante en que el proceso principal recibe el lote $k$. Entonces, para $k \ge W$,
+
+$$
+O_k = \max\big(O_{k-1} + G,\; O_{k-W} + L\big),
+$$
+
+y el tiempo por paso converge: $O_k / k \to \max(G, L/W)$. En consecuencia, el mínimo número de trabajadores con el que la GPU no espera en régimen estacionario (el tiempo por paso es $G$) es $W^\ast = \lceil L/G \rceil$, y con $P$ núcleos y $W > P$ trabajadores el tiempo por paso no baja de $\max(G, L/P)$.
+</Theorem>
+
+<Proof>
+El lote $k$ lo prepara el trabajador $k \bmod W$, que lo recibe cuando el principal consume el lote $k - W$ (con `prefetch_factor = 1` cada trabajador tiene una sola tarea en vuelo y, como el lote $k - W$ ya estaba listo en $O_{k-W}$, el trabajador está libre). Así que el lote $k$ está listo en $O_{k-W} + L$. El principal lo pide en $O_{k-1} + G$, y lo recibe en el más tardío de los dos instantes.
+
+Sea $\tau = \max(G, L/W)$ y $a = \max_{0 \le j \lt W}(O_j - j\tau)$. Por inducción, $O_k \le a + k\tau$: se cumple para $k \lt W$ por la definición de $a$, y si vale hasta $k - 1$, entonces $O_{k-1} + G \le a + (k-1)\tau + \tau$ y $O_{k-W} + L \le a + (k - W)\tau + W\tau$. En el otro sentido, iterando cada término del máximo por separado, $O_k \ge O_0 + kG$ y $O_k \ge O_{k \bmod W} + \lfloor k/W \rfloor L \ge \lfloor k/W \rfloor L$. Dividiendo por $k$, $\liminf O_k/k \ge \max(G, L/W) = \tau \ge \limsup O_k/k$.
+
+Para la última afirmación, si $W > P$ los $W$ procesos se reparten $P$ núcleos y cada lote tarda $L\,W/P$, así que $L/W$ se convierte en $L/P$.
+</Proof>
+
+La recurrencia es un sistema lineal en el álgebra max-plus, y el resultado es su versión más sencilla: el ritmo lo marca el ciclo más lento, el de la GPU ($G$ por paso) o el de los trabajadores ($L$ cada $W$ pasos). Con los números de la motivación, $L \approx 52$ ms y $G \approx 18$ ms (15 de cómputo y 3 de copia), así que $W^\ast = \lceil 2.85 \rceil = 3$, lo que ves en la figura del principio con la variabilidad a cero. Con tiempos variables hacen falta uno o dos trabajadores más y `prefetch_factor` mayor que 1: los lotes lentos de un trabajador se compensan con los rápidos de otro solo si hay cola. El teorema también dice qué **no** ayuda. Duplicar el tamaño del lote duplica $L$ y, más o menos, también $G$, así que el cociente $L/G$, que es lo que decide, apenas cambia. Más trabajadores que núcleos, tampoco.
+
+<Note>
+Más trabajadores tampoco son gratis. En el equipo del laboratorio, cada trabajador con PyTorch y SciPy importados ocupa unos 530 MiB de memoria residente (unos 380 MiB propios), así que ocho trabajadores son 3 GiB de RAM antes de cargar un solo dato. A eso se suman los `prefetch_factor` × $W$ lotes en vuelo y el tiempo de arranque, que con spawn es de segundos.
+</Note>
+
+### Windows, spawn y por qué el Dataset debe vivir en un módulo
+
+En Linux, los trabajadores se crean por defecto con `fork`: una copia instantánea del proceso padre que ya tiene en memoria todo lo definido hasta ese momento. En Windows no existe `fork`, y el único método es **spawn**, que arranca un intérprete de Python vacío. Para que ese intérprete pueda ejecutar el trabajador, ocurren tres cosas:
+
+1. Si el programa principal es un fichero `.py`, el hijo lo **vuelve a importar** como módulo `__mp_main__`. Todo lo que está fuera de `if __name__ == "__main__":` se ejecuta otra vez en cada trabajador; si eso incluye recorrer un `DataLoader` con trabajadores, el hijo intenta lanzar sus propios trabajadores y Python lo corta con `RuntimeError: An attempt has been made to start a new process before the current process has finished its bootstrapping phase`.
+2. El padre **serializa con `pickle`** el dataset, la `collate_fn` y la `worker_init_fn` y se los envía. `pickle` guarda las funciones y las clases por nombre (módulo y atributo), así que el hijo tiene que poder importarlas. Una `lambda` o una función local no tienen un nombre importable y fallan al serializar.
+3. En un **notebook**, el módulo principal no es un fichero: las clases que defines en una celda viven en `__main__`, y el intérprete nuevo no tiene forma de reconstruirlas. El trabajador muere con `AttributeError: Can't get attribute 'MiDataset' on <module '__main__'>`, y el proceso principal solo ve `RuntimeError: DataLoader worker exited unexpectedly`.
+
+El arreglo es siempre el mismo: **el Dataset, la collate y cualquier función que se envíe a los trabajadores van en un módulo importable**, un fichero `datos.py` junto al notebook (en Jupyter, una celda con `%%writefile datos.py`), y en el notebook se importa con `from datos import MiDataset`. Los scripts, además, protegen su punto de entrada con `if __name__ == "__main__":`. En el laboratorio reproducirás los tres fallos y el arreglo.
+
+Hay un cuarto efecto, menos conocido, que también sale del funcionamiento de spawn. En Windows el padre escribe el dataset serializado en una tubería, y el hijo no empieza a leerla hasta haber importado el módulo principal, lo que con PyTorch tarda segundos. Si el objeto serializado no cabe en el búfer de la tubería, la escritura del padre se bloquea hasta entonces, y los trabajadores, que deberían arrancar en paralelo, arrancan uno detrás de otro. En el equipo del laboratorio, crear el iterador con 4 trabajadores pasa de 0.05 s a más de 10 s solo por guardar en el dataset las 4096 etiquetas como un array de 32 KiB. Otra razón para que el dataset guarde rutas y no datos, y para usar `persistent_workers=True`, que paga el arranque una vez en lugar de una por época.
+
+### IterableDataset con varios trabajadores
+
+Con acceso por índice, el principal reparte índices y cada muestra se carga una vez. Con un iterable no hay índices que repartir: cada trabajador recibe su copia del dataset y ejecuta su propio `__iter__` desde el principio. Si el iterable no lo tiene en cuenta, **cada muestra sale $W$ veces por época**. La solución es que `__iter__` consulte `torch.utils.data.get_worker_info()`, que dentro de un trabajador devuelve su `id` y el número total, `num_workers`, y que cada uno recorra solo su parte, normalmente un subconjunto de los ficheros:
+
+```python
+from torch.utils.data import IterableDataset, get_worker_info
+
+class Fragmentos(IterableDataset):
+    def __init__(self, rutas):
+        self.rutas = rutas
+    def __iter__(self):
+        info = get_worker_info()
+        mias = self.rutas if info is None else self.rutas[info.id::info.num_workers]
+        for ruta in mias:
+            yield from leer_ejemplos(ruta)
+```
+
+La celda siguiente simula el reparto en Python puro (aquí los «trabajadores» se ejecutan uno detrás de otro, pero la lógica es la misma) y un **buffer de barajado**, la forma de barajar un flujo que no cabe en memoria: se mantiene un buffer de $S$ elementos y cada vez se entrega uno al azar y se sustituye por el siguiente del flujo.
+
+```python run title="Reparto entre trabajadores y barajado con buffer"
+import random
+from collections import Counter
+
+FRAGMENTOS = [f"shard-{s:03d}" for s in range(8)]          # 8 ficheros de 1000 ejemplos cada uno
+
+def leer(fragmento):
+    s = int(fragmento[-3:])
+    for j in range(1000):
+        yield s * 1000 + j                                  # el ejemplo número s*1000 + j del corpus
+
+class Flujo:
+    """Un IterableDataset de fragmentos. info = (id del trabajador, número de trabajadores) o None."""
+    def __init__(self, fragmentos, repartir):
+        self.fragmentos, self.repartir = fragmentos, repartir
+    def iterar(self, info):
+        mios = self.fragmentos
+        if self.repartir and info is not None:
+            wid, nw = info
+            mios = self.fragmentos[wid::nw]                 # cada trabajador, sus fragmentos
+        for f in mios:
+            yield from leer(f)
+
+def cargar(ds, num_workers):
+    """Lo que entrega un DataLoader: cada trabajador ejecuta su propia copia de __iter__."""
+    if num_workers == 0:
+        return list(ds.iterar(None))
+    salida = []
+    for w in range(num_workers):
+        salida += list(ds.iterar((w, num_workers)))
+    return salida
+
+for repartir in (False, True):
+    vistos = cargar(Flujo(FRAGMENTOS, repartir), num_workers=4)
+    veces = Counter(Counter(vistos).values())
+    print(f"repartir={repartir}: {len(vistos)} ejemplos entregados, {len(set(vistos))} distintos, veces por ejemplo: {dict(veces)}")
+
+def barajar_con_buffer(flujo, tam, g):
+    """Barajado aproximado con memoria acotada: se entrega un elemento al azar del buffer y se repone."""
+    buf = []
+    for x in flujo:
+        if len(buf) < tam:
+            buf.append(x)
+            continue
+        j = g.randrange(tam)
+        yield buf[j]
+        buf[j] = x
+    g.shuffle(buf)
+    yield from buf
+
+def corpus():
+    for f in FRAGMENTOS:
+        yield from leer(f)
+
+g = random.Random(0)
+for tam in (10, 1000, 8000):
+    salida = list(barajar_con_buffer(corpus(), tam, g))
+    desp = sorted(abs(pos - x) for pos, x in enumerate(salida))
+    print(f"buffer {tam:5d}: desplazamiento mediano {desp[len(desp) // 2]:5d}, máximo {desp[-1]:5d}; "
+          f"los 10 primeros salen de entre los {max(salida[:10]) + 1} primeros del flujo")
+```
+
+Sin repartir, 4 trabajadores entregan 32 000 ejemplos de 8000 distintos, cada uno exactamente 4 veces: el modelo entrena cuatro épocas por cada una que crees hacer. Y como cada trabajador forma sus lotes con su propio flujo y el cargador los entrega en turno rotatorio, cada lote llega cuatro veces seguidas, una por trabajador. El buffer muestra el límite del barajado en flujo: ningún elemento puede adelantarse más de $S$ posiciones, porque el elemento $t$ del flujo no entra en el buffer hasta que han salido $t - S$. Con $S = 10$ el orden apenas cambia. Por eso los conjuntos grandes se barajan en dos niveles: el orden de los fragmentos en cada época y, dentro, un buffer de miles de ejemplos.
+
+## pin_memory y non_blocking
+
+Copiar un lote a la GPU no es un `memcpy` cualquiera. El motor DMA de la GPU lee la RAM directamente por PCIe, y para eso necesita **memoria fijada** (pinned o page-locked): páginas que el sistema operativo se compromete a no mover ni llevar a disco. La memoria normal de un proceso es paginable, así que copiar desde ella obliga al controlador a pasar por un búfer intermedio fijado: una copia más, hecha por la CPU. En el equipo del laboratorio, un lote de 64 imágenes $3 \times 224 \times 224$ en `float32` (36.75 MiB) tarda 4.7 ms desde memoria paginable (8.2 GB/s) y 3.2 ms desde memoria fijada (12.1 GB/s, el 77 % de los 15.75 GB/s teóricos del enlace PCIe 4.0 x8 de esta GPU).
+
+El ancho de banda no es lo más importante. Lo es la sincronización, que conecta con la <Ref to="m00.device-placement">ubicación en dispositivo</Ref> de la lección 12:
+
+- `x.to("cuda")` (con `non_blocking=False`, el valor por defecto) espera a que la copia termine. Y como la copia va en el mismo stream que los kernels, espera también a que la GPU acabe todo lo que tenía en cola: el paso anterior completo. La CPU se queda parada y no puede adelantar el trabajo del paso siguiente.
+- `x.to("cuda", non_blocking=True)` desde memoria fijada encola la copia y vuelve al instante. La CPU sigue con lo suyo (pedir el siguiente lote, lanzar kernels) y la GPU hace la copia en su turno.
+
+Por eso `pin_memory=True` y `non_blocking=True` van juntos: sin memoria fijada, `non_blocking` no puede ser asíncrono de verdad, y sin `non_blocking`, la memoria fijada solo gana el ancho de banda. Dos matices. Fijar memoria cuesta: el hilo de `pin_memory` del cargador copia cada lote a un búfer fijado (entre 1 y 3 ms para esos 36.75 MiB en el laboratorio), en paralelo con todo lo demás. Y la copia asíncrona en el stream por defecto **no** se solapa con el cómputo en la GPU: libera a la CPU, no al bus. Solapar copia y cálculo exige otro stream, como verás en la <Ref to="m00.cuda-async-execution">ejecución asíncrona de CUDA</Ref> de la lección siguiente y en el <Ref to="m09.cuda-streams-overlap">solapamiento con streams</Ref>.
+
+Un truco que sí reduce la copia: enviar las imágenes como `uint8` y convertirlas y normalizarlas ya en la GPU. Son 4 veces menos bytes por PCIe (pruébalo en la figura del principio) y la conversión es un kernel elemento a elemento de microsegundos.
+
+## Diagnóstico: ¿espera la GPU a los datos?
+
+Todo lo anterior es inútil si el entrenamiento no está limitado por los datos, y es muy fácil equivocarse a ojo. La medida que importa es sencilla.
+
+<Definition title="Diagnóstico del cuello de botella de datos">
+En cada paso del bucle se miden dos tiempos: la **espera de datos** $t_w$, que es el tiempo que el proceso principal pasa bloqueado en `next(iterador)`, y el **cómputo** $t_c$, desde que tiene el lote hasta que la GPU termina el paso. El entrenamiento está **limitado por los datos** si $t_w$ es una fracción apreciable de $t_w + t_c$. Medir esta proporción y decidir con ella es el <Concept id="m00.input-pipeline-bottleneck">diagnóstico del cuello de botella de datos</Concept>.
+</Definition>
+
+La sutileza está en el cómputo. Como las operaciones de CUDA son asíncronas, el código de Python del paso vuelve mucho antes de que la GPU termine, y el tiempo real de la GPU aparece donde haya una sincronización (un `loss.item()`, una copia a la CPU, o el `next` del paso siguiente si el principal se bloquea allí). Para diagnosticar se fuerza la sincronización al final del paso, sabiendo que eso elimina el poco solapamiento que hubiera entre la CPU y la GPU:
+
+```python
+import time, torch
+
+it = iter(loader)
+for paso in range(50):
+    t0 = time.perf_counter()
+    x, y = next(it)                                     # espera de datos
+    t1 = time.perf_counter()
+    x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+    perdida = criterio(modelo(x), y)
+    opt.zero_grad(set_to_none=True); perdida.backward(); opt.step()
+    torch.cuda.synchronize()                            # solo al diagnosticar
+    t2 = time.perf_counter()
+    espera.append(t1 - t0); computo.append(t2 - t1)
+# descarta los primeros pasos (arranque de trabajadores, autotuning, caché del asignador)
+```
+
+Dos medidas de control completan el diagnóstico y acotan lo que se puede ganar:
+
+1. **El cargador solo**: recorrer el `DataLoader` sin modelo da el ritmo máximo al que llegan los datos, en lotes por segundo.
+2. **El modelo solo**: repetir el paso con un lote fijo que ya está en la GPU da el ritmo máximo de cómputo.
+
+Si el primero es menor que el segundo, el entrenamiento está limitado por los datos, y el teorema del ritmo dice cuánto: hacen falta unos $\lceil L/G \rceil$ trabajadores, con $L$ el tiempo por lote de un trabajador y $G$ el del paso. Si es mayor, los datos no son el problema y hay que acelerar el modelo (precisión mixta, `torch.compile`, mejores kernels), que es el tema de las lecciones siguientes. La herramienta fina es el perfilador de PyTorch, cuyas <Ref to="m00.torch-profiler-traces">trazas</Ref> muestran los huecos de la GPU tal como los dibuja la figura del principio. `nvidia-smi` sirve de pista, no de prueba: su «utilización» es la fracción del tiempo en que algún kernel está activo, y un kernel diminuto cuenta igual que uno que satura la GPU.
+
+| Síntoma | Causa probable | Qué probar |
+|---|---|---|
+| $t_w$ grande, CPU con pocos núcleos ocupados | pocos trabajadores | subir `num_workers` hasta $\lceil L/G \rceil$ más uno o dos |
+| $t_w$ grande, todos los núcleos al 100 % | la CPU no da más | abaratar las transformaciones, precalcularlas, pasarlas a la GPU |
+| $t_w$ grande, núcleos ociosos, disco al máximo | lectura de disco | formatos binarios contiguos, fragmentos grandes, caché en SSD |
+| picos de $t_w$ al empezar cada época | arranque de trabajadores | `persistent_workers=True`, dataset ligero al serializar |
+| $t_w$ pequeño pero irregular | lotes de coste variable | `prefetch_factor` mayor, un trabajador más |
+| $t_w \approx 0$ | la GPU es el cuello de botella | dejar los datos y optimizar el modelo |
+
+## Datos que no caben en RAM
+
+Un conjunto de datos de 2 TB no se carga, se recorre. Tres ideas lo hacen posible, y todas vuelven a la regla de que el dataset guarda cómo obtener los datos:
+
+- **Formatos binarios contiguos.** Millones de ficheros pequeños (un JPEG por imagen) son lentos de abrir y de listar, y en Windows especialmente. Es mucho mejor un fichero grande con las muestras una tras otra y un índice de desplazamientos: un `.npy` con memoria mapeada para arrays de forma fija, o formatos con índice como Arrow o Parquet. Para preentrenar un LLM, el corpus tokenizado entero es un único array de `uint16` en disco (2 bytes por token si el vocabulario cabe en 65 536 entradas), y un lote son $B$ ventanas de $T + 1$ tokens en posiciones aleatorias de un `np.memmap`: ni siquiera hace falta un Dataset por muestra.
+- **Fragmentos** (shards). El corpus se parte en ficheros de cientos de MB, que se reparten entre trabajadores (y, con varias GPUs, entre procesos, que es la <Ref to="m21.distributed-data-loading">carga de datos distribuida</Ref>), se barajan como unidades y se leen en secuencia, que es como mejor rinden los discos.
+- **Streaming.** Un `IterableDataset` que lee los fragmentos en orden, con barajado en dos niveles y reparto por `get_worker_info`, procesa un flujo de tamaño arbitrario con memoria constante: es el <Ref to="m08.streaming-model">modelo de streaming</Ref> de los algoritmos aplicado a los datos.
+
+<Warning title="Una lista de millones de tensores pequeños">
+Guardar el dataset en memoria como `[torch.tensor(x) for x in filas]` parece inofensivo y es de lo peor que se puede hacer. Cada tensor de PyTorch es un objeto de Python con su propia cabecera y su propio almacenamiento: en el equipo del laboratorio, un tensor de 4 `float32` (16 bytes de datos) ocupa unos 510 bytes de memoria, y serializarlo cuesta entre 50 y 70 µs (la celda de más abajo lo mide). Con un millón de filas son medio GB de cabeceras y alrededor de un minuto de `pickle` por trabajador en cada arranque. Un único tensor de forma $n \times 4$ con los mismos datos ocupa 16 MB y se serializa en milisegundos. Guarda arrays grandes y contiguos, e indexa.
+</Warning>
+
+## La versión profesional: torch.utils.data
+
+| Pieza | Qué hace | Cuándo |
+|---|---|---|
+| `Dataset`, `IterableDataset` | los dos protocolos | siempre; iterable para flujos y fragmentos |
+| `DataLoader(..., batch_size, shuffle, drop_last)` | sampler, batch sampler y collate por defecto | el caso común |
+| `RandomSampler(ds, replacement, num_samples, generator)` | permutación por época o sorteo con reemplazo | épocas parciales, bootstrap |
+| `WeightedRandomSampler(pesos, num_samples)` | sorteo ponderado, con reemplazo por defecto | clases desequilibradas |
+| `batch_sampler=` | lotes propios (por cubos, por número de tokens) | secuencias de longitud variable |
+| `default_collate`, `collate_fn=` | juntar muestras en lotes | collate propia para estructuras y relleno |
+| `torch.nn.utils.rnn.pad_sequence(seqs, batch_first=True, padding_value, padding_side)` | relleno de una lista de tensores | dentro de una collate |
+| `num_workers`, `prefetch_factor`, `persistent_workers` | carga en paralelo | si $t_w$ es apreciable |
+| `pin_memory=True` y `.to(dev, non_blocking=True)` | copias asíncronas | entrenando en GPU |
+| `get_worker_info()`, `worker_init_fn` | reparto y preparación por trabajador | iterables, recursos por proceso |
+
+Las celdas siguientes se ejecutan en el laboratorio local, con PyTorch. La primera reproduce con la librería lo que has construido a mano: los pasos por época, la collate por defecto y sus límites, el relleno con máscara y el error de convenciones de la atención.
+
+```python run runtime=local title="torch.utils.data frente a lo que ya sabes"
+import pickle, time
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, RandomSampler, WeightedRandomSampler, default_collate
+
+# 1. pasos por época
+print("pasos con 10001 muestras y lotes de 64:", len(DataLoader(range(10_001), batch_size=64, drop_last=True)),
+      "con drop_last,", len(DataLoader(range(10_001), batch_size=64)), "sin él")
+torch.manual_seed(0)
+dl = DataLoader(range(10), batch_size=4, shuffle=True)
+print("dos épocas con una semilla:", [b.tolist() for b in dl], [b.tolist() for b in dl])
+torch.manual_seed(0)
+print("misma semilla, otra vez:   ", [b.tolist() for b in dl])
+
+# 2. default_collate: estructura recursiva, y float64 de NumPy que sigue siendo float64
+lote = default_collate([(np.array([1.0, 2.0]), 3, {"id": "a"}), (np.array([4.0, 5.0]), 6, {"id": "b"})])
+print("\ndefault_collate:", lote, " dtype:", lote[0].dtype)
+try:
+    default_collate([torch.ones(2), torch.ones(3)])
+except RuntimeError as e:
+    print("longitudes distintas ->", e)
+
+# 3. relleno, máscara y longitudes con pad_sequence
+seqs = [torch.tensor([5, 6, 7, 8]), torch.tensor([9]), torch.tensor([1, 2])]
+x = pad_sequence(seqs, batch_first=True, padding_value=0)
+lengths = torch.tensor([len(s) for s in seqs])
+mask = torch.arange(x.shape[1]) < lengths[:, None]
+print("\nx =", x.tolist(), "\nmask =", mask.int().tolist())
+
+# 4. la misma máscara (True = token real) en dos APIs con convenciones opuestas
+torch.manual_seed(0)
+h = pad_sequence([torch.randn(5, 8), torch.randn(3, 8)], batch_first=True)    # (2, 5, 8)
+m = torch.arange(5) < torch.tensor([5, 3])[:, None]
+mha = torch.nn.MultiheadAttention(8, 2, batch_first=True).eval()
+with torch.no_grad():
+    bien, _ = mha(h, h, h, key_padding_mask=~m)          # MHA: True = ignorar
+    mal, _ = mha(h, h, h, key_padding_mask=m)
+    q = h[:, None]
+    sdpa_bien = F.scaled_dot_product_attention(q, q, q, attn_mask=m[:, None, None, :])    # SDPA: True = participar
+    sdpa_mal = F.scaled_dot_product_attention(q, q, q, attn_mask=~m[:, None, None, :])
+print("\nMHA, primer token:  bien", bien[:, 0, :3].numpy().round(3).tolist(), "  mal", mal[:, 0, :3].numpy().round(3).tolist())
+print("SDPA, primer token: bien", sdpa_bien[:, 0, 0, :3].numpy().round(3).tolist(), "  mal", sdpa_mal[:, 0, 0, :3].numpy().round(3).tolist())
+
+# 5. con reemplazo y ponderado: qué fracción de los datos se ve en una época
+n = 50_000
+idx = torch.tensor(list(RandomSampler(range(n), replacement=True, num_samples=n, generator=torch.Generator().manual_seed(0))))
+print(f"\ncon reemplazo: se ven {idx.unique().numel() / n:.3f} de las muestras (1 - 1/e = {1 - np.exp(-1):.3f})")
+y = (torch.arange(n) >= 45_000).long()                   # clase 1: el 10 %
+w = 1.0 / torch.bincount(y)[y].double()
+idx = torch.tensor(list(WeightedRandomSampler(w, n, generator=torch.Generator().manual_seed(0))))
+print(f"ponderado: clase 1 en el {y[idx].float().mean():.1%} de las extracciones")
+for c, tam in ((0, 45_000), (1, 5_000)):
+    sel = idx[y[idx] == c]
+    print(f"  clase {c}: se ven {sel.unique().numel()} de sus {tam} muestras, {sel.numel() / tam:.2f} veces cada una en media")
+
+# 6. la lista de tensores pequeños frente a un tensor
+filas = [torch.zeros(4) for _ in range(20_000)]
+t = time.perf_counter(); s1 = pickle.dumps(filas); t1 = time.perf_counter() - t
+t = time.perf_counter(); s2 = pickle.dumps(torch.zeros(20_000, 4)); t2 = time.perf_counter() - t
+print(f"\npickle de 20000 tensores de 4 floats: {t1 * 1e3:.0f} ms, {len(s1) / 1e6:.1f} MB;  un tensor 20000x4: {t2 * 1e3:.1f} ms, {len(s2) / 1e6:.2f} MB")
+```
+
+El ejemplo ponderado lo deja claro: la clase minoritaria pasa del 10 % de los datos a la mitad de las extracciones, y cada una de sus 5000 muestras sale unas cinco veces por época. La otra cara es la mayoritaria: con 0.56 extracciones por muestra en media, más de la mitad de sus 45 000 muestras no se ve en toda la época (la fracción esperada es $e^{-0.56} \approx 0.57$, el mismo cálculo del teorema del reemplazo). Y la celda de la atención muestra los dos síntomas del error de convenciones: `nan` en la secuencia sin relleno y ceros silenciosos en la otra.
+
+## Laboratorio: saturar la RTX 4060
+
+Ahora, el caso real. Un `Dataset` que lee de disco 4096 imágenes $3 \times 96 \times 96$ en `uint8` con memoria mapeada, recorta, voltea y aplica un filtro gaussiano (un sustituto con coste controlado de la decodificación y la aumentación de verdad, que verás en la <Ref to="m16.geometric-photometric-augmentation">aumentación de imágenes</Ref>), y una red convolucional pequeña. El objetivo: medir $L$ y $G$, predecir $W^\ast$, comprobarlo, y dejar escrita la configuración que funciona en esta máquina.
+
+La primera celda escribe el módulo importable (es la celda `%%writefile` de un notebook) y los datos, y mide los dos tiempos con `num_workers = 0`. Fíjate en tres decisiones del dataset: abre los memmap en el primer acceso, `__getstate__` evita que viajen a los trabajadores, y la aumentación usa un generador derivado del índice, de modo que no depende de qué trabajador procesa la muestra.
+
+```python run runtime=local title="Laboratorio 1: el módulo de datos y los tiempos L y G"
+import pickle, sys, time, tempfile, textwrap
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+
+DIR = Path(tempfile.gettempdir()) / "atlas_l15"
+DIR.mkdir(exist_ok=True)
+(DIR / "datos_l15.py").write_text(textwrap.dedent('''
+    import numpy as np
+    import torch
+    from scipy import ndimage
+    from torch.utils.data import Dataset
+
+    class ImagenesEnDisco(Dataset):
+        """Imágenes uint8 de un .npy en disco, leídas por índice con memoria mapeada."""
+
+        def __init__(self, ruta_x, ruta_y, recorte=80, trabajo=3):
+            self.ruta_x, self.ruta_y = str(ruta_x), str(ruta_y)
+            self.recorte, self.trabajo = recorte, trabajo
+            self.n = int(np.load(self.ruta_y, mmap_mode="r").shape[0])
+            self._x = self._y = None          # se abren en cada proceso, la primera vez que hacen falta
+
+        def __len__(self):
+            return self.n
+
+        def _abrir(self):
+            if self._x is None:
+                self._x = np.load(self.ruta_x, mmap_mode="r")
+                self._y = np.load(self.ruta_y, mmap_mode="r")
+
+        def __getstate__(self):               # lo que viaja a cada trabajador: rutas, no datos
+            estado = self.__dict__.copy()
+            estado["_x"] = estado["_y"] = None
+            return estado
+
+        def __getitem__(self, i):
+            self._abrir()
+            img = self._x[i].astype(np.float32) / 255.0          # lee solo los bytes de la muestra i
+            g = np.random.default_rng(i)                        # aumentación determinista por índice
+            f, c = g.integers(0, img.shape[1] - self.recorte + 1, size=2)
+            img = img[:, f:f + self.recorte, c:c + self.recorte]
+            if g.random() < 0.5:
+                img = img[:, :, ::-1]
+            for _ in range(self.trabajo):                       # coste de CPU: decodificar, aumentar...
+                img = ndimage.gaussian_filter(img, sigma=(0, 1.0, 1.0))
+            img = (img - 0.5) / 0.25
+            return torch.from_numpy(np.ascontiguousarray(img)), int(self._y[i])
+
+    def modelo():
+        from torch import nn
+        return nn.Sequential(
+            nn.Conv2d(3, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+            nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+            nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(), nn.Linear(128, 10))
+''').lstrip(), encoding="utf-8")
+
+N = 4096
+rx, ry = DIR / "imagenes.npy", DIR / "etiquetas.npy"
+if not rx.exists():                                     # 108 MiB, se escriben una sola vez
+    x = np.lib.format.open_memmap(rx, mode="w+", dtype=np.uint8, shape=(N, 3, 96, 96))
+    g = np.random.default_rng(0)
+    for k in range(0, N, 512):
+        x[k:k + 512] = g.integers(0, 256, size=(512, 3, 96, 96), dtype=np.uint8)
+    x.flush(); del x
+    np.save(ry, np.arange(N) % 10)
+
+if str(DIR) not in sys.path:
+    sys.path.insert(0, str(DIR))
+import datos_l15
+from datos_l15 import ImagenesEnDisco
+
+ds = ImagenesEnDisco(rx, ry)
+x0, y0 = ds[0]
+print("una muestra:", tuple(x0.shape), x0.dtype, " etiqueta", y0, "   en disco:", round(rx.stat().st_size / 2**20), "MiB")
+print("Dataset serializado:", len(pickle.dumps(ds)), "bytes")
+mm = np.load(rx, mmap_mode="r")
+print("un memmap serializado:", round(len(pickle.dumps(mm)) / 2**20), "MiB (copia todos los datos)")
+
+t = time.perf_counter()
+for i in np.random.default_rng(1).permutation(N)[:256]:
+    ds[int(i)]
+c = (time.perf_counter() - t) / 256
+L = 128 * c
+print(f"\ncarga por muestra: {c * 1e3:.2f} ms  ->  L (lote de 128, un proceso) = {L * 1e3:.0f} ms")
+
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+net = datos_l15.modelo().to(dev)
+opt = torch.optim.SGD(net.parameters(), lr=0.01)
+xb, yb = torch.randn(128, 3, 80, 80), torch.randint(0, 10, (128,))
+xp, yp = xb.pin_memory() if dev.type == "cuda" else xb, yb
+def paso(x, y):
+    x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+    perdida = nn.functional.cross_entropy(net(x), y)
+    opt.zero_grad(set_to_none=True); perdida.backward(); opt.step()
+for _ in range(10):
+    paso(xp, yp)
+if dev.type == "cuda": torch.cuda.synchronize()
+t = time.perf_counter()
+for _ in range(30):
+    paso(xp, yp)
+if dev.type == "cuda": torch.cuda.synchronize()
+G = (time.perf_counter() - t) / 30
+print(f"G (copia y paso en {dev}) = {G * 1e3:.1f} ms   ->  predicción: W* = ceil(L/G) = {int(np.ceil(L / G))}")
+```
+
+En el equipo del laboratorio, cada muestra cuesta entre 0.5 y 1 ms según la ejecución (el procesador mezcla núcleos rápidos y lentos, y la frecuencia depende de la temperatura) y el paso unos 25 a 30 ms, así que la predicción va de $W^\ast = 3$ a 6. Tómala como una estimación, no como un dato: el $L$ de un trabajador incluye el apilado del lote y depende de en qué núcleos caiga, y la propia tabla del barrido permite deducirlo. El dataset serializado ocupa unos cientos de bytes, mientras que un memmap de los mismos datos se serializa copiando sus 108 MiB: si el constructor lo abriera, cada trabajador recibiría una copia completa.
+
+La segunda celda reproduce los fallos de spawn. Para imitar un notebook, lanza un intérprete con `python -c`, en el que, igual que en Jupyter, el módulo principal no es un fichero.
+
+```python run runtime=local title="Laboratorio 2: spawn, notebooks y módulos importables"
+import subprocess, sys, tempfile
+from pathlib import Path
+
+DIR = Path(tempfile.gettempdir()) / "atlas_l15"
+
+casos = {
+    "Dataset definido en el notebook": """
+import torch
+from torch.utils.data import Dataset, DataLoader
+class MiDataset(Dataset):
+    def __len__(self): return 8
+    def __getitem__(self, i): return i
+print(next(iter(DataLoader(MiDataset(), batch_size=4, num_workers=2))))
+""",
+    "collate_fn con lambda": """
+from torch.utils.data import DataLoader
+from datos_l15 import ImagenesEnDisco
+ds = ImagenesEnDisco("imagenes.npy", "etiquetas.npy")
+print(next(iter(DataLoader(ds, batch_size=4, num_workers=2, collate_fn=lambda b: b)))[0][1])
+""",
+    "Dataset importado de un módulo": """
+from torch.utils.data import DataLoader
+from datos_l15 import ImagenesEnDisco
+ds = ImagenesEnDisco("imagenes.npy", "etiquetas.npy")
+x, y = next(iter(DataLoader(ds, batch_size=4, num_workers=2)))
+print("lote", tuple(x.shape), "etiquetas", y.tolist())
+""",
+}
+for nombre, codigo in casos.items():
+    r = subprocess.run([sys.executable, "-c", codigo], cwd=DIR, capture_output=True, text=True, encoding="utf-8", timeout=180)
+    errores = [l.strip() for l in r.stderr.splitlines() if "Error:" in l]
+    print(f"{nombre}:\n   ", r.stdout.strip() if r.returncode == 0 else "  |  ".join(dict.fromkeys(errores)) or r.stderr[-300:])
+```
+
+El primer caso muestra la pareja de errores típica: el `AttributeError` del trabajador, que es la causa, y el `RuntimeError` del proceso principal, que es lo único que verías en un notebook si el error del trabajador no llega a la consola. El segundo falla antes de arrancar, al serializar la `lambda`. El tercero funciona, y es exactamente lo que harías en un notebook: el módulo en un fichero y un `import`.
+
+La tercera celda es el experimento principal. Escribe un script con su guarda `if __name__ == "__main__":` y lo ejecuta en un proceso aparte, por dos razones: así se entrena de verdad (`python train.py`), y cada configuración parte de procesos limpios sin que el estado del kernel contamine la medida. Mide, para cada configuración, el tiempo de crear el iterador, el del primer lote, y la espera y el cómputo medianos por paso. Al final repite una configuración con el dataset «pesado» (las 4096 etiquetas guardadas como array en el objeto).
+
+```python run runtime=local title="Laboratorio 3: barrido de num_workers y pin_memory"
+import json, subprocess, sys, tempfile, textwrap
+from pathlib import Path
+
+DIR = Path(tempfile.gettempdir()) / "atlas_l15"
+(DIR / "medir.py").write_text(textwrap.dedent('''
+    import json, sys, time
+    import numpy as np, torch
+    from torch import nn
+    from torch.utils.data import DataLoader
+    from datos_l15 import ImagenesEnDisco, modelo
+
+    def medir(ds, W, pin, pasos=24, B=128):
+        dev = torch.device("cuda")
+        torch.manual_seed(0)
+        net = modelo().to(dev); opt = torch.optim.SGD(net.parameters(), lr=0.01)
+        t0 = time.perf_counter()
+        dl = DataLoader(ds, batch_size=B, shuffle=True, drop_last=True, num_workers=W,
+                        pin_memory=pin, persistent_workers=W > 0)
+        it = iter(dl)
+        t_iter = time.perf_counter() - t0
+        next(it)
+        t_primero = time.perf_counter() - t0
+        espera, computo = [], []
+        for _ in range(pasos):
+            a = time.perf_counter()
+            x, y = next(it)                                   # espera de datos
+            b = time.perf_counter()
+            x, y = x.to(dev, non_blocking=pin), y.to(dev, non_blocking=pin)
+            perdida = nn.functional.cross_entropy(net(x), y)
+            opt.zero_grad(set_to_none=True); perdida.backward(); opt.step()
+            torch.cuda.synchronize()                          # solo para medir
+            c = time.perf_counter()
+            espera.append(b - a); computo.append(c - b)
+        e, k = float(np.median(espera[4:])), float(np.median(computo[4:]))
+        return dict(W=W, pin=pin, iter=t_iter, primero=t_primero, espera=e, computo=k)
+
+    if __name__ == "__main__":                                # imprescindible con spawn
+        modo, rx, ry = sys.argv[1:4]
+        ds = ImagenesEnDisco(rx, ry)
+        if modo == "barrido":
+            for W, pin in [(0, False), (0, True), (1, True), (2, True), (4, True), (6, True), (8, True), (6, False)]:
+                print(json.dumps(medir(ds, W, pin)), flush=True)
+        else:                                                 # el mismo Dataset con 4096 etiquetas en memoria
+            ds.etiquetas = np.arange(len(ds), dtype=np.int64)
+            print(json.dumps(medir(ds, 4, True, pasos=6)), flush=True)
+''').lstrip(), encoding="utf-8")
+
+def lanzar(modo):
+    r = subprocess.run([sys.executable, "medir.py", modo, "imagenes.npy", "etiquetas.npy"],
+                       cwd=DIR, capture_output=True, text=True, encoding="utf-8", timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr[-1500:])
+    return [json.loads(l) for l in r.stdout.splitlines() if l.startswith("{")]
+
+filas = lanzar("barrido") + lanzar("pesado")
+print(" W  pin    crear iter  primer lote  espera/paso  cómputo/paso  GPU calculando  muestras/s")
+for m in filas:
+    paso = m["espera"] + m["computo"]
+    print(f"{m['W']:2d}  {str(m['pin']):5s}  {m['iter']:8.2f} s  {m['primero']:8.2f} s  {m['espera'] * 1e3:8.1f} ms"
+          f"  {m['computo'] * 1e3:9.1f} ms  {m['computo'] / paso:12.0%}  {128 / paso:10.0f}")
+print("\n(la última fila: el mismo Dataset con un array de 32 KiB dentro)")
+```
+
+Las ejecuciones en el equipo del laboratorio dan, en resumen: con `num_workers = 0` la espera por paso va de unos 100 a 180 ms según la ejecución, frente a unos 25 ms de cómputo, y la GPU calcula entre el 13 y el 20 % del tiempo; con 1 trabajador la espera es de unos $L - G$, porque el trabajador prepara el lote siguiente mientras la GPU calcula, y con 2, de unos $L/2 - G$. En una ejecución de referencia esas dos filas dieron 134 y 25 ms, que corresponden a $L \approx 160$ y $L \approx 100$ ms: el $L$ de un trabajador depende de si el sistema lo pone en un núcleo rápido o en uno lento. Con 4 la espera desaparece (menos de 1 ms) y la GPU pasa al 99 %, de acuerdo con $\lceil L/G \rceil = \lceil 100/25 \rceil = 4$. De 4 a 8 no cambia nada salvo el arranque y la memoria: es el codo del teorema del ritmo. El primer lote tarda entre 4 y 8 s con cualquier número de trabajadores, que es lo que cuesta arrancar intérpretes que importan PyTorch y SciPy en paralelo, y la fila del dataset pesado tarda más de 10 s solo en crear el iterador. Los números concretos varían entre ejecuciones (es un portátil, con su gestión térmica y su antivirus), pero la forma de la tabla no.
+
+La última celda mide la copia en sí: memoria paginable frente a fijada, síncrona frente a asíncrona.
+
+```python run runtime=local title="Laboratorio 4: memoria paginable frente a fijada"
+import time
+import torch
+
+if torch.cuda.is_available():
+    dev = torch.device("cuda")
+    x = torch.empty(64 * 3 * 224 * 224)                   # un lote de 64 imágenes float32: 36.75 MiB
+    casos = {"paginable": x, "fijada": x.pin_memory()}
+    y = torch.empty_like(x, device=dev)
+    for nombre, src in casos.items():
+        for nb in (False, True):
+            for _ in range(3):
+                y.copy_(src, non_blocking=nb)
+            torch.cuda.synchronize()
+            t = time.perf_counter()
+            for _ in range(20):
+                y.copy_(src, non_blocking=nb)
+            vuelta = time.perf_counter() - t                  # lo que tarda la CPU en encolar las 20 copias
+            torch.cuda.synchronize()
+            total = (time.perf_counter() - t) / 20
+            print(f"{nombre:9s} non_blocking={str(nb):5s}: {total * 1e3:5.2f} ms por copia ({x.numel() * 4 / total / 1e9:4.1f} GB/s);"
+                  f"  la CPU queda libre tras {vuelta * 1e3:6.2f} ms")
+    t = time.perf_counter(); x.pin_memory(); primera = time.perf_counter() - t   # reserva memoria fijada nueva
+    t = time.perf_counter()
+    for _ in range(10):
+        x.pin_memory()                                     # reutiliza bloques de la caché de memoria fijada
+    print(f"\nfijar el lote (lo que hace el hilo de pin_memory): {(time.perf_counter() - t) / 10 * 1e3:.1f} ms;"
+          f" la primera vez, reservando, {primera * 1e3:.1f} ms")
+else:
+    print("sin GPU: esta celda no tiene nada que medir")
+```
+
+Desde memoria fijada con `non_blocking=True`, la CPU queda libre en microsegundos aunque la copia tarde lo mismo: ese es el tiempo que el proceso principal puede dedicar a pedir el siguiente lote y a lanzar los kernels del paso. Con memoria paginable, `non_blocking` no cambia casi nada: la CPU sigue bloqueada mientras dura la copia. La última línea muestra además por qué PyTorch guarda en caché los bloques de memoria fijada: reservarlos es una llamada al controlador un orden de magnitud más cara que fijar un lote en un bloque ya reservado.
+
+Con estas medidas, la configuración documentada para esta máquina (i9-14900HX con 24 núcleos, RTX 4060 Laptop, Windows) queda así:
+
+```python
+# datos.py: el Dataset, la collate y worker_init_fn, nunca en el notebook
+loader = DataLoader(
+    ds, batch_size=128, shuffle=True, drop_last=True,
+    num_workers=6,             # ceil(L/G) más uno o dos de margen; medir con el barrido
+    pin_memory=True,           # y .to(dev, non_blocking=True) en el bucle
+    persistent_workers=True,   # el arranque con spawn cuesta segundos: pagarlo una vez
+    prefetch_factor=2,         # subir solo si la espera es irregular
+)
+```
+
+## Errores típicos
+
+<Warning title="Definir el Dataset o la collate_fn en el notebook y usar num_workers > 0 en Windows">
+Con spawn, los trabajadores reconstruyen el dataset importando su clase por nombre, y lo definido en una celda vive en un `__main__` que no se puede importar. El síntoma es `RuntimeError: DataLoader worker exited unexpectedly`, con un `AttributeError: Can't get attribute ...` que a veces ni siquiera llega a la salida del notebook. Pon el Dataset, la collate y la `worker_init_fn` en un fichero `.py` e impórtalos; nada de `lambda`.
+</Warning>
+
+<Warning title="Abrir ficheros o conexiones en __init__ del Dataset">
+Un descriptor de fichero, una conexión a una base de datos o un memmap creados en el constructor viajan con el dataset a cada trabajador: un fichero abierto hace fallar la serialización, un memmap se serializa copiando todos sus datos y, con `fork` en Linux, varios procesos comparten la misma posición de lectura de un fichero y se pisan. Abre los recursos de forma perezosa en el primer `__getitem__` (o en `worker_init_fn`) y excluye los atributos con `__getstate__`.
+</Warning>
+
+<Warning title="Crear un generador aleatorio en __init__ del Dataset">
+`self.rng = np.random.default_rng(0)` en el constructor se serializa con su estado, y cada trabajador recibe una copia idéntica: los $W$ trabajadores aplican la misma secuencia de aumentaciones a sus muestras. PyTorch siembra `random`, `torch` y `np.random` en cada trabajador, pero no un generador guardado como atributo. Deriva la aleatoriedad del índice, como en el laboratorio, o crea el generador en `worker_init_fn` a partir de `get_worker_info().seed`. Lo resuelve en detalle <Ref to="m00-l20">la lección de reproducibilidad</Ref>.
+</Warning>
+
+<Warning title="Una lista de Python con millones de tensores pequeños">
+Unos 500 bytes de sobrecarga por tensor y entre 50 y 70 µs de `pickle` por tensor al arrancar cada trabajador. Guarda los datos en arrays grandes y contiguos (un tensor, un `np.memmap`) e indexa dentro de `__getitem__`.
+</Warning>
+
+<Warning title="Usar demasiados trabajadores">
+Pasado $\lceil L/G \rceil$, cada trabajador más solo añade unos 500 MiB de RAM, segundos de arranque y lotes en vuelo, y por encima del número de núcleos compiten entre sí. Mide la espera por paso y quédate con el menor número que la elimina, más uno o dos de margen.
+</Warning>
+
+<Warning title="Volver a sembrar dentro del bucle de épocas">
+`torch.manual_seed(0)` al principio de cada época hace que `RandomSampler` saque la misma permutación cada vez: todas las épocas idénticas. Siembra una vez antes del bucle o pasa un `generator` propio al `DataLoader`.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="pasos-epoca" title="Pasos por época" difficulty={1} question="Un conjunto de entrenamiento tiene 10 001 muestras. Con `batch_size=64` y `drop_last=True`, ¿cuántos pasos tiene una época?" answer={156} hints={["Con drop_last se descarta el último lote si sale incompleto.", "Calcula el cociente entero de 10 001 entre 64."]} solution="$10\,001 = 156 \cdot 64 + 17$, así que hay $\lfloor 10\,001/64 \rfloor = 156$ lotes completos y el de 17 se descarta. Sin `drop_last` serían 157 pasos, con un último lote de 17 muestras. Con `shuffle=True` cada muestra se descarta en una época con probabilidad $17/10\,001 \approx 0.17\,\%$; sin barajar, las 17 últimas no se ven nunca." commonMistakes={{ "157": "Ese es el número de pasos sin drop_last: el lote incompleto de 17 muestras sí se entrega.", "156.27": "Los pasos son enteros: el cociente exacto no es un número de lotes.", "17": "17 es el resto, el tamaño del lote que se descarta." }} />
+
+<NumericExercise id="nunca-vistas" title="Lo que el reemplazo deja fuera" difficulty={2} question="Una época consiste en $n = 50\,000$ extracciones con reemplazo de un conjunto de 50 000 muestras. ¿Qué fracción esperada de las muestras no se ve en toda la época? Responde con un número entre 0 y 1." answer={0.36787760} rtol={1e-3} hints={["La probabilidad de que una extracción no sea la muestra i es 1 - 1/n.", "Las n extracciones son independientes; después usa la linealidad de la esperanza."]} solution="Cada muestra se evita en las $n$ extracciones con probabilidad $(1 - 1/n)^n = (1 - 1/50\,000)^{50\,000} \approx 0.367876$, ya muy cerca de $e^{-1} \approx 0.367879$. Por linealidad de la esperanza, esa es también la fracción esperada de muestras no vistas: unas 18 394 de las 50 000. Las vistas, el 63.2 %, son las que forman una muestra bootstrap." commonMistakes={{ "0": "Eso sería sin reemplazo: una permutación ve todas las muestras.", "0.632": "Esa es la fracción que sí se ve, $1 - (1 - 1/n)^n$.", "0.6321": "Esa es la fracción que sí se ve, $1 - (1 - 1/n)^n$.", "0.00002": "Esa es la probabilidad de no sacar una muestra concreta en una sola extracción, $1/n$." }} />
+
+<NumericExercise id="trabajadores-necesarios" title="¿Cuántos trabajadores?" difficulty={2} question="Cargar y transformar una imagen cuesta 1.5 ms en un núcleo, los lotes son de 128 imágenes y un paso de la GPU (copia incluida) tarda 40 ms. Con tiempos constantes y núcleos de sobra, ¿cuál es el menor `num_workers` con el que la GPU no espera a los datos?" answer={5} hints={["Calcula L, lo que tarda un trabajador en preparar un lote entero.", "La GPU no espera si L/W no supera el tiempo del paso."]} solution="$L = 128 \cdot 1.5 = 192$ ms por lote en un trabajador. Con $W$ trabajadores llega un lote cada $L/W$ ms, y la GPU no espera si $L/W \le G = 40$, es decir, $W \ge 192/40 = 4.8$. El menor entero es $W^\ast = 5$. Con tiempos variables conviene uno más y `prefetch_factor` al menos 2. Con 4 trabajadores el paso duraría $192/4 = 48$ ms y la GPU calcularía el $40/48 \approx 83\,\%$ del tiempo." commonMistakes={{ "4": "Con 4 trabajadores llega un lote cada 48 ms, más despacio de lo que la GPU los consume (40 ms). Hay que redondear 4.8 hacia arriba.", "4.8": "num_workers es un entero: hay que redondear hacia arriba.", "192": "Ese es L en milisegundos, no el número de trabajadores." }} />
+
+<NumericExercise id="relleno-atencion" title="Relleno con coste cuadrático" difficulty={2} question="Un lote tiene cuatro secuencias de longitudes 12, 3, 7 y 2, rellenadas hasta la más larga. Si una secuencia de longitud $\ell$ cuesta $\ell^2$ (atención), ¿qué fracción del cómputo del lote se desperdicia en relleno? Responde con un número entre 0 y 1." answer={0.6423611} rtol={2e-3} hints={["El lote se rellena hasta T = 12: el cómputo total es B·T².", "El útil es la suma de los cuadrados de las longitudes."]} solution="$T = 12$, así que el lote cuesta $4 \cdot 12^2 = 576$. Lo útil es $12^2 + 3^2 + 7^2 + 2^2 = 144 + 9 + 49 + 4 = 206$. El desperdicio es $1 - 206/576 \approx 0.642$: casi dos tercios. Con coste lineal sería $1 - 24/48 = 0.5$. Agrupar por longitud, por ejemplo $\{12, 7\}$ y $\{3, 2\}$ en dos lotes, lo baja a $1 - (144 + 49 + 9 + 4)/(2 \cdot 144 + 2 \cdot 9) = 1 - 206/306 \approx 0.327$." commonMistakes={{ "0.5": "Ese es el desperdicio con coste lineal, $1 - 24/48$. Con atención cada fila cuesta su longitud al cuadrado.", "0.3576": "Esa es la fracción útil, $206/576$; el desperdicio es su complemento.", "0.75": "Has elevado al cuadrado la longitud media, $1 - 6^2/12^2$. El coste útil es la suma de los cuadrados de las longitudes (206), no cuatro veces el cuadrado de la media (144)." }} />
+
+<Quiz id="windows-notebook" title="El notebook que no arranca trabajadores" difficulty={2} question="En un notebook de Jupyter en Windows defines `class MiDataset(Dataset)` en una celda y creas `DataLoader(MiDataset(), batch_size=32, num_workers=4)`. Al iterar obtienes `RuntimeError: DataLoader worker (pid(s) ...) exited unexpectedly`. ¿Cuál es la causa y el arreglo correcto?" options={['Falta la guarda `if __name__ == "__main__":` en la celda; hay que envolver el bucle en ella.', "Con spawn, cada trabajador es un intérprete nuevo que reconstruye el dataset importando su clase por nombre, y una clase definida en el notebook vive en un `__main__` que no se puede importar. Hay que mover la clase (y la collate) a un fichero `.py` e importarla.", "Windows no admite más de dos trabajadores; con `num_workers=2` funciona.", 'Hay que llamar a `multiprocessing.set_start_method("fork")` al principio del notebook.', "El problema es la memoria compartida: basta con `pin_memory=False`."]} answer={1} optionNotes={["La guarda resuelve otro problema, el de un script que se reimporta a sí mismo. En un notebook no hay fichero principal que reimportar, y la clase sigue sin poder reconstruirse en el trabajador.", "Correcto. El error del trabajador es `AttributeError: Can't get attribute 'MiDataset' on <module '__main__'>`, y el principal solo ve que el trabajador murió. Con `%%writefile datos.py` y `from datos import MiDataset` funciona con cualquier número de trabajadores.", "No hay tal límite: en el laboratorio funcionan 8 trabajadores con el dataset en un módulo. Con 2 trabajadores falla igual.", '`fork` no existe en Windows: `set_start_method("fork")` lanza un `ValueError`.', "`pin_memory` solo afecta a la copia a la GPU en el proceso principal; el fallo ocurre al reconstruir el dataset en el trabajador."]} explanation="La regla práctica en Windows: todo lo que se envía a los trabajadores (dataset, collate_fn, worker_init_fn, sampler propio si lo usa un trabajador) tiene que poder importarse por nombre desde un módulo." />
+
+<Quiz id="espera-cuarenta" title="40 ms esperando, 15 ms calculando" difficulty={2} question="Instrumentas el bucle (con sincronización al final de cada paso) y mides, en mediana, 40 ms de espera en `next(iterador)` y 15 ms de cómputo por paso, con `num_workers=2`. La CPU tiene núcleos libres. ¿Qué pruebas primero y qué mides para confirmarlo?" options={["Activar precisión mixta para que el paso baje de 15 a 8 ms, y medir el tiempo por paso.", "Subir `num_workers` (con 2 trabajadores, L ≈ 2 · 55 = 110 ms, así que harían falta unos 8) y medir la espera por paso y el ritmo del cargador solo, sin modelo, hasta que la espera sea casi nula.", "Duplicar `batch_size` para aprovechar mejor la GPU, y medir las muestras por segundo.", "Subir `prefetch_factor` a 8, y medir la espera.", "Activar `pin_memory=True`, y medir el ancho de banda de la copia."]} answer={1} optionNotes={["El cómputo no es el cuello de botella: la GPU calcula el 27 % del tiempo. Bajar el paso a 8 ms solo aumenta la espera; el tiempo por paso seguiría en unos 55 ms.", "Correcto. El paso dura unos 55 ms, que es lo que tardan 2 trabajadores en producir un lote cada uno, así que L ≈ 110 ms y W* = ⌈110/15⌉ = 8. Hay núcleos libres, así que es la primera palanca. El cargador solo dice el ritmo máximo de los datos, y la espera por paso, si se ha cerrado el hueco.", "Duplicar el lote duplica L y, más o menos, el cómputo: el cociente L/G, que es lo que decide, apenas cambia, y la espera por paso se duplica.", "La cola absorbe la variabilidad, pero no aumenta el ritmo medio al que 2 trabajadores producen lotes: la espera media no baja.", "La copia de un lote es de milisegundos; no explica 40 ms de espera en `next`, que es tiempo de carga en los trabajadores."]} explanation="Primero se identifica la etapa lenta con la proporción espera/cómputo; después se actúa sobre esa etapa y se confirma con la misma medida. Optimizar el modelo cuando la GPU está ociosa no cambia nada." />
+
+<Quiz id="iterable-cuatro-veces" title="Un IterableDataset con cuatro trabajadores" difficulty={2} question="Un `IterableDataset` lee en orden 100 ficheros de ejemplos. Con `num_workers=0` una época tiene 1 000 000 de ejemplos; con `num_workers=4` el bucle procesa 4 000 000 por época y la pérdida de validación empeora antes. ¿Qué ocurre?" options={["`prefetch_factor=2` hace que cada lote se pida dos veces.", "Cada trabajador ejecuta su propia copia de `__iter__` desde el principio, así que cada ejemplo sale 4 veces. Hay que repartir los ficheros con `get_worker_info()`, por ejemplo `rutas[info.id::info.num_workers]`.", "`DataLoader` baraja los iterables por defecto y eso duplica ejemplos.", "Es el reemplazo del `RandomSampler`: con varios trabajadores se sortea con reemplazo."]} answer={1} optionNotes={["El prefetch controla cuántos lotes hay en vuelo, no cuántas veces se produce cada uno.", "Correcto. Con acceso por índice el principal reparte índices y no hay duplicados; con un iterable no hay índices que repartir y el reparto es responsabilidad del propio `__iter__`. Además, el modelo ve cada ejemplo 4 veces por «época», lo que explica que sobreajuste antes.", "Con un `IterableDataset`, `shuffle=True` ni siquiera está permitido: el barajado es cosa del propio iterable, con un buffer.", "Los iterables no usan sampler: el orden lo decide su `__iter__`."]} explanation="Con varios trabajadores, un IterableDataset debe repartir el trabajo él mismo; los fragmentos son la unidad natural de reparto." />
+
+<Quiz id="mascara-convenciones" title="Una máscara, dos convenciones" difficulty={2} question="Tu collate devuelve `mask` con `True` en los tokens reales. ¿Qué llamadas usan bien esa máscara?" options={["`nn.MultiheadAttention(...)(q, k, v, key_padding_mask=~mask)`", "`nn.MultiheadAttention(...)(q, k, v, key_padding_mask=mask)`", "`F.scaled_dot_product_attention(q, k, v, attn_mask=mask[:, None, None, :])` con `q, k, v` de forma `(B, h, T, d)`", "`(perdida_por_token * mask).sum() / mask.sum()` para la pérdida media por token real", "`perdida_por_token.mean()`, porque el relleno tiene etiqueta 0 y su pérdida es pequeña"]} answer={[0, 2, 3]} optionNotes={["Correcto: en `MultiheadAttention`, `True` significa ignorar, así que hay que negar la máscara.", "Incorrecto: así se ignoran los tokens reales y se atiende al relleno. Una secuencia sin relleno queda con todas sus claves ignoradas y sale `nan`.", "Correcto: en `scaled_dot_product_attention`, una máscara booleana con `True` indica qué posiciones participan, y la forma `(B, 1, 1, T)` se difunde sobre cabezas y consultas.", "Correcto: la media ponderada por la máscara solo cuenta los tokens reales.", "Incorrecto: la media incluye las posiciones de relleno en el numerador y en el denominador. Por eso las pérdidas de PyTorch tienen `ignore_index`."]} explanation="La máscara la decide tu código; cada capa tiene su convención. Convierte explícitamente en el borde de cada llamada y comprueba con una secuencia sin relleno, que es la que delata el error con un `nan`." />
+
+<CodeExercise id="collate-relleno" title="Una collate con relleno, máscara y longitudes" difficulty={2} prompt="Implementa `collate_pad(lote, pad=0)`. Recibe una lista no vacía de secuencias de enteros (listas o arrays 1D de NumPy, de longitudes distintas, quizá vacías) y devuelve una tupla `(x, mask, lengths)`: `x` es un array `int64` de forma `(B, T)` con `T` la longitud máxima (0 si todas están vacías) y el relleno a la derecha con `pad`; `mask` es un array `bool` de la misma forma con `True` en los tokens reales; `lengths` es un array `int64` de forma `(B,)`. No modifiques las secuencias de entrada." starter={`import numpy as np
+
+def collate_pad(lote, pad=0):
+    """Lista de B secuencias de enteros -> (x (B, T) int64, mask (B, T) bool, lengths (B,) int64)."""
+    B = len(lote)
+    # tu código: longitudes, T, relleno y máscara
+    x = np.zeros((B, 1), dtype=np.int64)
+    mask = np.ones((B, 1), dtype=bool)
+    lengths = np.ones(B, dtype=np.int64)
+    return x, mask, lengths`} tests={`import numpy as np
+
+def test_basico():
+    "Tres secuencias de longitudes distintas"
+    x, mask, lengths = collate_pad([[5, 6, 7], [8], [9, 10]])
+    assert x.dtype == np.int64 and mask.dtype == bool and lengths.dtype == np.int64, "dtypes: int64, bool, int64"
+    assert x.tolist() == [[5, 6, 7], [8, 0, 0], [9, 10, 0]], f"x = {x.tolist()}"
+    assert mask.tolist() == [[True, True, True], [True, False, False], [True, True, False]], f"mask = {mask.tolist()}"
+    assert lengths.tolist() == [3, 1, 2], f"lengths = {lengths.tolist()}"
+
+def test_valor_de_relleno():
+    "El relleno usa pad, y una secuencia puede contener el propio valor pad"
+    x, mask, _ = collate_pad([[0, 0], [3]], pad=-1)
+    assert x.tolist() == [[0, 0], [3, -1]], f"x = {x.tolist()}"
+    assert mask.tolist() == [[True, True], [True, False]], "la máscara sale de las longitudes, no de comparar con pad"
+
+def test_una_sola_secuencia():
+    "Lote de una secuencia: sin relleno"
+    x, mask, lengths = collate_pad([np.array([4, 2, 9])])
+    assert x.shape == (1, 3) and mask.all() and lengths.tolist() == [3], f"{x.shape}, {mask}, {lengths}"
+
+def test_secuencias_vacias():
+    "Secuencias vacías en medio del lote y lote de vacías"
+    x, mask, lengths = collate_pad([[1, 2], [], [3]])
+    assert x.tolist() == [[1, 2], [0, 0], [3, 0]], f"x = {x.tolist()}"
+    assert mask.sum(1).tolist() == [2, 0, 1] and lengths.tolist() == [2, 0, 1]
+    x, mask, lengths = collate_pad([[], []])
+    assert x.shape == (2, 0) and mask.shape == (2, 0) and lengths.tolist() == [0, 0], f"todas vacías: {x.shape}, {mask.shape}"
+    assert x.dtype == np.int64 and mask.dtype == bool
+
+def test_no_modifica_y_coherencia():
+    "No modifica la entrada; mask equivale a arange(T) < lengths"
+    rng = np.random.default_rng(0)
+    lote = [rng.integers(1, 100, size=rng.integers(0, 20)) for _ in range(50)]
+    copias = [s.copy() for s in lote]
+    x, mask, lengths = collate_pad(lote)
+    assert all(np.array_equal(a, b) for a, b in zip(lote, copias)), "has modificado las secuencias de entrada"
+    assert x.shape == (50, max(len(s) for s in lote))
+    assert np.array_equal(mask, np.arange(x.shape[1]) < lengths[:, None])
+    for b, s in enumerate(lote):
+        assert np.array_equal(x[b, :len(s)], s) and (x[b, len(s):] == 0).all(), f"fila {b} incorrecta"
+`} solution={`import numpy as np
+
+def collate_pad(lote, pad=0):
+    lengths = np.array([len(s) for s in lote], dtype=np.int64)
+    T = int(lengths.max()) if len(lengths) else 0
+    x = np.full((len(lote), T), pad, dtype=np.int64)
+    for b, s in enumerate(lote):
+        x[b, :len(s)] = np.asarray(s, dtype=np.int64)
+    mask = np.arange(T) < lengths[:, None]
+    return x, mask, lengths`} hints={["Calcula primero las longitudes; T es su máximo.", "Crea x con np.full((B, T), pad) y copia cada secuencia en su fila. Una asignación a x[b, :0] con una secuencia vacía no hace nada, así que las vacías no necesitan caso aparte.", "La máscara es np.arange(T) < lengths[:, None]: sale de las longitudes, no de comparar x con pad."]} />
+
+<CodeExercise id="bucket-sampler" title="Un BucketBatchSampler" difficulty={3} prompt="Implementa la clase `BucketBatchSampler(lengths, batch_size, bucket_size, drop_last=False, seed=0)`, un batch sampler que agrupe índices de longitud parecida. En cada época (cada llamada a `__iter__`): baraja los índices $0, \dots, n-1$ con un `random.Random(seed)` creado en el constructor (que avanza de época en época), pártelos en cubos de `bucket_size * batch_size` índices consecutivos, ordena cada cubo por longitud, córtalo en lotes de `batch_size` y baraja la lista de todos los lotes. Con `drop_last=False` cada índice debe aparecer exactamente una vez por época; con `drop_last=True` se descartan los lotes incompletos. `__len__` debe devolver el número de lotes de una época." starter={`import random
+
+class BucketBatchSampler:
+    def __init__(self, lengths, batch_size, bucket_size, drop_last=False, seed=0):
+        self.lengths = list(lengths)
+        self.B, self.m, self.drop_last = batch_size, bucket_size, drop_last
+        self.g = random.Random(seed)
+
+    def __iter__(self):
+        n = len(self.lengths)
+        # tu código: barajar, cubos, ordenar por longitud, trocear, barajar los lotes
+        for s in range(0, n, self.B):
+            yield list(range(s, min(s + self.B, n)))
+
+    def __len__(self):
+        return 0`} tests={`import math, random
+
+def _lens(n, seed=1):
+    g = random.Random(seed)
+    return [max(1, min(300, int(math.exp(g.gauss(3.2, 0.6))))) for _ in range(n)]
+
+def _desperdicio(lotes, lens):
+    util = sum(lens[i] for b in lotes for i in b)
+    total = sum(len(b) * max(lens[i] for i in b) for b in lotes)
+    return 1 - util / total
+
+def test_cada_indice_una_vez():
+    "Sin drop_last, cada índice exactamente una vez por época"
+    lens = _lens(1003)
+    s = BucketBatchSampler(lens, 16, 20)
+    for _ in range(3):
+        lotes = list(s)
+        todos = sorted(i for b in lotes for i in b)
+        assert todos == list(range(1003)), "algún índice falta o se repite"
+        assert all(1 <= len(b) <= 16 for b in lotes), "lotes vacíos o demasiado grandes"
+        assert len(lotes) == len(s) == 63, f"len: {len(s)}, lotes: {len(lotes)}"
+
+def test_drop_last():
+    "Con drop_last todos los lotes completos y len coherente"
+    lens = _lens(1003)
+    s = BucketBatchSampler(lens, 16, 20, drop_last=True)
+    lotes = list(s)
+    assert all(len(b) == 16 for b in lotes), "hay lotes incompletos"
+    assert len(lotes) == len(s) == 1003 // 16, f"len: {len(s)}, lotes: {len(lotes)}"
+    assert len(set(i for b in lotes for i in b)) == 16 * len(lotes), "índices repetidos"
+
+def test_poco_relleno():
+    "El relleno es mucho menor que con lotes aleatorios"
+    lens = _lens(4000)
+    lotes = list(BucketBatchSampler(lens, 16, 50))
+    w = _desperdicio(lotes, lens)
+    g = random.Random(0); idx = list(range(4000)); g.shuffle(idx)
+    w_rand = _desperdicio([idx[s:s + 16] for s in range(0, 4000, 16)], lens)
+    assert w < 0.2 and w < w_rand / 3, f"desperdicio {w:.2f} frente a {w_rand:.2f} con lotes aleatorios"
+
+def test_aleatorio_y_reproducible():
+    "Épocas distintas, mismos lotes con la misma semilla, lotes barajados"
+    lens = _lens(2000)
+    a, b = BucketBatchSampler(lens, 16, 25, seed=3), BucketBatchSampler(lens, 16, 25, seed=3)
+    e1, e2 = list(a), list(a)
+    assert e1 != e2, "las dos épocas son idénticas: el generador debe avanzar"
+    assert list(b) == e1, "con la misma semilla la primera época debe coincidir"
+    medias = [sum(lens[i] for i in lote) / len(lote) for lote in e1]
+    crecientes = sum(medias[k] <= medias[k + 1] for k in range(len(medias) - 1))
+    assert crecientes < 0.8 * (len(medias) - 1), "los lotes salen ordenados por longitud: hay que barajarlos"
+`} solution={`import random
+
+class BucketBatchSampler:
+    def __init__(self, lengths, batch_size, bucket_size, drop_last=False, seed=0):
+        self.lengths = list(lengths)
+        self.B, self.m, self.drop_last = batch_size, bucket_size, drop_last
+        self.g = random.Random(seed)
+
+    def __iter__(self):
+        n = len(self.lengths)
+        idx = list(range(n))
+        self.g.shuffle(idx)
+        tam = self.m * self.B
+        lotes = []
+        for s in range(0, n, tam):
+            cubo = sorted(idx[s:s + tam], key=lambda i: self.lengths[i])
+            lotes += [cubo[t:t + self.B] for t in range(0, len(cubo), self.B)]
+        if self.drop_last:
+            lotes = [b for b in lotes if len(b) == self.B]
+        self.g.shuffle(lotes)
+        yield from lotes
+
+    def __len__(self):
+        n = len(self.lengths)
+        return n // self.B if self.drop_last else -(-n // self.B)`} hints={["Los cubos tienen bucket_size * batch_size índices, así que solo el último cubo puede dar un lote incompleto: eso hace que __len__ sea la misma fórmula que la de un BatchSampler normal.", "sorted(cubo, key=lambda i: self.lengths[i]) ordena índices por su longitud.", "Usa siempre self.g (el generador del constructor), nunca random.shuffle ni un Random nuevo en __iter__: así las épocas cambian y la semilla las reproduce."]} />
+
+## Resumen
+
+<KeyIdea>Un pipeline de datos es una cadena productor-consumidor: el `Dataset` dice cómo obtener una muestra, el sampler y el batch sampler deciden cuáles forman cada lote, la collate las junta, y $W$ trabajadores producen lotes en paralelo para que la GPU nunca espere. El ritmo lo marca la etapa más lenta, $\max(G, L/W)$, y solo se sabe cuál es midiendo la espera de datos por paso.</KeyIdea>
+
+- Un dataset de acceso por índice tiene `__len__` y `__getitem__`; uno iterable, `__iter__`. Ambos deben guardar rutas y metadatos, no datos: leer de forma perezosa (memmap, `seek`) y abrir los recursos en el proceso que los usa.
+- `DataLoader` = sampler + batch sampler + collate. Con `drop_last` hay $\lfloor n/B \rfloor$ pasos; sin él, $\lceil n/B \rceil$. El reemplazo deja fuera un $e^{-1} \approx 37\,\%$ de las muestras por época, y el muestreo ponderado equilibra clases a base de repetir.
+- Las secuencias de longitud variable se juntan con relleno, máscara y longitudes. Con lotes aleatorios el relleno puede llevarse la mitad del cómputo (dos tercios con atención); los cubos por longitud lo reducen a una fracción pequeña sin renunciar al barajado. Ojo con las convenciones de máscara de cada capa.
+- Los trabajadores son procesos: hacen falta $\lceil L/G \rceil$, más no ayudan y cuestan RAM y arranque. En Windows (spawn), el Dataset y la collate deben vivir en un módulo importable, los scripts necesitan `if __name__ == "__main__":` y conviene `persistent_workers=True` con un dataset ligero de serializar.
+- `pin_memory=True` con `non_blocking=True` libera a la CPU durante la copia; enviar `uint8` y normalizar en la GPU divide por 4 los bytes que cruzan PCIe.
+- Para conjuntos que no caben en RAM: formatos binarios contiguos, fragmentos repartidos entre trabajadores y barajado en dos niveles (fragmentos y buffer).

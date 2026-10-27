@@ -1,0 +1,255 @@
+import { useId, useMemo, useState } from 'react';
+import { Widget, Segmented, Toggle, Readout, Callout, RichText, Legend } from '@/widgets/kit';
+import { simulateTrace, diagnose, fmtMs, num, pct, px, useNarrow, useWidth, LOAD_PER_SAMPLE, type Block, type Regime, type TraceCfg } from './lib';
+
+/*
+  Interactivo 3 de m00-l17: leer una traza de entrenamiento.
+  Pregunta: ¿por qué la GPU está parada y qué remedio corresponde a cada causa?
+  Una traza simplificada, como la que se ve en Perfetto, de ocho pasos de entrenamiento en régimen estacionario: filas de
+  los trabajadores del DataLoader, del hilo principal de Python y de la cola de la GPU. El lector aplica remedios
+  (trabajadores, tamaño de lote, quitar el .item() de cada paso, compilar) y la traza se recalcula con un simulador de
+  eventos discretos: la CPU encola kernels con un coste fijo por lanzamiento, la GPU los ejecuta en orden cuando le llegan
+  y cada .item() obliga a la CPU a esperar a que la cola se vacíe. Las lecturas y el diagnóstico salen de la traza.
+*/
+
+const BASE: TraceCfg = { workers: 0, batch: 32, item: true, compiled: false };
+
+const KIND_COLOR: Record<Block['kind'], string> = {
+  load: 'var(--viz-6)',
+  wait: 'var(--ink-3)',
+  launch: 'var(--viz-4)',
+  sync: 'var(--viz-8)',
+  copy: 'var(--viz-2)',
+  mm: 'var(--viz-1)',
+  ew: 'var(--viz-3)',
+  opt: 'var(--viz-7)',
+};
+
+const REGIME: Record<Regime, { tone: 'info' | 'good' | 'warn'; title: string; text: (s: string[]) => string }> = {
+  data: {
+    tone: 'warn',
+    title: 'Limitado por los datos',
+    text: ([dp, step, serial]) =>
+      serial
+        ? `El hilo principal carga cada lote (${dp}) antes de lanzar el paso, que dura ${step}: mientras carga, la GPU no tiene nada que hacer. Remedio: trabajadores del DataLoader que carguen en paralelo, o una carga más barata.`
+        : `Llega un lote cada ${dp} y el paso dura ${step}: la GPU espera al siguiente lote y sus huecos coinciden con la espera. Remedio: más trabajadores, cargar o decodificar más deprisa, cachear.`,
+  },
+  overhead: {
+    tone: 'warn',
+    title: 'Limitado por la sobrecarga',
+    text: ([launch, gpu]) => `La CPU tarda ${launch} por paso en ejecutar Python y lanzar kernels; la GPU solo necesita ${gpu} para ejecutarlos. Kernels diminutos y huecos entre ellos. Remedio: menos kernels más grandes (lote mayor, fusión con torch.compile, optimizador fused, CUDA graphs).`,
+  },
+  sync: {
+    tone: 'warn',
+    title: 'Serializado por sincronizaciones',
+    text: ([sync]) => `Cada .item() hace que la CPU espere ${sync} por paso a que la GPU vacíe la cola, y mientras tanto no encola el paso siguiente: CPU y GPU se turnan en lugar de solaparse. Remedio: acumular en la GPU y leer cada N pasos.`,
+  },
+  compute: {
+    tone: 'good',
+    title: 'Limitado por el cómputo',
+    text: ([busy]) => `La GPU está ocupada el ${busy} del tiempo y la mayor parte en multiplicaciones de matrices: el hardware trabaja. Lo que queda es hacer menos FLOPs o hacerlos más baratos (TF32, precisión mixta).`,
+  },
+  memory: {
+    tone: 'info',
+    title: 'Limitado por el ancho de banda',
+    text: ([busy]) => `La GPU está ocupada el ${busy} del tiempo, pero casi la mitad en kernels elementwise que solo leen y escriben memoria. Remedio: fusionarlos (torch.compile) o mover menos bytes (precisión más baja).`,
+  },
+};
+
+export default function GpuTraceReader() {
+  const [cfg, setCfg] = useState<TraceCfg>(BASE);
+  const [gaps, setGaps] = useState(true);
+  const [sel, setSel] = useState<Block | null>(null);
+  const narrow = useNarrow();
+  const [ref, W] = useWidth<HTMLDivElement>(720);
+  const pid = useId().replace(/:/g, '');
+
+  const r = useMemo(() => simulateTrace(cfg), [cfg]);
+  const base = useMemo(() => simulateTrace(BASE), []);
+  const regime = diagnose(r, cfg);
+  const set = (p: Partial<TraceCfg>) => {
+    setCfg((c) => ({ ...c, ...p }));
+    setSel(null);
+  };
+
+  // geometría
+  const LW = narrow ? 50 : 104;
+  const top = 26;
+  const rowH = (row: string) => (row.startsWith('GPU') ? 30 : row.startsWith('CPU') ? 26 : 16);
+  const gap = 6;
+  const ys: Record<string, number> = {};
+  let y = top;
+  for (const row of r.rows) {
+    ys[row] = y;
+    y += rowH(row) + gap;
+  }
+  const H = y + 14;
+  const x0 = LW + 4;
+  const x1 = W - 8;
+  const tMax = r.end * 1.01;
+  const sx = (t: number) => px(x0 + ((x1 - x0) * t) / tMax);
+  const ticks = niceTicks(tMax, narrow ? 4 : 7);
+  const stepW = r.stepMs / tMax * (x1 - x0);
+
+  const label = (row: string) => {
+    if (!narrow) return row;
+    if (row.startsWith('DataLoader')) return `DL ${row.slice(-1)}`;
+    return row.startsWith('CPU') ? 'CPU' : 'GPU';
+  };
+
+  const status = REGIME[regime];
+  const statusArgs =
+    regime === 'data'
+      ? [fmtMs(r.dataPeriod), fmtMs(r.stepMs), cfg.workers === 0 ? 'serie' : '']
+      : regime === 'overhead'
+        ? [fmtMs(r.launchMs), fmtMs(r.gpuMs)]
+        : regime === 'sync'
+          ? [fmtMs(r.syncMs)]
+          : [pct(r.gpuBusy, 0)];
+
+  return (
+    <Widget
+      layout="bottom"
+      onReset={() => {
+        setCfg(BASE);
+        setGaps(true);
+        setSel(null);
+      }}
+      hint="Busca los huecos de la fila de la GPU y su causa en las filas de encima. Aplica un remedio cada vez: el cuello de botella se desplaza."
+      controls={
+        <>
+          <Segmented
+            label="Trabajadores del DataLoader"
+            value={String(cfg.workers) as '0' | '1' | '2' | '4'}
+            options={['0', '1', '2', '4'].map((v) => ({ value: v as '0' | '1' | '2' | '4', label: v }))}
+            onChange={(v) => set({ workers: Number(v) as TraceCfg['workers'] })}
+          />
+          <Segmented
+            label="Tamaño del lote"
+            value={String(cfg.batch) as '32' | '128' | '512'}
+            options={['32', '128', '512'].map((v) => ({ value: v as '32' | '128' | '512', label: v }))}
+            onChange={(v) => set({ batch: Number(v) as TraceCfg['batch'] })}
+          />
+          <Toggle label="perdida.item() en cada paso" checked={cfg.item} onChange={(v) => set({ item: v })} color="var(--viz-8)" />
+          <Toggle label="Compilar (fusionar kernels)" checked={cfg.compiled} onChange={(v) => set({ compiled: v })} color="var(--viz-3)" />
+          <Toggle label="Resaltar huecos de la GPU" checked={gaps} onChange={setGaps} color="var(--viz-8)" />
+        </>
+      }
+      readouts={
+        <>
+          <Readout label="Tiempo por paso" value={fmtMs(r.stepMs)} emphasis />
+          <Readout label="Ejemplos por segundo" value={`${num(r.throughput / 1000, 1)} mil`} />
+          <Readout label="Aceleración frente al punto de partida" value={`×${num(r.throughput / base.throughput, 2)}`} emphasis />
+          <Readout label="GPU ocupada" value={pct(r.gpuBusy, 0)} />
+          <Readout label="CPU: Python y lanzamientos por paso" value={fmtMs(r.launchMs)} />
+          <Readout label="GPU: suma de kernels por paso" value={fmtMs(r.gpuMs)} />
+          <Readout label="Un lote cada" value={`${fmtMs(r.dataPeriod)}${cfg.workers === 0 ? ' (en el hilo principal)' : ''}`} />
+          <Readout label="Espera en .item() por paso" value={cfg.item ? fmtMs(r.syncMs) : 'sin sincronizar'} />
+          <Readout label="Kernels por paso (mediana)" value={`${r.kernels} (${num(r.kernelMedianUs, 1)} µs)`} />
+          {sel && <Readout label={`Seleccionado: ${sel.label}`} value={fmtMs(sel.t1 - sel.t0)} />}
+          <Callout tone={status.tone}>
+            <strong>{status.title}.</strong> <RichText text={status.text(statusArgs)} />
+          </Callout>
+        </>
+      }
+    >
+      <div ref={ref} style={{ width: '100%', minWidth: 0 }}>
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Traza simplificada de ocho pasos de entrenamiento" style={{ display: 'block', fontFamily: 'var(--font-sans)' }}>
+          <defs>
+            <pattern id={`hatch-${pid}`} width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <rect width="5" height="5" fill="var(--surface-2)" />
+              <line x1="0" y1="0" x2="0" y2="5" stroke="var(--ink-3)" strokeWidth="1.6" />
+            </pattern>
+          </defs>
+          {/* eje de tiempo */}
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={sx(t)} x2={sx(t)} y1={top - 6} y2={H - 4} stroke="var(--viz-grid)" strokeWidth={1} />
+              <text x={sx(t)} y={top - 10} fontSize={11} textAnchor="middle" fill="var(--viz-text)">
+                {t === 0 ? '0' : `${num(t, t < 1 ? 1 : 0)} ms`}
+              </text>
+            </g>
+          ))}
+          {/* ventana medida y límites de paso (fin de cada paso en la GPU) */}
+          {r.stepMarks.map((t, i) =>
+            stepW > 34 && i < r.stepMarks.length ? (
+              <text key={`s${i}`} x={px(sx(t) + 3)} y={px(ys['GPU (stream 7)'] + rowH('GPU') + 11)} fontSize={9.5} fill="var(--ink-3)">
+                {`paso ${i + 1}`}
+              </text>
+            ) : null,
+          )}
+          {/* filas */}
+          {r.rows.map((row) => (
+            <g key={row}>
+              <rect x={x0} y={ys[row]} width={px(x1 - x0)} height={rowH(row)} fill="var(--surface-sunken)" rx={2} />
+              <text x={LW} y={px(ys[row] + rowH(row) / 2)} fontSize={narrow ? 10.5 : 11.5} textAnchor="end" dominantBaseline="middle" fill="var(--ink-2)">
+                {label(row)}
+              </text>
+            </g>
+          ))}
+          {/* huecos de la GPU */}
+          {gaps &&
+            r.gaps.map(([a, b], i) => (
+              <rect key={`g${i}`} x={sx(a)} y={ys['GPU (stream 7)'] - 2} width={Math.max(0.8, px(sx(b) - sx(a)))} height={rowH('GPU') + 4} fill="var(--viz-8)" opacity={0.22} />
+            ))}
+          {/* bloques */}
+          {r.blocks.map((b, i) => {
+            const h = rowH(b.row);
+            const yy = ys[b.row];
+            const w = Math.max(0.7, px(sx(b.t1) - sx(b.t0)));
+            const isSel = sel && sel.row === b.row && Math.abs(sel.t0 - b.t0) < 1e-9 && sel.kind === b.kind;
+            return (
+              <rect
+                key={i}
+                x={sx(b.t0)}
+                y={yy + (b.kind === 'launch' ? 3 : 1)}
+                width={w}
+                height={h - (b.kind === 'launch' ? 6 : 2)}
+                fill={b.kind === 'wait' ? `url(#hatch-${pid})` : KIND_COLOR[b.kind]}
+                opacity={b.kind === 'launch' ? 0.85 : 1}
+                stroke={isSel ? 'var(--ink)' : 'none'}
+                strokeWidth={isSel ? 1.5 : 0}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setSel(b)}
+              >
+                <title>{`${b.label}: ${fmtMs(b.t1 - b.t0)}`}</title>
+              </rect>
+            );
+          })}
+          {/* sincronizaciones */}
+          {r.syncMarks.map((t, i) => (
+            <line key={`y${i}`} x1={sx(t)} x2={sx(t)} y1={ys['CPU (Python)'] - 2} y2={ys['GPU (stream 7)'] + rowH('GPU') + 2} stroke="var(--viz-8)" strokeWidth={1.2} strokeDasharray="3 2" />
+          ))}
+        </svg>
+      </div>
+      <div style={{ marginTop: '0.35rem' }}>
+        <Legend
+          items={[
+            { label: 'carga de un lote', color: KIND_COLOR.load, kind: 'area' },
+            { label: 'espera del lote', color: 'var(--ink-3)', kind: 'area' },
+            { label: 'Python y lanzamientos', color: KIND_COLOR.launch, kind: 'area' },
+            { label: '.item() (sincroniza)', color: KIND_COLOR.sync, kind: 'dash' },
+            ...(gaps ? [{ label: 'hueco de la GPU', color: 'color-mix(in srgb, var(--viz-8) 30%, transparent)', kind: 'area' as const }] : []),
+            { label: 'copia H2D', color: KIND_COLOR.copy, kind: 'area' },
+            { label: 'matmul', color: KIND_COLOR.mm, kind: 'area' },
+            { label: 'elementwise', color: KIND_COLOR.ew, kind: 'area' },
+            { label: 'optimizador', color: KIND_COLOR.opt, kind: 'area' },
+          ]}
+        />
+      </div>
+      <p style={{ margin: '0.3rem 0 0', font: '400 0.78rem/1.4 var(--font-sans)', color: 'var(--ink-3)' }}>
+        {`Modelo: cada trabajador tarda ${num(LOAD_PER_SAMPLE * 1000, 0)} µs por ejemplo; cada kernel cuesta a la CPU ${cfg.compiled ? '12' : '25'} µs de despacho y lanzamiento; la GPU ejecuta la cola en orden. Se muestran ocho pasos en régimen estacionario.`}
+      </p>
+    </Widget>
+  );
+}
+
+function niceTicks(max: number, count: number): number[] {
+  const raw = max / count;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  const m = raw / p;
+  const step = (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+  const out: number[] = [];
+  for (let t = 0; t <= max + 1e-9; t += step) out.push(Number(t.toFixed(6)));
+  return out;
+}

@@ -1,0 +1,958 @@
+---
+lesson: m00-l14
+status: completa
+---
+
+import ModuleTreeExplorer from '@/widgets/m00/l14/ModuleTreeExplorer';
+import ParamGroupsSchedule from '@/widgets/m00/l14/ParamGroupsSchedule';
+import TrainEvalModeDiff from '@/widgets/m00/l14/TrainEvalModeDiff';
+
+## Motivación: un esqueleto para todos los modelos
+
+Este es el bucle con el que se entrena casi cualquier red en PyTorch:
+
+```python
+model = Net().to(device)
+opt = torch.optim.AdamW(param_groups(model, weight_decay=0.1), lr=3e-4)
+sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: warmup_cosine(s, W, T))
+
+for epoch in range(epochs):
+    model.train()
+    for x, y in train_loader:
+        x, y = x.to(device), y.to(device)
+        loss = loss_fn(model(x), y)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        opt.step()
+        sched.step()
+    val = evaluate(model, val_loader)        # model.eval() + torch.inference_mode()
+```
+
+El MLP del bloque de redes neuronales, el GPT que escribirás desde cero y la red de valor y política de AlphaZero se entrenan con estas mismas quince líneas. Cambian `Net`, los datos y la pérdida; el esqueleto no. Por eso merece la pena conocer a fondo la maquinaria que hay debajo de cada línea, y sobre todo sus fallos, que tienen una propiedad desagradable: **no lanzan ninguna excepción**. El código corre, la pérdida baja y el modelo sale peor de lo que debería, sin que nada te avise. Cuatro ejemplos reales:
+
+- Guardas los bloques de la red en una lista de Python. El optimizador no los ve y solo se entrena la cabeza, pero la pérdida baja igualmente, porque la cabeza sola aprende algo.
+- Validas sin `model.eval()`. Las métricas salen ruidosas y, si hay normalización por lotes, la propia validación modifica el modelo que vas a guardar.
+- El learning rate se diseñó por paso y el scheduler se llama por época. Con 1000 pasos por época, el warmup previsto para 2000 pasos dura dos millones.
+- Cambias la cabeza del modelo después de crear el optimizador. La cabeza nueva recibe gradientes y no se actualiza nunca.
+
+Esta lección desmonta el esqueleto pieza a pieza: `nn.Module` como árbol de parámetros, buffers y submódulos; el `state_dict` como su fotografía; la API de `torch.optim` con sus grupos de parámetros, su estado y sus schedulers; el bucle canónico de entrenamiento y evaluación, y los hooks para mirar dentro del modelo sin tocar su código. Los algoritmos de optimización en sí, del <Ref to="m06.stochastic-momentum">momentum estocástico</Ref> a <Ref to="m06.adamw">AdamW</Ref>, se estudian en el módulo de optimización; aquí se domina la maquinaria que todos comparten.
+
+## nn.Module por dentro
+
+<Definition title="nn.Module">
+
+Un <Concept id="m00.nn-module">`nn.Module`</Concept> es un objeto de Python que mantiene tres registros ordenados de nombre a valor:
+
+- `_parameters`: los **parámetros**, tensores de clase `nn.Parameter` que el modelo aprende. `nn.Parameter` es una subclase de `torch.Tensor` cuya única diferencia es que se registra al asignarla y que nace con `requires_grad=True`;
+- `_buffers`: los **buffers**, tensores que forman parte del estado del modelo pero no se aprenden por gradiente, como las estadísticas móviles de una normalización. Cada buffer es **persistente** (se guarda con el modelo) o **no persistente**;
+- `_modules`: los **submódulos**, otros `nn.Module`.
+
+Además tiene una bandera `training` y un método `forward` que define el cálculo. Los submódulos forman un árbol, y cada tensor del árbol tiene un nombre jerárquico que se obtiene concatenando con puntos los nombres de los atributos desde la raíz: `blocks.0.fc.weight`.
+
+</Definition>
+
+Lo interesante es **cómo** se llenan esos registros, porque explica todos los fallos de la motivación. Nadie llama a un método `register`: basta con escribir `self.fc = nn.Linear(16, 16)` dentro de `__init__`. Funciona porque `nn.Module` redefine `__setattr__`, el método especial al que Python traduce toda asignación de atributo según el <Ref to="m00.python-data-model">modelo de datos de Python</Ref>. Simplificado, hace esto:
+
+```python
+def __setattr__(self, name, value):
+    if isinstance(value, nn.Parameter):
+        self._parameters[name] = value         # parámetro
+    elif isinstance(value, nn.Module):
+        self._modules[name] = value            # submódulo
+    elif name in self._buffers:
+        self._buffers[name] = value            # reasignar un buffer existente lo actualiza
+    else:
+        object.__setattr__(self, name, value)  # cualquier otra cosa: atributo normal
+```
+
+Y en sentido contrario, `nn.Module.__getattr__` busca el nombre en los tres registros. Python solo llama a `__getattr__` cuando la búsqueda normal en el `__dict__` del objeto falla, y los parámetros no están en el `__dict__`: están en `_parameters`. Así `self.fc` devuelve el submódulo aunque nunca se haya guardado como atributo normal.
+
+De estas diez líneas se deduce casi todo el comportamiento de `nn.Module`:
+
+1. **El registro depende del tipo del valor en el momento de asignarlo.** Un `nn.Parameter` o un `nn.Module` se registran; un tensor normal, una lista, un diccionario o una tupla de módulos se guardan como atributos de Python y son invisibles para todo lo demás. Por eso `self.layers = [nn.Linear(64, 64)]` esconde la capa: lo que se asigna es un objeto `list`, no un `Module`. También explica el error `cannot assign module before Module.__init__() call` si olvidas `super().__init__()`: los registros todavía no existen.
+2. **El orden es el de asignación.** Los registros son diccionarios ordenados, y los recorridos que siguen los visitan en ese orden.
+3. **Los buffers se declaran de forma explícita** con `self.register_buffer("mask", tensor, persistent=True)`. Una vez registrado, `self.mask = otro_tensor` actualiza el buffer en lugar de crear un atributo, que es como `BatchNorm` reescribe sus estadísticas.
+
+Sobre el árbol se construyen los recorridos. `named_modules()` lo visita en preorden: primero el propio módulo, con nombre `""`, y después cada submódulo con su ruta. `named_parameters()` y `named_buffers()` recorren esos módulos y, dentro de cada uno, sus tensores propios, de modo que los de un módulo aparecen antes que los de sus hijos. `children()` da solo los hijos directos, y `parameters()` es `named_parameters()` sin los nombres. Todos estos recorridos **deduplican por identidad**: si el mismo objeto `Parameter`, el mismo buffer o el mismo submódulo cuelga de dos rutas, aparece una sola vez, en la primera. Es exactamente lo que necesitan los <Ref to="m18.weight-tying">pesos atados</Ref> entre la tabla de embeddings y la capa de salida de un modelo de lenguaje: un solo tensor, dos usos, un solo gradiente acumulado y una sola actualización.
+
+Las operaciones que afectan a todo el modelo son recorridos de este árbol:
+
+- **`model.to(device)`** recorre el árbol y convierte, o mueve, cada parámetro y cada buffer, persistente o no. A diferencia de `tensor.to(device)`, que devuelve un tensor nuevo, `module.to` modifica el módulo en el sitio y lo devuelve por comodidad. Los tensores guardados como atributos normales no se mueven: es la primera fuente de errores de <Ref to="m00.device-placement">ubicación en dispositivo</Ref> en código propio.
+- **`model.train(mode=True)`** pone `training = mode` en todos los módulos del árbol, y `model.eval()` es `model.train(False)`. No hace nada más: solo cambian de comportamiento los módulos cuyo `forward` consulta `self.training`, como `Dropout` y `BatchNorm`. En particular, `eval()` no tiene nada que ver con autograd: sigue registrando el grafo si no estás dentro de `torch.no_grad()` o `torch.inference_mode()`, las herramientas para <Ref to="m00.graph-cutting">cortar el grafo</Ref>.
+- **`model.apply(fn)`** llama a `fn` sobre cada submódulo, en postorden, y se usa sobre todo para inicializar pesos.
+
+Por último, `model(x)` no es lo mismo que `model.forward(x)`. `nn.Module.__call__` ejecuta los hooks registrados antes y después de `forward`, y llamar a `forward` directamente se los salta. Volveremos a ello al final.
+
+<Example title="Un modelo con todos los ingredientes">
+
+Este es el modelo del interactivo que sigue: una capa de entrada, dos bloques residuales con normalización, una normalización por lotes y una cabeza.
+
+```python
+class Block(nn.Module):
+    def __init__(self, d):
+        super().__init__()
+        self.norm = nn.LayerNorm(d)
+        self.fc = nn.Linear(d, d)
+
+    def forward(self, x):
+        return x + self.fc(F.gelu(self.norm(x)))   # conexión residual
+
+class Net(nn.Module):
+    def __init__(self, d_in=8, d=16, d_out=3):
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(1))
+        self.inp = nn.Linear(d_in, d)
+        self.blocks = nn.ModuleList([Block(d), Block(d)])
+        self.bn = nn.BatchNorm1d(d)
+        self.head = nn.Linear(d, d_out)
+
+    def forward(self, x):
+        h = self.inp(x)
+        for block in self.blocks:
+            h = block(h)
+        return self.scale * self.head(self.bn(h))
+```
+
+`nn.Linear(d_in, d_out)` guarda un peso de forma `(d_out, d_in)` y un sesgo de longitud `d_out`, así que tiene $d_{\text{in}} d_{\text{out}} + d_{\text{out}}$ parámetros: $8 \cdot 16 + 16 = 144$ en `inp` y $16 \cdot 3 + 3 = 51$ en `head`. Cada bloque tiene $2 \cdot 16$ en la `LayerNorm` y $16 \cdot 16 + 16 = 272$ en `fc`, y la `BatchNorm1d` tiene $2 \cdot 16$ parámetros más tres buffers: `running_mean` y `running_var`, de longitud 16, y el contador `num_batches_tracked`. En total, $1 + 144 + 2 \cdot 304 + 32 + 51 = 836$ parámetros y 18 claves en el `state_dict`.
+
+</Example>
+
+<Figure title="El árbol de un nn.Module" interactive caption="El panel de código muestra el `__init__` del modelo, y la tabla, cada módulo y cada tensor del árbol, con una columna por cada mecanismo que recorre el árbol: `parameters()`, el optimizador creado con ellos, `state_dict()` y `.to()`. Las líneas de código que cambias se resaltan. Empieza guardando los bloques en una lista de Python. Después registra el mismo bloque dos veces, cambia cómo se registra `scale` y, por último, reemplaza la cabeza después de crear el optimizador. Fíjate en qué lecturas cambian y en cuáles no.">
+  <ModuleTreeExplorer client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Una lista de Python apaga una rama entera del árbol.** Con `blocks` en una lista, los 608 parámetros de los bloques desaparecen de las cuatro columnas a la vez. `.to("cuda")` los deja en la CPU, así que en la GPU el forward falla con `Expected all tensors to be on the same device`. En la CPU, en cambio, todo corre sin un solo aviso.
+- **Compartir un bloque no duplica nada salvo las claves.** Con `nn.ModuleList([b, b])`, `parameters()` baja de 836 a 532 porque cuenta `b` una vez, y el optimizador lo actualiza una vez por paso, con la suma de los gradientes de sus dos usos. El `state_dict` mantiene las 18 claves: `blocks.0.fc.weight` y `blocks.1.fc.weight` apuntan al mismo storage.
+- **Parámetro, buffer y tensor normal se distinguen por quién los ve.** Un parámetro está en todas las columnas. Un buffer persistente está en el `state_dict` y viaja con `.to()`, pero el optimizador no lo toca. Uno no persistente solo viaja con `.to()`, y un tensor normal no está en ninguna.
+- **El optimizador guarda referencias, no nombres.** Al reemplazar la cabeza, `parameters()` y el `state_dict` ya ven la nueva, pero el optimizador sigue apuntando a los tensores de la antigua. La sección del optimizador explica por qué.
+
+## Contenedores: Sequential, ModuleList y ModuleDict
+
+Para guardar un número variable de submódulos, PyTorch ofrece tres contenedores que son a su vez módulos, y que registran lo que contienen con nombres `"0"`, `"1"`, ... o con sus claves:
+
+| contenedor | qué es | `forward` | se usa para |
+|---|---|---|---|
+| `nn.Sequential(*mods)` | lista ordenada | encadena los módulos: la salida de uno es la entrada del siguiente | pilas sin bifurcaciones; `seq[1:]` devuelve otro `Sequential` |
+| `nn.ModuleList(mods)` | lista | no tiene: el bucle lo escribes tú en el `forward` del padre | capas de un transformer, bloques con conexiones residuales |
+| `nn.ModuleDict(dict)` | diccionario con claves `str` | no tiene | cabezas por tarea, ramas elegidas por nombre |
+
+Para tensores sueltos existen `nn.ParameterList` y `nn.ParameterDict`, y para registrar un módulo con un nombre calculado, `self.add_module(nombre, m)` o, lo que es lo mismo, `setattr(self, nombre, m)`, que pasa por `__setattr__`.
+
+La regla práctica es corta: **si un atributo contiene módulos o parámetros, su tipo debe ser un contenedor de PyTorch**. Una lista, una tupla o un diccionario de Python fallan siempre del mismo modo silencioso: los gradientes se calculan, porque autograd trabaja con cualquier tensor con `requires_grad=True` que intervenga en la pérdida, pero el optimizador nunca los aplica. Si las capas ocultas están en una lista, la pérdida baja igualmente porque la cabeza se ajusta sobre características aleatorias, y el modelo resultante es un modelo lineal sobre unas características aleatorias fijas que nadie ha pedido. La comprobación que lo detecta en un segundo es comparar `sum(p.numel() for p in model.parameters())` con la cuenta que esperas.
+
+## state_dict: la fotografía del modelo
+
+<Definition title="state_dict">
+
+El <Concept id="m00.state-dict">`state_dict`</Concept> de un módulo es un diccionario ordenado que asocia a cada nombre jerárquico el tensor correspondiente, para todos los parámetros y todos los buffers persistentes del árbol. Es lo que se guarda en disco y lo que se carga con `load_state_dict`. Los optimizadores y los schedulers tienen su propio `state_dict`, con otro formato.
+
+</Definition>
+
+Tres propiedades del `state_dict` de un módulo que conviene tener presentes:
+
+- **Las claves son las rutas del árbol** y el orden es el de los recorridos: los tensores propios de cada módulo antes que los de sus hijos. Los parámetros compartidos aparecen una vez por ruta, sin deduplicar. Los buffers no persistentes no aparecen.
+- **Los valores no son copias.** Son tensores desligados del grafo (`requires_grad=False`) que comparten storage con los parámetros. Si haces `mejor = model.state_dict()` y sigues entrenando, `mejor` cambia con cada `opt.step()`. Para una instantánea en memoria hace falta `{k: v.clone() for k, v in model.state_dict().items()}` o `copy.deepcopy`.
+- **No contiene código.** Solo nombres y tensores: para usarlo necesitas construir antes un modelo con la misma estructura. Guardarlo con `torch.save` y leerlo con `torch.load(..., weights_only=True)` es además la forma segura de <Ref to="m00.safe-model-serialization">serializar modelos</Ref>.
+
+`model.load_state_dict(sd, strict=True)` compara las claves de `sd` con las del modelo. Con `strict=True`, que es el valor por defecto, cualquier clave que falte o sobre produce un `RuntimeError` que las enumera. Con `strict=False` no hay error, y la función devuelve una tupla con nombre, `_IncompatibleKeys(missing_keys, unexpected_keys)`. En los dos casos, una clave con la forma equivocada es siempre un error. Y la carga **copia** los valores en los tensores existentes con `param.copy_(valor)`, sin sustituirlos, así que todo lo que guardaba referencias a los parámetros, el optimizador incluido, sigue siendo válido después de cargar. La opción `assign=True` hace lo contrario: sustituye los tensores por los del diccionario, lo que sirve para materializar un modelo creado en el dispositivo `meta` sin reservar memoria dos veces, pero obliga a crear el optimizador después.
+
+<Warning>
+
+**`strict=False` sin mirar el resultado.** Si guardas el `state_dict` de un modelo compilado con `torch.compile`, todas sus claves llevan el prefijo `_orig_mod.`; si lo guardas desde `DistributedDataParallel`, el prefijo es `module.`. Al cargarlo en un modelo normal con `strict=False` no se carga **nada**, todas las claves salen como faltantes y como inesperadas, y el modelo sigue con su inicialización aleatoria sin que nada falle. `strict=False` solo es aceptable seguido de una comprobación de las claves devueltas.
+
+</Warning>
+
+Los dos usos legítimos de una carga parcial son reutilizar una parte del modelo y renombrar claves. El patrón es siempre el mismo: transformar el diccionario con comprensiones, cargar y comprobar.
+
+```python
+sd = torch.load("preentrenado.pt", map_location="cpu", weights_only=True)
+sd = {k.removeprefix("_orig_mod."): v for k, v in sd.items()}        # renombrar
+sd = {k: v for k, v in sd.items() if not k.startswith("head.")}       # todo menos la cabeza
+res = model.load_state_dict(sd, strict=False)
+assert set(res.missing_keys) == {"head.weight", "head.bias"} and not res.unexpected_keys
+```
+
+Es el primer paso del ajuste fino: se carga el cuerpo de un modelo entrenado y se conserva una cabeza nueva para la tarea. Con <Ref to="m20.lora">LoRA</Ref> el problema se invierte: las claves de los adaptadores faltan en el modelo base, y decidir qué se carga, qué se congela y qué entrena el optimizador es todo el método.
+
+### Un Module de juguete desde cero
+
+Toda esta maquinaria cabe en un centenar de líneas de Python puro. La primera celda implementa `MiniModule` sobre arrays de NumPy: el registro con `__setattr__` y `__getattr__`, los recorridos con deduplicación, el `state_dict` con claves jerárquicas, la carga con `strict` y los modos.
+
+```python run title="MiniModule: registro, recorridos, state_dict y modos"
+import numpy as np
+from collections import OrderedDict
+
+class Parameter:
+    """Un array entrenable: datos y gradiente (lo que en PyTorch es nn.Parameter)."""
+    def __init__(self, data):
+        self.data = np.array(data, dtype=np.float64)
+        self.grad = None
+    def __repr__(self):
+        return f"Parameter{self.data.shape}"
+
+class MiniModule:
+    def __init__(self):
+        # object.__setattr__ salta nuestro __setattr__: es la infraestructura del registro
+        object.__setattr__(self, "_parameters", OrderedDict())
+        object.__setattr__(self, "_buffers", OrderedDict())
+        object.__setattr__(self, "_non_persistent", set())
+        object.__setattr__(self, "_modules", OrderedDict())
+        object.__setattr__(self, "training", True)
+
+    def __setattr__(self, name, value):
+        if "_parameters" not in self.__dict__:
+            raise AttributeError("llama a super().__init__() antes de asignar atributos")
+        if isinstance(value, Parameter):
+            self._remove(name)
+            self._parameters[name] = value
+        elif isinstance(value, MiniModule):
+            self._remove(name)
+            self._modules[name] = value
+        elif name in self._buffers:            # reasignar un buffer lo actualiza
+            self._buffers[name] = np.asarray(value, dtype=np.float64)
+        else:                                  # cualquier otra cosa: atributo normal, invisible
+            self._remove(name)
+            object.__setattr__(self, name, value)
+
+    def _remove(self, name):
+        for d in (self._parameters, self._buffers, self._modules, self.__dict__):
+            d.pop(name, None)
+
+    def __getattr__(self, name):               # solo se llama si la búsqueda normal falla
+        for store in ("_parameters", "_buffers", "_modules"):
+            d = self.__dict__.get(store, {})
+            if name in d:
+                return d[name]
+        raise AttributeError(f"{type(self).__name__} no tiene el atributo {name!r}")
+
+    def register_buffer(self, name, value, persistent=True):
+        self._remove(name)
+        self._buffers[name] = np.asarray(value, dtype=np.float64)
+        if not persistent:
+            self._non_persistent.add(name)
+
+    # --- recorrer el árbol: preorden, con rutas separadas por puntos ---
+    def named_modules(self, prefix="", memo=None):
+        memo = set() if memo is None else memo
+        if id(self) in memo:                   # un submódulo compartido se visita una vez
+            return
+        memo.add(id(self))
+        yield prefix, self
+        for name, m in self._modules.items():
+            yield from m.named_modules(f"{prefix}.{name}" if prefix else name, memo)
+
+    def named_parameters(self):
+        seen = set()
+        for mod_name, m in self.named_modules():
+            for name, p in m._parameters.items():
+                if id(p) not in seen:          # parámetros compartidos: una sola vez
+                    seen.add(id(p))
+                    yield (f"{mod_name}.{name}" if mod_name else name), p
+
+    def parameters(self):
+        return [p for _, p in self.named_parameters()]
+
+    # --- estado ---
+    def state_dict(self, prefix=""):
+        sd = OrderedDict()
+        for name, p in self._parameters.items():
+            sd[prefix + name] = p.data         # sin copiar: comparte memoria, como en PyTorch
+        for name, b in self._buffers.items():
+            if name not in self._non_persistent:
+                sd[prefix + name] = b
+        for name, m in self._modules.items():
+            sd.update(m.state_dict(prefix + name + "."))
+        return sd
+
+    def load_state_dict(self, sd, strict=True):
+        own = self.state_dict()
+        missing = [k for k in own if k not in sd]
+        unexpected = [k for k in sd if k not in own]
+        if strict and (missing or unexpected):
+            raise KeyError(f"faltan {missing}, sobran {unexpected}")
+        for k, v in sd.items():
+            if k in own:
+                if own[k].shape != np.shape(v):
+                    raise ValueError(f"forma incompatible en {k}: {own[k].shape} frente a {np.shape(v)}")
+                own[k][...] = v                # copia en el sitio: las referencias siguen valiendo
+        return missing, unexpected
+
+    # --- modos ---
+    def train(self, mode=True):
+        for _, m in self.named_modules():
+            object.__setattr__(m, "training", mode)
+        return self
+
+    def eval(self):
+        return self.train(False)
+
+    def __call__(self, *args):
+        return self.forward(*args)
+```
+
+Fíjate en dos detalles. `__init__` usa `object.__setattr__` para crear los propios registros, porque nuestro `__setattr__` los necesita para funcionar. Y `load_state_dict` escribe con `own[k][...] = v`, en el sitio, igual que el `param.copy_` de PyTorch. Ahora, tres módulos concretos y un MLP que puede guardar sus capas ocultas en un `Sequential` o en una lista de Python:
+
+```python run title="Capas, contenedores y el error de la lista"
+class Linear(MiniModule):
+    def __init__(self, d_in, d_out, rng):
+        super().__init__()
+        self.weight = Parameter(rng.normal(0, d_in ** -0.5, (d_out, d_in)))
+        self.bias = Parameter(np.zeros(d_out))
+    def forward(self, x):
+        return x @ self.weight.data.T + self.bias.data
+
+class Dropout(MiniModule):
+    def __init__(self, p, rng):
+        super().__init__()
+        self.p, self.rng = p, rng             # un número y un generador: atributos normales
+    def forward(self, x):
+        if not self.training or self.p == 0:
+            return x
+        keep = self.rng.random(x.shape) >= self.p
+        return x * keep / (1 - self.p)        # dropout invertido
+
+class Sequential(MiniModule):
+    def __init__(self, *mods):
+        super().__init__()
+        for i, m in enumerate(mods):
+            setattr(self, str(i), m)          # pasa por __setattr__: queda registrado
+    def forward(self, x):
+        for m in self._modules.values():
+            x = np.maximum(m(x), 0)
+        return x
+
+class MLP(MiniModule):
+    def __init__(self, rng, use_list=False):
+        super().__init__()
+        layers = [Linear(4, 8, rng), Linear(8, 8, rng)]
+        self.hidden = layers if use_list else Sequential(*layers)
+        self.drop = Dropout(0.5, rng)
+        self.head = Linear(8, 2, rng)
+        self.register_buffer("steps", np.zeros(()))
+        self.register_buffer("cache", np.zeros(4), persistent=False)
+    def forward(self, x):
+        if isinstance(self.hidden, list):
+            for layer in self.hidden:
+                x = np.maximum(layer(x), 0)
+        else:
+            x = self.hidden(x)
+        return self.head(self.drop(x))
+
+rng = np.random.default_rng(0)
+for use_list in (False, True):
+    m = MLP(rng, use_list)
+    n = sum(p.data.size for p in m.parameters())
+    print(f"use_list={use_list}: {n} parámetros, claves {list(m.state_dict())}")
+print()
+m = MLP(rng)
+for name, mod in m.named_modules():
+    print(f"{name or '(raíz)':10s} {type(mod).__name__:10s} training={mod.training}")
+x = rng.normal(size=(3, 4))
+print("train(): ¿dos pasadas iguales?", np.allclose(m(x), m(x)))
+m.eval()
+print("eval():  ¿dos pasadas iguales?", np.allclose(m(x), m(x)), "| drop.training =", m.drop.training)
+```
+
+Con la lista, el modelo pasa de 130 parámetros a 18, los de la cabeza, y el `state_dict` pierde las cuatro claves de las capas ocultas, aunque el forward sigue usándolas. El buffer `steps` sale el primero de las claves porque es un tensor propio de la raíz, y `cache`, no persistente, no sale. Y `eval()` llega hasta `Dropout` a través del árbol: el MLP no sabe nada de dropout, solo propaga la bandera.
+
+La última celda carga pesos de un modelo en otro: primero solo el cuerpo, después un diccionario con prefijo, como el de un modelo compilado.
+
+```python run title="Cargas parciales y claves renombradas"
+src, dst = MLP(np.random.default_rng(1)), MLP(np.random.default_rng(2))
+w_ref = dst.head.weight.data                  # una referencia, como la que guarda un optimizador
+sd = src.state_dict()
+print("¿state_dict comparte memoria con el modelo?", sd["head.weight"] is src.head.weight.data)
+
+# 1. Cargar solo el cuerpo, como al reutilizar un backbone con otra cabeza
+body = {k: v for k, v in sd.items() if not k.startswith("head.")}
+missing, unexpected = dst.load_state_dict(body, strict=False)
+print("faltan:", missing, "| sobran:", unexpected)
+assert set(missing) == {"head.weight", "head.bias"} and not unexpected
+
+# 2. Claves con un prefijo ajeno (el que añade torch.compile): strict=False no se queja de nada
+wrapped = {"_orig_mod." + k: v for k, v in sd.items()}
+missing, unexpected = dst.load_state_dict(wrapped, strict=False)
+print(f"con prefijo: faltan {len(missing)} y sobran {len(unexpected)}: no se ha cargado nada")
+fixed = {k.removeprefix("_orig_mod."): v for k, v in wrapped.items()}
+dst.load_state_dict(fixed)                    # strict=True: si algo no encaja, error
+print("¿pesos iguales tras renombrar?", np.array_equal(dst.head.weight.data, src.head.weight.data))
+print("¿la referencia antigua sigue siendo el peso del modelo?", w_ref is dst.head.weight.data)
+```
+
+La última línea es la razón de que PyTorch cargue copiando: quien guardaba una referencia al peso, como el optimizador, sigue apuntando al peso que usa el modelo.
+
+## torch.optim: grupos, estado y paso
+
+<Definition title="Optimizador de PyTorch">
+
+Un optimizador de `torch.optim` es un objeto con dos estructuras y dos métodos, la <Concept id="m00.optimizer-api">API de optimizadores de PyTorch</Concept>:
+
+- `param_groups`: una lista de diccionarios, los **grupos de parámetros**. Cada grupo tiene una lista `"params"` de tensores y sus propios hiperparámetros (`"lr"`, `"weight_decay"`, `"momentum"`, `"betas"`...); los que un grupo no especifica se toman de los valores por defecto del constructor.
+- `state`: un diccionario que asocia a cada tensor parámetro su **estado**, como el buffer de momentum de SGD o los dos momentos de Adam. Se crea de forma perezosa en el primer `step`.
+- `zero_grad(set_to_none=True)` pone a `None` el `.grad` de cada parámetro.
+- `step()` aplica la regla de actualización en el sitio, sin registrar el grafo, a cada parámetro con gradiente.
+
+</Definition>
+
+El constructor recibe un iterable de tensores o de diccionarios. Con `torch.optim.SGD(model.parameters(), lr=0.1)` hay un solo grupo; con
+
+```python
+opt = torch.optim.AdamW([
+    {"params": matrices, "weight_decay": 0.1},
+    {"params": sesgos_y_normas, "weight_decay": 0.0},
+    {"params": model.head.parameters(), "lr": 1e-3},     # este grupo usa otro lr
+], lr=3e-4, betas=(0.9, 0.95))
+```
+
+hay tres, y el primero y el segundo heredan `lr=3e-4`. El constructor **consume** el iterable y guarda las referencias a los tensores en las listas de cada grupo. Que `model.parameters()` sea un generador no significa que el optimizador lo vuelva a evaluar en cada paso: lo recorre una vez, al construirse. De ahí sale el fallo de la cabeza reemplazada: `model.head = nn.Linear(...)` registra tensores nuevos en el módulo, pero las listas del optimizador siguen conteniendo los antiguos. Si de verdad necesitas añadir parámetros más tarde, `opt.add_param_group({"params": ...})` lo hace de forma explícita.
+
+El estado está indexado por los propios tensores y no por sus nombres, porque el optimizador no conoce los nombres. Su `state_dict` traduce los tensores a enteros según su posición en los grupos: `{"state": {0: {"momentum_buffer": ...}, 1: ...}, "param_groups": [{"lr": 0.1, ..., "params": [0, 1, ...]}]}`. Por eso, para restaurar un optimizador hay que crearlo con los parámetros **en el mismo orden**. Si construyes el modelo con las capas en otro orden, `load_state_dict` carga sin protestar y el buffer de momentum de una capa acaba asociado a otra; si las formas no coinciden, el error llega en el siguiente `step`, y si coinciden, no llega nunca. Lo retomarás con los <Ref to="m00.training-checkpoint">checkpoints completos</Ref>.
+
+### zero_grad y step
+
+Recuerda la <Ref to="m00.backward-semantics">semántica de backward</Ref>: los gradientes se **acumulan** en `.grad`. Por eso hay que vaciarlos antes de cada `backward`, y por eso la acumulación de gradientes a lo largo de varios microlotes consiste simplemente en no vaciarlos. Desde PyTorch 2.0, `zero_grad` pone `.grad = None` en lugar de llenarlo de ceros. Ahorra memoria y una escritura, y cambia la semántica de un caso límite: un parámetro sin gradiente, porque no intervino en la pérdida o porque está congelado, se **salta** en `step`, mientras que uno con gradiente cero se actualiza igualmente. Con momentum o con weight decay, «actualizar con gradiente cero» mueve el parámetro: el buffer de momentum sigue empujando y el decay sigue encogiendo. Por ejemplo, si congelas una capa después de crear un optimizador SGD con momentum y usas `zero_grad(set_to_none=False)`, la capa se sigue moviendo paso tras paso, cada vez menos, mientras su buffer de momentum decae como $\mu^k$; con el valor por defecto se queda quieta desde el primer paso.
+
+La regla de SGD con momentum que implementa PyTorch, con gradiente $\vb{g}_t$, weight decay $\lambda$, momentum $\mu$ y amortiguación $\tau$ (`dampening`, cero por defecto), es
+
+$$
+\vb{d}_t = \vb{g}_t + \lambda\,\theta_{t-1}, \qquad \vb{b}_t = \begin{cases} \vb{d}_1 & t = 1, \\ \mu\,\vb{b}_{t-1} + (1 - \tau)\,\vb{d}_t & t > 1, \end{cases} \qquad \theta_t = \theta_{t-1} - \eta_t\,\vb{b}_t.
+$$
+
+La [documentación de `torch.optim.SGD`](https://docs.pytorch.org/docs/stable/generated/torch.optim.SGD.html) advierte que difiere sutilmente de la formulación de [Sutskever et al. (2013)](https://proceedings.mlr.press/v28/sutskever13.html), en la que el learning rate multiplica al gradiente dentro de la velocidad: $\vb{v}_t = \mu\,\vb{v}_{t-1} - \eta_t\,\vb{g}_t$ y $\theta_t = \theta_{t-1} + \vb{v}_t$. Con $\eta$ constante son la misma trayectoria; con un schedule, no. Lo demostrarás en los ejercicios. En <Ref to="m06.adamw">AdamW</Ref>, en cambio, el weight decay no se suma al gradiente sino que se aplica aparte, $\theta \leftarrow (1 - \eta_t\lambda)\,\theta$, antes del paso de Adam: es el weight decay desacoplado, y por qué no equivale a una penalización $L^2$ se estudia en <Ref to="m06.weight-decay-vs-l2">weight decay frente a regularización L2</Ref>.
+
+### Grupos sin weight decay
+
+El uso más común de los grupos es excluir del weight decay los sesgos, los parámetros de las normalizaciones y, según el autor, los embeddings. Es una convención empírica, no un teorema, con argumentos razonables detrás. El weight decay se pensó para limitar la escala de las matrices que mezclan características. Un sesgo o una ganancia de normalización son pocos parámetros por capa y apenas influyen en la capacidad del modelo, y encoger hacia cero la ganancia $\gamma$ de una `LayerNorm`, cuyo valor natural es 1, empuja la red hacia salidas nulas sin regularizar nada útil. Además, los pesos que van seguidos de una normalización no cambian la función al reescalarse, por la <Ref to="m15.normalization-scale-invariance">invariancia de escala por normalización</Ref>, de modo que sobre ellos el decay actúa más como un control del learning rate efectivo que como regularización.
+
+En la práctica hay dos reglas extendidas. [BERT](https://github.com/google-research/bert) excluye por nombre los parámetros que contienen `LayerNorm` o `bias`. [minGPT](https://github.com/karpathy/minGPT) aplica decay solo a los pesos de las `Linear` y lo excluye de sesgos, `LayerNorm` y `Embedding`, mientras que [nanoGPT](https://github.com/karpathy/nanoGPT) usa la regla por dimensión: decay en todo tensor de dos o más dimensiones, embeddings incluidos, y nada en los de una. La regla por dimensión tiene la ventaja de no depender de los nombres, que cambian de un modelo a otro. Escribirás tu propia versión en los ejercicios.
+
+### Un optimizador con la API de torch.optim
+
+La clase base `torch.optim.Optimizer` ya hace el trabajo administrativo: construye los grupos rellenando los valores por defecto, crea `self.state` y sabe guardar y cargar su `state_dict`. Una subclase solo tiene que escribir `step`. Esta implementa SGD con momentum y weight decay con las mismas operaciones, en el mismo orden, que la implementación de referencia de PyTorch, y lo comprueba durante cien pasos.
+
+```python run runtime=local title="SGD con momentum como subclase de Optimizer"
+import copy
+import torch
+import torch.nn as nn
+
+class MiSGD(torch.optim.Optimizer):
+    def __init__(self, params, lr=1e-3, momentum=0.0, weight_decay=0.0):
+        super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay))
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = None
+        if closure is not None:                # algunos optimizadores reevalúan la pérdida (LBFGS)
+            with torch.enable_grad():
+                loss = closure()
+        for group in self.param_groups:
+            for p in group["params"]:
+                if p.grad is None:             # sin gradiente (congelado o fuera de la pérdida): se salta
+                    continue
+                d = p.grad
+                if group["weight_decay"] != 0:
+                    d = d.add(p, alpha=group["weight_decay"])
+                if group["momentum"] != 0:
+                    state = self.state[p]      # estado perezoso, indexado por el propio tensor
+                    if "momentum_buffer" not in state:
+                        state["momentum_buffer"] = d.clone()
+                    else:
+                        state["momentum_buffer"].mul_(group["momentum"]).add_(d)
+                    d = state["momentum_buffer"]
+                p.add_(d, alpha=-group["lr"])
+        return loss
+
+for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+    torch.manual_seed(0)
+    a = nn.Sequential(nn.Linear(10, 32), nn.Tanh(), nn.Linear(32, 1)).to(device)
+    b = copy.deepcopy(a)
+    opt_a = MiSGD(a.parameters(), lr=0.05, momentum=0.9, weight_decay=1e-2)
+    opt_b = torch.optim.SGD(b.parameters(), lr=0.05, momentum=0.9, weight_decay=1e-2)
+    X, y = torch.randn(64, 10, device=device), torch.randn(64, 1, device=device)
+    for _ in range(100):
+        for model, opt in ((a, opt_a), (b, opt_b)):
+            opt.zero_grad()
+            ((model(X) - y) ** 2).mean().backward()
+            opt.step()
+    iguales = all(torch.equal(p, q) for p, q in zip(a.parameters(), b.parameters()))
+    print(f"{device}: ¿idénticos bit a bit tras 100 pasos? {iguales}")
+
+sd = opt_a.state_dict()
+print("claves del estado:", list(sd["state"]), "| params del grupo:", sd["param_groups"][0]["params"])
+print("estado del parámetro 0:", list(sd["state"][0]))
+```
+
+`torch.equal` exige igualdad exacta, no aproximada. La igualdad bit a bit es posible porque las dos implementaciones ejecutan las mismas operaciones de coma flotante en el mismo orden; cambiar `d.add(p, alpha=wd)` por `d + wd * p` ya puede alterar el último bit, porque redondea el producto antes de sumarlo. La última línea muestra el formato del `state_dict` del optimizador: los tensores se han convertido en los enteros 0 a 3.
+
+## Schedulers: el learning rate como función del paso
+
+Un scheduler no optimiza nada: es un objeto que, cada vez que llamas a su método `step()`, reescribe la clave `"lr"` de cada grupo del optimizador según una regla. Los <Concept id="m00.lr-scheduler-api">schedulers de learning rate de PyTorch</Concept> comparten un mecanismo:
+
+1. Al construirse guardan el lr de cada grupo como `initial_lr` y aplican ya el valor del instante 0. Con `LambdaLR`, que recibe una función $f$ del contador, el lr del grupo pasa a ser `initial_lr` $\times\,f(0)$. (Llamamos $f$ a esa función, y no $\lambda$ como sugiere el nombre de la clase, porque $\lambda$ es el weight decay.)
+2. Llevan un contador, `last_epoch`, que empieza en 0 y aumenta en uno con cada `scheduler.step()`. Pese al nombre, cuenta **llamadas**, no épocas: si lo llamas en cada paso del optimizador, cuenta pasos.
+3. Tras cada llamada, el lr de cada grupo es `initial_lr` del grupo por $f(\texttt{last\_epoch})$, en `LambdaLR`, o el valor que dicte la regla correspondiente en los demás. `get_last_lr()` lo devuelve.
+
+El orden correcto dentro del bucle es `opt.step()` y después `scheduler.step()`. Si lo inviertes, PyTorch avisa con `Detected call of lr_scheduler.step() before optimizer.step()` y el primer valor del schedule se pierde. Como el factor multiplica el lr de cada grupo, un solo scheduler mueve todos los grupos en paralelo y conserva sus proporciones; `LambdaLR` acepta también una lista de funciones, una por grupo.
+
+El schedule más usado para entrenar transformers es el **warmup lineal más decaimiento coseno**. Con $s$ el contador, $W$ los pasos de warmup, $T$ el total y $r$ la fracción final del pico,
+
+$$
+f(s) = \begin{cases} \dfrac{s}{W}, & 0 \le s < W, \\[8pt] r + (1 - r)\,\dfrac{1}{2}\Big(1 + \cos\Big(\pi\,\dfrac{s - W}{T - W}\Big)\Big), & W \le s \le T, \end{cases}
+$$
+
+y $f(s) = r$ para $s > T$. El coseno viene de [SGDR (Loshchilov y Hutter, 2017)](https://arxiv.org/abs/1608.03983), que lo combinaba con reinicios; el <Ref to="m15.lr-warmup">warmup</Ref> evita los pasos grandes al principio, cuando los estimadores de segundo momento de Adam aún no son fiables y la red está lejos de una región estable. Con la convención $s/W$, la de la librería `transformers` de Hugging Face, el primer paso usa lr 0; otras implementaciones usan $(s+1)/W$. Las propiedades de estos schedules y por qué funcionan se estudian con los <Ref to="m06.learning-rate-schedules">programas de tasa de aprendizaje</Ref>. Con las piezas de PyTorch se puede escribir casi igual sin lambdas; `LinearLR` exige un `start_factor` positivo, de ahí el $10^{-3}$ en lugar de 0:
+
+```python
+warm = torch.optim.lr_scheduler.LinearLR(opt, start_factor=1e-3, end_factor=1.0, total_iters=W)
+cos = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=T - W, eta_min=r * 3e-4)
+sched = torch.optim.lr_scheduler.SequentialLR(opt, schedulers=[warm, cos], milestones=[W])
+```
+
+`SequentialLR` delega en el primer scheduler hasta el hito $W$ y en el segundo después. Fíjate en que `eta_min` de `CosineAnnealingLR` es un lr absoluto, mientras que el $r$ de la lambda es relativo a cada grupo: con varios grupos de lr distinto, la lambda es la que conserva sus proporciones también al final. Los dos schedulers que no siguen el patrón son `ReduceLROnPlateau`, que recibe una métrica, `sched.step(val_loss)`, y se llama una vez por evaluación, y `OneCycleLR`, que exige el número total de pasos al construirse.
+
+<Figure title="Grupos de parámetros y schedules" interactive caption="Tres grupos con learning rate base y weight decay propios comparten un mismo `LambdaLR`, escrito en pasos del optimizador. La gráfica muestra el lr de cada grupo en cada paso, y la tabla, lo que acumula cada grupo a lo largo del entrenamiento: la suma de los lr y la contracción que produce el weight decay desacoplado de AdamW. Cambia la llamada a «por época» y lee el aviso. Prueba también con el schedule escalonado. Después da weight decay a los sesgos y mira cuánto se encogen.">
+  <ParamGroupsSchedule client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **El error de la época multiplica la duración del warmup por los pasos por época.** Con $W = 100$ y 100 pasos por época, el warmup que debía terminar en el paso 100 terminaría en el 10 000, cuando el entrenamiento entero dura 1000: el lr no pasa del 9 % del pico. Con el schedule escalonado, los hitos no llegan nunca. No hay ningún error ni aviso, porque las dos llamadas son legales: el scheduler no sabe qué unidades usaste al escribir $f$.
+- **Los grupos se mueven en paralelo.** El scheduler multiplica el lr base de cada grupo por el mismo factor, así que sus cocientes se conservan durante todo el entrenamiento.
+- **El weight decay desacoplado depende del schedule.** Cada paso multiplica los parámetros del grupo por $1 - \eta_t\lambda$, así que la contracción total es $\prod_t (1 - \eta_t\lambda) \approx \exp\big(-\lambda\sum_t \eta_t\big)$, con un error relativo del orden de $\lambda^2 \sum_t \eta_t^2$, despreciable con estos valores. La tabla lo confirma: lo que cuenta es la suma de los lr. Cambiar el schedule, alargar el entrenamiento o cometer el error de la época cambia cuánto regulariza el mismo $\lambda$. Es la idea detrás de la <Ref to="m15.adamw-timescale">escala temporal de AdamW</Ref>.
+
+Un último detalle práctico: el `state_dict` de un `LambdaLR` guarda el contador y los lr base, pero no la función, que no se puede serializar si es una lambda. Para reanudar un entrenamiento se reconstruye el scheduler con la misma función y se le carga su `state_dict`.
+
+## El bucle canónico de entrenamiento y evaluación
+
+<Definition title="Bucle canónico">
+
+El <Concept id="m00.training-loop">bucle canónico de entrenamiento y evaluación</Concept> es la secuencia que se repite en cada paso: poner el modelo en modo entrenamiento, mover el lote al dispositivo, forward, pérdida, vaciar gradientes, backward, recorte de gradiente opcional, paso del optimizador y paso del scheduler; y, periódicamente, una evaluación con el modelo en modo evaluación, sin registrar el grafo y con métricas acumuladas sobre todo el conjunto.
+
+</Definition>
+
+Cada pieza tiene un motivo:
+
+- **`model.train()` al principio de cada época**, no una sola vez al principio del programa, porque la evaluación de la época anterior lo dejó en modo `eval`.
+- **Vaciar los gradientes en cualquier punto antes de `backward`.** Ponerlo justo antes de `backward`, y no al final del paso, deja `.grad` disponible para inspeccionarlo después de `step`.
+- **`clip_grad_norm_` entre `backward` y `step`.** Reescala todos los gradientes a la vez para que su norma conjunta no pase de `max_norm`, y devuelve la norma **antes** del recorte: es la mejor señal barata de inestabilidad que tienes, y merece la pena registrarla. El <Ref to="m15.gradient-clipping">recorte de gradientes</Ref> se estudia en el bloque de redes.
+- **`scheduler.step()` después de `opt.step()`**, en el bucle interior si $f$ cuenta pasos.
+- **Sin `loss.item()` en cada paso.** `.item()` copia un número de la GPU a la CPU y obliga a esperar a que la GPU termine todo lo encolado; acumular `loss.detach()` en un tensor y sincronizar una vez por época es gratis. Lo medirás en la <Ref to="m00-l16">lección de la GPU</Ref>.
+
+La evaluación combina dos mecanismos **independientes**. `model.eval()` cambia el comportamiento de los módulos que dependen del modo. `torch.inference_mode()` impide que autograd registre el grafo, lo que ahorra memoria y tiempo. Ninguno implica el otro: con solo `inference_mode`, el dropout sigue activo y la normalización por lotes sigue actualizando sus estadísticas; con solo `eval()`, se construye y se guarda en memoria un grafo que nadie va a usar.
+
+Las métricas se **suman** y se dividen al final por el número de ejemplos. Promediar las medias de cada lote es un error clásico: si el conjunto de validación tiene 1000 ejemplos y los lotes son de 256, el último lote tiene 232 ejemplos y pesa en la media de medias lo mismo que los de 256. Con `reduction="sum"` en la pérdida y sumas en la GPU, el resultado es la media exacta.
+
+Hay dos módulos de uso diario que se comportan de otra forma según el modo, y los dos son la razón de ser de `train()` y `eval()`:
+
+- **Dropout.** En entrenamiento pone a cero cada componente con probabilidad $p$ y multiplica las supervivientes por $1/(1-p)$, el <Ref to="m15.inverted-dropout">dropout invertido</Ref>, para que la esperanza de la salida no cambie. En evaluación es la identidad.
+- **Normalización por lotes.** En entrenamiento, `BatchNorm` normaliza con la media $\mu_B$ y la varianza sesgada del lote, y además actualiza sus buffers con $\hat{\mu} \leftarrow (1 - m)\,\hat{\mu} + m\,\mu_B$ y $\hat{\sigma}^2 \leftarrow (1 - m)\,\hat{\sigma}^2 + m\,s_B^2$, donde $s_B^2$ es la varianza **insesgada** del lote y $m = 0.1$ por defecto. Ojo a la convención: este `momentum` es el peso del valor **nuevo**, al revés que el momentum de un optimizador. En evaluación normaliza con $\hat{\mu}$ y $\hat{\sigma}^2$ y no cambia nada. Las <Ref to="m15.batchnorm-running-statistics">estadísticas móviles</Ref> se estudian a fondo con la <Ref to="m15.batch-normalization">batch normalization</Ref>.
+
+<Figure title="train() frente a eval()" interactive caption="Un modelo ya entrenado, `BatchNorm1d(3)`, después `Dropout(p)` y después `Linear(3, 1)`, evalúa el mismo conjunto de validación de 64 ejemplos. Cada «Validar» es una pasada completa en lotes del tamaño elegido. El primer panel compara predicción y objetivo en la última pasada; el segundo, el MSE de cada pasada; la tabla, los buffers de la normalización. El estado inicial ya contiene dos pasadas: una en `eval()` y otra en `train()` con los datos ordenados por etiqueta, como un `DataLoader` sin barajar sobre un fichero ordenado. Valida ahora en `eval()`: ¿coincide con la primera pasada? Después prueba lotes de 4 y de 64, datos barajados, y el interruptor de `inference_mode`.">
+  <TrainEvalModeDiff client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **En `eval()` la validación es una función determinista del modelo.** Repetirla da el mismo número. En `train()` cada pasada da un MSE distinto, porque cambia la máscara de dropout y, si los datos están barajados, la composición de cada lote.
+- **Con datos ordenados, el modo `train` destruye la señal.** Cada lote contiene ejemplos con objetivos parecidos, y la normalización por lotes resta la media del lote, que es precisamente lo que distingue un lote de otro. Las predicciones se aplastan hacia una franja horizontal y el MSE sube hasta el orden de la varianza del objetivo, decenas de veces el original. Con lotes de 64, el conjunto entero en un solo lote, el daño viene casi solo del dropout.
+- **La validación en `train` modifica el modelo.** Cada lote actualiza `running_mean` y `running_var`, también dentro de `inference_mode`, porque la actualización depende de `self.training` y no de autograd. Tras una pasada ordenada con lotes de 4, la siguiente validación en `eval()` ya no da el MSE original: el checkpoint que guardes después contiene estadísticas de validación, y las de los últimos lotes pesan más.
+
+### El bucle de entrenamiento de referencia del curso
+
+Esta es la versión que usarás, con pequeñas variaciones, en el resto del curso. `train_one_epoch` y `evaluate` no saben nada del modelo ni de los datos; reciben el modelo, un iterable de lotes, el optimizador, el scheduler y la función de pérdida. Los lotes los produce un `DataLoader`, al que dedicamos la <Ref to="m00.dataset-protocols">lección siguiente</Ref>; aquí basta con saber que es un iterable de pares `(x, y)`.
+
+```python run runtime=local title="train_one_epoch, evaluate, grupos y schedule"
+import math, time
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import TensorDataset, DataLoader
+
+def train_one_epoch(model, loader, opt, sched, loss_fn, device, max_norm=None):
+    model.train()
+    total, n, norms = 0.0, 0, []
+    for x, y in loader:
+        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+        out = model(x)
+        loss = loss_fn(out, y)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        if max_norm is not None:
+            norms.append(nn.utils.clip_grad_norm_(model.parameters(), max_norm))
+        opt.step()
+        if sched is not None:
+            sched.step()                       # por paso: la lambda cuenta pasos
+        total += loss.detach() * len(x)        # suma en la GPU: sin sincronizar en cada paso
+        n += len(x)
+    grad_norm = torch.stack(norms).max().item() if norms else float("nan")
+    return (total / n).item(), grad_norm
+
+@torch.inference_mode()
+def evaluate(model, loader, loss_fn, device, metrics=None):
+    model.eval()
+    metrics = metrics or {}
+    sums = {"loss": torch.zeros((), device=device), **{k: torch.zeros((), device=device) for k in metrics}}
+    n = 0
+    for x, y in loader:
+        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+        out = model(x)
+        sums["loss"] += loss_fn(out, y, reduction="sum")   # suma, no media de medias
+        for k, f in metrics.items():
+            sums[k] += f(out, y).sum()
+        n += len(x)
+    return {k: (v / n).item() for k, v in sums.items()}
+
+def warmup_cosine(step, warmup, total, floor=0.1):
+    if step < warmup:
+        return step / max(1, warmup)
+    prog = min(1.0, (step - warmup) / max(1, total - warmup))
+    return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * prog))
+
+def param_groups(model, weight_decay):
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        (decay if p.ndim >= 2 else no_decay).append(p)
+    return [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+```
+
+El decorador `@torch.inference_mode()` envuelve toda la evaluación, y `model.eval()` va dentro de `evaluate` para que nadie pueda olvidarlo. Ahora, un MLP residual con `LayerNorm` y dropout sobre un problema sintético de tres clases con frontera en espiral, y un hook que registra la norma media de la rama residual de cada bloque. Los hooks se explican en la sección siguiente; aquí basta ver que se registran sin tocar la clase del modelo.
+
+```python run runtime=local title="Entrenar un MLP en la GPU con el bucle de referencia"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+g = torch.Generator().manual_seed(0)
+
+# Datos sintéticos: 3 clases separadas por una frontera en espiral en 2D, más 14 dimensiones de ruido
+def make_data(n):
+    z = torch.randn(n, 2, generator=g) * 1.6
+    r, a = z.norm(dim=1), torch.atan2(z[:, 1], z[:, 0])
+    y = ((r + a / math.pi * 0.9 + 3) % 3).long()
+    x = torch.cat([z, 0.5 * torch.randn(n, 14, generator=g)], dim=1)
+    return x, y
+
+Xtr, ytr = make_data(12_000)
+Xva, yva = make_data(3_000)
+train_loader = DataLoader(TensorDataset(Xtr, ytr), batch_size=256, shuffle=True, generator=g, pin_memory=(device == "cuda"))
+val_loader = DataLoader(TensorDataset(Xva, yva), batch_size=1024, pin_memory=(device == "cuda"))
+
+class MLP(nn.Module):
+    def __init__(self, d_in=16, d=128, n_layers=3, n_classes=3, p=0.1):
+        super().__init__()
+        self.inp = nn.Linear(d_in, d)
+        self.layers = nn.ModuleList([nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Dropout(p)) for _ in range(n_layers)])
+        self.head = nn.Linear(d, n_classes)
+    def forward(self, x):
+        h = self.inp(x)
+        for layer in self.layers:
+            h = h + layer(h)                                  # bloque residual
+        return self.head(h)
+
+torch.manual_seed(0)
+model = MLP().to(device)
+epochs, steps = 8, len(train_loader)
+opt = torch.optim.AdamW(param_groups(model, 0.05), lr=3e-3)
+sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: warmup_cosine(s, warmup=steps, total=epochs * steps))
+acc = lambda out, y: (out.argmax(1) == y).float()
+
+# Hook: norma media de la salida de la rama residual de cada bloque, sin tocar la clase MLP
+act_norms = {}
+def make_hook(name):
+    def hook(module, args, output):
+        act_norms.setdefault(name, []).append(output.detach().norm(dim=-1).mean())
+    return hook
+handles = [layer.register_forward_hook(make_hook(f"layers.{i}")) for i, layer in enumerate(model.layers)]
+
+print(f"dispositivo: {device} | {sum(p.numel() for p in model.parameters())} parámetros | {steps} pasos por época")
+print(f"grupos: {[len(gr['params']) for gr in opt.param_groups]} tensores, weight decay {[gr['weight_decay'] for gr in opt.param_groups]}")
+t0 = time.perf_counter()
+for epoch in range(epochs):
+    act_norms.clear()
+    tr_loss, gmax = train_one_epoch(model, train_loader, opt, sched, F.cross_entropy, device, max_norm=1.0)
+    norms = {k: torch.stack(v).mean().item() for k, v in act_norms.items()}   # solo pasos de entrenamiento
+    val = evaluate(model, val_loader, F.cross_entropy, device, {"acc": acc})
+    print(f"época {epoch}: lr {sched.get_last_lr()[0]:.2e}  train {tr_loss:.3f}  val {val['loss']:.3f}  "
+          f"acc {val['acc']:.3f}  |g|máx {gmax:.2f}  |h| " + " ".join(f"{v:.1f}" for v in norms.values()))
+print(f"{time.perf_counter() - t0:.1f} s")
+for h in handles:
+    h.remove()
+print("hooks activos tras remove():", sum(len(l._forward_hooks) for l in model.layers))
+```
+
+Tres lecturas de la salida. Los grupos tienen 5 tensores con decay, las cinco matrices, y 11 sin él, los cinco sesgos de las `Linear` y las ganancias y sesgos de las tres `LayerNorm`. La pérdida de validación es **menor** que la de entrenamiento en todas las épocas: no es una fuga de datos, sino la combinación del dropout, activo solo al entrenar, y de que la pérdida de entrenamiento es una media sobre una época en la que el modelo ha ido mejorando. Y las normas de las ramas residuales crecen con la profundidad y con el entrenamiento, hasta unas 8 en el primer bloque y unas 17 en el último en la última época, el tipo de señal que los hooks permiten vigilar sin modificar el modelo; la <Ref to="m00.training-instrumentation">instrumentación de un entrenamiento</Ref> la convierte en un hábito.
+
+## Hooks: mirar dentro sin tocar el código
+
+Los <Concept id="m00.module-hooks">hooks de módulos</Concept> son funciones que registras en un módulo para que PyTorch las llame en momentos fijos de su forward o de su backward. Sirven para inspeccionar, y también para modificar, activaciones y gradientes de un modelo cuyo código no quieres o no puedes tocar, como uno descargado.
+
+| registro | firma de la función | cuándo se llama | si devuelve algo |
+|---|---|---|---|
+| `register_forward_pre_hook` | `hook(module, args)` | antes de `forward` | sustituye a los argumentos |
+| `register_forward_hook` | `hook(module, args, output)` | después de `forward` | sustituye a la salida |
+| `register_full_backward_pre_hook` | `hook(module, grad_output)` | antes de calcular los gradientes respecto a las entradas del módulo | sustituye a `grad_output` |
+| `register_full_backward_hook` | `hook(module, grad_input, grad_output)` | con los gradientes respecto a entradas y salidas del módulo | sustituye a `grad_input` |
+| `tensor.register_hook` | `hook(grad)` | cuando se calcula el gradiente de ese tensor | sustituye al gradiente |
+
+`args` es la tupla de argumentos posicionales de `forward`, y `grad_input` y `grad_output` son tuplas de gradientes respecto a esas entradas y salidas, con `None` en las que no requieren gradiente. Todos los registros devuelven un `RemovableHandle`, y `handle.remove()` quita el hook. Es imprescindible quitarlos: un hook olvidado sigue ejecutándose en cada forward, acumulando datos o cambiando salidas, mucho después de que dejaras de necesitarlo. El patrón limpio es un gestor de contexto:
+
+```python
+from contextlib import contextmanager
+
+@contextmanager
+def capture(model, names):
+    acts, handles = {}, []
+    modules = dict(model.named_modules())
+    for name in names:
+        def hook(module, args, output, name=name):     # name=name: fija el valor de cada vuelta
+            acts[name] = output.detach()
+        handles.append(modules[name].register_forward_hook(hook))
+    try:
+        yield acts
+    finally:                                            # se quitan aunque el forward falle
+        for h in handles:
+            h.remove()
+
+with capture(model, ["layers.0", "layers.2"]) as acts:
+    model(x)
+print({k: v.shape for k, v in acts.items()})
+```
+
+Cuatro reglas que evitan los problemas habituales:
+
+- **Guarda `output.detach()`, no `output`.** La salida lleva su `grad_fn`, y guardarla mantiene vivo todo el grafo, y con él las activaciones intermedias, hasta que el diccionario desaparece. Si vas a acumular muchas, muévelas a la CPU.
+- **Los hooks solo se ejecutan si llamas a `model(x)`.** `model.forward(x)` se salta `__call__` y, con él, todos los hooks. Es una razón más para no llamar nunca a `forward` directamente.
+- **Un forward hook que devuelve un valor cambia el modelo.** Es útil para experimentos de intervención, como anular una cabeza de atención, pero si lo devuelves sin querer, por ejemplo con `return output * 0` en una función de depuración, el modelo calcula otra cosa.
+- **Captura `name` en el cierre.** Una función definida dentro de un bucle ve la variable del bucle, no su valor en cada vuelta: sin el argumento por defecto `name=name`, todos los hooks escribirían en la clave de la última capa.
+
+Los hooks son la herramienta de base de la instrumentación (normas de activaciones y gradientes por capa), del <Ref to="m00.nan-inf-tracing">rastreo de NaN e Inf</Ref> (un hook que comprueba `torch.isfinite` en cada salida localiza la primera capa que falla) y, más adelante, de la interpretabilidad mecanicista, que lee y modifica activaciones intermedias de un transformer sin cambiar una línea de su código.
+
+## Errores típicos
+
+<Warning>
+
+**Submódulos en listas o diccionarios de Python.** Sus parámetros reciben gradiente pero no se entrenan, no se guardan en el `state_dict` y no se mueven con `.to()`. Usa `nn.ModuleList`, `nn.ModuleDict` o `nn.Sequential`, y compara el número de parámetros con el que esperas.
+
+</Warning>
+
+<Warning>
+
+**Olvidar `model.eval()` en validación o `model.train()` al volver a entrenar.** Lo primero da métricas ruidosas y, con normalización por lotes, reescribe las estadísticas móviles con datos de validación. Lo segundo entrena sin dropout y con las estadísticas congeladas, sin ningún aviso. Pon `model.eval()` dentro de la función de evaluación y `model.train()` al principio de cada época.
+
+</Warning>
+
+<Warning>
+
+**Reemplazar o congelar parámetros después de construir el optimizador.** El optimizador guarda referencias a los tensores que había al construirse: una capa nueva no se entrena nunca. Congelar con `requires_grad_(False)` funciona con `zero_grad(set_to_none=True)`, porque el parámetro deja de tener gradiente y `step` lo salta, pero con gradientes a cero el momentum y el weight decay lo siguen moviendo. Monta el modelo completo, decide qué se congela y crea el optimizador al final, solo con los parámetros entrenables.
+
+</Warning>
+
+<Warning>
+
+**Llamar al scheduler en el lugar equivocado.** Un schedule escrito en pasos y llamado por época estira el warmup y los hitos por el factor de pasos por época. Decide una unidad, escríbela en el nombre de las variables (`warmup_steps`, no `warmup`) y llama a `scheduler.step()` justo después de `opt.step()`, en el mismo bucle.
+
+</Warning>
+
+<Warning>
+
+**Weight decay sobre sesgos y normalizaciones sin quererlo.** `AdamW(model.parameters(), weight_decay=0.1)` lo aplica a todos los parámetros. Si no lo quieres en sesgos, ganancias de normalización y quizá embeddings, construye los grupos de forma explícita y comprueba que cada parámetro entrenable está exactamente en uno.
+
+</Warning>
+
+<Warning>
+
+**Cargar con `strict=False` y no mirar qué se ha cargado.** Un prefijo como `_orig_mod.` o `module.` hace que no se cargue nada sin error. Comprueba siempre `missing_keys` y `unexpected_keys`.
+
+</Warning>
+
+<Warning>
+
+**Usar `model.state_dict()` como copia de seguridad en memoria.** Sus tensores comparten storage con los parámetros, así que «el mejor modelo hasta ahora» sigue cambiando con el entrenamiento. Clónalo, o guárdalo en disco.
+
+</Warning>
+
+## Ejercicios
+
+<Quiz id="lista-python" title="Capas en una lista" difficulty={1} question="Un modelo guarda cuatro capas en `self.layers = [nn.Linear(64, 64) for _ in range(4)]`, las usa en un bucle en su `forward` y tiene además `self.head = nn.Linear(64, 10)`. Creas `opt = torch.optim.AdamW(model.parameters())` y entrenas en la CPU. ¿Qué afirmaciones son ciertas? Puede haber varias." options={["El optimizador actualiza 650 parámetros.", "El primer `backward` lanza un error porque las capas de la lista no están registradas.", "Después de cada `backward`, `model.layers[0].weight.grad` no es `None`.", "`model.state_dict()` contiene la clave `layers.0.weight`.", "La pérdida de entrenamiento no baja.", "Tras `model.to('cuda')`, el forward con datos en la GPU falla."]} answer={[0, 2, 5]} optionNotes={[String.raw`Cierta: solo ve la cabeza, $64 \cdot 10 + 10 = 650$ parámetros.`, "Falsa: autograd no sabe nada de módulos. Los pesos de la lista son tensores hoja con `requires_grad=True` que intervienen en la pérdida, y reciben gradiente como cualquier otro.", "Cierta: el gradiente se calcula y se acumula en `.grad`, pero el optimizador nunca lo aplica.", "Falsa: el `state_dict` solo tiene `head.weight` y `head.bias`. Al guardar y cargar, las capas vuelven a su inicialización aleatoria.", "Falsa: la cabeza se entrena sobre las características aleatorias que producen las capas, y la pérdida baja. Por eso el error pasa desapercibido.", "Cierta: `.to()` solo mueve lo que está en el árbol. Las capas de la lista se quedan en la CPU y el producto mezcla dispositivos."]} explanation="El tipo del valor asignado decide el registro: una `list` va al `__dict__` del objeto y es invisible para `parameters()`, `state_dict()`, `.to()` y `train()`/`eval()`. Autograd, en cambio, trabaja con tensores, no con módulos, así que los gradientes existen." />
+
+<NumericExercise id="params-linear" title="Una capa del MLP de un transformer" difficulty={1} question="¿Cuántos parámetros tiene `nn.Linear(768, 3072)`, con sesgo? Es la primera capa del MLP de cada bloque de un transformer como GPT-2 small." answer={2362368} hints={["El peso tiene forma `(out_features, in_features)` y el sesgo, longitud `out_features`."]} solution="El peso tiene forma $(3072, 768)$, con $3072 \cdot 768 = 2\,359\,296$ entradas, y el sesgo, $3072$. En total, $2\,359\,296 + 3072 = 2\,362\,368$. Compruébalo con `sum(p.numel() for p in nn.Linear(768, 3072).parameters())`." commonMistakes={{ "2359296": "Ese es solo el peso: falta el sesgo, de longitud 3072.", "2360064": "Has dado al sesgo la longitud de la entrada, 768. El sesgo se suma a la salida y tiene `out_features` componentes." }} />
+
+<Quiz id="capa-reemplazada" title="Una cabeza nueva" difficulty={2} question="Creas `opt = torch.optim.SGD(model.parameters(), lr=0.1, momentum=0.9)` y después, para adaptar el modelo a 5 clases, haces `model.head = nn.Linear(512, 5)`. Entrenas varias épocas con el bucle canónico. ¿Qué ocurre?" options={["La cabeza nueva recibe gradientes en cada `backward`, pero conserva sus pesos iniciales: el optimizador tiene referencias a los tensores de la cabeza antigua, que ya no reciben gradiente y que `step` salta.", "Funciona correctamente, porque `model.parameters()` es un generador que el optimizador vuelve a recorrer en cada paso.", "`opt.step()` lanza un error porque la forma de los gradientes no coincide con la de la cabeza antigua.", "PyTorch detecta la reasignación en `__setattr__` y añade la cabeza nueva al optimizador."]} answer={0} optionNotes={["Correcto. Los tensores antiguos nunca tienen gradiente, así que `step` no hace nada con ellos. Y hay un efecto secundario: `opt.zero_grad()` solo vacía los gradientes de los parámetros del optimizador, de modo que el `.grad` de la cabeza nueva se acumula sin límite paso tras paso. Solución: crea el optimizador después de montar el modelo, o añade la cabeza con `opt.add_param_group`.", "El constructor del optimizador consume el generador una sola vez y guarda las referencias en `param_groups`.", "No hay ninguna comparación de formas: los tensores antiguos simplemente no tienen gradiente y se saltan.", "`__setattr__` solo actualiza el registro del módulo. El módulo no sabe qué optimizadores lo usan."]} explanation="Un optimizador es una lista de referencias a tensores, fijada al construirse. Todo cambio posterior en el árbol del módulo, añadir, reemplazar o congelar, le es invisible." />
+
+<Quiz id="prefijo-compile" title="Un checkpoint de un modelo compilado" difficulty={2} question="Guardaste `torch.save(cmodel.state_dict(), 'ckpt.pt')` con `cmodel = torch.compile(model)`. En otro script cargas con `model.load_state_dict(torch.load('ckpt.pt', weights_only=True), strict=False)` en un modelo sin compilar de la misma clase. ¿Qué pasa?" options={["Se carga correctamente: `strict=False` ignora los prefijos de las claves.", "Error de forma, porque los tensores compilados se guardan con otra disposición en memoria.", "No hay error y no se carga ningún peso: todas las claves del modelo salen en `missing_keys` y todas las del fichero, con el prefijo `_orig_mod.`, en `unexpected_keys`.", "Error, porque `weights_only=True` no admite modelos compilados."]} answer={2} optionNotes={["`strict=False` no hace ninguna correspondencia aproximada: solo deja de lanzar el error por claves que no encajan.", "Las formas son las mismas. El problema está en los nombres.", "Correcto. El modelo queda con su inicialización aleatoria, en silencio. Renombra con `k.removeprefix('_orig_mod.')` y carga con `strict=True`.", "El fichero solo contiene tensores en un diccionario, que es exactamente lo que `weights_only=True` permite cargar."]} explanation="Una carga con `strict=False` debe ir siempre seguida de una comprobación de `missing_keys` y `unexpected_keys`, o directamente evitarse cuando no se espera ninguna diferencia." />
+
+<NumericExercise id="bn-contaminada" title="Estadísticas contaminadas" difficulty={2} question="La `running_mean` de una característica de una `BatchNorm1d` con el `momentum` por defecto vale $2.0$. Por error, validas con el modelo en modo `train`, dentro de `torch.inference_mode()`, sobre 20 lotes cuya media en esa característica es $5.0$ en todos. ¿Cuánto vale `running_mean` al terminar?" answer={4.635270036} rtol={1e-4} hints={["`inference_mode` no impide la actualización: depende del modo del módulo, no de autograd.", String.raw`Cada lote aplica $\hat{\mu} \leftarrow 0.9\,\hat{\mu} + 0.1 \cdot 5$. Escribe la recurrencia para la distancia a 5.`]} solution="La actualización es $\hat{\mu}_{k} = 0.9\,\hat{\mu}_{k-1} + 0.1 \cdot 5$, así que la distancia al valor del lote se multiplica por $0.9$ en cada paso: $5 - \hat{\mu}_k = 0.9\,(5 - \hat{\mu}_{k-1})$. Tras 20 lotes, $\hat{\mu}_{20} = 5 - 3 \cdot 0.9^{20} = 5 - 3 \cdot 0.12158 = 4.6353$. Veinte lotes de validación han desplazado la media un 88 % del camino hacia la de la validación." commonMistakes={{ "2": "`inference_mode` no protege las estadísticas: la actualización depende de `self.training`.", "2.3": "Esa es la media tras un solo lote.", "5": "La media móvil no sustituye el valor: lo mezcla con el anterior, con peso 0.1 para el nuevo." }} />
+
+<NumericExercise id="lr-coseno" title="El lr en un paso concreto" difficulty={2} question="Un schedule de warmup lineal más coseno tiene lr pico $3 \cdot 10^{-4}$, $W = 100$ pasos de warmup, $T = 1000$ pasos en total y suelo $r = 0.1$, con la fórmula del texto. ¿Qué learning rate usa el optimizador cuando el contador del scheduler vale $s = 400$?" answer={0.0002325} rtol={1e-3} hints={["El coseno empieza en $W$: el progreso es $(s - W)/(T - W)$, no $s/T$.", String.raw`Con progreso $1/3$, $\cos(\pi/3) = 1/2$.`]} solution="El progreso del coseno es $(400 - 100)/(1000 - 100) = 1/3$, y $\tfrac{1}{2}(1 + \cos(\pi/3)) = 0.75$. El factor es $\lambda = 0.1 + 0.9 \cdot 0.75 = 0.775$, y el lr, $0.775 \cdot 3 \cdot 10^{-4} = 2.325 \cdot 10^{-4}$." commonMistakes={{ "0.000225": String.raw`Has olvidado el suelo: con $r = 0.1$ el factor es $r + (1 - r) \cdot 0.75$, no $0.75$.`, "0.0002067": "Has medido el progreso como $s/T = 0.4$, como si el coseno empezara en el paso 0.", "0.0003": "En el paso 400 el warmup ya ha terminado y el coseno ha empezado a bajar." }} />
+
+<Quiz id="bucle-eval" title="Evaluar bien" difficulty={2} question="¿Qué afirmaciones sobre la evaluación son ciertas? Puede haber varias." options={["Dentro de `torch.inference_mode()` no hace falta `model.eval()`.", "`model.eval()` desactiva el registro del grafo de autograd.", "Si el último lote es más pequeño, promediar las pérdidas medias de cada lote no da la pérdida media del conjunto.", "Llamar a `loss.item()` en cada paso obliga a la CPU a esperar a que la GPU termine lo encolado.", "Tras evaluar a mitad de época, hay que volver a llamar a `model.train()` antes de seguir entrenando.", "En un modelo con `BatchNorm`, evaluar en modo `train` dentro de `torch.no_grad()` deja el modelo intacto."]} answer={[2, 3, 4]} optionNotes={["Falsa: `inference_mode` corta el grafo, pero el dropout sigue activo y la normalización sigue usando y actualizando las estadísticas del lote.", "Falsa: solo cambia la bandera `training`. El grafo se sigue registrando salvo con `no_grad` o `inference_mode`.", "Cierta: la media de medias da al último lote el mismo peso que a los demás. Suma con `reduction='sum'` y divide por el total.", "Cierta: copiar un escalar a la CPU es un punto de sincronización. Acumula en la GPU y sincroniza una vez.", "Cierta: `evaluate` deja el modelo en modo `eval`, y `train()` no se restaura solo.", "Falsa: `no_grad` no impide la actualización de `running_mean` y `running_var`, que depende del modo, no de autograd."]} explanation="Dos interruptores independientes: el modo del modelo (`train()`/`eval()`) decide qué calculan los módulos, y el modo de autograd (`no_grad`/`inference_mode`) decide si se registra el grafo. La evaluación necesita los dos." />
+
+<ProofExercise id="momentum-dos-formas" title="Dos formulaciones de momentum" difficulty={3} statement="Sean la formulación de PyTorch, $\vb{b}_t = \mu\,\vb{b}_{t-1} + \vb{g}_t$ y $\theta_t = \theta_{t-1} - \eta_t\,\vb{b}_t$, y la de Sutskever et al., $\vb{v}_t = \mu\,\vb{v}_{t-1} - \eta_t\,\vb{g}_t$ y $\theta_t = \theta_{t-1} + \vb{v}_t$, con $\vb{b}_0 = \vb{v}_0 = \vb{0}$, el mismo $\theta_0$ y $\vb{g}_t = \grad\Loss(\theta_{t-1})$. Si $\eta_t = \eta$ es constante, las dos producen la misma sucesión $\theta_t$. Si $\eta_t$ varía, en general no." setup="Llama $\theta_t^{\text{pt}}$ y $\theta_t^{\text{sk}}$ a las dos sucesiones. El gradiente depende del punto: $\vb{g}_t$ es el mismo en las dos solo si $\theta_{t-1}$ coincide." steps={[
+  { prompt: String.raw`Con $\eta$ constante, ¿qué afirmación conviene probar por inducción sobre $t$?`, options: [String.raw`$\theta_t^{\text{pt}} = \theta_t^{\text{sk}}$ y $\vb{v}_t = -\eta\,\vb{b}_t$.`, String.raw`$\theta_t^{\text{pt}} = \theta_t^{\text{sk}}$, sin más.`, String.raw`$\vb{v}_t = \vb{b}_t$.`], answer: 0, optionNotes: [String.raw`Correcto: hace falta relacionar también las velocidades, porque el paso $t$ depende de ellas.`, String.raw`Es la conclusión, pero no basta como hipótesis: para dar el paso $t+1$ necesitas saber cómo se relacionan $\vb{v}_t$ y $\vb{b}_t$.`, String.raw`Las dos velocidades tienen unidades distintas: $\vb{b}_t$ acumula gradientes y $\vb{v}_t$, desplazamientos. Difieren en el factor $-\eta$.`] },
+  { prompt: String.raw`Supón la afirmación para $t-1$. ¿Qué pasa con los gradientes en el paso $t$?`, options: [String.raw`Son distintos, porque cada formulación usa su propia velocidad.`, String.raw`Coinciden, porque $\theta_{t-1}^{\text{pt}} = \theta_{t-1}^{\text{sk}}$ y $\vb{g}_t$ se evalúa en ese punto.`, String.raw`Coinciden siempre, aunque los puntos sean distintos, porque la pérdida es la misma.`], answer: 1, optionNotes: [String.raw`El gradiente no depende de la velocidad, solo del punto en que se evalúa.`, "Correcto: misma posición, mismo gradiente.", String.raw`Misma función no implica mismo gradiente en puntos distintos. Por eso la hipótesis de inducción incluye la igualdad de posiciones.`] },
+  { prompt: String.raw`¿Cómo se obtiene $\vb{v}_t = -\eta\,\vb{b}_t$?`, options: [String.raw`$\vb{v}_t = \mu\,\vb{v}_{t-1} - \eta\,\vb{g}_t = -\eta\,(\mu\,\vb{b}_{t-1} + \vb{g}_t) = -\eta\,\vb{b}_t$, usando la hipótesis sobre $\vb{v}_{t-1}$.`, String.raw`$\vb{v}_t = -\eta\,\vb{g}_t = -\eta\,\vb{b}_t$, porque el momentum se cancela.`, String.raw`$\vb{v}_t = \mu\,\vb{v}_{t-1} - \eta\,\vb{g}_t = \mu\,\vb{b}_{t-1} - \eta\,\vb{g}_t$.`], answer: 0, optionNotes: [String.raw`Correcto: el factor $-\eta$ sale de los dos sumandos precisamente porque es el mismo en $t-1$ y en $t$.`, String.raw`El término $\mu\,\vb{v}_{t-1}$ no desaparece: es el momentum.`, String.raw`Has sustituido $\vb{v}_{t-1}$ por $\vb{b}_{t-1}$ olvidando el factor $-\eta$.`] },
+  { prompt: String.raw`Con eso, $\theta_t^{\text{sk}} = \theta_{t-1}^{\text{sk}} + \vb{v}_t = \theta_{t-1}^{\text{pt}} - \eta\,\vb{b}_t = \theta_t^{\text{pt}}$, y la inducción se cierra (el caso $t = 0$ es la hipótesis $\vb{v}_0 = \vb{b}_0 = \vb{0}$). ¿Qué cambia si $\eta_t$ varía?`, options: [String.raw`Nada: el argumento no usa que $\eta$ sea constante.`, String.raw`Desarrollando, $\vb{v}_t = -\sum_{s \le t}\mu^{t-s}\eta_s\,\vb{g}_s$, mientras que $\eta_t\,\vb{b}_t = \eta_t\sum_{s \le t}\mu^{t-s}\,\vb{g}_s$. En PyTorch un cambio de lr reescala de golpe toda la velocidad acumulada; en la otra, la velocidad conserva los lr con los que se acumuló.`, String.raw`Las dos divergen siempre, incluso con $\eta$ constante, por errores de redondeo.`], answer: 1, optionNotes: [String.raw`Sí lo usa: en el paso anterior, $-\eta_t$ solo sale factor común si $\vb{v}_{t-1} = -\eta_t\,\vb{b}_{t-1}$, y la hipótesis da $\vb{v}_{t-1} = -\eta_{t-1}\,\vb{b}_{t-1}$.`, String.raw`Correcto. Basta un solo cambio de lr, $\eta_1 \ne \eta_2$ con gradientes no nulos, para que $\theta_2$ difiera en general.`, "El enunciado es matemático, en aritmética exacta. En coma flotante las dos formas redondean distinto, pero eso es otra cuestión."] }
+]} conclusion="Con lr constante, las dos formulaciones son la misma trayectoria escrita con velocidades que difieren en el factor $-\eta$. Con un schedule dejan de serlo: tras una caída brusca del lr, la de PyTorch frena de inmediato y la de Sutskever arrastra durante unos $1/(1-\mu)$ pasos la velocidad acumulada con el lr anterior. Por eso los hiperparámetros de momentum no siempre se trasladan tal cual entre frameworks." />
+
+<CodeExercise id="param-groups" title="Grupos sin weight decay" difficulty={2} runtime="local" prompt="Implementa `build_param_groups(model, weight_decay)`, que devuelva una lista con dos grupos para un optimizador de `torch.optim`: `[{'params': con_decay, 'weight_decay': weight_decay}, {'params': sin_decay, 'weight_decay': 0.0}]`. Un parámetro va sin weight decay si tiene menos de dos dimensiones (sesgos, ganancias de normalización, escalas) o si pertenece a un `nn.Embedding`; el resto lleva decay. Los parámetros congelados (`requires_grad=False`) no van en ningún grupo, y cada tensor debe aparecer exactamente una vez, también con pesos atados: si un mismo tensor está registrado en varios módulos, cuenta como del primero que lo registra en el orden de `named_modules()`." starter={`import torch
+import torch.nn as nn
+
+def build_param_groups(model, weight_decay):
+    # devuelve [{"params": [...], "weight_decay": weight_decay}, {"params": [...], "weight_decay": 0.0}]
+    pass`} tests={`import torch
+import torch.nn as nn
+
+def _ids(ps):
+    return {id(p) for p in ps}
+
+def _groups(model, wd):
+    g = build_param_groups(model, wd)
+    assert g is not None, "la función no devuelve nada"
+    assert isinstance(g, list) and len(g) == 2, "devuelve una lista con dos diccionarios: con decay y sin decay"
+    assert g[0]["weight_decay"] == wd and g[1]["weight_decay"] == 0.0, "el primer grupo lleva el weight decay pedido y el segundo 0.0"
+    return [list(g[0]["params"]), list(g[1]["params"])]
+
+def test_mlp():
+    "MLP: matrices con decay, sesgos sin decay"
+    m = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+    d, nd = _groups(m, 0.1)
+    assert _ids(d) == {id(m[0].weight), id(m[2].weight)}, "con decay deben ir exactamente las dos matrices de pesos"
+    assert _ids(nd) == {id(m[0].bias), id(m[2].bias)}, "sin decay deben ir exactamente los dos sesgos"
+
+def test_normalizaciones_y_embedding():
+    "LayerNorm, BatchNorm y Embedding van sin decay"
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(10, 4)
+            self.ln = nn.LayerNorm(4)
+            self.bn = nn.BatchNorm1d(4)
+            self.fc = nn.Linear(4, 4, bias=False)
+    m = M()
+    d, nd = _groups(m, 0.05)
+    assert _ids(d) == {id(m.fc.weight)}, "solo fc.weight lleva decay"
+    assert _ids(nd) == {id(m.emb.weight), id(m.ln.weight), id(m.ln.bias), id(m.bn.weight), id(m.bn.bias)}, "embedding y normalizaciones, sin decay"
+
+def test_congelados():
+    "Los parámetros congelados no aparecen en ningún grupo"
+    m = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
+    for p in m[0].parameters():
+        p.requires_grad_(False)
+    d, nd = _groups(m, 0.1)
+    assert _ids(d + nd) == {id(m[1].weight), id(m[1].bias)}, "solo deben aparecer los parámetros entrenables"
+
+def test_pesos_atados():
+    "Pesos atados: cada tensor una sola vez, y AdamW acepta los grupos"
+    class Tied(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb = nn.Embedding(20, 8)
+            self.ln = nn.LayerNorm(8)
+            self.head = nn.Linear(8, 20, bias=False)
+            self.head.weight = self.emb.weight
+    m = Tied()
+    d, nd = _groups(m, 0.1)
+    allp = d + nd
+    assert len(allp) == len(_ids(allp)) == 3, f"esperaba 3 tensores distintos, sin repetir; hay {len(allp)}"
+    assert id(m.emb.weight) in _ids(nd), "el peso atado lo registra primero el Embedding: va sin decay"
+    torch.optim.AdamW(build_param_groups(m, 0.1), lr=1e-3)
+
+def test_conv_y_parametro_suelto():
+    "Conv2d con decay; un Parameter 1D suelto sin decay"
+    class C(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 8, 3)
+            self.scale = nn.Parameter(torch.ones(8))
+    m = C()
+    d, nd = _groups(m, 0.01)
+    assert _ids(d) == {id(m.conv.weight)}, "el kernel 4D de la convolución lleva decay"
+    assert _ids(nd) == {id(m.conv.bias), id(m.scale)}, "sesgo y escala 1D, sin decay"
+`} solution={`import torch
+import torch.nn as nn
+
+def build_param_groups(model, weight_decay):
+    decay, no_decay, seen = [], [], set()
+    for _, module in model.named_modules():
+        # solo los parámetros propios de cada módulo, para saber a qué módulo pertenecen
+        for _, p in module.named_parameters(recurse=False):
+            if id(p) in seen or not p.requires_grad:
+                continue
+            seen.add(id(p))
+            if p.ndim < 2 or isinstance(module, nn.Embedding):
+                no_decay.append(p)
+            else:
+                decay.append(p)
+    return [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]`} hints={["Para saber a qué módulo pertenece cada parámetro, recorre `model.named_modules()` y, en cada módulo, solo sus parámetros propios: `module.named_parameters(recurse=False)`.", "Lleva un conjunto con los `id` de los parámetros ya vistos. `named_modules()` no visita dos veces un mismo módulo, pero un mismo `Parameter` puede estar registrado en dos módulos distintos.", "Un `Embedding` tiene un peso de dos dimensiones: la regla por dimensión sola no basta, hay que mirar también el tipo del módulo."]} />
+
+<CodeExercise id="warmup-coseno" title="Warmup y coseno con LambdaLR" difficulty={2} runtime="local" prompt="Implementa `make_warmup_cosine(optimizer, warmup_steps, total_steps, min_ratio=0.0)`, que devuelva un `torch.optim.lr_scheduler.LambdaLR` con el schedule del texto: factor $s/W$ durante el warmup ($0 \le s < W$), decaimiento coseno desde 1 hasta `min_ratio` entre $W$ y $T$, y `min_ratio` a partir de $T$. Aquí $s$ es el contador del scheduler, que vale 0 al crearlo y aumenta en uno con cada `scheduler.step()`. Con `warmup_steps=0` el schedule debe empezar directamente en el pico. Los tests comprueban el lr de cada grupo en pasos concretos." starter={`import math
+import torch
+
+def make_warmup_cosine(optimizer, warmup_steps, total_steps, min_ratio=0.0):
+    def factor(step):
+        # step es el contador del scheduler: 0 al crearlo, +1 en cada sched.step()
+        return 1.0
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)`} tests={`import math
+import torch
+
+def _trace(lrs, warmup, total, min_ratio, n_steps):
+    ps = [torch.nn.Parameter(torch.zeros(1)) for _ in lrs]
+    opt = torch.optim.SGD([{"params": [p], "lr": lr} for p, lr in zip(ps, lrs)], lr=lrs[0])
+    sched = make_warmup_cosine(opt, warmup, total, min_ratio)
+    assert sched is not None, "la función no devuelve nada"
+    assert isinstance(sched, torch.optim.lr_scheduler.LambdaLR), "devuelve un LambdaLR"
+    out = [[g["lr"] for g in opt.param_groups]]
+    for _ in range(n_steps):
+        opt.step()
+        sched.step()
+        out.append([g["lr"] for g in opt.param_groups])
+    return out
+
+def _close(a, b):
+    return abs(a - b) <= 1e-9 + 1e-6 * abs(b)
+
+def test_warmup():
+    "Warmup lineal: 0 en el paso 0, la mitad en W/2 y el pico en W"
+    tr = _trace([0.1], 10, 110, 0.1, 10)
+    for s, want in [(0, 0.0), (5, 0.05), (10, 0.1)]:
+        assert _close(tr[s][0], want), f"paso {s}: esperaba lr {want}, obtuve {tr[s][0]}"
+
+def test_coseno():
+    "Coseno: a mitad de recorrido en (W + T)/2 y en el suelo en T"
+    tr = _trace([0.1], 10, 110, 0.1, 110)
+    for s, want in [(60, 0.1 * (0.1 + 0.9 * 0.5)), (35, 0.1 * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi / 4)))), (110, 0.01)]:
+        assert _close(tr[s][0], want), f"paso {s}: esperaba lr {want:.6g}, obtuve {tr[s][0]:.6g}"
+
+def test_despues_del_final():
+    "Más allá de T el lr se queda en el suelo, no vuelve a subir"
+    tr = _trace([0.1], 10, 110, 0.1, 200)
+    assert _close(tr[200][0], 0.01), f"paso 200: esperaba 0.01, obtuve {tr[200][0]:.6g}"
+
+def test_sin_warmup_y_grupos():
+    "Sin warmup empieza en el pico, y cada grupo escala su propio lr"
+    tr = _trace([0.1, 0.02], 0, 100, 0.0, 50)
+    assert _close(tr[0][0], 0.1) and _close(tr[0][1], 0.02), f"paso 0: esperaba [0.1, 0.02], obtuve {tr[0]}"
+    assert _close(tr[50][0], 0.05) and _close(tr[50][1], 0.01), f"paso 50: esperaba [0.05, 0.01], obtuve {tr[50]}"
+`} solution={`import math
+import torch
+
+def make_warmup_cosine(optimizer, warmup_steps, total_steps, min_ratio=0.0):
+    def factor(step):
+        if step < warmup_steps:
+            return step / warmup_steps
+        progress = min(1.0, (step - warmup_steps) / max(1, total_steps - warmup_steps))
+        return min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * progress))
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)`} hints={["`LambdaLR` multiplica el lr inicial de cada grupo por `factor(s)`: no tienes que tocar los grupos.", String.raw`Sin el ` + "`min(1.0, ...)`" + String.raw`, el coseno pasa de $\pi$ más allá de $T$ y el lr vuelve a subir.`, "Con `warmup_steps=0` la rama del warmup no debe ejecutarse nunca: la condición `step < warmup_steps` ya lo garantiza, y evita dividir por cero."]} />
+
+## Resumen
+
+<KeyIdea>Un `nn.Module` es un árbol que se construye solo al asignar atributos: lo que no es un `Parameter`, un buffer o un `Module` es invisible para `parameters()`, `state_dict()`, `.to()` y `train()`/`eval()`. Un optimizador es una lista de referencias a tensores fijada al construirse, organizada en grupos con hiperparámetros propios, y un scheduler reescribe el lr de esos grupos cada vez que lo llamas. El bucle canónico encadena las tres piezas, y casi todos sus fallos son silenciosos: se evitan sabiendo qué ve cada mecanismo y cuándo.</KeyIdea>
+
+- **Registro por asignación.** `__setattr__` mira el tipo del valor: `Parameter` a `_parameters`, `Module` a `_modules`, buffers con `register_buffer`. Listas y diccionarios de Python esconden lo que contienen; usa `ModuleList`, `ModuleDict` o `Sequential`. Los recorridos deduplican por identidad, lo que permite los pesos atados.
+- **`state_dict`** asocia rutas jerárquicas a tensores que comparten memoria con el modelo. `load_state_dict` copia en el sitio, compara claves con `strict` y nunca acepta formas distintas. `strict=False` exige comprobar `missing_keys` y `unexpected_keys`.
+- **`torch.optim`**: `param_groups` con hiperparámetros por grupo, `state` indexado por tensor, `zero_grad(set_to_none=True)` y `step`. El estado guardado identifica los parámetros por posición. Los grupos permiten excluir del weight decay sesgos, normalizaciones y, según la convención, embeddings.
+- **Schedulers**: cuentan llamadas, no épocas, y multiplican el lr de cada grupo. Se llaman después de `opt.step()`, en la unidad en que se escribió el schedule; el weight decay desacoplado depende de la suma de los lr.
+- **El bucle**: `train()`, forward, pérdida, `zero_grad`, `backward`, recorte, `step`, `scheduler.step()`; y una evaluación con `eval()` **y** `inference_mode()`, con las métricas sumadas sobre los ejemplos.
+- **Hooks**: funciones antes y después del forward o en el backward de un módulo, con un handle para quitarlas. Guarda activaciones desligadas del grafo y quita siempre lo que registres.
