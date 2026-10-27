@@ -1,0 +1,1417 @@
+---
+lesson: m00-l19
+status: completa
+---
+
+import NanTracer from '@/widgets/m00/l19/NanTracer';
+import SymptomClinic from '@/widgets/m00/l19/SymptomClinic';
+import InstrumentationDashboard from '@/widgets/m00/l19/InstrumentationDashboard';
+
+## Motivación: el entrenamiento que funciona pero está mal
+
+El código ordinario falla de forma ruidosa: una excepción, una traza, un número de línea. El código numérico y, sobre todo, un entrenamiento, fallan de dos maneras peores.
+
+- **En silencio.** La pérdida baja, la exactitud sube y todo parece ir bien, pero el modelo es peor de lo que debería. Unas etiquetas desplazadas una posición, un softmax de más o un `model.eval()` olvidado no lanzan ningún error: cuestan unos puntos de exactitud, o un mes creyendo que la idea no funciona. Karpathy lo resume en su receta para entrenar redes: un entrenamiento mal configurado casi nunca se queja, simplemente funciona un poco peor.
+- **Tarde.** A las tres horas aparece un `nan` en el registro. Cuando lo ves, el NaN ya ha contaminado todos los pesos y el paso que lo produjo se perdió hace miles de pasos. Reproducirlo cuesta otras tres horas.
+
+Las dos tienen el mismo remedio: no depurar sobre el entrenamiento completo. Un ciclo de depuración vale lo que tarda en dar una respuesta, y la diferencia entre una hipótesis que se comprueba en tres segundos y otra que se comprueba en tres horas es la diferencia entre resolver el problema hoy o no resolverlo. Esta lección reúne las herramientas para acortar ese ciclo:
+
+1. La depuración clásica, que inspecciona el estado del programa en el punto exacto en que falla: `breakpoint()`, `pdb`, post mortem y puntos de ruptura condicionales.
+2. El rastreo de valores no finitos hasta la primera operación que los produce.
+3. Las comprobaciones de cordura, que en segundos demuestran que el pipeline está roto (o dan confianza en que no lo está) antes de gastar una sola hora de GPU.
+4. La instrumentación por capa, que muestra los síntomas antes de que lleguen a la pérdida.
+5. La bisección: reducir datos, modelo y configuración por mitades hasta un caso mínimo reproducible.
+
+Todo se apoya en lo que ya sabes del <Ref to="m00.training-loop">bucle de entrenamiento</Ref>, de la <Ref to="m00.backward-semantics">semántica de backward</Ref> y de los <Ref to="m00.module-hooks">hooks de módulos</Ref>.
+
+## Depuración interactiva: breakpoint(), pdb y post mortem
+
+`print` es la herramienta de depuración más usada y una de las peores para código numérico: hay que decidir de antemano qué imprimir, cada pregunta nueva exige volver a ejecutar, y un tensor impreso entero no se lee. Un depurador detiene el programa y te deja hacer todas las preguntas que quieras **sobre el estado real** en ese punto: formas, dtypes, dispositivos, valores, la pila de llamadas que llevó hasta ahí.
+
+### breakpoint() y los comandos que importan
+
+Desde Python 3.7, `breakpoint()` en cualquier línea detiene el programa y abre `pdb`. Llama a `sys.breakpointhook()`, que consulta la variable de entorno `PYTHONBREAKPOINT`: con `PYTHONBREAKPOINT=0` todas las llamadas se ignoran (útil para dejar un punto en el código sin que estorbe), y con `PYTHONBREAKPOINT=IPython.core.debugger.set_trace` se abre el depurador de IPython, con colores y autocompletado. Una vez dentro, una docena de comandos cubren casi todo:
+
+| comando | qué hace |
+|---|---|
+| `p expr`, `pp expr` | evalúa e imprime una expresión (`pp`, con formato) |
+| `n`, `s`, `c` | siguiente línea sin entrar en llamadas, entrando en ellas, continuar hasta el próximo punto |
+| `r`, `unt` | hasta que vuelva la función actual; hasta una línea mayor que la actual (salir de un bucle) |
+| `w`, `u`, `d` | la pila de llamadas; subir y bajar por ella para inspeccionar el marco de quien llamó |
+| `l`, `ll` | el código alrededor de la línea actual; la función entera |
+| `b fichero:línea, cond` | punto de ruptura, opcionalmente condicional |
+| `tbreak`, `cl`, `condition n cond` | punto temporal, borrar puntos, cambiar la condición del punto `n` |
+| `display expr` | reimprime `expr` cada vez que se detiene, si ha cambiado |
+| `interact` | abre un intérprete con las variables del marco actual |
+| `!sentencia` | ejecuta una sentencia de Python (por ejemplo, una asignación que pdb confundiría con un comando) |
+
+Dos de ellos son los que más tiempo ahorran en código numérico. `u` permite subir desde la función de bajo nivel donde salta el error (una multiplicación de matrices con formas incompatibles) al marco de tu código que la llamó, donde están las variables con sentido. Y `interact` abre un intérprete completo en ese marco: puedes recalcular la operación con otra forma, probar un arreglo y ver si da lo esperado, sin volver a ejecutar nada.
+
+### Post mortem: examinar el programa después del fallo
+
+<Definition title="Depuración post mortem">
+La <Concept id="m00.post-mortem-debugging">depuración interactiva y post mortem</Concept> consiste en abrir el depurador sobre el estado del programa **en el punto de fallo**: con `breakpoint()` o un punto de ruptura antes de que ocurra, o post mortem, sobre la traza de una excepción que ya se ha lanzado, cuyos marcos conservan todas las variables locales en el momento del error.
+</Definition>
+
+La segunda forma es la más valiosa, porque no exige saber de antemano dónde mirar. Las variantes que usarás:
+
+- **En un script**, `python -m pdb -c continue entrenar.py --args` ejecuta el programa normalmente y, si termina con una excepción no capturada, abre el depurador en el marco donde se lanzó.
+- **En un notebook**, tras una celda que ha fallado, el <Ref to="m00.ipython-magics">magic</Ref> `%debug` abre el depurador sobre la última excepción, y `%pdb on` lo hace automáticamente en cada fallo. En una sesión de Python normal, el equivalente es `import pdb; pdb.pm()`.
+- **En código**, `pdb.post_mortem(e.__traceback__)` dentro de un `except` abre el depurador sobre esa excepción sin dejar de manejarla.
+
+La celda siguiente lo hace con un script de preprocesado real, escrito en su propio fichero. Como en una celda no hay teclado, le pasamos a `pdb` los comandos que teclearías, y la salida es exactamente la que verías en la terminal.
+
+```python run title="Post mortem y un punto condicional, con pdb guionizado"
+import io, os, sys, pdb, importlib
+
+# un script de preprocesado con un fallo, en su propio fichero, como en un proyecto real
+with open("prep.py", "w", encoding="utf-8") as f:
+    f.write('''\
+def estandarizar(filas):
+    salida = []
+    for i, fila in enumerate(filas):
+        media = sum(fila) / len(fila)
+        var = sum((v - media) ** 2 for v in fila) / len(fila)
+        salida.append([(v - media) / var ** 0.5 for v in fila])
+    return salida
+''')
+sys.path.insert(0, os.getcwd())
+importlib.invalidate_caches()
+import prep
+importlib.reload(prep)
+
+datos = [[1.0, 2.0, 3.0], [0.5, 1.5, 4.0], [4.0, 4.0, 4.0], [2.0, 0.0, 1.0]]
+
+def sesion(comandos, arrancar):
+    """Ejecuta pdb con los comandos dados como si los teclearas y devuelve lo que habría mostrado."""
+    salida = io.StringIO()
+    dbg = pdb.Pdb(stdin=io.StringIO(comandos), stdout=salida)
+    try:
+        arrancar(dbg)
+    except Exception:
+        pass
+    return salida.getvalue()
+
+# 1) post mortem: el programa ya ha fallado y examinamos el marco donde murió
+try:
+    prep.estandarizar(datos)
+except ZeroDivisionError as e:
+    tb = e.__traceback__
+    print("excepción:", repr(e))
+    def pm(dbg):
+        dbg.reset()
+        dbg.interaction(None, tb)
+    print(sesion("p i, fila\np media, var\nq\n", pm))
+
+# 2) punto de ruptura condicional: parar solo cuando la varianza sea nula, antes de dividir
+def condicional(dbg):
+    dbg.set_break(prep.__file__, 6, cond="var == 0")
+    dbg.runcall(prep.estandarizar, datos)
+print(sesion("c\np i, fila, var\nq\n", condicional))
+```
+
+La primera sesión responde en dos comandos lo que con `print` habría costado dos ejecuciones: el fallo está en la fila 2, que es constante, y su varianza es exactamente 0. En la segunda, el punto de ruptura condicional detiene el programa justo antes de la división, en la única iteración que importa, aunque el bucle tuviera un millón de filas.
+
+<Note>
+Fíjate en que Python puro lanza `ZeroDivisionError` al dividir floats por cero. NumPy y PyTorch, no: siguen la norma IEEE 754, devuelven `inf` o `nan` y continúan. Por eso el mismo fallo, dentro de un modelo, no se detiene en ningún sitio. Volveremos a esto enseguida.
+</Note>
+
+### Puntos de ruptura condicionales y su coste
+
+Un punto condicional de `pdb` (`b entrenar.py:57, not math.isfinite(loss)`) tiene una pega: para saber si debe parar, el depurador tiene que vigilar la ejecución línea a línea, y su condición se evalúa en Python cada vez que se alcanza esa línea. La alternativa es escribir la condición en el propio código:
+
+```python
+if not math.isfinite(loss.item()):
+    breakpoint()
+```
+
+Cuando la condición es falsa, cuesta lo mismo que cualquier `if`. La diferencia es grande:
+
+```python run title="Cuánto cuesta una condición evaluada por pdb"
+import io, os, sys, time, pdb, importlib
+
+with open("bucle.py", "w", encoding="utf-8") as f:
+    f.write('''\
+def paso(x):
+    y = 0.0
+    for k in range(20):
+        y += (x * k) % 7
+    return y
+
+def bucle(n=20_000):
+    for i in range(n):
+        r = paso(i * 0.5)
+        if r != r:
+            breakpoint()
+''')
+sys.path.insert(0, os.getcwd())
+importlib.invalidate_caches()
+import bucle
+importlib.reload(bucle)
+
+def medir(f):
+    t0 = time.perf_counter()
+    f()
+    return time.perf_counter() - t0
+
+t_base = medir(bucle.bucle)                     # la condición r != r (cierta solo si r es NaN) en el código
+
+def bajo_pdb():
+    dbg = pdb.Pdb(stdin=io.StringIO("c\n"), stdout=io.StringIO())
+    dbg.set_break(bucle.__file__, 10, cond="r != r")   # la misma condición, evaluada por pdb
+    dbg.runcall(bucle.bucle)
+
+t_pdb = medir(bajo_pdb)
+print(f"condición en el código: {t_base:.3f} s")
+print(f"condición en pdb:       {t_pdb:.3f} s  ({t_pdb / t_base:.0f}×)")
+```
+
+En el navegador sale del orden de diez veces más lento, y en CPython 3.13 en un portátil, unas treinta. En un bucle de entrenamiento, donde casi todo el tiempo se pasa fuera de Python, la penalización relativa es menor, pero la regla es la misma: los puntos condicionales del depurador son para código que se ejecuta pocas veces; para vigilar un bucle caliente, la condición va en el código.
+
+Dos detalles de la celda. `r != r` es la forma más barata de preguntar si un float es NaN, porque NaN es el único valor distinto de sí mismo. Y la condición de un punto de `pdb` que lanza una excepción (por ejemplo, porque la variable aún no existe en esa línea) se trata como cierta: el depurador para. Es un error común poner el punto una línea antes de que la variable esté definida.
+
+### El depurador del editor, los notebooks y los procesos que no son el tuyo
+
+Los depuradores gráficos (el de VS Code, que usa `debugpy`, o el de PyCharm) hacen lo mismo que `pdb` con una interfaz mejor: inspección de variables, puntos condicionales y de registro (*logpoints*, que imprimen sin parar), y en VS Code, «Debug Cell» para depurar una celda de notebook. Dos ajustes importan en ML. Por defecto solo se detienen en tu código (`"justMyCode": true`); para entrar en PyTorch o en una librería hay que desactivarlo. Y una excepción capturada por una librería no se ve salvo que actives la parada en excepciones capturadas.
+
+Los fallos más desconcertantes ocurren fuera del proceso principal:
+
+- **Procesos del DataLoader.** Con `num_workers > 0`, el código de tu `Dataset` corre en <Ref to="m00.dataloader-workers">procesos aparte</Ref>, y un `breakpoint()` ahí no tiene terminal. Para depurar la carga de datos, `num_workers=0`: todo vuelve al proceso principal.
+- **Errores de CUDA.** Los kernels se lanzan de forma <Ref to="m00.cuda-async-execution">asíncrona</Ref>, y un error como `device-side assert triggered` (típico de una etiqueta fuera de rango en `cross_entropy` o un índice fuera de rango en un `Embedding`) se notifica en una operación posterior. Con `CUDA_LAUNCH_BLOCKING=1` cada lanzamiento espera al anterior y la traza apunta a la operación culpable. Más simple todavía: reproducir en la CPU, donde la operación culpable lanza un `IndexError` en el acto (con `cross_entropy`, incluso con la etiqueta fuera de rango en el mensaje).
+- **Procesos colgados o que mueren.** Un DataLoader bloqueado o un `all_reduce` que nunca vuelve no lanzan nada. `python -X faulthandler` vuelca la pila de Python de todos los hilos si el proceso muere por una señal (una violación de segmento en una extensión de C, por ejemplo). Para los cuelgues, `faulthandler.dump_traceback_later(600)` arma un temporizador que la vuelca a los diez minutos; si se vuelve a llamar al principio de cada paso, el temporizador se rearma y solo salta cuando un paso tarda más de diez minutos. Y `py-spy dump --pid PID` la vuelca desde fuera, sin detener ni modificar el proceso (es el <Ref to="m00.deterministic-vs-sampling-profilers">perfilador por muestreo</Ref> de la lección 17).
+
+## Cazar NaN e Inf
+
+Un NaN no es un error: es un valor. La norma IEEE 754 define qué operaciones lo producen, y casi todas las demás lo propagan.
+
+```python run title="Cómo nacen y se propagan NaN e Inf"
+import warnings
+import numpy as np
+warnings.simplefilter("ignore")      # aquí queremos ver los valores, no los avisos
+
+f32 = np.float32
+casos = {
+    "exp(89) en float32":   np.exp(f32(89)),
+    "exp(12) en float16":   np.exp(np.float16(12)),
+    "exp(-104) en float32": np.exp(f32(-104)),
+    "1 / 0":                f32(1) / f32(0),
+    "0 / 0":                f32(0) / f32(0),
+    "inf - inf":            np.inf - np.inf,
+    "0 * inf":              0.0 * np.inf,
+    "log(0)":               np.log(f32(0)),
+    "log(-1)":              np.log(f32(-1)),
+    "sqrt(-1)":             np.sqrt(f32(-1)),
+}
+for k, v in casos.items():
+    print(f"{k:22s} -> {v}")
+
+nan = float("nan")
+print("\nNaN se propaga... salvo cuando no:")
+print("nan + 1 =", nan + 1, "  nan * 0 =", nan * 0, "  nan == nan:", nan == nan)
+print("max(nan, 1) =", max(nan, 1.0), "  max(1, nan) =", max(1.0, nan))
+print("np.maximum(nan, 1) =", np.maximum(nan, 1.0), "  np.fmax(nan, 1) =", np.fmax(nan, 1.0))
+print("np.argmax([1, nan, 3]) =", np.argmax([1.0, nan, 3.0]), "  np.nanargmax =", np.nanargmax([1.0, nan, 3.0]))
+print("np.clip(nan, -1, 1) =", np.clip(nan, -1, 1), "  np.where(False, nan, 0) =", np.where(False, nan, 0.0))
+```
+
+De la tabla salen las tres fuentes habituales en una red. El **desbordamiento** da Inf: $e^{x}$ desborda en float32 a partir de $x \approx 88.7$, y en float16 a partir de $x \approx 11.1$, porque el máximo de float16 es 65504. El **subdesbordamiento** da 0 exacto: $e^{-104}$ ya es 0 en float32, y un 0 donde se esperaba una probabilidad positiva se convierte en $-\infty$ al tomar el logaritmo. Y las **formas indeterminadas** dan NaN: $0/0$, $\infty - \infty$, $0 \cdot \infty$, la raíz o el logaritmo de un negativo. Un Inf casi nunca dura: en cuanto se resta de sí mismo (al normalizar) o se multiplica por 0 (en el backward), se convierte en NaN.
+
+La propagación tiene excepciones que despistan. `max` de Python depende del orden de los argumentos, porque compara con `>` y cualquier comparación con NaN es falsa. `np.argmax` trata el NaN como el máximo y devuelve su índice, así que una predicción de clase calculada con `argmax` sobre logits NaN no da error: da la clase en la que esté el primer NaN. Y `where` descarta un NaN de la rama no elegida en el forward, pero, como veremos, no en el backward.
+
+### Un NaN contamina un paso entero
+
+<Definition title="Rastreo de NaN e Inf">
+El <Concept id="m00.nan-inf-tracing">rastreo de NaN e Inf</Concept> es la localización de la **primera** operación que produce un valor no finito a partir de entradas finitas, en el orden de ejecución del forward o del backward. Esa operación es el origen; todas las que vienen después solo heredan el valor.
+</Definition>
+
+La palabra importante es «primera». Por la propagación, en cuanto un tensor tiene un NaN, todo lo que depende de él lo tiene, y en un paso de entrenamiento todo depende de todo. El interactivo lo muestra con cuatro fallos reales escondidos en una red pequeña.
+
+<Figure title="¿Dónde nació el NaN?" interactive caption="Cada fila es un tensor de una red pequeña; cada columna, un momento de un paso de entrenamiento: el forward del paso $t$, el gradiente de la pérdida respecto a ese tensor en el backward, el parámetro del nodo y el forward del paso $t + 1$. Reproduce el paso con cada fallo escondido y fíjate en dónde aparece el primer rojo de cada columna. En «Caza con sondas», una red de seis bloques esconde un origen: cada sonda isfinite cuesta volver a ejecutar hasta el paso que falla. ¿Cuántas sondas necesitas como mucho? ¿Y qué pasa si sondeas un paso tarde?">
+  <NanTracer client:visible />
+</Figure>
+
+Tres cosas que enseña la figura y que conviene fijar:
+
+1. **El forward contamina el backward entero.** Si un tensor del forward es NaN, el gradiente de todo lo que está aguas arriba también lo es, porque la regla de la cadena multiplica por derivadas evaluadas en valores NaN. Y basta una fila del lote: $\nabla_{\mat{W}}\Loss = \sum_i \vb{g}_i\vb{h}_i\T$ suma sobre los ejemplos, así que un solo ejemplo con NaN deja NaN el gradiente de todos los pesos.
+2. **Un paso basta para borrar el rastro.** El optimizador convierte los gradientes NaN en pesos NaN, y en el paso siguiente la primera capa produce NaN con cualquier entrada. Si buscas el origen en el paso $t + 1$, o en cualquiera posterior, siempre encontrarás la primera capa. Hay que capturar el paso exacto en que aparece el primer valor no finito: guardar ese lote y el estado del modelo y del optimizador antes de dar el paso, lo que la lección 21 llama <Ref to="m00.exact-resumption">reanudación exacta</Ref>.
+3. **Un forward limpio no garantiza un backward limpio.** Con `torch.where(h > 0, torch.sqrt(h), 0)`, el forward es impecable: la rama con la raíz de los negativos se calcula (y es NaN), pero `where` la descarta. En el backward, `where` manda gradiente 0 a esa rama, y la derivada de la raíz lo multiplica por $1/(2\sqrt{h})$, que es NaN: $0 \cdot \text{NaN} = \text{NaN}$. La pérdida del paso $t$ es finita y los pesos del paso $t + 1$ no.
+
+La caza con sondas responde a la pregunta práctica de cuánto cuesta encontrar el origen. Si cada comprobación exige volver a ejecutar hasta el fallo, lo óptimo es la bisección: sondear el punto medio de las candidatas y quedarse con la mitad que contiene el origen. Con 25 posiciones bastan 5 sondas. Pero con hooks puedes sondear **todas** las posiciones en una sola ejecución, y entonces el coste está en reproducir el fallo, no en el número de sondas. La bisección vuelve a ser imprescindible cuando cada prueba es cara y no se puede paralelizar: una versión del código, un subconjunto de la configuración, un tramo de los datos. Lo veremos al final de la lección.
+
+### np.errstate: que el primer NaN sea una excepción
+
+En NumPy, el primer valor no finito puede convertirse en una excepción. `np.errstate` controla qué hace NumPy ante cada clase de evento de coma flotante (`divide`, `over`, `under`, `invalid`): ignorarlo, avisar o lanzar `FloatingPointError` en la operación exacta que lo produce. El subdesbordamiento casi siempre es inofensivo y se deja en `ignore`.
+
+```python run runtime=local title="np.errstate convierte el primer NaN en una excepción"
+import numpy as np
+import traceback
+
+rng = np.random.default_rng(0)
+
+def capa_norm(h):
+    mu = h.mean(axis=1, keepdims=True)
+    var = h.var(axis=1, keepdims=True)
+    return (h - mu) / np.sqrt(var)            # sin epsilon
+
+def softmax(z):
+    e = np.exp(z - z.max(axis=1, keepdims=True))
+    return e / e.sum(axis=1, keepdims=True)
+
+def forward(X, W1, W2, y):
+    h = np.maximum(capa_norm(X @ W1), 0.0)
+    p = softmax(h @ W2)
+    return -np.log(p[np.arange(len(y)), y]).mean()
+
+X = rng.normal(size=(8, 5)).astype(np.float32)
+X[5] = 0.0                                     # una fila de relleno
+W1 = rng.normal(size=(5, 16)).astype(np.float32)
+W2 = rng.normal(size=(16, 4)).astype(np.float32)
+y = rng.integers(0, 4, size=8)
+
+with np.errstate(all="ignore"):
+    print("pérdida:", forward(X, W1, W2, y))  # nan, sin pista de dónde
+
+with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
+    try:
+        forward(X, W1, W2, y)
+    except FloatingPointError as e:
+        marco = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"FloatingPointError: {e}")
+        print(f"  en {marco.name}(), línea {marco.lineno}")
+```
+
+La excepción apunta a la división de `capa_norm`: la fila de relleno, multiplicada por $\mat{W}_1$, da un vector de ceros, su varianza es 0 y la normalización calcula $0/0$. Con una traza, el resto es `%debug` y `u`. Esta celda se ejecuta en el laboratorio local porque en el navegador no funciona: NumPy está compilado a WebAssembly, que no expone los indicadores de excepción de coma flotante del procesador, y `np.errstate` no tiene manera de saber que algo ha ido mal.
+
+### torch.autograd.detect_anomaly
+
+PyTorch no tiene un equivalente de `errstate` para el forward. Lo que ofrece es `torch.autograd.detect_anomaly()` (o `set_detect_anomaly(True)`), que hace dos cosas: durante el forward, guarda la pila de Python de cada operación que crea un nodo del grafo; durante el backward, comprueba la salida de cada función de backward y, si contiene NaN, lanza un error con el nombre de la función y la pila del forward que la creó.
+
+```python run runtime=local title="detect_anomaly: qué ve y cuánto cuesta"
+import time, warnings
+import torch
+
+def where_con_raiz():
+    x = torch.tensor([-1.0, 4.0], requires_grad=True)
+    return torch.where(x > 0, torch.sqrt(x), torch.zeros_like(x)).sum()
+
+def log_de_softmax_nulo():
+    z = torch.tensor([[0.0, 110.0]], requires_grad=True)
+    p = torch.softmax(z, dim=-1)                  # p[0, 0] = exp(-110) = 0 en float32
+    return -torch.log(p)[0, 0]
+
+def log_de_cero():
+    p = torch.tensor([0.0, 1.0], requires_grad=True)
+    return -torch.log(p).sum()
+
+for f in (where_con_raiz, log_de_softmax_nulo, log_de_cero):
+    with warnings.catch_warnings(record=True) as avisos, torch.autograd.detect_anomaly():
+        warnings.simplefilter("always")
+        try:
+            loss = f()
+            loss.backward()
+            print(f"{f.__name__:20s} pérdida = {loss.item()}: backward sin error")
+        except RuntimeError as e:
+            print(f"{f.__name__:20s} RuntimeError: {str(e).splitlines()[0]}")
+            # detect_anomaly emite como aviso la pila del forward de la operación culpable
+            pila = [str(a.message) for a in avisos if "Traceback of forward" in str(a.message)]
+            lineas = pila[-1].splitlines()
+            k = max(i for i, l in enumerate(lineas) if l.strip().startswith("File "))
+            print(" " * 21 + "su forward:", lineas[k].strip().split(", ", 1)[1])
+
+def coste(dev, anomalia, n=30):
+    torch.manual_seed(0)
+    capas = [torch.nn.Sequential(torch.nn.Linear(512, 512), torch.nn.ReLU()) for _ in range(8)]
+    m = torch.nn.Sequential(*capas, torch.nn.Linear(512, 10)).to(dev)
+    opt = torch.optim.SGD(m.parameters(), lr=1e-3)
+    X = torch.randn(256, 512, device=dev)
+    Y = torch.randint(0, 10, (256,), device=dev)
+    def paso():
+        opt.zero_grad()
+        torch.nn.functional.cross_entropy(m(X), Y).backward()
+        opt.step()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with torch.autograd.set_detect_anomaly(anomalia):
+            for _ in range(5):
+                paso()
+            if dev == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            for _ in range(n):
+                paso()
+            if dev == "cuda":
+                torch.cuda.synchronize()
+    return (time.perf_counter() - t0) / n * 1e3
+
+print()
+for dev in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+    a, b = coste(dev, False), coste(dev, True)
+    print(f"{dev:4s}: paso normal {a:6.2f} ms, con detect_anomaly {b:6.2f} ms ({b / a:.1f}×)")
+```
+
+La salida enseña sus tres límites. Primero, **solo mira el backward y solo busca NaN**: el `log_de_cero` produce una pérdida $+\infty$ y un gradiente $-\infty$, y `detect_anomaly` no dice nada. Segundo, **nombra la primera función del backward que fabrica un NaN, que no tiene por qué ser el origen**: en el softmax nulo, el NaN nace en `SoftmaxBackward0` al multiplicar $0 \cdot \infty$, pero el problema está en el logaritmo, que debería ser un `log_softmax`. Tercero, **es caro**: multiplica el tiempo del paso por varias veces en la CPU y por diez o más en la GPU, porque guarda una pila de Python por operación y sincroniza en cada comprobación. Es una herramienta para el caso reducido, nunca para dejarla activada en un entrenamiento normal.
+
+### Hooks que comprueban isfinite capa a capa
+
+La herramienta más flexible es la que construyes con <Ref to="m00.module-hooks">hooks</Ref>: un hook de forward en cada módulo que compruebe `torch.isfinite` en su salida, un hook de backward que compruebe los gradientes respecto a sus entradas y un hook en cada parámetro para su gradiente. Al primer fallo, registra el módulo, la fase, las estadísticas de entrada y salida y la línea de tu código desde la que se llamó al módulo. Es el primer laboratorio de la lección.
+
+```python run runtime=local title="Laboratorio: un detector de anomalías propio con hooks"
+import os, time, traceback, warnings
+from collections import OrderedDict
+import torch
+import torch.nn as nn
+
+warnings.filterwarnings("ignore", message="Full backward hook is firing")
+_TORCH = os.path.dirname(torch.__file__)          # para quitar de la pila los marcos internos
+
+def _tensores(obj):
+    if torch.is_tensor(obj):
+        return [obj] if obj.is_floating_point() else []
+    if isinstance(obj, (tuple, list)):
+        return [t for o in obj for t in _tensores(o)]
+    return []
+
+def _resumen(ts):
+    out = []
+    for t in ts:
+        t = t.detach()
+        fin = t[torch.isfinite(t)]
+        out.append(dict(forma=tuple(t.shape), nan=int(torch.isnan(t).sum()), inf=int(torch.isinf(t).sum()),
+                        min=round(fin.min().item(), 3) if fin.numel() else None,
+                        max=round(fin.max().item(), 3) if fin.numel() else None))
+    return out
+
+class DetectorNoFinitos:
+    """Hooks que registran el primer valor no finito: módulo, fase, estadísticas y pila del forward."""
+
+    def __init__(self, modelo, pilas=True):
+        self.informe, self.pilas, self._pila_fwd, self._h = None, pilas, {}, []
+        for nombre, m in modelo.named_modules():
+            if nombre:                                   # la raíz repetiría lo que dicen sus hijos
+                self._h.append(m.register_forward_hook(self._fwd(nombre)))
+                self._h.append(m.register_full_backward_hook(self._bwd(nombre)))
+        for nombre, p in modelo.named_parameters():
+            self._h.append(p.register_hook(self._grad_param(nombre)))
+
+    def _fallo(self, **info):
+        if self.informe is None:                         # solo el primero: el resto es contagio
+            self.informe = info
+
+    def _fwd(self, nombre):
+        def hook(mod, args, out):
+            if self.pilas:                               # dónde se llamó a este módulo en el forward
+                pila = traceback.extract_stack(limit=12)[:-1]  # sin este hook
+                self._pila_fwd[nombre] = [f for f in pila if not f.filename.startswith(_TORCH)]
+            outs = _tensores(out)
+            if self.informe is None and not all(bool(torch.isfinite(t).all()) for t in outs):
+                self._fallo(modulo=nombre, fase="forward", entrada=_resumen(_tensores(args)),
+                            salida=_resumen(outs), pila=self._pila_fwd.get(nombre))
+        return hook
+
+    def _bwd(self, nombre):
+        def hook(mod, grad_input, grad_output):
+            gi = _tensores([g for g in grad_input if g is not None])
+            if self.informe is None and not all(bool(torch.isfinite(t).all()) for t in gi):
+                self._fallo(modulo=nombre, fase="backward",
+                            entrada=_resumen(_tensores([g for g in grad_output if g is not None])),
+                            salida=_resumen(gi), pila=self._pila_fwd.get(nombre))
+        return hook
+
+    def _grad_param(self, nombre):
+        def hook(g):
+            if self.informe is None and not bool(torch.isfinite(g).all()):
+                self._fallo(modulo=nombre, fase="gradiente de parámetro", entrada=[], salida=_resumen([g]), pila=None)
+        return hook
+
+    def quitar(self):
+        for h in self._h:
+            h.remove()
+
+# tres fallos de la figura del NaN, escritos como módulos
+class LNSinEps(nn.Module):
+    def forward(self, h):
+        mu = h.mean(-1, keepdim=True)
+        var = h.var(-1, keepdim=True, unbiased=False)
+        return (h - mu) / var.sqrt()                     # 0/0 si la fila es constante
+
+class RaizPositiva(nn.Module):
+    def forward(self, h):
+        return torch.where(h > 0, h.sqrt(), torch.zeros_like(h))
+
+class LogProbs(nn.Module):
+    def forward(self, z):
+        return torch.log(torch.softmax(z, dim=-1))      # -inf si una probabilidad se anula
+
+def red(act):
+    torch.manual_seed(0)
+    return nn.Sequential(OrderedDict(lin1=nn.Linear(8, 16), ln=LNSinEps(), act=act,
+                                     lin2=nn.Linear(16, 4), logp=LogProbs()))
+
+def casos():
+    x = torch.randn(6, 8)
+    y = torch.randint(0, 4, (6,))
+    m = red(nn.ReLU())
+    x[2] = 0.0                                       # una fila de relleno...
+    m.lin1.bias.data[:] = 0.0                        # ...sale de lin1 como un vector constante
+    yield "varianza nula", m, x, y
+    m = red(nn.ReLU())
+    m.lin2.weight.data *= 300.0                      # logits a cientos de unidades de distancia
+    yield "probabilidad nula", m, x, y
+    yield "raíz en where", red(RaizPositiva()), x, y
+
+for nombre, m, x, y in casos():
+    det = DetectorNoFinitos(m)
+    loss = nn.functional.nll_loss(m(x), y)
+    loss.backward()
+    det.quitar()
+    r = det.informe
+    print(f"{nombre}: pérdida = {loss.item():.4g}")
+    print(f"  detector:       {r['fase']} de '{r['modulo']}'")
+    print(f"                  entrada {r['entrada'][:1]}")
+    print(f"                  salida  {r['salida'][:1]}")
+    if r["pila"]:
+        f = r["pila"][-1]
+        print(f"                  llamado desde la línea {f.lineno}, en {f.name}()")
+    m.zero_grad(set_to_none=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with torch.autograd.detect_anomaly():
+            try:
+                nn.functional.nll_loss(m(x), y).backward()
+                print("  detect_anomaly: no dice nada")
+            except RuntimeError as e:
+                print("  detect_anomaly:", str(e).split("'")[1])
+
+# coste: hooks en todos los módulos del MLP de 8 capas de 512 frente a detect_anomaly
+def coste(dev, modo, n=30):
+    torch.manual_seed(0)
+    capas = [nn.Sequential(nn.Linear(512, 512), nn.ReLU()) for _ in range(8)]
+    m = nn.Sequential(*capas, nn.Linear(512, 10)).to(dev)
+    opt = torch.optim.SGD(m.parameters(), lr=1e-3)
+    X = torch.randn(256, 512, device=dev)
+    Y = torch.randint(0, 10, (256,), device=dev)
+    det = DetectorNoFinitos(m, pilas=False) if modo == "hooks" else None
+    def paso():
+        opt.zero_grad()
+        nn.functional.cross_entropy(m(X), Y).backward()
+        opt.step()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with torch.autograd.set_detect_anomaly(modo == "anomaly"):
+            for _ in range(5):
+                paso()
+            if dev == "cuda":
+                torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            for _ in range(n):
+                paso()
+            if dev == "cuda":
+                torch.cuda.synchronize()
+    if det:
+        det.quitar()
+    return (time.perf_counter() - t0) / n * 1e3
+
+print()
+for dev in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+    t = {modo: coste(dev, modo) for modo in ("nada", "hooks", "anomaly")}
+    print(f"{dev:4s}: sin nada {t['nada']:6.2f} ms | hooks {t['hooks']:6.2f} ms ({t['hooks'] / t['nada']:.1f}×)"
+          f" | detect_anomaly {t['anomaly']:6.2f} ms ({t['anomaly'] / t['nada']:.1f}×)")
+```
+
+En precisión gana el detector propio en los dos primeros casos. Con la varianza nula, señala el forward de `ln` y enseña la entrada (finita) y la salida (16 NaN, una fila entera); `detect_anomaly` culpa a `LogBackward0`, tres módulos más allá, porque es la primera función del backward que multiplica por un valor NaN. Con la probabilidad nula, el detector ve los $-\infty$ en el forward de `logp`, y `detect_anomaly` también señala `LogBackward0`, pero por una razón indirecta: con logits a cientos de unidades se anulan también probabilidades de clases que no son la etiqueta, y ahí el backward del log multiplica un gradiente 0 por $1/0$. Si la única probabilidad nula fuera la de la etiqueta, el log daría un gradiente $-\infty$, que no es NaN, y el primer NaN aparecería en `SoftmaxBackward0`, como en la celda anterior. En la raíz dentro de `where`, que nace en el backward, los dos coinciden. En coste, los dos multiplican el tiempo del paso por varias veces: el detector, porque cada `bool(torch.isfinite(t).all())` copia un booleano a la CPU y sincroniza con la GPU en cada módulo. Una versión de producción acumularía las banderas en la GPU y las comprobaría una vez por paso.
+
+Dos limitaciones de los hooks de módulo. Solo ven las fronteras de los módulos: un `torch.log` dentro de un `forward` es invisible, y el detector culpa al módulo que lo contiene (aquí `logp`). Y los hooks de backward completos no admiten módulos que modifiquen su entrada en el sitio, como `nn.ReLU(inplace=True)`: PyTorch lanza un error, y hay que desactivar el `inplace` mientras se depura.
+
+### Anomalías en precisión mixta
+
+Con <Ref to="m00.amp-autocast-usage">autocast y GradScaler</Ref> en float16, los no finitos tienen dos orígenes que conviene distinguir. Unos son **esperados**: `GradScaler` multiplica la pérdida por un factor que empieza en $2^{16} = 65536$; si algún gradiente escalado desborda, `scaler.step` se salta el paso y `scaler.update` divide el factor por 2; cada 2000 pasos seguidos sin desbordamientos lo duplica. Ver gradientes Inf en los primeros pasos, o uno de vez en cuando, es el mecanismo funcionando. Un detector debe mirar los gradientes después de `scaler.unscale_(opt)` y registrar los pasos saltados, no lanzar un error por ellos. Los otros son **reales**: activaciones del forward que superan 65504, como unos logits de atención grandes o una entrada sin normalizar. La señal de alarma es un factor de escala que cae sin parar paso tras paso, o pasos saltados en racha: ya no es el gradiente escalado el que desborda, sino el forward. En bfloat16, con el mismo rango de exponentes que float32, el desbordamiento es raro, y los problemas son de precisión: 8 bits de mantisa, entre dos y tres dígitos decimales, que bastan para que una varianza calculada como $\E[x^2] - \E[x]^2$ salga negativa y su raíz, NaN.
+
+## Comprobaciones de cordura
+
+La mayoría de los bugs de un pipeline de entrenamiento se pueden detectar en segundos, antes de entrenar de verdad, con pruebas cuyo resultado correcto se conoce de antemano.
+
+<Definition title="Comprobaciones de cordura de un entrenamiento">
+Las <Concept id="m00.training-sanity-checks">comprobaciones de cordura de un entrenamiento</Concept> son pruebas rápidas, con resultado esperado conocido, que verifican que el pipeline es correcto antes de ajustar nada: la pérdida inicial es la que corresponde a la inicialización, el modelo es capaz de memorizar un lote, su salida depende de la entrada y no mezcla ejemplos del lote, y los datos que le llegan son los que crees.
+</Definition>
+
+### La pérdida inicial
+
+La primera comprobación cuesta un forward. Si los logits iniciales son pequeños, el softmax es casi uniforme y la entropía cruzada (la <Ref to="m07.cross-entropy">entropía cruzada</Ref> entre la etiqueta y la predicción) vale $-\log(1/K) = \log K$. Para $K = 10$, $2.30$; para $K = 1000$, $6.91$. Esto se puede precisar.
+
+<Theorem title="Pérdida inicial con logits pequeños">
+Sean los logits $z_1, \dots, z_K$ independientes con distribución $\Normal(0, \sigma^2)$ e independientes de la etiqueta $y$, y sea $\ell = \log\sum_k e^{z_k} - z_y$ la entropía cruzada. Entonces $\E[\ell] \ge \log K$ y
+
+$$
+\E[\ell] = \log K + \frac{K - 1}{2K}\,\sigma^2 + \bigO(\sigma^4).
+$$
+</Theorem>
+
+<Proof>
+Escribe $\bar z = \frac{1}{K}\sum_k z_k$ y $u_k = z_k - \bar z$, de modo que $\sum_k u_k = 0$. Entonces
+
+$$
+\ell = \log K + \bar z + \log\Big(\frac{1}{K}\sum_k e^{u_k}\Big) - z_y.
+$$
+
+La cota sale de Jensen: el logaritmo de una media de exponenciales es al menos la media de los exponentes, $\log\big(\frac{1}{K}\sum_k e^{u_k}\big) \ge \frac{1}{K}\sum_k u_k = 0$, y $\E[\bar z - z_y] = 0$ porque todos los $z_k$ tienen media 0 y $y$ es independiente de ellos. Para el desarrollo, $\frac{1}{K}\sum_k e^{u_k} = 1 + \frac{1}{2K}\sum_k u_k^2 + \frac{1}{6K}\sum_k u_k^3 + \cdots$, porque el término lineal se anula, y $\log(1 + a) = a + \bigO(a^2)$. El término cúbico tiene esperanza nula por simetría de la normal, y los siguientes son de orden $\sigma^4$. Queda $\E[\ell] = \log K + \frac{1}{2K}\E\big[\sum_k u_k^2\big] + \bigO(\sigma^4)$, y la suma de cuadrados respecto a la media muestral de $K$ normales tiene esperanza $(K - 1)\sigma^2$.
+</Proof>
+
+La lectura práctica: la pérdida inicial **mide la escala de los logits**. Si sale cerca de $\log K$, la inicialización es razonable. Si sale muy por encima, los logits iniciales son grandes, por una entrada sin normalizar o una última capa mal escalada, y el entrenamiento gastará sus primeros pasos en deshacerlo: es la curva en palo de hockey de Karpathy, y la razón de inicializar con cuidado la <Ref to="m15.output-layer-initialization">capa de salida</Ref>. Una inicialización concreta se desvía de la esperanza en un término de orden $\sigma$, porque $\bar z - z_y$ no es exactamente 0 en una red concreta, pero con $\sigma \approx 0.1$ eso son unas centésimas.
+
+¿Y adónde debería bajar la pérdida en los primeros pasos? Un modelo que aún no ha aprendido nada de la entrada puede, al menos, aprender la frecuencia de cada clase con el sesgo de la última capa.
+
+<Theorem title="El mejor predictor constante">
+Sea $\hat p$ la distribución empírica de las etiquetas de un conjunto de datos y $q$ cualquier distribución sobre las $K$ clases. La pérdida media de predecir siempre $q$ es
+
+$$
+\frac{1}{n}\sum_{i=1}^n -\log q_{y_i} = \Ent(\hat p) + \KL(\hat p \,\|\, q) \ \ge\ \Ent(\hat p),
+$$
+
+con igualdad si y solo si $q = \hat p$. En particular, la predicción uniforme da $\log K = \Ent(\hat p) + \KL(\hat p \,\|\, \text{uniforme})$.
+</Theorem>
+
+<Proof>
+Agrupando los ejemplos por clase, $\frac{1}{n}\sum_i -\log q_{y_i} = -\sum_k \hat p_k \log q_k = -\sum_k \hat p_k \log \hat p_k + \sum_k \hat p_k \log(\hat p_k/q_k)$. El primer sumando es la <Ref to="m07.shannon-entropy">entropía</Ref> $\Ent(\hat p)$ y el segundo es la <Ref to="m07.kl-divergence">divergencia KL</Ref>, que es no negativa y nula solo si $q = \hat p$ por la <Ref to="m07.gibbs-inequality">desigualdad de Gibbs</Ref>. Con $q_k = 1/K$, el lado izquierdo vale $\log K$.
+</Proof>
+
+Con eso hay dos líneas de referencia para leer cualquier curva de entrenamiento de clasificación. **Quedarse en $\log K$** es no aprender nada, ni siquiera el sesgo: los pesos no se actualizan. **Quedarse en $\Ent(Y)$** es aprender solo las frecuencias de las clases: la salida no depende de la entrada. Cuando las clases están equilibradas las dos líneas coinciden, y la segunda comprobación pierde su poder de diagnóstico; con clases desequilibradas, como en los ejemplos de la lección, $\log 10 = 2.30$ y $\Ent(Y) = 2.00$ son dos mesetas distintas con causas distintas.
+
+### Sobreajustar un lote
+
+La segunda comprobación es la más útil: tomar un lote pequeño, de 8 a 32 ejemplos, y entrenar solo con él hasta que la pérdida sea prácticamente 0. Una red con capacidad razonable memoriza 32 ejemplos con cualquier etiqueta, así que si no lo consigue hay un bug en el modelo, la pérdida o el optimizador: gradientes que no llegan, parámetros que no se actualizan, una pérdida con un suelo artificial. Se hace en modo `eval` (sin dropout, que impide memorizar del todo) y con un learning rate generoso.
+
+Lo que **no** detecta es igual de importante. Unas etiquetas desalineadas con sus entradas también se memorizan, porque memorizar no necesita que la relación tenga sentido. Superar esta comprobación dice que el modelo **puede** aprender; no dice que los datos le enseñen lo que crees.
+
+### Entrada a cero, independencia entre ejemplos y mirar los datos
+
+Tres comprobaciones más cubren lo que la anterior deja fuera.
+
+- **Entrada a cero.** Entrena el mismo número de pasos con la entrada real y con la entrada sustituida por ceros. Con ceros, el modelo solo puede aprender las frecuencias de las clases y la pérdida de validación debe quedarse en $\Ent(Y)$. Si con la entrada real sale lo mismo, el modelo no está usando la entrada.
+- **Independencia entre ejemplos del lote.** Salvo con normalización por lotes en modo `train`, la salida del ejemplo $i$ no debe depender de la entrada del ejemplo $j$. Se comprueba con un gradiente: haz backward de la salida del ejemplo 0 y mira el gradiente respecto a toda la entrada; debe ser exactamente cero en las filas de los demás ejemplos. Detecta el bug más traicionero de las formas: un `view` que reinterpreta la memoria cruzando la dimensión del lote (la <Ref to="m00.tensor-view-semantics">semántica de las vistas</Ref> de la lección 12), que no cambia ninguna forma y por tanto no da ningún error.
+- **Mirar los datos justo antes del modelo.** No los del disco: los que salen del DataLoader, después de todas las transformaciones, en la línea anterior a `model(x)`. Media y desviación típica de cada característica, histograma de clases de varios lotes, unos ejemplos decodificados (una imagen dibujada, un texto detokenizado) junto a su etiqueta. Es la comprobación que detecta etiquetas desalineadas, normalizaciones duplicadas y aumentaciones que destruyen la señal.
+
+```python run runtime=local title="Las comprobaciones de cordura, sobre un modelo real"
+import math
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+K, D = 10, 20
+PRIOR = np.array([0.3, 0.2, 0.12, 0.1, 0.08, 0.06, 0.05, 0.04, 0.03, 0.02])
+
+def datos(seed=0, n_tr=3000, n_va=1000):
+    """Los datos de la consulta de síntomas: 10 gaussianas en R^20 con probabilidades desiguales."""
+    g = np.random.default_rng(seed)
+    medias = g.normal(0, 1.0, (K, D))
+    def muestra(n):
+        y = g.choice(K, n, p=PRIOR)
+        return (medias[y] + g.normal(0, 1.6, (n, D))).astype(np.float32), y
+    (xtr, ytr), (xva, yva) = muestra(n_tr), muestra(n_va)
+    mu, sd = xtr.mean(0), xtr.std(0)
+    return [torch.tensor(a) for a in ((xtr - mu) / sd, ytr, (xva - mu) / sd, yva)]
+
+Xtr, Ytr, Xva, Yva = datos()
+H = -(PRIOR * np.log(PRIOR)).sum()
+
+def mlp(p=0.3):
+    return nn.Sequential(nn.Linear(D, 256), nn.ReLU(), nn.Dropout(p),
+                         nn.Linear(256, 256), nn.ReLU(), nn.Dropout(p), nn.Linear(256, K))
+
+torch.manual_seed(1)
+modelo = mlp()
+
+# 1) pérdida inicial
+modelo.eval()
+with torch.no_grad():
+    z = modelo(Xtr)
+    l0 = F.cross_entropy(z, Ytr).item()
+print(f"pérdida inicial {l0:.3f}   log K = {math.log(K):.3f}   H(Y) = {H:.3f}   std de los logits = {z.std():.3f}")
+
+# 2) sobreajustar un lote
+def sobreajustar(modelo, x, y, pasos=300, lr=1e-3):
+    opt = torch.optim.Adam(modelo.parameters(), lr=lr)
+    modelo.eval()                                   # sin dropout: queremos ver si PUEDE memorizar
+    for _ in range(pasos):
+        opt.zero_grad()
+        loss = F.cross_entropy(modelo(x), y)
+        loss.backward()
+        opt.step()
+    return loss.item()
+
+torch.manual_seed(1)
+print(f"sobreajustar 32 ejemplos: pérdida final {sobreajustar(mlp(), Xtr[:32], Ytr[:32]):.2e}")
+torch.manual_seed(1)
+print(f"  ...con etiquetas al azar: {sobreajustar(mlp(), Xtr[:32], torch.randint(0, K, (32,))):.2e}")
+
+# 3) entrada a cero frente a entrada real
+def entrenar(x, y, xv, pasos=400, B=60):
+    torch.manual_seed(1)
+    m = mlp()
+    opt = torch.optim.Adam(m.parameters(), lr=1e-3)
+    g = torch.Generator().manual_seed(0)
+    for _ in range(pasos):
+        i = torch.randint(0, len(x), (B,), generator=g)
+        opt.zero_grad()
+        F.cross_entropy(m(x[i]), y[i]).backward()
+        opt.step()
+    m.eval()
+    with torch.no_grad():
+        return F.cross_entropy(m(xv), Yva).item()
+
+print(f"validación con la entrada real {entrenar(Xtr, Ytr, Xva):.3f}, "
+      f"con la entrada a cero {entrenar(torch.zeros_like(Xtr), Ytr, torch.zeros_like(Xva)):.3f}")
+
+# 4) independencia entre ejemplos del lote
+def fuga_entre_ejemplos(modelo, x, i=0):
+    """Máximo de |d salida_i / d x_j| para j != i. Debe ser 0 si el modelo trata cada ejemplo por separado."""
+    modelo.eval()                                   # BatchNorm en modo train mezcla ejemplos legítimamente
+    x = x.clone().requires_grad_(True)
+    modelo(x)[i].sum().backward()
+    g = x.grad.abs().flatten(1).sum(1)
+    g[i] = 0
+    return g.max().item()
+
+class Grupos(nn.Module):
+    """Procesa las 20 características como 2 grupos de 10 con una capa compartida."""
+    def __init__(self, bug=False):
+        super().__init__()
+        self.bug, self.grupo, self.cabeza = bug, nn.Linear(10, 32), nn.Linear(64, K)
+    def forward(self, x):
+        B = x.shape[0]
+        g = x.view(2, B, 10).transpose(0, 1) if self.bug else x.view(B, 2, 10)
+        return self.cabeza(torch.relu(self.grupo(g)).reshape(B, 64))
+
+torch.manual_seed(0)
+print(f"fuga entre ejemplos: MLP {fuga_entre_ejemplos(mlp(), Xtr[:8]):.1e}, "
+      f"Grupos {fuga_entre_ejemplos(Grupos(), Xtr[:8]):.1e}, Grupos con el bug {fuga_entre_ejemplos(Grupos(bug=True), Xtr[:8]):.1e}")
+```
+
+Los números confirman la teoría: pérdida inicial $2.35$ frente a $\log 10 = 2.30$, con logits de desviación típica $0.11$; 32 ejemplos memorizados hasta una pérdida por debajo de $10^{-3}$, **también con etiquetas al azar**; con la entrada a cero la validación se queda en $2.005$, prácticamente $\Ent(Y) = 2.001$, frente a $0.57$ con la entrada real. Y el modelo por grupos con `x.view(2, B, 10)` tiene exactamente las mismas formas que el correcto, pero la salida del ejemplo 0 depende de los demás: `view` no permuta datos, reinterpreta la memoria, y la primera mitad del búfer de 8 ejemplos contiene las características de los ejemplos 0 a 3, no el primer grupo de cada ejemplo.
+
+## Bugs silenciosos típicos
+
+Cada uno de estos bugs produce un entrenamiento que funciona. Conviene conocer su firma cuantitativa, porque es lo que permite reconocerlos en una curva.
+
+**Broadcasting en la pérdida.** Con `pred` de forma $(B, 1)$ e `y` de forma $(B,)$, `((pred - y) ** 2).mean()` calcula una matriz $B \times B$ por las <Ref to="m00.broadcasting-rules">reglas de broadcasting</Ref>, sin error. Lo que se minimiza entonces es
+
+$$
+\frac{1}{B^2}\sum_{i,j}(f_i - y_j)^2 = \frac{1}{B}\sum_i (f_i - \bar y)^2 + \frac{1}{B}\sum_j (y_j - \bar y)^2,
+$$
+
+porque al promediar $(f_i - \bar y + \bar y - y_j)^2$ sobre $j$ el término cruzado se anula. La pérdida no depende de qué etiqueta tiene cada ejemplo: empuja todas las predicciones hacia la media del lote, $f_i = \bar y$, y su mínimo es la varianza de $\vb{y}$. El modelo aprende a predecir una constante y la pérdida baja hasta un valor razonable. El equivalente en clasificación es indexar con `logp[:, y]` en lugar de `logp[torch.arange(B), y]`: cada ejemplo se entrena contra todas las etiquetas del lote, y la pérdida se estanca en $\Ent(Y)$.
+
+**Softmax aplicado dos veces.** `F.cross_entropy` espera logits y aplica `log_softmax` dentro. Si recibe probabilidades $\vb{p} = \softmax(\vb{z})$, calcula $\log\sum_k e^{p_k} - p_y$, y como $\vb{p}$ está en el símplex esa cantidad tiene un suelo: su derivada respecto a $p_y$ es $\softmax(\vb{p})_y - 1 < 0$ y respecto a cualquier otro $p_k$ es positiva, así que pasar masa de cualquier clase a $y$ siempre la reduce, y el mínimo está en $p_y = 1$:
+
+$$
+\min_{\vb{p}}\ \Big(\log\sum_k e^{p_k} - p_y\Big) = \log(e + K - 1) - 1.
+$$
+
+Para $K = 10$, $1.46$: la pérdida no puede bajar de ahí aunque el modelo acierte siempre, y como el softmax exterior apenas cambia al mover $\vb{p}$, los gradientes son diminutos.
+
+**Un view que mezcla ejemplos.** El de la celda anterior. Sus formas son correctas, así que solo lo detectan la comprobación de independencia o un test contra una implementación de referencia.
+
+**eval olvidado.** Validar sin `model.eval()` deja el dropout activo y la normalización por lotes usando, y actualizando, estadísticas del lote de validación. La validación sale ruidosa y peor, y no es determinista: evaluar dos veces seguidas da números distintos. Olvidar el `model.train()` al volver es el bug simétrico, y entrena sin dropout.
+
+**Etiquetas desalineadas.** Barajar por separado $\mat{X}$ e $\vb{y}$, ordenar los ficheros y las etiquetas con criterios distintos o un desplazamiento de uno al leer. El modelo solo puede memorizar: el entrenamiento baja despacio por debajo de $\Ent(Y)$ y la validación no baja de $\Ent(Y)$.
+
+El interactivo siguiente reúne ocho curvas **reales**: un MLP entrenado con PyTorch en un problema sintético de 10 clases con probabilidades desiguales, siete veces con un bug plantado distinto y una sin ninguno pero con una curva que lo parece. Para cada una, elige la causa más probable y la prueba que la confirmaría más deprisa.
+
+<Figure title="Consulta de síntomas" interactive caption="Ocho entrenamientos reales del mismo MLP (20 → 256 → 256 → 10, 600 pasos, Adam salvo en el caso 4, dropout 0.3 salvo en el caso 5): siete con un bug plantado distinto y uno sin bug. Las líneas discontinuas son $\log 10 = 2.30$, la pérdida de no aprender nada, y $H(Y) = 2.00$, la de aprender solo la frecuencia de las clases. Diagnostica cada caso, elige la prueba que lo confirmaría y superpón la curva corregida. Fíjate en los valores exactos de las mesetas: dicen más que la forma.">
+  <SymptomClinic client:visible />
+</Figure>
+
+El caso de la validación por debajo del entrenamiento es el más instructivo, porque no es un bug: las dos pérdidas se miden en condiciones distintas (con dropout y promediada sobre los pasos de la época, frente a modo `eval` al final). El primer paso de cualquier diagnóstico es comparar cantidades comparables.
+
+### Laboratorio: diez bugs plantados
+
+El segundo laboratorio lleva la consulta a su forma sistemática. La celda siguiente es un «repositorio» mínimo, con datos, modelo, pérdida, bucle y evaluación, en el que se puede activar cualquiera de diez bugs silenciosos. Debajo hay una batería de nueve comprobaciones, cada una de pocas líneas y unos segundos de ejecución. La tabla final dice qué comprobaciones fallan con cada bug: el objetivo es que cada bug tenga al menos una, y que el repositorio sano las pase todas.
+
+```python run runtime=local title="Laboratorio: diez bugs plantados y la batería que los detecta"
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+# Un «repositorio» mínimo: datos, modelo, pérdida, bucle y evaluación. Cada bug se activa por su nombre.
+# Usa datos(), K y D de la celda anterior.
+BUGS = {
+    "etiquetas_desalineadas": "y desplazada una posición respecto a x",
+    "softmax_doble": "softmax antes de cross_entropy",
+    "eval_olvidado": "evaluate() sin model.eval()",
+    "broadcasting_perdida": "-logp[:, y].mean() en vez de -logp[arange(B), y].mean()",
+    "scheduler_por_lote": "StepLR pensado por épocas, llamado en cada lote",
+    "aumentacion_en_validacion": "el ruido de aumentación también en validación",
+    "sin_zero_grad": "falta opt.zero_grad()",
+    "sin_barajar": "datos ordenados por clase y sin barajar",
+    "sin_normalizar": "entrada sin estandarizar",
+    "view_mezcla_lote": "x.view(2, B, 10) en vez de x.view(B, 2, 10)",
+}
+
+class Modelo(nn.Module):
+    def __init__(self, mezcla=False):
+        super().__init__()
+        self.mezcla = mezcla
+        self.grupo = nn.Linear(10, 64)
+        self.red = nn.Sequential(nn.ReLU(), nn.Dropout(0.3), nn.Linear(128, 128), nn.ReLU(), nn.Dropout(0.3), nn.Linear(128, K))
+    def forward(self, x):
+        B = x.shape[0]
+        g = x.view(2, B, 10).transpose(0, 1) if self.mezcla else x.view(B, 2, 10)
+        return self.red(self.grupo(g).reshape(B, 128))
+
+class Repo:
+    def __init__(self, bugs=(), seed=0, B=60):
+        self.b, self.B = set(bugs), B
+        X, Y, Xv, Yv = datos()                      # ya estandarizados
+        if "sin_normalizar" in self.b:
+            X, Xv = X * 25 + 40, Xv * 25 + 40
+        if "etiquetas_desalineadas" in self.b:
+            Y = torch.roll(Y, 1)
+        if "sin_barajar" in self.b:
+            o = torch.argsort(Y, stable=True)
+            X, Y = X[o], Y[o]
+        self.X, self.Y, self.Xv, self.Yv = X, Y, Xv, Yv
+        torch.manual_seed(seed)
+        self.model = Modelo(mezcla="view_mezcla_lote" in self.b)
+        self.opt = torch.optim.Adam(self.model.parameters(), lr=1e-3)
+        self.sched = torch.optim.lr_scheduler.StepLR(self.opt, step_size=4, gamma=0.5)
+        self.g = torch.Generator().manual_seed(seed)
+
+    def lotes(self):                                # el DataLoader de una época
+        n = len(self.X)
+        idx = torch.arange(n) if "sin_barajar" in self.b else torch.randperm(n, generator=self.g)
+        for s in range(0, n - self.B + 1, self.B):
+            i = idx[s:s + self.B]
+            yield self.X[i] + 0.05 * torch.randn(self.B, D, generator=self.g), self.Y[i]
+
+    def perdida(self, out, y):
+        if "softmax_doble" in self.b:
+            out = F.softmax(out, dim=-1)
+        if "broadcasting_perdida" in self.b:
+            return -F.log_softmax(out, dim=-1)[:, y].mean()
+        return F.cross_entropy(out, y)
+
+    def paso(self, x, y):
+        self.model.train()
+        if "sin_zero_grad" not in self.b:
+            self.opt.zero_grad()
+        loss = self.perdida(self.model(x), y)
+        loss.backward()
+        self.opt.step()
+        if "scheduler_por_lote" in self.b:
+            self.sched.step()
+        return loss.item()
+
+    def fin_de_epoca(self):
+        if "scheduler_por_lote" not in self.b:
+            self.sched.step()
+
+    def evaluar(self):
+        if "eval_olvidado" not in self.b:
+            self.model.eval()
+        xv = self.Xv
+        if "aumentacion_en_validacion" in self.b:
+            xv = xv + 0.05 * torch.randn(xv.shape)
+        with torch.no_grad():
+            l = self.perdida(self.model(xv), self.Yv).item()
+        self.model.train()
+        return l
+
+# ---------- la batería de comprobaciones: cada una recibe un Repo recién creado ----------
+def perdida_inicial(r):
+    x, y = next(r.lotes())
+    r.model.eval()
+    with torch.no_grad():
+        l = r.perdida(r.model(x), y).item()
+    return abs(l - math.log(K)) < 0.25
+
+def sobreajustar_lote(r):
+    x, y = next(r.lotes())
+    for _ in range(300):
+        r.paso(x[:32], y[:32])
+    r.model.eval()
+    with torch.no_grad():
+        return r.perdida(r.model(x[:32]), y[:32]).item() < 0.05
+
+def entrada_a_cero(r, pasos=150):
+    def val(r, cero):
+        for k, (x, y) in enumerate(r.lotes()):
+            if k == pasos:
+                break
+            r.paso(torch.zeros_like(x) if cero else x, y)
+        if cero:
+            r.Xv = torch.zeros_like(r.Xv)
+        return r.evaluar()
+    return val(r, False) < val(Repo(r.b), True) - 0.3
+
+def independencia_lote(r):
+    x, _ = next(r.lotes())
+    r.model.eval()
+    x = x[:8].clone().requires_grad_(True)
+    r.model(x)[0].sum().backward()
+    return x.grad[1:].abs().max().item() == 0.0
+
+def mirar_lote(r):
+    x, y = next(r.lotes())
+    # centroides de clase estimados en VALIDACIÓN: ¿cuadran las etiquetas del lote de entrenamiento?
+    C = torch.stack([r.Xv[r.Yv == k].mean(0) for k in range(K)])
+    acierto = (torch.cdist(x, C).argmin(1) == y).float().mean().item()
+    return len(y.unique()) >= 5 and abs(x.mean().item()) < 0.5 and 0.5 < x.std().item() < 2 and acierto > 0.4
+
+def evaluacion_determinista(r):
+    return r.evaluar() == r.evaluar()
+
+def lr_constante_en_la_epoca(r):
+    lrs = set()
+    for x, y in r.lotes():
+        r.paso(x, y)
+        lrs.add(r.opt.param_groups[0]["lr"])
+    return len(lrs) == 1
+
+def gradiente_se_vacia(r):
+    x, y = next(r.lotes())
+    for g in r.opt.param_groups:
+        g["lr"] = 0.0                               # pasos que no mueven nada
+    torch.manual_seed(0)                            # la misma máscara de dropout en los dos pasos
+    r.paso(x, y)
+    g1 = r.model.red[-1].weight.grad.clone()
+    torch.manual_seed(0)
+    r.paso(x, y)
+    return torch.allclose(r.model.red[-1].weight.grad, g1)
+
+def perdida_de_prediccion_perfecta(r):
+    _, y = next(r.lotes())
+    return r.perdida(20.0 * F.one_hot(y, K).float(), y).item() < 1e-3
+
+CHECKS = [perdida_inicial, sobreajustar_lote, entrada_a_cero, independencia_lote, mirar_lote,
+          evaluacion_determinista, lr_constante_en_la_epoca, gradiente_se_vacia, perdida_de_prediccion_perfecta]
+
+print(" " * 26 + " ".join(f"{i + 1:>2d}" for i in range(len(CHECKS))))
+for bug in ["(ninguno)"] + list(BUGS):
+    bugs = () if bug == "(ninguno)" else (bug,)
+    fila = ["·" if c(Repo(bugs)) else "✗" for c in CHECKS]
+    print(f"{bug:26s}" + " ".join(f"{f:>2s}" for f in fila))
+print()
+for i, c in enumerate(CHECKS):
+    print(f"{i + 1:2d} = {c.__name__}")
+```
+
+La tabla tiene varias lecciones. Ninguna comprobación detecta todos los bugs, y varias detectan uno solo: `evaluacion_determinista` es la única que ve el `eval` olvidado y la aumentación en validación, y `gradiente_se_vacia` la única que ve la falta de `zero_grad`. Con Adam, ese bug supera incluso el sobreajuste de un lote, porque Adam normaliza el tamaño del paso y la suma acumulada de gradientes sigue apuntando, aproximadamente, en la buena dirección. Las etiquetas desalineadas también superan el sobreajuste, como predijimos, y caen en la entrada a cero y en la inspección del lote. El ejercicio del laboratorio es el recíproco: para cada bug, escribe el test **más pequeño** que lo detecte, como una función `test_*` que puedas dejar en la batería del proyecto con las herramientas de la <Ref to="m00.tolerance-based-assertions">lección de testing numérico</Ref>.
+
+## Instrumentación: ver los síntomas antes que la pérdida
+
+La pérdida es una sola cifra que resume millones de parámetros. Cuando refleja un problema, el problema lleva tiempo ahí. La instrumentación registra lo que pasa dentro, capa a capa.
+
+<Definition title="Instrumentación de gradientes y activaciones">
+La <Concept id="m00.training-instrumentation">instrumentación de gradientes y activaciones</Concept> es el registro periódico, para cada capa $\ell$ con pesos $\mat{W}^{(\ell)}$, de:
+
+- la norma del gradiente $\norm{\nabla_{\mat{W}^{(\ell)}}\Loss}$;
+- el **ratio de actualización frente a peso** $\rho^{(\ell)} = \norm{\Delta\mat{W}^{(\ell)}}/\norm{\mat{W}^{(\ell)}}$, donde $\Delta\mat{W}^{(\ell)}$ es el cambio que produce un paso del optimizador (normas de Frobenius);
+- estadísticas de las activaciones: media, desviación típica, histograma y la fracción de **unidades muertas**, las ReLU cuya salida es 0 para todos los ejemplos del lote.
+</Definition>
+
+Cada lectura tiene una interpretación precisa.
+
+**El ratio de actualización** mide qué fracción de los pesos reescribe cada paso. Para SGD sin momentum, $\Delta\mat{W} = -\eta\,\nabla_{\mat{W}}\Loss$ y $\rho = \eta\norm{\nabla_{\mat{W}}\Loss}/\norm{\mat{W}}$: es el learning rate expresado en unidades de los propios pesos, que es la escala que importa. Las notas de CS231n proponen $10^{-3}$ como referencia: muy por debajo, los pesos apenas se mueven en miles de pasos; muy por encima, cada diez o cien pasos se reescriben enteros y el entrenamiento se vuelve inestable. No es un teorema, sino una escala útil para leer el tablero. Con Adam, el ratio depende sobre todo del lr, porque el optimizador normaliza cada coordenada: en el primer paso, $\hat{\vb{m}} = \vb{g}$ y $\hat{\vb{v}} = \vb{g}^2$, así que $\hat{\vb{m}}/(\sqrt{\hat{\vb{v}}} + \varepsilon)$ es el signo del gradiente salvo por el $\varepsilon$ del denominador, y cada peso con gradiente no despreciable se mueve $\eta$. Para una matriz $d \times d$ con inicialización de He, $\norm{\mat{W}}_F \approx \sqrt{2d}$ y $\norm{\Delta\mat{W}}_F = \eta d$, así que $\rho = \eta\sqrt{d/2}$: con $d = 512$, dieciséis veces el lr.
+
+**Las normas de gradiente por capa** revelan el desvanecimiento y la explosión. En una red sin normalización ni conexiones residuales, la escala de las activaciones y la de los gradientes se multiplican por un factor parecido en cada capa. Si los pesos de una capa ReLU con $n$ entradas tienen varianza $\sigma_w^2$ y la preactivación $z$ es simétrica de media 0, $\E[\relu(z)^2] = \Var(z)/2$ y la varianza de la preactivación siguiente es $n\sigma_w^2\Var(z)/2$. La desviación típica se multiplica por $\sigma_w\sqrt{n/2}$ en cada capa: la <Ref to="m15.he-initialization">inicialización de He</Ref> elige $\sigma_w = \sqrt{2/n}$ para que ese factor sea 1. Con $\sigma_w = 0.01$ y $n = 32$, el factor es $0.04$ y cinco capas reducen la señal un factor $10^{7}$: los <Ref to="m15.vanishing-gradients">gradientes se desvanecen</Ref>. Con $\sigma_w = 1$, el factor es 4 y la salida es mil veces mayor que la entrada.
+
+**Las unidades muertas** son ReLU cuya preactivación es negativa para todos los datos. Su gradiente es 0, así que los pesos que llegan a ellas dejan de recibir señal y no se recuperan: la capa ha perdido esa capacidad para siempre. Un lr demasiado alto las produce en masa, porque un paso grande puede mandar el sesgo de una unidad muy por debajo de cero; también un sesgo inicial negativo. Son el tema de las <Ref to="m15.dead-relu">neuronas ReLU muertas</Ref> en el módulo de redes.
+
+<Figure title="El tablero de instrumentación" interactive caption="Un MLP real (2 → 32 × 5 → 3, ReLU) entrenado en el navegador con SGD con momentum 0.9 sobre la espiral de tres brazos, en lotes de 64. Arriba, la pérdida del lote; en medio, el ratio de actualización frente a peso y la fracción de ReLU muertas de cada capa a lo largo del entrenamiento; abajo, el perfil en profundidad en el paso inspeccionado. Empiezas con lr 0.2: compara el paso del primer aviso del tablero (línea naranja) con el de la última mejora de la pérdida. Después prueba la inicialización diminuta (¿qué dice el perfil de las activaciones?), la enorme y el sesgo negativo, y busca un lr que deje el ratio dentro de la banda.">
+  <InstrumentationDashboard client:visible />
+</Figure>
+
+Con lr 0.2, el ratio pasa de $10^{-2}$ en las primeras decenas de pasos y la fracción de ReLU muertas crece mientras la pérdida todavía baja: el tablero avisa en el paso 0 y la pérdida sigue mejorando hasta el paso 170; después se dispara y acaba cerca de $\log 3$, con casi todas las ReLU de las capas profundas muertas y una exactitud final cercana a la de adivinar al azar, un tercio. Con lr 0.01 todas las lecturas están en su sitio y la exactitud final es del 99 %. Con la inicialización diminuta, el perfil de activaciones del paso 0 cae de cada capa oculta a la siguiente un factor de entre 0.03 y 0.05, el $0.04$ que predice la cuenta de arriba, y la pérdida no se mueve de $\log 3$.
+
+La celda siguiente hace el mismo experimento en PyTorch, con una clase de instrumentación reutilizable. Tres decisiones de diseño la hacen barata: mide cada `cada` pasos y no en todos, guarda las activaciones con hooks en lugar de tocar el modelo, y junta todas las lecturas de un paso en un solo tensor que copia a la CPU una vez, porque cada `.item()` es una <Ref to="m00.cuda-async-execution">sincronización con la GPU</Ref>.
+
+```python run runtime=local title="Instrumentación por capa con hooks, en PyTorch"
+import math
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class Instrumentos:
+    """Normas de gradiente, ratio ‖ΔW‖/‖W‖ y estadísticas de activación por capa, cada `cada` pasos."""
+
+    def __init__(self, modelo, cada=1):
+        self.cada, self.t, self.log = cada, 0, []
+        self.pesos = [(n, p) for n, p in modelo.named_parameters() if p.ndim >= 2]
+        self.act = {}
+        self._h = [m.register_forward_hook(self._hook(n)) for n, m in modelo.named_modules() if isinstance(m, nn.ReLU)]
+
+    def _hook(self, nombre):
+        def hook(mod, args, out):
+            if self.t % self.cada == 0:
+                with torch.no_grad():                  # fracción de unidades a cero en TODO el lote, y desviación típica
+                    self.act[nombre] = ((out > 0).sum(0) == 0).float().mean(), out.std()
+        return hook
+
+    def antes_del_paso(self):                          # llamar tras backward() y antes de opt.step()
+        self._medir = self.t % self.cada == 0
+        if self._medir:
+            self._prev = [p.detach().clone() for _, p in self.pesos]
+            self._g = torch.stack([p.grad.norm() for _, p in self.pesos])
+
+    def despues_del_paso(self, loss):
+        if self._medir:
+            with torch.no_grad():
+                d = torch.stack([(p - q).norm() / q.norm() for (_, p), q in zip(self.pesos, self._prev)])
+                muertas = torch.stack([v[0] for v in self.act.values()])
+                std = torch.stack([v[1] for v in self.act.values()])
+            # una sola copia a la CPU por paso medido: es lo único que sincroniza con la GPU
+            fila = torch.cat([loss.detach().reshape(1), self._g, d, muertas, std]).cpu().numpy()
+            self.log.append((self.t, fila))
+        self.t += 1
+
+    def quitar(self):
+        for h in self._h:
+            h.remove()
+
+def espiral(n=100, K=3, seed=0):
+    g = np.random.default_rng(seed)
+    X, y = [], []
+    for k in range(K):
+        r = np.linspace(0, 1, n)
+        t = k * 4 + np.linspace(0, 4, n) + g.normal(0, 0.2, n)
+        X.append(np.c_[r * np.sin(t), r * np.cos(t)])
+        y += [k] * n
+    return torch.tensor(np.vstack(X), dtype=torch.float32), torch.tensor(y)
+
+def experimento(lr, pasos=400, B=64, seed=2):
+    torch.manual_seed(seed)
+    capas = []
+    for a, b in zip([2, 32, 32, 32, 32], [32] * 5):
+        capas += [nn.Linear(a, b), nn.ReLU()]
+    modelo = nn.Sequential(*capas, nn.Linear(32, 3))
+    for m in modelo:
+        if isinstance(m, nn.Linear):
+            nn.init.kaiming_normal_(m.weight, nonlinearity="relu")
+            nn.init.zeros_(m.bias)
+    opt = torch.optim.SGD(modelo.parameters(), lr=lr, momentum=0.9)
+    X, y = espiral()
+    ins = Instrumentos(modelo)
+    g = torch.Generator().manual_seed(seed)
+    for _ in range(pasos):
+        i = torch.randint(0, len(X), (B,), generator=g)
+        opt.zero_grad()
+        loss = F.cross_entropy(modelo(X[i]), y[i])
+        loss.backward()
+        ins.antes_del_paso()
+        opt.step()
+        ins.despues_del_paso(loss)
+    ins.quitar()
+    with torch.no_grad():
+        acc = (modelo(X).argmax(1) == y).float().mean().item()
+    return np.array([f for _, f in ins.log]), acc
+
+L = 6                                                   # capas con pesos
+for lr in (0.01, 0.2):
+    log, acc = experimento(lr)
+    perdida, gnorm, ratio, muertas = log[:, 0], log[:, 1:1 + L], log[:, 1 + L:1 + 2 * L], log[:, 1 + 2 * L:1 + 2 * L + 5]
+    ema = np.copy(perdida)
+    for t in range(1, len(ema)):
+        ema[t] = 0.9 * ema[t - 1] + 0.1 * perdida[t]
+    malos = np.flatnonzero(~np.isfinite(perdida))
+    nan_en = f", pérdida NaN desde el paso {malos[0]}" if len(malos) else ""
+    print(f"lr = {lr}: exactitud final {acc:.2f}, mejor pérdida suavizada en el paso {np.nanargmin(ema)}{nan_en}")
+    for t in (0, 10, 50, 100, 200, 399):
+        print(f"  paso {t:3d}  pérdida {perdida[t]:.3f}  ratio máx {ratio[t].max():.1e}  "
+              f"‖∇W1‖/‖∇W6‖ {gnorm[t, 0] / gnorm[t, -1]:.1e}  muertas (peor capa) {muertas[t].max():.0%}")
+
+# Adam en su primer paso mueve cada peso exactamente lr (m/√v = signo del gradiente)
+torch.manual_seed(0)
+capa = nn.Linear(512, 512)
+nn.init.kaiming_normal_(capa.weight, nonlinearity="relu")
+opt = torch.optim.Adam(capa.parameters(), lr=1e-3)
+w0 = capa.weight.detach().clone()
+capa(torch.randn(64, 512)).pow(2).mean().backward()
+opt.step()
+print(f"\nAdam, primer paso: ratio {((capa.weight - w0).norm() / w0.norm()).item():.4f}   "
+      f"predicción lr·√(d/2) = {1e-3 * math.sqrt(512 / 2):.4f}")
+```
+
+En PyTorch, con otra semilla y en float32, lr 0.2 acaba peor que en el navegador: la pérdida se vuelve NaN hacia el paso 90. El ratio, en cambio, estaba por encima de $10^{-2}$ desde el paso 0, y la mejor pérdida suavizada se alcanzó en el paso 29. Ese es el valor de instrumentar: el aviso llega decenas de pasos antes que el NaN, y en un entrenamiento de verdad, horas antes. La última línea confirma la cuenta del primer paso de Adam hasta la cuarta cifra decimal.
+
+## Bisección: hasta un caso mínimo reproducible
+
+Cuando las comprobaciones anteriores no bastan, queda el método más general: reducir el problema. Un fallo que aparece a las tres horas, con el modelo completo, todos los datos y una configuración de cuarenta opciones, es casi imposible de depurar. El mismo fallo con un lote, dos capas y una opción se resuelve en minutos.
+
+<Definition title="Bisección sistemática de fallos">
+La <Concept id="m00.bug-bisection">bisección sistemática de fallos</Concept> es la reducción de un problema por mitades, sobre los datos, el código, el modelo o la configuración, comprobando en cada paso que el fallo se conserva, hasta obtener un caso mínimo reproducible: el más pequeño en el que el fallo sigue ocurriendo, de forma determinista y en segundos.
+</Definition>
+
+Los ejes por los que se reduce:
+
+- **Pasos.** Guarda un checkpoint cada $N$ pasos y, al primer valor no finito, el lote y el estado de los generadores aleatorios. Volver a ejecutar desde el último checkpoint reproduce el fallo en $N$ pasos en lugar de en horas, si el entrenamiento es determinista: las <Ref to="m00.seeding-strategy">semillas</Ref> de la lección 20 son un requisito de la bisección.
+- **Datos.** Si el fallo depende de un lote, entrena solo con ese lote; si depende de un ejemplo, busca cuál por mitades.
+- **Modelo.** Quita bloques, reduce la anchura, cambia una capa por la identidad.
+- **Configuración y código.** Entre una configuración que funciona y otra que no hay un conjunto de cambios; entre la versión de ayer y la de hoy, una lista de commits, por la que `git bisect` busca automáticamente (lo verás en la lección 23 como <Ref to="m00.git-bisect">git bisect</Ref>).
+
+Cuando el fallo es monótono a lo largo de una secuencia ordenada (capas en el orden del forward, pasos, commits), la búsqueda es binaria y su coste es óptimo.
+
+<Theorem title="Bisección sobre una secuencia ordenada">
+Sea $\text{malo}: \{0, \dots, n - 1\} \to \{\text{falso}, \text{cierto}\}$ monótona (si $\text{malo}(i)$, entonces $\text{malo}(j)$ para todo $j > i$) con $\text{malo}(n - 1)$ cierto. Partir el intervalo de candidatas por la mitad encuentra el menor $i$ con $\text{malo}(i)$ en como mucho $\lceil\log_2 n\rceil$ evaluaciones, y ninguna estrategia determinista garantiza menos.
+</Theorem>
+
+<Proof>
+Para la cota superior, el invariante es que el primer malo está en $[lo, hi]$, que empieza siendo $[0, n - 1]$. Evaluar el punto medio $m = \lfloor(lo + hi)/2\rfloor$ deja $[lo, m]$ si $m$ es malo (por monotonía, el primero no está después de $m$) y $[m + 1, hi]$ si no lo es. Cada evaluación reduce un intervalo de $c$ candidatas a uno de como mucho $\lceil c/2\rceil$, así que tras $k$ evaluaciones quedan como mucho $\lceil n/2^k\rceil$, que es 1 en cuanto $2^k \ge n$. La cota inferior es el ejercicio guiado del final.
+</Proof>
+
+La bisección necesita la monotonía. Cuando el fallo depende de la combinación de varios elementos, como dos opciones de configuración que solo juntas hacen diverger el entrenamiento, partir por la mitad puede dejar las dos mitades sin fallo. El algoritmo *ddmin* de Zeller y Hildebrandt (2002) generaliza la bisección a ese caso: prueba trozos y complementos de trozos, y si ninguno conserva el fallo, parte más fino. Su resultado es **1-mínimo**: quitar cualquier elemento más hace desaparecer el fallo. Cuando un solo elemento es la causa, se comporta como una búsqueda binaria.
+
+El último método de la caja es la **comparación capa a capa con una referencia**. Si tienes una implementación que sabes correcta (la original de un artículo, la de una librería, una versión lenta y obvia escrita por ti), carga los mismos pesos en las dos, pasa la misma entrada y compara las activaciones intermedias en orden con una tolerancia, como en el <Ref to="m00.reference-implementation-testing">testing contra una implementación de referencia</Ref>. La primera capa que diverge es la culpable. Comparar solo la salida no basta, como muestra la celda.
+
+```python run title="Bisección, ddmin y comparación capa a capa"
+import math
+import numpy as np
+
+# 1) Bisección sobre una secuencia ordenada (capas, pasos, commits): el primer «malo»
+def primer_malo(n, es_malo):
+    """Menor i en [0, n) con es_malo(i), sabiendo que es_malo es monótona y es_malo(n - 1) es cierto."""
+    lo, hi, pruebas = 0, n - 1, 0
+    while lo < hi:
+        mid = (lo + hi) // 2
+        pruebas += 1
+        if es_malo(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo, pruebas
+
+n = 25
+peor = max(primer_malo(n, lambda i, o=o: i >= o)[1] for o in range(n))
+print(f"{n} posiciones: como mucho {peor} pruebas; ceil(log2 {n}) = {math.ceil(math.log2(n))}")
+
+# 2) ddmin (Zeller y Hildebrandt, 2002) sobre la diferencia entre una configuración que funciona y otra que no
+def ddmin(cambios, falla):
+    """Subconjunto 1-mínimo de `cambios` con el que falla(subconjunto) sigue siendo cierto."""
+    pruebas = 0
+    def f(c):
+        nonlocal pruebas
+        pruebas += 1
+        return falla(c)
+    c, k = list(cambios), 2
+    while len(c) >= 2:
+        trozos = [c[i * len(c) // k:(i + 1) * len(c) // k] for i in range(k)]
+        for t in trozos:                                  # ¿falla con un solo trozo?
+            if f(t):
+                c, k = t, 2
+                break
+        else:
+            for t in trozos:                              # ¿falla quitando un trozo?
+                resto = [x for x in c if x not in t]
+                if f(resto):
+                    c, k = resto, max(k - 1, 2)
+                    break
+            else:
+                if k >= len(c):
+                    break
+                k = min(2 * k, len(c))                    # partir más fino
+    return c, pruebas
+
+buena = {"lr": 3e-4, "warmup": 2000, "amp": False, "batch": 64, "clip": 1.0, "wd": 0.1,
+         "eps": 1e-8, "init": "normal", "ln_eps": 1e-5, "seq": 512, "compile": False, "seed": 0}
+mala = dict(buena, lr=1e-3, warmup=200, amp=True, batch=128, clip=None, wd=0.05, eps=1e-6,
+        init="xavier", seq=1024, compile=True, seed=1)
+diff = [k for k in buena if buena[k] != mala[k]]
+
+def falla(subconjunto):
+    """Ejecución simulada: aplica a la configuración buena solo esos cambios. Diverge si hay AMP y no hay recorte."""
+    cfg = dict(buena, **{k: mala[k] for k in subconjunto})
+    return cfg["amp"] and cfg["clip"] is None
+
+causa, pruebas = ddmin(diff, falla)
+print(f"\n{len(diff)} cambios entre las dos configuraciones: {diff}")
+print(f"ddmin: causa mínima {causa} en {pruebas} ejecuciones (probar todos los subconjuntos: {2 ** len(diff)})")
+
+# 3) Comparar capa a capa con una implementación de referencia
+rng = np.random.default_rng(0)
+x = rng.normal(size=(4, 16))
+pesos = [rng.normal(size=(16, 16)) / 4 for _ in range(4)]
+
+def layer_norm(h, sesgada=True, eps=1e-5):
+    var = h.var(-1, keepdims=True, ddof=0 if sesgada else 1)
+    return (h - h.mean(-1, keepdims=True)) / np.sqrt(var + eps)
+
+def capas(x, version):
+    """Devuelve todas las activaciones intermedias, en orden."""
+    acts, h = [], x
+    for i, W in enumerate(pesos):
+        h = h @ W
+        acts.append(("lineal", i, h))
+        h = layer_norm(h, sesgada=(version == "referencia" or i != 2))   # el port usa ddof=1 en la capa 2
+        acts.append(("norm", i, h))
+        h = np.maximum(h, 0)
+        acts.append(("relu", i, h))
+    return acts
+
+ref, port = capas(x, "referencia"), capas(x, "port")
+print("\nprimera divergencia entre la referencia y el port:")
+for (nombre, i, a), (_, _, b) in zip(ref, port):
+    err = np.abs(a - b).max()
+    if not np.allclose(a, b, rtol=1e-6, atol=1e-9):
+        print(f"  {nombre} {i}: error máximo {err:.2e}  <- aquí")
+        break
+    print(f"  {nombre} {i}: error máximo {err:.2e}")
+print(f"  y a la salida: {np.abs(ref[-1][2] - port[-1][2]).max():.2e}")
+```
+
+Dos resultados merecen un comentario. ddmin aísla los dos cambios que juntos producen el fallo en 16 ejecuciones, frente a las 2048 combinaciones de los 11 cambios: ninguna bisección simple lo habría conseguido, porque el fallo exige los dos a la vez. Y el port con la varianza insesgada (`ddof=1`) en una de sus LayerNorm diverge en esa capa (todas sus salidas quedan multiplicadas por $\sqrt{15/16}$, un 3 % menos, y el error máximo es 0.08), pero a la salida la diferencia es de $3 \cdot 10^{-6}$: la normalización siguiente es invariante a la escala y borra casi todo el error. Un test que comparase solo la salida con `rtol=1e-5` daría el port por bueno, y el error reaparecería en cuanto alguien quitase la normalización siguiente.
+
+## El cuaderno de depuración
+
+La última herramienta no es código. Un bug difícil se resuelve con una secuencia de experimentos, y sin registro esa secuencia se repite, se olvida o se interpreta mal. El formato mínimo es una tabla con una fila por experimento, escrita **antes** de ejecutarlo en sus tres primeras columnas:
+
+| hipótesis | prueba | predicción | resultado | siguiente paso |
+|---|---|---|---|---|
+| el lote del paso 41 200 trae un NaN | `torch.isfinite(x).all()` sobre el lote guardado | falso | cierto: el lote está limpio | buscar en el modelo |
+| desborda algo en float16 | repetir el paso desde el checkpoint en float32 | finito | finito | buscar qué desborda |
+| es la atención | detector de hooks en el paso en float16 | `b7.atn` | primer Inf en la salida de `b7.atn` | mirar sus logits |
+| logits de atención por encima de 65504 | máximo de $\vb{q}\T\vb{k}$ antes de escalar | más de $6.5 \cdot 10^4$ | $9.1 \cdot 10^4$ | escalar antes del producto |
+
+Escribir la predicción antes del resultado es lo que separa un experimento de una exploración: si la predicción falla, la hipótesis cae, y eso es información. Tres reglas lo completan: **un cambio cada vez**, porque dos cambios a la vez no dicen cuál funcionó; **cada bug encontrado se convierte en un test** que lo habría detectado, para que no vuelva; y **la hipótesis más barata de comprobar va primero**, no la más probable, si la diferencia de coste es grande. El cuaderno de laboratorio de la lección 23, el <Ref to="m00.lab-notebook">cuaderno de laboratorio</Ref>, es la versión de este hábito a escala de proyecto.
+
+## Errores típicos
+
+<Warning title="Depurar sobre el entrenamiento completo">
+Cada `print` añadido a un entrenamiento de tres horas es una pregunta que tarda tres horas en responderse. Antes de nada, reduce: guarda el lote y el estado que fallan, reproduce desde el último checkpoint, quita lo que no haga falta para que el fallo ocurra. Un caso mínimo que falla en segundos vale más que cualquier herramienta.
+</Warning>
+
+<Warning title="Dejar detect_anomaly activado">
+Multiplica el tiempo de cada paso por varias veces, diez o más en la GPU, y solo informa de NaN en el backward. Actívalo en el caso reducido, sobre el paso que falla, y quítalo después. Para vigilar un entrenamiento largo, comprueba la finitud de la pérdida en cada paso (es un escalar que ya copias para el registro) y, al primer fallo, guarda el estado y para.
+</Warning>
+
+<Warning title="Mirar la pérdida y no los datos">
+La pérdida no distingue entre un modelo que aprende y uno que memoriza etiquetas desplazadas. Mira los tensores que llegan a `model(x)`, después de todas las transformaciones: estadísticas, histograma de clases, ejemplos decodificados junto a su etiqueta. Hazlo también con el loader de validación, que tiene sus propias transformaciones.
+</Warning>
+
+<Warning title="Ajustar hiperparámetros antes de superar las comprobaciones de cordura">
+Un barrido de learning rates sobre un pipeline con un bug encuentra el lr que mejor compensa el bug. Primero, pérdida inicial, sobreajuste de un lote, entrada a cero e independencia entre ejemplos; después, el ajuste. Y con el tablero de instrumentación delante: un ratio de $10^{-1}$ no se arregla con más épocas.
+</Warning>
+
+<Warning title="Ocultar los NaN en lugar de encontrar su origen">
+`torch.nan_to_num`, un `clamp` después del hecho o saltarse los pasos con pérdida NaN hacen desaparecer el síntoma y dejan la causa, que suele volver con otra forma. Y algunos parches lo empeoran: `clip_grad_norm_` con un solo gradiente NaN calcula una norma total NaN y convierte en NaN **todos** los gradientes. Los arreglos legítimos actúan en el origen: `log_softmax` en lugar de `log(softmax)`, un $\varepsilon$ en la varianza, el doble `where`, bf16 en lugar de fp16.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="perdida-inicial-1000" title="La pérdida inicial de ImageNet" difficulty={1} question="Un clasificador de 1000 clases recién inicializado da salidas casi uniformes. ¿Qué pérdida de entropía cruzada (en nats, con logaritmo natural) esperas en el primer paso?" answer={6.907755278982137} rtol={2e-3} hints={["Con salidas uniformes, la probabilidad asignada a la clase correcta es 1/1000, sea cual sea."]} solution="La pérdida es $-\log(1/1000) = \log 1000 = 3\log 10 \approx 6.908$. Si el primer valor registrado sale, por ejemplo, 9 u 11, los logits iniciales son demasiado grandes; si sale 6.91 y no baja nunca de ahí, los pesos no se actualizan." commonMistakes={{ "3": String.raw`Has usado el logaritmo decimal. PyTorch usa el natural: $\ln 1000 = 6.91$.`, "9.965784284662087": String.raw`Eso es $\log_2 1000$, la pérdida en bits. La función de PyTorch la da en nats.`, "0.001": "Esa es la probabilidad de la clase correcta, no la pérdida." }} />
+
+<NumericExercise id="suelo-softmax-doble" title="El suelo del softmax doble" difficulty={2} question="Un modelo de 10 clases aplica softmax a sus logits y pasa las probabilidades a `F.cross_entropy`, que vuelve a aplicar `log_softmax`. ¿Cuál es la menor pérdida que puede alcanzar en un ejemplo, aunque prediga la clase correcta con probabilidad 1?" answer={1.4611501717344746} rtol={2e-3} hints={[String.raw`Con la predicción perfecta, el vector que recibe la pérdida es $(0, \dots, 1, \dots, 0)$.`, String.raw`Calcula $\log\sum_k e^{p_k} - p_y$ con $p_y = 1$ y los demás 0.`]} solution="Con $p_y = 1$ y el resto 0, la pérdida es $\log(e^1 + 9e^0) - 1 = \log(e + 9) - 1 \approx 2.461 - 1 = 1.461$. Es el mínimo: su derivada respecto a $p_y$ es negativa y respecto a los demás $p_k$ positiva, así que en el símplex se minimiza en el vértice $p_y = 1$. Ninguna cantidad de entrenamiento baja la pérdida de 1.46, y el síntoma en la curva es un suelo que depende solo de $K$." commonMistakes={{ "0": String.raw`Sería así si la pérdida recibiera logits. Recibe probabilidades y vuelve a aplicar softmax: el máximo de $\softmax(\vb{p})_y$ es $e/(e + 9) \approx 0.23$.`, "2.302585092994046": String.raw`Ese es $\log 10$, la pérdida de la predicción uniforme. La perfecta da menos, pero no 0.`, "2.461150171734475": String.raw`Te falta restar $p_y = 1$: la pérdida es $\log\sum_k e^{p_k} - p_y$.` }} />
+
+<Quiz id="cuatro-curvas" title="Cuatro curvas, cuatro causas" difficulty={2} question="Cuatro entrenamientos de un clasificador de 10 clases cuyas etiquetas tienen entropía $H(Y) = 1.85$ (y $\log 10 = 2.30$). (A) La pérdida vale 2.30 en el paso 0 y en el paso 5000. (B) Baja de 2.30 a 1.85 en cien pasos y se queda ahí, también en validación. (C) Baja a 1.5 y se estanca; nunca baja de 1.46. (D) Empieza en 14 y cae en picado a 1.0 en los primeros doscientos pasos. ¿Qué asignación de causas es la más probable?" options={["A: el optimizador no actualiza los pesos; B: la salida no depende de la entrada; C: softmax aplicado dos veces; D: entrada sin normalizar.", "A: la salida no depende de la entrada; B: el optimizador no actualiza los pesos; C: softmax aplicado dos veces; D: entrada sin normalizar.", "A: el optimizador no actualiza los pesos; B: falta capacidad; C: lr demasiado bajo; D: lr demasiado alto.", "A: el optimizador no actualiza los pesos; B: la salida no depende de la entrada; C: etiquetas con ruido; D: falta zero_grad()."]} answer={0} optionNotes={[String.raw`Correcto. A está en $\log K$: no ha aprendido ni las frecuencias de las clases, que solo exigen mover un sesgo. B está exactamente en $H(Y)$: ha aprendido las frecuencias y nada más. C tiene el suelo $\log(e + 9) - 1 = 1.46$. D tiene logits iniciales enormes.`, String.raw`Intercambia A y B. Un modelo que ignora la entrada aún aprende las frecuencias de las clases y baja a $H(Y) = 1.85$; quedarse en 2.30 exige que no se mueva nada.`, String.raw`B en $H(Y)$ exacto no es falta de capacidad, sino de información. Y la pérdida inicial de D se mide antes del primer paso: ningún lr la explica.`, String.raw`Unas etiquetas con ruido suben la pérdida final, pero no fijan un suelo en 1.46. Y la falta de zero_grad no cambia la pérdida inicial: D empieza en 14 antes de dar ningún paso.`]} explanation="Las tres referencias, $\log K$, $H(Y)$ y $\log(e + K - 1) - 1$, permiten leer las mesetas por su valor y no solo por su forma. La pérdida inicial, además, solo depende del modelo y de los datos, no del optimizador." />
+
+<Quiz id="ratio-alto" title="Un ratio de 10⁻¹" difficulty={2} question="Tras 100 pasos de SGD, el ratio $\norm{\Delta\mat{W}}/\norm{\mat{W}}$ vale aproximadamente $10^{-1}$ en todas las capas. La pérdida todavía baja. ¿Qué interpretas y qué haces?" options={["El ratio es cien veces la referencia de 10⁻³, así que el lr es excesivo: en unos diez pasos se reescriben los pesos. Lo bajo uno o dos órdenes de magnitud y miro la fracción de ReLU muertas.", "Es una buena señal: el modelo aprende deprisa. Mantengo el lr mientras la pérdida baje.", "Los gradientes se desvanecen: subo el lr.", "Indica sobreajuste: añado weight decay y dropout."]} answer={0} optionNotes={[String.raw`Correcto. Un ratio de $10^{-1}$ significa que cada paso cambia un 10 % los pesos: el entrenamiento es inestable aunque la pérdida aún no lo muestre. En el tablero, con lr 0.2, la pérdida sigue bajando unos 170 pasos y luego se dispara hasta cerca de $\log 3$, con la mayoría de las ReLU de las capas profundas muertas.`, "Es la trampa que muestra el tablero: la pérdida baja mientras las unidades mueren y el daño no se ve hasta que es irreversible.", String.raw`Al revés: un gradiente que se desvanece da ratios diminutos, del orden de $10^{-6}$ o menos, sobre todo en las primeras capas.`, "El ratio de actualización no dice nada de la brecha entre entrenamiento y validación; habla del tamaño del paso."]} explanation="El ratio expresa el learning rate en unidades de los propios pesos. Es la lectura que antes avisa de un lr mal elegido, y es independiente de la escala de la pérdida." />
+
+<Quiz id="where-raiz" title="Arreglar la raíz dentro de where" difficulty={3} question="`y = torch.where(x > 0, torch.sqrt(x), 0.0)` da un forward correcto, pero `x.grad` sale NaN en las posiciones con $x \le 0$. ¿Qué cambios lo arreglan de verdad? Puede haber varios." options={["Aplicar `torch.nan_to_num` a `x.grad` después del backward.", "`xs = torch.where(x > 0, x, 1.0)` y después `torch.where(x > 0, torch.sqrt(xs), 0.0)`.", "`torch.where(x > 0, torch.sqrt(torch.clamp(x, min=1e-12)), 0.0)`.", "`torch.sqrt(x.abs()) * (x > 0)`.", "Envolver el cálculo en `torch.autograd.detect_anomaly()`."]} answer={[1, 2]} optionNotes={["Esconde el síntoma en `x`, pero en una red el NaN ya se habría propagado a todos los gradientes de aguas arriba antes de llegar aquí.", String.raw`Correcto: el doble where. La raíz solo ve valores positivos, su derivada es finita en todas partes y el gradiente 0 de la rama descartada se multiplica por un número finito.`, String.raw`Correcto: la raíz ve como mínimo $10^{-12}$, su derivada es finita ($5 \cdot 10^5$) y el gradiente de clamp es 0 por debajo del mínimo.`, String.raw`Falla justo en $x = 0$: la derivada de la raíz en 0 es infinita y se multiplica por el 0 de la máscara, $0 \cdot \infty = \text{NaN}$. Arregla los negativos y deja el caso frontera.`, "Localiza el NaN (en `SqrtBackward0`), pero no lo arregla."]} explanation="La regla general: si una rama descartada por where puede producir valores no finitos, sanea su entrada, no su salida. El backward de where multiplica por 0 el gradiente de esa rama, y $0 \cdot \text{NaN}$ y $0 \cdot \infty$ son NaN." />
+
+<Quiz id="clip-nan" title="Recortar un gradiente con un NaN" difficulty={2} question="En un paso, un solo elemento del gradiente de una capa es NaN y el resto es finito. Llamas a `torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)` antes de `opt.step()` con Adam. ¿Qué ocurre?" options={["Solo ese elemento queda NaN; el recorte se aplica al resto.", "La norma total es NaN, el factor de recorte también, y todos los gradientes de todas las capas pasan a NaN; Adam los incorpora a sus momentos y los pesos quedan en NaN.", "`clip_grad_norm_` lanza un error por defecto.", "El NaN se recorta a 1.0, el valor máximo."]} answer={1} optionNotes={[String.raw`La norma total suma todos los cuadrados: un NaN la hace NaN, y el factor $\min(1, c/\text{norma})$ multiplica todos los gradientes.`, String.raw`Correcto. Y en Adam el daño es permanente: el NaN entra en $\vb{m}$ y $\vb{v}$, y aunque los gradientes siguientes sean finitos, los momentos siguen siendo NaN.`, "Solo con `error_if_nonfinite=True`, que no es el valor por defecto. Activarlo es una buena idea mientras se depura.", "El recorte escala el vector entero; no satura elementos. Y cualquier operación con NaN da NaN."]} explanation="El recorte de gradientes, un mecanismo de estabilidad, propaga un NaN local a todo el modelo en un solo paso. Por eso la comprobación de finitud va antes del recorte, y por eso `error_if_nonfinite=True` es útil en desarrollo." />
+
+<NumericExercise id="perdida-inicial-sigma" title="La pérdida inicial con logits ruidosos" difficulty={2} question="Los logits iniciales de un clasificador de $K = 100$ clases son aproximadamente independientes con distribución $\Normal(0, 0.25)$, es decir, $\sigma = 0.5$. Con la aproximación de segundo orden del texto, ¿qué pérdida inicial esperas?" answer={4.728920185988092} rtol={2e-3} hints={[String.raw`$\E[\ell] \approx \log K + \frac{K - 1}{2K}\sigma^2$.`, String.raw`Cuidado: el dato es la varianza, $\sigma^2 = 0.25$.`]} solution="$\log 100 + \frac{99}{200}\cdot 0.25 = 4.6052 + 0.1238 = 4.7289$. Una simulación con 200 000 muestras da 4.7274: el error de la aproximación, de orden $\sigma^4$, es de milésimas. La diferencia con $\log K$, 0.12, es lo que la pérdida inicial dice sobre la escala de los logits: invirtiendo la fórmula, $\sigma \approx \sqrt{2K\,\delta/(K - 1)}$ con $\delta = \ell_0 - \log K$." commonMistakes={{ "4.605170185988092": String.raw`Ese es $\log 100$, el límite cuando $\sigma \to 0$. Falta el término cuadrático.`, "4.852670185988092": String.raw`Sobra un factor 2: o has olvidado el $1/2$ del desarrollo, o has usado $\sigma = 0.5$ en lugar de $\sigma^2 = 0.25$ junto con $(K - 1)/(2K)$. Las dos cuentas dan $0.2475$ en lugar de $0.1238$.` }} />
+
+<NumericExercise id="ratio-adam" title="El primer paso de Adam" difficulty={2} question="Una capa lineal de $1024 \times 1024$ inicializada con He ($\sigma_w = \sqrt{2/1024}$) da su primer paso con Adam y lr $3 \cdot 10^{-4}$. ¿Qué ratio $\norm{\Delta\mat{W}}_F/\norm{\mat{W}}_F$ esperas?" answer={0.006788225099390856} rtol={1e-2} hints={[String.raw`En el primer paso de Adam, $\hat{\vb{m}}/\sqrt{\hat{\vb{v}}}$ es el signo del gradiente: salvo por el $\varepsilon$, cada peso se mueve exactamente lr.`, String.raw`$\norm{\mat{W}}_F^2$ es la suma de $d^2$ cuadrados de varianza $2/d$.`]} solution="Cada uno de los $d^2$ pesos se mueve $\eta$, así que $\norm{\Delta\mat{W}}_F = \eta d$. Y $\norm{\mat{W}}_F \approx \sqrt{d^2 \cdot 2/d} = \sqrt{2d}$. El ratio es $\eta d/\sqrt{2d} = \eta\sqrt{d/2} = 3 \cdot 10^{-4}\cdot\sqrt{512} \approx 6.79 \cdot 10^{-3}$. Medido en PyTorch: $6.79 \cdot 10^{-3}$. Con Adam, el ratio inicial crece con la anchura: el mismo lr es más agresivo en una capa más ancha." commonMistakes={{ "0.0003": "Eso es lo que se mueve cada peso, no el cambio relativo de la matriz.", "0.0096": String.raw`Has usado $\sqrt{d}$ en lugar de $\sqrt{d/2}$: la norma de los pesos de He es $\sqrt{2d}$, no $\sqrt{d}$.`, "0.3072": String.raw`Has calculado $\eta d$, el cambio absoluto: falta dividir por $\norm{\mat{W}}_F$.` }} />
+
+<NumericExercise id="sondas-transformer" title="Sondas en un transformer" difficulty={1} question="Un NaN aparece en un transformer de 48 bloques. Puedes sondear la entrada y la salida de la atención y del MLP de cada bloque (4 posiciones por bloque) y la entrada del modelo: 193 posiciones, y sabes que la salida final es NaN. Cada sonda exige reproducir el fallo, y cada reproducción cuesta 20 minutos. ¿Cuántas reproducciones necesitas en el peor caso con bisección?" answer={8} hints={["Cada sonda divide las candidatas por dos, como mucho redondeando hacia arriba."]} solution="$\lceil\log_2 193\rceil = 8$, porque $2^7 = 128 < 193 \le 256 = 2^8$: unas dos horas y media. Con un hook de comprobación en las 193 posiciones bastaría una sola reproducción de 20 minutos; la bisección es para cuando no se pueden sondear todas a la vez." commonMistakes={{ "7": String.raw`$\log_2 193 \approx 7.6$: hay que redondear hacia arriba. Con 7 sondas solo distingues 128 candidatas.`, "193": "Eso es sondear una a una, de principio a fin. La bisección parte el intervalo por la mitad.", "1": "Con hooks en todas las posiciones bastaría una ejecución, pero la pregunta es por la bisección con una sonda por ejecución." }} />
+
+<ProofExercise id="cota-inferior-biseccion" title="Nadie bate a la bisección" difficulty={3} statement="Sea una estrategia determinista que localiza el primer índice malo entre $n$ candidatos preguntando solo «¿es malo $i$?», con una función malo monótona. Entonces, en el peor caso, hace al menos $\lceil\log_2 n\rceil$ preguntas." setup="Fija la estrategia. Cada pregunta depende solo de las respuestas anteriores, y la respuesta final debe ser correcta para cualquiera de los $n$ orígenes posibles." steps={[
+  { prompt: "¿Cómo representas la estrategia?", options: [String.raw`Como un árbol binario de decisión: cada nodo interno es una pregunta, sus dos hijos corresponden a las respuestas «sí» y «no», y cada hoja es una respuesta final.`, "Como una lista fija de preguntas que se hacen siempre en el mismo orden.", "Como una distribución de probabilidad sobre los índices."], answer: 0, optionNotes: [String.raw`Correcto. Como la estrategia es determinista, las respuestas anteriores fijan la siguiente pregunta, y la ejecución con un origen concreto es un camino de la raíz a una hoja.`, "Una estrategia adaptativa elige la siguiente pregunta según las respuestas: la bisección misma pregunta cosas distintas según lo que oye. La lista fija es un caso particular y daría una cota más débil.", "Eso describe un algoritmo aleatorizado o un modelo del origen, no la estrategia. El enunciado habla del peor caso de una estrategia determinista."] },
+  { prompt: "¿Por qué dos orígenes distintos tienen que acabar en hojas distintas?", options: [String.raw`Porque la hoja determina la respuesta final, y para dos orígenes distintos la respuesta correcta es distinta.`, "Porque dos orígenes distintos dan siempre respuestas distintas a la primera pregunta.", "Porque el árbol tiene exactamente $n$ hojas."], answer: 0, optionNotes: [String.raw`Correcto. Si los orígenes $o \neq o'$ llegaran a la misma hoja, la estrategia daría la misma respuesta para los dos y fallaría en uno.`, String.raw`No tiene por qué: con la pregunta «¿es malo 5?», los orígenes 1 y 2 responden los dos «sí». Se separan más abajo en el árbol.`, String.raw`El árbol puede tener más hojas que orígenes (ramas a las que no llega ningún origen). Lo que se sabe es que tiene al menos $n$.`] },
+  { prompt: "¿Cuántas hojas puede tener un árbol binario de profundidad $h$?", options: [String.raw`Como mucho $2^h$: por inducción, cada nivel tiene como mucho el doble de nodos que el anterior.`, String.raw`Exactamente $h + 1$.`, String.raw`Como mucho $h^2$.`], answer: 0, optionNotes: [String.raw`Correcto. La profundidad es el número máximo de preguntas en un camino, es decir, el coste en el peor caso.`, String.raw`Eso es un árbol degenerado en cadena, como el de preguntar en orden 0, 1, 2... Es el caso de menos hojas, no el de más.`, String.raw`El crecimiento es exponencial, no cuadrático: con $h = 10$ caben 1024 hojas, no 100.`] },
+  { prompt: "¿Cómo cierras la demostración?", options: [String.raw`Al menos $n$ hojas y como mucho $2^h$ dan $2^h \ge n$, es decir, $h \ge \log_2 n$; como $h$ es entero, $h \ge \lceil\log_2 n\rceil$.`, String.raw`De $2^h \ge n$ se sigue $h \ge \lfloor\log_2 n\rfloor$, que es la cota pedida.`, String.raw`De $2^h \le n$ se sigue $h \le \log_2 n$.`], answer: 0, optionNotes: ["Correcto. Y la bisección alcanza la cota, así que es óptima en el peor caso.", String.raw`Con $n = 25$, $\lfloor\log_2 25\rfloor = 4$, pero 4 preguntas solo distinguen 16 casos. El entero mínimo que cumple $2^h \ge n$ es el techo.`, String.raw`La desigualdad va al revés: el árbol necesita al menos $n$ hojas, así que $2^h$ es como mínimo $n$.`] }
+]} conclusion="Toda estrategia determinista necesita al menos $\lceil\log_2 n\rceil$ preguntas en el peor caso, y la bisección hace exactamente esas: es óptima. Cada respuesta sí o no aporta como mucho un bit, y distinguir $n$ posibilidades requiere $\log_2 n$ bits." />
+
+<CodeExercise id="sanity-overfit" title="Comprobar que el modelo memoriza un lote" difficulty={2} runtime="local" prompt="Implementa `sanity_check_overfit(model, batch, steps=300, tol=1e-2, lr=1e-2)`. Recibe un modelo de clasificación y un lote `(x, y)`, y entrena **una copia** del modelo (con `copy.deepcopy`, para no tocar el original) con Adam y `F.cross_entropy` durante `steps` pasos sobre ese lote, en modo `eval` para que el dropout no impida memorizar. Si la pérdida final es menor que `tol`, devuelve esa pérdida como `float`. Si no, lanza `AssertionError` con un mensaje que incluya la palabra «pérdida», la pérdida final alcanzada, el número de pasos y la pérdida inicial. Si el modelo no tiene parámetros entrenables, lanza también `AssertionError`. El modelo original debe quedar intacto, pesos y modo." starter={`import torch
+import torch.nn.functional as F
+
+def sanity_check_overfit(model, batch, steps=300, tol=1e-2, lr=1e-2):
+    """Comprueba que una copia del modelo memoriza el lote (x, y). Devuelve la pérdida final o lanza AssertionError."""
+    pass`} tests={`import re
+import torch
+import torch.nn as nn
+
+def _lote(n=16, d=8, K=4, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    return torch.randn(n, d, generator=g), torch.randint(0, K, (n,), generator=g)
+
+def _mlp(p=0.0):
+    torch.manual_seed(0)
+    return nn.Sequential(nn.Linear(8, 64), nn.ReLU(), nn.Dropout(p), nn.Linear(64, 4))
+
+def test_memoriza():
+    "Un MLP sano memoriza 16 ejemplos con etiquetas al azar"
+    final = sanity_check_overfit(_mlp(), _lote(), steps=300, tol=1e-2)
+    assert isinstance(final, float), f"debe devolver la pérdida final como float, devuelve {type(final)}"
+    assert final < 1e-2, f"pérdida final {final}"
+
+def test_dropout_no_impide():
+    "Con dropout 0.5 también memoriza: la prueba se hace en modo eval"
+    final = sanity_check_overfit(_mlp(0.5), _lote(), steps=300, tol=1e-2)
+    assert final < 1e-2, f"con dropout la pérdida final es {final}: ¿has puesto la copia en modo eval?"
+
+def test_no_toca_el_modelo():
+    "El modelo original no cambia, ni sus pesos ni su modo"
+    m = _mlp()
+    m.train()
+    antes = [p.detach().clone() for p in m.parameters()]
+    sanity_check_overfit(m, _lote(), steps=50, tol=10.0)
+    assert all(torch.equal(a, p) for a, p in zip(antes, m.parameters())), "has modificado los pesos del modelo: trabaja sobre una copia"
+    assert m.training, "el modelo original debe seguir en modo train"
+
+def test_error_informativo():
+    "Con un softmax de más no memoriza: AssertionError con la pérdida alcanzada"
+    m = nn.Sequential(_mlp(), nn.Softmax(dim=-1))
+    try:
+        sanity_check_overfit(m, _lote(), steps=200, tol=1e-2)
+    except AssertionError as e:
+        msg = str(e)
+        nums = [float(s) for s in re.findall(r"[0-9]+[.][0-9]+", msg)]
+        assert "pérdida" in msg, f"el mensaje debe mencionar la pérdida alcanzada: {msg!r}"
+        assert any(0.5 < v < 1.4 for v in nums), f"el mensaje debe incluir la pérdida final (en torno a 0.74): {msg!r}"
+        assert "200" in msg, f"el mensaje debe decir cuántos pasos se dieron: {msg!r}"
+        return
+    raise AssertionError("debía lanzar AssertionError: con softmax doble y 4 clases la pérdida no baja de 0.74")
+
+def test_sin_parametros():
+    "Sin parámetros entrenables: AssertionError, no un fallo del optimizador"
+    m = _mlp()
+    for p in m.parameters():
+        p.requires_grad_(False)
+    try:
+        sanity_check_overfit(m, _lote(), steps=5)
+    except AssertionError:
+        return
+    raise AssertionError("debía lanzar AssertionError si no hay parámetros entrenables")`} solution={`import copy
+import torch
+import torch.nn.functional as F
+
+def sanity_check_overfit(model, batch, steps=300, tol=1e-2, lr=1e-2):
+    x, y = batch
+    m = copy.deepcopy(model)                       # no tocar el modelo del usuario
+    params = [p for p in m.parameters() if p.requires_grad]
+    if not params:
+        raise AssertionError("el modelo no tiene parámetros entrenables: no puede memorizar nada")
+    m.eval()                                       # sin dropout ni estadísticas de lote
+    opt = torch.optim.Adam(params, lr=lr)
+    with torch.no_grad():
+        inicial = F.cross_entropy(m(x), y).item()
+    for _ in range(steps):
+        opt.zero_grad()
+        loss = F.cross_entropy(m(x), y)
+        loss.backward()
+        opt.step()
+    with torch.no_grad():
+        final = F.cross_entropy(m(x), y).item()
+    if not final < tol:                            # también falla si final es NaN
+        raise AssertionError(f"no memoriza un lote de {len(y)} ejemplos: pérdida {final:.4g} tras {steps} pasos "
+                             f"(inicial {inicial:.4g}, tolerancia {tol:g})")
+    return final`} hints={["`copy.deepcopy(model)` copia también los parámetros; el optimizador se construye sobre los de la copia.", "Escribe la condición como `not final < tol`: así también falla si la pérdida es NaN, porque cualquier comparación con NaN es falsa.", "Calcula la pérdida inicial antes del primer paso para incluirla en el mensaje: dice si el problema es la inicialización o el entrenamiento."]} />
+
+<CodeExercise id="primera-capa-no-finita" title="La primera capa que produce un no finito" difficulty={3} runtime="local" prompt="Implementa `first_nonfinite_layer(model, inputs)`, que ejecute `model(inputs)` sin gradientes con un hook de forward en cada submódulo (todos los de `named_modules()` salvo la raíz) y devuelva el nombre, tal como aparece en `named_modules()`, del **primer** módulo, en el orden en que terminan sus forward, cuya salida contiene algún NaN o Inf. Si todo es finito, devuelve `None`. Los hooks deben quitarse siempre al acabar, también si el forward lanza una excepción." starter={`import torch
+
+def first_nonfinite_layer(model, inputs):
+    """Nombre (como en named_modules) de la primera capa cuyo forward produce un valor no finito, o None."""
+    return None`} tests={`import torch
+import torch.nn as nn
+
+def _red():
+    torch.manual_seed(0)
+    return nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 8), nn.ReLU(), nn.Linear(8, 2))
+
+def _sin_hooks(m):
+    return all(len(s._forward_hooks) == 0 for s in m.modules())
+
+def test_todo_finito():
+    "Sin valores no finitos devuelve None"
+    m = _red()
+    assert first_nonfinite_layer(m, torch.randn(3, 4)) is None
+
+def test_peso_nan():
+    "Un NaN en el peso de la capa '2' se detecta en '2', no en las que lo heredan"
+    m = _red()
+    with torch.no_grad():
+        m[2].weight[0, 0] = float("nan")
+    r = first_nonfinite_layer(m, torch.randn(3, 4))
+    assert r == "2", f"esperaba '2', obtuve {r!r}"
+
+def test_inf_cuenta():
+    "Un Inf también es no finito"
+    m = _red()
+    with torch.no_grad():
+        m[4].bias[1] = float("inf")
+    r = first_nonfinite_layer(m, torch.randn(3, 4))
+    assert r == "4", f"esperaba '4', obtuve {r!r}"
+
+def test_entrada_nan():
+    "Si la entrada trae NaN, la primera capa que la consume"
+    x = torch.randn(3, 4)
+    x[1, 2] = float("nan")
+    r = first_nonfinite_layer(_red(), x)
+    assert r == "0", f"esperaba '0', obtuve {r!r}"
+
+class Desordenado(nn.Module):
+    """Registra b antes que a, pero el forward llama a a antes que a b."""
+    def __init__(self):
+        super().__init__()
+        self.b = nn.Linear(4, 4)
+        self.a = nn.Linear(4, 4)
+    def forward(self, x):
+        return self.b(torch.log(self.a(x)))       # el log de los negativos da NaN entre a y b
+
+def test_orden_de_ejecucion():
+    "Cuenta el orden de ejecución, no el de registro: el NaN nace entre a y b y aparece en b"
+    torch.manual_seed(0)
+    r = first_nonfinite_layer(Desordenado(), torch.randn(5, 4))
+    assert r == "b", f"esperaba 'b' (a da valores finitos y el log de los negativos sale NaN), obtuve {r!r}"
+
+def test_anidado():
+    "Con módulos anidados devuelve el más interno que falla, con su nombre completo"
+    torch.manual_seed(0)
+    m = nn.Sequential(nn.Linear(4, 4), nn.Sequential(nn.Linear(4, 4), nn.ReLU()))
+    with torch.no_grad():
+        m[1][0].weight.fill_(float("nan"))
+    r = first_nonfinite_layer(m, torch.randn(2, 4))
+    assert r == "1.0", f"esperaba '1.0', obtuve {r!r}"
+
+def test_quita_los_hooks():
+    "Quita los hooks al acabar, también si el forward lanza una excepción"
+    m = _red()
+    first_nonfinite_layer(m, torch.randn(3, 4))
+    assert _sin_hooks(m), "quedan hooks registrados tras la llamada"
+    try:
+        first_nonfinite_layer(m, torch.randn(3, 5))   # forma incorrecta: el forward lanza
+    except RuntimeError:
+        pass
+    assert _sin_hooks(m), "si el forward lanza una excepción, los hooks deben quitarse igualmente (try/finally)"`} solution={`import torch
+
+def first_nonfinite_layer(model, inputs):
+    primero = []
+    handles = []
+    for nombre, m in model.named_modules():
+        if not nombre:
+            continue
+        def hook(mod, args, out, nombre=nombre):
+            ts = out if isinstance(out, (tuple, list)) else (out,)
+            if not primero and any(torch.is_tensor(t) and t.is_floating_point() and not bool(torch.isfinite(t).all()) for t in ts):
+                primero.append(nombre)
+        handles.append(m.register_forward_hook(hook))
+    try:
+        with torch.no_grad():
+            model(inputs)
+    finally:
+        for h in handles:
+            h.remove()
+    return primero[0] if primero else None`} hints={["Los hooks de forward se ejecutan cuando termina el forward de cada módulo, en el orden de ejecución: basta con quedarse con el primero que vea un no finito.", "Captura el nombre en el cierre con un argumento por defecto (`nombre=nombre`); si no, todos los hooks verían el último.", "Envuelve la llamada al modelo en `try`/`finally` para quitar los hooks pase lo que pase."]} />
+
+## Resumen
+
+<KeyIdea>Un entrenamiento se depura acortando el ciclo entre hipótesis y respuesta: reducir el problema hasta un caso que falle en segundos, comprobar primero lo que tiene un resultado conocido (pérdida inicial, sobreajuste de un lote, entrada a cero) y localizar el origen, no el síntoma, del primer valor que se sale de lo esperado.</KeyIdea>
+
+- `breakpoint()`, `python -m pdb -c continue`, `%debug` y `pdb.post_mortem` abren el depurador sobre el estado real en el punto de fallo. Los puntos condicionales de pdb son caros en bucles calientes: la condición va en el código.
+- Los no finitos nacen por desbordamiento, subdesbordamiento seguido de un logaritmo o formas indeterminadas, y se propagan a todo el paso: un NaN en el forward deja NaN todos los gradientes de aguas arriba, y un paso del optimizador lo extiende a todos los pesos. Hay que capturar el primer paso que falla.
+- `np.errstate` convierte el primer evento de coma flotante en una excepción; `detect_anomaly` solo mira el backward, solo NaN, y nombra la primera función que fabrica un NaN, que no siempre es el origen; un detector con hooks ve el forward y el backward módulo a módulo.
+- La pérdida inicial debe estar cerca de $\log K$; quedarse en $\log K$ es no aprender nada, y quedarse en $H(Y)$, aprender solo las frecuencias de las clases. Sobreajustar un lote prueba que el modelo puede aprender, no que los datos sean correctos.
+- Las normas de gradiente por capa, el ratio de actualización frente a peso (referencia $10^{-3}$) y la fracción de ReLU muertas avisan de un lr excesivo o una mala inicialización antes que la pérdida.
+- La bisección encuentra el primer elemento malo de una secuencia monótona en $\lceil\log_2 n\rceil$ pruebas, que es óptimo; ddmin extiende la idea a fallos que dependen de combinaciones; la comparación capa a capa con una referencia localiza la primera divergencia que la salida esconde.

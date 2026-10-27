@@ -1,0 +1,879 @@
+---
+lesson: m00-l20
+status: completa
+---
+
+import SeedTree from '@/widgets/m00/l20/SeedTree';
+import NondeterministicSum from '@/widgets/m00/l20/NondeterministicSum';
+import SeedLottery from '@/widgets/m00/l20/SeedLottery';
+
+## Motivación: el resultado que nadie consigue repetir
+
+Entrenas un modelo, obtienes un 92.8 % de precisión y lo apuntas. Una semana después relanzas el mismo script, con los mismos datos y la misma configuración, y sale un 89.2 %. No has tocado nada. ¿Cuál de los dos números es «el resultado»? ¿Y si el 92.8 % era justo la cifra que hacía que tu idea pareciera mejor que la de referencia?
+
+No es una exageración. En el laboratorio de esta lección, un MLP pequeño entrenado diez veces con el mismo código y diez semillas distintas da precisiones entre el 89.2 % y el 92.8 %: tres puntos y medio de diferencia sin cambiar ni una línea. En aprendizaje por refuerzo es mucho peor. Henderson et al. (2018) mostraron que dos grupos de cinco semillas del mismo algoritmo, con los mismos hiperparámetros, producen curvas de aprendizaje medias tan separadas que parecerían de métodos distintos. Y Bouthillier et al. (2021) midieron cuánto contribuye cada fuente de aleatoriedad (partición de los datos, inicialización, aumentación, orden de los lotes) a la varianza de los benchmarks, y concluyeron que una comparación con una sola ejecución por método no permite afirmar casi nada.
+
+Detrás hay dos problemas distintos que se suelen mezclar:
+
+- **Repetir exactamente una ejecución.** Para depurar un fallo, comparar dos versiones del código o reanudar un entrenamiento interrumpido necesitas que la misma configuración dé los mismos bits. Eso exige controlar todos los generadores aleatorios y todas las operaciones cuyo resultado depende del orden en que la GPU las ejecuta.
+- **Afirmar algo que otros puedan reproducir.** Para decir «el método B es mejor que el A» necesitas que la conclusión sobreviva a cambiar la semilla, la máquina o la versión de la librería. Eso no se consigue fijando una semilla, sino midiendo la variabilidad entre semillas.
+
+Esta lección resuelve los dos: qué es un generador pseudoaleatorio y cómo se reparte entre procesos, cómo se siembra un entrenamiento de PyTorch de verdad, por qué la GPU da otro resultado en cada ejecución y cuánto cuesta evitarlo, y cómo se reporta un resultado que depende del azar sin hacer trampa.
+
+## Tres niveles de reproducibilidad
+
+<Definition title="Niveles de reproducibilidad">
+Sea un experimento un programa que recibe código, datos, configuración y semillas, y produce un resultado (pesos, métricas). Distinguimos tres <Concept id="m00.reproducibility-levels">niveles de reproducibilidad</Concept>:
+
+1. **Bit a bit y portable**: cualquier máquina produce exactamente los mismos bits.
+2. **Bit a bit en el mismo entorno**: con el mismo hardware, los mismos controladores y las mismas versiones de todas las librerías, dos ejecuciones producen exactamente los mismos bits.
+3. **Estadística**: las ejecuciones con otras semillas, en otras máquinas o con otras versiones producen resultados de la misma distribución, y las conclusiones que se sacan de esa distribución (una media, un intervalo, una comparación) se mantienen.
+</Definition>
+
+Cada nivel se rompe por cosas distintas, y conviene saber cuáles antes de prometer nada:
+
+| Cambio | ¿Rompe el nivel 2? | Por qué |
+|---|---|---|
+| Otra semilla | sí | es otro experimento: otro punto de la distribución |
+| Otro modelo de GPU | sí, en general | otro número de multiprocesadores cambia cómo se reparten las reducciones; otras heurísticas eligen otros núcleos |
+| Otra versión de CUDA, cuDNN o PyTorch | sí | otros algoritmos y otros órdenes de suma |
+| Otro tamaño de lote | sí | cambia el propio cálculo: otros gradientes, otro número de pasos |
+| `cudnn.benchmark = True` | sí | el algoritmo de convolución se elige midiendo tiempos, y el cronómetro tiene ruido |
+| Operaciones con atómicas en la GPU | sí | el orden de las sumas cambia en cada ejecución |
+| CPU frente a GPU | sí | mismas operaciones, otro orden de suma |
+
+El nivel 1 casi nunca es alcanzable con una GPU, ni hace falta. El nivel 2 es una herramienta de ingeniería: sirve para depurar, para tests de regresión y para la <Ref to="m00.exact-resumption">reanudación exacta</Ref> que verás en la lección siguiente. Para conseguirlo hay que fijar el entorno (el <Ref to="m00.dependency-resolution-locking">fichero de bloqueo</Ref> de la primera lección del módulo), las semillas y los algoritmos. El nivel 3 es el único que importa para una afirmación científica, y no se consigue con semillas, sino con varias ejecuciones y estadística.
+
+<Note>
+La terminología no es uniforme: según la comunidad, «reproducible» y «replicable» se usan en sentidos opuestos (la ACM y la tradición de Claerbout los intercambian). En este curso los llamamos por su nivel. El módulo de investigación vuelve sobre la <Ref to="m31.reproducibility-terminology">terminología</Ref> y sobre la <Ref to="m31.ml-reproducibility-crisis">crisis de reproducibilidad en ML</Ref>.
+</Note>
+
+## Generadores pseudoaleatorios
+
+Todo lo aleatorio de un entrenamiento, desde la inicialización hasta el dropout, sale de un generador determinista que imita al azar.
+
+<Definition title="Generador pseudoaleatorio">
+Un generador pseudoaleatorio es una cuaterna $(S, f, g, s_0)$: un conjunto finito de **estados** $S$, una **transición** $f: S \to S$, una **función de salida** $g: S \to [0, 1)$ (o a enteros de 32 o 64 bits) y un estado inicial $s_0$, que se obtiene de la **semilla**. El generador produce el **flujo** $u_n = g(s_n)$ con $s_{n+1} = f(s_n)$.
+</Definition>
+
+Tres consecuencias inmediatas. El flujo entero está determinado por el estado: dos generadores en el mismo estado producen los mismos números para siempre. Como $S$ es finito, la sucesión de estados es periódica a partir de algún momento, con **periodo** como mucho $\abs{S}$. Y la semilla no es el estado: es la información a partir de la que se construye, y la forma de construirlo importa tanto como el generador. Estas tres ideas, el estado que determina el flujo, el periodo y el paso de semilla a estado, son lo que llamamos <Concept id="m00.prng-generators-streams">generadores y flujos</Concept>. Todas las muestras de distribuciones que verás en el curso salen de transformar estos uniformes (la <Ref to="m04.probability-integral-transform">transformada integral de probabilidad</Ref>, Box-Muller...).
+
+### Congruenciales: rápidos, pequeños y con estructura
+
+El generador más antiguo y sencillo es el congruencial lineal (LCG):
+
+$$
+x_{n+1} = (a\,x_n + c) \bmod m, \qquad u_n = x_n / m.
+$$
+
+Con $m = 2^{31} - 1$, $a = 16807$ y $c = 0$ es MINSTD, el «estándar mínimo» que propusieron Park y Miller (1988) y que sigue en la biblioteca estándar de C++ como `std::minstd_rand0`. Es rápido y cabe en una palabra de 32 bits, pero tiene dos defectos estructurales.
+
+El primero lo descubrió Marsaglia (1968): los puntos $(u_n, u_{n+1}, \dots, u_{n+d-1})$ de cualquier congruencial caen sobre un número pequeño de hiperplanos paralelos. El título de su artículo lo resume: los números aleatorios caen sobre todo en los planos. El segundo afecta a los congruenciales con $m = 2^k$, los más rápidos porque el módulo es gratis:
+
+<Theorem title="Los bits bajos de un congruencial módulo 2^k">
+Sea $x_{n+1} = (a\,x_n + c) \bmod 2^k$. Para todo $j \le k$, los $j$ bits más bajos de $x_n$ forman una sucesión periódica de periodo como mucho $2^j$. En particular, si $a$ y $c$ son impares, el bit más bajo alterna: $0, 1, 0, 1, \dots$
+</Theorem>
+
+<Proof>
+Como $2^j$ divide a $2^k$, reducir módulo $2^j$ conmuta con la recurrencia (<Ref to="m01.modular-congruence">congruencias</Ref>): $x_{n+1} \equiv a\,x_n + c \pmod{2^j}$. Así que $y_n = x_n \bmod 2^j$, que son los $j$ bits bajos, es a su vez un congruencial con $2^j$ estados, y su periodo no puede superar $2^j$. Para $j = 1$ con $a, c$ impares, $y_{n+1} \equiv y_n + 1 \pmod 2$.
+</Proof>
+
+Un generador cuyo bit menos significativo alterna es inservible si alguien hace `x % 2` para lanzar una moneda. Pero el estado de un congruencial módulo $2^{64}$ es excelente en sus bits altos, y eso es lo que aprovecha PCG.
+
+### PCG: un congruencial con permutación de salida
+
+O'Neill (2014) propuso la familia PCG (*permuted congruential generator*): la transición es un congruencial de 64 o 128 bits, y la función de salida $g$ es una permutación que usa los bits altos del estado para decidir cómo mezclar el resto. En PCG32 (estado de 64 bits, salida de 32), la salida desplaza el estado con un xorshift, se queda con 32 bits y los **rota** un número de posiciones dado por los 5 bits más altos del estado. Esos bits altos son los de periodo completo, así que la rotación (una de 32 posibles) cambia de un paso a otro sin un patrón corto, y los bits bajos de la salida heredan la calidad de los altos del estado. El resultado pasa las baterías estadísticas más exigentes (TestU01 BigCrush), ocupa 16 bytes y cuesta una multiplicación por número.
+
+`np.random.default_rng` usa PCG64: estado de 128 bits, salida de 64 bits (XSL RR), periodo $2^{128}$, y un incremento $c$ impar que selecciona uno de $2^{127}$ flujos. Admite `advance(n)`, que avanza $n$ pasos en $\bigO(\log n)$ porque componer congruenciales es otro congruencial, y `jumped()`, que salta $(\varphi - 1) \cdot 2^{128}$ pasos. NumPy ofrece además `PCG64DXSM`, una variante con una función de salida más fuerte, pensada para cuando se lanzan cantidades enormes de flujos en paralelo.
+
+### Philox: generadores basados en contador
+
+Salmon et al. (2011) le dieron la vuelta al diseño: en lugar de una transición complicada y una salida sencilla, usar la transición más sencilla posible, $s_{n+1} = s_n + 1$, y poner toda la complejidad en la salida:
+
+$$
+u_n = g_k(n),
+$$
+
+donde $g_k$ es una biyección con clave $k$ construida como un cifrado por bloques simplificado: diez rondas de multiplicaciones y mezclas en Philox4x32-10. El estado es el par (contador, clave). Las consecuencias son las que necesita la computación paralela: el número $n$-ésimo se calcula sin generar los anteriores, cada hilo de la GPU puede usar su propio tramo del contador, y dos claves distintas dan dos flujos sin relación. Philox es el generador de los núcleos de CUDA de PyTorch (su estado son 16 bytes: semilla y desplazamiento), uno de los generadores de cuRAND, y la familia, con Threefry, es la base del generador explícito de <Ref to="m00.jax-explicit-prng">JAX</Ref>.
+
+### Generator frente al estado global
+
+NumPy tiene dos interfaces. La heredada, `np.random.seed` con `np.random.rand` y compañía, guarda un único Mersenne Twister global (MT19937, 2.5 KB de estado, periodo $2^{19937} - 1$) compartido por todo el proceso. La moderna, `np.random.Generator`, es un objeto con su propio estado que se pasa explícitamente a quien lo necesita. La diferencia no es de calidad, sino de control:
+
+```python run title="Estado global, Generator, SeedSequence y Philox"
+import numpy as np
+
+# 1. El estado global heredado: un único flujo compartido por todo el programa
+np.random.seed(0)
+a = np.random.rand(3)
+np.random.seed(0)
+np.random.shuffle([1, 2, 3])               # una llamada «inocente» en cualquier otro sitio...
+b = np.random.rand(3)                      # ...cambia lo que recibe el resto
+print("estado global:", a.round(4), "frente a", b.round(4))
+
+# 2. Generadores explícitos: el estado viaja con el objeto
+g = np.random.default_rng(0)
+print("default_rng(0):", g.bit_generator.__class__.__name__, g.random(3).round(4))
+st = g.bit_generator.state["state"]
+print("estado de PCG64: state =", hex(st["state"])[:14] + "...", " inc =", hex(st["inc"])[:14] + "...")
+
+# 3. SeedSequence: una raíz, un árbol de flujos independientes
+raiz = np.random.SeedSequence(0)
+replicas = raiz.spawn(2)
+hijos = replicas[1].spawn(5)               # principal y cuatro trabajadores de la réplica 1
+print("spawn_key:", hijos[3].spawn_key, " primeros números:", np.random.default_rng(hijos[3]).random(4).round(6))
+print("lo mismo, sin recorrer el árbol:", np.random.default_rng(np.random.SeedSequence(0, spawn_key=(1, 3))).random(4).round(6))
+print("Generator.spawn:", [round(r.random(), 4) for r in np.random.default_rng(0).spawn(3)])
+
+# 4. Saltos: PCG64 avanza n pasos en O(log n)
+p, q = np.random.PCG64(0), np.random.PCG64(0)
+q.advance(5)
+print("advance(5) = descartar 5 salidas:", np.random.Generator(p).integers(0, 2**63, 6)[5] == np.random.Generator(q).integers(0, 2**63, 1)[0])
+
+# 5. Philox: contador y clave. Cada valor del contador da 4 salidas de 64 bits.
+x = np.random.Generator(np.random.Philox(key=7)).random(8)
+y = np.random.Generator(np.random.Philox(key=7, counter=1)).random(4)
+print("Philox, contador 1 = salidas 4 a 7 del contador 0:", np.allclose(x[4:], y))
+print("otra clave, otro flujo:", np.random.Generator(np.random.Philox(key=8)).random(4).round(4))
+```
+
+La primera línea es el problema del estado global en miniatura: el segundo vector es el primero desplazado una posición, porque `shuffle` consumió un número. En un programa real, esa llamada puede estar en una librería que actualizas, en un print de depuración que añades o en una función que alguien llama una vez más, y la «semilla fijada» deja de reproducir nada sin que nada falle. Con `Generator`, cada componente recibe su objeto y solo él lo consume. Y Philox confirma la promesa del diseño por contador: colocar el contador en 1 equivale a saltarse las cuatro primeras salidas, sin generarlas.
+
+## Muchos flujos a partir de una semilla
+
+Un entrenamiento no tiene un generador, tiene un árbol: el proceso principal (inicialización y barajado), cada trabajador del <Ref to="m00.dataloader-workers">DataLoader</Ref> (aumentaciones), cada réplica de un barrido o cada proceso de un entrenamiento distribuido. Todos necesitan flujos distintos, repetibles y sin relación entre sí, derivados de una única semilla que puedas apuntar.
+
+La solución ingenua es `seed + i`. Tiene dos fallos. El primero es de contabilidad: si la réplica $r$ usa la semilla $r$ y su trabajador $w$ usa $r + w$, el trabajador 1 de la réplica 0 y el trabajador 0 de la réplica 1 comparten semilla, y por tanto flujo. El segundo depende del generador: si la semilla se convierte en estado sin mezclarla, como en MINSTD, semillas consecutivas dan estados consecutivos y flujos «atados». Con $x'_0 = x_0 + d$, una inducción de una línea (es uno de los ejercicios) muestra que
+
+$$
+x'_n - x_n \equiv a^n d \pmod m,
+$$
+
+una sucesión que no depende de $x_0$: conocido un flujo, el otro está determinado. Con MINSTD y $d = 1$, el término $n = 1$, dividido por $m$, vale $16807/m \approx 7.8 \cdot 10^{-6}$, así que las primeras salidas de semillas consecutivas son prácticamente iguales.
+
+La solución correcta separa las dos funciones de la semilla: identificar el experimento y producir estados. `np.random.SeedSequence(entropía, spawn_key)` pasa la entropía (la semilla raíz, de hasta 128 bits o más) y la ruta en el árbol (`spawn_key`, una tupla de enteros) por una función de dispersión con avalancha, de modo que cambiar un bit de la entrada cambia en promedio la mitad de los bits del estado resultante. `spawn(n)` crea $n$ hijos con claves `(..., 0)`, ..., `(..., n-1)`, y cada hijo puede crear los suyos. Los estados que salen se comportan como puntos de partida elegidos al azar en el ciclo del generador, y eso permite acotar el riesgo de solape (en PCG64 la semilla fija además el incremento $c$, de modo que dos flujos ni siquiera recorren en general la misma sucesión; el modelo de un único ciclo es el análisis estándar, el mismo que usa la documentación de NumPy).
+
+<Theorem title="Solape de flujos con puntos de partida aleatorios">
+Sean $n$ flujos de longitud $L$ que empiezan en puntos independientes y uniformes de un ciclo de periodo $P$. La probabilidad de que dos de ellos compartan algún estado es como mucho $n(n-1)L/P$.
+</Theorem>
+
+<Proof>
+Fija dos flujos $i$ y $j$. El flujo $j$ comparte algún estado con el $i$ si y solo si su punto de partida está a menos de $L$ posiciones del de $i$ en cualquiera de los dos sentidos: hay $2L - 1$ posiciones así de las $P$ del ciclo, y como el punto de $j$ es uniforme e independiente del de $i$, la probabilidad es $(2L - 1)/P$. Por la cota de la unión sobre los $n(n-1)/2$ pares, la probabilidad de algún solape es como mucho $\frac{n(n-1)}{2} \cdot \frac{2L-1}{P} < \frac{n(n-1)L}{P}$.
+</Proof>
+
+Con PCG64, $P = 2^{128}$. Un barrido absurdo de un millón de flujos que consumen $2^{40} \approx 10^{12}$ números cada uno da una cota de $10^{12} \cdot 2^{40}/2^{128} \approx 3 \cdot 10^{-15}$. El riesgo real no está en el periodo, sino en la semilla: si las semillas raíz se eligen al azar con solo 32 bits, como los enteros de 0 a $2^{32} - 1$ que admite `np.random.seed`, la paradoja del cumpleaños hace que en un barrido de $10^5$ ejecuciones lo esperable sea que alguna pareja coincida (otro ejercicio). Por eso `SeedSequence()` sin argumentos toma 128 bits del sistema operativo, y lo correcto es imprimir `SeedSequence().entropy` en el registro del experimento y reutilizarlo.
+
+<Figure title="El árbol de semillas" interactive caption="Dos réplicas de un experimento, cada una con un proceso principal y cuatro trabajadores del DataLoader. Cada fila muestra la huella de su flujo (los doce primeros números en color) y, en los trabajadores, las tres primeras aumentaciones de un glifo (giro y volteo); el principal muestra el orden de sus seis primeras muestras. Las filas con el mismo flujo llevan la misma etiqueta de color. Empiezas con «semilla + índice» y MINSTD: busca el trabajador que repite al principal y los flujos que la réplica 1 reutiliza de la 0, y fíjate en que la primera aumentación es casi la misma en todos. Abajo, la diferencia entre dos flujos: los puntos rellenos y los huecos usan dos semillas raíz distintas y coinciden, porque la diferencia es $a^n d \bmod m$. Pasa a «Misma semilla», después a PCG64 y por último a SeedSequence.spawn. Con PCG64 y spawn, los números son exactamente los de NumPy: pasa el ratón por la huella del trabajador 2 de la réplica 1 con raíz 0 y compáralos con la celda anterior.">
+  <SeedTree client:visible />
+</Figure>
+
+Hay un matiz que la figura deja ver: con PCG64, «semilla + índice» ya no produce flujos atados, porque NumPy pasa cualquier entero por `SeedSequence` antes de construir el estado, así que las semillas 3 y 4 dan estados sin relación. Lo que no arregla es la contabilidad: cuatro de los cinco componentes de la réplica 1 siguen repitiendo flujos de la réplica 0, y el trabajador 0 sigue siendo una copia del principal. Esa clase de fallo no la detecta ningún test estadístico, porque cada flujo por separado es impecable.
+
+## Implementación desde cero: un PCG y un mezclador de semillas
+
+Ahora, PCG32 tal como lo define O'Neill, un mezclador de semillas basado en SplitMix64 (el finalizador de 64 bits de Steele, Lea y Flood, 2014) y las tres comprobaciones: que la implementación coincide con la de referencia, que la salida es uniforme y que semillas consecutivas dan flujos sin relación cuando se mezclan y muy relacionados cuando no.
+
+```python run title="PCG32 y un mezclador de semillas desde cero"
+import numpy as np
+
+M32, M64 = 2**32 - 1, 2**64 - 1
+
+class PCG32:
+    """PCG-XSH-RR 64/32 (O'Neill, 2014): congruencial de 64 bits y permutación de salida."""
+    MULT = 6364136223846793005
+
+    def __init__(self, estado_inicial, secuencia=0):
+        self.inc = ((secuencia << 1) | 1) & M64       # el incremento debe ser impar: elige el flujo
+        self.estado = 0
+        self.siguiente()
+        self.estado = (self.estado + estado_inicial) & M64
+        self.siguiente()
+
+    def siguiente(self):
+        viejo = self.estado
+        self.estado = (viejo * self.MULT + self.inc) & M64            # transición: congruencial módulo 2^64
+        xs = (((viejo >> 18) ^ viejo) >> 27) & M32                    # xorshift de los bits altos
+        rot = viejo >> 59                                             # los 5 bits más altos eligen la rotación
+        return ((xs >> rot) | (xs << (-rot & 31))) & M32
+
+    def uniforme(self):
+        return self.siguiente() / 2**32
+
+def splitmix64(x):
+    """Mezclador de 64 bits: biyectivo y con avalancha."""
+    x = (x + 0x9E3779B97F4A7C15) & M64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & M64
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & M64
+    return x ^ (x >> 31)
+
+def derivar(semilla, *claves):
+    """Semilla de un componente a partir de la raíz y de su ruta en el árbol (réplica, trabajador...)."""
+    h = splitmix64(semilla)
+    for c in claves:
+        h = splitmix64(h ^ splitmix64(c))
+    return h
+
+# 1. Comprobación contra la implementación de referencia (pcg32-demo: estado 42, secuencia 54)
+g = PCG32(42, 54)
+print("PCG32(42, 54):", [hex(g.siguiente()) for _ in range(4)])
+
+# 2. Uniformidad básica: chi cuadrado con 20 casillas
+g = PCG32(derivar(2024))
+u = np.array([g.uniforme() for _ in range(100_000)])
+obs = np.bincount((u * 20).astype(int), minlength=20)
+chi2 = ((obs - 5000) ** 2 / 5000).sum()
+print(f"chi cuadrado con 19 grados de libertad: {chi2:.1f}   (media 19, desviación típica 6.2)")
+
+# 3. Semillas consecutivas: MINSTD frente a PCG32 con la semilla mezclada
+def minstd(semilla, n):
+    x, out = semilla, []
+    for _ in range(n):
+        x = 16807 * x % (2**31 - 1)
+        out.append(x / (2**31 - 1))
+    return out
+
+S, n = 1000, 6
+U_lcg = np.array([minstd(s, n) for s in range(1, S + 1)])
+U_pcg = np.array([[g.uniforme() for _ in range(n)] for g in (PCG32(derivar(s)) for s in range(1, S + 1))])
+for nombre, U in (("MINSTD, semilla s ", U_lcg), ("PCG32, derivar(s) ", U_pcg)):
+    corr = [np.corrcoef(U[:-1, j], U[1:, j])[0, 1] for j in range(n)]
+    print(nombre, "corr(u_n de s, u_n de s+1), n = 1..6:", np.round(corr, 3))
+print("primera salida de MINSTD para s = 1..1000: mínimo", U_lcg[:, 0].min().round(6), " máximo", U_lcg[:, 0].max().round(6))
+c2 = 16807**2 % (2**31 - 1) / (2**31 - 1)
+print(f"teoría para n = 2: 1 - 6c(1 - c) con c = {c2:.4f}: {1 - 6 * c2 * (1 - c2):.3f}")
+
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(1, 2, figsize=(8, 2.6), sharey=True)
+for a, U, t in ((ax[0], U_lcg, "MINSTD, semillas 1 a 1000"), (ax[1], U_pcg, "PCG32 con semilla mezclada")):
+    a.hist(U[:, 0], bins=20, range=(0, 1), color="C0")
+    a.set_title(t, fontsize=10)
+    a.set_xlabel("primera salida $u_1$")
+ax[0].set_ylabel("semillas")
+plt.tight_layout()
+plt.show()
+```
+
+Los cuatro primeros números coinciden con los de la implementación de referencia de O'Neill (`0xa15c02b7`, `0x7b47f409`...), que es la única forma seria de saber que un generador escrito a mano está bien: un error en un desplazamiento produce números que parecen igual de aleatorios. El chi cuadrado sale cerca de 19, lo esperable para una salida uniforme.
+
+Lo interesante es la tercera prueba. Para cada posición $n$ del flujo se compara la salida de la semilla $s$ con la de la semilla $s + 1$ a lo largo de mil semillas. Con MINSTD, la correlación en $n = 1$ es exactamente 1: las primeras salidas son $16807\,s/m$, una recta, y para las mil semillas no pasan de $0.0078$ (el histograma de la izquierda tiene una sola barra). En $n = 2$, $u'_2 = (u_2 + c) \bmod 1$ con $c = 16807^2 \bmod m / m \approx 0.1315$, y para un uniforme $U$ la correlación entre $U$ y $(U + c) \bmod 1$ vale exactamente $1 - 6c(1 - c) \approx 0.315$, que es lo que se mide. Con la semilla mezclada, todas las correlaciones son ruido de tamaño $1/\sqrt{1000} \approx 0.03$. La moraleja no es «no uses congruenciales», sino «nunca conviertas una semilla en un estado sin mezclarla».
+
+## Sembrar un entrenamiento de PyTorch
+
+PyTorch tiene un generador por dispositivo: un Mersenne Twister para la CPU y un Philox por GPU. `torch.manual_seed(s)` los siembra todos, y todas las operaciones aleatorias que no reciben un `generator` explícito (inicialización de capas, `torch.randn`, dropout, `RandomSampler` sin generador) consumen de ellos. A esto se suman los otros dos estados globales que un programa de Python suele tocar sin darse cuenta, el de `random` y el de `np.random`.
+
+Los trabajadores del DataLoader añaden la complicación de verdad. Cada vez que se crea un iterador del DataLoader (al empezar cada época, salvo con `persistent_workers=True`), el proceso principal saca un número `base_seed` del generador del DataLoader, o del global si no le has dado uno. Leyendo el código fuente de `torch/utils/data/_utils/worker.py`, cada trabajador hace al arrancar:
+
+- `random.seed(base_seed + worker_id)` y `torch.manual_seed(base_seed + worker_id)`;
+- `np.random.seed(...)` con un estado derivado de `(base_seed, worker_id)` mediante una función de dispersión del estilo de SeedSequence (las versiones antiguas no sembraban NumPy, y durante años fue un fallo frecuente en código público);
+- después, tu `worker_init_fn(worker_id)`, si la hay. Dentro del trabajador, `get_worker_info().seed` y `torch.initial_seed()` valen `base_seed + worker_id`.
+
+Lo que PyTorch no puede sembrar es lo que no ve: un `np.random.Generator` o un `random.Random` guardado como atributo del dataset. El dataset se serializa y se copia en cada trabajador, **con su estado**, así que si creaste el generador en `__init__` los $W$ trabajadores parten del mismo estado y aplican las mismas aumentaciones a muestras distintas. El remedio es crear el generador dentro del trabajador, en `worker_init_fn`, a partir de su semilla. Y una trampa específica de Windows y macOS, donde los trabajadores se crean con `spawn`: `worker_init_fn` se serializa por nombre, así que no puede ser una `lambda` ni una función definida dentro de otra. La forma limpia es `functools.partial` sobre una función de módulo, que es lo que hace la celda siguiente. Como en la <Ref to="m00-l15">lección de los datos</Ref>, el código que usan los trabajadores vive en un módulo importable y el experimento se lanza en un proceso aparte.
+
+```python run runtime=local title="Generadores de PyTorch, trabajadores y la trampa del __init__"
+import os, subprocess, sys, tempfile, textwrap, time
+from pathlib import Path
+
+DIR = Path(tempfile.gettempdir()) / "atlas_l20"
+DIR.mkdir(exist_ok=True)
+(DIR / "siembra_l20.py").write_text(textwrap.dedent('''
+    import functools
+    import numpy as np
+    import torch
+    from torch.utils.data import Dataset, DataLoader, get_worker_info
+
+    class AumentaMal(Dataset):
+        """El generador se crea en __init__: cada trabajador recibe una copia idéntica."""
+        def __init__(self, n=8):
+            self.n = n
+            self.rng = np.random.default_rng(0)
+        def __len__(self):
+            return self.n
+        def __getitem__(self, i):
+            return get_worker_info().id, i, round(float(self.rng.uniform(-30, 30)), 2)
+
+    class AumentaBien(AumentaMal):
+        """El generador lo crea worker_init_fn a partir de la semilla del trabajador."""
+        def __getitem__(self, i):
+            return get_worker_info().id, i, round(float(self.rng.uniform(-30, 30)), 2), round(float(np.random.rand()), 4)
+
+    def _init(seed, worker_id):
+        info = get_worker_info()
+        info.dataset.rng = np.random.default_rng([seed, info.seed % 2**32])
+
+    def make_worker_init_fn(seed):
+        return functools.partial(_init, seed)      # serializable por nombre; una lambda no lo es
+
+    def epoca(loader):
+        filas = [tuple(t.item() for t in muestra) for lote in loader for muestra in zip(*lote)]
+        return sorted(filas, key=lambda f: f[1])
+'''), encoding="utf-8")
+
+script = '''
+import torch, numpy as np
+from torch.utils.data import DataLoader
+from siembra_l20 import AumentaMal, AumentaBien, make_worker_init_fn, epoca
+
+if __name__ == "__main__":
+    print("generador de CPU:", torch.Generator().get_state().numel(), "bytes de estado (MT19937)")
+    if torch.cuda.is_available():
+        torch.cuda.init()
+        print("generador de CUDA:", torch.cuda.default_generators[0].get_state().numel(), "bytes (Philox: semilla y desplazamiento)")
+    g_init, g_datos = torch.Generator().manual_seed(10), torch.Generator().manual_seed(11)
+    w = torch.randn(3, generator=g_init)
+    _ = torch.randperm(5, generator=g_datos)          # consumir números de datos no cambia los de la inicialización
+    print("inicialización con su propio generador:", w, torch.randn(3, generator=torch.Generator().manual_seed(10)))
+
+    mal = DataLoader(AumentaMal(), batch_size=2, num_workers=4)
+    print()
+    print("generador creado en __init__: (trabajador, índice, ángulo)")
+    for f in epoca(mal):
+        print("  ", f)
+
+    def cargador(semilla):
+        return DataLoader(AumentaBien(), batch_size=2, num_workers=4, generator=torch.Generator().manual_seed(semilla),
+                          worker_init_fn=make_worker_init_fn(semilla))
+    a = cargador(0)
+    e1, e2 = epoca(a), epoca(a)
+    print()
+    print("generador creado en worker_init_fn: (trabajador, índice, ángulo, np.random global)")
+    for f in e1:
+        print("  ", f)
+    print("época 2 distinta de la 1:", [f[2] for f in e1] != [f[2] for f in e2])
+    b = cargador(0)
+    print("otro cargador con la misma semilla repite las dos épocas:", epoca(b) == e1 and epoca(b) == e2)
+'''
+t = time.perf_counter()
+r = subprocess.run([sys.executable, "-c", script], cwd=DIR, capture_output=True, text=True, encoding="utf-8",
+                   timeout=300, env={**os.environ, "PYTHONUTF8": "1"})
+print(r.stdout if r.returncode == 0 else r.stderr[-2000:])
+print(f"({time.perf_counter() - t:.0f} s, casi todo en arrancar los trabajadores)")
+```
+
+En el equipo del laboratorio, el estado del generador de la CPU ocupa 5056 bytes y el de la GPU, 16: las dos familias de antes. El dataset con el generador en `__init__` da los ángulos 8.22 y −13.81 en los cuatro trabajadores: la copia idéntica, exactamente como en la figura con «misma semilla». Con el generador creado en `worker_init_fn`, los ocho ángulos son distintos, el `np.random` global también difiere entre trabajadores (lo siembra PyTorch), la segunda época cambia porque cambia `base_seed`, y un cargador nuevo con la misma semilla repite las dos épocas.
+
+<Definition title="Estrategia de siembra">
+Una <Concept id="m00.seeding-strategy">estrategia de siembra</Concept> completa para un entrenamiento cumple cinco reglas:
+
+1. **Una raíz.** Hay una única semilla raíz por ejecución, en la configuración y en el registro del experimento (o la entropía de `SeedSequence()` si se generó al azar).
+2. **Derivación, no aritmética.** Las semillas de cada componente se derivan de la raíz con una función de dispersión y una ruta (`SeedSequence(raíz, spawn_key=...)`), nunca como raíz más índice.
+3. **Un generador por componente.** La partición de los datos, la inicialización, el sampler y la aumentación reciben su propio generador explícito, de modo que cambiar uno no desplace los números de los demás.
+4. **Trabajadores sembrados en el trabajador.** Todo generador de un dataset se crea en `worker_init_fn` a partir de `get_worker_info().seed`, y el DataLoader recibe `generator=` para que `base_seed` y la permutación dependan de la raíz.
+5. **Estado global sembrado por si acaso.** `random`, `np.random` y `torch` se siembran al principio, para cubrir el código de terceros que usa los estados globales.
+</Definition>
+
+La regla 3 tiene una variante aún más robusta: derivar la aleatoriedad de cada muestra de `(raíz, época, índice)`, por ejemplo con `np.random.default_rng([raíz, época, i])` en `__getitem__`. Así la aumentación de una muestra no depende de qué trabajador la procese, y el resultado es idéntico con 0, 2 u 8 trabajadores, que es exactamente lo que se pierde con un generador por trabajador.
+
+## No determinismo en la GPU
+
+Con todas las semillas fijadas, dos ejecuciones en la misma GPU todavía pueden diferir. La causa está en la aritmética: la suma en coma flotante no es asociativa. Por el <Ref to="m09.standard-model-floating-point">modelo estándar de la coma flotante</Ref>, $\operatorname{fl}(a + b) = (a + b)(1 + \delta)$ con $\abs{\delta} \le u$ ($u = 2^{-24}$ en float32), y el error depende de qué se suma con qué. En float32, $(10^8 + 1) - 10^8 = 0$ porque el 1 se pierde al redondear, mientras que $(10^8 - 10^8) + 1 = 1$.
+
+<Theorem title="Error de la suma en cualquier orden">
+Sea $\hat{S}$ la suma de $x_1, \dots, x_n$ calculada en coma flotante sumando de uno en uno en cualquier orden, y $\gamma_k = ku/(1 - ku)$ con $nu < 1$. Entonces
+$$
+\abs{\hat{S} - S} \le \gamma_{n-1} \sum_i \abs{x_i},
+$$
+y dos órdenes distintos dan resultados que difieren como mucho en $2\gamma_{n-1}\sum_i\abs{x_i}$.
+</Theorem>
+
+<Proof>
+Reordena los sumandos para que el orden sea $x_1, \dots, x_n$. Las sumas parciales calculadas cumplen $\hat{s}_1 = x_1$ y $\hat{s}_k = (\hat{s}_{k-1} + x_k)(1 + \delta_k)$ con $\abs{\delta_k} \le u$. Desarrollando, $\hat{S} = \sum_i x_i \prod_{k = \max(i, 2)}^{n} (1 + \delta_k)$, y cada producto tiene como mucho $n - 1$ factores. El lema clásico de Higham dice que $\abs{\prod_{k=1}^{m}(1 + \delta_k) - 1} \le \gamma_m$ si $mu < 1$, así que cada sumando entra con un error relativo de como mucho $\gamma_{n-1}$ y $\abs{\hat{S} - S} \le \gamma_{n-1}\sum_i\abs{x_i}$. La segunda afirmación es la desigualdad triangular aplicada a los dos órdenes.
+</Proof>
+
+La cota es del peor caso y es pesimista; el error típico, con redondeos de signo aleatorio, crece como $\sqrt{n}\,u$. Lo importante es que el resultado **depende del orden**, y en una GPU el orden no siempre está fijado. Una reducción bien escrita (`torch.sum`, `mean`, un producto de matrices) asigna a cada bloque de hilos un trozo fijo de los datos y los combina en un árbol fijo: el resultado es siempre el mismo en esa GPU, aunque distinto del de la CPU o de otra GPU con otro reparto (las <Ref to="m09.gpu-reductions">reducciones en GPU</Ref> se estudian a fondo en métodos numéricos). Pero las operaciones de dispersión, como `index_add_`, `scatter_add_` o `index_put_(..., accumulate=True)`, tienen muchos hilos que suman en la misma posición de memoria con una **operación atómica**: la suma es indivisible, pero el orden en que llegan los hilos lo decide el planificador en cada ejecución.
+
+```python run title="La suma en float32 depende del orden"
+import math
+import numpy as np
+
+a, b, c = np.float32(1e8), np.float32(1.0), np.float32(-1e8)
+print("(a + b) + c =", (a + b) + c, "   a + (b + c) =", a + (b + c), "   (a + c) + b =", (a + c) + b)
+
+rng = np.random.default_rng(7)
+n = 4096
+x = (rng.standard_normal(n) * 10.0 ** (-3 * rng.random(n))).astype(np.float32)
+exacto = math.fsum(x.astype(np.float64))                  # suma exacta de los float32
+ulp = np.spacing(np.float32(exacto))
+
+# Una atómica por elemento = suma secuencial en float32 en el orden en que llegan los hilos
+res = np.array([np.cumsum(x[rng.permutation(n)], dtype=np.float32)[-1] for _ in range(300)])
+dist = np.round((res.astype(np.float64) - np.float64(np.float32(exacto))) / ulp).astype(int)
+print(f"exacto {exacto:.9g}   300 órdenes: {len(np.unique(res))} resultados distintos, de {dist.min()} a {dist.max()} ulp")
+
+# Cota del error de la suma recursiva en cualquier orden: gamma_(n-1) * sum |x_i|
+u = 2.0**-24
+gamma = (n - 1) * u / (1 - (n - 1) * u)
+print(f"cota gamma_(n-1) * sum|x| = {gamma * np.abs(x.astype(np.float64)).sum():.2e}   "
+      f"error máximo observado = {np.abs(res - exacto).max():.2e}")
+
+# Orden fijo: la suma por pares de NumPy (np.sum) da siempre lo mismo, y con menos error
+print(f"np.sum (por pares): {np.sum(x):.9g}  a {round((np.float64(np.sum(x)) - np.float64(np.float32(exacto))) / ulp)} ulp, "
+      f"igual en 10 llamadas: {len({np.sum(x).item() for _ in range(10)}) == 1}")
+```
+
+Trescientos órdenes de los mismos 4096 números dan 191 resultados distintos, repartidos en más de 600 ulps alrededor del valor exacto: la suma es pequeña frente a $\sum\abs{x_i}$ porque los signos se cancelan, y eso amplifica el error relativo. El error observado queda tres órdenes de magnitud por debajo de la cota, como se esperaba. La suma por pares de `np.sum`, en cambio, es siempre la misma y bastante más precisa (es la <Ref to="m09.pairwise-summation">suma por pares</Ref>, con error $\bigO(u\log n)$).
+
+¿Importan unos pocos ulps? Depende de lo que hagas después con ellos, y eso es lo que muestra la figura.
+
+<Figure title="La suma que cambia" interactive caption="Arriba, $N$ hilos simulados suman $N$ valores float32 con una atómica cada uno, en un orden distinto en cada ejecución. Cada punto es una ejecución, colocada en ulps respecto al valor exacto redondeado; el anillo marca la última, y sus 32 bits aparecen debajo con los que difieren de la primera ejecución resaltados. Pulsa «Ejecutar» varias veces, sube $N$ y activa el modo determinista (suma en árbol de orden fijo). Abajo, cinco entrenamientos idénticos de un MLP 2-16-1 por descenso de gradiente, cuyo gradiente es la suma en float32 de los gradientes de 64 ejemplos: uno con orden fijo (discontinuo) y cuatro con el orden de cada ejecución. Empiezas con $\eta = 1.05$: la diferencia de $10^{-8}$ del primer paso crece hasta cambiar la pérdida final. Baja $\eta$ a 0.6 y después a 0.3: ¿hasta dónde crece la diferencia en cada caso?">
+  <NondeterministicSum client:visible />
+</Figure>
+
+El entrenamiento de abajo enseña lo esencial. Con $\eta \le 0.45$ la dinámica es estable: el descenso contrae las perturbaciones, la distancia entre ejecuciones se queda en el nivel del redondeo acumulado ($10^{-7}$) y las cinco pérdidas coinciden en todas sus cifras. Entre 0.5 y 0.7 la distancia salta en algún momento por encima de $10^{-2}$ y termina entre $10^{-4}$ y $10^{-2}$: los parámetros finales son otros, pero las pérdidas finales solo difieren en unas pocas centésimas relativas (hasta un 8 % con $\eta = 0.6$) y los cinco modelos son de calidad parecida. La sensibilidad no crece de forma monótona con $\eta$ (con 0.8 y 0.9 la distancia vuelve a quedarse por debajo de $10^{-5}$), porque depende de si la trayectoria atraviesa un pico de la pérdida, pero a partir de 1, cerca del límite de estabilidad del descenso por gradiente, la pérdida tiene picos y la dinámica amplifica cualquier diferencia: los cinco entrenamientos terminan con pérdidas claramente distintas (de 0.013 a 0.045 con $\eta = 1.05$). Las redes profundas reales entrenan en el régimen sensible. Summers y Dinneen (2021) mostraron que cambiar un solo bit de un único peso inicial produce, al final del entrenamiento, una variabilidad entre modelos comparable a la de cambiar todas las fuentes de aleatoriedad a la vez. Por eso el no determinismo de la GPU no es un detalle de los últimos bits: después de miles de pasos, es otra semilla.
+
+<Definition title="No determinismo en la GPU">
+Llamamos <Concept id="m00.gpu-nondeterminism">no determinismo en la GPU</Concept> a que la misma operación, con las mismas entradas y en el mismo hardware y software, produzca resultados distintos en ejecuciones distintas. Sus fuentes principales son:
+
+1. **Operaciones atómicas** en dispersiones y acumulaciones: `index_add_`, `scatter_add_`, `index_put_` con `accumulate=True`, `bincount` con pesos, `histc` y muchos backward de operaciones de indexado y de pooling, cuyo gradiente es una dispersión.
+2. **Selección de algoritmos de cuDNN** con `torch.backends.cudnn.benchmark = True`: en la primera llamada con cada forma, cuDNN prueba varios algoritmos de convolución y se queda con el más rápido según un cronómetro ruidoso; dos ejecuciones pueden elegir algoritmos distintos, con órdenes de suma distintos. Además, algunos algoritmos de convolución son no deterministas por sí mismos.
+3. **Bibliotecas con espacio de trabajo y varios flujos de ejecución** (*streams*), como cuBLAS, cuya reducción puede depender de cómo se reparte el espacio de trabajo.
+
+Entre GPUs o versiones distintas se añaden diferencias que no son no determinismo, sino otro cálculo: otro número de multiprocesadores, otros núcleos y TF32, que PyTorch permite por defecto en las convoluciones de cuDNN.
+</Definition>
+
+El control está en tres interruptores. `torch.use_deterministic_algorithms(True)` hace que todas las operaciones con una alternativa determinista la usen (incluidas las convoluciones de cuDNN y `index_add_` y `scatter_add_` en CUDA, que pasan a una implementación sin atómicas) y que las que no la tienen lancen un `RuntimeError`. `torch.backends.cudnn.benchmark = False` fija la elección del algoritmo. Y la variable de entorno `CUBLAS_WORKSPACE_CONFIG=:4096:8` (o `:16:8`), fijada antes de la primera llamada a cuBLAS, es la que pide la nota de reproducibilidad de PyTorch para CUDA 10.2 o posterior; en versiones anteriores de PyTorch, el modo determinista lanzaba un error en el primer producto de matrices si faltaba. La celda siguiente lo comprueba en la versión del laboratorio.
+
+```python run runtime=local title="No determinismo en la GPU y el modo determinista"
+import time, warnings
+import torch
+import torch.nn.functional as F
+
+dev = "cuda"
+torch.manual_seed(0)
+src = torch.randn(1_000_000, device=dev)
+idx = torch.randint(0, 1000, (1_000_000,), device=dev)      # mil celdas, unas mil sumas atómicas en cada una
+
+def suma_por_celda():
+    return torch.zeros(1000, device=dev).index_add_(0, idx, src)
+
+def medir_us(f, reps=50):
+    for _ in range(5):
+        f()
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        f()
+    torch.cuda.synchronize()
+    return (time.perf_counter() - t0) / reps * 1e6
+
+for det in (False, True):
+    torch.use_deterministic_algorithms(det)
+    salidas = [suma_por_celda() for _ in range(20)]
+    distintas = len({s.cpu().numpy().tobytes() for s in salidas})
+    dif = max((s - salidas[0]).abs().max().item() for s in salidas)
+    print(f"determinista={det!s:5}  salidas distintas en 20 ejecuciones: {distintas:2d}   "
+          f"diferencia máxima: {dif:.1e}   tiempo: {medir_us(suma_por_celda):6.0f} µs")
+torch.use_deterministic_algorithms(False)
+
+# Las reducciones de PyTorch (sum, mean, matmul) ya usan un orden fijo en la GPU...
+x = torch.randn(4096, 4096, device=dev)
+print("x.sum() en 20 ejecuciones:", len({x.sum().item() for _ in range(20)}), "valor distinto")
+# ...pero el orden de la GPU no es el de la CPU: mismos datos, otros bits
+print(f"CPU {x.cpu().sum().item():.9g}   GPU {x.sum().item():.9g}")
+
+# Operaciones sin versión determinista: error, o aviso con warn_only=True
+torch.use_deterministic_algorithms(True)
+casos = {
+    "histc": lambda: torch.histc(x, bins=10),
+    "adaptive_avg_pool2d (backward)": lambda: F.adaptive_avg_pool2d(torch.randn(1, 3, 9, 9, device=dev, requires_grad=True), 4).sum().backward(),
+    "matmul (cuBLAS)": lambda: (x @ x)[0, 0].item(),
+}
+for nombre, f in casos.items():
+    try:
+        f()
+        print(f"{nombre}: sin error")
+    except RuntimeError as e:
+        print(f"{nombre}: RuntimeError: {str(e).split(',')[0]}")
+torch.use_deterministic_algorithms(True, warn_only=True)
+with warnings.catch_warnings(record=True) as avisos:
+    warnings.simplefilter("always")
+    torch.histc(x, bins=10)
+print("con warn_only=True:", str(avisos[0].message).split(",")[0] if avisos else "sin aviso")
+torch.use_deterministic_algorithms(False)
+print("cudnn.benchmark =", torch.backends.cudnn.benchmark, "  cudnn.deterministic =", torch.backends.cudnn.deterministic)
+```
+
+En la RTX 4060 del laboratorio (PyTorch 2.11 con CUDA 12.8), las 20 ejecuciones de `index_add_` dan 20 resultados distintos, con diferencias de hasta $10^{-4}$ en sumas de unos mil valores, y el modo determinista las convierte en una sola a cambio de multiplicar el tiempo por unas diez (de algo más de 0.1 ms a algo más de 1 ms). `x.sum()` es estable en la GPU, pero difiere de la suma de la CPU desde la séptima cifra significativa ($-4025.405$ frente a $-4025.408$): el nivel 2 de reproducibilidad es por dispositivo. `histc` y el backward de `adaptive_avg_pool2d` no tienen versión determinista y fallan; con `warn_only=True` solo avisan, y el programa sigue siendo no determinista en esa operación. El producto de matrices no falla sin `CUBLAS_WORKSPACE_CONFIG`: en esta versión la comprobación ya no existe. Fijar la variable sigue siendo inocuo, y necesario si trabajas con versiones anteriores.
+
+Cuando una operación lanza el error tienes tres salidas honestas: sustituirla por una equivalente determinista (un `adaptive_avg_pool2d` cuya salida divide a la entrada es un `avg_pool2d` con núcleo y paso fijos), ejecutar solo esa operación en la CPU, o desactivar el modo alrededor de ella aceptando ese no determinismo y documentándolo. Lo que no es una salida es `torch.backends.cudnn.deterministic = True`, que solo afecta a las convoluciones de cuDNN.
+
+## El coste del determinismo
+
+El modo determinista no es gratis, y su precio depende del modelo. Para `index_add_` sobre un millón de valores el factor es 10, porque la versión determinista no puede usar atómicas y tiene que agrupar las contribuciones de cada posición antes de sumarlas en un orden fijo. Para el modelo completo del laboratorio, con una de esas dispersiones en el forward, un paso de entrenamiento con los datos ya en la GPU cuesta un 30 % más: de unos 2.3 a unos 3.0 ms en una ejecución del laboratorio. Los tiempos absolutos cambian con la carga de la GPU (en otra ejecución salieron 3.7 y 4.8 ms), pero el cociente se mantiene en 1.3. En un modelo sin dispersiones el coste puede ser casi nulo, y en uno lleno de backward de indexado (embeddings enormes, redes de grafos, nubes de puntos), muy alto. La única forma de saberlo es medirlo, con la <Ref to="m00.benchmarking-methodology">metodología de benchmarking</Ref> de la lección de profiling.
+
+La decisión sigue al nivel de reproducibilidad que necesitas:
+
+| Situación | Nivel | Modo determinista |
+|---|---|---|
+| Depurar un NaN o un fallo que aparece a veces | 2 | sí: sin él, cada ejecución es otro programa |
+| Comparar dos versiones del código o <Ref to="m00.bug-bisection">bisecar</Ref> una regresión | 2 | sí |
+| Test de regresión de un entrenamiento corto | 2 | sí |
+| Comprobar una reanudación exacta desde un checkpoint | 2 | sí |
+| Barrido de hiperparámetros, varias semillas, entrenamiento final | 3 | no: paga en tiempo lo que ya pagas en semillas |
+
+En la última fila, el no determinismo de la GPU es una fuente más de variabilidad, del mismo tipo que la semilla, y lo que se reporta es la distribución sobre semillas. Activarlo ahí no hace el resultado más correcto, solo más lento.
+
+## Laboratorio: un entrenamiento reproducible bit a bit
+
+Ahora todo junto, sobre una variante del MLP en espiral del <Ref to="m00.training-loop">bucle de entrenamiento de referencia</Ref>: un bloque de contexto promedia las características de cada celda de una rejilla de $8 \times 8$ con `index_add_`, la misma dispersión de antes, y el dataset aplica una aumentación (rotación pequeña y ruido) con un generador por trabajador. El módulo aplica la estrategia de siembra completa. El script entrena dos veces sin modo determinista y dos con él, compara las pérdidas paso a paso y una huella SHA-256 de los pesos finales, mide el coste por paso y lanza diez semillas.
+
+```python run runtime=local title="Laboratorio: siembra completa, modo determinista y diez semillas"
+import os, subprocess, sys, tempfile, textwrap, time
+from pathlib import Path
+
+DIR = Path(tempfile.gettempdir()) / "atlas_l20"
+DIR.mkdir(exist_ok=True)
+(DIR / "repro_l20.py").write_text(textwrap.dedent('''
+    import functools, hashlib, math, random, time
+    import numpy as np
+    import torch
+    from torch import nn
+    import torch.nn.functional as F
+    from torch.utils.data import Dataset, DataLoader, get_worker_info
+
+    def seed_everything(seed):
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)                      # CPU y todas las GPU
+
+    def _worker_init(seed, worker_id):
+        info = get_worker_info()                     # info.seed = base_seed + worker_id
+        ss = np.random.SeedSequence([seed, info.seed % 2**32])
+        info.dataset.rng = np.random.default_rng(ss) # un generador propio por trabajador (con persistent_workers, uno para todo el entrenamiento)
+        random.seed(int(ss.generate_state(1)[0]))
+
+    def make_worker_init_fn(seed):
+        return functools.partial(_worker_init, seed) # serializable: spawn no admite cierres
+
+    def make_data(n, seed=1234):
+        g = np.random.default_rng(seed)              # los datos son fijos: no dependen de la semilla del experimento
+        z = g.standard_normal((n, 2)) * 1.6
+        r, a = np.hypot(z[:, 0], z[:, 1]), np.arctan2(z[:, 1], z[:, 0])
+        y = ((r + a / math.pi * 0.9 + 3) % 3).astype(np.int64)
+        return z.astype(np.float32), y
+
+    class Espiral(Dataset):
+        """Puntos 2D con aumentación (rotación pequeña y ruido) sorteada en cada acceso."""
+        def __init__(self, x, y, sigma=0.05):
+            self.x, self.y, self.sigma = x, y, sigma
+            self.rng = None                          # lo crea worker_init_fn; nunca en __init__
+        def __len__(self):
+            return len(self.x)
+        def __getitem__(self, i):
+            if self.rng is None:                     # num_workers=0: se deriva del estado global sembrado
+                self.rng = np.random.default_rng(np.random.randint(2**31))
+            t, e0, e1 = self.rng.normal(0, 0.1), *self.rng.normal(0, self.sigma, 2)
+            c, s = math.cos(t), math.sin(t)
+            x0, x1 = self.x[i]
+            return np.array([c * x0 - s * x1 + e0, s * x0 + c * x1 + e1], dtype=np.float32), self.y[i]
+
+    class CeldaMLP(nn.Module):
+        """MLP con contexto local: media de las características de cada celda de una rejilla 8x8, con index_add_."""
+        def __init__(self, d=128, celdas=8):
+            super().__init__()
+            self.celdas = celdas
+            self.inp = nn.Linear(2, d)
+            self.mix = nn.Linear(2 * d, d)
+            self.body = nn.Sequential(nn.GELU(), nn.Linear(d, d), nn.GELU())
+            self.head = nn.Linear(d, 3)
+        def forward(self, x):
+            h = F.gelu(self.inp(x))
+            q = ((x.clamp(-4, 3.999) + 4) / 8 * self.celdas).long()
+            celda = q[:, 0] * self.celdas + q[:, 1]
+            K = self.celdas ** 2
+            suma = h.new_zeros(K, h.shape[1]).index_add_(0, celda, h)          # suma por celda: atómicas en la GPU
+            cuenta = h.new_zeros(K).index_add_(0, celda, torch.ones_like(h[:, 0]))
+            ctx = (suma / cuenta.clamp(min=1)[:, None])[celda]
+            return self.head(self.body(self.mix(torch.cat([h, ctx], 1))))
+
+    def huella(model):
+        h = hashlib.sha256()
+        for v in model.state_dict().values():
+            h.update(v.detach().cpu().numpy().tobytes())
+        return h.hexdigest()[:12]
+
+    def entrenar(seed, determinista, epochs=3, workers=2, n=8000, B=128, device="cuda"):
+        torch.use_deterministic_algorithms(determinista)
+        torch.backends.cudnn.benchmark = False
+        seed_everything(seed)
+        Xtr, ytr = make_data(n)
+        Xva, yva = make_data(4000, seed=99)
+        loader = DataLoader(Espiral(Xtr, ytr), batch_size=B, shuffle=True, num_workers=workers,
+                            generator=torch.Generator().manual_seed(seed),
+                            worker_init_fn=make_worker_init_fn(seed), persistent_workers=workers > 0)
+        model = CeldaMLP().to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=0.01)
+        perdidas = []
+        for ep in range(epochs):
+            model.train()
+            for x, y in loader:
+                x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
+                loss = F.cross_entropy(model(x), y)
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                opt.step()
+                perdidas.append(loss.detach())
+        model.eval()
+        with torch.no_grad():
+            acc = (model(torch.from_numpy(Xva).to(device)).argmax(1).cpu().numpy() == yva).mean()
+        torch.use_deterministic_algorithms(False)
+        return torch.stack(perdidas).cpu().numpy(), huella(model), float(acc)
+
+    def coste_paso(determinista, pasos=200, B=4096, device="cuda"):
+        """Tiempo medio de un paso de entrenamiento con los datos ya en la GPU (sin DataLoader)."""
+        torch.use_deterministic_algorithms(determinista)
+        torch.manual_seed(0)
+        X, y = make_data(B)
+        X, y = torch.from_numpy(X).to(device), torch.from_numpy(y).to(device)
+        model = CeldaMLP().to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        def paso():
+            loss = F.cross_entropy(model(X), y)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+        for _ in range(20):
+            paso()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(pasos):
+            paso()
+        torch.cuda.synchronize()
+        torch.use_deterministic_algorithms(False)
+        return (time.perf_counter() - t0) / pasos * 1e3
+'''), encoding="utf-8")
+
+script = '''
+import numpy as np
+from scipy import stats
+from repro_l20 import entrenar, coste_paso
+
+if __name__ == "__main__":
+    for det in (False, True):
+        (pa, ha, aa), (pb, hb, ab) = entrenar(0, det), entrenar(0, det)
+        d = np.abs(pa - pb)
+        primero = int(np.argmax(d > 0)) if d.max() > 0 else None
+        print(f"determinista={det!s:5}  huellas {ha} {hb}  pérdidas idénticas: {np.array_equal(pa, pb)}  "
+              f"primer paso distinto: {primero}  diferencia máxima: {d.max():.1e}  precisión {aa:.4f} {ab:.4f}")
+    t = [coste_paso(det) for det in (False, True, False, True)]
+    print(f"paso de entrenamiento: {np.mean(t[0::2]):.2f} ms normal, {np.mean(t[1::2]):.2f} ms determinista "
+          f"(x{np.mean(t[1::2]) / np.mean(t[0::2]):.2f})")
+    acc = np.array([entrenar(s, False, workers=0)[2] for s in range(10)])
+    m, sd = acc.mean(), acc.std(ddof=1)
+    h = stats.t.ppf(0.975, len(acc) - 1) * sd / np.sqrt(len(acc))
+    print("diez semillas:", np.round(acc, 4))
+    print(f"media {m:.4f}  desviación típica {sd:.4f}  IC 95 % [{m - h:.4f}, {m + h:.4f}]  "
+          f"mejor {acc.max():.4f}  peor {acc.min():.4f}")
+'''
+t = time.perf_counter()
+r = subprocess.run([sys.executable, "-c", script], cwd=DIR, capture_output=True, text=True, encoding="utf-8",
+                   timeout=900, env={**os.environ, "PYTHONUTF8": "1"})
+print(r.stdout if r.returncode == 0 else r.stderr[-3000:])
+print(f"({time.perf_counter() - t:.0f} s)")
+```
+
+En el equipo del laboratorio, la salida cuenta la historia completa en cuatro líneas:
+
+- **Sin modo determinista**, con la siembra completa, las dos ejecuciones dan huellas distintas. Las pérdidas empiezan a diferir en algún paso temprano, que cambia de una ejecución a otra (entre el paso 3 y el 20 en las del laboratorio, de unos 190 en total), y la diferencia es de millonésimas. La precisión final coincide: tres épocas no bastan para que la diferencia crezca hasta notarse, pero ya son dos modelos distintos.
+- **Con modo determinista**, las dos huellas son idénticas: reproducibilidad bit a bit, con dos trabajadores y aumentación incluidos.
+- **El coste**: un factor de 1.3 por paso (unos 2.3 frente a 3.0 ms en una ejecución; los tiempos absolutos varían con la carga de la GPU, el cociente no).
+- **Diez semillas**: precisiones entre 0.892 y 0.928, media 0.909, desviación típica 0.011 e intervalo del 95 % $[0.902, 0.917]$.
+
+La última línea es la que importa para cualquier afirmación sobre este modelo, y lleva a la sección final.
+
+## Varias semillas: cuántas y cómo reportarlas
+
+Visto desde fuera, el resultado de un entrenamiento es una variable aleatoria $R$: la semilla elige la inicialización, el orden de los datos y las aumentaciones, y la GPU añade su propio ruido. Un método no tiene «una precisión», tiene una distribución, con media $\mu$ y desviación típica $\sigma$, y lo que se compara entre métodos son esas distribuciones. Esa es la idea de la <Concept id="m00.multi-seed-evaluation">evaluación con varias semillas</Concept>: lanzar $k$ ejecuciones con semillas fijadas de antemano (por ejemplo $0, \dots, k-1$), reportar todas y resumirlas con una estimación de $\mu$ y de su incertidumbre. Elegir la mejor es la forma más común de hacer trampa sin saberlo.
+
+<Theorem title="El sesgo de la mejor semilla">
+Sean $X_0, X_1, \dots, X_k$ independientes y con la misma distribución continua.
+
+1. $\Pr\big(\max(X_1, \dots, X_k) > X_0\big) = \dfrac{k}{k+1}$.
+2. Si $X_i \sim \Normal(\mu, \sigma^2)$, $\E[\max(X_1, \dots, X_k)] = \mu + e_k\,\sigma$, con $e_k = \int_{\R} x\,k\,\varphi(x)\,\Phi(x)^{k-1} \dd x$, donde $\varphi$ y $\Phi$ son la densidad y la función de distribución normales estándar.
+</Theorem>
+
+<Proof>
+(1) Las $k + 1$ variables son intercambiables y, por ser continuas, empatan con probabilidad 0. Cada una es la mayor con probabilidad $1/(k+1)$, y el máximo de $X_1, \dots, X_k$ supera a $X_0$ exactamente cuando la mayor de las $k + 1$ no es $X_0$: probabilidad $1 - 1/(k+1)$. (2) $\max_i X_i = \mu + \sigma\max_i Z_i$ con $Z_i$ normales estándar. La función de distribución del máximo es $\Pr(\max_i Z_i \le x) = \Phi(x)^k$, cuya derivada es $k\,\varphi(x)\,\Phi(x)^{k-1}$, y $e_k$ es su esperanza (es el estadístico de orden mayor; los <Ref to="m04.order-statistics">estadísticos de orden</Ref> se estudian en probabilidad).
+</Proof>
+
+Con dos métodos **idénticos**, quien compara la mejor de $k$ ejecuciones del suyo con la cifra publicada de la referencia (una ejecución) «gana» con probabilidad $k/(k+1)$: el 80 % de las veces con $k = 4$, el 90 % con $k = 9$. Y la cifra que reporta está inflada en promedio $e_k\,\sigma$: $e_2 = 0.564$, $e_5 = 1.163$, $e_{20} = 1.867$. Con la desviación típica del laboratorio, $\sigma \approx 1.1$ puntos, la mejor de 20 semillas promete unos dos puntos que el método no tiene. La figura lo convierte en frecuencias.
+
+<Figure title="La lotería de semillas" interactive caption="Dos métodos A y B con precisión por semilla $\Normal(80\,\%, 2^2)$; B suma una mejora real $\delta$, medida en desviaciones típicas ($\delta = 1$ son 2 puntos). Arriba, un experimento con $k$ semillas por método y lo que reporta la regla elegida: anillos para la mejor semilla, barra vertical para la media, intervalo del 95 % para la última regla. Abajo, en 1000 experimentos para cada $k$, la frecuencia con que cada regla declara ganador a B. Empiezas con $\delta = 0$, métodos idénticos, y la regla más habitual en los artículos: la mejor de $k$ del método nuevo frente a una ejecución del rival. Compara su curva con $k/(k+1)$, la curva gris de referencia, pulsa «Otro experimento» varias veces y prueba las demás reglas. Después pon $\delta = 1$: ¿cuántas semillas necesita el intervalo para detectar la mejora la mitad de las veces? Con $\delta = 0.5$, ¿por qué la regla de la mejor semilla no llega a detectarla de forma fiable ni con 20?">
+  <SeedLottery client:visible />
+</Figure>
+
+La figura separa las reglas en dos grupos. «Mejor de $k$ frente a 1» y «media» sin intervalo declaran un ganador siempre, así que con $\delta = 0$ todo veredicto es falso, y el que favorece a B sale el $k/(k+1)$ y el 50 % de las veces. «Mejor semilla de cada uno» es simétrica, pero es un estimador malo: el máximo de una muestra tiene mucha varianza, y con $\delta = 0.5\sigma$ y 20 semillas solo acierta el 75 % de las veces, frente al 94 % de la media (los dos valores son teóricos; la figura, con 1000 experimentos por punto, se desvía uno o dos puntos). La regla del intervalo solo declara ganador cuando el <Ref to="m05.confidence-interval">intervalo de confianza</Ref> del 95 % de la diferencia de medias excluye el 0, y con $\delta = 0$ se equivoca en favor de B un 2.5 % de las veces. Su precio es la potencia: con $\delta = \sigma$ necesita unas nueve semillas por método para detectar la mejora la mitad de las veces, y con $\delta = 0.5\sigma$ y 20 semillas solo la detecta en el 34 % de los experimentos.
+
+Un protocolo que resiste la revisión:
+
+1. **Fija las semillas antes de mirar**: $0, \dots, k-1$ para todos los métodos, declaradas en la configuración. Usar las mismas semillas para todos permite además comparar por parejas cuando la semilla controla lo mismo en los dos métodos (la partición de los datos, por ejemplo), lo que reduce la varianza de la diferencia.
+2. **Reporta todas las ejecuciones**: media, desviación típica, número de semillas e intervalo $\bar{x} \pm t_{k-1, 0.975}\,s/\sqrt{k}$, y dibuja los puntos individuales, no solo una barra (la <Ref to="m00.uncertainty-visualization">visualización de la incertidumbre</Ref> de la lección de matplotlib).
+3. **Elige $k$ por la diferencia que quieres detectar.** Con la aproximación normal, detectar una diferencia $\delta$ con potencia 0.8 y nivel 0.05 exige unas $2(z_{0.975} + z_{0.8})^2\sigma^2/\delta^2$ semillas por método: 16 para $\delta = \sigma$, 63 para $\delta = \sigma/2$ (el <Ref to="m05.sample-size-calculation">cálculo del tamaño muestral</Ref> se desarrolla en estadística).
+4. **No ajustes y evalúes con las mismas semillas.** Elegir hiperparámetros con la semilla 0 y reportar la semilla 0 es elegir la mejor semilla con otro nombre: el ganador del barrido es en parte el que tuvo suerte. Ajusta con unas semillas y evalúa con otras.
+5. **Aleatoriza todas las fuentes que varían en la práctica**, no solo la inicialización. Bouthillier et al. (2021) encontraron que la partición de los datos suele aportar tanta varianza como la inicialización o más, y que ignorarla hace que el intervalo sea demasiado optimista.
+
+```python run title="Varias semillas: mejor de k, intervalos y cuántas hacen falta"
+import numpy as np
+from statistics import NormalDist
+
+rng = np.random.default_rng(0)
+Z = rng.standard_normal((200_000, 20))
+
+# 1. Lo que vale en promedio «la mejor de k semillas», en desviaciones típicas sobre la media
+for k in (1, 2, 5, 20):
+    print(f"k = {k:2d}:  E[max] = mu {Z[:, :k].max(axis=1).mean():+.3f} sigma")
+
+# 2. Mejor de k frente a una ejecución del rival, con dos métodos idénticos: P = k / (k + 1)
+for k in (1, 4, 9):
+    p = (Z[:, :k].max(axis=1) > Z[:, k]).mean()
+    print(f"k = {k}: B «gana» en el {p:.3f} de los experimentos   (k/(k+1) = {k / (k + 1):.3f})")
+
+# 3. Media e intervalo t con 10 semillas (cuantil t de 9 grados de libertad: 2.262)
+acc = 0.80 + 0.02 * rng.standard_normal(10)
+m, s = acc.mean(), acc.std(ddof=1)
+h = 2.262 * s / np.sqrt(len(acc))
+print(f"10 semillas: media {m:.4f}, desviación típica {s:.4f}, IC 95 % [{m - h:.4f}, {m + h:.4f}], mejor {acc.max():.4f}")
+
+# 4. Semillas por método para detectar una diferencia delta con potencia 0.8 y alfa 0.05 (aprox. normal)
+z = NormalDist().inv_cdf
+for d in (1.0, 0.5, 0.25):
+    n = 2 * (z(0.975) + z(0.8)) ** 2 / d**2
+    print(f"delta = {d:4} sigma: unas {int(np.ceil(n))} semillas por método")
+```
+
+La simulación reproduce las dos fórmulas del teorema y la tabla de potencia. La aproximación normal se queda corta en una semilla, porque ignora que la desviación típica también se estima (con la $t$ exacta salen 17 y 64), pero el mensaje no cambia: detectar mejoras de media desviación típica exige decenas de semillas. En aprendizaje por refuerzo, donde $\sigma$ es enorme, esto es la norma y no la excepción (<Ref to="m22.seed-variance">varianza entre semillas</Ref>); el módulo de investigación trata las <Ref to="m31.variance-sources-ml">fuentes de varianza</Ref> y el <Ref to="m31.expected-max-performance">rendimiento máximo esperado</Ref> como forma honesta de reportar barridos.
+
+## Errores típicos
+
+<Warning title="Sembrar un generador y usar otro">
+`np.random.seed(0)` al principio del script no fija nada de lo que produzca un `np.random.default_rng()` sin semilla, `random.random()`, `torch.randn` o una librería con su propio generador. Da una falsa sensación de control: cada ejecución parece reproducible hasta que alguien añade una llamada. Siembra los tres estados globales y, sobre todo, pasa generadores explícitos a cada componente.
+</Warning>
+
+<Warning title="Crear el generador en el __init__ del Dataset">
+El dataset se copia en cada trabajador con su estado, y los $W$ trabajadores producen las mismas aumentaciones, como en la primera celda de PyTorch. Crea el generador en `worker_init_fn` a partir de `get_worker_info().seed`, o deriva la aleatoriedad de `(raíz, época, índice)` en `__getitem__`.
+</Warning>
+
+<Warning title="Una lambda o un cierre como worker_init_fn">
+Con `spawn`, el método por defecto en Windows y macOS, `worker_init_fn` se envía al trabajador serializada por nombre, y una `lambda` o una función definida dentro de otra no tienen un nombre importable. Usa `functools.partial` sobre una función de módulo.
+</Warning>
+
+<Warning title="Creer que la semilla viaja entre máquinas">
+La misma semilla en otra GPU, con otra versión de CUDA o de PyTorch, o con otro tamaño de lote, no da el mismo resultado, aunque actives el modo determinista: el nivel 2 es por entorno. Lo que sí viaja es la distribución, y por eso los resultados se reportan con varias semillas.
+</Warning>
+
+<Warning title="Reportar la mejor semilla">
+Elegir la mejor de $k$ ejecuciones, o ajustar los hiperparámetros con una semilla y evaluar con la misma, infla el resultado en unas $e_k$ desviaciones típicas y declara ganador a un método que no lo es con probabilidad $k/(k+1)$. Reporta todas las semillas, fijadas de antemano, con media e intervalo.
+</Warning>
+
+<Warning title="Dejar cudnn.benchmark activado">
+`torch.backends.cudnn.benchmark = True` elige el algoritmo de convolución midiendo tiempos en la primera llamada de cada forma, y dos ejecuciones pueden elegir algoritmos distintos. Es una buena idea en un barrido largo con formas fijas y una mala idea en un experimento que debe ser determinista: desactívalo junto con `use_deterministic_algorithms(True)`.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="niveles-escenarios" title="¿Qué nivel puedes esperar?" difficulty={2} question="Entrenas en tu RTX 4060 con la estrategia de siembra completa, `torch.use_deterministic_algorithms(True)`, `cudnn.benchmark = False` y el entorno bloqueado, y obtienes una huella de los pesos. ¿En cuáles de estos escenarios puedes esperar exactamente la misma huella? Puede haber varios." options={["Repetir la ejecución en la misma máquina, con el mismo entorno.", "La misma semilla en una RTX 4090.", "Actualizar CUDA y PyTorch a la versión siguiente.", "Cambiar el tamaño de lote de 128 a 256 (y el learning rate en proporción).", "Pasar de 2 a 4 trabajadores, si la aumentación de cada muestra se deriva de (raíz, época, índice).", "Pasar de 2 a 4 trabajadores, si cada trabajador tiene un generador sembrado con get_worker_info().seed."]} answer={[0, 4]} optionNotes={["Sí: es exactamente lo que garantiza el modo determinista, el nivel 2.", "No: otro número de multiprocesadores cambia el reparto de las reducciones, y las heurísticas eligen otros núcleos. Solo puedes esperar el nivel 3.", "No: una versión nueva puede traer otros algoritmos y otros órdenes de suma, aunque los dos sean deterministas.", "No: es otro cálculo. Cambian los gradientes, el número de pasos y la agrupación de las muestras. El resultado será estadísticamente parecido, nada más.", "Sí: el sampler del proceso principal fija el orden de las muestras y la aumentación de cada una no depende de qué trabajador la procese; el DataLoader entrega los lotes en orden.", "No: con más trabajadores cambia qué trabajador procesa cada muestra y en qué posición de su flujo, así que cambian las aumentaciones."]} explanation="El modo determinista promete el mismo resultado con las mismas entradas, el mismo software y el mismo hardware. Cualquier cambio de hardware, de versión o del propio cálculo te deja en el nivel estadístico. La excepción útil es el número de trabajadores, si la aleatoriedad está ligada a la muestra y no al proceso." />
+
+<Quiz id="error-determinista" title="Un RuntimeError en modo determinista" difficulty={2} question="Activas `torch.use_deterministic_algorithms(True)` y el entrenamiento se detiene con `RuntimeError: adaptive_avg_pool2d_backward_cuda does not have a deterministic implementation`. ¿Qué afirmaciones son correctas? Puede haber varias." options={["El backward de esa operación solo tiene en CUDA una implementación que acumula con atómicas, y PyTorch prefiere fallar a darte en silencio una garantía falsa.", "Con `warn_only=True` el entrenamiento continúa y pasa a ser determinista.", "Si la salida divide al tamaño de entrada, puedes sustituirla por `avg_pool2d` con núcleo y paso fijos, que sí tiene backward determinista.", "Basta con `torch.backends.cudnn.deterministic = True`.", "Basta con fijar `CUBLAS_WORKSPACE_CONFIG=:4096:8`.", "Puedes ejecutar solo esa operación en la CPU, cuya implementación es determinista, a cambio de dos transferencias."]} answer={[0, 2, 5]} optionNotes={["Correcto: el gradiente de un pooling adaptativo es una dispersión con solapes, y la versión de CUDA la hace con sumas atómicas.", "No: continúa, pero esa operación sigue siendo no determinista. Solo cambia el error por un aviso.", "Correcto: con entrada múltiplo de la salida, el pooling adaptativo es un pooling normal con núcleo y paso iguales al cociente, y su backward no necesita atómicas.", "No: esa bandera solo afecta a la elección de algoritmos de convolución de cuDNN, y esta operación no es de cuDNN.", "No: esa variable afecta a cuBLAS, la biblioteca de productos de matrices.", "Correcto: es una salida válida cuando la operación es pequeña; la CPU suma en un orden fijo."]} explanation="Ante una operación sin versión determinista hay tres salidas honestas: sustituirla por una equivalente determinista, moverla a la CPU o aceptar su no determinismo de forma explícita y documentada. Los interruptores de cuDNN y cuBLAS no tienen nada que ver con ella." />
+
+<NumericExercise id="mejor-de-10" title="La mejor de diez" difficulty={2} question="La precisión de un método en una semilla es aproximadamente $\Normal(0.80, 0.02^2)$. Si se reporta la mejor de 10 semillas, ¿qué valor se reporta en promedio? Estímalo por simulación (o con la integral del teorema)." answer={0.8308} rtol={0.002} hints={[String.raw`Simula una matriz de $10^5 \times 10$ normales, toma el máximo por filas y promedia.`, String.raw`Por el teorema, el resultado es $0.80 + 0.02\,e_{10}$ con $e_{10} = \E[\max(Z_1, \dots, Z_{10})]$.`]} solution="Con `(0.80 + 0.02 * rng.standard_normal((200_000, 10))).max(axis=1).mean()` sale $0.8308$. La integral da $e_{10} = 1.5388$, así que el valor esperado es $0.80 + 0.02 \cdot 1.5388 = 0.8308$: tres puntos de precisión que el método no tiene. Un método real 2.5 puntos mejor que este, reportado honestamente con su media, quedaría por debajo de esta cifra." commonMistakes={{ "0.8": "Esa es la media de una semilla. El máximo de diez es mayor que la media casi siempre.", "0.82": "Has sumado una desviación típica. El máximo de diez normales está en promedio a 1.54 desviaciones típicas de la media.", "0.86": String.raw`Has sumado tres desviaciones típicas. Eso se alcanza con muchas más semillas: $e_k$ crece muy despacio, como $\sqrt{2 \ln k}$.` }} />
+
+<NumericExercise id="colisiones-32" title="El cumpleaños de las semillas" difficulty={2} question="Un barrido lanza $10^5$ ejecuciones, cada una con una semilla raíz elegida al azar de 32 bits, uniforme e independiente. ¿Cuál es el número esperado de parejas de ejecuciones con la misma semilla?" answer={1.1641} rtol={0.01} hints={[String.raw`Cuenta parejas: hay $\binom{n}{2}$, y cada una coincide con probabilidad $2^{-32}$.`, "La esperanza de una suma de indicadoras es la suma de sus probabilidades, aunque no sean independientes."]} solution="Por linealidad de la esperanza, $\E[\text{parejas}] = \binom{10^5}{2} \cdot 2^{-32} = 4.99995 \cdot 10^9 / 4.295 \cdot 10^9 \approx 1.164$. Lo esperable es que haya al menos una pareja de ejecuciones idénticas, que contará dos veces en cualquier estadística. Con 128 bits de entropía, como `SeedSequence()`, el mismo cálculo da $1.5 \cdot 10^{-29}$." commonMistakes={{ "2.3283": String.raw`Has contado pares ordenados, $n^2/2^{32}$. Cada pareja se cuenta una sola vez: $\binom{n}{2} \approx n^2/2$.`, "0.0000232831": "Esa es la probabilidad de que una ejecución concreta coincida con otra concreta multiplicada por $n$; hay que sumar sobre todas las parejas.", "0": "No hace falta tener más ejecuciones que semillas posibles para que haya coincidencias: es la paradoja del cumpleaños." }} />
+
+<NumericExercise id="semillas-necesarias" title="¿Cuántas semillas?" difficulty={2} question="En el laboratorio, la desviación típica entre semillas es $\sigma = 1.07$ puntos de precisión. Quieres detectar una mejora real de 1 punto con potencia 0.8 y nivel 0.05 (dos colas). Con la aproximación normal, ¿cuántas semillas necesitas por método, como mínimo?" answer={18} rtol={0.001} hints={[String.raw`La fórmula del texto es $k \approx 2(z_{0.975} + z_{0.8})^2\sigma^2/\delta^2$, con $z_{0.975} = 1.960$ y $z_{0.8} = 0.842$.`, "Redondea hacia arriba."]} solution="$k \approx 2 \cdot (1.960 + 0.842)^2 \cdot 1.07^2 / 1^2 = 2 \cdot 7.849 \cdot 1.145 = 17.97$, así que hacen falta 18 semillas por método (con la $t$ exacta, una o dos más). Diez semillas, la cifra habitual, detectarían esa mejora con una potencia de alrededor de 0.55." commonMistakes={{ "9": String.raw`Falta el factor 2: la varianza de una diferencia de dos medias es la suma de las dos varianzas, $2\sigma^2/k$.`, "16": String.raw`Ese es el resultado para $\delta = \sigma$. Aquí $\delta/\sigma = 1/1.07$, y hace falta algo más.`, "17": "17.97 redondeado hacia abajo da una potencia algo menor que 0.8. El mínimo entero que la alcanza es 18." }} />
+
+<ProofExercise id="lcg-diferencia" title="Dos flujos atados" difficulty={2} statement="Sea un congruencial $x_{n+1} = (a\,x_n + c) \bmod m$ y dos flujos con semillas $x_0$ y $x'_0 = x_0 + d$. Entonces $x'_n - x_n \equiv a^n d \pmod m$ para todo $n \ge 0$, sea cual sea $x_0$, y los dos flujos están correlacionados." setup="Las dos sucesiones usan los mismos $a$, $c$ y $m$." steps={[
+  { prompt: "¿Cómo planteas la demostración?", options: ["Por inducción sobre $n$. Caso base: $x'_0 - x_0 = d = a^0 d$.", "Calculando $x_n$ en forma cerrada y restando.", "Mostrando que los dos flujos tienen el mismo periodo."], answer: 0, optionNotes: ["Correcto: la afirmación es una recurrencia, y la inducción la sigue paso a paso.", String.raw`Se puede, porque $x_n \equiv a^n x_0 + c(a^n - 1)/(a - 1)$, pero solo si $a - 1$ es invertible módulo $m$, que en general no ocurre (con $m = 2^k$ y $a$ impar, $a - 1$ es par). La inducción no necesita esa hipótesis.`, "Tener el mismo periodo no dice nada de la relación entre los valores de los dos flujos."] },
+  { prompt: String.raw`Supón $x'_n - x_n \equiv a^n d \pmod m$. ¿Qué vale $x'_{n+1} - x_{n+1}$ módulo $m$?`, options: [String.raw`$x'_{n+1} - x_{n+1} \equiv (a\,x'_n + c) - (a\,x_n + c) = a(x'_n - x_n) \pmod m$.`, String.raw`$x'_{n+1} - x_{n+1} = a(x'_n - x_n)$ como enteros, sin congruencia.`, String.raw`$x'_{n+1} - x_{n+1} \equiv a(x'_n - x_n) + c \pmod m$.`], answer: 0, optionNotes: ["Correcto: cada término es congruente con su recurrencia antes de reducir, y el incremento $c$ se cancela.", String.raw`Falso en general: cada flujo se reduce módulo $m$ por separado, y la diferencia de dos restos puede ser negativa o haber «dado la vuelta». La igualdad solo vale módulo $m$.`, String.raw`El incremento aparece en las dos recurrencias y se cancela al restar.`] },
+  { prompt: "¿Cómo cierras el paso de inducción?", options: [String.raw`Por la hipótesis, $a(x'_n - x_n) \equiv a \cdot a^n d = a^{n+1} d \pmod m$, porque multiplicar los dos lados de una congruencia por $a$ la conserva.`, String.raw`Dividiendo por $a$ los dos lados.`, String.raw`Usando que $a$ es primo con $m$.`], answer: 0, optionNotes: ["Correcto, y no hace falta ninguna hipótesis sobre $a$.", String.raw`No hay que dividir nada, y dividir módulo $m$ exige que $a$ sea invertible.`, String.raw`No se necesita: multiplicar una congruencia es válido para cualquier $a$.`] },
+  { prompt: "¿Por qué esto significa que los flujos están correlacionados?", options: [String.raw`Porque $u'_n = (u_n + \delta_n) \bmod 1$ con $\delta_n = (a^n d \bmod m)/m$, una sucesión fija que no depende de $x_0$: conocido un flujo, el otro está determinado, y si $\delta_n$ es pequeño, $u'_n \approx u_n$.`, String.raw`Porque $a^n d \bmod m$ parece aleatorio, así que los flujos son independientes.`, "Porque los dos flujos acaban coincidiendo al cabo de un periodo."], answer: 0, optionNotes: [String.raw`Correcto. Con MINSTD y $d = 1$, $\delta_1 = 16807/m \approx 7.8 \cdot 10^{-6}$ y la correlación entre primeras salidas es 1; con $\delta_2 \approx 0.1315$ vale $1 - 6\delta_2(1 - \delta_2) \approx 0.315$.`, String.raw`Que la diferencia parezca aleatoria no la hace independiente de los flujos: es la misma para cualquier $x_0$, y eso es justo una dependencia total entre los dos.`, String.raw`Coincidir exigiría $a^n d \equiv 0$, que con $\gcd(a, m) = 1$ y $d \not\equiv 0$ no ocurre nunca.`] }
+]} conclusion="Por tanto $x'_n - x_n \equiv a^n d \pmod m$ para todo $n$, independientemente de $x_0$. Sembrar un congruencial con semillas consecutivas, sin mezclarlas, produce flujos atados por una sucesión fija: es lo que muestra la gráfica inferior del árbol de semillas." />
+
+<CodeExercise id="seed-everything" title="seed_everything y make_worker_init_fn" difficulty={3} runtime="local" prompt="Implementa `seed_everything(seed)`, que siembre `random`, el estado global de NumPy y PyTorch, y `make_worker_init_fn(seed)`, que devuelva una función `worker_init_fn(worker_id)` para el DataLoader. Dentro de un trabajador, PyTorch ya ha hecho `torch.manual_seed(base_seed + worker_id)`, así que `torch.initial_seed()` vale `base_seed + worker_id`, y `base_seed` cambia en cada época. Tu `worker_init_fn` debe volver a sembrar `random` y `np.random` con un estado derivado de `seed` y de `torch.initial_seed()` (con `np.random.SeedSequence`), de modo que los trabajadores tengan flujos distintos aunque hereden el mismo estado, que cada flujo sea repetible y que cambie con la época y con la semilla. Además debe poder serializarse con `spawn`: ni lambda ni función local." starter={`import random
+import numpy as np
+import torch
+
+def seed_everything(seed):
+    """Siembra Python, NumPy (estado global) y PyTorch (CPU y GPU)."""
+    random.seed(seed)
+    # tu código
+
+def make_worker_init_fn(seed):
+    """Devuelve worker_init_fn(worker_id), serializable, que da a cada trabajador un flujo propio y repetible."""
+    return lambda worker_id: None`} tests={`import random
+import numpy as np
+import torch
+
+def _tres():
+    return (random.random(), float(np.random.rand()), torch.rand(1).item())
+
+def _trabajador(fn, base, w):
+    # lo que hace PyTorch al arrancar el trabajador w: torch con base_seed + w; el resto, estado heredado idéntico
+    random.seed(999)
+    np.random.seed(999)
+    torch.manual_seed(base + w)
+    fn(w)
+    return _tres()
+
+def test_seed_everything():
+    "La misma semilla repite random, np.random y torch; otra semilla cambia los tres"
+    seed_everything(3); a = _tres()
+    seed_everything(3); b = _tres()
+    seed_everything(4); c = _tres()
+    assert a == b, f"con la misma semilla deben repetirse los tres flujos: {a} frente a {b}"
+    for nombre, x, y in zip(("random", "np.random", "torch"), a, c):
+        assert x != y, f"{nombre}: otra semilla debe dar otro flujo"
+
+def test_trabajadores_distintos():
+    "Cuatro trabajadores con el mismo estado heredado producen flujos distintos"
+    fn = make_worker_init_fn(0)
+    vals = [_trabajador(fn, 1234, w) for w in range(4)]
+    for j, nombre in enumerate(("random", "np.random", "torch")):
+        col = [v[j] for v in vals]
+        assert len(set(col)) == 4, f"{nombre}: los trabajadores repiten números: {col}"
+
+def test_repetible():
+    "Mismo trabajador, misma época y misma semilla: los mismos números"
+    assert _trabajador(make_worker_init_fn(0), 1234, 2) == _trabajador(make_worker_init_fn(0), 1234, 2)
+
+def test_epocas_y_semillas():
+    "Otra época (otro base_seed) u otra semilla del experimento dan otro flujo"
+    a = _trabajador(make_worker_init_fn(0), 1234, 1)
+    b = _trabajador(make_worker_init_fn(0), 5678, 1)
+    c = _trabajador(make_worker_init_fn(1), 1234, 1)
+    assert a[:2] != b[:2], "otra época debe cambiar random y np.random del trabajador"
+    assert a[:2] != c[:2], "otra semilla del experimento debe cambiar random y np.random del trabajador"
+
+def test_serializable():
+    "worker_init_fn debe poder enviarse a un proceso hijo: ni lambda ni función local (spawn la serializa por nombre)"
+    f = make_worker_init_fn(0)
+    f = getattr(f, "func", f)
+    assert getattr(f, "__name__", "") != "<lambda>", "una lambda no se puede serializar con pickle"
+    assert "<locals>" not in getattr(f, "__qualname__", ""), "una función definida dentro de otra no se puede serializar: usa functools.partial"
+`} solution={`import functools, random
+import numpy as np
+import torch
+
+def seed_everything(seed):
+    random.seed(seed)
+    np.random.seed(seed % 2**32)
+    torch.manual_seed(seed)                 # siembra también todas las GPU
+
+def _worker_init(seed, worker_id):
+    # en el trabajador, torch.initial_seed() = base_seed + worker_id, y base_seed cambia en cada época
+    ss = np.random.SeedSequence([seed, torch.initial_seed() % 2**64])
+    estado = ss.generate_state(4)
+    np.random.seed(estado)
+    random.seed(int.from_bytes(estado.tobytes(), "little"))
+
+def make_worker_init_fn(seed):
+    return functools.partial(_worker_init, seed)`} hints={["`np.random.seed` acepta un array de enteros de 32 bits, y `SeedSequence.generate_state(4)` devuelve uno.", "`torch.initial_seed()` ya distingue trabajador y época; combínalo con `seed` en la entropía de `SeedSequence`.", "Define la función que hace el trabajo a nivel de módulo, con `seed` como primer argumento, y devuelve `functools.partial(funcion, seed)`."]} />
+
+## Resumen
+
+<KeyIdea>Fijar la semilla no hace reproducible un resultado: lo hace repetible en un entorno concreto, y solo si controlas todos los generadores y todas las sumas cuyo orden decide la GPU. Lo que se puede afirmar de un método es su distribución sobre semillas, y se reporta entera, nunca su mejor ejecución.</KeyIdea>
+
+- Hay tres niveles: bit a bit portable (casi nunca alcanzable con GPU), bit a bit en el mismo entorno (para depurar, tests y reanudación) y estadístico (el único que sostiene una conclusión).
+- Un generador es estado, transición y salida. Los congruenciales tienen estructura (planos, bits bajos de periodo corto); PCG la oculta con una permutación de salida, y Philox, basado en contador, permite acceso directo y flujos paralelos por clave. `np.random.Generator` sustituye al estado global.
+- Los flujos de un experimento se derivan de una raíz con `SeedSequence` y `spawn`, nunca como semilla más índice. Con puntos de partida aleatorios, el riesgo de solape es como mucho $n(n-1)L/P$, despreciable con $P = 2^{128}$; el riesgo real son las semillas de 32 bits.
+- En PyTorch: `torch.manual_seed`, un `torch.Generator` por componente, `generator=` en el DataLoader y los generadores del dataset creados en `worker_init_fn` (serializable) a partir de `get_worker_info().seed`.
+- La suma en coma flotante depende del orden. Las atómicas de `index_add_`, `scatter_add_` y muchos backward, y la elección de algoritmos de cuDNN, cambian el resultado en cada ejecución; en un entrenamiento sensible, esa diferencia crece hasta ser otra semilla. `use_deterministic_algorithms(True)` y `cudnn.benchmark = False` lo controlan, a un coste que hay que medir (×10 en `index_add_`, ×1.3 en el paso del laboratorio).
+- Con métodos idénticos, la mejor de $k$ frente a una ejecución del rival gana con probabilidad $k/(k+1)$ y se infla $e_k\sigma$. Fija las semillas de antemano, reporta todas con media e intervalo, y elige $k$ por la diferencia que quieres detectar.

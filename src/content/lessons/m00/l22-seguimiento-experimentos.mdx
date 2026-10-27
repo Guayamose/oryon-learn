@@ -1,0 +1,1158 @@
+---
+lesson: m00-l22
+status: completa
+---
+
+import RunLineage from '@/widgets/m00/l22/RunLineage';
+import ConfigResolver from '@/widgets/m00/l22/ConfigResolver';
+import LoggingOverhead from '@/widgets/m00/l22/LoggingOverhead';
+
+## Motivación: la ejecución buena era la del martes
+
+El jueves por la mañana tienes que rehacer la figura 3 del informe. El martes por la tarde una ejecución llegó a una pérdida de validación de 1.81; hoy, con «la misma configuración», no baja de 1.86. Empiezas a hacer preguntas y ninguna tiene respuesta:
+
+- **¿Qué código era?** El commit que recuerdas es `a3f9c21`, pero el martes estabas cambiando la función de pérdida y no habías confirmado nada.
+- **¿Qué learning rate?** La leyenda dice `3e-4`, que pasaste por la línea de comandos. El resto de valores salían del código, y el miércoles cambiaste el `weight_decay` por defecto.
+- **¿Qué semilla?** Ninguna fija: el script llamaba a `torch.manual_seed(int(time.time()))`.
+- **¿Qué datos?** `train.parquet` se regeneró ayer con otro filtro de duplicados.
+- **¿Qué entorno?** Actualizaste PyTorch el lunes, ¿o fue el miércoles?
+
+Nada de esto es mala suerte. Es lo que pasa por defecto cuando el resultado de un experimento depende de una docena de entradas y solo se guarda una curva. Sculley y coautores lo describieron en *Hidden Technical Debt in Machine Learning Systems* (2015): en un sistema de aprendizaje automático maduro, las líneas de configuración pueden superar con mucho a las del código convencional, cada una es una ocasión de error, y sin embargo su verificación suele tratarse como algo secundario; por eso piden revisar los cambios de configuración con el mismo cuidado que los de código. El programa de reproducibilidad de NeurIPS 2019 (Pineau y coautores, 2021) introdujo una lista de comprobación que pide en cada artículo, entre otras cosas, los rangos de hiperparámetros explorados, el número de ejecuciones, la medida de dispersión y la infraestructura de cálculo: datos que solo puede dar quien los registró al ejecutar.
+
+Esta lección monta un sistema local y gratuito para no perder nunca un resultado. Tiene cuatro piezas, que son los cuatro conceptos de la lección:
+
+1. **Configuración** declarativa, tipada, con una sola fuente de verdad y sobrescrituras desde la línea de comandos que se validan antes de entrenar.
+2. **Procedencia**: cada ejecución vive en su propio directorio con la configuración resuelta, el commit y el estado del árbol de git, el entorno, la GPU, la semilla y la huella de los datos.
+3. **Seguimiento**: métricas, histogramas, imágenes e hiperparámetros registrados con TensorBoard (o en ficheros JSONL propios) a un coste medido, sin frenar el entrenamiento.
+4. **Barridos** secuenciales y reanudables en la única GPU, cuyos resultados se consolidan en un `DataFrame` para compararlos con bandas entre semillas.
+
+Se apoya en piezas de lecciones anteriores: las <Ref to="m00.dataclasses">dataclasses</Ref>, el <Ref to="m00.dependency-resolution-locking">fichero de bloqueo de dependencias</Ref>, el <Ref to="m00.training-loop">bucle de entrenamiento</Ref>, la <Ref to="m00.seeding-strategy">estrategia de semillas</Ref> y los <Ref to="m00.training-checkpoint">checkpoints</Ref>. La lección siguiente, <Ref to="m00-l23">anatomía de un proyecto de investigación</Ref>, coloca todo esto dentro de un repositorio con su flujo de git.
+
+## La genealogía de un resultado
+
+Piensa en una cifra de un informe como el valor de una función:
+
+$$
+\text{resultado} = f(\text{código},\ \text{configuración},\ \text{datos},\ \text{entorno},\ \text{hardware},\ \text{semilla}).
+$$
+
+Cada argumento que no registras es una pregunta sobre el resultado que ya no podrás responder. Y hay algo peor que no registrar: registrar mal. Un commit guardado cuando el árbol de trabajo tenía cambios sin confirmar parece una respuesta a «¿qué código era?», pero es falsa, y nada lo delata.
+
+<Figure title="La genealogía de un resultado" interactive caption="Arriba, la figura de un informe: dos learning rates con dos semillas cada uno. En medio, las cuatro ejecuciones que la generaron, con su configuración y su semilla. Abajo, las piezas de procedencia que comparten: código, entorno, GPU y datos. Pulsa cada pregunta para ver, recuadradas, las piezas que necesita. Quita piezas con los controles y observa qué preguntas se quedan sin respuesta. Después elige «Lo habitual» (commit con árbol sucio, solo la línea de comandos, nada más): cuenta las respuestas que quedan y fíjate en cuáles son falsas.">
+  <RunLineage client:visible />
+</Figure>
+
+Tres lecciones de la figura:
+
+1. **Las preguntas tienen dependencias.** «¿Con qué hiperparámetros?» se puede responder con solo la línea de comandos, pero entonces depende del código: los valores por defecto viven en él. Si el código no está identificado, la respuesta tampoco.
+2. **Relanzar exige más que entender.** Para saber qué se hizo bastan código y configuración; para volver a hacerlo hacen falta además los datos y el entorno, y para obtener los mismos bits, la semilla, el mismo hardware y algoritmos deterministas (los <Ref to="m00.reproducibility-levels">niveles de reproducibilidad</Ref> de la lección 20).
+3. **El árbol sucio sin diff envenena todo lo que depende del código.** Es el caso más frecuente en la práctica y el único en que el registro miente.
+
+## Configuración: una sola fuente de verdad, tipada
+
+<Definition title="Gestión de la configuración">
+La configuración de un experimento es el árbol de valores con nombre que, junto con el código, los datos y el entorno, determina lo que hace una ejecución: arquitectura, optimizador, datos, pasos, semilla. La <Concept id="m00.config-management">gestión de la configuración</Concept> (configuration management) es la disciplina de que ese árbol
+
+1. tenga **una sola fuente de verdad** (cada valor por defecto se define en un único sitio);
+2. esté **tipado** (cada clave tiene un tipo declarado);
+3. se **componga** a partir de piezas reutilizables (un fichero por modelo, por conjunto de datos, por optimizador);
+4. admita **sobrescrituras** desde la línea de comandos que se validan, en claves y tipos, **antes** de entrenar;
+5. se guarde **resuelto** (todos los valores efectivos, sin referencias pendientes) junto a cada ejecución.
+</Definition>
+
+La configuración resuelta es lo que identifica una ejecución, no la línea de comandos que la lanzó: dos ejecuciones con la misma línea de comandos y distinto valor por defecto en el código son experimentos distintos.
+
+### Dataclasses tipadas
+
+La forma más simple de cumplir los puntos 1 y 2 es una jerarquía de <Ref to="m00.dataclasses">dataclasses</Ref>: el esquema y los valores por defecto están en un solo sitio, el comprobador de tipos los entiende y el autocompletado del editor también.
+
+```python
+from dataclasses import dataclass, field
+
+@dataclass(frozen=True)
+class ModelCfg:
+    name: str = "transformer"
+    d_model: int = 256
+    n_layers: int = 6
+    dropout: float = 0.1
+
+@dataclass(frozen=True)
+class OptimCfg:
+    lr: float = 1e-3
+    weight_decay: float = 0.1
+    betas: tuple[float, float] = (0.9, 0.95)
+
+@dataclass(frozen=True)
+class Config:
+    seed: int = 0
+    steps: int = 20_000
+    model: ModelCfg = field(default_factory=ModelCfg)
+    optim: OptimCfg = field(default_factory=OptimCfg)
+```
+
+`frozen=True` impide que el código de entrenamiento cambie la configuración a mitad de camino: si el valor que se guardó al empezar no es el que se usó, la procedencia miente. Para «cambiar» una configuración congelada se crea otra con `dataclasses.replace`. Lo que no da una dataclass es la entrada desde la línea de comandos. El atajo habitual, un diccionario actualizado con las cadenas de `sys.argv`, falla en silencio de dos maneras:
+
+```python run title="El atajo: un dict y sus fallos silenciosos"
+import json
+from dataclasses import dataclass, field, asdict
+
+@dataclass
+class ModelCfg:
+    name: str = "mlp"
+    width: int = 512
+    depth: int = 4
+    dropout: float = 0.1
+
+@dataclass
+class OptimCfg:
+    name: str = "adamw"
+    lr: float = 1e-3
+    weight_decay: float = 0.1
+
+@dataclass
+class Config:
+    seed: int = 0
+    steps: int = 20_000
+    model: ModelCfg = field(default_factory=ModelCfg)
+    optim: OptimCfg = field(default_factory=OptimCfg)
+
+# el atajo: un dict y asignaciones con las cadenas de la línea de comandos
+cfg = asdict(Config())
+for item in ["optim.lrr=3e-4", "model.depth=6"]:
+    key, value = item.split("=", 1)
+    *parents, leaf = key.split(".")
+    node = cfg
+    for p in parents:
+        node = node[p]
+    node[leaf] = value                      # nadie comprueba la clave ni el tipo
+print(json.dumps(cfg["optim"]), json.dumps(cfg["model"]))
+print("lr efectivo:", cfg["optim"]["lr"], "  depth:", repr(cfg["model"]["depth"]))
+try:
+    capas = [None] * cfg["model"]["depth"]
+except TypeError as e:
+    print("al construir el modelo:", e)
+
+# YAML 1.1 (PyYAML) tiene sus propias sorpresas
+import yaml
+print(yaml.safe_load("lr: 3e-4\nlr_con_punto: 3.0e-4\npais: NO\nversion: 1.10"))
+```
+
+La errata `lrr` crea una clave nueva que nadie lee, y el entrenamiento usa el `lr` de siempre sin avisar. La profundidad queda como la cadena `'6'` y el error aparece donde se usa, quizá a mitad de un entrenamiento de horas, quizá nunca (si solo se imprime). Escribirás la versión correcta, con conversión de tipos y errores claros, en el primer ejercicio de código.
+
+### YAML y sus trampas
+
+Las configuraciones suelen vivir en YAML porque es legible y admite comentarios. Pero la última línea de la celda muestra tres trampas reales de YAML 1.1, la versión que implementa PyYAML:
+
+- `3e-4` **es una cadena**, no un float: la gramática de YAML 1.1 exige un punto en la mantisa y un signo en el exponente (`3.0e-4` sí es float; `1e3` y `3.0e4` siguen siendo cadenas). Pasar esa cadena a `torch.optim.AdamW(params, lr=cfg["lr"])` lanza `TypeError: '<=' not supported between instances of 'float' and 'str'`, y eso es la suerte: otro código la aceptaría y fallaría más tarde.
+- `NO`, `no`, `off` y `yes` **son booleanos**: el código de Noruega se convierte en `False`.
+- `1.10` **es el float 1.1**: las versiones van entre comillas.
+
+<MarginNote label="El problema de Noruega">YAML 1.2 (2009) dejó de tratar `yes`, `no`, `on` y `off` como booleanos y acepta `1e-3` como float, pero PyYAML sigue implementando YAML 1.1. El cargador de OmegaConf amplía la regla de los floats y lee `1e-3` como número.</MarginNote>
+
+Una configuración tipada desactiva las tres trampas: si el esquema dice que `lr` es `float`, la cadena `'3e-4'` se convierte o se rechaza al cargar, nunca llega al optimizador.
+
+### OmegaConf y Hydra: composición y sobrescrituras
+
+OmegaConf es la librería de configuración sobre la que está construido Hydra, el sistema de configuración de Meta Research. OmegaConf aporta el árbol tipado (`DictConfig`), la fusión de configuraciones, las interpolaciones (`${optim.lr}`) y el **modo struct**, en el que asignar una clave inexistente es un error. Con una dataclass como esquema, además, cada asignación se valida contra el tipo declarado:
+
+```python
+from omegaconf import OmegaConf
+
+schema = OmegaConf.structured(Config)                       # el esquema: claves y tipos
+cfg = OmegaConf.merge(schema, OmegaConf.load("exp.yaml"),   # fichero del experimento
+                      OmegaConf.from_dotlist(["optim.lr=3e-4", "model.n_layers=8"]))
+OmegaConf.merge(schema, OmegaConf.from_dotlist(["optim.lrr=3e-4"]))   # ConfigKeyError: la clave no existe
+OmegaConf.merge(schema, OmegaConf.from_dotlist(["model.n_layers=seis"]))  # ValidationError: no es un int
+print(OmegaConf.to_yaml(cfg, resolve=True))                 # la configuración resuelta, para guardarla
+```
+
+Hydra añade encima la **composición** por grupos y la línea de comandos. Un directorio `conf/` tiene un fichero principal con una lista de valores por defecto y un subdirectorio por grupo, con un fichero por opción:
+
+```yaml
+# conf/config.yaml
+defaults:
+  - model: mlp          # conf/model/mlp.yaml
+  - data: cifar10       # conf/data/cifar10.yaml
+  - optim: adamw        # conf/optim/adamw.yaml
+  - _self_              # los valores de este fichero se aplican después de los grupos
+seed: 0
+steps: 20000
+sched:
+  warmup: 500
+  max_lr: ${optim.lr}   # interpolación: sigue a optim.lr aunque se sobrescriba
+```
+
+```python
+import hydra
+from omegaconf import DictConfig, OmegaConf
+
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def main(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+    train(cfg)
+
+if __name__ == "__main__":
+    main()
+```
+
+La gramática de sobrescrituras de Hydra tiene cinco formas, y las cinco aparecen en la figura siguiente:
+
+| Sobrescritura | Efecto |
+|---|---|
+| `model=transformer` | elige otra opción del grupo `model` (otro fichero) |
+| `optim.lr=3e-4` | cambia un valor que ya existe; si no existe, error |
+| `+trainer.compile=true` | añade una clave que no existe; si ya existe, error |
+| `++trainer.compile=true` | añade o cambia, sin comprobar |
+| `~data.augment` | borra una clave |
+
+El orden de precedencia es el de la composición: primero el esquema, luego los grupos en el orden de la lista, luego el propio fichero (donde esté `_self_`) y por último la línea de comandos. Las interpolaciones se resuelven al final, sobre el árbol ya compuesto.
+
+<Figure title="Resolución de configuraciones" interactive caption="Una configuración al estilo de Hydra con tres grupos (model, data, optim), valores por defecto en config.yaml y una interpolación (sched.max_lr sigue a optim.lr). Escribe sobrescrituras en la línea de comandos o elige un ejemplo. El árbol muestra la configuración resuelta y el origen de cada valor. Con el ejemplo «Errata en una clave», pasa la validación de «tipada» a «dict.update»: el error se convierte en un problema latente y el entrenamiento arrancaría con el lr de siempre. Prueba «Valor de otro tipo» en los tres modos y «Romper la interpolación»: ¿de dónde sale ahora max_lr?">
+  <ConfigResolver client:visible />
+</Figure>
+
+Los tres niveles de validación de la figura corresponden a tres prácticas reales. El `dict.update` casero no detecta nada: todo es una cadena y cualquier clave vale. El modo struct de OmegaConf detecta las erratas en las claves, pero infiere el tipo de cada valor de la línea de comandos por su forma (`seis` es una cadena, `8` un entero) y no lo compara con nada. La configuración tipada detecta las dos cosas, y convierte los valores al tipo declarado: `model.n_layers=8` llega como `int` y `optim.lr=1` como `1.0`. La figura convierte con reglas estrictas, las mismas que programarás en el primer ejercicio. El esquema de OmegaConf es más permisivo con los booleanos: acepta `yes`, `no`, `on`, `off` y enteros, de modo que con él `data.augment=no` llega como `False` (justo lo que se quería decir, pero por la misma regla que convierte Noruega en `False`).
+
+### Lo que la validación temprana compra
+
+El argumento a favor de validar antes de entrenar es de coste esperado. Una errata detectada al lanzar cuesta un segundo. La misma errata detectada a mitad del entrenamiento cuesta las horas perdidas hasta ese momento, y una errata que no produce ningún error (la clave nueva que nadie lee) cuesta un experimento entero con una conclusión falsa: «subir el lr no cambia nada». Es la misma lógica que la de los tipos estáticos, aplicada al objeto que más cambia en un proyecto de investigación.
+
+<Warning title="Configuración duplicada entre el código y el fichero">
+El fallo más común no es una errata sino dos fuentes de verdad: `argparse` con `default=1e-3` en el script y `lr: 3e-4` en el YAML, y una función que mezcla las dos con reglas que nadie recuerda. Al cabo de un mes divergen, y la configuración registrada (la del YAML) ya no es la que se usó. Regla: los valores por defecto se definen en un solo sitio (el esquema tipado o los ficheros de Hydra, no los dos), y lo que se guarda en la ejecución es siempre el árbol resuelto que recibe `train`, nunca sus fuentes.
+</Warning>
+
+## El directorio de ejecución
+
+La segunda pieza convierte cada ejecución en un objeto autodescriptivo: un directorio que contiene todo lo necesario para saber qué se hizo y, en la medida de lo posible, volver a hacerlo.
+
+<Definition title="Procedencia de una ejecución">
+La <Concept id="m00.run-provenance">procedencia de una ejecución</Concept> (run provenance) es el registro de todas sus entradas, tomado automáticamente al empezar y guardado junto a sus salidas:
+
+- **código**: el commit (`git rev-parse HEAD`), el estado del árbol de trabajo y, si estaba sucio, el diff y la lista de ficheros sin seguimiento;
+- **configuración resuelta**, con su huella (un hash de su forma canónica) y la línea de comandos;
+- **semilla** o semillas (de la inicialización, del orden de los datos, de la aumentación);
+- **datos**: una huella del contenido o de un manifiesto, o el identificador de una versión;
+- **entorno**: la versión de Python, el hash del fichero de bloqueo (`uv.lock`) y las versiones de las librerías clave;
+- **hardware**: GPU, driver, versión de CUDA y de cuDNN, nombre de la máquina;
+- **estado**: inicio, fin, `running`, `done` o `failed`, y el error si lo hubo.
+</Definition>
+
+Un directorio de ejecución tiene este aspecto:
+
+```text
+runs/
+  20261021-140311-be2a95ec-7e2b/
+    config.yaml        # configuración resuelta: todos los valores efectivos
+    meta.json          # procedencia y estado
+    diff.patch         # solo si el árbol estaba sucio
+    metrics.jsonl      # una línea JSON por registro
+    tb/                # ficheros de eventos de TensorBoard
+    checkpoints/       # los de la lección 21
+    stdout.log
+```
+
+### El identificador
+
+El nombre del directorio es el identificador de la ejecución, y se genera, no se escribe. Una buena receta es `fecha-hora`, los ocho primeros caracteres del hash de la configuración resuelta y unos caracteres aleatorios: la fecha ordena las ejecuciones cronológicamente, el hash agrupa las que comparten configuración y el sufijo aleatorio evita colisiones entre dos lanzamientos del mismo segundo. Nombres como `final_v2_bueno` codifican una opinión que caduca, no información: los metadatos dicen lo que la ejecución es, y las etiquetas y notas (en `meta.json`, editables) dicen lo que opinas de ella.
+
+### Cómo obtener cada pieza
+
+Casi todo sale de una orden o de un atributo:
+
+| Pieza | Cómo |
+|---|---|
+| commit | `git rev-parse HEAD` |
+| árbol sucio | `git --no-optional-locks status --porcelain` (salida vacía si está limpio) |
+| diff | `git diff HEAD > diff.patch` (cambios preparados en el índice y sin preparar) |
+| sin seguimiento | `git ls-files --others --exclude-standard` |
+| resumen legible | `git describe --always --dirty` (por ejemplo, `a3f9c21-dirty`) |
+| entorno | sha256 de `uv.lock`; `importlib.metadata.version("torch")` |
+| CUDA y cuDNN | `torch.version.cuda`, `torch.backends.cudnn.version()` |
+| GPU y driver | `torch.cuda.get_device_name()`; `nvidia-smi --query-gpu=name,driver_version --format=csv,noheader` |
+| datos | sha256 del fichero, por bloques; para conjuntos grandes, de un manifiesto con rutas, tamaños y hashes |
+
+<MarginNote label="--no-optional-locks">`git status` puede reescribir el índice para refrescar la información de los ficheros, y para eso toma un cerrojo. Si otro proceso de git trabaja a la vez, uno de los dos falla. La opción global `--no-optional-locks` existe para lectores en segundo plano, como los editores: lee sin escribir.</MarginNote>
+
+El procedimiento debe ser **robusto**: si no hay git (un contenedor, Pyodide) o no hay GPU, se registra `None` y se sigue. Una función de procedencia que tumba el entrenamiento porque `nvidia-smi` no está en el PATH no dura una semana en el código. La escribirás así en el segundo ejercicio de código.
+
+### El árbol sucio
+
+El caso del árbol sucio merece una política explícita, porque es el único en que el registro puede mentir. Hay tres opciones razonables:
+
+1. **Negarse a lanzar** con cambios sin confirmar, salvo con una opción explícita (`--allow-dirty`). Es lo más seguro para los resultados que van a un informe.
+2. **Guardar el diff** (`git diff HEAD`) y la lista de ficheros sin seguimiento. Con el commit y el diff, `git apply diff.patch` reconstruye el código exacto. Es lo cómodo para iterar deprisa.
+3. **Confirmar automáticamente** en una rama de experimentos antes de lanzar. Funciona, pero llena el historial de commits sin mensaje útil.
+
+Ojo con los ficheros nuevos: `git diff HEAD` no incluye los que git no sigue. Si el cambio que importa está en `nueva_perdida.py`, sin `git add`, el diff no lo verá. Por eso se registra también la lista de ficheros sin seguimiento (y, si son pocos y pequeños, una copia).
+
+### Un registrador desde cero
+
+El núcleo del sistema cabe en una clase. Cada `Run` crea su directorio, escribe la configuración y la procedencia de forma atómica (con la técnica de <Ref to="m00.atomic-writes">escritura atómica</Ref> de la lección 21: un fichero temporal y `os.replace`), abre un JSONL de métricas y, al salir del bloque `with`, marca la ejecución como `done` o `failed` con el error. La función de procedencia aquí es mínima; la completa es el segundo ejercicio.
+
+```python run title="Run: un directorio por ejecución"
+import os, sys, time, uuid, hashlib, platform, subprocess, tempfile
+from dataclasses import is_dataclass
+from pathlib import Path
+
+def config_hash(cfg) -> str:
+    """sha256 de la configuración resuelta en forma canónica (claves ordenadas, sin espacios)."""
+    d = asdict(cfg) if is_dataclass(cfg) else cfg
+    blob = json.dumps(d, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+def atomic_write_json(path: Path, obj) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=1, sort_keys=True))
+    os.replace(tmp, path)                   # atómico: o el fichero viejo o el nuevo, nunca uno a medias
+
+def git_state():
+    try:
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, timeout=5).stdout.strip()
+        st = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain"], capture_output=True, text=True, check=True, timeout=5)
+        return {"commit": sha, "dirty": st.stdout.strip() != ""}
+    except Exception:                       # sin git, fuera de un repositorio o sin procesos (Pyodide)
+        return {"commit": None, "dirty": None}
+
+class Run:
+    """Una ejecución = un directorio con config.json, meta.json y metrics.jsonl."""
+
+    def __init__(self, root, cfg, seed):
+        self.cfg, h = cfg, config_hash(cfg)
+        self.id = f"{time.strftime('%Y%m%d-%H%M%S')}-{h[:8]}-{uuid.uuid4().hex[:4]}"
+        self.dir = Path(root) / self.id
+        self.dir.mkdir(parents=True)
+        atomic_write_json(self.dir / "config.json", asdict(cfg) if is_dataclass(cfg) else cfg)
+        self.meta = {"id": self.id, "config_hash": h, "seed": seed, "status": "running", "start": time.time(),
+                     "python": platform.python_version(), "argv": sys.argv[1:], **git_state()}
+        atomic_write_json(self.dir / "meta.json", self.meta)
+        self._f = open(self.dir / "metrics.jsonl", "a", buffering=1)   # búfer de línea: cada registro pasa al sistema operativo
+
+    def log(self, step: int, **metrics: float) -> None:
+        self._f.write(json.dumps({"step": step, **metrics}) + "\n")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._f.close()
+        self.meta.update(status="done" if exc is None else "failed", end=time.time(),
+                         error=None if exc is None else f"{exc_type.__name__}: {exc}")
+        atomic_write_json(self.dir / "meta.json", self.meta)
+        return False                        # la excepción sigue su camino
+
+root = Path(tempfile.mkdtemp(prefix="runs-"))
+with Run(root, Config(), seed=0) as run:
+    for step in range(0, 50, 10):
+        run.log(step, **{"train/loss": 1 / (1 + step)})
+print(run.id)
+for f in sorted(run.dir.iterdir()):
+    print(f"  {f.name:14s} {f.stat().st_size:5d} B")
+print((run.dir / "meta.json").read_text())
+```
+
+En el navegador no hay git ni procesos, así que `commit` y `dirty` salen `None` y el registro sigue: es exactamente el comportamiento robusto que se busca. Tres decisiones de diseño merecen atención. La huella es el sha256 de la forma **canónica** de la configuración (claves ordenadas, separadores fijos): dos configuraciones iguales escritas en otro orden dan el mismo hash. El JSONL se abre con búfer de línea: cada línea pasa al sistema operativo al escribirse, así que si el proceso muere no se pierde nada de lo registrado (frente a un corte de luz haría falta además `os.fsync`), y cada línea completa es JSON válido por sí misma: si la última queda a medias, basta con descartarla. Y `__exit__` devuelve `False`: el registrador anota el fallo, pero no se lo traga.
+
+## TensorBoard
+
+Un fichero JSONL por ejecución basta para analizar con pandas, pero mirar curvas mientras se entrena, comparar decenas de ejecuciones y ver la evolución de una distribución piden una interfaz. TensorBoard es la opción local y gratuita por defecto en PyTorch.
+
+<Definition title="Seguimiento de experimentos">
+El <Concept id="m00.experiment-tracking">seguimiento de experimentos</Concept> (experiment tracking) es el registro sistemático, durante cada ejecución, de series de valores indexadas por (ejecución, etiqueta, paso), como pérdidas, normas de gradiente, histogramas de pesos o imágenes de muestra, junto con los hiperparámetros y las métricas finales de la ejecución, en un formato que permite consultarlas y comparar ejecuciones después.
+</Definition>
+
+### Escalares, histogramas, imágenes e hiperparámetros
+
+`torch.utils.tensorboard.SummaryWriter` escribe ficheros de eventos (`events.out.tfevents.*`) en un directorio. Cada directorio que contiene ficheros de eventos es una **ejecución** para TensorBoard, y `tensorboard --logdir runs` muestra todas las que cuelgan de `runs/`. Las cuatro llamadas que importan:
+
+- `add_scalar(tag, value, step)`: una serie temporal. Las etiquetas con barra (`train/loss`, `val/loss`, `opt/lr`) se agrupan en secciones en la interfaz.
+- `add_histogram(tag, values, step)`: la distribución de un tensor en ese paso (pesos, gradientes, activaciones). TensorBoard las muestra como una pila de histogramas en el tiempo y como bandas de percentiles.
+- `add_image(tag, img, step)`: una imagen, por defecto con forma `C×H×W` y valores en $[0, 1]$ (o `uint8`).
+- `add_hparams(hparam_dict, metric_dict)`: los hiperparámetros de la ejecución y sus métricas finales, para la tabla y la vista de coordenadas paralelas de la pestaña HPARAMS.
+
+El paso (`global_step`) debe tener el mismo significado en todas las ejecuciones que se comparen: pasos del optimizador, no lotes ni épocas, porque con acumulación de gradientes o con otro tamaño de lote las curvas dejarían de alinearse. Si quieres comparar por cantidad de datos vista, registra una segunda serie con los ejemplos procesados.
+
+Tres detalles de la implementación de PyTorch que conviene saber (los tres están en el código fuente de `torch.utils.tensorboard`):
+
+- **`add_scalar` con un tensor de CUDA sincroniza.** Convierte el valor con `.cpu()` antes de escribirlo, así que `writer.add_scalar("loss", loss, step)` en cada paso es una sincronización por paso. Volveremos a esto en la sección siguiente.
+- **`add_histogram` calcula en la CPU.** Copia el tensor a la CPU y llama a `np.histogram`. Con millones de parámetros cuesta decenas o cientos de milisegundos.
+- **`add_hparams` crea por defecto otro directorio** dentro del de la ejecución (con la marca de tiempo como nombre), que TensorBoard muestra como una ejecución aparte. Con `run_name="."` se escribe en el mismo.
+
+<Warning title="add_scalars no es add_scalar con varios valores">
+`writer.add_scalars("loss", {"train": a, "val": b}, step)` dibuja las dos curvas en el mismo gráfico, pero lo consigue creando un subdirectorio, y por tanto una «ejecución» de TensorBoard, por cada clave del diccionario. Con veinte ejecuciones y tres claves, la lista de ejecuciones pasa de 20 a 80 entradas. Usa `add_scalar` con etiquetas `train/loss` y `val/loss`; para superponerlas, la interfaz ya permite filtrar y comparar.
+</Warning>
+
+### Organizar etiquetas y comparar ejecuciones
+
+Para comparar ejecuciones, ponlas todas bajo un directorio común y apunta TensorBoard a él: cada subdirectorio es una ejecución, el filtro de la barra lateral acepta expresiones regulares sobre sus nombres, y en un barrido el nombre generado (o una etiqueta en `meta.json`) permite seleccionar, por ejemplo, todas las semillas de `lr=3e-4`. La pestaña de escalares superpone las curvas de las ejecuciones seleccionadas con un suavizado exponencial ajustable, y la de hiperparámetros pone en una tabla los valores de `add_hparams`.
+
+<Note>
+Por defecto, la interfaz de TensorBoard no muestra todos los puntos: conserva una muestra aleatoria uniforme (muestreo por depósito, reservoir sampling) de 1000 puntos por etiqueta de escalares, 500 histogramas y 10 imágenes, más el último de cada serie. Un pico de un solo paso en una serie de 100 000 puntos puede no verse nunca. Para inspeccionar en detalle, `--samples_per_plugin scalars=0` conserva todo, o lee los eventos desde Python como en la celda siguiente.
+</Note>
+
+### Leer los registros desde Python
+
+La celda siguiente, que se ejecuta en tu máquina, entrena cuatro veces un MLP pequeño en la GPU (dos learning rates, dos semillas) y registra lo que acabamos de ver. Fíjate en cómo se registra la pérdida: se acumula en un tensor de la GPU y se lee con un único `.item()` cada 25 pasos. Después lee los eventos con `EventAccumulator`, el mismo componente que usa la interfaz.
+
+```python run runtime=local title="SummaryWriter en un entrenamiento real y lectura de los eventos"
+import os, time, tempfile
+from pathlib import Path
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.tensorboard import SummaryWriter
+from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+tb_root = Path(tempfile.mkdtemp(prefix="tb-"))
+
+gen = torch.Generator().manual_seed(123)                 # datos fijos: no dependen de la semilla del experimento
+X = torch.randn(8192, 32, generator=gen)
+y = torch.sin(X[:, :4].sum(1)) + 0.1 * torch.randn(8192, generator=gen)
+X, y = X.to(dev), y.to(dev)
+Xtr, ytr, Xva, yva = X[:7168], y[:7168], X[7168:], y[7168:]
+
+def train_tb(lr, seed, steps=1500, log_every=25, hist_every=250):
+    torch.manual_seed(seed)
+    g = torch.Generator(device=dev).manual_seed(seed)
+    model = nn.Sequential(nn.Linear(32, 128), nn.ReLU(), nn.Linear(128, 1)).to(dev)
+    opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9)
+    w = SummaryWriter(tb_root / f"lr{lr:g}-s{seed}")
+    acc = torch.zeros((), device=dev)                    # suma de pérdidas en la GPU: sin sincronizar
+    for step in range(1, steps + 1):
+        idx = torch.randint(0, len(Xtr), (256,), device=dev, generator=g)
+        loss = F.mse_loss(model(Xtr[idx]).squeeze(-1), ytr[idx])
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step()
+        acc += loss.detach()
+        if step % log_every == 0:
+            w.add_scalar("train/loss", (acc / log_every).item(), step)   # una sincronización cada 25 pasos
+            acc.zero_()
+        if step % hist_every == 0:
+            for name, p in model.named_parameters():
+                w.add_histogram(f"weights/{name}", p, step)
+            with torch.no_grad():
+                w.add_scalar("val/loss", F.mse_loss(model(Xva).squeeze(-1), yva).item(), step)
+    W1 = model[0].weight.detach()
+    w.add_image("weights/layer0", ((W1 - W1.min()) / (W1.max() - W1.min()))[None], steps)   # 1×128×32, CHW
+    with torch.no_grad():
+        val = F.mse_loss(model(Xva).squeeze(-1), yva).item()
+    w.add_hparams({"lr": lr, "seed": seed}, {"hparam/val_loss": val}, run_name=".")
+    w.close()
+    return val
+
+t0 = time.perf_counter()
+for lr in (0.01, 0.05):
+    for seed in (0, 1):
+        print(f"lr={lr:<5g} seed={seed}  val/loss = {train_tb(lr, seed):.4f}")
+print(f"4 ejecuciones en {time.perf_counter() - t0:.1f} s en {dev}")
+
+run0 = tb_root / "lr0.01-s0"
+ea = EventAccumulator(str(run0), size_guidance={"scalars": 0, "histograms": 0, "images": 0})
+ea.Reload()
+for kind, tags in ea.Tags().items():
+    if tags and kind in ("scalars", "histograms", "images"):
+        print(f"{kind:10s}", tags)
+pts = ea.Scalars("train/loss")
+print(f"train/loss: {len(pts)} puntos, del paso {pts[0].step} ({pts[0].value:.3f}) al {pts[-1].step} ({pts[-1].value:.3f})")
+for p in sorted(run0.iterdir()):
+    print(f"  {p.name[:44]:46s} {p.stat().st_size:8d} B")
+print("para verlo: tensorboard --logdir", tb_root)
+```
+
+`size_guidance={"scalars": 0, ...}` le dice al acumulador que lo conserve todo, en lugar de muestrear. El directorio de la ejecución contiene dos ficheros de eventos: el del entrenamiento y el de `add_hparams`, que con `run_name="."` queda en la misma ejecución. Para analizar decenas de ejecuciones, en lugar de leer eventos es más cómodo que cada ejecución escriba también su JSONL, como el registrador de la sección anterior: TensorBoard para mirar, JSONL para analizar.
+
+## Frecuencia y coste del registro
+
+Registrar no es gratis, y el coste no está donde parece. Escribir 49 bytes en un fichero es barato; lo caro es lo que hay que hacer para tener el número que se escribe. Como viste en la lección 16, la <Ref to="m00.cuda-async-execution">ejecución asíncrona de CUDA</Ref> permite que la CPU encole los núcleos de varios pasos por delante de la GPU. Leer un valor que calcula la GPU (`.item()`, `.tolist()`, `.cpu()`, o `add_scalar` con un tensor) obliga a la CPU a esperar a que la cola se vacíe. Eso en sí no cuesta nada, porque la GPU sigue trabajando. Lo que cuesta es lo que viene después: mientras la CPU registra y prepara el paso siguiente, la GPU no tiene nada en la cola y está parada. Esa **burbuja** se paga en cada sincronización.
+
+Los costes unitarios, medidos en una RTX 4060 Laptop con Windows, PyTorch 2.11 y tensorboard 2.21 sin TensorFlow instalado:
+
+| Operación | Coste | Tamaño en disco |
+|---|---|---|
+| `.item()` con la GPU ya parada | 13 µs | |
+| `add_scalar`, en el hilo principal | unos 40 µs | 49 B por evento |
+| `add_scalar`, en el hilo escritor | unos 0.3 ms por evento | |
+| línea JSONL con 8 métricas | unos 15 µs | 274 B |
+| `add_histogram` | unos 25 ns por elemento | unos 10 kB por histograma |
+| `add_image`, PNG de 256×128 | 35 ms | 99 kB (ruido: cota superior) |
+
+<MarginNote label="El escritor">Sin TensorFlow, tensorboard usa su propia capa de ficheros, que abre y cierra el fichero de eventos en cada registro (se ve con cProfile). En Windows eso cuesta unos 0.3 ms. `SummaryWriter` escribe desde un hilo aparte con una cola de `max_queue=10` eventos: si la llenas de golpe, el hilo principal espera.</MarginNote>
+
+El interactivo simula un entrenamiento de 100 000 pasos con esos costes unitarios. Los tamaños de modelo y los tiempos por paso (de CPU y de GPU) son supuestos ilustrativos; los costes de registro, los medidos.
+
+<Figure title="El coste de registrar" interactive caption="Cada paso, la CPU lanza los núcleos y se adelanta a la GPU. Cada lectura de un valor de la GPU es una sincronización, y el trabajo de CPU que sigue deja la GPU parada. Arriba, la duración de 100 000 pasos descompuesta por lo que se registra; abajo, el cronograma de CPU y GPU alrededor de un paso que registra (cambia de escalares a histograma o imagen). El estado inicial registra 8 escalares por paso con .item(), los histogramas cada 100 pasos y una imagen cada 1000. Espacia los histogramas, acumula los escalares en la GPU y lee cada 10 pasos, sube las métricas a 32 con max_queue=10 y cambia el tamaño del modelo: ¿cuándo deja de importar lo que registras?">
+  <LoggingOverhead client:visible />
+</Figure>
+
+Con el modelo mediano (30 ms de GPU por paso), el estado inicial cuesta un 27 % más que no registrar nada, y casi todo es culpa de los histogramas: cada uno recorre 25 millones de parámetros en la CPU, unos 0.65 s con la GPU parada, y cada 100 pasos son mil instantáneas (cien mil histogramas, uno por tensor) y casi 1 GB de disco. Cada 1000 pasos, el sobrecoste de los histogramas baja al 2.3 % y el disco a 100 MB, y las 100 instantáneas resultantes bastan para ver cómo evoluciona una distribución. Los 8 escalares por paso con `.item()` añaden un 3.9 %; acumulados en la GPU y leídos cada 10 pasos, un 0.4 %.
+
+La cuenta general es sencilla. Si el paso tarda $t_{\text{paso}}$ y una lectura cada $k$ pasos crea una burbuja de duración $b$, el sobrecoste relativo es aproximadamente
+
+$$
+\frac{b}{k\,t_{\text{paso}}},
+$$
+
+y lo mismo para cada tipo de registro con su propio $b$ y su $k$. Para un histograma, $b$ es proporcional al número de parámetros; para los escalares, es el trabajo de CPU entre la sincronización y el primer núcleo del paso siguiente. Por eso el sobrecoste depende tanto del modelo, y en sentidos opuestos: los mismos 8 escalares con `.item()` que frenan un 13 % el modelo pequeño (8 ms por paso) frenan un 1.3 % el grande (110 ms), porque su $b$ no crece con el modelo; los histogramas cada 100 pasos, en cambio, frenan un 18 % el pequeño y un 24 % el grande, porque su $b$ es proporcional a los parámetros y, con los tiempos por paso supuestos, $t_{\text{paso}}$ crece algo más despacio.
+
+### Reglas
+
+1. **Escalares**: acumula en la GPU (`acc += loss.detach()`) y lee cada 10 a 100 pasos con un solo `.tolist()` de un `torch.stack` de todas las métricas. Además de barato, el promedio de la ventana es mejor estimador que el valor de un solo lote. No llames a `.item()` por métrica.
+2. **Histogramas**: del orden de 100 instantáneas por entrenamiento (cada 1000 pasos en uno de 100 000), y solo de las capas que te interesen.
+3. **Imágenes y muestras**: decenas por entrenamiento, no miles; generarlas suele costar un paso de GPU, y el PNG, decenas de milisegundos.
+4. **Ráfagas**: si registras muchos eventos de golpe, sube `max_queue` (por ejemplo, a 1000) para que el hilo principal no espere al escritor.
+5. **Mide**: con el perfilador de la lección 17 (<Ref to="m00.benchmarking-methodology">metodología de medición</Ref>), compara el tiempo por paso con y sin registro. Si la diferencia supera un par de puntos porcentuales, algo de lo anterior falla.
+
+## Barridos locales
+
+Un barrido es la forma de responder preguntas como «¿qué learning rate?» o «¿mejora la regularización con cualquier tamaño de lote?». En una máquina con una sola GPU de 8 GB tiene que ser secuencial, y por tanto largo, y por tanto interrumpible.
+
+<Definition title="Barrido local">
+Un <Concept id="m00.local-sweeps">barrido local</Concept> (local sweep) es la ejecución, en la propia máquina y normalmente de una en una en su única GPU, de una lista finita de configuraciones generada a partir de un espacio de búsqueda (una rejilla, una muestra aleatoria) y de un conjunto de semillas. Cada configuración es una ejecución con su propio directorio. El lanzador es **idempotente**: el directorio de cada configuración se deriva de la huella de su configuración resuelta, y relanzar el barrido salta las ejecuciones ya terminadas, repite las interrumpidas y deja las fallidas registradas, de modo que un corte de luz cuesta como mucho la ejecución en curso.
+</Definition>
+
+### Cuánto cuesta un barrido
+
+El tamaño de una rejilla es el producto de los tamaños de sus ejes, multiplicado por el número de semillas: 4 learning rates, 3 tamaños de lote y 5 semillas son $4\cdot 3\cdot 5 = 60$ ejecuciones. Si cada una tarda $T$, el barrido tarda $60\,T$ en una GPU. Esa multiplicación es la razón de dos prácticas:
+
+- **No barrer en rejilla lo que no hace falta.** Con varias dimensiones, una <Ref to="m11.random-search">búsqueda aleatoria</Ref> con el mismo presupuesto explora mejor que una <Ref to="m11.grid-search">rejilla</Ref>, porque no repite valores de las dimensiones que no importan; y métodos como <Ref to="m11.hyperband">Hyperband</Ref> o la <Ref to="m14.bayesian-optimization">optimización bayesiana</Ref> reparten el presupuesto según los resultados. Todos se montan sobre el mismo lanzador: solo cambia cómo se genera la siguiente configuración.
+- **Barrer primero con pocas semillas y en corto, y repetir con más semillas solo los candidatos.** Las semillas están para medir la incertidumbre de las comparaciones finales (lo cuantificamos en la sección siguiente), no para explorar.
+
+Ejecutar dos procesos a la vez en la misma GPU solo ayuda si cada uno deja buena parte de ella ociosa (modelos diminutos, entrenamientos limitados por la CPU o por los datos) y cabe en memoria la suma de ambos; en el caso habitual, se reparten la GPU y cada uno tarda casi el doble. Mídelo antes de hacerlo.
+
+### Un barrido que registra también los fracasos
+
+La celda siguiente lanza 25 ejecuciones de un problema de juguete (regresión lineal por descenso por gradiente estocástico, con datos fijos y la semilla controlando la inicialización y el orden de los lotes) con el registrador `Run` de antes. El learning rate más alto diverge.
+
+```python run title="Un barrido con cinco semillas por configuración"
+import numpy as np
+
+@dataclass
+class ToyCfg:
+    lr: float = 0.03
+    batch: int = 32
+    steps: int = 300
+    seed: int = 0
+
+# datos fijos (su identidad no depende de la semilla del experimento)
+rd = np.random.default_rng(1234)
+d = 20
+w_true = rd.normal(size=d)
+X_tr, X_va = rd.normal(size=(2000, d)), rd.normal(size=(500, d))
+y_tr = X_tr @ w_true + 0.5 * rd.normal(size=2000)
+y_va = X_va @ w_true + 0.5 * rd.normal(size=500)
+
+def train(cfg: ToyCfg, run: Run):
+    rng = np.random.default_rng(cfg.seed)          # inicialización y orden de los lotes
+    w = 0.1 * rng.normal(size=d)
+    for step in range(1, cfg.steps + 1):
+        idx = rng.integers(0, len(X_tr), cfg.batch)
+        r = X_tr[idx] @ w - y_tr[idx]
+        loss = float(r @ r) / cfg.batch
+        if not np.isfinite(loss) or loss > 1e6:
+            raise FloatingPointError(f"la pérdida diverge en el paso {step}")
+        w -= cfg.lr * (2 / cfg.batch) * (X_tr[idx].T @ r)
+        if step % 20 == 0:
+            rv = X_va @ w - y_va
+            run.log(step, **{"train/loss": loss, "val/loss": float(rv @ rv) / len(y_va)})
+
+sweep_root = Path(tempfile.mkdtemp(prefix="sweep-"))
+t0 = time.perf_counter()
+for lr in [0.003, 0.01, 0.03, 0.1, 1.5]:
+    for seed in range(5):
+        cfg = ToyCfg(lr=lr, seed=seed)
+        try:
+            with Run(sweep_root, cfg, seed=seed) as run:
+                train(cfg, run)
+        except FloatingPointError:
+            pass                                    # queda registrada como failed: no se borra
+print(f"25 ejecuciones en {time.perf_counter() - t0:.2f} s, {len(list(sweep_root.iterdir()))} directorios")
+```
+
+Las cinco ejecuciones con `lr=1.5` quedan en el disco con `status: failed` y el mensaje de error. No se borran: dicen que el método diverge por encima de cierto learning rate, que es información sobre el método (y la primera pregunta de un revisor). Un barrido del que se han borrado los fracasos sobrestima la robustez de lo que queda.
+
+### Un lanzador secuencial y reanudable
+
+Para que un barrido sobreviva a un corte, el lanzador necesita tres cosas: un directorio **determinista** por configuración (su huella, no la hora), un fichero de estado escrito atómicamente al empezar y al terminar, y la regla de saltar lo terminado. La celda simula un apagón a mitad del barrido con una excepción que no hereda de `Exception`, de modo que nada la captura ni la registra, como en un corte real, y después relanza.
+
+```python run title="Barrido reanudable tras un corte"
+import itertools
+
+class Apagon(BaseException):
+    """Simula un corte: no es una Exception, y nada lo captura ni lo registra."""
+
+def sweep_grid(grid: dict, seeds) -> list:
+    keys = list(grid)
+    return [{**dict(zip(keys, vals)), "seed": s} for vals in itertools.product(*grid.values()) for s in seeds]
+
+def launch(configs, root, train_fn, retry_failed=False):
+    root = Path(root)
+    root.mkdir(exist_ok=True)
+    hechas = 0
+    for cfg in configs:
+        key = config_hash(cfg)[:12]                 # misma configuración, mismo directorio: idempotente
+        d_ = root / key
+        st = d_ / "status.json"
+        estado = json.loads(st.read_text())["status"] if st.exists() else None
+        if estado == "done" or (estado == "failed" and not retry_failed):
+            continue                                # «running» significa interrumpida: se repite
+        d_.mkdir(exist_ok=True)
+        atomic_write_json(d_ / "config.json", cfg)
+        atomic_write_json(st, {"status": "running", "start": time.time()})
+        try:
+            result = train_fn(cfg)
+        except Exception as e:
+            atomic_write_json(st, {"status": "failed", "error": repr(e)})
+            continue
+        atomic_write_json(d_ / "result.json", result)
+        atomic_write_json(st, {"status": "done", "end": time.time()})
+        hechas += 1
+    return hechas
+
+def recuento(root):
+    estados = [json.loads(p.read_text())["status"] for p in Path(root).glob("*/status.json")]
+    return {s: estados.count(s) for s in sorted(set(estados))}
+
+configs = sweep_grid({"lr": [0.01, 0.03, 0.1], "batch": [16, 64]}, seeds=range(3))
+print(len(configs), "ejecuciones en el barrido")
+
+contador = {"n": 0}
+def entrenar_toy(cfg, cortar_en=None):
+    contador["n"] += 1
+    if cortar_en is not None and contador["n"] == cortar_en:
+        raise Apagon()
+    rng = np.random.default_rng(cfg["seed"])
+    w = np.zeros(d)
+    for _ in range(200):
+        idx = rng.integers(0, len(X_tr), cfg["batch"])
+        r = X_tr[idx] @ w - y_tr[idx]
+        w -= cfg["lr"] * (2 / cfg["batch"]) * (X_tr[idx].T @ r)
+    rv = X_va @ w - y_va
+    return {"val_loss": float(rv @ rv) / len(y_va)}
+
+root5 = Path(tempfile.mkdtemp(prefix="barrido-"))
+try:
+    launch(configs, root5, lambda c: entrenar_toy(c, cortar_en=8))
+except Apagon:
+    print("¡apagón! estado en disco:", recuento(root5))
+print("relanzar ejecuta", launch(configs, root5, entrenar_toy), "ejecuciones; estado:", recuento(root5))
+print("relanzar otra vez ejecuta", launch(configs, root5, entrenar_toy))
+```
+
+Tras el corte quedan 7 ejecuciones terminadas y una en `running`; relanzar ejecuta las 11 restantes (la interrumpida desde el principio), y relanzar otra vez no ejecuta nada. Repetir desde cero la ejecución interrumpida es aceptable si cada una dura minutos. Si dura horas, el lanzador debe pasarle a `train_fn` el directorio, y `train_fn` debe reanudar desde su último checkpoint con la <Ref to="m00.exact-resumption">reanudación exacta</Ref> de la lección 21, que hace que la curva reanudada sea idéntica a la que habría salido sin corte.
+
+<MarginNote label="Una cola en disco">Un lanzador así es también una cola de trabajos: puedes añadir configuraciones a la lista mientras corre y relanzarlo, o lanzarlo por la noche y mirar el recuento por la mañana. Para varias máquinas haría falta un cerrojo por directorio; para una GPU, no.</MarginNote>
+
+Hydra trae su propio barrido: `python train.py -m optim.lr=1e-4,3e-4,1e-3 seed=0,1,2` lanza las 9 combinaciones con el lanzador básico, de una en una, cada una en su subdirectorio de `multirun/` con la configuración compuesta, las sobrescrituras y la configuración de Hydra en `.hydra/`. El lanzador básico no salta las combinaciones ya terminadas si relanzas: la idempotencia, si la quieres, la añades tú dentro de `main` comprobando un fichero de estado como en la celda.
+
+## Del registro al análisis
+
+Con todas las ejecuciones en directorios con la misma estructura, el análisis es un problema de pandas: dos tablas y un `groupby`.
+
+- **Una fila por ejecución**: su identificador, su estado y su configuración aplanada (`optim.lr`, `model.depth`...), con `pd.json_normalize`.
+- **Las métricas en formato largo**: una fila por (ejecución, paso), con una columna por métrica.
+
+Unirlas por el identificador y agrupar por las claves de configuración **excepto la semilla** es el patrón <Ref to="m00.split-apply-combine">dividir, aplicar y combinar</Ref> de la lección 9: cada grupo son las réplicas de una configuración, y la agregación da la media y la dispersión entre semillas.
+
+```python run title="Consolidar el barrido en un DataFrame"
+import pandas as pd
+
+def load_runs(root):
+    """Dos tablas: una fila por ejecución (configuración aplanada y metadatos) y las métricas en formato largo."""
+    runs, metrics = [], []
+    for d_ in sorted(Path(root).iterdir()):
+        meta = json.loads((d_ / "meta.json").read_text())
+        cfg = json.loads((d_ / "config.json").read_text())
+        runs.append({"run": meta["id"], "status": meta["status"], "error": meta.get("error"),
+                     **pd.json_normalize(cfg, sep=".").to_dict("records")[0]})
+        f = d_ / "metrics.jsonl"
+        if f.stat().st_size:
+            metrics.append(pd.read_json(f, lines=True).assign(run=meta["id"]))
+    return pd.DataFrame(runs), pd.concat(metrics, ignore_index=True)
+
+runs, metrics = load_runs(sweep_root)
+print(runs.groupby("lr")["status"].value_counts().unstack(fill_value=0))
+print(runs.loc[runs.status == "failed", ["lr", "seed", "error"]].head(2).to_string(index=False))
+
+long = metrics.merge(runs[["run", "lr", "seed", "status"]], on="run")
+ok = long[long.status == "done"]
+final = ok[ok.step == ok.step.max()]
+tabla = final.groupby("lr")["val/loss"].agg(["mean", "std", "count"])
+tabla["sem"] = tabla["std"] / np.sqrt(tabla["count"])
+print(tabla.round(4))
+```
+
+Con las métricas en formato largo, las curvas medias y sus bandas son otro `groupby`, ahora por configuración y paso:
+
+```python run title="Curvas medias con bandas entre semillas"
+import matplotlib.pyplot as plt
+
+curvas = ok.groupby(["lr", "step"])["val/loss"].agg(["mean", "std"]).reset_index()
+fig, ax = plt.subplots(figsize=(6.4, 3.6))
+for lr, g in curvas.groupby("lr"):
+    ax.plot(g.step, g["mean"], label=f"lr = {lr:g}")
+    ax.fill_between(g.step, g["mean"] - g["std"], g["mean"] + g["std"], alpha=0.2)
+ax.set_yscale("log"); ax.set_xlabel("paso"); ax.set_ylabel("pérdida de validación")
+ax.set_title("media ± desviación típica entre 5 semillas"); ax.legend(); plt.show()
+```
+
+La tabla de estados muestra los fracasos donde deben estar, junto a los éxitos. Las curvas llevan una banda de una desviación típica entre semillas, que describe cuánto varía **una ejecución**. Si lo que quieres comunicar es la incertidumbre de **la media**, la banda adecuada es el error típico, $s/\sqrt{n}$ (la columna `sem`), o un intervalo de confianza: con $n = 5$, el intervalo del 95 % basado en la $t$ de Student es la media $\pm\, 2.78\, s/\sqrt{5}$. Cuál dibujar es una decisión de <Ref to="m00.uncertainty-visualization">visualización de la incertidumbre</Ref>, y el pie de la figura debe decir cuál es.
+
+### Cuántas semillas hacen falta
+
+Con `lr=0.01` y `lr=0.03` las medias finales difieren en 0.0042, con desviaciones típicas entre semillas de 0.0025 y 0.0070. ¿Es una diferencia real, o con otras cinco semillas podría salir al revés? El modelo más simple de la variabilidad entre semillas responde a cuánto te puedes fiar de una comparación.
+
+<Theorem title="Probabilidad de ordenar mal dos configuraciones">
+Sean $A$ y $B$ dos configuraciones cuya métrica final (una pérdida: menor es mejor) con la semilla $s$ es $L_{A,s} = \mu_A + \sigma\,\varepsilon_{A,s}$ y $L_{B,s} = \mu_B + \sigma\,\varepsilon_{B,s}$, con todos los $\varepsilon$ independientes y $\Normal(0, 1)$, y sea $\Delta = \mu_B - \mu_A > 0$. Si se ejecutan $n$ semillas de cada una y se declara mejor la de menor media, la probabilidad de declarar mejor a $B$ es
+
+$$
+\Pr(\bar{L}_B < \bar{L}_A) = \Phi\!\left(-\frac{\Delta}{\sigma}\sqrt{\frac{n}{2}}\right),
+$$
+
+donde $\Phi$ es la función de distribución de la normal estándar.
+</Theorem>
+
+<Proof>
+Las medias son $\bar{L}_A \sim \Normal(\mu_A, \sigma^2/n)$ y $\bar{L}_B \sim \Normal(\mu_B, \sigma^2/n)$, independientes, así que $D = \bar{L}_B - \bar{L}_A \sim \Normal(\Delta, 2\sigma^2/n)$. El error es $D < 0$, y $\Pr(D < 0) = \Phi\big((0 - \Delta)/\sqrt{2\sigma^2/n}\big) = \Phi\big(-(\Delta/\sigma)\sqrt{n/2}\big)$.
+</Proof>
+
+Lo que importa es el cociente $\Delta/\sigma$, la diferencia real medida en unidades del ruido entre semillas:
+
+| $\Delta/\sigma$ | 1 semilla | 3 semillas | 5 semillas | 10 semillas | 20 semillas |
+|---|---|---|---|---|---|
+| 0.5 | 36 % | 27 % | 21 % | 13 % | 5.7 % |
+| 1 | 24 % | 11 % | 5.7 % | 1.3 % | 0.08 % |
+| 2 | 7.9 % | 0.7 % | 0.08 % | menos de 0.01 % | menos de 0.01 % |
+
+Con una sola semilla, una mejora del tamaño del ruido se ve al revés una de cada cuatro veces. El modelo es optimista en dos sentidos: supone que $\sigma$ es la misma en las dos configuraciones y, sobre todo, compara solo dos. Si eliges la mejor de veinte configuraciones de un barrido, la ganadora tiende a serlo en parte por suerte, y su ventaja en un barrido nuevo será menor; por eso se confirma con semillas nuevas. Es el tema de la <Ref to="m00.multi-seed-evaluation">evaluación con varias semillas</Ref> de la lección 20, y del diseño de <Ref to="m31.ablation-study">ablaciones</Ref> en el módulo de investigación.
+
+## Alternativas sin coste
+
+TensorBoard no es la única opción local y gratuita, y no siempre la mejor. Las alternativas razonables para una sola máquina:
+
+| Opción | Qué guarda | Interfaz | A favor | En contra |
+|---|---|---|---|---|
+| JSONL y Parquet propios | lo que decidas | ninguna (pandas, matplotlib) | formato abierto, trivial de leer dentro de diez años, consultas arbitrarias | sin interfaz en vivo, todo lo programas tú |
+| TensorBoard | escalares, histogramas, imágenes, texto, hiperparámetros | buena para curvas e histogramas | integrado en PyTorch, sin servidor de datos | análisis entre ejecuciones limitado; formato de eventos opaco |
+| MLflow en local | parámetros, métricas por paso, artefactos, modelos | buena para comparar ejecuciones y buscar por parámetros | consultas por parámetros y métricas, registro de modelos | una dependencia grande; otro modelo de datos que aprender |
+
+En MLflow, la misma ejecución se registra con `mlflow.start_run()`, `mlflow.log_params(cfg)`, `mlflow.log_metric("val/loss", v, step=s)` y `mlflow.log_artifact(ruta)`, con el almacén en un fichero local (por ejemplo, `mlflow.set_tracking_uri("sqlite:///mlflow.db")`), y `mlflow ui` levanta la interfaz en tu máquina.
+
+Para elegir, tres preguntas:
+
+1. **¿Qué consultas vas a hacer?** «Curva de esta ejecución»: cualquiera. «Mejor pérdida final de todas las ejecuciones con `dropout > 0.1` agrupadas por modelo»: pandas sobre JSONL o MLflow.
+2. **¿Cuántas ejecuciones?** Con decenas, leer cientos de JSONL basta. Con miles, consolida en un único Parquet por barrido (`df.to_parquet`), columnar y comprimido, que pandas lee en una fracción del tiempo.
+3. **¿Cuánto debe durar?** El registro de un resultado publicado debe poder leerse años después sin la herramienta que lo escribió. JSON y Parquet lo garantizan; el resto, menos.
+
+La combinación que usaremos en el curso: el JSONL y los ficheros de procedencia como fuente de verdad, TensorBoard como visor durante el entrenamiento, y pandas para el análisis.
+
+## Infraestructura de experimentos del curso
+
+La celda final junta las piezas en una versión compacta de la infraestructura que usarás en los proyectos: configuración tipada y congelada, procedencia automática (con git sin cerrojos, CUDA, cuDNN, GPU y driver), métricas en JSONL y en TensorBoard con una sola sincronización por registro, un lanzador reanudable y el análisis con bandas entre semillas. Se ejecuta en tu máquina, sobre la GPU.
+
+```python run runtime=local title="Configuración, procedencia, lanzador y análisis en la GPU"
+import hashlib, json, platform, subprocess
+from dataclasses import dataclass, field, asdict, replace
+import pandas as pd
+import matplotlib.pyplot as plt
+
+def _run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
+
+def provenance():
+    p = {"python": platform.python_version(), "torch": torch.__version__,
+         "cuda": torch.version.cuda, "cudnn": torch.backends.cudnn.version(),
+         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}
+    try:
+        p["commit"] = _run(["git", "rev-parse", "HEAD"]).strip()
+        status = _run(["git", "--no-optional-locks", "status", "--porcelain"])
+        p["dirty"] = any(line and not line.startswith("??") for line in status.splitlines())
+        p["untracked"] = sum(line.startswith("??") for line in status.splitlines())
+        top = Path(_run(["git", "rev-parse", "--show-toplevel"]).strip())
+        lock = top / "uv.lock"
+        p["uv_lock_sha256"] = hashlib.sha256(lock.read_bytes()).hexdigest()[:16] if lock.exists() else None
+    except (OSError, subprocess.SubprocessError):
+        p.update(commit=None, dirty=None)
+    try:
+        p["driver"] = _run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"]).splitlines()[0].strip()
+    except (OSError, subprocess.SubprocessError, IndexError):
+        p["driver"] = None
+    return p
+
+prov = provenance()
+for k, v in prov.items():
+    print(f"  {k:15s} {v}")
+
+@dataclass(frozen=True)
+class OptimCfg:
+    lr: float = 0.01
+    momentum: float = 0.9
+
+@dataclass(frozen=True)
+class TrainCfg:
+    seed: int = 0
+    steps: int = 1200
+    batch: int = 256
+    width: int = 128
+    optim: OptimCfg = field(default_factory=OptimCfg)
+
+def cfg_hash(cfg):
+    return hashlib.sha256(json.dumps(asdict(cfg), sort_keys=True).encode()).hexdigest()
+
+def write_json(path, obj):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=1, sort_keys=True, default=str))
+    os.replace(tmp, path)
+
+def train_run(cfg, run_dir):
+    torch.manual_seed(cfg.seed)
+    g = torch.Generator(device=dev).manual_seed(cfg.seed)
+    model = nn.Sequential(nn.Linear(32, cfg.width), nn.ReLU(), nn.Linear(cfg.width, 1)).to(dev)
+    opt = torch.optim.SGD(model.parameters(), lr=cfg.optim.lr, momentum=cfg.optim.momentum)
+    tb = SummaryWriter(run_dir / "tb")
+    acc = torch.zeros((), device=dev)
+    with open(run_dir / "metrics.jsonl", "w", buffering=1) as f:
+        for step in range(1, cfg.steps + 1):
+            idx = torch.randint(0, len(Xtr), (cfg.batch,), device=dev, generator=g)
+            loss = F.mse_loss(model(Xtr[idx]).squeeze(-1), ytr[idx])
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            acc += loss.detach()
+            if step % 50 == 0:
+                with torch.no_grad():
+                    v = F.mse_loss(model(Xva).squeeze(-1), yva)
+                tr, va = torch.stack([acc / 50, v]).tolist()      # una sola sincronización
+                acc.zero_()
+                f.write(json.dumps({"step": step, "train/loss": tr, "val/loss": va}) + "\n")
+                tb.add_scalar("train/loss", tr, step)
+                tb.add_scalar("val/loss", va, step)
+    tb.close()
+    return {"val/loss": va}
+
+def launch_runs(cfgs, root):
+    root.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for cfg in cfgs:
+        d = root / cfg_hash(cfg)[:12]
+        st = d / "status.json"
+        if st.exists() and json.loads(st.read_text())["status"] == "done":
+            continue
+        d.mkdir(exist_ok=True)
+        write_json(d / "config.json", asdict(cfg))
+        write_json(d / "meta.json", {**prov, "start": time.time()})
+        write_json(st, {"status": "running"})
+        try:
+            write_json(d / "result.json", train_run(cfg, d))
+            write_json(st, {"status": "done"})
+            n += 1
+        except Exception as e:
+            write_json(st, {"status": "failed", "error": repr(e)})
+    return n
+
+base = TrainCfg()
+cfgs = [replace(base, seed=s, optim=replace(base.optim, lr=lr)) for lr in (0.003, 0.01, 0.05) for s in range(3)]
+sweep_dir = Path(tempfile.mkdtemp(prefix="sweep-"))
+t0 = time.perf_counter()
+n = launch_runs(cfgs, sweep_dir)
+print(f"ejecutadas: {n} en {time.perf_counter() - t0:.1f} s; relanzar ejecuta: {launch_runs(cfgs, sweep_dir)}")
+
+rows = []
+for d in sweep_dir.iterdir():
+    cfg = pd.json_normalize(json.loads((d / "config.json").read_text())).to_dict("records")[0]
+    rows.append(pd.read_json(d / "metrics.jsonl", lines=True).assign(**cfg, run=d.name))
+df = pd.concat(rows, ignore_index=True)
+summary = df[df.step == df.step.max()].groupby("optim.lr")["val/loss"].agg(["mean", "std", "count"])
+print(summary.round(4))
+band = df.groupby(["optim.lr", "step"])["val/loss"].agg(["mean", "std"]).reset_index()
+fig, ax = plt.subplots(figsize=(6.4, 3.4))
+for lr, g in band.groupby("optim.lr"):
+    ax.plot(g.step, g["mean"], label=f"lr = {lr:g}")
+    ax.fill_between(g.step, g["mean"] - g["std"], g["mean"] + g["std"], alpha=0.2)
+ax.set_xlabel("paso"); ax.set_ylabel("pérdida de validación"); ax.legend(); plt.show()
+```
+
+La salida empieza por la procedencia real de tu máquina: el commit del repositorio desde el que se ejecuta, si el árbol tiene cambios en ficheros con seguimiento, cuántos ficheros sin seguimiento hay (los que `git diff` no vería), y las versiones de CUDA, cuDNN y el driver. El barrido de 9 ejecuciones tarda unos veinte segundos en la RTX 4060 de referencia, y relanzarlo no ejecuta nada. Para convertir esto en la herramienta de tus proyectos faltan dos cosas que ya tienes: la lectura de la configuración desde la línea de comandos (el primer ejercicio) y los checkpoints para reanudar ejecuciones largas (lección 21).
+
+## Errores típicos
+
+<Warning title="Registrar un commit que no es el código ejecutado">
+Lanzar con cambios sin confirmar y guardar solo `git rev-parse HEAD` produce un registro que miente sin que nada lo delate. Registra siempre el estado del árbol; si está sucio, guarda el diff y la lista de ficheros sin seguimiento, o niégate a lanzar sin una opción explícita.
+</Warning>
+
+<Warning title="Leer cada métrica con .item() en cada paso">
+Cada `.item()` y cada `add_scalar(tag, tensor_cuda)` es una sincronización, y tras ella la GPU espera a la CPU. Acumula en la GPU, lee cada $k$ pasos con un solo `.tolist()`, y registra histogramas e imágenes del orden de cien veces por entrenamiento, no mil.
+</Warning>
+
+<Warning title="Nombrar las ejecuciones a mano">
+`final_v2_bueno` y `final_v3_ahora_si` no dicen qué es cada ejecución y dejan de ser ciertos en cuanto hay otra mejor. El nombre se genera (fecha, huella de la configuración, sufijo aleatorio); la opinión va en una etiqueta o una nota en `meta.json`, que se puede cambiar.
+</Warning>
+
+<Warning title="Borrar las ejecuciones fallidas">
+Una ejecución que diverge, que se queda sin memoria o que produce NaN es un dato: acota el rango estable de un hiperparámetro y documenta los límites del método. Márcalas como `failed` con su error y déjalas; los informes deben poder decir «de 25 ejecuciones, 5 divergieron».
+</Warning>
+
+<Warning title="Confiar en el muestreo de la interfaz">
+TensorBoard muestra por defecto 1000 puntos por serie elegidos al azar (más el último, que siempre conserva). Para buscar un pico de un paso o un NaN aislado, lee los eventos o el JSONL, no la gráfica.
+</Warning>
+
+## Ejercicios
+
+<CodeExercise id="parse-overrides" title="Sobrescrituras tipadas para una dataclass anidada" difficulty={2} prompt="Implementa `parse_overrides(cfg, overrides)`, que reciba una dataclass (posiblemente congelada y con dataclasses anidadas) y una lista de cadenas `'a.b.c=valor'`, y devuelva una **copia** con las sobrescrituras aplicadas en orden, sin modificar el original. Convierte cada valor al tipo declarado del campo: `int` e `float` con las reglas de Python (`'6.5'` no es un `int`; `'3e-4'` sí es un `float`), `bool` solo desde `true` o `false` sin distinguir mayúsculas, y `str` tal cual. Lanza `ValueError` con un mensaje que contenga la clave completa si la clave no existe, si el valor no se puede convertir, si la clave nombra una sección (una dataclass anidada) en lugar de un valor, o si falta el `=`." starter={String.raw`import dataclasses
+import typing
+
+def parse_overrides(cfg, overrides):
+    """Devuelve una copia de cfg con las sobrescrituras 'a.b.c=valor' aplicadas en orden."""
+    for item in overrides:
+        clave, _, raw = item.partition("=")
+        # tu código: recorre la ruta, comprueba que la clave existe y convierte raw al tipo del campo
+        pass
+    return cfg`} tests={String.raw`from dataclasses import dataclass, field
+
+@dataclass(frozen=True)
+class ModelCfg:
+    name: str = "mlp"
+    depth: int = 4
+    dropout: float = 0.1
+
+@dataclass(frozen=True)
+class OptimCfg:
+    lr: float = 1e-3
+    nesterov: bool = False
+
+@dataclass(frozen=True)
+class Cfg:
+    seed: int = 0
+    model: ModelCfg = field(default_factory=ModelCfg)
+    optim: OptimCfg = field(default_factory=OptimCfg)
+
+def _falla(f):
+    try:
+        f()
+    except ValueError as e:
+        return str(e)
+    except Exception as e:
+        raise AssertionError(f"se esperaba ValueError, se lanzó {type(e).__name__}: {e}")
+    raise AssertionError("se esperaba ValueError y no se lanzó nada")
+
+def test_basico():
+    "optim.lr y model.depth con conversión de tipo"
+    c = parse_overrides(Cfg(), ["optim.lr=3e-4", "model.depth=6"])
+    assert c.optim.lr == 3e-4 and type(c.optim.lr) is float, f"optim.lr = {c.optim.lr!r}"
+    assert c.model.depth == 6 and type(c.model.depth) is int, f"model.depth = {c.model.depth!r}"
+    assert c.model.name == "mlp" and c.seed == 0, "las demás claves no deben cambiar"
+
+def test_no_muta():
+    "El original queda intacto (funciona también con dataclasses congeladas)"
+    base = Cfg()
+    parse_overrides(base, ["seed=7", "model.depth=2"])
+    assert base == Cfg(), f"el original ha cambiado: {base}"
+
+def test_bool_str_float():
+    "bool solo true/false; str tal cual; float acepta enteros"
+    c = parse_overrides(Cfg(), ["optim.nesterov=true", "model.name=transformer", "model.dropout=0"])
+    assert c.optim.nesterov is True, f"optim.nesterov = {c.optim.nesterov!r}"
+    assert c.model.name == "transformer"
+    assert c.model.dropout == 0.0 and type(c.model.dropout) is float
+    assert parse_overrides(Cfg(), ["optim.nesterov=False"]).optim.nesterov is False
+    _falla(lambda: parse_overrides(Cfg(), ["optim.nesterov=yes"]))
+
+def test_tipo_erroneo():
+    "Un valor no convertible es un ValueError que nombra la clave"
+    m = _falla(lambda: parse_overrides(Cfg(), ["model.depth=seis"]))
+    assert "model.depth" in m, f"el mensaje debe nombrar la clave: {m!r}"
+    _falla(lambda: parse_overrides(Cfg(), ["model.depth=6.5"]))
+
+def test_clave_inexistente():
+    "Una errata es un ValueError que nombra la clave completa"
+    m = _falla(lambda: parse_overrides(Cfg(), ["optim.lrr=3e-4"]))
+    assert "optim.lrr" in m, f"el mensaje debe nombrar la clave: {m!r}"
+    _falla(lambda: parse_overrides(Cfg(), ["trainer.compile=true"]))
+    _falla(lambda: parse_overrides(Cfg(), ["seed.x=1"]))
+
+def test_seccion():
+    "Una sección (dataclass anidada) no se sobrescribe con un valor"
+    _falla(lambda: parse_overrides(Cfg(), ["optim=3"]))
+
+def test_orden_y_formato():
+    "Las sobrescrituras se aplican en orden; sin '=' es un error"
+    assert parse_overrides(Cfg(), ["seed=1", "seed=2"]).seed == 2
+    assert parse_overrides(Cfg(), []) == Cfg()
+    _falla(lambda: parse_overrides(Cfg(), ["seed"]))
+`} solution={String.raw`import dataclasses
+import typing
+
+def _convert(raw, tipo, clave):
+    if tipo is bool:
+        s = raw.strip().lower()
+        if s in ("true", "false"):
+            return s == "true"
+        raise ValueError(f"{clave}: se esperaba bool (true/false), recibido {raw!r}")
+    if tipo in (int, float, str):
+        try:
+            return tipo(raw)
+        except ValueError:
+            raise ValueError(f"{clave}: se esperaba {tipo.__name__}, recibido {raw!r}") from None
+    raise ValueError(f"{clave}: tipo {tipo!r} no admitido")
+
+def _set(obj, partes, raw, clave):
+    hints = typing.get_type_hints(type(obj))      # tipos reales, también con anotaciones en cadena
+    nombre = partes[0]
+    if nombre not in {f.name for f in dataclasses.fields(obj)}:
+        validas = ", ".join(f.name for f in dataclasses.fields(obj))
+        raise ValueError(f"clave inexistente: {clave} (en este nivel: {validas})")
+    actual = getattr(obj, nombre)
+    if len(partes) == 1:
+        if dataclasses.is_dataclass(actual):
+            raise ValueError(f"{clave} es una sección, no un valor: sobrescribe una de sus claves")
+        return dataclasses.replace(obj, **{nombre: _convert(raw, hints[nombre], clave)})
+    if not dataclasses.is_dataclass(actual):
+        raise ValueError(f"clave inexistente: {clave} ({nombre} no es una sección)")
+    return dataclasses.replace(obj, **{nombre: _set(actual, partes[1:], raw, clave)})
+
+def parse_overrides(cfg, overrides):
+    for item in overrides:
+        clave, igual, raw = item.partition("=")
+        if not igual or not clave:
+            raise ValueError(f"sobrescritura mal formada: {item!r} (se espera clave=valor)")
+        cfg = _set(cfg, clave.split("."), raw, clave)
+    return cfg`} hints={["Recursión: para `a.b.c`, sobrescribe `c` en `getattr(cfg, 'a').b` y reconstruye hacia arriba con `dataclasses.replace`, que funciona con dataclasses congeladas y no modifica el original.", "`typing.get_type_hints(type(obj))` da los tipos declarados de cada campo como clases, también si el módulo usa `from __future__ import annotations` (con el que `field.type` sería una cadena).", "`bool('false')` es `True`: compara la cadena en minúsculas con `'true'` y `'false'` en lugar de llamar a `bool`."]} />
+
+<CodeExercise id="collect-provenance" title="Procedencia que nunca falla" difficulty={2} prompt="Implementa `collect_provenance(run=None, packages=('numpy', 'torch'))`, que devuelva un diccionario con las claves `commit` (salida de `git rev-parse HEAD` sin espacios), `dirty` (`True` si `git --no-optional-locks status --porcelain` produce alguna línea), `python` (`platform.python_version()`), `packages` (un diccionario nombre → versión según `importlib.metadata`, o `None` si no está instalado), `gpu` y `driver` (de la primera línea de `nvidia-smi --query-gpu=name,driver_version --format=csv,noheader`, con el formato `nombre, versión`). `run(cmd)` recibe la orden como lista y devuelve su salida estándar, o lanza una excepción (`FileNotFoundError` si el programa no existe, `subprocess.CalledProcessError` si falla); por defecto usa `subprocess.run`. La función no debe lanzar nunca: lo que no se pueda obtener vale `None` (sin git, `commit` y `dirty` son `None`; sin GPU, `gpu` y `driver`)." starter={String.raw`import platform
+import subprocess
+import importlib.metadata as md
+
+def _default_run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
+
+def collect_provenance(run=None, packages=("numpy", "torch")):
+    run = run or _default_run
+    commit = run(["git", "rev-parse", "HEAD"]).strip()      # falla sin git
+    return {"commit": commit, "python": platform.python_version()}`} tests={String.raw`import platform
+import subprocess
+import importlib.metadata as md
+
+SHA = "a3f9c21d0e8b44c7f0a1b2c3d4e5f60718293a4b"
+
+def fake(git=True, repo=True, porcelain="", gpu="NVIDIA GeForce RTX 4060 Laptop GPU, 596.49\n"):
+    def run(cmd):
+        if cmd[0] == "git":
+            if not git:
+                raise FileNotFoundError("git")
+            if not repo:
+                raise subprocess.CalledProcessError(128, cmd, "", "fatal: not a git repository")
+            if "rev-parse" in cmd:
+                return SHA + "\n"
+            if "status" in cmd:
+                return porcelain
+            raise AssertionError(f"orden de git inesperada: {cmd}")
+        if cmd[0] == "nvidia-smi":
+            if gpu is None:
+                raise FileNotFoundError("nvidia-smi")
+            return gpu
+        raise AssertionError(f"orden inesperada: {cmd}")
+    return run
+
+def test_completo():
+    "Repositorio limpio con GPU"
+    p = collect_provenance(fake())
+    assert p["commit"] == SHA, f"commit = {p.get('commit')!r}"
+    assert p["dirty"] is False, f"dirty = {p.get('dirty')!r}"
+    assert p["gpu"] == "NVIDIA GeForce RTX 4060 Laptop GPU" and p["driver"] == "596.49", (p.get("gpu"), p.get("driver"))
+    assert p["python"] == platform.python_version()
+
+def test_sucio():
+    "Cambios sin confirmar: dirty es True"
+    p = collect_provenance(fake(porcelain=" M train.py\n?? notas.md\n"))
+    assert p["dirty"] is True, f"dirty = {p.get('dirty')!r}"
+
+def test_sin_git():
+    "Sin git o fuera de un repositorio: commit y dirty son None, y lo demás sigue"
+    for f in (fake(git=False), fake(repo=False)):
+        p = collect_provenance(f)
+        assert p["commit"] is None and p["dirty"] is None, (p.get("commit"), p.get("dirty"))
+        assert p["gpu"] == "NVIDIA GeForce RTX 4060 Laptop GPU", "la GPU no depende de git"
+
+def test_sin_gpu():
+    "Sin nvidia-smi: gpu y driver son None"
+    p = collect_provenance(fake(gpu=None))
+    assert p["gpu"] is None and p["driver"] is None, (p.get("gpu"), p.get("driver"))
+    assert p["commit"] == SHA
+
+def test_varias_gpus():
+    "Con varias GPU, la primera línea"
+    p = collect_provenance(fake(gpu="NVIDIA A100-SXM4-80GB, 550.54.15\nNVIDIA A100-SXM4-80GB, 550.54.15\n"))
+    assert p["gpu"] == "NVIDIA A100-SXM4-80GB" and p["driver"] == "550.54.15", (p.get("gpu"), p.get("driver"))
+
+def test_paquetes():
+    "Versiones de las librerías, None si no están instaladas"
+    p = collect_provenance(fake(), packages=("numpy", "paquete_que_no_existe_xyz"))
+    assert p["packages"]["numpy"] == md.version("numpy"), p.get("packages")
+    assert p["packages"]["paquete_que_no_existe_xyz"] is None, p.get("packages")
+
+def test_ejecutor_real():
+    "Con el ejecutor por defecto no lanza nunca, haya o no git y GPU"
+    p = collect_provenance()
+    assert isinstance(p, dict) and set(p) >= {"commit", "dirty", "python", "packages", "gpu", "driver"}, p
+`} solution={String.raw`import platform
+import subprocess
+import importlib.metadata as md
+
+def _default_run(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
+
+def _try(run, cmd):
+    try:
+        return run(cmd)
+    except Exception:          # sin el programa, fuera de un repositorio, sin procesos (Pyodide)...
+        return None
+
+def collect_provenance(run=None, packages=("numpy", "torch")):
+    run = run or _default_run
+    commit = _try(run, ["git", "rev-parse", "HEAD"])
+    status = _try(run, ["git", "--no-optional-locks", "status", "--porcelain"]) if commit is not None else None
+    versions = {}
+    for name in packages:
+        try:
+            versions[name] = md.version(name)
+        except md.PackageNotFoundError:
+            versions[name] = None
+    gpu = driver = None
+    out = _try(run, ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"])
+    if out and out.strip():
+        first = out.strip().splitlines()[0]
+        name, _, drv = first.rpartition(",")
+        gpu, driver = name.strip() or None, drv.strip() or None
+    return {
+        "commit": commit.strip() if commit is not None else None,
+        "dirty": (status.strip() != "") if status is not None else None,
+        "python": platform.python_version(),
+        "packages": versions,
+        "gpu": gpu,
+        "driver": driver,
+    }`} hints={["Envuelve cada llamada a `run` en un `try` que devuelva `None` ante cualquier excepción: no sabes de antemano qué fallará en cada máquina (en Pyodide, crear un proceso ya es un error).", "Si `rev-parse` ha fallado, no preguntes por `status`: `dirty` debe ser `None`, no `False`. «No sé» y «limpio» son cosas distintas.", "Para separar nombre y versión, `rpartition(',')` sobre la primera línea: el nombre de la GPU podría contener comas, la versión del driver no."]} />
+
+<Quiz id="que-falta" title="¿Qué falta para reproducirla?" difficulty={2} question="El `meta.json` de la ejecución que generó la figura 3 contiene: `commit: a3f9c21`, `dirty: true`, `argv: ['train.py', 'optim.lr=3e-4']`, `seed: 0`, `python: 3.13.1`, `packages: {torch: 2.11.0, numpy: 2.3.4}`, `gpu: RTX 4060 Laptop`, `driver: 596.49`, `data: {path: data/train.parquet}`. No hay más ficheros en el directorio salvo las métricas. ¿Qué piezas faltan para poder relanzarla y obtener un resultado equivalente? Marca todas." options={["El diff del árbol de trabajo (y los ficheros sin seguimiento).", "La configuración resuelta.", "Una huella del contenido de los datos.", "El hash del fichero de bloqueo de dependencias.", "La semilla.", "El nombre de la máquina."]} answer={[0, 1, 2, 3]} optionNotes={["Falta: `dirty: true` sin diff significa que el código ejecutado no es `a3f9c21` y no se puede reconstruir.", "Falta: `argv` solo da las sobrescrituras. Los demás valores salían de un código que, con el árbol sucio, no está identificado.", "Falta: una ruta no identifica un contenido. Si `train.parquet` se regeneró, la misma ruta apunta a otros datos.", "Falta: dos versiones no fijan el entorno. Las demás dependencias (y las de torch) se resolverían de nuevo; `uv.lock` las fija todas.", "No falta: `seed: 0` está registrada. Para un resultado equivalente ni siquiera haría falta; para uno idéntico, sí.", "No hace falta para reproducir: el hardware relevante (GPU y driver) ya está. El nombre de la máquina ayuda a localizar ficheros, pero no cambia el resultado."]} explanation="La ejecución tiene casi todo lo fácil (semilla, versiones sueltas, GPU) y le faltan las cuatro piezas que fijan las entradas: código exacto, configuración completa, datos y entorno. Y la ausencia del diff contamina también la configuración, porque los valores por defecto vivían en el código." />
+
+<NumericExercise id="horas-barrido" title="Horas de GPU de un barrido" difficulty={1} question="Un barrido en rejilla combina 4 learning rates, 3 tamaños de lote y 5 semillas. Cada ejecución tarda 12 minutos en tu única GPU. ¿Cuántas horas de GPU necesita el barrido completo?" answer={12} rtol={0.001} hints={["El número de ejecuciones es el producto de los tamaños de los ejes por el número de semillas.", "Las ejecuciones son secuenciales en una sola GPU: los tiempos se suman."]} solution="Son $4 \cdot 3 \cdot 5 = 60$ ejecuciones de 12 minutos: $60 \cdot 12 = 720$ minutos, es decir, 12 horas. Una noche y media mañana. Sin las semillas serían 12 ejecuciones y 2.4 horas, pero cada comparación tendría una sola réplica; lo razonable suele ser barrer con 1 semilla y repetir con 5 solo los dos o tres mejores candidatos." commonMistakes={{ "720": "Eso son minutos. Divide entre 60.", "2.4": "Has olvidado las 5 semillas: cada configuración se ejecuta 5 veces.", "60": "Ese es el número de ejecuciones, no de horas: cada una tarda 12 minutos, un quinto de hora.", "1": "12 minutos es lo que tarda una ejecución, no el barrido." }} />
+
+<Quiz id="frecuencia-histogramas" title="¿Cada cuánto un histograma?" difficulty={2} question="Entrenas un modelo de 25 millones de parámetros durante 100 000 pasos de 30 ms de GPU cada uno. `add_histogram` sobre todos los pesos tarda unos 0.65 s (copia a la CPU y `np.histogram`), con la GPU parada, y ocupa unos 1 MB por instantánea (100 tensores). ¿Qué frecuencia eliges para los histogramas de pesos?" options={["Cada paso, para no perderse nada.", "Cada 100 pasos.", "Cada 1000 pasos.", "Cada 50 000 pasos."]} answer={2} optionNotes={["Cada paso añade 0.65 s a un paso de 0.03 s: el entrenamiento sería unas 23 veces más lento y escribiría 100 GB.", "Son 1000 instantáneas: unos 650 s sobre 3000, casi un 22 % más de tiempo, y casi 1 GB de disco. Más resolución temporal de la que se puede mirar.", "Correcto: 100 instantáneas, unos 65 s sobre 3000 (un 2 %) y unos 100 MB. Bastan para ver cómo evoluciona cada distribución, y la interfaz solo muestra 500 por etiqueta.", "Solo 2 instantáneas, más la inicial: no se ve ninguna evolución. El coste sería despreciable, pero la información también."]} explanation="La regla práctica es del orden de 100 instantáneas por entrenamiento: el sobrecoste es (coste por histograma) / (intervalo × tiempo por paso) = 0.65 / (1000 × 0.03) ≈ 2 %. Si necesitas más detalle en una fase concreta (por ejemplo, el arranque), registra más a menudo solo durante esa fase." />
+
+<NumericExercise id="semilla-unica" title="Una semilla por configuración" difficulty={2} question="Dos configuraciones tienen pérdidas finales esperadas que difieren en $\Delta = 0.02$ (la segunda es peor), y la desviación típica entre semillas de cada una es $\sigma = 0.03$. Con el modelo normal del teorema y una sola semilla por configuración, ¿qué probabilidad hay de que la peor parezca mejor? Responde como fracción entre 0 y 1." answer={0.3187} rtol={0.01} hints={[String.raw`La diferencia de las dos pérdidas es normal con media $\Delta$ y varianza $2\sigma^2/n$.`, String.raw`Con $n = 1$: $\Phi(-\Delta/(\sigma\sqrt{2})) = \Phi(-0.471)$.`]} solution="$\Pr = \Phi\big(-(0.02/0.03)\sqrt{1/2}\big) = \Phi(-0.4714) \approx 0.319$. Casi una de cada tres veces la comparación sale al revés. Con 5 semillas por configuración sería $\Phi(-0.4714\sqrt{5}) = \Phi(-1.054) \approx 0.146$, y harían falta 13 para bajar del 5 %." commonMistakes={{ "0.2525": String.raw`Has olvidado el $\sqrt{2}$: la diferencia de dos variables independientes tiene varianza $2\sigma^2$, no $\sigma^2$.`, "0.6813": "Esa es la probabilidad de acertar, no la de equivocarse.", "0.6667": String.raw`$\Delta/\sigma = 0.667$ no es una probabilidad: hay que pasarlo por $\Phi$.` }} />
+
+<NumericExercise id="semillas-necesarias" title="¿Cuántas semillas?" difficulty={3} question="Con las mismas configuraciones ($\Delta = 0.02$, $\sigma = 0.03$), ¿cuál es el menor número $n$ de semillas por configuración con el que la probabilidad de ordenarlas mal queda por debajo del 5 %?" answer={13} hints={[String.raw`Necesitas $\frac{\Delta}{\sigma}\sqrt{n/2} > z_{0.95} = 1.645$.`, String.raw`Despeja: $n > 2\,(1.645\,\sigma/\Delta)^2$.`]} solution="$n > 2\,(1.645 \cdot 0.03/0.02)^2 = 2 \cdot 2.4675^2 = 12.18$, así que $n = 13$. Comprobación: con 12, $\Phi(-0.6667\sqrt{6}) = \Phi(-1.633) = 0.0512$; con 13, $\Phi(-1.700) = 0.0446$. Una diferencia de dos tercios de la desviación entre semillas exige más de una docena de réplicas por lado: por eso conviene reducir $\sigma$ (más datos de validación, promediar los últimos pasos) antes que multiplicar ejecuciones." commonMistakes={{ "12": String.raw`Con 12, $\Phi(-1.633) = 0.0512$: todavía por encima del 5 %. Hay que redondear hacia arriba.`, "7": String.raw`Has olvidado el factor 2 de la varianza de la diferencia: $n > 2(1.645\sigma/\Delta)^2$, no $(1.645\sigma/\Delta)^2$.`, "9": String.raw`Has usado $z = 1.96$ sin el factor 2, o $z$ bilateral: aquí el error es de un solo lado (la peor parece mejor), $z_{0.95} = 1.645$.` }} />
+
+<Quiz id="yaml-lr" title="lr: 3e-4" difficulty={2} question="Un `config.yaml` contiene `lr: 3e-4` y se carga con `yaml.safe_load` (PyYAML). Después se crea el optimizador con `torch.optim.AdamW(model.parameters(), lr=cfg['lr'])`. ¿Qué ocurre?" options={["Entrena con lr = 0.0003, como se esperaba.", "Lanza un TypeError al crear el optimizador.", "Entrena con lr = 3, porque se ignora el exponente.", "Entrena con el lr por defecto de AdamW, 0.001."]} answer={1} optionNotes={["Así sería con `3.0e-4`, o con el cargador de OmegaConf. Pero PyYAML implementa YAML 1.1, donde `3e-4` no es un float: sin punto en la mantisa, es una cadena.", "Correcto: `cfg['lr']` es la cadena `'3e-4'`, y la comprobación `0.0 <= lr` de AdamW lanza `TypeError: '<=' not supported between instances of 'float' and 'str'`. Es el caso afortunado: falla al empezar.", "No hay ninguna conversión parcial: el valor entero es una cadena.", "AdamW no sustituye un argumento inválido por su valor por defecto; lo valida y falla."]} explanation="La defensa es un esquema tipado: si `lr` se declara `float`, la carga convierte `'3e-4'` o rechaza la configuración, y el optimizador nunca ve una cadena. También vale escribir `3.0e-4` en el YAML, pero eso es confiar en que nadie lo olvide." />
+
+<Quiz id="sincronizacion-oculta" title="Una sincronización escondida" difficulty={2} question="En un bucle de entrenamiento en la GPU, ¿cuáles de estas líneas, ejecutadas en cada paso, obligan a la CPU a esperar a la GPU? Marca todas." options={["`writer.add_scalar('train/loss', loss, step)` con `loss` un tensor de CUDA.", "`acc += loss.detach()` con `acc` un tensor de CUDA.", "`writer.add_scalar('opt/lr', scheduler.get_last_lr()[0], step)`.", "`if loss.item() > 1e3: raise FloatingPointError()`.", "`writer.add_histogram('w', model.fc.weight, step)`."]} answer={[0, 3, 4]} optionNotes={["Sincroniza: `add_scalar` convierte el tensor con `.cpu()` para obtener un número.", "No sincroniza: es un núcleo más en la cola de la GPU. Por eso acumular y leer cada k pasos es barato.", "No sincroniza: el learning rate del scheduler es un float de Python que vive en la CPU.", "Sincroniza: `.item()` necesita el valor. Para vigilar la divergencia sin frenar, comprueba cada k pasos o acumula un indicador en la GPU (`torch.isfinite`) y léelo de vez en cuando.", "Sincroniza: `add_histogram` copia el tensor a la CPU para `np.histogram`."]} explanation="Toda operación que necesite un valor calculado por la GPU en la CPU (un número de Python, un array de NumPy, una condición de un `if`) sincroniza. Lo que se queda en la GPU, no." />
+
+## Resumen
+
+<KeyIdea>Un resultado es una función de código, configuración, datos, entorno, hardware y semilla; un sistema de experimentos útil registra todas esas entradas automáticamente, en un directorio por ejecución y en formatos abiertos, valida la configuración antes de entrenar y mide lo que cuesta registrar.</KeyIdea>
+
+- La configuración tiene una sola fuente de verdad, tipada (dataclasses, OmegaConf, Hydra), se compone por grupos, admite sobrescrituras que se validan en claves y tipos antes de entrenar, y se guarda resuelta. PyYAML lee `3e-4` como cadena y `NO` como `False`.
+- Cada ejecución vive en un directorio con nombre generado (fecha, huella, sufijo aleatorio) que guarda la configuración resuelta, el commit, el estado del árbol y el diff, el entorno (`uv.lock`), la GPU y el driver, la semilla, la huella de los datos y el estado final, también si falló.
+- `SummaryWriter` registra escalares, histogramas, imágenes e hiperparámetros; cada directorio de eventos es una ejecución de TensorBoard. `add_scalar` con un tensor de CUDA sincroniza, `add_histogram` calcula en la CPU y la interfaz muestrea 1000 puntos por serie.
+- El coste de registrar está en las sincronizaciones y en el trabajo de CPU con la GPU parada: escalares acumulados en la GPU y leídos cada 10 a 100 pasos, histogramas e imágenes del orden de 100 veces por entrenamiento.
+- Un barrido local es una lista de configuraciones con semillas ejecutada de una en una por un lanzador idempotente: directorio por huella, estado escrito atómicamente, saltar lo terminado, conservar lo fallido.
+- El análisis es pandas: una tabla de ejecuciones y otra de métricas, `groupby` por la configuración sin la semilla y bandas entre semillas con su significado declarado. Con una semilla, una diferencia del tamaño del ruido sale al revés una de cada cuatro veces.

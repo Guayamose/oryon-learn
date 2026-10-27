@@ -1,0 +1,652 @@
+---
+lesson: m00-l21
+status: completa
+---
+
+import ResumeTrajectoryCompare from '@/widgets/m00/l21/ResumeTrajectoryCompare';
+import AtomicWriteCrash from '@/widgets/m00/l21/AtomicWriteCrash';
+
+## Motivación: la hora siete de un entrenamiento de ocho
+
+Lanzas por la noche un entrenamiento de ocho horas en el portátil del laboratorio. A la hora siete, Windows decide instalar una actualización y reinicia; o la tapa se cierra y el equipo se suspende; o el proceso muere por un error en la evaluación del último tramo. Si no has guardado nada, pierdes siete horas. Si cada hora guardabas `torch.save(model.state_dict(), "ckpt.pt")`, crees que pierdes como mucho una. La realidad es peor de lo que parece, por tres motivos que esta lección desmonta uno a uno.
+
+**El primero: un `state_dict` no es el entrenamiento.** Al reanudar con los pesos de la hora seis y un optimizador recién creado, Adam ha olvidado sus momentos y su contador de pasos, el scheduler vuelve al principio del warmup y el barajado de los datos empieza otra época. La pérdida da un salto, el learning rate sube cuando debería estar bajando y, en el mejor caso, el resultado final se parece al que habrías obtenido; en el peor, el entrenamiento diverge. Y aunque se parezca, ya no puedes comparar dos experimentos con la tranquilidad de que la única diferencia es la que tú introdujiste.
+
+**El segundo: el guardado puede destruir lo que ya tenías.** `open("ckpt.pt", "wb")` trunca el fichero a cero bytes en el instante en que se abre. Si la luz se va durante los segundos que tarda en escribirse un checkpoint de un gigabyte, en el disco no queda ni la versión vieja ni la nueva.
+
+**El tercero: un checkpoint ajeno no es un fichero de datos inofensivo.** `torch.save` usa el formato pickle de Python, y la documentación de Python advierte que cargar un pickle de origen no confiable puede ejecutar código. Por eso `torch.load` carga hoy en modo restringido por defecto y por eso los pesos que se distribuyen públicamente viajan en un formato distinto, safetensors.
+
+Al terminar sabrás diseñar un **checkpoint** (punto de control) completo, escribirlo de forma que ningún corte lo destruya, reanudar de forma que la trayectoria coincida bit a bit con la de una ejecución sin interrupciones, y cargar pesos de terceros con las protecciones adecuadas. Partimos de lo que ya sabes sobre el <Ref to="m00.state-dict">state_dict</Ref>, la <Ref to="m00.optimizer-api">API de los optimizadores</Ref>, los <Ref to="m00.lr-scheduler-api">schedulers</Ref>, los <Ref to="m00.samplers">samplers</Ref>, la <Ref to="m00.amp-autocast-usage">precisión mixta con GradScaler</Ref> y la <Ref to="m00.seeding-strategy">siembra completa</Ref> de un entrenamiento.
+
+## Qué hay que guardar
+
+Un entrenamiento es un proceso con memoria. Entre un paso y el siguiente no solo cambian los pesos: cambian los momentos del optimizador, el contador del scheduler, la escala del GradScaler, el estado de cada generador de números aleatorios y la posición en el recorrido de los datos. Todo lo que el paso siguiente lee y el anterior escribió es **estado**, y todo el estado tiene que estar en el checkpoint.
+
+<Definition title="Checkpoint completo de entrenamiento">
+
+Un <Concept id="m00.training-checkpoint">checkpoint completo de entrenamiento</Concept> (full training checkpoint) es una instantánea, tomada entre dos pasos, de todo el estado que lee el bucle de entrenamiento: los pesos del modelo, el estado del optimizador, el del scheduler, el del GradScaler si se usa precisión mixta, el de cada generador aleatorio que interviene (Python, NumPy, PyTorch en la CPU y en cada GPU, y el del sampler), el progreso (paso global, época y lote dentro de la época) y los metadatos que permiten interpretarlo: la configuración, la versión del código y las métricas.
+
+</Definition>
+
+La lista concreta, con lo que devuelve cada pieza en PyTorch:
+
+| Componente | Cómo se obtiene | Qué pasa si falta |
+| --- | --- | --- |
+| Pesos | `model.state_dict()` | Se reinicia el modelo |
+| Optimizador | `opt.state_dict()`: momentos $m$, $v$ y el contador `step` de Adam, y los `param_groups` con el `lr` actual | Adam arranca de cero y su primer paso mide $\eta$ en cada coordenada |
+| Scheduler | `sched.state_dict()`: `last_epoch` y los últimos learning rates | El learning rate vuelve al warmup |
+| GradScaler | `scaler.state_dict()`: escala actual y contador de crecimiento | La escala vuelve a $2^{16}$; los primeros pasos pueden desbordar y saltarse |
+| RNG de Python, NumPy y PyTorch | `random.getstate()`, `np.random.get_state()`, `torch.get_rng_state()` | Otras máscaras de dropout, otro ruido de aumento de datos |
+| RNG de CUDA | `torch.cuda.get_rng_state_all()`, uno por GPU | Dropout distinto en la GPU, aunque la CPU esté bien |
+| Datos | época, lote dentro de la época y el estado (o la semilla) del sampler | Se repiten o se saltan lotes, en otro orden |
+| Metadatos | paso, métrica, commit de git, configuración como `dict`, versiones | No sabes qué código y qué hiperparámetros produjeron el fichero |
+
+Dos componentes merecen un comentario. Los **gradientes** no están en la lista: el bucle llama a `zero_grad()` antes de cada `backward`, así que el paso siguiente no lee los del anterior (si acumulas gradientes durante varios microlotes, guarda solo en la frontera de una acumulación completa). Y la **configuración** se guarda como diccionario de tipos básicos, por ejemplo con `asdict(cfg)` sobre una <Ref to="m00.dataclasses">dataclass</Ref>, no como el objeto: un checkpoint que contiene instancias de tus propias clases no se puede cargar en el modo restringido de `torch.load` y se rompe al refactorizar.
+
+### Reanudar es volver a aplicar la misma función
+
+La idea que ordena toda la lección es que un entrenamiento determinista es un sistema dinámico discreto. Llama $\mathcal{S}$ al conjunto de todos los estados posibles (pesos, momentos, contadores, estados de los generadores, posición en los datos) y $s_t \in \mathcal{S}$ al estado tras $t$ pasos. Un paso de entrenamiento es una función
+
+$$
+s_{t+1} = F(s_t), \qquad F : \mathcal{S} \to \mathcal{S},
+$$
+
+que lee el lote que toca según la posición guardada en $s_t$, sortea las máscaras de dropout con el generador guardado en $s_t$, calcula el gradiente y actualiza todo. Guardar un checkpoint es aplicar una proyección $\pi$ que se queda con algunas componentes del estado; reanudar es reconstruir un estado $\rho(\pi(s_k))$ a partir del fichero y de lo que el script hace al arrancar.
+
+<Definition title="Reanudación exacta">
+
+Una <Concept id="m00.exact-resumption">reanudación exacta</Concept> (exact resumption) desde el paso $k$ es aquella cuya trayectoria $r_j = F^j(\rho(\pi(s_k)))$ coincide con la de la ejecución sin interrupción, $r_j = s_{k+j}$ para todo $j \ge 0$. En aritmética de coma flotante, «coincide» significa igualdad bit a bit, no aproximada.
+
+</Definition>
+
+<Theorem title="Reanudación exacta" label="Proposición">
+
+Si $F$ es una función (el mismo estado produce siempre el mismo estado siguiente) y la restauración recupera el estado completo, $\rho(\pi(s_k)) = s_k$, entonces la reanudación desde $k$ es exacta. Recíprocamente, si la restauración produce un estado $\tilde s_k \neq s_k$ (porque $\pi$ omitió una componente y el arranque la rellena con otro valor), la reanudación es la trayectoria de otra condición inicial, y no hay ninguna garantía de que coincida con la de referencia.
+
+</Theorem>
+
+<Proof>
+
+Por inducción en $j$. Para $j = 0$, $r_0 = \rho(\pi(s_k)) = s_k$ por hipótesis. Si $r_j = s_{k+j}$, entonces $r_{j+1} = F(r_j) = F(s_{k+j}) = s_{k+j+1}$, donde la segunda igualdad usa que $F$ es una función: dos llamadas con el mismo argumento dan el mismo resultado. El recíproco es una observación, no un teorema: si $r_0 = \tilde s_k \neq s_k$, la trayectoria ya difiere en $j = 0$, y si la componente distinta es una que $F$ lee, en general las imágenes también difieren. Puede ocurrir que no influya (un generador que ya nadie usa), pero eso no se puede dar por supuesto.
+
+</Proof>
+
+La demostración es trivial; lo que no es trivial son sus dos hipótesis. Que la restauración recupere **todo** el estado es la tabla de arriba, y es responsabilidad del checkpoint. Que $F$ sea **una función** es una propiedad del software y del hardware: exige que los kernels sean deterministas (en CUDA, las operaciones que acumulan con sumas atómicas, como `index_add_` o `scatter_add_`, suman en un orden que depende de la planificación de los hilos; `torch.use_deterministic_algorithms(True)` las sustituye por versiones deterministas o lanza un error), que no cambien las versiones de PyTorch, cuBLAS y cuDNN ni la GPU (otra versión puede elegir otro algoritmo y sumar en otro orden), que `cudnn.benchmark` no elija algoritmos distintos en cada arranque, y que nada dependa del reloj o de estado externo. Con esas condiciones, la igualdad bit a bit no es un ideal: el laboratorio de esta lección la obtiene en la RTX 4060 con precisión mixta.
+
+¿Por qué empeñarse en la exactitud si una reanudación aproximada da un modelo «estadísticamente equivalente»? Porque la exactitud es lo que convierte la reanudación en algo **comprobable**. Si la curva reanudada coincide bit a bit con la continua, sabes que tu checkpoint está completo; si no coincide, sabes que falta algo, y el tamaño y la forma de la desviación te dicen qué. Sin esa referencia, un checkpoint al que le falta el scheduler y uno completo son indistinguibles hasta que comparas resultados finales que ya no se pueden atribuir a nada.
+
+<Figure title="¿Reanudación exacta o aproximada?" interactive caption="Un entrenamiento de juguete (regresión lineal con dropout en la entrada, Adam, warmup lineal más coseno y lotes barajados) cuyo estado es explícito y se puede copiar. La banda gris es la ejecución sin interrupción; la línea azul, la reanudada desde el corte con el checkpoint que marques. Lo que no se guarda se reconstruye como lo haría un script que arranca de cero. Empieza con «Solo state_dict»: ¿qué hace el learning rate tras el corte y por qué la pérdida final queda peor? Añade las piezas una a una y fíjate en el panel de abajo, la distancia a la referencia: ¿cuál es el mínimo que la deja en 0 exacto? Prueba también «Todo menos RNG» y mueve el corte: la curva se parece mucho a la referencia, pero la distancia no es 0.">
+<ResumeTrajectoryCompare client:visible />
+</Figure>
+
+La figura reproduce los síntomas típicos de cada omisión, y conviene saber reconocerlos en una curva real. **Sin optimizador**, Adam reinicia $m = v = 0$ y $t = 0$; con la corrección de sesgo, su primera actualización es $\eta\, \hat m_1 / \sqrt{\hat v_1} = \eta\, g / \lvert g \rvert$ coordenada a coordenada (salvo el $\varepsilon$ del denominador), un paso de tamaño $\eta$ en cada dirección sin importar lo pequeño que fuera el gradiente: un pico en la pérdida justo después del corte, que con el corte en el paso 150 casi duplica la pérdida. **Sin scheduler**, el learning rate vuelve al warmup y, como el presupuesto de pasos no cambia, el coseno no llega a bajar: el entrenamiento termina con el learning rate alto y la pérdida final peor. **Sin RNG** o **sin la posición de los datos**, la curva es indistinguible a simple vista, pero es otra trayectoria: la única forma de detectarlo es comparar bit a bit.
+
+## Escribir sin poder perder lo que ya tenías
+
+Saber qué guardar no basta: hay que guardarlo de forma que un fallo durante el guardado no deje las cosas peor que antes. Para ver por qué la forma ingenua falla, hace falta un modelo mínimo de lo que pasa entre `f.write` y el disco.
+
+### Del búfer de Python al disco
+
+Un `write` en Python atraviesa tres capas. Primero, el búfer del objeto fichero de Python, que `f.flush()` vacía. Después, la **caché de páginas** (page cache) del sistema operativo: `write` vuelve en cuanto los bytes están en RAM, y el núcleo los escribe en el disco más tarde, cuando le conviene (en Linux, típicamente en unos segundos). Solo `os.fsync(f.fileno())` obliga a que los datos de ese fichero lleguen al dispositivo antes de volver. Un corte de luz borra la RAM: lo que estaba en la caché de páginas y no se había escrito se pierde.
+
+Los **metadatos** (que el fichero existe, su tamaño, a qué bloques apunta su nombre) siguen otro camino: en un sistema de ficheros con diario, como ext4 o NTFS, cada cambio de metadatos se registra en el diario de forma atómica, y tras un corte el sistema de ficheros se recupera a un estado coherente. Coherente no quiere decir completo: puede quedar un fichero truncado a cero bytes, o uno cuyo tamaño crece a medida que los datos llegan al disco y se queda a medias.
+
+Con este modelo, la escritura directa `open("ckpt.pt", "wb")` tiene un problema evidente: el truncado es un cambio de metadatos que se hace al abrir, y desde ese instante hasta que el último bloque llega al disco, el único checkpoint que existe es un prefijo del nuevo. `torch.save` escribe un archivo zip, cuyo directorio central va al final; un prefijo no se puede leer.
+
+<Figure title="El corte de luz durante el guardado" interactive caption="Dos estrategias con el mismo instante de corte. Arriba, escritura directa sobre ckpt.pt; abajo, escritura en un temporal del mismo directorio y os.replace. Cada carril muestra la secuencia de llamadas, lo que hay en la caché de páginas (que el corte borra) y lo que hay en el disco, por bloques: azul es la versión anterior, naranja la nueva. La franja roja bajo cada línea de tiempo marca todos los instantes en que un corte no deja ningún checkpoint válido. Reproduce el guardado o arrastra el corte: ¿hay algún instante en que el carril atómico pierda la v1? Después desactiva el fsync: ¿por qué aparece una ventana fatal en el carril atómico justo después del renombrado? El modelo es una simplificación (los tiempos son arbitrarios y la escritura diferida se reduce a un retardo fijo), pero el orden de los sucesos que produce cada ventana es el real.">
+<AtomicWriteCrash client:visible />
+</Figure>
+
+### Fichero temporal y renombrado atómico
+
+La solución clásica separa el momento de escribir del momento de publicar. Se escribe el checkpoint nuevo en un fichero temporal, se fuerza al disco, y solo entonces se cambia el nombre del temporal por el definitivo con una operación que el sistema de ficheros garantiza atómica: después de un corte, el nombre `ckpt.pt` apunta o al fichero viejo o al nuevo completo, nunca a un estado intermedio.
+
+<Definition title="Escritura atómica y rotación de checkpoints">
+
+La <Concept id="m00.atomic-writes">escritura atómica y rotación de checkpoints</Concept> (atomic writes and checkpoint rotation) consiste en: (1) crear un fichero temporal con nombre único **en el mismo directorio** que el destino; (2) escribir en él, vaciar el búfer con `flush` y forzar los datos al disco con `os.fsync`; (3) renombrarlo sobre el destino con `os.replace`; (4) en POSIX, hacer `fsync` también del directorio para que el renombrado sea duradero; y (5) si algo falla antes del renombrado, borrar el temporal y propagar el error. La rotación conserva los $N$ checkpoints más recientes y, aparte, el mejor según una métrica, borrando los demás solo después de que el nuevo esté instalado.
+
+</Definition>
+
+Cada paso tiene una razón concreta:
+
+- **Mismo directorio.** `os.replace` se apoya en `rename(2)` en POSIX y en `MoveFileEx` en Windows. Un renombrado solo cambia entradas de directorio, y eso es atómico porque es una única operación de metadatos dentro de **un** sistema de ficheros. Entre dos volúmenes no hay ninguna entrada que cambiar: los datos tienen que copiarse, la llamada falla (`EXDEV` en POSIX, `WinError 17` en Windows) y la alternativa, `shutil.move`, copia y borra sin ninguna atomicidad. `tempfile.mkstemp(dir=destino.parent)` garantiza el mismo volumen y un nombre que no choca con otro guardado simultáneo.
+- **fsync antes de renombrar.** Sin él, el renombrado (metadatos, que van al diario enseguida) puede llegar al disco antes que los datos del temporal (que esperan en la caché de páginas). Tras un corte en ese intervalo, `ckpt.pt` es el fichero nuevo a medias, y el viejo ya se liberó. Es el fallo de los ficheros de longitud cero que sufrió ext4 en 2009 con la asignación diferida; ext4 añadió una heurística (`auto_da_alloc`) que fuerza los datos en este patrón concreto, pero ni POSIX ni otros sistemas de ficheros la garantizan. La figura lo reproduce al desactivar el fsync.
+- **fsync del directorio.** En POSIX, la entrada de directorio es un dato del directorio, y su durabilidad requiere `fsync` sobre un descriptor del directorio. Sin él, tras un corte puede reaparecer el fichero viejo: no se pierde nada válido, pero el último checkpoint no cuenta. En Windows no se puede abrir un directorio con `os.open`, y NTFS registra el renombrado en su diario.
+- **Atomicidad en Windows.** La documentación de Python garantiza la atomicidad de `os.replace` como requisito de POSIX. En Windows, `MoveFileEx` dentro de un mismo volumen NTFS se comporta así en la práctica, pero no está documentado como garantía formal. Hay además un fallo práctico: si otro proceso tiene abierto el destino (un antivirus, un cliente de sincronización en la nube, un visor), `os.replace` falla con `PermissionError`. Es una razón más para no guardar checkpoints en una carpeta sincronizada.
+
+La celda siguiente lo comprueba en el sistema de ficheros en memoria de Pyodide. No puede cortar la luz, así que simula el fallo de la forma más parecida posible: un objeto que lanza una excepción a mitad de la serialización, cuando ya se han escrito 200 kB. La versión con temporal de la celda es deliberadamente incompleta, con un nombre fijo y sin limpieza; el ejercicio de código del final te pide la versión robusta.
+
+```python run title="Escritura directa frente a temporal y renombrado"
+import os
+import pickle
+import tempfile
+from pathlib import Path
+
+class FalloAMitad:
+    """Lanza una excepción al serializarse: simula un fallo con parte del fichero ya escrita."""
+    def __reduce__(self):
+        raise OSError("fallo simulado a mitad de escritura")
+
+def guardar_directo(obj, ruta):
+    with open(ruta, "wb") as f:          # trunca ckpt.pkl a 0 bytes aquí
+        pickle.dump(obj, f)
+
+def guardar_con_temporal(obj, ruta):     # versión mínima: nombre fijo y sin limpieza
+    tmp = Path(str(ruta) + ".tmp")
+    with open(tmp, "wb") as f:
+        pickle.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, ruta)
+
+v1 = {"paso": 1000, "pesos": bytes(200_000)}
+v2 = {"paso": 2000, "pesos": bytes(200_000), "extra": FalloAMitad()}
+
+for guardar in (guardar_directo, guardar_con_temporal):
+    carpeta = Path(tempfile.mkdtemp())
+    ruta = carpeta / "ckpt.pkl"
+    guardar_directo(v1, ruta)            # partimos de un checkpoint bueno
+    try:
+        guardar(v2, ruta)
+    except OSError as e:
+        print(f"{guardar.__name__}: {e}")
+    try:
+        with open(ruta, "rb") as f:
+            print(f"  ckpt.pkl se lee: paso {pickle.load(f)['paso']}")
+    except Exception as e:
+        print(f"  ckpt.pkl ilegible: {type(e).__name__} ({ruta.stat().st_size} bytes)")
+    print("  en la carpeta:", sorted(p.name for p in carpeta.iterdir()))
+```
+
+La escritura directa deja un `ckpt.pkl` de algo más de 200 kB que no se puede leer: el checkpoint bueno ha desaparecido. La versión con temporal conserva el paso 1000 intacto, pero deja basura, un `ckpt.pkl.tmp` a medias; con un corte de luz de verdad, un temporal así también aparecería al reiniciar. Un gestor de checkpoints lo trata como lo que es, un guardado que no llegó a publicarse: lo borra al arrancar.
+
+### Rotación y registro del mejor
+
+Guardar cada cierto número de pasos llena el disco: un checkpoint de GPT-2 small con Adam ocupa 1.5 GB, y cien guardados son 150 GB. La rotación conserva los $N$ más recientes (para poder volver atrás si el último resulta estar mal, por ejemplo tras una divergencia que tardó en manifestarse) y una copia aparte del mejor según la métrica de validación, que es el que acabarás usando. El orden importa: primero se instala el nuevo y después se borra el más antiguo. Al revés, un corte entre las dos operaciones te deja con un checkpoint menos del que creías, y si $N = 1$, con ninguno.
+
+El precio de la seguridad es espacio: durante un guardado coexisten los $N$ anteriores, el mejor y el temporal del nuevo. Uno de los ejercicios te pide la cuenta exacta. Si el espacio aprieta, el mejor puede ser un enlace duro (`os.link`) al checkpoint correspondiente, que no ocupa nada mientras ese checkpoint siga en la rotación y sobrevive a su borrado; los enlaces duros funcionan en NTFS y ext4, pero no en FAT ni en muchas unidades de red.
+
+## Un gestor de checkpoints completo
+
+Las piezas anteriores se juntan en una clase pequeña. El laboratorio que sigue corre en la GPU local: entrena un MLP con dropout, ruido de aumento de datos con NumPy, AdamW, warmup y coseno, y precisión mixta con GradScaler; lo interrumpe a mano en el paso 130, simula un proceso nuevo y reanuda desde el último checkpoint. Después compara la curva reanudada con la continua, paso a paso y bit a bit.
+
+La primera celda es el gestor: guardado atómico, rotación, registro del mejor, metadatos y una carga que, si el último checkpoint está corrupto, avisa y prueba el anterior. Fíjate en dos detalles. La versión de PyTorch se guarda como `str(torch.__version__)`, porque `torch.__version__` es una subclase de `str` (`TorchVersion`) que el modo restringido de `torch.load` rechaza: lo descubrimos al escribir este laboratorio. Y la carpeta está fuera del repositorio, en el directorio temporal del sistema.
+
+```python run runtime=local title="CheckpointManager: guardado atómico, rotación y mejor"
+import math, os, random, subprocess, tempfile, time
+from dataclasses import dataclass, asdict
+from pathlib import Path
+import numpy as np
+import torch
+import torch.nn as nn
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+
+def guardar_atomico(obj, ruta):
+    """torch.save a un temporal del mismo directorio, fsync y os.replace."""
+    ruta = Path(ruta)
+    fd, tmp = tempfile.mkstemp(dir=ruta.parent, prefix=ruta.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            torch.save(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, ruta)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    if os.name == "posix":                    # que el renombrado también sea duradero
+        dfd = os.open(ruta.parent, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+def commit_actual():
+    try:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() or "desconocido"
+    except (OSError, subprocess.SubprocessError):
+        return "desconocido"
+
+class CheckpointManager:
+    def __init__(self, carpeta, conservar=3, modo="min"):
+        self.carpeta = Path(carpeta)
+        self.carpeta.mkdir(parents=True, exist_ok=True)
+        self.conservar, self.modo = conservar, modo
+        for basura in self.carpeta.glob("*.tmp"):     # guardados que no llegaron a publicarse
+            basura.unlink()
+
+    def checkpoints(self):
+        return sorted(self.carpeta.glob("ckpt-*.pt"))  # el paso con ceros a la izquierda ordena bien
+
+    def _mejor_metrica(self):
+        ruta = self.carpeta / "best.pt"
+        if not ruta.exists():
+            return None
+        return torch.load(ruta, map_location="cpu", weights_only=True)["meta"]["metrica"]
+
+    def guardar(self, estado, paso, metrica=None, config=None):
+        estado = dict(estado, meta={"paso": paso, "metrica": metrica, "commit": commit_actual(),
+                                    "config": config, "torch": str(torch.__version__), "hora": time.time()})
+        guardar_atomico(estado, self.carpeta / f"ckpt-{paso:08d}.pt")
+        mejor = self._mejor_metrica()
+        if metrica is not None and (mejor is None or (metrica < mejor if self.modo == "min" else metrica > mejor)):
+            guardar_atomico(estado, self.carpeta / "best.pt")
+        for viejo in self.checkpoints()[:-self.conservar]:  # rotar después de instalar el nuevo
+            viejo.unlink()
+
+    def cargar_ultimo(self, map_location="cpu"):
+        for ruta in reversed(self.checkpoints()):
+            try:
+                return torch.load(ruta, map_location=map_location, weights_only=True)
+            except Exception as e:
+                print(f"aviso: {ruta.name} no se puede leer ({type(e).__name__}); pruebo el anterior")
+        return None
+
+# prueba rápida: cinco guardados con métricas que suben y bajan, y un sexto corrupto
+prueba = CheckpointManager(Path(tempfile.mkdtemp(prefix="atlas-ckpt-")), conservar=3)
+for paso, metrica in [(10, 0.9), (20, 0.5), (30, 0.7), (40, 0.6), (50, 0.8)]:
+    prueba.guardar({"w": torch.full((4,), float(paso))}, paso, metrica=metrica)
+print("en disco:", [p.name for p in sorted(prueba.carpeta.iterdir())])
+print("best.pt es el del paso", torch.load(prueba.carpeta / "best.pt", weights_only=True)["meta"]["paso"])
+(prueba.carpeta / "ckpt-00000060.pt").write_bytes(b"PK a medias")
+print("carga el paso", prueba.cargar_ultimo()["meta"]["paso"])
+```
+
+La segunda celda define el entrenamiento. Tres decisiones de diseño lo hacen reanudable:
+
+- **Los estados de RNG se convierten a tipos básicos.** `np.random.get_state()` contiene un `ndarray`, que el modo restringido de `torch.load` rechaza; se guarda como lista de enteros y se reconstruye al cargar. Al restaurar, los estados de PyTorch se pasan a la CPU con `.cpu()`, porque `torch.load(..., map_location="cuda")` también mueve esos `ByteTensor` a la GPU y `torch.set_rng_state` exige uno de CPU: otro fallo real que apareció al escribir la celda.
+- **El sampler deriva la permutación de cada época de (semilla, época).** Así, la posición en los datos se reduce a dos enteros, época y lote, y reanudar a mitad de época es pedir la misma permutación y saltar sus primeros `lote · tamaño` índices, sin cargar ni un solo ejemplo de los lotes ya vistos. Es una variante del sampler con `set_epoch` que conoces de <Ref to="m00.samplers">los samplers</Ref>. Iterar el DataLoader y descartar lotes también funciona, pero paga la carga y el preprocesado de todo lo que descarta.
+- **El orden de restauración.** Se construye el modelo (lo que consume números del generador de PyTorch al inicializar), se carga su `state_dict`, se crean el optimizador, el scheduler y el GradScaler y se cargan los suyos, y los estados de RNG se restauran **los últimos**, justo antes del bucle. Si se restauraran antes de construir el modelo, la inicialización consumiría parte de la secuencia restaurada y el primer dropout tras la reanudación sería otro.
+
+```python run runtime=local title="Un entrenamiento reanudable: RNG, sampler y bucle"
+def capturar_rng():
+    np_state = np.random.get_state(legacy=False)
+    np_state["state"]["key"] = np_state["state"]["key"].tolist()   # ndarray -> lista de enteros
+    return {"python": random.getstate(), "numpy": np_state, "torch": torch.get_rng_state(),
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}
+
+def restaurar_rng(s):
+    random.setstate(s["python"])
+    np_state = dict(s["numpy"], state=dict(s["numpy"]["state"]))
+    np_state["state"]["key"] = np.array(np_state["state"]["key"], dtype=np.uint32)
+    np.random.set_state(np_state)
+    torch.set_rng_state(s["torch"].cpu())                          # map_location pudo moverlo a la GPU
+    if s["cuda"]:
+        torch.cuda.set_rng_state_all([t.cpu() for t in s["cuda"]])
+
+class SamplerReanudable(torch.utils.data.Sampler):
+    """La permutación de cada época sale de (semilla, época): para reanudar basta con (época, lote)."""
+    def __init__(self, n, semilla):
+        self.n, self.semilla, self.epoca, self.saltar = n, semilla, 0, 0
+    def set_epoch(self, epoca, saltar=0):
+        self.epoca, self.saltar = epoca, saltar
+    def __iter__(self):
+        g = torch.Generator().manual_seed(self.semilla * 100_003 + self.epoca)
+        return iter(torch.randperm(self.n, generator=g)[self.saltar:].tolist())
+    def __len__(self):
+        return self.n - self.saltar
+
+@dataclass
+class Config:
+    semilla: int = 0
+    pasos: int = 240
+    lote: int = 64
+    lr: float = 3e-3
+    warmup: int = 20
+    p_drop: float = 0.1
+    ruido: float = 0.05
+    guardar_cada: int = 40
+    conservar: int = 3
+
+def datos(n=2048, d=16, semilla=123):
+    g = torch.Generator().manual_seed(semilla)
+    X = torch.randn(n, d, generator=g)
+    y = torch.sin(X @ torch.randn(d, 1, generator=g)) + 0.1 * torch.randn(n, 1, generator=g)
+    return torch.utils.data.TensorDataset(X, y)
+
+def construir(cfg):
+    torch.manual_seed(cfg.semilla)
+    modelo = nn.Sequential(nn.Linear(16, 64), nn.GELU(), nn.Dropout(cfg.p_drop),
+                           nn.Linear(64, 64), nn.GELU(), nn.Dropout(cfg.p_drop), nn.Linear(64, 1)).to(device)
+    opt = torch.optim.AdamW(modelo.parameters(), lr=cfg.lr, weight_decay=0.01)
+    f = lambda s: (s + 1) / cfg.warmup if s < cfg.warmup else 0.5 * (1 + math.cos(math.pi * (s - cfg.warmup) / (cfg.pasos - cfg.warmup)))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, f)
+    scaler = torch.amp.GradScaler("cuda", enabled=(device == "cuda"))
+    return modelo, opt, sched, scaler
+
+def entrenar(cfg, gestor=None, ck=None, parar_en=None, solo_pesos=False):
+    ds = datos()
+    modelo, opt, sched, scaler = construir(cfg)       # 1. construir (consume RNG al inicializar)
+    sampler = SamplerReanudable(len(ds), cfg.semilla)
+    por_epoca = len(ds) // cfg.lote
+    paso, perdidas = 0, {}
+    random.seed(cfg.semilla); np.random.seed(cfg.semilla)
+    if ck is not None:
+        modelo.load_state_dict(ck["modelo"])          # 2. pesos
+        if not solo_pesos:
+            opt.load_state_dict(ck["optimizador"])    # 3. optimizador, scheduler, scaler
+            sched.load_state_dict(ck["scheduler"])
+            scaler.load_state_dict(ck["scaler"])
+            restaurar_rng(ck["rng"])                  # 4. RNG, el último
+        paso = ck["progreso"]["paso"]
+    while paso < cfg.pasos:
+        epoca, lote = divmod(paso, por_epoca)
+        sampler.set_epoch(epoca, saltar=lote * cfg.lote)   # 5. posición en los datos
+        cargador = torch.utils.data.DataLoader(ds, batch_size=cfg.lote, sampler=sampler, drop_last=True)
+        for x, y in cargador:
+            x, y = x.to(device), y.to(device)
+            x = x + cfg.ruido * torch.from_numpy(np.random.standard_normal(x.shape).astype(np.float32)).to(device)
+            with torch.autocast(device, dtype=torch.float16, enabled=(device == "cuda")):
+                perdida = nn.functional.mse_loss(modelo(x).float(), y)
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(perdida).backward()
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            paso += 1
+            perdidas[paso] = perdida.item()
+            if gestor and paso % cfg.guardar_cada == 0:   # entre dos pasos: todo es coherente
+                gestor.guardar({"modelo": modelo.state_dict(), "optimizador": opt.state_dict(),
+                                "scheduler": sched.state_dict(), "scaler": scaler.state_dict(),
+                                "rng": capturar_rng(), "progreso": {"paso": paso, "epoca": epoca}},
+                               paso, metrica=perdida.item(), config=asdict(cfg))
+            if paso == parar_en:
+                raise KeyboardInterrupt(f"interrumpido a mano en el paso {paso}")
+            if paso >= cfg.pasos:
+                break
+    return perdidas, modelo
+
+print("entrenamiento definido en", device)
+```
+
+La tercera celda hace el experimento. Antes de reanudar, ensucia a propósito todos los generadores, como estarían en un proceso nuevo que hubiera hecho otras cosas antes.
+
+```python run runtime=local title="Interrumpir, reanudar y comparar bit a bit"
+cfg = Config()
+continua, m_ref = entrenar(cfg)
+
+carpeta = Path(tempfile.mkdtemp(prefix="atlas-ckpt-"))
+gestor = CheckpointManager(carpeta, conservar=cfg.conservar)
+try:
+    entrenar(cfg, gestor, parar_en=130)
+except KeyboardInterrupt as e:
+    print(e)
+print("en disco:", [p.name for p in sorted(carpeta.iterdir())])
+
+torch.manual_seed(999); np.random.seed(999); random.seed(999); torch.rand(1000)   # «otro proceso»
+ck_a, ck_b = gestor.cargar_ultimo(device), gestor.cargar_ultimo(device)          # dos copias independientes
+solo_pesos, _ = entrenar(cfg, None, ck=ck_b, solo_pesos=True)
+reanudada, m_res = entrenar(cfg, gestor, ck=ck_a)
+
+print(f"reanudada desde el paso {min(reanudada) - 1}: pasos {min(reanudada)} a {max(reanudada)}")
+print("pérdidas idénticas bit a bit:", all(reanudada[k] == continua[k] for k in reanudada))
+print("parámetros finales idénticos:", all(torch.equal(a, b) for a, b in zip(m_ref.parameters(), m_res.parameters())))
+dif = max(abs(solo_pesos[k] - continua[k]) for k in solo_pesos)
+print(f"solo pesos: máxima diferencia de pérdida {dif:.3f}; pérdida final {solo_pesos[cfg.pasos]:.4f} frente a {continua[cfg.pasos]:.4f}")
+meta = torch.load(gestor.checkpoints()[-1], weights_only=True)["meta"]
+print("metadatos del último:", {k: meta[k] for k in ("paso", "commit", "torch")}, "| lr y pasos de la config:", meta["config"]["lr"], meta["config"]["pasos"])
+```
+
+Las pérdidas de los pasos 121 a 240 son idénticas bit a bit a las de la ejecución continua, y también lo son los parámetros finales. No son «muy parecidas»: son los mismos bits, porque la reanudación ha aplicado la misma función al mismo estado, como dice la proposición. La reanudación con solo los pesos, en cambio, es otra trayectoria desde el primer paso: sus pérdidas difieren de las continuas hasta en 0.04 y termina en otro punto. En este MLP la diferencia es pequeña porque el corte cae en una zona tranquila del coseno; la figura de la sección anterior muestra que no siempre es así. Si cambias una línea del laboratorio (quita `restaurar_rng`, o llámalo antes de `construir`, o salta los lotes con otra permutación), la igualdad desaparece: así se depura un checkpoint.
+
+Dos comentarios sobre la reanudación en un sistema real. Si el DataLoader usa procesos trabajadores, cada uno se siembra con una semilla base que el proceso principal extrae de su generador al crear el iterador, más el índice del trabajador; con el generador restaurado antes de crear el iterador, las semillas de los trabajadores también se reproducen. Y para **reanudar sin intervención**, el script hace siempre lo mismo al arrancar: si hay un checkpoint en la carpeta del experimento, carga el último válido; si no, empieza de cero. Así, relanzar el mismo comando tras un corte es la única acción necesaria.
+
+## Cargar pesos de terceros
+
+Un checkpoint propio, escrito por tu código en tu disco, es de confianza. Un fichero `.pt` descargado de internet no lo es, y la documentación de Python es explícita: el módulo pickle no es seguro y solo se deben deserializar datos de origen confiable. Esta lección no entra en cómo se fabrica un fichero malicioso; lo que necesitas como ingeniero son las reglas para cargar pesos ajenos sin exponerte.
+
+<Definition title="Serialización segura de modelos">
+
+La <Concept id="m00.safe-model-serialization">serialización segura de modelos</Concept> (safe model serialization) es el conjunto de prácticas que evitan que cargar unos pesos ejecute código: cargar con `torch.load(..., weights_only=True)`, que solo reconstruye tensores, tipos básicos y contenedores (y las clases que tú añadas explícitamente a una lista de permitidas), y distribuir los pesos en un formato que solo puede contener datos, como safetensors.
+
+</Definition>
+
+Las reglas prácticas son pocas:
+
+- **`weights_only=True` es el valor por defecto desde PyTorch 2.6.** No lo desactives para cargar un fichero de un tercero. Si un fichero propio no carga, el mensaje de error dice qué tipo lo impide: o lo conviertes a tipos básicos al guardarlo (lo que hace el laboratorio con la versión, la configuración y el estado de NumPy) o, si es una clase tuya y confías en ella, la permites con `torch.serialization.add_safe_globals([...])` o con el gestor de contexto `torch.serialization.safe_globals([...])`. `torch.serialization.get_unsafe_globals_in_checkpoint(ruta)` lista lo que un fichero necesitaría sin cargarlo.
+- **Mantén PyTorch actualizado.** El modo restringido también ha tenido fallos: en abril de 2025 se publicó CVE-2025-32434, que afectaba a `torch.load` con `weights_only=True` en PyTorch 2.5.1 y anteriores y se corrigió en 2.6.0.
+- **Prefiere safetensors para todo lo que se distribuye.** Un fichero safetensors no contiene nada ejecutable, así que la pregunta de en qué confías desaparece.
+
+La celda siguiente comprueba qué acepta el modo restringido con los tipos que suelen colarse en un checkpoint:
+
+```python run runtime=local title="Qué acepta torch.load en modo restringido"
+import io
+import pathlib
+
+for nombre, obj in [("asdict(cfg)", asdict(Config())), ("instancia de la dataclass", Config()),
+                    ("random.getstate()", random.getstate()), ("np.random.get_state()", np.random.get_state()),
+                    ("torch.__version__", torch.__version__), ("str(torch.__version__)", str(torch.__version__)),
+                    ("pathlib.Path", pathlib.Path("runs")), ("set de enteros", {1, 2, 3})]:
+    b = io.BytesIO()
+    torch.save({"x": obj}, b)
+    b.seek(0)
+    try:
+        torch.load(b, weights_only=True)
+        print(f"{nombre:28s} se carga")
+    except Exception as e:
+        motivo = str(e).split("Unsupported global: GLOBAL ")[-1].split(" ")[0]
+        print(f"{nombre:28s} rechazado: {motivo}")
+```
+
+## safetensors
+
+safetensors es un formato de Hugging Face pensado para una sola cosa: guardar tensores con nombre. Un fichero tiene tres partes: 8 bytes con la longitud $N$ de la cabecera (un entero sin signo de 64 bits en little-endian), $N$ bytes de cabecera en JSON y un búfer de bytes. La cabecera asocia a cada nombre su `dtype`, su `shape` y sus `data_offsets`, el tramo del búfer que ocupa, relativo al principio del búfer; una entrada opcional `__metadata__` admite pares de cadenas. El lector valida que los tramos sean coherentes con los tipos y las formas, que no se solapen y que cubran el búfer, y no interpreta nada más.
+
+Dos propiedades lo hacen el formato habitual para distribuir pesos de LLMs. La primera es la que acabamos de ver: JSON y bytes no pueden expresar una llamada. La segunda es la **carga perezosa con memoria mapeada**: como cada tensor es un tramo contiguo del fichero con desplazamientos conocidos, `safe_open` puede mapear el fichero en memoria y leer solo los tensores (o las filas) que se piden, y el sistema operativo trae del disco las páginas que se tocan. Un modelo de 14 GB se puede inspeccionar, o repartir entre GPU y CPU, sin leerlo entero. `torch.load` tiene un modo parecido, `mmap=True`, para su propio formato.
+
+Las limitaciones también importan: safetensors guarda tensores y metadatos de texto, nada más. No sirve para el estado de un optimizador con sus contadores enteros sin convertirlo, ni para estados de RNG. Y no admite que dos nombres compartan memoria: si un modelo ata los pesos de la incrustación y de la cabeza, `save_file` se niega y hay que usar `save_model`, que elimina los duplicados y los vuelve a atar al cargar con `load_model`.
+
+```python run runtime=local title="safetensors: cabecera, carga parcial y pesos atados"
+import json
+from safetensors.torch import save_file, load_file, safe_open, save_model, load_model
+
+carpeta_st = Path(tempfile.mkdtemp(prefix="atlas-st-"))
+torch.manual_seed(0)
+mlp = nn.Sequential(nn.Linear(1024, 4096), nn.GELU(), nn.Linear(4096, 1024))
+ruta = carpeta_st / "mlp.safetensors"
+save_file(mlp.state_dict(), ruta, metadata={"arquitectura": "mlp-1024-4096-1024", "paso": "240"})
+
+with open(ruta, "rb") as f:
+    n = int.from_bytes(f.read(8), "little")
+    cabecera = json.loads(f.read(n))
+print(f"cabecera de {n} bytes; fichero de {ruta.stat().st_size / 1e6:.2f} MB")
+for nombre, info in cabecera.items():
+    print(f"  {nombre:14s} {info}")
+
+with safe_open(ruta, framework="pt", device="cpu") as f:
+    print("metadatos:", f.metadata())
+    filas = f.get_slice("0.weight")[:2]        # solo 2 de las 4096 filas
+print("carga parcial:", tuple(filas.shape))
+todo = load_file(ruta)
+print("carga completa idéntica:", all(torch.equal(todo[k], v) for k, v in mlp.state_dict().items()))
+
+class Atado(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Embedding(100, 16)
+        self.cabeza = nn.Linear(16, 100, bias=False)
+        self.cabeza.weight = self.emb.weight     # pesos compartidos
+atado = Atado()
+try:
+    save_file(atado.state_dict(), carpeta_st / "atado.safetensors")
+except RuntimeError as e:
+    print("save_file se niega:", " ".join(str(e).split())[:120], "...")
+save_model(atado, carpeta_st / "atado.safetensors")
+otro = Atado()
+faltan, sobran = load_model(otro, carpeta_st / "atado.safetensors")
+print("save_model y load_model:", torch.equal(otro.cabeza.weight, atado.emb.weight), "| faltan:", faltan, "| sobran:", sobran)
+```
+
+## Pesos para distribuir y checkpoints para reanudar
+
+Hay dos artefactos distintos que a menudo se confunden. El **checkpoint de reanudación** es privado, grande (pesos, dos momentos de Adam, todo lo demás) y está ligado a una versión concreta del código: sirve para continuar este entrenamiento y nada más. Los **pesos para distribuir** son públicos, pequeños (solo los pesos, a menudo en 16 bits), independientes del código de entrenamiento y van en safetensors, acompañados de una configuración en JSON que describe la arquitectura. Al terminar un entrenamiento, se exporta lo segundo a partir de lo primero, normalmente desde `best.pt`.
+
+La independencia del código es el motivo de la regla más repetida de la documentación de PyTorch: guarda `model.state_dict()`, no `torch.save(model)`. Guardar el modelo entero guarda una referencia a su clase por el nombre de su módulo y de la clase; si mueves la clase a otro fichero o la renombras, el fichero deja de cargarse. Además, el modo restringido lo rechaza. Un `state_dict` solo contiene nombres de parámetros y tensores, y su compatibilidad se gestiona de forma explícita:
+
+- **Versiona el formato.** Guarda en los metadatos un número de versión del checkpoint y escribe, al cambiar la arquitectura, una función que migre los `state_dict` antiguos, por ejemplo renombrando claves (`"blocks.0.attn.c_attn.weight"` pasa a `"layers.0.attn.qkv.weight"`).
+- **No silencies las discrepancias.** `load_state_dict(strict=False)` devuelve las claves que faltan y las que sobran; si no las miras, un error de nombres deja capas sin cargar y el modelo entrena desde una inicialización aleatoria sin avisar.
+- **El estado del optimizador es posicional.** `opt.state_dict()` identifica los parámetros por su posición en `param_groups`, no por su nombre. Si añades una capa o reordenas los grupos, cargar un estado antiguo asigna momentos a parámetros equivocados, a veces sin error si las formas coinciden.
+
+Por último, **dónde** se guardan. Nunca dentro del repositorio: un `git add .` descuidado sube gigabytes al historial, y el historial no olvida. Tampoco en una carpeta sincronizada con la nube, que en Windows incluye a menudo el Escritorio y Documentos a través de OneDrive: el cliente sube cada versión de cada checkpoint, bloquea ficheros mientras los lee (y `os.replace` falla con `PermissionError`) y puede devolverte una versión antigua tras un conflicto. Usa una carpeta de experimentos fuera de ambos, indicada en la configuración.
+
+## Errores típicos
+
+<Warning title="Guardar solo model.state_dict() y reanudar con un optimizador nuevo">
+Los momentos de Adam y su contador se pierden: tras la reanudación, cada coordenada da un paso de tamaño $\eta$ y la pérdida salta. Si además falta el scheduler, el learning rate vuelve al warmup. Guarda y restaura `opt.state_dict()`, `sched.state_dict()` y, con precisión mixta, `scaler.state_dict()`.
+</Warning>
+
+<Warning title="Sobrescribir el único checkpoint directamente">
+`open(ruta, "wb")` trunca el fichero al abrirlo: un corte o un error durante la escritura destruye el único checkpoint. Escribe en un temporal del mismo directorio, haz `fsync` y publica con `os.replace`; conserva varios con rotación.
+</Warning>
+
+<Warning title="Cargar ficheros de terceros con weights_only=False">
+Desactiva la única protección de `torch.load` frente a ficheros manipulados. Para pesos ajenos, usa safetensors o `weights_only=True` con PyTorch actualizado, y no amplíes la lista de clases permitidas para un fichero que no controlas.
+</Warning>
+
+<Warning title="Guardar el modelo entero con torch.save(model)">
+Serializa una referencia a la clase por su módulo y su nombre: al mover o renombrar la clase, el fichero deja de cargarse, y el modo restringido lo rechaza. Guarda el `state_dict` y versiona su formato.
+</Warning>
+
+<Warning title="Olvidar los estados de RNG de CUDA y la posición del DataLoader">
+La reanudación deja de ser exacta: otras máscaras de dropout en la GPU, lotes repetidos o saltados. La curva parece buena, pero ya no es comparable bit a bit con la continua. Guarda `torch.cuda.get_rng_state_all()` y la época y el lote, con un sampler cuya permutación dependa solo de la semilla y la época.
+</Warning>
+
+<Warning title="Guardar checkpoints dentro del repositorio o en una carpeta sincronizada">
+Un `git add .` los sube al historial para siempre, y un cliente de sincronización los sube a la nube, bloquea ficheros durante el renombrado y puede restaurar versiones antiguas. Usa una carpeta de experimentos local fuera de ambos.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="componentes-que-faltan" title="Lo que falta en un checkpoint" difficulty={2} question="Un entrenamiento usa AdamW, warmup más coseno con `LambdaLR`, autocast en `float16` con GradScaler, dropout y un DataLoader con `shuffle=True`. Cada hora guarda `torch.save({'modelo': modelo.state_dict(), 'optimizador': opt.state_dict(), 'paso': paso}, ruta)`. Se reanuda a mitad de una época creando todo de nuevo y cargando esas tres claves. ¿Qué afirmaciones son ciertas? Puede haber varias." options={["En cuanto se llama a `sched.step()`, el learning rate vuelve al warmup: el scheduler nuevo empieza con `last_epoch = 0`.", String.raw`Adam pierde sus momentos y su primer paso mide $\eta$ en cada coordenada.`, "El GradScaler vuelve a la escala por defecto, $2^{16}$; si la escala aprendida era menor, los primeros pasos desbordan y se saltan hasta que se reajusta.", "El dropout y el barajado sortean otras muestras: la curva puede parecer correcta, pero no coincide bit a bit con la continua.", "Aunque `paso` permite calcular la época y el lote, sin el estado del generador del sampler no se reconstruye la permutación de esa época: saltar lotes de una permutación nueva repite unos ejemplos y omite otros.", "Faltan los gradientes `p.grad` de cada parámetro, sin los que el primer paso tras la reanudación es incorrecto."]} answer={[0, 2, 3, 4]} optionNotes={["Cierta. `opt.load_state_dict` restaura el `lr` del momento del guardado, pero el scheduler nuevo calcula el siguiente a partir de su propio contador, que empieza en 0.", "Falsa: el estado del optimizador sí se guarda, y con él $m$, $v$ y el contador `step` de Adam.", "Cierta. Cada desbordamiento hace que `scaler.step` se salte la actualización y divida la escala por 2: unos pocos pasos perdidos y una trayectoria distinta.", "Cierta: no se guarda ningún estado de RNG, ni de PyTorch (dropout, barajado con el generador global) ni de CUDA.", "Cierta: la posición es necesaria pero no suficiente; hace falta poder reconstruir la misma permutación.", "Falsa: el bucle llama a `zero_grad()` antes de cada `backward`, así que el paso siguiente no lee los gradientes del anterior. Solo importarían si se guardara a mitad de una acumulación de gradientes."]} explanation="Un checkpoint está completo cuando contiene todo lo que el paso siguiente lee. Aquí faltan el scheduler, el GradScaler, los estados de RNG y el estado del sampler." />
+
+<NumericExercise id="tamano-checkpoint-124m" title="Cuánto ocupa un checkpoint de GPT-2 small" difficulty={1} question="¿Cuántos GB ($10^9$ bytes) ocupa un checkpoint en `float32` de un modelo de 124 millones de parámetros entrenado con Adam, si guarda los pesos y los dos momentos y no guarda gradientes? Desprecia los contadores y los metadatos." answer={1.488} rtol={0.005} hints={["Pesos, $m$ y $v$: tres copias del tamaño de los parámetros, de 4 bytes cada una."]} solution="Tres tensores del tamaño de los parámetros en `float32`: $3 \cdot 4 = 12$ bytes por parámetro. $12 \cdot 124 \cdot 10^6 = 1.488 \cdot 10^9$ bytes, 1.488 GB (1.386 GiB). Los pesos para distribuir en 16 bits ocupan $2 \cdot 124 \cdot 10^6 = 0.248$ GB, seis veces menos: por eso son artefactos distintos." commonMistakes={{ "0.496": "Solo has contado los pesos: el checkpoint de reanudación incluye los dos momentos de Adam.", "0.992": "Has contado un solo momento: Adam guarda $m$ y $v$.", "1.984": "Has incluido los gradientes, que no se guardan: el bucle los pone a cero antes de cada backward.", "1.386": "Eso son GiB ($2^{30}$ bytes); la pregunta pide GB de $10^9$ bytes." }} />
+
+<NumericExercise id="pico-disco-rotacion" title="El pico de disco de la rotación" difficulty={2} question="Con el checkpoint del ejercicio anterior (1.488 GB), un gestor conserva los 3 checkpoints más recientes y una copia aparte, `best.pt`. Al guardar, escribe un temporal, lo renombra y solo después borra el más antiguo. En un guardado que **no** mejora la métrica, ¿cuántos GB ocupa como máximo la carpeta en algún instante?" answer={7.44} rtol={0.005} hints={["Cuenta los ficheros que existen mientras se escribe el temporal, antes de renombrarlo y de rotar.", "Tres checkpoints anteriores, `best.pt` y el temporal del nuevo."]} solution="Mientras se escribe el temporal existen los 3 checkpoints anteriores, `best.pt` y el temporal: 5 copias. Al renombrar, el temporal pasa a ser el cuarto checkpoint y el número de ficheros no cambia; después se borra el más antiguo y se vuelve a 4. El máximo es $5 \cdot 1.488 = 7.44$ GB. Si el guardado mejora la métrica y `best.pt` se reescribe también de forma atómica antes de rotar, durante esa segunda escritura hay 6 copias, 8.928 GB; con `best.pt` como enlace duro, el pico baja a 4 copias, 5.952 GB." commonMistakes={{ "5.952": "Has olvidado el temporal: durante la escritura conviven la versión nueva a medias y todas las anteriores.", "4.464": "Has contado solo los 3 checkpoints de la rotación: faltan `best.pt` y el temporal.", "8.928": "Eso es lo que ocurre cuando el guardado también reescribe `best.pt`; la pregunta dice que no mejora la métrica." }} />
+
+<Quiz id="replace-entre-volumenes" title="os.replace entre volúmenes" difficulty={2} question="Para no gastar el SSD del sistema, escribes el temporal en `D:/scratch/ckpt.tmp` y lo publicas con `os.replace('D:/scratch/ckpt.tmp', 'C:/runs/ckpt.pt')`. ¿Qué ocurre?" options={["Falla con `OSError` (`WinError 17`; en POSIX, `EXDEV`): un renombrado solo cambia entradas de directorio dentro de un sistema de ficheros, y entre volúmenes habría que copiar los datos.", "Funciona y es igual de atómico: `os.replace` bloquea los dos ficheros mientras dura la operación.", "Funciona: `os.replace` copia el fichero y borra el original en una sola operación atómica.", "Funciona, pero sin la durabilidad del `fsync`, porque el `fsync` se hizo en otro disco."]} answer={0} optionNotes={["Correcto. La atomicidad del renombrado viene de que es una única operación de metadatos en un sistema de ficheros. Entre volúmenes no existe esa operación, y Python no la emula.", "Falso: no hay ningún bloqueo que haga atómica una copia entre discos, y `os.replace` ni siquiera la intenta.", "Falso: eso describe `shutil.move`, que entre volúmenes copia y luego borra; un corte durante la copia deja el destino a medias.", "Falso: la llamada no llega a funcionar. Y el problema no es el `fsync`, sino que no hay renombrado posible entre volúmenes."]} explanation="El temporal tiene que estar en el mismo sistema de ficheros que el destino, y la forma más simple de garantizarlo es crearlo en el mismo directorio con `tempfile.mkstemp(dir=destino.parent)`." />
+
+<Quiz id="orden-restauracion" title="¿Por qué el RNG se restaura el último?" difficulty={2} question="En el laboratorio, `restaurar_rng` se llama después de construir el modelo, el optimizador, el scheduler y el GradScaler y de cargar sus estados, justo antes del bucle. ¿Por qué ese orden?" options={["Porque construir el modelo inicializa sus pesos con el generador de PyTorch: si el estado se restaurara antes, la inicialización consumiría parte de la secuencia restaurada y el primer dropout tras la reanudación sería otro.", "Porque `torch.load` reinicia los generadores aleatorios y hay que restaurarlos después de cargar el fichero.", "Porque `opt.load_state_dict` sobrescribe el estado del generador de PyTorch con el que tenía al guardarse.", "El orden da igual: los estados de RNG son independientes de todo lo demás."]} answer={0} optionNotes={["Correcto. Cualquier llamada que consuma números aleatorios entre la restauración y el primer paso desplaza la secuencia. La inicialización de un modelo consume muchos; cargar después los pesos no devuelve esos números al generador.", "Falso: `torch.load` no toca los generadores. Si lo hiciera, el orden recomendado sería el mismo, pero por otro motivo.", "Falso: el estado del optimizador contiene momentos y contadores, no estados de RNG.", "Falso: el orden importa precisamente porque otras partes del arranque consumen números del mismo generador. Pruébalo moviendo la llamada en el laboratorio."]} explanation="Regla práctica: restaura los generadores lo más tarde posible, inmediatamente antes de la primera operación del bucle que los use." />
+
+<Quiz id="metadatos-weights-only" title="Un checkpoint propio que no carga" difficulty={2} question="Tu checkpoint guarda `meta = {'torch': torch.__version__, 'config': cfg}`, con `cfg` una instancia de una dataclass. `torch.load(ruta)` lo rechaza con `Unsupported global`. ¿Cuál es la mejor corrección?" options={["Guardar `str(torch.__version__)` y `asdict(cfg)`: tipos básicos que el modo restringido acepta y que no dependen de que tu clase siga existiendo.", "Cargar con `weights_only=False`, porque el fichero es tuyo.", "Añadir `TorchVersion` y tu dataclass con `torch.serialization.add_safe_globals` y dejar el checkpoint como está.", "Guardar la configuración en un fichero aparte con `pickle.dump` para que `torch.load` no la vea."]} answer={0} optionNotes={["Correcto: el checkpoint queda legible en modo restringido y sobrevive a un refactor que renombre o mueva la clase de configuración.", "Funciona con tus ficheros, pero desactiva la protección para todos los que cargues con ese código, también los que no sean tuyos. Y el checkpoint sigue roto en cuanto renombres la dataclass.", "Es una opción válida si confías en esas clases, pero ata el checkpoint al código: al renombrar o mover la dataclass, el fichero deja de cargarse.", "Solo traslada el problema: ese fichero aparte tendría los mismos inconvenientes y además no estaría protegido por el modo restringido."]} explanation="Lo que va en un checkpoint debe ser datos: tensores, números, cadenas, listas y diccionarios. Es la misma disciplina que hace que un `state_dict` sobreviva a un refactor." />
+
+<CodeExercise id="atomic-save" title="Un guardado atómico robusto" difficulty={2} prompt="Implementa `atomic_save(obj, path)`, que guarde `obj` con `pickle.dump` en `path` de forma atómica: crea un temporal con nombre único **en el mismo directorio** que `path` (con `tempfile.mkstemp`), escribe, haz `flush` y `os.fsync`, y publícalo con `os.replace`. Si algo falla antes de renombrar, borra el temporal y **propaga** la excepción. Llama a las funciones como `os.fsync` y `os.replace` (los tests las espían). Los tests simulan un fallo a mitad de escritura con un objeto que lanza `OSError` al serializarse." starter={`import os
+import pickle
+import tempfile
+from pathlib import Path
+
+def atomic_save(obj, path):
+    # tu código: escribir en un temporal del mismo directorio, fsync y os.replace
+    with open(path, "wb") as f:
+        pickle.dump(obj, f)`} tests={`import os
+import pickle
+import tempfile
+from pathlib import Path
+
+class _Revienta:
+    def __reduce__(self):
+        raise OSError("fallo simulado a mitad de escritura")
+
+def _malo():
+    return {"paso": 2, "relleno": bytes(300_000), "x": _Revienta()}
+
+def test_guarda_y_carga():
+    "Guarda un objeto y se puede volver a cargar"
+    ruta = Path(tempfile.mkdtemp()) / "ckpt.pkl"
+    atomic_save({"paso": 7, "w": [0.5, -1.25]}, ruta)
+    with open(ruta, "rb") as f:
+        assert pickle.load(f) == {"paso": 7, "w": [0.5, -1.25]}
+
+def test_fallo_conserva_el_anterior():
+    "Un fallo a mitad de escritura deja intacto el checkpoint anterior y se propaga"
+    ruta = Path(tempfile.mkdtemp()) / "ckpt.pkl"
+    atomic_save({"paso": 1}, ruta)
+    try:
+        atomic_save(_malo(), ruta)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("el fallo no se ha propagado: atomic_save no debe tragarse la excepción")
+    with open(ruta, "rb") as f:
+        assert pickle.load(f) == {"paso": 1}, "el checkpoint anterior ha cambiado"
+
+def test_sin_basura():
+    "Tras un fallo no queda ningún temporal en la carpeta"
+    carpeta = Path(tempfile.mkdtemp())
+    ruta = carpeta / "ckpt.pkl"
+    atomic_save({"paso": 1}, ruta)
+    try:
+        atomic_save(_malo(), ruta)
+    except OSError:
+        pass
+    quedan = sorted(p.name for p in carpeta.iterdir())
+    assert quedan == ["ckpt.pkl"], f"en la carpeta quedan {quedan}: borra el temporal si algo falla"
+
+def test_sin_fichero_previo():
+    "Si no había checkpoint y el guardado falla, no aparece ningún ckpt.pkl a medias"
+    ruta = Path(tempfile.mkdtemp()) / "ckpt.pkl"
+    try:
+        atomic_save(_malo(), ruta)
+    except OSError:
+        pass
+    assert not ruta.exists(), "ha aparecido un ckpt.pkl a medias"
+
+def test_mismo_directorio_y_nombre_unico():
+    "El temporal está en el mismo directorio y no tiene un nombre fijo"
+    llamadas = []
+    original = os.replace
+    def espia(src, dst, *a, **k):
+        llamadas.append((Path(src).resolve(), Path(dst).resolve()))
+        return original(src, dst, *a, **k)
+    ruta = Path(tempfile.mkdtemp()) / "ckpt.pkl"
+    os.replace = espia
+    try:
+        atomic_save({"paso": 1}, ruta)
+        atomic_save({"paso": 2}, ruta)
+    finally:
+        os.replace = original
+    assert len(llamadas) == 2, "no se ha publicado con os.replace"
+    for src, dst in llamadas:
+        assert src.parent == dst.parent, f"el temporal está en {src.parent}, no junto al destino"
+    assert llamadas[0][0] != llamadas[1][0], "dos guardados han usado el mismo temporal: usa tempfile.mkstemp"
+
+def test_fsync_antes_de_replace():
+    "Los datos se fuerzan al disco con os.fsync antes de renombrar"
+    orden = []
+    of, orr = os.fsync, os.replace
+    os.fsync = lambda fd: orden.append("fsync")
+    def rep(src, dst, *a, **k):
+        orden.append("replace")
+        return orr(src, dst, *a, **k)
+    os.replace = rep
+    try:
+        atomic_save({"paso": 3}, Path(tempfile.mkdtemp()) / "ckpt.pkl")
+    finally:
+        os.fsync, os.replace = of, orr
+    assert "fsync" in orden, "no se ha llamado a os.fsync"
+    assert "replace" in orden and orden.index("fsync") < orden.index("replace"), f"orden de llamadas: {orden}"
+`} solution={`import os
+import pickle
+import tempfile
+from pathlib import Path
+
+def atomic_save(obj, path):
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            pickle.dump(obj, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise`} hints={["`tempfile.mkstemp(dir=path.parent)` devuelve un descriptor abierto y un nombre único en ese directorio; `os.fdopen(fd, 'wb')` lo convierte en un objeto fichero.", "Envuelve la escritura y el `os.replace` en un `try`; en el `except`, borra el temporal y vuelve a lanzar con `raise`.", "Captura `BaseException`, no solo `Exception`: un Ctrl+C a mitad de escritura también debe limpiar el temporal."]} />
+
+## Resumen
+
+<KeyIdea>Un entrenamiento es un sistema dinámico $s_{t+1} = F(s_t)$, y reanudar de forma exacta es volver a aplicar la misma función al mismo estado: el checkpoint debe contener todo lo que el paso siguiente lee (pesos, optimizador, scheduler, GradScaler, los estados de RNG de Python, NumPy, PyTorch y CUDA, la posición en los datos) más los metadatos que lo hacen interpretable, y la prueba de que está completo es que la curva reanudada coincida bit a bit con la continua. Se escribe en un temporal del mismo directorio, con `fsync` y `os.replace`, para que ningún corte destruya la versión anterior, y se rota después de instalar el nuevo. Los pesos ajenos se cargan con `weights_only=True` o, mejor, en safetensors, y los pesos para distribuir son un artefacto distinto del checkpoint de reanudación.</KeyIdea>
