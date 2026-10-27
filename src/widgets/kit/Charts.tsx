@@ -50,9 +50,23 @@ function makeScale(spec: AxisSpec | undefined, dom: [number, number], range: [nu
   return spec?.domain ? s : (s as ScaleLinear<number, number>).nice?.() ?? s;
 }
 
+/** Marcas de un eje. En escala logarítmica, d3 devuelve 1..9 × 10^k en cada década y las etiquetas se pisan:
+ * si el dominio abarca al menos una década se usan solo potencias de 10 (saltando décadas si no caben). */
+function axisTicks(s: Scale, spec: AxisSpec | undefined, count: number): number[] {
+  if (!spec?.log) return (s as ScaleLinear<number, number>).ticks(count);
+  const [a, b] = (s.domain() as number[]).map(Math.abs).sort((p, q) => p - q);
+  const k0 = Math.ceil(Math.log10(a));
+  const k1 = Math.floor(Math.log10(b));
+  if (k1 - k0 < 1) return (s as ScaleLogarithmic<number, number>).ticks(count).filter((_, i, arr) => arr.length <= count || i % Math.ceil(arr.length / count) === 0);
+  const every = Math.max(1, Math.ceil((k1 - k0 + 1) / count));
+  const out: number[] = [];
+  for (let k = k0; k <= k1; k += every) out.push(10 ** k);
+  return out;
+}
+
 function Frame({ width, height, x, y, xs, ys, children, onMove, onLeave }: { width: number; height: number; x?: AxisSpec; y?: AxisSpec; xs: Scale; ys: Scale; children: ReactNode; onMove?: (px: number, py: number) => void; onLeave?: () => void }) {
-  const xt = (xs as ScaleLinear<number, number>).ticks(x?.ticks ?? Math.max(3, Math.floor(width / 90)));
-  const yt = (ys as ScaleLinear<number, number>).ticks(y?.ticks ?? 5);
+  const xt = axisTicks(xs, x, x?.ticks ?? Math.max(3, Math.floor(width / 90)));
+  const yt = axisTicks(ys, y, y?.ticks ?? 5);
   const xf = x?.format ?? defaultFmt;
   const yf = y?.format ?? defaultFmt;
   const [x0, x1] = xs.range();

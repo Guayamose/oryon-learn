@@ -90,7 +90,7 @@ export function Slider({ label, value, min, max, step = 0.01, onChange, format, 
   const id = useId();
   const pct = ((value - min) / (max - min)) * 100;
   return (
-    <div className={styles.slider} style={{ '--track': color ?? 'var(--accent)', '--pct': `${pct}%` } as CSSProperties}>
+    <div className={styles.slider} data-disabled={disabled || undefined} style={{ '--track': color ?? 'var(--accent)', '--pct': `${pct}%` } as CSSProperties}>
       <div className={styles.sliderHead}>
         <label htmlFor={id}>
           <RichText text={label} />
