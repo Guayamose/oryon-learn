@@ -73,3 +73,4 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-26 17:40: decisión del usuario: Opus como autor y revisor. El lote m00 l07 a l12 (autores Sonnet en l08 a l12, revisor Opus) se deja terminar; los siguientes lotes, todo Opus.
 - 2026-10-26 19:50: pausa por apagado. 36 lecciones completas (m02 entero y m00 11 de 24); m00-l07 pendiente de revisión.
 - 2026-10-27 05:50: reanudado. Lote m00-l07 (solo revisión) y l13 a l17 lanzado, todo Opus (run wf_fec39b43-e2e).
+- 2026-10-27 07:30: m00-l07 y l13 a l17 completas (8 a 22 correcciones por lección): 42 lecciones. Lote l18 a l23 lanzado. Mejoras a partir de lo que reportaron los agentes: el comprobador detecta páginas cortadas por un fallo en SSR y guarda la salida de las celdas (--show-output); capturas con reintento ante recargas HMR y figuras altas bien medidas; Pyodide con un `__main__` real (pickle, inspect); `useWidth`, `useNarrow` y formato en el kit; código sin ligaduras.
