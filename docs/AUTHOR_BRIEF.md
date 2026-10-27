@@ -51,6 +51,6 @@ node scripts/qa/check-lesson.mjs <id> --no-shots --show-output   # imprime lo qu
 node scripts/qa/shot.mjs <ruta> --selector "figure.interactive >> nth=K" [--theme dark] [--width 390 --height 844]
 ```
 
-Hasta 0 errores. El comprobador también falla si el HTML sale cortado (un widget que lanza en SSR) y guarda la salida de cada celda en `.reports/check/<id>.json`: úsala para cuadrar las cifras del texto con lo que calculan las celdas, sin ejecutores propios. Las celdas viven en un módulo `__main__` real, como en Jupyter: `pickle` de clases definidas en una celda e `inspect.getsource` funcionan.
+Hasta 0 errores. El comprobador también falla si el HTML sale cortado (un widget que lanza en SSR) y guarda la salida de cada celda en `.reports/check/<id>.json`: úsala para cuadrar las cifras del texto con lo que calculan las celdas, sin ejecutores propios. Las celdas viven en un módulo `__main__` real, como en Jupyter: `pickle` de clases definidas en una celda e `inspect.getsource` de funciones y métodos funcionan (de una clase entera, no: Python busca las clases en el fichero del módulo).
 
 Celdas locales en Windows: al escribir ficheros de texto pasa siempre `encoding="utf-8"` (con acentos, `Path.write_text` sin él rompe el módulo), y a un subproceso de Python dale `PYTHONUTF8=1` en el entorno para que imprima acentos. Revisa cada figura de cerca una vez terminada (claro, oscuro, 390 px), no en cada pequeño cambio. Verifica con `.venv\Scripts\python.exe` las respuestas numéricas y las cifras del texto.

@@ -99,7 +99,7 @@ const results = await pipeline(
   // l.skipAuthor: el autor ya terminó en una ejecución anterior (por ejemplo antes de una pausa): pasa directo al revisor
   (l) =>
     l.skipAuthor
-      ? Promise.resolve({ lesson: l.id, widgets: [], checkErrors: -1, notes: 'El autor terminó la lección en una ejecución anterior (antes de una pausa); revísala tal como está en disco.', kitIssues: '' })
+      ? Promise.resolve({ lesson: l.id, widgets: [], checkErrors: -1, notes: l.authorNotes ?? 'El autor terminó la lección en una ejecución anterior (antes de una pausa); revísala tal como está en disco.', kitIssues: '' })
       : agent(authorPrompt(l), {
       label: `autor${l.authorModel ? `-${l.authorModel}` : ''}:${l.id}`,
       phase: 'Autoría',
