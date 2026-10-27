@@ -46,7 +46,7 @@ Pausa pedida por el usuario para apagar el ordenador. Flujos y bucle detenidos; 
 
 ## Política de modelos
 
-**Autor y revisor con Opus** (decisión del usuario, 2026-10-26 17:40). La prueba A/B mostró que los borradores de Sonnet (m02-l23 y l24) llegan con más problemas (16 y 12 frente a 9,9 de media con Opus) aunque el revisor Opus los deja al mismo nivel. La política mixta queda disponible con `next-batch.mjs --mixed`. El revisor no se suprime: en unas 20 de 26 lecciones de autor Opus encontró errores reales (enunciados matemáticos falsos, hipótesis que faltaban, datos erróneos, interactivos que contradecían el texto, ejercicios con la respuesta adelantada).
+**Política mixta** (decisión del usuario, 2026-10-28, para subir el ritmo): Sonnet escribe las lecciones de nivel repaso y núcleo; Opus escribe las avanzadas y de investigación y revisa todas. Es el comportamiento por defecto de `next-batch.mjs` (con `--opus`, todos los autores con Opus). Antes (2026-10-26 17:40) se usaba Opus para todo. La prueba A/B mostró que los borradores de Sonnet (m02-l23 y l24) llegan con más problemas (16 y 12 frente a 9,9 de media con Opus), pero el revisor Opus los deja al mismo nivel. El revisor no se suprime: en unas 20 de 26 lecciones de autor Opus encontró errores reales (enunciados matemáticos falsos, hipótesis que faltaban, datos erróneos, interactivos que contradecían el texto, ejercicios con la respuesta adelantada).
 
 ## Bucle de producción (autónomo)
 

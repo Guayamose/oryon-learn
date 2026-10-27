@@ -66,9 +66,9 @@ for (const id of ORDER) {
       mdx: `src/content/lessons/${m.id}/l${nn}-${l.slug}.mdx`,
       widgets: `src/widgets/${m.id}/l${nn}/`,
       url: `/${m.id}-${m.slug}/${nn}-${l.slug}/`,
-      // decisión del usuario (2026-10-26): autor y revisor con Opus. Con --mixed, Sonnet escribe las lecciones de repaso
-      // y núcleo (política probada en la prueba A/B, desactivada por defecto)
-      ...(args.includes('--mixed') && (l.level === 'repaso' || l.level === 'core') ? { authorModel: 'sonnet' } : {}),
+      // decisión del usuario (2026-10-28, para subir el ritmo): Sonnet escribe las lecciones de repaso y núcleo, Opus las
+      // avanzadas y revisa todas (la prueba A/B mostró la misma calidad final). Con --opus, todos los autores con Opus.
+      ...(!args.includes('--opus') && (l.level === 'repaso' || l.level === 'core') ? { authorModel: 'sonnet' } : {}),
       status: lessonStatus(m, l),
     });
   }
