@@ -96,6 +96,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-27 23:20: reanudado. Lote m01 l13 a l16 (solo revisión), l17 y l18, y revisión cruzada de p14 l03 a l05 (Codex). Arreglado un choque: la revisión cruzada dejó p14-l03 en `revision` y Codex la volvió a coger; ahora las lecciones en revisión cruzada se excluyen con el campo `review` de `claims.json`.
 
+- 2026-10-28 00:50: revisión cruzada de p14 l03 a l05 (Codex). l03 llegó al listón; l04 y l05 no: sus laboratorios no producían el resultado del diseño y la lección lo tapaba con un control sintético e interactivos con datos inventados. Opus rehízo los laboratorios con experimentos reales (unos 0,21 M de tokens por lección). Añadida a docs/CODEX.md una regla explícita contra datos inventados. Codex terminó p14 y sigue con p13.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
