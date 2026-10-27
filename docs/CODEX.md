@@ -8,7 +8,8 @@ Tu trabajo: escribir lecciones completas (MDX + interactivos en React) y revisar
 
 Claude produce lecciones a la vez en este mismo repositorio, desde el principio del temario hacia delante. Para no pisaros:
 
-- Trabajas **solo** en los módulos reservados para ti en `scripts/production/claims.json`. Nunca crees ni modifiques ficheros de lecciones de otros módulos.
+- Puede haber varias sesiones de Codex a la vez. Cada una tiene un nombre (`codex`, `codex2`, `codex3`...): si te han dado uno, úsalo en lugar de `codex` en todos los comandos (`--agent codex2`). Si no te han dado ninguno, eres `codex`.
+- Trabajas **solo** en los módulos reservados para tu nombre en `scripts/production/claims.json`. Nunca crees ni modifiques ficheros de lecciones de otros módulos, tampoco los de otra sesión de Codex.
 - Pide siempre tu siguiente lección con `node scripts/production/next-batch.mjs --agent codex --size 1`. Devuelve primero tus lecciones a medias; cuando terminas tus módulos, reserva automáticamente el siguiente libre (empiezas por los proyectos, de p14 hacia atrás). No edites `claims.json` a mano.
 - **No ejecutes git** (ni add, ni commit, ni checkout, ni stash). Claude comprueba y hace commit de tus lecciones terminadas.
 - Solo puedes escribir en: el MDX de tu lección, la carpeta de widgets de tu lección y `.reports/codex/`. No modifiques el kit (`src/widgets/kit`), `src/components`, `src/lib`, `scripts`, `docs` ni la configuración. Si el kit tiene un fallo o le falta algo, impleméntalo dentro de la carpeta de tu lección y anótalo en `.reports/codex/kit-issues.md` (fecha, lección, problema, propuesta).
