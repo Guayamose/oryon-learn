@@ -102,6 +102,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-28 01:30: decisión del usuario: las lecciones de Codex se autorrevisan en su propia sesión y Claude deja de revisarlas (se termina solo la revisión ya en marcha de p14 l06 a l08). docs/CODEX.md refuerza la fase de revisor con comprobaciones contra datos inventados.
 
+- 2026-10-28 04:45: error de reparto corregido. Codex cogía los proyectos desde el final y p10 y p11 dependen de p05 y p06 (el GPT propio) y p13 de p07 y p09, que no existían: codex3 y codex4 se quedaron atascados. Reasignados: codex3 a p06, codex4 a p05, codex a p07. p10, p11 y p13 quedan en `aparcados` (en claims.json) hasta que exista su base; entonces se asignan a mano a una sesión de Codex. Servidor de desarrollo en una ventana propia («Servidor Atlas (no cerrar)») para que no caiga con la sesión de Claude.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
