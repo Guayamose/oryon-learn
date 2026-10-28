@@ -34,6 +34,7 @@ La revisión independiente de tus dos primeras lecciones (p14-l01 y l02) concluy
 - Los datos de un interactivo salen del laboratorio de la lección (ejecútalo y guarda su salida) o de un modelo explícito y comprobable que el texto describe. Nunca de números elegidos para que la figura quede bien.
 - Si un experimento no da el resultado esperado, el trabajo es arreglar el experimento (datos separados de entrenamiento y evaluación, compromiso real, rango adecuado, más ejecuciones) hasta que lo dé, o explicar con datos por qué no se puede. Un control sintético puede acompañar al resultado real, nunca sustituirlo.
 - Antes de poner `completa`, comprueba que cada cifra del texto y de los widgets aparece en la salida de una celda o en una fuente citada.
+- Si una lección usa datos, código o resultados de otra lección del módulo, léelos de la versión actual de esa lección (su MDX y sus celdas), nunca de ficheros sueltos en `.reports/` ni de lo que recuerdes: en p14-l06 a l08 se usaron datos de una versión antigua de p14-l05 que ya no existía, y el lector habría recibido `FileNotFoundError` y cifras que contradicen la lección anterior.
 
 Antes de poner `completa`, compárala con la lección de referencia: si no encajaría a su lado, no está terminada.
 
