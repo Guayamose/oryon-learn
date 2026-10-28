@@ -28,7 +28,7 @@ La revisión independiente de tus dos primeras lecciones (p14-l01 y l02) concluy
 - **Interactivos pobres.** Una tabla no es un interactivo: tiene que ser una visualización que el lector manipula y en la que descubre algo (mira `EigenHunt.tsx` o `GridTransformer.tsx`). Puedes y debes añadir más interactivos y ejercicios de los que pide el diseño si enseñan algo: no hay límite.
 - **Ejercicios mecánicos.** Deben exigir razonar, con distractores plausibles y una nota por opción que explique el error.
 - **Afirmaciones sin contrastar con la literatura.** Si explicas por qué dos resultados difieren, cita lo que dicen los trabajos que lo estudian, no una explicación plausible.
-- Extensión orientativa: entre 4500 y 6000 palabras de prosa.
+- La extensión no es un objetivo: la marca el diseño. Lo que cuenta es cubrir cada punto con rigor y sin relleno.
 
 **Regla más importante (la incumpliste en p14-l04 y l05): nunca inventes datos ni resultados.** En las dos, el laboratorio no producía el resultado que pide el diseño (entrenaba y evaluaba sobre la misma secuencia, no había compromiso entre tamaño y datos, los perfiles no tenían mínimo) y la lección lo tapó con un «control sintético» y con interactivos alimentados con números inventados (un exponente de 0.35, 0.67 tokens por parámetro). Eso es inaceptable:
 
@@ -61,7 +61,7 @@ Entregables: el MDX con frontmatter `lesson: <id>` y `status: revision`, y todos
 Proceso:
 
 a) Planifica el arco completo y cada interactivo: qué pregunta responde, qué manipula el usuario, qué descubre, qué lecturas en vivo muestra.
-b) Escribe widgets y MDX. Profundidad de especialista, rigor total (hipótesis completas, demostraciones de verdad), intuición visual primero, código desde cero y después con librerías, ejercicios exigentes con feedback por opción. Entre 3000 y 6000 palabras de prosa.
+b) Escribe widgets y MDX. Profundidad de especialista, rigor total (hipótesis completas, demostraciones de verdad), intuición visual primero, código desde cero y después con librerías, ejercicios exigentes con feedback por opción. La extensión la marca el diseño, sin relleno.
 c) `node scripts/qa/check-lesson.mjs <id>` (añade `--local` si hay celdas `runtime=local`) hasta 0 errores. Con `--no-shots --show-output` ves lo que imprime cada celda.
 d) Revisa las capturas de cada figura en claro y oscuro: `node scripts/qa/shot.mjs <url> --selector "figure.interactive >> nth=K"` (K desde 0) y lo mismo con `--theme dark`; y la de móvil, `--width 390 --height 844`. Las capturas quedan en `.reports/shots/`: ábrelas y míralas de verdad. Corrige solapes, textos cortados y proporciones.
 e) Verifica con Python (`.venv\Scripts\python.exe`: numpy, scipy, sympy, pandas, scikit-learn, matplotlib, torch con CUDA) las respuestas de los ejercicios y cada cifra que afirma el texto.
@@ -83,7 +83,7 @@ Relee la lección desde el principio con tres miradas, en este orden, y corrige 
 
 Errores que la revisión de Claude encuentra a menudo y que debes buscar expresamente: enunciados matemáticos falsos o sin una hipótesis necesaria, cifras del texto que no coinciden con lo que calculan las celdas, interactivos que contradicen el texto, ejercicios cuya respuesta se adelanta en el enunciado, notas de opciones incorrectas y afirmaciones de rendimiento falsas en Pyodide.
 
-Termina con `node scripts/qa/check-lesson.mjs <id>` (con `--local` si procede) en **0 errores y 0 avisos**. Un aviso de «texto corto» o de menos interactivos o ejercicios que el diseño significa que la lección no está terminada: amplíala, no la marques `completa`.
+Termina con `node scripts/qa/check-lesson.mjs <id>` (con `--local` si procede) en 0 errores. Revisa cada aviso: el de menos interactivos o ejercicios que el diseño obliga a completarlos; el de texto corto obliga a comprobar que cubres todo el diseño con la profundidad necesaria, no a rellenar. Mejor breve y completo que largo.
 
 ## Reglas que no se negocian
 
