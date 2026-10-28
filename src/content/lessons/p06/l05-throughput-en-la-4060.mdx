@@ -1,0 +1,485 @@
+---
+lesson: p06-l05
+status: completa
+---
+
+import OptimizationWaterfall from '@/widgets/p06/l05/OptimizationWaterfall';
+
+## Medir antes de optimizar
+
+Dos ejecuciones que anuncian el mismo modelo pueden hacer trabajos distintos: una puede incluir la compilación, otra omitir la copia de datos y otra usar una atención con máscara diferente. Para comparar optimizaciones fijamos primero qué cuenta como un paso, cuántos tokens objetivos procesa y qué parte del tiempo medimos. Después cambiamos una configuración a la vez, conservamos la salida real y comparamos la pérdida y los gradientes cuando cambie la precisión o la implementación.
+
+La figura debe usar solo configuraciones medidas por el laboratorio. Una secuencia de mejoras no demuestra qué pasaría al combinar arbitrariamente interruptores: el efecto de una optimización puede depender de las demás. Si una combinación no se ha ejecutado, no tiene una velocidad observada y no se debe calcular multiplicando ganancias de otros casos.
+
+<Figure title="La cascada de optimizaciones" interactive caption="Compara configuraciones medidas; los valores y la memoria proceden del laboratorio, no de un modelo que supone efectos independientes.">
+  <OptimizationWaterfall client:visible />
+</Figure>
+
+La <Concept id="p06.throughput-optimization">optimización del throughput</Concept> compara tokens objetivos procesados por segundo bajo condiciones declaradas. Para un experimento de entrenamiento, especifica lote, longitud, tipo, atención, compilación, optimizador y si el intervalo incluye transferencia y carga. El GPT que usamos procede del <Ref to="p06.gpt-model-implementation">modelo de esta ruta</Ref>; su proyección usa una transpuesta contigua para reproducir la referencia, lo que añade copias en cada pasada. Ese coste forma parte de cualquier línea base que use ese código y puede cambiar al compilar.
+
+## Relojes, calentamiento y memoria compartida
+
+CUDA ejecuta operaciones de forma asíncrona. Si se lee el reloj del procesador inmediatamente después de lanzar trabajo, puede medirse el envío y no su finalización. Sincroniza antes de iniciar cada intervalo y después del último paso medido. Calienta cada configuración por separado: la primera llamada puede incluir inicialización de bibliotecas, asignaciones o compilación. Registra esas fases fuera del intervalo estable y también comunica su coste si importa para una ejecución corta. La [documentación de CUDA en PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) explica la sincronización.
+
+Repite el mismo número de pasos y toma la mediana de sus duraciones o intervalos, dejando clara la unidad. Si cada intervalo procesa $K$ tokens y la mediana dura $t_{50}$ segundos, la tasa es $K/t_{50}$. Una sola medición puede reflejar ruido de planificación, temperatura o carga de otros procesos. En esta máquina la GPU y la CPU se comparten: conserva cocientes y tendencias observadas, pero no conviertas tiempos absolutos de una ejecución en una promesa para otra.
+
+`max_memory_allocated` cuenta el pico de memoria de tensores gestionada por el asignador de PyTorch; `max_memory_reserved` incluye bloques reservados por ese asignador y puede ser mayor. La memoria global libre también refleja otros procesos y no equivale a ninguno de esos dos números. Reinicia el contador de pico antes del intervalo pertinente, anota dispositivo y estado, y libera referencias al terminar cada experimento. `empty_cache()` devuelve al sistema bloques libres del caché, pero no libera tensores aún referenciados.
+
+## Qué cambia cada opción
+
+### TF32 y precisión mixta
+
+TF32 permite que ciertas multiplicaciones de tensores float32 usen un formato interno de menor precisión en Tensor Cores, manteniendo acumulación float32; no convierte todas las operaciones ni cambia necesariamente el tipo de los tensores almacenados. BF16 con `autocast` selecciona tipos por operación y conserva otras operaciones en mayor precisión según la política de PyTorch. Las dos opciones no son sinónimos. Consulta la [semántica numérica de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) para la versión instalada y no mezcles APIs antiguas y nuevas de configuración si esa versión lo prohíbe.
+
+Comprueba que la GPU y la compilación admiten el tipo, que las pérdidas son finitas y que las diferencias de resultados son compatibles con el uso previsto. Un cambio de precisión puede modificar la trayectoria de entrenamiento. Compara también la pérdida y los gradientes sobre un lote fijo con una referencia float32: una tasa mayor no demuestra corrección. Si una ruta no está disponible, registra el fallo; nombrar un modo no demuestra que un kernel concreto se haya utilizado.
+
+### Atención, compilación y optimizador
+
+Una atención fusionada puede reducir el tráfico de memoria al evitar materializar matrices intermedias, pero su elegibilidad depende de forma, tipo, máscara, dispositivo y versión. Mantén la misma semántica causal y verifica la ruta efectivamente ejecutada. `torch.compile` puede fusionar y especializar operaciones; el primer uso puede compilar y una forma nueva puede disparar otra compilación. Separa compilación y calentamiento del régimen estable, y examina graph breaks y recompilaciones. Un fallo del compilador en el entorno no es una ganancia de rendimiento.
+
+AdamW fusionado puede reducir lanzamientos al combinar trabajo sobre parámetros. Su disponibilidad y compatibilidad se comprueban con la versión instalada y el tipo usado; el resultado debe compararse con el optimizador no fusionado. El profiler ayuda a relacionar operaciones del procesador, lanzamientos y kernels de GPU, pero una tabla de tiempos agregados no muestra automáticamente dependencias ni solapamiento. Una franja de GPU inactiva es una pista: inspecciona el timeline de CPU, copias, sincronizaciones y kernels antes de concluir que la lectura de datos es el cuello de botella.
+
+### Rellenar vocabulario sin cambiar la pérdida
+
+Algunas formas matriciales pueden aprovechar mejor ciertas alineaciones. Redondear 50257 filas al siguiente múltiplo de 64 da 50304; con 513 filas da 576. Pero si los logits de las filas añadidas participan en el softmax, aumentan el denominador y cambian la pérdida aunque nunca se usen como etiquetas. Para conservar la función objetivo original, excluye o enmascara esos logits antes de calcular la entropía cruzada y antes de generar tokens. Verifica esa equivalencia numérica y mide también el coste de excluirlos: no basta medir una función diferente y llamarla optimización equivalente.
+
+La memoria fijada puede facilitar transferencias asíncronas, pero no acelera necesariamente el paso completo si la copia ya está oculta o si hay otro cuello de botella. Compara con y sin `pin_memory` sobre el mismo recorrido, incluyendo la copia si esa es la pregunta. Un benchmark con datos ya en GPU responde otra pregunta y debe etiquetarse así.
+
+## Acumulación y recomputación
+
+El <Concept id="p06.memory-fitting-8gb">ajuste del entrenamiento a la memoria disponible</Concept> distingue microlote, longitud y lote efectivo. Con $B_\mu$ secuencias por microlote, longitud $T$ y $A$ pasos de acumulación, hay $B_\mu T A$ objetivos por actualización si todos son válidos y se usa un solo dispositivo. Con varios dispositivos se incluye su número y la regla de reducción. Para 524288 tokens, $B_\mu=8$ y $T=1024$, hacen falta $A=64$ microlotes.
+
+Si cada microlote tiene el mismo número de objetivos y su pérdida es una media, dividirla por $A$ antes de cada `backward` hace que la suma de gradientes coincida con la media sobre el lote efectivo, salvo redondeo y diferencias de ejecución. Después se recorta una vez y se da un único paso de AdamW. Si los microlotes contienen distintos números de objetivos válidos, pondera por esos conteos; dividir todos por $A$ sin ponderar no reproduce la media global. Compara gradientes en una configuración pequeña con dropout desactivado, y no hagas un paso del optimizador por cada microlote si quieres esa equivalencia.
+
+La recomputación de activaciones guarda menos intermedios y vuelve a calcular parte de la pasada durante `backward`. Puede permitir un microlote mayor, a cambio de trabajo adicional; requiere verificar que preserva la función y los estados aleatorios pertinentes. El lote efectivo no reside entero en GPU cuando se acumula, pero sí hay parámetros, gradientes, estados de AdamW, activaciones del microlote y memoria reservada. En una GPU compartida, un error de memoria puede deberse a otros procesos: registra el contexto, libera tus tensores y repite cuando haya espacio, sin presentar una reducción silenciosa del experimento como el objetivo cumplido.
+
+## MFU: una razón con denominador explícito
+
+La <Concept id="p06.mfu-measurement">utilización de FLOPs del modelo</Concept> divide los FLOPs estimados por segundo del modelo por un pico teórico apropiado para el dispositivo y la precisión. El numerador suele ser tokens por segundo multiplicados por una estimación de FLOPs por token. La formulación empleada por [PaLM](https://arxiv.org/abs/2204.02311) distingue el trabajo del modelo de operaciones adicionales como la recomputación. MFU no es el porcentaje de tiempo ocupado de la GPU ni un contador directo de instrucciones.
+
+Una aproximación habitual para entrenamiento es $6N+12LTd$ FLOPs por token, con $N$ parámetros, $L$ capas, dimensión $d$ y longitud $T$, bajo una convención de atención densa y pasada hacia delante más retropropagación aproximada. No cuenta exactamente todos los kernels, operaciones elementales ni recomputaciones. Con $N=124439808$, $L=12$, $T=1024$ y $d=768$, da $859885056$ FLOPs por token. Si se utiliza atención triangular ideal, otra convención para parámetros o una pérdida proyectada solo en algunas posiciones, el numerador cambia. Decláralo antes de comparar MFU entre experimentos.
+
+El denominador debe corresponder a BF16 o a la precisión efectiva y al pico denso del modelo concreto, no a una cifra de marketing de otra precisión o con dispersión estructurada. En portátiles la potencia y el reloj pueden variar con la configuración; [NVIDIA](https://www.nvidia.com/en-us/geforce/laptops/compare/) publica para la RTX 4060 Laptop un rango de frecuencias, no una única frecuencia efectiva para todas las máquinas. Si no se dispone de un pico BF16 denso verificable, deja el denominador como supuesto explícito o el MFU como pendiente; no inventes un pico para rellenar una tabla.
+
+<Warning title="Una velocidad no es una prueba de equivalencia">
+
+Una medición sin sincronizar, un softmax que incluye filas añadidas y una acumulación sin ponderación correcta pueden producir números atractivos mientras cambian el trabajo o el resultado. Comprueba primero la semántica y después compara el tiempo.
+
+</Warning>
+
+## Laboratorio
+
+Antes de medir, comprueba dos invariantes con un ejemplo pequeño calculado íntegramente en CPU. La primera prueba compara la media de los gradientes de dos microlotes con el gradiente del lote completo. La segunda demuestra que añadir una clase finita al denominador cambia la pérdida, aunque la etiqueta no cambie. Estos valores ilustran el mecanismo; no son mediciones de rendimiento de la GPU.
+
+```python run
+import math
+
+def sigmoid(z):
+    return 1.0 / (1.0 + math.exp(-z))
+
+def grad(w, points):
+    return sum((sigmoid(w*x) - y)*x for x, y in points) / len(points)
+
+points = [(1.0, 1), (2.0, 0), (-1.0, 1), (3.0, 0)]
+whole = grad(0.4, points)
+accumulated = (grad(0.4, points[:2]) + grad(0.4, points[2:])) / 2
+assert math.isclose(whole, accumulated, rel_tol=1e-12, abs_tol=1e-12)
+original = math.log(math.exp(1.0) + math.exp(0.0)) - 1.0
+padded = math.log(math.exp(1.0) + math.exp(0.0) + math.exp(0.0)) - 1.0
+assert padded > original
+print('Gradiente completo y acumulado:', round(whole, 8), round(accumulated, 8))
+print('Pérdida sin y con clase añadida:', round(original, 8), round(padded, 8))
+print('FLOPs aproximados por token:', 6*124439808 + 12*12*1024*768)
+print('Microlotes por actualización:', 524288 // (8*1024))
+```
+
+La siguiente implementación lee la clase GPT vigente de p06-l03. Instala PyTorch con CUDA y ejecuta desde la raíz del proyecto; `P06_PROJECT_ROOT` permite cambiar esa raíz y `P06_BENCH_DIR` el directorio de resultados, cuyo valor por defecto es `p06_bench`. Se usa el modelo de 12 capas y 768 dimensiones, con microlote 1, contexto 1024 y pesos inicializados. Los IDs son sintéticos y ya están en GPU: la medición incluye forward, backward y AdamW, pero no carga ni transferencia de datos. Se desactiva dropout para permitir la comparación de backends de atención; el coste de las copias contiguas de la implementación de p06-l03 permanece en todas las variantes.
+
+```python run runtime=local title="Preparar el benchmark y contrastar acumulación"
+"""Benchmark del GPT vigente de p06-l03: datos sintéticos, mediciones CUDA."""
+import contextlib
+import hashlib
+import json
+import os
+import statistics
+import time
+from pathlib import Path
+
+def find_project_root():
+    configured = os.environ.get('P06_PROJECT_ROOT')
+    candidates = [Path(configured).resolve()] if configured else [Path.cwd(), *Path.cwd().parents]
+    for candidate in candidates:
+        if (candidate / 'src/content/lessons/p06/l03-modelo-gpt-y-paridad.mdx').is_file():
+            return candidate
+    raise FileNotFoundError('No se encontró la raíz del proyecto; fija P06_PROJECT_ROOT')
+
+ROOT = find_project_root()
+HERE = Path(os.environ.get('P06_BENCH_DIR', 'p06_bench')).resolve()
+HERE.mkdir(parents=True, exist_ok=True)
+os.environ['TORCHINDUCTOR_CACHE_DIR'] = str(HERE / 'inductor')
+os.environ['TRITON_CACHE_DIR'] = str(HERE / 'triton')
+import torch
+import torch.nn.functional as F
+from torch.nn.attention import sdpa_kernel, SDPBackend
+from torch.utils.checkpoint import checkpoint
+
+def model_definition():
+    text = (ROOT / 'src/content/lessons/p06/l03-modelo-gpt-y-paridad.mdx').read_text(encoding='utf-8')
+    marker = '```python run runtime=local title="GPT propio y controles"\n'
+    cell = text.split(marker,1)[1].split('\n```',1)[0]
+    code = cell.split('\nattention_test()\nbehavior_test()',1)[0]
+    env = {'__name__':'modelo_p06_l03'}
+    exec(compile(code,'p06-l03.mdx','exec'),env)
+    return env['GPT'], hashlib.sha256(cell.encode('utf-8')).hexdigest()
+
+def accumulation_check():
+    GPT, _ = model_definition()
+    torch.manual_seed(64)
+    model = GPT(vocab=32,context=8,layers=2,heads=2,d=32,dropout=0).train()
+    x = torch.randint(0,32,(2,8)); y = torch.randint(0,32,(2,8))
+    F.cross_entropy(model(x).reshape(-1,32),y.reshape(-1)).backward()
+    full = {n:p.grad.detach().clone() for n,p in model.named_parameters()}
+    model.zero_grad(set_to_none=True)
+    for i in range(2):
+        (F.cross_entropy(model(x[i:i+1]).reshape(-1,32),y[i:i+1].reshape(-1))/2).backward()
+    error = max((p.grad-full[n]).abs().max().item() for n,p in model.named_parameters())
+    assert error < 1e-6, error
+    print('gradientes lote completo vs acumulación: error máximo',error,flush=True)
+
+def estimate_mfu(tokens_per_second, flops_per_token, peak_flops_per_second):
+    if min(tokens_per_second,flops_per_token,peak_flops_per_second) <= 0:
+        raise ValueError('Las tres cantidades deben ser positivas')
+    return tokens_per_second*flops_per_token/peak_flops_per_second
+
+def copy_benchmark():
+    host = torch.randint(0,50257,(2,1,1024),dtype=torch.int64)
+    pinned = host.pin_memory()
+    device = torch.empty_like(host,device='cuda')
+    results = {}
+    try:
+        for label,source in [('pageable',host),('pinned',pinned)]:
+            for _ in range(10): device.copy_(source,non_blocking=True)
+            torch.cuda.synchronize()
+            samples=[]
+            for _ in range(30):
+                torch.cuda.synchronize()
+                start=time.perf_counter()
+                device.copy_(source,non_blocking=True)
+                torch.cuda.synchronize()
+                samples.append(time.perf_counter()-start)
+            results[label]={'bytes':source.numel()*source.element_size(),
+                            'median_seconds':statistics.median(samples),
+                            'warmups':10,'repetitions':30}
+        assert torch.equal(device.cpu(),host)
+        print(json.dumps(results,ensure_ascii=False),flush=True)
+        (HERE/'copy.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
+    finally:
+        del device,pinned,host
+        torch.cuda.empty_cache()
+
+def training_step(model,opt,x,y,cfg,accum=1):
+    opt.zero_grad(set_to_none=True)
+    backend = SDPBackend.CUDNN_ATTENTION if cfg.get('cudnn',False) else (SDPBackend.FLASH_ATTENTION if cfg['flash'] else SDPBackend.MATH)
+    autocast = torch.autocast('cuda',dtype=torch.bfloat16) if cfg['bf16'] else contextlib.nullcontext()
+    with sdpa_kernel(backend), autocast:
+        for _ in range(accum):
+            if cfg.get('checkpoint',False):
+                t = x.shape[1]
+                z = model.transformer.drop(model.transformer.wte(x) + model.transformer.wpe(torch.arange(t,device=x.device)))
+                for block in model.transformer.h:
+                    z = checkpoint(block,z,use_reentrant=False)
+                logits = model.lm_head(model.transformer.ln_f(z))
+            else:
+                logits = model(x)
+            if cfg['vocab'] > 50257:
+                logits = torch.cat((logits[:,:,:50257],torch.full_like(logits[:,:,50257:],float('-inf'))),dim=-1)
+            loss = F.cross_entropy(logits.reshape(-1,cfg['vocab']),y.reshape(-1))/accum
+            loss.backward()
+    opt.step()
+    return loss.detach()
+
+def run_case(name,cfg,warmups=2,repeats=5,accum=1):
+    torch.cuda.empty_cache()
+    torch.manual_seed(61)
+    GPT, source_hash = model_definition()
+    model = GPT(vocab=cfg['vocab'],context=1024,layers=12,heads=12,d=768,dropout=0).cuda().train()
+    opt = torch.optim.AdamW(model.parameters(),lr=0.0003,fused=cfg['fused'],foreach=False)
+    if cfg.get('compile',False):
+        model = torch.compile(model)
+    torch.backends.cuda.matmul.allow_tf32 = cfg['tf32']
+    torch.backends.cudnn.allow_tf32 = cfg['tf32']
+    x = torch.randint(0,50257,(1,1024),device='cuda')
+    y = torch.randint(0,50257,(1,1024),device='cuda')
+    times = []
+    try:
+        for _ in range(warmups): training_step(model,opt,x,y,cfg,accum)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        for _ in range(repeats):
+            torch.cuda.synchronize()
+            start=time.perf_counter()
+            loss=training_step(model,opt,x,y,cfg,accum)
+            torch.cuda.synchronize()
+            times.append(time.perf_counter()-start)
+            if not torch.isfinite(loss): raise ValueError('pérdida no finita')
+        seconds=statistics.median(times)
+        record = {'name':name, 'tokens_per_second':1024*accum/seconds,
+                  'peak_memory_bytes':torch.cuda.max_memory_allocated(),
+                  'config':dict(cfg,batch=1,context=1024,accumulation=accum,
+                                effective_tokens=1024*accum,warmups=warmups,repeats=repeats,
+                                model_code_sha256=source_hash, drop_probability=0,
+                                measured='forward, backward, adamw; synthetic data already on GPU')}
+        print(json.dumps(record,ensure_ascii=False),flush=True)
+        return record
+    finally:
+        del model,opt,x,y
+        torch.cuda.empty_cache()
+
+def suite():
+    assert torch.cuda.is_available()
+    base={'vocab':50257,'bf16':False,'tf32':False,'flash':False,'fused':False}
+    cases=[('FP32, atención matemática',{}),
+           ('FP32 con TF32',{'tf32':True}),
+           ('BF16, atención matemática',{'tf32':True,'bf16':True}),
+           ('BF16, atención cuDNN',{'tf32':True,'bf16':True,'cudnn':True}),
+           ('BF16, cuDNN y AdamW fusionado',{'tf32':True,'bf16':True,'cudnn':True,'fused':True}),
+           ('BF16, cuDNN, AdamW y vocabulario rellenado',{'vocab':50304,'tf32':True,'bf16':True,'cudnn':True,'fused':True}),
+           ('BF16, atención flash',{'tf32':True,'bf16':True,'flash':True}),
+           ('BF16, flash y AdamW fusionado',{'tf32':True,'bf16':True,'flash':True,'fused':True}),
+           ('BF16, flash, AdamW y vocabulario rellenado',{'vocab':50304,'tf32':True,'bf16':True,'flash':True,'fused':True})]
+    result={'runs':[],'errors':[],'gpu':torch.cuda.get_device_name(),
+            'torch_version':torch.__version__, 'cuda_version':torch.version.cuda,
+            'peak_memory_definition':'PyTorch peak allocated bytes, not total global VRAM'}
+    for name,delta in cases:
+        try:
+            result['runs'].append(run_case(name,base|delta))
+        except Exception as exc:
+            result['errors'].append({'name':name,'error':repr(exc)})
+            torch.cuda.empty_cache()
+            print('ERROR',name,repr(exc),flush=True)
+        (HERE/'runs.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+
+def compiled():
+    cfg={'vocab':50304,'bf16':True,'tf32':True,'flash':False,'cudnn':True,'fused':True,'compile':True}
+    try:
+        r=run_case('BF16, cuDNN, AdamW, vocabulario y compile',cfg,warmups=3,repeats=5)
+        path=HERE/'runs.json'; data=json.loads(path.read_text(encoding='utf-8'))
+        data['runs'].append(r)
+        path.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
+    except Exception as exc:
+        print('Error de torch.compile:',repr(exc),flush=True)
+        (HERE/'compile-error.txt').write_text(repr(exc),encoding='utf-8')
+        torch.cuda.empty_cache()
+
+def memory_fit():
+    cfg={'vocab':50304,'bf16':True,'tf32':True,'flash':False,'cudnn':True,'fused':True,'checkpoint':True}
+    record=run_case('Acumulación real de 512 microlotes',cfg,warmups=0,repeats=1,accum=512)
+    (HERE/'fit.json').write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf-8')
+
+def profile():
+    GPT, _ = model_definition()
+    model = GPT(vocab=50257,context=1024,layers=12,heads=12,d=768,dropout=0).cuda().train()
+    opt=torch.optim.AdamW(model.parameters(),lr=0.0003,fused=True)
+    x=torch.randint(0,50257,(1,1024),device='cuda');y=x.clone()
+    cfg={'vocab':50257,'bf16':True,'tf32':True,'flash':False,'cudnn':True,'fused':True}
+    try:
+        training_step(model,opt,x,y,cfg)
+        torch.cuda.synchronize()
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,torch.profiler.ProfilerActivity.CUDA],
+                                    record_shapes=True,profile_memory=True) as prof:
+            training_step(model,opt,x,y,cfg)
+            torch.cuda.synchronize()
+        table=prof.key_averages().table(sort_by='self_cuda_time_total',row_limit=10)
+        print(table,flush=True)
+        (HERE/'profiler.txt').write_text(table,encoding='utf-8')
+        prof.export_chrome_trace(str(HERE/'trace.json'))
+    finally:
+        del model,opt,x,y
+        torch.cuda.empty_cache()
+
+def correctness():
+    GPT, source_hash = model_definition()
+    torch.manual_seed(62)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    model = GPT(vocab=50257,context=1024,layers=12,heads=12,d=768,dropout=0).cuda().train()
+    x = torch.randint(0,50257,(1,64),device='cuda')
+    y = torch.randint(0,50257,(1,64),device='cuda')
+    try:
+        with sdpa_kernel(SDPBackend.MATH):
+            logits = model(x)
+            loss = F.cross_entropy(logits.reshape(-1,50257),y.reshape(-1))
+            loss.backward()
+        base_loss = float(loss.item())
+        reference = {n:p.grad.detach().cpu().clone() for n,p in model.named_parameters()}
+        raw_logits = logits.detach().float()
+        base_logits = raw_logits.clone().requires_grad_()
+        padded_logits = torch.cat((raw_logits,torch.zeros_like(raw_logits[:,:,:47])),dim=-1).requires_grad_()
+        mask = torch.arange(50304,device='cuda') >= 50257
+        masked = padded_logits.masked_fill(mask, float('-inf'))
+        baseline_loss = F.cross_entropy(base_logits.reshape(-1,50257),y.reshape(-1))
+        padded_loss = F.cross_entropy(masked.reshape(-1,50304),y.reshape(-1))
+        a, = torch.autograd.grad(baseline_loss,base_logits)
+        b, = torch.autograd.grad(padded_loss,padded_logits)
+        loss_err = abs(baseline_loss.item()-padded_loss.item())
+        grad_err = (a-b[:,:,:50257]).abs().max().item()
+        pad_grad_err = b[:,:,50257:].abs().max().item()
+        assert loss_err < 1e-6 and grad_err < 1e-6 and pad_grad_err == 0.0
+        del logits, loss, raw_logits, base_logits, padded_logits, masked, a, b
+        rows, errors = [], []
+        for label,backend in [('BF16 math',SDPBackend.MATH),('BF16 cuDNN',SDPBackend.CUDNN_ATTENTION),('BF16 flash',SDPBackend.FLASH_ATTENTION)]:
+            try:
+                model.zero_grad(set_to_none=True)
+                with sdpa_kernel(backend),torch.autocast('cuda',dtype=torch.bfloat16):
+                    logits = model(x)
+                    loss = F.cross_entropy(logits.reshape(-1,50257),y.reshape(-1))
+                loss.backward()
+                numerator, denominator, maximum = 0.0, 0.0, 0.0
+                for name, param in model.named_parameters():
+                    actual = param.grad.detach().cpu()
+                    delta = actual-reference[name]
+                    numerator += delta.double().square().sum().item()
+                    denominator += reference[name].double().square().sum().item()
+                    maximum = max(maximum,delta.abs().max().item())
+                row={'name':label,'loss':loss.item(),'loss_absolute_difference':abs(loss.item()-base_loss),
+                     'gradient_max_absolute_difference':maximum,
+                     'gradient_relative_l2_difference':(numerator/denominator)**0.5}
+                rows.append(row)
+                del logits, loss
+            except (RuntimeError,NotImplementedError) as exc:
+                errors.append({'name':label,'error':repr(exc)})
+        result={'torch_version':torch.__version__,'cuda_version':torch.version.cuda,
+                'gpu':torch.cuda.get_device_name(),'model_code_sha256':source_hash,
+                'context':64,'batch':1,'vocab':50257,'dropout':0,
+                'tf32':False,'reference':'float32 SDPA math','reference_loss':base_loss,
+                'padding_loss_difference':loss_err,'padding_original_gradient_max_difference':grad_err,
+                'padding_extra_gradient_max':pad_grad_err,'comparisons':rows,'errors':errors}
+        print(json.dumps(result,ensure_ascii=False,indent=2),flush=True)
+        (HERE/'correctness.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+    finally:
+        del model,x,y
+        torch.cuda.empty_cache()
+
+accumulation_check()
+```
+
+La comparación de acumulación usa un GPT pequeño sin dropout, el mismo lote y la misma reducción: el gradiente de dos microlotes, dividiendo cada pérdida por dos, se contrasta con el gradiente del lote completo. No demuestra por sí sola equivalencia cuando cambian dropout, normalización o reducción.
+
+```python run runtime=local title="Pérdida, gradientes y clases rellenadas"
+correctness()
+```
+
+Esta prueba usa el GPT completo, un lote fijo de contexto 64, pesos comunes y TF32 desactivado. Compara la pérdida y el error relativo L2 de todos los gradientes de BF16 frente a float32 con SDPA matemática, y prueba cuDNN y FlashAttention si están disponibles. También añade 47 logits excluidos de la normalización y comprueba la pérdida y los gradientes. Un resultado es evidencia para ese lote y entorno, no una cota universal de error numérico.
+
+```python run runtime=local title="Suite de configuraciones medidas"
+suite()
+```
+
+La suite calienta dos pasos y usa la mediana de cinco repeticiones sincronizadas. Compara la línea base float32, TF32, BF16, SDPA de cuDNN, AdamW fusionado y vocabulario rellenado. La fila de vocabulario rellenado usa 50304 filas y enmascara las 47 clases adicionales. Los intentos que fallan aparecen en `errors`, no como velocidades inventadas. En el entorno registrado, PyTorch indicó que no estaba compilado con FlashAttention; el backend cuDNN sí funcionó y se identifica por su nombre. Las tasas fluctúan en una GPU compartida.
+
+La fila con vocabulario rellenado no está emparejada en pesos e IDs con la anterior: cambiar el tamaño altera el consumo del generador aleatorio durante la inicialización. Su diferencia de tasa no puede atribuirse únicamente al padding. La prueba separada de pérdida y gradientes sí parte de los mismos logits y objetivos.
+
+El gráfico conserva siete mediciones reales de esa ejecución, incluida una prueba de compilación con tres pasos de calentamiento y cinco repeticiones. Estas celdas imprimen los registros exactos que contiene; no son una promesa de que una repetición produzca las mismas tasas. El campo de memoria es el máximo asignado por PyTorch, no toda la VRAM ocupada. El MFU queda sin dato porque no se ha establecido un pico BF16 denso verificable para esta configuración concreta.
+
+```python run runtime=local title="Mediciones registradas, primera parte"
+recorded = json.loads((ROOT / 'src/widgets/p06/l05/measured-runs.json').read_text(encoding='utf-8'))
+assert all(run['config']['model_code_sha256'] == model_definition()[1] for run in recorded['runs'])
+print(json.dumps({'runs': recorded['runs'][0:2]}, ensure_ascii=False, separators=(',', ':')))
+```
+
+```python run runtime=local title="Mediciones registradas, segunda parte"
+print(json.dumps({'runs': recorded['runs'][2:4]}, ensure_ascii=False, separators=(',', ':')))
+```
+
+```python run runtime=local title="Mediciones registradas, tercera parte"
+print(json.dumps({'runs': recorded['runs'][4:6]}, ensure_ascii=False, separators=(',', ':')))
+```
+
+```python run runtime=local title="Medición registrada de compilación"
+print(json.dumps({'runs': recorded['runs'][6:7]}, ensure_ascii=False, separators=(',', ':')))
+```
+
+Para calcular MFU con un denominador documentado, `estimate_mfu` recibe la tasa, los FLOPs aproximados por token y el pico elegido en las mismas unidades. La función no selecciona ni inventa el pico. La comparación siguiente mide por separado copias de CPU a GPU desde memoria paginable y fijada, con la forma del microlote y sincronización; no añade esos tiempos al paso de entrenamiento medido arriba.
+
+```python run runtime=local title="Transferencia con memoria paginable y fijada"
+copy_benchmark()
+```
+
+```python run runtime=local title="Perfil de un paso con cuDNN"
+profile()
+```
+
+El perfil imprime las operaciones con más tiempo CUDA propio y guarda una traza para inspeccionar la secuencia de CPU y GPU. Las categorías de la tabla pueden pertenecer a jerarquías de operadores: no sumes filas anidadas como si fueran tiempos independientes. La traza de una ejecución indica dónde investigar, no demuestra que una operación aislada sea la causa única del tiempo total.
+
+```python run runtime=local title="Capacidad con acumulación y recomputación"
+memory_fit()
+```
+
+La prueba de capacidad acumula realmente 512 microlotes de una secuencia de 1024 tokens, divide cada pérdida por 512 y aplica una sola actualización. Repite el mismo lote sintético, utiliza recomputación y registra el máximo asignado por PyTorch; mide capacidad, no diversidad de datos ni throughput con mediana. En una ejecución con BF16 y cuDNN, el pico asignado quedó por debajo de 7.5 GB. La VRAM global también puede estar ocupada por otros procesos.
+
+La compilación se puede probar aparte con la siguiente llamada. El primer paso incluye compilación y no debe incorporarse a la mediana; el código calienta antes de medir y registra un error si el entorno no admite la variante. Esta prueba puede tardar considerablemente y necesita herramientas de compilación compatibles.
+
+```python
+compiled()
+```
+
+
+## Ejercicios
+
+<NumericExercise id="flops-aproximados" title="Presupuesto por token" difficulty={3} question="Con la aproximación de entrenamiento 6N + 12LTd, calcula los FLOPs por token para N = 124439808, L = 12, T = 1024 y d = 768." answer={859885056} hints={["Calcula por separado 6N y 12LTd."]} solution="6N = 746638848 y 12LTd = 113246208; su suma es 859885056 FLOPs por token bajo esta aproximación." commonMistakes={{ "746638848": "Has omitido el término de atención.", "113246208": "Has contado la atención pero no el término aproximado de parámetros." }} />
+
+<NumericExercise id="acumulacion" title="Lote efectivo" difficulty={2} question="Un paso debe abarcar 524288 tokens, con microlotes de 8 secuencias y longitud 1024. ¿Cuántos microlotes iguales hay que acumular en un dispositivo?" answer={64} hints={["Cada microlote aporta 8 × 1024 tokens."]} solution="524288/(8 × 1024) = 64 microlotes." commonMistakes={{ "512": "Has contado secuencias, no microlotes de 8 secuencias.", "8": "No has dividido el presupuesto por el número de tokens de cada microlote." }} />
+
+<Quiz id="perfil-gpu" title="Un hueco entre kernels" difficulty={3} question="Una traza muestra GPU inactiva durante parte del paso. ¿Qué conclusión está justificada antes de inspeccionar CPU, copias y sincronizaciones?" options={["Hay que examinar el timeline y las dependencias para identificar la causa.", "La atención es necesariamente el cuello de botella.", "El uso de datos está demostrado como causa única.", "La GPU ha ejecutado todos los FLOPs teóricos en ese tiempo."]} answer={0} optionNotes={["Correcto: el hueco por sí solo no identifica qué etapa impide lanzar trabajo.", "Puede haber espera de CPU, copia o sincronización, entre otras causas.", "La traza observada no asigna automáticamente el hueco al cargador.", "Un intervalo inactivo no ejecuta esos FLOPs." ]} explanation="Relaciona los eventos del procesador con la cola y los kernels de GPU antes de elegir una intervención." />
+
+<Quiz id="padding-softmax" title="Filas añadidas" difficulty={2} question="Se amplía la cabeza de vocabulario con filas adicionales, pero las etiquetas siguen en el vocabulario original. ¿Cuándo conserva la pérdida original?" options={["Cuando se excluyen las filas añadidas de la normalización y se mantienen los logits originales.", "Siempre: ninguna etiqueta usa las filas añadidas.", "Solo cuando el número de filas añadidas es par.", "Cuando se incluye cualquier logit adicional finito en el softmax." ]} answer={0} optionNotes={["Correcto: así el denominador contiene las mismas clases originales.", "Los logits adicionales también entran en el denominador si no se excluyen.", "La paridad del número de filas no determina la pérdida.", "Un logit finito adicional cambia el denominador en general." ]} explanation="El conjunto de clases del softmax forma parte de la función objetivo." />
+
+<CodeExercise id="medir-tokens" title="Reloj y sincronización" difficulty={3} prompt="Implementa measure(step, tokens, warmup, repeats, sync, timer). Ejecuta warmup pasos sin medir y después repeats intervalos, cada uno con sync antes del reloj inicial y después del paso. Devuelve tokens dividido por la mediana de las duraciones. Rechaza tokens ≤ 0, warmup < 0, repeats ≤ 0 y duraciones no positivas. Los tests inyectan reloj y sincronización; en CUDA, sync sería torch.cuda.synchronize." starter={`def measure(step, tokens, warmup, repeats, sync, timer):
+    pass`} tests={`def test_orden_y_mediana():
+    events = []
+    times = iter([0., 1., 10., 12., 20., 24.])
+    def step(): events.append('step')
+    def sync(): events.append('sync')
+    def timer(): events.append('time'); return next(times)
+    assert measure(step, 4, 2, 3, sync, timer) == 2.
+    assert events == ['step', 'step'] + ['sync', 'time', 'step', 'sync', 'time'] * 3
+
+def test_entradas_invalidas():
+    for args in [(0, 0, 1), (1, -1, 1), (1, 0, 0)]:
+        try:
+            measure(lambda: None, *args, lambda: None, lambda: 0.)
+        except ValueError:
+            pass
+        else:
+            assert False, args
+
+def test_tiempo_nulo():
+    try:
+        measure(lambda: None, 1, 0, 1, lambda: None, lambda: 0.)
+    except ValueError:
+        pass
+    else:
+        assert False, 'Una duración nula no define throughput'`} solution={`import statistics
+
+def measure(step, tokens, warmup, repeats, sync, timer):
+    if tokens <= 0 or warmup < 0 or repeats <= 0:
+        raise ValueError('Parámetros inválidos')
+    for _ in range(warmup):
+        step()
+    durations = []
+    for _ in range(repeats):
+        sync()
+        start = timer()
+        step()
+        sync()
+        elapsed = timer() - start
+        if elapsed <= 0:
+            raise ValueError('Duración no positiva')
+        durations.append(elapsed)
+    return tokens / statistics.median(durations)`} />
+
+<KeyIdea>
+
+Una optimización es útil si mantiene la semántica y mejora una medida repetible en el entorno declarado. El MFU depende tanto del conteo de FLOPs como del pico elegido, y la acumulación solo reproduce el lote efectivo si respeta su ponderación.
+
+</KeyIdea>

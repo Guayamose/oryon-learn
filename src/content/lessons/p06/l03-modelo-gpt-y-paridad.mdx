@@ -1,0 +1,397 @@
+---
+lesson: p06-l03
+status: completa
+---
+
+import GPTShapeTracer from '@/widgets/p06/l03/GPTShapeTracer';
+
+## Construir el modelo y exigirle que coincida
+
+Un transformer puede producir logits con la forma correcta y ser, aun así, otro modelo. Una máscara aplicada después del softmax, una matriz copiada con la orientación equivocada o una activación distinta pueden pasar inadvertidas si solo miramos la palabra más probable. La prueba de esta lección compara todos los logits de una implementación propia con los de GPT-2 cargado desde una referencia, en las mismas entradas y con tolerancia explícita.
+
+Antes de escribir código sigue las formas. Cambia el tamaño del lote, la secuencia o el modelo en la figura. Los parámetros pertenecen a matrices compartidas entre posiciones; los FLOPs de una pasada crecen con las posiciones. Las cifras son un conteo analítico con la convención que se detalla debajo, no una medición de tiempo ni de un kernel concreto.
+
+<Figure title="Las formas de los tensores por el modelo" interactive caption="Traza analítica de un GPT pre-norm con embeddings atados y atención densa. Cambia sus dimensiones y sigue cada operación.">
+  <GPTShapeTracer client:visible />
+</Figure>
+
+La <Concept id="p06.gpt-model-implementation">implementación del modelo GPT</Concept> toma IDs enteros de forma $B\times T$, transforma cada ID y posición en un vector de dimensión $d$ y aplica $L$ bloques causales. La salida final tiene forma $B\times T\times V$. El entrenamiento propio usará el vocabulario que construiste en <Ref to="p06.byte-level-bpe-tokenizer">BPE</Ref>; la prueba de paridad con pesos públicos usa, en cambio, el vocabulario y los IDs de GPT-2. Los IDs del vocabulario propio no se pueden interpretar con embeddings preentrenados de otro tokenizador aunque su representación binaria sea válida.
+
+## Un bloque, por dentro
+
+Sean $\mat{E}\in\R^{V\times d}$ y $\mat{P}\in\R^{T_{\max}\times d}$ los embeddings de token y posición. Para cada lote y posición se suman sus filas. En el bloque pre-norm, para una entrada residual $\mat{X}$ se calcula
+
+$$
+\mat{U}=\mat{X}+\operatorname{Attn}(\operatorname{LN}_1(\mat{X})),\qquad
+\mat{Y}=\mat{U}+\operatorname{MLP}(\operatorname{LN}_2(\mat{U})).
+$$
+
+La normalización lee por posición y la rama escribe en el <Ref to="m18.residual-stream">flujo residual</Ref>. Las sumas requieren la misma forma $B\times T\times d$. Tras el último bloque, una normalización final y una proyección a vocabulario producen los logits. GPT-2 pequeño usa $V=50257$, $T_{\max}=1024$, $d=768$, $L=12$ y $H=12$, como especifica su [configuración pública](https://huggingface.co/openai-community/gpt2/blob/main/config.json). Con $d_h=d/H=64$, cada proyección Q, K y V tiene forma $B\times H\times T\times d_h$ después de reorganizar ejes.
+
+En cada cabeza, para una consulta $i$ y una clave $j$ permitida, se calcula $S_{ij}=\vb{q}_i\T\vb{k}_j/\sqrt{d_h}$. La máscara causal asigna $-\infty$ a $j>i$ **antes** del softmax. El resultado $A$ tiene filas que suman uno sobre las claves permitidas, y la salida es $A\mat{V}$. Si se ponen a cero los pesos futuros después de normalizar, la fila generalmente ya no suma uno: las probabilidades de las posiciones permitidas son demasiado pequeñas. En inferencia no debe mantenerse el dropout de atención.
+
+La operación `scaled_dot_product_attention` puede implementar esta cuenta sin materializar la matriz completa. Para una comparación con una versión manual hay que igualar máscara, escala, tipo, dropout y formas. `is_causal=True` aplica la convención de máscara causal de la operación; cuando se usa para evaluar, pasa `dropout_p=0.0`. La [documentación de PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) precisa este argumento. Una implementación que compara solo una posición no prueba que las posiciones futuras estén enmascaradas correctamente.
+
+Una prueba de causalidad complementa la comparación numérica. Ejecuta dos secuencias con el mismo prefijo y cambia solo sus tokens posteriores a una posición $i$. Con el modelo en modo evaluación, los logits de las posiciones hasta $i$ deben coincidir dentro de la tolerancia elegida. Esa prueba detecta una fuga de futuro, aunque no basta para asegurar que el modelo correcto se ha cargado: un modelo con pesos equivocados también puede ser causal. Para una única posición, la primera fila de atención causal solo tiene una clave permitida y su salida antes de la proyección coincide con el valor de esa posición.
+
+El orden de los ejes es parte de la implementación. Una proyección de $d$ a $3d$ puede dividirse primero en Q, K y V, y cada uno reorganizarse en cabezas. La transposición de $B\times T\times H\times d_h$ a $B\times H\times T\times d_h$ no es una operación de aprendizaje, pero confundir posición y cabeza altera qué vectores se multiplican. Después de combinar atención y valores, hay que deshacer esa organización antes de aplicar la proyección de salida. La prueba con varias cabezas y posiciones es más informativa que una con $H=T=1$, en la que una permutación errónea puede pasar desapercibida.
+
+La MLP de GPT-2 aplica una proyección $d\to 4d$, la variante aproximada de GELU utilizada por el modelo y una proyección $4d\to d$. La constante epsilon de LayerNorm, los sesgos y la activación forman parte de la función. En modo evaluación se desactiva el dropout; `no_grad()` evita guardar el grafo, pero no cambia por sí mismo el modo del módulo.
+
+## Atar pesos y contar sin duplicar
+
+Con pesos atados, la matriz de embeddings de token también es la matriz de lectura: el logit para cada token resulta de multiplicar el vector final por la fila correspondiente de $\mat{E}$. No se crea otro parámetro de tamaño $Vd$. Compartir realmente significa que las dos referencias apuntan al mismo almacenamiento y se actualizan juntas; copiar valores iguales a dos parámetros diferentes no es atado. Un `state_dict` puede mostrar dos nombres para el mismo tensor, así que contar entradas del diccionario sin deduplicar almacenamiento puede duplicar los parámetros.
+
+Con todas las capas lineales y LayerNorm con sesgo, un bloque tiene $12d^2+13d$ parámetros. Las proyecciones QKV y de salida aportan $4d^2+4d$; la MLP aporta $8d^2+5d$; las dos LayerNorm aportan $4d$. Las dos tablas de embeddings aportan $Vd+T_{\max}d$ y la LayerNorm final $2d$. Por tanto, con lectura atada y sin sesgo de salida independiente,
+
+$$
+N=Vd+T_{\max}d+L(12d^2+13d)+2d.
+$$
+
+Para la configuración pública, esta suma da $124439808$ parámetros. Incluye el embedding de posición; si una biblioteca excluye esa tabla de su propio contador, no se deben comparar las cifras sin ajustar la convención. El laboratorio cuenta parámetros únicos de PyTorch y contrasta la fórmula.
+
+Para comprobar el reparto, las tablas de token y posición suman respectivamente $38597376$ y $786432$ parámetros; un bloque suma $7087872$ y la normalización final $1536$. Multiplicar el bloque por 12 y sumar las tablas y la normalización produce el total. El conteo no incluye una segunda copia de la matriz de token ni un sesgo de logits que esta arquitectura no declara. Si modificas el vocabulario para entrenar el proyecto, cambia la primera tabla y la forma de los logits, pero no las dimensiones internas de los bloques.
+
+Para estimar FLOPs fijamos una multiplicación y una suma como dos operaciones. Si todas las posiciones se proyectan a vocabulario y las dos multiplicaciones de atención se ejecutan densamente, el coste aproximado de la pasada hacia delante es
+
+$$
+BT(24Ld^2+2dV)+4LBT^2d.
+$$
+
+La primera parte cuenta las proyecciones lineales de los bloques y la lectura; la segunda cuenta QK y el producto por V. Se omiten softmax, activaciones, normalizaciones, sesgos y otras operaciones. Una cuenta ideal que omite las posiciones futuras puede ser menor; un kernel real puede hacer trabajo adicional o evitar materializar la matriz. Esto es un modelo de operaciones, no una medición de velocidad. El coste de entrenamiento también incluye retropropagación y actualización: no conviertas esta expresión en una cifra exacta de entrenamiento multiplicándola por una constante universal.
+
+## Inicialización: escala y dependencias
+
+La <Concept id="p06.gpt-initialization">inicialización de GPT</Concept> reduce la desviación típica de las proyecciones que escriben en el residual por $1/\sqrt{2L}$. Hay dos ramas residuales por bloque. La motivación se puede demostrar bajo hipótesis concretas, pero no es un teorema automático sobre las activaciones reales del transformer.
+
+<Theorem title="Una cota bajo covarianzas nulas">
+
+Para una coordenada, sean $r_0$ y $u_1,\ldots,u_{2L}$ variables con varianza finita. Si $\operatorname{Var}(u_j)\le C$ para todo $j$, las covarianzas entre las $u_j$ son nulas y también lo son las covarianzas entre cada $u_j$ y $r_0$, entonces para $r_L=r_0+(2L)^{-1/2}\sum_j u_j$ se cumple $\operatorname{Var}(r_L)\le\operatorname{Var}(r_0)+C$. Para que esta cota sea uniforme al variar $L$, tanto $C$ como $\operatorname{Var}(r_0)$ deben estar acotados independientemente de $L$.
+
+</Theorem>
+
+<Proof>
+
+La varianza de la suma es la suma de las varianzas más dos veces las covarianzas cruzadas. Bajo las hipótesis, todos los términos cruzados se anulan y queda $\operatorname{Var}(r_L)=\operatorname{Var}(r_0)+(2L)^{-1}\sum_j\operatorname{Var}(u_j)\le\operatorname{Var}(r_0)+C$. Si las ramas están correlacionadas, aparecen términos adicionales y la cota no se deduce. La arquitectura pre-norm no demuestra independencia por sí sola.
+
+</Proof>
+
+El laboratorio compara la varianza por capa en inicializaciones concretas. Esa medición pone a prueba una consecuencia observable, no verifica todas las hipótesis del teorema ni garantiza el comportamiento después de entrenar. La [implementación de referencia nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) muestra una forma de aplicar el escalado a las proyecciones residuales.
+
+## Cargar sin cambiar la función
+
+La <Concept id="p06.pretrained-weight-parity-test">prueba de paridad de pesos preentrenados</Concept> necesita misma configuración, IDs, posiciones, precisión, activación y modo de evaluación. GPT-2 de Hugging Face emplea `Conv1D` para algunas proyecciones, con una orientación de matriz distinta a `nn.Linear`. Las matrices de QKV, salida de atención y las dos proyecciones MLP se copian traspuestas; los sesgos, embeddings y parámetros de LayerNorm no. Confirma cada forma y que los pesos atados siguen compartiendo almacenamiento después de cargar. La [implementación de GPT-2](https://github.com/huggingface/transformers/blob/main/src/transformers/models/gpt2/modeling_gpt2.py) es la referencia de la convención de esa biblioteca.
+
+En PyTorch, `nn.Linear` guarda pesos con ejes salida por entrada. La operación con ejemplos por filas usa la transpuesta de esa tabla. La convención de `Conv1D` de la referencia guarda las proyecciones afectadas con la orientación opuesta: copiar una matriz sin convertirla puede fallar por forma en QKV, pero una proyección cuadrada puede aceptar la copia y calcular otra función. Aplica la transposición solo a los nombres que corresponden a esas proyecciones, no a todos los tensores de dos dimensiones. Compara también el nombre de cada clave y rechaza claves faltantes o inesperadas en vez de continuar con inicialización aleatoria silenciosa.
+
+El modelo público y el modelo del proyecto cumplen funciones distintas. La carga de GPT-2 prueba que la arquitectura propia reproduce una implementación independiente con un conjunto de pesos conocido. Para entrenar desde cero con los shards de esta ruta hay que construir otra instancia con el tamaño de vocabulario y el token especial del manifiesto de datos. La prueba de paridad no implica que esos pesos públicos se hayan entrenado con ese tokenizador ni que las secuencias de IDs propios puedan alimentarse a su tabla preentrenada sin cambiar el significado de los tokens.
+
+Compara $\max\abs{z_{\mathrm{propio}}-z_{\mathrm{referencia}}}$ sobre todos los logits y todas las secuencias, no solo el argmáx ni una tolerancia relativa. El umbral de esta lección es error absoluto máximo menor que $10^{-4}$ en float32. La igualdad en 100 entradas detecta errores frecuentes, pero no es una demostración formal de equivalencia para todas las entradas. Si falla, compara los primeros estados divergentes: embeddings, normalizaciones, QKV, salida de atención, MLP, normalización final y logits. Una matriz cuadrada mal transpuesta conserva la forma, de modo que verificar formas es necesario pero insuficiente.
+
+<Warning title="Tres diferencias que pueden quedar ocultas">
+
+La máscara después del softmax cambia la normalización, una transposición ausente puede conservar la forma de una matriz cuadrada, y dos copias iguales de un embedding no son pesos compartidos. Comprueba los tres casos y ejecuta la comparación con dropout desactivado.
+
+</Warning>
+
+## Laboratorio
+
+Instala PyTorch con CUDA compatible y `transformers==5.20.2`. Ejecuta las dos celdas en orden. La primera define el modelo en PyTorch, verifica atención, causalidad, dropout, recuento e inicialización. La segunda descarga la revisión fija `607a30d783dfa663caf39e06633721c8d4cfcd7e` de `openai-community/gpt2` y compara los logits. Los pesos se conservan en `gpt2_cache`; cambia el directorio mediante `GPT2_CACHE_DIR`. Se necesita conexión a Hugging Face la primera vez y espacio para los pesos. La prueba usa dos modelos en la GPU y lotes de cinco secuencias; libera sus tensores al terminar.
+
+La clase propia guarda las proyecciones como `nn.Linear`, con filas de salida. Para la comparación usa `torch.addmm` sobre la transpuesta contigua, equivalente en álgebra a la proyección, y carga las matrices públicas traspuestas. Esta copia contigua se realiza en cada pasada: consume memoria y trabajo adicional y no es una optimización de rendimiento. Es una forma de alinear el orden de las operaciones con la referencia para estudiar la precisión numérica. Los embeddings se inicializan una vez y después se ata la cabeza. Dropout es configurable: la probabilidad de atención solo se aplica en entrenamiento.
+
+```python run runtime=local title="GPT propio y controles"
+"""GPT-2 desde cero con carga de pesos Hugging Face y controles reproducibles."""
+import math
+import os
+from pathlib import Path
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+torch.set_num_threads(4)
+
+class GPTLinear(nn.Linear):
+    def forward(self, x):
+        weight = self.weight.t().contiguous()
+        return torch.addmm(self.bias, x.reshape(-1, x.size(-1)), weight).view(*x.shape[:-1], self.out_features)
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, d, heads, dropout):
+        super().__init__()
+        assert d % heads == 0
+        self.heads, self.d = heads, d
+        self.p = dropout
+        self.resid_drop = nn.Dropout(dropout)
+        self.c_attn = GPTLinear(d, 3*d)
+        self.c_proj = GPTLinear(d, d)
+    def forward(self, x):
+        b, t, d = x.shape
+        q, k, v = self.c_attn(x).split(d, dim=-1)
+        def split(z):
+            return z.view(b, t, self.heads, d//self.heads).transpose(1, 2)
+        out = F.scaled_dot_product_attention(split(q), split(k), split(v),
+                                               is_causal=True, dropout_p=self.p if self.training else 0.0)
+        out = out.transpose(1, 2).contiguous().view(b, t, d)
+        return self.resid_drop(self.c_proj(out))
+
+class MLP(nn.Module):
+    def __init__(self, d, dropout):
+        super().__init__()
+        self.c_fc = GPTLinear(d, 4*d)
+        self.c_proj = GPTLinear(4*d, d)
+        self.dropout = nn.Dropout(dropout)
+    def forward(self, x):
+        x = self.c_fc(x)
+        x = 0.5*x*(1.0 + torch.tanh(math.sqrt(2.0/math.pi)*(x + 0.044715*torch.pow(x, 3.0))))
+        return self.dropout(self.c_proj(x))
+
+class Block(nn.Module):
+    def __init__(self, d, heads, dropout):
+        super().__init__()
+        self.ln_1 = nn.LayerNorm(d, eps=1e-5)
+        self.attn = CausalSelfAttention(d, heads, dropout)
+        self.ln_2 = nn.LayerNorm(d, eps=1e-5)
+        self.mlp = MLP(d, dropout)
+    def forward(self, x):
+        x = x + self.attn(self.ln_1(x))
+        return x + self.mlp(self.ln_2(x))
+
+class Transformer(nn.Module):
+    def __init__(self, vocab, context, layers, heads, d, dropout):
+        super().__init__()
+        self.wte = nn.Embedding(vocab, d)
+        self.wpe = nn.Embedding(context, d)
+        self.drop = nn.Dropout(dropout)
+        self.h = nn.ModuleList([Block(d, heads, dropout) for _ in range(layers)])
+        self.ln_f = nn.LayerNorm(d, eps=1e-5)
+
+class GPT(nn.Module):
+    def __init__(self, vocab=50257, context=1024, layers=12, heads=12, d=768, scaled=True, dropout=0.1):
+        super().__init__()
+        self.context, self.layers, self.d = context, layers, d
+        self.transformer = Transformer(vocab, context, layers, heads, d, dropout)
+        self.transformer.apply(self._init)
+        self.lm_head = nn.Linear(d, vocab, bias=False)
+        self.lm_head.weight = self.transformer.wte.weight
+        if scaled:
+            for block in self.transformer.h:
+                nn.init.normal_(block.attn.c_proj.weight, std=0.02/math.sqrt(2*layers))
+                nn.init.normal_(block.mlp.c_proj.weight, std=0.02/math.sqrt(2*layers))
+    @staticmethod
+    def _init(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                nn.init.zeros_(module.bias)
+    def forward(self, ids, return_residual=False):
+        b, t = ids.shape
+        if t > self.context:
+            raise ValueError('El contexto supera el límite del modelo')
+        z = self.transformer.drop(self.transformer.wte(ids) + self.transformer.wpe(torch.arange(t, device=ids.device)))
+        residuals = [z]
+        for block in self.transformer.h:
+            z = block(z)
+            residuals.append(z)
+        logits = self.lm_head(self.transformer.ln_f(z))
+        return (logits, residuals) if return_residual else logits
+
+def count_formula(vocab, context, layers, d):
+    return vocab*d + context*d + layers*(12*d*d + 13*d) + 2*d
+
+def forward_matmul_flops_per_token(vocab, layers, d, t):
+    # Cuenta suma y producto separados; solo matmuls densas y atención causal.
+    return 2*(12*layers*d*d + vocab*d) + 2*layers*d*(t+1)
+
+def load_hf(gpt, reference):
+    source = reference.state_dict()
+    target = gpt.state_dict()
+    assert source.keys() == target.keys(), (source.keys() - target.keys(), target.keys() - source.keys())
+    transpose = ('.attn.c_attn.weight', '.attn.c_proj.weight',
+                 '.mlp.c_fc.weight', '.mlp.c_proj.weight')
+    with torch.no_grad():
+        for name, dest in target.items():
+            src = source[name]
+            if name.endswith(transpose):
+                src = src.T
+            if src.shape != dest.shape:
+                raise ValueError(f'Forma distinta: {name}: {src.shape} != {dest.shape}')
+            dest.copy_(src)
+    assert gpt.lm_head.weight is gpt.transformer.wte.weight
+
+def attention_test():
+    torch.manual_seed(11)
+    q = torch.randn(2, 3, 7, 5)
+    k = torch.randn(2, 3, 7, 5)
+    v = torch.randn(2, 3, 7, 5)
+    mask = torch.tril(torch.ones(7, 7, dtype=torch.bool))
+    scores = q @ k.transpose(-2, -1) / math.sqrt(5)
+    expected = scores.masked_fill(~mask, float('-inf')).softmax(-1) @ v
+    actual = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=0)
+    error = (expected-actual).abs().max().item()
+    assert error < 1e-6, error
+    print('atención manual vs SDPA, error máximo:', error, flush=True)
+
+def behavior_test():
+    torch.manual_seed(91)
+    model = GPT(vocab=128, context=16, layers=2, heads=4, d=32, dropout=0.5)
+    ids = torch.randint(0, 128, (4, 16))
+    changed = ids.clone()
+    changed[:, 8:] = (changed[:, 8:] + 1) % 128
+    model.eval()
+    with torch.no_grad():
+        a, b = model(ids), model(changed)
+        again = model(ids)
+    assert torch.equal(a, again)
+    assert torch.allclose(a[:, :8], b[:, :8], atol=1e-7, rtol=0)
+    model.train()
+    with torch.no_grad():
+        first, second = model(ids), model(ids)
+    assert not torch.equal(first, second)
+    attention = CausalSelfAttention(32, 4, dropout=0.5).train()
+    attention.resid_drop.p = 0.0
+    x = torch.randn(4, 16, 32)
+    with torch.no_grad():
+        first, second = attention(x), attention(x)
+    assert not torch.equal(first, second)
+    print('eval determinista, causalidad y dropout de entrenamiento verificados', flush=True)
+
+def init_variance():
+    all_rows = []
+    for scaled in (False, True):
+        for seed in (1, 2, 3):
+            torch.manual_seed(seed)
+            model = GPT(vocab=128, context=32, layers=8, heads=4, d=64, scaled=scaled).eval()
+            ids = torch.randint(0, 128, (32, 32), generator=torch.Generator().manual_seed(seed+100))
+            with torch.no_grad():
+                _, states = model(ids, return_residual=True)
+            variances = [z.float().var(unbiased=False).item() for z in states]
+            all_rows.append((scaled, seed, variances))
+            print('escala', scaled, 'semilla', seed, 'varianzas', [round(v, 8) for v in variances], flush=True)
+            del model, states
+    return all_rows
+
+def parity():
+    from transformers import GPT2LMHeadModel
+    from torch.nn.attention import sdpa_kernel, SDPBackend
+    revision = '607a30d783dfa663caf39e06633721c8d4cfcd7e'
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    cache_dir = os.environ.get('GPT2_CACHE_DIR', 'gpt2_cache')
+    ref = GPT2LMHeadModel.from_pretrained('openai-community/gpt2', revision=revision,
+                                          attn_implementation='sdpa', cache_dir=cache_dir).eval()
+    own = GPT().eval()
+    count = sum(p.numel() for p in own.parameters())
+    assert count == count_formula(50257, 1024, 12, 768) == 124439808
+    load_hf(own, ref)
+    own.cuda(); ref.cuda()
+    generator = torch.Generator().manual_seed(1729)
+    data = torch.randint(0, 50257, (100, 64), generator=generator)
+    worst = 0.0
+    try:
+        with torch.inference_mode(), sdpa_kernel(SDPBackend.MATH):
+            for start in range(0, 100, 5):
+                ids = data[start:start+5].cuda()
+                a = own(ids)
+                b = ref(ids).logits
+                difference = (a-b).abs().max().item()
+                worst = max(worst, difference)
+                print('secuencias', start+5, 'error máximo acumulado', worst, flush=True)
+                del ids, a, b
+        assert worst < 1e-4, worst
+        print('PARIDAD float32 100 secuencias:', worst, flush=True)
+        print('parámetros:', count, 'FLOPs matmul/token, T=1024:',
+              forward_matmul_flops_per_token(50257, 12, 768, 1024), flush=True)
+    finally:
+        del own, ref
+        torch.cuda.empty_cache()
+
+attention_test()
+behavior_test()
+with torch.device('meta'):
+    empty_model = GPT()
+count = sum(p.numel() for p in empty_model.parameters())
+assert count == count_formula(50257, 1024, 12, 768) == 124439808
+print('parámetros únicos con peso atado:', count)
+print('FLOPs matmul/token T=1024:', forward_matmul_flops_per_token(50257,12,768,1024))
+init_variance()
+```
+
+El control de atención compara la fórmula manual con SDPA sobre una entrada pequeña y verifica causalidad cambiando los tokens futuros. También comprueba determinismo en evaluación y comportamiento estocástico en entrenamiento, incluida la atención aislada. El cálculo de FLOPs por token cuenta multiplicaciones y sumas de las proyecciones densas y la atención causal triangular ideal; omite normalizaciones, softmax, activaciones y movimiento de datos. Es un recuento de operaciones aritméticas, no una medida del trabajo efectivo de un kernel.
+
+La prueba de inicialización utiliza un modelo pequeño de ocho capas y tres semillas. La varianza que imprime agrupa lote, posiciones y dimensiones de cada activación residual; no estima por sí sola la varianza teórica de una coordenada entre inicializaciones. En esas ejecuciones la varianza final creció menos con escalado que sin él, una observación empírica que no demuestra una cota sin hipótesis sobre covarianzas.
+
+```python run runtime=local title="Paridad con GPT-2 público"
+parity()
+```
+
+La comparación usa 100 secuencias de 64 IDs generadas con una semilla fija, no documentos del corpus. Ejecuta ambos modelos en evaluación, con float32, TF32 desactivado y SDPA matemático, y exige error absoluto máximo inferior a `1e-4` sobre todos los logits. En la ejecución registrada con la revisión indicada, el error máximo fue 0.0 para esas 100 secuencias y se contaron 124439808 parámetros únicos. No se deduce igualdad bit a bit en otros dispositivos o con otros kernels.
+
+
+## Ejercicios
+
+<NumericExercise id="parametros-gpt2" title="Contar parámetros una vez" difficulty={3} question="Usa N = Vd + T_max d + L(12d² + 13d) + 2d con V = 50257, T_max = 1024, d = 768 y L = 12. ¿Cuántos parámetros hay con embeddings de token y lectura atados?" answer={124439808} hints={["Calcula las tablas, los 12 bloques y la LayerNorm final por separado."]} solution="Las tablas aportan 38597376 + 786432; los bloques, 12 × 7087872; y la LayerNorm final, 1536. La suma es 124439808." commonMistakes={{ "163037184": "Has añadido una segunda matriz V × d para una cabeza que ya comparte los embeddings.", "123653376": "Falta la tabla de posiciones de 1024 × 768." }} />
+
+<Quiz id="transposicion-conv1d" title="Una forma que no denuncia el error" difficulty={3} question="Una proyección cuadrada de Hugging Face se copia sin transponer a nn.Linear. Los tamaños coinciden, pero los logits no. ¿Qué diagnóstico es más adecuado?" options={["La orientación de almacenamiento puede ser distinta; hay que contrastar valores intermedios y transponer según la convención.", "Si la forma coincide, las dos matrices representan necesariamente la misma aplicación.", "La máscara causal obliga a que todos los logits sean cero.", "La LayerNorm elimina siempre cualquier diferencia en las matrices anteriores."]} answer={0} optionNotes={["Correcto: una matriz cuadrada y su transpuesta tienen igual forma y pueden actuar de manera distinta.", "La forma no identifica la orientación ni los valores de la aplicación.", "La máscara limita posiciones de atención, no anula todos los logits.", "Una normalización no elimina en general un cambio arbitrario en la transformación previa."]} explanation="Compara el primer tensor divergente y la convención de cada matriz." />
+
+<Quiz id="mascara-softmax" title="¿Cuándo aplicar la máscara?" difficulty={2} question="Tras calcular un softmax sobre todas las posiciones, se ponen a cero las probabilidades futuras sin volver a normalizar. ¿Qué falla?" options={["La masa asignada a las posiciones permitidas puede sumar menos de uno.", "La máscara pasa a transformar automáticamente valores futuros en valores pasados.", "El tamaño de las matrices de proyección cambia.", "La operación es idéntica a enmascarar con menos infinito antes del softmax."]} answer={0} optionNotes={["Correcto: se ha eliminado masa después de repartirla sobre todas las claves.", "La máscara no cambia la posición de los vectores de valor.", "Las dimensiones siguen siendo las mismas.", "Antes del softmax las posiciones futuras no participan en el denominador."]} explanation="La máscara correcta determina el conjunto sobre el que se normaliza cada consulta." />
+
+<CodeExercise id="atencion-causal-manual" title="Atención antes de proyectar" difficulty={3} prompt="Implementa CausalSelfAttention(q, k, v) con NumPy. Los tres arrays tienen forma (B, H, T, D); devuelve (B, H, T, D). Calcula QKᵀ / raíz(D), enmascara claves futuras antes de un softmax estable por fila y multiplica por V. No uses dropout. Los tests comprueban valores y causalidad; el laboratorio contrasta además esta operación con scaled_dot_product_attention de PyTorch." starter={`import numpy as np
+
+def CausalSelfAttention(q, k, v):
+    pass`} tests={`import numpy as np
+
+def test_caso_calculable():
+    q = np.array([[[[1.], [1.]]]])
+    k = np.array([[[[0.], [0.]]]])
+    v = np.array([[[[2.], [6.]]]])
+    got = np.asarray(CausalSelfAttention(q, k, v))
+    assert got.shape == (1, 1, 2, 1)
+    assert np.allclose(got, [[[[2.], [4.]]]])
+
+def test_futuro_y_formas():
+    rng = np.random.default_rng(9)
+    q = rng.normal(size=(2, 3, 4, 2))
+    k = rng.normal(size=(2, 3, 4, 2))
+    v = rng.normal(size=(2, 3, 4, 2))
+    got = np.asarray(CausalSelfAttention(q, k, v))
+    altered = v.copy()
+    altered[:, :, 3] += 1000
+    later = np.asarray(CausalSelfAttention(q, k, altered))
+    assert got.shape == q.shape
+    assert np.allclose(got[:, :, :3], later[:, :, :3])
+    assert np.allclose(got[:, :, 0], v[:, :, 0])
+
+def test_softmax_estable():
+    q = np.array([[[[1000.], [1000.]]]])
+    k = np.array([[[[1000.], [999.]]]])
+    v = np.array([[[[3.], [7.]]]])
+    assert np.all(np.isfinite(CausalSelfAttention(q, k, v)))
+
+def test_pesos_no_uniformes():
+    q = np.array([[[[1.], [1.]]]])
+    k = np.array([[[[0.], [np.log(3.)]]]])
+    v = np.array([[[[0.], [4.]]]])
+    got = CausalSelfAttention(q, k, v)
+    assert np.allclose(got, [[[[0.], [3.]]]])`} solution={`import numpy as np
+
+def CausalSelfAttention(q, k, v):
+    scores = q @ np.swapaxes(k, -1, -2) / np.sqrt(q.shape[-1])
+    mask = np.triu(np.ones(scores.shape[-2:], dtype=bool), 1)
+    scores = np.where(mask, -np.inf, scores)
+    scores = scores - np.max(scores, axis=-1, keepdims=True)
+    weights = np.exp(scores)
+    weights = weights / weights.sum(axis=-1, keepdims=True)
+    return weights @ v`} />
+
+<ProofExercise id="escala-residual" title="¿Qué hace falta para acotar la varianza?" difficulty={3} statement="Para r_L = r_0 + suma de 2L ramas escaladas por 1/raíz(2L), justifica una cota independiente de L bajo las hipótesis indicadas." setup="Cada rama tiene varianza a lo sumo C, las covarianzas entre ramas y con r_0 son nulas y tanto C como Var(r_0) están acotados independientemente de L." steps={[
+  { prompt: "¿Cómo afecta el factor de escala a la varianza de cada rama?", options: ["La multiplica por 1/(2L).", "La multiplica por 1/raíz(2L).", "No la cambia."], answer: 0, optionNotes: ["Correcto: la varianza escala con el cuadrado del factor.", "Ese es el factor de la variable, no de su varianza.", "Una multiplicación escalar sí cambia la varianza salvo en casos especiales."] },
+  { prompt: "¿Qué ocurre con los términos cruzados?", options: ["Se anulan por la hipótesis de covarianzas nulas.", "Se anulan solo porque la red es pre-norm.", "Se anulan porque todas las ramas tienen la misma forma."], answer: 0, optionNotes: ["Correcto: esa hipótesis permite sumar varianzas.", "Pre-norm no establece por sí sola independencia ni covarianza nula.", "Las formas no determinan la dependencia estadística."] },
+  { prompt: "¿Qué cota resulta?", options: ["Var(r_0) + C", "C/(2L) sin contribución de r_0", "C × 2L necesariamente"], answer: 0, optionNotes: ["Correcto: hay 2L términos de varianza a lo sumo C/(2L), más la del residual inicial.", "Falta sumar todas las ramas y la varianza inicial.", "Bajo estas hipótesis el factor de escala cancela el crecimiento del número de ramas."] }
+]} conclusion="Sin las hipótesis sobre covarianzas no se sigue esta cota: las ramas pueden correlacionarse." />
+
+<KeyIdea>
+
+Las formas y el conteo delimitan la arquitectura; la paridad de logits contrasta además sus valores y convenciones. Una regla de inicialización tiene una explicación condicional y una comprobación empírica, no una garantía sin hipótesis.
+
+</KeyIdea>

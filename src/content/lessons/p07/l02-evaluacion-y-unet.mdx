@@ -1,0 +1,623 @@
+---
+lesson: p07-l02
+status: completa
+---
+
+import SampleSize from '@/widgets/p07/l02/SampleSize';
+
+## Una cifra necesita un protocolo
+
+En la mezcla bidimensional de la lección anterior podíamos calcular el score exacto. Para imágenes no disponemos, en general, de la densidad verdadera ni de un oráculo. Comparar dos conjuntos de imágenes requiere elegir una representación y una estadística, fijar cómo se obtienen las muestras y medir la incertidumbre. Ninguna cifra aislada sustituye a la inspección de imágenes ni demuestra que un generador no memorice.
+
+El <Concept id="p07.generative-eval-pipeline">pipeline de evaluación generativa</Concept> transforma imágenes reales y generadas con el mismo preprocesado y extractor, conserva las estadísticas de referencia y calcula varias métricas. Esta lección establece ese contrato antes de entrenar el DDPM. La referencia es CIFAR-10: sus particiones oficiales tienen 50.000 imágenes de entrenamiento y 10.000 de prueba, como documenta la [fuente original del conjunto](https://www.cs.toronto.edu/~kriz/cifar.html). Las estadísticas de entrenamiento y prueba contestan preguntas distintas y no se intercambian silenciosamente.
+
+<Figure title="Tamaño de muestra y FID" interactive caption="Cinco repeticiones medidas con CIFAR-10 train y el extractor clean; también puedes cargar tu propia tabla. Los remuestreos no crean imágenes independientes nuevas.">
+  <SampleSize client:visible />
+</Figure>
+
+El [estudio de Parmar y colaboradores](https://arxiv.org/html/2104.11222) ilustra por qué el preprocesado es parte de la métrica: para sus imágenes FFHQ y su implementación, redimensionar un lado con PIL bilineal frente a PIL bicúbico produjo FID 0.64, mientras la implementación bilineal de PyTorch examinada produjo 4.36. Es una comparación asimétrica bajo versiones y ajustes concretos, no una constante de las bibliotecas actuales.
+
+## Fréchet entre características
+
+El <Ref to="m19.frechet-inception-distance">FID</Ref> de [Heusel y colaboradores](https://arxiv.org/abs/1706.08500) aproxima las distribuciones de características por gaussianas con medias $\vb\mu_r,\vb\mu_g$ y covarianzas $\mat\Sigma_r,\mat\Sigma_g$. La distancia de Fréchet al cuadrado entre esas gaussianas es
+
+$$
+\norm{\vb\mu_r-\vb\mu_g}^2+
+\operatorname{tr}\left(\mat\Sigma_r+\mat\Sigma_g-
+2(\mat\Sigma_r^{1/2}\mat\Sigma_g\mat\Sigma_r^{1/2})^{1/2}\right).
+$$
+
+La raíz interior es simétrica y semidefinida positiva. No calculamos la raíz elemento a elemento. Aunque la expresión se suele escribir con $(\mat\Sigma_r\mat\Sigma_g)^{1/2}$, el producto no es necesariamente simétrico; la formulación simétrica permite usar autovalores reales. Las covarianzas estimadas pueden ser singulares: con $n$ observaciones centradas su rango es como máximo $n-1$, aunque el espacio tenga más dimensiones. Un valor propio negativo minúsculo por redondeo se puede llevar a cero tras comprobar su escala; un negativo significativo señala entradas no válidas.
+
+La separación en dos sumandos ayuda a interpretar la cifra. El primero mide desplazamiento de medias en el espacio del extractor. El segundo compara dispersión y correlaciones, no solo varianzas por coordenada: una rotación de las direcciones de variación también puede cambiarlo. En una dimensión la parte de covarianza se reduce a la diferencia cuadrática entre desviaciones estándar. En varias dimensiones, reemplazar el producto matricial por el producto de las diagonales ignoraría las correlaciones.
+
+El ajuste gaussiano es una simplificación de las características, no una afirmación de que las imágenes reales formen una gaussiana. Una función extractora distinta redefine el espacio en que se hace la comparación. Por ello no basta con anotar «FID de CIFAR»: hace falta la red y sus pesos, la versión de procesamiento, el formato de imágenes, la partición, las muestras y la implementación de la raíz. Cuando se usa una referencia guardada, conserva también cuántas observaciones produjeron sus momentos y la huella de esos datos.
+
+```python run title="FID estable para covarianzas semidefinidas"
+import numpy as np
+
+def psd_eigh(matrix, rtol=1e-8):
+    matrix = np.asarray(matrix,dtype=float)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError("Se necesita una matriz cuadrada")
+    if not np.allclose(matrix,matrix.T,rtol=rtol,atol=rtol):
+        raise ValueError("La covarianza debe ser simétrica")
+    values,vectors = np.linalg.eigh((matrix+matrix.T)/2)
+    if values.min() < -rtol*max(1.,float(np.max(np.abs(values)))):
+        raise ValueError("La covarianza no es semidefinida positiva")
+    return np.maximum(values,0),vectors
+
+def frechet_distance(mu1,s1,mu2,s2):
+    mu1,mu2 = np.asarray(mu1),np.asarray(mu2)
+    a,u = psd_eigh(s1)
+    psd_eigh(s2)
+    root = (u*np.sqrt(a))@u.T
+    middle = root@np.asarray(s2)@root
+    eigen,_ = psd_eigh(middle)
+    value = float(np.sum((mu1-mu2)**2)+np.trace(s1)+np.trace(s2)-2*np.sqrt(eigen).sum())
+    if value < -1e-7*max(1.,float(np.trace(s1)+np.trace(s2))):
+        raise ArithmeticError("Resultado negativo fuera de tolerancia")
+    return max(0.,value)
+
+s1=np.diag([1.,0.])
+s2=np.diag([9.,0.])
+print("FID gaussiano con covarianzas singulares:",frechet_distance([0,0],s1,[1,0],s2))
+print("FID del conjunto consigo mismo:",frechet_distance([0,0],s1,[0,0],s1))
+```
+
+La tolerancia evita tratar un redondeo como varianza negativa; no es una regularización añadida sin avisar. Para dimensiones grandes, la descomposición cuesta memoria y cómputo. El código conserva acumuladores en precisión doble: una resta entre términos grandes puede perder precisión si se usa una representación más corta. La raíz simétrica y la de la implementación de referencia deben compararse numéricamente sobre las mismas características.
+
+El estimador finito del FID depende de las muestras. [Chong y Forsyth](https://arxiv.org/html/1911.07023) muestran que su sesgo también depende del generador: usar igual número en dos evaluaciones facilita la comparación, pero no garantiza eliminar la diferencia de sesgo. Una media y una desviación de varias extracciones cuantifican la variabilidad observada bajo ese procedimiento; no son automáticamente un intervalo de confianza poblacional.
+
+Hay dos fuentes de variación que conviene no mezclar. Si mantenemos un conjunto fijo de imágenes y cambiamos solo las remuestras, medimos sensibilidad condicional a ese conjunto empírico. Si volvemos a entrenar un generador con otra semilla, cambian además el modelo y su distribución de salida. Para comparar dos métodos conviene predefinir ambos niveles, registrar las semillas y evitar elegir retrospectivamente la ejecución con mejor FID. Un resultado aislado en la cola favorable no representa por sí solo el comportamiento típico.
+
+## KID y cobertura: otras preguntas
+
+La lección anterior usó MMD² para comparar una mezcla conocida. El <Ref to="m19.kernel-inception-distance">KID</Ref> aplica el estimador insesgado de MMD² a características con kernel polinómico $k(\vb x,\vb y)=(\vb x^\top\vb y/d+1)^3$. Se excluyen los pares de un punto consigo mismo en los dos términos propios; se conservan todos los pares cruzados. [Bińkowski y colaboradores](https://arxiv.org/html/1801.01401) describen este estimador. Una realización puede ser negativa: es una fluctuación del estimador, no una MMD² poblacional negativa.
+
+```python run title="KID y precisión-exhaustividad en un ejemplo pequeño"
+def kid_unbiased(x,y):
+    x,y=np.asarray(x,float),np.asarray(y,float)
+    if min(len(x),len(y))<2 or x.shape[1]!=y.shape[1]:
+        raise ValueError("Se necesitan dos muestras y dimensión común")
+    d=x.shape[1]
+    xx=(x@x.T/d+1)**3; yy=(y@y.T/d+1)**3; xy=(x@y.T/d+1)**3
+    n,m=len(x),len(y)
+    return float((xx.sum()-np.trace(xx))/(n*(n-1))+
+                 (yy.sum()-np.trace(yy))/(m*(m-1))-2*xy.mean())
+
+def precision_recall(real,generated,k=3):
+    real,generated=np.asarray(real,float),np.asarray(generated,float)
+    if k<1 or min(len(real),len(generated))<=k:
+        raise ValueError("k debe ser menor que los dos tamaños")
+    def distance(a,b):
+        squared=(a*a).sum(1)[:,None]+(b*b).sum(1)[None,:]-2*a@b.T
+        return np.sqrt(np.maximum(0,squared))
+    def radii(x):
+        d=distance(x,x)
+        np.fill_diagonal(d,np.inf)
+        return np.partition(d,k-1,axis=1)[:,k-1]
+    cross=distance(real,generated)
+    precision=np.mean((cross<=radii(real)[:,None]).any(axis=0))
+    recall=np.mean((cross<=radii(generated)[None,:]).any(axis=1))
+    return float(precision),float(recall)
+
+rng=np.random.default_rng(71)
+real=rng.normal(size=(100,3))
+generated=rng.normal(loc=.5,size=(100,3))
+print("ejemplo sintético KID:",kid_unbiased(real,generated))
+print("ejemplo sintético precisión y exhaustividad, k=3:",precision_recall(real,generated,3))
+```
+
+La precisión y la exhaustividad propuestas por [Kynkäänniemi y colaboradores](https://arxiv.org/html/1904.06991) representan cada conjunto como la unión de bolas en el espacio de características. El radio de cada punto llega a su $k$-ésimo vecino del mismo conjunto, excluyendo el propio punto. La precisión es la fracción de imágenes generadas dentro de las bolas reales; la exhaustividad, la fracción de reales dentro de las bolas generadas. Dependen de $k$, del número de puntos y del extractor. Son útiles para distinguir imágenes alejadas del soporte real de la falta de cobertura, pero no equivalen a juicio humano ni identifican memorias individuales.
+
+Imagina que un generador solo reproduce una zona pequeña y plausible de los datos. Sus puntos pueden caer dentro de las bolas reales, dando precisión alta, mientras muchas observaciones reales quedan lejos de las bolas generadas. A la inversa, un conjunto muy disperso puede cubrir regiones reales y contener también puntos fuera de ellas. En dimensión alta las distancias dependen de la representación y las bolas de vecinos son aproximaciones locales: un valor de precisión o exhaustividad no es una propiedad geométrica independiente del extractor.
+
+El KID conserva más información que dos momentos gaussianos para el kernel elegido, pero tampoco captura cualquier diferencia imaginable: aquí el kernel polinómico tiene grado fijo. Su ventaja estadística se refiere al estimador de MMD² para muestras independientes de las distribuciones consideradas; no resuelve por sí sola la elección de características, la reutilización de datos o una comparación con muestras dependientes. Guardar las observaciones individuales de cada repetición permite volver a calcular medias y examinar dispersiones, en lugar de conservar solo el mejor número.
+
+Un FID favorable puede coexistir con escasa diversidad o copias de entrenamiento. El FID solo compara primeros y segundos momentos en la representación elegida: distribuciones distintas pueden compartirlos. Para auditar memorización hacen falta además búsquedas de vecinos próximos, separación de datos y análisis de duplicados.
+
+## Extraer características de CIFAR-10
+
+El modo `clean` de [clean-fid](https://github.com/GaParmar/clean-fid) redimensiona cada canal flotante con bicúbica de PIL, limita el resultado a [0, 255] y usa el Inception TorchScript distribuido por NVIDIA. No es intercambiable con el Inception de torchvision ni con otro modo de redimensionado. La celda usa esa misma pareja de funciones de clean-fid y calcula las estadísticas y métricas aparte. El archivo de pesos debe estar en un directorio que controles; clean-fid puede descargarlo allí. Fija las versiones de bibliotecas, la revisión de datos y la huella del extractor antes de comparar ejecuciones.
+
+El laboratorio del proyecto arranca el Python de `.venv`, por lo que crear otro entorno no cambia automáticamente su intérprete. Esta receta supone que `.venv` ya contiene PyTorch y torchvision compatibles con CUDA, NumPy, Pillow y datasets. Añade clean-fid y SciPy a un directorio aislado y ponlo en `PYTHONPATH` antes de arrancar el laboratorio. La versión `scipy==1.17.1` mantiene la interfaz de raíz que usa clean-fid 0.1.35; con SciPy 1.18.1 el argumento `disp` ya no se acepta y falla incluso para la identidad.
+
+```powershell
+New-Item -ItemType Directory -Force ./p07-evaluacion | Out-Null
+$env:P07_WORK=(Resolve-Path ./p07-evaluacion).Path
+$env:PYTHONPATH=Join-Path $env:P07_WORK "vendor"
+.\.venv\Scripts\python.exe -m pip install --no-deps --target $env:PYTHONPATH clean-fid==0.1.35 scipy==1.17.1
+$env:P07_EXTRACT="1"
+npm run lab
+```
+
+La instalación sin dependencias requiere comprobar las bibliotecas previas; no modifica `.venv`. Comprueba un controlador compatible y guarda un archivo de versiones de tu entorno si necesitas reconstruirlo. `P07_WORK` debe ser una ruta absoluta con espacio suficiente. Activa `P07_EXTRACT=1` para extraer; después, desactívala y activa `P07_ANALYZE=1` antes de reiniciar el kernel para analizar las características guardadas. Activa `P07_SHOW_RESULTS=1` para leerlas de nuevo, `P07_KID_VERIFY=1` para contrastar el KID y `P07_BENCH=1` para medir la red. Se descargan datos y pesos si no existen; respeta sus condiciones de uso. El código muestra huellas y versiones y conserva las características separadas por partición.
+
+```python run runtime=local title="Extraer train y test con Inception clean"
+import os, json, hashlib, pathlib, sys, importlib.metadata
+import numpy as np
+import torch
+
+if os.environ.get("P07_EXTRACT") == "1":
+    from datasets import load_dataset
+    from cleanfid.inception_torchscript import InceptionV3W
+    from cleanfid.resize import build_resizer
+    if not os.environ.get("P07_WORK") or not pathlib.Path(os.environ["P07_WORK"]).is_absolute():
+        raise ValueError("P07_WORK debe ser un directorio absoluto elegido para esta prueba")
+    work = pathlib.Path(os.environ["P07_WORK"])
+    if not torch.cuda.is_available():
+        raise RuntimeError("Esta extracción está configurada para CUDA")
+    work.mkdir(parents=True,exist_ok=True)
+    revision = "0b2714987fa478483af9968de7c934580d0bb9a2"
+    data = load_dataset("uoft-cs/cifar10",revision=revision,cache_dir=str(work/"cache"/"datasets"))
+    assert len(data["train"])==50000 and len(data["test"])==10000
+    resize = build_resizer("clean")
+    model = batch = None
+    try:
+        model = InceptionV3W(str(work),download=True).eval().cuda()
+        weight_path=work/"inception-2015-12-05.pt"
+        print("dataset uoft-cs/cifar10 revisión solicitada:",revision)
+        print("sha256 extractor:",hashlib.sha256(weight_path.read_bytes()).hexdigest())
+        print("versiones:",{p:importlib.metadata.version(p) for p in
+                           ("torch","torchvision","numpy","scipy","Pillow","datasets","clean-fid")})
+        with torch.inference_mode():
+            for split in ("train","test"):
+                chunks=[]
+                for start in range(0,len(data[split]),32):
+                    images=[resize(np.asarray(im.convert("RGB"))) for im in data[split][start:start+32]["img"]]
+                    batch=torch.from_numpy(np.stack(images).transpose(0,3,1,2)).cuda()
+                    chunks.append(model(batch).cpu().numpy())
+                    del batch
+                    if start % 3200 == 0:
+                        print(split,"imágenes procesadas:",min(start+32,len(data[split])),flush=True)
+                features=np.concatenate(chunks)
+                np.save(work/(split+"_features.npy"),features)
+                print(split,"características:",features.shape,
+                      "sha256:",hashlib.sha256((work/(split+"_features.npy")).read_bytes()).hexdigest())
+                del features,chunks
+    finally:
+        for name in ("model","batch"):
+            globals().pop(name,None)
+        torch.cuda.empty_cache()
+else:
+    print("Extracción omitida; establece P07_EXTRACT=1 y P07_WORK para ejecutarla.")
+```
+
+La réplica del Hub puede ordenar las imágenes de otra manera que el archivo original. Para comprobar el contenido sin exigir el mismo orden, el siguiente control compara multiconjuntos de hashes de píxeles y etiquetas por partición. Descarga el archivo oficial de CIFAR-10 desde la página del conjunto, establece su ruta absoluta en `P07_CIFAR_TAR` y activa `P07_VERIFY_CIFAR=1`. El MD5 se coteja con el publicado en el [código de torchvision](https://github.com/pytorch/vision/blob/main/torchvision/datasets/cifar.py) para detectar una descarga dañada; el control de contenido usa SHA-256.
+
+```python run runtime=local title="Comprobar la réplica frente al archivo original"
+import os,tarfile,pickle,hashlib,collections
+import numpy as np
+if os.environ.get("P07_VERIFY_CIFAR") == "1":
+    from datasets import load_dataset
+    path=os.environ["P07_CIFAR_TAR"]
+    if not os.path.isabs(path):
+        raise ValueError("P07_CIFAR_TAR debe ser una ruta absoluta")
+    with open(path,"rb") as f:
+        digest=hashlib.file_digest(f,"md5").hexdigest()
+    if digest != "c58f30108f718f92721af3b95e74349a":
+        raise ValueError("El archivo no coincide con el MD5 publicado")
+    work=os.environ["P07_WORK"]
+    data=load_dataset("uoft-cs/cifar10",revision="0b2714987fa478483af9968de7c934580d0bb9a2",
+                      cache_dir=os.path.join(work,"cache","datasets"))
+    def fingerprint(image,label):
+        return hashlib.sha256(np.asarray(image,dtype=np.uint8).tobytes()+bytes([label])).digest()
+    with tarfile.open(path,"r:gz") as tar:
+        for split,names in (("train",[f"data_batch_{i}" for i in range(1,6)]),("test",["test_batch"])):
+            original=collections.Counter()
+            for name in names:
+                item=pickle.load(tar.extractfile("cifar-10-batches-py/"+name),encoding="bytes")
+                pixels=item[b"data"].reshape(-1,3,32,32).transpose(0,2,3,1)
+                original.update(fingerprint(image,label) for image,label in zip(pixels,item[b"labels"]))
+            replica=collections.Counter(fingerprint(row["img"],row["label"]) for row in data[split])
+            print(split,"original:",sum(original.values()),"réplica:",sum(replica.values()),
+                  "multiconjunto igual:",original==replica,flush=True)
+            if original != replica:
+                raise ValueError("La partición no coincide")
+else:
+    print("Comprobación opcional omitida; configura P07_VERIFY_CIFAR y P07_CIFAR_TAR.")
+```
+
+Las estadísticas de referencia se calculan una vez para cada partición, y el archivo de resultados incluye el hash de las características. El estudio de tamaño extrae dos remuestras independientes con reemplazo del mismo conjunto de entrenamiento. Incluso en la fila de 50.000, puede repetirse una imagen y haber solapamiento entre lados: la población es el conjunto empírico finito, no dos colecciones independientes nuevas. Cada repetición utiliza semillas distintas; las cinco comparten el mismo conjunto subyacente.
+
+El cálculo de covarianzas y raíces siguientes usa float64. La raíz de una matriz simétrica se obtiene por autodescomposición y solo recorta valores propios negativos dentro de una tolerancia relativa explícita. El cálculo en CUDA ahorra tiempo en matrices grandes, pero la memoria necesaria depende de la implementación y de la carga concurrente. La comparación con clean-fid se hace sobre las mismas medias y covarianzas, no sobre un extractor o redimensionado distinto.
+
+```python run runtime=local title="Referencia, KID y estudio de tamaño"
+import os, json, pathlib, hashlib, importlib.metadata
+import numpy as np
+import torch
+
+if os.environ.get("P07_ANALYZE") == "1":
+    from cleanfid.fid import frechet_distance as clean_fid
+    if not os.environ.get("P07_WORK") or not pathlib.Path(os.environ["P07_WORK"]).is_absolute():
+        raise ValueError("P07_WORK debe ser un directorio absoluto elegido para esta prueba")
+    work=pathlib.Path(os.environ["P07_WORK"])
+    if not torch.cuda.is_available():
+        raise RuntimeError("Esta implementación de matrices grandes usa CUDA")
+    def kid_unbiased(x,y):
+        d=x.shape[1]
+        xx=(x@x.T/d+1)**3; yy=(y@y.T/d+1)**3; xy=(x@y.T/d+1)**3
+        n,m=len(x),len(y)
+        return float((xx.sum()-np.trace(xx))/(n*(n-1))+
+                     (yy.sum()-np.trace(yy))/(m*(m-1))-2*xy.mean())
+    def precision_recall(real,generated,k=3):
+        def distance(a,b):
+            d2=(a*a).sum(1)[:,None]+(b*b).sum(1)[None,:]-2*a@b.T
+            return np.sqrt(np.maximum(0,d2))
+        def radii(x):
+            d=distance(x,x)
+            np.fill_diagonal(d,np.inf)
+            return np.partition(d,k-1,axis=1)[:,k-1]
+        cross=distance(real,generated)
+        return (float((cross<=radii(real)[:,None]).any(axis=0).mean()),
+                float((cross<=radii(generated)[None,:]).any(axis=1).mean()))
+    train=np.load(work/"train_features.npy",mmap_mode="r")
+    test=np.load(work/"test_features.npy",mmap_mode="r")
+    def file_sha256(path):
+        with open(path,"rb") as f:
+            return hashlib.file_digest(f,"sha256").hexdigest()
+    train_hash=file_sha256(work/"train_features.npy")
+    test_hash=file_sha256(work/"test_features.npy")
+    weight_hash=file_sha256(work/"inception-2015-12-05.pt")
+    versions={p:importlib.metadata.version(p) for p in
+              ("torch","numpy","scipy","Pillow","datasets","clean-fid")}
+    print("SHA-256 características train:",train_hash,"test:",test_hash)
+    print("SHA-256 extractor:",weight_hash)
+    print("versiones de análisis:",versions)
+    if train.shape != (50000,2048) or test.shape != (10000,2048):
+        raise ValueError("Las particiones o la dimensión no coinciden con el protocolo")
+    device=torch.device("cuda")
+    def moments(x):
+        z=torch.as_tensor(np.asarray(x).copy(),device=device,dtype=torch.float64)
+        mean=z.mean(0)
+        centered=z-mean
+        cov=centered.T@centered/(len(z)-1)
+        return mean,cov
+    def psd_root_eigen(matrix):
+        matrix=(matrix+matrix.T)/2
+        vals,vecs=torch.linalg.eigh(matrix)
+        scale=max(1.,float(vals.abs().max()))
+        if float(vals.min()) < -1e-8*scale:
+            raise ValueError("Matriz no semidefinida positiva dentro de tolerancia")
+        return vals.clamp_min(0),vecs
+    def gpu_fid(m1,c1,m2,c2):
+        vals,vecs=psd_root_eigen(c1)
+        root=(vecs*vals.sqrt())@vecs.T
+        middle=root@c2@root
+        ev,_=psd_root_eigen(middle)
+        value=(m1-m2).square().sum()+torch.trace(c1)+torch.trace(c2)-2*ev.sqrt().sum()
+        number=float(value)
+        if number < -1e-7*max(1.,float(torch.trace(c1)+torch.trace(c2))):
+            raise ArithmeticError("FID negativo fuera de tolerancia")
+        return max(0.,number)
+    try:
+        mt,ct=moments(train)
+        mv,cv=moments(test)
+        np.savez(work/"cifar10_reference.npz",mean_train=mt.cpu().numpy(),cov_train=ct.cpu().numpy(),
+                 mean_test=mv.cpu().numpy(),cov_test=cv.cpu().numpy(),
+                 train_sha256=train_hash,test_sha256=test_hash)
+        print("referencias train y test:",work/"cifar10_reference.npz",
+              "SHA-256:",file_sha256(work/"cifar10_reference.npz"))
+        own=gpu_fid(mt,ct,mv,cv)
+        print("FID train frente a test, propio:",own)
+        ref=clean_fid(mt.cpu().numpy(),ct.cpu().numpy(),mv.cpu().numpy(),cv.cpu().numpy())
+        print("FID train frente a test, clean-fid:",ref,"diferencia absoluta:",abs(own-ref))
+        if abs(own-ref)>1e-3:
+            raise ArithmeticError("Las dos implementaciones de FID difieren")
+        rng=np.random.default_rng(390)
+        i=rng.choice(len(train),1000,replace=False)
+        j=rng.choice(len(test),1000,replace=False)
+        x,y=np.asarray(train[i],dtype=np.float64),np.asarray(test[j],dtype=np.float64)
+        kid=kid_unbiased(x,y)
+        p,r=precision_recall(x,y,k=3)
+        print("KID train/test, 1000 por lado:",kid)
+        print("precisión y exhaustividad train/test, 1000 por lado, k=3:",p,r)
+        del mt,ct,mv,cv
+        rows=[]
+        progress={"train_sha256":train_hash,"test_sha256":test_hash,
+                  "extractor_sha256":weight_hash,"rows":rows}
+        for n in (2000,10000,50000):
+            values=[]
+            row={"n":n,"values":values}
+            rows.append(row)
+            for repeat in range(5):
+                rng=np.random.default_rng(7000+n*10+repeat)
+                a=rng.integers(0,len(train),n)
+                b=rng.integers(0,len(train),n)
+                m1,c1=moments(train[a])
+                m2,c2=moments(train[b])
+                value=gpu_fid(m1,c1,m2,c2)
+                values.append(value)
+                (work/"fid_progress.json").write_text(json.dumps(progress,indent=2),encoding="utf-8")
+                print("n",n,"repetición",repeat,"FID",value,flush=True)
+                del m1,c1,m2,c2
+            row.update(mean=float(np.mean(values)),sd=float(np.std(values,ddof=1)))
+            print("resumen",json.dumps(row))
+        result={"protocol":"cifar10-train-bootstrap-clean-fid-0.1.35",
+                "train_sha256":train_hash,"test_sha256":test_hash,
+                "extractor_sha256":weight_hash,"versions":versions,
+                "dataset_revision":"0b2714987fa478483af9968de7c934580d0bb9a2",
+                "fid_train_test":own,"clean_fid":ref,"kid_1000":kid,
+                "precision_1000":p,"recall_1000":r,"rows":rows}
+        (work/"fid_results.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+        print("tabla para el interactivo:",work/"fid_results.json")
+    finally:
+        for name in ("mt","ct","mv","cv","m1","c1","m2","c2"):
+            globals().pop(name,None)
+        torch.cuda.empty_cache()
+else:
+    print("Análisis omitido; establece P07_ANALYZE=1 tras extraer ambas particiones.")
+```
+
+Una vez completado el análisis, esta lectura vuelve a mostrar la tabla guardada sin recalcular todas las raíces. Comprueba las huellas antes de usarla: la tabla no sustituye al archivo de características ni acredita por sí sola cómo se extrajeron.
+
+```python run runtime=local title="Inspeccionar la tabla guardada"
+import os,json,pathlib,hashlib
+if os.environ.get("P07_SHOW_RESULTS") == "1":
+    work=pathlib.Path(os.environ["P07_WORK"])
+    result=json.loads((work/"fid_results.json").read_text(encoding="utf-8"))
+    for filename,key in (("train_features.npy","train_sha256"),("test_features.npy","test_sha256"),
+                         ("inception-2015-12-05.pt","extractor_sha256")):
+        with (work/filename).open("rb") as f:
+            actual=hashlib.file_digest(f,"sha256").hexdigest()
+        if actual!=result[key]:
+            raise ValueError("Huella distinta: "+filename)
+    print("protocolo, revisión y versiones:",result["protocol"],result["dataset_revision"],result["versions"])
+    print("FID propio y clean-fid:",result["fid_train_test"],result["clean_fid"])
+    print("KID, precisión, exhaustividad:",result["kid_1000"],result["precision_1000"],result["recall_1000"])
+    for row in result["rows"]:
+        print("tabla",json.dumps(row))
+else:
+    print("Lectura omitida; establece P07_SHOW_RESULTS=1 después del análisis.")
+```
+
+También podemos comprobar el KID propio contra clean-fid usando exactamente los mismos puntos. Aquí `num_subsets=1` y el tamaño del subconjunto coincide con el de los dos conjuntos, de modo que el muestreo interno solo permuta los puntos.
+
+```python run runtime=local title="Contrastar el KID con clean-fid"
+import os,pathlib,numpy as np
+if os.environ.get("P07_KID_VERIFY") == "1":
+    from cleanfid.fid import kernel_distance
+    work=pathlib.Path(os.environ["P07_WORK"])
+    train=np.load(work/"train_features.npy",mmap_mode="r")
+    test=np.load(work/"test_features.npy",mmap_mode="r")
+    rng=np.random.default_rng(390)
+    x=np.asarray(train[rng.choice(len(train),1000,replace=False)],dtype=np.float64)
+    y=np.asarray(test[rng.choice(len(test),1000,replace=False)],dtype=np.float64)
+    d=x.shape[1]
+    xx=(x@x.T/d+1)**3; yy=(y@y.T/d+1)**3; xy=(x@y.T/d+1)**3
+    own=float((xx.sum()-np.trace(xx))/(len(x)*(len(x)-1))+
+              (yy.sum()-np.trace(yy))/(len(y)*(len(y)-1))-2*xy.mean())
+    np.random.seed(390)
+    reference=kernel_distance(x,y,num_subsets=1,max_subset_size=1000)
+    print("KID propio:",own,"clean-fid:",reference,"diferencia absoluta:",abs(own-reference))
+    assert abs(own-reference)<1e-10
+else:
+    print("Comparación KID omitida; establece P07_KID_VERIFY=1.")
+```
+
+La precisión y la exhaustividad de esta celda usan 1000 puntos de cada partición para que sus matrices de distancias sean manejables; describen esa muestra y ese $k$. No significan que CIFAR de entrenamiento sea un generador. Mantén los mismos tamaños y semillas cuando compares un modelo entrenado, y registra junto a cada cifra la versión y huella del extractor.
+
+En la ejecución de esta lección, el FID de entrenamiento frente a prueba es 3.235621 con el cálculo simétrico y 3.235621 con clean-fid; sus resultados completos difieren aproximadamente en $4\cdot10^{-12}$. El KID sobre la muestra de 1000 es −0.0000377344 y la precisión y exhaustividad son 0.657 y 0.725. Son observaciones de este protocolo, no la calidad de un modelo generador.
+
+| Imágenes por remuestra | Media FID | Desviación muestral | Repeticiones |
+| --- | ---: | ---: | ---: |
+| 2.000 | 25.723656 | 0.308455 | 5 |
+| 10.000 | 5.241318 | 0.041177 | 5 |
+| 50.000 | 1.059716 | 0.005271 | 5 |
+
+El FID disminuye en esta tabla cuando aumentamos el tamaño de remuestra de la misma población empírica. Las cinco repeticiones están disponibles como puntos individuales en el interactivo y en el JSON; no inferimos a partir de ellas una ley universal de decrecimiento. El valor no llega a cero porque las dos remuestras son diferentes, aunque puedan compartir o repetir imágenes.
+
+## Una U-Net que conoce el tiempo
+
+La <Concept id="p07.diffusion-unet-implementation">U-Net de difusión</Concept> recibe una imagen ruidosa y un tiempo, y devuelve una predicción con la misma forma que el ruido. El encoder reduce la resolución y aumenta canales; el decoder recupera detalle concatenando activaciones guardadas del encoder. Las conexiones no son una fuga de la imagen limpia: durante generación la entrada es el estado ruidoso disponible en ese paso.
+
+Un embedding sinusoidal transforma el escalar temporal en un vector de frecuencias. Una pequeña MLP lo proyecta y cada bloque residual lo suma a sus activaciones. GroupNorm normaliza grupos de canales dentro de cada ejemplo y no necesita estadísticas del lote; esto resulta práctico con microlotes pequeños. Las dos convoluciones del bloque aprenden una corrección a una conexión residual, que se proyecta cuando cambia el número de canales.
+
+La atención se coloca en resolución 16 × 16. Sus productos de atención escalan cuadráticamente con el número de posiciones: pasar de 16 × 16 a 32 × 32 multiplica por cuatro las posiciones y por dieciséis el número de pares por cabeza. La operación de atención total también incluye las proyecciones y depende de canales, batch y kernel; no es correcto extrapolar ese factor a todo el tiempo de ejecución.
+
+La implementación siguiente es una arquitectura explícita para CIFAR-10, no una reproducción exacta de todos los detalles de Ho y colaboradores. La comparación con su U-Net requiere fijar también los multiplicadores de canales, bloques, normalización y parametrización de salida.
+
+```python run runtime=local title="U-Net residual condicionada por tiempo"
+import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+def time_embedding(t,dim):
+    half=dim//2
+    scales=torch.exp(-math.log(10000)*torch.arange(half,device=t.device,dtype=torch.float32)/(half-1))
+    phase=t.float()[:,None]*scales[None,:]
+    return torch.cat((phase.sin(),phase.cos()),dim=1)
+
+class Residual(nn.Module):
+    def __init__(self,cin,cout,tdim):
+        super().__init__()
+        self.n1=nn.GroupNorm(32,cin)
+        self.c1=nn.Conv2d(cin,cout,3,padding=1)
+        self.time=nn.Linear(tdim,cout)
+        self.n2=nn.GroupNorm(32,cout)
+        self.c2=nn.Conv2d(cout,cout,3,padding=1)
+        self.skip=nn.Identity() if cin==cout else nn.Conv2d(cin,cout,1)
+    def forward(self,x,t):
+        h=self.c1(F.silu(self.n1(x)))
+        h=h+self.time(F.silu(t))[:,:,None,None]
+        return self.skip(x)+self.c2(F.silu(self.n2(h)))
+
+class Attention(nn.Module):
+    def __init__(self,channels,heads=4):
+        super().__init__()
+        assert channels%heads==0
+        self.heads=heads
+        self.norm=nn.GroupNorm(32,channels)
+        self.qkv=nn.Conv2d(channels,3*channels,1)
+        self.out=nn.Conv2d(channels,channels,1)
+    def forward(self,x):
+        b,c,h,w=x.shape
+        q,k,v=self.qkv(self.norm(x)).reshape(b,3,self.heads,c//self.heads,h*w).unbind(1)
+        q,k,v=(z.transpose(-1,-2) for z in (q,k,v))
+        h1=F.scaled_dot_product_attention(q,k,v).transpose(-1,-2).reshape(b,c,h,w)
+        return x+self.out(h1)
+
+class DiffusionUNet(nn.Module):
+    def __init__(self,width=224):
+        super().__init__()
+        a,b,c=width,2*width,3*width
+        self.width=width
+        self.temb=nn.Sequential(nn.Linear(width,4*width),nn.SiLU(),nn.Linear(4*width,4*width))
+        self.stem=nn.Conv2d(3,a,3,padding=1)
+        self.down0=Residual(a,a,4*width)
+        self.reduce0=nn.Conv2d(a,a,3,stride=2,padding=1)
+        self.down1=Residual(a,b,4*width)
+        self.attn_down=Attention(b)
+        self.reduce1=nn.Conv2d(b,b,3,stride=2,padding=1)
+        self.down2=Residual(b,c,4*width)
+        self.mid=Residual(c,c,4*width)
+        self.up1=Residual(c+b,b,4*width)
+        self.attn_up=Attention(b)
+        self.up0=Residual(b+a,a,4*width)
+        self.final=nn.Sequential(nn.GroupNorm(32,a),nn.SiLU(),nn.Conv2d(a,3,3,padding=1))
+    def forward(self,x,t):
+        if x.ndim!=4 or x.shape[1:]!=(3,32,32) or t.shape!=(x.shape[0],):
+            raise ValueError("Se esperan imágenes (B,3,32,32) y tiempos (B,)")
+        t=self.temb(time_embedding(t,self.width))
+        h0=self.down0(self.stem(x),t)
+        h1=self.attn_down(self.down1(self.reduce0(h0),t))
+        h2=self.mid(self.down2(self.reduce1(h1),t),t)
+        up=F.interpolate(h2,scale_factor=2,mode="nearest")
+        up=self.attn_up(self.up1(torch.cat((up,h1),dim=1),t))
+        up=F.interpolate(up,scale_factor=2,mode="nearest")
+        return self.final(self.up0(torch.cat((up,h0),dim=1),t))
+
+net=DiffusionUNet()
+n_params=sum(p.numel() for p in net.parameters())
+print("parámetros de la U-Net:",n_params)
+with torch.no_grad():
+    y=net(torch.zeros(1,3,32,32),torch.tensor([10]))
+assert y.shape==(1,3,32,32)
+print("forma entrada y salida:",tuple(y.shape))
+del net,y
+```
+
+El paso temporal entero se convierte en un vector; durante entrenamiento se usa el calendario de ruido que se fijará en la siguiente lección. La forma de salida es necesaria, pero no prueba la calidad del denoiser. Para verificar el camino completo debemos calcular la pérdida, retropropagar y actualizar los pesos.
+
+El embedding no representa una clase semántica: indica cuánto ruido se ha aplicado para que el mismo conjunto de pesos pueda responder a varios niveles. La concatenación de cada skip duplica o amplía los canales de entrada del bloque ascendente, por eso las convoluciones de esa rama deben declarar sus dimensiones explícitamente. En el bloque de atención, las consultas, claves y valores se forman para cada posición y cabeza; la función de atención de PyTorch puede evitar materializar toda la matriz según el dispositivo y el kernel elegido. La complejidad en pares sigue explicando por qué la resolución es una decisión importante, aunque el pico de memoria observado dependa de la implementación.
+
+Antes de medir rendimiento, comprueba que el gradiente llega al modelo y que el paso del optimizador termina. Mide tras una actualización de calentamiento para incluir los estados que AdamW crea perezosamente, sincroniza CUDA alrededor del tramo medido y declara microlote y precisión. El asignador puede reservar bloques reutilizables que exceden los tensores vivos. Una cifra de memoria no incluye necesariamente la memoria ocupada por otros procesos ni todas las reservas del controlador.
+
+```python run runtime=local title="Un paso de optimización y memoria CUDA"
+import os, time
+if os.environ.get("P07_BENCH") == "1":
+    if not torch.cuda.is_available():
+        raise RuntimeError("Se necesita CUDA para esta medición")
+    torch.manual_seed(271)
+    net=opt=x=target=t=None
+    try:
+        net=DiffusionUNet().cuda().train()
+        opt=torch.optim.AdamW(net.parameters(),lr=1e-4)
+        x=torch.randn(4,3,32,32,device="cuda")
+        target=torch.randn_like(x)
+        t=torch.randint(1,1001,(4,),device="cuda")
+        def step():
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                loss=F.mse_loss(net(x,t).float(),target)
+            loss.backward()
+            opt.step()
+            return float(loss.detach())
+        step()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        start=time.perf_counter()
+        for _ in range(10):
+            loss=step()
+        torch.cuda.synchronize()
+        elapsed=time.perf_counter()-start
+        print("dispositivo:",torch.cuda.get_device_name(0),"torch:",torch.__version__)
+        print("batch:",len(x),"pasos:",10,"precisión: autocast bf16, parámetros fp32")
+        print("pérdida final de prueba:",loss,"pasos por segundo:",10/elapsed)
+        print("pico asignado MiB:",torch.cuda.max_memory_allocated()/2**20,
+              "pico reservado MiB:",torch.cuda.max_memory_reserved()/2**20)
+    finally:
+        del net,opt,x,target,t
+        torch.cuda.empty_cache()
+else:
+    print("Medición omitida; establece P07_BENCH=1 para ejecutar diez pasos con CUDA.")
+```
+
+El tensor de entrada y el objetivo son ruido artificial: miden un paso de entrenamiento, no la calidad de una imagen generada. La primera actualización inicializa los estados de AdamW antes de reiniciar el contador del pico. El asignado y el reservado son métricas del asignador de PyTorch, no toda la memoria CUDA del sistema. Los tiempos dependen de la carga concurrente y de la sincronización; compara configuraciones en la misma máquina y protocolo.
+
+## Ejercicios
+
+<CodeExercise id="distancia-frechet" title="Raíz simétrica sin regularización oculta" difficulty={3} prompt="Implementa frechet_distance(mu1, s1, mu2, s2) con NumPy para medias y covarianzas simétricas semidefinidas positivas. Admite covarianzas singulares. Rechaza autovalores menores que -1e-8 veces la mayor magnitud o uno, la que sea mayor; recorta a cero solo los negativos dentro de esa tolerancia. Devuelve el FID y evita que un redondeo negativo pequeño produzca un resultado negativo." starter={String.raw`import numpy as np
+
+def frechet_distance(mu1, s1, mu2, s2):
+    pass`} solution={String.raw`import numpy as np
+
+def frechet_distance(mu1, s1, mu2, s2):
+    def eig(s):
+        s=np.asarray(s,float)
+        if s.ndim != 2 or s.shape[0] != s.shape[1] or not np.allclose(s,s.T,atol=1e-8,rtol=1e-8):
+            raise ValueError("covarianza no simétrica")
+        v,u=np.linalg.eigh((s+s.T)/2)
+        if v.min() < -1e-8*max(1.,float(np.max(np.abs(v)))):
+            raise ValueError("covarianza no positiva")
+        return np.maximum(v,0),u
+    v,u=eig(s1)
+    eig(s2)
+    root=(u*np.sqrt(v))@u.T
+    w,_=eig(root@np.asarray(s2)@root)
+    diff=np.asarray(mu1)-np.asarray(mu2)
+    value=float(diff@diff+np.trace(s1)+np.trace(s2)-2*np.sqrt(w).sum())
+    if value < -1e-7*max(1.,float(np.trace(s1)+np.trace(s2))):
+        raise ArithmeticError("distancia negativa")
+    return max(0.,value)`} tests={String.raw`import numpy as np
+
+def test_unidimensional():
+    assert np.isclose(frechet_distance([1.],[[4.]],[3.],[[9.]]),5.)
+
+def test_singular_rotada():
+    a=np.array([[1.,1.],[1.,1.]])
+    b=np.array([[2.,0.],[0.,0.]])
+    result=frechet_distance([0.,0.],a,[0.,0.],b)
+    assert np.isclose(result,4.-2.*np.sqrt(2.),atol=1e-7)
+    assert np.isclose(result,frechet_distance([0.,0.],b,[0.,0.],a),atol=1e-7)
+
+def test_covarianza_invalida():
+    try:
+        frechet_distance([0.,0.],np.diag([1.,-.01]),[0.,0.],np.eye(2))
+    except ValueError:
+        return
+    assert False, "Debe rechazar una covarianza con autovalor negativo significativo"`} />
+
+<NumericExercise id="fid-una-dimension" title="Dos gaussianas en una dimensión" difficulty={2} question="Calcula la distancia de Fréchet al cuadrado entre gaussianas de medias 0 y 1 y desviaciones estándar 1 y 2." answer={2} rtol={0.001} hints={[String.raw`En una dimensión, la raíz de cada varianza es su desviación estándar.`]} solution={String.raw`La diferencia cuadrática de medias es $1$ y la de desviaciones es $(1-2)^2=1$; la suma es $2$.`} />
+
+```python run hidden title="Comprobación de la respuesta numérica"
+print("FID unidimensional del ejercicio:",(0-1)**2+(1-2)**2)
+```
+
+<Quiz id="fid-protocolo" title="Un resultado distinto" difficulty={2} question="Dos artículos evalúan el mismo generador y obtienen FID distintos. ¿Cuál es la explicación metodológica defendible?" options={[
+  "Pueden usar diferente preprocesado, extractor, partición real o número de muestras; hay que contrastar el protocolo.",
+  "El FID determina un valor único para el generador, así que uno de los resultados es necesariamente falso.",
+  "El mismo número de muestras garantiza ausencia de sesgo y elimina cualquier diferencia."
+]} answer={0} optionNotes={[
+  "Cada elección puede alterar las características, las estadísticas o la distribución del estimador.",
+  "La cifra depende del protocolo y de las muestras, no solo del generador.",
+  "Igualar tamaños ayuda a comparar, pero no elimina el sesgo dependiente del generador ni la variación."
+]} explanation="Conserva versiones, preprocesado, particiones, semilla y tamaño junto a la cifra." />
+
+<Quiz id="atencion-resolucion" title="Dónde poner atención" difficulty={2} question="Con los demás factores fijados, ¿por qué resulta más costoso materializar los pares de atención a 32 × 32 que a 16 × 16?" options={[
+  "Porque hay cuatro veces más posiciones y dieciséis veces más pares por cabeza.",
+  "Porque el número de pares solo se duplica.",
+  "Porque GroupNorm exige estadísticas de todo el conjunto de entrenamiento."
+]} answer={0} optionNotes={[
+  "El número de pares crece con el cuadrado de las posiciones; las proyecciones tienen costes adicionales.",
+  "La cantidad de posiciones se cuadruplica y sus pares se multiplican por dieciséis.",
+  "GroupNorm utiliza grupos dentro de cada ejemplo; no requiere estadísticas globales de entrenamiento."
+]} explanation="Esta cuenta se refiere a los pares de atención, no garantiza que el tiempo total crezca en el mismo factor." />
+
+<KeyIdea>
+
+La evaluación es parte del modelo experimental: extractor, resize, partición y número de muestras definen qué significa el FID. KID y cobertura aportan perspectivas complementarias. Una U-Net condicionada por tiempo proporciona la arquitectura para la siguiente lección, pero su forma y un paso de benchmark no demuestran calidad generativa.
+
+</KeyIdea>

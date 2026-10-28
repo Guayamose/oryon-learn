@@ -1,0 +1,673 @@
+---
+lesson: p06-l02
+status: completa
+---
+
+import ShardResumeExplorer from '@/widgets/p06/l02/ShardResumeExplorer';
+
+## Preparar datos que se puedan volver a recorrer
+
+Un entrenamiento largo puede fallar después de consumir millones de lotes. Si el checkpoint restaura los pesos pero el cargador vuelve al comienzo, la pérdida puede parecer normal mientras el modelo repite ejemplos. Necesitamos una cadena verificable desde los documentos hasta cada posición de token, y un estado que identifique el siguiente lote, no solo el último que se vio en pantalla.
+
+La figura usa un flujo pequeño con posiciones consecutivas y etiquetas simbólicas como modelo explícito. La ventana visible es la próxima que se va a consumir. Cambia de ventana, guarda la posición y restáurala después de avanzar. Observa el token adicional que necesita el objetivo desplazado. Es una demostración del contrato del cargador, no una medición del corpus ni una representación del orden aleatorio del laboratorio.
+
+<Figure title="El siguiente lote después de reanudar" interactive caption="Flujo didáctico con shards y ventanas. El estado guardado identifica el siguiente punto de lectura.">
+  <ShardResumeExplorer client:visible />
+</Figure>
+
+En un <Concept id="p06.pretraining-data-pipeline">pipeline de preentrenamiento</Concept> debemos fijar la fuente, la selección de documentos, la deduplicación, la separación, el tokenizador y su versión, los delimitadores y la escritura. El resultado no es solo una carpeta binaria: es esa carpeta más un manifiesto que permite reconstruir qué contienen sus archivos. Las lecciones siguientes entrenarán sobre este flujo; por eso un error aquí se repetirá en cada paso del modelo.
+
+## Presupuesto antes de descargar
+
+Para un modelo con $N$ parámetros y un presupuesto de datos de $D$ tokens, elegir $D$ implica un compromiso entre espacio de almacenamiento, cómputo y cobertura. Una regla de escalado puede orientar el diseño, pero no sustituye a medir la pérdida en el dominio de interés: sus constantes dependen de la familia de modelos, el conjunto de datos y qué operaciones se incluyen en el presupuesto. Decide el objetivo de tokens con el modelo y el tiempo disponibles; no interpretes el nombre de una muestra externa como el número de tokens que producirá cualquier tokenizador.
+
+Por ejemplo, un objetivo de 3000000000 tokens para un modelo de 124000000 parámetros supone aproximadamente 24.19 tokens por parámetro. Es una elección de planificación, no una predicción de calidad. [Hoffmann y colaboradores](https://arxiv.org/abs/2203.15556) estudiaron más de 400 modelos entre 70 millones y más de 16000 millones de parámetros, entrenados con entre 5000 y 500000 millones de tokens, y observaron en sus condiciones una relación aproximadamente proporcional entre tamaño óptimo y datos al aumentar el cómputo. La extrapolación al modelo propio y a una GPU concreta necesita validación; además, tokens procesados no son necesariamente documentos únicos si se repite el corpus.
+
+El [trabajo de FineWeb](https://arxiv.org/abs/2406.17557), en su versión de 2024, describe FineWeb como una colección de 15 billones de tokens procedente de 96 capturas de Common Crawl y FineWeb-Edu como una colección de 1.3 billones de tokens filtrada por contenido educativo. Esos números describen el corpus y la unidad de medida del trabajo, no el tamaño que descarga este laboratorio. La [ficha de FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) documenta sus configuraciones y condiciones de uso; conserva la revisión y la selección utilizadas.
+
+Los números cambian al cambiar el tokenizador. El vocabulario de <Ref to="p06.byte-level-bpe-tokenizer">la lección anterior</Ref> tiene 512 IDs ordinarios y un ID especial, y su archivo registra la muestra con que se entrenó. No es GPT-2. En este laboratorio volvemos a entrenar el mismo algoritmo solo con documentos de la nueva partición de entrenamiento; el vocabulario resultante es otro y puede asignar IDs distintos. Un archivo anunciado como una cantidad de tokens GPT-2 no tiene necesariamente esa misma cantidad de IDs con nuestro vocabulario. Cuenta los IDs realmente escritos y registra la convención de separadores. Para evitar contaminar validación, ningún documento empleado para entrenar el tokenizador debe aparecer en ella.
+
+## Documentos únicos y particiones
+
+La deduplicación exacta calcula un hash criptográfico de los bytes de cada documento y conserva una copia por contenido. Para no convertir una colisión de hash en una igualdad lógica, una implementación que necesita certeza absoluta puede contrastar bytes cuando coinciden los hashes. Fija también la normalización: `texto.encode('utf-8')` compara bytes literales, de modo que cambiar espacios, mayúsculas o composición Unicode puede producir otro documento. Si se normaliza antes del hash, el manifiesto debe decir cómo se hizo; el resultado es otra definición de igualdad.
+
+Deduplicar antes de repartir evita que dos copias exactas acaben en particiones distintas. Una asignación reproducible puede derivarse de un hash del contenido y una semilla fija, o bien de un orden y semilla registrados. En ambos casos conserva los identificadores de los documentos reservados y comprueba que las dos listas de hashes no se cruzan. Cambiar la fuente, la regla de normalización o la semilla produce otra partición y exige otra identidad en el manifiesto.
+
+La igualdad exacta no detecta una página copiada con una frase añadida. Para investigar casi duplicados se pueden generar candidatos por similitud y agrupar documentos relacionados antes de dividir. Ningún umbral elimina automáticamente todos los solapamientos semánticos: hay falsos negativos y falsos positivos, por lo que conviene medir y comunicar la regla. FineWeb estudia deduplicación aproximada por capturas; no hay que convertir eso en una garantía de ausencia de duplicados entre todas las capturas y particiones.
+
+## Del documento al shard
+
+Un shard es un fragmento del flujo de IDs, no una partición estadística por sí mismo. Cada documento se tokeniza como texto ordinario y se añade explícitamente el ID especial de fin de documento. Ese marcador señala una frontera al modelo, pero no impide que la atención o la pérdida crucen esa frontera. Si queremos aislamiento estricto hacen falta una máscara de atención y una política de objetivos que lo hagan cumplir. Si no las hay, el modelo puede usar el contexto anterior y predecir el documento siguiente tras el marcador: debe ser una decisión consciente.
+
+En <Concept id="p06.token-shards-memmap">shards de tokens con lectura por memmap</Concept>, cada ID se almacena como entero de ancho fijo. `uint16` tiene valores de 0 a 65535. Antes de convertir, comprueba que los IDs son enteros no negativos y que el máximo cabe: convertir primero puede truncar un valor fuera de rango y guardar silenciosamente un ID distinto. El tamaño del vocabulario por sí solo no basta si sus IDs no son contiguos. Si el ID máximo excede 65535, usa un tipo más ancho y registra su orden de bytes y tamaño.
+
+Para un flujo de $n$ tokens en `uint16`, los datos ocupan $2n$ bytes sin contar cabeceras ni metadatos. Un shard final puede tener menos tokens que el tamaño objetivo; incluye su longitud real. El manifiesto debe registrar para cada archivo nombre, número de elementos, tipo, orden de bytes y huella del contenido. Comprueba que la suma de longitudes coincide con el total de IDs emitidos, incluidos los separadores. Escribir primero en un archivo temporal y publicar el nombre definitivo después de cerrar y verificar reduce el riesgo de confundir un archivo parcial con uno completo.
+
+La tokenización multiproceso puede procesar documentos en paralelo, pero la concatenación ha de respetar el orden declarado. Un proceso que emite el documento que termina primero puede cambiar el flujo entre ejecuciones; guarda el índice de entrada y reordena los resultados antes de escribir. En Windows los procesos nuevos arrancan con `spawn`: las funciones de los trabajadores deben ser importables y el punto de entrada ha de protegerse con `if __name__ == '__main__'`. Una función definida solo en una celda interactiva puede no ser importable en el hijo. Un lote de documentos por tarea reduce la sobrecarga, pero el tamaño óptimo se mide en el equipo y corpus concretos.
+
+## Memoria mapeada y reanudación
+
+`numpy.memmap` presenta un archivo como un array sin copiarlo entero a un array residente. El sistema operativo carga las páginas necesarias y puede conservarlas en caché. Leer por segunda vez puede ser mucho más rápido porque los datos ya están en memoria: una medida con caché caliente no demuestra la velocidad del disco en frío. El mapeo tampoco garantiza que todo el archivo quepa en memoria ni elimina el coste de copiar los lotes al dispositivo.
+
+Para predicción del siguiente token, una ventana de longitud $T+1$ produce $T$ entradas y $T$ objetivos desplazados una posición. El último objetivo es imprescindible: leer solo $T$ IDs deja sin objetivo al último elemento. Si la ventana cruza el límite físico de dos shards del mismo flujo, el cargador puede unir los extremos, siempre que su política permita ese cruce y lo implemente de forma verificable. Si decide no cruzar, debe explicar qué posiciones se excluyen; un límite de archivo no es automáticamente una frontera de documento.
+
+Un estado reanudable debe permitir obtener **el siguiente lote** después de restaurar. Para un orden aleatorio, una semilla inicial no basta si ya hemos consumido aleatoriedad: conserva el estado del generador, la permutación o la regla que la regenera, la época y la posición dentro de esa permutación. Registra además la identidad y el orden de los shards, longitud de ventana, tamaño de lote y cualquier política de cruce o descarte. Un checkpoint con archivos distintos debe fallar de forma explícita, no continuar con datos silenciosamente cambiados.
+
+La prueba fuerte captura el estado, guarda varios lotes futuros y los compara con los producidos por otro cargador restaurado. Incluye cambios de shard y de época, no solo un lote en el centro de un archivo. En entrenamiento distribuido, cada trabajador necesita un estado y un reparto coherentes; restaurar solo el proceso principal no garantiza reproducibilidad de todos. El experimento de esta lección debe dejar claro si implementa un único proceso de lectura o un reparto distribuido.
+
+### Medir el cuello de botella
+
+El cociente útil es tokens por segundo entregados por el cargador dividido por tokens por segundo consumidos por el entrenamiento, usando las mismas formas y condiciones. Una tasa alta de lectura no garantiza que el entrenamiento completo sea rápido: puede ocultar transferencias, conversiones o sincronizaciones. Mide por separado la construcción del lote en CPU, la copia y el paso completo, y declara si se incluye cada parte. Al medir CUDA, sincroniza antes y después del intervalo porque las operaciones se lanzan de forma asíncrona; la [documentación de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) explica esa semántica. Repite tras calentamiento y comunica el cociente observado sin convertir una medición de una GPU compartida en una promesa universal.
+
+<Warning title="Tres errores que sobreviven al entrenamiento">
+
+Un hash exacto no encuentra todas las variantes casi idénticas; un separador no crea por sí solo una máscara de atención; y restaurar pesos sin restaurar el estado del cargador no reanuda el mismo recorrido. Cada afirmación se comprueba con una prueba distinta.
+
+</Warning>
+
+## Laboratorio
+
+Ejecuta desde la raíz del proyecto. Instala `numpy`, `torch`, `regex`, `tiktoken==0.14.0` y `hypothesis==6.170.12` en el entorno local, como en la lección anterior. La primera celda descarga los 1000 primeros documentos de FineWeb-Edu `sample-10BT`, recupera de la lección p06-l01 actual el bloque titulado «Codificador y entrenador BPE incremental» y ejecuta su entrenador con los primeros 100 documentos del subconjunto de entrenamiento. Se reutiliza el algoritmo, pero se aprende un vocabulario nuevo: no se usan ni los IDs ni el archivo guardado por el experimento anterior.
+
+Las celdas escriben archivos de trabajo en `p06_data`, configurable con `P06_DATA_DIR`; la raíz del proyecto puede fijarse con `P06_PROJECT_ROOT`. Los procesos de Windows necesitan importar las funciones de sus trabajadores: por eso la primera celda crea un script autónomo en el directorio de trabajo y lo ejecuta con la protección `if __name__ == '__main__'`. Por defecto se usan cuatro procesos; `P06_WORKERS` permite ajustar el número, por ejemplo a 24 cuando el equipo y la carga lo permitan. Se necesita acceso a la API del corpus.
+
+El hash del texto decide la partición y descarta duplicados exactos antes de entrenar el vocabulario, evitando que un documento de validación participe en ese entrenamiento. El separador es el ID 512, y tanto los IDs como los separadores caben en `uint16`. Se comprueba que cada ID sea un entero ordinario dentro del rango antes de convertirlo. Los archivos de shards y vocabulario llevan el hash de su contenido en el nombre; el manifiesto se sustituye solo cuando todos están escritos. El vocabulario conserva la expresión de pretokenización y el manifiesto identifica el bloque de código de p06-l01 con SHA-256. Se conserva el orden de los documentos dentro de cada partición. La separación exacta no descarta variantes parecidas de un documento.
+
+```python run runtime=local title="Descarga, tokenización en procesos y shards"
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+project = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+data = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+data.mkdir(parents=True, exist_ok=True)
+os.environ['P06_PROJECT_ROOT'] = str(project)
+os.environ['P06_DATA_DIR'] = str(data)
+os.environ['PYTHONIOENCODING'] = 'utf-8'
+source = r'''
+"""Muestra real FineWeb-Edu y shards del tokenizador de p06-l01.
+
+Uso desde la raíz del proyecto con PYTHONPATH apuntando a las dependencias
+de p06-l01. Todos los ficheros producidos quedan en P06_DATA_DIR.
+"""
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+import numpy as np
+
+ROOT = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+DATA = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+DATA.mkdir(parents=True, exist_ok=True)
+
+def lesson_block():
+    mdx = (ROOT / 'src/content/lessons/p06/l01-tokenizador-bpe.mdx').read_text(encoding='utf-8')
+    head = '```python run runtime=local title="Codificador y entrenador BPE incremental"\n'
+    return mdx.split(head, 1)[1].split('\n```', 1)[0]
+
+def previous_lesson():
+    """Usar el código real de la lección anterior, no una copia en informes."""
+    block = lesson_block()
+    env = {'__name__': 'p06_l01', '__file__': str(DATA / 'lesson01.py')}
+    os.environ['BPE_DATA_DIR'] = str(DATA)
+    exec(compile(block, 'p06-l01.mdx', 'exec'), env)
+    return env
+
+def fetch(offset):
+    path = DATA / f'fineweb-{offset:05d}.json'
+    if not path.exists():
+        url = ('https://datasets-server.huggingface.co/rows?dataset='
+               'HuggingFaceFW%2Ffineweb-edu&config=sample-10BT&split=train'
+               f'&offset={offset}&length=100')
+        for attempt in range(8):
+            try:
+                with urllib.request.urlopen(url, timeout=90) as r:
+                    payload = r.read()
+                break
+            except urllib.error.HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 7:
+                    raise
+                time.sleep(min(60, 5 * 2**attempt))
+        path.write_bytes(payload)
+    rows = json.loads(path.read_text(encoding='utf-8'))['rows']
+    assert len(rows) == 100
+    return [r['row']['text'] for r in rows]
+
+def dedup_split(texts):
+    seen = {}
+    train, valid = [], []
+    duplicates = 0
+    for text in texts:
+        key = hashlib.sha256(text.encode('utf-8')).digest()
+        if key in seen:
+            if seen[key] != text:
+                raise RuntimeError('Colisión SHA-256 entre textos distintos')
+            duplicates += 1
+            continue
+        seen[key] = text
+        (valid if int.from_bytes(key[:8], 'big') % 10 == 0 else train).append(text)
+    return train, valid, duplicates
+
+ENCODER = None
+def worker_init(ranks, eot):
+    global ENCODER
+    env = previous_lesson()
+    ENCODER = env['make_text_encoder'](ranks, special_id=eot)
+
+def worker(text):
+    return ENCODER(text)
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+def verify_manifest(manifest):
+    actual_code = hashlib.sha256(lesson_block().encode('utf-8')).hexdigest()
+    if manifest['tokenizer_code_sha256'] != actual_code:
+        raise ValueError('El código de p06-l01 ha cambiado desde la tokenización')
+    if file_hash(DATA / manifest['vocab_file']) != manifest['vocab_sha256']:
+        raise ValueError('Vocabulario distinto del manifiesto')
+    for part in manifest['parts'].values():
+        for shard in part['shards']:
+            path = DATA / shard['file']
+            if path.stat().st_size != 2 * shard['tokens'] or file_hash(path) != shard['sha256']:
+                raise ValueError('Shard distinto del manifiesto')
+
+def validate_ids(ids, eot):
+    if any(type(t) is not int or t < 0 or t >= eot for t in ids):
+        raise ValueError('ID no entero o fuera del vocabulario ordinario')
+
+def write_shards(name, texts, ranks, eot, shard_size=100_000, workers=4):
+    paths, buffer, total, doc_count = [], [], 0, 0
+    def save(values):
+        tmp = DATA / f'{name}-{len(paths):05d}.tmp'
+        np.asarray(values, dtype='<u2').tofile(tmp)
+        digest = file_hash(tmp)
+        path = DATA / f'{name}-{len(paths):05d}-{digest}.bin'
+        tmp.replace(path)
+        paths.append({'file': path.name, 'tokens': len(values), 'sha256': digest})
+    with ProcessPoolExecutor(max_workers=workers, initializer=worker_init,
+                             initargs=(ranks, eot)) as pool:
+        for ids in pool.map(worker, texts, chunksize=10):
+            validate_ids(ids, eot)
+            buffer.extend(ids)
+            buffer.append(eot)
+            doc_count += 1
+            while len(buffer) >= shard_size:
+                save(buffer[:shard_size])
+                total += shard_size
+                del buffer[:shard_size]
+    if buffer:
+        save(buffer)
+        total += len(buffer)
+    assert sum(s['tokens'] for s in paths) == total
+    assert sum(int(np.count_nonzero(np.memmap(DATA / p['file'], dtype='<u2', mode='r') == eot))
+               for p in paths) == doc_count
+    return {'documents': doc_count, 'tokens': total, 'shards': paths}
+
+class TokenLoader:
+    def __init__(self, shard_paths, batch_size, seq_len, seed):
+        self.shard_hashes = [file_hash(path) for path in shard_paths]
+        self.maps = [np.memmap(path, dtype='<u2', mode='r') for path in shard_paths]
+        self.batch_size, self.seq_len, self.seed = batch_size, seq_len, seed
+        self.lengths = np.array([(len(a)-1)//seq_len for a in self.maps], dtype=np.int64)
+        self.ends = np.cumsum(self.lengths)
+        if not self.ends.size or self.ends[-1] == 0:
+            raise ValueError('No hay ventanas completas en los shards')
+        self.epoch, self.cursor = 0, 0
+        self._order()
+    def _order(self):
+        self.order = np.random.default_rng(np.random.SeedSequence([self.seed, self.epoch])).permutation(int(self.ends[-1]))
+    def next(self):
+        xs, ys = [], []
+        while len(xs) < self.batch_size:
+            if self.cursor == len(self.order):
+                self.epoch += 1
+                self.cursor = 0
+                self._order()
+            index = int(self.order[self.cursor]); self.cursor += 1
+            shard = int(np.searchsorted(self.ends, index, side='right'))
+            base = 0 if shard == 0 else int(self.ends[shard-1])
+            start = (index-base) * self.seq_len
+            span = self.maps[shard][start:start+self.seq_len+1].astype(np.int64)
+            xs.append(span[:-1]); ys.append(span[1:])
+        return np.stack(xs), np.stack(ys)
+    def state_dict(self):
+        return {'epoch': self.epoch, 'cursor': self.cursor, 'seed': self.seed,
+                'batch_size': self.batch_size, 'seq_len': self.seq_len,
+                'shard_lengths': [len(a) for a in self.maps], 'shard_hashes': self.shard_hashes}
+    def load_state_dict(self, state):
+        for key in ('seed', 'batch_size', 'seq_len'):
+            if state[key] != getattr(self, key):
+                raise ValueError(f'El estado no corresponde a {key}')
+        if state['shard_lengths'] != [len(a) for a in self.maps]:
+            raise ValueError('Los shards tienen tamaños distintos')
+        if state['shard_hashes'] != self.shard_hashes:
+            raise ValueError('El contenido o el orden de los shards ha cambiado')
+        self.epoch, self.cursor = state['epoch'], state['cursor']
+        if self.epoch < 0 or not 0 <= self.cursor <= int(self.ends[-1]):
+            raise ValueError('Estado inválido')
+        self._order()
+
+def main():
+    assert dedup_split(['a', 'a', 'b'])[2] == 1
+    try:
+        validate_ids([1.5], 512)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Un ID fraccionario debe rechazarse')
+    docs = [d for start in range(0, 1000, 100) for d in fetch(start)]
+    sample_hash = hashlib.sha256()
+    for doc in docs:
+        raw = doc.encode('utf-8')
+        sample_hash.update(len(raw).to_bytes(8, 'big'))
+        sample_hash.update(raw)
+    train_docs, valid_docs, dup = dedup_split(docs)
+    assert set(train_docs).isdisjoint(valid_docs)
+    env = previous_lesson()
+    ranks, merges = env['train'](train_docs[:100], vocab_size=512)
+    eot = len(ranks)
+    assert eot <= 65535
+    vocab = {'vocab_hex': {b.hex(): rank for b, rank in ranks.items()},
+             'merges': merges, 'special_literal': '<|endoftext|>', 'special_id': eot,
+             'pretokenization': env['PAT'].pattern}
+    vocab_tmp = DATA / 'vocabulario.tmp'
+    vocab_tmp.write_text(json.dumps(vocab, ensure_ascii=False, indent=2), encoding='utf-8')
+    vocab_hash = file_hash(vocab_tmp)
+    vocab_path = DATA / f'vocabulario-{vocab_hash}.json'
+    vocab_tmp.replace(vocab_path)
+    restored = json.loads(vocab_path.read_text(encoding='utf-8'))
+    assert {bytes.fromhex(k): v for k, v in restored['vocab_hex'].items()} == ranks
+    print('documentos:', len(docs), 'duplicados:', dup, 'train:', len(train_docs), 'valid:', len(valid_docs), flush=True)
+    workers = int(os.environ.get('P06_WORKERS', '4'))
+    parts = {name: write_shards(name, texts, ranks, eot, workers=workers) for name, texts in
+             [('train', train_docs), ('valid', valid_docs)]}
+    manifest = {'dataset': 'HuggingFaceFW/fineweb-edu', 'config': 'sample-10BT',
+                'offsets': [0, 1000], 'split': 'sha256-primeros-8-bytes-modulo-10',
+                'sample_sha256': sample_hash.hexdigest(), 'numpy_version': np.__version__,
+                'duplicates': dup, 'vocab_ordinary': len(ranks), 'eot_id': eot,
+                'tokenizer_training': 'primeros 100 documentos del subconjunto train',
+                'dtype': '<u2', 'vocab_file': vocab_path.name, 'vocab_sha256': vocab_hash, 'parts': parts}
+    manifest['tokenizer_code_sha256'] = hashlib.sha256(lesson_block().encode('utf-8')).hexdigest()
+    verify_manifest(manifest)
+    manifest_tmp = DATA / 'manifest.tmp'
+    manifest_tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding='utf-8')
+    manifest_tmp.replace(DATA / 'manifest.json')
+    import shutil
+    corrupt = DATA / 'corrupt-check.tmp'
+    first = parts['train']['shards'][0]
+    shutil.copyfile(DATA / first['file'], corrupt)
+    with corrupt.open('r+b') as f:
+        original = f.read(1)
+        f.seek(0)
+        f.write(bytes([original[0] ^ 1]))
+    altered = json.loads(json.dumps(manifest))
+    altered['parts']['train']['shards'][0]['file'] = corrupt.name
+    try:
+        try:
+            verify_manifest(altered)
+        except ValueError:
+            print('Corrupción detectada y IDs fraccionarios rechazados', flush=True)
+        else:
+            raise AssertionError('El manifiesto no detectó la corrupción')
+    finally:
+        corrupt.unlink()
+    altered_code = dict(manifest, tokenizer_code_sha256='0' * 64)
+    try:
+        verify_manifest(altered_code)
+    except ValueError:
+        print('Cambio en el código del tokenizador detectado', flush=True)
+    else:
+        raise AssertionError('No se detectó la discrepancia de código')
+    paths = [DATA / x['file'] for x in parts['train']['shards']]
+    a = TokenLoader(paths, 16, 128, seed=42)
+    for _ in range(10): a.next()
+    state = json.loads(json.dumps(a.state_dict()))
+    expected = [a.next() for _ in range(20)]
+    b = TokenLoader(paths, 16, 128, seed=42); b.load_state_dict(state)
+    for x, y in expected:
+        xx, yy = b.next()
+        assert np.array_equal(x, xx) and np.array_equal(y, yy)
+    print('reanudación: 20 lotes idénticos', flush=True)
+    edge = a.state_dict(); edge['cursor'] = len(a.order) - 3
+    a.load_state_dict(edge); b.load_state_dict(edge)
+    xx, yy = a.next(); x2, y2 = b.next()
+    assert a.epoch == edge['epoch'] + 1
+    assert np.array_equal(xx, x2) and np.array_equal(yy, y2)
+    print('reanudación al cruzar una época: idéntica', flush=True)
+    for name, part in parts.items():
+        used = sum((s['tokens']-1)//128*128 for s in part['shards'])
+        possible = part['tokens'] - 1
+        print(f'{name}: posiciones objetivo posibles {possible}; '
+              f'utilizadas {used}; descartadas {possible-used}', flush=True)
+    print('SHA-256 muestra:', sample_hash.hexdigest(), flush=True)
+    print('tokens train:', parts['train']['tokens'],
+          'tokens valid:', parts['valid']['tokens'],
+          'separador:', eot, flush=True)
+    print('Manifiesto:', DATA / 'manifest.json', flush=True)
+
+if __name__ == '__main__':
+    main()
+'''
+script = data / 'pipeline.py'
+script.write_text(source, encoding='utf-8')
+result = subprocess.run([sys.executable, str(script)], cwd=project,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding='utf-8')
+print(result.stdout)
+result.check_returncode()
+```
+
+El cargador construye ventanas completas de longitud 128 dentro de cada shard, descarta el resto al final de cada archivo y no forma ventanas que crucen la frontera entre shards. En cada época permuta las ventanas y regenera el orden a partir de la semilla y de la época. Guarda además la posición, las dimensiones y los hashes ordenados de los archivos; al restaurar rechaza otra configuración u otros datos. La prueba compara 20 lotes posteriores y otra restauración que atraviesa el fin de una época. Se trata de un lector en un solo proceso: no se ha implementado reparto distribuido.
+
+En la ejecución registrada, hubo 1000 documentos, ningún duplicado exacto, 898 documentos de entrenamiento y 102 de validación. Los shards contienen respectivamente 2204722 y 236708 tokens, incluidos los separadores. La huella de la muestra ordenada es `f5fa05b9ac500a660edc8f8c9719ddbedeab9667fe31cf4e1d903e8e9626add6`: se calcula concatenando la longitud de cada documento en ocho bytes big-endian y sus bytes UTF-8. La API no garantiza una revisión inmutable; conserva la descarga para repetir esa muestra. El manifiesto registra los hashes de los shards y el vocabulario; se comprueban al abrirlos y se verifica la detección de una copia corrupta. El cargador conserva esos hashes en su estado para detectar cambios al reanudar.
+
+Con ventanas de 128, el flujo de entrenamiento tiene 2204721 posiciones objetivo posibles si se concatenan sus shards; el cargador utiliza 2203904 y descarta 817, incluidas las transiciones entre archivos. En validación, utiliza 236544 de 236707 y descarta 163. Estos conteos dependen del tamaño de shard y de ventana; se imprimen en cada ejecución.
+
+Esta muestra comprueba el mecanismo, no constituye el corpus de varios miles de millones de tokens del diseño. El ejemplo mantiene documentos y el índice de deduplicación en memoria y usa una permutación de todas las ventanas, así que necesita un diseño de almacenamiento y de mezcla escalable antes de aplicarlo a esa escala. Tampoco elimina documentos casi duplicados entre particiones.
+
+La segunda celda mide tres tareas con lote de 16 y contexto 128: construir lotes en CPU a partir del memmap, copiar un lote de CPU a GPU, y entrenar un transformer provisional de dos bloques sobre un lote ya residente en GPU. El paso de entrenamiento incluye pasada hacia delante, pérdida, retropropagación y AdamW; no incluye la carga ni la transferencia de datos. La medición de copia es independiente, con memoria CPU ordinaria. Se sincroniza CUDA en los extremos y se calientan el cargador y el entrenamiento.
+
+```python run runtime=local title="Cargador frente a un entrenamiento provisional"
+source = r'''
+"""Compara el cargador con un transformador provisional, no con el GPT final."""
+import json
+import time
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+from pipeline import TokenLoader, DATA, verify_manifest
+
+class Block(nn.Module):
+    def __init__(self, d=128, heads=4):
+        super().__init__()
+        self.heads, self.d = heads, d
+        self.ln1 = nn.LayerNorm(d)
+        self.qkv = nn.Linear(d, 3*d)
+        self.proj = nn.Linear(d, d)
+        self.ln2 = nn.LayerNorm(d)
+        self.mlp = nn.Sequential(nn.Linear(d, 4*d), nn.GELU(), nn.Linear(4*d, d))
+    def forward(self, x):
+        b, t, d = x.shape
+        q, k, v = self.qkv(self.ln1(x)).chunk(3, -1)
+        shape = lambda z: z.reshape(b, t, self.heads, d//self.heads).transpose(1, 2)
+        out = F.scaled_dot_product_attention(shape(q), shape(k), shape(v), is_causal=True)
+        x = x + self.proj(out.transpose(1, 2).contiguous().view(b, t, d))
+        return x + self.mlp(self.ln2(x))
+
+class ProxyGPT(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embedding = nn.Embedding(513, 128)
+        self.position = nn.Embedding(128, 128)
+        self.blocks = nn.Sequential(Block(), Block())
+        self.final = nn.LayerNorm(128)
+        self.head = nn.Linear(128, 513, bias=False)
+    def forward(self, x):
+        return self.head(self.final(self.blocks(self.embedding(x) + self.position(torch.arange(x.shape[1], device=x.device)))))
+
+def main():
+    assert torch.cuda.is_available(), 'Se necesita CUDA para la comparación'
+    manifest = json.loads((DATA / 'manifest.json').read_text(encoding='utf-8'))
+    verify_manifest(manifest)
+    paths = [DATA / x['file'] for x in manifest['parts']['train']['shards']]
+    loader = TokenLoader(paths, batch_size=16, seq_len=128, seed=43)
+    for _ in range(20): loader.next()
+    started = time.perf_counter()
+    for _ in range(500): loader.next()
+    loader_time = time.perf_counter() - started
+    batch = loader.next()
+    x_cpu, y_cpu = (torch.from_numpy(a) for a in batch)
+    x, y = x_cpu.to('cuda'), y_cpu.to('cuda')
+    torch.cuda.synchronize()
+    copy_started = time.perf_counter()
+    for _ in range(50):
+        x_copy, y_copy = x_cpu.to('cuda'), y_cpu.to('cuda')
+    torch.cuda.synchronize()
+    copy_seconds = time.perf_counter() - copy_started
+    del x_copy, y_copy
+    torch.manual_seed(73)
+    model = ProxyGPT().to('cuda')
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    def step():
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(x)
+        loss = F.cross_entropy(logits.flatten(0, 1), y.flatten())
+        loss.backward()
+        optimizer.step()
+        return loss
+    for _ in range(10): step()
+    torch.cuda.synchronize()
+    started = time.perf_counter()
+    for _ in range(50): step()
+    torch.cuda.synchronize()
+    training_time = time.perf_counter() - started
+    batch_tokens = 16 * 128
+    loader_rate = batch_tokens*500/loader_time
+    gpu_rate = batch_tokens*50/training_time
+    result = {'gpu': torch.cuda.get_device_name(), 'batch': 16, 'context': 128,
+              'proxy_parameters': sum(p.numel() for p in model.parameters()),
+              'loader_batches': 500, 'training_steps': 50,
+              'transfer_batches': 50, 'transfer_tokens_per_second': batch_tokens*50/copy_seconds,
+              'loader_tokens_per_second': loader_rate, 'proxy_training_tokens_per_second': gpu_rate,
+              'ratio': loader_rate/gpu_rate}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    (DATA / 'benchmark.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    del optimizer, model, x, y
+    torch.cuda.empty_cache()
+
+if __name__ == '__main__':
+    main()
+'''
+script = data / 'benchmark.py'
+script.write_text(source, encoding='utf-8')
+result = subprocess.run([sys.executable, str(script)], cwd=project,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding='utf-8')
+print(result.stdout)
+result.check_returncode()
+```
+
+En una ejecución en la RTX 4060, la tasa del cargador superó diez veces la del entrenamiento provisional de 544512 parámetros. El cociente impreso depende de la carga compartida y usa un lote ya en GPU: no es una medida de extremo a extremo ni una garantía para otras ejecuciones.
+
+La siguiente celda es una comprobación **opcional y adelantada**: necesita que exista la implementación de p06-l03 y lee su bloque vigente directamente del MDX. Primero ejecuta la celda de preparación de datos de esta lección. El modelo se inicializa desde cero con los 513 IDs del manifiesto: conserva las 12 capas, 12 cabezas y dimensión 768, pero tiene 86236416 parámetros. El GPT-2 público de la lección siguiente tiene 124439808 parámetros porque su vocabulario contiene 50257 IDs. Los pesos públicos no se usan aquí.
+
+La medición construye lotes con el cargador y, por separado, ejecuta el paso de entrenamiento con un lote ya en GPU. Usa lote 1, contexto 128, tres pasos de calentamiento y diez pasos medidos con AdamW. No incluye en la tasa GPU la construcción ni la transferencia del lote, y el cociente puede variar con la carga compartida; no es una medida de extremo a extremo. La celda verifica el manifiesto, identifica la muestra y el bloque de modelo por sus hashes, y libera la memoria GPU al terminar.
+
+```python run runtime=local title="Comparación opcional con el GPT de la lección siguiente"
+"""Celda opcional: comparar el cargador con el GPT propio de p06-l03.
+
+Requiere haber ejecutado la primera celda del laboratorio de p06-l02.
+El lote ya está en GPU para medir por separado el paso de entrenamiento.
+"""
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+import torch
+import torch.nn.functional as F
+
+project = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+data = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+os.environ['P06_PROJECT_ROOT'] = str(project)
+os.environ['P06_DATA_DIR'] = str(data)
+
+def lesson_cell(filename, title):
+    path = project / 'src/content/lessons/p06' / filename
+    mdx = path.read_text(encoding='utf-8')
+    marker = f'```python run runtime=local title="{title}"\n'
+    return mdx.split(marker, 1)[1].split('\n```', 1)[0]
+
+pipeline_cell = lesson_cell('l02-datos-de-preentrenamiento.mdx',
+                            'Descarga, tokenización en procesos y shards')
+pipeline_code = pipeline_cell.split("source = r'''\n", 1)[1].split("\n'''", 1)[0]
+pipeline = {'__name__': 'pipeline_de_la_leccion'}
+exec(compile(pipeline_code, 'p06-l02.mdx', 'exec'), pipeline)
+manifest = json.loads((data / 'manifest.json').read_text(encoding='utf-8'))
+pipeline['verify_manifest'](manifest)
+assert manifest['vocab_ordinary'] == 512 and manifest['eot_id'] == 512
+
+gpt_cell = lesson_cell('l03-modelo-gpt-y-paridad.mdx', 'GPT propio y controles')
+gpt_code = gpt_cell.split('\nattention_test()\nbehavior_test()', 1)[0]
+gpt = {'__name__': 'gpt_de_la_leccion'}
+exec(compile(gpt_code, 'p06-l03.mdx', 'exec'), gpt)
+assert torch.cuda.is_available(), 'Se necesita CUDA para la comparación'
+
+files = [data / shard['file'] for shard in manifest['parts']['train']['shards']]
+loader = pipeline['TokenLoader'](files, batch_size=1, seq_len=128, seed=43)
+for _ in range(30):
+    loader.next()
+start = time.perf_counter()
+for _ in range(1000):
+    loader.next()
+loader_seconds = time.perf_counter() - start
+x_array, y_array = loader.next()
+model = optimizer = x = y = None
+try:
+    x, y = torch.from_numpy(x_array).cuda(), torch.from_numpy(y_array).cuda()
+    torch.manual_seed(73)
+    model = gpt['GPT'](vocab=513, context=1024, layers=12, heads=12, d=768).cuda().train()
+    count = sum(p.numel() for p in model.parameters())
+    assert count == gpt['count_formula'](513, 1024, 12, 768) == 86236416
+    assert gpt['count_formula'](50257, 1024, 12, 768) == 124439808
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, foreach=False)
+    def step():
+        optimizer.zero_grad(set_to_none=True)
+        logits = model(x)
+        loss = F.cross_entropy(logits.flatten(0, 1), y.flatten())
+        loss.backward()
+        optimizer.step()
+    torch.cuda.reset_peak_memory_stats()
+    for _ in range(3):
+        step()
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    for _ in range(10):
+        step()
+    torch.cuda.synchronize()
+    train_seconds = time.perf_counter() - start
+    loader_rate = 128 * 1000 / loader_seconds
+    train_rate = 128 * 10 / train_seconds
+    print('GPU:', torch.cuda.get_device_name())
+    print('12 capas, 12 cabezas, dimensión 768; lote 1, contexto usado 128')
+    print('Vocabulario propio 513: parámetros', count)
+    print('GPT-2 con vocabulario 50257: parámetros 124439808')
+    print('SHA-256 celda GPT:', hashlib.sha256(gpt_cell.encode('utf-8')).hexdigest())
+    print('SHA-256 muestra:', manifest['sample_sha256'])
+    print('Lotes cargador:', 1000, 'pasos de entrenamiento:', 10, 'calentamiento:', 3)
+    print('Cargador tokens/s:', loader_rate, 'paso GPU tokens/s:', train_rate)
+    print('Cociente cargador/paso GPU:', loader_rate / train_rate)
+    print('Memoria GPU asignada máxima en bytes:', torch.cuda.max_memory_allocated())
+finally:
+    del optimizer, model, x, y
+    torch.cuda.empty_cache()
+```
+
+En una ejecución de esta comparación, el cargador entregó más de diez veces los tokens por segundo que consumió ese paso GPU. Ese resultado corresponde a la muestra de 1000 documentos y a las condiciones anteriores; no verifica el rendimiento de un corpus de varios miles de millones de tokens.
+
+
+
+## Ejercicios
+
+<NumericExercise id="disco-uint16" title="El tamaño del flujo" difficulty={2} question="Se almacenan 3000000000 tokens en uint16 sin cabeceras. ¿Cuántos gigabytes decimales ocupan, con 1 GB = 1000000000 bytes?" answer={6} hints={["Cada token uint16 ocupa dos bytes."]} solution="3000000000 × 2 = 6000000000 bytes, es decir, 6 GB decimales." commonMistakes={{ "3": "Has contado un byte por token.", "12": "Ese tamaño corresponde a int32, con cuatro bytes por token." }} />
+
+<NumericExercise id="disco-int32" title="Cambiar de tipo" difficulty={2} question="Para los mismos 3000000000 tokens, ¿cuántos GB decimales ocupa int32 sin cabeceras?" answer={12} hints={["Cada ID ocupa cuatro bytes."]} solution="3000000000 × 4 = 12000000000 bytes, es decir, 12 GB decimales." commonMistakes={{ "6": "Ese es el tamaño con dos bytes por token.", "3": "Un entero de 32 bits ocupa cuatro bytes, no uno." }} />
+
+<Quiz id="rango-ids" title="Antes de convertir" difficulty={2} question="¿Por qué puede ser incorrecto almacenar un vocabulario cuyos IDs alcanzan 70000 en uint16?" options={["El máximo representable por uint16 es 65535, así que la conversión no conserva ese ID.", "uint16 no permite almacenar el valor cero.", "Solo se pueden guardar IDs que sean números primos.", "El problema se arregla eliminando los separadores entre documentos."]} answer={0} optionNotes={["Correcto: primero hay que validar el rango y escoger un tipo capaz de representarlo.", "Cero sí está incluido en el rango sin signo.", "La primalidad no interviene en la representación.", "Eliminar separadores no cambia el rango necesario para los IDs restantes."]} explanation="Valida el máximo y el mínimo antes de convertir, para no ocultar un desbordamiento." />
+
+<Quiz id="duplicados-validacion" title="Copias casi idénticas" difficulty={3} question="¿Qué procedimiento reduce mejor la fuga de páginas casi idénticas entre entrenamiento y validación?" options={["Asignar documentos al azar y eliminar solo hashes idénticos dentro de cada partición.", "Agrupar candidatos similares antes de repartir y enviar cada grupo completo a una sola partición, comprobando después el solapamiento residual.", "Eliminar todos los marcadores de fin de documento.", "Usar una semilla aleatoria diferente para cada partición sin inspeccionar el contenido."]} answer={1} optionNotes={["Las variantes de una página pueden quedar en lados distintos y no tener el mismo hash.", "Correcto: el agrupamiento previo reduce la fuga, aunque depende de su detector y no garantiza ausencia absoluta.", "Los marcadores no detectan similitud entre documentos.", "Una semilla no detecta copias ni variantes."]} explanation="La deduplicación exacta y el análisis de similitud resuelven problemas relacionados pero distintos." />
+
+<Quiz id="eot-mascara" title="Fronteras de documento" difficulty={2} question="Se inserta un token de fin entre dos documentos, pero no cambia la máscara causal. ¿Qué queda garantizado?" options={["La segunda página no puede atender a la primera.", "El marcador queda visible como parte del flujo; el contexto anterior puede seguir siendo accesible.", "El modelo ignora el marcador automáticamente.", "La pérdida nunca evalúa una predicción que atraviese la frontera."]} answer={1} optionNotes={["La máscara causal habitual permite mirar posiciones anteriores aunque pertenezcan a otro documento.", "Correcto: el marcador señala una frontera, pero no modifica las conexiones por sí solo.", "Es un token que el modelo puede aprender a usar, no una instrucción automática.", "Eso requiere una política explícita de máscara de pérdida o de construcción de ventanas."]} explanation="Separar semánticamente y aislar computacionalmente son decisiones distintas." />
+
+<CodeExercise id="token-loader-reanudable" title="Guardar el próximo lote" difficulty={3} prompt="Implementa TokenLoader para una lista fija de tokens. Una ventana empieza en 0, T, 2T, etc. y solo es válida si dispone de T+1 tokens. En cada época baraja sus inicios con random.Random(seed); next_batch() devuelve una pareja (x, y) de listas de longitud T y genera una nueva permutación al agotar la anterior. state_dict() y load_state_dict(state) deben restaurar también el estado aleatorio para reproducir lotes después de cambios de época. El estado devuelto no debe cambiar al avanzar el cargador." starter={`import random
+
+class TokenLoader:
+    def __init__(self, tokens, T, seed):
+        pass
+
+    def next_batch(self):
+        pass
+
+    def state_dict(self):
+        pass
+
+    def load_state_dict(self, state):
+        pass`} tests={`def test_reanudacion_y_epocas():
+    tokens = list(range(13))
+    a = TokenLoader(tokens, 3, 17)
+    a.next_batch()
+    saved = a.state_dict()
+    expected = [a.next_batch() for _ in range(12)]
+    b = TokenLoader(tokens, 3, 999)
+    b.load_state_dict(saved)
+    assert [b.next_batch() for _ in range(12)] == expected
+
+def test_desplazamiento_y_copia():
+    a = TokenLoader(list(range(10)), 3, 1)
+    state = a.state_dict()
+    x, y = a.next_batch()
+    assert len(x) == len(y) == 3
+    assert y[:-1] == x[1:]
+    assert y[-1] == x[-1] + 1
+    b = TokenLoader(list(range(10)), 3, 2)
+    b.load_state_dict(state)
+    assert b.next_batch() == (x, y)
+
+def test_sin_ventanas():
+    try:
+        TokenLoader([1, 2, 3], 3, 1)
+    except ValueError:
+        pass
+    else:
+        assert False, 'Debe rechazar flujos sin una ventana completa'`} solution={`import random
+
+class TokenLoader:
+    def __init__(self, tokens, T, seed):
+        if T <= 0:
+            raise ValueError('T debe ser positivo')
+        self.tokens = list(tokens)
+        self.T = T
+        self.starts = list(range(0, len(tokens) - T, T))
+        if not self.starts:
+            raise ValueError('No hay ventanas completas')
+        self.rng = random.Random(seed)
+        self.order = self.starts.copy()
+        self.rng.shuffle(self.order)
+        self.pos = 0
+
+    def next_batch(self):
+        if self.pos == len(self.order):
+            self.order = self.starts.copy()
+            self.rng.shuffle(self.order)
+            self.pos = 0
+        start = self.order[self.pos]
+        self.pos += 1
+        window = self.tokens[start:start + self.T + 1]
+        return window[:-1], window[1:]
+
+    def state_dict(self):
+        return {'order': self.order.copy(), 'pos': self.pos, 'rng': self.rng.getstate()}
+
+    def load_state_dict(self, state):
+        self.order = list(state['order'])
+        self.pos = state['pos']
+        self.rng.setstate(state['rng'])`} />
+
+<KeyIdea>
+
+Un flujo de tokens es reproducible cuando también lo son su selección, su formato y el estado del próximo lote. Deduplicación exacta, separadores y reanudación se verifican con pruebas independientes.
+
+</KeyIdea>

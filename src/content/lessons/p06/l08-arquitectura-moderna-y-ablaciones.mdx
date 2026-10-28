@@ -1,0 +1,396 @@
+---
+lesson: p06-l08
+status: completa
+---
+
+import RotaryExplorer from '@/widgets/p06/l08/RotaryExplorer';
+import AblationExplorer from '@/widgets/p06/l08/AblationExplorer';
+
+## Cambiar una pieza y saber qué se ha cambiado
+
+El GPT de <Ref to="p06.gpt-model-implementation">esta ruta</Ref> utiliza posiciones aprendidas, LayerNorm, una MLP con GELU y una pareja de cabezas de clave y valor por cada cabeza de consulta. Vamos a construir una alternativa con posiciones rotatorias, RMSNorm, SwiGLU, menos cabezas KV y sin sesgos. El objetivo no es suponer que el bloque nuevo gana: es preparar una comparación que pueda mostrar una mejora, ninguna diferencia o una pérdida.
+
+Antes de entrenar, mira qué hace una rotación en una pareja de coordenadas. La figura calcula el producto de dos vectores explícitos; no contiene resultados de un modelo aprendido. Mueve ambas posiciones por la misma cantidad y observa el producto, manteniendo fijos los vectores.
+
+<Figure title="Una rotación y una distancia" interactive caption="Dos vectores de consulta y clave se rotan en un plano. El producto depende del desplazamiento relativo cuando los vectores originales se mantienen fijos.">
+  <RotaryExplorer client:visible />
+</Figure>
+
+El <Concept id="p06.modern-llama-block">bloque moderno de este laboratorio</Concept> combina componentes estudiados por separado. La arquitectura [LLaMA](https://arxiv.org/abs/2302.13971) utiliza RMSNorm antes de las subcapas, RoPE y SwiGLU. La implementación pública de [Llama 3](https://github.com/meta-llama/llama3/blob/main/llama/model.py) también muestra atención de consultas agrupadas. La normalización de Q y K que añadiremos es una opción adicional: no la atribuimos a esa implementación.
+
+## Posiciones como rotaciones
+
+Sea $d_h$ par y divide cada consulta y clave en parejas de coordenadas. En la pareja $j$, RoPE aplica en la posición $m$ la matriz ortogonal
+
+$$
+\mat{R}_m^{(j)}=\begin{bmatrix}\cos(m\omega_j)&-\sin(m\omega_j)\\\sin(m\omega_j)&\cos(m\omega_j)\end{bmatrix}.
+$$
+
+Las frecuencias $\omega_j$ son fijas y pueden ser distintas entre parejas. Para vectores originales $\vb{q},\vb{k}$ de esa pareja,
+
+$$
+(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})
+=\vb{q}\T\mat{R}_m\T\mat{R}_n\vb{k}
+=\vb{q}\T\mat{R}_{n-m}\vb{k}.
+$$
+
+La última igualdad usa la composición de rotaciones. Con $\vb{q}$ y $\vb{k}$ fijos, desplazar $m$ y $n$ por la misma cantidad conserva el producto; también conserva las normas. Esto es una propiedad del término posicional, no una afirmación de que las representaciones contextuales completas dependan solo de la distancia: las entradas de las proyecciones cambian con el contexto. El trabajo original de [RoFormer](https://arxiv.org/abs/2104.09864) desarrolla la construcción.
+
+La implementación siguiente rota Q y K, no V. Utiliza índices desde cero y pares de coordenadas consecutivas. Al comparar con una biblioteca hay que comprobar también la convención de parejas: una permutación distinta puede representar la misma idea matemática, pero no admite copiar pesos sin transformar.
+
+## Normalización, compuerta y cabezas KV
+
+Para una fila $\vb{x}\in\R^d$, RMSNorm calcula
+
+$$
+\operatorname{RMSNorm}(\vb{x})=\vb{g}\odot
+\frac{\vb{x}}{\sqrt{d^{-1}\sum_i x_i^2+\eps}}.
+$$
+
+No resta la media. Si todos los elementos son iguales y distintos de cero, LayerNorm los centra y su componente normalizada se anula, mientras RMSNorm conserva una dirección constante. El escalado aprendido y $\eps>0$ importan. [Zhang y Sennrich](https://arxiv.org/abs/1910.07467) presentan RMSNorm; la comparación debe fijar qué escala y qué sesgos tienen las dos variantes.
+
+SwiGLU transforma una fila mediante
+
+$$
+\operatorname{SwiGLU}(\vb{x})=\mat{W}_{\rm out}
+\bigl(\operatorname{SiLU}(\mat{W}_{\rm gate}\vb{x})\odot(\mat{W}_{\rm up}\vb{x})\bigr).
+$$
+
+La MLP de GPT con ancho $4d$ tiene $8d^2$ pesos, sin contar sesgos. Las tres matrices de SwiGLU con ancho $h$ tienen $3dh$ pesos; igualarlos da $h=8d/3$ antes de redondear. Si además se eliminan sesgos, el ajuste exacto del número total de parámetros debe contar esos sesgos y las normalizaciones. El diseño de [Shazeer](https://arxiv.org/abs/2002.05202) compara variantes de compuertas, no garantiza que esta sustitución gane en nuestro corpus.
+
+En atención de consultas agrupadas hay $H_q$ cabezas de consulta y $H_{kv}$ cabezas de claves y valores, con $H_q$ divisible por $H_{kv}$. Cada grupo comparte una cabeza KV; las consultas siguen siendo diferentes. Para una caché de $T$ posiciones, la clave y el valor ocupan $2BTH_{kv}d_h$ elementos, antes de metadatos. Pasar de 12 cabezas KV a 4, con igual $d_h$ y tipo, conserva un tercio de los elementos y reduce dos tercios. El trabajo de [Ainslie y colaboradores](https://arxiv.org/abs/2305.13245) estudia esta familia; esa reducción de almacenamiento no determina por sí sola la velocidad ni la pérdida.
+
+También probamos una variante concreta de QK-norm: RMSNorm aprendida sobre la dimensión de cada cabeza de Q y K, seguida de la escala habitual $1/\sqrt{d_h}$. El [QKNorm original](https://arxiv.org/abs/2010.04245) usa otra normalización y escala, así que nuestros resultados no son una reproducción directa de ese método. Normalizar no garantiza que los logits estén acotados durante todo el entrenamiento, pues las escalas aprendidas y los pesos cambian.
+
+## El experimento que distinguiría los cambios
+
+Una <Concept id="p06.architecture-ablation-protocol">ablación de arquitectura</Concept> necesita una comparación explícita. La línea base conserva las piezas de GPT y cada variante cambia un componente; otra combina los cambios. Usamos los mismos documentos, longitud, número de objetivos y régimen de entrenamiento para todas. El código adapta el ancho de la MLP para acercar el número de parámetros al de la base; como los anchos son enteros, registra la diferencia residual. Este ajuste cambia también la capacidad de la MLP: por tanto la comparación de GQA con presupuesto de parámetros emparejado no aísla exclusivamente el número de cabezas.
+
+Igualar tokens y parámetros no iguala exactamente FLOPs: GQA cambia las proyecciones de K y V, y las variantes tienen operaciones distintas. Hay que registrar tiempo, memoria y un conteo de cómputo comparable, o limitar la conclusión a presupuesto de tokens y parámetros. El laboratorio imprime esos parámetros y tiempo; no presenta igualdad exacta de cómputo. Para estudiar la sensibilidad a la tasa, prueba las mismas tasas candidatas por variante con semillas de selección independientes y decide con una parte reservada de validación. Después entrena cada elección con tres semillas de evaluación y usa otra parte reservada para el resultado final. No uses la misma evaluación tanto para seleccionar la tasa como para afirmar una mejora sin señalar el sesgo.
+
+<Figure title="Explorador de ablaciones" interactive caption="Carga resultados medidos del barrido. Las curvas y los intervalos se calculan a partir de las semillas registradas, no de valores inventados.">
+  <AblationExplorer client:visible />
+</Figure>
+
+Calcula la diferencia de pérdida por semilla emparejada, $\Delta_s=\Loss_{\rm variante,s}-\Loss_{\rm base,s}$. Una media negativa favorece a la variante en esa muestra. Con tres semillas, la desviación y cualquier intervalo son muy inciertos; la ausencia de evidencia de mejora no demuestra equivalencia. Registra también qué semillas y puntos faltan. El barrido de tasas, la multiplicidad de comparaciones y las posibles interacciones impiden tratar cada diferencia aislada como una conclusión definitiva. La configuración final requiere considerar pérdida, incertidumbre y coste, no solo la mejor cifra.
+
+<Warning title="Tres comparaciones distintas">
+
+Mismo número de tokens, mismo número de parámetros y mismo cómputo son restricciones distintas. Ajustar una puede alterar otra; una sola semilla y un único learning rate no justifican atribuir un cambio a la arquitectura.
+
+</Warning>
+
+## Laboratorio: componentes y controles
+
+La primera celda implementa el bloque y ejecuta pruebas pequeñas en CPU. La segunda prepara un barrido real que reutiliza los datos verificados del piloto de p06-l04. No ejecuta el barrido salvo que se establezca `P06_L08_RUN=1`: son muchas ejecuciones de alrededor de 30 millones de parámetros y deben hacerse cuando la GPU esté disponible. Su salida se guarda en `P06_ABLATION_DIR` y puede cargarse en la figura. Los valores de este protocolo son decisiones experimentales, no mediciones ya obtenidas.
+
+```python run runtime=local title="Bloque moderno y pruebas de componentes"
+import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+torch.set_num_threads(2)
+
+def rotate(x, positions, base=10000.0):
+    # x: lote, cabezas, posiciones, canales; los canales se agrupan de dos en dos.
+    width = x.shape[-1]
+    if width % 2:
+        raise ValueError('La dimensión de cabeza debe ser par')
+    inv = base ** (-torch.arange(0, width, 2, device=x.device, dtype=torch.float32) / width)
+    angle = positions.to(device=x.device, dtype=torch.float32)[None, None, :, None] * inv
+    c, s = angle.cos().to(x.dtype), angle.sin().to(x.dtype)
+    even, odd = x[..., 0::2], x[..., 1::2]
+    return torch.stack((even*c-odd*s, even*s+odd*c), dim=-1).flatten(-2)
+
+class Attention(nn.Module):
+    def __init__(self, d, heads, kv_heads, bias, rope, qknorm):
+        super().__init__()
+        if d % heads or heads % kv_heads or (d // heads) % 2:
+            raise ValueError('Cabezas incompatibles o dimensión impar')
+        self.heads, self.kv_heads, self.width, self.rope = heads, kv_heads, d//heads, rope
+        self.q = nn.Linear(d, d, bias=bias)
+        self.k = nn.Linear(d, kv_heads*self.width, bias=bias)
+        self.v = nn.Linear(d, kv_heads*self.width, bias=bias)
+        self.out = nn.Linear(d, d, bias=bias)
+        self.qnorm = nn.RMSNorm(self.width, eps=1e-5) if qknorm else nn.Identity()
+        self.knorm = nn.RMSNorm(self.width, eps=1e-5) if qknorm else nn.Identity()
+    def forward(self, x):
+        b, t, d = x.shape
+        q = self.q(x).view(b,t,self.heads,self.width).transpose(1,2)
+        k = self.k(x).view(b,t,self.kv_heads,self.width).transpose(1,2)
+        v = self.v(x).view(b,t,self.kv_heads,self.width).transpose(1,2)
+        q, k = self.qnorm(q), self.knorm(k)
+        if self.rope:
+            pos = torch.arange(t, device=x.device)
+            q, k = rotate(q, pos), rotate(k, pos)
+        repeat = self.heads // self.kv_heads
+        k, v = k.repeat_interleave(repeat, dim=1), v.repeat_interleave(repeat, dim=1)
+        result = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=0.0)
+        return self.out(result.transpose(1,2).contiguous().view(b,t,d))
+
+class FeedForward(nn.Module):
+    def __init__(self, d, hidden, bias, swiglu):
+        super().__init__()
+        self.swiglu = swiglu
+        self.up = nn.Linear(d, hidden, bias=bias)
+        self.gate = nn.Linear(d, hidden, bias=bias) if swiglu else None
+        self.out = nn.Linear(hidden, d, bias=bias)
+    def forward(self, x):
+        h = F.silu(self.gate(x))*self.up(x) if self.swiglu else F.gelu(self.up(x), approximate='tanh')
+        return self.out(h)
+
+class Block(nn.Module):
+    def __init__(self, d, heads, hidden, cfg):
+        super().__init__()
+        norm = lambda: nn.RMSNorm(d, eps=1e-5) if cfg['rms'] else nn.LayerNorm(d, eps=1e-5, bias=cfg['bias'])
+        self.n1, self.n2 = norm(), norm()
+        self.attn = Attention(d, heads, cfg['kv_heads'], cfg['bias'], cfg['rope'], cfg['qknorm'])
+        self.mlp = FeedForward(d, hidden, cfg['bias'], cfg['swiglu'])
+    def forward(self, x):
+        x = x + self.attn(self.n1(x))
+        return x + self.mlp(self.n2(x))
+
+class StudyGPT(nn.Module):
+    def __init__(self, vocab, context, d, layers, heads, hidden, cfg):
+        super().__init__()
+        self.context, self.cfg = context, dict(cfg)
+        self.token = nn.Embedding(vocab, d)
+        self.position = None if cfg['rope'] else nn.Embedding(context, d)
+        self.blocks = nn.ModuleList([Block(d, heads, hidden, cfg) for _ in range(layers)])
+        self.norm = nn.RMSNorm(d, eps=1e-5) if cfg['rms'] else nn.LayerNorm(d, eps=1e-5, bias=cfg['bias'])
+        self.apply(self.init)
+        for block in self.blocks:
+            nn.init.normal_(block.attn.out.weight, std=0.02/math.sqrt(2*layers))
+            nn.init.normal_(block.mlp.out.weight, std=0.02/math.sqrt(2*layers))
+    @staticmethod
+    def init(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                nn.init.zeros_(module.bias)
+    def forward(self, ids):
+        b, t = ids.shape
+        if t > self.context:
+            raise ValueError('Contexto demasiado largo')
+        x = self.token(ids)
+        if self.position is not None:
+            x = x + self.position(torch.arange(t, device=ids.device))
+        for block in self.blocks:
+            x = block(x)
+        return F.linear(self.norm(x), self.token.weight)
+
+def configs(heads):
+    base = dict(rope=False, rms=False, swiglu=False, bias=True, kv_heads=heads, qknorm=False)
+    out = {'base':base}
+    for name, changes in [('rope',dict(rope=True)), ('rms',dict(rms=True)),
+                          ('swiglu',dict(swiglu=True)), ('sin_sesgos',dict(bias=False)),
+                          ('gqa',dict(kv_heads=heads//2)), ('qknorm',dict(qknorm=True)),
+                          ('moderno',dict(rope=True,rms=True,swiglu=True,bias=False,
+                                          kv_heads=heads//2,qknorm=True))]:
+        out[name] = dict(base, **changes)
+    return out
+
+def count_for(vocab, context, d, layers, heads, hidden, cfg):
+    with torch.device('meta'):
+        model = StudyGPT(vocab, context, d, layers, heads, hidden, cfg)
+    return sum(p.numel() for p in model.parameters())
+
+def matched_width(vocab, context, d, layers, heads, target, cfg):
+    a = count_for(vocab,context,d,layers,heads,1,cfg)
+    b = count_for(vocab,context,d,layers,heads,2,cfg)
+    slope = b-a
+    hidden = max(1, round(1+(target-a)/slope))
+    return hidden, count_for(vocab,context,d,layers,heads,hidden,cfg)
+
+# Pruebas con tensores pequeños, no resultados de entrenamiento.
+torch.manual_seed(8)
+q, k = torch.randn(1,2,1,8), torch.randn(1,2,1,8)
+def r(x, position): return rotate(x, torch.tensor([position]))
+assert torch.allclose((r(q,3)*r(k,7)).sum(-1), (r(q,13)*r(k,17)).sum(-1), atol=1e-6)
+assert torch.allclose(r(q,3).norm(dim=-1), q.norm(dim=-1), atol=1e-6)
+one = torch.ones(2,8)
+assert torch.allclose(nn.LayerNorm(8,elementwise_affine=False)(one), torch.zeros_like(one))
+assert torch.allclose(nn.RMSNorm(8,elementwise_affine=False)(one), one, atol=1e-5)
+q = torch.randn(1,4,5,8); k = torch.randn(1,2,5,8); v = torch.randn(1,2,5,8)
+expanded = F.scaled_dot_product_attention(q,k.repeat_interleave(2,1),v.repeat_interleave(2,1),is_causal=True)
+manual = torch.cat([F.scaled_dot_product_attention(q[:,i:i+1],k[:,i//2:i//2+1],v[:,i//2:i//2+1],is_causal=True) for i in range(4)], dim=1)
+assert torch.allclose(expanded, manual, atol=1e-6)
+ff = FeedForward(4, 6, False, True)
+sample = torch.randn(3, 4, requires_grad=True)
+explicit = ff.out(F.silu(ff.gate(sample))*ff.up(sample))
+assert torch.allclose(ff(sample), explicit, atol=1e-7)
+ff(sample).sum().backward()
+assert sample.grad is not None and torch.isfinite(sample.grad).all()
+for name, cfg in configs(4).items():
+    model = StudyGPT(31,12,32,2,4,64,cfg).eval()
+    ids = torch.randint(0,31,(2,12)); altered = ids.clone(); altered[:,6:] = (altered[:,6:]+1)%31
+    with torch.no_grad():
+        a,b = model(ids),model(altered)
+    assert a.shape == (2,12,31) and torch.allclose(a[:,:6],b[:,:6],atol=1e-6)
+    assert torch.isfinite(a).all()
+target = count_for(513,128,640,6,8,2560,configs(8)['base'])
+print('RoPE, RMSNorm, GQA y causalidad: controles superados')
+print('Parámetros de la base de estudio:', target)
+for name,cfg in configs(8).items():
+    width,count = matched_width(513,128,640,6,8,target,cfg)
+    print(name, 'ancho MLP',width,'parámetros',count,'diferencia',count-target)
+```
+
+Las pruebas de arriba comprueban identidades y formas en ejemplos pequeños; no son un resultado de ablación ni verifican calidad de texto. La línea base y las variantes de estudio son modelos nuevos, no los pesos preentrenados de GPT-2. El tamaño de la MLP se ajusta en todas las variantes al presupuesto de parámetros de la base; la tabla impresa muestra el redondeo efectivo.
+
+El explorador usa cuantiles de la distribución t de Student, redondeados a cuatro decimales, para sus intervalos bilaterales del 95 %. Esta comprobación lee los valores efectivamente incluidos en el widget y los compara con SciPy para todos sus grados de libertad admitidos; no crea datos de validación.
+
+```python run runtime=local title="Comprobar los cuantiles del explorador"
+import re
+import os
+from pathlib import Path
+import numpy as np
+from scipy.stats import t
+starting = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+root = next(p for p in (starting, *starting.parents) if (p/'src/widgets/p06/l08/AblationExplorer.tsx').is_file())
+widget = (root/'src/widgets/p06/l08/AblationExplorer.tsx').read_text(encoding='utf-8')
+match = re.search(r'const T95 = \[([^\]]+)\]', widget)
+assert match is not None
+quantiles = np.array([float(x.strip()) for x in match.group(1).split(',')])
+assert len(quantiles) == 30
+expected = t.ppf(0.975, np.arange(1,31))
+assert np.all(np.abs(quantiles-expected) < 0.000051)
+print('Cuantiles t bilaterales del 95 % comprobados:', len(quantiles))
+```
+
+La siguiente celda define el protocolo. Separa la validación de TinyStories en dos intervalos de tokens disjuntos, con un espacio de una longitud de contexto entre ellos. Los intervalos aún pueden contener fragmentos de un mismo documento o documentos similares: para una separación por documento y una evaluación más independiente habría que reconstruir sus límites y agrupar casi duplicados antes de partir. Cada lote de entrenamiento usa un generador de índices propio; para una misma semilla, las variantes reciben los mismos índices. El barrido elige una tasa por la pérdida de selección y después registra trayectorias independientes para las tres semillas de evaluación. El resultado en JSON contiene únicamente ejecuciones completadas. Si se interrumpe, no se debe presentar el archivo incompleto como una tabla completa.
+
+```python run runtime=local title="Protocolo reproducible de ablaciones"
+import hashlib, json, os, time
+from pathlib import Path
+import numpy as np
+
+def sweep():
+    if not torch.cuda.is_available():
+        raise RuntimeError('El barrido completo requiere CUDA disponible')
+    root = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+    pilot = (root/'src/content/lessons/p06/l04-bucle-y-cordura.mdx').read_text(encoding='utf-8')
+    marker = '```python run runtime=local title="Modelo, datos y bucle del piloto"\n'
+    source = pilot.split(marker,1)[1].split('\n```',1)[0].rsplit('\nprepare()',1)[0]
+    env = {'__name__':'piloto_actual'}
+    exec(compile(source,'p06-l04.mdx','exec'),env)
+    meta,enc,rev,special,GPT,arrays = env['source_data']()
+    vocab,context,d,layers,heads = special+1,128,640,6,8
+    variants = configs(heads)
+    target = count_for(vocab,context,d,layers,heads,4*d,variants['base'])
+    batch, steps, interval = 8, 1000, 250
+    rates, select_seed, eval_seeds = [0.0003,0.001], 11, [21,22,23]
+    valid = arrays['validation']; split = len(valid)//2
+    if split <= 2*context or len(valid)-split <= 2*context:
+        raise ValueError('Validación demasiado corta para las dos particiones')
+    selection, evaluation = valid[:split], valid[split+context:]
+    def fixed_batches(data):
+        generator = torch.Generator().manual_seed(92)
+        return [env['windows'](data,batch,context,generator) for _ in range(5)]
+    selection_batches, evaluation_batches = fixed_batches(selection), fixed_batches(evaluation)
+    def evaluate(model, fixed):
+        model.eval(); total = 0.0
+        with torch.no_grad():
+            for x,y in fixed:
+                total += F.cross_entropy(model(x).reshape(-1,vocab),y.reshape(-1)).item()
+        model.train()
+        return total/len(fixed)
+    def train(name,cfg,seed,lr,fixed,record):
+        torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
+        hidden,count = matched_width(vocab,context,d,layers,heads,target,cfg)
+        model = StudyGPT(vocab,context,d,layers,heads,hidden,cfg).cuda()
+        opt = torch.optim.AdamW(model.parameters(),lr=lr,weight_decay=0.0)
+        generator = torch.Generator().manual_seed(seed+1000)
+        points = []
+        torch.cuda.reset_peak_memory_stats(); torch.cuda.synchronize(); start=time.perf_counter()
+        for step in range(1,steps+1):
+            x,y = env['windows'](arrays['train'],batch,context,generator)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast('cuda',dtype=torch.bfloat16):
+                loss = F.cross_entropy(model(x).reshape(-1,vocab),y.reshape(-1))
+            if not torch.isfinite(loss): raise RuntimeError(f'Pérdida no finita: {name}, {seed}, {step}')
+            loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(),1.0); opt.step()
+            if step%interval == 0:
+                points.append({'tokens':step*batch*context,'val_loss':evaluate(model,fixed)})
+        torch.cuda.synchronize(); elapsed=time.perf_counter()-start
+        result = {'variant':name,'seed':seed,'lr':lr,'checkpoints':points,
+                  'config':{'hidden':hidden,'parameters':count,'tokens':steps*batch*context,
+                            'seconds_including_validation':elapsed,
+                            'peak_allocated_bytes':torch.cuda.max_memory_allocated(),'options':cfg}}
+        del model,opt,x,y,loss
+        torch.cuda.empty_cache()
+        return result
+    results, chosen = [], {}
+    for name,cfg in variants.items():
+        choices = [train(name,cfg,select_seed,lr,selection_batches,False) for lr in rates]
+        best = min(choices,key=lambda r:r['checkpoints'][-1]['val_loss'])
+        chosen[name] = [{'lr':r['lr'],'selection_loss':r['checkpoints'][-1]['val_loss']} for r in choices]
+        for seed in eval_seeds:
+            results.append(train(name,cfg,seed,best['lr'],evaluation_batches,True))
+    artifact = {'runs':results,'selection':chosen,'dataset_hashes':meta,
+                'protocol':{'rates':rates,'selection_seed':select_seed,'evaluation_seeds':eval_seeds,
+                            'batch':batch,'context':context,'steps':steps,'interval':interval,
+                            'tokenizer_size':vocab,'target_parameters':target}}
+    directory = Path(os.environ.get('P06_ABLATION_DIR','p06_ablation'))
+    directory.mkdir(parents=True,exist_ok=True)
+    path = directory/'ablaciones.json'
+    path.write_text(json.dumps(artifact,ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Barrido completado:',path,'ejecuciones:',len(results))
+
+if os.environ.get('P06_L08_RUN') == '1':
+    sweep()
+else:
+    print('Barrido completo pendiente: establece P06_L08_RUN=1 cuando haya GPU disponible.')
+```
+
+El tiempo registrado incluye las evaluaciones y sirve para comparar estas ejecuciones bajo su configuración, no equivale al número exacto de FLOPs. La pequeña muestra de TinyStories, el número de pasos y el conjunto finito de tasas limitan las conclusiones. El protocolo no proporciona por sí mismo un intervalo de confianza fiable con solo tres semillas ni prueba que una variante funcione mejor en el preentrenamiento largo. Hasta ejecutar y revisar el barrido no hay tabla de pérdidas ni configuración final demostrada.
+
+## Ejercicios
+
+<ProofExercise id="rope-relativa" title="Desplazar las dos posiciones" difficulty={3} statement="Para vectores q y k fijos en una pareja de coordenadas, demuestra que el producto rotado depende de n − m." setup="Las matrices R son rotaciones planas: R_mᵀ = R_−m y R_a R_b = R_(a+b)." steps={[
+  { prompt: "¿Cómo se traslada la rotación de q al otro lado del producto?", options: [String.raw`$(R_m q)\T(R_n k)=q\T R_m\T R_n k$`, String.raw`$q\T R_m R_n k$`, "La transposición no cambia el orden de matrices."], answer: 0, optionNotes: ["Correcto: la transpuesta de un producto invierte su orden.", "Falta transponer la rotación aplicada a q.", "La transpuesta de un producto invierte el orden."] },
+  { prompt: "¿Qué rotación queda al componer?", options: [String.raw`$R_{n-m}$`, String.raw`$R_{n+m}$`, String.raw`$R_m$`], answer: 0, optionNotes: ["Correcto: la inversa de R_m es R_−m.", "Esa suma omite la inversa de la primera rotación.", "La posición de la clave también interviene."] },
+  { prompt: "¿Qué permanece constante al sumar c a m y n?", options: ["El producto, si q y k originales permanecen fijos.", "Toda representación contextual de cualquier transformer.", "El valor de cada coordenada rotada por separado."], answer: 0, optionNotes: ["Correcto: n + c − (m + c) = n − m.", "Los vectores que se proyectan pueden depender del contexto.", "Las coordenadas pueden rotar aunque su producto se conserve."] }
+]} conclusion="La propiedad es del término posicional para vectores fijos; no elimina la dependencia del contexto." />
+
+<NumericExercise id="kv-cache" title="Reducir la caché KV" difficulty={2} question="Con igual dimensión de cabeza y precisión, ¿qué porcentaje de los elementos KV se elimina al pasar de 12 cabezas KV a 4?" answer={66.6666667} rtol={0.001} hints={["La caché es proporcional al número de cabezas KV."]} solution="Queda 4/12 = 1/3 de la caché; se elimina 2/3, aproximadamente 66.67 %." commonMistakes={{ "33.333": "Esa es la fracción que queda, no la que se elimina.", "8": "La pregunta pide un porcentaje, no la diferencia de cabezas." }} />
+
+<Quiz id="ruido-semillas" title="Una mejora pequeña" difficulty={3} question="Una variante reduce la pérdida media 0.005 y la desviación entre semillas es 0.01. ¿Qué conclusión está justificada?" options={["La diferencia es pequeña frente a la variación observada; conviene examinar las parejas y ampliar la evidencia antes de decidir.", "La mejora está demostrada para todos los corpus.", "La variante es necesariamente peor.", "Tres semillas garantizan que la diferencia verdadera es cero."]} answer={0} optionNotes={["Correcto: la desviación por sí sola no identifica un efecto estable ni equivale al error estándar de la diferencia emparejada.", "Una media muestral no garantiza generalización a todos los corpus.", "La dirección observada favorece a la variante, aunque sea incierta.", "Un intervalo amplio no demuestra que el efecto sea cero."]} explanation="La unidad adecuada para comparar ejecuciones emparejadas es la diferencia por semilla, no solo las desviaciones marginales." />
+
+<CodeExercise id="swiglu-parametros" title="Una MLP con compuerta" difficulty={3} prompt="Implementa swiglu(x, W_gate, W_up, W_out) con NumPy, sin sesgos. x tiene forma (..., d), las dos matrices de entrada (d, h) y la de salida (h, d). Calcula SiLU(x @ W_gate) * (x @ W_up) y después proyecta con W_out. Implementa hidden_width(d), que devuelve el entero más cercano a 8d/3; en los tests no hay empates." starter={`import numpy as np
+
+def swiglu(x, W_gate, W_up, W_out):
+    pass
+
+def hidden_width(d):
+    pass`} tests={`import numpy as np
+
+def test_valores_y_forma():
+    x = np.array([[1., 2.], [-1., 0.]])
+    g = np.array([[1., 0.], [0., 1.]])
+    u = np.array([[1., 2.], [3., 4.]])
+    o = np.array([[1., -1.], [2., 1.]])
+    z = x @ g
+    expected = ((z / (1 + np.exp(-z))) * (x @ u)) @ o
+    assert np.allclose(swiglu(x, g, u, o), expected)
+    assert swiglu(x, g, u, o).shape == x.shape
+
+def test_ancho():
+    assert hidden_width(3) == 8
+    assert hidden_width(6) == 16
+    assert hidden_width(4) == 11
+    assert hidden_width(5) == 13`} solution={`import numpy as np
+
+def swiglu(x, W_gate, W_up, W_out):
+    z = x @ W_gate
+    return ((z / (1 + np.exp(-z))) * (x @ W_up)) @ W_out
+
+def hidden_width(d):
+    return round(8 * d / 3)`} />
+
+<KeyIdea>
+
+Una arquitectura moderna es un conjunto de decisiones medibles. Las identidades de RoPE y los tests de componentes verifican implementación; una mejora de validación exige un barrido y comparaciones reales con sus costes e incertidumbre.
+
+</KeyIdea>
