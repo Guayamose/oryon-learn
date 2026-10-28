@@ -17,7 +17,7 @@ Claude produce lecciones a la vez en este mismo repositorio, desde el principio 
 - El servidor de desarrollo es compartido: `http://localhost:4321`. Antes de usarlo, comprueba que responde. Si no responde, arráncalo una sola vez en segundo plano (`npm run dev`, con la salida en `.reports/dev-codex.log`) y espera a que esté listo. Nunca lo pares.
 - Si una captura falla con «Execution context was destroyed» o `ERR_ABORTED`, es una recarga del servidor por cambios de otro agente: repítela.
 - La GPU (RTX 4060, 8 GB) y la CPU se comparten con otros procesos: los tiempos absolutos que midas varían mucho. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas y mantén modesto el uso de memoria de CUDA.
-- Hay hasta cinco sesiones de Codex y varios agentes de Claude entrenando a la vez en la misma GPU. Mientras verificas, usa la memoria justa (libera tensores, `torch.cuda.empty_cache()` al acabar un experimento) y no dejes procesos de Python vivos. Si CUDA da «out of memory» porque la GPU la están usando otros, espera uno o dos minutos y repite. Nunca recortes el contenido o el tamaño del experimento de la lección por eso: el lector tendrá la GPU para él solo.
+- Hay hasta cinco sesiones de Codex y varios agentes de Claude entrenando a la vez en la misma GPU. Mientras verificas, usa la memoria justa (libera tensores, `torch.cuda.empty_cache()` al acabar un experimento) y no dejes procesos de Python vivos. Si CUDA da «out of memory» porque la GPU la están usando otros, espera uno o dos minutos y repite. No recortes por eso el laboratorio que se entrega al lector: él tendrá la GPU para él solo.
 
 ## Listón: lo que falló en el piloto
 
@@ -36,6 +36,14 @@ La revisión independiente de tus dos primeras lecciones (p14-l01 y l02) concluy
 - Si un experimento no da el resultado esperado, el trabajo es arreglar el experimento (datos separados de entrenamiento y evaluación, compromiso real, rango adecuado, más ejecuciones) hasta que lo dé, o explicar con datos por qué no se puede. Un control sintético puede acompañar al resultado real, nunca sustituirlo.
 - Antes de poner `completa`, comprueba que cada cifra del texto y de los widgets aparece en la salida de una celda o en una fuente citada.
 - Si una lección usa datos, código o resultados de otra lección del módulo, léelos de la versión actual de esa lección (su MDX y sus celdas), nunca de ficheros sueltos en `.reports/` ni de lo que recuerdes: en p14-l06 a l08 se usaron datos de una versión antigua de p14-l05 que ya no existía, y el lector habría recibido `FileNotFoundError` y cifras que contradicen la lección anterior.
+
+**Los entrenamientos completos los hace el lector, no tú** (2026-10-28). En los proyectos, la lección entrega el laboratorio completo, a tamaño real, para que el lector lo ejecute en su GPU cuando estudie. Tú no ejecutas ese entrenamiento entero:
+
+- Verifica el laboratorio con una ejecución corta (menos pasos, menos datos o un modelo más pequeño) que demuestre que funciona de principio a fin: unos 30 minutos de GPU como máximo por lección.
+- Los datos de los interactivos salen de esa ejecución corta (y el texto dice que lo es), de un modelo explícito y comprobable o de resultados publicados citados con su fuente. Nunca de números inventados.
+- Lo que el lector debería obtener con el entrenamiento completo se indica con las cifras de los papers o implementaciones de referencia, citadas, nunca como si lo hubieras medido tú.
+- Si la lección necesita el resultado de otra (un checkpoint, un modelo entrenado), el laboratorio lo carga del paso anterior; para verificar, usa el de tu ejecución corta.
+- No marques una lección BLOQUEADA porque falte el entrenamiento completo, un benchmark grande o una revisión humana: eso es trabajo del lector. Termínala y ponla `completa`. Las que ya marcaste BLOQUEADA por ese motivo, retómalas con este criterio.
 
 Antes de poner `completa`, compárala con la lección de referencia: si no encajaría a su lado, no está terminada.
 
