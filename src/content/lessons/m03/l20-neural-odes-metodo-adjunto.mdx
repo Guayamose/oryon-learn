@@ -1,0 +1,826 @@
+---
+lesson: m03-l20
+status: completa
+---
+
+import ResNetToODE from '@/widgets/m03/l20/ResNetToODE';
+import AdjointBackwardPass from '@/widgets/m03/l20/AdjointBackwardPass';
+import DensityFlow from '@/widgets/m03/l20/DensityFlow';
+
+## Motivación: modelos que son leyes dinámicas
+
+Un bloque residual calcula $\vb{z}_{\ell+1} = \vb{z}_\ell + g(\vb{z}_\ell, \theta_\ell)$. Si escribimos el incremento como $h\,f(\vb{z}_\ell, \theta_\ell)$, con un paso $h > 0$, la red entera es
+
+$$
+\vb{z}_{\ell+1} = \vb{z}_\ell + h\,f(\vb{z}_\ell, \theta_\ell), \qquad \ell = 0, 1, \dots, L - 1,
+$$
+
+que es exactamente el método de Euler explícito aplicado a la ecuación diferencial $\vb{z}'(t) = f(\vb{z}(t), \theta(t))$ con $t_\ell = \ell h$. Esta lectura, propuesta a la vez por [Weinan E (2017)](https://doi.org/10.1007/s40304-017-0103-z) y por [Haber y Ruthotto (2017)](https://arxiv.org/abs/1705.03341), dio la vuelta al razonamiento en [Chen, Rubanova, Bettencourt y Duvenaud (2018)](https://arxiv.org/abs/1806.07366): en lugar de una pila de capas, el modelo **es** la solución de una EDO cuyo campo $f_\theta$ es una red neuronal, y cualquier integrador numérico sirve para evaluarlo. Fue uno de los mejores artículos de NeurIPS 2018 y abrió un área entera, bien resumida en la tesis de [Kidger (2022)](https://arxiv.org/abs/2202.02435).
+
+La pregunta matemática que hay detrás no tiene nada de exótico. Ya sabes, por el <Ref to="m03.picard-lindelof">teorema de Picard-Lindelöf</Ref>, que $\vb{z}' = f(\vb{z}, \theta, t)$ con $\vb{z}(t_0) = \vb{z}_0$ tiene una única solución. Lo que necesitas para entrenar es su **derivada**: ¿cuánto cambia $\vb{z}(t_1)$, o una pérdida $L$ que dependa de ella, si mueves $\vb{z}_0$ o $\theta$? Aparece en tres sitios distintos.
+
+1. **Ajustar leyes dinámicas a datos.** Un modelo de depredador y presa, uno farmacocinético o uno epidemiológico tienen unos pocos parámetros físicos y se calibran minimizando el error entre la trayectoria simulada y las observaciones (lo verás como <Ref to="m29.ode-model-calibration">calibración de modelos de EDO</Ref>). La predicción meteorológica hace lo mismo con millones de variables de estado: la asimilación <Ref to="m29.incremental-4dvar">4D-Var</Ref> es un método adjunto.
+2. **Memoria.** Retropropagar a través de $L$ pasos de un integrador obliga a guardar los $L$ estados intermedios (y las activaciones de cada evaluación del campo). Veremos que hay una alternativa cuya memoria no depende del número de pasos.
+3. **Densidades que fluyen.** Si un campo transporta una distribución, el logaritmo de la densidad de cada partícula cambia según la traza de un jacobiano, no según su determinante. Es la base de los <Ref to="m19.continuous-normalizing-flow">flujos normalizantes continuos</Ref> y de flow matching.
+
+Las tres se resuelven con las mismas herramientas del módulo: la <Ref to="m03.multivariable-chain-rule">regla de la cadena</Ref>, los <Ref to="m03.jacobian-vector-product">JVP</Ref> y <Ref to="m03.vector-jacobian-product">VJP</Ref>, los <Ref to="m03.linear-ode-system">sistemas lineales de EDOs</Ref> y la <Ref to="m03.liouville-formula">fórmula de Liouville</Ref>. Esta lección las junta, y con ella se cierra el módulo.
+
+### De la ResNet a la EDO
+
+Antes de derivar nada, mira qué ocurre al hacer crecer la profundidad con el «tiempo total» $T = Lh$ fijo. Cada bloque avanza un paso de Euler; cuantos más bloques, más cortos son los pasos y más se parecen las trayectorias por capas a las curvas integrales del campo.
+
+<Figure title="De ResNet a Neural ODE" interactive caption="En «Profundidad», cada polilínea azul es el recorrido de un punto a través de $L$ bloques residuales $\vb{z} \leftarrow \vb{z} + h f(\vb{z})$ con $h = 2/L$; las curvas grises son las curvas integrales exactas del campo de flechas. Sube $L$ y observa la gráfica: el error final cae como $1/L$, con pendiente $-1$ en escala doble logarítmica, porque Euler es de orden 1. En «Anillos», un disco y un anillo concéntricos viajan con el flujo de tres campos distintos. ¿Consigue alguno sacar el disco del anillo? Mira la lectura de vueltas y el margen lineal. Después activa la dimensión extra.">
+  <ResNetToODE client:visible />
+</Figure>
+
+Dos lecciones salen de la figura. La primera, que una ResNet profunda con bloques suaves y pequeños es, a todos los efectos, un integrador de una EDO: la profundidad pasa a ser una variable continua. La segunda, que ese límite continuo tiene restricciones que la red discreta no tenía: ningún campo del plano consigue separar el disco del anillo. Volveremos a ambas cosas con demostraciones; primero, la derivada.
+
+## La ecuación variacional
+
+Fijamos la notación para toda la lección. El estado es $\vb{z}(t) \in \R^n$, los parámetros son $\theta \in \R^p$ y
+
+$$
+\vb{z}'(t) = f(\vb{z}(t), \theta, t), \qquad \vb{z}(t_0) = \vb{z}_0, \qquad t \in [t_0, t_1].
+$$
+
+A lo largo de una solución concreta usaremos los dos jacobianos del campo:
+
+$$
+\mat{J}(t) = \pd{f}{\vb{z}}(\vb{z}(t), \theta, t) \in \R^{n\times n}, \qquad \mat{B}(t) = \pd{f}{\theta}(\vb{z}(t), \theta, t) \in \R^{n\times p}.
+$$
+
+La idea es derivar la ecuación a ambos lados. Si $\mat{P}(t) = \partial\vb{z}(t)/\partial\theta$, la regla de la cadena aplicada a $f(\vb{z}(t), \theta, t)$ da $\mat{P}' = \mat{J}\mat{P} + \mat{B}$, y como $\vb{z}(t_0) = \vb{z}_0$ no depende de $\theta$, $\mat{P}(t_0) = \mat{0}$. Con las condiciones iniciales pasa lo mismo, sin término $\mat{B}$ y con $\partial\vb{z}(t_0)/\partial\vb{z}_0 = \mat{I}$. El cálculo es formal: da por hecho que la solución es diferenciable y que se pueden intercambiar las derivadas en $t$ y en $\theta$. El teorema siguiente lo justifica.
+
+<Theorem title="Dependencia diferenciable de los datos">
+Sea $f$ continua en un abierto de $\R^n\times\R^p\times\R$ y con derivadas parciales $\partial f/\partial\vb{z}$ y $\partial f/\partial\theta$ continuas en todas sus variables. Supón que la solución $\vb{z}(t; \vb{z}_0, \theta)$ existe en $[t_0, t_1]$. Entonces es de clase $C^1$ en $(\vb{z}_0, \theta)$, y sus derivadas
+
+$$
+\mat{S}(t) = \pd{\vb{z}(t)}{\vb{z}_0} \in \R^{n\times n}, \qquad \mat{P}(t) = \pd{\vb{z}(t)}{\theta} \in \R^{n\times p}
+$$
+
+son las soluciones de la **ecuación variacional**
+
+$$
+\mat{S}' = \mat{J}(t)\,\mat{S}, \quad \mat{S}(t_0) = \mat{I}; \qquad\qquad \mat{P}' = \mat{J}(t)\,\mat{P} + \mat{B}(t), \quad \mat{P}(t_0) = \mat{0}.
+$$
+</Theorem>
+
+Las columnas de $\mat{S}$ y $\mat{P}$ son las <Concept id="m03.ode-sensitivity">sensibilidades de la EDO</Concept> (ODE sensitivities): cada una dice cómo se mueve la trayectoria entera cuando se perturba una condición inicial o un parámetro. Fíjate en que la ecuación variacional es un <Ref to="m03.linear-ode-system">sistema lineal</Ref> con coeficientes que dependen del tiempo a través de la trayectoria: hay que resolverla **junto** con $\vb{z}$, no después.
+
+<Proof>
+Basta el caso de $\vb{z}_0$: los parámetros se convierten en estado añadiendo la ecuación $\theta' = \vb{0}$, y entonces $\mat{P}$ es un bloque de la matriz $\mat{S}$ del sistema aumentado $(\vb{z}, \theta)$, cuya ecuación variacional es precisamente $\mat{P}' = \mat{J}\mat{P} + \mat{B}$ con $\mat{P}(t_0) = \mat{0}$.
+
+Toma una dirección $\vb{v}$ y $\eta$ pequeño, y sean $\vb{z}(t)$ y $\vb{w}(t)$ las soluciones con datos $\vb{z}_0$ y $\vb{z}_0 + \eta\vb{v}$. La trayectoria $\{\vb{z}(t)\}$ es compacta, así que tiene un entorno compacto $K$ en el que $\partial f/\partial\vb{z}$ está acotada por $M$ y es uniformemente continua; por la dependencia continua de las soluciones (otra consecuencia de la <Ref to="m03.gronwall-inequality">desigualdad de Grönwall</Ref>), para $\eta$ pequeño $\vb{w}(t)$ también existe en $[t_0, t_1]$ y no sale de $K$. Primero, la cota de Lipschitz: como $(\vb{w} - \vb{z})' = f(\vb{w}) - f(\vb{z})$ tiene norma como mucho $M\norm{\vb{w} - \vb{z}}$, Grönwall da
+
+$$
+\norm{\vb{w}(t) - \vb{z}(t)} \le \abs{\eta}\,\norm{\vb{v}}\,e^{M(t - t_0)}.
+$$
+
+Ahora define el resto $\vb{r}(t) = \vb{w}(t) - \vb{z}(t) - \eta\,\mat{S}(t)\vb{v}$, con $\vb{r}(t_0) = \vb{0}$. Derivando y sumando y restando $\mat{J}(\vb{w} - \vb{z})$,
+
+$$
+\vb{r}' = \underbrace{f(\vb{w}) - f(\vb{z}) - \mat{J}(t)(\vb{w} - \vb{z})}_{\vb{q}(t)} + \mat{J}(t)\,\vb{r}.
+$$
+
+Por la <Ref to="m03.mean-value-inequality">desigualdad del valor medio</Ref>, $\norm{\vb{q}(t)} \le \omega(\norm{\vb{w} - \vb{z}})\,\norm{\vb{w} - \vb{z}}$, donde $\omega(\delta) = \sup\{\norm{\partial_{\vb{z}} f(\vb{\xi}) - \partial_{\vb{z}} f(\vb{\zeta})} : \norm{\vb{\xi} - \vb{\zeta}} \le \delta\}$ tiende a 0 con $\delta$ por la continuidad uniforme. Con la cota anterior, $\norm{\vb{q}(t)} \le \eps(\eta)\abs{\eta}$ con $\eps(\eta) \to 0$. Entonces $\norm{\vb{r}}' \le M\norm{\vb{r}} + \eps(\eta)\abs{\eta}$ y Grönwall otra vez da $\norm{\vb{r}(t)} \le \eps(\eta)\abs{\eta}\,(t_1 - t_0)\,e^{M(t_1 - t_0)} = o(\eta)$, uniformemente en $t$. Eso dice que $\vb{w}(t) = \vb{z}(t) + \eta\,\mat{S}(t)\vb{v} + o(\eta)$: la derivada direccional existe y vale $\mat{S}(t)\vb{v}$, lineal en $\vb{v}$. Como $\mat{S}$ resuelve una EDO lineal cuyos coeficientes dependen continuamente de $\vb{z}_0$, también depende continuamente de $\vb{z}_0$, y la solución es $C^1$.
+</Proof>
+
+Tres ejemplos que conviene tener a mano.
+
+<Example title="Crecimiento exponencial">
+Con $z' = \theta z$, la solución es $z(t) = z_0 e^{\theta t}$. Aquí $J = \theta$ y $B = z(t)$. La ecuación de $S$ es $S' = \theta S$, $S(0) = 1$, luego $S(t) = e^{\theta t}$. La de $P$ es $P' = \theta P + z_0 e^{\theta t}$ con $P(0) = 0$, cuya solución es $P(t) = t\,z_0\,e^{\theta t}$. Derivando la fórmula cerrada respecto de $\theta$ sale lo mismo. Lo implementarás en un ejercicio de código.
+</Example>
+
+<Example title="Sistemas lineales">
+Con $\vb{z}' = \mat{A}\vb{z}$, el jacobiano es constante y $\mat{S}(t) = e^{t\mat{A}}$: la <Ref to="m03.matrix-exponential">exponencial de matriz</Ref> es la sensibilidad respecto de la condición inicial. La sensibilidad respecto de la entrada $a_{ij}$ cumple $\mat{P}' = \mat{A}\mat{P} + \mat{E}_{ij}\vb{z}(t)$, y la <Ref to="m03.duhamel-formula">fórmula de Duhamel</Ref> la resuelve: $\mat{P}(t) = \int_0^t e^{(t - s)\mat{A}}\mat{E}_{ij}e^{s\mat{A}}\vb{z}_0\,\dd s$.
+</Example>
+
+<Example title="Tiempo final y caos">
+La derivada respecto del instante final es trivial, $\partial\vb{z}(t_1)/\partial t_1 = f(\vb{z}(t_1), \theta, t_1)$, y es la que permite aprender la «profundidad» $t_1$. Más interesante es el tamaño de $\mat{S}$: como resuelve $\mat{S}' = \mat{J}\mat{S}$, Grönwall da $\norm{\mat{S}(t)} \le \exp\int_{t_0}^t\norm{\mat{J}(s)}\,\dd s$. La cota suele ser pesimista, pero en sistemas caóticos el crecimiento exponencial es real: $\norm{\mat{S}(t)}$ crece como $e^{\lambda_1 t}$, con $\lambda_1 > 0$ el mayor exponente de Lyapunov, y los gradientes respecto de condiciones iniciales lejanas dejan de ser informativos. Es el análogo continuo de los gradientes que explotan.
+</Example>
+
+La fórmula de Liouville aplicada a $\mat{S}' = \mat{J}\mat{S}$ dice además que
+
+$$
+\det\mat{S}(t) = \exp\int_{t_0}^t \tr\mat{J}(s)\,\dd s > 0.
+$$
+
+El volumen infinitesimal alrededor de la trayectoria se dilata según la traza del jacobiano, es decir, según la <Ref to="m03.divergence">divergencia</Ref> del campo. Guárdalo: es la mitad de la demostración del cambio de variables instantáneo.
+
+## Coste: hacia delante o hacia atrás
+
+Supón ahora que queremos el gradiente de una pérdida escalar $L = \ell(\vb{z}(t_1))$ respecto de los $p$ parámetros. Por la regla de la cadena,
+
+$$
+\grad_\theta L\T = \grad\ell(\vb{z}(t_1))\T\,\mat{P}(t_1).
+$$
+
+Hay dos formas de evaluar este producto, y son las mismas que en la <Ref to="m03-l08">lección de la regla de la cadena</Ref>.
+
+- **Hacia delante.** Integrar $\mat{P}$ junto con $\vb{z}$: un sistema de $n + np$ ecuaciones. Cada columna de $\mat{P}$, o cada combinación $\mat{P}\vb{v}$, es un JVP que se propaga con el tiempo: $(\mat{P}\vb{v})' = \mat{J}(\mat{P}\vb{v}) + \mat{B}\vb{v}$. El coste crece linealmente con el número de **entradas** $p$, y no hay que guardar nada.
+- **Hacia atrás.** Propagar el covector $\grad\ell(\vb{z}(t_1))\T$ desde el final hacia el principio, como un VJP. El coste ya no depende de $p$ sino del número de **salidas** escalares (una, para una pérdida), al precio de recorrer el tiempo al revés.
+
+Con $p$ del orden de millones, como en una red, la primera opción es impracticable. La segunda es el método adjunto.
+
+| Método | Qué integra | Escalares a la vez | Memoria | Exactitud |
+|---|---|---|---|---|
+| Diferencias finitas | $2p$ soluciones de $\vb{z}$ | $n$ | $\bigO(n)$ | $\approx\eps_{\text{máq}}^{2/3}$ con diferencias centradas, depende del paso |
+| Sensibilidades hacia delante | $(\vb{z}, \mat{P})$ | $n(1 + p)$ | $\bigO(np)$ | gradiente exacto del integrador |
+| Backprop por el integrador | $\vb{z}$, y después la cadena de VJP | $n$ | $\bigO(Nn)$ con $N$ pasos | gradiente exacto del integrador |
+| Método adjunto | $\vb{z}$, y después $(\vb{z}, \vb{a}, \vb{g})$ hacia atrás | $2n + p$ | $\bigO(n + p)$ | gradiente de la EDO, discretizado |
+
+La última columna esconde la sutileza más importante de la lección; la examinaremos con calma.
+
+## El método adjunto
+
+La pregunta que se hace el modo inverso es: ¿cuánto cambiaría $L$ si perturbase el estado en un instante intermedio $t$? Como el futuro depende del estado en $t$ a través del flujo, esa sensibilidad es una función del tiempo.
+
+<Definition title="Estado adjunto">
+Para $L = \ell(\vb{z}(t_1))$, el **estado adjunto** es $\vb{a}(t) = \grad_{\vb{z}(t)} L \in \R^n$: el gradiente de la pérdida respecto del estado en el instante $t$, dejando que la dinámica lleve ese estado hasta $t_1$. En particular $\vb{a}(t_1) = \grad\ell(\vb{z}(t_1))$ y $\vb{a}(t_0) = \grad_{\vb{z}_0} L$.
+</Definition>
+
+<Theorem title="Método adjunto">
+Con las hipótesis del teorema de dependencia diferenciable y $\ell$ de clase $C^1$, el estado adjunto es la solución de la **ecuación adjunta**
+
+$$
+\vb{a}'(t) = -\mat{J}(t)\T\vb{a}(t), \qquad \vb{a}(t_1) = \grad\ell(\vb{z}(t_1)),
+$$
+
+y los gradientes de $L$ son
+
+$$
+\grad_{\vb{z}_0} L = \vb{a}(t_0), \qquad \grad_\theta L = \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\dd t.
+$$
+</Theorem>
+
+Este es el <Concept id="m03.adjoint-method">método adjunto</Concept> (adjoint method). La ecuación adjunta es lineal, como la variacional, pero con la traspuesta y el signo cambiado, y se integra **hacia atrás**, desde la condición final en $t_1$.
+
+<Proof>
+Sea $\vb{a}$ la solución de la ecuación adjunta (existe y es única: es lineal con coeficientes continuos). La clave es que el producto de un adjunto por una sensibilidad cambia de forma muy simple. Con la ecuación variacional,
+
+$$
+\frac{d}{dt}\big(\vb{a}\T\mat{P}\big) = \vb{a}'^{\mathsf{T}}\mat{P} + \vb{a}\T\mat{P}' = -\vb{a}\T\mat{J}\mat{P} + \vb{a}\T(\mat{J}\mat{P} + \mat{B}) = \vb{a}\T\mat{B},
+$$
+
+y del mismo modo $\frac{d}{dt}(\vb{a}\T\mat{S}) = -\vb{a}\T\mat{J}\mat{S} + \vb{a}\T\mat{J}\mat{S} = \vb{0}\T$. Integrando entre $t_0$ y $t_1$ con $\mat{P}(t_0) = \mat{0}$ y $\mat{S}(t_0) = \mat{I}$:
+
+$$
+\grad_\theta L\T = \vb{a}(t_1)\T\mat{P}(t_1) = \int_{t_0}^{t_1}\vb{a}\T\mat{B}\,\dd t, \qquad \grad_{\vb{z}_0} L\T = \vb{a}(t_1)\T\mat{S}(t_1) = \vb{a}(t_0)\T.
+$$
+
+Repitiendo el argumento con $t$ en lugar de $t_0$ como instante inicial (la sensibilidad de $\vb{z}(t_1)$ respecto de $\vb{z}(t)$ también resuelve la ecuación variacional), se obtiene $\vb{a}(t) = \grad_{\vb{z}(t)} L$ para todo $t$: la solución de la ecuación adjunta es el estado adjunto de la definición.
+</Proof>
+
+La demostración enseña la estructura: el adjunto está diseñado para que $\vb{a}\T\mat{S}$ sea **constante**. Lo que el modo directo calcula llevando $\mat{S}$ hacia delante, el inverso lo calcula llevando $\vb{a}$ hacia atrás, y se encuentran en el producto. Hay otras dos derivaciones que conviene conocer: la del lagrangiano, que harás en un ejercicio guiado y que es la que se generaliza al <Ref to="m22.pontryagin-maximum-principle">principio del máximo de Pontryagin</Ref>, y la del límite de una cadena de VJP, que conecta con la retropropagación.
+
+### Como límite de VJP
+
+Discretiza la EDO con Euler, $\vb{z}_{k+1} = \vb{z}_k + h f(\vb{z}_k, \theta)$, y retropropaga a mano. Llama $\bar{\vb{a}}_k = \grad_{\vb{z}_k} L$, $\mat{J}_k = \partial f/\partial\vb{z}(\vb{z}_k)$ y $\mat{B}_k = \partial f/\partial\theta(\vb{z}_k)$.
+
+<Derivation steps={[
+  { tex: String.raw`\bar{\vb{a}}_k = (\mat{I} + h\mat{J}_k)\T\,\bar{\vb{a}}_{k+1}`, note: "VJP de un paso: el jacobiano de un bloque residual, ∂z_{k+1}/∂z_k, es la identidad más h veces el del campo." },
+  { tex: String.raw`\frac{\bar{\vb{a}}_{k+1} - \bar{\vb{a}}_k}{h} = -\mat{J}_k\T\,\bar{\vb{a}}_{k+1}`, note: "Reordenando: un cociente incremental del adjunto." },
+  { tex: String.raw`\vb{a}'(t) = -\mat{J}(t)\T\vb{a}(t)`, note: "Con h → 0 y t_k → t: la ecuación adjunta continua." },
+  { tex: String.raw`\grad_\theta L = \sum_{k=0}^{N-1} h\,\mat{B}_k\T\,\bar{\vb{a}}_{k+1}`, note: "El mismo θ aparece en todos los pasos: cada uno aporta el VJP de su dependencia directa en θ, que es h B_k, y las contribuciones se suman, como con pesos compartidos." },
+  { tex: String.raw`\longrightarrow\ \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\dd t`, note: "Una suma de Riemann: la fórmula del gradiente del teorema." }
+]} />
+
+Si cada bloque tuviera sus propios parámetros $\theta_k$, como en una ResNet, el gradiente respecto de $\theta_k$ sería el término $h\,\mat{B}_k\T\bar{\vb{a}}_{k+1}$ de la suma: el integrando del método adjunto es literalmente la contribución de cada «capa». El método adjunto es, en este sentido, la versión continua del <Ref to="m09.reverse-mode-ad">modo inverso de la diferenciación automática</Ref>.
+
+### El sistema aumentado y la memoria constante
+
+Falta una pieza: $\mat{J}(t)$ y $\mat{B}(t)$ se evalúan en $\vb{z}(t)$, y el adjunto se integra de $t_1$ a $t_0$. Si no se ha guardado la trayectoria, hay que **reconstruirla** integrando la propia EDO hacia atrás desde $\vb{z}(t_1)$. Las tres cosas se integran juntas, en el sistema aumentado
+
+$$
+\frac{d}{dt}\begin{bmatrix}\vb{z} \\ \vb{a} \\ \vb{g}\end{bmatrix} = \begin{bmatrix} f(\vb{z}, \theta, t) \\ -\mat{J}\T\vb{a} \\ -\mat{B}\T\vb{a}\end{bmatrix}, \qquad \begin{bmatrix}\vb{z} \\ \vb{a} \\ \vb{g}\end{bmatrix}(t_1) = \begin{bmatrix}\vb{z}(t_1) \\ \grad\ell(\vb{z}(t_1)) \\ \vb{0}\end{bmatrix},
+$$
+
+donde $\vb{g}(t) = \int_t^{t_1}\mat{B}\T\vb{a}\,\dd s$ acumula el gradiente, de modo que $\vb{g}(t_0) = \grad_\theta L$. Tres observaciones lo convierten en un algoritmo práctico:
+
+- **No hacen falta jacobianos.** Lo que aparece son los productos $\vb{a}\T\mat{J}$ y $\vb{a}\T\mat{B}$, y los dos salen de **un solo VJP** de la función $(\vb{z}, \theta) \mapsto f(\vb{z}, \theta, t)$ con el covector $\vb{a}$. Con autograd, cada evaluación del lado derecho cuesta un pequeño múltiplo de evaluar $f$.
+- **La memoria no depende del número de pasos.** El pase hacia delante solo entrega $\vb{z}(t_1)$, y el hacia atrás solo necesita el estado actual del sistema aumentado: $2n + p$ números. Retropropagar a través del integrador guarda, en cambio, todos los estados y las activaciones internas de cada evaluación de $f$ (lo cuantificarás en la GPU más abajo, con la <Ref to="m00.memory-profiling">medición de memoria</Ref> de PyTorch).
+- **Pérdidas en varios instantes.** Si $L = \sum_i \ell_i(\vb{z}(t_i))$, el adjunto salta en cada observación: al pasar por $t_i$ hacia atrás se suma $\grad\ell_i(\vb{z}(t_i))$. Con un coste corriente $\int r(\vb{z})\,\dd t$, la ecuación adjunta gana un término fuente, $\vb{a}' = -\mat{J}\T\vb{a} - \grad r$.
+
+<Figure title="El pase hacia atrás del adjunto" interactive caption="Modelo $\vb{z}' = \mat{A}(\theta)(\vb{z} - \vb{c})$ con $\mat{A} = \begin{bmatrix} -k & -\theta \\ \theta & -k\end{bmatrix}$: una espiral que cae hacia $\vb{c}$. La pérdida es $L = \tfrac12\norm{\vb{z}(T) - \vb{z}^*}^2$. Reproduce: en la primera mitad, RK4 avanza y la barra azul cuenta los estados que guardaría backprop; en la segunda, el sistema aumentado viaja hacia atrás, reconstruye $\vb{z}$ (discontinua), lleva el adjunto $\vb{a}(t)$ (flecha) y acumula el gradiente $\vb{g}(t)$, que termina en el valor del backprop. Ahora sube la contracción $k$: hacia delante la espiral se aplasta contra $\vb{c}$, hacia atrás todo error se amplifica por $e^{kT}$. ¿Con qué $k$ se rompe la reconstrucción en float32? ¿Y en float64?">
+  <AdjointBackwardPass client:visible />
+</Figure>
+
+Con $k = 1$, el adjunto reproduce el gradiente del backprop con unas cinco cifras: la diferencia es el error de discretización de RK4, del que hablamos enseguida. Con $k = 5$ en float32, el error relativo ya es del 11 %. Desde $k \approx 6$, $\vb{z}(T) - \vb{c}$ mide unos $1.8\,e^{-18} \approx 3\cdot 10^{-8}$, del orden del espaciado de float32 cerca de $\vb{c}$, y cada incremento del paso hacia atrás, $h\,\mat{A}(\vb{z} - \vb{c})$, queda por debajo de esa resolución y se pierde al sumarlo: la reconstrucción no se mueve de las inmediaciones de $\vb{c}$, la información sobre $\vb{z}(0)$ ha desaparecido y el gradiente no significa nada. En float64 el umbral está mucho más lejos, porque $e^{kT}$ tiene que compensar $10^{-16}$ en lugar de $10^{-7}$; antes de llegar a él ya asoma el error de truncamiento de RK4, amplificado del mismo modo (un 0.7 % con $k = 10$), y con $k = 12$, donde $e^{kT} \approx 4\cdot 10^{15}$, el error vuelve a ser del 11 %.
+
+## Optimizar y discretizar no conmutan
+
+En la práctica nadie integra exactamente. Hay dos caminos para obtener un gradiente, y no dan lo mismo:
+
+- **Discretizar y después optimizar.** Se fija el integrador (método, pasos) y se deriva exactamente el programa resultante: es retropropagar a través del integrador, o equivalentemente usar su **adjunto discreto**. El resultado es el gradiente exacto de la función que el optimizador está minimizando de verdad.
+- **Optimizar y después discretizar.** Se deriva el adjunto continuo y luego se integra con algún método. El resultado aproxima el gradiente de la EDO exacta, que no es la función que se evalúa.
+
+Con Euler la diferencia se ve a simple vista. El adjunto discreto es $\bar{\vb{a}}_k = \bar{\vb{a}}_{k+1} + h\,\mat{J}(\vb{z}_k)\T\bar{\vb{a}}_{k+1}$. Euler aplicado a la ecuación adjunta desde $t_{k+1}$ hacia atrás da, en cambio, $\vb{a}_k = \vb{a}_{k+1} + h\,\mat{J}(\tilde{\vb{z}}_{k+1})\T\vb{a}_{k+1}$: el jacobiano se evalúa en el otro extremo del paso, y además en un estado $\tilde{\vb{z}}_{k+1}$ reconstruido, no en el guardado. Las dos recurrencias difieren en $\bigO(h^2)$ por paso y $\bigO(h)$ en total. Ambas convergen al gradiente verdadero de la EDO, pero solo la primera es la derivada de la pérdida que calcula tu código.
+
+¿Importa? Sí, en tres situaciones. Un *gradient check* con diferencias finitas contra el adjunto continuo falla aunque todo esté bien programado. Los optimizadores que combinan gradientes y valores de la función (búsquedas lineales, L-BFGS) pueden encontrar direcciones que no son de descenso para la función real. Y con integradores adaptativos, el pase hacia atrás elige sus propios pasos, distintos de los del hacia delante.
+
+<Note>
+Las sensibilidades hacia delante tienen una propiedad notable: si integras el sistema $(\vb{z}, \mat{P})$ con el **mismo** método de Runge-Kutta explícito y los mismos pasos que $\vb{z}$, obtienes exactamente la derivada del esquema discreto, porque derivar las etapas de un Runge-Kutta respecto de $\theta$ da las etapas del mismo Runge-Kutta aplicado a la ecuación variacional. Por el lado del adjunto, el adjunto discreto de un Runge-Kutta es a su vez un Runge-Kutta con otros coeficientes, analizado por W. W. Hager (2000) en el contexto del control óptimo. Lo comprobarás numéricamente en la primera celda.
+</Note>
+
+## ResNets y Neural ODEs
+
+<Definition title="Neural ODE">
+Una <Concept id="m03.neural-ode">Neural ODE</Concept> es un modelo $\vb{x} \mapsto \vb{z}(t_1)$, donde $\vb{z}$ resuelve $\vb{z}' = f_\theta(\vb{z}, t)$ con $\vb{z}(t_0) = \vb{x}$ (o una codificación de $\vb{x}$), $f_\theta$ es una red neuronal y la salida suele pasar por una capa final de lectura. Se evalúa con un integrador numérico, en general adaptativo, y se entrena con el método adjunto o retropropagando a través del integrador.
+</Definition>
+
+Respecto de una ResNet ganas tres cosas: los parámetros se comparten a lo largo de la «profundidad», el coste se adapta a la dificultad de cada entrada (el integrador decide cuántas evaluaciones del campo, el **NFE**, necesita) y el modelo es invertible por construcción, porque el flujo hacia atrás deshace el hacia delante. Pero esa invertibilidad tiene un precio.
+
+<Theorem title="El flujo de una EDO es un homeomorfismo que conserva la orientación">
+Sea $f$ de clase $C^1$ y supón que las soluciones de $\vb{z}' = f(\vb{z}, t)$ existen en $[t_0, t_1]$ para todo dato inicial. Entonces el mapa de flujo $\varphi: \vb{z}_0 \mapsto \vb{z}(t_1)$ es un difeomorfismo de $\R^n$ sobre su imagen, con inversa el flujo hacia atrás, y $\det D\varphi > 0$ en todo punto.
+</Theorem>
+
+La inversa es inmediata: integrar desde $t_1$ hasta $t_0$ devuelve el dato inicial, por unicidad. La diferenciabilidad es el teorema de la sección anterior y el signo del determinante, la fórmula de Liouville: $\det\mat{S}(t_1) = \exp\int\tr\mat{J} > 0$. Dos soluciones nunca pasan por el mismo punto en el mismo instante (en un campo autónomo, ni siquiera en instantes distintos: sus órbitas no se cruzan), y por eso el flujo no puede «dar la vuelta» al espacio.
+
+Esta es la limitación topológica que [Dupont, Doucet y Teh (2019)](https://arxiv.org/abs/1904.01681) señalaron con el ejemplo de la figura. El borde interior del anillo es una circunferencia $C$ que rodea al disco $D$. Como $\varphi$ es un homeomorfismo, $\varphi(C)$ es una curva cerrada simple, y la componente acotada de $\R^2 \setminus C$, que contiene a $D$, va a parar a la componente acotada de $\R^2 \setminus \varphi(C)$. Si un semiplano $H$ contuviera a $\varphi(D)$ y no tocara $\varphi(C)$, tomamos un punto $\vb{p} \in \varphi(D)$ y la semirrecta que sale de $\vb{p}$ en la dirección normal a la frontera de $H$, hacia dentro: no sale nunca de $H$, y toda semirrecta desde un punto interior a una curva de Jordan la corta. Contradicción. Ninguna Neural ODE en $\R^2$ seguida de una capa lineal separa el disco del anillo; en la figura lo viste en forma del número de vueltas, que siempre vale 1.
+
+La solución que proponen es sencilla: **aumentar** el estado con $q$ coordenadas a cero, $\vb{z}(t_0) = (\vb{x}, \vb{0}) \in \R^{n + q}$, y dejar que el flujo trabaje en el espacio grande (Augmented Neural ODEs). En $\R^3$ el disco puede subir mientras el anillo baja, como en la figura, y en general el espacio extra da sitio para que las trayectorias se esquiven. Fíjate también en lo que no tiene esta limitación: una ResNet con pasos finitos. El mapa $\vb{z} \mapsto \vb{z} + h f(\vb{z})$ no tiene por qué ser inyectivo si $h$ multiplicado por la constante de Lipschitz de $f$ llega a 1; las ResNets invertibles imponen precisamente que $h\,\mathrm{Lip}(f) < 1$ para recuperar la invertibilidad, y heredan la topología de las Neural ODEs. La relación entre ambos mundos se desarrolla en <Ref to="m16.residual-block">los bloques residuales</Ref> y en <Ref to="m19.flow-topology-limits">los límites topológicos de los flujos</Ref>.
+
+## El cambio de variables instantáneo
+
+Ahora deja que el dato inicial sea aleatorio: $\vb{z}(t_0) \sim p_0$. Cada partícula sigue el campo y la distribución de $\vb{z}(t)$ tiene una densidad $p_t$. ¿Cómo cambia la densidad **a lo largo de una partícula**?
+
+<Theorem title="Cambio de variables instantáneo">
+Sea $f$ de clase $C^1$ con flujo global, y sea $\vb{z}(t_0)$ una variable aleatoria con densidad $p_0$. Entonces la densidad $p_t$ de $\vb{z}(t)$ cumple, a lo largo de cada trayectoria,
+
+$$
+\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\pd{f}{\vb{z}}(\vb{z}(t), t).
+$$
+</Theorem>
+
+Esta es la fórmula del <Concept id="m03.instantaneous-change-of-variables">cambio de variables instantáneo</Concept> (instantaneous change of variables), que [Chen et al. (2018)](https://arxiv.org/abs/1806.07366) introdujeron para construir flujos normalizantes continuos. Su demostración a partir de Liouville la harás en un ejercicio guiado; la idea en una línea es que el <Ref to="m03.change-of-variables">cambio de variables</Ref> dice $p_t(\varphi_t(\vb{z}_0))\,\det D\varphi_t(\vb{z}_0) = p_0(\vb{z}_0)$, y Liouville convierte ese determinante en la exponencial de una integral de trazas.
+
+Hay una segunda demostración, más física, con la <Ref to="m03.transport-continuity-equation">ecuación de continuidad</Ref>. La masa se conserva, así que $\partial_t p + \nabla\cdot(p f) = 0$. Desarrollando la divergencia de un producto y usando la regla de la cadena a lo largo de la trayectoria,
+
+$$
+\frac{d}{dt}p_t(\vb{z}(t)) = \partial_t p + f\cdot\grad p = -p\,\nabla\cdot f,
+$$
+
+y $\nabla\cdot f = \tr(\partial f/\partial\vb{z})$. La densidad de una partícula baja donde el flujo diverge y sube donde converge.
+
+<Figure title="Densidad que fluye" interactive caption="El campo transporta la gaussiana estándar. El color es $p_t$, calculado integrando cada píxel hacia atrás hasta $t = 0$. Arrastra la partícula $\vb{z}_0$: la curva naranja es $\ell(t) = -\int_0^t \operatorname{tr}\,\partial f/\partial\vb{z}\,\mathrm{d}s$, acumulada sobre su trayectoria; la línea discontinua, $-\log\abs{\det\mat{J}_t}$ del mapa de flujo calculado con diferencias finitas. Coinciden hasta la sexta cifra. Compara los tres campos: ¿dónde baja la densidad en «Dos modos»? ¿Por qué no cambia nada en el remolino? ¿Cuánto vale $\ell(2)$ en la espiral?">
+  <DensityFlow client:visible />
+</Figure>
+
+El precio de un flujo normalizante discreto es un determinante, $\bigO(n^3)$ en general, y por eso esas arquitecturas se diseñan con jacobianos triangulares. El continuo solo necesita la traza, pero la traza exacta tampoco es gratis: $\tr\mat{J} = \sum_i \vb{e}_i\T\mat{J}\vb{e}_i$ cuesta $n$ VJP (o JVP). [FFJORD (Grathwohl et al., 2019)](https://arxiv.org/abs/1810.01367) la sustituye por el **estimador de Hutchinson**: si $\vb{\eps}$ es un vector aleatorio con $\E[\vb{\eps}\vb{\eps}\T] = \mat{I}$,
+
+$$
+\E\big[\vb{\eps}\T\mat{J}\vb{\eps}\big] = \E\big[\tr(\mat{J}\vb{\eps}\vb{\eps}\T)\big] = \tr\big(\mat{J}\,\E[\vb{\eps}\vb{\eps}\T]\big) = \tr\mat{J},
+$$
+
+y cada muestra cuesta un solo VJP, $\vb{\eps}\T\mat{J}$. Es insesgado, así que el gradiente estocástico de la log-verosimilitud sigue siendo insesgado; su varianza, que calcularás más abajo, es el precio (lo estudiarás a fondo como <Ref to="m09.randomized-trace-estimation">estimación aleatoria de trazas</Ref>). Con el log-likelihood a mano, un flujo continuo se entrena por máxima verosimilitud: se integra $\vb{x}$ hacia atrás hasta la base junto con $\ell$, y $\log p_{\text{modelo}}(\vb{x}) = \log p_0(\vb{z}(t_0)) - \int_{t_0}^{t_1}\tr\mat{J}\,\dd t$. Flow matching, en <Ref to="m19.conditional-flow-matching">su lección</Ref>, entrena el mismo tipo de modelo sin integrar durante el entrenamiento.
+
+## Problemas prácticos
+
+**Reconstrucción hacia atrás.** El adjunto reconstruye $\vb{z}(t)$ integrando la EDO al revés, y una dinámica que contrae hacia delante expande hacia atrás: si los autovalores de $\mat{J}$ tienen parte real $\le -k$, los errores de $\vb{z}(t_1)$ se amplifican como $e^{k(t_1 - t_0)}$. Los clasificadores tienden a aprender justo eso, campos que llevan entradas distintas hacia unas pocas regiones. [Gholami, Keutzer y Biros (2019)](https://arxiv.org/abs/1902.10298) mostraron que esto produce gradientes incorrectos en Neural ODEs reales y propusieron guardar **puntos de control**: unos pocos estados del pase hacia delante, desde los que se reintegra cada tramo hacia delante durante el pase hacia atrás. Es el <Ref to="m21.gradient-checkpointing">gradient checkpointing</Ref> de siempre, con su compromiso entre memoria y recálculo (óptimo en el sentido de <Ref to="m09.binomial-checkpointing">checkpointing binomial</Ref>).
+
+**Rigidez y número de evaluaciones.** Con un integrador adaptativo, el NFE lo decide la tolerancia, no tú. Durante el entrenamiento, la dinámica aprendida puede volverse rígida (autovalores de $\mat{J}$ muy negativos y dispares), y un método explícito necesita entonces pasos $h \lesssim 2/\abs{\lambda}$ por pura <Ref to="m03.explicit-euler-stability">estabilidad</Ref>, no por precisión: el coste por iteración crece sin que el modelo mejore. Chen et al. ya observaron el NFE creciendo con el entrenamiento; [Finlay et al. (2020)](https://arxiv.org/abs/2002.02798) lo atacan regularizando la energía cinética $\int\norm{f}^2$ y la norma de Frobenius del jacobiano, que favorecen trayectorias rectas y campos suaves. La alternativa clásica son los <Ref to="m09.stiffness-implicit-methods">métodos implícitos</Ref>.
+
+**Traza exacta.** En dimensión $n$ grande, $n$ VJP por evaluación del campo multiplican el coste por $n$. Hutchinson lo reduce a uno, con varianza.
+
+## Implementación desde cero
+
+Empezamos con un sistema con significado: el modelo de Lotka-Volterra de presas $x$ y depredadores $y$,
+
+$$
+x' = \alpha x - \beta xy, \qquad y' = \delta xy - \gamma y, \qquad \theta = (\alpha, \beta, \delta, \gamma).
+$$
+
+Simulamos datos con $\theta = (1, 0.5, 0.5, 1)$ observados cada $0.5$ unidades de tiempo con ruido, y calculamos el gradiente de $L(\theta) = \tfrac12\sum_i\norm{\vb{z}(t_i) - \vb{y}_i}^2$ en otro punto de tres maneras: diferencias finitas centradas, sensibilidades hacia delante (sistema de $2 + 2\cdot 4 = 10$ ecuaciones) y método adjunto (pase hacia atrás de $2 + 2 + 4 = 8$, con saltos en las observaciones). Todo con el mismo RK4 de paso fijo.
+
+```python run title="Sensibilidades de Lotka-Volterra de tres maneras"
+import numpy as np
+import time
+
+def f(z, th):
+    x, y = z
+    a, b, d, g = th
+    return np.array([a * x - b * x * y, d * x * y - g * y])
+
+def f_z(z, th):                       # jacobiano respecto del estado, 2x2
+    x, y = z
+    a, b, d, g = th
+    return np.array([[a - b * y, -b * x], [d * y, d * x - g]])
+
+def f_th(z, th):                      # jacobiano respecto de los parámetros, 2x4
+    x, y = z
+    return np.array([[x, -x * y, 0.0, 0.0], [0.0, 0.0, x * y, -y]])
+
+def rk4_step(F, u, h):
+    k1 = F(u)
+    k2 = F(u + 0.5 * h * k1)
+    k3 = F(u + 0.5 * h * k2)
+    k4 = F(u + h * k3)
+    return u + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+
+th_true = np.array([1.0, 0.5, 0.5, 1.0])
+z0 = np.array([1.0, 1.0])
+t_obs = np.arange(1, 21) * 0.5        # 20 observaciones en (0, 10]
+m = 20                                # pasos de RK4 entre observaciones
+h = 0.5 / m
+
+def trayectoria(th):
+    z, out = z0.copy(), []
+    for _ in t_obs:
+        for _ in range(m):
+            z = rk4_step(lambda u: f(u, th), z, h)
+        out.append(z)
+    return np.array(out)
+
+rng = np.random.default_rng(0)
+datos = trayectoria(th_true) + 0.05 * rng.normal(size=(len(t_obs), 2))
+
+def loss(th):
+    return 0.5 * np.sum((trayectoria(th) - datos) ** 2)
+
+def grad_fd(th, eps=1e-6):
+    return np.array([(loss(th + eps * e) - loss(th - eps * e)) / (2 * eps) for e in np.eye(len(th))])
+
+def grad_sensibilidades(th):
+    n, p = 2, len(th)
+    def F(u):                         # u = (z, P) con P de 2x4 aplanada
+        z, P = u[:n], u[n:].reshape(n, p)
+        return np.concatenate([f(z, th), (f_z(z, th) @ P + f_th(z, th)).ravel()])
+    u = np.concatenate([z0, np.zeros(n * p)])
+    g = np.zeros(p)
+    for i in range(len(t_obs)):
+        for _ in range(m):
+            u = rk4_step(F, u, h)
+        z, P = u[:n], u[n:].reshape(n, p)
+        g += (z - datos[i]) @ P       # regla de la cadena en cada observación
+    return g
+
+def grad_adjunto(th):
+    n, p = 2, len(th)
+    z = z0.copy()                     # pase hacia delante: solo se conserva z(t1)
+    for _ in range(len(t_obs) * m):
+        z = rk4_step(lambda u: f(u, th), z, h)
+    def G(u):                         # sistema aumentado (z, a, g)
+        z, a = u[:n], u[n:2 * n]
+        return np.concatenate([f(z, th), -f_z(z, th).T @ a, -f_th(z, th).T @ a])
+    u = np.concatenate([z, np.zeros(n), np.zeros(p)])
+    for i in reversed(range(len(t_obs))):
+        u[n:2 * n] += u[:n] - datos[i]    # salto del adjunto en la observación t_i
+        for _ in range(m):
+            u = rk4_step(G, u, -h)        # hacia atrás en el tiempo
+    return u[2 * n:], u[n:2 * n]          # gradiente respecto de theta y de z0
+
+th = np.array([0.8, 0.4, 0.6, 1.1])
+for nombre, fn in [("diferencias finitas", grad_fd), ("sensibilidades", grad_sensibilidades),
+                   ("adjunto", lambda t: grad_adjunto(t)[0])]:
+    t0 = time.perf_counter()
+    g = fn(th)
+    print(f"{nombre:20s} {np.array2string(g, precision=6)}   {1e3 * (time.perf_counter() - t0):6.0f} ms")
+
+gF, gA, gD = grad_sensibilidades(th), grad_adjunto(th)[0], grad_fd(th)
+print(f"\nmax |sensibilidades - dif. finitas| = {np.abs(gF - gD).max():.1e}")
+print(f"max |sensibilidades - adjunto|      = {np.abs(gF - gA).max():.1e}")
+```
+
+Las tres coinciden en siete u ocho cifras significativas, pero no del mismo modo. Las sensibilidades y las diferencias finitas difieren en $10^{-8}$, el ruido propio de las diferencias finitas: las dos miden la derivada de la función discreta que calcula `trayectoria`, como anunciaba la nota sobre Runge-Kutta. El adjunto se separa algo más, del orden de $10^{-6}$: es el gradiente de la EDO exacta, discretizado con RK4, y la diferencia es su error de truncamiento $\bigO(h^4)$. Con cuatro parámetros, las tres cuestan lo mismo. Veamos cómo escalan cuando $p$ crece: un campo $\vb{z}' = \tanh(\mat{W}\vb{z})$ con $\mat{W} \in \R^{n\times n}$, es decir, $p = n^2$ parámetros.
+
+```python run title="Cómo escala el coste con el número de parámetros"
+def coste(n, N=40):
+    r = np.random.default_rng(1)
+    W = r.normal(size=(n, n)) / np.sqrt(n)
+    z0 = r.normal(size=n)
+    hh, idx = 1.0 / N, np.arange(n)
+    # sensibilidades hacia delante: P tiene n x n^2 entradas
+    def F(u):
+        z, P = u[:n], u[n:].reshape(n, n * n)
+        s = 1 - np.tanh(W @ z) ** 2
+        dP = ((s[:, None] * W) @ P).reshape(n, n, n)
+        dP[idx, idx, :] += s[:, None] * z[None, :]     # término B: d tanh(Wz)_i / dW_il = s_i z_l
+        return np.concatenate([np.tanh(W @ z), dP.ravel()])
+    t0 = time.perf_counter()
+    u = np.concatenate([z0, np.zeros(n ** 3)])
+    for _ in range(N):
+        u = rk4_step(F, u, hh)
+    gF = u[:n] @ u[n:].reshape(n, n * n)                # L = |z(1)|^2 / 2
+    tF = time.perf_counter() - t0
+    # adjunto: z hacia delante, (z, a, g) hacia atrás
+    t0 = time.perf_counter()
+    z = z0.copy()
+    for _ in range(N):
+        z = rk4_step(lambda v: np.tanh(W @ v), z, hh)
+    def G(u):
+        z, a = u[:n], u[n:2 * n]
+        sa = (1 - np.tanh(W @ z) ** 2) * a              # un VJP del campo da los dos productos
+        return np.concatenate([np.tanh(W @ z), -W.T @ sa, -np.outer(sa, z).ravel()])
+    u = np.concatenate([z, z, np.zeros(n * n)])
+    for _ in range(N):
+        u = rk4_step(G, u, -hh)
+    tA = time.perf_counter() - t0
+    return tF, tA, np.abs(gF - u[2 * n:]).max() / np.abs(gF).max()
+
+print(" n      p   escalares (sens.)   escalares (adj.)   t sens. (ms)   t adj. (ms)   dif. relativa")
+for n in [4, 8, 16, 32]:
+    tF, tA, err = coste(n)
+    print(f"{n:2d} {n*n:6d} {n + n**3:19d} {2*n + n*n:18d} {1e3*tF:14.1f} {1e3*tA:13.1f} {err:15.1e}")
+```
+
+La columna de escalares lo dice todo: con $n = 32$, las sensibilidades integran $32\,800$ números a la vez y el adjunto, $1\,088$. Para $n$ pequeño el tiempo lo domina el intérprete y los dos métodos cuestan milisegundos; al crecer $n$, el trabajo de las sensibilidades crece como $n^4$ por paso (el producto $\mat{J}\mat{P}$ de $n\times n$ por $n\times n^2$) y el del adjunto como $n^2$, y con $n = 32$ el adjunto ya es unas veinte veces más rápido. Los dos gradientes coinciden hasta $10^{-9}$.
+
+Con el gradiente adjunto, ajustar los parámetros es una llamada a `scipy.optimize.minimize`:
+
+```python run title="Ajustar Lotka-Volterra a los datos"
+from scipy.optimize import minimize
+
+t0 = time.perf_counter()
+res = minimize(loss, th, jac=lambda t: grad_adjunto(t)[0], method="L-BFGS-B", bounds=[(1e-3, None)] * 4)
+print(f"iteraciones: {res.nit}   evaluaciones: {res.nfev}   tiempo: {time.perf_counter() - t0:.2f} s")
+print("theta estimado:", np.round(res.x, 4), "   verdadero:", th_true)
+print(f"pérdida final: {res.fun:.5f}   (ruido esperado: 0.5 * 40 * 0.05^2 = {0.5 * 40 * 0.05**2:.3f})")
+```
+
+L-BFGS converge en unas quince iteraciones a parámetros que difieren de los verdaderos en menos de un 1 %, y la pérdida final, $0.027$, es del orden de la que produciría el ruido por sí solo ($0.05$ en esperanza): no queda estructura sin explicar. Ahora el experimento que separa los dos gradientes. Con Euler, la diferencia entre el adjunto discreto (exacto para el código) y el adjunto continuo discretizado es mucho más visible que con RK4:
+
+```python run title="Discretizar y optimizar frente a optimizar y discretizar"
+def euler_traj(th, N):
+    hE = t_obs[-1] / N
+    zs = [z0]
+    for _ in range(N):
+        zs.append(zs[-1] + hE * f(zs[-1], th))
+    return np.array(zs), hE
+
+def loss_euler(th, N):
+    zs, hE = euler_traj(th, N)
+    return 0.5 * np.sum((zs[np.rint(t_obs / hE).astype(int)] - datos) ** 2)
+
+def grad_discreto(th, N):              # retropropagar a mano a través de Euler
+    zs, hE = euler_traj(th, N)
+    obs = {int(round(t / hE)): i for i, t in enumerate(t_obs)}
+    a, g = np.zeros(2), np.zeros(4)
+    for k in range(N, 0, -1):
+        if k in obs:
+            a = a + zs[k] - datos[obs[k]]
+        g = g + hE * f_th(zs[k - 1], th).T @ a        # jacobianos en z_{k-1}, el inicio del paso
+        a = a + hE * f_z(zs[k - 1], th).T @ a
+    return g
+
+def grad_continuo(th, N):              # adjunto continuo integrado con Euler hacia atrás
+    zs, hE = euler_traj(th, N)
+    obs = {int(round(t / hE)): i for i, t in enumerate(t_obs)}
+    z, a, g = zs[-1], np.zeros(2), np.zeros(4)
+    for k in range(N, 0, -1):
+        if k in obs:
+            a = a + z - datos[obs[k]]
+        z, a, g = z - hE * f(z, th), a + hE * f_z(z, th).T @ a, g + hE * f_th(z, th).T @ a
+    return g
+
+g_exacto = grad_sensibilidades(th)     # RK4 fino: el gradiente de la EDO, casi exacto
+print("   N   |discreto - dif.fin.|   |continuo - discreto|/|g|   |discreto - EDO|/|g|")
+for N in [200, 400, 800, 1600]:
+    gd, gc = grad_discreto(th, N), grad_continuo(th, N)
+    gfd = np.array([(loss_euler(th + 1e-6 * e, N) - loss_euler(th - 1e-6 * e, N)) / 2e-6 for e in np.eye(4)])
+    nrm = np.abs(gd).max()
+    print(f"{N:5d} {np.abs(gd - gfd).max():17.1e} {np.abs(gc - gd).max() / nrm:23.3f} {np.abs(gd - g_exacto).max() / nrm:22.3f}")
+```
+
+La primera columna confirma que el gradiente discreto es la derivada exacta del programa (las diferencias finitas coinciden hasta su propio ruido). La segunda y la tercera se dividen aproximadamente por dos cada vez que se duplica $N$: las dos aproximaciones del gradiente de la EDO tienen error $\bigO(h)$. Pero con $N = 200$ el adjunto continuo se aparta un 68 % del gradiente de la función que de verdad se está evaluando. Un *gradient check* lo marcaría como un error de programación.
+
+Por último, el cambio de variables instantáneo y el estimador de Hutchinson. Integramos, para el campo «Dos modos» de la figura, la trayectoria junto con la ecuación variacional y $\ell' = -\tr\mat{J}$; después comparamos la densidad predicha con un recuento de Monte Carlo de $50\,000$ partículas transportadas.
+
+```python run title="Cambio de variables instantáneo y traza de Hutchinson"
+def campo(z):
+    x, y = z
+    return np.array([1.6 * np.tanh(2.5 * x) - 0.45 * x, -0.35 * y + 0.25 * x])
+
+def jac(z):
+    x, y = z
+    return np.array([[4 / np.cosh(2.5 * x) ** 2 - 0.45, 0.0], [0.25, -0.35]])
+
+def F(u):                                  # u = (z, S, ell)
+    z, S = u[:2], u[2:6].reshape(2, 2)
+    J = jac(z)
+    return np.concatenate([campo(z), (J @ S).ravel(), [-np.trace(J)]])
+
+zi, T, n = np.array([0.25, 0.6]), 2.0, 200
+u = np.concatenate([zi, np.eye(2).ravel(), [0.0]])
+for _ in range(n):
+    u = rk4_step(F, u, T / n)
+zT, S, ell = u[:2], u[2:6].reshape(2, 2), u[6]
+print(f"ell(T) = -∫ tr J = {ell:.8f}     -log det S(T) = {-np.log(np.linalg.det(S)):.8f}")
+
+logp0 = lambda z: -np.log(2 * np.pi) - 0.5 * np.sum(z ** 2, axis=0)
+p_pred = np.exp(logp0(zi) + ell)
+rng = np.random.default_rng(0)
+Z = rng.normal(size=(2, 50_000))
+for _ in range(40):
+    Z = rk4_step(campo, Z, T / 40)        # las 50 000 partículas a la vez
+lado = 0.2
+cuenta = np.all(np.abs(Z - zT[:, None]) < lado / 2, axis=0).sum()
+print(f"densidad en z(T): predicha {p_pred:.3f}   Monte Carlo {cuenta / 50_000 / lado**2:.3f} ({cuenta} partículas en la caja)")
+
+# Hutchinson en dimensión 200: J = diag(s) W, el jacobiano de tanh(Wz + b)
+d = 200
+W = rng.normal(size=(d, d)) / np.sqrt(d)
+b, z = rng.normal(size=d), rng.normal(size=d)
+s = 1 - np.tanh(W @ z + b) ** 2
+J = s[:, None] * W
+vjp = lambda v: (v * s) @ W                # v^T J sin formar J (un VJP)
+K = 2000
+gauss = np.array([e @ vjp(e) for e in rng.normal(size=(K, d))])
+rade = np.array([e @ vjp(e) for e in rng.choice([-1.0, 1.0], size=(K, d))])
+Js = (J + J.T) / 2
+print(f"\ntraza exacta (d = {d} VJP): {np.trace(J):.4f}")
+print(f"Gauss:      media {gauss.mean():.4f}   desv. por muestra {gauss.std():.3f}   teoría {np.sqrt(2 * np.sum(Js**2)):.3f}")
+print(f"Rademacher: media {rade.mean():.4f}   desv. por muestra {rade.std():.3f}   teoría {np.sqrt(2 * (np.sum(Js**2) - np.sum(np.diag(J)**2))):.3f}")
+```
+
+La integral de la traza y el logaritmo del determinante de la ecuación variacional coinciden en ocho cifras, y la densidad predicha, $0.316$, cae dentro del error del recuento de Monte Carlo. Fíjate en que es el doble del máximo de la gaussiana de partida: el flujo ha concentrado masa en un modo. La parte de Hutchinson es una lección de humildad: la traza vale $0.53$ y la desviación típica de **cada muestra** es de $8.4$. El estimador es insesgado y barato, pero hay que promediar muchas muestras, o aceptar gradientes muy ruidosos. Las desviaciones medidas coinciden con las fórmulas $\Var = 2\norm{\mat{J}_s}_F^2$ para vectores gaussianos y $\Var = 2(\norm{\mat{J}_s}_F^2 - \sum_i J_{ii}^2)$ para Rademacher, con $\mat{J}_s = (\mat{J} + \mat{J}\T)/2$: Rademacher elimina la contribución de la diagonal y por eso nunca es peor.
+
+## Neural ODE desde cero en PyTorch
+
+Ahora en la GPU, con un campo neuronal. Reproducimos el ejemplo de juguete de Chen et al.: una espiral generada por $\vb{z}' = (\vb{z}^{3})\mat{A}$, con el cubo componente a componente, y una red $f_\theta(\vb{z}) = \mathrm{MLP}(\vb{z}^{3})$ que debe aprender la dinámica a partir de tramos cortos de la trayectoria. Primero, retropropagando a través de un RK4 escrito a mano.
+
+```python run runtime=local title="Entrenar una Neural ODE retropropagando por RK4"
+import time
+import torch
+import torch.nn as nn
+
+torch.manual_seed(0)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+print("dispositivo:", torch.cuda.get_device_name(0) if dev == "cuda" else "cpu")
+
+A_true = torch.tensor([[-0.1, 2.0], [-2.0, -0.1]], device=dev)
+f_true = lambda z: (z ** 3) @ A_true
+
+def rk4(f, z0, t, substeps=1):
+    """z' = f(z) con RK4 de paso fijo; devuelve z en todos los instantes de t, forma (len(t), ..., dim)."""
+    zs, z = [z0], z0
+    for i in range(len(t) - 1):
+        h = (t[i + 1] - t[i]) / substeps
+        for _ in range(substeps):
+            k1 = f(z); k2 = f(z + 0.5 * h * k1); k3 = f(z + 0.5 * h * k2); k4 = f(z + h * k3)
+            z = z + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+        zs.append(z)
+    return torch.stack(zs)
+
+t_all = torch.linspace(0.0, 25.0, 1000, device=dev)
+with torch.no_grad():
+    z_true = rk4(f_true, torch.tensor([[2.0, 0.0]], device=dev), t_all, substeps=2)[:, 0]
+
+class Campo(nn.Module):
+    def __init__(self, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(2, hidden), nn.Tanh(), nn.Linear(hidden, 2))
+    def forward(self, z):
+        return self.net(z ** 3)
+
+campo = Campo().to(dev)
+iters = 800
+opt = torch.optim.Adam(campo.parameters(), lr=5e-3)
+sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters)
+B, Lseg = 32, 20                                  # 32 tramos de 20 instantes
+t_seg = t_all[:Lseg] - t_all[0]
+t0 = time.perf_counter()
+for it in range(1, iters + 1):
+    s = torch.randint(0, len(t_all) - Lseg, (B,), device=dev)
+    objetivo = torch.stack([z_true[s + i] for i in range(Lseg)])
+    pred = rk4(campo, z_true[s], t_seg)           # backprop a través de los 19 pasos
+    loss = (pred - objetivo).abs().mean()
+    opt.zero_grad(); loss.backward(); opt.step(); sched.step()
+    if it % 200 == 0:
+        with torch.no_grad():
+            err = (rk4(campo, z_true[:1], t_all)[:, 0] - z_true).abs().mean().item()
+        print(f"iteración {it:4d}   pérdida del lote {loss.item():.4f}   error medio en la espiral completa {err:.3f}")
+print(f"tiempo de entrenamiento: {time.perf_counter() - t0:.0f} s")
+```
+
+El modelo ve tramos de 20 instantes (media unidad de tiempo) y, al final, reproduce la espiral completa de 25 unidades integrando desde un único punto, con un error medio de unas décimas sobre una espiral de radio 2: el campo aprendido generaliza más allá de los tramos de entrenamiento porque lo que aprende es la ley, no la trayectoria. Ahora el método adjunto como una <Ref to="m00.custom-autograd-function">función de autograd propia</Ref>: el `forward` integra sin grafo y guarda solo los estados que devuelve; el `backward` integra el sistema aumentado hacia atrás y obtiene $\vb{a}\T\mat{J}$ y $\vb{a}\T\mat{B}$ con un único `torch.autograd.grad` por evaluación.
+
+```python run runtime=local title="El método adjunto como torch.autograd.Function"
+class ODEAdjunta(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, z0, t, n_sub, f, *params):
+        with torch.no_grad():                         # sin grafo: no se guarda ningún paso
+            zs = rk4(f, z0, t, n_sub)
+        ctx.f, ctx.n_sub = f, n_sub
+        ctx.save_for_backward(t, zs[-1], *params)
+        return zs
+
+    @staticmethod
+    def backward(ctx, gzs):
+        t, zT, *params = ctx.saved_tensors
+        f, n_sub = ctx.f, ctx.n_sub
+        def lado_derecho(z, a):                       # (f, -a^T J, -a^T B) con un solo VJP
+            with torch.enable_grad():
+                z = z.detach().requires_grad_(True)
+                fz = f(z)
+                vjp = torch.autograd.grad(fz, (z, *params), a, allow_unused=True)
+            return fz.detach(), [-v if v is not None else torch.zeros_like(p) for v, p in zip(vjp, (z, *params))]
+        z, a = zT, gzs[-1].clone()
+        g = [torch.zeros_like(p) for p in params]
+        for i in range(len(t) - 1, 0, -1):
+            h = -(t[i] - t[i - 1]) / n_sub
+            for _ in range(n_sub):                    # RK4 hacia atrás sobre (z, a, g)
+                f1, d1 = lado_derecho(z, a)
+                f2, d2 = lado_derecho(z + 0.5 * h * f1, a + 0.5 * h * d1[0])
+                f3, d3 = lado_derecho(z + 0.5 * h * f2, a + 0.5 * h * d2[0])
+                f4, d4 = lado_derecho(z + h * f3, a + h * d3[0])
+                z = z + (h / 6) * (f1 + 2 * f2 + 2 * f3 + f4)
+                a = a + (h / 6) * (d1[0] + 2 * d2[0] + 2 * d3[0] + d4[0])
+                g = [gi + (h / 6) * (u1 + 2 * u2 + 2 * u3 + u4) for gi, u1, u2, u3, u4 in zip(g, d1[1:], d2[1:], d3[1:], d4[1:])]
+            a = a + gzs[i - 1]                        # salto del adjunto en la observación t_{i-1}
+        return (a, None, None, None, *g)
+
+def odeint_adjunto(f, z0, t, n_sub=1):
+    return ODEAdjunta.apply(z0, t, n_sub, f, *f.parameters())
+
+# 1) mismos gradientes, en float64 para ver la diferencia de discretización y no el redondeo
+campo64 = Campo().double().to(dev)
+campo64.load_state_dict({k: v.double() for k, v in campo.state_dict().items()})
+z0b = z_true[torch.arange(0, 800, 50)].double()
+tt = torch.linspace(0, 1.0, 11, device=dev, dtype=torch.float64)
+def gradientes(adjunto, n_sub):
+    campo64.zero_grad()
+    out = odeint_adjunto(campo64, z0b, tt, n_sub) if adjunto else rk4(campo64, z0b, tt, n_sub)
+    (out ** 2).sum().backward()
+    return torch.cat([p.grad.flatten() for p in campo64.parameters()])
+for n_sub in [1, 2, 4, 8]:
+    g_bp, g_adj = gradientes(False, n_sub), gradientes(True, n_sub)
+    print(f"subpasos {n_sub}: |adjunto - backprop| / |backprop| = {((g_adj - g_bp).norm() / g_bp.norm()).item():.1e}")
+
+# 2) memoria pico en la GPU al crecer el número de pasos
+def memoria(adjunto, pasos, batch=512, hidden=128):
+    net = Campo(hidden).to(dev)
+    z0 = torch.randn(batch, 2, device=dev) * 0.5
+    t2 = torch.linspace(0, 1.0, 2, device=dev)
+    torch.cuda.synchronize(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    t0 = time.perf_counter()
+    out = odeint_adjunto(net, z0, t2, pasos) if adjunto else rk4(net, z0, t2, pasos)
+    (out[-1] ** 2).sum().backward()
+    torch.cuda.synchronize()
+    return (torch.cuda.max_memory_allocated() - base) / 2**20, 1e3 * (time.perf_counter() - t0)
+
+if dev == "cuda":
+    print("\npasos   backprop: MiB    ms   |  adjunto: MiB    ms")
+    for pasos in [50, 100, 200, 400]:
+        mb, tb = memoria(False, pasos)
+        ma, ta = memoria(True, pasos)
+        print(f"{pasos:5d} {mb:16.1f} {tb:6.0f}   | {ma:13.1f} {ta:6.0f}")
+
+try:
+    from torchdiffeq import odeint_adjoint
+
+    class ConTiempo(nn.Module):                   # torchdiffeq llama a f(t, z)
+        def __init__(self, f):
+            super().__init__()
+            self.f = f
+        def forward(self, t, z):
+            return self.f(z)
+
+    campo64.zero_grad()
+    out = odeint_adjoint(ConTiempo(campo64), z0b, tt, method="rk4", options={"step_size": 0.025})
+    (out ** 2).sum().backward()
+    g_lib = torch.cat([p.grad.flatten() for p in campo64.parameters()])
+    g_bp = gradientes(False, 4)                   # backprop por el RK4 propio con el mismo paso, h = 0.025
+    print("\ntorchdiffeq disponible:")
+    print(f"  max |z(1) torchdiffeq - z(1) propio|           = {(out[-1] - rk4(campo64, z0b, tt, 4)[-1]).abs().max().item():.1e}")
+    print(f"  |adjunto torchdiffeq - backprop| / |backprop| = {((g_lib - g_bp).norm() / g_bp.norm()).item():.1e}")
+except ImportError:
+    print("\ntorchdiffeq no está instalado: la comparación con la librería se omite (pip install torchdiffeq).")
+```
+
+Tres resultados. Los gradientes del adjunto y del backprop difieren en unas cuatro partes por mil con un subpaso ($h = 0.1$), y la diferencia cae entre 16 y 40 veces cada vez que se duplican los subpasos, hasta $3\times 10^{-7}$ con ocho: es el error $\bigO(h^4)$ de RK4 (factor 16 en el régimen asintótico), otra vez la distancia entre optimizar y discretizar y lo contrario. La memoria del backprop crece linealmente con los pasos (unos 52 MiB por cada 50 pasos con este lote y esta red), mientras que la del adjunto se queda por debajo de 1 MiB, independientemente de los pasos. Y el adjunto es más lento, en nuestras ejecuciones entre un 40 % más y algo más del doble según la carga de la GPU, porque en el pase hacia atrás vuelve a evaluar el campo para reconstruir $\vb{z}$ y hace un VJP en cada etapa: se cambia memoria por cómputo. El entrenamiento tarda del orden de un minuto o dos según la carga de la GPU, porque cada iteración lanza cientos de operaciones diminutas. Si tienes torchdiffeq instalado, la última parte de la celda contrasta su `odeint_adjoint` con lo nuestro: la trayectoria debe coincidir hasta el error de un RK4 con $h = 0.025$ (su método `"rk4"` es la variante de la regla 3/8, también de orden 4) y su gradiente adjunto debe separarse del backprop en la misma escala que el nuestro con ese paso.
+
+## Con librerías
+
+Fuera de un curso, nadie mantiene su propio integrador adjunto. Las tres referencias habituales:
+
+- **torchdiffeq** (PyTorch, de los autores de Neural ODEs): `odeint(f, z0, t, method="dopri5", rtol=..., atol=...)` retropropaga a través del integrador, y `odeint_adjoint` con la misma firma usa el método adjunto continuo; `f` debe ser un `nn.Module` para que encuentre los parámetros, y el argumento `adjoint_params` permite indicarlos a mano.
+- **Diffrax** (JAX, de P. Kidger): la elección del gradiente es explícita; su opción por defecto, `RecursiveCheckpointAdjoint`, deriva el integrador discreto con checkpointing, es decir, discretizar y después optimizar con memoria acotada, y `BacksolveAdjoint` es el adjunto continuo de esta lección.
+- **SUNDIALS** (CVODES, IDAS), en C con interfaces en muchos lenguajes: sensibilidades hacia delante y adjuntas con integradores implícitos para problemas rígidos, el estándar en ingeniería y ciencias.
+
+```python
+import torch
+from torchdiffeq import odeint, odeint_adjoint
+
+class Campo(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = torch.nn.Sequential(torch.nn.Linear(2, 64), torch.nn.Tanh(), torch.nn.Linear(64, 2))
+    def forward(self, t, z):              # torchdiffeq espera f(t, z)
+        return self.net(z)
+
+f = Campo()
+z0, t = torch.randn(128, 2), torch.linspace(0, 1, 10)
+z = odeint_adjoint(f, z0, t, method="dopri5", rtol=1e-5, atol=1e-7)   # forma (10, 128, 2)
+z[-1].pow(2).sum().backward()            # memoria constante en el número de pasos
+```
+
+La regla práctica que sale de la lección: si la memoria cabe, retropropaga a través del integrador (o usa checkpointing) y tendrás el gradiente exacto de lo que calculas; usa el adjunto continuo cuando la memoria sea el cuello de botella, con tolerancias ajustadas y vigilando la reconstrucción hacia atrás.
+
+## Errores típicos
+
+<Warning title="Reconstruir el estado hacia atrás en una dinámica que contrae">
+Si la dinámica contrae hacia delante, el adjunto la integra hacia atrás en el sentido en que expande, y el error de $\vb{z}(t_1)$ se amplifica como $e^{k(t_1 - t_0)}$. En float32, con $k(t_1 - t_0) \gtrsim 15$, ya no queda información: el gradiente puede ser arbitrariamente malo sin que nada falle. Comprueba el error de reconstrucción $\norm{\tilde{\vb{z}}(t_0) - \vb{z}_0}$, que es gratis porque conoces $\vb{z}_0$, y si es grande usa puntos de control o retropropaga a través del integrador.
+</Warning>
+
+<Warning title="Suponer que el adjunto continuo es el gradiente del modelo discretizado">
+El adjunto continuo integrado numéricamente aproxima el gradiente de la EDO exacta, con un error del orden del integrador, y no es la derivada de la función que evalúa tu código. Un *gradient check* contra diferencias finitas fallará en esa cantidad, y las búsquedas lineales pueden comportarse mal. Si necesitas el gradiente exacto del modelo discreto, retropropaga a través del integrador, usa sensibilidades hacia delante con el mismo método y pasos, o un adjunto discreto.
+</Warning>
+
+<Warning title="Ignorar cómo crece el número de evaluaciones del campo">
+Con un integrador adaptativo, el NFE depende de lo rígida que sea la dinámica aprendida, y suele crecer durante el entrenamiento. Mide el NFE por iteración (un contador dentro de `forward` del campo), y si crece, regulariza la energía cinética y la norma del jacobiano o fija un integrador de paso fijo.
+</Warning>
+
+<Warning title="Calcular la traza exacta del jacobiano en alta dimensión">
+$\tr\mat{J}$ exacta cuesta $n$ VJP por evaluación del campo, y formar $\mat{J}$ para calcular un determinante es todavía peor. En un flujo continuo de dimensión alta usa el estimador de Hutchinson con vectores de Rademacher, que necesita un VJP por muestra, y ten en cuenta su varianza.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="traza-log-densidad" title="La densidad en una espiral contractiva" difficulty={1} question="Sea $\vb{z}' = \mat{A}\vb{z}$ con $\tr\mat{A} = -0.5$ y $\vb{z}(0)$ aleatorio con densidad $p_0$. ¿Cuánto cambia $\log p_t(\vb{z}(t))$ entre $t = 0$ y $t = 2$ a lo largo de una trayectoria?" answer={1} hints={[String.raw`Usa el cambio de variables instantáneo: la derivada de $\log p_t(\vb{z}(t))$ es $-\tr(\partial f/\partial\vb{z})$.`, String.raw`Aquí el jacobiano es $\mat{A}$ en todas partes, así que la derivada es constante.`]} solution="El jacobiano del campo lineal es $\mat{A}$, así que $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\mat{A} = 0.5$, constante. Entre $t = 0$ y $t = 2$ el cambio es $0.5\cdot 2 = 1$: la densidad de cada partícula se multiplica por $e \approx 2.72$, porque las áreas se contraen como $\det e^{2\mat{A}} = e^{2\tr\mat{A}} = e^{-1}$. Es el campo «Espiral contractiva» de la figura." commonMistakes={{ "-1": "Has olvidado el signo: la traza es negativa, el flujo contrae áreas y la densidad sube, no baja.", "0.5": "Esa es la tasa por unidad de tiempo; hay que integrarla durante 2 unidades.", "2.718281828": "Eso es el factor por el que se multiplica la densidad, $e^1$. Se pregunta por el cambio de su logaritmo." }} />
+
+<NumericExercise id="adjunto-exponencial" title="Un adjunto a mano" difficulty={2} question="Para $z' = \theta z$ con $z(0) = z_0$ y la pérdida $L = z(T)$, resuelve la ecuación adjunta y calcula $\partial L/\partial\theta = \int_0^T a(t)\,B(t)\,\mathrm{d}t$ con $\theta = -1$, $z_0 = 2$ y $T = 1.5$." answer={0.6693904804} rtol={1e-4} hints={[String.raw`La ecuación adjunta es $a' = -\theta a$ con $a(T) = \partial L/\partial z(T) = 1$.`, String.raw`Aquí $B(t) = \partial f/\partial\theta = z(t) = z_0 e^{\theta t}$.`]} solution="$a(t) = e^{\theta(T - t)}$ y $B(t) = z_0e^{\theta t}$, así que el integrando es constante: $a(t)B(t) = z_0e^{\theta T}$. Integrando en $[0, T]$, $\partial L/\partial\theta = T z_0 e^{\theta T} = 1.5\cdot 2\cdot e^{-1.5} \approx 0.6694$, que coincide con derivar directamente $z_0e^{\theta T}$ respecto de $\theta$ (y con la sensibilidad $P(T) = Tz_0e^{\theta T}$ del ejemplo)." commonMistakes={{ "0.4462603203": "Ese es $z(T) = 2e^{-1.5}$, el valor de la pérdida, no su derivada.", "1.5": String.raw`Has tomado el integrando como 1: falta el producto $a(t)B(t) = z_0e^{\theta T}$.`, "-0.6693904804": String.raw`El signo menos de la ecuación adjunta ya está en $a(t) = e^{\theta(T-t)}$; el gradiente final es positivo.` }} />
+
+<NumericExercise id="coste-escalares" title="Cuántos números hay que integrar" difficulty={2} question="Un modelo tiene estado de dimensión $n = 100$ y $p = 10^5$ parámetros. Para el gradiente de una pérdida escalar, ¿cuántas veces más escalares integra a la vez el sistema de sensibilidades hacia delante, $(\vb{z}, \mat{P})$, que el sistema adjunto aumentado $(\vb{z}, \vb{a}, \vb{g})$?" answer={99.80139721} rtol={2e-3} hints={[String.raw`Las sensibilidades integran $\vb{z}$ y una matriz $\mat{P}$ de $n\times p$.`, String.raw`El sistema adjunto integra $\vb{z}$, $\vb{a}$ (ambos de dimensión $n$) y $\vb{g}$ (dimensión $p$).`]} solution="Sensibilidades: $n + np = 100 + 10^7 = 10\,000\,100$ escalares. Adjunto: $2n + p = 100\,200$. El cociente es $\approx 99.8$, casi exactamente $n$: el adjunto cambia un factor $n$ (o, en general, el número de parámetros dividido entre el número de salidas) por recorrer el tiempo hacia atrás." commonMistakes={{ "100000": String.raw`Has comparado con integrar solo $\vb{z}$; el adjunto también lleva $\vb{a}$ y $\vb{g}$, con $p$ componentes.`, "100": String.raw`Muy cerca, pero el cociente exacto es $10\,000\,100/100\,200 \approx 99.8$.`, "1000": String.raw`Revisa el tamaño de $\mat{P}$: es $n\times p = 10^7$, no $10^6$.` }} />
+
+<Quiz id="menos-x" title="Una Neural ODE no da la vuelta a la recta" difficulty={2} question="¿Por qué ninguna Neural ODE en $\R$ (con campo $C^1$) puede representar la aplicación $x \mapsto -x$, y cómo lo resuelve aumentar la dimensión?" options={[String.raw`Porque el flujo de una EDO en $\R$ es estrictamente creciente: dos trayectorias no pueden cruzarse, así que conserva el orden. En $\R^2$, con $(x, 0)$ como dato inicial, una rotación de ángulo $\pi$ lleva $(x, 0)$ a $(-x, 0)$.`, String.raw`Porque $x \mapsto -x$ no es diferenciable en el origen. Aumentar la dimensión permite suavizarla.`, "Porque haría falta un campo con constante de Lipschitz infinita. Aumentar la dimensión reduce la constante.", "Sí puede: basta el campo lineal $f(x) = -2x$ durante $t = 1$."]} answer={0} optionNotes={[String.raw`Correcto. Si $x_1 < x_2$ y el flujo invirtiera el orden, por continuidad las dos trayectorias coincidirían en algún instante, y por unicidad serían la misma. Equivalentemente, $\varphi' = \det S = \exp\int f' > 0$. En $\R^2$ el campo $f(x, a) = (\pi/T)(-a, x)$ gira el plano y lleva $(x, 0)$ a $(-x, 0)$ en tiempo $T$; las trayectorias se esquivan usando la segunda coordenada.`, String.raw`$x \mapsto -x$ es lineal y por tanto infinitamente diferenciable. El obstáculo es topológico (el orden), no de regularidad.`, String.raw`Ningún campo, por grande que sea su constante de Lipschitz, invierte el orden en $\R$. El problema no es la magnitud del campo.`, String.raw`El flujo de $x' = -2x$ es $x \mapsto e^{-2t}x$: encoge hacia el origen pero nunca cambia el signo. El que da $-x$ en un paso es Euler con $h = 1$: $x + 1\cdot(-2x) = -x$, una ResNet de un bloque, no una EDO.`]} explanation="Es la versión más simple de la limitación topológica: el flujo de una EDO es un homeomorfismo que conserva la orientación ($\det D\varphi > 0$), y en $\R$ eso significa ser creciente. Una ResNet de pasos grandes sí puede invertir el orden, precisamente porque deja de ser el flujo de una EDO." />
+
+<Quiz id="cual-gradiente" title="¿Qué gradiente comprueba el gradient check?" difficulty={2} question="Implementas una Neural ODE con Euler de 50 pasos y calculas su gradiente de dos maneras: retropropagando a través de los 50 pasos (A) y con el adjunto continuo integrado también con Euler hacia atrás (B). Comparas con diferencias finitas centradas de tu función de pérdida. ¿Qué esperas?" options={["A coincide con las diferencias finitas hasta su ruido; B difiere en una cantidad del orden del paso $h$.", "B coincide y A no, porque el adjunto es el gradiente exacto.", String.raw`Las dos coinciden con las diferencias finitas, porque ambas son exactas cuando $h \to 0$.`, "Ninguna coincide, porque las diferencias finitas no son fiables con EDOs."]} answer={0} optionNotes={[String.raw`Correcto. A es la derivada exacta del programa que evalúa la pérdida (discretizar y después optimizar). B aproxima el gradiente de la EDO exacta, con error $\bigO(h)$ con Euler; en la celda de Lotka-Volterra la diferencia era del 68 % con 200 pasos.`, "Es al revés: el adjunto continuo es exacto para la EDO, no para el modelo discretizado que de verdad estás evaluando.", "Para $h$ fijo no: las dos convergen al mismo límite, pero la comprobación se hace con el $h$ de tu código, y solo A es su derivada.", String.raw`Las diferencias finitas centradas tienen error $\bigO(\eps^2)$ más redondeo; con $\eps \approx 10^{-6}$ reproducen la derivada del programa con siete u ocho cifras.`]} explanation="Optimizar y discretizar no conmutan. El gradiente de un integrador concreto lo da retropropagar a través de él (o sus sensibilidades hacia delante); el adjunto continuo da otra cosa, cercana si el integrador es preciso." />
+
+<Quiz id="reconstruccion" title="¿Cuándo falla la reconstrucción?" difficulty={2} question="Entrenas con el método adjunto continuo y sin puntos de control. ¿En cuál de estas dinámicas es más probable que el gradiente salga mal por la reconstrucción de $\vb{z}$ hacia atrás?" options={["Un clasificador cuyo campo lleva todas las entradas de una clase hacia el mismo punto atractor.", "Un campo con divergencia nula, que conserva áreas.", "Un campo que separa las trayectorias hacia delante (expansivo).", String.raw`Un campo constante, $f(\vb{z}) = \vb{b}$.`]} answer={0} optionNotes={["Correcto. Contraer hacia delante es expandir hacia atrás: las diferencias entre entradas se han reducido a la escala del redondeo y no se pueden recuperar. Es exactamente lo que ves en la figura del adjunto con $k$ grande.", "Con divergencia nula los volúmenes se conservan y la integración hacia atrás no amplifica de forma sistemática (aunque podría haber expansión en unas direcciones compensada en otras).", "Hacia atrás esa dinámica contrae, y los errores se amortiguan. El problema estaría en el pase hacia delante, no en la reconstrucción.", String.raw`Con un campo constante, integrar hacia atrás es restar $t\,\vb{b}$: exacto salvo redondeo, sin amplificación.`]} explanation="La reconstrucción hereda la estabilidad de la dinámica invertida en el tiempo. Precisamente los modelos que comprimen información (clasificadores, atractores) son los peligrosos; la solución es guardar puntos de control o retropropagar a través del integrador." />
+
+<Quiz id="hutchinson-insesgado" title="Vectores para Hutchinson" difficulty={3} question="El estimador $\vb{\varepsilon}\T\mat{J}\vb{\varepsilon}$ de $\tr\mat{J}$, con $\mat{J} \in \R^{n\times n}$ arbitraria, ¿con cuáles de estas distribuciones de $\vb{\varepsilon}$ es insesgado?" options={[String.raw`$\vb{\varepsilon} \sim \Normal(\vb{0}, \mat{I})$.`, String.raw`Componentes independientes de Rademacher ($\pm 1$ con probabilidad $1/2$).`, String.raw`$\vb{\varepsilon} = \sqrt{n}\,\vb{e}_I$ con $I$ uniforme en $\{1, \dots, n\}$.`, String.raw`$\vb{\varepsilon}$ uniforme en la esfera unidad $\norm{\vb{\varepsilon}} = 1$.`, String.raw`$\vb{\varepsilon} \sim \Normal(\vb{0}, 2\mat{I})$.`]} answer={[0, 1, 2]} optionNotes={[String.raw`Insesgado: $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}$. Su varianza es $2\norm{\mat{J}_s}_F^2$.`, String.raw`Insesgado: $\E[\varepsilon_i\varepsilon_j] = \delta_{ij}$. Su varianza, $2(\norm{\mat{J}_s}_F^2 - \sum J_{ii}^2)$, nunca supera a la gaussiana.`, String.raw`Insesgado: $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = n\cdot\frac{1}{n}\sum_i\vb{e}_i\vb{e}_i\T = \mat{I}$. Cada muestra es $n J_{II}$, una entrada diagonal reescalada; su varianza puede ser enorme si la diagonal es desigual.`, String.raw`Sesgado: por simetría $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}/n$, así que estima $\tr\mat{J}/n$. Multiplicando por $n$ se corrige.`, String.raw`Sesgado: estima $2\tr\mat{J}$, porque $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = 2\mat{I}$.`]} explanation="La única condición es $\E[\vb{\varepsilon}\vb{\varepsilon}\T] = \mat{I}$, porque $\E[\vb{\varepsilon}\T\mat{J}\vb{\varepsilon}] = \tr(\mat{J}\,\E[\vb{\varepsilon}\vb{\varepsilon}\T])$. Entre las insesgadas, lo que cambia es la varianza." />
+
+<ProofExercise id="adjunto-lagrangiano" title="La ecuación adjunta con un lagrangiano" difficulty={3} statement="Para $\vb{z}' = f(\vb{z}, \theta, t)$, $\vb{z}(t_0) = \vb{z}_0$ y $L = \ell(\vb{z}(t_1))$, el gradiente es $\grad_\theta L = \int_{t_0}^{t_1}\mat{B}\T\vb{a}\,\mathrm{d}t$, donde $\vb{a}' = -\mat{J}\T\vb{a}$ y $\vb{a}(t_1) = \grad\ell(\vb{z}(t_1))$." setup="Para cualquier función $\vb{\lambda}: [t_0, t_1] \to \R^n$ de clase $C^1$ que no dependa de $\theta$, como $\vb{z}' - f = \vb{0}$ a lo largo de la solución, $L = \ell(\vb{z}(t_1)) - \int_{t_0}^{t_1}\vb{\lambda}\T(\vb{z}' - f(\vb{z}, \theta, t))\,\mathrm{d}t$. Escribe $\mat{P} = \partial\vb{z}/\partial\theta$." steps={[
+  { prompt: String.raw`¿Qué da derivar esa expresión respecto de $\theta$?`, options: [String.raw`$\grad_\theta L\T = \grad\ell\T\mat{P}(t_1) - \int_{t_0}^{t_1}\vb{\lambda}\T(\mat{P}' - \mat{J}\mat{P} - \mat{B})\,\mathrm{d}t$.`, String.raw`$\grad_\theta L\T = \grad\ell\T\mat{P}(t_1) - \int_{t_0}^{t_1}\vb{\lambda}\T(\mat{P}' - \mat{J}\mat{P})\,\mathrm{d}t$.`, String.raw`Aparece además un término $\int (\partial\vb{\lambda}/\partial\theta)\T(\vb{z}' - f)\,\mathrm{d}t$ que hay que estimar.`], answer: 0, optionNotes: [String.raw`Correcto: la derivada de $f(\vb{z}(t), \theta, t)$ respecto de $\theta$ tiene dos contribuciones, a través de $\vb{z}$ ($\mat{J}\mat{P}$) y directa ($\mat{B}$).`, String.raw`Falta la dependencia directa de $f$ en $\theta$, el término $\mat{B}$. Sin él desaparecería el gradiente que buscamos.`, String.raw`$\vb{\lambda}$ no depende de $\theta$ por elección. Y aunque dependiera, ese término se anula porque $\vb{z}' - f = \vb{0}$ a lo largo de la solución.`] },
+  { prompt: String.raw`El término $\int\vb{\lambda}\T\mat{P}'$ contiene la derivada de $\mat{P}$, que no conocemos. ¿Cómo te deshaces de ella?`, options: [String.raw`Integrando por partes en el tiempo: $\int_{t_0}^{t_1}\vb{\lambda}\T\mat{P}'\,\mathrm{d}t = \vb{\lambda}(t_1)\T\mat{P}(t_1) - \vb{\lambda}(t_0)\T\mat{P}(t_0) - \int_{t_0}^{t_1}\vb{\lambda}'^{\mathsf{T}}\mat{P}\,\mathrm{d}t$.`, String.raw`Sustituyendo $\mat{P}' = \mat{J}\mat{P} + \mat{B}$, la ecuación variacional.`, String.raw`Aproximándola por diferencias finitas en el tiempo.`], answer: 0, optionNotes: [String.raw`Correcto. Así $\mat{P}$ queda multiplicado por cosas que controlamos: $\vb{\lambda}$ y su derivada.`, String.raw`Es cierto, pero entonces el integrando se anula entero y volvemos a $\grad\ell\T\mat{P}(t_1)$: tendríamos que calcular $\mat{P}$, que es lo que queremos evitar.`, String.raw`Eso introduce error y no elimina la dependencia de $\mat{P}$, que tiene $np$ componentes.`] },
+  { prompt: "Reagrupando, ¿qué queda?", options: [String.raw`$\grad_\theta L\T = (\grad\ell - \vb{\lambda}(t_1))\T\mat{P}(t_1) + \int_{t_0}^{t_1}(\vb{\lambda}' + \mat{J}\T\vb{\lambda})\T\mat{P}\,\mathrm{d}t + \int_{t_0}^{t_1}\vb{\lambda}\T\mat{B}\,\mathrm{d}t$, usando $\mat{P}(t_0) = \mat{0}$.`, String.raw`$\grad_\theta L\T = (\grad\ell + \vb{\lambda}(t_1))\T\mat{P}(t_1) + \int(\vb{\lambda}' - \mat{J}\T\vb{\lambda})\T\mat{P} + \int\vb{\lambda}\T\mat{B}$.`, String.raw`Lo mismo, más un término $\vb{\lambda}(t_0)\T\mat{P}(t_0)$ que no se anula.`], answer: 0, optionNotes: [String.raw`Correcto. Fíjate en que $\vb{\lambda}\T\mat{J}\mat{P} = (\mat{J}\T\vb{\lambda})\T\mat{P}$: así aparece la traspuesta.`, String.raw`Revisa los signos: el término de borde entra con el menos de delante de la integral, y $-\vb{\lambda}\T(-\mat{J}\mat{P})$ es positivo.`, String.raw`$\vb{z}(t_0) = \vb{z}_0$ no depende de $\theta$, así que $\mat{P}(t_0) = \mat{0}$. (Si derivases respecto de $\vb{z}_0$, ese término sería el que da $\vb{a}(t_0)$.)`] },
+  { prompt: String.raw`$\vb{\lambda}$ es arbitraria. ¿Cómo la eliges?`, options: [String.raw`Para que se anulen los términos con $\mat{P}$: $\vb{\lambda}' = -\mat{J}\T\vb{\lambda}$ con $\vb{\lambda}(t_1) = \grad\ell(\vb{z}(t_1))$. Es la ecuación adjunta, $\vb{\lambda} = \vb{a}$, y queda $\grad_\theta L = \int\mat{B}\T\vb{a}\,\mathrm{d}t$.`, String.raw`$\vb{\lambda} = \vb{0}$, que anula todas las integrales.`, String.raw`$\vb{\lambda}' = \mat{J}\T\vb{\lambda}$ con $\vb{\lambda}(t_0) = \vb{0}$, integrando hacia delante.`], answer: 0, optionNotes: [String.raw`Exacto. La condición está en $t_1$, así que la ecuación se integra hacia atrás: ese es todo el método adjunto.`, String.raw`Con $\vb{\lambda} = \vb{0}$ vuelves a $\grad\ell\T\mat{P}(t_1)$, que es correcto pero exige calcular $\mat{P}$. El lagrangiano solo sirve si eliges $\vb{\lambda}$ para eliminar $\mat{P}$.`, String.raw`El signo y la condición están mal: con $\vb{\lambda}(t_0) = \vb{0}$ y una ecuación lineal homogénea, $\vb{\lambda} \equiv \vb{0}$, y el término de borde en $t_1$ no se anula.`] }
+]} conclusion="Por tanto $\grad_\theta L = \int_{t_0}^{t_1}\mat{B}(t)\T\vb{a}(t)\,\mathrm{d}t$ con $\vb{a}$ la solución de la ecuación adjunta. El multiplicador de Lagrange de la restricción dinámica es el estado adjunto; el mismo esquema, con un hamiltoniano, es el principio del máximo de Pontryagin." />
+
+<ProofExercise id="liouville-densidad" title="El cambio de variables instantáneo desde Liouville" difficulty={3} statement="Si $\vb{z}' = f(\vb{z}, t)$ con $f$ de clase $C^1$ y flujo global, y $\vb{z}(t_0)$ tiene densidad $p_0$, entonces $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\frac{\partial f}{\partial\vb{z}}(\vb{z}(t), t)$." setup="Sea $\varphi_t$ el mapa de flujo de $t_0$ a $t$, un difeomorfismo, y $\vb{z}(t) = \varphi_t(\vb{z}_0)$." steps={[
+  { prompt: String.raw`¿Qué relación da el cambio de variables entre $p_t$ y $p_0$?`, options: [String.raw`$p_t(\varphi_t(\vb{z}_0))\,\abs{\det D\varphi_t(\vb{z}_0)} = p_0(\vb{z}_0)$.`, String.raw`$p_t(\varphi_t(\vb{z}_0)) = p_0(\vb{z}_0)\,\abs{\det D\varphi_t(\vb{z}_0)}$.`, String.raw`$p_t(\varphi_t(\vb{z}_0)) = p_0(\vb{z}_0)$, porque la probabilidad se conserva.`], answer: 0, optionNotes: [String.raw`Correcto: la probabilidad de un entorno pequeño se conserva, y su volumen se multiplica por $\abs{\det D\varphi_t}$; la densidad se divide por ese factor.`, String.raw`Está invertida: si el flujo dilata los volúmenes ($\abs{\det} > 1$), la misma masa ocupa más volumen y la densidad baja, no sube.`, String.raw`Se conserva la masa, no la densidad. La igualdad solo vale si el flujo conserva volúmenes, como el remolino de la figura.`] },
+  { prompt: String.raw`¿Qué es $D\varphi_t(\vb{z}_0)$?`, options: [String.raw`La matriz de sensibilidades $\mat{S}(t)$, solución de $\mat{S}' = \mat{J}(t)\mat{S}$ con $\mat{S}(t_0) = \mat{I}$ y $\mat{J}(t) = \partial f/\partial\vb{z}(\vb{z}(t), t)$.`, String.raw`$e^{(t - t_0)\mat{J}(\vb{z}_0)}$, la exponencial del jacobiano en el punto inicial.`, String.raw`$\mat{I} + (t - t_0)\mat{J}(\vb{z}_0)$.`], answer: 0, optionNotes: [String.raw`Correcto: es la ecuación variacional respecto de la condición inicial.`, String.raw`Solo si $\mat{J}$ fuera constante a lo largo de la trayectoria, como en un sistema lineal. En general cambia con $\vb{z}(t)$.`, "Es la aproximación de primer orden, un paso de Euler. Vale para $t$ cerca de $t_0$, no en general."] },
+  { prompt: String.raw`¿Cómo se calcula $\det\mat{S}(t)$?`, options: [String.raw`Por la fórmula de Liouville: $\det\mat{S}(t) = \det\mat{S}(t_0)\exp\int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s = \exp\int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s > 0$.`, String.raw`$\det\mat{S}(t) = \exp\int_{t_0}^t\det\mat{J}(s)\,\mathrm{d}s$.`, String.raw`$\det\mat{S}(t) = \prod$ de los autovalores de $\mat{J}(t)$.`], answer: 0, optionNotes: [String.raw`Correcto. En particular el determinante es positivo y sobra el valor absoluto.`, String.raw`Liouville usa la traza, no el determinante: $\frac{d}{dt}\det\mat{S} = \tr(\mat{J})\det\mat{S}$, por la derivada del determinante $\frac{d}{dt}\det\mat{S} = \det\mat{S}\,\tr(\mat{S}\inv\mat{S}')$.`, String.raw`Eso es $\det\mat{J}(t)$, que no tiene que ver con el volumen transportado hasta $t$.`] },
+  { prompt: "¿Cómo terminas?", options: [String.raw`Tomando logaritmos, $\log p_t(\vb{z}(t)) = \log p_0(\vb{z}_0) - \int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s$, y derivando respecto de $t$ por el teorema fundamental del cálculo (el integrando es continuo).`, String.raw`Tomando logaritmos, $\log p_t(\vb{z}(t)) = \log p_0(\vb{z}_0) + \int_{t_0}^t\tr\mat{J}(s)\,\mathrm{d}s$, y derivando.`, String.raw`Derivando directamente $p_t(\vb{z}(t))$ con la regla de la cadena: $\partial_t p_t + \grad p_t\cdot f$.`], answer: 0, optionNotes: [String.raw`Correcto: la derivada es $-\tr\mat{J}(t)$.`, String.raw`El signo: $p_t = p_0/\det\mathbf{S}$, así que el logaritmo del determinante se resta.`, String.raw`Es el camino de la ecuación de continuidad, válido pero distinto: requiere saber que $p_t$ resuelve $\partial_t p + \nabla\cdot(pf) = 0$, que es lo que estamos demostrando por otra vía.`] }
+]} conclusion="Por tanto $\frac{d}{dt}\log p_t(\vb{z}(t)) = -\tr\frac{\partial f}{\partial\vb{z}}(\vb{z}(t), t)$: para seguir la densidad de una partícula basta la divergencia del campo a lo largo de su trayectoria, sin ningún determinante." />
+
+<CodeExercise id="forward-sensitivity" title="Sensibilidad hacia delante de un crecimiento exponencial" difficulty={2} prompt="Implementa `forward_sensitivity(theta, x0, T, n=1000)` para $x' = \theta x$, $x(0) = x_0$. Debe integrar con RK4 de $n$ pasos el sistema aumentado formado por $x$ y su sensibilidad $s = \partial x/\partial\theta$ (escribe tú la ecuación de $s$) y devolver la tupla `(x_T, s_T)`. Los tests comparan con $x(T) = x_0e^{\theta T}$ y $s(T) = T x_0 e^{\theta T}$ para varios $\theta$ y $T$." starter={`import numpy as np
+
+def forward_sensitivity(theta, x0, T, n=1000):
+    """Integra (x, s) con RK4 y devuelve (x(T), s(T)), con s = dx/dtheta."""
+    h = T / n
+    u = np.array([x0, 0.0])
+    # tu código: el campo del sistema aumentado y los n pasos de RK4
+    return u[0], u[1]`} tests={`import numpy as np
+
+def _ref(theta, x0, T):
+    return x0 * np.exp(theta * T), T * x0 * np.exp(theta * T)
+
+def test_valores():
+    "Coincide con la fórmula cerrada para varios theta y T"
+    for theta, x0, T in [(0.5, 1.0, 2.0), (-1.0, 2.0, 1.5), (1.2, -0.7, 1.0), (0.0, 3.0, 2.5)]:
+        x, s = forward_sensitivity(theta, x0, T)
+        xr, sr = _ref(theta, x0, T)
+        assert abs(x - xr) <= 1e-8 * max(1, abs(xr)), f"theta={theta}, T={T}: x(T) = {x}, esperaba {xr}"
+        assert abs(s - sr) <= 1e-8 * max(1, abs(sr)), f"theta={theta}, T={T}: s(T) = {s}, esperaba {sr}"
+
+def test_tiempo_cero():
+    "Con T = 0 la sensibilidad es nula"
+    x, s = forward_sensitivity(0.7, 1.3, 0.0)
+    assert abs(x - 1.3) < 1e-12 and abs(s) < 1e-12, f"obtuve ({x}, {s})"
+
+def test_lineal_en_x0():
+    "La sensibilidad es lineal en x0"
+    _, s1 = forward_sensitivity(0.3, 1.0, 2.0)
+    _, s2 = forward_sensitivity(0.3, 2.5, 2.0)
+    assert abs(s2 - 2.5 * s1) < 1e-9, f"s(2.5 x0) = {s2}, 2.5 s(x0) = {2.5 * s1}"
+
+def test_pocos_pasos():
+    "Con pocos pasos sigue siendo RK4 (error de orden 4)"
+    x, s = forward_sensitivity(1.0, 1.0, 1.0, n=10)
+    xr, sr = _ref(1.0, 1.0, 1.0)
+    assert 1e-9 < abs(s - sr) < 1e-4, f"con n = 10 esperaba un error de RK4 entre 1e-9 y 1e-4, obtuve {abs(s - sr):.2e}"
+`} solution={`import numpy as np
+
+def forward_sensitivity(theta, x0, T, n=1000):
+    h = T / n
+    u = np.array([x0, 0.0])
+    F = lambda u: np.array([theta * u[0], theta * u[1] + u[0]])   # s' = J s + B, con J = theta y B = x
+    for _ in range(n):
+        k1 = F(u)
+        k2 = F(u + 0.5 * h * k1)
+        k3 = F(u + 0.5 * h * k2)
+        k4 = F(u + h * k3)
+        u = u + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
+    return u[0], u[1]`} hints={[String.raw`La ecuación variacional respecto de $\theta$ es $s' = J s + B$ con $J = \partial f/\partial x$ y $B = \partial f/\partial\theta$.`, String.raw`Aquí $J = \theta$ y $B = x$: el campo aumentado es $(\theta x, \theta s + x)$ con dato inicial $(x_0, 0)$.`]} />
+
+## Resumen
+
+<KeyIdea>Derivar la solución de una EDO es resolver otra EDO lineal a lo largo de la trayectoria: hacia delante con la ecuación variacional, que empuja perturbaciones (JVP), o hacia atrás con la ecuación adjunta, que trae gradientes (VJP) con memoria constante. La traza de ese mismo jacobiano gobierna cómo cambia la densidad de una partícula.</KeyIdea>
+
+- Las sensibilidades $\mat{S} = \partial\vb{z}/\partial\vb{z}_0$ y $\mat{P} = \partial\vb{z}/\partial\theta$ resuelven $\mat{S}' = \mat{J}\mat{S}$, $\mat{P}' = \mat{J}\mat{P} + \mat{B}$; Grönwall justifica el intercambio de derivadas y acota su crecimiento.
+- El adjunto $\vb{a}(t) = \grad_{\vb{z}(t)}L$ resuelve $\vb{a}' = -\mat{J}\T\vb{a}$ hacia atrás, y $\grad_\theta L = \int\mat{B}\T\vb{a}\,\dd t$. Es el límite de la retropropagación por pasos de Euler; su coste no depende de $p$ y su memoria no depende del número de pasos.
+- El adjunto continuo discretizado no es el gradiente del modelo discretizado (optimizar y discretizar no conmutan), y reconstruir el estado hacia atrás es inestable si la dinámica contrae.
+- Una ResNet es un integrador de Euler; su límite, la Neural ODE, es un difeomorfismo que conserva la orientación, con limitaciones topológicas que se resuelven aumentando la dimensión.
+- A lo largo de una trayectoria, $\frac{d}{dt}\log p_t = -\tr\,\partial f/\partial\vb{z}$, consecuencia de Liouville; en dimensión alta la traza se estima con Hutchinson, insesgado pero ruidoso.
