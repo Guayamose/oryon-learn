@@ -47,7 +47,7 @@ Repite para cada lección:
 2. **Fase A: autor.** Sigue la sección «Autor».
 3. **Fase B: revisor independiente.** Cuando el autor termina, cambia de papel: revisa como si la lección la hubiera escrito otra persona y desconfía de ella. Sigue la sección «Revisor».
 4. Solo si todo pasa, pon `status: completa` en el frontmatter. Si queda algo que no puedes resolver, deja `status: revision` y explícalo en el registro.
-5. Añade una entrada a `.reports/codex/log.md`: fecha y hora, id, palabras, interactivos, ejercicios, problemas encontrados en la revisión (cuántos y los dos más graves) y lo que quede pendiente.
+5. Añade una entrada **al final** de `.reports/codex/log.md` (nunca lo reescribas ni lo reformatees: lo comparten todas las sesiones; abre el fichero en modo añadir), empezando por tu nombre de sesión: fecha y hora, id, palabras, interactivos, ejercicios, problemas encontrados en la revisión (cuántos y los dos más graves) y lo que quede pendiente.
 6. Vuelve al paso 1.
 
 Si te cortan a mitad (límite de uso, reinicio), al volver el paso 1 te devuelve la misma lección: continúa desde lo que hay en disco, no empieces de cero.
@@ -83,7 +83,7 @@ Relee la lección desde el principio con tres miradas, en este orden, y corrige 
 
 Errores que la revisión de Claude encuentra a menudo y que debes buscar expresamente: enunciados matemáticos falsos o sin una hipótesis necesaria, cifras del texto que no coinciden con lo que calculan las celdas, interactivos que contradicen el texto, ejercicios cuya respuesta se adelanta en el enunciado, notas de opciones incorrectas y afirmaciones de rendimiento falsas en Pyodide.
 
-Termina con `node scripts/qa/check-lesson.mjs <id>` (con `--local` si procede) en 0 errores.
+Termina con `node scripts/qa/check-lesson.mjs <id>` (con `--local` si procede) en **0 errores y 0 avisos**. Un aviso de «texto corto» o de menos interactivos o ejercicios que el diseño significa que la lección no está terminada: amplíala, no la marques `completa`.
 
 ## Reglas que no se negocian
 
