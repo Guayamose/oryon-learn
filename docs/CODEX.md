@@ -17,6 +17,7 @@ Claude produce lecciones a la vez en este mismo repositorio, desde el principio 
 - El servidor de desarrollo es compartido: `http://localhost:4321`. Antes de usarlo, comprueba que responde. Si no responde, arráncalo una sola vez en segundo plano (`npm run dev`, con la salida en `.reports/dev-codex.log`) y espera a que esté listo. Nunca lo pares.
 - Si una captura falla con «Execution context was destroyed» o `ERR_ABORTED`, es una recarga del servidor por cambios de otro agente: repítela.
 - La GPU (RTX 4060, 8 GB) y la CPU se comparten con otros procesos: los tiempos absolutos que midas varían mucho. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas y mantén modesto el uso de memoria de CUDA.
+- Hay hasta cinco sesiones de Codex y varios agentes de Claude entrenando a la vez en la misma GPU. Mientras verificas, usa la memoria justa (libera tensores, `torch.cuda.empty_cache()` al acabar un experimento) y no dejes procesos de Python vivos. Si CUDA da «out of memory» porque la GPU la están usando otros, espera uno o dos minutos y repite. Nunca recortes el contenido o el tamaño del experimento de la lección por eso: el lector tendrá la GPU para él solo.
 
 ## Listón: lo que falló en el piloto
 
