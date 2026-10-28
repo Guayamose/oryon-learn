@@ -66,6 +66,13 @@ e) Verifica con Python (`.venv\Scripts\python.exe`: numpy, scipy, sympy, pandas,
 
 ## Revisor
 
+**Tu revisión es la única que tendrá la lección** (decisión del usuario: Claude ya no revisa las lecciones de Codex). Lo que no detectes aquí llega tal cual a la plataforma. En la prueba, la revisión independiente encontró de 8 a 16 problemas reales por lección después de tu propia revisión, y datos inventados en 2 de 5. Por eso, además de las tres miradas de abajo, haz siempre esto:
+
+- Ejecuta de nuevo todas las celdas con `node scripts/qa/check-lesson.mjs <id> --no-shots --show-output` (y `--local` si hay celdas locales) y comprueba, una por una, que **cada cifra del texto, de los ejercicios y de los widgets** aparece en esa salida o en una fuente citada. Si no aparece, es un error.
+- Para cada interactivo, escribe en el registro de dónde salen sus datos (qué celda o qué modelo). Si la respuesta es «los elegí yo», rehazlo.
+- Para cada afirmación sobre un paper, comprueba la cifra en la fuente (abstract, tabla o figura), no de memoria.
+- Repasa el diseño del JSON punto por punto y confirma que cada objetivo, paso del recorrido, interactivo, laboratorio, ejercicio y error típico está cubierto.
+
 Relee la lección desde el principio con tres miradas, en este orden, y corrige tú mismo cada problema real:
 
 1. **Matemáticas (implacable, nivel catedrático):** definiciones, hipótesis de los teoremas, cada paso de demostraciones y derivaciones, signos, índices, dimensiones, afirmaciones factuales e históricas, respuestas de los ejercicios numéricos (recalcúlalas con Python, sin fiarte de lo que hay escrito), opciones y notas de los tests, pasos de las demostraciones guiadas, soluciones y tests de los ejercicios de código, y que lo que dibujan los widgets sea correcto (lee su código).

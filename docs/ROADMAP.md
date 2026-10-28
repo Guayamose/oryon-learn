@@ -58,7 +58,7 @@ Cada ciclo del bucle hace lo siguiente:
 4. Si se cortó por el límite de uso del plan: el mensaje del fallo indica la hora de reinicio («resets 9:50am»). Programar el despertar para esa hora exacta (encadenando esperas de hasta 1 h) y reanudar el mismo flujo (`resumeFromRunId`). Los autores continúan desde sus borradores. Mantener al mínimo el consumo propio del bucle para no gastar la ventana.
 5. Lanzar el siguiente lote (decisión del usuario, 2026-10-28: subir el ritmo; dos lotes de Claude en paralelo mientras no se toque el límite del plan, el segundo con `--skip 6` para no coger las lecciones del primero): `node scripts/production/next-batch.mjs` da los args (cada lección admite `authorModel`, por ejemplo `sonnet`); el flujo es `scripts/production/lesson-production-fast.workflow.js` (autor y un revisor independiente que corrige). El flujo de tres revisiones (`lesson-production.workflow.js`) queda para lecciones que lo necesiten.
 6. Actualizar el registro de esta hoja de ruta.
-7. Lecciones de Codex (módulos de `scripts/production/claims.json`): las que estén en `completa` y aún sin commit pasan por la revisión cruzada de Opus. Antes de lanzarla, añadir sus ids al campo `review` de `claims.json` (así Codex no las vuelve a coger si el revisor las deja en `revision`) y generar los args con `next-batch.mjs --ids <ids> --author-notes "..."`, nunca a mano. Tras la revisión, `check-lesson`, commit y quitar los ids de `review`. El piloto (p14-l01) mostró que sin esa revisión no llegan al listón. Leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
+7. Lecciones de Codex (módulos de `scripts/production/claims.json`): decisión del usuario (2026-10-28): **cada sesión de Codex se autorrevisa y Claude no revisa sus lecciones**, para centrar la cuota en las suyas. Las que estén en `completa` y sin commit: `check-lesson <id> --no-shots --no-python` (sin gasto de modelo) y, con 0 errores, commit indicando que son de Codex. Si alguna vez se quiere una revisión cruzada, el mecanismo sigue disponible: ids en el campo `review` de `claims.json` y args con `next-batch.mjs --ids <ids> --author-notes "..."`. El piloto (p14-l01) mostró que sin esa revisión no llegan al listón. Leer `.reports/codex/log.md` y `.reports/codex/kit-issues.md` y atender lo que afecte al kit.
 
 ## Trabajo en paralelo con Codex
 
@@ -99,6 +99,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 - 2026-10-28 00:50: revisión cruzada de p14 l03 a l05 (Codex). l03 llegó al listón; l04 y l05 no: sus laboratorios no producían el resultado del diseño y la lección lo tapaba con un control sintético e interactivos con datos inventados. Opus rehízo los laboratorios con experimentos reales (unos 0,21 M de tokens por lección). Añadida a docs/CODEX.md una regla explícita contra datos inventados. Codex terminó p14 y sigue con p13.
 
 - 2026-10-28 01:15: el usuario pide subir el ritmo como sea. Tres lotes de Claude en paralelo (m01 l19 a l22 con m03 l01 y l02; m03 l03 a l08; m03 l09 a l14, ya con autores Sonnet en repaso y núcleo), Codex en p13 y opción de más sesiones de Codex (codex2, codex3). Si se toca el límite del plan, volver a dos lotes.
+
+- 2026-10-28 01:30: decisión del usuario: las lecciones de Codex se autorrevisan en su propia sesión y Claude deja de revisarlas (se termina solo la revisión ya en marcha de p14 l06 a l08). docs/CODEX.md refuerza la fase de revisor con comprobaciones contra datos inventados.
 
 ## Decisiones pendientes del usuario
 
