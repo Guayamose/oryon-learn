@@ -1,0 +1,522 @@
+---
+lesson: p06-l01
+status: completa
+---
+
+import BpeMergeStepper from '@/widgets/p06/l01/BpeMergeStepper';
+
+## Antes de que el GPT vea una palabra
+
+El modelo no recibe letras ni palabras, sino identificadores enteros. La elección de esos identificadores determina cuánto contexto ocupa un documento, qué regularidades debe aprender la red y cuánto cuesta la tabla de embeddings. Un tokenizador que desconoce un carácter puede perder información antes de que empiece el entrenamiento. En cambio, una base con los 256 valores posibles de un byte puede representar cualquier secuencia finita de bytes sin un token desconocido.
+
+La figura entrena un BPE pequeño sobre el texto introducido. Avanza paso a paso, cambia el corpus y prueba una entrada nueva. La lista de fusiones se aprende del corpus, pero al codificar una entrada nueva se aplica por orden de aprendizaje, no por frecuencia en esa entrada. Este ejemplo utiliza reglas explícitas y una pretokenización simplificada; no pretende reproducir GPT-2.
+
+<Figure title="Fusión a fusión" interactive caption="Entrenamiento determinista de demostración sobre bytes UTF-8. La segmentación opcional simplificada no es la expresión regular de GPT-2.">
+  <BpeMergeStepper client:visible />
+</Figure>
+
+El <Ref to="m20.bpe-training">entrenamiento BPE</Ref> parte de unidades elementales y fusiona pares adyacentes. El <Concept id="p06.byte-level-bpe-tokenizer">BPE a nivel de bytes</Concept> conserva los 256 bytes como vocabulario base y añade una unidad por cada fusión. Es una manera de representar vocabulario abierto con un conjunto finito de IDs. No significa que cada token sea un carácter legible ni que un texto mal formado sea UTF-8 válido.
+
+## Bytes, texto y límites
+
+Un carácter Unicode puede ocupar varios bytes UTF-8. La codificación transforma una cadena Unicode en bytes; la decodificación inversa solo produce texto si la secuencia es UTF-8 válida. El tokenizador debe ofrecer una operación de ida y vuelta sobre bytes, `decode_bytes(encode_bytes(b)) == b`, incluso cuando `b` no es UTF-8 válido. Para texto, se codifica primero como UTF-8 y se recupera el texto decodificando la secuencia concatenada de bytes. Las dos garantías tienen dominios distintos.
+
+<Warning title="Un token no es necesariamente un carácter">
+
+No apliques UTF-8 estricto a cada token por separado. Un carácter multibyte puede quedar repartido entre varios tokens, y cada fragmento puede ser inválido por sí solo aunque su concatenación sea válida. Concatena primero los bytes y después decodifica. Si la entrada original contiene bytes inválidos, conserva el resultado binario: reemplazar bytes por caracteres de sustitución pierde información.
+
+</Warning>
+
+La <Ref to="m20.pretokenization">pretokenización</Ref> divide el texto en fragmentos antes de aplicar BPE y prohíbe que una fusión cruce sus fronteras. Una expresión regular no solo acelera el procedimiento: cambia qué secuencias pueden convertirse en tokens. GPT-2 usa una expresión concreta que distingue, entre otros casos, contracciones, letras, números, signos y espacios; los detalles de orden y espacios importan. La [definición de la codificación de GPT-2 en tiktoken](https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py) es una referencia ejecutable. Sustituirla por `split()` no reproduce esa segmentación: `split()` descarta separadores y no preserva el texto original.
+
+Un token especial es una decisión de la interfaz, no una cadena que deba reconocerse automáticamente en cualquier entrada. Si el texto no confiable contiene la grafía de fin de documento, tratarla como texto ordinario evita que produzca el ID reservado. Una API que admite especiales debe requerir autorización explícita y definir cuáles acepta. La [interfaz de tiktoken](https://github.com/openai/tiktoken/blob/main/tiktoken/core.py) distingue la codificación ordinaria de la que controla especiales.
+
+## Aprender fusiones sin perder la cuenta
+
+Sea una secuencia de IDs $x_1,\ldots,x_n$. El conteo de un par $(a,b)$ suma las posiciones $i$ tales que $(x_i,x_{i+1})=(a,b)$. En un corpus de fragmentos, sumamos sobre fragmentos y nunca contamos una pareja que cruza un límite. Un paso selecciona un par de frecuencia máxima, decide los empates de forma determinista y reemplaza sus apariciones no solapadas de izquierda a derecha por un ID nuevo. Por ejemplo, en `a a a`, el par `a a` aparece en dos ventanas, pero solo cabe una sustitución no solapada. La frecuencia de ventanas y el número de reemplazos no son la misma cantidad.
+
+Al fusionar una aparición, solo cambian los pares que tocan sus extremos: los pares interiores se eliminan y aparecen nuevas vecindades con el símbolo fusionado. Un entrenador incremental mantiene una tabla de frecuencias y un índice de fragmentos afectados por cada par. Tras elegir el par, actualiza las contribuciones de los fragmentos afectados, no vuelve a recorrer el corpus entero. Una cola de prioridad puede contener entradas antiguas: al extraer una entrada hay que verificar que su frecuencia sigue vigente y descartar las obsoletas. La memoria del índice y las actualizaciones dependen de la distribución de los pares; no basta afirmar un tiempo constante por fusión sin precisar el coste de las ocurrencias afectadas.
+
+Una implementación de referencia que recuenta todo el corpus es útil para comprobar el resultado incremental en ejemplos pequeños. Fija el mismo criterio de empate, comprueba cada fusión y compara tanto las frecuencias como los IDs finales. Recontar repetidamente cuesta, en el peor caso, trabajo proporcional al número de fusiones por el tamaño de la secuencia recorrida; no es una cota universal exacta para todas las distribuciones, porque la secuencia se acorta durante el proceso.
+
+La siguiente celda es deliberadamente sencilla: hace el recuento completo, de modo que sirve como referencia independiente para casos pequeños, no como entrenador para FineWeb-Edu. El desempate escoge el par de IDs lexicográficamente menor entre los de frecuencia máxima. Los fragmentos se suministran ya separados y cada uno se codifica como UTF-8. El número pedido de fusiones es un máximo: si no quedan pares, el algoritmo termina antes.
+
+```python run title="Una referencia pequeña con recuento completo"
+from collections import Counter
+
+def pair_counts(chunks):
+    counts = Counter()
+    for chunk in chunks:
+        counts.update(zip(chunk, chunk[1:]))
+    return counts
+
+def merge_pair(ids, pair, new_id):
+    out, i = [], 0
+    while i < len(ids):
+        if i + 1 < len(ids) and (ids[i], ids[i + 1]) == pair:
+            out.append(new_id)
+            i += 2
+        else:
+            out.append(ids[i])
+            i += 1
+    return out
+
+def train_reference(texts, limit):
+    vocab = [bytes([i]) for i in range(256)]
+    chunks = [list(s.encode('utf-8')) for s in texts]
+    merges = []
+    for _ in range(limit):
+        counts = pair_counts(chunks)
+        if not counts:
+            break
+        pair = min(counts, key=lambda p: (-counts[p], p))
+        new_id = len(vocab)
+        vocab.append(vocab[pair[0]] + vocab[pair[1]])
+        merges.append((pair, new_id, counts[pair]))
+        chunks = [merge_pair(c, pair, new_id) for c in chunks]
+    return vocab, merges, chunks
+
+vocab_demo, merges_demo, chunks_demo = train_reference(['aaa', 'ab'], 2)
+assert merges_demo[0] == ((97, 97), 256, 2)
+assert b''.join(vocab_demo[t] for t in chunks_demo[0]) == b'aaa'
+print('Fusiones:', merges_demo)
+print('Fragmentos finales:', chunks_demo)
+```
+
+La frecuencia `2` de la primera fusión procede de las dos ventanas de `aaa`, aunque solo se sustituye una. La segunda fusión se decide después de actualizar la secuencia, no antes. La comprobación binaria confirma que el primer fragmento sigue representando exactamente sus bytes originales.
+
+### Codificar no es volver a entrenar
+
+Una vez aprendida la lista de fusiones, cada par tiene un rango: su orden en el entrenamiento. Para codificar un fragmento, empieza por sus bytes y selecciona el par adyacente disponible de menor rango. Sustitúyelo y repite hasta que no quede ninguno. La frecuencia dentro del texto nuevo no determina el orden. Los fragmentos repetidos pueden codificarse una vez y guardarse en una caché ligada a la versión exacta de las fusiones y de la pretokenización. Si cambia el vocabulario, hay que invalidarla.
+
+La distinción se ve en una secuencia que contiene dos pares aprendidos. Si el par de rango más temprano aparece una vez y el de rango posterior aparece varias, el primero sigue teniendo prioridad. Tras cada sustitución cambian las vecindades; por eso no basta con ordenar una lista de pares calculada una sola vez al comienzo. Una implementación eficiente puede mantener vecinos mediante una lista enlazada y guardar candidatos en una cola de prioridad, invalidando los que ya no son adyacentes. Para fragmentos cortos, una búsqueda completa puede ser más sencilla de comprobar y el coste de gestión de la cola puede no compensar. La respuesta depende de la distribución real de longitudes y de la implementación.
+
+Un token creado por una fusión se define como la concatenación de los bytes de sus dos componentes. Por inducción, cada token representa exactamente los bytes de los que procede. Toda sustitución conserva la concatenación y, al terminar, concatenar los bytes de los IDs devuelve la entrada. La demostración también funciona con bytes inválidos como UTF-8. La pretokenización de texto debe preservar y concatenar todos sus fragmentos para que el argumento siga siendo aplicable a la cadena completa.
+
+<ProofExercise id="invariante-bytes" title="Una garantía que sobrevive a cada fusión" difficulty={2} statement="Demuestra que cualquier sucesión finita de fusiones conserva la secuencia original de bytes." setup="Cada ID base representa un byte y cada nuevo ID representa la concatenación ordenada de los bytes de sus dos componentes." steps={[
+  { prompt: "¿Cuál es el invariante antes de la primera fusión?", options: ["Concatenar los bytes de los IDs base devuelve la entrada.", "Cada ID base representa un carácter Unicode completo.", "La entrada debe ser texto UTF-8 válido."], answer: 0, optionNotes: ["Correcto: cada byte se representa por su propio ID.", "Un byte puede ser solo parte de un carácter.", "El argumento parte de una secuencia binaria arbitraria."] },
+  { prompt: "¿Qué cambia al sustituir dos IDs adyacentes por el nuevo?", options: ["Nada en la concatenación, porque el nuevo contiene exactamente los bytes de ambos en orden.", "Se elimina el segundo byte para comprimir sin pérdida.", "Se ordenan los bytes de ambos componentes."], answer: 0, optionNotes: ["Correcto: se sustituye una subsecuencia por otra de igual contenido binario.", "Eliminar un byte no preserva en general la entrada.", "Cambiar el orden puede cambiar la secuencia."] },
+  { prompt: "¿Qué conclusión sigue por inducción?", options: ["Decodificar concatenando los bytes de los IDs finales devuelve exactamente la entrada.", "Cada token final es UTF-8 válido por separado.", "Todas las segmentaciones posibles producen los mismos IDs."], answer: 0, optionNotes: ["Correcto: el invariante se conserva en cada paso finito.", "El argumento es binario y no impone límites de caracteres.", "Diferentes reglas pueden conservar bytes y generar IDs distintos."] }
+]} conclusion="La preservación de bytes demuestra reversibilidad, pero no paridad con otro tokenizador." />
+
+## Comparar con GPT-2 y medir compresión
+
+La <Concept id="p06.tokenizer-parity-evaluation">evaluación de paridad del tokenizador</Concept> compara secuencias de IDs completas en las mismas entradas, no solo la cantidad de tokens ni el texto decodificado. Dos segmentaciones distintas pueden decodificar al mismo texto. Para comparar con GPT-2 hay que reproducir tanto los rangos de fusión como la expresión regular y la política de especiales; una sola diferencia puede cambiar IDs. Usa texto ordinario, verifica individualmente cada documento y conserva ejemplos de discrepancias con sus bytes y fragmentos. Los bytes arbitrarios que no son UTF-8 se prueban aparte, pues la interfaz de pretokenización de GPT-2 opera sobre texto Unicode.
+
+Para comparar compresión, define bytes por token como el total de bytes UTF-8 dividido por el número total de tokens ordinarios en una colección. Agregar numeradores y denominadores antes de dividir pondera por tokens, mientras que promediar razones por documento responde otra pregunta. Entrena el vocabulario propio solo en el conjunto de entrenamiento y mide ambos tokenizadores sobre los mismos documentos reservados. Registra fuente, versión o revisión, selección, tamaño y tratamiento de especiales; una cifra de una muestra no describe automáticamente otros idiomas o código. La ficha de [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) documenta su procedencia y sus campos.
+
+Por ejemplo, si dos documentos tienen razones muy distintas y uno requiere muchos más tokens, la razón agregada da más peso a ese documento. Si la pregunta es el comportamiento típico por documento, muestra también la distribución de razones individuales. Si interesa el coste de procesar un volumen concreto de texto, la razón agregada conecta directamente los bytes totales con el número de posiciones. El mismo texto, con los mismos límites y sin añadir especiales, debe ser el numerador común de ambas comparaciones.
+
+Más bytes por token reduce el número de posiciones necesarias para ese texto, pero no garantiza mejor pérdida o mejor aritmética. Un vocabulario mayor también aumenta los parámetros de las tablas de entrada y salida y puede crear tokens con pocas observaciones. Separar dígitos puede hacer más uniforme la representación de números de distintas longitudes, pero su efecto sobre una tarea depende del entrenamiento y la evaluación; no demuestra por sí solo que un modelo vaya a calcular correctamente. [Singh y Strouse](https://arxiv.org/abs/2402.14903) estudian cómo la agrupación y la dirección de tokenización se relacionan con errores aritméticos en modelos concretos, no establecen una garantía general para todos los modelos.
+
+## Laboratorio
+
+Instala las dependencias en tu entorno local con `python -m pip install "tiktoken==0.14.0" "hypothesis==6.170.12" regex`. Ejecuta las tres celdas en orden. La primera define el codificador y el entrenador incremental; la segunda compara sus fusiones con un recuento independiente; la tercera descarga FineWeb-Edu, verifica paridad y mide compresión. Se necesita acceso a la API de Hugging Face y a los archivos de GPT-2 de tiktoken. La descarga puede tardar y el servicio puede limitar peticiones: se reintenta ante el código 429.
+
+El directorio `bpe_lab_data` conserva la caché de documentos y resultados. Se puede cambiar con la variable de entorno `BPE_DATA_DIR`. El conjunto de entrenamiento son los primeros 100 documentos y la evaluación los 100 siguientes, sin solapamiento; la paridad se prueba en los 10000 primeros. La API no fija una revisión inmutable: conserva los archivos para repetir sobre exactamente la misma muestra. GPT-2 tiene un vocabulario mucho mayor que el propio de 512 tokens, así que la tabla no aísla el efecto del corpus.
+
+```python run runtime=local title="Codificador y entrenador BPE incremental"
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+from heapq import heappop, heappush
+from pathlib import Path
+import json
+import hashlib
+import os
+import time
+import urllib.error
+import urllib.request
+
+HERE = Path(os.environ.get('BPE_DATA_DIR', 'bpe_lab_data'))
+HERE.mkdir(parents=True, exist_ok=True)
+os.environ['TIKTOKEN_CACHE_DIR'] = str(HERE / 'tiktoken-cache')
+import regex
+import tiktoken
+from hypothesis import given, settings, strategies as st
+
+PAT = regex.compile(r"'(?:[sdmt]|ll|ve|re)| ?\p{L}++| ?\p{N}++| ?[^\s\p{L}\p{N}]++|\s++$|\s+(?!\S)|\s")
+
+def load_gpt2_original():
+    base = 'https://openaipublic.blob.core.windows.net/gpt-2/models/124M/'
+    for name in ('encoder.json', 'vocab.bpe'):
+        path = HERE / name
+        if not path.exists():
+            with urllib.request.urlopen(base + name, timeout=90) as response:
+                path.write_bytes(response.read())
+    encoder = json.loads((HERE / 'encoder.json').read_text(encoding='utf-8'))
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs = bs[:]
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + len(cs) - (94 + 12 + 82))
+    unicode_to_byte = {chr(c): b for b, c in zip(bs, cs)}
+    ranks = {bytes(unicode_to_byte[c] for c in token): rank
+             for token, rank in encoder.items() if token != '<|endoftext|>'}
+    lines = (HERE / 'vocab.bpe').read_text(encoding='utf-8').splitlines()
+    pairs = [line.split() for line in lines[1:] if line.strip()]
+    assert len(pairs) == 50000
+    for rank, pair in enumerate(pairs, start=256):
+        assert len(pair) == 2 and encoder[''.join(pair)] == rank
+    assert encoder['<|endoftext|>'] == 50256
+    return ranks
+
+def fetch(offset):
+    path = HERE / f'rows-{offset:05d}.json'
+    if not path.exists():
+        url = ('https://datasets-server.huggingface.co/rows?dataset='
+               'HuggingFaceFW%2Ffineweb-edu&config=sample-10BT&split=train'
+               f'&offset={offset}&length=100')
+        for attempt in range(8):
+            try:
+                with urllib.request.urlopen(url, timeout=90) as response:
+                    raw = response.read()
+                break
+            except urllib.error.HTTPError as error:
+                if error.code != 429 or attempt == 7:
+                    raise
+                time.sleep(min(60, 5 * 2**attempt))
+        path.write_bytes(raw)
+    data = json.loads(path.read_text(encoding='utf-8'))
+    rows = data['rows']
+    assert len(rows) == 100
+    return [row['row']['text'] for row in rows]
+
+def encode_piece(piece, ranks):
+    parts = [bytes([b]) for b in piece]
+    while len(parts) > 1:
+        candidates = [(ranks.get(parts[i] + parts[i+1], 10**9), i)
+                      for i in range(len(parts)-1)]
+        rank, i = min(candidates)
+        if rank == 10**9:
+            break
+        parts[i:i+2] = [parts[i] + parts[i+1]]
+    return [ranks[p] for p in parts]
+
+def encode_heap(piece, ranks):
+    """BPE por cola de prioridad y lista enlazada de índices."""
+    n = len(piece)
+    if not n:
+        return []
+    parts = [bytes([b]) for b in piece]
+    prev = [i-1 for i in range(n)]
+    nxt = [i+1 if i+1 < n else -1 for i in range(n)]
+    alive = [True] * n
+    heap = []
+    def push(i):
+        if i >= 0 and alive[i] and nxt[i] >= 0:
+            j = nxt[i]
+            rank = ranks.get(parts[i] + parts[j])
+            if rank is not None:
+                heappush(heap, (rank, i, j))
+    for i in range(n-1):
+        push(i)
+    while heap:
+        rank, i, j = heappop(heap)
+        if not alive[i] or not alive[j] or nxt[i] != j:
+            continue
+        if ranks.get(parts[i] + parts[j]) != rank:
+            continue
+        parts[i] += parts[j]
+        alive[j] = False
+        nxt[i] = nxt[j]
+        if nxt[i] >= 0:
+            prev[nxt[i]] = i
+        push(prev[i])
+        push(i)
+    out = []
+    i = 0
+    while i >= 0:
+        out.append(ranks[parts[i]])
+        i = nxt[i]
+    return out
+
+def decode_bytes(ids, id_to_bytes):
+    return b''.join(id_to_bytes[i] for i in ids)
+
+def make_text_encoder(ranks, special_literal='<|endoftext|>', special_id=None):
+    """El especial solo se reconoce si el llamador lo autoriza explícitamente."""
+    if special_id is not None and special_id in ranks.values():
+        raise ValueError('El ID especial colisiona con el vocabulario ordinario')
+    @lru_cache(maxsize=200000)
+    def cached(piece):
+        return tuple(encode_heap(piece, ranks))
+    def ordinary(text):
+        return [i for m in PAT.finditer(text) for i in cached(m.group().encode('utf-8'))]
+    def encode(text, allow_special=False):
+        if not allow_special:
+            return ordinary(text)
+        if special_id is None:
+            raise ValueError('No se ha configurado un ID especial')
+        chunks = text.split(special_literal)
+        out = []
+        for i, chunk in enumerate(chunks):
+            if i:
+                out.append(special_id)
+            out.extend(ordinary(chunk))
+        return out
+    return encode
+
+def train(texts, vocab_size=512):
+    """Conteo incremental por fragmento ponderado; desempate lexicográfico.
+
+    Cada fusión solo actualiza fragmentos que contienen el par elegido. El
+    heap usa entradas antiguas descartables; el coste depende de los fragmentos
+    afectados, no de una promesa de complejidad lineal total.
+    """
+    words = Counter(m.group().encode('utf-8') for t in texts for m in PAT.finditer(t))
+    pieces = [list(word) for word in words]
+    weights = list(words.values())
+    counts = Counter()
+    places = defaultdict(set)
+    for i, ids in enumerate(pieces):
+        local = Counter(zip(ids, ids[1:]))
+        for pair, n in local.items():
+            counts[pair] += n * weights[i]
+            places[pair].add(i)
+    heap = [(-n, pair) for pair, n in counts.items()]
+    import heapq
+    heapq.heapify(heap)
+    merges = []
+    tokens = [bytes([i]) for i in range(256)]
+    while len(tokens) < vocab_size and heap:
+        negative, pair = heappop(heap)
+        if counts[pair] != -negative or not counts[pair]:
+            continue
+        new = len(tokens)
+        tokens.append(tokens[pair[0]] + tokens[pair[1]])
+        merges.append((pair, new, -negative))
+        affected = list(places[pair])
+        touched = set()
+        for i in affected:
+            ids = pieces[i]
+            before = Counter(zip(ids, ids[1:]))
+            out = []
+            j = 0
+            while j < len(ids):
+                if j+1 < len(ids) and (ids[j], ids[j+1]) == pair:
+                    out.append(new)
+                    j += 2
+                else:
+                    out.append(ids[j])
+                    j += 1
+            pieces[i] = out
+            after = Counter(zip(out, out[1:]))
+            for p in before.keys() | after.keys():
+                delta = after[p] - before[p]
+                if delta:
+                    counts[p] += delta * weights[i]
+                    touched.add(p)
+                if after[p]:
+                    places[p].add(i)
+                else:
+                    places[p].discard(i)
+        for p in touched:
+            if counts[p] > 0:
+                heappush(heap, (-counts[p], p))
+    ranks = {token: i for i, token in enumerate(tokens)}
+    assert len(ranks) == len(tokens)
+    return ranks, merges
+```
+
+Cada fragmento se cuenta con su multiplicidad en el corpus. Tras una fusión, solo se recalculan los fragmentos que contienen el par; la cola de prioridad descarta entradas obsoletas. El coste depende de cuántos fragmentos cambian, por lo que esto no implica tiempo lineal. El desempate lexicográfico fija el resultado. El codificador mantiene una lista enlazada y un heap de pares por rango e índice izquierdo; invalida candidatos obsoletos y usa una caché por fragmento. La versión que recorre todos los pares queda como referencia independiente.
+
+```python run runtime=local title="Contraste con recuento completo"
+def reference(texts, vocab_size):
+    words = Counter(m.group().encode('utf-8') for t in texts for m in PAT.finditer(t))
+    seq = {w: list(w) for w in words}
+    merges = []
+    for new in range(256, vocab_size):
+        counts = Counter()
+        for w, ids in seq.items():
+            for pair, n in Counter(zip(ids, ids[1:])).items():
+                counts[pair] += words[w] * n
+        if not counts:
+            break
+        pair = min(counts, key=lambda p: (-counts[p], p))
+        merges.append((pair, new, counts[pair]))
+        for w, ids in seq.items():
+            out = []
+            i = 0
+            while i < len(ids):
+                if i+1 < len(ids) and (ids[i], ids[i+1]) == pair:
+                    out.append(new)
+                    i += 2
+                else:
+                    out.append(ids[i])
+                    i += 1
+            seq[w] = out
+    return merges
+
+test_count = [0]
+@settings(max_examples=500, deadline=None, database=None, derandomize=True)
+@given(st.lists(st.text(alphabet='abc 12é', min_size=0, max_size=60), min_size=1, max_size=5))
+def test(texts):
+    test_count[0] += 1
+    _, got = train(texts, 280)
+    expected = reference(texts, 280)
+    assert got == expected, (texts, got, expected)
+
+test()
+assert test_count[0] == 500
+print('500 corpora deterministas: fusiones y frecuencias idénticas al recuento completo.')
+```
+
+El código reconstruye el mapa de bytes a caracteres de GPT-2, carga sus archivos originales `encoder.json` y `vocab.bpe`, verifica las 50000 fusiones y contrasta todos los rangos con tiktoken. El [codificador original de GPT-2](https://github.com/openai/gpt-2/blob/master/src/encoder.py) documenta su mapa reversible y la aplicación de fusiones. La comprobación binaria usa un decodificador propio que concatena bytes. El tokenizador propio trata el texto como ordinario por defecto; solo transforma el literal del token especial en su ID cuando se solicita explícitamente con `allow_special=True`. La paridad se compara con `encode_ordinary` de tiktoken en cada lista completa de IDs. Los fragmentos proceden de la expresión regular de GPT-2 y no se permiten fusiones entre ellos.
+
+```python run runtime=local title="Paridad, bytes arbitrarios y compresión"
+def main():
+    gpt = tiktoken.get_encoding('gpt2')
+    ranks = load_gpt2_original()
+    assert ranks == gpt._mergeable_ranks
+    print('Encoder y 50000 fusiones oficiales: rangos idénticos a tiktoken', flush=True)
+    id_to_bytes = {rank: raw for raw, rank in ranks.items()}
+    id_to_bytes[gpt.eot_token] = b'<|endoftext|>'
+    assert PAT.pattern == gpt._pat_str
+    own = make_text_encoder(ranks, special_id=gpt.eot_token)
+    byte_tests = [0]
+    @settings(max_examples=1000, deadline=None, database=None, derandomize=True)
+    @given(st.binary(max_size=500))
+    def bytes_roundtrip(data):
+        byte_tests[0] += 1
+        ids = encode_heap(data, ranks)
+        assert ids == encode_piece(data, ranks)
+        assert decode_bytes(ids, id_to_bytes) == data
+    bytes_roundtrip()
+    assert byte_tests[0] == 1000
+    special = '<|endoftext|>'
+    assert own(special) == gpt.encode_ordinary(special)
+    assert gpt.eot_token not in own(special)
+    assert decode_bytes(own(special), id_to_bytes) == special.encode('utf-8')
+    assert own(special, allow_special=True) == [gpt.eot_token]
+    print('1000 casos deterministas de bytes arbitrarios: ida y vuelta exacta', flush=True)
+    print('Descargando 10 000 documentos FineWeb-Edu...', flush=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batches = list(pool.map(fetch, range(0, 10000, 100)))
+    docs = [text for batch in batches for text in batch]
+    print('documentos:', len(docs), flush=True)
+    digest = hashlib.sha256()
+    for doc in docs:
+        raw = doc.encode('utf-8')
+        digest.update(len(raw).to_bytes(8, 'big'))
+        digest.update(raw)
+    print('dataset: HuggingFaceFW/fineweb-edu sample-10BT train, offsets 0:10000')
+    print('tiktoken:', tiktoken.__version__, 'sha256 documentos:', digest.hexdigest(), flush=True)
+    for i, doc in enumerate(docs):
+        a, b = own(doc), gpt.encode_ordinary(doc)
+        if a != b:
+            raise AssertionError(f'paridad fallida en documento {i}')
+        if (i+1) % 1000 == 0:
+            print('paridad exacta:', i+1, flush=True)
+    training, heldout = docs[:100], docs[100:200]
+    local, merges = train(training, vocab_size=512)
+    own_payload = {'vocab_hex': {k.hex(): v for k, v in local.items()},
+                   'merges': merges, 'special_literal': special,
+                   'special_id': len(local), 'dataset': 'HuggingFaceFW/fineweb-edu',
+                   'config': 'sample-10BT', 'train_offsets': [0, 100],
+                   'evaluation_offsets': [100, 200], 'sample_sha256': digest.hexdigest()}
+    (HERE / 'vocabulario.json').write_text(json.dumps(own_payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    loaded = json.loads((HERE / 'vocabulario.json').read_text(encoding='utf-8'))
+    restored = {bytes.fromhex(k): v for k, v in loaded['vocab_hex'].items()}
+    own_local = make_text_encoder(restored, loaded['special_literal'], loaded['special_id'])
+    reverse_local = {v: k for k, v in restored.items()}
+    reverse_local[loaded['special_id']] = loaded['special_literal'].encode('utf-8')
+    sample = 'Hola <|endoftext|> 😀'
+    for allow in (False, True):
+        ids = own_local(sample, allow_special=allow)
+        assert (loaded['special_id'] in ids) == allow
+        assert decode_bytes(ids, reverse_local) == sample.encode('utf-8')
+    def measure(documents, vocabulary):
+        return sum(len(d.encode('utf-8')) for d in documents), sum(
+            len(encode_piece(m.group().encode('utf-8'), vocabulary))
+            for d in documents for m in PAT.finditer(d))
+    byte_count, own_count = measure(heldout, local)
+    gpt_count = sum(len(gpt.encode_ordinary(d)) for d in heldout)
+    print('Entrenamiento: 100 documentos; evaluación disjunta: 100 documentos')
+    print(f'Vocabulario propio: {len(local)} tokens, {len(merges)} fusiones')
+    print(f'Bytes: {byte_count}; tokens propios: {own_count}; bytes/token: {byte_count/own_count:.6f}')
+    print(f'Bytes: {byte_count}; tokens GPT-2: {gpt_count}; bytes/token: {byte_count/gpt_count:.6f}')
+    print('Primeras diez fusiones (par de IDs, ID nuevo, frecuencia):', merges[:10])
+    result = {'train_docs': 100, 'heldout_docs': 100, 'parity_docs': len(docs),
+              'bytes': byte_count, 'own_tokens': own_count, 'gpt2_tokens': gpt_count,
+              'own_vocab': len(local), 'merges': merges}
+    (HERE / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+
+main()
+```
+
+En la ejecución registrada, el codificador propio produjo exactamente los mismos IDs que tiktoken en **10000 de 10000 documentos**. Las 1000 pruebas deterministas de bytes arbitrarios conservaron exactamente la entrada y el entrenador incremental coincidió con el recuento completo en 500 corpus generados. Los primeros 100 documentos del split entrenan el vocabulario propio y los 100 siguientes forman la evaluación. La tabla usa sus 407643 bytes UTF-8:
+
+| Tokenizador | Tokens de evaluación | Bytes por token |
+| --- | ---: | ---: |
+| Propio, 512 tokens ordinarios | 203340 | 2.004736 |
+| GPT-2 | 87774 | 4.644234 |
+
+El vocabulario propio añade el especial con ID 512: son 513 IDs en total. Son resultados de esta muestra concreta, no una comparación controlada por tamaño de vocabulario. La huella SHA-256 de los primeros 10000 documentos del split, calculada concatenando para cada uno su longitud en ocho bytes en orden big-endian y su contenido UTF-8, identifica esta muestra: `7294c62ff7a92792d8ab472285f15a3acc3ee2064a4c0f62f889f3457ca2fa65`.
+
+El archivo `vocabulario.json` guarda el vocabulario en hexadecimal, las fusiones y los metadatos de la muestra. Para recuperarlo, convierte cada clave con `bytes.fromhex` y usa el mapa resultante con `make_text_encoder`; reserva el ID especial que indica el archivo y construye para la decodificación el mapa inverso de IDs a bytes, incluyendo el literal especial. Así se distingue el modelo entrenado aquí del conjunto de rangos oficiales de GPT-2.
+
+
+
+## Ejercicios
+
+<NumericExercise id="numero-fusiones" title="El presupuesto del vocabulario" difficulty={2} question="Se reservan 256 IDs para bytes y uno para un token especial. Si cada fusión añade exactamente un ID, ¿cuántas fusiones hacen falta para llegar a un vocabulario de 50257 IDs?" answer={50000} hints={["Resta del total los IDs base y el especial."]} solution="50257 − 256 − 1 = 50000 fusiones." commonMistakes={{ "50001": "Falta descontar el ID especial.", "50256": "Falta descontar los 256 bytes base." }} />
+
+<Quiz id="fronteras" title="Fusiones entre fragmentos" difficulty={2} question="¿Qué cambia si se elimina la pretokenización y se entrena BPE sobre el flujo de bytes completo?" options={["Pueden aprenderse fusiones que atraviesan espacios o signos y unen partes de palabras adyacentes.", "Se pierde la reversibilidad de los bytes necesariamente.", "Las fusiones se vuelven independientes del corpus.", "Todos los tokens pasan a corresponder a palabras completas."]} answer={0} optionNotes={["Correcto: desaparecen las fronteras que prohibían esos pares.", "La reversibilidad sigue si cada fusión concatena bytes y se decodifica correctamente.", "Las frecuencias siguen dependiendo del corpus de entrenamiento.", "BPE puede producir unidades de muchos tamaños, no solo palabras completas."]} explanation="La segmentación inicial restringe los pares admisibles, no altera por sí misma el principio de reversibilidad." />
+
+<Quiz id="digitos" title="Dígitos y aritmética" difficulty={2} question="Una tokenización representa cada dígito por separado. ¿Qué conclusión está justificada sobre la aritmética del modelo?" options={["El modelo resolverá correctamente sumas de cualquier longitud.", "Puede facilitar una representación más uniforme de los números, pero el resultado depende también de los datos y del entrenamiento.", "La longitud de todas las secuencias numéricas disminuye.", "El modelo deja de necesitar aprender el acarreo."]} answer={1} optionNotes={["La segmentación no garantiza generalización ni corrección.", "Correcto: es una decisión de representación cuyo efecto requiere evaluación.", "Frente a tokens que agrupan varios dígitos, separar puede aumentar la longitud.", "El algoritmo de suma y su generalización siguen teniendo que aprenderse o implementarse."]} explanation="Una hipótesis sobre la representación se contrasta en tareas y distribuciones concretas." />
+
+<Quiz id="bytes-fragmentados" title="Decodificación y UTF-8" difficulty={2} question="Dos tokens contienen respectivamente el primer byte y los bytes restantes de un mismo carácter UTF-8. ¿Qué debe hacer el decodificador de texto?" options={["Decodificar cada token por separado con UTF-8 estricto y unir los resultados.", "Concatenar primero los bytes de los tokens y decodificar después.", "Descartar el primer token si falla su decodificación.", "Convertir cada byte directamente en un carácter Unicode con el mismo número."]} answer={1} optionNotes={["Cada fragmento aislado puede ser UTF-8 incompleto.", "Correcto: la secuencia concatenada reconstruye el carácter.", "Descartar datos rompe la ida y vuelta.", "Los valores de bytes UTF-8 no equivalen en general a puntos de código Unicode."]} explanation="La reversibilidad se establece primero sobre bytes; el texto requiere una secuencia UTF-8 válida." />
+
+<CodeExercise id="contar-y-fusionar" title="Ventanas y sustituciones" difficulty={2} prompt="Implementa get_pair_counts(ids), que cuenta ventanas adyacentes, y merge(ids, pair, new_id), que sustituye apariciones no solapadas de izquierda a derecha. No modifiques la lista de entrada." starter={`def get_pair_counts(ids):
+    pass
+
+def merge(ids, pair, new_id):
+    pass`} tests={`def test_solapamiento():
+    x = [1, 1, 1, 1]
+    assert get_pair_counts(x) == {(1, 1): 3}
+    assert merge(x, (1, 1), 9) == [9, 9]
+    assert x == [1, 1, 1, 1]
+
+def test_bordes():
+    assert get_pair_counts([]) == {}
+    assert get_pair_counts([1]) == {}
+    assert merge([1, 2, 1, 2, 3], (1, 2), 7) == [7, 7, 3]
+    assert merge([1, 2], (2, 1), 7) == [1, 2]
+
+def test_dos_fusiones_de_referencia():
+    chunks = [[97, 97, 97], [97, 98]]
+    chosen = []
+    for new_id in (256, 257):
+        counts = {}
+        for chunk in chunks:
+            for pair, count in get_pair_counts(chunk).items():
+                counts[pair] = counts.get(pair, 0) + count
+        pair = min(counts, key=lambda p: (-counts[p], p))
+        chosen.append((pair, counts[pair]))
+        chunks = [merge(chunk, pair, new_id) for chunk in chunks]
+    assert chosen == [((97, 97), 2), ((97, 98), 1)]
+    assert chunks == [[256, 97], [257]]`} solution={`def get_pair_counts(ids):
+    counts = {}
+    for a, b in zip(ids, ids[1:]):
+        counts[(a, b)] = counts.get((a, b), 0) + 1
+    return counts
+
+def merge(ids, pair, new_id):
+    out = []
+    i = 0
+    while i < len(ids):
+        if i + 1 < len(ids) and (ids[i], ids[i + 1]) == pair:
+            out.append(new_id)
+            i += 2
+        else:
+            out.append(ids[i])
+            i += 1
+    return out`} />
+
+<KeyIdea>
+
+La reversibilidad proviene de conservar los bytes; la paridad con otro tokenizador exige además sus mismas fronteras, rangos y política de especiales. La compresión es una propiedad medida en un corpus, no una garantía de calidad del modelo.
+
+</KeyIdea>

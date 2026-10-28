@@ -1,0 +1,616 @@
+---
+lesson: p05-l01
+status: completa
+---
+
+import VRAMBudgetCalculator from '@/widgets/p05/l01/VRAMBudgetCalculator';
+
+## Un contrato antes que un agente
+
+Un agente que busca documentos y llama herramientas necesita dos cosas distintas: un modelo capaz de contestar y una interfaz que permita interpretar su respuesta sin adivinar dónde empieza un argumento. El primer error puede aparecer antes de la primera respuesta: los pesos caben en la GPU, pero la conversación y su caché no. El segundo aparece después: una cadena que parece JSON contiene una coma de más, o una clave válida contiene una respuesta falsa.
+
+En esta lección construiremos el límite entre el modelo y el resto del sistema. Elegiremos un modelo instruct y mediremos su servidor en las fases de <Ref to="m18.prefill-decode-phases">prefill y decodificación</Ref>; después compararemos generación libre con una gramática. El resultado del laboratorio es una tabla de mediciones, no una promesa de velocidad: la tarjeta, la versión del servidor y la carga concurrente importan.
+
+<Figure title="¿Cabe la conversación?" interactive caption="Cambia el modelo, los bits y las peticiones simultáneas. El cálculo separa pesos, caché KV y gastos fijos. Es un modelo ideal de bytes, no una lectura de VRAM ni el tamaño exacto de un archivo GGUF.">
+  <VRAMBudgetCalculator client:visible />
+</Figure>
+
+La comparación tiene una asimetría útil: reducir bits de los pesos ahorra memoria una sola vez; reducir los de la caché ahorra por cada token y por cada conversación. Sin embargo, un modelo que quepa aritméticamente puede no caber en el servidor real: hay metadatos de bloques, activaciones, buffers, alineación y memoria ocupada por otros procesos. El espacio libre también debe alcanzar para la **salida**, no solo para la entrada.
+
+El interactivo compara arquitecturas Qwen para aislar el efecto de sus cabezas KV. El laboratorio usa Phi-3; las cifras de uno no son mediciones del otro. Elige una cuantización y aumenta el contexto sin cambiar las demás variables: la banda de caché crece linealmente en este modelo de contabilidad. Ahora duplica las peticiones simultáneas: el mismo presupuesto por secuencia exige el doble de estado, salvo que el servidor comparta algún prefijo. Finalmente reserva memoria auxiliar: la capacidad que parecía sobrar se reduce antes de generar el primer token. Todas esas barras son consecuencias de la fórmula, no datos de una ejecución.
+
+## Modelo, plantilla y servidor
+
+<Definition title="Servicio local">
+<Concept id="p05.local-llm-serving">Servir un LLM en local</Concept> consiste en cargar sus pesos y exponer un protocolo de petición y respuesta en la propia máquina. El cliente manda mensajes con roles, parámetros de generación y, opcionalmente, un esquema; el servidor aplica la plantilla, ejecuta inferencia y devuelve texto, uso y métricas. «Local» describe dónde se ejecuta el modelo, no garantiza que el endpoint esté aislado de la red.
+</Definition>
+
+Usaremos [Phi-3-mini-128k-instruct](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct), cuya ficha identifica licencia MIT y un tamaño de 3.8 mil millones de parámetros. La distribución [phi3:mini de Ollama](https://ollama.com/library/phi3:mini) identifica Q4_0, el formato GGUF y la licencia; su etiqueta y su archivo concreto deben verificarse antes de repetir los resultados, ya que una etiqueta puede cambiar. La documentación de la etiqueta contiene información contradictoria sobre la ventana: consulta los metadatos del archivo local y la reserva efectiva, sin suponer que todo archivo con ese nombre tiene la misma capacidad. La [configuración original](https://huggingface.co/microsoft/Phi-3-mini-128k-instruct/blob/main/config.json) especifica 32 capas, 32 cabezas de atención y 32 cabezas KV, con dimensión oculta 3072. Por tanto, la dimensión por cabeza es 3072 / 32 = 96. La ficha señala que su uso previsto es principalmente en inglés: en un agente en español debemos evaluar explícitamente el idioma y la tarea antes de aceptar su calidad.
+
+GGUF guarda pesos y metadatos para motores compatibles. Q4_0 es un formato de cuantización por bloques: el cálculo de cuatro bits por peso es una aproximación, porque los bloques incluyen escalas y hay tensores y metadatos con otras representaciones. Los pesos cuantizados ahorran memoria y pueden cambiar el comportamiento del modelo: la <Ref to="m21.low-bit-number-formats">representación de bajo bit</Ref> y el <Ref to="m21.quantization-error-analysis">error de cuantización</Ref> no deben confundirse con la precisión de la caché. Cuantizar los pesos no obliga a cuantizar las claves y valores. Una comparación de calidad necesita la misma batería de preguntas, instrucciones y criterio de evaluación para ambas versiones, así como registrar la cuantización real utilizada.
+
+El número de parámetros es un primer filtro, no una garantía de que el modelo sirva para un agente. Compara licencias, soporte del idioma, calidad en recuperación y abstención, límites de contexto, tamaño del archivo y protocolo de herramientas. Una ventana anunciada es una capacidad arquitectónica, no la cantidad de memoria disponible ni una garantía de recuperar fielmente un dato en cualquier posición. Elige una tarea de prueba pequeña con una respuesta verificable antes de conectar el modelo a un corpus completo. Un modelo más pequeño que deja espacio para contexto puede ser preferible a otro más grande que apenas deja sitio para documentos; también puede razonar peor. La elección requiere medir ambas propiedades.
+
+Los mensajes son estructuras, pero el modelo recibe tokens. La <Ref to="m20.chat-template">plantilla de chat</Ref> intercala roles, contenido y <Ref to="m20.special-tokens">tokens especiales</Ref> conforme al entrenamiento. Usar otra plantilla puede cambiar radicalmente la tarea. Ollama publica la plantilla y las secuencias de parada de su distribución; deja que el servidor la aplique e inspecciónala si hay dudas. La plantilla delimita turnos, no es una frontera de seguridad frente a instrucciones insertadas en un documento. El soporte de herramientas es independiente del soporte de JSON: la instancia de `phi3:mini` examinada no declara capacidad de herramientas, así que aquí medimos solo texto y formato. Antes de conectar una herramienta con efectos, elige un modelo y plantilla con soporte explícito y prueba el ciclo completo de llamada y resultado.
+
+La [API de Ollama](https://docs.ollama.com/api/chat) ofrece `/api/chat`, con métricas de las dos fases; también documenta un [subconjunto compatible con OpenAI](https://docs.ollama.com/api/openai-compatibility). Utilizaremos la API nativa para observar sus contadores sin atribuirles campos de otro servidor. Instala Ollama para tu plataforma, comprueba que escucha en la interfaz local y descarga el modelo desde el registro que hayas comprobado:
+
+```powershell
+ollama pull phi3:mini
+ollama show phi3:mini
+```
+
+El servidor local usa por defecto la dirección de bucle local; verifica su configuración antes de enviar documentos privados. La [FAQ de Ollama](https://docs.ollama.com/faq) describe `ollama ps`, que muestra si el modelo está en GPU, CPU o repartido. Si algunas capas permanecen en CPU, la suma del tamaño del fichero y de la caché deja de ser una predicción de VRAM. Con `num_ctx` se configura la reserva de contexto para una petición; verifica el valor realmente aplicado, porque ni la etiqueta del modelo ni el tamaño del texto demuestran que toda la ventana nominal se haya reservado. No expongas el servicio a Internet por conveniencia.
+
+## Contabilidad de la caché
+
+<Definition title="Presupuesto de memoria">
+El <Concept id="p05.vram-context-budget">presupuesto de VRAM y contexto</Concept> separa pesos residentes, estado KV y memoria auxiliar. Para un transformer denso con el mismo número de cabezas KV y dimensión en cada capa, caché completa y almacenamiento uniforme de $b$ bytes por elemento, una secuencia de $T$ tokens ocupa
+
+$$
+M_{KV}=2LT H_{KV}d_h b.
+$$
+
+El factor 2 guarda claves y valores; $L$ es el número de capas, $H_{KV}$ el de cabezas KV y $d_h$ su dimensión. Para $S$ secuencias independientes de igual longitud, multiplica por $S$. La <Ref to="m18.kv-cache-memory">caché KV</Ref> puede asignarse por capacidad, compartirse por prefijos o almacenar bloques con metadatos; entonces el valor observado puede diferir de esta fórmula.
+</Definition>
+
+Con un presupuesto disponible $M$, pesos $W$ y reserva auxiliar $A$, el límite ideal para longitudes iguales es
+
+$$
+T_{\max}=\left\lfloor\frac{M-W-A}{2LSH_{KV}d_h b}\right\rfloor,
+$$
+
+si $M \ge W+A$. Además hay que respetar la ventana y las reglas de posición del modelo y del servidor. Ese máximo no prueba que una entrada de esa longitud sea útil ni que el cálculo de activaciones quepa. El presupuesto de <Ref to="m21.inference-memory-budget">inferencia</Ref> debe medirse con la misma configuración y las mismas unidades: GB son $10^9$ bytes y GiB son $2^{30}$ bytes.
+
+```python run title="Caché KV: cuentas y unidades"
+def kv_bytes(layers, tokens, kv_heads, head_dim, bytes_per_element, sequences=1):
+    return 2 * layers * tokens * kv_heads * head_dim * bytes_per_element * sequences
+
+example = kv_bytes(32, 8192, 8, 128, 2)
+print("bytes:", example)
+print("GiB:", example / 2**30)
+print("Phi-3, 8192 tokens, FP16, GiB:", kv_bytes(32, 8192, 32, 96, 2) / 2**30)
+print("Phi-3, 131072 tokens, FP16, GiB:", kv_bytes(32, 131072, 32, 96, 2) / 2**30)
+```
+
+El resultado de esta cuenta, 3 GiB para 8192 tokens y 48 GiB para 131072, supone que toda la caché está en FP16 y almacenada sin compresión. Muestra por qué la capacidad nominal de posiciones no se traduce automáticamente en una ventana operativa de ese tamaño en una GPU de 8 GB. Reducir precisión de KV, descargar parte a RAM o usar otra arquitectura cambia las posibilidades y también puede cambiar latencia o calidad. El valor real depende de lo que el servidor reserve y coloque efectivamente en cada dispositivo.
+
+¿De dónde sale la fórmula? En cada capa y token hay un vector de clave y otro de valor por cabeza KV. Cada vector contiene $d_h$ elementos; multiplicar por $H_{KV}$, después por $L$ y por $T$, cuenta todos los elementos. Si el formato usa $b$ bytes por elemento, la multiplicación final da bytes. La cuenta para varias secuencias supone que no comparten memoria y que cada una reserva $T$ posiciones. Con longitudes distintas, sustituye $ST$ por la suma de longitudes o, si la implementación reserva por capacidad, por la suma de capacidades asignadas. Una implementación con atención local, capas heterogéneas o almacenamiento paginado requiere adaptar la cuenta a su arquitectura.
+
+Las cabezas de consulta y las de KV no son intercambiables en la fórmula. En atención agrupada varias cabezas de consulta comparten claves y valores: para la caché cuenta las cabezas KV, aunque todas las cabezas de consulta participen en el cálculo. Esto explica por qué dos modelos de tamaño similar pueden necesitar presupuestos de contexto distintos. Tampoco multipliques automáticamente por el número de llamadas a lo largo de una sesión: si son secuenciales y el servidor libera o reutiliza su espacio, no todas coexisten. En cambio, las peticiones simultáneas pueden reservar cachés distintas aunque los pesos se compartan.
+
+La cuenta de pesos también necesita una hipótesis clara. $Nq/8$ bytes es el tamaño ideal de $N$ valores de $q$ bits, no la medida de un GGUF. Para predecir memoria de la tarjeta hay que saber cuántos tensores se cargan allí, su representación efectiva y las reservas del motor. El tamaño del fichero es útil como primera comprobación, pero incluye estructuras que quizá no se copien a GPU y no incluye todas las reservas que aparecen al ejecutarlo. Un presupuesto honesto es una suma de componentes identificables más una reserva explícita, contrastada con la medición, no un ajuste retrospectivo que esconda el error.
+
+Para contrastar con el servidor, registra la VRAM usada antes de arrancarlo y después de cargarlo y reservar la caché, con el mismo contexto, lotes y backend. La diferencia medida incluye buffers y otras asignaciones del proceso: anota la granularidad de la herramienta y evita atribuir cambios de otros procesos al modelo. Compara predicción y medida como $|M_{pred}-M_{med}|/M_{med}$, usando las mismas unidades y el mismo alcance. Un error inferior al 10 % solo se puede afirmar tras medirlo; si no se alcanza, desglosa las asignaciones y corrige el modelo en lugar de ajustar una cifra sin evidencia.
+
+Para que esa comparación sea interpretable, fija primero el alcance: memoria de todo el dispositivo o memoria atribuible al proceso, capacidad reservada o estado ocupado, y contexto por secuencia o total. Mide una línea de base antes de cargar el modelo; después vuelve a medir tras su carga y tras solicitar el contexto elegido. Si el motor reserva toda la caché al arrancar, la memoria puede permanecer casi constante al crecer el texto aunque la ocupación lógica aumente. Si asigna bloques bajo demanda ocurre lo contrario. Ambas observaciones pueden ser coherentes con la misma cantidad teórica de datos útiles; solo son comparables cuando la reserva se describe.
+
+En una GPU compartida las lecturas de uso total pueden cambiar por otros procesos. Registrar las condiciones y repetir no elimina ese ruido, pero permite reconocerlo. No deduzcas precisión de un resultado cuando el ruido es mayor que el margen que intentas comprobar. Si el modelo se reparte entre CPU y GPU, reporta esa distribución y evita comparar la memoria total teórica con la VRAM de una fracción del modelo. La regla de decisión práctica es dejar margen de seguridad y comprobar el peor caso de la aplicación, incluyendo el texto recuperado, historial, plantilla, salida y simultaneidad.
+
+## Medir sin confundir fases
+
+El prefill procesa la entrada y construye la caché. La decodificación genera un token cada vez y consulta ese estado. Para una petición, el servidor puede informar el número y tiempo de tokens procesados y generados por separado; sus cocientes son las <Ref to="m21.inference-latency-metrics">métricas de latencia</Ref> de esas fases. El tiempo total del cliente incluye además red local, cola, serialización y validación. No conviertas automáticamente la velocidad del prefill en latencia hasta el primer token ni la velocidad de decodificación en velocidad global.
+
+Al comparar contextos, usa los **tokens efectivos** que devuelve el servidor, no el número de caracteres ni el tamaño nominal de la ventana. La [API nativa de Ollama](https://docs.ollama.com/api/usage) informa contadores y duraciones en nanosegundos. Para la parte de entrada que realmente se procesó, divide su número de tokens por `prompt_eval_duration` convertido a segundos; si hay tokens de prefijo reutilizados, descuéntalos del contador total solo cuando la versión del servidor documente y devuelva ese desglose. Si no lo hace, no presentes ese cociente como velocidad de un prefill completo sin caché. Para salida, divide `eval_count` por `eval_duration` en segundos, siempre que el denominador sea positivo.
+
+El tiempo al primer token requiere una medición en streaming: marca el reloj antes de la petición y al recibir el primer fragmento que contenga salida. Puede incluir carga del modelo, cola y transporte, además del prefill; no es idéntico al tiempo interno de prefill. Si solo se pide una respuesta completa sin streaming, el reloj del cliente mide el tiempo hasta terminarla, no el primer token. El tiempo entre tokens también requiere marcas por fragmento y no se recupera dividiendo el tiempo total de cliente por el número de tokens si hubo carga, cola o buffering. Anota si los fragmentos contienen uno o varios tokens.
+
+Calienta el servidor y registra por separado la carga inicial: comparar una petición fría con otra caliente mezclaría coste de carga e inferencia. Fija modelo, versión, cuantización, contexto reservado, longitud objetivo de salida, parámetros de muestreo y hardware. Cambia una variable cada vez. Registra recortes, errores y casos con cero tokens, sin dividir por cero; repetir una petición fallida solo para completar una fila ocultaría parte de la fiabilidad del sistema. La mediana resume el centro de varias ejecuciones y la dispersión muestra su estabilidad; conserva las filas individuales para ver valores atípicos.
+
+La longitud objetivo del texto no es igual a la longitud tokenizada. Repetir un mismo prefijo puede activar reutilización de caché y convertir una comparación de prefill en otra cosa. Usa entradas distintas pero de contenido comparable, registra el contador efectivo y cualquier contador de reutilización disponible, y comprueba que no haya truncamiento de la entrada. Si no puedes distinguir el trabajo reutilizado, identifica esa limitación en vez de atribuir toda la diferencia a la longitud. En particular, una conversación real contiene tokens de plantilla y mensajes anteriores además del documento; mide lo que recibe el servidor.
+
+Para evaluar el efecto del lote cambia de forma controlada el tamaño de lote de procesamiento del servidor y, por separado, el número de peticiones simultáneas. Un lote de prefill es una agrupación de trabajo dentro del motor; la concurrencia describe cuántas peticiones coexisten. Aumentar una no implica que la otra cambie del mismo modo. En concurrencia mide tanto el throughput agregado, tokens completados divididos por tiempo transcurrido, como la latencia de cada petición desde su envío hasta su respuesta. Una cola puede mejorar el aprovechamiento agregado a costa de hacer esperar a algunas peticiones. No extrapoles desde prompts breves a contextos largos ni de un lote a otro sin medir.
+
+## Restringir el lenguaje, no la verdad
+
+<Definition title="Decodificación restringida">
+La <Concept id="p05.constrained-structured-output">salida estructurada con decodificación restringida</Concept> mantiene un estado que representa los prefijos admisibles de un lenguaje. Antes de elegir el siguiente token se eliminan los que no pueden continuar ese prefijo; los restantes se renormalizan según las probabilidades del modelo. Si la generación termina en un estado de aceptación y el traductor implementa correctamente el esquema, la cadena pertenece al lenguaje expresado por la gramática. La <Ref to="m21.constrained-decoding">decodificación restringida</Ref> generaliza esta idea a otros lenguajes de salida.
+</Definition>
+
+La condición de terminación importa: un límite de tokens, un fallo o una interrupción pueden dejar un prefijo incompleto. Una gramática JSON garantiza sintaxis solo cuando la generación llega correctamente a un estado final; un esquema expresable y correctamente implementado añade restricciones de estructura, tipos y valores. Ninguna garantiza que una afirmación sea cierta o que una cita exista. [Ollama documenta](https://docs.ollama.com/capabilities/structured-outputs) el envío de un esquema en `format` y recomienda validar la respuesta en el cliente. La [documentación de gramáticas de llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md) describe GBNF y la conversión de un subconjunto de JSON Schema: no presupongas que todas las restricciones del estándar se traducen o tienen idéntica semántica en cualquier motor.
+
+Imagina que el prefijo ya contiene una clave y se espera un booleano. Según la gramática, los siguientes caracteres deben poder llevar a `true` o `false`; un token que introduce una llave de cierre en esa posición no es admisible. La comprobación real es por token del vocabulario, que puede representar varios caracteres o bytes: no basta con decidir carácter a carácter sin tener en cuenta cómo se decodifican los tokens. Después de aceptar un token, se actualiza el estado y se repite. Una gramática describe las continuaciones posibles, mientras el modelo decide entre las que quedan. Si no queda ninguna continuación válida, o el motor interrumpe antes del cierre, el cliente debe recibir y registrar un fallo.
+
+Es útil distinguir tres capas. La primera es **sintaxis**: el texto se puede analizar como JSON. La segunda es **esquema**: aparecen las claves requeridas, los tipos son correctos y no hay propiedades prohibidas. La tercera es **semántica**: la respuesta corresponde a la pregunta y se apoya en evidencia. Una cadena `{"respuesta": "París", "abstencion": false}` puede pasar las dos primeras y fallar la tercera si la pregunta pedía otra cosa. A la inversa, un contenido correcto acompañado de texto fuera del objeto no pasa el analizador estricto. Registra estas categorías por separado para saber qué reparación hace falta.
+
+Un esquema debe representar estados reales de la tarea. Si toda pregunta exige una cadena no vacía, el modelo se ve obligado a escoger incluso cuando no hay evidencia. Una bandera de abstención permite expresar incertidumbre, pero añade una condición semántica: el cliente debe decidir qué combinaciones de campos acepta y qué significa abstenerse. En una aplicación con citas, comprobar que el identificador exista en los fragmentos recuperados es una validación adicional; que el pasaje respalde realmente la frase requiere una evaluación de fidelidad. Un tipo de dato correcto no resuelve esas preguntas.
+
+La restricción cambia la distribución de salida. Si el conjunto de tokens admisibles es $A_t$ y el modelo asigna probabilidad $p(v)$ a cada token $v$, una máscara seguida de renormalización asigna $p(v)/\sum_{u\in A_t}p(u)$ a cada $v\in A_t$, cuando el denominador es positivo, y cero al resto. Por ello no se está simplemente reparando una respuesta ya generada: cada elección condiciona las siguientes y puede modificar la respuesta completa. Una gramática estrecha reduce alternativas inválidas, pero también puede forzar elecciones poco probables si el contrato no refleja bien la tarea.
+
+El trabajo de [Willard y Louf](https://arxiv.org/abs/2307.09702) formaliza generación guiada mediante estados y transiciones y describe un índice de vocabulario para restricciones regulares y gramáticas libres de contexto. No se deduce de ahí que toda implementación tenga el mismo coste. Mediremos el coste con y sin restricción, la misma configuración y tareas emparejadas. Un esquema que obliga a emitir una respuesta antes de disponer de evidencia puede producir una respuesta formalmente válida pero equivocada: incluye una opción de abstención y comprueba el contenido contra las fuentes.
+
+## Laboratorio: cliente y comparación
+
+Para comparar formatos usa 200 peticiones por condición y empareja cada pregunta con su versión libre y restringida. Intercalar el orden reduce la posibilidad de atribuir a la gramática un cambio temporal en la carga. Ambas condiciones deben recibir la misma tarea, límite de generación y parámetros, y diferir solo en el mecanismo de restricción. Pide el formato también en el texto de ambas condiciones: si no, medirías a la vez el efecto de la instrucción y el de la gramática. Un esquema simple permite comprobar todos sus requisitos en el cliente sin depender de un validador incompleto.
+
+La proporción de salidas aceptadas es el número de respuestas que pasan el análisis y el esquema y terminan sin truncamiento dividido por las peticiones programadas. Incluye errores y truncamientos en el denominador y presenta sus causas por separado. Si el servidor no informa cómo terminó una respuesta, la regla conservadora tampoco la acepta. Esto mide la fiabilidad del sistema completo, no solo la de las respuestas que llegaron. La sintaxis y el esquema se cuentan también por separado, incluso en una respuesta truncada que casualmente sea analizable. Si separas además la tasa condicionada a las respuestas recibidas, indícalo claramente. Una tasa de 100 % sobre esta batería significa que no se observaron fallos en ella, no que la probabilidad de fallo sea exactamente cero para cualquier tarea. La evaluación de exactitud factual exige etiquetas independientes y otra métrica.
+
+Un cliente real necesita un plazo por intento, un número finito de reintentos y registro de tokens y causa de parada. Reintentar puede recuperar una interrupción transitoria, pero una respuesta inválida no debe desaparecer silenciosamente de una medición de primera respuesta. Conserva cada intento, incluso cuando un intento posterior tenga éxito. Un timeout no prueba que el servidor no haya procesado la petición; si más adelante el cliente invoca herramientas con efectos, repetir sin una clave de idempotencia puede duplicar una acción. Aquí el experimento solo genera texto y no ejecuta herramientas.
+
+Para el benchmark de contexto guarda la configuración, el contador efectivo de entrada, los tiempos internos de prefill y salida, y el tiempo completo del cliente. Recoger varias llamadas en un bucle secuencial no las convierte en un lote simultáneo: para estudiar concurrencia se necesitan peticiones realmente solapadas y un servidor configurado para admitirlas. Del mismo modo, la prueba de formato no demuestra capacidad de llamadas a herramientas. Si no se dispone de una medición de esos casos, déjalos como trabajo pendiente en lugar de generar números de ejemplo.
+
+La celda necesita Python con `requests` y `jsonschema`, Ollama en `127.0.0.1:11434` y la etiqueta `phi3:mini` descargada. Ejecútala desde el repositorio con el servidor activo. Verifica la etiqueta, la licencia, la cuantización y la plantilla que imprime antes de interpretar las cifras. No modifica los documentos del usuario ni invoca herramientas: las fichas de extracción se crean en memoria. La ejecución guarda cada petición, respuesta, intento y comprobación, además de tablas resumidas, en un directorio nuevo dentro de `.reports/codex/p05-l01/`.
+
+Primero calienta cada combinación de contexto y lote, y después compara tres contextos reservados, tres tamaños de lote y tres longitudes de entrada, con dos repeticiones por combinación. Calienta también la configuración de las fichas y cada lote del barrido largo; registra esas llamadas por separado y no las incluye en las tablas. Después procesa 200 pares de fichas con y sin esquema y, por último, hace un barrido de entradas más largas. Las tablas contienen los tokens que informó el servidor y las razones de parada; el barrido largo limita expresamente la salida a 64 tokens, así que llegar a ese límite es un truncamiento deliberado para la medición, no una respuesta completa. El tiempo de cliente incluye reintentos y esperas. No conviertas el contador de entrada dividido por su duración en prefill sin caché cuando falte el contador de tokens reutilizados.
+
+```python run runtime=local title="Servidor local: memoria, rendimiento y JSON"
+"""Ollama local: mediciones reales y JSON emparejado; no publica ni envía datos fuera del host."""
+import json
+import math
+import random
+import statistics
+import subprocess
+import time
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import jsonschema
+import requests
+
+def project_root():
+    starts = [Path.cwd().resolve()]
+    if "__file__" in globals():
+        starts.append(Path(__file__).resolve().parent)
+    for start in starts:
+        for candidate in (start, *start.parents):
+            if (candidate / "src/content/modules/p05-agente-rag-local.json").is_file():
+                return candidate
+    raise RuntimeError("No se encuentra la raíz del proyecto desde este directorio.")
+
+OUTPUT_BASE = project_root() / ".reports" / "codex" / "p05-l01"
+OUTPUT_BASE.mkdir(parents=True, exist_ok=True)
+ROOT = Path(tempfile.mkdtemp(prefix="ejecucion-", dir=str(OUTPUT_BASE)))
+print("Datos de esta ejecución:", ROOT, flush=True)
+BASE = "http://127.0.0.1:11434"
+MODEL = "phi3:mini"
+TIMEOUT = (5, 180)
+RETRIES = 3
+KEEP_ALIVE = "15s"
+SCHEMA = {
+    "type": "object",
+    "properties": {"status": {"type": "string", "enum": ["open", "closed"]},
+                   "priority": {"type": "integer", "minimum": 1, "maximum": 3}},
+    "required": ["status", "priority"],
+    "additionalProperties": False,
+}
+jsonschema.Draft202012Validator.check_schema(SCHEMA)
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
+SESSION = requests.Session()
+LOG = ROOT / "peticiones.jsonl"
+SUMMARY = ROOT / "resultados.json"
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def append(record):
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def get(path):
+    response = SESSION.get(BASE + path, timeout=TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def gpu_snapshot():
+    try:
+        p = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+                            "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10)
+        if p.returncode != 0:
+            return {"error": p.stderr.strip(), "returncode": p.returncode}
+        return {"raw": p.stdout.strip(), "unit": "MiB, MiB, percent"}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"error": repr(exc)}
+
+
+def ps_snapshot():
+    try:
+        return get("/api/ps")
+    except (requests.RequestException, ValueError) as exc:
+        return {"error": repr(exc)}
+
+
+def chat(messages, *, options, schema=None, kind, case):
+    """Cliente propio: tiempo límite, reintentos acotados y registro de cada intento."""
+    body = {"model": MODEL, "messages": messages, "stream": False,
+            "truncate": False, "shift": False,
+            "options": options, "keep_alive": KEEP_ALIVE}
+    if schema is not None:
+        body["format"] = schema
+    attempts = []
+    overall_start = time.perf_counter()
+    for attempt in range(1, RETRIES + 1):
+        start = time.perf_counter()
+        try:
+            response = SESSION.post(BASE + "/api/chat", json=body, timeout=TIMEOUT)
+            elapsed = time.perf_counter() - start
+            if not response.ok:
+                error = f"HTTP {response.status_code}: {response.text[:3000]}"
+                attempts.append({"attempt": attempt, "seconds": elapsed, "error": error})
+                oom = any(term in error.lower() for term in ("out of memory", "out-of-memory", "cuda_error_out_of_memory"))
+                retry = response.status_code in (408, 429) or response.status_code >= 500
+                if retry and attempt < RETRIES:
+                    time.sleep(90 if oom else min(2 ** attempt, 8))
+                    continue
+                break
+            result = response.json()
+            attempts.append({"attempt": attempt, "seconds": elapsed, "status": response.status_code})
+            record = {"utc": now(), "kind": kind, "case": case, "request": body,
+                      "attempts": attempts, "response": result, "ok": True,
+                      "elapsed_including_backoff": time.perf_counter() - overall_start}
+            append(record)
+            return record
+        except (requests.RequestException, ValueError) as exc:
+            attempts.append({"attempt": attempt, "seconds": time.perf_counter() - start, "error": repr(exc)})
+            if attempt < RETRIES:
+                time.sleep(min(2 ** attempt, 8))
+    record = {"utc": now(), "kind": kind, "case": case, "request": body,
+              "attempts": attempts, "response": None, "ok": False,
+              "elapsed_including_backoff": time.perf_counter() - overall_start}
+    append(record)
+    return record
+
+
+def strict_load(text):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("clave duplicada: " + key)
+            result[key] = value
+        return result
+    def bad_constant(value):
+        raise ValueError("constante JSON no permitida: " + value)
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=bad_constant)
+
+
+def validate(record, expected):
+    if not record["ok"]:
+        return {"json_valid": False, "schema_valid": False, "semantic_match": False,
+                "truncated": None, "error": "petición fallida"}
+    response = record["response"]
+    content = response.get("message", {}).get("content", "")
+    reason = response.get("done_reason")
+    result = {"json_valid": False, "schema_valid": False, "semantic_match": False,
+              "truncated": None if reason is None else reason == "length", "error": None}
+    try:
+        obj = strict_load(content)
+        result["json_valid"] = True
+        errors = sorted(VALIDATOR.iter_errors(obj), key=lambda e: str(list(e.absolute_path)))
+        if errors:
+            result["error"] = "; ".join(e.message for e in errors)
+        else:
+            result["schema_valid"] = True
+            result["semantic_match"] = obj == expected
+            if not result["semantic_match"]:
+                result["error"] = "estructura válida, valores distintos de la ficha"
+    except (ValueError, TypeError) as exc:
+        result["error"] = repr(exc)
+    return result
+
+
+def rates(record):
+    if not record["ok"]:
+        return None
+    response = record["response"]
+    def per_second(count, duration):
+        return count * 1e9 / duration if isinstance(count, int) and isinstance(duration, int) and duration > 0 else None
+    count = response.get("prompt_eval_count")
+    cached = response.get("prompt_eval_cached_count")
+    measured = count - cached if isinstance(count, int) and isinstance(cached, int) and 0 <= cached <= count else None
+    return {"prompt_tokens": count,
+            "prompt_cached_tokens": cached,
+            "prefill_uncached_tokens_per_second": per_second(measured, response.get("prompt_eval_duration")),
+            "reported_prompt_count_over_eval_duration": per_second(count, response.get("prompt_eval_duration")),
+            "output_tokens": response.get("eval_count"),
+            "decode_tokens_per_second": per_second(response.get("eval_count"), response.get("eval_duration")),
+            "done_reason": response.get("done_reason"),
+            "attempt_seconds_sum": sum(a["seconds"] for a in record["attempts"]),
+            "end_to_end_seconds": record["elapsed_including_backoff"]}
+
+
+def main():
+    if LOG.exists() or SUMMARY.exists():
+        raise RuntimeError("La salida ya existe. Conserva el registro anterior antes de ejecutar otra bateria.")
+    status = get("/api/ps")
+    resident_before = any(m.get("name") == MODEL for m in status.get("models", []))
+    tags = get("/api/tags")
+    model = next(m for m in tags["models"] if m["name"] == MODEL)
+    show_response = SESSION.post(BASE + "/api/show", json={"model": MODEL}, timeout=TIMEOUT)
+    show_response.raise_for_status()
+    show = show_response.json()
+    info = show["model_info"]
+    assert show["details"]["format"] == "gguf" and show["details"]["quantization_level"] == "Q4_0"
+    assert "MIT License" in show["license"]
+    meta = {"utc": now(), "server": BASE, "version": get("/api/version"), "tag": model,
+            "details": show["details"], "license": "MIT", "template": show.get("template"),
+            "capabilities": show.get("capabilities"),
+            "model_info": {k: v for k, v in info.items() if k.startswith("phi3.") or k in ("general.parameter_count", "general.license")},
+            "resident_before": resident_before, "ps_before": status, "gpu_before": gpu_snapshot(),
+            "schema": SCHEMA, "schema_repetitions_per_condition": 200}
+    append({"kind": "metadata", **meta})
+    print("Metadatos:", json.dumps(meta, ensure_ascii=False), flush=True)
+
+    # Entrada distinta por ensayo, sin afirmar cuántos tokens son antes de medirlos.
+    bench = []
+    for ctx in (1024, 2048, 4096):
+        for batch in (32, 128, 512):
+            chat([{"role": "user", "content": "Warm up. Say ready."}],
+                 options={"temperature": 0, "seed": 17, "num_ctx": ctx,
+                          "num_batch": batch, "num_predict": 16},
+                 kind="warmup", case=f"ctx{ctx}-batch{batch}")
+            for blocks in (3, 12, 30):
+                for repeat in range(2):
+                    key = f"ctx{ctx}-bloques{blocks}-batch{batch}-rep{repeat}"
+                    rng = random.Random(f"atlas-p05-{key}")
+                    text = " ".join(f"Record {j} has value {rng.randrange(100000, 999999)} and is ready."
+                                    for j in range(blocks))
+                    messages = [{"role": "system", "content": "Answer briefly and accurately."},
+                                {"role": "user", "content": f"Run {key}. Read the following data, then say ready: {text}"}]
+                    options = {"temperature": 0, "seed": 17, "num_ctx": ctx,
+                               "num_batch": batch, "num_predict": 16}
+                    record = chat(messages, options=options, kind="benchmark", case=key)
+                    row = {"case": key, "num_ctx": ctx, "blocks": blocks, "num_batch": batch,
+                           "repeat": repeat, "rates": rates(record), "ok": record["ok"],
+                           "ps": ps_snapshot(), "gpu": gpu_snapshot()}
+                    bench.append(row)
+                    append({"kind": "benchmark_observation", **row})
+                    print("Benchmark", key, json.dumps(row["rates"]), flush=True)
+
+    # Mismas 200 fichas en cada condición; alternar el orden de cada pareja.
+    chat([{"role": "user", "content": "Warm up. Say ready."}],
+         options={"temperature": 0, "seed": 17, "num_ctx": 1024,
+                  "num_batch": 128, "num_predict": 16},
+         kind="warmup", case="structured")
+    evaluations = []
+    for i in range(200):
+        expected = {"status": "open" if i % 2 == 0 else "closed", "priority": (i % 3) + 1}
+        messages = [
+            {"role": "system", "content": "Return exactly one JSON object, without markdown or commentary."},
+            {"role": "user", "content": f"Extract the values in this record: id={i:03d}, status={expected['status']}, priority={expected['priority']}. Return an object with exactly status and priority, using the same values."},
+        ]
+        for condition in (("free", "schema") if (i // 2) % 2 == 0 else ("schema", "free")):
+            record = chat(messages, options={"temperature": 0, "seed": 17, "num_ctx": 1024,
+                                            "num_batch": 128, "num_predict": 64},
+                          schema=SCHEMA if condition == "schema" else None,
+                          kind="structured", case=f"{i:03d}-{condition}")
+            check = validate(record, expected)
+            content = record["response"].get("message", {}).get("content", "") if record["ok"] else ""
+            content = content if isinstance(content, str) else ""
+            item = {"index": i, "condition": condition, "expected": expected,
+                    "starts_markdown_fence": content.lstrip().startswith(chr(96) * 3),
+                    "ok": record["ok"], "validation": check, "rates": rates(record)}
+            evaluations.append(item)
+            append({"kind": "validation", **item})
+        if (i + 1) % 20 == 0:
+            print("Pares completados:", i + 1, "/ 200", flush=True)
+
+    # La batería complementaria se inicia tras la expiración natural de la anterior.
+    # Nunca se fuerza la descarga si otro cliente mantiene el modelo ocupado.
+    for _ in range(20):
+        try:
+            active_models = get("/api/ps").get("models", [])
+        except (requests.RequestException, ValueError):
+            break
+        if not any(m.get("name") == MODEL for m in active_models):
+            print("Modelo no residente antes del barrido largo.", flush=True)
+            break
+        time.sleep(1)
+    else:
+        print("El modelo sigue residente; no se fuerza su descarga.", flush=True)
+
+    # Barrido complementario largo: misma API, contexto real 4096 y hasta 64 tokens de salida.
+    long_bench = []
+    for batch in (128, 512):
+        chat([{"role": "user", "content": "Warm up. Say ready."}],
+             options={"temperature": 0, "seed": 17, "num_ctx": 4096,
+                      "num_batch": batch, "num_predict": 16},
+             kind="warmup", case=f"long-batch{batch}")
+        for blocks in (55, 115, 175):
+            for repeat in range(2):
+                key = f"largo-ctx4096-bloques{blocks}-batch{batch}-rep{repeat}"
+                rng = random.Random(f"atlas-p05-{key}")
+                text = " ".join(f"Record {j} has value {rng.randrange(100000, 999999)} and is ready."
+                                for j in range(blocks))
+                messages = [
+                    {"role": "system", "content": "Write a detailed response in clear English."},
+                    {"role": "user", "content": f"Run {key}. Read these records and write a detailed report of at least 300 words describing how to audit their consistency: {text}"}
+                ]
+                record = chat(messages, options={"temperature": 0, "seed": 17, "num_ctx": 4096,
+                                                "num_batch": batch, "num_predict": 64},
+                              kind="benchmark_largo", case=key)
+                row = {"case": key, "num_ctx": 4096, "blocks": blocks, "num_batch": batch,
+                       "repeat": repeat, "ok": record["ok"], "rates": rates(record),
+                       "ps": ps_snapshot(), "gpu": gpu_snapshot()}
+                long_bench.append(row)
+                append({"kind": "benchmark_largo_observation", **row})
+                print("Benchmark largo", key, json.dumps(row["rates"]), flush=True)
+    long_table = []
+    for batch in (128, 512):
+        for blocks in (55, 115, 175):
+            group = [r for r in long_bench if r["num_batch"] == batch and r["blocks"] == blocks and r["rates"]]
+            def long_median(field):
+                values = [r["rates"][field] for r in group if r["rates"].get(field) is not None]
+                return statistics.median(values) if values else None
+            long_table.append({"num_ctx": 4096, "blocks": blocks, "num_batch": batch,
+                               "successful_repetitions": len(group),
+                               "prompt_tokens_reported": [r["rates"]["prompt_tokens"] for r in group],
+                               "output_tokens": [r["rates"]["output_tokens"] for r in group],
+                               "done_reason": [r["rates"]["done_reason"] for r in group],
+                               "median_uncached_prefill_tokens_per_second": long_median("prefill_uncached_tokens_per_second"),
+                               "median_reported_prompt_count_over_eval_duration": long_median("reported_prompt_count_over_eval_duration"),
+                               "median_decode_tokens_per_second": long_median("decode_tokens_per_second")})
+
+    totals = {}
+    for condition in ("free", "schema"):
+        group = [x for x in evaluations if x["condition"] == condition]
+        def condition_median(field):
+            values = [x["rates"][field] for x in group
+                      if x["rates"] and x["rates"].get(field) is not None]
+            return statistics.median(values) if values else None
+        totals[condition] = {"denominator": len(group), "request_failures": sum(not x["ok"] for x in group),
+                             "valid_json": sum(x["validation"]["json_valid"] for x in group),
+                             "valid_schema": sum(x["validation"]["schema_valid"] for x in group),
+                             "accepted_schema": sum(x["validation"]["schema_valid"] and x["validation"]["truncated"] is False for x in group),
+                             "semantic_matches": sum(x["validation"]["semantic_match"] for x in group),
+                             "starts_markdown_fence": sum(x["starts_markdown_fence"] for x in group),
+                             "truncated": sum(x["validation"]["truncated"] is True for x in group),
+                             "median_end_to_end_seconds_successful": condition_median("end_to_end_seconds"),
+                             "median_decode_tokens_per_second_successful": condition_median("decode_tokens_per_second"),
+                             "median_output_tokens_successful": condition_median("output_tokens")}
+    # Estimación, no medición: KV FP16 y todos los pesos del tag en GPU.
+    layers = info["phi3.block_count"]
+    n_heads = info["phi3.attention.head_count"]
+    n_kv = info["phi3.attention.head_count_kv"]
+    head_dim = info["phi3.embedding_length"] // n_heads
+    budgets = []
+    for ctx in (1024, 2048, 4096):
+        rows = [r for r in bench if r["num_ctx"] == ctx and r["ok"]]
+        for row in rows:
+            active = next((m for m in row["ps"].get("models", []) if m.get("name") == MODEL), None)
+            if active and active.get("size_vram"):
+                actual_ctx = active.get("context_length")
+                if not isinstance(actual_ctx, int) or actual_ctx <= 0:
+                    continue
+                kv = 2 * layers * n_kv * head_dim * actual_ctx * 2
+                estimated = model["size"] + kv
+                observed = active["size_vram"]
+                budgets.append({"case": row["case"], "context_reported": active.get("context_length"),
+                                "tag_bytes": model["size"], "kv_fp16_hypothesis_bytes": kv,
+                                "estimate_bytes": estimated, "size_vram_reported_bytes": observed,
+                                "relative_difference_vs_reported": abs(estimated - observed) / observed})
+    table = []
+    for ctx in (1024, 2048, 4096):
+        for blocks in (3, 12, 30):
+            for batch in (32, 128, 512):
+                group = [r for r in bench if r["num_ctx"] == ctx and r["blocks"] == blocks and r["num_batch"] == batch and r["rates"]]
+                def median(field):
+                    values = [r["rates"][field] for r in group if r["rates"].get(field) is not None]
+                    return statistics.median(values) if values else None
+                table.append({"num_ctx": ctx, "blocks": blocks, "num_batch": batch, "successful_repetitions": len(group),
+                              "prompt_tokens_reported": [r["rates"]["prompt_tokens"] for r in group],
+                              "median_uncached_prefill_tokens_per_second": median("prefill_uncached_tokens_per_second"),
+                              "median_reported_prompt_count_over_eval_duration": median("reported_prompt_count_over_eval_duration"),
+                              "median_decode_tokens_per_second": median("decode_tokens_per_second")})
+    result = {"metadata": meta, "benchmark": bench, "benchmark_table": table, "long_benchmark": long_bench,
+              "long_benchmark_table": long_table, "structured_totals": totals,
+              "structured_evaluations": evaluations, "budget": budgets,
+              "budget_note": "Hipótesis: KV FP16, un solo contexto y todos los bytes del tag en GPU. No incluye buffers, metadatos ni otras asignaciones; size_vram es lo que informa /api/ps.",
+              "prefill_note": "Contadores y tiempos nativos de Ollama. Si el servidor no informa tokens cacheados, no podemos corregir el numerador de prefill; no extrapolar.",
+              "paired_note": "Las dos condiciones reciben cada ficha y el mismo mensaje. El orden alterna. JSON válido no implica respuesta semánticamente correcta."}
+    SUMMARY.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("Totales:", json.dumps(totals), flush=True)
+    free_latency = totals["free"]["median_end_to_end_seconds_successful"]
+    schema_latency = totals["schema"]["median_end_to_end_seconds_successful"]
+    print("Cociente de medianas de latencia restringida/libre:",
+          schema_latency / free_latency if free_latency and schema_latency is not None else None, flush=True)
+    print("Tabla larga: contexto | lote | tokens entrada | tokens salida | parada | prefill sin caché | contador/duración | decode", flush=True)
+    for row in long_table:
+        print(row["num_ctx"], row["num_batch"], row["prompt_tokens_reported"], row["output_tokens"],
+              row["done_reason"], row["median_uncached_prefill_tokens_per_second"],
+              row["median_reported_prompt_count_over_eval_duration"], row["median_decode_tokens_per_second"], flush=True)
+    for ctx in (1024, 2048, 4096):
+        values = [x["relative_difference_vs_reported"] for x in budgets if x["case"].startswith(f"ctx{ctx}-")]
+        print("Contexto", ctx, "diferencia relativa minima/maxima con /api/ps:",
+              (min(values), max(values)) if values else "sin medición", flush=True)
+
+
+try:
+    main()
+finally:
+    SESSION.close()
+    # Todas las peticiones usaron una vida corta; nunca se fuerza la descarga de
+    # un modelo que pueda estar atendiendo otra petición. Comprobar expiración natural.
+    for _ in range(20):
+        try:
+            running = requests.get(BASE + "/api/ps", timeout=5).json().get("models", [])
+        except (requests.RequestException, ValueError):
+            break
+        if not any(m.get("name") == MODEL for m in running):
+            print("Modelo no residente tras expiración natural.", flush=True)
+            break
+        time.sleep(1)
+    else:
+        print("El modelo sigue residente; no se fuerza su descarga para no interrumpir terceros.", flush=True)
+```
+
+En una ejecución de revisión con Ollama 0.17.7 y la etiqueta cuyo digest comienza por `4f2222927938`, las 200 respuestas restringidas cumplieron el esquema y los valores de las fichas. Las 200 libres fallaron el análisis estricto: todas empezaban con una cerca Markdown, y 13 alcanzaron el límite de salida. Ninguna petición de esa batería falló por transporte. Este resultado describe esa batería estrecha de extracción, no la fiabilidad de cualquier esquema o tarea. Eliminar las cercas antes de analizar sería otra política de cliente y habría que evaluarla y registrarla como tal.
+
+La comparación de coste también necesita contexto: en esa ejecución la mediana de longitud fue de 31 tokens de salida para la condición libre y 21 para la restringida. Como ambas generaron cantidades distintas de texto, el cociente entre sus latencias no aísla el coste por token de la gramática. No hubo reintentos en esa ejecución. La celda imprime las medianas de latencia completa y tokens por segundo y conserva cada observación para estudiar la variabilidad y repetir la comparación con tareas y longitudes controladas.
+
+Para la memoria, la hipótesis de archivo completo en GPU más KV FP16 se acercó a la VRAM informada por Ollama dentro del 10 % en las observaciones de contexto 1024 y 4096 de esa ejecución. En una medición con reparto entre dispositivos, el servidor informó menos VRAM que memoria total del modelo y la diferencia superó ese margen: la hipótesis de residencia completa en GPU no se cumple ahí. No se conoce la causa del reparto a partir de esos contadores. `size_vram` es la atribución que informa el servidor, no una medición independiente del consumo físico; las lecturas de `nvidia-smi` guardadas son del dispositivo completo y otros procesos pueden alterar la línea de base. La ejecución nueva puede tener otra distribución si cambia la memoria disponible; inspecciona `size`, `size_vram` y contexto antes de decidir si la comparación es pertinente.
+
+El barrido largo observado informó 995, 2031 y 3111 tokens de entrada en un contexto reservado de 4096. Sus salidas alcanzaron el límite fijado de 64 tokens. La versión del servidor no devolvió un contador de tokens de prefijo cacheados, por lo que no se puede separar exactamente el trabajo de prefill reutilizado. La [definición de métricas de la API en la versión 0.17.7](https://github.com/ollama/ollama/blob/v0.17.7/api/types.go#L570-L578) tampoco incluye ese contador, y el [runner de esa versión](https://github.com/ollama/ollama/blob/v0.17.7/runner/ollamarunner/runner.go#L939-L944) reutiliza el estado de caché para generación. Es una limitación de esta medición, no una afirmación sobre todas las versiones y servidores. Las tasas diagnósticas de la tabla no justifican extrapolar a otras longitudes, versiones o cargas.
+
+<Warning>
+Un campo JSON válido no autoriza una llamada a una herramienta. Valida tipos y límites, comprueba que la acción esté permitida y conserva el origen de los argumentos. Una respuesta correcta en forma puede contener datos falsos o instrucciones procedentes de un documento no confiable.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="kv-fp16" title="La caché olvidada" difficulty={2} question="Calcula los GiB de caché KV FP16 para 8192 tokens, 32 capas, 8 cabezas KV y dimensión de cabeza 128. Supón almacenamiento completo sin metadatos y una secuencia." answer={1} hints={["Cuenta claves y valores, y después convierte bytes a GiB."]} solution="2 × 32 × 8192 × 8 × 128 × 2 = 1073741824 bytes = 1 GiB." />
+
+<Quiz id="modelo-contexto" title="Elegir para una conversación larga" difficulty={2} question="Un modelo de 8 mil millones de parámetros a 4 bits y otro de 3 mil millones a 8 bits compiten por una GPU de 8 GB. ¿Qué conclusión está justificada para un contexto largo?" options={["El segundo tiene menos memoria ideal de pesos, pero hay que comparar también su caché KV, buffers, calidad y ventana.", "El de 8 mil millones siempre cabe porque 4 bits son menos que 8.", "Los dos pesan exactamente lo mismo porque el producto de bits por número de parámetros es igual.", "La caché depende solo del número de parámetros y no de la arquitectura."]} answer={0} optionNotes={["Correcto: los productos ideales son 4 y 3 mil millones de bytes, respectivamente; no incluyen sobrecostes ni caché.", "El número de parámetros también importa y la caché consume memoria adicional.", "Los productos son 8 × 4 y 3 × 8 en miles de millones de bits: son distintos.", "Depende, entre otras cosas, de capas, cabezas KV, dimensión y longitud."]} explanation="Que un modelo quepa no determina si su calidad es suficiente para el agente." />
+
+<Quiz id="esquema-razonamiento" title="Estructura y calidad" difficulty={2} question="Una gramática obliga a seleccionar una respuesta sin permitir abstención. ¿Qué puede salir mal?" options={["La respuesta puede cumplir el esquema aunque la evidencia no permita elegir correctamente.", "La gramática verifica automáticamente la verdad de cada campo.", "El modelo ya no necesita procesar el contexto.", "Una respuesta válida garantiza que el esquema refleje la intención del usuario."]} answer={0} optionNotes={["Correcto: validez formal y corrección semántica son propiedades diferentes.", "La gramática limita cadenas admisibles, no verifica hechos.", "La máscara se aplica durante la generación; el modelo aún procesa los mensajes.", "El esquema puede ser incompleto o expresar mal la tarea."]} explanation="Añade una vía de abstención y evalúa por separado formato y exactitud." />
+
+<CodeExercise id="cliente-chat" title="Un cliente que no confunde fallo y respuesta" difficulty={3} prompt="Implementa chat(send, messages, schema=None, attempts=3, timeout=5). La función send(messages, schema, timeout) devuelve un diccionario con content y usage, o lanza TimeoutError o ConnectionError. Reintenta solo estas dos excepciones hasta agotar attempts y propaga la última. Si schema no es None, interpreta content como JSON y llama schema(value), que devuelve True o False; si el JSON es inválido o el validador lo rechaza, lanza ValueError sin reintentar. Devuelve (contenido, usage), donde contenido es el objeto validado con esquema o el texto original sin esquema. Exige attempts positivo." starter={`def chat(send, messages, schema=None, attempts=3, timeout=5):
+    pass`} tests={`def test_reintento_y_registro():
+    calls = []
+    def send(messages, schema, timeout):
+        calls.append((messages, timeout))
+        if len(calls) == 1: raise TimeoutError()
+        return {"content": '{"x":2}', "usage": {"tokens": 7}}
+    value, usage = chat(send, ["hola"], lambda x: x == {"x": 2}, timeout=9)
+    assert value == {"x": 2} and usage == {"tokens": 7}
+    assert calls == [(["hola"], 9), (["hola"], 9)]
+def test_invalido_no_reintenta():
+    calls = []
+    def send(*args):
+        calls.append(1)
+        return {"content": "{", "usage": {}}
+    try: chat(send, [], lambda x: True)
+    except ValueError: pass
+    else: assert False
+    assert len(calls) == 1
+def test_rechazo_y_fallo():
+    def rejected(*args): return {"content": "{}", "usage": {}}
+    try: chat(rejected, [], lambda x: False)
+    except ValueError: pass
+    else: assert False
+    def failing(*args): raise ConnectionError("no disponible")
+    try: chat(failing, [], attempts=2)
+    except ConnectionError: pass
+    else: assert False
+def test_libre_y_limite():
+    assert chat(lambda *args: {"content": "hola", "usage": {}}, []) == ("hola", {})
+    try: chat(lambda *args: None, [], attempts=0)
+    except ValueError: pass
+    else: assert False`} solution={`def chat(send, messages, schema=None, attempts=3, timeout=5):
+    import json
+    if attempts < 1:
+        raise ValueError("attempts debe ser positivo")
+    for i in range(attempts):
+        try:
+            result = send(messages, schema, timeout)
+            break
+        except (TimeoutError, ConnectionError):
+            if i + 1 == attempts:
+                raise
+    content = result["content"]
+    if schema is not None:
+        try:
+            content = json.loads(content)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("JSON inválido") from exc
+        if not schema(content):
+            raise ValueError("Esquema inválido")
+    return content, result["usage"]`} />
+
+<KeyIdea>
+El presupuesto decide si el servicio puede arrancar; las mediciones separadas dicen cómo se comporta bajo una carga concreta; y la gramática establece un contrato de formato. La corrección factual y la autorización de acciones necesitan comprobaciones adicionales.
+</KeyIdea>

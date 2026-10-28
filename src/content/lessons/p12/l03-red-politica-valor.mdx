@@ -1,0 +1,549 @@
+---
+lesson: p12-l03
+status: completa
+---
+
+import PolicyValueHeatmap from '@/widgets/p12/l03/PolicyValueHeatmap';
+
+## Una red que ve el tablero desde el turno actual
+
+El <Ref to="p12.reference-solver-oracle">solucionador exacto</Ref> nos dio etiquetas de referencia; <Ref to="p12.uct-mcts-implementation">MCTS con UCT</Ref> mostró cómo asignar simulaciones sin resolver el árbol entero. Ahora construimos una red que recibe una posición y devuelve dos respuestas: una distribución de preferencia sobre columnas y un valor para el jugador al que toca. En lecciones posteriores esas salidas guiarán la búsqueda. Antes de unir todos los componentes vamos a hacer una prueba supervisada, donde el solucionador aporta los objetivos y permite distinguir un fallo de representación de un fallo del autojuego.
+
+Una distribución atractiva no es todavía una buena política. Puede asignar masa a columnas llenas, elegir una derrota en una posición ganadora o acertar únicamente porque casi todas las acciones de la muestra preservan el resultado. Por eso cada predicción se compara con las acciones legales y con el resultado exacto de cada una. Una referencia uniforme no acierta necesariamente una de cada siete veces: en cada posición su probabilidad de acierto es el número de acciones óptimas dividido entre el número de acciones legales.
+
+<Figure title="Lo que ve y predice la red" interactive caption="Recorre posiciones de prueba y compara la distribución de política y el valor de la red con las etiquetas exactas. Al reflejar el tablero se reflejan las etiquetas y se muestran las predicciones de una segunda evaluación real de la red sobre el tablero reflejado.">
+  <PolicyValueHeatmap client:visible />
+</Figure>
+
+La figura muestra predicciones de la ejecución del laboratorio, no valores ajustados para ilustrar un caso. Una columna óptima conserva el mejor resultado débil de la <Ref to="p12-l01">primera lección</Ref>; dos victorias con distinta rapidez son equivalentes en esta escala. La cabeza de valor devuelve un escalar continuo: su magnitud no es por sí sola una probabilidad de victoria. Para calcular una exactitud de tres clases hay que especificar cómo se convierte en victoria, empate o derrota y mantener ese criterio fijo antes de evaluar.
+
+## Planos y perspectiva
+
+<Definition title="Codificación relativa">
+
+El estado no terminal se representa mediante dos planos binarios de tamaño $6\times7$: uno marca las fichas del jugador al que toca y el otro las del rival. Una tercera máscara, sobre las siete columnas, señala cuáles son legales. Las filas se guardan en un orden fijo y las columnas del código se numeran desde cero. Intercambiar las identidades de los colores y el turno sin cambiar quién posee cada ficha relativa produce la misma entrada.
+
+</Definition>
+
+Esta convención hace que la salida de valor siempre responda a la misma pregunta: ¿qué resultado corresponde al jugador activo? El intercambio de turno cambia qué plano representa a cada jugador. Si en cambio se codifican colores absolutos, la red necesita conocer además el turno; no es matemáticamente imposible aprender con esa representación, pero eliminar el turno sin información equivalente hace ambiguo el problema. El cambio de perspectiva también debe respetarse en los objetivos: un resultado $+1$ para quien mueve en un estado se convierte en $-1$ para el adversario tras una jugada que no termina la partida.
+
+La máscara de legalidad pertenece tanto a la selección como a la pérdida. Sean $\ell_c$ los logits y $A(s)$ las columnas legales. La política es
+
+$$
+p_c=\begin{cases}
+\displaystyle\frac{e^{\ell_c}}{\sum_{j\in A(s)}e^{\ell_j}} & c\in A(s),\\
+0 & c\notin A(s).
+\end{cases}
+$$
+
+Solo se evalúan estados no terminales con al menos una acción legal. En una fila sin acciones legales, todas las entradas enmascaradas serían $-\infty$ y el softmax no estaría definido. Eso debe detectarse antes, no esconderse con un valor arbitrario. La normalización entre las acciones legales también cambia el gradiente: calcular softmax sobre todas y poner luego a cero las ilegales deja una suma inferior a uno y permite que logits irrelevantes compitan por masa.
+
+## Tronco residual y dos cabezas
+
+La <Concept id="p12.policy-value-network">red de política y valor</Concept> comparte un tronco convolucional y se bifurca en una cabeza para las siete columnas y otra para el escalar de valor. El tronco aprende características locales que pueden combinarse a través de capas: por ejemplo, una ficha puede pertenecer a una amenaza horizontal, pero su efecto también depende de la altura y de quién juega. No basta con que cada casilla tenga el color correcto: la codificación y la arquitectura tienen que conservar el contexto que decide si una casilla es alcanzable.
+
+Un bloque residual calcula $\vb{h}_{\mathrm{salida}}=\relu(\vb{h}+F(\vb{h}))$, donde $F$ contiene convoluciones y normalización. La suma exige que sus dos términos tengan la misma forma. El camino de identidad deja pasar una señal directa y la rama aprende una corrección; no garantiza por sí solo que cualquier red se entrene bien. [He y colaboradores](https://arxiv.org/abs/1512.03385) introducen el aprendizaje residual como reformulación de redes profundas. Su resultado de clasificación no es evidencia directa de que una arquitectura concreta sea óptima para Conecta 4: aquí mediremos la nuestra.
+
+Como comparación de escala, el suplemento de [AlphaZero](https://www.davidsilver.uk/wp-content/uploads/2020/03/alphazero-science_compressed.pdf) describe un tronco con una convolución inicial y 19 bloques residuales de dos convoluciones de $3\times3$ con 256 filtros. La red de este laboratorio es más pequeña y se entrena con etiquetas supervisadas de un solucionador; no estamos reproduciendo ese entrenamiento ni afirmando su rendimiento. El artículo optimiza una cabeza de política y otra de valor conjuntamente, pero su objetivo de política procede de la búsqueda en autojuego. Aquí construimos una distribución uniforme sobre las acciones que el oráculo considera óptimas.
+
+La cabeza de política produce logits sin normalizar. La cabeza de valor usa `tanh` para limitar la salida a $[-1,1]$, igual que los resultados de victoria, empate y derrota codificados como $+1,0,-1$. Con pérdida cuadrática, el valor continuo intenta aproximar una media condicional bajo el procedimiento que genera etiquetas; no obliga a devolver exactamente uno de esos tres valores. Otra opción sería una cabeza de tres logits y entropía cruzada, que expresa una distribución de clases. Elegir entre ambas requiere declarar qué se evalúa y cómo se interpreta la incertidumbre, no afirmar que una siempre domina a la otra.
+
+## Objetivos, máscara y pérdida
+
+Sea $O(s)$ el conjunto de acciones legales que alcanzan el mejor resultado del oráculo. Para evitar imponer una preferencia arbitraria entre ellas, definimos $\pi_c=1/|O(s)|$ si $c\in O(s)$ y cero en otro caso. La pérdida supervisada combina entropía cruzada para política, error cuadrático para valor y regularización de pesos:
+
+$$
+\mathcal{L}=-\sum_{c\in A(s)}\pi_c\log p_c+(v-z)^2+\lambda\,\sum_{w\in\theta_{\mathrm{reg}}}w^2.
+$$
+
+La suma sobre acciones legales importa también numéricamente. Si se usa $-\infty$ para enmascarar logits y después se multiplica un objetivo cero por el logaritmo de una acción ilegal, el producto $0\cdot(-\infty)$ puede producir `NaN`. Hay que excluir esas entradas o sustituir sus logaritmos por cero antes de multiplicar. La regularización debe definir qué parámetros incluye: sesgos y parámetros de normalización no tienen por qué seguir la misma convención que los pesos convolucionales. La combinación de pérdidas es una decisión de escala; una reducción por lote y unos coeficientes distintos alteran su equilibrio.
+
+La expresión anterior describe una penalización explícita en la función objetivo. El laboratorio usa en su lugar AdamW con decaimiento de pesos desacoplado: aplica el decaimiento como parte de la actualización y no lo añade al gradiente adaptativo de Adam. Por ello no es exactamente equivalente a incluir el término cuadrático anterior en la pérdida optimizada con Adam. En esta configuración el decaimiento se aplica también a sesgos y parámetros de normalización; cambiar esa selección es otra decisión experimental que debe registrarse.
+
+## Reflejar sin filtrar información
+
+La <Concept id="p12.board-symmetry-augmentation">simetría horizontal</Concept> lleva la columna $c$ a $6-c$ y conserva la gravedad, las líneas ganadoras y el turno. Por tanto, al reflejar la entrada también se reflejan la máscara y el vector de política; la etiqueta de valor no cambia. Una rotación de $90°$ o un reflejo vertical no conservan la dirección de caída y no son simetrías de este juego. En cada época, el aumento de datos presenta aleatoriamente la posición original o su reflejo; no garantiza que cada posición aparezca de las dos formas ni que una red finita sea exactamente equivariante. La simetría es una propiedad exacta de las reglas, no de cualquier aproximador aprendido.
+
+La partición debe preceder al aumento. Si una posición está en entrenamiento y su reflejo en prueba, el resultado de prueba puede medir la memorización de un ejemplo equivalente. Usa una clave canónica que agrupe ambos estados y asigna el grupo completo a una sola partición. La lección anterior genera finales condicionados a no terminar antes de una profundidad fijada. Son útiles para una comprobación supervisada, pero no representan automáticamente las aperturas ni la distribución de posiciones que visitará el futuro agente. El porcentaje de prueba solo vale para el procedimiento de muestreo declarado.
+
+<Warning>
+
+No dependas de un archivo temporal antiguo para construir los objetivos. Reproduce la generación de la lección anterior o lee su versión vigente y comprueba el esquema de sus celdas. Una etiqueta de política que usa columnas de otra convención, o un valor calculado antes de cambiar el turno, puede generar una pérdida que baja mientras la red aprende la tarea equivocada.
+
+</Warning>
+
+## Una prueba supervisada antes del autojuego
+
+La <Concept id="p12.supervised-sanity-check">comprobación supervisada</Concept> pregunta si la red puede aprender una tarea para la que conocemos el objetivo. Separa entrenamiento y prueba por posición y reflejo; ajusta solo con entrenamiento y evalúa con `model.eval()` e `inference_mode()` para no actualizar las estadísticas de normalización ni construir un grafo de gradientes. Informa acierto de acción óptima, referencia uniforme entre legales y exactitud de valor con una regla explícita para el empate. Una única cifra agregada no explica qué falla: inspecciona ejemplos erróneos y los valores exactos de sus alternativas.
+
+El benchmark de inferencia es otro experimento. Las operaciones CUDA son asíncronas, así que medir únicamente el tiempo que tarda Python en encolar una llamada puede subestimar el trabajo. La [documentación de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) recomienda sincronización o eventos CUDA para medirlo correctamente. Calienta cada tamaño de lote, conserva el modo de evaluación y declara si las transferencias forman parte de la medición. Compara latencia por lote y rendimiento por ejemplo, sin tratar tiempos absolutos de una GPU compartida como una propiedad estable del modelo.
+
+## Laboratorio
+
+
+La primera celda reproduce las funciones de reglas y búsqueda de la versión vigente de la primera lección. La generación conserva su semilla, sus 36 jugadas y su rechazo de victorias anteriores; las etiquetas proceden de `n_analyze`, contrastado allí con el conjunto externo. No hace falta leer un archivo temporal de otra lección. La clave canónica compara el tablero con su reflejo antes de repartir los grupos entre entrenamiento y prueba. El aumento aleatorio refleja a la vez tablero, máscara y política, solo durante el entrenamiento.
+
+```python run runtime=local title="Motor y oráculo de la primera lección"
+W, H, S = 7, 6, 7
+ORDER = (3, 2, 4, 1, 5, 0, 6)
+BOTTOM = sum(1 << (c * S) for c in range(W))
+BOARD = BOTTOM * ((1 << H) - 1)
+
+def win(p):
+    for d in (1, 6, 7, 8):
+        pairs = p & (p >> d)
+        if pairs & (pairs >> (2 * d)):
+            return True
+    return False
+
+def move_bit(mask, c):
+    legal = (mask + BOTTOM) & BOARD
+    return legal & (((1 << H) - 1) << (c * S))
+
+def position(sequence):
+    # sequence contiene columnas desde cero y termina antes de ganar.
+    current = mask = 0
+    for c in sequence:
+        if not 0 <= c < W:
+            raise ValueError('Columna fuera del tablero')
+        b = move_bit(mask, c)
+        if not b or win(current | b):
+            raise ValueError('Columna llena o partida ya terminada')
+        current, mask = current ^ mask, mask | b
+    return current, mask
+
+class Solver:
+    def __init__(self):
+        self.table = {}
+        self.nodes = 0
+
+    def search(self, current, mask, alpha, beta):
+        self.nodes += 1
+        if mask == BOARD:
+            return 0
+        key = current + mask
+        entry = self.table.get(key)
+        if entry is not None:
+            lower, upper = entry
+            if lower == upper:
+                return lower
+            alpha, beta = max(alpha, lower), min(beta, upper)
+            if alpha >= beta:
+                return lower if lower >= beta else upper
+        a0, b0 = alpha, beta
+        best = -2
+        for c in ORDER:
+            b = move_bit(mask, c)
+            if not b:
+                continue
+            if win(current | b):
+                value = 1
+            else:
+                value = -self.search(current ^ mask, mask | b, -beta, -alpha)
+            best = max(best, value)
+            alpha = max(alpha, best)
+            if alpha >= beta:
+                break
+        lower, upper = self.table.get(key, (-1, 1))
+        if best <= a0:
+            upper = min(upper, best)
+        elif best >= b0:
+            lower = max(lower, best)
+        else:
+            lower = upper = best
+        self.table[key] = (lower, upper)
+        return best
+
+    def value(self, current, mask):
+        return self.search(current, mask, -2, 2)
+
+    def analyze(self, current, mask):
+        values = []
+        for c in range(W):
+            b = move_bit(mask, c)
+            if not b:
+                values.append(None)
+            elif win(current | b):
+                values.append(1)
+            else:
+                values.append(-self.value(current ^ mask, mask | b))
+        return values
+
+
+import numpy as np
+from numba import njit, types
+from numba.typed import Dict
+
+@njit
+def n_win(p):
+    for d in (1, 6, 7, 8):
+        pairs = p & (p >> d)
+        if pairs & (pairs >> (2*d)):
+            return True
+    return False
+
+@njit
+def n_bit(mask, c):
+    return ((mask + BOTTOM) & BOARD) & (63 << (c*7))
+
+@njit
+def n_search(p, mask, alpha, beta, table, counter):
+    counter[0] += 1
+    if mask == BOARD:
+        return 0
+    key = p + mask
+    if key in table:
+        entry = table[key]
+        lower, upper = entry // 3 - 1, entry % 3 - 1
+        if lower == upper:
+            return lower
+        alpha, beta = max(alpha, lower), min(beta, upper)
+        if alpha >= beta:
+            return lower if lower >= beta else upper
+    a0, b0 = alpha, beta
+    best = -2
+    for c in (3, 2, 4, 1, 5, 0, 6):
+        b = n_bit(mask, c)
+        if not b:
+            continue
+        if n_win(p | b):
+            table[key] = 8
+            return 1
+        value = -n_search(p ^ mask, mask | b, -beta, -alpha, table, counter)
+        best = max(best, value)
+        alpha = max(alpha, best)
+        if alpha >= beta:
+            break
+    lower, upper = -1, 1
+    if key in table:
+        entry = table[key]
+        lower, upper = entry // 3 - 1, entry % 3 - 1
+    if best <= a0:
+        upper = min(upper, best)
+    elif best >= b0:
+        lower = max(lower, best)
+    else:
+        lower = upper = best
+    table[key] = (lower + 1)*3 + upper + 1
+    return best
+
+@njit
+def n_analyze(p, mask, table, counter):
+    result = np.full(7, -2, dtype=np.int64)
+    for c in range(7):
+        b = n_bit(mask, c)
+        if b:
+            if n_win(p | b):
+                result[c] = 1
+            else:
+                result[c] = -n_search(p ^ mask, mask | b, -2, 2, table, counter)
+    return result
+
+@njit
+def n_value(p, mask, table, counter):
+    if n_search(p, mask, -1, 0, table, counter) < 0:
+        return -1
+    if n_search(p, mask, 0, 1, table, counter) >= 1:
+        return 1
+    return 0
+
+```
+
+La siguiente celda fija semillas y utiliza algoritmos deterministas de PyTorch en el dispositivo disponible. Las predicciones reproducibles pueden variar con versiones y dispositivos; la tabla y las curvas deben interpretarse como resultados de la propia ejecución. El objetivo de política distribuye masa uniforme entre todas las jugadas que empatan como mejores en valor débil. Se usa `-1e9` como logit de columnas ilegales en precisión simple y se comprueba que cada estado tenga alguna legal. `AdamW` aplica decaimiento de pesos desacoplado sobre los parámetros, que no es idéntico a añadir penalización L2 al gradiente de Adam.
+
+La evaluación no actualiza la red: `eval()` desactiva el comportamiento de entrenamiento de las normalizaciones e `inference_mode()` evita construir el grafo. La clasificación de valor aplica los umbrales −1/3 y +1/3: por debajo del primero es derrota, por encima del segundo victoria y entre ambos empate. Para la referencia uniforme se promedia, por posición, el cociente entre el número de jugadas óptimas y el número de legales. Las dos métricas proceden del mismo conjunto de prueba, no de una distribución de partidas completas.
+
+```python run runtime=local title="Red, entrenamiento, prueba y benchmark"
+"""Experimento de política y valor con el oráculo de la lección actual p12-l01."""
+import json
+import gc
+import math
+import os
+import random
+import re
+import time
+from pathlib import Path
+import numpy as np
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+torch.set_num_threads(1)
+random.seed(1203)
+np.random.seed(1203)
+torch.manual_seed(1203)
+torch.use_deterministic_algorithms(True)
+
+def reflect(x):
+    out = 0
+    for c in range(7):
+        out |= ((x >> (7*c)) & 127) << (7*(6-c))
+    return out
+
+def generate(engine, n=20000):
+    from numba import types
+    from numba.typed import Dict
+    win, bit, analyze = engine['win'], engine['move_bit'], engine['n_analyze']
+    table = Dict.empty(key_type=types.int64, value_type=types.int64)
+    counter = np.zeros(1, np.int64)
+    rng = random.Random(1201)
+    records, seen = [], set()
+    attempts = 0
+    while len(records) < n:
+        p = mask = 0
+        seq = []
+        for _ in range(36):
+            legal = [(c, bit(mask, c)) for c in range(7)]
+            legal = [(c,b) for c,b in legal if b and not win(p | b)]
+            if not legal:
+                break
+            c, b = rng.choice(legal)
+            seq.append(c)
+            p, mask = p ^ mask, mask | b
+        attempts += 1
+        if len(seq) != 36 or p + mask in seen:
+            continue
+        seen.add(p + mask)
+        values = [int(v) for v in analyze(p, mask, table, counter)]
+        records.append({'sequence': seq, 'p': p, 'mask': mask, 'values': values})
+        if len(records) % 1000 == 0:
+            table.clear()
+    print('Posiciones etiquetadas:', len(records), 'intentos:', attempts, flush=True)
+    return records
+
+def key(record):
+    p, mask = record['p'], record['mask']
+    return min((p,mask), (reflect(p), reflect(mask)))
+
+def split(records):
+    groups = {}
+    for row in records:
+        groups.setdefault(key(row), []).append(row)
+    keys = list(groups)
+    random.Random(1203).shuffle(keys)
+    cutoff = int(.8 * len(keys))
+    train = [row for k in keys[:cutoff] for row in groups[k]]
+    test = [row for k in keys[cutoff:] for row in groups[k]]
+    assert set(map(key,train)).isdisjoint(set(map(key,test)))
+    print('Grupos de posición y reflejo:', len(groups), '; entrenamiento:', len(train), '; prueba:', len(test), flush=True)
+    return train,test
+
+def encode(row):
+    p, mask = row['p'], row['mask']
+    x = np.zeros((2,6,7), dtype=np.float32)
+    for c in range(7):
+        for r in range(6):
+            bit = 1 << (7*c+r)
+            x[0,r,c] = bool(p & bit)
+            x[1,r,c] = bool((p ^ mask) & bit)
+    legal = np.array([v != -2 for v in row['values']])
+    if not legal.any():
+        raise ValueError('No se puede evaluar un estado terminal sin jugadas legales')
+    best = max(v for v in row['values'] if v != -2)
+    optimal = np.array([v == best for v in row['values']], dtype=np.float32)
+    policy = optimal / optimal.sum()
+    return x, legal, policy, np.float32(best)
+
+def tensors(rows):
+    z = [encode(row) for row in rows]
+    return [torch.tensor(np.stack([x[i] for x in z])) for i in range(4)]
+
+class Block(nn.Module):
+    def __init__(self, channels):
+        super().__init__()
+        self.conv1 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(channels)
+        self.conv2 = nn.Conv2d(channels, channels, 3, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(channels)
+    def forward(self, x):
+        y = F.relu(self.bn1(self.conv1(x)))
+        return F.relu(x + self.bn2(self.conv2(y)))
+
+class PolicyValue(nn.Module):
+    def __init__(self, channels=32, blocks=3):
+        super().__init__()
+        self.stem = nn.Sequential(nn.Conv2d(2,channels,3,padding=1,bias=False), nn.BatchNorm2d(channels), nn.ReLU())
+        self.tower = nn.Sequential(*(Block(channels) for _ in range(blocks)))
+        self.policy = nn.Sequential(nn.Conv2d(channels,2,1), nn.ReLU(), nn.Flatten(), nn.Linear(84,7))
+        self.value = nn.Sequential(nn.Conv2d(channels,1,1), nn.ReLU(), nn.Flatten(), nn.Linear(42,32), nn.ReLU(), nn.Linear(32,1), nn.Tanh())
+    def forward(self,x,legal):
+        y = self.tower(self.stem(x))
+        logits = self.policy(y).masked_fill(~legal, -1e9)
+        return logits, self.value(y).squeeze(-1)
+
+def train_run():
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print('Dispositivo:', device, flush=True)
+    eng = {'win': win, 'move_bit': move_bit, 'n_analyze': n_analyze}
+    records = generate(eng)
+    training, testing = split(records)
+    X,L,P,V = tensors(training)
+    Xt,Lt,Pt,Vt = tensors(testing)
+    model = PolicyValue().to(device)
+    print('Parámetros:', sum(p.numel() for p in model.parameters()), flush=True)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-4)
+    order_rng = torch.Generator().manual_seed(1203)
+    losses = []
+    for epoch in range(12):
+        model.train()
+        order = torch.randperm(len(X), generator=order_rng)
+        total = 0
+        for ix in order.split(256):
+            x,l,p,v = X[ix].to(device), L[ix].to(device), P[ix].to(device), V[ix].to(device)
+            # La misma reflexión transforma tablero, legales y objetivo de política.
+            flip = (torch.rand(len(ix), generator=order_rng) < .5).to(device)
+            x[flip] = x[flip].flip(-1)
+            l[flip] = l[flip].flip(-1)
+            p[flip] = p[flip].flip(-1)
+            logits, value = model(x,l)
+            loss = -(p*F.log_softmax(logits,dim=1)).sum(dim=1).mean() + F.mse_loss(value,v)
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            total += loss.item()*len(ix)
+        losses.append(total / len(X))
+        print('Época:', epoch+1, 'pérdida:', round(losses[-1],4), flush=True)
+    model.eval()
+    with torch.inference_mode():
+        outputs = [model(Xt[i:i+256].to(device), Lt[i:i+256].to(device)) for i in range(0,len(Xt),256)]
+        logits = torch.cat([x[0].cpu() for x in outputs])
+        values = torch.cat([x[1].cpu() for x in outputs])
+        pred = logits.argmax(dim=1)
+        correct = Pt.gather(1,pred[:,None]).squeeze(1) > 0
+        baseline = (Pt > 0).sum(dim=1) / Lt.sum(dim=1)
+        category = torch.where(values > 1/3, 1, torch.where(values < -1/3,-1,0))
+        print('Prueba:', len(Xt), 'óptimas:', int(correct.sum()), 'porcentaje óptimas:', 100 * int(correct.sum()) / len(Xt), 'aleatoria esperada:', round(float(baseline.mean()),4), 'exactitud valor:', round(float((category==Vt).float().mean()),4), flush=True)
+        chosen = []
+        value_correct = category == Vt
+        for flag in (True, False):
+            for value_flag in (True, False):
+                indices = torch.nonzero((correct == flag) & (value_correct == value_flag)).squeeze(1)[:2]
+                for idx in indices.tolist():
+                    row = testing[idx]
+                    chosen.append({'test_index': idx, 'sequence': row['sequence'],
+                        'values': [None if x == -2 else x for x in row['values']],
+                        'exact_value': int(Vt[idx]), 'prediction': int(pred[idx]),
+                        'predicted_value': float(values[idx]), 'value_class': int(category[idx]),
+                        'policy': [float(p) for p in logits[idx].softmax(-1)],
+                        'correct': flag, 'value_correct': value_flag})
+        ids = [item['test_index'] for item in chosen]
+        reflected_x = Xt[ids].to(device).flip(-1)
+        reflected_legal = Lt[ids].to(device).flip(-1)
+        mirrored_logits, mirrored_values = model(reflected_x, reflected_legal)
+        mirrored_policy = mirrored_logits.softmax(-1).cpu()
+        mirrored_values_cpu = mirrored_values.cpu()
+        for i, item in enumerate(chosen):
+            item['reflected_policy'] = [float(p) for p in mirrored_policy[i]]
+            item['reflected_value'] = float(mirrored_values_cpu[i])
+        results = {'seed': 1203, 'train': len(X), 'test': len(Xt),
+                   'optimal_hits': int(correct.sum()),
+                   'random_expected': float(baseline.mean()),
+                   'value_accuracy': float((category==Vt).float().mean()),
+                   'losses': losses, 'examples': chosen}
+        for b in (1,8,32,128,512):
+            x = Xt[:b].to(device)
+            legal = Lt[:b].to(device)
+            for _ in range(10): model(x,legal)
+            if device.type == 'cuda': torch.cuda.synchronize()
+            t = time.perf_counter()
+            for _ in range(50): model(x,legal)
+            if device.type == 'cuda': torch.cuda.synchronize()
+            print('Lote:', b, 'ms/lote:', round((time.perf_counter()-t)*1000/50,3), flush=True)
+    del model, optimizer, outputs, x, legal, logits, values, l, p, v, flip, value, loss
+    del reflected_x, reflected_legal, mirrored_logits, mirrored_values
+    return results
+
+def run():
+    try:
+        return train_run()
+    finally:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            print('CUDA: memoria ocupada por tensores propios:', torch.cuda.memory_allocated(), flush=True)
+
+results = run()
+```
+
+Las siguientes celdas muestran los ejemplos completos que alimentan la figura. Cada objeto indica el índice en prueba, la secuencia de columnas desde cero, los resultados exactos por acción, las dos evaluaciones de la red y si la política y el valor aciertan. `null` indica una columna ilegal. Se imprimen en grupos para poder auditar cada predicción sin truncar la salida.
+
+```python run runtime=local title="Ejemplos de prueba 1 y 2"
+print(json.dumps(results['examples'][0:2], separators=(',', ':')))
+```
+
+```python run runtime=local title="Ejemplos de prueba 3 y 4"
+print(json.dumps(results['examples'][2:4], separators=(',', ':')))
+```
+
+```python run runtime=local title="Ejemplos de prueba 5 y 6"
+print(json.dumps(results['examples'][4:6], separators=(',', ':')))
+```
+
+```python run runtime=local title="Ejemplos de prueba 7 y 8"
+print(json.dumps(results['examples'][6:8], separators=(',', ':')))
+```
+
+La tabla de inferencia calienta cada tamaño, transfiere el lote antes de medir y sincroniza CUDA antes y después del bucle. Muestra latencia media por lote para esa ejecución; no incluye la copia al dispositivo ni establece una cifra universal de la GPU. Al acabar se liberan las referencias a tensores del dispositivo y se limpia la caché. La lectura de memoria se refiere solo a este proceso. En la ejecución de referencia el contador siguió indicando 68 157 440 bytes tras la limpieza; el proceso terminó y liberó sus recursos. `empty_cache()` no libera asignaciones todavía activas, de modo que una sesión persistente puede conservar memoria. Para una medición estable conviene repetir el experimento bajo una carga conocida y resumir la distribución, no extrapolar de un único momento con GPU compartida.
+
+Los ejemplos de salida incluyen política y valor en la posición original y en su reflejo evaluado por separado. Reflejar los datos del oráculo es una simetría exacta; que la segunda evaluación neuronal coincida con la primera invertida es una pregunta experimental, no una garantía de la arquitectura. La muestra, limitada a finales de 36 jugadas sin victorias anteriores, permite comprobar la cadena de datos y la separación pero no acredita rendimiento en aperturas ni fuerza de juego en una partida completa.
+
+En la ejecución registrada, de 4 000 posiciones de prueba la política escogió una jugada óptima en 3 913. La referencia uniforme entre acciones legales alcanza una media esperada de 64.08 % y la clasificación de valor con los umbrales declarados acierta el 91.25 %. La comparación confirma que la red aprende información útil en esta distribución de finales. No significa que gane el 97.825 % de las partidas ni que supere una política aleatoria por el mismo margen en aperturas. El valor y la política pueden fallar por separado: las posiciones del interactivo permiten observar los cuatro cruces de acierto y error.
+
+## Ejercicios
+
+<NumericExercise id="parametros-torre" title="Cuenta los pesos de la torre" difficulty={2} question="Una torre tiene 6 bloques residuales y cada bloque contiene dos convoluciones de 3 por 3 con 64 canales de entrada y 64 de salida. No incluyas sesgos, normalización, convolución inicial ni cabezas. ¿Cuántos pesos tienen las convoluciones de los bloques?" answer={442368} hints={["Cada filtro contiene 3 × 3 pesos por canal de entrada.", "Cuenta 12 convoluciones con 64 filtros de 64 canales cada una."]} solution="Cada convolución tiene 64 × 64 × 3 × 3 pesos. Hay 6 × 2 convoluciones, por lo que el total es 442368. Añadir BatchNorm o sesgos cambiaría el recuento." commonMistakes={{ "36864": "Has contado una sola convolución.", "221184": "Has contado una convolución por bloque en lugar de dos." }} />
+
+<Quiz id="perspectiva-turno" title="¿Qué ve el siguiente jugador?" difficulty={2} question="Dos posiciones tienen fichas en las mismas casillas, pero en una mueve el jugador azul y en la otra mueve naranja. ¿Qué debe hacer una codificación con dos planos relativos al jugador activo?" options={["Intercambiar los planos de fichas propias y rivales al cambiar el turno.", "Conservar los planos y negar todos los bits del tablero.", "Usar el mismo par de planos en ambas posiciones, pues las casillas ocupadas no cambian.", "Reflejar las columnas al cambiar el turno."]} answer={0} optionNotes={["Correcto: la misma ficha cambia de plano cuando cambia quién es el jugador activo.", "Negar bits confunde casillas vacías con fichas y no intercambia jugadores.", "Las posiciones tienen decisiones distintas; sin turno ni cambio de perspectiva la entrada pierde esa información.", "La reflexión horizontal es una simetría espacial, no el cambio de jugador."]} explanation="También se puede usar una codificación de colores absolutos con un plano de turno explícito. La regla de este laboratorio es relativa al jugador activo." />
+
+<Quiz id="cabeza-valor" title="Un escalar o tres clases" difficulty={2} question="Quieres estimar la distribución de victoria, empate y derrota, y no solo una media de resultados. ¿Qué salida corresponde directamente a ese objetivo?" options={["Tres logits con softmax y entropía cruzada para las tres clases.", "Un único escalar tanh entrenado con error cuadrático, interpretado directamente como probabilidad de victoria.", "Una softmax sobre las siete columnas.", "Un escalar sin límite, interpretado como número de columnas legales."]} answer={0} optionNotes={["Correcto: la cabeza produce tres probabilidades de clase que suman uno, aunque aún hay que comprobar su calibración.", "El escalar puede estimar una media en la escala de resultados, pero no identifica por separado las tres probabilidades.", "Esa es una cabeza de política, no una distribución sobre desenlaces.", "Una cuenta de acciones legales no describe los resultados futuros."]} explanation="Una cabeza escalar sigue siendo útil si la búsqueda necesita una estimación del valor esperado. Para medir exactitud ternaria hay que declarar una regla de discretización." />
+
+<Quiz id="mascara-perdida" title="Una pérdida que devuelve NaN" difficulty={3} question="Los logits ilegales se sustituyen por menos infinito antes de log_softmax y el objetivo de política vale cero en esas columnas. ¿Qué operación evita que aparezca NaN al calcular la entropía cruzada?" options={["Excluir las columnas ilegales de la suma, o sustituir sus logaritmos por cero antes del producto con el objetivo.", "Multiplicar todas las entradas: cero por menos infinito es cero en aritmética de coma flotante.", "Aplicar primero softmax a todas las columnas y eliminar las ilegales después sin renormalizar.", "Dar probabilidad positiva a cada columna llena."]} answer={0} optionNotes={["Correcto: se conserva la normalización entre legales y se evita el producto indefinido.", "En coma flotante ese producto puede ser NaN, aunque el límite de la contribución de probabilidad cero sea cero.", "La masa que recibieron las ilegales hace que las probabilidades restantes ya no sumen uno.", "Una columna llena no es una acción disponible y no debe recibir probabilidad."]} explanation="Rechaza también estados sin ninguna acción legal antes de normalizar." />
+
+<CodeExercise id="codificar-reflejar" title="Dos planos desde el turno" difficulty={2} prompt="Implementa encode(current, mask, reflect=False). current contiene los bits del jugador activo y mask los de todas las fichas; el índice de la casilla (columna c, fila r) es 7*c+r, con fila cero abajo. Devuelve un array NumPy de forma (2, 6, 7): primer plano jugador activo, segundo rival. Si reflect es True refleja las columnas de ambos planos. Las entradas son posiciones válidas y current es subconjunto de mask." starter={`import numpy as np
+
+def encode(current, mask, reflect=False):
+    pass`} tests={`import numpy as np
+
+def test_vacio():
+    a = np.asarray(encode(0, 0))
+    assert a.shape == (2, 6, 7)
+    assert np.all(a == 0)
+
+def test_planos():
+    current = (1 << 0) | (1 << (7*2+1))
+    rival = (1 << 7) | (1 << 14) | (1 << 42)
+    a = np.asarray(encode(current, current | rival))
+    assert a[0, 0, 0] == 1 and a[0, 1, 2] == 1
+    assert a[1, 0, 1] == 1 and a[1, 0, 6] == 1
+    assert a.sum() == 5
+
+def test_reflejo():
+    current = (1 << 0) | (1 << 15)
+    mask = current | (1 << 7) | (1 << 14) | (1 << 42)
+    original = np.asarray(encode(current, mask))
+    mirrored = np.asarray(encode(current, mask, True))
+    assert np.array_equal(mirrored, original[:, :, ::-1])
+    assert np.array_equal(encode(current, mask, False), original)
+`} solution={`import numpy as np
+
+def encode(current, mask, reflect=False):
+    out = np.zeros((2, 6, 7), dtype=np.float32)
+    rival = mask ^ current
+    for c in range(7):
+        destination = 6-c if reflect else c
+        for r in range(6):
+            bit = 1 << (7*c+r)
+            out[0, r, destination] = bool(current & bit)
+            out[1, r, destination] = bool(rival & bit)
+    return out`} hints={["Obtén las fichas del rival como mask XOR current, pues current es subconjunto de mask.", "El reflejo cambia c por 6-c y no cambia la fila."]} />
+
+```python run title="Recuento de pesos"
+print('Pesos de los bloques:', 6 * 2 * 64 * 64 * 3 * 3)
+```
+
+## Resumen
+
+<KeyIdea>La red comparte características para política y valor, pero sus salidas necesitan perspectivas, máscaras y objetivos coherentes. Validar frente al solucionador sobre posiciones separadas por simetría detecta fallos antes de introducir la búsqueda guiada y el autojuego.</KeyIdea>
+

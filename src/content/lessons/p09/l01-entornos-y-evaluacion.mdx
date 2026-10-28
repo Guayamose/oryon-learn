@@ -1,0 +1,407 @@
+---
+lesson: p09-l01
+status: completa
+---
+
+import BootstrapLens from '@/widgets/p09/l01/BootstrapLens';
+import EnvExplorer from '@/widgets/p09/l01/EnvExplorer';
+
+## Antes de entrenar, decide qué significa mejorar
+
+Dos agentes caminan en una simulación. Uno obtiene un retorno mayor en una ejecución; el otro se cae en esa misma prueba. ¿Has encontrado el mejor algoritmo? Todavía no: quizá el primero tuvo un estado inicial favorable, quizá sus acciones exploratorias tuvieron suerte, o quizá el segundo recibió menos pasos de entrenamiento. En aprendizaje por refuerzo, el resultado de una ejecución mezcla decisiones del algoritmo con variación de semillas y episodios. La primera herramienta del proyecto será, por tanto, una regla de medida, no un optimizador.
+
+Un <Ref to="m22.markov-decision-process">proceso de decisión de Markov</Ref> separa estado, acción, transición y recompensa. MuJoCo implementa la dinámica física; Gymnasium ofrece una interfaz común para interactuar con ella. Antes de PPO o SAC necesitamos saber qué entra y sale de esa interfaz y cuándo una transición permite estimar el valor posterior. Después fijaremos las unidades estadísticas: una semilla de entrenamiento produce una política; varios episodios de evaluación estiman el rendimiento de esa política. Diez episodios de una sola política no son diez entrenamientos independientes.
+
+La entrega es un arnés que registra retornos, causas de fin y configuración, calcula un resumen y su incertidumbre, y permite repetir la medición de políticas triviales. Las líneas base aleatoria y nula no prueban que un método aprenda: detectan errores de cableado, unidades y escalas antes de invertir tiempo en entrenar.
+
+## El simulador como instrumento de medida
+
+<Definition title="Anatomía de un entorno">
+
+La <Concept id="p09.mujoco-env-anatomy">anatomía de un entorno MuJoCo</Concept> comprende el modelo físico, el intervalo entre decisiones, las observaciones entregadas al agente, el espacio de acciones, la función de recompensa y las condiciones de fin. Una acción se mantiene durante varios pasos internos del integrador; el intervalo de decisión es el producto del paso de simulación por ese número de pasos. El estado completo del simulador y la observación expuesta por Gymnasium no tienen por qué coincidir.
+
+</Definition>
+
+El modelo describe cuerpos, articulaciones, masas, contactos y actuadores. La política recibe posiciones y velocidades, no necesariamente la posición horizontal absoluta. Esa omisión puede ser deliberada: si la tarea y la dinámica son invariantes por traslación horizontal, la velocidad y las posiciones relativas bastan para una decisión que no dependa del origen. No hay que deducir que toda observación sea un estado de Markov: fuerzas de contacto omitidas, sensores con ruido o parámetros físicos ocultos pueden volverla parcial. Consulta el <Ref to="m22.mujoco-physics">modelo físico de MuJoCo</Ref> y la <Ref to="m24.simulation-timestep-stability">relación entre paso e integración</Ref> antes de cambiar el modelo.
+
+Usamos las versiones `v5` y los parámetros por defecto. Los siguientes tamaños y fórmulas están documentados por Gymnasium para [Hopper](https://gymnasium.farama.org/v1.3.0/environments/mujoco/hopper/), [HalfCheetah](https://gymnasium.farama.org/v1.3.0/environments/mujoco/half_cheetah/), [Walker2d](https://gymnasium.farama.org/v1.3.0/environments/mujoco/walker2d/) y [Ant](https://gymnasium.farama.org/v1.3.0/environments/mujoco/ant/). Se pueden cambiar opciones como observaciones de contacto o límites de salud; si se cambian, la tabla deja de describir el entorno por defecto.
+
+| Entorno | Acción | Observación | Intervalo de decisión | Recompensa y fin |
+|---|---:|---:|---:|---|
+| Hopper-v5 | 3 | 11 | 0.008 s | Avance más salud menos coste de control; puede terminar por estado no sano. |
+| HalfCheetah-v5 | 6 | 17 | 0.05 s | Avance menos coste de control; no tiene terminación de salud por defecto. |
+| Walker2d-v5 | 6 | 17 | 0.008 s | Avance más salud menos coste de control; puede terminar por estado no sano. |
+| Ant-v5 | 8 | 105 | 0.05 s | Avance más salud menos costes de control y contacto; puede terminar por estado no sano. |
+
+Las acciones son vectores acotados de control, no órdenes de posición deseada interpretables igual en todos los modelos. La recompensa de avance usa desplazamiento horizontal dividido por el intervalo entre decisiones. El coste de control penaliza acciones grandes; el término de salud puede premiar mantenerse dentro de las condiciones definidas. Ant añade coste por contacto. Por eso un retorno alto puede surgir de una combinación de velocidad, duración y costes: inspeccionar solo la suma esconde el mecanismo. El límite externo por defecto es de 1000 decisiones en los cuatro entornos; `HalfCheetah` puede llegar a él aunque el cuerpo haya adquirido una postura poco natural.
+
+Con las opciones por defecto de las páginas enlazadas, el peso de avance es 1 en los cuatro entornos. El coeficiente de la norma cuadrada de la acción es 0.001 en Hopper y Walker2d, 0.1 en HalfCheetah y 0.5 en Ant. Hopper y Walker2d añaden una recompensa de salud de 1 cuando cumplen su condición; Ant también tiene peso de salud 1 y penaliza la norma cuadrada de fuerzas de contacto recortadas con coeficiente 0.0005. Las componentes firmadas aparecen en `info`, de manera que se pueden sumar y contrastar con la recompensa total.
+
+Las condiciones predeterminadas también difieren. Hopper termina si su estado sale del rango de salud documentado, si su altura baja de 0.7 o si el ángulo del torso sale de [-0.2, 0.2]. Walker2d termina si el estado deja de ser finito, la altura sale de [0.8, 2.0] o el ángulo sale de [-1, 1]. Ant termina si el estado deja de ser finito o la altura sale de [0.2, 1.0]. Estos límites describen la implementación citada, no una definición universal de caída. HalfCheetah no tiene esa terminación por defecto. Los extremos de los intervalos y las opciones se deben revisar en el código de la versión utilizada antes de construir una prueba de frontera.
+
+En Ant-v5 la observación por defecto incluye fuerzas de contacto; no traslades sin comprobar dimensiones ni costes desde Ant-v4. Tampoco interpretes el intervalo de decisión como una constante universal de MuJoCo: depende del archivo del modelo y de `frame_skip`. El laboratorio consulta el entorno instalado, registra sus versiones y permite descubrir un cambio de comportamiento antes de compararlo con una ejecución anterior.
+
+Mira ahora qué tiene que controlar cada cuerpo. Hopper es un sistema plano con una sola pierna: sus tres actuadores operan articulaciones de la pierna, pero el cuerpo también tiene coordenadas de traslación y orientación que evolucionan por la dinámica. El agente no controla directamente la altura del torso. Mantenerse en pie exige coordinar acción, contacto y movimiento. Una caída no es una categoría visual interpretada por la cámara: es el resultado de la condición de salud programada por el entorno. Cambiar esa condición cambia el problema aunque el vídeo parezca igual.
+
+Walker2d también es plano, pero tiene dos piernas. Las seis componentes de acción actúan sobre articulaciones de ambas, y la observación incluye posiciones y velocidades que permiten distinguir fases de la marcha. Una política nula no significa estado congelado: la gravedad, los contactos y las condiciones iniciales siguen actuando. Incluso sin control, el simulador integra una trayectoria. En una evaluación, comprueba la causa de fin junto al retorno; un episodio corto con recompensa de salud acumulada se comporta de forma distinta a otro que llega al límite.
+
+HalfCheetah tiene seis controles en un cuerpo plano con segmentos delanteros y traseros. La tarea por defecto no termina por una prueba de salud: puede seguir simulándose hasta el límite externo. Como la recompensa resta el coste de control y no añade el término de salud de Hopper, el retorno de una política inmóvil no tiene la misma interpretación que el de Hopper. Una política aleatoria puede generar mucho coste sin generar avance compensatorio. Estos son mecanismos de la fórmula, no una predicción de que cada semilla deba producir un retorno negativo.
+
+Ant es tridimensional y articula cuatro patas. El estado físico de orientación no se reduce a un ángulo plano, y algunas coordenadas internas representan una orientación mediante un cuaternión. Por ello el vector `qpos` no se debe tratar entero como una lista homogénea de ángulos. El explorador selecciona solo articulaciones de bisagra y lee la dirección de su coordenada en el modelo. Las fuerzas de contacto y el coste correspondiente son especialmente relevantes aquí. Dos posiciones parecidas pueden tener velocidades o contactos distintos, de manera que la misma acción tenga efectos posteriores distintos. El valor de una observación depende de lo que contiene, no de su apariencia en un fotograma.
+
+<Figure title="Explorar una trayectoria física" interactive caption="Selecciona entorno y política y recorre la trayectoria registrada por el laboratorio. Las curvas y lecturas muestran la evolución física y la descomposición de la recompensa; el final indica si hubo terminación o truncamiento. La observación de una trayectoria no caracteriza por sí sola la distribución de resultados.">
+  <EnvExplorer client:visible />
+</Figure>
+
+## Dos causas de final, dos decisiones distintas
+
+<Definition title="Terminación y truncamiento">
+
+La <Concept id="p09.termination-truncation-handling">terminación</Concept> indica que la tarea alcanzó un estado final del MDP; el truncamiento corta una trayectoria por una condición externa, como un límite práctico de tiempo. Ambos requieren reiniciar el entorno para obtener otro episodio, pero no implican la misma máscara para el valor. La [guía de Gymnasium](https://gymnasium.farama.org/tutorials/gymnasium_basics/handling_time_limits/) y el análisis de [Pardo y colaboradores](https://proceedings.mlr.press/v80/pardo18a.html) explican esta distinción.
+
+</Definition>
+
+Sea $r_t$ la recompensa observada y $V(s)$ una estimación del retorno futuro descontado. El objetivo de un paso es
+
+$$
+y_t=r_t+\gamma(1-\mathbf{1}[\mathrm{terminated}])V(s_{t+1}).
+$$
+
+Al terminar genuinamente, el futuro de la tarea acaba y no se añade valor. Si solo se alcanzó un corte externo, el estado físico posterior sigue teniendo futuro en el problema original: hay que usar $V(s_{t+1})$. Por ejemplo, si una aproximación devuelve $V(s_{t+1})=10$, la recompensa es $1$ y $\gamma=0.9$, el objetivo es $1$ en terminación y $10$ en truncamiento puro. La celda siguiente comprueba la cuenta y hace explícita la hipótesis: el valor posterior corresponde a la observación final, no a la observación inicial del siguiente episodio.
+
+```python run title="Dos máscaras diferentes"
+reward, gamma, next_value = 1.0, 0.9, 10.0
+for terminated, truncated in [(True, False), (False, True), (False, False)]:
+    target = reward + gamma * (not terminated) * next_value
+    reset = terminated or truncated
+    print(f"terminated={terminated}, truncated={truncated}: objetivo={target:.1f}, reset={reset}")
+```
+
+Si las dos banderas son verdaderas, el hecho de que la tarea terminó prevalece para el valor: la máscara es cero. Una implementación vectorizada con reinicio automático debe recuperar la observación final proporcionada por el wrapper, no evaluar el estado recién reiniciado. Verifica la API de la versión instalada, porque el nombre y el comportamiento de ese dato pueden variar.
+
+Hay una sutileza: si el horizonte finito forma parte de la tarea, llegar a él es una terminación genuina. Para que el proceso sea de Markov, la observación debe permitir distinguir cuánto tiempo queda cuando eso cambia las decisiones óptimas. Un límite externo que corta una tarea continua es otra cosa. La etiqueta no sustituye a entender el objetivo: si se diseña un entorno propio, su autor debe asignar las banderas de acuerdo con la semántica que quiere modelar.
+
+<Warning>
+
+No uses una sola variable `done` para dos funciones distintas. Para reiniciar usa `terminated or truncated`; para el bootstrap usa únicamente `terminated`. Y no confundas este bootstrap del valor con el bootstrap estadístico que aparece después: uno estima el retorno futuro en una transición y el otro remuestrea ejecuciones para cuantificar incertidumbre.
+
+</Warning>
+
+## Qué es una evaluación independiente
+
+<Definition title="Protocolo de evaluación">
+
+Un <Concept id="p09.rl-evaluation-protocol">protocolo de evaluación en RL</Concept> especifica antes de comparar las tareas y versiones, el presupuesto de pasos, las semillas de entrenamiento, la regla de selección del modelo, la política usada en evaluación, las semillas de episodios, la estadística y su incertidumbre. El entorno de evaluación es distinto del de entrenamiento y no actualiza los parámetros del agente.
+
+</Definition>
+
+El objetivo es comparar distribuciones de resultados de procedimientos completos, no elegir el mejor punto de una curva después de verla. Fija los pasos de interacción y el calendario de evaluación para todos. Reserva semillas de evaluación separadas de entrenamiento y de selección de hiperparámetros. En una política gaussiana se puede evaluar su media, con el mismo reescalado y recorte de acciones que en despliegue; se declara así porque una política determinista y una estocástica son objetos distintos. Si la tarea exige una política estocástica, evalúala como tal y registra esa decisión. Desactiva actualizaciones de normalizadores durante evaluación y usa las estadísticas guardadas con el modelo.
+
+Para cada entrenamiento independiente $i$ y tarea $j$, promedia varios retornos de episodios de prueba y obtén $X_{ij}$. El <Ref to="m22.discounted-return">retorno</Ref> aquí será la suma sin descuento de recompensas del episodio para comunicar el rendimiento; el descuento del crítico sirve a otro objetivo y debe declararse por separado. El número de episodios controla ruido de evaluación, pero no sustituye a nuevas semillas de entrenamiento. Usar la misma lista de semillas de evaluación facilita una comparación emparejada cuando las condiciones son comparables, sin convertir en idénticos los estados visitados por dos políticas distintas.
+
+Comparar números agregados entre tareas requiere escalas comparables. Un retorno de Hopper y uno de Ant tienen unidades y rangos derivados de recompensas distintas. Antes de agregarlos, define una normalización fija por tarea con referencias justificadas, y reporta también resultados por tarea. Si la diferencia entre referencias es cero, la normalización no está definida. No elijas esos puntos una vez observados los resultados para hacer que un algoritmo parezca mejor. Para las líneas base de esta lección informamos cada tarea por separado, en retorno bruto.
+
+### Media intercuartílica y perfiles
+
+La media puede cambiar mucho con una ejecución excepcional. La media intercuartílica, IQM, ordena las puntuaciones, elimina una cuarta parte de cada cola y promedia el centro. Con un número de muestras que no es múltiplo de cuatro, la implementación de [rliable](https://github.com/google-research/rliable/blob/master/rliable/metrics.py) usa `scipy.stats.trim_mean`: elimina `floor(n/4)` observaciones en cada cola. Para diez elimina dos por lado y conserva seis; no es una interpolación de cuartiles. La convención debe constar junto al resultado, pues otras definiciones de media recortada pueden ponderar parcialmente los extremos.
+
+<Figure title="Cuánto pesa un resultado extremo" interactive caption="El conjunto es un ejemplo didáctico explícito, no una medición de MuJoCo. Cambia el extremo y compara la media con el IQM. Los puntos descartados siguen existiendo: el recorte define otra estadística, no una prueba de que sean errores.">
+  <BootstrapLens client:visible />
+</Figure>
+
+IQM no elimina la necesidad de mirar la distribución. Puede ocultar fallos extremos que importan para seguridad o despliegue, y con pocas ejecuciones el recorte deja aún menos información. Un perfil de rendimiento muestra, para cada umbral $\tau$, la fracción de puntuaciones superiores a ese umbral. Su curva no identifica por sí sola la causa de los fallos; sí permite ver si una mejora del agregado viene acompañada de una cola de ejecuciones malas. [Agarwal y colaboradores](https://arxiv.org/abs/2108.13264) proponen intervalos, IQM y perfiles para evitar conclusiones basadas solo en un agregado puntual.
+
+### Bootstrap estratificado
+
+El <Ref to="m05.nonparametric-bootstrap">bootstrap no paramétrico</Ref> aproxima la variación de una estadística remuestreando observaciones con reemplazo. Si cada columna es una tarea, remuestrea dentro de cada columna el mismo número de ejecuciones que tiene esa tarea. Así cada réplica conserva el peso fijado para cada tarea y no crea una colección accidentalmente dominada por una. Calcula el IQM de cada réplica y toma los percentiles correspondientes al nivel elegido. El <Ref to="m05.bootstrap-percentile-interval">intervalo percentil</Ref> al 95 % usa los percentiles 2.5 y 97.5.
+
+El procedimiento supone que las unidades remuestreadas son intercambiables dentro de cada tarea. Si varios episodios pertenecen al mismo entrenamiento, remuestrear episodios como si fueran entrenamientos independientes subestima la incertidumbre entre entrenamientos. Para una diferencia emparejada, conserva el emparejamiento durante el remuestreo; para algoritmos independientes, remuestrea cada uno según su diseño. Un <Ref to="m05.confidence-interval">intervalo de confianza</Ref> no garantiza que el parámetro fijo tenga una probabilidad del 95 % de estar dentro del intervalo observado. La interpretación frecuentista se refiere a la cobertura del procedimiento bajo sus hipótesis, y con pocas semillas el bootstrap puede ser inestable y no capturar eventos que nunca aparecieron en la muestra.
+
+El orden de las operaciones importa. Si cada entrenamiento tiene varios episodios, primero resume esos episodios según una regla fijada y luego remuestrea entrenamientos dentro de cada tarea. Remuestrear todas las transiciones del buffer tampoco sirve para esta pregunta: son observaciones temporales dependientes y la estadística que queremos describe políticas entrenadas, no pasos sueltos. Si también interesa cuantificar la variabilidad de evaluación dentro de cada entrenamiento, puede diseñarse un bootstrap jerárquico que remuestree entrenamientos y, dentro de cada entrenamiento seleccionado, episodios. Debe conservarse la estructura que generó los datos.
+
+Una diferencia entre algoritmos merece su propio intervalo. La superposición de dos intervalos individuales no es una prueba equivalente a un intervalo de la diferencia: la dependencia entre estimadores y la construcción de los intervalos importan. Con un diseño emparejado, forma las diferencias correspondientes y remuestrea pares; con ejecuciones independientes no fabriques pares por compartir una posición en una tabla. Las mismas semillas numéricas de entrenamiento pueden producir correlaciones útiles, pero no garantizan por sí solas un emparejamiento efectivo si los algoritmos consumen aleatoriedad de forma diferente. Hay que describir cómo se compartieron las condiciones y comprobar el diseño.
+
+Un intervalo estrecho responde a la pregunta planteada bajo el procedimiento elegido. No corrige sesgos de selección: si eliges la mejor configuración después de probar muchas y evalúas sobre las mismas semillas, el resumen puede ser optimista. Separa búsqueda y prueba, fija el punto de entrenamiento que se va a reportar y registra ensayos fallidos. Tampoco corrige una comparación de presupuestos desiguales. Si un método ejecuta más interacciones o utiliza observaciones adicionales, la diferencia observada pertenece a esa comparación concreta, no necesariamente a la regla de actualización aislada.
+
+Elige de antemano una <Ref to="m00.seeding-strategy">estrategia de semillas</Ref>, guarda los enteros y el estado de configuración, y repite con <Ref to="m00.multi-seed-evaluation">múltiples entrenamientos</Ref>. Fijar la semilla hace reproducible una ejecución bajo condiciones compatibles; no demuestra que una conclusión se sostenga ante semillas nuevas. También hay variación por versiones, plataforma, precisión y paralelismo: registra el entorno y conserva los datos crudos.
+
+### Dos niveles de incertidumbre
+
+Para entender por qué no se pueden intercambiar semillas de entrenamiento y episodios, considera una tarea fija. Sea $\Theta_i$ la política producida por el entrenamiento independiente $i$, y sea $G_{ij}$ el retorno del episodio de evaluación $j$ de esa política. Define $\mu(\Theta_i)=\E[G_{ij}\mid\Theta_i]$ y $\sigma^2(\Theta_i)=\Var(G_{ij}\mid\Theta_i)$. Si los episodios son condicionalmente independientes y tienen la misma distribución para cada política, su media $\bar G_i$ verifica
+
+$$
+\Var(\bar G_i)=\Var(\mu(\Theta_i)) + \frac{1}{m}\E[\sigma^2(\Theta_i)].
+$$
+
+La igualdad sale de la ley de la varianza total: la esperanza condicional de la media es $\mu(\Theta_i)$, y su varianza condicional es $\sigma^2(\Theta_i)/m$. Aumentar $m$ reduce el segundo término, el ruido de evaluación de cada política, pero no el primero, la variación de calidad entre entrenamientos. Si se evalúa una sola política en muchos episodios, se aprende sobre esa política, no sobre la distribución de políticas que produce el procedimiento de entrenamiento. Si los episodios comparten condiciones o semillas de manera que dejan de ser condicionalmente independientes, la fórmula necesita además términos de covarianza.
+
+Ahora promedia $n$ entrenamientos independientes, cada uno evaluado con $m$ episodios independientes bajo las mismas condiciones. La varianza de la media global es la expresión anterior dividida por $n$. Esta descomposición no dice que la media sea siempre el mejor resumen, ni da directamente la varianza del IQM; explica por qué un diseño debe distribuir presupuesto entre entrenamientos y evaluación, en lugar de confundir sus unidades. También muestra por qué una curva de aprendizaje de una sola semilla no revela si el método tiene fallos frecuentes.
+
+Hay un compromiso práctico. Si el ruido de episodio es muy grande, aumentar el número de episodios hace que la estimación de cada política sea más estable. Si las políticas entrenadas varían mucho, añadir semillas de entrenamiento revela esa variación, aunque cada una tenga pocos episodios. El reparto debe decidirse a partir de la pregunta y de pilotos separados de la evaluación final. No es válido elegirlo a posteriori para conseguir el intervalo más favorable. Conserva los retornos individuales para poder cambiar la agregación en un análisis exploratorio sin reconstruir datos de la tabla publicada.
+
+### Qué demuestra un perfil y qué no
+
+El perfil puede calcularse en una sola tarea o con puntuaciones normalizadas de varias. Para un umbral fijo, su altura es una proporción empírica; al subir el umbral nunca aumenta. Cuando una curva está por encima de otra en una zona de umbrales, una mayor fracción de puntuaciones de esa muestra supera los umbrales de esa zona. Si las curvas se cruzan, un método puede producir más ejecuciones moderadas y el otro más resultados extremos: un único promedio no cuenta toda esa historia. Una banda obtenida por bootstrap puede representar la incertidumbre de la curva en cada umbral, pero una banda puntual no es automáticamente una banda simultánea para toda la curva.
+
+La elección de escala afecta a lo que significa un umbral. En retorno bruto, un umbral común a Hopper y Ant mezcla recompensas definidas de manera distinta. En una escala normalizada, cero y uno pueden representar dos referencias elegidas por tarea, pero solo si esas referencias y el sentido de la escala se fijan de forma coherente. Si la referencia superior es menor que la inferior, el orden se invierte; si son iguales, la división falla. No extrapoles una conclusión sobre tareas nuevas desde un conjunto pequeño de tareas seleccionadas: el remuestreo de semillas por tarea cuantifica incertidumbre por ejecuciones dentro de las tareas incluidas, no necesariamente por la elección de tareas de una población más amplia.
+
+## Laboratorio: instalación y evaluación
+
+En Windows, desde la raíz del proyecto, activa un entorno virtual e instala `gymnasium[mujoco]`, `numpy`, `scipy` y `rliable` en ese mismo intérprete. La documentación de [Gymnasium](https://gymnasium.farama.org/introduction/installation/) detalla la instalación y la de [MuJoCo](https://mujoco.readthedocs.io/en/stable/python.html) describe el enlace de Python. En una terminal PowerShell puedes ejecutar `python -m pip install "gymnasium[mujoco]" numpy scipy "pandas<3" rliable`. Se usó un entorno aislado con pandas 2.2.3 y rliable 1.2.0 para el contraste de intervalos; ciertas combinaciones de `arch` y pandas 3 fallan al importar la biblioteca. Guarda la salida de `pip freeze` junto a los resultados. El renderizado con `render_mode="human"` abre una ventana local; para capturas usa `rgb_array` y cierra el entorno al acabar. Una sesión remota sin soporte gráfico puede requerir configuración adicional del backend: el cálculo de retornos sin renderizar no depende de esa ventana.
+
+La primera celda construye el arnés desde cero. `policy` recibe una observación y el espacio de acciones; el agente aprendido puede ignorar el espacio o usarlo para verificar cotas. Se pasa una semilla separada al espacio de acciones, además de la semilla de reinicio. La función devuelve la última observación antes de reiniciar, ambas banderas y las componentes que publica `info`. El ejemplo no usa GPU ni entrena una política.
+
+```python run runtime=local title="Arnés de episodios"
+import platform
+import gymnasium as gym
+import mujoco
+import numpy as np
+import scipy
+
+print("Python", platform.python_version(), "Gymnasium", gym.__version__,
+      "MuJoCo", mujoco.__version__, "NumPy", np.__version__, "SciPy", scipy.__version__)
+
+def run_episode(env, policy, seed):
+    obs, _ = env.reset(seed=seed)
+    env.action_space.seed(10000 + seed)
+    total = 0.0
+    steps = 0
+    trace = []
+    while True:
+        action = policy(obs, env.action_space)
+        next_obs, reward, terminated, truncated, info = env.step(action)
+        total += float(reward)
+        steps += 1
+        obs = next_obs
+        if seed == 0:
+            trace.append({"step": steps, "reward": float(reward),
+                          "qpos": env.unwrapped.data.qpos.copy(),
+                          "reward_parts": {k: float(v) for k, v in info.items()
+                                           if k.startswith("reward_") and np.isscalar(v)}})
+        if terminated or truncated:
+            return {"seed": seed, "return": total, "steps": steps,
+                    "terminated": bool(terminated), "truncated": bool(truncated),
+                    "final_observation": next_obs, "info": info, "trace": trace}
+
+def zero_policy(obs, space):
+    return np.zeros(space.shape, dtype=space.dtype)
+
+def random_policy(obs, space):
+    return space.sample()
+
+print("Objetivos de prueba:", 1.0 + 0.9 * 0 * 10, 1.0 + 0.9 * 1 * 10)
+```
+
+La observación final permite calcular el objetivo con la máscara ya descrita; no se usa después de reiniciar. El código anterior evalúa una política, no actualiza un crítico. Con un agente entrenado, carga su estado y normalizadores antes de llamar al arnés, fija el modo de inferencia y suministra una función que devuelva acciones válidas. Si el agente es recurrente, su estado oculto también debe reiniciarse al principio del episodio y conservarse entre pasos.
+
+Ahora construye el IQM y el intervalo sin recurrir a `rliable`. Las filas representan ejecuciones independientes y las columnas tareas; para las líneas base cada columna contiene diez episodios independientes de políticas sin entrenamiento. Al estudiar un algoritmo entrenado, cada fila debe corresponder a un entrenamiento independiente resumido con sus episodios de evaluación. El remuestreo mantiene el número de filas en cada tarea.
+
+```python run runtime=local title="IQM y bootstrap estratificado desde cero"
+def iqm(scores):
+    values = np.sort(np.asarray(scores, dtype=float), axis=None)
+    if not len(values) or not np.isfinite(values).all():
+        raise ValueError("Se requieren puntuaciones finitas")
+    k = len(values) // 4
+    return float(values[k:len(values)-k].mean() if k else values.mean())
+
+def iqm_with_ci(scores, n_boot=10000, seed=20261028):
+    scores = np.asarray(scores, dtype=float)
+    if scores.ndim != 2 or not scores.size or not np.isfinite(scores).all() or n_boot < 1:
+        raise ValueError("Se espera una matriz finita y réplicas positivas")
+    rng = np.random.default_rng(seed)
+    n, tasks = scores.shape
+    replicates = np.empty(n_boot)
+    for b in range(n_boot):
+        indices = rng.integers(0, n, size=(n, tasks))
+        replicates[b] = iqm(scores[indices, np.arange(tasks)])
+    return iqm(scores), np.percentile(replicates, [2.5, 97.5])
+
+print("Ejemplo de ocho:", iqm([1, 2, 3, 4, 5, 6, 7, 20]))
+```
+
+Compara el cálculo puntual con la biblioteca y prueba una matriz cuyas columnas son constantes: las réplicas estratificadas deben conservarlas. Un intervalo obtenido con otra implementación puede diferir numéricamente por la secuencia aleatoria, el método de intervalo y el número de réplicas; coincidir en el punto no demuestra que el bootstrap sea correcto. El código de la biblioteca es la referencia de la convención del recorte.
+
+```python run runtime=local title="Contraste con rliable"
+from rliable import metrics
+
+example = np.arange(1.0, 9.0).reshape(4, 2)
+print("IQM propio y rliable:", iqm(example), metrics.aggregate_iqm(example))
+assert np.isclose(iqm(example), metrics.aggregate_iqm(example))
+constant_columns = np.tile([0.0, 10.0], (4, 1))
+point, interval = iqm_with_ci(constant_columns, n_boot=1000, seed=7)
+print("Columnas constantes:", point, interval)
+assert np.allclose(interval, [5, 5])
+```
+
+Ejecuta finalmente las dos políticas para las diez semillas de cada entorno. No mezcles los retornos brutos de tareas diferentes para el agregado. El intervalo de cada fila cuantifica variación de episodios inicializados con semillas diferentes para esa política fija, no incertidumbre entre entrenamientos inexistentes. Los retornos se imprimen en orden de semilla de reinicio 0 a 9; la semilla de acciones es 10000 más la de reinicio, como fija el arnés.
+
+```python run runtime=local title="Líneas base reales en cuatro entornos"
+env_ids = ["Hopper-v5", "HalfCheetah-v5", "Walker2d-v5", "Ant-v5"]
+baseline_results = {}
+for env_id in env_ids:
+    baseline_results[env_id] = {}
+    for name, policy in [("cero", zero_policy), ("aleatoria", random_policy)]:
+        env = gym.make(env_id)
+        try:
+            episodes = [run_episode(env, policy, seed) for seed in range(10)]
+        finally:
+            env.close()
+        scores = np.array([episode["return"] for episode in episodes])[:, None]
+        point, interval = iqm_with_ci(scores)
+        baseline_results[env_id][name] = episodes
+        print(env_id, name, "IQM", round(point, 3), "IC95", np.round(interval, 3).tolist())
+        print("  retornos (semillas 0 a 9):", np.round(scores[:, 0], 3).tolist())
+        print("  pasos:", [e["steps"] for e in episodes],
+              "terminados/truncados:", sum(e["terminated"] for e in episodes),
+              sum(e["truncated"] for e in episodes))
+```
+
+Una ejecución de referencia con Gymnasium 1.4.0 y MuJoCo 3.17.0 produjo los siguientes valores, redondeados a tres decimales. El intervalo percentil usa 10000 réplicas y semilla 20261028. Son resultados de esta instalación, no marcas universales: vuelve a ejecutar la celda y guarda todas las puntuaciones y versiones si cambias plataforma o configuración.
+
+| Entorno | Política | IQM | IC bootstrap del 95 % |
+|---|---|---:|---:|
+| Hopper-v5 | cero | 140.815 | [123.803, 170.618] |
+| Hopper-v5 | aleatoria | 15.205 | [9.475, 23.125] |
+| HalfCheetah-v5 | cero | -0.011 | [-0.747, 0.496] |
+| HalfCheetah-v5 | aleatoria | -276.823 | [-327.661, -209.854] |
+| Walker2d-v5 | cero | 90.438 | [85.650, 101.309] |
+| Walker2d-v5 | aleatoria | 2.069 | [-1.910, 7.678] |
+| Ant-v5 | cero | 994.365 | [991.841, 997.000] |
+| Ant-v5 | aleatoria | -22.383 | [-56.244, -4.088] |
+
+El retorno alto de Ant con acción nula ilustra por qué hay que descomponer la recompensa: un término de salud acumulado durante muchos pasos puede contribuir mucho aunque no exista una marcha útil. Esta observación no implica que todas las semillas ni otras versiones se comporten igual. La comparación de cero con aleatoria es un diagnóstico de las recompensas y dinámicas bajo este protocolo; no mide la capacidad de aprendizaje.
+
+El explorador usa la traza de la semilla cero de cada combinación. El arnés conserva en memoria las coordenadas `qpos` y componentes reales de esa semilla: no son números escogidos para producir una figura. Las hojas de imágenes del explorador se generan volviendo a poner cada posición registrada en el modelo y llamando a `mj_forward` antes de renderizar. Los fotogramas son una muestra discreta de la trayectoria, no vídeo continuo. En Hopper y Walker2d se han coloreado los segmentos del cuerpo para distinguirlos, sin cambiar la geometría ni la dinámica. El siguiente fragmento opcional genera una hoja para una combinación; requiere Pillow y un contexto gráfico compatible, y no se ejecuta automáticamente durante la evaluación estadística.
+
+```python
+from PIL import Image
+
+env_id, policy_name = "Hopper-v5", "cero"
+frames = baseline_results[env_id][policy_name][0]["trace"]
+indices = np.linspace(0, len(frames) - 1, 30).round().astype(int)
+env = gym.make(env_id, render_mode="rgb_array", width=200, height=150)
+try:
+    env.reset(seed=0)
+    env.unwrapped.mujoco_renderer.default_cam_config["distance"] = 2.4
+    env.unwrapped.mujoco_renderer.default_cam_config["azimuth"] = 90.0
+    colors = {"torso": [0.92, 0.42, 0.14, 1], "thigh": [0.14, 0.58, 0.78, 1],
+              "leg": [0.92, 0.68, 0.20, 1], "foot": [0.17, 0.42, 0.74, 1]}
+    model = env.unwrapped.model
+    for j in range(model.ngeom):
+        body = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.geom_bodyid[j]))
+        if body in colors:
+            model.geom_matid[j] = -1
+            model.geom_rgba[j] = colors[body]
+    sheet = Image.new("RGB", (1200, 750))
+    for i, index in enumerate(indices):
+        env.unwrapped.data.qpos[:] = frames[index]["qpos"]
+        mujoco.mj_forward(env.unwrapped.model, env.unwrapped.data)
+        sheet.paste(Image.fromarray(env.render()), ((i % 6) * 200, (i // 6) * 150))
+    sheet.save("hopper-cero.jpg", quality=85)
+    print("Pasos representados:", [frames[i]["step"] for i in indices])
+finally:
+    env.close()
+```
+
+Para otro entorno o política cambia ambas claves y usa la configuración de cámara apropiada para ese modelo. Los pasos seleccionados por `linspace` incluyen extremos y pueden repetirse si la trayectoria es más corta que el número de imágenes. El ángulo de una bisagra en el gráfico se extrae por la dirección `jnt_qposadr` del modelo y se expresa en radianes; no es necesariamente la misma coordenada para los cuatro cuerpos. La línea vertical sigue el paso exacto elegido, mientras que la imagen usa el fotograma guardado más cercano. La etiqueta de cada uno permite ver esa diferencia.
+
+La tabla también enseña a leer un intervalo junto a su unidad. Para Hopper, la política nula tiene en esta ejecución un IQM de 140.815 y la aleatoria de 15.205, pero cada política se ha evaluado una vez por semilla inicial. El intervalo describe la dispersión de estos episodios bajo el procedimiento elegido; no informa de la dispersión de un entrenamiento PPO. Las acciones aleatorias se extraen del `action_space` y tienen una semilla separada de la de `reset`. Repetir este experimento con otra distribución de acciones sería medir otra política. Los números de pasos y los indicadores impresos permiten comprobar si una diferencia de retorno coincide con episodios más largos, aunque esa coincidencia no identifica por sí sola la causa física.
+
+El siguiente contraste usa la biblioteca completa para calcular un intervalo en las mismas puntuaciones de Hopper. La estimación puntual debe coincidir. No exigimos idénticos extremos porque los generadores de índices son distintos; ambos deben aplicar remuestreo por tarea y el método percentil. Si falla la importación, la celda comunica el problema y el contraste queda pendiente hasta instalar las dependencias compatibles, en vez de sustituirlo por datos inventados.
+
+```python run runtime=local title="Contrastar el intervalo con rliable"
+for env_id, policies in baseline_results.items():
+    for name, episodes in policies.items():
+        scores = np.array([e["return"] for e in episodes])[:, None]
+        own_point = iqm(scores)
+        reference = metrics.aggregate_iqm(scores)
+        print(env_id, name, "IQM propio/rliable:", round(own_point, 3), round(reference, 3))
+        assert np.isclose(own_point, reference)
+try:
+    from rliable import library as rly
+except Exception as exc:
+    rly = None
+    print("Contraste de intervalo no disponible:", type(exc).__name__, str(exc))
+if rly is not None:
+    hopper = np.array([e["return"] for e in baseline_results["Hopper-v5"]["cero"]])[:, None]
+    own, own_ci = iqm_with_ci(hopper, n_boot=10000)
+    estimates, intervals = rly.get_interval_estimates(
+        {"cero": hopper}, metrics.aggregate_iqm, reps=10000,
+        random_state=np.random.RandomState(20261028))
+    print("Propio:", own, own_ci)
+    print("rliable:", estimates["cero"], intervals["cero"])
+    assert np.isclose(own, estimates["cero"])
+```
+
+La comprobación independiente de las ocho filas con un entorno compatible produjo los mismos ocho IQM con ambas implementaciones e intervalos próximos. Esa proximidad es una comprobación empírica, no una demostración de cobertura. Para comparar dos intervalos de manera exacta habría que fijar también el mismo conjunto de índices y la misma convención de cuantiles; ejecutar semillas distintas solo permite estudiar la variación de Monte Carlo.
+
+Al integrar un actor aprendido evita otro error de unidad: si una red emite valores normalizados, aplica el mapeo a los límites reales de acción exactamente como durante el entrenamiento. Evaluar directamente la salida sin el mapeo puede cambiar el control. De igual modo, si el entrenamiento envolvió las observaciones con una normalización, aplicar el actor a observaciones crudas no evalúa la política entrenada. Guarda la configuración de wrappers con cada modelo y comprueba con una observación fija que el arnés y el código de entrenamiento producen la misma acción determinista.
+
+Para registrar una comparación real, guarda por cada entrenamiento: identificador de versión del código, configuración del entorno y sus wrappers, semilla, pasos efectivos, ajustes de optimización, estado del normalizador y punto de control. Por cada episodio de evaluación conserva semilla, retorno bruto, longitud, banderas y versión de la política. El informe debe incluir todas las ejecuciones, incluso las interrumpidas o fallidas, con una regla de tratamiento definida antes de ver resultados. Una tabla solo de éxitos puede ser precisa para las ejecuciones elegidas y engañosa sobre el procedimiento completo.
+
+Para un perfil de rendimiento calcula la fracción de ejecuciones por encima de cada umbral y dibújala frente al umbral. La celda siguiente conserva las diez mediciones de Hopper en la ejecución actual y comprueba que esa fracción no aumenta al subir el umbral. En estudios multitarea normaliza primero con referencias fijadas y muestra, además, cada tarea por separado.
+
+```python run runtime=local title="Perfil de rendimiento"
+scores = np.array([e["return"] for e in baseline_results["Hopper-v5"]["cero"]])
+thresholds = np.linspace(scores.min(), scores.max(), 6)
+profile = np.array([(scores > t).mean() for t in thresholds])
+print("Umbrales:", np.round(thresholds, 3))
+print("Fracciones superiores:", profile)
+assert np.all(np.diff(profile) <= 0)
+```
+
+## Ejercicios
+
+<Quiz id="fin-y-corte" title="El último paso de Hopper" difficulty={2} question="En una tarea continua se ha observado la transición final. ¿Qué máscara del valor posterior y qué decisión de reinicio corresponden a una caída terminal y a un corte externo de tiempo?" options={["Caída: máscara cero y reinicio; corte: máscara uno y reinicio.", "Caída y corte: máscara cero y reinicio.", "Caída: máscara uno; corte: máscara cero; ambos reinician.", "Caída: máscara cero y reinicio; corte: máscara uno y continuar sin reiniciar."]} answer={0} optionNotes={["Correcto: ambos cierran la trayectoria, pero solo la caída terminal elimina el valor posterior.", "El corte externo no borra el futuro del MDP subyacente.", "Las máscaras están invertidas: la caída es el final real.", "Tras truncar hay que reiniciar el entorno, aunque se use el valor de la observación final."]} explanation="La máscara de aprendizaje y la decisión de reinicio responden a preguntas diferentes." />
+
+<NumericExercise id="iqm-ocho" title="Recortar las colas" difficulty={2} question="Las puntuaciones de ocho ejecuciones son 0, 2, 4, 8, 9, 10, 15 y 21. Calcula el IQM con la convención de rliable." answer={7.75} rtol={0.0001} hints={["Ordena, retira dos observaciones por cada extremo y promedia las que quedan."]} solution="Quedan 4, 8, 9 y 10; su media es 7.75. Los extremos afectan a la media ordinaria, pero quedan fuera del centro recortado." />
+
+<Quiz id="tres-semillas" title="Tres ejecuciones" difficulty={2} question="Un informe compara las medias de tres entrenamientos por método y concluye que el de media mayor es superior en general. ¿Cuál es la crítica más precisa?" options={["Tres semillas hacen imposible calcular una media.", "Una media pequeña prueba que todas las ejecuciones fallan.", "La diferencia puede depender mucho de ejecuciones individuales; faltan distribución, incertidumbre y condiciones comparables.", "Basta con repetir muchos episodios de la mejor de las tres políticas."]} answer={2} optionNotes={["La media existe, pero puede estimar mal una distribución variable.", "La media no determina cada observación.", "Correcto: hacen falta unidades independientes, presupuestos comparables y una incertidumbre apropiada.", "Esos episodios reducen ruido de evaluación de una política, no miden la variación entre entrenamientos."]} explanation="La incertidumbre entre entrenamientos no se arregla ocultando las ejecuciones malas ni sustituyendo semillas por episodios." />
+
+<CodeExercise id="iqm-bootstrap" title="Remuestrear tareas de tamaños distintos" difficulty={3} prompt="Implementa `iqm_with_ci(scores, n_boot, seed=0)` para una lista de vectores de puntuaciones, uno por tarea, que pueden tener longitudes distintas. Primero calcula la media de los IQM de cada tarea, asignándoles el mismo peso aunque sus números de ejecuciones difieran. Para cada réplica remuestrea con reemplazo dentro de cada tarea, conservando su tamaño, y recalcula esa media. Devuelve `(estimación, intervalo)` con los percentiles 2.5 y 97.5. Usa el recorte entero de rliable dentro de cada tarea y rechaza tareas vacías, valores no finitos y `n_boot < 1`." starter={`import numpy as np
+
+def iqm_with_ci(scores, n_boot, seed=0):
+    pass`} tests={`import numpy as np
+
+def test_punto_y_forma():
+    x = [[0, 2, 4, 8], [10, 10, 10, 10, 10, 10, 10, 10]]
+    point, ci = iqm_with_ci(x, 200, seed=5)
+    assert np.isclose(point, 6.5)
+    assert len(ci) == 2 and ci[0] <= ci[1]
+
+def test_estratos_y_reproducibilidad():
+    # Cada columna constante debe conservar exactamente su valor en todas las réplicas.
+    x = [[0.0] * 4, [10.0] * 8]
+    a, ci = iqm_with_ci(x, 80, seed=7)
+    assert np.isclose(a, 5.0) and np.allclose(ci, [5.0, 5.0])
+    assert np.allclose(iqm_with_ci(x, 80, seed=7)[1], ci)
+
+def test_invalidos():
+    for x, n in [([], 5), ([[]], 5), ([[np.nan]], 5), ([[1, 2]], 0)]:
+        try:
+            iqm_with_ci(x, n)
+        except ValueError:
+            continue
+        raise AssertionError("se esperaba ValueError")
+`} solution={`import numpy as np
+
+def iqm_with_ci(scores, n_boot, seed=0):
+    tasks = [np.asarray(task, dtype=float) for task in scores]
+    if not tasks or n_boot < 1 or any(t.ndim != 1 or not t.size or not np.isfinite(t).all() for t in tasks):
+        raise ValueError("tareas o número de réplicas inválidos")
+    def iqm(a):
+        values = np.sort(a, axis=None)
+        k = len(values) // 4
+        return values[k:len(values)-k].mean() if k else values.mean()
+    rng = np.random.default_rng(seed)
+    reps = np.empty(n_boot)
+    for b in range(n_boot):
+        reps[b] = np.mean([iqm(t[rng.integers(0, len(t), len(t))]) for t in tasks])
+    return np.mean([iqm(t) for t in tasks]), np.percentile(reps, [2.5, 97.5])
+`} />
+
+<KeyIdea>
+
+Una comparación de RL empieza definiendo qué se mide y qué es independiente. Reiniciar tras una caída o un límite no implica cortar siempre el bootstrap del valor. Separar entrenamiento y evaluación, registrar versiones y semillas, conservar resultados por tarea y mostrar incertidumbre convierte una cifra aislada en evidencia que se puede examinar.
+
+</KeyIdea>

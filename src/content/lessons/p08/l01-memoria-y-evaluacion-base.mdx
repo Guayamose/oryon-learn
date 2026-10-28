@@ -1,0 +1,653 @@
+---
+lesson: p08-l01
+status: completa
+---
+
+import MemoryPlanner from '@/widgets/p08/l01/MemoryPlanner';
+
+## Una adaptación comienza antes del entrenamiento
+
+Una GPU puede cargar un modelo y aun así quedarse sin memoria en el primer paso de entrenamiento. Cargar pesos solo compra una parte del presupuesto: para actualizar parámetros hacen falta gradientes, estados del optimizador y activaciones del pase hacia atrás. La capacidad nominal tampoco es la memoria libre de un proceso en una GPU compartida. Un plan útil declara qué reserva, qué mide y qué queda fuera.
+
+La segunda decisión precede también al ajuste: ¿cómo reconocer que el modelo mejoró en el dominio sin perder capacidades generales? Antes de tocar los pesos fija ejemplos, tareas, plantillas, métricas y semillas. Una evaluación creada después de ver las generaciones puede recompensar accidentalmente las respuestas que ya dio el modelo.
+
+<Figure title="De qué depende el presupuesto" interactive caption="El desglose usa un modelo de cálculo explícito, no mediciones. Cambia arquitectura, modalidad, secuencia y microlote; compara el subtotal con la referencia de 8 GiB.">
+  <MemoryPlanner client:visible />
+</Figure>
+
+El selector utiliza las dimensiones publicadas de las variantes [0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/raw/main/config.json), [1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct/raw/main/config.json) y [3B](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/raw/main/config.json). Al cambiar de arquitectura también cambian el número de capas, la anchura y los adaptadores. El indicador compara un subtotal con una referencia ideal de capacidad, no predice si una ejecución concreta arrancará.
+
+## Modelo, licencia y contrato de entrada
+
+Elegimos [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) como candidato para un asistente técnico en español. Su ficha indica licencia Apache-2.0 y aproximadamente 0.49 mil millones de parámetros. La licencia del modelo no sustituye la revisión de licencias de datos, dependencias y aplicaciones. Su [configuración publicada](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/raw/main/config.json) especifica anchura 896, dimensión intermedia 4864, 24 capas, 14 cabezas de consulta y dos cabezas de clave y valor. Es atención agrupada, no tres matrices cuadradas idénticas. Elegimos esta escala para intentar las tres modalidades con el mismo modelo; la variante mayor sirve como comparación de presupuesto.
+
+El identificador por sí solo no congela un modelo: guarda la revisión exacta de los pesos y del tokenizador, las versiones de bibliotecas y la plantilla de conversación. Antes de evaluar, inspecciona `tokenizer.chat_template` y los identificadores especiales. Para este modelo instructivo usaremos el mismo formato de mensajes y el mismo sufijo de generación antes y después del ajuste. Una plantilla distinta cambia la secuencia de tokens y puede cambiar la puntuación sin que los pesos hayan cambiado.
+
+### Preparar el entorno y la copia local
+
+Las pruebas descritas usaron Python 3.13 en Windows, PyTorch con CUDA, Transformers, PEFT, bitsandbytes y lm-eval. Crea un entorno independiente: no instales estas dependencias sobre el entorno compartido del proyecto. El siguiente ejemplo fija las versiones probadas; la instalación CUDA debe corresponder al sistema y a su controlador. Descarga el snapshot identificado por revisión en un directorio local. Consulta también las instrucciones oficiales de [PyTorch](https://pytorch.org/get-started/locally/) y [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) si cambias de plataforma.
+
+```powershell
+New-Item -ItemType Directory -Force .reports/codex/p08-l01/cache, .reports/codex/p08-l01/tmp | Out-Null
+$env:HF_HOME = (Resolve-Path .reports/codex/p08-l01/cache).Path
+$env:PIP_CACHE_DIR = $env:HF_HOME
+$env:TEMP = (Resolve-Path .reports/codex/p08-l01/tmp).Path
+$env:TMP = $env:TEMP
+py -3.13 -m venv .reports/codex/p08-l01/entorno
+$py = (Resolve-Path .reports/codex/p08-l01/entorno/Scripts/python.exe).Path
+& $py -m pip install --index-url https://download.pytorch.org/whl/cu128 "torch==2.11.0+cu128"
+& $py -m pip install "transformers==5.20.2" "peft==0.21.2" "accelerate==1.15.0" "huggingface-hub==2.3.0" "bitsandbytes==0.50.2" "lm-eval==0.4.13" "datasets==5.1.0"
+& $py -c "from huggingface_hub import snapshot_download; snapshot_download('Qwen/Qwen2.5-0.5B-Instruct', revision='7ae557604adf67be50417f59c2c2f167def9a775', local_dir='.reports/codex/p08-l01/qwen05')"
+$env:P08_MODEL_PATH = (Resolve-Path .reports/codex/p08-l01/qwen05).Path
+$env:P08_PYTHON = $py
+$env:P08_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
+```
+
+El ejecutor local puede iniciar con otro directorio de trabajo: por eso las rutas exportadas son absolutas y las variables deben definirse **antes** de arrancarlo. Define `P08_RUN_MODE` como `full`, `lora` o `qlora` para la celda de memoria; usa `P08_RUN_HARNESS=1` o `P08_RUN_EVAL=1` para las evaluaciones. Ejecuta cada prueba por separado para no mantener varias copias del modelo en GPU. Las dependencias transitivas no están fijadas por completo: guarda también `pip freeze`. Una revisión declarada es una etiqueta; verifica también las huellas que imprimen las celdas. La caché puede configurarse con `HF_HOME` y, si ejecutas sin red, comprueba las revisiones que realmente se recuperaron.
+
+La siguiente comprobación consulta el intérprete seleccionado sin cargar el modelo ni ocupar la GPU. Si una dependencia falta, informa su ausencia para que puedas completar la instalación antes de medir.
+
+```python run runtime=local title="Comprobar el entorno aislado"
+import os, subprocess
+interpreter = os.environ.get("P08_PYTHON")
+if not interpreter:
+    print("Pendiente: define P08_PYTHON con la ruta del intérprete aislado.")
+else:
+    program = '''
+import importlib.metadata as metadata, json, sys
+names = ("torch", "transformers", "peft", "accelerate", "huggingface-hub",
+         "bitsandbytes", "lm-eval", "datasets")
+versions = {}
+for name in names:
+    try:
+        versions[name] = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        versions[name] = "no instalado"
+print(json.dumps({"python": sys.version.split()[0], "paquetes": versions}, ensure_ascii=False))
+'''
+    result = subprocess.run([interpreter, "-c", program], capture_output=True,
+                            text=True, encoding="utf-8", check=True)
+    print(result.stdout)
+```
+
+Por ejemplo, en la misma terminal de PowerShell puedes seleccionar `$env:P08_RUN_MODE = "full"` y `$env:P08_CALIBRATE = "1"` antes de lanzar `npm run lab`. Para la modalidad siguiente reinicia el ejecutor con las variables deseadas y conserva el archivo anterior. No actives simultáneamente las tres variables de medición y evaluación si el recurso compartido no admite las cargas sucesivas o hay otras personas usándolo.
+
+El dominio elegido es **contabilidad de memoria de entrenamiento**: preguntas cortas en español con respuestas numéricas verificables. Es acotado y permite comprobar unidades, no evalúa toda la ingeniería de modelos. El conjunto reservado se genera abajo mediante una regla fija. Aún no existe aquí un corpus de ajuste; cuando se construya, habrá que separar sus documentos, ejemplos y plantillas del conjunto reservado antes de entrenar. Un conjunto artificial muy corto es una prueba inicial, no una estimación fiable de calidad profesional.
+
+## Separar reservas persistentes y activaciones
+
+<Definition title="Plan de memoria">
+
+Un <Concept id="p08.finetuning-memory-plan">plan de memoria del ajuste</Concept> suma, bajo una implementación y precisión declaradas, pesos, gradientes, estados del optimizador, activaciones necesarias para derivar y memoria temporal. Hay que contabilizar cada almacenamiento una sola vez y distinguir su tamaño lógico de la memoria reservada por el asignador o por CUDA.
+
+</Definition>
+
+En un ajuste completo hipotético con pesos y gradientes bf16, una copia maestra fp32 y dos momentos fp32 de AdamW ocupan por parámetro
+
+$$
+2 + 2 + 4 + 4 + 4 = 16\ \text{bytes}.
+$$
+
+Eso no incluye activaciones, temporales ni contexto CUDA. Es una convención concreta: en AMP de PyTorch con parámetros fp32, esos parámetros pueden ser ya la copia maestra y no debe contarse una segunda; las precisiones de los estados dependen del optimizador real. Repartir estados entre dispositivos o descargarlos a CPU también cambia la memoria de GPU. La cuenta no demuestra una imposibilidad bajo cualquier estrategia imaginable.
+
+Con la convención anterior, un modelo hipotético de 1.5 mil millones supera la capacidad de la tarjeta solo con las reservas por parámetro. El ejercicio te pide calcular esa cuenta; el candidato elegido es más pequeño. La <Ref to="m21.training-memory-anatomy">anatomía de memoria de entrenamiento</Ref> ayuda a no mezclar el tamaño de un archivo de pesos con el pico de un paso.
+
+Para <Ref to="m20.peft-methods">LoRA</Ref>, una matriz congelada de forma `d_out × d_in` recibe una actualización factorizada de rango `r`. Los nuevos parámetros son `r(d_in+d_out)`. Se guardan pesos base congelados, adaptadores, gradientes de adaptadores y estados del optimizador de esos parámetros; las activaciones siguen siendo necesarias para calcular sus gradientes. El trabajo de [Hu y colaboradores](https://arxiv.org/abs/2106.09685) fundamenta esa factorización, no garantiza una mejora para todo dominio o selección de capas.
+
+En QLoRA la base se almacena cuantizada y se retropropaga a los adaptadores. [Dettmers y colaboradores](https://arxiv.org/abs/2305.14314) describen NF4 y doble cuantización, entre otras técnicas. Cuatro bits por peso son una cuenta ideal para la parte cuantizada: escalas, capas no cuantizadas, descompresión, activaciones y estados de los adaptadores requieren memoria adicional. En particular, no dividas el pico completo entre cuatro.
+
+### El modelo didáctico del interactivo
+
+Para que la figura sea reproducible, fija sus supuestos. La base congelada cuesta dos bytes por parámetro en LoRA. Para QLoRA se calcula un caso ideal en el que todos los parámetros son NF4 y las escalas siguen el análisis de doble cuantización del [artículo QLoRA](https://arxiv.org/html/2305.14314): cuatro bits por parámetro más `8/64 + 32/(64*256)` bits de escalas, divididos entre ocho para pasar a bytes. En implementaciones reales embeddings, normalizaciones u otras capas pueden permanecer en mayor precisión. El ajuste completo usa los 16 bytes anteriores. Los adaptadores usan dos bytes de peso, dos de gradiente y ocho de momentos por parámetro, sin copia maestra; cambia esa cuenta si tu optimizador mantiene una.
+
+Las activaciones son una **cuenta parcial**, no una medida: supone que se guarda un único tensor bf16 de forma `B × T × d` por bloque, por un total de `2 × B × T × L × d` bytes. La opción de recomputación supone guardar solo un tensor de esa forma; es un esquema extremo ilustrativo, no una promesa de la biblioteca. Hay otras activaciones y estados incluso con recomputación. No incluye explícitamente logits de vocabulario, buffers, padding, temporales del kernel ni una matriz de atención cuadrática; con atención materializada la dependencia de `T` puede cambiar. Recomputa para ahorrar memoria a costa de operaciones, pero la reducción real depende de la implementación.
+
+Los bloques visuales comparten una escala y los valores se expresan en GiB, donde un GiB son `2**30` bytes. El límite de referencia es capacidad hipotética, no memoria libre. El siguiente cálculo reproduce la cuenta para cualquier entrada válida:
+
+```python run title="Reproducir el modelo de memoria"
+GIB = 2**30
+models = {
+    "0.5B": (896,128,4864,24,151936),
+    "1.5B": (1536,256,8960,28,151936),
+    "3B": (2048,256,11008,36,151936),
+}
+def plan_memory(size, rank, batch, tokens, mode, checkpoint=False):
+    if size not in models or rank <= 0 or batch <= 0 or tokens <= 0:
+        raise ValueError("Los tamaños deben ser positivos")
+    if mode not in ("full", "lora", "qlora"):
+        raise ValueError("Modalidad desconocida")
+    d, kv, ff, layers, vocab = models[size]
+    n = vocab*d + layers*(2*d*d+2*d*kv+3*d*ff+3*d+2*kv)+d
+    adapters = layers*rank*(2*(2*d)+2*(d+kv)+3*(d+ff))
+    quant_bytes = .5 + (8/64+32/(64*256))/8
+    frozen = 0 if mode == "full" else n*(2 if mode == "lora" else quant_bytes)
+    trained = n*16 if mode == "full" else adapters*12
+    activation = 2*batch*tokens*d*(1 if checkpoint else layers)
+    return {"base":frozen, "entrenables":trained, "activaciones":activation,
+            "adaptadores":adapters, "parametros":n, "total":frozen+trained+activation}
+
+for size in models:
+    for mode in ("full", "lora", "qlora"):
+        row = plan_memory(size,16,1,1024,mode)
+        print(size, mode, {k:round(v/GIB,4) for k,v in row.items()
+                           if k not in ("adaptadores", "parametros")},
+              "parametros:",row["parametros"],"adaptadores:",row["adaptadores"])
+print("controles: rango 4 a 64 paso 4; secuencia 256 a 4096 paso 256; "
+      "microlote 1 a 4 paso 1; referencia 8 GiB")
+```
+
+La tabla no debe calibrarse con una única medición y darse por válida para todos los tamaños. El objetivo experimental es comparar un plan fijado antes del paso con el pico de esa configuración concreta. El requisito del proyecto es un error relativo inferior al 15 % para cada modalidad: si no se consigue, conserva predicción, medición, diferencia y causa investigada. La figura anterior no es esa validación y no se presenta como si lo fuera.
+
+## Qué significa medir el pico
+
+`torch.cuda.max_memory_allocated` informa del pico de memoria de tensores asignada por el proceso desde el último reinicio de estadísticas. `memory_reserved` refleja bloques gestionados por el asignador; `nvidia-smi` puede incluir contexto, otras bibliotecas y otros procesos. Ninguna de estas cantidades es intercambiable. [PyTorch documenta estas métricas](https://pytorch.org/docs/stable/notes/cuda.html#cuda-memory-management).
+
+Para una comparación útil, arranca cada modalidad en un proceso nuevo, registra versiones, modelo y revisión, precisión, microlote, longitud y opción de recomputación. Sincroniza CUDA antes de leer, reinicia estadísticas antes del tramo medido y registra el pico durante carga, pase adelante, atrás y **primer paso del optimizador**. Adam puede crear sus momentos al primer `step`: medir solo la carga o el forward subestima el entrenamiento. Documenta si el pico incluye el modelo ya cargado y si se hace calentamiento previo.
+
+Un error de memoria no es un dato numérico de pico: indica que esa ejecución no alcanzó el paso. En una GPU compartida registra también memoria libre y ocupación ajena; si falla por otros procesos, espera y repite sin cambiar la configuración. Si el subtotal persistente elegido excede por sí solo la capacidad física, el fallo es coherente con la cuenta, pero sigue sin ser un pico medido. Libera objetos y caché CUDA al terminar cada proceso.
+
+El laboratorio de GPU requiere los pesos seleccionados, PyTorch con CUDA, Transformers y PEFT; QLoRA necesita además una versión compatible de bitsandbytes. La [instalación oficial de bitsandbytes](https://huggingface.co/docs/bitsandbytes/main/en/installation) detalla plataformas y requisitos. Las tres modalidades deben medirse con el mismo modelo y la misma configuración para compararlas; el umbral del proyecto no está validado solo por la cuenta. No uses las barras como resultados experimentales.
+
+La prueba mide un paso con tokens aleatorios, no calidad ni rendimiento de entrenamiento. Para comparar con el plan hay que adaptar el plan a los dtypes y estados que realmente produjo `optimizer.state`, no asumir la copia maestra del ejemplo si el optimizador no la usa. Guarda también el error si falta una dependencia o si se agota memoria. Una sola secuencia y un solo paso no caracterizan todas las longitudes ni el entrenamiento completo.
+
+La siguiente celda ejecuta la prueba de forma aislada cuando `P08_RUN_MODE` y `P08_MODEL_PATH` están definidos antes de iniciar el ejecutor. Para QLoRA, `P08_PYTHON` puede seleccionar un intérprete aislado con bitsandbytes; si no se define se usa el intérprete actual. Sin las variables de ejecución, la celda declara el resultado pendiente. El proceso termina y libera sus tensores al acabar; registra el estado y revisiones para repetir la comparación. La salida incluye el subtotal del interactivo y su error frente al pico, pero esa comparación conserva la hipótesis de copia maestra y momentos fp32 del plan: en ajuste completo el AdamW de la prueba puede usar otros dtypes. El error incluye por tanto una diferencia de convenio, además de activaciones y temporales omitidos.
+
+Con `P08_CALIBRATE=1`, la celda ejecuta además un pronóstico empírico: mide por separado las longitudes 128 y 512, interpola linealmente entre sus picos y contrasta esa predicción con una tercera ejecución de longitud 384. Cada ejecución incluye la carga y el primer paso AdamW. Las longitudes se eligieron después de ensayar previamente otra configuración, por lo que este análisis es exploratorio; la tercera medición no se usa para calcular la recta. No transportes el resultado a otro lote, modelo, versión o rango de secuencias sin validarlo. Un salto de kernel, una reserva temporal o un pico durante carga puede romper la aproximación lineal.
+
+```python run runtime=local title="Medición reproducible por modalidad"
+import json, os, sys, subprocess, time
+from pathlib import Path
+
+mode = os.environ.get("P08_RUN_MODE")
+model_path = os.environ.get("P08_MODEL_PATH")
+if not mode or not model_path:
+    print("Pendiente: define P08_RUN_MODE y P08_MODEL_PATH para medir.")
+else:
+    if mode not in ("full", "lora", "qlora"):
+        raise ValueError("Modalidad desconocida")
+    program = r'''
+import gc, hashlib, importlib.metadata, json, os, torch
+from pathlib import Path
+from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
+mode, path = os.environ["P08_RUN_MODE"], os.environ["P08_MODEL_PATH"]
+if not torch.cuda.is_available():
+    raise RuntimeError("La medición necesita CUDA")
+model = optimizer = tokens = loss = None
+try:
+    torch.cuda.empty_cache()
+    torch.cuda.synchronize()
+    free, capacity = torch.cuda.mem_get_info()
+    torch.cuda.reset_peak_memory_stats()
+    torch.manual_seed(42)
+    options = {"local_files_only":True, "dtype":torch.bfloat16}
+    if mode == "qlora":
+        options["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+        options["device_map"] = {"":0}
+    model = AutoModelForCausalLM.from_pretrained(path, **options)
+    cfg = model.config
+    sizes = {(896,4864,24,14,2):(896,128,4864,24),
+             (1536,8960,28,12,2):(1536,256,8960,28),
+             (2048,11008,36,16,2):(2048,256,11008,36)}
+    signature = (cfg.hidden_size, cfg.intermediate_size, cfg.num_hidden_layers,
+                 cfg.num_attention_heads, cfg.num_key_value_heads)
+    if signature not in sizes or cfg.vocab_size != 151936 or not cfg.tie_word_embeddings:
+        raise ValueError("Esta comparación requiere una arquitectura Qwen2.5 del plan")
+    if mode != "qlora":
+        model = model.to("cuda")
+    if mode != "full":
+        if mode == "qlora":
+            model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=False)
+        config = LoraConfig(r=16, lora_alpha=32, task_type="CAUSAL_LM",
+                            target_modules=["q_proj","k_proj","v_proj","o_proj",
+                                            "gate_proj","up_proj","down_proj"])
+        model = get_peft_model(model, config)
+    model.config.use_cache = False
+    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=1e-4)
+    length = int(os.environ["P08_TOKENS"])
+    tokens = torch.randint(0, model.config.vocab_size, (1,length), device="cuda")
+    loss = model(input_ids=tokens, labels=tokens).loss
+    loss.backward()
+    optimizer.step()
+    torch.cuda.synchronize()
+    state_bytes = {}
+    for state in optimizer.state.values():
+        for value in state.values():
+            if torch.is_tensor(value):
+                name = str(value.dtype)
+                state_bytes[name] = state_bytes.get(name,0) + value.numel()*value.element_size()
+    versions = {name:importlib.metadata.version(name) for name in ("torch","transformers","peft")}
+    if mode == "qlora":
+        versions["bitsandbytes"] = importlib.metadata.version("bitsandbytes")
+    # El subtotal se fijó antes del paso y no incorpora todos los buffers.
+    d, kv, ff, layers = sizes[signature]
+    vocab, rank = cfg.vocab_size, 16
+    n = vocab*d + layers*(2*d*d+2*d*kv+3*d*ff+3*d+2*kv)+d
+    adapters = layers*rank*(2*(2*d)+2*(d+kv)+3*(d+ff))
+    quant_bytes = .5+(8/64+32/(64*256))/8
+    frozen = 0 if mode == "full" else n*(2 if mode == "lora" else quant_bytes)
+    trained = n*16 if mode == "full" else adapters*12
+    predicted = frozen + trained + 2*1*length*d*layers
+    measured = torch.cuda.max_memory_allocated()
+    identities = {}
+    for file in sorted(Path(path).glob("*.safetensors")):
+        digest = hashlib.sha256()
+        with file.open("rb") as f:
+            for chunk in iter(lambda: f.read(8*1024*1024), b""):
+                digest.update(chunk)
+        identities[file.name] = digest.hexdigest()
+    if not identities:
+        raise ValueError("Faltan archivos safetensors de la copia local")
+    print(json.dumps({"modo":mode,"revision_declarada":os.environ.get("P08_REVISION","no declarada"),
+                      "pesos_sha256":identities,"configuracion":signature,
+                      "versiones":versions,"libre_inicial":free,
+                      "capacidad":capacity,"asignado_pico":measured,
+                      "reservado_pico":torch.cuda.max_memory_reserved(),"estados_adam":state_bytes,
+                      "entrenables":sum(p.numel() for p in model.parameters() if p.requires_grad),
+                      "subtotal_previsto":predicted,
+                      "error_relativo_subtotal":abs(predicted-measured)/measured,
+                      "batch":1,"tokens":length,"checkpointing":False},ensure_ascii=False))
+finally:
+    del optimizer, model, tokens, loss
+    gc.collect()
+    torch.cuda.empty_cache()
+'''
+    interpreter = os.environ.get("P08_PYTHON", sys.executable)
+    lengths = [128,512,384] if os.environ.get("P08_CALIBRATE") == "1" else [256]
+    records = []
+    predicted = None
+    for length in lengths:
+        if len(records) == 2:
+            low, high = records
+            if (low["pesos_sha256"] != high["pesos_sha256"] or
+                low["configuracion"] != high["configuracion"] or
+                low["versiones"] != high["versiones"]):
+                raise ValueError("La identidad o el entorno cambió en la calibración")
+            predicted = low["asignado_pico"] + (length-low["tokens"])*(
+                high["asignado_pico"]-low["asignado_pico"])/(high["tokens"]-low["tokens"])
+            print("predicción anterior a la validación:",predicted)
+        env = dict(os.environ,PYTHONUTF8="1",P08_TOKENS=str(length))
+        for attempt in range(2):
+            result = subprocess.run([interpreter,"-c",program], env=env,
+                                    capture_output=True,text=True,encoding="utf-8",timeout=600)
+            if result.returncode == 0:
+                break
+            if attempt == 0 and "out of memory" in result.stderr.lower():
+                print("CUDA sin memoria: se espera antes de repetir la misma configuración.")
+                time.sleep(60)
+                continue
+            raise RuntimeError("Medición no terminada; conserva el diagnóstico:\n"+result.stderr)
+        record = json.loads(result.stdout.strip().splitlines()[-1])
+        records.append(record)
+        print(json.dumps(record,ensure_ascii=False))
+    forecast = None
+    if len(records) == 3:
+        low, high, heldout = records
+        if any(r["pesos_sha256"] != low["pesos_sha256"] or
+               r["configuracion"] != low["configuracion"] or
+               r["versiones"] != low["versiones"] for r in records):
+            raise ValueError("La identidad o el entorno cambió entre mediciones")
+        measured = heldout["asignado_pico"]
+        forecast = {"metodo":"interpolacion de picos 128 y 512",
+                    "longitud_validacion":heldout["tokens"], "prediccion":predicted,
+                    "medicion":measured, "error_relativo":abs(predicted-measured)/measured}
+        print("validación independiente:",json.dumps(forecast,ensure_ascii=False))
+        print("modo | T | predicción GiB | pico GiB | error relativo")
+        print(mode,"|",heldout["tokens"],"|",round(predicted/2**30,4),"|",
+              round(measured/2**30,4),"|",round(forecast["error_relativo"],4))
+    root = next(p for p in (Path.cwd(), *Path.cwd().parents)
+                if (p/"src/content/modules/p08-ajuste-lora-dpo.json").is_file())
+    folder = root/".reports/codex/p08-l01"
+    folder.mkdir(parents=True,exist_ok=True)
+    destination = folder/f"memoria-{mode}-{time.time_ns()}.json"
+    with destination.open("x",encoding="utf-8") as f:
+        json.dump({"mediciones":records,"validacion":forecast},f,ensure_ascii=False,indent=2)
+    print("mediciones y predicción:",destination)
+```
+
+Para reunir las tres filas, proporciona en `P08_MEMORY_TABLE` una lista JSON con las rutas absolutas de los archivos recién generados, una por modalidad, antes de iniciar el ejecutor. La celda rechaza mezclas de modelos, lotes o longitudes. No selecciona automáticamente archivos antiguos:
+
+```powershell
+$full = Read-Host "Ruta absoluta del JSON de full"
+$lora = Read-Host "Ruta absoluta del JSON de LoRA"
+$qlora = Read-Host "Ruta absoluta del JSON de QLoRA"
+$env:P08_MEMORY_TABLE = ConvertTo-Json -Compress -InputObject @($full,$lora,$qlora)
+```
+
+```python run runtime=local title="Tabla de las tres modalidades"
+import json, os
+from pathlib import Path
+
+raw_paths = os.environ.get("P08_MEMORY_TABLE")
+if not raw_paths:
+    print("Tabla pendiente: indica en P08_MEMORY_TABLE las tres rutas de calibración.")
+else:
+    paths = json.loads(raw_paths)
+    if not isinstance(paths,list) or len(paths) != 3:
+        raise ValueError("Se requieren tres rutas de calibración")
+    runs = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
+    rows = {}
+    for run in runs:
+        records, validation = run["mediciones"], run["validacion"]
+        if len(records) != 3 or validation is None:
+            raise ValueError("Falta la calibración o la medición reservada")
+        if [r["tokens"] for r in records] != [128,512,384]:
+            raise ValueError("Las longitudes de calibración no coinciden")
+        heldout = records[-1]
+        expected = records[0]["asignado_pico"] + (384-128)*(
+            records[1]["asignado_pico"]-records[0]["asignado_pico"])/(512-128)
+        if abs(validation["prediccion"]-expected) > 1e-6:
+            raise ValueError("La predicción no coincide con las medidas de calibración")
+        if abs(validation["error_relativo"]-abs(expected-heldout["asignado_pico"])/
+               heldout["asignado_pico"]) > 1e-12:
+            raise ValueError("El error relativo no coincide")
+        mode = heldout["modo"]
+        if mode not in ("full","lora","qlora") or mode in rows:
+            raise ValueError("Debe haber una única ejecución de cada modalidad")
+        rows[mode] = (heldout,validation)
+    if set(rows) != {"full","lora","qlora"}:
+        raise ValueError("Falta alguna modalidad")
+    reference = rows["full"][0]
+    for record,validation in rows.values():
+        if (record["pesos_sha256"] != reference["pesos_sha256"]
+            or record["configuracion"] != reference["configuracion"]
+            or record["batch"] != reference["batch"]
+            or record["tokens"] != reference["tokens"]
+            or record["checkpointing"] != reference["checkpointing"]
+            or any(record["versiones"].get(k) != reference["versiones"].get(k)
+                   for k in ("torch","transformers","peft"))
+            or validation["medicion"] != record["asignado_pico"]):
+            raise ValueError("Las ejecuciones no comparten las condiciones declaradas")
+    print("modalidad | T | predicción GiB | pico GiB | error relativo")
+    for mode in ("full","lora","qlora"):
+        record,validation = rows[mode]
+        print(mode,"|",record["tokens"],"|",round(validation["prediccion"]/2**30,4),
+              "|",round(validation["medicion"]/2**30,4),
+              "|",round(validation["error_relativo"],4))
+```
+
+Una ejecución exploratoria de esta misma celda para Qwen2.5-0.5B-Instruct, lote 1 y sin recomputación produjo la siguiente tabla para `T=384`. La predicción se calculó con los picos de `T=128` y `T=512`, incluyendo carga y primer paso; la tercera ejecución se reservó para compararla. Los valores son de PyTorch 2.11.0 con CUDA y las versiones indicadas en la preparación; QLoRA usó bitsandbytes 0.50.2. Los archivos de cada ejecución conservan dtypes, huellas y métricas:
+
+| Modalidad | Predicción (GiB) | Pico asignado (GiB) | Error relativo |
+|---|---:|---:|---:|
+| Completo | 4.6588 | 4.6557 | 0.066 % |
+| LoRA | 2.6303 | 2.6099 | 0.781 % |
+| QLoRA | 2.5471 | 2.4971 | 2.003 % |
+
+Los tres errores quedaron por debajo del umbral del proyecto **en esta única configuración reservada**. Esto valida la interpolación local en ese punto, no el subtotal del interactivo ni una garantía para otras longitudes, arquitecturas, kernels o dispositivos. Las longitudes de calibración se eligieron después de una primera exploración; no se trata de una predicción prospectiva registrada antes de toda observación.
+
+## Congelar una evaluación antes de adaptar
+
+Un <Concept id="p08.baseline-eval-harness">arnés de evaluación base</Concept> es una configuración ejecutable y registrada que mide el modelo antes de ajustarlo y que después se aplica con las mismas reglas al modelo adaptado. No es solo una lista de nombres: identifica versiones de datos y modelo, subconjunto, ejemplos, semillas, prompts, decodificación, extracción y métrica.
+
+Para detectar olvido no basta el examen de memoria en español. Incluye tareas generales de razonamiento y comprensión, y una evaluación en español cuando su licencia y protocolo estén verificados. La comparación debe hacerse tarea por tarea y sobre los mismos ejemplos. Una variación pequeña en un subconjunto también puede ser ruido; informa el número de ejemplos y, cuando proceda, intervalos emparejados o semillas. No promedies métricas heterogéneas sin explicar pesos y significado.
+
+La forma de puntuar importa. En elección múltiple, la <Ref to="m20.loglikelihood-multiple-choice">verosimilitud de las opciones</Ref> depende de cómo se concatena cada continuación con el prompt; la <Ref to="m20.length-normalized-scoring">normalización por longitud</Ref> cambia qué pregunta responde la métrica. Para generación, fija extracción y tolerancia antes de inspeccionar respuestas. En el apéndice F de [Tülu 3](https://arxiv.org/html/2411.15124), Qwen2.5-7B-Instruct obtiene en MATH 0.05, 34.23 y 67.17 bajo tres configuraciones de evaluación distintas; estas cambian, entre otros detalles, el formato y los ejemplos. No son resultados de nuestro modelo ni permiten atribuir toda la diferencia a un único factor.
+
+[lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) ofrece tareas y registros de muestras. En un entorno aislado con la versión elegida instalada, consulta primero su ayuda y fija versiones; su interfaz puede cambiar. El siguiente ensayo usa los primeros veinte índices de ARC-Easy y HellaSwag, sin ejemplos de demostración y con revisiones concretas de los conjuntos. Es un diagnóstico pequeño, no una puntuación oficial de los benchmarks completos.
+
+En estas tareas generales se usa el prompt definido por cada tarea, sin plantilla de chat; la evaluación generativa de dominio posterior sí usa la plantilla del tokenizador. Lo relevante es conservar el protocolo de **cada** tarea para comparar el modelo base y el adaptado. Cambiarlo obliga a repetir ambos. Las métricas `acc` y `acc_norm` se presentan por separado, porque la normalización de longitud cambia la regla de decisión. En la versión del arnés usada aquí, `acc_norm` divide la log-verosimilitud por la longitud en caracteres de cada opción, no por tokens.
+
+La celda usa `P08_RUN_HARNESS=1`, `P08_MODEL_PATH` y, si hace falta, `P08_PYTHON` para seleccionar un intérprete con `lm-eval==0.4.13`. Usa el cargador interno de YAML de esa versión, que puede cambiar en otras. Debe poder acceder a las revisiones de los conjuntos o encontrarlas en caché; comprueba que la caché corresponde a las revisiones solicitadas. La salida incluye resultados e identificadores; los registros individuales se conservan en un archivo nuevo bajo informes. Sin las variables, la evaluación queda pendiente.
+
+```python run runtime=local title="Evaluar tareas generales con lm-eval"
+import os, subprocess, sys
+if os.environ.get("P08_RUN_HARNESS") != "1" or not os.environ.get("P08_MODEL_PATH"):
+    print("Pendiente: define P08_RUN_HARNESS=1 y P08_MODEL_PATH.")
+else:
+    program = r'''
+import gc, hashlib, importlib.metadata, json, os, time
+from pathlib import Path
+import lm_eval, torch
+from lm_eval.tasks import TaskManager
+from lm_eval.tasks._yaml_loader import load_yaml
+
+if importlib.metadata.version("lm-eval") != "0.4.13":
+    raise RuntimeError("Instala lm-eval 0.4.13 en el intérprete seleccionado")
+model_dir = Path(os.environ["P08_MODEL_PATH"])
+task_dir = Path(lm_eval.__file__).parent/"tasks"
+specs = [("arc/arc_easy.yaml","210d026faf9955653af8916fad021475a3f00453"),
+         ("hellaswag/hellaswag.yaml","218ec52e09a7e7462a5400043bb9a69a41d06b76")]
+tasks = []
+for yaml_path, revision in specs:
+    config = load_yaml(task_dir/yaml_path, resolve_func=True)
+    config["dataset_kwargs"] = {"revision":revision}
+    tasks.append(config)
+try:
+    result = lm_eval.simple_evaluate(
+        model="hf", model_args={"pretrained":str(model_dir),"dtype":"bfloat16"},
+        tasks=tasks, device="cuda:0", batch_size=1, num_fewshot=0,
+        samples={"arc_easy":list(range(20)), "hellaswag":list(range(20))},
+        bootstrap_iters=0, log_samples=True,
+        random_seed=0, numpy_random_seed=1234, torch_random_seed=1234,
+        fewshot_random_seed=1234, task_manager=TaskManager(include_defaults=False))
+    if result is None:
+        raise RuntimeError("El arnés no devolvió resultados")
+    files = sorted({*model_dir.glob("*.safetensors"),
+                    *[p for p in (model_dir/"config.json",model_dir/"tokenizer.json",
+                                   model_dir/"tokenizer_config.json",model_dir/"vocab.json",
+                                   model_dir/"merges.txt",model_dir/"generation_config.json",
+                                   model_dir/"special_tokens_map.json",model_dir/"added_tokens.json") if p.exists()]})
+    if not any(p.suffix == ".safetensors" for p in files):
+        raise ValueError("Faltan pesos safetensors en la copia local")
+    weights = {}
+    for file in files:
+        digest = hashlib.sha256()
+        with file.open("rb") as f:
+            for chunk in iter(lambda:f.read(8*1024*1024),b""):
+                digest.update(chunk)
+        weights[file.name] = digest.hexdigest()
+    root = next(p for p in (Path.cwd(), *Path.cwd().parents)
+                if (p/"src/content/modules/p08-ajuste-lora-dpo.json").is_file())
+    folder = root/".reports/codex/p08-l01"
+    folder.mkdir(parents=True,exist_ok=True)
+    destination = folder/f"harness-{time.time_ns()}.json"
+    versions = {name:importlib.metadata.version(name)
+                for name in ("lm-eval","transformers","datasets","torch")}
+    identities = {task:[(s["doc_id"],s["doc_hash"],s["prompt_hash"],s["target_hash"]) for s in samples]
+                  for task,samples in result["samples"].items()}
+    identity_hash = hashlib.sha256(json.dumps(
+          identities,sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
+    result["p08_procedencia"] = {"versiones":versions,"archivos_sha256":weights,
+        "revision_declarada":os.environ.get("P08_REVISION","no declarada"),
+        "revisiones_solicitadas":specs,"huella_de_identidades":identity_hash}
+    with destination.open("x",encoding="utf-8") as f:
+        json.dump(result,f,ensure_ascii=False,indent=2,default=str)
+    print("versiones:",versions)
+    print("revision declarada:",os.environ.get("P08_REVISION","no declarada"))
+    print("archivos_sha256:",json.dumps(weights,sort_keys=True))
+    print("revisiones solicitadas de conjuntos:",specs)
+    print("resultados:",json.dumps(result["results"],ensure_ascii=False,default=str))
+    print("indices:",{task:[row[0] for row in rows] for task,rows in identities.items()})
+    print("huella_de_identidades:",identity_hash)
+    print("muestras y configuración completas:",destination)
+finally:
+    gc.collect()
+    torch.cuda.empty_cache()
+'''
+    result = subprocess.run([os.environ.get("P08_PYTHON",sys.executable),"-c",program],
+                            env=dict(os.environ,PYTHONUTF8="1"),capture_output=True,
+                            text=True,encoding="utf-8",timeout=900)
+    if result.returncode:
+        raise RuntimeError("Evaluación general no terminada:\n"+result.stderr)
+    print(result.stdout)
+```
+
+Congela también la revisión exacta del modelo y las huellas de sus archivos de tokenización; el nombre de una tarea y un límite no bastan para asegurar que dos ejecuciones usan los mismos ejemplos. Antes de calcular diferencias, compara las identidades de documento, prompt y respuesta esperada entre la base y el adaptado; la huella de esa lista resume la comprobación y el archivo completo permite investigarla. El arnés del ejemplo requiere instalar sus dependencias en un entorno independiente.
+
+En una ejecución local del candidato base con la revisión `7ae557604adf67be50417f59c2c2f167def9a775` se obtuvieron estas puntuaciones. Las celdas permiten repetirlas y conservar la evidencia por muestra; no deben extrapolarse como puntuaciones del benchmark completo. La fila de dominio usa la extracción estricta y la generación descritas en la sección siguiente.
+
+| Tarea | Ejemplos | acc | acc_norm |
+|---|---:|---:|---:|
+| ARC-Easy | 20 | 0.65 | 0.55 |
+| HellaSwag | 20 | 0.35 | 0.25 |
+| Dominio, entero exacto | 12 | 0 | No aplica |
+
+## Examen propio con respuestas verificables
+
+El siguiente conjunto fija preguntas de aritmética de memoria y respuestas enteras en bytes. Cada caso declara número de elementos y bytes por elemento; la respuesta se calcula, no se introduce a mano. Sirve para comprobar el protocolo de evaluación y permite inspeccionar cada error. No sustituye preguntas abiertas, cobertura de subtemas o una auditoría de contaminación entre datos de preentrenamiento y evaluación.
+
+```python run title="Congelar las preguntas de dominio"
+import hashlib, json
+
+cases = [(125000,2), (240000,4), (375000,8), (640000,2),
+         (825000,4), (1150000,8), (1430000,2), (1760000,4),
+         (2190000,8), (2530000,2), (2870000,4), (3190000,8)]
+domain = [{"id":f"mem-{i:02d}",
+           "prompt":f"Un tensor tiene {n} elementos y cada uno ocupa {b} bytes. "
+                    "¿Cuántos bytes ocupa? Responde solo con un entero.",
+           "answer":n*b} for i,(n,b) in enumerate(cases)]
+serialized = json.dumps(domain,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+print("ejemplos:",len(domain))
+print("huella del conjunto:",hashlib.sha256(serialized.encode("utf-8")).hexdigest())
+print("ids:",[item["id"] for item in domain])
+```
+
+Conserva este objeto y su huella antes de entrenar; una huella identifica el contenido, pero no acredita por sí sola la fecha ni que el conjunto no se usó en ajuste. Excluye los ejemplos y sus variantes cercanas del corpus de entrenamiento; registra los criterios de deduplicación y una revisión manual. Si más adelante corriges una respuesta, conserva la versión anterior y vuelve a evaluar ambos modelos con la versión nueva.
+
+Para comparar modelos, genera sin muestreo y acepta solo un entero que ocupe toda la respuesta después de eliminar espacios. Si se requiere otra convención, fíjala antes y vuelve a procesar ambos modelos. Cuenta cada respuesta no extraíble como incorrecta y conserva tanto la salida bruta como la extracción. Los prompts son pocos y parecidos: el porcentaje no debe presentarse como una prueba amplia de conocimiento técnico.
+
+```python run title="Regla de extracción y puntuación"
+import re
+def extract_integer(text):
+    text = text.strip()
+    return int(text) if re.fullmatch(r"[0-9]+", text) else None
+
+def score_domain(rows, outputs):
+    if len(rows) != len(outputs) or not rows:
+        raise ValueError("Se requiere una salida por pregunta")
+    extracted = [extract_integer(s) for s in outputs]
+    correct = [p == row["answer"] for p,row in zip(extracted,rows)]
+    return {"correctos":sum(correct), "total":len(rows), "extraidos":extracted}
+
+assert extract_integer(" 1200 ") == 1200
+assert extract_integer("1200 bytes") is None
+print("Regla: entero decimal completo, sin unidades; respuestas no extraíbles cuentan como error.")
+```
+
+La celda siguiente ejecuta de verdad el examen de dominio cuando `P08_RUN_EVAL=1` y `P08_MODEL_PATH` apuntan a la copia local del modelo, y deja sin ejecutar el modelo cuando no se han definido. Genera en bf16 con la plantilla de chat del tokenizador y conserva cada respuesta en la salida. La revisión se registra mediante `P08_REVISION`; debe corresponder a la copia local comprobada. Se emplea un proceso independiente para liberar la GPU al acabar.
+
+```python run runtime=local title="Evaluar el modelo base en el dominio"
+import os, subprocess, sys
+if os.environ.get("P08_RUN_EVAL") != "1" or not os.environ.get("P08_MODEL_PATH"):
+    print("Evaluación pendiente: define P08_RUN_EVAL=1 y P08_MODEL_PATH.")
+else:
+    program = r'''
+import gc, hashlib, importlib.metadata, json, os, re, time, torch
+from pathlib import Path
+from transformers import AutoModelForCausalLM, AutoTokenizer
+cases = [(125000,2),(240000,4),(375000,8),(640000,2),
+         (825000,4),(1150000,8),(1430000,2),(1760000,4),
+         (2190000,8),(2530000,2),(2870000,4),(3190000,8)]
+rows = [{"id":f"mem-{i:02d}",
+         "prompt":f"Un tensor tiene {n} elementos y cada uno ocupa {b} bytes. "
+                  "¿Cuántos bytes ocupa? Responde solo con un entero.",
+         "answer":n*b} for i,(n,b) in enumerate(cases)]
+raw = json.dumps(rows,ensure_ascii=False,sort_keys=True,separators=(",",":"))
+print("huella del conjunto:",hashlib.sha256(raw.encode("utf-8")).hexdigest(),flush=True)
+model = tok = inputs = output = None
+try:
+    path = os.environ["P08_MODEL_PATH"]
+    tok = AutoTokenizer.from_pretrained(path, local_files_only=True)
+    files = sorted({*Path(path).glob("*.safetensors"),
+                    *[p for p in (Path(path)/"config.json", Path(path)/"tokenizer.json",
+                                   Path(path)/"tokenizer_config.json", Path(path)/"vocab.json",
+                                   Path(path)/"merges.txt", Path(path)/"generation_config.json",
+                                   Path(path)/"special_tokens_map.json", Path(path)/"added_tokens.json") if p.exists()]})
+    if not any(p.suffix == ".safetensors" for p in files):
+        raise ValueError("La copia local no contiene pesos safetensors")
+    identities = {}
+    for file in files:
+        digest = hashlib.sha256()
+        with file.open("rb") as f:
+            for chunk in iter(lambda: f.read(8*1024*1024), b""):
+                digest.update(chunk)
+        identities[file.name] = digest.hexdigest()
+    print("archivos_sha256:",json.dumps(identities,sort_keys=True))
+    template_hash = hashlib.sha256(str(tok.chat_template).encode("utf-8")).hexdigest()
+    versions = {name:importlib.metadata.version(name) for name in ("torch","transformers")}
+    print("plantilla_sha256:",template_hash)
+    print("versiones:",json.dumps(versions))
+    model = AutoModelForCausalLM.from_pretrained(
+        path, local_files_only=True, dtype=torch.bfloat16).to("cuda").eval()
+    for row in rows:
+        inputs = tok.apply_chat_template(
+            [{"role":"user","content":row["prompt"]}], tokenize=True,
+            add_generation_prompt=True, return_tensors="pt", return_dict=True).to("cuda")
+        with torch.inference_mode():
+            output = model.generate(**inputs, max_new_tokens=16, do_sample=False,
+                                    pad_token_id=tok.eos_token_id)
+        text = tok.decode(output[0,inputs["input_ids"].shape[-1]:],
+                          skip_special_tokens=True).strip()
+        generated = output[0,inputs["input_ids"].shape[-1]:]
+        eos_ids = model.generation_config.eos_token_id
+        eos_ids = eos_ids if isinstance(eos_ids,list) else [eos_ids]
+        extracted = int(text) if re.fullmatch(r"[0-9]+",text) else None
+        row.update({"output":text,"extracted":extracted,
+                    "tokens_generados":int(generated.numel()),
+                    "termina_en_eos":bool(generated.numel() and int(generated[-1]) in eos_ids),
+                    "correct":extracted == row["answer"]})
+        print(json.dumps(row,ensure_ascii=False),flush=True)
+        del inputs, output
+        inputs = output = None
+    summary = {"tarea":"dominio","correctos":sum(r["correct"] for r in rows),
+               "total":len(rows),"revision_declarada":os.environ.get("P08_REVISION","no declarada"),
+               "precision":"bf16","muestreo":False,"max_new_tokens":16,
+               "archivos_sha256":identities,"plantilla_sha256":template_hash,"versiones":versions,
+               "conjunto_sha256":hashlib.sha256(raw.encode("utf-8")).hexdigest()}
+    root = next(p for p in (Path.cwd(), *Path.cwd().parents)
+                if (p/"src/content/modules/p08-ajuste-lora-dpo.json").is_file())
+    folder = root/".reports/codex/p08-l01"
+    folder.mkdir(parents=True,exist_ok=True)
+    destination = folder/f"dominio-{time.time_ns()}.json"
+    with destination.open("x",encoding="utf-8") as f:
+        json.dump({"resumen":summary,"muestras":rows},f,ensure_ascii=False,indent=2)
+    print(json.dumps(summary,ensure_ascii=False))
+    print("muestras y configuración completas:",destination)
+finally:
+    del model, tok, inputs, output
+    gc.collect()
+    torch.cuda.empty_cache()
+'''
+    result = subprocess.run([os.environ.get("P08_PYTHON",sys.executable),"-c",program],
+                            env=dict(os.environ,PYTHONUTF8="1"),capture_output=True,
+                            text=True,encoding="utf-8",timeout=600)
+    if result.returncode:
+        raise RuntimeError("Evaluación no terminada:\n"+result.stderr)
+    print(result.stdout)
+```
+
+Una ejecución completa produce una fila por tarea general y otra de dominio, con versión, tamaño de muestra y referencias a resultados individuales. Las dos celdas ejecutan procesos separados y solo aportan esas filas cuando se activan y terminan; si una falla o se omite, su resultado queda pendiente. Sería incorrecto rellenarlo con estimaciones o resultados de un modelo distinto.
+
+En una ejecución del candidato con la revisión indicada, el examen de dominio obtuvo 0 aciertos de 12 bajo esta extracción estricta y un máximo de 16 tokens nuevos. La celda guarda las respuestas crudas y si terminó con un token de fin, lo que permite distinguir respuestas con formato no admitido, errores numéricos y posibles truncamientos. Este resultado describe ese protocolo y ese conjunto; no cuantifica por sí solo la capacidad general del modelo.
+
+<Warning>
+
+Tres decisiones pueden invalidar la comparación: olvidar activaciones al dimensionar; cambiar la plantilla de chat entre base y adaptado; y usar en evaluación preguntas o documentos que también entraron en ajuste. Cada una puede producir una conclusión equivocada incluso si el código se ejecuta sin errores.
+
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="adam-memory" title="Reservas de AdamW" difficulty={2} question="Un modelo hipotético de 1.5 mil millones de parámetros entrena con pesos y gradientes bf16, copia maestra fp32 y dos momentos fp32. ¿Cuántos bytes ocupan esas reservas, sin activaciones?" answer={24000000000} rtol={0.001} hints={["Cuenta los bytes por parámetro y multiplica por 1.5 mil millones."]} solution="Cada parámetro ocupa 2+2+4+4+4=16 bytes. El total es 24 000 000 000 bytes, o 24 GB decimales; faltan activaciones y temporales." />
+
+<NumericExercise id="lora-gqa" title="Adaptadores con atención agrupada" difficulty={3} question="Una arquitectura tiene 28 capas, d=1536, dimensión intermedia 8960 y salida de K y V de 256. Añades LoRA de rango 16 a Q, K, V, O y las tres proyecciones SwiGLU. ¿Cuántos parámetros entrenables añades? Ignora sesgos y otros módulos." answer={18464768} rtol={0.000001} hints={["Cada matriz de salida m y entrada n añade r(m+n) parámetros.", "Q y O tienen salida d; K y V tienen salida 256."]} solution="Por capa: 16·[2·(1536+1536)+2·(1536+256)+3·(1536+8960)]. Multiplica por 28 para obtener 18 464 768." />
+
+```python run hidden title="Verificar las cuentas"
+assert 1_500_000_000*(2+2+4+4+4) == 24_000_000_000
+assert 28*16*(2*(1536+1536)+2*(1536+256)+3*(1536+8960)) == 18_464_768
+print("bytes Adam:",24_000_000_000,"adaptadores GQA:",18_464_768)
+```
+
+<Quiz id="forgetting" title="Detectar olvido" difficulty={2} question="Un ajuste usa textos técnicos en español. ¿Qué evaluación ayuda más a detectar pérdida de capacidades generales?" options={["Solo preguntas nuevas del dominio técnico.", "Tareas generales y una evaluación en español, fijadas antes, además de la prueba de dominio.", "Solo la pérdida de entrenamiento.", "Cambiar las tareas después de ver las respuestas del adaptador."]} answer={1} optionNotes={["La mejora de dominio no mide directamente otras capacidades.", "Correcto: mide capacidades distintas con un protocolo comparable.", "La pérdida de entrenamiento no cubre generalización ni olvido.", "Elegir tareas después introduce selección dependiente del resultado."]} explanation="Compara las mismas tareas y ejemplos antes y después; informa incertidumbre y cobertura." />
+
+<Quiz id="freeze-evaluation" title="Por qué fijar la evaluación" difficulty={2} question="¿Qué aporta fijar ejemplos, formato y métrica antes de ajustar?" options={["Garantiza que el modelo sea correcto.", "Permite comparar con la misma regla y evita elegir la prueba para favorecer una respuesta observada.", "Impide toda contaminación del preentrenamiento.", "Hace innecesario conservar salidas individuales."]} answer={1} optionNotes={["Un protocolo fijo todavía puede tener cobertura deficiente.", "Correcto: hace visible la regla y limita selección a posteriori.", "La contaminación previa requiere comprobaciones adicionales.", "Las salidas permiten auditar extracción y errores."]} explanation="Congelar el protocolo no basta: también hay que inspeccionar cobertura y separación de datos." />
+
+<KeyIdea>
+
+Planificar memoria requiere declarar dtypes, estados, activaciones y alcance de la medición. Evaluar una adaptación requiere fijar tareas y reglas antes de entrenar. Las mediciones y la evaluación base son reproducibles bajo sus condiciones; una muestra pequeña no garantiza que se conserve la calidad después de ajustar, y el error de memoria debe comprobarse por modalidad.
+
+</KeyIdea>
