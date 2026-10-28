@@ -197,7 +197,7 @@ export function LineChart({ series, x, y, height = 280, marker, endDots = true, 
         {endDots &&
           colored.map((s) => {
             const p = s.points[s.points.length - 1];
-            return p && Number.isFinite(p[1]) ? <circle key={`e-${s.name}`} cx={xs(p[0])} cy={ys(p[1])} r={4} fill={s.color} stroke="var(--viz-surface)" strokeWidth={2} /> : null;
+            return p && Number.isFinite(p[1]) ? <circle key={`e-${s.name}`} cx={Math.round(xs(p[0]) * 100) / 100} cy={Math.round(ys(p[1]) * 100) / 100} r={4} fill={s.color} stroke="var(--viz-surface)" strokeWidth={2} /> : null;
           })}
         {marker !== undefined && <line x1={xs(marker)} x2={xs(marker)} y1={M.top} y2={height - M.bottom} stroke="var(--ink-3)" strokeWidth={1} />}
         {hx !== null && (

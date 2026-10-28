@@ -366,12 +366,14 @@ export function Arrow({
   const bx = x2 - h * Math.cos(ang);
   const by = y2 - h * Math.sin(ang);
   const w = h * 0.55;
-  const head = `M${x2},${y2} L${bx - w * Math.sin(ang)},${by + w * Math.cos(ang)} L${bx + w * Math.sin(ang)},${by - w * Math.cos(ang)} Z`;
+  // a centésimas: Math.sin/cos difieren en el último dígito entre Node (SSR) y el navegador (aviso de hidratación)
+  const q = (v: number) => Math.round(v * 100) / 100;
+  const head = `M${q(x2)},${q(y2)} L${q(bx - w * Math.sin(ang))},${q(by + w * Math.cos(ang))} L${q(bx + w * Math.sin(ang))},${q(by - w * Math.cos(ang))} Z`;
   return (
     <g opacity={opacity} style={{ color }}>
       {len > 0.5 && (
         <>
-          <line x1={x1} y1={y1} x2={bx} y2={by} stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeDasharray={dash(dashed)} />
+          <line x1={q(x1)} y1={q(y1)} x2={q(bx)} y2={q(by)} stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeDasharray={dash(dashed)} />
           <path d={head} fill="currentColor" stroke="currentColor" strokeWidth={1} strokeLinejoin="round" />
         </>
       )}
