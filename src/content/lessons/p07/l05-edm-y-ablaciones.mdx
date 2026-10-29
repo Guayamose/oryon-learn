@@ -1,0 +1,823 @@
+---
+lesson: p07-l05
+status: completa
+---
+
+import LossWeighting from '@/widgets/p07/l05/LossWeighting';
+
+## Qué parte de la mejora es de quién
+
+El DDPM de <Ref to="p07-l03">p07-l03</Ref> sigue la <Ref to="p07.ddpm-training-recipe">receta original</Ref>: la red predice el ruido $\varepsilon$, el tiempo se elige uniforme entre 1 y 1000 y la pérdida es el error cuadrático sin pesos. Karras, Aittala, Aila y Laine reescribieron esa receta en [*Elucidating the Design Space of Diffusion-Based Generative Models*](https://arxiv.org/abs/2206.00364) (EDM, 2022) y bajaron el FID incondicional de CIFAR-10 de 3.01 a 1.97. Lo instructivo es su tabla 2, que cambia una decisión cada vez sobre la arquitectura VP (DDPM++), con el mismo muestreador determinista de 35 evaluaciones por imagen:
+
+| Configuración (CIFAR-10 incondicional, VP) | FID |
+| --- | --- |
+| A. Punto de partida (Song et al., modelo preentrenado) | 3.01 |
+| B. Hiperparámetros reajustados | 2.51 |
+| C. Capacidad redistribuida en la red | 2.31 |
+| D. Precondicionamiento EDM | 2.29 |
+| E. Pérdida EDM: peso $\lambda(\sigma)$ y distribución de $\sigma$ | 2.05 |
+| F. Aumento de datos sin fugas | 1.97 |
+
+El precondicionamiento por sí solo apenas mueve la cifra (2.31 a 2.29; en la variante VE la empeora de 2.83 a 3.10). Los autores lo dicen expresamente: su beneficio principal es que el entrenamiento se vuelve más robusto y permite rediseñar después la pérdida sin efectos adversos. La mejora grande llega con el peso y la distribución de niveles de ruido. Si hubieran aplicado D y E a la vez, habrían atribuido al precondicionamiento un mérito que no tiene. Esa es la disciplina que practicarás aquí: entender qué cambia cada decisión en el objetivo y medir su efecto con una <Ref to="m31.ablation-study">ablación</Ref> controlada.
+
+Empieza por la pregunta de fondo. Una red puede predecir el ruido, la imagen limpia o una combinación de ambos, y a un nivel de ruido fijo esas salidas se convierten unas en otras de forma exacta. Lo que no es igual es la pérdida: cada parametrización reparte de forma distinta el esfuerzo entre niveles de ruido, y la distribución con la que se muestrean los niveles vuelve a repartirlo. La figura calcula ese reparto. Pasa de «Lognormal» a «t uniforme (DDPM)» y observa cómo cambia la columna de masa por encima de $\sigma_{\rm data}$.
+
+<Figure title="Dónde pone el peso cada parametrización" interactive caption="Peso efectivo de cada pérdida (en unidades del objetivo normalizado de EDM) multiplicado por la densidad de log σ y normalizado a área 1. La tabla da el peso en el σ seleccionado y la fracción del total que cae en niveles donde el ruido domina a la señal. Es un cálculo analítico, no una medición de entrenamiento.">
+  <LossWeighting client:visible />
+</Figure>
+
+Con la distribución lognormal de EDM, la pérdida de ruido coloca solo un 12 % de su peso donde $\sigma>\sigma_{\rm data}$, frente al 34 % de EDM: aprende sobre todo a quitar ruido pequeño. Con el tiempo uniforme del DDPM, en cambio, la misma pérdida de ruido sube al 34 %, porque el calendario lineal pasa muchos pasos a ruido alto. Es una de las razones por las que el DDPM original funciona bien pese a predecir ruido: su distribución compensa en parte su peso. Y por eso cambiar solo una de las dos cosas puede empeorar el resultado aunque la combinación final sea mejor.
+
+La <Concept id="p07.edm-preconditioning">precondición EDM</Concept> escala la entrada, el salto residual y la salida de la red según el nivel de ruido para que la red interna vea entradas y objetivos de varianza unitaria en todo el rango, y fija con ella el peso de la pérdida. Una <Concept id="p07.diffusion-design-ablation">ablación de diseño</Concept> cambia un componente cada vez, con el resto del protocolo fijo (red, datos, presupuesto, muestreador, métrica y semillas), para atribuir a cada decisión su efecto con una medida de incertidumbre. En esta lección derivarás los escalados, verás que las parametrizaciones de ruido, de datos y $v$ son la misma pérdida con distinto peso, y montarás un laboratorio que entrena cuatro variantes a igual presupuesto con varias semillas y produce la tabla de FID con intervalos y la pérdida por nivel de ruido de cada una.
+
+## Descomponer el denoiser
+
+Sea $x_0$ una coordenada con media cero y varianza $d^2$ (la $\sigma_{\rm data}$ de EDM), $n\sim\Normal(0,\sigma^2)$ independiente y $y=x_0+n$. Es la forma aditiva de la <Ref to="m19.edm-formulation">formulación EDM</Ref>: el ruido se mide directamente por $\sigma$, no por un tiempo. EDM representa el denoiser como
+
+$$
+D_\theta(y,\sigma)=c_{\rm skip}(\sigma)\,y+c_{\rm out}(\sigma)\,
+F_\theta\big(c_{\rm in}(\sigma)\,y,\;c_{\rm noise}(\sigma)\big),
+$$
+
+donde $F_\theta$ es la red (la U-Net) y los cuatro coeficientes son funciones fijas de $\sigma$. La idea es que $F_\theta$ no tenga que hacer lo que una fórmula ya hace bien. El salto entrega una estimación lineal de partida, $c_{\rm skip}\,y$, y la red solo corrige el residuo $x_0-c_{\rm skip}y$, reescalado por $c_{\rm out}$ para que tenga tamaño unitario. Así el objetivo efectivo de la red es
+
+$$
+F^\star=\frac{x_0-c_{\rm skip}(\sigma)\,y}{c_{\rm out}(\sigma)}.
+$$
+
+¿Qué salto conviene? EDM elige el que hace $c_{\rm out}$ lo más pequeño posible: así los errores de $F_\theta$ se amplifican lo menos posible al pasar a $D_\theta$. Como $c_{\rm out}$ normaliza el residuo, eso equivale a minimizar la varianza del residuo $x_0-cy$. Desarrollándola, $\operatorname{Var}(x_0-cy)=d^2-2cd^2+c^2(d^2+\sigma^2)$, que es una parábola en $c$ con mínimo en $c=d^2/(d^2+\sigma^2)$ y valor mínimo $\sigma^2d^2/(d^2+\sigma^2)$. Con ese salto, la normalización de la salida y la de la entrada quedan determinadas:
+
+$$
+c_{\rm in}=\frac{1}{\sqrt{\sigma^2+d^2}},\quad
+c_{\rm skip}=\frac{d^2}{\sigma^2+d^2},\quad
+c_{\rm out}=\frac{\sigma d}{\sqrt{\sigma^2+d^2}},\quad
+c_{\rm noise}=\tfrac14\ln\sigma.
+$$
+
+$c_{\rm in}$ da varianza unitaria a la entrada, porque $\operatorname{Var}(y)=d^2+\sigma^2$, y $c_{\rm out}$ da varianza unitaria a $F^\star$. Fíjate en los extremos: con $\sigma\to0$, $c_{\rm skip}\to1$ y $c_{\rm out}\to0$, así que el denoiser es casi la identidad y la red solo aporta una corrección diminuta; con $\sigma\to\infty$, $c_{\rm skip}\to0$ y $c_{\rm out}\to d$, así que la red predice directamente la imagen limpia a escala de los datos. La varianza unitaria del objetivo por sí sola no determina $c_{\rm skip}$ (cualquier salto admite un $c_{\rm out}$ que normalice su residuo); lo fija el criterio de mínima amplificación. La codificación $c_{\rm noise}=\frac14\ln\sigma$ es una elección empírica del artículo, no una consecuencia de lo anterior. Los cálculos solo usan medias, varianzas e independencia: no exigen datos gaussianos, y tener varianza uno no hace gaussianos ni a la entrada ni al objetivo.
+
+<ProofExercise id="edm-precondicion" title="Derivar el salto, la salida y el peso" difficulty={3} statement="Supón x₀ de media cero y varianza d², ruido n independiente de varianza σ² e y = x₀ + n. Para un coeficiente c considera el residuo x₀ − c·y. Deriva c_skip, c_out y el peso λ(σ) que convierte la pérdida del denoiser en el error cuadrático del objetivo normalizado." setup="Minimiza la varianza del residuo, normalízalo y sustituye D en λ‖D − x₀‖²." steps={[
+  {prompt:"¿Cuál es la covarianza Cov(x₀, y)?",options:[String.raw`$d^2$`,String.raw`$\sigma^2$`,String.raw`$d^2+\sigma^2$`],answer:0,optionNotes:["Correcto: Cov(x₀, x₀ + n) = Var(x₀) + Cov(x₀, n) y el segundo término es cero por independencia.","Esa es la varianza del ruido; el ruido es independiente de x₀ y no contribuye a la covarianza.","Esa es Var(y), la varianza de la suma, no su covarianza con x₀."]},
+  {prompt:"¿Qué c minimiza Var(x₀ − c·y)?",options:[String.raw`$d^2/(d^2+\sigma^2)$`,String.raw`$\sigma^2/(d^2+\sigma^2)$`,"c = 1 para todo σ"],answer:0,optionNotes:["Correcto: es Cov(x₀, y)/Var(y), el coeficiente de la regresión lineal de x₀ sobre y.","Intercambia señal y ruido: con σ → 0 daría c → 0 y descartaría una entrada casi limpia.","Con c = 1 el residuo es −n, de varianza σ², que es mayor que el mínimo σ²d²/(d²+σ²) para todo σ > 0."]},
+  {prompt:"¿Qué escala positiva c_out da varianza uno al objetivo (x₀ − c_skip·y)/c_out?",options:[String.raw`$\sigma d/\sqrt{d^2+\sigma^2}$`,String.raw`$\sigma d/(d^2+\sigma^2)$`,String.raw`$d^2+\sigma^2$`],answer:0,optionNotes:["Correcto: es la raíz de la varianza residual mínima σ²d²/(d²+σ²).","Falta la raíz en el denominador: el cuadrado de esta escala no es la varianza residual.","Tiene unidades de varianza, no de desviación, y crece con σ en vez de saturar en d."]},
+  {prompt:"¿Qué peso λ(σ) hace que λ‖D − x₀‖² sea exactamente ‖F − F*‖²?",options:[String.raw`$1/c_{\rm out}^2=(\sigma^2+d^2)/(\sigma d)^2$`,String.raw`$1/c_{\rm skip}^2$`,String.raw`$c_{\rm in}^2$`],answer:0,optionNotes:["Correcto: D − x₀ = c_out·(F − F*), así que el error del denoiser es c_out veces el de la red.","El salto no multiplica al error de la red; c_skip·y se cancela al restar x₀ − c_skip·y.","c_in escala la entrada de la red, no su salida; no aparece en D − x₀."]}
+]} conclusion="Con c_skip = d²/(d²+σ²), c_out = σd/√(d²+σ²) y λ = 1/c_out², el objetivo de la red tiene varianza uno en todo nivel y la pérdida ponderada es su error cuadrático, con la misma escala en todos los σ." />
+
+La pérdida EDM es entonces $\lambda(\sigma)\norm{D_\theta(y,\sigma)-x_0}^2$ con $\lambda=1/c_{\rm out}^2=(\sigma^2+d^2)/(\sigma d)^2$, y al sustituir el denoiser queda exactamente $\norm{F_\theta-F^\star}^2$: un error cuadrático cuyo objetivo tiene varianza uno sea cual sea $\sigma$. Es la <Ref to="m19.diffusion-loss-weighting">ponderación de la pérdida</Ref> que iguala la escala del objetivo en todos los niveles. Encima de ella, EDM elige los niveles de entrenamiento con $\ln\sigma\sim\Normal(-1.2,\,1.2^2)$ y usa $d=0.5$.
+
+Ese $d=0.5$ no es universal: es la desviación de CIFAR-10 con píxeles en $[-1,1]$. Medida sobre las 50.000 imágenes de entrenamiento (la misma revisión del conjunto que usa el laboratorio), la desviación conjunta de todos los píxeles es 0.503, con media $-0.053$; por canal, 0.494, 0.487 y 0.523. Si normalizas las imágenes a $[0,1]$, la desviación pasa a ser la mitad, unos 0.25, y $\sigma_{\rm data}=0.5$ ya no describe tus datos. Mídela siempre en tu conjunto y declara cómo agregas canales.
+
+<NumericExercise id="coeficientes-edm" title="El salto en σ = σ_data" difficulty={2} question="Para σ = 0.5 y σ_data = 0.5, calcula c_skip." answer={0.5} rtol={0.001} solution="Ambas varianzas valen 0.25, así que c_skip = 0.25/(0.25+0.25) = 0.5. En σ = σ_data señal y ruido pesan igual y el salto se queda con la mitad de la entrada." />
+
+<NumericExercise id="salida-edm" title="Escala de salida" difficulty={2} question="Para σ = 0.5 y σ_data = 0.5, calcula c_out." answer={0.3535533905932738} rtol={0.001} solution="c_out = σ·σ_data/√(σ²+σ_data²) = 0.25/√0.5 ≈ 0.3536." />
+
+<NumericExercise id="entrada-edm" title="Escala de entrada" difficulty={2} question="Para σ = 0.5 y σ_data = 0.5, calcula c_in." answer={1.4142135623730951} rtol={0.001} solution="c_in = 1/√(σ²+σ_data²) = 1/√0.5 ≈ 1.4142: la entrada y, de varianza 0.5, se multiplica por √2." />
+
+La celda siguiente comprueba los coeficientes y las dos varianzas unitarias por simulación, con datos gaussianos de varianza 0.25.
+
+```python run title="Comprobación de escalas y momentos"
+import numpy as np
+def coefficients_edm(s,d):
+    if s<=0 or d<=0: raise ValueError("Escalas positivas")
+    total=s*s+d*d
+    return 1/np.sqrt(total),d*d/total,s*d/np.sqrt(total),np.log(s)/4
+ci,cs,co,cn=coefficients_edm(.5,.5)
+print("σ=0.5 d=0.5: c_in",ci,"c_skip",cs,"c_out",co,"c_noise",cn,"lambda",1/co**2)
+rng=np.random.default_rng(510)
+x=rng.normal(0,.5,200000)
+noise=rng.normal(0,.5,len(x))
+y=x+noise
+print("varianza empírica entrada:",np.var(ci*y),
+      "objetivo:",np.var((x-cs*y)/co))
+assert abs(np.var(ci*y)-1)<.02 and abs(np.var((x-cs*y)/co)-1)<.02
+```
+
+La igualdad es poblacional; las varianzas empíricas fluctúan con la muestra. Con imágenes reales hay que añadir dos matices: si los canales tienen medias o varianzas distintas, una sola constante no los blanquea a todos, y que la red reciba entradas normalizadas no implica que haya aprendido nada. La normalización mejora el condicionamiento del problema; no lo resuelve.
+
+## Cuatro parametrizaciones, una sola pérdida
+
+Para comparar objetivos conviene escribirlos todos en las mismas coordenadas. En la forma aditiva $y=x_0+\sigma\varepsilon$ con $\varepsilon\sim\Normal(0,I)$; la forma VP de <Ref to="p07-l03">p07-l03</Ref> es $z=\alpha x_0+\beta\varepsilon$ con $\alpha=1/\sqrt{1+\sigma^2}$ y $\beta=\sigma/\sqrt{1+\sigma^2}$, de modo que $z=\alpha y$ y la razón ruido/señal $\beta/\alpha$ es justamente $\sigma$ (la relación con la <Ref to="m19.snr-noise-schedule">SNR del calendario</Ref> es $\mathrm{SNR}=1/\sigma^2$). La <Ref to="m19.v-parameterization">parametrización v</Ref> de [Salimans y Ho](https://arxiv.org/abs/2202.00512) define $v=\alpha\varepsilon-\beta x_0$. Como $\alpha^2+\beta^2=1$, el cambio $(x_0,\varepsilon)\mapsto(z,v)$ es una rotación y se invierte con
+
+$$
+x_0=\alpha z-\beta v,\qquad
+\varepsilon=\beta z+\alpha v.
+$$
+
+Fijados $z$ y el nivel, cualquier predictor (de $x_0$, de $\varepsilon$ o de $v$) se traduce en una estimación $\hat x_0$, y un error de predicción se traduce en un error $\delta x_0$. Como $\hat\varepsilon=(y-\hat x_0)/\sigma$, un error $\delta x_0$ equivale a $\delta\varepsilon=-\delta x_0/\sigma$; y como $\hat x_0=\alpha z-\beta\hat v$, equivale a $\delta v=-\delta x_0/\beta$. Por tanto la pérdida cuadrática simple de cada parametrización, escrita en error de $x_0$, pesa
+
+$$
+w_{x_0}=1,\qquad w_\varepsilon=\frac1{\sigma^2},\qquad w_v=\frac{1}{\beta^2}=\frac{1+\sigma^2}{\sigma^2},\qquad w_{\rm EDM}=\lambda=\frac{\sigma^2+d^2}{\sigma^2d^2}.
+$$
+
+Comparar estos pesos directamente engaña, porque el error de $x_0$ no tiene el mismo tamaño en todos los niveles: con poco ruido es diminuto y con mucho ruido es del orden de los datos. La escala natural es la del objetivo normalizado de EDM: $D-x_0=c_{\rm out}(F-F^\star)$, de modo que un error unitario en $F$ cuesta $w\,c_{\rm out}^2$. Ese es el **peso efectivo** que el artículo de EDM escribe $\lambda(\sigma)c_{\rm out}(\sigma)^2$ y que su elección iguala a uno:
+
+| Parametrización | Peso efectivo $w\,c_{\rm out}^2$ | Con $\sigma\to0$ | Con $\sigma\to\infty$ |
+| --- | --- | --- | --- |
+| Datos $x_0$ | $\sigma^2d^2/(\sigma^2+d^2)$ | $\to0$ | $\to d^2$ |
+| Ruido $\varepsilon$ | $d^2/(\sigma^2+d^2)$ | $\to1$ | $\to0$ |
+| $v$ | $d^2(1+\sigma^2)/(\sigma^2+d^2)$ | $\to1$ | $\to d^2$ |
+| EDM | $1$ | $1$ | $1$ |
+
+La tabla resume la historia de la figura. Predecir datos ignora el ruido bajo; predecir ruido ignora el ruido alto; $v$ y EDM cubren ambos extremos. Ahora multiplica por la densidad de niveles, que es lo que dibuja el interactivo: la densidad se expresa por unidad de $\ln\sigma$ (cambiar de variable a $\sigma$ introduciría un factor $1/\sigma$), y cada curva se normaliza a área uno. La normalización tiene una justificación concreta: con Adam, multiplicar toda la pérdida por una constante deja casi igual la actualización, porque Adam divide cada gradiente por su escala típica. Lo que importa es el reparto relativo entre niveles, no la altura absoluta.
+
+<Theorem title="La parametrización v es la precondición EDM con σ_data = 1">
+Con $\alpha=1/\sqrt{1+\sigma^2}$ y $\beta=\sigma\alpha$, la estimación $\hat x_0=\alpha z-\beta\hat v$ de un predictor $\hat v$ que recibe $z=\alpha y$ coincide con el denoiser EDM de $d=1$ con $F_\theta=-\hat v$, y la pérdida $\norm{\hat v-v}^2$ coincide con la pérdida EDM de $d=1$.
+</Theorem>
+
+<Proof>
+Con $d=1$, los coeficientes de EDM son $c_{\rm in}=1/\sqrt{1+\sigma^2}=\alpha$, $c_{\rm skip}=1/(1+\sigma^2)=\alpha^2$ y $c_{\rm out}=\sigma/\sqrt{1+\sigma^2}=\beta$. La entrada de la red es $c_{\rm in}y=\alpha y=z$, la misma. Por otro lado $\hat x_0=\alpha z-\beta\hat v=\alpha^2y+\beta(-\hat v)=c_{\rm skip}y+c_{\rm out}F_\theta$ con $F_\theta=-\hat v$. Para la pérdida, el objetivo normalizado de EDM es $F^\star=(x_0-\alpha^2y)/\beta$; como $y=x_0+\sigma\varepsilon$ y $1-\alpha^2=\beta^2$, queda $F^\star=(\beta^2x_0-\alpha^2\sigma\varepsilon)/\beta=\beta x_0-\alpha\varepsilon=-v$, usando $\alpha^2\sigma/\beta=\alpha$. Por tanto $\norm{F_\theta-F^\star}^2=\norm{-\hat v+v}^2$. La única diferencia que queda es la codificación del nivel, $c_{\rm noise}$, que en el laboratorio es la misma para ambas.
+</Proof>
+
+El resultado tiene una consecuencia práctica inmediata: entre una red entrenada con $v$ y otra con EDM, con la misma distribución de niveles y la misma codificación, la única diferencia es $\sigma_{\rm data}$. Para CIFAR en $[-1,1]$ eso significa suponer datos el doble de dispersos de lo que son: la entrada de la red tiene varianza $(\sigma^2+0.25)/(1+\sigma^2)$, que baja a 0.25 con poco ruido, y el salto confía en $y$ más de lo óptimo. El laboratorio mide cuánto cuesta eso. [Kingma y Gao](https://arxiv.org/abs/2303.00848) llevan esta unificación hasta el final: todas estas pérdidas se escriben como una integral ponderada sobre niveles de ruido de la misma pérdida básica, y cuando el peso es monótono en el nivel equivalen a la ELBO con un aumento de datos por ruido gaussiano.
+
+La celda siguiente reproduce los números que acabas de ver en la figura, con los mismos supuestos ($d=0.5$; la distribución lognormal de EDM y la del tiempo uniforme con el calendario lineal de DDPM).
+
+```python run title="El reparto de peso del interactivo"
+import numpy as np
+d=.5
+l=np.linspace(-12,8,20001); s=np.exp(l)
+weights={"datos":s*s*d*d/(s*s+d*d),"ruido":d*d/(s*s+d*d),
+         "v":d*d*(1+s*s)/(s*s+d*d),"EDM":np.ones_like(s)}
+lognormal=np.exp(-.5*((l+1.2)/1.2)**2)/(1.2*np.sqrt(2*np.pi))
+beta=np.linspace(1e-4,.02,1000); abar=np.cumprod(1-beta)
+log_sigma=.5*np.log((1-abar)/abar)
+middle=(log_sigma[1:]+log_sigma[:-1])/2
+ddpm=np.interp(l,middle,(1/999)/np.diff(log_sigma),left=0,right=0)
+def integral(f): return float(np.sum((f[1:]+f[:-1])/2*np.diff(l)))
+print("σ del DDPM lineal: de",round(float(np.exp(log_sigma[0])),4),"a",round(float(np.exp(log_sigma[-1])),1))
+for name,density in (("lognormal",lognormal),("t uniforme",ddpm)):
+    shares={k:integral(density*w*(s>d))/integral(density*w) for k,w in weights.items()}
+    print(name,"fracción con σ > σ_data:",{k:round(v,3) for k,v in shares.items()})
+```
+
+Cuando el ruido domina la señal, $y\approx\sigma\varepsilon$ y predecir $\varepsilon$ se vuelve casi la identidad: la red puede devolver $y/\sigma$ y acertar. El problema llega al reconstruir: $\hat x_0=y-\sigma\hat\varepsilon$ multiplica cualquier error de $\hat\varepsilon$ por $\sigma$, que en el muestreador de este laboratorio empieza en 80. Una red de ruido que en ese régimen comete un error pequeño en $\varepsilon$ produce un error enorme en la imagen, y la pérdida de ruido apenas lo penaliza (su peso efectivo tiende a cero). Es un problema de condicionamiento, no un veredicto universal: con un calendario que no visite niveles tan altos, o con suficiente entrenamiento, la predicción de ruido da buenos modelos, como muestra el propio DDPM. La parametrización $v$ nació para evitarlo en la destilación progresiva de Salimans y Ho, donde el modelo debe generar en muy pocos pasos que empiezan en ruido alto; su FID de 3.0 en CIFAR-10 con cuatro pasos es un resultado de destilación, no de entrenar con $v$ sin más.
+
+## Diseñar la ablación antes de ejecutar
+
+La comparación ingenua, DDPM contra EDM, cambia a la vez tres cosas: la distribución de niveles, la parametrización con su peso y la constante $\sigma_{\rm data}$. Una diferencia de FID entre ambos no dice cuál de las tres la produjo. El laboratorio usa una escalera de cuatro variantes en la que cada peldaño cambia un solo factor:
+
+| Variante | Predice | Niveles (y su codificación) | Qué cambia |
+| --- | --- | --- | --- |
+| `noise` | $\varepsilon$ | $t$ uniforme en $1..1000$ (entrada $t$) | DDPM de p07-l03 |
+| `eps` | $\varepsilon$ | $\ln\sigma\sim\Normal(-1.2,1.2^2)$ (entrada $\tfrac14\ln\sigma$) | distribución y codificación |
+| `v` | $v$ | como `eps` | parametrización y peso |
+| `edm` | $F$, $d=0.5$ | como `eps` | $\sigma_{\rm data}$ de 1 a 0.5 |
+
+Las diferencias consecutivas `eps − noise`, `v − eps` y `edm − v` atribuyen el cambio total `edm − noise` a cada factor, y suman exactamente ese total. Es una ablación de un factor cada vez en un orden concreto: si dos factores interactúan (por ejemplo, si el peso de $v$ ayuda más con una distribución que con otra), el efecto atribuido a cada uno depende del orden. Medir interacciones exigiría un diseño factorial ($2\times2\times2$ variantes), el doble de entrenamientos. El primer peldaño junta dos cambios, distribución y codificación, porque el tiempo entero no tiene sentido fuera del calendario discreto; queda declarado.
+
+Todo lo demás es idéntico: la misma U-Net de 35 millones de parámetros, 10.000 actualizaciones de 32 imágenes (320.000 imágenes vistas), Adam con tasa $2\cdot10^{-4}$, precisión mixta bf16, volteo horizontal, sin EMA. Para una misma semilla, las cuatro variantes reciben las mismas imágenes en el mismo orden con los mismos volteos, y `eps`, `v` y `edm` reciben además los mismos niveles $\sigma$. Igual número de actualizaciones e imágenes vistas es la noción de «igual cómputo» de esta ablación; los FLOPs por actualización son prácticamente iguales porque la red es la misma, pero no idénticos (EDM añade unas pocas operaciones elementales). La evaluación también es común: el mismo muestreador de Heun de EDM con 18 niveles entre 80 y 0.02 seguidos de cero (35 evaluaciones por imagen, como en la tabla 2), los mismos ruidos iniciales y la misma referencia FID de <Ref to="p07-l02">p07-l02</Ref>. Fijar el muestreador es esencial: cambiarlo a la vez que la parametrización mezclaría dos efectos. El nivel mínimo es 0.02 y no el 0.002 de EDM porque el calendario discreto de `noise` empieza en $\sigma=0.0100$; por debajo, la red de ruido tendría que extrapolar.
+
+¿Cuántas semillas? El ruido de un FID no es despreciable. EDM calcula cada FID con 50.000 imágenes y estima su variación aleatoria en torno al $\pm2\,\%$; por eso informa del mínimo de tres evaluaciones. Con FID-10k el sesgo es mayor (el FID estimado con menos muestras sale sistemáticamente más alto) y la varianza también, y a eso se suma la variación entre entrenamientos con semillas distintas, que suele ser la dominante. El laboratorio entrena tres semillas por variante (31, 32 y 33) y analiza **diferencias emparejadas** por semilla, como en los <Ref to="m31.paired-example-tests">tests emparejados</Ref>: emparejar por semilla elimina la parte de la variación que comparten las variantes (orden de datos, ruidos iniciales). Con $n$ semillas y diferencias $\Delta_1,\dots,\Delta_n$, el intervalo t del 95 % es $\bar\Delta\pm t_{0.975,\,n-1}\,s_\Delta/\sqrt n$, con $t_{0.975,2}=4.30$ para tres semillas y $t_{0.975,1}=12.7$ para dos. Con tres semillas el intervalo ya es útil pero ancho; con dos es casi decorativo. Supone diferencias independientes y aproximadamente normales, que con tan pocas réplicas no se puede contrastar. Un intervalo que contiene el cero no prueba que el factor no importe: solo que este presupuesto no lo distingue.
+
+¿Qué deberías obtener? No hay resultados publicados para este presupuesto: 320.000 imágenes vistas son 625 veces menos que los 200 millones de los entrenamientos de EDM, así que los FID serán mucho más altos que los de la tabla 2 y las cifras absolutas no son comparables con ella. Lo que sí predicen las fuentes y el análisis anterior es la dirección de algunos efectos. Según la tabla 2, de los dos cambios del objetivo, el precondicionamiento (D) apenas mueve el FID con entrenamientos completos y el peso con la distribución (E) lo baja de 2.29 a 2.05; en esta escalera, E corresponde a la suma de los dos primeros peldaños. El análisis de la figura sugiere además que `eps` sufrirá en los niveles altos, donde su peso efectivo es mínimo y su error se amplifica por $\sigma$; la pérdida por nivel de ruido del laboratorio lo pondrá a prueba. Con presupuestos cortos el orden de las variantes puede no coincidir con el de los entrenamientos largos, y esa es una conclusión legítima si la mides con cuidado.
+
+## Envoltorio y prueba de integración
+
+La implementación del precondicionamiento acepta cualquier red que reciba el tensor normalizado y un escalar de nivel por imagen. El control usa una red que devuelve ceros: comprueba los escalados, el broadcasting por imagen y el paso de gradiente, no el entrenamiento. Un detalle importante si reutilizas pesos: envolver con `EDMPrecond` una red entrenada para predecir ruido no la convierte en una red EDM, porque su salida significa otra cosa; hay que entrenarla con el nuevo objetivo.
+
+```python run runtime=local title="Precondición EDM en PyTorch"
+import torch
+from torch import nn
+
+class EDMPrecond(nn.Module):
+    def __init__(self,model,sigma_data=.5):
+        super().__init__()
+        if sigma_data<=0: raise ValueError("sigma_data debe ser positiva")
+        self.model=model
+        self.sigma_data=float(sigma_data)
+    def forward(self,y,sigma):
+        if sigma.ndim!=1 or len(sigma)!=len(y) or torch.any(sigma<=0):
+            raise ValueError("Una sigma positiva por imagen")
+        d=self.sigma_data
+        shape=(len(y),)+(1,)*(y.ndim-1)
+        s=sigma.reshape(shape)
+        total=s.square()+d*d
+        cin=total.rsqrt()
+        skip=d*d/total
+        cout=s*d*total.rsqrt()
+        return skip*y+cout*self.model(cin*y,sigma.log()/4)
+
+def edm_loss(wrapper,x,sigma,noise):
+    shape=(len(x),)+(1,)*(x.ndim-1)
+    s=sigma.reshape(shape)
+    y=x+s*noise
+    d=wrapper.sigma_data
+    weight=(s.square()+d*d)/(s*d).square()
+    return (weight*(wrapper(y,sigma)-x).square()).mean()
+
+class ZeroNet(nn.Module):
+    def forward(self,x,t): return torch.zeros_like(x)
+
+wrapper=EDMPrecond(ZeroNet(),.5)
+y=torch.ones(2,1,2,2,requires_grad=True)
+sigma=torch.tensor([.5,1.])
+output=wrapper(y,sigma)
+output.sum().backward()
+assert torch.allclose(output[:,0,0,0],torch.tensor([.5,.2]))
+assert torch.isfinite(y.grad).all()
+print("Control con red cero: saltos",output[:,0,0,0].detach().tolist(),
+      "gradientes finitos",bool(torch.isfinite(y.grad).all()))
+```
+
+Con la red cero el denoiser se reduce al salto: $c_{\rm skip}=0.25/0.5=0.5$ en $\sigma=0.5$ y $0.25/1.25=0.2$ en $\sigma=1$, que es lo que imprime la celda.
+
+## Laboratorio: cuatro variantes a igual presupuesto
+
+El laboratorio tiene cuatro celdas: las piezas reutilizadas de las lecciones anteriores, el entrenamiento del plan, la evaluación y la tabla. Ninguna entrena ni evalúa por defecto; las activan variables de entorno, como en p07-l03. Todo lo que producen va a `p07-l05/pasos-10000` dentro de la carpeta de la variable de entorno `ATLAS_LAB_DIR` (por defecto `~/atlas-lab`), con un subdirectorio por corrida (`noise-s31`, `eps-s31`, …).
+
+Lo que necesitas de las lecciones anteriores es la referencia FID de p07-l02 (el directorio con `cifar10_reference.npz`, `train_features.npy`, `fid_results.json` y los pesos de Inception, y el `vendor` con clean-fid). CIFAR-10 se descarga en la caché de Hugging Face si no está (ocupa unos 130 MB); `P07_L05_CACHE` permite usar otra carpeta. Desde la raíz del proyecto en PowerShell, si conservaste `p07-evaluacion`:
+
+```powershell
+$env:P07_L02_REF=(Resolve-Path ./p07-evaluacion).Path
+$env:PYTHONPATH=Join-Path $env:P07_L02_REF "vendor"
+$env:P07_L05_TRAIN="1"     # entrena las 12 corridas que falten (4 variantes × 3 semillas)
+$env:P07_L05_EVAL="1"      # después, evalúa las terminadas que no tengan evaluación
+npm run lab
+```
+
+Ejecuta las celdas en orden. El plan recorre las semillas una a una, así que tras las cuatro primeras corridas ya tienes una comparación completa con una semilla. Cada corrida guarda `latest.pt` (red, Adam y los cuatro estados aleatorios) cada 1000 actualizaciones; si se interrumpe, al volver a ejecutar la celda se reanuda desde ahí tras comprobar que el código y la configuración coinciden, y las corridas terminadas se saltan. Antes del plan completo conviene una pasada corta con `P07_L05_STEPS=300` y `P07_L05_SEEDS=31`: va a otro directorio (`pasos-300`) y comprueba el circuito de principio a fin en pocos minutos. Para presupuestar el plan completo, mira la velocidad que imprime el registro (actualizaciones por segundo) y multiplica: son 120.000 actualizaciones en total, más 12 evaluaciones de 10.000 imágenes a 35 evaluaciones de red cada una.
+
+Primero, las piezas: la misma U-Net de p07-l02 y p07-l03, el calendario lineal, la conversión de $\sigma$ a tiempo continuo de <Ref to="p07-l04">p07-l04</Ref> (para usar la red `noise` en niveles que no son tiempos enteros) y las funciones FID de p07-l03. Se repiten aquí para que esta lección no dependa de un kernel abierto en otra página.
+
+```python run runtime=local title="Piezas de las lecciones anteriores"
+import math, json, pathlib, hashlib
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+# U-Net de p07-l02 (idéntica a la de p07-l03).
+def time_embedding(t,dim):
+    half=dim//2
+    scales=torch.exp(-math.log(10000)*torch.arange(half,device=t.device,dtype=torch.float32)/(half-1))
+    phase=t.float()[:,None]*scales[None,:]
+    return torch.cat((phase.sin(),phase.cos()),dim=1)
+
+class Residual(nn.Module):
+    def __init__(self,cin,cout,tdim):
+        super().__init__()
+        self.n1=nn.GroupNorm(32,cin)
+        self.c1=nn.Conv2d(cin,cout,3,padding=1)
+        self.time=nn.Linear(tdim,cout)
+        self.n2=nn.GroupNorm(32,cout)
+        self.c2=nn.Conv2d(cout,cout,3,padding=1)
+        self.skip=nn.Identity() if cin==cout else nn.Conv2d(cin,cout,1)
+    def forward(self,x,t):
+        h=self.c1(F.silu(self.n1(x)))
+        h=h+self.time(F.silu(t))[:,:,None,None]
+        return self.skip(x)+self.c2(F.silu(self.n2(h)))
+
+class Attention(nn.Module):
+    def __init__(self,channels,heads=4):
+        super().__init__()
+        assert channels%heads==0
+        self.heads=heads
+        self.norm=nn.GroupNorm(32,channels)
+        self.qkv=nn.Conv2d(channels,3*channels,1)
+        self.out=nn.Conv2d(channels,channels,1)
+    def forward(self,x):
+        b,c,h,w=x.shape
+        q,k,v=self.qkv(self.norm(x)).reshape(b,3,self.heads,c//self.heads,h*w).unbind(1)
+        q,k,v=(z.transpose(-1,-2) for z in (q,k,v))
+        h1=F.scaled_dot_product_attention(q,k,v).transpose(-1,-2).reshape(b,c,h,w)
+        return x+self.out(h1)
+
+class DiffusionUNet(nn.Module):
+    def __init__(self,width=224):
+        super().__init__()
+        a,b,c=width,2*width,3*width
+        self.width=width
+        self.temb=nn.Sequential(nn.Linear(width,4*width),nn.SiLU(),nn.Linear(4*width,4*width))
+        self.stem=nn.Conv2d(3,a,3,padding=1)
+        self.down0=Residual(a,a,4*width)
+        self.reduce0=nn.Conv2d(a,a,3,stride=2,padding=1)
+        self.down1=Residual(a,b,4*width)
+        self.attn_down=Attention(b)
+        self.reduce1=nn.Conv2d(b,b,3,stride=2,padding=1)
+        self.down2=Residual(b,c,4*width)
+        self.mid=Residual(c,c,4*width)
+        self.up1=Residual(c+b,b,4*width)
+        self.attn_up=Attention(b)
+        self.up0=Residual(b+a,a,4*width)
+        self.final=nn.Sequential(nn.GroupNorm(32,a),nn.SiLU(),nn.Conv2d(a,3,3,padding=1))
+    def forward(self,x,t):
+        if x.ndim!=4 or x.shape[1:]!=(3,32,32) or t.shape!=(x.shape[0],):
+            raise ValueError("Se esperan imágenes (B,3,32,32) y tiempos (B,)")
+        t=self.temb(time_embedding(t,self.width))
+        h0=self.down0(self.stem(x),t)
+        h1=self.attn_down(self.down1(self.reduce0(h0),t))
+        h2=self.mid(self.down2(self.reduce1(h1),t),t)
+        up=F.interpolate(h2,scale_factor=2,mode="nearest")
+        up=self.attn_up(self.up1(torch.cat((up,h1),dim=1),t))
+        up=F.interpolate(up,scale_factor=2,mode="nearest")
+        return self.final(self.up0(torch.cat((up,h0),dim=1),t))
+
+# Calendario lineal de p07-l03: abar[0]=1 y abar[t] para t=1..1000.
+def linear_abar(steps=1000):
+    beta=torch.linspace(1e-4,.02,steps,dtype=torch.float64)
+    return torch.cat((torch.ones(1,dtype=torch.float64),torch.cumprod(1-beta,dim=0)))
+
+# Tiempo continuo con la misma razón ruido/señal (p07-l04), interpolando -log abar.
+def time_from_ratio(s,abar):
+    logs=-np.log(np.asarray(abar,dtype=np.float64))
+    target=math.log1p(s*s)
+    if target<logs[1]-1e-12 or target>logs[-1]+1e-12:
+        raise ValueError("Ruido fuera del calendario entrenado")
+    target=float(np.clip(target,logs[1],logs[-1]))
+    right=int(np.searchsorted(logs,target))
+    if right<=1: return 1.
+    if right>=len(logs): return float(len(abar)-1)
+    left=right-1
+    return left+(target-logs[left])/(logs[right]-logs[left])
+
+# FID con la referencia de p07-l02 (mismas comprobaciones que p07-l03).
+def file_sha(path):
+    with open(path,"rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+def load_fid_reference(path,device):
+    from cleanfid.inception_torchscript import InceptionV3W
+    from cleanfid.resize import build_resizer
+    path=pathlib.Path(path)
+    record=json.loads((path/"fid_results.json").read_text(encoding="utf-8"))
+    if record["protocol"]!="cifar10-train-bootstrap-clean-fid-0.1.35":
+        raise ValueError("Protocolo de referencia incompatible")
+    if file_sha(path/"inception-2015-12-05.pt")!=record["extractor_sha256"]:
+        raise ValueError("Huella del extractor distinta")
+    if file_sha(path/"train_features.npy")!=record["train_sha256"]:
+        raise ValueError("Huella de características train distinta")
+    stats=np.load(path/"cifar10_reference.npz")
+    if str(stats["train_sha256"])!=record["train_sha256"]:
+        raise ValueError("La referencia no corresponde a las características")
+    mean=torch.as_tensor(stats["mean_train"],device=device,dtype=torch.float64)
+    cov=torch.as_tensor(stats["cov_train"],device=device,dtype=torch.float64)
+    extractor=InceptionV3W(str(path),download=False).eval().to(device)
+    return mean,cov,extractor,build_resizer("clean"),record
+
+def feature_fid(samples,mean,cov):
+    z=torch.as_tensor(samples,device=mean.device,dtype=torch.float64)
+    m=z.mean(0); centered=z-m
+    c=centered.T@centered/(len(z)-1)
+    def eig(x):
+        values,vectors=torch.linalg.eigh((x+x.T)/2)
+        scale=max(1.,float(values.abs().max()))
+        if float(values.min())< -1e-8*scale:
+            raise ValueError("Covarianza no positiva")
+        return values.clamp_min(0),vectors
+    values,vectors=eig(c)
+    root=(vectors*values.sqrt())@vectors.T
+    middle,_=eig(root@cov@root)
+    result=float((m-mean).square().sum()+torch.trace(c)+torch.trace(cov)-2*middle.sqrt().sum())
+    if result< -1e-7*max(1.,float(torch.trace(c)+torch.trace(cov))):
+        raise ArithmeticError("FID negativo fuera de tolerancia")
+    return max(0.,result)
+
+abar=linear_abar()
+sigma_t=((1-abar[1:])/abar[1:]).sqrt()
+print("σ del calendario DDPM: de",float(sigma_t[0]),"a",float(sigma_t[-1]))
+assert abs(time_from_ratio(float(sigma_t[499]),abar.numpy())-500)<1e-6
+check=feature_fid(np.array([[-1.,0.],[1.,0.]]),torch.zeros(2,dtype=torch.float64),torch.eye(2,dtype=torch.float64))
+assert np.isclose(check,4-2*np.sqrt(2),atol=1e-10)
+net=DiffusionUNet()
+print("Parámetros de la U-Net:",sum(p.numel() for p in net.parameters()))
+del net
+```
+
+La celda de entrenamiento define las cuatro pérdidas de la escalera en las mismas coordenadas $y=x_0+\sigma\varepsilon$. Las variantes `noise`, `eps` y `v` alimentan la red con $z=\alpha y$, como en p07-l03; `edm` usa $c_{\rm in}y$. El control final con un predictor cero comprueba las cuatro pérdidas a mano: para $x_0=1$, $\varepsilon=0$ y $\sigma\in\{0.5,1\}$, `v` da la media de $\beta^2$, $(0.2+0.5)/2=0.35$, y `edm` da la media de $\lambda(1-c_{\rm skip})^2$, $(8\cdot0.25+5\cdot0.64)/2=2.6$. El registro de cada corrida guarda una huella del código fuente de las funciones que intervienen y las versiones de las bibliotecas; la tabla final se niega a mezclar corridas con huellas distintas.
+
+```python run runtime=local title="Entrenar el plan de ablación"
+import os, json, pathlib, hashlib, uuid, shutil, inspect, time, importlib.metadata
+import numpy as np
+import torch
+
+LAB=pathlib.Path(os.environ.get("ATLAS_LAB_DIR",pathlib.Path.home()/"atlas-lab")).expanduser()/"p07-l05"
+MODES=("noise","eps","v","edm")
+SEEDS=tuple(int(s) for s in os.environ.get("P07_L05_SEEDS","31,32,33").split(","))
+STEPS=int(os.environ.get("P07_L05_STEPS","10000"))
+BATCH,LR,SIGMA_DATA=32,2e-4,.5
+CHECKPOINT_EVERY=1000
+REVISION="0b2714987fa478483af9968de7c934580d0bb9a2"
+PLAN_DIR=LAB/f"pasos-{STEPS}"
+
+def publish_json(path,data):
+    """Escribe un JSON sin sustituir uno existente (falla si ya está)."""
+    path=pathlib.Path(path)
+    tmp=path.parent/("json-"+uuid.uuid4().hex+".tmp")
+    try:
+        with tmp.open("x",encoding="utf-8") as f:
+            json.dump(data,f,ensure_ascii=False,indent=2)
+        os.link(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+def target_loss(net,mode,x,eps,sigma,t=None,sigma_data=SIGMA_DATA):
+    s=sigma[:,None,None,None]
+    y=x+s*eps
+    if mode=="noise":      # DDPM de p07-l03: ε, t entero uniforme, entrada VP
+        prediction=net(y*torch.rsqrt(1+s.square()),t.float())
+        target=eps
+    elif mode=="eps":      # ε con σ lognormal y c_noise = ln σ / 4
+        prediction=net(y*torch.rsqrt(1+s.square()),sigma.log()/4)
+        target=eps
+    elif mode=="v":        # v = α ε − β x₀: EDM con σ_data = 1
+        alpha=torch.rsqrt(1+s.square())
+        prediction=net(alpha*y,sigma.log()/4)
+        target=alpha*eps-s*alpha*x
+    elif mode=="edm":      # λ(σ)·‖D − x₀‖² = ‖F − F*‖²
+        prediction=EDMPrecond(net,sigma_data)(y,sigma)
+        weight=(s.square()+sigma_data**2)/(s*s*sigma_data**2)
+        return (weight*(prediction-x).square()).mean()
+    else:
+        raise ValueError("Variante desconocida")
+    return (prediction-target).square().mean()
+
+def load_cifar(split):
+    from datasets import load_dataset
+    ds=load_dataset("uoft-cs/cifar10",revision=REVISION,split=split,
+                    cache_dir=os.environ.get("P07_L05_CACHE"))
+    images=np.stack([np.asarray(im.convert("RGB")) for im in ds["img"]])
+    expected=(50000 if split=="train" else 10000,32,32,3)
+    if images.shape!=expected: raise ValueError("Partición inesperada")
+    return images
+
+def train_variant(mode,seed,images,output,steps=STEPS):
+    if mode not in MODES: raise ValueError("Variante fuera del plan")
+    if not torch.cuda.is_available(): raise RuntimeError("El entrenamiento requiere CUDA")
+    output=pathlib.Path(output)
+    if (output/"model.pt").exists():
+        print("Ya terminada:",output); return
+    output.mkdir(parents=True,exist_ok=True)
+    device=torch.device("cuda")
+    sources=[target_loss,EDMPrecond.__init__,EDMPrecond.forward,DiffusionUNet.__init__,DiffusionUNet.forward,
+             Residual.__init__,Residual.forward,Attention.__init__,Attention.forward,
+             time_embedding,linear_abar,train_variant]
+    source_sha=hashlib.sha256("\n".join(inspect.getsource(f) for f in sources).encode("utf-8")).hexdigest()
+    identity={"mode":mode,"seed":seed,"steps":steps,"batch":BATCH,"lr":LR,"sigma_data":SIGMA_DATA,
+              "precision":"autocast bf16","flip_probability":.5,"ema":None,
+              "distribution":"t uniforme en 1..1000" if mode=="noise" else "ln σ ~ N(-1.2, 1.2²)",
+              "dataset_revision":REVISION,"train_images_sha256":hashlib.sha256(images.tobytes()).hexdigest(),
+              "source_sha256":source_sha,
+              "versions":{n:importlib.metadata.version(n) for n in ("torch","numpy","datasets")}}
+    torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
+    data_rng=torch.Generator(device="cpu").manual_seed(seed+100)   # mismo orden y volteos en las 4 variantes
+    level_rng=torch.Generator(device="cpu").manual_seed(seed+200)  # mismas σ en eps, v y edm
+    noise_rng=torch.Generator(device=device).manual_seed(seed+300)
+    net=DiffusionUNet().to(device).train()
+    optimizer=torch.optim.Adam(net.parameters(),lr=LR)
+    abar=linear_abar().float()
+    losses,start=[],0
+    if (output/"latest.pt").exists():                              # reanudar tras una interrupción
+        saved=torch.load(output/"latest.pt",map_location="cpu",weights_only=True)
+        if saved["identity"]!=identity: raise ValueError("Checkpoint de otro código o configuración")
+        net.load_state_dict(saved["model"],strict=True)
+        optimizer.load_state_dict(saved["optimizer"])
+        for g,key in ((data_rng,"data_rng"),(level_rng,"level_rng"),(noise_rng,"noise_rng")):
+            g.set_state(saved[key])
+        torch.set_rng_state(saved["cpu_rng"]); torch.cuda.set_rng_state(saved["cuda_rng"],device)
+        start,losses=int(saved["step"]),saved["losses"]
+        del saved
+        print("Reanudando",output.name,"desde la actualización",start)
+    def save_checkpoint(step):
+        if shutil.disk_usage(output).free<2*1024**3:
+            raise OSError("Se requieren 2 GiB libres para guardar el checkpoint")
+        tmp=output/("checkpoint-"+uuid.uuid4().hex+".tmp")
+        state={"identity":identity,"step":step,"model":net.state_dict(),"optimizer":optimizer.state_dict(),
+               "data_rng":data_rng.get_state(),"level_rng":level_rng.get_state(),
+               "noise_rng":noise_rng.get_state(),"cpu_rng":torch.get_rng_state(),
+               "cuda_rng":torch.cuda.get_rng_state(device),"losses":losses}
+        try:
+            torch.save(state,tmp)
+            os.replace(tmp,output/"latest.pt")
+        finally:
+            tmp.unlink(missing_ok=True)
+    clock=time.perf_counter()
+    for step in range(start+1,steps+1):
+        index=torch.randint(len(images),(BATCH,),generator=data_rng)
+        flip=torch.rand(BATCH,generator=data_rng)<.5
+        x=torch.from_numpy(images[index.numpy()]).permute(0,3,1,2).to(device).float()/127.5-1
+        x=torch.where(flip.to(device)[:,None,None,None],x.flip(-1),x)
+        eps=torch.randn(x.shape,device=device,generator=noise_rng)
+        if mode=="noise":
+            t=torch.randint(1,1001,(BATCH,),generator=level_rng)
+            sigma=((1-abar[t])/abar[t]).sqrt().to(device); t=t.to(device)
+        else:
+            sigma=torch.exp(-1.2+1.2*torch.randn(BATCH,generator=level_rng)).to(device); t=None
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+            loss=target_loss(net,mode,x,eps,sigma,t)
+        loss.backward()
+        optimizer.step()
+        if step%100==0 or step==steps:
+            torch.cuda.synchronize()
+            rate=(step-start)/(time.perf_counter()-clock)
+            losses.append({"step":step,"loss":float(loss.detach())})
+            print(f"{mode} s{seed} actualización {step}/{steps} pérdida del lote {losses[-1]['loss']:.4f} "
+                  f"({rate:.1f} act./s)",flush=True)
+        if step%CHECKPOINT_EVERY==0 or step==steps:
+            save_checkpoint(step)
+    tmp=output/("model-"+uuid.uuid4().hex+".tmp")
+    try:
+        torch.save({"model":net.state_dict(),"config":identity,"losses":losses},tmp)
+        os.link(tmp,output/"model.pt")
+    finally:
+        tmp.unlink(missing_ok=True)
+    (output/"latest.pt").unlink(missing_ok=True)
+    print("Terminada:",output,"imágenes vistas:",steps*BATCH)
+    del net,optimizer
+    torch.cuda.empty_cache()
+
+def run_plan():
+    images=load_cifar("train")
+    for seed in SEEDS:                 # semilla a semilla: tras la primera ya hay una comparación completa
+        for mode in MODES:
+            train_variant(mode,seed,images,PLAN_DIR/f"{mode}-s{seed}")
+
+# Control algebraico con un predictor cero (no entrena nada).
+cx,ceps=torch.ones(2,1,2,2),torch.zeros(2,1,2,2)
+csigma,ct=torch.tensor([.5,1.]),torch.tensor([1,2])
+control=[float(target_loss(ZeroNet(),m,cx,ceps,csigma,ct)) for m in MODES]
+assert np.allclose(control,[0.,0.,.35,2.6],atol=1e-6)
+print("Pérdidas con predictor cero (noise, eps, v, edm):",control)
+print("Plan:",len(MODES),"variantes ×",len(SEEDS),"semillas,",STEPS,"actualizaciones de",BATCH,
+      "imágenes; resultados en",PLAN_DIR)
+if os.environ.get("P07_L05_TRAIN")=="1":
+    run_plan()
+```
+
+Tres decisiones de esta celda merecen comentario. La pérdida del lote que imprime el registro no sirve para comparar variantes: cada una mide su error en una escala distinta (ruido, $v$, objetivo normalizado), y por eso la evaluación usa una escala común. No hay EMA: con 10.000 actualizaciones, la EMA de decaimiento 0.9999 de p07-l03 tendría una semivida de unas 6900 actualizaciones y promediaría sobre todo pesos poco entrenados; omitirla perjudica el FID absoluto, pero por igual a las cuatro variantes. Y $\sigma_{\rm data}=0.5$ es una constante fijada, no estimada en cada corrida: es la del artículo y coincide con la desviación medida de CIFAR-10 en $[-1,1]$ (0.503).
+
+La evaluación tiene dos partes. La primera mide el **error del denoiser por nivel**: para 1000 imágenes de prueba (no vistas en el entrenamiento) y ocho niveles fijos entre 0.02 y 20, el error cuadrático medio por coordenada de $\hat x_0$ frente a $x_0$. Esa escala es común a las cuatro variantes, porque todas se convierten a $\hat x_0$ en las mismas coordenadas, y es la «pérdida por nivel de ruido» que permite ver dónde gana o pierde cada una. Como referencia, el mejor denoiser lineal coordenada a coordenada, $c_{\rm skip}y$, tiene error $c_{\rm out}^2=\sigma^2d^2/(\sigma^2+d^2)$ por coordenada (aproximadamente, porque la media de CIFAR no es exactamente cero); una red que aprovecha la estructura de las imágenes debe quedar por debajo. La segunda parte genera 10.000 imágenes con el muestreador de Heun de <Ref to="p07.ode-solver-samplers">p07-l04</Ref> y calcula su FID frente a la referencia de entrenamiento. Cada evaluación guarda `evaluation-10000.json` y una cuadrícula de 32 muestras `muestras.png` en el directorio de la corrida, sin sustituir una evaluación previa.
+
+```python run runtime=local title="Evaluar FID-10k y error por nivel"
+import os, json, pathlib, importlib.metadata
+import numpy as np
+import torch
+
+SAMPLES=int(os.environ.get("P07_L05_SAMPLES","10000"))
+BAND_LEVELS=(.02,.05,.12,.3,.8,2.,5.,20.)
+SAMPLE_SEED=87010
+
+def denoise_variant(net,mode,y,sigma,abar):
+    """Estimación de x₀ de las cuatro variantes en las mismas coordenadas y = x₀ + σ ε."""
+    s=torch.full((len(y),),float(sigma),device=y.device)
+    scale=s[:,None,None,None]
+    if mode=="edm":
+        return EDMPrecond(net,SIGMA_DATA)(y,s).float()
+    alpha=torch.rsqrt(1+scale.square())
+    z=alpha*y
+    if mode=="noise":
+        times=torch.full((len(y),),time_from_ratio(float(sigma),abar),device=y.device)
+        return y-scale*net(z,times).float()
+    if mode=="eps":
+        return y-scale*net(z,s.log()/4).float()
+    if mode=="v":
+        return alpha*z-scale*alpha*net(z,s.log()/4).float()
+    raise ValueError("Variante desconocida")
+
+@torch.inference_mode()
+def heun_edm(net,mode,abar,initial):
+    # 18 niveles ρ=7 de 80 a 0.02 y después 0: 17 pasos de Heun y uno de Euler, 35 evaluaciones.
+    levels=np.append(np.linspace(80**(1/7),.02**(1/7),18)**7,0.)
+    y,nfe=initial.clone(),0
+    for s,q in zip(levels[:-1],levels[1:]):
+        with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+            d=denoise_variant(net,mode,y,s,abar)
+        slope=(y-d)/s
+        predicted=y+(q-s)*slope; nfe+=1
+        if q>0:
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                d2=denoise_variant(net,mode,predicted,q,abar)
+            y=y+(q-s)*(slope+(predicted-d2)/q)/2; nfe+=1
+        else:
+            y=predicted
+    return y,nfe
+
+@torch.inference_mode()
+def noise_bands(net,mode,abar,test_images,device):
+    """MSE del denoiser por coordenada en 1000 imágenes de prueba y niveles fijos (escala común)."""
+    bands=[]
+    for index,s in enumerate(BAND_LEVELS):
+        gen=torch.Generator(device=device).manual_seed(2400+index)
+        total=0.
+        for start in range(0,1000,50):
+            x=torch.from_numpy(test_images[start:start+50]).permute(0,3,1,2).to(device).float()/127.5-1
+            eps=torch.randn(x.shape,device=device,generator=gen)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                prediction=denoise_variant(net,mode,x+s*eps,s,abar)
+            total+=float((prediction-x).square().sum())
+        bands.append({"sigma":s,"mse":total/(1000*3*32*32)})
+    return bands
+
+def save_grid(pixels,path):
+    from PIL import Image
+    canvas=Image.new("RGB",(256,128))
+    for i,image in enumerate(pixels[:32]):
+        canvas.paste(Image.fromarray(image),(32*(i%8),32*(i//8)))
+    canvas.save(path)
+
+def evaluate_variant(run_dir,reference_dir,test_images,samples=SAMPLES):
+    run_dir=pathlib.Path(run_dir)
+    output=run_dir/f"evaluation-{samples}.json"
+    if output.exists():
+        print("Ya evaluada:",output); return
+    device=torch.device("cuda")
+    saved=torch.load(run_dir/"model.pt",map_location="cpu",weights_only=True)
+    config=saved["config"]
+    net=DiffusionUNet().to(device).eval()
+    net.load_state_dict(saved["model"],strict=True)
+    abar=linear_abar().numpy()
+    bands=noise_bands(net,config["mode"],abar,test_images,device)
+    mean,cov,extractor,resize,record=load_fid_reference(reference_dir,device)
+    chunks=[]
+    for start in range(0,samples,32):
+        count=min(32,samples-start)
+        gen=torch.Generator(device=device).manual_seed(SAMPLE_SEED+start)   # mismos ruidos en todas las variantes
+        sample,nfe=heun_edm(net,config["mode"],abar,80*torch.randn((count,3,32,32),device=device,generator=gen))
+        if nfe!=35: raise AssertionError("NFE inconsistente")
+        pixels=((sample.clamp(-1,1)+1)*127.5).round().byte().permute(0,2,3,1).cpu().numpy()
+        if start==0: save_grid(pixels,run_dir/"muestras.png")
+        resized=np.stack([resize(image) for image in pixels]).transpose(0,3,1,2)
+        with torch.inference_mode():
+            chunks.append(extractor(torch.from_numpy(resized).to(device)).cpu().numpy())
+        if (start//32)%50==0: print(run_dir.name,"imágenes generadas:",start+count,flush=True)
+    result={"config":config,"fid":feature_fid(np.concatenate(chunks),mean,cov),"bands":bands,
+            "samples":samples,"batch":32,"sample_seed":SAMPLE_SEED,"nfe":35,
+            "sampler":"Heun determinista, 18 niveles ρ=7 de 80 a 0.02 y cero",
+            "train_features_sha256":record["train_sha256"],"extractor_sha256":record["extractor_sha256"],
+            "versions":{n:importlib.metadata.version(n) for n in ("torch","numpy","clean-fid")}}
+    publish_json(output,result)
+    print(run_dir.name,"FID:",round(result["fid"],2),"→",output)
+    del net,extractor,mean,cov
+    torch.cuda.empty_cache()
+
+def run_evaluations():
+    reference=os.environ.get("P07_L02_REF")
+    if not reference or not pathlib.Path(reference).is_absolute():
+        raise ValueError("P07_L02_REF debe ser el directorio absoluto de la referencia de p07-l02")
+    runs=sorted(p.parent for p in PLAN_DIR.glob("*/model.pt"))
+    if not runs: raise FileNotFoundError("No hay modelos terminados en "+str(PLAN_DIR))
+    test_images=load_cifar("test")
+    for run in runs:
+        evaluate_variant(run,reference,test_images)
+
+levels=np.append(np.linspace(80**(1/7),.02**(1/7),18)**7,0.)
+print("Niveles del muestreador:",np.round(levels,3).tolist())
+print("Evaluaciones por imagen:",2*(len(levels)-2)+1)
+if os.environ.get("P07_L05_EVAL")=="1":
+    run_evaluations()
+```
+
+Las cuatro variantes usan exactamente el mismo integrador: la conversión a $\hat x_0$ es lo único que depende de la variante. Para `noise`, el nivel $\sigma$ se traduce a un tiempo continuo con la misma $\bar\alpha$ interpolando $-\ln\bar\alpha$ como en p07-l04; la red se entrenó con tiempos enteros, así que entre ellos interpola su embedding, algo que funciona bien en la práctica pero que conviene vigilar en la cuadrícula de muestras. El estado inicial es $80\,\varepsilon$: a $\sigma=80$ la señal de desviación 0.5 es despreciable frente al ruido, y empezar sin ella es una aproximación excelente del prior.
+
+La última celda reúne la tabla. Busca las evaluaciones del plan, exige que las cuatro variantes tengan las mismas semillas (al menos dos) y que todas compartan protocolo de evaluación, presupuesto, datos y huella del código. Imprime el FID de cada variante con media y desviación entre semillas, las diferencias emparejadas de la escalera con su intervalo t del 95 % y el error por nivel promediado sobre semillas. Guarda el resumen en `ablacion-10000.json` y la figura del error por nivel en `bandas-10000.png`, con la curva $c_{\rm out}^2$ del denoiser lineal como referencia.
+
+```python run runtime=local title="Tabla de ablación con intervalos"
+import json, pathlib
+import numpy as np
+
+STAIRS=(("eps","noise","distribución de σ y codificación del nivel"),
+        ("v","eps","parametrización y peso (ε → v)"),
+        ("edm","v","σ_data = 0.5 en lugar de 1"),
+        ("edm","noise","total"))
+
+def summarize_ablation(plan_dir=PLAN_DIR,samples=SAMPLES):
+    from scipy.stats import t as student_t
+    rows=[json.loads(p.read_text(encoding="utf-8")) for p in sorted(pathlib.Path(plan_dir).glob(f"*/evaluation-{samples}.json"))]
+    keyed={(r["config"]["mode"],r["config"]["seed"]):r for r in rows}
+    seeds=sorted({seed for _,seed in keyed})
+    missing=[f"{m}-s{s}" for m in MODES for s in seeds if (m,s) not in keyed]
+    if len(seeds)<2 or missing:
+        raise ValueError(f"Faltan evaluaciones: {missing or 'se necesitan al menos 2 semillas'}")
+    protocol=("samples","batch","sample_seed","nfe","sampler","train_features_sha256","extractor_sha256","versions")
+    training=("steps","batch","lr","sigma_data","precision","flip_probability","dataset_revision",
+              "train_images_sha256","source_sha256","versions")
+    first=rows[0]
+    if any([r[k] for k in protocol]!=[first[k] for k in protocol] for r in rows):
+        raise ValueError("Protocolos de evaluación distintos")
+    if any([r["config"][k] for k in training]!=[first["config"][k] for k in training] for r in rows):
+        raise ValueError("Presupuestos o código de entrenamiento distintos")
+    fid={m:np.array([keyed[m,s]["fid"] for s in seeds]) for m in MODES}
+    n=len(seeds); q=student_t.ppf(.975,df=n-1)
+    print(f"FID con {samples} muestras, {first['config']['steps']} actualizaciones, semillas {seeds}")
+    for m in MODES:
+        print(f"  {m:6s} media {fid[m].mean():7.2f}  desviación {fid[m].std(ddof=1):6.2f}  por semilla {np.round(fid[m],2).tolist()}")
+    summary={"seeds":seeds,"fid":{m:fid[m].tolist() for m in MODES},"steps":[]}
+    print("Diferencias emparejadas por semilla (negativo = mejora), IC t del 95 %:")
+    for new,old,label in STAIRS:
+        diff=fid[new]-fid[old]; sd=diff.std(ddof=1)
+        half=q*sd/np.sqrt(n) if sd>0 else float("nan")
+        print(f"  {new}−{old} ({label}): {diff.mean():+.2f} ± {half:.2f}  valores {np.round(diff,2).tolist()}")
+        summary["steps"].append({"cambio":f"{new}-{old}","factor":label,"diferencias":diff.tolist(),
+                                 "media":float(diff.mean()),"semiancho_95":float(half)})
+    levels=[b["sigma"] for b in first["bands"]]
+    bands={m:np.mean([[b["mse"] for b in keyed[m,s]["bands"]] for s in seeds],axis=0) for m in MODES}
+    print("MSE del denoiser por nivel (media de semillas), σ =",levels)
+    for m in MODES:
+        print(f"  {m:6s}",np.array2string(bands[m],precision=4))
+    summary["bands"]={"sigma":levels,**{m:bands[m].tolist() for m in MODES}}
+    out=pathlib.Path(plan_dir)/f"ablacion-{samples}.json"
+    out.write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
+    import matplotlib; matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig,ax=plt.subplots(figsize=(6,4))
+    for m in MODES: ax.loglog(levels,bands[m],marker="o",label=m)
+    ax.loglog(levels,[s*s*SIGMA_DATA**2/(s*s+SIGMA_DATA**2) for s in levels],"k--",lw=1,label="denoiser lineal $c_{out}^2$")
+    ax.set_xlabel("σ"); ax.set_ylabel("MSE por coordenada"); ax.legend(); fig.tight_layout()
+    fig.savefig(pathlib.Path(plan_dir)/f"bandas-{samples}.png",dpi=150); plt.close(fig)
+    print("Resumen y figura en",plan_dir)
+    return summary
+
+found=sorted(PLAN_DIR.glob(f"*/evaluation-{SAMPLES}.json"))
+print("Evaluaciones encontradas en",PLAN_DIR,":",len(found),"de",len(MODES)*len(SEEDS))
+if len(found)>=2*len(MODES):
+    summarize_ablation()
+```
+
+Cómo comprobar que lo que obtienes tiene sentido, antes de interpretar la tabla:
+
+- **El circuito.** La pasada corta debe terminar las cuatro corridas, imprimir 35 evaluaciones por imagen y dejar una cuadrícula en cada directorio. Si interrumpes una corrida a mitad y relanzas la celda, el registro debe decir «Reanudando … desde la actualización» con el último múltiplo de 1000.
+- **El error por nivel.** Con el plan completo, todas las variantes deberían quedar por debajo de la curva $c_{\rm out}^2$ en los niveles intermedios; si una no lo hace, su conversión a $\hat x_0$ o su codificación del nivel están mal. Mira dónde se separan: el análisis de pesos predice que `eps` será la peor en los niveles altos.
+- **Las muestras.** Una cuadrícula de manchas uniformes o de colores saturados en una sola variante suele indicar un error de signo o de escala en su conversión, no un mal entrenamiento.
+- **La tabla.** Mira primero la desviación entre semillas de cada variante: es el tamaño mínimo de una diferencia que puedes atribuir. Después lee los peldaños con su intervalo. Un efecto cuyo intervalo cruza el cero queda sin decidir a este presupuesto.
+
+Una pasada corta ya enseña algo, con cautela. Tras solo 40 actualizaciones con la semilla 31, el error por coordenada a $\sigma=20$ fue 19.2 para `noise` y 46.1 para `eps`, frente a 0.25 del denoiser lineal $c_{\rm skip}y$: con una red de ruido poco entrenada, el factor $\sigma$ de la conversión domina el error a ruido alto, como predice el análisis de pesos. A $\sigma=0.02$ ambas daban 0.0004, el mismo valor que $c_{\rm out}^2$. Son cifras de una ejecución mínima: sirven para comprobar que el circuito y las conversiones se comportan como se espera, no para ordenar variantes. Una reanudación tras un corte a mitad de corrida debe reproducir la corrida continua; como los cuatro estados aleatorios y el de Adam se restauran, los pesos finales coinciden bit a bit en CPU, y en GPU solo pueden separarse por el no determinismo de algunas operaciones de cuDNN.
+
+## Errores típicos
+
+<Warning>
+
+**Comparar variantes con presupuestos distintos.** Si una variante entrena más actualizaciones, con otro lote o con otra tasa de aprendizaje, la diferencia de FID mezcla presupuesto y diseño. Fija actualizaciones, imágenes vistas y optimizador, y deja que la tabla compruebe que coinciden. Lo mismo vale para el número de semillas: no compares la mejor de tres de una variante con una sola corrida de otra.
+
+**Cambiar a la vez el muestreador y la parametrización.** EDM propone también un muestreador nuevo, y es tentador evaluar el DDPM con su muestreador ancestral de 1000 pasos y la variante EDM con Heun de 35. Entonces no sabrás si la mejora viene del entrenamiento o del muestreo. Aquí todas usan el mismo Heun; el efecto del muestreador ya lo mediste aparte en p07-l04.
+
+**Usar una σ_data que no corresponde a tus datos.** $\sigma_{\rm data}=0.5$ supone píxeles en $[-1,1]$ con la dispersión de CIFAR-10. Con imágenes en $[0,1]$, la desviación real es unos 0.25 y la media 0.47, no cero, y la precondición deja de normalizar: la entrada y el objetivo de la red tienen varianzas lejos de uno, y el salto, que supone datos el doble de dispersos, confía en $y$ más de lo óptimo. Mide la desviación en tu conjunto antes de fijar la constante.
+
+**Leer la pérdida de entrenamiento como medida de calidad.** Cada variante tiene su escala de pérdida; que la de `edm` sea mayor que la de `eps` no dice nada. Compara en una escala común (el error de $\hat x_0$ por nivel) y, para calidad de imagen, con la métrica de muestras.
+
+</Warning>
+
+## Ejercicios
+
+<CodeExercise id="edm-wrapper" title="Implementar la precondición" difficulty={3} runtime="local" prompt="Implementa EDMPrecond(model, sigma_data). forward(y, sigma) recibe un tensor con lote y una sigma positiva por elemento, calcula c_in, c_skip, c_out y c_noise según EDM y devuelve el denoiser D = c_skip·y + c_out·model(c_in·y, c_noise). Conserva los gradientes. Los tests comprueban los escalados con una red identidad y que la entrada de la red y el objetivo normalizado tienen varianza próxima a uno." starter={String.raw`import torch
+from torch import nn
+class EDMPrecond(nn.Module):
+    def __init__(self,model,sigma_data):
+        super().__init__()
+    def forward(self,y,sigma):
+        pass`} solution={String.raw`import torch
+from torch import nn
+class EDMPrecond(nn.Module):
+    def __init__(self,model,sigma_data):
+        super().__init__()
+        self.model=model
+        self.sigma_data=float(sigma_data)
+    def forward(self,y,sigma):
+        s=sigma.reshape((len(y),)+(1,)*(y.ndim-1))
+        d=self.sigma_data
+        total=s.square()+d*d
+        cin=total.rsqrt()
+        skip=d*d/total
+        cout=s*d*total.rsqrt()
+        return skip*y+cout*self.model(cin*y,sigma.log()/4)`} tests={String.raw`import torch
+from torch import nn
+def test_escalas_y_gradiente():
+    class Unit(nn.Module):
+        def forward(self,x,t):
+            assert torch.allclose(t,torch.log(torch.tensor([.5,1.]))/4)
+            return x
+    y=torch.ones(2,1,2,2,requires_grad=True)
+    result=EDMPrecond(Unit(),.5)(y,torch.tensor([.5,1.]))
+    assert torch.allclose(result[:,0,0,0],torch.tensor([1.,.6]))
+    result.sum().backward()
+    assert torch.isfinite(y.grad).all()
+def test_varianza_objetivo():
+    generator=torch.Generator().manual_seed(41)
+    x=.5*torch.randn(100000,generator=generator)
+    n=.5*torch.randn(100000,generator=generator)
+    y=x+n
+    class Spy(nn.Module):
+        def forward(self,z,t):
+            self.input=z.detach()
+            return torch.zeros_like(z)
+    spy=Spy()
+    predicted=EDMPrecond(spy,.5)(y[:,None],torch.full((len(y),),.5))[:,0]
+    assert torch.allclose(predicted,.5*y)
+    residual=(x-.5*y)/(.25/(.5**.5))
+    assert abs(residual.var().item()-1)<.03
+    assert abs(spy.input.var().item()-1)<.03`} />
+
+<NumericExercise id="peso-v-edm" title="Cuánto pesa v frente a EDM" difficulty={2} question="Con σ_data = 0.5, calcula el peso efectivo w·c_out² de la pérdida v en σ = 2 (EDM vale 1 en todos los niveles)." answer={0.29411764705882354} rtol={0.002} solution="El peso efectivo de v es d²(1+σ²)/(σ²+d²) = 0.25·5/4.25 ≈ 0.294. A ruido alto, v da a cada error unitario del objetivo normalizado menos de un tercio del peso que le da EDM; con σ → ∞ el cociente tiende a d² = 0.25." />
+
+<Quiz id="ruido-alto" question="Con muy poca señal (σ = 50, por ejemplo), ¿qué problema tiene una red que predice el ruido ε?" options={["Predecir ε es casi la identidad y su error apenas cuenta en la pérdida, pero al reconstruir x̂₀ = y − σ·ε̂ ese error se multiplica por σ.", "La pérdida de ruido se vuelve infinita en ese régimen para cualquier red.", "La predicción de ruido no puede generar imágenes de calidad con ningún calendario.", "El objetivo ε deja de tener varianza uno cuando σ es grande."]} answer={0} optionNotes={["Correcto: el peso efectivo d²/(σ²+d²) tiende a cero, así que la pérdida no penaliza esos errores, y la conversión a datos los amplifica por σ. Es un problema de condicionamiento.","La pérdida es el error cuadrático de ε, que tiene varianza uno: no diverge en ningún nivel. Lo que se dispara es el error al convertir a x₀.","El DDPM predice ruido y genera buenas imágenes: su calendario y su muestreo compensan el problema. No es un veredicto universal.","ε ~ N(0, I) tiene varianza uno en todos los niveles; precisamente por eso la red lo aprende fácil y el problema está en la conversión."]} explanation="La dificultad no está en aprender ε sino en lo que cuesta su error al pasar a la imagen: un factor σ en la conversión y un peso casi nulo en la pérdida." />
+
+<Quiz id="aislar-sigma-data" question="En la escalera del laboratorio, ¿qué comparación aísla el efecto de usar σ_data = 0.5 en lugar de 1?" options={["edm frente a v, con la misma semilla.", "edm frente a noise, con la misma semilla.", "v frente a eps, con la misma semilla.", "edm con la semilla 31 frente a edm con la semilla 32."]} answer={0} optionNotes={["Correcto: v es exactamente la precondición EDM con σ_data = 1, con la misma distribución y la misma codificación del nivel, así que solo cambia σ_data.","Esa diferencia es el efecto total: cambia también la distribución de niveles y la parametrización.","Esa diferencia mide el paso de predecir ε a predecir v con todo lo demás igual; σ_data no interviene.","Eso mide la variación entre semillas de una misma variante, no el efecto de ningún factor."]} explanation="La equivalencia entre v y EDM con σ_data = 1 convierte la comparación edm − v en una ablación limpia de un único factor." />
+
+<Quiz id="ablacion-mal-disenada" question="Un compañero entrena el DDPM 200.000 pasos y EDM 100.000 pasos con el doble de lote, evalúa el DDPM con muestreo ancestral de 1000 pasos y EDM con Heun de 35, y concluye que la precondición EDM mejora el FID en 1.5 puntos. ¿Qué es lo más defendible?" options={["La conclusión no se sostiene: cambian a la vez la precondición, la pérdida, la distribución y el muestreador, y no hay réplicas para estimar la variación.", "Es válida porque ambos modelos vieron el mismo número de imágenes.", "Es válida si 1.5 puntos supera el 2 % de variación aleatoria que estima EDM.", "Solo falta repetir la evaluación de FID tres veces y quedarse con el mínimo."]} answer={0} optionNotes={["Correcto: igual número de imágenes no basta; la diferencia mezcla al menos cuatro factores, y la tabla 2 de EDM muestra que la precondición sola apenas cambia el FID.","Igualar imágenes vistas controla el presupuesto de datos, pero no el muestreador ni los demás componentes que cambian a la vez.","El 2 % es la variación de la evaluación de un mismo modelo; no cubre la variación entre entrenamientos ni resuelve la mezcla de factores.","Repetir la evaluación reduce el ruido de la métrica, pero no separa los factores ni la variación entre semillas de entrenamiento."]} explanation="Una atribución exige cambiar un factor cada vez con el resto fijo, incluido el muestreador, y réplicas por semilla para estimar la incertidumbre." />
+
+## Resumen
+
+<KeyIdea>
+
+EDM descompone el denoiser en un salto lineal, una red con entradas y objetivos de varianza unitaria y un peso $\lambda=1/c_{\rm out}^2$ que da a todos los niveles la misma escala de error. Las parametrizaciones de datos, ruido y $v$ son la misma pérdida con otro peso efectivo, y $v$ es exactamente EDM con $\sigma_{\rm data}=1$. Lo que cambia el resultado es dónde se pone el esfuerzo, que depende a la vez del peso y de la distribución de niveles. Para saber qué decisión mejora el FID hay que cambiarlas de una en una, con el resto del protocolo fijo, y medir diferencias emparejadas entre semillas.
+
+</KeyIdea>

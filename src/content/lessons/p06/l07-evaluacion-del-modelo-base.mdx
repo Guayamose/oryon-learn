@@ -1,0 +1,668 @@
+---
+lesson: p06-l07
+status: completa
+---
+
+import SamplingExplorer from '@/widgets/p06/l07/SamplingExplorer';
+
+## Tres preguntas, tres mediciones
+
+Tras el preentrenamiento largo tienes una carpeta de checkpoints y una curva de pérdida que baja. Eso responde a una sola pregunta: cuánta probabilidad asigna el modelo a texto parecido al de entrenamiento. No dice si el modelo elige la continuación sensata de una escena cotidiana, ni si lo que escribe tiene sentido. Una pérdida de validación menor no equivale a resolver una pregunta de sentido común, y un texto fluido no demuestra que su contenido sea correcto.
+
+Por eso evaluaremos el modelo desde tres ángulos, cada uno con su protocolo:
+
+1. **Probabilidad de texto reservado**: pérdida, perplejidad y bits por byte.
+2. **Elección entre continuaciones**: HellaSwag puntuado por verosimilitud, con un intervalo de confianza y una comparación emparejada con el GPT-2 público de 124 millones de parámetros.
+3. **Muestras generadas**: inspección cualitativa con temperatura, top-k y top-p fijados de antemano.
+
+La regla que une las tres es la misma: datos, tokenizador y protocolo se fijan antes de mirar el resultado. Y el evaluador se valida primero sobre un modelo cuya cifra se conoce, el GPT-2 público, antes de creer lo que dice del tuyo.
+
+Empecemos por la mirada más intuitiva. El panel muestra la distribución real del siguiente token de **GPT-2 público** tras el contexto «Once upon a time», calculada a partir de sus 50257 logits, y una continuación generada con cada configuración. Sube la temperatura y observa cómo se aplana la distribución; baja top-p y observa cómo se corta la cola y la masa restante se reparte entre los supervivientes.
+
+<Figure title="Temperatura, top-k y top-p" interactive caption="GPT-2 público (124M), contexto fijo. Las barras se calculan sobre los 50257 logits guardados; la barra fina es la probabilidad tras la temperatura y la gruesa la final, tras truncar y renormalizar. Las continuaciones se generaron con la misma semilla para cada combinación.">
+  <SamplingExplorer client:visible />
+</Figure>
+
+Prueba tres cosas. Con temperatura 0.4, «,» se lleva el 98 % de la masa y top-p 0.8 o 0.95 deja un único candidato: el muestreo es casi voraz y la continuación se vuelve repetitiva («the river... the river»). Con temperatura 1.3 sin filtros, los 50257 tokens siguen en juego, la cola recibe masa apreciable y el texto descarrila en pocas palabras; añade top-k 40 y la misma temperatura vuelve a producir frases. Y compara las muestras de configuraciones vecinas: comparten semilla y, aun así, divergen en cuanto cambia la distribución. Una muestra aislada no es una medición.
+
+Esta lección evalúa los checkpoints de la <Ref to="p06.long-run-monitoring">ejecución larga</Ref> con el mismo código con el que evalúa GPT-2, cuyos pesos ya cargaste en el <Ref to="p06.pretrained-weight-parity-test">control de paridad</Ref>.
+
+## Probabilidad de texto y perplejidad
+
+Para una secuencia de $N$ objetivos válidos, la pérdida media en logaritmo natural es
+
+$$
+L=-\frac{1}{N}\sum_{i=1}^{N}\log p_\theta(x_i\given x_{<i}),
+$$
+
+y la perplejidad por token es $\mathrm{PPL}=e^{L}$. Como $e^{L}=\big(\prod_i p_\theta(x_i\given x_{<i})\big)^{-1/N}$, la perplejidad es la inversa de la media geométrica de las probabilidades asignadas a los objetivos: un modelo con perplejidad 20 está, en promedio geométrico, tan indeciso como si eligiera uniformemente entre 20 tokens. Dos detalles de implementación cambian el número. Primero, se acumulan la suma de pérdidas y el número de objetivos y se divide al final; promediar las medias de lotes de distinto tamaño da otro peso a cada token. Segundo, el texto debe estar separado del entrenamiento, con versión, selección y reglas de segmentación registradas.
+
+**La perplejidad depende de la unidad.** Supón que dos modelos con tokenizadores distintos leen el mismo texto de $B$ bytes. El primero lo parte en $N_1$ tokens y el segundo en $N_2$. La log-probabilidad total de la cadena, $\log p_\theta(\text{texto})=-N\,L$, sí es una cantidad comparable si ambos modelan la misma cadena de bytes con la misma política de inicio y fin. Pero la perplejidad la divide por $N_1$ o por $N_2$: el modelo con el vocabulario más fino reparte la misma sorpresa total entre más tokens y aparenta una perplejidad menor sin ser mejor. El tokenizador propio de esta ruta tiene 512 tokens ordinarios frente a los 50257 de GPT-2, así que parte el mismo texto en bastantes más piezas; comparar sus perplejidades por token sería comparar metros con kilómetros.
+
+<Definition title="Bits por byte">
+Para un texto de $B$ bytes en UTF-8 codificado en $N$ tokens con pérdida media $L$ en nats por token, los bits por byte son
+$$
+\mathrm{bpb}=\frac{-\log_2 p_\theta(\text{texto})}{B}=\frac{N\,L}{B\,\ln 2}.
+$$
+Salvo un par de bits por texto, es la longitud en bits por byte de la compresión aritmética de ese texto con el modelo como predictor.
+</Definition>
+
+El denominador $B$ no depende del tokenizador, así que los bits por byte de dos modelos sobre los mismos bytes, con la misma política de documento (aquí, cada texto empieza tras el token de fin de documento de su vocabulario), sí se comparan. Por ejemplo, con $L=3$ nats por token, $N=1000$ tokens y $B=4200$ bytes salen $3000/(4200\ln 2)\approx 1.03$ bits por byte. La comparación sigue teniendo límites: mide la probabilidad del texto elegido, no la calidad general, y documentos, tokens especiales, truncamiento y límites del contexto deben documentarse igual para los dos.
+
+## HellaSwag: puntuar solo el final
+
+[HellaSwag](https://arxiv.org/abs/1905.07830) presenta un contexto breve, sacado de descripciones de vídeos de ActivityNet o de artículos de WikiHow, y cuatro finales candidatos. Los finales erróneos se generaron con un modelo de lenguaje y se seleccionaron por filtrado adversario (*adversarial filtering*): sobreviven los que engañaban a los clasificadores de la época. Según el artículo, las preguntas son triviales para humanos, con más de un 95 % de acierto, mientras que los mejores modelos de entonces no llegaban al 48 %. Cada fila de validación trae `ctx`, la lista `endings`, la etiqueta `label` (una cadena entre `'0'` y `'3'`), un identificador `ind` y el tipo `split_type`, que distingue actividades vistas en entrenamiento (`indomain`) de actividades nuevas (`zeroshot`).
+
+Un modelo base no sabe contestar «la respuesta es la C», pero sí sabe asignar probabilidades. La <Concept id="p06.hellaswag-likelihood-eval">evaluación por verosimilitud de HellaSwag</Concept> convierte la pregunta de opción múltiple en cuatro problemas de modelado de lenguaje, como en la <Ref to="m20.loglikelihood-multiple-choice">puntuación por verosimilitud</Ref>: para cada continuación $e=(e_1,\ldots,e_m)$ tokenizada calcula
+
+$$
+S(e\mid c)=-\frac{1}{m}\sum_{j=1}^{m}\log p_\theta(e_j\mid c,e_{<j})
+$$
+
+y elige la candidata de menor pérdida media. No se genera texto.
+
+**El desplazamiento de índices.** Si el contexto ocupa las posiciones $0,\ldots,C-1$ y el final las posiciones $C,\ldots,C+m-1$, los logits de la posición $t$ predicen el token $t+1$. Por tanto el primer token del final, en la posición $C$, se predice con los logits de la posición $C-1$, la última del contexto; el último token del final, en $C+m-1$, con los de $C+m-2$. Los logits de la última posición del final predicen algo que ya no existe y se descartan. La máscara de puntuación excluye el contexto y el relleno, nunca el primer token del final: es el error más frecuente y el más silencioso, porque el evaluador sigue devolviendo una exactitud razonable.
+
+**La frontera de tokenización.** El resultado también depende de cómo se pretokenizan el contexto y el espacio anterior al final. Aquí codificamos `ctx` y `" " + ending` por separado y concatenamos los identificadores, como el [evaluador de build-nanogpt](https://github.com/karpathy/build-nanogpt/blob/master/hellaswag.py). Tokenizar la cadena completa `ctx + " " + ending` puede fusionar piezas a través de la frontera; es otro protocolo, con otra cifra.
+
+**La normalización por longitud.** Sumar las pérdidas penaliza los finales con más tokens cuando sus pérdidas por token son similares, porque cada token añade un término positivo. Dividir por el número de tokens, como en la <Ref to="m20.length-normalized-scoring">puntuación normalizada por longitud</Ref>, responde a otra pregunta («qué final es más probable por token») y tampoco elimina todos los sesgos: un final largo con muchos tokens muy previsibles al final (signos de puntuación, palabras partidas) baja su media. Otras implementaciones normalizan por caracteres o por bytes, o presentan las opciones con letras en una plantilla. Son métricas distintas, no versiones más o menos precisas de la misma. Nuestro evaluador calcula las dos que reporta build-nanogpt: `acc`, con la suma, y `acc_norm`, con la media; la principal es la segunda.
+
+**Contexto demasiado largo.** Si contexto y continuación no caben en la ventana del modelo, el código conserva toda la continuación y recorta solo el comienzo del contexto; si la continuación no cabe junto con al menos un token de contexto, la rechaza. En la validación de HellaSwag esto no ocurre con GPT-2, pero la regla debe estar escrita y ser la misma para los dos modelos. Las cuatro filas de un ejemplo se completan con relleno a la derecha: como la atención es causal, los tokens de relleno no alteran los logits de las posiciones anteriores y la máscara los ignora.
+
+Con cuatro opciones, un clasificador que eligiera al azar acertaría un 25 % en esperanza. Es la línea base que hay que superar con un intervalo de confianza, no con una cifra puntual.
+
+## Validar el evaluador con GPT-2 público
+
+Antes de evaluar tu modelo, el evaluador debe reproducir una cifra conocida. El evaluador de build-nanogpt, con exactamente este protocolo sobre los 10042 ejemplos de validación, informa para GPT-2 de 124M de `acc` 0.2859 y `acc_norm` 0.2955 en sus comentarios. Es lo que el laboratorio debería obtener con el conjunto completo; una discrepancia de más de unas décimas de punto apunta a un error de máscara, de frontera o de datos, no a ruido, porque el cálculo es determinista salvo diferencias de redondeo en coma flotante.
+
+El mismo fichero recoge también otra cifra para el mismo modelo: el arnés de evaluación de EleutherAI informa de `acc` 28.92 % y `acc_norm` 31.14 %, en un formato de opción múltiple distinto. Y la [reproducción de GPT-2 en llm.c](https://github.com/karpathy/llm.c/discussions/481) cita 29.4 % para GPT-2 (124M) frente a 29.9 % de su modelo de 124M entrenado con 10 mil millones de tokens de FineWeb. Tres cifras para los mismos pesos: la exactitud es una propiedad del par modelo y protocolo.
+
+<Warning title="Compara solo cifras medidas con el mismo script">
+No pongas tu exactitud al lado de una tabla publicada medida con otro protocolo, otra plantilla u otra normalización. Las diferencias de protocolo (31.14 % frente a 29.55 % para los mismos pesos de GPT-2) son del mismo orden que la mejora que querrías detectar. Evalúa la referencia tú mismo, con el mismo código y los mismos ejemplos, y cita la cifra publicada solo como control de que tu evaluador funciona.
+</Warning>
+
+## Una comparación con incertidumbre
+
+La <Concept id="p06.reference-model-comparison">comparación con un modelo de referencia</Concept> exige exactamente los mismos ejemplos, el mismo texto, la misma regla de puntuación y la misma regla de empate (aquí, el menor índice), aunque cada modelo use su propio tokenizador. Registra también las cuatro pérdidas de cada ejemplo, su índice y la respuesta correcta: con la exactitud agregada no se puede auditar un desplazamiento de máscara, y con los detalles por ejemplo sí. Si eliges la mejor de varias configuraciones de evaluación mirando el resultado, esa elección tiene que hacerse en un conjunto de desarrollo distinto del que reportas.
+
+**Intervalo para una exactitud.** Con $k$ aciertos en $n$ ejemplos y $\hat p=k/n$, el modelo más simple trata los aciertos como ensayos de Bernoulli independientes con probabilidad $p$. El intervalo de Wilson, uno de los <Ref to="m05.binomial-proportion-intervals">intervalos para proporciones binomiales</Ref>, se obtiene invirtiendo el contraste por puntuación.
+
+<Theorem title="Intervalo de Wilson">
+Sea $z$ el cuantil $1-\alpha/2$ de la normal estándar. El conjunto de valores $p\in[0,1]$ que cumplen $|\hat p-p|\le z\sqrt{p(1-p)/n}$ es el intervalo
+$$
+\frac{\hat p+\dfrac{z^2}{2n}\pm z\sqrt{\dfrac{\hat p(1-\hat p)}{n}+\dfrac{z^2}{4n^2}}}{1+\dfrac{z^2}{n}}.
+$$
+</Theorem>
+
+<Proof>
+Elevando al cuadrado, la condición equivale a $(\hat p-p)^2\le z^2p(1-p)/n$, es decir, a
+$$
+\Big(1+\frac{z^2}{n}\Big)p^2-\Big(2\hat p+\frac{z^2}{n}\Big)p+\hat p^2\le 0 .
+$$
+El coeficiente principal es positivo, así que el conjunto es el intervalo entre las raíces. El discriminante es
+$$
+\Big(2\hat p+\frac{z^2}{n}\Big)^2-4\Big(1+\frac{z^2}{n}\Big)\hat p^2=\frac{4z^2}{n}\hat p(1-\hat p)+\frac{z^4}{n^2}=4z^2\Big(\frac{\hat p(1-\hat p)}{n}+\frac{z^2}{4n^2}\Big)\ge 0,
+$$
+y las raíces $\big[(2\hat p+z^2/n)\pm\sqrt{\cdot}\,\big]/\big(2(1+z^2/n)\big)$ dan, al dividir numerador y denominador entre 2, la fórmula del enunciado. Ambas raíces están en $[0,1]$ porque el polinomio vale $\hat p^2\ge 0$ en $p=0$ y $(1-\hat p)^2\ge 0$ en $p=1$, con el vértice $(\hat p+z^2/(2n))/(1+z^2/n)$, media ponderada de $\hat p$ y $1/2$, dentro de $[0,1]$.
+</Proof>
+
+A diferencia del intervalo de Wald $\hat p\pm z\sqrt{\hat p(1-\hat p)/n}$, el de Wilson nunca sale de $[0,1]$ y no degenera cuando $\hat p$ vale 0 o 1. Con $z=1.959963984540054$ es un intervalo al 95 % aproximado. Para el conjunto completo, $n=10042$ y $\hat p\approx 0.30$, el semiancho es de unas 0.009: para afirmar que un modelo supera el azar con este criterio, el extremo inferior debe pasar de 0.25, lo que exige al menos 2596 aciertos, una exactitud de 0.2585. Con 32 ejemplos el semiancho ronda las 0.14 y no se puede afirmar casi nada.
+
+El intervalo descansa en dos hipótesis que conviene decir en voz alta. Los ejemplos se tratan como una muestra de una población de preguntas, y una muestra elegida por orden (las primeras filas del fichero) no representa por sí sola todo el benchmark. Y el intervalo habla de la variabilidad de muestreo, no de la contaminación: si el corpus de entrenamiento contiene el texto de HellaSwag, la exactitud está inflada por memorización, y ningún intervalo lo detecta. La <Ref to="m20.benchmark-contamination">contaminación del benchmark</Ref> se investiga aparte, por ejemplo buscando solapes de n-gramas entre el corpus y los ejemplos.
+
+**Comparación emparejada.** Dos intervalos separados no son la forma correcta de comparar dos modelos que responden a las mismas preguntas: ignoran que los errores están correlacionados (las preguntas difíciles lo son para ambos). Para cada ejemplo $i$ sea $D_i=A_i-G_i\in\{-1,0,1\}$, la diferencia entre el acierto del modelo propio $A_i$ y el de GPT-2 $G_i$. Llama $b$ al número de ejemplos que acierta solo el propio y $c$ al de los que acierta solo GPT-2. La diferencia de exactitudes es $\bar D=(b-c)/n$ y, como $D_i^2=1$ exactamente en los $b+c$ ejemplos discordantes,
+
+$$
+\widehat{\operatorname{Var}}(D_i)=\frac{b+c}{n}-\bar D^{\,2},\qquad \bar D\pm z\sqrt{\frac{1}{n}\Big(\frac{b+c}{n}-\bar D^{\,2}\Big)}.
+$$
+
+Los ejemplos que ambos aciertan o ambos fallan no aportan información sobre la diferencia. Bajo la hipótesis nula de igual exactitud, condicionando en $m=b+c$, el número $b$ sigue una binomial $\mathrm{Bin}(m,1/2)$: es la prueba exacta de McNemar, con valor p bilateral $\min\big(1,\;2\sum_{i\le\min(b,c)}\binom{m}{i}2^{-m}\big)$. Un ejemplo hipotético: con $n=10042$, $b=300$ y $c=250$, la diferencia es 0.0050 con intervalo [0.0004, 0.0096] y valor p de McNemar 0.037. Las exactitudes marginales, por separado, tendrían intervalos de Wilson de semiancho cercano a 0.009 que se solapan ampliamente; el análisis emparejado detecta lo que el no emparejado no ve.
+
+```python run title="Wilson y McNemar desde cero"
+import math
+
+Z95 = 1.959963984540054
+
+def wilson(k, n, z=Z95):
+    p = k / n
+    d = 1 + z*z/n
+    centro = (p + z*z/(2*n)) / d
+    semi = z * math.sqrt(p*(1-p)/n + z*z/(4*n*n)) / d
+    return centro - semi, centro + semi
+
+def emparejada(b, c, n, z=Z95):
+    """b: solo acierta A; c: solo acierta B; n: ejemplos comunes."""
+    dif = (b - c) / n
+    se = math.sqrt(((b + c)/n - dif*dif) / n)
+    m = b + c
+    cola = sum(math.comb(m, i) for i in range(min(b, c) + 1)) / 2**m
+    return dif, (dif - z*se, dif + z*se), min(1.0, 2*cola)
+
+n = 10042
+print('Wilson con 0.30 de 10042:', [round(x, 6) for x in wilson(0.30*n, n)])
+print('Wilson con 7 de 32:      ', [round(x, 4) for x in wilson(7, 32)])
+k = next(k for k in range(n) if wilson(k, n)[0] > 0.25)
+print('Aciertos mínimos para superar el 25 %:', k, round(k/n, 4))
+
+# Ejemplo hipotético: A acierta 3000 y B 2950; discrepan en 550 ejemplos
+dif, ic, p = emparejada(300, 250, n)
+print('Diferencia emparejada:', round(dif, 4), [round(x, 4) for x in ic], 'McNemar p =', round(p, 4))
+print('Wilson de A y de B:', [round(x, 4) for x in wilson(3000, n)], [round(x, 4) for x in wilson(2950, n)])
+```
+
+La salida confirma las cifras del texto: los intervalos marginales de A y B se solapan casi por completo y, aun así, el intervalo emparejado excluye el cero.
+
+## Muestrear no es evaluar verosimilitud
+
+En la <Concept id="p06.sampling-qualitative-eval">evaluación cualitativa por muestreo</Concept> escogemos los prompts antes de generar y guardamos configuración, semilla y versión del software. Las tres transformaciones de la distribución del siguiente token se aplican en este orden, que hay que declarar porque cambiarlo puede cambiar el conjunto retenido:
+
+- **Temperatura** $\tau>0$: $q_\tau(v)\propto\exp(\ell_v/\tau)$, con $\ell$ los logits. Con $\tau=1$ se recupera el modelo; cuando $\tau\to 0^+$ la masa se concentra en el argmax (decodificación voraz, con empates repartidos) y cuando $\tau\to\infty$ tiende a la uniforme. La <Ref to="m21.temperature-sampling">temperatura</Ref> no cambia el orden de los tokens, solo lo picuda que es la distribución.
+- **Top-k**: se conservan los $k$ tokens de mayor logit (los empatados con el $k$-ésimo también, en nuestra implementación) y el resto recibe probabilidad cero, como en el <Ref to="m21.top-k-sampling">muestreo top-k</Ref>.
+- **Top-p** o muestreo de núcleo (*nucleus sampling*): se ordenan las probabilidades de mayor a menor y se conserva el prefijo mínimo cuya suma alcanza al menos $p$. El último token entra aunque la masa supere $p$. Es el <Ref to="m21.nucleus-sampling">muestreo de núcleo</Ref> de [Holtzman y colaboradores](https://arxiv.org/abs/1904.09751): su tamaño se adapta a la forma de la distribución, pequeño cuando el modelo está seguro y grande cuando no.
+
+Tras cada filtro se renormaliza. La diferencia entre top-k y top-p se ve en el panel. Tras «Once upon a time», con temperatura 0.7, top-p 0.8 retiene 2 tokens; con temperatura 1 retiene 23, y top-p 0.95 retiene 1810, porque la cola de GPT-2 es larga y plana. Top-k 40 retiene 40 pase lo que pase: demasiados cuando el modelo está seguro, muy pocos cuando no lo está. Combinados (top-k 40 y top-p 0.95 a temperatura 1) quedan 21.
+
+```python run title="Muestreo desde cero: temperatura, top-k y top-p"
+import numpy as np
+
+def filtrar(logits, tau=1.0, top_k=0, top_p=1.0):
+    """Temperatura, después top-k y después top-p. Devuelve probabilidades renormalizadas."""
+    z = np.asarray(logits, dtype=float) / tau
+    if top_k:
+        umbral = np.sort(z)[-top_k]
+        z = np.where(z < umbral, -np.inf, z)
+    p = np.exp(z - z.max())
+    p /= p.sum()
+    if top_p < 1.0:
+        orden = np.argsort(-p, kind='stable')
+        antes = np.cumsum(p[orden]) - p[orden]      # masa estrictamente anterior a cada token
+        p[orden[antes >= top_p]] = 0.0
+        p /= p.sum()
+    return p
+
+logits = np.array([3.0, 2.2, 1.5, 0.3, -0.5, -1.0])
+for tau, k, q in [(1.0, 0, 1.0), (0.5, 0, 1.0), (2.0, 0, 1.0), (1.0, 3, 1.0), (1.0, 0, 0.9)]:
+    p = filtrar(logits, tau, k, q)
+    print(f'tau={tau} top_k={k} top_p={q}: soporte {int((p > 0).sum())}, probs {np.round(p, 3)}')
+
+# Control: el núcleo es el prefijo mínimo con masa >= p
+p0 = filtrar(logits)
+masa = np.cumsum(np.sort(p0)[::-1])
+minimo = int(np.searchsorted(masa, 0.9) + 1)
+assert int((filtrar(logits, top_p=0.9) > 0).sum()) == minimo
+
+# La misma semilla no fija la muestra si cambia la distribución
+u = np.random.default_rng(2026).random(8)
+for tau in (0.5, 1.0, 2.0):
+    acumulada = np.cumsum(filtrar(logits, tau))
+    print('tau', tau, 'tokens', np.searchsorted(acumulada, u, side='right'))
+```
+
+El último bloque muestrea por inversión de la función de distribución con los mismos ocho números uniformes: al cambiar $\tau$ cambian los tokens elegidos. Las implementaciones reales consumen el generador de otra manera, pero el fenómeno es el mismo, y además la cadena entera diverge desde el primer token distinto. Por eso «misma semilla» solo garantiza la misma muestra con la misma distribución, el mismo orden de operaciones y el mismo software.
+
+Una temperatura más baja concentra la distribución, pero no convierte una muestra aislada en una evaluación objetiva. El trabajo de Holtzman y colaboradores estudia cómo el método de decodificación degrada o mejora el texto (repeticiones con búsqueda voraz, incoherencia con muestreo puro); no implica que un valor de top-p corrija errores de conocimiento. Usa varios prompts fijados de antemano y publica las muestras completas, incluidas las fallidas.
+
+<Warning title="Muestras sin semilla no son reproducibles">
+Si generas con temperatura distinta de cero sin fijar la semilla del generador, nadie (ni tú mañana) puede reproducir la muestra que citas, y es imposible saber si la elegiste entre muchas. Fija semilla, prompt, configuración y número de tokens, guárdalos junto a la muestra y no cambies la semilla hasta que «salga bien».
+</Warning>
+
+<Warning title="Probabilidad, exactitud y fluidez son preguntas distintas">
+Una pérdida menor no garantiza mayor exactitud en una tarea, y una muestra convincente puede ser falsa. Elige las métricas antes de observar los resultados y comunica las limitaciones del corpus y del protocolo.
+</Warning>
+
+## Comparación honesta: tokens, datos y cómputo
+
+Una frase como «mi modelo alcanza el 95 % de GPT-2» no significa nada sin el contexto que la explica. Para la comparación final reúne, para cada modelo, lo que se sabe y lo que no:
+
+- **Datos.** GPT-2 se entrenó con WebText, unos 8 millones de documentos y 40 GB de texto según [su artículo](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf), que no publica el número de tokens ni de pasos. Tu modelo, con la muestra de FineWeb-Edu de p06-l02, que es texto educativo filtrado: una distribución distinta, más cercana a algunas preguntas y más lejana de otras.
+- **Tokens vistos.** Los tuyos los lees del checkpoint. No los compares uno a uno con los de GPT-2: con 512 tokens ordinarios cada token cubre menos bytes, así que el mismo presupuesto de tokens equivale a menos texto. La unidad común es el byte.
+- **Cómputo.** Para un transformer denso, el entrenamiento cuesta del orden de $6ND$ operaciones de coma flotante, con $N$ parámetros y $D$ tokens, como estima [Kaplan y colaboradores](https://arxiv.org/abs/2001.08361). Calcúlalo con tus $N$ y $D$ reales, y anota horas de GPU y tasa sostenida.
+- **Tokenizador y contexto.** Un vocabulario pequeño consume más posiciones del contexto por frase y deja más capacidad del modelo en la tabla de embeddings relativa al resto.
+
+Con esa tabla puedes escribir una comparación que se sostiene: exactitud y bits por byte de cada modelo medidos con el mismo script, la diferencia emparejada con su intervalo, y las diferencias de datos, tokens y cómputo que la explican. Lo que no puedes es atribuir la brecha a una sola causa: datos, cómputo, tokenizador y posible contaminación están confundidos, y separarlos requiere experimentos controlados como las ablaciones de la lección siguiente.
+
+¿Qué cabe esperar? Las referencias publicadas con el tokenizador de GPT-2 dan una orientación: en la reproducción de llm.c, un modelo de 124M entrenado con 10 mil millones de tokens de FineWeb supera ligeramente a GPT-2 en HellaSwag. Para un modelo con el vocabulario de 512 tokens de esta ruta y el presupuesto de una sola GPU no hay una cifra publicada con la que contrastar; el criterio objetivo es el del intervalo: el modelo supera el azar si el extremo inferior de Wilson pasa de 0.25, y se acerca a GPT-2 según el intervalo emparejado.
+
+## Laboratorio: evaluador, GPT-2 y tus checkpoints
+
+El laboratorio entrega el evaluador completo y lo ejecuta en tres pasos: GPT-2 público sobre los 10042 ejemplos de validación, cada checkpoint de tu ejecución larga sobre los mismos ejemplos, y la comparación final con muestras de ambos modelos. Usa la GPU si existe.
+
+Requisitos: `torch`, `transformers==5.20.2` y `matplotlib`, más `regex`, `tiktoken` e `hypothesis`, que importa la celda del tokenizador de p06-l01. Ejecuta desde la raíz del proyecto (o fija `P06_PROJECT_ROOT`), porque el código lee la clase GPT de p06-l03 y el tokenizador de p06-l01 de las propias lecciones, como hacían las anteriores. Variables de entorno:
+
+| Variable | Por defecto | Uso |
+|---|---|---|
+| `P06_EVAL_DIR` | `p06_eval` | Caché de HellaSwag y todos los resultados. |
+| `P06_CKPT_DIR` | `p06_long` | Carpeta (recursiva) con los `.pt` de p06-l06. |
+| `P06_DATA_DIR` | `p06_data` | Manifiesto y vocabulario de p06-l02. |
+| `P06_HS_LIMIT` | `10042` | Número de ejemplos; menos solo para pruebas. |
+| `P06_TRUST_CKPT` | sin fijar | Ponlo a `1` solo si tus checkpoints guardan objetos que no son tensores. |
+
+Los checkpoints se cargan con `torch.load(..., weights_only=True)`, que solo reconstruye tensores y tipos básicos. Un `.pt` cargado sin esa protección se deserializa con `pickle` y puede ejecutar código arbitrario al abrirse, así que la carga completa queda restringida a ficheros que hayas generado tú y se activa explícitamente. De cada checkpoint el código toma los pesos (`model` o el propio diccionario), el paso (`step`) y los tokens vistos (`tokens` o `tokens_seen`); la arquitectura la deduce de las formas de los pesos salvo el número de cabezas, que lee de `config` si existe (si no, 12). Si `vocab_sha256` está guardado, comprueba que coincide con el del manifiesto.
+
+```python run runtime=local title="Evaluador HellaSwag, bits por byte y muestreo"
+"""Evaluación del modelo base: HellaSwag por verosimilitud, bits por byte, comparación emparejada y muestreo."""
+import hashlib
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+REV = '607a30d783dfa663caf39e06633721c8d4cfcd7e'          # revisión fijada de gpt2 en Hugging Face
+HERE = Path(os.environ.get('P06_EVAL_DIR', 'p06_eval')).resolve()
+HERE.mkdir(parents=True, exist_ok=True)
+CKPT_DIR = Path(os.environ.get('P06_CKPT_DIR', 'p06_long')).resolve()
+LIMIT = int(os.environ.get('P06_HS_LIMIT', '10042'))
+DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+HS_TOTAL = 10042
+Z95 = 1.959963984540054
+
+def fetch(url, path):
+    if not path.exists():
+        for attempt in range(8):
+            try:
+                with urllib.request.urlopen(url, timeout=90) as response:
+                    payload = response.read()
+                break
+            except urllib.error.HTTPError as error:
+                if error.code not in (429, 500, 502, 503, 504) or attempt == 7:
+                    raise
+                time.sleep(min(60, 5 * 2**attempt))
+        tmp = path.with_suffix('.tmp')
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
+    return path.read_bytes()
+
+def hellaswag_rows(limit=LIMIT):
+    """Primeras `limit` filas de validación, en orden, con una huella de su contenido."""
+    limit = min(limit, HS_TOTAL)
+    rows, digest = [], hashlib.sha256()
+    for offset in range(0, limit, 100):
+        count = min(100, HS_TOTAL - offset)
+        url = ('https://datasets-server.huggingface.co/rows?dataset=Rowan%2Fhellaswag'
+               f'&config=default&split=validation&offset={offset}&length={count}')
+        payload = json.loads(fetch(url, HERE / f'hellaswag-{offset:05d}-{count}.json'))
+        assert payload['num_rows_total'] == HS_TOTAL
+        assert [r['row_idx'] for r in payload['rows']] == list(range(offset, offset + count))
+        rows.extend(r['row'] for r in payload['rows'])
+    rows = rows[:limit]
+    assert len({r['ind'] for r in rows}) == len(rows), 'identificadores repetidos'
+    for r in rows:
+        assert len(r['endings']) == 4 and r['label'] in ('0', '1', '2', '3')
+        digest.update(json.dumps(r, sort_keys=True, ensure_ascii=False).encode('utf-8'))
+    return rows, digest.hexdigest()
+
+def logits_of(model, ids):
+    out = model(ids)
+    return out.logits if hasattr(out, 'logits') else out
+
+def context_size(model):
+    return model.context if hasattr(model, 'context') else model.config.n_positions
+
+@torch.no_grad()
+def scores(model, ctx, ends):
+    """Suma y media de la pérdida de cada final; el contexto no se puntúa."""
+    assert ctx and all(ends)
+    max_len = context_size(model)
+    rows, start = [], []
+    for ending in ends:
+        if len(ending) >= max_len:
+            raise ValueError('el final no cabe con al menos un token de contexto')
+        prefix = ctx[-(max_len - len(ending)):]          # recorta solo el comienzo del contexto
+        rows.append(prefix + ending)
+        start.append(len(prefix))
+    tokens = torch.zeros((len(rows), max(map(len, rows))), dtype=torch.long)
+    for i, row in enumerate(rows):
+        tokens[i, :len(row)] = torch.tensor(row)        # relleno a la derecha: no afecta a lo anterior
+    logits = logits_of(model, tokens.to(DEVICE)).float()
+    out = []
+    for i, row in enumerate(rows):
+        segment = logits[i, start[i]-1:len(row)-1]      # la posición t predice el token t+1
+        labels = tokens[i, start[i]:len(row)].to(DEVICE)
+        total = F.cross_entropy(segment, labels, reduction='sum').item()
+        out.append((total, total / len(labels)))
+    return out
+
+def evaluate_examples(model, encode, rows, log_every=1000):
+    model.eval()
+    correct = correct_sum = 0
+    details = []
+    for idx, row in enumerate(rows):
+        ctx = encode(row['ctx'])
+        ends = [encode(' ' + e) for e in row['endings']]
+        values = scores(model, ctx, ends)
+        means = [m for _, m in values]
+        sums = [s for s, _ in values]
+        pred = min(range(4), key=means.__getitem__)     # empate: el menor índice
+        pred_sum = min(range(4), key=sums.__getitem__)
+        label = int(row['label'])
+        correct += pred == label
+        correct_sum += pred_sum == label
+        details.append({'ind': row['ind'], 'split_type': row['split_type'], 'label': label,
+                        'prediction': pred, 'prediction_sum': pred_sum, 'mean_losses': means})
+        if (idx + 1) % log_every == 0:
+            print(f'  {idx+1} ejemplos, acc_norm {correct/(idx+1):.4f}', flush=True)
+    return correct, correct_sum, details
+
+def wilson(k, n, z=Z95):
+    p = k / n
+    d = 1 + z*z/n
+    center = (p + z*z/(2*n)) / d
+    half = z * math.sqrt(p*(1-p)/n + z*z/(4*n*n)) / d
+    return center - half, center + half
+
+def paired(details_a, details_b, z=Z95):
+    """Diferencia emparejada de acc_norm (A menos B), intervalo normal y McNemar exacto."""
+    assert [d['ind'] for d in details_a] == [d['ind'] for d in details_b], 'ejemplos distintos'
+    n = len(details_a)
+    hit_a = [d['prediction'] == d['label'] for d in details_a]
+    hit_b = [d['prediction'] == d['label'] for d in details_b]
+    b = sum(x and not y for x, y in zip(hit_a, hit_b))
+    c = sum(y and not x for x, y in zip(hit_a, hit_b))
+    diff = (b - c) / n
+    se = math.sqrt(max(0.0, (b + c)/n - diff*diff) / n)
+    m = b + c
+    p_value = 1.0 if m == 0 else min(1.0, 2 * sum(math.comb(m, i) for i in range(min(b, c) + 1)) / 2**m)
+    return {'n': n, 'only_a': b, 'only_b': c, 'difference': diff,
+            'ci95': [diff - z*se, diff + z*se], 'mcnemar_p': p_value}
+
+@torch.no_grad()
+def bits_per_byte(model, encode, texts, eot_id):
+    """Cada texto empieza tras el fin de documento de su vocabulario; se suman nats y bytes."""
+    nats, n_bytes, n_tokens = 0.0, 0, 0
+    for text in texts:
+        ids = [eot_id] + encode(text)
+        if len(ids) > context_size(model):
+            raise ValueError('texto más largo que el contexto')
+        x = torch.tensor([ids], device=DEVICE)
+        logits = logits_of(model, x)[0, :-1].float()
+        nats += F.cross_entropy(logits, x[0, 1:], reduction='sum').item()
+        n_bytes += len(text.encode('utf-8'))
+        n_tokens += len(ids) - 1
+    return {'bits_per_byte': nats / (n_bytes * math.log(2)), 'tokens': n_tokens, 'bytes': n_bytes,
+            'loss_per_token': nats / n_tokens, 'ppl_per_token': math.exp(nats / n_tokens)}
+
+def filter_logits(logits, temp, top_k=0, top_p=1.0):
+    """Temperatura, después top-k, después top-p; devuelve índices ordenados y probabilidades."""
+    z = logits.float() / temp
+    if top_k:
+        threshold = torch.topk(z, min(top_k, z.numel())).values[-1]
+        z = z.masked_fill(z < threshold, -torch.inf)
+    values, indices = torch.sort(z, descending=True, stable=True)
+    probs = torch.softmax(values, dim=-1)
+    if top_p < 1.0:
+        values = values.masked_fill(probs.cumsum(-1) - probs >= top_p, -torch.inf)
+    return indices, torch.softmax(values, dim=-1)
+
+@torch.no_grad()
+def generate(model, encode, decode, prompt, temp, top_k, top_p, eot_id, seed=2026, count=32):
+    ids = encode(prompt)
+    generator = torch.Generator(device='cpu').manual_seed(seed)
+    for _ in range(count):
+        window = torch.tensor([ids[-context_size(model):]], device=DEVICE)
+        indices, p = filter_logits(logits_of(model, window)[0, -1], temp, top_k, top_p)
+        choice = torch.multinomial(p.cpu(), 1, generator=generator).item()
+        next_id = int(indices[choice].item())
+        if next_id == eot_id:
+            break
+        ids.append(next_id)
+    return decode(ids)
+
+TEMPS, TOP_KS, TOP_PS = (0.4, 0.7, 1.0, 1.3), (0, 40), (0.8, 0.95, 1.0)
+
+@torch.no_grad()
+def sampling_snapshot(model, encode, decode, label, revision, eot_id, prompt='Once upon a time'):
+    """Logits del siguiente token y una muestra por configuración, en el formato del panel."""
+    logits = logits_of(model, torch.tensor([encode(prompt)], device=DEVICE))[0, -1].float().cpu()
+    top_ids = torch.topk(logits, 8).indices.tolist()
+    samples = {}
+    for t in TEMPS:
+        for k in TOP_KS:
+            for p in TOP_PS:
+                samples[f'{t}|{k}|{p}'] = generate(model, encode, decode, prompt, t, k, p, eot_id)
+    return {'model': label, 'revision': revision, 'prompt': prompt, 'seed': 2026,
+            'max_new_tokens': 32, 'grid': {'temps': TEMPS, 'top_k': TOP_KS, 'top_p': TOP_PS},
+            'top_ids': top_ids, 'top_text': [decode([i]) for i in top_ids],
+            'all_logits': [round(float(x), 4) for x in logits], 'samples': samples}
+
+def write_json(name, data, **kw):
+    (HERE / name).write_text(json.dumps(data, ensure_ascii=False, **kw), encoding='utf-8')
+
+# ---------- modelo y tokenizador propios, leídos de las lecciones anteriores ----------
+
+def find_project_root():
+    configured = os.environ.get('P06_PROJECT_ROOT')
+    candidates = [Path(configured).resolve()] if configured else [Path.cwd(), *Path.cwd().parents]
+    for candidate in candidates:
+        if (candidate / 'src/content/lessons/p06/l03-modelo-gpt-y-paridad.mdx').is_file():
+            return candidate
+    raise FileNotFoundError('No se encontró la raíz del proyecto; fija P06_PROJECT_ROOT')
+
+def lesson_cell(root, filename, title):
+    text = (root / 'src/content/lessons/p06' / filename).read_text(encoding='utf-8')
+    marker = f'```python run runtime=local title="{title}"\n'
+    return text.split(marker, 1)[1].split('\n```', 1)[0]
+
+def own_assets():
+    root = find_project_root()
+    data = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+    os.environ.setdefault('BPE_DATA_DIR', str(HERE / 'bpe_cache'))
+    bpe = {'__name__': 'bpe_p06_l01'}
+    exec(compile(lesson_cell(root, 'l01-tokenizador-bpe.mdx', 'Codificador y entrenador BPE incremental'),
+                 'p06-l01.mdx', 'exec'), bpe)
+    gpt_cell = lesson_cell(root, 'l03-modelo-gpt-y-paridad.mdx', 'GPT propio y controles')
+    gpt = {'__name__': 'modelo_p06_l03'}
+    exec(compile(gpt_cell.split('\nattention_test()\nbehavior_test()', 1)[0], 'p06-l03.mdx', 'exec'), gpt)
+    manifest = json.loads((data / 'manifest.json').read_text(encoding='utf-8'))
+    vocab_raw = (data / manifest['vocab_file']).read_bytes()
+    assert hashlib.sha256(vocab_raw).hexdigest() == manifest['vocab_sha256']
+    payload = json.loads(vocab_raw)
+    assert payload['pretokenization'] == bpe['PAT'].pattern
+    ranks = {bytes.fromhex(k): v for k, v in payload['vocab_hex'].items()}
+    eot = manifest['eot_id']
+    encode = bpe['make_text_encoder'](ranks, special_id=eot)
+    pieces = {v: k for k, v in ranks.items()}
+    pieces[eot] = payload['special_literal'].encode('utf-8')
+    decode = lambda ids: b''.join(pieces[i] for i in ids).decode('utf-8', errors='replace')
+    return gpt['GPT'], encode, decode, eot, manifest['vocab_sha256']
+
+def load_checkpoint(path, GPT, vocab_sha256):
+    try:
+        state = torch.load(path, map_location='cpu', weights_only=True)
+    except Exception as error:
+        if os.environ.get('P06_TRUST_CKPT') != '1':
+            raise RuntimeError(f'{path.name} guarda objetos que no son tensores. Si es un fichero '
+                               'tuyo, fija P06_TRUST_CKPT=1; nunca lo hagas con ficheros ajenos.') from error
+        state = torch.load(path, map_location='cpu', weights_only=False)
+    if state.get('vocab_sha256', vocab_sha256) != vocab_sha256:
+        raise ValueError(f'{path.name} se entrenó con otro vocabulario')
+    weights = state.get('model', state)
+    weights = {k.removeprefix('_orig_mod.'): v for k, v in weights.items() if torch.is_tensor(v)}
+    vocab, d = weights['transformer.wte.weight'].shape
+    layers = 1 + max(int(k.split('.')[2]) for k in weights if k.startswith('transformer.h.'))
+    config = state.get('config') or {}
+    heads = int(config.get('heads', config.get('n_head', 12)))
+    model = GPT(vocab=vocab, context=weights['transformer.wpe.weight'].shape[0],
+                layers=layers, heads=heads, d=d, dropout=0.0)
+    model.load_state_dict(weights)
+    tokens = state.get('tokens', state.get('tokens_seen'))
+    return model.to(DEVICE).eval(), {'checkpoint': path.name, 'step': state.get('step'),
+                                     'tokens': None if tokens is None else int(tokens)}
+
+def plot_curve(curve, reference, path):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    has_tokens = all(c['tokens'] is not None for c in curve)
+    x = [c['tokens'] if has_tokens else c['step'] for c in curve]
+    y = [c['acc_norm'] for c in curve]
+    low = [c['wilson95'][0] for c in curve]
+    high = [c['wilson95'][1] for c in curve]
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.fill_between(x, low, high, alpha=0.25, label='Wilson 95 %')
+    ax.plot(x, y, marker='o', label='Modelo propio (acc_norm)')
+    ax.axhline(reference['acc_norm'], color='tab:orange', label='GPT-2 124M, mismo script')
+    ax.axhline(0.25, color='gray', linestyle='--', label='Azar (25 %)')
+    ax.set_xlabel('Tokens vistos' if has_tokens else 'Paso')
+    ax.set_ylabel('Exactitud HellaSwag')
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+print('Dispositivo:', DEVICE, '| ejemplos:', min(LIMIT, HS_TOTAL), '| resultados en', HERE)
+```
+
+La primera ejecución descarga los pesos de GPT-2 (unos 550 MB) y las 101 páginas de HellaSwag; las siguientes usan la caché. El control de máscara recalcula la pérdida del primer final sin lote ni relleno, con `log_softmax` y `gather`, y exige que coincida con la del evaluador.
+
+```python run runtime=local title="GPT-2 público: HellaSwag, bits por byte y muestras"
+from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+
+tokenizer = GPT2TokenizerFast.from_pretrained('gpt2', revision=REV)
+gpt2 = GPT2LMHeadModel.from_pretrained('gpt2', revision=REV).to(DEVICE).eval()
+rows, rows_sha256 = hellaswag_rows()
+print('Filas:', len(rows), 'huella del contenido:', rows_sha256)
+
+start = time.perf_counter()
+correct, correct_sum, gpt2_details = evaluate_examples(gpt2, tokenizer.encode, rows)
+n = len(rows)
+
+# Control independiente de la máscara: primer final, sin lote ni relleno
+context = tokenizer.encode(rows[0]['ctx'])
+ending = tokenizer.encode(' ' + rows[0]['endings'][0])
+with torch.no_grad():
+    raw = gpt2(torch.tensor([context + ending], device=DEVICE)).logits[0].float()
+    log_p = F.log_softmax(raw[len(context)-1:-1], dim=-1)
+    direct = -log_p.gather(1, torch.tensor(ending, device=DEVICE)[:, None]).mean().item()
+assert abs(direct - gpt2_details[0]['mean_losses'][0]) < 1e-4, (direct, gpt2_details[0])
+
+texts = [r['ctx'] + ' ' + r['endings'][int(r['label'])] for r in rows]
+gpt2_bpb = bits_per_byte(gpt2, tokenizer.encode, texts, tokenizer.eos_token_id)
+gpt2_summary = {'model': 'gpt2', 'revision': REV, 'n': n, 'rows_sha256': rows_sha256,
+                'acc': correct_sum / n, 'acc_norm': correct / n, 'correct': correct,
+                'wilson95': wilson(correct, n), **gpt2_bpb,
+                'seconds': round(time.perf_counter() - start, 1),
+                'protocol': 'ctx y espacio+final por separado; acc_norm con la pérdida media del final'}
+write_json('hellaswag-gpt2.json', {'summary': gpt2_summary, 'details': gpt2_details}, indent=1)
+print(json.dumps(gpt2_summary, ensure_ascii=False, indent=1))
+
+snapshot = sampling_snapshot(gpt2, tokenizer.encode, tokenizer.decode, 'GPT-2 público (124M)', REV,
+                             tokenizer.eos_token_id)
+write_json('sampling-gpt2.json', snapshot, separators=(',', ':'))
+for key in ('0.4|0|1.0', '1.0|0|0.95', '1.3|0|1.0'):
+    print(key, repr(snapshot['samples'][key]))
+```
+
+Con el conjunto completo deberías leer `acc_norm` cercano a 0.2955 y `acc` cercano a 0.2859, las cifras de build-nanogpt para el mismo protocolo, con un intervalo de Wilson de unas ±0.009. En la ejecución corta de verificación con `P06_HS_LIMIT=32`, GPT-2 acertó 7 de 32 (`acc_norm` 0.21875, Wilson [0.1102, 0.3875]): un intervalo que contiene tanto el 25 % del azar como el 29.55 % de referencia y que, por tanto, no permite concluir nada, que es justo la lección del intervalo. En esa misma ejecución corta, los textos de las 32 filas (contexto y final correcto) sumaban 5136 bytes: GPT-2 los codificó en 1106 tokens con 1.224 bits por byte y una perplejidad por token de 51.4. Las muestras del panel salen de esta celda: el fichero `sampling-gpt2.json` tiene el formato que lee el interactivo.
+
+La tercera celda recorre tus checkpoints. Para cada uno calcula `acc` y `acc_norm` sobre las mismas filas y guarda los detalles por ejemplo; después dibuja la curva frente a los tokens vistos, compara el último checkpoint con GPT-2 de forma emparejada, calcula los bits por byte de ambos sobre los mismos textos y genera muestras del modelo propio con las mismas configuraciones.
+
+```python run runtime=local title="Tus checkpoints: curva, comparación emparejada y muestras"
+paths = sorted(CKPT_DIR.rglob('*.pt'))
+if not paths:
+    print('No hay checkpoints en', CKPT_DIR, '; fija P06_CKPT_DIR con la carpeta de p06-l06.')
+else:
+    GPT, own_encode, own_decode, own_eot, vocab_sha256 = own_assets()
+    curve, last = [], None
+    for path in paths:
+        model, meta = load_checkpoint(path, GPT, vocab_sha256)
+        print('Evaluando', meta, flush=True)
+        k, k_sum, details = evaluate_examples(model, own_encode, rows)
+        point = {**meta, 'acc': k_sum / n, 'acc_norm': k / n, 'correct': k, 'wilson95': wilson(k, n)}
+        write_json(f'hellaswag-{path.stem}.json', {'summary': point, 'details': details}, indent=1)
+        curve.append(point)
+        if last is None or (point['step'] or 0) >= (last[0]['step'] or 0):
+            last = (point, details, path)
+        del model
+    curve.sort(key=lambda c: (c['tokens'] if c['tokens'] is not None else -1, c['step'] or 0))
+    write_json('curve.json', {'reference': gpt2_summary, 'curve': curve}, indent=1)
+    plot_curve(curve, gpt2_summary, HERE / 'curve.png')
+
+    final, final_details, final_path = last
+    comparison = paired(final_details, gpt2_details)
+    model, _ = load_checkpoint(final_path, GPT, vocab_sha256)
+    own_bpb = bits_per_byte(model, own_encode, texts, own_eot)
+    report = {'own': final, 'gpt2': gpt2_summary, 'paired_own_minus_gpt2': comparison,
+              'bpb_own': own_bpb, 'bpb_gpt2': gpt2_bpb,
+              'above_chance': final['wilson95'][0] > 0.25}
+    write_json('comparison.json', report, indent=1)
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    own = sampling_snapshot(model, own_encode, own_decode, f'Modelo propio ({final_path.name})',
+                            vocab_sha256, own_eot)
+    write_json('sampling-own.json', own, separators=(',', ':'))
+    print('Curva en', HERE / 'curve.png', '| muestras en', HERE / 'sampling-own.json')
+```
+
+Cómo comprobar el resultado:
+
+1. **El evaluador está validado** si GPT-2 da `acc_norm` en torno a 0.2955 con los 10042 ejemplos y pasa el control de máscara. Para comprobar la ruta del modelo propio antes de tener checkpoints útiles sirve uno recién inicializado: su pérdida por token debe rondar $\ln 513\approx 6.24$ (513 identificadores contando el fin de documento), su exactitud debe ser compatible con el 25 %, y los mismos 5136 bytes ocupan unos 2500 tokens propios frente a los 1106 de GPT-2. Así se verificó esta celda, con dos checkpoints aleatorios de dos capas.
+2. **Tu modelo supera el azar** si `above_chance` es verdadero: el extremo inferior de Wilson del último checkpoint pasa de 0.25.
+3. **La curva tiene sentido** si `acc_norm` crece, con ruido, a lo largo de los checkpoints mientras baja la pérdida de validación de p06-l06. Una curva plana en 0.25 con pérdida decreciente suele indicar que el modelo aún no ha aprendido lo que HellaSwag mide (o un error de tokenizador); un salto brusco hacia arriba merece buscar contaminación.
+4. **La comparación es honesta** si citas la diferencia emparejada con su intervalo y su valor p de McNemar, los bits por byte de ambos sobre los mismos textos y la tabla de datos, tokens y cómputo de la sección anterior.
+
+Para ver tu modelo en el panel de arriba, copia `sampling-own.json` sobre `src/widgets/p06/l07/sampling.json`: el interactivo lee el nombre del modelo, el prompt, los logits y las muestras de ese fichero. Mira las muestras de los primeros checkpoints frente a las del último; el paso de cadenas sin sentido a frases gramaticales suele ocurrir mucho antes de que HellaSwag se separe del azar, y esa disociación entre fluidez y comprensión es el resumen de esta lección.
+
+## Ejercicios
+
+<NumericExercise id="wilson-hellaswag" title="Intervalo para una exactitud" difficulty={3} question="Usa la fórmula de Wilson del texto con exactitud aproximada 0.30, n = 10042 y z = 1.959963984540054. ¿Cuál es el extremo inferior del intervalo? Trata 0.30 como proporción redondeada." answer={0.2911149851} rtol={0.0001} hints={["Calcula el centro (p + z²/(2n))/(1 + z²/n) y el semiancho por separado, y resta."]} solution="El denominador es 1 + z²/n ≈ 1.000383; el centro, (0.30 + 0.000191)/1.000383 ≈ 0.300076; el semiancho, 1.96·√(0.21/10042 + z²/(4n²))/1.000383 ≈ 0.008961. El extremo inferior es ≈ 0.291115 y el superior ≈ 0.309038. La proporción 0.30 está redondeada: con el número exacto de aciertos el intervalo cambia ligeramente." commonMistakes={{ "0.30": "Ese es el centro aproximado de la proporción, no el límite inferior.", "0.309038": "Ese es el límite superior.", "0.291037": "Es el intervalo de Wald, 0.30 − 1.96·√(0.21/n); Wilson desplaza el centro y corrige el semiancho." }} />
+
+<NumericExercise id="bits-por-byte" title="De pérdida por token a bits por byte" difficulty={2} question="Un modelo obtiene una pérdida media de 2.1 nats por token sobre un texto de 50000 bytes que su tokenizador parte en 24000 tokens. ¿Cuántos bits por byte asigna al texto?" answer={1.4542277} rtol={0.001} hints={["La log-probabilidad total en nats es N·L; pásala a bits dividiendo por ln 2.", "Divide entre los bytes, no entre los tokens."]} solution="−log₂ p = N·L/ln 2 = 24000·2.1/0.693147 ≈ 72712 bits; entre 50000 bytes, ≈ 1.4542 bits por byte." commonMistakes={{ "3.0297": "Son los bits por token, 2.1/ln 2: falta pasar de tokens a bytes.", "1.008": "Has multiplicado por los tokens por byte pero no has pasado de nats a bits.", "6.3118": "Has dividido por los tokens por byte (0.48) en lugar de multiplicar." }} />
+
+<NumericExercise id="top-p-renormalizado" title="Probabilidad tras el núcleo" difficulty={2} question="La distribución del siguiente token, ya ordenada, es 0.5, 0.3, 0.15 y 0.05. Con top-p = 0.9 (prefijo mínimo cuya masa alcanza al menos p) y renormalización, ¿qué probabilidad final tiene el segundo token?" answer={0.3157894737} rtol={0.0001} hints={["Acumula: 0.5, 0.8, 0.95. ¿Cuál es el primer prefijo que alcanza 0.9?"]} solution="El prefijo mínimo con masa al menos 0.9 son los tres primeros tokens, con masa 0.95. Tras renormalizar, el segundo vale 0.3/0.95 ≈ 0.3158." commonMistakes={{ "0.375": "Has cortado en dos tokens (masa 0.8), que no alcanza 0.9: el tercero debe entrar.", "0.3": "Falta renormalizar por la masa retenida." }} />
+
+<Quiz id="perplejidad-tokenizadores" title="¿Dos perplejidades comparables?" difficulty={2} question="Dos modelos tienen tokenizadores distintos y se evalúan sobre el mismo texto. ¿Qué afirmación es correcta?" options={["Sus perplejidades por token no son directamente comparables; hay que fijar una unidad común, como los bits por byte, y la misma política de texto.", "Son comparables porque ambos valores son exponenciales de una pérdida media.", "El que usa más tokens tiene necesariamente peor probabilidad para el texto.", "La perplejidad mide la corrección factual, así que el tokenizador no importa."]} answer={0} optionNotes={["Correcto: la log-probabilidad total de los bytes es comparable, pero la perplejidad la divide por números de tokens distintos.", "La exponencial no iguala denominadores distintos: la media se toma sobre unidades diferentes.", "El número de tokens por sí solo no determina la probabilidad conjunta del texto; un vocabulario fino puede asignarle la misma probabilidad total.", "La perplejidad mide probabilidad del texto, no veracidad."]} explanation="En bits por byte hay que mantener iguales los bytes, los límites de documento y el tratamiento de los tokens especiales." />
+
+<Quiz id="normalizacion-longitud" title="Finales de distinta longitud" difficulty={2} question="Los cuatro finales de un ejemplo tienen 4, 9, 15 y 22 tokens. Con el protocolo acc_norm de esta lección, ¿cómo se escoge?" options={["Menor suma de pérdidas, sin tener en cuenta cuántos tokens hay.", "Menor pérdida media de los tokens del final, sin puntuar el contexto.", "Mayor pérdida media del contexto concatenado con cada final.", "Mayor probabilidad del primer token del final, ignorando el resto."]} answer={1} optionNotes={["Es el criterio de acc: la suma favorece sistemáticamente al final de 4 tokens cuando la pérdida por token es parecida.", "Correcto: es la regla acordada; otros protocolos normalizan por caracteres o bytes y dan otra métrica.", "El contexto es común a las cuatro opciones y no debe puntuarse; además se busca la menor pérdida, no la mayor.", "Los tokens restantes también contribuyen a la probabilidad del final."]} explanation="La normalización debe registrarse; no garantiza por sí sola ausencia de sesgo de longitud." />
+
+<Quiz id="limite-continuacion" title="La primera predicción" difficulty={3} question="El contexto ocupa C tokens y el final empieza en el índice C, con índices desde cero. ¿Qué logits predicen el primer token del final?" options={["Los de la posición C − 1.", "Los de la posición C.", "Los de la última posición del final.", "Un promedio de todos los logits del contexto."]} answer={0} optionNotes={["Correcto: los logits de la última posición del contexto predicen el token siguiente.", "Esos logits predicen el segundo token del final; con ese desplazamiento el primero no se puntúa.", "Esa posición predice lo que vendría después del final, no su primer token.", "El modelo autorregresivo produce una distribución por posición, no ese promedio."]} explanation="El desplazamiento se aplica a objetivos y logits antes de la máscara: los logits de t predicen el token t + 1." />
+
+<Quiz id="comparacion-emparejada" title="¿Es mejor tu modelo?" difficulty={3} question="Sobre los mismos 10042 ejemplos, tu modelo acierta 3000 y GPT-2 2950. Los intervalos de Wilson de ambos se solapan. ¿Qué concluyes?" options={["Que no hay diferencia, porque los intervalos se solapan.", "Nada todavía: hay que mirar los ejemplos discordantes (los que acierta solo uno) con un análisis emparejado como McNemar.", "Que tu modelo es mejor, porque 3000 es mayor que 2950.", "Que hay que repetir la evaluación con otra semilla para ver si cambia."]} answer={1} optionNotes={["El solape de intervalos marginales no implica que la diferencia emparejada no sea significativa: ignora la correlación entre los errores de ambos modelos.", "Correcto: con 300 y 250 discordantes, por ejemplo, el intervalo emparejado es [0.0004, 0.0096] y excluye el cero; con 600 y 550 no lo excluiría.", "Una diferencia puntual de 50 aciertos puede ser ruido de muestreo; hace falta un intervalo o un contraste.", "La evaluación por verosimilitud es determinista: otra semilla no cambia nada."]} explanation="Solo los ejemplos que un modelo acierta y el otro falla informan sobre la diferencia; bajo igualdad, se reparten como una binomial de parámetro 1/2." />
+
+<Quiz id="semilla-muestreo" title="Muestras reproducibles" difficulty={2} question="Generas con temperatura 0.8 y top-p 0.95 con la semilla 2026, y después repites con temperatura 0.7 y la misma semilla. ¿Qué cabe esperar?" options={["La misma continuación, porque la semilla fija la muestra.", "Continuaciones que pueden diferir desde el primer token: la semilla fija los números aleatorios, no los tokens, y la distribución ha cambiado.", "La misma continuación, pero más corta.", "Un error, porque la semilla solo vale para una temperatura."]} answer={1} optionNotes={["La semilla solo reproduce la muestra con la misma distribución, el mismo orden de operaciones y el mismo software.", "Correcto: el mismo número uniforme cae en otro token cuando cambian las probabilidades acumuladas, y a partir de ahí todo el contexto diverge.", "No hay ningún mecanismo que conserve el texto y cambie su longitud.", "La semilla es independiente de la configuración de muestreo."]} explanation="Guarda semilla, configuración, prompt y versión de software junto a cada muestra." />
+
+<CodeExercise id="score-completion" title="Pérdida solo de la continuación" difficulty={3} prompt="Implementa score_completion(model, context_ids, ending_ids). model(ids) devuelve una matriz NumPy de logits, una fila por token de entrada. Devuelve la pérdida media (en nats) de los tokens de ending_ids. Las dos listas son no vacías y los IDs están en el vocabulario. No puntúes el contexto." starter={`import numpy as np
+
+def score_completion(model, context_ids, ending_ids):
+    pass`} tests={`import numpy as np
+
+def fake_model(ids):
+    table = np.array([[2., 0., -1.], [0., 2., -1.], [-1., 0., 2.]])
+    return table[np.asarray(ids)]
+
+def loss(row, token):
+    row = np.asarray(row)
+    maximum = row.max()
+    return float(maximum + np.log(np.exp(row - maximum).sum()) - row[token])
+
+def test_primera_posicion():
+    out = score_completion(fake_model, [0, 1], [2])
+    assert out is not None
+    assert np.isclose(out, loss([0., 2., -1.], 2))
+
+def test_final_largo():
+    expected = (loss([2., 0., -1.], 1) + loss([0., 2., -1.], 2)) / 2
+    assert np.isclose(score_completion(fake_model, [2, 0], [1, 2]), expected)
+
+def test_contexto_no_puntuado():
+    assert np.isclose(score_completion(fake_model, [1, 0], [1]), score_completion(fake_model, [2, 2, 0], [1]))
+
+def test_logits_grandes():
+    big = lambda ids: 1000.0 * fake_model(ids)
+    assert np.isfinite(score_completion(big, [0, 1], [2, 0]))`} solution={`import numpy as np
+
+def score_completion(model, context_ids, ending_ids):
+    ids = list(context_ids) + list(ending_ids)
+    logits = np.asarray(model(ids), dtype=float)
+    start = len(context_ids) - 1
+    rows = logits[start:start + len(ending_ids)]
+    labels = np.asarray(ending_ids, dtype=int)
+    maxima = rows.max(axis=1)
+    log_z = maxima + np.log(np.exp(rows - maxima[:, None]).sum(axis=1))
+    return float(np.mean(log_z - rows[np.arange(len(labels)), labels]))`} hints={["La fila de la última posición del contexto predice el primer token del final.", "Usa log-sum-exp estable por fila (resta el máximo) y promedia solo las pérdidas del final."]} />
+
+<KeyIdea>Una evaluación fiable fija texto, tokenización, máscara, normalización y ejemplos antes de mirar el resultado, y se valida reproduciendo una cifra conocida con el mismo script. Entre tokenizadores distintos se compara en bits por byte; entre modelos sobre las mismas preguntas, con un análisis emparejado; y las muestras se citan con su semilla y su configuración, como ilustración y nunca como medida.</KeyIdea>

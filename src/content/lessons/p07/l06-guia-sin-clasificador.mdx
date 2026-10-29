@@ -1,0 +1,1084 @@
+---
+lesson: p07-l06
+status: completa
+---
+
+import GuidanceDensity from '@/widgets/p07/l06/GuidanceDensity';
+import GuidanceSweep from '@/widgets/p07/l06/GuidanceSweep';
+
+## Pedir un avión y obtener un avión
+
+El modelo EDM de la lección anterior genera imágenes de CIFAR-10 sin que podamos elegir qué sale: un avión, una rana o un camión, en la proporción de los datos. Para pedir una clase basta, en principio, con darle la etiqueta a la red y entrenarla con pares (imagen, clase). Ese modelo condicionado aprende $p(x\mid y)$ y, si fuera perfecto, sus muestras de «avión» serían exactamente tan variadas como los aviones del conjunto de entrenamiento.
+
+En la práctica ocurre algo incómodo: los modelos condicionados sin más ayuda producen muchas muestras que apenas se parecen a su clase. La red reparte su capacidad y la etiqueta, un único vector entre miles de píxeles, pesa poco. Casi todos los sistemas condicionados actuales, de los modelos de ImageNet a los de texto a imagen, corrigen esto con una **guía** (*guidance*): en cada paso del muestreo empujan el estado hacia donde la clase es más probable, con una escala $w$ que el usuario elige. Esa escala es el mando más importante del muestreo condicionado y también el más traicionero: subirla da muestras más típicas, pero a partir de cierto punto las hace todas iguales.
+
+Esta lección construye las dos versiones de la guía, la que usa un clasificador externo y la que no lo necesita, demuestra qué distribución persiguen y qué no garantizan, y te deja un laboratorio completo en CIFAR-10 que barre la escala midiendo FID, precisión y exhaustividad.
+
+Empecemos por lo que hace la guía con una densidad que se puede calcular entera. La población tiene dos clases equiprobables en la recta, $\Normal(-1,1)$ y $\Normal(1,1)$. La guía con escala $w$ sustituye la densidad de la clase por la densidad «inclinada» $p(x)\,p(y\mid x)^w$, que justificaremos enseguida. Mueve la escala: con $w=1$ recuperas exactamente la clase; con $w>1$ la masa se aleja de la otra clase y se estrecha, y con $w=0$ vuelves a la mezcla completa.
+
+<Figure title="Qué hace la guía con una densidad" interactive caption="Mezcla de dos gaussianas con posterior exacta. La curva azul es la densidad inclinada en un único nivel de ruido, normalizada numéricamente en [−6, 6]; la lectura «masa al otro lado de 0» mide cuánta probabilidad queda en la mitad de la otra clase.">
+  <GuidanceDensity client:visible />
+</Figure>
+
+Dos observaciones que guiarán toda la lección. Con $w=3$ la media pasa de $1$ a $1.44$ y la desviación de $1$ a $0.80$: la guía no solo elimina las muestras ambiguas, también desplaza la clase hacia fuera y le quita varianza que los datos sí tienen. Y la masa en el lado equivocado cae de $0.153$ con $w=1$ a $0.023$ con $w=3$: las muestras son más «inconfundibles». Más fidelidad a la clase a cambio de menos diversidad: ese es el compromiso que mediremos en imágenes.
+
+```python run title="La densidad inclinada del interactivo"
+import numpy as np
+x=np.linspace(-6,6,241)
+positive=np.exp(-.5*(x-1)**2)/np.sqrt(2*np.pi)
+negative=np.exp(-.5*(x+1)**2)/np.sqrt(2*np.pi)
+marginal=(positive+negative)/2
+posterior=positive/(positive+negative)
+def quadrature(v):
+    return np.sum((v[:-1]+v[1:])*.025)    # trapecios con paso 0.05
+for w in (0,1,2,3,5):
+    raw=marginal*posterior**w
+    z=quadrature(raw)
+    mean=quadrature(x*raw)/z
+    sd=np.sqrt(quadrature((x-mean)**2*raw)/z)
+    wrong=quadrature(np.where(x<0,raw,0))/z
+    print(f"w={w}: media {mean:.3f}  desviación {sd:.3f}  masa en x<0 {wrong:.3f}  pico {np.max(raw/z):.3f}")
+    if w==1:
+        assert np.allclose(raw,.5*positive)    # con w=1 la inclinada es la clase
+```
+
+## El score condicionado por Bayes
+
+Recuerda de la <Ref to="p07-l05">lección anterior</Ref> la representación aditiva: $x_\sigma=x_0+\sigma\varepsilon$ con $\varepsilon\sim\Normal(0,I)$, y un denoiser $D(x;\sigma)\approx\E[x_0\mid x_\sigma=x]$ envuelto con la <Ref to="p07.edm-preconditioning">precondición EDM</Ref>. Por la identidad de Tweedie, el score de la marginal ruidosa es $\nabla_x\log p_\sigma(x)=(D(x;\sigma)-x)/\sigma^2$, y el muestreador integra la EDO de flujo de probabilidad $\mathrm{d}x/\mathrm{d}\sigma=(x-D(x;\sigma))/\sigma$.
+
+<Definition title="Difusión condicionada por clase">
+
+Sea $(x_0,y)$ una pareja imagen y clase con $y\in\{0,\dots,K-1\}$, y $x_\sigma=x_0+\sigma\varepsilon$ con ruido independiente de ambos. Un modelo de <Concept id="p07.class-conditional-diffusion">difusión condicionada por clase</Concept> es un denoiser $D_\theta(x;\sigma,c)$ que recibe además una condición $c\in\{0,\dots,K-1,\varnothing\}$ y se entrena para que $D_\theta(x;\sigma,y)\approx\E[x_0\mid x_\sigma=x,\,y]$. El símbolo $\varnothing$ es una marca nula, distinta de todas las clases, que significa «sin condición»: $D_\theta(x;\sigma,\varnothing)\approx\E[x_0\mid x_\sigma=x]$. En la red, la clase entra como un *embedding* aprendido que se suma al del nivel de ruido.
+
+</Definition>
+
+El modelo condicionado da el score $\nabla_x\log p_\sigma(x\mid y)$ y el incondicionado el de la marginal $p_\sigma(x)=\sum_y p(y)\,p_\sigma(x\mid y)$. Los une el <Ref to="m04.bayes-theorem">teorema de Bayes</Ref>, aplicado a cada nivel de ruido.
+
+<Theorem title="Descomposición del score condicionado">
+
+Sea $y$ una clase con $p(y)>0$ y $\sigma>0$. Si $p_\sigma(x)$ y $p_\sigma(x\mid y)$ son positivas y diferenciables en $x$, entonces
+
+$$
+\nabla_x\log p_\sigma(x\mid y)=\nabla_x\log p_\sigma(x)+\nabla_x\log p_\sigma(y\mid x).
+$$
+
+</Theorem>
+
+<Proof>
+
+Por Bayes, $p_\sigma(y\mid x)=p_\sigma(x\mid y)\,p(y)/p_\sigma(x)$, positiva y diferenciable por hipótesis. Tomando logaritmos, $\log p_\sigma(x\mid y)=\log p_\sigma(x)+\log p_\sigma(y\mid x)-\log p(y)$. El último término no depende de $x$; al derivar desaparece. Para $\sigma>0$ las hipótesis se cumplen siempre: $p_\sigma$ es la convolución de una distribución con una gaussiana, luego es positiva y de clase $C^\infty$.
+
+</Proof>
+
+Esta es la <Ref to="m19.conditional-score-decomposition">descomposición del score condicionado</Ref>: para ir de la marginal a la clase basta sumar el gradiente de un clasificador. Pero no de cualquier clasificador: $p_\sigma(y\mid x)$ es la probabilidad de la clase **dada la imagen ruidosa a nivel $\sigma$**. Un clasificador entrenado con imágenes limpias no sabe nada de $x_{80}$, que es casi ruido puro, y su gradiente allí no significa nada.
+
+### Guía por clasificador
+
+La <Ref to="m19.classifier-guidance">guía por clasificador</Ref> ([Dhariwal y Nichol, 2021](https://arxiv.org/abs/2105.05233)) entrena aparte un clasificador $p_\phi(y\mid x,\sigma)$ sobre imágenes corrompidas con la misma distribución de ruido que el modelo de difusión, y muestrea con
+
+$$
+s_{\rm clf}(x;\sigma,y)=\nabla_x\log p_\sigma(x)+w\,\nabla_x\log p_\phi(y\mid x,\sigma),
+\qquad
+D_{\rm clf}=D(x;\sigma,\varnothing)+w\,\sigma^2\,\nabla_x\log p_\phi(y\mid x,\sigma),
+$$
+
+donde la segunda forma sale de multiplicar la primera por $\sigma^2$ y sumar $x$. Con $w=1$ y un clasificador exacto es el teorema anterior. Lo sorprendente es que con $w=1$ no funciona bien: los autores observaron que, guiando un modelo incondicional de ImageNet con escala 1, el clasificador asignaba alrededor de un 50 % a la clase pedida pero las imágenes no se parecían a ella; con escalas mayores que 1 la probabilidad subía casi al 100 % y las imágenes sí eran de la clase. Su lectura es la misma que la del interactivo: $w\nabla_x\log p(y\mid x)=\nabla_x\log\bigl(p(y\mid x)^w/Z\bigr)$, de modo que la escala muestrea una clase «afilada» proporcional a $p(y\mid x)^w$.
+
+Su tabla 4 cuantifica el compromiso en ImageNet 256×256 con un modelo condicionado: sin guía, FID 10.94, precisión 0.69 y exhaustividad 0.63; con escala 1, FID 4.59, precisión 0.82 y exhaustividad 0.52; con escala 10, FID 9.11, precisión 0.88 y exhaustividad 0.32. La precisión sube sin parar, la exhaustividad baja sin parar y el FID tiene un mínimo intermedio.
+
+La guía por clasificador tiene tres problemas prácticos:
+
+1. **Un segundo modelo.** Hay que entrenar un clasificador robusto en todos los niveles de ruido, que no existe en ninguna colección de modelos preentrenados porque nadie clasifica imágenes casi ruidosas.
+2. **Una retropropagación por evaluación.** El gradiente respecto de la entrada exige un paso hacia atrás por el clasificador en cada evaluación del campo, con autograd activado durante el muestreo.
+3. **Gradientes sospechosos.** Empujar la imagen en la dirección que más aumenta la confianza de un clasificador es exactamente lo que hace un ataque adversario basado en gradiente. [Ho y Salimans](https://arxiv.org/abs/2207.12598) señalan que eso deja la duda de si la guía mejora métricas basadas en clasificadores, como FID e IS, simplemente porque es adversaria contra ellos. Esa duda motivó buscar una guía sin gradientes de clasificador.
+
+## Guía sin clasificador
+
+La idea de [Ho y Salimans (2022)](https://arxiv.org/abs/2207.12598) cabe en una línea. Por el teorema, el gradiente del clasificador implícito es la diferencia de dos scores que un único modelo condicionado puede dar si sabe funcionar también sin condición:
+
+$$
+\nabla_x\log p_\sigma(y\mid x)=\nabla_x\log p_\sigma(x\mid y)-\nabla_x\log p_\sigma(x)\approx\frac{D_\theta(x;\sigma,y)-D_\theta(x;\sigma,\varnothing)}{\sigma^2}.
+$$
+
+<Definition title="Guía sin clasificador">
+
+Sea $D_\theta$ un denoiser condicionado entrenado con **abandono de la condición** (*condition dropout*): en cada ejemplo, la clase se sustituye por $\varnothing$ con probabilidad $p_{\rm unc}$, independiente de la imagen, de la clase y del nivel de ruido. La <Ref to="m19.classifier-free-guidance">guía sin clasificador</Ref> (*classifier-free guidance*, CFG) con escala $w\ge0$ muestrea con el denoiser
+
+$$
+D_w(x;\sigma,y)=D_\theta(x;\sigma,\varnothing)+w\,\bigl[D_\theta(x;\sigma,y)-D_\theta(x;\sigma,\varnothing)\bigr],
+$$
+
+equivalentemente con el score $s_w=s_\varnothing+w\,(s_y-s_\varnothing)$.
+
+</Definition>
+
+Así $w=0$ es el modelo incondicional, $w=1$ el condicionado sin extrapolación y $w>1$ extrapola más allá del condicionado, en la dirección que lo separa del incondicional. La independencia del abandono importa: si la marca nula apareciera más en unas clases que en otras, la rama $\varnothing$ aprendería una marginal sesgada y la diferencia ya no sería el gradiente de $\log p_\sigma(y\mid x)$. Y si $p_{\rm unc}=0$, la rama nula no se entrena nunca y $D_\theta(x;\sigma,\varnothing)$ es lo que salga de un embedding aleatorio. Ho y Salimans probaron $p_{\rm unc}\in\{0.1,0.2,0.5\}$ en ImageNet 64×64: 0.1 y 0.2 rinden casi igual y 0.5 es peor en toda la frontera, de modo que basta dedicar una fracción pequeña del entrenamiento a la rama nula.
+
+**Cuidado con las convenciones.** El artículo original escribe $\tilde\varepsilon=(1+w')\,\varepsilon_\theta(z,c)-w'\,\varepsilon_\theta(z)$, con lo que su $w'=0$ es el modelo condicionado sin guía. Desarrollando, $\tilde\varepsilon=\varepsilon_\theta(z)+(1+w')[\varepsilon_\theta(z,c)-\varepsilon_\theta(z)]$: nuestra escala es $w=1+w'$. Las bibliotecas actuales suelen usar la nuestra (`guidance_scale` en diffusers), pero antes de comparar valores entre artículos escribe la fórmula.
+
+**Cualquier parametrización vale, si es coherente.** En difusión VP, $s=-\varepsilon_\theta/\sqrt{1-\bar\alpha}$; en la aditiva, $D=x+\sigma^2 s$. Las dos son afines en el score con coeficientes que solo dependen de $x$ y del nivel, y una combinación afín con pesos que suman uno, $(1-w)\,a+w\,b$, conmuta con cualquier aplicación afín. Por eso puedes combinar $\varepsilon$, $D$ o $s$ y obtener el mismo muestreador, siempre que las dos ramas estén en la misma parametrización y en el mismo $x$ y $\sigma$. Lo que no puedes es mezclar una predicción de ruido con una de datos sin convertirlas.
+
+<Theorem title="Qué score produce la guía">
+
+Supón scores exactos y, para cada $\sigma>0$, $p_\sigma(x)$ y $p_\sigma(y\mid x)$ positivas y diferenciables, con $p_\sigma(x)\,p_\sigma(y\mid x)^w$ integrable en $x$. Entonces, para todo $w\ge0$, el score guiado $s_w$ es el score de la densidad inclinada
+
+$$
+\pi_{\sigma,w}(x\mid y)=\frac{1}{Z_\sigma}\,p_\sigma(x)\,p_\sigma(y\mid x)^w .
+$$
+
+</Theorem>
+
+<Proof>
+
+Por el teorema anterior, $s_y-s_\varnothing=\nabla_x\log p_\sigma(y\mid x)$. Entonces $s_w=\nabla_x\log p_\sigma(x)+w\,\nabla_x\log p_\sigma(y\mid x)=\nabla_x\log\bigl[p_\sigma(x)\,p_\sigma(y\mid x)^w\bigr]$. La constante $Z_\sigma$, finita por la hipótesis de integrabilidad, no depende de $x$ y no altera el gradiente. Como $0<p_\sigma(y\mid x)\le1$, para $w\ge1$ la integrabilidad es automática: $p_\sigma(x)\,p_\sigma(y\mid x)^w\le p_\sigma(x)$.
+
+</Proof>
+
+Es exactamente la curva azul del primer interactivo, y la razón de que la guía «afile» la clase: $p(y\mid x)^w$ con $w>1$ castiga las regiones donde la clase es solo probable y premia aquellas donde es casi segura.
+
+<ProofExercise id="densidad-inclinada" title="Qué score combina CFG" difficulty={3} statement="Supón scores exactos de densidades positivas, diferenciables y con inclinación integrable, y w ≥ 0. Demuestra que s_w = s₀ + w(s_y − s₀) es el score de p_σ(x) p_σ(y|x)^w en cada nivel, y explica por qué eso no basta para muestrear p₀(x) p₀(y|x)^w sobre los datos limpios." setup="Aplica Bayes con y fijo y después piensa en qué familia de densidades recorre el muestreador." steps={[
+  {prompt:"¿Qué es la diferencia s_y − s₀ entre el score condicionado y el marginal?",options:[String.raw`$\nabla_x\log p_\sigma(y\mid x)$`,String.raw`$\nabla_x\log p(y)$`,String.raw`$\log p_\sigma(x\mid y)-\log p_\sigma(x)$`],answer:0,optionNotes:["Correcto: en el logaritmo de Bayes, el término log p(y) es constante en x y desaparece al derivar.","p(y) no depende de x, así que su gradiente es cero; no puede ser la diferencia de scores.","Es la diferencia de log-densidades, no de sus gradientes; además le falta log p(y)."]},
+  {prompt:"¿De qué densidad sin normalizar es score s_w?",options:[String.raw`$p_\sigma(x)\,p_\sigma(y\mid x)^w$`,String.raw`$p_\sigma(x\mid y)^w$`,String.raw`$p_\sigma(y\mid x)^w$`],answer:0,optionNotes:["Correcto: s₀ + w·∇log p(y|x) es el gradiente del logaritmo de ese producto.","Su score es w·s_y, que con w > 1 también escala el score marginal; la guía solo escala la diferencia.","Falta el factor marginal: su score es solo w·∇log p(y|x), sin el término s₀."]},
+  {prompt:"¿Por qué integrar la EDO con s_w no da, en general, la inclinación limpia p₀(x) p₀(y|x)^w?",options:["Porque las densidades inclinadas de cada nivel no son las marginales ruidosas de la inclinación limpia: no forman una única difusión.","Porque la discretización de Heun es la única fuente de error; con pasos infinitesimales se obtendría la inclinación limpia.","Porque el clasificador implícito está entrenado con imágenes limpias."],answer:0,optionNotes:["Correcto: para w distinto de 0 y 1, convolucionar con ruido no conmuta con elevar p(y|x) a w, así que la EDO transporta otra familia. El caso gaussiano lo hace explícito.","No: incluso integrando exactamente con scores exactos el resultado difiere; el teorema gaussiano siguiente da la varianza final cerrada.","No: la rama nula y la condicionada se entrenan en todos los niveles de ruido; el problema no es el dominio sino la familia de densidades."]}
+]} conclusion="La identidad vale nivel a nivel; la ley final del muestreador guiado no es la inclinación de los datos limpios salvo para w = 0 y w = 1." />
+
+## Lo que la fórmula no garantiza
+
+Sería cómodo leer el teorema como «CFG muestrea $p_0(x)\,p_0(y\mid x)^w$». Es falso. El muestreador recorre la familia $\pi_{\sigma,w}$ desde $\sigma_{\max}$ hasta cero, pero esa familia no es la que se obtiene añadiendo ruido a la inclinación limpia: elevar $p(y\mid x)$ a una potencia y convolucionar con una gaussiana no conmutan. Un caso gaussiano, donde todo es explícito, mide la diferencia.
+
+<Theorem title="La guía exacta no muestrea la inclinación limpia">
+
+Sea $x_0\sim\Normal(0,1)$ y una condición continua $y\mid x_0\sim\Normal(x_0,\tau^2)$ con $\tau>0$, observada con un valor fijo $y$. Sea $x_\sigma=x_0+\sigma\varepsilon$. Integra exactamente la EDO de flujo de probabilidad $\mathrm{d}x/\mathrm{d}\sigma=-\sigma\,s_w(x,\sigma)$ con el score guiado exacto, desde la distribución $\pi_{\sigma_{\max},w}$ hasta $\sigma=0$. En el límite $\sigma_{\max}\to\infty$, la distribución final es gaussiana con varianza
+
+$$
+V_{\rm EDO}=\Bigl(\frac{\tau^2}{1+\tau^2}\Bigr)^{w},
+\qquad\text{mientras que}\qquad
+V_{\rm limpia}=\Var_{\,p_0(x)p_0(y\mid x)^w}[x]=\frac{\tau^2}{\tau^2+w}.
+$$
+
+Coinciden para $w\in\{0,1\}$. Para $w>1$, $V_{\rm EDO}<V_{\rm limpia}$; para $0<w<1$, $V_{\rm EDO}>V_{\rm limpia}$.
+
+</Theorem>
+
+<Proof>
+
+La pareja $(x_\sigma,y)$ es gaussiana con $\Var x_\sigma=1+\sigma^2$, $\operatorname{Cov}(x_\sigma,y)=1$ y $\Var y=1+\tau^2$. Condicionando, $p_\sigma(y\mid x)=\Normal\bigl(y;\,x/u,\;v_\sigma\bigr)$ con $u=1+\sigma^2$ y $v_\sigma=1+\tau^2-1/u$. Escribe $a=1+\tau^2$, de modo que $u\,v_\sigma=au-1$. El score guiado es afín en $x$:
+
+$$
+s_w(x,\sigma)=-\frac{x}{u}+w\,\frac{y-x/u}{u\,v_\sigma}=-P_\sigma\,x+b_\sigma,
+\qquad
+P_\sigma=\frac1u+\frac{w}{u(au-1)}=\frac{1-w}{u}+\frac{aw}{au-1},
+$$
+
+donde la última igualdad se comprueba sumando las fracciones: $(1-w)(au-1)+awu=au-1+w$. Con un campo afín, la EDO $\mathrm{d}x/\mathrm{d}\sigma=\sigma P_\sigma x-\sigma b_\sigma$ es lineal, lleva gaussianas en gaussianas y la varianza cumple $\mathrm{d}V/\mathrm{d}\sigma=2\sigma P_\sigma V$. Cambiando a $u$, con $\mathrm{d}u=2\sigma\,\mathrm{d}\sigma$, queda $\mathrm{d}\log V/\mathrm{d}u=P(u)$, que se integra entre $u=1$ y $U=1+\sigma_{\max}^2$:
+
+$$
+\log\frac{V(U)}{V_{\rm EDO}}=(1-w)\log U+w\log\frac{aU-1}{a-1}.
+$$
+
+La varianza inicial es la de $\pi_{\sigma_{\max},w}$, $V(U)=1/P(U)$, y $U\,P(U)\to1$ cuando $U\to\infty$. Despejando, $V_{\rm EDO}=V(U)\,U^{w-1}\bigl(\tau^2/(aU-1)\bigr)^w\to(\tau^2/a)^w$. Para la inclinación limpia, $p_0(x)\,p_0(y\mid x)^w\propto\exp\bigl(-\tfrac{x^2}{2}-\tfrac{w(y-x)^2}{2\tau^2}\bigr)$ tiene precisión $1+w/\tau^2$, es decir, varianza $\tau^2/(\tau^2+w)$. Finalmente, $1/V_{\rm EDO}=(1+1/\tau^2)^w$ y $1/V_{\rm limpia}=1+w/\tau^2$; por la desigualdad de Bernoulli, $(1+h)^w>1+wh$ para $h>0$ y $w>1$, con la desigualdad contraria para $0<w<1$ e igualdad en $w\in\{0,1\}$.
+
+</Proof>
+
+Con $\tau^2=1/2$ y $w=3$, la EDO guiada termina con varianza $1/27\approx0.037$, cuatro veces menos que la inclinación limpia, $1/7\approx0.143$. La guía fuerte comprime la diversidad **más** de lo que diría su lectura ingenua. La celda lo comprueba integrando la EDO numéricamente, sin usar la fórmula cerrada.
+
+```python run title="La EDO guiada en el caso gaussiano"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+def guided_ode(tau2,y,w,smax=1000.):
+    a=1+tau2
+    def field(s,state):
+        mu,var=state
+        u=1+s*s
+        P=1/u+w/(u*(a*u-1))
+        b=w*y/(a*u-1)
+        return [s*(P*mu-b),2*s*P*var]       # dx/dσ = σ(P x − b)
+    U=1+smax**2
+    P0=1/U+w/(U*(a*U-1))
+    start=[w*y/(a*U-1)/P0,1/P0]              # la inclinada exacta en σ_max
+    sol=solve_ivp(field,(smax,0.),start,method="LSODA",rtol=1e-11,atol=1e-13)
+    return sol.y[0,-1],sol.y[1,-1]
+
+for tau2,y,w in ((.5,1.,1.),(.5,1.,3.),(1.,1.,2.),(1.,1.,.5)):
+    mu,var=guided_ode(tau2,y,w)
+    closed=(tau2/(1+tau2))**w
+    assert abs(var-closed)<1e-6*max(1,closed)
+    print(f"τ²={tau2}, w={w}: EDO media {mu:.4f} varianza {var:.5f} (fórmula {closed:.5f}) | "
+          f"inclinación limpia media {w*y/(tau2+w):.4f} varianza {tau2/(tau2+w):.5f}")
+```
+
+La media también se separa: con $w=3$ la EDO termina en $1.111$ y la inclinación limpia en $0.857$. Ni la media ni la varianza son las de la distribución que «parece» definir la fórmula. En imágenes se añaden además scores aproximados y una discretización de 35 evaluaciones, así que lo único fiable es medir lo que sale.
+
+<NumericExercise id="varianza-guiada" title="Cuánto comprime la guía" difficulty={3} question="En el modelo gaussiano del teorema con τ² = 1 y w = 2, ¿cuál es la varianza final de la EDO guiada exacta (en el límite σ_max → ∞)?" answer={0.25} rtol={0.001} hints={["Sustituye en (τ²/(1+τ²))^w.", "Compara con la inclinación limpia τ²/(τ²+w) = 1/3."]} solution="V = (1/2)² = 0.25, frente a 1/3 de la inclinación limpia: la guía con w = 2 deja un 25 % menos de varianza de la que tendría p₀(x) p₀(y|x)²." />
+
+## Coste: dos ramas por evaluación
+
+Cada evaluación del campo guiado necesita $D_\theta(x;\sigma,y)$ y $D_\theta(x;\sigma,\varnothing)$: el doble de pasadas por la red. Lo que sí podemos evitar es hacerlas en dos llamadas. Se concatenan el lote nulo y el condicionado, con las mismas imágenes y niveles, en **un solo lote de tamaño $2B$**, y se separan las mitades a la salida. Con lotes pequeños, que no llenan la GPU, un lote doble tarda bastante menos que dos llamadas seguidas; con lotes que ya la saturan, la latencia se acerca al doble. En todos los casos el cómputo total es el de dos evaluaciones por imagen y la memoria de activaciones también se duplica. Si el lote doble no cabe, se divide en microlotes sin cambiar la fórmula.
+
+<NumericExercise id="nfe-cfg-heun" title="Contar ramas" difficulty={2} question="El muestreador de Heun de EDM con N = 18 usa 18 niveles positivos σ₀ > … > σ₁₇ más σ₁₈ = 0. Hace un paso de Heun (dos evaluaciones del campo) en cada intervalo salvo el último, que es de Euler (una). Con guía sin clasificador, cada evaluación del campo necesita las dos ramas. ¿Cuántas evaluaciones de la red por imagen requiere una muestra?" answer={70} rtol={0} atol={0} hints={["Cuenta primero las evaluaciones del campo: 18 intervalos, 17 de Heun y uno de Euler.", "Multiplica por las dos ramas."]} solution="Evaluaciones del campo: 17 × 2 + 1 = 35, el NFE con el que EDM publica sus resultados de CIFAR-10. Con dos ramas son 70 evaluaciones de la red por imagen, que agrupadas en lotes dobles son 35 llamadas." />
+
+```python run hidden title="Comprobación del coste"
+positivos=18
+campos=2*(positivos-1)+1
+assert (campos,2*campos)==(35,70)
+print("Evaluaciones del campo:",campos,"| evaluaciones de rama:",2*campos,"| llamadas agrupadas:",campos)
+```
+
+Hay varias formas de recortar ese coste, y conviene conocerlas porque aparecen en todos los sistemas grandes:
+
+- **Saltarse la rama inútil.** Con $w=1$ basta la rama condicionada y con $w=0$ la nula; un barrido que incluya esos puntos cuesta la mitad en ellos.
+- **Guiar solo en un intervalo de ruido.** [Kynkäänniemi y coautores (2024)](https://arxiv.org/abs/2404.07724) muestran que la guía es perjudicial a ruido alto, donde reduce la diversidad, y casi irrelevante a ruido bajo; aplicándola solo en un intervalo intermedio de $\sigma$ mejoran a la vez la calidad y el FID, y en los niveles fuera del intervalo basta una rama.
+- **Destilar la guía.** [Meng y coautores (2023)](https://arxiv.org/abs/2210.03142) entrenan un estudiante que recibe $w$ como entrada y reproduce en una sola pasada la salida guiada del maestro, y después reducen además el número de pasos.
+
+La guía por clasificador no es más barata: cada evaluación lleva una pasada del modelo, una del clasificador y una retropropagación por el clasificador hasta la entrada. Por eso los tiempos se comparan midiéndolos, no contando llamadas.
+
+## Barrer la escala
+
+La escala $w$ no se puede elegir mirando la fórmula, porque el teorema gaussiano ya muestra que su efecto real depende del modelo y del muestreador. Se elige midiendo. El <Concept id="p07.classifier-free-guidance-sweep">barrido de guía sin clasificador</Concept> evalúa el mismo modelo con una rejilla de escalas manteniendo fijo todo lo demás: pesos, muestreador y NFE, semillas de ruido inicial emparejadas, número de imágenes por clase y el <Ref to="p07.generative-eval-pipeline">pipeline de evaluación</Ref> de p07-l02 con su extractor. De cada escala salen tres números:
+
+- **FID**, la distancia de Fréchet entre gaussianas ajustadas a las características Inception de las muestras y de los datos. Penaliza tanto las muestras malas como la falta de variedad, porque compara medias **y** covarianzas.
+- **Precisión** (*precision*), la fracción de muestras generadas que caen dentro de la variedad aproximada de los datos reales: la unión de bolas centradas en cada característica real con radio igual a la distancia a su $k$-ésimo vecino ([Kynkäänniemi y coautores, 2019](https://arxiv.org/abs/1904.06991), con $k=3$). Mide fidelidad.
+- **Exhaustividad** (*recall*), lo mismo con los papeles cambiados: la fracción de datos reales que caen en la variedad aproximada de las muestras. Mide cobertura.
+
+El <Ref to="m19.guidance-tradeoff">compromiso de la guía</Ref> predice la forma de las curvas: precisión creciente, exhaustividad decreciente y un FID con un mínimo en una escala moderada, porque a la izquierda le pesan las muestras atípicas y a la derecha la diversidad perdida. Ho y Salimans lo midieron en ImageNet 64×64 con 50.000 muestras por escala ($p_{\rm unc}=0.1$): FID 1.80 sin guía, 1.55 en su $w'=0.1$ (nuestro $w=1.1$) y 12.6 en su $w'=1$ (nuestro $w=2$), con el Inception Score creciendo con la escala. No publicaron precisión ni exhaustividad; para esas dos, la referencia es la tabla de Dhariwal y Nichol citada arriba.
+
+Antes de ver imágenes, veamos el barrido completo en un problema donde todo se puede comprobar. Los datos son tres clases en el plano, cada una mezcla equiprobable de tres gaussianas de desviación $0.3$. El «modelo» es una mezcla explícita con dos defectos típicos de una red real: cada componente es algo más ancha que la verdadera (varianza $0.3^2+0.2^2$) y la rama condicionada está mal condicionada, porque reserva un 30 % de su masa a la marginal de todas las clases. Los denoisers son las medias posteriores exactas de esa mezcla, el muestreador es el Heun de EDM con 35 evaluaciones y las métricas comparan 1000 muestras de la clase 0 con 1000 datos de la clase 0. En dos dimensiones no hay Inception: en lugar del FID usamos la misma distancia de Fréchet sobre las coordenadas.
+
+```python run title="El barrido en una mezcla explícita"
+import numpy as np
+
+MEANS=np.array([[-2.2,-.6],[-1.4,.5],[-2.6,.7],[2.2,-.6],[1.4,.5],[2.6,.7],
+                [0.,2.2],[.9,3.],[-.9,3.]])
+CLASS=np.repeat(np.arange(3),3)
+V=.3**2+.2**2          # varianza de cada componente del modelo (los datos tienen 0.3²)
+LEAK=.3                # fracción de la marginal dentro de la rama condicionada
+
+def denoise(x,sigma,weights):
+    # E[x0 | x] para la mezcla del modelo a nivel de ruido sigma
+    d2=((x[:,None,:]-MEANS[None])**2).sum(-1)
+    logits=np.log(weights)-d2/(2*(V+sigma**2))
+    r=np.exp(logits-logits.max(1,keepdims=True))
+    r/=r.sum(1,keepdims=True)
+    return r@MEANS+V/(V+sigma**2)*(x-r@MEANS)
+
+UNCOND=np.full(9,1/9)
+def cond_weights(y): return (1-LEAK)*(CLASS==y)/3+LEAK/9
+
+def edm_levels(n=18,smax=80.,smin=.002,rho=7):
+    i=np.arange(n)/(n-1)
+    return np.append((smax**(1/rho)+i*(smin**(1/rho)-smax**(1/rho)))**rho,0.)
+
+def cfg_heun(z,y,w):
+    x=80*z
+    wc=cond_weights(y)
+    def D(x,s):
+        u=denoise(x,s,UNCOND)
+        return u+w*(denoise(x,s,wc)-u)
+    s=edm_levels()
+    for a,b in zip(s[:-1],s[1:]):
+        d=(x-D(x,a))/a
+        trial=x+(b-a)*d
+        x=trial if b==0 else x+(b-a)*(d+(trial-D(trial,b))/b)/2
+    return x
+
+def frechet(a,b):
+    ca,cb=np.cov(a.T),np.cov(b.T)
+    ev=np.linalg.eigvals(ca@cb).real.clip(0)
+    return float(((a.mean(0)-b.mean(0))**2).sum()+np.trace(ca)+np.trace(cb)-2*np.sqrt(ev).sum())
+
+def precision_recall(real,gen,k=3):
+    def dist(a,b): return np.sqrt(np.maximum(0,(a*a).sum(1)[:,None]+(b*b).sum(1)[None]-2*a@b.T))
+    def radii(x):
+        d=dist(x,x); np.fill_diagonal(d,np.inf)
+        return np.partition(d,k-1,axis=1)[:,k-1]
+    c=dist(real,gen)
+    return float((c<=radii(real)[:,None]).any(0).mean()),float((c<=radii(gen)[None]).any(1).mean())
+
+rng=np.random.default_rng(6)
+n=1000
+real=MEANS[rng.integers(0,3,n)]+.3*rng.standard_normal((n,2))   # datos de la clase 0
+z=rng.standard_normal((n,2))                                        # el mismo ruido inicial en todas las escalas
+scales=[0,.5,1,1.5,2,2.5,3,3.5,4,5,6,8]
+rows=[]
+for w in scales:
+    g=cfg_heun(z,0,w)
+    p,r=precision_recall(real,g)
+    rows.append((w,frechet(g,real),p,r))
+    print(f"w={w:<4} Fréchet={rows[-1][1]:.3f}  precisión={p:.3f}  exhaustividad={r:.3f}")
+print("Mínimo de la distancia de Fréchet en w =",min(rows,key=lambda t:t[1])[0])
+```
+
+El interactivo muestra esas muestras (las 300 primeras) junto a las curvas. Con «Tu barrido» carga el archivo que produce el laboratorio de CIFAR-10 de más abajo y verás lo mismo con imágenes: la cuadrícula de 16 aviones generados desde el mismo ruido inicial en cada escala y sus curvas de FID, precisión y exhaustividad.
+
+<Figure title="Subir la guía" interactive caption="Mezcla 2D: muestras de la clase 0 generadas desde el mismo ruido para cada escala, con la distancia de Fréchet, la precisión y la exhaustividad de 1000 muestras frente a 1000 datos (celda anterior). Tu barrido: el JSON del laboratorio de CIFAR-10.">
+  <GuidanceSweep client:visible />
+</Figure>
+
+Recorre la escala y fíjate en tres fases:
+
+1. **De $w=0$ a $w=2.5$**: la rama condicionada del modelo deja caer muestras en las otras clases (con $w=1$, un 21 % de las muestras queda más cerca de componentes de otras clases). La guía las recoge: la precisión sube de $0.756$ a $0.947$ y la distancia de Fréchet baja de $1.658$ a su mínimo, $0.150$, en $w=2.5$. La guía está compensando un defecto del modelo, que es exactamente lo que hace en imágenes.
+2. **De $w=2.5$ a $w=4$**: la guía empieza a vaciar el grupo de la clase 0 más próximo a las otras clases, el de $(-1.4,\,0.5)$, que pasa de un tercio de las muestras a un 10 % ya en $w=2.5$. Las métricas apenas lo ven todavía. La exhaustividad incluso sube de $0.929$ a $0.954$ entre $w=3.5$ y $w=4$: al dispersarse las muestras, sus radios de vecinos crecen y cubren más datos. Es un artefacto del estimador, no una ganancia de diversidad, y un recordatorio de que estas métricas tienen varianza y sesgo propios.
+3. **Desde $w=5$**: ese grupo desaparece y la exhaustividad cae a $0.724$, $0.538$ y $0.358$. La precisión también baja, hasta $0.805$ en $w=8$, porque la extrapolación empuja las muestras **fuera** del soporte de los datos, lejos de las otras clases: el análogo bidimensional de las imágenes sobresaturadas que produce una guía excesiva.
+
+La distancia de Fréchet, que solo mira medias y covarianzas, tiene su mínimo en $w=2.5$ aunque allí la clase ya ha perdido buena parte de un modo. Por eso un barrido serio mira las tres métricas y las muestras, no solo el FID.
+
+<Quiz id="guia-alta" question="En tu barrido de CIFAR-10, las muestras con w = 5 parecen más claramente aviones que las de w = 1.5, pero su FID es peor. ¿Qué explicación es la correcta?" options={["La guía alta concentra las muestras en las regiones más típicas de la clase: sube la precisión pero baja la exhaustividad, y el FID, que compara también covarianzas, penaliza esa falta de variedad.","El FID está roto: una imagen más nítida y reconocible siempre debería mejorarlo.","Con w = 5 el modelo genera muestras de otras clases, y eso empeora el FID.","El FID empeora porque w = 5 duplica el coste de muestreo respecto de w = 1.5."]} answer={0} optionNotes={["Correcto: es el compromiso de la guía. Comprueba la exhaustividad: debería haber bajado respecto de w = 1.5, como en la tabla 4 de Dhariwal y Nichol.","El FID compara distribuciones, no imágenes sueltas; un conjunto de aviones casi iguales tiene una covarianza demasiado pequeña aunque cada uno sea perfecto.","Al revés: subir la guía aleja las muestras de las otras clases. Eso sube la precisión; lo que se pierde es variedad dentro de la clase.","El coste es el mismo para cualquier w distinto de 0 y 1, y en ningún caso afecta al FID."]} explanation="Más guía, más típicas y menos variadas: la precisión y la exhaustividad separan las dos cosas que el FID mezcla." />
+
+## Laboratorio: guía sin clasificador en CIFAR-10
+
+El laboratorio convierte el modelo EDM de p07-l05 en condicionado, lo ajusta con abandono de la etiqueta, entrena un clasificador de imágenes ruidosas para comparar y barre la escala de las dos guías con FID-10k, precisión y exhaustividad. Se ejecuta en tu GPU con `runtime=local`; cada celda define funciones y solo entrena o evalúa cuando activas su variable de entorno, así que puedes leerlas y ejecutarlas sin coste. Todas las salidas van a directorios que tú eliges.
+
+### Piezas de las lecciones anteriores
+
+La celda reúne la U-Net de p07-l03, que es la que usa el modelo EDM de p07-l05, y las funciones de FID de p07-l03, que leen la referencia de características que creó p07-l02. Se repiten aquí para que el kernel de esta lección no dependa de otro.
+
+```python run runtime=local title="U-Net y FID de p07-l03"
+import io, os, json, math, pathlib, hashlib, base64, uuid, shutil, inspect, copy, importlib.metadata
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+from PIL import Image
+
+def time_embedding(t,dim):
+    half=dim//2
+    scales=torch.exp(-math.log(10000)*torch.arange(half,device=t.device,dtype=torch.float32)/(half-1))
+    phase=t.float()[:,None]*scales[None,:]
+    return torch.cat((phase.sin(),phase.cos()),dim=1)
+
+class Residual(nn.Module):
+    def __init__(self,cin,cout,tdim):
+        super().__init__()
+        self.n1=nn.GroupNorm(32,cin)
+        self.c1=nn.Conv2d(cin,cout,3,padding=1)
+        self.time=nn.Linear(tdim,cout)
+        self.n2=nn.GroupNorm(32,cout)
+        self.c2=nn.Conv2d(cout,cout,3,padding=1)
+        self.skip=nn.Identity() if cin==cout else nn.Conv2d(cin,cout,1)
+    def forward(self,x,t):
+        h=self.c1(F.silu(self.n1(x)))
+        h=h+self.time(F.silu(t))[:,:,None,None]
+        return self.skip(x)+self.c2(F.silu(self.n2(h)))
+
+class Attention(nn.Module):
+    def __init__(self,channels,heads=4):
+        super().__init__()
+        assert channels%heads==0
+        self.heads=heads
+        self.norm=nn.GroupNorm(32,channels)
+        self.qkv=nn.Conv2d(channels,3*channels,1)
+        self.out=nn.Conv2d(channels,channels,1)
+    def forward(self,x):
+        b,c,h,w=x.shape
+        q,k,v=self.qkv(self.norm(x)).reshape(b,3,self.heads,c//self.heads,h*w).unbind(1)
+        q,k,v=(z.transpose(-1,-2) for z in (q,k,v))
+        h1=F.scaled_dot_product_attention(q,k,v).transpose(-1,-2).reshape(b,c,h,w)
+        return x+self.out(h1)
+
+class DiffusionUNet(nn.Module):
+    def __init__(self,width=224):
+        super().__init__()
+        a,b,c=width,2*width,3*width
+        self.width=width
+        self.temb=nn.Sequential(nn.Linear(width,4*width),nn.SiLU(),nn.Linear(4*width,4*width))
+        self.stem=nn.Conv2d(3,a,3,padding=1)
+        self.down0=Residual(a,a,4*width)
+        self.reduce0=nn.Conv2d(a,a,3,stride=2,padding=1)
+        self.down1=Residual(a,b,4*width)
+        self.attn_down=Attention(b)
+        self.reduce1=nn.Conv2d(b,b,3,stride=2,padding=1)
+        self.down2=Residual(b,c,4*width)
+        self.mid=Residual(c,c,4*width)
+        self.up1=Residual(c+b,b,4*width)
+        self.attn_up=Attention(b)
+        self.up0=Residual(b+a,a,4*width)
+        self.final=nn.Sequential(nn.GroupNorm(32,a),nn.SiLU(),nn.Conv2d(a,3,3,padding=1))
+    def forward(self,x,t):
+        if x.ndim!=4 or x.shape[1:]!=(3,32,32) or t.shape!=(x.shape[0],):
+            raise ValueError("Se esperan imágenes (B,3,32,32) y tiempos (B,)")
+        t=self.temb(time_embedding(t,self.width))
+        h0=self.down0(self.stem(x),t)
+        h1=self.attn_down(self.down1(self.reduce0(h0),t))
+        h2=self.mid(self.down2(self.reduce1(h1),t),t)
+        up=F.interpolate(h2,scale_factor=2,mode="nearest")
+        up=self.attn_up(self.up1(torch.cat((up,h1),dim=1),t))
+        up=F.interpolate(up,scale_factor=2,mode="nearest")
+        return self.final(self.up0(torch.cat((up,h0),dim=1),t))
+
+def file_sha(path):
+    with open(path,"rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+def load_fid_reference(path,device):
+    from cleanfid.inception_torchscript import InceptionV3W
+    from cleanfid.resize import build_resizer
+    path=pathlib.Path(path)
+    record=json.loads((path/"fid_results.json").read_text(encoding="utf-8"))
+    if record["protocol"]!="cifar10-train-bootstrap-clean-fid-0.1.35":
+        raise ValueError("Protocolo de referencia incompatible")
+    if file_sha(path/"inception-2015-12-05.pt")!=record["extractor_sha256"]:
+        raise ValueError("Huella del extractor distinta")
+    if file_sha(path/"train_features.npy")!=record["train_sha256"]:
+        raise ValueError("Huella de características train distinta")
+    stats=np.load(path/"cifar10_reference.npz")
+    if str(stats["train_sha256"])!=record["train_sha256"]:
+        raise ValueError("La referencia no corresponde a las características")
+    features=np.load(path/"train_features.npy",mmap_mode="r")
+    if features.shape!=(50000,2048):
+        raise ValueError("Forma de referencia inesperada")
+    mean=torch.zeros(2048,device=device,dtype=torch.float64)
+    for start in range(0,len(features),4096):
+        chunk=torch.as_tensor(np.array(features[start:start+4096],copy=True),device=device,dtype=torch.float64)
+        mean+=chunk.sum(0)
+    mean/=len(features)
+    cov=torch.zeros((2048,2048),device=device,dtype=torch.float64)
+    for start in range(0,len(features),4096):
+        chunk=torch.as_tensor(np.array(features[start:start+4096],copy=True),device=device,dtype=torch.float64)-mean
+        cov+=chunk.T@chunk
+    cov/=len(features)-1
+    if not np.allclose(mean.cpu().numpy(),stats["mean_train"],rtol=1e-7,atol=1e-7):
+        raise ValueError("Media de referencia no coincide")
+    if not np.allclose(cov.cpu().numpy(),stats["cov_train"],rtol=1e-7,atol=1e-7):
+        raise ValueError("Covarianza de referencia no coincide")
+    del chunk,features
+    extractor=InceptionV3W(str(path),download=False).eval().to(device)
+    return mean,cov,extractor,build_resizer("clean"),record
+
+def feature_fid(samples,mean,cov):
+    z=torch.as_tensor(samples,device=mean.device,dtype=torch.float64)
+    m=z.mean(0); centered=z-m
+    c=centered.T@centered/(len(z)-1)
+    def eig(x):
+        values,vectors=torch.linalg.eigh((x+x.T)/2)
+        scale=max(1.,float(values.abs().max()))
+        if float(values.min()) < -1e-8*scale:
+            raise ValueError("Covarianza no positiva")
+        return values.clamp_min(0),vectors
+    values,vectors=eig(c)
+    root=(vectors*values.sqrt())@vectors.T
+    middle,_=eig(root@cov@root)
+    result=float((m-mean).square().sum()+torch.trace(c)+torch.trace(cov)-2*middle.sqrt().sum())
+    if result < -1e-7*max(1.,float(torch.trace(c)+torch.trace(cov))):
+        raise ArithmeticError("FID negativo fuera de tolerancia")
+    return max(0.,result)
+
+def image_grid(pixels):
+    canvas=Image.new("RGB",(128,128))
+    for i,image in enumerate(pixels[:16]):
+        canvas.paste(Image.fromarray(image),(32*(i%4),32*(i//4)))
+    stream=io.BytesIO()
+    canvas.save(stream,format="PNG")
+    return "data:image/png;base64,"+base64.b64encode(stream.getvalue()).decode("ascii")
+
+print("Parámetros de la U-Net:",sum(p.numel() for p in DiffusionUNet().parameters()))
+```
+
+### El modelo condicionado y las dos ramas
+
+Usamos la etiqueta entera 10 como marca nula para las diez clases de CIFAR-10. Para condicionar la U-Net sin tocar sus bloques residuales, sumamos un embedding de clase de 11 entradas al embedding del nivel de ruido, que ya llega a todos los bloques. Así las claves de los pesos son las de la U-Net más `class_embedding.weight`, y el modelo puede arrancar del checkpoint EDM de p07-l05 con solo ese embedding nuevo. La precondición es la de EDM con $\sigma_{\rm data}=0.5$.
+
+```python run runtime=local title="Modelo condicionado, abandono y guía en lote"
+NULL_CLASS=10
+
+def make_conditional_unet(base_class):
+    class ConditionalUNet(base_class):
+        def __init__(self,width=224):
+            super().__init__(width=width)
+            self.class_embedding=nn.Embedding(NULL_CLASS+1,4*width)
+        def forward(self,x,t,labels):
+            if x.ndim!=4 or x.shape[1:]!=(3,32,32) or t.shape!=(len(x),) or labels.shape!=(len(x),):
+                raise ValueError("Se esperan imágenes, tiempos y clases por lote")
+            if torch.any((labels<0)|(labels>NULL_CLASS)):
+                raise ValueError("Clase fuera de rango")
+            embedding=self.temb(time_embedding(t,self.width))+self.class_embedding(labels)
+            h0=self.down0(self.stem(x),embedding)
+            h1=self.attn_down(self.down1(self.reduce0(h0),embedding))
+            h2=self.mid(self.down2(self.reduce1(h1),embedding),embedding)
+            up=F.interpolate(h2,scale_factor=2,mode="nearest")
+            up=self.attn_up(self.up1(torch.cat((up,h1),dim=1),embedding))
+            up=F.interpolate(up,scale_factor=2,mode="nearest")
+            return self.final(self.up0(torch.cat((up,h0),dim=1),embedding))
+    return ConditionalUNet
+
+class ConditionalEDM(nn.Module):
+    def __init__(self,net,sigma_data=.5):
+        super().__init__()
+        if sigma_data<=0: raise ValueError("sigma_data positiva")
+        self.net=net
+        self.sigma_data=sigma_data
+    def forward(self,x,sigma,labels):
+        if sigma.shape!=(len(x),) or labels.shape!=(len(x),) or torch.any(sigma<=0):
+            raise ValueError("Niveles y clases por imagen")
+        s=sigma.reshape((len(x),)+(1,)*(x.ndim-1))
+        d=self.sigma_data
+        total=s.square()+d*d
+        return d*d/total*x+s*d*total.rsqrt()*self.net(total.rsqrt()*x,sigma.log()/4,labels)
+
+def dropped_labels(labels,probability,generator):
+    # Abandono independiente de la imagen, la clase y el nivel de ruido.
+    if not 0<=probability<=1: raise ValueError("Probabilidad fuera de [0,1]")
+    if torch.any((labels<0)|(labels>=NULL_CLASS)): raise ValueError("Clase real fuera de rango")
+    mask=torch.rand(labels.shape,device=labels.device,generator=generator)<probability
+    return torch.where(mask,torch.full_like(labels,NULL_CLASS),labels)
+
+def cfg_denoise(model,x,sigma,labels,w):
+    b=len(x)
+    outputs=model(torch.cat((x,x)),torch.cat((sigma,sigma)),
+                  torch.cat((torch.full_like(labels,NULL_CLASS),labels)))
+    uncond,cond=outputs[:b],outputs[b:]
+    return uncond+w*(cond-uncond)
+
+# Control con una red de juguete que devuelve la etiqueta: la nula vale 10.
+class FakeConditioned(nn.Module):
+    def forward(self,x,t,labels):
+        return torch.ones_like(x)*labels.reshape((len(x),)+(1,)*(x.ndim-1))
+
+test=ConditionalEDM(FakeConditioned())
+x=torch.zeros(2,1,1,1)
+sigma=torch.full((2,),.5)
+labels=torch.tensor([1,3])
+for w in (0.,1.,2.):
+    print("w =",w,"salidas del denoiser guiado:",cfg_denoise(test,x,sigma,labels,w).flatten().tolist())
+g=torch.Generator().manual_seed(12)
+dropped=dropped_labels(torch.tensor([0,1,2,3]),1.,g)
+assert torch.equal(dropped,torch.full((4,),10))
+rate=(dropped_labels(torch.zeros(100000,dtype=torch.long),.1,g)==NULL_CLASS).float().mean().item()
+print("Abandono con p = 0.1 en 100000 etiquetas:",round(rate,4))
+```
+
+Con $x=0$ y $\sigma=\sigma_{\rm data}$, la precondición da $c_{\rm out}=0.5/\sqrt2\approx0.354$, de modo que la red de juguete produce $0.354$ veces la etiqueta: $3.54$ en la rama nula, $0.354$ y $1.06$ en las condicionadas. Las salidas guiadas son la combinación lineal de esas cifras, y con $w=2$ la extrapolación ya da un valor negativo para la clase 1: la guía no es una media ponderada sino una extrapolación.
+
+### Muestreo guiado y clasificador de imágenes ruidosas
+
+El clasificador para la comparación es pequeño: tres convoluciones con agrupación y un embedding del nivel de ruido sumado a las características. Se entrena con la misma distribución lognormal de niveles que el denoiser. La guía por clasificador parte de la rama nula del mismo denoiser, de modo que las dos guías comparten modelo marginal, ruido inicial y evaluación, y solo difieren en de dónde sale el término de clase. El muestreador es el Heun de p07-l05: 18 niveles positivos entre 80 y 0.02 con $\rho=7$, más el cero, 35 evaluaciones del campo.
+
+```python run runtime=local title="Guía por gradiente en una mezcla conocida"
+def classifier_gradient(classifier,x,sigma,labels):
+    with torch.enable_grad():
+        variable=x.detach().requires_grad_(True)
+        with torch.autocast(device_type=variable.device.type,dtype=torch.bfloat16,
+                            enabled=variable.device.type=="cuda"):
+            logits=classifier(variable,sigma)
+        if logits.dtype in (torch.float16,torch.bfloat16):
+            logits=logits.float()
+        selected=F.log_softmax(logits,dim=1).gather(1,labels[:,None]).sum()
+        gradient=torch.autograd.grad(selected,variable)[0]
+    return gradient.detach()
+
+def gaussian_classifier(x,sigma):
+    # Clases equiprobables N(+1,1) y N(-1,1): logits (x, -x), posterior sigmoide(2x).
+    return torch.cat((x,-x),dim=1)
+
+points=torch.tensor([[-1.],[0.],[.7]],dtype=torch.float64)
+sigma=torch.ones(len(points),dtype=torch.float64)
+labels=torch.zeros(len(points),dtype=torch.long)
+gradient=classifier_gradient(gaussian_classifier,points,sigma,labels)
+posterior=torch.sigmoid(2*points)
+score_positive=-(points-1)
+score_marginal=posterior*score_positive+(1-posterior)*(-(points+1))
+error=(gradient-(score_positive-score_marginal)).abs().max().item()
+assert error<1e-12
+print("∇ log p(y|x) del clasificador:",[round(v,6) for v in gradient[:,0].tolist()],
+      "| diferencia de scores, error máximo:",error)
+```
+
+La celda comprueba en la mezcla del primer interactivo que el gradiente del clasificador es exactamente la diferencia de scores $s_y-s_\varnothing$, la cantidad que CFG estima sin clasificador. Un detalle de implementación: no envuelvas el muestreo con clasificador en `torch.inference_mode()`, porque `enable_grad()` no recupera autograd sobre tensores creados en ese modo. Basta congelar los parámetros del clasificador y usar `torch.no_grad()` para el denoiser.
+
+```python run runtime=local title="Muestrear con las dos reglas de guía"
+class NoisyClassifier(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.features=nn.Sequential(
+            nn.Conv2d(3,32,3,padding=1),nn.SiLU(),nn.AvgPool2d(2),
+            nn.Conv2d(32,64,3,padding=1),nn.SiLU(),nn.AvgPool2d(2),
+            nn.Conv2d(64,128,3,padding=1),nn.SiLU(),
+            nn.AdaptiveAvgPool2d(1),nn.Flatten())
+        self.level=nn.Sequential(nn.Linear(1,128),nn.SiLU(),nn.Linear(128,128))
+        self.output=nn.Linear(128,10)
+    def forward(self,x,sigma):
+        scaled=x/torch.sqrt(.25+sigma[:,None,None,None].square())   # varianza aproximadamente unitaria
+        return self.output(self.features(scaled)+self.level(sigma.log()[:,None]/4))
+
+def guided_denoise(model,x,sigma,labels,w,method,classifier=None):
+    amp=dict(device_type=x.device.type,dtype=torch.bfloat16,enabled=x.device.type=="cuda")
+    if method=="cfg":
+        with torch.no_grad(), torch.autocast(**amp):
+            if w==1: return model(x,sigma,labels).float()               # una sola rama
+            if w==0: return model(x,sigma,torch.full_like(labels,NULL_CLASS)).float()
+            return cfg_denoise(model,x,sigma,labels,w).float()
+    if method=="classifier":
+        if classifier is None: raise ValueError("Falta el clasificador")
+        with torch.no_grad(), torch.autocast(**amp):
+            base=model(x,sigma,torch.full_like(labels,NULL_CLASS)).float()
+        if w==0: return base
+        grad=classifier_gradient(classifier,x,sigma,labels)
+        s=sigma.reshape((len(x),)+(1,)*(x.ndim-1))
+        return base+w*s.square()*grad
+    raise ValueError("Método desconocido")
+
+def guided_heun(model,x,labels,w,method="cfg",classifier=None):
+    levels=np.append(np.linspace(80**(1/7),.02**(1/7),18)**7,0.)
+    x=x.detach().float().clone()
+    calls=0
+    for s,q in zip(levels[:-1],levels[1:]):
+        sigma=torch.full((len(x),),float(s),device=x.device)
+        d=guided_denoise(model,x,sigma,labels,w,method,classifier)
+        slope=(x-d)/s
+        trial=x+(q-s)*slope
+        calls+=1
+        if q>0:
+            sigma2=torch.full((len(x),),float(q),device=x.device)
+            d2=guided_denoise(model,trial,sigma2,labels,w,method,classifier)
+            x=x+(q-s)*(slope+(trial-d2)/q)/2
+            calls+=1
+        else:
+            x=trial
+    return x,calls
+
+sample,calls=guided_heun(ConditionalEDM(FakeConditioned()),torch.zeros(2,1,1,1),torch.tensor([1,3]),2.)
+assert calls==35 and torch.isfinite(sample).all()
+print("Control del muestreador: evaluaciones del campo",calls,"| evaluaciones de red por imagen con w=2:",2*calls)
+```
+
+Con $w\in\{0,1\}$ el muestreador evalúa una sola rama, como se explicó en la sección de coste; el resultado es el de la fórmula general salvo redondeo. En CUDA las pasadas usan autocast bf16 y la integración se hace en float32, como en p07-l05.
+
+### Entrenar el denoiser condicionado y el clasificador
+
+La celda prepara dos entrenamientos independientes que se lanzan por separado: `cfg` ajusta el denoiser condicionado con abandono $p_{\rm unc}=0.1$, y `classifier` entrena el clasificador de imágenes ruidosas. Ambos usan la misma revisión de CIFAR-10 que las lecciones anteriores, píxeles en $[-1,1]$, volteo horizontal con probabilidad 0.5, niveles $\log\sigma\sim\Normal(-1.2,1.2^2)$, lotes de 32 y Adam con tasa $2\cdot10^{-4}$; el denoiser usa la pérdida ponderada de EDM y guarda además una media móvil exponencial (EMA) de los pesos con decaimiento 0.9999, que es la que se evalúa.
+
+Variables de entorno:
+
+- `P07_L06_MODE`: `cfg` o `classifier`.
+- `P07_L06_OUT`: directorio absoluto **nuevo** donde se guardan los checkpoints y el modelo final.
+- `P07_L06_CACHE`: directorio absoluto de caché de `datasets` (reutiliza el de p07-l05).
+- `P07_L06_BASE` (opcional, solo `cfg`): ruta absoluta del `model.pt` de la variante `edm` de p07-l05. Si la das, la U-Net arranca de esos pesos y solo el embedding de clase empieza de cero; si no, el entrenamiento empieza desde cero.
+- `P07_L06_STEPS` (opcional): número de actualizaciones. Por defecto 200.000 para `cfg` (6,4 millones de imágenes, unas 128 épocas) y 50.000 para `classifier`. Con 20 compruebas en pocos minutos que todo el circuito funciona antes de lanzar el entrenamiento largo; así se verificó esta celda, junto con el muestreo con las dos guías, la evaluación y el montaje del visor.
+- `P07_L06_RESUME=1` para continuar tras una interrupción desde el último checkpoint, que se guarda cada 1000 pasos.
+- `P07_L06_TRAIN=1` para lanzar.
+
+Carga solo checkpoints propios: `torch.load` con `weights_only=True` reduce el riesgo de deserializar código, y la huella SHA-256 que se registra identifica los bytes, pero ninguna de las dos cosas certifica de dónde viene un archivo ajeno.
+
+```python run runtime=local title="Entrenar el denoiser condicionado y el clasificador"
+DEFAULT_STEPS={"cfg":200000,"classifier":50000}
+
+def publish_exclusive(path,write):
+    # Escribe en un temporal y lo enlaza con el nombre final sin sobrescribir nada.
+    path=pathlib.Path(path)
+    temporary=path.parent/("pending-"+uuid.uuid4().hex+".tmp")
+    owned=False
+    try:
+        with temporary.open("xb") as f:
+            owned=True
+            write(f)
+        os.link(temporary,path)
+    finally:
+        if owned: temporary.unlink(missing_ok=True)
+
+def training_source_digest():
+    sources=[make_conditional_unet,ConditionalEDM.__init__,ConditionalEDM.forward,
+             NoisyClassifier.__init__,NoisyClassifier.forward,dropped_labels,
+             DiffusionUNet.__init__,DiffusionUNet.forward,
+             Residual.__init__,Residual.forward,Attention.__init__,Attention.forward,
+             time_embedding,load_cifar_train,train_conditioned,publish_exclusive,training_source_digest]
+    return hashlib.sha256("\n".join(inspect.getsource(f) for f in sources).encode("utf-8")).hexdigest()
+
+def load_cifar_train(cache):
+    from datasets import load_dataset
+    ds=load_dataset("uoft-cs/cifar10",revision="0b2714987fa478483af9968de7c934580d0bb9a2",
+                    cache_dir=str(cache),split="train")
+    images=np.stack([np.asarray(im.convert("RGB")) for im in ds["img"]])
+    labels=np.asarray(ds["label"],dtype=np.int64)
+    if images.shape!=(50000,32,32,3) or labels.shape!=(50000,):
+        raise ValueError("Partición inesperada")
+    return images,labels
+
+def train_conditioned(mode,output,cache,base=None,resume=False,steps=None):
+    if mode not in ("cfg","classifier"): raise ValueError("Modo desconocido")
+    steps=DEFAULT_STEPS[mode] if steps is None else int(steps)
+    if steps<1: raise ValueError("Al menos una actualización")
+    output,cache=pathlib.Path(output),pathlib.Path(cache)
+    if not output.is_absolute() or not cache.is_absolute():
+        raise ValueError("Rutas absolutas obligatorias")
+    if base is not None:
+        base=pathlib.Path(base)
+        if not base.is_absolute() or mode!="cfg": raise ValueError("Base incompatible")
+    if resume and not (output/"latest.pt").is_file(): raise FileNotFoundError("Sin checkpoint")
+    if not resume and output.exists(): raise FileExistsError("El directorio debe ser nuevo")
+    if resume and (output/"model.pt").exists(): raise FileExistsError("Ya existe el modelo final")
+    if not torch.cuda.is_available(): raise RuntimeError("El entrenamiento requiere CUDA")
+    if not resume: output.mkdir(parents=True)
+    device=torch.device("cuda")
+    model=ema=optimizer=images=x=y=eps=sigma=loss=core=noisy=prediction=actual=weight=final=s=state=None
+    try:
+        images,labels=load_cifar_train(cache)
+        images_sha=hashlib.sha256(images.tobytes()).hexdigest()
+        labels_sha=hashlib.sha256(labels.tobytes()).hexdigest()
+        identity={"mode":mode,"steps":steps,"batch":32,"seed":47,"lr":.0002,
+                  "sigma_data":.5,"dropout":.1 if mode=="cfg" else None,"ema_decay":.9999 if mode=="cfg" else None,
+                  "flip_probability":.5,"log_sigma_mean":-1.2,"log_sigma_std":1.2,
+                  "dataset_revision":"0b2714987fa478483af9968de7c934580d0bb9a2",
+                  "images_sha256":images_sha,"labels_sha256":labels_sha,
+                  "base_sha256":file_sha(base) if base else None,"source_sha256":training_source_digest(),
+                  "versions":{name:importlib.metadata.version(name) for name in ("torch","numpy","datasets")}}
+        torch.manual_seed(47)
+        torch.cuda.manual_seed_all(47)
+        data_rng=torch.Generator(device="cpu").manual_seed(147)
+        level_rng=torch.Generator(device="cpu").manual_seed(247)
+        noise_rng=torch.Generator(device=device).manual_seed(347)
+        drop_rng=torch.Generator(device=device).manual_seed(447)
+        if mode=="cfg":
+            core=make_conditional_unet(DiffusionUNet)()
+            if base:
+                saved_base=torch.load(base,map_location="cpu",weights_only=True)
+                if saved_base["config"]["mode"]!="edm":
+                    raise ValueError("La base debe ser la variante EDM de p07-l05")
+                if saved_base["config"]["train_images_sha256"]!=images_sha:
+                    raise ValueError("Los datos de la base no coinciden")
+                keys=core.load_state_dict(saved_base["model"],strict=False)
+                if keys.missing_keys!=["class_embedding.weight"] or keys.unexpected_keys:
+                    raise ValueError("Arquitectura base incompatible")
+                del saved_base
+                print("U-Net inicializada desde",base)
+            else:
+                print("Sin P07_L06_BASE: el denoiser empieza desde cero")
+            model=ConditionalEDM(core).to(device)
+            ema=copy.deepcopy(model).eval().requires_grad_(False)
+        else:
+            model=NoisyClassifier().to(device)
+        model.train()
+        optimizer=torch.optim.Adam(model.parameters(),lr=.0002)
+        start=0
+        losses=[]
+        if resume:
+            state=torch.load(output/"latest.pt",map_location="cpu",weights_only=True)
+            if state["identity"]!=identity: raise ValueError("Checkpoint incompatible")
+            model.load_state_dict(state["model"],strict=True)
+            if ema is not None: ema.load_state_dict(state["ema"],strict=True)
+            optimizer.load_state_dict(state["optimizer"])
+            for gen,key in ((data_rng,"data_rng"),(level_rng,"level_rng"),(noise_rng,"noise_rng"),(drop_rng,"drop_rng")):
+                gen.set_state(state[key])
+            torch.set_rng_state(state["cpu_rng"])
+            torch.cuda.set_rng_state(state["cuda_rng"],device)
+            start=int(state["step"])
+            losses=state["losses"]
+            state=None
+        def save_checkpoint(step):
+            if shutil.disk_usage(output).free<2*1024**3:
+                raise OSError("Se requieren 2 GiB libres")
+            temporary=output/("checkpoint-"+uuid.uuid4().hex+".tmp")
+            owned=False
+            state={"identity":identity,"step":step,"model":model.state_dict(),
+                   "ema":ema.state_dict() if ema is not None else None,
+                   "optimizer":optimizer.state_dict(),"data_rng":data_rng.get_state(),
+                   "level_rng":level_rng.get_state(),"noise_rng":noise_rng.get_state(),
+                   "drop_rng":drop_rng.get_state(),"cpu_rng":torch.get_rng_state(),
+                   "cuda_rng":torch.cuda.get_rng_state(device),"losses":losses}
+            try:
+                with temporary.open("xb") as f:
+                    owned=True
+                    torch.save(state,f)
+                os.replace(temporary,output/"latest.pt")
+            finally:
+                if owned: temporary.unlink(missing_ok=True)
+        for step in range(start+1,steps+1):
+            index=torch.randint(len(images),(32,),generator=data_rng).numpy()
+            x=torch.from_numpy(images[index]).permute(0,3,1,2).to(device).float()/127.5-1
+            flip=(torch.rand(32,generator=data_rng)<.5).to(device)
+            x=torch.where(flip[:,None,None,None],x.flip(3),x)
+            y=torch.from_numpy(labels[index]).to(device)
+            sigma=torch.exp(-1.2+1.2*torch.randn(32,generator=level_rng)).to(device)
+            eps=torch.randn(x.shape,device=device,generator=noise_rng)
+            noisy=x+sigma[:,None,None,None]*eps
+            optimizer.zero_grad(set_to_none=True)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                if mode=="cfg":
+                    actual=dropped_labels(y,.1,drop_rng)
+                    prediction=model(noisy,sigma,actual)
+                    s=sigma[:,None,None,None]
+                    weight=(s.square()+.25)/(s*.5).square()      # peso de EDM
+                    loss=(weight*(prediction.float()-x).square()).mean()
+                else:
+                    loss=F.cross_entropy(model(noisy,sigma).float(),y)
+            loss.backward()
+            optimizer.step()
+            if ema is not None:
+                with torch.no_grad():
+                    for e,p in zip(ema.parameters(),model.parameters()): e.lerp_(p,1-.9999)
+            if step%100==0 or step==steps:
+                losses.append({"step":step,"loss":float(loss.detach())})
+                print(mode,"paso",step,"de",steps,"pérdida",round(losses[-1]["loss"],4),flush=True)
+            if step%1000==0: save_checkpoint(step)
+        final={"identity":identity,"model":(ema if ema is not None else model).state_dict(),"losses":losses}
+        publish_exclusive(output/"model.pt",lambda f:torch.save(final,f))
+        print("Modelo guardado:",output/"model.pt")
+    finally:
+        model=ema=optimizer=images=x=y=eps=sigma=loss=core=noisy=prediction=actual=weight=final=s=state=None
+        torch.cuda.empty_cache()
+
+if os.environ.get("P07_L06_TRAIN")=="1":
+    train_conditioned(os.environ["P07_L06_MODE"],os.environ["P07_L06_OUT"],
+                      os.environ["P07_L06_CACHE"],os.environ.get("P07_L06_BASE"),
+                      os.environ.get("P07_L06_RESUME")=="1",os.environ.get("P07_L06_STEPS"))
+else:
+    print("Para entrenar: P07_L06_TRAIN=1, P07_L06_MODE=cfg|classifier, P07_L06_OUT y P07_L06_CACHE.")
+```
+
+Una referencia para calibrar expectativas: EDM, con una red mayor y unos 200 millones de imágenes de entrenamiento, llega a FID 1.79 en CIFAR-10 condicionado con 35 evaluaciones y sin guía ([Karras y coautores, 2022](https://arxiv.org/abs/2206.00364)). Con 6,4 millones de imágenes partiendo del modelo de p07-l05, tu FID será bastante más alto; lo que importa aquí es la **forma** de las curvas frente a $w$, no su nivel. La pérdida del denoiser debería bajar con rapidez en los primeros miles de pasos y estabilizarse; la del clasificador queda alta, porque a ruido alto ninguna red puede distinguir las clases.
+
+### Evaluar un punto del barrido
+
+Cada ejecución evalúa **una** escala y escribe un JSON nuevo, de modo que una interrupción no pierde los puntos ya medidos. Necesita la referencia FID de p07-l02 (el directorio con `fid_results.json`, `train_features.npy` y el extractor Inception) y `clean-fid` instalado.
+
+- `P07_L06_MODEL`: el `model.pt` del entrenamiento `cfg`.
+- `P07_L06_REF`: el directorio de referencia de p07-l02.
+- `P07_L06_CACHE`: la caché de `datasets`.
+- `P07_L06_RESULT`: ruta absoluta **nueva** del JSON de resultado, en una carpeta que exista.
+- `P07_L06_METHOD`: `cfg` (por defecto) o `classifier`; con `classifier`, también `P07_L06_CLASSIFIER` con el `model.pt` del clasificador.
+- `P07_L06_SCALE`: la escala $w$.
+- `P07_L06_SAMPLES` (opcional): imágenes para el FID, 10.000 por defecto (1000 por clase, en múltiplos de 10).
+- `P07_L06_EVAL=1` para lanzar.
+
+El FID compara las muestras, equilibradas entre clases, con las estadísticas de las 50.000 imágenes de entrenamiento. La precisión y la exhaustividad usan las primeras 1000 muestras generadas (100 por clase) frente a 1000 imágenes reales (las 100 primeras de cada clase), con $k=3$ y el mismo extractor. Las semillas del ruido inicial dependen solo de la posición de la imagen, así que todas las escalas parten exactamente del mismo ruido. La cuadrícula del visor usa 16 ruidos fijos de la clase 0 (avión).
+
+```python run runtime=local title="Evaluar un punto del barrido"
+def precision_recall_cfg(real,generated,k=3):
+    # Bolas de radio igual a la distancia al k-ésimo vecino, sin contar el propio punto (p07-l02).
+    real=np.asarray(real,dtype=np.float64)
+    generated=np.asarray(generated,dtype=np.float64)
+    if (real.ndim!=2 or generated.ndim!=2 or real.shape[1]!=generated.shape[1]
+        or not np.isfinite(real).all() or not np.isfinite(generated).all()
+        or not 0<k<min(len(real),len(generated))):
+        raise ValueError("Características o k inválidos")
+    def distance(a,b):
+        d2=(a*a).sum(1)[:,None]+(b*b).sum(1)[None,:]-2*a@b.T
+        return np.sqrt(np.maximum(0,d2))
+    def radii(x):
+        d=distance(x,x)
+        np.fill_diagonal(d,np.inf)
+        return np.partition(d,k-1,axis=1)[:,k-1]
+    cross=distance(real,generated)
+    return (float((cross<=radii(real)[:,None]).any(axis=0).mean()),
+            float((cross<=radii(generated)[None,:]).any(axis=1).mean()))
+
+def evaluate_guidance(model_path,reference,cache,result_path,method,w,classifier_path=None,samples=10000):
+    model_path,reference,cache,result_path=map(pathlib.Path,(model_path,reference,cache,result_path))
+    if not all(p.is_absolute() for p in (model_path,reference,cache,result_path)):
+        raise ValueError("Rutas absolutas obligatorias")
+    if result_path.exists() or not result_path.parent.is_dir():
+        raise ValueError("El resultado debe ser nuevo y su carpeta debe existir")
+    if method not in ("cfg","classifier") or not np.isfinite(w) or w<0:
+        raise ValueError("Método o escala inválidos")
+    if samples<1000 or samples%10: raise ValueError("Al menos 1000 muestras, múltiplo de 10")
+    if method=="classifier":
+        if not classifier_path: raise ValueError("Falta la ruta del clasificador")
+        classifier_path=pathlib.Path(classifier_path)
+        if not classifier_path.is_absolute(): raise ValueError("Ruta absoluta del clasificador")
+    else:
+        classifier_path=None
+    if not torch.cuda.is_available(): raise RuntimeError("La evaluación requiere CUDA")
+    device=torch.device("cuda")
+    saved=classifier_saved=core=model=classifier=mean=cov=extractor=None
+    initial=sample=pixels=features=labels_batch=chosen=parameter=None
+    try:
+        saved=torch.load(model_path,map_location="cpu",weights_only=True)
+        identity=saved["identity"]
+        if identity["mode"]!="cfg": raise ValueError("El modelo no es el denoiser condicionado")
+        if identity["source_sha256"]!=training_source_digest():
+            raise ValueError("El código vigente no coincide con el del entrenamiento")
+        core=make_conditional_unet(DiffusionUNet)()
+        model=ConditionalEDM(core).to(device).eval()
+        model.load_state_dict(saved["model"],strict=True)
+        if method=="classifier":
+            classifier_saved=torch.load(classifier_path,map_location="cpu",weights_only=True)
+            classifier_identity=classifier_saved["identity"]
+            if classifier_identity["mode"]!="classifier":
+                raise ValueError("El checkpoint no es un clasificador")
+            keys=("images_sha256","labels_sha256","dataset_revision","log_sigma_mean","log_sigma_std","source_sha256","versions")
+            if any(classifier_identity[key]!=identity[key] for key in keys):
+                raise ValueError("Datos o distribución de ruido distintos")
+            classifier=NoisyClassifier().to(device).eval()
+            classifier.load_state_dict(classifier_saved["model"],strict=True)
+            for parameter in classifier.parameters(): parameter.requires_grad_(False)
+        _,labels=load_cifar_train(cache)
+        if hashlib.sha256(labels.tobytes()).hexdigest()!=identity["labels_sha256"]:
+            raise ValueError("Las etiquetas no coinciden con el entrenamiento")
+        indices=np.concatenate([np.flatnonzero(labels==c)[:100] for c in range(10)])
+        mean,cov,extractor,resize,record=load_fid_reference(reference,device)
+        if record["dataset_revision"]!=identity["dataset_revision"]:
+            raise ValueError("Revisión de referencia distinta")
+        real=np.array(np.load(reference/"train_features.npy",mmap_mode="r")[indices],dtype=np.float32)
+        chunks=[]
+        for start in range(0,samples,32):
+            count=min(32,samples-start)
+            labels_batch=torch.as_tensor(np.arange(start,start+count)%10,device=device,dtype=torch.long)
+            generator=torch.Generator(device=device).manual_seed(67000+start)
+            initial=80*torch.randn((count,3,32,32),device=device,generator=generator)
+            sample,calls=guided_heun(model,initial,labels_batch,w,method,classifier)
+            if calls!=35: raise AssertionError("NFE inesperado")
+            pixels=((sample.clamp(-1,1)+1)*127.5).round().byte().permute(0,2,3,1).cpu().numpy()
+            resized=np.stack([resize(im) for im in pixels]).transpose(0,3,1,2)
+            with torch.no_grad():
+                features=extractor(torch.from_numpy(resized).to(device)).cpu().numpy()
+            chunks.append(features)
+            initial=sample=pixels=features=None
+            if (start+count)%1024==0 or start+count==samples:
+                print("Evaluadas",start+count,"de",samples,"imágenes",flush=True)
+        generated=np.concatenate(chunks)
+        fid=feature_fid(generated,mean,cov)
+        precision,recall=precision_recall_cfg(real,generated[:1000],3)
+        generator=torch.Generator(device=device).manual_seed(98003)
+        initial=80*torch.randn((16,3,32,32),device=device,generator=generator)
+        chosen=torch.zeros(16,device=device,dtype=torch.long)
+        sample,calls=guided_heun(model,initial,chosen,w,method,classifier)
+        pixels=((sample.clamp(-1,1)+1)*127.5).round().byte().permute(0,2,3,1).cpu().numpy()
+        eval_sources=[guided_heun,guided_denoise,cfg_denoise,classifier_gradient,
+                      precision_recall_cfg,evaluate_guidance,load_fid_reference,feature_fid,image_grid]
+        eval_sha=hashlib.sha256("\n".join(inspect.getsource(f) for f in eval_sources).encode("utf-8")).hexdigest()
+        result={"method":method,"scale":w,"fid":fid,"precision":precision,"recall":recall,
+                "samples":samples,"precision_samples":1000,"k":3,"batch":32,
+                "class_grid":0,"grid_seed":98003,"sample_seed":67000,"nfe_fields":35,
+                "guidance_formula":"uncond+w*(cond-uncond)" if method=="cfg" else "uncond+w*sigma^2*grad log p(y|x)",
+                "model_sha256":file_sha(model_path),
+                "classifier_sha256":file_sha(classifier_path) if classifier_path else None,
+                "train_features_sha256":record["train_sha256"],"extractor_sha256":record["extractor_sha256"],
+                "dataset_revision":identity["dataset_revision"],"grid_png":image_grid(pixels),
+                "sampler":"Heun 18 positivos y cero","initial":"80 veces normal",
+                "precision_mode":"CUDA autocast bf16, integración float32","eval_source_sha256":eval_sha,
+                "cuda_version":torch.version.cuda,"device":torch.cuda.get_device_name(device),
+                "versions":{name:importlib.metadata.version(name) for name in
+                            ("torch","numpy","datasets","clean-fid","Pillow","scipy")}}
+        publish_exclusive(result_path,lambda f:f.write(json.dumps(result,ensure_ascii=False,indent=2).encode("utf-8")))
+        print("w =",w,"FID",round(fid,3),"precisión",precision,"exhaustividad",recall,"->",result_path)
+    finally:
+        saved=classifier_saved=core=model=classifier=mean=cov=extractor=None
+        initial=sample=pixels=features=labels_batch=chosen=parameter=None
+        torch.cuda.empty_cache()
+
+if os.environ.get("P07_L06_EVAL")=="1":
+    evaluate_guidance(os.environ["P07_L06_MODEL"],os.environ["P07_L06_REF"],
+                      os.environ["P07_L06_CACHE"],os.environ["P07_L06_RESULT"],
+                      os.environ.get("P07_L06_METHOD","cfg"),float(os.environ["P07_L06_SCALE"]),
+                      os.environ.get("P07_L06_CLASSIFIER"),int(os.environ.get("P07_L06_SAMPLES","10000")))
+else:
+    print("Para evaluar una escala: P07_L06_EVAL=1 con P07_L06_MODEL, P07_L06_REF, P07_L06_CACHE, P07_L06_RESULT y P07_L06_SCALE.")
+```
+
+Una rejilla razonable para CFG es $w\in\{0,1,1.25,1.5,2,3,5\}$; para el clasificador, $w\in\{1,2,5,10\}$. Elige la rejilla **antes** de mirar resultados y, si vas a quedarte con la mejor escala, hazlo sobre estas mediciones y confirma después con semillas de generación distintas (cambia el 67000 de `sample_seed`): el mínimo de un barrido con ruido finito está sesgado a la baja.
+
+### Reunir el barrido para el visor
+
+La última celda junta los JSON de **una** familia de guía en el archivo que lee el interactivo, comprobando que todos comparten modelo, clasificador, referencia, semillas, muestreador y versiones. Pon en `P07_L06_POINTS` una lista JSON de rutas absolutas y en `P07_L06_SWEEP` la ruta nueva del archivo de salida. Para comparar CFG y clasificador, genera dos archivos y cárgalos uno tras otro.
+
+```python run runtime=local title="Construir el archivo del visor"
+def assemble_sweep(paths,output):
+    paths=[pathlib.Path(p) for p in paths]
+    output=pathlib.Path(output)
+    if not paths or not all(p.is_absolute() for p in paths) or not output.is_absolute():
+        raise ValueError("Rutas absolutas y al menos un punto")
+    if output.exists() or not output.parent.is_dir(): raise ValueError("La salida debe ser nueva")
+    rows=[json.loads(p.read_text(encoding="utf-8")) for p in paths]
+    keys=("method","samples","precision_samples","k","batch","class_grid","grid_seed","sample_seed",
+          "nfe_fields","guidance_formula","model_sha256","classifier_sha256","train_features_sha256",
+          "extractor_sha256","dataset_revision","sampler","initial","precision_mode",
+          "eval_source_sha256","cuda_version","device","versions")
+    if any([row[key] for key in keys]!=[rows[0][key] for key in keys] for row in rows):
+        raise ValueError("Los protocolos no coinciden")
+    if len({row["scale"] for row in rows})!=len(rows): raise ValueError("Escalas duplicadas")
+    if len(rows)>30: raise ValueError("Demasiados puntos para el visor")
+    if any(not np.isfinite(row[key]) for row in rows for key in ("scale","fid","precision","recall")):
+        raise ValueError("Valores no finitos")
+    if any(row["scale"]<0 or row["fid"]<0 or not 0<=row["precision"]<=1
+           or not 0<=row["recall"]<=1 or not str(row["grid_png"]).startswith("data:image/png;base64,")
+           for row in rows):
+        raise ValueError("Métricas o cuadrícula inválidas")
+    digests={row["scale"]:file_sha(path) for row,path in zip(rows,paths)}
+    rows.sort(key=lambda row:row["scale"])
+    result={"schema":"p07-cfg-sweep-v1","method":rows[0]["method"],
+            "protocol":{key:rows[0][key] for key in keys},
+            "input_sha256":[digests[row["scale"]] for row in rows],
+            "rows":[{key:row[key] for key in ("scale","fid","precision","recall","grid_png")} for row in rows]}
+    publish_exclusive(output,lambda f:f.write(json.dumps(result,ensure_ascii=False,indent=2).encode("utf-8")))
+    print("Puntos",len(rows),"| método",result["method"],"| escalas",[r["scale"] for r in rows],"->",output)
+
+if os.environ.get("P07_L06_POINTS"):
+    assemble_sweep(json.loads(os.environ["P07_L06_POINTS"]),os.environ["P07_L06_SWEEP"])
+else:
+    print("Para reunir el barrido: P07_L06_POINTS (lista JSON de rutas) y P07_L06_SWEEP.")
+```
+
+### Qué deberías obtener y cómo comprobarlo
+
+Según las fuentes, el barrido de CFG debería mostrar lo mismo que la mezcla 2D: precisión creciente con $w$, exhaustividad decreciente y un FID que mejora al pasar de $w=1$ a una escala algo mayor y empeora con guía fuerte. En ImageNet 64×64 el mínimo de Ho y Salimans está en nuestro $w=1.1$ y el FID pasa de 1.80 sin guía a 12.6 en $w=2$; en CIFAR-10, con un modelo más débil, es de esperar que el mínimo quede en una escala algo mayor, como en la mezcla, porque la guía compensa más defecto del modelo. La posición exacta la decide tu medición. Comprobaciones concretas:
+
+1. El punto $w=1$ de CFG es el modelo condicionado sin guía; su FID debe ser cercano al del modelo de p07-l05 si partiste de él.
+2. El punto $w=0$ es el incondicional; su precisión debe ser la más baja del barrido.
+3. En las cuadrículas, las escalas altas deben dar aviones cada vez más parecidos entre sí, con colores más saturados y fondos más uniformes.
+4. La guía por clasificador parte aquí de la rama incondicional. Dhariwal y Nichol observaron que, guiando un modelo incondicional, la escala 1 no basta para obtener muestras claramente de la clase; espera lo mismo, y que un clasificador tan pequeño quede por detrás de CFG.
+
+## Implementar la guía en un solo lote
+
+<CodeExercise id="cfg-batched" title="Guía con lote concatenado" difficulty={3} runtime="local" prompt="Implementa cfg_denoise(model,x,sigma,y,w). x tiene lote B, sigma e y tienen B valores; model(x,sigma,y) devuelve la misma forma que x y usa la etiqueta 10 como ausencia de clase. Concatena las ramas nula y condicionada en una sola llamada al modelo y devuelve D_nula + w·(D_y − D_nula)." starter={String.raw`import torch
+def cfg_denoise(model,x,sigma,y,w):
+    pass`} solution={String.raw`import torch
+def cfg_denoise(model,x,sigma,y,w):
+    b=len(x)
+    labels=torch.cat((torch.full_like(y,10),y))
+    outputs=model(torch.cat((x,x)),torch.cat((sigma,sigma)),labels)
+    unconditional,conditional=outputs[:b],outputs[b:]
+    return unconditional+w*(conditional-unconditional)`} tests={String.raw`import torch
+def test_ramas_y_escalas():
+    class Fake:
+        def __init__(self): self.calls=0
+        def __call__(self,x,sigma,y):
+            self.calls+=1
+            assert len(x)==4 and torch.equal(sigma,torch.tensor([.2,.4,.2,.4]))
+            assert torch.equal(y,torch.tensor([10,10,1,3]))
+            return y[:,None].float()+0*x
+    x=torch.zeros(2,1)
+    sigma=torch.tensor([.2,.4])
+    y=torch.tensor([1,3])
+    for w,expected in ((0,[10.,10.]),(1,[1.,3.]),(2,[-8.,-4.])):
+        model=Fake()
+        actual=cfg_denoise(model,x,sigma,y,w)
+        assert model.calls==1 and torch.allclose(actual[:,0],torch.tensor(expected))
+def test_forma_y_gradiente():
+    def model(x,sigma,y): return x*(y[:,None,None,None].float()+1)
+    x=torch.ones(2,1,2,2,requires_grad=True)
+    y=torch.tensor([0,2]); sigma=torch.tensor([.3,.7])
+    result=cfg_denoise(model,x,sigma,y,.5)
+    assert result.shape==x.shape
+    result.sum().backward()
+    assert torch.isfinite(x.grad).all()`} />
+
+<Quiz id="elegir-escala" question="Vas a publicar un FID-10k de tu modelo condicionado. Tras el barrido, w = 1.5 da el mejor FID y w = 3 las imágenes que más te gustan. ¿Qué escala usas y cómo la informas?" options={["w = 1.5, elegida en el barrido; informas el FID medido con semillas de generación nuevas y la fórmula de la escala.","w = 3, porque la calidad visual es lo que importa y el FID es solo un número.","El mejor FID del barrido tal cual, sin repetir, porque ya se midió con 10.000 imágenes.","Cualquiera de las dos: la escala no forma parte del protocolo."]} answer={0} optionNotes={["Correcto: eliges con la métrica que declaras y la confirmas con muestras nuevas, porque el mínimo de varios puntos ruidosos está sesgado a la baja. Escribir la fórmula evita la confusión entre convenciones.","Puedes publicar w = 3 para una galería, pero entonces no informes el FID de w = 1.5 como si fuera el de esas imágenes.","Elegir el mínimo entre varias mediciones ruidosas y reportarlo tal cual sobreestima la calidad: es selección sobre el mismo conjunto de evaluación.","La escala cambia la distribución muestreada tanto como el número de pasos; sin ella el número no es reproducible."]} explanation="La escala es un hiperparámetro de muestreo: se elige con la métrica declarada y se informa junto al resultado." />
+
+## Errores típicos
+
+<Warning title="Sin abandono no hay rama nula">
+
+Si entrenas el modelo condicionado sin abandono de la condición, $D_\theta(x;\sigma,\varnothing)$ nunca se ha ajustado: la guía extrapola desde una predicción arbitraria y los resultados son ruido estructurado. El abandono tiene que ser independiente de la imagen y de la clase, y la marca nula tiene que ser un valor que ninguna clase real use. Un control rápido: muestrea con $w=0$ y comprueba que las imágenes son plausibles y de todas las clases.
+
+</Warning>
+
+<Warning title="La escala que se ve mejor no es la que optimiza la métrica">
+
+Las muestras con guía fuerte impresionan en una cuadrícula de 16 imágenes, que es justo donde la falta de diversidad no se nota. Si declaras FID, elige la escala que minimiza FID en el barrido y confírmala con semillas nuevas. Si quieres mostrar imágenes con otra escala, dilo.
+
+</Warning>
+
+<Warning title="Dos llamadas en lugar de un lote">
+
+Evaluar la rama nula y la condicionada en dos llamadas seguidas no cambia el resultado, pero desaprovecha la GPU: dos lotes pequeños tardan más que uno doble. Concatena en el eje del lote, separa las mitades y combina. Y no cuentes llamadas agrupadas como si fueran evaluaciones: el cómputo sigue siendo el de dos ramas por imagen.
+
+</Warning>
+
+## Resumen
+
+<KeyIdea>
+
+Un modelo condicionado con abandono de la etiqueta da dos scores, y su diferencia es el gradiente de un clasificador implícito de imágenes ruidosas. La guía sin clasificador extrapola en esa dirección con una escala $w$: en cada nivel persigue la densidad inclinada $p_\sigma(x)\,p_\sigma(y\mid x)^w$, pero la ley final del muestreador no es la inclinación de los datos limpios (en el caso gaussiano, con $w>1$ concentra todavía más). Cuesta dos ramas por evaluación, que se agrupan en un lote. La escala se elige con un barrido: la precisión sube, la exhaustividad baja y el FID tiene un mínimo en una escala moderada.
+
+</KeyIdea>
+
+La misma guía, con un texto en lugar de una clase, es la que controla los modelos multimodales de texto a imagen; allí la escala típica es mucho mayor que en ImageNet y el compromiso entre fidelidad al texto y diversidad es el mismo.

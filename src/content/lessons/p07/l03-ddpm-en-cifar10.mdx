@@ -1,0 +1,981 @@
+---
+lesson: p07-l03
+status: completa
+---
+
+import TrainingPanel from '@/widgets/p07/l03/TrainingPanel';
+
+## Una pérdida que no cuenta toda la historia
+
+En la lección anterior construimos una <Ref to="p07.diffusion-unet-implementation">U-Net de difusión</Ref> y fijamos un <Ref to="p07.generative-eval-pipeline">protocolo de evaluación</Ref> con características Inception, después de comprobar todo el mecanismo en la <Ref to="p07.toy-diffusion-2d">difusión de juguete en 2D</Ref>. Ahora entrenaremos esa red para invertir una difusión de imágenes. La pérdida mide si predice el ruido de ejemplos corrompidos; el FID mide estadísticas de imágenes obtenidas al completar toda la cadena inversa. Son dos observaciones distintas y una curva descendente de pérdida, por sí sola, no certifica buenas muestras.
+
+<Figure title="Entrenamiento, muestras y EMA" interactive caption="El panel abre con el registro real de una ejecución corta (modo smoke, 20 actualizaciones en una RTX 4060 Laptop): pérdidas por bandas de ruido, sin FID ni imágenes. Carga el events.json que escriba tu entrenamiento completo para ver la curva de FID-10k y las cuadrículas emparejadas de pesos actuales y EMA.">
+  <TrainingPanel client:visible />
+</Figure>
+
+La <Concept id="p07.ddpm-training-recipe">receta de entrenamiento DDPM</Concept> toma una imagen $x_0$, elige un paso $t$, genera ruido gaussiano $\varepsilon$ y predice ese ruido a partir de $x_t$: es la <Ref to="m19.noise-prediction-parameterization">parametrización por predicción de ruido</Ref>. Como en la U-Net de p07-l02, las imágenes tienen tres canales y resolución 32 × 32. El laboratorio de esta lección es la receta completa, a tamaño real, para que la ejecutes en tu GPU durante una o varias noches; incluye además un modo corto que recorre el mismo circuito en minutos y sirve para comprobar que todo funciona antes de lanzar la ejecución larga.
+
+## Corrupción, SNR y calendarios
+
+Con $\alpha_t=1-\beta_t$ y $\bar\alpha_t=\prod_{i=1}^{t}\alpha_i$, la marginal directa satisface
+
+$$
+x_t=\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\varepsilon,\qquad
+\varepsilon\sim\Normal(\vb 0,\mat I).
+$$
+
+La <Ref to="m19.snr-noise-schedule">relación señal/ruido</Ref> de la marginal $q(x_t\mid x_0)$ es $\operatorname{SNR}(t)=\bar\alpha_t/(1-\bar\alpha_t)$. Es el cociente entre el cuadrado del coeficiente determinista de la señal y la varianza del ruido añadido, no una medida que tenga en cuenta por sí sola la varianza real de los píxeles. El calendario lineal de [Ho y colaboradores](https://arxiv.org/html/2006.11239) usa 1000 pasos con $\beta$ entre $10^{-4}$ y 0.02. Con él la SNR baja de $9999$ en $t=1$ a unos $4\cdot10^{-5}$ en $t=1000$, donde $\bar\alpha_{1000}\approx4.04\cdot10^{-5}$: $x_T$ es prácticamente ruido puro, y eso justifica empezar el muestreo en $\Normal(\vb 0,\mat I)$.
+
+El calendario coseno de [Nichol y Dhariwal](https://arxiv.org/html/2102.09672) comienza con una función continua de $\bar\alpha$, la normaliza en cero y construye cada $\beta_t$ por cociente de valores consecutivos. Su recorte máximo de $\beta_t$ evita singularidades; después del recorte hay que recomponer la $\bar\alpha$ efectiva con el producto, en vez de seguir usando la curva continua sin recortar.
+
+```python run title="Dos calendarios de difusión"
+import numpy as np
+
+def schedules(kind,steps=1000):
+    if kind=="linear":
+        beta=np.linspace(1e-4,.02,steps)
+    elif kind=="cosine":
+        t=np.linspace(0,steps,steps+1)/steps
+        desired=np.cos(((t+.008)/(1+.008))*np.pi/2)**2
+        desired/=desired[0]
+        beta=np.minimum(1-desired[1:]/desired[:-1],.999)
+    else:
+        raise ValueError("Calendario desconocido")
+    if np.any(beta<=0) or np.any(beta>=1):
+        raise ValueError("Varianzas fuera de (0,1)")
+    abar=np.r_[1.,np.cumprod(1-beta)]
+    return beta,abar
+
+for kind in ("linear","cosine"):
+    b,a=schedules(kind)
+    print(kind,"pasos:",len(b),"beta mínima y máxima:",b.min(),b.max(),
+          "alpha acumulada final:",a[-1])
+```
+
+No hay un calendario universalmente mejor para cada métrica. En CIFAR-10, la tabla 2 de Nichol y Dhariwal, con 500.000 iteraciones y 4000 pasos de difusión, informa FID 2.90 para calendario lineal y pérdida simplificada, y 3.05 para coseno con la misma pérdida; sus valores de NLL fueron 3.37 y 3.26 bits por dimensión, respectivamente. La fila más cercana a nuestro laboratorio, calendario lineal, pérdida simplificada y 1000 pasos de difusión, da FID 3.29. Todas usan 50.000 muestras para el FID. Son configuraciones de ese estudio, con su propia arquitectura, no una predicción de la red que entrenaremos aquí.
+
+## La pérdida y el paso inverso
+
+El objetivo simplificado de Ho minimiza la media de $\norm{\varepsilon-\varepsilon_\theta(x_t,t)}^2$ con tiempos elegidos y datos de entrenamiento. Una misma pérdida agregada puede ocultar errores distintos para cada nivel de ruido. Registrar pérdidas por bandas de tiempo ayuda a diagnosticarlo, pero el FID depende de errores acumulados durante la cadena de muestreo, del checkpoint y de la evaluación. Por eso una mejora visual o de FID puede continuar mientras la pérdida media cambia poco; no existe una relación monótona garantizada entre ambas.
+
+En cada actualización elegimos imágenes y tiempos de forma aleatoria y generamos ruido nuevo. La pérdida por ejemplo se promedia primero sobre canales y píxeles, y luego sobre el lote. El panel divide los tiempos en cuatro intervalos (banda 1: $t$ de 1 a 250; banda 2: de 251 a 500; y así hasta la banda 4, de 751 a 1000) y acumula por separado las pérdidas y el número de ejemplos de cada intervalo. Espera que la banda 1 tenga la pérdida más alta durante todo el entrenamiento: con poco ruido, $x_t$ es casi la imagen y el ruido es una perturbación diminuta que hay que separar del detalle fino; con mucho ruido, $x_t\approx\sqrt{1-\bar\alpha_t}\,\varepsilon$ y predecir $\varepsilon$ es casi copiar la entrada. Una banda con pocos ejemplos puede fluctuar mucho: sus valores no son una curva de validación independiente y compararlos sin mirar los conteos sería engañoso.
+
+El volteo horizontal modifica la distribución de entrenamiento, pero no debe aplicarse de manera improvisada al conjunto de referencia de FID. Las estadísticas de p07-l02 proceden de imágenes sin ese aumento. Ambas decisiones quedan especificadas en las celdas: la primera define qué ve la red al aprender, y la segunda define contra qué se compara la generación. La conversión a $[-1,1]$ y la cuantización de las salidas a RGB de ocho bits son también parte del protocolo.
+
+El <Concept id="p07.ancestral-sampling">muestreo ancestral</Concept> (*ancestral sampling*, el <Ref to="m19.ddpm-ancestral-sampler">muestreador DDPM</Ref>) construye desde $x_T$ hasta $x_0$ con media
+
+$$
+\mu_\theta(x_t,t)=\frac{1}{\sqrt{\alpha_t}}
+\left(x_t-\frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,
+\varepsilon_\theta(x_t,t)\right).
+$$
+
+Dos varianzas fijas habituales son $\tilde\beta_t=\beta_t(1-\bar\alpha_{t-1})/(1-\bar\alpha_t)$ y $\beta_t$. La primera es la varianza posterior condicionada al dato limpio; la segunda, la de la transición directa. Ho y colaboradores señalan que $\beta_t$ es la óptima si $x_0\sim\Normal(\vb 0,\mat I)$ y $\tilde\beta_t$ si $x_0$ es un punto fijo: son los dos extremos, que acotan por arriba y por abajo la entropía de la inversa para datos de varianza unidad por coordenada, y en sus experimentos ambas dieron resultados similares. Como $\tilde\beta_t<\beta_t$, la posterior añade algo menos de ruido en cada paso. En ambos casos se pone el ruido adicional a cero en el último paso. Ninguna de las dos hace exacta la inversa de una distribución de datos arbitraria con un número finito de pasos.
+
+La fórmula posterior se obtiene multiplicando dos gaussianas: la distribución de $x_{t-1}$ dada $x_0$ y la transición de $x_t$ dado $x_{t-1}$. Para $t>1$, la precisión resultante es $1/(1-\bar\alpha_{t-1})+\alpha_t/\beta_t$; al invertirla aparece $\tilde\beta_t$. La media tiene un término proporcional a $x_0$ y otro a $x_t$. Sustituir $x_0$ por la estimación deducida del ruido predicho conduce a la media de arriba. En $t=1$, el límite posterior es degenerado y no se añade ruido.
+
+Hay que distinguir esa posterior condicionada a un $x_0$ conocido de la inversa marginal que necesitaría el generador. En una generación real no conocemos $x_0$; la red aproxima, en el mejor caso, $\mathbb E[\varepsilon\mid x_t]$, que es el minimizador del error cuadrático. Como la media posterior es afín en $x_0$, sustituir $x_0$ por $\mathbb E[x_0\mid x_t]$ da exactamente la media de la inversa verdadera $q(x_{t-1}\mid x_t)$; lo que se aproxima es su forma: la inversa verdadera no es gaussiana en general y su covarianza depende de los datos. Por eso un valor bajo de pérdida en un tiempo no asegura que todos los pasos de la cadena compongan una distribución correcta.
+
+```python run title="Comprobar la varianza posterior"
+beta,abar=schedules("linear")
+for t in (2,500,1000):
+    bt=beta[t-1]
+    posterior=bt*(1-abar[t-1])/(1-abar[t])
+    print("t:",t,"beta:",bt,"varianza posterior:",posterior)
+    assert 0 <= posterior <= bt
+```
+
+## Promediar pesos sin perder el estado actual
+
+La <Concept id="p07.ema-checkpoint-selection">media móvil exponencial y selección de checkpoints</Concept> mantiene una copia con $\theta_{\rm EMA}\leftarrow\rho\theta_{\rm EMA}+(1-\rho)\theta$ tras cada actualización (la <Ref to="m19.ema-weights">EMA de los pesos</Ref>). Con $\rho=0.9999$, la semivida de la contribución de un peso pasado es aproximadamente 6931 actualizaciones y la ventana efectiva, $1/(1-\rho)=10^4$ actualizaciones.
+
+¿Por qué mejora tanto las muestras? Con tasa de aprendizaje constante, Adam no converge a un punto: el iterado oscila alrededor de una región buena con una dispersión que crece con la tasa. Promediar los pesos de las últimas diez mil actualizaciones cancela buena parte de esa oscilación, la misma idea que el promedio de Polyak y Ruppert. En difusión es razonable que el efecto se note más, porque el muestreador aplica la misma red mil veces seguidas y un sesgo pequeño común a todos los pasos se acumula en la cadena. [Song y Ermon](https://arxiv.org/abs/2006.09011) observaron que, sin EMA, el FID fluctúa mucho durante el entrenamiento y las muestras de un mismo checkpoint tienden a compartir un desplazamiento de color que cambia de un checkpoint a otro; la EMA estabiliza el FID y elimina ese artefacto. No garantiza un FID mejor en cada evaluación, y al principio del entrenamiento puede ser peor: la EMA todavía arrastra la inicialización.
+
+Ho y colaboradores entrenan CIFAR-10 con EMA de 0.9999, volteos horizontales aleatorios, *dropout* de 0.1, lote 128 y Adam con tasa $2\cdot10^{-4}$ (fijada sin barrido), durante 800.000 actualizaciones de una red de 35.7 millones de parámetros. Su FID publicado para CIFAR-10 incondicional es 3.17, calculado con 50.000 muestras frente al conjunto de entrenamiento y tomando el mínimo a lo largo del entrenamiento. Un FID con 10.000 muestras y otra arquitectura no es comparable directamente. La EMA tampoco guarda el estado del optimizador: para reanudar hay que conservar ambos por separado.
+
+Al desarrollar la recurrencia se obtiene un promedio ponderado de los pesos recientes y una contribución de la inicialización multiplicada por $\rho^n$. Una tasa más cercana a uno conserva memoria durante más actualizaciones y responde más despacio a un cambio de régimen. No debe interpretarse como un promedio de imágenes ni como una prueba de que las muestras de la EMA sean siempre mejores. En la comparación mantenemos los mismos ruidos iniciales para que el cambio de pesos no quede confundido con una semilla distinta.
+
+```python run title="Semivida de la EMA"
+rho=.9999
+print("rho:",rho,"semivida en actualizaciones:",np.log(.5)/np.log(rho))
+```
+
+## Implementación reproducible
+
+La siguiente celda reproduce la arquitectura de p07-l02, con la misma anchura, resolución, embedding de tiempo y atención: 35.0 millones de parámetros, casi los mismos que el modelo CIFAR-10 de Ho, aunque sin *dropout*. Ejecútala antes de las celdas de entrenamiento. La definición se incluye aquí para que esta lección no dependa de un kernel que siga abierto en otra página.
+
+```python run runtime=local title="La U-Net de la lección anterior"
+import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+def time_embedding(t,dim):
+    half=dim//2
+    scales=torch.exp(-math.log(10000)*torch.arange(half,device=t.device,dtype=torch.float32)/(half-1))
+    phase=t.float()[:,None]*scales[None,:]
+    return torch.cat((phase.sin(),phase.cos()),dim=1)
+
+class Residual(nn.Module):
+    def __init__(self,cin,cout,tdim):
+        super().__init__()
+        self.n1=nn.GroupNorm(32,cin)
+        self.c1=nn.Conv2d(cin,cout,3,padding=1)
+        self.time=nn.Linear(tdim,cout)
+        self.n2=nn.GroupNorm(32,cout)
+        self.c2=nn.Conv2d(cout,cout,3,padding=1)
+        self.skip=nn.Identity() if cin==cout else nn.Conv2d(cin,cout,1)
+    def forward(self,x,t):
+        h=self.c1(F.silu(self.n1(x)))
+        h=h+self.time(F.silu(t))[:,:,None,None]
+        return self.skip(x)+self.c2(F.silu(self.n2(h)))
+
+class Attention(nn.Module):
+    def __init__(self,channels,heads=4):
+        super().__init__()
+        assert channels%heads==0
+        self.heads=heads
+        self.norm=nn.GroupNorm(32,channels)
+        self.qkv=nn.Conv2d(channels,3*channels,1)
+        self.out=nn.Conv2d(channels,channels,1)
+    def forward(self,x):
+        b,c,h,w=x.shape
+        q,k,v=self.qkv(self.norm(x)).reshape(b,3,self.heads,c//self.heads,h*w).unbind(1)
+        q,k,v=(z.transpose(-1,-2) for z in (q,k,v))
+        h1=F.scaled_dot_product_attention(q,k,v).transpose(-1,-2).reshape(b,c,h,w)
+        return x+self.out(h1)
+
+class DiffusionUNet(nn.Module):
+    def __init__(self,width=224):
+        super().__init__()
+        a,b,c=width,2*width,3*width
+        self.width=width
+        self.temb=nn.Sequential(nn.Linear(width,4*width),nn.SiLU(),nn.Linear(4*width,4*width))
+        self.stem=nn.Conv2d(3,a,3,padding=1)
+        self.down0=Residual(a,a,4*width)
+        self.reduce0=nn.Conv2d(a,a,3,stride=2,padding=1)
+        self.down1=Residual(a,b,4*width)
+        self.attn_down=Attention(b)
+        self.reduce1=nn.Conv2d(b,b,3,stride=2,padding=1)
+        self.down2=Residual(b,c,4*width)
+        self.mid=Residual(c,c,4*width)
+        self.up1=Residual(c+b,b,4*width)
+        self.attn_up=Attention(b)
+        self.up0=Residual(b+a,a,4*width)
+        self.final=nn.Sequential(nn.GroupNorm(32,a),nn.SiLU(),nn.Conv2d(a,3,3,padding=1))
+    def forward(self,x,t):
+        if x.ndim!=4 or x.shape[1:]!=(3,32,32) or t.shape!=(x.shape[0],):
+            raise ValueError("Se esperan imágenes (B,3,32,32) y tiempos (B,)")
+        t=self.temb(time_embedding(t,self.width))
+        h0=self.down0(self.stem(x),t)
+        h1=self.attn_down(self.down1(self.reduce0(h0),t))
+        h2=self.mid(self.down2(self.reduce1(h1),t),t)
+        up=F.interpolate(h2,scale_factor=2,mode="nearest")
+        up=self.attn_up(self.up1(torch.cat((up,h1),dim=1),t))
+        up=F.interpolate(up,scale_factor=2,mode="nearest")
+        return self.final(self.up0(torch.cat((up,h0),dim=1),t))
+
+net=DiffusionUNet()
+n_params=sum(p.numel() for p in net.parameters())
+print("parámetros de la U-Net:",n_params)
+with torch.no_grad():
+    y=net(torch.zeros(1,3,32,32),torch.tensor([10]))
+assert y.shape==(1,3,32,32)
+print("forma entrada y salida:",tuple(y.shape))
+del net,y
+
+```
+
+La celda siguiente implementa el calendario también en PyTorch y mantiene una copia independiente de todos los tensores del estado. El contexto restaura los pesos vivos incluso si falla la evaluación. No crea un optimizador nuevo ni altera los estados de Adam. Para buffers enteros, la actualización copia el valor en lugar de promediarlo.
+
+```python run runtime=local title="Calendario y EMA con restauración"
+import copy, contextlib, math
+import torch
+from torch import nn
+
+def make_schedule(kind,steps=1000,device="cpu"):
+    if kind=="linear":
+        beta=torch.linspace(1e-4,.02,steps,dtype=torch.float64,device=device)
+    elif kind=="cosine":
+        t=torch.linspace(0,1,steps+1,dtype=torch.float64,device=device)
+        desired=torch.cos(((t+.008)/(1+.008))*math.pi/2).square()
+        desired=desired/desired[0]
+        beta=(1-desired[1:]/desired[:-1]).clamp(max=.999)
+    else:
+        raise ValueError("Calendario desconocido")
+    if not bool(((beta>0)&(beta<1)).all()):
+        raise ValueError("Beta fuera de (0,1)")
+    a=1-beta
+    abar=torch.cat((torch.ones(1,device=device,dtype=torch.float64),torch.cumprod(a,dim=0)))
+    return beta.float(),a.float(),abar.float()
+
+class EMA:
+    def __init__(self,model):
+        self.shadow={key:value.detach().clone() for key,value in model.state_dict().items()}
+    @torch.no_grad()
+    def update(self,model,decay):
+        if not 0<=decay<1:
+            raise ValueError("decay debe estar en [0,1)")
+        state=model.state_dict()
+        if state.keys()!=self.shadow.keys():
+            raise ValueError("El estado del modelo no coincide")
+        for key,value in state.items():
+            if value.is_floating_point() or value.is_complex():
+                self.shadow[key].mul_(decay).add_(value.detach(),alpha=1-decay)
+            else:
+                self.shadow[key].copy_(value)
+    @contextlib.contextmanager
+    def applied(self,model):
+        original={key:value.detach().clone() for key,value in model.state_dict().items()}
+        try:
+            model.load_state_dict(self.shadow,strict=True)
+            yield model
+        finally:
+            model.load_state_dict(original,strict=True)
+    def state_dict(self):
+        return {key:value.detach().clone() for key,value in self.shadow.items()}
+    def load_state_dict(self,state):
+        if state.keys()!=self.shadow.keys():
+            raise ValueError("EMA incompatible")
+        for key in state:
+            self.shadow[key].copy_(state[key].to(self.shadow[key].device))
+
+toy=nn.Linear(1,1,bias=False)
+with torch.no_grad(): toy.weight.fill_(1)
+ema=EMA(toy)
+with torch.no_grad(): toy.weight.fill_(3)
+ema.update(toy,.5)
+try:
+    with ema.applied(toy):
+        assert torch.allclose(toy.weight,torch.tensor([[2.]]))
+        raise RuntimeError("control de restauración")
+except RuntimeError:
+    pass
+assert torch.allclose(toy.weight,torch.tensor([[3.]]))
+print("EMA de control:",float(ema.shadow["weight"].item()),
+      "peso restaurado:",float(toy.weight.item()))
+```
+
+El muestreador usa un generador explícito de números aleatorios. Emplear la misma semilla y forma de lotes para los pesos actuales y para la EMA empareja los ruidos iniciales y los ruidos añadidos, aunque la red cambia las trayectorias. Para probar las dos varianzas no hace falta reentrenar, pero sí indicar cuál se usó en cada resultado.
+
+```python run runtime=local title="Muestreo ancestral con dos varianzas"
+def ancestral_step(x,t,eps,beta,alpha,abar,variance,generator):
+    if not 1<=t<=len(beta) or variance not in ("posterior","beta"):
+        raise ValueError("Paso o varianza inválidos")
+    b=beta[t-1]
+    mean=(x-b*eps/torch.sqrt(1-abar[t]))/torch.sqrt(alpha[t-1])
+    if t==1:
+        return mean
+    var=b*(1-abar[t-1])/(1-abar[t]) if variance=="posterior" else b
+    z=torch.randn(x.shape,device=x.device,dtype=x.dtype,generator=generator)
+    return mean+torch.sqrt(var)*z
+
+@torch.inference_mode()
+def ancestral_samples(model,count,beta,alpha,abar,variance,seed,device):
+    generator=torch.Generator(device=device).manual_seed(seed)
+    x=torch.randn((count,3,32,32),device=device,generator=generator)
+    was_training=model.training
+    model.eval()
+    try:
+        for t in range(len(beta),0,-1):
+            times=torch.full((count,),t,device=device,dtype=torch.long)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16,enabled=device.type=="cuda"):
+                eps=model(x,times).float()
+            x=ancestral_step(x,t,eps,beta,alpha,abar,variance,generator)
+    finally:
+        model.train(was_training)
+    return x
+
+b,a,ab=make_schedule("linear",1000)
+x=torch.ones(2,3); eps=torch.zeros_like(x)
+g=torch.Generator().manual_seed(8)
+small=ancestral_step(x,1,eps,b,a,ab,"posterior",g)
+large=ancestral_step(x,1,eps,b,a,ab,"beta",g)
+assert torch.equal(small,large)
+print("Último paso: ruido añadido cero en ambas opciones:",torch.equal(small,large))
+g1=torch.Generator().manual_seed(19)
+g2=torch.Generator().manual_seed(19)
+small=ancestral_step(torch.zeros_like(x),2,eps,b,a,ab,"posterior",g1)
+large=ancestral_step(torch.zeros_like(x),2,eps,b,a,ab,"beta",g2)
+posterior=b[1]*(1-ab[1])/(1-ab[2])
+assert torch.allclose(small,large*torch.sqrt(posterior/b[1]),atol=1e-7)
+print("Paso anterior: escalas de ruido concuerdan con ambas varianzas:",True)
+```
+
+## Evaluar con la misma referencia
+
+Para comparar EMA y pesos vivos, usamos 10.000 imágenes por evaluación, el modo `clean` y las estadísticas de entrenamiento de p07-l02. El número de muestras, la cuantización de imágenes, la semilla y la varianza inversa son parte del protocolo. Un FID-10k es sensible al muestreo; seleccionar repetidamente el mínimo entre checkpoints introduce además optimismo de selección (también el 3.17 de Ho es el mínimo a lo largo de su entrenamiento). Conviene reservar otra evaluación con nuevas semillas y, si se necesita, un conjunto de referencia separado para la comprobación final.
+
+La celda de evaluación recibe un directorio con `cifar10_reference.npz`, `train_features.npy`, `fid_results.json` e `inception-2015-12-05.pt` generados por p07-l02. Comprueba la huella de los pesos y de las características antes de usar las estadísticas. Una huella verifica los archivos suministrados frente al registro, no demuestra por sí sola el procedimiento de extracción; las celdas de la lección anterior lo documentan y permiten regenerarlo.
+
+```python run runtime=local title="Evaluación FID-10k emparejada"
+import io, os, json, pathlib, hashlib, base64
+import numpy as np
+import torch
+from PIL import Image
+
+def file_sha(path):
+    with open(path,"rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+def load_fid_reference(path,device):
+    from cleanfid.inception_torchscript import InceptionV3W
+    from cleanfid.resize import build_resizer
+    path=pathlib.Path(path)
+    record=json.loads((path/"fid_results.json").read_text(encoding="utf-8"))
+    if record["protocol"]!="cifar10-train-bootstrap-clean-fid-0.1.35":
+        raise ValueError("Protocolo de referencia incompatible")
+    if file_sha(path/"inception-2015-12-05.pt")!=record["extractor_sha256"]:
+        raise ValueError("Huella del extractor distinta")
+    if file_sha(path/"train_features.npy")!=record["train_sha256"]:
+        raise ValueError("Huella de características train distinta")
+    stats=np.load(path/"cifar10_reference.npz")
+    if str(stats["train_sha256"])!=record["train_sha256"]:
+        raise ValueError("La referencia no corresponde a las características")
+    features=np.load(path/"train_features.npy",mmap_mode="r")
+    if features.shape!=(50000,2048):
+        raise ValueError("Forma de referencia inesperada")
+    mean=torch.zeros(2048,device=device,dtype=torch.float64)
+    for start in range(0,len(features),4096):
+        chunk=torch.as_tensor(np.array(features[start:start+4096],copy=True),device=device,dtype=torch.float64)
+        mean+=chunk.sum(0)
+    mean/=len(features)
+    cov=torch.zeros((2048,2048),device=device,dtype=torch.float64)
+    for start in range(0,len(features),4096):
+        chunk=torch.as_tensor(np.array(features[start:start+4096],copy=True),device=device,dtype=torch.float64)-mean
+        cov+=chunk.T@chunk
+    cov/=len(features)-1
+    if not np.allclose(mean.cpu().numpy(),stats["mean_train"],rtol=1e-7,atol=1e-7):
+        raise ValueError("Media de referencia no coincide")
+    if not np.allclose(cov.cpu().numpy(),stats["cov_train"],rtol=1e-7,atol=1e-7):
+        raise ValueError("Covarianza de referencia no coincide")
+    del chunk,features
+    extractor=InceptionV3W(str(path),download=False).eval().to(device)
+    return mean,cov,extractor,build_resizer("clean"),record
+
+def feature_fid(samples,mean,cov):
+    z=torch.as_tensor(samples,device=mean.device,dtype=torch.float64)
+    m=z.mean(0); centered=z-m
+    c=centered.T@centered/(len(z)-1)
+    def eig(x):
+        values,vectors=torch.linalg.eigh((x+x.T)/2)
+        scale=max(1.,float(values.abs().max()))
+        if float(values.min()) < -1e-8*scale:
+            raise ValueError("Covarianza no positiva")
+        return values.clamp_min(0),vectors
+    values,vectors=eig(c)
+    root=(vectors*values.sqrt())@vectors.T
+    middle,_=eig(root@cov@root)
+    result=float((m-mean).square().sum()+torch.trace(c)+torch.trace(cov)-2*middle.sqrt().sum())
+    if result < -1e-7*max(1.,float(torch.trace(c)+torch.trace(cov))):
+        raise ArithmeticError("FID negativo fuera de tolerancia")
+    return max(0.,result)
+
+def image_grid(pixels):
+    canvas=Image.new("RGB",(128,128))
+    for i,image in enumerate(pixels[:16]):
+        canvas.paste(Image.fromarray(image),(32*(i%4),32*(i//4)))
+    stream=io.BytesIO()
+    canvas.save(stream,format="PNG")
+    return "data:image/png;base64,"+base64.b64encode(stream.getvalue()).decode("ascii")
+
+@torch.inference_mode()
+def evaluate_fid(model,ema,beta,alpha,abar,variance,reference_dir,device,seed=8701,batch=32):
+    mean=cov=extractor=None
+    try:
+        mean,cov,extractor,resize,record=load_fid_reference(reference_dir,device)
+        output={}
+        for label in ("live","ema"):
+            context=ema.applied(model) if label=="ema" else contextlib.nullcontext(model)
+            chunks=[]; grid=None
+            with context:
+                for start in range(0,10000,batch):
+                    count=min(batch,10000-start)
+                    samples=ancestral_samples(model,count,beta,alpha,abar,variance,seed+start,device)
+                    pixels=((samples.clamp(-1,1)+1)*127.5).round().byte().permute(0,2,3,1).cpu().numpy()
+                    if grid is None: grid=image_grid(pixels)
+                    images=np.stack([resize(image) for image in pixels]).transpose(0,3,1,2)
+                    features=extractor(torch.from_numpy(images).to(device)).cpu().numpy()
+                    chunks.append(features)
+                    del samples,pixels,images,features
+                    if start % 1024 == 0:
+                        print("evaluación",label,"imágenes:",min(start+count,10000),flush=True)
+            result=feature_fid(np.concatenate(chunks),mean,cov)
+            output[label]={"fid":result,"grid":grid}
+        output["protocol"]={"samples":10000,"seed":seed,"batch":batch,"variance":variance,
+                            "train_sha256":record["train_sha256"],
+                            "extractor_sha256":record["extractor_sha256"]}
+        return output
+    finally:
+        del mean,cov,extractor
+        torch.cuda.empty_cache()
+print("Evaluación definida: FID de 10000 muestras por variante (pesos actuales y EMA).")
+sample=np.array([[-1.,0.],[1.,0.]])
+check=feature_fid(sample,torch.zeros(2,dtype=torch.float64),torch.eye(2,dtype=torch.float64))
+expected=4-2*np.sqrt(2)
+assert np.isclose(check,expected,atol=1e-10)
+print("FID de control con covarianza singular:",check)
+```
+
+Cada lote usa una semilla derivada de la misma semilla base; al repetir con la EMA se restablecen exactamente las mismas semillas y formas. Un cambio de tamaño de lote cambia esa secuencia y debe constar en el protocolo. La evaluación añade ruido ancestral en todos los pasos salvo el último. Las cuadrículas ilustran las primeras muestras, no sustituyen al conjunto completo usado para calcular FID.
+
+El programa selecciona entre checkpoints por el FID de la EMA y conserva también el FID de los pesos vivos. Una diferencia pequeña puede deberse al conjunto finito de imágenes generadas; la semilla emparejada reduce una fuente de variación, pero no convierte una sola evaluación en una prueba estadística. La elección del mínimo entre varias mediciones reutiliza la misma evidencia. Un informe final debería repetir la evaluación elegida con semillas nuevas y declarar que la referencia de entrenamiento no es una auditoría de memorización.
+
+## Entrenar y reanudar
+
+La receta completa siguiente usa 200.000 actualizaciones, microlote 32, Adam, volteo horizontal aleatorio, calendario lineal y precisión mixta bf16. El calendario puede cambiarse mediante `P07_L03_SCHEDULE` a `cosine` y la varianza mediante `P07_L03_VARIANCE` a `beta`; por defecto son `linear` y `posterior`. Guarda un checkpoint cada 10.000 pasos y evalúa cada 50.000 con las dos variantes de pesos. Son elecciones de este experimento, no las del artículo: 200.000 actualizaciones de 32 imágenes son 6.4 millones de ejemplos, unas 128 pasadas por CIFAR-10, frente a los 102.4 millones (2048 pasadas) de Ho. El coste de cada evaluación es grande: para cada variante se procesan 10.000 imágenes en 1000 pasos inversos, es decir, diez millones de evaluaciones de imagen por la U-Net, agrupadas en lotes. La doble comparación suma ambas variantes y después ejecuta Inception. El número de llamadas de red es menor porque cada llamada procesa un lote.
+
+La <Ref to="m21.mixed-precision-training">precisión mixta</Ref> se limita al cómputo: los pesos, los momentos de Adam y la EMA viven en float32, el paso hacia delante corre bajo `autocast` en bfloat16 y la salida se convierte a float32 antes de la pérdida. bfloat16 tiene los mismos 8 bits de exponente que float32, así que no hay desbordamiento por abajo de los gradientes y no hace falta el escalado de pérdida (`GradScaler`) que exige float16; a cambio, su mantisa de 7 bits explícitos da un error relativo de redondeo de hasta $2^{-8}\approx0.4\,\%$ por operación, tolerable en las activaciones pero no en una media móvil con $1-\rho=10^{-4}$, que por eso se mantiene en float32.
+
+Para presupuestar horas, mide en tu GPU la tasa $r$ de actualizaciones por segundo con el lote y la precisión de entrenamiento, y el tiempo $\tau_{32}$ de generar un lote completo a través de los 1000 pasos. Cada evaluación de una variante consta de 312 lotes de 32 imágenes y un último lote de 16. Si $\tau_{16}$ es el tiempo de este último lote y $\tau_{\rm metrica}$ suma Inception y cálculo de momentos, una estimación en horas es
+
+$$
+\frac{200000/r+8(312\tau_{32}+\tau_{16}+\tau_{\rm metrica})+T_{\rm adicional}}{3600}.
+$$
+
+El factor ocho corresponde a cuatro evaluaciones de cada una de las dos variantes. $T_{\rm adicional}$ recoge lectura de datos, escrituras, preparación y pausas. Sincroniza CUDA al medir, incluye un calentamiento y trata la estimación como aproximación dependiente de la carga: una tasa medida con otro lote o sin el optimizador no caracteriza este experimento.
+
+```python run title="Contabilidad del presupuesto de evaluación"
+total_steps=200000
+eval_interval=50000
+images_per_variant=10000
+eval_batch=32
+print("evaluaciones de variantes:",(total_steps//eval_interval)*2)
+print("lotes completos y tamaño del último:",
+      divmod(images_per_variant,eval_batch))
+eval_images=(total_steps//eval_interval)*2*images_per_variant*1000
+train_images=total_steps*32
+print("evaluaciones de imagen del denoiser en FID:",eval_images)
+print("imágenes procesadas en entrenamiento (adelante y atrás):",train_images)
+print("cociente evaluación/entrenamiento en imágenes:",eval_images/train_images)
+```
+
+Una pasada hacia atrás cuesta del orden de dos hacia delante, así que el entrenamiento equivale a unos $3\times6.4\cdot10^6\approx1.9\cdot10^7$ pasadas hacia delante de una imagen, frente a $8\cdot10^7$ de las evaluaciones: con este protocolo, el FID periódico se lleva la mayor parte del presupuesto. Es la razón práctica para evaluar cada 50.000 pasos y no cada 10.000, y para no subir a 50.000 muestras salvo en la evaluación final.
+
+La siguiente prueba opcional estima la tasa con la misma red, optimizador, EMA, precisión y microlote, pero usa tensores sintéticos y omite la lectura y corrupción de imágenes; puede sobreestimar la tasa de entrenamiento real. Para aproximar el coste inverso mide una pequeña secuencia de pasos y extrapola a 1000; no incluye la extracción Inception ni el cálculo de FID y no predice exactamente una corrida larga. Ejecútala sin otros experimentos propios en la GPU, con `P07_L03_PROFILE=1` y el kernel local preparado.
+
+```python run runtime=local title="Medir los componentes del presupuesto"
+import os,time,torch
+if os.environ.get("P07_L03_PROFILE")=="1":
+    if not torch.cuda.is_available(): raise RuntimeError("Se necesita CUDA")
+    device=torch.device("cuda")
+    net=opt=average=x=noise=t=beta=alpha=abar=None
+    try:
+        torch.manual_seed(2029)
+        net=DiffusionUNet().to(device).train()
+        opt=torch.optim.Adam(net.parameters(),lr=.0002)
+        average=EMA(net)
+        x=torch.randn(32,3,32,32,device=device)
+        noise=torch.randn_like(x)
+        t=torch.randint(1,1001,(32,),device=device)
+        beta,alpha,abar=make_schedule("linear",1000,device)
+        def update():
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                loss=F.mse_loss(net(x,t).float(),noise)
+            loss.backward(); opt.step(); average.update(net,.9999)
+        for _ in range(3): update()
+        torch.cuda.synchronize()
+        start=time.perf_counter()
+        for _ in range(20): update()
+        torch.cuda.synchronize()
+        rate=20/(time.perf_counter()-start)
+        net.eval()
+        def measure_sample_batch(batch):
+            gen=torch.Generator(device=device).manual_seed(8701)
+            state=torch.randn(batch,3,32,32,device=device,generator=gen)
+            torch.cuda.synchronize()
+            start=time.perf_counter()
+            with torch.inference_mode():
+                for step in range(1000,990,-1):
+                    times=torch.full((batch,),step,device=device,dtype=torch.long)
+                    with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                        eps=net(state,times).float()
+                    state=ancestral_step(state,step,eps,beta,alpha,abar,"posterior",gen)
+            torch.cuda.synchronize()
+            return (time.perf_counter()-start)*100
+        tau32=measure_sample_batch(32)
+        tau16=measure_sample_batch(16)
+        subtotal=(200000/rate+8*(312*tau32+tau16))/3600
+        print("actualizaciones/s:",rate,"estimación segundos por lote inverso de 32:",tau32,
+              "de 16:",tau16)
+        print("horas estimadas sin Inception, FID, E/S ni pausas:",subtotal)
+    finally:
+        del net,opt,average,x,noise,t,beta,alpha,abar
+        torch.cuda.empty_cache()
+else:
+    print("Perfil omitido; establece P07_L03_PROFILE=1 para medirlo.")
+```
+
+El modo `smoke` es una comprobación separada de 20 actualizaciones con microlote 4 y sin FID. Sirve para detectar errores de integración y comprobar reanudación; no sustituye el entrenamiento completo ni genera una afirmación sobre calidad. Para ejecutar cualquiera de los modos, configura `P07_L03_OUT` como directorio absoluto y nuevo, `P07_L02_REF` como el directorio generado en p07-l02, `P07_L03_MODE` como `smoke` o `full` y `P07_L03_RUN=1` antes de iniciar el kernel local. Usa el entorno y `PYTHONPATH` de p07-l02. El entrenamiento descarga la misma revisión de CIFAR si hace falta.
+
+Por ejemplo, desde la raíz del proyecto en PowerShell, si conservaste el directorio `p07-evaluacion` de la lección anterior:
+
+```powershell
+$env:P07_L02_REF=(Resolve-Path ./p07-evaluacion).Path
+$env:PYTHONPATH=Join-Path $env:P07_L02_REF "vendor"
+$env:P07_L03_OUT=Join-Path (Get-Location) "p07-entrenamiento"
+$env:P07_L03_MODE="full"
+$env:P07_L03_RUN="1"
+npm run lab
+```
+
+El directorio de salida de esa primera ejecución no debe contener registros ni checkpoints previos. Para una prueba `smoke` utiliza otro directorio. Detener y reiniciar el kernel no activa por sí solo la reanudación: hay que indicar explícitamente el checkpoint elegido.
+
+Los <Ref to="m00.training-checkpoint">checkpoints</Ref> contienen red, EMA, optimizador, paso, generador de selección de datos y estados aleatorios de CPU y CUDA. La configuración registra además la huella SHA-256 de las celdas de código del archivo MDX local, y la reanudación exige las mismas huellas. Ese control identifica el archivo leído, pero no acredita que nadie haya modificado el código en el editor antes de ejecutarlo. El <Ref to="m00.experiment-tracking">registro del experimento</Ref>, `events.json`, guarda la configuración, el entorno (versiones y GPU), las pérdidas por bandas, cada evaluación con su protocolo y la lista de checkpoints con sus huellas.
+
+Para limitar el uso de disco se conservan todos los checkpoints evaluados y los dos últimos de reanudación. Solo después de guardar y registrar un checkpoint nuevo se pueden retirar checkpoints anteriores creados por esa ejecución: el manifiesto registra su nombre y SHA-256, y el código verifica ambas cosas antes de borrarlos. Los archivos sin entrada propia o cuyo contenido haya cambiado se conservan. Antes de escribir se comprueba que quede espacio para el checkpoint y una reserva adicional; el espacio libre puede cambiar si otras sesiones usan el disco.
+
+Para reanudar, define `P07_L03_RESUME` con la ruta absoluta del checkpoint más reciente de la misma ejecución y conserva su directorio de salida. Antes de descartar registros posteriores a ese punto, el código guarda una copia del registro; así un fallo entre checkpoints no deja una curva con pasos duplicados. Si se interrumpe una evaluación, el checkpoint anterior a ella la repite. La secuencia se reproduce bajo las mismas versiones y condiciones deterministas; distintas implementaciones de kernels pueden introducir diferencias numéricas. Carga solo checkpoints propios o de confianza.
+
+Para probar esa recuperación en modo `smoke`, define `P07_L03_STOP_AFTER=15`: el control termina tras el registro del paso 15, con el último checkpoint en el paso 10. A continuación, desactiva esa variable y reanuda desde el archivo del paso 10. El registro original se conserva y la curva activa vuelve a generarse desde el checkpoint. Este control no detiene ni reduce la configuración completa.
+
+```python run runtime=local title="Entrenamiento DDPM y checkpoints"
+import os, json, pathlib, uuid, hashlib, importlib.metadata, re, shutil
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+def save_json_atomic(path,value):
+    temporary=path.with_name(path.name+"."+uuid.uuid4().hex+".tmp")
+    try:
+        temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding="utf-8")
+        os.replace(temporary,path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+def checkpoint_digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f,"sha256").hexdigest()
+
+def prune_owned_checkpoints(output,entries,owner,keep=2):
+    if keep<1: raise ValueError("Debe conservarse al menos un checkpoint")
+    output=pathlib.Path(output).resolve()
+    eligible=sorted((entry for entry in entries
+                     if entry.get("owner")==owner and entry["kind"]=="before"
+                     and not entry.get("removed",False)),key=lambda e:e["step"])
+    for entry in eligible[:-keep]:
+        name=entry["name"]
+        if pathlib.Path(name).name!=name or not name.startswith("checkpoint-"):
+            raise ValueError("Nombre de checkpoint no autorizado")
+        path=output/name
+        if path.is_symlink() or path.parent.resolve()!=output:
+            raise ValueError("Ruta de checkpoint no autorizada")
+        if path.exists():
+            if checkpoint_digest(path)!=entry["sha256"]:
+                raise ValueError("Checkpoint modificado; no se elimina")
+            path.unlink()
+        entry["removed"]=True
+
+def tensor_bytes(value):
+    if torch.is_tensor(value): return value.numel()*value.element_size()
+    if isinstance(value,dict): return sum(tensor_bytes(x) for x in value.values())
+    if isinstance(value,(tuple,list)): return sum(tensor_bytes(x) for x in value)
+    return 0
+
+def lesson_source_fingerprints():
+    override=os.environ.get("P07_L03_SOURCE")
+    if override:
+        path=pathlib.Path(override)
+    else:
+        here=pathlib.Path.cwd().resolve()
+        candidates=[parent/"src/content/lessons/p07/l03-ddpm-en-cifar10.mdx"
+                    for parent in (here,*here.parents)]
+        path=next((candidate for candidate in candidates if candidate.is_file()),None)
+    if path is None or not path.is_file():
+        raise FileNotFoundError("Indica el MDX local con P07_L03_SOURCE")
+    source=path.read_text(encoding="utf-8")
+    fence=chr(96)*3
+    blocks=re.findall(r"(?m)^"+fence+r"python run[^\n]*\n([\s\S]*?)^"+fence,source)
+    markers={"unet":"class DiffusionUNet","ema":"class EMA:",
+             "sampler":"def ancestral_step","fid":"def load_fid_reference",
+             "training":"def run_ddpm"}
+    result={}
+    for name,marker in markers.items():
+        matches=[block for block in blocks
+                 if marker in block and (name=="training" or "def run_ddpm" not in block)]
+        if len(matches)!=1:
+            raise ValueError("No hay una única celda de "+name)
+        result[name]=hashlib.sha256(matches[0].encode("utf-8")).hexdigest()
+    return result
+
+def run_ddpm(mode,output,reference,resume=None):
+    from datasets import load_dataset
+    if mode not in ("smoke","full"):
+        raise ValueError("Modo desconocido")
+    if not torch.cuda.is_available():
+        raise RuntimeError("La receta está configurada para CUDA")
+    output,reference=pathlib.Path(output),pathlib.Path(reference)
+    if not output.is_absolute() or not reference.is_absolute():
+        raise ValueError("Las rutas deben ser absolutas")
+    output.mkdir(parents=True,exist_ok=True)
+    events_path=output/"events.json"
+    if resume is None and (events_path.exists() or list(output.glob("checkpoint-*.pt"))):
+        raise FileExistsError("Elige un directorio nuevo o reanuda un checkpoint existente")
+    cfg={"mode":mode,"batch":4 if mode=="smoke" else 32,
+         "steps":20 if mode=="smoke" else 200000,"diffusion_steps":1000,
+         "schedule":os.environ.get("P07_L03_SCHEDULE","linear"),"lr":.0002,"ema_decay":.9999,
+         "log_every":5 if mode=="smoke" else 100,
+         "checkpoint_every":10 if mode=="smoke" else 10000,
+         "eval_every":None if mode=="smoke" else 50000,
+         "variance":os.environ.get("P07_L03_VARIANCE","posterior"),"seed":2029,"eval_seed":8701,
+         "dataset_revision":"0b2714987fa478483af9968de7c934580d0bb9a2",
+         "source_fingerprints":lesson_source_fingerprints()}
+    if cfg["schedule"] not in ("linear","cosine") or cfg["variance"] not in ("posterior","beta"):
+        raise ValueError("Calendario o varianza no admitidos")
+    torch.manual_seed(cfg["seed"])
+    cpu_generator=torch.Generator(device="cpu").manual_seed(cfg["seed"]+1)
+    device=torch.device("cuda")
+    net=opt=ema=images=beta=alpha=abar=None
+    x=t=noise=scale=noisy=predicted=per_example=loss=None
+    try:
+        data=load_dataset("uoft-cs/cifar10",revision=cfg["dataset_revision"],
+                          cache_dir=str(reference/"cache"/"datasets"),split="train")
+        if len(data)!=50000:
+            raise ValueError("Partición CIFAR inesperada")
+        images=np.stack([np.asarray(im.convert("RGB")) for im in data["img"]])
+        cfg["train_images_sha256"]=hashlib.sha256(images.tobytes()).hexdigest()
+        net=DiffusionUNet().to(device).train()
+        opt=torch.optim.Adam(net.parameters(),lr=cfg["lr"])
+        ema=EMA(net)
+        beta,alpha,abar=make_schedule(cfg["schedule"],cfg["diffusion_steps"],device)
+        start=0
+        pending=False
+        if resume:
+            saved=torch.load(resume,map_location="cpu",weights_only=True)
+            if saved["config"]!=cfg or pathlib.Path(saved["output"]).resolve()!=output.resolve():
+                raise ValueError("El checkpoint no corresponde a esta configuración, código y carpeta")
+            net.load_state_dict(saved["model"],strict=True)
+            opt.load_state_dict(saved["optimizer"])
+            ema.load_state_dict(saved["ema"])
+            cpu_generator.set_state(saved["data_rng"].cpu())
+            torch.set_rng_state(saved["cpu_rng"].cpu())
+            torch.cuda.set_rng_state(saved["cuda_rng"].cpu(),device)
+            start=int(saved["step"]); pending=bool(saved["pending_eval"])
+            del saved
+            events=json.loads(events_path.read_text(encoding="utf-8"))
+            later=[p for p in output.glob("checkpoint-*.pt")
+                   if int(p.name.split("-")[1])>start]
+            if later:
+                raise ValueError("Hay checkpoints posteriores; reanuda el más reciente")
+            if pending and (output/f"checkpoint-{start:07d}-evaluated.pt").exists():
+                raise ValueError("La evaluación ya terminó; reanuda el checkpoint evaluado")
+            backup=output/("events-before-resume-"+uuid.uuid4().hex+".json")
+            with backup.open("x",encoding="utf-8") as f:
+                json.dump(events,f,ensure_ascii=False,indent=2)
+            events["records"]=[r for r in events["records"]
+                               if r["step"]<start or
+                               (r["step"]==start and not (pending and r["kind"]=="fid"))]
+            candidates=[r for r in events["records"] if r["kind"]=="fid"]
+            if candidates:
+                events["selected_step"]=min(candidates,key=lambda r:r["ema"]["fid"])["step"]
+            else:
+                events.pop("selected_step",None)
+            save_json_atomic(events_path,events)
+        else:
+            events={"schema":"p07-ddpm-v1","config":cfg,"records":[],"checkpoints":[],
+                    "run_id":uuid.uuid4().hex,
+                    "retention":"todos los evaluados y dos últimos before",
+                    "environment":{"torch":torch.__version__,"numpy":np.__version__,
+                                   "datasets":importlib.metadata.version("datasets"),
+                                   "cuda":torch.version.cuda,"gpu":torch.cuda.get_device_name(device)}}
+            save_json_atomic(events_path,events)
+        def checkpoint(step,pending_eval,suffix):
+            path=output/f"checkpoint-{step:07d}-{suffix}.pt"
+            if path.exists():
+                raise FileExistsError("El checkpoint ya existe: "+str(path))
+            temp=path.with_name(path.name+"."+uuid.uuid4().hex+".tmp")
+            state={"config":cfg,"output":str(output.resolve()),"step":step,
+                   "pending_eval":pending_eval,"model":net.state_dict(),
+                   "optimizer":opt.state_dict(),"ema":ema.state_dict(),
+                   "data_rng":cpu_generator.get_state(),"cpu_rng":torch.get_rng_state(),
+                   "cuda_rng":torch.cuda.get_rng_state(device)}
+            try:
+                needed=int(tensor_bytes(state)*1.05)+64*1024**2
+                if shutil.disk_usage(output).free < needed+1024**3:
+                    raise OSError("Espacio insuficiente para checkpoint y reserva de 1 GiB")
+                with temp.open("xb") as f:
+                    torch.save(state,f)
+                os.link(temp,path)
+                entry={"owner":events["run_id"],"name":path.name,"kind":suffix,
+                       "step":step,"sha256":checkpoint_digest(path),"removed":False}
+                events["checkpoints"].append(entry)
+                save_json_atomic(events_path,events)
+                prune_owned_checkpoints(output,events["checkpoints"],events["run_id"],keep=2)
+                save_json_atomic(events_path,events)
+            finally:
+                temp.unlink(missing_ok=True)
+                del state
+            print("checkpoint:",path,flush=True)
+        def do_eval(step):
+            values=evaluate_fid(net,ema,beta,alpha,abar,cfg["variance"],reference,
+                                device,seed=cfg["eval_seed"],batch=cfg["batch"])
+            events["records"]=[r for r in events["records"] if not (r["kind"]=="fid" and r["step"]==step)]
+            events["records"].append({"kind":"fid","step":step,**values})
+            candidates=[r for r in events["records"] if r["kind"]=="fid"]
+            events["selected_step"]=min(candidates,key=lambda r:r["ema"]["fid"])["step"]
+            save_json_atomic(events_path,events)
+            print("FID",step,"vivo:",values["live"]["fid"],"EMA:",values["ema"]["fid"],flush=True)
+        if pending:
+            do_eval(start)
+            checkpoint(start,False,"evaluated")
+        sums=np.zeros(4,dtype=np.float64); counts=np.zeros(4,dtype=np.int64)
+        for step in range(start+1,cfg["steps"]+1):
+            indices=torch.randint(len(images),(cfg["batch"],),generator=cpu_generator)
+            flip=torch.rand(cfg["batch"],generator=cpu_generator)<.5
+            t_cpu=torch.randint(1,cfg["diffusion_steps"]+1,(cfg["batch"],),generator=cpu_generator)
+            x=torch.from_numpy(images[indices.numpy()].copy()).permute(0,3,1,2).to(device).float()/127.5-1
+            x=torch.where(flip.to(device)[:,None,None,None],x.flip(-1),x)
+            t=t_cpu.to(device)
+            noise=torch.randn_like(x)
+            scale=abar[t][:,None,None,None]
+            noisy=scale.sqrt()*x+(1-scale).sqrt()*noise
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type="cuda",dtype=torch.bfloat16):
+                predicted=net(noisy,t).float()
+                per_example=(predicted-noise).square().mean(dim=(1,2,3))
+                loss=per_example.mean()
+            loss.backward()
+            opt.step()
+            ema.update(net,cfg["ema_decay"])
+            bands=((t_cpu-1)*4//cfg["diffusion_steps"]).numpy()
+            sample_losses=per_example.detach().cpu().numpy()
+            for band in range(4):
+                mask=bands==band
+                sums[band]+=float(sample_losses[mask].sum())
+                counts[band]+=int(mask.sum())
+            x=t=noise=scale=noisy=predicted=per_example=loss=None
+            if step%cfg["log_every"]==0:
+                record={"kind":"loss","step":step,"counts":counts.tolist(),
+                        "bands":[float(sums[k]/counts[k]) if counts[k] else None for k in range(4)]}
+                events["records"].append(record)
+                save_json_atomic(events_path,events)
+                print("pérdida por bandas:",json.dumps(record),flush=True)
+                sums[:]=0;counts[:]=0
+            due=cfg["eval_every"] is not None and step%cfg["eval_every"]==0
+            if step%cfg["checkpoint_every"]==0:
+                checkpoint(step,due,"before")
+            if due:
+                do_eval(step)
+                checkpoint(step,False,"evaluated")
+            if mode=="smoke" and os.environ.get("P07_L03_STOP_AFTER")=="15" and step==15:
+                print("Control de interrupción en el paso",step,"reanuda desde el checkpoint anterior.")
+                return
+        print("fin del modo",mode,"pasos completados:",cfg["steps"],
+              "FID:", "no se calcula en smoke" if mode=="smoke" else "registrado en events.json")
+    finally:
+        del net,opt,ema,images,beta,alpha,abar,x,t,noise,scale,noisy,predicted,per_example,loss
+        torch.cuda.empty_cache()
+
+if os.environ.get("P07_L03_RUN")=="1":
+    run_ddpm(os.environ["P07_L03_MODE"],os.environ["P07_L03_OUT"],
+             os.environ["P07_L02_REF"],os.environ.get("P07_L03_RESUME"))
+else:
+    print("Entrenamiento omitido; configura P07_L03_RUN y las rutas indicadas.")
+```
+
+Para inspeccionar el registro sin volver a entrenar, define `P07_L03_SHOW=1` y `P07_L03_OUT` con el directorio de salida. La lectura muestra las cifras y el protocolo; los archivos del checkpoint siguen siendo necesarios para reproducir o continuar la corrida.
+
+```python run runtime=local title="Leer el registro de entrenamiento"
+import os,json,pathlib
+if os.environ.get("P07_L03_SHOW")=="1":
+    path=pathlib.Path(os.environ["P07_L03_OUT"])
+    events=json.loads((path/"events.json").read_text(encoding="utf-8"))
+    if events["schema"]!="p07-ddpm-v1":
+        raise ValueError("Registro incompatible")
+    print("configuración:",json.dumps(events["config"],ensure_ascii=False))
+    print("entorno:",json.dumps(events["environment"],ensure_ascii=False))
+    records=events["records"] if events["config"]["mode"]=="smoke" else events["records"][-4:]
+    for record in records:
+        if record["kind"]=="loss":
+            print("pérdida:",json.dumps(record,ensure_ascii=False))
+        elif record["kind"]=="fid":
+            print("FID:",record["step"],"vivo:",record["live"]["fid"],
+                  "EMA:",record["ema"]["fid"],"protocolo:",json.dumps(record["protocol"]))
+    print("checkpoint seleccionado por FID EMA:",events.get("selected_step","ninguno (sin evaluaciones FID)"))
+else:
+    print("Lectura omitida; establece P07_L03_SHOW=1.")
+```
+
+El panel del principio abre con el registro de una ejecución `smoke` real de 20 pasos sobre CIFAR-10, en una RTX 4060 Laptop: cuatro bloques de pérdidas por bandas, sin FID ni imágenes. Con cinco actualizaciones de cuatro imágenes por bloque, cada banda promedia entre 2 y 9 ejemplos; por eso las curvas son tan irregulares. Aun así se ve lo esperado: la banda 1 empieza en 2.01 y queda en 0.48, por encima de las demás (entre 0.10 y 0.15 en el paso 20). Es una prueba del circuito, no de calidad. Con la configuración por defecto, el registro de la ejecución `full` tendrá 2000 bloques de pérdida y cuatro evaluaciones, en los pasos 50.000, 100.000, 150.000 y 200.000; cárgalo en el panel para ver la curva de FID-10k de las dos variantes y las cuadrículas emparejadas.
+
+¿Qué cifras esperar? Las fuentes no permiten predecir un número para esta configuración, pero sí acotarlo. El 3.17 de Ho usa 16 veces más ejemplos de entrenamiento, *dropout*, 50.000 muestras y el mínimo a lo largo del entrenamiento; con 200.000 actualizaciones de 32 imágenes tu FID-10k final quedará claramente por encima y, previsiblemente, todavía bajando entre la tercera y la cuarta evaluación. Además, el FID con 10.000 muestras está sesgado hacia arriba respecto al de 50.000: la fila $n=10000$ del estudio de tamaño de `fid_results.json` (p07-l02) da una idea del suelo que impone el muestreo finito incluso entre dos muestras de los datos reales. Según Song y Ermon, la EMA debería dar una curva más estable y, una vez superada la primera ventana de $10^4$ actualizaciones, muestras sin el desplazamiento de color común de los pesos actuales. Comprueba ambas cosas en tus cuadrículas emparejadas.
+
+Para comprobar que la reanudación reproduce exactamente la ejecución continua, realiza el ensayo de interrupción en el paso 15 descrito arriba y además una ejecución `smoke` continua en otro directorio. Define `P07_L03_OUT` con el directorio de la ejecución reanudada, `P07_L03_CONTROL` con el directorio de la continua y `P07_L03_COMPARE=1`. El control exige igualdad exacta en lo que la reanudación debe restaurar sin aritmética de por medio: configuración, paso, estados aleatorios de CPU, CUDA y selección de datos, y pasos y conteos de los registros. Para los tensores del modelo, la EMA y Adam, y para las pérdidas registradas, imprime la diferencia máxima. Un cero indica igualdad bit a bit. Una diferencia del orden del redondeo de float32 no delata un fallo de la reanudación sino kernels no deterministas (algunos algoritmos de cuDNN y la retropropagación de la atención acumulan en orden variable); si quieres eliminarla, activa `torch.use_deterministic_algorithms(True)` con `CUBLAS_WORKSPACE_CONFIG=:4096:8` en ambas ejecuciones, a costa de velocidad. Un fallo en los estados aleatorios o en los pasos, en cambio, sí indica que la reanudación no restaura el estado completo.
+
+```python run runtime=local title="Comparar reanudación y ejecución continua"
+import os,pathlib,json,torch
+if os.environ.get("P07_L03_COMPARE")=="1":
+    resumed=pathlib.Path(os.environ["P07_L03_OUT"])
+    control=pathlib.Path(os.environ["P07_L03_CONTROL"])
+    a=torch.load(resumed/"checkpoint-0000020-before.pt",map_location="cpu",weights_only=True)
+    b=torch.load(control/"checkpoint-0000020-before.pt",map_location="cpu",weights_only=True)
+    def max_diff(x,y):
+        inf=float("inf")
+        if torch.is_tensor(x):
+            if not torch.is_tensor(y) or x.shape!=y.shape or x.dtype!=y.dtype: return inf
+            if x.is_floating_point() and x.numel():
+                return float((x.double()-y.double()).abs().max())
+            return 0. if torch.equal(x,y) else inf
+        if isinstance(x,dict):
+            if not isinstance(y,dict) or x.keys()!=y.keys(): return inf
+            return max([max_diff(x[k],y[k]) for k in x],default=0.)
+        if isinstance(x,(list,tuple)):
+            if not isinstance(y,(list,tuple)) or len(x)!=len(y): return inf
+            return max([max_diff(u,v) for u,v in zip(x,y)],default=0.)
+        if isinstance(x,float) and isinstance(y,float): return abs(x-y)
+        return 0. if x==y else inf
+    for key in ("data_rng","cpu_rng","cuda_rng","config","step"):
+        ok=max_diff(a[key],b[key])==0
+        print(key,"idéntico:",ok)
+        assert ok
+    for key in ("model","ema","optimizer"):
+        print(key,"diferencia máxima:",max_diff(a[key],b[key]))
+    first=json.loads((resumed/"events.json").read_text(encoding="utf-8"))
+    second=json.loads((control/"events.json").read_text(encoding="utf-8"))
+    shape=lambda log:[(r["kind"],r["step"],r.get("counts")) for r in log["records"]]
+    assert shape(first)==shape(second)
+    print("pérdidas, diferencia máxima:",
+          max(abs(u-v) for r,s in zip(first["records"],second["records"])
+              for u,v in zip(r["bands"],s["bands"]) if u is not None))
+    backups=list(resumed.glob("events-before-resume-*.json"))
+    assert backups
+    histories=[[r["step"] for r in json.loads(p.read_text(encoding="utf-8"))["records"]]
+               for p in backups]
+    assert [5,10,15] in histories
+    print("pasos activos:",[r["step"] for r in first["records"]],
+          "copia anterior:",[5,10,15])
+    del a,b
+else:
+    print("Comparación omitida; establece P07_L03_COMPARE=1.")
+```
+
+## Errores típicos
+
+<Warning>
+**Seleccionar el checkpoint por la pérdida de entrenamiento.** La pérdida media mezcla los mil niveles de ruido, se mide sobre los datos de entrenamiento y deja de moverse mucho antes de que lo haga el FID; dos checkpoints con la misma pérdida pueden dar cadenas inversas muy distintas. Selecciona por FID de la EMA con un protocolo fijo y confirma la elección con semillas nuevas.
+</Warning>
+
+<Warning>
+**Evaluar sin EMA, o con una EMA demasiado joven, y concluir que el modelo no aprende.** Los pesos actuales oscilan, y sus muestras pueden salir con un tinte de color común que cambia de un checkpoint a otro. La EMA con $\rho=0.9999$ conserva un peso $\rho^n$ de la inicialización: tras las 20 actualizaciones del modo `smoke` es casi la red aleatoria, así que sus muestras no dicen nada del entrenamiento. Compara siempre las dos variantes con los mismos ruidos.
+</Warning>
+
+<Warning>
+**Comparar diferencias pequeñas de FID con pocas muestras.** El FID es un estimador sesgado que depende del número de muestras y tiene varianza de muestreo. Una diferencia de unas décimas entre dos FID-10k de una sola semilla no distingue dos checkpoints; repite con semillas nuevas, compara siempre con el mismo $n$ y reserva las 50.000 muestras para la cifra final que quieras poner junto a las publicadas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="ema-peso-inicial" title="La EMA en la primera evaluación" difficulty={2} question="Con decaimiento ρ = 0.9999 aplicado tras cada actualización, ¿qué fracción de los pesos EMA sigue siendo la inicialización al llegar a la primera evaluación, tras 50.000 actualizaciones?" answer={0.006736262610603238} rtol={0.001} hints={[String.raw`Desarrolla la recurrencia: $\theta^{\rm EMA}_n=\rho^n\theta_0+(1-\rho)\sum_{k=1}^{n}\rho^{n-k}\theta_k$.`]} solution={String.raw`La contribución de la inicialización es $\rho^n=0.9999^{50000}=e^{50000\ln 0.9999}\approx e^{-5.0003}\approx0.00674$. Los coeficientes suman uno: $\rho^n+(1-\rho)\sum_{k=1}^n\rho^{n-k}=\rho^n+1-\rho^n=1$. Tras las 20 actualizaciones del modo smoke, en cambio, $\rho^{20}\approx0.998$: la EMA es casi la red inicial.`} />
+
+```python run hidden title="Comprobación del peso inicial de la EMA"
+print("rho^50000:",.9999**50000,"rho^20:",.9999**20)
+```
+
+<NumericExercise id="snr-paso-500" title="SNR de un paso intermedio" difficulty={2} question="Con el calendario lineal de 1000 valores beta entre 0.0001 y 0.02, ambos incluidos, calcula la SNR en el paso t=500 contando desde uno." answer={0.08528994446263685} rtol={0.001} hints={[String.raw`Multiplica los primeros 500 factores $\alpha_i=1-\beta_i$ y divide $\bar\alpha_{500}$ entre $1-\bar\alpha_{500}$.`]} solution={String.raw`El producto da $\bar\alpha_{500}\approx0.07858724$; la SNR es aproximadamente $0.08528994$.`} />
+
+```python run hidden title="Comprobación de la SNR"
+b,a=schedules("linear")
+print("alpha acumulada en paso 500:",a[500],"SNR:",a[500]/(1-a[500]))
+```
+
+<CodeExercise id="ema-intercambiable" title="Actualizar y usar la EMA" difficulty={3} runtime="local" prompt="Implementa EMA para un modelo PyTorch. La copia inicial debe ser independiente; update promedia tensores flotantes o complejos con decay en [0,1), copia los demás y rechaza un estado con claves diferentes. applied(model) es un contexto que intercambia temporalmente todos los tensores del state_dict y restaura el estado original incluso ante una excepción." starter={String.raw`import contextlib
+import torch
+
+class EMA:
+    def __init__(self, model):
+        pass
+
+    def update(self, model, decay):
+        pass
+
+    @contextlib.contextmanager
+    def applied(self, model):
+        yield model`} solution={String.raw`import contextlib
+import torch
+
+class EMA:
+    def __init__(self, model):
+        self.shadow={k:v.detach().clone() for k,v in model.state_dict().items()}
+
+    @torch.no_grad()
+    def update(self, model, decay):
+        if not 0 <= decay < 1:
+            raise ValueError("decay inválido")
+        state=model.state_dict()
+        if state.keys()!=self.shadow.keys():
+            raise ValueError("estado incompatible")
+        for key,value in state.items():
+            if value.is_floating_point() or value.is_complex():
+                self.shadow[key].mul_(decay).add_(value.detach(),alpha=1-decay)
+            else:
+                self.shadow[key].copy_(value)
+
+    @contextlib.contextmanager
+    def applied(self, model):
+        original={k:v.detach().clone() for k,v in model.state_dict().items()}
+        try:
+            model.load_state_dict(self.shadow,strict=True)
+            yield model
+        finally:
+            model.load_state_dict(original,strict=True)`} tests={String.raw`import torch
+
+def test_copia_y_actualizacion():
+    model=torch.nn.Linear(1,1,bias=False)
+    with torch.no_grad(): model.weight.fill_(1.)
+    ema=EMA(model)
+    with torch.no_grad(): model.weight.fill_(3.)
+    assert torch.allclose(ema.shadow["weight"],torch.tensor([[1.]]))
+    ema.update(model,.5)
+    assert torch.allclose(ema.shadow["weight"],torch.tensor([[2.]]))
+
+def test_restauracion_con_error():
+    model=torch.nn.Linear(1,1,bias=False)
+    with torch.no_grad(): model.weight.fill_(2.)
+    ema=EMA(model)
+    with torch.no_grad(): model.weight.fill_(5.)
+    try:
+        with ema.applied(model):
+            assert torch.allclose(model.weight,torch.tensor([[2.]]))
+            raise RuntimeError("control")
+    except RuntimeError:
+        pass
+    assert torch.allclose(model.weight,torch.tensor([[5.]]))
+
+def test_buffer_entero_y_decay():
+    model=torch.nn.BatchNorm1d(2)
+    ema=EMA(model)
+    model.num_batches_tracked.fill_(7)
+    ema.update(model,.9)
+    assert ema.shadow["num_batches_tracked"].item()==7
+    try:
+        ema.update(model,1.)
+    except ValueError:
+        return
+    assert False, "El decay fuera de rango debe rechazarse"`} />
+
+<Quiz id="perdida-fid" title="La pérdida apenas cambia" difficulty={2} question="La pérdida media del denoiser cambia poco, pero el FID medido sigue bajando. ¿Cuál es la interpretación defendible?" options={[
+  "La pérdida agrega tiempos y ejemplos; pequeñas diferencias en el predictor pueden cambiar la cadena inversa completa y el FID.",
+  "El FID es necesariamente incorrecto porque debe ser monótono con la pérdida.",
+  "La pérdida ya demuestra que el modelo ha memorizado CIFAR-10."
+]} answer={0} optionNotes={[
+  "Las métricas observan objetos distintos y también tienen variabilidad de muestreo.",
+  "No hay una relación monótona garantizada entre pérdida agregada y FID.",
+  "Una pérdida no identifica por sí sola qué imágenes se han memorizado."
+]} explanation="Examina pérdidas por ruido, muestras y variabilidad del FID antes de atribuir una causa." />
+
+<Quiz id="calendario-cifrar" title="Elegir calendario" difficulty={2} question="Quieres comparar lineal y coseno en esta arquitectura y conjunto. ¿Qué decisión está justificada?" options={[
+  "Fijar el protocolo, entrenar ambas opciones y comparar con incertidumbre; el artículo no garantiza que coseno gane en FID.",
+  "Elegir coseno siempre porque el artículo demuestra que mejora todas las métricas en CIFAR.",
+  "Elegir el calendario que tenga menor FID evaluado con un número distinto de muestras."
+]} answer={0} optionNotes={[
+  "Las métricas pueden favorecer calendarios distintos; una comparación controlada mide el caso propio.",
+  "En la comparación citada, el FID de lineal con pérdida simplificada fue menor.",
+  "El número de muestras modifica el estimador y hace la comparación menos interpretable."
+]} explanation="El calendario, el objetivo y el protocolo de evaluación deben declararse juntos." />
+
+<KeyIdea>
+
+El objetivo de predicción de ruido, la EMA y el muestreador ancestral son piezas distintas del experimento. Un checkpoint reanudable conserva pesos, optimizador y aleatoriedad; una comparación FID conserva además extractor, partición, semillas y número de muestras. Una ejecución corta verifica el mecanismo, no demuestra calidad generativa.
+
+</KeyIdea>

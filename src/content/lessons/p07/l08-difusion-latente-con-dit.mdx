@@ -1,0 +1,785 @@
+---
+lesson: p07-l08
+status: completa
+---
+
+import LatentViewer from '@/widgets/p07/l08/LatentViewer';
+
+## Una imagen comprimida antes de aprender el flujo
+
+Una imagen RGB de 256 por 256 contiene 196.608 valores. Un <Ref to="m19.first-stage-autoencoder">autoencoder de primera etapa</Ref> puede convertirla en un tensor espacial de $4\times32\times32=4096$ valores, 48 veces menos, sobre el que entrenamos el campo de velocidades de la <Ref to="p07.conditional-flow-matching-training">lección de flow matching</Ref>. Al terminar, el decodificador transforma el latente generado en píxeles. La compresión cambia el problema: la red generativa ya no corrige directamente cada píxel, y la calidad final depende tanto del autoencoder como de la distribución de latentes que aprende.
+
+La idea de fondo es de [Rombach y colaboradores](https://arxiv.org/abs/2112.10752): la mayor parte de los bits de una fotografía describe detalle que apenas percibimos, y modelarlo con un proceso de difusión es caro. Separan el trabajo en dos etapas. Primero, una compresión perceptiva, entrenada una sola vez, que descarta ese detalle y conserva la estructura. Después, un modelo generativo que solo aprende la parte semántica en el espacio comprimido. Esa separación es la <Ref to="m19.latent-diffusion">difusión latente</Ref>, la base de Stable Diffusion.
+
+<Figure title="Una fotografía dentro del espacio latente" interactive caption="La fotografía real, sus cuatro canales latentes y las salidas de un VAE fijado. La misma perturbación normal se multiplica por el nivel elegido antes de decodificar. Cada canal se representa con su propia escala de grises; no son canales RGB.">
+  <LatentViewer client:visible />
+</Figure>
+
+Empieza en el nivel 0: es la reconstrucción pura. A simple vista es casi idéntica a la original, con un error absoluto medio de unos 8 niveles sobre 255 concentrado en el detalle fino. Sube a 0.25: los colores y la composición se mantienen, pero la cara y las estrellas de la bandera se llenan de textura espuria. A 0.5 la cara desaparece, mientras las regiones de color y la silueta siguen en su sitio. A 1 solo queda un mosaico de manchas de color en el que apenas se intuye la disposición. Lo primero que se pierde es lo fino; lo último, la disposición global. Cada posición latente corresponde a un bloque de 8 por 8 píxeles, así que el ruido latente se ve como textura a esa escala y no como el grano fino del ruido en píxeles.
+
+Los canales latentes tampoco conviene sobreinterpretarlos. Un canal claro no significa «rojo» ni una componente semántica aislada: la visualización ajusta mínimo y máximo por separado y descarta la amplitud absoluta, y el decodificador mezcla canales y posiciones. Aun así, en los dos primeros se reconocen el casco y la silueta: el latente sigue siendo una imagen, con estructura espacial que un modelo puede explotar.
+
+En esta lección construirás la cadena completa. Codificarás Imagenette, un subconjunto de diez clases de ImageNet, con un VAE de pesos abiertos; precalcularás los latentes; implementarás un transformer de difusión con condicionamiento adaLN-Zero; lo entrenarás con flow matching y lo evaluarás con el protocolo de FID de la <Ref to="p07.generative-eval-pipeline">lección de evaluación</Ref>, siempre sobre imágenes decodificadas.
+
+## Por qué latentes: la cuenta del coste
+
+Un <Ref to="m19.diffusion-transformer">transformer de difusión</Ref> trata la imagen como una secuencia de parches, igual que un <Ref to="m16.vision-transformer">ViT</Ref>. Con parches de 2 por 2 sobre el latente de 32 por 32 hay una cuadrícula de 16 por 16, es decir, 256 tokens. Con parches del mismo tamaño sobre los píxeles de 256 por 256 habría 128 por 128 tokens, 16.384. La matriz de atención por cabeza contiene el cuadrado de ese número, así que la diferencia es de un factor 4096.
+
+```python run title="Tokens y coste de atención"
+latent_tokens=(32//2)**2
+pixel_tokens=(256//2)**2
+print('tokens latentes',latent_tokens,'tokens de píxeles',pixel_tokens)
+print('elementos por cabeza',latent_tokens**2,pixel_tokens**2,
+      'razón',pixel_tokens**2//latent_tokens**2)
+print('valores por imagen',3*256*256,'valores latentes',4*32*32,'compresión',3*256*256//(4*32*32))
+```
+
+Esa razón no es una predicción del coste total: proyecciones, MLP, activaciones, precisión y kernels importan, y las implementaciones eficientes ni siquiera materializan la matriz de atención. Además, podrías reducir los tokens en píxeles con parches de 16 por 16: también saldrían 256. La diferencia es qué tiene que modelar la red. Cada parche de píxeles tendría 768 valores con todo su detalle fino, que el modelo de difusión tendría que generar y corregir; el parche latente tiene 16 valores de los que el autoencoder ya ha quitado lo imperceptible. Por eso la ganancia del espacio latente no se reduce a contar tokens.
+
+Para fijar órdenes de magnitud: el DiT que entrenarás tiene 12 bloques de anchura 384 y 6 cabezas, la configuración DiT-S/2 de [Peebles y Xie](https://arxiv.org/abs/2212.09748). Tiene 32,5 millones de parámetros y una pasada hacia delante cuesta 10,9 GFLOP por imagen, contando dos operaciones por multiplicación y suma con el contador de PyTorch.
+
+## El autoencoder preentrenado
+
+Un codificador variacional produce una distribución $q_\phi(z\mid x)$, aquí una gaussiana diagonal de media $\mu_\phi(x)$, y un decodificador $D_\phi(z)$ devuelve una imagen. El autoencoder se entrena aparte y se congela: durante la regresión del campo no se actualizan sus pesos.
+
+<Definition title="Cadena de difusión latente">
+Sea $x$ una imagen preprocesada con valores en $[-1,1]$. La <Concept id="p07.latent-diffusion-pipeline">cadena de difusión latente</Concept> fija un codificador $\mu_\phi$, un decodificador $D_\phi$ y un factor de escala $c>0$, y consta de:
+
+1. codificación $z=c\,\mu_\phi(x)$, una vez por imagen y por vista;
+2. un modelo generativo entrenado sobre la distribución de esos $z$;
+3. decodificación $\hat x=D_\phi(\hat z/c)$ de cada latente generado $\hat z$.
+
+El preprocesado, la convención de posterior (aquí la media, que es la moda de la gaussiana), el factor $c$ y los pesos del autoencoder forman parte de la definición: si cambia cualquiera de ellos, cambia la distribución que el modelo aprende.
+</Definition>
+
+Usamos [sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse), el autoencoder KL de Stable Diffusion con el decodificador afinado. Su ficha declara licencia MIT y explica que se afinó solo el decodificador, de modo que los latentes siguen siendo compatibles con el codificador original. Fijamos la revisión `31f26fdeee1355a5c34592e401dd41e45d25a493` del repositorio. Reduce cada lado por 8 y produce 4 canales: una imagen de 256 por 256 da un latente de $4\times32\times32$. Muestrear el posterior en lugar de tomar la moda es otra elección válida, pero entonces la semilla forma parte del conjunto de latentes y debe registrarse.
+
+### El factor de escala
+
+Los latentes en bruto de este autoencoder tienen una desviación típica de varias unidades. Rombach y colaboradores los reescalan por el inverso de la desviación típica estimada sobre un lote de datos, para que el modelo de difusión reciba entradas de varianza próxima a uno; para el VAE de Stable Diffusion ese valor quedó fijado en 0,18215. En la versión 0.34.0 de Diffusers es el valor por defecto de `scaling_factor` en `AutoencoderKL` ([documentación](https://huggingface.co/docs/diffusers/v0.34.0/en/api/models/autoencoderkl)). El `config.json` de esta revisión no declara ese campo: el número procede del valor por defecto de la biblioteca, y por eso el laboratorio lo lee del objeto cargado y lo guarda junto a los latentes.
+
+El factor es un único escalar estimado una vez. No garantiza media cero ni varianza uno por canal, y menos en otro conjunto de datos. En la fotografía del visor, los latentes escalados tienen desviación típica global 0,90 y por canal entre 0,70 y 1,03, con medias entre $-0{,}30$ y $0{,}30$. El laboratorio mide lo mismo sobre Imagenette y lo escribe en su informe: compruébalo antes de entrenar. Una desviación global muy lejos de uno indica que la escala no es la que el resto de la cadena supone.
+
+### Reproducir el visor
+
+Las dos celdas siguientes son la base del laboratorio. La primera define utilidades comunes y el directorio de trabajo; la segunda regenera las imágenes del visor. Descarga la fotografía de Eileen Collins que [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut) distribuye como `astronaut` (una imagen de la NASA), la redimensiona con PIL bicúbico a 256 por 256, la codifica con la moda del posterior, y decodifica el latente con la misma perturbación normal de semilla 88 multiplicada por 0, 0,25, 0,5 y 1. El error absoluto medio que imprime debería coincidir con el del visor (8,16, 17,32, 32,51 y 58,19 en CPU); las diferencias entre kernels pueden mover los últimos decimales.
+
+```python run runtime=local title="Utilidades del laboratorio"
+import os, json, hashlib, importlib.metadata
+from pathlib import Path
+import numpy as np
+import torch
+from PIL import Image
+
+VAE_REPO = 'stabilityai/sd-vae-ft-mse'
+VAE_REVISION = '31f26fdeee1355a5c34592e401dd41e45d25a493'
+
+def lab_dir():
+    root = os.environ.get('P07_L08_WORK', '')
+    if not root or not Path(root).is_absolute():
+        raise ValueError('P07_L08_WORK debe ser una ruta absoluta elegida para este laboratorio')
+    return Path(root)
+
+def sha_file(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def save_atomic(path, writer):
+    # Escribe en un temporal y lo renombra: un corte nunca deja un fichero a medias con el nombre final.
+    tmp = path.with_name(path.name + '.tmp')
+    with open(tmp, 'wb') as f:
+        writer(f)
+    os.replace(tmp, path)
+
+def center_crop(image, size=256):
+    # Recorte central de ADM y DiT: mitades con BOX mientras sobre, bicúbico al lado corto y recorte.
+    image = image.convert('RGB')
+    while min(image.size) >= 2*size:
+        image = image.resize(tuple(s//2 for s in image.size), Image.Resampling.BOX)
+    scale = size/min(image.size)
+    image = image.resize(tuple(round(s*scale) for s in image.size), Image.Resampling.BICUBIC)
+    arr = np.asarray(image)
+    top, left = (arr.shape[0]-size)//2, (arr.shape[1]-size)//2
+    return arr[top:top+size, left:left+size]
+
+def to_unit(arrays, device):
+    return torch.from_numpy(np.stack(arrays)).permute(0, 3, 1, 2).float().to(device)/127.5 - 1
+
+def to_uint8(x):
+    return ((x.float().clamp(-1, 1)+1)*127.5).round().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+
+def load_vae(device):
+    from diffusers import AutoencoderKL
+    vae = AutoencoderKL.from_pretrained(VAE_REPO, revision=VAE_REVISION, use_safetensors=True)
+    return vae.to(device).eval().requires_grad_(False)
+
+print('Utilidades listas; directorio del laboratorio:', os.environ.get('P07_L08_WORK', 'sin definir'))
+```
+
+```python run runtime=local title="Codificar y decodificar una fotografía real"
+import urllib.request
+
+ASTRONAUT_URL = 'https://raw.githubusercontent.com/scikit-image/scikit-image/v0.25.2/skimage/data/astronaut.png'
+
+def latent_demo(work, device='cpu'):
+    out = work/'demo'; out.mkdir(parents=True, exist_ok=True)
+    source = out/'astronaut.png'
+    if not source.exists():
+        urllib.request.urlretrieve(ASTRONAUT_URL, source)
+    print('sha256 de la fotografía', sha_file(source))
+    original = Image.open(source).convert('RGB').resize((256, 256), Image.Resampling.BICUBIC)
+    reference = np.asarray(original).astype(np.float64)
+    vae = load_vae(device)
+    with torch.inference_mode():
+        z = vae.encode(to_unit([np.asarray(original)], device)).latent_dist.mode()*vae.config.scaling_factor
+        print('escala', vae.config.scaling_factor, 'forma', tuple(z.shape), 'desviación global', round(float(z.std()), 4))
+        print('desviación por canal', [round(float(s), 4) for s in z.std(dim=(0, 2, 3))])
+        for i, channel in enumerate(z[0].cpu().numpy()):
+            low, high = channel.min(), channel.max()
+            Image.fromarray(np.rint((channel-low)/(high-low)*255).astype(np.uint8)).save(out/f'channel{i}.png')
+        noise = torch.randn(z.shape, generator=torch.Generator().manual_seed(88)).to(device)
+        for sigma, name in [(0., 'reconstruction'), (.25, 'noise025'), (.5, 'noise05'), (1., 'noise1')]:
+            image = to_uint8(vae.decode((z + sigma*noise)/vae.config.scaling_factor).sample)[0]
+            Image.fromarray(image).save(out/f'{name}.png')
+            print('sigma', sigma, 'error absoluto medio RGB', round(float(np.abs(image-reference).mean()), 2))
+    original.save(out/'original.png')
+    del vae
+
+if os.environ.get('P07_L08_DEMO') == '1':
+    latent_demo(lab_dir())
+else:
+    print('Demostración omitida: define P07_L08_WORK y P07_L08_DEMO=1 para ejecutarla.')
+```
+
+## Factor de escala y relación señal ruido
+
+¿Qué pasa si se olvida el factor, o se aplica dos veces? Intuitivamente, el ruido del proceso tiene varianza fija y los datos no: si los datos son más grandes, a cada tiempo $t$ se ven mejor a través del ruido. Si una coordenada latente tiene varianza $v$ y le sumamos ruido independiente de varianza $\sigma^2$, su cociente señal ruido es $v/\sigma^2$; multiplicar el dato por $c$ lo convierte en $c^2v/\sigma^2$. En flow matching la cuenta es exacta y tiene una forma muy limpia: cambiar la escala equivale a deformar el tiempo.
+
+<Theorem title="Escalar los datos es reparametrizar el tiempo">
+Sea $Z_t=(1-t)\eps+tX$ con $t\in[0,1]$, el camino lineal de p07-l07 con ruido en $t=0$ y datos en $t=1$, y sea $c>0$. El camino con datos escalados, $Z^{(c)}_t=(1-t)\eps+t\,cX$, cumple
+$$
+Z^{(c)}_t = s(t)\,Z_{\tau(t)},
+$$
+con $\tau(t)=\dfrac{ct}{1+(c-1)t}$ y $s(t)=1+(c-1)t$. En particular, $\operatorname{logit}\tau(t)=\operatorname{logit}t+\log c$, y la relación señal ruido $\operatorname{SNR}(t)=t^2c^2v/(1-t)^2$ del camino escalado coincide con la del camino original en el tiempo $\tau(t)$.
+</Theorem>
+
+<Proof>
+Basta comprobar los dos coeficientes. Para el dato, $s(t)\,\tau(t)=ct$. Para el ruido, $s(t)\,(1-\tau(t))=1+(c-1)t-ct=1-t$. Luego $s(t)Z_{\tau(t)}=(1-t)\eps+ct\,X=Z^{(c)}_t$. Como $s(t)>0$, $\tau(t)/(1-\tau(t))=ct/(1-t)$; tomando logaritmos sale la relación entre logits. La relación señal ruido del camino original en $\tau$ es $\tau^2v/(1-\tau)^2=c^2t^2v/(1-t)^2$, la del camino escalado en $t$. Por último, $\tau$ es continua, estrictamente creciente y fija $0$ y $1$, así que es una reparametrización del intervalo.
+</Proof>
+
+El teorema dice exactamente qué se rompe. Si entrenas sin el factor 0,18215, los datos quedan multiplicados por $c=1/0{,}18215\approx5{,}49$ respecto a lo previsto. El tiempo nominal $t=0{,}5$ se comporta como $\tau\approx0{,}846$, la relación señal ruido se multiplica por $c^2\approx30$ en todos los tiempos, y además la red recibe entradas multiplicadas por $s(t)$, hasta 5,49 veces más grandes. Con $t$ uniforme en el entrenamiento, la mayor parte del presupuesto se gasta en tiempos donde el dato ya es casi visible, y muy poco en la zona ruidosa donde se decide la composición global. No se arregla al final dividiendo antes de decodificar: el entrenamiento ya vio otra familia de entradas.
+
+```python run title="Tiempo efectivo con y sin factor de escala"
+import math
+c=1/0.18215
+for t in (0.25,0.5,0.75,0.9):
+    tau=c*t/(1+(c-1)*t)
+    print(f't={t:.2f}  tau={tau:.4f}  logit(tau)-logit(t)={math.log(tau/(1-tau))-math.log(t/(1-t)):.4f}')
+print('log c',round(math.log(c),4),'c^2',round(c*c,2))
+```
+
+La misma forma algebraica aparece en [Esser y colaboradores](https://arxiv.org/abs/2403.03206), que la usan a propósito: al pasar a resoluciones mayores desplazan el calendario de tiempos con $\tau=\alpha t/(1+(\alpha-1)t)$ para compensar que más píxeles revelan la imagen con menos ruido. Ellos usan la orientación temporal contraria ($t=1$ es ruido), así que al trasladar una fórmula hay que invertir el tiempo y el signo de la velocidad de forma coherente. La lección es la misma: escala del dato y calendario de ruido van juntos. Esto es la <Ref to="m19.latent-scaling">escala de los latentes</Ref> que estudiaste en el módulo de modelos generativos.
+
+## Reconstrucción y calidad generativa
+
+Antes de entrenar nada, mide lo bueno que es el autoencoder en tus datos. Decodifica los latentes del conjunto de evaluación, aplica el mismo preprocesado y extractor a originales y reconstrucciones, y calcula el FID: es el FID de reconstrucción o rFID. Registra tamaño, partición, VAE, librerías, versión del extractor y convención de posterior. El FID compara momentos de características de dos conjuntos; no mide error pareado ni dice qué imagen falló. Por eso el laboratorio añade el PSNR medio por imagen y guarda las reconstrucciones para mirarlas.
+
+La ficha del VAE informa, para COCO 2017 de validación a 256 por 256 con 5000 imágenes, rFID 4,70 y PSNR $24{,}5\pm3{,}7$ dB para ft-MSE. Es el protocolo de sus autores, no un umbral universal ni una predicción para Imagenette. En la fotografía del visor, la reconstrucción tiene un PSNR de 24,4 dB, en ese rango.
+
+¿Por qué el rFID es la referencia de calidad alcanzable? El modelo generativo se entrena para reproducir la distribución de los latentes $c\,\mu_\phi(x)$ del conjunto de entrenamiento. Un generador perfecto para ese objetivo produciría exactamente esos latentes, y al decodificarlos daría la distribución de las reconstrucciones $D_\phi(\mu_\phi(x))$. Su FID sería el rFID medido sobre los datos de entrenamiento, que el rFID del conjunto de evaluación aproxima. Esa es la calidad a la que apunta el entrenamiento, no una cota matemática para cualquier generador. La desigualdad triangular dice qué sí se puede afirmar.
+
+<Theorem title="El FID generado está atado al rFID">
+Sean $R$, $\mathrm{Rec}$ y $G$ las gaussianas ajustadas a las características de las imágenes reales, de las reconstrucciones y de las generadas, y sea $F_{AB}=\operatorname{FID}(A,B)$ la distancia de Fréchet al cuadrado entre dos de ellas. Entonces
+$$
+\bigl|\sqrt{F_{GR}}-\sqrt{F_{\mathrm{Rec}\,R}}\bigr|\le\sqrt{F_{G\,\mathrm{Rec}}} .
+$$
+</Theorem>
+
+<Proof>
+Para dos gaussianas, la fórmula del FID,
+$$
+\begin{aligned}
+F={}&\lVert\vb\mu_1-\vb\mu_2\rVert^2+\tr(\mat\Sigma_1+\mat\Sigma_2)\\
+&-2\tr\bigl((\mat\Sigma_1^{1/2}\mat\Sigma_2\mat\Sigma_1^{1/2})^{1/2}\bigr),
+\end{aligned}
+$$
+es el cuadrado de la distancia de Wasserstein $W_2$ entre ellas ([Dowson y Landau, 1982](https://doi.org/10.1016/0047-259X%2882%2990077-X)). $W_2$ es una métrica en las distribuciones con segundo momento finito, y las tres gaussianas lo tienen. La desigualdad triangular aplicada a $W_2(G,R)\le W_2(G,\mathrm{Rec})+W_2(\mathrm{Rec},R)$ y a $W_2(\mathrm{Rec},R)\le W_2(\mathrm{Rec},G)+W_2(G,R)$ da las dos mitades del valor absoluto.
+</Proof>
+
+Si las muestras generadas se parecen a las reconstrucciones, en el sentido de que $\operatorname{FID}(G,\mathrm{Rec})$ es pequeño, el FID generado no puede quedar muy por debajo del rFID. Para bajar de él, el generador tendría que alejarse de la distribución de reconstrucciones, justo lo contrario de lo que pide su entrenamiento. Un rFID alto aconseja por tanto mejorar el autoencoder o la evaluación antes de gastar GPU en el DiT.
+
+Pero no es una cota absoluta, y un contraejemplo de una dimensión lo muestra. Toma $X\sim\Normal(0,1)$, un codificador $E(X)=0$ y $D(z)=z+1$: todas las reconstrucciones valen 1. Un generador que produzca $Z\sim\Normal(-1,1)$ decodifica exactamente la distribución de $X$. La distancia de Fréchet entre gaussianas vale 2 para las reconstrucciones y 0 para esa distribución generada. Es un contraejemplo en características unidimensionales, no un FID Inception medido; ilustra que el teorema no impide bajar del rFID, solo exige alejarse de las reconstrucciones.
+
+```python run title="Contraejemplo de cota de reconstrucción"
+def frechet_1d(mean_a,sd_a,mean_b,sd_b):
+    return (mean_a-mean_b)**2+(sd_a-sd_b)**2
+rec,gen,gen_rec=frechet_1d(0,1,1,0),frechet_1d(0,1,0,1),frechet_1d(0,1,1,0)
+print('reconstrucción',rec,'generación',gen,'generación frente a reconstrucción',gen_rec)
+print('desigualdad triangular:',abs(gen**.5-rec**.5),'<=',gen_rec**.5)
+```
+
+## Precalcular latentes y aumentar sin romper el autoencoder
+
+El codificador del VAE es mucho más caro que el DiT pequeño: con el mismo contador de PyTorch, codificar una imagen de 256 por 256 cuesta 271 GFLOP, unas 25 veces una pasada hacia delante del DiT y unas 8 veces un paso de entrenamiento completo por imagen (hacia delante y hacia atrás, unos 33 GFLOP). El decodificador cuesta 620 GFLOP, tanto como 57 pasos de Euler del DiT: en la evaluación pesa lo mismo que el muestreo. Si codificas cada imagen en cada época, pagas esa factura cientos de veces por imagen. Como el codificador está congelado y usamos la moda, su salida para una imagen fija es siempre la misma: basta con codificar una vez y guardar el resultado. Con Imagenette a 256 por 256, los latentes de entrenamiento con dos vistas ocupan unos 310 MB en float32 y caben enteros en la GPU.
+
+El problema aparece con el aumento de datos. Si quieres un volteo horizontal aleatorio por época, la tentación es voltear el latente en lugar de la imagen. Sería correcto si el codificador conmutara con el volteo, $\mu_\phi(\operatorname{flip}x)=\operatorname{flip}\mu_\phi(x)$. No lo hace: sus convoluciones no tienen núcleos simétricos. En la fotografía del visor, la diferencia relativa entre $\operatorname{flip}\mu_\phi(x)$ y $\mu_\phi(\operatorname{flip}x)$ es del 82 %. Al decodificar el latente volteado y compararlo con la imagen volteada, el PSNR cae a 16,5 dB, frente a 24,6 dB de codificar la imagen volteada. Voltear en el espacio latente produce latentes que el codificador nunca genera: entrenarías con datos fuera de su distribución.
+
+La solución es precalcular varias vistas identificadas: el laboratorio guarda $\mu_\phi(x)$ y $\mu_\phi(\operatorname{flip}x)$ para cada imagen de entrenamiento y muestrea de las dos. También mide la diferencia relativa media sobre todo Imagenette y la guarda en el informe, para que compruebes que el fenómeno no es una rareza de una fotografía. Aumentos más ricos, como recortes aleatorios, exigen más vistas precalculadas o aceptar la codificación repetida y medir su coste; no son equivalentes y conviene decir cuál se usó.
+
+<Warning>
+**Aumentar en latente o recodificar en cada época.** Voltear o recortar el latente no equivale a codificar la imagen aumentada, y recodificar en cada época multiplica el coste por el número de épocas. Precalcula un número fijo de vistas, guárdalas con su identificador y registra cuáles hay.
+</Warning>
+
+Para un conjunto propio, congela antes la lista de imágenes y sus particiones, aplica el mismo preprocesado y guarda con los latentes la escala, la convención de posterior y las versiones. Comprueba que entrenamiento y evaluación no comparten imágenes: un control de hashes de fichero detecta copias exactas, no casi duplicados. Imagenette ya trae sus particiones oficiales: según su [repositorio](https://github.com/fastai/imagenette), 9469 imágenes de entrenamiento y 3925 de validación en diez clases. El laboratorio usa la versión de 320 píxeles, recorta al centro a 256 con el preprocesado de ADM y DiT, y escribe un informe con recuentos, medias y desviaciones por canal y la huella de cada fichero.
+
+## El transformer de difusión
+
+El DiT es un <Ref to="m18.transformer-block">transformer</Ref> estándar con dos cambios: la entrada son parches de un latente y cada bloque recibe una condición global (el tiempo y la clase) que modula sus normalizaciones.
+
+<Definition title="DiT latente">
+El <Concept id="p07.dit-implementation">DiT latente</Concept> con parche $p$, anchura $d$ y profundidad $N$ transforma un latente $z\in\R^{C\times H\times W}$, un tiempo $t\in[0,1]$ y una clase $y$ así:
+
+1. **Parches.** Divide $z$ en $(H/p)(W/p)$ parches de $p\times p\times C$ valores, los proyecta linealmente a $\R^d$ y suma posiciones senoidales 2D fijas; resulta una secuencia $\mat X_0\in\R^{T\times d}$ con $T=HW/p^2$. Es el <Ref to="m16.patch-embedding">embedding de parches</Ref> de un ViT.
+2. **Condición.** $\vb c=\operatorname{MLP}(\gamma(t))+\vb e_y$, con $\gamma$ un embedding senoidal del tiempo y $\vb e_y$ una tabla de embeddings con una fila extra para la etiqueta nula de la guía sin clasificador.
+3. **Bloques adaLN-Zero.** $N$ bloques $\mat X_{k}=B_k(\mat X_{k-1},\vb c)$, definidos abajo.
+4. **Salida.** Una normalización modulada por $\vb c$, una proyección lineal de cada token a $p^2C$ valores y el reensamblado de los parches en un tensor $C\times H\times W$.
+</Definition>
+
+Con $p=2$, $C=4$ y $H=W=32$ salen $T=256$ tokens de $16$ valores cada uno. La salida tiene la forma del latente porque es la velocidad del campo en ese punto.
+
+El bloque es un bloque transformer con <Ref to="m18.multi-head-attention">atención de múltiples cabezas</Ref> y MLP, pero la normalización no tiene parámetros afines propios: los recibe de la condición. Una proyección de $\vb c$ produce seis vectores de $\R^d$: desplazamiento $\vb\beta_1$, escala $\vb\gamma_1$ y puerta $\vb\alpha_1$ para la atención, y $\vb\beta_2,\vb\gamma_2,\vb\alpha_2$ para la MLP. Con $\operatorname{LN}$ sin parámetros y productos elemento a elemento aplicados a cada token,
+$$
+\begin{aligned}
+\mat Y_1 &= \operatorname{LN}(\mat X)\odot(1+\vb\gamma_1)+\vb\beta_1,\\
+\mat X' &= \mat X+\vb\alpha_1\odot\operatorname{Attn}(\mat Y_1),\\
+\mat Y_2 &= \operatorname{LN}(\mat X')\odot(1+\vb\gamma_2)+\vb\beta_2,\\
+B(\mat X,\vb c) &= \mat X'+\vb\alpha_2\odot\operatorname{MLP}(\mat Y_2).
+\end{aligned}
+$$
+Es la [implementación oficial de DiT](https://github.com/facebookresearch/DiT/blob/main/models.py), con el mismo orden de los seis vectores. La parte «Zero» de <Ref to="m19.adaln-zero">adaLN-Zero</Ref> es la inicialización: la última capa lineal de la proyección que produce los seis vectores empieza a cero, igual que la de la capa final y la proyección de salida.
+
+<Theorem title="adaLN-Zero empieza en la identidad">
+Si la última capa lineal de la modulación de un bloque tiene pesos y sesgo nulos, entonces $B(\mat X,\vb c)=\mat X$ para todo $\mat X$ y todo $\vb c$. Si además la proyección de salida del DiT es nula, el modelo entero devuelve el campo cero, y en el primer paso de gradiente las únicas derivadas no nulas son las de esa proyección de salida.
+</Theorem>
+
+<Proof>
+Con la capa nula, los seis vectores valen cero para cualquier $\vb c$. Entonces $\vb\alpha_1=\vb 0$ da $\mat X'=\mat X$ y $\vb\alpha_2=\vb 0$ da $B(\mat X,\vb c)=\mat X'=\mat X$. La salida del modelo es $\mat W\vb h+\vb b$ por token, con $\vb h$ la salida de la normalización final; con $\mat W=\mat 0$ y $\vb b=\vb 0$ es nula.
+
+Para el gradiente, sea $\vb\delta=\partial L/\partial(\text{salida})$. Las derivadas respecto a $\mat W$ y $\vb b$ son $\vb\delta\vb h^\top$ y $\vb\delta$, en general no nulas. Cualquier otro parámetro $\theta$ influye en la salida solo a través de $\vb h$, así que por la regla de la cadena $\partial L/\partial\theta=(\partial\vb h/\partial\theta)^\top\mat W^\top\vb\delta=0$.
+</Proof>
+
+El teorema tiene una consecuencia que se suele pasar por alto: la red se despierta por capas. Con AdamW sin decaimiento de pesos, un gradiente exactamente nulo deja los momentos a cero y la actualización a cero, así que el primer paso solo mueve la proyección de salida. En el segundo, $\mat W\neq\mat 0$ y el gradiente llega a la modulación final, a las puertas $\vb\alpha$ de cada bloque y, a través de las conexiones residuales, a la proyección de parches. Desplazamientos, escalas, atención y MLP de los bloques siguen con gradiente nulo, porque están multiplicados por puertas que aún valen cero. Cada bloque empieza como identidad y solo se activa a medida que su puerta crece. Peebles y Xie comparan esta inicialización con otras formas de condicionamiento y adaLN-Zero obtiene el mejor FID de las que prueban.
+
+La celda siguiente implementa el modelo y comprueba todo esto en CPU: identidad del bloque, inversión del reensamblado, salida nula y el orden en que los parámetros reciben gradiente en los tres primeros pasos.
+
+```python run runtime=local title="DiT latente con adaLN-Zero"
+import math
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+def timestep_embedding(t, dim=256, max_period=10000):
+    # t en [0,1] se lleva a [0,1000], la escala de los pasos discretos de DiT.
+    half = dim//2
+    freqs = torch.exp(-math.log(max_period)*torch.arange(half, device=t.device)/half)
+    args = 1000*t.float()[:, None]*freqs[None]
+    return torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
+
+def sincos_2d(width, grid):
+    # Posiciones fijas de DiT: la mitad de los canales codifica la fila y la otra mitad la columna.
+    def axis(pos, dim):
+        omega = 1/10000**(torch.arange(dim//2, dtype=torch.float64)/(dim/2))
+        angle = pos.reshape(-1).double()[:, None]*omega[None]
+        return torch.cat([torch.sin(angle), torch.cos(angle)], dim=1)
+    rows, cols = torch.meshgrid(torch.arange(grid), torch.arange(grid), indexing='ij')
+    return torch.cat([axis(rows, width//2), axis(cols, width//2)], dim=1).float()
+
+class Attention(nn.Module):
+    def __init__(self, width, heads):
+        super().__init__()
+        self.heads = heads
+        self.qkv = nn.Linear(width, 3*width)
+        self.proj = nn.Linear(width, width)
+    def forward(self, x):
+        B, T, D = x.shape
+        q, k, v = self.qkv(x).reshape(B, T, 3, self.heads, D//self.heads).permute(2, 0, 3, 1, 4)
+        y = F.scaled_dot_product_attention(q, k, v)
+        return self.proj(y.transpose(1, 2).reshape(B, T, D))
+
+class AdaBlock(nn.Module):
+    def __init__(self, width, heads):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(width, elementwise_affine=False, eps=1e-6)
+        self.norm2 = nn.LayerNorm(width, elementwise_affine=False, eps=1e-6)
+        self.attn = Attention(width, heads)
+        self.mlp = nn.Sequential(nn.Linear(width, 4*width), nn.GELU(approximate='tanh'), nn.Linear(4*width, width))
+        self.mod = nn.Sequential(nn.SiLU(), nn.Linear(width, 6*width))
+    def forward(self, x, c):
+        shift1, scale1, gate1, shift2, scale2, gate2 = self.mod(c)[:, None].chunk(6, dim=-1)
+        x = x + gate1*self.attn(self.norm1(x)*(1+scale1) + shift1)
+        return x + gate2*self.mlp(self.norm2(x)*(1+scale2) + shift2)
+
+class LatentDiT(nn.Module):
+    def __init__(self, width=384, depth=12, heads=6, patch=2, channels=4, size=32, classes=10):
+        super().__init__()
+        self.patch, self.channels, self.grid, self.classes = patch, channels, size//patch, classes
+        self.embed = nn.Conv2d(channels, width, patch, stride=patch)
+        self.register_buffer('pos', sincos_2d(width, self.grid)[None], persistent=False)
+        self.time = nn.Sequential(nn.Linear(256, width), nn.SiLU(), nn.Linear(width, width))
+        self.label = nn.Embedding(classes+1, width)   # el índice `classes` es la etiqueta nula de la guía
+        self.blocks = nn.ModuleList([AdaBlock(width, heads) for _ in range(depth)])
+        self.final_norm = nn.LayerNorm(width, elementwise_affine=False, eps=1e-6)
+        self.final_mod = nn.Sequential(nn.SiLU(), nn.Linear(width, 2*width))
+        self.out = nn.Linear(width, patch*patch*channels)
+        self.reset_parameters()
+    def reset_parameters(self):
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.xavier_uniform_(m.weight); nn.init.zeros_(m.bias)
+        nn.init.xavier_uniform_(self.embed.weight.view(self.embed.weight.shape[0], -1))
+        nn.init.zeros_(self.embed.bias)
+        nn.init.normal_(self.label.weight, std=0.02)
+        nn.init.normal_(self.time[0].weight, std=0.02); nn.init.normal_(self.time[2].weight, std=0.02)
+        for layer in [b.mod[-1] for b in self.blocks] + [self.final_mod[-1], self.out]:
+            nn.init.zeros_(layer.weight); nn.init.zeros_(layer.bias)   # adaLN-Zero
+    def patchify(self, z):
+        B, C, p, g = z.shape[0], self.channels, self.patch, self.grid
+        return z.reshape(B, C, g, p, g, p).permute(0, 2, 4, 3, 5, 1).reshape(B, g*g, p*p*C)
+    def unpatchify(self, tokens):
+        B, C, p, g = tokens.shape[0], self.channels, self.patch, self.grid
+        return tokens.reshape(B, g, g, p, p, C).permute(0, 5, 1, 3, 2, 4).reshape(B, C, g*p, g*p)
+    def forward(self, z, t, y):
+        x = self.embed(z).flatten(2).transpose(1, 2) + self.pos
+        c = self.time(timestep_embedding(t)) + self.label(y)
+        for block in self.blocks:
+            x = block(x, c)
+        shift, scale = self.final_mod(c)[:, None].chunk(2, dim=-1)
+        return self.unpatchify(self.out(self.final_norm(x)*(1+scale) + shift))
+
+def group(name):
+    if name.startswith('blocks.'):
+        part = name.split('.')[2]
+        return 'modulación de bloques' if part == 'mod' else 'atención y MLP'
+    return name.split('.')[0]
+
+torch.manual_seed(21)
+model = LatentDiT()
+z, t, y = torch.randn(4, 4, 32, 32), torch.rand(4), torch.tensor([3, 10, 0, 7])
+x, c = torch.randn(2, 256, 384), torch.randn(2, 384)
+print('parámetros', sum(p.numel() for p in model.parameters()))
+print('bloque idéntico al inicio:', torch.equal(model.blocks[0](x, c), x))
+print('unpatchify∘patchify = id:', torch.equal(model.unpatchify(model.patchify(z)), z))
+print('primer token = parche superior izquierdo:',
+      torch.equal(model.patchify(z)[:, 0], z[:, :, :2, :2].permute(0, 2, 3, 1).reshape(4, -1)))
+with torch.no_grad():
+    print('salida inicial nula:', float(model(z, t, y).abs().max()))
+opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=0)
+target = torch.randn_like(z)
+for step in (1, 2, 3):
+    opt.zero_grad(set_to_none=True)
+    (model(z, t, y)-target).square().mean().backward()
+    moving = sorted({group(n) for n, p in model.named_parameters() if p.grad is not None and p.grad.abs().max() > 0})
+    print('paso', step, 'gradiente no nulo en:', moving)
+    opt.step()
+del model, opt, z, t, y, x, c, target
+```
+
+La celda distingue dentro de cada bloque la modulación (que en el segundo paso solo recibe gradiente en las filas de las puertas) del resto. Fíjate en que el tiempo y la clase no reciben gradiente hasta el tercer paso: la condición entra solo a través de las modulaciones, cuyos pesos empiezan a cero.
+
+### El presupuesto de 8 GB
+
+Contar parámetros no basta para saber si el entrenamiento cabe en la GPU (repasa el <Ref to="m00.gpu-memory-budget">presupuesto de memoria</Ref>). Los 32,5 millones de parámetros ocupan 130 MB en float32; con gradientes y los dos momentos de AdamW, unos 520 MB, más otros 130 MB de la copia EMA. Lo que manda son las activaciones guardadas para el paso hacia atrás, que crecen linealmente con el lote: 12 bloques, 256 tokens, anchura 384 y una MLP de anchura 1536 por cada imagen. Medido en una RTX 4060 Laptop de 8 GB, con autocast bf16 y la atención de PyTorch, el pico asignado en un paso de entrenamiento con EMA es de 1,60 GiB con lote 16, 2,46 GiB con lote 32 y 4,19 GiB con lote 64: unos 55 MiB por imagen sobre una base fija. Con lote 128 llega a 7,78 GiB, demasiado justo para una tarjeta de 8 GB que también aloja el contexto CUDA y el escritorio. Por eso el laboratorio usa lote 64, al que se suman los 310 MB de latentes que sube a la GPU. Mide en tu máquina con `torch.cuda.max_memory_allocated()`, que el registro de entrenamiento imprime; el contexto CUDA y otras aplicaciones ocupan memoria fuera de ese contador.
+
+## Entrenamiento con flow matching
+
+El objetivo es el de p07-l07: un latente limpio $Z_1$ con su clase $y$, ruido independiente $Z_0\sim\Normal(0,I)$, un tiempo $t\sim\mathcal U[0,1]$, el punto $Z_t=(1-t)Z_0+tZ_1$ y la regresión de la velocidad $Z_1-Z_0$:
+$$
+\mathcal L(\theta)=\tfrac{1}{4096}\,\E\lVert v_\theta-(Z_1-Z_0)\rVert^2,
+$$
+con $v_\theta=v_\theta(Z_t,t,\tilde y)$.
+La pérdida es una media por coordenada, no una suma; conserva esa convención al comparar experimentos. Para poder usar la <Ref to="p07.class-conditional-diffusion">guía sin clasificador</Ref> en el muestreo, la etiqueta $\tilde y$ se sustituye por la nula con probabilidad 0,1, como en DiT; así la misma red aprende el campo condicional y el incondicional.
+
+El resto de decisiones sigue a DiT: AdamW con tasa $10^{-4}$ constante y sin decaimiento de pesos, y una media móvil exponencial (EMA) de los pesos con decaimiento 0,9999 que es la que se evalúa. Al principio el decaimiento es $\min(0{,}9999,(1+k)/(10+k))$ en el paso $k$, para que la EMA no arrastre durante miles de pasos la inicialización. Esser y colaboradores encuentran que muestrear $t$ con una distribución logit-normal, que concentra el entrenamiento en los tiempos intermedios, mejora a la uniforme; aquí usamos la uniforme de p07-l07 y queda como experimento.
+
+El laboratorio está pensado para ejecutarlo en tu GPU, en fases independientes que leen y escriben en el directorio `P07_L08_WORK` (una ruta absoluta que eliges tú, con al menos 5 GB libres). Cada fase se activa con su variable de entorno en el entorno donde se ejecutan las celdas locales: `P07_L08_PREPARE=1`, `P07_L08_RFID=1`, `P07_L08_TRAIN=1` y `P07_L08_EVAL=1`. Necesita Diffusers 0.34.0, una versión de torchvision que incluya `datasets.Imagenette` y clean-fid, como en p07-l02. La primera fase descarga Imagenette de 320 píxeles a través de torchvision, que verifica su MD5, y los pesos del VAE desde el Hub con la revisión fijada; la de rFID descarga el extractor Inception de clean-fid.
+
+```python run runtime=local title="Fase 1: precalcular latentes de Imagenette"
+def prepare_latents(work, device='cuda', batch=16):
+    from torchvision.datasets import Imagenette
+    out = work/'latents'
+    if (out/'report.json').exists():
+        print('Los latentes ya están precalculados en', out)
+        return json.loads((out/'report.json').read_text(encoding='utf-8'))
+    (out/'val_images').mkdir(parents=True, exist_ok=True)
+    vae = load_vae(device)
+    scale = float(vae.config.scaling_factor)
+    report = {'vae': VAE_REPO, 'revision': VAE_REVISION, 'scaling_factor': scale, 'posterior': 'mode',
+              'preprocess': 'center crop 256 (ADM)',
+              'versions': {n: importlib.metadata.version(n) for n in ('torch', 'torchvision', 'diffusers', 'numpy', 'Pillow')}}
+    try:
+        for split in ('train', 'val'):
+            data = Imagenette(work/'data', split=split, size='320px', download=True)
+            views, labels, flip_err = {'latents': [], 'flipped': []}, [], []
+            for start in range(0, len(data), batch):
+                items = [data[i] for i in range(start, min(start+batch, len(data)))]
+                arrays = [center_crop(im) for im, _ in items]
+                labels += [label for _, label in items]
+                if split == 'val':
+                    for i, arr in enumerate(arrays):
+                        Image.fromarray(arr).save(out/'val_images'/f'{start+i:05d}.png')
+                with torch.inference_mode():
+                    x = to_unit(arrays, device)
+                    z = vae.encode(x).latent_dist.mode()*scale
+                    views['latents'].append(z.cpu())
+                    if split == 'train':   # segunda vista: se codifica la imagen volteada
+                        zf = vae.encode(x.flip(-1)).latent_dist.mode()*scale
+                        views['flipped'].append(zf.cpu())
+                        flip_err += ((z.flip(-1)-zf).flatten(1).norm(dim=1)/zf.flatten(1).norm(dim=1)).tolist()
+                if start % (100*batch) == 0:
+                    print(split, 'codificadas', start+len(items), 'de', len(data), flush=True)
+            arrays = {k: torch.cat(v).numpy() for k, v in views.items() if v}
+            arrays['labels'] = np.array(labels, dtype=np.int64)
+            target = out/f'{split}.npz'
+            save_atomic(target, lambda f: np.savez(f, **arrays))
+            lat = arrays['latents']
+            report[split] = {'images': len(data), 'classes': len(data.classes), 'shape': list(lat.shape),
+                             'channel_mean': [round(float(v), 4) for v in lat.mean(axis=(0, 2, 3))],
+                             'channel_std': [round(float(v), 4) for v in lat.std(axis=(0, 2, 3))],
+                             'global_std': round(float(lat.std()), 4), 'sha256': sha_file(target)}
+            if flip_err:
+                report[split]['flip_relative_error'] = {'mean': round(float(np.mean(flip_err)), 4),
+                                                        'max': round(float(np.max(flip_err)), 4)}
+            print(split, json.dumps(report[split], ensure_ascii=False))
+    finally:
+        del vae
+        if str(device).startswith('cuda'): torch.cuda.empty_cache()
+    (out/'report.json').write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf-8')
+    return report
+
+if os.environ.get('P07_L08_PREPARE') == '1':
+    prepare_latents(lab_dir())
+else:
+    print('Precálculo omitido: define P07_L08_WORK y P07_L08_PREPARE=1 para ejecutarlo.')
+```
+
+El informe `latents/report.json` debe mostrar 9469 imágenes de entrenamiento y 3925 de validación en 10 clases, latentes de forma $4\times32\times32$, la desviación global de los latentes escalados y la diferencia relativa media entre volteo latente y codificación volteada.
+
+```python run runtime=local title="Fase 2: FID de reconstrucción"
+class InceptionFeatures:
+    # El extractor y el redimensionado «clean» de p07-l02.
+    def __init__(self, work, device='cuda'):
+        from cleanfid.inception_torchscript import InceptionV3W
+        from cleanfid.resize import build_resizer
+        self.device = device
+        self.model = InceptionV3W(str(work), download=True).eval().to(device)
+        self.resize = build_resizer('clean')
+        self.weights_sha256 = sha_file(work/'inception-2015-12-05.pt')
+    @torch.inference_mode()
+    def __call__(self, arrays):
+        x = np.stack([self.resize(a) for a in arrays]).transpose(0, 3, 1, 2)
+        return self.model(torch.from_numpy(x).to(self.device)).cpu().numpy().astype(np.float64)
+
+def gaussian_stats(features):
+    f = np.concatenate(features)
+    return f.mean(axis=0), np.cov(f, rowvar=False), len(f)
+
+def fid_from_stats(a, b):
+    from cleanfid.fid import frechet_distance
+    return float(frechet_distance(a[0], a[1], b[0], b[1]))
+
+def real_val_stats(work, extractor, batch=50):
+    cache = work/'fid_val_stats.npz'
+    if cache.exists():
+        with np.load(cache) as d: return d['mu'], d['sigma'], int(d['n'])
+    paths = sorted((work/'latents'/'val_images').glob('*.png'))
+    feats = [extractor([np.asarray(Image.open(p)) for p in paths[i:i+batch]]) for i in range(0, len(paths), batch)]
+    mu, sigma, n = gaussian_stats(feats)
+    save_atomic(cache, lambda f: np.savez(f, mu=mu, sigma=sigma, n=n))
+    return mu, sigma, n
+
+def reconstruction_fid(work, device='cuda', batch=8):
+    out = work/'reconstructions'
+    out.mkdir(exist_ok=True)
+    with np.load(work/'latents'/'val.npz') as d: latents = torch.from_numpy(d['latents'])
+    paths = sorted((work/'latents'/'val_images').glob('*.png'))
+    assert len(paths) == len(latents)
+    vae = load_vae(device); extractor = InceptionFeatures(work, device)
+    feats, psnr = [], []
+    try:
+        for start in range(0, len(latents), batch):
+            with torch.inference_mode():
+                rec = to_uint8(vae.decode(latents[start:start+batch].to(device)/vae.config.scaling_factor).sample)
+            real = np.stack([np.asarray(Image.open(p)) for p in paths[start:start+batch]])
+            mse = ((rec.astype(np.float64)-real)**2).mean(axis=(1, 2, 3))
+            psnr += (10*np.log10(255**2/np.maximum(mse, 1e-10))).tolist()
+            feats.append(extractor(list(rec)))
+            for i, im in enumerate(rec):
+                Image.fromarray(im).save(out/f'{start+i:05d}.png')
+        result = {'rfid': fid_from_stats(gaussian_stats(feats), real_val_stats(work, extractor)),
+                  'n': len(latents), 'psnr_mean': float(np.mean(psnr)), 'psnr_std': float(np.std(psnr)),
+                  'extractor_sha256': extractor.weights_sha256}
+    finally:
+        del vae, extractor
+        if str(device).startswith('cuda'): torch.cuda.empty_cache()
+    (work/'rfid.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+    print(json.dumps(result, ensure_ascii=False))
+    return result
+
+if os.environ.get('P07_L08_RFID') == '1':
+    reconstruction_fid(lab_dir())
+else:
+    print('rFID omitido: define P07_L08_WORK y P07_L08_RFID=1 tras el precálculo.')
+```
+
+El rFID se calcula con las 3925 imágenes de validación frente a sus reconstrucciones, y el FID de las muestras generadas usará exactamente ese mismo número y las mismas estadísticas reales. Con pocos miles de imágenes el estimador del FID tiene un sesgo positivo apreciable que depende del tamaño de muestra ([Chong y Forsyth](https://arxiv.org/abs/1911.07023)): por eso solo se comparan cifras con el mismo $n$, y ninguna de ellas es comparable con un FID-50K publicado.
+
+```python run runtime=local title="Fase 3: entrenar el DiT en latentes"
+import time, copy
+
+CONFIG = dict(width=384, depth=12, heads=6, batch=64, lr=1e-4, steps=100_000, checkpoint_every=10_000,
+              log_every=1000, ema=0.9999, label_drop=0.1, seed=88)
+
+def train_dit(work, device='cuda', **overrides):
+    cfg = {**CONFIG, **overrides}
+    with np.load(work/'latents'/'train.npz') as d:
+        latents = torch.from_numpy(np.concatenate([d['latents'], d['flipped']])).to(device)
+        labels = torch.from_numpy(np.concatenate([d['labels'], d['labels']])).to(device)
+    classes = int(labels.max())+1
+    model = LatentDiT(cfg['width'], cfg['depth'], cfg['heads'], classes=classes).to(device)
+    ema = copy.deepcopy(model).requires_grad_(False)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg['lr'], weight_decay=0)
+    gen = torch.Generator(device).manual_seed(cfg['seed'])
+    folder = work/'checkpoints'; folder.mkdir(exist_ok=True)
+    latest, step, history = folder/'latest.pt', 0, []
+    if latest.exists():   # reanudación: modelo, EMA, optimizador, generador y paso
+        state = torch.load(latest, map_location=device, weights_only=True)
+        fixed = ('width', 'depth', 'heads', 'batch', 'lr', 'ema', 'label_drop', 'seed')
+        if any(state['config'][k] != cfg[k] for k in fixed): raise ValueError('latest.pt se creó con otra configuración')
+        model.load_state_dict(state['model']); ema.load_state_dict(state['ema'])
+        opt.load_state_dict(state['opt']); gen.set_state(state['gen'].cpu())
+        step, history = state['step'], state['history']
+        del state
+        print('reanudado en el paso', step)
+    window, tick = [], time.perf_counter()
+    if str(device).startswith('cuda'): torch.cuda.reset_peak_memory_stats()
+    model.train()
+    try:
+        while step < cfg['steps']:
+            idx = torch.randint(len(latents), (cfg['batch'],), device=device, generator=gen)
+            z1, y = latents[idx], labels[idx]
+            drop = torch.rand(len(y), device=device, generator=gen) < cfg['label_drop']
+            y = torch.where(drop, torch.full_like(y, classes), y)      # etiqueta nula para la guía
+            z0 = torch.randn(z1.shape, device=device, generator=gen)
+            t = torch.rand(len(y), device=device, generator=gen)
+            zt = (1-t[:, None, None, None])*z0 + t[:, None, None, None]*z1
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=str(device).startswith('cuda')):
+                v = model(zt, t, y)
+            loss = F.mse_loss(v.float(), z1-z0)
+            opt.zero_grad(set_to_none=True); loss.backward(); opt.step()
+            step += 1
+            decay = min(cfg['ema'], (1+step)/(10+step))
+            with torch.no_grad():
+                torch._foreach_lerp_(list(ema.parameters()), list(model.parameters()), 1-decay)
+            window.append(loss.detach())
+            if step % cfg['log_every'] == 0 or step == cfg['steps']:
+                mean = float(torch.stack(window).mean()); elapsed = time.perf_counter()-tick
+                history.append([step, mean])
+                peak = torch.cuda.max_memory_allocated()/2**30 if str(device).startswith('cuda') else 0.0
+                print(f'paso {step}  pérdida {mean:.4f}  {elapsed/len(window):.3f} s/paso  pico {peak:.2f} GiB', flush=True)
+                window, tick = [], time.perf_counter()
+            if step % cfg['checkpoint_every'] == 0 or step == cfg['steps']:
+                save_atomic(folder/f'ema_{step:07d}.pt',
+                            lambda f: torch.save({'ema': ema.state_dict(), 'config': cfg, 'step': step}, f))
+                state = {'model': model.state_dict(), 'ema': ema.state_dict(), 'opt': opt.state_dict(),
+                         'gen': gen.get_state(), 'step': step, 'config': cfg, 'history': history}
+                save_atomic(latest, lambda f: torch.save(state, f))
+                del state
+    finally:
+        del model, ema, opt, latents, labels
+        if str(device).startswith('cuda'): torch.cuda.empty_cache()
+    (work/'train_history.json').write_text(json.dumps(history), encoding='utf-8')
+
+if os.environ.get('P07_L08_TRAIN') == '1':
+    train_dit(lab_dir(), **json.loads(os.environ.get('P07_L08_OVERRIDES', '{}')))
+else:
+    print('Entrenamiento omitido: define P07_L08_WORK y P07_L08_TRAIN=1 tras el precálculo.')
+```
+
+El entrenamiento completo son 100.000 pasos con lote 64, unos 6,4 millones de ejemplos, alrededor de 340 pasadas por las 18.938 vistas. Guarda la EMA cada 10.000 pasos (`ema_0010000.pt`, ...) y un `latest.pt` completo con el que se reanuda solo: si se corta, vuelve a ejecutar la celda y continúa desde el último guardado con el mismo estado del generador aleatorio. Los guardados son atómicos, así que un corte durante la escritura no deja un fichero corrupto con el nombre final. `P07_L08_OVERRIDES` acepta un JSON para cambiar la configuración, por ejemplo `{"steps": 2000, "checkpoint_every": 1000}` para una primera prueba; la reanudación se niega si cambian los parámetros que definen el experimento. El registro imprime cada 1000 pasos la pérdida media, el tiempo por paso y el pico de memoria; con el tiempo por paso de tu máquina sabrás cuánto durará el total.
+
+La pérdida de flow matching no baja a cero aunque el modelo sea perfecto: el campo óptimo es una esperanza condicional y la varianza de $Z_1-Z_0$ alrededor de ella queda como suelo. Una pérdida que sigue bajando no certifica muestras mejores; para eso está el FID.
+
+## Evaluar sobre imágenes decodificadas
+
+Tras el entrenamiento, para cada checkpoint guardado se generan 3925 latentes con las mismas clases que la validación y semillas fijas, se integran con Euler en 50 pasos de $t=0$ a $t=1$, se deshace la escala, se decodifican y se calcula el FID frente a las estadísticas de validación de la fase 2. Con guía de escala $w$, la velocidad es $v_\varnothing+w\,(v_y-v_\varnothing)$, como en p07-l06; $w=1$ es el modelo condicional sin guía.
+
+<Warning>
+**FID sobre latentes.** El FID Inception está definido sobre imágenes: calcular estadísticas con el extractor sobre tensores latentes, o comparar latentes con otra red, es otra métrica, no comparable con el rFID ni con ninguna cifra publicada. Decodifica siempre y aplica a las muestras el mismo preprocesado y extractor que a las imágenes reales.
+</Warning>
+
+```python run runtime=local title="Fase 4: muestras, curva de FID y figuras"
+@torch.no_grad()
+def sample_latents(model, labels, euler_steps, guidance, seed, device):
+    gen = torch.Generator(device).manual_seed(seed)
+    z = torch.randn((len(labels), 4, 32, 32), device=device, generator=gen)
+    null = torch.full_like(labels, model.classes)
+    for j in range(euler_steps):
+        t = torch.full((len(labels),), j/euler_steps, device=device)
+        with torch.autocast('cuda', dtype=torch.bfloat16, enabled=str(device).startswith('cuda')):
+            if guidance == 1:
+                v = model(z, t, labels)
+            else:   # guía sin clasificador de p07-l06: v_nula + w (v_y - v_nula)
+                vc, vu = model(torch.cat([z, z]), torch.cat([t, t]), torch.cat([labels, null])).chunk(2)
+                v = vu + guidance*(vc-vu)
+        z = z + v.float()/euler_steps
+    return z
+
+def evaluate_checkpoints(work, steps=None, euler_steps=50, guidance=1.0, count=None, seed=2024,
+                         batch=32, device='cuda'):
+    with np.load(work/'latents'/'val.npz') as d: val_labels = torch.from_numpy(d['labels'])
+    count = count or len(val_labels)          # mismas clases y mismo número que la referencia
+    files = sorted((work/'checkpoints').glob('ema_*.pt'))
+    if steps: files = [f for f in files if int(f.stem[4:]) in steps]
+    vae = load_vae(device); extractor = InceptionFeatures(work, device)
+    reference = real_val_stats(work, extractor)
+    results_path = work/'fid_curve.json'
+    results = json.loads(results_path.read_text(encoding='utf-8')) if results_path.exists() else []
+    model = None
+    try:
+        for file in files:
+            state = torch.load(file, map_location=device, weights_only=True)
+            cfg = state['config']
+            model = LatentDiT(cfg['width'], cfg['depth'], cfg['heads'], classes=int(val_labels.max())+1).to(device)
+            model.load_state_dict(state['ema']); model.eval()
+            out = work/'samples'/f'{file.stem}_g{guidance}'; out.mkdir(parents=True, exist_ok=True)
+            feats, stride = [], max(1, count//64)   # 64 muestras repartidas por todas las clases
+            for start in range(0, count, batch):
+                labels = val_labels[start:start+batch].to(device)
+                z = sample_latents(model, labels, euler_steps, guidance, seed+start, device)
+                images = []
+                for k in range(0, len(z), 8):
+                    with torch.inference_mode():
+                        images.append(to_uint8(vae.decode(z[k:k+8]/vae.config.scaling_factor).sample))
+                images = np.concatenate(images)
+                feats.append(extractor(list(images)))
+                for i, im in enumerate(images):
+                    if (start+i) % stride == 0: Image.fromarray(im).save(out/f'{start+i:05d}.png')
+            entry = {'step': state['step'], 'fid': fid_from_stats(gaussian_stats(feats), reference),
+                     'n': count, 'euler_steps': euler_steps, 'guidance': guidance, 'seed': seed,
+                     'extractor_sha256': extractor.weights_sha256}
+            print(json.dumps(entry), flush=True)
+            results.append(entry)
+            results_path.write_text(json.dumps(results, indent=2), encoding='utf-8')
+            del model, state; model = None
+    finally:
+        del vae, extractor, model
+        if str(device).startswith('cuda'): torch.cuda.empty_cache()
+    return results
+
+def plot_results(work):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    results = json.loads((work/'fid_curve.json').read_text(encoding='utf-8'))
+    rfid = json.loads((work/'rfid.json').read_text(encoding='utf-8'))['rfid']
+    history = json.loads((work/'train_history.json').read_text(encoding='utf-8'))
+    fig, (a, b) = plt.subplots(1, 2, figsize=(11, 4))
+    a.plot(*zip(*history)); a.set_xlabel('paso'); a.set_ylabel('pérdida media'); a.set_yscale('log')
+    for g in sorted({r['guidance'] for r in results}):
+        pts = sorted((r['step'], r['fid']) for r in results if r['guidance'] == g)
+        b.plot(*zip(*pts), marker='o', label=f'guía {g}')
+    b.axhline(rfid, ls='--', c='gray', label='rFID del VAE'); b.set_xlabel('paso'); b.set_ylabel('FID'); b.legend()
+    fig.tight_layout(); fig.savefig(work/'curvas.png', dpi=120); plt.close(fig)
+    last = max(results, key=lambda r: r['step'])
+    folder = work/'samples'/f"ema_{last['step']:07d}_g{last['guidance']}"
+    tiles = [np.asarray(Image.open(p)) for p in sorted(folder.glob('*.png'))[:64]]
+    if tiles:
+        cols = 8; rows = (len(tiles)+cols-1)//cols
+        grid = np.zeros((rows*256, cols*256, 3), np.uint8)
+        for i, im in enumerate(tiles): grid[(i//cols)*256:(i//cols+1)*256, (i % cols)*256:(i % cols+1)*256] = im
+        Image.fromarray(grid).save(work/'muestras.png')
+    print('Guardados', work/'curvas.png', 'y', work/'muestras.png')
+
+if os.environ.get('P07_L08_EVAL') == '1':
+    evaluate_checkpoints(lab_dir(), **json.loads(os.environ.get('P07_L08_EVAL_OPTIONS', '{}')))
+    plot_results(lab_dir())
+else:
+    print('Evaluación omitida: define P07_L08_WORK y P07_L08_EVAL=1 cuando haya checkpoints.')
+```
+
+Sin opciones, la fase 4 evalúa todos los checkpoints sin guía y dibuja `curvas.png` (pérdida y FID frente al paso, con el rFID como línea de referencia) y `muestras.png` (64 muestras del último checkpoint evaluado). Para añadir la curva con guía, vuelve a ejecutarla con `P07_L08_EVAL_OPTIONS` igual a `{"guidance": 1.5}`; los resultados se acumulan en `fid_curve.json`. La clave `steps` de esas opciones elige checkpoints concretos, por ejemplo `{"steps": [50000, 100000], "guidance": 1.5}`. Elige de antemano qué checkpoints vas a evaluar y con qué guía: seleccionar el mínimo de muchas evaluaciones introduce optimismo de selección.
+
+## Qué deberías obtener
+
+Este laboratorio se ha verificado de principio a fin con una ejecución corta: un conjunto de 128 imágenes de entrenamiento y 32 de validación de dos clases con la misma estructura de carpetas que Imagenette, el DiT-S/2 completo durante 30 pasos con lote 8 (interrumpido y reanudado en el paso 20), y la evaluación de dos checkpoints con 32 muestras, 4 pasos de Euler y guía 1 y 1,5. Esa ejecución comprueba que las cuatro fases encadenan ficheros, que la reanudación y los guardados funcionan, y que la celda de demostración reproduce exactamente los errores del visor; sus FID no significan nada porque el conjunto era diminuto y el modelo no estaba entrenado. Las cifras de memoria de la sección anterior se midieron aparte con la configuración real. Las referencias para el entrenamiento completo vienen de las fuentes:
+
+- **rFID y PSNR.** La ficha del VAE da rFID 4,70 y PSNR $24{,}5\pm3{,}7$ dB en COCO con 5000 imágenes. En Imagenette con 3925 imágenes el rFID será otro, por el conjunto y por el sesgo de muestra, pero el PSNR medio debería estar en ese rango. Si el rFID es alto o el PSNR muy bajo, revisa preprocesado y escala antes de entrenar.
+- **Escala.** La desviación global de los latentes escalados debería estar cerca de 1, como los 0,90 de la fotografía del visor.
+- **Curva de FID.** Debe bajar con el entrenamiento y quedar por encima del rFID. Como referencia de orden, Peebles y Xie publican para DiT-S/2 en ImageNet, con lote 256 y 400.000 pasos, un FID-50K de 68,4 sin guía; tu experimento tiene otras clases, otro tamaño de datos, otro objetivo y otro $n$, así que no es comparable cifra a cifra.
+- **Guía.** Con guía 1,5 el FID debería bajar respecto a la curva sin guía; en DiT-XL/2 la guía 1,5 pasa de 9,62 a 2,27 en FID-50K. Las muestras con guía se parecen más a su clase y son menos variadas.
+- **Muestras.** Las 64 de `muestras.png` están repartidas por la validación, que viene ordenada por clases, así que recorren las diez. Míralas junto a la curva: un FID que baja sin que las muestras mejoren a la vista, o al revés, pide revisar la evaluación.
+
+Con tan pocas imágenes por clase y cientos de pasadas, el modelo puede empezar a memorizar. La <Ref to="p07-l09">lección siguiente</Ref> te da la herramienta para comprobarlo: busca para cada muestra su vecino más cercano en el conjunto de entrenamiento.
+
+<Warning>
+**Olvidar la escala o aplicarla dos veces.** Entrenar con latentes sin multiplicar por 0,18215 equivale, por el teorema de reparametrización, a desplazar todo el calendario de tiempos hacia los niveles de poco ruido; decodificar sin dividir por el mismo factor produce imágenes saturadas. La escala se lee del VAE cargado, se guarda con los latentes y se usa en los dos sentidos.
+</Warning>
+
+<Warning>
+**Evaluar los pesos en bruto en lugar de la EMA.** Los checkpoints de evaluación guardan la EMA, que es la que DiT evalúa. Los pesos en bruto de `latest.pt` sirven para reanudar; si los evalúas, el FID será peor y no comparable con la curva.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="tokens-latentes" title="Parches del DiT" difficulty={2} question="El latente tiene forma 4 × 32 × 32. Si cada token cubre un parche espacial de 2 × 2, ¿cuántos tokens hay?" answer={256} rtol={0} atol={0} solution="Hay 16 parches en cada dimensión espacial y 16 × 16 = 256 tokens; los cuatro canales forman parte de cada parche, que tiene 2 × 2 × 4 = 16 valores." />
+
+<NumericExercise id="tiempo-efectivo" title="El tiempo que ve la red sin factor de escala" difficulty={3} question="Entrenas flow matching con Z_t = (1 − t)ε + tX, pero olvidas multiplicar los latentes por 0.18215, de modo que los datos son c = 1/0.18215 veces mayores de lo previsto. ¿A qué tiempo τ del camino previsto equivale el tiempo nominal t = 0.5? Da τ con cuatro decimales." answer={0.8459} rtol={0.0005} solution="Por el teorema de reparametrización, τ = ct/(1 + (c − 1)t). Con c = 5.48998 y t = 0.5, τ = 2.74499/3.24499 = 0.8459. Equivalentemente, logit τ = logit t + log c = 0 + 1.7029." />
+
+<CodeExercise id="adaln-zero" title="El bloque residual condicionado" difficulty={3} prompt="Implementa ada_block(x, params, attn, mlp), donde x tiene forma B×T×D y params contiene seis arrays B×D: desplazamiento, escala y puerta de atención; después los de MLP. norm normaliza cada token sin parámetros afines. Aplica las dos ramas residuales usando las funciones suministradas y las puertas correspondientes. El primer test comprueba la identidad con modulaciones nulas." starter={String.raw`import numpy as np
+
+def norm(x):
+    return (x-x.mean(axis=-1,keepdims=True))/np.sqrt(x.var(axis=-1,keepdims=True)+1e-5)
+
+def ada_block(x, params, attn, mlp):
+    # Sustituye esta identidad por las dos ramas moduladas.
+    return x
+`} solution={String.raw`import numpy as np
+
+def norm(x):
+    return (x-x.mean(axis=-1,keepdims=True))/np.sqrt(x.var(axis=-1,keepdims=True)+1e-5)
+
+def ada_block(x, params, attn, mlp):
+    shift1,scale1,gate1,shift2,scale2,gate2=params
+    y=norm(x)*(1+scale1[:,None,:])+shift1[:,None,:]
+    x=x+gate1[:,None,:]*attn(y)
+    y=norm(x)*(1+scale2[:,None,:])+shift2[:,None,:]
+    return x+gate2[:,None,:]*mlp(y)
+`} tests={String.raw`def test_identity():
+    x=np.arange(24,dtype=float).reshape(2,3,4)
+    zero=[np.zeros((2,4)) for _ in range(6)]
+    assert np.array_equal(ada_block(x,zero,lambda y:y*7,lambda y:y+4),x)
+
+def test_condition_and_both_branches():
+    x=np.array([[[1.,3.]]])
+    params=[np.array([[1.,-1.]]),np.array([[.5,.5]]),np.array([[2.,2.]]),
+            np.array([[2.,0.]]),np.array([[0.,1.]]),np.array([[3.,3.]])]
+    a=norm(x)*1.5+params[0][:,None,:]
+    mid=x+2*a
+    b=norm(mid)*(1+params[4][:,None,:])+params[3][:,None,:]
+    expected=mid+3*(b+1)
+    assert np.allclose(ada_block(x,params,lambda y:y,lambda y:y+1),expected)
+`} />
+
+<Quiz id="escala-ruido" question="Se duplican los latentes limpios y se mantiene el mismo ruido aditivo. ¿Qué pasa con la relación entre varianzas señal y ruido?" options={["Se multiplica por cuatro.","Se multiplica por dos.","No cambia porque se divide la salida antes de decodificar."]} answer={0} optionNotes={["La varianza de una variable multiplicada por dos se multiplica por cuatro; en el camino lineal equivale a desplazar el logit del tiempo en log 2.","La amplitud se duplica, pero la varianza escala con su cuadrado.","La división final no cambia la distribución de entradas que recibió el modelo durante el entrenamiento."]} explanation="Mantén juntos el factor de escala y el calendario de ruido: cambiar uno sin el otro reparametriza el tiempo." />
+
+<Quiz id="volteo-latente" question="Quieres aumentar los datos con volteos horizontales sin recodificar en cada época. ¿Qué haces?" options={["Precalculo, para cada imagen, el latente de la imagen original y el de la imagen volteada, y muestreo de los dos.","Volteo el tensor latente durante el entrenamiento: el codificador es convolucional y conmuta con el volteo.","Entreno sin aumento y volteo las imágenes decodificadas al evaluar."]} answer={0} optionNotes={["Correcto. Cada vista es un latente que el codificador produce de verdad, y el coste de codificar se paga una sola vez por vista.","Una red convolucional solo conmuta con el volteo si sus núcleos son simétricos. En la fotografía del visor la diferencia relativa entre ambos latentes es del 82 % y el PSNR del decodificado cae de 24,6 a 16,5 dB.","Voltear al evaluar no cambia la distribución que aprende el modelo: el aumento de datos actúa en el entrenamiento, no en la evaluación."]} explanation="Un aumento en el espacio latente solo es válido si conmuta con el codificador; si no, hay que precalcular las vistas." />
+
+<Quiz id="rfid-alto" question="La reconstrucción de un conjunto separado tiene un FID alto bajo un protocolo fijado. ¿Qué conclusión está justificada?" options={["Hay que investigar el autoencoder y la evaluación antes de entrenar: un generador fiel a los latentes del codificador hereda ese FID.","Ninguna distribución de latentes puede lograr un FID menor.","El DiT ya ha aprendido a generar imágenes diversas."]} answer={0} optionNotes={["Por la desigualdad triangular de W2, si las muestras se parecen a las reconstrucciones su FID no puede quedar muy por debajo del rFID.","Es falso en general: el contraejemplo de una dimensión baja del rFID con un generador que se aleja de las reconstrucciones.","La evaluación del autoencoder no entrena ni evalúa el DiT."]} explanation="El rFID es el FID del generador perfecto para el objetivo de entrenamiento, no una cota para cualquier generador." />
+
+<ProofExercise id="despertar-adaln" title="Qué se mueve en el segundo paso" difficulty={4} statement="En un DiT con adaLN-Zero (modulaciones de todos los bloques y de la capa final a cero, proyección de salida W = 0) entrenado con AdamW sin decaimiento, tras el primer paso solo ha cambiado la proyección de salida. Entonces, en el segundo paso, los desplazamientos, escalas, atención y MLP de los bloques tienen gradiente nulo, mientras las puertas de los bloques reciben gradiente." setup="Tras el primer paso, W ≠ 0 y todas las modulaciones siguen siendo nulas, así que cada bloque sigue siendo la identidad y las puertas valen cero." steps={[
+  { prompt: "¿Llega gradiente a la salida del último bloque?", options: [String.raw`Sí: $\partial L/\partial\vb h=\mat W^\top\vb\delta\neq\vb 0$ y la normalización final modulada transmite ese gradiente a la secuencia $\mat X_N$.`, String.raw`No: la modulación final es nula y corta el gradiente.`, String.raw`No: la normalización sin parámetros tiene derivada nula.`], answer: 0, optionNotes: [String.raw`Correcto. Con modulación nula la capa final es $\mat W\operatorname{LN}(\mat X_N)$ y el jacobiano de LN no es nulo.`, String.raw`Una modulación nula da $\operatorname{LN}(\mat X)\odot 1+0$: no anula nada, solo deja la normalización tal cual.`, String.raw`El jacobiano de LN proyecta fuera de la dirección constante y reescala, pero no es nulo.`] },
+  { prompt: String.raw`¿Qué derivada recibe la puerta $\vb\alpha_1$ de un bloque?`, options: [String.raw`$\partial L/\partial\vb\alpha_1=\sum_{\text{tokens}}\operatorname{Attn}(\cdot)\odot\partial L/\partial\mat X'$, en general no nula: la rama calcula una salida aunque su puerta valga cero.`, String.raw`Cero, porque la puerta vale cero.`, String.raw`Cero, porque el bloque es la identidad.`], answer: 0, optionNotes: [String.raw`Correcto. La derivada de un producto respecto a un factor es el otro factor, y $\operatorname{Attn}$ de una entrada no nula no es nulo; como el bloque es la identidad, $\partial L/\partial\mat X'=\partial L/\partial\mat X_N$ llega intacto por la conexión residual.`, String.raw`Que un factor valga cero anula la derivada respecto al otro factor, no respecto a sí mismo.`, String.raw`Ser la identidad en el valor no implica derivada nula respecto a los parámetros que la producen.`] },
+  { prompt: String.raw`¿Y la escala $\vb\gamma_1$ y los pesos de la atención?`, options: [String.raw`Nulas: ambas afectan a la salida solo a través de $\vb\alpha_1\odot\operatorname{Attn}(\cdot)$, y con $\vb\alpha_1=\vb 0$ la regla de la cadena da cero.`, String.raw`No nulas, porque la atención recibe una entrada no nula.`, String.raw`Nulas solo si además $\vb\beta_1=\vb 0$.`], answer: 0, optionNotes: [String.raw`Correcto. $\partial L/\partial\theta=(\partial\operatorname{Attn}/\partial\theta)^\top(\vb\alpha_1\odot\partial L/\partial\mat X')=0$ para todo $\theta$ dentro de la rama.`, String.raw`La entrada no nula hace que la rama tenga valor, pero su contribución a la salida está multiplicada por la puerta nula.`, String.raw`El valor de $\vb\beta_1$ no interviene: lo que anula la derivada es la puerta.`] }
+]} conclusion="En el segundo paso solo se mueven, además de la salida, la modulación final, las puertas y lo que conecta con ellas por las residuales, como la proyección de parches. Cada bloque se activa a través de su puerta antes de que su atención y su MLP empiecen a aprender; la celda del modelo lo comprueba imprimiendo los grupos con gradiente en los tres primeros pasos." />
+
+<KeyIdea>La difusión latente reparte el trabajo: un autoencoder congelado quita el detalle imperceptible y el DiT aprende la distribución de sus latentes escalados. La escala del latente es parte del calendario de ruido, los aumentos deben precalcularse codificando cada vista, adaLN-Zero hace que cada bloque empiece como identidad y despierte por su puerta, y toda evaluación se hace sobre imágenes decodificadas, con el rFID como referencia de la calidad a la que apunta el entrenamiento.</KeyIdea>

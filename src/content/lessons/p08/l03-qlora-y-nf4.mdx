@@ -1,0 +1,741 @@
+---
+lesson: p08-l03
+status: completa
+---
+
+import NF4Explorer from '@/widgets/p08/l03/NF4Explorer';
+
+## Cuatro bits no son cuatro veces menos memoria total
+
+Qwen2.5-3B-Instruct tiene, según su `config.json`, 36 bloques con anchura 2048, proyecciones MLP de 11008 y un vocabulario de 151936 entradas con la matriz de embeddings compartida con la salida: unos $3{,}086\cdot 10^9$ parámetros. Solo guardarlos en bf16 cuesta $6{,}17$ GB. Una RTX 4060 de portátil tiene $8{,}59$ GB, de los que el controlador, el contexto CUDA y el escritorio ya ocupan una parte (en la ejecución que citaremos había $7{,}45$ GB libres al empezar). Con el <Ref to="p08.finetuning-memory-plan">plan de memoria</Ref> de p08-l01 la cuenta no cierra: a los pesos hay que sumar adaptadores, sus gradientes, los momentos de AdamW, activaciones y memoria temporal. El ajuste completo, con 16 bytes por parámetro entre pesos, gradientes y estados, pediría unos 49 GB.
+
+En <Ref to="p08.lora-from-scratch">LoRA</Ref> (p08-l02) ya separamos lo que se entrena de lo que no. La base congelada se lee en cada pase hacia delante y en cada pase hacia atrás, pero nunca se actualiza; los adaptadores son pequeños, pero se actualizan en cada paso. Esa asimetría dicta dónde cuantizar:
+
+- **La base tolera almacenarse con poca precisión.** Solo hace falta reconstruirla a bf16 en el momento de multiplicar. Si el error de reconstrucción es pequeño, el modelo que se entrena es una ligera perturbación del original, y los adaptadores aprenden sobre esa perturbación.
+- **Los adaptadores no.** Para Qwen2.5-3B con rango 16 en las siete proyecciones lineales de cada bloque son $29{,}9\cdot 10^6$ parámetros, menos del 1 % del modelo: cuantizarlos ahorraría poco. Y una actualización de AdamW tiene un tamaño del orden de la tasa de aprendizaje, $2\cdot 10^{-4}$, mucho menor que la distancia entre dos niveles de una rejilla de 16 valores: redondeada a cuatro bits, casi siempre volvería al mismo código y el entrenamiento no avanzaría. Lo mediremos al hablar de fusión.
+
+[QLoRA](https://arxiv.org/abs/2305.14314) (Dettmers, Pagnoni, Holtzman y Zettlemoyer, 2023) es esa receta llevada al extremo: base en cuatro bits con un tipo de dato diseñado para pesos de redes (NF4), cuantización de las propias constantes de escala (doble cuantización), adaptadores LoRA en todas las capas lineales y optimizadores paginados para absorber picos de memoria. Su resultado central es que, en los benchmarks académicos que usa (GLUE con RoBERTa-large, Super-NaturalInstructions con T5 y MMLU con LLaMA de 7B a 65B), el ajuste QLoRA con NF4 y doble cuantización igualó al ajuste LoRA en 16 bits y al ajuste completo en 16 bits, y permitió ajustar un modelo de 65B en una sola GPU de 48 GB. Esta lección construye cada pieza desde cero, la contrasta con [bitsandbytes](https://huggingface.co/docs/bitsandbytes) y termina con un laboratorio que ajusta el 3B en tu tarjeta.
+
+Antes de ninguna definición, mira el problema que resuelve NF4. El histograma muestra los pesos de una proyección real de Qwen2.5-0.5B divididos por el máximo absoluto de su bloque, con los 16 niveles de NF4 y los de una rejilla uniforme superpuestos.
+
+<Figure title="Dónde pone NF4 sus niveles" interactive caption="Pesos de model.layers.0.self_attn.q_proj de Qwen2.5-0.5B-Instruct (896 × 896), normalizados por el máximo absoluto de su bloque. Las líneas son los 16 niveles de NF4 (continuas) y de una rejilla uniforme en [−1, 1] (discontinuas). Los dos errores son medidas sobre la misma matriz en sus unidades originales; la entropía cuenta cuántos de los 4 bits por código se usan de verdad. Las barras de los extremos contienen el máximo de cada bloque, que vale ±1 exactamente.">
+  <NF4Explorer client:visible />
+</Figure>
+
+Con bloques de 64, NF4 deja el error cuadrático medio en $4{,}17\cdot 10^{-5}$ y la rejilla uniforme en $5{,}96\cdot 10^{-5}$: un 43 % más. La razón aparece en la figura. La masa de los pesos se concentra en el centro, donde NF4 tiene sus niveles apretados, mientras que la rejilla uniforme gasta seis de sus dieciséis niveles en $|x| \gt 0{,}7$, donde apenas hay pesos y NF4 pone solo tres. Al agrandar el bloque, el máximo de cada bloque crece, los pesos normalizados se encogen hacia el cero y la diferencia aumenta hasta duplicarse con $B=1024$.
+
+## Cuantiles, ceros y bloques
+
+La idea de NF4 es repartir los niveles de forma que cada uno se use con la misma frecuencia. Si los pesos normalizados siguen una distribución con función de distribución $F$, los puntos que la dividen en trozos de igual probabilidad son sus cuantiles, $F^{-1}(j/K)$ (la <Ref to="m04.quantile-function">función cuantil</Ref>). Para una variable continua esto produce códigos equiprobables, y no hay forma de sacar más información de $\log_2 K$ bits.
+
+<Definition title="Cuantizador por cuantiles">
+Sea $X$ una variable aleatoria real con función de distribución $F$ continua y sea $F^{-1}(p) = \inf\{x : F(x) \ge p\}$ su función cuantil. Para $K \ge 2$ niveles se definen los umbrales $t_0 = -\infty$, $t_K = +\infty$ y $t_j = F^{-1}(j/K)$ para $1 \le j \le K-1$. El cuantizador por cuantiles asigna a $x$ el código $c(x) = j$ si $t_j \le x \lt t_{j+1}$ y lo reconstruye con un representante $q_j \in [t_j, t_{j+1}]$.
+</Definition>
+
+<Theorem title="Los códigos por cuantiles son equiprobables">
+Con las hipótesis de la definición, $\Pr(c(X) = j) = 1/K$ para todo $j$, y la entropía del código es $H(c(X)) = \log_2 K$, el máximo posible para un alfabeto de $K$ símbolos.
+</Theorem>
+
+<Proof>
+Como $F$ es continua, para cada $p \in (0,1)$ el conjunto $\{x : F(x) \ge p\}$ es cerrado y no vacío, así que su ínfimo $t = F^{-1}(p)$ cumple $F(t) \ge p$; y para todo $x \lt t$ se tiene $F(x) \lt p$, de modo que por continuidad $F(t) = \lim_{x \to t^-} F(x) \le p$. Luego $F(F^{-1}(p)) = p$. La continuidad también da $\Pr(X = t_j) = 0$, así que
+$$
+\Pr(c(X) = j) = \Pr(t_j \le X \lt t_{j+1}) = F(t_{j+1}) - F(t_j) = \frac{j+1}{K} - \frac{j}{K} = \frac{1}{K},
+$$
+con los convenios $F(t_0) = 0$ y $F(t_K) = 1$ en los extremos. Para la entropía, la desigualdad de Gibbs con la distribución uniforme $u_j = 1/K$ da, para cualquier distribución $p$ sobre $K$ símbolos, $\sum_j p_j \log_2(p_j/u_j) \ge 0$, es decir, $H(p) \le \log_2 K$, con igualdad si y solo si $p = u$.
+</Proof>
+
+Dos matices importan. El primero: máxima entropía no es mínimo error cuadrático. El cuantizador de Lloyd y Max, que minimiza el error cuadrático esperado, pone cada umbral en el punto medio de dos representantes y cada representante en el centroide de su intervalo; sus niveles no son cuantiles. El segundo: el teorema habla de la distribución de los pesos *normalizados*, y esa distribución depende del tamaño de bloque, porque el divisor es el máximo de $B$ valores.
+
+La <Concept id="p08.nf4-quantization">cuantización NF4 por bloques</Concept> (NormalFloat de 4 bits) concreta todo esto para pesos aproximadamente normales:
+
+<Definition title="Cuantización NF4 por bloques">
+Sean $w \in \R^n$ los pesos de una matriz aplanada y $B$ el tamaño de bloque. Se rellena con ceros hasta un múltiplo de $B$ y se parte en bloques $b = 1, \dots, \lceil n/B \rceil$. Para cada bloque se guarda su escala absmax $a_b = \max_{i \in b} |w_i|$ y, para cada peso,
+$$
+c_i = \arg\min_{0 \le j \le 15} \left| \frac{w_i}{a_b} - \ell_j \right| \quad (\text{empates al índice menor}),
+\qquad \hat w_i = a_b\, \ell_{c_i},
+$$
+donde $\ell_0 \lt \dots \lt \ell_{15}$ es la tabla NF4. Si $a_b = 0$ se reconstruye $\hat w_i = 0$ con cualquier código. Se almacenan $n$ códigos de 4 bits y $\lceil n/B \rceil$ escalas.
+</Definition>
+
+La tabla se construye con cuantiles de la <Ref to="m04.normal-distribution">normal estándar</Ref> $\Phi$, con tres decisiones de diseño:
+
+1. **Truncar las colas.** $\Phi^{-1}(1) = +\infty$, así que el nivel extremo se toma en la probabilidad $\delta = 0{,}9677083$ y todo se divide por $\Phi^{-1}(\delta) \approx 1{,}8481$ para que el extremo valga exactamente 1. El valor de $\delta$ coincide con la media de $1 - \tfrac{1}{30}$ y $1 - \tfrac{1}{32}$, las posiciones del último cuantil en rejillas de 15 y 16 puntos.
+2. **Incluir el cero exacto.** Una tabla simétrica con un número par de niveles no contiene el 0. NF4 lo exige: el relleno de los bloques incompletos y los pesos exactamente nulos deben reconstruirse sin error.
+3. **Aceptar la asimetría.** Con el 0 reservado quedan 15 códigos, que no se reparten por igual. El artículo toma $2^{k-1} = 8$ cuantiles para la parte positiva y $2^{k-1} - 1 = 7$ para la negativa.
+
+En fórmulas, con $\Delta_m = (\delta - \tfrac12)/m$:
+$$
+\ell^{+}_i = \frac{\Phi^{-1}(\delta - i\,\Delta_8)}{\Phi^{-1}(\delta)}\ (i = 0, \dots, 7), \qquad
+\ell^{-}_i = -\frac{\Phi^{-1}(\delta - i\,\Delta_7)}{\Phi^{-1}(\delta)}\ (i = 0, \dots, 6),
+$$
+más el 0. Son ocho valores positivos en $(0, 1]$ y siete negativos en $[-1, 0)$. Fíjate en que los niveles están equiespaciados *en probabilidad*, de modo que los intervalos entre umbrales tienen aproximadamente la misma masa bajo una normal: la tabla es una aproximación práctica del cuantizador por cuantiles del teorema, con el 0 y los extremos $\pm 1$ forzados.
+
+¿Bajo qué normal? Dividir por $\Phi^{-1}(\delta)$ equivale a suponer que los pesos normalizados tienen desviación típica $1/1{,}848 \approx 0{,}54$, es decir, que el máximo del bloque está a unas $1{,}85\sigma$. Pero el máximo de $B$ normales independientes está más lejos: $\mathbb{E}\max_{i \le B} |Z_i| = \int_0^\infty \big(1 - (2\Phi(x) - 1)^B\big)\,dx$ vale $2{,}35$ para $B = 32$, $2{,}60$ para $B = 64$ y $3{,}44$ para $B = 1024$. Con bloques de 64 los pesos normalizados son más estrechos de lo que la tabla supone, los códigos centrales se usan más que los exteriores y la entropía queda por debajo de 4 bits. Lo verás en la figura: $3{,}81$ bits con $B = 64$ y $3{,}28$ con $B = 1024$.
+
+El error se descompone por bloques. Con $x_i = w_i / a_b$,
+$$
+\frac{1}{n} \sum_{i=1}^n (w_i - \hat w_i)^2 = \frac{1}{n} \sum_b a_b^2 \sum_{i \in b} \big(x_i - \ell_{c_i}\big)^2 .
+$$
+El error normalizado de cada bloque se paga multiplicado por el cuadrado de su escala. Bloques mayores tienen escalas mayores (el máximo de más valores) y concentran más los $x_i$ cerca de 0, donde una rejilla con pocos niveles centrales falla. Por eso el error crece con $B$ para los dos esquemas, y más deprisa para la rejilla uniforme. A cambio, bloques menores necesitan más escalas: la sección siguiente pone precio a cada una.
+
+Hay un detalle que da la definición gratis: el peso de mayor valor absoluto de cada bloque se normaliza a $\pm 1$, que está en la tabla, y se reconstruye sin error. Con $B = 64$ y la matriz de la figura son $802816/64 = 12544$ pesos exactos.
+
+La rejilla uniforme de la figura es la de 16 niveles equiespaciados entre $-1$ y $1$, sin cero exacto. Es la versión simétrica más simple de la <Ref to="m21.uniform-affine-quantization">cuantización afín uniforme</Ref>; un int4 con cero exacto o con escala ajustada por mínimos cuadrados se comportaría de otra forma, así que la comparación mide una elección concreta, no «int4» en abstracto. Y un error de reconstrucción menor en una matriz no garantiza por sí solo una pérdida menor del modelo: eso se comprueba en el laboratorio.
+
+## La tabla de bitsandbytes
+
+La implementación de [bitsandbytes](https://github.com/bitsandbytes-foundation/bitsandbytes/blob/main/bitsandbytes/functional.py) (función `create_normal_map`) publica la tabla NF4 que usan sus kernels, redondeada a float32. La celda siguiente la copia literalmente, reconstruye la tabla a partir de los cuantiles con las fórmulas de arriba y mide la diferencia. Las probabilidades se generan con `torch.linspace` en float32, como hace la biblioteca.
+
+```python run runtime=local title="Cuantiles y tabla NF4"
+import numpy as np
+import torch
+from scipy.stats import norm
+
+NF4=np.array([-1.,-.6961928009986877,-.5250730514526367,-.39491748809814453,
+              -.28444138169288635,-.18477343022823334,-.09105003625154495,0.,
+              .07958029955625534,.16093020141124725,.24611230194568634,
+              .33791524171829224,.44070982933044434,.5626170039176941,
+              .7229568362236023,1.],dtype=np.float32)
+p=np.float32(.9677083)
+positive=norm.ppf(torch.linspace(float(p),.5,9)[:-1].numpy())
+negative=-norm.ppf(torch.linspace(float(p),.5,8)[:-1].numpy())
+constructed=np.sort(np.concatenate([negative,[0.],positive]))
+constructed=constructed/constructed.max()
+print('niveles NF4:',NF4.tolist())
+print('Φ⁻¹(δ):',float(norm.ppf(float(p))),'media de 1-1/30 y 1-1/32:',(2-1/30-1/32)/2)
+print('diferencia máxima de cuantiles y tabla:',float(np.max(np.abs(constructed-NF4))))
+print('negativos, cero, positivos:',int((NF4<0).sum()),int((NF4==0).sum()),int((NF4>0).sum()))
+```
+
+La diferencia máxima es del orden de $10^{-8}$, por debajo del redondeo a float32: la tabla es exactamente la construcción por cuantiles descrita.
+
+La celda siguiente comprueba los dos matices del teorema con bloques gaussianos de 64. Calcula el máximo esperado $\mathbb{E}\max|Z_i|$, ajusta por el algoritmo de Lloyd una tabla de 16 niveles que minimiza el error cuadrático en unidades originales (con $\pm 1$ fijos, como NF4) y compara error y entropía de las tres tablas.
+
+```python run runtime=local title="NF4 frente a la rejilla uniforme y a Lloyd-Max"
+from scipy import integrate
+for B in (32,64,1024):
+    expected=integrate.quad(lambda x: 1-(2*norm.cdf(x)-1)**B,0,np.inf)[0]
+    print(f'B={B:>4}: E max|Z| = {expected:.3f}')
+rng=np.random.default_rng(0)
+blocks=rng.standard_normal((20000,64)).astype(np.float32)
+a=np.abs(blocks).max(axis=1)
+x=(blocks/a[:,None]).reshape(-1).astype(np.float64)
+weight=np.repeat(a.astype(np.float64)**2,64)
+lloyd=NF4.astype(np.float64).copy()
+for _ in range(100):
+    code=np.searchsorted((lloyd[:-1]+lloyd[1:])/2,x)
+    for k in range(1,15):
+        mask=code==k
+        lloyd[k]=np.sum(weight[mask]*x[mask])/np.sum(weight[mask])
+def report(levels):
+    code=np.searchsorted((levels[:-1]+levels[1:])/2,x)
+    mse=np.mean(weight*(x-levels[code])**2)
+    p=np.bincount(code,minlength=16)/code.size; p=p[p>0]
+    return mse,-(p*np.log2(p)).sum()
+print('desviación típica de los pesos normalizados:',round(float(x.std()),3),'(NF4 supone 0.541)')
+for name,levels in (('NF4',NF4.astype(np.float64)),('uniforme',np.linspace(-1,1,16)),('Lloyd-Max',lloyd)):
+    mse,h=report(levels)
+    print(f'{name:>9}: ECM por unidad de varianza {mse:.5f}, entropía {h:.3f} bits')
+print('Lloyd-Max contiene el cero:',bool(np.any(lloyd==0)),'niveles centrales:',np.round(lloyd[6:10],3).tolist())
+```
+
+NF4 queda cerca del óptimo cuadrático, con un error un 7 % mayor que el de la tabla de Lloyd, y muy por delante de la rejilla uniforme. La tabla de Lloyd no tiene cero exacto: es la propiedad que NF4 compra a cambio de ese pequeño exceso de error.
+
+## Cuantizar y reconstruir
+
+El código usa las fronteras medias entre niveles consecutivos y asigna un empate al nivel inferior. Rechaza valores no finitos, conserva la forma y rellena únicamente el último bloque para calcular su escala; el relleno no se devuelve como peso.
+
+```python run runtime=local title="NF4 por bloques desde cero"
+def quantize_blocks(weights,block=64,levels=NF4):
+    w=np.asarray(weights,dtype=np.float32)
+    if not isinstance(block,int) or block<=0 or w.size==0 or not np.isfinite(w).all():
+        raise ValueError('Pesos finitos no vacíos y bloque positivo requeridos')
+    flat=w.reshape(-1); count=flat.size
+    padding=(-count)%block
+    blocks=np.pad(flat,(0,padding)).reshape(-1,block)
+    scale=np.max(np.abs(blocks),axis=1).astype(np.float32)
+    normalized=np.divide(blocks,scale[:,None],out=np.zeros_like(blocks),where=scale[:,None]!=0)
+    boundaries=((levels[:-1]+levels[1:])/np.float32(2)).astype(np.float32)
+    code=np.searchsorted(boundaries,normalized,side='left').astype(np.uint8)
+    return code.reshape(-1)[:count],scale,w.shape
+
+def dequantize_blocks(code,scale,shape,block=64,levels=NF4):
+    code=np.asarray(code,dtype=np.uint8)
+    if code.size!=int(np.prod(shape)) or len(scale)!=(code.size+block-1)//block or np.any(code>=len(levels)):
+        raise ValueError('Códigos o escalas incompatibles')
+    reconstructed=levels[code]*np.repeat(np.asarray(scale,dtype=np.float32),block)[:code.size]
+    return reconstructed.reshape(shape)
+
+example=np.array([0.,-.2,.1,.8,-1.],dtype=np.float32)
+q,s,shape=quantize_blocks(example,block=4)
+print('control:',q.tolist(),'escalas',s.tolist(),'reconstrucción',dequantize_blocks(q,s,shape,4).tolist())
+```
+
+En el control, el primer bloque tiene escala $0{,}8$: el $0$ va al código 7, el $0{,}8$ al 15 (exacto) y $-0{,}2/0{,}8 = -0{,}25$ cae entre $-0{,}2844$ y $-0{,}1848$, más cerca del primero. El último bloque contiene solo $-1$ y tres ceros de relleno.
+
+## Las escalas también ocupan espacio
+
+Con bloques completos de 64 pesos, una escala float32 añade $32/64 = 0{,}5$ bits por peso a los cuatro bits del índice: un 12,5 % más que el ideal. La doble cuantización trata las escalas como otro tensor que cuantizar. Si cada escala se guarda con 8 bits y se comparte una escala secundaria float32 por cada 256 escalas primarias, el coste es
+$$
+4+\frac{8}{64}+\frac{32}{64\cdot256}=4{,}126953125\ \text{bits por peso}.
+$$
+El ahorro respecto a $4{,}5$ es $0{,}373046875$ bits por peso, la cifra que dan [Dettmers y colaboradores](https://arxiv.org/abs/2305.14314): unos 3 GB en un modelo de 65B. El cálculo ignora la tabla, el desplazamiento global, los bloques parciales y las capas que no se cuantizan (embeddings y normalizaciones), que en un modelo pequeño pesan mucho, como veremos en el presupuesto del 3B.
+
+La implementación siguiente hace una segunda cuantización didáctica: centra las escalas restando su media (todas son positivas, así que sin centrar se desperdiciaría el signo), usa enteros simétricos de 8 bits y una escala secundaria por grupo. bitsandbytes también centra las escalas, pero codifica con su mapa dinámico de 8 bits en bloques de 256; nuestro esquema sirve para entender la composición, no para reproducir sus bytes. Al medir, hay que distinguir el error de los índices NF4 del error adicional por reconstruir las escalas.
+
+```python run runtime=local title="Segunda cuantización de escalas"
+def quantize_scales(scales,group=256):
+    x=np.asarray(scales,dtype=np.float32).reshape(-1)
+    if not len(x) or group<=0 or not np.isfinite(x).all(): raise ValueError('Escalas inválidas')
+    offset=np.float32(x.mean())
+    padding=(-len(x))%group
+    centered=np.pad(x-offset,(0,padding)).reshape(-1,group)
+    maxima=np.max(np.abs(centered),axis=1).astype(np.float32)
+    ratio=np.divide(centered,maxima[:,None],out=np.zeros_like(centered),where=maxima[:,None]!=0)
+    codes=np.rint(ratio*127).clip(-127,127).astype(np.int8).reshape(-1)[:len(x)]
+    return codes,maxima,offset
+
+def dequantize_scales(codes,maxima,offset,group=256):
+    codes=np.asarray(codes,dtype=np.int8)
+    if len(maxima)!=(len(codes)+group-1)//group: raise ValueError('Grupos incompatibles')
+    return np.float32(offset)+codes.astype(np.float32)*np.repeat(maxima,group)[:len(codes)]/127
+
+test_scales=np.array([.1,.2,.3,.4],dtype=np.float32)
+sq,ss,off=quantize_scales(test_scales,group=2)
+print('escalas originales:',test_scales.tolist(),'reconstruidas:',dequantize_scales(sq,ss,off,2).tolist())
+print('bits ideales: simple',4+32/64,'doble',4+8/64+32/(64*256),
+      'ahorro',32/64-(8/64+32/(64*256)))
+```
+
+## Una matriz real y el contraste con bitsandbytes
+
+El experimento siguiente toma `model.layers.0.self_attn.q_proj.weight` del Qwen2.5-0.5B-Instruct fijado en p08-l01, lo lee con `safetensors` en CPU y lo convierte a float32. Para cada tamaño de bloque calcula el histograma normalizado, el error cuadrático medio de NF4 y de la rejilla uniforme y la entropía de los códigos: son exactamente los datos del interactivo. La salida identifica la revisión y las huellas SHA-256 del archivo y de la matriz, para que puedas comprobar que analizas los mismos pesos.
+
+Para ejecutarlo, define `P08_L03_WEIGHTS=1` antes de iniciar el laboratorio. Si además defines `P08_L03_DIR` como una ruta absoluta, todas las celdas de esta lección guardan ahí sus resultados en JSON (`weights.json` tiene el formato del interactivo). Ningún archivo existente se sobrescribe: para repetir un experimento, usa un directorio nuevo. Necesitas el snapshot de p08-l01 en la caché de Hugging Face o acceso a la red.
+
+```python run runtime=local title="Matriz real y cuantización por tamaños de bloque"
+import os,hashlib,json
+from pathlib import Path
+
+def lab_dir():
+    value=os.environ.get('P08_L03_DIR')
+    if not value: return None
+    path=Path(value)
+    if not path.is_absolute(): raise ValueError('P08_L03_DIR debe ser una ruta absoluta')
+    path.mkdir(parents=True,exist_ok=True)
+    return path
+
+def code_entropy(codes):
+    p=np.bincount(codes,minlength=16)/codes.size
+    p=p[p>0]
+    return float(-(p*np.log2(p)).sum())
+
+weight_result=None
+if os.environ.get('P08_L03_WEIGHTS')!='1':
+    print('Para analizar la matriz real, define P08_L03_WEIGHTS=1 (y, si quieres guardar, P08_L03_DIR) antes de iniciar el laboratorio.')
+else:
+    from huggingface_hub import snapshot_download
+    from safetensors import safe_open
+    revision='7ae557604adf67be50417f59c2c2f167def9a775'
+    model_path=snapshot_download('Qwen/Qwen2.5-0.5B-Instruct',revision=revision,
+                                 allow_patterns=['*.json','*.safetensors','*.txt','*.tiktoken'])
+    weights_file=next(Path(model_path).glob('*.safetensors'))
+    with weights_file.open('rb') as f: weight_sha=hashlib.file_digest(f,'sha256').hexdigest()
+    key='model.layers.0.self_attn.q_proj.weight'
+    with safe_open(weights_file,framework='pt',device='cpu') as f:
+        weight_matrix=f.get_tensor(key).float().numpy()
+    weight_hash=hashlib.sha256(weight_matrix.tobytes()).hexdigest()
+    centered=(weight_matrix-weight_matrix.mean()).astype(np.float64)
+    kurtosis=float(np.mean(centered**4)/np.mean(centered**2)**2)
+    uniform=np.linspace(-1,1,16,dtype=np.float32)
+    edges=np.linspace(-1,1,49)
+    rows=[]
+    for block in (32,64,128,256,512,1024):
+        flat=weight_matrix.reshape(-1)
+        padded=np.pad(flat,(0,(-flat.size)%block)).reshape(-1,block)
+        scales=np.max(np.abs(padded),axis=1)
+        normalized=np.divide(padded,scales[:,None],out=np.zeros_like(padded),where=scales[:,None]!=0).reshape(-1)[:flat.size]
+        hist,_=np.histogram(normalized,bins=edges)
+        qn,sn,shape=quantize_blocks(weight_matrix,block,NF4)
+        qu,su,_=quantize_blocks(weight_matrix,block,uniform)
+        dn=dequantize_blocks(qn,sn,shape,block,NF4)
+        du=dequantize_blocks(qu,su,shape,block,uniform)
+        mse_n=float(np.mean((weight_matrix-dn).astype(np.float64)**2))
+        mse_u=float(np.mean((weight_matrix-du).astype(np.float64)**2))
+        rows.append({'block':block,'histogram':hist.tolist(),'mse_nf4':mse_n,'mse_uniform':mse_u,
+                     'entropy_nf4':code_entropy(qn),'entropy_uniform':code_entropy(qu)})
+    weight_result={'revision':revision,'file_sha256':weight_sha,'matrix_sha256':weight_hash,
+                   'key':key,'shape':list(weight_matrix.shape),'kurtosis':kurtosis,'bins':edges.tolist(),
+                   'nf4':NF4.tolist(),'uniform':uniform.tolist(),'rows':rows}
+    print('revisión:',revision,'\narchivo:',weight_sha,'\nmatriz:',weight_hash,'forma:',weight_matrix.shape)
+    print('desviación típica:',round(float(weight_matrix.std()),5),'curtosis:',round(kurtosis,2),'(normal: 3)')
+    print('    B    ECM NF4  ECM unif.  razón  H NF4  H unif.')
+    for r in rows:
+        print(f"{r['block']:>5} {r['mse_nf4']:.3e} {r['mse_uniform']:.3e} {r['mse_uniform']/r['mse_nf4']:6.3f} {r['entropy_nf4']:6.3f} {r['entropy_uniform']:7.3f}")
+    out=lab_dir()
+    if out:
+        target=out/'weights.json'
+        with target.open('x',encoding='utf-8') as f:
+            json.dump(weight_result,f,ensure_ascii=False,separators=(',',':'))
+        print('guardado:',target)
+```
+
+La matriz no es normal: su curtosis ronda 22,8, frente a 3 de una gaussiana, con colas mucho más pesadas. Aun así NF4 reduce el error entre 1,27 veces ($B = 32$) y 2,04 veces ($B = 1024$) respecto a la rejilla uniforme, y la entropía de sus códigos baja de $3{,}91$ a $3{,}28$ bits al crecer el bloque. El tamaño 64 que usa QLoRA es un compromiso: con $B = 32$ el error baja un 15 % más, pero las escalas cuestan el doble.
+
+El contraste con bitsandbytes compara tres cosas por separado: los códigos de 4 bits (cada byte empaqueta dos, el primero en el nibble alto), las escalas absmax y los valores reconstruidos. Además de la matriz real prueba tres casos frontera: un bloque de ceros, un tensor de 70 valores con un bloque incompleto y un bloque con valores exactamente en los puntos medios entre niveles, donde se decide el desempate. La celda lanza un proceso aparte con el intérprete de `P08_PYTHON` (el entorno aislado de p08-l01, que tiene bitsandbytes), le pasa el código de `quantize_blocks` y `dequantize_blocks` tal como lo has definido y libera la GPU al terminar. Actívala con `P08_L03_BNB=1` junto a `P08_L03_WEIGHTS=1`.
+
+```python run runtime=local title="Contrastar con bitsandbytes"
+import inspect,subprocess,sys
+bnb_report=None
+if os.environ.get('P08_L03_BNB')!='1':
+    print('Para contrastar con bitsandbytes, define P08_L03_WEIGHTS=1 y P08_L03_BNB=1 (y P08_PYTHON si bitsandbytes está en otro entorno).')
+else:
+    if weight_result is None: raise ValueError('Define también P08_L03_WEIGHTS=1: el contraste usa la misma matriz')
+    program='\n'.join(['import json,os','import numpy as np','import torch','import bitsandbytes as bnb',
+        'from safetensors import safe_open',f'NF4=np.array({NF4.tolist()!r},dtype=np.float32)',
+        inspect.getsource(quantize_blocks),inspect.getsource(dequantize_blocks),r'''
+if not torch.cuda.is_available(): raise RuntimeError('El contraste usa CUDA')
+with safe_open(os.environ['P08_L03_SAFETENSORS'],framework='pt',device='cpu') as f:
+    matrix=f.get_tensor('model.layers.0.self_attn.q_proj.weight').float().numpy()
+def compare(values):
+    tensor=torch.from_numpy(values.copy()).cuda()
+    packed,state=bnb.functional.quantize_4bit(tensor,blocksize=64,quant_type='nf4',compress_statistics=False)
+    restored=bnb.functional.dequantize_4bit(packed,state).cpu().numpy()
+    raw=packed.cpu().numpy().reshape(-1)
+    library_codes=np.stack((raw>>4,raw&15),axis=1).reshape(-1)[:values.size]
+    codes,scales,shape=quantize_blocks(values,64,NF4)
+    own=dequantize_blocks(codes,scales,shape,64,NF4)
+    return {'codigos_distintos':int(np.count_nonzero(library_codes!=codes)),
+            'escalas_distintas':int(np.count_nonzero(state.absmax.cpu().numpy()!=scales)),
+            'valores_distintos':int(np.count_nonzero(restored!=own)),
+            'diferencia_maxima':float(np.max(np.abs(restored-own)))}
+midpoints=((NF4[:-1]+NF4[1:])/np.float32(2)).astype(np.float32)
+cases={'matriz':matrix,'ceros':np.zeros(64,dtype=np.float32),'cola':np.linspace(-1,1,70,dtype=np.float32),
+       'empates':np.pad(np.concatenate([np.array([-1.,1.],dtype=np.float32),midpoints]),(0,47))}
+report={'bitsandbytes':bnb.__version__,'torch':torch.__version__,'device':torch.cuda.get_device_name(),
+        'casos':{name:compare(values) for name,values in cases.items()}}
+print(json.dumps(report,ensure_ascii=False))
+'''])
+    env=dict(os.environ,P08_L03_SAFETENSORS=str(weights_file),PYTHONUTF8='1')
+    child=subprocess.run([os.environ.get('P08_PYTHON',sys.executable),'-c',program],env=env,
+                         capture_output=True,text=True,encoding='utf-8',timeout=900)
+    if child.returncode: raise RuntimeError('Falló el contraste: '+child.stderr[-4000:])
+    bnb_report=json.loads(child.stdout.strip().splitlines()[-1])
+    print('bitsandbytes',bnb_report['bitsandbytes'],'torch',bnb_report['torch'],bnb_report['device'])
+    for name,row in bnb_report['casos'].items(): print(f'{name:>8}:',row)
+    out=lab_dir()
+    if out:
+        with (out/'bitsandbytes.json').open('x',encoding='utf-8') as f: json.dump(bnb_report,f,ensure_ascii=False,indent=2)
+```
+
+Con bitsandbytes 0.50.2 en una RTX 4060, los índices, las escalas y los valores de la matriz coinciden en todos sus elementos, igual que en la cola parcial y en los empates. En el bloque de ceros los 64 índices difieren, pero ambas reconstrucciones dan cero porque la escala es cero: la paridad de valores no implica paridad de bytes. Si en tu plataforma aparece alguna diferencia, empieza por los empates y por la aritmética de la normalización (división o multiplicación por el inverso) antes de concluir nada; y recuerda que la igualdad en una matriz no prueba la equivalencia en otros backends.
+
+## Qué atraviesa el pase hacia atrás
+
+Una capa lineal QLoRA con entrada $\mat{X} \in \R^{T \times d_{\text{in}}}$ calcula
+$$
+\mat{Y} = \mat{X}\hat{\mat{W}}\T + s\,\mat{X}\mat{A}\T\mat{B}\T, \qquad \hat{\mat{W}} = \operatorname{deq}(c, a) \in \R^{d_{\text{out}} \times d_{\text{in}}},
+$$
+con $\mat{A} \in \R^{r \times d_{\text{in}}}$, $\mat{B} \in \R^{d_{\text{out}} \times r}$ y $s = \alpha/r$. La matriz $\hat{\mat{W}}$ no se guarda: se reconstruye en bf16 a partir de los códigos y las escalas justo antes de multiplicar y se descarta después. Es la *descuantización al vuelo*. Dado $\mat{G} = \partial L / \partial \mat{Y} \in \R^{T \times d_{\text{out}}}$, la regla de la cadena da los tres gradientes que importan:
+
+<Derivation steps={[
+  { tex: String.raw`\mat{H} = \mat{X}\mat{A}\T \in \R^{T\times r}`, note: String.raw`Nombramos la salida intermedia del adaptador, de modo que $\mat{Y} = \mat{X}\hat{\mat{W}}\T + s\,\mat{H}\mat{B}\T$.` },
+  { tex: String.raw`\frac{\partial L}{\partial \mat{B}} = s\,\mat{G}\T\mat{H}`, note: String.raw`$\mat{Y}$ depende de $\mat{B}$ solo a través de $s\mat{H}\mat{B}\T$; dimensiones $(d_{\text{out}}\times T)(T\times r) = d_{\text{out}}\times r$, las de $\mat{B}$.` },
+  { tex: String.raw`\frac{\partial L}{\partial \mat{A}} = s\,(\mat{G}\mat{B})\T\mat{X}`, note: String.raw`Primero $\partial L/\partial \mat{H} = s\,\mat{G}\mat{B}$; como $\mat{H} = \mat{X}\mat{A}\T$, el gradiente respecto a $\mat{A}$ es $(\partial L/\partial \mat{H})\T\mat{X}$, de tamaño $r\times d_{\text{in}}$.` },
+  { tex: String.raw`\frac{\partial L}{\partial \mat{X}} = \mat{G}\hat{\mat{W}} + s\,\mat{G}\mat{B}\mat{A}`, note: String.raw`De tamaño $T\times d_{\text{in}}$. Este término viaja a las capas anteriores, cuyos adaptadores también lo necesitan. Exige $\hat{\mat{W}}$: hay que descuantizar otra vez en el pase hacia atrás.` }
+]} />
+
+Falta a propósito $\partial L / \partial \hat{\mat{W}} = \mat{G}\T\mat{X}$, una matriz $d_{\text{out}} \times d_{\text{in}}$ que la base congelada no necesita y que nadie calcula. Pero la base sí participa en el pase hacia atrás: sin $\mat{G}\hat{\mat{W}}$ el gradiente no llegaría a los adaptadores de las capas anteriores. Con <Ref to="m21.gradient-checkpointing">recomputación de activaciones</Ref> cada bloque se ejecuta dos veces hacia delante, así que en cada paso cada matriz de la base se descuantiza tres veces. Ese es el precio en velocidad de QLoRA, y es real: en el ensayo de abajo, el mismo 0.5B procesó el 79 % de los tokens por segundo de su versión bf16.
+
+La <Concept id="p08.qlora-training-setup">configuración de entrenamiento QLoRA</Concept> reúne cinco decisiones, cada una con un efecto distinto en la memoria:
+
+1. **Base en NF4 con doble cuantización y cómputo en bf16** (`load_in_4bit`, `bnb_4bit_quant_type='nf4'`, `bnb_4bit_use_double_quant=True`, `bnb_4bit_compute_dtype=torch.bfloat16`). Solo se cuantizan las capas lineales de los bloques; embeddings, normalizaciones y la cabeza de salida conservan su tipo.
+2. **Preparación para entrenamiento en k bits** (`prepare_model_for_kbit_training` de PEFT): activa la recomputación, permite que el gradiente llegue a la entrada y convierte a float32 los parámetros no cuantizados, por estabilidad numérica en normalizaciones y embeddings. En un modelo con vocabulario grande esto *dobla* la memoria de los embeddings.
+3. **Adaptadores LoRA en todas las proyecciones lineales**, en bf16 en este laboratorio. El artículo de QLoRA encontró que aplicar LoRA a todas las capas lineales es lo que permite igualar al ajuste completo; limitarse a las proyecciones de atención no basta.
+4. **Recomputación de activaciones**, que cambia la memoria de activaciones de todas las capas por un pase hacia delante extra.
+5. **Optimizador paginado** (`PagedAdamW32bit`). Sus estados se reservan en memoria unificada de CUDA: si la GPU se queda sin memoria, el controlador puede desalojar páginas a la RAM y traerlas de vuelta cuando el optimizador las necesita, en lugar de fallar por falta de memoria. QLoRA lo introdujo para absorber los picos que la recomputación provoca con secuencias largas. Es distinto de guardar los estados en 8 bits, que reduce su tamaño; aquí los momentos siguen en float32. En bitsandbytes 0.50.2 solo se paginan los estados de parámetros con al menos $10^5$ elementos (`optim/optimizer.py`): con rango 16 en el 3B lo cumplen $\mat{B}$ de `gate_proj` y `up_proj` ($11008 \times 16$) y $\mat{A}$ de `down_proj`, tres por bloque, $3 \cdot 36 \cdot 2 = 216$ estados de $1008$; en el 0.5B, cuya mayor matriz de adaptador es $4864 \times 16 = 77824$, ninguno. Que la paginación llegue a mover páginas depende además del soporte de memoria unificada del sistema y del controlador; tener el optimizador paginado no prueba que haya paginado nada.
+
+Con los contadores que registra el laboratorio podemos cerrar el presupuesto del 3B. Las cifras de parámetros salen de la ejecución corta que se cita más abajo; los bytes, de multiplicar:
+
+| Componente | Parámetros | Formato | Memoria |
+|---|---:|---|---:|
+| Capas lineales de la base | 2.774.532.096 | NF4 con doble cuantización (4,127 bits) | 1,431 GB |
+| Embeddings, normalizaciones y sesgos | 311.406.592 | float32 tras la preparación | 1,246 GB |
+| Adaptadores (rango 16, 7 proyecciones × 36 bloques) | 29.933.568 | bf16 | 0,060 GB |
+| Gradientes de los adaptadores | 29.933.568 | bf16 | 0,060 GB |
+| Momentos de AdamW | 2 × 29.933.568 | float32 | 0,239 GB |
+| **Total persistente** | | | **3,036 GB** |
+
+El máximo asignado por PyTorch en esa ejecución fue $3{,}311$ GB: los $0{,}27$ GB restantes son activaciones, logits sobre 151936 tokens, matrices descuantizadas temporales y espacio de trabajo de los kernels. El mismo modelo en bf16 necesitaría $6{,}17$ GB solo para los pesos. Observa que la parte que *no* se cuantiza (embeddings en float32) ocupa casi tanto como toda la base cuantizada: en modelos pequeños con vocabularios grandes, NF4 no es la única palanca.
+
+## Configurar el ajuste sin confundir memoria y calidad
+
+El candidato de p08-l01 es Qwen2.5-0.5B-Instruct, con licencia Apache-2.0. Para la escala mayor usamos [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct), cuya ficha declara la licencia `qwen-research`; comprueba sus condiciones antes de usarlo fuera del estudio. La comparación de calidad entre LoRA bf16 y QLoRA debe hacerse con el **mismo** modelo base, los mismos lotes, rango, módulos, inicialización, optimizador y evaluación: comparar la pérdida de un 3B cuantizado con la de un 0.5B en bf16 mezclaría tamaño y precisión.
+
+La memoria asignada y reservada por PyTorch cubre sus propias reservas, pero no necesariamente toda la memoria del controlador o de otros asignadores CUDA. `mem_get_info()` mide la memoria libre global en el instante consultado e incluye otras aplicaciones; tampoco es un pico exacto por proceso. El laboratorio registra ambas cosas y la capacidad de la tarjeta. Que un ajuste termine sin quedarse sin memoria es evidencia para ese lote, longitud de secuencia, modelo y entorno, no una garantía para secuencias más largas.
+
+Para evaluar se usa el examen congelado de p08-l01: doce preguntas de contabilidad de memoria con respuesta entera, distintas de los ejemplos de entrenamiento, que se generan con otra plantilla. En el entrenamiento se enmascaran las etiquetas del prompt y se conserva la respuesta como objetivo. Doce preguntas dan una señal gruesa: el intervalo de Wilson al 95 % para 4 aciertos de 12 va de $0{,}14$ a $0{,}61$. Por eso el laboratorio mide además la **pérdida reservada**: la entropía cruzada media, por token de respuesta, sobre 64 ejemplos con la plantilla de entrenamiento que nunca se usan para entrenar. Es una medida continua y mucho más sensible a la diferencia entre LoRA y QLoRA que contar aciertos.
+
+## Fusionar sin perder el adaptador
+
+Al terminar, la tentación es «fusionar» el adaptador para servir un único modelo: $\mat{W}' = \hat{\mat{W}} + s\mat{B}\mat{A}$. Con una base cuantizada hay que decidir en qué formato queda $\mat{W}'$, y la decisión no es inocua. La función que se entrenó es exactamente $\hat{\mat{W}} + s\mat{B}\mat{A}$ con $\hat{\mat{W}}$ descuantizada; cualquier redondeo posterior la cambia. La celda siguiente fusiona una actualización de rango 16 en una matriz NF4 de $512 \times 512$ y mide qué parte de la actualización sobrevive con tres formatos, para tres tamaños relativos $\|s\mat{B}\mat{A}\|_F / \|\hat{\mat{W}}\|_F$.
+
+```python run runtime=local title="Fusionar en NF4, en bf16 o en float32"
+rng=np.random.default_rng(3)
+base=(0.02*rng.standard_normal((512,512))).astype(np.float32)
+codes,scales,shape=quantize_blocks(base,64,NF4)
+base_q=dequantize_blocks(codes,scales,shape,64,NF4)
+direction=rng.standard_normal((512,16)).astype(np.float32)@rng.standard_normal((16,512)).astype(np.float32)
+print('tamaño   códigos cambiados  error NF4  error bf16  error fp32   (errores relativos a ‖sBA‖)')
+for relative in (0.001,0.01,0.1):
+    delta=(direction*(relative*np.linalg.norm(base_q)/np.linalg.norm(direction))).astype(np.float32)
+    exact=base_q.astype(np.float64)+delta.astype(np.float64)
+    merged=(base_q+delta).astype(np.float32)
+    new_codes,new_scales,_=quantize_blocks(merged,64,NF4)
+    requantized=dequantize_blocks(new_codes,new_scales,shape,64,NF4)
+    bf16=torch.from_numpy(merged).bfloat16().float().numpy()
+    error=lambda m: np.linalg.norm(m-exact)/np.linalg.norm(delta)
+    print(f'{relative:>6} {float(np.mean(new_codes!=codes)):>14.4f} {error(requantized):>10.3f} {error(bf16):>10.3f} {error(merged):>10.2e}')
+```
+
+Con actualizaciones del 0,1 % y del 1 % de la norma de la base, recuantizar a NF4 no cambia ni un código: la actualización desaparece entera y el error relativo supera el 100 % porque, además, las escalas se mueven un poco. Incluso con el 10 % se pierde la mayor parte. bf16 tampoco es inocente: con 8 bits de mantisa, una actualización del 0,1 % queda por debajo de su resolución relativa ($2^{-9}$) y se pierde, y una del 1 % sufre un error del 16,5 %. Solo float32 conserva la actualización.
+
+<Warning>
+
+**Fusionar el adaptador en el modelo cuantizado.** Recuantizar $\hat{\mat{W}} + s\mat{B}\mat{A}$ a NF4 borra casi toda la actualización, porque es mucho menor que la distancia entre niveles. Sirve el modelo sin fusionar (base NF4 más adaptador, que es exactamente lo que se entrenó) o fusiona en una copia descuantizada en float32 y evalúa el resultado antes de convertirlo a bf16. Fusionar sobre los pesos bf16 *originales* da otro modelo: el adaptador se entrenó sobre $\hat{\mat{W}}$, no sobre $\mat{W}$, y la diferencia hay que medirla en el examen reservado.
+
+</Warning>
+
+## Laboratorio: QLoRA de 3B y comparación con LoRA bf16
+
+El laboratorio entrena tres modalidades, cada una en un proceso aparte que libera la GPU al terminar:
+
+- `lora05`: Qwen2.5-0.5B-Instruct en bf16 con LoRA.
+- `qlora05`: el mismo 0.5B con base NF4 y doble cuantización. Con `lora05` forma la comparación limpia de calidad y velocidad.
+- `qlora3`: Qwen2.5-3B-Instruct con QLoRA, el modelo que en bf16 no cabría en 8 GB.
+
+Las tres comparten rango 16 con $\alpha = 32$ en las siete proyecciones, `PagedAdamW32bit` con tasa $2\cdot 10^{-4}$, microlote 1, recomputación y la misma secuencia de ejemplos. La inicialización de $\mat{A}$ se fija por nombre de parámetro con una semilla derivada de su nombre, porque la semilla global no basta para obtener los mismos adaptadores por dos rutas de carga distintas; la huella `adapter_initial_sha256` permite comprobar que `lora05` y `qlora05` arrancan del mismo punto. Antes y después de entrenar se registran las respuestas al examen de p08-l01 y la pérdida reservada. `prepare_model_for_kbit_training` también cambia los dtypes de partes de la base, así que la comparación mide la receta QLoRA completa, no el efecto aislado de NF4.
+
+**Cómo ejecutarlo.** Usa el entorno aislado de p08-l01 (PyTorch con CUDA, Transformers 5.20.2, PEFT 0.21.2 y bitsandbytes 0.50.2). Antes de iniciar el laboratorio define, por ejemplo en PowerShell:
+
+```powershell
+$env:P08_PYTHON = "C:\ruta\al\entorno\Scripts\python.exe"   # intérprete con bitsandbytes
+$env:P08_L03_DIR = "C:\ruta\nueva\p08-l03"                   # resultados de la lección
+$env:P08_L03_ALL = "1"                                        # o P08_L03_MODE = "qlora3" para una sola
+$env:P08_L03_STEPS = "500"                                    # pasos de entrenamiento (500 por defecto)
+```
+
+Con 500 pasos el entrenamiento recorre 500 ejemplos distintos una vez. La primera ejecución descarga los dos modelos (unos 7 GB en total). Para releer los resultados de un directorio sin volver a entrenar, define solo `P08_L03_DIR`.
+
+```python run runtime=local title="Entrenar y evaluar las tres modalidades"
+import os, sys, json, subprocess
+from pathlib import Path
+training_results={}
+modes=['lora05','qlora05','qlora3'] if os.environ.get('P08_L03_ALL')=='1' else ([os.environ['P08_L03_MODE']] if os.environ.get('P08_L03_MODE') else [])
+if not modes:
+    existing=Path(os.environ['P08_L03_DIR']) if os.environ.get('P08_L03_DIR') else None
+    for mode in ('lora05','qlora05','qlora3'):
+        if existing and (existing/f'{mode}.json').is_file():
+            training_results[mode]=json.loads((existing/f'{mode}.json').read_text(encoding='utf-8'))
+    print('Resultados leídos:',', '.join(sorted(training_results)) or 'ninguno')
+    print('Para entrenar, define P08_L03_ALL=1 (o P08_L03_MODE) y P08_L03_DIR antes de iniciar el laboratorio.')
+else:
+    destination=lab_dir()
+    if destination is None: raise ValueError('Define P08_L03_DIR para guardar los resultados del entrenamiento')
+    program = r'''
+import gc, hashlib, importlib.metadata, json, math, os, re, time
+from pathlib import Path
+import torch
+import bitsandbytes as bnb
+from huggingface_hub import snapshot_download
+from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
+mode=os.environ['P08_L03_MODE']
+if mode not in ('lora05','qlora05','qlora3'): raise ValueError('modo inválido')
+steps=int(os.environ.get('P08_L03_STEPS','500'))
+if not 1<=steps<=2000: raise ValueError('P08_L03_STEPS debe estar entre 1 y 2000')
+if not torch.cuda.is_available(): raise RuntimeError('Se necesita CUDA')
+repo,revision=(('Qwen/Qwen2.5-3B-Instruct','aa8e72537993ba99e69dfaafa59ed015b17504d1')
+               if mode=='qlora3' else ('Qwen/Qwen2.5-0.5B-Instruct','7ae557604adf67be50417f59c2c2f167def9a775'))
+path=snapshot_download(repo,revision=revision,allow_patterns=['*.json','*.safetensors','*.txt','*.tiktoken'])
+output=Path(os.environ['P08_L03_TRAIN_RESULT'])
+if not output.is_absolute() or output.exists(): raise ValueError('Salida absoluta y nueva requerida')
+hashes={}
+for f in sorted(Path(path).glob('*.safetensors')):
+    with f.open('rb') as stream: hashes[f.name]=hashlib.file_digest(stream,'sha256').hexdigest()
+tok=AutoTokenizer.from_pretrained(path,local_files_only=True)
+tokenizer_hashes={}
+for name in ('tokenizer.json','tokenizer_config.json','vocab.json','merges.txt'):
+    file=Path(path)/name
+    if file.is_file():
+        with file.open('rb') as stream: tokenizer_hashes[name]=hashlib.file_digest(stream,'sha256').hexdigest()
+template_sha=hashlib.sha256(str(tok.chat_template).encode('utf-8')).hexdigest()
+def example(i):
+    n=1001+79*i; b=2**(1+i%3)
+    return {'prompt':f'Calcula el producto de {n} valores por {b} bytes por valor. Responde solo con un entero.','answer':n*b}
+train=[example(i) for i in range(max(32,steps))]
+heldout=[example(i) for i in range(5000,5064)]
+cases=[(125000,2),(240000,4),(375000,8),(640000,2),(825000,4),(1150000,8),
+       (1430000,2),(1760000,4),(2190000,8),(2530000,2),(2870000,4),(3190000,8)]
+evaluation=[{'id':f'mem-{i:02d}',
+             'prompt':f'Un tensor tiene {n} elementos y cada uno ocupa {b} bytes. ¿Cuántos bytes ocupa? Responde solo con un entero.',
+             'answer':n*b} for i,(n,b) in enumerate(cases)]
+def digest_json(rows):
+    return hashlib.sha256(json.dumps(rows,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()
+train_sha=digest_json(train); eval_sha=digest_json(evaluation); heldout_sha=digest_json(heldout)
+def encode(row):
+    prefix=tok.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=False,add_generation_prompt=True)
+    prefix_ids=tok(prefix,add_special_tokens=False)['input_ids']
+    ids=tok(prefix+str(row['answer'])+tok.eos_token,add_special_tokens=False)['input_ids']
+    if ids[:len(prefix_ids)]!=prefix_ids or len(ids)>128: raise ValueError('Tokenización inesperada')
+    return ids,len(prefix_ids)
+model=optimizer=batch=loss=out=states=paged=param=input_ids=labels=inputs=output_ids=None
+try:
+    torch.manual_seed(47); torch.cuda.manual_seed_all(47)
+    torch.cuda.empty_cache(); torch.cuda.synchronize()
+    free_before,capacity=torch.cuda.mem_get_info(); torch.cuda.reset_peak_memory_stats()
+    options={'local_files_only':True,'dtype':torch.bfloat16}
+    if mode.startswith('qlora'):
+        options['quantization_config']=BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',
+                bnb_4bit_compute_dtype=torch.bfloat16,bnb_4bit_use_double_quant=True)
+        options['device_map']={'':0}
+    model=AutoModelForCausalLM.from_pretrained(path,**options)
+    if mode=='lora05':
+        model=model.cuda()
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant':False})
+    else:
+        model=prepare_model_for_kbit_training(model,use_gradient_checkpointing=True,
+                                              gradient_checkpointing_kwargs={'use_reentrant':False})
+    config=LoraConfig(r=16,lora_alpha=32,lora_dropout=0.,bias='none',
+        target_modules=['q_proj','k_proj','v_proj','o_proj','gate_proj','up_proj','down_proj'],task_type='CAUSAL_LM')
+    model=get_peft_model(model,config,autocast_adapter_dtype=False)
+    if not model.is_gradient_checkpointing: raise RuntimeError('La recomputación no quedó activada')
+    for name,param in model.named_parameters():
+        if param.requires_grad:
+            if 'lora_' not in name: raise ValueError('Parámetro base entrenable: '+name)
+            param.data=param.data.to(torch.bfloat16)
+            with torch.no_grad():
+                if 'lora_A' in name:
+                    seed=int.from_bytes(hashlib.sha256(name.encode('utf-8')).digest()[:8],'little') % (2**63)
+                    generator=torch.Generator(device='cpu').manual_seed(seed)
+                    initial=torch.empty(param.shape,dtype=torch.float32)
+                    torch.nn.init.kaiming_uniform_(initial,a=math.sqrt(5),generator=generator)
+                    param.copy_(initial.to(device=param.device,dtype=param.dtype))
+                elif 'lora_B' in name: param.zero_()
+                else: raise ValueError('Adaptador inesperado: '+name)
+    adapter_hash=hashlib.sha256()
+    for name,param in sorted(model.named_parameters()):
+        if param.requires_grad:
+            adapter_hash.update(name.encode('utf-8')+b'\0')
+            adapter_hash.update(param.detach().cpu().contiguous().view(torch.uint16).numpy().tobytes())
+    base_dtypes={}
+    for name,param in model.named_parameters():
+        if not param.requires_grad:
+            tag=f'{type(param).__name__}:{param.dtype}'
+            base_dtypes[tag]=base_dtypes.get(tag,0)+param.numel()
+    trainable=sum(p.numel() for p in model.parameters() if p.requires_grad)
+    optimizer=bnb.optim.PagedAdamW32bit((p for p in model.parameters() if p.requires_grad),lr=2e-4,weight_decay=0.)
+    minimum_free=free_before
+    def evaluate():
+        global minimum_free
+        model.eval(); rows=[]
+        with torch.inference_mode():
+            for row in evaluation:
+                inputs=tok.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=True,
+                        add_generation_prompt=True,return_tensors='pt',return_dict=True).to('cuda')
+                output_ids=model.generate(**inputs,max_new_tokens=16,do_sample=False,pad_token_id=tok.eos_token_id,use_cache=True)
+                generated=output_ids[0,inputs['input_ids'].shape[-1]:]
+                text=tok.decode(generated,skip_special_tokens=True).strip()
+                value=int(text) if re.fullmatch('[0-9]+',text) else None
+                eos_ids=model.generation_config.eos_token_id
+                eos_ids=eos_ids if isinstance(eos_ids,list) else [eos_ids]
+                rows.append({'id':row['id'],'output':text,'answer':row['answer'],'correct':value==row['answer'],
+                             'generated_tokens':int(generated.numel()),
+                             'ended_with_eos':bool(generated.numel() and int(generated[-1]) in eos_ids)})
+                torch.cuda.synchronize(); minimum_free=min(minimum_free,torch.cuda.mem_get_info()[0])
+                del inputs,output_ids
+        return rows
+    def heldout_loss():
+        model.eval(); total=0.; count=0
+        with torch.inference_mode():
+            for row in heldout:
+                ids,prefix=encode(row)
+                input_ids=torch.tensor([ids],device='cuda'); labels=input_ids.clone(); labels[:,:prefix]=-100
+                value=model(input_ids=input_ids,labels=labels,use_cache=False).loss
+                total+=float(value)*(len(ids)-prefix); count+=len(ids)-prefix
+        return total/count
+    before=evaluate(); loss_before=heldout_loss()
+    model.train(); losses=[]; total_tokens=0; tokens_hash=hashlib.sha256()
+    torch.cuda.synchronize(); start=time.perf_counter()
+    for i in range(steps):
+        ids,prefix=encode(train[i])
+        tokens_hash.update(json.dumps([ids,prefix],separators=(',',':')).encode('ascii'))
+        input_ids=torch.tensor([ids],device='cuda'); labels=input_ids.clone(); labels[:,:prefix]=-100
+        optimizer.zero_grad(set_to_none=True)
+        loss=model(input_ids=input_ids,labels=labels,use_cache=False).loss
+        if not torch.isfinite(loss): raise ValueError('Pérdida no finita')
+        loss.backward(); optimizer.step()
+        losses.append(float(loss.detach().cpu())); total_tokens+=len(ids)
+        torch.cuda.synchronize(); minimum_free=min(minimum_free,torch.cuda.mem_get_info()[0])
+        del input_ids,labels,loss
+    torch.cuda.synchronize(); duration=time.perf_counter()-start
+    states=[v for s in optimizer.state.values() for v in s.values() if torch.is_tensor(v)]
+    paged=[v for v in states if getattr(v,'is_paged',False)]
+    trainable_dtypes=sorted({str(p.dtype) for p in model.parameters() if p.requires_grad})
+    outputs=evaluate(); loss_after=heldout_loss()
+    torch.cuda.synchronize()
+    result={'mode':mode,'model':repo,'revision':revision,'weight_sha256':hashes,
+            'train_sha256':train_sha,'eval_sha256':eval_sha,'heldout_sha256':heldout_sha,
+            'trainable':trainable,'trainable_dtypes':trainable_dtypes,
+            'adapter_initial_sha256':adapter_hash.hexdigest(),'tokenizer_sha256':tokenizer_hashes,
+            'template_sha256':template_sha,'train_tokens_sha256':tokens_hash.hexdigest(),'base_dtypes':base_dtypes,
+            'steps':steps,'microbatch':1,'max_sequence':128,'checkpointing':bool(model.is_gradient_checkpointing),'optimizer':'PagedAdamW32bit',
+            'losses':losses,'train_tokens':total_tokens,'train_tokens_per_second':total_tokens/duration,
+            'heldout_loss_before':loss_before,'heldout_loss_after':loss_after,
+            'optimizer_tensor_states':len(states),'paged_tensor_states':len(paged),
+            'allocated_peak':torch.cuda.max_memory_allocated(),'reserved_peak':torch.cuda.max_memory_reserved(),
+            'free_before':free_before,'capacity':capacity,'minimum_free_sampled':minimum_free,
+            'before_correct':sum(r['correct'] for r in before),'before_outputs':before,
+            'eval_correct':sum(r['correct'] for r in outputs),'eval_total':len(outputs),'outputs':outputs,
+            'versions':{n:importlib.metadata.version(n) for n in ('torch','transformers','peft','bitsandbytes')},
+            'device':torch.cuda.get_device_name()}
+    with output.open('x',encoding='utf-8') as f: json.dump(result,f,ensure_ascii=False,indent=2)
+    print(json.dumps({k:result[k] for k in ('mode','steps','eval_correct','heldout_loss_after')},ensure_ascii=False),flush=True)
+finally:
+    model=optimizer=batch=loss=out=states=paged=param=input_ids=labels=inputs=output_ids=None
+    gc.collect(); torch.cuda.empty_cache()
+'''
+    for mode in modes:
+        target=destination/(mode+'.json')
+        if target.exists(): raise ValueError(f'{target} ya existe: usa un P08_L03_DIR nuevo')
+        env=dict(os.environ,P08_L03_MODE=mode,P08_L03_TRAIN_RESULT=str(target),PYTHONUTF8='1')
+        child=subprocess.run([os.environ.get('P08_PYTHON',sys.executable),'-c',program],env=env,
+            capture_output=True,text=True,encoding='utf-8',timeout=6*3600)
+        if child.returncode: raise RuntimeError('Falló '+mode+': '+child.stderr[-4000:])
+        training_results[mode]=json.loads(target.read_text(encoding='utf-8'))
+        print(mode,'guardado en',target)
+```
+
+La celda siguiente resume cada modalidad y, si están las dos del 0.5B, comprueba que comparten identidad experimental (revisión, pesos, datos, tokens, plantilla, inicialización y pasos) antes de comparar calidad y velocidad. Si alguna huella difiere, se niega a comparar.
+
+```python run runtime=local title="Resumen y comparación"
+for mode in ('lora05','qlora05','qlora3'):
+    r=training_results.get(mode)
+    if not r: continue
+    print(f"{mode}: {r['model']} · {r['steps']} pasos · aciertos {r['before_correct']}/{r['eval_total']} → {r['eval_correct']}/{r['eval_total']}"
+          f" · pérdida reservada {r['heldout_loss_before']:.3f} → {r['heldout_loss_after']:.3f}")
+    print(f"    asignado {r['allocated_peak']/1e9:.3f} GB · reservado {r['reserved_peak']/1e9:.3f} GB · libre mínimo {r['minimum_free_sampled']/1e9:.2f} de {r['capacity']/1e9:.2f} GB"
+          f" · {r['train_tokens_per_second']:.1f} tokens/s · estados paginados {r['paged_tensor_states']}/{r['optimizer_tensor_states']}")
+    print(f"    entrenables {r['trainable']} {r['trainable_dtypes']} · base {r['base_dtypes']} · {r['versions']} · {r['device']}")
+a=training_results.get('lora05'); b=training_results.get('qlora05')
+if a and b:
+    keys=('revision','weight_sha256','train_sha256','eval_sha256','heldout_sha256','tokenizer_sha256','template_sha256',
+          'train_tokens_sha256','adapter_initial_sha256','steps','microbatch','max_sequence')
+    match={k:a[k]==b[k] for k in keys}
+    if not all(match.values()): raise ValueError(f'Las configuraciones no comparten identidad experimental: {match}')
+    print('identidad experimental de lora05 y qlora05: comprobada')
+    print('pérdida reservada final QLoRA − LoRA:',round(b['heldout_loss_after']-a['heldout_loss_after'],4))
+    print('razón QLoRA/LoRA de tokens por segundo:',round(b['train_tokens_per_second']/a['train_tokens_per_second'],3))
+elif not training_results:
+    print('Sin resultados todavía: ejecuta la celda anterior con P08_L03_DIR.')
+```
+
+**Qué deberías obtener.** Con el entrenamiento completo, la referencia es el artículo de QLoRA: con NF4, doble cuantización y LoRA en todas las capas lineales, la calidad igualó a LoRA en 16 bits en sus benchmarks académicos. Traducido a este laboratorio, la pérdida reservada final de `qlora05` debería quedar muy cerca de la de `lora05`, a una distancia comparable a la que separa dos semillas del mismo método, y las dos muy por debajo de su valor inicial; en el examen de doce preguntas, cualquier diferencia de uno o dos aciertos entre ambas cae dentro del ruido. QLoRA será más lenta por la descuantización: espera una razón de tokens por segundo menor que 1. Y `qlora3` debe terminar con un máximo asignado muy por debajo de los 8 GB; con secuencias de este tamaño, el presupuesto de la sección anterior dice que alrededor de 3,3 GB. Las cifras de la tabla siguiente son de una ejecución corta de esta misma celda con `P08_L03_STEPS=12`, que sirve para comprobar que todo funciona de principio a fin y para fijar órdenes de magnitud, no para concluir nada sobre calidad.
+
+| Configuración (12 pasos) | Aciertos antes → después | Pérdida reservada antes → después | Máximo asignado / reservado | Tokens/s | Estados paginados |
+|---|---:|---:|---:|---:|---:|
+| 0.5B LoRA bf16 | 0/12 → 4/12 | 1,350 → 0,748 | 1,221 / 1,315 GB | 86,4 | 0 / 672 |
+| 0.5B QLoRA NF4 | 1/12 → 2/12 | 1,326 → 0,980 | 1,003 / 1,143 GB | 68,4 | 0 / 672 |
+| 3B QLoRA NF4 | 8/12 → 10/12 | 1,712 → 0,131 | 3,311 / 3,597 GB | 44,9 | 216 / 1008 |
+
+Las cifras son de PyTorch 2.11.0 con CUDA, Transformers 5.20.2, PEFT 0.21.2 y bitsandbytes 0.50.2 en una RTX 4060 Laptop de 8 GB; los tokens por segundo se midieron con la GPU sin otras cargas, porque cualquier otro proceso en la tarjeta los hunde. Léelas con cuidado:
+
+- **Memoria.** El 3B en QLoRA usa menos de la mitad de la tarjeta, como predecía el presupuesto. El 0.5B en QLoRA ahorra poco frente a bf16 ($1{,}00$ frente a $1{,}22$ GB): en un modelo tan pequeño, los 136 millones de parámetros de embeddings pasan a float32 y se comen buena parte de lo que NF4 ahorra en las capas lineales.
+- **Velocidad.** QLoRA procesó el 79 % de los tokens por segundo de LoRA bf16 en el mismo modelo: es el coste de descuantizar tres veces por paso.
+- **Calidad.** Doce pasos no bastan para comparar: la pérdida reservada baja en las tres modalidades, y la diferencia entre `lora05` y `qlora05` tras tan pocos pasos depende de la trayectoria concreta de cada una. La pregunta de si QLoRA iguala a LoRA en esta tarea la responde tu ejecución completa. Los paginados confirman la regla de los $10^5$ elementos: 216 estados en el 3B, ninguno en el 0.5B.
+
+<Warning>
+
+**Comparar QLoRA y LoRA con distintos hiperparámetros.** Si `qlora05` usa otra tasa de aprendizaje, otro rango, otros módulos, otra inicialización u otros datos que `lora05`, la diferencia de calidad mezcla la cuantización con todo lo demás. La celda de comparación se niega a comparar si alguna huella difiere; y aun con huellas iguales, una única ejecución no separa el efecto de NF4 del ruido de la semilla.
+
+</Warning>
+
+<Warning>
+
+**Suponer que la cuantización no afecta a la evaluación del modelo base.** El 0.5B en NF4 no es el 0.5B en bf16: en la ejecución corta, antes de entrenar, uno acertó 1 de 12 preguntas y el otro 0 con exactamente los mismos prompts y decodificación voraz. La línea base de QLoRA es la base *cuantizada*, y es la que hay que evaluar antes de entrenar; la mejora de QLoRA se mide contra ella, y la diferencia entre la base bf16 y la NF4 se registra aparte.
+
+</Warning>
+
+## Ejercicios
+
+<CodeExercise id="nf4-cuantizar" title="Índices y escala" difficulty={3} prompt="Implementa nf4_quantize(w,block) y nf4_dequantize(codes,scales,shape,block). Usa la tabla LEVELS de 16 valores, escala absmax por bloque, cero para bloques vacíos de señal y empate hacia el índice menor. Conserva la forma original y admite un último bloque parcial. Después, como comprobación propia, compara su error cuadrático con el de una rejilla uniforme de 16 niveles sobre pesos gaussianos." starter={String.raw`import numpy as np
+LEVELS=np.array([-1.,-.6961928,-.52507305,-.39491749,-.28444138,-.18477343,-.09105004,0.,.0795803,.1609302,.2461123,.33791524,.44070983,.562617,.72295684,1.],dtype=np.float32)
+
+def nf4_quantize(w,block=64):
+    return np.zeros(np.asarray(w).size,dtype=np.uint8),np.array([1.]),np.asarray(w).shape
+
+def nf4_dequantize(codes,scales,shape,block=64):
+    return np.zeros(shape,dtype=np.float32)
+`} solution={String.raw`import numpy as np
+LEVELS=np.array([-1.,-.6961928,-.52507305,-.39491749,-.28444138,-.18477343,-.09105004,0.,.0795803,.1609302,.2461123,.33791524,.44070983,.562617,.72295684,1.],dtype=np.float32)
+
+def nf4_quantize(w,block=64):
+    w=np.asarray(w,dtype=np.float32)
+    if not isinstance(block,int) or block<=0 or w.size==0 or not np.isfinite(w).all(): raise ValueError('entrada inválida')
+    flat=w.reshape(-1); pad=(-flat.size)%block
+    blocks=np.pad(flat,(0,pad)).reshape(-1,block)
+    scales=np.max(np.abs(blocks),axis=1)
+    normalized=np.divide(blocks,scales[:,None],out=np.zeros_like(blocks),where=scales[:,None]!=0)
+    bounds=(LEVELS[:-1]+LEVELS[1:])/np.float32(2)
+    codes=np.searchsorted(bounds,normalized,side='left').astype(np.uint8).reshape(-1)[:flat.size]
+    return codes,scales,w.shape
+
+def nf4_dequantize(codes,scales,shape,block=64):
+    codes=np.asarray(codes,dtype=np.uint8)
+    if codes.size!=np.prod(shape) or len(scales)!=(codes.size+block-1)//block or np.any(codes>=16): raise ValueError('datos incompatibles')
+    return (LEVELS[codes]*np.repeat(scales,block)[:codes.size]).reshape(shape)
+`} tests={String.raw`def test_bloques_y_cola():
+    w=np.array([-1.,0.,1.,.2,.5,0.],dtype=np.float32)
+    codes,scales,shape=nf4_quantize(w,4)
+    assert codes.tolist()==[0,7,15,9,15,7]
+    assert np.allclose(scales,[1.,.5])
+    assert np.allclose(nf4_dequantize(codes,scales,shape,4),[-1.,0.,1.,LEVELS[9],.5,0.])
+
+def test_ceros_y_no_finitos():
+    codes,scales,shape=nf4_quantize(np.zeros((2,3),dtype=np.float32),4)
+    assert np.all(codes==7) and np.all(scales==0)
+    assert np.array_equal(nf4_dequantize(codes,scales,shape,4),np.zeros((2,3)))
+    try: nf4_quantize([float('nan')],4); assert False
+    except ValueError: pass
+
+def test_empate_y_forma():
+    mid=(LEVELS[9]+LEVELS[10])/np.float32(2)
+    codes,scales,shape=nf4_quantize(np.array([[1.,mid],[0.,-1.]],dtype=np.float32),4)
+    assert codes.tolist()==[15,9,7,0] and shape==(2,2)
+    assert nf4_dequantize(codes,scales,shape,4).shape==(2,2)
+
+def test_error_frente_a_uniforme():
+    w=np.random.default_rng(1).standard_normal(64*500).astype(np.float32)
+    codes,scales,shape=nf4_quantize(w,64)
+    nf4=np.mean((w-nf4_dequantize(codes,scales,shape,64))**2)
+    b=w.reshape(-1,64); a=np.abs(b).max(1,keepdims=True); grid=np.linspace(-1,1,16)
+    uni=np.mean((b-a*grid[np.abs(b/a-grid[:,None,None]).argmin(0)])**2)
+    assert nf4<0.9*uni
+`} />
+
+<NumericExercise id="bits-simples" title="Escalas sin comprimir" difficulty={2} question="Para NF4 en bloques completos de 64, con una escala float32 por bloque y sin otros metadatos, ¿cuántos bits por peso se almacenan?" answer={4.5} rtol={0} atol={0} solution="Los índices cuestan 4 bits y la escala de 32 bits se reparte entre 64 pesos: 32/64 = 0,5 bits por peso. Total, 4,5." />
+
+<NumericExercise id="bits-dobles" title="Escalas cuantizadas" difficulty={3} question="Con índices de 4 bits, bloques de 64, escalas de 8 bits y una escala secundaria float32 por cada 256 escalas, ¿cuántos bits por peso resultan? Ignora otros metadatos." answer={4.126953125} rtol={0.000001} solution="Cada peso paga 4 bits de índice, 8/64 = 0,125 bits de su escala cuantizada y 32/(64·256) = 0,001953125 bits de la escala secundaria, que se comparte entre 64·256 pesos. Total: 4,126953125 bits por peso, 0,373 bits menos que sin doble cuantización." />
+
+<NumericExercise id="gb-base-3b" title="La base del 3B en NF4" difficulty={2} question="Qwen2.5-3B tiene 2.774.532.096 parámetros en sus capas lineales. ¿Cuántos GB (10⁹ bytes) ocupan en NF4 con doble cuantización, con el coste de 4,126953125 bits por peso del ejercicio anterior?" answer={1.4313} rtol={0.001} solution="2.774.532.096 × 4,126953125 / 8 = 1,4313·10⁹ bytes, es decir, 1,43 GB. En bf16 serían 5,55 GB. Los 311 millones de parámetros que no se cuantizan (embeddings, normalizaciones y sesgos) ocupan 1,25 GB en float32 tras prepare_model_for_kbit_training: casi lo mismo que toda la base cuantizada." />
+
+<Quiz id="nf4-cero" question="¿Por qué la tabla NF4 tiene exactamente el cero, siete niveles negativos y ocho positivos?" options={["Con 16 niveles simétricos no habría cero; se exige el cero exacto para el relleno y los pesos nulos, y los 15 códigos restantes no se pueden repartir por igual entre los dos signos.","Porque los pesos de las redes entrenadas tienen más valores positivos que negativos y la tabla lo refleja.","Porque NF4 es un formato de coma flotante con bit de signo, y el exponente con sesgo produce un nivel positivo más.","Para que el máximo absoluto de cada bloque se reconstruya sin error, lo que exige un nivel positivo extra."]} answer={0} optionNotes={["Correcto. Es la construcción del artículo: 2^(k−1) cuantiles para la parte positiva, 2^(k−1) − 1 para la negativa y el cero, que es lo que hace bitsandbytes en create_normal_map.","La tabla se deriva de la normal estándar, que es simétrica; la asimetría es aritmética (15 es impar), no un ajuste a los datos.","NF4 es una tabla de consulta de 16 valores indexada por 4 bits; no tiene signo, exponente ni mantisa.","El máximo se reconstruye exacto porque ±1 están en la tabla, y están los dos: eso no explica por qué hay más positivos."]} explanation="Cuatro bits dan 16 códigos. Reservar uno para el cero deja un número impar, y la asimetría 8/7 es el precio de tener a la vez el cero exacto y todos los códigos útiles." />
+
+<Quiz id="nf4-bloque" question="En la figura, el error de NF4 crece de 3,56·10⁻⁵ con B = 32 a 8,12·10⁻⁵ con B = 1024. ¿Cuál es el mecanismo?" options={["La escala de cada bloque es el máximo de más pesos, así que es mayor; los pesos normalizados se concentran cerca de 0 y el error normalizado se paga multiplicado por una escala al cuadrado mayor.","Con bloques mayores hay menos escalas y se pierde precisión al guardarlas en float32.","Los bloques grandes tienen más relleno y el relleno introduce error.","NF4 está calibrada para B = 32 y con otros tamaños sus niveles se recalculan peor."]} answer={0} optionNotes={["Correcto. Es la descomposición del ECM por bloques: cada bloque aporta a_b² por su error normalizado, y E max|Z| pasa de 2,35 a 3,44 entre B = 32 y B = 1024.","Las escalas float32 se guardan sin pérdida apreciable; menos escalas ahorra memoria, no añade error.","La matriz tiene 802816 pesos, múltiplo de todos los bloques probados: no hay relleno. Y el relleno vale 0, que NF4 representa exactamente.","La tabla NF4 es la misma para cualquier B; lo que cambia con B es la distribución de los pesos normalizados."]} explanation="Bloques pequeños adaptan la escala a la magnitud local; el precio son más metadatos. B = 64 equilibra las dos cosas." />
+
+<Quiz id="qlora-backward" question="En el pase hacia atrás de una capa QLoRA, ¿qué necesita realmente la matriz descuantizada Ŵ?" options={["El gradiente respecto a la entrada, ∂L/∂X = GŴ + sGBA, que llega a los adaptadores de las capas anteriores.","El gradiente respecto a Ŵ, para actualizar los códigos NF4 con un paso pequeño.","Nada: como la base está congelada, el pase hacia atrás puede saltarse la capa.","Solo el gradiente de B, porque ∂L/∂B depende de Ŵ."]} answer={0} optionNotes={["Correcto. Por eso se descuantiza también en el pase hacia atrás, y con recomputación cada matriz se reconstruye tres veces por paso.","∂L/∂Ŵ = GᵀX nunca se calcula: la base no se actualiza, y un paso pequeño ni siquiera cambiaría los códigos.","Sin GŴ el gradiente no llegaría a las capas anteriores y sus adaptadores no aprenderían.","∂L/∂B = sGᵀXAᵀ no contiene Ŵ; la dependencia de Ŵ está en ∂L/∂X."]} explanation="Congelar la base elimina su gradiente, no su participación en la propagación hacia atrás." />
+
+<Quiz id="modelo-o-precision" question="Tienes 8 GB y una tarea de dominio. Puedes ajustar Qwen2.5-3B con QLoRA o Qwen2.5-1.5B con LoRA en bf16. ¿Cómo decides?" options={["Ajusto los dos con el mismo presupuesto de datos y pasos, evalúo cada uno sobre su propia base (la del 3B, cuantizada) con el mismo examen reservado y decido con calidad, velocidad, memoria a la longitud real y licencia.","El 3B cuantizado gana siempre, porque más parámetros compensan cualquier pérdida por cuantización.","El 1.5B en bf16 gana siempre, porque la cuantización a 4 bits destruye la calidad.","Elijo el que tenga menor error de reconstrucción en una matriz de pesos."]} answer={0} optionNotes={["Correcto. La evidencia de QLoRA y de los estudios de escalado en k bits sugiere que el modelo mayor cuantizado suele ganar a igual memoria, pero en tu tarea hay que medirlo; y la licencia qwen-research del 3B puede decidir por sí sola.","Es la tendencia que reportan los estudios, no una ley: depende de la tarea, de los datos y de la longitud de secuencia que necesites.","QLoRA igualó a LoRA en 16 bits en los experimentos del artículo; la cuantización cuesta poco en calidad, aunque cuesta velocidad.","El error de una matriz no mide la calidad del modelo en la tarea, y el 1.5B en bf16 no tiene error de cuantización alguno."]} explanation="Son dos modelos distintos: compara resultados medidos en tu tarea con protocolos idénticos, no intuiciones sobre tamaño o precisión." />
+
+<KeyIdea>NF4 guarda cada peso como un índice de 4 bits en una tabla de cuantiles de la normal con el cero exacto, más una escala absmax por bloque que la doble cuantización reduce a 0,127 bits por peso. QLoRA congela esa base, la descuantiza al vuelo en los dos pases y entrena adaptadores de alta precisión sobre ella: la calidad iguala a LoRA en 16 bits a cambio de velocidad, y un 3B cabe holgadamente en 8 GB. El adaptador se entrenó sobre la base cuantizada: evalúa contra ella y no lo fusiones recuantizando.</KeyIdea>

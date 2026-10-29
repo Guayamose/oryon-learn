@@ -1,0 +1,1393 @@
+---
+lesson: p06-l06
+status: completa
+---
+
+import LossSpikeForensics from '@/widgets/p06/l06/LossSpikeForensics';
+
+## Una ejecución que puede sobrevivir a una interrupción
+
+En un entrenamiento de varias noches, una curva descendente no basta: hay que poder reconstruir qué se procesó, qué cambió y desde dónde se puede continuar. Un checkpoint es una instantánea del estado de una máquina de entrenamiento, no solo de sus pesos. La prueba más convincente compara una ejecución continua con otra interrumpida y reanudada en el mismo punto, usando los mismos datos y un entorno determinista.
+
+En esta lección lanzas el preentrenamiento del GPT de la ruta: la arquitectura de GPT-2 pequeño (12 bloques, anchura 768, contexto 1024) con el vocabulario de 513 IDs de <Ref to="p06.pretraining-data-pipeline">la lección de datos</Ref>, entrenada con unos 1730 millones de tokens de FineWeb-Edu. En la RTX 4060 eso son decenas de horas repartidas en varias noches, con pausas, reanudaciones y probablemente alguna incidencia. El objeto de estudio es la ingeniería que convierte esas noches en un único experimento verificable.
+
+El panel muestra registros reales de una ejecución corta del laboratorio: un modelo de dos bloques entrenado durante 400 actualizaciones con los datos de p06-l02, en el que se indujo a propósito un incidente en la actualización 300. Hay tres variantes: un lote sustituido por IDs aleatorios, cinco actualizaciones con la tasa de aprendizaje multiplicada por 30 y un lote formado por un fragmento de 32 tokens repetido. Cada reproducción parte del checkpoint guardado tras la actualización 290 y cambia una sola cosa. Empieza con el lote aleatorio y su reproducción sin ese lote; después elige como A la ejecución con la tasa multiplicada y compara qué intervención la corrige. Cuando tengas tu ejecución, carga el `forensics.json` que genera el informe del laboratorio.
+
+<Figure title="Forense de un pico de pérdida" interactive caption="Registros de una ejecución corta real con incidentes inducidos. Solo se comparan reproducciones que parten del mismo checkpoint.">
+  <LossSpikeForensics client:visible />
+</Figure>
+
+La <Concept id="p06.long-run-monitoring">monitorización de un entrenamiento largo</Concept> une métricas por paso, evaluaciones separadas, muestras y eventos de sistema con identificadores de configuración y datos. Para interpretar una curva necesitas saber qué representa el eje: pasos de optimizador, objetivos procesados o tiempo transcurrido. Con acumulación, un paso de optimizador comprende varios microlotes. Una evaluación debe indicar cuántos objetivos válidos incluye y no entrar en los gradientes de entrenamiento. Es la versión a escala de proyecto de la <Ref to="m20.pretraining-run-monitoring">monitorización de un preentrenamiento</Ref>.
+
+## Presupuesto: tokens, horas y escalado
+
+Para un presupuesto $D$ de tokens y una tasa efectiva sostenida $r$ en tokens por segundo, el tiempo ideal de entrenamiento es $D/r$. Esta cuenta excluye pausas, validaciones, checkpoints y preparación de datos. La tasa pertinente es la del recorrido completo (lectura de lotes, copia, pasada hacia delante y hacia atrás, recorte y AdamW), no la de un kernel aislado, y se mide en la configuración y la carga reales.
+
+Empecemos por el tamaño del modelo. Con vocabulario $V$, contexto $T$, $L$ bloques y anchura $d$, el recuento de <Ref to="p06.gpt-model-implementation">p06-l03</Ref> con pesos atados es
+
+$$
+N = Vd + Td + L\,(12d^2 + 13d) + 2d.
+$$
+
+Con $V=513$, $T=1024$, $L=12$ y $d=768$ salen $N = 86\,236\,416$ parámetros. GPT-2 pequeño tiene 124439808 con la misma fórmula; la diferencia está entera en la tabla de tokens ($50257\cdot768$ frente a $513\cdot768$). El nombre «124M» designa la arquitectura, no el número de parámetros de nuestro modelo.
+
+El estudio de [Hoffmann y colaboradores](https://arxiv.org/abs/2203.15556) entrenó más de 400 modelos entre 70 millones y más de 16 mil millones de parámetros sobre presupuestos de 5 a 500 mil millones de tokens. En su régimen, el tamaño óptimo del modelo y el de datos crecen aproximadamente juntos al aumentar el cómputo (es la <Ref to="m20.compute-optimal-allocation">asignación óptima de cómputo</Ref>). Su modelo Chinchilla usa 70 mil millones de parámetros y 1.4 billones de tokens, una proporción de 20 tokens por parámetro. Es una orientación procedente de un rango, un tokenizador y un corpus concretos, no una garantía de que 20 sea óptimo para cada modelo pequeño, arquitectura o presupuesto de inferencia. Para nuestro modelo, $20N = 1\,724\,728\,320$ tokens.
+
+El plan del laboratorio redondea a 3300 actualizaciones de 524288 tokens: $D = 1\,730\,150\,400$, unos 20.06 tokens por parámetro, dentro del intervalo de 1000 a 3000 millones que permite repartir el trabajo en varias noches. Hay un matiz que no aparece en la regla: un token de nuestro vocabulario contiene menos texto que uno de GPT-2. Sobre los 1000 documentos de p06-l02, el vocabulario propio produjo 2440430 IDs y el de GPT-2 1057455, para 4910435 bytes: 2.01 bytes por token propio frente a 4.64. Nuestros 1730 millones de tokens son unos 3.5 GB de texto, lo que GPT-2 codificaría en unos 750 millones. Si quisieras igualar el texto que implica la regla con el tokenizador de GPT-2, necesitarías unos 4000 millones de tokens propios y más del doble de horas.
+
+El cómputo de entrenamiento se aproxima por $C \approx 6ND \approx 8.95\cdot10^{17}$ FLOPs. Con la fórmula de p06-l03, que añade las multiplicaciones de la atención con $T=1024$, cada token cuesta $3\times189\,550\,080$ FLOPs (pasada hacia delante más una hacia atrás del doble) y el total sube a $9.84\cdot10^{17}$. Por token, el modelo de vocabulario 513 hace el 71 % de las multiplicaciones del de vocabulario 50257, porque desaparece casi toda la proyección final.
+
+Para el tiempo, la referencia medida es la de <Ref to="p06.throughput-optimization">p06-l05</Ref>: 8842 tokens por segundo con vocabulario 50257, microlote 1, BF16, atención cuDNN y AdamW fusionado, y 11717 añadiendo compilación. En la comprobación corta de este laboratorio, el modelo de vocabulario 513 con microlote 4 dio 11301 y 9853 tokens por segundo en dos actualizaciones de 8192 tokens, con la GPU compartida con otros procesos. Son cifras de una ejecución corta, no una promesa; el script imprime la tasa de cada actualización y tu primera hora de entrenamiento fija la estimación real.
+
+| Tasa sostenida | Horas para 1730150400 tokens | Noches de 9 horas |
+|---|---|---|
+| 10000 tokens/s | 48.1 | 5.3 |
+| 12000 tokens/s | 40.0 | 4.4 |
+| 15000 tokens/s | 32.0 | 3.6 |
+
+Los hiperparámetros salen de la literatura y del piloto. La tabla 2.1 y el apéndice B de [GPT-3](https://arxiv.org/abs/2005.14165) fijan para su modelo de 125 millones de parámetros una tasa máxima de $6\cdot10^{-4}$, lotes de 0.5 millones de tokens, Adam con $\beta_1=0.9$, $\beta_2=0.95$ y $\epsilon=10^{-8}$, decaimiento de pesos 0.1, recorte de la norma global a 1, calentamiento lineal y descenso por coseno hasta el 10 % de la tasa. La [reproducción de GPT-2 en llm.c](https://github.com/karpathy/llm.c/discussions/481) usa la misma tasa y el mismo lote. GPT-3 calentaba durante 375 millones de tokens dentro de un plan de 300 mil millones; con 3300 actualizaciones usamos 200 (unos 105 millones de tokens, el 6 % del plan), una elección que debe constar en el registro. El piloto de p06-l04 (13 millones de parámetros, 1000 actualizaciones) dio validación 2.164 con tasa máxima $3\cdot10^{-4}$ y 2.244 con $10^{-3}$: una indicación de que $10^{-3}$ ya es agresiva a esa escala, no una regla que se transfiera sin más a un modelo casi siete veces mayor. No usamos dropout: cada token se ve una sola vez y la validación vigila el sobreajuste.
+
+¿Qué cabe esperar al final? No hay una cifra publicada para un tokenizador de 513 IDs, pero sí una referencia que se puede trasladar a una unidad común. Para comparar pérdidas con tokenizadores distintos se usan bits por byte,
+
+$$
+\mathrm{bpb} = \frac{\sum_i \ell_i}{\ln 2 \cdot \sum_i b_i},
+$$
+
+donde $\ell_i$ es la pérdida en nats del objetivo $i$ y $b_i$ sus bytes. La reproducción de llm.c entrenó la misma arquitectura con 10 mil millones de tokens GPT-2 de FineWeb, terminó con una pérdida de entrenamiento de unos 3.29 nats por token y alcanzó 29.9 % en HellaSwag (frente al 29.4 % del GPT-2 publicado). Con 4.64 bytes por token GPT-2, esa pérdida equivale a unos $3.29/(\ln 2\cdot 4.64)\approx 1.02$ bits por byte; es una conversión aproximada, porque los bytes por token se midieron en nuestra muestra de FineWeb-Edu y no en FineWeb. Nuestro presupuesto ve unos 3.5 GB de texto frente a unos 46 GB, así que debes esperar bastantes más bits por byte que esa referencia. La comparación justa con GPT-2 público llega en la lección siguiente, con el mismo evaluador y los mismos documentos.
+
+## Estado suficiente para reanudar
+
+La <Concept id="p06.exact-resumable-training">reanudación exacta</Concept> exige guardar, al menos, parámetros y buffers del modelo, estado de AdamW, calendario, paso y contador de tokens, estado del cargador, estado de los generadores de Python, NumPy, PyTorch CPU y cada GPU utilizada, además del escalador si se emplea. También guarda configuración, versión del código, identidad del vocabulario y huellas de los shards. Si el checkpoint se toma durante la acumulación, hacen falta además los gradientes parciales y la posición del microlote; es más sencillo guardar justo después del paso del optimizador, cuando no quedan gradientes pendientes. Es la aplicación a escala del <Ref to="m00.training-checkpoint">checkpoint de entrenamiento</Ref> y de la <Ref to="m00.exact-resumption">reanudación exacta</Ref> de m00.
+
+<Theorem title="Reanudación exacta">
+Sea $S_k$ el estado completo tras $k$ actualizaciones y supón que una actualización es una función determinista $S_{k+1}=\Phi(S_k)$ que no depende de nada fuera de $S_k$, y que la pérdida registrada en la actualización $k+1$ es una función $\lambda(S_k)$. Si en la actualización $c$ se guarda $S_c$ y se restaura un estado $\hat S_c = S_c$, la trayectoria reanudada $\hat S_{k+1}=\Phi(\hat S_k)$ cumple $\hat S_k = S_k$ y $\lambda(\hat S_k)=\lambda(S_k)$ para todo $k\ge c$.
+</Theorem>
+
+<Proof>
+Por inducción sobre $k$. El caso $k=c$ es la hipótesis $\hat S_c=S_c$. Si $\hat S_k=S_k$, entonces $\hat S_{k+1}=\Phi(\hat S_k)=\Phi(S_k)=S_{k+1}$, porque $\Phi$ es una función. La igualdad de las pérdidas se sigue de aplicar $\lambda$ a estados iguales.
+</Proof>
+
+La demostración es trivial; lo difícil es cumplir sus hipótesis, y cada fallo práctico rompe una de ellas.
+
+- **El estado guardado no es $S_c$.** Falta un componente. Si se pierden los momentos de AdamW y se reinicia su contador, la primera actualización tiene $\hat m=g$ y $\hat v=g^2$, de modo que cada coordenada se mueve $-\eta\, g_i/(|g_i|+\epsilon)\approx-\eta\,\mathrm{sign}(g_i)$: un paso de tamaño $\eta$ en todas las coordenadas, también en las que el gradiente es puro ruido. Si se conserva el contador pero no los momentos, el paso es $-\eta\,(1-\beta_1)/\sqrt{1-\beta_2}\,\mathrm{sign}(g_i)\approx-0.45\,\eta\,\mathrm{sign}(g_i)$ con $\beta=(0.9,0.95)$. En régimen normal, en cambio, $|\hat m_i|/\sqrt{\hat v_i}$ es pequeño donde el gradiente es ruidoso.
+- **$\Phi$ no es una función.** Los kernels con sumas atómicas o con un orden de reducción variable dan resultados distintos en ejecuciones idénticas, porque la suma en coma flotante no es asociativa (la <Ref to="m00.gpu-nondeterminism">no determinación en GPU</Ref>). Sin modo determinista, la reanudación solo puede aspirar a la misma distribución de trayectorias.
+- **$\Phi$ depende de algo fuera de $S$.** Una cola de lotes ya precargada por trabajadores, un generador que vive en otro proceso, una tasa calculada a partir del reloj o un muestreo periódico que consume el generador global del entrenamiento.
+
+El orden de restauración importa. Primero se construyen objetos compatibles y se cargan sus estados; después se restauran los generadores antes de solicitar el siguiente lote o ejecutar dropout. El cargador debe guardar su propio cursor y generador si los usa. Los trabajadores asíncronos pueden haber prefetchado datos: o bien registras esa cola y sus estados, o bien diseñas un punto de sincronización que permita reconstruirla. Una semilla inicial aislada no recupera el estado avanzado de un generador (es la <Ref to="m00.seeding-strategy">estrategia de semillas</Ref>).
+
+Este control pequeño ejecuta un modelo CPU con dropout, AdamW y un cargador con cursor. Compara una trayectoria continua de ocho pasos con otra que guarda tras cuatro y restaura antes de continuar. Es la prueba mínima del mecanismo; el laboratorio repite la comparación entre procesos distintos y en GPU.
+
+```python run runtime=local title="Interrupción y reanudación determinista en CPU"
+import copy, os, random, tempfile
+from pathlib import Path
+import numpy as np
+import torch
+
+torch.set_num_threads(1)
+torch.use_deterministic_algorithms(True)
+
+def init():
+    random.seed(17); np.random.seed(17); torch.manual_seed(17)
+    model = torch.nn.Sequential(torch.nn.Linear(3, 8), torch.nn.Tanh(),
+                                torch.nn.Dropout(0.25), torch.nn.Linear(8, 1))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=3, gamma=0.9)
+    return model, optimizer, scheduler
+
+def steps(model, optimizer, scheduler, cursor, count):
+    losses = []
+    for _ in range(count):
+        # El cursor reconstruye este lote determinista; dropout usa el RNG de torch.
+        x = torch.tensor([[float(cursor % 5), 1., -1.]])
+        y = torch.tensor([[float(cursor % 3)]])
+        optimizer.zero_grad(set_to_none=True)
+        loss = (model(x) - y).square().mean()
+        loss.backward(); optimizer.step(); scheduler.step()
+        losses.append(loss.item()); cursor += 1
+    return cursor, losses
+
+def save(path, model, optimizer, scheduler, cursor):
+    state = dict(model=model.state_dict(), optimizer=optimizer.state_dict(),
+                 scheduler=scheduler.state_dict(), cursor=cursor,
+                 py=random.getstate(), np=np.random.get_state(), rng=torch.get_rng_state())
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            torch.save(state, f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+def load(path, model, optimizer, scheduler):
+    # Solo archivos propios confiables: este formato contiene objetos de Python.
+    state = torch.load(path, map_location='cpu', weights_only=False)
+    model.load_state_dict(state['model']); optimizer.load_state_dict(state['optimizer'])
+    scheduler.load_state_dict(state['scheduler'])
+    random.setstate(state['py']); np.random.set_state(state['np'])
+    torch.set_rng_state(state['rng'])
+    return state['cursor']
+
+model, opt, sched = init()
+cursor, full = steps(model, opt, sched, 0, 8)
+reference = copy.deepcopy(model.state_dict())
+reference_opt = copy.deepcopy(opt.state_dict())
+reference_sched = copy.deepcopy(sched.state_dict())
+model, opt, sched = init()
+cursor, first = steps(model, opt, sched, 0, 4)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'checkpoint.pt'
+    save(path, model, opt, sched, cursor)
+    resumed, opt2, sched2 = init()
+    cursor = load(path, resumed, opt2, sched2)
+    cursor, second = steps(resumed, opt2, sched2, cursor, 4)
+assert full == first + second
+assert all(torch.equal(reference[k], resumed.state_dict()[k]) for k in reference)
+def same(a, b):
+    if isinstance(a, torch.Tensor): return torch.equal(a, b)
+    if isinstance(a, dict): return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)): return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+assert same(reference_opt, opt2.state_dict()) and same(reference_sched, sched2.state_dict())
+print('Pérdidas continuas y reanudadas idénticas:', full == first + second)
+print('Parámetros finales idénticos:', all(torch.equal(reference[k], resumed.state_dict()[k]) for k in reference))
+print('Optimizador y calendario idénticos:', same(reference_opt, opt2.state_dict()) and same(reference_sched, sched2.state_dict()))
+print('Cursor final:', cursor, 'pérdidas posteriores:', [round(x, 7) for x in second])
+```
+
+Para sustituir un checkpoint sin dejar el destino a medio escribir, crea un fichero temporal en el mismo directorio, escribe y vacía sus datos, cierra y sustituye el destino con `os.replace` (la <Ref to="m00.atomic-writes">escritura atómica</Ref>). La sustitución protege frente a lectores que verían un fichero parcial, dentro de las garantías del sistema de archivos; la resistencia a cortes de corriente requiere también el tratamiento de sincronización del directorio y del dispositivo apropiado al sistema. No sobrescribas el único checkpoint: escribe uno nuevo con el número de paso en el nombre, publica un puntero `latest.json` con su hash y solo entonces borra los antiguos que excedan el número que conservas. Los checkpoints anteriores a una incidencia se marcan como protegidos para poder reproducirla.
+
+Nunca cargues un checkpoint serializado de una fuente en la que no confíes: el formato de pickle de Python puede ejecutar código al deserializar. Por eso el laboratorio guarda solo tensores y tipos simples (listas, números, cadenas) y carga con `torch.load(..., weights_only=True)`, que rechaza cualquier otro objeto.
+
+El modo determinista reduce fuentes conocidas de variación, pero no promete identidad entre versiones, plataformas o dispositivos. [PyTorch documenta](https://docs.pytorch.org/docs/stable/notes/randomness.html) límites y opciones de reproducibilidad. Compara en el mismo entorno las pérdidas, el siguiente lote, parámetros y estados del optimizador; si difieren, localiza el primer paso divergente y revisa tanto el cargador como los generadores y los kernels. Un test corto que pasa es necesario, pero no prueba automáticamente que una ejecución larga en otro entorno sea idéntica.
+
+## Monitorización y alertas
+
+Cada actualización del laboratorio escribe una línea JSON con paso, tokens acumulados, pérdida media de los microlotes, tasa, norma global del gradiente antes del recorte, duración y tokens por segundo. Cada diez actualizaciones añade las normas por bloque, el máximo de los logits de atención y, cada veinte, temperatura, potencia y reloj de la GPU. La validación, las muestras y los eventos van a ficheros aparte. Tras una reanudación desde el paso $c$, el script descarta las líneas de pasos posteriores a $c$ que se escribieron antes del corte: si no, la curva tendría dos versiones de los mismos pasos.
+
+Un pico se define respecto de una referencia que se adapta a una pérdida que baja. Con $\delta_k=\ell_k-\mu_{k-1}$ y un factor $a\in(0,1)$, la media y la varianza con pesos exponenciales se actualizan con
+
+$$
+\mu_k=\mu_{k-1}+a\,\delta_k,\qquad \sigma_k^2=(1-a)\left(\sigma_{k-1}^2+a\,\delta_k^2\right),
+$$
+
+que da a la observación de hace $j$ pasos un peso proporcional a $(1-a)^j$; con $a=0.05$ la memoria efectiva es de unos $1/a=20$ pasos. La alerta salta cuando $\delta_k>5\,\sigma_{k-1}$ y además $\delta_k>0.05\,\mu_{k-1}$: la primera condición mide la sorpresa respecto del ruido reciente; la segunda evita alertas por desviaciones minúsculas cuando el ruido es casi nulo. Una segunda regla vigila la norma del gradiente, con alerta si supera 2.5 veces su media exponencial. Las observaciones que disparan una alerta no actualizan la referencia: si lo hicieran, un pico elevaría la media y la varianza y ocultaría el siguiente.
+
+Este detector tiene puntos ciegos que hay que conocer. Una degradación gradual mueve la referencia con ella y puede no disparar nunca la regla de la pérdida; la validación periódica y la comparación de la tendencia lo cubren. Y una pérdida más baja de lo normal no es una alerta de pérdida, aunque su gradiente sí puede serlo.
+
+Un valor NaN o una pérdida que no se recupera exige conservar la evidencia y detener o pausar la ejecución para investigar. El script comprueba que la pérdida y la norma son finitas antes de llamar a `opt.step()`; si no lo son, registra el lote, el estado del cargador y el último checkpoint, no actualiza los pesos y termina con código 3. Volver a un checkpoint anterior permite repetir el incidente; bajar la tasa, modificar el lote o añadir una mitigación son intervenciones distintas y deben registrarse.
+
+En un portátil, registra temperatura, potencia y tasa sostenida cuando el sistema lo permita, y establece una política de pausa compatible con el hardware. El script lee `nvidia-smi` periódicamente; si la temperatura alcanza `max_temp` (85 °C por defecto, ajústalo a la documentación de tu equipo), guarda un checkpoint y espera a que baje diez grados. Una caída de throughput por debajo del 60 % de la mediana de las últimas 50 actualizaciones genera otra alerta. Puede relacionarse con temperatura, carga compartida, espera de datos o cambios de forma; una cifra aislada no identifica la causa. Separa alertas de entrenamiento y alertas del sistema, y conserva hora y contexto de cada una.
+
+Las muestras periódicas (tres prompts fijos, temperatura 0.8, top-k 50) usan su propio `torch.Generator` con semilla fija, y la medición de los logits de atención se hace con el modelo en modo evaluación. Las dos decisiones tienen el mismo motivo: si la observación consumiera el generador global, la trayectoria dependería de cuándo se observa y la reanudación dejaría de ser exacta.
+
+## Del síntoma al diagnóstico
+
+La <Concept id="p06.loss-spike-diagnosis">investigación de un pico de pérdida</Concept> empieza registrando el lote y el checkpoint anterior: un promedio móvil puede detectar una desviación, pero un lote difícil no equivale necesariamente a divergencia. Comprueba si los datos contienen repeticiones, corrupción, IDs inesperados o un cambio de distribución; contrasta con validación y verifica si el siguiente paso se recupera. Registra norma global antes del recorte, normas por bloque, tasa, gradientes no finitos, máximos de logits de atención y memoria. Si no has instrumentado un dato, márcalo como ausente en vez de inferirlo de la curva.
+
+Si un lote contiene texto repetido miles de veces, eso justifica inspeccionar su procedencia y repetirlo desde el checkpoint previo. No demuestra por sí solo que el texto causase el pico. Una reproducción controlada mantiene constantes el estado y la semilla, cambia una variable y contrasta varias trayectorias cuando el coste lo permite. La experiencia de [PaLM](https://arxiv.org/abs/2204.02311) es instructiva: su modelo mayor sufrió unos 20 picos pese al recorte del gradiente; los mitigaron reiniciando desde un checkpoint unas 100 actualizaciones antes del pico y saltando entre 200 y 500 lotes. Al entrenar con esos mismos lotes desde un checkpoint anterior distinto no reapareció el pico, y concluyeron que los picos surgían de la combinación de lotes concretos con un estado concreto de los parámetros, no de «datos malos» por sí solos.
+
+Dos mecanismos de inestabilidad están bien documentados. El crecimiento de los logits de atención: si $\|q\|\,\|k\|$ crece, los logits $q\cdot k/\sqrt{d_h}$ se disparan, el softmax se concentra en una sola posición y la entropía de la atención colapsa (el <Ref to="m18.attention-entropy-collapse">colapso de entropía</Ref>); la <Ref to="m18.qk-normalization">normalización de consultas y claves</Ref> acota esos logits. Y la divergencia de los logits de salida, que se frena con una pérdida auxiliar $z$ proporcional a $\log^2 Z$, donde $Z$ es la función de partición del softmax final. El trabajo de [Wortsman y colaboradores](https://arxiv.org/abs/2309.14322) reproduce ambos en modelos pequeños entrenados con tasas altas y muestra que esas mitigaciones también funcionan a esa escala; no convierte esos mecanismos en explicación automática de cualquier pico observado. Por eso el laboratorio registra el máximo de los logits de atención: es la medida directa del primer mecanismo.
+
+Las tres variantes del panel enseñan a leer estas señales; todas son de la misma ejecución corta y una sola semilla.
+
+- **Lote de IDs aleatorios.** La pérdida salta de 4.343 a 7.708 en la actualización 300 (la referencia exponencial era 4.358 con desviación 0.066) y la norma del gradiente a 6.65, cuando su media rondaba 1. Saltan las dos reglas. La actualización siguiente ya vuelve a 4.371. Saltar ese lote elimina el pico. Reducir la tasa por 10 no lo elimina: la pérdida de la actualización 300 se mide antes de aplicarla, de modo que una intervención sobre la tasa solo puede cambiar lo que viene después. Y saltar el lote no mejora lo que sigue: la pérdida media de las actualizaciones 306 a 320 es 4.332 saltándolo y 4.324 sin saltarlo; como al saltar cambian todos los lotes siguientes, esa diferencia es del orden del ruido entre lotes.
+- **Tasa multiplicada por 30 durante cinco actualizaciones.** No hay un salto aislado sino una subida: 4.212, 4.497, 4.515, 4.578 y 4.761 en las actualizaciones 300 a 304. La regla de la pérdida no la detecta, porque la referencia sube con ella; la de la norma salta en la 304, con 3.78. Saltar el lote 300 no corrige nada (media de 306 a 320: 4.554 frente a 4.553 sin intervenir); reducir la tasa en esas cinco actualizaciones devuelve la pérdida a la trayectoria normal (4.324). La validación pasó de 4.3059 en la actualización 250 a 4.3469 en la 300; en la variante del lote aleatorio, con las mismas 299 primeras actualizaciones, bajó a 4.2500.
+- **Fragmento repetido.** La pérdida baja a 4.087, porque el texto repetido es fácil de predecir, pero la norma del gradiente sube a 2.86. Solo la regla de la norma lo detecta, y el lote guardado muestra una proporción de tokens distintos de 0.22.
+
+El máximo de los logits de atención se movió en la dirección que predice el primer mecanismo: entre las actualizaciones 295 y 320 llegó a 4.95 en la variante de la tasa, frente a 3.25 y 3.28 en las otras dos. Son valores pequeños en un modelo de dos bloques, y con una sola ejecución no bastan para atribuirle la subida de pérdida; en la ejecución larga, una subida sostenida de esa curva es una señal a vigilar. El registro completo contiene además cuatro alertas de la regla de la norma entre las actualizaciones 52 y 79, al principio del entrenamiento, cuando la norma todavía fluctúa mucho, y alertas de throughput reales: la GPU se compartía con otros procesos durante la ejecución.
+
+<Warning title="Tres errores de una ejecución larga">
+
+Guardar solo los pesos pierde el optimizador, el cargador y los generadores: la reanudación cambia el recorrido de datos y da un paso brusco de AdamW. Sobrescribir el último checkpoint en el sitio deja, si el proceso muere a mitad, un fichero corrupto como única copia. Y dejar un portátil sin vigilancia térmica durante muchas horas expone a reducciones de reloj o apagados que el registro debe poder explicar. Reanudar exactamente una ejecución defectuosa solo reproduce el defecto: verifica por separado la integridad de los datos, la validación y el protocolo de evaluación.
+
+</Warning>
+
+## Laboratorio
+
+El laboratorio es un script de unas 1000 líneas, `pretrain.py`, que la primera celda escribe en `p06_pretrain` (configurable con `P06_PRETRAIN_DIR`) y prueba en CPU. Necesita haber ejecutado la preparación de p06-l02: lee su manifiesto y su vocabulario de `p06_data` (o `P06_DATA_DIR`) y los verifica por hash. No copia el código de las lecciones anteriores: extrae de los MDX vigentes el codificador BPE de p06-l01, el pipeline y el `TokenLoader` de p06-l02 y la clase `GPT` de p06-l03, y guarda sus hashes en cada checkpoint. Instala PyTorch con CUDA, `numpy`, `pyarrow`, `matplotlib` y las dependencias de p06-l01 (`regex`, `tiktoken`, `hypothesis`). Necesitarás unos 13 GB de disco: 4.3 GB de parquet, 3.6 GB de shards, alrededor de 1 GB por checkpoint completo y 345 MB por cada copia de solo pesos.
+
+Las órdenes del script son `selftest`, `prepare`, `train`, `resume-test`, `spike-demo`, `replay` y `report`. La configuración `full` contiene el plan descrito: microlote 4, contexto 1024, 128 microlotes por actualización, 3300 actualizaciones, validación cada 100 sobre 160 ventanas fijas, muestras cada 250, checkpoint completo cada 50 (se conservan los dos últimos y los protegidos) y copia de solo pesos cada 500 para la evaluación de la lección siguiente. La comprobación corta dio un pico de 4.59 GiB de memoria de tensores con microlote 4 y de 7.39 GiB con microlote 8, demasiado cerca de los 8 GB de la tarjeta.
+
+```python run runtime=local title="Script del preentrenamiento y pruebas rápidas"
+"""Escribe el laboratorio de p06-l06 en P06_PRETRAIN_DIR y ejecuta sus pruebas rápidas en CPU."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+import matplotlib  # el informe dibuja la curva; se comprueba aquí que está instalado
+
+def project_root():
+    configured = os.environ.get('P06_PROJECT_ROOT')
+    for c in ([Path(configured)] if configured else [Path.cwd(), *Path.cwd().parents]):
+        if (c / 'src/content/lessons/p06').is_dir():
+            return c.resolve()
+    raise FileNotFoundError('Define P06_PROJECT_ROOT con la raíz del proyecto')
+
+PROJECT = project_root()
+DATA = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+LAB = Path(os.environ.get('P06_PRETRAIN_DIR', 'p06_pretrain')).resolve()
+LAB.mkdir(parents=True, exist_ok=True)
+source = r'''
+"""Preentrenamiento largo y reanudable del GPT de la ruta p06 (lección p06-l06).
+
+Órdenes (ejecútalas desde cualquier carpeta; las rutas salen de paths.json o del entorno):
+  python pretrain.py selftest                  pruebas rápidas en CPU, sin datos
+  python pretrain.py prepare --files 2         corpus FineWeb-Edu tokenizado con el BPE de p06-l02
+  python pretrain.py train --preset full       ejecución larga; repite la orden para reanudar
+  python pretrain.py resume-test               reanudación exacta entre procesos (modo determinista)
+  python pretrain.py spike-demo                pico inducido en un modelo pequeño y reproducciones
+  python pretrain.py replay --run R --from C --at S --intervention skip
+  python pretrain.py report --run R            curva, incidencias y JSON para el panel forense
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if '--deterministic' in sys.argv or (len(sys.argv) > 1 and sys.argv[1] in ('resume-test', 'spike-demo')):
+    os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'   # antes de inicializar CUDA
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+_paths = json.loads((HERE / 'paths.json').read_text(encoding='utf-8')) if (HERE / 'paths.json').exists() else {}
+OUT = Path(os.environ.get('P06_PRETRAIN_DIR', HERE)).resolve()
+DATA02 = Path(os.environ.get('P06_DATA_DIR', _paths.get('data', OUT.parent / 'p06_data'))).resolve()
+
+def find_root():
+    configured = os.environ.get('P06_PROJECT_ROOT', _paths.get('root'))
+    candidates = [Path(configured)] if configured else [HERE, *HERE.parents, Path.cwd(), *Path.cwd().parents]
+    for c in candidates:
+        if (c / 'src/content/lessons/p06').is_dir():
+            return c.resolve()
+    raise FileNotFoundError('No encuentro src/content/lessons/p06: define P06_PROJECT_ROOT')
+
+ROOT = find_root()
+os.environ['P06_PROJECT_ROOT'] = str(ROOT)
+os.environ['P06_DATA_DIR'] = str(DATA02)
+
+# ---------------------------------------------------------------- código de las lecciones anteriores
+def lesson_cell(filename, title):
+    text = (ROOT / 'src/content/lessons/p06' / filename).read_text(encoding='utf-8')
+    marker = '`' * 3 + f'python run runtime=local title="{title}"\n'
+    return text.split(marker, 1)[1].split('\n' + '`' * 3, 1)[0]
+
+def sha(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+_cache = {}
+def l02():
+    """Pipeline de p06-l02: TokenLoader, file_hash, verify_manifest y la regla de partición."""
+    if 'l02' not in _cache:
+        cell = lesson_cell('l02-datos-de-preentrenamiento.mdx', 'Descarga, tokenización en procesos y shards')
+        quotes = "'" * 3
+        code = cell.split('source = r' + quotes + '\n', 1)[1].split('\n' + quotes, 1)[0]
+        env = {'__name__': 'pipeline_p06_l02'}
+        exec(compile(code, 'p06-l02.mdx', 'exec'), env)
+        _cache['l02'] = (env, sha(code))
+    return _cache['l02']
+
+def l03():
+    """Clase GPT de p06-l03 (sin ejecutar sus controles)."""
+    if 'l03' not in _cache:
+        cell = lesson_cell('l03-modelo-gpt-y-paridad.mdx', 'GPT propio y controles')
+        code = cell.split('\nattention_test()\nbehavior_test()', 1)[0]
+        env = {'__name__': 'modelo_p06_l03'}
+        exec(compile(code, 'p06-l03.mdx', 'exec'), env)
+        _cache['l03'] = (env, sha(code))
+    return _cache['l03']
+
+def l01_encoder(ranks, eot):
+    os.environ['BPE_DATA_DIR'] = str(OUT / 'bpe_cache')
+    code = lesson_cell('l01-tokenizador-bpe.mdx', 'Codificador y entrenador BPE incremental')
+    env = {'__name__': 'bpe_p06_l01'}
+    exec(compile(code, 'p06-l01.mdx', 'exec'), env)
+    return env['make_text_encoder'](ranks, special_id=eot)
+
+def vocabulary():
+    """Vocabulario de p06-l02, verificado contra su manifiesto."""
+    env, _ = l02()
+    manifest = json.loads((DATA02 / 'manifest.json').read_text(encoding='utf-8'))
+    env['verify_manifest'](manifest)
+    payload = json.loads((DATA02 / manifest['vocab_file']).read_text(encoding='utf-8'))
+    ranks = {bytes.fromhex(k): v for k, v in payload['vocab_hex'].items()}
+    eot = payload['special_id']
+    rev = {v: k for k, v in ranks.items()}
+    rev[eot] = payload['special_literal'].encode('utf-8')
+    return manifest, ranks, eot, rev
+
+def file_sha256(path):
+    d = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 22), b''):
+            d.update(chunk)
+    return d.hexdigest()
+
+def atomic_bytes(path, writer):
+    """Escribe en un temporal del mismo directorio, fsync y os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            writer(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def atomic_json(path, obj):
+    atomic_bytes(path, lambda f: f.write(json.dumps(obj, ensure_ascii=False, indent=1).encode('utf-8')))
+
+def append_jsonl(path, obj):
+    with open(path, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + '\n')
+
+def read_jsonl(path):
+    if not Path(path).exists():
+        return []
+    rows = []
+    for line in Path(path).read_text(encoding='utf-8').splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass          # una última línea cortada por una interrupción
+    return rows
+
+def truncate_jsonl(path, last_step):
+    """Tras reanudar desde el paso c, descarta registros de pasos > c escritos antes del corte."""
+    if Path(path).exists():
+        rows = [r for r in read_jsonl(path) if r.get('step', -1) <= last_step]
+        atomic_bytes(path, lambda f: f.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows).encode('utf-8')))
+
+# ---------------------------------------------------------------- corpus a escala
+REPO = 'HuggingFaceFW/fineweb-edu'
+
+def hub_json(url):
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return json.loads(r.read())
+
+def download(revision, entry, folder):
+    """Descarga reanudable (cabecera Range) y verificación SHA-256 del fichero LFS."""
+    import urllib.request
+    target = folder / Path(entry['path']).name
+    if target.exists() and target.stat().st_size == entry['size']:
+        return target
+    part = target.with_suffix('.part')
+    url = f'https://huggingface.co/datasets/{REPO}/resolve/{revision}/{entry["path"]}'
+    for attempt in range(20):
+        have = part.stat().st_size if part.exists() else 0
+        if have == entry['size']:
+            break
+        request = urllib.request.Request(url, headers={'Range': f'bytes={have}-'} if have else {})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as r, open(part, 'ab' if have and r.status == 206 else 'wb') as f:
+                while chunk := r.read(1 << 23):
+                    f.write(chunk)
+        except OSError as error:
+            print('descarga interrumpida, reintento:', error, flush=True)
+            time.sleep(min(120, 5 * 2 ** attempt))
+        print(f'{target.name}: {part.stat().st_size / 1e9:.2f} de {entry["size"] / 1e9:.2f} GB', flush=True)
+    if file_sha256(part) != entry['lfs']['oid']:
+        raise ValueError(f'SHA-256 distinto en {target.name}: borra {part} y repite')
+    os.replace(part, target)
+    return target
+
+ENCODER = None
+def _worker_init(ranks, eot):
+    global ENCODER
+    ENCODER = l01_encoder(ranks, eot)
+
+def _worker(text):
+    ids = ENCODER(text)
+    arr = np.asarray(ids, dtype=np.int64)
+    return arr.astype('<u2').tobytes(), int(arr.min(initial=0)), int(arr.max(initial=0)), len(ids)
+
+class ShardWriter:
+    """Acumula IDs uint16 y publica shards con el hash en el nombre."""
+    def __init__(self, folder, name, shard_tokens):
+        self.folder, self.name, self.size = Path(folder), name, shard_tokens
+        self.buffer = np.empty(shard_tokens, dtype='<u2')
+        self.fill, self.shards, self.tokens, self.docs = 0, [], 0, 0
+    def add(self, ids):
+        self.docs += 1
+        while len(ids):
+            take = min(len(ids), self.size - self.fill)
+            self.buffer[self.fill:self.fill + take] = ids[:take]
+            self.fill += take
+            ids = ids[take:]
+            if self.fill == self.size:
+                self.flush()
+    def flush(self):
+        if not self.fill:
+            return
+        data = self.buffer[:self.fill].tobytes()
+        digest = hashlib.sha256(data).hexdigest()
+        path = self.folder / f'{self.name}-{len(self.shards):05d}-{digest}.bin'
+        atomic_bytes(path, lambda f: f.write(data))
+        self.shards.append({'file': path.name, 'tokens': self.fill, 'sha256': digest})
+        self.tokens += self.fill
+        self.fill = 0
+
+def split_of(raw):
+    """La misma regla que p06-l02: primeros 8 bytes del SHA-256, módulo 10."""
+    key = hashlib.sha256(raw).digest()
+    return key, ('valid' if int.from_bytes(key[:8], 'big') % 10 == 0 else 'train')
+
+def prepare(args):
+    import itertools
+    import multiprocessing
+    import pyarrow.parquet as pq
+    manifest02, ranks, eot, _ = vocabulary()
+    corpus = OUT / 'corpus'
+    corpus.mkdir(parents=True, exist_ok=True)
+    if args.parquet:
+        sources = [{'path': str(Path(p).resolve()), 'sha256': file_sha256(p)} for p in args.parquet]
+        files, revision = [Path(s['path']) for s in sources], 'local'
+    else:
+        revision = hub_json(f'https://huggingface.co/api/datasets/{REPO}/revision/main')['sha']
+        tree = hub_json(f'https://huggingface.co/api/datasets/{REPO}/tree/{revision}/sample/10BT')
+        entries = sorted([e for e in tree if e['path'].endswith('.parquet')], key=lambda e: e['path'])[:args.files]
+        files = [download(revision, e, OUT / 'downloads') for e in entries]
+        sources = [{'path': e['path'], 'size': e['size'], 'sha256': e['lfs']['oid']} for e in entries]
+    writers = {'train': ShardWriter(corpus, 'train', args.shard_tokens), 'valid': ShardWriter(corpus, 'valid', args.shard_tokens)}
+    caps = {'train': args.max_train_tokens, 'valid': args.max_valid_tokens}
+    seen, stats = set(), {'documents': 0, 'duplicates': 0, 'valid_over_cap': 0, 'bytes': {'train': 0, 'valid': 0}}
+    def texts():
+        for path in files:
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=1024, columns=['text']):
+                for text in batch.column(0).to_pylist():
+                    raw = text.encode('utf-8')
+                    key, split = split_of(raw)
+                    stats['documents'] += 1
+                    if key in seen:
+                        stats['duplicates'] += 1
+                        continue
+                    seen.add(key)
+                    if writers[split].tokens + writers[split].fill >= caps[split]:
+                        if split == 'valid':
+                            stats['valid_over_cap'] += 1
+                            continue
+                        return
+                    stats['bytes'][split] += len(raw)
+                    yield split, text
+    start, done, stream = time.time(), 0, texts()
+    # Se envían bloques acotados de documentos: un map sobre todo el corpus lo cargaría entero en memoria.
+    with multiprocessing.Pool(args.workers, initializer=_worker_init, initargs=(ranks, eot)) as pool:
+        while chunk := list(itertools.islice(stream, 2048)):
+            for (split, _), (data, low, high, n) in zip(chunk, pool.map(_worker, [t for _, t in chunk], chunksize=64)):
+                if n and (low < 0 or high >= eot):
+                    raise ValueError('ID fuera del vocabulario ordinario')
+                ids = np.frombuffer(data, dtype='<u2')
+                writers[split].add(np.concatenate([ids, np.array([eot], dtype='<u2')]))
+            done += len(chunk)
+            print(f'{done} documentos, tokens', {k: w.tokens + w.fill for k, w in writers.items()},
+                  f'{time.time() - start:.0f} s', flush=True)
+    for w in writers.values():
+        w.flush()
+    env, l02_sha = l02()
+    manifest = {
+        'dataset': REPO, 'config': 'sample-10BT', 'revision': revision, 'sources': sources,
+        'split': 'sha256-primeros-8-bytes-modulo-10 (igual que p06-l02)', 'dedup': 'SHA-256 exacto del texto UTF-8',
+        'documents_read': stats['documents'], 'duplicates': stats['duplicates'], 'valid_docs_over_cap': stats['valid_over_cap'],
+        'eot_id': eot, 'dtype': '<u2', 'vocab_file': manifest02['vocab_file'], 'vocab_sha256': manifest02['vocab_sha256'],
+        'tokenizer_code_sha256': manifest02['tokenizer_code_sha256'], 'pipeline_code_sha256': l02_sha,
+        'parts': {k: {'documents': w.docs, 'tokens': w.tokens, 'bytes': stats['bytes'][k], 'shards': w.shards} for k, w in writers.items()},
+        'seconds': round(time.time() - start, 1)}
+    atomic_json(corpus / 'manifest.json', manifest)
+    print(json.dumps({k: v for k, v in manifest.items() if k != 'parts'}, ensure_ascii=False, indent=1))
+    for k, p in manifest['parts'].items():
+        print(f"{k}: {p['documents']} documentos, {p['tokens']} tokens, {p['bytes'] / max(p['tokens'], 1):.3f} bytes por token, {len(p['shards'])} shards")
+
+def open_corpus(kind):
+    """Devuelve rutas de shards, identidad del corpus, eot y tabla id -> bytes."""
+    manifest02, ranks, eot, rev = vocabulary()
+    if kind == 'l02':
+        folder, manifest = DATA02, manifest02
+        parts = {'train': manifest['parts']['train'], 'valid': manifest['parts']['valid']}
+    else:
+        folder = OUT / 'corpus'
+        manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+        if manifest['vocab_sha256'] != manifest02['vocab_sha256']:
+            raise ValueError('El corpus se tokenizó con otro vocabulario: repite prepare')
+        parts = manifest['parts']
+        for part in parts.values():
+            for s in part['shards']:
+                p = folder / s['file']
+                if p.stat().st_size != 2 * s['tokens']:
+                    raise ValueError(f'Shard incompleto: {p}')
+    identity = {'corpus': kind, 'vocab_sha256': manifest02['vocab_sha256'],
+                'shards': [s['sha256'] for part in parts.values() for s in part['shards']]}
+    paths = {k: [folder / s['file'] for s in parts[k]['shards']] for k in ('train', 'valid')}
+    return paths, identity, eot, rev
+
+# ---------------------------------------------------------------- configuración
+PRESETS = {
+    # Arquitectura de GPT-2 pequeño con el vocabulario propio; hiperparámetros de GPT-3 Small.
+    'full': dict(layers=12, heads=12, d=768, context=1024, dropout=0.0, micro_batch=4, batch_tokens=524288,
+                 steps=3300, warmup=200, lr=6e-4, min_lr=6e-5, weight_decay=0.1, beta2=0.95, clip=1.0,
+                 eval_every=100, eval_windows=160, monitor_every=10, sample_every=250, ckpt_every=50,
+                 snapshot_every=500, keep=2, corpus='pretrain'),
+    # Comprobación de extremo a extremo en minutos.
+    'smoke': dict(layers=4, heads=4, d=256, context=256, dropout=0.0, micro_batch=8, batch_tokens=8192,
+                  steps=120, warmup=10, lr=1e-3, min_lr=1e-4, weight_decay=0.1, beta2=0.95, clip=1.0,
+                  eval_every=20, eval_windows=32, monitor_every=5, sample_every=60, ckpt_every=10,
+                  snapshot_every=60, keep=2, corpus='l02'),
+    # Reanudación exacta y pico inducido: dropout activo para ejercitar los generadores.
+    'tiny': dict(layers=2, heads=4, d=128, context=128, dropout=0.1, micro_batch=4, batch_tokens=1024,
+                 steps=40, warmup=5, lr=1e-3, min_lr=1e-4, weight_decay=0.1, beta2=0.95, clip=1.0,
+                 eval_every=10, eval_windows=16, monitor_every=1, sample_every=0, ckpt_every=10,
+                 snapshot_every=0, keep=100, corpus='l02'),
+}
+COMMON = dict(seed=1337, data_seed=42, deterministic=False, compile=False, max_temp=85, spike_k=5.0,
+              spike_rel=0.05, ema=0.05, spike_after=50, grad_ratio=2.5, throughput_drop=0.6, inject_step=-1, inject_kind='',
+              prompts=['The theory of evolution', 'In mathematics, a prime number', 'The French Revolution began'])
+
+def build_config(args):
+    cfg = dict(COMMON, **PRESETS[args.preset], preset=args.preset)
+    for item in args.set or []:
+        key, value = item.split('=', 1)
+        if key not in cfg:
+            raise KeyError(f'Clave desconocida: {key}')
+        try:
+            cfg[key] = json.loads(value)
+        except json.JSONDecodeError:
+            cfg[key] = value
+    if args.deterministic:
+        cfg['deterministic'] = True
+    tokens_per_micro = cfg['micro_batch'] * cfg['context']
+    if cfg['batch_tokens'] % tokens_per_micro:
+        raise ValueError('batch_tokens debe ser múltiplo de micro_batch * context')
+    cfg['accum'] = cfg['batch_tokens'] // tokens_per_micro
+    if not 0 < cfg['warmup'] < cfg['steps']:
+        raise ValueError('Se exige 0 < warmup < steps')
+    cfg['run'] = args.run or cfg['preset']
+    return cfg
+
+def lr_at(s, warmup, total, peak, floor):
+    """Convención de p06-l04 con s = número de la actualización, 1 <= s <= total."""
+    if not (0 < warmup < total and 0 <= s <= total and 0 <= floor <= peak):
+        raise ValueError('parámetros del calendario inválidos')
+    if s < warmup:
+        return peak * s / warmup
+    return floor + 0.5 * (peak - floor) * (1 + math.cos(math.pi * (s - warmup) / (total - warmup)))
+
+# ---------------------------------------------------------------- estado y checkpoints
+def rng_state(torch):
+    np_state = np.random.get_state()
+    return {'python': random.getstate(), 'numpy': [np_state[0], np_state[1].tolist(), *np_state[2:]],
+            'torch': torch.get_rng_state(),
+            'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}
+
+def set_rng_state(torch, state):
+    v, internal, gauss = state['python']
+    random.setstate((v, tuple(internal), gauss))
+    name, keys, pos, has_gauss, cached = state['numpy']
+    np.random.set_state((name, np.asarray(keys, dtype=np.uint32), pos, has_gauss, cached))
+    torch.set_rng_state(state['torch'])
+    if state['cuda']:
+        torch.cuda.set_rng_state_all(state['cuda'])
+
+def save_checkpoint(run, torch, payload, keep, protected):
+    folder = run / 'checkpoints'
+    path = folder / f'ckpt-{payload["step"]:06d}.pt'
+    atomic_bytes(path, lambda f: torch.save(payload, f))
+    digest = file_sha256(path)
+    atomic_json(run / 'latest.json', {'step': payload['step'], 'file': path.name, 'sha256': digest})
+    olds = sorted(folder.glob('ckpt-*.pt'))
+    for old in olds[:-keep]:
+        if int(old.stem.split('-')[1]) not in protected:
+            old.unlink()      # se borra solo después de publicar y apuntar al nuevo
+    return path
+
+def load_checkpoint(run, torch, step=None):
+    if step is None:
+        latest = json.loads((run / 'latest.json').read_text(encoding='utf-8'))
+        path = run / 'checkpoints' / latest['file']
+        if file_sha256(path) != latest['sha256']:
+            raise ValueError('El checkpoint más reciente no coincide con latest.json')
+    else:
+        path = run / 'checkpoints' / f'ckpt-{step:06d}.pt'
+    # weights_only=True: solo tensores y tipos simples; un fichero ajeno no puede ejecutar código al cargarse.
+    return torch.load(path, map_location='cpu', weights_only=True)
+
+# ---------------------------------------------------------------- bucle de entrenamiento
+STOP = {'flag': False}
+OMIT = set()
+
+def gpu_status():
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=temperature.gpu,power.draw,clocks.sm,utilization.gpu',
+                              '--format=csv,noheader,nounits', '-i', os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0]],
+                             capture_output=True, text=True, timeout=10).stdout.strip().split(', ')
+        return {'temp_c': float(out[0]), 'power_w': float(out[1]), 'sm_mhz': float(out[2]), 'util': float(out[3])}
+    except Exception:
+        return None
+
+class Trainer:
+    def __init__(self, cfg, run, out_metrics=None, save=True):
+        import torch
+        import torch.nn.functional as F
+        self.torch, self.F, self.cfg, self.run, self.save = torch, F, cfg, run, save
+        self.device = 'cuda' if torch.cuda.is_available() and not cfg.get('cpu') else 'cpu'
+        if cfg['deterministic']:
+            torch.use_deterministic_algorithms(True)
+            torch.backends.cudnn.benchmark = False
+        torch.backends.cuda.matmul.allow_tf32 = not cfg['deterministic']
+        self.paths, self.identity, self.eot, self.rev = open_corpus(cfg['corpus'])
+        env, model_sha = l03()
+        _, l02_sha = l02()
+        self.identity.update(model_code_sha256=model_sha, pipeline_code_sha256=l02_sha,
+                             script_sha256=file_sha256(Path(__file__)))
+        torch.manual_seed(cfg['seed'])
+        self.vocab = self.eot + 1
+        self.model = env['GPT'](vocab=self.vocab, context=cfg['context'], layers=cfg['layers'], heads=cfg['heads'],
+                                d=cfg['d'], dropout=cfg['dropout']).to(self.device).train()
+        decay, no_decay = [], []
+        for name, p in self.model.named_parameters():
+            (decay if p.ndim >= 2 and name not in ('transformer.wte.weight', 'transformer.wpe.weight') else no_decay).append(p)
+        self.opt = torch.optim.AdamW([{'params': decay, 'weight_decay': cfg['weight_decay']},
+                                      {'params': no_decay, 'weight_decay': 0.0}], lr=cfg['lr'],
+                                     betas=(0.9, cfg['beta2']), eps=1e-8, fused=self.device == 'cuda')
+        self.loader = env_l02()['TokenLoader'](self.paths['train'], cfg['micro_batch'], cfg['context'], seed=cfg['data_seed'])
+        self.forward = torch.compile(self.model) if cfg['compile'] else self.model
+        self.step, self.tokens = 0, 0
+        self.detector = {'mean': None, 'var': 0.0, 'gmean': None, 'n': 0, 'rates': []}
+        self.metrics = out_metrics or run / 'metrics.jsonl'
+        self.valid = self.valid_windows()
+
+    def backend(self):
+        from torch.nn.attention import sdpa_kernel, SDPBackend
+        if self.device != 'cuda' or self.cfg['deterministic']:
+            return sdpa_kernel(SDPBackend.MATH)
+        return sdpa_kernel([SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH])
+
+    def autocast(self):
+        import contextlib
+        if self.device == 'cuda':
+            return self.torch.autocast(device_type='cuda', dtype=self.torch.bfloat16)
+        return contextlib.nullcontext()
+
+    def valid_windows(self):
+        """Ventanas fijas y consecutivas de validación: no consumen aleatoriedad."""
+        T, out = self.cfg['context'], []
+        for path in self.paths['valid']:
+            arr = np.memmap(path, dtype='<u2', mode='r')
+            for start in range(0, len(arr) - T, T):
+                out.append(np.array(arr[start:start + T + 1], dtype=np.int64))
+                if len(out) == self.cfg['eval_windows']:
+                    break
+            if len(out) == self.cfg['eval_windows']:
+                break
+        rows = np.stack(out)
+        self.valid_bytes = int(sum(len(self.rev[int(t)]) for t in rows[:, 1:].ravel() if t != self.eot))
+        return rows
+
+    def state(self):
+        return {'step': self.step, 'tokens': self.tokens, 'model': self.model.state_dict(),
+                'optimizer': self.opt.state_dict(), 'loader': self.loader.state_dict(),
+                'rng': rng_state(self.torch), 'detector': self.detector, 'config': self.cfg, 'identity': self.identity}
+
+    def restore(self, state):
+        for key in ('config', 'identity'):
+            mine = {k: v for k, v in getattr(self, 'cfg' if key == 'config' else 'identity').items() if k not in ('cpu',)}
+            theirs = {k: v for k, v in state[key].items() if k not in ('cpu',)}
+            if key == 'identity':
+                mine.pop('script_sha256'); theirs.pop('script_sha256')
+            if mine != theirs:
+                diff = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
+                raise ValueError(f'El checkpoint no corresponde a esta {key}: {diff}')
+        self.model.load_state_dict(state['model'])
+        # OMIT solo existe para el control negativo de resume-test: demuestra que la prueba detecta el fallo.
+        if 'optimizer' not in OMIT:
+            self.opt.load_state_dict(state['optimizer'])
+        if 'loader' not in OMIT:
+            self.loader.load_state_dict(state['loader'])
+        if 'rng' not in OMIT:
+            set_rng_state(self.torch, state['rng'])
+        self.detector = state['detector']
+        self.step, self.tokens = state['step'], state['tokens']
+
+    @property
+    def protected(self):
+        p = self.run / 'protected.json'
+        return set(json.loads(p.read_text(encoding='utf-8'))) if p.exists() else set()
+
+    def checkpoint(self):
+        if self.save:
+            save_checkpoint(self.run, self.torch, self.state(), self.cfg['keep'], self.protected)
+
+    def batch(self, step):
+        position = (self.loader.epoch, self.loader.cursor)
+        xs = [self.loader.next() for _ in range(self.cfg['accum'])]
+        planned = (0, self.cfg['inject_step'] * self.cfg['accum'] * self.cfg['micro_batch'])
+        if self.cfg['inject_kind'] in ('random', 'repeat') and position == planned:
+            # Incidente inducido: el cargador entrega un lote anómalo en esa posición de los datos.
+            g = np.random.default_rng(self.cfg['inject_step'])
+            for i, (x, y) in enumerate(xs):
+                if self.cfg['inject_kind'] == 'random':
+                    span = g.integers(0, self.eot, size=(x.shape[0], x.shape[1] + 1))
+                else:   # 'repeat': un mismo fragmento de 32 tokens repetido hasta llenar la ventana
+                    piece = np.concatenate([x[0, :32]] * (x.shape[1] // 32 + 1))[:x.shape[1] + 1]
+                    span = np.tile(piece, (x.shape[0], 1))
+                xs[i] = (span[:, :-1], span[:, 1:])
+        return xs
+
+    @property
+    def T(self):
+        return self.cfg['context']
+
+    def attention_logit_max(self, x):
+        """Máximo de q·k/sqrt(d_h) sobre posiciones causales, por bloque, en la primera secuencia."""
+        torch, inputs = self.torch, {}
+        hooks = [b.attn.register_forward_pre_hook(lambda m, a, i=i: inputs.__setitem__(i, a[0][:1].detach()))
+                 for i, b in enumerate(self.model.transformer.h)]
+        try:
+            self.model.eval()          # sin dropout: no consume el generador del entrenamiento
+            with torch.no_grad(), self.backend(), self.autocast():
+                self.model(x[:1])
+            self.model.train()
+            out = []
+            with torch.no_grad():
+                for i, block in enumerate(self.model.transformer.h):
+                    h = inputs[i].float()
+                    q, k, _ = block.attn.c_attn(h).float().split(self.cfg['d'], dim=-1)
+                    H, dh = self.cfg['heads'], self.cfg['d'] // self.cfg['heads']
+                    q = q.view(1, -1, H, dh).transpose(1, 2); k = k.view(1, -1, H, dh).transpose(1, 2)
+                    s = (q @ k.transpose(-1, -2)) / math.sqrt(dh)
+                    t = s.shape[-1]
+                    mask = torch.ones(t, t, dtype=torch.bool, device=s.device).tril()
+                    out.append(s.masked_fill(~mask, -float('inf')).amax().item())
+            return out
+        finally:
+            for h in hooks:
+                h.remove()
+
+    def evaluate(self):
+        torch, F = self.torch, self.F
+        self.model.eval()
+        total, count = 0.0, 0
+        with torch.no_grad(), self.backend(), self.autocast():
+            for i in range(0, len(self.valid), self.cfg['micro_batch']):
+                rows = torch.from_numpy(self.valid[i:i + self.cfg['micro_batch']]).to(self.device)
+                logits = self.forward(rows[:, :-1])
+                total += F.cross_entropy(logits.float().reshape(-1, self.vocab), rows[:, 1:].reshape(-1), reduction='sum').item()
+                count += rows[:, 1:].numel()
+        self.model.train()
+        loss = total / count
+        return {'step': self.step, 'tokens': self.tokens, 'val_loss': loss, 'targets': count,
+                'bits_per_byte': total / (math.log(2) * self.valid_bytes)}
+
+    def sample(self, prompt, length=120):
+        torch = self.torch
+        enc = getattr(self, 'encoder', None)
+        if enc is None:
+            _, ranks, eot, _ = vocabulary()
+            enc = self.encoder = l01_encoder(ranks, eot)
+        ids = enc(prompt)
+        g = torch.Generator(device=self.device).manual_seed(2026)   # generador propio: no altera el del entrenamiento
+        self.model.eval()
+        with torch.no_grad(), self.backend(), self.autocast():
+            for _ in range(length):
+                x = torch.tensor([ids[-self.T:]], device=self.device)
+                logits = self.model(x)[0, -1].float()
+                top = torch.topk(logits, 50)
+                probs = torch.softmax(top.values / 0.8, dim=-1)
+                token = int(top.indices[torch.multinomial(probs, 1, generator=g)].item())
+                if token == self.eot:
+                    break
+                ids.append(token)
+        self.model.train()
+        return b''.join(self.rev[i] for i in ids).decode('utf-8', errors='replace')
+
+    def describe(self, x):
+        ids = x[0]
+        text = b''.join(self.rev[int(t)] for t in ids[:400]).decode('utf-8', errors='replace')
+        return {'text': text, 'unique_token_ratio': round(len(set(ids.tolist())) / len(ids), 4),
+                'eot_count': int((ids == self.eot).sum())}
+
+    def event(self, kind, **detail):
+        row = {'step': self.step, 'tokens': self.tokens, 'kind': kind, 'time': time.strftime('%Y-%m-%d %H:%M:%S'), **detail}
+        append_jsonl(self.run / 'events.jsonl', row)
+        print('ALERTA', json.dumps(row, ensure_ascii=False)[:600], flush=True)
+
+    def train_step(self, lr_scale=1.0, skip=False):
+        torch, F, cfg = self.torch, self.F, self.cfg
+        s = self.step + 1
+        lr = lr_at(s, cfg['warmup'], cfg['steps'], cfg['lr'], cfg['min_lr']) * lr_scale
+        if cfg['inject_kind'] == 'lr' and cfg['inject_step'] < s <= cfg['inject_step'] + 5:
+            lr *= 30          # incidente inducido: cinco pasos con la tasa multiplicada por 30
+        for group in self.opt.param_groups:
+            group['lr'] = lr
+        loader_before = self.loader.state_dict()
+        if skip:
+            self.batch(self.step)          # se descarta el lote de este paso
+        micro = self.batch(self.step)
+        monitor = cfg['monitor_every'] and s % cfg['monitor_every'] == 0
+        t0 = time.perf_counter()
+        losses = []
+        with self.backend():
+            for x, y in micro:
+                x = torch.from_numpy(np.ascontiguousarray(x)).to(self.device, non_blocking=True)
+                y = torch.from_numpy(np.ascontiguousarray(y)).to(self.device, non_blocking=True)
+                with self.autocast():
+                    logits = self.forward(x)
+                    loss = F.cross_entropy(logits.float().reshape(-1, self.vocab), y.reshape(-1))
+                (loss / cfg['accum']).backward()
+                losses.append(loss.detach())
+        losses = torch.stack(losses).float().cpu().tolist()
+        row = {'step': s, 'tokens': self.tokens + cfg['batch_tokens'], 'loss': sum(losses) / len(losses), 'lr': lr}
+        if monitor:
+            row['grad_norms'] = {f'bloque_{i}': math.sqrt(sum(p.grad.float().square().sum().item()
+                                 for p in b.parameters() if p.grad is not None)) for i, b in enumerate(self.model.transformer.h)}
+            row['attention_logit_max'] = max(self.attention_logit_max(torch.from_numpy(np.ascontiguousarray(micro[0][0])).to(self.device)))
+        norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), cfg['clip']).item()
+        row['grad_norm'] = norm
+        if not (math.isfinite(row['loss']) and math.isfinite(norm)):
+            worst = int(np.argmax([l if math.isfinite(l) else float('inf') for l in losses]))
+            self.event('no_finito', loss=row['loss'], grad_norm=norm, loader=loader_before, micro_losses=losses,
+                       batch=self.describe(micro[worst][0]))
+            self.opt.zero_grad(set_to_none=True)
+            raise FloatingPointError('Pérdida o gradiente no finitos: evidencia guardada, sin actualizar')
+        self.opt.step()
+        self.opt.zero_grad(set_to_none=True)
+        if self.device == 'cuda':
+            torch.cuda.synchronize()
+        dt = time.perf_counter() - t0
+        self.step, self.tokens = s, row['tokens']
+        row.update(seconds=dt, tokens_per_second=cfg['batch_tokens'] / dt)
+        # Detectores: media y varianza exponenciales de la pérdida y media exponencial de la norma.
+        d, a = self.detector, cfg['ema']
+        alerts = []
+        if d['mean'] is not None and d['n'] >= cfg['spike_after']:
+            excess = row['loss'] - d['mean']
+            if excess > cfg['spike_k'] * math.sqrt(d['var']) and excess > cfg['spike_rel'] * d['mean']:
+                alerts.append(('pico', {'ema': d['mean'], 'sd': math.sqrt(d['var'])}))
+            if norm > cfg['grad_ratio'] * d['gmean']:
+                alerts.append(('norma', {'grad_norm_ema': d['gmean']}))
+        if alerts:
+            worst = int(np.argmax(losses))
+            row['batch'] = self.describe(micro[worst][0])
+            for kind, extra in alerts:
+                self.event(kind, loss=row['loss'], grad_norm=norm, micro_losses=losses, loader=loader_before,
+                           batch=row['batch'], checkpoint=self.last_checkpoint(), **extra)
+            self.protect(self.last_checkpoint())
+        if d['mean'] is None:
+            d['mean'], d['gmean'] = row['loss'], norm
+        elif not alerts:          # una anomalía no contamina la referencia
+            diff = row['loss'] - d['mean']
+            d['mean'] += a * diff
+            d['var'] = (1 - a) * (d['var'] + a * diff * diff)
+            d['gmean'] += a * (norm - d['gmean'])
+        d['n'] += 1
+        rates = d['rates'] = (d['rates'] + [row['tokens_per_second']])[-50:]
+        slow = len(rates) == 50 and row['tokens_per_second'] < cfg['throughput_drop'] * float(np.median(rates))
+        if slow and not d.get('slow'):
+            self.event('throughput', tokens_per_second=row['tokens_per_second'], median=float(np.median(rates)))
+        d['slow'] = slow
+        return row
+
+    def last_checkpoint(self):
+        p = self.run / 'latest.json'
+        return json.loads(p.read_text(encoding='utf-8'))['step'] if p.exists() else None
+
+    def protect(self, step):
+        if step is not None and self.save:
+            atomic_json(self.run / 'protected.json', sorted(self.protected | {step}))
+
+def env_l02():
+    return l02()[0]
+
+def report_memory(torch):
+    if torch.cuda.is_available():
+        print(f'memoria CUDA máxima reservada por tensores: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB', flush=True)
+
+def run_training(cfg, hours=None, stop_after=None, fresh=False):
+    import torch
+    run = OUT / 'runs' / cfg['run']
+    if fresh and run.exists():
+        shutil.rmtree(run)
+    (run / 'checkpoints').mkdir(parents=True, exist_ok=True)
+    tr = Trainer(cfg, run)
+    if (run / 'latest.json').exists():
+        tr.restore(load_checkpoint(run, torch))
+        print(f'Reanudado tras el paso {tr.step} ({tr.tokens} tokens)', flush=True)
+    else:
+        atomic_json(run / 'config.json', {'config': cfg, 'identity': tr.identity})
+        tr.checkpoint()   # estado del paso 0: permite repetir desde el principio
+    for name in ('metrics.jsonl', 'valid.jsonl', 'samples.jsonl', 'events.jsonl'):
+        truncate_jsonl(run / name, tr.step)
+    n = sum(p.numel() for p in tr.model.parameters())
+    print(f"parámetros {n}, acumulación {cfg['accum']}, tokens por paso {cfg['batch_tokens']}, plan {cfg['steps']} pasos", flush=True)
+    signal.signal(signal.SIGINT, lambda *a: STOP.__setitem__('flag', True))
+    start = time.time()
+    if tr.step == 0:
+        append_jsonl(run / 'valid.jsonl', tr.evaluate())
+    while tr.step < cfg['steps']:
+        if STOP['flag'] or (run / 'STOP').exists() or (hours and time.time() - start > 3600 * hours):
+            tr.checkpoint()
+            print(f'Pausa ordenada tras el paso {tr.step}: vuelve a lanzar train para continuar', flush=True)
+            return tr
+        try:
+            row = tr.train_step()
+        except FloatingPointError as error:
+            tr.protect(tr.last_checkpoint())
+            print(f'{error}. Reproduce desde el checkpoint {tr.last_checkpoint()} con replay.', flush=True)
+            sys.exit(3)
+        s = tr.step
+        if cfg['monitor_every'] and s % (cfg['monitor_every'] * 2) == 0 and tr.device == 'cuda':
+            status = gpu_status()
+            if status:
+                row['gpu'] = status
+                if status['temp_c'] >= cfg['max_temp']:
+                    tr.event('temperatura', **status)
+                    tr.checkpoint()
+                    while (status := gpu_status()) and status['temp_c'] > cfg['max_temp'] - 10:
+                        time.sleep(30)
+        append_jsonl(run / 'metrics.jsonl', row)
+        if s % max(1, cfg['monitor_every']) == 0 or s == 1:
+            print(f"paso {s} pérdida {row['loss']:.4f} norma {row['grad_norm']:.3f} lr {row['lr']:.2e} {row['tokens_per_second']:.0f} tok/s", flush=True)
+        if cfg['eval_every'] and (s % cfg['eval_every'] == 0 or s == cfg['steps']):
+            v = tr.evaluate()
+            append_jsonl(run / 'valid.jsonl', v)
+            print(f"validación paso {s}: {v['val_loss']:.4f} nats/token, {v['bits_per_byte']:.4f} bits/byte", flush=True)
+        if cfg['sample_every'] and (s % cfg['sample_every'] == 0 or s == cfg['steps']):
+            for prompt in cfg['prompts']:
+                append_jsonl(run / 'samples.jsonl', {'step': s, 'prompt': prompt, 'text': tr.sample(prompt)})
+        if s % cfg['ckpt_every'] == 0 or s == cfg['steps']:
+            tr.checkpoint()
+            if cfg['inject_kind'] and s <= cfg['inject_step'] < s + cfg['ckpt_every']:
+                tr.protect(s)     # incidente inducido: se conserva el estado previo para reproducirlo
+        if cfg['snapshot_every'] and (s % cfg['snapshot_every'] == 0 or s == cfg['steps']):
+            snap = run / 'snapshots' / f'model-{s:06d}.pt'
+            atomic_bytes(snap, lambda f: torch.save({'step': s, 'tokens': tr.tokens, 'model': tr.model.state_dict(),
+                                                     'config': cfg, 'identity': tr.identity}, f))
+        if stop_after and s >= stop_after:
+            tr.checkpoint()
+            print(f'Interrupción solicitada tras el paso {s}', flush=True)
+            report_memory(torch)
+            return tr
+    print('Plan completado', flush=True)
+    report_memory(torch)
+    return tr
+
+def cmd_train(args):
+    args.preset = args.preset or 'full'
+    cfg = build_config(args)
+    run_training(cfg, hours=args.hours, stop_after=args.stop_after, fresh=args.fresh)
+
+def subprocess_train(preset, run, extra, stop_after=None, fresh=False, omit=None):
+    cmd = [sys.executable, str(Path(__file__)), 'train', '--preset', preset, '--run', run, '--deterministic', *extra]
+    if omit:
+        cmd += ['--omit', omit]
+    if stop_after:
+        cmd += ['--stop-after', str(stop_after)]
+    if fresh:
+        cmd += ['--fresh']
+    env = dict(os.environ, PYTHONUTF8='1', CUBLAS_WORKSPACE_CONFIG=':4096:8')
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding='utf-8')
+    if result.returncode:
+        print(result.stdout[-3000:], result.stderr[-3000:])
+        raise RuntimeError('falló el subproceso de entrenamiento')
+    return result.stdout
+
+def cmd_resume_test(args):
+    """Ejecución continua frente a otra que se corta en un proceso y continúa en otro."""
+    import torch
+    extra = []
+    for item in args.set or []:
+        extra += ['--set', item]
+    preset = args.preset or 'tiny'
+    steps = build_config(argparse.Namespace(preset=preset, set=args.set, deterministic=True, run='x'))['steps']
+    cut = args.stop_after or steps // 2
+    subprocess_train(preset, 'resume-continua', extra, fresh=True)
+    subprocess_train(preset, 'resume-cortada', extra, stop_after=cut, fresh=True)
+    subprocess_train(preset, 'resume-cortada', extra, omit=args.omit)
+    a = read_jsonl(OUT / 'runs/resume-continua/metrics.jsonl')
+    b = read_jsonl(OUT / 'runs/resume-cortada/metrics.jsonl')
+    keys = ('step', 'tokens', 'loss', 'lr', 'grad_norm')
+    same_losses = [tuple(r[k] for k in keys) for r in a] == [tuple(r[k] for k in keys) for r in b]
+    sa = load_checkpoint(OUT / 'runs/resume-continua', torch)
+    sb = load_checkpoint(OUT / 'runs/resume-cortada', torch)
+    same_params = all(torch.equal(sa['model'][k], sb['model'][k]) for k in sa['model'])
+    def same(x, y):
+        if isinstance(x, torch.Tensor):
+            return torch.equal(x, y)
+        if isinstance(x, dict):
+            return x.keys() == y.keys() and all(same(x[k], y[k]) for k in x)
+        if isinstance(x, (list, tuple)):
+            return len(x) == len(y) and all(same(u, v) for u, v in zip(x, y))
+        return x == y
+    same_opt = same(sa['optimizer'], sb['optimizer'])
+    same_loader = sa['loader'] == sb['loader']
+    first = next((r['step'] for r, q in zip(a, b) if r['loss'] != q['loss']), None)
+    print(f'Corte tras el paso {cut} de {steps}; pasos registrados {len(a)} y {len(b)}')
+    print('Pérdidas, tasas y normas idénticas bit a bit:', same_losses, '| primer paso distinto:', first)
+    print('Parámetros finales idénticos:', same_params, '| AdamW idéntico:', same_opt, '| cargador idéntico:', same_loader)
+    print('Pérdidas tras el corte:', [round(r['loss'], 6) for r in b if r['step'] > cut][:6])
+    ok = same_losses and same_params and same_opt and same_loader
+    if args.omit:
+        print(f'Control negativo sin restaurar {args.omit}: la prueba', 'NO detectó el fallo' if ok else 'detectó la divergencia')
+        if ok:
+            raise SystemExit(1)
+    elif not ok:
+        raise SystemExit(1)
+
+def cmd_replay(args):
+    """Reproduce desde un checkpoint conservado, con una sola intervención declarada."""
+    import torch
+    src = OUT / 'runs' / args.run
+    cfg = json.loads((src / 'config.json').read_text(encoding='utf-8'))['config']
+    name = args.name or f"{args.run}-desde-{args.from_step}-{args.intervention.replace('*', 'x')}"
+    out = OUT / 'replays' / name
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    tr = Trainer(cfg, src, out_metrics=out / 'metrics.jsonl', save=False)
+    tr.run = out
+    tr.restore(load_checkpoint(src, torch, args.from_step))
+    if args.intervention.startswith('lr*'):
+        label = f'tasa ×{float(args.intervention[3:])} en las actualizaciones {args.at} a {args.at + args.window - 1}'
+    elif args.intervention == 'skip':
+        label = f'saltar el lote de la actualización {args.at}'
+    elif args.intervention == 'none':
+        label = 'ninguna (misma reproducción)'
+    else:
+        raise ValueError("Intervención desconocida: usa none, skip o lr*FACTOR")
+    atomic_json(out / 'replay.json', {'run': args.run, 'checkpoint': f'{args.run}/ckpt-{args.from_step:06d}',
+                                      'intervention': label, 'at': args.at, 'steps': args.steps})
+    for _ in range(args.steps):
+        s = tr.step + 1
+        scale, skip = 1.0, False
+        if args.intervention.startswith('lr*') and args.at <= s < args.at + args.window:
+            scale = float(args.intervention[3:])
+        if args.intervention == 'skip' and s == args.at:
+            skip = True
+        row = tr.train_step(lr_scale=scale, skip=skip)
+        append_jsonl(out / 'metrics.jsonl', row)
+    print(f'{name}: {label}; pérdidas', [round(r["loss"], 4) for r in read_jsonl(out / "metrics.jsonl")])
+
+def cmd_spike_demo(args):
+    """Modelo pequeño, incidente inducido en la actualización 300 y reproducciones desde el checkpoint 290."""
+    extra = ['--set', 'steps=400', '--set', 'warmup=20', '--set', 'inject_step=299', '--set', f'inject_kind={args.kind}',
+             '--set', 'keep=3', '--set', 'eval_every=50', '--set', 'monitor_every=1']
+    run = f'demo-{args.kind}'
+    subprocess_train('tiny', run, extra, fresh=True)
+    for intervention, window in (('none', 1), ('skip', 1), ('lr*0.1', 5)):
+        cmd = [sys.executable, str(Path(__file__)), 'replay', '--run', run, '--from', '290', '--at', '300',
+               '--steps', '30', '--intervention', intervention, '--window', str(window), '--deterministic']
+        r = subprocess.run(cmd, env=dict(os.environ, PYTHONUTF8='1'), capture_output=True, text=True, encoding='utf-8')
+        print(r.stdout.strip()[-800:], r.stderr.strip()[-1500:] if r.returncode else '')
+    cmd_report(argparse.Namespace(run=run, replays=True))
+
+def cmd_report(args):
+    run = OUT / 'runs' / args.run
+    metrics, valid = read_jsonl(run / 'metrics.jsonl'), read_jsonl(run / 'valid.jsonl')
+    events, samples = read_jsonl(run / 'events.jsonl'), read_jsonl(run / 'samples.jsonl')
+    def point(r):
+        p = {'step': r['step'], 'loss': r['loss'], 'grad_norm': r['grad_norm']}
+        if 'grad_norms' in r:
+            p['grad_norms'] = r['grad_norms']
+        if 'attention_logit_max' in r:
+            p['attention_logit_max'] = r['attention_logit_max']
+        if 'batch' in r:
+            b = r['batch']
+            p['batch'] = f"Proporción de tokens distintos {b['unique_token_ratio']}, separadores {b['eot_count']}.\n{b['text'][:400]}"
+        return p
+    keep = {e['step'] for e in events}
+    stride = max(1, len(metrics) // 4000)
+    pts = [point(r) for i, r in enumerate(metrics) if i % stride == 0 or r['step'] in keep or 'grad_norms' in r][:5000]
+    runs = [{'name': f'{args.run}, ejecución completa', 'points': pts}]
+    for rep in sorted((OUT / 'replays').glob(f'{args.run}-*')) if getattr(args, 'replays', True) and (OUT / 'replays').exists() else []:
+        meta = json.loads((rep / 'replay.json').read_text(encoding='utf-8'))
+        start = int(meta['checkpoint'].rsplit('-', 1)[1])
+        end = start + meta['steps']
+        if not any(r.get('checkpoint') == meta['checkpoint'] and 'intervention' not in r for r in runs):
+            runs.append({'name': f'{args.run}, original', 'checkpoint': meta['checkpoint'],
+                         'points': [point(r) for r in metrics if start < r['step'] <= end]})
+        runs.append({'name': f'{args.run}, reproducción', 'checkpoint': meta['checkpoint'], 'intervention': meta['intervention'],
+                     'points': [point(r) for r in read_jsonl(rep / 'metrics.jsonl')]})
+    report = {'source': f'p06-l06 pretrain.py, ejecución {args.run}', 'runs': runs}
+    atomic_json(run / 'forensics.json', report)
+    lines = [f'# Registro de incidencias de {args.run}', '']
+    for e in events:
+        lines.append(f"- paso {e['step']} ({e['time']}): {e['kind']} " + json.dumps({k: v for k, v in e.items() if k not in ('step', 'time', 'kind', 'loader', 'batch')}, ensure_ascii=False))
+    lines.append('')
+    lines.append('Completa a mano: hipótesis, reproducción, intervención aislada, resultado y decisión.')
+    atomic_bytes(run / 'incidents.md', lambda f: f.write('\n'.join(lines).encode('utf-8')))
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(8, 4.5))
+        tok = np.array([r['tokens'] for r in metrics], dtype=float) / 1e9
+        loss = np.array([r['loss'] for r in metrics])
+        if len(loss) > 20:
+            k = 20
+            ax.plot(tok[k - 1:], np.convolve(loss, np.ones(k) / k, mode='valid'), label='entrenamiento (media de 20 pasos)')
+        ax.plot([v['tokens'] / 1e9 for v in valid], [v['val_loss'] for v in valid], 'o-', label='validación')
+        ax.set_xlabel('miles de millones de tokens'); ax.set_ylabel('nats por token'); ax.legend(); ax.grid(alpha=0.3)
+        fig.tight_layout(); fig.savefig(run / 'curve.png', dpi=120); plt.close(fig)
+    except ImportError:
+        pass
+    if valid:
+        last = valid[-1]
+        print(f"validación final: paso {last['step']}, {last['tokens']} tokens, {last['val_loss']:.4f} nats/token, {last['bits_per_byte']:.4f} bits/byte")
+    print(f'{len(metrics)} pasos registrados, {len(events)} alertas, {len(samples)} muestras; informe en {run}')
+
+def cmd_selftest(args):
+    """Pruebas rápidas en CPU: calendario, escritura atómica, recorte del registro y reanudación."""
+    import torch
+    assert lr_at(1, 10, 100, 1e-3, 1e-4) == 1e-4 and lr_at(10, 10, 100, 1e-3, 1e-4) == 1e-3
+    assert abs(lr_at(100, 10, 100, 1e-3, 1e-4) - 1e-4) < 1e-18
+    env = env_l02()
+    texts = ['uno', 'dos', 'tres', 'uno', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once']
+    train, valid, dup = env['dedup_split'](texts)
+    mine = {t: split_of(t.encode('utf-8'))[1] for t in texts}
+    assert sorted(train) == sorted(t for t in set(texts) if mine[t] == 'train') and dup == 1
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        atomic_json(d / 'a.json', {'x': 1})
+        try:
+            atomic_bytes(d / 'a.json', lambda f: (f.write(b'{"x": 2'), 1 / 0))
+        except ZeroDivisionError:
+            pass
+        assert json.loads((d / 'a.json').read_text()) == {'x': 1} and [p.name for p in d.iterdir()] == ['a.json']
+        for s in range(1, 6):
+            append_jsonl(d / 'm.jsonl', {'step': s})
+        with open(d / 'm.jsonl', 'a', encoding='utf-8') as f:
+            f.write('{"step": 6, "lo')        # línea cortada por un apagón
+        truncate_jsonl(d / 'm.jsonl', 3)
+        assert [r['step'] for r in read_jsonl(d / 'm.jsonl')] == [1, 2, 3]
+    GPT = l03()[0]['GPT']
+    def make():
+        torch.manual_seed(0)
+        model = GPT(vocab=64, context=16, layers=1, heads=2, d=16, dropout=0.2)
+        return model, torch.optim.AdamW(model.parameters(), lr=1e-2)
+    data = torch.randint(0, 64, (12, 2, 17), generator=torch.Generator().manual_seed(1))
+    def go(model, opt, a, b):
+        out = []
+        for i in range(a, b):
+            opt.zero_grad()
+            loss = torch.nn.functional.cross_entropy(model(data[i][:, :-1]).reshape(-1, 64), data[i][:, 1:].reshape(-1))
+            loss.backward(); opt.step(); out.append(loss.item())
+        return out
+    m1, o1 = make(); full = go(m1, o1, 0, 12)
+    m2, o2 = make(); part = go(m2, o2, 0, 6)
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d)
+        save_checkpoint(run, torch, {'step': 6, 'model': m2.state_dict(), 'optimizer': o2.state_dict(), 'rng': rng_state(torch)}, 2, set())
+        state = load_checkpoint(run, torch)
+    m3, o3 = make()
+    torch.manual_seed(999)                      # se pisa a propósito: debe restaurarse
+    m3.load_state_dict(state['model']); o3.load_state_dict(state['optimizer']); set_rng_state(torch, state['rng'])
+    assert full == part + go(m3, o3, 6, 12), 'la reanudación en CPU no coincide'
+    print('selftest: calendario, partición, escritura atómica, registro y reanudación en CPU correctos')
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('command', choices=['selftest', 'prepare', 'train', 'resume-test', 'spike-demo', 'replay', 'report'])
+    p.add_argument('--preset', choices=sorted(PRESETS))
+    p.add_argument('--run'); p.add_argument('--set', action='append')
+    p.add_argument('--deterministic', action='store_true'); p.add_argument('--fresh', action='store_true')
+    p.add_argument('--hours', type=float); p.add_argument('--stop-after', type=int)
+    p.add_argument('--files', type=int, default=2); p.add_argument('--parquet', nargs='*')
+    p.add_argument('--max-train-tokens', type=int, default=1_800_000_000)
+    p.add_argument('--max-valid-tokens', type=int, default=20_000_000)
+    p.add_argument('--shard-tokens', type=int, default=100_000_000)
+    p.add_argument('--workers', type=int, default=int(os.environ.get('P06_WORKERS', '4')))
+    p.add_argument('--from', dest='from_step', type=int); p.add_argument('--at', type=int)
+    p.add_argument('--steps', type=int, default=20); p.add_argument('--window', type=int, default=1)
+    p.add_argument('--intervention', default='none'); p.add_argument('--name')
+    p.add_argument('--kind', default='random', choices=['random', 'repeat', 'lr'])
+    p.add_argument('--omit', choices=['optimizer', 'loader', 'rng'])
+    args = p.parse_args()
+    if args.omit and args.command == 'train':
+        OMIT.add(args.omit)
+    {'selftest': cmd_selftest, 'prepare': prepare, 'train': cmd_train, 'resume-test': cmd_resume_test,
+     'spike-demo': cmd_spike_demo, 'replay': cmd_replay, 'report': cmd_report}[args.command](args)
+
+if __name__ == '__main__':
+    main()
+'''
+SCRIPT = LAB / 'pretrain.py'
+SCRIPT.write_text(source.lstrip('\n'), encoding='utf-8')
+(LAB / 'paths.json').write_text(json.dumps({'root': str(PROJECT), 'data': str(DATA)}, ensure_ascii=False),
+                                encoding='utf-8')
+
+def pretrain(*args):
+    """Ejecuta una orden de pretrain.py en un proceso aparte y muestra su salida en vivo."""
+    env = dict(os.environ, PYTHONUTF8='1')
+    with subprocess.Popen([sys.executable, str(SCRIPT), *map(str, args)], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding='utf-8', env=env) as proc:
+        for line in proc.stdout:
+            print(line, end='', flush=True)
+    if proc.returncode:
+        raise RuntimeError(f'pretrain.py {" ".join(map(str, args))} terminó con código {proc.returncode}')
+
+print('Script:', SCRIPT, '|', len(source.splitlines()), 'líneas')
+pretrain('selftest')
+```
+
+La prueba de reanudación lanza tres procesos en modo determinista con la configuración `tiny` (dos bloques, dropout 0.1, dos microlotes por actualización): uno continuo de 40 actualizaciones, otro que se detiene tras la 20 y un tercero que lo reanuda desde el disco. Compara bit a bit pérdidas, tasas, normas, parámetros finales, estado de AdamW y estado del cargador. Después ejecuta dos controles negativos que, al reanudar, omiten a propósito restaurar los generadores o el optimizador: una prueba que no detecta esos fallos no prueba nada.
+
+```python run runtime=local norun-test title="Reanudación exacta entre procesos"
+pretrain('resume-test')
+pretrain('resume-test', '--omit', 'rng')
+pretrain('resume-test', '--omit', 'optimizer')
+```
+
+En la ejecución corta de verificación, la reanudación coincidió bit a bit en las 40 actualizaciones, con parámetros, AdamW y cargador idénticos. Sin restaurar los generadores, la primera pérdida distinta fue la de la actualización 21: el dropout de esa pasada ya usa otros números. Sin restaurar el optimizador, la primera distinta fue la 22: la pérdida 21 se calcula antes de la actualización y coincide, pero la actualización 21 ya es otra. En ambos controles la prueba detectó la divergencia.
+
+La celda siguiente reproduce los datos del panel. Entrena 400 actualizaciones del modelo pequeño con cada uno de los tres incidentes inducidos, conserva el checkpoint 290 y lanza tres reproducciones de 30 actualizaciones desde él: sin cambios, saltando el lote 300 y con la tasa multiplicada por 0.1 durante las actualizaciones 300 a 304. La reproducción sin cambios debe coincidir bit a bit con la ejecución original; en la verificación coincidió en las 30 actualizaciones de las tres variantes.
+
+```python run runtime=local norun-test title="Incidentes inducidos y reproducciones controladas"
+for kind in ('random', 'lr', 'repeat'):
+    pretrain('spike-demo', '--kind', kind)
+```
+
+La preparación del corpus resuelve la revisión actual del repositorio FineWeb-Edu, descarga los dos primeros ficheros parquet de `sample/10BT` (2.15 GB cada uno) con reanudación por rangos HTTP y comprueba su SHA-256 con el publicado. Después aplica la misma deduplicación exacta y la misma regla de partición que p06-l02, tokeniza en paralelo con el vocabulario de p06-l02 y se detiene al llegar a 1800 millones de tokens de entrenamiento; la validación se limita a 20 millones. Los documentos que caen en validación por la regla nunca se usan para entrenar, aunque superen el límite. Verificado sobre los 1000 documentos de p06-l02 empaquetados como parquet con 50 duplicados añadidos, produjo exactamente los mismos 2204722 y 236708 tokens que p06-l02 y descartó los 50 duplicados. El codificador de p06-l01 procesó entre 2.4 y 3.6 MB de texto por segundo y proceso en esa muestra, así que con cuatro procesos los 3.7 GB de texto deberían tokenizarse en unos cinco a diez minutos, más la descarga y la lectura del parquet.
+
+```python run runtime=local norun-test title="Corpus de 1800 millones de tokens"
+pretrain('prepare', '--files', 2, '--workers', os.environ.get('P06_WORKERS', '4'))
+```
+
+El entrenamiento largo conviene lanzarlo desde una terminal, no desde el cuaderno: así sobrevive a que cierres el navegador. Cada orden `train` continúa desde `latest.json` si existe y comprueba que configuración, código y datos coinciden con los del checkpoint. `--hours` termina la sesión con un checkpoint al agotar el tiempo; también puedes crear un fichero `STOP` en la carpeta de la ejecución o pulsar Ctrl+C, y el script guardará al final de la actualización en curso.
+
+```python
+# Desde la carpeta que contiene p06_pretrain (cada noche, la misma orden):
+#   python p06_pretrain/pretrain.py train --preset full --hours 9
+# Para parar antes, crea el fichero p06_pretrain/runs/full/STOP o pulsa Ctrl+C.
+```
+
+Si prefieres hacerlo desde el cuaderno, esta celda ejecuta una sesión de nueve horas y puede repetirse hasta completar el plan:
+
+```python run runtime=local norun-test title="Una sesión del preentrenamiento"
+pretrain('train', '--preset', 'full', '--hours', 9)
+```
+
+Antes de comprometer la primera noche, comprueba en la salida que la pérdida de la primera actualización está cerca de $\ln 513\approx6.24$, que la tasa sostenida coincide con tu estimación y que la memoria no se acerca al límite. Si recibes un error de memoria, baja `micro_batch` con `--set micro_batch=2`: la acumulación se recalcula y el lote efectivo sigue siendo de 524288 tokens. Ten en cuenta que cambiar la configuración obliga a empezar una ejecución nueva (`--run` con otro nombre).
+
+Cuando aparezca una alerta, `replay` reproduce desde el checkpoint protegido con una sola intervención; por ejemplo, `pretrain('replay', '--run', 'full', '--from', 2450, '--at', 2461, '--steps', 30, '--intervention', 'skip')`, o `'lr*0.5'` con `--window` para reducir la tasa durante varios pasos. La configuración `full` no usa el modo determinista, que obliga a la atención matemática y es más lenta; por eso, en la ejecución larga, la reproducción sin cambios (`'none'`) no coincidirá bit a bit con el original. Lánzala siempre: la distancia entre ella y el original mide el ruido de fondo, y una intervención solo cuenta si se separa claramente de ese ruido. Al terminar, o en cualquier momento intermedio, el informe dibuja la curva, genera el registro de incidencias para completar a mano y el JSON del panel:
+
+```python run runtime=local norun-test title="Informe, curva y registro de incidencias"
+pretrain('report', '--run', 'full')
+from IPython.display import Image
+Image(filename=str(LAB / 'runs' / 'full' / 'curve.png'))
+```
+
+El resultado verificable de la lección tiene tres partes: la curva completa de pérdida de validación, en nats por token y en bits por byte; la prueba de reanudación exacta entre procesos; y `incidents.md` con cada alerta acompañada de su hipótesis, la reproducción, la intervención aislada y la decisión tomada. Si no hay ningún pico, eso también se registra.
+
+## Ejercicios
+
+<NumericExercise id="horas-presupuesto" title="Tiempo ideal" difficulty={2} question="¿Cuántas horas ideales se necesitan para procesar 2000000000 tokens a 40000 tokens por segundo? Ignora pausas y evaluaciones." answer={13.8888888889} tolerance={0.001} hints={["Divide los tokens por la tasa y convierte segundos a horas."]} solution="2000000000/40000 = 50000 segundos, o 13.8889 horas." commonMistakes={{ "50000": "Ese resultado está en segundos, no en horas.", "50": "Revisa las unidades de la tasa y la conversión a horas." }} />
+
+<NumericExercise id="parametros-vocabulario-propio" title="Parámetros con otro vocabulario" difficulty={2} question="Un GPT con pesos de token y de salida atados tiene vocabulario 1024, contexto 1024, 12 bloques y anchura 768. Con la fórmula N = Vd + Td + L(12d² + 13d) + 2d, ¿cuántos parámetros tiene?" answer={86628864} tolerance={0.5} hints={["Solo cambia el término Vd respecto del modelo de 513 IDs del texto.", "Con V = 513 salían 86236416; suma (1024 − 513)·768."]} solution="Vd = 786432, Td = 786432, 12(12·768² + 13·768) = 85054464 y 2d = 1536. La suma es 86628864, es decir, 86236416 + 511·768." commonMistakes={{ "87415296": "Has contado dos veces la tabla de tokens: con los pesos atados, la proyección de salida no añade parámetros.", "85054464": "Eso son solo los bloques: faltan las tablas de token y posición y la normalización final." }} />
+
+<Quiz id="lote-repetido" title="Un lote anómalo" difficulty={3} question="Un pico coincide con texto repetido miles de veces en un lote. ¿Qué permite concluir esa observación?" options={["Es una hipótesis que debe contrastarse reproduciendo el paso desde el checkpoint previo con y sin ese lote.", "La repetición ha causado el pico sin necesidad de más pruebas.", "La validación se ha contaminado necesariamente.", "El optimizador debe sustituirse de inmediato."]} answer={0} optionNotes={["Correcto: la coincidencia permite formular una hipótesis; la reproducción que solo cambia el lote la contrasta. PaLM encontró además que los mismos lotes no siempre reproducen el pico desde otro estado.", "Correlación temporal no demuestra causalidad.", "La observación no determina qué contiene la validación.", "No hay evidencia suficiente para atribuir el fallo al optimizador."]} explanation="Conserva estado y lote para una reproducción controlada y comprueba qué ocurre después." />
+
+<Quiz id="divergencia" title="Una pérdida que no se recupera" difficulty={3} question="Tras un pico, la pérdida sigue subiendo durante cien actualizaciones, la norma del gradiente está muy por encima de su media y el máximo de los logits de atención crece. Tienes checkpoints cada 50 actualizaciones. ¿Qué haces?" options={["Pausar, conservar registros y el checkpoint anterior al pico y reproducir desde él cambiando una sola cosa, por ejemplo la tasa durante esos pasos.", "Continuar: el recorte del gradiente acabará corrigiéndolo.", "Saltar el último lote y seguir desde el estado actual.", "Bajar la tasa a la mitad desde el estado actual sin reproducir nada y borrar los checkpoints viejos para ahorrar disco."]} answer={0} optionNotes={["Correcto: la evidencia apunta a una inestabilidad de optimización, no a un lote aislado. Retroceder conserva un estado sano y permite atribuir el efecto a una intervención.", "El recorte limita la norma de cada paso, pero no impide una deriva sostenida; PaLM vio picos con el recorte activado.", "El estado actual ya está dañado y una subida sostenida no la explica un lote; en el panel, saltar el lote no corrigió la tasa multiplicada.", "Bajar la tasa puede ser la mitigación, pero aplicada a un estado dañado y sin reproducción no sabrás si funcionó por eso, y sin checkpoints no podrás volver atrás."]} explanation="Retroceder a un estado anterior y cambiar una variable separa la causa de la mitigación; registra la decisión en el informe de incidencias." />
+
+<Quiz id="divergencia-tras-reanudar" title="El primer paso distinto" difficulty={3} question="En una prueba determinista, la ejecución reanudada tras la actualización 20 coincide en la pérdida 21 pero difiere desde la 22. ¿Qué componente es más probable que no se haya restaurado?" options={["El estado del optimizador.", "El generador que usa el dropout.", "El cursor del cargador.", "Los parámetros del modelo."]} answer={0} optionNotes={["Correcto: la pérdida 21 depende de los parámetros, el lote y el dropout de la pasada 21, que están bien; la actualización 21 usa los momentos de AdamW, y el error aparece en la pérdida siguiente.", "El dropout de la pasada 21 ya usaría otros números y la pérdida 21 cambiaría.", "Con otro cursor, el lote 21 sería otro y la pérdida 21 cambiaría.", "Con otros parámetros la pérdida 21 ya sería distinta."]} explanation="El paso en que aparece la primera diferencia indica qué parte del estado interviene antes de él. Es lo que muestran los dos controles negativos del laboratorio." />
+
+<CodeExercise id="checkpoint-atomico" title="Guardar, cortar y reanudar" difficulty={3} prompt="Implementa save_checkpoint(path, state) y load_checkpoint(path) para el estado de un entrenamiento de juguete: un dict con pesos w y momento m (listas de floats), step, cursor y rng (el dict de bit_generator.state de NumPy). Guarda JSON de forma atómica: escribe en un temporal del mismo directorio, vacíalo y sustitúyelo con os.replace; si algo falla, borra el temporal y conserva el destino anterior. load_checkpoint devuelve un dict nuevo con el mismo contenido. Los tests interrumpen un entrenamiento tras 5 pasos, guardan, cargan y continúan, y exigen las mismas pérdidas que una ejecución continua de 10 pasos." starter={`import json
+import os
+import tempfile
+from pathlib import Path
+
+def save_checkpoint(path, state):
+    pass
+
+def load_checkpoint(path):
+    pass`} tests={`import numpy as np
+import tempfile
+from pathlib import Path
+
+X = np.linspace(-1, 1, 7)
+Y = 3 * X - 0.5
+
+def fresh():
+    return {'w': [0.0, 0.0], 'm': [0.0, 0.0], 'step': 0, 'cursor': 0,
+            'rng': np.random.Generator(np.random.PCG64(5)).bit_generator.state}
+
+def train(state, n):
+    g = np.random.Generator(np.random.PCG64())
+    g.bit_generator.state = state['rng']
+    w, m = np.array(state['w']), np.array(state['m'])
+    losses = []
+    for _ in range(n):
+        i = state['cursor'] % len(X)
+        x = X[i] * (g.random() < 0.8) / 0.8
+        err = w[0] * x + w[1] - Y[i]
+        m = 0.9 * m + np.array([err * x, err])
+        w = w - 0.05 * m
+        losses.append(float(err * err))
+        state['cursor'] += 1
+        state['step'] += 1
+    state['w'], state['m'], state['rng'] = w.tolist(), m.tolist(), g.bit_generator.state
+    return losses
+
+def test_reanudacion_exacta():
+    full = train(fresh(), 10)
+    state = fresh()
+    first = train(state, 5)
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'ckpt.json'
+        save_checkpoint(path, state)
+        restored = load_checkpoint(path)
+    assert restored is not None and restored is not state
+    assert restored == state
+    assert first + train(restored, 5) == full
+
+def test_fallo_conserva_destino():
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'ckpt.json'
+        save_checkpoint(path, fresh())
+        before = path.read_bytes()
+        try:
+            save_checkpoint(path, {'w': object()})
+        except TypeError:
+            pass
+        else:
+            assert False, 'Un estado no serializable debe fallar'
+        assert path.read_bytes() == before
+        assert sorted(p.name for p in Path(d).iterdir()) == ['ckpt.json']`} solution={`import json
+import os
+import tempfile
+from pathlib import Path
+
+def save_checkpoint(path, state):
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def load_checkpoint(path):
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)`} />
+
+<KeyIdea>
+
+Una ejecución larga se puede interrumpir sin perder nada si el checkpoint contiene todo el estado del que depende el paso siguiente y se escribe de forma atómica; la prueba entre procesos, con sus controles negativos, demuestra que es así en tu entorno. Las alertas detectan anomalías; la causa la establece una reproducción desde el checkpoint previo que cambia una sola cosa.
+
+</KeyIdea>
