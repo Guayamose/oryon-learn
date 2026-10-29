@@ -1,0 +1,565 @@
+---
+lesson: p05-l03
+status: completa
+---
+
+import RetrievalExplorer from '@/widgets/p05/l03/RetrievalExplorer';
+import HNSWExplorer from '@/widgets/p05/l03/HNSWExplorer';
+import SciFactResultsExplorer from '@/widgets/p05/l03/SciFactResultsExplorer';
+
+## Encontrar evidencia sin conocer la respuesta
+
+Una consulta busca una función con nombre exacto; otra pregunta por un concepto usando palabras diferentes de las del artículo. Un índice léxico puede aprovechar el identificador de la primera, mientras que una representación densa puede acercar expresiones distintas de la segunda. Ninguna de estas intuiciones demuestra qué método gana en tu colección: necesitas consultas y juicios independientes, y comparar las mismas versiones de los documentos.
+
+La <Ref to="p05-l02">lección anterior</Ref> preparó la <Ref to="p05.document-ingestion-chunking">ingesta y el troceado</Ref> y el protocolo para revisar a mano y congelar un <Ref to="p05.retrieval-eval-set">conjunto de desarrollo propio</Ref>. Aquí construimos los cuatro recuperadores (BM25, denso exacto, HNSW y su fusión) y un protocolo de comparación reproducible. Para que las cifras tengan juicios humanos desde el primer momento, el laboratorio mide todo sobre SciFact, un conjunto público cuya evidencia anotaron expertos; al final del laboratorio verás qué piezas cambian para repetir la misma tabla sobre tu conjunto congelado. Las preguntas candidatas que aún no has revisado sirven para depurar código, nunca como verdad de referencia.
+
+<Figure title="Léxico, denso y fusión" interactive caption="Esta demostración usa documentos y juicios didácticos explícitos. La representación de características semánticas está construida a mano; no son embeddings entrenados ni resultados del conjunto de desarrollo. Cambia la consulta y compara los rangos y las contribuciones de la fusión.">
+  <RetrievalExplorer client:visible />
+</Figure>
+
+Una búsqueda es una cadena de decisiones: texto extraído, fragmentos, normalización, índice, candidatos, puntuación y selección. El resultado depende de cada una. Dos fragmentos solapados pueden contener la misma evidencia y ocupar dos posiciones; una puntuación alta de similitud no equivale a una probabilidad de pertinencia. Antes de estudiar la implementación, distinguiremos la recuperación de evidencia, la aproximación de vecinos y la calidad de la respuesta generada.
+
+## BM25: de términos a probabilidades y saturación
+
+<Definition title="Índice invertido y BM25">
+Una <Concept id="p05.bm25-implementation">implementación de BM25</Concept> comienza con un <Ref to="m23.inverted-index">índice invertido</Ref>: para cada término guarda los documentos donde aparece y su frecuencia. Guarda además la longitud de cada documento y la longitud media. Consultar el índice recorre solo las listas de términos presentes en la consulta; puede implementarse con una tabla que relaciona términos y listas, como las <Ref to="m08.hash-table-chaining">tablas hash con encadenamiento</Ref>.
+</Definition>
+
+La motivación probabilística parte de una pregunta: ¿cuánto cambia la probabilidad relativa de pertinencia cuando observamos un término? Sea $X_t\in\{0,1\}$ la presencia del término $t$ en un documento, $R$ el evento de relevancia, $p_t=\Pr(X_t=1\mid R)$ y $u_t=\Pr(X_t=1\mid \neg R)$. Supón independencia condicional de los indicadores de términos dados $R$ o $\neg R$, y $0<p_t,u_t<1$. La razón de verosimilitudes del vector de indicadores es un producto; al tomar logaritmos, la contribución que depende de $X_t$ es
+
+$$
+X_t\log\frac{p_t(1-u_t)}{u_t(1-p_t)}.
+$$
+
+Para verlo, el término completo es $X_t\log(p_t/u_t)+(1-X_t)\log((1-p_t)/(1-u_t))$. Agrupar la parte independiente de $X_t$ deja la fórmula anterior. La probabilidad previa de relevancia y las contribuciones de ausencia son constantes entre documentos bajo estas hipótesis; ordenar por la suma equivale a ordenar por las odds posteriores. Falta una hipótesis más para que la suma recorra solo la consulta: que cada término $t\notin q$ aparezca igual en relevantes y no relevantes, $p_t=u_t$, de modo que su peso $\log 1=0$ desaparece. Es un modelo binario simplificado, no una demostración de que las palabras reales sean independientes ni de que cada término raro sea pertinente.
+
+Si no hay juicios de relevancia, una aproximación usa frecuencias de documento. Con suavizado de medio conteo y la hipótesis simplificada $p_t=0.5$, $u_t=(n_t+0.5)/(N+1)$, donde $N$ es el número de documentos y $n_t$ el número que contiene $t$, el peso anterior se reduce a
+
+$$
+\log\frac{N-n_t+0.5}{n_t+0.5}.
+$$
+
+Puede ser negativo para términos muy comunes. Esto explica la conexión con la rareza de <Ref to="m17.tf-idf">TF-IDF</Ref>; el signo y el suavizado dependen de la variante. Las extensiones que usan frecuencia dentro del documento y longitud son modelización adicional, no una consecuencia algebraica obligada de la independencia binaria. [Robertson y Zaragoza](https://www.nowpublishers.com/article/Details/INR-019) desarrollan el marco probabilístico y sus extensiones.
+
+Para el interactivo y el ejercicio fijamos una variante de IDF no negativa y una consulta representada como lista de términos. Si $f_{td}$ es la frecuencia de $t$ en $d$, $|d|$ su longitud, $\overline{L}$ la longitud media, $k_1>0$ y $0\le b\le1$, definimos
+
+$$
+\operatorname{BM25}(q,d)=\sum_{t\in q}
+\log\left(1+\frac{N-n_t+0.5}{n_t+0.5}\right)
+\frac{f_{td}(k_1+1)}{f_{td}+k_1(1-b+b|d|/\overline{L})}.
+$$
+
+Los términos repetidos de la consulta se cuentan repetidamente en esta definición. Por convención, un término ausente contribuye cero sin evaluar la fracción: así evitamos el caso $0/0$ cuando $b=1$ y el documento está vacío. Para frecuencia positiva y longitud fija, el factor aumenta con $f_{td}$ y su límite cuando $f_{td}$ crece es $k_1+1$. Al crecer la longitud, con todo lo demás fijo y $b>0$, aumenta el denominador y baja el peso. Con $b=0$ desaparece esa normalización; con $b=1$ usa completamente la razón de longitud. Una longitud cero es admisible para documentos vacíos si la media de la colección es positiva. Si toda la colección está vacía, hay que definir o rechazar ese caso antes de dividir.
+
+La normalización busca evitar que documentos largos ganen solo por tener más oportunidades de contener palabras, pero no convierte el texto largo en irrelevante. Las decisiones de tokenización, minúsculas, puntuación, lematización y tratamiento de identificadores importan tanto como $k_1$ y $b$. Una cadena como `load_model` puede perderse si el índice y la consulta se normalizan de forma distinta. Un índice invertido no evita colisiones de conceptos: dos palabras iguales pueden tener sentidos diferentes.
+
+Hay variantes incompatibles bajo el mismo nombre. El laboratorio usa la variante `BM25Okapi` de [rank_bm25](https://github.com/dorianbrown/rank_bm25/blob/master/rank_bm25.py): calcula primero $\log((N-n_t+0.5)/(n_t+0.5))$ y sustituye los valores estrictamente negativos por `epsilon` multiplicado por la media de esos IDF iniciales en el vocabulario; los valores nulos no se sustituyen. Si la media fuera negativa, ese sustituto también puede serlo. Como en nuestra fórmula, una consulta representada como lista cuenta cada término repetido otra vez. La variante del laboratorio y la IDF positiva del interactivo y del ejercicio no son equivalentes; solo se reclama paridad cuando la implementación propia y `BM25Okapi` comparten explícitamente esta misma regla. Para comprobar contra una biblioteca hay que alinear fórmula, tokenización, parámetros, longitud media y política de empates; comparar números sin alinear convenciones no demuestra un fallo. Conserva pruebas de mano y una referencia independiente con la misma fórmula.
+
+## Dos codificadores y una geometría
+
+<Definition title="Recuperación densa">
+La <Concept id="p05.dense-retrieval-embeddings">recuperación densa con embeddings</Concept> aplica un codificador a la consulta y otro, que puede compartir o no parámetros, a cada pasaje. Para vectores no nulos, el coseno es
+
+$$
+\operatorname{cos}(\vb{q},\vb{d})=\frac{\vb{q}\T\vb{d}}{\norm{\vb{q}}_2\norm{\vb{d}}_2}.
+$$
+
+Si normalizamos ambos vectores a norma uno, el coseno es su producto escalar; un vector nulo debe rechazarse o tratarse por una política explícita. Esta es una representación distribuida, en contraste con la <Ref to="m17.local-vs-distributed-representation">representación local</Ref> de términos del índice léxico.
+</Definition>
+
+La <Ref to="m23.dense-retrieval">recuperación densa</Ref> codifica el corpus una vez por versión y guarda el vector junto a la identidad del fragmento. Cada consulta se codifica al buscar. El bi-encoder permite comparar vectores precalculados sin ejecutar el modelo sobre cada pareja consulta-pasaje; esa eficiencia tiene un precio potencial: no hay interacción detallada entre ambos textos en la codificación. El reranking de parejas se estudiará después.
+
+[DPR](https://arxiv.org/abs/2004.04906) usa un marco de dos codificadores entrenados para preguntas y pasajes. En los conjuntos de pregunta abierta estudiados, el resumen comunica una mejora absoluta de 9 a 19 puntos porcentuales en precisión de recuperación de pasajes entre los 20 primeros frente a su Lucene-BM25. Es una comparación concreta de sistemas y datos, no una garantía para notas personales, español o identificadores. El entrenamiento, el conjunto de preguntas, la segmentación y el dominio pueden cambiar el resultado.
+
+Algunos modelos requieren instrucciones o prefijos distintos para consultas y pasajes. La [ficha de BGE](https://huggingface.co/BAAI/bge-small-en-v1.5) documenta su uso para recuperación y distingue instrucciones de consulta del texto de pasajes; sigue la ficha exacta del modelo y de su versión. No añadas el prefijo a ambos lados por simetría ni lo elimines sin medir. Una versión diferente, truncamiento, normalización o cambio de prefijo obliga a reconstruir o versionar los embeddings: mezclar vectores generados por contratos distintos invalida la comparación.
+
+La búsqueda exacta de <Ref to="m23.exact-knn-search">vecinos más próximos</Ref> calcula el producto de la consulta con todos los vectores normalizados y ordena o selecciona los mayores. Es la referencia para medir aproximación, no una etiqueta de relevancia humana. Define una regla determinista para empates e identifica vectores repetidos; si hay empates en el límite, el resultado puede depender de esa regla. Cuantiza o cambia la precisión solo cuando la referencia y la consulta de prueba lo registren, porque también puede alterar el orden.
+
+## HNSW: intercambiar trabajo por vecinos aproximados
+
+<Definition title="Índice aproximado">
+Un <Concept id="p05.ann-index-hnsw">índice HNSW</Concept> organiza los vectores en capas de grafos de proximidad. La búsqueda desciende desde capas dispersas hacia una capa base más poblada, explorando candidatos cercanos. Su respuesta es aproximada: no hay garantía general de encontrar el vecino exacto en todas las consultas.
+</Definition>
+
+Es la estructura de <Ref to="m23.hnsw">grafos navegables jerárquicos</Ref> aplicada a nuestros vectores. En [Malkov y Yashunin](https://arxiv.org/abs/1603.09320v4), la altura máxima de cada nodo se elige aleatoriamente con probabilidad decreciente; las capas superiores tienen menos nodos y sirven para desplazamientos a una escala más amplia. Al insertar un vector se buscan vecinos y se seleccionan conexiones por capa, con una heurística que intenta conservar diversidad. La búsqueda comienza en una entrada de la capa superior, avanza hacia vecinos más próximos y desciende; en la capa base explora un conjunto más amplio de candidatos. La heurística de selección de vecinos es un ingrediente distinto de la separación por escalas: el artículo le atribuye una mejora específica en datos agrupados y niveles altos de recall.
+
+En una implementación concreta, `M` controla el presupuesto de conexiones y `ef_construction` el ancho de exploración durante la construcción; `ef` controla el conjunto de candidatos durante la consulta. Sus significados exactos y límites dependen de la biblioteca. La [documentación de hnswlib](https://github.com/nmslib/hnswlib/blob/master/ALGO_PARAMS.md) indica que `ef` debe ser al menos el número solicitado de vecinos. Aumentar `ef` normalmente aumenta el trabajo y puede mejorar el recall, pero no es una garantía de mejora estricta en cada consulta ni de latencia estable entre máquinas. Cambiar `M` exige reconstruir el índice: no es simplemente un deslizador de una búsqueda ya construida.
+
+<Figure title="Descender por un grafo navegable" interactive caption="Reproduce la búsqueda y modifica la consulta, M y ef. Este grafo didáctico se genera con una regla determinista explícita, no es un índice HNSW real ni una medición de rendimiento. El vecino exacto se obtiene examinando todos los puntos.">
+  <HNSWExplorer client:visible />
+</Figure>
+
+En el modelo de la figura los nodos forman una rejilla y una regla fija selecciona la capa superior. En cada capa cada punto propone sus $M$ vecinos más próximos y las conexiones se simetrizan; por ello el grado puede superar $M$. La construcción real de HNSW selecciona alturas al azar y usa una búsqueda y una heurística para sus enlaces. La figura aísla la navegación y el efecto del ancho de búsqueda, sin atribuir sus resultados a esa implementación. Reproduce los pasos para observar qué nodos se evalúan al descender. En el estado inicial, con $M=2$ y `ef` $=2$, la búsqueda evalúa 4 de los 20 nodos y se detiene en el 12, mientras que el vecino exacto es el 17; con `ef` $=4$ evalúa 10 y lo encuentra. Si el grafo queda desconectado, aumentar `ef` no puede llegar a un componente inaccesible desde la entrada: con $M=1$, cada fila de la rejilla queda aislada en la capa base, la entrada 12 está en la fila de los nodos 10 a 14 y ningún `ef` alcanza el 17, que está en la fila de arriba.
+
+Si $E_k(q)$ es el conjunto de los $k$ vecinos de la búsqueda exacta y $A_k(q)$ el de HNSW, ambos con $k$ elementos, el **recall de vecinos aproximados** es
+
+$$
+\operatorname{ANNRecall@}k(q)=\frac{|A_k(q)\cap E_k(q)|}{k}.
+$$
+
+Promedia por consulta y compara con la latencia medida para el mismo $k$, índice, hilos y configuración de `ef`. Este recall no usa juicios de pertinencia: un ANN puede reproducir exactamente un ranking denso que sea malo para la tarea. Para evaluar la aplicación usa otro recall, sobre documentos pertinentes. Mide el compromiso de `ef` en la configuración prevista de servicio, con calentamiento y distribución de latencias. Seleccionar un `ef` enorme para superar un umbral y después usar otro en producción invalida la conclusión.
+
+## Fusión por rango recíproco
+
+<Definition title="RRF">
+La <Concept id="p05.hybrid-rank-fusion">fusión de rango recíproco</Concept> combina listas sin sumar directamente las escalas de BM25 y coseno. Si $r_j(d)$ es el rango de $d$ en la lista $j$, contando desde 1, y $K>0$, entonces
+
+$$
+\operatorname{RRF}(d)=\sum_{j:d\in L_j}\frac{1}{K+r_j(d)}.
+$$
+
+Un documento ausente de una lista truncada contribuye cero en esa lista; el resultado se ordena de mayor a menor, con regla de desempate fijada. Esa ausencia solo dice que su rango supera la profundidad devuelta: la contribución cero trata igual al documento del puesto 101 que al último de la colección, y por eso la profundidad de cada lista forma parte de la definición del sistema.
+</Definition>
+
+La fórmula usa posiciones, no la magnitud de los scores. Esto evita sumar una puntuación BM25 a un coseno sin una calibración común, pero también descarta información sobre distancias y confianza. $K$ suaviza la diferencia entre posiciones cercanas: al aumentar, la contribución de dos posiciones distintas se aproxima, y aparecer en varias listas pesa relativamente más. Las profundidades de las listas afectan a quién puede recibir contribuciones. En el [artículo original de Cormack, Clarke y Büttcher](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) se fijó $K=60$ en una investigación preliminar; no es una constante universal óptima. Ajusta ese valor y la profundidad en desarrollo, nunca mirando repetidamente la prueba reservada.
+
+La fusión puede mejorar si las listas aportan evidencias complementarias, pero no garantiza superar a cada componente en cada consulta. Puede elevar un documento mediocre presente en ambas listas por encima de uno excelente presente solo en una; también puede propagar duplicados de fragmentos solapados. Inspecciona rangos por tipo de pregunta, identifica documentos que solo recupera una rama y decide si deduplicar por fragmento o por fuente antes de calcular métricas. Las dos políticas responden preguntas distintas.
+
+## Métricas y diseño de comparación
+
+Para una consulta con conjunto de evidencias relevantes $G_q$ no vacío, define recall de recuperación como $|G_q\cap L_k|/|G_q|$, donde $L_k$ contiene los primeros $k$ resultados. Si hay varias referencias equivalentes y basta una para responder, la métrica alternativa de acierto, indicadora de que la intersección no es vacía, responde otra pregunta. Define el tratamiento de consultas sin evidencia en vez de dividir por cero. Si las anotaciones son incompletas, un pasaje no etiquetado no es necesariamente irrelevante: inspecciona resultados nuevos y versiona cualquier ampliación de juicios.
+
+La <Ref to="m23.ranking-metrics">nDCG</Ref> tiene en cuenta la posición y grados de relevancia. Para relevancia binaria $rel_i\in\{0,1\}$ en el rango $i$,
+
+$$
+DCG@k=\sum_{i=1}^{k}\frac{rel_i}{\log_2(i+1)},\qquad nDCG@k=\frac{DCG@k}{IDCG@k},
+$$
+
+donde $IDCG@k$ es el valor del mismo cálculo al ordenar idealmente los documentos juzgados. Si $IDCG=0$, se necesita una convención explícita; aquí excluimos esas consultas del promedio de nDCG y las informamos aparte. Para relevancia graduada hay distintas funciones de ganancia, así que escribe cuál usas. Calcula promedios por consulta y desglosa tipos, número de preguntas, empates y consultas sin evidencia; un único promedio puede ocultar una regresión en identificadores raros.
+
+```python run title="RRF y nDCG sobre dos listas pequeñas"
+import math
+
+def rrf(rankings, K=60):
+    totals = {}
+    for ranking in rankings:
+        for r, doc in enumerate(ranking, 1):
+            totals[doc] = totals.get(doc, 0) + 1 / (K + r)
+    return [doc for doc, _ in sorted(totals.items(), key=lambda x: (-x[1], x[0]))]
+
+def ndcg(order, relevant, k):
+    # IDCG usa todos los pertinentes juzgados, no solo los que aparecen en la lista.
+    dcg = sum(1 / math.log2(i + 2) for i, d in enumerate(order[:k]) if d in relevant)
+    idcg = sum(1 / math.log2(i + 2) for i in range(min(k, len(relevant))))
+    return dcg / idcg
+
+lexica = ['d4', 'd1', 'd7', 'd2']
+densa = ['d1', 'd9', 'd4', 'd3']
+relevant = {'d1', 'd9'}
+fusion = rrf([lexica, densa])
+print('RRF:', fusion[:4])
+for name, order in [('léxica', lexica), ('densa', densa), ('RRF', fusion)]:
+    print(f'nDCG@4 {name}: {ndcg(order, relevant, 4):.4f}')
+```
+
+El documento d4, primero en la lista léxica, cae por detrás de d1, que tiene mejores rangos combinados. La fusión no supera aquí a la rama densa: d9 solo aparece en ella y la fusión lo empuja hacia abajo, que es justo el riesgo descrito arriba.
+
+La tabla final debe comparar BM25, denso exacto, HNSW y fusión sobre **las mismas preguntas de desarrollo verificadas**, con recall@10 y nDCG@10. Reporta también ANN recall@10 frente a la búsqueda exacta, separado de los juicios de pertinencia, y latencia por consulta, con las condiciones de medición. Fija de antemano un umbral para el recall de HNSW frente a exacto, por ejemplo 0.98, y decláralo alcanzado solo con los resultados medidos de esa misma configuración. Una batería sintética o preguntas candidatas sin revisar sirven para verificar código y depurar el protocolo, no sustituyen a la evaluación humana congelada.
+
+<Warning>
+La etiqueta de referencia de la lección anterior pertenece a un documento y una versión, no necesariamente a un fragmento concreto de esta estrategia. Mapea el intervalo de evidencia a los fragmentos de cada índice antes de puntuar. No ajustes las decisiones con el conjunto de prueba y no presentes candidatos generados como preguntas verificadas.
+</Warning>
+
+## Laboratorio: construir, contrastar y medir
+
+El laboratorio implementa la variante léxica y su índice invertido, construye embeddings con un modelo local, contrasta HNSW con búsqueda exacta y combina rangos por RRF. Debe fijar semillas cuando haya aleatoriedad, versiones, corpus, normalización, dispositivo y parámetros. La búsqueda aproximada y la exacta usan los mismos vectores normalizados; una comparación con modelos distintos mediría más que el índice. Mide construcción y consulta por separado. Los tiempos absolutos dependen de la máquina y de lo que esté ejecutando a la vez: compara configuraciones medidas en la misma sesión y no trasladas latencias de un equipo a otro.
+
+Como banco de pruebas con juicios humanos usamos **SciFact train** ([Wadden et al., 2020](https://arxiv.org/abs/2004.14974)), un conjunto externo en inglés de afirmaciones científicas y resúmenes de artículos. No sustituye a tu conjunto de desarrollo ni permite afirmar generalización: es la partición de entrenamiento y los parámetros ($k_1$, $b$, `ef`, $K$) se fijan mirándola. La celda descarga [BEIR SciFact](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip) y el [SciFact original](https://github.com/allenai/scifact/blob/master/doc/data.md), sin abrir las etiquetas de prueba. Guarda resultados, huellas y versiones en un subdirectorio nuevo `ejecucion-*` dentro de `$ATLAS_LAB_DIR/p05-l03`; si no defines la variable de entorno `ATLAS_LAB_DIR`, la carpeta base es `~/atlas-lab`.
+
+El archivo de entrenamiento de BEIR contiene 919 pares positivos; al cruzarlos con el campo de evidencia del SciFact original quedan 564 pares con anotación humana, repartidos entre 505 consultas. Los otros 355 aparecen como documentos citados, pero no en ese campo de evidencia. Consideramos pertinentes tanto las evidencias que apoyan como las que contradicen la afirmación. Excluimos de las métricas de pertinencia 304 consultas sin positivo de evidencia, y usamos las 809 para el recall ANN, que no necesita juicios. La anotación puede ser incompleta: un documento sin etiqueta no queda demostrado irrelevante.
+
+El laboratorio necesita Python con `requests`, `numpy`, PyTorch con CUDA, `sentence-transformers`, `rank-bm25` y `faiss-cpu` (`pip install requests sentence-transformers rank-bm25 faiss-cpu`, con el PyTorch para CUDA ya instalado). La ejecución de referencia usó PyTorch 2.11, transformers 5.20, sentence-transformers 5.1.2, faiss-cpu 1.15.1 y rank-bm25 0.2.2; la celda registra las versiones de tu entorno junto a los resultados. Usa la GPU para codificar, con lote 8, y la CPU con un hilo para buscar. El modelo [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) se descarga de Hugging Face en una revisión fijada y usa los prefijos `query:` y `passage:`, como pide su ficha. Su límite es de 512 tokens: 731 de los 5183 resúmenes lo superan y se truncan; ninguna consulta lo hace. BM25 utiliza el texto completo, por lo que ambas ramas no siempre ven el mismo texto efectivo y una evidencia puede quedar fuera del embedding. Contar cuántas oraciones de evidencia anotadas caen en la parte truncada es una buena ampliación del laboratorio. La tokenización léxica divide los guiones, de modo que esta prueba no demuestra preservación literal de identificadores.
+
+Para HNSW se usa `IndexHNSWFlat` de FAISS en CPU, que implementa el algoritmo de Malkov y Yashunin con los mismos parámetros (`M`, `efConstruction`, `efSearch`) y se instala como paquete precompilado. [hnswlib](https://github.com/nmslib/hnswlib), la implementación de los autores, expone los mismos mandos (`M`, `ef_construction` y `set_ef`), pero `pip` puede necesitar compilar su extensión de C++; en Windows eso exige las herramientas de compilación de Visual Studio. Si la usas, sustituye el índice y repite la medición: las cifras de abajo son de FAISS. BM25 propio y `rank_bm25` comparten parámetros y variante, y se comparan sus puntuaciones para cada consulta. El laboratorio ordena todos los documentos léxicos, incluso los de puntuación cero o negativa, y entrega los 100 primeros a RRF. Si no hay términos conocidos, la rama léxica aporta documentos elegidos por el desempate de ID, una limitación de esta política; el interactivo didáctico omite puntuaciones cero y usa otra selección de candidatos.
+
+```python run runtime=local title="BM25, embeddings, HNSW y RRF en SciFact train"
+"""Experimento reproducible sobre BEIR SciFact train, separado de p05-l02.
+
+No abre qrels/test.tsv. Del fichero compartido queries.jsonl solo conserva IDs
+presentes en qrels/train.tsv. Los juicios son de SciFact, no de p05-l02.
+Dependencias: torch con CUDA, requests, numpy, sentence-transformers,
+transformers, huggingface_hub, rank-bm25 y faiss-cpu. Instálalas en tu
+entorno; el modelo se descarga a la caché común de Hugging Face.
+Los resultados se guardan en $ATLAS_LAB_DIR/p05-l03 (por defecto ~/atlas-lab).
+"""
+import csv
+import hashlib
+import importlib.metadata
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import sys
+import time
+import traceback
+import zipfile
+import tempfile
+import gc
+import tarfile
+from collections import Counter, defaultdict
+
+BASE = Path(os.environ.get('ATLAS_LAB_DIR', Path.home() / 'atlas-lab')).expanduser() / 'p05-l03'
+BASE.mkdir(parents=True, exist_ok=True)
+HERE = Path(tempfile.mkdtemp(prefix='ejecucion-', dir=str(BASE)))
+print('Directorio de esta ejecución:', HERE, flush=True)
+os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
+
+URL = 'https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip'
+ORIGINAL_URL = 'https://scifact.s3-us-west-2.amazonaws.com/release/latest/data.tar.gz'
+MODEL = 'intfloat/multilingual-e5-small'
+REVISION = '614241f622f53c4eeff9890bdc4f31cfecc418b3'
+
+
+def digest(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def tokenize(text):
+    return re.findall(r'\w+', text.casefold(), flags=re.UNICODE)
+
+
+class InvertedBM25:
+    def __init__(self, documents, k1=1.5, b=0.75, epsilon=0.25):
+        import math
+        self.k1, self.b = k1, b
+        self.lengths = [len(doc) for doc in documents]
+        self.avgdl = sum(self.lengths) / len(documents)
+        self.postings = defaultdict(list)
+        for i, document in enumerate(documents):
+            for term, count in Counter(document).items():
+                self.postings[term].append((i, count))
+        n = len(documents)
+        raw = {term: math.log(n - len(posts) + 0.5) - math.log(len(posts) + 0.5)
+               for term, posts in self.postings.items()}
+        avg = sum(raw.values()) / len(raw)
+        self.idf = {term: value if value >= 0 else epsilon * avg for term, value in raw.items()}
+
+    def scores(self, query):
+        import numpy as np
+        scores = np.zeros(len(self.lengths), dtype=np.float64)
+        for term in query:
+            for i, count in self.postings.get(term, ()):
+                denom = count + self.k1 * (1 - self.b + self.b * self.lengths[i] / self.avgdl)
+                scores[i] += self.idf[term] * count * (self.k1 + 1) / denom
+        return scores
+
+
+def ranked(scores, ids):
+    import numpy as np
+    return [ids[i] for i in np.lexsort((np.asarray(ids), -scores))]
+
+
+def rrf(lists, depth=100, offset=60):
+    totals = defaultdict(float)
+    for ranking in lists:
+        for i, doc in enumerate(ranking[:depth], 1):
+            totals[doc] += 1 / (offset + i)
+    return sorted(totals, key=lambda d: (-totals[d], d))
+
+
+def metrics(order, labels, k=10):
+    import math
+    relevant = {doc for doc, grade in labels.items() if grade > 0}
+    hits = [1 if d in relevant else 0 for d in order[:k]]
+    recall = sum(hits) / len(relevant)
+    dcg = sum(hit / math.log2(i + 2) for i, hit in enumerate(hits))
+    ideal = sum(1 / math.log2(i + 2) for i in range(min(k, len(relevant))))
+    return recall, dcg / ideal
+
+
+def main():
+    import requests
+    import numpy as np
+    import torch
+    import faiss
+    from rank_bm25 import BM25Okapi
+    from sentence_transformers import SentenceTransformer
+    from huggingface_hub import hf_hub_download
+    faiss.omp_set_num_threads(1)
+    torch.set_num_threads(1)
+    if not torch.cuda.is_available():
+        raise RuntimeError('CUDA no disponible: no se puede verificar el laboratorio solicitado')
+    response = requests.get(URL, timeout=120)
+    response.raise_for_status()
+    body = response.content
+    data_sha = digest(body)
+    original = requests.get(ORIGINAL_URL, timeout=120)
+    original.raise_for_status()
+    original_sha = digest(original.content)
+    with tarfile.open(fileobj=io.BytesIO(original.content), mode='r:gz') as original_tar:
+        train_members = [x for x in original_tar.getmembers() if x.name.endswith('/claims_train.jsonl')]
+        if len(train_members) != 1:
+            raise ValueError('No se encontró el fichero de afirmaciones train original')
+        original_train = original_tar.extractfile(train_members[0]).read()
+    original_train_sha = digest(original_train)
+    claims = {str(x['id']): x for x in (json.loads(line) for line in original_train.splitlines())}
+    del original, original_train
+    qrels_all = defaultdict(dict)
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        names = set(z.namelist())
+        def read(name):
+            match = [n for n in names if n.endswith('/' + name) or n == name]
+            if len(match) != 1:
+                raise ValueError('Miembro ausente o ambiguo: ' + name)
+            return z.read(match[0])
+        train_bytes = read('qrels/train.tsv')
+        for row in csv.DictReader(io.StringIO(train_bytes.decode('utf-8')), delimiter='\t'):
+            qrels_all[row['query-id']][row['corpus-id']] = int(row['score'])
+        if not set(qrels_all).issubset(claims):
+            raise ValueError('No todas las consultas BEIR figuran en SciFact train original')
+        qrels = defaultdict(dict)
+        audit = []
+        for qid in sorted(qrels_all):
+            claim = claims[qid]
+            for docid, score in sorted(qrels_all[qid].items()):
+                annotations = claim['evidence'].get(docid, [])
+                is_evidence = score > 0 and bool(annotations)
+                if is_evidence:
+                    qrels[qid][docid] = score
+                audit.append({'query_id': qid, 'document_id': docid, 'beir_score': score,
+                              'human_evidence': is_evidence,
+                              'labels': sorted(set(x['label'] for x in annotations)),
+                              'cited_by_source': int(docid) in claim['cited_doc_ids']})
+        human_original = {(qid, docid) for qid, claim in claims.items()
+                          for docid in claim['evidence'] if qid in qrels_all}
+        selected = {(qid, docid) for qid, docs in qrels.items() for docid in docs}
+        missing_human = len(human_original - selected)
+        with (HERE / 'contraste-qrels-train.jsonl').open('w', encoding='utf-8', newline='\n') as f:
+            for item in audit:
+                f.write(json.dumps(item, ensure_ascii=False) + '\n')
+        excluded_queries = len(set(qrels_all) - set(qrels))
+        corpus_bytes = read('corpus.jsonl')
+        corpus = [json.loads(line) for line in corpus_bytes.splitlines()]
+        queries_bytes = read('queries.jsonl')
+        queries = {}
+        for line in queries_bytes.splitlines():
+            obj = json.loads(line)
+            if obj['_id'] in qrels_all:
+                queries[obj['_id']] = obj['text']
+    del body, corpus_bytes, queries_bytes
+    qids = sorted(qrels_all)
+    if set(qids) != set(queries):
+        raise ValueError('Faltan consultas train')
+    evaluation_ids = sorted(qrels)
+    without_positive = sum(not any(score > 0 for score in qrels[qid].values()) for qid in evaluation_ids)
+    if without_positive:
+        raise ValueError('Consultas sin juicios positivos: ' + str(without_positive))
+    corpus.sort(key=lambda x: x['_id'])
+    ids = [x['_id'] for x in corpus]
+    if any(not set(docs).issubset(ids) for docs in qrels.values()):
+        raise ValueError('Algún documento de qrels falta del corpus')
+    texts = [(d.get('title', '') + '\n' + d.get('text', '')).strip() for d in corpus]
+    tokens = [tokenize(text) for text in texts]
+    own = InvertedBM25(tokens)
+    reference = BM25Okapi(tokens)
+    lexical = {}
+    max_diff = 0.0
+    for qid in qids:
+        terms = tokenize(queries[qid])
+        scores = own.scores(terms)
+        max_diff = max(max_diff, float(np.max(np.abs(scores - reference.get_scores(terms)))))
+        lexical[qid] = ranked(scores, ids)
+    if max_diff > 1e-9:
+        raise AssertionError('BM25 no coincide con rank_bm25: ' + str(max_diff))
+    print('Corpus', len(ids), 'consultas ANN', len(qids), 'consultas con evidencia humana', len(evaluation_ids),
+          'excluidas sin positivo', excluded_queries, 'BM25 max diferencia', max_diff, flush=True)
+    torch.cuda.reset_peak_memory_stats()
+    model = SentenceTransformer(MODEL, revision=REVISION, device='cuda')
+    max_length = model.max_seq_length
+    counts = [len(model.tokenizer('passage: ' + text, truncation=False)['input_ids']) for text in texts]
+    query_counts = [len(model.tokenizer('query: ' + queries[qid], truncation=False)['input_ids']) for qid in qids]
+    print('Modelo en CUDA', 'limite', max_length, 'truncados', sum(x > max_length for x in counts), flush=True)
+    start = time.perf_counter()
+    embeddings = model.encode(['passage: ' + x for x in texts], batch_size=8, show_progress_bar=False,
+                              normalize_embeddings=True, convert_to_numpy=True)
+    encode_s = time.perf_counter() - start
+    qembeddings = model.encode(['query: ' + queries[qid] for qid in qids], batch_size=8,
+                               show_progress_bar=False, normalize_embeddings=True, convert_to_numpy=True)
+    embeddings = np.ascontiguousarray(embeddings, dtype='float32')
+    qembeddings = np.ascontiguousarray(qembeddings, dtype='float32')
+    peak = torch.cuda.max_memory_allocated()
+    print('Corpus codificado en', round(encode_s, 1), 's; pico de memoria', round(peak / 2**20), 'MiB', flush=True)
+    del model
+    gc.collect()
+    torch.cuda.empty_cache()
+    flat = faiss.IndexFlatIP(embeddings.shape[1])
+    flat.add(embeddings)
+    print('Índices exacto y HNSW FAISS, CPU con un hilo', flush=True)
+    graph = faiss.IndexHNSWFlat(embeddings.shape[1], 32, faiss.METRIC_INNER_PRODUCT)
+    graph.hnsw.efConstruction = 200
+    graph.add(embeddings)
+    index_sha = digest(faiss.serialize_index(graph).tobytes())
+    vector_sha = digest(embeddings.tobytes())
+    model_sha = digest(Path(hf_hub_download(MODEL, 'model.safetensors', revision=REVISION, local_files_only=True)).read_bytes())
+    tokenizer_sha = digest(Path(hf_hub_download(MODEL, 'tokenizer.json', revision=REVISION, local_files_only=True)).read_bytes())
+    depth = 100
+    def searches(index):
+        rankings = []
+        durations = []
+        index.search(qembeddings[:1], depth)
+        for vector in qembeddings:
+            start = time.perf_counter_ns()
+            _, neighbors = index.search(vector.reshape(1, -1), depth)
+            durations.append((time.perf_counter_ns() - start) / 1e6)
+            rankings.append([ids[i] for i in neighbors[0] if i >= 0])
+        return rankings, durations
+    exact, exact_ms = searches(flat)
+    distances11, _ = flat.search(qembeddings, 11)
+    ties_at_10 = int(np.count_nonzero(distances11[:, 9] == distances11[:, 10]))
+    variants = {}
+    for ef in (100, 128, 256):
+        graph.hnsw.efSearch = ef
+        ann, elapsed = searches(graph)
+        recall = float(np.mean([len(set(a[:10]) & set(e[:10])) / 10 for a, e in zip(ann, exact)]))
+        variants[str(ef)] = {'ann_recall_at_10': recall, 'median_ms': float(np.median(elapsed)),
+                             'p95_ms': float(np.percentile(elapsed, 95))}
+        if ef == 256:
+            chosen = ann
+    print('HNSW', variants, flush=True)
+    rows = []
+    for qid, dense, ann in zip(qids, exact, chosen):
+        if qid not in qrels:
+            continue
+        lex = lexical[qid]
+        rankings = {'bm25': lex, 'dense': dense, 'hnsw': ann, 'hybrid': rrf([lex, dense])}
+        row = {'query_id': qid, 'judged_relevant': len([x for x in qrels[qid].values() if x > 0])}
+        for name, order in rankings.items():
+            recall, ndcg = metrics(order, qrels[qid])
+            row[name + '_recall10'] = recall
+            row[name + '_ndcg10'] = ndcg
+            row[name + '_first_judged_rank'] = next((i for i, d in enumerate(order, 1)
+                                                     if qrels[qid].get(d, 0) > 0), None)
+        rows.append(row)
+    aggregates = {name: {metric: float(np.mean([r[name + '_' + metric] for r in rows]))
+                         for metric in ('recall10', 'ndcg10')}
+                  for name in ('bm25', 'dense', 'hnsw', 'hybrid')}
+    versions = {}
+    for dist in ['numpy', 'torch', 'transformers', 'sentence-transformers', 'faiss-cpu', 'rank-bm25']:
+        try:
+            versions[dist] = importlib.metadata.version(dist)
+        except importlib.metadata.PackageNotFoundError:
+            versions[dist] = 'desconocida'
+    summary = {'dataset': 'BEIR SciFact train', 'data_url': URL, 'archive_sha256': data_sha,
+               'train_qrels_sha256': digest(train_bytes), 'documents': len(ids),
+               'queries_ann': len(qids), 'queries_relevance': len(evaluation_ids),
+               'scifact_original_url': ORIGINAL_URL, 'scifact_original_archive_sha256': original_sha,
+               'claims_train_sha256': original_train_sha,
+               'beir_queries_before_filter': len(qrels_all), 'beir_qrels_before_filter': len(audit),
+               'human_evidence_pairs': sum(x['human_evidence'] for x in audit),
+               'non_evidence_pairs': sum(not x['human_evidence'] for x in audit),
+               'human_evidence_pairs_missing_from_beir': missing_human,
+               'queries_excluded_without_human_positive': excluded_queries,
+               'model': MODEL, 'model_revision': REVISION, 'model_license': 'MIT',
+               'model_safetensors_sha256': model_sha, 'tokenizer_json_sha256': tokenizer_sha,
+               'passage_vectors_sha256': vector_sha, 'hnsw_index_sha256': index_sha,
+               'device': torch.cuda.get_device_name(), 'peak_torch_bytes': peak,
+               'versions': versions, 'python': platform.python_version(), 'max_seq_length': max_length,
+               'documents_truncated': sum(x > max_length for x in counts),
+               'queries_truncated': sum(x > max_length for x in query_counts),
+               'queries_without_positive': without_positive,
+               'bm25_reference_max_abs_diff': max_diff, 'hnsw_implementation': 'FAISS IndexHNSWFlat CPU',
+               'hnsw_m': 32, 'ef_construction': 200, 'ef_chosen': 256,
+               'faiss_equal_score_ties_at_10': ties_at_10,
+               'tie_policy': 'BM25 empata por ID ascendente; FAISS devuelve su propio orden para empates de puntuación',
+               'bm25_tokenization': 'regex Unicode \\w+ sobre casefold; guiones separan identificadores como CVE',
+               'ann_variants': variants, 'exact_median_ms': float(np.median(exact_ms)),
+               'exact_p95_ms': float(np.percentile(exact_ms, 95)), 'aggregate': aggregates,
+               'rrf_offset': 60, 'rrf_depth': depth, 'corpus_encode_seconds': encode_s,
+               'timing_note': 'CPU con un hilo; una consulta por llamada; sin codificación; varía entre máquinas y ejecuciones',
+               'evaluation_note': 'Solo qrels BEIR train presentes en evidence humana original; se excluyen consultas sin positivo; no es evaluación p05-l02 ni resultado independiente.'}
+    (HERE / 'resultados-scifact-train.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+    with (HERE / 'consultas-scifact-train.jsonl').open('w', encoding='utf-8', newline='\n') as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False) + '\n')
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except BaseException:
+        (HERE / 'error-scifact.txt').write_text(traceback.format_exc(), encoding='utf-8')
+        raise
+```
+
+Esto es lo que deberías obtener. En la ejecución de referencia de esta lección (una RTX 4060 Laptop para codificar y un hilo de CPU para buscar), los promedios sobre las **505 consultas con evidencia** fueron los siguientes; tres ejecuciones con la misma configuración dieron exactamente las mismas cifras de calidad. La profundidad de cada lista para RRF es 100 y su constante es 60; HNSW usa `M=32`, `efConstruction=200` y `efSearch=256`.
+
+| Recuperador | Recall@10 | nDCG@10 |
+| --- | ---: | ---: |
+| BM25 | 0.926733 | 0.825150 |
+| Denso exacto | 0.941254 | 0.840876 |
+| HNSW | 0.941254 | 0.840876 |
+| RRF de BM25 y denso exacto | 0.944554 | 0.863801 |
+
+<Figure title="Explorar las afirmaciones evaluadas" interactive caption="Rangos de la ejecución registrada sobre SciFact train externo. Filtra por número de documentos con evidencia y compara dónde aparece el primero en cada lista. Para consultar el texto de cada afirmación, carga el archivo oficial indicado en la figura; su huella se comprueba en el navegador.">
+  <SciFactResultsExplorer client:visible />
+</Figure>
+
+Las barras de la figura cuentan las consultas cuyo primer documento con evidencia anotada aparece entre los diez primeros: es una tasa de acierto, no el recall de todas las evidencias cuando hay varias. Las anotaciones no son necesariamente exhaustivas y la ausencia de un positivo anotado en una lista truncada no demuestra que los resultados carezcan de otra evidencia.
+
+En las 809 consultas, el ANN recall@10 frente a exacto fue 0.993943 con `ef=100`, 0.996539 con `ef=128` y 0.999876 con `ef=256`. Por tanto, esta ejecución concreta supera 0.98; no demuestra que lo haga el corpus propio. Hubo un empate exacto en el corte de diez y FAISS decide el orden de sus empates. Las diferencias máximas entre puntuaciones BM25 propias y de referencia fueron de 5.73 × 10⁻¹². La celda informa también las latencias por consulta con un hilo de CPU, sin incluir la codificación. En esas tres ejecuciones, la mediana del índice exacto osciló entre 0.39 y 1.15 ms y la de HNSW con `ef=256` entre 0.54 y 0.74 ms: con 5183 vectores de 384 dimensiones, la búsqueda exacta ya es barata y HNSW no aporta velocidad. Su ventaja aparece al crecer la colección, porque el coste de la búsqueda exacta es lineal en el número de vectores. Tus tiempos serán otros; lo que debe reproducirse es la calidad y el ANN recall. Con otra GPU o versión de bibliotecas, pequeñas diferencias numéricas en los embeddings pueden mover algún documento casi empatado, así que espera coincidencia en las primeras cifras decimales, no en todas.
+
+Para repetir la tabla sobre tu conjunto de desarrollo congelado de la lección anterior cambia solo la carga de datos: tus fragmentos en lugar del corpus, tus preguntas verificadas en lugar de las afirmaciones y tus juicios, ya mapeados de documento a fragmento como indica el aviso anterior, en lugar de los qrels. `tokenize`, `InvertedBM25`, `ranked`, `rrf`, `metrics` y la construcción de índices se reutilizan sin cambios. Con preguntas en español, multilingual-e5-small sigue siendo aplicable; revisa además que la tokenización de BM25 no rompa los identificadores de tus documentos, y añade a cada fila el tipo de pregunta para desglosar las métricas por tipo, que es donde suele verse qué rama gana en cada caso.
+
+<Warning title="Olvidar los prefijos del modelo">
+multilingual-e5-small se entrenó con `query:` y `passage:`; codificar sin ellos, o con el mismo prefijo a ambos lados, cambia la geometría y puede degradar el ranking sin ningún error visible. Comprueba la ficha y versiona el contrato de codificación junto a los vectores. Medir el efecto es un experimento de una línea: cambia los prefijos de la celda y compara la tabla.
+</Warning>
+
+<Warning title="Sumar puntuaciones en lugar de rangos">
+Una puntuación BM25 de 12 y un coseno de 0.83 no viven en la misma escala; sumarlos deja que la rama léxica domine solo por su magnitud. RRF evita esa calibración usando posiciones; una suma ponderada exige normalizar y ajustar el peso en desarrollo.
+</Warning>
+
+<Warning title="Medir el ANN recall con un ef que no usarás">
+El recall de HNSW se mide con el `ef`, los hilos y la carga del servicio real. Un `ef` enorme que nunca irá a producción da una cifra que no describe el sistema; informa siempre la pareja recall y latencia de la configuración desplegada.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="rrf-calculo" title="Dos listas" difficulty={2} question="Un documento ocupa los rangos 3 y 7 en dos listas. Con K = 60 y la definición de RRF de esta lección, ¿cuál es su puntuación?" answer={0.030798389007344232} atol={0.000001} hints={["Suma una contribución recíproca por lista."]} solution="1 / 63 + 1 / 67 = 0.0307983890 aproximadamente." />
+
+<NumericExercise id="ndcg-cinco" title="El orden de la evidencia" difficulty={3} question="Hay exactamente tres documentos pertinentes. Un ranking de cinco tiene relevancias binarias [1, 0, 1, 0, 1]. Calcula nDCG@5 con descuento 1 / log₂(i + 1) y ganancia binaria." answer={0.8854598815714874} atol={0.0001} hints={["Calcula DCG y compáralo con el orden ideal de tres unos seguidos de dos ceros."]} solution="DCG = 1 + 1/2 + 1/log₂(6) = 1.8868528; IDCG = 1 + 1/log₂(3) + 1/2 = 2.1309298. Su cociente es 0.8854599." />
+
+<NumericExercise id="bm25-un-termino" title="Un término, a mano" difficulty={2} question="Una colección tiene N = 1000 documentos y el término t aparece en n_t = 10. En un documento de longitud 150, con longitud media 100, t aparece 3 veces. Con k1 = 1.2, b = 0.75 y la fórmula de BM25 con IDF positiva de esta lección (logaritmo natural), ¿cuánto aporta t a la puntuación?" answer={6.468538676602474} atol={0.0001} hints={["IDF = ln(1 + 990.5 / 10.5).", "El denominador del factor de frecuencia es 3 + 1.2 · (0.25 + 0.75 · 1.5)."]} solution="IDF = ln(1 + 990.5/10.5) = ln(95.333) = 4.557380. Factor de frecuencia: 3 · 2.2 / (3 + 1.2 · 1.375) = 6.6 / 4.65 = 1.419355. Producto: 6.468539. Sin normalización de longitud (b = 0) el factor sería 6.6 / 4.2 = 1.571429: el documento largo pierde algo de peso, no lo pierde todo." />
+
+<Quiz id="rrf-consenso" title="Una lista frente a dos" difficulty={3} question="El documento A ocupa el rango 1 en BM25 y no aparece en los 100 primeros del denso. El documento B ocupa el rango 2 en ambas listas. Con RRF y constante K > 0, ¿qué ocurre?" options={["B queda por delante de A para todo K > 0.", "A queda delante con K = 60, pero B gana si K se acerca a 0.", "A queda delante para todo K, porque un primer puesto pesa más que dos segundos.", "Depende de las puntuaciones BM25 y coseno de A y B."]} answer={0} optionNotes={["Correcto: 2/(K + 2) > 1/(K + 1) equivale a 2K + 2 > K + 2, es decir, K > 0. El consenso de dos listas siempre vence a un primer puesto aislado.", "Con K = 60, A obtiene 1/61 ≈ 0.0164 y B 2/62 ≈ 0.0323: B ya gana. Al reducir K, A mejora en términos relativos, pero la desigualdad solo se invierte con K < 0.", "Haz la cuenta: con K = 60, 1/61 es aproximadamente la mitad de 2/62.", "RRF solo usa posiciones; las puntuaciones originales no intervienen una vez fijados los rangos."]} explanation="Es la fortaleza y el riesgo de RRF: premia el acuerdo entre ramas, aunque eso pueda relegar una evidencia excelente que solo encuentra una de ellas." />
+
+<Quiz id="ann-techo" title="¿Dónde está el cuello de botella?" difficulty={3} question="Tu índice HNSW alcanza un ANN recall@10 de 0.9999 frente a la búsqueda exacta, pero el recall@10 de pertinencia del ranking denso es 0.80. ¿Qué conclusión es correcta?" options={["El índice no es el problema: subir ef apenas puede mejorar la pertinencia; hay que actuar sobre el modelo, el troceado, los prefijos o añadir la rama léxica.", "Hay que subir ef hasta que el recall de pertinencia llegue a 0.98.", "El ANN recall alto demuestra que los juicios de relevancia están mal.", "Conviene bajar M para que el grafo explore otros documentos."]} answer={0} optionNotes={["Correcto: con ANN recall casi 1, HNSW ya reproduce el ranking exacto; el techo lo pone ese ranking.", "ef solo acerca HNSW a la búsqueda exacta, que ya tiene recall 0.80; no puede superarla de forma sistemática.", "Son métricas de cosas distintas: una mide la aproximación del índice, la otra la utilidad del ranking para la tarea.", "Un grafo peor solo aleja el resultado del exacto; no introduce conocimiento sobre pertinencia."]} explanation="Separa siempre el error de aproximación del índice del error de representación del modelo." />
+
+<Quiz id="identificador-exacto" title="Una consulta con identificador" difficulty={2} question="Una consulta contiene un identificador de función poco frecuente que debe aparecer literalmente. ¿Qué diseño es el punto de partida más defendible?" options={["Mantener una rama léxica que preserve el identificador y medirla junto a la densa y la fusión.", "Usar solo coseno: los embeddings garantizan coincidencias exactas.", "Eliminar los identificadores en la normalización porque son poco frecuentes.", "Sumar directamente la puntuación BM25 y el coseno sin calibración."]} answer={0} optionNotes={["Correcto: el índice léxico puede usar la coincidencia literal; la utilidad se comprueba en consultas verificadas.", "La cercanía semántica no garantiza conservar cada símbolo o nombre exacto.", "Eso elimina precisamente la señal que distingue la consulta.", "Las escalas y distribuciones no son directamente comparables."]} explanation="La fusión se evalúa frente a sus componentes, no se presupone superior." />
+
+<CodeExercise id="bm25-indice" title="Sumar las listas invertidas" difficulty={3} prompt="Implementa bm25_scores(query_terms, index, k1, b). index contiene N, avgdl, lengths (lista de longitudes) y postings: diccionario término a lista de pares (id entero desde cero, frecuencia positiva). Usa la fórmula de IDF positiva de la lección; el número de documentos del término es la longitud de su lista. Devuelve una lista de N puntuaciones. La consulta puede repetir términos, cuéntalos repetidamente. Supón N > 0, avgdl > 0, k1 > 0, 0 ≤ b ≤ 1 y postings sin documentos repetidos." starter={`def bm25_scores(query_terms, index, k1, b):
+    pass`} tests={`def test_un_termino():
+    import math
+    idx = {'N': 2, 'avgdl': 2, 'lengths': [2, 2], 'postings': {'x': [(0, 1), (1, 2)]}}
+    scores = bm25_scores(['x'], idx, 1, 0)
+    idf = math.log(1 + 0.5 / 2.5)
+    assert abs(scores[0] - idf) < 1e-10
+    assert abs(scores[1] - idf * 4 / 3) < 1e-10
+def test_longitud_y_repeticion():
+    idx = {'N': 2, 'avgdl': 2, 'lengths': [1, 3], 'postings': {'x': [(0, 1), (1, 1)]}}
+    a = bm25_scores(['x'], idx, 1, 1)
+    twice = bm25_scores(['x', 'x', 'missing'], idx, 1, 1)
+    assert a[0] > a[1] > 0
+    assert all(abs(twice[i] - 2 * a[i]) < 1e-10 for i in range(2))
+def test_ausente():
+    idx = {'N': 2, 'avgdl': 1, 'lengths': [1, 1], 'postings': {}}
+    assert bm25_scores(['x'], idx, 1.2, 0.75) == [0, 0]`} solution={`def bm25_scores(query_terms, index, k1, b):
+    import math
+    scores = [0.0] * index['N']
+    for term in query_terms:
+        postings = index['postings'].get(term, [])
+        if not postings:
+            continue
+        df = len(postings)
+        idf = math.log(1 + (index['N'] - df + 0.5) / (df + 0.5))
+        for doc, frequency in postings:
+            length = index['lengths'][doc]
+            norm = k1 * (1 - b + b * length / index['avgdl'])
+            scores[doc] += idf * frequency * (k1 + 1) / (frequency + norm)
+    return scores`} />
+
+<KeyIdea>
+BM25 explota coincidencias de términos; los embeddings buscan cercanía en una geometría aprendida; HNSW aproxima esa búsqueda y RRF combina órdenes. Evalúa cada etapa con la referencia adecuada y conserva la prueba reservada.
+</KeyIdea>
