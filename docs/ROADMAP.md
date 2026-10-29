@@ -115,6 +115,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-29 14:45: m04 completo (24 lecciones, en modo ligero desde las 08:16; el revisor corrigió entre 5 y 27 fallos por lección). 163 completas. Se reinicia el servidor Astro entre lotes cuando pasa de 2 GB. Corregido el token inexistente --ink-1 en tres widgets de m03. Pendientes del kit señalados por los revisores: el Plot recorta las marcas y rótulos fuera del área interior (varias lecciones implementan su propio AxisTicks o Frame en lib.ts), ROLE.v y ROLE.w se confunden en oscuro, la regla de segmentedWrap en layout bottom descoloca rejillas propias, Select y Button no renderizan TeX, y shot.mjs no puede capturar estados que requieren interacción. Sigue m05.
 
+- 2026-10-29 16:02: pausa pedida por el usuario. 167 completas (m00 a m04 completos, m05 l01 a l04). Lote m05-l05 a l08 parado a medias: los cuatro MDX están escritos en disco con status revision; el autor de l06 terminó (reanudar l06 con skipAuthor) y los de l05, l07 y l08 continúan desde su borrador. Servidor y laboratorio apagados. Al reanudar en modo ligero: arrancar servidor y laboratorio, comprobar RAM (4 lecciones con 8 GB o más, 2 entre 5 y 8), args con notes = MODO LIGERO (texto en el lote m04) y vigilante de RAM y disco.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
