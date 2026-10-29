@@ -26,6 +26,8 @@ export default defineConfig({
   },
   vite: {
     worker: { format: 'es' },
+    // carpetas de trabajo con decenas de miles de ficheros (experimentos, entorno de Python): vigilarlas bloquea el arranque
+    server: { watch: { ignored: ['**/.reports/**', '**/.venv/**', '**/.lab/**'] } },
     // dependencias pre-optimizadas: evita recargas de página en desarrollo al descubrirlas sobre la marcha
     optimizeDeps: {
       exclude: ['pyodide'],

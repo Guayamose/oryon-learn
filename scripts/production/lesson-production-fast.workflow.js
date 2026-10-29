@@ -63,7 +63,7 @@ Entregables (solo estos ficheros):
 2. Todos los interactivos del diseño en ${f.widgets} (un .tsx por interactivo; utilidades en ${f.widgets}lib.ts si hacen falta).
 
 Si ya existen el MDX o widgets de una ejecución anterior que se interrumpió, continúa desde ellos: complétalos y corrígelos en lugar de empezar de cero.
-Si el kit (src/widgets/kit) tiene un fallo o le falta algo, no lo modifiques: impleméntalo dentro de tu carpeta y descríbelo en kitIssues.
+${l.authorNotes ? `Indicaciones para esta lección: ${l.authorNotes}\n` : ''}Si el kit (src/widgets/kit) tiene un fallo o le falta algo, no lo modifiques: impleméntalo dentro de tu carpeta y descríbelo en kitIssues.
 
 Proceso:
 a) Planifica el arco completo y cada interactivo: qué pregunta responde, qué manipula el usuario, qué descubre, qué lecturas en vivo muestra.
@@ -79,7 +79,7 @@ const reviewPrompt = (l, author) => {
   const f = files(l)
   return `${common}
 
-Eres el revisor independiente y responsable final de la lección ${l.id} ("${l.title}"): ${f.mdx} y sus widgets en ${f.widgets}. No la has escrito tú. Notas del autor: ${author?.notes ?? '(sin notas)'}.
+Eres el revisor independiente y responsable final de la lección ${l.id} ("${l.title}"): ${f.mdx} y sus widgets en ${f.widgets}. No la has escrito tú. Notas del autor: ${author?.notes ?? '(sin notas)'}.${l.authorNotes && !l.skipAuthor ? ` Indicaciones para esta lección: ${l.authorNotes}` : ''}
 Las reglas del proyecto están resumidas en docs/AUTHOR_BRIEF.md (léela) y el listón de calidad lo fijan las lecciones de referencia que cita; las guías completas (docs/CONTENT_GUIDE.md, docs/WIDGET_KIT.md, docs/NOTATION.md) consúltalas solo si lo necesitas. El diseño de la lección está en src/content/modules/${l.file} (entrada ${l.id}).
 
 Revisa con tres miradas, en este orden, y CORRIGE TÚ MISMO cada problema real que encuentres (solo puedes modificar ${f.mdx} y los ficheros de ${f.widgets}):
