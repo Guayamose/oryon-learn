@@ -7,8 +7,9 @@ export const meta = {
   ],
 }
 
-// args: { lessons: [{ id, module, file, moduleSlugPath, title, order, slug }] }
-const lessons = args.lessons
+// args: { lessons: [{ id, module, file, moduleSlugPath, title, order, slug }], notes? }
+// notes: indicaciones comunes para todas las lecciones que no traigan authorNotes propias (por ejemplo, el modo ligero)
+const lessons = args.lessons.map((l) => (args.notes && !l.authorNotes ? { ...l, authorNotes: args.notes } : l))
 
 const ROOT = 'C:\\Users\\Rafa Pradillo\\Desktop\\proyecto_web'
 const common = `Trabajas en el repositorio ${ROOT} (Atlas: plataforma web personal de aprendizaje, un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas como su propio GPT o AlphaZero).
