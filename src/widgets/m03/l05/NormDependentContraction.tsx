@@ -160,7 +160,7 @@ export default function NormDependentContraction() {
             {iters.slice(1).map((p, i) =>
               Math.abs(p[0]) < R && Math.abs(p[1]) < R ? <PointMark key={i} at={p} color={CE} r={Math.max(2, 4 - i * 0.12)} /> : null,
             )}
-            <PointMark at={[0, 0]} color="var(--ink-1)" r={4} hollow />
+            <PointMark at={[0, 0]} color="var(--ink)" r={4} hollow />
             <Draggable value={e0} onChange={setE0} color={CE} r={7} label="\vb{e}_0" labelOffset={[10, -14]} name="error inicial e0" snap={0.05} />
           </Plot>
           <div style={{ marginTop: '0.4rem' }}>

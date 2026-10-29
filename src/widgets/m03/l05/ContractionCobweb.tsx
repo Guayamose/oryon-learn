@@ -196,7 +196,7 @@ export default function ContractionCobweb() {
             <FunctionGraph f={P.g} domain={[a, b]} color={C_G} width={2.5} />
             <Curve points={web} color={C_W} width={1.6} opacity={0.9} />
             {k > 0 && <PointMark at={[orbit[k], orbit[k]]} color={C_W} r={4.5} />}
-            <PointMark at={[P.xs, P.xs]} color="var(--ink-1)" r={5} hollow />
+            <PointMark at={[P.xs, P.xs]} color="var(--ink)" r={5} hollow />
             <PlotText at={[P.xs, P.xs]} offset={[22, 14]}>
               x*
             </PlotText>

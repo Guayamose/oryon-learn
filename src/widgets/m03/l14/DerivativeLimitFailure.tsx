@@ -117,7 +117,7 @@ function LogGauge({ label, value, color, lo = -2, hi = 2 }: { label: string; val
           </span>
         ))}
       </div>
-      <div style={{ font: '600 0.85rem var(--font-sans)', color: 'var(--ink-1)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{sig(value, 3)}</div>
+      <div style={{ font: '600 0.85rem var(--font-sans)', color: 'var(--ink)', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{sig(value, 3)}</div>
     </div>
   );
 }
