@@ -7,91 +7,186 @@ import TrainingDashboardPilot from '@/widgets/p06/l04/TrainingDashboardPilot';
 
 ## Antes de gastar el presupuesto completo
 
-Que una pasada produzca logits no demuestra que el modelo aprenda. Antes de un entrenamiento largo queremos tres evidencias distintas: una pérdida inicial compatible con la escala de logits, capacidad de memorizar un lote y métricas que hagan visibles actualizaciones anómalas. Después ejecutamos un piloto con una tarea y una validación separada. Cada prueba descarta algunas clases de fallo, no todas.
+En p06-l06 entrenaremos un GPT de 86 millones de parámetros durante horas. Si el bucle tiene un fallo silencioso (etiquetas sin desplazar, un grupo de parámetros que no recibe gradiente, una tasa de aprendizaje diez veces mayor de lo previsto, una validación que comparte historias con el entrenamiento), lo descubriremos tarde y caro. Esta lección construye el bucle de entrenamiento y lo somete a pruebas cada vez más caras: primero cuestan milisegundos, después un minuto y al final media hora de GPU. Cada prueba descarta una familia concreta de fallos, y por eso se hacen en orden.
 
-El panel recibe registros del laboratorio: curvas de pérdida y tasa de aprendizaje, normas de gradiente, cambios relativos por capa y muestras generadas en cada checkpoint. Solo compara trayectorias realmente ejecutadas. Para interpretar una diferencia entre tasas de aprendizaje, mantén constantes la semilla, los datos, el número de pasos y las demás decisiones, y registra qué ha cambiado.
+La figura recoge registros reales del laboratorio de esta lección. Las dos primeras ejecuciones son un **sondeo de tasas**: el mismo modelo de 13 millones de parámetros, los mismos datos y la misma semilla, con tasa máxima $3\cdot10^{-4}$ o $10^{-3}$, detenidas en el paso 1000 de un plan de 3000. La tercera es el **piloto completo** con lotes ocho veces mayores, verificado con los primeros 3000 de sus 12000 pasos. Empieza comparando las dos tasas: la mayor gana al principio y pierde en el paso 1000. Pasa después el eje a tokens, elige el piloto como ejecución A y recorre sus checkpoints leyendo las muestras.
 
-<Figure title="Panel del entrenamiento piloto" interactive caption="Carga registros reales del laboratorio para explorar las métricas y muestras. Sin registros no se muestran curvas simuladas.">
+<Figure title="Panel del entrenamiento piloto" interactive caption="Pérdida, tasa de aprendizaje, norma del gradiente y actualización relativa por bloque, con la muestra generada en cada checkpoint. Son registros del laboratorio; puedes cargar los JSON de tu propia ejecución.">
   <TrainingDashboardPilot client:visible />
 </Figure>
 
-El <Concept id="p06.training-sanity-protocol">protocolo de cordura del entrenamiento</Concept> reúne estas pruebas en un orden barato: formas y pérdida inicial, sobreajuste, comportamiento de gradientes y una ejecución corta completa. El <Ref to="p06.gpt-model-implementation">GPT de la lección anterior</Ref> entrega logits; aquí definimos la pérdida de siguiente token y su actualización. Los IDs y el tamaño de la cabeza deben corresponder al tokenizador del corpus: un GPT con vocabulario propio de 513 IDs no usa la misma referencia de pérdida inicial que el GPT-2 de 50257 IDs.
+El <Concept id="p06.training-sanity-protocol">protocolo de cordura del entrenamiento</Concept> ordena las pruebas de la más barata a la más cara: pérdida inicial contra su valor teórico, gradiente en todos los parámetros, sobreajuste de un lote fijo, métricas por capa durante unos pasos y, por último, un piloto pequeño de principio a fin con validación separada. Es la versión para este proyecto de las <Ref to="m00.training-sanity-checks">comprobaciones de cordura</Ref> del módulo de herramientas y de la receta de [Karpathy](https://karpathy.github.io/2019/04/25/recipe/): no se pasa a la siguiente prueba mientras la anterior falle.
 
 ## Un paso de entrenamiento, con sus decisiones
 
-Dados tokens $x_1,\ldots,x_{T+1}$, el modelo recibe las primeras $T$ posiciones y predice los $T$ objetivos desplazados una posición. La entropía cruzada promedio es
+El <Ref to="p06.gpt-model-implementation">GPT de p06-l03</Ref> devuelve logits $\vb{z}_{b,t}\in\R^V$ para cada posición. Dada una ventana de $T+1$ tokens $x_{b,1},\ldots,x_{b,T+1}$ del flujo de shards de p06-l02, el modelo recibe las $T$ primeras y cada posición predice la siguiente. La <Ref to="m07.cross-entropy">entropía cruzada</Ref> media del lote es
 
 $$
-\Loss=-\frac{1}{BT}\sum_{b=1}^{B}\sum_{t=1}^{T}\log p_\theta(x_{b,t+1}\given x_{b,1:t}).
+\Loss(\theta)=-\frac{1}{BT}\sum_{b=1}^{B}\sum_{t=1}^{T}\log p_\theta(x_{b,t+1}\given x_{b,1:t}),\qquad p_\theta(\cdot\given x_{b,1:t})=\operatorname{softmax}(\vb{z}_{b,t}).
 $$
 
-Si se enmascaran objetivos, el denominador debe contar solo las posiciones válidas. Alinear mal las entradas y etiquetas puede permitir que la red vea la respuesta o que aprenda una tarea distinta; una pérdida que disminuye no identifica por sí sola la causa. Para validar, usa un conjunto separado, `eval()` y una pasada sin gradientes, agregando pérdidas ponderadas por el número de objetivos válidos. Promediar promedios de lotes de diferente tamaño da otra cantidad.
+Se mide en nats por token, y su exponencial es la <Ref to="m07.perplexity">perplejidad</Ref>. Si se enmascaran objetivos (relleno, fin de documento), el denominador cuenta solo las posiciones válidas. Por la misma razón, la pérdida de validación se agrega sumando pérdidas y dividiendo por el total de objetivos: promediar medias de lotes de tamaños distintos da otra cantidad. En el laboratorio todas las ventanas tienen $T$ objetivos y la media simple es correcta.
 
-El paso habitual borra gradientes anteriores, calcula logits y pérdida, ejecuta `backward`, comprueba y recorta la norma, aplica AdamW y actualiza el planificador conforme al convenio de índices elegido. El recorte por norma global multiplica todos los gradientes por el mismo factor cuando la norma supera el límite. `clip_grad_norm_` devuelve la norma **antes** del recorte, útil para detectar cuándo se activa. Con precisión mixta hay que desescalar los gradientes antes de medirlos y recortarlos; de lo contrario el umbral se aplica a otra escala.
+Un paso completo hace, en este orden:
 
-<Ref to="m06.adamw">AdamW</Ref> aplica weight decay separado de los momentos adaptativos. Los autores muestran por qué añadir un término L2 al gradiente de Adam no equivale en general al decay desacoplado ([Loshchilov y Hutter](https://arxiv.org/abs/1711.05101)). La selección de parámetros es una decisión explícita: aquí se puede aplicar decay a matrices de proyección y excluir sesgos, parámetros de normalización y embeddings, pero no se debe presentar esa política como una ley universal. Si entrada y salida comparten el mismo parámetro, debe aparecer una sola vez en los grupos del optimizador. Verifica que los grupos son disjuntos y cubren todos los parámetros entrenables.
+```python
+lr = lr_at(step, warmup, steps, peak, floor)      # 1. planificador: la tasa de ESTE paso
+for group in opt.param_groups: group['lr'] = lr
+x, y = windows(train, B, T, generator)            # 2. lote nuevo: y es x desplazado una posición
+opt.zero_grad(set_to_none=True)                   # 3. sin gradientes del paso anterior
+with torch.autocast('cuda', dtype=torch.bfloat16):
+    loss = F.cross_entropy(model(x).reshape(-1, V), y.reshape(-1))
+loss.backward()                                   # 4. gradientes en float32
+norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 5. norma ANTES del recorte
+opt.step()                                        # 6. AdamW con decay desacoplado
+```
+
+Fijar la tasa a mano al principio del paso, en lugar de usar un objeto planificador de PyTorch, hace explícito qué tasa usa cada actualización: es lo que registraremos y lo que un checkpoint tiene que poder reconstruir. Con `bfloat16` no hace falta escalar la pérdida; con `float16` sí, y entonces hay que desescalar los gradientes (`scaler.unscale_`) antes de medir su norma y recortarla, o el umbral se aplicaría a gradientes multiplicados por el factor de escala.
+
+<Definition title="Recorte por norma global">
+Sea $\vb{g}$ la concatenación de los gradientes de todos los parámetros y $c>0$ el umbral. El <Ref to="m15.gradient-clipping">recorte por norma global</Ref> sustituye $\vb{g}$ por
+$$
+\hat{\vb{g}}=\vb{g}\,\min\!\left(1,\frac{c}{\norm{\vb{g}}_2}\right).
+$$
+Conserva la dirección y acota la norma por $c$. `clip_grad_norm_` devuelve $\norm{\vb{g}}_2$, la norma **antes** del recorte.
+</Definition>
+
+Una consecuencia poco comentada: si todos los gradientes de un entrenamiento se multiplicasen por la misma constante, el paso de Adam $\hat m/(\sqrt{\hat v}+\epsilon)$ apenas cambiaría, porque numerador y denominador escalan igual (salvo $\epsilon$). Con Adam, el recorte no limita el tamaño del paso de forma directa; lo que hace es reducir el peso de un gradiente anómalo dentro de las medias móviles $m$ y $v$, para que un lote extraño no arrastre los momentos. En nuestro sondeo con $3\cdot10^{-4}$, la norma antes del recorte vale 6.23 en el paso 1, 1.81 en el 500 y 2.02 en el 1000: el recorte con $c=1$ actúa en todos los pasos registrados. Por eso registramos la norma: un umbral que se activa siempre no es un mecanismo de emergencia, sino parte del optimizador, y conviene saberlo.
+
+## Qué parámetros llevan weight decay
+
+<Ref to="m06.adamw">AdamW</Ref> separa el decaimiento de pesos de los momentos adaptativos. Con $\hat m_t$ y $\hat v_t$ los momentos corregidos por sesgo, cada coordenada se actualiza como
+
+$$
+\theta_{t+1}=\theta_t-\eta_t\left(\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon}+\lambda\,\theta_t\right).
+$$
+
+Si en lugar de eso se suma $\lambda\theta$ al gradiente (regularización L2), el término pasa por $m$ y $v$ y acaba dividido por $\sqrt{\hat v}$: las coordenadas con gradientes grandes se regularizan menos que las de gradientes pequeños. [Loshchilov y Hutter](https://arxiv.org/abs/1711.05101) muestran que con Adam ambas formas no son equivalentes y que la desacoplada generaliza mejor; la diferencia está en la lección sobre <Ref to="m06.weight-decay-vs-l2">decay frente a L2</Ref>.
+
+Qué tensores llevan decay es una decisión, no una ley. Aquí lo aplicamos solo a las matrices de proyección (atención y MLP) y lo quitamos de sesgos, ganancias de LayerNorm y embeddings. Las ganancias de LayerNorm valen 1 al inicio y empujarlas hacia 0 encoge la escala de la señal que la red necesita; los sesgos no multiplican nada y no aportan complejidad en el sentido que el decay pretende controlar. Los embeddings son el caso discutible: [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/model.py) aplica decay a todo tensor de dos o más dimensiones, embeddings incluidos. Nosotros los excluimos porque la matriz de tokens también es la cabeza de salida (pesos atados) y cada fila solo recibe gradiente cuando su token aparece, de modo que el decay encogería los tokens raros en cada paso sin señal que lo compense. Las dos políticas son defendibles; lo que no es defendible es no saber cuál se usa.
+
+Hay dos trampas de implementación. Con pesos atados, `lm_head.weight` y `transformer.wte.weight` son **el mismo** objeto: `named_parameters()` lo devuelve una sola vez (con el primer nombre que encuentra), pero una lista construida a mano puede incluirlo dos veces, y PyTorch rechaza un parámetro repetido entre grupos. La segunda trampa es olvidar un parámetro: un tensor que no está en ningún grupo no se entrena nunca y no da ningún error. Por eso `param_groups` del laboratorio comprueba que los grupos son disjuntos, que cubren todos los parámetros entrenables y que la matriz atada está en el grupo sin decay.
+
+<Warning title="Weight decay sin decidirlo">
+
+Pasar `model.parameters()` a AdamW con `weight_decay=0.1` aplica el decay a sesgos, LayerNorm y embeddings sin que nadie lo haya decidido. A veces no importa mucho; otras encoge las ganancias de normalización o los tokens raros. Construye los grupos explícitamente, imprime cuántos parámetros hay en cada uno y comprueba que suman el total.
+
+</Warning>
 
 ## Tres pruebas antes del piloto
 
-### La pérdida inicial como orden de magnitud
+### La pérdida inicial tiene un valor previsto
 
-Si los logits son iguales, la distribución sobre $V$ tokens es uniforme y la pérdida por objetivo es exactamente $\ln V$. Si son aproximadamente iguales, $\ln V$ es una referencia aproximada, no una identidad para una inicialización arbitraria. Los logits aleatorios pueden no ser uniformes y la tolerancia debe contrastarse con la inicialización, el lote y el cálculo concretos. Para $V=50257$, $\ln V\approx10.824905$; el requisito de este proyecto compara una ejecución medida con ese valor y una tolerancia de 0.1.
+Si los logits de una posición son todos iguales, la distribución es uniforme sobre $V$ tokens y la pérdida es exactamente $\ln V$, sea cual sea el objetivo. Para $V=50257$ (GPT-2) eso es $10.8249$ nats; para nuestro vocabulario de $V=513$, $\ln 513=6.2403$. La inicialización no produce logits iguales, sino pequeños, y la siguiente proposición dice cuánto se separa la pérdida esperada de $\ln V$.
 
-Para ver la condición con precisión, fija un vector de logits $\vb{z}$ y promedia la pérdida sobre una etiqueta uniforme. El resultado es $\log(\sum_j e^{z_j})-V^{-1}\sum_j z_j$. Por la desigualdad entre la media exponencial y la exponencial de la media, es al menos $\ln V$, con igualdad si todos los logits coinciden. Esta desigualdad promedia sobre etiquetas uniformes: para una etiqueta fija la pérdida puede estar por debajo de $\ln V$ si el logit de esa etiqueta es alto. Una pérdida inicial alejada de la referencia es una señal que investigar, no una demostración de un fallo concreto.
+<Theorem title="Pérdida inicial y escala de los logits">
+Sea $\vb{z}\in\R^V$ un vector de logits y $y$ un objetivo independiente de $\vb{z}$ y uniforme en $\{1,\ldots,V\}$.
 
-Una pérdida inicial muy superior puede indicar objetivos desplazados incorrectamente, logits con escala excesiva o una normalización o reducción mal implementada. No hay un diagnóstico único a partir de una cifra. Comprueba también el rango de IDs: en la implementación de esta ruta, un ID fuera del vocabulario normalmente provoca una excepción en el embedding o en la pérdida, no una pérdida numérica de 25. Revisa la forma de logits, la reducción y un cálculo independiente de `log_softmax` antes de intervenir en los hiperparámetros. La pérdida inicial también depende de si se incluyen padding, máscara de objetivos o tokens especiales.
+1. Para $\vb{z}$ fijo, $\mathbb{E}_y[-\log\operatorname{softmax}(\vb{z})_y]=\log\sum_j e^{z_j}-\frac1V\sum_j z_j\ \ge\ \ln V$, con igualdad si y solo si todas las $z_j$ coinciden.
+2. Si además $z_1,\ldots,z_V$ son independientes $\mathcal{N}(0,\sigma^2)$, entonces $\mathbb{E}[\text{pérdida}]=\mathbb{E}\big[\log\sum_j e^{z_j}\big]\le \ln V+\sigma^2/2$, y la cota es una aproximación precisa cuando $V$ es grande y $\sigma$ pequeña.
+</Theorem>
+
+<Proof>
+
+(1) La pérdida para el objetivo $y$ es $\log\sum_j e^{z_j}-z_y$; promediar en $y$ uniforme da la expresión. Escribimos $\log\sum_j e^{z_j}=\ln V+\log\big(\frac1V\sum_j e^{z_j}\big)$. Como la exponencial es estrictamente convexa, la desigualdad de Jensen da $\frac1V\sum_j e^{z_j}\ge e^{\frac1V\sum_j z_j}$, con igualdad solo si todas las $z_j$ son iguales. Tomando logaritmos, $\log\sum_j e^{z_j}\ge \ln V+\frac1V\sum_j z_j$, que es la afirmación.
+
+(2) Si $y$ es independiente de $\vb{z}$, $\mathbb{E}[z_y]=0$ y queda $\mathbb{E}[\log\sum_j e^{z_j}]$. Como $\log$ es cóncava, Jensen en sentido contrario da $\mathbb{E}[\log\sum_j e^{z_j}]\le\log\sum_j\mathbb{E}[e^{z_j}]=\log\big(V e^{\sigma^2/2}\big)=\ln V+\sigma^2/2$, usando $\mathbb{E}[e^{z}]=e^{\sigma^2/2}$ para $z\sim\mathcal{N}(0,\sigma^2)$. Cuando $V$ es grande, $\frac1V\sum_j e^{z_j}$ se concentra alrededor de su media (su varianza es $(e^{2\sigma^2}-e^{\sigma^2})/V$), y la desigualdad es casi una igualdad.
+
+</Proof>
+
+El punto (1) explica por qué la referencia es $\ln V$ y no otra cifra: cualquier logit no constante sube la pérdida media. El punto (2) dice cuánto: $\sigma^2/2$. Falta saber cuánto vale $\sigma$ en nuestro modelo. Con la <Ref to="p06.gpt-initialization">inicialización de p06-l03</Ref>, la cabeza de salida es la matriz de embeddings, con entradas $\mathcal{N}(0,0.02^2)$, y se aplica a la salida de la LayerNorm final, cuyas coordenadas tienen media 0 y varianza 1 (la ganancia vale 1). Cada logit es una suma de $d$ productos independientes, así que $\sigma^2\approx 0.02^2\,d$:
+
+| $d$ | $V$ | $\sigma=0.02\sqrt d$ | $\ln V+\sigma^2/2$ | medido en el laboratorio |
+|---|---|---|---|---|
+| 64 | 50257 | 0.160 | 10.8377 | 10.8328 |
+| 512 | 513 | 0.453 | 6.3427 | 6.3467 |
+| 768 | 50257 | 0.554 | 10.9785 | (no se mide) |
+
+La celda de cordura imprime también la desviación de los logits medida (0.160 y 0.460), y $\ln V+\sigma^2/2$ con ese valor queda a menos de 0.02 de la pérdida observada. La última fila es una advertencia: para un GPT-2 pequeño con pesos atados, la pérdida inicial prevista es 10.98, a 0.15 de $\ln V$, sin ningún error. Una tolerancia de 0.1 respecto a $\ln V$ es una prueba válida para el modelo de dimensión 64 del laboratorio, no para cualquier modelo; lo correcto es comparar con $\ln V+\sigma^2/2$ usando la $\sigma$ medida.
+
+Este razonamiento también dice qué **no** puede producir una pérdida inicial anómala. Desplazar mal las etiquetas no cambia la pérdida al inicio: con logits casi uniformes, cualquier objetivo cuesta lo mismo, $\ln V$. Ese fallo se detecta en el sobreajuste o en el paso 1000, no en el paso 0. Un ID fuera del vocabulario hace saltar una excepción en el embedding o en la pérdida, no un número. Usar logaritmo en base 2 daría $\log_2 50257=15.62$. Una reducción por suma en lugar de media multiplica la pérdida por $BT$. Y una pérdida de 25 con $V=50257$ exige, para logits gaussianos, $\sigma\approx5.7$, más de diez veces la escala prevista: busca una inicialización con la desviación equivocada, una cabeza sin la LayerNorm final o un factor de escala multiplicado en lugar de dividido.
 
 ### Memorizar un lote fijo
 
-Toma un lote pequeño y repítelo sin cambiar sus entradas ni objetivos. Desactiva dropout y decay para esta prueba de capacidad y usa el mismo conjunto en cada paso. Si el sistema es suficientemente expresivo y la optimización funciona, la pérdida debe bajar hasta el umbral elegido; aquí se pide menos de 0.05. Un fallo puede venir del desplazamiento de etiquetas, gradientes que no llegan a alguna capa, una tasa inadecuada o pesos no actualizados. Memorizar un lote no demuestra generalización ni ausencia de fuga de datos: después vuelve a una validación separada.
+Toma un lote y repítelo en cada paso sin cambiar entradas ni objetivos, sin dropout y sin decay. Un modelo con capacidad suficiente y un optimizador correcto lo memoriza: la pérdida tiene que bajar hasta casi cero. En el laboratorio, un GPT de dos bloques y dimensión 128 memoriza 4 ventanas de 64 tokens reales (256 objetivos) y baja de 0.05 en el paso 39. Si se estanca, el fallo está en la cadena de gradientes: `zero_grad` ausente o mal colocado, parámetros fuera del optimizador, una capa desconectada (`detach` olvidado), una tasa absurda o etiquetas que no corresponden a las entradas. Antes de esa prueba, la celda comprueba otra más barata: tras un `backward`, todos los tensores tienen gradiente finito y no nulo. Un parámetro que nunca recibe gradiente sobrevive a un entrenamiento entero sin dar ningún error.
 
-Comprueba que el modelo está en modo de entrenamiento cuando corresponda, que `optimizer.zero_grad` se ejecuta en cada paso y que `loss.backward()` precede al paso del optimizador. Para aislar un fallo, imprime la pérdida inicial y final, verifica que al menos un parámetro cambia y conserva los IDs del lote. Una prueba que evalúa con el mismo lote y llama al resultado «validación» no mide desempeño fuera de él.
+El sobreajuste tiene un límite claro: demuestra que el sistema **puede** ajustar datos, no que generalice. Por eso la validación siempre usa ejemplos que el entrenamiento no ha visto.
 
 ### Gradientes y actualizaciones no son lo mismo
 
-Para un tensor de parámetros $\theta$ define una medida de cambio relativo $\norm{\theta_{t+1}-\theta_t}_2/(\norm{\theta_t}_2+\eps)$. Se calcula comparando el tensor antes y después del paso, incluido el decay, y se informa por capa o grupo. AdamW transforma los gradientes mediante momentos y decay, por lo que multiplicar la norma del gradiente por la tasa no reconstruye en general la actualización. La norma global previa al recorte ayuda a detectar explosiones; la norma por capa ayuda a localizar dónde ocurren.
+La <Ref to="m00.training-instrumentation">instrumentación</Ref> registra dos cantidades por bloque. La norma del gradiente antes del recorte localiza explosiones. La actualización relativa mide cuánto se mueven de verdad los pesos:
 
-Un cociente del orden de $10^{-1}$ sostenido indica cambios grandes respecto a la norma de esos pesos y justifica investigar escala, tasa y estabilidad. No demuestra por sí solo que el entrenamiento diverja ni fija un umbral universal: una norma de denominador cercana a cero también puede inflarlo. No incluyas dos veces un peso atado en el registro; explica qué tensores se agrupan y cómo se trata el denominador pequeño. En el laboratorio se agrupan los parámetros de cada bloque y se calcula este cociente con $\eps=0$: se requiere que la norma conjunta anterior al paso sea distinta de cero. En otros casos hay que decidir explícitamente cómo tratar un denominador nulo o pequeño.
+$$
+r=\frac{\norm{\theta_{t+1}-\theta_t}_2}{\norm{\theta_t}_2},
+$$
+
+calculada sobre la concatenación de los tensores del bloque, antes y después de `opt.step()`, con el decay incluido. Con AdamW, multiplicar la norma del gradiente por la tasa no da la actualización: el optimizador normaliza cada coordenada por $\sqrt{\hat v}$. El primer paso lo muestra en estado puro.
+
+<Theorem title="El primer paso de Adam es un paso de signo">
+En el primer paso, con corrección de sesgo, $\hat m_1=g$ y $\hat v_1=g^2$ coordenada a coordenada. Por tanto $\hat m_1/(\sqrt{\hat v_1}+\epsilon)=g/(|g|+\epsilon)$, que vale $\operatorname{sign}(g)$ salvo un error relativo de orden $\epsilon/|g|$. Si ninguna coordenada tiene gradiente nulo y despreciamos $\epsilon$ y el término de decay, el cambio de un tensor de $n$ entradas cumple $\norm{\theta_2-\theta_1}_2=\eta_1\sqrt n$, y
+$$
+r_1=\frac{\eta_1}{\operatorname{rms}(\theta_1)},\qquad \operatorname{rms}(\theta)=\frac{\norm{\theta}_2}{\sqrt n}.
+$$
+</Theorem>
+
+Lo comprobamos con los registros. Cada bloque tiene $n=3152384$ parámetros y $\operatorname{rms}(\theta_1)=0.02405$ al inicio; en el sondeo con tasa máxima $3\cdot10^{-4}$ y 50 pasos de calentamiento, la tasa del paso 1 es $6\cdot10^{-6}$ y la fórmula predice $r_1=2.494\cdot10^{-4}$. El panel muestra $2.492\cdot10^{-4}$. Un detalle de ese $\operatorname{rms}$: el 56 % de $\norm{\theta}_2^2$ del bloque son las ganancias de LayerNorm, que valen 1. El cociente agrupado por bloque está dominado por 1024 números de los más de tres millones del bloque, y por eso conviene registrar también los cocientes por tensor cuando un bloque se comporte de forma rara.
+
+El teorema explica dos cosas. Sin calentamiento, el primer paso movería **cada** peso una distancia $\eta_{\max}$ en la dirección del signo de un gradiente estimado con un solo lote: con $\eta_{\max}=10^{-3}$, un 4 % de la escala típica de los pesos en un único paso. Y fija la escala de $r$: en régimen, $|\hat m/\sqrt{\hat v}|$ suele ser bastante menor que 1 porque el signo del gradiente fluctúa entre lotes, y en el sondeo $r$ ronda $2.2\cdot10^{-3}$ con $3\cdot10^{-4}$ y $5.6\cdot10^{-3}$ con $10^{-3}$ en el paso 1000. La regla práctica de las [notas de CS231n](https://cs231n.github.io/neural-networks-3/) sitúa un cociente sano alrededor de $10^{-3}$. Un cociente de $10^{-1}$ sostenido significa que cada paso reescribe un 10 % de los pesos de ese bloque: la tasa es demasiado alta para él, o su norma es anormalmente pequeña (un denominador casi nulo también infla $r$). En el laboratorio se calcula con $\epsilon=0$ en el denominador, porque ningún bloque tiene norma nula; si lo pudiera tener, hay que decidir explícitamente qué registrar.
 
 ## Programar la tasa sin esconder los extremos
 
-La <Concept id="p06.lr-schedule-warmup-cosine">programación con calentamiento y coseno</Concept> combina un ascenso lineal con un descenso suave. Sea $s$ un índice entero, $W$ el número de pasos de calentamiento y $M$ el extremo del calendario, con $0\le W<M$ y $0\le\eta_{\min}\le\eta_{\max}$. Una convención posible es
+La <Concept id="p06.lr-schedule-warmup-cosine">programación con calentamiento y coseno</Concept> combina un ascenso lineal con un descenso suave. El <Ref to="m15.lr-warmup">calentamiento</Ref> evita los pasos de signo de tamaño $\eta_{\max}$ del teorema anterior mientras $\hat v$ se estima con muy pocos lotes; [Liu et al.](https://arxiv.org/abs/1908.03265) lo analizan como una reducción de la varianza de la tasa adaptativa en los primeros pasos. Sea $s$ el índice de la actualización, $W$ los pasos de calentamiento y $M$ el final del plan, con $0\le W<M$ y $0\le\eta_{\min}\le\eta_{\max}$:
 
 $$
 \eta(s)=\begin{cases}
-\eta_{\max}s/W, & 0\le s<W,\\
-\eta_{\min}+\tfrac12(\eta_{\max}-\eta_{\min})\left[1+\cos\left(\pi\frac{s-W}{M-W}\right)\right], & W\le s<M,\\
-\eta_{\min}, & s\ge M.
+\eta_{\max}\,s/W, & 0\le s<W,\\[2pt]
+\eta_{\min}+\tfrac12(\eta_{\max}-\eta_{\min})\left[1+\cos\left(\pi\,\dfrac{s-W}{M-W}\right)\right], & W\le s\le M,\\[2pt]
+\eta_{\min}, & s> M.
 \end{cases}
 $$
 
-Si $W=0$ se omite la primera rama: no se divide por cero y el coseno empieza en $\eta_{\max}$. El mínimo se alcanza en $s=M$; si el bucle ejecuta solo los pasos $0,\ldots,M-1$, su último paso queda ligeramente por encima. Otra convención puede alcanzar el mínimo en $M-1$, pero debe probarse y documentarse. La función del laboratorio exige $W>0$ y $s\le M$, que son suficientes para el piloto; el ejercicio generaliza la misma convención al caso $W=0$ y a pasos posteriores a $M$. El decaimiento lineal desde el máximo hasta cero es una alternativa distinta; para compararlas fija presupuesto, datos, optimizador y límites, y mide la pérdida de validación, no solo la forma de las curvas.
+Las ramas encajan: en $s=W$ el coseno vale $\eta_{\max}$, el límite de la rampa; en $s=M$ vale $\eta_{\min}$, lo mismo que la tercera rama. Si $W=0$ la primera rama no existe y el plan empieza en $\eta_{\max}$. El convenio de índices importa en los extremos. El laboratorio numera las actualizaciones $s=1,\ldots,M$: la primera usa $\eta_{\max}/W$, en lugar del $\eta(0)=0$ que desperdiciaría un paso, y la última usa exactamente $\eta_{\min}$. Un bucle que recorra $s=0,\ldots,M-1$ con la misma fórmula hace un paso con tasa nula y nunca llega a $\eta_{\min}$. Ninguno de los dos es un error si se decide y se prueba; por eso el ejercicio de código comprueba la función justo en los extremos.
 
-Para comparar las formas sin atribuirles un resultado experimental, toma $\eta_{\min}=0$ y define el progreso del descenso $u=(s-W)/(M-W)$, entre 0 y 1. El calendario lineal da $\eta_{\max}(1-u)$; el coseno da $\eta_{\max}(1+\cos(\pi u))/2$. Ambos coinciden en los extremos y en $u=1/2$. Al cuarto del descenso, el lineal conserva $3/4$ de la tasa máxima y el coseno conserva $(2+\sqrt{2})/4$; a los tres cuartos conservan $1/4$ y $(2-\sqrt{2})/4$, respectivamente. El coseno empieza y termina más suavemente, pero esas formas no determinan por sí solas cuál logra menor pérdida.
+Comparemos con el descenso lineal hasta cero, sin atribuir a ninguno un resultado que no hemos medido. Con $\eta_{\min}=0$ y el progreso del descenso $u=(s-W)/(M-W)\in[0,1]$, el lineal da $\eta_{\max}(1-u)$ y el coseno $\eta_{\max}(1+\cos\pi u)/2$. Coinciden en $u=0$, $u=1/2$ y $u=1$. Al cuarto del descenso, el lineal conserva $3/4$ de la tasa máxima y el coseno $(2+\sqrt2)/4\approx0.854$; a los tres cuartos, $1/4$ frente a $(2-\sqrt2)/4\approx0.146$. El coseno pasa más tiempo cerca del máximo y más cerca del final, con derivada nula en ambos extremos. Qué forma da menor pérdida con un presupuesto fijo es una pregunta empírica; el laboratorio acepta `schedule='lineal'` para responderla con los mismos datos, semilla y número de pasos. Nuestro piloto usa coseno hasta el 10 % de la tasa máxima, como GPT-3 ([Brown et al.](https://arxiv.org/abs/2005.14165), apéndice B).
 
 ## Un piloto con TinyStories
 
-El <Concept id="p06.tinystories-pilot">piloto con TinyStories</Concept> entrena un modelo menor antes de comprometer el presupuesto largo. [TinyStories](https://arxiv.org/abs/2305.07759) estudia modelos pequeños con un corpus de historias sintéticas y describe sus tareas y evaluaciones. Registra qué revisión y split usas, cuántos documentos y tokens procesas, el tokenizador, la arquitectura, la semilla y el calendario. Conserva los identificadores y la selección de validación sin usarla para ajustar los pesos.
+El <Concept id="p06.tinystories-pilot">piloto con TinyStories</Concept> entrena de principio a fin, con el mismo código, un modelo pequeño en un corpus donde el éxito se reconoce a simple vista. [TinyStories](https://arxiv.org/abs/2305.07759) es un conjunto de cuentos cortos generados por GPT-3.5 y GPT-4 con el vocabulario de un niño de tres o cuatro años. Sus autores muestran que modelos de menos de 10 millones de parámetros, o con un único bloque transformer, entrenados en él generan historias fluidas y coherentes de varios párrafos con una gramática casi perfecta. Es justo lo que necesitamos: si nuestro sistema no consigue eso con 13 millones de parámetros, el fallo es nuestro.
 
-El resultado pedido aquí requiere un modelo de entre 10 y 30 millones de parámetros, una pérdida de validación registrada y muestras realmente generadas. Una bajada de pérdida es evidencia cuantitativa, pero no demuestra por sí sola que una historia sea gramatical o coherente. Inspecciona varias muestras, registra el prompt, los parámetros de muestreo y la semilla, y evita seleccionar solo las más atractivas. La ejecución y sus límites deben ser visibles en el panel; si un experimento no produce historias coherentes, se muestran sus resultados y se diagnostica el fallo en lugar de sustituirlos por texto escrito a mano.
+**Datos.** El repositorio `roneneldan/TinyStories` publica el entrenamiento en cuatro ficheros parquet y la validación en uno, con 21990 historias. El laboratorio fija una revisión del repositorio, comprueba el SHA-256 de cada fichero y usa las primeras 250000 historias del primer parquet, que tiene 529930. Tras quitar duplicados exactos quedan 114388456 tokens de entrenamiento (226 MB de texto, 1.98 bytes por token con el BPE de p06-l02). La deduplicación encuentra algo que importa: 800 historias de validación, el 3.6 %, son idénticas a historias de entrenamiento. Se eliminan de la validación, que queda con 21190 historias y 9303582 tokens. Sin ese paso, una parte de la pérdida de validación mediría memoria, no generalización.
+
+**Modelo y plan.** El piloto usa la clase GPT de p06-l03 con 4 bloques, 8 cabezas, dimensión 512 y contexto 256: con nuestro vocabulario de 513 IDs son $513\cdot512+256\cdot512+4\,(12\cdot512^2+13\cdot512)+2\cdot512=13004288$ parámetros, dentro del rango de 10 a 30 millones que pide el proyecto. El lote es de 32 ventanas, 8192 tokens por paso; el plan de 12000 pasos procesa 98.3 millones de tokens, el 86 % de una pasada por los datos y unos 7.6 tokens por parámetro. La tasa sube durante 300 pasos hasta $6\cdot10^{-4}$ y desciende por coseno hasta $6\cdot10^{-5}$, con AdamW $\beta=(0.9,\,0.95)$, decay 0.1 en las matrices, recorte a 1 y sin dropout, porque ninguna ventana se repite con frecuencia. En nuestra 4060, un paso cuesta entre 0.15 y 0.2 s y el pico de memoria es de 1.9 GB, así que el plan entero dura entre media hora y cuarenta minutos con las evaluaciones.
+
+**Por qué $6\cdot10^{-4}$.** El sondeo de tasas usa lotes de 1024 tokens y dice que $10^{-3}$ ya es agresiva a esa escala: en el paso 1000, la validación es 2.164 con $3\cdot10^{-4}$ y 2.244 con $10^{-3}$, aunque a los 500 pasos la tasa alta iba por delante (2.540 frente a 2.573). Un lote ocho veces mayor reduce el ruido de cada gradiente y tolera una tasa algo mayor. $6\cdot10^{-4}$ queda entre las dos y es la que GPT-3 usó para su modelo de 125 millones. Es una decisión razonada, no un óptimo medido: si tienes media hora más, repite el piloto con $3\cdot10^{-4}$ y compáralo en el panel.
+
+**Lo que dio la verificación corta y lo que cabe esperar.** Para verificar el laboratorio ejecutamos los primeros 3000 pasos del plan, 24.6 millones de tokens, la cuarta parte. Es la tercera ejecución de la figura. La validación pasa de 6.277 en el paso 1 a 1.527 en el 1000, 1.333 en el 2000 y 1.248 en el 3000: perplejidad $e^{1.248}\approx3.48$ por token, o $1.248/(\ln2\cdot1.978)\approx0.91$ bits por byte de texto. La muestra del paso 3000 ya es gramatical («Once upon a time, there was a kind lady. She was three years old and very good. [...] One day, the lady was feeling very hungry. She knew what to do. She went to the kitchen to get a piece of poem.») y enseña a la vez su límite: el modelo domina la forma de las frases y el tono de los cuentos, pero no la coherencia entre ellas (una señora de tres años, un poema en la cocina). La curva sigue bajando, 0.036 entre los pasos 2500 y 3000, y quedan tres cuartas partes de los tokens y todo el descenso de la tasa.
+
+No hemos medido el plan completo. Lo esperable es lo que el artículo de TinyStories describe para modelos de este tamaño: historias de varios párrafos, gramaticales y con una coherencia razonable. Como referencia de escala, el modelo de 15 millones de parámetros de [llama2.c](https://github.com/karpathy/llama2.c) (6 capas, dimensión 288, contexto 256), entrenado unas horas en cuatro A100, llega a 1.072 nats por token de validación. Esa cifra no es comparable con las nuestras: usa el tokenizador de Llama 2, de 32000 tokens, cuyos tokens abarcan muchos más bytes que los nuestros. Entre tokenizadores distintos se comparan bits por byte, no pérdidas por token. El JSON final incluye una historia para cada uno de cuatro prompts: léelas todas antes de dar el piloto por bueno.
 
 <Warning title="Una curva no valida todo el sistema">
 
-Una sola pérdida de entrenamiento es ruidosa; una validación que comparte ejemplos o tokenizador entrenado con ella puede ser optimista; y un modelo que memoriza un lote no necesariamente generaliza. Usa pruebas separadas para cada afirmación.
+La pérdida de entrenamiento de **un** lote es ruidosa: en el sondeo, el lote del paso 1000 da 2.32 mientras la validación sobre cinco lotes da 2.16. Esa diferencia mezcla el ruido de un solo lote con el dropout, activo al entrenar y apagado al validar; no es una señal de nada más. Por eso el piloto registra la media de todos los lotes desde el registro anterior, y la validación se calcula siempre sobre los mismos lotes fijos. Una validación que comparte historias con el entrenamiento es optimista. Un modelo que memoriza un lote no necesariamente generaliza. Y una frase bonita aislada no acredita historias coherentes: lee varias muestras, con prompts distintos, sin elegir las mejores.
+
+</Warning>
+
+<Warning title="Lanzar el entrenamiento largo sin piloto">
+
+El piloto valida a la vez cosas que ninguna prueba unitaria toca: que los datos preparados son los que crees, que la tokenización ida y vuelta produce texto legible, que el checkpoint se reanuda, que la memoria cabe y cuánto tarda un paso. Saltárselo para ganar media hora suele costar el entrenamiento largo entero.
 
 </Warning>
 
 ## Laboratorio
 
-Ejecuta desde la raíz del proyecto en un entorno con PyTorch y CUDA, NumPy, `regex`, `tiktoken` e `hypothesis`. Antes debes haber ejecutado la preparación de p06-l02: el laboratorio verifica su manifiesto y carga su vocabulario de 512 IDs ordinarios y un separador. Lee además el código actual de p06-l01 y p06-l03 para reutilizar, respectivamente, el codificador y la clase GPT. Si cambian el código o el vocabulario tras preparar los datos, la comprobación de hashes obliga a prepararlos de nuevo.
+Ejecuta las celdas en orden desde la raíz del proyecto, en un entorno con PyTorch y CUDA, NumPy, `pyarrow`, `regex`, `tiktoken` e `hypothesis`. El laboratorio necesita la preparación de p06-l02: lee su manifiesto, verifica los hashes y carga su vocabulario de 512 IDs ordinarios más el separador. Tampoco copia código: extrae del MDX vigente el codificador de p06-l01 y la clase GPT de p06-l03, y guarda sus SHA-256 para que un cambio posterior obligue a preparar los datos de nuevo.
 
-Los datos de p06-l02 se buscan en `p06_data`, configurable con `P06_DATA_DIR`. El piloto guarda descargas, tokens, métricas y checkpoints en `p06_pilot`, configurable con `P06_PILOT_DIR`; usa `P06_PROJECT_ROOT` si el directorio de trabajo no es la raíz. La preparación descarga de la API de TinyStories los primeros 5000 documentos de entrenamiento y los primeros 500 de validación, elimina duplicados exactos entre ambos y registra huellas. No comprueba duplicados aproximados y la API no fija una revisión inmutable, así que conserva la descarga si quieres repetir la muestra.
+Los datos de p06-l02 se buscan en `p06_data` (configurable con `P06_DATA_DIR`); todo lo que produce este laboratorio va a `p06_pilot` (`P06_PILOT_DIR`). La primera celda descarga 259 MB de parquet (un fichero de entrenamiento y el de validación), tokeniza las 250000 historias en menos de dos minutos (en nuestra medición) y escribe `train.bin`, `validation.bin`, los ficheros más pequeños del sondeo y `data.json` con todas las huellas. Si los datos ya están preparados y verificados, no repite nada. Con `P06_PILOT_QUICK=1` todo el laboratorio se ejecuta como prueba de humo: 20000 historias y como mucho 200 pasos por ejecución. Así se verificó esta lección antes de lanzar las ejecuciones largas.
 
 ```python run runtime=local title="Modelo, datos y bucle del piloto"
 """Piloto TinyStories con el GPT y el BPE actuales de las lecciones p06.
 
-prepare: solo CPU y red. sanity/pilot: utilizan CUDA. Todos los artefactos
-quedan en esta carpeta; extrae las definiciones de los MDX vigentes.
+prepare(): CPU y red. sanity() y pilot(): CUDA. Todo se escribe en P06_PILOT_DIR
+(por defecto p06_pilot). Con P06_PILOT_QUICK=1 el mismo código hace una prueba
+de humo: 20000 historias de entrenamiento y 200 pasos como máximo por ejecución.
 """
 import hashlib
 import json
@@ -105,14 +200,33 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-ROOT = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
+def project_root():
+    configured = os.environ.get('P06_PROJECT_ROOT')
+    for c in ([Path(configured)] if configured else [Path.cwd(), *Path.cwd().parents]):
+        if (c / 'src/content/lessons/p06').is_dir():
+            return c.resolve()
+    raise FileNotFoundError('Define P06_PROJECT_ROOT con la raíz del proyecto')
+
+ROOT = project_root()
 HERE = Path(os.environ.get('P06_PILOT_DIR', 'p06_pilot')).resolve()
 HERE.mkdir(parents=True, exist_ok=True)
 DATA02 = Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
 os.environ['BPE_DATA_DIR'] = str(HERE / 'bpe_cache')
 os.environ['P06_PROJECT_ROOT'] = str(ROOT)
 os.environ['P06_DATA_DIR'] = str(DATA02)
-torch.set_num_threads(4)
+QUICK = os.environ.get('P06_PILOT_QUICK') == '1'
+TRAIN_DOCS = 20_000 if QUICK else 250_000
+PROBE_DOCS = {'train': 5000, 'validation': 500}
+
+# roneneldan/TinyStories en una revisión fija: nombre, bytes y SHA-256 (oid LFS) de cada parquet.
+REVISION = 'f54c09fd23315a6f9c86f9dc80f725de7d8f9c64'
+HF = f'https://huggingface.co/datasets/roneneldan/TinyStories/resolve/{REVISION}/data/'
+PARQUET = {
+    'train': ('train-00000-of-00004-2d5a1467fff1081b.parquet', 248731111,
+              '77cf780cebe52b6e83e3a2ac84bc56d8059363113e41d17a023f1d8b2ed0fc0b'),
+    'validation': ('validation-00000-of-00001-869c898b519ad725.parquet', 9989127,
+                   '33406a6206554cfc279c29c11f4df51528af487aa1a602b075566fc83c49dcab'),
+}
 
 def cell(filename, title):
     text = (ROOT / 'src/content/lessons/p06' / filename).read_text(encoding='utf-8')
@@ -127,6 +241,8 @@ def lesson_envs():
     pipe_code = pipe_cell.split("source = r'''\n", 1)[1].split("\n'''", 1)[0]
     pipe = {'__name__': 'pipeline_actual'}
     exec(compile(pipe_code, 'p06-l02.mdx', 'exec'), pipe)
+    if not (DATA02 / 'manifest.json').exists():
+        raise FileNotFoundError(f'No hay manifiesto en {DATA02}: ejecuta antes el laboratorio de p06-l02')
     manifest = json.loads((DATA02 / 'manifest.json').read_text(encoding='utf-8'))
     pipe['verify_manifest'](manifest)
     payload = json.loads((DATA02 / manifest['vocab_file']).read_text(encoding='utf-8'))
@@ -146,73 +262,112 @@ def lesson_envs():
         'bpe_code_sha256': manifest['tokenizer_code_sha256'],
         'vocab_sha256': manifest['vocab_sha256']}
 
-def fetch(split, offset):
-    path = HERE / f'{split}-{offset:05d}.json'
-    if not path.exists():
-        url = ('https://datasets-server.huggingface.co/rows?dataset=' 
-               'roneneldan%2FTinyStories&config=default&split=' + split +
-               f'&offset={offset}&length=100')
-        for attempt in range(8):
-            try:
-                with urllib.request.urlopen(url, timeout=90) as r:
-                    payload = r.read()
+def file_sha(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 22):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def download(name, size, sha):
+    path = HERE / 'parquet' / name
+    path.parent.mkdir(exist_ok=True)
+    if path.exists() and path.stat().st_size == size and file_sha(path) == sha:
+        return path
+    part = path.with_name(name + '.part')
+    for attempt in range(8):
+        have = part.stat().st_size if part.exists() else 0
+        if have >= size:
+            break
+        request = urllib.request.Request(HF + name, headers={'Range': f'bytes={have}-'} if have else {})
+        try:
+            with urllib.request.urlopen(request, timeout=120) as r:
+                with open(part, 'ab' if have and r.status == 206 else 'wb') as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504) or attempt == 7:
+                raise
+            time.sleep(min(60, 5 * 2**attempt))
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 7:
+                raise
+            time.sleep(min(60, 5 * 2**attempt))
+    if part.stat().st_size != size or file_sha(part) != sha:
+        part.unlink()
+        raise ValueError(f'{name}: tamaño o SHA-256 distintos; vuelve a ejecutar la descarga')
+    part.replace(path)
+    return path
+
+def tokenize_split(split, enc, special, seen, probe_seen, limit):
+    """Historias en el orden del parquet, sin duplicados exactos; escribe IDs uint16 y huellas.
+
+    Además guarda el sondeo: las primeras historias del split sin duplicados dentro del propio
+    sondeo (5000 de entrenamiento y 500 de validación), que reproducen los registros de la figura."""
+    import pyarrow.parquet as pq
+    def write(name, ids):
+        values = np.asarray(ids, dtype=np.int64)
+        if values.size and not (0 <= values.min() and values.max() <= special):
+            raise ValueError('ID fuera del vocabulario')
+        tmp = (HERE / name).with_suffix('.tmp')
+        values.astype('<u2').tofile(tmp)
+        tmp.replace(HERE / name)
+        return file_sha(HERE / name)
+    full, probe = hashlib.sha256(), hashlib.sha256()
+    ids, probe_ids = [], []
+    kept = probe_kept = duplicates = text_bytes = 0
+    start = time.time()
+    for batch in pq.ParquetFile(download(*PARQUET[split])).iter_batches(columns=['text'], batch_size=5000):
+        for text in batch.column(0).to_pylist():
+            full_done = limit is not None and kept >= limit
+            probe_done = probe_kept >= PROBE_DOCS[split]
+            if full_done and probe_done:
                 break
-            except urllib.error.HTTPError as error:
-                if error.code not in (429, 500, 502, 503, 504) or attempt == 7:
-                    raise
-                time.sleep(min(60, 5 * 2**attempt))
-        path.write_bytes(payload)
-    rows = json.loads(path.read_text(encoding='utf-8'))['rows']
-    assert len(rows) == 100
-    return [r['row']['text'] for r in rows]
+            raw = text.encode('utf-8')
+            key = hashlib.sha256(raw).digest()
+            doc = None
+            if not probe_done and key not in probe_seen:
+                probe_seen.add(key)
+                probe.update(len(raw).to_bytes(8, 'big')); probe.update(raw)
+                doc = enc(text) + [special]
+                probe_ids.extend(doc); probe_kept += 1
+            if full_done:
+                continue
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            full.update(len(raw).to_bytes(8, 'big')); full.update(raw)
+            ids.extend(doc if doc is not None else enc(text) + [special])
+            kept += 1; text_bytes += len(raw)
+        print(f'{split}: {kept} historias, {len(ids)} tokens, {time.time()-start:.0f} s', flush=True)
+        if (limit is not None and kept >= limit) and probe_kept >= PROBE_DOCS[split]:
+            break
+    return {'file': PARQUET[split][0], 'documents': kept, 'duplicates_removed': duplicates,
+            'tokens': len(ids), 'text_bytes': text_bytes, 'sample_sha256': full.hexdigest(),
+            'ids_sha256': write(f'{split}.bin', ids), 'probe_documents': probe_kept,
+            'probe_tokens': len(probe_ids), 'probe_sha256': probe.hexdigest(),
+            'probe_ids_sha256': write(f'{split}-probe.bin', probe_ids)}
 
 def prepare():
+    if (HERE / 'data.json').exists():
+        try:
+            meta = source_data()[0]
+            if meta['quick'] == QUICK and meta['train']['documents'] == TRAIN_DOCS:
+                print('Datos ya preparados y verificados:',
+                      {s: meta[s]['tokens'] for s in ('train', 'validation')}, flush=True)
+                return
+        except (ValueError, KeyError, FileNotFoundError) as error:
+            print('Se vuelven a preparar los datos:', error, flush=True)
     enc, rev, special, GPT, manifest, hashes = lesson_envs()
-    result = {}
-    seen = {}
-    for split, count in [('train', 5000), ('validation', 500)]:
-        ids, digest, kept, duplicate = [], hashlib.sha256(), 0, 0
-        for offset in range(0, count, 100):
-            for text in fetch(split, offset):
-                raw = text.encode('utf-8')
-                h = hashlib.sha256(raw).digest()
-                if h in seen:
-                    if seen[h] != raw:
-                        raise ValueError('Colisión SHA-256 entre textos distintos')
-                    duplicate += 1
-                    continue
-                seen[h] = raw
-                digest.update(len(raw).to_bytes(8, 'big')); digest.update(raw)
-                ids.extend(enc(text)); ids.append(special)
-                kept += 1
-            print(split, 'documentos descargados', offset+100, flush=True)
-        values = np.asarray(ids, dtype='<u2')
-        path = HERE / (split+'.bin')
-        values.tofile(path)
-        result[split] = {'documents': kept, 'duplicates_removed': duplicate,
-                         'tokens': len(values), 'sample_sha256': digest.hexdigest(),
-                         'ids_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+    seen, probe_seen = set(), set()
+    # Primero el entrenamiento: una historia de validación idéntica a una ya vista se descarta.
+    result = {'quick': QUICK, 'revision': REVISION,
+              'train': tokenize_split('train', enc, special, seen, probe_seen, TRAIN_DOCS),
+              'validation': tokenize_split('validation', enc, special, seen, probe_seen, None)}
     result.update(hashes)
     (HERE / 'data.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
-
-def lr_at(step, warmup, max_steps, peak, floor):
-    if not (0 < warmup < max_steps and 0 <= step <= max_steps and 0 <= floor <= peak):
-        raise ValueError('parámetros del planificador inválidos')
-    if step < warmup:
-        return peak * step / warmup
-    return floor + 0.5*(peak-floor)*(1+math.cos(math.pi*(step-warmup)/(max_steps-warmup)))
-
-def param_groups(model, decay):
-    yes, no = [], []
-    for name, parameter in model.named_parameters():
-        if parameter.ndim >= 2 and name not in ('transformer.wte.weight', 'transformer.wpe.weight'):
-            yes.append(parameter)
-        else:
-            no.append(parameter)
-    assert len({id(p) for p in yes+no}) == len(yes)+len(no)
-    assert id(model.transformer.wte.weight) in {id(p) for p in no}
-    return [{'params': yes, 'weight_decay': decay}, {'params': no, 'weight_decay': 0.0}]
 
 def source_data():
     meta = json.loads((HERE / 'data.json').read_text(encoding='utf-8'))
@@ -221,12 +376,37 @@ def source_data():
         if meta[k] != v:
             raise ValueError('El código o el vocabulario ya no coincide: vuelve a preparar')
     arrays = {}
-    for split in ('train','validation'):
-        path = HERE / (split+'.bin')
-        if hashlib.sha256(path.read_bytes()).hexdigest() != meta[split]['ids_sha256']:
-            raise ValueError('El contenido de tokens cambió')
-        arrays[split] = np.memmap(path, dtype='<u2', mode='r')
+    for split in ('train', 'validation'):
+        for key, name, digest in [(split, f'{split}.bin', 'ids_sha256'),
+                                  (split + '_probe', f'{split}-probe.bin', 'probe_ids_sha256')]:
+            if file_sha(HERE / name) != meta[split][digest]:
+                raise ValueError(f'El contenido de {name} cambió')
+            arrays[key] = np.memmap(HERE / name, dtype='<u2', mode='r')
     return meta, enc, rev, special, GPT, arrays
+
+def lr_at(step, warmup, max_steps, peak, floor):
+    if not (0 < warmup < max_steps and 0 <= step <= max_steps and 0 <= floor <= peak):
+        raise ValueError('parámetros del planificador inválidos')
+    if step < warmup:
+        return peak * step / warmup
+    return floor + 0.5*(peak-floor)*(1+math.cos(math.pi*(step-warmup)/(max_steps-warmup)))
+
+def lr_linear(step, warmup, max_steps, peak):
+    if not (0 < warmup < max_steps and 0 <= step <= max_steps):
+        raise ValueError('parámetros del planificador inválidos')
+    return peak * step / warmup if step < warmup else peak * (max_steps-step) / (max_steps-warmup)
+
+def param_groups(model, decay):
+    yes, no = [], []
+    for name, parameter in model.named_parameters():
+        if parameter.ndim >= 2 and name not in ('transformer.wte.weight', 'transformer.wpe.weight'):
+            yes.append(parameter)
+        else:
+            no.append(parameter)
+    every = {id(p) for p in model.parameters() if p.requires_grad}
+    assert len({id(p) for p in yes+no}) == len(yes)+len(no) == len(every)
+    assert id(model.transformer.wte.weight) in {id(p) for p in no}
+    return [{'params': yes, 'weight_decay': decay}, {'params': no, 'weight_decay': 0.0}]
 
 def windows(array, batch, length, generator):
     indices = torch.randint(0, len(array)-length, (batch,), generator=generator).tolist()
@@ -239,171 +419,217 @@ def sanity():
     assert lr_at(0,10,100,0.001,0.0001)==0
     assert lr_at(10,10,100,0.001,0.0001)==0.001
     assert lr_at(100,10,100,0.001,0.0001)==0.0001
-    torch.manual_seed(8)
-    device = 'cuda'
-    initial = GPT(vocab=50257, context=16, layers=2, heads=4, d=64, dropout=0).to(device).eval()
-    generator = torch.Generator().manual_seed(100)
-    ids = torch.randint(0,50257,(4,16),generator=generator).cuda()
-    with torch.no_grad():
-        out = initial(ids)
-        ce = F.cross_entropy(out[:,:-1].reshape(-1,50257), ids[:,1:].reshape(-1))
-    initial_loss = ce.item(); expected = math.log(50257)
-    print('pérdida inicial:',initial_loss,'ln(V):',expected,'diferencia:',abs(initial_loss-expected),flush=True)
-    assert abs(initial_loss-expected) < 0.1
-    del initial, ids, out, ce
-    torch.cuda.empty_cache()
+    assert lr_linear(100,10,100,0.001)==0
+    device, vocab = 'cuda', special + 1
+    # 1. Pérdida inicial: GPT-2 (V = 50257) con IDs aleatorios y nuestro modelo con datos reales.
+    for V, d, layers, context in [(50257, 64, 2, 16), (vocab, 512, 4, 128)]:
+        torch.manual_seed(8)
+        initial = GPT(vocab=V, context=context, layers=layers, heads=4, d=d, dropout=0).to(device).eval()
+        generator = torch.Generator().manual_seed(100)
+        if V == 50257:
+            ids = torch.randint(0, V, (4, context), generator=generator).cuda()
+            x, y = ids[:, :-1], ids[:, 1:]
+        else:
+            x, y = windows(arrays['train_probe'], 8, context, generator)
+        with torch.no_grad():
+            logits = initial(x).float()
+            loss = F.cross_entropy(logits.reshape(-1, V), y.reshape(-1)).item()
+        sigma = logits.std(dim=-1).mean().item()
+        print(f'V={V}, d={d}: pérdida inicial {loss:.4f}, ln V = {math.log(V):.4f}, '
+              f'diferencia {loss-math.log(V):+.4f}, σ de los logits {sigma:.3f}, '
+              f'ln V + σ²/2 = {math.log(V)+sigma**2/2:.4f}', flush=True)
+        if V == 50257:
+            assert abs(loss - math.log(V)) < 0.1          # requisito del proyecto
+        assert abs(loss - math.log(V) - sigma**2/2) < 0.05  # predicción con la σ medida
+        del initial, logits
+    # 2. Todos los parámetros reciben un gradiente finito y no nulo.
     torch.manual_seed(9)
-    model = GPT(vocab=513, context=64, layers=2, heads=4, d=128, dropout=0).to(device).train()
-    opt = torch.optim.AdamW(param_groups(model,0.0),lr=0.002,foreach=False)
+    model = GPT(vocab=vocab, context=64, layers=2, heads=4, d=128, dropout=0).to(device).train()
+    opt = torch.optim.AdamW(param_groups(model, 0.0), lr=0.002, foreach=False)
     g = torch.Generator().manual_seed(10)
-    x, y = windows(arrays['train'],4,64,g)
-    for step in range(1,501):
+    x, y = windows(arrays['train_probe'], 4, 64, g)   # mismo lote con o sin P06_PILOT_QUICK
+    F.cross_entropy(model(x).reshape(-1, vocab), y.reshape(-1)).backward()
+    silent = [n for n, p in model.named_parameters()
+              if p.grad is None or not torch.isfinite(p.grad).all() or p.grad.abs().max() == 0]
+    assert not silent, silent
+    print('Gradiente finito y no nulo en los', sum(1 for _ in model.parameters()), 'tensores', flush=True)
+    # 3. Sobreajuste de un lote fijo, sin dropout ni decay.
+    for step in range(1, 501):
         opt.zero_grad(set_to_none=True)
         logits = model(x)
-        loss = F.cross_entropy(logits.reshape(-1,513),y.reshape(-1))
-        loss.backward(); norm = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0)
+        loss = F.cross_entropy(logits.reshape(-1, vocab), y.reshape(-1))
+        loss.backward(); norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         if step % 25 == 0:
-            print('sobreajuste paso',step,'loss',loss.item(),'grad_norm',norm.item(),flush=True)
+            print('sobreajuste paso', step, 'pérdida', round(loss.item(), 4), 'norma', round(norm.item(), 3), flush=True)
         if loss.item() < 0.05:
             break
     assert loss.item() < 0.05
-    print('sobreajuste conseguido paso',step,'loss',loss.item(),flush=True)
+    print('sobreajuste conseguido en el paso', step, 'con pérdida', round(loss.item(), 4), flush=True)
     del model, opt, x, y, logits, loss
     torch.cuda.empty_cache()
 
 def validate(model, fixed):
     model.eval()
     with torch.no_grad():
-        losses = [F.cross_entropy(model(x).reshape(-1,513), y.reshape(-1)).item() for x,y in fixed]
+        losses = [F.cross_entropy((logits := model(x)).reshape(-1, logits.shape[-1]), y.reshape(-1)).item()
+                  for x, y in fixed]
     model.train()
-    return sum(losses)/len(losses)
+    return sum(losses) / len(losses)
 
-def generate(model, enc, rev, prompt, count=120):
+def generate(model, enc, rev, prompt, count=120, seed=2026, stop=512):
     model.eval()
     ids = enc(prompt)
-    generator = torch.Generator(device='cuda').manual_seed(2026)
+    generator = torch.Generator(device='cuda').manual_seed(seed)
     with torch.no_grad():
         for _ in range(count):
             x = torch.tensor([ids[-model.context:]], device='cuda')
-            logits = model(x)[0,-1,:]
-            top = torch.topk(logits, min(30,len(logits)))
-            probs = F.softmax(top.values/0.8, dim=-1)
-            index = torch.multinomial(probs, 1, generator=generator)
-            token = int(top.indices[index].item())
-            if token == 512:
+            logits = model(x)[0, -1, :].float()
+            top = torch.topk(logits, min(30, len(logits)))
+            probs = F.softmax(top.values / 0.8, dim=-1)
+            token = int(top.indices[torch.multinomial(probs, 1, generator=generator)].item())
+            if token == stop:
                 break
             ids.append(token)
     model.train()
-    return b''.join(rev[i] for i in ids).decode('utf-8',errors='replace')
+    return b''.join(rev[i] for i in ids).decode('utf-8', errors='replace')
 
-def pilot(peak, steps, interval, resume=False, stop_after=None):
+# Sondeo de tasas (los registros de la figura) y piloto completo.
+PROBE = {'data': 'sondeo', 'batch': 8, 'context': 128, 'dropout': 0.1, 'val_batches': 5,
+         'warmup': 50, 'betas': (0.9, 0.999), 'fused': False, 'sample_tokens': 120}
+FULL = {'data': 'completo', 'batch': 32, 'context': 256, 'dropout': 0.0, 'val_batches': 20,
+        'warmup': 300, 'betas': (0.9, 0.95), 'fused': True, 'sample_tokens': 200}
+PROMPTS = ['Once upon a time', 'Tom and Lily went to the park.', 'One day, a little cat', 'The sun was hot and']
+
+def pilot(peak, steps, interval, resume=False, stop_after=None, profile=PROBE, schedule='coseno'):
     meta, enc, rev, special, GPT, arrays = source_data()
+    if QUICK:
+        stop_after = min(stop_after or steps, 200)
+    elif meta['quick']:
+        raise ValueError('Los datos son de la prueba de humo: ejecuta prepare() sin P06_PILOT_QUICK')
+    vocab, B, T = special + 1, profile['batch'], profile['context']
+    if profile['data'] == 'sondeo':
+        train, valid = arrays['train_probe'], arrays['validation_probe']
+        train_hash, val_hash = meta['train']['probe_sha256'], meta['validation']['probe_sha256']
+    else:
+        train, valid = arrays['train'], arrays['validation']
+        train_hash, val_hash = meta['train']['sample_sha256'], meta['validation']['sample_sha256']
     torch.manual_seed(37)
-    model = GPT(vocab=513, context=128, layers=4, heads=8, d=512, dropout=0.1).cuda().train()
+    model = GPT(vocab=vocab, context=T, layers=4, heads=8, d=512, dropout=profile['dropout']).cuda().train()
     n = sum(p.numel() for p in model.parameters())
     assert 10_000_000 <= n <= 30_000_000
-    opt = torch.optim.AdamW(param_groups(model,0.1),lr=peak,foreach=False)
+    opt = torch.optim.AdamW(param_groups(model, 0.1), lr=peak, betas=profile['betas'],
+                            **({'fused': True} if profile['fused'] else {'foreach': False}))
     g = torch.Generator().manual_seed(123)
     v = torch.Generator().manual_seed(456)
-    val = [windows(arrays['validation'],8,128,v) for _ in range(5)]
-    points = []
-    path = HERE / f'pilot-{peak:g}.json'
-    config = {'parameters':n,'layers':4,'heads':8,'d':512,
-              'vocab':513,'context':128,'batch_size':8,'steps':steps,'training_dtype':'bf16 autocast',
-              'train_tokens':meta['train']['tokens'],'val_tokens':meta['validation']['tokens'],
-              'train_hash':meta['train']['sample_sha256'],'val_hash':meta['validation']['sample_sha256']}
-    checkpoint_path = HERE / f'pilot-{peak:g}-checkpoint.pt'
-    start_step = 1
+    val = [windows(valid, B, T, v) for _ in range(profile['val_batches'])]
+    def lr_of(step):
+        if schedule == 'coseno':
+            return lr_at(step, min(profile['warmup'], steps-1), steps, peak, peak*0.1)
+        if schedule == 'lineal':
+            return lr_linear(step, min(profile['warmup'], steps-1), steps, peak)
+        raise ValueError(schedule)
+    config = {'data': profile['data'], 'parameters': n, 'layers': 4, 'heads': 8, 'd': 512, 'vocab': vocab,
+              'context': T, 'batch_size': B, 'steps': steps, 'warmup': min(profile['warmup'], steps-1),
+              'schedule': schedule, 'lr_min': peak*0.1 if schedule == 'coseno' else 0.0,
+              'weight_decay': 0.1, 'betas': list(profile['betas']), 'dropout': profile['dropout'],
+              'training_dtype': 'bf16 autocast', 'train_tokens': len(train), 'val_tokens': len(valid),
+              'train_hash': train_hash, 'val_hash': val_hash}
+    tag = f"{profile['data']}-{schedule}-{peak:g}"
+    path, checkpoint_path = HERE / f'pilot-{tag}.json', HERE / f'pilot-{tag}-checkpoint.pt'
+    points, start_step, elapsed = [], 1, 0.0
     if resume:
         state = torch.load(checkpoint_path, map_location='cpu', weights_only=False)
         if state['config'] != config or state['lr_max'] != peak:
             raise ValueError('Configuración, datos o plan de tasas distintos al checkpoint')
-        model.load_state_dict(state['model'])
-        opt.load_state_dict(state['optimizer'])
-        torch.set_rng_state(state['torch_rng'])
-        torch.cuda.set_rng_state_all(state['cuda_rng'])
+        model.load_state_dict(state['model']); opt.load_state_dict(state['optimizer'])
+        torch.set_rng_state(state['torch_rng']); torch.cuda.set_rng_state_all(state['cuda_rng'])
         g.set_state(state['data_rng'])
-        points = state['points']
-        start_step = state['step'] + 1
+        points, start_step, elapsed = state['points'], state['step'] + 1, state['elapsed']
         print('Reanudado tras el paso', state['step'], flush=True)
         if start_step > steps:
             print('El entrenamiento ya completó el plan', flush=True)
-            del model, opt, val
-            torch.cuda.empty_cache()
-            return
-    def save_progress():
+            return path
+    t0 = time.time()
+    def save_progress(extra=None):
         tmp = path.with_suffix('.tmp')
-        result = {'lr_max':peak,'seed':37,'config':config,'checkpoints':points}
-        tmp.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+        result = {'lr_max': peak, 'seed': 37, 'config': config, 'checkpoints': points, **(extra or {})}
+        tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding='utf-8')
         tmp.replace(path)
     def save_checkpoint(step):
         tmp = checkpoint_path.with_suffix('.tmp')
-        torch.save({'step':step,'model':model.state_dict(),'optimizer':opt.state_dict(),
-                    'torch_rng':torch.get_rng_state(),'cuda_rng':torch.cuda.get_rng_state_all(),
-                    'data_rng':g.get_state(),'points':points,'config':config,'lr_max':peak},tmp)
+        torch.save({'step': step, 'model': model.state_dict(), 'optimizer': opt.state_dict(),
+                    'torch_rng': torch.get_rng_state(), 'cuda_rng': torch.cuda.get_rng_state_all(),
+                    'data_rng': g.get_state(), 'points': points, 'config': config, 'lr_max': peak,
+                    'elapsed': elapsed + time.time() - t0}, tmp)
         tmp.replace(checkpoint_path)
     torch.cuda.reset_peak_memory_stats()
-    for step in range(start_step,steps+1):
-        lr = lr_at(step, min(50,steps-1), steps, peak, peak*0.1)
-        for group in opt.param_groups: group['lr']=lr
-        x,y = windows(arrays['train'],8,128,g)
+    running, count = torch.zeros((), device='cuda'), 0
+    for step in range(start_step, steps + 1):
+        lr = lr_of(step)
+        for group in opt.param_groups:
+            group['lr'] = lr
+        x, y = windows(train, B, T, g)
         opt.zero_grad(set_to_none=True)
-        with torch.autocast(device_type='cuda',dtype=torch.bfloat16):
+        with torch.autocast(device_type='cuda', dtype=torch.bfloat16):
             logits = model(x)
-            loss = F.cross_entropy(logits.reshape(-1,513), y.reshape(-1))
+            loss = F.cross_entropy(logits.reshape(-1, vocab), y.reshape(-1))
         loss.backward()
+        running += loss.detach(); count += 1
         record = step % interval == 0 or step == 1 or step == steps or step == stop_after
-        grad_norms = {}
         if record:
-            for i, block in enumerate(model.transformer.h):
-                squared = sum(p.grad.detach().float().square().sum().item()
-                              for p in block.parameters() if p.grad is not None)
-                grad_norms[f'block_{i}'] = math.sqrt(squared)
-        grad = torch.nn.utils.clip_grad_norm_(model.parameters(),1.0)
-        saved = [[p.detach().clone() for p in b.parameters()] for b in model.transformer.h] if record else None
+            if not math.isfinite(loss.item()):
+                raise RuntimeError(f'Pérdida no finita en el paso {step}')
+            grad_norms = {f'block_{i}': math.sqrt(sum(p.grad.detach().float().square().sum().item()
+                                                      for p in block.parameters() if p.grad is not None))
+                          for i, block in enumerate(model.transformer.h)}
+            saved = [[p.detach().clone() for p in b.parameters()] for b in model.transformer.h]
+        grad = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         if record:
             ratios = {}
-            for i,(block,before) in enumerate(zip(model.transformer.h,saved)):
-                numerator = sum((p.detach()-q).float().square().sum().item() for p,q in zip(block.parameters(),before))
+            for i, (block, before) in enumerate(zip(model.transformer.h, saved)):
+                numerator = sum((p.detach()-q).float().square().sum().item() for p, q in zip(block.parameters(), before))
                 denominator = sum(q.float().square().sum().item() for q in before)
-                ratios[f'block_{i}'] = math.sqrt(numerator/denominator)
-            value = validate(model,val)
-            sample = generate(model,enc,rev,'Once upon a time')
-            point = {'step':step,'train_loss':float(loss.item()),'val_loss':value,'lr':lr,
-                     'grad_norm':float(grad.item()),'grad_norms':grad_norms,
-                     'update_ratios':ratios,'sample':sample}
+                ratios[f'block_{i}'] = math.sqrt(numerator / denominator)
+            del saved
+            point = {'step': step, 'tokens': step * B * T, 'seconds': round(elapsed + time.time() - t0, 1),
+                     'train_loss': float(loss.item()), 'train_loss_mean': running.item() / count,
+                     'val_loss': validate(model, val), 'lr': lr, 'grad_norm': float(grad.item()),
+                     'grad_norms': grad_norms, 'update_ratios': ratios,
+                     'sample': generate(model, enc, rev, PROMPTS[0], profile['sample_tokens'], stop=special)}
+            running.zero_(); count = 0
             points.append(point)
-            print(json.dumps(point,ensure_ascii=False),flush=True)
+            print(json.dumps(point, ensure_ascii=False), flush=True)
             save_progress()
             save_checkpoint(step)
-            del saved
         if stop_after is not None and step >= stop_after:
-            if not record:
-                raise ValueError('stop_after debe coincidir con un punto de registro')
             print('Pausa después del checkpoint', step, flush=True)
             break
+    extra = {}
+    if step == steps:
+        extra['final_samples'] = [{'prompt': p, 'text': generate(model, enc, rev, p, profile['sample_tokens'], 2026 + i, special)}
+                                  for i, p in enumerate(PROMPTS)]
+        for s in extra['final_samples']:
+            print('---', s['prompt'], '\n' + s['text'], flush=True)
     config['gpu_peak_allocated_bytes'] = torch.cuda.max_memory_allocated()
-    save_progress()
-    print('parámetros:', n, 'pico CUDA bytes:',config['gpu_peak_allocated_bytes'],flush=True)
-    del model,opt,x,y,logits,loss,val
+    save_progress(extra)
+    print('parámetros:', n, 'segundos:', points[-1]['seconds'], 'pico CUDA bytes:',
+          config['gpu_peak_allocated_bytes'], flush=True)
+    del model, opt, x, y, logits, loss, val
     torch.cuda.empty_cache()
+    return path
 
 prepare()
 ```
 
-La celda de cordura usa dos modelos distintos del piloto. Para la pérdida inicial construye uno de dos capas, dimensión 64 y vocabulario 50257; comprueba que la pérdida quede a menos de 0.1 de `ln(50257)`. Después toma un lote real fijo y entrena otro de dos capas, dimensión 128 y vocabulario 513, sin dropout ni weight decay, hasta pérdida inferior a 0.05. Esta memorización prueba que el sistema puede ajustar un lote; no demuestra generalización.
+La celda de cordura encadena las pruebas de la sección anterior. Pérdida inicial con $V=50257$ y dimensión 64 sobre IDs aleatorios, con la tolerancia de 0.1 respecto a $\ln V$ que pide el proyecto, y con nuestro vocabulario y el modelo del piloto sobre texto real; en los dos casos exige además quedar a menos de 0.05 de $\ln V+\sigma^2/2$ con la $\sigma$ medida. Después comprueba que los 28 tensores de un GPT de dos bloques reciben gradiente y que ese modelo memoriza un lote fijo hasta pérdida menor que 0.05.
 
 ```python run runtime=local title="Pérdida inicial y sobreajuste de un lote"
 sanity()
 ```
 
-El piloto usa cuatro bloques, ocho cabezas, dimensión 512, contexto 128 y lote 8. Hay 12938752 parámetros; las proyecciones usan decay, mientras los sesgos, LayerNorm y embeddings quedan excluidos. El embedding de token está atado a la lectura y se incluye una sola vez. El paso calcula entropía cruzada, retropropaga con autocast bf16, registra normas de gradiente antes de recortar a 1 y ejecuta AdamW. El calendario calienta linealmente hasta la tasa máxima y después desciende por coseno al 10 % de ella.
-
-Las dos celdas siguientes usan la misma semilla, datos, configuración y plan de 3000 pasos; solo cambia la tasa máxima. Para poder inspeccionar los resultados antes de comprometer más GPU, cada ejecución se pausa tras el checkpoint 1000. Sus tres registros visibles corresponden a los pasos 1, 500 y 1000. La pérdida de entrenamiento corresponde al lote antes de la actualización; validación, cocientes de actualización por bloque y muestra corresponden al modelo después. Cada validación promedia cinco lotes fijos del split de validación. Las muestras parten del mismo prompt, usan temperatura 0.8, top-k 30 y semilla fija; al convertir bytes generados inválidos a texto se usa el carácter de reemplazo.
-
-Las curvas precargadas y sus muestras son los resultados registrados en una ejecución concreta. Las semillas y las huellas de datos permiten identificar y repetir el protocolo, pero no garantizan valores idénticos bit a bit en otra ejecución de GPU: la versión de las bibliotecas, el hardware y los algoritmos utilizados pueden afectar al resultado. Compara las métricas con tolerancias adecuadas y comprueba las muestras generadas de nuevo, en lugar de exigir la misma secuencia de caracteres.
+El sondeo de tasas usa el modelo de 12938752 parámetros (contexto 128), lotes de 8 ventanas, dropout 0.1 y un plan de 3000 pasos con 50 de calentamiento y coseno hasta el 10 % de la tasa máxima, pausado tras el checkpoint 1000. Entrena con las primeras 5000 historias de entrenamiento y valida con las primeras 500 de validación. Son los mismos datos que produjeron los registros de la figura, y `data.json` guarda sus huellas para comprobarlo. Cada registro guarda la pérdida del lote del paso y la media desde el registro anterior (antes de actualizar); la validación sobre cinco lotes fijos, los cocientes por bloque y una muestra (después de actualizar). Las muestras usan temperatura 0.8, top-k 30 y semilla fija; los bytes que no forman UTF-8 válido aparecen como carácter de reemplazo.
 
 ```python run runtime=local title="Piloto con tasa máxima 0.0003"
 pilot(0.0003, 3000, 500, stop_after=1000)
@@ -413,47 +639,57 @@ pilot(0.0003, 3000, 500, stop_after=1000)
 pilot(0.001, 3000, 500, stop_after=1000)
 ```
 
-El panel conserva los puntos medidos en una ejecución anterior de estas mismas celdas. Las dos celdas siguientes imprimen íntegros los datos que utiliza, incluidos sus textos y métricas por bloque. La repetición del entrenamiento puede dar valores y muestras diferentes por el cálculo numérico en GPU, aunque conserve semillas y configuración; no se presentan estas mediciones guardadas como salida idéntica de cada repetición.
+Las semillas y las huellas fijan el protocolo, pero no garantizan los mismos bits en otra GPU ni con otra versión de las bibliotecas: el orden de las sumas en paralelo cambia. Al repetir el sondeo para esta lección obtuvimos 2.1632 y 2.2383 en el paso 1000 frente a los 2.1635 y 2.2444 registrados. La celda siguiente compara tu ejecución con el registro de la figura; espera diferencias de centésimas, no de décimas.
 
-```python run runtime=local title="Registro original de la tasa 0.0003"
+```python run runtime=local title="Comparación con los registros de la figura"
 recorded = json.loads((ROOT / 'src/widgets/p06/l04/pilot-runs.json').read_text(encoding='utf-8'))
-assert recorded[0]['lr_max'] == 0.0003
-print(json.dumps(recorded[0], ensure_ascii=False, separators=(',', ':')))
+for run in recorded[:2]:
+    mine = json.loads((HERE / f"pilot-sondeo-coseno-{run['lr_max']:g}.json").read_text(encoding='utf-8'))
+    assert mine['config']['train_hash'] == run['config']['train_hash'], 'datos del sondeo distintos'
+    assert mine['config']['val_hash'] == run['config']['val_hash'], 'validación del sondeo distinta'
+    theirs = {p['step']: p['val_loss'] for p in run['checkpoints']}
+    for p in mine['checkpoints']:
+        if p['step'] in theirs:
+            print(f"tasa {run['lr_max']:g}, paso {p['step']}: validación {p['val_loss']:.4f}, "
+                  f"registrada {theirs[p['step']]:.4f}, diferencia {p['val_loss']-theirs[p['step']]:+.4f}")
 ```
 
-```python run runtime=local title="Registro original de la tasa 0.001"
-assert recorded[1]['lr_max'] == 0.001
-print(json.dumps(recorded[1], ensure_ascii=False, separators=(',', ':')))
+El piloto completo es la celda larga: de treinta a cuarenta minutos de GPU. Guarda un checkpoint cada 500 pasos, de modo que una interrupción no pierde más de 500, y al final genera una historia con cada uno de cuatro prompts. El JSON resultante, `p06_pilot/pilot-completo-coseno-0.0006.json`, se puede cargar en la figura.
+
+```python run runtime=local title="Piloto completo en TinyStories"
+pilot(0.0006, 12000, 500, profile=FULL)
 ```
 
-Cada registro se guarda en JSON y cada punto de control sustituye atómicamente el checkpoint más reciente de esa ejecución. Contiene modelo, optimizador, estado de generadores de CPU, GPU y datos, paso y configuración. Puedes reanudar con el mismo plan, sin reiniciar el calentamiento:
+Cada checkpoint sustituye de forma atómica al anterior y contiene modelo, optimizador, estados de los generadores de CPU, GPU y datos, paso, puntos registrados y configuración. Reanudar sigue el mismo plan sin repetir el calentamiento, y se niega a continuar si los datos o la configuración han cambiado. Por ejemplo, para completar los sondeos o el piloto tras una interrupción:
 
 ```python
 pilot(0.0003, 3000, 500, resume=True)
-pilot(0.001, 3000, 500, resume=True)
+pilot(0.0006, 12000, 500, profile=FULL, resume=True)
 ```
-
-El piloto usa una muestra limitada de TinyStories y muestras de un solo prompt. Una caída de pérdida o una frase aislada no acredita historias gramaticales; inspecciona las continuaciones y evalúa más prompts. Si siguen incoherentes, conserva los checkpoints y continúa el experimento o deja el resultado pendiente. No hay garantía de que 1000 pasos basten.
-
 
 ## Ejercicios
 
-<NumericExercise id="perdida-uniforme" title="Una referencia para la pérdida" difficulty={2} question="Si los 32000 logits son iguales, ¿cuál es la entropía cruzada en nats para un token objetivo?" answer={10.37349118} rtol={0.0001} hints={["La probabilidad del token es 1/32000; usa el logaritmo natural."]} solution="La pérdida es −ln(1/32000) = ln(32000) ≈ 10.37349118 nats." commonMistakes={{ "32000": "La pérdida es el logaritmo natural del tamaño, no el tamaño.", "15": "Ese valor se aproxima a un logaritmo en base 2; la entropía cruzada aquí usa logaritmo natural." }} />
+<NumericExercise id="perdida-uniforme" title="Una referencia para la pérdida" difficulty={1} question="Si los 32000 logits son iguales, ¿cuál es la entropía cruzada en nats para cualquier token objetivo?" answer={10.37349118} rtol={0.0001} hints={["La probabilidad de cada token es 1/32000; usa el logaritmo natural."]} solution="La pérdida es −ln(1/32000) = ln 32000 ≈ 10.3735 nats." commonMistakes={{ "32000": "La pérdida es el logaritmo natural del tamaño del vocabulario, no el tamaño.", "14.966": "Ese es log₂ 32000: la entropía cruzada de PyTorch usa logaritmo natural." }} />
 
-<Quiz id="perdida-alta" title="Una pérdida inicial de 25" difficulty={3} question="Un modelo de vocabulario 50257 empieza con pérdida 25. ¿Cuál es el siguiente paso más justificado?" options={["Comprobar escala de logits, etiquetas y reducción antes de decidir la causa.", "Concluir que la validación es perfecta.", "Afirmar que AdamW ha fallado aunque todavía no haya dado ningún paso.", "Sustituir directamente la pérdida por ln(V) para corregirla."]} answer={0} optionNotes={["Correcto: varias incompatibilidades pueden producir una pérdida alta y necesitan pruebas distintas.", "Una pérdida de entrenamiento inicial no establece calidad de validación.", "Antes del primer paso no se ha observado el efecto de la actualización.", "Cambiar el valor mostrado no corrige los logits ni las etiquetas."]} explanation="ln(V) es una referencia cuando las probabilidades son próximas a uniformes, no una ley que obligue a toda inicialización." />
+<NumericExercise id="perdida-inicial-gpt2" title="La tolerancia que no aguanta" difficulty={3} question="Un GPT de dimensión d = 768 y vocabulario V = 50257 ata la cabeza de salida a la matriz de embeddings, inicializada con N(0, 0.02²), y la aplica a la salida de una LayerNorm de varianza 1. Con la aproximación gaussiana de la lección, ¿qué pérdida inicial media esperas, en nats?" answer={10.9785} rtol={0.0005} hints={["Cada logit suma d productos independientes: su varianza es 0.02² · d.", "La pérdida media es aproximadamente ln V + σ²/2."]} solution="σ² = 0.0004 · 768 = 0.3072, así que la pérdida esperada es ln 50257 + 0.1536 ≈ 10.8249 + 0.1536 = 10.9785 nats. Está a 0.15 de ln V: una prueba que exija quedar a menos de 0.1 de ln V fallaría sin que haya ningún error." commonMistakes={{ "10.8249": "Eso es ln V, el valor para logits exactamente iguales. Con logits de desviación σ la media sube σ²/2.", "11.1321": "Has sumado σ² en lugar de σ²/2: la media de e^z para z ~ N(0, σ²) es e^{σ²/2}.", "11.3792": "Has sumado σ en lugar de σ²/2." }} />
 
-<Quiz id="actualizacion-relativa" title="Una capa cambia deprisa" difficulty={2} question="El cociente ||θ después − θ antes||/(||θ antes|| + ε) de una capa se mantiene alrededor de 0.1. ¿Qué indica?" options={["Cambios grandes respecto a la norma de esos pesos, que conviene investigar junto a pérdida y denominador.", "Demuestra que la capa ya ha convergido.", "Es exactamente la tasa de aprendizaje para cualquier AdamW.", "El valor prueba por sí solo que todos los gradientes son cero."]} answer={0} optionNotes={["Correcto: es una señal de escala de actualización, no un diagnóstico único.", "Un cambio relativo grande no demuestra convergencia.", "AdamW incluye momentos y decay, por lo que la razón no coincide necesariamente con la tasa.", "Con gradientes cero aún puede existir decay, pero el cociente no prueba que los gradientes sean cero."]} explanation="Inspecciona también la norma del denominador y el comportamiento a lo largo de varios pasos." />
+<Quiz id="perdida-alta" title="Una pérdida inicial de 25" difficulty={3} question="Un GPT con V = 50257 da pérdida 25 en el paso 0, antes de cualquier actualización. ¿Cuál es la causa más probable?" options={["Logits con una escala diez veces mayor de la prevista, por ejemplo por una inicialización con la desviación equivocada.", "Las etiquetas no están desplazadas una posición respecto a las entradas.", "Hay IDs de token mayores que V − 1 en el lote.", "La pérdida se está calculando en bits en lugar de nats."]} answer={0} optionNotes={["Correcto. La pérdida media es aproximadamente ln V + σ²/2 mientras σ es pequeña; llegar a 25 exige logits de desviación cercana a 5.7, frente a 0.16 a 0.55 con la inicialización de la ruta. Mide la desviación de los logits y revisa la inicialización y la LayerNorm final.", "Con logits casi uniformes, todos los objetivos cuestan lo mismo, unos ln V ≈ 10.8. Las etiquetas mal alineadas no cambian la pérdida inicial: se notan después, cuando el modelo no aprende o aprende demasiado bien.", "Un ID fuera de rango provoca una excepción en el embedding o en cross_entropy, no una pérdida numérica.", "En bits, la referencia sería log₂ 50257 ≈ 15.6, no 25."]} explanation="La proposición de la lección acota la pérdida media inicial por ln V + σ²/2 y la referencia solo depende de la escala de los logits. Una cifra muy alta en el paso 0 apunta a esa escala, no a los datos." />
 
-<CodeExercise id="calendario-coseno" title="Los extremos del calendario" difficulty={3} prompt="Implementa get_lr(step, warmup, max_steps, max_lr, min_lr) con la convención del texto. Exige step ≥ 0, 0 ≤ warmup < max_steps y 0 ≤ min_lr ≤ max_lr; lanza ValueError si se incumple. Para step ≥ max_steps devuelve min_lr. Con warmup=0 empieza directamente el coseno." starter={`import math
+<Quiz id="actualizacion-relativa" title="Una capa que cambia deprisa" difficulty={2} question="Con AdamW, el cociente ‖θ después − θ antes‖ / ‖θ antes‖ de un bloque se mantiene alrededor de 0.1 durante cientos de pasos, mientras el resto ronda 10⁻³. ¿Qué indica?" options={["Que cada paso reescribe en torno a un 10 % de los pesos de ese bloque: su tasa efectiva es demasiado alta o su norma anormalmente pequeña.", "Que el bloque está aprendiendo cien veces más rápido que los demás, lo que es deseable.", "Que su gradiente es cien veces mayor que el de los otros bloques.", "Nada: el cociente es la tasa de aprendizaje dividida por la norma del gradiente y es constante."]} answer={0} optionNotes={["Correcto. Con pesos de rms 0.024, un cociente de 0.1 equivale a pasos de unos 0.0024 por coordenada: los pesos no pueden acumular información de muchos lotes. Revisa la tasa de ese grupo y la norma del denominador.", "Cambiar mucho no es aprender mucho: un bloque que se reescribe en cada paso olvida lo que acumuló y suele preceder a picos de pérdida.", "Adam divide cada coordenada por la raíz de su segundo momento: la magnitud del gradiente se cancela en buena parte. El cociente depende sobre todo de la tasa y de la norma de los pesos.", "Por el teorema del paso de signo, en el primer paso el cociente es η / rms(θ), no η / ‖g‖, y después depende de cómo fluctúa el signo del gradiente."]} explanation="La referencia práctica es del orden de 10⁻³. En el sondeo de la lección, con tasa máxima 3·10⁻⁴, los bloques rondan 2·10⁻³ y con 10⁻³ rondan 6·10⁻³." />
+
+<Quiz id="decay-atado" title="Decay y pesos atados" difficulty={2} question="La matriz de embeddings de tokens está atada a la cabeza de salida. ¿Qué afirmación es correcta?" options={["Si se le aplica decay, encoge en cada paso también las filas de tokens que no aparecen en el lote, que no reciben gradiente que lo compense.", "Hay que ponerla en los dos grupos, uno por cada uso, para que reciba los dos gradientes.", "Con AdamW el decay no afecta a los parámetros atados.", "named_parameters() la devuelve dos veces, una por cada nombre, y hay que deduplicarla siempre a mano."]} answer={0} optionNotes={["Correcto. El decay de AdamW actúa sobre todas las coordenadas en cada paso, con o sin gradiente. Excluirla (como aquí) o incluirla (como nanoGPT) es una decisión que hay que tomar a sabiendas.", "Es un único tensor: autograd ya suma en .grad las contribuciones de sus dos usos. Ponerlo en dos grupos es un error que PyTorch rechaza.", "El decay desacoplado actúa sobre el tensor, sin importar cuántos módulos lo usen.", "named_parameters() elimina duplicados por defecto y la devuelve una vez. El riesgo aparece con listas construidas a mano o con state_dict, que sí muestra los dos nombres."]} explanation="La función param_groups del laboratorio comprueba que los grupos son disjuntos, que cubren todos los parámetros y que la matriz atada está en el grupo sin decay." />
+
+<CodeExercise id="calendario-coseno" title="Los extremos del calendario" difficulty={3} prompt="Implementa get_lr(step, warmup, max_steps, max_lr, min_lr) con la convención del texto: rampa lineal max_lr · step / warmup para step < warmup, coseno de max_lr a min_lr entre warmup y max_steps, y min_lr para step ≥ max_steps. Con warmup = 0 empieza directamente el coseno. Lanza ValueError si step < 0, si no se cumple 0 ≤ warmup < max_steps o si no se cumple 0 ≤ min_lr ≤ max_lr." starter={`import math
 
 def get_lr(step, warmup, max_steps, max_lr, min_lr):
     pass`} tests={`import math
 
 def test_extremos():
     assert get_lr(0, 2, 10, 1., .1) == 0.
+    assert get_lr(1, 2, 10, 1., .1) == .5
     assert get_lr(2, 2, 10, 1., .1) == 1.
     assert math.isclose(get_lr(6, 2, 10, 1., .1), .55)
-    assert get_lr(10, 2, 10, 1., .1) == .1
+    assert math.isclose(get_lr(10, 2, 10, 1., .1), .1)
     assert get_lr(11, 2, 10, 1., .1) == .1
 
 def test_sin_warmup_y_monotonia():
@@ -481,8 +717,10 @@ def get_lr(step, warmup, max_steps, max_lr, min_lr):
     ratio = (step - warmup) / (max_steps - warmup)
     return min_lr + 0.5 * (max_lr - min_lr) * (1 + math.cos(math.pi * ratio))`} />
 
+## Resumen
+
 <KeyIdea>
 
-Una ejecución fiable conecta pruebas de capacidad, métricas por capa y validación separada. El piloto aporta evidencia sobre el sistema completo, pero sus resultados y muestras deben proceder de la ejecución real.
+Antes de un entrenamiento largo, cada pieza tiene una prueba que la descarta como causa: la pérdida inicial frente a $\ln V+\sigma^2/2$, el gradiente en todos los parámetros, la memorización de un lote fijo, la norma del gradiente y la actualización relativa por bloque y, por último, un piloto completo con validación separada y deduplicada. Las pruebas baratas van primero; el piloto valida lo que ninguna prueba unitaria toca. Con Adam, la escala de la actualización la fija la tasa y no el gradiente: el primer paso es un paso de signo de tamaño $\eta$ en cada coordenada, y por eso existe el calentamiento.
 
 </KeyIdea>
