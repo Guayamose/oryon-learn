@@ -1,0 +1,1037 @@
+---
+lesson: p08-l04
+status: completa
+---
+
+import ForgettingFrontier from '@/widgets/p08/l04/ForgettingFrontier';
+import NgramOverlap from '@/widgets/p08/l04/NgramOverlap';
+import ChatMaskPacker from '@/widgets/p08/l04/ChatMaskPacker';
+import ForgettingResolution from '@/widgets/p08/l04/ForgettingResolution';
+
+## Enseñar un oficio sin borrar lo demás
+
+Un analista de seguridad recibe cada día avisos como este: *«Off-by-one error allows remote attackers to cause a denial of service and possibly execute arbitrary code via requests that do not contain newlines.»* Su trabajo empieza por nombrar la causa raíz con el vocabulario común del sector, el catálogo CWE (Common Weakness Enumeration) de MITRE: aquí, CWE-193, un error por uno. Ese nombre decide a quién se asigna el arreglo, qué control de calidad faltó y cómo se agregan las estadísticas. El Qwen2.5-0.5B-Instruct que elegiste en p08-l01 conoce el formato `CWE-<número>`, pero lo rellena casi al azar: en la primera versión de esta lección, con 106 debilidades posibles, acertó **0 de 117** avisos de desarrollo.
+
+El <Ref to="m20.instruction-tuning">ajuste de instrucciones</Ref> de dominio (SFT, supervised fine-tuning) es la herramienta para eso: unos miles de pares instrucción y respuesta del oficio, una pérdida de entropía cruzada sobre las respuestas y un adaptador LoRA. Lo difícil no es el bucle de entrenamiento, que ya escribiste en p08-l02 y p08-l03. Lo difícil son tres preguntas que el bucle no responde:
+
+1. **¿De dónde salen los datos y qué no se puede usar?** Licencias, confidencialidad, etiquetas que se cuelan en las entradas y ejemplos que también están en la evaluación.
+2. **¿Qué configuración elijo sin engañarme?** Si pruebas doce combinaciones y te quedas con la que mejor puntúa en el examen, el examen deja de medir.
+3. **¿Qué he perdido?** Ajustar a un dominio estrecho puede degradar capacidades generales: el <Ref to="m20.catastrophic-forgetting">olvido catastrófico</Ref>. Hay que medirlo con el mismo cuidado que la ganancia.
+
+La tercera pregunta tiene una respuesta empírica bien documentada. [Biderman y colaboradores (2024)](https://arxiv.org/abs/2405.09673) compararon LoRA con el ajuste completo de Llama-2-7B en código y matemáticas, y resumieron el resultado en el título: *LoRA aprende menos y olvida menos*. Es el <Ref to="m20.lora-forgetting-tradeoff">compromiso entre aprender y olvidar</Ref>, y se ve mejor que se cuenta.
+
+<Figure title="Aprender frente a olvidar" interactive caption="Cada punto es una configuración: arriba, más ganancia en el dominio; a la derecha, más capacidad general conservada. La línea discontinua magenta une la frontera de Pareto, las configuraciones que ninguna otra supera en los dos ejes a la vez. Empieza con los datos de Biderman y colaboradores (código): filtra por método y sigue cada trayectoria al aumentar las épocas. Después pasa a la ejecución corta de esta lección, mueve el umbral de caída y mira qué configuración elige la regla. Con «Cargar tu frontera.json» verás tu propio barrido.">
+  <ForgettingFrontier client:visible />
+</Figure>
+
+Lo que deberías ver en los datos publicados:
+
+- **Cada trayectoria va hacia abajo a la izquierda con las épocas.** En código, el ajuste completo pasa de conservar un 59.5 % de media en HellaSwag, ARC-Challenge y WinoGrande tras una época a un 41.4 % tras dieciséis; LoRA de rango 16 pasa de 65.3 % a 60.9 %. Más pasadas sobre los mismos datos compran poco dominio y cuestan mucha generalidad.
+- **En código, la frontera la forman solo puntos de LoRA** (rango 256 a dos y a cuatro épocas, y rango 64 a cuatro). El ajuste completo llega a un 49.7 % en HumanEval a ocho épocas conservando un 44.6 %; LoRA de rango 256 llega a un 49.8 % a cuatro épocas conservando un 63.1 %.
+- **En matemáticas, el ajuste completo sí entra en la frontera** por el extremo de más dominio (64.2 % en GSM8K a cuatro épocas) y LoRA ocupa el extremo de más conservación. Ningún punto de dieciséis épocas está en la frontera en ninguno de los dos dominios.
+
+La frontera no elige por ti: dice qué configuraciones son razonables, no cuál prefieres. Para elegir hace falta una regla, y la regla debe fijarse **antes** de ver los resultados. Esta lección construye todo lo necesario para hacerlo bien con un dominio propio: el conjunto de datos, el entrenamiento, el barrido y la medición del olvido.
+
+## El dominio y sus fuentes
+
+### La tarea
+
+Cada entrada del catálogo CWE trae, además de su descripción, una lista de *ejemplos observados*: vulnerabilidades publicadas (con su identificador CVE) y una frase que las describe. Son el material ideal para aprender a clasificar: texto real de avisos y una etiqueta asignada por el equipo de MITRE. La tarea de la lección es esta:
+
+> Dado el texto de un aviso y cuatro debilidades candidatas, responde con el identificador CWE correcto.
+
+¿Por qué con candidatas? La primera versión era abierta: el modelo debía escribir el identificador entre 106 posibles. El modelo base acertó 0 de 117 avisos de desarrollo y, tras una época de ajuste con unos ocho ejemplos por clase, ninguna configuración pasó de 5 de 117. Con tan pocos ejemplos por clase, un modelo de 0.5B no aprende 106 correspondencias arbitrarias entre texto y número; aprende a escribir el formato. Las candidatas convierten la tarea en la que hacen las herramientas reales después de una búsqueda: elegir entre las pocas entradas que un buscador ha considerado plausibles. Sigue siendo verificable, porque la respuesta es un identificador que se compara con la etiqueta, y sigue siendo difícil, porque las tres candidatas falsas no son aleatorias: son las tres entradas cuyo nombre y descripción comparten más palabras con la correcta.
+
+Dos líneas base fijan la escala antes de entrenar nada. Elegir al azar acierta el 25 %. Elegir la candidata que comparte más palabras con el aviso, sin modelo alguno, acierta el 52.1 % en desarrollo. Un modelo ajustado que no supere la segunda no ha aprendido nada que no hiciera un `set` de Python.
+
+### Licencias, procedencia y lo que no se debe usar
+
+<Definition title="Conjunto de SFT de dominio">
+
+Un <Concept id="p08.domain-sft-dataset">conjunto de SFT de dominio</Concept> es una colección de pares (instrucción, respuesta) del comportamiento que se quiere enseñar, acompañada de lo necesario para auditarla: la fuente y versión de cada documento con su licencia, las transformaciones aplicadas (plantillas, generación asistida, filtros), los ejemplos descartados con su motivo y la partición a la que pertenece cada uno. Debe estar separado, por construcción y por comprobación, de los conjuntos con los que se va a evaluar.
+
+</Definition>
+
+La fuente aquí es la versión 5.0 del catálogo, un zip de 2.1 MB que la celda descarga y comprueba por su huella SHA-256. Sus [condiciones de uso](https://cwe.mitre.org/about/termsofuse.html) dicen que CWE es de uso libre para investigación, desarrollo y fines comerciales, con una licencia no exclusiva y gratuita, a condición de reproducir la designación de copyright de MITRE y la propia licencia en cualquier copia. En la práctica: si publicas el conjunto derivado, incluye esa nota en su ficha. Los ejemplos observados vienen dentro del catálogo; si quisieras añadir descripciones completas del NVD o de los avisos de cada fabricante, cada fuente tiene sus propios términos y hay que revisarlos uno a uno.
+
+Que algo sea accesible no significa que se pueda usar. Antes de añadir una fuente, recorre esta lista:
+
+- **Datos de clientes o internos, nunca en un modelo de experimentación.** Informes de auditoría, tickets, código de un cliente o hallazgos de una evaluación en curso son confidenciales aunque estén en tu disco. Un modelo ajustado puede reproducir literalmente fragmentos de su entrenamiento, y un adaptador se copia y se comparte con mucha más facilidad que una carpeta protegida.
+- **Licencias con obligaciones.** El contenido bajo CC BY-SA (por ejemplo, las respuestas de Stack Overflow) exige atribución y que los derivados se compartan con la misma licencia; algunos foros y blogs prohíben expresamente la reutilización.
+- **Salidas de modelos con licencia restrictiva.** Si generas instrucciones con un modelo, su licencia condiciona el uso de lo generado. Qwen2.5-3B-Instruct, que usaste en p08-l03, tiene una licencia de investigación; Qwen2.5-1.5B-Instruct y el propio 0.5B son Apache-2.0.
+- **Código de explotación.** Para clasificar debilidades no hacen falta pruebas de concepto ni cargas que funcionen, y entrenar con ellas enseña a producirlas. El catálogo describe mecanismos y mitigaciones: es el nivel de detalle adecuado para un asistente de triaje.
+- **Conjuntos de evaluación.** Ni el examen de esta lección ni los de tareas generales pueden aparecer en el entrenamiento, tampoco reformulados. La sección siguiente lo convierte en código.
+
+## Construir las instrucciones
+
+El conjunto de entrenamiento mezcla tres clases de instrucciones, todas derivadas del catálogo:
+
+- **Clasificar**: un ejemplo observado de la partición de entrenamiento con sus cuatro candidatas; la respuesta es `CWE-<número>`. Se usan tres plantillas de redacción distintas, y la del examen es una cuarta que no aparece en el entrenamiento: así el examen mide la tarea y no la memoria de una frase concreta.
+- **Definición**: la descripción oficial de una debilidad; la respuesta es su identificador.
+- **Nombre**: un identificador; la respuesta es el título oficial de la entrada.
+
+Cuatro decisiones de curación, todas visibles en la celda, cambian lo que el modelo aprende (es la <Ref to="m20.sft-data-curation">curación de datos de SFT</Ref> aplicada a un caso concreto):
+
+1. **La etiqueta no puede estar en la entrada.** 370 descripciones de ejemplos observados citan algún identificador CWE dentro del texto, casi siempre en cadenas de causa y efecto («does not use the Secure flag (CWE-614) or HTTPOnly security attribute (CWE-1004)»), y en 264 de ellas aparece la propia etiqueta de la entrada. Si se dejan, el modelo aprende a copiar el número, y las menciones de otras entradas delatan candidatas. La celda borra cualquier mención `CWE-<número>` del texto del aviso.
+2. **Solo etiquetas que MITRE recomienda usar.** Cada entrada lleva unas notas de uso para clasificar vulnerabilidades: `Allowed`, `Allowed-with-Review`, `Discouraged` o `Prohibited`. CWE-20 (validación de entrada incorrecta) tiene 42 ejemplos observados, pero su uso está desaconsejado porque es una clase demasiado general. El conjunto de etiquetas son las 106 debilidades con al menos ocho ejemplos y uso permitido.
+3. **Una sola respuesta por texto.** Un mismo aviso puede aparecer bajo varias debilidades (por ejemplo, la clase y su variante). En el examen cualquiera de ellas cuenta como acierto; en el entrenamiento, la respuesta es la más específica según la jerarquía del catálogo (variante antes que base, base antes que clase), para no enseñar dos respuestas distintas a la misma pregunta.
+4. **Respuestas cortas y comprobables.** Las respuestas de clasificación son un identificador; nada de explicaciones que el modelo pequeño podría aprender a imitar sin entender.
+
+### Generación asistida por un modelo local
+
+Las tres clases anteriores enseñan a clasificar, pero no a explicar. Para eso harían falta respuestas en español escritas para el dominio, y el catálogo está en inglés. La salida estándar es la de [Self-Instruct](https://arxiv.org/abs/2212.10560): un modelo genera instrucciones y respuestas a partir de unas pocas semillas, y un filtro decide qué entra. Wang y colaboradores partieron de 175 tareas escritas a mano, generaron 52 445 instrucciones con GPT-3 y solo aceptaban una instrucción nueva si su similitud ROUGE-L con todas las anteriores era menor que 0.7. Su revisión manual de 200 ejemplos al azar da la medida del riesgo: el 92 % describía una tarea válida, pero solo el 58 % tenía una respuesta correcta y el 54 % era válido en todos sus campos (es la <Ref to="m20.self-instruct">generación de instrucciones por el propio modelo</Ref>).
+
+La celda de generación asistida aplica la idea con un modelo local con licencia Apache-2.0: para cada debilidad, pide una explicación breve en español a partir de la descripción oficial, y pasa cinco filtros automáticos (longitud, que parezca español, que no contenga código ni cadenas de ataque, que no cite otro CWE y que no solape con la evaluación). Las propuestas se escriben en `explicaciones_para_revisar.jsonl` con el campo `aprobada` vacío. **Solo entran en el entrenamiento las que una persona marca como aprobadas** en `explicaciones_revisadas.jsonl`: un 58 % de respuestas correctas es demasiado poco para entrenar sin mirar.
+
+## Separar antes de filtrar
+
+El orden importa: primero se congela la evaluación, después se construye el entrenamiento y se filtra contra ella. Pero ¿cómo se parte? Lo natural es repartir por CVE: cada vulnerabilidad va entera a entrenamiento, desarrollo o prueba. Falla. El catálogo reutiliza la misma frase para vulnerabilidades distintas («Alternate data streams for NTFS files are not cleared when files are wiped», por ejemplo, describe cinco CVE), y una partición por CVE deja **29 textos de evaluación idénticos a uno de entrenamiento**. El modelo los acertaría de memoria y la ganancia medida sería, en parte, una fuga.
+
+La solución es definir los grupos por todas las claves que pueden filtrar información a la vez.
+
+<Theorem label="Proposición" title="Partir por componentes conexas">
+
+Sea $G$ el grafo cuyos nodos son los identificadores CVE y los textos normalizados, con una arista entre cada CVE y cada texto que lo describe. Si cada componente conexa de $G$ se asigna entera a una sola partición, ningún CVE y ningún texto normalizado aparecen en dos particiones distintas.
+
+</Theorem>
+
+<Proof>
+
+Todo ejemplo $(c, t)$ es una arista de $G$, así que el CVE $c$ y el texto $t$ están en la misma componente $K$, y el ejemplo va a la partición de $K$. Si un CVE $c$ apareciera en dos particiones, habría dos ejemplos $(c, t_1)$ y $(c, t_2)$ en componentes asignadas a particiones distintas; pero los dos contienen el nodo $c$, luego están en la misma componente, contradicción. El argumento es idéntico para un texto compartido por dos CVE.
+
+</Proof>
+
+La celda construye las componentes con unión y búsqueda (union-find), que las calcula en tiempo casi lineal, y asigna cada componente con un hash de su CVE más pequeño: el reparto es determinista y no depende de ninguna semilla ni del orden del fichero. La proposición garantiza la ausencia de fugas *por clave exacta*. Las fugas aproximadas (el mismo aviso con otra mayúscula, un prefijo añadido, una paráfrasis) necesitan un segundo filtro que compara el contenido.
+
+### Lo que ve cada filtro
+
+Hay tres comparaciones habituales, de la más estricta a la más laxa, y conviene saber qué detecta cada una (son la <Ref to="m20.exact-deduplication">deduplicación exacta</Ref> y la aproximada):
+
+- **Coincidencia exacta tras normalizar.** Minúsculas, solo palabras, y comparar la secuencia entera. Detecta copias; nada más.
+- **n-gramas compartidos.** Se descarta un ejemplo de entrenamiento si comparte con algún texto de evaluación una secuencia de $n$ palabras consecutivas. El análisis de contaminación de GPT-3 popularizó $n = 13$: lo bastante largo para que una coincidencia casual sea rara en texto natural.
+- **Similitud de Jaccard entre *shingles*.** Cada texto se convierte en el conjunto de sus grupos de 5 palabras consecutivas y se mide $J(A, B) = \abs{A \cap B} / \abs{A \cup B}$. Detecta textos casi iguales aunque no compartan ninguna secuencia larga. Con millones de documentos se aproxima con MinHash; aquí basta calcularla.
+
+<Figure title="Qué ve cada filtro" interactive caption="Seis parejas reales de ejemplos observados del catálogo CWE 5.0, con CVE distintos: una partición solo por CVE enviaría el primero a entrenamiento y el segundo a evaluación. Las palabras resaltadas forman n-gramas compartidos. Recorre las parejas con n = 13 y anota qué filtro detecta cada una; después baja n hasta 5 y mira la última pareja.">
+  <NgramOverlap client:visible />
+</Figure>
+
+Las seis parejas resumen los fallos posibles. Un texto de nueve palabras no contiene ningún 13-grama: el filtro de n-gramas es ciego a las fugas cortas, que solo ven la comparación exacta y Jaccard. Un prefijo («Chain:») basta para que la coincidencia exacta falle y la secuencia común se quede en once palabras; ahí solo salta Jaccard. En el otro extremo, la fórmula del NVD «allows remote attackers to cause a denial of service and possibly execute arbitrary code via» tiene quince palabras: con $n = 13$, el filtro descarta un aviso legítimo de otra debilidad solo por compartir la coletilla. Bajar $n$ aumenta los falsos positivos; subirlo, los falsos negativos. Por eso la celda combina las tres reglas y registra qué descartó cada una.
+
+Ningún filtro de texto resuelve dos problemas. Las **paráfrasis** (el mismo fallo contado con otras palabras) solo se detectan con <Ref to="m20.semantic-deduplication">deduplicación semántica</Ref>: embeddings, vecinos cercanos y una revisión humana de los casos frontera. Y la **contaminación del preentrenamiento** no se puede filtrar: el catálogo CWE y las descripciones de CVE son públicos desde hace años y es probable que estén en los datos con los que se entrenó Qwen. Lo que sí garantiza el protocolo es que la *diferencia* entre el modelo base y el ajustado no se debe a haber visto la prueba durante el SFT; el nivel absoluto de ambos puede estar inflado por igual (es la <Ref to="m20.benchmark-contamination">contaminación de benchmarks</Ref>).
+
+La celda siguiente descarga el catálogo, construye las etiquetas, parte por componentes y congela desarrollo y prueba con su huella. No necesita GPU. Si defines `P08_L04_DIR` como una ruta absoluta antes de iniciar el laboratorio, guarda ahí el zip, los exámenes y todo lo que generen las celdas siguientes; si el examen congelado de ese directorio no coincide con el recién calculado, se niega a seguir.
+
+```python run runtime=local title="Descargar el catálogo y congelar las evaluaciones"
+import collections, hashlib, io, json, os, re, tempfile, urllib.request, zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+CWE_URL = 'https://cwe.mitre.org/data/xml/cwec_v5.0.xml.zip'
+CWE_SHA256 = 'bcda44c9abf61ff977f50c3c6649eea5a97a7b0626b0396c2c3ec4bfb973a3dc'
+NS = {'c': 'http://cwe.mitre.org/cwe-8'}
+
+def lab_dir():
+    value = os.environ.get('P08_L04_DIR')
+    if not value:
+        return None
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError('P08_L04_DIR debe ser una ruta absoluta')
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+LAB = lab_dir()
+zip_path = (LAB or Path(tempfile.gettempdir())) / 'cwec_v5.0.xml.zip'
+if not zip_path.is_file():
+    zip_path.write_bytes(urllib.request.urlopen(CWE_URL, timeout=60).read())
+raw = zip_path.read_bytes()
+if hashlib.sha256(raw).hexdigest() != CWE_SHA256:
+    raise ValueError('El zip descargado no es la versión 5.0 fijada')
+with zipfile.ZipFile(io.BytesIO(raw)) as z:
+    root = ET.fromstring(z.read('cwec_v5.0.xml'))
+
+def flat(el):
+    return ' '.join(''.join(el.itertext()).split()) if el is not None else ''
+
+catalog = {}
+for w in root.findall('c:Weaknesses/c:Weakness', NS):
+    if w.get('Status') == 'Deprecated':
+        continue
+    catalog[int(w.get('ID'))] = {
+        'name': w.get('Name'), 'abstraction': w.get('Abstraction'),
+        'usage': w.findtext('c:Mapping_Notes/c:Usage', default='', namespaces=NS).strip(),
+        'description': flat(w.find('c:Description', NS)),
+        'observed': [(o.findtext('c:Reference', namespaces=NS).strip(), flat(o.find('c:Description', NS)))
+                     for o in w.findall('c:Observed_Examples/c:Observed_Example', NS)]}
+del root
+
+WORD = re.compile(r'\w+', re.UNICODE)
+def words(s):
+    return WORD.findall(s.casefold())
+def norm(s):
+    return ' '.join(words(s))
+LEAK = re.compile(r'\s*\(?\bCWE-\d+\)?', re.IGNORECASE)
+
+observed, leaked = [], 0
+for cid, entry in catalog.items():
+    for ref, text in entry['observed']:
+        clean = ' '.join(LEAK.sub('', text).split())
+        leaked += clean != text
+        if len(words(clean)) >= 4:
+            observed.append((ref, clean, cid))
+counts = collections.Counter(cid for _, _, cid in observed)
+LABELS = sorted(c for c, n in counts.items()
+                if n >= 8 and catalog[c]['usage'] in ('Allowed', 'Allowed-with-Review'))
+observed = [o for o in observed if o[2] in LABELS]
+
+# Grupos: dos ejemplos van juntos si comparten CVE o texto normalizado (unión y búsqueda).
+parent = {}
+def find(x):
+    parent.setdefault(x, x)
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+for ref, text, _ in observed:
+    parent[find(('cve', ref))] = find(('txt', norm(text)))
+def bucket(key):
+    return int(hashlib.sha256(('p08-l04|' + key).encode()).hexdigest(), 16) % 100
+def split_of(b):
+    return 'test' if b < 20 else 'dev' if b < 30 else 'train'
+members = collections.defaultdict(list)
+for ref, text, cid in observed:
+    members[find(('cve', ref))].append((ref, text, cid))
+SPECIFIC = {'Variant': 0, 'Base': 1, 'Compound': 1, 'Class': 2, 'Pillar': 3}
+rows = {'train': {}, 'dev': {}, 'test': {}}
+for group in members.values():
+    split = split_of(bucket(min(ref for ref, _, _ in group)))
+    for ref, text, cid in group:
+        row = rows[split].setdefault(norm(text), {'text': text, 'refs': set(), 'gold': set()})
+        row['refs'].add(ref); row['gold'].add(cid)
+
+# Comparación: partir solo por CVE deja textos idénticos a ambos lados.
+naive = {'train': set(), 'eval': set()}
+for ref, text, _ in observed:
+    naive['eval' if bucket(ref) < 30 else 'train'].add(norm(text))
+print(f'catálogo CWE 5.0: {len(catalog)} debilidades vigentes; {len(LABELS)} clases con 8 o más ejemplos y uso permitido')
+print(f'descripciones que citan algún CWE (se borra la mención): {leaked}')
+print(f'partición ingenua por CVE: {len(naive["train"] & naive["eval"])} textos de evaluación idénticos a uno de entrenamiento')
+
+# Cuatro candidatas: la correcta y las tres entradas de la lista más parecidas (Jaccard de palabras
+# del nombre y la descripción). Son distractores difíciles y fijos, no elegidos al azar.
+VOCAB = {c: {w for w in words(catalog[c]['name'] + ' ' + catalog[c]['description']) if len(w) > 3} for c in LABELS}
+def options(key, gold, target):
+    near = sorted((c for c in LABELS if c not in gold),
+                  key=lambda c: (-len(VOCAB[c] & VOCAB[target]) / len(VOCAB[c] | VOCAB[target]), c))[:3]
+    return sorted([target, *near], key=lambda c: hashlib.sha256(f'{key}|{c}'.encode()).hexdigest())
+def listing(opts):
+    return '\n'.join(f'- CWE-{c}: {catalog[c]["name"]}' for c in opts)
+EVAL_TEMPLATE = ('Clasifica la debilidad de software que describe este aviso de seguridad. Elige una de las '
+                 'candidatas y responde solo con su identificador.\n\nAviso: {text}\n\nCandidatas:\n{options}')
+def most_specific(gold):
+    return min(gold, key=lambda c: (SPECIFIC.get(catalog[c]['abstraction'], 4), c))
+def frozen(split):
+    out = []
+    for key in sorted(rows[split]):
+        r = rows[split][key]
+        opts = options(key, r['gold'], most_specific(r['gold']))
+        out.append({'id': min(r['refs']), 'refs': sorted(r['refs']), 'text': r['text'], 'options': opts,
+                    'prompt': EVAL_TEMPLATE.format(text=r['text'], options=listing(opts)), 'gold': sorted(r['gold'])})
+    return out
+def sha(obj):
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+dev, test = frozen('dev'), frozen('test')
+def lexical(r):  # línea base sin modelo: la candidata que comparte más palabras con el aviso
+    w = {x for x in words(r['text']) if len(x) > 3}
+    return max(r['options'], key=lambda c: (len(w & VOCAB[c]) / max(1, len(w | VOCAB[c])), -c))
+print(f'desarrollo: {len(dev)} avisos, prueba: {len(test)} avisos, entrenamiento: {len(rows["train"])} textos')
+print(f'líneas base en desarrollo: azar 0.25 · candidata con más palabras en común '
+      f'{sum(lexical(r) in r["gold"] for r in dev) / len(dev):.3f}')
+print('huella de desarrollo:', sha(dev)[:16], '· huella de prueba:', sha(test)[:16])
+if LAB:
+    for name, data in (('dev', dev), ('test', test)):
+        path = LAB / f'{name}.json'
+        if path.is_file() and sha(json.loads(path.read_text(encoding='utf-8'))) != sha(data):
+            raise ValueError(f'{path} existe y es distinto: el examen congelado ha cambiado')
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+```
+
+La segunda celda construye las instrucciones y aplica, en este orden, la deduplicación exacta, el filtro de 13-gramas con la coincidencia exacta normalizada y el de Jaccard sobre los textos de evidencia, no sobre la instrucción completa: la plantilla añade palabras que ocultarían el solapamiento. Fíjate en el tercer descarte que imprime: es un falso positivo. Comparte con un aviso de desarrollo de otra debilidad (una aserción alcanzable, CWE-617, frente a una desreferencia de puntero nulo, CWE-476) sus catorce primeras palabras normalizadas, «Chat client allows remote attackers to cause a denial of service (crash) via a»: el tipo de producto más otra variante de la fórmula del NVD. Se acepta perderlo: con la regla fijada de antemano, un ejemplo de menos cuesta poco y una fuga invalida el examen.
+
+```python run runtime=local title="Instrucciones, deduplicación y descontaminación"
+TRAIN_TEMPLATES = [
+    '¿Qué CWE describe mejor esta vulnerabilidad publicada? Contesta solo con el identificador.\n\n{text}\n\nOpciones:\n{options}',
+    'Eres analista de seguridad. Asigna a este aviso una de estas debilidades (solo el identificador):\n{options}\n\nAviso: {text}',
+    'Aviso: {text}\n\nCausa raíz, entre:\n{options}\n\nIdentificador CWE:',
+]
+candidates = []
+for i, key in enumerate(sorted(rows['train'])):
+    r = rows['train'][key]
+    target = most_specific(r['gold'])
+    opts = listing(options(key, r['gold'], target))
+    candidates.append({'id': f'cls-{min(r["refs"])}', 'kind': 'clasificar', 'evidence': r['text'],
+                       'prompt': TRAIN_TEMPLATES[i % 3].format(text=r['text'], options=opts), 'answer': f'CWE-{target}'})
+for c in LABELS:
+    e = catalog[c]
+    candidates.append({'id': f'def-{c}', 'kind': 'definición', 'evidence': e['description'],
+                       'prompt': f'¿Qué entrada del catálogo CWE corresponde a esta descripción?\n\n{e["description"]}',
+                       'answer': f'CWE-{c}'})
+    candidates.append({'id': f'nom-{c}', 'kind': 'nombre', 'evidence': e['name'],
+                       'prompt': f'¿Cómo se titula la entrada CWE-{c} del catálogo de MITRE?', 'answer': e['name']})
+
+def ngrams(tokens, n):
+    return {tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
+
+def decontaminate(train, evaluation, n=13):
+    held = [tuple(words(t)) for t in evaluation]
+    exact = set(held)
+    banned = set().union(*(ngrams(t, n) for t in held))
+    keep = []
+    for text in train:
+        t = tuple(words(text))
+        if t not in exact and not ngrams(t, n) & banned:
+            keep.append(text)
+    return keep
+
+eval_texts = [r['text'] for r in dev + test]
+allowed = set(decontaminate([c['evidence'] for c in candidates], eval_texts, 13))
+removed = [c for c in candidates if c['evidence'] not in allowed]
+train = [c for c in candidates if c['evidence'] in allowed]
+
+def shingles(s, k=5):
+    t = words(s)
+    return ngrams(t, k) if len(t) >= k else {tuple(t)}
+eval_sh = [shingles(t) for t in eval_texts]
+near = []
+for c in train:
+    s = shingles(c['evidence'])
+    j, k = max((len(s & e) / len(s | e), k) for k, e in enumerate(eval_sh))
+    if j >= 0.5:
+        near.append((round(j, 2), c['evidence'], eval_texts[k]))
+near_texts = {a for _, a, _ in near}
+train = [c for c in train if c['evidence'] not in near_texts]
+print(f'candidatas: {len(candidates)} · descartadas por 13-gramas o coincidencia exacta: {len(removed)}'
+      f' · por casi duplicado: {len(near_texts)} · quedan: {len(train)}')
+for c in removed[:3]:
+    print('   descartada:', c['evidence'][:110])
+print(f'casi duplicados que el filtro de 13-gramas deja pasar (Jaccard de 5-shingles >= 0.5), también fuera: {len(near)}')
+for j, a, b in near[:3]:
+    print(f'   {j}: «{a[:70]}» / «{b[:70]}»')
+print('composición:', dict(collections.Counter(c['kind'] for c in train)))
+if LAB:
+    (LAB / 'train.json').write_text(json.dumps(train, ensure_ascii=False, indent=1), encoding='utf-8')
+```
+
+<CodeExercise id="decontaminar" title="Descontaminar con n-gramas" difficulty={3} prompt="Implementa decontaminate(train, evaluation, n=13). Cada elemento es una cadena. Normaliza con casefold y re.findall(r'\w+'). Elimina de train las cadenas cuya secuencia normalizada coincida exactamente con la de algún texto de evaluation, o que compartan al menos un n-grama de palabras con alguno. Conserva el orden y los duplicados que sobrevivan. Lanza ValueError si n no es un entero positivo." starter={String.raw`import re
+
+def decontaminate(train, evaluation, n=13):
+    return list(train)`} solution={String.raw`import re
+
+def decontaminate(train, evaluation, n=13):
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise ValueError('n debe ser un entero positivo')
+    def toks(s):
+        return tuple(re.findall(r'\w+', s.casefold()))
+    def grams(t):
+        return {t[i:i + n] for i in range(len(t) - n + 1)}
+    held = [toks(s) for s in evaluation]
+    exact = set(held)
+    banned = set()
+    for t in held:
+        banned |= grams(t)
+    return [s for s in train if toks(s) not in exact and not (grams(toks(s)) & banned)]`} tests={String.raw`def test_corta_exacta():
+    ev = ['Bypass directory access restrictions using trailing dot in URL']
+    tr = ['bypass directory access restrictions using trailing dot in URL.', 'otra cosa']
+    assert decontaminate(tr, ev) == ['otra cosa']
+
+def test_ngrama_largo_y_corto():
+    ev = ['uno dos tres cuatro cinco seis']
+    tr = ['cero UNO dos tres cuatro', 'dos tres cinco seis', 'x uno dos tres y']
+    assert decontaminate(tr, ev, n=4) == ['dos tres cinco seis', 'x uno dos tres y']
+
+def test_orden_duplicados_y_vacio():
+    assert decontaminate(['b', 'a', 'b'], ['c'], n=2) == ['b', 'a', 'b']
+    assert decontaminate(['a b c'], [], n=2) == ['a b c']
+
+def test_n_invalido():
+    for bad in (0, -1, 2.0):
+        try:
+            decontaminate(['a'], ['a'], n=bad)
+        except ValueError:
+            continue
+        assert False, 'n inválido debe lanzar ValueError'`} />
+
+La generación asistida es opcional y necesita GPU. Actívala con `P08_L04_ASSIST=1`; `P08_L04_ASSIST_MODEL` elige el generador (por defecto Qwen2.5-1.5B-Instruct, unos 3 GB de descarga) y `P08_L04_ASSIST_N` limita cuántas debilidades se procesan. Para incorporar las explicaciones, copia `explicaciones_para_revisar.jsonl` como `explicaciones_revisadas.jsonl`, léelas una a una y pon `"aprobada": true` solo en las correctas. La celda vuelve a pasar los filtros a las aprobadas antes de añadirlas.
+
+```python run runtime=local title="Generación asistida y revisión"
+SPANISH = {'de', 'la', 'el', 'que', 'en', 'los', 'las', 'una', 'un', 'se', 'por', 'con', 'para', 'del', 'es', 'no', 'al', 'lo', 'como', 'su'}
+def assist_problems(text, cid, truncated=False):
+    w = words(text)
+    problems = ['cortada por el límite de tokens'] if truncated else []
+    if not 25 <= len(w) <= 140:
+        problems.append('longitud')
+    if sum(x in SPANISH for x in w) / max(1, len(w)) < 0.15:
+        problems.append('no parece español')
+    if re.search(r'```|<script|/etc/passwd|\bunion\s+select\b', text, re.IGNORECASE):
+        problems.append('código o cadena de ataque')
+    if any(int(m) != cid for m in re.findall(r'CWE-(\d+)', text)):
+        problems.append('cita otro CWE')
+    if not decontaminate([text], eval_texts, 13):
+        problems.append('solapa con la evaluación')
+    return problems
+
+if os.environ.get('P08_L04_ASSIST') == '1':
+    import gc, torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    if not LAB:
+        raise ValueError('Define P08_L04_DIR para guardar las propuestas')
+    gen_name = os.environ.get('P08_L04_ASSIST_MODEL', 'Qwen/Qwen2.5-1.5B-Instruct')
+    n_assist = int(os.environ.get('P08_L04_ASSIST_N', str(len(LABELS))))
+    gen_rev = os.environ.get('P08_L04_ASSIST_REVISION')  # fija la revisión exacta del generador
+    gtok = AutoTokenizer.from_pretrained(gen_name, revision=gen_rev)
+    gen = AutoModelForCausalLM.from_pretrained(gen_name, revision=gen_rev, dtype=torch.bfloat16,
+                                               device_map='cuda', low_cpu_mem_usage=True)
+    proposals = []
+    for c in LABELS[:n_assist]:
+        e = catalog[c]
+        ask = (f'Explica en español, en dos o tres frases y sin código, qué es la debilidad CWE-{c} ({e["name"]}) '
+               f'y cómo se previene. Descripción oficial: {e["description"]}')
+        text = gtok.apply_chat_template([{'role': 'user', 'content': ask}], add_generation_prompt=True, tokenize=False)
+        enc = gtok(text, return_tensors='pt', add_special_tokens=False).to('cuda')
+        with torch.no_grad():
+            out = gen.generate(**enc, max_new_tokens=180, do_sample=False, pad_token_id=gtok.eos_token_id)
+        new = out[0, enc['input_ids'].shape[1]:]
+        answer = gtok.decode(new, skip_special_tokens=True).strip()
+        truncated = len(new) == 180 and int(new[-1]) not in (gtok.eos_token_id, gtok.convert_tokens_to_ids('<|im_end|>'))
+        proposals.append({'cwe': c, 'generador': gen_name, 'revisión': gen_rev, 'respuesta': answer,
+                          'problemas': assist_problems(answer, c, truncated), 'aprobada': None})
+    del gen; gc.collect(); torch.cuda.empty_cache()
+    with (LAB / 'explicaciones_para_revisar.jsonl').open('w', encoding='utf-8') as f:
+        for p in proposals:
+            f.write(json.dumps(p, ensure_ascii=False) + '\n')
+    passed = [p for p in proposals if not p['problemas']]
+    print(f'{gen_name}: {len(passed)} de {len(proposals)} propuestas pasan los filtros automáticos')
+    for p in proposals:
+        print(f"  CWE-{p['cwe']} · problemas: {', '.join(p['problemas']) or 'ninguno'} · {' '.join(p['respuesta'].split())[:150]}")
+reviewed = LAB / 'explicaciones_revisadas.jsonl' if LAB else None
+if reviewed and reviewed.is_file():
+    extra = [json.loads(line) for line in reviewed.read_text(encoding='utf-8').splitlines() if line.strip()]
+    extra = [p for p in extra if p.get('aprobada') is True and not assist_problems(p['respuesta'], p['cwe'])]
+    train += [{'id': f"exp-{p['cwe']}", 'kind': 'explicación', 'evidence': p['respuesta'],
+               'prompt': f"Explica en español la debilidad CWE-{p['cwe']} y cómo se previene.", 'answer': p['respuesta']}
+              for p in extra]
+    print('explicaciones revisadas y aprobadas que entran en el entrenamiento:', len(extra))
+else:
+    print('Sin explicaciones revisadas: el entrenamiento usa solo instrucciones derivadas del catálogo.')
+```
+
+Para comprobar que la celda funciona de principio a fin, la ejecución corta usó como generador el propio Qwen2.5-0.5B-Instruct con cuatro debilidades (CWE-22, 23, 36 y 41). Las cuatro propuestas son fluidas, están en español y no contienen código. Tres se quedan cortadas al llegar al límite de 180 tokens, y eso sí lo detecta un filtro. La que pasa todos los filtros, la de CWE-23, dice que el atacante accede a archivos «dentro de un entorno restricto», cuando el problema es justamente salir de él. Las otras tampoco resistirían una revisión: la de CWE-22 llama a la debilidad «un comportamiento malicioso en el software», cuando es un defecto que un atacante aprovecha; la de CWE-36 recomienda tratar «los comandos de entrada como entradas de texto y no como solicitudes HTTP», que no tiene relación con la debilidad; la de CWE-41 propone «implementar bloques de datos más grandes». Los filtros automáticos quitan la basura evidente; la corrección técnica solo la comprueba alguien que conoce el tema. Con un generador mayor sube la proporción de propuestas útiles, pero la revisión sigue siendo obligatoria.
+
+## La pérdida del SFT: plantilla, máscara y empaquetado
+
+Un ejemplo de SFT es un diálogo serializado con la plantilla de chat del modelo: una secuencia $x_1, \dots, x_T$ de tokens en la que un subconjunto $\mathcal{A} \subset \{1, \dots, T\}$ son los tokens que escribe el asistente. La pérdida es la entropía cruzada solo sobre ellos:
+
+$$
+\Loss(\theta) = -\frac{1}{\abs{\mathcal{A}}} \sum_{t \in \mathcal{A}} \log p_\theta(x_t \given x_{<t}).
+$$
+
+Los tokens del sistema, del usuario y de las marcas de la plantilla condicionan la predicción pero no se predicen. Entrenar también sobre el enunciado no es catastrófico, pero gasta capacidad en imitar las preguntas (que aquí son texto de avisos en inglés) en lugar de en responderlas, y en esta tarea diluye la señal: del conjunto, solo un 5.6 % de los tokens son respuesta.
+
+Tres detalles de implementación deciden si esto funciona:
+
+- **La plantilla exacta del modelo.** Qwen2.5 inserta un mensaje de sistema por defecto si no le das uno, y cierra cada turno con `<|im_end|>`. La celda construye el prefijo con `apply_chat_template(..., add_generation_prompt=True)` y comprueba dos cosas: que el diálogo completo empieza por prefijo más respuesta más fin de turno, y que tokenizar el prefijo solo da los mismos IDs que su parte en la secuencia completa. Si la frontera entre prefijo y respuesta cayera dentro de un token, la máscara quedaría desplazada.
+- **El fin de turno forma parte de la respuesta.** Si `<|im_end|>` no tiene pérdida, el modelo no aprende a parar y en inferencia sigue escribiendo. Fíjate en la salida de la celda: los dígitos del identificador son tokens independientes (`C`, `WE`, `-`, `8`, `3`, `3`) y el último token con pérdida es el fin de turno.
+- **La normalización con acumulación de gradiente.** Si un paso acumula varias filas, la media debe tomarse sobre *todos* los tokens con pérdida del paso, no hacer la media de las medias de cada fila: una fila con pocos tokens de respuesta pesaría tanto como una con muchos. El bucle divide la suma de cada fila por el total del paso antes de `backward`.
+
+```python run title="Media de medias frente a media por token"
+import numpy as np
+rng = np.random.default_rng(0)
+# dos filas del mismo paso: 40 y 4 tokens de respuesta con pérdidas distintas
+a = rng.normal(0.8, 0.1, 40)
+b = rng.normal(2.5, 0.1, 4)
+print('media por token (correcta):', round(np.concatenate([a, b]).mean(), 4))
+print('media de las medias por fila:', round((a.mean() + b.mean()) / 2, 4))
+print('peso efectivo de cada token de la fila corta frente a la larga:', (1 / 2 / 4) / (1 / 2 / 40))
+```
+
+### Empaquetar sin mezclar
+
+Las instrucciones tienen una mediana de 131 tokens y un máximo de 230. Si se agrupan 16 en un lote y se rellenan hasta la más larga, el 18 % de las casillas del lote es relleno. **Empaquetar** (packing) coloca varios ejemplos seguidos en una misma fila y elimina el relleno. Hecho de forma ingenua, introduce un error silencioso: con la máscara causal ordinaria, cada ejemplo puede atender a los anteriores de su fila, y además recibe posiciones que no tendría en inferencia.
+
+<Theorem label="Proposición" title="Empaquetado equivalente">
+
+Sea una fila formada por los ejemplos $s_1, \dots, s_m$ concatenados, con segmento $\sigma(i) \in \{1, \dots, m\}$ para cada posición $i$. Si la atención usa la máscara $M_{ij} = \ind[\sigma(i) = \sigma(j)] \cdot \ind[j \le i]$ y cada ejemplo recibe las posiciones $0, 1, \dots, \abs{s_k} - 1$, entonces los logits de cada ejemplo dentro de la fila son exactamente los que se obtienen procesándolo solo.
+
+</Theorem>
+
+<Proof>
+
+Por inducción sobre las capas. La entrada de la primera capa en la posición $i$ depende solo del token $x_i$ y de su posición, que por hipótesis coinciden con los del ejemplo aislado. Supón que a la entrada de la capa $\ell$ el estado en cada posición $i$ coincide con el del ejemplo $s_{\sigma(i)}$ procesado solo. Las operaciones por posición (normalización, MLP, residuales) conservan la igualdad. En la atención, la salida en $i$ es una combinación de los valores en las posiciones $j$ con $M_{ij} = 1$, es decir, $j \le i$ del mismo segmento, con pesos que dependen de las consultas y claves de esas mismas posiciones; con RoPE dependen además de sus posiciones, que son las del ejemplo aislado. Es exactamente el conjunto y los pesos de la atención causal del ejemplo solo. La igualdad se mantiene tras la capa $\ell$ y, por inducción, en los logits.
+
+</Proof>
+
+Las dos hipótesis no pesan lo mismo. Con RoPE, el producto de una consulta en $i$ y una clave en $j$ solo depende de la diferencia $i - j$, así que con la máscara por bloques los logits ya coinciden en aritmética exacta aunque no se reinicien las posiciones; reiniciarlas hace que el resultado valga para cualquier codificación posicional, absoluta incluida, y evita entrenar con posiciones que el ejemplo nunca tendrá. La máscara, en cambio, es imprescindible siempre. En aritmética exacta la igualdad es perfecta; en coma flotante, el orden de las sumas cambia con la forma del tensor. La celda de entrenamiento lo comprueba en float32 antes del barrido: con la máscara por bloques, el error máximo de los logits frente a cada ejemplo solo es del orden de $10^{-4}$; sin ella, de decenas de unidades.
+
+<Figure title="Máscara del asistente y empaquetado" interactive caption="Tres instrucciones cortas tokenizadas con la plantilla de Qwen2.5: la del medio sigue la plantilla de las instrucciones de nombre; las otras dos son avisos reales del catálogo sin la lista de candidatas, para que quepan. La barra magenta bajo un token indica que tiene pérdida. Pulsa un token del segundo ejemplo con el empaquetado ingenuo: los bordes rojos son tokens de otro ejemplo que puede ver. Cambia a «Empaquetado por bloques» y compara la matriz de atención y la posición que recibe el token.">
+  <ChatMaskPacker client:visible />
+</Figure>
+
+Las bibliotecas resuelven lo mismo de otra forma. En TRL, `SFTConfig(packing=True)` usa por defecto la estrategia `bfd` (best-fit decreasing), que activa el modo sin relleno (`padding_free`): aplana el lote y pasa a la atención los límites de cada ejemplo, algo que la documentación solo garantiza con FlashAttention 2 o 3. En Windows esos núcleos no suelen estar disponibles; la máscara 4D explícita de esta lección funciona con la atención SDPA de PyTorch y cuesta memoria cuadrática en la longitud de la fila, razón por la que las filas tienen 512 tokens.
+
+La celda siguiente tokeniza el conjunto, imprime el final de un ejemplo con los tokens con pérdida entre corchetes y compara relleno con empaquetado. Solo carga el tokenizador.
+
+```python run runtime=local title="Plantilla de chat, máscara del asistente y empaquetado"
+from transformers import AutoTokenizer
+MODEL, REVISION = 'Qwen/Qwen2.5-0.5B-Instruct', '7ae557604adf67be50417f59c2c2f167def9a775'
+tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
+END = '<|im_end|>'
+
+def encode(prompt, answer):
+    """IDs del diálogo y etiquetas: -100 en todo lo que no escribe el asistente."""
+    user = [{'role': 'user', 'content': prompt}]
+    prefix = tok.apply_chat_template(user, add_generation_prompt=True, tokenize=False)
+    full = tok.apply_chat_template(user + [{'role': 'assistant', 'content': answer}], tokenize=False)
+    if not full.startswith(prefix + answer + END):
+        raise ValueError('La plantilla no produce prefijo + respuesta + fin de turno')
+    p_ids = tok(prefix, add_special_tokens=False)['input_ids']
+    ids = tok(prefix + answer + END, add_special_tokens=False)['input_ids']
+    if ids[:len(p_ids)] != p_ids:
+        raise ValueError('La tokenización del prefijo cambia al añadir la respuesta')
+    return ids, [-100] * len(p_ids) + ids[len(p_ids):]
+
+def pack(examples, max_len=512):
+    """Primer ajuste decreciente: cada fila es una lista de ejemplos que caben en max_len."""
+    bins = []
+    for ids, labels in sorted(examples, key=lambda e: -len(e[0])):
+        if len(ids) > max_len:
+            raise ValueError('Ejemplo más largo que max_len')
+        for b in bins:
+            if b['n'] + len(ids) <= max_len:
+                b['items'].append((ids, labels)); b['n'] += len(ids); break
+        else:
+            bins.append({'items': [(ids, labels)], 'n': len(ids)})
+    rows = []
+    for b in bins:
+        ids = [t for i, _ in b['items'] for t in i]
+        labels = [t for _, l in b['items'] for t in l]
+        segment = [k for k, (i, _) in enumerate(b['items']) for _ in i]
+        position = [p for i, _ in b['items'] for p in range(len(i))]
+        rows.append((ids, labels, segment, position))
+    return rows
+
+ids, labels = encode(train[0]['prompt'], train[0]['answer'])
+shown = [(tok.decode([t]), l != -100) for t, l in zip(ids, labels)]
+print('fin del primer ejemplo (entre corchetes, los tokens con pérdida):')
+print(''.join(f'[{s}]' if on else s for s, on in shown[-14:]).replace('\n', '⏎'))
+encoded = [encode(c['prompt'], c['answer']) for c in train]
+lengths = sorted(len(i) for i, _ in encoded)
+loss_tokens = sum(sum(l != -100 for l in lab) for _, lab in encoded)
+print(f'tokens por ejemplo: mediana {lengths[len(lengths) // 2]}, máximo {lengths[-1]}; '
+      f'con pérdida: {loss_tokens} de {sum(lengths)} ({loss_tokens / sum(lengths):.1%})')
+for B in (16,):
+    batches = [encoded[i:i + B] for i in range(0, len(encoded), B)]
+    padded = sum(len(b) * max(len(i) for i, _ in b) for b in batches)
+    packed_rows = sum(len(pack(b)) for b in batches)
+    print(f'lote de {B}: relleno al más largo = {sum(lengths) / padded:.1%} de tokens útiles; '
+          f'empaquetado = {packed_rows} filas de hasta 512 para {len(batches)} pasos')
+```
+
+<NumericExercise id="pasos-optimizador" title="Pasos de optimización" difficulty={1} question="Un conjunto de SFT tiene 8 000 ejemplos. Entrenas tres épocas completas con un lote efectivo de 32 ejemplos por paso (microlotes y acumulación incluidos). ¿Cuántos pasos del optimizador se dan?" answer={750} rtol={0} hints={["Cada época recorre los 8 000 ejemplos en lotes de 32."]} solution="Cada época tiene 8000 / 32 = 250 pasos, y tres épocas suman 750. Con el empaquetado de esta lección el número de pasos no cambia: cada paso sigue teniendo 32 ejemplos, solo cambia cuántas filas ocupan." />
+
+## Un barrido con la regla escrita antes
+
+<Definition title="Barrido de hiperparámetros de SFT">
+
+Un <Concept id="p08.sft-hyperparameter-sweep">barrido de hiperparámetros de SFT</Concept> es un conjunto de configuraciones (tasa de aprendizaje, rango, módulos adaptados, épocas) declarado de antemano y entrenado con los mismos datos, el mismo orden de ejemplos, el mismo presupuesto de pasos y la misma evaluación, junto con una regla de selección escrita antes de ver ningún resultado. La regla usa solo la partición de desarrollo y las tareas generales; la prueba del dominio se abre una sola vez, para la configuración elegida.
+
+</Definition>
+
+El barrido de la lección cruza tres factores:
+
+- **Tasa de aprendizaje**: $5 \cdot 10^{-5}$, $2 \cdot 10^{-4}$ y $10^{-3}$. Biderman y colaboradores observaron que LoRA es más sensible a la tasa que el ajuste completo, que su mejor tasa está en torno a un orden de magnitud por encima, y recomiendan barrer entre $10^{-5}$ y $5 \cdot 10^{-4}$. El valor $10^{-3}$ queda por encima a propósito: el barrido debe incluir configuraciones que olviden, o no sabrás dónde está el borde.
+- **Rango**: 8 y 64, con $\alpha = 2r$ como recomiendan los mismos autores, de modo que la escala $\alpha / r = 2$ es la misma en todos los rangos.
+- **Módulos**: solo la atención ($\mat{W}_q, \mat{W}_k, \mat{W}_v, \mat{W}_o$) o además las tres proyecciones de la MLP. En p08-l02 viste que el número de parámetros entrenables cambia mucho entre una opción y otra.
+
+Son doce configuraciones de tres épocas cada una. Con 1053 instrucciones y lotes de 16, cada época tiene $\lceil 1053 / 16 \rceil = 66$ pasos y cada configuración 198. Todo lo demás está fijo: AdamW sin decaimiento de pesos, calentamiento lineal durante el 5 % de los pasos y descenso lineal hasta cero, dropout de 0.05 en el adaptador, recorte de la norma del gradiente a 1 y, en cada época, la misma permutación de ejemplos para todas las configuraciones. La <Ref to="p08.qlora-training-setup">configuración de QLoRA</Ref> de p08-l03 sirve igual si cambias a un modelo mayor; con el 0.5B en bf16 sobra memoria (en la ejecución corta, el máximo asignado fue de 2.9 GB, con rango 64 en todos los módulos).
+
+La regla de selección se escribe en `manifest.json` antes de entrenar, junto con las huellas de los datos y la lista de configuraciones, y la celda se niega a continuar en un directorio cuyo manifiesto diga otra cosa:
+
+> Son aptas las configuraciones cuya caída en exactitud (`acc`) no supera **2 puntos porcentuales** en ninguna de las dos tareas generales. Entre las aptas, se elige la de mayor exactitud en desarrollo; los empates se rompen con el menor rango y después la menor tasa.
+
+Dos detalles de la regla son deliberados. El umbral se aplica **a cada tarea**, no a la media: una mejora en una no compensa una caída en otra. Y la prueba del dominio no interviene: si eligieras la configuración por su puntuación en prueba, esa puntuación dejaría de ser una estimación sin sesgo. Con doce candidatas, la mejor en desarrollo está favorecida por el ruido (es la maldición del ganador) y su exactitud de desarrollo sobrestima la real; la prueba, abierta una sola vez, la corrige. Los <Ref to="m00.local-sweeps">barridos locales</Ref> que montaste en m00 tienen la misma estructura: un manifiesto, un directorio por ejecución y la posibilidad de reanudar sin repetir lo hecho.
+
+<Warning>
+
+**Elegir mirando la prueba del dominio.** Es la forma más común de engañarse con un barrido: se mira la tabla de prueba, se elige la mejor y se publica su cifra. Esa cifra está sesgada hacia arriba y no hay forma de corregirla después. Si necesitas iterar, hazlo sobre desarrollo, y si lo agotas, construye otro conjunto de desarrollo; la prueba se abre al final y una vez.
+
+</Warning>
+
+Las dos celdas siguientes hacen el trabajo de GPU. La primera define los evaluadores y mide el modelo base; la segunda comprueba el empaquetado y entrena las configuraciones que falten. Se activan con `P08_L04_DIR` y `P08_L04_RUN=1`, y `P08_L04_SCALE` elige la escala: `completo` (por defecto) es el barrido descrito, con todas las preguntas de prueba de ARC-Easy (2376) y las 2000 primeras de validación de HellaSwag; `corto` es la ejecución de verificación de esta lección (dos tasas, $2 \cdot 10^{-4}$ y $10^{-3}$, una época y 300 preguntas por tarea general). Por ejemplo, en PowerShell:
+
+```powershell
+$env:P08_L04_DIR = "C:\ruta\nueva\p08-l04"   # resultados, adaptadores y manifiesto
+$env:P08_L04_RUN = "1"                        # entrenar y evaluar lo que falte
+$env:P08_L04_SCALE = "completo"               # o "corto" para una verificación de unos minutos
+```
+
+Cada configuración guarda su resultado en `resultados/` y su adaptador en `adaptadores/`. Si el proceso se corta, al relanzar se salta lo terminado. Para releer un directorio sin entrenar, define solo `P08_L04_DIR`. Un vigilante aborta el proceso si su memoria RAM supera `P08_L04_MAX_RAM_GB` (8 GB por defecto). El modelo se carga directamente en la GPU y los conjuntos generales se leen por índice, sin copiar el conjunto entero.
+
+Las tareas generales se puntúan con un evaluador propio de elección múltiple que reproduce el de lm-evaluation-harness 0.4: el mismo texto de pregunta, la misma unión de contexto y continuación, `acc` como opción de mayor log-verosimilitud y `acc_norm` dividiendo por la longitud en caracteres. Escribirlo evita instalar el arnés en el entorno del laboratorio, y la celda lo valida contra p08-l01: en las 20 primeras preguntas el modelo base debe dar exactamente 0.65 en ARC-Easy y 0.35 en HellaSwag, las cifras de la <Ref to="p08.baseline-eval-harness">evaluación base</Ref>.
+
+```python run runtime=local title="Evaluadores y modelo base"
+import gc, math, threading, time
+import numpy as np
+import torch
+RUN = os.environ.get('P08_L04_RUN') == '1'
+SCALE = os.environ.get('P08_L04_SCALE', 'completo')
+PLAN = {'completo': {'épocas': 3, 'tasas': [5e-5, 2e-4, 1e-3], 'rangos': [8, 64], 'generales': {'arc_easy': 2376, 'hellaswag': 2000}},
+        'corto': {'épocas': 1, 'tasas': [2e-4, 1e-3], 'rangos': [8, 64], 'generales': {'arc_easy': 300, 'hellaswag': 300}}}[SCALE]
+MODULES = {'atención': ['q_proj', 'k_proj', 'v_proj', 'o_proj'],
+           'todas': ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']}
+CONFIGS = [{'id': f'r{r}-{"att" if m == "atención" else "all"}-{lr:g}', 'rank': r, 'lr': lr, 'modules': m}
+           for m in MODULES for r in PLAN['rangos'] for lr in PLAN['tasas']]
+RULE = {'umbral_pp': 2.0, 'métrica_general': 'acc', 'objetivo': 'exactitud en desarrollo',
+        'desempate': 'menor rango, después menor tasa'}
+BATCH, MAX_LEN, SEED = 16, 512, 0
+manifest = {'modelo': MODEL, 'revisión': REVISION, 'cwe_zip_sha256': CWE_SHA256, 'dev': sha(dev), 'test': sha(test),
+            'train': sha(train), 'escala': SCALE, 'plan': PLAN, 'configuraciones': CONFIGS, 'regla': RULE,
+            'lote': BATCH, 'max_len': MAX_LEN, 'semilla': SEED}
+if LAB:
+    path = LAB / 'manifest.json'
+    if path.is_file() and json.loads(path.read_text(encoding='utf-8')) != manifest:
+        raise ValueError('Este directorio tiene otro protocolo: usa un P08_L04_DIR nuevo')
+    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding='utf-8')
+print(f'escala {SCALE}: {len(CONFIGS)} configuraciones, {PLAN["épocas"]} épocas, '
+      f'{PLAN["épocas"] * math.ceil(len(train) / BATCH)} pasos de {BATCH} ejemplos cada una')
+
+def ram_guard(limit_gb=float(os.environ.get('P08_L04_MAX_RAM_GB', '8'))):
+    import psutil
+    proc = psutil.Process()
+    def watch():
+        while True:
+            if proc.memory_info().rss > limit_gb * 1e9:
+                print(f'RAM del proceso por encima de {limit_gb} GB: se aborta', flush=True)
+                os._exit(3)
+            time.sleep(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+def load_general():
+    from datasets import load_dataset
+    arc = load_dataset('allenai/ai2_arc', 'ARC-Easy', revision='210d026faf9955653af8916fad021475a3f00453', split='test')
+    hs = load_dataset('Rowan/hellaswag', revision='218ec52e09a7e7462a5400043bb9a69a41d06b76', split='validation')
+    def clean(t):  # preprocesado de HellaSwag en lm-eval 0.4
+        t = t.strip().replace(' [title]', '. ')
+        return re.sub('\\[.*?\\]', '', t).replace('  ', ' ')
+    docs = {'arc_easy': [], 'hellaswag': []}
+    for i in range(PLAN['generales']['arc_easy']):
+        d = arc[i]
+        docs['arc_easy'].append(('Question: ' + d['question'] + '\nAnswer:', d['choices']['text'],
+                                 d['choices']['label'].index(d['answerKey'])))
+    for i in range(PLAN['generales']['hellaswag']):
+        d = hs[i]
+        ctx = clean(d['activity_label'] + ': ' + d['ctx_a'] + ' ' + d['ctx_b'].capitalize())
+        docs['hellaswag'].append((ctx, [clean(e) for e in d['endings']], int(d['label'])))
+    return docs
+
+def encode_pair(context, continuation):  # igual que HFLM._encode_pair en lm-eval
+    n = len(context) - len(context.rstrip())
+    if n:
+        context, continuation = context[:-n], context[-n:] + continuation
+    whole = tok(context + continuation, add_special_tokens=False)['input_ids']
+    ctx = tok(context, add_special_tokens=False)['input_ids']
+    return ctx, whole[len(ctx):]
+
+@torch.no_grad()
+def score_choices(model, docs, batch=8):
+    """acc: opción de mayor log-verosimilitud; acc_norm: la misma dividida por caracteres."""
+    reqs = [(i, j, *encode_pair(ctx, ' ' + c), len(c)) for i, (ctx, cs, _) in enumerate(docs) for j, c in enumerate(cs)]
+    ll = {}
+    for k in range(0, len(reqs), batch):
+        chunk = reqs[k:k + batch]
+        seqs = [(a + b)[:-1] for _, _, a, b, _ in chunk]
+        L = max(map(len, seqs))
+        inp = torch.full((len(seqs), L), tok.pad_token_id, device='cuda')
+        att = torch.zeros((len(seqs), L), dtype=torch.long, device='cuda')
+        for r, s in enumerate(seqs):
+            inp[r, :len(s)] = torch.tensor(s); att[r, :len(s)] = 1
+        logits = model(input_ids=inp, attention_mask=att).logits
+        for r, (i, j, a, b, n) in enumerate(chunk):
+            lp = logits[r, len(a) - 1:len(a) - 1 + len(b)].float().log_softmax(-1)
+            ll[i, j] = (lp.gather(-1, torch.tensor(b, device='cuda')[:, None]).sum().item(), n)
+        del logits
+    acc, acc_norm = [], []
+    for i, (_, cs, gold) in enumerate(docs):
+        v = [ll[i, j] for j in range(len(cs))]
+        acc.append(int(max(range(len(v)), key=lambda j: v[j][0]) == gold))
+        acc_norm.append(int(max(range(len(v)), key=lambda j: v[j][0] / v[j][1]) == gold))
+    return {'acc': acc, 'acc_norm': acc_norm}
+
+CWE_RE = re.compile(r'CWE-(\d+)')
+@torch.no_grad()
+def classify(model, rows, batch=32):
+    tok.padding_side = 'left'
+    out = []
+    for k in range(0, len(rows), batch):
+        chunk = rows[k:k + batch]
+        texts = [tok.apply_chat_template([{'role': 'user', 'content': r['prompt']}], add_generation_prompt=True,
+                                         tokenize=False) for r in chunk]
+        enc = tok(texts, return_tensors='pt', padding=True, add_special_tokens=False).to('cuda')
+        gen = model.generate(**enc, max_new_tokens=12, do_sample=False, pad_token_id=tok.pad_token_id)
+        for r, g in zip(chunk, gen[:, enc['input_ids'].shape[1]:]):
+            answer = tok.decode(g, skip_special_tokens=True).strip()
+            m = CWE_RE.search(answer)
+            out.append({'id': r['id'], 'salida': answer, 'formato': int(bool(m)),
+                        'correcto': int(bool(m) and int(m.group(1)) in r['gold'])})
+    tok.padding_side = 'right'
+    return out
+
+def evaluate(model, rows, general_docs):
+    model.eval()
+    record = {'dominio': classify(model, rows)}
+    for task, docs in general_docs.items():
+        record[task] = score_choices(model, docs)
+    return record
+
+def summary(rec):
+    out = {'dominio': float(np.mean([r['correcto'] for r in rec['dominio']]))}
+    for task in ('arc_easy', 'hellaswag'):
+        out[task] = {m: float(np.mean(rec[task][m])) for m in ('acc', 'acc_norm')}
+    return out
+
+def load_base():
+    from transformers import AutoModelForCausalLM
+    return AutoModelForCausalLM.from_pretrained(MODEL, revision=REVISION, dtype=torch.bfloat16,
+                                                device_map='cuda', low_cpu_mem_usage=True)
+
+def save(name, record):
+    results[name] = record
+    (LAB / 'resultados' / f'{name}.json').write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+
+results = {}
+if LAB and (LAB / 'resultados').is_dir():
+    for f in sorted((LAB / 'resultados').glob('*.json')):
+        results[f.stem] = json.loads(f.read_text(encoding='utf-8'))
+general = None
+if RUN:
+    if not LAB:
+        raise ValueError('Define P08_L04_DIR para guardar los resultados')
+    if not torch.cuda.is_available():
+        raise RuntimeError('El barrido necesita CUDA')
+    ram_guard()
+    (LAB / 'resultados').mkdir(exist_ok=True)
+    general = load_general()
+    if 'base' not in results:
+        model = load_base()
+        t0 = time.time()
+        rec = evaluate(model, dev, general)
+        rec['segundos'] = round(time.time() - t0, 1)
+        save('base', rec)
+        del model; gc.collect(); torch.cuda.empty_cache()
+if 'base' in results:
+    s = summary(results['base'])
+    print(f"base · dominio (desarrollo) {s['dominio']:.3f} · ARC-Easy acc {s['arc_easy']['acc']:.3f} "
+          f"(norm {s['arc_easy']['acc_norm']:.3f}) · HellaSwag acc {s['hellaswag']['acc']:.3f} "
+          f"(norm {s['hellaswag']['acc_norm']:.3f})")
+    print('base en las 20 primeras preguntas generales (para comparar con p08-l01):',
+          {t: float(np.mean(results['base'][t]['acc'][:20])) for t in ('arc_easy', 'hellaswag')})
+    print('respuestas con formato CWE válido:', float(np.mean([r['formato'] for r in results['base']['dominio']])))
+else:
+    print('Evaluación base pendiente: define P08_L04_DIR y P08_L04_RUN=1 antes de iniciar el laboratorio.')
+```
+
+```python run runtime=local title="Barrido: el bucle de entrenamiento"
+def block_mask(segment):
+    """Máscara 4D booleana: causal y solo dentro del mismo ejemplo empaquetado."""
+    s = torch.tensor(segment, device='cuda')
+    T = len(segment)
+    causal = torch.ones(T, T, dtype=torch.bool, device='cuda').tril()
+    return ((s[:, None] == s[None, :]) & causal)[None, None]
+
+def train_one(cfg):
+    from peft import LoraConfig, get_peft_model
+    torch.manual_seed(SEED)
+    model = get_peft_model(load_base(), LoraConfig(
+        r=cfg['rank'], lora_alpha=2 * cfg['rank'], lora_dropout=0.05,
+        target_modules=MODULES[cfg['modules']], task_type='CAUSAL_LM'))
+    params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(params, lr=cfg['lr'], weight_decay=0.0)
+    steps_per_epoch = math.ceil(len(encoded) / BATCH)
+    total = PLAN['épocas'] * steps_per_epoch
+    warm = max(1, round(0.05 * total))
+    sched = torch.optim.lr_scheduler.LambdaLR(
+        opt, lambda s: (s + 1) / warm if s < warm else max(0.0, (total - s) / (total - warm)))
+    gen = torch.Generator().manual_seed(SEED)
+    model.train()
+    losses, t0, tokens = [], time.time(), 0
+    for epoch in range(PLAN['épocas']):
+        order = torch.randperm(len(encoded), generator=gen).tolist()
+        for k in range(0, len(order), BATCH):
+            rows = pack([encoded[i] for i in order[k:k + BATCH]], MAX_LEN)
+            n_target = sum(sum(l != -100 for l in r[1][1:]) for r in rows)
+            step_loss = 0.0
+            for ids, labels, segment, position in rows:
+                keep = [t for t in range(len(ids) - 1) if labels[t + 1] != -100]
+                out = model(input_ids=torch.tensor([ids], device='cuda'),
+                            attention_mask=block_mask(segment),
+                            position_ids=torch.tensor([position], device='cuda'),
+                            logits_to_keep=torch.tensor(keep, device='cuda'))
+                target = torch.tensor([labels[t + 1] for t in keep], device='cuda')
+                loss = torch.nn.functional.cross_entropy(out.logits[0].float(), target, reduction='sum') / n_target
+                loss.backward()
+                step_loss += loss.item(); tokens += len(ids)
+                del out, loss
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
+            opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
+            losses.append(round(step_loss, 4))
+    seconds = time.time() - t0
+    rec = evaluate(model, dev, general)
+    rec.update({'config': cfg, 'pérdidas': losses, 'pasos': len(losses), 'segundos_entrenamiento': round(seconds, 1),
+                'tokens_por_segundo': round(tokens / seconds, 1), 'pico_gpu_gb': round(torch.cuda.max_memory_allocated() / 1e9, 3)})
+    model.save_pretrained(LAB / 'adaptadores' / cfg['id'])
+    del model, opt, params; gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+    return rec
+
+@torch.no_grad()
+def check_packing():
+    """En fp32, los logits empaquetados con máscara por bloques deben coincidir con los de cada ejemplo solo."""
+    from transformers import AutoModelForCausalLM
+    m = AutoModelForCausalLM.from_pretrained(MODEL, revision=REVISION, dtype=torch.float32,
+                                             device_map='cuda', low_cpu_mem_usage=True).eval()
+    ids, labels, segment, position = pack(encoded[:4], MAX_LEN)[0]
+    x = torch.tensor([ids], device='cuda')
+    packed = m(input_ids=x, attention_mask=block_mask(segment), position_ids=torch.tensor([position], device='cuda')).logits[0]
+    naive = m(input_ids=x).logits[0]
+    err_block = err_naive = 0.0
+    for k in sorted(set(segment)):
+        idx = [i for i, s in enumerate(segment) if s == k]
+        alone = m(input_ids=torch.tensor([[ids[i] for i in idx]], device='cuda')).logits[0]
+        err_block = max(err_block, (packed[idx] - alone).abs().max().item())
+        err_naive = max(err_naive, (naive[idx] - alone).abs().max().item())
+    del m; gc.collect(); torch.cuda.empty_cache()
+    return len(set(segment)), err_block, err_naive
+
+if RUN:
+    k, eb, en = check_packing()
+    print(f'empaquetado de {k} ejemplos, error máximo de logits frente a cada ejemplo solo (fp32): '
+          f'con máscara por bloques {eb:.1e}; sin ella {en:.1f}')
+    for cfg in CONFIGS:
+        if cfg['id'] in results:
+            continue
+        save(cfg['id'], train_one(cfg))
+        s = summary(results[cfg['id']])
+        print(f"{cfg['id']}: desarrollo {s['dominio']:.3f} · ARC {s['arc_easy']['acc']:.3f} · HellaSwag {s['hellaswag']['acc']:.3f}"
+              f" · {results[cfg['id']]['segundos_entrenamiento']} s · pérdida {results[cfg['id']]['pérdidas'][0]} → {results[cfg['id']]['pérdidas'][-1]}", flush=True)
+done = [c for c in CONFIGS if c['id'] in results]
+print(f'configuraciones con resultados: {len(done)} de {len(CONFIGS)}')
+```
+
+## Medir el olvido
+
+<Definition title="Medición del olvido">
+
+La <Concept id="p08.forgetting-measurement">medición del olvido</Concept> compara, para cada tarea general $k$ fijada antes del ajuste, la puntuación del modelo base y la del ajustado sobre **los mismos ejemplos**, con el mismo protocolo: $\Delta_k = s_k(\text{base}) - s_k(\text{ajustado})$, en puntos porcentuales y positiva cuando el ajustado empeora. Se informa por tarea, con un intervalo de confianza emparejado, y se compara con un umbral declarado antes del barrido.
+
+</Definition>
+
+Emparejar no es un detalle. Las dos puntuaciones se calculan sobre las mismas $n$ preguntas, así que la mayor parte de su variabilidad es común: las preguntas fáciles las aciertan los dos modelos y las imposibles las fallan los dos. Lo que mide el olvido son las preguntas que **cambian**. Es la idea de las <Ref to="m20.forgetting-metrics">métricas de olvido</Ref> llevada a la estadística.
+
+<Theorem title="Varianza de la caída emparejada">
+
+Sea $D_i \in \{-1, 0, 1\}$ la diferencia en la pregunta $i$ (1 si el base acierta y el ajustado falla, $-1$ al revés), con $D_1, \dots, D_n$ independientes y con la misma distribución. Sea $d = \Pr(D_i \ne 0)$ la tasa de discordancia y $\delta = \E[D_i]$ la caída verdadera. Entonces la caída medida $\hat\delta = \frac{1}{n}\sum_i D_i$ cumple
+
+$$
+\E[\hat\delta] = \delta, \qquad \Var(\hat\delta) = \frac{d - \delta^2}{n}.
+$$
+
+</Theorem>
+
+<Proof>
+
+La linealidad de la esperanza da $\E[\hat\delta] = \delta$. Como $D_i^2 = \ind[D_i \ne 0]$, se tiene $\E[D_i^2] = d$ y $\Var(D_i) = d - \delta^2$. Por la independencia, la varianza de la suma es la suma de las varianzas, y $\Var(\hat\delta) = n \Var(D_i) / n^2$.
+
+</Proof>
+
+La consecuencia práctica es dura. Con $d = 0.2$ (una de cada cinco preguntas cambia de respuesta, algo habitual tras un ajuste) y $n = 20$, el error típico de la caída es $\sqrt{0.2 / 20} = 0.1$, **diez puntos porcentuales**. Un umbral de 2 puntos sobre 20 preguntas es una moneda al aire. Las 20 preguntas de p08-l01 servían para fijar el protocolo, no para medir olvido.
+
+<Figure title="¿Cuántas preguntas necesita el umbral?" interactive caption="La curva azul es la distribución aproximada de la caída medida; la zona aguamarina, los valores con los que la regla acepta la configuración; los puntos, 80 experimentos simulados con el modelo exacto de la proposición. Con 20 preguntas y una caída verdadera de 1 punto, la regla acepta aproximadamente la mitad de las veces. Sube n y mira cómo se estrecha la curva. Cambia a la regla del límite superior: es más honesta, pero exige muchas más preguntas para aceptar algo.">
+  <ForgettingResolution client:visible />
+</Figure>
+
+Hay dos formas de usar el umbral, y el interactivo las compara:
+
+- **Estimación puntual**: se acepta si $\hat\delta \le \tau$. Es la regla del barrido. Con muestras pequeñas acepta con frecuencia configuraciones que sí olvidan, y rechaza otras que no.
+- **Límite superior del intervalo**: se acepta si $\hat\delta + 1.96\,\mathrm{SE} \le \tau$. Es un contraste de no inferioridad: solo acepta cuando los datos excluyen una caída mayor que $\tau$. Con $\delta = 0$, $d = 0.1$ y $\tau = 2$, pedir un semiancho de 2 puntos exige $n \ge 1.96^2 \cdot 0.1 / 0.02^2 \approx 961$ preguntas, y aun así la aceptación es solo del 50 %.
+
+Por eso la escala completa usa todo ARC-Easy y 2000 preguntas de HellaSwag, y por eso la tabla de resultados lleva intervalos: una caída de 1.3 puntos con un intervalo de $[-0.7, 3.3]$ no dice lo mismo que una con $[0.9, 1.7]$.
+
+```python run title="Error típico y preguntas necesarias"
+import numpy as np
+for d in (0.1, 0.2):
+    for n in (20, 300, 1000, 2376):
+        print(f'd = {d}, n = {n:5d}: error típico de la caída = {100 * np.sqrt(d / n):5.2f} pp')
+need = int(np.ceil(1.96**2 * 0.1 / 0.02**2))
+print('preguntas para un semiancho de 2 pp con d = 0.1:', need)
+# comprobación por simulación del teorema con d = 0.2 y delta = 0.01
+rng = np.random.default_rng(1)
+n, d, delta = 300, 0.2, 0.01
+u = rng.random((10000, n))
+D = (u < (d + delta) / 2).astype(int) - ((u >= (d + delta) / 2) & (u < d)).astype(int)
+est = D.mean(axis=1)
+print('media simulada', round(est.mean(), 4), '· varianza simulada', round(est.var(), 6),
+      '· teórica', round((d - delta**2) / n, 6))
+```
+
+Las dos tareas generales del laboratorio están en inglés y miden razonamiento escolar (ARC-Easy) y sentido común sobre continuaciones (HellaSwag). Para un asistente en español faltaría una tarea general en español con licencia y protocolo verificados; añádela al manifiesto antes del barrido si la tienes, nunca después.
+
+<NumericExercise id="n-umbral" title="Preguntas para un umbral honesto" difficulty={2} question="Quieres que el intervalo del 95 % de la caída emparejada en una tarea tenga un semiancho de 2 puntos porcentuales como mucho. Esperas una tasa de discordancia d = 0.1 y una caída verdadera cercana a 0. Con la aproximación normal, ¿cuántas preguntas necesitas como mínimo?" answer={961} rtol={0.002} hints={["El semiancho es 1.96 veces el error típico, y el error típico es la raíz de (d − δ²)/n.", "Despeja n de 1.96·√(0.1/n) ≤ 0.02."]} solution="El semiancho es 1.96·√(0.1/n). Exigir que no pase de 0.02 da n ≥ 1.96²·0.1/0.02² = 960.4, así que hacen falta 961 preguntas. Con d = 0.2 serían 1921." />
+
+## Resultados y elección
+
+La tabla resume la ejecución corta de verificación: escala `corto` (ocho configuraciones, una época de 66 pasos cada una, 117 avisos de desarrollo y 300 preguntas por tarea general) en una RTX 4060 Laptop de 8 GB compartida con otros procesos. Cada configuración tardó entre 38 y 103 segundos en entrenar. Son cifras de esa ejecución, con una sola semilla; sirven para comprobar que el laboratorio funciona de principio a fin y para ver la forma del compromiso, no como resultado definitivo de la tarea.
+
+El modelo base acierta 40 de 117 avisos de desarrollo (0.342). Está por debajo de la línea base léxica (0.521): con las candidatas delante, el modelo sin ajustar ni siquiera aprovecha las palabras que comparten. Las ganancias son diferencias emparejadas en puntos porcentuales; los cambios generales son ajustada menos base, así que un valor negativo es olvido.
+
+| Configuración | Desarrollo | Ganancia (pp) [IC 95 %] | Cambio ARC-Easy (pp) [IC] | Cambio HellaSwag (pp) [IC] | Apta |
+|---|---:|---:|---:|---:|:---:|
+| `r8-att-0.0002` | 0.735 | +39.3 [+29.9, +48.7] | +4.7 [+1.7, +8.0] | +1.0 [0.0, +2.3] | sí |
+| `r8-att-0.001` | 0.803 | +46.2 [+35.0, +57.3] | +6.0 [+1.7, +10.3] | −0.3 [−2.3, +1.7] | sí |
+| `r64-att-0.0002` | 0.829 | +48.7 [+37.6, +59.0] | +4.7 [+0.7, +8.7] | −1.0 [−3.0, +1.0] | sí |
+| `r64-att-0.001` | 0.436 | +9.4 [−2.6, +22.2] | −5.7 [−11.0, −0.3] | −3.7 [−6.7, −0.7] | no |
+| `r8-all-0.0002` | 0.795 | +45.3 [+35.0, +55.6] | +6.0 [+2.3, +10.0] | +0.3 [−0.7, +1.7] | sí |
+| `r8-all-0.001` | 0.496 | +15.4 [+4.3, +26.5] | +6.3 [+2.7, +10.3] | −0.7 [−3.0, +1.7] | sí |
+| `r64-all-0.0002` | 0.368 | +2.6 [−8.5, +14.5] | +1.7 [−3.0, +6.3] | 0.0 [−2.3, +2.3] | sí |
+| `r64-all-0.001` | 0.487 | +14.5 [+1.7, +28.2] | −23.3 [−29.7, −17.0] | −6.3 [−10.3, −2.7] | no |
+
+Cinco lecturas, todas visibles en la primera figura con los datos de «Ejecución corta de esta lección»:
+
+- **El dominio se aprende deprisa.** Cuatro configuraciones pasan de 0.342 a entre 0.735 y 0.829 en una sola época, con intervalos muy lejos de cero.
+- **La tasa de $10^{-3}$ es el borde.** Con rango 64 no solo aprende menos: es la que más olvida. `r64-all-0.001` hunde ARC-Easy 23.3 puntos, el mismo fenómeno que en la primera versión de la tarea, donde esa configuración bajó 24.7 puntos sin aprender a clasificar. La regla descarta las dos configuraciones con caídas mayores de 2 puntos.
+- **Más parámetros no es mejor por defecto.** `r64-all-0.0002` apenas mejora el dominio en una época. No hay que leer demasiado en una sola semilla y 66 pasos, pero es un recordatorio de que el rango y los módulos interactúan con la tasa y la duración; por eso se barren juntos.
+- **ARC-Easy mejora en varias configuraciones** (hasta 6.3 puntos, con intervalos que excluyen el cero). Una mejora en una tarea general tras un SFT estrecho no es rara, pero con 300 preguntas y una semilla conviene no explicarla todavía: la escala completa dirá si se mantiene.
+- **La regla elige `r64-att-0.0002`**, la de mayor exactitud en desarrollo entre las aptas. Su caída en HellaSwag es de 1.0 puntos, dentro del umbral, pero su intervalo llega a 3.0. Con la regla estricta del límite superior (la del cuarto interactivo) no sería apta, y la elegida sería `r8-all-0.0002`, con 0.795 en desarrollo y un intervalo de HellaSwag que no pasa de 0.7 puntos de caída. Las dos reglas son defendibles; lo que no es defendible es decidir cuál usar después de ver esta tabla.
+
+Solo entonces se abre la prueba. En sus 233 avisos, el modelo base acierta 95 (0.408) y `r64-att-0.0002` acierta 182 (0.781): una ganancia de **37.3 puntos con intervalo bootstrap emparejado del 95 % de [29.6, 45.1]**, que excluye el cero con holgura. El emparejamiento se ve en las cuentas: 103 avisos pasan de fallo a acierto, 16 de acierto a fallo, 79 los aciertan los dos y 35 los fallan los dos. La ganancia en prueba es unos once puntos menor que la de desarrollo (48.7), lo que encaja con la maldición del ganador: entre ocho candidatas, la mejor en desarrollo lo es en parte por suerte. El resultado verificable de la lección se cumple en la ejecución corta: mejora en el dominio con un intervalo que excluye el cero, y caída en cada tarea general cuantificada y por debajo del umbral fijado antes del barrido.
+
+La celda siguiente recalcula la tabla, los intervalos y la elección a partir de los ficheros de `resultados/`, abre la prueba si aún no se había abierto y escribe `frontera.json`, el fichero que el primer interactivo acepta en «Cargar tu frontera.json».
+
+```python run runtime=local title="Selección con la regla declarada y prueba final"
+def paired_ci(a, b, reps=10000, seed=0):
+    """Diferencia media b − a por elemento y su intervalo bootstrap percentil del 95 %."""
+    d = np.asarray(b, float) - np.asarray(a, float)
+    idx = np.random.default_rng(seed).integers(0, len(d), size=(reps, len(d)))
+    boot = d[idx].mean(axis=1)
+    return float(d.mean()), float(np.percentile(boot, 2.5)), float(np.percentile(boot, 97.5))
+
+table, chosen = [], None
+if 'base' in results and done:
+    base = results['base']
+    for c in done:
+        r = results[c['id']]
+        gain = paired_ci([x['correcto'] for x in base['dominio']], [x['correcto'] for x in r['dominio']])
+        drops = {}
+        for t in ('arc_easy', 'hellaswag'):
+            m, lo, hi = paired_ci(r[t]['acc'], base[t]['acc'])  # base − ajustada: positivo = empeora
+            drops[t] = (100 * lo, 100 * m, 100 * hi)
+        eligible = all(drops[t][1] <= RULE['umbral_pp'] for t in drops)
+        table.append({'id': c['id'], 'rank': c['rank'], 'lr': c['lr'], 'modules': c['modules'],
+                      'gain': gain[0], 'gainLo': gain[1], 'gainHi': gain[2],
+                      'arcDrop': drops['arc_easy'][1], 'arcLo': drops['arc_easy'][0], 'arcHi': drops['arc_easy'][2],
+                      'hsDrop': drops['hellaswag'][1], 'hsLo': drops['hellaswag'][0], 'hsHi': drops['hellaswag'][2],
+                      'eligible': eligible})
+    ok = [t for t in table if t['eligible']]
+    if ok:
+        chosen = max(ok, key=lambda t: (t['gain'], -t['rank'], -t['lr']))['id']
+    print('config            ganancia dev [IC 95 %]        caída ARC (pp)   caída HellaSwag (pp)  apta')
+    for t in table:
+        print(f"{t['id']:<17} {t['gain']:+.3f} [{t['gainLo']:+.3f}, {t['gainHi']:+.3f}]   {t['arcDrop']:+6.2f}"
+              f"          {t['hsDrop']:+6.2f}             {'sí' if t['eligible'] else 'no'}")
+    print('elegida por la regla:', chosen)
+
+final = None
+if chosen and RUN and 'final' not in results:
+    from peft import PeftModel
+    model = load_base()
+    base_test = classify(model, test)
+    model = PeftModel.from_pretrained(model, LAB / 'adaptadores' / chosen)
+    save('final', {'elegida': chosen, 'base': base_test, 'ajustada': classify(model.eval(), test)})
+    del model; gc.collect(); torch.cuda.empty_cache()
+if 'final' in results and results['final']['elegida'] == chosen:
+    f = results['final']
+    final = paired_ci([x['correcto'] for x in f['base']], [x['correcto'] for x in f['ajustada']])
+    print(f"prueba ({len(test)} avisos): base {np.mean([x['correcto'] for x in f['base']]):.3f} → "
+          f"{chosen} {np.mean([x['correcto'] for x in f['ajustada']]):.3f}; ganancia {final[0]:+.3f} "
+          f"[{final[1]:+.3f}, {final[2]:+.3f}]")
+if LAB and table:
+    meta = {'escala': SCALE, 'umbral_pp': RULE['umbral_pp'], 'n_dev': len(dev), 'n_test': len(test),
+            'generales': PLAN['generales'], 'base': summary(results['base']), 'elegida': chosen,
+            'prueba': None if final is None else {'ganancia': final[0], 'lo': final[1], 'hi': final[2]}}
+    (LAB / 'frontera.json').write_text(json.dumps({'meta': meta, 'rows': table}, ensure_ascii=False, indent=1),
+                                       encoding='utf-8')
+    print('datos para el interactivo:', LAB / 'frontera.json')
+```
+
+**Qué deberías obtener con la escala completa.** No hay cifras publicadas para esta tarea concreta, así que la referencia es el patrón que documentan Biderman y colaboradores, y tu barrido debería reproducirlo en pequeño. Con tres épocas, la exactitud de desarrollo de las configuraciones estables debería quedar al menos donde la deja la ejecución corta, y la conservación general debería empeorar al subir las épocas, la tasa y el número de módulos, como en la primera figura. Las configuraciones con tasa $10^{-3}$ deberían separarse de las demás: o aprenden menos, o olvidan más, o las dos cosas, y la regla debería descartar alguna. Con 2376 y 2000 preguntas generales, el semiancho de los intervalos de la caída baja a entre 1.3 y 2 puntos (para discordancias de 0.1 a 0.2) y el umbral empieza a discriminar, cosa que con 300 preguntas apenas hace.
+
+Si tu barrido no se parece a esto, revisa el protocolo antes de interpretar nada: las huellas del examen que imprime la primera celda deben ser las de esta lección (desarrollo `81526ee6b5e42535`, prueba `fa0bd7c5a680bcb1`), el modelo base debe dar 0.65 y 0.35 en las 20 primeras preguntas generales y en torno a 0.34 en desarrollo, y el control del empaquetado debe dar un error del orden de $10^{-4}$.
+
+### La misma receta con TRL
+
+La versión con bibliotecas sustituye el bucle por `SFTTrainer` de TRL. Este fragmento corresponde a la API documentada de TRL 1.17 y no se ejecuta en el laboratorio (TRL no está en su entorno). Dos diferencias importan. `assistant_only_loss=True` necesita que la plantilla de chat marque los turnos del asistente con `{% generation %}`; TRL parchea automáticamente algunas familias conocidas, y si no es tu caso, el formato prompt y respuesta (`completion_only_loss`, activo por defecto con ese formato) consigue la misma máscara. Y `packing=True` con la estrategia `bfd` activa el modo sin relleno, que la documentación solo da por soportado con FlashAttention 2 o 3.
+
+```python
+from datasets import Dataset
+from peft import LoraConfig
+from trl import SFTConfig, SFTTrainer
+
+rows = [{'prompt': [{'role': 'user', 'content': c['prompt']}],
+         'completion': [{'role': 'assistant', 'content': c['answer']}]} for c in train]
+config = SFTConfig(
+    output_dir='sft-cwe', num_train_epochs=3, per_device_train_batch_size=16,
+    learning_rate=2e-4, lr_scheduler_type='linear', warmup_steps=0.05, weight_decay=0.0,
+    bf16=True, model_init_kwargs={'dtype': 'bfloat16'}, max_length=512,
+    packing=False,   # sin FlashAttention, mejor sin empaquetar
+    completion_only_loss=True, logging_steps=10, report_to='none', seed=0)
+trainer = SFTTrainer(
+    model='Qwen/Qwen2.5-0.5B-Instruct', args=config, train_dataset=Dataset.from_list(rows),
+    peft_config=LoraConfig(r=64, lora_alpha=128, lora_dropout=0.05, task_type='CAUSAL_LM',
+                           target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj']))
+trainer.train()
+```
+
+Antes de fiarte de la biblioteca, compara: con el mismo orden de ejemplos y la misma semilla, la pérdida de los primeros pasos debe coincidir con la de tu bucle hasta el ruido de bf16. Si no coincide, lo más probable es la máscara (¿entra `<|im_end|>` en la pérdida?) o la normalización con acumulación. El adaptador resultante se evalúa sin fusionar o fusionado según el <Ref to="p08.lora-merge-equivalence">control de equivalencia de la fusión</Ref> de p08-l02.
+
+## Errores típicos
+
+<Warning>
+
+**Usar datos de clientes o internos en un modelo de experimentación.** Un adaptador entrenado con informes de un cliente puede reproducir fragmentos literales de ellos, y se comparte y se olvida en carpetas con mucha más facilidad que los datos originales. Si un día hace falta ajustar con datos confidenciales, es otro proyecto, con autorización expresa, un entorno controlado y una evaluación de memorización.
+
+</Warning>
+
+<Warning>
+
+**Entrenar demasiadas épocas sobre pocos datos.** Con unos miles de ejemplos, cada época adicional aprende sobre todo las respuestas concretas: la pérdida de entrenamiento sigue bajando, la de desarrollo se estanca y la conservación general cae. En los datos de Biderman y colaboradores ningún punto de dieciséis épocas está en la frontera de Pareto. Mira la curva de desarrollo por época y trata el número de épocas como un hiperparámetro más del barrido.
+
+</Warning>
+
+<Warning>
+
+**Cambiar el protocolo a mitad del barrido.** Otra plantilla de chat, otro máximo de tokens generados, otra regla de extracción del identificador u otro subconjunto de preguntas generales hacen incomparables los resultados. El manifiesto con huellas existe para que el código te lo impida.
+
+</Warning>
+
+## Ejercicios
+
+<Quiz id="fuentes" title="Qué fuentes entran" difficulty={2} question="Construyes un conjunto de SFT para clasificar debilidades que piensas publicar junto con el adaptador. ¿Qué combinación de fuentes es aceptable tal cual?" options={["El catálogo CWE con la nota de copyright y licencia de MITRE en la ficha del conjunto, y explicaciones generadas con Qwen2.5-1.5B-Instruct y revisadas una a una.", "Los informes de auditoría de tus clientes, porque las respuestas del modelo no los citarán literalmente.", "Respuestas de Stack Overflow copiadas sin atribución, porque son públicas.", "Explicaciones generadas con un modelo de licencia de investigación y los avisos del conjunto de prueba para que el modelo vea casos difíciles."]} answer={0} optionNotes={["Correcto. La licencia de CWE permite el uso comercial si se reproduce su nota, y el generador Apache-2.0 no restringe el uso de lo generado; la revisión humana cubre la baja tasa de respuestas correctas de la generación asistida.", "Los datos de clientes son confidenciales y un modelo puede memorizar y reproducir fragmentos; además, publicar el adaptador sería distribuir un derivado de esos datos.", "Público no es libre: ese contenido está bajo CC BY-SA, que exige atribución y compartir los derivados con la misma licencia.", "Dos problemas: la licencia de investigación condiciona el uso de lo generado, y entrenar con la prueba destruye la evaluación."]} explanation="Revisa licencia, confidencialidad y separación de la evaluación para cada fuente, y deja constancia en la ficha del conjunto." />
+
+<Quiz id="seis-puntos" title="Mucho dominio, seis puntos menos" difficulty={3} question="En tu barrido, una configuración sube 18 puntos en desarrollo del dominio y baja 6 puntos en ARC-Easy (intervalo emparejado del 95 %: de 4.5 a 7.5 puntos). Tu regla, escrita antes, admite caídas de 2 puntos por tarea. ¿Qué haces?" options={["Queda descartada por la regla. Si su ganancia te parece imprescindible, lo honesto es declarar una regla nueva antes de otro barrido, no cambiar el umbral para esta.", "La elijo: la ganancia en el dominio triplica la pérdida y la media de las dos tareas generales seguramente compensa.", "La elijo si su puntuación en la prueba del dominio también es la mejor.", "La descarto y concluyo que el modelo ha olvidado todo su razonamiento general."]} answer={0} optionNotes={["Correcto. El intervalo excluye caídas menores de 4.5 puntos, así que no es ruido; la regla existe precisamente para no reescribirla al ver un resultado atractivo. Puedes investigar por qué olvida (tasa, épocas, módulos) en un barrido nuevo.", "Comparar puntos de tareas distintas no tiene una tasa de cambio objetiva, y la regla se aplica por tarea precisamente para que una no compense a la otra.", "Consultar la prueba para decidir la convierte en desarrollo y sesga la cifra final.", "Una caída de 6 puntos en una tarea es olvido real y medido, pero no autoriza a generalizar a todo el razonamiento: es una tarea, con su cobertura."]} explanation="Una regla de selección solo protege si se aplica tal cual. Los resultados que no encajan informan el siguiente barrido, no este." />
+
+<Quiz id="empaquetado" title="Empaquetado ingenuo" difficulty={2} question="Un compañero empaqueta los ejemplos en filas de 512 tokens con la máscara causal normal y posiciones de 0 a 511, y obtiene una pérdida de entrenamiento algo menor que sin empaquetar. ¿Qué está pasando?" options={["Cada ejemplo puede atender a los anteriores de su fila y recibe posiciones que no tendrá en inferencia; la pérdida baja en parte porque el contexto ajeno ayuda a predecir, y el modelo se entrena en condiciones distintas de las de uso.", "El empaquetado elimina el relleno y por eso la pérdida es menor; es la ventaja esperada.", "Es imposible: la máscara causal ya impide que un ejemplo vea a otro.", "La pérdida baja porque hay más tokens por paso, y eso solo afecta a la velocidad."]} answer={0} optionNotes={["Correcto. Con máscara por bloques y posiciones reiniciadas, la proposición de la lección garantiza los mismos logits que sin empaquetar; sin ellas, no.", "El relleno no tiene pérdida, así que quitarlo no cambia la pérdida media por token; cambia el cómputo.", "La máscara causal impide ver el futuro, no el pasado: los ejemplos anteriores de la fila están en el pasado.", "Con la normalización por token, el número de tokens por paso no sesga la pérdida media; lo que cambia es el contexto disponible."]} explanation="Empaquetar es una optimización de cómputo: solo es correcta si no cambia la función que se calcula." />
+
+## Resumen
+
+<KeyIdea>
+
+Un SFT de dominio honesto es sobre todo un problema de datos y de medida. Las fuentes se eligen por licencia y confidencialidad, no por disponibilidad; la evaluación se congela primero y el entrenamiento se separa de ella por componentes conexas y se filtra con coincidencia exacta, n-gramas y similitud. La pérdida va solo sobre los tokens del asistente, fin de turno incluido, y el empaquetado necesita máscara por bloques y posiciones reiniciadas para no cambiar la función. El barrido se declara antes, con una regla que usa desarrollo y tareas generales, y la prueba se abre una vez. El olvido se mide por tarea, emparejado y con intervalo, sobre bastantes preguntas para que el umbral signifique algo: con veinte, ninguna regla distingue olvido de ruido.
+
+</KeyIdea>
