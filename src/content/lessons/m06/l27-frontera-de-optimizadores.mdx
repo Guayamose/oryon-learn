@@ -1,0 +1,1158 @@
+---
+lesson: m06-l27
+status: completa
+---
+
+import KroneckerFactor from '@/widgets/m06/l27/KroneckerFactor';
+import PreconditionerZoo from '@/widgets/m06/l27/PreconditionerZoo';
+import TuningBudget from '@/widgets/m06/l27/TuningBudget';
+import ScheduleFree from '@/widgets/m06/l27/ScheduleFree';
+
+## Motivación: cada año, un candidato a sustituir a Adam
+
+Desde 2015, el optimizador por defecto de casi todo el aprendizaje profundo es Adam, y desde 2019 su variante <Ref to="m06.adamw">AdamW</Ref>. En ese tiempo se han publicado cientos de alternativas, y muchas afirman ser «el doble de rápidas». Pocas han sobrevivido. Dos de las que sí lo han hecho aparecen en esta lección: en la primera competición del benchmark AlgoPerf, que mide el tiempo real de entrenamiento hasta un objetivo en varias cargas de trabajo con hardware fijo, ganó **Distributed Shampoo** en la modalidad con ajuste de hiperparámetros y **Schedule-Free AdamW** en la modalidad sin ajuste (Kasimbeg et al., 2025). Y un estudio sistemático de 2025 sobre preentrenamiento de modelos de lenguaje entre 0.1 y 1.2 miles de millones de parámetros encontró que las aceleraciones de 1.4 a 2 veces que se anuncian se reducen a unas 1.1 veces frente a una línea base bien ajustada a la mayor escala, y que los mejores métodos (Muon y SOAP) usan precondicionadores matriciales (Wen et al., 2025, *Fantastic Pretraining Optimizers and Where to Find Them*).
+
+Esas dos frases resumen la lección. La primera mitad es técnica: cómo se construye un precondicionador de segundo orden aproximado que quepa en memoria y cueste poco más que Adam (**K-FAC**, **Shampoo**, **SOAP**, **Sophia**) y cómo se elimina el programa de tasa sin perder rendimiento (**schedule-free**). La segunda mitad es metodológica: qué significa «más rápido», por qué el presupuesto de ajuste puede cambiar el ganador y cómo se lee un paper de optimizadores sin dejarse engañar. Las dos mitades se necesitan. Un precondicionador brillante con una evaluación mala es indistinguible de uno inútil.
+
+Partimos de lo que ya tienes. El <Ref to="m06.natural-gradient">gradiente natural</Ref> precondiciona con la inversa de la matriz de Fisher y es invariante a reparametrizaciones; el problema es que, para una red con $p$ parámetros, esa matriz tiene $p^2$ entradas. La <Ref to="m06.diagonal-preconditioning">diagonal de Adam</Ref> cuesta $\bigO(p)$ pero solo ve los ejes. <Ref to="m06.l-bfgs">L-BFGS</Ref> guarda unas pocas parejas de vectores, pero sufre con el ruido de los minilotes. Y el <Ref to="m06.spectral-steepest-descent">descenso espectral</Ref> de Muon ortogonaliza la actualización de cada matriz sin mirar la curvatura. Lo que falta es un punto intermedio: aprovechar que los parámetros de una red no son un vector cualquiera sino una colección de **matrices**, y que la curvatura de cada matriz tiene estructura.
+
+## K-FAC: la Fisher de una capa como producto de Kronecker
+
+Toma una capa lineal $\vb{s} = \mat{W}\vb{a}$ con $\mat{W} \in \R^{d_{\text{out}} \times d_{\text{in}}}$ (el sesgo se incluye añadiendo un 1 a $\vb{a}$). Para un ejemplo, llama $\vb{a}$ a la entrada de la capa y $\vb{g} = \partial \ell / \partial \vb{s}$ al gradiente de la pérdida respecto a su salida. La regla de la cadena da el gradiente de los pesos como un producto exterior:
+
+$$
+\nabla_{\mat{W}}\,\ell = \vb{g}\,\vb{a}\T, \qquad \operatorname{vec}(\vb{g}\,\vb{a}\T) = \vb{a} \otimes \vb{g},
+$$
+
+donde $\operatorname{vec}$ apila columnas (el <Ref to="m02.vec-operator">operador vec</Ref>) y $\otimes$ es el <Ref to="m02.kronecker-product">producto de Kronecker</Ref>. El índice de una entrada de $\operatorname{vec}(\mat{W})$ es el par $(i, k)$: entrada $i$, salida $k$. El bloque de la <Ref to="m05.fisher-information-matrix">matriz de Fisher</Ref> correspondiente a esta capa es la esperanza del producto exterior de esos gradientes:
+
+$$
+F = \E\big[\operatorname{vec}(\nabla_{\mat{W}}\ell)\operatorname{vec}(\nabla_{\mat{W}}\ell)\T\big] = \E\big[(\vb{a}\vb{a}\T) \otimes (\vb{g}\vb{g}\T)\big], \qquad F_{(i,k),(j,l)} = \E[a_i a_j\, g_k g_l].
+$$
+
+Una precisión que importa: en la Fisher **verdadera**, la etiqueta con la que se calcula $\vb{g}$ se muestrea del propio modelo, $\hat y \sim p_\theta(y \given \vb{x})$, no se toma de los datos. Con las etiquetas reales se obtiene la Fisher **empírica**, que en general no es una buena aproximación de la curvatura y puede apuntar en direcciones malas (Kunstner, Hennig y Balles, 2019). Para las pérdidas que son log-verosimilitudes de una familia exponencial con la salida de la red como parámetro natural (entropía cruzada con softmax, error cuadrático con ruido gaussiano), la Fisher verdadera coincide con la matriz de <Ref to="m06.gauss-newton">Gauss-Newton generalizada</Ref> $\E[\mat{J}\T \mat{H}_z \mat{J}]$, porque $\E_{\hat y}[\nabla_z \ell\, \nabla_z \ell\T] = \nabla_z^2 \ell$. Precondicionar con la Fisher es, por tanto, hacer Gauss-Newton.
+
+El paso clave de Martens y Grosse (2015) es una sola aproximación: la esperanza de un producto de Kronecker se sustituye por el producto de Kronecker de las esperanzas.
+
+<Definition title="K-FAC">
+Para una capa lineal con entradas $\vb{a}$ y gradientes de salida $\vb{g}$, la aproximación <Concept id="m06.kfac">K-FAC</Concept> (Kronecker-factored approximate curvature) del bloque de Fisher es
+
+$$
+F \approx \mat{A} \otimes \mat{G}, \qquad \mat{A} = \E[\vb{a}\vb{a}\T] \in \R^{d_{\text{in}} \times d_{\text{in}}}, \qquad \mat{G} = \E[\vb{g}\vb{g}\T] \in \R^{d_{\text{out}} \times d_{\text{out}}},
+$$
+
+y el paso precondicionado de la capa es $\Delta\mat{W} = -\eta\,\mat{G}^{-1}\,\nabla_{\mat{W}}\Loss\,\mat{A}^{-1}$. La Fisher completa se aproxima además por bloques diagonales, uno por capa.
+</Definition>
+
+La aproximación es exacta cuando $\vb{a}$ y $\vb{g}$ son independientes, porque entonces $\E[a_i a_j g_k g_l] = \E[a_i a_j]\,\E[g_k g_l]$. No lo son en una red real (la entrada determina qué salidas reciben gradiente), y el interactivo siguiente te deja medir cuánto importa. El modelo es una capa con 3 entradas y 2 salidas: las entradas son gaussianas con correlación $c$, y el gradiente de salida es $\vb{g} = \sum_k z_k w_k(\vb{a})\,\vb{v}_k$ con $z_k$ independientes y $w_k(\vb{a})^2 = (1 - \rho) + \rho\, a_k^2 / \E[a_k^2]$: con $\rho = 0$ el gradiente no depende de la entrada; con $\rho = 1$, la entrada $k$ decide cuánto gradiente recibe la dirección de salida $\vb{v}_k$. Todos los momentos se calculan exactamente (son momentos gaussianos de cuarto orden), sin muestrear.
+
+<Figure title="La factorización de Kronecker" interactive caption="La Fisher del bloque (6 × 6), su aproximación de K-FAC y la diferencia, en la misma escala de color; abajo, los factores $\mat{A}$ y $\mat{G}$. Cada bloque $2\times 2$ de $\mat{A}\otimes\mat{G}$ es $A_{ij}\,\mat{G}$: una copia escalada del factor de salida. Con $\rho = 0$ la diferencia es nula aunque las entradas estén muy correlacionadas. Sube $\rho$: el error de Frobenius crece hasta más del 60 %, pero la condición de $(\mat{A}\otimes\mat{G})^{-1}F$ solo llega a 3, mientras que la de la diagonal se dispara al crecer $\abs{c}$. La tabla escala el coste a una capa real.">
+  <KroneckerFactor client:visible />
+</Figure>
+
+Dos lecturas de la figura. La primera es que el error relativo de Frobenius es una mala medida de la calidad de un precondicionador: lo que importa es la condición de la matriz precondicionada, $\kappa\big((\mat{A}\otimes\mat{G})^{-1}F\big)$, que gobierna la velocidad de un método de primer orden sobre la cuadrática local. En este modelo esa condición vale exactamente $1 + 2\rho$ para cualquier correlación $c$. Se ve así: escribe $\mat{\Sigma} = \E[\vb{a}\vb{a}\T]$, $\vb{u}_k = \mat{\Sigma}^{1/2}\vb{e}_k / \sqrt{\Sigma_{kk}}$ (unitario) y $\vb{w}_k = \mat{G}^{-1/2}\vb{v}_k$. Como $\mat{G} = \vb{v}_1\vb{v}_1\T + \vb{v}_2\vb{v}_2\T$, los $\vb{w}_k$ son ortonormales, y la matriz precondicionada es $\sum_k (\mat{I} + 2\rho\,\vb{u}_k\vb{u}_k\T) \otimes \vb{w}_k\vb{w}_k\T$, diagonal por bloques en la base de los $\vb{w}_k$ con autovalores $1$ y $1 + 2\rho$. La segunda lectura es que K-FAC captura exactamente lo que la diagonal no ve: las correlaciones entre entradas, que en una red son enormes (las activaciones de una capa están lejos de ser blancas). Por eso la diagonal empeora al crecer $\abs{c}$ y K-FAC no.
+
+### La inversa sale gratis
+
+<Theorem title="Inversa y producto de Kronecker">
+Sean $\mat{A} \in \R^{n\times n}$ y $\mat{B} \in \R^{m\times m}$ invertibles. Entonces $\mat{A}\otimes\mat{B}$ es invertible y $(\mat{A}\otimes\mat{B})^{-1} = \mat{A}^{-1}\otimes\mat{B}^{-1}$. Además, para $\mat{V} \in \R^{m\times n}$, $(\mat{A}\otimes\mat{B})\operatorname{vec}(\mat{V}) = \operatorname{vec}(\mat{B}\mat{V}\mat{A}\T)$.
+</Theorem>
+
+<Proof>
+La propiedad del producto mixto, $(\mat{A}\otimes\mat{B})(\mat{C}\otimes\mat{D}) = (\mat{A}\mat{C})\otimes(\mat{B}\mat{D})$, se comprueba bloque a bloque: el bloque $(i, j)$ del producto es $\sum_k (a_{ik}\mat{B})(c_{kj}\mat{D}) = (\mat{A}\mat{C})_{ij}\,\mat{B}\mat{D}$. Con ella, $(\mat{A}\otimes\mat{B})(\mat{A}^{-1}\otimes\mat{B}^{-1}) = \mat{I}_n\otimes\mat{I}_m = \mat{I}_{nm}$. Para la segunda identidad, la columna $j$ de $\mat{B}\mat{V}\mat{A}\T$ es $\sum_k a_{jk}\,\mat{B}\vb{v}_k$, que es exactamente el bloque $j$ de $(\mat{A}\otimes\mat{B})\operatorname{vec}(\mat{V})$.
+</Proof>
+
+Con $\mat{A}$ y $\mat{G}$ simétricas, $(\mat{A}\otimes\mat{G})^{-1}\operatorname{vec}(\nabla\mat{W}) = \operatorname{vec}(\mat{G}^{-1}\nabla\mat{W}\,\mat{A}^{-1})$: el paso de K-FAC nunca forma la matriz grande. Para una capa $1024\times 1024$, el bloque de Fisher tiene $2^{40} \approx 1.1\times 10^{12}$ entradas (4 TiB en float32) e invertirlo costaría del orden de $(2^{20})^3 \approx 10^{18}$ operaciones; los dos factores tienen $2\cdot 2^{20}$ entradas (8 MiB) y su inversión cuesta del orden de $2\cdot 2^{30} \approx 2\times 10^{9}$. Lo calcula la celda siguiente.
+
+```python run title="Kronecker: identidades y contabilidad"
+import time
+import numpy as np
+
+rng = np.random.default_rng(0)
+vec = lambda M: M.reshape(-1, order="F")           # apila columnas (convención matemática)
+
+d_in, d_out = 20, 20
+X = rng.normal(size=(d_in, 4 * d_in)); A = X @ X.T / X.shape[1] + 0.1 * np.eye(d_in)
+Y = rng.normal(size=(d_out, 4 * d_out)); G = Y @ Y.T / Y.shape[1] + 0.1 * np.eye(d_out)
+V = rng.normal(size=(d_out, d_in))                 # un "gradiente" con la forma de W
+
+# 1) (A ⊗ G) vec(V) = vec(G V A)   (A y G simétricas)
+print("vec(GVA) = (A⊗G) vec(V):", np.allclose(np.kron(A, G) @ vec(V), vec(G @ V @ A)))
+
+# 2) (A ⊗ G)^{-1} = A^{-1} ⊗ G^{-1}, y aplicarla no exige formarla
+t0 = time.perf_counter()
+K = np.kron(A, G)                                  # 400 × 400
+paso_completo = np.linalg.solve(K, vec(V))
+t_full = time.perf_counter() - t0
+t0 = time.perf_counter()
+paso_factores = vec(np.linalg.solve(G, np.linalg.solve(A.T, V.T).T))   # G^{-1} V A^{-1}
+t_fac = time.perf_counter() - t0
+print("mismo paso:", np.allclose(paso_completo, paso_factores))
+print(f"resolver con el bloque {K.shape[0]}×{K.shape[1]}: {1e3 * t_full:.1f} ms;  con los factores: {1e3 * t_fac:.2f} ms")
+
+# 3) contabilidad para una capa de 1024 × 1024
+d = 1024
+print(f"\ncapa {d}×{d}: entradas del bloque {d**4:.3e}, de los factores {2 * d**2:.3e}, cociente {d**4 // (2 * d**2)}")
+print(f"memoria del bloque en fp32: {4 * d**4 / 2**40:.0f} TiB;  factores: {4 * 2 * d**2 / 2**20:.0f} MiB")
+print(f"invertir: ~{(d * d)**3:.2e} frente a ~{2 * d**3:.2e} operaciones (cociente {(d * d)**3 / (2 * d**3):.2e})")
+```
+
+### Amortiguamiento y lo que hace K-FAC de verdad
+
+Los factores son semidefinidos y a menudo casi singulares: $\mat{G}$ de la capa de salida con softmax tiene siempre el autovalor 0 (las filas de $\operatorname{diag}(\vb{p}) - \vb{p}\vb{p}\T$ suman cero), y $\mat{A}$ hereda las correlaciones de las activaciones. Hay que amortiguar, como en <Ref to="m06.levenberg-marquardt">Levenberg-Marquardt</Ref>. Lo natural sería $(\mat{A}\otimes\mat{G} + \lambda\mat{I})^{-1}$, pero eso destruye la estructura de Kronecker. Martens y Grosse proponen el **amortiguamiento de Tikhonov factorizado**,
+
+$$
+(\mat{A} + \pi\sqrt{\lambda}\,\mat{I}) \otimes (\mat{G} + \tfrac{\sqrt{\lambda}}{\pi}\,\mat{I}) = \mat{A}\otimes\mat{G} + \lambda\mat{I} + \sqrt{\lambda}\,\big(\pi\,\mat{I}\otimes\mat{G} + \tfrac{1}{\pi}\mat{A}\otimes\mat{I}\big),
+$$
+
+que añade $\lambda\mat{I}$ más un término cruzado. El factor $\pi = \sqrt{(\tr\mat{A}/d_{\text{in}})/(\tr\mat{G}/d_{\text{out}})}$ equilibra las dos escalas para que ese término cruzado sea lo más pequeño posible. En la práctica, K-FAC también estima $\mat{A}$ y $\mat{G}$ con medias móviles sobre minilotes, recalcula las inversas solo cada $k$ pasos (son la parte cara) y adapta $\lambda$ con la regla de Levenberg-Marquardt. Una variante posterior, EKFAC (George et al., 2018), reescala en la base propia de $\mat{A}\otimes\mat{G}$ con segundos momentos diagonales: volverá a aparecer con otro nombre al hablar de SOAP.
+
+Ahora K-FAC desde cero sobre un perceptrón de dos capas con NumPy. La primera celda calcula los bloques exactos de Fisher de cada capa (con la esperanza sobre $\hat y \sim p$ hecha analíticamente) y mide la calidad de la aproximación igual que la figura.
+
+```python run title="Bloques exactos de Fisher frente a K-FAC"
+import numpy as np
+
+rng = np.random.default_rng(1)
+# datos: tres clases en espiral, entradas con escalas distintas
+n, K = 600, 3
+t = rng.uniform(0.2, 1, n); y = rng.integers(0, K, n)
+ang = 4 * t + 2 * np.pi * y / K + 0.25 * rng.normal(size=n)
+X = np.c_[3 * t * np.cos(ang), 0.5 * t * np.sin(ang)]          # la segunda coordenada, 6 veces más pequeña
+
+def init(h=16, seed=0):
+    r = np.random.default_rng(seed)
+    return [r.normal(size=(h, 3)) / np.sqrt(3), r.normal(size=(K, h + 1)) / np.sqrt(h + 1)]   # [W | b]
+
+def forward(P, X):
+    a1 = np.c_[X, np.ones(len(X))]                  # entrada homogénea: el sesgo es la última columna de W
+    h = np.tanh(a1 @ P[0].T)
+    a2 = np.c_[h, np.ones(len(X))]
+    s = a2 @ P[1].T
+    p = np.exp(s - s.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
+    return a1, h, a2, p
+
+def loss_grad(P, X, y):
+    a1, h, a2, p = forward(P, X)
+    m = len(X)
+    loss = -np.log(p[np.arange(m), y]).mean()
+    g2 = p.copy(); g2[np.arange(m), y] -= 1                       # ∂ℓ/∂s por ejemplo
+    g1 = (g2 @ P[1][:, :-1]) * (1 - h**2)
+    return loss, [g1.T @ a1 / m, g2.T @ a2 / m]                   # ∇W = E[g aᵀ]
+
+def fisher_blocks(P, X):
+    """Bloque exacto de Fisher de cada capa (esperanza exacta sobre y ~ p) y sus factores A, G."""
+    a1, h, a2, p = forward(P, X)
+    m = len(X)
+    S2 = np.einsum("ni,nj->nij", -p, p); S2[:, range(K), range(K)] += p   # Cov(g2 | x) = diag(p) − ppᵀ
+    D = 1 - h**2
+    W2 = P[1][:, :-1]
+    S1 = np.einsum("ki,nkl,lj->nij", W2, S2, W2, optimize=True) * D[:, :, None] * D[:, None, :]   # Cov(g1 | x)
+    out = []
+    for a, S in [(a1, S1), (a2, S2)]:
+        F = np.einsum("ni,nj,nkl->ikjl", a, a, S, optimize=True).reshape(a.shape[1] * S.shape[1], -1) / m   # índice (i, k) = i·dout + k
+        A = a.T @ a / m
+        G = S.mean(0)
+        out.append((F, A, G))
+    return out
+
+P = init()
+for _ in range(150):                                                 # un poco de entrenamiento: estadísticas no triviales
+    _, gr = loss_grad(P, X, y)
+    P = [W - 0.5 * g for W, g in zip(P, gr)]
+lam = 1e-3
+for capa, (F, A, G) in enumerate(fisher_blocks(P, X), start=1):
+    Kf = np.kron(A, G)
+    err = np.linalg.norm(F - Kf) / np.linalg.norm(F)
+    I = np.eye(len(F))
+    # condición de F + λI precondicionada con la diagonal o con K-FAC (amortiguado igual)
+    def kappa(Pm):
+        w = np.linalg.eigvals(np.linalg.solve(Pm, F + lam * I)).real
+        return w.max() / w.min()
+    print(f"capa {capa}: bloque {F.shape[0]}×{F.shape[1]}, error relativo de A⊗G = {err:.3f}, "
+          f"κ(F+λI) = {kappa(I):.3g}, con la diagonal {kappa(np.diag(np.diag(F)) + lam * I):.3g}, con K-FAC {kappa(Kf + lam * I):.3g}")
+```
+
+En la capa de salida, K-FAC lleva la condición de $814$ a $25.6$; la diagonal la empeora, hasta $1690$, porque las activaciones ocultas están muy correlacionadas. En la primera capa la mejora es menor ($1740 \to 484$), pero sigue siendo mucho mejor que la diagonal. Y el error de Frobenius es parecido en las dos (un 56 % y un 50 %): otra vez, mala medida. Ahora el entrenamiento, con lotes completos para aislar el efecto del precondicionador:
+
+```python run title="K-FAC desde cero frente a GD y Adam"
+import time
+import numpy as np
+
+def kfac_dir(P, gr, X, lam):
+    """Dirección de K-FAC con amortiguamiento de Tikhonov factorizado: (A + π√λ I)⁻¹ y (G + √λ/π I)⁻¹."""
+    out = []
+    for (A, G), g in zip(factores(P, X), gr):
+        pi_ = np.sqrt((np.trace(A) / len(A)) / max(np.trace(G) / len(G), 1e-12))
+        Ad = A + pi_ * np.sqrt(lam) * np.eye(len(A))
+        Gd = G + np.sqrt(lam) / pi_ * np.eye(len(G))
+        out.append(np.linalg.solve(Gd, np.linalg.solve(Ad, g.T).T))        # G⁻¹ ∇W A⁻¹
+    return out
+
+def factores(P, X):
+    """Solo los factores A y G (sin formar el bloque completo), como haría K-FAC de verdad."""
+    a1, h, a2, p = forward(P, X)
+    m = len(X)
+    G2 = (np.diag(p.sum(0)) - p.T @ p) / m
+    D = 1 - h**2
+    W2 = P[1][:, :-1]
+    # E[D Wᵀ(diag p − ppᵀ)W D] con productos de matrices: Σ_k R_kᵀ diag(p_k) R_k − ZᵀZ
+    G1 = sum((D * W2[k]).T @ (p[:, [k]] * D * W2[k]) for k in range(K))
+    Z = D * (p @ W2)
+    G1 = (G1 - Z.T @ Z) / m
+    return [(a1.T @ a1 / m, G1), (a2.T @ a2 / m, G2)]
+
+def entrena(metodo, eta, pasos=200, lam=1e-3):
+    P = init()
+    m1 = [np.zeros_like(W) for W in P]; v1 = [np.zeros_like(W) for W in P]
+    hist = []
+    t0 = time.perf_counter()
+    for t in range(1, pasos + 1):
+        L, gr = loss_grad(P, X, y)
+        hist.append(L)
+        if metodo == "GD":
+            d = gr
+        elif metodo == "Adam":
+            m1 = [0.9 * a + 0.1 * g for a, g in zip(m1, gr)]
+            v1 = [0.999 * a + 0.001 * g * g for a, g in zip(v1, gr)]
+            d = [(a / (1 - 0.9**t)) / (np.sqrt(b / (1 - 0.999**t)) + 1e-8) for a, b in zip(m1, v1)]
+        else:
+            d = kfac_dir(P, gr, X, lam)
+        P = [W - eta * di for W, di in zip(P, d)]
+        if not np.isfinite(L) or L > 20:
+            return np.full(pasos, np.inf), np.nan
+    return np.array(hist), (time.perf_counter() - t0) / pasos
+
+def pasos_hasta(hist, objetivo=0.02):
+    k = np.flatnonzero(hist <= objetivo)
+    return int(k[0]) + 1 if len(k) else None
+
+rejillas = [("GD", "GD", [1, 3, 10]),
+            ("Adam, rejilla corta", "Adam", [0.003, 0.01, 0.03]),
+            ("Adam, rejilla amplia", "Adam", [0.1, 0.3, 1, 3]),
+            ("K-FAC", "K-FAC", [0.1, 0.3, 1])]
+for nombre, metodo, etas in rejillas:
+    corridas = {e: entrena(metodo, e) for e in etas}
+    mejor = min(etas, key=lambda e: corridas[e][0][-1])            # mejor pérdida final de la rejilla
+    hist, tps = corridas[mejor]
+    borde = " (¡en el borde de la rejilla!)" if mejor in (etas[0], etas[-1]) else ""
+    print(f"{nombre:21s} η = {mejor:<5} pérdida en 25/50/100/200: "
+          + " ".join(f"{hist[k - 1]:.3f}" for k in (25, 50, 100, 200))
+          + f"  pasos hasta 0.02: {pasos_hasta(hist)}  ({1e3 * tps:.2f} ms/paso){borde}")
+```
+
+Mira la segunda y la tercera fila antes que la cuarta. Con una rejilla corta de tasas «habituales» para Adam (de $3\cdot 10^{-3}$ a $3\cdot 10^{-2}$, ya por encima de su valor por defecto, $10^{-3}$), Adam parece mucho peor que K-FAC; con una rejilla que encierra el óptimo, Adam llega antes que K-FAC al objetivo (39 frente a 59 pasos) y cada paso cuesta menos de la mitad. El aviso de la celda (la mejor tasa está en el borde de la rejilla) es la señal de alarma que hay que buscar en cualquier comparación. Volveremos a ello en la sección de evaluación.
+
+## Shampoo: un precondicionador por lado
+
+K-FAC está atado a las capas lineales y a la estructura de la Fisher. Shampoo (Gupta, Koren y Singer, 2018) llega a una forma parecida desde otro sitio: la optimización online. <Ref to="m06.adagrad">AdaGrad</Ref> de matriz completa precondiciona con $\big(\sum_s \vb{g}_s\vb{g}_s\T\big)^{-1/2}$, con regret óptimo pero $p^2$ entradas. Para un parámetro matricial $\mat{W} \in \R^{m\times n}$ con gradientes $\mat{G}_s$, Shampoo acumula un factor por lado.
+
+<Definition title="Shampoo">
+Shampoo mantiene $\mat{L}_t = \eps\mat{I}_m + \sum_{s\le t}\mat{G}_s\mat{G}_s\T$ y $\mat{R}_t = \eps\mat{I}_n + \sum_{s\le t}\mat{G}_s\T\mat{G}_s$, y actualiza
+
+$$
+\mat{W}_{t+1} = \mat{W}_t - \eta\,\mat{L}_t^{-1/4}\,\mat{G}_t\,\mat{R}_t^{-1/4}.
+$$
+
+En forma vectorizada es el precondicionador $(\mat{R}_t \otimes \mat{L}_t)^{-1/4}$. Esta familia de precondicionadores matriciales por lado, junto con su variante SOAP de la sección siguiente, es lo que llamamos <Concept id="m06.shampoo">Shampoo y SOAP</Concept>.
+</Definition>
+
+La correspondencia con K-FAC es directa: $\mat{G}\mat{G}\T$ suma sobre las entradas y se parece a $\mat{G}_{\text{K-FAC}}$ (lado de salida, $m\times m$); $\mat{G}\T\mat{G}$ se parece a $\mat{A}$ (lado de entrada, $n\times n$). Las diferencias: Shampoo usa los gradientes acumulados del lote, no las entradas y los gradientes de salida por ejemplo, lo que le permite aplicarse a cualquier tensor (de ahí el nombre: un tensor de orden $k$ recibe $k$ factores), y usa la raíz $-1/4$ por lado, de modo que el producto de los dos lados es una raíz $-1/2$, la de AdaGrad.
+
+¿Por qué $-1/4$? La clave del análisis es una desigualdad matricial: si cada $\mat{G}_s$ tiene rango como mucho $r$,
+
+$$
+\sum_s \operatorname{vec}(\mat{G}_s)\operatorname{vec}(\mat{G}_s)\T \;\preceq\; r\,\big(\mat{R}_t^{1/2} \otimes \mat{L}_t^{1/2}\big),
+$$
+
+y, como la raíz cuadrada es monótona para el orden de Loewner, $(\mat{R}_t\otimes\mat{L}_t)^{1/4}$ domina, salvo el factor $\sqrt{r}$, al precondicionador de AdaGrad de matriz completa. Con eso la cota de regret de AdaGrad se traslada a Shampoo (Gupta et al., 2018). El caso de un solo gradiente de rango 1 lo ves en una línea: con $\mat{G} = \vb{u}\vb{v}\T$, $\mat{G}\mat{G}\T = \norm{\vb{v}}^2\vb{u}\vb{u}\T$, $\mat{G}\T\mat{G} = \norm{\vb{u}}^2\vb{v}\vb{v}\T$, así que $(\mat{G}\T\mat{G})^{1/2}\otimes(\mat{G}\mat{G}\T)^{1/2} = \norm{\vb{u}}\norm{\vb{v}}\,\frac{\vb{v}\vb{v}\T}{\norm{\vb{v}}}\otimes\frac{\vb{u}\vb{u}\T}{\norm{\vb{u}}} = (\vb{v}\otimes\vb{u})(\vb{v}\otimes\vb{u})\T$: igualdad exacta.
+
+### Shampoo sin memoria es Muon
+
+<Theorem title="Shampoo de un solo paso">
+Sea $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$ la SVD reducida de un gradiente. Si Shampoo no acumula ($\mat{L} = \mat{G}\mat{G}\T$, $\mat{R} = \mat{G}\T\mat{G}$, con las raíces inversas tomadas sobre el rango), su actualización es $\mat{L}^{-1/4}\mat{G}\mat{R}^{-1/4} = \mat{U}\mat{V}\T$.
+</Theorem>
+
+<Proof>
+$\mat{L} = \mat{U}\mat{\Sigma}^2\mat{U}\T$ y $\mat{R} = \mat{V}\mat{\Sigma}^2\mat{V}\T$, así que $\mat{L}^{-1/4} = \mat{U}\mat{\Sigma}^{-1/2}\mat{U}\T$ y $\mat{R}^{-1/4} = \mat{V}\mat{\Sigma}^{-1/2}\mat{V}\T$ (más términos sobre los complementos ortogonales, que $\mat{G}$ anula). Multiplicando, $\mat{U}\mat{\Sigma}^{-1/2}\mat{\Sigma}\mat{\Sigma}^{-1/2}\mat{V}\T = \mat{U}\mat{V}\T$.
+</Proof>
+
+Es exactamente la ortogonalización de Muon, el descenso más pronunciado en la norma espectral de la lección anterior (Bernstein y Newhouse, 2024, lo señalaron explícitamente). Shampoo y Muon son los dos extremos de la misma familia: Muon olvida toda la historia y solo iguala los valores singulares del gradiente actual; Shampoo acumula estadísticas y, con ellas, estima la curvatura de cada lado.
+
+### El precio: raíces matriciales inversas
+
+Cada $k$ pasos hay que calcular $\mat{L}^{-1/4}$ y $\mat{R}^{-1/4}$. Con la descomposición espectral $\mat{L} = \mat{Q}\mat{\Lambda}\mat{Q}\T$, la raíz es $\mat{Q}\mat{\Lambda}^{-1/4}\mat{Q}\T$, con un coste de unas $9m^3$ operaciones para la descomposición simétrica con vectores (Golub y Van Loan) y mala paralelización en GPU. Tres consecuencias prácticas:
+
+- **Precisión.** Los autovalores de $\mat{L}$ abarcan muchos órdenes de magnitud, y $\lambda^{-1/4}$ amplifica los pequeños. En bfloat16, con 8 bits de mantisa (un error relativo de $2^{-8} \approx 0.4\,\%$), un autovalor $10^{-4}$ veces menor que el mayor está por debajo del error de redondeo del mayor y su raíz inversa es basura. Las raíces se calculan en float32 o float64 y con amortiguamiento relativo, $\mat{L} + \eps\,\lambda_{\max}\mat{I}$.
+- **Escala.** Anil et al. (2020) hicieron Shampoo práctico a gran escala: raíces calculadas de forma asíncrona en CPU (con una iteración de Newton acoplada), recalculadas cada pocos cientos de pasos, matrices grandes partidas en bloques, y el tamaño de la actualización tomado de AdaGrad o Adam (*grafting*) para no tener que ajustar una tasa nueva. La implementación de PyTorch Distributed Shampoo (Shi et al., 2023) es la que ganó AlgoPerf.
+- **Frecuencia.** Entre recálculos, el precondicionador está desfasado. Es la principal fuente de inestabilidad de Shampoo y el problema que ataca SOAP.
+
+Para una capa $d\times d$ con $B$ tokens por lote, el avance y el retroceso cuestan unas $6d^2B$ operaciones; Shampoo añade unas $8d^3$ por paso (estadísticas y aplicación) más $20d^3/k$ (raíces). La sobrecarga relativa es $\bigO(d/B)$: despreciable en el preentrenamiento de un LLM ($B$ de cientos de miles de tokens) y prohibitiva con lotes pequeños. El interactivo del zoológico, más abajo, lo hace cuantitativo.
+
+## SOAP: Adam en la base propia de Shampoo
+
+Vyas et al. (2024) observaron una equivalencia que reordena todo el paisaje. Toma Shampoo con exponente $-1/2$ por lado (en lugar de $-1/4$) y escribe $\mat{L} = \mat{Q}_L\mat{\Lambda}_L\mat{Q}_L\T$, $\mat{R} = \mat{Q}_R\mat{\Lambda}_R\mat{Q}_R\T$. Con el gradiente girado $\mat{G}' = \mat{Q}_L\T\mat{G}\mat{Q}_R$,
+
+$$
+\mat{L}^{-1/2}\mat{G}\mat{R}^{-1/2} = \mat{Q}_L\Big(\frac{G'_{ij}}{\sqrt{\lambda_{L,i}\,\lambda_{R,j}}}\Big)_{ij}\mat{Q}_R\T.
+$$
+
+En la base girada, cada entrada se divide por la raíz de un producto «fila por columna». Y $\lambda_{L,i} = (\mat{Q}_L\T\mat{L}\mat{Q}_L)_{ii} = \sum_j \E[G'^2_{ij}]$, $\lambda_{R,j} = \sum_i \E[G'^2_{ij}]$: son las sumas por filas y por columnas del segundo momento girado. Estimar $\E[G'^2_{ij}] \approx \lambda_{L,i}\lambda_{R,j}/\sum_i\lambda_{L,i}$ es exactamente la factorización de rango 1 de **Adafactor**. Shampoo (con $-1/2$) es Adafactor en la base propia de Shampoo, salvo un escalar.
+
+SOAP (*ShampoO with Adam in the Preconditioner's eigenbasis*) da el paso obvio: en esa base, en lugar del segundo momento factorizado de Adafactor, usa el de Adam, entrada a entrada.
+
+<Definition title="SOAP">
+Con $\mat{L}$ y $\mat{R}$ como en Shampoo (medias móviles) y bases propias $\mat{Q}_L, \mat{Q}_R$ actualizadas cada $k$ pasos (una iteración de potencia seguida de QR), SOAP gira el gradiente, $\mat{G}'_t = \mat{Q}_L\T\mat{G}_t\mat{Q}_R$, mantiene el segundo momento de Adam en la base girada, $\mat{V}_t = \beta_2\mat{V}_{t-1} + (1-\beta_2)\,\mat{G}'_t\odot\mat{G}'_t$, y actualiza con el momento $\mat{M}_t$ (en la base original) girado:
+
+$$
+\mat{W}_{t+1} = \mat{W}_t - \eta\,\mat{Q}_L\Big(\frac{\mat{Q}_L\T\mat{M}_t\mat{Q}_R}{\sqrt{\mat{V}_t} + \eps}\Big)\mat{Q}_R\T.
+$$
+</Definition>
+
+Las ventajas son prácticas. El segundo momento se actualiza en cada paso aunque la base se recalcule cada $k$, así que el precondicionador nunca está del todo desfasado; SOAP es mucho menos sensible a $k$ que Shampoo, y solo añade ese hiperparámetro a los de Adam. Sus autores informan, en preentrenamiento de modelos de lenguaje de 360 y 660 millones de parámetros y en el régimen de lote grande, de más de un 40 % menos de iteraciones y más de un 35 % menos de tiempo que AdamW, y de alrededor de un 20 % frente a Shampoo. La idea ya estaba en EKFAC: precondicionar con momentos diagonales en la base propia de los factores de Kronecker.
+
+El mapa completo cabe en una tabla:
+
+| Método | Base en la que precondiciona | Escala que aplica | Estado extra (capa $m\times n$) |
+|---|---|---|---|
+| Adam | ejes canónicos | $1/\sqrt{\E[g^2]}$ por entrada | $2mn$ |
+| Muon | vectores singulares del momento actual | iguala todos los valores singulares | $mn$ |
+| Shampoo | bases propias de $\mat{L}$, $\mat{R}$ | $\lambda_L^{-1/4}\lambda_R^{-1/4}$ (rango 1) | $2(m^2 + n^2) + mn$ |
+| SOAP | bases propias de $\mat{L}$, $\mat{R}$ | $1/\sqrt{\E[g'^2]}$ por entrada (Adam) | $2(m^2 + n^2) + 2mn$ |
+| K-FAC | bases propias de $\mat{A}$, $\mat{G}$ | inversa de la Fisher factorizada | $2(m^2 + n^2)$ |
+
+En la última columna, los métodos matriciales guardan los factores y lo que se aplica entre dos recálculos (las raíces inversas, las bases propias o las inversas); el injerto de Adam, si se usa, añade otros $2mn$.
+
+<Figure title="Zoológico de precondicionadores" interactive caption="Cuadrática en $\mat{W}\in\R^{6\times 8}$ con hessiana $(1-\delta)\,\mat{A}\otimes\mat{G} + \delta\,\mat{A}_2\otimes\mat{G}_2$. Cada método usa su mejor $\eta$ de una rejilla logarítmica para el criterio «pasos hasta dividir la pérdida por 1000» (tiempo hasta objetivo). Sube la condición de los dos lados: SGD deja de llegar y Shampoo y SOAP ganan por mucho. Alinea las bases con los ejes: Adam alcanza a SOAP, porque SOAP es Adam en la base correcta. Muon iguala los valores singulares del momento, pero no ve la curvatura. Cambia a «Coste» y baja $B$: con lotes pequeños, a igual cómputo los métodos baratos van por delante, y con condición moderada también llegan antes al objetivo.">
+  <PreconditionerZoo client:visible />
+</Figure>
+
+Tres conclusiones que conviene comprobar en la figura. Primera: con curvatura de Kronecker mal condicionada y girada (el caso por defecto, $\kappa_A = \kappa_G = 100$), SGD con momentum, Adam y Muon no llegan al objetivo en 400 pasos, mientras que Shampoo y SOAP lo alcanzan en menos de 100. Lo de Muon es instructivo: igualar los valores singulares del momento no es invertir la curvatura. Segunda: con las bases alineadas con los ejes, la diagonal de Adam ya es el precondicionador correcto y la ventaja de SOAP desaparece; la ventaja de los métodos matriciales es exactamente la de **girar** a la base buena. Tercera: el coste por paso depende de $d/B$. Con $d = 4096$ y $B = 16\,384$ tokens, un paso de Shampoo cuesta un 42 % más que uno de AdamW; con $B$ de medio millón, un 1.3 %. Ninguna afirmación de «X veces más rápido en iteraciones» significa nada sin ese factor.
+
+La misma comparación desde cero, en una regresión multisalida cuya pérdida ponderada tiene hessiana exactamente $\mat{\Sigma}_x\otimes\mat{\Sigma}_y$ y con gradientes estocásticos de lotes de 32:
+
+```python run title="Shampoo, SOAP y Muon desde cero"
+import time
+import numpy as np
+
+def raiz_inversa(S, p, rel=1e-6):
+    """S^(-1/p) de una simétrica semidefinida, con amortiguamiento relativo al mayor autovalor."""
+    w, Q = np.linalg.eigh(S)
+    w = np.maximum(w, 0) + rel * max(w.max(), 1e-30)
+    return (Q * w ** (-1 / p)) @ Q.T
+
+# 0) Shampoo sin acumulación (una sola G) es la ortogonalización de Muon
+r = np.random.default_rng(0)
+Gm = r.normal(size=(6, 9))
+U, s, Vt = np.linalg.svd(Gm, full_matrices=False)
+sh = raiz_inversa(Gm @ Gm.T, 4, 1e-12) @ Gm @ raiz_inversa(Gm.T @ Gm, 4, 1e-12)
+print("L^(-1/4) G R^(-1/4) = U Vᵀ:", np.allclose(sh, U @ Vt, atol=1e-5))
+
+# 1) regresión multisalida con pérdida ponderada: hessiana exactamente Σ_x ⊗ Σ_y
+m, d, n = 6, 10, 4000
+KX, KY = 100, 30                                       # condición de cada lado: prueba 3, 3
+def espd(k, kappa, seed):
+    Q, _ = np.linalg.qr(np.random.default_rng(seed).normal(size=(k, k)))
+    return Q @ np.diag(np.logspace(0, -np.log10(kappa), k)) @ Q.T
+Sx, Sy = espd(d, KX, 1), espd(m, KY, 2)
+Xd = np.random.default_rng(3).multivariate_normal(np.zeros(d), Sx, size=n)
+Wv = np.random.default_rng(4).normal(size=(m, d))
+Yd = Xd @ Wv.T + 0.05 * np.random.default_rng(5).normal(size=(n, m))
+W_opt = np.linalg.lstsq(Xd, Yd, rcond=None)[0].T
+Sx_hat = Xd.T @ Xd / n
+def exceso(W):                                            # pérdida − mínima = ½ tr(Δ Σ̂x Δᵀ Σy), exacto
+    D = W - W_opt
+    return 0.5 * np.sum((Sy @ D) * (D @ Sx_hat))
+
+# punto de partida difícil: el error inicial reparte la pérdida por igual entre las m·d direcciones propias
+wx, Qx = np.linalg.eigh(Sx_hat); wy, Qy = np.linalg.eigh(Sy)
+signos = np.sign(np.random.default_rng(6).normal(size=(m, d)))
+W_ini = W_opt + Qy @ (signos / np.sqrt(np.outer(wy, wx))) @ Qx.T
+
+def newton_schulz(M, pasos=5):
+    X = M / (np.linalg.norm(M) + 1e-12)
+    for _ in range(pasos):
+        A = X @ X.T
+        X = 3.4445 * X + (-4.7750 * A + 2.0315 * A @ A) @ X
+    return X
+
+def optimiza(nombre, eta, pasos=400, B=32, k=10, objetivo=1e-3, seed=0):
+    r = np.random.default_rng(seed)
+    W = W_ini.copy(); M = np.zeros_like(W); V = np.zeros_like(W)
+    L, R = np.zeros((m, m)), np.zeros((d, d))
+    L0 = exceso(W)
+    for t in range(1, pasos + 1):
+        idx = r.integers(0, n, B)
+        E = Xd[idx] @ W.T - Yd[idx]
+        g = Sy @ E.T @ Xd[idx] / B                        # gradiente estocástico: Σ_y Eᵀ X / B
+        if nombre == "SGD+m":
+            M = 0.9 * M + g; U = M
+        elif nombre == "Adam":
+            M = 0.9 * M + 0.1 * g; V = 0.99 * V + 0.01 * g * g
+            U = (M / (1 - 0.9**t)) / (np.sqrt(V / (1 - 0.99**t)) + 1e-8)
+        elif nombre == "Muon":
+            M = 0.9 * M + g; U = newton_schulz(M)
+        else:                                             # Shampoo y SOAP comparten estadísticas
+            L = 0.99 * L + 0.01 * g @ g.T; R = 0.99 * R + 0.01 * g.T @ g
+            M = 0.9 * M + 0.1 * g
+            if t == 1 or t % k == 0:
+                if nombre == "Shampoo":
+                    PL, PR = raiz_inversa(L, 4, 1e-4), raiz_inversa(R, 4, 1e-4)
+                else:
+                    QL, QR = np.linalg.eigh(L)[1], np.linalg.eigh(R)[1]
+            if nombre == "Shampoo":
+                U = PL @ M @ PR
+            else:                                         # SOAP: Adam en la base propia de L y R
+                gr = QL.T @ g @ QR
+                V = 0.99 * V + 0.01 * gr * gr
+                U = QL @ ((QL.T @ M @ QR) / (np.sqrt(V / (1 - 0.99**t)) + 1e-8)) @ QR.T
+        W = W - eta * U
+        rel = exceso(W) / L0
+        if not np.isfinite(rel) or rel > 1e3:
+            return None
+        if rel < objetivo:
+            return t
+    return None
+
+rejillas = {nombre: np.logspace(-2.5, 1, 8) for nombre in ["SGD+m", "Adam", "Shampoo", "SOAP", "Muon"]}
+t0 = time.perf_counter()
+for nombre, etas in rejillas.items():
+    res = [(optimiza(nombre, e), e) for e in etas]
+    ok = [(t, e) for t, e in res if t is not None]
+    if ok:
+        t, e = min(ok)
+        print(f"{nombre:8s} mejor η = {e:.3g}: {t} pasos hasta reducir el exceso de pérdida 1000 veces")
+    else:
+        print(f"{nombre:8s} no llega en 400 pasos con ningún η de la rejilla")
+print(f"(tiempo total: {time.perf_counter() - t0:.1f} s)")
+```
+
+En el navegador, SOAP llega en 87 pasos, Shampoo en 203 y Adam en 228 (con el Python del laboratorio las cifras cambian un poco, porque los datos y las bases propias salen de rutinas de LAPACK distintas, pero el orden no); SGD con momentum y Muon no llegan en 400. La primera línea comprueba numéricamente el teorema de Shampoo de un solo paso. Cambia `KX, KY` a `3, 3` y verás que con buena condición las diferencias casi desaparecen y SOAP queda incluso por detrás: su ventaja es la curvatura, no una magia general.
+
+## Curvatura diagonal estocástica: Sophia
+
+Otra línea renuncia a las bases y vuelve a la diagonal, pero de la **hessiana** (o de Gauss-Newton), no de los cuadrados de los gradientes como Adam. Sophia (Liu et al., 2023) es el ejemplo más citado. Necesita un estimador barato de $\diag(\mat{H})$, y hay dos clásicos.
+
+<Theorem title="Estimadores insesgados de la diagonal">
+(Hutchinson) Si $\vb{u}$ tiene entradas independientes con $\E[u_i] = 0$ y $\E[u_i^2] = 1$ (por ejemplo, Rademacher), entonces $\E[\vb{u}\odot\mat{H}\vb{u}] = \diag(\mat{H})$. (Gauss-Newton-Bartlett) Si $\hat{\vb{g}} = \frac{1}{B}\sum_{b=1}^B \nabla\ell(\theta; \vb{x}_b, \hat y_b)$ con $\hat y_b \sim p_\theta(\cdot \given \vb{x}_b)$ independientes, entonces $\E[B\,\hat{\vb{g}}\odot\hat{\vb{g}}] = \diag(F)$, la diagonal de la Fisher (igual a la de Gauss-Newton).
+</Theorem>
+
+<Proof>
+Hutchinson: $(\vb{u}\odot\mat{H}\vb{u})_i = \sum_j H_{ij}u_iu_j$, y $\E[u_iu_j] = \delta_{ij}$. Gauss-Newton-Bartlett: la identidad de Bartlett da $\E_{\hat y}[\nabla\ell(\theta;\vb{x},\hat y)] = \vb{0}$, así que los $B$ sumandos son independientes y centrados, y $\E[\hat{\vb{g}}\hat{\vb{g}}\T] = \frac{1}{B^2}\sum_b \E[\nabla\ell_b\nabla\ell_b\T] = \frac{1}{B}F$. Toma la diagonal y multiplica por $B$.
+</Proof>
+
+Sophia estima $\vb{h}_t$ con uno de los dos cada $k = 10$ pasos y lo promedia con una media móvil, mantiene el momento $\vb{m}_t$ de los gradientes y actualiza
+
+$$
+\theta_{t+1} = \theta_t - \eta_t\,\operatorname{clip}\Big(\frac{\vb{m}_t}{\max(\gamma\,\vb{h}_t, \eps)},\,1\Big),
+$$
+
+con el recorte $\operatorname{clip}(z, 1) = \max(-1, \min(1, z))$ entrada a entrada. Es un paso de Newton diagonal donde la curvatura es fiable, y un paso de signo de tamaño $\eta$ (como el <Ref to="m06.sign-descent">descenso por signo</Ref>) donde la curvatura estimada es pequeña, negativa o ruidosa: el recorte acota el paso en cada coordenada. El estimador de Hutchinson puede dar entradas negativas; el de GNB, por construcción, no.
+
+```python run title="Diagonal de la hessiana: Hutchinson y GNB"
+import numpy as np
+
+# regresión softmax lineal: la hessiana es (1/n) Σ (x xᵀ) ⊗ (diag p − p pᵀ) y coincide con la de Gauss-Newton
+r = np.random.default_rng(0)
+n, d, K = 2000, 8, 4
+X = r.normal(size=(n, d)) * np.logspace(0, -1.5, d)            # rasgos de escalas muy distintas
+Wv = r.normal(size=(K, d)) * 3
+y = np.array([r.choice(K, p=q) for q in np.exp(X @ Wv.T) / np.exp(X @ Wv.T).sum(1, keepdims=True)])
+W = 0.5 * Wv                                                    # un punto intermedio del entrenamiento
+
+def probs(W, Xb):
+    s = Xb @ W.T
+    p = np.exp(s - s.max(1, keepdims=True))
+    return p / p.sum(1, keepdims=True)
+
+P = probs(W, X)
+# diagonal exacta: H[(k,i),(k,i)] = mean_n x_i² p_k (1 − p_k)
+diag_exacta = (P * (1 - P)).T @ (X**2) / n                       # forma K × d, como W
+
+def hvp(V):                                                     # H v sin formar H: (1/n) Σ_n (S_n V x_n) x_nᵀ
+    U = X @ V.T                                                 # n × K
+    SU = P * U - P * (P * U).sum(1, keepdims=True)              # (diag p − ppᵀ) u, ejemplo a ejemplo
+    return SU.T @ X / n
+
+def hutchinson(k):
+    acc = np.zeros_like(W)
+    for _ in range(k):
+        u = r.choice([-1.0, 1.0], size=W.shape)                 # Rademacher: E[u uᵀ] = I
+        acc += u * hvp(u)
+    return acc / k
+
+def gnb(k, B=256):                                              # Gauss-Newton-Bartlett de Sophia
+    acc = np.zeros_like(W)
+    for _ in range(k):
+        idx = r.integers(0, n, B)
+        Pb = P[idx]
+        yhat = (Pb.cumsum(1) > r.random((B, 1))).argmax(1)      # etiquetas muestreadas del propio modelo
+        G = Pb.copy(); G[np.arange(B), yhat] -= 1
+        g = G.T @ X[idx] / B                                    # gradiente del lote con esas etiquetas
+        acc += B * g * g
+    return acc / k
+
+rel = lambda est: np.linalg.norm(est - diag_exacta) / np.linalg.norm(diag_exacta)
+for k in (1, 10, 100):
+    print(f"{k:4d} muestras: error relativo Hutchinson {rel(hutchinson(k)):.3f}   GNB {rel(gnb(k)):.3f}")
+print("¿alguna entrada negativa en Hutchinson con 1 muestra?", bool((hutchinson(1) < 0).any()))
+
+# el paso de Sophia: recorte por coordenada de m / max(γ h, ε)
+m_grad = (P - np.eye(K)[y]).T @ X / n                          # el gradiente completo hace de momento
+h = gnb(10)
+for gamma in (0.01, 0.1, 1.0):
+    paso = np.clip(m_grad / np.maximum(gamma * h, 1e-12), -1, 1)
+    print(f"γ = {gamma:<4}: {np.mean(np.abs(paso) == 1):.0%} de las coordenadas recortadas (paso de signo)")
+```
+
+Con una sola muestra, los dos estimadores tienen errores del orden del 60 % y del 110 %, y Hutchinson da entradas negativas; promediar ayuda como $1/\sqrt{k}$, y Sophia lo consigue gratis con la media móvil. La última parte muestra lo que hace $\gamma$: con $\gamma$ pequeño, casi todas las coordenadas se recortan y Sophia es descenso por signo con momento; con $\gamma$ grande, se parece a Newton diagonal.
+
+¿Funciona? Los autores informan de una aceleración de 2 veces frente a AdamW en pasos, cómputo y tiempo en modelos GPT de 125 millones a 1500 millones de parámetros. Las evaluaciones independientes han sido menos favorables: Kaddour et al. (2023) encontraron que, con presupuesto de cómputo fijo y una línea base con la tasa decaída por completo, las ganancias de Lion y Sophia desaparecen; Zhao et al. (2024) encontraron Adam, Adafactor, Lion y Sophia comparables cuando cada uno se ajusta con cuidado; y en el estudio de Wen et al. (2025) Sophia no estaba entre los más rápidos. Sophia es un buen ejemplo de idea correcta (curvatura diagonal con salvaguarda) con un resultado empírico discutido.
+
+## Schedule-free: promediar sin conocer el horizonte
+
+Casi todo entrenamiento serio usa un <Ref to="m06.learning-rate-schedules">programa de tasa</Ref>: calentamiento y decaimiento coseno o lineal hasta cero. El decaimiento funciona muy bien, pero exige fijar de antemano el número total de pasos $T$. Si decides entrenar más, el coseno ya ha bajado y hay que empezar de nuevo; si paras antes, el modelo intermedio es peor que el de un coseno ajustado para ese punto. El <Ref to="m06.iterate-averaging">promedio de iterados</Ref> de Polyak y Ruppert no necesita $T$, pero en redes profundas se queda atrás porque arrastra los iterados malos del principio.
+
+Defazio et al. (2024) combinan las dos ideas con tres sucesiones.
+
+<Definition title="Schedule-free SGD">
+Con paso constante $\gamma$, interpolación $\beta \in [0, 1]$ y $x_1 = z_1$,
+
+$$
+y_t = (1 - \beta)\,z_t + \beta\,x_t, \qquad z_{t+1} = z_t - \gamma\,\nabla f(y_t; \xi_t), \qquad x_{t+1} = (1 - c_{t+1})\,x_t + c_{t+1}\,z_{t+1},
+$$
+
+con $c_{t+1} = 1/(t+1)$, de modo que $x_t$ es la media uniforme de $z_1, \dots, z_t$. El gradiente se evalúa en $y_t$; el modelo que se evalúa y se publica es $x_t$. Esta familia de métodos, que igualan a un programa de tasa ajustado sin fijar el horizonte, es la <Concept id="m06.schedule-free-optimization">optimización sin programa de tasa (schedule-free)</Concept>.
+</Definition>
+
+Los dos extremos son conocidos. Con $\beta = 0$, $y_t = z_t$: SGD de paso constante con el promedio de Polyak-Ruppert como salida. Con $\beta = 1$, $y_t = x_t$: el gradiente se evalúa en el propio promedio, lo que se llama promediado primal. La garantía de este segundo extremo tiene una demostración corta y muy instructiva, porque muestra de dónde sale la propiedad de «cualquier instante».
+
+<Theorem title="Conversión online-a-batch en cualquier instante">
+Sea $f$ convexa, $z_1, z_2, \dots$ cualquier sucesión, $x_t = \frac{1}{t}\sum_{s\le t} z_s$ y $\vb{g}_t = \nabla f(x_t)$. Entonces, para todo $T \ge 1$ y todo $x^\star$,
+
+$$
+f(x_T) - f(x^\star) \le \frac{1}{T}\sum_{t=1}^{T}\inner{\vb{g}_t}{z_t - x^\star}.
+$$
+
+Si $z$ se obtiene con $z_{t+1} = z_t - \gamma\vb{g}_t$, $\norm{z_1 - x^\star} \le D$ y $\norm{\vb{g}_t} \le G$, el miembro derecho es como mucho $\frac{D^2}{2\gamma T} + \frac{\gamma G^2}{2}$, y con $\gamma = D/(G\sqrt{T})$ queda $DG/\sqrt{T}$.
+</Theorem>
+
+<Proof>
+De la definición del promedio, $t\,x_t = (t-1)\,x_{t-1} + z_t$, es decir, $z_t - x_t = (t-1)(x_t - x_{t-1})$. Entonces
+
+$$
+\inner{\vb{g}_t}{z_t - x^\star} = \inner{\vb{g}_t}{x_t - x^\star} + (t-1)\inner{\vb{g}_t}{x_t - x_{t-1}} \ge \big(f(x_t) - f(x^\star)\big) + (t-1)\big(f(x_t) - f(x_{t-1})\big),
+$$
+
+usando dos veces la desigualdad de convexidad $f(w) \ge f(x_t) + \inner{\vb{g}_t}{w - x_t}$, con $w = x^\star$ y con $w = x_{t-1}$. El miembro derecho es $t\,(f(x_t) - f^\star) - (t-1)(f(x_{t-1}) - f^\star)$, una suma telescópica: sumando de $t = 1$ a $T$ queda $T\,(f(x_T) - f^\star)$. Para la segunda parte, el análisis estándar del descenso por gradiente online da $\sum_t\inner{\vb{g}_t}{z_t - x^\star} \le \frac{\norm{z_1 - x^\star}^2}{2\gamma} + \frac{\gamma}{2}\sum_t\norm{\vb{g}_t}^2$ (expande $\norm{z_{t+1} - x^\star}^2$ y suma).
+</Proof>
+
+Lo importante está en la primera parte: la cota vale **para todo** $T$ con la misma sucesión, sin que el algoritmo sepa cuándo vamos a parar. La segunda parte es más modesta de lo que parece: la tasa $DG/\sqrt{T}$ usa $T$ para elegir $\gamma$, y con un $\gamma$ fijo la cota en el instante $t$ es $D^2/(2\gamma t) + \gamma G^2/2$, que se estanca en $\gamma G^2/2$ (con $\gamma_t \propto 1/\sqrt{t}$ y proyección sobre un dominio acotado se recupera la tasa sin conocer $T$, salvo constantes). Lo que el promedio ahorra es el decaimiento hacia un horizonte concreto, no la elección de la escala del paso. Es la conversión de Cutkosky (2019), y la segunda parte la conecta con el regret de la <Ref to="m06.online-convex-optimization">optimización convexa online</Ref>. Defazio et al. demuestran que, para $f$ convexa y $G$-lipschitziana, schedule-free alcanza $\E[f(x_T) - f^\star] \le DG/\sqrt{T}$ para **cualquier** $\beta \in [0, 1]$, la tasa óptima en el peor caso. La elección $\beta = 0.9$ que usan en la práctica no sale de la teoría sino de los experimentos: evaluar el gradiente cerca del promedio estabiliza la dinámica con pasos grandes y hace que $x_t$ siga de cerca a un coseno ajustado.
+
+<Figure title="Sin programa de tasa" interactive caption="Cuadrática ruidosa con curvaturas 1 y 0.04. A la izquierda, una realización de las tres sucesiones: $z_t$ salta con el ruido, $x_t$ es su promedio y $y_t$ queda en medio. A la derecha, el error esperado exacto (se propaga la media y la covarianza, sin muestrear) de schedule-free frente a tres cosenos ajustados para terminar en $T = 100$, $300$ y $1000$. Cada coseno solo es bueno al final de su horizonte; schedule-free está cerca de la envolvente de los tres en todo momento. Detén el reproductor en cualquier $t$ y compara en las lecturas. Lleva $\beta$ a 0.9 o más: la media oscila alrededor del mínimo y el error empeora con cualquier $\gamma$.">
+  <ScheduleFree client:visible />
+</Figure>
+
+En una cuadrática ruidosa el promedio ya es muy bueno por sí solo: es el resultado de Bach y Moulines (2013) sobre SGD de paso constante con promedio en mínimos cuadrados. Por eso en la figura un $\beta$ moderado funciona bien con un $\gamma$ grande, y $\beta$ cercano a 1 es peor con cualquier $\gamma$: el gradiente se evalúa cerca de un promedio que se mueve despacio, $z_t$ se pasa de largo y la media oscila. En redes profundas, donde el promedio uniforme arrastra iterados malos de una fase no convexa, el valor $\beta = 0.9$ es el que da a schedule-free su ventaja. La celda reproduce la comparación con una regresión lineal con lotes de 8 y cuatro semillas simuladas en paralelo:
+
+```python run title="Schedule-free frente a cosenos con horizonte"
+import numpy as np
+
+# regresión lineal con ruido: f(w) = E[½ (xᵀw − y)²], gradientes con lotes de 8
+r0 = np.random.default_rng(0)
+d = 20
+escalas = np.logspace(0, -1.3, d)
+w_true = r0.normal(size=d)
+S = 4                                             # semillas, simuladas en paralelo (una fila cada una)
+def exceso(w):                                    # f(w) − f(w*) exacto por semilla: ½ Σ escala² (w − w*)²
+    return 0.5 * np.sum((escalas * (w - w_true)) ** 2, axis=-1)
+def grad(w, r, B=8):                              # w: S × d; un lote de B ejemplos por semilla
+    X = r.normal(size=(S, B, d)) * escalas
+    yv = X @ w_true + 0.5 * r.normal(size=(S, B))
+    return np.einsum("sbd,sb->sd", X, np.einsum("sbd,sd->sb", X, w) - yv) / B
+
+def sgd_coseno(eta0, T, Tmax, r):
+    w = np.zeros((S, d)); out = []
+    for t in range(1, Tmax + 1):
+        eta = eta0 * 0.5 * (1 + np.cos(np.pi * (t - 1) / T)) if t <= T else 0.0
+        w = w - eta * grad(w, r)
+        out.append(exceso(w).mean())
+    return np.array(out)
+
+def schedule_free(gamma, beta, Tmax, r):
+    z = np.zeros((S, d)); x = np.zeros((S, d)); out = []
+    for t in range(1, Tmax + 1):
+        y = (1 - beta) * z + beta * x             # punto donde se evalúa el gradiente
+        z = z - gamma * grad(y, r)                # paso de SGD con tasa constante
+        c = 1 / (t + 1)
+        x = (1 - c) * x + c * z                   # promedio uniforme de los z
+        out.append(exceso(x).mean())
+    return np.array(out)
+
+Tmax = 1000
+paradas = [100, 300, 1000]
+media = lambda f: f(np.random.default_rng(0))     # media sobre las S semillas
+
+filas = {}
+for T in paradas:                                  # cada coseno con su mejor η₀ para terminar en T
+    mejor = min(((media(lambda r: sgd_coseno(e, T, Tmax, r)), e) for e in (0.6, 1.2, 2.4)), key=lambda c: c[0][T - 1])
+    filas[f"coseno T={T} (η₀={mejor[1]})"] = mejor[0]
+sf = media(lambda r: schedule_free(1.2, 0.5, Tmax, r))
+filas["schedule-free (γ=1.2, β=0.5)"] = sf
+filas["SGD constante (η=1.2)"] = media(lambda r: sgd_coseno(1.2, 10**9, Tmax, r))
+
+print(f"{'exceso de pérdida en t =':34s}" + "".join(f"{t:>10d}" for t in paradas))
+for nombre, curva in filas.items():
+    print(f"{nombre:34s}" + "".join(f"{curva[t - 1]:10.4f}" for t in paradas))
+```
+
+Cada coseno es el mejor de los tres en su propio horizonte y malo en los demás: en $t = 100$, el de $T = 1000$ tiene un error unas ocho veces mayor que el de $T = 100$, y este ya no mejora después, así que en $t = 1000$ su error es más de diez veces el del coseno largo. Schedule-free es el mejor de la tabla en los tres instantes sin conocer ninguno. SGD con paso constante, sin promedio, se queda estancado en el suelo de ruido.
+
+En la práctica se usa **Schedule-Free AdamW**: el paso de $z$ es el de Adam (división por $\sqrt{\vb{v}_t}$), hay un calentamiento, los pesos del promedio son $c_{t+1} = \gamma_t^2/\sum_{s\le t}\gamma_s^2$ para que los pasos del calentamiento cuenten poco, y el decaimiento de pesos se evalúa en $y_t$. Dos detalles de ingeniería: los parámetros del modelo guardan $y_t$ durante el entrenamiento y hay que pasar a $x_t$ para evaluar (en la implementación oficial, `optimizer.eval()` y `optimizer.train()`), y las estadísticas de BatchNorm se calculan en $y_t$, así que hay que recalcularlas en $x_t$ antes de evaluar.
+
+## Evaluación rigurosa: qué significa «más rápido»
+
+Con los métodos ya sobre la mesa, la pregunta difícil: ¿cómo se decide que uno es mejor que otro? Choi et al. (2019) hicieron una observación sencilla con consecuencias grandes. Los optimizadores forman una jerarquía de inclusión: SGD es momentum con $\beta = 0$; momentum es, en el límite, Adam con $\eps$ muy grande (si $\eps \gg \sqrt{v}$, el paso de Adam es $\eta\,\vb{m}/\eps$: momentum, en su forma de media móvil, con tasa $\eta/\eps$). Si se ajustan **todos** los hiperparámetros, el método más general nunca puede perder contra un caso particular. Y aun así la literatura estaba llena de resultados en que SGD con momentum ganaba a Adam: la diferencia la ponía el protocolo de ajuste, no el optimizador. Schmidt, Schneider y Hennig (2021) compararon 15 optimizadores en 8 problemas con unas 50 000 ejecuciones y no encontraron ninguno que dominara en general; probar varios optimizadores con sus valores por defecto rendía más o menos lo mismo que ajustar uno solo a fondo.
+
+<Definition title="Evaluación rigurosa de optimizadores">
+Una comparación de algoritmos de entrenamiento es rigurosa, en el sentido de la <Concept id="m06.optimizer-benchmarking">evaluación rigurosa de optimizadores</Concept>, si fija de antemano:
+
+1. **Cargas de trabajo** (modelo, datos, pérdida) variadas y, a ser posible, algunas que no se conozcan durante el diseño del método.
+2. **Un objetivo** de calidad por carga (por ejemplo, un error de validación) y mide el **tiempo hasta alcanzarlo** en hardware fijo, no la pérdida en un paso arbitrario ni las iteraciones.
+3. **Un presupuesto de ajuste idéntico** para todos los métodos: el mismo número de pruebas de una búsqueda especificada antes de mirar los resultados, en espacios de búsqueda declarados y justificados.
+4. **Varias semillas** por configuración elegida, reevaluada con semillas distintas de las que se usaron para elegirla, con intervalos de confianza.
+5. **Una agregación** entre cargas que penalice los fallos y no se deje dominar por una sola carga.
+</Definition>
+
+AlgoPerf (Dahl et al., 2023; MLCommons) es la implementación de referencia de esa definición. Tiene ocho cargas fijas (imagen con ResNet-50 y ViT, resonancia magnética con U-Net, habla con Conformer y DeepSpeech, traducción con Transformer, grafos moleculares con una GNN y recomendación con DLRM sobre Criteo 1TB) y variantes aleatorizadas que se revelan después del envío. Cada objetivo de validación se fija a partir de líneas base bien ajustadas, y se mide el tiempo de reloj en hardware fijo (8 GPU V100 en la primera competición). Hay dos reglamentos. Con **ajuste externo**, cada envío declara un espacio de búsqueda independiente de la carga; en la primera competición se hacían cinco estudios de cinco pruebas, se tomaba la prueba más rápida de cada estudio y la mediana de los estudios. Con **autoajuste**, no hay ajuste externo y el presupuesto de tiempo era el triple (Kasimbeg et al., 2025). Las versiones posteriores de las reglas han cambiado estos números (tres estudios, un presupuesto 1.5 veces mayor en autoajuste y otro hardware); la estructura es la misma. Finalmente, los tiempos se agregan con **perfiles de rendimiento**: si $t_{s,w}$ es el tiempo del envío $s$ en la carga $w$, $r_{s,w} = t_{s,w}/\min_{s'}t_{s',w}$ y
+
+$$
+\rho_s(\tau) = \frac{1}{\abs{W}}\,\#\{w : r_{s,w} \le \tau\},
+$$
+
+la fracción de cargas en las que $s$ es como mucho $\tau$ veces más lento que el mejor. La puntuación es el área bajo $\rho_s$ entre $\tau = 1$ y $\tau = 4$, normalizada. Un envío que falla en una carga ($r = \infty$) pierde esa porción para todo $\tau$.
+
+<Figure title="El presupuesto de ajuste cambia el ganador" interactive caption="Superficies de respuesta sintéticas (pérdida de validación en función de los hiperparámetros en escala logarítmica) para tres métodos: SGD con momentum (2 hiperparámetros), Adam (4) y un método nuevo «X» con el mejor óptimo pero un valle estrecho. La curva es la pérdida esperada del mejor de $K$ pruebas aleatorias, calculada exactamente sobre una bolsa de 4000 configuraciones. Con el espacio amplio, X necesita muchas pruebas para ganar a Adam; con el espacio «como en el paper» (estrecho para X, amplio para las bases), gana desde muy pocas. En «Sesgo del ganador», la línea discontinua es lo que se observa al elegir con una semilla y la continua lo que da esa misma configuración con otras: la diferencia crece con $K$.">
+  <TuningBudget client:visible />
+</Figure>
+
+El interactivo reproduce tres argumentos de la literatura. El ranking depende de $K$: con pocas pruebas gana el método con el valle más ancho, y con muchas, el de mejor óptimo (Sivaprasad et al., 2020, lo usan para explicar por qué Adam es tan buena elección práctica). El ranking depende del espacio de búsqueda, y dar al método propio un espacio más estrecho equivale a regalarle pruebas (Choi et al.). Y elegir el mínimo de $K$ valores ruidosos sesga a la baja el valor informado: es el sesgo del ganador, y la única corrección honesta es reevaluar la configuración elegida con semillas nuevas, como en la <Ref to="m00.multi-seed-evaluation">evaluación con varias semillas</Ref>.
+
+La celda siguiente calcula, sobre tiempos sintéticos de tres algoritmos en cuatro cargas con cinco semillas, las medianas, un <Ref to="m05.bootstrap-percentile-interval">intervalo bootstrap de percentiles</Ref> para la aceleración y la puntuación de perfiles de rendimiento.
+
+```python run title="Tiempo hasta objetivo, bootstrap y perfiles de rendimiento"
+import numpy as np
+import matplotlib.pyplot as plt
+
+# Datos SINTÉTICOS con forma realista: tiempo (en horas) hasta alcanzar el objetivo de validación,
+# 3 algoritmos × 4 workloads × 5 semillas; inf = no lo alcanza dentro del presupuesto.
+r = np.random.default_rng(7)
+algos = ["AdamW", "Candidato A", "Candidato B"]
+workloads = ["imagen", "texto", "habla", "grafos"]
+base = np.array([[10.0, 20.0, 15.0, 6.0],      # mediana real de cada algoritmo en cada workload
+                 [8.0, 17.0, 14.0, 7.5],
+                 [6.5, 30.0, 11.0, 5.0]])
+fallos = np.array([[0.0, 0.0, 0.0, 0.0],        # probabilidad de no llegar (inestabilidad)
+                   [0.0, 0.0, 0.1, 0.0],
+                   [0.0, 0.6, 0.0, 0.2]])
+semillas = 5
+t = base[:, :, None] * np.exp(0.08 * r.normal(size=(3, 4, semillas)))
+t[r.random(t.shape) < fallos[:, :, None]] = np.inf
+
+# 1) puntuación por workload: mediana sobre semillas (robusta a una semilla mala; inf si fallan la mayoría)
+med = np.median(t, axis=2)
+print("mediana de horas hasta el objetivo:")
+for a, fila in zip(algos, med):
+    print(f"  {a:12s}" + "".join(f"{v:9.1f}" for v in fila))
+
+# 2) intervalo bootstrap del cociente de medianas frente a AdamW en un workload
+def ic_cociente(x, y, B=4000, rr=np.random.default_rng(1)):
+    xs = rr.choice(x, size=(B, len(x))); ys = rr.choice(y, size=(B, len(y)))
+    q = np.median(xs, 1) / np.median(ys, 1)
+    q = q[np.isfinite(q)]
+    return np.percentile(q, [2.5, 97.5])
+for i in (1, 2):
+    lo, hi = ic_cociente(t[0, 0], t[i, 0])
+    print(f"aceleración de {algos[i]} en «imagen» (AdamW / {algos[i]}): {med[0, 0] / med[i, 0]:.2f}, IC 95 % bootstrap [{lo:.2f}, {hi:.2f}]")
+
+# 3) perfiles de rendimiento y puntuación tipo AlgoPerf (área normalizada hasta τ = 4)
+ratio = med / med.min(axis=0)                      # r_{s,w} = t_{s,w} / mejor t_w
+taus = np.linspace(1, 4, 601)
+perfil = np.array([[np.mean(ratio[s] <= tau) for tau in taus] for s in range(3)])
+trapecio = getattr(np, "trapezoid", None) or np.trapz        # numpy 2 renombró trapz
+puntuacion = trapecio(perfil, taus, axis=1) / (taus[-1] - taus[0])
+for a, p in zip(algos, puntuacion):
+    print(f"puntuación de {a}: {p:.3f}")
+
+for s, a in enumerate(algos):
+    plt.step(taus, perfil[s], where="post", label=f"{a} ({puntuacion[s]:.2f})")
+plt.xlabel("τ (veces más lento que el mejor en ese workload)")
+plt.ylabel("fracción de workloads con r ≤ τ")
+plt.ylim(-0.02, 1.02); plt.legend(); plt.show()
+```
+
+El candidato B es el más rápido en dos de las cuatro cargas y casi empata con el mejor en una tercera («grafos»), con aceleraciones de hasta 1.5 veces y un <Ref to="m05.confidence-interval">intervalo de confianza</Ref> que excluye el 1, pero falla en «texto» en la mayoría de las semillas y queda último en la puntuación agregada. El candidato A, más modesto, gana a AdamW por poco. Esa es la lección de AlgoPerf: en la primera competición, muchos envíos rápidos en algunas cargas fallaron en otras, y la robustez entre cargas decidió el resultado tanto como la velocidad.
+
+### Medir el tiempo sin engañarse
+
+«Tiempo hasta objetivo» exige medir bien el tiempo, y en GPU es fácil hacerlo mal: los núcleos se lanzan de forma <Ref to="m00.cuda-async-execution">asíncrona</Ref>, así que sin sincronizar antes de leer el reloj se mide el tiempo de encolar, no el de calcular. Las reglas de la <Ref to="m00.benchmarking-methodology">metodología de benchmarking</Ref> se aplican tal cual: calentamiento, varias repeticiones, mediana, y excluir del cronómetro lo que no es entrenamiento (la evaluación, en AlgoPerf). La memoria también es un coste: SOAP guarda $2(m^2 + n^2) + 2mn$ números por capa frente a los $2mn$ de Adam, y en un modelo grande eso puede obligar a reducir el lote. Mídela con el <Ref to="m00.memory-profiling">perfilado de memoria</Ref>, no con la cuenta teórica, porque las raíces y las descomposiciones crean temporales.
+
+## Lectura crítica de un paper de optimizadores
+
+Con lo anterior, la lista de preguntas que conviene hacer a cualquier resultado del área:
+
+1. **¿Iteraciones o tiempo?** Si el método cuesta $\times 1.5$ por paso, una mejora del 30 % en iteraciones es una pérdida en tiempo. Busca el tiempo de reloj o, al menos, el coste por paso medido.
+2. **¿Cómo se ajustaron las líneas base?** Valores por defecto, hiperparámetros copiados de otro paper con otro modelo o una rejilla cuyo óptimo está en el borde son señales de una línea base débil. El presupuesto debe ser el mismo para todos y declarado.
+3. **¿Qué programa de tasa usa la línea base?** Una parte enorme de las mejoras «del optimizador» desaparece cuando la línea base decae la tasa hasta cero en el horizonte correcto (Kaddour et al., 2023). Y comparar puntos intermedios del entrenamiento engaña: los rankings se invierten cuando la tasa decae (Wen et al., 2025).
+4. **¿Cuántas semillas, y con qué intervalos?** Una diferencia del 2 % con una semilla no es un resultado.
+5. **¿Cuántas cargas, y escogidas antes o después?** Un método probado en una sola arquitectura y un solo conjunto de datos dice poco del siguiente.
+6. **¿A qué escala?** Las aceleraciones de los mejores métodos matriciales bajan de unas 1.4 veces a 0.1 miles de millones de parámetros a unas 1.1 veces a 1.2 miles de millones (Wen et al., 2025). Y los hiperparámetros óptimos se desplazan con la anchura salvo que se use una parametrización que los transfiera, como <Ref to="m15.mup">μP</Ref> (Yang et al., 2022).
+7. **¿Hay código y configuraciones?** Si no se puede reproducir, no se puede creer.
+
+Estas preguntas no son escepticismo gratuito. El <Ref to="m06.adam-sgd-gap">debate entre Adam y SGD</Ref> duró años en parte por comparaciones que no las respetaban.
+
+## Laboratorio: Shampoo, K-FAC y un mini AlgoPerf en PyTorch
+
+Las dos celdas siguientes se ejecutan en tu máquina. Están dimensionadas para correr en CPU en menos de un minuto; con GPU, sube `H`, `B` y `PASOS` para que las diferencias de coste sean visibles. La primera implementa Shampoo (con raíces en float64, amortiguamiento relativo e injerto de la norma de Adam) y K-FAC (con una pasada extra de retroceso con etiquetas muestreadas del modelo, para estimar la Fisher verdadera), y los compara con AdamW y con el Muon de la lección anterior en tiempo por paso y memoria.
+
+```python run runtime=local title="Shampoo y K-FAC en miniatura (PyTorch)"
+import time, warnings, torch, torch.nn as nn, torch.nn.functional as F
+
+warnings.filterwarnings("ignore", message="Full backward hook")
+
+torch.manual_seed(0)
+torch.set_num_threads(2)
+device = "cuda" if torch.cuda.is_available() else "cpu"
+D_IN, H, C, B, PASOS = 32, 128, 10, 128, 150
+
+# tarea: imitar a una red «maestra» aleatoria (las etiquetas son su argmax), entradas con escalas desiguales
+maestra = nn.Sequential(nn.Linear(D_IN, 128), nn.Tanh(), nn.Linear(128, C)).to(device)
+escala = torch.logspace(0, -1.5, D_IN, device=device)
+def lote(n, g):
+    x = torch.randn(n, D_IN, generator=g, device=device) * escala
+    with torch.no_grad():
+        return x, maestra(x / escala).argmax(1)
+
+def modelo():
+    torch.manual_seed(1)
+    return nn.Sequential(nn.Linear(D_IN, H), nn.ReLU(), nn.Linear(H, H), nn.ReLU(), nn.Linear(H, C)).to(device)
+
+def raiz_inversa(S, p, rel=1e-6):
+    """S^(-1/p) en float64 con amortiguamiento relativo: en fp16/bf16 los autovalores pequeños se pierden."""
+    w, Q = torch.linalg.eigh(S.double())
+    w = w.clamp(min=0) + rel * w.max().clamp(min=1e-30)
+    return ((Q * w.pow(-1.0 / p)) @ Q.T).to(S.dtype)
+
+class Shampoo(torch.optim.Optimizer):
+    """Shampoo con estadísticas EMA, raíces cada k pasos e injerto (grafting) de la norma de Adam."""
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), b2_stats=0.999, k=10, eps=1e-8, wd=0.0):
+        super().__init__(params, dict(lr=lr, betas=betas, b2_stats=b2_stats, k=k, eps=eps, wd=wd))
+    @torch.no_grad()
+    def step(self):
+        for gr in self.param_groups:
+            b1, b2 = gr["betas"]
+            for p in gr["params"]:
+                if p.grad is None: continue
+                g, st = p.grad, self.state[p]
+                if not st:
+                    st.update(t=0, m=torch.zeros_like(p), v=torch.zeros_like(p))
+                    if p.ndim == 2:
+                        st.update(L=torch.zeros(p.shape[0], p.shape[0], device=p.device), R=torch.zeros(p.shape[1], p.shape[1], device=p.device),
+                                  PL=torch.eye(p.shape[0], device=p.device), PR=torch.eye(p.shape[1], device=p.device))
+                st["t"] += 1; t = st["t"]
+                st["m"].mul_(b1).add_(g, alpha=1 - b1); st["v"].mul_(b2).addcmul_(g, g, value=1 - b2)
+                m_hat = st["m"] / (1 - b1**t)
+                adam = m_hat / ((st["v"] / (1 - b2**t)).sqrt() + gr["eps"])
+                if p.ndim == 2:
+                    c = gr["b2_stats"]
+                    st["L"].mul_(c).add_(g @ g.T, alpha=1 - c); st["R"].mul_(c).add_(g.T @ g, alpha=1 - c)
+                    if t == 1 or t % gr["k"] == 0:
+                        st["PL"], st["PR"] = raiz_inversa(st["L"], 4), raiz_inversa(st["R"], 4)
+                    d = st["PL"] @ m_hat @ st["PR"]
+                    d = d * (adam.norm() / (d.norm() + 1e-30))      # injerto: dirección de Shampoo, tamaño de Adam
+                else:
+                    d = adam
+                p.mul_(1 - gr["lr"] * gr["wd"]).add_(d, alpha=-gr["lr"])
+
+class MuonFP32(torch.optim.Optimizer):
+    """Muon de la lección anterior: momento de Nesterov ortogonalizado con Newton-Schulz en fp32.
+    torch.optim.Muon (PyTorch ≥ 2.9) hace lo mismo en bfloat16, que en GPU es rápido y en CPU se emula y es lento."""
+    def __init__(self, params, lr=1e-3, momentum=0.95, wd=0.0):
+        super().__init__(params, dict(lr=lr, momentum=momentum, wd=wd))
+    @torch.no_grad()
+    def step(self):
+        for gr in self.param_groups:
+            for p in gr["params"]:
+                if p.grad is None: continue
+                st = self.state[p]
+                buf = st.setdefault("buf", torch.zeros_like(p))
+                buf.mul_(gr["momentum"]).add_(p.grad)
+                X = p.grad + gr["momentum"] * buf                       # Nesterov
+                X = X / (X.norm() + 1e-7)
+                for _ in range(5):
+                    A = X @ X.T
+                    X = 3.4445 * X + (-4.7750 * A + 2.0315 * A @ A) @ X
+                escala = 0.2 * max(p.shape) ** 0.5                       # mismo RMS de actualización que AdamW
+                p.mul_(1 - gr["lr"] * gr["wd"]).add_(X, alpha=-gr["lr"] * escala)
+
+class KFAC:
+    """K-FAC para las capas nn.Linear: factores EMA con etiquetas muestreadas del modelo y amortiguamiento factorizado."""
+    def __init__(self, net, lr=0.1, lam=1e-2, ema=0.95, k=10):
+        self.capas = [m for m in net.modules() if isinstance(m, nn.Linear)]
+        self.lr, self.lam, self.ema, self.k, self.t = lr, lam, ema, k, 0
+        self.A, self.G, self.Ai, self.Gi = {}, {}, {}, {}
+        for m in self.capas:
+            m.register_forward_hook(lambda mod, i, o: setattr(mod, "_a", i[0].detach()))
+            m.register_full_backward_hook(lambda mod, gi, go: setattr(mod, "_g", go[0].detach()))
+    def factores(self, net, x):
+        """Pasada extra con ŷ ~ p(y|x): sus gradientes de salida estiman la Fisher verdadera, no la empírica."""
+        logits = net(x)
+        if not torch.isfinite(logits).all():
+            raise FloatingPointError
+        yhat = torch.distributions.Categorical(logits=logits.detach()).sample()
+        net.zero_grad(); F.cross_entropy(logits, yhat, reduction="sum").backward()
+        for m in self.capas:
+            a = torch.cat([m._a, torch.ones(len(m._a), 1, device=m._a.device)], 1)
+            n = len(a)
+            A, G = a.T @ a / n, m._g.T @ m._g / n
+            self.A[m] = A if m not in self.A else self.ema * self.A[m] + (1 - self.ema) * A
+            self.G[m] = G if m not in self.G else self.ema * self.G[m] + (1 - self.ema) * G
+    @torch.no_grad()
+    def step(self):
+        self.t += 1
+        for m in self.capas:
+            if self.t == 1 or self.t % self.k == 0:
+                A, G = self.A[m], self.G[m]
+                pi = ((A.trace() / len(A)) / (G.trace() / len(G)).clamp(min=1e-12)).sqrt()
+                self.Ai[m] = raiz_inversa(A + pi * self.lam**0.5 * torch.eye(len(A), device=A.device), 1, 0)
+                self.Gi[m] = raiz_inversa(G + self.lam**0.5 / pi * torch.eye(len(G), device=G.device), 1, 0)
+            gW = torch.cat([m.weight.grad, m.bias.grad[:, None]], 1)
+            d = self.Gi[m] @ gW @ self.Ai[m]                       # G⁻¹ ∇W A⁻¹
+            m.weight.add_(d[:, :-1], alpha=-self.lr); m.bias.add_(d[:, -1], alpha=-self.lr)
+
+def bytes_estado(opt):
+    if isinstance(opt, KFAC):
+        return sum(4 * (t.numel()) for dd in (opt.A, opt.G, opt.Ai, opt.Gi) for t in dd.values())
+    return sum(v.numel() * v.element_size() for st in opt.state.values() for v in st.values() if torch.is_tensor(v))
+
+def entrena(nombre, lr):
+    try:
+        return _entrena(nombre, lr)
+    except FloatingPointError:                              # diverge con este η
+        return float("inf"), float("nan"), float("nan"), float("nan")
+
+def _entrena(nombre, lr):
+    net = modelo()
+    if nombre == "AdamW":
+        opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=0.0)
+    elif nombre == "Muon":
+        mats = [p for p in net.parameters() if p.ndim == 2 and p.shape[1] != D_IN and p.shape[0] != C]   # capas ocultas
+        resto = [p for p in net.parameters() if all(p is not q for q in mats)]
+        opt = [MuonFP32(mats, lr=lr),
+               torch.optim.AdamW(resto, lr=lr, weight_decay=0.0)]
+    elif nombre == "Shampoo":
+        opt = Shampoo(net.parameters(), lr=lr)
+    else:
+        opt = KFAC(net, lr=lr)
+    opts = opt if isinstance(opt, list) else [opt]
+    g = torch.Generator(device=device).manual_seed(0)
+    if device == "cuda": torch.cuda.reset_peak_memory_stats(); torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for paso in range(PASOS):
+        x, y = lote(B, g)
+        if nombre == "K-FAC": opt.factores(net, x)
+        for o in opts:
+            if hasattr(o, "zero_grad"): o.zero_grad()
+        net.zero_grad()
+        loss = F.cross_entropy(net(x), y); loss.backward()
+        if not torch.isfinite(loss):
+            raise FloatingPointError
+        for o in opts: o.step()
+    if device == "cuda": torch.cuda.synchronize()          # los núcleos son asíncronos: sin esto se mide mal
+    ms = 1e3 * (time.perf_counter() - t0) / PASOS
+    xv, yv = lote(4096, torch.Generator(device=device).manual_seed(123))
+    with torch.no_grad():
+        val = F.cross_entropy(net(xv), yv).item()
+    mem = torch.cuda.max_memory_allocated() / 2**20 if device == "cuda" else float("nan")
+    return val, ms, sum(bytes_estado(o) for o in opts) / 2**20, mem
+
+print(f"dispositivo: {device}")
+rejillas = {"AdamW": [3e-3, 1e-2, 3e-2], "Muon": [3e-3, 1e-2, 3e-2], "Shampoo": [3e-3, 1e-2, 3e-2], "K-FAC": [0.03, 0.1, 0.3]}
+for nombre, etas in rejillas.items():
+    res = [(entrena(nombre, e), e) for e in etas]
+    (val, ms, mib, mem), e = min(res, key=lambda r: r[0][0])
+    print(f"{nombre:8s} η = {e:<6} pérdida de validación {val:.3f}   {ms:6.2f} ms/paso   estado del optimizador {mib:5.2f} MiB"
+          + (f"   pico de memoria {mem:.0f} MiB" if mem == mem else ""))
+```
+
+Las cifras de tiempo dependen de la máquina; en una CPU compartida, además, son ruidosas. Lo estable es el orden de magnitud: en CPU, un paso de Shampoo o de K-FAC cuesta entre una vez y media y tres veces uno de AdamW (las cifras exactas cambian de una ejecución a otra) en un modelo tan pequeño, porque aquí $d/B$ es grande y las descomposiciones espectrales pesan. En GPU, con matrices tan pequeñas, el factor es aún mayor (de 5 a 10 veces): `eigh` paraleliza mal y lanza muchos núcleos pequeños, mientras que el paso de AdamW es casi gratis. K-FAC paga además la pasada extra de retroceso. Y con el mismo número de pasos ninguno de los dos termina mejor que AdamW: en este régimen no compensan, mientras que Muon, más barato que ellos y sin estadísticas, sí queda algo por delante. Con un lote de cientos de miles de tokens, la proporción se invierte.
+
+La segunda celda es un AlgoPerf en miniatura: dos tareas con un objetivo de validación fijo, el mismo espacio de búsqueda y las mismas cuatro configuraciones candidatas para AdamW (con calentamiento y coseno, que necesita conocer el horizonte), Schedule-Free AdamW (la implementación oficial si está instalada, `pip install schedulefree`; si no, una propia que sigue el algoritmo del paper) y Muon, elección por tiempo hasta el objetivo con una semilla y reevaluación con cinco semillas nuevas.
+
+```python run runtime=local title="Un mini AlgoPerf (PyTorch)"
+import time, math, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
+
+torch.set_num_threads(2)
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+try:
+    import schedulefree                                    # implementación oficial: pip install schedulefree
+    SFAdamW = schedulefree.AdamWScheduleFree
+    origen_sf = "oficial (schedulefree)"
+except ImportError:
+    class SFAdamW(torch.optim.Optimizer):
+        """Schedule-free AdamW (algoritmo de Defazio et al., 2024). Los parámetros del modelo guardan y_t al entrenar
+        y x_t al evaluar; z_t vive en el estado. Se llama a train() y eval() como en la implementación oficial."""
+        def __init__(self, params, lr=2.5e-3, betas=(0.9, 0.999), eps=1e-8, weight_decay=0.0, warmup_steps=0):
+            super().__init__(params, dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay,
+                                          warmup_steps=warmup_steps, k=0, suma_pesos=0.0, modo="train"))
+        @torch.no_grad()
+        def eval(self):
+            for gr in self.param_groups:
+                if gr["modo"] == "train":
+                    for p in gr["params"]:
+                        st = self.state.get(p)
+                        if st: p.lerp_(st["z"], 1 - 1 / gr["betas"][0])      # y → x = (y − (1−β₁) z) / β₁
+                    gr["modo"] = "eval"
+        @torch.no_grad()
+        def train(self):
+            for gr in self.param_groups:
+                if gr["modo"] == "eval":
+                    for p in gr["params"]:
+                        st = self.state.get(p)
+                        if st: p.lerp_(st["z"], 1 - gr["betas"][0])          # x → y = (1−β₁) z + β₁ x
+                    gr["modo"] = "train"
+        @torch.no_grad()
+        def step(self):
+            for gr in self.param_groups:
+                b1, b2 = gr["betas"]
+                gr["k"] += 1; k = gr["k"]
+                lr = gr["lr"] * min(1.0, k / max(1, gr["warmup_steps"])) * math.sqrt(1 - b2**k)
+                gr["suma_pesos"] += lr**2
+                c = lr**2 / gr["suma_pesos"]                                   # c_{t+1} = γ_t² / Σ γ_i²
+                for p in gr["params"]:
+                    if p.grad is None: continue
+                    st = self.state[p]
+                    if not st:
+                        st["z"] = p.clone(); st["v"] = torch.zeros_like(p)
+                    z, v = st["z"], st["v"]
+                    v.mul_(b2).addcmul_(p.grad, p.grad, value=1 - b2)
+                    d = p.grad / (v.sqrt() + gr["eps"]) + gr["weight_decay"] * p   # decaimiento evaluado en y
+                    x = (p - (1 - b1) * z) / b1                                   # x a partir de y y z
+                    z.add_(d, alpha=-lr)
+                    x.lerp_(z, c)                                                 # x ← (1 − c) x + c z
+                    p.copy_((1 - b1) * z + b1 * x)                                # nuevo y
+    origen_sf = "propia (no está instalado schedulefree)"
+print("schedule-free:", origen_sf, "| dispositivo:", dev)
+
+# ---- dos tareas pequeñas con un objetivo de validación fijo ----
+def tarea_clasificacion():
+    g = torch.Generator().manual_seed(100)
+    Wt, Vt = torch.randn(32, 64, generator=g), torch.randn(64, 10, generator=g)
+    esc = torch.logspace(0, -1.5, 32)
+    def lote(n, gen):
+        x = torch.randn(n, 32, generator=gen) * esc
+        return x.to(dev), (torch.tanh((x / esc) @ Wt / 5.6) @ Vt).argmax(1).to(dev)
+    red = lambda: nn.Sequential(nn.Linear(32, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, 10))
+    return lote, red, F.cross_entropy, OBJETIVOS["clasificación"]
+
+def tarea_regresion():
+    g = torch.Generator().manual_seed(200)
+    Wt = torch.randn(16, 8, generator=g)
+    def lote(n, gen):
+        x = torch.randn(n, 16, generator=gen)
+        y = torch.sin(x @ Wt / 3).sum(1, keepdim=True) / 2 + 0.1 * torch.randn(n, 1, generator=gen)
+        return x.to(dev), y.to(dev)
+    red = lambda: nn.Sequential(nn.Linear(16, 128), nn.Tanh(), nn.Linear(128, 128), nn.Tanh(), nn.Linear(128, 1))
+    return lote, red, F.mse_loss, OBJETIVOS["regresión"]
+
+TAREAS = {"clasificación": tarea_clasificacion, "regresión": tarea_regresion}
+OBJETIVOS = {"clasificación": 0.90, "regresión": 0.12}
+PASOS, LOTE, CADA = 200, 128, 10
+
+def corre(tarea, algo, hp, semilla):
+    """(pasos, segundos) hasta alcanzar el objetivo de validación, o (inf, inf)."""
+    lote, red, perdida, objetivo = TAREAS[tarea]()
+    torch.manual_seed(semilla); net = red().to(dev)
+    gen = torch.Generator().manual_seed(semilla)
+    xv, yv = lote(2048, torch.Generator().manual_seed(999))
+    if algo == "AdamW":
+        opts = [torch.optim.AdamW(net.parameters(), lr=hp["lr"], weight_decay=hp["wd"])]
+    elif algo == "SF-AdamW":
+        opts = [SFAdamW(net.parameters(), lr=hp["lr"], weight_decay=hp["wd"], warmup_steps=20)]
+    else:
+        ocultas = [net[2].weight]                                       # Muon solo en la matriz oculta
+        resto = [p for p in net.parameters() if p is not net[2].weight]
+        opts = [MuonFP32(ocultas, lr=hp["lr"], wd=hp["wd"]), torch.optim.AdamW(resto, lr=hp["lr"], weight_decay=hp["wd"])]
+    # AdamW y Muon: calentamiento y coseno, que necesitan conocer el horizonte PASOS; schedule-free, no
+    prog = [] if algo == "SF-AdamW" else [torch.optim.lr_scheduler.LambdaLR(
+        o, lambda t: min(1, (t + 1) / 20) * 0.5 * (1 + math.cos(math.pi * t / PASOS))) for o in opts]
+    t0 = time.perf_counter()
+    for paso in range(1, PASOS + 1):
+        for o in opts:
+            if hasattr(o, "train"): o.train()
+            o.zero_grad()
+        x, y = lote(LOTE, gen)
+        loss = perdida(net(x), y)
+        if not torch.isfinite(loss): return math.inf, math.inf
+        loss.backward()
+        for o in opts: o.step()
+        for s in prog: s.step()
+        if paso % CADA == 0:                         # la evaluación no cuenta en el tiempo, como en AlgoPerf
+            if dev == "cuda": torch.cuda.synchronize()
+            pausa = time.perf_counter()
+            for o in opts:
+                if hasattr(o, "eval"): o.eval()      # schedule-free: se evalúa en x, no en y
+            with torch.no_grad():
+                val = perdida(net(xv), yv).item()
+            t0 += time.perf_counter() - pausa
+            if val <= objetivo:
+                return paso, time.perf_counter() - t0
+    return math.inf, math.inf
+
+# ---- el mismo presupuesto para todos: 4 pruebas de búsqueda aleatoria en el mismo espacio ----
+ESPACIO = {"lr": (1e-4, 3e-2), "wd": (1e-5, 1e-1)}           # log-uniforme
+def muestrea(r):
+    return {k: float(np.exp(r.uniform(np.log(a), np.log(b)))) for k, (a, b) in ESPACIO.items()}
+
+ALGOS = ["AdamW", "SF-AdamW", "Muon"]
+resumen = {}
+for tarea in TAREAS:
+    for algo in ALGOS:
+        r = np.random.default_rng(0)                          # las mismas 4 configuraciones candidatas para todos
+        pruebas = [muestrea(r) for _ in range(4)]
+        _, i = min((corre(tarea, algo, hp, semilla=0)[0], i) for i, hp in enumerate(pruebas))
+        hp = pruebas[i]
+        # el elegido, reevaluado con 5 semillas nuevas: no se informa el ruido que se seleccionó
+        resumen[(tarea, algo)] = (hp, np.array([corre(tarea, algo, hp, semilla=s) for s in range(1, 6)]))
+
+def ic_mediana(x, B=2000, rr=np.random.default_rng(0)):
+    return np.percentile(np.median(rr.choice(x, size=(B, len(x))), axis=1), [2.5, 97.5])
+
+for (tarea, algo), (hp, sem) in resumen.items():
+    pasos, seg = sem[:, 0], sem[:, 1]
+    lo, hi = ic_mediana(pasos)
+    print(f"{tarea:14s} {algo:9s} η={hp['lr']:.1e} λ={hp['wd']:.0e}  pasos hasta el objetivo: mediana {np.median(pasos):4.0f} "
+          f"[IC 95 % {lo:.0f}, {hi:.0f}]  segundos: {np.median(seg):.2f}  fallos: {int(np.isinf(pasos).sum())}/5")
+```
+
+Lee la salida como lo harías con un paper. En clasificación, las medianas difieren en un punto de evaluación (se evalúa cada 10 pasos, así que esa es la resolución) y los intervalos se tocan: ningún método es claramente mejor. En regresión, Muon y Schedule-Free AdamW llegan antes que AdamW con intervalos que no se solapan, unos 90 y 110 pasos frente a 130. ¿Basta para concluir? Todavía no: son dos tareas pequeñas, el intervalo bootstrap de una mediana de cinco valores es tosco, y los tres métodos eligieron la misma configuración ($\eta = 10^{-2}$) entre cuatro candidatas, lo que indica que el espacio de búsqueda, y no el optimizador, está decidiendo mucho. Las diferencias en segundos, en una CPU compartida con otros procesos, son sobre todo ruido; para afirmarlas habría que medir en hardware dedicado. Es exactamente la clase de resultado que la lista de la sección anterior te enseña a matizar.
+
+## Errores típicos
+
+<Warning title="Comparar optimizadores por iteraciones cuando su coste por paso difiere">
+Un paso de Shampoo, SOAP o K-FAC puede costar entre 2 y 10 veces uno de AdamW con lotes pequeños, y un 1 % más con lotes enormes. Informa siempre del tiempo de reloj medido en el mismo hardware, o al menos del coste por paso medido, y compara en tiempo hasta objetivo.
+</Warning>
+
+<Warning title="Ajustar a fondo el método propio y usar valores por defecto en las líneas base">
+Es la trampa más común y la que más inflación produce. Mismo presupuesto, mismos tipos de búsqueda, espacios declarados antes de mirar los resultados, y comprobar que ninguna mejor configuración cae en el borde de su espacio. Si la del método propio o la de la línea base está en el borde, el espacio estaba mal elegido.
+</Warning>
+
+<Warning title="Calcular raíces matriciales inversas en float16 o bfloat16 sin amortiguar">
+Los autovalores pequeños de $\mat{L}$ y $\mat{R}$ se pierden en el redondeo y $\lambda^{-1/4}$ los amplifica hasta valores enormes o NaN. Calcula las descomposiciones en float32 o float64, simetriza la matriz antes, recorta los autovalores negativos que produce el redondeo y suma un amortiguamiento relativo al mayor autovalor. Lo implementas en el ejercicio de código. Revisa también la <Ref to="m09.floating-point-representation">representación en coma flotante</Ref> si la intuición sobre bits de mantisa no es inmediata.
+</Warning>
+
+<Warning title="Generalizar desde un modelo pequeño sin comprobar cómo se transfieren los hiperparámetros">
+Un optimizador que gana en un modelo de 10 millones de parámetros con la tasa ajustada para ese modelo puede perder a mil millones si la tasa óptima se desplaza de forma distinta para cada método. Ajusta en varias escalas o usa una parametrización con <Ref to="m15.hyperparameter-transfer">transferencia de hiperparámetros</Ref>, y comprueba la tendencia de la aceleración con la escala antes de extrapolarla.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="kron-inversa" title="La inversa de un producto de Kronecker y su coste" difficulty={2} statement="Si $\mat{A} \in \R^{n\times n}$ y $\mat{B} \in \R^{m\times m}$ son invertibles, entonces $(\mat{A}\otimes\mat{B})^{-1} = \mat{A}^{-1}\otimes\mat{B}^{-1}$. En consecuencia, para una capa $1024\times 1024$, invertir la aproximación de K-FAC cuesta unas $5\times 10^{8}$ veces menos que invertir el bloque completo." setup="Recuerda la definición: $\mat{A}\otimes\mat{B}$ es la matriz por bloques cuyo bloque $(i, j)$ es $a_{ij}\mat{B}$." steps={[
+  { prompt: "¿Qué herramienta necesitas primero?", options: [String.raw`La propiedad del producto mixto, $(\mat{A}\otimes\mat{B})(\mat{C}\otimes\mat{D}) = (\mat{A}\mat{C})\otimes(\mat{B}\mat{D})$, que se comprueba bloque a bloque.`, String.raw`La fórmula $\det(\mat{A}\otimes\mat{B}) = \det\mat{A}\,\det\mat{B}$.`, String.raw`La conmutatividad $\mat{A}\otimes\mat{B} = \mat{B}\otimes\mat{A}$.`], answer: 0, optionNotes: [String.raw`Correcto. El bloque $(i, j)$ del producto es $\sum_k (a_{ik}\mat{B})(c_{kj}\mat{D}) = (\mat{A}\mat{C})_{ij}\,\mat{B}\mat{D}$.`, String.raw`Esa fórmula es falsa en general: $\det(\mat{A}\otimes\mat{B}) = (\det\mat{A})^m(\det\mat{B})^n$. Y aunque diga que la inversa existe, no dice cuál es.`, String.raw`El producto de Kronecker no es conmutativo: $\mat{A}\otimes\mat{B}$ y $\mat{B}\otimes\mat{A}$ son semejantes por una permutación, pero distintos.`] },
+  { prompt: "¿Cómo concluyes la identidad?", options: [String.raw`$(\mat{A}\otimes\mat{B})(\mat{A}^{-1}\otimes\mat{B}^{-1}) = (\mat{A}\mat{A}^{-1})\otimes(\mat{B}\mat{B}^{-1}) = \mat{I}_n\otimes\mat{I}_m = \mat{I}_{nm}$, y una inversa por un lado de una matriz cuadrada es la inversa.`, String.raw`$(\mat{A}\otimes\mat{B})^{-1} = \mat{B}^{-1}\otimes\mat{A}^{-1}$, invirtiendo el orden como en un producto ordinario.`, String.raw`Hay que comprobar además que $\mat{A}\otimes\mat{B}$ es simétrica.`], answer: 0, optionNotes: [String.raw`Exacto. Y $\mat{I}_n\otimes\mat{I}_m$ es diagonal por bloques con bloques $\mat{I}_m$: la identidad de orden $nm$.`, String.raw`El orden no se invierte: por el producto mixto, $(\mat{A}\otimes\mat{B})(\mat{B}^{-1}\otimes\mat{A}^{-1}) = \mat{A}\mat{B}^{-1}\otimes\mat{B}\mat{A}^{-1}$, que ni siquiera tiene sentido si $n \neq m$.`, "La simetría no interviene: la identidad vale para cualesquiera matrices invertibles."] },
+  { prompt: String.raw`Para una capa $1024\times 1024$, ¿cuánto cuesta invertir cada versión, contando $\sim N^3$ operaciones para una matriz $N\times N$?`, options: [String.raw`Bloque completo: $N = 2^{20}$, unas $2^{60} \approx 1.2\times 10^{18}$. Factores: dos matrices $2^{10}\times 2^{10}$, unas $2\cdot 2^{30} \approx 2.1\times 10^{9}$. Cociente $2^{29} \approx 5.4\times 10^{8}$.`, String.raw`Bloque completo: $2^{40}$; factores: $2^{21}$; cociente $2^{19}$.`, String.raw`Los dos cuestan lo mismo, porque el producto de Kronecker de las inversas tiene $2^{40}$ entradas.`], answer: 0, optionNotes: [String.raw`Correcto. Y nunca hace falta formar $\mat{A}^{-1}\otimes\mat{G}^{-1}$: se aplica como $\mat{G}^{-1}\nabla\mat{W}\mat{A}^{-1}$, con dos productos de $\bigO(d^3)$.`, String.raw`Esos son los números de **entradas** (memoria), no de operaciones: su cociente $2^{19} = 524\,288$ es el del ejercicio numérico siguiente.`, String.raw`Solo si se formara explícitamente el producto de Kronecker. La identidad $(\mat{A}\otimes\mat{B})\operatorname{vec}(\mat{V}) = \operatorname{vec}(\mat{B}\mat{V}\mat{A}\T)$ lo evita.`] }
+]} conclusion="Por tanto $(\mat{A}\otimes\mat{B})^{-1} = \mat{A}^{-1}\otimes\mat{B}^{-1}$, y la estructura de Kronecker reduce la inversión de $\bigO((d_{\text{in}}d_{\text{out}})^3)$ a $\bigO(d_{\text{in}}^3 + d_{\text{out}}^3)$." />
+
+<NumericExercise id="kfac-entradas" title="Entradas del bloque frente a los factores" difficulty={1} question="Para una capa lineal de $1024\times 1024$ (sin sesgo), ¿cuál es el cociente entre el número de entradas del bloque completo de Fisher y el número total de entradas de los dos factores de Kronecker $\mat{A}$ y $\mat{G}$?" answer={524288} rtol={1e-6} hints={[String.raw`El bloque es una matriz cuadrada de orden $d_{\text{in}}d_{\text{out}} = 2^{20}$.`, String.raw`Los factores son $\mat{A} \in \R^{2^{10}\times 2^{10}}$ y $\mat{G} \in \R^{2^{10}\times 2^{10}}$.`]} solution="El bloque tiene $(2^{20})^2 = 2^{40}$ entradas; los dos factores, $2\cdot 2^{20} = 2^{21}$. El cociente es $2^{19} = 524\,288$. En float32, 4 TiB frente a 8 MiB." commonMistakes={{ "1048576": String.raw`Has contado un solo factor ($2^{20}$ entradas); son dos.`, "1024": String.raw`Ese es el cociente entre $d^2$ y $d$, no entre $d^4$ y $2d^2$.`, "536870912": String.raw`Ese es el cociente de los costes de inversión ($d^6$ frente a $2d^3$), no el de las entradas.` }} />
+
+<Quiz id="linea-base-por-defecto" title="La línea base con su tasa por defecto" difficulty={2} question="Un paper presenta un optimizador nuevo. Ajusta su tasa de aprendizaje con una rejilla de 20 valores y compara con Adam usando $\eta = 10^{-3}$, el valor por defecto, en tres tareas. Su método llega antes al objetivo en las tres. ¿Qué conclusión es válida?" options={["El método nuevo es más rápido que Adam en esas tres tareas.", "El método nuevo es más rápido que Adam en esas tres tareas cuando a Adam no se le ajusta la tasa; no se puede concluir nada sobre una comparación con el mismo presupuesto de ajuste.", "Adam es más rápido, porque los métodos nuevos suelen perder frente a una buena línea base.", "Como ganan las tres tareas, el resultado es significativo aunque solo haya una semilla."]} answer={1} optionNotes={["Falta la condición: comparas un método con 20 pruebas de ajuste con otro con una. Choi et al. muestran que el ranking puede invertirse con el mismo presupuesto.", String.raw`Correcto. Es lo único que el experimento mide. Para afirmar más hay que dar a Adam el mismo presupuesto (20 pruebas, también sobre su tasa y quizá sobre $\epsilon$ y $\beta_2$) y comprobar que el óptimo no está en el borde de ningún espacio.`, "Tampoco se puede concluir eso: el experimento no dice quién gana con ajuste igual, solo que la comparación hecha está sesgada.", "Ganar en tres tareas con una semilla no dice nada del tamaño del efecto ni de su variabilidad, y el sesgo del ajuste desigual no desaparece con más tareas."]} explanation="La conclusión válida de un experimento con presupuestos distintos es condicional a esos presupuestos. Es la trampa más común del área, y la que AlgoPerf elimina al fijar el mismo procedimiento de ajuste para todos los envíos." />
+
+<CodeExercise id="raiz-inversa" title="Raíz matricial inversa robusta" difficulty={3} prompt="Implementa `matrix_inverse_root(M, p, eps)`, que devuelva $(\mat{M}_s + \eps\,\lambda_{\max}\mat{I})^{-1/p}$ para una matriz `M` simétrica semidefinida (quizá con ruido de redondeo), donde $\mat{M}_s = (\mat{M} + \mat{M}\T)/2$, los autovalores negativos de $\mat{M}_s$ se recortan a 0 y $\lambda_{\max}$ es el mayor autovalor de $\mat{M}_s$ (si es 0, usa 1). Hazlo por descomposición espectral en float64 aunque `M` llegue en float32, y devuelve el resultado en el tipo de `M`. Es el cálculo que Shampoo repite cada $k$ pasos." starter={`import numpy as np
+
+def matrix_inverse_root(M, p, eps=1e-6):
+    """(sym(M) + eps * lambda_max * I)^(-1/p), calculado en float64."""
+    M = np.asarray(M)
+    # tu código: simetriza, pasa a float64, eigh, recorta autovalores negativos,
+    # amortigua relativo a lambda_max, eleva a -1/p y reconstruye
+    return np.eye(M.shape[0], dtype=M.dtype)`} tests={`import numpy as np
+
+def _spd(n, kappa, seed):
+    Q, _ = np.linalg.qr(np.random.default_rng(seed).normal(size=(n, n)))
+    return Q @ np.diag(np.logspace(0, -np.log10(kappa), n)) @ Q.T
+
+def test_inversa_ordinaria():
+    "p = 1 con una matriz bien condicionada es la inversa (salvo el amortiguamiento)"
+    A = _spd(6, 10, 0)
+    R = matrix_inverse_root(A, 1, eps=0.0)
+    assert np.allclose(R @ A, np.eye(6), atol=1e-10), "con p = 1 y eps = 0, R debe ser la inversa de A"
+
+def test_raices():
+    "R^(-p) reconstruye la matriz amortiguada para p = 2 y p = 4"
+    A = _spd(8, 1e3, 1)
+    for p in (2, 4):
+        R = matrix_inverse_root(A, p, eps=1e-6)
+        lam = np.linalg.eigvalsh(A).max()
+        objetivo = A + 1e-6 * lam * np.eye(8)
+        rec = np.linalg.matrix_power(np.linalg.inv(R), p)
+        assert np.allclose(rec, objetivo, rtol=1e-8, atol=1e-10), f"p = {p}: R^(-p) no reconstruye A + eps lambda_max I"
+        assert np.allclose(R, R.T, atol=1e-12), f"p = {p}: el resultado debe ser simétrico"
+
+def test_mal_condicionada_float32():
+    "Entrada float32 con condición 1e12: resultado finito, en float32 y preciso"
+    A64 = _spd(10, 1e12, 2)
+    A = A64.astype(np.float32)
+    R = matrix_inverse_root(A, 4, eps=1e-8)
+    assert R.dtype == np.float32, f"debe devolver float32, devuelve {R.dtype}"
+    assert np.all(np.isfinite(R)), "hay valores no finitos: falta recortar o amortiguar"
+    w, Q = np.linalg.eigh(((A + A.T) / 2).astype(np.float64))
+    w = np.maximum(w, 0) + 1e-8 * w.max()
+    ref = (Q * w ** -0.25) @ Q.T
+    err = np.linalg.norm(R - ref) / np.linalg.norm(ref)
+    assert err < 1e-5, f"error relativo {err:.1e}: ¿has calculado en float32 en lugar de float64?"
+
+def test_asimetria_y_negativos():
+    "Ruido asimétrico y autovalores negativos diminutos no rompen nada"
+    A = _spd(5, 1e6, 3)
+    A[0, 1] += 1e-9
+    B = A - 2e-7 * np.eye(5)            # el autovalor más pequeño (1e-6) queda casi en 0 y otros por debajo
+    B[4, 4] -= 1e-6
+    R = matrix_inverse_root(B, 2, eps=1e-6)
+    assert np.all(np.isfinite(R)), "valores no finitos con autovalores negativos"
+    assert np.allclose(R, R.T, atol=1e-10), "debe simetrizar antes de descomponer"
+
+def test_singular():
+    "Matriz semidefinida de rango 1: finita y con la escala correcta en el rango"
+    u = np.array([1.0, 2.0, 2.0]) / 3
+    A = 9.0 * np.outer(u, u)
+    R = matrix_inverse_root(A, 2, eps=1e-4)
+    assert np.all(np.isfinite(R))
+    assert abs(u @ R @ u - (9.0 * (1 + 1e-4)) ** -0.5) < 1e-9, "en la dirección del rango, R debe valer (9 (1 + eps))^(-1/2)"
+`} solution={`import numpy as np
+
+def matrix_inverse_root(M, p, eps=1e-6):
+    M = np.asarray(M)
+    S = (M.astype(np.float64) + M.astype(np.float64).T) / 2
+    w, Q = np.linalg.eigh(S)
+    w = np.maximum(w, 0.0)
+    lam = w.max() if w.max() > 0 else 1.0
+    w = w + eps * lam
+    R = (Q * w ** (-1.0 / p)) @ Q.T
+    return ((R + R.T) / 2).astype(M.dtype)`} hints={[String.raw`Con $\mat{M}_s = \mat{Q}\mat{\Lambda}\mat{Q}\T$, la raíz es $\mat{Q}\,f(\mat{\Lambda})\,\mat{Q}\T$ con $f(\lambda) = (\max(\lambda, 0) + \eps\lambda_{\max})^{-1/p}$.`, "Convierte a float64 antes de `eigh`; en float32 los autovalores de una matriz con condición $10^{12}$ pierden todas sus cifras.", "`(Q * f) @ Q.T` multiplica cada columna de `Q` por su valor sin formar la diagonal."]} />
+
+<Quiz id="schedule-free-ventaja" title="Sin conocer el número de pasos" difficulty={2} question="Vas a entrenar un modelo sin saber cuántos pasos podrás pagar: quizá 20 000, quizá 80 000. ¿Qué ventaja práctica tiene Schedule-Free AdamW frente a AdamW con coseno?" options={["Converge a un mínimo mejor que cualquier programa de tasa.", "No necesita tasa de aprendizaje.", "El modelo publicado en cualquier paso, el promedio $x_t$, es comparable al de un coseno ajustado para terminar en ese paso, así que puedes parar o seguir sin reiniciar.", "Cada paso es más barato porque no evalúa el programa de tasa."]} answer={2} optionNotes={["Ni la teoría ni los experimentos dicen eso: iguala aproximadamente a un programa bien ajustado, no lo supera en general.", String.raw`Sí la necesita ($\gamma$, y además $\beta$ y el calentamiento). Lo que elimina es el programa y, con él, el horizonte $T$.`, "Correcto. La cota de la conversión online-a-batch vale para todo $T$ con la misma sucesión, y en la práctica el promedio sigue de cerca la envolvente de los cosenos. Con un coseno, cambiar $T$ obliga a repetir el entrenamiento o a aceptar un modelo intermedio peor.", "El coste del programa es despreciable. Schedule-free, de hecho, guarda una copia extra de los parámetros ($z_t$)."]} explanation="Lo que se gana es no comprometerse con el horizonte. El precio es una copia más de los parámetros y la necesidad de evaluar en $x_t$ (y recalcular estadísticas de BatchNorm), no en los pesos con los que se entrena." />
+
+<NumericExercise id="sobrecarga-muon" title="La sobrecarga de Muon" difficulty={2} question="Muon ortogonaliza la actualización de una capa $d\times d$ con 5 iteraciones de Newton-Schulz, cada una con 3 productos de matrices $d\times d$ ($2d^3$ operaciones cada producto). El avance y retroceso de esa capa con $B$ tokens cuesta $6d^2B$. Para $d = 4096$ y $B = 2^{19} = 524\,288$ tokens, ¿qué porcentaje de sobrecarga añade Muon?" answer={3.90625} rtol={0.01} hints={[String.raw`Muon cuesta $5\cdot 3\cdot 2d^3 = 30d^3$.`, String.raw`El cociente $30d^3/(6d^2B)$ se simplifica a $5d/B$.`]} solution="La sobrecarga es $30d^3/(6d^2B) = 5d/B = 5\cdot 4096/524\,288 = 0.0390625$, es decir, un 3.9 %. Es la fórmula $T m/B$ de Keller Jordan con $T = 5$ iteraciones: proporcional a la anchura e inversamente proporcional al lote, como la de Shampoo." commonMistakes={{ "0.0390625": "Es la fracción; la pregunta pide el porcentaje (3.9 %).", "1.30208333": String.raw`Ese sería el de un método de $10d^3$ por paso (Shampoo con $k = 10$ en el modelo de coste del texto), no el de Muon.`, "7.8125": String.raw`Has contado $4d^3$ por producto: un producto de matrices $d\times d$ cuesta $2d^3$ operaciones, contando ya multiplicaciones y sumas.` }} />
+
+<Quiz id="shampoo-sin-memoria" title="Shampoo sin acumulación" difficulty={2} question="Aplicas un paso de Shampoo con $\mat{L} = \mat{G}\mat{G}\T$ y $\mat{R} = \mat{G}\T\mat{G}$ calculados solo con el gradiente actual $\mat{G} = \mat{U}\mat{\Sigma}\mat{V}\T$ (SVD reducida), con raíces $-1/4$ por lado. ¿Qué actualización obtienes?" options={[String.raw`$\mat{U}\mat{V}\T$: la ortogonalización de Muon.`, String.raw`$\mat{U}\mat{\Sigma}^{-1}\mat{V}\T$: la pseudoinversa traspuesta.`, String.raw`$\mat{G}/\norm{\mat{G}}_F$: el gradiente normalizado.`, String.raw`$\mat{U}\mat{\Sigma}^{1/2}\mat{V}\T$.`]} answer={0} optionNotes={[String.raw`Correcto: $\mat{U}\mat{\Sigma}^{-1/2}\,\mat{\Sigma}\,\mat{\Sigma}^{-1/2}\mat{V}\T$. Todos los valores singulares pasan a 1.`, String.raw`Eso sería con raíces $-1/2$ por lado: $\mat{\Sigma}^{-1}\mat{\Sigma}\mat{\Sigma}^{-1} = \mat{\Sigma}^{-1}$. Con $-1/4$ los exponentes suman $-1/2 - 1/2 + 1 = 0$.`, "La normalización de Frobenius conserva los cocientes entre valores singulares; Shampoo de un paso los iguala.", "Eso sería aplicar la raíz $-1/4$ en un solo lado."]} explanation="Shampoo y Muon son extremos de la misma familia: con memoria, Shampoo estima la curvatura de cada lado; sin memoria, solo puede igualar los valores singulares del gradiente actual." />
+
+<Quiz id="perfil-rendimiento" title="El más rápido que pierde" difficulty={2} question="En la celda de evaluación, el candidato B es el más rápido en dos de las cuatro cargas y casi empata en una tercera, con hasta 1.5 veces de aceleración, pero queda último en la puntuación de perfiles de rendimiento. ¿Por qué?" options={["Porque la puntuación premia la media de los tiempos, y B tiene más varianza.", String.raw`Porque falla (no alcanza el objetivo) en la mayoría de las semillas de una carga, y con $r = \infty$ esa carga no cuenta para ningún $\tau$: pierde un cuarto del área.`, "Porque el bootstrap invalida sus aceleraciones.", "Porque la puntuación solo mira la carga más difícil."]} answer={1} optionNotes={[String.raw`La puntuación no usa medias de tiempos, sino la fracción de cargas en las que el envío está dentro de un factor $\tau$ del mejor.`, String.raw`Correcto. El perfil de B nunca supera $3/4$, mientras que los de AdamW y A llegan a 1 dentro de $\tau \le 4$. La robustez entre cargas pesa tanto como la velocidad.`, "Sus intervalos bootstrap excluyen el 1 en «imagen»: allí la aceleración es real. El problema está en otra carga.", "Todas las cargas pesan lo mismo; lo decisivo es que en una de ellas B falla."]} explanation="Agregar con perfiles de rendimiento penaliza los fallos sin dejar que una carga con tiempos grandes domine la media. Es la razón por la que AlgoPerf los usa." />
+
+## Resumen
+
+<KeyIdea>Los precondicionadores que funcionan a escala explotan que los parámetros son matrices: K-FAC y Shampoo aproximan la curvatura con un factor por lado, SOAP ejecuta Adam en su base propia y Muon es Shampoo sin memoria. Pero un optimizador solo es mejor si gana en tiempo hasta objetivo, con el mismo presupuesto de ajuste, varias semillas y varias cargas.</KeyIdea>
+
+- K-FAC aproxima el bloque de Fisher de una capa por $\mat{A}\otimes\mat{G}$, exacto si entradas y gradientes de salida son independientes. La inversa es $\mat{A}^{-1}\otimes\mat{G}^{-1}$ y el paso, $\mat{G}^{-1}\nabla\mat{W}\mat{A}^{-1}$: de $(d_{\text{in}}d_{\text{out}})^3$ a $d_{\text{in}}^3 + d_{\text{out}}^3$. Se amortigua con Tikhonov factorizado.
+- Shampoo acumula $\mat{L} = \sum\mat{G}\mat{G}\T$ y $\mat{R} = \sum\mat{G}\T\mat{G}$ y actualiza con $\mat{L}^{-1/4}\mat{G}\mat{R}^{-1/4}$; sin acumular, es la ortogonalización de Muon. Sus raíces inversas se calculan cada $k$ pasos, en alta precisión y con amortiguamiento.
+- Shampoo con exponente $-1/2$ por lado es Adafactor en su base propia; SOAP pone Adam en esa base y es más estable y menos sensible a la frecuencia de recálculo.
+- Sophia usa una diagonal de la hessiana o de Gauss-Newton estimada (Hutchinson o GNB) con recorte por coordenada; sus resultados no se han confirmado con líneas base bien ajustadas.
+- Schedule-free evalúa el gradiente en una interpolación entre la sucesión de SGD y su promedio y publica el promedio; la conversión online-a-batch garantiza la cota en cualquier instante, y en la práctica iguala a un coseno ajustado sin fijar el horizonte.
+- Evaluar un optimizador es diseñar un experimento: tiempo hasta objetivo en hardware fijo, el mismo presupuesto de ajuste, reevaluación con semillas nuevas, intervalos de confianza y agregación robusta entre cargas, como en AlgoPerf.
