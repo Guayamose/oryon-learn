@@ -8,81 +8,181 @@ import AblationExplorer from '@/widgets/p06/l08/AblationExplorer';
 
 ## Cambiar una pieza y saber qué se ha cambiado
 
-El GPT de <Ref to="p06.gpt-model-implementation">esta ruta</Ref> utiliza posiciones aprendidas, LayerNorm, una MLP con GELU y una pareja de cabezas de clave y valor por cada cabeza de consulta. Vamos a construir una alternativa con posiciones rotatorias, RMSNorm, SwiGLU, menos cabezas KV y sin sesgos. El objetivo no es suponer que el bloque nuevo gana: es preparar una comparación que pueda mostrar una mejora, ninguna diferencia o una pérdida.
+El GPT de <Ref to="p06.gpt-model-implementation">esta ruta</Ref> copia las decisiones de GPT-2 (2019): posiciones aprendidas que se suman a los tokens, LayerNorm antes de cada subcapa, una MLP de ancho $4d$ con GELU, sesgos en todas las capas lineales y una pareja de cabezas de clave y valor por cada cabeza de consulta. Cuatro años después, [LLaMA](https://arxiv.org/abs/2302.13971) (2023) describe un bloque distinto: RMSNorm en lugar de LayerNorm, SwiGLU en lugar de GELU con un ancho de $\tfrac23 4d$ y posiciones rotatorias (RoPE, *rotary position embedding*) en lugar de absolutas; la implementación pública de [Llama 3](https://github.com/meta-llama/llama3/blob/main/llama/model.py) añade atención de consultas agrupadas (GQA, *grouped-query attention*) y no usa sesgos en las capas lineales.
 
-Antes de entrenar, mira qué hace una rotación en una pareja de coordenadas. La figura calcula el producto de dos vectores explícitos; no contiene resultados de un modelo aprendido. Mueve ambas posiciones por la misma cantidad y observa el producto, manteniendo fijos los vectores.
+| Pieza | GPT-2 | Bloque moderno | Qué promete |
+|---|---|---|---|
+| Posiciones | tabla aprendida sumada a la entrada | rotación de Q y K (RoPE) | el producto Q·K depende del desplazamiento relativo |
+| Normalización | LayerNorm (centra y escala) | RMSNorm (solo escala) | menos operaciones, mismo efecto estabilizador |
+| MLP | GELU, ancho $4d$ | SwiGLU, ancho $\approx 8d/3$ | mejor pérdida a igual número de parámetros |
+| Sesgos | en todas las lineales | ninguno | más simple; casi no cambia el número de parámetros |
+| Cabezas KV | una por consulta | compartidas por grupos (GQA) | caché KV más pequeña en inferencia |
+| Q y K | sin normalizar | QK-norm (opcional) | logits de atención acotados |
 
-<Figure title="Una rotación y una distancia" interactive caption="Dos vectores de consulta y clave se rotan en un plano. El producto depende del desplazamiento relativo cuando los vectores originales se mantienen fijos.">
+La tabla dice lo que cada pieza *promete*, no lo que da en tu modelo. [Narang y colaboradores (2021)](https://arxiv.org/abs/2102.11972) reimplementaron decenas de modificaciones del Transformer en un mismo código y con el mismo presupuesto, y su conclusión fue que la mayoría no mejora de forma apreciable; entre las que sí lo hicieron estaban precisamente las variantes GLU y RMSNorm. Eso es lo que vamos a hacer a escala reducida: una <Ref to="m31.ablation-study">ablación</Ref> que pueda mostrar una mejora, ninguna diferencia o una pérdida, y que diga cuál de las tres ha ocurrido con su incertidumbre.
+
+Empieza por la pieza más geométrica. En la figura, una consulta y una clave de dos coordenadas se rotan según sus posiciones $m$ y $n$. Pulsa «Sumar 1 a ambas posiciones» varias veces: las dos flechas de la izquierda giran, pero el producto no cambia. Después mueve solo $n$, o cambia una coordenada de $\vb{q}$: entonces sí cambia.
+
+<Figure title="Una rotación y una distancia" interactive caption="Una pareja de coordenadas con frecuencia ω = 0.5. A la izquierda, consulta y clave rotadas por sus posiciones; a la derecha, la consulta sin rotar y la clave rotada por la diferencia n − m. Los dos productos coinciden siempre.">
   <RotaryExplorer client:visible />
 </Figure>
 
-El <Concept id="p06.modern-llama-block">bloque moderno de este laboratorio</Concept> combina componentes estudiados por separado. La arquitectura [LLaMA](https://arxiv.org/abs/2302.13971) utiliza RMSNorm antes de las subcapas, RoPE y SwiGLU. La implementación pública de [Llama 3](https://github.com/meta-llama/llama3/blob/main/llama/model.py) también muestra atención de consultas agrupadas. La normalización de Q y K que añadiremos es una opción adicional: no la atribuimos a esa implementación.
+El <Concept id="p06.modern-llama-block">bloque moderno de este laboratorio</Concept> es el bloque pre-norm de GPT con cinco interruptores independientes (RoPE, RMSNorm, SwiGLU, sin sesgos, GQA) más un sexto, QK-norm, que LLaMA no usa pero que muchos modelos posteriores sí. Cada interruptor es una opción de configuración, de modo que la base, cada variante aislada y el bloque completo salen de la misma clase y del mismo bucle de entrenamiento.
 
 ## Posiciones como rotaciones
 
-Sea $d_h$ par y divide cada consulta y clave en parejas de coordenadas. En la pareja $j$, RoPE aplica en la posición $m$ la matriz ortogonal
+<Definition title="RoPE">
+
+Sea $d_h$ par la dimensión de cada cabeza. Se agrupan las coordenadas de consultas y claves en $d_h/2$ parejas consecutivas $(2j, 2j+1)$ con frecuencias fijas $\omega_j=b^{-2j/d_h}$, $j=0,\dots,d_h/2-1$, y base $b=10000$. En la posición $m$, RoPE aplica a la pareja $j$ la rotación
 
 $$
-\mat{R}_m^{(j)}=\begin{bmatrix}\cos(m\omega_j)&-\sin(m\omega_j)\\\sin(m\omega_j)&\cos(m\omega_j)\end{bmatrix}.
+\mat{R}_{m}^{(j)}=\begin{bmatrix}\cos(m\omega_j)&-\sin(m\omega_j)\\\sin(m\omega_j)&\cos(m\omega_j)\end{bmatrix},
 $$
 
-Las frecuencias $\omega_j$ son fijas y pueden ser distintas entre parejas. Para vectores originales $\vb{q},\vb{k}$ de esa pareja,
+y a todo el vector la matriz diagonal por bloques $\mat{R}_m=\operatorname{diag}(\mat{R}_m^{(0)},\dots,\mat{R}_m^{(d_h/2-1)})$. Se rotan $\vb{q}_m$ y $\vb{k}_n$; los valores no se rotan.
 
-$$
-(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})
-=\vb{q}\T\mat{R}_m\T\mat{R}_n\vb{k}
-=\vb{q}\T\mat{R}_{n-m}\vb{k}.
-$$
+</Definition>
 
-La última igualdad usa la composición de rotaciones. Con $\vb{q}$ y $\vb{k}$ fijos, desplazar $m$ y $n$ por la misma cantidad conserva el producto; también conserva las normas. Esto es una propiedad del término posicional, no una afirmación de que las representaciones contextuales completas dependan solo de la distancia: las entradas de las proyecciones cambian con el contexto. El trabajo original de [RoFormer](https://arxiv.org/abs/2104.09864) desarrolla la construcción.
+La primera pareja gira un radián por posición; la última, con $\omega_{d_h/2-1}=b^{-(d_h-2)/d_h}$, tarda del orden de $2\pi b$ posiciones en dar una vuelta. Es la misma escala geométrica de longitudes de onda que las posiciones sinusoidales del Transformer original, pero aplicada como rotación de Q y K en lugar de sumarse a la entrada. El trabajo de [RoFormer](https://arxiv.org/abs/2104.09864) introduce la construcción; la estudiaste en <Ref to="m18.rope">el módulo de Transformers</Ref>.
 
-La implementación siguiente rota Q y K, no V. Utiliza índices desde cero y pares de coordenadas consecutivas. Al comparar con una biblioteca hay que comprobar también la convención de parejas: una permutación distinta puede representar la misma idea matemática, pero no admite copiar pesos sin transformar.
+<Theorem title="El producto solo ve el desplazamiento">
 
-## Normalización, compuerta y cabezas KV
+Para $\vb{q},\vb{k}\in\R^{d_h}$ fijos y posiciones enteras $m,n$,
+$(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})=\vb{q}\T\mat{R}_{n-m}\vb{k}$. En particular, sumar la misma constante $c$ a $m$ y a $n$ no cambia el producto, y $\lVert\mat{R}_m\vb{q}\rVert=\lVert\vb{q}\rVert$.
 
-Para una fila $\vb{x}\in\R^d$, RMSNorm calcula
+</Theorem>
+
+<Proof>
+
+Cada bloque es una rotación plana, así que $(\mat{R}^{(j)}_m)\T=\mat{R}^{(j)}_{-m}$ y $\mat{R}^{(j)}_a\mat{R}^{(j)}_b=\mat{R}^{(j)}_{a+b}$ (los ángulos se suman). Como las matrices diagonales por bloques se multiplican y transponen bloque a bloque, lo mismo vale para $\mat{R}_m$. Entonces $(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})=\vb{q}\T\mat{R}_m\T\mat{R}_n\vb{k}=\vb{q}\T\mat{R}_{-m}\mat{R}_n\vb{k}=\vb{q}\T\mat{R}_{n-m}\vb{k}$. Con $m+c$ y $n+c$ la diferencia es la misma. La conservación de la norma es la ortogonalidad: $\mat{R}_m\T\mat{R}_m=\mat{R}_0=\mat{I}$.
+
+</Proof>
+
+El teorema habla del término posicional con $\vb{q}$ y $\vb{k}$ fijos. En un modelo, $\vb{q}_m=\mat{W}_Q\vb{x}_m$ depende del contenido de la posición $m$ y, a partir de la segunda capa, de todo el contexto anterior. Lo que sí se deduce es una propiedad exacta y comprobable: si el modelo no tiene posiciones absolutas, desplazar toda la secuencia no cambia ninguna puntuación de atención de la primera capa. El laboratorio lo comprueba.
+
+Dos detalles de implementación separan una RoPE correcta de una que solo lo parece. Primero, la convención de parejas: aquí $(2j,2j+1)$ son coordenadas consecutivas, mientras que otras implementaciones emparejan $j$ con $j+d_h/2$ (rotan «mitades»). Las dos son RoPE, pero sus pesos no son intercambiables sin permutar las filas de $\mat{W}_Q$ y $\mat{W}_K$. Segundo, el orden respecto a QK-norm: normalizamos y después rotamos, de modo que la rotación actúa sobre vectores ya normalizados y conserva su norma.
+
+## Normalizar sin centrar
+
+<Definition title="RMSNorm">
+
+Para una fila $\vb{x}\in\R^d$, con ganancia aprendida $\vb{g}\in\R^d$ y $\eps>0$,
 
 $$
 \operatorname{RMSNorm}(\vb{x})=\vb{g}\odot
 \frac{\vb{x}}{\sqrt{d^{-1}\sum_i x_i^2+\eps}}.
 $$
 
-No resta la media. Si todos los elementos son iguales y distintos de cero, LayerNorm los centra y su componente normalizada se anula, mientras RMSNorm conserva una dirección constante. El escalado aprendido y $\eps>0$ importan. [Zhang y Sennrich](https://arxiv.org/abs/1910.07467) presentan RMSNorm; la comparación debe fijar qué escala y qué sesgos tienen las dos variantes.
+</Definition>
 
-SwiGLU transforma una fila mediante
+LayerNorm resta la media y divide por la desviación típica; RMSNorm solo divide por la raíz de la media de los cuadrados. La diferencia se ve en un caso extremo: si todas las coordenadas valen lo mismo, $\vb{x}=c\vb{1}$ con $c\neq0$, LayerNorm devuelve el vector nulo (antes de su sesgo) y RMSNorm devuelve $\operatorname{sign}(c)\,\vb{g}$ (salvo el efecto de $\eps$). RMSNorm conserva la invariancia que importa para estabilizar, la de escala ($\operatorname{RMSNorm}(\lambda\vb{x})=\operatorname{RMSNorm}(\vb{x})$ para $\lambda>0$ cuando $\eps\to0$), y renuncia a la de traslación. [Zhang y Sennrich](https://arxiv.org/abs/1910.07467) la propusieron precisamente como una LayerNorm más barata. En la tabla 1 de Narang y colaboradores, con 223 millones de parámetros, cambiar LayerNorm por RMSNorm bajó la pérdida final de 1.838 a 1.821 y subió el ritmo de 3.50 a 3.68 pasos por segundo.
+
+La implementamos desde cero, y con un detalle de precisión: con autocast, la entrada de las normas de Q y K llega en bf16; calcular la media de cuadrados en bf16 pierde precisión y, además, mezclar una entrada bf16 con un peso float32 impide a PyTorch usar su núcleo fusionado. Nuestra versión sube a float32, normaliza y devuelve el tipo de la entrada, como hace la implementación de Llama.
+
+## Una MLP con compuerta
+
+<Definition title="SwiGLU">
+
+Con $\mat{W}_{\rm gate},\mat{W}_{\rm up}\in\R^{h\times d}$, $\mat{W}_{\rm out}\in\R^{d\times h}$ y $\operatorname{SiLU}(z)=z\,\sigma(z)$ aplicada coordenada a coordenada,
 
 $$
 \operatorname{SwiGLU}(\vb{x})=\mat{W}_{\rm out}
 \bigl(\operatorname{SiLU}(\mat{W}_{\rm gate}\vb{x})\odot(\mat{W}_{\rm up}\vb{x})\bigr).
 $$
 
-La MLP de GPT con ancho $4d$ tiene $8d^2$ pesos, sin contar sesgos. Las tres matrices de SwiGLU con ancho $h$ tienen $3dh$ pesos; igualarlos da $h=8d/3$ antes de redondear. Si además se eliminan sesgos, el ajuste exacto del número total de parámetros debe contar esos sesgos y las normalizaciones. El diseño de [Shazeer](https://arxiv.org/abs/2002.05202) compara variantes de compuertas, no garantiza que esta sustitución gane en nuestro corpus.
+</Definition>
 
-En atención de consultas agrupadas hay $H_q$ cabezas de consulta y $H_{kv}$ cabezas de claves y valores, con $H_q$ divisible por $H_{kv}$. Cada grupo comparte una cabeza KV; las consultas siguen siendo diferentes. Para una caché de $T$ posiciones, la clave y el valor ocupan $2BTH_{kv}d_h$ elementos, antes de metadatos. Pasar de 12 cabezas KV a 4, con igual $d_h$ y tipo, conserva un tercio de los elementos y reduce dos tercios. El trabajo de [Ainslie y colaboradores](https://arxiv.org/abs/2305.13245) estudia esta familia; esa reducción de almacenamiento no determina por sí sola la velocidad ni la pérdida.
+La rama $\mat{W}_{\rm up}\vb{x}$ propone un valor y la rama de compuerta decide, coordenada a coordenada y según la propia entrada, cuánto de él pasa. Es una interacción multiplicativa entre dos proyecciones lineales que la MLP de GPT no tiene.
 
-También probamos una variante concreta de QK-norm: RMSNorm aprendida sobre la dimensión de cada cabeza de Q y K, seguida de la escala habitual $1/\sqrt{d_h}$. El [QKNorm original](https://arxiv.org/abs/2010.04245) usa otra normalización y escala, así que nuestros resultados no son una reproducción directa de ese método. Normalizar no garantiza que los logits estén acotados durante todo el entrenamiento, pues las escalas aprendidas y los pesos cambian.
+El coste está en la tercera matriz. La MLP de GPT con ancho $4d$ tiene $2\cdot d\cdot 4d=8d^2$ pesos; SwiGLU con ancho $h$ tiene $3dh$. Igualarlos da $h=8d/3$, el $\tfrac23 4d$ de LLaMA: con $d=640$, $h\approx1706.7$; con $d=768$, exactamente 2048. Si no se reduce el ancho, la variante tiene un 50 % más de parámetros en la MLP y cualquier mejora queda confundida con el tamaño. En la tabla 1 de [Shazeer (2020)](https://arxiv.org/abs/2002.05202), con el ancho reducido de 3072 a 2048 para igualar parámetros y operaciones, la log-perplejidad en validación pasa de 1.997 (ReLU) y 1.983 (GELU) a 1.944 (SwiGLU) tras 65 536 pasos, con desviaciones de 0.003 a 0.010 entre cuatro ejecuciones; tras 524 288 pasos, de 1.677 y 1.679 a 1.636.
+
+## Quitar sesgos, compartir cabezas KV y normalizar Q y K
+
+**Sin sesgos.** Quitar los sesgos de las lineales y de LayerNorm elimina unos pocos miles de parámetros de casi 30 millones; el ancho de la MLP los recupera. El cambio es pequeño a propósito: sirve para comprobar que el protocolo no detecta diferencias donde no debería haberlas.
+
+**GQA.** Con <Ref to="m18.grouped-query-attention">atención de consultas agrupadas</Ref> hay $H_q$ cabezas de consulta y $H_{kv}$ de claves y valores, con $H_{kv}$ divisor de $H_q$: la cabeza de consulta $i$ usa la cabeza KV $\lfloor i\,H_{kv}/H_q\rfloor$. Las consultas siguen siendo $H_q$ distintas, de modo que el producto $\mat{Q}\mat{K}\T$ cuesta lo mismo; lo que se reduce es lo que hay que guardar y leer al generar. Para una caché de $T$ posiciones, lote $B$ y $L$ capas, claves y valores ocupan
+
+$$
+2\,L\,B\,T\,H_{kv}\,d_h \text{ elementos},
+$$
+
+proporcional a $H_{kv}$. Con nuestro modelo ($L=6$, $d_h=80$, bf16) son $2\cdot6\cdot8\cdot80\cdot2=15\,360$ bytes por token y secuencia con $H_{kv}=8$, y la mitad con $H_{kv}=4$. [Ainslie y colaboradores](https://arxiv.org/abs/2305.13245) motivan GQA así: la inferencia autorregresiva está limitada por el ancho de banda de memoria necesario para cargar claves y valores. En su tabla 1, un T5-XXL con 8 grupos KV obtiene una puntuación media de 47.1 frente a 47.2 con todas las cabezas, con un tiempo de inferencia de 0.28 s frente a 1.51 s. Ese resultado es de un modelo grande convertido desde uno entrenado; en el nuestro hay que medir si compartir cabezas cuesta pérdida.
+
+**QK-norm.** La variante que probamos aplica RMSNorm aprendida, sobre la dimensión de cada cabeza, a $\vb{q}$ y $\vb{k}$ antes de rotarlos, y mantiene la escala habitual $1/\sqrt{d_h}$. El [QKNorm original](https://arxiv.org/abs/2010.04245) usa normalización $\ell_2$ con una escala aprendida en lugar de $1/\sqrt{d_h}$, así que la nuestra es una variante, no una reproducción. Lo que gana se puede demostrar.
+
+<Theorem title="Logits acotados por las ganancias">
+
+Sean $\hat{\vb{q}}=\vb{g}_q\odot\vb{q}/\operatorname{rms}(\vb{q})$ y $\hat{\vb{k}}=\vb{g}_k\odot\vb{k}/\operatorname{rms}(\vb{k})$ con $\operatorname{rms}(\vb{v})=\sqrt{d_h^{-1}\sum_i v_i^2}$ y $\vb{q},\vb{k}\neq\vb{0}$ (el caso $\eps=0$). Entonces, para cualesquiera rotaciones RoPE,
+
+$$
+\frac{\bigl|(\mat{R}_m\hat{\vb{q}})\T(\mat{R}_n\hat{\vb{k}})\bigr|}{\sqrt{d_h}}\le \sqrt{d_h}\,\lVert\vb{g}_q\rVert_\infty\lVert\vb{g}_k\rVert_\infty .
+$$
+
+</Theorem>
+
+<Proof>
+
+Las rotaciones conservan normas, así que por Cauchy-Schwarz el numerador es como mucho $\lVert\hat{\vb{q}}\rVert\,\lVert\hat{\vb{k}}\rVert$. Además $\lVert\vb{q}/\operatorname{rms}(\vb{q})\rVert^2=\sum_i q_i^2\big/\bigl(d_h^{-1}\sum_i q_i^2\bigr)=d_h$, y multiplicar coordenada a coordenada por $\vb{g}_q$ multiplica la norma como mucho por $\lVert\vb{g}_q\rVert_\infty$. Así $\lVert\hat{\vb{q}}\rVert\le\sqrt{d_h}\lVert\vb{g}_q\rVert_\infty$, igual para $\hat{\vb{k}}$, y al dividir por $\sqrt{d_h}$ queda la cota.
+
+</Proof>
+
+Sin QK-norm, los logits crecen con las normas de $\mat{W}_Q$ y $\mat{W}_K$, que nada limita; con ella, solo pueden crecer si crecen las ganancias. Con $d_h=80$ y ganancias iniciales iguales a 1, la cota es $\sqrt{80}\approx8.94$. No es una garantía de estabilidad durante todo el entrenamiento, porque las ganancias se aprenden, pero desplaza el problema a $2d_h$ números por capa que se pueden vigilar. Ver <Ref to="m18.qk-normalization">QK-norm</Ref>.
 
 ## El experimento que distinguiría los cambios
 
-Una <Concept id="p06.architecture-ablation-protocol">ablación de arquitectura</Concept> necesita una comparación explícita. La línea base conserva las piezas de GPT y cada variante cambia un componente; otra combina los cambios. Usamos los mismos documentos, longitud, número de objetivos y régimen de entrenamiento para todas. El código adapta el ancho de la MLP para acercar el número de parámetros al de la base; como los anchos son enteros, registra la diferencia residual. Este ajuste cambia también la capacidad de la MLP: por tanto la comparación de GQA con presupuesto de parámetros emparejado no aísla exclusivamente el número de cabezas.
+<Definition title="Protocolo de ablación de arquitectura">
 
-Igualar tokens y parámetros no iguala exactamente FLOPs: GQA cambia las proyecciones de K y V, y las variantes tienen operaciones distintas. Hay que registrar tiempo, memoria y un conteo de cómputo comparable, o limitar la conclusión a presupuesto de tokens y parámetros. El laboratorio imprime esos parámetros y tiempo; no presenta igualdad exacta de cómputo. Para estudiar la sensibilidad a la tasa, prueba las mismas tasas candidatas por variante con semillas de selección independientes y decide con una parte reservada de validación. Después entrena cada elección con tres semillas de evaluación y usa otra parte reservada para el resultado final. No uses la misma evaluación tanto para seleccionar la tasa como para afirmar una mejora sin señalar el sesgo.
+Una <Concept id="p06.architecture-ablation-protocol">ablación de arquitectura</Concept> compara una línea base con variantes que cambian un único componente cada una, más una variante que los combina, bajo un presupuesto común declarado de antemano (datos, tokens de entrenamiento, parámetros y plan de la tasa de aprendizaje). Cada variante recibe su propia tasa, elegida en una partición de selección; después se entrena con varias semillas de evaluación compartidas con la base, y el efecto se estima con las diferencias emparejadas por semilla en una partición de evaluación distinta, con su intervalo y una corrección por comparaciones múltiples.
 
-<Figure title="Explorador de ablaciones" interactive caption="Carga resultados medidos del barrido. Las curvas y los intervalos se calculan a partir de las semillas registradas, no de valores inventados.">
-  <AblationExplorer client:visible />
-</Figure>
+</Definition>
 
-Calcula la diferencia de pérdida por semilla emparejada, $\Delta_s=\Loss_{\rm variante,s}-\Loss_{\rm base,s}$. Una media negativa favorece a la variante en esa muestra. Con tres semillas, la desviación y cualquier intervalo son muy inciertos; la ausencia de evidencia de mejora no demuestra equivalencia. Registra también qué semillas y puntos faltan. El barrido de tasas, la multiplicidad de comparaciones y las posibles interacciones impiden tratar cada diferencia aislada como una conclusión definitiva. La configuración final requiere considerar pérdida, incertidumbre y coste, no solo la mejor cifra.
+Cada cláusula de la definición cierra una puerta a una conclusión falsa.
 
-<Warning title="Tres comparaciones distintas">
+**Un solo cambio por variante.** Si una variante cambia dos cosas, su efecto no se puede atribuir a ninguna. La variante combinada mide otra cosa, la mejora acumulada, que no tiene por qué ser la suma de las individuales: los componentes interactúan.
 
-Mismo número de tokens, mismo número de parámetros y mismo cómputo son restricciones distintas. Ajustar una puede alterar otra; una sola semilla y un único learning rate no justifican atribuir un cambio a la arquitectura.
+**El mismo presupuesto.** Igualar tokens, parámetros y cómputo son tres restricciones distintas. Igualamos los tokens (mismo número de pasos, lote y contexto) y los parámetros del cuerpo, los de las capas que multiplican matrices, excluidas las tablas de tokens y posiciones. El ancho de la MLP es el grado de libertad: el número de parámetros es una función afín del ancho, así que basta evaluarla en dos anchos para resolver el ancho que más se acerca al objetivo. Igualar el cuerpo iguala también, en primera aproximación, el cómputo por token: las multiplicaciones de matrices cuestan unas $6N_{\rm cuerpo}$ operaciones por token entre ida y vuelta, más un término de atención proporcional a $L\,T\,d$ que ninguna de nuestras variantes cambia (GQA reduce $H_{kv}$, no las consultas). Lo que no se iguala es el tiempo real, porque las operaciones elemento a elemento, las normas y la eficiencia de cada núcleo difieren: por eso se mide aparte. Hay una consecuencia que conviene tener presente: la variante GQA ahorra parámetros en $\mat{W}_K$ y $\mat{W}_V$ y los devuelve en una MLP más ancha, así que su comparación no aísla exclusivamente el número de cabezas.
+
+**Una tasa por variante.** La tasa óptima depende de la arquitectura. Si todas usan la tasa de la base, la base juega en casa y una variante que tolera tasas mayores aparece peor de lo que es. Cada variante prueba la misma rejilla de tasas con una semilla de selección, se elige la mejor por la pérdida en la partición de selección y solo después se entrena con las semillas de evaluación, evaluadas en otra partición. Usar la misma evaluación para elegir y para afirmar sesga a favor de la variante elegida.
+
+**Diferencias emparejadas.** Para una misma semilla, la base y la variante ven los mismos lotes en el mismo orden y se evalúan en las mismas ventanas. Así su ruido se parece, y la diferencia $\Delta_s=\Loss_{{\rm var},s}-\Loss_{{\rm base},s}$ lo cancela en parte. Formalmente, si las pérdidas de una semilla tienen varianzas $\sigma_v^2$ y $\sigma_b^2$ y correlación $\rho$,
+
+$$
+\operatorname{Var}(\Delta_s)=\sigma_v^2+\sigma_b^2-2\rho\,\sigma_v\sigma_b ,
+$$
+
+que con $\rho>0$ es menor que la varianza de comparar ejecuciones independientes. Es el mismo principio que las <Ref to="m31.paired-example-tests">pruebas emparejadas por ejemplo</Ref>. Con $n$ semillas, media $\bar\Delta$ y desviación muestral $s_\Delta$, el intervalo t bilateral del 95 % es
+
+$$
+\bar\Delta\pm t_{0.975,\,n-1}\,\frac{s_\Delta}{\sqrt n},\qquad t_{0.975,2}\approx4.303 .
+$$
+
+Presupone diferencias independientes y aproximadamente normales. Con $n=3$, el cuantil es más del doble que el 1.96 normal: tres semillas solo resuelven efectos grandes frente a su dispersión. Un intervalo que contiene el cero no demuestra que el efecto sea nulo, solo que estas semillas no lo distinguen.
+
+**Comparaciones múltiples.** Con siete variantes frente a la base, la probabilidad de que al menos un intervalo excluya el cero por azar es mayor que el 5 % nominal. El método de Holm ordena los valores p de menor a mayor, multiplica el $k$-ésimo por $m-k+1$ y fuerza que la secuencia no decrezca; controla la probabilidad de algún falso positivo en la familia sin suponer independencia. Ver también la <Ref to="m00.multi-seed-evaluation">evaluación con varias semillas</Ref>.
+
+<Warning title="Una tasa para todos">
+
+Comparar todas las variantes con la tasa que funcionó en la base favorece a la base. El síntoma típico: una variante con normalizaciones adicionales (QK-norm, RMSNorm) que tolera tasas más altas parece no aportar nada. El barrido de tasas por variante, aunque sea de dos o tres valores, es parte del experimento, no un adorno.
 
 </Warning>
 
-## Laboratorio: componentes y controles
+<Warning title="Cambiar la MLP es cambiar los parámetros">
 
-La primera celda implementa el bloque y ejecuta pruebas pequeñas en CPU. La segunda prepara un barrido real que reutiliza los datos verificados del piloto de p06-l04. No ejecuta el barrido salvo que se establezca `P06_L08_RUN=1`: son muchas ejecuciones de alrededor de 30 millones de parámetros y deben hacerse cuando la GPU esté disponible. Su salida se guarda en `P06_ABLATION_DIR` y puede cargarse en la figura. Los valores de este protocolo son decisiones experimentales, no mediciones ya obtenidas.
+SwiGLU con el ancho de la MLP de GPT tiene un 50 % más de pesos en la MLP. Si la variante gana, no sabes si gana la compuerta o el tamaño. Ajusta el ancho a $\approx 8d/3$, registra la diferencia residual de parámetros y, si comparas a cómputo igual, dilo en el resultado.
+
+</Warning>
+
+<Warning title="Una semilla no es un resultado">
+
+Con una semilla no hay forma de separar el efecto del ruido de inicialización y del orden de los datos. Shazeer midió desviaciones de 0.003 a 0.010 entre cuatro ejecuciones idénticas, del mismo orden que muchas de las mejoras que se publican. Tres semillas emparejadas son el mínimo para un intervalo, y aun así es ancho.
+
+</Warning>
+
+## Laboratorio: componentes, tabla y barrido
+
+El laboratorio tiene cuatro celdas que se ejecutan en el mismo cuaderno. La primera implementa el bloque configurable desde cero y comprueba cada componente en CPU con tensores pequeños. La segunda construye la tabla con diferencias emparejadas, intervalos t y Holm, y la prueba con números sintéticos. La tercera define el protocolo y el barrido reanudable. La cuarta lo lanza cuando se lo pides con una variable de entorno, de modo que ejecutar el cuaderno de arriba abajo no inicia horas de entrenamiento por accidente.
+
+Datos que necesita, de lecciones anteriores: el barrido completo lee el corpus de <Ref to="p06-l06">el preentrenamiento largo</Ref> (`P06_PRETRAIN_DIR/corpus`, por defecto `p06_pretrain/corpus`), y la ejecución corta de verificación, la muestra de <Ref to="p06-l02">p06-l02</Ref> (`P06_DATA_DIR`, por defecto `p06_data`). Los dos manifiestos tienen el mismo formato y el mismo vocabulario de 512 tokens más el de fin de texto; las celdas verifican el SHA-256 de cada shard antes de usarlo.
 
 ```python run runtime=local title="Bloque moderno y pruebas de componentes"
 import math
@@ -93,41 +193,51 @@ import torch.nn.functional as F
 torch.set_num_threads(2)
 
 def rotate(x, positions, base=10000.0):
-    # x: lote, cabezas, posiciones, canales; los canales se agrupan de dos en dos.
+    """RoPE sobre el último eje de x (lote, cabezas, posiciones, canales), en parejas consecutivas."""
     width = x.shape[-1]
     if width % 2:
         raise ValueError('La dimensión de cabeza debe ser par')
     inv = base ** (-torch.arange(0, width, 2, device=x.device, dtype=torch.float32) / width)
-    angle = positions.to(device=x.device, dtype=torch.float32)[None, None, :, None] * inv
+    angle = positions.to(device=x.device, dtype=torch.float32)[:, None] * inv   # (posiciones, width/2)
     c, s = angle.cos().to(x.dtype), angle.sin().to(x.dtype)
     even, odd = x[..., 0::2], x[..., 1::2]
-    return torch.stack((even*c-odd*s, even*s+odd*c), dim=-1).flatten(-2)
+    return torch.stack((even*c - odd*s, even*s + odd*c), dim=-1).flatten(-2)
+
+class RMSNorm(nn.Module):
+    """RMSNorm desde cero: sin restar la media, en float32 y devuelta en el tipo de la entrada."""
+    def __init__(self, d, eps=1e-5):
+        super().__init__()
+        self.eps, self.weight = eps, nn.Parameter(torch.ones(d))
+    def forward(self, x):
+        x32 = x.float()
+        y = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (y * self.weight).to(x.dtype)
 
 class Attention(nn.Module):
     def __init__(self, d, heads, kv_heads, bias, rope, qknorm):
         super().__init__()
         if d % heads or heads % kv_heads or (d // heads) % 2:
-            raise ValueError('Cabezas incompatibles o dimensión impar')
-        self.heads, self.kv_heads, self.width, self.rope = heads, kv_heads, d//heads, rope
+            raise ValueError('Cabezas incompatibles o dimensión de cabeza impar')
+        self.heads, self.kv_heads, self.width, self.rope = heads, kv_heads, d // heads, rope
         self.q = nn.Linear(d, d, bias=bias)
         self.k = nn.Linear(d, kv_heads*self.width, bias=bias)
         self.v = nn.Linear(d, kv_heads*self.width, bias=bias)
         self.out = nn.Linear(d, d, bias=bias)
-        self.qnorm = nn.RMSNorm(self.width, eps=1e-5) if qknorm else nn.Identity()
-        self.knorm = nn.RMSNorm(self.width, eps=1e-5) if qknorm else nn.Identity()
+        self.qnorm = RMSNorm(self.width) if qknorm else nn.Identity()
+        self.knorm = RMSNorm(self.width) if qknorm else nn.Identity()
     def forward(self, x):
         b, t, d = x.shape
-        q = self.q(x).view(b,t,self.heads,self.width).transpose(1,2)
-        k = self.k(x).view(b,t,self.kv_heads,self.width).transpose(1,2)
-        v = self.v(x).view(b,t,self.kv_heads,self.width).transpose(1,2)
-        q, k = self.qnorm(q), self.knorm(k)
+        q = self.q(x).view(b, t, self.heads, self.width).transpose(1, 2)
+        k = self.k(x).view(b, t, self.kv_heads, self.width).transpose(1, 2)
+        v = self.v(x).view(b, t, self.kv_heads, self.width).transpose(1, 2)
+        q, k = self.qnorm(q), self.knorm(k)          # QK-norm por cabeza, antes de rotar
         if self.rope:
             pos = torch.arange(t, device=x.device)
-            q, k = rotate(q, pos), rotate(k, pos)
-        repeat = self.heads // self.kv_heads
+            q, k = rotate(q, pos), rotate(k, pos)    # V no se rota
+        repeat = self.heads // self.kv_heads         # cada cabeza KV sirve a un grupo de consultas
         k, v = k.repeat_interleave(repeat, dim=1), v.repeat_interleave(repeat, dim=1)
-        result = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=0.0)
-        return self.out(result.transpose(1,2).contiguous().view(b,t,d))
+        result = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.out(result.transpose(1, 2).contiguous().view(b, t, d))
 
 class FeedForward(nn.Module):
     def __init__(self, d, hidden, bias, swiglu):
@@ -137,14 +247,16 @@ class FeedForward(nn.Module):
         self.gate = nn.Linear(d, hidden, bias=bias) if swiglu else None
         self.out = nn.Linear(hidden, d, bias=bias)
     def forward(self, x):
-        h = F.silu(self.gate(x))*self.up(x) if self.swiglu else F.gelu(self.up(x), approximate='tanh')
+        h = F.silu(self.gate(x)) * self.up(x) if self.swiglu else F.gelu(self.up(x), approximate='tanh')
         return self.out(h)
+
+def make_norm(d, cfg):
+    return RMSNorm(d) if cfg['rms'] else nn.LayerNorm(d, eps=1e-5, bias=cfg['bias'])
 
 class Block(nn.Module):
     def __init__(self, d, heads, hidden, cfg):
         super().__init__()
-        norm = lambda: nn.RMSNorm(d, eps=1e-5) if cfg['rms'] else nn.LayerNorm(d, eps=1e-5, bias=cfg['bias'])
-        self.n1, self.n2 = norm(), norm()
+        self.n1, self.n2 = make_norm(d, cfg), make_norm(d, cfg)
         self.attn = Attention(d, heads, cfg['kv_heads'], cfg['bias'], cfg['rope'], cfg['qknorm'])
         self.mlp = FeedForward(d, hidden, cfg['bias'], cfg['swiglu'])
     def forward(self, x):
@@ -152,15 +264,16 @@ class Block(nn.Module):
         return x + self.mlp(self.n2(x))
 
 class StudyGPT(nn.Module):
+    """GPT de estudio: cada opción de cfg activa una pieza del bloque moderno."""
     def __init__(self, vocab, context, d, layers, heads, hidden, cfg):
         super().__init__()
         self.context, self.cfg = context, dict(cfg)
         self.token = nn.Embedding(vocab, d)
         self.position = None if cfg['rope'] else nn.Embedding(context, d)
         self.blocks = nn.ModuleList([Block(d, heads, hidden, cfg) for _ in range(layers)])
-        self.norm = nn.RMSNorm(d, eps=1e-5) if cfg['rms'] else nn.LayerNorm(d, eps=1e-5, bias=cfg['bias'])
+        self.norm = make_norm(d, cfg)
         self.apply(self.init)
-        for block in self.blocks:
+        for block in self.blocks:   # proyecciones que suman al residuo, escaladas como en GPT-2
             nn.init.normal_(block.attn.out.weight, std=0.02/math.sqrt(2*layers))
             nn.init.normal_(block.mlp.out.weight, std=0.02/math.sqrt(2*layers))
     @staticmethod
@@ -178,192 +291,416 @@ class StudyGPT(nn.Module):
             x = x + self.position(torch.arange(t, device=ids.device))
         for block in self.blocks:
             x = block(x)
-        return F.linear(self.norm(x), self.token.weight)
+        return F.linear(self.norm(x), self.token.weight)   # salida atada a la tabla de tokens
 
 def configs(heads):
     base = dict(rope=False, rms=False, swiglu=False, bias=True, kv_heads=heads, qknorm=False)
-    out = {'base':base}
-    for name, changes in [('rope',dict(rope=True)), ('rms',dict(rms=True)),
-                          ('swiglu',dict(swiglu=True)), ('sin_sesgos',dict(bias=False)),
-                          ('gqa',dict(kv_heads=heads//2)), ('qknorm',dict(qknorm=True)),
-                          ('moderno',dict(rope=True,rms=True,swiglu=True,bias=False,
-                                          kv_heads=heads//2,qknorm=True))]:
+    out = {'base': base}
+    for name, changes in [('rope', dict(rope=True)), ('rms', dict(rms=True)),
+                          ('swiglu', dict(swiglu=True)), ('sin_sesgos', dict(bias=False)),
+                          ('gqa', dict(kv_heads=heads//2)), ('qknorm', dict(qknorm=True)),
+                          ('moderno', dict(rope=True, rms=True, swiglu=True, bias=False,
+                                           kv_heads=heads//2, qknorm=True))]:
         out[name] = dict(base, **changes)
     return out
+
+def body_params(model):
+    """Parámetros sin las tablas de tokens y posiciones: los que pasan por multiplicaciones de matrices."""
+    skip = {id(model.token.weight)} | ({id(model.position.weight)} if model.position is not None else set())
+    return sum(p.numel() for p in model.parameters() if id(p) not in skip)
 
 def count_for(vocab, context, d, layers, heads, hidden, cfg):
     with torch.device('meta'):
         model = StudyGPT(vocab, context, d, layers, heads, hidden, cfg)
-    return sum(p.numel() for p in model.parameters())
+    return body_params(model), sum(p.numel() for p in model.parameters())
 
 def matched_width(vocab, context, d, layers, heads, target, cfg):
-    a = count_for(vocab,context,d,layers,heads,1,cfg)
-    b = count_for(vocab,context,d,layers,heads,2,cfg)
-    slope = b-a
-    hidden = max(1, round(1+(target-a)/slope))
-    return hidden, count_for(vocab,context,d,layers,heads,hidden,cfg)
+    """Ancho de la MLP cuyo número de parámetros del cuerpo queda más cerca de target (es afín en el ancho)."""
+    a, b = count_for(vocab, context, d, layers, heads, 1, cfg)[0], count_for(vocab, context, d, layers, heads, 2, cfg)[0]
+    hidden = max(1, round(1 + (target - a) / (b - a)))
+    return (hidden, *count_for(vocab, context, d, layers, heads, hidden, cfg))
 
-# Pruebas con tensores pequeños, no resultados de entrenamiento.
+# ---- Pruebas con tensores pequeños: identidades y formas, no resultados de entrenamiento.
 torch.manual_seed(8)
-q, k = torch.randn(1,2,1,8), torch.randn(1,2,1,8)
+q, k = torch.randn(1, 2, 1, 8), torch.randn(1, 2, 1, 8)
 def r(x, position): return rotate(x, torch.tensor([position]))
-assert torch.allclose((r(q,3)*r(k,7)).sum(-1), (r(q,13)*r(k,17)).sum(-1), atol=1e-6)
-assert torch.allclose(r(q,3).norm(dim=-1), q.norm(dim=-1), atol=1e-6)
-one = torch.ones(2,8)
-assert torch.allclose(nn.LayerNorm(8,elementwise_affine=False)(one), torch.zeros_like(one))
-assert torch.allclose(nn.RMSNorm(8,elementwise_affine=False)(one), one, atol=1e-5)
-q = torch.randn(1,4,5,8); k = torch.randn(1,2,5,8); v = torch.randn(1,2,5,8)
-expanded = F.scaled_dot_product_attention(q,k.repeat_interleave(2,1),v.repeat_interleave(2,1),is_causal=True)
-manual = torch.cat([F.scaled_dot_product_attention(q[:,i:i+1],k[:,i//2:i//2+1],v[:,i//2:i//2+1],is_causal=True) for i in range(4)], dim=1)
+# 1. RoPE: el producto depende solo de n - m (todas las frecuencias a la vez) y conserva normas.
+assert torch.allclose((r(q, 3)*r(k, 7)).sum(-1), (r(q, 13)*r(k, 17)).sum(-1), atol=1e-5)
+assert torch.allclose(r(q, 3).norm(dim=-1), q.norm(dim=-1), atol=1e-6)
+assert not torch.allclose((r(q, 3)*r(k, 7)).sum(-1), (r(q, 3)*r(k, 8)).sum(-1), atol=1e-3)
+# 2. Con RoPE y sin posiciones absolutas, desplazar la secuencia no cambia las puntuaciones.
+att = Attention(16, 2, 2, False, True, False)
+x = torch.randn(1, 6, 16)
+with torch.no_grad():
+    qq = att.q(x).view(1, 6, 2, 8).transpose(1, 2); kk = att.k(x).view(1, 6, 2, 8).transpose(1, 2)
+    s0 = rotate(qq, torch.arange(6)) @ rotate(kk, torch.arange(6)).transpose(-1, -2)
+    s5 = rotate(qq, torch.arange(6)+5) @ rotate(kk, torch.arange(6)+5).transpose(-1, -2)
+assert torch.allclose(s0, s5, atol=1e-5)
+# 3. RMSNorm coincide con la de PyTorch, conserva un vector constante y LayerNorm lo anula.
+z = torch.randn(3, 8) * 5
+assert torch.allclose(RMSNorm(8)(z), nn.RMSNorm(8, eps=1e-5)(z), atol=1e-5)
+one = torch.ones(2, 8)
+assert torch.allclose(nn.LayerNorm(8, elementwise_affine=False)(one), torch.zeros_like(one))
+assert torch.allclose(RMSNorm(8)(one), one, atol=1e-5)
+# 4. GQA: repetir las cabezas KV equivale a que cada consulta use la de su grupo.
+q = torch.randn(1, 4, 5, 8); k = torch.randn(1, 2, 5, 8); v = torch.randn(1, 2, 5, 8)
+expanded = F.scaled_dot_product_attention(q, k.repeat_interleave(2, 1), v.repeat_interleave(2, 1), is_causal=True)
+manual = torch.cat([F.scaled_dot_product_attention(q[:, i:i+1], k[:, i//2:i//2+1], v[:, i//2:i//2+1], is_causal=True)
+                    for i in range(4)], dim=1)
 assert torch.allclose(expanded, manual, atol=1e-6)
+# 5. SwiGLU coincide con su fórmula y deja pasar gradientes.
 ff = FeedForward(4, 6, False, True)
 sample = torch.randn(3, 4, requires_grad=True)
-explicit = ff.out(F.silu(ff.gate(sample))*ff.up(sample))
-assert torch.allclose(ff(sample), explicit, atol=1e-7)
+assert torch.allclose(ff(sample), ff.out(F.silu(ff.gate(sample))*ff.up(sample)), atol=1e-7)
 ff(sample).sum().backward()
 assert sample.grad is not None and torch.isfinite(sample.grad).all()
+# 6. Causalidad en todas las variantes: cambiar el futuro no altera los logits del pasado.
 for name, cfg in configs(4).items():
-    model = StudyGPT(31,12,32,2,4,64,cfg).eval()
-    ids = torch.randint(0,31,(2,12)); altered = ids.clone(); altered[:,6:] = (altered[:,6:]+1)%31
+    model = StudyGPT(31, 12, 32, 2, 4, 64, cfg).eval()
+    ids = torch.randint(0, 31, (2, 12)); altered = ids.clone(); altered[:, 6:] = (altered[:, 6:]+1) % 31
     with torch.no_grad():
-        a,b = model(ids),model(altered)
-    assert a.shape == (2,12,31) and torch.allclose(a[:,:6],b[:,:6],atol=1e-6)
-    assert torch.isfinite(a).all()
-target = count_for(513,128,640,6,8,2560,configs(8)['base'])
-print('RoPE, RMSNorm, GQA y causalidad: controles superados')
-print('Parámetros de la base de estudio:', target)
-for name,cfg in configs(8).items():
-    width,count = matched_width(513,128,640,6,8,target,cfg)
-    print(name, 'ancho MLP',width,'parámetros',count,'diferencia',count-target)
+        a, b = model(ids), model(altered)
+    assert a.shape == (2, 12, 31) and torch.isfinite(a).all() and torch.allclose(a[:, :6], b[:, :6], atol=1e-5)
+print('RoPE, RMSNorm, GQA, SwiGLU y causalidad: controles superados')
+
+# ---- Presupuesto de parámetros del modelo de estudio (vocabulario de p06-l02: 512 + fin de texto).
+VOCAB, CONTEXT, D, LAYERS, HEADS = 513, 512, 640, 6, 8
+target, total = count_for(VOCAB, CONTEXT, D, LAYERS, HEADS, 4*D, configs(HEADS)['base'])
+print(f'Base: {target:,} parámetros de cuerpo, {total:,} en total')
+for name, cfg in configs(HEADS).items():
+    hidden, body, total = matched_width(VOCAB, CONTEXT, D, LAYERS, HEADS, target, cfg)
+    step = count_for(VOCAB, CONTEXT, D, LAYERS, HEADS, hidden+1, cfg)[0] - body
+    assert abs(body - target) <= step / 2            # el redondeo deja el error en medio escalón
+    kv = 2 * LAYERS * cfg['kv_heads'] * (D // HEADS) * 2  # K y V, todas las capas, bf16
+    print(f'{name:>10}  ancho MLP {hidden:5d}  cuerpo {body:,} ({body-target:+,})  '
+          f'total {total:,}  caché KV {kv:,} B por token')
 ```
 
-Las pruebas de arriba comprueban identidades y formas en ejemplos pequeños; no son un resultado de ablación ni verifican calidad de texto. La línea base y las variantes de estudio son modelos nuevos, no los pesos preentrenados de GPT-2. El tamaño de la MLP se ajusta en todas las variantes al presupuesto de parámetros de la base; la tabla impresa muestra el redondeo efectivo.
+La tabla de presupuestos muestra el redondeo efectivo: ninguna variante se separa de la base más de 4160 parámetros de cuerpo, menos de dos diezmilésimas. Las variantes con RoPE tienen 327 680 parámetros totales menos porque no tienen tabla de posiciones; por eso igualamos el cuerpo y no el total. El ancho de SwiGLU, 1706, es el $8d/3$ de la sección anterior, y la variante GQA recibe una MLP de 2880 en lugar de 2560.
 
-El explorador usa cuantiles de la distribución t de Student, redondeados a cuatro decimales, para sus intervalos bilaterales del 95 %. Esta comprobación lee los valores efectivamente incluidos en el widget y los compara con SciPy para todos sus grados de libertad admitidos; no crea datos de validación.
-
-```python run runtime=local title="Comprobar los cuantiles del explorador"
-import re
-import os
-from pathlib import Path
+```python run runtime=local title="Tabla de ablación con intervalos"
 import numpy as np
-from scipy.stats import t
-starting = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
-root = next(p for p in (starting, *starting.parents) if (p/'src/widgets/p06/l08/AblationExplorer.tsx').is_file())
-widget = (root/'src/widgets/p06/l08/AblationExplorer.tsx').read_text(encoding='utf-8')
-match = re.search(r'const T95 = \[([^\]]+)\]', widget)
-assert match is not None
-quantiles = np.array([float(x.strip()) for x in match.group(1).split(',')])
-assert len(quantiles) == 30
-expected = t.ppf(0.975, np.arange(1,31))
-assert np.all(np.abs(quantiles-expected) < 0.000051)
-print('Cuantiles t bilaterales del 95 % comprobados:', len(quantiles))
+from scipy import stats
+
+def paired(runs, baseline, variant, tokens=None):
+    """Diferencias Δ_s = L_variante,s − L_base,s en el mismo checkpoint (el último si tokens es None)."""
+    def at(run):
+        points = {p['tokens']: p['val_loss'] for p in run['checkpoints']}
+        return points.get(tokens if tokens is not None else max(points))
+    base = {r['seed']: at(r) for r in runs if r['variant'] == baseline}
+    diffs = {r['seed']: at(r) - base[r['seed']] for r in runs
+             if r['variant'] == variant and r['seed'] in base and at(r) is not None and base[r['seed']] is not None}
+    return np.array([diffs[s] for s in sorted(diffs)])
+
+def summarize(d, level=0.95):
+    """Media, intervalo t bilateral y valor p de la prueba t emparejada sobre las diferencias d."""
+    n = len(d)
+    mean = float(d.mean()) if n else float('nan')
+    if n < 2:
+        return dict(n=n, mean=mean, lo=float('nan'), hi=float('nan'), p=float('nan'))
+    se = d.std(ddof=1) / np.sqrt(n)
+    half = stats.t.ppf(0.5 + level/2, n - 1) * se
+    p = float(2*stats.t.sf(abs(mean)/se, n - 1)) if se > 0 else (0.0 if mean else 1.0)
+    return dict(n=n, mean=mean, lo=mean - half, hi=mean + half, p=p)
+
+def holm(pvalues):
+    """Ajuste de Holm para controlar la tasa de error por familia al comparar varias variantes."""
+    order = np.argsort(pvalues); m = len(pvalues); adjusted = np.empty(m); running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * pvalues[i]))
+        adjusted[i] = running
+    return adjusted
+
+def ablation_table(artifact, baseline='base'):
+    runs = artifact['runs']
+    names = list(dict.fromkeys(r['variant'] for r in runs))
+    rows = []
+    for name in names:
+        finals = np.array([min(r['checkpoints'], key=lambda p: -p['tokens'])['val_loss']
+                           for r in runs if r['variant'] == name])
+        own = [r for r in runs if r['variant'] == name]
+        rows.append(dict(variant=name, n=len(finals), loss=finals.mean(), sd=finals.std(ddof=1) if len(finals) > 1 else float('nan'),
+                         lr=own[0].get('lr'), tokens_per_s=np.mean([r['config']['tokens_per_second'] for r in own]) if 'config' in own[0] else float('nan'),
+                         memory_gib=max(r['config']['peak_allocated_bytes'] for r in own)/2**30 if 'config' in own[0] else float('nan'),
+                         **({} if name == baseline else {'delta': summarize(paired(runs, baseline, name))})))
+    others = [row for row in rows if 'delta' in row]
+    for row, p in zip(others, holm(np.array([row['delta']['p'] for row in others]))):
+        row['p_holm'] = p
+    print(f"{'variante':>11} {'n':>2} {'pérdida':>8} {'desv.':>7} {'Δ media':>8} {'IC 95 % de Δ':>20} {'p Holm':>7} {'tasa':>7} {'tok/s':>8} {'GiB':>5}")
+    for row in rows:
+        d = row.get('delta')
+        ic = f"[{d['lo']:+.4f}, {d['hi']:+.4f}]" if d else ''
+        print(f"{row['variant']:>11} {row['n']:>2} {row['loss']:8.4f} {row['sd']:7.4f} "
+              f"{(format(d['mean'], '+.4f') if d else ''):>8} {ic:>20} {(format(row['p_holm'], '.3f') if d else ''):>7} "
+              f"{row['lr'] if row['lr'] else float('nan'):7.1e} {row['tokens_per_s']:8.0f} {row['memory_gib']:5.2f}")
+    return rows
+
+# ---- Pruebas de la tabla con valores sintéticos elegidos a mano (no son mediciones).
+d = np.array([-0.02, -0.01, -0.03])
+s = summarize(d)
+ci = stats.ttest_rel(np.zeros(3) + d, np.zeros(3)).confidence_interval(0.95)
+assert np.isclose(s['lo'], ci.low) and np.isclose(s['hi'], ci.high)
+assert np.isclose(s['p'], stats.ttest_rel(d, np.zeros(3)).pvalue)
+assert np.allclose(holm(np.array([0.01, 0.04, 0.03])), [0.03, 0.06, 0.06])
+toy = {'runs': [{'variant': v, 'seed': s, 'lr': 1e-3, 'checkpoints': [{'tokens': 10, 'val_loss': 9.0}, {'tokens': 20, 'val_loss': base + off}]}
+                for s, base in [(1, 3.0), (2, 3.1), (3, 2.9)] for v, off in [('base', 0.0), ('b', -0.01*s)]]}
+assert np.allclose(paired(toy['runs'], 'base', 'b'), [-0.01, -0.02, -0.03])
+print('Diferencias emparejadas, intervalos t y ajuste de Holm: controles superados')
 ```
 
-La siguiente celda define el protocolo. Separa la validación de TinyStories en dos intervalos de tokens disjuntos, con un espacio de una longitud de contexto entre ellos. Los intervalos aún pueden contener fragmentos de un mismo documento o documentos similares: para una separación por documento y una evaluación más independiente habría que reconstruir sus límites y agrupar casi duplicados antes de partir. Cada lote de entrenamiento usa un generador de índices propio; para una misma semilla, las variantes reciben los mismos índices. El barrido elige una tasa por la pérdida de selección y después registra trayectorias independientes para las tres semillas de evaluación. El resultado en JSON contiene únicamente ejecuciones completadas. Si se interrumpe, no se debe presentar el archivo incompleto como una tabla completa.
+La celda siguiente define el protocolo. Dos configuraciones comparten código: `full`, el barrido que ejecutarás, y `short`, una versión de 150 pasos con la que se verificó el laboratorio de principio a fin. La validación se parte por el fin de documento más cercano a la mitad: la primera parte elige la tasa y la segunda mide el resultado, sin documentos compartidos. Para una misma semilla, todas las variantes reciben los mismos lotes (el generador depende solo de la semilla) y se evalúan en las mismas ventanas fijas. El plan de la tasa es el mismo para todas: calentamiento lineal y coseno hasta el 10 % del máximo. El JSON se reescribe tras cada ejecución, de modo que un corte no pierde lo hecho y relanzar continúa donde se quedó; si cambias el protocolo, el código se niega a mezclar resultados.
 
 ```python run runtime=local title="Protocolo reproducible de ablaciones"
-import hashlib, json, os, time
-from pathlib import Path
+import hashlib, json, math, os, time
 import numpy as np
+from pathlib import Path
 
-def sweep():
+PRESETS = {
+    # Barrido del lector: el modelo de unos 30M de parámetros, 41M tokens por ejecución, corpus de p06-l06.
+    'full': dict(context=512, batch=32, steps=2500, warmup=150, eval_every=250, eval_windows=128,
+                 rates=[5e-4, 1e-3, 2e-3], corpus='pretrain', max_train_tokens=400_000_000),
+    # Ejecución corta de verificación: el mismo modelo, 150 pasos, la muestra de p06-l02.
+    'short': dict(context=256, batch=16, steps=150, warmup=15, eval_every=25, eval_windows=32,
+                  rates=[1e-3, 3e-3], corpus='l02', max_train_tokens=400_000_000),
+}
+SELECT_SEED, EVAL_SEEDS = 11, [21, 22, 23]
+
+def corpus_dir(kind):
+    if kind == 'l02':
+        return Path(os.environ.get('P06_DATA_DIR', 'p06_data')).resolve()
+    return Path(os.environ.get('P06_PRETRAIN_DIR', 'p06_pretrain')).resolve() / 'corpus'
+
+def sha_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 24):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def load_corpus(folder, max_train_tokens):
+    """Abre con memmap los shards de un manifiesto de p06-l02 o p06-l06 y verifica tamaño y SHA-256.
+    Del entrenamiento usa los primeros shards hasta max_train_tokens; la validación, entera."""
+    manifest = json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+    parts = {}
+    for split in ('train', 'valid'):
+        arrays, total = [], 0
+        for shard in manifest['parts'][split]['shards']:
+            if split == 'train' and total >= max_train_tokens:
+                break
+            path = folder/shard['file']
+            if path.stat().st_size != 2*shard['tokens'] or sha_file(path) != shard['sha256']:
+                raise ValueError(f"Shard dañado o incompleto: {shard['file']}")
+            arrays.append(np.memmap(path, dtype='<u2', mode='r')); total += shard['tokens']
+        parts[split] = arrays
+    return parts, manifest['eot_id'], manifest['vocab_sha256']
+
+def split_validation(valid, eot):
+    """Parte la validación por el fin de documento más cercano a la mitad:
+    selección y evaluación no comparten ningún documento."""
+    valid = np.concatenate([np.asarray(a) for a in valid])
+    ends = np.flatnonzero(valid == eot)
+    cut = int(ends[np.searchsorted(ends, len(valid)//2)]) + 1
+    return [valid[:cut]], [valid[cut:]]
+
+def windows(arrays, batch, length, generator, device):
+    """Ventanas de length+1 tokens con inicio uniforme entre todas las posiciones válidas de los shards."""
+    usable = np.array([len(a) - length - 1 for a in arrays])
+    offsets = np.concatenate([[0], np.cumsum(usable)])
+    picks = torch.randint(0, int(offsets[-1]), (batch,), generator=generator).tolist()
+    rows = []
+    for g in picks:
+        i = int(np.searchsorted(offsets, g, side='right')) - 1
+        start = g - int(offsets[i])
+        rows.append(np.asarray(arrays[i][start:start+length+1], dtype=np.int64))
+    rows = torch.from_numpy(np.stack(rows)).to(device)
+    return rows[:, :-1], rows[:, 1:]
+
+def lr_at(step, peak, warmup, steps, floor=0.1):
+    """Calentamiento lineal y coseno hasta floor*peak; el mismo plan para todas las variantes."""
+    if step <= warmup:
+        return peak * step / warmup
+    return peak * (floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * (step - warmup) / (steps - warmup))))
+
+def optimizer(model, lr):
+    """AdamW con decaimiento solo en las matrices del cuerpo (no en tablas, normas ni sesgos)."""
+    decays = lambda n, p: p.ndim >= 2 and not n.startswith(('token', 'position'))
+    decay = [p for n, p in model.named_parameters() if decays(n, p)]
+    rest = [p for n, p in model.named_parameters() if not decays(n, p)]
+    return torch.optim.AdamW([{'params': decay, 'weight_decay': 0.1}, {'params': rest, 'weight_decay': 0.0}],
+                             lr=lr, betas=(0.9, 0.95), fused=torch.cuda.is_available())
+
+def evaluate(model, fixed, vocab):
+    model.eval(); total = 0.0
+    with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
+        for x, y in fixed:
+            total += F.cross_entropy(model(x).float().reshape(-1, vocab), y.reshape(-1)).item()
+    model.train()
+    return total / len(fixed)
+
+def train_run(name, cfg, seed, lr, P, data, fixed, target):
+    vocab = data['vocab']
+    hidden, body, total = matched_width(vocab, P['context'], D, LAYERS, HEADS, target, cfg)
+    torch.manual_seed(seed)                                   # inicialización: depende solo de la semilla
+    model = StudyGPT(vocab, P['context'], D, LAYERS, HEADS, hidden, cfg).cuda()
+    opt = optimizer(model, lr)
+    batches = torch.Generator().manual_seed(1000 + seed)      # mismos lotes para todas las variantes de una semilla
+    points, train_time = [], 0.0
+    torch.cuda.reset_peak_memory_stats()
+    for step in range(1, P['steps'] + 1):
+        x, y = windows(data['train'], P['batch'], P['context'], batches, 'cuda')
+        torch.cuda.synchronize(); start = time.perf_counter()
+        for group in opt.param_groups:
+            group['lr'] = lr_at(step, lr, P['warmup'], P['steps'])
+        with torch.autocast('cuda', dtype=torch.bfloat16):
+            loss = F.cross_entropy(model(x).float().reshape(-1, vocab), y.reshape(-1))
+        if not torch.isfinite(loss):
+            raise RuntimeError(f'Pérdida no finita: {name}, semilla {seed}, paso {step}')
+        opt.zero_grad(set_to_none=True); loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); opt.step()
+        torch.cuda.synchronize(); train_time += time.perf_counter() - start
+        if step % P['eval_every'] == 0:
+            points.append({'tokens': step * P['batch'] * P['context'], 'val_loss': evaluate(model, fixed, vocab)})
+    run = {'variant': name, 'seed': seed, 'lr': lr, 'checkpoints': points,
+           'config': {'hidden': hidden, 'body_parameters': body, 'parameters': total, 'options': cfg,
+                      'tokens_per_second': P['steps'] * P['batch'] * P['context'] / train_time,
+                      'peak_allocated_bytes': torch.cuda.max_memory_allocated()}}
+    del model, opt
+    torch.cuda.empty_cache()
+    return run
+
+def sweep(preset='full', out=None, variants=None):
+    """Barrido reanudable: guarda tras cada ejecución y omite las que ya están en el JSON."""
     if not torch.cuda.is_available():
-        raise RuntimeError('El barrido completo requiere CUDA disponible')
-    root = Path(os.environ.get('P06_PROJECT_ROOT', Path.cwd())).resolve()
-    pilot = (root/'src/content/lessons/p06/l04-bucle-y-cordura.mdx').read_text(encoding='utf-8')
-    marker = '```python run runtime=local title="Modelo, datos y bucle del piloto"\n'
-    source = pilot.split(marker,1)[1].split('\n```',1)[0].rsplit('\nprepare()',1)[0]
-    env = {'__name__':'piloto_actual'}
-    exec(compile(source,'p06-l04.mdx','exec'),env)
-    meta,enc,rev,special,GPT,arrays = env['source_data']()
-    vocab,context,d,layers,heads = special+1,128,640,6,8
-    variants = configs(heads)
-    target = count_for(vocab,context,d,layers,heads,4*d,variants['base'])
-    batch, steps, interval = 8, 1000, 250
-    rates, select_seed, eval_seeds = [0.0003,0.001], 11, [21,22,23]
-    valid = arrays['validation']; split = len(valid)//2
-    if split <= 2*context or len(valid)-split <= 2*context:
-        raise ValueError('Validación demasiado corta para las dos particiones')
-    selection, evaluation = valid[:split], valid[split+context:]
-    def fixed_batches(data):
-        generator = torch.Generator().manual_seed(92)
-        return [env['windows'](data,batch,context,generator) for _ in range(5)]
-    selection_batches, evaluation_batches = fixed_batches(selection), fixed_batches(evaluation)
-    def evaluate(model, fixed):
-        model.eval(); total = 0.0
-        with torch.no_grad():
-            for x,y in fixed:
-                total += F.cross_entropy(model(x).reshape(-1,vocab),y.reshape(-1)).item()
-        model.train()
-        return total/len(fixed)
-    def train(name,cfg,seed,lr,fixed,record):
-        torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
-        hidden,count = matched_width(vocab,context,d,layers,heads,target,cfg)
-        model = StudyGPT(vocab,context,d,layers,heads,hidden,cfg).cuda()
-        opt = torch.optim.AdamW(model.parameters(),lr=lr,weight_decay=0.0)
-        generator = torch.Generator().manual_seed(seed+1000)
-        points = []
-        torch.cuda.reset_peak_memory_stats(); torch.cuda.synchronize(); start=time.perf_counter()
-        for step in range(1,steps+1):
-            x,y = env['windows'](arrays['train'],batch,context,generator)
-            opt.zero_grad(set_to_none=True)
-            with torch.autocast('cuda',dtype=torch.bfloat16):
-                loss = F.cross_entropy(model(x).reshape(-1,vocab),y.reshape(-1))
-            if not torch.isfinite(loss): raise RuntimeError(f'Pérdida no finita: {name}, {seed}, {step}')
-            loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(),1.0); opt.step()
-            if step%interval == 0:
-                points.append({'tokens':step*batch*context,'val_loss':evaluate(model,fixed)})
-        torch.cuda.synchronize(); elapsed=time.perf_counter()-start
-        result = {'variant':name,'seed':seed,'lr':lr,'checkpoints':points,
-                  'config':{'hidden':hidden,'parameters':count,'tokens':steps*batch*context,
-                            'seconds_including_validation':elapsed,
-                            'peak_allocated_bytes':torch.cuda.max_memory_allocated(),'options':cfg}}
-        del model,opt,x,y,loss
-        torch.cuda.empty_cache()
-        return result
-    results, chosen = [], {}
-    for name,cfg in variants.items():
-        choices = [train(name,cfg,select_seed,lr,selection_batches,False) for lr in rates]
-        best = min(choices,key=lambda r:r['checkpoints'][-1]['val_loss'])
-        chosen[name] = [{'lr':r['lr'],'selection_loss':r['checkpoints'][-1]['val_loss']} for r in choices]
-        for seed in eval_seeds:
-            results.append(train(name,cfg,seed,best['lr'],evaluation_batches,True))
-    artifact = {'runs':results,'selection':chosen,'dataset_hashes':meta,
-                'protocol':{'rates':rates,'selection_seed':select_seed,'evaluation_seeds':eval_seeds,
-                            'batch':batch,'context':context,'steps':steps,'interval':interval,
-                            'tokenizer_size':vocab,'target_parameters':target}}
-    directory = Path(os.environ.get('P06_ABLATION_DIR','p06_ablation'))
-    directory.mkdir(parents=True,exist_ok=True)
-    path = directory/'ablaciones.json'
-    path.write_text(json.dumps(artifact,ensure_ascii=False,indent=2),encoding='utf-8')
-    print('Barrido completado:',path,'ejecuciones:',len(results))
+        raise RuntimeError('El barrido necesita una GPU con CUDA')
+    P = PRESETS[preset]
+    folder = corpus_dir(P['corpus'])
+    parts, eot, vocab_sha = load_corpus(folder, P['max_train_tokens'])
+    data = {'train': parts['train'], 'vocab': eot + 1}
+    selection, evaluation = split_validation(parts['valid'], eot)
+    def fixed(part):
+        g = torch.Generator().manual_seed(92)
+        return [windows(part, P['batch'], P['context'], g, 'cuda') for _ in range(P['eval_windows'] // P['batch'])]
+    sel_batches, eval_batches = fixed(selection), fixed(evaluation)
+    target = count_for(data['vocab'], P['context'], D, LAYERS, HEADS, 4*D, configs(HEADS)['base'])[0]
+    path = Path(out or os.environ.get('P06_ABLATION_DIR', 'p06_ablation')) / f'ablaciones-{preset}.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    protocol = {'preset': preset, **P, 'd': D, 'layers': LAYERS, 'heads': HEADS, 'vocab': data['vocab'],
+                'target_body_parameters': target, 'selection_seed': SELECT_SEED, 'evaluation_seeds': EVAL_SEEDS,
+                'vocab_sha256': vocab_sha, 'train_tokens': int(sum(len(a) for a in parts['train'])),
+                'selection_tokens': int(len(selection[0])), 'evaluation_tokens': int(len(evaluation[0]))}
+    state = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'protocol': protocol, 'selection': {}, 'runs': []}
+    if state['protocol'] != protocol:
+        raise ValueError(f'{path} se generó con otro protocolo: usa otra carpeta')
+    def save():
+        tmp = path.with_suffix('.tmp'); tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding='utf-8'); tmp.replace(path)
+    for name, cfg in configs(HEADS).items():
+        if variants and name not in variants:
+            continue
+        tried = state['selection'].setdefault(name, {})
+        for lr in P['rates']:
+            if str(lr) not in tried:
+                run = train_run(name, cfg, SELECT_SEED, lr, P, data, sel_batches, target)
+                tried[str(lr)] = run['checkpoints'][-1]['val_loss']; save()
+                print(f'{name}: tasa {lr:g} -> selección {tried[str(lr)]:.4f}', flush=True)
+        best = min(P['rates'], key=lambda lr: tried[str(lr)])
+        for seed in EVAL_SEEDS:
+            if not any(r['variant'] == name and r['seed'] == seed for r in state['runs']):
+                run = train_run(name, cfg, seed, best, P, data, eval_batches, target)
+                state['runs'].append(run); save()
+                print(f"{name}: semilla {seed}, tasa {best:g}, evaluación {run['checkpoints'][-1]['val_loss']:.4f}, "
+                      f"{run['config']['tokens_per_second']:.0f} tokens/s", flush=True)
+    return path
 
-if os.environ.get('P06_L08_RUN') == '1':
-    sweep()
-else:
-    print('Barrido completo pendiente: establece P06_L08_RUN=1 cuando haya GPU disponible.')
+# Comprobaciones en CPU con datos sintéticos: ventanas, plan de la tasa y partición por documentos.
+toy = [np.arange(10, dtype='<u2'), np.arange(100, 106, dtype='<u2')]
+x, y = windows(toy, 64, 3, torch.Generator().manual_seed(0), 'cpu')
+assert torch.equal(x[:, 1:], y[:, :-1]) and torch.all(y - x == 1)   # cada ventana cae dentro de un shard
+assert set(x[:, 0].tolist()) == {0, 1, 2, 3, 4, 5, 100, 101}         # todos los inicios válidos, nada más
+assert lr_at(15, 1e-3, 15, 150) == 1e-3 and abs(lr_at(150, 1e-3, 15, 150) - 1e-4) < 1e-12
+docs = np.array([5, 6, 9, 7, 9, 1, 2, 3, 9, 4, 9], dtype='<u2')    # 9 marca el fin de documento
+sel, ev = split_validation([docs], 9)
+assert sel[0][-1] == 9 and len(sel[0]) + len(ev[0]) == len(docs)
+for preset, P in PRESETS.items():
+    runs = len(configs(HEADS)) * (len(P['rates']) + len(EVAL_SEEDS))
+    tokens = P['steps'] * P['batch'] * P['context']
+    print(f"{preset}: {runs} ejecuciones de {tokens/1e6:.2f}M tokens, {runs*tokens/1e9:.2f}G tokens en total")
 ```
 
-El tiempo registrado incluye las evaluaciones y sirve para comparar estas ejecuciones bajo su configuración, no equivale al número exacto de FLOPs. La pequeña muestra de TinyStories, el número de pasos y el conjunto finito de tasas limitan las conclusiones. El protocolo no proporciona por sí mismo un intervalo de confianza fiable con solo tres semillas ni prueba que una variante funcione mejor en el preentrenamiento largo. Hasta ejecutar y revisar el barrido no hay tabla de pérdidas ni configuración final demostrada.
+```python run runtime=local title="Lanzar el barrido y construir la tabla"
+import os, json
+preset = os.environ.get('P06_L08_SWEEP')
+if preset:
+    path = sweep(preset)
+    rows = ablation_table(json.loads(path.read_text(encoding='utf-8')))
+else:
+    print('Barrido no lanzado: define P06_L08_SWEEP=short (verificación) o P06_L08_SWEEP=full (barrido completo).')
+```
+
+Para lanzarlo desde una terminal, define la variable y ejecuta el cuaderno o un script con las cuatro celdas: `P06_L08_SWEEP=short` para la verificación y `P06_L08_SWEEP=full` para el barrido completo. Los resultados quedan en `P06_ABLATION_DIR` (por defecto `p06_ablation`) como `ablaciones-short.json` o `ablaciones-full.json`, y puedes cargarlos en el explorador de la sección siguiente.
+
+El barrido completo son 48 ejecuciones de 40.96 millones de tokens (1.97 G tokens). Con los ritmos medidos en la ejecución corta, entre 33 000 y 54 000 tokens por segundo según la variante, supone del orden de 10 a 17 horas en una RTX 4060. Como es reanudable, puedes repartirlo en varias noches o lanzar solo algunas variantes con `sweep('full', variants=['base', 'swiglu'])`. La memoria la marca la variante moderna: en una medición de 40 pasos con contexto 512, su pico fue de 1.09 GiB con 4 secuencias por lote y 1.64 GiB con 8; extrapolando en línea recta a las 32 secuencias del barrido, unos 5 GiB (unos 3 GiB la base).
+
+## Resultados de la ejecución corta y lo que cabe esperar
+
+La ejecución corta (`P06_L08_SWEEP=short`) usa el mismo modelo de unos 30 millones de parámetros, pero entrena 150 pasos de 16 secuencias de 256 tokens, 614 400 tokens por ejecución, sobre la muestra de p06-l02 (2.2 millones de tokens de entrenamiento; 120 838 de validación para elegir la tasa y 115 870 para evaluar). Las 40 ejecuciones tardaron unos 10 minutos. Es una prueba de que la tubería funciona de principio a fin, no el experimento: a esta altura el modelo apenas ha empezado a aprender. Esta es la tabla que imprimió la cuarta celda con `P06_L08_SWEEP=short` (la tasa elegida fue $10^{-3}$ en todas; Δ es variante menos base, en nats):
+
+| Variante | Pérdida media | Desv. | Δ media | IC 95 % de Δ | p Holm | Tokens/s | Pico GiB |
+|---|---|---|---|---|---|---|---|
+| base | 3.9805 | 0.0508 | | | | 53 504 | 1.17 |
+| rope | 3.6369 | 0.0316 | −0.3437 | [−0.4923, −0.1950] | 0.070 | 47 737 | 1.17 |
+| rms | 4.1058 | 0.1662 | +0.1253 | [−0.2728, +0.5234] | 1.000 | 41 337 | 1.30 |
+| swiglu | 3.9404 | 0.0205 | −0.0402 | [−0.1994, +0.1191] | 1.000 | 46 488 | 1.28 |
+| sin_sesgos | 3.9747 | 0.0203 | −0.0058 | [−0.0822, +0.0706] | 1.000 | 50 553 | 1.17 |
+| gqa | 4.0700 | 0.2184 | +0.0895 | [−0.3291, +0.5081] | 1.000 | 48 587 | 1.19 |
+| qknorm | 4.0373 | 0.0071 | +0.0568 | [−0.0735, +0.1870] | 1.000 | 43 142 | 1.41 |
+| moderno | 3.6466 | 0.0563 | −0.3339 | [−0.5422, −0.1257] | 0.122 | 32 679 | 1.65 |
+
+El explorador carga esas mismas 24 ejecuciones de evaluación. Empieza con la base frente al bloque moderno en el último punto de control; después pulsa las filas del panel inferior para ver cada variante y mueve el punto de control hacia atrás.
+
+<Figure title="Explorador de ablaciones" interactive caption="Ejecución corta de verificación del laboratorio (150 pasos, 614 400 tokens por ejecución, tres semillas emparejadas por variante). Arriba, curvas de pérdida de validación por semilla; abajo, diferencia media frente a la referencia con su intervalo t del 95 %, sin corrección por comparaciones múltiples. Puedes cargar el JSON de tu barrido completo.">
+  <AblationExplorer client:visible />
+</Figure>
+
+Cuatro lecturas, todas sobre esta ejecución corta:
+
+1. **RoPE y el bloque completo destacan, pero no superan a Holm.** Las tres semillas de `rope` dan $\Delta$ de −0.29, −0.33 y −0.41, y las de `moderno`, −0.25, −0.33 y −0.42. Sus intervalos sin corregir excluyen el cero (valores p de 0.010 y 0.020), pero con siete comparaciones Holm los multiplica por 7 y por 6: 0.070 y 0.122. Con tres semillas, ni un efecto de un tercio de nat sobrevive a la corrección. Que el bloque completo no gane más que RoPE sola también es informativo: la mejora acumulada no es la suma de las individuales.
+2. **Una semilla puede arrastrar la media.** En `rms` y `gqa`, dos de las tres diferencias están cerca de cero y la tercera es de +0.30 y +0.28. La media sale positiva y el intervalo, enorme. Selecciona esas variantes en el explorador y mira las curvas por semilla antes de leer la media.
+3. **La tasa elegida está en el borde de la rejilla.** Todas las variantes eligieron $10^{-3}$, el menor de los dos valores probados ($3\times10^{-3}$ dio de 4.12 a 4.76 en selección, frente a 3.74 a 4.10). Cuando la mejor tasa cae en el borde, el óptimo puede estar fuera: por eso la rejilla del barrido completo incluye $5\times10^{-4}$.
+4. **El bloque moderno es más lento sin compilar.** Sus 32 679 tokens por segundo frente a 53 504 de la base vienen de operaciones pequeñas que PyTorch lanza una a una: la RMSNorm escrita a mano (cuatro operaciones en lugar de un núcleo), la QK-norm, la tercera matriz de SwiGLU y la copia de `repeat_interleave` para GQA. Son ritmos de ejecuciones de pocos segundos, sensibles a cualquier otro proceso que use la GPU; el barrido completo los mide con más precisión, y `torch.compile` puede fusionar buena parte de esas operaciones.
+
+¿Qué cabe esperar del barrido completo? No hay una cifra publicada para este modelo y este corpus, y no la inventaremos. Las referencias acotan el orden de magnitud. En Narang y colaboradores, con 223 millones de parámetros y 524 288 pasos, las mejores modificaciones mueven la pérdida final unas centésimas: 1.838 la base, 1.821 con RMSNorm, 1.789 con SwiGLU; la desviación entre cinco ejecuciones de su pérdida temprana es de 0.003 a 0.008. En Shazeer, SwiGLU mejora a GELU en 0.039 tras 65 536 pasos y en 0.043 tras 524 288. Ainslie y colaboradores encuentran que agrupar las cabezas KV en 8 grupos casi no cambia la calidad. La ventaja temprana de RoPE en la ejecución corta es plausible que se reduzca al entrenar más, porque la tabla de posiciones aprendidas apenas ha tenido pasos para aprender; el barrido completo, con diez puntos de control, te dejará ver cómo evoluciona. Lo previsible es que los efectos de RMSNorm, SwiGLU, sin sesgos y GQA sean de centésimas o menos, del orden del ruido entre semillas, y que algunos no se distingan del cero con tres semillas. Ese también es un resultado.
+
+## Elegir la configuración final
+
+El barrido completo te da, para cada variante, la pérdida media y su desviación sobre tres semillas, la diferencia emparejada con la base con su intervalo y su valor p de Holm, el ritmo y la memoria; la fila `moderno` es la mejora acumulada frente al bloque de GPT-2 con el mismo presupuesto de tokens y de parámetros del cuerpo, que, como vimos, iguala en primera aproximación el cómputo por token. Con eso, la decisión se escribe componente a componente:
+
+- **Mejora resuelta** (valor p de Holm por debajo de 0.05 y $\Delta<0$): se adopta, y se anota el tamaño del efecto con su intervalo.
+- **Efecto no resuelto pero ventaja de coste**: GQA divide por dos la caché KV de nuestro modelo (15 360 frente a 7680 bytes por token y secuencia), y eso importa en inferencia aunque no mejore la pérdida. Se puede adoptar por el coste, escribiendo que su efecto en la pérdida no se distingue del ruido con tres semillas, y no que «no tiene efecto».
+- **Efecto no resuelto y coste mayor** (por ejemplo, una QK-norm que no mejora y reduce el ritmo): se deja como opción desactivada y se documenta el intervalo, para que nadie lo repita sin saberlo.
+- **Combinación**: compara `moderno` con la suma de los efectos individuales. Si es claramente menor, los componentes se solapan; si es mayor, interactúan; en ambos casos la configuración final se valida entera, no por piezas.
+
+El informe final no es la tabla sola: es la tabla, la rejilla de tasas con su ganadora por variante, el número de semillas, la corrección usada y la lista de efectos no significativos con sus intervalos. Una ablación cuyo resultado es «a esta escala, la mayoría de los cambios no se distingue del ruido» es un buen resultado si está bien medido: es, a una escala mucho mayor, lo que encontraron Narang y colaboradores.
 
 ## Ejercicios
 
-<ProofExercise id="rope-relativa" title="Desplazar las dos posiciones" difficulty={3} statement="Para vectores q y k fijos en una pareja de coordenadas, demuestra que el producto rotado depende de n − m." setup="Las matrices R son rotaciones planas: R_mᵀ = R_−m y R_a R_b = R_(a+b)." steps={[
-  { prompt: "¿Cómo se traslada la rotación de q al otro lado del producto?", options: [String.raw`$(R_m q)\T(R_n k)=q\T R_m\T R_n k$`, String.raw`$q\T R_m R_n k$`, "La transposición no cambia el orden de matrices."], answer: 0, optionNotes: ["Correcto: la transpuesta de un producto invierte su orden.", "Falta transponer la rotación aplicada a q.", "La transpuesta de un producto invierte el orden."] },
-  { prompt: "¿Qué rotación queda al componer?", options: [String.raw`$R_{n-m}$`, String.raw`$R_{n+m}$`, String.raw`$R_m$`], answer: 0, optionNotes: ["Correcto: la inversa de R_m es R_−m.", "Esa suma omite la inversa de la primera rotación.", "La posición de la clave también interviene."] },
-  { prompt: "¿Qué permanece constante al sumar c a m y n?", options: ["El producto, si q y k originales permanecen fijos.", "Toda representación contextual de cualquier transformer.", "El valor de cada coordenada rotada por separado."], answer: 0, optionNotes: ["Correcto: n + c − (m + c) = n − m.", "Los vectores que se proyectan pueden depender del contexto.", "Las coordenadas pueden rotar aunque su producto se conserve."] }
-]} conclusion="La propiedad es del término posicional para vectores fijos; no elimina la dependencia del contexto." />
+<ProofExercise id="rope-relativa" title="Desplazar las dos posiciones" difficulty={3} statement="Para vectores q y k fijos de una pareja de coordenadas, demuestra que el producto de las versiones rotadas, (R_m q)ᵀ(R_n k), depende de m y n solo a través de n − m." setup="R_θ es la rotación plana de ángulo θ, y R_m abrevia R_(mω). Puedes usar que R_aᵀ = R_−a y R_a R_b = R_(a+b)." steps={[
+  { prompt: "¿Cómo se reescribe el producto para que las dos rotaciones queden juntas?", options: [String.raw`$(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})=\vb{q}\T\mat{R}_m\T\mat{R}_n\vb{k}$`, String.raw`$(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})=\vb{q}\T\mat{R}_m\mat{R}_n\vb{k}$`, String.raw`$(\mat{R}_m\vb{q})\T(\mat{R}_n\vb{k})=\vb{k}\T\mat{R}_n\T\mat{R}_m\vb{q}\,$ y nada más se puede simplificar`] , answer: 0, optionNotes: ["Correcto: la transpuesta de un producto invierte el orden, (R_m q)ᵀ = qᵀ R_mᵀ.", "Falta transponer la rotación aplicada a q: sin la transpuesta, los ángulos se sumarían en lugar de restarse.", "La igualdad es cierta (un escalar es su propio traspuesto), pero no avanza: sigue habiendo que componer las dos rotaciones."] },
+  { prompt: "¿Qué rotación queda al componer las dos?", options: [String.raw`$\mat{R}_{n-m}$`, String.raw`$\mat{R}_{n+m}$`, String.raw`$\mat{R}_{m-n}$`], answer: 0, optionNotes: ["Correcto: R_mᵀ R_n = R_−m R_n = R_(n−m).", "Esa suma olvida que la transpuesta de R_m es R_−m.", "El signo está cambiado: R_mᵀ R_n = R_(n−m). Con R_(m−n) el producto sería el de la clave desplazada al revés, que en general es distinto."] },
+  { prompt: "¿Qué se conserva al sumar la misma constante c a m y a n?", options: ["El producto, porque (n + c) − (m + c) = n − m y q, k no cambian.", "Toda puntuación de atención de cualquier capa de un Transformer con RoPE.", "Cada coordenada de los vectores rotados."], answer: 0, optionNotes: ["Correcto: la única dependencia posicional es n − m.", "Solo si los vectores sin rotar son los mismos; en capas profundas dependen del contexto, y con posiciones absolutas además del índice.", "Las coordenadas sí cambian: ambos vectores giran el mismo ángulo adicional cω y lo que se conserva es el ángulo entre ellos."] }
+]} conclusion="La dependencia es solo del desplazamiento para vectores fijos: es una propiedad del término posicional, no de las representaciones contextuales." />
 
-<NumericExercise id="kv-cache" title="Reducir la caché KV" difficulty={2} question="Con igual dimensión de cabeza y precisión, ¿qué porcentaje de los elementos KV se elimina al pasar de 12 cabezas KV a 4?" answer={66.6666667} rtol={0.001} hints={["La caché es proporcional al número de cabezas KV."]} solution="Queda 4/12 = 1/3 de la caché; se elimina 2/3, aproximadamente 66.67 %." commonMistakes={{ "33.333": "Esa es la fracción que queda, no la que se elimina.", "8": "La pregunta pide un porcentaje, no la diferencia de cabezas." }} />
+<NumericExercise id="kv-cache" title="Reducir la caché KV" difficulty={2} question="Un modelo pasa de 12 cabezas KV a 4 con GQA, con la misma dimensión de cabeza, número de capas y precisión. ¿Qué porcentaje de los bytes de la caché KV se elimina?" answer={66.6666667} rtol={0.001} hints={["Escribe la fórmula de la caché y mira de qué factor depende el cambio.", "Todo lo demás es igual: la caché es proporcional a H_kv."]} solution="La caché ocupa 2·L·B·T·H_kv·d_h elementos, proporcional a H_kv. Queda 4/12 = 1/3 de la caché y se elimina 1 − 1/3 = 2/3, es decir, 66.67 %. Las consultas siguen teniendo sus cabezas: el cálculo de QKᵀ no se reduce." commonMistakes={{ "33.333": "Esa es la fracción que queda, no la que se elimina.", "8": "Esa es la diferencia de cabezas; la pregunta pide el porcentaje de la caché.", "200": "Esa es la razón 12/4 − 1 expresada en porcentaje: compara con la caché original, no con la nueva." }} />
 
-<Quiz id="ruido-semillas" title="Una mejora pequeña" difficulty={3} question="Una variante reduce la pérdida media 0.005 y la desviación entre semillas es 0.01. ¿Qué conclusión está justificada?" options={["La diferencia es pequeña frente a la variación observada; conviene examinar las parejas y ampliar la evidencia antes de decidir.", "La mejora está demostrada para todos los corpus.", "La variante es necesariamente peor.", "Tres semillas garantizan que la diferencia verdadera es cero."]} answer={0} optionNotes={["Correcto: la desviación por sí sola no identifica un efecto estable ni equivale al error estándar de la diferencia emparejada.", "Una media muestral no garantiza generalización a todos los corpus.", "La dirección observada favorece a la variante, aunque sea incierta.", "Un intervalo amplio no demuestra que el efecto sea cero."]} explanation="La unidad adecuada para comparar ejecuciones emparejadas es la diferencia por semilla, no solo las desviaciones marginales." />
+<NumericExercise id="intervalo-tres-semillas" title="Tres semillas que apuntan al mismo lado" difficulty={3} question="Una variante obtiene diferencias emparejadas Δ = −0.020, −0.012 y −0.031 nats frente a la base con tres semillas. Calcula el extremo superior del intervalo t bilateral del 95 % para la media de Δ (usa t con 2 grados de libertad, 4.3027)." answer={0.002697} rtol={0.03} hints={["Calcula la media y la desviación muestral con n − 1 en el denominador.", "El error estándar es s/√3; el semiancho es 4.3027 por el error estándar."]} solution="Media −0.021; desviación muestral 0.009539; error estándar 0.009539/√3 = 0.005508; semiancho 4.3027 · 0.005508 = 0.02370. El intervalo es [−0.0447, +0.0027]: contiene el cero aunque las tres semillas favorezcan a la variante. Con tres semillas, el cuantil 4.30 penaliza mucho la dispersión." commonMistakes={{ "-0.010": "Has usado el cuantil normal 1.96 en lugar del de t con 2 grados de libertad.", "-0.00732": "Has dividido la desviación por n en lugar de por √n.", "-0.00165": "Has usado la desviación con n en el denominador; la muestral usa n − 1.", "-0.0447": "Ese es el extremo inferior; la pregunta pide el superior." }} />
 
-<CodeExercise id="swiglu-parametros" title="Una MLP con compuerta" difficulty={3} prompt="Implementa swiglu(x, W_gate, W_up, W_out) con NumPy, sin sesgos. x tiene forma (..., d), las dos matrices de entrada (d, h) y la de salida (h, d). Calcula SiLU(x @ W_gate) * (x @ W_up) y después proyecta con W_out. Implementa hidden_width(d), que devuelve el entero más cercano a 8d/3; en los tests no hay empates." starter={`import numpy as np
+<Quiz id="ruido-semillas" title="Una mejora pequeña" difficulty={3} question="Con tres semillas, una variante reduce la pérdida media de validación en 0.005 y la desviación entre semillas es 0.01. ¿Qué conclusión está justificada?" options={["La diferencia es pequeña frente a la variación; hay que mirar las diferencias emparejadas y, si interesa el cambio, añadir semillas antes de adoptarlo por su pérdida.", "La mejora está demostrada: la media es menor y las semillas fueron las mismas.", "La variante es peor: una diferencia menor que la desviación significa que empeora.", "El efecto verdadero es cero, porque la diferencia es la mitad de la desviación."]} answer={0} optionNotes={["Correcto. Si 0.01 fuera la desviación de las diferencias emparejadas, el intervalo sería 0.005 ± 4.303 · 0.01/√3 = 0.005 ± 0.025, que contiene el cero con holgura. Si es la desviación de cada variante por separado, ni siquiera basta para calcular el intervalo emparejado, que depende de la correlación.", "Una media menor en tres semillas no separa el efecto del ruido: el intervalo emparejado puede contener el cero, y sin corrección por comparaciones múltiples el riesgo de falso positivo crece.", "La dirección observada favorece a la variante; lo que falta es precisión, no signo.", "Ausencia de evidencia no es evidencia de ausencia: un intervalo ancho que contiene el cero también contiene mejoras reales."]} explanation="La unidad correcta es la diferencia por semilla emparejada. Con n = 3, el cuantil t es 4.303 y el semiancho del intervalo es 2.48 veces la desviación de las diferencias. Una mejora de 0.005 solo se resolvería con diferencias mucho más consistentes o con más semillas. Si la variante aporta otra cosa (por ejemplo, menos memoria), puede adoptarse por ese motivo documentando que su efecto en la pérdida no se distingue del ruido." />
+
+<CodeExercise id="swiglu-parametros" title="Una MLP con compuerta del mismo tamaño" difficulty={3} prompt="Implementa swiglu(x, W_gate, W_up, W_out) con NumPy y sin sesgos: x tiene forma (..., d), W_gate y W_up forma (d, h) y W_out forma (h, d); calcula SiLU(x @ W_gate) * (x @ W_up) y proyecta con W_out. Después implementa matched_width(d), el ancho h de SwiGLU sin sesgos cuyo número de pesos 3dh queda más cerca de los pesos de la MLP de GPT-2 con ancho 4d, contando también sus sesgos (4d en la primera capa y d en la segunda). En los tests no hay empates." starter={`import numpy as np
 
 def swiglu(x, W_gate, W_up, W_out):
     pass
 
-def hidden_width(d):
+def matched_width(d):
     pass`} tests={`import numpy as np
 
 def test_valores_y_forma():
@@ -376,21 +713,33 @@ def test_valores_y_forma():
     assert np.allclose(swiglu(x, g, u, o), expected)
     assert swiglu(x, g, u, o).shape == x.shape
 
+def test_lote_tridimensional():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(2, 3, 4))
+    g, u, o = rng.normal(size=(4, 5)), rng.normal(size=(4, 5)), rng.normal(size=(5, 4))
+    assert swiglu(x, g, u, o).shape == (2, 3, 4)
+    assert np.allclose(swiglu(x, g, u, o)[1, 2], swiglu(x[1, 2], g, u, o))
+
 def test_ancho():
-    assert hidden_width(3) == 8
-    assert hidden_width(6) == 16
-    assert hidden_width(4) == 11
-    assert hidden_width(5) == 13`} solution={`import numpy as np
+    assert matched_width(768) == 2050
+    assert matched_width(640) == 1708
+    assert matched_width(3) == 10
+    for d in (64, 100, 512):
+        h = matched_width(d)
+        gpt = 8 * d * d + 5 * d
+        assert abs(3 * d * h - gpt) <= abs(3 * d * (h + 1) - gpt)
+        assert abs(3 * d * h - gpt) <= abs(3 * d * (h - 1) - gpt)`} solution={`import numpy as np
 
 def swiglu(x, W_gate, W_up, W_out):
     z = x @ W_gate
     return ((z / (1 + np.exp(-z))) * (x @ W_up)) @ W_out
 
-def hidden_width(d):
-    return round(8 * d / 3)`} />
+def matched_width(d):
+    # GPT-2: 2·d·4d pesos + 4d + d sesgos; SwiGLU sin sesgos: 3·d·h pesos.
+    return round((8 * d * d + 5 * d) / (3 * d))`} />
 
 <KeyIdea>
 
-Una arquitectura moderna es un conjunto de decisiones medibles. Las identidades de RoPE y los tests de componentes verifican implementación; una mejora de validación exige un barrido y comparaciones reales con sus costes e incertidumbre.
+Una arquitectura moderna es un conjunto de decisiones que se pueden medir una a una. Las identidades (RoPE solo ve el desplazamiento, QK-norm acota los logits, GQA divide la caché por $H_q/H_{kv}$) se demuestran y se comprueban con tests; la mejora en pérdida solo la establece un protocolo con presupuesto igualado, tasa por variante, semillas emparejadas e intervalos, y la decisión final pesa ese efecto y su incertidumbre junto con la memoria y el ritmo que cuesta.
 
 </KeyIdea>

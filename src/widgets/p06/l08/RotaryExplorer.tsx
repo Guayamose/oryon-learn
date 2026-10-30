@@ -46,7 +46,7 @@ export default function RotaryExplorer() {
     </>}
   >
     <div style={{ color: 'var(--ink)', minWidth: 0 }}>
-      <p>Una pareja de coordenadas con frecuencia angular fija ω = 0,5 radianes por posición. Las flechas muestran las mismas dos formas de calcular la puntuación antes de escalarla.</p>
+      <p>Una pareja de coordenadas con frecuencia angular fija ω = 0.5 radianes por posición. Las flechas muestran las mismas dos formas de calcular la puntuación antes de escalarla.</p>
       <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))', gap: '1rem' }}>
         <div style={{ minWidth: 0 }}>
           <strong>Rotaciones por posición</strong>
