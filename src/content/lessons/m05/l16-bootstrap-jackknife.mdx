@@ -1,0 +1,842 @@
+---
+lesson: m05-l16
+status: completa
+---
+
+import TwoWorldsBootstrap from '@/widgets/m05/l16/TwoWorldsBootstrap';
+import ResampleCounts from '@/widgets/m05/l16/ResampleCounts';
+import IntervalCoverage from '@/widgets/m05/l16/IntervalCoverage';
+import JackknifeMedianFailure from '@/widgets/m05/l16/JackknifeMedianFailure';
+import ReplicateConvergence from '@/widgets/m05/l16/ReplicateConvergence';
+
+## Motivación: un error estándar sin fórmula
+
+Un servicio mide la latencia de 200 peticiones y quiere saber su percentil 99, porque es lo que le importa al usuario con peor suerte. El percentil muestral sale de una línea de código. Pero ¿con qué precisión? Un número sin su incertidumbre es una anécdota, y para el percentil 99 de una distribución con cola larga no hay una fórmula de error estándar que se pueda escribir sin suposiciones fuertes. Lo mismo pasa con el $F_1$ de un clasificador, con el AUC, con la razón de dos medias, con el coeficiente de Gini o con el tamaño de la mayor componente de un grafo. En <Ref to="m05-l08">la teoría asintótica</Ref> aprendiste a calcular errores estándar con el método delta cuando el estadístico es una función suave de medias. Aquí no hay medias, o la función no es suave, o no apetece derivar.
+
+La alternativa es brutalmente simple: **si no podemos repetir el experimento con la población real, repitámoslo con la muestra que tenemos**. La celda siguiente hace trampa a propósito para poder juzgar el truco. Genera latencias lognormales (donde conocemos la verdad), calcula el error estándar «real» del percentil 99 repitiendo el experimento cinco mil veces, y lo compara con lo que obtendría un analista que solo tiene una muestra y la remuestrea.
+
+```python run title="El error estándar de un percentil 99, sin fórmula"
+import numpy as np
+
+rng = np.random.default_rng(16)
+n, mu, sig = 200, 3.0, 0.6                     # latencias en ms, lognormales
+p99 = lambda a: np.percentile(a, 99, axis=-1)
+
+# la verdad: repetir el experimento con la población real (imposible en la práctica)
+verdad = p99(rng.lognormal(mu, sig, (5000, n))).std(ddof=1)
+
+# lo que se tiene: una sola muestra, remuestreada con reemplazo B veces
+x = rng.lognormal(mu, sig, n)
+B = 2000
+rep = p99(x[rng.integers(0, n, (B, n))])
+print(f"percentil 99 de esta muestra     : {p99(x):.1f} ms   (el de la población es {np.exp(mu + sig * 2.3263479):.1f})")
+print(f"error estándar verdadero         : {verdad:.2f} ms")
+print(f"error estándar bootstrap (1 muestra): {rep.std(ddof=1):.2f} ms")
+
+# ¿es una casualidad de esta muestra? repetimos con 200 muestras distintas (B = 200)
+ee = np.array([p99(y[rng.integers(0, n, (200, n))]).std(ddof=1) for y in rng.lognormal(mu, sig, (200, n))])
+print(f"\nbootstrap en 200 muestras distintas: media {ee.mean():.2f} ms, entre {np.quantile(ee, .1):.2f} y {np.quantile(ee, .9):.2f} (percentiles 10 y 90)")
+```
+
+Con esta muestra concreta el bootstrap da 6.3 ms, la mitad del valor real (11.3 ms): no es un fallo del método sino de la muestra, que por azar tiene pocas latencias extremas y el percentil 99 de 200 datos depende de solo dos de ellas. Repetido con 200 muestras distintas, el promedio queda cerca de la verdad (12.4 ms frente a 11.3), pero el 80 % central de las estimaciones va de 5.3 a 22 ms. **El bootstrap no es exacto: es una estimación con su propio error**, y esta lección enseña a cuantificarlo y a saber cuándo fiarse. Responde a cinco preguntas:
+
+1. **¿Por qué funciona?** El principio plug-in: sustituir la población desconocida por la función de distribución empírica, y hacerlo también para la distribución muestral.
+2. **¿Qué es exactamente una remuestra?** Un vector de recuentos multinomial, con consecuencias sorprendentes (el 63.2 %, el máximo).
+3. **¿Qué se puede estimar?** Error estándar, sesgo e intervalos (percentil y básico), y cuándo conviene el bootstrap paramétrico.
+4. **¿Y el jackknife?** El predecesor determinista, sus fórmulas y por qué falla con la mediana.
+5. **¿Cuántas réplicas, y qué unidad hay que remuestrear?** Los errores de Monte Carlo y el bootstrap de métricas de aprendizaje automático.
+
+Usamos sin más explicación la <Ref to="m05.empirical-cdf">función de distribución empírica</Ref>, la <Ref to="m05.sampling-distribution">distribución muestral</Ref>, el <Ref to="m05.standard-error">error estándar</Ref>, el <Ref to="m05.estimator-bias">sesgo</Ref> y el <Ref to="m05.mse-decomposition">error cuadrático medio</Ref>, los <Ref to="m05.confidence-interval">intervalos de confianza</Ref> y los <Ref to="m05.simulation-study">estudios de simulación</Ref>, junto con el <Ref to="m04.central-limit-theorem">teorema central del límite</Ref> y las leyes de los grandes números (<Ref to="m04.weak-law-of-large-numbers">débil</Ref> y <Ref to="m04.strong-law-of-large-numbers">fuerte</Ref>).
+
+## El principio plug-in
+
+Casi todo lo que se estima en estadística es una función de la distribución que genera los datos. Hacerlo explícito es el primer paso.
+
+<Definition title="Funcional estadístico y principio plug-in">
+Sea $F$ la función de distribución (desconocida) de la que provienen $X_1, \dots, X_n \iid F$. Un parámetro es un **funcional** $\theta = T(F)$: una regla que a cada distribución le asigna un número. Son funcionales la media $\int x\,\dd F(x)$, la varianza $\int (x - \mu)^2 \dd F(x)$, la mediana $F^{-1}(1/2)$, el percentil 99 $F^{-1}(0.99)$ o la correlación entre las dos componentes de un par.
+
+Sea $\hat F_n = \frac1n\sum_{i=1}^n \delta_{x_i}$ la distribución empírica, que reparte masa $1/n$ en cada dato. El <Concept id="m05.plug-in-principle">principio plug-in</Concept> (plug-in principle) consiste en estimar $T(F)$ con
+$$
+\hat\theta = T(\hat F_n).
+$$
+</Definition>
+
+Las medias muestrales, las varianzas «con $1/n$», las medianas y los percentiles empíricos son todos estimadores plug-in. Fíjate en que el principio no da el estimador *mejor*: la varianza plug-in $\frac1n\sum(x_i - \bar x)^2$ está sesgada por un factor $(n-1)/n$, como viste en <Ref to="m05-l04">estimadores</Ref>. Da el estimador *obvio*, y es válido bajo condiciones suaves.
+
+<Theorem title="Consistencia del plug-in">
+Sean $X_i \iid F$ y $T$ un funcional continuo en $F$ para la norma del supremo $\norm{G - F}_\infty = \sup_x \abs{G(x) - F(x)}$. Entonces $T(\hat F_n) \to T(F)$ casi seguro.
+</Theorem>
+
+<Proof>
+Por el teorema de Glivenko y Cantelli, $\norm{\hat F_n - F}_\infty \to 0$ casi seguro. La continuidad de $T$ en $F$ convierte esa convergencia uniforme en $T(\hat F_n) \to T(F)$.
+</Proof>
+
+La hipótesis es más fuerte de lo que parece: la media **no** es continua para la norma del supremo (se puede cambiar la media tanto como se quiera moviendo una masa $\varepsilon$ muy lejos sin que $\sup_x\abs{G - F}$ pase de $\varepsilon$), y sin embargo $\bar X \to \mu$ casi seguro por la ley fuerte. La continuidad en norma del supremo es, por tanto, suficiente pero no necesaria: la media se trata directamente con la ley fuerte, y cada funcional con la topología que le conviene. Para lo que viene después (normalidad asintótica de $T(\hat F_n)$ y validez del bootstrap) la condición estándar es otra, más fuerte: la diferenciabilidad de Hadamard del funcional (van der Vaart, 1998, cap. 20 y 23), que cubre por ejemplo los cuantiles en puntos con densidad positiva y que generaliza el método delta de <Ref to="m05-l08">la lección 8</Ref>. Para esta lección basta quedarse con la idea.
+
+El principio plug-in no solo sirve para estimar el parámetro. La distribución muestral de $\hat\theta$ también es un funcional de $F$:
+$$
+G_F(t) = \Pr_F\big(\hat\theta(X_1, \dots, X_n) \le t\big), \qquad X_i \iid F.
+$$
+Depende de $F$ (la forma, la cola, la asimetría) y de $n$. Si no conocemos $F$, la estimamos plug-in con $\hat F_n$. Eso es todo el bootstrap.
+
+## El bootstrap no paramétrico
+
+<Definition title="Bootstrap no paramétrico">
+Sea $\vb{x} = (x_1, \dots, x_n)$ una muestra y $\hat\theta = \hat\theta(\vb{x})$ un estadístico. Una **muestra bootstrap** es $\vb{x}^\ast = (x_1^\ast, \dots, x_n^\ast)$ con $x_j^\ast \iid \hat F_n$: se eligen $n$ datos de $\vb{x}$ **con reemplazo**. Su estadístico es $\hat\theta^\ast = \hat\theta(\vb{x}^\ast)$. El <Concept id="m05.nonparametric-bootstrap">bootstrap no paramétrico</Concept> (nonparametric bootstrap) aproxima la distribución muestral de $\hat\theta$ por la **distribución bootstrap**, la distribución de $\hat\theta^\ast$ condicionada a los datos:
+$$
+\hat G_n(t) = \Pr\big(\hat\theta(\vb{X}^\ast) \le t \,\big|\, \vb{x}\big) = G_{\hat F_n}(t).
+$$
+Su desviación típica es el **error estándar bootstrap** $\widehat{\mathrm{SE}}_{\mathrm{boot}}$, y $\mathrm{sesgo}_{\mathrm{boot}} = \E[\hat\theta^\ast \given \vb{x}] - \hat\theta$ es el sesgo bootstrap.
+</Definition>
+
+La distribución $\hat G_n$ casi nunca tiene forma cerrada, pero se puede **simular tanto como se quiera**, y eso es lo que se hace:
+
+1. Para $b = 1, \dots, B$: elegir $n$ índices uniformes en $\{1, \dots, n\}$ con reemplazo, formar $\vb{x}^{\ast b}$ y calcular $\hat\theta^{\ast b}$.
+2. Resumir las réplicas $\hat\theta^{\ast 1}, \dots, \hat\theta^{\ast B}$: $\widehat{\mathrm{SE}}_B = \mathrm{sd}(\hat\theta^{\ast b})$, $\widehat{\mathrm{sesgo}}_B = \overline{\hat\theta^\ast} - \hat\theta$, cuantiles para intervalos.
+
+### Dos mundos
+
+La mejor manera de entenderlo es en paralelo. En el **mundo real**, la población $F$ produce una muestra $\vb{x}$ y de ella sale $\hat\theta = T(\hat F_n)$; si repitiéramos el experimento tendríamos la distribución muestral. En el **mundo bootstrap**, $\hat F_n$ hace de población, produce una remuestra $\vb{x}^\ast$ y de ella sale $\hat\theta^\ast$.
+
+| | Mundo real | Mundo bootstrap |
+|---|---|---|
+| Población | $F$ (desconocida) | $\hat F_n$ (conocida) |
+| Datos | $\vb{x} \sim F$ | $\vb{x}^\ast \sim \hat F_n$ |
+| Parámetro | $\theta = T(F)$ | $\hat\theta = T(\hat F_n)$ |
+| Estimación | $\hat\theta$ | $\hat\theta^\ast$ |
+| Error de estimación | $R = \hat\theta - \theta$ | $R^\ast = \hat\theta^\ast - \hat\theta$ |
+
+El bootstrap **no** apuesta a que $\hat\theta^\ast$ se parezca a $\hat\theta$ ni a que $\hat\theta$ se parezca a $\theta$. Apuesta a que el *error* $R^\ast$ en el mundo bootstrap se comporta como el *error* $R$ en el real. La figura lo enseña.
+
+<Figure title="Dos mundos: real y bootstrap" interactive caption="Izquierda, mil quinientas muestras de la población real y su estadístico: la distribución muestral verdadera. Derecha, mil quinientas remuestras de **una sola** muestra observada. Ambos paneles comparten eje: los centros son distintos (θ frente a θ̂) pero la anchura y la forma se parecen. Abajo, las dos distribuciones centradas en su parámetro, $R = \hat\theta - \theta$ frente a $R^\ast = \hat\theta^\ast - \hat\theta$, y la distancia de Kolmogorov entre ellas. Pulsa «Repetir animación». Después pide varias muestras observadas: ¿cuánto varía el error estándar bootstrap de una a otra? Cambia a la mediana con $n = 10$ en la población bimodal, donde el parecido es peor, y sube $n$ hasta 80.">
+  <TwoWorldsBootstrap client:visible />
+</Figure>
+
+Tres lecturas de la figura:
+
+- **El centro es de la muestra, no de la población.** La distribución bootstrap está centrada en $\hat\theta$ (más precisamente, alrededor de él), no en $\theta$. Por eso el bootstrap sirve para **medir la dispersión** (error estándar, anchura de un intervalo) y no para recentrar nada.
+- **El bootstrap hereda el azar de su muestra.** Dos muestras de la misma población dan dos distribuciones bootstrap algo distintas. La anchura es una estimación, con su propio error de $\bigO(n^{-1/2})$ relativo.
+- **Mejora con $n$, no con $B$.** Con $n = 10$ la forma bootstrap es una aproximación pobre, sobre todo para la mediana; con $n = 80$ se confunde con la real. Subir las réplicas solo suaviza el histograma de la derecha.
+
+### Dos fuentes de error
+
+La aproximación hace dos pasos, y cada uno tiene su error:
+$$
+\underbrace{G_F}_{\text{distribución muestral real}} \;\xrightarrow[\text{error estadístico}]{\;F \,\to\, \hat F_n\;}\; \underbrace{\hat G_n}_{\text{bootstrap ideal}\ (B = \infty)} \;\xrightarrow[\text{error de Monte Carlo}]{\;B < \infty\;}\; \hat G_{n,B}.
+$$
+El **error estadístico** nace de que $\hat F_n \ne F$ y solo se reduce con más datos. El **error de Monte Carlo** nace de que simulamos en lugar de calcular $\hat G_n$ exactamente, y se reduce con más réplicas $B$ (es gratis, comparado con recoger datos). Confundirlos es el error conceptual más frecuente: *subir $B$ no puede arreglar una muestra pequeña*.
+
+### Por qué funciona: el caso de la media
+
+La justificación rigurosa más sencilla es para la media. Es el resultado de Bickel y Freedman (1981) y de Singh (1981).
+
+<Theorem title="Consistencia del bootstrap de la media">
+Sean $X_i \iid F$ con varianza finita $\sigma^2 > 0$. Casi seguro, condicionado a los datos,
+$$
+\sup_{t \in \R}\,\Big|\Pr\big(\sqrt n(\bar X^\ast - \bar x) \le t \,\big|\, \vb{x}\big) - \Pr\big(\sqrt n(\bar X - \mu) \le t\big)\Big| \xrightarrow[n \to \infty]{} 0.
+$$
+</Theorem>
+
+<Proof>
+Condicionados a $\vb{x}$, las $X_j^\ast$ son iid con media $\bar x$ y varianza $\hat\sigma_n^2 = \frac1n\sum_i (x_i - \bar x)^2$, que converge a $\sigma^2$ casi seguro (ley fuerte). Para aplicar el teorema de Lindeberg y Feller al array triangular comprobamos la condición de Lindeberg: para cada $\varepsilon > 0$,
+$$
+\frac{1}{\hat\sigma_n^2}\,\frac1n\sum_{i=1}^n (x_i - \bar x)^2\,\ind\big[\abs{x_i - \bar x} > \varepsilon\sqrt n\,\hat\sigma_n\big] \xrightarrow[n\to\infty]{} 0 \quad\text{casi seguro.}
+$$
+En efecto, fijado $M > 0$, para $n$ grande $\varepsilon\sqrt n\,\hat\sigma_n > M$, así que el término es como mucho $\hat\sigma_n^{-2}\,\frac1n\sum_i (x_i - \bar x)^2\ind[\abs{x_i - \bar x} > M]$, que por la ley fuerte tiende a $\sigma^{-2}\,\E\big[(X - \mu)^2\ind[\abs{X - \mu} > M]\big]$, y esto tiende a 0 cuando $M \to \infty$ por convergencia dominada. Luego, casi seguro, $\sqrt n(\bar X^\ast - \bar x)/\hat\sigma_n \Rightarrow \Normal(0,1)$ condicionalmente; como el límite es continuo, la convergencia es uniforme (Pólya). Por el teorema central del límite, $\sqrt n(\bar X - \mu)/\sigma \Rightarrow \Normal(0, 1)$ también, y $\hat\sigma_n \to \sigma$. El resultado sigue por la desigualdad triangular.
+</Proof>
+
+La distribución bootstrap de la media hereda, pues, la normalidad asintótica de la distribución real. Nada de esto es mágico: el único ingrediente es el teorema central del límite aplicado dos veces, una a los datos y otra a las remuestras condicionadas a ellos. Y para la media el bootstrap ideal tiene **forma cerrada**:
+$$
+\mathrm{Var}^\ast(\bar X^\ast) = \frac{\hat\sigma_n^2}{n} = \frac{1}{n^2}\sum_{i=1}^n (x_i - \bar x)^2, \qquad \text{es decir}\qquad \mathrm{SE}_\infty = \sqrt{\tfrac{n-1}{n}}\;\frac{s}{\sqrt n},
+$$
+casi el error estándar clásico $s/\sqrt n$ pero con el factor $\sqrt{(n-1)/n}$ del estimador plug-in de la varianza. Es una buena prueba de humo para cualquier implementación:
+
+```python run title="El bootstrap ideal de la media tiene fórmula cerrada"
+import numpy as np
+
+rng = np.random.default_rng(1)
+n = 25
+x = rng.exponential(1.0, n)
+
+ee_ideal = np.sqrt(x.var(ddof=0) / n)          # sqrt(sigma_hat^2 / n): B = infinito
+ee_clasico = x.std(ddof=1) / np.sqrt(n)        # s / sqrt(n)
+
+B = 100_000
+rep = x[rng.integers(0, n, (B, n))].mean(axis=1)
+print(f"error estándar bootstrap con B = {B:,}: {rep.std(ddof=1):.5f}")
+print(f"fórmula cerrada del bootstrap ideal     : {ee_ideal:.5f}")
+print(f"error estándar clásico s/sqrt(n)        : {ee_clasico:.5f}   (cociente {ee_ideal / ee_clasico:.4f} = sqrt((n-1)/n) = {np.sqrt((n - 1) / n):.4f})")
+```
+
+## Qué es una remuestra
+
+Una remuestra de tamaño $n$ no es un objeto misterioso: queda determinada por **cuántas veces** se ha elegido cada dato, y esos recuentos tienen una distribución explícita.
+
+<Theorem title="Una remuestra es un vector multinomial">
+Sea $N_i$ el número de veces que el dato $x_i$ aparece en una remuestra de tamaño $n$. Entonces
+$$
+(N_1, \dots, N_n) \sim \mathrm{Multinomial}\big(n;\ \tfrac1n, \dots, \tfrac1n\big), \qquad N_i \sim \mathrm{Bin}\big(n, \tfrac1n\big),
+$$
+con $\sum_i N_i = n$. Además:
+
+1. $\Pr(N_i = 0) = (1 - 1/n)^n \to e^{-1} \approx 0.368$: la fracción esperada de datos **distintos** en una remuestra es $1 - (1 - 1/n)^n \to 1 - e^{-1} \approx 0.632$.
+2. Hay $\binom{2n-1}{n}$ remuestras distintas como multiconjuntos (no equiprobables).
+3. El máximo de la remuestra coincide con el máximo observado con probabilidad $1 - (1 - 1/n)^n \ge 0.632$.
+</Theorem>
+
+<Proof>
+Cada una de las $n$ extracciones cae en $x_i$ con probabilidad $1/n$, independientemente: eso es la definición de la multinomial, y la marginal de $N_i$ es binomial. El dato $x_i$ falta si ninguna de las $n$ extracciones lo elige, con probabilidad $(1 - 1/n)^n$, que tiende a $e^{-1}$ (límite clásico $(1 + a/n)^n \to e^a$). Un multiconjunto de tamaño $n$ sobre $n$ elementos es una solución de $N_1 + \dots + N_n = n$ en enteros no negativos, y por «estrellas y barras» hay $\binom{n + n - 1}{n}$. Para (3), supongamos los datos sin empates y ordenados. El máximo observado $x_{(n)}$ está en la remuestra salvo que ninguna extracción lo elija, y si está, es el máximo de la remuestra: probabilidad $1 - (1-1/n)^n$, que decrece hacia $1 - e^{-1}$ desde valores mayores (para $n = 2$ vale $0.75$).
+</Proof>
+
+Con $n = 3$ y datos distintos hay $\binom{5}{3} = 10$ remuestras como multiconjuntos, y **no son equiprobables**: las tres «triples» $(3,0,0)$ ocurren con probabilidad $1/27$ cada una, las seis «dobles» $(2,1,0)$ con $3/27$ y la «equilibrada» $(1,1,1)$ con $6/27$ (suma $3/27 + 18/27 + 6/27 = 1$). Por eso el bootstrap *ideal* con $n$ pequeño se puede enumerar, y con $n = 20$ ya hay $6.9 \times 10^{10}$ multiconjuntos: simular es la única vía práctica.
+
+<Figure title="Qué es una remuestra" interactive caption="Arriba, la última remuestra: barras altas son datos elegidos varias veces, marcas rojas datos ausentes. Debajo, a la izquierda, el reparto de los recuentos en todas las remuestras acumuladas, frente a la binomial $B(n, 1/n)$ (puntos) y la Poisson(1) (anillos); a la derecha, qué observación acaba siendo el máximo de la remuestra. Acumula miles de remuestras. Con $n = 5$, ¿se distinguen la binomial y la Poisson? Con $n = 100$, ¿cuánto vale el 63.2 %? Mira la barra violeta de la derecha: ¿qué fracción de remuestras repite el máximo observado?">
+  <ResampleCounts client:visible />
+</Figure>
+
+Los tres hechos del teorema tienen consecuencias prácticas.
+
+**Cada remuestra ve solo el 63 % de los datos.** El 37 % restante queda «fuera de la bolsa». Esa es la base del <Ref to="m11.out-of-bag-error">error out-of-bag</Ref> de los <Ref to="m11.random-forest">bosques aleatorios</Ref>: cada árbol se entrena con una remuestra y se puede evaluar en lo que no vio.
+
+**Una remuestra es una reponderación.** $\hat F_n^\ast = \sum_i (N_i/n)\,\delta_{x_i}$: el bootstrap no inventa datos, **cambia los pesos** de los que hay, de $1/n$ a $N_i/n$ con $N_i \sim \mathrm{Bin}(n,1/n)$. Esta lectura une el bootstrap con el jackknife (que pone un peso 0 a un dato y $1/(n-1)$ al resto) y con muchas extensiones modernas (bootstrap de pesos, bootstrap bayesiano).
+
+**El máximo no se deja bootstrapear.** La distribución bootstrap del máximo muestral tiene un átomo de masa $\ge 0.632$ en el máximo observado, mientras que la distribución real del máximo es continua. Este es el ejemplo clásico en que el bootstrap ingenuo **no es consistente**: la falta de suavidad del estadístico rompe la analogía entre los dos mundos. La siguiente lección, <Ref to="m05-l17">bootstrap avanzado</Ref>, estudia estos fallos y sus remedios. Lo guardamos como alerta: *el bootstrap funciona para estadísticos «razonablemente suaves» (medias, cuantiles centrales, funciones diferenciables) y falla en los extremos*.
+
+```python run title="Los hechos de la remuestra, comprobados"
+import numpy as np
+from itertools import combinations_with_replacement
+from math import comb
+
+rng = np.random.default_rng(3)
+print("   n   datos distintos (sim)   1-(1-1/n)^n   P(máx* = máx observado) (sim)")
+for n in (3, 5, 20, 100, 1000):
+    N = rng.multinomial(n, np.ones(n) / n, size=3000)      # recuentos de 3000 remuestras
+    distintos = (N > 0).mean()                              # fracción media de datos presentes
+    prob_max = (N[:, -1] > 0).mean()                        # el dato mayor está presente
+    print(f"{n:5d}   {distintos:20.4f}   {1 - (1 - 1 / n) ** n:11.4f}   {prob_max:26.4f}")
+
+print("\nlímite 1 - 1/e =", round(1 - np.exp(-1), 4))
+print("multiconjuntos con n = 3  :", len(list(combinations_with_replacement(range(3), 3))), "= C(5,3) =", comb(5, 3))
+print("multiconjuntos con n = 20 :", f"{comb(39, 20):,}")
+```
+
+## Error estándar y sesgo
+
+Con las réplicas en la mano, las dos estimaciones básicas son inmediatas. El **error estándar bootstrap** es la desviación típica de las réplicas, $\widehat{\mathrm{SE}}_B = \big[\frac{1}{B-1}\sum_b (\hat\theta^{\ast b} - \overline{\hat\theta^\ast})^2\big]^{1/2}$. Es la respuesta a la pregunta de la motivación y funciona para cualquier estadístico que se pueda calcular en un ordenador.
+
+El **sesgo bootstrap** aplica la analogía de los dos mundos al sesgo, $\E[\hat\theta] - \theta$: en el mundo bootstrap, $\E^\ast[\hat\theta^\ast] - \hat\theta \approx \overline{\hat\theta^\ast} - \hat\theta$. Para la varianza plug-in $\hat\sigma^2$ de una muestra con $\sigma^2 = 1$ y $n = 15$, el sesgo real es $-1/15 = -0.067$, y el bootstrap lo estima en torno a ese valor.
+
+Tentadora consecuencia: ya que sé el sesgo, lo resto. El estimador corregido es
+$$
+\hat\theta_{\mathrm{corr}} = \hat\theta - \widehat{\mathrm{sesgo}}_{\mathrm{boot}} = 2\hat\theta - \overline{\hat\theta^\ast}.
+$$
+**Casi siempre es mala idea.** La estimación del sesgo es ruidosa (tiene su error estadístico y el de Monte Carlo), y restarla suma ese ruido a un estimador cuyo sesgo, si es pequeño comparado con su error estándar, apenas contribuía al error cuadrático medio. La regla práctica de Efron y Tibshirani es no corregir salvo que $\abs{\mathrm{sesgo}}/\mathrm{SE}$ pase de aproximadamente $0.25$. La celda lo comprueba con tres estimadores, repitiendo todo el procedimiento (muestra, bootstrap, corrección) varios cientos de veces para medir los errores cuadráticos medios de verdad.
+
+```python run title="¿Compensa corregir el sesgo con el bootstrap?"
+import numpy as np
+
+rng = np.random.default_rng(12)
+R, B = 1000, 150
+
+exp1, norm1 = (lambda n: rng.exponential(1, n)), (lambda n: rng.normal(0, 1, n))
+casos = [   # nombre, generador, estimador (reduce sobre el último eje), valor verdadero, n
+    ("mediana, n = 15",          exp1,  lambda a: np.median(a, axis=-1), np.log(2), 15),
+    ("varianza plug-in, n = 15", norm1, lambda a: a.var(axis=-1),        1.0,       15),
+    ("1/media, n = 15",          exp1,  lambda a: 1 / a.mean(axis=-1),   1.0,       15),
+    ("1/media, n = 8",           exp1,  lambda a: 1 / a.mean(axis=-1),   1.0,       8),
+]
+print(f"{'estimador':26s} {'sesgo/EE':>9s} {'ECM sin corregir':>17s} {'ECM corregido':>14s}  cociente")
+for nombre, gen, est, verdad, n in casos:
+    sin, con = np.empty(R), np.empty(R)
+    for r in range(R):
+        x = gen(n)
+        t = est(x)
+        rep = est(x[rng.integers(0, n, (B, n))])
+        sin[r], con[r] = t, 2 * t - rep.mean()              # theta - sesgo_boot
+    ecm0, ecm1 = ((sin - verdad) ** 2).mean(), ((con - verdad) ** 2).mean()
+    print(f"{nombre:26s} {(sin.mean() - verdad) / sin.std():9.2f} {ecm0:17.4f} {ecm1:14.4f}  {ecm1 / ecm0:8.2f}")
+```
+
+El resultado es una lección de prudencia. Con la mediana, que no es suave, corregir **empeora** el error cuadrático medio un 36 % aunque el sesgo sea modesto ($0.19$ errores estándar), porque la estimación bootstrap del sesgo de un estadístico no suave es especialmente ruidosa. Con la varianza plug-in, cuyo sesgo ($-0.26$) está justo en el umbral, la corrección tampoco compensa (un 8 % peor). Solo con $1/\bar x$, una función suave de la media con sesgo de $0.28$ a $0.32$ errores estándar, corregir mejora (un 16 % y un 24 % menos de error cuadrático medio, más cuanto menor es $n$). Un procedimiento que a veces ayuda y a veces estorba merece desconfianza: lo honesto es **informar del sesgo estimado** junto al estimador y reservar la corrección para estadísticos suaves en los que sea grande frente al error estándar, como ocurre con muestras muy pequeñas y funciones muy no lineales.
+
+## Intervalos de confianza bootstrap
+
+Con la distribución bootstrap de $\hat\theta^\ast$ se pueden construir intervalos de varias formas. Las tres más sencillas parten de la misma idea y difieren en cómo tratan la asimetría.
+
+**Intervalo normal.** Si la distribución de $\hat\theta$ es aproximadamente normal, $\hat\theta \pm z_{1-\alpha/2}\,\widehat{\mathrm{SE}}_B$. Solo usa el bootstrap para el error estándar.
+
+**Intervalo básico (pivotal).** Parte de la analogía de los dos mundos. Si $r_p$ es el cuantil $p$ del error $R = \hat\theta - \theta$, entonces $\Pr(r_{\alpha/2} \le \hat\theta - \theta \le r_{1-\alpha/2}) = 1 - \alpha$, o, despejando $\theta$,
+$$
+\theta \in \big[\hat\theta - r_{1-\alpha/2},\ \hat\theta - r_{\alpha/2}\big].
+$$
+Los $r_p$ son desconocidos, pero en el mundo bootstrap el error $R^\ast = \hat\theta^\ast - \hat\theta$ tiene cuantiles $r_p^\ast = q_p^\ast - \hat\theta$, con $q_p^\ast$ el cuantil $p$ de las réplicas. Sustituyendo,
+$$
+\boxed{\ \Big[\,2\hat\theta - q^\ast_{1-\alpha/2},\ \ 2\hat\theta - q^\ast_{\alpha/2}\,\Big]\ }
+$$
+que es el intervalo percentil **reflejado** respecto a $\hat\theta$.
+
+**Intervalo percentil.** Más directo: tomar los propios cuantiles de las réplicas.
+
+<Definition title="Intervalo bootstrap percentil">
+El <Concept id="m05.bootstrap-percentile-interval">intervalo bootstrap percentil</Concept> (bootstrap percentile interval) de nivel $1 - \alpha$ es
+$$
+\big[\,q^\ast_{\alpha/2},\ q^\ast_{1-\alpha/2}\,\big],
+$$
+donde $q^\ast_p$ es el cuantil $p$ de la distribución bootstrap de $\hat\theta^\ast$ (en la práctica, el de las $B$ réplicas).
+</Definition>
+
+Los tres coinciden cuando la distribución bootstrap es simétrica, y se separan cuando no lo es. Comparar el percentil y el básico es instructivo, porque la analogía sobre la que se apoyan es distinta y los resultados también:
+
+<Theorem title="Percentil frente a básico">
+1. Si la distribución bootstrap es simétrica respecto a $\hat\theta$ (es decir, $q^\ast_{\alpha/2} + q^\ast_{1-\alpha/2} = 2\hat\theta$), los intervalos percentil y básico coinciden.
+2. **Invariancia.** Para $g$ continua y estrictamente creciente, el intervalo percentil de $g(\theta)$ es $\big[g(q^\ast_{\alpha/2}), g(q^\ast_{1-\alpha/2})\big]$: la imagen del intervalo de $\theta$. El básico no tiene esta propiedad, y puede salirse del rango del parámetro (por ejemplo, dar extremos negativos para una varianza).
+3. **Justificación del percentil.** Supongamos que existe $g$ continua y estrictamente creciente tal que $g(\hat\theta) - g(\theta) \sim H$, con $H$ continua, simétrica respecto a 0 y que no depende del parámetro, y que el bootstrap ideal ($B = \infty$) reproduce esa ley: $g(\hat\theta^\ast) - g(\hat\theta) \sim H$ condicionado a los datos. Entonces el intervalo percentil tiene cobertura exacta $1 - \alpha$. (La segunda condición se cumple, por ejemplo, en un bootstrap paramétrico cuya cantidad $g(\hat\theta) - g(\theta)$ es un pivote; en el no paramétrico solo se cumple de forma aproximada.)
+</Theorem>
+
+<Proof>
+(1) Es una sustitución: si $q^\ast_{\alpha/2} = 2\hat\theta - q^\ast_{1-\alpha/2}$, los extremos básicos son $2\hat\theta - q^\ast_{1-\alpha/2} = q^\ast_{\alpha/2}$ y $2\hat\theta - q^\ast_{\alpha/2} = q^\ast_{1-\alpha/2}$. (2) Los cuantiles conmutan con las aplicaciones crecientes: $q_p(g(\hat\theta^\ast)) = g(q_p(\hat\theta^\ast))$. En cambio $2g(\hat\theta) - g(q) \ne g(2\hat\theta - q)$ salvo que $g$ sea afín. (3) Sean $\phi = g(\theta)$ y $\hat\phi = g(\hat\theta)$. El mundo real dice $\hat\phi - \phi \sim H$ y, por hipótesis, el bootstrap reproduce la misma ley, $\hat\phi^\ast - \hat\phi \sim H$, así que $\hat\phi^\ast$ tiene cuantiles $\hat\phi + h_p$. El intervalo básico para $\phi$ es $[\hat\phi - h_{1-\alpha/2},\ \hat\phi - h_{\alpha/2}]$, que por la simetría $h_{\alpha/2} = -h_{1-\alpha/2}$ vale $[\hat\phi + h_{\alpha/2},\ \hat\phi + h_{1-\alpha/2}]$, el percentil de $\hat\phi^\ast$; tiene cobertura $1 - \alpha$ porque $\Pr(h_{\alpha/2} \le \hat\phi - \phi \le h_{1-\alpha/2}) = 1 - \alpha$. Por (2), transformar con $g^{-1}$ da el percentil para $\theta$ y conserva la cobertura.
+</Proof>
+
+La condición de (3) es la del *pivote normalizador*: un cambio de escala en el que el error es simétrico y no depende del parámetro. La transformación $z$ de Fisher para la correlación es el ejemplo clásico: el percentil de $r$ resulta bueno aunque la distribución de $r$ sea muy asimétrica, porque equivale a un intervalo simétrico en $\operatorname{artanh} r$. Los dos intervalos son de primer orden: el error de cobertura de cada cola es de orden $n^{-1/2}$, no mejor que el del intervalo normal. La corrección de segundo orden (BCa, bootstrap-$t$) es el tema de <Ref to="m05-l17">la lección siguiente</Ref>.
+
+<Figure title="Intervalos normal, percentil y básico" interactive caption="Una muestra observada y su distribución bootstrap (histograma azul), con los tres intervalos de nivel 95 % o 90 %. Las barras translúcidas son intervalos que no contienen al parámetro. Cambia de escenario y pide otras muestras: con la distribución exponencial el percentil y el básico se separan. A la derecha, la cobertura real: repite todo (muestra, bootstrap, tres intervalos) sobre 400 muestras nuevas; tras cambiar de escenario o de $n$, pulsa «Medir cobertura». ¿Con qué estadístico el percentil es claramente mejor? ¿Y el básico? ¿Llega alguno a la cobertura nominal con $n = 10$? Sube $n$ y mide otra vez.">
+  <IntervalCoverage client:visible />
+</Figure>
+
+Lo que la figura (y la celda siguiente, que mide lo mismo con más muestras) enseña es **humildad con los métodos bootstrap sencillos**: no hay ganador universal, la cobertura real con $n$ pequeño queda por debajo de la nominal, y la peor situación (la desviación típica de una exponencial con $n = 20$) está muy lejos del 95 %.
+
+```python run title="Cobertura de los tres intervalos, medida por simulación"
+import numpy as np
+from scipy.stats import norm
+
+rng = np.random.default_rng(5)
+R, B, n, alpha = 600, 300, 20, 0.05
+z = norm.ppf(1 - alpha / 2)
+
+escenarios = {   # nombre: (generador, estadístico, valor verdadero)
+    "media, lognormal(0, 0.75)":  (lambda: rng.lognormal(0, 0.75, n), lambda a: a.mean(axis=-1),          np.exp(0.75 ** 2 / 2)),
+    "mediana, exponencial":       (lambda: rng.exponential(1, n),     lambda a: np.median(a, axis=-1),    np.log(2)),
+    "desv. típica, exponencial":  (lambda: rng.exponential(1, n),     lambda a: a.std(axis=-1, ddof=1),   1.0),
+    "media, normal":              (lambda: rng.normal(0, 1, n),       lambda a: a.mean(axis=-1),          0.0),
+}
+print(f"{'escenario':28s} {'normal':>8s} {'percentil':>10s} {'básico':>8s}      (nominal {1 - alpha:.0%}, n = {n})")
+for nombre, (gen, est, verdad) in escenarios.items():
+    cubre = np.zeros(3)
+    for _ in range(R):
+        x = gen()
+        t = est(x)
+        rep = est(x[rng.integers(0, n, (B, n))])
+        lo, hi = np.quantile(rep, [alpha / 2, 1 - alpha / 2])
+        ee = rep.std(ddof=1)
+        for j, (a, b) in enumerate(((t - z * ee, t + z * ee), (lo, hi), (2 * t - hi, 2 * t - lo))):
+            cubre[j] += a <= verdad <= b
+    print(f"{nombre:28s} {cubre[0] / R:8.3f} {cubre[1] / R:10.3f} {cubre[2] / R:8.3f}")
+```
+
+Con 600 muestras, el error de Monte Carlo (una desviación típica) de cada cobertura es de algo más de un punto porcentual para las coberturas cercanas a 0.9 y de casi dos puntos para las cercanas a 0.75, así que las diferencias de un punto no cuentan. Lo que sí cuenta: con $n = 20$ **ningún intervalo llega al 95 %** (ni siquiera con la media de datos normales, que se queda en 0.92, cuando el intervalo $t$ exacto daría 0.95), el percentil gana claramente con la mediana (0.92 frente a 0.79), el básico queda algo mejor con la desviación típica (0.77 frente a 0.72), y la desviación típica de una exponencial queda en torno a 0.75, lejísimos del nivel pedido. La conclusión práctica: para estadísticos asimétricos y $n$ moderado **no te quedes en el percentil**; mira los intervalos de segundo orden de la lección siguiente, y valida el procedimiento con una simulación como esta cuando importe.
+
+## El bootstrap paramétrico
+
+El bootstrap no paramétrico estima $F$ con $\hat F_n$. Si se sabe (o se supone) que los datos provienen de una familia $\{F_\vartheta : \vartheta \in \Theta\}$, hay una estimación mucho más fina de $F$: $F_{\hat\vartheta}$, con $\hat\vartheta$ estimado.
+
+<Definition title="Bootstrap paramétrico">
+En un modelo $\{F_\vartheta\}$, sea $\hat\vartheta$ un estimador de $\vartheta$ (típicamente el <Ref to="m05.maximum-likelihood-estimator">estimador de máxima verosimilitud</Ref>). El <Concept id="m05.parametric-bootstrap">bootstrap paramétrico</Concept> (parametric bootstrap) genera muestras $\vb{x}^\ast \iid F_{\hat\vartheta}$, calcula $\hat\theta^\ast = \hat\theta(\vb{x}^\ast)$ (re-ajustando el modelo a cada muestra simulada) y usa la distribución de $\hat\theta^\ast$ como en el caso no paramétrico: error estándar, sesgo, intervalos.
+</Definition>
+
+Es exactamente un <Ref to="m05.simulation-study">estudio de simulación</Ref>, pero **con el parámetro estimado en lugar del verdadero**. Tiene ventajas claras cuando el modelo es razonable:
+
+- Aprovecha la información estructural, y por eso suele ser **más eficiente**: para el mismo $n$, el error de aproximación de la distribución muestral es menor que en el no paramétrico.
+- Funciona con $n$ pequeños, donde $\hat F_n$ es una aproximación pobre; no tiene el problema de las remuestras «sin variedad».
+- Sirve en estadísticos donde el no paramétrico falla (extremos) y para **calibrar contrastes** cuando la aproximación asintótica de Wilks de <Ref to="m05-l11">la lección 11</Ref> no es fiable: se simula la razón de verosimilitudes bajo $H_0$ con el parámetro estimado.
+
+Y tiene un coste ineludible: **si el modelo está mal especificado, hereda el error del modelo**, y no hay muestra grande que lo cure. La celda siguiente implementa los dos bootstraps y los pone a prueba en las dos situaciones.
+
+```python run title="Bootstrap paramétrico frente a no paramétrico"
+import numpy as np
+
+rng = np.random.default_rng(5)
+
+def ee_boot(x, sim, est, B=300):
+    """Error estándar bootstrap; `sim` genera una matriz (B, n) de muestras simuladas."""
+    return est(sim(x, B)).std(ddof=1)
+
+# Caso 1: el modelo es correcto. Datos exponenciales (media 1), n = 15, estimando el percentil 90 de la
+# población con el estimador de máxima verosimilitud  q90 = media * ln 10.
+n, R = 15, 300
+est = lambda m: m.mean(axis=1) * np.log(10)
+verdad = est(rng.exponential(1, (20000, n))).std()
+sim_param = lambda x, B: rng.exponential(x.mean(), (B, len(x)))                 # F_theta_hat
+sim_nopar = lambda x, B: x[rng.integers(0, len(x), (B, len(x)))]                # F_hat_n
+datos = rng.exponential(1, (R, n))
+p = np.array([ee_boot(x, sim_param, est) for x in datos])
+q = np.array([ee_boot(x, sim_nopar, est) for x in datos])
+print("Modelo correcto (exponencial), n = 15")
+print(f"  error estándar verdadero      : {verdad:.3f}")
+print(f"  bootstrap paramétrico  media {p.mean():.3f}  desv. típica {p.std():.3f}")
+print(f"  bootstrap no paramétrico media {q.mean():.3f}  desv. típica {q.std():.3f}")
+
+# Caso 2: el modelo es incorrecto. Datos lognormales (n = 30), estadístico = media, pero se ajusta un modelo exponencial.
+n = 30
+verdad = rng.lognormal(0, 1, (20000, n)).mean(axis=1).std()
+datos = rng.lognormal(0, 1, (R, n))
+p = np.array([ee_boot(x, sim_param, lambda m: m.mean(axis=1)) for x in datos])
+q = np.array([ee_boot(x, sim_nopar, lambda m: m.mean(axis=1)) for x in datos])
+print("\nModelo incorrecto (datos lognormales, se supone exponencial), n = 30")
+print(f"  error estándar verdadero      : {verdad:.3f}")
+print(f"  bootstrap paramétrico  media {p.mean():.3f}   (sesgo {100 * (p.mean() / verdad - 1):+.0f} %)")
+print(f"  bootstrap no paramétrico media {q.mean():.3f}   (sesgo {100 * (q.mean() / verdad - 1):+.0f} %)")
+```
+
+La enseñanza es doble. Con el modelo correcto, el paramétrico es **más estable** (menor dispersión entre muestras) y apenas sesgado, mientras que el no paramétrico subestima algo el error con $n = 15$ (la analogía $\hat F_n \approx F$ es pobre). Con el modelo equivocado, el paramétrico responde con seguridad una pregunta que no era, y su error estándar queda un 23 % por debajo del verdadero (el no paramétrico también se queda corto, un 11 %, porque con $n = 30$ la cola de una lognormal está mal representada en la muestra). La regla: **el bootstrap paramétrico es tan bueno como el modelo**. Si dudas del modelo, contrástalo (con los métodos de bondad de ajuste de <Ref to="m05-l15">la lección 15</Ref>) o usa el no paramétrico.
+
+## El jackknife
+
+Antes del bootstrap hubo el **jackknife** (navaja de bolsillo: una herramienta tosca pero que sirve para todo; Quenouille 1949 y Tukey 1958): en lugar de remuestrear al azar, se recalcula el estadístico $n$ veces, dejando fuera cada vez una sola observación.
+
+<Definition title="Jackknife">
+Sea $\hat\theta = \hat\theta(x_1, \dots, x_n)$ y $\hat\theta_{(-i)}$ el mismo estadístico calculado sin la observación $i$ (con $n - 1$ datos). Con $\hat\theta_{(\cdot)} = \frac1n\sum_i \hat\theta_{(-i)}$, el <Concept id="m05.jackknife">jackknife</Concept> (jackknife, o leave-one-out) define el **sesgo jackknife** $\widehat{\mathrm{sesgo}}_J = (n-1)\big(\hat\theta_{(\cdot)} - \hat\theta\big)$ y el estimador corregido $\hat\theta_J = \hat\theta - \widehat{\mathrm{sesgo}}_J = n\hat\theta - (n-1)\hat\theta_{(\cdot)}$; los **pseudo-valores** $\tilde\theta_i = n\hat\theta - (n-1)\hat\theta_{(-i)}$, cuya media es $\hat\theta_J$; y la **varianza jackknife**
+$$
+\hat v_J = \frac{n-1}{n}\sum_{i=1}^n \big(\hat\theta_{(-i)} - \hat\theta_{(\cdot)}\big)^2 = \frac{1}{n(n-1)}\sum_{i=1}^n \big(\tilde\theta_i - \bar{\tilde\theta}\big)^2,
+$$
+con error estándar $\sqrt{\hat v_J}$.
+</Definition>
+
+La segunda igualdad de $\hat v_J$ es álgebra: $\tilde\theta_i - \bar{\tilde\theta} = -(n-1)(\hat\theta_{(-i)} - \hat\theta_{(\cdot)})$. Para el estimador de la media, $\hat v_J = S^2/n$ **exactamente** (es el ejercicio de demostración de esta lección), así que el jackknife es un generalizador del error estándar clásico. A diferencia del bootstrap, la dispersión de las $n$ réplicas jackknife no estima directamente la del estadístico: son réplicas muy próximas entre sí (cada una comparte $n-2$ datos con cualquier otra), y es el factor $(n-1)/n$ junto a la suma de cuadrados sin dividir lo que reescala esa dispersión al error estándar.
+
+### El sesgo, de orden $1/n$ a orden $1/n^2$
+
+<Theorem title="Reducción de sesgo del jackknife">
+Si $\E[\hat\theta_n] = \theta + \dfrac{a}{n} + \dfrac{b}{n^2} + \dfrac{c}{n^3} + \bigO(n^{-4})$ para cada tamaño $n$ (con $a, b, c$ independientes de $n$), entonces
+$$
+\E[\hat\theta_J] = \theta - \frac{b}{n(n-1)} + \bigO(n^{-3}),
+$$
+de orden $n^{-2}$: el jackknife elimina el término de sesgo de orden $1/n$.
+</Theorem>
+
+<Proof>
+Cada $\hat\theta_{(-i)}$ es el estimador con $n - 1$ datos, luego $\E[\hat\theta_{(-i)}] = \theta + \frac{a}{n-1} + \frac{b}{(n-1)^2} + \frac{c}{(n-1)^3} + \bigO(n^{-4})$, y lo mismo para su media $\hat\theta_{(\cdot)}$. Entonces
+$$
+\E[\hat\theta_J] = n\E[\hat\theta_n] - (n-1)\E[\hat\theta_{(\cdot)}] = \theta + b\Big(\frac1n - \frac{1}{n-1}\Big) + c\Big(\frac1{n^2} - \frac{1}{(n-1)^2}\Big) + \bigO(n^{-3}),
+$$
+porque el término en $a$ se cancela ($n\cdot\frac an - (n-1)\cdot\frac{a}{n-1} = 0$) y los restos $n\,\bigO(n^{-4})$ son $\bigO(n^{-3})$. Como $\frac1n - \frac1{n-1} = -\frac{1}{n(n-1)}$ y $\frac1{n^2} - \frac1{(n-1)^2} = \bigO(n^{-3})$, queda el enunciado.
+</Proof>
+
+El ejemplo canónico: la varianza plug-in tiene $\E[\hat\sigma^2] = \sigma^2(1 - 1/n)$, o sea $a = -\sigma^2$ y $b = 0$, y el jackknife la corrige **exactamente** a $S^2$ (la celda «Bootstrap y jackknife desde cero», más abajo, lo comprueba). Para estimadores más complicados el sesgo desaparece solo hasta el orden que dice el teorema, y la corrección tiene el mismo problema que la del bootstrap: puede añadir más ruido del que quita.
+
+### Jackknife y función de influencia
+
+Por qué la varianza jackknife funciona se ve con una linealización. Si $\hat\theta = T(\hat F_n)$ con $T$ suave, la diferencia que produce quitar un dato es pequeña y *lineal* en el dato:
+$$
+\hat\theta_{(-i)} - \hat\theta \approx -\frac{1}{n-1}\,L_i, \qquad L_i = \text{valor de influencia empírico de } x_i,
+$$
+y entonces $\tilde\theta_i \approx \hat\theta + L_i$ y $\hat v_J \approx \frac{1}{n^2}\sum_i L_i^2$: la **estimación de varianza por linealización** (la misma varianza sándwich de las $M$-estimaciones de <Ref to="m05-l08">la lección 8</Ref>). Es decir, el jackknife evalúa la función de influencia sin derivar. Es su fortaleza (determinista, $n$ evaluaciones, ninguna aleatoriedad) y su límite: **solo ve la aproximación lineal**. Si el estadístico no es suave, la linealización no describe cómo reacciona al quitar un dato.
+
+### El fallo con la mediana
+
+El caso extremo es la mediana. Con $n = 2m + 1$ datos ordenados $x_{(1)} < \dots < x_{(n)}$, la mediana es $x_{(m+1)}$. Al quitar un dato queda un número par de datos y la mediana es la media de los dos centrales del resto, y **solo hay tres posibilidades**:
+$$
+\hat\theta_{(-i)} = \begin{cases} \tfrac12\big(x_{(m+1)} + x_{(m+2)}\big) & \text{si se quita uno de los } m \text{ datos inferiores,} \\[2pt] \tfrac12\big(x_{(m)} + x_{(m+1)}\big) & \text{si se quita uno de los } m \text{ superiores,} \\[2pt] \tfrac12\big(x_{(m)} + x_{(m+2)}\big) & \text{si se quita el propio dato central.} \end{cases}
+$$
+Los $n$ pseudo-valores toman **tres valores distintos** (dos si $n$ es par). Es una cantidad de información ridícula: la varianza jackknife depende solo de los dos espaciados $s_1 = x_{(m+1)} - x_{(m)}$ y $s_2 = x_{(m+2)} - x_{(m+1)}$ alrededor de la mediana, y esos espaciados son *aleatorios y no se concentran* cuando $n$ crece.
+
+<Theorem title="El jackknife de la mediana no es consistente">
+Sean $X_i \iid F$ con densidad $f$ continua y positiva en la mediana, $n = 2m+1$ y $\hat v_J$ la varianza jackknife de la mediana muestral, con $\mathrm{Var}(\text{mediana}) \sim 1/(4nf(\mu_{1/2})^2)$. Entonces
+$$
+\frac{\hat v_J}{\mathrm{Var}(\text{mediana})} \xrightarrow{\ d\ } \Big(\frac{E_1 + E_2}{2}\Big)^2, \qquad E_1, E_2 \iid \mathrm{Exp}(1),
+$$
+una variable aleatoria no degenerada, de media $3/2$. Equivalentemente, $\sqrt{\hat v_J}/\mathrm{SE}$ converge en distribución a $(E_1 + E_2)/2$, de media 1 y desviación típica $\sqrt2/2 \approx 0.71$.
+</Theorem>
+
+<Proof>
+Esbozo. Con $\bar v = \frac12(v_1 + v_2)$, donde $v_1$ y $v_2$ son los dos primeros valores de la tabla (los que aparecen $m$ veces cada uno), la contribución del valor central es $\bigO(n^{-2})$ y
+$$
+\hat v_J = \frac{n-1}{n}\Big[m\,(v_1 - \bar v)^2 + m\,(v_2 - \bar v)^2 + \bigO(1)\Big], \qquad v_1 - v_2 = \tfrac12(s_1 + s_2),
+$$
+de modo que $\hat v_J \approx \frac{n}{16}(s_1 + s_2)^2$. Los espaciados de los estadísticos de orden en torno a la mediana, multiplicados por $n f(\mu_{1/2})$, convergen conjuntamente a exponenciales independientes de media 1 (resultado clásico de estadísticos de orden): $s_j \approx E_j/(nf)$. Sustituyendo, $\hat v_J \approx (E_1 + E_2)^2/(16\,n f^2)$ y dividiendo por $1/(4nf^2)$ sale $(E_1 + E_2)^2/4$. La media es $\E[(E_1 + E_2)^2]/4 = (2 + 4)/4 = 3/2$, porque $E_1 + E_2 \sim \mathrm{Gamma}(2, 1)$.
+</Proof>
+
+**El jackknife de la mediana se equivoca por un factor aleatorio que no desaparece con $n$**: el cociente entre el error estándar jackknife y el verdadero tiene, incluso con $n$ enorme, un 10 % de probabilidad de quedar por debajo de $0.27$ y otro 10 % de superar $1.94$. (Su media es 1, pero la de la varianza jackknife es un 50 % mayor que la varianza verdadera.) Con $n = 2m$ par el fallo es aún peor: los pseudo-valores solo toman dos valores, $\hat\theta_{(-i)} \in \{x_{(m)}, x_{(m+1)}\}$, la varianza jackknife depende de un único espaciado y el mismo argumento da como límite $E_1^2$, de media 2 (se escribe también $(\chi^2_2/2)^2$, porque $\chi^2_2/2 \sim \mathrm{Exp}(1)$). El bootstrap, en cambio, remuestrea con reemplazo y las medianas de las remuestras recorren muchos valores distintos: su distribución converge a la correcta. Y esta lección es de las pocas ocasiones en que se ve que *más datos no arreglan un estimador de la varianza*.
+
+<Figure title="El jackknife y la mediana" interactive caption="Izquierda: los pseudo-valores de una muestra (de una normal), uno por cada observación eliminada. Con la media son los propios datos centrados; con la mediana, solo hay unos pocos niveles distintos. Derecha: la razón entre el error estándar estimado y el verdadero en 60 muestras de cada tamaño $n$. Con la media, el jackknife (rojo) converge a 1 y es exacto. Con la mediana, la nube roja no se estrecha al crecer $n$, mientras que la azul (bootstrap con 100 réplicas) sí lo hace. Prueba $n = 11$ y $n = 641$. ¿Cuántos valores distintos hay entre los 641 estimadores «dejando uno fuera»?">
+  <JackknifeMedianFailure client:visible />
+</Figure>
+
+Existe un remedio: el **jackknife de $d$ borrados** (delete-$d$), que quita $d$ observaciones cada vez y es consistente para la mediana si $\sqrt n/d \to 0$ y $n - d \to \infty$ (Shao y Wu, 1989). Pero a esas alturas cuesta tanto como un bootstrap, y es el bootstrap el que se usa. El jackknife se queda con el papel en que no tiene rival: **estimador de sesgo y de varianza determinista y barato para estadísticos suaves**, y la base de herramientas modernas como la validación cruzada *leave-one-out* o la estimación de la influencia de cada dato.
+
+| | Bootstrap | Jackknife |
+|---|---|---|
+| Evaluaciones del estadístico | $B$ (cientos a miles) | $n$ |
+| Aleatoriedad | sí (error de Monte Carlo) | ninguna |
+| Estadísticos no suaves (mediana, cuantiles) | sí | falla |
+| Intervalos | sí (percentil, básico, ...) | no directamente |
+| Sesgo | sí | sí, hasta orden $n^{-2}$ |
+| Idea | $\hat F_n \to$ remuestras aleatorias | linealización, $\hat F_n \to$ quitar un dato |
+
+La celda siguiente implementa todo desde cero: el bootstrap vectorizado (la matriz de índices $B \times n$ se genera de golpe), el error estándar, el sesgo, los intervalos percentil y básico, el bootstrap paramétrico y el jackknife, y los valida con casos de respuesta conocida. Es la implementación de referencia que usarás en el resto del curso.
+
+```python run title="Bootstrap y jackknife desde cero"
+import numpy as np
+
+# ---------- bootstrap no paramétrico (todo vectorizado) ----------
+def remuestras(x, B, rng):
+    """Matriz (B, n) con B remuestras de x, con reemplazo."""
+    x = np.asarray(x)
+    return x[rng.integers(0, len(x), (B, len(x)))]
+
+def bootstrap(x, estadistico, B=2000, seed=0):
+    """Réplicas bootstrap. `estadistico(a, axis=-1)` debe aceptar una matriz y reducir sobre el último eje."""
+    return estadistico(remuestras(x, B, np.random.default_rng(seed)), axis=-1)
+
+def error_estandar(rep):
+    return rep.std(ddof=1)
+
+def sesgo(rep, theta_hat):
+    return rep.mean() - theta_hat
+
+def ic_percentil(rep, alpha=0.05):
+    lo, hi = np.quantile(rep, [alpha / 2, 1 - alpha / 2])
+    return lo, hi
+
+def ic_basico(rep, theta_hat, alpha=0.05):
+    lo, hi = np.quantile(rep, [alpha / 2, 1 - alpha / 2])
+    return 2 * theta_hat - hi, 2 * theta_hat - lo
+
+# ---------- bootstrap paramétrico ----------
+def bootstrap_parametrico(x, ajustar, simular, estadistico, B=2000, seed=0):
+    """ajustar(x) -> parámetros; simular(par, B, n, rng) -> matriz (B, n); se vuelve a ajustar en cada muestra."""
+    rng = np.random.default_rng(seed)
+    par = ajustar(x)
+    return estadistico(simular(par, B, len(x), rng), axis=-1)
+
+# ---------- jackknife ----------
+def jackknife(x, estadistico):
+    """Estimadores dejando uno fuera, sesgo y error estándar jackknife."""
+    x = np.asarray(x)
+    n = len(x)
+    loo = estadistico(x[(np.arange(n)[:, None] + np.arange(1, n)) % n], axis=-1)    # fila i = todos menos x_i, (n,)
+    th = estadistico(x)
+    sesgo_j = (n - 1) * (loo.mean() - th)
+    ee_j = np.sqrt((n - 1) / n * ((loo - loo.mean()) ** 2).sum())
+    return loo, sesgo_j, ee_j
+
+# ---------- validación con casos de respuesta conocida ----------
+rng = np.random.default_rng(7)
+x = rng.normal(10, 2, 40)
+n = len(x)
+
+rep = bootstrap(x, np.mean, B=20000)
+print("1) media: bootstrap", round(error_estandar(rep), 4), "| fórmula del bootstrap ideal", round(np.sqrt(x.var() / n), 4))
+
+_, _, ee_j = jackknife(x, np.mean)
+print("2) media: jackknife", round(ee_j, 6), "| s/sqrt(n)", round(x.std(ddof=1) / np.sqrt(n), 6), "(idénticos)")
+
+loo, sesgo_j, _ = jackknife(x, np.var)                      # varianza plug-in (ddof = 0)
+print("3) varianza plug-in: corregida con jackknife", round(np.var(x) - sesgo_j, 6), "| S^2 =", round(x.var(ddof=1), 6), "(idénticas)")
+
+rb = bootstrap(x, np.median, B=4000)
+print("4) mediana: percentil", np.round(ic_percentil(rb), 3), "| básico", np.round(ic_basico(rb, np.median(x)), 3), "| sesgo boot", round(sesgo(rb, np.median(x)), 4))
+
+# paramétrico: normal con media y desviación estimadas, estadístico = media
+sim_norm = lambda par, B, n, rng: rng.normal(par[0], par[1], (B, n))
+rp = bootstrap_parametrico(x, lambda a: (a.mean(), a.std(ddof=1)), sim_norm, np.mean, B=20000)
+print("5) media: bootstrap paramétrico", round(error_estandar(rp), 4), "| s/sqrt(n)", round(x.std(ddof=1) / np.sqrt(n), 4))
+```
+
+Las cinco comprobaciones dicen que el código es correcto: los errores estándar de la media coinciden con las fórmulas, el jackknife reproduce exactamente $S^2/n$ y corrige la varianza plug-in a $S^2$, y el paramétrico con modelo normal converge al mismo valor. Ahora, el fallo del jackknife con la mediana y la distribución límite del teorema:
+
+```python run title="El jackknife de la mediana, medido"
+import numpy as np
+
+rng = np.random.default_rng(11)
+
+def jack_var(x, estadistico):
+    n = len(x)
+    loo = estadistico(x[(np.arange(n)[:, None] + np.arange(1, n)) % n], axis=-1)
+    return (n - 1) / n * ((loo - loo.mean()) ** 2).sum(), len(np.unique(loo))
+
+print("   n   valores distintos   var jackknife / var verdadera: media  p10  p50  p90")
+for n in (21, 81, 321):
+    var_verdadera = np.median(rng.normal(0, 1, (4000, n)), axis=1).var(ddof=1)
+    r, k = zip(*[jack_var(rng.normal(0, 1, n), np.median) for _ in range(300)])
+    r = np.array(r) / var_verdadera
+    print(f"{n:4d}   {max(k):9d}            {r.mean():17.2f} {np.quantile(r, .1):7.2f}{np.quantile(r, .5):6.2f}{np.quantile(r, .9):6.2f}")
+
+E = rng.exponential(1, (200000, 2))
+L = ((E.sum(axis=1)) / 2) ** 2
+print(f"\nlímite teórico ((E1+E2)/2)^2:        media {L.mean():5.2f}  p10 {np.quantile(L, .1):.2f}  p50 {np.quantile(L, .5):.2f}  p90 {np.quantile(L, .9):.2f}")
+```
+
+## ¿Cuántas réplicas?
+
+Un último ingrediente: el error de Monte Carlo. Cada cantidad que sacamos de las $B$ réplicas es, en sí, una estimación, y su error depende del uso.
+
+**Para el error estándar.** La desviación típica muestral de $B$ réplicas independientes con curtosis $\kappa$ tiene varianza relativa $(\kappa - 1)/(4B)$ aproximadamente (método delta sobre la varianza muestral, cuya varianza es $\sigma^4(\kappa - 1)/B$). Su coeficiente de variación es
+$$
+\mathrm{CV}\big(\widehat{\mathrm{SE}}_B\big) \approx \sqrt{\frac{\kappa - 1}{4B}} \;\stackrel{\kappa = 3}{=}\; \frac{1}{\sqrt{2B}}.
+$$
+Con $B = 200$ es un 5 %; con $B = 50$, un 10 %. Como el error estadístico del bootstrap ya es de ese orden o mayor, unos cientos de réplicas bastan.
+
+**Para los extremos de un intervalo.** Un cuantil muestral de nivel $p$ con $B$ réplicas tiene desviación típica $\sqrt{p(1-p)/B}\,/\,f(q_p)$, con $f$ la densidad bootstrap. Para el cuantil 2.5 % de una distribución normal de desviación típica $\sigma_\ast$, $f(q_{0.025}) = \varphi(1.96)/\sigma_\ast = 0.0584/\sigma_\ast$ y
+$$
+\mathrm{sd}\big(\hat q_{0.025}\big) \approx \frac{\sqrt{0.025 \times 0.975}}{0.0584\sqrt B}\,\sigma_\ast \approx \frac{2.67}{\sqrt B}\,\sigma_\ast.
+$$
+Con $B = 1000$ son $0.084\,\sigma_\ast$ y con $B = 200$, $0.19\,\sigma_\ast$, casi cuatro veces más ruido relativo que el del error estándar, porque el cuantil extremo se apoya en muy pocas réplicas (solo 5 de 200 están por debajo del 2.5 %). Las recomendaciones clásicas (Efron y Tibshirani, 1993) van en este sentido: unos cientos de réplicas para errores estándar y **al menos mil** para intervalos. Con el coste computacional actual, $B = 10\,000$ es una elección cómoda para los extremos de un intervalo: la desviación típica de Monte Carlo baja a $0.027\,\sigma_\ast$.
+
+<Figure title="¿Cuántas réplicas?" interactive caption="Un conjunto de datos fijo (n = 30, lognormal) y 24 ejecuciones independientes del bootstrap. Izquierda: el error estándar con las primeras $B$ réplicas de cada ejecución, dividido por su valor ideal; la banda sombreada contiene al 80 % central de las ejecuciones y las líneas discontinuas naranjas son la banda del 80 % que predice la teoría, $1 \pm 1.28\sqrt{(\kappa - 1)/(4B)}$. Derecha: el intervalo percentil del 95 % que daría cada ejecución con el $B$ elegido: es el que verían dos analistas con los mismos datos y semillas distintas. Mueve $B$ de 10 a 4000. ¿Desde qué $B$ se estabiliza el error estándar? ¿Y los extremos? Cambia a la mediana: es más irregular y sus extremos son más ruidosos. Observa: el intervalo ideal que queda al final no es el verdadero, solo el que da esta muestra.">
+  <ReplicateConvergence client:visible />
+</Figure>
+
+El mensaje final de la figura es una frase para llevarse: **las réplicas reducen el error de Monte Carlo, no el estadístico**. Con $B = 4000$ las 24 ejecuciones coinciden casi exactamente entre sí, pero el intervalo al que convergen sigue siendo una consecuencia de *esta* muestra de 30 datos; con otra muestra sería otro. Lo único que reduce esa incertidumbre es más datos. Dos detalles prácticos: si se define el cuantil $p$ como la réplica ordenada número $(B+1)p$ (la convención clásica, no la interpolación lineal por defecto de `np.quantile`), elegir $B$ tal que $(B+1)\,\alpha/2$ sea un entero (con $\alpha = 0.05$, $B = 999$ o $9999$) hace que los extremos sean réplicas concretas sin interpolar, y fijar la semilla hace el análisis reproducible (pero no menos incierto: cámbiala para ver el error de Monte Carlo).
+
+```python run title="El error de Monte Carlo del bootstrap, medido"
+import numpy as np
+
+rng = np.random.default_rng(2)
+x = np.random.default_rng(7).lognormal(0, 0.8, 30)            # un conjunto de datos fijo, n = 30
+n = len(x)
+mediana = lambda m: np.median(m, axis=1)
+
+ideal = mediana(x[rng.integers(0, n, (200_000, n))])           # ~ B infinito
+ee0 = ideal.std(ddof=1)
+print(f"B → ∞: error estándar {ee0:.4f}, intervalo percentil 95 % [{np.quantile(ideal, .025):.3f}, {np.quantile(ideal, .975):.3f}]")
+print("\n   B    CV del EE (50 ejecuciones)   sd del extremo 2.5 % (en EE)   sd del extremo 97.5 % (en EE)")
+for B in (25, 100, 400, 2000):
+    ee, lo, hi = [], [], []
+    for _ in range(50):
+        r = mediana(x[rng.integers(0, n, (B, n))])
+        ee.append(r.std(ddof=1))
+        q = np.quantile(r, [.025, .975])
+        lo.append(q[0]); hi.append(q[1])
+    print(f"{B:5d}   {np.std(ee) / ee0:22.3f}   {np.std(lo) / ee0:27.3f}   {np.std(hi) / ee0:30.3f}")
+```
+
+## Bootstrap de métricas de aprendizaje automático
+
+Un caso de uso donde el bootstrap es casi obligatorio: dar la incertidumbre de una **métrica en un conjunto de test**. Un modelo con un $F_1$ de $0.88$ medido sobre 600 ejemplos no tiene un $F_1$ de $0.88$: tiene una estimación con un error. Y la métrica (AUC, $F_1$, la mayor de entre varias precisiones, la exactitud en una cola de clases) no suele tener una fórmula de error estándar sencilla. Tres principios.
+
+**1. Remuestrear los ejemplos de test, no reentrenar.** Dados los $m$ pares (predicción, etiqueta) del test, se remuestrean los *índices* y se recalcula la métrica. Esto cuantifica la incertidumbre por el **tamaño finito del conjunto de test**. No cuantifica la variabilidad por el entrenamiento (semilla, partición de los datos): para eso hay que reentrenar, que es otra cosa y mucho más cara.
+
+**2. Remuestrear la unidad independiente.** Los datos de un usuario, una conversación o un documento no son independientes entre sí. Si el test tiene $U$ usuarios con $s$ sesiones cada uno y se remuestran **filas**, el bootstrap supone $Us$ observaciones independientes y subestima el error. Hay que remuestrear **usuarios**, con todas sus filas (bootstrap por conglomerados). El inflado del error estándar sigue el efecto de diseño que viste en <Ref to="m05-l03">el muestreo por conglomerados</Ref>, $1 + (s-1)\rho$ para la varianza, con $\rho$ la correlación intraclase.
+
+**3. Comparar modelos con diferencias pareadas.** Si dos modelos se evalúan sobre los mismos ejemplos, sus errores están correlacionados (los difíciles lo son para ambos). Remuestrear los **mismos índices** para los dos modelos y calcular la diferencia de métricas da un intervalo mucho más estrecho que bootstrapear cada modelo por separado y restar. Es el mismo argumento que el de <Ref to="m05.paired-test">los tests pareados</Ref>, y la misma regla: la unidad de análisis es el par.
+
+```python run title="Intervalos de confianza de las métricas de un clasificador"
+import numpy as np
+from scipy.stats import rankdata
+from sklearn.datasets import make_classification
+from sklearn.ensemble import RandomForestClassifier
+
+X, y = make_classification(n_samples=1800, n_features=12, n_informative=5, n_redundant=2, flip_y=0.06, class_sep=0.9, random_state=3)
+Xtr, ytr, Xte, yte = X[:1200], y[:1200], X[1200:], y[1200:]
+modelo_a = RandomForestClassifier(n_estimators=40, max_depth=6, random_state=0).fit(Xtr, ytr)
+modelo_b = RandomForestClassifier(n_estimators=40, max_depth=8, random_state=0).fit(Xtr, ytr)
+pa, pb = modelo_a.predict_proba(Xte)[:, 1], modelo_b.predict_proba(Xte)[:, 1]
+m = len(yte)
+
+# métricas vectorizadas: cada una acepta matrices (B, m) y reduce sobre el último eje
+def exactitud(yt, p):
+    return ((p > 0.5) == yt).mean(axis=-1)
+
+def f1(yt, p):
+    pred = p > 0.5
+    tp, fp, fn = (pred & (yt == 1)).sum(-1), (pred & (yt == 0)).sum(-1), (~pred & (yt == 1)).sum(-1)
+    return 2 * tp / (2 * tp + fp + fn)
+
+def auc(yt, p):                                    # estadístico de Mann-Whitney con rangos
+    r = rankdata(p, axis=-1)
+    n1, n0 = (yt == 1).sum(-1), (yt == 0).sum(-1)
+    return ((r * (yt == 1)).sum(-1) - n1 * (n1 + 1) / 2) / (n1 * n0)
+
+rng = np.random.default_rng(0)
+B = 2000
+idx = rng.integers(0, m, (B, m))                   # los mismos índices para todas las métricas y modelos
+
+print(f"conjunto de test: {m} ejemplos, B = {B}\n")
+print("métrica      modelo   estimación   error estándar   IC percentil 95 %")
+for nombre, metrica in (("exactitud", exactitud), ("F1", f1), ("AUC", auc)):
+    for etiqueta, p in (("A", pa), ("B", pb)):
+        rep = metrica(yte[idx], p[idx])
+        lo, hi = np.quantile(rep, [.025, .975])
+        print(f"{nombre:10s}      {etiqueta}      {metrica(yte, p):.4f}       {rep.std(ddof=1):.4f}        [{lo:.4f}, {hi:.4f}]")
+```
+
+Los intervalos de A y de B se solapan en algunas métricas. ¿Quiere eso decir que no se pueden distinguir? No: **el solape de dos intervalos no es un contraste**. Lo que hace falta es el intervalo de la *diferencia*, y ahí el pareamiento marca la diferencia.
+
+```python run title="Diferencia pareada entre dos modelos, y el bootstrap por usuarios"
+import numpy as np
+from scipy.stats import rankdata
+from sklearn.datasets import make_classification
+from sklearn.ensemble import RandomForestClassifier
+
+X, y = make_classification(n_samples=1800, n_features=12, n_informative=5, n_redundant=2, flip_y=0.06, class_sep=0.9, random_state=3)
+Xtr, ytr, Xte, yte = X[:1200], y[:1200], X[1200:], y[1200:]
+pa = RandomForestClassifier(n_estimators=40, max_depth=6, random_state=0).fit(Xtr, ytr).predict_proba(Xte)[:, 1]
+pb = RandomForestClassifier(n_estimators=40, max_depth=8, random_state=0).fit(Xtr, ytr).predict_proba(Xte)[:, 1]
+m = len(yte)
+exactitud = lambda yt, p: ((p > 0.5) == yt).mean(axis=-1)
+
+rng = np.random.default_rng(0)
+B = 2000
+idx, idx2 = rng.integers(0, m, (B, m)), rng.integers(0, m, (B, m))
+
+d_pareada = exactitud(yte[idx], pb[idx]) - exactitud(yte[idx], pa[idx])        # mismos índices
+d_ingenua = exactitud(yte[idx2], pb[idx2]) - exactitud(yte[idx], pa[idx])      # un bootstrap por modelo
+obs = exactitud(yte, pb) - exactitud(yte, pa)
+print(f"diferencia de exactitud B - A: {obs:+.4f}")
+print(f"  bootstrap pareado   : error estándar {d_pareada.std(ddof=1):.4f}, IC 95 % [{np.quantile(d_pareada, .025):+.4f}, {np.quantile(d_pareada, .975):+.4f}]")
+print(f"  bootstrap ingenuo   : error estándar {d_ingenua.std(ddof=1):.4f}, IC 95 % [{np.quantile(d_ingenua, .025):+.4f}, {np.quantile(d_ingenua, .975):+.4f}]")
+
+# --- ahora, la unidad independiente: 150 usuarios con 8 sesiones, y tasas de error distintas por usuario ---
+U, s = 150, 8
+tasa = rng.beta(2, 6, U)                                         # error propio de cada usuario
+err = rng.random((U, s)) < tasa[:, None]                         # True = el modelo falla en esa sesión
+filas = err.ravel()
+rep_filas = 1 - filas[rng.integers(0, filas.size, (B, filas.size))].mean(axis=1)    # remuestra filas
+rep_users = 1 - err[rng.integers(0, U, (B, U))].mean(axis=(1, 2))                   # remuestra usuarios
+print(f"\nexactitud global {1 - filas.mean():.4f} con {filas.size} sesiones de {U} usuarios")
+print(f"  bootstrap por filas    : error estándar {rep_filas.std(ddof=1):.4f}")
+print(f"  bootstrap por usuarios : error estándar {rep_users.std(ddof=1):.4f}   (cociente {rep_users.std(ddof=1) / rep_filas.std(ddof=1):.2f}, efecto de diseño {(rep_users.std(ddof=1) / rep_filas.std(ddof=1)) ** 2:.2f})")
+```
+
+Los dos resultados son la lección práctica del bootstrap en aprendizaje automático. Primero, la diferencia de exactitud entre los modelos es de 2 puntos, y su intervalo pareado **excluye el 0**, mientras que el bootstrap ingenuo (que ignora que los dos modelos fallan en los mismos ejemplos) lo incluye: se dejaría pasar una mejora real. Segundo, con sesiones agrupadas por usuario, el error estándar correcto es bastante mayor que el del bootstrap por filas, que daría una falsa sensación de precisión. Esta es la práctica recomendada para reportar resultados de *benchmarks* (el <Ref to="m31.hierarchical-bootstrap">bootstrap jerárquico</Ref> del módulo de investigación), y los ensembles bootstrap del módulo de fiabilidad son una forma clásica de estimar la <Ref to="m14.epistemic-aleatoric-decomposition">incertidumbre epistémica</Ref> (ahí sí se reentrena en cada remuestra).
+
+## Con librerías: `scipy.stats.bootstrap`
+
+SciPy implementa el bootstrap con intervalos percentil, básico y BCa (el de segundo orden de la siguiente lección), con remuestreo de uno o varios argumentos y un modo `paired`. La implementación propia de arriba y la de SciPy deben coincidir salvo por el error de Monte Carlo:
+
+```python run title="Implementación propia frente a scipy.stats.bootstrap"
+import numpy as np
+from scipy.stats import bootstrap
+
+rng = np.random.default_rng(4)
+x = rng.exponential(2.0, 40)
+n = len(x)
+
+# propia
+rep = np.median(x[rng.integers(0, n, (9999, n))], axis=1)
+lo, hi = np.quantile(rep, [.025, .975])
+print(f"propia, percentil     : [{lo:.4f}, {hi:.4f}]   error estándar {rep.std(ddof=1):.4f}")
+
+# scipy: percentil, básico y BCa, con la misma estimación
+for metodo in ("percentile", "basic", "BCa"):
+    res = bootstrap((x,), np.median, confidence_level=0.95, n_resamples=9999, method=metodo, random_state=rng)
+    print(f"scipy, {metodo:10s}     : [{res.confidence_interval.low:.4f}, {res.confidence_interval.high:.4f}]   error estándar {res.standard_error:.4f}")
+
+# datos pareados: dos modelos evaluados sobre los mismos 40 ejemplos (puntuaciones por ejemplo)
+a = rng.normal(0.70, 0.15, n)
+b = a + rng.normal(0.03, 0.05, n)                         # el segundo modelo mejora 0.03 de media, con ruido pequeño
+dif = lambda u, v, axis: np.mean(v - u, axis=axis)
+res = bootstrap((a, b), dif, paired=True, vectorized=True, method="percentile", n_resamples=5000, random_state=rng)
+print(f"\ndiferencia pareada de medias, IC 95 %: [{res.confidence_interval.low:.4f}, {res.confidence_interval.high:.4f}]  (media observada {np.mean(b - a):.4f})")
+```
+
+Tres detalles de uso. El estadístico debe aceptar el argumento `axis` si se quiere el modo vectorizado (lo que lo hace órdenes de magnitud más rápido; si no, SciPy hace un bucle). Los datos pasan **dentro de una tupla** (`(x,)`), porque la función admite varias muestras. Y el método por defecto es `'BCa'`, que corrige sesgo y asimetría y suele ser mejor que los dos de arriba; hasta que lo entiendas, mira siempre más de un método y desconfía si discrepan.
+
+## Errores típicos
+
+<Warning title="Creer que el bootstrap crea información">
+El bootstrap no recupera lo que la muestra no contiene. Con una muestra pequeña, sesgada o que no cubre la cola de la población, la distribución bootstrap refleja esa pobreza, y un intervalo estrecho no la corrige. Cuantifica la variabilidad *de lo que hay*; no añade datos.
+</Warning>
+
+<Warning title="Remuestrear filas cuando la unidad independiente es el usuario, la sesión o el documento">
+Si las filas están agrupadas (varias sesiones por usuario, varios fragmentos por documento, varios pacientes por hospital), remuestrear filas subestima el error. Remuestrea la unidad independiente más alta, con todo lo que contiene. Si hay dos niveles de agrupación, el bootstrap de dos etapas es posible pero delicado: empieza por el nivel superior.
+</Warning>
+
+<Warning title="Restar sistemáticamente el sesgo bootstrap">
+$2\hat\theta - \overline{\hat\theta^\ast}$ resta una estimación ruidosa y suele aumentar el error cuadrático medio (la celda de la sección de sesgo lo midió con la mediana). Informa del sesgo estimado y corrígelo solo si es grande frente al error estándar (regla de $0.25$).
+</Warning>
+
+<Warning title="Usar pocas réplicas para un intervalo del 95 %">
+Con $B = 200$ los extremos del percentil 2.5 % y 97.5 % se apoyan en cinco réplicas cada uno y cambian de una ejecución a otra. Usa miles de réplicas para intervalos; cientos solo para errores estándar.
+</Warning>
+
+<Warning title="Aplicar el bootstrap ingenuo a extremos y estadísticos no suaves">
+El máximo, el mínimo, los cuantiles extremos y otros estadísticos que dependen de pocos datos rompen la analogía entre los dos mundos (el 63 % de las remuestras repite el máximo). El resultado es un intervalo que parece razonable y no lo es. La próxima lección estudia estos fallos.
+</Warning>
+
+<Warning title="Elegir hiperparámetros con el mismo test que luego se bootstrapea">
+El intervalo bootstrap solo cuantifica el error de muestreo del conjunto de test. Si has elegido el modelo mirando ese test, hay sesgo de selección, y el intervalo no lo ve. Reserva un conjunto de test que nadie haya tocado.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="n-prob-ausente" title="Un dato que no entra en la remuestra" difficulty={1} question="Se remuestrea con reemplazo una muestra de $n = 100$ observaciones distintas. ¿Cuál es la probabilidad de que una observación concreta no aparezca en la remuestra?" answer={0.366} rtol={0.002} hints={[String.raw`Cada una de las 100 extracciones elige el dato con probabilidad $1/100$, de forma independiente.`, String.raw`No aparece si falla las 100 veces: $(1 - 1/n)^n$.`]} solution="Cada extracción evita el dato con probabilidad $1 - 1/100 = 0.99$, y las 100 son independientes: $0.99^{100} = 0.3660$. El límite $e^{-1} = 0.3679$ es una buena aproximación para $n$ grande, pero con $n = 100$ todavía difiere en el tercer decimal. La fracción esperada de datos distintos en la remuestra es $1 - 0.366 = 0.634$." commonMistakes={{ "0.01": "Es $1/n$, la probabilidad de que una extracción concreta elija ese dato, no de que ninguna lo haga.", "0.368": String.raw`Es el límite $e^{-1}$ cuando $n \to \infty$. Con $n = 100$ el valor exacto es $0.99^{100} = 0.3660$.`, "0.634": "Es la probabilidad complementaria: que el dato sí aparezca al menos una vez.", "0.99": "Es la probabilidad de que una sola extracción no elija el dato; hay que elevarla a $n$." }} />
+
+<ProofExercise id="jackknife-var-media" title="El jackknife de la media es exacto" difficulty={2} statement="Para el estimador $\hat\theta = \bar x$ de la media, la varianza jackknife es exactamente $\hat v_J = S^2/n$, con $S^2 = \frac{1}{n-1}\sum_i (x_i - \bar x)^2$." setup="Sea $\hat\theta_{(-i)}$ la media de los $n - 1$ datos restantes al quitar $x_i$, y $\hat\theta_{(\cdot)} = \frac1n\sum_i \hat\theta_{(-i)}$. Recuerda $\hat v_J = \frac{n-1}{n}\sum_i (\hat\theta_{(-i)} - \hat\theta_{(\cdot)})^2$." steps={[
+  { prompt: String.raw`¿Cuánto valen $\hat\theta_{(-i)}$ y $\hat\theta_{(\cdot)}$?`, options: [String.raw`$\hat\theta_{(-i)} = \dfrac{n\bar x - x_i}{n-1}$ y $\hat\theta_{(\cdot)} = \bar x$.`, String.raw`$\hat\theta_{(-i)} = \bar x - x_i/n$ y $\hat\theta_{(\cdot)} = \bar x$.`, String.raw`$\hat\theta_{(-i)} = \dfrac{n\bar x - x_i}{n-1}$ y $\hat\theta_{(\cdot)} = \dfrac{n\bar x}{n-1}$.`], answer: 0, optionNotes: [String.raw`Correcto. La suma de los datos restantes es $n\bar x - x_i$ y hay $n - 1$. Además $\frac1n\sum_i (n\bar x - x_i) = n\bar x - \bar x = (n-1)\bar x$, luego $\hat\theta_{(\cdot)} = \bar x$.`, String.raw`Se ha dividido entre $n$ en lugar de entre $n - 1$: la media de $n - 1$ datos tiene denominador $n - 1$.`, String.raw`El primero es correcto, pero la media de las $\hat\theta_{(-i)}$ es $\frac1n\sum_i(n\bar x - x_i)/(n-1) = \bar x$, no $n\bar x/(n-1)$: se ha olvidado restar $\sum_i x_i = n\bar x$.`] },
+  { prompt: String.raw`¿Cuánto vale $\hat\theta_{(-i)} - \hat\theta_{(\cdot)}$?`, options: [String.raw`$\dfrac{\bar x - x_i}{n - 1}$.`, String.raw`$\dfrac{\bar x - x_i}{n}$.`, String.raw`$\bar x - x_i$.`], answer: 0, optionNotes: [String.raw`Correcto: $\frac{n\bar x - x_i}{n-1} - \bar x = \frac{n\bar x - x_i - (n-1)\bar x}{n-1} = \frac{\bar x - x_i}{n-1}$.`, String.raw`El denominador es $n - 1$: el estimador «dejando uno fuera» usa $n - 1$ datos.`, String.raw`Falta dividir por $n - 1$; esa es la diferencia entre el dato y la media, no la de los estimadores.`] },
+  { prompt: String.raw`Sustituye en la definición de $\hat v_J$.`, options: [String.raw`$\hat v_J = \dfrac{n-1}{n}\sum_i \dfrac{(x_i - \bar x)^2}{(n-1)^2} = \dfrac{\sum_i (x_i - \bar x)^2}{n(n-1)}$.`, String.raw`$\hat v_J = \dfrac{n-1}{n}\sum_i \dfrac{(x_i - \bar x)^2}{n-1} = \dfrac{\sum_i (x_i - \bar x)^2}{n}$.`, String.raw`$\hat v_J = \dfrac{1}{n}\sum_i \dfrac{(x_i - \bar x)^2}{(n-1)^2}$.`], answer: 0, optionNotes: [String.raw`Correcto: el cuadrado del denominador $(n-1)^2$ se simplifica con el factor $(n-1)$ de fuera y queda $n(n-1)$.`, String.raw`Se ha olvidado elevar al cuadrado el denominador $n - 1$ de la diferencia.`, String.raw`Se ha omitido el factor $(n-1)/n$ de la definición, que compensa que las réplicas jackknife están muy correlacionadas.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`$\sum_i(x_i - \bar x)^2 = (n-1)S^2$, luego $\hat v_J = (n-1)S^2/\big(n(n-1)\big) = S^2/n$, el cuadrado del error estándar clásico de la media.`, String.raw`$\sum_i(x_i - \bar x)^2 = nS^2$, luego $\hat v_J = S^2/(n-1)$.`, String.raw`El resultado es $\hat\sigma^2/n$, la varianza plug-in del bootstrap ideal, con $\hat\sigma^2 = \frac1n\sum_i (x_i - \bar x)^2$.`], answer: 0, optionNotes: [String.raw`Exacto. Hay una diferencia con el bootstrap ideal de la media, $\hat\sigma^2/n$, que usa $1/n$ en lugar de $1/(n-1)$: el jackknife reproduce el error estándar clásico y el bootstrap ideal el del estimador plug-in.`, String.raw`La definición de $S^2$ divide entre $n - 1$, así que la suma de cuadrados vale $(n-1)S^2$, no $nS^2$.`, String.raw`Ese es el bootstrap ideal. El jackknife da $S^2/n$, y la diferencia es el factor $(n-1)/n$.`] }
+]} conclusion="Por tanto el jackknife de la media reproduce exactamente $S^2/n$. El mismo cálculo explica por qué es exacto: $\hat\theta_{(-i)}$ es lineal en $x_i$, y el jackknife es una linealización." />
+
+<NumericExercise id="n-multiconjuntos" title="Cuántas remuestras distintas hay" difficulty={2} question="Una muestra tiene $n = 3$ observaciones distintas. Contando las remuestras como multiconjuntos (el orden no importa), ¿cuántas remuestras bootstrap distintas existen?" answer={10} rtol={0.001} hints={[String.raw`Una remuestra es un vector de recuentos $(N_1, N_2, N_3)$ de enteros no negativos con suma 3.`, String.raw`Estrellas y barras: $\binom{n + n - 1}{n} = \binom{5}{3}$.`]} solution="Soluciones enteras no negativas de $N_1 + N_2 + N_3 = 3$: $\binom{5}{3} = 10$. Son 3 de tipo $(3,0,0)$, 6 de tipo $(2,1,0)$ y 1 de tipo $(1,1,1)$. Como secuencias ordenadas hay $3^3 = 27$, pero no son equiprobables como multiconjuntos: $(3,0,0)$ tiene probabilidad $1/27$, $(2,1,0)$ tiene $3/27$ y $(1,1,1)$ tiene $6/27$." commonMistakes={{ "27": String.raw`Son las remuestras como secuencias ordenadas ($3^3$). El enunciado pide multiconjuntos.`, "6": String.raw`Es $3!$, el número de órdenes de la remuestra $(1,1,1)$, que es solo uno de los tipos.`, "20": String.raw`Es $\binom{6}{3}$: has usado $\binom{2n}{n}$ en lugar de $\binom{2n-1}{n}$.`, "9": String.raw`Es $3^2$: el conteo de multiconjuntos no es una potencia.` }} />
+
+<CodeExercise id="ic-basico" title="El intervalo bootstrap básico" difficulty={2} prompt="Completa `ic_basico(x, estadistico, B, alpha, seed)`: genera `B` remuestras de `x` con reemplazo (matriz de índices de forma `(B, n)` con `np.random.default_rng(seed)`), calcula el estadístico en cada una con `estadistico(remuestras, axis=1)` y devuelve la tupla `(inf, sup)` del intervalo bootstrap **básico** de nivel `1 - alpha`: `(2 * theta - q_alto, 2 * theta - q_bajo)`, donde `theta = estadistico(x)` y `q_bajo`, `q_alto` son los cuantiles `alpha/2` y `1 - alpha/2` de las réplicas. No uses bucles sobre las remuestras." starter={`import numpy as np
+
+def ic_basico(x, estadistico, B=2000, alpha=0.05, seed=0):
+    """Intervalo bootstrap básico de nivel 1 - alpha para estadistico(x)."""
+    x = np.asarray(x, dtype=float)
+    n = len(x)
+    rng = np.random.default_rng(seed)
+    # tu código: theta, réplicas bootstrap, cuantiles y reflexión
+    return (0.0, 0.0)`} tests={`import numpy as np
+
+def test_devuelve_un_intervalo():
+    "Devuelve una tupla (inf, sup) con inf < sup"
+    x = np.random.default_rng(0).normal(0, 1, 50)
+    lo, hi = ic_basico(x, np.mean)
+    assert lo < hi, f"intervalo ({lo}, {hi})"
+
+def test_coincide_con_el_percentil_en_un_caso_simetrico():
+    "Con la media de datos normales, básico y percentil casi coinciden"
+    x = np.random.default_rng(1).normal(0, 1, 200)
+    n = len(x)
+    rng = np.random.default_rng(99)
+    rep = x[rng.integers(0, n, (6000, n))].mean(axis=1)
+    plo, phi = np.quantile(rep, [0.025, 0.975])
+    lo, hi = ic_basico(x, np.mean, B=6000, seed=5)
+    ee = rep.std(ddof=1)
+    assert abs(lo - plo) < 0.3 * ee and abs(hi - phi) < 0.3 * ee, f"básico ({lo:.3f}, {hi:.3f}) y percentil ({plo:.3f}, {phi:.3f}), EE {ee:.3f}"
+
+def test_refleja_la_asimetria():
+    "Con una distribución bootstrap asimétrica a la derecha, el básico alarga el lado izquierdo"
+    x = np.array([1.0] * 11 + [30.0])
+    theta = x.mean()
+    lo, hi = ic_basico(x, np.mean, B=4000, seed=2)
+    assert theta - lo > 1.5 * (hi - theta), f"cola izquierda {theta - lo:.2f}, cola derecha {hi - theta:.2f}"
+
+def test_usa_alpha():
+    "Un nivel más exigente da un intervalo más ancho"
+    x = np.random.default_rng(3).exponential(1, 60)
+    a = ic_basico(x, np.median, B=3000, alpha=0.10, seed=4)
+    b = ic_basico(x, np.median, B=3000, alpha=0.01, seed=4)
+    assert (b[1] - b[0]) > (a[1] - a[0]), f"anchuras {b[1] - b[0]:.3f} y {a[1] - a[0]:.3f}"
+`} solution={`import numpy as np
+
+def ic_basico(x, estadistico, B=2000, alpha=0.05, seed=0):
+    x = np.asarray(x, dtype=float)
+    n = len(x)
+    rng = np.random.default_rng(seed)
+    theta = estadistico(x)
+    rep = estadistico(x[rng.integers(0, n, (B, n))], axis=1)
+    q_bajo, q_alto = np.quantile(rep, [alpha / 2, 1 - alpha / 2])
+    return (2 * theta - q_alto, 2 * theta - q_bajo)`} hints={["Las réplicas son `estadistico(x[indices], axis=1)` con `indices = rng.integers(0, n, (B, n))`.", "El intervalo percentil sería `(q_bajo, q_alto)`. El básico lo refleja respecto a `theta`: el extremo inferior usa el cuantil **alto** y el superior, el bajo.", "Comprueba la reflexión con una distribución bootstrap asimétrica: si el percentil tiene la cola larga a la derecha, el básico la tiene a la izquierda."]} />
+
+<Quiz id="fuente-de-error-b" title="Qué error no se reduce con más réplicas" difficulty={2} question="Un analista calcula un intervalo bootstrap percentil con $B = 1000$ y le sale demasiado ancho para publicar. ¿Qué propone?" options={["Subir $B$ a $10^6$: con muchas réplicas el intervalo converge al verdadero y se estrecha.", String.raw`Subir $B$ solo elimina el error de Monte Carlo (la diferencia entre el intervalo con 1000 réplicas y el del bootstrap ideal); el ancho que queda refleja la variabilidad de la muestra original y solo baja con más datos.`, "Cambiar de semilla hasta que salga un intervalo más estrecho: todas son válidas.", String.raw`Reducir el nivel de confianza, porque el bootstrap no depende de $\alpha$.`]} answer={1} optionNotes={["Con $B = 10^6$ el intervalo se acerca a su límite, el intervalo del bootstrap ideal para estos datos, que ya tiene la anchura que estos $n$ datos permiten. No se estrecha por tener más réplicas.", "Correcto. Dos fuentes de error: la del muestreo de los datos (solo cambia con más datos, un diseño más eficiente o un estadístico más preciso) y la de las réplicas (sí se reduce con $B$, y con $B = 1000$ ya era moderada).", "Elegir la semilla que da el intervalo más estrecho es manipular el análisis: invalida la cobertura. La variación entre semillas es el error de Monte Carlo, y se reduce subiendo $B$, no seleccionando.", String.raw`El nivel sí entra en los cuantiles ($\alpha/2$ y $1-\alpha/2$), y bajarlo estrecha el intervalo, pero a costa de cobertura. No es la respuesta a la pregunta de por qué es ancho.`]} explanation="El bootstrap cuantifica la incertidumbre de la muestra, no la elimina. Subir $B$ solo mejora la estimación de esa incertidumbre; reducir la incertidumbre misma exige datos." />
+
+<NumericExercise id="b-extremo" title="Réplicas para un extremo del intervalo" difficulty={3} question="La distribución bootstrap de un estadístico es aproximadamente normal con desviación típica $\sigma_\ast$. Quieres que el extremo del intervalo percentil del 95 % (el cuantil $2.5\,\%$ de las réplicas) tenga una desviación típica de Monte Carlo no mayor que $0.05\,\sigma_\ast$. ¿Cuántas réplicas $B$ hacen falta? Usa $\mathrm{sd}(\hat q_p) \approx \sqrt{p(1-p)/B}\,/\,f(q_p)$." answer={2855} rtol={0.01} hints={[String.raw`Para una normal $\Normal(0, \sigma_\ast^2)$, $f(q_{0.025}) = \varphi(1.96)/\sigma_\ast = 0.05845/\sigma_\ast$.`, String.raw`Impón $\sqrt{0.025 \times 0.975/B}\,\sigma_\ast/0.05845 = 0.05\,\sigma_\ast$ y despeja $B$.`]} solution="$\mathrm{sd}(\hat q_{0.025}) = \sqrt{0.024375/B}\;\sigma_\ast/0.05845 = 2.671\,\sigma_\ast/\sqrt B$. Imponiendo $2.671/\sqrt B \le 0.05$ resulta $\sqrt B \ge 53.43$ y $B \ge 2854.4$, es decir, 2855 réplicas. Para el error estándar, con la misma precisión relativa del $5\,\%$ bastaban $B = 200$: el extremo del intervalo exige unas catorce veces más réplicas." commonMistakes={{ "200": String.raw`Has usado la fórmula del error estándar, $\mathrm{CV} = 1/\sqrt{2B} = 0.05$. Un extremo del intervalo es un cuantil y tiene otra fórmula, mucho más exigente.`, "53": String.raw`Es $\sqrt B$: falta elevar al cuadrado, porque $\sqrt B \ge 53.4$ implica $B \ge 2854$.`, "1000": String.raw`Es el mínimo clásico recomendado para intervalos, no el resultado de este cálculo: con 1000 réplicas la desviación típica del extremo sería $0.084\,\sigma_\ast$.` }} />
+
+<Quiz id="unidad-independiente" title="Qué remuestrear" difficulty={2} question="Evalúas un modelo de recomendación con 20 000 interacciones de 500 usuarios (unas 40 por usuario). Quieres un intervalo bootstrap del *recall@10*. ¿Qué haces?" options={["Remuestrear las 20 000 interacciones con reemplazo: es el conjunto de test y cada fila es una observación.", "Remuestrear los 500 usuarios con reemplazo y tomar todas las interacciones de cada usuario elegido.", "Remuestrear usuarios, y dentro de cada usuario remuestrear sus interacciones con reemplazo.", "Reentrenar el modelo en cada remuestra de interacciones: así se incluye la variabilidad de entrenamiento."]} answer={1} optionNotes={[String.raw`Trata las 20 000 filas como independientes y subestima el error si el *recall* de un usuario depende del usuario (casi siempre). Con $s \approx 40$ y una correlación intraclase pequeña, $\rho = 0.05$, el efecto de diseño es ya $1 + 39 \times 0.05 \approx 3$, es decir, un error estándar $1.7$ veces mayor.`, "Correcto: la unidad independiente es el usuario. El bootstrap por conglomerados conserva la correlación interna de cada usuario y reproduce la variabilidad entre usuarios.", "Es el bootstrap de dos etapas. Tiende a sobreestimar la varianza (cuenta dos veces la variabilidad dentro de los conglomerados) y rara vez compensa: remuestrear solo el nivel superior es lo estándar y lo más sencillo.", "Eso cuantifica otra cosa (variabilidad por entrenamiento y por datos de entrenamiento), no la incertidumbre del conjunto de test, y es mucho más caro. Y además remuestra filas, con el problema ya descrito."]} explanation="Remuestrea la unidad que sea independiente entre sí: usuario, sesión larga, documento, paciente. Si dudas, el nivel superior de agrupación es la elección conservadora." />
+
+## Resumen
+
+<KeyIdea>El bootstrap es el principio plug-in aplicado a la distribución muestral: se sustituye la población desconocida por la distribución empírica y se simula, de modo que cualquier estadístico recibe un error estándar, un sesgo y un intervalo sin fórmulas. Funciona para estadísticos suaves, hereda el azar de la muestra, y sus réplicas solo reducen el error de Monte Carlo, nunca el estadístico.</KeyIdea>
+
+- **Plug-in.** Un parámetro es un funcional $\theta = T(F)$, y se estima con $T(\hat F_n)$. La distribución muestral de $\hat\theta$ también es un funcional de $F$, y estimarla plug-in es el bootstrap.
+- **Bootstrap no paramétrico.** Remuestrear con reemplazo $n$ datos, recalcular, repetir $B$ veces. Apuesta a que el error $R^\ast = \hat\theta^\ast - \hat\theta$ se parece al $R = \hat\theta - \theta$. Es consistente para la media (Bickel, Freedman y Singh) y hereda la normalidad del teorema central del límite.
+- **La remuestra.** Recuentos multinomiales: cada dato falta con probabilidad $(1-1/n)^n \to e^{-1}$ (una remuestra contiene el 63.2 % de datos distintos), hay $\binom{2n-1}{n}$ multiconjuntos y el máximo repite con probabilidad $\ge 0.632$ (el bootstrap falla en extremos).
+- **Error estándar, sesgo e intervalos.** $\widehat{\mathrm{SE}}_B$ es la desviación típica de las réplicas; el sesgo bootstrap rara vez conviene restarlo (regla $\abs{\mathrm{sesgo}}/\mathrm{SE} > 0.25$). Percentil $[q^\ast_{\alpha/2}, q^\ast_{1-\alpha/2}]$ y básico $[2\hat\theta - q^\ast_{1-\alpha/2}, 2\hat\theta - q^\ast_{\alpha/2}]$ coinciden si el bootstrap es simétrico; el percentil es invariante por transformaciones crecientes. Ambos son de primer orden y su cobertura con $n$ pequeño queda por debajo de la nominal.
+- **Bootstrap paramétrico.** Simular de $F_{\hat\vartheta}$ en lugar de $\hat F_n$: más eficiente si el modelo es correcto, falso si no lo es.
+- **Jackknife.** $\hat v_J = \frac{n-1}{n}\sum(\hat\theta_{(-i)} - \hat\theta_{(\cdot)})^2$, exacto para la media ($S^2/n$), reduce el sesgo de orden $1/n$ a $1/n^2$ y linealiza la función de influencia. Con la mediana solo ve tres valores distintos y su error estándar converge a $(E_1 + E_2)/2$, no a la verdad: no es consistente.
+- **Réplicas.** $\mathrm{CV}(\widehat{\mathrm{SE}}_B) \approx \sqrt{(\kappa-1)/(4B)}$: cientos para el error estándar. Los extremos de un intervalo piden miles (la desviación típica de un cuantil 2.5 % es $\approx 2.67\,\sigma_\ast/\sqrt B$). Subir $B$ no reduce el error estadístico.
+- **Métricas de aprendizaje automático.** Remuestrear ejemplos de test (no reentrenar), la unidad independiente (usuario, documento) y los mismos índices para dos modelos en una diferencia pareada. `scipy.stats.bootstrap` ofrece percentil, básico y BCa, con modo `paired`.
