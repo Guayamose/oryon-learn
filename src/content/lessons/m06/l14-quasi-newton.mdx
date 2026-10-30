@@ -1,0 +1,864 @@
+---
+lesson: m06-l14
+status: completa
+---
+
+import SecantCurvature from '@/widgets/m06/l14/SecantCurvature';
+import BfgsEllipseLearning from '@/widgets/m06/l14/BfgsEllipseLearning';
+import LbfgsMemorySlider from '@/widgets/m06/l14/LbfgsMemorySlider';
+import NewtonCgInnerLoop from '@/widgets/m06/l14/NewtonCgInnerLoop';
+
+## Motivación: la curvatura sin pagar el hessiano
+
+El <Ref to="m06.newton-method">método de Newton</Ref> de la lección anterior converge en un puñado de iteraciones porque usa la curvatura. Pero cada iteración exige ensamblar el hessiano, guardarlo y resolver un sistema $n \times n$. Con $n = 10^6$ parámetros, que es una red pequeña, el hessiano en doble precisión ocupa $8 \times 10^{12}$ bytes, ocho terabytes, y una factorización de Cholesky cuesta $n^3/3 \approx 3 \times 10^{17}$ operaciones. No hay forma de hacerlo. Y, sin embargo, a esa escala se resuelven problemas con métodos de segundo orden todos los días: problemas inversos y asimilación variacional de datos, la transferencia de estilo neural original (Gatys y colaboradores usaron L-BFGS sobre los píxeles), regresiones logísticas con millones de variables, el refinamiento de modelos físicos con gradientes por adjunto.
+
+La clave es que **la curvatura no hay que calcularla: se puede medir**. Cada vez que el algoritmo da un paso $\vb{s}$ y observa cómo cambia el gradiente, $\vb{y}$, ha medido la curvatura del problema en esa dirección, gratis, con evaluaciones que ya hacía. Los métodos *quasi-Newton* acumulan esas mediciones en una aproximación del hessiano (o de su inversa). Y hay una segunda vía, ortogonal: aunque no se pueda formar $\hess f$, casi siempre se puede calcular el producto $\hess f(\vb{x})\,\vb{v}$ con el coste de unos pocos gradientes (<Ref to="m03.hessian-vector-product">producto hessiano-vector</Ref>), y eso basta para resolver el sistema de Newton de forma aproximada con gradientes conjugados. Es el *Newton inexacto*.
+
+Esta lección desarrolla las dos vías y las ordena por lo que cuestan:
+
+| Método | Memoria | Trabajo por iteración | Convergencia local |
+|---|---|---|---|
+| Newton | $\bigO(n^2)$ | $\bigO(n^3)$ | cuadrática |
+| BFGS | $\bigO(n^2)$ | $\bigO(n^2)$ | superlineal |
+| L-BFGS (memoria $m$) | $\bigO(mn)$ | $\bigO(mn)$ | lineal (R-lineal demostrada) |
+| Newton-CG | $\bigO(n)$ | $k$ productos hessiano-vector | superlineal o cuadrática si la tolerancia se ajusta |
+| Descenso por gradiente | $\bigO(n)$ | $\bigO(n)$ | lineal |
+
+El orden de la lección: primero la **ecuación secante**, que dice qué se puede aprender de un paso; después **BFGS**, que es la mejor forma de usarla; **L-BFGS**, que olvida lo antiguo para caber en memoria; **Newton-CG**, la otra vía; por qué todo esto **se rompe con gradientes estocásticos**; y cómo elegir. Al final, el código desde cero y con librerías.
+
+## La ecuación secante: medir la curvatura con dos gradientes
+
+En una variable, el método de la secante aproxima la derivada segunda de $f$ con el cociente $\big(f'(x_{k+1}) - f'(x_k)\big)/(x_{k+1} - x_k)$ y lo usa en lugar de $f''$ en el paso de Newton. Converge con orden $\tfrac{1+\sqrt5}{2} \approx 1.618$: más lento que el cuadrático de Newton, pero sin una sola derivada segunda y con una evaluación de $f'$ por paso. En varias variables ese cociente es una igualdad entre vectores. Sea $\vb{x}_{k+1} = \vb{x}_k + \vb{s}_k$ y
+
+$$
+\vb{y}_k = \grad f(\vb{x}_{k+1}) - \grad f(\vb{x}_k).
+$$
+
+Por el teorema fundamental del cálculo aplicado a $t \mapsto \grad f(\vb{x}_k + t\vb{s}_k)$,
+
+$$
+\vb{y}_k = \bar{\mat{G}}_k\,\vb{s}_k, \qquad \bar{\mat{G}}_k = \int_0^1 \hess f(\vb{x}_k + t\vb{s}_k)\dd t.
+$$
+
+El par $(\vb{s}_k, \vb{y}_k)$ da el hessiano medio a lo largo del segmento *aplicado a la dirección $\vb{s}_k$*, y nada más: es una única columna de información ($n$ números) sobre una matriz que tiene $n(n+1)/2$. Pedimos entonces a la nueva aproximación $\mat{B}_{k+1}$ del hessiano que sea coherente con lo observado.
+
+<Definition title="Ecuación secante y condición de curvatura">
+Dado un paso $\vb{s}_k \neq \vb{0}$ y la variación del gradiente $\vb{y}_k$, una matriz simétrica $\mat{B}_{k+1}$ cumple la <Concept id="m06.secant-equation">ecuación secante</Concept> si
+
+$$
+\mat{B}_{k+1}\,\vb{s}_k = \vb{y}_k.
+$$
+
+Equivalentemente, su inversa $\mat{H}_{k+1} = \mat{B}_{k+1}\inv$ cumple $\mat{H}_{k+1}\vb{y}_k = \vb{s}_k$. Se dice que el par cumple la **condición de curvatura** si $\vb{s}_k\T\vb{y}_k > 0$.
+</Definition>
+
+La condición de curvatura no es un lujo. Si $\mat{B}_{k+1}$ ha de ser definida positiva (para que $-\mat{B}_{k+1}\inv\grad f$ sea de descenso), multiplicar la ecuación secante por $\vb{s}_k\T$ da $\vb{s}_k\T\mat{B}_{k+1}\vb{s}_k = \vb{s}_k\T\vb{y}_k$, que tiene que ser positivo. Y a la inversa:
+
+<Theorem label="Lema" title="Cuándo existe una solución definida positiva">
+Sea $\vb{s} \neq \vb{0}$. Existe una matriz simétrica definida positiva $\mat{B}$ con $\mat{B}\vb{s} = \vb{y}$ si y solo si $\vb{s}\T\vb{y} > 0$.
+</Theorem>
+
+<Proof>
+($\Rightarrow$) $\vb{s}\T\vb{y} = \vb{s}\T\mat{B}\vb{s} > 0$ porque $\mat{B} \succ 0$. ($\Leftarrow$) Toma
+$$
+\mat{B} = \mat{I} - \frac{\vb{s}\vb{s}\T}{\vb{s}\T\vb{s}} + \frac{\vb{y}\vb{y}\T}{\vb{s}\T\vb{y}}.
+$$
+Es simétrica y $\mat{B}\vb{s} = \vb{s} - \vb{s} + \vb{y} = \vb{y}$. Para $\vb{v} \neq \vb{0}$, $\vb{v}\T\mat{B}\vb{v} = \norm{\mat{P}\vb{v}}^2 + (\vb{y}\T\vb{v})^2/(\vb{s}\T\vb{y}) \ge 0$, donde $\mat{P}$ es el proyector ortogonal sobre $\vb{s}^\perp$. Se anula solo si $\mat{P}\vb{v} = \vb{0}$, es decir, $\vb{v} = c\vb{s}$, y además $\vb{y}\T\vb{v} = c\,\vb{y}\T\vb{s} = 0$, lo que obliga a $c = 0$.
+</Proof>
+
+La figura muestra la ecuación secante en una variable, donde se ve con todo detalle. Abajo está $f'$: en una dimensión la curvatura es su pendiente. La secante entre los dos gradientes es la recta magenta y su pendiente, $y/s$, es la media de $f''$ en el tramo. Con la función convexa, esa pendiente es siempre positiva. Con la de dos pozos puede ser negativa **aunque la curvatura sea positiva en los dos extremos**: la función es cóncava entre los pozos, y un paso que la cruza mide una curvatura media negativa. Es la situación $\vb{s}\T\vb{y} \le 0$ que una búsqueda lineal con la condición de curvatura de Wolfe impide, y que la de Armijo no impide.
+
+<Figure title="Qué mide la ecuación secante" interactive caption="Arriba, la función $f$ de dos pozos; abajo, su gradiente $f'$ con los dos puntos $x_k$ (naranja) y $x_{k+1}$ (aguamarina), arrastrables. La recta magenta es la secante y la gris discontinua, la tangente en $x_k$ (la curvatura local que Newton usaría). Empieza con un paso largo de $x_k = -0.9$ a $x_{k+1} = 0.9$: la curvatura es positiva en los dos extremos ($1.43$) y la secante tiene pendiente negativa, así que $\vb{s}\T\vb{y} < 0$ y ninguna matriz definida positiva puede cumplir la ecuación. Acorta el paso con el deslizador: la pendiente de la secante se acerca a la de la tangente. Ahora pon $x_k = 0.4$ y un paso de $0.1$: es un paso de descenso que Armijo acepta ($f$ baja de $-0.014$ a $-0.034$), pero $\vb{s}\T\vb{y} < 0$ y la condición de curvatura de Wolfe se viola. Cambia a la función convexa: como $f'' > 0$ en todas partes, la secante tiene pendiente positiva y $\vb{s}\T\vb{y} > 0$ para cualquier par de puntos. En las dos funciones, la lectura «media de $f''$ en el tramo» coincide con la pendiente de la secante.">
+  <SecantCurvature client:visible />
+</Figure>
+
+<MarginNote label="Historia">William Davidon, en el Argonne National Laboratory en 1959, propuso la primera actualización de este tipo. Su informe técnico no se publicó formalmente hasta 1991 (*SIAM Journal on Optimization*). Fletcher y Powell lo difundieron en 1963 y BFGS apareció en 1970, de forma independiente, en cuatro artículos de Broyden, Fletcher, Goldfarb y Shanno.</MarginNote>
+
+La ecuación secante son $n$ ecuaciones para $n(n+1)/2$ incógnitas (las entradas de una matriz simétrica): en cuanto $n > 1$ hay infinitas soluciones, y el truco de cada método quasi-Newton es qué solución escoger. La respuesta natural es la más cercana a la aproximación anterior: cambiar lo mínimo para incorporar lo recién aprendido.
+
+## BFGS: la corrección de rango dos más cercana
+
+### Derivación variacional
+
+Trabajaremos con la inversa $\mat{H}_k \approx \hess f(\vb{x}_k)\inv$ en vez de con $\mat{B}_k$, porque la dirección de búsqueda es $\vb{d}_k = -\mat{H}_k\grad f(\vb{x}_k)$ y así no hay que resolver ningún sistema. Entre todas las matrices simétricas que cumplen la ecuación secante inversa, escogemos la más cercana a $\mat{H}_k$ en la norma de Frobenius ponderada $\norm{\mat{A}}_{\mat{W}} = \norm{\mat{W}^{1/2}\mat{A}\mat{W}^{1/2}}_F$, con $\mat{W}$ definida positiva y $\mat{W}\vb{s}_k = \vb{y}_k$ (por ejemplo, el hessiano medio $\bar{\mat{G}}_k$). Esa elección de peso hace que el resultado no dependa de las unidades de las variables.
+
+<Theorem title="Derivación variacional de BFGS">
+Sea $\mat{H}_k$ simétrica definida positiva, $\vb{s}\T\vb{y} > 0$ y $\mat{W} \succ 0$ con $\mat{W}\vb{s} = \vb{y}$. El problema
+
+$$
+\min_{\mat{H}}\ \norm{\mat{H} - \mat{H}_k}_{\mat{W}} \qquad \text{sujeto a} \qquad \mat{H} = \mat{H}\T,\quad \mat{H}\vb{y} = \vb{s}
+$$
+
+tiene solución única, la actualización <Concept id="m06.bfgs">BFGS</Concept> de la inversa:
+
+$$
+\mat{H}_{k+1} = \big(\mat{I} - \rho_k\vb{s}_k\vb{y}_k\T\big)\,\mat{H}_k\,\big(\mat{I} - \rho_k\vb{y}_k\vb{s}_k\T\big) + \rho_k\vb{s}_k\vb{s}_k\T, \qquad \rho_k = \frac{1}{\vb{y}_k\T\vb{s}_k}.
+$$
+</Theorem>
+
+<Proof>
+Escribe $\vb{s}, \vb{y}, \rho, \mat{H}$ sin subíndice y $\mat{H}_+$ para la matriz de la fórmula.
+
+*Es factible.* Es simétrica. Como $(\mat{I} - \rho\vb{y}\vb{s}\T)\vb{y} = \vb{y} - \rho(\vb{s}\T\vb{y})\vb{y} = \vb{0}$, el primer sumando se anula sobre $\vb{y}$ y $\mat{H}_+\vb{y} = \rho\vb{s}(\vb{s}\T\vb{y}) = \vb{s}$.
+
+*Es ortogonal a las direcciones factibles.* El producto interno asociado a la norma es $\langle\mat{A}, \mat{C}\rangle_{\mat{W}} = \tr(\mat{W}\mat{A}\mat{W}\mat{C})$. Desarrollando el producto,
+$$
+\mat{H}_+ - \mat{H} = -\rho\,\vb{s}(\mat{H}\vb{y})\T - \rho\,(\mat{H}\vb{y})\vb{s}\T + (\rho^2\,\vb{y}\T\mat{H}\vb{y} + \rho)\,\vb{s}\vb{s}\T.
+$$
+Multiplicando a ambos lados por $\mat{W}$ y usando $\mat{W}\vb{s} = \vb{y}$, sale una matriz de la forma $\vb{u}\vb{y}\T + \vb{y}\vb{u}\T$, con $\vb{u} = -\rho\mat{W}\mat{H}\vb{y} + \tfrac12(\rho^2\,\vb{y}\T\mat{H}\vb{y} + \rho)\vb{y}$. Toda otra matriz factible es $\mat{H}_+ + \mat{D}$ con $\mat{D}$ simétrica y $\mat{D}\vb{y} = \vb{0}$, y entonces $\langle\mat{H}_+ - \mat{H}, \mat{D}\rangle_{\mat{W}} = \tr\big((\vb{u}\vb{y}\T + \vb{y}\vb{u}\T)\mat{D}\big) = \vb{y}\T\mat{D}\vb{u} + \vb{u}\T\mat{D}\vb{y} = 0$.
+
+*Pitágoras.* Por tanto $\norm{\mat{H}_+ + \mat{D} - \mat{H}}_{\mat{W}}^2 = \norm{\mat{H}_+ - \mat{H}}_{\mat{W}}^2 + \norm{\mat{D}}_{\mat{W}}^2$, que es mayor salvo si $\mat{D} = \mat{0}$.
+</Proof>
+
+La demostración dice más de lo que enuncia: **cualquier otra matriz que cumpla la secante está más lejos de $\mat{H}_k$ exactamente en $\norm{\mat{D}}_{\mat{W}}$**, y la celda de más abajo lo comprueba con mil competidoras. Sobre la fórmula:
+
+- **Es una corrección de rango dos.** $\mat{H}_{k+1} - \mat{H}_k$ tiene rango como mucho dos: solo cambia lo que el par $(\vb{s}_k, \vb{y}_k)$ aporta. Desarrollada, $\mat{H}_{k+1} = \mat{H}_k - \rho_k(\vb{s}_k\vb{w}\T + \vb{w}\vb{s}_k\T) + (\rho_k^2\,\vb{y}_k\T\vb{w} + \rho_k)\vb{s}_k\vb{s}_k\T$ con $\vb{w} = \mat{H}_k\vb{y}_k$, y eso cuesta $\bigO(n^2)$ (un producto matriz-vector y dos productos externos), no $\bigO(n^3)$ como el producto de matrices tal cual.
+- **Es la inversa de otra corrección de rango dos.** Por la fórmula de Sherman-Morrison-Woodbury, $\mat{B}_{k+1} = \mat{H}_{k+1}\inv$ cumple
+$$
+\mat{B}_{k+1} = \mat{B}_k - \frac{\mat{B}_k\vb{s}_k\vb{s}_k\T\mat{B}_k}{\vb{s}_k\T\mat{B}_k\vb{s}_k} + \frac{\vb{y}_k\vb{y}_k\T}{\vb{y}_k\T\vb{s}_k}.
+$$
+El primer término quita de $\mat{B}_k$ la curvatura que tenía en la dirección $\vb{s}_k$ y el segundo pone la medida.
+- **Conserva la definición positiva.** Es lo que hace utilizable el método, y se demuestra en el primer ejercicio:
+
+<Theorem title="BFGS conserva la definición positiva">
+Si $\mat{H}_k \succ 0$ y $\vb{s}_k\T\vb{y}_k > 0$, entonces $\mat{H}_{k+1} \succ 0$.
+</Theorem>
+
+Así, $\vb{d}_k = -\mat{H}_k\grad f(\vb{x}_k)$ es siempre una dirección de descenso: $\grad f\T\vb{d}_k = -\grad f\T\mat{H}_k\grad f < 0$. Queda garantizar $\vb{s}_k\T\vb{y}_k > 0$, y para eso sirve la <Ref to="m06.wolfe-conditions">condición de curvatura de Wolfe</Ref>: con $\vb{s}_k = \alpha_k\vb{d}_k$, la condición $\grad f(\vb{x}_k + \alpha_k\vb{d}_k)\T\vb{d}_k \ge c_2\,\grad f(\vb{x}_k)\T\vb{d}_k$ con $c_2 < 1$ implica $\vb{y}_k\T\vb{d}_k \ge (c_2 - 1)\grad f(\vb{x}_k)\T\vb{d}_k > 0$ (segundo ejercicio). El retroceso de Armijo no basta: acepta pasos tan cortos o tan largos que $\vb{s}\T\vb{y}$ puede ser negativo, como en la figura anterior.
+
+### El algoritmo
+
+<Definition title="BFGS">
+Dados $\vb{x}_0$ y $\mat{H}_0 \succ 0$, repite hasta que $\norm{\grad f(\vb{x}_k)}$ sea pequeña: (1) $\vb{d}_k = -\mat{H}_k\grad f(\vb{x}_k)$; (2) $\alpha_k$ por una búsqueda lineal que cumpla las condiciones de Wolfe, probando siempre primero $\alpha = 1$; (3) $\vb{s}_k = \alpha_k\vb{d}_k$, $\vb{x}_{k+1} = \vb{x}_k + \vb{s}_k$, $\vb{y}_k = \grad f(\vb{x}_{k+1}) - \grad f(\vb{x}_k)$; (4) $\mat{H}_{k+1}$ por la fórmula anterior.
+</Definition>
+
+Probar $\alpha = 1$ primero es esencial: es el paso que Newton daría, y lo que permite la convergencia superlineal. Con $\mat{H}_0 = \mat{I}$ el primer paso es de descenso por gradiente. Una práctica estándar es reescalar $\mat{H}_0 \leftarrow \dfrac{\vb{y}_0\T\vb{s}_0}{\vb{y}_0\T\vb{y}_0}\mat{I}$ tras el primer paso, antes de la primera actualización, para que su tamaño sea el del problema (la sección de L-BFGS explica el porqué y la celda de abajo lo mide).
+
+La figura deja ver qué aprende BFGS. A la derecha se dibuja la elipse $\{\vb{v} : \vb{v}\T\mat{M}\vb{v} = c\}$ de la matriz $\mat{M} = \hess f$ real (gris) y de la aproximación $\mat{B}_k = \mat{H}_k\inv$ (azul). Empieza siendo un círculo: no sabe nada. Cada actualización la deforma, y en la cuadrática, donde $\vb{y} = \mat{A}\vb{s}$, **en la dirección del último paso coincide con la real**: es la ecuación secante hecha visible. (En Rosenbrock $\mat{B}_{k}$ reproduce el hessiano *medio* del último tramo, no el del iterado, y no hay coincidencia exacta que marcar.) A la izquierda, tres flechas desde el iterado: la de máxima pendiente (aguamarina), la de Newton (gris discontinua) y la de BFGS (naranja). Con el paso de $k$ se ve cómo la naranja abandona a la aguamarina y se pega a la gris.
+
+<Figure title="BFGS aprende la curvatura" interactive caption="Pulsa ▶ para recorrer las iteraciones. A la izquierda, las curvas de nivel, el camino de BFGS (rojo) y las tres direcciones desde el iterado: máxima pendiente (aguamarina), Newton (gris, discontinua) y BFGS (naranja). A la derecha, la elipse del hessiano real (gris) frente a la de $\mat{B}_k$ (azul): con $\mat{H}_0 = \mat{I}$ empieza como un círculo, y en la cuadrática las marcas rojas son la dirección del último paso, donde las dos elipses coinciden por la ecuación secante (las dos se dibujan a la misma cota, escogida para que la mayor quepa en el panel). Abajo, la norma del gradiente frente al descenso por gradiente con la misma búsqueda. En la cuadrática con $\kappa = 30$ BFGS termina en $7$ iteraciones con búsqueda de Wolfe y en $2$ con búsqueda exacta. Sube $\kappa$ y gira los ejes: el descenso por gradiente empeora y BFGS casi no. Pasa a Rosenbrock (arrastra la salida): desde $(-1.2, 1)$ BFGS llega a $\norm{\nabla f} \approx 10^{-15}$ en $36$ iteraciones y $53$ evaluaciones, mientras que el descenso por gradiente con la misma búsqueda sigue en $\norm{\nabla f} \approx 4 \times 10^{-3}$ tras $60$. Observa la lectura $\kappa(\mat{H}_k\hess f)$: vale $1$ cuando $\mat{H}_k$ es proporcional al hessiano inverso y la dirección de BFGS es la de Newton.">
+  <BfgsEllipseLearning client:visible />
+</Figure>
+
+Lo último que dice la figura es sutil y es el centro de la teoría de convergencia: **$\mat{B}_k$ no tiene por qué converger a $\hess f(\vb{x}^\star)$**. Solo necesita parecerse al hessiano *a lo largo de las direcciones que recorre el algoritmo*.
+
+### Convergencia
+
+<Theorem title="Convergencia de BFGS" label="Teorema">
+Sea $f \in C^2$ con el conjunto de nivel $\{\vb{x} : f(\vb{x}) \le f(\vb{x}_0)\}$ convexo y $m\norm{\vb{z}}^2 \le \vb{z}\T\hess f(\vb{x})\vb{z} \le M\norm{\vb{z}}^2$ para todo $\vb{z}$ y todo $\vb{x}$ en él, con $0 < m \le M$. Entonces BFGS con búsqueda de Wolfe y cualquier $\mat{H}_0 \succ 0$ converge al único minimizador $\vb{x}^\star$, y la convergencia es al menos lineal (R-lineal). Si además $\hess f$ es Lipschitz en un entorno de $\vb{x}^\star$ y la búsqueda prueba primero $\alpha = 1$ (con $c_1 < \tfrac12$), la convergencia es **superlineal**: $\norm{\vb{x}_{k+1} - \vb{x}^\star}/\norm{\vb{x}_k - \vb{x}^\star} \to 0$.
+</Theorem>
+
+La demostración es larga y está en Nocedal y Wright (teoremas 6.5 y 6.6): la global se hace controlando la traza y el determinante de $\mat{B}_k$, y la superlineal descansa en una caracterización de Dennis y Moré que sí conviene conocer.
+
+<Theorem title="Condición de Dennis-Moré (enunciado)" label="Proposición">
+Sea $f \in C^2$, $\vb{x}_k \to \vb{x}^\star$ con $\grad f(\vb{x}^\star) = \vb{0}$ y $\hess f(\vb{x}^\star) \succ 0$, y sea $\vb{p}_k = -\mat{B}_k\inv\grad f(\vb{x}_k)$ con $\alpha_k = 1$ aceptado desde cierto índice. La convergencia es superlineal si y solo si
+$$
+\lim_{k\to\infty}\frac{\norm{\big(\mat{B}_k - \hess f(\vb{x}^\star)\big)\vb{p}_k}}{\norm{\vb{p}_k}} = 0.
+$$
+</Theorem>
+
+Es una condición sobre cómo se comporta $\mat{B}_k$ **en la dirección del paso**, no sobre la matriz entera. Es la formalización de la observación de la figura y la razón por la que un par $(\vb{s}, \vb{y})$ por iteración basta. Dos precisiones de rigor:
+
+- BFGS es superlineal, no cuadrático: cerca del óptimo gana más de una cifra por iteración, pero el número de cifras no se duplica. En la gráfica de la figura se ve como una curva que se inclina cada vez más, sin la caída vertical de Newton.
+- En problemas no convexos la teoría global de BFGS es incompleta. Existen contraejemplos con búsqueda de Wolfe (Dai, 2002) y con búsqueda exacta (Mascarenhas, 2004) donde el algoritmo no converge a un punto estacionario, aunque en la práctica rara vez aparecen. Por eso los códigos serios añaden salvaguardas (saltar la actualización si $\vb{s}\T\vb{y}$ es demasiado pequeño, o amortiguarla con la técnica de Powell).
+
+En una cuadrática, la teoría es completa: con búsqueda exacta, BFGS genera direcciones conjugadas, termina en a lo sumo $n$ iteraciones y $\mat{H}_n = \mat{A}\inv$. En la figura, con la búsqueda exacta, la cuadrática de dimensión $2$ acaba en dos pasos.
+
+## L-BFGS: olvidar para poder escalar
+
+BFGS necesita $n^2$ números y $\bigO(n^2)$ operaciones por iteración. Con $n = 10^5$ ya son 80 GB. La observación de Nocedal (1980) es que $\mat{H}_k$ está **definida por** $\mat{H}_0$ y los pares $(\vb{s}_i, \vb{y}_i)$ que se le han aplicado: la matriz es solo una caché. Si se guardan únicamente los $m$ pares más recientes y se reconstruye $\mat{H}_k$ aplicándolos a una matriz inicial simple $\mat{H}_k^0$, se obtiene el método de <Concept id="m06.l-bfgs">memoria limitada</Concept> L-BFGS (Liu y Nocedal, 1989): $2mn$ números de memoria y, como se verá, $\bigO(mn)$ operaciones por iteración, y **sin formar nunca** una matriz $n \times n$.
+
+### La recursión de dos bucles
+
+Escribe $\mat{V}_i = \mat{I} - \rho_i\vb{y}_i\vb{s}_i\T$, de modo que la fórmula de BFGS es $\mat{H}_{i+1} = \mat{V}_i\T\mat{H}_i\mat{V}_i + \rho_i\vb{s}_i\vb{s}_i\T$. Desenrollando $m$ pasos,
+
+$$
+\mat{H}_k = (\mat{V}_{k-1}\T\cdots\mat{V}_{k-m}\T)\,\mat{H}_k^0\,(\mat{V}_{k-m}\cdots\mat{V}_{k-1}) + \sum_{i=k-m}^{k-1}\rho_i\,(\mat{V}_{k-1}\T\cdots\mat{V}_{i+1}\T)\,\vb{s}_i\vb{s}_i\T\,(\mat{V}_{i+1}\cdots\mat{V}_{k-1}).
+$$
+
+Cada $\mat{V}_i$ es la identidad menos un producto externo: aplicarla a un vector cuesta un producto escalar y un axpy, $\bigO(n)$. Así que $\mat{H}_k\vb{g}$ se calcula recorriendo los pares dos veces: del más reciente al más antiguo aplicando los $\mat{V}_i$, y del más antiguo al más reciente aplicando los $\mat{V}_i\T$ y sumando los términos $\rho_i\vb{s}_i\vb{s}_i\T$.
+
+<Definition title="Recursión de dos bucles">
+Dados $\vb{g}$, los pares $(\vb{s}_i, \vb{y}_i)$ para $i = k-m, \dots, k-1$ y $\mat{H}_k^0$, el vector $\vb{r} = \mat{H}_k\vb{g}$ se obtiene así:
+
+1. $\vb{q} \leftarrow \vb{g}$. Para $i = k-1, k-2, \dots, k-m$: $\alpha_i \leftarrow \rho_i\vb{s}_i\T\vb{q}$ y $\vb{q} \leftarrow \vb{q} - \alpha_i\vb{y}_i$.
+2. $\vb{r} \leftarrow \mat{H}_k^0\vb{q}$.
+3. Para $i = k-m, \dots, k-1$: $\beta \leftarrow \rho_i\vb{y}_i\T\vb{r}$ y $\vb{r} \leftarrow \vb{r} + \vb{s}_i(\alpha_i - \beta)$.
+</Definition>
+
+Cada bucle hace un producto escalar y un axpy por par: en total, unas $4mn$ multiplicaciones y otras tantas sumas. La dirección de L-BFGS es $\vb{d}_k = -\mat{H}_k\grad f(\vb{x}_k)$ con exactamente la misma búsqueda de Wolfe que BFGS. Por la fórmula del apartado anterior, la salida **coincide con la multiplicación por la matriz que construiría BFGS** si se hubiera partido de $\mat{H}_k^0$ y se hubieran aplicado los $m$ pares: la celda de abajo lo comprueba hasta el redondeo.
+
+### La matriz inicial y el escalado
+
+La única libertad es $\mat{H}_k^0$, y aquí está el ingrediente que más se descuida. La elección estándar es $\mat{H}_k^0 = \gamma_k\mat{I}$ con
+
+$$
+\gamma_k = \frac{\vb{s}_{k-1}\T\vb{y}_{k-1}}{\vb{y}_{k-1}\T\vb{y}_{k-1}}.
+$$
+
+Con $\vb{y} = \bar{\mat{G}}\vb{s}$, $\gamma_k = \dfrac{\vb{s}\T\bar{\mat{G}}\vb{s}}{\vb{s}\T\bar{\mat{G}}^2\vb{s}}$ es un cociente de Rayleigh generalizado que, si $\bar{\mat{G}} \succ 0$, está siempre entre $1/\lambda_{\max}(\bar{\mat{G}})$ y $1/\lambda_{\min}(\bar{\mat{G}})$: es una estimación del inverso de la curvatura **a la escala del último paso**. Sin ese escalado, $\mat{H}_k^0 = \mat{I}$ supone que la curvatura vale $1$ en todas partes, y los pasos propuestos tienen un tamaño sin relación con el problema: la búsqueda lineal gasta evaluaciones en corregirlos. La celda de abajo mide cuánto: sin escalado, L-BFGS con $m = 10$ tarda siete veces más iteraciones en la regresión logística y gasta unas diecisiete veces más evaluaciones en Rosenbrock. (En la figura de dos variables apenas se nota, porque $\mat{H}$ se llena con solo dos pares; el escalado importa cuando $n \gg m$.)
+
+### ¿Cuánta memoria hace falta?
+
+Con $m = 1$ L-BFGS recuerda un solo par y se parece mucho a un gradiente conjugado no lineal. Con $m$ mayor que el número de iteraciones (memoria completa) no olvida nada y es BFGS, con una diferencia: BFGS aplica el escalado una sola vez, al principio, y L-BFGS lo recalcula en cada iteración. Entre los dos hay una curva de rendimientos decrecientes, y la figura la mide en una regresión logística de $600$ variables y $300$ ejemplos cuyas características decaen en escala, de modo que el hessiano tiene muchas escalas. Sube y baja $m$ y observa tres lecturas: las iteraciones hasta $\norm{\grad f} \le 10^{-6}$, la memoria que se usa frente a la de la matriz completa y el coste modelado.
+
+<Figure title="¿Cuánta memoria hace falta?" interactive caption="Convergencia de L-BFGS con memoria $m$ entre $1$ y $50$ en una regresión logística con $600$ variables y $300$ ejemplos. La curva azul es la memoria elegida y las grises discontinuas son $m = 1$ y la memoria completa. A la derecha, las iteraciones hasta $\norm{\nabla f} \le 10^{-6}$ para varios $m$. Con $m = 1$ hacen falta $78$; con $m = 5$, $68$; con $m = 10$, $62$; con $m = 20$, $55$; con memoria completa, $51$. Entre $10$ y $20$ se pierde menos de un $25\,\%$ de iteraciones respecto a la memoria completa, con una fracción del almacenamiento. Pasa el coste del gradiente a «100 veces más caro»: cada iteración extra pesa más, y la memoria compensa más. Las lecturas inferiores extrapolan a $d = 10^6$: con $m = 10$ son $160\,\text{MB}$ frente a $8\,\text{TB}$.">
+  <LbfgsMemorySlider client:visible />
+</Figure>
+
+El mensaje es de ingeniería más que de teoría. Para $m$ entre $5$ y $20$ (SciPy usa $m = 10$ por defecto) se conserva casi toda la ventaja, pero el valor adecuado **depende del espectro del problema**: cuantas más escalas distintas tenga el hessiano, más pares se necesitan para representarlas. Dos precisiones de rigor. Primero, en problemas no cuadráticos olvidar pares antiguos no siempre perjudica, porque la curvatura que se midió lejos puede no ser la actual; en esta logística, sin embargo, más memoria siempre ayuda. Segundo, la teoría de L-BFGS es más modesta que la de BFGS: Liu y Nocedal demostraron convergencia global con tasa R-lineal para funciones fuertemente convexas, y la convergencia superlineal de BFGS **no** se hereda en general.
+
+<Connection>
+Con restricciones de caja, L-BFGS-B (Byrd, Lu, Nocedal y Zhu, 1995) combina una proyección del gradiente sobre las cotas (para decidir qué variables quedan fijas) con la minimización del modelo de L-BFGS en las variables libres. Es el `method='L-BFGS-B'` de `scipy.optimize.minimize`, el que esa función elige por defecto cuando hay cotas. El solver por defecto de la regresión logística de scikit-learn también es L-BFGS. Y es una herramienta habitual en la asimilación variacional de datos y en otros problemas inversos de gran escala, y en la transferencia de estilo neural original, donde el optimizador actúa sobre los píxeles de la imagen.
+</Connection>
+
+## Newton inexacto: resolver el sistema solo lo necesario
+
+La otra vía parte del paso de Newton, $\hess f(\vb{x}_k)\vb{p} = -\grad f(\vb{x}_k)$, y no intenta aproximar la matriz sino **resolver el sistema sin formarla**. Los gradientes conjugados (<Ref to="m09.conjugate-gradient">lección de métodos numéricos</Ref>) resuelven $\mat{A}\vb{x} = \vb{b}$ con $\mat{A} \succ 0$ usando solo productos $\mat{A}\vb{v}$. Aquí, $\mat{A} = \hess f(\vb{x}_k)$ y el producto es un producto hessiano-vector, que la diferenciación automática calcula **exacto** y con el coste de unos pocos gradientes: es la composición de modos (<Ref to="m09.mode-composition">adelante sobre atrás</Ref>) de Pearlmutter (1994), sin formar la matriz y sin diferencias finitas. Si no se dispone de ella, $\hess f(\vb{x})\vb{v} \approx (\grad f(\vb{x} + \varepsilon\vb{v}) - \grad f(\vb{x}))/\varepsilon$ cuesta un gradiente extra y pierde la mitad de las cifras.
+
+La segunda idea es que no hace falta resolver el sistema bien. Lejos de la solución, el modelo cuadrático no es de fiar y una dirección aproximada ya sirve; cerca, la precisión debe crecer para no estropear la convergencia rápida de Newton.
+
+<Definition title="Newton inexacto y Newton-CG">
+Un método de **Newton inexacto** da pasos $\vb{p}_k$ que cumplen
+$$
+\norm{\vb{r}_k} \le \eta_k\norm{\grad f(\vb{x}_k)}, \qquad \vb{r}_k = \hess f(\vb{x}_k)\,\vb{p}_k + \grad f(\vb{x}_k),
+$$
+con una sucesión de **tolerancias forzadas** (*forcing terms*) $\eta_k \in [0, 1)$. El método <Concept id="m06.newton-cg">Newton-CG</Concept> (o Newton truncado, *truncated Newton*) obtiene $\vb{p}_k$ aplicando gradientes conjugados al sistema de Newton desde $\vb{p} = \vb{0}$, y los **trunca**: para cuando el residuo baja de $\eta_k\norm{\grad f(\vb{x}_k)}$, o cuando detecta curvatura no positiva.
+</Definition>
+
+Veamos el bucle interno. Se parte de $\vb{z}_0 = \vb{0}$, $\vb{r}_0 = \grad f(\vb{x}_k)$ y $\vb{p}_0 = -\vb{r}_0$. En cada iteración $j$ se calcula un producto $\mat{H}\vb{p}_j$ y la curvatura $\vb{p}_j\T\mat{H}\vb{p}_j$:
+
+- Si $\vb{p}_j\T\mat{H}\vb{p}_j \le 0$, el hessiano no es definido positivo en esa dirección y CG no puede continuar (el paso $\alpha_j = \vb{r}_j\T\vb{r}_j/\vb{p}_j\T\mat{H}\vb{p}_j$ no minimiza nada). Se devuelve $-\grad f(\vb{x}_k)$ si $j = 0$ y $\vb{z}_j$ si $j > 0$.
+- Si no, $\alpha_j = \vb{r}_j\T\vb{r}_j / \vb{p}_j\T\mat{H}\vb{p}_j$, $\vb{z}_{j+1} = \vb{z}_j + \alpha_j\vb{p}_j$, $\vb{r}_{j+1} = \vb{r}_j + \alpha_j\mat{H}\vb{p}_j$, y se para si $\norm{\vb{r}_{j+1}} \le \eta_k\norm{\grad f(\vb{x}_k)}$. En otro caso $\vb{p}_{j+1} = -\vb{r}_{j+1} + (\norm{\vb{r}_{j+1}}^2/\norm{\vb{r}_j}^2)\vb{p}_j$.
+
+La salida **siempre es de descenso**, y no hace falta que $\mat{H}$ lo sea. Para $j \ge 1$, $\vb{p}_i\T\vb{r}_0 = \vb{p}_i\T\vb{r}_i = -\norm{\vb{r}_i}^2$ por la conjugación de las direcciones, luego $\grad f\T\vb{z}_j = -\sum_{i<j}\alpha_i\norm{\vb{r}_i}^2 < 0$ mientras todos los $\alpha_i$ sean positivos, y lo son porque la curvatura era positiva. Con la salida se hace una búsqueda de retroceso de Armijo y se actualiza el iterado: así el método es global, incluso en funciones no convexas. (La variante con región de confianza, de Steihaug y Toint, en lugar de parar en la curvatura negativa sigue hasta la frontera de la región; es la que usan <Ref to="m06.trust-region-method">las regiones de confianza</Ref> a gran escala.)
+
+### Cuánto resolver: tolerancias forzadas
+
+Con $\eta_k = 0$ es Newton exacto y con $\eta_k$ grande es casi un gradiente. La teoría dice dónde está el equilibrio.
+
+<Theorem title="Convergencia del Newton inexacto (Dembo, Eisenstat y Steihaug, 1982)" label="Teorema">
+Sea $f \in C^2$, $\grad f(\vb{x}^\star) = \vb{0}$ y $\hess f(\vb{x}^\star) \succ 0$. Si $\eta_k \le \bar\eta < 1$ para todo $k$ y $\vb{x}_0$ está suficientemente cerca de $\vb{x}^\star$, las iteraciones $\vb{x}_{k+1} = \vb{x}_k + \vb{p}_k$ convergen a $\vb{x}^\star$ **linealmente** (en la norma $\norm{\hess f(\vb{x}^\star)\,\cdot\,}$). Si además $\eta_k \to 0$, la convergencia es **superlineal**; y si $\hess f$ es Lipschitz y $\eta_k = \bigO(\norm{\grad f(\vb{x}_k)})$, es **cuadrática**.
+</Theorem>
+
+(Nocedal y Wright, teorema 7.1; la idea es que el error del paso es $\bigO(\eta_k\norm{\vb{e}_k})$ más el error cuadrático habitual de Newton, de modo que $\eta_k \to 0$ sustituye la tasa lineal por una superlineal.) El mismo resultado ordena las elecciones habituales: $\eta_k = 0.5$ da convergencia lineal; $\eta_k = \min\{0.5, \sqrt{\norm{\grad f}}\}$ es superlineal, de orden $1.5$ si $\hess f$ es Lipschitz; $\eta_k = \min\{0.5, \norm{\grad f}\}$ es cuadrática, pero exige resolver el sistema con una precisión que casi nunca compensa. La figura enfrenta los cinco criterios sobre dos problemas, uno convexo y otro no.
+
+<Figure title="El bucle interno de Newton-CG" interactive caption="Pulsa ▶ para recorrer las iteraciones externas. A la izquierda, el residuo relativo $\norm{\vb{r}_j}/\norm{\nabla f}$ de CG en la iteración externa actual y la tolerancia forzada $\eta_k$ (rojo, discontinua): CG se para al cruzarla. A la derecha, la norma del gradiente frente al trabajo total (productos hessiano-vector acumulados) para las cinco reglas. En la regresión logística, la regla $\eta_k = 0.5$ da $22$ iteraciones externas y $171$ productos; la casi exacta ($\eta = 10^{-10}$) solo necesita $11$ iteraciones externas, pero unos $640$ productos; y $\eta_k = \min\{0.5, \sqrt{\norm{\nabla f}}\}$ lo deja en unos $135$ con las mismas $11$ iteraciones externas. Es decir, resolver bien cuesta más que iterar más. Cambia a los pozos dobles: el hessiano tiene curvatura negativa cerca del origen y CG se detiene por ello (columna «Cortes por curvatura negativa» de la tabla) sin completar el sistema.">
+  <NewtonCgInnerLoop client:visible />
+</Figure>
+
+CG converge en a lo sumo $r$ iteraciones (en aritmética exacta) si el hessiano tiene $r$ autovalores distintos, y con $\kappa$ grande, el residuo cae en un factor fijo cada $\bigO(\sqrt{\kappa})$ iteraciones, no cada $\bigO(\kappa)$: es la ventaja de la <Ref to="m06.convergence-rates">tasa</Ref> acelerada, y con un buen **precondicionador** (diagonal, de bloque, o el propio L-BFGS) baja mucho más. Newton-CG compensa cuando los productos hessiano-vector son baratos y el problema está mal condicionado o es no convexo: el cálculo de $\mat{H}\vb{v}$ en una red neuronal cuesta una pasada hacia delante y una hacia atrás de segundo orden. La línea de Martens (2010) lo aplicó al entrenamiento de redes profundas con el nombre de *Hessian-free*: sustituye el hessiano, que no es definido positivo, por la aproximación de Gauss-Newton generalizada, que sí lo es, y la amortigua con una variante de Levenberg-Marquardt.
+
+## Gradientes estocásticos: por qué se rompe todo esto
+
+En el aprendizaje profundo el gradiente es de un minilote, $\grad f_B(\vb{x}) = \grad f(\vb{x}) + \vb{\xi}_B$, con un ruido $\vb{\xi}_B$ de varianza $\sigma^2/\abs{B}$ (<Ref to="m06.minibatch-gradient-variance">varianza del minilote</Ref>). Mira lo que ocurre con la medida de curvatura:
+
+$$
+\vb{y}_k = \grad f_{B'}(\vb{x}_{k+1}) - \grad f_{B}(\vb{x}_k) = \underbrace{\bar{\mat{G}}_k\vb{s}_k}_{\text{señal}} + \underbrace{\vb{\xi}_{B'} - \vb{\xi}_B}_{\text{ruido}}.
+$$
+
+La señal es proporcional al paso, $\norm{\vb{s}_k} = \alpha_k\norm{\vb{d}_k}$, y con tasas de aprendizaje pequeñas es diminuta. El ruido no depende del paso. En cuanto el ruido supera a la señal, $\vb{y}_k$ es una dirección aleatoria: $\vb{s}_k\T\vb{y}_k$ cambia de signo (y con él la positividad), y $\mat{H}_k$ aprende una curvatura que no existe. Hay además dos problemas añadidos: la búsqueda de Wolfe necesita comparar valores de una función que cambia en cada lote, y la memoria hace que cada $\vb{y}$ ruidoso contamine las $m$ direcciones siguientes. Las salidas conocidas:
+
+- **Usar el mismo lote en los dos gradientes** de $\vb{y}_k$: así $\vb{y}_k = \bar{\mat{G}}_{B,k}\vb{s}_k$ mide la curvatura de la pérdida de ese lote, y el ruido entre lotes desaparece, a costa de dos evaluaciones por iteración. Para no pagarlas, se usan lotes que se solapan entre iteraciones consecutivas y se calcula $\vb{y}_k$ sobre la intersección (Berahas, Nocedal y Takáč, 2016).
+- **Recoger los pares con menos frecuencia y con lotes mayores**, usando productos hessiano-vector sobre un lote grande cada $L$ pasos, mientras el paso se da con lotes pequeños (Byrd, Hansen, Nocedal y Singer, 2016).
+- **Amortiguar** $\vb{y}_k$ (técnica de Powell) para forzar $\vb{s}_k\T\vb{y}_k > 0$ sin saltar la actualización.
+- **Aumentar el lote** hasta el régimen de lote completo, donde L-BFGS vuelve a ser fiable. Es lo habitual en redes pequeñas, en problemas inversos con una red como parametrización y en el ajuste fino de pocos parámetros.
+- **Cambiar de familia de precondicionadores**: Adam (<Ref to="m06.diagonal-preconditioning">precondicionamiento diagonal</Ref>), y a escala, los precondicionadores por bloques de <Ref to="m06.kfac">K-FAC</Ref> y <Ref to="m06.shampoo">Shampoo</Ref>, que sustituyen la memoria de pares por estadísticas que se promedian sobre los lotes.
+
+Todo esto lo retomarán las lecciones de optimización estocástica y de la frontera de los optimizadores. La lección práctica es una frase: **L-BFGS es el rey del lote completo, y deja de serlo cuando el gradiente es ruidoso**.
+
+## Qué usar y cuándo
+
+| Situación | Elección razonable |
+|---|---|
+| $n$ de cientos a unos pocos miles, gradiente exacto, alta precisión | Newton o BFGS (con búsqueda de Wolfe) |
+| $n$ grande (de miles a millones), gradiente determinista, sin productos hessiano-vector | L-BFGS con $m$ entre 5 y 20 |
+| $n$ grande, productos hessiano-vector baratos, mal condicionamiento o no convexidad | Newton-CG (con la tolerancia forzada $\min\{0.5, \sqrt{\norm{\nabla f}}\}$) |
+| Gradiente caro (simulación, adjunto), pocas evaluaciones disponibles | L-BFGS: una evaluación del gradiente por iteración, o un poco más |
+| Gradiente estocástico, lotes pequeños | Descenso por gradiente con momentum o un método adaptativo (Adam), no L-BFGS tal cual |
+| Restricciones de caja | L-BFGS-B |
+
+## Implementación desde cero
+
+Primero BFGS y L-BFGS completos con búsqueda de Wolfe fuerte: acotación del paso y refinamiento por bisección. BFGS actualiza la inversa con la forma desarrollada de $\bigO(n^2)$; L-BFGS usa la recursión de dos bucles y no forma ninguna matriz. La búsqueda lineal es el único componente que no es trivial, y sin ella nada de lo anterior vale: sin la condición de curvatura, $\vb{s}\T\vb{y}$ puede ser negativo y la actualización se rompe.
+
+```python run title="BFGS y L-BFGS desde cero, con búsqueda de Wolfe"
+import numpy as np
+from scipy.optimize import minimize
+
+class Contador:
+    """Envuelve (f, grad) y cuenta evaluaciones."""
+    def __init__(self, f, grad):
+        self.f, self.grad, self.n = f, grad, 0
+    def __call__(self, x):
+        self.n += 1
+        return self.f(x), self.grad(x)
+
+def wolfe(fg, x, fx, gx, d, a=1.0, c1=1e-4, c2=0.9, max_eval=30):
+    """Búsqueda de Wolfe fuerte: acotación y zoom por bisección (Nocedal y Wright, 3.5 y 3.6)."""
+    dg0 = gx @ d
+    a_prev, f_prev = 0.0, fx
+
+    def zoom(lo, f_lo, hi, evals):
+        for _ in range(evals):
+            a = 0.5 * (lo + hi)
+            fa, ga = fg(x + a * d)
+            if fa > fx + c1 * a * dg0 or fa >= f_lo:
+                hi = a                                  # Armijo falla: el mínimo está en [lo, a]
+            else:
+                if abs(ga @ d) <= -c2 * dg0:
+                    return a, fa, ga                    # Wolfe fuerte cumplido
+                if (ga @ d) * (hi - lo) >= 0:
+                    hi = lo
+                lo, f_lo = a, fa
+        return a, fa, ga
+
+    for i in range(max_eval):
+        fa, ga = fg(x + a * d)
+        if fa > fx + c1 * a * dg0 or (i > 0 and fa >= f_prev):
+            return zoom(a_prev, f_prev, a, max_eval)
+        if abs(ga @ d) <= -c2 * dg0:
+            return a, fa, ga
+        if ga @ d >= 0:
+            return zoom(a, fa, a_prev, max_eval)
+        a_prev, f_prev, a = a, fa, 2 * a                # sigue bajando: ampliar el paso
+    return a_prev, fa, ga
+
+def actualiza_inversa(H, s, y):
+    """H_{k+1} = (I - rho s y^T) H (I - rho y s^T) + rho s s^T, desarrollada para costar O(n^2) y no O(n^3)."""
+    rho = 1.0 / (s @ y)
+    Hy = H @ y
+    return H - rho * (np.outer(s, Hy) + np.outer(Hy, s)) + (rho * rho * (y @ Hy) + rho) * np.outer(s, s)
+
+def bfgs(fg, x0, tol=1e-6, max_iter=1500):
+    """BFGS con actualización de la inversa H_k; devuelve (x, historial de ||g||)."""
+    n = len(x0)
+    x = np.array(x0, float)
+    f, g = fg(x)
+    H = np.eye(n)
+    hist = [np.linalg.norm(g)]
+    for k in range(max_iter):
+        if hist[-1] <= tol:
+            break
+        d = -H @ g
+        a, f_new, g_new = wolfe(fg, x, f, g, d)
+        s, y = a * d, g_new - g
+        sy = s @ y
+        if sy > 1e-12 * np.linalg.norm(s) * np.linalg.norm(y):   # salvaguarda: solo con curvatura positiva
+            if k == 0:
+                H = (sy / (y @ y)) * np.eye(n)                  # escalado del primer par
+            H = actualiza_inversa(H, s, y)
+        x, f, g = x + s, f_new, g_new
+        hist.append(np.linalg.norm(g))
+    return x, hist
+
+def dos_bucles(g, S, Y, gamma=None):
+    """Calcula H_k g con la recursión de dos bucles, sin formar H_k."""
+    q = g.copy()
+    alphas = []
+    for s, y in zip(reversed(S), reversed(Y)):            # del par más reciente al más antiguo
+        a = (s @ q) / (s @ y)
+        alphas.append(a)
+        q -= a * y
+    if gamma is None:
+        gamma = (S[-1] @ Y[-1]) / (Y[-1] @ Y[-1]) if S else 1.0   # escalado gamma_k
+    r = gamma * q                                          # r = H_k^0 q
+    for (s, y), a in zip(zip(S, Y), reversed(alphas)):    # del más antiguo al más reciente
+        b = (y @ r) / (s @ y)
+        r += (a - b) * s
+    return r
+
+def lbfgs(fg, x0, m=10, tol=1e-6, max_iter=1500, escalar=True):
+    """L-BFGS: guarda como mucho m pares (s, y). Con escalar=False usa H0 = I en vez de gamma_k I."""
+    x = np.array(x0, float)
+    f, g = fg(x)
+    S, Y = [], []
+    hist = [np.linalg.norm(g)]
+    for k in range(max_iter):
+        if hist[-1] <= tol:
+            break
+        d = -dos_bucles(g, S, Y, None if escalar else 1.0)
+        a, f_new, g_new = wolfe(fg, x, f, g, d)
+        s, y = a * d, g_new - g
+        if s @ y > 1e-12 * np.linalg.norm(s) * np.linalg.norm(y):
+            S.append(s); Y.append(y)
+            if len(S) > m:
+                S.pop(0); Y.pop(0)
+        x, f, g = x + s, f_new, g_new
+        hist.append(np.linalg.norm(g))
+    return x, hist
+```
+
+Ahora, el banco de pruebas: la función de Rosenbrock encadenada de dimensión $100$ (la misma que usa SciPy en su documentación) y una regresión logística regularizada con características a escalas muy distintas. Se cuentan las evaluaciones de $f$ y su gradiente, que es lo que cuesta en un problema real, y se compara con `scipy.optimize.minimize(method='L-BFGS-B')` con la misma memoria.
+
+```python run title="Rosenbrock en dimensión 100 y regresión logística, frente a SciPy"
+# --- Problema 1: Rosenbrock encadenada de dimensión 100 ---
+def ros_f(x):
+    return np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2)
+
+def ros_g(x):
+    g = np.zeros_like(x)
+    t = x[1:] - x[:-1] ** 2
+    g[:-1] = -400 * x[:-1] * t - 2 * (1 - x[:-1])
+    g[1:] += 200 * t
+    return g
+
+# --- Problema 2: regresión logística con regularización ---
+rng = np.random.default_rng(0)
+n_ej, dim = 400, 50
+X = rng.normal(size=(n_ej, dim)) * (1 + np.arange(dim)) ** -0.5   # escalas muy distintas
+w_ver = rng.normal(size=dim) * 3
+yy = (X @ w_ver + rng.normal(size=n_ej) > 0).astype(float)
+lam = 1e-3
+
+def log_f(w):
+    z = X @ w
+    return np.mean(np.logaddexp(0, z) - yy * z) + 0.5 * lam * w @ w
+
+def log_g(w):
+    z = X @ w
+    return X.T @ (1 / (1 + np.exp(-z)) - yy) / n_ej + lam * w
+
+def ejecutar(nombre, f, grad, x0):
+    filas = []
+    for etiqueta, metodo in [("BFGS", lambda fg: bfgs(fg, x0)),
+                             ("L-BFGS m=10", lambda fg: lbfgs(fg, x0, m=10)),
+                             ("L-BFGS m=3", lambda fg: lbfgs(fg, x0, m=3)),
+                             ("L-BFGS m=10, H0 = I", lambda fg: lbfgs(fg, x0, m=10, escalar=False))]:
+        fg = Contador(f, grad)
+        x, h = metodo(fg)
+        filas.append((etiqueta, len(h) - 1, fg.n, f(x), h[-1]))
+    r = minimize(f, x0, jac=grad, method="L-BFGS-B", options={"maxcor": 10, "gtol": 1e-6, "ftol": 0})
+    filas.append(("SciPy L-BFGS-B m=10", r.nit, r.nfev, r.fun, np.linalg.norm(r.jac)))
+    print(f"\n{nombre}")
+    print(f"{'método':<24}{'iter':>6}{'evals':>7}{'f final':>14}{'||g||':>11}")
+    for e, it, ne, ff, gn in filas:
+        print(f"{e:<24}{it:>6}{ne:>7}{ff:>14.6f}{gn:>11.1e}")
+
+x0 = np.full(100, -1.2); x0[1::2] = 1.0
+ejecutar("Rosenbrock encadenada, n = 100", ros_f, ros_g, x0)
+ejecutar("Regresión logística, 400 ejemplos, 50 variables", log_f, log_g, np.zeros(dim))
+
+# L-BFGS sin olvidar nada: es BFGS con el escalado gamma_k recalculado en cada iteración
+fg = Contador(log_f, log_g)
+_, h = lbfgs(fg, np.zeros(dim), m=10**6)
+print(f"\nL-BFGS con memoria ilimitada en la logística: {len(h) - 1} iteraciones, {fg.n} evaluaciones")
+```
+
+Tres lecturas. **Primera**: nuestra implementación y SciPy gastan prácticamente lo mismo (unas $640$ evaluaciones frente a $620$ en Rosenbrock; $33$ frente a $29$ en la regresión logística): la búsqueda lineal y el escalado están bien, y las diferencias vienen de los detalles de la búsqueda lineal de cada código. **Segunda**: lo que decide no es solo la memoria. En la regresión logística L-BFGS con $m = 10$ necesita menos de la mitad de iteraciones que BFGS ($30$ frente a $66$), y no porque olvidar ayude: con memoria ilimitada baja a $24$ (última línea). La diferencia está en la matriz inicial. BFGS fija el escalado $\gamma_0$ con el primer par y lo arrastra en toda la matriz; L-BFGS lo recalcula en cada iteración con el par más reciente, y aquí eso vale más que los pares que olvida. En Rosenbrock encadenada, un problema difícil, los métodos con escalado hacen del orden de quinientas iteraciones y BFGS completo gasta algo menos de evaluaciones. **Tercera**: el escalado de $\mat{H}_k^0$ no es un detalle. Con $\mat{H}_k^0 = \mat{I}$, L-BFGS necesita $224$ iteraciones en la regresión logística (frente a $30$) y más de mil iteraciones con unas once mil evaluaciones en Rosenbrock (frente a unas quinientas y seiscientas).
+
+La siguiente celda comprueba las afirmaciones de la teoría con matrices pequeñas, hasta el redondeo: la ecuación secante, la simetría y la positividad; que la fórmula barata coincide con la de los factores $\mat{V}_i$; que BFGS es la inversa de la actualización de rango dos de $\mat{B}$; la minimalidad de la derivación variacional (la identidad de Pitágoras de la demostración, con mil competidoras factibles); la terminación en $n$ pasos de una cuadrática; y que la recursión de dos bucles reproduce el producto con la matriz completa.
+
+```python run title="Comprobar la teoría: secante, positividad, mínima variación y dos bucles"
+rng = np.random.default_rng(1)
+n = 6
+
+def actualiza_V(H, s, y):
+    """La fórmula con los factores V = I - rho y s^T escritos tal cual (cuesta O(n^3): solo para comprobar)."""
+    rho = 1 / (s @ y)
+    V = np.eye(len(s)) - rho * np.outer(y, s)
+    return V.T @ H @ V + rho * np.outer(s, s)
+
+# Un par (s, y) con curvatura positiva: y = G s con G definida positiva (el "hessiano medio")
+M = rng.normal(size=(n, n)); G = M @ M.T + 0.5 * np.eye(n)
+s = rng.normal(size=n); y = G @ s
+M = rng.normal(size=(n, n)); Hk = M @ M.T + 0.5 * np.eye(n)     # H_k simétrica definida positiva
+H1 = actualiza_inversa(Hk, s, y)
+print("fórmula barata frente a la de los factores V: ", np.abs(H1 - actualiza_V(Hk, s, y)).max())
+
+# 1) La ecuación secante, la simetría y la positividad
+print("ecuación secante  ||H1 y - s||    =", np.linalg.norm(H1 @ y - s))
+print("simetría          ||H1 - H1^T||   =", np.linalg.norm(H1 - H1.T))
+print("autovalor mínimo de H1             =", np.linalg.eigvalsh(H1).min())
+
+# 2) Es la inversa de la actualización de rango dos de B = H^{-1}
+B = np.linalg.inv(Hk)
+B1 = B - np.outer(B @ s, B @ s) / (s @ B @ s) + np.outer(y, y) / (s @ y)
+print("H1 = inv(B1)?     max |H1 inv(B1) - I| =", np.abs(H1 @ B1 - np.eye(n)).max())
+
+# 3) Mínima variación: entre las H simétricas con H y = s, BFGS es la más cercana a H_k en la norma ponderada
+#    ||A||_W = ||W^(1/2) A W^(1/2)||_F con W = G (el hessiano medio, W s = y). Cualquier competidora
+#    H1 + D, con D simétrica y D y = 0, está más lejos exactamente en ||D||_W (Pitágoras).
+L = np.linalg.cholesky(G)
+def dist2(H):
+    return np.linalg.norm(L.T @ H @ L, "fro") ** 2
+Z = np.linalg.svd(y.reshape(1, -1))[2][1:].T                    # base del complemento ortogonal de y
+exceso = []
+for _ in range(1000):
+    E = rng.normal(size=(n - 1, n - 1)); E = (E + E.T) / 2
+    D = Z @ E @ Z.T
+    assert np.allclose((H1 + D) @ y, s)                          # competidora factible
+    exceso.append(dist2(H1 + D - Hk) - dist2(H1 - Hk) - dist2(D))
+print(f"||H1 - H_k||_W = {np.sqrt(dist2(H1 - Hk)):.4f};  desviación máxima de la identidad de Pitágoras en 1000 competidoras: {np.abs(exceso).max():.1e}")
+
+# 4) Terminación finita en una cuadrática con búsqueda exacta: n pasos y H_n = A^{-1}
+A = G
+b = rng.normal(size=n)
+x = np.zeros(n); g = A @ x - b; H = np.eye(n)
+for k in range(n):
+    d = -H @ g
+    a = -(g @ d) / (d @ A @ d)                                   # paso exacto en una cuadrática
+    s_k = a * d; g_new = A @ (x + s_k) - b; y_k = g_new - g
+    H = actualiza_inversa(H, s_k, y_k)
+    x, g = x + s_k, g_new
+print("tras n pasos exactos: ||g|| =", np.linalg.norm(g), "  ||H - A^{-1}|| =", np.linalg.norm(H - np.linalg.inv(A)))
+
+# 5) La recursión de dos bucles reproduce H_k g con la matriz completa, sin formarla
+m = 5
+S, Y = [], []
+x_ = rng.normal(size=n)
+for _ in range(m):
+    s_ = rng.normal(size=n); S.append(s_); Y.append(A @ s_ + 0.01 * rng.normal(size=n))
+gamma = (S[-1] @ Y[-1]) / (Y[-1] @ Y[-1])
+Hd = gamma * np.eye(n)
+for s_, y_ in zip(S, Y):
+    Hd = actualiza_inversa(Hd, s_, y_)                                 # H_k = actualización encadenada desde gamma I
+g = rng.normal(size=n)
+print("dos bucles frente a matriz completa:", np.linalg.norm(Hd @ g - dos_bucles(g, S, Y)))
+```
+
+### Newton-CG desde cero
+
+Ahora Newton-CG: el gradiente conjugado truncado de la sección anterior, con detección de curvatura negativa, y un bucle exterior con retroceso de Armijo. Se aplica a la misma regresión logística, con tres tolerancias forzadas, y a una función no convexa de pozos dobles acoplados, para ver que la curvatura negativa se detecta y no rompe nada.
+
+```python run title="Newton-CG desde cero con curvatura negativa"
+def cg_truncado(hvp, g, eta, max_inner=200):
+    """Gradiente conjugado truncado para H p = -g. Devuelve (p, productos H v usados, motivo)."""
+    z = np.zeros_like(g)
+    r = g.copy()                     # residuo de H z + g en z = 0
+    p = -r
+    gn = np.linalg.norm(g)
+    for j in range(max_inner):
+        Hp = hvp(p)
+        curv = p @ Hp
+        if curv <= 1e-12 * (p @ p):                  # curvatura no positiva: H no es definida positiva en esta dirección
+            return (p if j == 0 else z), j + 1, "curvatura negativa"
+        a = (r @ r) / curv
+        z = z + a * p
+        r_nuevo = r + a * Hp
+        if np.linalg.norm(r_nuevo) <= eta * gn:      # tolerancia forzada
+            return z, j + 1, "tolerancia"
+        p = -r_nuevo + (r_nuevo @ r_nuevo) / (r @ r) * p
+        r = r_nuevo
+    return z, max_inner, "tope"
+
+def newton_cg(f, grad, hvp_en, x0, forcing, tol=1e-8, max_outer=100):
+    """Newton-CG con retroceso de Armijo. hvp_en(x) devuelve la función v -> H(x) v."""
+    x = np.array(x0, float)
+    historial, usados = [], 0
+    for k in range(max_outer):
+        g = grad(x)
+        gn = np.linalg.norm(g)
+        if gn <= tol:
+            break
+        p, nh, motivo = cg_truncado(hvp_en(x), g, forcing(gn))
+        t, fx = 1.0, f(x)
+        while f(x + t * p) > fx + 1e-4 * t * (g @ p) and t > 1e-12:
+            t *= 0.5
+        x = x + t * p
+        usados += nh
+        historial.append((nh, motivo))
+    return x, k, usados, historial
+
+# Regresión logística de la celda anterior: log_f, log_g, X, lam
+def log_hvp_en(w):
+    s = 1 / (1 + np.exp(-(X @ w)))
+    D = s * (1 - s)
+    return lambda v: X.T @ (D * (X @ v)) / n_ej + lam * v
+
+reglas = {
+    "η = 0.5": lambda gn: 0.5,
+    "η = min(0.5, √‖g‖)": lambda gn: min(0.5, np.sqrt(gn)),
+    "η = 1e-10 (casi exacto)": lambda gn: 1e-10,
+}
+print(f"{'tolerancia forzada':<26}{'externas':>9}{'prods H·v':>11}{'||g||':>10}")
+for nombre, eta in reglas.items():
+    x, it, nh, _ = newton_cg(log_f, log_g, log_hvp_en, np.zeros(dim), eta)
+    print(f"{nombre:<26}{it:>9}{nh:>11}{np.linalg.norm(log_g(x)):>10.1e}")
+
+# Con curvatura negativa: pozos dobles acoplados, f = sum (x^2 - 1)^2 / 4 + 0.25 sum (x_{i+1} - x_i)^2
+def pozo_f(x):
+    return np.sum((x ** 2 - 1) ** 2) / 4 + 0.25 * np.sum(np.diff(x) ** 2)
+
+def pozo_g(x):
+    g = x * (x ** 2 - 1)
+    dx = np.diff(x)
+    g[:-1] -= 0.5 * dx
+    g[1:] += 0.5 * dx
+    return g
+
+def pozo_hvp_en(x):
+    def hv(v):
+        r = (3 * x ** 2 - 1) * v
+        dv = np.diff(v)
+        r[:-1] -= 0.5 * dv
+        r[1:] += 0.5 * dv
+        return r
+    return hv
+
+x0 = 0.05 * np.random.default_rng(3).normal(size=30)       # cerca del punto de silla x = 0
+x, it, nh, hist = newton_cg(pozo_f, pozo_g, pozo_hvp_en, x0, lambda gn: min(0.5, np.sqrt(gn)))
+motivos = [m for _, m in hist]
+print(f"\npozos dobles (n = 30), arranque cerca de la silla: {it} externas, {nh} prods H·v, ||g|| = {np.linalg.norm(pozo_g(x)):.1e}")
+print("iteraciones externas cortadas por curvatura negativa:", motivos.count("curvatura negativa"), "de", len(motivos))
+
+def hessiano(x):
+    H = np.column_stack([pozo_hvp_en(x)(e) for e in np.eye(len(x))])
+    return (H + H.T) / 2
+print(f"menor autovalor del hessiano: {np.linalg.eigvalsh(hessiano(x0)).min():.3f} en el arranque, {np.linalg.eigvalsh(hessiano(x)).min():.3f} en el punto final")
+```
+
+La regresión logística confirma la figura: la tolerancia fija $0.5$ tarda tres veces más en iteraciones externas; la casi exacta tiene las mismas iteraciones que la decreciente pero gasta cinco veces más productos hessiano-vector; la decreciente $\min\{0.5, \sqrt{\norm{\nabla f}}\}$ es la mejor en trabajo. En los pozos dobles, partiendo de una perturbación diminuta del punto de silla $\vb{x} = \vb{0}$ (donde el hessiano tiene autovalores negativos), CG se interrumpe por curvatura negativa en $6$ de las $15$ iteraciones externas y el método acaba en un mínimo local: el menor autovalor del hessiano pasa de $-0.993$ en el arranque a $0.297$ en el punto final.
+
+### Con autograd: Newton-CG en PyTorch
+
+En una red neuronal no hay fórmula para el producto hessiano-vector, pero no hace falta: se deriva dos veces. Se calcula el gradiente conservando el grafo, `create_graph=True`, y se retropropaga el escalar $\vb{g}\T\vb{v}$: su gradiente respecto de los parámetros es $\hess f\,\vb{v}$ exactamente, sin formar la matriz y con el coste de un par de retropropagaciones. Se compara con `torch.optim.LBFGS` (con búsqueda de Wolfe fuerte) y con Adam sobre un MLP pequeño con lote completo. Es una celda local: necesita PyTorch. La red es diminuta y se ejecuta en CPU (<Ref to="m00.device-placement">ubicación de dispositivo</Ref>: cambia `DEVICE` a `"cuda"` si quieres comparar tiempos en GPU), y la derivada de segundo orden se obtiene con el grafo dinámico de <Ref to="m00.autograd-dynamic-graph">autograd</Ref>.
+
+```python run runtime=local title="Newton-CG con autograd frente a L-BFGS y Adam en PyTorch"
+import time
+import numpy as np
+import torch
+from torch import nn
+
+torch.set_num_threads(2)
+DEVICE = "cpu"            # con GPU: "cuda". La red es diminuta y en CPU ya va sobrada
+torch.manual_seed(0)
+
+# Regresión de una función oscilante con un MLP pequeño; lote completo y doble precisión
+x = torch.linspace(-3, 3, 200, dtype=torch.float64, device=DEVICE).unsqueeze(1)
+y = torch.sin(2 * x) + 0.3 * x
+red = nn.Sequential(nn.Linear(1, 24), nn.Tanh(), nn.Linear(24, 24), nn.Tanh(), nn.Linear(24, 1)).double().to(DEVICE)
+params = list(red.parameters())
+n_par = sum(p.numel() for p in params)
+estado0 = [p.detach().clone() for p in params]
+
+def reiniciar():
+    with torch.no_grad():
+        for p, q in zip(params, estado0):
+            p.copy_(q)
+
+def perdida():
+    return 0.5 * ((red(x) - y) ** 2).mean()
+
+def plano(ts):
+    return torch.cat([t.reshape(-1) for t in ts])
+
+def poner(v):
+    i = 0
+    with torch.no_grad():
+        for p in params:
+            p.copy_(v[i:i + p.numel()].view_as(p)); i += p.numel()
+
+def grad_y_hvp():
+    """Devuelve g (plano) y una función v -> H v por doble retropropagación (Pearlmutter sin formar H)."""
+    L = perdida()
+    g = torch.autograd.grad(L, params, create_graph=True)
+    gf = plano(g)
+    def hvp(v):
+        # d(g.v)/dw = H v: se retropropaga otra vez el escalar g.v, reutilizando el grafo de g
+        return plano(torch.autograd.grad(gf @ v, params, retain_graph=True))
+    return L.item(), gf.detach(), hvp
+
+def cg_truncado(hvp, g, eta, max_inner=100):
+    z = torch.zeros_like(g); r = g.clone(); p = -r
+    for j in range(max_inner):
+        Hp = hvp(p)
+        curv = p @ Hp
+        if curv <= 1e-12 * (p @ p):
+            return (p if j == 0 else z), j + 1
+        a = (r @ r) / curv
+        z = z + a * p
+        r_nuevo = r + a * Hp
+        if r_nuevo.norm() <= eta * g.norm():
+            return z, j + 1
+        p = -r_nuevo + (r_nuevo @ r_nuevo) / (r @ r) * p
+        r = r_nuevo
+    return z, max_inner
+
+def newton_cg_torch(max_outer=60, tol=1e-6):
+    reiniciar()
+    hv_total, hist = 0, []
+    t0 = time.perf_counter()
+    for k in range(max_outer):
+        f, g, hvp = grad_y_hvp()
+        hist.append(f)
+        if g.norm() <= tol:
+            break
+        p, nh = cg_truncado(hvp, g, min(0.5, g.norm().sqrt().item()))
+        hv_total += nh
+        w0, t = plano([q.detach() for q in params]), 1.0
+        while True:                                          # retroceso de Armijo
+            poner(w0 + t * p)
+            if perdida().item() <= f + 1e-4 * t * (g @ p).item() or t < 1e-10:
+                break
+            t *= 0.5
+    return hist, hv_total, time.perf_counter() - t0, g.norm().item()
+
+def lbfgs_torch(max_iter=400):
+    reiniciar()
+    opt = torch.optim.LBFGS(params, lr=1, max_iter=max_iter, history_size=10, line_search_fn="strong_wolfe",
+                            tolerance_grad=1e-6, tolerance_change=1e-14)
+    n_eval = [0]
+    def cierre():
+        opt.zero_grad(); L = perdida(); L.backward(); n_eval[0] += 1
+        return L
+    t0 = time.perf_counter()
+    opt.step(cierre)
+    return perdida().item(), n_eval[0], time.perf_counter() - t0
+
+def adam_torch(pasos=3000, lr=1e-2):
+    reiniciar()
+    opt = torch.optim.Adam(params, lr=lr)
+    t0 = time.perf_counter()
+    for _ in range(pasos):
+        opt.zero_grad(); perdida().backward(); opt.step()
+    return perdida().item(), pasos, time.perf_counter() - t0
+
+hist, nh, t_ncg, gn = newton_cg_torch()
+f_lb, ev_lb, t_lb = lbfgs_torch()
+f_ad, ev_ad, t_ad = adam_torch()
+print(f"MLP con {n_par} parámetros, {DEVICE}, doble precisión")
+print(f"{'método':<11}{'pérdida final':>14}{'gradientes':>12}{'prods H·v':>11}{'tiempo (s)':>12}")
+print(f"{'Newton-CG':<11}{hist[-1]:>14.2e}{len(hist):>12}{nh:>11}{t_ncg:>12.2f}")
+print(f"{'L-BFGS':<11}{f_lb:>14.2e}{ev_lb:>12}{0:>11}{t_lb:>12.2f}")
+print(f"{'Adam':<11}{f_ad:>14.2e}{ev_ad:>12}{0:>11}{t_ad:>12.2f}")
+```
+
+Con $673$ parámetros, los tres llegan a una pérdida del orden de $10^{-6}$, entre $7 \times 10^{-7}$ y $5 \times 10^{-6}$ (Newton-CG, con $60$ iteraciones externas como tope, es el que más baja), pero cuestan cosas distintas: Newton-CG hace $60$ gradientes y unos $450$ productos hessiano-vector (cada uno vale unos cuantos gradientes), L-BFGS unas $450$ evaluaciones del gradiente y Adam $3000$ pasos. Los tiempos no son una conclusión general (dependen de la máquina y del tamaño, y aquí todo es lote completo y doble precisión), pero la lectura es la de la teoría: en lote completo, Newton-CG y L-BFGS llegan con una fracción de los pasos de un método de primer orden; **con lotes estocásticos nada de esto se sostiene**, y ahí vuelve Adam.
+
+## Errores típicos
+
+<Warning title="Actualizar con $\vb{s}\T\vb{y} \le 0$">
+Una búsqueda lineal de Armijo no garantiza la condición de curvatura. Con $\vb{s}\T\vb{y} \le 0$ la fórmula de BFGS produce una $\mat{H}_{k+1}$ indefinida (o con $\rho_k$ negativo o infinito), la dirección deja de ser de descenso y el método se estanca o diverge. Usa búsqueda de Wolfe, o salta la actualización (o amortíguala) cuando $\vb{s}\T\vb{y} < \eps\norm{\vb{s}}\norm{\vb{y}}$, como hace el código de arriba. La figura de la ecuación secante enseña cuándo ocurre.
+</Warning>
+
+<Warning title="L-BFGS con gradientes estocásticos, sin cambios">
+Los pares $(\vb{s}, \vb{y})$ mezclan el ruido de minilotes distintos y dejan de medir curvatura. Si hay que usar minilotes, usa el mismo lote en las dos evaluaciones de $\vb{y}_k$, aumenta el lote o amortigua. Si ves que la pérdida de L-BFGS oscila o sube con minilotes pequeños, no es un error de código.
+</Warning>
+
+<Warning title="No escalar la matriz inicial">
+Con $\mat{H}_k^0 = \mat{I}$ sin reescalar, los pasos tienen un tamaño sin relación con la curvatura y la búsqueda lineal gasta muchas evaluaciones corrigiéndolos: en la celda de arriba, unas once mil evaluaciones en lugar de unas seiscientas en Rosenbrock. Usa $\gamma_k = \vb{s}_{k-1}\T\vb{y}_{k-1}/\vb{y}_{k-1}\T\vb{y}_{k-1}$ en cada iteración.
+</Warning>
+
+<Warning title="Resolver el sistema de Newton hasta la precisión máxima">
+Con tolerancia $\eta_k = 10^{-10}$ constante, Newton-CG hace las mismas iteraciones externas que con la decreciente y varias veces más productos hessiano-vector (la celda de arriba y la figura: $204$ frente a $39$ en la celda, y unos $640$ frente a unos $135$ en la figura). Lejos del óptimo, además, el modelo cuadrático no es exacto y la precisión es un desperdicio. Usa $\eta_k = \min\{0.5, \sqrt{\norm{\grad f(\vb{x}_k)}}\}$.
+</Warning>
+
+<Warning title="Ignorar la curvatura negativa en CG">
+El gradiente conjugado estándar da por supuesto $\mat{H} \succ 0$. Si no comprueba $\vb{p}\T\mat{H}\vb{p} > 0$ en cada iteración, con un hessiano indefinido divide por un número negativo o cercano a cero y devuelve un paso hacia una cima o una silla. Comprueba siempre, y si se viola, para y devuelve el último iterado de CG (o $-\grad f$ en la primera iteración).
+</Warning>
+
+<Warning title="Memoria limitada con $m$ pequeño en un problema con muchas escalas">
+Si la regresión se estanca con $m = 3$ o $5$, sube $m$ antes de cambiar de método. Los recortes de memoria se pagan en iteraciones, y la figura de memoria enseña cuántas. Y recuerda que $m$ guardado no significa $m$ usado: los pares con $\vb{s}\T\vb{y}$ demasiado pequeño se descartan.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="bfgs-conserva-positividad" title="BFGS conserva la definición positiva" difficulty={3} statement="Sea $\mat{H} \succ 0$ y $\vb{s}\T\vb{y} > 0$. Entonces $\mat{H}_{+} = (\mat{I} - \rho\vb{s}\vb{y}\T)\,\mat{H}\,(\mat{I} - \rho\vb{y}\vb{s}\T) + \rho\vb{s}\vb{s}\T$, con $\rho = 1/(\vb{y}\T\vb{s})$, es definida positiva." setup="Sea $\vb{v} \neq \vb{0}$ cualquiera y $\vb{u} = (\mat{I} - \rho\vb{y}\vb{s}\T)\vb{v} = \vb{v} - \rho(\vb{s}\T\vb{v})\vb{y}$." steps={[
+  { prompt: String.raw`¿Cómo escribes $\vb{v}\T\mat{H}_{+}\vb{v}$?`, options: [String.raw`$\vb{u}\T\mat{H}\vb{u} + \rho(\vb{s}\T\vb{v})^2$, porque $(\mat{I} - \rho\vb{s}\vb{y}\T)\vb{v}$ aplicado por la izquierda es la traspuesta de $\vb{u}$ y el último término es $\rho\,\vb{v}\T\vb{s}\vb{s}\T\vb{v}$.`, String.raw`$\vb{u}\T\mat{H}\vb{u} - \rho(\vb{s}\T\vb{v})^2$, porque el término de rango uno se resta.`, String.raw`$\vb{v}\T\mat{H}\vb{v} + \rho(\vb{s}\T\vb{v})^2$, porque los factores $\mat{I} - \rho\vb{s}\vb{y}\T$ no cambian nada.`], answer: 0, optionNotes: [String.raw`Correcto: $\vb{v}\T(\mat{I} - \rho\vb{s}\vb{y}\T) = \big((\mat{I} - \rho\vb{y}\vb{s}\T)\vb{v}\big)\T = \vb{u}\T$, y $\vb{v}\T\vb{s}\vb{s}\T\vb{v} = (\vb{s}\T\vb{v})^2$.`, String.raw`El término $+\rho\vb{s}\vb{s}\T$ se suma en la fórmula y $\rho > 0$ porque $\vb{s}\T\vb{y} > 0$: aporta $+\rho(\vb{s}\T\vb{v})^2$.`, String.raw`Los factores sí cambian: $\vb{u} = \vb{v} - \rho(\vb{s}\T\vb{v})\vb{y} \neq \vb{v}$ en general, y ese es el punto de la actualización.`] },
+  { prompt: String.raw`¿Qué sabes del primer sumando $\vb{u}\T\mat{H}\vb{u}$ y del segundo?`, options: [String.raw`$\vb{u}\T\mat{H}\vb{u} \ge 0$ porque $\mat{H} \succ 0$, con igualdad solo si $\vb{u} = \vb{0}$; y $\rho(\vb{s}\T\vb{v})^2 \ge 0$ porque $\rho > 0$. Luego $\vb{v}\T\mat{H}_{+}\vb{v} \ge 0$.`, String.raw`$\vb{u}\T\mat{H}\vb{u} > 0$ siempre, porque $\vb{u} \neq \vb{0}$ para todo $\vb{v} \neq \vb{0}$.`, String.raw`Ninguno de los dos tiene signo definido: dependen de $\vb{y}$.`], answer: 0, optionNotes: [String.raw`Correcto. Falta decidir cuándo vale cero: hace falta que los dos sumandos se anulen a la vez.`, String.raw`Falso: $\vb{u}$ puede ser cero para algún $\vb{v} \neq \vb{0}$ (el siguiente paso lo busca), y entonces el primer sumando se anula.`, String.raw`El signo no depende de $\vb{y}$ más que a través de $\rho > 0$, que es lo que da la condición de curvatura.`] },
+  { prompt: String.raw`Si $\vb{u} = \vb{0}$, ¿qué se deduce de $\vb{v}$ y del segundo sumando?`, options: [String.raw`$\vb{v} = \rho(\vb{s}\T\vb{v})\vb{y}$, luego $\vb{v}$ es múltiplo de $\vb{y}$, $\vb{v} = c\vb{y}$ con $c \neq 0$ (si no, $\vb{v} = \vb{0}$). Entonces $\vb{s}\T\vb{v} = c\,\vb{s}\T\vb{y} \neq 0$ y el segundo sumando vale $\rho c^2(\vb{s}\T\vb{y})^2 > 0$.`, String.raw`Que $\vb{v} = \vb{0}$, y no hay nada que demostrar.`, String.raw`Que $\vb{s}\T\vb{v} = 0$, y el segundo sumando también se anula.`], answer: 0, optionNotes: [String.raw`Correcto: aquí es donde se usa $\vb{s}\T\vb{y} > 0$ por segunda vez, además de en $\rho > 0$.`, String.raw`$\vb{u} = \vb{0}$ significa $\vb{v} = \rho(\vb{s}\T\vb{v})\vb{y}$, que se cumple para todo múltiplo adecuado de $\vb{y}$, no solo para $\vb{0}$.`, String.raw`Si $\vb{s}\T\vb{v} = 0$ entonces $\vb{u} = \vb{v}$, que no es $\vb{0}$.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`Si $\vb{u} \neq \vb{0}$, el primer sumando es estrictamente positivo; si $\vb{u} = \vb{0}$, lo es el segundo. En los dos casos $\vb{v}\T\mat{H}_{+}\vb{v} > 0$ para todo $\vb{v} \neq \vb{0}$, y como $\mat{H}_{+}$ es simétrica, es definida positiva.`, String.raw`Como la suma de una matriz definida positiva y una semidefinida positiva es definida positiva, y $\mat{H}_{+}$ es esa suma.`, String.raw`Por inducción sobre la dimensión $n$.`], answer: 0, optionNotes: [String.raw`Correcto. Se necesitan las dos hipótesis: $\mat{H} \succ 0$ da el primer caso y $\vb{s}\T\vb{y} > 0$, el segundo (y $\rho > 0$).`, String.raw`$\mat{H}_{+}$ no es de la forma $\mat{H} + \text{(semidefinida)}$: el primer sumando es $\mat{V}\T\mat{H}\mat{V}$, que es semidefinido (puede ser singular), no una matriz sumada a $\mat{H}$.`, "La dimensión es fija y no interviene; el argumento es para un vector arbitrario."] },
+]} conclusion="Por tanto, $\mat{H}_{+} \succ 0$. Si la condición de curvatura falla, $\rho \le 0$ y el segundo sumando es no positivo: ya no hay garantía, y la figura de la ecuación secante muestra un caso concreto." />
+
+<ProofExercise id="wolfe-implica-curvatura" title="La condición de curvatura de Wolfe da $\vb{s}\T\vb{y} > 0$" difficulty={2} statement="Sea $\vb{d}$ una dirección de descenso en $\vb{x}$, es decir, $\grad f(\vb{x})\T\vb{d} < 0$, y sea $\alpha > 0$ un paso que cumple la condición fuerte de curvatura de Wolfe, $\abs{\grad f(\vb{x} + \alpha\vb{d})\T\vb{d}} \le c_2\abs{\grad f(\vb{x})\T\vb{d}}$ con $0 < c_2 < 1$. Entonces $\vb{s}\T\vb{y} > 0$ con $\vb{s} = \alpha\vb{d}$ y $\vb{y} = \grad f(\vb{x} + \vb{s}) - \grad f(\vb{x})$." setup="Escribe $\vb{g} = \grad f(\vb{x})$ y $\vb{g}_{+} = \grad f(\vb{x} + \alpha\vb{d})$." steps={[
+  { prompt: String.raw`¿Qué te dice la condición fuerte sobre $\vb{g}_{+}\T\vb{d}$, sabiendo que $\vb{g}\T\vb{d} < 0$?`, options: [String.raw`$\abs{\vb{g}_{+}\T\vb{d}} \le -c_2\,\vb{g}\T\vb{d}$, luego en particular $\vb{g}_{+}\T\vb{d} \ge c_2\,\vb{g}\T\vb{d}$.`, String.raw`$\vb{g}_{+}\T\vb{d} \le c_2\,\vb{g}\T\vb{d}$, porque el valor absoluto lo cambia de signo.`, String.raw`$\vb{g}_{+}\T\vb{d} = 0$, porque el paso minimiza a lo largo de $\vb{d}$.`], answer: 0, optionNotes: [String.raw`Correcto: $\abs{\vb{g}\T\vb{d}} = -\vb{g}\T\vb{d}$ porque es negativo, y $-a \le a'$ si $\abs{a'} \le a$ da la cota inferior que se necesita.`, String.raw`Es la desigualdad contraria: de $\abs{t} \le c$ sale $-c \le t \le c$, es decir, $t \ge -c$.`, String.raw`Eso es la búsqueda exacta ($c_2 = 0$). Con $c_2 > 0$ solo se exige que la pendiente haya subido lo suficiente.`] },
+  { prompt: String.raw`¿Cómo acotas $\vb{y}\T\vb{d}$?`, options: [String.raw`$\vb{y}\T\vb{d} = \vb{g}_{+}\T\vb{d} - \vb{g}\T\vb{d} \ge (c_2 - 1)\,\vb{g}\T\vb{d}$.`, String.raw`$\vb{y}\T\vb{d} = \vb{g}_{+}\T\vb{d} - \vb{g}\T\vb{d} \le (c_2 - 1)\,\vb{g}\T\vb{d}$.`, String.raw`$\vb{y}\T\vb{d} = \vb{g}_{+}\T\vb{d} + \vb{g}\T\vb{d}$.`], answer: 0, optionNotes: [String.raw`Correcto: se resta $\vb{g}\T\vb{d}$ en la cota del paso anterior.`, String.raw`El sentido está cambiado: la condición da una cota inferior de $\vb{g}_{+}\T\vb{d}$.`, String.raw`$\vb{y}$ es la *diferencia* de gradientes: el signo del segundo término es menos.`] },
+  { prompt: String.raw`¿Qué signo tiene la cota?`, options: [String.raw`$(c_2 - 1)$ es negativo y $\vb{g}\T\vb{d}$ también, luego el producto es positivo: $\vb{y}\T\vb{d} > 0$.`, String.raw`Es negativo, porque $c_2 - 1 < 0$.`, String.raw`No se puede saber, depende de $c_2$.`], answer: 0, optionNotes: [String.raw`Correcto. Aquí se usan las dos condiciones: $c_2 < 1$ y que $\vb{d}$ sea de descenso.`, String.raw`Falta el signo de $\vb{g}\T\vb{d}$, que también es negativo: menos por menos es más.`, String.raw`Basta $c_2 < 1$, que es la hipótesis de Wolfe.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`Multiplicando por $\alpha > 0$: $\vb{s}\T\vb{y} = \alpha\,\vb{d}\T\vb{y} > 0$.`, String.raw`Porque $\vb{s}$ y $\vb{y}$ son siempre paralelos.`, String.raw`Hay que repetir el argumento con la condición de Armijo.`], answer: 0, optionNotes: [String.raw`Correcto. Armijo no interviene: solo acota por arriba el valor de $f$, y puede aceptar pasos con $\vb{y}\T\vb{d} < 0$.`, String.raw`No son paralelos en general: $\vb{y} = \bar{\mat{G}}\vb{s}$ y $\bar{\mat{G}}$ gira vectores.`, String.raw`Armijo no da información sobre la pendiente en el nuevo punto, y por eso no sirve.`] },
+]} conclusion="Por tanto $\vb{s}\T\vb{y} > 0$. La condición de curvatura es la que convierte la positividad de BFGS de una esperanza en un teorema." />
+
+<CodeExercise id="two-loop-recursion" title="La recursión de dos bucles" difficulty={3} prompt="Implementa `two_loop_recursion(grad, s_list, y_list)`, que devuelve $\mat{H}_k\vb{g}$ para el vector `grad` con la recursión de dos bucles de L-BFGS. `s_list` e `y_list` contienen los pares $(\vb{s}_i, \vb{y}_i)$ del más antiguo al más reciente (como máximo $m$ pares, todos con $\vb{s}_i\T\vb{y}_i > 0$). Usa $\mat{H}_k^0 = \gamma\mat{I}$ con $\gamma = \vb{s}\T\vb{y}/\vb{y}\T\vb{y}$ del par más reciente, y $\gamma = 1$ si no hay pares. No debe formar ninguna matriz $n \times n$ ni modificar las entradas." starter={`import numpy as np
+
+def two_loop_recursion(grad, s_list, y_list):
+    """Devuelve H_k @ grad con la recursión de dos bucles. Pares de más antiguo a más reciente."""
+    q = grad.copy()
+    # tu código: primer bucle (del más reciente al más antiguo), H0 = gamma I, segundo bucle
+    return q`} tests={`import numpy as np
+
+def _denso(g, S, Y):
+    n = len(g)
+    gamma = (S[-1] @ Y[-1]) / (Y[-1] @ Y[-1]) if S else 1.0
+    H = gamma * np.eye(n)
+    for s, y in zip(S, Y):
+        rho = 1.0 / (s @ y)
+        V = np.eye(n) - rho * np.outer(y, s)
+        H = V.T @ H @ V + rho * np.outer(s, s)
+    return H @ g
+
+def _pares(n, m, seed):
+    rng = np.random.default_rng(seed)
+    M = rng.normal(size=(n, n))
+    A = M @ M.T / n + np.eye(n)
+    S = [rng.normal(size=n) for _ in range(m)]
+    Y = [A @ s for s in S]
+    return rng.normal(size=n), S, Y
+
+def test_sin_pares_es_la_identidad():
+    "Sin pares, H0 = I y devuelve el propio vector"
+    g = np.array([1.0, -2.0, 3.0])
+    assert np.allclose(two_loop_recursion(g, [], []), g)
+
+def test_un_par():
+    "Un solo par: coincide con la actualización BFGS aplicada a gamma I"
+    g, S, Y = _pares(5, 1, 0)
+    assert np.allclose(two_loop_recursion(g, S, Y), _denso(g, S, Y))
+
+def test_varios_pares():
+    "Coincide con la matriz BFGS completa para m = 2, 4 y 6"
+    for m in (2, 4, 6):
+        g, S, Y = _pares(8, m, m)
+        assert np.allclose(two_loop_recursion(g, S, Y), _denso(g, S, Y)), f"falla con m = {m}"
+
+def test_no_modifica_las_entradas():
+    "No cambia grad ni los pares"
+    g, S, Y = _pares(6, 3, 5)
+    g0, S0, Y0 = g.copy(), [s.copy() for s in S], [y.copy() for y in Y]
+    two_loop_recursion(g, S, Y)
+    assert np.array_equal(g, g0) and all(np.array_equal(a, b) for a, b in zip(S, S0)) and all(np.array_equal(a, b) for a, b in zip(Y, Y0))
+
+def test_ecuacion_secante_a_gran_escala():
+    "Con n = 300000 no se puede formar la matriz; el resultado debe cumplir H y_ultimo = s_ultimo"
+    rng = np.random.default_rng(3)
+    n = 300000
+    S = [rng.normal(size=n) for _ in range(4)]
+    Y = [2.0 * s + 0.1 * rng.normal(size=n) for s in S]
+    r = two_loop_recursion(Y[-1], S, Y)
+    assert np.allclose(r, S[-1], atol=1e-8), "la ecuación secante inversa no se cumple"
+`} solution={`import numpy as np
+
+def two_loop_recursion(grad, s_list, y_list):
+    q = grad.copy()
+    alphas = []
+    for s, y in zip(reversed(s_list), reversed(y_list)):
+        a = (s @ q) / (s @ y)
+        alphas.append(a)
+        q = q - a * y
+    gamma = (s_list[-1] @ y_list[-1]) / (y_list[-1] @ y_list[-1]) if s_list else 1.0
+    r = gamma * q
+    for (s, y), a in zip(zip(s_list, y_list), reversed(alphas)):
+        b = (y @ r) / (s @ y)
+        r = r + (a - b) * s
+    return r`} hints={[String.raw`El primer bucle recorre los pares del más reciente al más antiguo (con reversed) y guarda cada $\alpha_i = \rho_i\vb{s}_i\T\vb{q}$ en una lista; el segundo los recorre al revés, así que los $\alpha_i$ se consumen en orden inverso al que se guardaron.`, String.raw`Entre los dos bucles, $\vb{r} = \gamma\vb{q}$. En el segundo bucle, $\beta = \rho_i\vb{y}_i\T\vb{r}$ y $\vb{r} \leftarrow \vb{r} + \vb{s}_i(\alpha_i - \beta)$.`, String.raw`Comprobación rápida: aplicado a $\vb{y}$ del par más reciente, el resultado debe ser $\vb{s}$ de ese par (la ecuación secante inversa).`]} />
+
+<Quiz id="lbfgs-minilotes" title="L-BFGS con minilotes pequeños" difficulty={2} question="Entrenas una red profunda con L-BFGS, calculando cada gradiente con un minilote distinto de 32 ejemplos, y la pérdida oscila sin bajar. ¿Cuál es la explicación principal?" options={[String.raw`Los pares $(\vb{s}_k, \vb{y}_k)$ mezclan la diferencia de curvatura con la diferencia de ruido entre lotes: $\vb{y}_k = \bar{\mat{G}}_k\vb{s}_k + (\vb{\xi}_{k+1} - \vb{\xi}_k)$, y con pasos pequeños el ruido domina, así que $\vb{s}_k\T\vb{y}_k$ puede ser negativa o aleatoria y $\mat{H}_k$ aprende una curvatura inexistente.`, "L-BFGS solo funciona con funciones cuadráticas, y una red profunda no lo es.", "La memoria $m$ es demasiado grande y se acumulan demasiados pares viejos.", "L-BFGS necesita calcular el hessiano completo, que con minilotes es singular."]} answer={0} optionNotes={[String.raw`Correcto. Es el mecanismo, y de él salen las soluciones: el mismo lote en los dos gradientes de $\vb{y}_k$, lotes más grandes, o amortiguar.`, "Falso: L-BFGS funciona bien en funciones no cuadráticas con lote completo (regresión logística, Rosenbrock, redes pequeñas); lo que rompe el minilote es el ruido.", String.raw`Un $m$ grande no causa oscilaciones; en todo caso, el ruido de los pares viejos persiste más iteraciones, pero la causa es el ruido en $\vb{y}_k$, no cuántos pares haya.`, "L-BFGS nunca forma el hessiano. Y el hessiano de un lote tampoco es singular por ser un lote."]} explanation="La señal $\bar{\mat{G}}\vb{s}$ es proporcional al paso, y el ruido de los gradientes de minilote no. Con tasas de aprendizaje pequeñas, la relación señal-ruido se hunde." />
+
+<Quiz id="elegir-metodo" title="Elegir método" difficulty={2} question="Hay que ajustar $3 \times 10^6$ parámetros de un modelo físico determinista. Cada evaluación del gradiente (por el método adjunto) cuesta varios minutos y no se dispone de productos hessiano-vector. ¿Qué método usarías?" options={["Newton exacto, que converge cuadráticamente.", "BFGS con la matriz densa, que converge superlinealmente.", "L-BFGS con $m$ entre 5 y 20 y búsqueda de Wolfe.", "Newton-CG con productos hessiano-vector por diferencias finitas del gradiente.", "Adam con minilotes."]} answer={2} optionNotes={[String.raw`El hessiano denso ocuparía $8 \cdot 9 \times 10^{12}$ bytes, unos 72 TB. No cabe.`, String.raw`Lo mismo con la matriz $\mat{H}_k$: $n^2 = 9 \times 10^{12}$ números.`, "Correcto: memoria $2mn$ (con $m = 10$ y doble precisión, unos 480 MB), una sola evaluación del gradiente por iteración (o poco más) y no necesita productos hessiano-vector.", "Es posible, pero cada iteración de CG cuesta un gradiente extra (varios minutos), y hacen falta decenas por iteración externa: es un orden de magnitud más caro que las evaluaciones por iteración de L-BFGS (algo más de una).", "El problema es determinista y no hay minilotes: no hay ruido que justifique un método estocástico, y Adam necesita miles de pasos."]} explanation="Cuando el gradiente es lo caro y el problema es determinista, lo que importa es cuántas evaluaciones se gastan por iteración y por qué factor se reducen: L-BFGS gana en las dos." />
+
+<Quiz id="cg-curvatura-negativa" title="Curvatura negativa dentro de CG" difficulty={3} question="Aplicando CG al sistema de Newton con un hessiano que puede ser indefinido, ¿qué afirmaciones son ciertas?" options={[String.raw`Si $\vb{p}_0\T\mat{H}\vb{p}_0 \le 0$ en la primera iteración, se devuelve $-\grad f$ y se hace una búsqueda lineal a lo largo de ella.`, String.raw`Si la curvatura no positiva aparece en $j \ge 1$, se devuelve el último iterado $\vb{z}_j$, que es una dirección de descenso.`, String.raw`Hay que seguir con CG ignorando el signo: $\alpha_j$ saldrá negativo y la dirección se corrige sola.`, String.raw`Si no aparece curvatura negativa y el residuo converge, el punto al que llega Newton-CG es un mínimo local.`, String.raw`El método sigue siendo global (con la búsqueda lineal) aunque el hessiano sea indefinido.`]} answer={[0, 1, 4]} optionNotes={[String.raw`Cierto: $-\grad f$ es de descenso, y la búsqueda con retroceso garantiza reducción de $f$.`, String.raw`Cierto: $\grad f\T\vb{z}_j = -\sum_{i<j}\alpha_i\norm{\vb{r}_i}^2 < 0$ si todos los $\alpha_i$ son positivos, y lo son porque la curvatura era positiva hasta $j - 1$.`, String.raw`Falso: un $\alpha_j$ negativo avanza en sentido contrario a $\vb{p}_j$ y rompe la conjugación; el producto $\vb{p}\T\mat{H}\vb{p}$ negativo indica que el modelo cuadrático no tiene mínimo en esa dirección.`, String.raw`Falso: converge a un punto con $\grad f = \vb{0}$ que puede ser una silla. Solo la ausencia de curvatura negativa en *todo* el espacio lo impediría, y CG solo prueba las direcciones del subespacio de Krylov.`, String.raw`Cierto: la dirección siempre es de descenso y el retroceso de Armijo da reducción suficiente en cada paso, así que $\norm{\grad f(\vb{x}_k)} \to 0$ bajo las hipótesis habituales.`]} explanation="La ausencia de convexidad no impide usar CG: basta tratar la curvatura no positiva como una señal de parada y asegurar el descenso con la búsqueda lineal." />
+
+<NumericExercise id="memoria-bfgs-lbfgs" title="Memoria de BFGS frente a L-BFGS" difficulty={1} question="Con $n = 10^6$ parámetros, ¿cuántas veces más números almacena BFGS (la matriz $\mat{H}_k$ completa de $n \times n$, sin aprovechar la simetría) que L-BFGS con $m = 10$ (que guarda $m$ pares $(\vb{s}_i, \vb{y}_i)$ de longitud $n$)?" answer={50000} rtol={1e-6} hints={[String.raw`BFGS guarda $n^2 = 10^{12}$ números.`, String.raw`L-BFGS guarda $2mn$: cada par son dos vectores de longitud $n$.`]} solution="BFGS: $n^2 = 10^{12}$ números. L-BFGS: $2mn = 2 \cdot 10 \cdot 10^6 = 2 \times 10^7$. El cociente es $10^{12}/(2 \times 10^7) = 5 \times 10^4$. En bytes de doble precisión: $8\,\text{TB}$ frente a $160\,\text{MB}$." commonMistakes={{ "100000": String.raw`Has contado $mn$ en lugar de $2mn$: cada par $(\vb{s}_i, \vb{y}_i)$ son dos vectores.`, "25000": String.raw`Has aprovechado la simetría de $\mat{H}_k$ ($n(n+1)/2$ números): el enunciado pedía la matriz completa. Con simetría el cociente sería $2.5 \times 10^4$.`, "1000000": "Eso sería $n^2/n$. Falta dividir por $2m$." }} />
+
+<NumericExercise id="paso-bfgs-a-mano" title="Una actualización BFGS a mano" difficulty={2} question="Con $\mat{H}_0 = \mat{I}$ (dimensión 2), $\vb{s} = (1, 2)$ e $\vb{y} = (3, 1)$, calcula la actualización BFGS $\mat{H}_1$ y da la **segunda** componente de la dirección $-\mat{H}_1\vb{g}$ para $\vb{g} = (1, -1)$." answer={2.8} rtol={1e-4} hints={[String.raw`$\vb{s}\T\vb{y} = 5$, luego $\rho = 0.2$. Calcula $\mat{V} = \mat{I} - \rho\vb{y}\vb{s}\T$ y $\mat{H}_1 = \mat{V}\T\mat{V} + \rho\vb{s}\vb{s}\T$.`, String.raw`Comprobación: $\mat{H}_1\vb{y}$ debe dar $\vb{s} = (1, 2)$.`]} solution="$\rho = 1/5$. $\mat{V} = \mat{I} - 0.2\,\vb{y}\vb{s}\T = \begin{bmatrix} 0.4 & -0.6 \\ -0.2 & 0.6 \end{bmatrix}$ y $\mat{H}_1 = \mat{V}\T\mat{V} + 0.2\,\vb{s}\vb{s}\T = \begin{bmatrix} 0.4 & -0.2 \\ -0.2 & 2.6 \end{bmatrix}$ (se comprueba que $\mat{H}_1\vb{y} = (1, 2)$ y que sus autovalores, $0.38$ y $2.62$, son positivos). Entonces $\mat{H}_1\vb{g} = (0.6, -2.8)$ y $-\mat{H}_1\vb{g} = (-0.6, 2.8)$: la segunda componente es $2.8$." commonMistakes={{ "-0.6": "Es la primera componente de la dirección, no la segunda.", "-2.8": String.raw`Es la segunda componente de $\mat{H}_1\vb{g}$, sin el signo menos de la dirección $-\mat{H}_1\vb{g}$.`, "1": String.raw`Es la segunda componente de $-\vb{g}$, que sería la dirección con $\mat{H} = \mat{I}$, sin la actualización.` }} />
+
+<NumericExercise id="cg-autovalores-distintos" title="Iteraciones de CG con pocos autovalores" difficulty={2} question="El hessiano de un problema cuadrático es de $1000 \times 1000$ y definido positivo, pero solo tiene 4 autovalores distintos. En aritmética exacta, ¿cuántas iteraciones de CG necesita, como máximo, para resolver el sistema de Newton desde $\vb{p} = \vb{0}$?" answer={4} rtol={1e-6} hints={[String.raw`El subespacio de Krylov $\spn\{\vb{r}_0, \mat{H}\vb{r}_0, \mat{H}^2\vb{r}_0, \dots\}$ tiene dimensión como mucho el grado del polinomio mínimo de $\mat{H}$.`, "El polinomio mínimo de una matriz simétrica tiene un factor por cada autovalor distinto."]} solution="El grado del polinomio mínimo de $\mat{H}$ es el número de autovalores distintos, $4$, así que $\mat{H}^{-1}\vb{r}_0$ está en el subespacio de Krylov de dimensión $4$ y CG lo alcanza en $4$ iteraciones, no en $1000$. Es la razón por la que, con espectros agrupados en pocos racimos, CG (y Newton-CG) es tan barato." commonMistakes={{ "1000": "Es el tope general (la dimensión), no el que corresponde a un espectro con solo 4 valores distintos.", "3": "Los autovalores distintos son 4: el polinomio mínimo tiene grado 4, no 3.", "2": "Con dos racimos sí, pero aquí hay cuatro autovalores distintos." }} />
+
+## Resumen
+
+<KeyIdea>La curvatura no se calcula, se mide: BFGS convierte cada par $(\vb{s}, \vb{y})$ en la corrección de rango dos más pequeña que cumple la ecuación secante y conserva la positividad si la búsqueda de Wolfe garantiza $\vb{s}\T\vb{y} > 0$; L-BFGS guarda solo $m$ pares y aplica $\mat{H}_k$ con dos bucles; y Newton-CG evita la matriz resolviendo el sistema de Newton con productos hessiano-vector, con una tolerancia que se aprieta a medida que el gradiente cae. Los tres dependen de que el gradiente no sea ruidoso.</KeyIdea>
+
+- La ecuación secante $\mat{B}_{k+1}\vb{s}_k = \vb{y}_k$ dice qué se puede aprender de un paso, y es compatible con una matriz definida positiva si y solo si $\vb{s}_k\T\vb{y}_k > 0$. La condición de curvatura de Wolfe (fuerte o no) la garantiza; la de Armijo, no.
+- BFGS es la solución única de $\min\norm{\mat{H} - \mat{H}_k}_{\mat{W}}$ con $\mat{H} = \mat{H}\T$ y $\mat{H}\vb{y}_k = \vb{s}_k$. Cuesta $\bigO(n^2)$ de memoria y de trabajo, converge superlinealmente (Dennis-Moré: solo tiene que acertar el hessiano en la dirección del paso) y termina en $n$ pasos en una cuadrática con búsqueda exacta.
+- L-BFGS reconstruye $\mat{H}_k\vb{g}$ con la recursión de dos bucles, en $\bigO(mn)$, sin formar ninguna matriz; hay que escalar $\mat{H}_k^0 = \gamma_k\mat{I}$ con $\gamma_k = \vb{s}\T\vb{y}/\vb{y}\T\vb{y}$. Con $m$ entre $5$ y $20$ suele bastar, pero depende del espectro, y su teoría es más débil que la de BFGS (R-lineal).
+- Newton-CG resuelve $\hess f\,\vb{p} = -\grad f$ con gradientes conjugados truncados: usa solo productos hessiano-vector (por doble retropropagación), para por tolerancia forzada o por curvatura no positiva, y el resultado es siempre de descenso. Con $\eta_k \to 0$ la convergencia es superlineal; $\eta_k = \min\{0.5, \sqrt{\norm{\grad f}}\}$ es la elección práctica.
+- Con gradientes de minilote, $\vb{y}_k$ lleva el ruido de lotes distintos y las dos familias dejan de ser fiables: hace falta el mismo lote en ambos gradientes, lotes grandes o amortiguación. En el aprendizaje profundo estocástico la alternativa es un precondicionador adaptativo (Adam, Shampoo, K-FAC), tema de las lecciones siguientes.

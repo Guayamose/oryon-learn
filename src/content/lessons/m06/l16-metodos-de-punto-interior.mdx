@@ -1,0 +1,803 @@
+---
+lesson: m06-l16
+status: completa
+---
+
+import CentralPathPolygon from '@/widgets/m06/l16/CentralPathPolygon';
+import BarrierNewtonIterations from '@/widgets/m06/l16/BarrierNewtonIterations';
+import PrimalDualResiduals from '@/widgets/m06/l16/PrimalDualResiduals';
+
+## Motivación: qué hace un solver cuando llamas a CVXPY
+
+Escribes un problema de cartera en diez líneas de CVXPY, llamas a `prob.solve(verbose=True)` y, en una fracción de segundo, aparece una tabla con veinte filas: una por iteración, con el coste primal, el coste dual, su diferencia y dos residuos que bajan de $10^{0}$ a $10^{-9}$. El problema tenía miles de variables y restricciones, pero el número de filas casi no depende de eso: si duplicas el tamaño, apenas aparecen filas nuevas.
+
+Detrás de esa tabla hay un **método de punto interior**. CVXPY reescribe tu modelo como un <Ref to="m06.convex-optimization-problem">problema convexo</Ref> en forma cónica (un <Ref to="m06.linear-programming">LP</Ref>, un QP, un SOCP o una <Ref to="m06.semidefinite-programming">SDP</Ref>, como viste en la <Ref to="m06-l04">lección 4</Ref>) y se lo entrega a un solver como Clarabel, MOSEK o HiGHS. Todos hacen, con variaciones, lo mismo:
+
+- Sustituyen las restricciones de desigualdad por una **barrera** que vale infinito en la frontera, de modo que el problema pasa a ser sin restricciones (salvo igualdades) y suave.
+- Resuelven ese problema suave con el <Ref to="m06.newton-method">método de Newton</Ref>, que converge en un puñado de pasos.
+- Reducen poco a poco el peso de la barrera, siguiendo una curva de soluciones aproximadas, el **camino central**, que acaba en el óptimo.
+- En cada iteración saben exactamente cuánto les falta: llevan a la vez un punto primal y uno dual, y su diferencia es un certificado de subóptimo.
+
+Esta lección construye esa maquinaria desde cero: la barrera logarítmica, el camino central y su certificado $m/t$, el método de barrera con fase I, la teoría de la autoconcordancia (que explica por qué el número de iteraciones de Newton no depende del condicionamiento del problema) y el método primal-dual que usan los solvers de verdad. Al final sabrás leer esa tabla, sabrás cuándo fiarte de un `status: optimal` y habrás escrito un solver de LP que empata con HiGHS en una treintena de líneas.
+
+## Símplex frente a punto interior: una historia de complejidad
+
+Un LP alcanza su óptimo en un vértice del poliedro factible. El **método símplex** de Dantzig (1947) camina de vértice en vértice por las aristas, mejorando el coste en cada salto. Es rapidísimo en la práctica, pero en 1972 Klee y Minty construyeron cubos deformados de dimensión $n$ en los que la regla de pivoteo de Dantzig visita los $2^n$ vértices. Se conocen ejemplos así para casi todas las reglas de pivoteo propuestas, y sigue abierto si existe alguna regla con un número polinómico de pasos.
+
+La pregunta de si la programación lineal está en P la resolvió Khachiyan en 1979 con el **método del elipsoide**: polinómico en el número de bits $L$ de la entrada, pero tan lento en la práctica que nunca compitió con el símplex. El giro llegó en 1984, cuando Karmarkar publicó un algoritmo «proyectivo» con $\bigO(n^{3.5}L)$ operaciones aritméticas que, además, era competitivo en problemas grandes. Dos años después, Gill, Murray, Saunders, Tomlin y Wright mostraron que el método de Karmarkar era equivalente a un método de **barrera logarítmica con Newton proyectado**, una idea de los años sesenta (Frisch, Fiacco y McCormick) que se había abandonado por problemas numéricos. Renegar (1988) dio el primer método de seguimiento de camino con $\bigO(\sqrt{m}\,L)$ iteraciones, Kojima, Mizuno y Yoshise (1989) formularon el método primal-dual, Mehrotra (1992) le añadió el predictor-corrector que usan casi todos los códigos actuales, y Nesterov y Nemirovskii (1994) explicaron con la **autoconcordancia** por qué todo esto funciona y cómo extenderlo a SOCP y SDP.
+
+<MarginNote label="Análisis suavizado">Spielman y Teng (2001) explicaron el buen comportamiento práctico del símplex: si se perturban los datos con un ruido gaussiano pequeño, el número esperado de pivotes es polinómico. Los ejemplos de Klee y Minty son frágiles.</MarginNote>
+
+Hoy conviven los dos mundos. En LP grandes y dispersos, el punto interior gana a menudo; el símplex da soluciones en vértices exactos y se reinicia en caliente muy bien, lo que lo hace insustituible dentro de la ramificación y acotación de la programación entera. Muchos solvers ejecutan punto interior y después un **crossover** que lleva la solución a un vértice. Y para SOCP y SDP no hay símplex: el punto interior es el método.
+
+## La barrera logarítmica
+
+Partimos de un problema convexo con desigualdades,
+
+$$
+\begin{aligned}
+\min_{\vb{x}} \quad & f_0(\vb{x}) \\
+\text{s.a.} \quad & f_i(\vb{x}) \le 0, \quad i = 1, \dots, m, \\
+& \mat{A}\vb{x} = \vb{b},
+\end{aligned}
+$$
+
+con $f_0, \dots, f_m$ convexas y dos veces derivables, $\mat{A} \in \R^{p\times n}$ de rango $p$, un óptimo $p^\star$ alcanzado y un punto estrictamente factible (la condición de Slater, que garantiza <Ref to="m06.strong-duality">dualidad fuerte</Ref>). Las igualdades no molestan a Newton, que las maneja con un sistema KKT lineal; las desigualdades sí, porque introducen una combinatoria (qué restricciones están activas) que ningún método de segundo orden ve.
+
+La idea es esconder las desigualdades en el objetivo. Con la indicadora $I_-(u) = 0$ si $u \le 0$ e $I_-(u) = +\infty$ si $u > 0$, el problema equivale a minimizar $f_0(\vb{x}) + \sum_i I_-(f_i(\vb{x}))$ con $\mat{A}\vb{x} = \vb{b}$. La indicadora no es derivable, pero se puede aproximar por una función suave que también explota en la frontera:
+
+$$
+\hat{I}_-(u) = -\frac{1}{t}\log(-u), \qquad u < 0,
+$$
+
+con $t > 0$. Es convexa, creciente y tiende a $+\infty$ cuando $u \to 0^-$; al crecer $t$, se aplana en $u < 0$ y se acerca a la indicadora.
+
+<Definition title="Barrera logarítmica">
+La <Concept id="m06.log-barrier">barrera logarítmica</Concept> del conjunto $\{\vb{x} : f_i(\vb{x}) < 0,\ i = 1, \dots, m\}$ es
+
+$$
+\phi(\vb{x}) = -\sum_{i=1}^m \log\big(-f_i(\vb{x})\big), \qquad \operatorname{dom}\phi = \{\vb{x} : f_i(\vb{x}) < 0 \ \forall i\}.
+$$
+
+El problema aproximado, para cada $t > 0$, es minimizar $t f_0(\vb{x}) + \phi(\vb{x})$ sujeto a $\mat{A}\vb{x} = \vb{b}$ (multiplicar por $t$ no cambia el minimizador y deja el peso en el objetivo).
+</Definition>
+
+$\phi$ es convexa, porque $-\log(-u)$ es convexa y creciente y cada $f_i$ es convexa. Sus derivadas son
+
+$$
+\grad\phi(\vb{x}) = \sum_{i=1}^m \frac{1}{-f_i(\vb{x})}\grad f_i(\vb{x}), \qquad
+\hess\phi(\vb{x}) = \sum_{i=1}^m \frac{1}{f_i(\vb{x})^2}\grad f_i(\vb{x})\grad f_i(\vb{x})\T + \sum_{i=1}^m \frac{1}{-f_i(\vb{x})}\hess f_i(\vb{x}).
+$$
+
+Para un LP en forma de desigualdades, $f_i(\vb{x}) = \tilde{\vb{a}}_i\T\vb{x} - b_i$, y con las holguras $s_i = b_i - \tilde{\vb{a}}_i\T\vb{x} > 0$ todo se escribe con productos de matrices:
+
+$$
+\phi(\vb{x}) = -\sum_i \log s_i, \qquad \grad\phi = \mat{A}\T\vb{d}, \quad d_i = \frac{1}{s_i}, \qquad \hess\phi = \mat{A}\T\diag\Big(\frac{1}{s_i^2}\Big)\mat{A}.
+$$
+
+El hessiano es una suma de productos exteriores $\tilde{\vb{a}}_i\tilde{\vb{a}}_i\T$ con peso $1/s_i^2$: las restricciones casi activas dominan la curvatura. Esa es la geometría que verás deformarse en la figura siguiente: lejos de la frontera, la barrera es casi plana; cerca de una arista, se curva sin límite en la dirección normal y apenas en la tangente.
+
+## El camino central y el certificado $m/t$
+
+Para cada $t > 0$, sea $\vb{x}^\star(t)$ el minimizador de $t f_0 + \phi$ con $\mat{A}\vb{x} = \vb{b}$ (supondremos que existe y es único; existe, por ejemplo, si el conjunto factible es acotado, porque $t f_0 + \phi$ tiende a $+\infty$ en la frontera, y es único si además $t f_0 + \phi$ es estrictamente convexa en $\{\vb{x} : \mat{A}\vb{x} = \vb{b}\}$, como ocurre en un LP con poliedro acotado).
+
+<Definition title="Camino central">
+El <Concept id="m06.central-path">camino central</Concept> es la curva $t \mapsto \vb{x}^\star(t)$, $t > 0$. Sus puntos se caracterizan por las **condiciones de centralidad**: $\vb{x}^\star(t)$ es estrictamente factible y existe $\hat{\vb{\nu}} \in \R^p$ con
+
+$$
+t\,\grad f_0(\vb{x}^\star(t)) + \sum_{i=1}^m \frac{1}{-f_i(\vb{x}^\star(t))}\grad f_i(\vb{x}^\star(t)) + \mat{A}\T\hat{\vb{\nu}} = \vb{0}.
+$$
+
+Cuando $t \to 0^+$, $\vb{x}^\star(t)$ tiende al minimizador de $\phi$ en el conjunto factible, el **centro analítico**.
+</Definition>
+
+Para un LP, la condición de centralidad es un **equilibrio de fuerzas**: $t\vb{c} + \sum_i \tilde{\vb{a}}_i/s_i = \vb{0}$. El objetivo tira de $\vb{x}$ con una fuerza constante $-t\vb{c}$; cada restricción empuja hacia dentro con fuerza $-\tilde{\vb{a}}_i/s_i$, de módulo $\norm{\tilde{\vb{a}}_i}/s_i$, que es exactamente el inverso de la distancia $s_i/\norm{\tilde{\vb{a}}_i}$ de $\vb{x}$ a su hiperplano. Con $t$ pequeño gana la barrera y el punto se queda en el centro; con $t$ grande, el punto se acerca a la frontera hasta que las restricciones casi activas compensan el tirón.
+
+<Figure title="El camino central" interactive caption="Un LP en el plano: minimizar $\vb{c}\T\vb{x}$ en el polígono, con una restricción por arista. El punto rojo es $\vb{x}^\star(t)$, el minimizador de $t\,\vb{c}\T\vb{x} - \sum_i \log s_i$, y la curva naranja es el camino central completo, del centro analítico al vértice óptimo. Mueve $t$: las curvas de nivel violetas de la barrera se deforman y se cierran sobre el vértice. Activa las fuerzas y comprueba que se equilibran. Lleva $t$ a $1000$ y mira la lectura del subóptimo: es casi exactamente $2/t$, no $m/t$. Después repite una arista diez veces: el polígono es el mismo, el camino no. Puedes arrastrar los vértices y la flecha $-\vb{c}$ de la esquina.">
+  <CentralPathPolygon client:visible />
+</Figure>
+
+### Un punto dual gratis
+
+La condición de centralidad tiene la forma de la condición de estacionariedad de un <Ref to="m06.lagrangian">lagrangiano</Ref>. Divide por $t$ y define
+
+$$
+\lambda_i^\star(t) = -\frac{1}{t\,f_i(\vb{x}^\star(t))} > 0, \qquad \vb{\nu}^\star(t) = \frac{\hat{\vb{\nu}}}{t}.
+$$
+
+Entonces $\grad f_0(\vb{x}^\star) + \sum_i \lambda_i^\star\grad f_i(\vb{x}^\star) + \mat{A}\T\vb{\nu}^\star = \vb{0}$: $\vb{x}^\star(t)$ minimiza el lagrangiano $L(\cdot, \vb{\lambda}^\star(t), \vb{\nu}^\star(t))$, que es convexo en $\vb{x}$ porque $\vb{\lambda}^\star(t) > \vb{0}$. Eso significa que tenemos un punto dual factible y que su <Ref to="m06.lagrange-dual-function">función dual</Ref> se evalúa sin resolver nada.
+
+<Theorem title="El certificado m/t">
+Para todo $t > 0$, $(\vb{\lambda}^\star(t), \vb{\nu}^\star(t))$ es dual factible y
+
+$$
+f_0(\vb{x}^\star(t)) - p^\star \;\le\; f_0(\vb{x}^\star(t)) - g(\vb{\lambda}^\star(t), \vb{\nu}^\star(t)) \;=\; \frac{m}{t}.
+$$
+
+Es decir, $\vb{x}^\star(t)$ es $m/t$-subóptimo, y el gap de dualidad de ese par primal-dual es exactamente $m/t$.
+</Theorem>
+
+La demostración es corta y la reconstruirás paso a paso en el ejercicio guiado del final; el ingrediente que falta es la <Ref to="m06.weak-duality">dualidad débil</Ref>, $p^\star \ge g(\vb{\lambda}, \vb{\nu})$. Fíjate en lo que dice: la cota no depende de los datos, ni de la dimensión $n$, ni del condicionamiento. Solo cuenta restricciones. Para garantizar un subóptimo $\eps$ basta con centrar en $t = m/\eps$.
+
+### Condiciones KKT perturbadas
+
+Hay otra forma de leer el camino central, que es la que generaliza a los métodos primal-dual. Las <Ref to="m06.kkt-conditions">condiciones KKT</Ref> del problema original son factibilidad primal y dual, estacionariedad y <Ref to="m06.complementary-slackness">holgura complementaria</Ref> $-\lambda_i f_i(\vb{x}) = 0$. Un punto $\vb{x}$ está en el camino central si y solo si existen $\vb{\lambda}, \vb{\nu}$ con
+
+$$
+\begin{aligned}
+f_i(\vb{x}) \le 0,\ \ \mat{A}\vb{x} = \vb{b}, \qquad & \vb{\lambda} \succeq \vb{0}, \\
+\grad f_0(\vb{x}) + \textstyle\sum_i \lambda_i\grad f_i(\vb{x}) + \mat{A}\T\vb{\nu} = \vb{0}, \qquad & -\lambda_i f_i(\vb{x}) = 1/t, \quad i = 1, \dots, m.
+\end{aligned}
+$$
+
+Son las KKT con la holgura complementaria sustituida por $-\lambda_i f_i = 1/t$: cada restricción contribuye exactamente $1/t$ al gap, y por eso el total es $m/t$. Cuando $t \to \infty$ recuperamos las KKT. Los métodos primal-dual atacarán directamente este sistema de ecuaciones.
+
+### El subóptimo real es menor que la cota
+
+La figura enseña algo que la cota no dice: si el vértice óptimo es no degenerado (exactamente $n$ restricciones activas) y se cumple la complementariedad estricta ($\lambda_i^\star > 0$ en todas ellas), el subóptimo real de un LP en el camino central es casi exactamente $n/t$ para $t$ grande, no $m/t$. Se ve así. Sea $\vb{\lambda}^\star$ el óptimo dual, con $\vb{c} = -\mat{A}\T\vb{\lambda}^\star$ y $\lambda_i^\star = 0$ fuera del conjunto activo $\mathcal{I}$ del vértice óptimo $\vb{x}^\star$. Entonces
+
+$$
+\vb{c}\T\vb{x} - p^\star = \vb{c}\T(\vb{x} - \vb{x}^\star) = \sum_{i\in\mathcal{I}} \lambda_i^\star\big(b_i - \tilde{\vb{a}}_i\T\vb{x}\big) = \sum_{i\in\mathcal{I}} \lambda_i^\star s_i.
+$$
+
+En el camino central, $\lambda_i(t)\,s_i(t) = 1/t$ y, como el dual tiene solución única (lo garantiza la no degeneración del vértice), $\lambda_i(t) \to \lambda_i^\star > 0$. Así que $t\,(\vb{c}\T\vb{x}^\star(t) - p^\star) = \sum_{i\in\mathcal{I}} \lambda_i^\star/\lambda_i(t) \to \abs{\mathcal{I}} = n$. Las restricciones inactivas también aportan $1/t$ cada una al gap $m/t$, pero ese trozo es holgura del lado dual: $p^\star - g(\vb{\lambda}(t)) \approx (m - n)/t$. En la celda de código lo comprobarás en un LP con $m = 100$ y $n = 50$.
+
+## El método de barrera
+
+El teorema sugiere un algoritmo de un paso: centra en $t = m/\eps$. Funciona en teoría, pero con $t$ enorme el problema de centrado está pésimamente condicionado (la barrera solo importa a distancia $1/t$ de la frontera) y Newton, arrancando lejos, necesita muchísimos pasos amortiguados. La solución es recorrer el camino central por etapas, usando cada centro como arranque del siguiente.
+
+<Definition title="Método de barrera">
+Dado $\vb{x}$ estrictamente factible, $t := t_0 > 0$, $\mu > 1$ y una tolerancia $\eps > 0$, el <Concept id="m06.barrier-method">método de barrera</Concept> repite:
+
+1. **Centrado.** Calcula $\vb{x}^\star(t)$ minimizando $t f_0 + \phi$ sujeto a $\mat{A}\vb{x} = \vb{b}$ con Newton amortiguado, empezando en $\vb{x}$.
+2. **Actualización.** $\vb{x} := \vb{x}^\star(t)$.
+3. **Parada.** Si $m/t \le \eps$, termina: $\vb{x}$ es $\eps$-subóptimo.
+4. **Aumento de $t$.** $t := \mu t$.
+</Definition>
+
+Cada centrado es un <Ref to="m06.damped-newton">Newton amortiguado</Ref> de la lección 13 con dos detalles propios. El paso de Newton con igualdades sale del sistema KKT
+
+$$
+\begin{bmatrix} t\hess f_0 + \hess\phi & \mat{A}\T \\ \mat{A} & \mat{0} \end{bmatrix}
+\begin{bmatrix} \Delta\vb{x} \\ \vb{w} \end{bmatrix} =
+-\begin{bmatrix} t\grad f_0 + \grad\phi \\ \vb{0} \end{bmatrix},
+$$
+
+y el criterio de parada usa el decremento de Newton $\lambda(\vb{x})^2 = -(t\grad f_0 + \grad\phi)\T\Delta\vb{x}$, que es invariante afín. El segundo detalle es el dominio: el retroceso empieza en el paso completo y debe **reducirlo primero hasta que el punto sea estrictamente factible**, y solo después comprobar la condición de <Ref to="m06.armijo-backtracking">Armijo</Ref>. Si evalúas $\phi$ fuera del dominio, $\log$ de un número negativo da `nan`, y como `nan > a` es falso, la comparación de Armijo «acepta» el paso. En un LP el paso máximo dentro del dominio se calcula en cerrado, $\sup\{\tau : \tau\,\tilde{\vb{a}}_i\T\Delta\vb{x} < s_i\ \forall i\} = \min_{i : \tilde{\vb{a}}_i\T\Delta\vb{x} > 0} s_i/(\tilde{\vb{a}}_i\T\Delta\vb{x})$, y se empieza en una fracción de él, por ejemplo el 99 %.
+
+### El número de etapas y el factor $\mu$
+
+Tras el centrado inicial en $t_0$, la etapa $k$ centra en $t_0\mu^k$, así que el método termina tras
+
+$$
+\left\lceil \frac{\log\big(m/(\eps t_0)\big)}{\log\mu} \right\rceil
+$$
+
+actualizaciones de $t$, más el centrado inicial. Con $m = 100$, $t_0 = 1$, $\eps = 10^{-6}$ y $\mu = 10$ son $\lceil \log_{10} 10^8\rceil = 8$ actualizaciones y nueve centrados. Un $\mu$ grande reduce el número de etapas, pero cada centrado arranca más lejos de su objetivo y necesita más pasos de Newton. Un $\mu$ pequeño da centrados de uno o dos pasos, pero muchas etapas. ¿Dónde está el equilibrio?
+
+<Figure title="Iteraciones de Newton por centrado" interactive caption="El método de barrera sobre un LP aleatorio con $t_0 = 1$, arrancando en un punto estrictamente factible no centrado, hasta $m/t \le 10^{-6}$. A la izquierda, la cota del gap frente a las iteraciones de Newton acumuladas: cada peldaño horizontal es un centrado (mientras dura, el certificado disponible es el del centro anterior) y cada caída vertical, una actualización de $t$. A la derecha, el total de iteraciones según $\mu$. Compara la escalera fina de $\mu = 2$ con los peldaños largos de $\mu = 200$; mueve el $\mu$ libre por debajo de 2 y por encima de 100; cambia al problema grande y comprueba cuánto cambia el total al triplicar $m$.">
+  <BarrierNewtonIterations client:visible />
+</Figure>
+
+La curva de la derecha es la lección práctica: salvo con $\mu$ muy cercano a 1, el total es casi plano en un rango enorme. Con $\mu$ entre 10 y 200 el método necesita entre 35 y 60 iteraciones de Newton en total, y triplicar el número de restricciones añade como mucho una quincena (entre 1 y 14 según $\mu$). Los centrados con $\mu$ grande cuestan más, pero no en proporción a $\mu$: Newton desde el centro anterior entra pronto en su fase cuadrática. La teoría que veremos enseguida es mucho más pesimista y recomienda $\mu = 1 + 1/\sqrt{m}$; es la que da la garantía polinómica, no la que se usa.
+
+### Fase I: encontrar un punto estrictamente factible
+
+El método necesita arrancar dentro del dominio de $\phi$. Si no conoces un punto así, lo buscas resolviendo otro problema convexo del que sí conoces uno, la **fase I**:
+
+$$
+\min_{\vb{x}, s}\ s \quad \text{s.a.} \quad f_i(\vb{x}) \le s,\ \ i = 1, \dots, m, \qquad \mat{A}\vb{x} = \vb{b}.
+$$
+
+Para cualquier $\vb{x}$ con $\mat{A}\vb{x} = \vb{b}$ (por ejemplo, la solución de mínima norma), el par $(\vb{x}, s)$ con $s > \max_i f_i(\vb{x})$ es estrictamente factible, así que se resuelve con el mismo método de barrera. Si su óptimo $\bar{p}^\star$ es negativo, el problema original es estrictamente factible y basta con parar en cuanto el iterado tenga $s < 0$: no hace falta resolver la fase I hasta el final. Si $\bar{p}^\star > 0$, el original es infactible, y el dual de la fase I da un certificado (una alternativa de las que viste en la lección de dualidad). Si $\bar{p}^\star = 0$, no hay puntos estrictamente factibles (aunque puede haber factibles) y el método de barrera no se puede aplicar tal cual. Una variante útil minimiza la **suma** de las violaciones, $\sum_i s_i$ con $f_i \le s_i$ y $s_i \ge 0$: cuando el problema es infactible, deja satisfechas muchas restricciones y señala cuáles son incompatibles.
+
+## Autoconcordancia y complejidad
+
+La lección 13 acotó las iteraciones de Newton amortiguado por $(f(\vb{x}_0) - p^\star)/\gamma + \log_2\log_2(1/\eps)$, con un $\gamma$ que depende de la convexidad fuerte, de la constante de Lipschitz del hessiano y de una cota superior de este. Esas constantes son un desastre para la barrera: cerca de la frontera, el hessiano de $\phi$ explota y su constante de Lipschitz también. Y sin embargo Newton es invariante afín, así que su comportamiento no puede depender de ellas. Hace falta una hipótesis que sea, ella misma, invariante afín.
+
+<Definition title="Función autoconcordante">
+Una función convexa $f : \R \to \R$, de clase $C^3$ en su dominio abierto, es **autoconcordante** si
+
+$$
+\abs{f'''(x)} \le 2\,f''(x)^{3/2} \qquad \text{para todo } x \in \operatorname{dom} f.
+$$
+
+Una $f : \R^n \to \R$ convexa es autoconcordante si lo es su restricción a cualquier recta, $s \mapsto f(\vb{x} + s\vb{v})$. Esta propiedad, la <Concept id="m06.self-concordance">autoconcordancia</Concept>, la introdujeron Nesterov y Nemirovskii.
+</Definition>
+
+¿Por qué exactamente esos exponentes? Si reparametrizas $\tilde{f}(y) = f(a y + b)$, entonces $\tilde{f}'' = a^2 f''$ y $\tilde{f}''' = a^3 f'''$, así que el cociente $\abs{f'''}/(f'')^{3/2}$ no cambia: la definición es invariante afín, como Newton. La constante 2 es una normalización que hace que el ejemplo fundamental la cumpla con igualdad. Y el significado es geométrico: la tercera derivada mide cuánto cambia la curvatura, y la condición dice que la curvatura cambia despacio **medida en su propia escala**, la longitud natural $1/\sqrt{f''}$.
+
+Ejemplos y contraejemplos:
+
+- **Lineales y cuadráticas convexas**: $f''' = 0$. Autoconcordantes.
+- **$f(x) = -\log x$**: $f''(x) = 1/x^2$ y $f'''(x) = -2/x^3$, así que $\abs{f'''} = 2/x^3 = 2(1/x^2)^{3/2}$. Se cumple con igualdad.
+- **$f(x) = x\log x - \log x$** en $x > 0$: autoconcordante (aparece al añadir una barrera a problemas de máxima entropía).
+- **$f(x) = e^x$** no lo es: $e^x \le 2e^{3x/2}$ falla para $x < -2\log 2$. **$f(x) = 1/x$** en $x > 0$ tampoco: la condición $6/x^4 \le 2(2/x^3)^{3/2}$ falla para $x > 8/9$.
+
+Y tres reglas de cálculo que hacen que la clase sea enorme: la autoconcordancia se conserva al **multiplicar por $a \ge 1$**, al **sumar** dos funciones autoconcordantes y al **componer con una aplicación afín**, $f(\mat{A}\vb{x} + \vb{b})$. La primera es inmediata ($a\abs{f'''} \le 2a f''^{3/2} \le 2(af'')^{3/2}$ porque $a \le a^{3/2}$); las otras dos son el segundo ejercicio guiado. Juntas dan lo que necesita el método de barrera: la barrera de un poliedro, $-\sum_i\log(b_i - \tilde{\vb{a}}_i\T\vb{x})$, es una suma de $-\log$ compuestos con afines, y $t\vb{c}\T\vb{x} + \phi(\vb{x})$ es autoconcordante para todo $t$. Lo mismo vale para un QP ($t f_0$ cuadrática convexa) y, como veremos, para las barreras de SOCP y SDP.
+
+### Newton sobre funciones autoconcordantes
+
+<Theorem title="Iteraciones de Newton para funciones autoconcordantes">
+Sea $f$ autoconcordante, estrictamente convexa, con subniveles cerrados y mínimo $p^\star$. Newton amortiguado con retroceso de parámetros $\alpha \in (0, \tfrac12)$ y $\beta \in (0, 1)$, que para cuando $\lambda(\vb{x})^2 \le \eps$, termina tras como mucho
+
+$$
+\frac{f(\vb{x}_0) - p^\star}{\gamma} + \log_2\log_2\frac{1}{\eps}, \qquad \gamma = \frac{\alpha\beta(1 - 2\alpha)^2}{20 - 8\alpha},
+$$
+
+iteraciones. Hay dos fases separadas por el umbral $\eta = (1 - 2\alpha)/4$ del decremento: si $\lambda(\vb{x}_k) > \eta$, $f$ baja al menos $\gamma$; si $\lambda(\vb{x}_k) \le \eta$, el paso completo se acepta y $2\lambda(\vb{x}_{k+1}) \le (2\lambda(\vb{x}_k))^2$.
+</Theorem>
+
+La demostración (Boyd y Vandenberghe, sección 9.6.4) se apoya en dos hechos de las funciones autoconcordantes: el **elipsoide de Dikin** $\{\vb{y} : (\vb{y} - \vb{x})\T\hess f(\vb{x})(\vb{y} - \vb{x}) < 1\}$ está contenido en el dominio, y dentro de él el hessiano no puede variar más que un factor $(1 - r)^{\pm 2}$, con $r$ la distancia en la norma del hessiano. Compara con el teorema de la lección 13: allí $\gamma$ dependía de $\mu$, $M$ y del condicionamiento; aquí es una **constante universal** que solo depende de los parámetros del retroceso. El número de iteraciones depende de cuánto hay que bajar y de nada más.
+
+Las constantes son pesimistas. Con $\alpha = 0.1$ y $\beta = 0.8$, $1/\gamma = 375$: la cota garantiza bajar $1/375$ por iteración en la fase amortiguada. En la práctica, cada centrado del método de barrera tarda entre 5 y 15 iteraciones.
+
+### La complejidad del método de barrera
+
+Para acotar el método entero falta saber cuánto hay que bajar en cada centrado.
+
+<Theorem title="Lo que cuesta una etapa">
+Sea $\vb{x} = \vb{x}^\star(t)$ y $\vb{x}^+ = \vb{x}^\star(\mu t)$. Entonces
+
+$$
+\big(\mu t f_0(\vb{x}) + \phi(\vb{x})\big) - \big(\mu t f_0(\vb{x}^+) + \phi(\vb{x}^+)\big) \le m(\mu - 1 - \log\mu).
+$$
+</Theorem>
+
+<Proof>
+Sea $\lambda_i = -1/(t f_i(\vb{x}))$ el punto dual del camino central. Por la definición de $\phi$,
+
+$$
+\phi(\vb{x}) - \phi(\vb{x}^+) = \sum_i \log\frac{f_i(\vb{x}^+)}{f_i(\vb{x})} = \sum_i \log\big(-\mu t\lambda_i f_i(\vb{x}^+)\big) - m\log\mu \le -\mu t\sum_i \lambda_i f_i(\vb{x}^+) - m - m\log\mu,
+$$
+
+usando $\log a \le a - 1$. Sumando $\mu t(f_0(\vb{x}) - f_0(\vb{x}^+))$ a los dos lados, el lado derecho contiene $-\mu t\big(f_0(\vb{x}^+) + \sum_i\lambda_i f_i(\vb{x}^+)\big) = -\mu t\,L(\vb{x}^+, \vb{\lambda}, \vb{\nu}) \le -\mu t\,g(\vb{\lambda}, \vb{\nu})$ (con igualdades, $\mat{A}\vb{x}^+ = \vb{b}$ anula el término de $\vb{\nu}$). Queda $\mu t\big(f_0(\vb{x}) - g(\vb{\lambda}, \vb{\nu})\big) - m - m\log\mu = \mu t\cdot\tfrac{m}{t} - m - m\log\mu$.
+</Proof>
+
+Con el teorema de Newton, cada etapa tarda como mucho $m(\mu - 1 - \log\mu)/\gamma + \log_2\log_2(1/\eps)$ iteraciones. Elige ahora $\mu = 1 + 1/\sqrt{m}$. Como $\log(1 + u) \ge u - u^2/2$, el numerador es $m(\mu - 1 - \log\mu) \le m\cdot\tfrac{1}{2m} = \tfrac12$: cada etapa cuesta un número **constante** de pasos de Newton. Y como $\log(1 + u) \ge u/2$ para $u \in [0, 1]$, el número de etapas es como mucho $2\sqrt{m}\log(m/(t_0\eps))$. En total,
+
+$$
+N_{\text{Newton}} = \bigO\Big(\sqrt{m}\,\log\frac{m}{t_0\,\eps}\Big),
+$$
+
+con constantes universales. Cada paso de Newton de un LP denso cuesta $\bigO(mn^2)$ operaciones (formar $\mat{A}\T\mat{D}\mat{A}$ y factorizarla por <Ref to="m02.cholesky-decomposition">Cholesky</Ref>), así que el método entero es polinómico (en el sentido de la <Ref to="m08.asymptotic-notation">notación asintótica</Ref> habitual). Con la precisión expresada en bits de la entrada, $\log(1/\eps) = \bigO(L)$, y se recupera la cota $\bigO(\sqrt{m}\,L)$ de Renegar.
+
+Dos matices importan. El primero: la cota exige centrar en etapas cortísimas, y nadie lo hace; la teoría da la garantía y la práctica (la figura anterior) da la velocidad, con $\mu$ entre 10 y 100 y un total casi independiente del tamaño. El segundo: el factor $\sqrt{m}$ es la raíz del **parámetro de la barrera**, $\theta = m$ para $m$ desigualdades lineales; en general, la cota es $\bigO(\sqrt{\theta}\log(\theta/(t_0\eps)))$. Nesterov y Nemirovskii demostraron que todo convexo cerrado con interior tiene una barrera autoconcordante (la barrera universal) con parámetro $\bigO(n)$, así que el esquema se extiende, en teoría, a cualquier problema convexo. La práctica se limita a los conos para los que la barrera se calcula en cerrado.
+
+## El método primal-dual
+
+El método de barrera tiene dos bucles anidados y solo mueve el primal; el dual sale como subproducto al final de cada centrado. Los solvers modernos hacen algo más directo: tratan las KKT perturbadas como un sistema de ecuaciones no lineales en $(\vb{x}, \vb{\lambda}, \vb{\nu})$ a la vez, dan **un** paso de Newton sobre ese sistema y actualizan $t$ en cada iteración.
+
+Escribámoslo para un LP en **forma estándar**, que es como lo plantean Wright y Nocedal-Wright:
+
+$$
+\min_{\vb{x}}\ \vb{c}\T\vb{x} \quad \text{s.a.} \quad \mat{A}\vb{x} = \vb{b},\ \ \vb{x} \succeq \vb{0}, \qquad\qquad
+\max_{\vb{y}, \vb{s}}\ \vb{b}\T\vb{y} \quad \text{s.a.} \quad \mat{A}\T\vb{y} + \vb{s} = \vb{c},\ \ \vb{s} \succeq \vb{0},
+$$
+
+con $\mat{A} \in \R^{m\times n}$. El gap es $\vb{c}\T\vb{x} - \vb{b}\T\vb{y} = \vb{x}\T\vb{s}$, y la holgura complementaria es $x_i s_i = 0$. El camino central es el conjunto de soluciones de
+
+$$
+\vb{r}_d = \mat{A}\T\vb{y} + \vb{s} - \vb{c} = \vb{0}, \qquad \vb{r}_p = \mat{A}\vb{x} - \vb{b} = \vb{0}, \qquad x_i s_i = \tau, \quad (\vb{x}, \vb{s}) \succ \vb{0},
+$$
+
+para $\tau > 0$ (el $1/t$ de antes). Con $\mat{X} = \diag(\vb{x})$, $\mat{S} = \diag(\vb{s})$ y la **medida de dualidad** $\mu = \vb{x}\T\vb{s}/n$ (el gap medio por coordenada; en esta sección $\mu$ es eso y no el factor de la barrera), se elige como objetivo $\tau = \sigma\mu$ con un **parámetro de centrado** $\sigma \in [0, 1]$.
+
+<Definition title="Método primal-dual de punto interior">
+Un paso del <Concept id="m06.primal-dual-interior-point">método primal-dual de punto interior</Concept> desde $(\vb{x}, \vb{y}, \vb{s})$ con $\vb{x}, \vb{s} \succ \vb{0}$ resuelve el sistema de Newton de las KKT perturbadas,
+
+$$
+\begin{bmatrix} \mat{0} & \mat{A}\T & \mat{I} \\ \mat{A} & \mat{0} & \mat{0} \\ \mat{S} & \mat{0} & \mat{X} \end{bmatrix}
+\begin{bmatrix} \Delta\vb{x} \\ \Delta\vb{y} \\ \Delta\vb{s} \end{bmatrix} =
+\begin{bmatrix} -\vb{r}_d \\ -\vb{r}_p \\ -\mat{X}\mat{S}\vb{1} + \sigma\mu\vb{1} \end{bmatrix},
+$$
+
+calcula el mayor $\alpha_{\max} \le 1$ con $\vb{x} + \alpha\Delta\vb{x} \succeq \vb{0}$ y $\vb{s} + \alpha\Delta\vb{s} \succeq \vb{0}$ (el **paso hasta la frontera**) y avanza con $\alpha = \min(1, \eta\,\alpha_{\max})$, $\eta \in [0.9, 0.9999]$. Se para cuando $\norm{\vb{r}_p}$, $\norm{\vb{r}_d}$ y $\mu$ son menores que sus tolerancias, normalmente relativas a $\norm{\vb{b}}$, $\norm{\vb{c}}$ y al valor del objetivo.
+</Definition>
+
+Tres observaciones convierten esta definición en un algoritmo eficiente y comprensible.
+
+**El sistema se reduce a uno simétrico definido positivo.** Eliminando $\Delta\vb{s} = -\vb{r}_d - \mat{A}\T\Delta\vb{y}$ y $\Delta\vb{x}$ de la tercera fila, queda la **ecuación normal**
+
+$$
+\mat{A}\mat{D}\mat{A}\T\,\Delta\vb{y} = -\vb{r}_p - \mat{A}\mat{D}\vb{r}_d - \mat{A}\mat{S}\inv\vb{r}_c, \qquad \mat{D} = \mat{X}\mat{S}\inv, \quad \vb{r}_c = -\mat{X}\mat{S}\vb{1} + \sigma\mu\vb{1},
+$$
+
+una matriz $m\times m$ definida positiva que se factoriza por Cholesky. Si $\mat{A}$ es dispersa, $\mat{A}\mat{D}\mat{A}\T$ tiene siempre el mismo patrón de ceros (solo cambia $\mat{D}$), así que la ordenación que reduce el relleno se calcula una vez y se reutiliza en todas las iteraciones (es lo que permite resolver LP con millones de variables guardando las matrices en <Ref to="m09.sparse-matrix-formats">formatos dispersos</Ref>). El mal condicionamiento de $\mat{D}$ al final, con entradas de $10^{-10}$ y $10^{10}$, es benigno por la estructura del error, un hecho no trivial estudiado por Wright.
+
+**Los residuos lineales bajan exactamente en el factor $1 - \alpha$.** Como $\mat{A}\Delta\vb{x} = -\vb{r}_p$, el nuevo residuo es $\mat{A}(\vb{x} + \alpha\Delta\vb{x}) - \vb{b} = (1 - \alpha)\vb{r}_p$, y lo mismo para $\vb{r}_d$. Por eso el método puede **arrancar fuera del conjunto factible**: con $\vb{x} = \vb{s} = \vb{1}$ y $\vb{y} = \vb{0}$, sin fase I. La factibilidad se alcanza gradualmente, y del todo en cuanto se da un paso completo $\alpha = 1$.
+
+**$\sigma$ reparte el paso entre centrar y avanzar.** Con $\sigma = 0$ se apunta directamente a las KKT (la dirección **afín**, o de escalado afín): es la más ambiciosa, pero lleva algunos productos $x_i s_i$ a cero mucho antes que otros, el paso hasta la frontera se hace minúsculo y el método se atasca. Con $\sigma = 1$ se apunta al punto del camino central con el mismo $\mu$: centra, pero no progresa. Los métodos de seguimiento de camino de paso corto, con $\sigma = 1 - 0.4/\sqrt{n}$, tienen una cota de $\bigO(\sqrt{n}\log(1/\eps))$ iteraciones, la misma que el método de barrera, y son igual de lentos en la práctica.
+
+<Figure title="Residuos primal-dual" interactive caption="El método primal-dual sobre el LP del polígono, escrito como $\min \vb{c}\T\vb{x}$ con $\mat{A}\vb{x} + \vb{s} = \vb{b}$, $\vb{s} \succeq \vb{0}$, y duales $\vb{z} \succeq \vb{0}$. Arranca con $\vb{s} = \vb{z} = \vb{1}$ y el $\vb{x}_0$ que arrastres (por defecto, fuera del polígono): no es factible. Recorre las iteraciones y compara la trayectoria roja con el camino central discontinuo. A la derecha, $\norm{\vb{r}_p}$, $\norm{\vb{r}_d}$ y $\mu$, y debajo el paso $\alpha$ y el $\sigma$ de cada iteración. Vuelve a las primeras iteraciones y comprueba en las lecturas que el residuo primal baja exactamente en el factor $1 - \alpha$. Sube $\sigma$ hasta 1 (¿baja $\mu$?), bájalo a 0.05 y activa Mehrotra: ¿cuántas iteraciones ahorra?">
+  <PrimalDualResiduals client:visible />
+</Figure>
+
+### El predictor-corrector de Mehrotra
+
+¿Qué $\sigma$ usar? Mehrotra (1992) propuso decidirlo en cada iteración con información barata. Primero calcula la dirección afín ($\sigma = 0$) y el paso $\alpha_{\text{af}}$ que admitiría; con él estima el gap que se alcanzaría, $\mu_{\text{af}} = (\vb{x} + \alpha_{\text{af}}\Delta\vb{x}_{\text{af}})\T(\vb{s} + \alpha_{\text{af}}\Delta\vb{s}_{\text{af}})/n$, y toma
+
+$$
+\sigma = \Big(\frac{\mu_{\text{af}}}{\mu}\Big)^3.
+$$
+
+Si la dirección afín progresa mucho, $\sigma$ es diminuto y se aprovecha; si se atasca, $\sigma$ se acerca a 1 y se centra. Además añade al lado derecho de la complementariedad el término de segundo orden $-\Delta\mat{X}_{\text{af}}\Delta\mat{S}_{\text{af}}\vb{1}$: la linealización de $x_i s_i$ ignora el producto $\Delta x_i\Delta s_i$, y el predictor lo ha estimado. Cuesta una sustitución adicional con la **misma** factorización de Cholesky, que es la parte cara. No tiene garantía de complejidad polinómica (se conocen ejemplos en los que, sin salvaguardas, da pasos minúsculos o no converge), pero en la práctica ahorra muchas iteraciones (en la celda de código, alrededor de un tercio frente a $\sigma = 0.1$ fijo), y casi todos los códigos de LP lo usan, con salvaguardas.
+
+<Example title="El LP del polígono en cifras">
+En el LP de la figura, con $\vb{x}_0 = (-0.3, 3.2)$ fuera del polígono, $\sigma = 0.3$ fijo necesita 18 iteraciones para llevar residuos y $\mu$ por debajo de $10^{-9}$; $\sigma = 0.1$, 12; $\sigma = 0.5$, 30; con $\sigma = 0.8$ no basta con 60, y con $\sigma = 1$, $\mu$ baja de 1 a $0.74$ en la primera iteración (la que corrige la factibilidad) y ahí se queda. Mehrotra lo resuelve en 7, con valores de $\sigma$ entre $0.02$ y prácticamente cero. En un problema tan pequeño, incluso $\sigma = 0$ funciona (10 iteraciones); en LP más grandes la dirección afín pura lleva algunos productos $x_i s_i$ a cero demasiado pronto, y con `mehrotra=False, sigma=0` en la celda de código la factorización de Cholesky llega a fallar. Las mismas proporciones aparecen en los LP aleatorios de la celda de código: entre 8 y 15 iteraciones con Mehrotra y entre 12 y 22 con $\sigma = 0.1$ fijo, desde $n = 25$ hasta $n = 400$.
+</Example>
+
+## Barreras para conos: SOCP y SDP
+
+Todo lo anterior se generaliza a problemas cónicos, $\min \vb{c}\T\vb{x}$ con $\mat{A}\vb{x} = \vb{b}$ y $\vb{x} \in \mathcal{K}$, si se sabe escribir una barrera para el cono $\mathcal{K}$. Lo que hace funcionar el certificado $m/t$ es una propiedad de homogeneidad del logaritmo: $\log(s y) = \log y + \log s$. Se dice que $\psi$ es un **logaritmo generalizado de grado $\theta$** para $\mathcal{K}$ si es cóncavo, cerrado, dos veces derivable con hessiano definido negativo, de dominio el interior de $\mathcal{K}$, y $\psi(s\vb{y}) = \psi(\vb{y}) + \theta\log s$ para $s > 0$. Los tres conos de la lección 4:
+
+| Cono | Barrera $-\psi$ | Grado $\theta$ | Gradiente de $\psi$ |
+|---|---|---|---|
+| Ortante $\R^p_+$ | $-\sum_i \log y_i$ | $p$ | $(1/y_1, \dots, 1/y_p)$ |
+| Segundo orden $\{(\vb{u}, w) : \norm{\vb{u}}_2 \le w\}$ | $-\log(w^2 - \norm{\vb{u}}_2^2)$ | $2$ | $\tfrac{2}{w^2 - \norm{\vb{u}}^2}(-\vb{u}, w)$ |
+| Semidefinido $\mathbb{S}^p_+$ | $-\log\det\mat{X}$ | $p$ | $\mat{X}\inv$ |
+
+Con restricciones cónicas $\vb{f}_i(\vb{x}) \preceq_{\mathcal{K}_i} \vb{0}$ de grados $\theta_i$, el camino central da un punto dual con gap $\sum_i\theta_i/t$: el papel de $m$ lo hace el **grado total** de la barrera. Una SDP con una variable $\mat{X} \in \mathbb{S}^{100}$ tiene grado $100$, aunque tenga $5050$ variables escalares. Las tres barreras son autoconcordantes. Para $-\log\det$ se ve en una línea: restringida a una recta, $-\log\det(\mat{X} + s\mat{V}) = -\log\det\mat{X} - \sum_i\log(1 + s\lambda_i)$, con $\lambda_i$ los autovalores de $\mat{X}^{-1/2}\mat{V}\mat{X}^{-1/2}$, una suma de $-\log$ de funciones afines de $s$.
+
+En el caso semidefinido el paso de Newton requiere aplicar el hessiano, $\mat{V} \mapsto \mat{X}\inv\mat{V}\mat{X}\inv$, y la versión primal-dual necesita una forma de linealizar $\mat{X}\mat{S} = \tau\mat{I}$ que conserve la simetría. La elección canónica es el **escalado de Nesterov-Todd**, que trata primal y dual simétricamente y existe para todos los **conos simétricos** (ortante, segundo orden, semidefinido y sus productos). El cono exponencial y el de potencias no son simétricos y se tratan con técnicas propias; Clarabel y MOSEK incluyen los dos, y ECOS, el exponencial.
+
+### Cómo es un solver moderno por dentro
+
+Un solver cónico de punto interior de producción, como Clarabel (Goulart y Chen, 2024), ECOS o MOSEK, combina las piezas de esta lección con ingeniería numérica (el IPM de HiGHS para LP sigue otro diseño, con sistemas resueltos por métodos iterativos precondicionados y crossover):
+
+- **Preproceso.** Elimina filas redundantes, variables fijas y restricciones dominadas, y reescala los datos para equilibrar normas.
+- **Embebido homogéneo** (autodual en ECOS y MOSEK). En lugar de una fase I, resuelve un problema ampliado con dos variables escalares más, $\kappa$ y $\tau$, que siempre tiene una solución trivialmente factible y cuyo límite da o bien la solución, o bien un **certificado de infactibilidad** primal o dual (una dirección que lo prueba). Es la razón por la que el estado de salida puede ser `infeasible` con garantía.
+- **Sistema KKT disperso.** En lugar de la ecuación normal, que se densifica si una sola columna de $\mat{A}$ es densa, Clarabel y ECOS factorizan el sistema KKT completo, simétrico e indefinido pero **cuasidefinido** tras una regularización pequeña, con un $\mat{L}\mat{D}\mat{L}\T$ disperso (Clarabel usa QDLDL) y una ordenación de mínimo grado aproximado. Después aplican unos pasos de refinamiento iterativo para recuperar la precisión que la regularización quita.
+- **Predictor-corrector de Mehrotra** con escalado de Nesterov-Todd y paso hasta la frontera con $\eta \approx 0.99$.
+- **Parada por tolerancias relativas** sobre residuo primal, residuo dual y gap, típicamente del orden de $10^{-8}$.
+
+Cada iteración cuesta una factorización dispersa, y el número de iteraciones (entre 10 y 50) depende muy poco del tamaño. Eso es lo que hace al punto interior predecible: el tiempo total crece como el coste de una factorización multiplicado por un número de iteraciones casi constante, sin las explosiones combinatorias que puede sufrir el símplex.
+
+## Implementación desde cero
+
+Empezamos por el método de barrera con fase I para un LP en forma de desigualdades, $\min\vb{c}\T\vb{x}$ con $\mat{A}\vb{x} \preceq \vb{b}$. La función `centrar` acepta cualquier objetivo convexo que devuelva valor, gradiente y hessiano, así que servirá también para la fase I y para un QP. El LP aleatorio se construye para que $\vb{x} = \vb{0}$ **no** sea factible y el dual sí lo sea ($\vb{c} = -\mat{A}\T\vb{\lambda}$ con $\vb{\lambda} \succ \vb{0}$), lo que garantiza que el problema está acotado.
+
+```python run title="Método de barrera con fase I"
+import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import linprog
+
+def centrar(f0, A, b, t, x, tol=1e-6, alfa=0.01, beta=0.5, max_iter=60, parar=None):
+    """Newton amortiguado para t*f0(x) - sum(log(b - A x)); devuelve (x, iteraciones)."""
+    F = lambda z: t * f0(z)[0] - np.sum(np.log(b - A @ z))
+    for k in range(max_iter):
+        s = b - A @ x
+        _, g0, H0 = f0(x)
+        g = t * g0 + A.T @ (1 / s)
+        H = t * H0 + A.T @ ((1 / s**2)[:, None] * A)
+        dx = -cho_solve(cho_factor(H), g)
+        lam2 = -g @ dx                                   # decremento de Newton al cuadrado
+        if lam2 / 2 <= tol:
+            return x, k
+        Adx = A @ dx                                     # paso máximo dentro del dominio, en cerrado
+        sale = Adx > 0
+        paso = min(1.0, 0.99 * np.min(s[sale] / Adx[sale])) if np.any(sale) else 1.0
+        Fx = F(x)                                        # solo ahora se evalúa F: el paso es factible
+        while F(x + paso * dx) > Fx - alfa * paso * lam2 and paso > 1e-12:
+            paso *= beta
+        x = x + paso * dx
+        if parar is not None and parar(x):
+            return x, k + 1
+    return x, max_iter
+
+def metodo_barrera(f0, A, b, x0, t0=1.0, mu=20.0, eps=1e-6):
+    m = len(b)
+    if np.any(A @ x0 >= b):
+        raise ValueError("x0 debe ser estrictamente factible")
+    x, t, etapas = x0.copy(), t0, []
+    while True:
+        x, k = centrar(f0, A, b, t, x)
+        etapas.append(k)
+        if m / t <= eps:
+            return x, t, etapas
+        t *= mu
+
+def fase_uno(A, b, x0):
+    """min s  s.a.  A x - s <= b; para en cuanto s < 0."""
+    m, n = A.shape
+    s0 = np.max(A @ x0 - b) + 1.0
+    Ae = np.hstack([A, -np.ones((m, 1))])
+    f0 = lambda z: (z[-1], np.r_[np.zeros(n), 1.0], np.zeros((n + 1, n + 1)))
+    z, t, total = np.r_[x0, s0], 1.0, 0
+    while z[-1] >= 0:
+        z, k = centrar(f0, Ae, b, t, z, parar=lambda w: w[-1] < 0)
+        total += k
+        t *= 20
+    return z[:n], total
+
+def lp_aleatorio(m, n, semilla=0):
+    rng = np.random.default_rng(semilla)
+    A = rng.normal(size=(m, n))
+    b = A @ rng.normal(size=n) + rng.uniform(0.5, 1.5, size=m)
+    c = -A.T @ rng.uniform(0.1, 1.0, size=m)            # dual factible: el LP está acotado
+    return A, b, c
+
+m, n = 100, 50
+A, b, c = lp_aleatorio(m, n)
+lineal = lambda x: (c @ x, c, np.zeros((n, n)))
+
+x0 = np.zeros(n)
+print(f"x = 0 viola alguna restricción en {np.max(A @ x0 - b):.2f}")
+xf, it1 = fase_uno(A, b, x0)
+print(f"fase I: {it1} pasos de Newton, holgura mínima {np.min(b - A @ xf):.3f}")
+
+x, t, etapas = metodo_barrera(lineal, A, b, xf, t0=1.0, mu=20.0, eps=1e-6)
+print("pasos de Newton por centrado:", etapas, " total:", sum(etapas))
+
+ref = linprog(c, A_ub=A, b_ub=b, bounds=(None, None), method="highs")
+print(f"HiGHS: {ref.fun:.10f}   barrera: {c @ x:.10f}   diferencia: {c @ x - ref.fun:.1e}   m/t = {m / t:.1e}")
+
+# en cada punto del camino central, lam_i = 1/(t s_i) es dual factible y g(lam) = -b^T lam
+print("\n     t    subóptimo   gap c^T x - g(lam)   m/t     |A^T lam + c|   t*subóptimo")
+for tt in [1.0, 10.0, 100.0, 1000.0, 1e4]:
+    xx, _ = centrar(lineal, A, b, tt, xf, tol=1e-10, max_iter=200)
+    lam = 1 / (tt * (b - A @ xx))
+    sub = c @ xx - ref.fun
+    print(f"{tt:6.0f}   {sub:.4e}   {c @ xx + b @ lam:.6e}     {m / tt:.0e}   {np.linalg.norm(A.T @ lam + c):.1e}       {tt * sub:6.2f}")
+```
+
+Varias cosas que comprobar en la salida. La fase I encuentra un punto interior en una veintena de pasos de Newton, sin resolverse hasta el final. Los centrados tardan entre 6 y 12 pasos, y el total ronda los 70 para un LP de $100\times 50$. La solución coincide con la de HiGHS dentro de la cota $m/t$. En la tabla, el punto dual $\lambda_i = 1/(t s_i)$ es factible salvo un residuo de como mucho $10^{-4}$ (el del centrado inexacto, que se para con $\lambda^2/2 \le 10^{-10}$) y su gap es $m/t$ hasta la sexta cifra. Y la última columna confirma lo que viste en la figura del camino central: $t$ por el subóptimo se queda en torno a $n = 50$, la mitad de $m = 100$.
+
+<Note>
+El gap $\vb{c}\T\vb{x} + \vb{b}\T\vb{\lambda}$ solo es un certificado si $\vb{\lambda}$ es dual factible, es decir, si $\mat{A}\T\vb{\lambda} + \vb{c} = \vb{0}$. Con un centrado inexacto, $\vb{c}\T\vb{x} + \vb{b}\T\vb{\lambda} = m/t + \vb{x}\T(\mat{A}\T\vb{\lambda} + \vb{c})$, y en la última etapa, con $m/t \approx 10^{-7}$, el segundo término domina. Los solvers primal-dual tratan ese residuo como una cantidad más que llevar a cero, con su propia tolerancia.
+</Note>
+
+El mismo código resuelve un QP: solo cambia `f0`. Con mínimos cuadrados con cotas, $\min \tfrac12\norm{\mat{F}\vb{x} - \vb{g}}^2$ con $\vb{0} \preceq \vb{x} \preceq \vb{1}$, hay una referencia exacta en SciPy, `lsq_linear`.
+
+```python run title="El mismo método para un QP"
+import numpy as np
+from scipy.optimize import lsq_linear
+
+rng = np.random.default_rng(1)
+F = rng.normal(size=(80, 30))
+g = F @ rng.uniform(-0.5, 1.5, size=30) + 0.1 * rng.normal(size=80)
+P, q = F.T @ F, -F.T @ g
+cuadratica = lambda x: (0.5 * x @ P @ x + q @ x, P @ x + q, P)
+
+Ac = np.vstack([np.eye(30), -np.eye(30)])                # x <= 1  y  -x <= 0
+bc = np.r_[np.ones(30), np.zeros(30)]
+xq, tq, etapas_q = metodo_barrera(cuadratica, Ac, bc, np.full(30, 0.5), mu=20.0, eps=1e-7)
+
+ref = lsq_linear(F, g, bounds=(0, 1), tol=1e-12)
+f = lambda x: 0.5 * np.sum((F @ x - g) ** 2)
+print("pasos de Newton por centrado:", etapas_q)
+print(f"barrera: {f(xq):.10f}   lsq_linear: {f(ref.x):.10f}   diferencia: {f(xq) - f(ref.x):.1e}   m/t = {60 / tq:.1e}")
+print("cotas activas en la solución:", int(np.sum(ref.x < 1e-6)), "en 0 y", int(np.sum(ref.x > 1 - 1e-6)), "en 1")
+```
+
+Ahora la promesa de la autoconcordancia, en dos experimentos. En el primero se reescala cada variable por factores entre $10^{-k}$ y $10^{k}$: el problema de centrado es el mismo en otras coordenadas, el número de condición del hessiano en la solución se dispara y Newton no se entera. El descenso por gradiente, con el mismo retroceso, sí. En el segundo se mide el total de pasos de Newton del método de barrera completo al crecer $m$.
+
+```python run title="Newton no ve el condicionamiento"
+import numpy as np
+
+def descenso_gradiente(t, c, A, b, x, tol=1e-6, max_iter=400):
+    F = lambda z: t * c @ z - np.sum(np.log(b - A @ z))
+    for k in range(max_iter):
+        s = b - A @ x
+        g = t * c + A.T @ (1 / s)
+        H = A.T @ ((1 / s**2)[:, None] * A)
+        if g @ np.linalg.solve(H, g) / 2 <= tol:          # mismo criterio que Newton
+            return x, k
+        p = 1.0
+        while np.any(b - A @ (x - p * g) <= 0):
+            p *= 0.5
+        while F(x - p * g) > F(x) - 0.01 * p * (g @ g):
+            p *= 0.5
+        x = x - p * g
+    return x, max_iter
+
+m, n = 60, 10
+A, b, c = lp_aleatorio(m, n, semilla=3)
+xf, _ = fase_uno(A, b, np.zeros(n))
+print("escala    Newton   cond(hessiano en x*)   gradiente")
+for k in [0, 1, 2, 3]:
+    D = np.diag(10.0 ** np.linspace(-k, k, n))           # x = D x': mismas soluciones, otras coordenadas
+    AD, cD, x0 = A @ D, D @ c, np.linalg.solve(D, xf)
+    lineal_D = lambda z: (cD @ z, cD, np.zeros((n, n)))
+    xs, it_newton = centrar(lineal_D, AD, b, 10.0, x0)
+    s = b - AD @ xs
+    cond = np.linalg.cond(AD.T @ ((1 / s**2)[:, None] * AD))
+    it_gd = descenso_gradiente(10.0, cD, AD, b, x0)[1] if k <= 1 else "-"
+    print(f"10^±{k}      {it_newton:3d}        {cond:9.1e}          {it_gd}")
+
+print("\n  m    n   centrados   Newton total")
+for m in [25, 50, 100, 200, 400]:
+    n = m // 4
+    A, b, c = lp_aleatorio(m, n, semilla=1)
+    xf, _ = fase_uno(A, b, np.zeros(n))
+    _, _, etapas = metodo_barrera(lambda z: (c @ z, c, np.zeros((n, n))), A, b, xf, mu=20.0, eps=1e-6)
+    print(f"{m:4d} {n:4d}   {len(etapas):6d}      {sum(etapas):6d}")
+```
+
+El número de condición pasa de $10^1$ a $10^{12}$ y Newton da exactamente los mismos pasos (son el mismo algoritmo en otras coordenadas); el gradiente ya no converge en 400 iteraciones con un reescalado de $10^{\pm1}$. Y multiplicar $m$ por 16 apenas mueve el total de pasos de Newton: una etapa más (hay que bajar $m/t$ desde más arriba) y unas pocas iteraciones por etapa.
+
+Por último, el método primal-dual con el predictor-corrector de Mehrotra, para un LP en forma estándar con datos que garantizan que primal y dual son estrictamente factibles. El arranque $\vb{x} = \vb{s} = \vb{1}$, $\vb{y} = \vb{0}$ no es factible, y no hace falta fase I.
+
+```python run title="Primal-dual predictor-corrector para LP"
+import time
+import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import linprog
+
+def lp_estandar(m, n, semilla=0):
+    rng = np.random.default_rng(semilla)
+    A = rng.normal(size=(m, n))
+    b = A @ rng.uniform(0.5, 1.5, size=n)                         # x > 0 factible
+    c = A.T @ rng.normal(size=m) + rng.uniform(0.5, 1.5, size=n)  # s > 0 factible en el dual
+    return A, b, c
+
+def paso_frontera(v, dv):
+    neg = dv < 0
+    return min(1.0, np.min(-v[neg] / dv[neg])) if np.any(neg) else 1.0
+
+def punto_interior(A, b, c, mehrotra=True, sigma=0.1, tol=1e-8, eta=0.99, max_iter=100):
+    m, n = A.shape
+    x, y, s = np.ones(n), np.zeros(m), np.ones(n)
+    nb, nc = 1 + np.linalg.norm(b), 1 + np.linalg.norm(c)
+    for k in range(max_iter):
+        rp, rd, mu = A @ x - b, A.T @ y + s - c, x @ s / n
+        if np.linalg.norm(rp) / nb < tol and np.linalg.norm(rd) / nc < tol and mu < tol:
+            return x, y, s, k
+        d = x / s
+        fac = cho_factor(A @ (d[:, None] * A.T))                 # la única factorización de la iteración
+
+        def direccion(rc):
+            dy = cho_solve(fac, -rp - A @ (d * rd) - A @ (rc / s))
+            ds = -rd - A.T @ dy
+            return (rc - x * ds) / s, dy, ds
+
+        if mehrotra:
+            dxa, _, dsa = direccion(-x * s)                       # predictor: sigma = 0
+            aa = min(paso_frontera(x, dxa), paso_frontera(s, dsa))
+            sig = ((x + aa * dxa) @ (s + aa * dsa) / n / mu) ** 3
+            dx, dy, ds = direccion(-x * s - dxa * dsa + sig * mu)  # corrector
+        else:
+            dx, dy, ds = direccion(-x * s + sigma * mu)
+        a = min(1.0, eta * min(paso_frontera(x, dx), paso_frontera(s, ds)))
+        x, y, s = x + a * dx, y + a * dy, s + a * ds
+    return x, y, s, max_iter
+
+A, b, c = lp_estandar(30, 60)
+x, y, s, k = punto_interior(A, b, c)
+ref = linprog(c, A_eq=A, b_eq=b, bounds=(0, None), method="highs")
+print(f"{k} iteraciones   primal {c @ x:.8f}   dual {b @ y:.8f}   HiGHS {ref.fun:.8f}")
+
+print("\n   n    m   Mehrotra   sigma=0.1   tiempo   error relativo")
+for n in [25, 50, 100, 200, 400]:
+    A, b, c = lp_estandar(n // 2, n, semilla=n)
+    t0 = time.perf_counter()
+    x, y, s, k = punto_interior(A, b, c)
+    dt = time.perf_counter() - t0
+    k01 = punto_interior(A, b, c, mehrotra=False, sigma=0.1)[3]
+    ref = linprog(c, A_eq=A, b_eq=b, bounds=(0, None), method="highs")
+    print(f"{n:4d} {n // 2:4d}   {k:6d}     {k01:6d}     {dt:.3f}s   {abs(c @ x - ref.fun) / abs(ref.fun):.1e}")
+```
+
+Unas treinta líneas de método, y el número de iteraciones apenas cambia mientras $n$ crece 16 veces: es la «tabla de veinte filas» de la motivación. El coste por iteración, en cambio, crece como el de formar y factorizar $\mat{A}\mat{D}\mat{A}\T$, que aquí es denso: $\bigO(m^2 n + m^3)$. Mehrotra ahorra alrededor de un tercio de las iteraciones frente a $\sigma = 0.1$ fijo, con una única factorización por iteración en ambos casos.
+
+## La versión profesional
+
+En Python, `scipy.optimize.linprog` llama a HiGHS. `method="highs"` deja que HiGHS elija; `"highs-ds"` fuerza el símplex dual y `"highs-ipm"` el punto interior (con crossover a un vértice). Antes de fiarte del resultado, mira **cómo** terminó: el estado, el mensaje y las tolerancias con las que trabajó.
+
+```python run title="linprog: símplex frente a punto interior"
+import time
+import numpy as np
+from scipy.optimize import linprog
+
+A, b, c = lp_aleatorio(400, 150, semilla=5)
+for metodo in ["highs-ds", "highs-ipm"]:
+    t0 = time.perf_counter()
+    r = linprog(c, A_ub=A, b_ub=b, bounds=(None, None), method=metodo,
+                options={"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9})
+    dt = time.perf_counter() - t0
+    viol = max(0.0, np.max(A @ r.x - b))
+    lam = -r.ineqlin.marginals                          # multiplicadores >= 0 de A x <= b
+    print(f"{metodo:10s} estado {r.status} ({r.message.split('(')[0].strip()})  iteraciones {r.nit}  {dt:.3f}s")
+    print(f"           objetivo {r.fun:.10f}   violación primal {viol:.1e}   "
+          f"residuo dual {np.linalg.norm(A.T @ lam + c):.1e}   gap {c @ r.x + b @ lam:.1e}")
+```
+
+Las dos llamadas dan el mismo óptimo, pero se comprueba, no se supone: la violación primal, el residuo dual reconstruido con los multiplicadores y el gap son las tres cantidades que un IPM lleva a cero. Con CVXPY la interfaz es más alta y el solver es elegible; en las versiones actuales, Clarabel es el solver por defecto para muchos problemas cónicos:
+
+```python
+import cvxpy as cp
+
+x = cp.Variable(n)
+prob = cp.Problem(cp.Minimize(c @ x), [A @ x <= b])
+prob.solve(solver=cp.CLARABEL, verbose=True)     # imprime una fila por iteración
+print(prob.status, prob.value)
+print(prob.solver_stats.num_iters, prob.solver_stats.solve_time)
+lam = prob.constraints[0].dual_value             # multiplicadores de A x <= b
+```
+
+El registro de Clarabel tiene una fila por iteración con el coste primal y el dual, el gap, los residuos primal y dual, el cociente $\kappa/\tau$ del embebido homogéneo, $\mu$ y la longitud del paso. Ahora sabes qué significa cada columna.
+
+<Note>
+¿Por qué no se entrenan redes neuronales con métodos de punto interior? Por cuatro razones a la vez. El problema no es convexo, y la teoría (autoconcordancia, certificados duales) se apoya en la convexidad. Cada iteración resuelve un sistema lineal con el hessiano: con $10^9$ parámetros, ni siquiera se puede guardar. Los datos llegan en minilotes y las funciones solo se conocen con ruido, mientras que Newton necesita gradientes y hessianos exactos para su fase cuadrática. Y la precisión de $10^{-8}$ que da el punto interior no sirve de nada cuando el objetivo es generalizar. Donde sí aparecen es dentro del aprendizaje: capas de optimización diferenciables (un QP resuelto en cada paso hacia delante), SVM de tamaño moderado, problemas de transporte óptimo, verificación de redes y, sobre todo, en control y finanzas.
+</Note>
+
+## Errores típicos
+
+<Warning title="Dar pasos de Newton que salen del dominio de la barrera">
+El paso completo de Newton puede atravesar una restricción. Si el retroceso evalúa la barrera en ese punto, `np.log` de un número negativo devuelve `nan` con un simple aviso, `nan > a` es `False` y la condición de Armijo «se cumple»: el iterado sale del dominio y a partir de ahí todo es `nan`. El retroceso debe **reducir primero el paso hasta la factibilidad estricta** (en un LP, con la fórmula cerrada del paso máximo) y solo después comprobar Armijo.
+</Warning>
+
+<Warning title="Aumentar t demasiado deprisa">
+Un $\mu$ enorme reduce las etapas, pero cada centrado arranca lejos de su objetivo, con la barrera muy mal condicionada, y en doble precisión puede no terminar: cuando $t\,\vb{c}\T\vb{x}$ vale $10^{8}$, la disminución que pide Armijo para un $\lambda^2$ de $10^{-8}$ está por debajo del redondeo de $F$, el retroceso falla y el centrado se agota sin avanzar. Usa $\mu$ entre 10 y 100 y un criterio de parada de Newton que respete el redondeo (por ejemplo, $\lambda^2/2 \le 10^{-6}$ relativo a la escala del objetivo).
+</Warning>
+
+<Warning title="Olvidar la fase I">
+El método de barrera necesita un punto **estrictamente** factible: un punto en la frontera (holgura cero) da $\log 0 = -\infty$ y uno fuera, `nan`. «Factible» en papel no basta si la holgura es $10^{-14}$. Resuelve una fase I, o usa un método primal-dual de arranque no factible o un solver con embebido homogéneo, que no la necesitan.
+</Warning>
+
+<Warning title="Aceptar «optimal» sin mirar las tolerancias">
+Un solver declara óptimo cuando los residuos y el gap **relativos** bajan de sus tolerancias, típicamente $10^{-8}$. Con datos mal escalados (coeficientes de $10^{-6}$ y $10^{6}$ en la misma restricción), una violación relativa de $10^{-8}$ puede ser una violación absoluta enorme, y un problema casi infactible puede salir como «optimal_inaccurate» o como «optimal» con residuos al límite. Comprueba tú mismo la violación primal, el residuo dual y el gap con la solución devuelta, reescala los datos y desconfía de los estados con el sufijo `inaccurate`.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="intervalo-camino-central" title="Un camino central en una dimensión" difficulty={1} question="Considera el LP $\min x$ s.a. $0 \le x \le 1$, con barrera $-\log x - \log(1 - x)$. Calcula $x^\star(t)$ para $t = 10$." answer={0.09009804864072155} rtol={1e-4} hints={[String.raw`La condición de centralidad es $t - 1/x + 1/(1 - x) = 0$.`, String.raw`Multiplica por $x(1 - x)$: queda $t x^2 - (t + 2)x + 1 = 0$. ¿Cuál de las dos raíces está en $(0, 1)$?`]} solution="La condición de centralidad, $t - \tfrac{1}{x} + \tfrac{1}{1 - x} = 0$, multiplicada por $x(1 - x)$ da $t x^2 - (t + 2)x + 1 = 0$. Con $t = 10$, $x = (12 \pm \sqrt{104})/20$, y la raíz en $(0, 1)$ es $x^\star(10) = (12 - \sqrt{104})/20 \approx 0.0901$. El subóptimo es $0.0901 - 0 = 0.0901$, por debajo de la cota $m/t = 2/10 = 0.2$; y es casi $n/t = 0.1$, como predice el análisis cerca de un vértice." commonMistakes={{ "1.1098": String.raw`Esa es la otra raíz de la cuadrática, $(12 + \sqrt{104})/20$, que está fuera de $(0, 1)$.`, "0.1": String.raw`Es la aproximación asintótica $n/t$, no el valor exacto: con $t = 10$ todavía hay una diferencia del 10 %.`, "0.2": String.raw`Esa es la cota $m/t$ del subóptimo, no el punto del camino central.` }} />
+
+<NumericExercise id="etapas-barrera" title="¿Cuántos centrados?" difficulty={1} question="Un método de barrera con $m = 100$ restricciones empieza con $t_0 = 1$ y multiplica $t$ por $\mu = 10$ tras cada centrado. ¿Cuántos centrados hacen falta en total, contando el inicial en $t_0$, para garantizar un gap $m/t \le 10^{-6}$?" answer={9} hints={["Tras el centrado $k$ (contando desde 0), $t = 10^k$.", String.raw`Necesitas $100/10^k \le 10^{-6}$.`]} solution="Tras el centrado $k$ (el inicial es $k = 0$) se tiene $t = 10^k$ y la cota $m/t = 10^{2 - k}$. La condición $10^{2 - k} \le 10^{-6}$ exige $k \ge 8$. Son los centrados $k = 0, 1, \dots, 8$: nueve en total, es decir, ocho actualizaciones de $t$ más el centrado inicial, como en la fórmula $\lceil\log(m/(\eps t_0))/\log\mu\rceil + 1$." commonMistakes={{ "8": "Esas son las actualizaciones de $t$. Falta el centrado inicial en $t_0 = 1$, que también hay que hacer.", "6": "Has olvidado el factor $m = 100$ (la cota es $m/t$, no $1/t$) y has contado solo las actualizaciones de $t$, sin el centrado inicial.", "7": "Con $k = 7$, $m/t = 10^{-5}$, todavía por encima de $10^{-6}$." }} />
+
+<NumericExercise id="grado-conico" title="La cota en un problema cónico" difficulty={2} question="Un problema tiene una restricción semidefinida $\mat{X} \in \mathbb{S}^{10}_+$, cinco restricciones de cono de segundo orden y 20 desigualdades lineales. ¿Qué cota de subóptimo garantiza el punto del camino central con $t = 10^4$?" answer={0.004} rtol={1e-6} hints={[String.raw`El papel de $m$ lo hace el grado total $\sum_i\theta_i$ de la barrera.`, String.raw`$-\log\det$ en $\mathbb{S}^p$ tiene grado $p$; cada cono de segundo orden, grado 2; cada desigualdad lineal, grado 1.`]} solution="El grado total es $\theta = 10 + 5\cdot 2 + 20 = 40$, así que la cota es $\theta/t = 40/10^4 = 0.004$. No importa la dimensión de cada cono de segundo orden, ni que $\mat{X}$ tenga 55 entradas independientes." commonMistakes={{ "0.0035": String.raw`Has contado cada cono de segundo orden con grado 1. Su barrera, $-\log(w^2 - \norm{\vb{u}}^2)$, tiene grado 2.`, "0.0085": String.raw`Has contado las 55 entradas independientes de $\mat{X}$. El grado de $-\log\det$ en $\mathbb{S}^{10}$ es 10.`, "0.0031": String.raw`Has contado la SDP con grado 1, pero $-\log\det\mat{X}$ es homogénea de grado $p = 10$: $\log\det(s\mat{X}) = \log\det\mat{X} + 10\log s$.` }} />
+
+<NumericExercise id="constante-gamma" title="La constante universal" difficulty={2} question="En la cota de iteraciones de Newton para funciones autoconcordantes, $\gamma = \alpha\beta(1 - 2\alpha)^2/(20 - 8\alpha)$. Con los parámetros del retroceso $\alpha = 0.1$ y $\beta = 0.8$, ¿cuánto vale $1/\gamma$?" answer={375} rtol={1e-6} hints={["Calcula por separado el numerador y el denominador."]} solution="$\gamma = 0.1\cdot 0.8\cdot 0.8^2/(20 - 0.8) = 0.0512/19.2 = 0.002\overline{6}$, así que $1/\gamma = 375$. La cota dice que cada iteración de la fase amortiguada baja $f$ al menos $1/375$: con $f(\vb{x}_0) - p^\star = 10$ garantiza unas 3750 iteraciones más la fase cuadrática. En la práctica bastan entre 5 y 15. La cota es pésima en las constantes y excelente en lo que importa: no depende del problema." commonMistakes={{ "300": String.raw`Has usado $1 - 2\alpha = 0.8$ sin elevarlo al cuadrado: $(1 - 2\alpha)^2 = 0.64$.`, "390.625": String.raw`Has olvidado el término $-8\alpha$ del denominador: es $20 - 0.8 = 19.2$, no 20.` }} />
+
+<Quiz id="sigma-centrado" title="Qué hace σ" difficulty={2} question="En el método primal-dual, ¿qué ocurre en los extremos del parámetro de centrado $\sigma$?" options={[String.raw`Con $\sigma = 0$ se apunta a las KKT exactas (dirección afín): progreso ambicioso pero pasos cada vez más cortos; con $\sigma = 1$ se apunta al punto central con el mismo $\mu$: se centra pero $\mu$ no baja.`, String.raw`Con $\sigma = 0$ el método se reduce al método de barrera y con $\sigma = 1$ a Newton puro.`, String.raw`$\sigma$ es la fracción $\eta$ del paso hasta la frontera: con $\sigma = 1$ se llega a la frontera.`, String.raw`Con $\sigma = 1$ los residuos $\vb{r}_p$ y $\vb{r}_d$ no cambian, y con $\sigma = 0$ se anulan en un paso.`]} answer={0} optionNotes={[String.raw`Correcto. Lo has visto en la figura de los residuos: con $\sigma = 1$, $\mu$ se estanca; los buenos valores fijos están entre 0.05 y 0.3, y Mehrotra lo elige en cada iteración.`, String.raw`El método de barrera tiene dos bucles y solo mueve el primal; ningún valor de $\sigma$ lo reproduce. Y Newton se aplica en todos los casos: $\sigma$ cambia el sistema al que se aplica.`, String.raw`Son dos parámetros distintos. $\eta$ recorta el paso para no tocar la frontera; $\sigma$ elige el objetivo $x_i s_i = \sigma\mu$ de la dirección.`, String.raw`Los residuos lineales bajan en el factor $1 - \alpha$ para cualquier $\sigma$, porque sus ecuaciones son lineales; $\sigma$ solo cambia la ecuación de la complementariedad.`]} explanation="$\sigma$ reparte el paso entre avanzar hacia el óptimo (reducir $\mu$) y volver al camino central (igualar los productos $x_i s_i$). Mehrotra usa $\sigma = (\mu_{\text{af}}/\mu)^3$: pequeño si la dirección afín funciona, grande si se atasca." />
+
+<Quiz id="representacion-camino" title="El camino depende de la descripción" difficulty={2} question="Añades a un LP una copia exacta de una de sus restricciones, $\tilde{\vb{a}}_1\T\vb{x} \le b_1$. El conjunto factible no cambia. ¿Qué cambia en el método de barrera?" options={[String.raw`Nada: el camino central depende solo del conjunto factible y del objetivo.`, String.raw`El camino central y el centro analítico se alejan de esa restricción, y la cota pasa a $(m + 1)/t$.`, String.raw`Solo cambia el punto final del camino: el óptimo pasa a ser otro vértice.`, String.raw`La barrera deja de ser autoconcordante, porque aparece un término $-2\log s_1$.`]} answer={1} optionNotes={[String.raw`Es la intuición natural, pero falsa: la barrera es $-\sum_i\log s_i$, que depende de la lista de restricciones. La copia duplica el peso del término $-\log s_1$. Pruébalo con el interruptor de la figura del camino central.`, "Correcto. La fuerza de la restricción repetida se duplica, el equilibrio se desplaza y el gap del punto dual del camino central cuenta $m + 1$ restricciones. Las restricciones redundantes empeoran la cota y pueden ralentizar el método; los preprocesadores las eliminan.", "El óptimo del LP no cambia: el conjunto factible y el objetivo son los mismos. Cambia el camino que lleva hasta él.", String.raw`Multiplicar una función autoconcordante por $a \ge 1$ la deja autoconcordante, y la suma de autoconcordantes también lo es.`]} explanation="El camino central es un objeto de la **barrera**, no del conjunto. Por eso Nesterov y Nemirovskii hablan del parámetro de la barrera: describir el mismo poliedro con más desigualdades de las necesarias tiene un coste." />
+
+<Quiz id="ipm-redes" title="Punto interior y redes neuronales" difficulty={2} question="¿Por qué no se usan métodos de punto interior para entrenar redes neuronales profundas? Marca todas las razones correctas." options={[String.raw`Cada iteración resuelve un sistema lineal con un hessiano de tamaño $d\times d$, inviable con millones o miles de millones de parámetros.`, "La pérdida no es convexa, y la teoría de barreras autoconcordantes y certificados duales se apoya en la convexidad.", "Los métodos de punto interior solo resuelven programas lineales.", "Con minilotes las funciones y sus derivadas son estimaciones ruidosas, y Newton necesita valores exactos para su convergencia rápida.", "Necesitan muchas más iteraciones que el descenso estocástico por gradiente."]} answer={[0, 1, 3]} optionNotes={["Correcto. Incluso guardar el hessiano de una red de $10^9$ parámetros requiere $10^{18}$ números; factorizarlo, $10^{27}$ operaciones.", "Correcto. Sin convexidad no hay garantía de que el camino central exista ni de que el gap certifique nada.", "Falso: resuelven QP, SOCP, SDP y conos exponenciales; es justo lo que hacen Clarabel o MOSEK.", "Correcto. La fase cuadrática de Newton depende de gradientes y hessianos exactos; con ruido, la ventaja desaparece y el coste por iteración se queda.", "Al contrario: necesitan muchísimas menos iteraciones (decenas frente a cientos de miles). El problema es el coste de cada una."]} explanation="El punto interior intercambia iteraciones caras por muy pocas iteraciones. Ese intercambio es excelente con decenas de miles de variables y datos exactos, y ruinoso con miles de millones de parámetros y gradientes estocásticos. Donde sí aparece en ML es como capa de optimización o en problemas convexos auxiliares." />
+
+<ProofExercise id="certificado-mt" title="El certificado m/t" difficulty={2} statement="Si $\vb{x}^\star(t)$ es el punto del camino central para $t > 0$, entonces $f_0(\vb{x}^\star(t)) - p^\star \le m/t$." setup="Por las condiciones de centralidad, $\vb{x}^\star(t)$ es estrictamente factible y $t\,\grad f_0(\vb{x}^\star) + \sum_i \frac{1}{-f_i(\vb{x}^\star)}\grad f_i(\vb{x}^\star) + \mat{A}\T\hat{\vb{\nu}} = \vb{0}$ para algún $\hat{\vb{\nu}}$." steps={[
+  { prompt: "¿Qué punto dual construyes?", options: [String.raw`$\lambda_i = -1/(t f_i(\vb{x}^\star))$ y $\vb{\nu} = \hat{\vb{\nu}}/t$: son positivos porque $f_i(\vb{x}^\star) < 0$.`, String.raw`$\lambda_i = 1/t$ para todo $i$ y $\vb{\nu} = \vb{0}$.`, String.raw`$\lambda_i = -t f_i(\vb{x}^\star)$, que también es positivo.`], answer: 0, optionNotes: [String.raw`Correcto. Dividiendo la condición de centralidad por $t$, quedan exactamente los coeficientes que necesita la estacionariedad del lagrangiano.`, String.raw`El producto $\lambda_i f_i$ sería $f_i/t$, distinto para cada restricción, y la estacionariedad no se cumpliría: los pesos $1/(-f_i)$ de la condición de centralidad desaparecerían.`, String.raw`Es positivo, pero no reproduce los coeficientes $1/(-t f_i)$ de la condición de centralidad dividida por $t$. Con él el gradiente del lagrangiano no se anula.`] },
+  { prompt: String.raw`¿Por qué $\vb{x}^\star(t)$ minimiza $L(\cdot, \vb{\lambda}, \vb{\nu}) = f_0 + \sum_i\lambda_i f_i + \vb{\nu}\T(\mat{A}\cdot - \vb{b})$?`, options: [String.raw`Porque su gradiente se anula allí (es la condición de centralidad dividida por $t$) y $L$ es convexa en $\vb{x}$ al ser $\vb{\lambda} \succ \vb{0}$.`, String.raw`Porque $\vb{x}^\star(t)$ es factible.`, String.raw`Porque $\vb{x}^\star(t)$ minimiza $f_0$ en el conjunto factible.`], answer: 0, optionNotes: [String.raw`Exacto. Gradiente nulo más convexidad implica mínimo global. Por eso $g(\vb{\lambda}, \vb{\nu}) = L(\vb{x}^\star(t), \vb{\lambda}, \vb{\nu})$ sin resolver nada.`, String.raw`La factibilidad no dice nada sobre los mínimos de $L$, que es un problema sin restricciones en $\vb{x}$.`, String.raw`Falso: $\vb{x}^\star(t)$ no es el óptimo del problema (eso es justo lo que se está acotando).`] },
+  { prompt: String.raw`¿Cuánto vale $g(\vb{\lambda}, \vb{\nu})$?`, options: [String.raw`$f_0(\vb{x}^\star) + \sum_i\lambda_i f_i(\vb{x}^\star) + \vb{\nu}\T(\mat{A}\vb{x}^\star - \vb{b}) = f_0(\vb{x}^\star) - m/t$, porque cada $\lambda_i f_i(\vb{x}^\star) = -1/t$ y $\mat{A}\vb{x}^\star = \vb{b}$.`, String.raw`$f_0(\vb{x}^\star) + m/t$.`, String.raw`$f_0(\vb{x}^\star)$, porque en el óptimo la holgura complementaria anula $\sum_i\lambda_i f_i$.`], answer: 0, optionNotes: [String.raw`Correcto: los $m$ términos valen $-1/t$ cada uno.`, String.raw`Error de signo: $\lambda_i > 0$ y $f_i < 0$, así que cada producto es negativo.`, String.raw`Aquí la holgura complementaria no se cumple: está perturbada a $-\lambda_i f_i = 1/t$. Esa es precisamente la diferencia con las KKT.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`Por dualidad débil, $p^\star \ge g(\vb{\lambda}, \vb{\nu}) = f_0(\vb{x}^\star) - m/t$, así que $f_0(\vb{x}^\star) - p^\star \le m/t$.`, String.raw`Por dualidad fuerte, $p^\star = g(\vb{\lambda}, \vb{\nu})$, así que el subóptimo es exactamente $m/t$.`, String.raw`Como $\vb{x}^\star(t)$ es factible, $f_0(\vb{x}^\star) \ge p^\star$, y eso basta.`], answer: 0, optionNotes: ["Exacto. Solo hace falta la dualidad débil, que vale siempre; ni siquiera se usa la condición de Slater.", String.raw`La dualidad fuerte dice que $p^\star = \max g$, no que este punto dual concreto sea el óptimo. De hecho no lo es: en un LP el subóptimo real se acerca a $n/t < m/t$.`, String.raw`Esa desigualdad es cierta pero va en la dirección contraria: da una cota inferior del subóptimo (que es $\ge 0$), no la superior que buscamos.`] }
+]} conclusion="Por tanto $\vb{x}^\star(t)$ es $m/t$-subóptimo, y el par $(\vb{x}^\star(t), \vb{\lambda}^\star(t))$ certifica su propio gap. El mismo argumento, con logaritmos generalizados de grados $\theta_i$, da la cota $\sum_i\theta_i/t$ para problemas cónicos." />
+
+<ProofExercise id="autoconcordancia-suma" title="La barrera de un poliedro es autoconcordante" difficulty={3} statement="La función $-\log x$ es autoconcordante en $x > 0$, la suma de dos funciones autoconcordantes también lo es, y por tanto $\phi(\vb{x}) = -\sum_i\log(b_i - \tilde{\vb{a}}_i\T\vb{x})$ es autoconcordante en su dominio." setup="Recuerda la definición: $f$ convexa es autoconcordante si $\abs{f'''} \le 2(f'')^{3/2}$ en su dominio; en $\R^n$, si lo es cada restricción a una recta." steps={[
+  { prompt: String.raw`¿Cómo compruebas que $f(x) = -\log x$ es autoconcordante?`, options: [String.raw`$f'' = 1/x^2$ y $f''' = -2/x^3$, así que $\abs{f'''} = 2/x^3 = 2(1/x^2)^{3/2}$: se cumple con igualdad.`, String.raw`$f'' = -1/x^2 < 0$, así que la condición se cumple trivialmente.`, String.raw`Es convexa y tiende a infinito en la frontera, y eso equivale a ser autoconcordante.`], answer: 0, optionNotes: [String.raw`Correcto. Es el caso extremo, y por eso la constante 2 de la definición está elegida así.`, String.raw`Error de signo: $f' = -1/x$, así que $f'' = 1/x^2 > 0$. Con $f'' < 0$ la función ni siquiera sería convexa.`, String.raw`No: $1/x$ también es convexa y explota en $0$, y no es autoconcordante para $x > 8/9$.`] },
+  { prompt: String.raw`Para $f = f_1 + f_2$ con $f_1, f_2$ autoconcordantes en $\R$, ¿cuál es el primer paso?`, options: [String.raw`$\abs{f'''} \le \abs{f_1'''} + \abs{f_2'''} \le 2\big((f_1'')^{3/2} + (f_2'')^{3/2}\big)$.`, String.raw`$\abs{f'''} = \abs{f_1'''} + \abs{f_2'''}$.`, String.raw`$(f'')^{3/2} = (f_1'')^{3/2} + (f_2'')^{3/2}$.`], answer: 0, optionNotes: [String.raw`Correcto: desigualdad triangular y la hipótesis aplicada a cada sumando.`, String.raw`Solo es una desigualdad: las terceras derivadas pueden tener signos opuestos y cancelarse.`, String.raw`Falso en general: $x \mapsto x^{3/2}$ no es aditiva. Con $f_1'' = f_2'' = 1$, el lado izquierdo es $2^{3/2} \approx 2.83$ y el derecho, 2.`] },
+  { prompt: String.raw`¿Qué desigualdad entre números $a, b \ge 0$ cierra el argumento?`, options: [String.raw`$a^{3/2} + b^{3/2} \le (a + b)^{3/2}$, porque $(a + b)^{3/2} = a(a + b)^{1/2} + b(a + b)^{1/2} \ge a\cdot a^{1/2} + b\cdot b^{1/2}$.`, String.raw`$a^{3/2} + b^{3/2} \ge (a + b)^{3/2}$, por la convexidad de $x^{3/2}$.`, String.raw`$a^{3/2} + b^{3/2} \le 2(a + b)^{3/2}$, que basta porque la constante es 2.`], answer: 0, optionNotes: [String.raw`Exacto: $x^{3/2}$ es superaditiva en $[0, \infty)$. Con ella, $2\big((f_1'')^{3/2} + (f_2'')^{3/2}\big) \le 2(f_1'' + f_2'')^{3/2} = 2(f'')^{3/2}$.`, String.raw`La desigualdad va al revés: por ejemplo, $1 + 1 = 2 < 2^{3/2}$. La convexidad con $x^{3/2}(0) = 0$ da superaditividad, no subaditividad.`, String.raw`Esa desigualdad es cierta pero perdería un factor 2: obtendrías $\abs{f'''} \le 4(f'')^{3/2}$, que no es la definición.`] },
+  { prompt: String.raw`¿Cómo pasas de una variable a $\phi(\vb{x}) = -\sum_i\log(b_i - \tilde{\vb{a}}_i\T\vb{x})$ en $\R^n$?`, options: [String.raw`Restringida a una recta $\vb{x} + s\vb{v}$, cada término es $-\log(\beta_i - \gamma_i s)$ con $\beta_i > 0$: una composición de $-\log$ con una afín, cuyas derivadas escalan como $\gamma_i^2$ y $\abs{\gamma_i}^3$ y conservan la desigualdad. La suma de las restricciones es la restricción de la suma.`, String.raw`Se calcula el hessiano de $\phi$ y se comprueba que es definido positivo.`, String.raw`No se puede: la autoconcordancia solo está definida en una variable.`], answer: 0, optionNotes: [String.raw`Correcto. Si $\gamma_i = 0$ el término es constante, con derivadas nulas, y la desigualdad también se cumple.`, String.raw`Eso prueba la convexidad (estricta, si $\mat{A}$ tiene rango $n$), no la autoconcordancia, que habla de la tercera derivada.`, String.raw`Sí se puede: la definición en $\R^n$ es precisamente que lo sean todas las restricciones a rectas.`] }
+]} conclusion="Por tanto la barrera logarítmica de cualquier poliedro es autoconcordante, y también $t\,\vb{c}\T\vb{x} + \phi(\vb{x})$ para todo $t > 0$, porque sumar una lineal no cambia $f''$ ni $f'''$. Es lo que hace que el número de pasos de Newton por centrado no dependa de los datos." />
+
+<CodeExercise id="newton-centering" title="Centrado por Newton sin salir del dominio" difficulty={3} prompt="Implementa `newton_centering(t, c, A, b, x0)`, que minimice $t\,\vb{c}\T\vb{x} - \sum_i\log(b_i - \tilde{\vb{a}}_i\T\vb{x})$ con Newton amortiguado y devuelva el minimizador. Requisitos: lanzar `ValueError` si `x0` no es estrictamente factible; en el retroceso, **reducir el paso hasta que** `b - A @ (x + paso*dx) > 0` **antes** de evaluar el objetivo y la condición de Armijo (los tests sustituyen `np.log` por una versión que lanza un error si recibe un número no positivo, así que evaluar el objetivo fuera del dominio hace fallar el test); parar cuando $\lambda^2/2 \le$ `tol`. El código inicial es la versión ingenua: funciona hasta que el paso completo atraviesa una restricción." starter={`import numpy as np
+
+def newton_centering(t, c, A, b, x0, tol=1e-9, alpha=0.01, beta=0.5, max_iter=100):
+    """Minimiza t c^T x - sum(log(b - A x)) desde x0 estrictamente factible. Devuelve x."""
+    A, b, c = np.asarray(A, dtype=float), np.asarray(b, dtype=float), np.asarray(c, dtype=float)
+    x = np.asarray(x0, dtype=float).copy()
+    f = lambda z: t * c @ z - np.sum(np.log(b - A @ z))
+    for _ in range(max_iter):
+        s = b - A @ x
+        g = t * c + A.T @ (1 / s)
+        H = A.T @ ((1 / s**2)[:, None] * A)
+        dx = -np.linalg.solve(H, g)
+        lam2 = -g @ dx
+        if lam2 / 2 <= tol:
+            break
+        paso = 1.0
+        # tu código: antes de Armijo, el paso debe dejar b - A(x + paso dx) > 0
+        while f(x + paso * dx) > f(x) - alpha * paso * lam2:
+            paso *= beta
+        x = x + paso * dx
+    return x`} tests={`import numpy as np
+
+class _log_estricto:
+    "Sustituye np.log por una versión que falla con argumentos no positivos (np.errstate no avisa en todas las plataformas)"
+    def __enter__(self):
+        self._orig = orig = np.log
+        def log(x, *args, **kwargs):
+            if np.any(np.asarray(x) <= 0):
+                raise FloatingPointError("logaritmo de un número no positivo: el paso salió del dominio")
+            return orig(x, *args, **kwargs)
+        np.log = log
+        return self
+    def __exit__(self, *exc):
+        np.log = self._orig
+        return False
+
+def _check(t, c, A, b, x):
+    A, b, c = np.asarray(A, float), np.asarray(b, float), np.asarray(c, float)
+    x = np.asarray(x, float)
+    assert np.all(np.isfinite(x)), f"x no es finito: {x}"
+    s = b - A @ x
+    assert np.all(s > 0), f"x no es estrictamente factible: holgura mínima {s.min():.3e}"
+    g = t * c + A.T @ (1 / s)
+    H = A.T @ ((1 / s**2)[:, None] * A)
+    lam2 = g @ np.linalg.solve(H, g)
+    assert lam2 / 2 < 1e-7, f"no está centrado: lambda^2/2 = {lam2 / 2:.2e}"
+    return s
+
+def test_paso_que_sale():
+    "En 1D el primer paso completo de Newton atraviesa la restricción x >= 0"
+    A, b, c = [[-1.0], [1.0]], [0.0, 10.0], [1.0]
+    with _log_estricto():
+        x = newton_centering(1.0, c, A, b, [5.0])
+    _check(1.0, c, A, b, x)
+    esperado = (2 + 10 - np.sqrt(4 + 100)) / 2           # raíz de x^2 - 12 x + 10 = 0 en (0, 10)
+    assert abs(float(np.ravel(x)[0]) - esperado) < 1e-6, f"esperaba {esperado:.6f}, obtuve {x}"
+
+def test_poligono_y_certificado():
+    "LP en el plano: centrado, punto dual factible y gap m/t"
+    V = np.array([[0.3, 0.4], [3.4, 0.2], [4.0, 1.9], [2.6, 3.0], [0.5, 2.4]])
+    A, b = [], []
+    for k in range(5):
+        p, q = V[k], V[(k + 1) % 5]
+        a = np.array([q[1] - p[1], p[0] - q[0]])
+        a /= np.linalg.norm(a)
+        A.append(a); b.append(a @ p)
+    A, b = np.array(A), np.array(b)
+    c = -np.array([0.55, 1.0]) / np.hypot(0.55, 1.0)
+    for t, x0 in [(0.5, [1.0, 1.0]), (20.0, [0.6, 0.6]), (300.0, [3.3, 0.35])]:
+        with _log_estricto():
+            x = newton_centering(t, c, A, b, x0)
+        s = _check(t, c, A, b, x)
+        lam = 1 / (t * s)
+        assert np.linalg.norm(A.T @ lam + c) < 1e-3, "el punto dual 1/(t s) debería cumplir A^T lam + c = 0"
+        assert abs(c @ x + b @ lam - 5 / t) < 1e-5 * max(1.0, 5 / t), "el gap debería ser m/t"
+
+def test_lp_aleatorio():
+    "LP aleatorio de 40 x 10 desde un punto pegado a la frontera"
+    rng = np.random.default_rng(0)
+    A = rng.normal(size=(40, 10))
+    x0 = rng.normal(size=10)
+    b = A @ x0 + rng.uniform(0.5, 1.5, size=40)
+    b[np.argmin(b - A @ x0)] = (A @ x0)[np.argmin(b - A @ x0)] + 1e-6
+    c = -A.T @ rng.uniform(0.1, 1.0, size=40)
+    with _log_estricto():
+        x = newton_centering(50.0, c, A, b, x0)
+    _check(50.0, c, A, b, x)
+
+def test_x0_no_factible():
+    "Si x0 no es estrictamente factible, ValueError"
+    A, b, c = [[-1.0], [1.0]], [0.0, 10.0], [1.0]
+    for x0 in ([0.0], [12.0]):
+        try:
+            newton_centering(1.0, c, A, b, x0)
+        except ValueError:
+            continue
+        raise AssertionError(f"con x0 = {x0} debería lanzar ValueError")
+`} solution={`import numpy as np
+
+def newton_centering(t, c, A, b, x0, tol=1e-9, alpha=0.01, beta=0.5, max_iter=100):
+    A, b, c = np.asarray(A, dtype=float), np.asarray(b, dtype=float), np.asarray(c, dtype=float)
+    x = np.asarray(x0, dtype=float).copy()
+    if np.any(b - A @ x <= 0):
+        raise ValueError("x0 no es estrictamente factible")
+    f = lambda z: t * c @ z - np.sum(np.log(b - A @ z))
+    for _ in range(max_iter):
+        s = b - A @ x
+        g = t * c + A.T @ (1 / s)
+        H = A.T @ ((1 / s**2)[:, None] * A)
+        dx = -np.linalg.solve(H, g)
+        lam2 = -g @ dx
+        if lam2 / 2 <= tol:
+            break
+        paso = 1.0
+        while np.any(b - A @ (x + paso * dx) <= 0):   # primero, el dominio
+            paso *= beta
+        fx = f(x)
+        while f(x + paso * dx) > fx - alpha * paso * lam2 and paso > 1e-14:
+            paso *= beta
+        x = x + paso * dx
+    return x`} hints={["Comprueba la factibilidad de `x0` antes del bucle con `np.any(b - A @ x <= 0)`.", "Añade un primer bucle `while` que reduzca `paso` mientras `np.any(b - A @ (x + paso * dx) <= 0)`. Ese bucle no llama a `np.log`.", "Solo después de ese bucle evalúa `f` en el punto candidato para la condición de Armijo."]} />
+
+## Resumen
+
+<KeyIdea>Un método de punto interior cambia las desigualdades por una barrera logarítmica, resuelve con Newton una sucesión de problemas suaves cuyos minimizadores forman el camino central y, en cada punto de ese camino, tiene gratis un punto dual que certifica un gap de exactamente $m/t$; la autoconcordancia de la barrera hace que el número total de pasos de Newton no dependa de los datos sino solo del número de restricciones y de la precisión.</KeyIdea>
+
+- La barrera $\phi = -\sum_i\log(-f_i)$ es convexa, suave y explota en la frontera; minimizar $t f_0 + \phi$ aproxima el problema con restricciones tanto mejor cuanto mayor es $t$.
+- El camino central $\vb{x}^\star(t)$ resuelve las KKT con la holgura complementaria perturbada a $-\lambda_i f_i = 1/t$. Su punto dual $\lambda_i = -1/(t f_i)$ da un gap de $m/t$; en un LP no degenerado el subóptimo real es $\approx n/t$.
+- El método de barrera centra con Newton amortiguado (con un retroceso que respeta el dominio antes que Armijo), multiplica $t$ por $\mu$ y para cuando $m/t \le \eps$. Necesita una fase I o un arranque estrictamente factible. En la práctica, $\mu$ entre 10 y 100 y unas pocas decenas de pasos de Newton en total.
+- La autoconcordancia, $\abs{f'''} \le 2(f'')^{3/2}$, es invariante afín, se conserva por sumas y composiciones afines y da una cota de iteraciones de Newton con constantes universales. Con ella, el método de barrera necesita $\bigO(\sqrt{m}\log(m/(t_0\eps)))$ pasos de Newton.
+- El método primal-dual da un solo paso de Newton por iteración sobre las KKT perturbadas, arranca sin ser factible (los residuos lineales bajan en el factor $1 - \alpha$), controla el centrado con $\sigma$ y, con el predictor-corrector de Mehrotra, resuelve LP en 10 a 50 iteraciones casi independientemente del tamaño.
+- Con logaritmos generalizados ($-\log\det$, $-\log(w^2 - \norm{\vb{u}}^2)$), lo mismo resuelve SOCP y SDP con gap $\sum_i\theta_i/t$. Los solvers cónicos modernos (Clarabel, ECOS, MOSEK) añaden embebido homogéneo, factorizaciones dispersas y tolerancias relativas que conviene comprobar.
