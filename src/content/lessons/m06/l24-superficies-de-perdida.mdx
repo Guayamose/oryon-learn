@@ -1,0 +1,808 @@
+---
+lesson: m06-l24
+status: completa
+---
+
+import LandscapeSlicer from '@/widgets/m06/l24/LandscapeSlicer';
+import EdgeOfStabilityLab from '@/widgets/m06/l24/EdgeOfStabilityLab';
+import ModeConnectivityPath from '@/widgets/m06/l24/ModeConnectivityPath';
+import SamPerturbation from '@/widgets/m06/l24/SamPerturbation';
+
+## Motivación: depurar un entrenamiento exige conocer el terreno
+
+Entrenas tu GPT con descenso por gradiente de lote grande y la pérdida, en lugar de bajar suavemente, sube y baja en dientes de sierra durante miles de pasos sin llegar a explotar. Bajas la tasa de aprendizaje a la mitad y la curva se suaviza durante un rato, pero los dientes vuelven. Otro día entrenas dos copias del mismo modelo con semillas distintas, promedias sus pesos y el resultado es peor que el azar; en cambio, si las dos copias parten del mismo modelo preentrenado, la media funciona igual de bien que cada una. Y un compañero te asegura que su optimizador generaliza mejor porque «encuentra mínimos planos».
+
+Las tres observaciones hablan de la **geometría** de la función de pérdida $\Loss(\theta)$ en un espacio de millones de dimensiones: su curvatura, cómo cambia esa curvatura durante el entrenamiento y si las soluciones están aisladas o unidas por valles. La lección anterior estudió lo que se puede demostrar sobre esa geometría (la <Ref to="m06.strict-saddle-property">propiedad de silla estricta</Ref> y los paisajes benignos); esta estudia lo que se **mide**. Construiremos las herramientas de diagnóstico desde cero (cortes de la pérdida, productos Hessiano-vector, iteración de la potencia y Lanczos), reproduciremos los fenómenos que han cambiado la forma de pensar el entrenamiento (el espectro del Hessiano, el borde de estabilidad, la conectividad de modos) y terminaremos con SAM, un optimizador que busca regiones planas a propósito.
+
+Hay una advertencia que recorre toda la lección. Esta es una literatura empírica y todavía abierta: algunas afirmaciones son teoremas, otras son regularidades muy robustas y otras son hipótesis que se citan como si fueran hechos. Iremos separándolas, y la última sección las ordena.
+
+## Mirar un paisaje de millones de dimensiones
+
+### La interpolación lineal
+
+La herramienta más simple es un corte unidimensional. Dados la inicialización $\theta_0$ y la solución entrenada $\theta^\star$, se evalúa la pérdida en el segmento que las une:
+
+$$
+g(t) = \Loss\big((1 - t)\,\theta_0 + t\,\theta^\star\big), \qquad t \in [-0.25, 1.25].
+$$
+
+Goodfellow, Vinyals y Saxe (2015) lo hicieron con redes de su época y encontraron casi siempre una curva monótona: ningún obstáculo entre la inicialización y la solución, aunque la trayectoria real del optimizador no sea esa recta. Trabajos posteriores (Lucas et al., 2021) confirmaron que esta monotonía es frecuente, pero no universal: se rompe sobre todo con optimizadores adaptativos como Adam usados con tasas de aprendizaje grandes, y en general en las redes que se alejan mucho de su inicialización. Es una observación sobre un corte, no sobre el camino del entrenamiento.
+
+### Cortes aleatorios en una y dos dimensiones
+
+Para mirar alrededor de una solución se eligen una o dos direcciones $\vb{\delta}_1, \vb{\delta}_2 \in \R^p$ y se dibuja
+
+$$
+f(\alpha, \beta) = \Loss(\theta^\star + \alpha\,\vb{\delta}_1 + \beta\,\vb{\delta}_2).
+$$
+
+<Definition title="Visualización de paisajes de pérdida">
+La <Concept id="m06.loss-landscape-visualization">visualización de paisajes de pérdida</Concept> es el conjunto de técnicas que representan $\Loss: \R^p \to \R$ mediante restricciones a subespacios afines de dimensión 1 o 2: el segmento entre dos puntos (interpolación lineal), $t \mapsto \Loss(\theta^\star + t\vb{\delta})$ o el plano $\theta^\star + \spn\{\vb{\delta}_1, \vb{\delta}_2\}$. Las direcciones pueden ser aleatorias, salir de los datos (la diferencia entre dos soluciones, los autovectores extremos del Hessiano) o estar normalizadas para que el corte no dependa de la escala de los pesos.
+</Definition>
+
+Antes de mirar dibujos conviene saber qué pueden ver. Un corte aleatorio ve una media, no un extremo.
+
+<Theorem title="Lo que ve una dirección aleatoria">
+Sea $\mat{H} \in \R^{p\times p}$ simétrica con autovalores $\lambda_1 \ge \cdots \ge \lambda_p$ y sea $\hat{\vb{\delta}}$ uniforme en la esfera unidad de $\R^p$. Entonces
+$$
+\E\big[\hat{\vb{\delta}}\T\mat{H}\hat{\vb{\delta}}\big] = \frac{\tr\mat{H}}{p} = \frac{1}{p}\sum_{i=1}^p \lambda_i,
+$$
+y dos direcciones aleatorias independientes cumplen $\E\big[(\hat{\vb{\delta}}_1\T\hat{\vb{\delta}}_2)^2\big] = 1/p$.
+</Theorem>
+
+<Proof>
+Por simetría, $\E[\hat{\vb{\delta}}\hat{\vb{\delta}}\T]$ es invariante por conjugación con cualquier matriz ortogonal, luego es $c\,\mat{I}$; su traza es $\E[\norm{\hat{\vb{\delta}}}^2] = 1$, así que $c = 1/p$. Entonces $\E[\hat{\vb{\delta}}\T\mat{H}\hat{\vb{\delta}}] = \E[\tr(\mat{H}\hat{\vb{\delta}}\hat{\vb{\delta}}\T)] = \tr(\mat{H}\,\E[\hat{\vb{\delta}}\hat{\vb{\delta}}\T]) = \tr\mat{H}/p$. Para la segunda, condiciona en $\hat{\vb{\delta}}_1$: $\E[(\hat{\vb{\delta}}_1\T\hat{\vb{\delta}}_2)^2 \given \hat{\vb{\delta}}_1] = \hat{\vb{\delta}}_1\T\,\E[\hat{\vb{\delta}}_2\hat{\vb{\delta}}_2\T]\,\hat{\vb{\delta}}_1 = 1/p$.
+</Proof>
+
+La curvatura a lo largo de una dirección aleatoria es la **media** de los autovalores. Si el Hessiano tiene un puñado de autovalores grandes y cientos de miles casi nulos, como veremos que ocurre, el corte aleatorio pasa casi ortogonal a las direcciones de curvatura alta y las promedia con el resto: con $p = 10^6$ y un autovalor atípico de $200$, su contribución a la curvatura media es $2\times 10^{-4}$. Por eso un corte aleatorio de una red grande parece casi siempre un cuenco suave, y por eso sacar conclusiones de él es arriesgado. En las redes de la figura siguiente, con solo $p = 1731$ parámetros, la curvatura en la dirección del corte es del orden del $0.1$ al $2$ % de $\lambda_{\max}$, y menos aún tras algunos reescalados.
+
+### La normalización por filtros
+
+El segundo problema es la escala. Una red con ReLU computa la misma función si multiplicas los pesos y el sesgo de una capa por $c > 0$ y los pesos de la capa siguiente por $1/c$, porque $\relu(c z) = c\,\relu(z)$. Con normalización por lotes ocurre algo más fuerte: cada filtro seguido de BatchNorm puede reescalarse libremente (es la <Ref to="m15.normalization-scale-invariance">invariancia de escala de la normalización</Ref>). Una perturbación de tamaño fijo no significa lo mismo para una capa de pesos grandes que para una de pesos pequeños, y comparar cortes entre redes con distinta escala de pesos compara escalas, no geometría.
+
+Li, Xu, Taylor, Studer y Goldstein (2018) propusieron normalizar cada dirección **filtro a filtro**. Si $\theta_{\ell, i}$ es el filtro $i$ de la capa $\ell$ (en una capa densa, el vector de pesos que entra en la neurona $i$) y $\vb{d}_{\ell, i}$ el trozo correspondiente de una dirección gaussiana, se toma
+
+$$
+\vb{\delta}_{\ell, i} = \frac{\vb{d}_{\ell, i}}{\norm{\vb{d}_{\ell, i}}}\,\norm{\theta_{\ell, i}},
+$$
+
+y se anulan las componentes de sesgos y parámetros de normalización. Cada filtro se perturba en proporción a su propio tamaño.
+
+<Theorem title="Invariancia de los cortes normalizados por filtros">
+Sea $f_\theta$ una red densa con activaciones ReLU y sea $T_c$ el reescalado que multiplica pesos y sesgo de la capa $\ell$ por $c > 0$ y los pesos de la capa $\ell + 1$ por $1/c$. Si $\vb{\delta}$ es la dirección normalizada por filtros construida en $\theta$ con unas extracciones gaussianas $\vb{d}$, y $\vb{\delta}'$ la construida en $T_c\theta$ con las mismas extracciones, entonces $\Loss(T_c\theta + \alpha\vb{\delta}'_1 + \beta\vb{\delta}'_2) = \Loss(\theta + \alpha\vb{\delta}_1 + \beta\vb{\delta}_2)$ para todo $\alpha, \beta$.
+</Theorem>
+
+<Proof>
+Los filtros de la capa $\ell$ de $T_c\theta$ tienen norma $c\norm{\theta_{\ell, i}}$, así que $\vb{\delta}'_{\ell, i} = c\,\vb{\delta}_{\ell, i}$; los de la capa $\ell + 1$ tienen norma $\norm{\theta_{\ell+1, j}}/c$, así que $\vb{\delta}'_{\ell+1, j} = \vb{\delta}_{\ell+1, j}/c$; el resto no cambia y los sesgos no se perturban. Como $T_c$ es lineal, $T_c\theta + \alpha\vb{\delta}'_1 + \beta\vb{\delta}'_2 = T_c(\theta + \alpha\vb{\delta}_1 + \beta\vb{\delta}_2)$, y $f_{T_c\varphi} = f_\varphi$ para todo $\varphi$ por la homogeneidad positiva de ReLU. El mismo argumento, filtro a filtro, vale para un filtro seguido de BatchNorm, cuya salida no cambia al multiplicarlo por $c > 0$.
+</Proof>
+
+Fíjate en lo que el teorema **no** dice: no hace invariante el corte a cualquier reparametrización (reescalar una sola neurona cambia las normas de las filas de la capa siguiente de forma desigual) y no arregla el problema de la media del teorema anterior. Corrige la escala; no la dimensión.
+
+<Figure title="Rebanar la pérdida" interactive caption="Cortes 2D precalculados de cuatro MLP ReLU con 7 capas ocultas de 16 neuronas (una capa de entrada y seis de 16 a 16; 1731 parámetros), entrenados con SGD con momentum y un decaimiento de pesos (weight decay) pequeño en un problema de espirales: sin y con conexiones residuales en las seis capas de 16 a 16, y con lote 16 o lote completo (600). Verás la superficie, que puedes girar, y sus curvas de nivel. Empieza en la red sin residuales y de lote completo, y compárala con las demás. Después aplica los reescalados $c = 1/4$ y $c = 8$, que multiplican la primera capa y todos los sesgos ocultos por $c$ y la capa de salida por $1/c$ sin cambiar la función: con normalización por filtros el corte no se mueve, sin ella sí. Mira también qué pasa con $\lambda_{\max}$ y qué fracción de ella ve la dirección del corte.">
+  <LandscapeSlicer client:visible />
+</Figure>
+
+Tres lecturas de la figura, con las cifras de estas redes. La red sin residuales entrenada con lote completo tiene el valle más estrecho y el mayor $\lambda_{\max}$ de las cuatro ($17.3$, frente a $7.5$ con lote 16), en la línea de lo que observaron Keskar et al. (2017) con lotes grandes; la residual es más ancha y regular, como los ResNet de Li et al., aunque en una red tan pequeña la diferencia es moderada. Segundo, el reescalado con $c = 1/4$ deja la función intacta, el corte normalizado idéntico (diferencia máxima medida: $0$) y multiplica $\lambda_{\max}$ por más de 9 en la red sin residuales de lote 16 ($7.5 \to 69.7$). Ese reescalado es la composición de los $T_c$ del teorema aplicados a cada par de capas consecutivas (los factores $c$ y $1/c$ se cancelan en las capas intermedias), y en la versión residual vale el mismo argumento porque toda la representación oculta se multiplica por $c$; por eso el corte normalizado no cambia. Tercero, la lectura «fracción de $\lambda_{\max}$» nunca llega al 2 %: el corte enseña la curvatura media, no la máxima.
+
+## El espectro del Hessiano
+
+### Productos Hessiano-vector
+
+Con $p$ en los millones no se puede formar $\hess\Loss(\theta) \in \R^{p\times p}$, pero sí multiplicarlo por un vector. El <Ref to="m03.hessian-vector-product">producto Hessiano-vector</Ref> es la derivada direccional del gradiente,
+
+$$
+\hess\Loss(\theta)\,\vb{v} = \frac{\dd}{\dd\varepsilon}\grad\Loss(\theta + \varepsilon\vb{v})\Big|_{\varepsilon = 0},
+$$
+
+y la diferenciación automática lo calcula de forma exacta con un coste de unos dos gradientes, componiendo un modo hacia delante sobre uno hacia atrás (la <Ref to="m09.mode-composition">composición de modos</Ref>; es el truco de Pearlmutter, 1994, que ya usaste en <Ref to="m06.newton-cg">Newton-CG</Ref>). Desde cero basta una diferencia centrada,
+
+$$
+\hess\Loss(\theta)\,\vb{v} \approx \frac{\grad\Loss(\theta + \varepsilon\vb{v}) - \grad\Loss(\theta - \varepsilon\vb{v})}{2\varepsilon},
+$$
+
+con error $\bigO(\varepsilon^2)$ si la tercera derivada de $\Loss$ es lipschitziana (por ejemplo, si $\Loss$ es de clase $C^4$). Esa condición importa: con ReLU el gradiente salta cuando una neurona cambia de régimen, y la diferencia finita puede dar valores absurdos; en las celdas usaremos $\tanh$ para estas medidas.
+
+### Iteración de la potencia y Lanczos
+
+Con productos $\mat{H}\vb{v}$ como única operación, la <Ref to="m09.power-iteration">iteración de la potencia</Ref> da el autovalor de mayor **módulo**: el error del autovector decrece como $\abs{\lambda_2/\lambda_1}^k$ y, como $\mat{H}$ es simétrica, el del cociente de Rayleigh como $\abs{\lambda_2/\lambda_1}^{2k}$. Al final del entrenamiento suele ser $\lambda_{\max}$, pero no siempre: si el autovalor más negativo tiene mayor módulo, la potencia converge a él. Para separar los dos extremos se usa un desplazamiento ($\mat{H} - \lambda_{\max}\mat{I}$ tiene como autovalor dominante a $\lambda_{\min} - \lambda_{\max}$) o, mejor, Lanczos.
+
+El método de Lanczos construye una base ortonormal $\vb{q}_1, \dots, \vb{q}_k$ del <Ref to="m09.krylov-subspaces">subespacio de Krylov</Ref> $\spn\{\vb{q}_1, \mat{H}\vb{q}_1, \dots, \mat{H}^{k-1}\vb{q}_1\}$ en la que $\mat{H}$ es tridiagonal,
+
+$$
+\mat{Q}_k\T\mat{H}\mat{Q}_k = \mat{T}_k = \begin{bmatrix} \alpha_1 & \beta_1 & & \\ \beta_1 & \alpha_2 & \ddots & \\ & \ddots & \ddots & \beta_{k-1} \\ & & \beta_{k-1} & \alpha_k \end{bmatrix},
+$$
+
+con una recurrencia de tres términos: $\beta_j\vb{q}_{j+1} = \mat{H}\vb{q}_j - \alpha_j\vb{q}_j - \beta_{j-1}\vb{q}_{j-1}$. Los autovalores de $\mat{T}_k$ (valores de Ritz) aproximan los extremos del espectro mucho antes que la potencia: para el mayor autovalor de una matriz semidefinida positiva con arranque aleatorio, y sin ninguna hipótesis sobre la separación de los autovalores, el error relativo esperado tras $k$ pasos está acotado por un múltiplo de $\ln p / k$ para la potencia y de $(\ln p / k)^2$ para Lanczos (Kuczyński y Woźniakowski, 1992). Cada paso cuesta un producto Hessiano-vector.
+
+En coma flotante, la recurrencia de tres términos pierde la ortogonalidad en cuanto un valor de Ritz converge, y aparecen copias espurias («fantasmas») de los autovalores ya encontrados. Para los $k \lesssim 100$ pasos que se usan en diagnóstico, la solución robusta es la **reortogonalización completa**: proyectar cada nuevo vector contra todos los anteriores, dos veces. Cuesta guardar $k$ vectores de tamaño $p$.
+
+### La densidad espectral y Lanczos estocástico
+
+<Definition title="Espectro del Hessiano">
+El <Concept id="m06.hessian-spectrum">espectro del Hessiano</Concept> de una pérdida en $\theta$ es el multiconjunto de autovalores $\lambda_1 \ge \cdots \ge \lambda_p$ de $\hess\Loss(\theta)$, que se describe con sus extremos ($\lambda_{\max}$, $\lambda_{\min}$, los autovalores atípicos) y con su densidad empírica $\phi(t) = \frac{1}{p}\sum_{i=1}^p \delta(t - \lambda_i)$, normalmente suavizada con un núcleo gaussiano de anchura $\sigma$.
+</Definition>
+
+Para estimar $\phi$ sin calcular los $p$ autovalores, Ghorbani, Krishnan y Xiao (2019) usaron cuadratura de Lanczos estocástica. Si $\mat{H} = \sum_i \lambda_i\vb{u}_i\vb{u}_i\T$ y $\vb{v}$ es unitario, $\vb{v}\T g(\mat{H})\vb{v} = \sum_i w_i\,g(\lambda_i)$ con pesos $w_i = (\vb{u}_i\T\vb{v})^2$, que suman 1 y, por el teorema de la sección anterior, valen $1/p$ en media para $\vb{v}$ aleatorio. Esa suma es una integral respecto a una medida discreta que la cuadratura de Gauss aproxima con $k$ nodos: los valores de Ritz $\theta_j$ de $\mat{T}_k$ con pesos $\tau_j = (\vb{e}_1\T\vb{y}_j)^2$, donde $\vb{y}_j$ es el autovector de $\mat{T}_k$ asociado. Promediando unas pocas sondas $\vb{v}$ y sustituyendo cada nodo por una gaussiana de anchura $\sigma$ se obtiene una estimación de $\phi$ cuyo coste es de unos cientos de productos Hessiano-vector.
+
+### Lo que se observa en redes
+
+Los estudios empíricos coinciden en una forma muy característica (Sagun et al., 2017; Ghorbani et al., 2019; Papyan, 2019):
+
+- **Una masa enorme cerca de cero.** La inmensa mayoría de los autovalores son diminutos en comparación con $\lambda_{\max}$, con una pequeña cola de negativos que no desaparece del todo al final del entrenamiento.
+- **Unos pocos autovalores atípicos** separados del resto, cuyo número está ligado a la estructura de los datos (para clasificación con $K$ clases, del orden de $K$).
+- **Dependencia de la arquitectura:** sin normalización por lotes los atípicos son más grandes y están más separados; Ghorbani et al. relacionan su supresión con que BatchNorm acelere el entrenamiento.
+
+La descomposición de Gauss-Newton ayuda a entender la forma. Para $\Loss(\theta) = \frac{1}{n}\sum_i \ell(f_\theta(\vb{x}_i), y_i)$ con salidas $f_\theta(\vb{x}_i) \in \R^K$ y jacobianos $\mat{J}_i = \partial f_\theta(\vb{x}_i)/\partial\theta \in \R^{K\times p}$,
+
+$$
+\hess\Loss(\theta) = \underbrace{\frac{1}{n}\sum_{i=1}^n \mat{J}_i\T\,\hess_f\ell_i\,\mat{J}_i}_{\mat{G}\ \text{(Gauss-Newton, semidefinida positiva)}} + \frac{1}{n}\sum_{i=1}^n\sum_{k=1}^K \frac{\partial\ell_i}{\partial f_k}\,\hess_\theta f_k(\vb{x}_i).
+$$
+
+El primer término es semidefinido positivo cuando $\ell$ es convexa en la salida (la entropía cruzada y el error cuadrático lo son) y tiene rango a lo sumo $nK$, que con sobreparametrización deja muchas direcciones exactamente nulas; cerca de una solución que interpola, el segundo término está multiplicado por residuos pequeños. Es la misma estructura que usaba el método de <Ref to="m06.gauss-newton">Gauss-Newton</Ref>, y explica por qué la masa se concentra en cero y por qué los atípicos se heredan de la estructura de $\mat{J}_i$ por clases.
+
+Ahora las herramientas desde cero. La primera celda define un MLP en NumPy con el gradiente escrito a mano (comprobado contra diferencias finitas), lo entrena con descenso por gradiente en un problema de espirales de tres clases y reproduce la interpolación lineal de Goodfellow et al.
+
+```python run title="Un MLP en NumPy y la interpolación lineal"
+import numpy as np
+import matplotlib.pyplot as plt
+
+def espirales(n_por_clase=100, K=3, ruido=0.35, semilla=0):
+    rng = np.random.default_rng(semilla)
+    X, y = [], []
+    for k in range(K):
+        r = np.linspace(0.15, 1.0, n_por_clase)
+        t = 2 * np.pi * k / K + 3.2 * r + ruido * rng.normal(size=n_por_clase)
+        X.append(2 * np.c_[r * np.cos(t), r * np.sin(t)])
+        y.append(np.full(n_por_clase, k))
+    return np.vstack(X), np.concatenate(y)
+
+class MLP:
+    """Perceptrón multicapa con todos los parámetros aplanados en un único vector theta."""
+    def __init__(self, capas, act="relu", perdida="ce"):
+        self.formas = list(zip(capas[:-1], capas[1:]))
+        self.p = sum(a * b + b for a, b in self.formas)
+        self.act, self.perdida = act, perdida
+
+    def capas(self, th):
+        i = 0
+        for a, b in self.formas:
+            W = th[i:i + a * b].reshape(a, b); i += a * b
+            yield W, th[i:i + b]; i += b
+
+    def iniciar(self, semilla):
+        rng = np.random.default_rng(semilla)
+        escala = 2.0 if self.act == "relu" else 1.0          # He para ReLU, LeCun para tanh
+        return np.concatenate([np.r_[rng.normal(size=a * b) * np.sqrt(escala / a), np.zeros(b)]
+                               for a, b in self.formas])
+
+    def salida(self, th, X):
+        h, Ws = X, list(self.capas(th))
+        for l, (W, b) in enumerate(Ws):
+            h = h @ W + b
+            if l < len(Ws) - 1:
+                h = np.maximum(h, 0) if self.act == "relu" else np.tanh(h)
+        return h
+
+    def perdida_y_grad(self, th, X, y):
+        Ws = list(self.capas(th))
+        hs = [X]
+        for l, (W, b) in enumerate(Ws):
+            z = hs[-1] @ W + b
+            if l < len(Ws) - 1:
+                z = np.maximum(z, 0) if self.act == "relu" else np.tanh(z)
+            hs.append(z)
+        m, s = len(X), hs[-1]
+        if self.perdida == "ce":
+            z = s - s.max(1, keepdims=True)
+            lse = np.log(np.exp(z).sum(1))
+            L = (lse - z[np.arange(m), y]).mean()        # log-suma-exp estable
+            D = np.exp(z - lse[:, None]); D[np.arange(m), y] -= 1; D /= m
+        else:                                            # error cuadrático: L = (1/2m) sum (s - y)^2
+            r = s - y
+            L = 0.5 * np.mean(r ** 2); D = r / m
+        g = []
+        for l in range(len(Ws) - 1, -1, -1):
+            g = [hs[l].T @ D, D.sum(0)] + g
+            if l > 0:
+                D = D @ Ws[l][0].T
+                D = D * (hs[l] > 0) if self.act == "relu" else D * (1 - hs[l] ** 2)
+        return L, np.concatenate([x.ravel() for x in g])
+
+    def precision(self, th, X, y):
+        return (self.salida(th, X).argmax(1) == y).mean()
+
+X, y = espirales(semilla=0)
+Xte, yte = espirales(semilla=1)
+red = MLP([2, 16, 16, 3], act="tanh")      # tanh: suave, para que el Hessiano exista en todas partes
+f = lambda th: red.perdida_y_grad(th, X, y)
+
+# comprobación del gradiente por diferencias centradas en 5 coordenadas
+th0 = red.iniciar(0)
+L0, g0 = f(th0)
+rng = np.random.default_rng(1)
+for i in rng.choice(red.p, 5, replace=False):
+    e = np.zeros(red.p); e[i] = 1e-6
+    print(f"coord {i:3d}: analítico {g0[i]: .6e}   numérico {(f(th0 + e)[0] - f(th0 - e)[0]) / 2e-6: .6e}")
+
+th = th0.copy()
+for _ in range(1500):
+    th -= 0.5 * f(th)[1]
+print(f"p = {red.p} parámetros; pérdida final {f(th)[0]:.4f}; precisión train {red.precision(th, X, y):.3f}, "
+      f"test {red.precision(th, Xte, yte):.3f}")
+
+# Goodfellow et al.: la pérdida en el segmento que une la inicialización con la solución
+a = np.linspace(-0.25, 1.25, 61)
+seg = np.array([f((1 - t) * th0 + t * th)[0] for t in a])
+dentro = (a >= 0) & (a <= 1)
+print("¿monótona entre 0 y 1?", bool(np.all(np.diff(seg[dentro]) <= 1e-12)))
+plt.figure(figsize=(6, 3.2))
+plt.semilogy(a, seg)
+plt.axvline(0, color="gray", lw=0.8); plt.axvline(1, color="gray", lw=0.8)
+plt.xlabel("t   (θ = (1 − t) θ₀ + t θ*)"); plt.ylabel("pérdida de entrenamiento")
+plt.title("Interpolación lineal desde la inicialización"); plt.tight_layout(); plt.show()
+```
+
+La red tiene $371$ parámetros, llega a una pérdida de $0.0031$ y el segmento desde la inicialización es monótono: el resultado de Goodfellow et al. en miniatura. Ahora los productos Hessiano-vector, la potencia y Lanczos con reortogonalización completa, comparados con el Hessiano completo, que aquí aún se puede formar.
+
+```python run title="Producto Hessiano-vector, potencia y Lanczos"
+def hvp(f, th, v, eps=1e-4):
+    """Producto Hessiano-vector por diferencias centradas del gradiente: dos gradientes, error O(eps²)."""
+    return (f(th + eps * v)[1] - f(th - eps * v)[1]) / (2 * eps)
+
+def potencia(Hv, dim, iters=100, semilla=0):
+    v = np.random.default_rng(semilla).normal(size=dim)
+    v /= np.linalg.norm(v)
+    for _ in range(iters):
+        w = Hv(v)
+        lam = v @ w                      # cociente de Rayleigh
+        v = w / np.linalg.norm(w)
+    return lam, v
+
+def lanczos(Hv, dim, k, semilla=0):
+    """k pasos de Lanczos con reortogonalización completa. Devuelve los nodos y pesos de la tridiagonal T_k."""
+    rng = np.random.default_rng(semilla)
+    Q = np.zeros((dim, k)); alfa = np.zeros(k); beta = np.zeros(k)
+    q = rng.normal(size=dim); q /= np.linalg.norm(q)
+    for j in range(k):
+        Q[:, j] = q
+        w = Hv(q)
+        alfa[j] = q @ w
+        for _ in range(2):               # Gram-Schmidt dos veces: «twice is enough»
+            w -= Q[:, :j + 1] @ (Q[:, :j + 1].T @ w)
+        beta[j] = np.linalg.norm(w)
+        if beta[j] < 1e-10:
+            k = j + 1; break
+        q = w / beta[j]
+    T = np.diag(alfa[:k]) + np.diag(beta[:k - 1], 1) + np.diag(beta[:k - 1], -1)
+    nodos, U = np.linalg.eigh(T)
+    return nodos, U[0] ** 2
+
+cuenta = {"hvp": 0}
+def Hv(v):
+    cuenta["hvp"] += 1
+    return hvp(f, th, v)
+
+lam_pot, _ = potencia(Hv, red.p, 100)
+print(f"potencia (100 HVP):   λ_max = {lam_pot:.5f}")
+cuenta["hvp"] = 0
+nodos, _ = lanczos(Hv, red.p, 30)
+print(f"Lanczos ({cuenta['hvp']} HVP): cinco mayores = {np.round(nodos[-5:], 5)}   menor = {nodos[0]:.5f}")
+
+# Hessiano completo (solo porque p es pequeño): p productos con la base canónica
+H = np.column_stack([hvp(f, th, e) for e in np.eye(red.p)])
+H = (H + H.T) / 2
+ev = np.linalg.eigvalsh(H)
+print(f"exacto:              cinco mayores = {np.round(ev[-5:], 5)}   menor = {ev[0]:.5f}")
+print(f"traza = {ev.sum():.4f};  |λ| < 1 % de λ_max: {np.mean(np.abs(ev) < 0.01 * ev[-1]):.1%} de los {red.p} autovalores;"
+      f"  negativos por debajo de −1e-6: {np.sum(ev < -1e-6)}")
+```
+
+Con 30 productos Hessiano-vector, Lanczos reproduce los cinco mayores autovalores exactos ($1.245$, $0.728$, $0.279$, $0.212$, $0.081$) con todas las cifras mostradas, y también el menor, $-0.00069$, que la potencia ni siquiera intenta. El espectro tiene exactamente la forma descrita: un $\lambda_{\max}$ de $1.245$, un segundo atípico de $0.728$ y el $97.8$ % de los 371 autovalores por debajo del 1 % de $\lambda_{\max}$; hay 87 negativos, pero todos minúsculos. La siguiente celda estima la densidad con Lanczos estocástico y la compara con la exacta.
+
+```python run title="Densidad espectral por Lanczos estocástico"
+def slq(Hv, dim, rejilla, sigma, k=40, sondas=8):
+    """Cuadratura de Lanczos estocástica (Ghorbani et al., 2019): densidad suavizada con núcleos gaussianos."""
+    nodos, pesos = [], []
+    for s in range(sondas):
+        n_, w_ = lanczos(Hv, dim, k, semilla=100 + s)
+        nodos.append(n_); pesos.append(w_ / sondas)
+    n_ = np.concatenate(nodos); w_ = np.concatenate(pesos)
+    dens = (w_[None, :] * np.exp(-(rejilla[:, None] - n_[None, :]) ** 2 / (2 * sigma ** 2))).sum(1)
+    return dens / (np.sqrt(2 * np.pi) * sigma)
+
+rejilla = np.linspace(ev[0] - 0.02, ev[-1] + 0.05, 600)
+sigma = 0.01 * (ev[-1] - ev[0])
+densidad = slq(Hv, red.p, rejilla, sigma)
+exacta = (np.exp(-(rejilla[:, None] - ev[None, :]) ** 2 / (2 * sigma ** 2)).sum(1)
+          / (red.p * np.sqrt(2 * np.pi) * sigma))
+print(f"masa de la densidad SLQ en la rejilla: {np.trapezoid(densidad, rejilla):.3f};  "
+      f"error L1 frente a la exacta suavizada: {np.trapezoid(np.abs(densidad - exacta), rejilla):.3f}")
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.semilogy(rejilla, exacta + 1e-6, color="gray", lw=3, alpha=0.5, label="exacta (suavizada)")
+ax.semilogy(rejilla, densidad + 1e-6, lw=1.5, label="Lanczos estocástico, 8 × 40 HVP")
+ax.plot(ev[-6:], np.full(6, 2e-6), "v", color="C3", label="seis mayores autovalores")
+ax.set_ylim(1e-6, None); ax.set_xlabel("λ"); ax.set_ylabel("densidad (escala log)"); ax.legend()
+plt.tight_layout(); plt.show()
+```
+
+Con 320 productos Hessiano-vector, menos de uno por parámetro, la densidad estimada coincide con la exacta con un error $L^1$ del orden de $10^{-2}$; en una red de $10^7$ parámetros el coste sería el mismo. La escala logarítmica es imprescindible: en lineal solo se vería el pico en cero.
+
+## Nitidez, mínimos planos y la reparametrización
+
+La intuición de que los mínimos «planos» generalizan mejor que los «afilados» es antigua. Hochreiter y Schmidhuber (1997) la formularon con un argumento de longitud de descripción: si la pérdida es baja en una región grande alrededor de $\theta^\star$, basta describir $\theta^\star$ con poca precisión, y un modelo que se describe con pocos bits generaliza mejor. Keskar et al. (2017) la revivieron con un experimento llamativo: el entrenamiento con lotes grandes converge a mínimos más afilados y generaliza peor.
+
+<Definition title="Nitidez">
+La <Concept id="m06.sharpness">nitidez</Concept> (sharpness) de un mínimo $\theta^\star$ mide cuánto sube la pérdida al alejarse de él. Las variantes más usadas son:
+
+- **Espectral:** $S(\theta) = \lambda_{\max}\big(\hess\Loss(\theta)\big)$, la curvatura en la dirección más curva. Es la que aparece en el borde de estabilidad y la que llamaremos nitidez sin más.
+- **De peor caso en una bola** (Keskar et al.; Foret et al.): $\max_{\norm{\vb{\varepsilon}} \le \rho} \Loss(\theta + \vb{\varepsilon}) - \Loss(\theta)$, con la norma euclídea o con una caja escalada por $\abs{\theta_i} + 1$.
+- **De volumen** (Hochreiter y Schmidhuber): el tamaño de la región conexa alrededor de $\theta^\star$ donde la pérdida no supera $\Loss(\theta^\star) + \eps$.
+
+Un mínimo es **plano** cuando estas cantidades son pequeñas. Cerca de un mínimo, $\max_{\norm{\vb{\varepsilon}}_2 \le \rho}\Loss(\theta + \vb{\varepsilon}) - \Loss(\theta) \approx \tfrac{1}{2}\rho^2\lambda_{\max}$, así que, a segundo orden, la de peor caso con norma euclídea es la espectral multiplicada por $\rho^2/2$.
+</Definition>
+
+El problema es que ninguna de estas cantidades es una propiedad de la **función** que computa la red: depende de cómo se parametriza.
+
+<Theorem title="La nitidez no es invariante (Dinh et al., 2017)">
+Sea una red ReLU con dos bloques de parámetros $\theta = (\theta_1, \theta_2)$ tal que $T_c(\theta_1, \theta_2) = (c\,\theta_1, \theta_2/c)$ define la misma función para todo $c > 0$, y sea $\theta^\star$ un mínimo con $\mat{H} = \hess\Loss(\theta^\star)$ y bloque diagonal $\mat{H}_{11} \neq \mat{0}$. Entonces $T_c\theta^\star$ es un mínimo con la misma pérdida, la misma función y
+$$
+\hess\Loss(T_c\theta^\star) = \mat{D}_c\inv\,\mat{H}\,\mat{D}_c\inv, \qquad \mat{D}_c = \diag(c\,\mat{I}, c\inv\mat{I}),
+$$
+de modo que $\lambda_{\max}\big(\hess\Loss(T_c\theta^\star)\big) \ge c^{-2}\lambda_{\max}(\mat{H}_{11}) \to \infty$ cuando $c \to 0$.
+</Theorem>
+
+<Proof>
+Como $T_c$ no cambia la función, $\Loss(T_c\theta) = \Loss(\theta)$ para todo $\theta$. $T_c$ es lineal con matriz $\mat{D}_c$, así que derivar dos veces con la regla de la cadena da $\mat{D}_c\,\hess\Loss(T_c\theta)\,\mat{D}_c = \hess\Loss(\theta)$; en $\theta^\star$ eso es la fórmula del enunciado. El bloque $(1, 1)$ de $\mat{D}_c\inv\mat{H}\mat{D}_c\inv$ es $c^{-2}\mat{H}_{11}$, y el mayor autovalor de una matriz simétrica es al menos el de cualquier submatriz principal (tómese el cociente de Rayleigh con vectores soportados en el primer bloque). Como $\mat{H}_{11}$ es semidefinida positiva en un mínimo y no nula, $\lambda_{\max}(\mat{H}_{11}) > 0$.
+</Proof>
+
+Cualquier mínimo puede hacerse tan afilado como se quiera sin cambiar sus predicciones; Dinh et al. muestran lo mismo para las nociones de volumen. Lo viste en la primera figura: con $c = 8$ la red residual de lote 16 pasa de $\lambda_{\max} = 3.8$ a $37.0$ y su precisión de test no se mueve. La conclusión no es que la nitidez sea inútil, sino que **solo puede compararse dentro de una parametrización fija**, o con medidas diseñadas para ser invariantes: nitidez adaptativa o normalizada por la escala de cada peso (Kwon et al., 2021), cotas <Ref to="m13.pac-bayes-bound">PAC-Bayes</Ref> en las que la perturbación se escala con los pesos (la relación precisa entre <Ref to="m13.flatness-and-generalization">planitud y generalización</Ref> se estudia en teoría del aprendizaje).
+
+¿Predice la nitidez la generalización? La evidencia es mixta. En el estudio a gran escala de Jiang et al. (2020), con miles de redes convolucionales, las medidas de planitud de tipo PAC-Bayes estaban entre las mejor correlacionadas con el error de generalización. En cambio, Andriushchenko et al. (2023) encontraron que, en ajustes modernos (transformers, ajuste fino desde modelos preentrenados, aumentos de datos fuertes), ni siquiera la nitidez adaptativa predice de forma consistente cuál de dos modelos generaliza mejor. Que un optimizador reduzca la nitidez es un hecho medible; que eso **cause** su mejor generalización es una hipótesis.
+
+## El borde de estabilidad
+
+### Lo que dice la teoría cuadrática
+
+En una cuadrática $\Loss(\theta) = \tfrac{1}{2}(\theta - \theta^\star)\T\mat{H}(\theta - \theta^\star)$, el <Ref to="m06.gd-on-quadratics">descenso por gradiente</Ref> evoluciona como $\theta_{t+1} - \theta^\star = (\mat{I} - \eta\mat{H})(\theta_t - \theta^\star)$, y en la base de autovectores cada componente se multiplica por $1 - \eta\lambda_i$ en cada paso. La componente de $\lambda_{\max}$ crece si $\eta\lambda_{\max} > 2$. Es la regla clásica, compatible con el <Ref to="m06.descent-lemma">lema de descenso</Ref>: con $\eta < 2/L$ la pérdida baja en cada paso. La lectura habitual era que una red de curvatura $\lambda_{\max}$ debía entrenarse con $\eta < 2/\lambda_{\max}$, y que si la curvatura superaba $2/\eta$ el entrenamiento divergía.
+
+### Lo que pasa en redes
+
+Cohen, Kaur, Li, Kolter y Talwalkar (2021) midieron $\lambda_{\max}$ durante el entrenamiento con descenso por gradiente de lote completo en decenas de arquitecturas (MLP, redes convolucionales, transformers) y pérdidas (cuadrática y entropía cruzada), y encontraron siempre la misma secuencia.
+
+<Definition title="Borde de estabilidad">
+En el descenso por gradiente de lote completo con tasa constante $\eta$, el <Concept id="m06.edge-of-stability">borde de estabilidad</Concept> (edge of stability) es el régimen en el que la nitidez $S(\theta_t) = \lambda_{\max}(\hess\Loss(\theta_t))$ se mantiene en torno a $2/\eta$, normalmente un poco por encima, mientras la pérdida sigue bajando a largo plazo aunque de forma no monótona. Suele ir precedido de un **afilamiento progresivo** (progressive sharpening): mientras $S < 2/\eta$, la nitidez crece de manera sostenida.
+</Definition>
+
+Las dos mitades son sorprendentes. El afilamiento progresivo dice que el descenso por gradiente, sin que nadie se lo pida, va hacia regiones cada vez más curvas. La segunda mitad dice que, cuando llega al umbral clásico de inestabilidad, no diverge: se queda allí y sigue aprendiendo.
+
+<Figure title="El borde de estabilidad" interactive caption="Simulación real en tu navegador: un MLP tanh 6-16-16-16-1 (673 parámetros) con error cuadrático sobre 128 ejemplos de etiquetas aleatorias, entrenado con descenso por gradiente de lote completo. Cada 10 pasos se mide la nitidez con cuatro iteraciones de la potencia sobre productos Hessiano-vector. Los 400 primeros pasos, con $\eta = 0.2$, corren solos: mira cómo $\lambda_{\max}$ sube hasta la línea discontinua $2/\eta$ y se queda allí mientras la pérdida baja a trompicones. En cuanto se detenga, divide $\eta$ por dos y pulsa «Reproducir»: la línea salta a $20$ y la nitidez vuelve a subir hasta alcanzarla, hacia el paso 1300. Prueba también los escenarios de catapulta y de divergencia, y una $\eta$ muy pequeña.">
+  <EdgeOfStabilityLab client:visible />
+</Figure>
+
+En la simulación, la nitidez inicial es $\lambda_0 \approx 3.5$. Con $\eta = 0.2$ alcanza $2/\eta = 10$ hacia el paso 90 y se pasa hasta casi el doble; la oscilación en la dirección más curva crece, la pérdida da un salto y la nitidez cae de golpe a $5$. Tras un par de ciclos más, desde el paso 300 oscila entre $10$ y $11.5$ mientras la pérdida baja de $0.53$ a menos de $0.07$ con subidas intermitentes. Si en el paso 400 se divide $\eta$ por dos, la pérdida baja de golpe (la dirección más curva vuelve a ser estable y la oscilación se amortigua) y la nitidez reanuda el afilamiento hasta la nueva línea $2/\eta = 20$, que alcanza hacia el paso 1300; algo después aparece otro pico de pérdida y la nitidez se recoloca en $19.9$. El momento importa: si divides en el paso 600, con la pérdida ya más baja, el afilamiento es más lento y en el paso 6000 la nitidez sigue en $19.2$, sin haber tocado la línea. Con $\eta = 0.02$ el umbral es $100$: la nitidez sube hasta $41$ en 6000 pasos, con la pérdida ya en $0.006$, y no lo alcanza. Sin borde no hay régimen de borde.
+
+### Por qué no explota: la autoestabilización
+
+La teoría cuadrática supone que $\mat{H}$ no cambia. En una red cambia, y Damian, Nichani y Lee (2023) mostraron que ese cambio basta para explicar el fenómeno con un desarrollo de Taylor de tercer orden. Sea $\vb{u}$ el autovector unitario de $\lambda_{\max}$ en un punto de referencia $\theta^\dagger$ y $x = \vb{u}\T(\theta - \theta^\dagger)$ el desplazamiento en esa dirección. Entonces
+
+$$
+\grad\Loss(\theta^\dagger + x\vb{u}) \approx \grad\Loss(\theta^\dagger) + x\,S(\theta^\dagger)\,\vb{u} + \frac{x^2}{2}\,\grad^3\Loss(\theta^\dagger)[\vb{u}, \vb{u}],
+$$
+
+y si $\lambda_{\max}$ es simple, $\grad^3\Loss[\vb{u}, \vb{u}] = \grad S$: la derivada de un autovalor simple es $\vb{u}\T(\partial\mat{H})\vb{u}$. El paso de descenso contiene por tanto el término $-\eta\,\tfrac{x^2}{2}\grad S$. El ciclo es este:
+
+1. **Afilamiento:** mientras $\eta S < 2$, $x$ se amortigua y $S$ crece por la razón que sea (afilamiento progresivo).
+2. **Explosión:** cuando $\eta S > 2$, la componente $x$ se multiplica por $\abs{1 - \eta S} > 1$ en cada paso y oscila con amplitud creciente. La pérdida sube.
+3. **Autoestabilización:** con $x^2$ grande, el término $-\eta\tfrac{x^2}{2}\grad S$ domina y el descenso por gradiente baja la nitidez, como si minimizara $S$.
+4. **Regreso:** cuando $\eta S < 2$ otra vez, la oscilación se amortigua y vuelve el paso 1.
+
+El efecto neto, que Damian et al. demuestran bajo hipótesis precisas, es que el descenso por gradiente en el borde sigue aproximadamente la trayectoria del problema restringido $\min \Loss(\theta)$ sujeto a $S(\theta) \le 2/\eta$: un sesgo implícito hacia regiones con nitidez a lo sumo $2/\eta$. El borde de estabilidad no contradice la teoría cuadrática; la usa, junto con el término cúbico que ella ignora.
+
+### La fase de catapulta
+
+¿Y si la nitidez inicial ya supera $2/\eta$? Lewkowycz, Bahri, Dyer, Sohl-Dickstein y Gur-Ari (2020) describieron tres regímenes según $\eta\lambda_0$. Con $\eta < 2/\lambda_0$, entrenamiento normal. Para $\eta$ algo mayor que $2/\lambda_0$, la pérdida crece durante unos pasos, la curvatura cae por debajo de $2/\eta$ y la red «sale catapultada» a una región más plana donde converge. Más allá de un $\eta_{\max}$, diverge. En su modelo analizable $\eta_{\max} = 4/\lambda_0$, y en redes ReLU encontraron empíricamente valores mayores, del orden de $12/\lambda_0$. En la red de la figura, $\eta = 2.6/\lambda_0$ produce una catapulta: en los primeros 60 pasos la pérdida se dispara dos veces (hasta $1.4$, desde $0.53$), la nitidez oscila con fuerza y acaba asentándose en unos $2.7$, por debajo de $\lambda_0 = 3.5$ y justo en $2/\eta$, mientras la pérdida baja hasta $10^{-3}$. Con $\eta = 2.8/\lambda_0$ ya diverge: la ventana existe, pero aquí es mucho más estrecha que en el modelo de Lewkowycz et al., y su anchura depende del modelo.
+
+### Consecuencias prácticas
+
+- **Calentamiento.** Empezar con $\eta$ pequeña y subirla permite que la red entre en regiones de menor curvatura antes de usar la tasa grande. Gilmer et al. (2022) interpretan así parte de la eficacia del calentamiento de los <Ref to="m06.learning-rate-schedules">calendarios de tasa</Ref>: mantiene $\eta\lambda_{\max}$ por debajo del umbral.
+- **Con momentum y con Adam el umbral cambia.** Con momentum de bola pesada $\beta$, la cuadrática es estable si $\eta\lambda < 2 + 2\beta$. Para <Ref to="m06.adam">Adam</Ref>, Cohen et al. (2022) observaron el mismo fenómeno con la nitidez **precondicionada**, $\lambda_{\max}(\mat{P}_t\inv\hess\Loss)$, que se estabiliza en $(2 + 2\beta_1)/((1 - \beta_1)\eta) = 38/\eta$ para $\beta_1 = 0.9$.
+- **Con minilotes pequeños** la nitidez suele estabilizarse por debajo de $2/\eta$ (Cohen et al., 2021; Jastrzębski et al., 2020): el ruido del <Ref to="m06.stochastic-gradient-descent">descenso estocástico</Ref> añade su propio límite.
+- **Cuidado con la entropía cruzada** al final del entrenamiento: cuando los márgenes crecen, las probabilidades se saturan y la curvatura cae sola. Con ella el borde aparece durante una fase y después la nitidez baja.
+
+La celda siguiente reproduce el experimento en NumPy con un modelo igual al de la figura (con otra semilla), incluida la división de $\eta$ en el paso 400.
+
+```python run title="El borde de estabilidad en NumPy"
+def nitidez(f, th, v, iters):
+    """Iteración de la potencia con arranque en caliente: devuelve lambda_max y el vector actualizado."""
+    for _ in range(iters):
+        w = hvp(f, th, v); lam = v @ w; v = w / np.linalg.norm(w)
+    return lam, v
+
+rng = np.random.default_rng(0)
+Xr = rng.normal(size=(128, 6)); yr = np.sign(rng.normal(size=(128, 1)))   # etiquetas ±1 aleatorias
+red_mse = MLP([6, 16, 16, 16, 1], act="tanh", perdida="mse")
+g_mse = lambda t: red_mse.perdida_y_grad(t, Xr, yr)
+th_e = red_mse.iniciar(0)
+v = rng.normal(size=red_mse.p); v /= np.linalg.norm(v)
+hist = []
+for k in range(1600):
+    eta = 0.2 if k < 400 else 0.1                 # en el paso 400, la tasa se divide por dos
+    L, g = g_mse(th_e)
+    if k % 20 == 0:
+        S, v = nitidez(g_mse, th_e, v, 15 if k == 0 else 4)
+        hist.append((k, L, S, 2 / eta))
+    th_e -= eta * g
+hist = np.array(hist)
+for k, L, S, u in hist[::8]:
+    print(f"paso {int(k):5d}   pérdida {L:.4f}   nitidez {S:6.2f}   2/η = {u:4.0f}")
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.4))
+ax[0].semilogy(hist[:, 0], hist[:, 1]); ax[0].set_title("pérdida (GD de lote completo)"); ax[0].set_xlabel("paso")
+ax[1].plot(hist[:, 0], hist[:, 2], label="nitidez λ_max"); ax[1].plot(hist[:, 0], hist[:, 3], "--", color="gray", label="2/η")
+ax[1].set_xlabel("paso"); ax[1].legend(); plt.tight_layout(); plt.show()
+```
+
+La nitidez parte de $3.3$, rebasa la línea $2/\eta = 10$ hacia el paso 160 y se mantiene algo por encima, en torno a $12.5$, mientras la pérdida sigue bajando. Tras dividir $\eta$ en el paso 400 reanuda el afilamiento, alcanza la nueva línea $2/\eta = 20$ hacia el paso 1100 y allí se queda, ligeramente por encima, con un pico de pérdida hacia el paso 1440. Es el fenómeno completo en 673 parámetros: no hace falta un transformer para verlo. (La dinámica en el borde es caótica: con otra versión de NumPy o de BLAS los números exactos cambian a partir de unos cientos de pasos, pero no el patrón.)
+
+## Conectividad de modos
+
+Volvamos a la media de dos redes. Si $\theta_A$ y $\theta_B$ son dos soluciones entrenadas desde semillas distintas, la **barrera lineal** entre ellas es
+
+$$
+B(\theta_A, \theta_B) = \max_{t \in [0, 1]}\Big[\Loss\big((1 - t)\theta_A + t\theta_B\big) - \big((1 - t)\Loss(\theta_A) + t\Loss(\theta_B)\big)\Big],
+$$
+
+la mayor subida sobre la interpolación lineal de las pérdidas de los extremos (Entezari et al., 2022). Para redes entrenadas de forma independiente suele ser grande: el punto medio es un modelo malo. Durante años se interpretó como que las soluciones eran mínimos aislados en valles distintos. No lo son.
+
+<Definition title="Conectividad de modos">
+Dos soluciones $\theta_A$ y $\theta_B$ presentan <Concept id="m06.mode-connectivity">conectividad de modos</Concept> (mode connectivity) si existe un camino continuo $\varphi: [0, 1] \to \R^p$ con $\varphi(0) = \theta_A$, $\varphi(1) = \theta_B$ y pérdida baja a lo largo de todo él: $\max_t \Loss(\varphi(t))$ apenas supera la de los extremos. Si el camino es el segmento recto, es decir, si $B(\theta_A, \theta_B) \approx 0$, se habla de **conectividad lineal**.
+</Definition>
+
+Garipov et al. (2018) y, de forma independiente, Draxler et al. (2018) encontraron esos caminos. El método de Garipov es directo: se parametriza una curva, por ejemplo la de Bézier cuadrática
+
+$$
+\varphi_C(t) = (1 - t)^2\,\theta_A + 2t(1 - t)\,C + t^2\,\theta_B,
+$$
+
+con un punto de control $C \in \R^p$, y se entrena $C$ minimizando la pérdida media a lo largo de la curva, $\E_{t \sim \Unif[0, 1]}\big[\Loss(\varphi_C(t))\big]$, con descenso estocástico: en cada paso se elige un $t$ al azar y se da un paso sobre $C$ con el gradiente de $\Loss(\varphi_C(t))$ respecto a $C$, que es $2t(1 - t)\grad\Loss(\varphi_C(t))$. Con redes reales de visión, la curva entrenada mantiene precisión de test casi constante de un extremo a otro.
+
+<Figure title="Caminos entre soluciones" interactive caption="Dos MLP 2-32-32-3 (1251 parámetros) entrenados desde semillas distintas, A y B, y la pérdida de entrenamiento en el plano que contiene A, B y el punto de control C de una curva de Bézier entrenada. Las coordenadas están en unidades de $\norm{B - A}$. Arrastra el punto de control $P$ de tu propia curva y compara abajo la pérdida a lo largo de los tres caminos. Después cambia a «B permutado»: la misma red B con sus neuronas reordenadas para parecerse a A.">
+  <ModeConnectivityPath client:visible />
+</Figure>
+
+En este ejemplo, el segmento recto tiene una barrera de $0.49$ en pérdida y su punto medio acierta solo el $73$ % de los ejemplos de test, frente al $95$ y $96$ % de los extremos. La curva entrenada no tiene barrera (queda por debajo de la interpolación de los extremos en todo su recorrido) y su punto medio acierta el $98$ %: A y B están en el mismo valle, pero el valle es curvo.
+
+### Simetrías de permutación y conectividad lineal
+
+Parte de la montaña es una ilusión creada por las simetrías. Permutar las neuronas de una capa oculta (filas de $\mat{W}^{(\ell)}$ y $\vb{b}^{(\ell)}$, columnas de $\mat{W}^{(\ell+1)}$) no cambia la función, así que cada solución tiene $\prod_\ell d_\ell!$ copias equivalentes, y dos entrenamientos independientes acaban en copias con las neuronas en distinto orden. Entezari et al. (2022) conjeturaron que, teniendo en cuenta las permutaciones, las soluciones de SGD están linealmente conectadas; Ainsworth, Hayase y Srinivasa (2023) lo comprobaron en muchas redes anchas con *weight matching*, que elige la permutación de cada capa resolviendo un problema de asignación lineal (el algoritmo húngaro) que maximiza la similitud entre los pesos de A y los de B permutados. En la figura, «B permutado» calcula exactamente la misma función que B, está a distancia $15.1$ de A en lugar de $26.8$ y el segmento recto hasta él tiene una barrera de $0.006$, con un $96$ % de acierto en el punto medio.
+
+Frankle, Dziugaite, Roy y Carbin (2020) estudiaron el caso sin permutaciones: dos copias que parten del **mismo** punto $\theta_k$ (los pesos tras $k$ pasos de entrenamiento) y solo difieren en el orden de los minilotes. Para $k = 0$ no están linealmente conectadas en redes estándar; a partir de un $k$ pequeño, una fracción temprana del entrenamiento, sí. Esa estabilidad frente al ruido de SGD es lo que hace funcionar el promediado de pesos de modelos ajustados desde un mismo preentrenamiento: las «sopas de modelos» de Wortsman et al. (2022) y la fusión de modelos ajustados.
+
+## SAM: buscar regiones planas a propósito
+
+Si las regiones planas son deseables, se puede pedirlas explícitamente. Foret, Kleiner, Mobahi y Neyshabur (2021) propusieron minimizar la peor pérdida en una bola alrededor de los pesos.
+
+<Definition title="Minimización consciente de la nitidez">
+La <Concept id="m06.sharpness-aware-minimization">minimización consciente de la nitidez</Concept> (sharpness-aware minimization, SAM) resuelve el <Ref to="m06.minimax-problem">problema min-max</Ref>
+$$
+\min_{\vb{w}}\ \Loss^{\mathrm{SAM}}_\rho(\vb{w}) = \min_{\vb{w}}\ \max_{\norm{\vb{\varepsilon}}_2 \le \rho} \Loss(\vb{w} + \vb{\varepsilon})
+$$
+(más una regularización $\lambda\norm{\vb{w}}_2^2$ si se desea). Como $\Loss^{\mathrm{SAM}}_\rho = \Loss + \big[\max_{\norm{\vb{\varepsilon}} \le \rho}\Loss(\vb{w} + \vb{\varepsilon}) - \Loss(\vb{w})\big]$, minimiza la pérdida más la nitidez de peor caso.
+</Definition>
+
+Resolver el máximo interior en cada paso sería caro. SAM lo aproxima a primer orden: $\Loss(\vb{w} + \vb{\varepsilon}) \approx \Loss(\vb{w}) + \vb{\varepsilon}\T\grad\Loss(\vb{w})$, cuyo máximo en la bola se alcanza en
+
+$$
+\hat{\vb{\varepsilon}}(\vb{w}) = \rho\,\frac{\grad\Loss(\vb{w})}{\norm{\grad\Loss(\vb{w})}_2}.
+$$
+
+Lo demostrarás en los ejercicios. Para el gradiente exterior, el teorema de Danskin dice que, si el maximizador $\vb{\varepsilon}^\star(\vb{w})$ es único, $\grad\Loss^{\mathrm{SAM}}_\rho(\vb{w}) = \grad\Loss(\vb{w} + \vb{\varepsilon}^\star(\vb{w}))$, sin necesidad de derivar $\vb{\varepsilon}^\star$ respecto a $\vb{w}$. SAM usa esa fórmula con $\hat{\vb{\varepsilon}}$ en lugar de $\vb{\varepsilon}^\star$, lo que equivale a descartar el término $(\partial\hat{\vb{\varepsilon}}/\partial\vb{w})\T\grad\Loss(\vb{w} + \hat{\vb{\varepsilon}})$, que contiene el Hessiano. El algoritmo queda así:
+
+1. Calcula $\vb{g} = \grad\Loss_{\mathcal{B}}(\vb{w})$ en el minilote $\mathcal{B}$.
+2. Sube: $\hat{\vb{\varepsilon}} = \rho\,\vb{g}/\norm{\vb{g}}_2$.
+3. Calcula $\vb{g}_{\mathrm{SAM}} = \grad\Loss_{\mathcal{B}}(\vb{w} + \hat{\vb{\varepsilon}})$ en el **mismo** minilote.
+4. Da el paso del optimizador base (SGD con momentum, Adam...) con $\vb{g}_{\mathrm{SAM}}$ desde $\vb{w}$, no desde $\vb{w} + \hat{\vb{\varepsilon}}$.
+
+Cuesta **dos** pasadas hacia delante y hacia atrás por paso: el doble que el optimizador base. Cerca de un mínimo, donde $\grad\Loss \approx \vb{0}$, el desarrollo de segundo orden da $\Loss^{\mathrm{SAM}}_\rho \approx \Loss + \tfrac{1}{2}\rho^2\lambda_{\max}$: SAM penaliza exactamente la nitidez espectral, y la penalización solo se nota cuando $\rho$ es comparable al tamaño de la región afilada.
+
+<Figure title="La perturbación de SAM" interactive caption="Una pérdida 2D con un agujero estrecho en A, algo más profundo ($\lambda_{\max} \approx 20$), dentro de un cuenco ancho centrado en B ($\lambda_{\max} = 0.9$). SGD (naranja) y SAM (azul) parten del mismo punto, dentro del agujero, con el mismo ruido de minilote. Reproduce la trayectoria de SAM: en cada paso ves la bola de radio $\rho$, la perturbación $\hat{\vb{\varepsilon}}$ (magenta), el maximizador exacto en la bola (círculo rojo) y las dos direcciones de descenso. Colorea el plano con la pérdida de SAM para ver cómo el agujero desaparece cuando $\rho$ crece. Prueba $\rho = 0.1$, baja el ruido a $0.5$ y arrastra el punto de partida.">
+  <SamPerturbation client:visible />
+</Figure>
+
+La figura enseña tres cosas. Con $\rho = 0.25$ y ruido $\sigma = 1$, SGD se queda en el agujero en las 20 semillas y SAM acaba en el cuenco ancho en 18 de 20, aunque allí la pérdida es mayor ($0$ frente a $-0.043$): SAM cambia la pérdida que se minimiza, no solo el camino. Con $\rho = 0.1$ la bola cabe en el agujero y SAM se comporta como SGD. Y con poco ruido ($\sigma = 0.5$) SAM sale del agujero pero se queda oscilando en su borde, porque la perturbación normalizada cruza la cresta una y otra vez: el máximo de la bola está siempre al otro lado. Que SAM puede quedar atrapado cerca de puntos de silla de $\Loss$ es un resultado conocido de su análisis de estabilidad (Kim et al., 2023); el ruido de los minilotes es lo que lo saca en la práctica.
+
+### SAM desde cero, con el cómputo controlado
+
+En la práctica hay dos detalles que importan. Primero, en entrenamiento distribuido cada dispositivo calcula su propia $\hat{\vb{\varepsilon}}$ con su parte del lote, de tamaño $m$, y Foret et al. observaron que la versión con $m$ pequeño (*m-sharpness*) generaliza mejor que la que usa el lote entero; Andriushchenko y Flammarion (2022) argumentan que buena parte del efecto de SAM depende de ese carácter estocástico. Segundo, cualquier comparación justa debe dar al optimizador base el mismo número de gradientes. La celda compara las tres opciones en un problema con un 10 % de etiquetas cambiadas.
+
+```python run title="SAM desde cero frente a GD con el mismo cómputo"
+def entrenar(f, th, eta, pasos, rho=0.0):
+    """GD (rho = 0) o SAM (rho > 0) de lote completo. Devuelve theta y el número de gradientes calculados."""
+    grads = 0
+    for _ in range(pasos):
+        L, g = f(th); grads += 1
+        if rho > 0:
+            eps = rho * g / (np.linalg.norm(g) + 1e-12)   # ascenso: perturbación de primer orden
+            g = f(th + eps)[1]; grads += 1               # gradiente en el punto perturbado
+        th = th - eta * g                                # el paso se da desde th, no desde th + eps
+    return th, grads
+
+Xn, yn = espirales(semilla=3, ruido=0.45)
+yn = yn.copy(); vol = np.random.default_rng(4).random(len(yn)) < 0.1
+yn[vol] = (yn[vol] + 1) % 3                              # 10 % de etiquetas cambiadas
+Xt2, yt2 = espirales(n_por_clase=300, semilla=5, ruido=0.45)
+red2 = MLP([2, 16, 16, 3], act="tanh")
+f2 = lambda t: red2.perdida_y_grad(t, Xn, yn)
+t0 = red2.iniciar(7)
+for nombre, rho, pasos in [("GD, 600 pasos", 0.0, 600), ("GD, 1200 pasos", 0.0, 1200), ("SAM ρ = 0.1, 600 pasos", 0.1, 600)]:
+    t_, ng = entrenar(f2, t0.copy(), 0.3, pasos, rho)
+    lam, _ = potencia(lambda v: hvp(f2, t_, v), red2.p, 40)
+    print(f"{nombre:24s} gradientes {ng:5d}   pérdida {f2(t_)[0]:.3f}   λ_max {lam:6.3f}   "
+          f"precisión test {red2.precision(t_, Xt2, yt2):.3f}")
+```
+
+Con el mismo número de gradientes (1200), SAM termina con menos de la mitad de nitidez que GD ($2.14$ frente a $4.79$) y una pérdida de entrenamiento algo mayor, y la precisión de test es prácticamente la misma ($94.9$ frente a $95.3$ %). En este problema pequeño la planitud se consigue y la generalización no mejora. En visión a gran escala, Foret et al. sí reportaron mejoras consistentes; el caso de juguete no las refuta, pero recuerda que «más plano» y «generaliza mejor» son dos afirmaciones distintas que hay que medir por separado.
+
+## La versión con librerías
+
+En PyTorch, el producto Hessiano-vector exacto se obtiene componiendo `torch.func.jvp` sobre `torch.func.grad` (hacia delante sobre hacia atrás) o con doble `backward`; el Lanczos de ARPACK está en `scipy.sparse.linalg.eigsh`, que acepta un `LinearOperator`; y SAM es un envoltorio de dos fases alrededor de cualquier optimizador. Para redes grandes, PyHessian (Yao et al., 2020) empaqueta la potencia, Lanczos estocástico y el estimador de Hutchinson de la traza. La celda corre en CPU con un modelo pequeño; en tu máquina, cambia `device` para redes de verdad (<Ref to="m00.device-placement">colocación en dispositivo</Ref>).
+
+```python run runtime=local title="HVP exacto, Lanczos de ARPACK y SAM en PyTorch"
+import numpy as np
+import torch
+from torch.func import functional_call, grad, jvp
+from scipy.sparse.linalg import LinearOperator, eigsh
+
+torch.manual_seed(0)
+device = "cpu"          # en tu máquina, "cuda" para redes de verdad; aquí basta la CPU
+X = torch.randn(512, 10, device=device)
+y = (X[:, 0] * X[:, 1] > 0).long() + (X[:, 2] > 0.5).long()           # 3 clases
+modelo = torch.nn.Sequential(torch.nn.Linear(10, 64), torch.nn.Tanh(), torch.nn.Linear(64, 64),
+                             torch.nn.Tanh(), torch.nn.Linear(64, 3)).to(device)
+modelo.eval()           # sin dropout ni BatchNorm en modo entrenamiento al medir curvatura
+
+class SAM(torch.optim.Optimizer):
+    """SAM (Foret et al., 2021) como envoltorio de cualquier optimizador base."""
+    def __init__(self, params, base, rho=0.05, **kw):
+        super().__init__(params, dict(rho=rho, **kw))
+        self.base = base(self.param_groups, **kw)
+
+    @torch.no_grad()
+    def primer_paso(self):
+        normas = [p.grad.norm() for g in self.param_groups for p in g["params"] if p.grad is not None]
+        escala = self.param_groups[0]["rho"] / (torch.stack(normas).norm() + 1e-12)
+        for g in self.param_groups:
+            for p in g["params"]:
+                if p.grad is None: continue
+                e = p.grad * escala
+                p.add_(e); self.state[p]["e"] = e        # w <- w + eps
+        self.zero_grad()
+
+    @torch.no_grad()
+    def segundo_paso(self):
+        for g in self.param_groups:
+            for p in g["params"]:
+                if "e" in self.state[p]: p.sub_(self.state[p]["e"])   # vuelve a w
+        self.base.step()                                 # paso con el gradiente de w + eps
+        self.zero_grad()
+
+def perdida_de(params):
+    return torch.nn.functional.cross_entropy(functional_call(modelo, params, (X,)), y)
+
+def nitidez(modelo, k=3):
+    params = {n: p.detach() for n, p in modelo.named_parameters()}
+    nombres, formas = list(params), [p.shape for p in params.values()]
+    tam = [p.numel() for p in params.values()]
+    g = grad(perdida_de)
+    def hvp(v):           # hacia delante sobre hacia atrás: derivada direccional del gradiente
+        partes = torch.split(torch.as_tensor(v, dtype=torch.float32, device=device), tam)
+        tang = {n: t.view(s) for n, t, s in zip(nombres, partes, formas)}
+        _, hv = jvp(g, (params,), (tang,))
+        return torch.cat([hv[n].reshape(-1) for n in nombres]).double().cpu().numpy()
+    p = sum(tam)
+    op = LinearOperator((p, p), matvec=hvp, dtype=np.float64)
+    return eigsh(op, k=k, which="LA", tol=1e-4, return_eigenvectors=False)[::-1]
+
+for nombre, rho in [("SGD", 0.0), ("SAM", 0.05)]:
+    torch.manual_seed(1)
+    for capa in modelo:
+        if hasattr(capa, "reset_parameters"): capa.reset_parameters()
+    opt = SAM(modelo.parameters(), torch.optim.SGD, rho=rho, lr=0.1, momentum=0.9) if rho > 0 else \
+          torch.optim.SGD(modelo.parameters(), lr=0.1, momentum=0.9)
+    pasadas, a_igual_perdida = 0, None
+    for epoca in range(30):
+        for idx in torch.randperm(512).split(32):
+            perdida = torch.nn.functional.cross_entropy(modelo(X[idx]), y[idx])
+            perdida.backward(); pasadas += 1
+            if rho > 0:
+                opt.primer_paso()
+                torch.nn.functional.cross_entropy(modelo(X[idx]), y[idx]).backward(); pasadas += 1
+                opt.segundo_paso()
+            else:
+                opt.step(); opt.zero_grad()
+        with torch.no_grad():
+            L = perdida_de(dict(modelo.named_parameters())).item()
+        if a_igual_perdida is None and L < 0.08:      # primera época con pérdida de entrenamiento < 0.08
+            a_igual_perdida = (epoca + 1, L, nitidez(modelo, k=1)[0])
+    print(f"{nombre}: al final, pérdida {L:.4f} y tres mayores autovalores {np.round(nitidez(modelo), 3)};  "
+          f"{pasadas} pasadas hacia atrás")
+    e, Le, S = a_igual_perdida
+    print(f"      primera época con pérdida < 0.08: la {e} (pérdida {Le:.4f}), con λ_max = {S:.3f}")
+```
+
+La salida contiene una trampa instructiva. Al final de las 30 épocas, SGD tiene **menos** nitidez que SAM ($0.37$ frente a casi $1$), pero también una pérdida unas cuatro veces menor ($0.012$ frente a unos $0.05$; los últimos dígitos de SAM varían ligeramente entre máquinas por el orden de las sumas en paralelo), y con entropía cruzada la curvatura cae sola cuando la pérdida tiende a cero. Comparadas en el momento en que cada una cruza por primera vez una pérdida de $0.08$, SAM sí está en una región más plana ($0.86$ frente a $1.12$). Medir nitidez sin igualar la pérdida, como medirla sin igualar el cómputo, puede invertir la conclusión.
+
+## Qué es sólido y qué está abierto
+
+| Afirmación | Estatus |
+|---|---|
+| En una cuadrática, GD diverge si $\eta\lambda_{\max} > 2$; con momentum $\beta$, si $\eta\lambda_{\max} > 2 + 2\beta$ | Teorema |
+| La nitidez y el volumen de un mínimo cambian con reparametrizaciones que no cambian la función | Teorema (Dinh et al.) |
+| Los cortes normalizados por filtros son invariantes a reescalados de capas y de filtros con BatchNorm | Teorema (elemental) |
+| Un HVP cuesta unos dos gradientes; Lanczos obtiene los extremos del espectro con decenas de HVP | Teorema y práctica estándar |
+| Espectro con masa en cero y pocos atípicos | Regularidad empírica muy robusta |
+| Afilamiento progresivo y borde de estabilidad en GD de lote completo | Regularidad empírica muy robusta; teoría parcial (autoestabilización bajo hipótesis) |
+| Las soluciones independientes están unidas por curvas de baja pérdida | Regularidad empírica robusta en redes de visión |
+| Conectividad lineal salvo permutaciones | Robusta en redes anchas; conjetura en general |
+| Lotes grandes llevan a mínimos más afilados | Frecuente, pero depende del calendario de $\eta$ y del número de pasos |
+| SAM mejora la generalización | Frecuente en visión; el mecanismo (planitud, ruido de $m$-sharpness, regularización implícita) está en discusión |
+| Los mínimos planos generalizan mejor porque son planos | Hipótesis abierta; la evidencia correlacional es mixta y depende de la medida |
+
+<Note>
+Los cortes 2D son útiles para comparar dos condiciones bajo el mismo protocolo (misma normalización, mismas direcciones, misma escala de color), no para leer la geometría absoluta de una red. Para eso están los espectros, y aun así un espectro describe un punto, no la trayectoria.
+</Note>
+
+## Errores típicos
+
+<Warning title="Sacar conclusiones de un corte 2D aleatorio">
+En millones de dimensiones, dos direcciones aleatorias son casi ortogonales a las pocas direcciones de curvatura alta: el corte enseña la curvatura media $\tr\mat{H}/p$, que puede ser varios órdenes de magnitud menor que $\lambda_{\max}$. Un corte suave no prueba que el mínimo sea plano. Complétalo con $\lambda_{\max}$ (potencia o Lanczos) y, si quieres un dibujo informativo, corta a lo largo de los autovectores extremos.
+</Warning>
+
+<Warning title="Comparar nitidez entre redes con distinta parametrización o escala de pesos">
+Reescalar capas, cambiar la inicialización o el weight decay cambia $\lambda_{\max}$ sin cambiar la función (teorema de Dinh et al.). Compara dentro de una misma parametrización, normaliza (por filtros, o nitidez adaptativa) y, con entropía cruzada, compara a igual pérdida de entrenamiento: la curvatura cae sola cuando la pérdida tiende a cero.
+</Warning>
+
+<Warning title="Medir el Hessiano con dropout activo o con BatchNorm en modo entrenamiento">
+Con dropout, cada evaluación usa una red distinta y la diferencia $\grad\Loss(\theta + \varepsilon\vb{v}) - \grad\Loss(\theta - \varepsilon\vb{v})$ mezcla ruido con curvatura (con $\varepsilon$ pequeño, el ruido domina). Con BatchNorm en modo entrenamiento, la pérdida depende de las estadísticas del lote, que cambian de un lote a otro. Pon el modelo en `eval()`, fija un lote grande (o el conjunto entero) y usa siempre el mismo para todos los productos Hessiano-vector.
+</Warning>
+
+<Warning title="Atribuir la mejora de SAM solo a la planitud sin controlar que cuesta el doble">
+Un paso de SAM son dos pasadas hacia delante y hacia atrás. Compara con el optimizador base entrenado el doble de pasos (o con el mismo tiempo de reloj), y con el mismo calendario de tasa. Y recuerda que la mejora puede venir del ruido de la perturbación por minilote, no de la planitud final.
+</Warning>
+
+<Warning title="Leer la iteración de la potencia como si diera siempre el mayor autovalor">
+Converge al autovalor de mayor **módulo**. Lejos de un mínimo, el Hessiano puede tener autovalores negativos grandes y la potencia los devuelve con signo negativo, o no converge si dos módulos coinciden. Usa Lanczos, que da los dos extremos a la vez, o un desplazamiento.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="corte-weight-decay" title="El corte que engaña" difficulty={2} question="Entrenas la misma red con BatchNorm dos veces, sin weight decay y con weight decay fuerte, y dibujas cortes 2D con direcciones gaussianas de norma fija, sin normalización por filtros. La red con weight decay parece mucho más afilada. ¿Cuál es la explicación más probable?" options={["El weight decay lleva a mínimos más afilados, que generalizan peor.", "El weight decay reduce la norma de los pesos y, como BatchNorm hace la función invariante a la escala de cada filtro, una perturbación de norma fija es relativamente mucho mayor para la red de pesos pequeños.", "Las direcciones gaussianas no son ortogonales y el corte se deforma.", "El weight decay añade un término cuadrático a la pérdida que domina el corte."]} answer={1} optionNotes={["Es la conclusión que el corte sugiere, pero no se sigue de él: con BatchNorm, la misma función puede representarse con pesos de cualquier escala y su «nitidez» aparente cambia con esa escala.", String.raw`Correcto. Con invariancia de escala por filtro, $\Loss(\theta + \vb{\delta})$ depende de $\vb{\delta}$ relativa a $\norm{\theta_{\ell, i}}$. Con pesos pequeños, la misma $\vb{\delta}$ cambia mucho más la dirección de cada filtro. Es exactamente el problema que motiva la normalización por filtros de Li et al.`, String.raw`En alta dimensión son casi ortogonales ($\E[(\hat{\vb{\delta}}_1\T\hat{\vb{\delta}}_2)^2] = 1/p$), y aunque no lo fueran, eso no explicaría una diferencia sistemática entre las dos redes.`, String.raw`El término $\lambda\norm{\theta}^2$ añade curvatura $2\lambda$ en todas las direcciones, del orden de $10^{-3}$ o menos: insignificante frente al efecto de escala.`]} explanation="Li et al. (2018) señalaron precisamente este artefacto: sin normalizar, la escala de los pesos (que el weight decay y el tamaño de lote modifican) decide qué mínimo parece más afilado, y con normalización por filtros la comparación cambia." />
+
+<NumericExercise id="nitidez-borde" title="¿Dónde se estabiliza la nitidez?" difficulty={1} question="Entrenas con descenso por gradiente de lote completo y tasa constante $\eta = 0.02$. Según el fenómeno del borde de estabilidad, ¿en torno a qué valor se espera que se estabilice $\lambda_{\max}(\hess\Loss)$ si hay afilamiento progresivo suficiente?" answer={100} hints={[String.raw`El umbral de estabilidad de GD en una cuadrática es $\eta\lambda = 2$.`]} solution="El borde está en $\lambda_{\max} = 2/\eta = 2/0.02 = 100$. La nitidez crece (afilamiento progresivo) hasta ese valor y después oscila en torno a él, normalmente un poco por encima, mientras la pérdida sigue bajando de forma no monótona. Si el afilamiento no llega a 100 (por ejemplo, porque la pérdida ya es casi nula), no se entra en el régimen de borde." commonMistakes={{ "50": String.raw`Ese sería $1/\eta$: el umbral de estabilidad de GD es $2/\eta$, que es donde $\abs{1 - \eta\lambda} = 1$.`, "0.04": String.raw`Has multiplicado: el umbral es $2/\eta$, no $2\eta$.`, "200": String.raw`Has usado $4/\eta$, el límite de la catapulta en el modelo de Lewkowycz et al., no el borde de estabilidad.` }} />
+
+<NumericExercise id="umbral-momentum" title="El borde con momentum" difficulty={2} question="Con momentum de bola pesada, $\theta_{t+1} = \theta_t - \eta\grad\Loss(\theta_t) + \beta(\theta_t - \theta_{t-1})$, $\beta = 0.9$ y $\eta = 0.01$, ¿cuál es el valor de $\lambda$ a partir del cual la iteración sobre una cuadrática de curvatura $\lambda$ deja de ser estable?" answer={380} rtol={1e-6} hints={[String.raw`En una dirección propia, $x_{t+1} = (1 + \beta - \eta\lambda)x_t - \beta x_{t-1}$. Mira las raíces de $z^2 - (1 + \beta - \eta\lambda)z + \beta$.`, String.raw`Con $0 \le \beta < 1$, el producto de las raíces es $\beta < 1$; la estabilidad se pierde cuando una raíz cruza $z = -1$.`]} solution="Sustituyendo $z = -1$ en $z^2 - (1 + \beta - \eta\lambda)z + \beta = 0$ se obtiene $1 + 1 + \beta - \eta\lambda + \beta = 0$, es decir, $\eta\lambda = 2 + 2\beta$. Con $\beta = 0.9$ y $\eta = 0.01$, $\lambda = 3.8/0.01 = 380$, frente a $2/\eta = 200$ sin momentum. Por eso, con momentum, el borde de estabilidad aparece en $(2 + 2\beta)/\eta$." commonMistakes={{ "200": String.raw`Ese es el umbral sin momentum, $2/\eta$.`, "2000": String.raw`Has usado $2/((1 - \beta)\eta)$. Esa fórmula no sale de la ecuación característica: la raíz cruza $-1$ cuando $\eta\lambda = 2 + 2\beta$.`, "3800": String.raw`Ese sería el umbral para el momentum como media móvil exponencial, $(2 + 2\beta)/((1 - \beta)\eta)$, que es la forma que usa Adam. Aquí el gradiente entra sin el factor $1 - \beta$.` }} />
+
+<NumericExercise id="dinh-cota" title="Afilar un mínimo sin tocar la función" difficulty={2} question="En un mínimo $\theta^\star = (\theta_1, \theta_2)$ de una red ReLU, el bloque del Hessiano correspondiente a $\theta_1$ tiene mayor autovalor $\lambda_{\max}(\mat{H}_{11}) = 0.5$. Aplicas la reparametrización $T_c(\theta_1, \theta_2) = (c\,\theta_1, \theta_2/c)$ con $c = 0.1$. ¿Cuál es la mejor cota inferior que da el teorema de Dinh et al. para $\lambda_{\max}$ del Hessiano en $T_c\theta^\star$?" answer={50} rtol={1e-6} hints={[String.raw`El bloque $(1, 1)$ del nuevo Hessiano es $c^{-2}\mat{H}_{11}$.`, "El mayor autovalor de una matriz simétrica es al menos el de cualquier submatriz principal."]} solution="El Hessiano en $T_c\theta^\star$ es $\mat{D}_c\inv\mat{H}\mat{D}_c\inv$ con $\mat{D}_c = \diag(c\mat{I}, c\inv\mat{I})$, cuyo bloque $(1, 1)$ es $c^{-2}\mat{H}_{11} = 100\,\mat{H}_{11}$. Por el principio de Rayleigh, $\lambda_{\max} \ge 100 \cdot 0.5 = 50$. La función, la pérdida y las predicciones son idénticas a las de $\theta^\star$." commonMistakes={{ "5": String.raw`Has dividido por $c$ una sola vez. La regla de la cadena aplica $\mat{D}_c\inv$ a los dos lados: el factor es $c^{-2}$.`, "0.005": "Has multiplicado por $c^2$: el bloque de los parámetros que se hacen pequeños se vuelve más curvo, no menos.", "0.5": "La nitidez no es invariante: ese es el valor antes de reparametrizar." }} />
+
+<NumericExercise id="curvatura-aleatoria" title="Lo que ve un corte aleatorio" difficulty={2} question="Una red tiene $p = 10^6$ parámetros. En su mínimo, el Hessiano tiene $\lambda_{\max} = 200$, otros nueve autovalores atípicos que suman $300$ y el resto suman $20$. ¿Cuál es el valor esperado de la curvatura $\hat{\vb{\delta}}\T\mat{H}\hat{\vb{\delta}}$ a lo largo de una dirección unitaria uniformemente aleatoria?" answer={0.00052} rtol={1e-4} hints={[String.raw`El valor esperado es $\tr\mat{H}/p$.`]} solution="$\tr\mat{H} = 200 + 300 + 20 = 520$ y $\E[\hat{\vb{\delta}}\T\mat{H}\hat{\vb{\delta}}] = 520/10^6 = 5.2\times 10^{-4}$: unas $4\times 10^5$ veces menos que $\lambda_{\max}$. Un corte aleatorio de esta red parecería casi plano aunque tenga una dirección muy curva." commonMistakes={{ "200": String.raw`Ese es $\lambda_{\max}$, lo que vería la dirección del autovector principal, no una aleatoria.`, "0.0002": String.raw`Solo has contado $\lambda_{\max}$; la media incluye todos los autovalores.`, "520": "Esa es la traza; falta dividir por $p$." }} />
+
+<Quiz id="hessiano-bn-dropout" title="Una medida contaminada" difficulty={2} question="Mides $\lambda_{\max}$ de un modelo con dropout y BatchNorm por iteración de la potencia, con productos Hessiano-vector por diferencias finitas sobre minilotes aleatorios de 64 ejemplos y el modelo en modo entrenamiento. Obtienes valores que cambian mucho de una ejecución a otra y que crecen al reducir $\varepsilon$. ¿Qué cambio arregla la medida?" options={["Aumentar el número de iteraciones de la potencia.", "Poner el modelo en modo evaluación y usar un lote fijo y grande para todos los productos Hessiano-vector.", "Usar Lanczos en lugar de la potencia.", String.raw`Aumentar $\varepsilon$ hasta que los valores se estabilicen.`]} answer={1} optionNotes={["Más iteraciones no quitan el ruido: cada producto sigue mezclando dos redes distintas (máscaras de dropout distintas) y dos lotes distintos.", String.raw`Correcto. En modo evaluación, dropout se desactiva y BatchNorm usa estadísticas fijas, y con un lote fijo la pérdida es una función determinista de $\theta$. Entonces la diferencia de gradientes mide curvatura y no ruido, que crecía como $1/\varepsilon$.`, "Lanczos es más eficiente, pero necesita productos con una misma matriz; con ruido en cada producto pierde la ortogonalidad y da valores aún menos fiables.", String.raw`Un $\varepsilon$ grande reduce el peso relativo del ruido a costa de un error de truncamiento grande: estabiliza el número, no lo hace correcto.`]} explanation="El ruido de dropout y del lote entra en la diferencia finita dividido por $2\varepsilon$: por eso la medida crece al reducir $\varepsilon$. Con diferenciación automática el HVP es exacto, pero el problema de fondo (estar midiendo una función aleatoria) persiste si no se fija el modo y el lote." />
+
+<ProofExercise id="gd-cuadratica-borde" title="La divergencia en la cuadrática y por qué el borde no la contradice" difficulty={3} statement="Sea $\Loss(\theta) = \tfrac{1}{2}(\theta - \theta^\star)\T\mat{H}(\theta - \theta^\star)$ con $\mat{H}$ simétrica de autovalor máximo $\lambda_{\max} > 0$. Si $\lambda_{\max} > 2/\eta$, el descenso por gradiente con tasa $\eta$ diverge desde casi todo punto inicial. En redes, el borde de estabilidad (nitidez por encima de $2/\eta$ sin divergencia) no contradice este hecho." setup="Escribe $\vb{e}_t = \theta_t - \theta^\star$ y sea $\mat{H} = \sum_i \lambda_i\vb{u}_i\vb{u}_i\T$ su descomposición espectral." steps={[
+  { prompt: String.raw`¿Cómo evoluciona $\vb{e}_t$?`, options: [String.raw`$\vb{e}_{t+1} = (\mat{I} - \eta\mat{H})\vb{e}_t$, así que la componente $c_{i, t} = \vb{u}_i\T\vb{e}_t$ cumple $c_{i, t+1} = (1 - \eta\lambda_i)\,c_{i, t}$.`, String.raw`$\vb{e}_{t+1} = \vb{e}_t - \eta\,\vb{e}_t$, porque el gradiente de la cuadrática es $\vb{e}_t$.`, String.raw`$\vb{e}_{t+1} = (\mat{I} - \eta\mat{H})\inv\vb{e}_t$.`], answer: 0, optionNotes: [String.raw`Correcto: $\grad\Loss(\theta) = \mat{H}(\theta - \theta^\star)$, y en la base ortonormal de autovectores la matriz $\mat{I} - \eta\mat{H}$ es diagonal con entradas $1 - \eta\lambda_i$.`, String.raw`El gradiente es $\mat{H}\vb{e}_t$, no $\vb{e}_t$: solo coincide si $\mat{H} = \mat{I}$.`, String.raw`Eso sería un paso implícito (proximal), $\vb{e}_{t+1} = \vb{e}_t - \eta\mat{H}\vb{e}_{t+1}$; el descenso por gradiente es explícito.`] },
+  { prompt: String.raw`¿Qué pasa con la componente de $\lambda_{\max}$ si $\eta\lambda_{\max} > 2$?`, options: [String.raw`$1 - \eta\lambda_{\max} < -1$, así que $\abs{c_{1, t}} = \abs{1 - \eta\lambda_{\max}}^t\abs{c_{1, 0}} \to \infty$ siempre que $c_{1, 0} \neq 0$, cambiando de signo en cada paso.`, String.raw`Decrece, porque $\eta\lambda_{\max} > 0$ hace $1 - \eta\lambda_{\max} < 1$.`, String.raw`Se queda constante: $\abs{1 - \eta\lambda_{\max}} = 1$.`], answer: 0, optionNotes: [String.raw`Correcto. El conjunto de puntos iniciales con $c_{1, 0} = 0$ es un hiperplano, de medida nula: «casi todo punto inicial» diverge, porque $\norm{\vb{e}_t}_2 \ge \abs{c_{1, t}} \to \infty$. Si además $\mat{H}$ es semidefinida positiva, también $\Loss(\theta_t) \ge \tfrac{1}{2}\lambda_{\max}c_{1, t}^2 \to \infty$.`, String.raw`Ser menor que 1 no basta: lo que importa es el valor absoluto. Con $\eta\lambda_{\max} = 3$, el factor es $-2$.`, String.raw`Eso solo ocurre en el caso frontera $\eta\lambda_{\max} = 2$.`] },
+  { prompt: String.raw`En una red, ¿qué hipótesis del argumento anterior falla?`, options: [String.raw`Que $\mat{H}$ sea constante: en una red, $\hess\Loss(\theta)$ depende de $\theta$, y el término cúbico $\tfrac{x^2}{2}\grad^3\Loss[\vb{u}, \vb{u}] = \tfrac{x^2}{2}\grad S$ del gradiente hace que, cuando la oscilación $x$ crece, el propio paso de GD reduzca la nitidez $S$.`, String.raw`Que $\mat{H}$ sea simétrica: los Hessianos de redes no lo son.`, String.raw`Que el gradiente sea exacto: en redes siempre hay ruido de minilote.`], answer: 0, optionNotes: [String.raw`Correcto. El argumento cuadrático es exacto para una $\mat{H}$ fija; la autoestabilización (Damian et al., 2023) vive en el término de tercer orden. Mientras $\eta S > 2$ la oscilación crece, y con ella el término que empuja a $S$ por debajo de $2/\eta$.`, String.raw`El Hessiano de cualquier función $C^2$ es simétrico (teorema de Schwarz).`, String.raw`El borde de estabilidad se observa precisamente con GD de **lote completo**, sin ruido.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`La divergencia de la cuadrática es un enunciado sobre una curvatura fija; en la red, la curvatura en la trayectoria se ajusta y la nitidez queda en torno a $2/\eta$, oscilando ligeramente por encima: localmente inestable en cada momento, globalmente acotada.`, String.raw`El borde de estabilidad demuestra que la regla $\eta < 2/\lambda_{\max}$ es falsa también para cuadráticas.`, String.raw`La red diverge igual, pero tan despacio que no se nota.`], answer: 0, optionNotes: [String.raw`Exacto: no hay contradicción. En la fase en que $\eta S > 2$, la componente en $\vb{u}$ sí crece, como predice la cuadrática; lo que la cuadrática no captura es que ese crecimiento cambia $S$.`, String.raw`Para cuadráticas la regla es un teorema, el del paso 2.`, String.raw`La pérdida sigue bajando a largo plazo durante miles de pasos; no es una divergencia lenta.`] }
+]} conclusion="Por tanto, GD sobre la cuadrática diverge si $\lambda_{\max} > 2/\eta$, y en redes la nitidez puede superar momentáneamente $2/\eta$ sin divergencia porque la curvatura depende de los pesos y el término cúbico la devuelve al umbral." />
+
+<ProofExercise id="sam-primer-orden" title="La perturbación de primer orden de SAM" difficulty={2} statement="Si $\grad\Loss(\vb{w}) \neq \vb{0}$, el maximizador de la aproximación lineal $\Loss(\vb{w}) + \vb{\varepsilon}\T\grad\Loss(\vb{w})$ en la bola $\norm{\vb{\varepsilon}}_2 \le \rho$ es $\hat{\vb{\varepsilon}}(\vb{w}) = \rho\,\grad\Loss(\vb{w})/\norm{\grad\Loss(\vb{w})}_2$, y por tanto $\vb{\varepsilon}^\star(\vb{w}) \approx \hat{\vb{\varepsilon}}(\vb{w})$." setup="Llama $\vb{g} = \grad\Loss(\vb{w})$. Se trata de maximizar la función lineal $\vb{\varepsilon} \mapsto \vb{\varepsilon}\T\vb{g}$ en la bola." steps={[
+  { prompt: String.raw`¿Qué cota superior tienes para $\vb{\varepsilon}\T\vb{g}$ en la bola?`, options: [String.raw`Por Cauchy-Schwarz, $\vb{\varepsilon}\T\vb{g} \le \norm{\vb{\varepsilon}}_2\norm{\vb{g}}_2 \le \rho\norm{\vb{g}}_2$.`, String.raw`$\vb{\varepsilon}\T\vb{g} \le \rho$, porque $\norm{\vb{\varepsilon}}_2 \le \rho$.`, String.raw`$\vb{\varepsilon}\T\vb{g} \le \rho\norm{\vb{g}}_1$.`], answer: 0, optionNotes: [String.raw`Correcto, y la cota no depende de $\vb{\varepsilon}$.`, String.raw`Falta el factor $\norm{\vb{g}}_2$: con $\vb{g} = 10\vb{e}_1$ y $\vb{\varepsilon} = \rho\vb{e}_1$, el producto vale $10\rho$.`, String.raw`Es una cota válida (por Hölder, $\vb{\varepsilon}\T\vb{g} \le \norm{\vb{\varepsilon}}_\infty\norm{\vb{g}}_1 \le \norm{\vb{\varepsilon}}_2\norm{\vb{g}}_1$), pero no es ajustada para la bola euclídea y no conduce al maximizador.`] },
+  { prompt: "¿Qué vector alcanza la cota?", options: [String.raw`$\hat{\vb{\varepsilon}} = \rho\,\vb{g}/\norm{\vb{g}}_2$: tiene norma $\rho$ y $\hat{\vb{\varepsilon}}\T\vb{g} = \rho\norm{\vb{g}}_2$.`, String.raw`$\hat{\vb{\varepsilon}} = \rho\,\vb{g}$.`, String.raw`$\hat{\vb{\varepsilon}} = \rho\operatorname{sign}(\vb{g})$.`], answer: 0, optionNotes: ["Correcto.", String.raw`Tiene norma $\rho\norm{\vb{g}}_2$, que se sale de la bola si $\norm{\vb{g}}_2 > 1$ (y no la llena si es menor). Es la variante sin normalizar, que no resuelve este problema.`, String.raw`Es el maximizador en la bola $\ell_\infty$, $\norm{\vb{\varepsilon}}_\infty \le \rho$, con valor $\rho\norm{\vb{g}}_1$; en la bola euclídea tiene norma $\rho\sqrt{p}$ y no es admisible.`] },
+  { prompt: "¿Es el único maximizador?", options: [String.raw`Sí: la igualdad en Cauchy-Schwarz exige $\vb{\varepsilon} = s\,\vb{g}$ con $s \ge 0$, y la igualdad $\norm{\vb{\varepsilon}}_2 = \rho$ fija $s = \rho/\norm{\vb{g}}_2$.`, String.raw`No: cualquier $\vb{\varepsilon}$ con $\norm{\vb{\varepsilon}}_2 = \rho$ alcanza el máximo.`, String.raw`Solo si $\mat{H}$ es definida positiva.`], answer: 0, optionNotes: [String.raw`Correcto. La unicidad es la que permite usar el teorema de Danskin para el gradiente exterior.`, String.raw`En la esfera, $\vb{\varepsilon}\T\vb{g} = \rho\norm{\vb{g}}_2\cos\angle(\vb{\varepsilon}, \vb{g})$, que solo es máximo con ángulo 0.`, "En la aproximación lineal no interviene el Hessiano."] },
+  { prompt: String.raw`¿Por qué $\vb{\varepsilon}^\star(\vb{w}) \approx \hat{\vb{\varepsilon}}(\vb{w})$ y cuándo falla?`, options: [String.raw`Porque $\Loss(\vb{w} + \vb{\varepsilon}) = \Loss(\vb{w}) + \vb{\varepsilon}\T\vb{g} + \bigO(\rho^2)$ en la bola; la aproximación es buena si $\rho\norm{\hess\Loss} \ll \norm{\vb{g}}_2$ y mala cerca de un punto crítico, donde $\vb{g} \approx \vb{0}$ y el término cuadrático manda (allí $\vb{\varepsilon}^\star$ se alinea con el autovector de $\lambda_{\max}$).`, String.raw`Porque $\Loss$ es lineal en la bola para cualquier $\rho$.`, String.raw`Porque el máximo de una función convexa en una bola está siempre en la dirección del gradiente.`], answer: 0, optionNotes: [String.raw`Correcto. Es lo que muestra la lectura del ángulo entre $\hat{\vb{\varepsilon}}$ y el maximizador exacto en la figura de SAM: pequeño en las laderas, grande en el fondo de los valles.`, String.raw`Solo es lineal a primer orden; el resto es $\tfrac{1}{2}\vb{\varepsilon}\T\hess\Loss\,\vb{\varepsilon} + \cdots$.`, String.raw`Falso en general: en $\Loss(\vb{w}) = \tfrac{1}{2}\vb{w}\T\mat{H}\vb{w}$ con $\vb{w} = \vb{0}$ el gradiente es nulo y el máximo está en la dirección de $\lambda_{\max}$.`] }
+]} conclusion="El maximizador exacto del modelo lineal es $\hat{\vb{\varepsilon}} = \rho\,\grad\Loss/\norm{\grad\Loss}_2$, que aproxima a $\vb{\varepsilon}^\star$ cuando el gradiente domina a la curvatura en la escala $\rho$. Con una bola $\ell_q$ se obtiene la fórmula general de Foret et al., con la norma dual." />
+
+<CodeExercise id="potencia-lanczos" title="La potencia y Lanczos con un HVP de caja negra" difficulty={3} prompt="Implementa `top_eigenvalue(hvp, dim, iters=100, seed=0)`, que devuelva `(lam, v)` con la estimación del autovalor de mayor módulo (cociente de Rayleigh) y un vector unitario asociado, y `lanczos_extremes(hvp, dim, k, seed=0)`, que haga `k` pasos de Lanczos **con reortogonalización completa** y devuelva un array ordenado de forma ascendente con los valores de Ritz (autovalores de la tridiagonal $\mat{T}_k$). `hvp(v)` es una caja negra que devuelve $\mat{H}\vb{v}$ para una $\mat{H}$ simétrica; no puedes acceder a $\mat{H}$. Cada paso de Lanczos debe llamar a `hvp` exactamente una vez. Si $\beta_j$ se anula (subespacio invariante), detente y devuelve los valores de Ritz obtenidos hasta ahí." starter={`import numpy as np
+
+def top_eigenvalue(hvp, dim, iters=100, seed=0):
+    v = np.random.default_rng(seed).normal(size=dim)
+    v /= np.linalg.norm(v)
+    lam = 0.0
+    # tu código: iteración de la potencia con el cociente de Rayleigh
+    return lam, v
+
+def lanczos_extremes(hvp, dim, k, seed=0):
+    q = np.random.default_rng(seed).normal(size=dim)
+    q /= np.linalg.norm(q)
+    # tu código: recurrencia de tres términos, reortogonalización completa y valores de Ritz
+    return np.zeros(k)`} tests={`import numpy as np
+
+def _matriz(dim, autovalores, seed):
+    Q, _ = np.linalg.qr(np.random.default_rng(seed).normal(size=(dim, dim)))
+    return (Q * autovalores) @ Q.T
+
+def _contador(H):
+    n = {"c": 0}
+    def hvp(v):
+        n["c"] += 1
+        return H @ v
+    return hvp, n
+
+def test_potencia():
+    "La potencia encuentra el mayor autovalor de un espectro con un atípico"
+    ev = np.r_[10.0, 3.0, np.linspace(0, 1, 48)]
+    H = _matriz(50, ev, 1)
+    hvp, _ = _contador(H)
+    lam, v = top_eigenvalue(hvp, 50, iters=200)
+    assert abs(lam - 10) < 1e-6, f"esperaba 10, obtuve {lam}"
+    assert abs(np.linalg.norm(v) - 1) < 1e-8, "v debe ser unitario"
+    assert np.linalg.norm(H @ v - lam * v) < 1e-5, "v no es autovector"
+
+def test_lanczos_extremos():
+    "Con 30 pasos, los extremos del espectro coinciden con eigvalsh"
+    ev = np.r_[8.0, 5.0, np.linspace(-0.5, 0.5, 198)]
+    H = _matriz(200, ev, 2)
+    hvp, n = _contador(H)
+    r = np.asarray(lanczos_extremes(hvp, 200, 30))
+    assert n["c"] == 30, f"esperaba 30 llamadas a hvp, hubo {n['c']}"
+    assert np.all(np.diff(r) >= -1e-12), "los valores de Ritz deben ir en orden ascendente"
+    assert abs(r[-1] - 8) < 1e-8 and abs(r[-2] - 5) < 1e-8, f"los dos mayores deberían ser 8 y 5: {r[-2:]}"
+    assert abs(r[0] + 0.5) < 2e-2, f"el menor debería estar cerca de -0.5: {r[0]}"
+
+def test_reortogonalizacion():
+    "Con k = dim, sin fantasmas: todos los autovalores, cada uno una vez"
+    ev = np.r_[100.0, 50.0, np.linspace(0.01, 1, 58)]
+    H = _matriz(60, ev, 3)
+    hvp, _ = _contador(H)
+    r = np.sort(np.asarray(lanczos_extremes(hvp, 60, 60)))
+    assert len(r) == 60, f"esperaba 60 valores de Ritz, obtuve {len(r)}"
+    assert np.allclose(r, np.sort(ev), atol=1e-6), "con k = dim y reortogonalización deben salir exactamente los autovalores"
+
+def test_parada():
+    "Si el subespacio de Krylov se agota, se detiene"
+    H = np.diag([3.0, 1.0, 1.0, 1.0, 1.0])
+    hvp, _ = _contador(H)
+    r = np.asarray(lanczos_extremes(hvp, 5, 5))
+    assert len(r) <= 2, f"con dos autovalores distintos, Krylov tiene dimensión 2: obtuve {len(r)} valores"
+    assert np.allclose(np.sort(r), [1, 3]), f"esperaba [1, 3], obtuve {r}"
+`} solution={`import numpy as np
+
+def top_eigenvalue(hvp, dim, iters=100, seed=0):
+    v = np.random.default_rng(seed).normal(size=dim)
+    v /= np.linalg.norm(v)
+    lam = 0.0
+    for _ in range(iters):
+        w = hvp(v)
+        lam = float(v @ w)
+        v = w / np.linalg.norm(w)
+    return lam, v
+
+def lanczos_extremes(hvp, dim, k, seed=0):
+    q = np.random.default_rng(seed).normal(size=dim)
+    q /= np.linalg.norm(q)
+    Q = np.zeros((dim, k))
+    alfa, beta = [], []
+    for j in range(k):
+        Q[:, j] = q
+        w = hvp(q)
+        alfa.append(float(q @ w))
+        for _ in range(2):
+            w = w - Q[:, :j + 1] @ (Q[:, :j + 1].T @ w)
+        b = np.linalg.norm(w)
+        if j == k - 1 or b < 1e-10 * max(1.0, abs(alfa[-1])):
+            break
+        beta.append(b)
+        q = w / b
+    m = len(alfa)
+    T = np.diag(alfa) + np.diag(beta[:m - 1], 1) + np.diag(beta[:m - 1], -1)
+    return np.linalg.eigvalsh(T)`} hints={[String.raw`En la potencia, normaliza en cada paso y guarda el cociente de Rayleigh $\vb{v}\T\mat{H}\vb{v}$.`, String.raw`En Lanczos, $\alpha_j = \vb{q}_j\T\mat{H}\vb{q}_j$. Restar las proyecciones sobre todas las columnas anteriores de $\mat{Q}$ incluye ya los términos $\alpha_j\vb{q}_j$ y $\beta_{j-1}\vb{q}_{j-1}$ de la recurrencia; hazlo dos veces.`, String.raw`Construye $\mat{T}$ con los $\alpha$ en la diagonal y los $\beta$ fuera de ella, y devuelve np.linalg.eigvalsh(T), que ya sale en orden ascendente.`]} />
+
+## Resumen
+
+<KeyIdea>La geometría de una pérdida de deep learning se puede medir con productos Hessiano-vector, pero cada medida tiene su trampa: un corte aleatorio ve la curvatura media, la nitidez depende de la parametrización y de la pérdida en la que se compare, y el descenso por gradiente no se queda donde la cuadrática predice, sino en el borde $\lambda_{\max} \approx 2/\eta$.</KeyIdea>
+
+- Los cortes $\Loss(\theta^\star + \alpha\vb{\delta}_1 + \beta\vb{\delta}_2)$ necesitan normalización por filtros para comparar redes con escalas distintas, y aun así una dirección aleatoria solo ve $\tr\mat{H}/p$.
+- El producto Hessiano-vector cuesta unos dos gradientes. Con él, la potencia da $\lambda_{\max}$, Lanczos con reortogonalización da los dos extremos y Lanczos estocástico, la densidad espectral: masa enorme cerca de cero y unos pocos atípicos.
+- La nitidez espectral, la de peor caso y la de volumen coinciden localmente, pero ninguna es invariante: reescalar capas de una red ReLU la cambia sin cambiar la función. Su relación con la generalización es una cuestión empírica abierta.
+- Con descenso por gradiente de lote completo, la nitidez crece (afilamiento progresivo) hasta $2/\eta$ y se queda allí mientras la pérdida baja de forma no monótona; el término cúbico de Taylor explica la autoestabilización. Con $\eta$ algo mayor que $2/\lambda_0$, la catapulta lleva a una región más plana.
+- Dos soluciones independientes suelen estar unidas por curvas de baja pérdida; descontadas las permutaciones de neuronas, a menudo también por el segmento recto, y las copias que comparten el inicio del entrenamiento están linealmente conectadas.
+- SAM minimiza $\max_{\norm{\vb{\varepsilon}} \le \rho}\Loss(\vb{w} + \vb{\varepsilon})$ con la perturbación de primer orden $\rho\grad\Loss/\norm{\grad\Loss}$ y el gradiente en el punto perturbado: cuesta el doble por paso, reduce la nitidez y mejora la generalización en muchos casos, aunque no está claro que sea por la planitud.
