@@ -119,6 +119,8 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-30 06:05: modo nocturno (el usuario ha cerrado todo y duerme; pidió máximo avance sin colgar el PC). WSL apagado y GPU libre: dos lotes de teoría de 4 a la vez sin GPU y un lote de proyectos de 2 con GPU (3 GB de VRAM y 30 min por lección). Primero el repaso a fondo de las 8 lecciones de Codex marcadas con la pasada rápida y después las 6 a medias. Vigilante de RAM y disco y un aviso cada hora (minuto 23) que reanuda el ciclo si el límite de uso lo corta. 187 completas.
 
+- 2026-10-30 06:05: modo nocturno (el usuario ha cerrado todo y duerme; pidió máximo avance sin colgar el PC). WSL apagado y GPU libre: dos lotes de teoría de 4 a la vez sin GPU y un lote de proyectos de 2 con GPU (3 GB de VRAM y 30 min por lección). Primero el repaso a fondo de las 8 lecciones de Codex marcadas con la pasada rápida y después las 6 a medias. Vigilante de RAM y disco y un aviso cada hora (minuto 23) que reanuda el ciclo si el límite de uso lo corta. 187 completas.
+
 ## Decisiones pendientes del usuario
 
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
