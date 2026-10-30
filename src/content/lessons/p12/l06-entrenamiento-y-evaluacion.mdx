@@ -1,0 +1,1874 @@
+---
+lesson: p12-l06
+status: completa
+---
+
+import TrainingDashboard from '@/widgets/p12/l06/TrainingDashboard';
+import SolverErrors from '@/widgets/p12/l06/SolverErrors';
+
+## Una curva no es una demostración
+
+En las lecciones anteriores has construido todas las piezas: el <Ref to="p12.reference-solver-oracle">solucionador exacto</Ref> de Conecta 4, la <Ref to="p12.policy-value-network">red de política y valor</Ref>, la búsqueda <Ref to="p12.puct-neural-mcts">PUCT guiada por la red</Ref> y el <Ref to="p12.self-play-pipeline">sistema de autojuego</Ref> que convierte partidas en objetivos de entrenamiento. Falta lo que separa un experimento de una afirmación: dejar que el sistema aprenda desde pesos aleatorios durante horas y **saber qué ha aprendido**.
+
+Eso es más difícil de lo que parece, porque en aprendizaje por refuerzo los objetivos los fabrica el propio agente. La pérdida de política mide lo bien que la red imita las visitas de su propia búsqueda; la pérdida de valor, lo bien que predice el resultado de partidas contra sí misma. Las dos pueden bajar mientras el agente se encierra en un estilo pobre, porque el examen lo redacta el mismo alumno. Por eso este proyecto se hace sobre un juego resuelto: Conecta 4 tiene un oráculo que responde, para cualquier posición, cuál es el resultado exacto de cada columna. Casi ningún proyecto de RL dispone de algo así, y vamos a exprimirlo.
+
+Tres preguntas guían la lección, y cada una tiene su instrumento:
+
+1. **¿Es sano el entrenamiento?** Señales de la dinámica: pérdidas con su suelo y su techo, entropías, longitud de las partidas, ventaja del primer jugador, cambio de la política entre generaciones. No miden fuerza, pero detectan averías antes de que cuesten una noche de GPU.
+2. **¿Es fuerte el agente?** Elo frente a una escalera de rivales fijos, calculado una vez y congelado. Nunca solo frente a versiones anteriores de sí mismo.
+3. **¿Es correcto?** Porcentaje de jugadas que conservan el valor teórico en un conjunto de posiciones etiquetado por el solucionador, con su intervalo de confianza, separado por fases y con la red sola frente a la red con búsqueda.
+
+El laboratorio del final entrega el sistema completo a tamaño real: una red residual de 5 bloques y 128 canales, 600 simulaciones por jugada y 5000 partidas por generación, la escala de la réplica pública [AlphaZero.jl](https://jonathan-laurent.github.io/AlphaZero.jl/stable/tutorial/connect_four/) para este mismo juego. Lo lanzarás tú y correrá varias noches. Las figuras de esta página usan los datos de una **ejecución corta de verificación** del mismo código (20 generaciones de 400 partidas con 100 simulaciones y una red de 4 bloques y 64 canales, unos 15 minutos de GPU), y lo que deberías obtener con la ejecución completa se indica con las cifras publicadas de réplicas de referencia.
+
+## El experimento: qué se lanza y qué se registra
+
+Una ejecución de varias noches es un objeto que hay que poder auditar después. Aplica aquí todo lo del <Ref to="m00.experiment-tracking">registro de experimentos</Ref>: cada ejecución vive en su propia carpeta con su configuración completa, la semilla, el número de parámetros y un fichero de métricas en el que cada línea es una generación. Y como nada garantiza que la máquina aguante tres noches seguidas, el bucle guarda tras cada generación todo lo necesario para la <Ref to="m00.exact-resumption">reanudación exacta</Ref>: pesos, estado del optimizador, estado de los generadores aleatorios de NumPy y de PyTorch (CPU y CUDA), el <Ref to="p12.replay-buffer-targets">búfer de repetición</Ref> con su puntero y la política de la generación anterior en las posiciones de validación.
+
+Exacta quiere decir exacta. Con cuBLAS y cuDNN en modo determinista, el laboratorio comprueba que entrenar dos generaciones seguidas y entrenar una, cortar el proceso y reanudar producen **los mismos pesos bit a bit**, verificados con un resumen SHA-256 de todos los tensores. Si esa igualdad falla, algo del estado no se está guardando, y es mejor descubrirlo en una prueba de un minuto que tras una caída a las cuatro de la mañana.
+
+Fijemos el vocabulario. La **generación** $k$ es la red $f_{\theta_k}$ que resulta de $k$ fases de autojuego y entrenamiento; la generación 0 son los pesos aleatorios. En la fase $k$, la red $f_{\theta_{k-1}}$ juega 400 partidas contra sí misma (5000 en la ejecución completa), sus posiciones entran en el búfer y el optimizador da un número fijo de pasos para producir $f_{\theta_k}$. Las estadísticas de autojuego de la fila $k$ describen, por tanto, a la red $k - 1$; las pérdidas, a los lotes que llevaron a la red $k$; y las evaluaciones, a la propia red $k$ congelada. Mezclar estas tres procedencias en una misma frase es el primer error de interpretación de un panel de entrenamiento.
+
+<MarginNote label="Sin selección">AlphaGo Zero solo publicaba una red nueva si ganaba el 55 % de 400 partidas a la vigente. AlphaZero eliminó ese filtro y juega siempre con la red más reciente; aquí hacemos lo mismo.</MarginNote>
+
+El paralelismo merece una nota. En la lección 5 un servidor único dueño de CUDA recibía peticiones de varios procesos trabajadores. Aquí usamos la otra forma clásica de <Ref to="p12.batched-leaf-evaluation">agrupar evaluaciones de hojas</Ref>: un solo proceso juega $G$ partidas a la vez, cada simulación desciende en los $G$ árboles en paralelo con operaciones vectorizadas de NumPy y todas las hojas nuevas se evalúan en un único lote. No hay colas, hilos ni pérdida virtual, y la GPU recibe lotes de hasta $G$ posiciones (1024 en la configuración completa, 400 en la corta). En una RTX 4060 de portátil, este diseño sostiene unas 37 000 evaluaciones de la red grande por segundo, medidas con el código del laboratorio.
+
+## Señales de salud del entrenamiento
+
+<Definition title="Monitorización de la dinámica de entrenamiento">
+La <Concept id="p12.training-dynamics-monitoring">monitorización de la dinámica de entrenamiento</Concept> es el registro, por generación, de las magnitudes que describen el ciclo de autojuego y aprendizaje, cada una con su procedencia (qué red, qué datos, qué lote) y comparada con una referencia que le da sentido:
+
+- **Pérdidas** de política y de valor, junto con su cota inferior y su referencia trivial.
+- **Entropías normalizadas** de la red en los lotes de entrenamiento, del prior en la raíz durante el autojuego y de las visitas que sirven de objetivo.
+- **Estadísticas del autojuego**: longitud media de las partidas y fracciones de victoria del primer jugador, del segundo y de tablas.
+- **Cambio de política** entre generaciones consecutivas, medido en posiciones fijas.
+- **Recursos**: posiciones nuevas, posiciones excluidas por coincidir con la evaluación, antigüedad media de las muestras, tiempo, memoria del proceso y de la GPU.
+</Definition>
+
+Ninguna de estas señales mide la fuerza del agente. Su papel es otro: detectar averías (un signo cambiado, un colapso de la exploración, un búfer que se vacía) en la primera hora y no en el tercer día. Es el mismo oficio que los <Ref to="m22.policy-optimization-diagnostics">diagnósticos de la optimización de políticas</Ref> en PPO y que la <Ref to="p09.ppo-diagnostics">depuración por señales</Ref> del proyecto de RL continuo, con una diferencia: aquí los objetivos de la política los fabrica la búsqueda, y eso cambia qué significa cada curva. Para leerlas hace falta saber qué valor tendría cada una si la red no hubiera aprendido nada, y para dos de ellas la respuesta es un pequeño teorema.
+
+### La pérdida de política tiene suelo
+
+Para una posición $s$ con objetivo de visitas $\pi = \pi(\cdot \given s)$ y política de la red $p_\theta = p_\theta(\cdot \given s)$, ambas sobre las jugadas legales, la pérdida de política es la <Ref to="m07.cross-entropy">entropía cruzada</Ref> $H(\pi, p_\theta) = -\sum_a \pi(a)\log p_\theta(a)$.
+
+<Theorem title="La entropía cruzada se descompone">
+$$
+H(\pi, p_\theta) = H(\pi) + \KL(\pi \,\|\, p_\theta) \ \ge\ H(\pi),
+$$
+con igualdad si y solo si $p_\theta = \pi$ en el soporte de $\pi$.
+</Theorem>
+
+<Proof>
+$H(\pi, p_\theta) = -\sum_a \pi(a)\log \pi(a) + \sum_a \pi(a)\log\frac{\pi(a)}{p_\theta(a)} = H(\pi) + \KL(\pi\,\|\,p_\theta)$, y la <Ref to="m07.kl-divergence">divergencia KL</Ref> es no negativa (desigualdad de Gibbs), nula solo si las dos distribuciones coinciden donde $\pi > 0$.
+</Proof>
+
+La consecuencia práctica es importante. La pérdida de política mezcla dos cosas: lo que la red aún no ha aprendido, $\KL(\pi \,\|\, p_\theta)$, y lo dispersos que son sus objetivos, $H(\pi)$, que la red no puede reducir. Cuando la búsqueda mejora, sus visitas se concentran, $H(\pi)$ baja y arrastra a la pérdida aunque la red no haya ganado nada. Al revés, más ruido de Dirichlet o más simulaciones de exploración suben $H(\pi)$ y la pérdida. Por eso el laboratorio registra $H(\pi)$ de los mismos lotes y el panel la dibuja como suelo: **lo que importa es el hueco**.
+
+### La pérdida de valor tiene techo
+
+La cabeza de valor predice $z \in \{-1, 0, 1\}$, el resultado final desde el jugador que mueve, con error cuadrático. ¿Qué error tiene una red que ignora el tablero?
+
+<Theorem title="El mejor predictor constante">
+Entre todas las predicciones constantes $c$, el error cuadrático medio $\E[(z - c)^2] = \Var(z) + (\E[z] - c)^2$ se minimiza en $c = \E[z]$, con valor $\Var(z)$.
+</Theorem>
+
+Basta desarrollar el cuadrado alrededor de $\E[z]$: el término cruzado tiene esperanza nula. Así que $\Var(z)$, calculada sobre las posiciones nuevas de cada fase, es el error de quien solo conoce la frecuencia de los resultados, y $1 - \text{MSE}/\Var(z)$ es la fracción de la varianza de los resultados que explica la red, un $R^2$. Una pérdida de valor pegada a $\Var(z)$ significa que la cabeza de valor no aprende; la causa más frecuente es un error de perspectiva que asigna a cada posición el resultado del jugador equivocado, de modo que el objetivo es ruido puro para la red. Si los empates son raros y el signo de $z$ está repartido, $\Var(z) \approx 1$, y una pérdida de valor de 0.5 ya explica la mitad de la varianza.
+
+### Entropía, longitud y ventaja del primer jugador
+
+La **entropía normalizada** $H(p)/\log\abs{A(s)}$ vale 1 para una política uniforme sobre las $\abs{A(s)}$ jugadas legales y 0 para una determinista; se registra 0 por convención cuando solo hay una legal. Distingue tres entropías: la de la red en los lotes de entrenamiento, la del prior en la raíz mientras juega y la de las visitas que se convierten en objetivo. Las dos primeras describen la red; la tercera, la búsqueda con ruido. Lo sano es una caída gradual. Un desplome a casi cero en las primeras generaciones no demuestra nada bueno: la red está segura, pero puede estar segura de una jugada mala, y una política concentrada deja de generar partidas diversas, con lo que el búfer se llena de variaciones de la misma partida.
+
+La **longitud media** cuenta una historia muy legible. Con pesos aleatorios nadie bloquea y las partidas acaban hacia la jugada 20; cuando la red aprende a defender se alargan hacia 30 o más. Un acortamiento brusco suele indicar que un color ha dejado de defenderse.
+
+La **ventaja del primer jugador** tiene una referencia teórica. Conecta 4 en el tablero de 7 por 6 se resolvió en 1988, de forma independiente, por James D. Allen y Victor Allis: con juego perfecto gana el primer jugador empezando por la columna central ([resumen de Pascal Pons](https://blog.gamesolver.org/solving-connect-four/01-introduction/)). Pero el autojuego no parte siempre del tablero vacío con juego perfecto: las primeras jugadas se eligen con temperatura 1 para diversificar, y muchas de esas aperturas no son ganadoras para el primero. La fracción de victorias del primer jugador en autojuego no tiene, por tanto, un valor objetivo; lo que sí debe cumplirse al final es más preciso: la red final jugando contra sí misma **sin temperatura ni ruido, desde el tablero vacío**, debe producir una victoria del primer jugador, y cada posición de esa partida debe conservar ese valor teórico. El laboratorio lo comprueba con el solucionador desde la jugada 10.
+
+<Figure title="Panel de entrenamiento de AlphaZero" interactive caption="Datos reales de la ejecución corta de verificación del laboratorio. Elige una señal en las miniaturas y recorre las generaciones pulsando sobre la curva. Compara la pérdida de política con su suelo $H(\pi)$ y la de valor con $\Var(z)$: ¿qué parte de cada curva es aprendizaje? En «Elo», compara la escala fija con el Elo encadenado contra la generación anterior. Junto a la curva, una partida de autojuego de cada fase, jugada a jugada: compárala con la curva «Longitud», que promedia las 400 de la fase.">
+  <TrainingDashboard client:visible />
+</Figure>
+
+Lo que dice el panel de la ejecución corta, que valida cada generación en las 300 primeras posiciones de validación para no alargarla:
+
+- **La pérdida de política baja por el suelo, no por el hueco.** Pasa de 1.806 nats en la fase 1 a 1.112 en la 20, una caída de 0.69. Pero $H(\pi)$ cae de 1.630 a 0.899, 0.73 nats. El hueco $\KL(\pi \,\|\, p_\theta)$ sube de 0.18 a 0.29 hacia la generación 7 y vuelve a 0.21: la red persigue un objetivo que se afila a cada generación y la distancia a él apenas cambia. Leída sola, la curva de pérdida atribuiría a la red todo el mérito de la búsqueda.
+- **La cabeza de valor sí aprende.** La pérdida baja de 0.511 a 0.312 mientras $\Var(z)$ pasa de 0.915 a 0.736; la fracción explicada, $1 - \text{MSE}/\Var(z)$, sube de 0.44 a 0.58. Es una fracción aproximada: la pérdida se promedia en los lotes de entrenamiento, que mezclan posiciones de varias fases y que la red está ajustando, y $\Var(z)$ se calcula en las posiciones nuevas de la fase.
+- **Las partidas se alargan y aparecen las tablas.** De 22.4 a 33.5 jugadas de media, con las tablas del 4.5 % al 21 %. Las entropías bajan de forma gradual: la de la red en los lotes, de 0.96 a 0.67; la de las visitas, de 0.86 a 0.54. No hay colapso.
+- **El acierto es lo único que mide calidad, y es ruidoso.** Con pesos aleatorios, la red sola acierta el 73.7 %, lo mismo que el azar en esas posiciones (72.3 %); la búsqueda de 100 simulaciones ya sube al 85.7 % sin haber aprendido nada, porque ve las amenazas cercanas. En la generación 20, la red sola acierta el 88.0 % y con búsqueda el 95.3 %, con un intervalo de Wilson de $[92.3\,\%, 97.2\,\%]$ en 300 posiciones. Entre las generaciones 7 y 17 la curva con búsqueda oscila entre el 91 % y el 94 % sin tendencia que el intervalo permita afirmar.
+
+La fracción de victorias del primer jugador en autojuego baja del 53 % al 32 %. No contradice la teoría: con temperatura 1 en las 12 primeras jugadas, muchas aperturas del autojuego no son ganadoras para el primero, y a medida que ambos lados defienden mejor esas posiciones se convierten en tablas o en victorias del segundo. La comprobación que sí tiene valor objetivo es la partida determinista desde el tablero vacío, al final de la lección.
+
+## Medir contra la verdad
+
+<Definition title="Evaluación frente al solucionador">
+Para una posición no terminal $s$ y una jugada legal $a$, sea $q^*(s, a) \in \{-1, 0, 1\}$ el resultado de jugar $a$ y continuar ambos perfectamente, desde el jugador que mueve en $s$: vale $+1$ si $a$ gana de inmediato y, en otro caso, el opuesto del valor exacto del estado resultante, que se expresa desde el rival. El conjunto de jugadas óptimas es $A^*(s) = \argmax_a q^*(s, a)$. La <Concept id="p12.solver-based-evaluation">evaluación frente al solucionador</Concept> de un agente $\mathcal{A}$ sobre un conjunto fijo de posiciones $s_1, \dots, s_n$ es
+
+$$
+\hat{p} = \frac{1}{n}\sum_{i=1}^n \ind\big[\mathcal{A}(s_i) \in A^*(s_i)\big],
+$$
+
+el porcentaje de jugadas que conservan el valor teórico, acompañado de su intervalo de confianza, de su desglose por fases y de la fracción de errores según cuánto empeoran el resultado.
+</Definition>
+
+Varias jugadas pueden ser óptimas, y cualquiera cuenta como acierto. Esta es la escala **débil**, la de un solucionador que solo distingue victoria, tablas y derrota: en ella todo error cambia el resultado teórico, de victoria a tablas, de tablas a derrota o de victoria a derrota. Un solucionador **fuerte**, como el de Pons, devuelve además la distancia: ganar en 3 jugadas puntúa más que ganar en 15. En la escala fuerte una jugada puede ser inferior sin cambiar la clase del resultado, y los porcentajes de las dos escalas no se comparan entre sí. El [protocolo de Pons](https://blog.gamesolver.org/solving-connect-four/02-test-protocol/) clasifica sus posiciones de prueba por profundidad y dificultad precisamente porque un acierto medio no significa nada sin saber de qué posiciones sale.
+
+La evaluación mide **el agente**, no el explorador del autojuego: sin ruido de Dirichlet, sin temperatura y con una regla de desempate fija (más visitas; a igualdad, más prior; a igualdad, la columna menor). Con la red sola la jugada es el máximo de la política sobre las legales; con búsqueda, la más visitada tras un número de simulaciones declarado.
+
+### Un conjunto de prueba que no mienta
+
+Construir el conjunto exige tantas decisiones como entrenar, y cada una cambia lo que significa el porcentaje. Las del laboratorio:
+
+- **De dónde salen las posiciones.** De partidas imperfectas: en cada jugada, con probabilidad 1/2 una columna al azar y si no, la de un jugador de horizonte 2 (gana si puede, no regala una victoria inmediata). Partidas perfectas no sirven: hay muy pocas y el agente acabaría evaluado en las posiciones que más ha visto.
+- **Qué se descarta.** Las posiciones en que el jugador que mueve tiene una victoria inmediata: las acierta cualquier búsqueda de profundidad uno y solo inflarían el porcentaje.
+- **Fases.** Un tercio en cada una: temprana (de 10 a 14 jugadas jugadas), media (de 15 a 28) y final (de 29 a 40), los cortes del [protocolo de prueba de Pons](https://blog.gamesolver.org/solving-connect-four/02-test-protocol/) que usa también AlphaZero.jl. Las posiciones de menos de 10 jugadas quedan fuera por coste: sin libro de aperturas, el árbol que tiene que recorrer el solucionador en una posición de 6 u 8 jugadas es tan grande que su tabla de transposición, sin límite, supera los 10 GB de memoria antes de terminar. Por eso el solucionador del laboratorio acota la tabla, y aun así esas posiciones son prohibitivas.
+- **Duplicados y reflejos.** Una posición y su reflejo horizontal son el mismo problema. Se identifican con una clave canónica, se deduplican y validación y prueba se construyen disjuntas.
+- **Fugas.** Si una posición de autojuego coincide (ella o su reflejo) con una de validación o de prueba, se registra pero no entra en el búfer. Esto evita la coincidencia exacta, no que el agente haya visto posiciones parecidas.
+- **Validación frente a prueba.** La validación (1002 posiciones) se mide en cada generación y sirve para mirar curvas y tomar decisiones; la prueba (otras 1002) solo se usa al final. Si eliges la mejor generación por la validación, la validación ya no es una estimación honesta.
+
+Con estas reglas, la línea base de elegir una columna legal al azar acierta el 71.2 % de las posiciones de prueba, porque en muchas posiciones varias columnas, o todas, tienen el mismo valor exacto. Solo 467 de las 1002 son **decisivas**, con jugadas de al menos dos valores distintos; el laboratorio informa también del acierto en ellas, que es donde se ve la diferencia entre jugar y acertar por suerte.
+
+### ¿Cuánta incertidumbre tiene un porcentaje?
+
+Cada posición de prueba procede de una partida distinta y se elige antes de evaluar, así que es razonable modelar los aciertos como $n$ ensayos independientes de Bernoulli con probabilidad $p$, la tasa de acierto en la distribución de la que salen las posiciones. El intervalo de Wald $\hat p \pm z\sqrt{\hat p(1 - \hat p)/n}$ falla justo donde estamos, cerca de 1: con 1000 aciertos de 1000 su anchura es cero. El de Wilson, que viste con los <Ref to="m05.binomial-proportion-intervals">intervalos para proporciones</Ref>, se comporta bien.
+
+<Theorem title="Intervalo de Wilson">
+El conjunto de valores $p \in [0, 1]$ que una prueba de puntuación de nivel $\alpha$ no rechaza, $\{p : \abs{\hat p - p} \le z\sqrt{p(1 - p)/n}\}$ con $z = z_{1-\alpha/2}$, es el intervalo de centro y semianchura
+
+$$
+\tilde p = \frac{\hat p + \frac{z^2}{2n}}{1 + \frac{z^2}{n}}, \qquad
+h = \frac{z}{1 + \frac{z^2}{n}}\sqrt{\frac{\hat p(1 - \hat p)}{n} + \frac{z^2}{4n^2}}.
+$$
+</Theorem>
+
+<Proof>
+Elevando al cuadrado, la condición es $(\hat p - p)^2 \le \frac{z^2}{n}p(1 - p)$, es decir,
+
+$$
+\Big(1 + \frac{z^2}{n}\Big)p^2 - \Big(2\hat p + \frac{z^2}{n}\Big)p + \hat p^2 \le 0.
+$$
+
+El coeficiente principal es positivo, así que la desigualdad se cumple entre las dos raíces. Su punto medio es $\big(2\hat p + z^2/n\big) / \big(2(1 + z^2/n)\big) = \tilde p$, y la mitad de la distancia entre raíces es $\sqrt{\Delta}/\big(2(1 + z^2/n)\big)$ con $\Delta = (2\hat p + z^2/n)^2 - 4(1 + z^2/n)\hat p^2 = \frac{4z^2}{n}\big(\hat p(1 - \hat p) + \frac{z^2}{4n}\big)$, que es $h$. Las dos raíces están en $[0, 1]$: el polinomio es convexo, vale $\hat p^2 \ge 0$ en $p = 0$ y $(1 - \hat p)^2 \ge 0$ en $p = 1$, y su vértice $\tilde p$ está en $[0, 1]$ porque es una media ponderada de $\hat p$ y $1/2$, con pesos $1$ y $z^2/n$. Una parábola convexa que no es negativa en los extremos de un intervalo y tiene el vértice dentro de él tiene ahí sus dos raíces.
+</Proof>
+
+Dos consecuencias para leer resultados. El centro $\tilde p$ se desplaza hacia $1/2$, más cuanto menor es $n$, y el intervalo no es simétrico alrededor de $\hat p$. Y con 1000 posiciones la resolución es limitada: 960 aciertos dan el intervalo $[94.60\,\%, 97.05\,\%]$, de casi dos puntos y medio de ancho. Afirmar que 96.1 % mejora a 95.8 % con ese tamaño es leer ruido.
+
+```python run title="Wilson desde cero y con statsmodels"
+import math
+from statsmodels.stats.proportion import proportion_confint
+
+def wilson(k, n, z=1.959964):
+    p = k / n
+    c = (p + z * z / (2 * n)) / (1 + z * z / n)
+    h = z / (1 + z * z / n) * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return c - h, c + h
+
+for k, n in [(960, 1000), (998, 1000), (1000, 1000), (24, 24)]:
+    w = wilson(k, n)
+    ref = proportion_confint(k, n, alpha=0.05, method="wilson")
+    wald = k / n - 1.959964 * math.sqrt(k / n * (1 - k / n) / n)
+    print(f"{k:4d}/{n:<4d} Wilson [{w[0]:.4f}, {w[1]:.4f}]  statsmodels [{ref[0]:.4f}, {ref[1]:.4f}]  "
+          f"límite inferior de Wald {wald:.4f}")
+```
+
+La fila de 1000 sobre 1000 es la que más enseña: Wald diría que el acierto es exactamente 1, Wilson que es al menos 0.9962. Cero errores en 1000 posiciones no demuestran un agente perfecto.
+
+### Comparar dos generaciones en las mismas posiciones
+
+Para decidir si la generación 18 es mejor que la 12 no hace falta comparar dos intervalos: las dos se evalúan en **las mismas** posiciones, y esa pareja contiene mucha más información. Clasifica cada posición en cuatro casillas según acierten una, otra, ambas o ninguna. Las que aciertan o fallan las dos no dicen nada sobre la diferencia; todo está en las **discordantes**: $b$ posiciones que solo acierta la nueva y $c$ que solo acierta la antigua. Si las dos fueran igual de buenas, cada discordante caería de un lado o del otro con probabilidad 1/2, de modo que $b \sim \Bin(b + c, 1/2)$: es la <Ref to="m05.paired-test">prueba emparejada</Ref> de McNemar en su versión exacta.
+
+```python run title="McNemar exacto para dos generaciones"
+from scipy.stats import binomtest
+
+for b, c in [(31, 14), (20, 12), (9, 3)]:
+    r = binomtest(b, b + c, 0.5)
+    print(f"solo acierta la nueva: {b:2d}, solo la antigua: {c:2d}  ->  "
+          f"diferencia {(b - c) / 1000:+.3f} en 1000 posiciones, p bilateral = {r.pvalue:.4f}")
+```
+
+Con 31 frente a 14 la mejora de 1.7 puntos es clara ($p \approx 0.016$); con 20 frente a 12, una mejora de 0.8 puntos no se distingue del azar. Dos intervalos de Wilson solapados no permiten concluir esto en ninguno de los dos sentidos: el emparejamiento elimina la variabilidad de las posiciones comunes.
+
+## Elo frente a rivales fijos
+
+El porcentaje de jugadas óptimas mide decisiones aisladas en posiciones elegidas por nosotros. Un torneo mide otra cosa: cómo juega el agente partidas enteras contra rivales concretos, incluida su capacidad de llevar la partida a posiciones que conoce. Es la distinción entre juzgar pasos sueltos y juzgar la <Ref to="m23.trajectory-evaluation">trayectoria completa</Ref>: un agente puede acertar casi todas las decisiones aisladas y perder partidas por un único error en el momento crítico. Las dos medidas se complementan y el <Ref to="p12.elo-rating-matches">Elo</Ref> de la lección 2 es la escala natural para la segunda.
+
+**La escalera.** El laboratorio usa cinco rivales fijos y baratos: un jugador aleatorio y cuatro jugadores minimax de horizonte 2, 4, 8 y 12 jugadas. Cada uno ve las victorias y derrotas forzadas dentro de su horizonte (algo más, porque descarta siempre las jugadas que regalan una victoria inmediata) y, cuando no ve ninguna, elige al azar entre las jugadas equivalentes. Son deterministas en su conocimiento y aleatorios en el desempate, así que cubren desde «no sabe nada» hasta «no cae en ninguna trampa de 12 jugadas».
+
+**Su Elo se calcula una vez.** Un torneo todos contra todos entre los cinco, con las 49 aperturas de dos jugadas jugadas dos veces cada una cambiando colores (98 partidas por pareja), fija sus Elo por máxima verosimilitud en el <Ref to="m20.bradley-terry-model">modelo de Bradley-Terry</Ref>, con empate igual a media victoria y el jugador aleatorio anclado en 0. Esos números quedan congelados para toda la ejecución.
+
+**El Elo de cada generación** es entonces un problema de una sola incógnita. Si el agente obtiene la puntuación $s_j \in \{0, \tfrac12, 1\}$ en la partida $j$ contra un rival de Elo $R_j$, la log-verosimilitud logística $\ell(x) = \sum_j s_j\log E_j + (1 - s_j)\log(1 - E_j)$ con $E_j = 1/(1 + 10^{(R_j - x)/400})$ tiene derivada
+
+$$
+\ell'(x) = \frac{\ln 10}{400}\sum_j (s_j - E_j(x)),
+$$
+
+así que el estimador iguala la puntuación obtenida con la esperada: $\sum_j s_j = \sum_j E_j(\hat x)$. Como $\sum_j E_j(x)$ crece estrictamente con $x$, la solución es única si existe, y existe si y solo si la puntuación total está estrictamente entre 0 y el número de partidas. Con todo ganado no hay Elo finito: el modelo solo dice que el agente está por encima de toda la escalera. El intervalo de confianza se obtiene con un <Ref to="m05.bootstrap-percentile-interval">bootstrap de percentiles</Ref> que remuestrea **aperturas**, con sus dos partidas juntas, porque las dos partidas de una misma apertura no son independientes.
+
+```python run title="Elo de máxima verosimilitud contra rivales fijos"
+import numpy as np
+from scipy.optimize import brentq
+
+def elo_mle(scores, ratings):
+    s, r = np.asarray(scores, float), np.asarray(ratings, float)
+    if s.mean() in (0.0, 1.0):
+        return float("inf") if s.mean() == 1 else float("-inf")
+    g = lambda x: np.sum(s - 1 / (1 + 10 ** ((r - x) / 400)))
+    return brentq(g, -5000, 5000)          # g es estrictamente decreciente: una sola raíz
+
+print("75 % contra un rival de 600:", round(elo_mle([1, 1, 1, 0], [600] * 4), 2),
+      "  fórmula cerrada:", round(600 + 400 * np.log10(3), 2))
+rng = np.random.default_rng(0)
+ratings = np.repeat([0, 440, 600, 760, 900], 98)
+true = 820
+scores = (rng.random(ratings.size) < 1 / (1 + 10 ** ((ratings - true) / 400))).astype(float)
+print("Elo verdadero", true, " estimado", round(elo_mle(scores, ratings), 1))
+print("todo ganado:", elo_mle(np.ones(10), np.full(10, 900)))
+```
+
+### Por qué el Elo contra uno mismo engaña
+
+Medir cada generación contra la anterior es tentador: no requiere rivales externos y los números suben siempre. Sumando esas diferencias se obtiene un **Elo encadenado**, que es lo que se ve en muchas curvas de autojuego. Tiene tres defectos estructurales:
+
+1. **No hay ancla.** Cada eslabón compara con un rival distinto. Si la generación $k$ aprende a explotar un defecto concreto de la $k - 1$, gana muchos puntos en ese eslabón aunque no juegue mejor contra nadie más.
+2. **El juego no es transitivo.** Que $A$ gane a $B$ y $B$ a $C$ no implica que $A$ gane a $C$; las <Ref to="m22.independent-learners">dinámicas de aprendices que se adaptan entre sí</Ref> pueden ciclar entre estilos mientras cada eslabón parece una mejora.
+3. **El error se acumula.** Cada diferencia tiene su varianza; la suma de $K$ eslabones tiene $K$ veces más, y con selección (publicar solo las versiones que «ganan») el sesgo también se acumula.
+
+El panel de entrenamiento muestra las dos curvas con datos reales de la ejecución corta, evaluando una generación de cada dos con 100 simulaciones. La escalera quedó fijada en 0, 351, 503, 673 y 814 puntos para el aleatorio y los horizontes 2, 4, 8 y 12. Cada generación evaluada ganó a la anterior, con puntuaciones entre el 56 % y el 72 %, así que el Elo encadenado sube en todos los eslabones: de 486 en la generación 0 a 1406 en la 20. Contra la escalera fija, el agente pasa de 486 a 966 en la generación 8 y desde ahí se mueve entre 983 y 1071 con intervalos de unos cien puntos que se solapan entre cada generación evaluada y la siguiente: termina en 1042 $[984, 1099]$. El ejemplo más claro está al final: la generación 20 puntúa un 67 % contra la 18 y suma 126 puntos a la cadena, pero frente a los rivales fijos su estimación baja 29 puntos. Entre las generaciones 8 y 20, la cadena gana 495 puntos y la escala fija 75, dentro del ruido.
+
+<Warning title="Medir solo Elo contra versiones anteriores del propio agente">
+Es la versión de RL de evaluar un modelo con sus propios datos de entrenamiento. Mantén siempre al menos una escala con anclas fijas (rivales algorítmicos, versiones congeladas elegidas de antemano o, aquí, el solucionador) y reporta el Elo con su intervalo y su número de partidas.
+</Warning>
+
+<Warning title="Interpretar como mejora una subida dentro del intervalo de incertidumbre">
+Con 98 partidas por rival, el intervalo bootstrap del Elo de una generación tiene un ancho del orden de cien puntos. Una subida de 30 puntos entre dos generaciones vecinas no es una mejora demostrada. Para comparar dos generaciones concretas, enfréntalas directamente con aperturas emparejadas o compara sus aciertos en las mismas posiciones con McNemar.
+</Warning>
+
+## Red sola frente a red con búsqueda
+
+AlphaZero es <Ref to="m22.generalized-policy-iteration">iteración de política generalizada</Ref> con la búsqueda como operador de mejora: la búsqueda guiada por $f_\theta$ produce una política mejor que $f_\theta$, la red aprende a imitarla, y la búsqueda guiada por la red nueva mejora otra vez. Si eso es cierto, en cada generación la red con búsqueda debe acertar más que la red sola, y la distancia entre las dos mide cuánto le queda a la red por absorber.
+
+El laboratorio lo mide sobre el conjunto de prueba con el punto de control final y 0, 16, 64, 200 y 800 simulaciones, siempre sin ruido y con la misma regla de desempate. Estas son las cifras de la generación 20 de la ejecución corta en las 1002 posiciones de prueba (467 decisivas); el azar acierta el 71.2 %:
+
+| Simulaciones | Acierto | Wilson 95 % | Decisivas | Temprana | Media | Final | De ganar a perder |
+|---|---|---|---|---|---|---|---|
+| 0 (red sola) | 88.2 % | [86.1, 90.1] | 74.7 % | 88.0 % | 86.8 % | 89.8 % | 69 |
+| 16 | 91.1 % | [89.2, 92.7] | 80.9 % | 89.8 % | 91.3 % | 92.2 % | 51 |
+| 64 | 93.5 % | [91.8, 94.9] | 86.1 % | 90.7 % | 94.3 % | 95.5 % | 39 |
+| 200 | 95.0 % | [93.5, 96.2] | 89.3 % | 91.9 % | 95.8 % | 97.3 % | 27 |
+| 800 | 96.4 % | [95.1, 97.4] | 92.3 % | 93.7 % | 96.4 % | 99.1 % | 18 |
+
+Tres lecturas. La búsqueda mejora de forma monótona y sin saturar: cada escalón del barrido elimina alrededor de una cuarta parte de los errores restantes (de 118 a 89, 65, 50 y 36), y con 800 el intervalo de Wilson queda entero por encima del 95 %, aunque por menos de una décima. La mejora es desigual por fases: en la final la búsqueda pasa de 34 errores a 3, porque el árbol llega al final de la partida; en la temprana solo de 40 a 21, porque allí las consecuencias están a 25 jugadas o más y el árbol depende del valor de la red. Y la escala importa: el acierto en las decisivas, donde el azar no ayuda, es entre 4 y 14 puntos más bajo que el global.
+
+<Warning title="Evaluar con temperatura o ruido de exploración activados">
+El ruido de Dirichlet en la raíz y la temperatura existen para que el autojuego explore; si siguen activos en evaluación, mides un agente que se equivoca a propósito. Con ruido $\varepsilon = 0.25$ y temperatura 1, incluso una búsqueda perfecta elige a veces jugadas perdedoras. Desactívalos, fija la regla de desempate y escríbelos en el informe: forman parte de la definición del agente medido.
+</Warning>
+
+## Los errores que quedan
+
+Un porcentaje medio esconde dónde están los fallos. El <Ref to="m31.error-slice-analysis">análisis por cortes</Ref> pregunta en qué subconjuntos se concentran y qué tienen en común. Aquí los cortes naturales son la **fase** de la partida, la **gravedad** (perder un escalón, de victoria a tablas o de tablas a derrota, frente a pasar de ganar a perder) y la **relación con la búsqueda**: fallos que la búsqueda corrige, fallos que la búsqueda introduce y fallos que ni la red ni la búsqueda ven.
+
+<Figure title="Los errores que quedan" interactive caption="Posiciones del conjunto de prueba en que el agente final de la ejecución corta elige una jugada no óptima. Arriba de cada columna, la política de la red y las visitas de la búsqueda; abajo, el valor exacto según el solucionador (G gana, T tablas, P pierde, desde el jugador que mueve). Filtra por tipo, fase y gravedad. Observa las posiciones en que las jugadas óptimas apenas reciben prior: ¿puede la búsqueda corregirlas? Y busca las «estropeadas por la búsqueda»: ¿qué tienen en común?">
+  <SolverErrors client:visible />
+</Figure>
+
+En la generación 20 de la ejecución corta hay 127 posiciones de prueba con algún error. La red sola falla en 118, y en 69 de ellas su jugada pasa de ganar a perder. Con 800 simulaciones quedan 36 fallos, la mitad de un escalón y la mitad de ganar a perder. La búsqueda corrige 91 errores de la red y estropea 9 posiciones que la red acertaba; en 27 fallan las dos, en 15 de ellas con la misma columna. Por fases, los fallos con búsqueda son 21 en la temprana, 12 en la media y 3 en la final.
+
+Las 9 estropeadas tienen un rasgo común que se ve en el widget: la búsqueda no duda. Las nueve eran posiciones ganadoras, y en 8 de ellas la búsqueda concentra entre 537 y 742 de las 800 visitas en una columna que no era la favorita de la red y que pierde (cinco veces) o solo empata (tres). No es solo un problema de exploración, porque la búsqueda partía de la columna correcta como favorita del prior y la visitó; es que los valores que la red estima en las hojas de esa rama son peores que los de la rama equivocada, y 800 simulaciones bastan para que el árbol se comprometa con ese error. Solo 7 de los 36 fallos con búsqueda tienen menos de un 10 % de prior en las jugadas óptimas: con esta red, el cuello de botella es el valor más que la política.
+
+Detrás de los errores que sobreviven a la búsqueda suele haber una de tres causas, y el widget permite distinguirlas:
+
+- **Prior demasiado bajo en la jugada correcta.** PUCT reparte visitas en proporción al prior multiplicado por un término que decrece con las visitas. Si la red da un 1 % a la única jugada que salva la partida, hacen falta muchas simulaciones para que la búsqueda la pruebe en serio. Es el caso típico de una defensa poco natural.
+- **Valor mal estimado en las hojas.** Si $v_\theta$ se equivoca de forma sistemática en un tipo de posición (las de amenazas a largo plazo y paridad de filas, en Conecta 4), el árbol hereda el sesgo y la búsqueda refuerza la elección de la red en lugar de corregirla.
+- **Horizonte.** Con pocas simulaciones el árbol no llega a ver el final de una combinación larga. Estos fallos sí disminuyen al subir las simulaciones, y el barrido anterior los separa de los otros dos.
+
+## Patologías típicas y cómo detectarlas
+
+Las averías de un entrenamiento de AlphaZero tienen firmas reconocibles en el panel. La tabla resume las más frecuentes; en todas, la comprobación decisiva usa el solucionador o una posición fija, no una pérdida.
+
+| Patología | Firma en las señales | Comprobación |
+|---|---|---|
+| Signo de $z$ o del valor propagado invertido | pérdida de valor pegada a $\Var(z)$; partidas que se acortan; acierto que no sube | en una posición con victoria inmediata, $v_\theta > 0$ para el que mueve y la búsqueda elige esa columna |
+| Colapso de la exploración | entropía de la red y del prior cerca de 0 en pocas generaciones; KL entre generaciones casi nula; longitud congelada | política en posiciones fijas de validación; diversidad de aperturas en el autojuego |
+| Sobreajuste al búfer | pérdida de política pegada a su suelo $H(\pi)$ en los lotes (hueco casi nulo) mientras el acierto en validación baja; picos de KL entre generaciones | reducir pasos por generación o ampliar el búfer y comparar con McNemar |
+| Fuga de evaluación | acierto en validación muy superior al de prueba | contar las posiciones de autojuego excluidas por coincidir con la evaluación |
+| Evaluación con exploración activa | acierto con búsqueda por debajo del de la red sola de forma sistemática | repetir sin ruido ni temperatura |
+| Elo inflado | Elo encadenado creciendo más deprisa que el Elo fijo | escalera de rivales fijos y acierto frente al solucionador |
+
+Un caso merece detalle porque se confunde con el éxito. La entropía cae a casi cero en las tres primeras generaciones, la pérdida de política se desploma y las partidas de autojuego se vuelven todas iguales. Parece que la red «ya sabe». Pero una política casi determinista desde la generación 2 no ha podido aprender las respuestas a posiciones que nunca visita; lo que ha pasado es que la red se ha comprometido pronto con una línea y el autojuego ya solo produce esa línea. Las causas habituales son una tasa de aprendizaje alta con pocos datos, ruido de Dirichlet desactivado o mal mezclado, y temperatura cero desde la primera jugada. La comprobación es el acierto en posiciones fijas de todas las fases y la diversidad de las aperturas del autojuego, y lo verás en el primer ejercicio.
+
+## Laboratorio
+
+El laboratorio es autocontenido: reescribe el motor, el solucionador, la red y PUCT en un paquete `az4` dentro de la carpeta `ATLAS_LAB_DIR/p12-l06` (por defecto `~/atlas-lab/p12-l06`), de modo que no depende de celdas de otras lecciones. Cada módulo se escribe desde una celda, se importa y se prueba en la misma celda; el entrenamiento y la evaluación se lanzan como procesos aparte (`python -m az4.train`, `python -m az4.report`), igual que los lanzarías desde una terminal durante varias noches. Necesita una GPU con CUDA, `numba` para el solucionador y `psutil` para vigilar la memoria.
+
+### El motor y el solucionador
+
+Bitboards con la convención de Pons de la <Ref to="p12.bitboard-game-engine">lección 1</Ref>: `p` son las fichas del jugador que mueve y `mask` todas. El solucionador es débil (victoria, tablas o derrota) y añade a la poda alfa-beta tres ideas de Pons que lo hacen viable desde la jugada 10: no considerar jugadas que regalan una victoria inmediata, jugar forzosamente el bloqueo cuando el rival amenaza ganar y ordenar las jugadas por el número de amenazas que crean. La tabla de transposición guarda cotas inferior y superior. Al final del módulo están los rivales de horizonte fijo de la escalera y las versiones vectorizadas que usa la búsqueda.
+
+```python run runtime=local title="Carpeta del laboratorio y utilidades"
+import importlib, json, os, shutil, subprocess, sys, time
+from pathlib import Path
+
+import numpy as np
+
+LAB = Path(os.environ.get('ATLAS_LAB_DIR', Path.home() / 'atlas-lab')).expanduser() / 'p12-l06'
+PKG = LAB / 'az4'
+PKG.mkdir(parents=True, exist_ok=True)
+(PKG / '__init__.py').write_text('"""AlphaZero para Conecta 4 (p12-l06)."""\n', encoding='utf-8')
+if str(LAB) not in sys.path:
+    sys.path.insert(0, str(LAB))
+
+
+def publish(name, source):
+    """Escribe az4/<name>.py y lo importa de nuevo para probarlo en esta misma sesión."""
+    (PKG / f'{name}.py').write_text(source.lstrip(), encoding='utf-8')
+    importlib.invalidate_caches()
+    return importlib.reload(importlib.import_module(f'az4.{name}'))
+
+
+def run(module, *args, timeout=None):
+    """python -m az4.<module> en un proceso aparte, como desde una terminal; devuelve su salida."""
+    env = {**os.environ, 'PYTHONUTF8': '1'}
+    r = subprocess.run([sys.executable, '-m', f'az4.{module}', *map(str, args)], cwd=LAB, env=env,
+                       capture_output=True, text=True, encoding='utf-8', timeout=timeout)
+    if r.returncode:
+        raise RuntimeError(f'az4.{module} terminó con código {r.returncode}:\n{r.stderr[-4000:]}')
+    return r.stdout
+
+
+import numba, psutil, torch
+print('carpeta del laboratorio:', LAB)
+print('torch', torch.__version__, '| CUDA disponible:', torch.cuda.is_available(), '| numba', numba.__version__)
+```
+
+```python run runtime=local title="Motor, solucionador y rivales fijos"
+engine = publish('engine', r'''
+"""Conecta 4 en bitboards (convención de Pascal Pons) y solucionador débil exacto.
+
+Una posición es el par (p, mask): p tiene las fichas del jugador que mueve y
+mask todas las fichas. Cada columna ocupa H + 1 = 7 bits; el bit sobrante
+separa columnas para que los desplazamientos no se mezclen.
+"""
+import numpy as np
+from numba import njit
+from numba.typed import Dict
+from numba import types
+
+W, H = 7, 6
+H1 = H + 1
+TT_LIMIT = 8_000_000   # entradas de la tabla de transposición: unos 320 MB como máximo
+BOTTOM = sum(1 << (c * H1) for c in range(W))   # bit inferior de cada columna
+FULL = BOTTOM * ((1 << H) - 1)                  # las 42 casillas
+COLS = np.array([((1 << H) - 1) << (c * H1) for c in range(W)], dtype=np.int64)
+ORDER = np.array([3, 2, 4, 1, 5, 0, 6], dtype=np.int64)
+SHIFTS = np.array([[c * H1 + r for c in range(W)] for r in range(H)], dtype=np.int64)
+
+
+# ---------------------------------------------------------------- escalares
+# Sin cache=True: numba puede fallar al recargar de disco funciones recursivas.
+@njit
+def won(p):
+    """¿Contiene p cuatro en línea? Direcciones: 1 vertical, 7 horizontal, 6 y 8 diagonales."""
+    for d in (1, 6, 7, 8):
+        m = p & (p >> d)
+        if m & (m >> (2 * d)):
+            return True
+    return False
+
+
+@njit
+def winning_cells(p, mask):
+    """Casillas vacías que completarían cuatro en línea para las fichas p."""
+    r = (p << 1) & (p << 2) & (p << 3)
+    for d in (H, H1, H + 2):
+        q = (p << d) & (p << (2 * d))
+        r |= q & (p << (3 * d))
+        r |= q & (p >> d)
+        q = (p >> d) & (p >> (2 * d))
+        r |= q & (p << d)
+        r |= q & (p >> (3 * d))
+    return r & (FULL ^ mask)
+
+
+@njit
+def popcount(x):
+    n = 0
+    while x:
+        x &= x - 1
+        n += 1
+    return n
+
+
+@njit
+def non_losing_moves(p, mask):
+    """Jugadas que no dejan una victoria inmediata al rival (0 si todas pierden)."""
+    possible = (mask + BOTTOM) & FULL
+    opp_win = winning_cells(p ^ mask, mask)
+    forced = possible & opp_win
+    if forced:
+        if forced & (forced - 1):
+            return 0
+        possible = forced
+    return possible & ~(opp_win >> 1)
+
+
+@njit
+def _negamax(p, mask, moves, alpha, beta, table):
+    # Precondición: el jugador que mueve no puede ganar en una jugada.
+    nxt = non_losing_moves(p, mask)
+    if nxt == 0:
+        return -1
+    if moves >= W * H - 2:
+        return 0
+    key = p + mask
+    if key in table:
+        e = table[key]
+        lo, hi = e // 3 - 1, e % 3 - 1
+        if lo == hi:
+            return lo
+        if lo > alpha:
+            alpha = lo
+        if hi < beta:
+            beta = hi
+        if alpha >= beta:
+            return alpha
+    a0 = alpha
+    # Ordenar: más amenazas propias primero; el centro desempata.
+    cand = np.empty(W, dtype=np.int64)
+    score = np.empty(W, dtype=np.int64)
+    n = 0
+    for i in range(W):
+        b = nxt & COLS[ORDER[i]]
+        if b:
+            s = popcount(winning_cells(p | b, mask | b))
+            j = n
+            while j > 0 and score[j - 1] < s:
+                cand[j] = cand[j - 1]
+                score[j] = score[j - 1]
+                j -= 1
+            cand[j] = b
+            score[j] = s
+            n += 1
+    best = -1
+    for i in range(n):
+        b = cand[i]
+        v = -_negamax(p ^ mask, mask | b, moves + 1, -beta, -alpha, table)
+        if v > best:
+            best = v
+        if v > alpha:
+            alpha = v
+        if alpha >= beta:
+            break
+    lo, hi = -1, 1
+    if key in table:
+        e = table[key]
+        lo, hi = e // 3 - 1, e % 3 - 1
+    if best <= a0:
+        hi = min(hi, best)
+    elif best >= beta:
+        lo = max(lo, best)
+    else:
+        lo = hi = best
+    # La tabla es solo una caché: si está llena no se guardan entradas nuevas y la memoria
+    # queda acotada también dentro de una sola llamada (sin esto, una posición de 6 u 8
+    # jugadas llena más de 10 GB antes de terminar).
+    if len(table) < TT_LIMIT or key in table:
+        table[key] = (lo + 1) * 3 + hi + 1
+    return best
+
+
+@njit
+def _value(p, mask, moves, table):
+    """Valor exacto (+1, 0, -1) para el jugador que mueve."""
+    if winning_cells(p, mask) & ((mask + BOTTOM) & FULL):
+        return 1
+    return _negamax(p, mask, moves, -1, 1, table)
+
+
+@njit
+def _analyze(p, mask, moves, table):
+    out = np.full(W, -2, dtype=np.int64)   # -2 = columna llena
+    for c in range(W):
+        b = ((mask + BOTTOM) & FULL) & COLS[c]
+        if b:
+            if won(p | b):
+                out[c] = 1
+            elif mask | b == FULL:
+                out[c] = 0
+            else:
+                out[c] = -_value(p ^ mask, mask | b, moves + 1, table)
+    return out
+
+
+def new_table():
+    return Dict.empty(key_type=types.int64, value_type=types.int64)
+
+
+class Solver:
+    """Solucionador débil con tabla de transposición acotada a TT_LIMIT entradas."""
+
+    def __init__(self):
+        self.table = new_table()
+
+    def _check(self):
+        # Tabla llena: se empieza otra antes de la siguiente posición para no perder velocidad.
+        if len(self.table) >= TT_LIMIT:
+            self.table = new_table()
+
+    def analyze(self, p, mask):
+        """Valor exacto de cada columna desde el jugador que mueve; None si está llena."""
+        self._check()
+        v = _analyze(np.int64(p), np.int64(mask), popcount(np.int64(mask)), self.table)
+        return [None if x == -2 else int(x) for x in v]
+
+    def value(self, p, mask):
+        self._check()
+        return int(_value(np.int64(p), np.int64(mask), popcount(np.int64(mask)), self.table))
+
+
+# ---------------------------------------------------------------- utilidades
+def move_bit(mask, c):
+    return ((mask + BOTTOM) & FULL) & int(COLS[c])
+
+
+def play(p, mask, c):
+    """Devuelve (p', mask', ganó) tras jugar en la columna c."""
+    b = move_bit(mask, c)
+    if not b:
+        raise ValueError(f'columna {c} llena')
+    return p ^ mask, mask | b, bool(won(np.int64(p | b)))
+
+
+def from_moves(moves):
+    """Posición tras una secuencia de columnas (desde 0) que no termina la partida."""
+    p = mask = 0
+    for i, c in enumerate(moves):
+        p, mask, w = play(p, mask, c)
+        if w and i < len(moves) - 1:
+            raise ValueError('la secuencia continúa tras una victoria')
+    return p, mask
+
+
+def mirror(x):
+    """Refleja un bitboard respecto a la columna central."""
+    out = 0
+    for c in range(W):
+        out |= ((x >> (c * H1)) & ((1 << H1) - 1)) << ((W - 1 - c) * H1)
+    return out
+
+
+def canonical_key(p, mask):
+    """Clave única de la posición y su reflejo."""
+    return min(p + mask, mirror(p) + mirror(mask))
+
+
+# ---------------------------------------------------------------- vectorizado
+def won_np(p):
+    p = np.asarray(p, dtype=np.int64)
+    out = np.zeros(p.shape, dtype=bool)
+    for d in (1, 6, 7, 8):
+        m = p & (p >> d)
+        out |= (m & (m >> (2 * d))) != 0
+    return out
+
+
+def legal_np(mask):
+    """(..., 7) booleano de columnas jugables."""
+    mask = np.asarray(mask, dtype=np.int64)
+    free = (mask + BOTTOM) & FULL
+    return (free[..., None] & COLS) != 0
+
+
+def bits_np(mask, actions):
+    free = (np.asarray(mask, dtype=np.int64) + BOTTOM) & FULL
+    return free & COLS[actions]
+
+
+def encode_np(p, mask):
+    """Planos (B, 2, 6, 7) uint8: fichas propias y rivales; fila 0 = abajo."""
+    p = np.asarray(p, dtype=np.int64)[:, None, None]
+    o = (np.asarray(mask, dtype=np.int64)[:, None, None] ^ p)
+    x = np.empty((p.shape[0], 2, H, W), dtype=np.uint8)
+    x[:, 0] = (p >> SHIFTS) & 1
+    x[:, 1] = (o >> SHIFTS) & 1
+    return x
+
+
+# ---------------------------------------------------------------- rivales fijos
+@njit
+def _minimax(p, mask, depth, alpha, beta):
+    # Valor con horizonte: solo ve victorias forzadas en `depth` jugadas.
+    if winning_cells(p, mask) & ((mask + BOTTOM) & FULL):
+        return 1
+    nxt = non_losing_moves(p, mask)
+    if nxt == 0:
+        return -1
+    if depth <= 1 or popcount(mask) >= W * H - 2:
+        return 0
+    best = -1
+    for i in range(W):
+        b = nxt & COLS[ORDER[i]]
+        if b:
+            v = -_minimax(p ^ mask, mask | b, depth - 1, -beta, -alpha)
+            if v > best:
+                best = v
+            if v > alpha:
+                alpha = v
+            if alpha >= beta:
+                break
+    return best
+
+
+@njit
+def minimax_scores(p, mask, depth):
+    """Valor con horizonte de cada columna (-2 si está llena)."""
+    out = np.full(W, -2, dtype=np.int64)
+    for c in range(W):
+        b = ((mask + BOTTOM) & FULL) & COLS[c]
+        if b:
+            if won(p | b):
+                out[c] = 1
+            elif (mask | b) == FULL:
+                out[c] = 0
+            else:
+                out[c] = -_minimax(p ^ mask, mask | b, depth - 1, -1, 1)
+    return out
+
+
+def minimax_move(p, mask, depth, rng):
+    """Rival de horizonte fijo: elige al azar entre las mejores columnas."""
+    s = minimax_scores(np.int64(p), np.int64(mask), depth)
+    best = np.flatnonzero(s == s.max())
+    return int(rng.choice(best))
+''')
+
+import functools
+
+rng = np.random.default_rng(0)
+
+
+def random_position(ply):
+    """Posición tras `ply` jugadas al azar que no han terminado la partida."""
+    while True:
+        p = mask = 0
+        for _ in range(ply):
+            p, mask, w = engine.play(p, mask, int(rng.choice([c for c in range(7) if engine.move_bit(mask, c)])))
+            if w:
+                break
+        else:
+            return p, mask
+
+
+@functools.lru_cache(maxsize=None)
+def brute(p, mask):
+    """Minimax sin poda, sin tabla y sin trucos: lento pero evidentemente correcto."""
+    vals = []
+    for c in range(7):
+        if engine.move_bit(mask, c):
+            q, m, w = engine.play(p, mask, c)
+            vals.append(1 if w else 0 if m == engine.FULL else -brute(q, m))
+    return max(vals)
+
+
+solver = engine.Solver()
+checked = 0
+for _ in range(100):
+    p, m = random_position(int(rng.integers(30, 38)))
+    for c, v in enumerate(solver.analyze(p, m)):
+        if v is None:
+            continue
+        q, mm, w = engine.play(p, m, c)
+        assert v == (1 if w else 0 if mm == engine.FULL else -brute(q, mm)), (p, m, c)
+        checked += 1
+print(f'solucionador = fuerza bruta en {checked} jugadas de 100 posiciones finales')
+for ply in (20, 16, 12):
+    t = time.perf_counter()
+    for _ in range(3):
+        engine.Solver().analyze(*random_position(ply))
+    print(f'{ply} jugadas jugadas: {(time.perf_counter() - t) / 3:.2f} s por posición (las 7 columnas)')
+```
+
+La red es la de la <Ref to="p12-l03">lección 3</Ref> con anchura y profundidad configurables: 5 bloques de 128 canales para la ejecución completa y 4 de 64 para la corta.
+
+```python run runtime=local title="Red de política y valor"
+net = publish('net', r'''
+"""Red residual de política y valor (la de p12-l03, con anchura y profundidad configurables)."""
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+from .engine import encode_np, legal_np
+
+
+class Block(nn.Module):
+    def __init__(self, ch):
+        super().__init__()
+        self.c1 = nn.Conv2d(ch, ch, 3, padding=1, bias=False)
+        self.b1 = nn.BatchNorm2d(ch)
+        self.c2 = nn.Conv2d(ch, ch, 3, padding=1, bias=False)
+        self.b2 = nn.BatchNorm2d(ch)
+
+    def forward(self, x):
+        y = F.relu(self.b1(self.c1(x)))
+        return F.relu(x + self.b2(self.c2(y)))
+
+
+class PolicyValueNet(nn.Module):
+    def __init__(self, channels=128, blocks=5):
+        super().__init__()
+        self.stem = nn.Sequential(nn.Conv2d(2, channels, 3, padding=1, bias=False),
+                                  nn.BatchNorm2d(channels), nn.ReLU())
+        self.tower = nn.Sequential(*[Block(channels) for _ in range(blocks)])
+        self.pol = nn.Sequential(nn.Conv2d(channels, 32, 1, bias=False), nn.BatchNorm2d(32), nn.ReLU(),
+                                 nn.Flatten(), nn.Linear(32 * 42, 7))
+        self.val = nn.Sequential(nn.Conv2d(channels, 32, 1, bias=False), nn.BatchNorm2d(32), nn.ReLU(),
+                                 nn.Flatten(), nn.Linear(32 * 42, 128), nn.ReLU(), nn.Linear(128, 1), nn.Tanh())
+
+    def forward(self, x, legal):
+        """x: (B, 2, 6, 7) float; legal: (B, 7) bool. Logits ilegales a -1e9 (no -inf: 0 * -inf = nan)."""
+        h = self.tower(self.stem(x))
+        logits = self.pol(h).masked_fill(~legal, -1e9)
+        return logits, self.val(h).squeeze(-1)
+
+
+class Evaluator:
+    """Adaptador para la búsqueda: bitboards -> (priors sobre legales, valor del que mueve)."""
+
+    def __init__(self, net, device):
+        self.net, self.device = net, device
+        self.calls = 0
+        self.positions = 0
+
+    @torch.inference_mode()
+    def __call__(self, p, mask):
+        self.net.eval()
+        x = torch.from_numpy(encode_np(p, mask)).to(self.device, non_blocking=True).float()
+        legal = torch.from_numpy(legal_np(mask)).to(self.device)
+        logits, v = self.net(x, legal)
+        pri = torch.softmax(logits.float(), dim=1)
+        self.calls += 1
+        self.positions += len(p)
+        return pri.cpu().numpy(), v.float().cpu().numpy()
+
+
+def count_parameters(net):
+    return sum(p.numel() for p in net.parameters())
+''')
+
+for ch, bl in ((128, 5), (64, 4), (32, 2)):
+    print(f'{bl} bloques de {ch} canales: {net.count_parameters(net.PolicyValueNet(ch, bl)):,} parámetros')
+```
+
+### PUCT sobre muchas partidas a la vez
+
+La búsqueda es la de la <Ref to="p12-l04">lección 4</Ref>, con sus convenciones ($Q = 0$ en aristas sin visitas, $\sqrt{\max(1, N)}$ del padre, cada arista guarda el valor desde quien la elige), pero vectorizada sobre $G$ árboles. Cada árbol vive en arrays de forma $(G, M, 7)$ con $M$ = simulaciones + 1, porque cada simulación crea como mucho un nodo. El descenso avanza en todos los árboles a la vez y se detiene en cada uno al llegar a una hoja nueva o terminal; las hojas no terminales de todos los árboles se evalúan en un solo lote. La prueba usa un evaluador oráculo, priors uniformes y el valor exacto del solucionador en cada hoja: con él, la búsqueda debe elegir siempre una jugada óptima, y si no lo hace el fallo es de la búsqueda, no de la red.
+
+```python run runtime=local title="PUCT vectorizado y su prueba con un oráculo"
+mcts = publish('mcts', r'''
+"""PUCT de p12-l04 vectorizado sobre G árboles a la vez.
+
+Cada simulación desciende en los G árboles en paralelo, evalúa todas las hojas
+nuevas en un único lote de red y propaga los valores. Así la GPU recibe lotes
+de G posiciones sin hilos, colas ni pérdida virtual: el paralelismo viene de
+jugar muchas partidas a la vez. Convenciones de p12-l04: Q = 0 en aristas sin
+visitas, sqrt(max(1, N)) del padre, cada arista guarda el valor desde el
+jugador que la elige.
+"""
+import numpy as np
+
+from .engine import FULL, won_np, legal_np, bits_np
+
+
+def search(evaluate, p, mask, sims, c_puct=1.5, noise_frac=0.0, alpha=1.0, rng=None):
+    """Devuelve (visitas (G, 7), Q de la raíz (G,), priors de la raíz sin ruido (G, 7)).
+
+    evaluate(p, mask) -> (priors (B, 7) sobre legales, valores (B,) del que mueve).
+    Las raíces deben ser posiciones no terminales.
+    """
+    p = np.asarray(p, dtype=np.int64)
+    mask = np.asarray(mask, dtype=np.int64)
+    G, M = len(p), sims + 1
+    gi = np.arange(G)
+    P = np.zeros((G, M, 7), np.float32)
+    N = np.zeros((G, M, 7), np.float32)
+    Wt = np.zeros((G, M, 7), np.float32)
+    child = np.full((G, M, 7), -1, np.int32)
+    legal = np.zeros((G, M, 7), bool)
+    pos = np.zeros((G, M), np.int64)
+    msk = np.zeros((G, M), np.int64)
+    term = np.full((G, M), np.nan, np.float32)
+    expanded = np.zeros((G, M), bool)
+    count = np.ones(G, np.int64)
+
+    pos[:, 0], msk[:, 0] = p, mask
+    pri0, _ = evaluate(p, mask)
+    legal[:, 0] = legal_np(mask)
+    P[:, 0] = pri0
+    expanded[:, 0] = True
+    if noise_frac > 0:
+        rng = np.random.default_rng() if rng is None else rng
+        for g in range(G):
+            a = np.flatnonzero(legal[g, 0])
+            P[g, 0, a] = (1 - noise_frac) * P[g, 0, a] + noise_frac * rng.dirichlet(np.full(len(a), alpha))
+
+    for _ in range(sims):
+        node = np.zeros(G, np.int64)
+        path_n, path_a, path_g = [], [], []
+        g = gi
+        while len(g):
+            nd = node[g]
+            n = N[g, nd]
+            q = np.where(n > 0, Wt[g, nd] / np.maximum(n, 1), 0.0)
+            tot = np.sqrt(np.maximum(n.sum(1, keepdims=True), 1))
+            u = q + c_puct * P[g, nd] * tot / (1 + n)
+            u = np.where(legal[g, nd], u, -np.inf)
+            a = u.argmax(1)
+            path_g.append(g); path_n.append(nd); path_a.append(a)
+            ch = child[g, nd, a]
+            new = ch < 0
+            if new.any():
+                gn, pn, an = g[new], nd[new], a[new]
+                idx = count[gn]
+                count[gn] += 1
+                b = bits_np(msk[gn, pn], an)
+                mover = pos[gn, pn] | b
+                pos[gn, idx] = pos[gn, pn] ^ msk[gn, pn]
+                msk[gn, idx] = msk[gn, pn] | b
+                t = np.where(won_np(mover), -1.0, np.where(msk[gn, idx] == FULL, 0.0, np.nan))
+                term[gn, idx] = t
+                child[gn, pn, an] = idx
+                ch = ch.copy()
+                ch[new] = idx
+            node[g] = ch
+            go_on = expanded[g, ch] & np.isnan(term[g, ch])
+            g = g[go_on]
+        v = term[gi, node].astype(np.float64)
+        need = np.isnan(v)
+        if need.any():
+            gl, nl = gi[need], node[need]
+            pri, val = evaluate(pos[gl, nl], msk[gl, nl])
+            P[gl, nl] = pri
+            legal[gl, nl] = legal_np(msk[gl, nl])
+            expanded[gl, nl] = True
+            v[need] = val
+        # v es el valor para el que mueve en la hoja; cada arista lo guarda desde quien la eligió.
+        for g, nd, a in zip(reversed(path_g), reversed(path_n), reversed(path_a)):
+            v[g] = -v[g]
+            N[g, nd, a] += 1
+            Wt[g, nd, a] += v[g]
+    visits = N[:, 0].astype(np.int64)
+    rootq = Wt[:, 0].sum(1) / np.maximum(visits.sum(1), 1)
+    return visits, rootq, pri0
+''')
+
+positions = []
+while len(positions) < 100:
+    p, m = random_position(int(rng.integers(20, 32)))
+    if not engine.winning_cells(np.int64(p), np.int64(m)) & ((m + engine.BOTTOM) & engine.FULL):
+        positions.append((p, m))
+P0 = np.array([p for p, _ in positions], np.int64)
+M0 = np.array([m for _, m in positions], np.int64)
+
+
+def oracle(p, mask):
+    """Priors uniformes sobre legales y valor exacto: el mejor evaluador posible."""
+    legal = engine.legal_np(mask).astype(np.float32)
+    return legal / legal.sum(1, keepdims=True), np.array([solver.value(int(a), int(b)) for a, b in zip(p, mask)], np.float32)
+
+
+visits, _, _ = mcts.search(oracle, P0, M0, sims=50)
+ok = 0
+for (p, m), vis in zip(positions, visits):
+    vals = solver.analyze(p, m)
+    ok += vals[int(vis.argmax())] == max(v for v in vals if v is not None)
+print(f'búsqueda con oráculo, 50 simulaciones: {ok} de {len(positions)} jugadas óptimas')
+assert ok == len(positions)
+
+
+def uniform(p, mask):
+    legal = engine.legal_np(mask).astype(np.float32)
+    return legal / legal.sum(1, keepdims=True), np.zeros(len(p), np.float32)
+
+
+idx = rng.integers(0, len(positions), 1024)
+t = time.perf_counter()
+mcts.search(uniform, P0[idx], M0[idx], sims=100)
+dt = time.perf_counter() - t
+print(f'1024 árboles x 100 simulaciones sin red: {dt:.2f} s, {dt / 102400 * 1e6:.1f} µs por simulación y árbol')
+```
+
+### Evaluación: conjuntos, partidas y Elo
+
+Este módulo concentra todo lo de las secciones anteriores: la construcción del conjunto etiquetado, la evaluación determinista de la red sola y con búsqueda, el intervalo de Wilson, las partidas con aperturas emparejadas, el Elo de máxima verosimilitud contra rivales fijos, su bootstrap por aperturas y el ajuste de Bradley-Terry de la escalera.
+
+```python run runtime=local title="Conjuntos, acierto, partidas y Elo"
+evaluate = publish('evaluate', r'''
+"""Evaluación contra la verdad: conjunto etiquetado por el solucionador, partidas y Elo."""
+import json
+import math
+import time
+
+import numpy as np
+
+from .engine import (W, BOTTOM, FULL, Solver, canonical_key, from_moves, legal_np, minimax_move,
+                     move_bit, play, winning_cells)
+from .mcts import search
+
+PHASES = {'temprana': (10, 14), 'media': (15, 28), 'final': (29, 40)}
+
+
+# ------------------------------------------------------------ conjunto de prueba
+def _sample_game_prefix(ply, rng):
+    """Prefijo de una partida entre dos jugadores de horizonte 2 (ganan si pueden, no regalan)."""
+    p = mask = 0
+    moves = []
+    for _ in range(ply):
+        c = minimax_move(p, mask, 2, rng) if rng.random() < 0.5 else \
+            int(rng.choice([c for c in range(W) if move_bit(mask, c)]))
+        p, mask, w = play(p, mask, c)
+        moves.append(c)
+        if w or mask == FULL:
+            return None
+    return moves
+
+
+def build_positions(n_per_phase, rng, exclude=frozenset(), log=print):
+    """Posiciones no triviales etiquetadas con el valor exacto de cada columna."""
+    solver = Solver()
+    out, seen = [], set(exclude)
+    for phase, (lo, hi) in PHASES.items():
+        got, t0 = 0, time.time()
+        while got < n_per_phase:
+            moves = _sample_game_prefix(int(rng.integers(lo, hi + 1)), rng)
+            if moves is None:
+                continue
+            p, mask = from_moves(moves)
+            if winning_cells(np.int64(p), np.int64(mask)) & ((mask + BOTTOM) & FULL):
+                continue            # victoria inmediata disponible: trivial
+            key = canonical_key(p, mask)
+            if key in seen:
+                continue
+            seen.add(key)
+            values = solver.analyze(p, mask)
+            legal = [v for v in values if v is not None]
+            out.append({'moves': moves, 'values': values, 'phase': phase, 'ply': len(moves),
+                        'decisive': len(set(legal)) > 1, 'key': key})
+            got += 1
+        log(f'{phase}: {got} posiciones en {time.time() - t0:.0f} s')
+    return [out[i] for i in rng.permutation(len(out))]    # mezcladas: cualquier prefijo está estratificado
+
+
+def save_jsonl(rows, path):
+    with open(path, 'w', encoding='utf-8') as f:
+        for r in rows:
+            f.write(json.dumps(r) + '\n')
+
+
+def load_jsonl(path):
+    with open(path, encoding='utf-8') as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def random_baseline(positions):
+    """Acierto esperado de elegir una columna legal al azar."""
+    r = []
+    for x in positions:
+        legal = [v for v in x['values'] if v is not None]
+        r.append(sum(v == max(legal) for v in legal) / len(legal))
+    return float(np.mean(r))
+
+
+# ------------------------------------------------------------ acierto frente al solucionador
+def choose(visits, prior):
+    """Selección final determinista: más visitas; desempata el prior y después la columna menor."""
+    return np.argmax(visits + 1e-3 * prior, axis=1)
+
+
+def solver_eval(evaluate, positions, sims, c_puct=1.5, batch=1024):
+    """Para cada posición: elección, política, visitas y si conserva el valor teórico.
+
+    sims = 0 significa la red sola (argmax de la política sobre legales).
+    Sin ruido de Dirichlet ni temperatura: se mide el agente, no el explorador.
+    """
+    rows = []
+    for s in range(0, len(positions), batch):
+        chunk = positions[s:s + batch]
+        pm = [from_moves(x['moves']) for x in chunk]
+        p = np.array([a for a, _ in pm], np.int64)
+        m = np.array([b for _, b in pm], np.int64)
+        if sims == 0:
+            prior, _ = evaluate(p, m)
+            visits = np.zeros_like(prior, dtype=np.int64)
+            pick = np.argmax(prior, axis=1)
+        else:
+            visits, _, prior = search(evaluate, p, m, sims, c_puct=c_puct)
+            pick = choose(visits, prior)
+        for x, a, pr, vi in zip(chunk, pick, prior, visits):
+            legal = [v for v in x['values'] if v is not None]
+            best = max(legal)
+            v = x['values'][int(a)]
+            rows.append({'moves': x['moves'], 'phase': x['phase'], 'ply': x['ply'], 'decisive': x['decisive'],
+                         'choice': int(a), 'optimal': v == best, 'drop': int(best - v),
+                         'policy': [round(float(t), 4) for t in pr], 'visits': [int(t) for t in vi],
+                         'values': x['values'], 'sims': sims})
+    return rows
+
+
+def wilson(k, n, z=1.959964):
+    if n == 0:
+        return (float('nan'), float('nan'))
+    ph = k / n
+    c = (ph + z * z / (2 * n)) / (1 + z * z / n)
+    h = z / (1 + z * z / n) * math.sqrt(ph * (1 - ph) / n + z * z / (4 * n * n))
+    return (c - h, c + h)
+
+
+def summarize(rows):
+    k, n = sum(r['optimal'] for r in rows), len(rows)
+    dec = [r for r in rows if r['decisive']]
+    kd = sum(r['optimal'] for r in dec)
+    out = {'n': n, 'optimal': k, 'rate': k / n, 'wilson95': wilson(k, n), 'by_phase': {},
+           'decisive_n': len(dec), 'decisive_rate': kd / max(len(dec), 1),
+           'result_changing': sum(r['drop'] > 0 for r in rows), 'win_to_loss': sum(r['drop'] == 2 for r in rows)}
+    for ph in PHASES:
+        sub = [r for r in rows if r['phase'] == ph]
+        if sub:
+            kk = sum(r['optimal'] for r in sub)
+            out['by_phase'][ph] = {'n': len(sub), 'optimal': kk, 'rate': kk / len(sub)}
+    return out
+
+
+# ------------------------------------------------------------ partidas
+class SearchPlayer:
+    """Red más PUCT, sin ruido y con selección determinista (sims = 0: red sola)."""
+
+    def __init__(self, evaluate, sims, name):
+        self.evaluate, self.sims, self.name = evaluate, sims, name
+
+    def moves(self, p, mask, rng):
+        if self.sims == 0:
+            prior, _ = self.evaluate(p, mask)
+            return np.argmax(prior, axis=1)
+        visits, _, prior = search(self.evaluate, p, mask, self.sims)
+        return choose(visits, prior)
+
+
+class FunctionPlayer:
+    def __init__(self, fn, name):
+        self.fn, self.name = fn, name
+
+    def moves(self, p, mask, rng):
+        return np.array([self.fn(int(a), int(b), rng) for a, b in zip(p, mask)])
+
+
+def random_player():
+    return FunctionPlayer(lambda p, m, rng: int(rng.choice([c for c in range(W) if move_bit(m, c)])), 'aleatorio')
+
+
+def minimax_player(depth):
+    return FunctionPlayer(lambda p, m, rng: minimax_move(p, m, depth, rng), f'horizonte {depth}')
+
+
+OPENINGS = [(a, b) for a in range(W) for b in range(W)]   # 49 aperturas de dos jugadas
+
+
+def play_match(A, B, rng, openings=OPENINGS):
+    """Cada apertura dos veces, cambiando colores. Devuelve puntuaciones de A (1, 0.5, 0) por pareja."""
+    games = []
+    for o in openings:
+        for a_first in (True, False):
+            p, mask = 0, 0
+            for c in o:
+                p, mask, _ = play(p, mask, c)
+            games.append({'p': p, 'mask': mask, 'ply': len(o), 'a_first': a_first, 'done': None, 'moves': list(o)})
+    while True:
+        live = [g for g in games if g['done'] is None]
+        if not live:
+            break
+        for player, is_a in ((A, True), (B, False)):
+            # Mueve A si (ply par) == (A juega primero).
+            turn = [g for g in live if ((g['ply'] % 2 == 0) == g['a_first']) == is_a]
+            if not turn:
+                continue
+            cols = player.moves(np.array([g['p'] for g in turn], np.int64),
+                                np.array([g['mask'] for g in turn], np.int64), rng)
+            for g, c in zip(turn, cols):
+                g['p'], g['mask'], w = play(g['p'], g['mask'], int(c))
+                g['ply'] += 1
+                g['moves'].append(int(c))
+                if w:
+                    g['done'] = 1.0 if is_a else 0.0
+                elif g['mask'] == FULL:
+                    g['done'] = 0.5
+            live = [g for g in live if g['done'] is None]
+    scores = np.array([g['done'] for g in games]).reshape(len(openings), 2)
+    return scores, games
+
+
+# ------------------------------------------------------------ Elo
+def elo_mle(scores_by_opp, ratings, iters=60):
+    """Elo de un jugador frente a rivales de Elo fijo (máxima verosimilitud logística, empate = 1/2).
+
+    Devuelve +inf o -inf si todas las puntuaciones son 1 o 0: el estimador no es finito.
+    """
+    s = np.concatenate([np.asarray(v, float).ravel() for v in scores_by_opp.values()])
+    r = np.concatenate([np.full(np.asarray(v).size, ratings[k]) for k, v in scores_by_opp.items()])
+    if s.mean() == 1.0:
+        return float('inf')
+    if s.mean() == 0.0:
+        return float('-inf')
+    x = float(np.mean(r))
+    k = math.log(10) / 400
+    for _ in range(iters):
+        e = 1 / (1 + 10 ** ((r - x) / 400))
+        g = k * np.sum(s - e)
+        h = -k * k * np.sum(e * (1 - e))
+        x = float(np.clip(x - g / h, -4000, 4000))
+    return x
+
+
+def elo_bootstrap(scores_by_opp, ratings, rng, B=300):
+    """Intervalo percentil 95 % remuestreando aperturas emparejadas (las dos partidas juntas)."""
+    est = []
+    for _ in range(B):
+        res = {k: v[rng.integers(0, len(v), len(v))] for k, v in scores_by_opp.items()}
+        est.append(elo_mle(res, ratings))
+    est = np.array(est)
+    return float(np.percentile(est, 2.5)), float(np.percentile(est, 97.5))
+
+
+def fit_ladder(pair_scores, names, anchor, iters=200):
+    """Bradley-Terry con empates a 1/2 sobre un torneo todos contra todos; anchor queda en 0."""
+    idx = {n: i for i, n in enumerate(names)}
+    x = np.zeros(len(names))
+    k = math.log(10) / 400
+    for _ in range(iters):
+        g = np.zeros(len(names))
+        h = np.zeros((len(names), len(names)))
+        for (a, b), s in pair_scores.items():
+            s = np.asarray(s, float).ravel()
+            i, j = idx[a], idx[b]
+            e = 1 / (1 + 10 ** ((x[j] - x[i]) / 400))
+            g[i] += k * np.sum(s - e); g[j] -= k * np.sum(s - e)
+            w = k * k * e * (1 - e) * s.size
+            h[i, i] -= w; h[j, j] -= w; h[i, j] += w; h[j, i] += w
+        free = [i for i in range(len(names)) if i != idx[anchor]]
+        step = np.linalg.solve(h[np.ix_(free, free)], g[free])
+        x[free] -= step
+        x[free] = np.clip(x[free], -4000, 4000)
+    return {n: float(x[idx[n]]) for n in names}
+''')
+
+print('Wilson 960/1000:', [round(x, 4) for x in evaluate.wilson(960, 1000)])
+print('Elo con 75 % contra un rival de 600:', round(evaluate.elo_mle({'r': np.array([1, 1, 1, 0.0])}, {'r': 600}), 2))
+toy = {('a', 'b'): np.full(98, 0.75), ('b', 'c'): np.full(98, 0.75), ('a', 'c'): np.full(98, 0.9)}
+print('Bradley-Terry de juguete:', {k: round(v, 1) for k, v in evaluate.fit_ladder(toy, ['a', 'b', 'c'], 'c').items()})
+```
+
+### El bucle de entrenamiento
+
+El bucle sigue el esquema de la lección 5, pero en un solo proceso: autojuego de `games_per_gen` partidas con `parallel_games` a la vez, exclusión de las posiciones de evaluación, pasos de Adam sobre muestras del búfer con la <Ref to="p12.board-symmetry-augmentation">simetría izquierda-derecha</Ref> aplicada al azar, validación frente al solucionador y guardado del estado. El objetivo de valor $z$ se asigna hacia atrás desde la última jugada con signo alterno, y la temperatura es 1 en las 12 primeras jugadas y 0 después, con <Ref to="p12.root-exploration-noise">ruido de Dirichlet en la raíz</Ref> ($\alpha = 1$, $\varepsilon = 0.25$, los valores de AlphaZero.jl para Conecta 4). Tres configuraciones: `humo` comprueba que todo funciona en segundos, `corta` es la que produjo las figuras y `completa` es la que vas a ejecutar.
+
+El guardado merece atención: el estado entero (pesos, optimizador, generadores aleatorios, búfer y política anterior) va en un único fichero que se escribe con otro nombre y se renombra con `os.replace`, una operación atómica. Si el proceso muere a mitad de guardado, el estado anterior sigue intacto; al reanudar, las filas de métricas posteriores a él se descartan porque se van a repetir.
+
+```python run runtime=local title="Bucle de AlphaZero con reanudación exacta"
+train = publish('train', r'''
+"""Bucle de AlphaZero: autojuego, entrenamiento, registro, validación y reanudación exacta.
+
+Uso: python -m az4.train --preset corta --run DIR --data DIR [--resume]
+"""
+import os
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')   # cuBLAS determinista
+
+import argparse
+import hashlib
+import json
+import time
+from dataclasses import dataclass, asdict, replace
+from pathlib import Path
+
+import numpy as np
+import psutil
+import torch
+import torch.nn.functional as F
+
+from .engine import FULL, W, canonical_key, encode_np, legal_np, play
+from .evaluate import load_jsonl, solver_eval, summarize
+from .mcts import search
+from .net import Evaluator, PolicyValueNet, count_parameters
+
+
+@dataclass
+class Config:
+    generations: int = 40
+    games_per_gen: int = 5000
+    parallel_games: int = 1024
+    sims: int = 600
+    c_puct: float = 1.5
+    dirichlet_alpha: float = 1.0
+    noise_frac: float = 0.25
+    temp_plies: int = 12          # tau = 1 en las primeras jugadas, después la más visitada
+    channels: int = 128
+    blocks: int = 5
+    buffer_size: int = 1_000_000
+    batch_size: int = 1024
+    steps_per_gen: int = 1000
+    lr: float = 1e-3
+    weight_decay: float = 1e-4
+    val_sims: int = 200           # simulaciones en la validación de cada generación
+    val_positions: int = 1002     # cuántas posiciones de validación se usan por generación
+    seed: int = 0
+    max_rss_gb: float = 16.0
+
+
+PRESETS = {
+    # Lo que el lector ejecuta durante varias noches (escala de AlphaZero.jl para Conecta 4).
+    'completa': Config(),
+    # Ejecución corta con la que se generaron las figuras de la lección.
+    'corta': Config(generations=20, games_per_gen=400, parallel_games=400, sims=100, channels=64, blocks=4,
+                    buffer_size=60_000, batch_size=512, steps_per_gen=300, val_sims=100, val_positions=300,
+                    max_rss_gb=4.0),
+    # Comprobación de humo: minutos, no aprende nada útil.
+    'humo': Config(generations=2, games_per_gen=24, parallel_games=24, sims=16, channels=32, blocks=2,
+                   buffer_size=4_000, batch_size=64, steps_per_gen=20, val_sims=16, val_positions=48,
+                   max_rss_gb=4.0),
+}
+
+
+# ------------------------------------------------------------------ utilidades
+def rss_gb():
+    return psutil.Process().memory_info().rss / 2 ** 30
+
+
+def guard(cfg, where):
+    r = rss_gb()
+    if r > cfg.max_rss_gb:
+        raise MemoryError(f'RSS {r:.2f} GB > {cfg.max_rss_gb} GB en {where}: se aborta la ejecución')
+    return r
+
+
+def entropy_norm(probs, legal):
+    """Entropía dividida por log(#legales); 0 si solo hay una legal."""
+    p = np.clip(probs, 1e-12, 1)
+    h = -(probs * np.log(p)).sum(1)
+    k = legal.sum(1)
+    return np.where(k > 1, h / np.log(np.maximum(k, 2)), 0.0)
+
+
+def weights_digest(net):
+    h = hashlib.sha256()
+    for t in net.state_dict().values():
+        h.update(t.detach().cpu().numpy().tobytes())
+    return h.hexdigest()[:16]
+
+
+class Replay:
+    """Búfer circular de posiciones (planos uint8, política objetivo, resultado, generación)."""
+
+    def __init__(self, cap):
+        self.x = np.zeros((cap, 2, 6, 7), np.uint8)
+        self.pi = np.zeros((cap, 7), np.float32)
+        self.z = np.zeros(cap, np.float32)
+        self.gen = np.zeros(cap, np.int32)
+        self.cap, self.n, self.ptr = cap, 0, 0
+
+    def add(self, x, pi, z, gen):
+        for i in range(len(x)):
+            self.x[self.ptr], self.pi[self.ptr], self.z[self.ptr], self.gen[self.ptr] = x[i], pi[i], z[i], gen
+            self.ptr = (self.ptr + 1) % self.cap
+            self.n = min(self.n + 1, self.cap)
+
+    def sample(self, b, rng):
+        i = rng.integers(0, self.n, b)
+        return self.x[i], self.pi[i], self.z[i], self.gen[i]
+
+    def state(self):
+        return {'x': self.x[:self.n].copy(), 'pi': self.pi[:self.n].copy(), 'z': self.z[:self.n].copy(),
+                'gen': self.gen[:self.n].copy(), 'ptr': self.ptr}
+
+    def load(self, d):
+        n = len(d['z'])
+        self.x[:n], self.pi[:n], self.z[:n], self.gen[:n] = d['x'], d['pi'], d['z'], d['gen']
+        self.n, self.ptr = n, int(d['ptr'])
+
+
+# ------------------------------------------------------------------ autojuego
+def self_play(evaluate, cfg, rng, n_games):
+    """n_games partidas, cfg.parallel_games a la vez; devuelve muestras y estadísticas."""
+    G = min(cfg.parallel_games, n_games)
+    slots = [None] * G
+    started = finished = 0
+    X, PI, Z, keys = [], [], [], []
+    lengths, results, first_game = [], [], None
+    ent_visits, ent_prior, absq = [], [], []
+
+    def new_game(k):
+        return {'id': k, 'p': 0, 'mask': 0, 'ply': 0, 'hist': [], 'moves': []}
+
+    for i in range(G):
+        slots[i] = new_game(started)
+        started += 1
+    while finished < n_games:
+        act = [i for i in range(G) if slots[i] is not None]
+        p = np.array([slots[i]['p'] for i in act], np.int64)
+        m = np.array([slots[i]['mask'] for i in act], np.int64)
+        visits, rootq, prior = search(evaluate, p, m, cfg.sims, cfg.c_puct, cfg.noise_frac,
+                                      cfg.dirichlet_alpha, rng)
+        pi = visits / visits.sum(1, keepdims=True)
+        legal = legal_np(m)
+        ent_visits.extend(entropy_norm(pi, legal))
+        ent_prior.extend(entropy_norm(prior, legal))
+        absq.extend(np.abs(rootq))
+        for j, i in enumerate(act):
+            g = slots[i]
+            if g['ply'] < cfg.temp_plies:
+                c = int(rng.choice(W, p=pi[j]))
+            else:
+                best = np.flatnonzero(visits[j] == visits[j].max())
+                c = int(rng.choice(best))
+            g['hist'].append((g['p'], g['mask'], pi[j].astype(np.float32)))
+            g['p'], g['mask'], w = play(g['p'], g['mask'], c)
+            g['moves'].append(c)
+            g['ply'] += 1
+            if w or g['mask'] == FULL:
+                # z = +1 para el jugador que hizo la última jugada si ganó; signo alterno hacia atrás.
+                n = len(g['hist'])
+                for t, (hp, hm, hpi) in enumerate(g['hist']):
+                    z = 0.0 if not w else (1.0 if (n - 1 - t) % 2 == 0 else -1.0)
+                    X.append((hp, hm)); PI.append(hpi); Z.append(z); keys.append(canonical_key(hp, hm))
+                lengths.append(n)
+                results.append(0 if not w else (1 if n % 2 == 1 else -1))   # +1 gana el primero
+                # Muestra: la partida que empezó primero. La primera en terminar sería la más corta.
+                if g['id'] == 0:
+                    first_game = {'moves': g['moves'], 'result': results[-1]}
+                finished += 1
+                if started < n_games:
+                    slots[i] = new_game(started)
+                    started += 1
+                else:
+                    slots[i] = None
+    res = np.array(results)
+    stats = {'games': n_games, 'positions': len(Z), 'mean_length': float(np.mean(lengths)),
+             'first_win': float(np.mean(res == 1)), 'draw': float(np.mean(res == 0)),
+             'second_win': float(np.mean(res == -1)),
+             'entropy_visits': float(np.mean(ent_visits)), 'entropy_prior': float(np.mean(ent_prior)),
+             'abs_root_q': float(np.mean(absq)),
+             'z_var': float(np.var(Z)),   # pérdida de valor del mejor predictor constante
+             'sample_game': first_game}
+    xp = np.array([a for a, _ in X], np.int64)
+    xm = np.array([b for _, b in X], np.int64)
+    return encode_np(xp, xm), np.array(PI, np.float32), np.array(Z, np.float32), keys, stats
+
+
+# ------------------------------------------------------------------ entrenamiento
+def train_steps(net, opt, buf, cfg, rng, device, gen):
+    net.train()
+    lp, lv, ent, gn, age, hpi = [], [], [], [], [], []
+    for _ in range(cfg.steps_per_gen):
+        x, pi, z, g = buf.sample(cfg.batch_size, rng)
+        flip = rng.random(len(z)) < 0.5                    # simetría izquierda-derecha
+        x = np.where(flip[:, None, None, None], x[..., ::-1], x)
+        pi = np.where(flip[:, None], pi[:, ::-1], pi)
+        legal = (x.sum(axis=(1, 2)) < 6)                   # columna no llena
+        xt = torch.from_numpy(np.ascontiguousarray(x)).to(device).float()
+        lt = torch.from_numpy(np.ascontiguousarray(legal)).to(device)
+        pit = torch.from_numpy(np.ascontiguousarray(pi)).to(device)
+        zt = torch.from_numpy(z).to(device)
+        logits, v = net(xt, lt)
+        logp = F.log_softmax(logits, dim=1)
+        loss_p = -(pit * logp).sum(1).mean()
+        loss_v = F.mse_loss(v, zt)
+        opt.zero_grad(set_to_none=True)
+        (loss_p + loss_v).backward()
+        gn.append(float(torch.nn.utils.clip_grad_norm_(net.parameters(), 10.0)))
+        opt.step()
+        with torch.no_grad():
+            pr = logp.exp()
+            h = -(pr * logp.clamp_min(-30)).sum(1)
+            k = lt.sum(1).float()
+            ent.append(float((h / torch.log(k.clamp_min(2))).mean()))
+            # Cota inferior de la pérdida de política: H(pi) <= H(pi, p) = H(pi) + KL(pi || p).
+            hpi.append(float(-(pit * torch.log(pit.clamp_min(1e-12))).sum(1).mean()))
+        lp.append(loss_p.item()); lv.append(loss_v.item()); age.append(float(np.mean(gen - g)))
+    return {'policy_loss': float(np.mean(lp)), 'target_entropy': float(np.mean(hpi)), 'value_loss': float(np.mean(lv)),
+            'entropy_net': float(np.mean(ent)), 'grad_norm': float(np.mean(gn)), 'sample_age': float(np.mean(age))}
+
+
+def kl_mean(p_old, p_new):
+    a = np.clip(p_old, 1e-9, 1)
+    b = np.clip(p_new, 1e-9, 1)
+    return float(np.mean((p_old * (np.log(a) - np.log(b))).sum(1)))
+
+
+# ------------------------------------------------------------------ programa
+def rng_state(rng):
+    return {'numpy': rng.bit_generator.state, 'torch': torch.get_rng_state(),
+            'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--preset', default='completa', choices=sorted(PRESETS))
+    ap.add_argument('--run', required=True)
+    ap.add_argument('--data', required=True, help='carpeta con validation.jsonl y test.jsonl')
+    ap.add_argument('--resume', action='store_true')
+    ap.add_argument('--generations', type=int)
+    ap.add_argument('--stop-after', type=int, help='parar tras esta generación (para probar la reanudación)')
+    a = ap.parse_args(argv)
+    cfg = PRESETS[a.preset]
+    if a.generations:
+        cfg = replace(cfg, generations=a.generations)
+    run, data = Path(a.run), Path(a.data)
+    run.mkdir(parents=True, exist_ok=True)
+    (run / 'checkpoints').mkdir(exist_ok=True)
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.use_deterministic_algorithms(True)
+
+    val = load_jsonl(data / 'validation.jsonl')
+    excluded = {x['key'] for x in val} | {x['key'] for x in load_jsonl(data / 'test.jsonl')}
+    val = val[:cfg.val_positions]
+
+    torch.manual_seed(cfg.seed)
+    rng = np.random.default_rng(cfg.seed)
+    net = PolicyValueNet(cfg.channels, cfg.blocks).to(device)
+    opt = torch.optim.Adam(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    buf = Replay(cfg.buffer_size)
+    evaluate = Evaluator(net, device)
+    start = 1
+    prev_prior = None
+    if a.resume and (run / 'state.pt').exists():
+        st = torch.load(run / 'state.pt', weights_only=False)
+        net.load_state_dict(st['net']); opt.load_state_dict(st['opt'])
+        rng.bit_generator.state = st['rng']['numpy']
+        torch.set_rng_state(st['rng']['torch'])
+        if st['rng']['cuda'] is not None:
+            torch.cuda.set_rng_state_all(st['rng']['cuda'])
+        buf.load(st['buffer'])
+        prev_prior = st['prev_prior']
+        start = st['generation'] + 1
+        # Las filas de métricas posteriores al último estado completo se descartan: se van a repetir.
+        lines = (run / 'metrics.jsonl').read_text(encoding='utf-8').splitlines()
+        keep = [l for l in lines if l.strip() and json.loads(l)['generation'] < start]
+        (run / 'metrics.jsonl').write_text(''.join(l + '\n' for l in keep), encoding='utf-8')
+        print(f'reanudando en la generación {start} (pesos {weights_digest(net)})', flush=True)
+    else:
+        (run / 'config.json').write_text(json.dumps({'preset': a.preset, **asdict(cfg),
+                                                     'parameters': count_parameters(net)}, indent=1),
+                                         encoding='utf-8')
+        (run / 'metrics.jsonl').write_text('', encoding='utf-8')
+        torch.save(net.state_dict(), run / 'checkpoints' / 'gen_000.pt')
+        s0 = summarize(solver_eval(evaluate, val, 0))
+        s1 = summarize(solver_eval(evaluate, val, cfg.val_sims))
+        row = {'generation': 0, 'val_net': s0['rate'], 'val_search': s1['rate'], 'val_n': s0['n']}
+        with open(run / 'metrics.jsonl', 'a', encoding='utf-8') as f:
+            f.write(json.dumps(row) + '\n')
+        print(json.dumps(row), flush=True)
+
+    for gen in range(start, cfg.generations + 1):
+        t0 = time.time()
+        torch.cuda.reset_peak_memory_stats() if device == 'cuda' else None
+        x, pi, z, keys, sp = self_play(evaluate, cfg, rng, cfg.games_per_gen)
+        keep = np.array([k not in excluded for k in keys], bool)
+        buf.add(x[keep], pi[keep], z[keep], gen)
+        t_play = time.time() - t0
+        guard(cfg, 'autojuego')
+        tr = train_steps(net, opt, buf, cfg, rng, device, gen)
+        t_train = time.time() - t0 - t_play
+        r_net = solver_eval(evaluate, val, 0)
+        s0, s1 = summarize(r_net), summarize(solver_eval(evaluate, val, cfg.val_sims))
+        prior = np.array([r['policy'] for r in r_net], np.float32)
+        kl = kl_mean(prev_prior, prior) if prev_prior is not None else None
+        prev_prior = prior
+        torch.save(net.state_dict(), run / 'checkpoints' / f'gen_{gen:03d}.pt')
+        # Estado completo en un solo fichero, escrito aparte y renombrado: o está entero o no está.
+        torch.save({'net': net.state_dict(), 'opt': opt.state_dict(), 'rng': rng_state(rng), 'generation': gen,
+                    'prev_prior': prev_prior, 'buffer': buf.state()}, run / 'state.tmp')
+        os.replace(run / 'state.tmp', run / 'state.pt')
+        row = {'generation': gen, **{k: v for k, v in sp.items() if k != 'sample_game'},
+               'sample_game': sp['sample_game'], 'excluded_positions': int((~keep).sum()), **tr,
+               'buffer': buf.n, 'val_net': s0['rate'], 'val_search': s1['rate'], 'val_n': s0['n'],
+               'kl_prev': kl, 'seconds_selfplay': t_play, 'seconds_train': t_train,
+               'seconds_total': time.time() - t0, 'evals_cumulative': evaluate.positions,
+               'rss_gb': rss_gb(), 'gpu_peak_gb': (torch.cuda.max_memory_allocated() / 2 ** 30
+                                                    if device == 'cuda' else 0.0),
+               'weights': weights_digest(net)}
+        with open(run / 'metrics.jsonl', 'a', encoding='utf-8') as f:
+            f.write(json.dumps(row) + '\n')
+        print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in row.items()
+                          if k != 'sample_game'}), flush=True)
+        guard(cfg, 'fin de generación')
+        if a.stop_after and gen >= a.stop_after:
+            break
+
+
+if __name__ == '__main__':
+    main()
+''')
+
+for name, c in train.PRESETS.items():
+    evals = c.generations * c.games_per_gen * 35 * c.sims
+    print(f'{name:9s} {c.generations:3d} generaciones x {c.games_per_gen:5d} partidas x {c.sims:4d} simulaciones, '
+          f'red {c.blocks}x{c.channels}: unos {evals / 1e9:.2f} miles de millones de evaluaciones (35 jugadas por partida)')
+```
+
+El informe evalúa una ejecución terminada: Elo de cada punto de control frente a la escalera (calculada una vez y guardada junto a los datos), Elo de cada uno contra el anterior para construir el encadenado, barrido de simulaciones en el conjunto de prueba con el último punto de control, la lista de posiciones con algún error y la partida determinista desde el tablero vacío comprobada con el solucionador.
+
+```python run runtime=local title="Informe de una ejecución"
+report = publish('report', r'''
+"""Evaluación de una ejecución: Elo frente a rivales fijos, Elo encadenado, barrido de simulaciones y errores.
+
+Uso: python -m az4.report --run DIR --data DIR [--every 3] [--sims 200] [--sweep 0,16,64,200,800]
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .evaluate import (SearchPlayer, elo_bootstrap, elo_mle, fit_ladder, load_jsonl, minimax_player,
+                       play_match, random_player, solver_eval, summarize)
+from .engine import Solver, play
+from .net import Evaluator, PolicyValueNet
+
+DEPTHS = (2, 4, 8, 12)
+LADDER = ['aleatorio'] + [f'horizonte {d}' for d in DEPTHS]
+
+
+def ladder_players():
+    return {'aleatorio': random_player(), **{f'horizonte {d}': minimax_player(d) for d in DEPTHS}}
+
+
+def build_ladder(path, seed=7):
+    """Torneo todos contra todos entre los rivales fijos: su Elo se calcula una vez y se congela."""
+    if path.exists():
+        return json.loads(path.read_text(encoding='utf-8'))
+    rng = np.random.default_rng(seed)
+    pl = ladder_players()
+    pairs = {}
+    for i, a in enumerate(LADDER):
+        for b in LADDER[i + 1:]:
+            s, _ = play_match(pl[a], pl[b], rng)
+            pairs[(a, b)] = s
+            print(f'{a} contra {b}: {s.mean():.3f}', flush=True)
+    ratings = fit_ladder(pairs, LADDER, anchor='aleatorio')
+    out = {'ratings': ratings, 'pairs': {f'{a} | {b}': float(s.mean()) for (a, b), s in pairs.items()},
+           'games_per_pair': int(next(iter(pairs.values())).size)}
+    path.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding='utf-8')
+    return out
+
+
+def load_net(cfg, path, device):
+    net = PolicyValueNet(cfg['channels'], cfg['blocks']).to(device)
+    net.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+    net.eval()
+    return net
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--run', required=True)
+    ap.add_argument('--data', required=True)
+    ap.add_argument('--every', type=int, default=3)
+    ap.add_argument('--sims', type=int, default=200)
+    ap.add_argument('--sweep', default='0,16,64,200,800')
+    ap.add_argument('--seed', type=int, default=11)
+    a = ap.parse_args(argv)
+    run, data = Path(a.run), Path(a.data)
+    cfg = json.loads((run / 'config.json').read_text(encoding='utf-8'))
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    rng = np.random.default_rng(a.seed)
+    ladder = build_ladder(data / 'ladder.json')
+    ratings = ladder['ratings']
+    pl = ladder_players()
+    ckpts = sorted((run / 'checkpoints').glob('gen_*.pt'))
+    last = int(ckpts[-1].stem[4:])
+    gens = sorted({g for g in range(0, last + 1, a.every)} | {last})
+
+    elo, prev = [], None
+    for g in gens:
+        ev = Evaluator(load_net(cfg, run / 'checkpoints' / f'gen_{g:03d}.pt', device), device)
+        agent = SearchPlayer(ev, a.sims, f'gen {g}')
+        scores = {name: play_match(agent, pl[name], rng)[0] for name in LADDER}
+        x = elo_mle(scores, ratings)
+        lo, hi = elo_bootstrap(scores, ratings, rng)
+        row = {'generation': g, 'elo': x, 'ci95': [lo, hi],
+               'score': {k: float(v.mean()) for k, v in scores.items()}, 'games': int(sum(v.size for v in scores.values()))}
+        if prev is not None:
+            s, _ = play_match(agent, prev[1], rng)          # contra la generación evaluada anterior
+            row['vs_previous'] = {'previous': prev[0], 'score': float(s.mean()), 'games': int(s.size)}
+        prev = (g, agent)
+        elo.append(row)
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+    (run / 'elo.json').write_text(json.dumps({'ladder': ladder, 'sims': a.sims, 'rows': elo}, indent=1,
+                                             ensure_ascii=False), encoding='utf-8')
+
+    # Barrido de simulaciones y errores del último punto de control en el conjunto de prueba.
+    test = load_jsonl(data / 'test.jsonl')
+    ev = Evaluator(load_net(cfg, run / 'checkpoints' / f'gen_{last:03d}.pt', device), device)
+    sweep, rows_by = [], {}
+    for s in [int(t) for t in a.sweep.split(',')]:
+        rows = solver_eval(ev, test, s)
+        rows_by[s] = rows
+        sm = summarize(rows)
+        sweep.append({'sims': s, **sm})
+        print(f'prueba, {s} simulaciones: {sm["optimal"]}/{sm["n"]} = {sm["rate"]:.4f}', flush=True)
+    top = max(rows_by)
+    errors = []
+    for r0, r1 in zip(rows_by[0], rows_by[top]):
+        if not (r0['optimal'] and r1['optimal']):
+            errors.append({**r1, 'net_choice': r0['choice'], 'net_optimal': r0['optimal']})
+    # Autojuego determinista desde el tablero vacío y valor exacto de cada posición desde la jugada 10.
+    agent = SearchPlayer(ev, top, 'final')
+    _, games = play_match(agent, agent, rng, openings=[()])
+    moves = games[0]['moves']
+    solver, p, m, exact = Solver(), 0, 0, []
+    for i, c in enumerate(moves):
+        if i >= 10:
+            v = solver.value(p, m)
+            exact.append({'ply': i, 'value_first': v if i % 2 == 0 else -v})
+        p, m, _ = play(p, m, c)
+    first = {'moves': moves, 'result_first': {1.0: 1, 0.5: 0, 0.0: -1}[games[0]['done']], 'exact_from_ply_10': exact}
+    print('autojuego determinista:', ''.join(str(c + 1) for c in moves), 'resultado para el primero:',
+          first['result_first'], flush=True)
+    (run / 'final_eval.json').write_text(json.dumps({'generation': last, 'sweep': sweep, 'top_sims': top,
+                                                     'errors': errors, 'selfplay': first}, ensure_ascii=False),
+                                         encoding='utf-8')
+    print(f'{len(errors)} posiciones con algún error (red sola o con {top} simulaciones)')
+
+
+if __name__ == '__main__':
+    main()
+''')
+print('escalera de rivales fijos:', report.LADDER)
+```
+
+### Comprobar que todo funciona
+
+Antes de comprometer tres noches de GPU, una ejecución de humo con un conjunto diminuto (8 posiciones por fase) recorre todo el camino: construir los conjuntos con el solucionador, entrenar dos generaciones, cortar y reanudar, y generar el informe con su escalera. La comprobación decisiva es la igualdad de pesos entre la ejecución continua y la reanudada.
+
+```python run runtime=local title="Conjuntos de humo"
+from az4.evaluate import build_positions, save_jsonl, random_baseline
+
+DATA_HUMO = LAB / 'data-humo'
+DATA_HUMO.mkdir(exist_ok=True)
+rng = np.random.default_rng(2026)
+val = build_positions(8, rng)
+test = build_positions(8, rng, exclude={x['key'] for x in val})
+save_jsonl(val, DATA_HUMO / 'validation.jsonl')
+save_jsonl(test, DATA_HUMO / 'test.jsonl')
+print(f'validación {len(val)}, prueba {len(test)}; decisivas {sum(x["decisive"] for x in test)} de {len(test)}; '
+      f'acierto del azar en prueba {random_baseline(test):.3f}')
+```
+
+```python run runtime=local title="Humo: entrenar, cortar, reanudar y comparar pesos"
+RUNS = LAB / 'runs'
+for name in ('humo', 'humo-reanudada'):
+    shutil.rmtree(RUNS / name, ignore_errors=True)
+
+t = time.perf_counter()
+run('train', '--preset', 'humo', '--run', RUNS / 'humo', '--data', DATA_HUMO)
+run('train', '--preset', 'humo', '--run', RUNS / 'humo-reanudada', '--data', DATA_HUMO, '--stop-after', 1)
+print(run('train', '--preset', 'humo', '--run', RUNS / 'humo-reanudada', '--data', DATA_HUMO, '--resume').splitlines()[0])
+
+
+def last_weights(folder):
+    rows = [json.loads(l) for l in (folder / 'metrics.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+    return rows[-1]['generation'], rows[-1]['weights']
+
+
+a, b = last_weights(RUNS / 'humo'), last_weights(RUNS / 'humo-reanudada')
+print('continua:  generación %d, pesos %s' % a)
+print('reanudada: generación %d, pesos %s' % b)
+assert a == b, 'la reanudación no es exacta: falta algo del estado'
+print(f'reanudación exacta comprobada en {time.perf_counter() - t:.0f} s')
+```
+
+```python run runtime=local title="Humo: informe completo"
+out = run('report', '--run', RUNS / 'humo', '--data', DATA_HUMO, '--every', 1, '--sims', 16, '--sweep', '0,16')
+ladder = json.loads((DATA_HUMO / 'ladder.json').read_text(encoding='utf-8'))
+print('Elo de la escalera:', {k: round(v) for k, v in ladder['ratings'].items()})
+for line in out.splitlines():
+    if line.startswith('{'):
+        r = json.loads(line)
+        print(f"generación {r['generation']}: Elo {r['elo']:.0f} [{r['ci95'][0]:.0f}, {r['ci95'][1]:.0f}] en {r['games']} partidas")
+    else:
+        print(line)
+```
+
+### Las ejecuciones largas
+
+Las tres celdas siguientes no se ejecutan en las pruebas automáticas de la página porque duran de minutos a días. La primera construye los conjuntos completos, 334 posiciones por fase en validación y otras tantas en prueba; con el solucionador de arriba tardó 507 s en la máquina de referencia, casi todo en la fase temprana. La segunda lanza la ejecución corta de las figuras (preset `corta`, misma semilla): 20 generaciones en 15 minutos más unos 9 de informe en una RTX 4060 de portátil, con 1.6 GB de memoria del proceso de entrenamiento. La tercera es el entrenamiento completo.
+
+```python run runtime=local norun-test title="Conjuntos completos de validación y prueba"
+DATA = LAB / 'data'
+DATA.mkdir(exist_ok=True)
+rng = np.random.default_rng(2026)
+t = time.perf_counter()
+val = build_positions(334, rng)
+test = build_positions(334, rng, exclude={x['key'] for x in val})
+save_jsonl(val, DATA / 'validation.jsonl')
+save_jsonl(test, DATA / 'test.jsonl')
+for name, s in (('validación', val), ('prueba', test)):
+    print(f'{name}: {len(s)} posiciones, {sum(x["decisive"] for x in s)} decisivas, azar {random_baseline(s):.3f}')
+print(f'{time.perf_counter() - t:.0f} s')
+```
+
+```python run runtime=local norun-test title="Ejecución corta de verificación (la de las figuras)"
+t = time.perf_counter()
+run('train', '--preset', 'corta', '--run', RUNS / 'corta', '--data', DATA)
+print(f'entrenamiento: {(time.perf_counter() - t) / 60:.1f} min')
+print(run('report', '--run', RUNS / 'corta', '--data', DATA, '--every', 2, '--sims', 100,
+          '--sweep', '0,16,64,200,800')[-2000:])
+```
+
+Para la ejecución completa, el supervisor relanza el entrenamiento con `--resume` si el proceso muere (un controlador de vídeo que se reinicia, una actualización del sistema) y deja todo en un registro que puedes seguir desde otra terminal. Si la causa es la vigilancia de memoria, no reintenta: hay que mirar qué crece. Con las 37 000 evaluaciones por segundo medidas, cada generación de 5000 partidas de unas 35 jugadas con 600 simulaciones son unas $10^8$ evaluaciones, unos 47 minutos de autojuego más el entrenamiento y la validación: las 40 generaciones ocupan del orden de 33 horas, tres noches.
+
+```python run runtime=local norun-test title="Entrenamiento completo durante varias noches"
+def supervise(preset, folder, data, max_restarts=10):
+    log_path = folder.parent / f'{folder.name}.log'
+    for attempt in range(max_restarts + 1):
+        with open(log_path, 'a', encoding='utf-8') as log:
+            r = subprocess.run([sys.executable, '-m', 'az4.train', '--preset', preset, '--run', str(folder),
+                                '--data', str(data), '--resume'], cwd=LAB, stdout=log, stderr=subprocess.STDOUT,
+                               env={**os.environ, 'PYTHONUTF8': '1'})
+        if r.returncode == 0:
+            return True
+        tail = log_path.read_text(encoding='utf-8')[-2000:]
+        print(f'intento {attempt}: código {r.returncode}')
+        if 'MemoryError' in tail:
+            print('la vigilancia de memoria ha detenido el proceso; no se reintenta:\n', tail)
+            return False
+    return False
+
+
+FULL_RUN = RUNS / 'completa'
+t = time.perf_counter()
+if supervise('completa', FULL_RUN, DATA):
+    print(f'entrenamiento terminado en {(time.perf_counter() - t) / 3600:.1f} h')
+    print(run('report', '--run', FULL_RUN, '--data', DATA, '--every', 4, '--sims', 200,
+              '--sweep', '0,16,64,200,800')[-2000:])
+```
+
+### Leer tus resultados
+
+La última celda lee la ejecución más grande que encuentre (completa, corta o humo) y comprueba el resultado verificable de la lección: acierto en el conjunto de prueba con 800 simulaciones por encima del 95 % y victoria del primer jugador en el autojuego determinista desde el tablero vacío, con el valor exacto de cada posición de esa partida desde la jugada 10.
+
+```python run runtime=local title="Resultados y criterio verificable"
+from az4.evaluate import wilson
+
+for name in ('completa', 'corta', 'humo'):
+    folder = RUNS / name
+    if (folder / 'final_eval.json').exists():
+        break
+cfg = json.loads((folder / 'config.json').read_text(encoding='utf-8'))
+rows = [json.loads(l) for l in (folder / 'metrics.jsonl').read_text(encoding='utf-8').splitlines() if l.strip()]
+fin = json.loads((folder / 'final_eval.json').read_text(encoding='utf-8'))
+print(f'ejecución «{name}»: {len(rows) - 1} generaciones, red {cfg["blocks"]}x{cfg["channels"]}, {cfg["parameters"]:,} parámetros')
+print('gen  pérdida π  suelo H(π)  valor  Var(z)  entropía  longitud  val. red  val. búsqueda')
+for r in rows[1:]:
+    print(f"{r['generation']:3d}  {r['policy_loss']:9.3f}  {r['target_entropy']:10.3f}  {r['value_loss']:5.3f}  "
+          f"{r['z_var']:6.3f}  {r['entropy_net']:8.3f}  {r['mean_length']:8.1f}  {r['val_net']:8.3f}  {r['val_search']:13.3f}")
+print('\nconjunto de prueba, punto de control final (generación %d):' % fin['generation'])
+for s in fin['sweep']:
+    lo, hi = wilson(s['optimal'], s['n'])
+    print(f"  {s['sims']:4d} simulaciones: {s['optimal']}/{s['n']} = {s['rate']:.4f}  Wilson [{lo:.4f}, {hi:.4f}]  "
+          f"decisivas {s['decisive_rate']:.4f}  por fase " +
+          ', '.join(f"{k} {v['rate']:.3f}" for k, v in s['by_phase'].items()))
+top = max(fin['sweep'], key=lambda s: s['sims'])
+sp = fin['selfplay']
+exact = [x['value_first'] for x in sp['exact_from_ply_10']]
+print('\nautojuego determinista:', ''.join(str(c + 1) for c in sp['moves']),
+      '| resultado para el primer jugador:', {1: 'gana', 0: 'tablas', -1: 'pierde'}[sp['result_first']])
+print('valores exactos para el primero desde la jugada 10:', ''.join({1: '+', 0: '0', -1: '-'}[v] for v in exact))
+ok_rate = top['sims'] >= 800 and top['rate'] > 0.95
+ok_play = sp['result_first'] == 1 and all(v == 1 for v in exact)
+print(f'\ncriterio de acierto (> 95 % con 800 simulaciones): {"cumplido" if ok_rate else "no cumplido"}')
+print(f'criterio de autojuego (gana el primero y conserva el valor): {"cumplido" if ok_play else "no cumplido"}')
+```
+
+### Qué deberías obtener
+
+La ejecución completa reproduce la escala de [AlphaZero.jl](https://jonathan-laurent.github.io/AlphaZero.jl/stable/tutorial/connect_four/) para Conecta 4: una red residual de 5 bloques y 128 canales (unos 1.6 millones de parámetros según su documentación), 5000 partidas por iteración con 600 simulaciones por jugada, lotes de 1024 y un búfer que crece hasta un millón de posiciones. Allí cada iteración dura entre una y dos horas en una RTX 2070 con un procesador de 6 núcleos, con 15 iteraciones en total; su documentación muestra los resultados frente al solucionador en gráficas y resume que el agente con búsqueda comete pocos errores detectables a 14 jugadas vista, aunque sigue siendo imperfecto en las decisiones estratégicas a largo plazo y en las aperturas.
+
+La referencia cuantitativa más clara es la serie de [Aditya Prasad para Oracle (2018)](https://medium.com/oracledevs/lessons-from-alphazero-connect-four-e4a0ae82af68), que evaluó su AlphaZero de Conecta 4 contra un conjunto etiquetado por un solucionador con posiciones de partidas muy imperfectas, como el nuestro. En la escala débil, donde vale cualquier jugada ganadora, la red entrenada por autojuego acertó el **98.83 %** sola y el **99.76 %** con búsqueda de 800 simulaciones; en la escala fuerte, que exige la victoria más rápida o la derrota más lenta, el 95.70 % y el 96.95 %. Una red idéntica entrenada con aprendizaje supervisado sobre etiquetas del solucionador llegó al 98.93 % y al 99.79 % en la escala débil: el autojuego quedó a una décima del techo de la arquitectura. En su conjunto débil el azar acertaba el 58.1 %; en el nuestro, que excluye las victorias inmediatas pero conserva posiciones en que todas las jugadas valen lo mismo, el 71.2 %. Los conjuntos no son el mismo y los porcentajes no se comparan cifra a cifra, pero fijan el orden de magnitud: con la configuración completa, el criterio de esta lección, **más del 95 % con 800 simulaciones**, debe cumplirse con margen.
+
+Para situar la escala: AlphaZero se entrenó durante 700 000 pasos con lotes de 4096 posiciones, 5000 TPU de primera generación generando partidas y 16 de segunda generación entrenando ([Silver et al., Science, 2018](https://doi.org/10.1126/science.aar6404)), y AlphaGo Zero jugó 4.9 millones de partidas con 1600 simulaciones por jugada en sus primeros tres días ([Silver et al., Nature, 2017](https://doi.org/10.1038/nature24270)). Conecta 4 cabe en una GPU de portátil porque su árbol es órdenes de magnitud menor, no porque el método sea distinto.
+
+Como referencia de lo que da poco cómputo, la ejecución corta de verificación (20 generaciones, 8000 partidas de autojuego, una red de 483 144 parámetros y unos 15 minutos de GPU) obtuvo en el conjunto de prueba un 88.2 % con la red sola y un **96.4 %** con 800 simulaciones, intervalo de Wilson $[95.1\,\%, 97.4\,\%]$: cumple el primer criterio, aunque por muy poco. **No cumple el segundo.** Jugando contra sí misma sin ruido desde el tablero vacío, abre en la tercera columna en lugar de en la central, la única apertura ganadora según la solución de Allis, y la posición tras 10 jugadas ya es de tablas teóricas. En la jugada 11 el primer jugador comete un error que lo deja perdido, en la 14 el segundo se lo devuelve, y la partida termina en tablas con el tablero lleno. Es exactamente la clase de defecto que el porcentaje medio no ve: las aperturas, con consecuencias a 30 jugadas vista, son la fase en que el valor de la red es más pobre (con búsqueda, la temprana es la fase con más errores de la tabla anterior) y el conjunto de prueba no las contiene. La ejecución completa, con 12.5 veces más partidas por generación, seis veces más simulaciones y una red de 1 669 704 parámetros, tres veces y media mayor, es la que debe resolverlo.
+
+## Ejercicios
+
+<Quiz id="colapso-entropia" title="Una entropía que se desploma" difficulty={2} question="En una ejecución nueva, la entropía normalizada de la red pasa de 0.95 a 0.04 entre las generaciones 1 y 3, la pérdida de política cae a la mitad, la longitud media de las partidas se queda fija en 23 jugadas y el KL entre generaciones es casi nulo desde la 3. El acierto en validación sube de 0.74 a 0.78 y se estanca. ¿Cuál es el diagnóstico más sólido?" options={["Colapso de la exploración: la red se ha comprometido con una línea demasiado pronto y el autojuego solo produce variaciones de ella. Hay que revisar el ruido de Dirichlet, la temperatura de las primeras jugadas y la tasa de aprendizaje.", "La red ha aprendido el juego: una política óptima es casi determinista y por eso su entropía es baja.", "La pérdida de política baja, así que el entrenamiento va bien; el estancamiento del acierto es ruido de la validación.", "Es un error de perspectiva en el signo de z: hay que invertir los objetivos de valor."]} answer={0} optionNotes={[String.raw`Correcto. La entropía baja sola no es mala, pero junto con un KL nulo, partidas congeladas y un acierto estancado lejos de 1 dice que la red ha dejado de explorar. La pérdida baja porque los objetivos también se han concentrado: $H(\pi)$ ha caído con ella.`, "Una política óptima puede ser casi determinista, pero entonces el acierto frente al solucionador estaría cerca de 1, no estancado en 0.78. Seguridad no es corrección.", String.raw`La pérdida de política tiene suelo $H(\pi)$, y ese suelo cae cuando la búsqueda deja de explorar. Que baje no prueba nada. Y el estancamiento no es ruido: con 1002 posiciones de validación, el intervalo de Wilson de cada medida tiene unos 5 puntos de ancho, y el acierto se queda durante varias generaciones a más de 20 puntos de 1.`, String.raw`Un error de signo deja la pérdida de valor pegada a $\Var(z)$ y suele acortar las partidas. Aquí la firma está en la entropía y el KL, no en el valor.`]} explanation="Las señales de dinámica se leen juntas y siempre con su referencia: la entropía con la diversidad del autojuego, la pérdida de política con su suelo y todo ello con el acierto frente al solucionador, que es la única medida absoluta." />
+
+<NumericExercise id="wilson-inferior" title="Cuánto sabemos de un 96 %" difficulty={2} question="El agente acierta 960 de 1000 posiciones de prueba independientes. Calcula, en porcentaje, el extremo inferior del intervalo de Wilson al 95 % (usa $z = 1.96$)." answer={94.60} rtol={0.0005} hints={[String.raw`Calcula primero el centro $\tilde p = (\hat p + z^2/(2n))/(1 + z^2/n)$; no coincide con 0.96.`, String.raw`La semianchura es $\frac{z}{1 + z^2/n}\sqrt{\hat p(1 - \hat p)/n + z^2/(4n^2)}$.`]} solution="Con $\hat p = 0.96$, $n = 1000$ y $z^2 = 3.8416$: el centro es $(0.96 + 0.0019208)/1.0038416 = 0.95824$ y la semianchura $1.96/1.0038416 \cdot \sqrt{0.0000384 + 0.00000096} = 0.01225$. El extremo inferior es $0.94599$, un 94.60 %, y el superior un 97.05 %. Con 1000 posiciones, la resolución es de unos dos puntos y medio." commonMistakes={{ "94.79": String.raw`Ese es el límite inferior de Wald, $\hat p - z\sqrt{\hat p(1 - \hat p)/n}$, que ignora el desplazamiento del centro hacia 1/2.`, "96": "Esa es la proporción observada, no un extremo del intervalo.", "95.82": "Ese es el centro de Wilson; falta restar la semianchura." }} />
+
+<Quiz id="elo-contra-anterior" title="Un Elo que sube sin que nada mejore" difficulty={2} question="Una ejecución publica una curva de Elo obtenida enfrentando cada generación con la anterior y sumando las diferencias: sube 1500 puntos en 20 generaciones. Contra la escalera de rivales fijos el agente solo ha subido 300. ¿Cuál es la explicación que no requiere ningún error de código?" options={["Cada eslabón mide la ventaja sobre un rival distinto: si la generación nueva explota defectos concretos de la anterior, gana muchos puntos sin jugar mejor contra los demás, y la suma acumula esas ventajas locales y el error de cada eslabón.", "El Elo encadenado está bien y la escalera fija está mal calibrada: sus rivales son demasiado débiles para medir al agente.", "La diferencia se debe a que las partidas entre generaciones usan más simulaciones que las partidas contra la escalera.", "El Elo no es aditivo: sumar diferencias entre pares no tiene sentido ni siquiera en un juego transitivo."]} answer={0} optionNotes={["Correcto. Sin ancla común, la cadena mide explotación local y no fuerza general; con juegos no transitivos puede subir indefinidamente mientras el agente cicla entre estilos. Además la varianza de la suma crece con el número de eslabones.", String.raw`Si los rivales fijos fueran demasiado débiles, el agente los ganaría a todos y su Elo sería $+\infty$ o tendría un intervalo enorme, no una subida finita de 300 puntos.`, "Se puede descartar por diseño: el laboratorio usa las mismas simulaciones para todos los enfrentamientos. Y más simulaciones no inflarían de forma sistemática un lado de la comparación.", "En el modelo de Bradley-Terry las diferencias sí son aditivas cuando el modelo es correcto: $R_A - R_C = (R_A - R_B) + (R_B - R_C)$. El problema es que el juego real no cumple el modelo entre estilos distintos."]} explanation="El Elo encadenado es una suma de estimaciones locales sin ancla; la escala fija y el solucionador son las medidas que no dependen de contra quién se compara cada generación." />
+
+<NumericExercise id="elo-una-escala" title="Un Elo con un solo rival" difficulty={1} question="Contra un rival fijo de Elo 600, el agente puntúa 147 de 196 partidas (empate = media victoria). ¿Cuál es su Elo de máxima verosimilitud en el modelo logístico?" answer={790.85} rtol={0.001} hints={[String.raw`Con un solo rival, la ecuación $\sum_j s_j = \sum_j E_j$ se reduce a $\bar s = 1/(1 + 10^{(600 - x)/400})$.`, String.raw`Despeja: $x = 600 + 400\log_{10}(\bar s/(1 - \bar s))$.`]} solution="$\bar s = 147/196 = 0.75$, así que $x = 600 + 400\log_{10}(0.75/0.25) = 600 + 400\log_{10} 3 = 790.85$. La diferencia de 191 puntos corresponde a una puntuación esperada del 75 %." commonMistakes={{ "190.85": "Esa es la diferencia con el rival; falta sumar su Elo, 600.", "409.15": "Has restado la diferencia: el agente puntúa más del 50 %, así que está por encima del rival.", "600": "Ese es el Elo del rival: solo coincidiría con el del agente si este puntuara exactamente el 50 %." }} />
+
+<NumericExercise id="techo-valor" title="El techo de la pérdida de valor" difficulty={2} question="En las posiciones nuevas de una fase, el resultado desde el jugador que mueve es $z = +1$ en el 55 % de los casos, $z = 0$ en el 5 % y $z = -1$ en el 40 %. ¿Qué error cuadrático medio obtiene la mejor cabeza de valor que ignora el tablero?" answer={0.9275} rtol={0.001} hints={[String.raw`El mejor predictor constante es $c = \E[z]$ y su error es $\Var(z) = \E[z^2] - \E[z]^2$.`, String.raw`$\E[z] = 0.55 - 0.40$ y $\E[z^2] = 0.55 + 0.40$.`]} solution="$\E[z] = 0.15$ y $\E[z^2] = 0.95$, así que $\Var(z) = 0.95 - 0.0225 = 0.9275$. Una cabeza de valor con pérdida 0.46 explicaría $1 - 0.46/0.9275 \approx 0.5$ de la varianza de los resultados; una con 0.92 no ha aprendido casi nada del tablero." commonMistakes={{ "0.95": String.raw`Ese es $\E[z^2]$, el error de predecir siempre 0. La constante óptima es la media, 0.15.`, "1": "Sería el error con empates nulos y victorias repartidas al 50 %; aquí hay un 5 % de tablas y una ligera ventaja.", "0.15": "Esa es la media de $z$, la predicción constante óptima, no su error." }} />
+
+<NumericExercise id="hueco-kl" title="Lo que la red aprendió de verdad" difficulty={2} question="Entre dos generaciones, la pérdida de política media pasa de 1.40 a 1.10 nats y la entropía media de los objetivos de visitas, $H(\pi)$, de 1.25 a 0.98 nats. ¿Cuánto vale el hueco $\KL(\pi \,\|\, p_\theta)$ medio en la segunda generación?" answer={0.12} rtol={0.001} hints={[String.raw`La entropía cruzada se descompone como $H(\pi, p_\theta) = H(\pi) + \KL(\pi \,\|\, p_\theta)$.`]} solution="$\KL = 1.10 - 0.98 = 0.12$ nats, frente a $1.40 - 1.25 = 0.15$ en la primera. La pérdida bajó 0.30 nats, pero solo 0.03 corresponden a que la red imite mejor a la búsqueda; las otras 0.27 se deben a que los objetivos se concentraron." commonMistakes={{ "0.3": String.raw`Esa es la caída de la pérdida completa, que incluye la caída del suelo $H(\pi)$.`, "0.15": "Ese es el hueco de la primera generación.", "0.03": "Esa es la reducción del hueco entre las dos generaciones, no su valor en la segunda." }} />
+
+<NumericExercise id="mcnemar-generaciones" title="¿Es mejor la generación nueva?" difficulty={3} question="Dos generaciones se evalúan en las mismas 1000 posiciones. 31 posiciones las acierta solo la nueva y 14 solo la antigua; el resto las aciertan o fallan las dos. Calcula el valor p bilateral de la prueba exacta de McNemar." answer={0.0161} rtol={0.02} hints={[String.raw`Solo cuentan las 45 discordantes. Bajo la hipótesis nula, el número de las que favorecen a la nueva sigue una $\Bin(45, 1/2)$.`, String.raw`El valor p bilateral es $2\Pr(X \ge 31)$ con $X \sim \Bin(45, 1/2)$, porque la distribución es simétrica.`]} solution="Con $X \sim \Bin(45, 1/2)$, $\Pr(X \ge 31) = 0.00805$ y el valor p bilateral es $0.0161$. La mejora de $(31 - 14)/1000 = 1.7$ puntos es significativa al 5 %, aunque los intervalos de Wilson de las dos generaciones por separado se solaparían: el emparejamiento elimina la variabilidad de las 955 posiciones comunes." commonMistakes={{ "0.008": "Ese es el valor p unilateral; la pregunta pide el bilateral, el doble.", "0.0805": String.raw`Revisa la cola: $\Pr(X \ge 31)$ con 45 ensayos es del orden de $10^{-2}$, no $10^{-1}$.` }} />
+
+<CodeExercise id="evaluar-solucionador" title="Evaluar un agente contra el solucionador" difficulty={3} prompt="Implementa `evaluate_against_solver(agent, positions)`. Cada posición es un diccionario de jugadas legales a puntuaciones exactas en la escala fuerte: mayor es mejor (ganar antes puntúa más), el signo indica victoria (+), tablas (0) o derrota (−) para el jugador que mueve. `agent(position)` devuelve una jugada. Devuelve `(optimas, cambian)`: el porcentaje de posiciones en que la jugada tiene la puntuación máxima y el porcentaje en que el signo de su puntuación es menor que el signo de la máxima (el error cambia el resultado teórico). Ambos sobre el total de posiciones, entre 0 y 100. Lanza `ValueError` si no hay posiciones, si una posición no tiene jugadas o si el agente devuelve una jugada ilegal." starter={`def evaluate_against_solver(agent, positions):
+    """Devuelve (porcentaje de jugadas óptimas, porcentaje de errores que cambian el resultado)."""
+    optimas = cambian = 0
+    for position in positions:
+        action = agent(position)
+        # tu código: compara con la mejor puntuación y con su signo
+    return optimas, cambian`} tests={`def test_ejemplo_basico():
+    positions = [{0: 5, 1: 3, 2: -2}, {0: 0, 1: -1}, {0: -2, 1: -5}]
+    elecciones = iter([1, 1, 1])
+    optimas, cambian = evaluate_against_solver(lambda p: next(elecciones), positions)
+    assert abs(optimas) < 1e-9, f"ninguna es óptima, obtuve {optimas}"
+    assert abs(cambian - 100 / 3) < 1e-9, f"solo la segunda cambia el resultado (tablas a derrota), obtuve {cambian}"
+
+def test_victoria_mas_lenta_no_cambia_el_resultado():
+    optimas, cambian = evaluate_against_solver(lambda p: 1, [{0: 9, 1: 2}])
+    assert optimas == 0 and cambian == 0, "ganar más tarde es subóptimo en la escala fuerte, pero sigue ganando"
+
+def test_empates_entre_mejores():
+    positions = [{0: 2, 1: 2, 2: 0}, {0: -1, 1: -1}]
+    optimas, cambian = evaluate_against_solver(lambda p: 1, positions)
+    assert optimas == 100 and cambian == 0, "cualquier jugada de puntuación máxima es óptima"
+
+def test_de_ganar_a_perder():
+    optimas, cambian = evaluate_against_solver(lambda p: 2, [{0: 3, 1: 0, 2: -4}, {0: 1, 2: 1}])
+    assert optimas == 50 and cambian == 50
+
+def test_entradas_invalidas():
+    for positions, agent in [([], lambda p: 0), ([{}], lambda p: 0), ([{1: 1}], lambda p: 0)]:
+        try:
+            evaluate_against_solver(agent, positions)
+        except ValueError:
+            continue
+        raise AssertionError(f"se esperaba ValueError con {positions}")`} solution={`def evaluate_against_solver(agent, positions):
+    positions = list(positions)
+    if not positions:
+        raise ValueError("no hay posiciones")
+    sign = lambda x: (x > 0) - (x < 0)
+    optimas = cambian = 0
+    for position in positions:
+        if not position:
+            raise ValueError("posición sin jugadas legales")
+        action = agent(position)
+        if action not in position:
+            raise ValueError(f"jugada ilegal: {action}")
+        best = max(position.values())
+        score = position[action]
+        optimas += score == best
+        cambian += sign(score) < sign(best)
+    n = len(positions)
+    return 100 * optimas / n, 100 * cambian / n`} hints={["Calcula la puntuación máxima de cada posición con `max(position.values())`.", "Para el cambio de resultado compara signos, no puntuaciones: ganar en 9 o en 2 jugadas tiene el mismo signo.", "Valida antes de usar: lista vacía, diccionario vacío, jugada que no está en el diccionario."]} />
+
+En la escala débil del laboratorio, $q^* \in \{-1, 0, 1\}$, las dos cifras del ejercicio coinciden: toda jugada no óptima cambia el resultado. Con puntuaciones fuertes se separan, y la diferencia entre ambas cuenta las victorias que el agente alarga sin perderlas.
+
+## Resumen
+
+<KeyIdea>Un entrenamiento de AlphaZero se juzga con tres instrumentos distintos: señales de dinámica con su referencia (suelo $H(\pi)$ para la pérdida de política, techo $\Var(z)$ para la de valor) para detectar averías; Elo frente a rivales fijos para medir fuerza; y el porcentaje de jugadas óptimas frente a un solucionador, con su intervalo, para medir corrección.</KeyIdea>
+
+- La generación $k$ es la red tras $k$ fases; las estadísticas de autojuego de la fase $k$ describen a la red $k - 1$. Reanudar debe dar los mismos pesos bit a bit, y se comprueba.
+- $H(\pi, p_\theta) = H(\pi) + \KL(\pi \,\|\, p_\theta)$: la pérdida de política baja también cuando la búsqueda concentra sus visitas. La de valor se compara con $\Var(z)$, el error de quien ignora el tablero.
+- La evaluación frente al solucionador mide el agente sin ruido ni temperatura, en un conjunto fijo, deduplicado por reflejos, separado del búfer, con fases declaradas y línea base del azar. Con 1000 posiciones el intervalo de Wilson mide unos 2.5 puntos; dos generaciones se comparan en las mismas posiciones con McNemar.
+- El Elo de cada generación se estima contra una escalera de rivales con Elo congelado, con intervalo bootstrap por aperturas. El Elo encadenado contra la generación anterior no tiene ancla y se infla.
+- La búsqueda es el operador de mejora: la red con búsqueda acierta más que la red sola, pero no en cada posición. Los errores que sobreviven se explican por prior bajo en la jugada correcta, valor mal estimado u horizonte, y se separan por fase, gravedad y relación con la búsqueda.
