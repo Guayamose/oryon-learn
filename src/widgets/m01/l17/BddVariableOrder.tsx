@@ -147,7 +147,7 @@ export default function BddVariableOrder() {
     setPick(null);
   };
   const shuffle = () => {
-    const r = rng(seed * 7919 + n);
+    const r = rng(seed * 7919 + n).uniform;
     const a = [...order];
     for (let i = a.length - 1; i > 0; i--) {
       const j = Math.floor(r() * (i + 1));

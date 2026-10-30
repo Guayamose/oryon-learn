@@ -51,7 +51,7 @@ function make(key: Key, seed: number): number[][] {
         [0, 0, 0.15, 0],
       ];
     default: {
-      const r = rng(seed);
+      const r = rng(seed).uniform;
       const raw = Array.from({ length: N * N }, () => -Math.log(1 - r() * 0.999));
       const s = raw.reduce((a, b) => a + b, 0);
       return unflat(raw.map((v) => v / s), N);
