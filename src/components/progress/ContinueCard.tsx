@@ -1,32 +1,27 @@
 import { ArrowRight } from 'lucide-react';
 import { useHydrated, useProgress } from '@/lib/progress/store';
 
-/** Tarjeta "continuar donde lo dejaste" en la portada. */
-export default function ContinueCard() {
+interface Props {
+  /** primera lección del itinerario, para quien aún no ha empezado */
+  startUrl: string;
+  startTitle: string;
+}
+
+/** Acción principal de la portada: continuar donde lo dejaste o empezar por la primera lección. */
+export default function ContinueCard({ startUrl, startTitle }: Props) {
   const hydrated = useHydrated();
   const last = useProgress((s) => s.last);
-  if (!hydrated || !last) return null;
+  const resume = hydrated && last;
   return (
-    <a
-      href={last.url}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '0.75rem',
-        padding: '0.75rem 1rem 0.75rem 1.1rem',
-        borderRadius: 'var(--r-lg)',
-        border: '1px solid var(--line-strong)',
-        background: 'var(--surface)',
-        boxShadow: 'var(--shadow-1)',
-        color: 'var(--ink)',
-        textDecoration: 'none',
-      }}
-    >
-      <span style={{ display: 'flex', flexDirection: 'column' }}>
-        <span className="eyebrow">Continuar</span>
-        <span style={{ fontWeight: 600 }}>{last.title}</span>
-      </span>
-      <ArrowRight size={18} aria-hidden="true" />
+    <a className="btn btn-primary btn-lg" href={resume ? last.url : startUrl}>
+      {resume ? (
+        <span>
+          Continuar<span style={{ fontWeight: 400, opacity: 0.85 }}>: {last.title}</span>
+        </span>
+      ) : (
+        <span title={`Primera lección: ${startTitle}`}>Empezar el itinerario</span>
+      )}
+      <ArrowRight size={17} aria-hidden="true" />
     </a>
   );
 }

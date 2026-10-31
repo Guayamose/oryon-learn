@@ -25,7 +25,7 @@ for (const path of PAGES) {
 
 test('la portada enlaza módulos y el módulo enlaza lecciones', async ({ page }) => {
   await page.goto('/');
-  const firstModule = page.locator('a[href^="/m"]').first();
+  const firstModule = page.locator('#itinerario a[href^="/m"]').first();
   await firstModule.click();
   await expect(page.locator('h1')).toBeVisible();
   const firstLesson = page.locator('ol a[href*="/0"]').first();
