@@ -12,6 +12,13 @@ export interface GraphData {
     short: string;
     block: string;
     question: string;
+    /** de qué va el módulo */
+    summary: string;
+    /** por qué importa */
+    why: string;
+    /** proyecto final del módulo, o entregable del proyecto */
+    capstone: { title: string; description: string } | null;
+    minutes: number;
     url: string;
     lessons: string[];
     /** dependencias reales (por conceptos): módulo -> nº de requisitos */

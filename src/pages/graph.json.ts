@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { BLOCKS } from '@/data/blocks';
-import { getCurriculum, moduleCode, moduleUrl } from '@/lib/curriculum';
+import { getCurriculum, moduleCode, moduleUrl, totalMinutes } from '@/lib/curriculum';
 import { buildItinerary } from '@/lib/itinerary';
 import { SHORT_TITLES } from '@/data/itinerary';
 import type { GraphData } from '@/lib/graph-types';
@@ -49,6 +49,10 @@ export const GET: APIRoute = async () => {
       short: SHORT_TITLES[m.id] ?? m.title,
       block: m.block,
       question: m.centralQuestion,
+      summary: m.summary,
+      why: m.whyItMatters,
+      capstone: m.capstone ? { title: m.capstone.title, description: m.capstone.description } : null,
+      minutes: totalMinutes(m),
       url: moduleUrl(m),
       lessons: m.lessons.map((l) => l.id),
       deps: Object.fromEntries(moduleDeps.get(m.id)!),

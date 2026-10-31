@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Route, Network, Clock, X, ArrowRight } from 'lucide-react';
+import { Search, Route, Network, Clock, X } from 'lucide-react';
 import { ModuleMap } from './ModuleMap';
+import { ModuleDrawer } from './ModuleDrawer';
 import { useHydrated, useProgress } from '@/lib/progress/store';
 import { prerequisiteClosure, studyOrder, type GraphData } from '@/lib/graph-types';
 import styles from './graph.module.css';
@@ -47,6 +48,14 @@ export default function GraphExplorer() {
     }
   }, [data]);
 
+  // Esc cierra la ficha
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSelected(null);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected]);
+
   const head = (
     <div className={styles.toolbar}>
       <div>
@@ -83,28 +92,25 @@ export default function GraphExplorer() {
     <div className={styles.explorer} data-tab={tab}>
       {head}
       {tab === 'mapa' ? (
-        <>
-          <ModuleMap
-            data={data}
-            progress={modProgress}
-            selected={selected}
-            onSelect={setSelected}
-            fit
-            panel={
-              <Details
-                data={data}
-                id={selected}
-                status={status}
-                onClose={() => setSelected(null)}
-                onRoute={(t) => {
-                  setTarget(t);
-                  setTab('ruta');
-                  history.replaceState(null, '', `#ruta=${t.id}`);
-                }}
-              />
-            }
-          />
-        </>
+        <div className={styles.mapArea}>
+          <ModuleMap data={data} progress={modProgress} selected={selected} onSelect={setSelected} fit panel={<Legend />} />
+          {selected && (
+            <ModuleDrawer
+              key={selected}
+              data={data}
+              id={selected}
+              // la ficha se abre en el lado contrario al módulo para no tapar sus conexiones
+              side={data.stages.findIndex((s) => s.items.includes(selected)) >= Math.ceil(data.stages.length / 2) ? 'left' : 'right'}
+              status={status}
+              onSelect={setSelected}
+              onRoute={(m) => {
+                setTarget({ kind: 'module', id: m.id, label: m.title, sub: `Módulo ${m.code}`, lessons: m.lessons });
+                setTab('ruta');
+                history.replaceState(null, '', `#ruta=${m.id}`);
+              }}
+            />
+          )}
+        </div>
       ) : (
         <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
       )}
@@ -127,102 +133,32 @@ function buildTargets(data: GraphData): Target[] {
 
 /* ------------------------------------------------------------------ */
 
-/** Ficha del módulo seleccionado, o la leyenda del mapa si no hay ninguno. */
-function Details({
-  data,
-  id,
-  status,
-  onClose,
-  onRoute,
-}: {
-  data: GraphData;
-  id: string | null;
-  status: Status;
-  onClose: () => void;
-  onRoute: (t: Target) => void;
-}) {
-  const modById = new Map(data.modules.map((m) => [m.id, m]));
-  const sel = id ? modById.get(id) : null;
-  if (!sel)
-    return (
-      <div className={styles.legend}>
-        <p>
-          La línea recorre el <a href="/#itinerario">itinerario</a> en orden, etapa a etapa; en azul, el tramo que ya has completado. Señala un módulo para
-          ver lo que necesita (<span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo para ver
-          su ficha aquí.
-        </p>
-        <ul className={styles.legendKeys}>
-          <li>
-            <span className={styles.keyMark} data-avail="disponible" /> Disponible
-          </li>
-          <li>
-            <span className={styles.keyMark} data-avail="parcial" /> En parte
-          </li>
-          <li>
-            <span className={styles.keyMark} data-avail="pendiente" /> En preparación
-          </li>
-          <li>
-            <span className={styles.keyMark} data-project /> Proyecto
-          </li>
-          <li>
-            <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
-          </li>
-        </ul>
-      </div>
-    );
-
-  const project = sel.block === 'bp';
-  const done = sel.lessons.filter((l) => status(l) === 'done').length;
-  const ready = data.lessons.filter((l) => l.module === sel.id && l.ready).length;
-  const needs = data.edges.filter((e) => e.to === sel.id).map((e) => modById.get(e.from)!);
-  const opens = data.edges.filter((e) => e.from === sel.id).map((e) => modById.get(e.to)!);
-  const list = (items: GraphData['modules']) =>
-    items.length ? (
-      <ul className={styles.depList}>
-        {items.map((m) => (
-          <li key={m.id}>
-            <a href={m.url}>
-              <span className={styles.mono}>{m.code}</span> {m.title}
-            </a>
-          </li>
-        ))}
-      </ul>
-    ) : (
-      <p className={styles.muted}>Ninguno</p>
-    );
-
+/** Leyenda del mapa, en el hueco libre de abajo a la izquierda. */
+function Legend() {
   return (
-    <section className={styles.details} aria-live="polite">
-      <div className={styles.detailsMain}>
-        <span className="eyebrow">
-          {project ? 'Proyecto' : 'Módulo'} {sel.code}
-        </span>
-        <h3>{sel.title}</h3>
-        <p className={styles.question}>{sel.question}</p>
-        <p className={styles.facts}>
-          {sel.lessons.length} lecciones · {ready === sel.lessons.length ? 'todas disponibles' : `${ready} disponibles`} · {done} hechas por ti
-        </p>
-        <div className={styles.sideActions}>
-          <a className="btn btn-primary" href={sel.url}>
-            Abrir {project ? 'proyecto' : 'módulo'} <ArrowRight size={15} aria-hidden="true" />
-          </a>
-          <button className="btn" type="button" onClick={() => onRoute({ kind: 'module', id: sel.id, label: sel.title, sub: `Módulo ${sel.code}`, lessons: sel.lessons })}>
-            <Route size={15} aria-hidden="true" /> Ruta hasta aquí
-          </button>
-          <button className="btn btn-ghost" type="button" onClick={onClose} aria-label="Cerrar la ficha">
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-      <div>
-        <h4>Necesita</h4>
-        {list(needs)}
-      </div>
-      <div>
-        <h4>Abre paso a</h4>
-        {list(opens)}
-      </div>
-    </section>
+    <div className={styles.legend}>
+      <p>
+        La línea recorre el <a href="/#itinerario">itinerario</a> en orden. Señala un módulo para ver lo que necesita (
+        <span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo para abrir su ficha.
+      </p>
+      <ul className={styles.legendKeys}>
+        <li>
+          <span className={styles.keyMark} data-avail="disponible" /> Disponible
+        </li>
+        <li>
+          <span className={styles.keyMark} data-avail="parcial" /> En parte
+        </li>
+        <li>
+          <span className={styles.keyMark} data-avail="pendiente" /> En preparación
+        </li>
+        <li>
+          <span className={styles.keyMark} data-project /> Proyecto
+        </li>
+        <li>
+          <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
+        </li>
+      </ul>
+    </div>
   );
 }
 

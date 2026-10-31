@@ -159,8 +159,8 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
     const a = pos.get(from)!;
     const b = pos.get(to)!;
     if (a.col === b.col) {
-      // dentro de una etapa: arco por la izquierda de la línea
-      const k = 16 + 5 * Math.abs(b.row - a.row);
+      // dentro de una etapa: arco por la izquierda de la línea, sin salir del pasillo
+      const k = Math.min(34, 14 + 3 * Math.abs(b.row - a.row));
       return `M${a.x - 8},${a.y} C${a.x - k},${a.y} ${b.x - k},${b.y} ${b.x - 8},${b.y}`;
     }
     const sx = a.x - DOT_X + LABEL_X + (labelW.get(from) ?? colW - LABEL_X - 20) + 6;
@@ -180,6 +180,7 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
           style={{ width: layout.width, height: layout.height }}
           data-focus={hl || route ? '' : undefined}
           onPointerLeave={() => setHover(null)}
+          onClick={(e) => e.target === e.currentTarget && onSelect(null)}
         >
           <svg className={styles.mapEdges} width={layout.width} height={layout.height} aria-hidden="true">
             <path ref={routePath} className={styles.route} d={layout.full} />
