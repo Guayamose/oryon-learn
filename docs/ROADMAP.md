@@ -119,6 +119,16 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
 
 - 2026-10-30 06:05: modo nocturno (el usuario ha cerrado todo y duerme; pidió máximo avance sin colgar el PC). WSL apagado y GPU libre: dos lotes de teoría de 4 a la vez sin GPU y un lote de proyectos de 2 con GPU (3 GB de VRAM y 30 min por lección). Primero el repaso a fondo de las 8 lecciones de Codex marcadas con la pasada rápida y después las 6 a medias. Vigilante de RAM y disco y un aviso cada hora (minuto 23) que reanuda el ciclo si el límite de uso lo corta. 187 completas.
 
+- 2026-10-31 13:55: punto de desarrollo estable pedido por el usuario («terminar lo empezado sin añadir nada nuevo»). 273 completas y ninguna a medias: m00 a m07 completos, m08 l01 a l30 (faltan l31 a l33), y cerradas las 6 lecciones que Codex dejó a medias (p08-l04, p09-l06, p10-l02, p11-l01, p12-l06 y p13-l01). Comprobaciones finales: ningún carácter de control ni guion largo o semilargo en lecciones y widgets, todas las lecciones guardadas con status completa, git sin lecciones sueltas y sin procesos de agentes vivos. Lo aprendido estos dos días:
+  - Capacidad que funciona con WSL apagado: dos lotes de teoría de 4 y una lección de proyecto con GPU a la vez (9 agentes).
+  - En Windows, `.venv\Scripts\python.exe` es un lanzador que crea un proceso hijo: vigilar su PID desde fuera no sirve. Los proyectos llevan dentro de cada script un hilo que mide su propio RSS y corta a 3,5 GB (el revisor de p12-l06 llegó a 10 GB con el solucionador de Conecta 4, que tenía la tabla de transposición sin límite; ya está acotada).
+  - El aviso horario de reanudación vive solo mientras la sesión de Claude Code está abierta: si se cierra, no se reanuda nada tras un corte por límite de uso.
+  - El revisor puede marcar `status: completa` antes de terminar: si se corta, la revisión se repite entera (skipAuthor) antes de guardar.
+  - Ningún agente puede matar procesos que no haya lanzado (uno cerró el laboratorio Jupyter con `taskkill /IM python.exe`).
+
 ## Decisiones pendientes del usuario
 
+- TransformerLens no está en `.venv`: p11-l01 lo detecta y se salta la comparación de equivalencia. ¿Añadirlo a `labs/requirements.txt`?
+- Ficheros sueltos sin git: `src/widgets/p09/l06/SoftPolicy.tsx` y `LearningCurves.tsx` (interactivos viejos de Codex que ya no se usan), `MUJOCO_LOG.TXT` (registro de MuJoCo en la raíz) y `scripts/production/codex-runner.mjs`. ¿Borrar, guardar o ignorar?
+- Espacio recuperable en disco si hace falta: unos 8 GB en `.reports`, 8 GB de temporales de los agentes, 11 GB de la caché de Hugging Face y 6 GB de la caché de uv.
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
