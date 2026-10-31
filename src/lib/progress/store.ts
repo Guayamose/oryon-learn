@@ -76,7 +76,7 @@ export const useProgress = create<ProgressState>()(
       setDiagnostic: (moduleId, result) => set((s) => ({ diagnostics: { ...s.diagnostics, [moduleId]: result } })),
       importState: (json) => {
         const data = JSON.parse(json);
-        if (!data || typeof data !== 'object' || !data.lessons) throw new Error('El fichero no es un progreso de Atlas válido.');
+        if (!data || typeof data !== 'object' || !data.lessons) throw new Error('El fichero no es un progreso de Oryon Learn válido.');
         set({ lessons: data.lessons ?? {}, exercises: data.exercises ?? {}, diagnostics: data.diagnostics ?? {}, last: data.last });
       },
       reset: () => set({ lessons: {}, exercises: {}, diagnostics: {}, last: undefined }),

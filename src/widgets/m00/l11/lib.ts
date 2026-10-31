@@ -144,7 +144,7 @@ export interface FrameProps {
 
 /**
  * Ejes de un gráfico SVG en píxeles: rejilla, espinas izquierda e inferior, marcas, etiquetas de marca y de eje.
- * Equivale a lo que dibujan XAxis e YAxis de un Axes de matplotlib con el estilo de Atlas.
+ * Equivale a lo que dibujan XAxis e YAxis de un Axes de matplotlib con el estilo de Oryon Learn.
  */
 export function Frame({ x, y, xLabel, yLabel, xCount = 6, yCount = 5, grid = true, fontSize = 11, xFormat, yFormat }: FrameProps) {
   const [x0, x1] = x.range;

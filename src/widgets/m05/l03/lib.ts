@@ -343,7 +343,7 @@ export function normalCurve(mu: number, sd: number, lo: number, hi: number, sx: 
   return linePath(xs, ys, sx, sy);
 }
 
-/** Mezcla de la escala divergente de Atlas: z en [-1, 1], azul (negativo) a rojo (positivo) pasando por el neutro. */
+/** Mezcla de la escala divergente de Oryon Learn: z en [-1, 1], azul (negativo) a rojo (positivo) pasando por el neutro. */
 export function divColor(z: number): string {
   const t = Math.max(-1, Math.min(1, z));
   const pctv = Math.round(Math.abs(t) * 100);

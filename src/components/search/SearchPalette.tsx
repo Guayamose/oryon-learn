@@ -102,7 +102,7 @@ export default function SearchPalette() {
 
   return (
     <div className={styles.backdrop} onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
-      <div className={styles.panel} role="dialog" aria-modal="true" aria-label="Buscar en Atlas">
+      <div className={styles.panel} role="dialog" aria-modal="true" aria-label="Buscar en Oryon Learn">
         <div className={styles.inputRow}>
           <Search size={18} strokeWidth={2} aria-hidden="true" />
           <input

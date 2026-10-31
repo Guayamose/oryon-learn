@@ -36,6 +36,8 @@ export interface Curriculum {
   /** lecciones que requieren cada concepto (para "dónde se usa") */
   dependents: Map<string, string[]>;
   writtenLessons: Set<string>;
+  /** lecciones terminadas y revisadas (estado «completa»): las que están disponibles para estudiar */
+  completeLessons: Set<string>;
 }
 
 async function build(): Promise<Curriculum> {
@@ -69,13 +71,21 @@ async function build(): Promise<Curriculum> {
 
   const written = await getCollection('lessons');
   const writtenLessons = new Set(written.map((w) => w.data.lesson));
+  const completeLessons = new Set(written.filter((w) => w.data.status === 'completa').map((w) => w.data.lesson));
 
-  return { modules, byId, byBlock, concepts, lessonById, dependents, writtenLessons };
+  return { modules, byId, byBlock, concepts, lessonById, dependents, writtenLessons, completeLessons };
 }
 
 export function getCurriculum(): Promise<Curriculum> {
   cache ??= build();
   return cache;
+}
+
+/** Lecciones disponibles de un módulo y su estado global: disponible, en preparación o próximamente. */
+export function availability(cur: Curriculum, m: ModuleData) {
+  const ready = m.lessons.filter((l) => cur.completeLessons.has(l.id)).length;
+  const state = ready === m.lessons.length ? 'disponible' : ready > 0 ? 'parcial' : 'pendiente';
+  return { ready, total: m.lessons.length, state } as const;
 }
 
 export function totalMinutes(m: ModuleData): number {

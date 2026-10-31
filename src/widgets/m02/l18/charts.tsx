@@ -1,5 +1,5 @@
 // Marco de gráfico SVG para los interactivos de m02-l18: ejes lineales o logarítmicos, marcas en potencias de 10,
-// rejilla recesiva y arrastre opcional sobre el eje x. Usa las clases del kit para que el aspecto sea el de Atlas.
+// rejilla recesiva y arrastre opcional sobre el eje x. Usa las clases del kit para que el aspecto sea el de Oryon Learn.
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import kit from '@/widgets/kit/kit.module.css';

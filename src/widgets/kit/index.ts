@@ -1,4 +1,4 @@
-// Kit de widgets de Atlas: importa todo desde '@/widgets/kit'.
+// Kit de widgets de Oryon Learn: importa todo desde '@/widgets/kit'.
 // Referencia de uso en docs/WIDGET_KIT.md y ejemplos vivos en /guia/kit/.
 export * from './Widget';
 export * from './Plot';
