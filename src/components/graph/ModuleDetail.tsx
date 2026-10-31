@@ -54,15 +54,10 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
   const project = m.block === 'bp';
   const stageIndex = data.stages.findIndex((s) => s.items.includes(id));
   const lessons = data.lessons.filter((l) => l.module === id).sort((a, b) => a.order - b.order);
-  const ready = lessons.filter((l) => l.ready).length;
   const done = lessons.filter((l) => status(l.id) === 'done').length;
-  const next = lessons.find((l) => l.ready && status(l.id) !== 'done');
+  const next = lessons.find((l) => status(l.id) !== 'done');
   const needs = data.edges.filter((e) => e.to === id).map((e) => modById.get(e.from)!);
   const opens = data.edges.filter((e) => e.from === id).map((e) => modById.get(e.to)!);
-  const avail = (x: Module) => {
-    const r = data.lessons.filter((l) => l.module === x.id && l.ready).length;
-    return r === x.lessons.length ? 'disponible' : r > 0 ? 'parcial' : 'pendiente';
-  };
   const backToMap = () => window.scrollTo({ top: 0, behavior: 'smooth' });
 
   const chips = (list: Module[], empty: string) =>
@@ -71,7 +66,7 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
         {list.map((x) => (
           <li key={x.id}>
             <button type="button" onClick={() => onSelect(x.id)} title={x.title}>
-              <span className={styles.keyMark} data-avail={avail(x)} data-project={x.block === 'bp' || undefined} aria-hidden="true" />
+              <span className={styles.keyMark} data-project={x.block === 'bp' || undefined} aria-hidden="true" />
               <span className={styles.mono}>{x.code}</span> {x.short}
             </button>
           </li>
@@ -120,10 +115,6 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
             <dd>{hours(m.minutes)}</dd>
           </div>
           <div>
-            <dt>disponibles</dt>
-            <dd>{ready === m.lessons.length ? 'Todas' : ready > 0 ? `${ready} de ${m.lessons.length}` : 'Aún no'}</dd>
-          </div>
-          <div>
             <dt>hechas por ti</dt>
             <dd>
               {done} de {m.lessons.length}
@@ -140,7 +131,7 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
             </a>
           ) : (
             <a className="btn btn-primary btn-lg" href={m.url}>
-              <span>{ready > 0 ? 'Repasar' : 'Ver el temario'}</span>
+              <span>Completado: repasar</span>
               <ArrowRight size={16} aria-hidden="true" />
             </a>
           )}
@@ -163,7 +154,7 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
           <div className={styles.dtSelf} aria-hidden="true">
             <ArrowRight size={18} />
             <span>
-              <span className={styles.keyMark} data-avail={avail(m)} data-project={project || undefined} />
+              <span className={styles.keyMark} data-project={project || undefined} />
               {m.short}
             </span>
             <ArrowRight size={18} />
@@ -194,13 +185,10 @@ export function ModuleDetail({ data, id, status, onSelect, onRoute }: Props) {
           {lessons.map((l) => {
             const s = status(l.id);
             return (
-              <li key={l.id} data-ready={l.ready || undefined} data-status={s}>
+              <li key={l.id} data-status={s}>
                 <span className={styles.mono}>{String(l.order).padStart(2, '0')}</span>
-                {l.ready ? <a href={l.url}>{l.title}</a> : <span>{l.title}</span>}
-                <span className={styles.dtState}>
-                  {/* «en preparación» solo si el módulo está a medias; si no hay ninguna lista ya lo dicen las cifras */}
-                  {s === 'done' ? <Check size={13} aria-label="Hecha" /> : !l.ready && ready > 0 ? 'en preparación' : ''}
-                </span>
+                <a href={l.url}>{l.title}</a>
+                <span className={styles.dtState}>{s === 'done' ? <Check size={13} aria-label="Hecha" /> : `${l.minutes} min`}</span>
               </li>
             );
           })}

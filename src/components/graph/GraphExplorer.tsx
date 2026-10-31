@@ -36,10 +36,13 @@ export default function GraphExplorer() {
   const [selected, setSelected] = useState<string | null>(null);
   const [hideDone, setHideDone] = useState(true);
 
-  // permite enlazar directamente a una ruta: /grafo/#ruta=m18-l05
+  // enlaces directos: /grafo/#modulo=m18 abre la explicación de un módulo; /grafo/#ruta=m18-l05, una ruta
   useEffect(() => {
     if (!data) return;
-    const h = new URLSearchParams(location.hash.slice(1)).get('ruta');
+    const params = new URLSearchParams(location.hash.slice(1));
+    const mod = params.get('modulo');
+    if (mod && data.modules.some((x) => x.id === mod)) setSelected(mod);
+    const h = params.get('ruta');
     if (!h) return;
     const t = buildTargets(data).find((x) => x.id === h);
     if (t) {
@@ -147,19 +150,13 @@ function Legend() {
       </p>
       <ul className={styles.legendKeys}>
         <li>
-          <span className={styles.keyMark} data-avail="disponible" /> Disponible
-        </li>
-        <li>
-          <span className={styles.keyMark} data-avail="parcial" /> En parte
-        </li>
-        <li>
-          <span className={styles.keyMark} data-avail="pendiente" /> En preparación
+          <span className={styles.keyMark} /> Módulo
         </li>
         <li>
           <span className={styles.keyMark} data-project /> Proyecto
         </li>
         <li>
-          <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
+          <span className={styles.keyMark} style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
         </li>
       </ul>
     </div>
@@ -283,7 +280,7 @@ function RoutePlanner({
                             </span>{' '}
                             {l.title}
                           </a>
-                          <span className={styles.muted}>{l.ready ? `${l.minutes} min` : 'en preparación'}</span>
+                          <span className={styles.muted}>{l.minutes} min</span>
                         </li>
                       );
                     })}

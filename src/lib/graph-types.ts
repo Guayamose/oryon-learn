@@ -1,5 +1,4 @@
 export interface GraphData {
-  blocks: { id: string; numeral: string; title: string }[];
   /** etapas del itinerario, con sus módulos y proyectos en orden de estudio */
   stages: { id: string; title: string; items: string[] }[];
   /** prerrequisitos directos entre módulos (declarados, sin los implicados por otros) */
@@ -38,8 +37,6 @@ export interface GraphData {
     deps: string[];
     concepts: string[];
     written: boolean;
-    /** lección terminada y revisada: disponible para estudiar */
-    ready: boolean;
   }[];
   concepts: { id: string; name: string; nameEn: string; lesson: string }[];
 }

@@ -7,7 +7,7 @@ import styles from './progress.module.css';
 const DAY = 86400000;
 const dayKey = (iso: string) => iso.slice(0, 10);
 
-/** Panel de progreso: resumen, actividad, avance por bloque y módulo, y copia de seguridad del progreso. */
+/** Panel de progreso: resumen, actividad, avance por etapa y módulo, y copia de seguridad del progreso. */
 export default function ProgressDashboard() {
   const hydrated = useHydrated();
   const { lessons, exercises, last } = useProgress();
@@ -49,7 +49,7 @@ export default function ProgressDashboard() {
     const blob = new Blob([exportProgress()], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `atlas-progreso-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `oryon-learn-progreso-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -125,18 +125,18 @@ export default function ProgressDashboard() {
       </section>
 
       <section className={styles.card}>
-        <h2>Por bloque y módulo</h2>
+        <h2>Por etapa y módulo</h2>
         <div className={styles.blocks}>
-          {data.blocks.map((b) => {
-            const mods = data.modules.filter((m) => m.block === b.id);
+          {data.stages.map((st, i) => {
+            const mods = st.items.map((id) => data.modules.find((m) => m.id === id)!).filter(Boolean);
             if (!mods.length) return null;
             const ids = mods.flatMap((m) => m.lessons);
             const d = ids.filter((id) => lessons[id]?.completedAt).length;
             return (
-              <div key={b.id} className={styles.block} style={{ '--block': `var(--block-${b.id})` } as React.CSSProperties}>
+              <div key={st.id} className={styles.block}>
                 <div className={styles.blockHead}>
-                  <span className={styles.numeral}>{b.numeral}</span>
-                  <span className={styles.blockTitle}>{b.title}</span>
+                  <span className={styles.numeral}>{String(i + 1).padStart(2, '0')}</span>
+                  <span className={styles.blockTitle}>{st.title}</span>
                   <span className={styles.muted}>{pct(d, ids.length)}%</span>
                 </div>
                 <ul className={styles.mods}>

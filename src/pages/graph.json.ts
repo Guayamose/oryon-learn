@@ -1,5 +1,4 @@
 import type { APIRoute } from 'astro';
-import { BLOCKS } from '@/data/blocks';
 import { getCurriculum, moduleCode, moduleUrl, totalMinutes } from '@/lib/curriculum';
 import { buildItinerary } from '@/lib/itinerary';
 import { SHORT_TITLES } from '@/data/itinerary';
@@ -34,12 +33,10 @@ export const GET: APIRoute = async () => {
         deps: [...deps],
         concepts: l.concepts,
         written: cur.writtenLessons.has(l.id),
-        ready: cur.completeLessons.has(l.id),
       });
     }
   }
   const data: GraphData = {
-    blocks: BLOCKS.map((b) => ({ id: b.id, numeral: b.numeral, title: b.title })),
     stages: it.stages.map((s) => ({ id: s.id, title: s.title, items: s.items.map((m) => m.id) })),
     edges: it.edges,
     modules: cur.modules.map((m) => ({

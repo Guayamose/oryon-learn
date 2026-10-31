@@ -56,11 +56,6 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
   }, []);
 
   const modById = useMemo(() => new Map(data.modules.map((m) => [m.id, m])), [data]);
-  const readyById = useMemo(() => {
-    const r = new Map<string, number>();
-    for (const l of data.lessons) if (l.ready) r.set(l.module, (r.get(l.module) ?? 0) + 1);
-    return r;
-  }, [data]);
 
   const layout = useMemo(() => {
     const n = data.stages.length;
@@ -208,8 +203,6 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
           {[...pos.entries()].map(([id, p]) => {
             const m = modById.get(id)!;
             const project = m.block === 'bp';
-            const ready = readyById.get(id) ?? 0;
-            const avail = ready === m.lessons.length ? 'disponible' : ready > 0 ? 'parcial' : 'pendiente';
             return (
               <button
                 key={id}
@@ -217,7 +210,6 @@ export function ModuleMap({ data, progress, selected, onSelect, route, fit = fal
                 className={styles.mapNode}
                 style={{ left: p.x - DOT_X, top: p.y - rowH / 2, width: colW - 12, height: rowH }}
                 data-state={nodeState(id)}
-                data-avail={avail}
                 data-project={project || undefined}
                 data-selected={selected === id || undefined}
                 aria-pressed={selected === id}
