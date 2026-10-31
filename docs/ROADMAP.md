@@ -1,4 +1,4 @@
-# Hoja de ruta de Atlas
+# Hoja de ruta de Oryon Learn (antes Atlas)
 
 Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se corta, se retoma desde aquí.
 
@@ -8,6 +8,7 @@ Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se co
 - Sin servicios de pago dentro de la app.
 - Stack: Astro 7 + React 19 + MDX + KaTeX + Pyodide (navegador) + Jupyter local (GPU) + D3 + three.js.
 - Commits locales con la identidad del usuario, sin coautoría.
+- Identidad visual: Oryon Learn, con el Oryon Design Kit (ver docs/DESIGN_SYSTEM.md).
 
 ## Fases
 
@@ -125,6 +126,13 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
   - El aviso horario de reanudación vive solo mientras la sesión de Claude Code está abierta: si se cierra, no se reanuda nada tras un corte por límite de uso.
   - El revisor puede marcar `status: completa` antes de terminar: si se corta, la revisión se repite entera (skipAuthor) antes de guardar.
   - Ningún agente puede matar procesos que no haya lanzado (uno cerró el laboratorio Jupyter con `taskkill /IM python.exe`).
+- 2026-10-31 16:20: revisión de diseño pedida por el usuario. Atlas pasa a llamarse **Oryon Learn** y adopta el Oryon Design Kit 1.3 (está en WSL, `Oryon-MVP/Oryon-Design-Kit`). Hecho:
+  - Logo Oryon Learn construido como el de Oryon Flow (firma Oryon intacta y LEARN con la geometría de FLOW) en horizontal, compacta, isotipo e iconos; se regenera con `scripts/brand/build-oryon-learn.mjs`.
+  - Base visual del kit: blanco, offblack y un solo azul (fuera los colores por bloque), Inter Tight en titulares de peso 450, etiquetas en JetBrains Mono, líneas finas. La lectura de lecciones sigue en serifa (`--font-prose`, un solo cambio si se prefiere Inter).
+  - Portada nueva: onda de partículas de Flow, acción «Empezar el itinerario» o «Continuar», cifras reales y el itinerario en 7 etapas con los proyectos intercalados donde ya son posibles y el estado de cada módulo (disponible, cuántas listas, en preparación).
+  - Mapa nuevo (antes «Grafo», que salía como cuadrícula porque las dependencias por conceptos tienen ciclos): columnas por etapa, prerrequisitos declarados y directos, resaltado de lo que necesita y lo que abre cada módulo, ficha del módulo y la ruta hacia un objetivo dibujada sobre el mismo mapa.
+  - Progreso, laboratorio, glosario y notación conservan su estructura; solo cambian de piel. Corregido el índice de las lecciones, que mostraba el TeX crudo de los títulos con fórmulas.
+  - Las claves internas (`atlas-progress`, `atlas-theme`, nombre del paquete) no cambian para no perder el progreso guardado.
 
 ## Decisiones pendientes del usuario
 

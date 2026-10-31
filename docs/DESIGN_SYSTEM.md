@@ -1,6 +1,13 @@
-# Sistema de diseño de Atlas
+# Sistema de diseño de Oryon Learn
 
-Referencias: Distill.pub (tipografía de lectura, figuras integradas en el texto, notas al margen) y Brilliant (interactividad inmediata, ejercicios con respuesta instantánea, claridad visual). El listón: cada pantalla debería poder publicarse tal cual.
+La identidad visual sigue el **Oryon Design Kit 1.3** (familia Oryon y Oryon Flow): azul #1478D5, offblack #141314 y blanco; Inter Tight en titulares de peso moderado, Inter en la interfaz y JetBrains Mono en etiquetas y datos; mucho aire, líneas finas y la onda de partículas de Flow como firma. Para la lectura de las lecciones se mantienen las referencias de Distill.pub (tipografía de lectura, figuras integradas en el texto, notas al margen) y Brilliant (interactividad inmediata, ejercicios con respuesta instantánea). El listón: cada pantalla debería poder publicarse tal cual.
+
+## Identidad
+
+- **Firma:** Oryon Learn, construida como Oryon Flow: firma Oryon original (isotipo y letras sin modificar) y la palabra de producto LEARN en azul con la geometría de FLOW (L de FLOW, E derivada de la F con su corte en ángulo, A nueva con el grosor y los remates de la W, R y N de Oryon). La geometría vive en `src/lib/brand/oryon-learn.ts`; `node scripts/brand/build-oryon-learn.mjs` regenera los SVG y PNG de `public/brand/oryon-learn` (horizontal y compacta en offblack y azul, blanco y azul, offblack, blanco y azul) y el favicon.
+- **Cabecera:** la firma horizontal; en pantallas estrechas, solo el isotipo.
+- **Onda de partículas:** `src/components/brand/ParticleWave.astro` monta `src/lib/brand/flow-hero.js` (copia del kit, con el tema «sistema» de esta web). Se usa en la portada, desvanecida hacia el texto para no restarle lectura. Respeta prefers-reduced-motion.
+- **Un solo azul:** los bloques del temario ya no tienen color propio; el azul marca lo que importa (acción principal, proyectos, estado disponible, lo que necesita un módulo en el mapa).
 
 ## Principios
 
@@ -19,13 +26,14 @@ Nunca escribas colores hexadecimales en componentes, widgets ni MDX. Usa tokens:
 | Superficies | `--bg`, `--surface`, `--surface-2`, `--surface-3`, `--surface-sunken`, `--viz-surface` |
 | Tinta | `--ink`, `--ink-2`, `--ink-3`, `--ink-muted` |
 | Líneas | `--line`, `--line-strong`, `--viz-grid`, `--viz-axis` |
-| Acento de interfaz | `--accent`, `--accent-hover`, `--accent-soft` |
+| Marca | `--brand` (#1478D5), `--brand-dark`, `--brand-deep`, `--brand-light`, `--brand-soft` |
+| Acento de interfaz | `--accent` (azul oscuro, legible en texto pequeño), `--accent-hover`, `--accent-soft` |
 | Categórica (identidad) | `--viz-1` a `--viz-8` (azul, naranja, aguamarina, amarillo, magenta, verde, violeta, rojo) |
 | Secuencial (magnitud) | `--seq-100` a `--seq-700` (azul) |
 | Divergente (signo) | `--div-neg` (azul), `--div-mid` (gris), `--div-pos` (rojo) |
 | Estado | `--status-good`, `--status-warning`, `--status-serious`, `--status-critical`, `--success-ink`, `--danger-ink` |
 | Sintaxis | `--syn-*` |
-| Tipografía | `--font-serif` (lectura), `--font-sans` (interfaz y figuras), `--font-mono` (código) |
+| Tipografía | `--font-display` (titulares), `--font-sans` (interfaz y figuras), `--font-prose` (lectura de lecciones), `--font-serif`, `--font-mono` (código y etiquetas), `--weight-display`, `--weight-heading` |
 | Espaciado | `--s-1` (4px) a `--s-24` |
 | Radios | `--r-xs` a `--r-xl` |
 | Movimiento | `--dur-1..4`, `--ease-out`, `--ease-spring` (se anulan con prefers-reduced-motion) |
@@ -45,8 +53,10 @@ En canvas o WebGL, que no entienden `var()`, usa `useThemeTokens()` del kit.
 
 ## Tipografía
 
-- Texto de lectura: Source Serif 4, 19px, interlineado 1.72, medida de 42rem.
-- Títulos, interfaz, figuras y ejercicios: Inter.
+- Titulares: Inter Tight, peso 450 en títulos de página (los da `h1` por defecto) y 500 a 560 en los de sección.
+- Interfaz, entradillas, figuras y ejercicios: Inter.
+- Texto de lectura de las lecciones: `--font-prose`, hoy Source Serif 4 a 19px con interlineado 1.72 y medida de 42rem (casa con KaTeX en textos largos). Cambiar ese token a `var(--font-sans)` pasa todas las lecciones a Inter.
+- Etiquetas técnicas (`.eyebrow`), números y datos: JetBrains Mono en mayúsculas espaciadas.
 - Código: JetBrains Mono.
 - Matemáticas: KaTeX (con las macros de `docs/NOTATION.md`).
 
@@ -68,3 +78,9 @@ En canvas o WebGL, que no entienden `var()`, usa `useThemeTokens()` del kit.
 ## Movimiento
 
 Animaciones cortas (120 a 520 ms) con `--ease-out`. Las transiciones de estado matemático (por ejemplo, aplicar una matriz) se animan con `useTween` para que el ojo siga la transformación. Nada se mueve solo indefinidamente salvo simulaciones que el usuario ha puesto en marcha.
+
+## Portada, itinerario y mapa
+
+- **Itinerario:** `src/data/itinerary.ts` define las etapas; `src/lib/itinerary.ts` intercala cada proyecto justo después del último módulo que necesita y calcula los prerrequisitos directos entre módulos. Lo usan la portada, el mapa y la miga de pan de cada módulo.
+- **Portada:** onda de partículas, acción principal («Empezar el itinerario» o «Continuar»), cifras reales (lecciones disponibles de las totales) y el itinerario como índice editorial: número, título, pregunta central, tamaño, estado (disponible, cuántas listas, en preparación) y tu progreso.
+- **Mapa:** una columna por etapa y un punto por módulo (rombo para proyectos). El borde del punto indica si el contenido está disponible; el relleno, tu progreso. Al señalar un módulo se dibujan sus conexiones directas y se tiñen sus antecesores (azul) y sucesores (tinta). Las líneas que saltan etapas viajan por los pasillos entre filas. La ruta hacia un objetivo se dibuja sobre el mismo mapa.
