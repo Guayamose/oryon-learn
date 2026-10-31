@@ -13,17 +13,13 @@ test('el menú nunca desborda la cabecera', async ({ page }) => {
   }
 });
 
-test('la web habla como si el temario estuviera completo', async ({ page }) => {
-  const lessonUrl = await (async () => {
-    await page.goto('/m18-transformers/');
-    return page.locator('a[href^="/m18-transformers/"]').first().getAttribute('href');
-  })();
-  for (const path of ['/', '/grafo/', '/m18-transformers/', lessonUrl!]) {
-    await page.goto(path, { waitUntil: 'networkidle' });
-    const text = (await page.locator('main').innerText()).toLowerCase();
-    expect(text, path).not.toContain('en preparación');
-    expect(text, path).not.toContain('disponibles');
-  }
+test('durante el desarrollo se ve qué está disponible y qué en preparación', async ({ page }) => {
+  await page.goto('/', { waitUntil: 'networkidle' });
+  const states = await page.locator('#itinerario .state').allInnerTexts();
+  expect(states.length).toBe(46);
+  for (const t of states) expect(t.trim()).toMatch(/^(Disponible|\d+ de \d+ listas|En preparación)$/);
+  await page.goto('/grafo/', { waitUntil: 'networkidle' });
+  await expect(page.getByText('En preparación', { exact: true })).toBeVisible();
 });
 
 test('la portada muestra el itinerario en siete etapas', async ({ page }) => {

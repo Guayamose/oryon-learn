@@ -150,13 +150,19 @@ function Legend() {
       </p>
       <ul className={styles.legendKeys}>
         <li>
-          <span className={styles.keyMark} /> Módulo
+          <span className={styles.keyMark} data-avail="disponible" /> Disponible
+        </li>
+        <li>
+          <span className={styles.keyMark} data-avail="parcial" /> En parte
+        </li>
+        <li>
+          <span className={styles.keyMark} data-avail="pendiente" /> En preparación
         </li>
         <li>
           <span className={styles.keyMark} data-project /> Proyecto
         </li>
         <li>
-          <span className={styles.keyMark} style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
+          <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
         </li>
       </ul>
     </div>
@@ -280,7 +286,7 @@ function RoutePlanner({
                             </span>{' '}
                             {l.title}
                           </a>
-                          <span className={styles.muted}>{l.minutes} min</span>
+                          <span className={styles.muted}>{l.ready ? `${l.minutes} min` : 'en preparación'}</span>
                         </li>
                       );
                     })}

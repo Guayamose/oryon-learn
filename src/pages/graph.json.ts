@@ -33,6 +33,7 @@ export const GET: APIRoute = async () => {
         deps: [...deps],
         concepts: l.concepts,
         written: cur.writtenLessons.has(l.id),
+        ready: cur.completeLessons.has(l.id),
       });
     }
   }

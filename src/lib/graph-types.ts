@@ -37,6 +37,8 @@ export interface GraphData {
     deps: string[];
     concepts: string[];
     written: boolean;
+    /** lección terminada y revisada: disponible para estudiar */
+    ready: boolean;
   }[];
   concepts: { id: string; name: string; nameEn: string; lesson: string }[];
 }

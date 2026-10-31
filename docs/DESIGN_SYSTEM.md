@@ -9,7 +9,7 @@ La identidad visual sigue el **Oryon Design Kit 1.3** (familia Oryon y Oryon Flo
 - **Onda de partículas:** `src/components/brand/ParticleWave.astro` monta `src/lib/brand/flow-hero.js` (copia del kit, con el tema «sistema» de esta web). Se usa en la portada, desvanecida hacia el texto para no restarle lectura. Respeta prefers-reduced-motion.
 - **Un solo azul:** los bloques del temario ya no tienen color propio; el azul marca lo que importa (acción principal, proyectos, lo que necesita un módulo en el mapa, tu progreso).
 - **Contraste:** el azul de marca (`--brand`, 4,49:1 sobre blanco) es para superficies, trazos, puntos y botones. El texto pequeño en azul (etiquetas, números de etapa, códigos de proyecto) usa `--accent`, el azul oscuro del kit (6:1 sobre blanco y azul claro 7,4:1 en oscuro).
-- **Como si estuviera completo:** la web no se publica hasta tener el 100 % del temario, así que nunca muestra estados de producción («en preparación», «disponible», lecciones listas). Una lección sin texto enseña su guion sin avisos. Los textos hablan al lector de tú, nunca de «el usuario».
+- **Estado del contenido:** durante el desarrollo la web muestra qué está disponible, en parte o en preparación (portada, mapa, módulo, ruta y lecciones sin texto); cuando el temario esté completo todo aparecerá como disponible. Los textos del temario sí hablan como si estuviera completo y le hablan al lector de tú, nunca de «el usuario».
 - **Una sola forma de ordenar:** las etapas del itinerario (portada, mapa, migas, progreso). Los bloques I a VII quedan solo como dato interno; los números de módulo son identificadores fijos (los usan las URL, las referencias entre lecciones y el progreso guardado) y no siguen el orden de estudio.
 
 ## Principios
