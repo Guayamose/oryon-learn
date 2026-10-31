@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search, Route, Network, Clock, X } from 'lucide-react';
 import { ModuleMap } from './ModuleMap';
-import { ModuleDrawer } from './ModuleDrawer';
+import { ModuleDetail } from './ModuleDetail';
 import { useHydrated, useProgress } from '@/lib/progress/store';
 import { prerequisiteClosure, studyOrder, type GraphData } from '@/lib/graph-types';
 import styles from './graph.module.css';
@@ -51,7 +51,11 @@ export default function GraphExplorer() {
   // Esc cierra la ficha
   useEffect(() => {
     if (!selected) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSelected(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setSelected(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [selected]);
@@ -88,32 +92,31 @@ export default function GraphExplorer() {
     return m && m.lessons.length ? m.lessons.filter((l) => status(l) === 'done').length / m.lessons.length : 0;
   };
 
+  const toRoute = (m: GraphData['modules'][number]) => {
+    setTarget({ kind: 'module', id: m.id, label: m.title, sub: `Módulo ${m.code}`, lessons: m.lessons });
+    setTab('ruta');
+    window.scrollTo({ top: 0 });
+    history.replaceState(null, '', `#ruta=${m.id}`);
+  };
+
+  if (tab === 'ruta')
+    return (
+      <div className={styles.explorer} data-tab={tab}>
+        {head}
+        <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
+      </div>
+    );
+
   return (
     <div className={styles.explorer} data-tab={tab}>
-      {head}
-      {tab === 'mapa' ? (
+      {/* el mapa ocupa la pantalla; la explicación del módulo pulsado aparece debajo */}
+      <div className={styles.screen}>
+        {head}
         <div className={styles.mapArea}>
           <ModuleMap data={data} progress={modProgress} selected={selected} onSelect={setSelected} fit panel={<Legend />} />
-          {selected && (
-            <ModuleDrawer
-              key={selected}
-              data={data}
-              id={selected}
-              // la ficha se abre en el lado contrario al módulo para no tapar sus conexiones
-              side={data.stages.findIndex((s) => s.items.includes(selected)) >= Math.ceil(data.stages.length / 2) ? 'left' : 'right'}
-              status={status}
-              onSelect={setSelected}
-              onRoute={(m) => {
-                setTarget({ kind: 'module', id: m.id, label: m.title, sub: `Módulo ${m.code}`, lessons: m.lessons });
-                setTab('ruta');
-                history.replaceState(null, '', `#ruta=${m.id}`);
-              }}
-            />
-          )}
         </div>
-      ) : (
-        <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
-      )}
+      </div>
+      {selected && <ModuleDetail data={data} id={selected} status={status} onSelect={setSelected} onRoute={toRoute} />}
     </div>
   );
 }
@@ -139,7 +142,8 @@ function Legend() {
     <div className={styles.legend}>
       <p>
         La línea recorre el <a href="/#itinerario">itinerario</a> en orden. Señala un módulo para ver lo que necesita (
-        <span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo para abrir su ficha.
+        <span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo y su explicación aparece
+        debajo del mapa.
       </p>
       <ul className={styles.legendKeys}>
         <li>
