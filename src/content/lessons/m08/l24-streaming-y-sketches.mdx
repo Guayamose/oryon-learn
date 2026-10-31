@@ -1,0 +1,874 @@
+---
+lesson: m08-l24
+status: completa
+---
+
+import HeavyHitters from '@/widgets/m08/l24/HeavyHitters';
+import BloomFPR from '@/widgets/m08/l24/BloomFPR';
+import CountMinZipf from '@/widgets/m08/l24/CountMinZipf';
+import HLLRegisters from '@/widgets/m08/l24/HLLRegisters';
+
+## Motivación: una sola pasada y muy poca memoria
+
+Tres problemas que parecen triviales hasta que se mira el tamaño de los datos:
+
+- **Direcciones IP distintas.** Un router de un proveedor ve pasar decenas de millones de paquetes por segundo y quiere saber cuántas IP de origen distintas hay en cada minuto: un salto brusco delata un ataque de denegación de servicio distribuido. Guardar el conjunto exacto de direcciones IPv6 vistas exige memoria proporcional a su número, y hay que hacerlo en el plano de datos del router, con unos pocos megabytes de SRAM.
+- **Las URL más visitadas.** Un servicio con miles de millones de peticiones al día quiere la lista de las rutas más pedidas, por hora y por región. Un diccionario de contadores exactos crece con el número de rutas distintas, que incluye toda la cola de URL que se piden una sola vez.
+- **Documentos ya vistos.** Un crawler que ha descargado diez mil millones de páginas debe decidir, para cada enlace nuevo, si ya lo visitó. Con una tabla hash de URL de 80 bytes de media harían falta casi un terabyte de RAM.
+
+En los tres casos los datos llegan como un flujo, se pueden leer una sola vez y no caben en memoria. La respuesta de esta lección es renunciar a la exactitud de forma controlada: mantener un **resumen** (sketch) de tamaño sublineal, a menudo de kilobytes, que responde la consulta con un error acotado y con probabilidad de fallo acotada. Con 12 KiB, HyperLogLog cuenta miles de millones de elementos distintos con un error típico del 0.81 %. Con 1.2 MB, un filtro de Bloom responde «¿he visto esta URL?» para un millón de URL con un 1 % de falsos positivos y ningún falso negativo.
+
+Todo se apoya en lo que ya sabes de <Ref to="m08.universal-hashing">hashing universal</Ref> y de <Ref to="m08.k-wise-independence">independencia k a k</Ref>: un hash convierte elementos arbitrarios, quizá elegidos con mala intención, en valores que se comportan como aleatorios, y las desigualdades de <Ref to="m04.markov-inequality">Markov</Ref>, <Ref to="m04.chebyshev-inequality">Chebyshev</Ref> y <Ref to="m04.chernoff-bound">Chernoff</Ref> convierten ese comportamiento en garantías.
+
+## El modelo de streaming
+
+<Definition title="Modelo de streaming">
+Un **stream** es una sucesión $a_1, a_2, \dots, a_n$ de elementos de un universo $[U] = \{1, \dots, U\}$ que el algoritmo lee en orden, una sola vez (o un número pequeño $p$ de **pasadas**). El estado del stream tras leerlo se resume en el **vector de frecuencias** $\vb{f} \in \Z^U$, con $f_x$ el número de apariciones de $x$. El <Concept id="m08.streaming-model">modelo de streaming</Concept> mide un algoritmo por tres recursos: la memoria en bits $s$ (que se quiere sublineal en $n$ y en $U$, idealmente $\bigO(\operatorname{polylog}(n, U))$), el tiempo de proceso por elemento y el número de pasadas.
+</Definition>
+
+Hay tres variantes según cómo cambia $\vb{f}$:
+
+- **Solo inserciones** (cash register): cada $a_t$ suma 1 a $f_{a_t}$. Es el caso de los logs y del tráfico de red.
+- **Turnstile**: cada actualización es un par $(x, \Delta)$ con $\Delta \in \Z$ que puede ser negativo, y $f_x \mathrel{+}= \Delta$. Si además $f_x \ge 0$ siempre (no se borra lo que no está), se habla de turnstile **estricto**. El turnstile general sirve para restar la ventana de ayer de la de hoy o para comparar dos flujos.
+- **Ventana deslizante**: solo cuentan los últimos $W$ elementos. No lo trataremos aquí.
+
+Las consultas típicas son funciones de $\vb{f}$: el número de distintos $F_0 = \abs{\{x : f_x \ne 0\}}$, la longitud $F_1 = \sum_x f_x = n$, el **segundo momento** $F_2 = \sum_x f_x^2 = \norm{\vb{f}}_2^2$ (mide lo concentrada que está la distribución; Alon, Matias y Szegedy, 1999, estudiaron los momentos $F_k$ en general), una frecuencia concreta $f_x$, los elementos con $f_x > \phi n$ o una muestra uniforme.
+
+<Definition title="Garantía (ε, δ)">
+Un algoritmo aleatorizado da una **aproximación $(\eps, \delta)$** de una cantidad $Q$ si su salida $\hat Q$ cumple
+
+$$
+\Pr\big(\abs{\hat Q - Q} > \eps\, Q\big) \le \delta
+$$
+
+(error **relativo**) o, para frecuencias, $\Pr(\abs{\hat f_x - f_x} > \eps \norm{\vb{f}}_1) \le \delta$ (error **aditivo** respecto al total). La probabilidad se toma sobre las elecciones aleatorias del algoritmo (las funciones hash), nunca sobre los datos: la garantía vale para **todo** stream fijado de antemano.
+</Definition>
+
+Esa última frase es la diferencia con el análisis de caso medio. No se supone que las URL sigan una distribución amable: el adversario fija el stream, y después se sortean las funciones hash. Es el mismo contrato que en las tablas con hashing universal, y tiene la misma letra pequeña: si el adversario puede ver las funciones, la garantía desaparece.
+
+### Por qué hay que renunciar a algo
+
+¿Hace falta aproximar y aleatorizar? Para el número de distintos, sí, y la demostración es un argumento de comunicación muy limpio.
+
+<Theorem title="Contar distintos exactamente cuesta U bits">
+Todo algoritmo determinista de una pasada que calcula $F_0$ exactamente sobre streams de elementos de $[U]$ tiene que poder estar en al menos $2^U$ estados de memoria distintos; usa, por tanto, al menos $U$ bits.
+</Theorem>
+
+<Proof>
+Para cada subconjunto $S \subseteq [U]$, alimenta al algoritmo con los elementos de $S$ en orden creciente y llama $\sigma(S)$ al estado de memoria resultante. Veamos que $S \ne T$ implica $\sigma(S) \ne \sigma(T)$. Si $\abs{S} \ne \abs{T}$, terminar el stream ahí produce respuestas distintas, $\abs{S}$ y $\abs{T}$, y como la respuesta solo depende del estado, los estados difieren. Si $\abs{S} = \abs{T}$, toma $x \in S \setminus T$ y añade $x$ a los dos streams: la respuesta correcta es $\abs{S}$ en el primero y $\abs{T} + 1 = \abs{S} + 1$ en el segundo. El algoritmo es determinista, así que desde el mismo estado y con la misma continuación respondería lo mismo; luego $\sigma(S) \ne \sigma(T)$. Hay $2^U$ subconjuntos y por tanto al menos $2^U$ estados, que necesitan $U$ bits.
+</Proof>
+
+El argumento es un caso particular de una técnica general: el estado de memoria es un **mensaje** que la primera mitad del stream le manda a la segunda, así que cualquier cota inferior de **complejidad de comunicación** de un sentido se traduce en una cota de memoria. El problema INDEX (Alicia tiene un vector de $U$ bits, Bob un índice $i$ y debe averiguar el bit $i$-ésimo con un solo mensaje de Alicia) necesita $\Omega(U)$ bits **incluso con aleatoriedad**, y de él se deduce que contar distintos de forma exacta exige memoria lineal aunque se permita fallar con probabilidad $1/3$. En el otro sentido, Alon, Matias y Szegedy demostraron que un algoritmo **determinista** tampoco puede aproximar $F_0$ con error relativo pequeño sin memoria lineal. Las dos concesiones, aproximar y aleatorizar, son imprescindibles a la vez. Y con ambas hay un límite inferior: aproximar $F_0$ con error relativo $\eps$ requiere $\Omega(1/\eps^2)$ bits (Indyk y Woodruff, 2003, con el problema Gap-Hamming), así que el $1/\sqrt{m}$ de HyperLogLog no se puede mejorar en lo esencial.
+
+| Pregunta | Estructura | Memoria | Garantía | Fusión |
+|---|---|---|---|---|
+| muestra uniforme de $k$ | reservorio | $k$ elementos | exacta en distribución | con claves aleatorias |
+| elementos con $f_x > n/(k+1)$ | Misra-Gries | $k$ contadores | $f_x - n/(k+1) \le \hat f_x \le f_x$ | sí |
+| ¿está $x$? | filtro de Bloom | $1.44 \log_2(1/p)$ bits por elemento | sin falsos negativos, falsos positivos $p$ | OR de bits |
+| $f_x$ aproximada | count-min | $\lceil e/\eps\rceil \times \lceil\ln(1/\delta)\rceil$ contadores | $\hat f_x \le f_x + \eps n$ con prob. $1 - \delta$ | suma |
+| $f_x$ insesgada | Count Sketch | $\bigO(\eps^{-2}\log(1/\delta))$ contadores | $\abs{\hat f_x - f_x} \le \eps\norm{\vb{f}}_2$ con prob. $1 - \delta$ | suma |
+| número de distintos | HyperLogLog | $m$ registros de 6 bits | error típico $1.04/\sqrt{m}$ | máximo |
+
+## Muestreo por reservorio
+
+El problema más sencillo: quedarse con $k$ elementos elegidos uniformemente al azar de un stream cuya longitud no se conoce de antemano. Si se conociera $n$, bastaría sortear $k$ posiciones. Sin conocerla, hay que tener en cada momento una muestra válida del prefijo leído.
+
+<Definition title="Muestreo por reservorio (algoritmo R)">
+El <Concept id="m08.reservoir-sampling">muestreo por reservorio</Concept> (reservoir sampling) guarda los $k$ primeros elementos en un array $R$. Para cada elemento $a_t$ con $t > k$, sortea $j$ uniforme en $\{1, \dots, t\}$; si $j \le k$, sustituye $R[j]$ por $a_t$, y si no, descarta $a_t$. Memoria: $k$ elementos y un contador.
+</Definition>
+
+<Theorem title="El reservorio es uniforme">
+Para todo $t \ge k$, tras procesar $a_1, \dots, a_t$ el reservorio es un subconjunto de $k$ posiciones elegido uniformemente entre los $\binom{t}{k}$ posibles.
+</Theorem>
+
+Para $k = 1$ la cuenta es un producto telescópico. El elemento $a_i$ entra con probabilidad $1/i$ y sobrevive a cada $a_s$ posterior con probabilidad $1 - 1/s = (s - 1)/s$:
+
+$$
+\Pr(R = a_i \text{ al final}) = \frac{1}{i}\cdot\frac{i}{i+1}\cdot\frac{i+1}{i+2}\cdots\frac{n-1}{n} = \frac{1}{n}.
+$$
+
+El caso general, por inducción sobre $t$ y separando según el último elemento esté o no en el subconjunto, lo demostrarás en el ejercicio guiado. Fíjate en que el teorema afirma algo más fuerte que «cada elemento está con probabilidad $k/t$»: que la **muestra entera** es uniforme, de modo que cualquier estadístico calculado sobre ella tiene la misma distribución que sobre una muestra sin reemplazamiento sorteada conociendo $n$. Esto lo comprueba la primera celda del laboratorio con una prueba de chi cuadrado sobre los 15 subconjuntos posibles.
+
+Tres extensiones que se usan de verdad:
+
+- **Saltos (algoritmo L).** Sortear un número por elemento es caro si el stream es enorme y $k$ pequeño, porque casi todos se descartan. Li (1994) sortea directamente cuántos elementos saltarse, con lo que el número de sorteos esperado baja a $\bigO(k(1 + \log(n/k)))$.
+- **Muestreo ponderado.** Si cada elemento tiene un peso $w_i > 0$, Efraimidis y Spirakis (2006) asignan a cada uno la clave $u_i^{1/w_i}$ con $u_i \sim \Unif(0, 1)$ y se quedan con las $k$ claves mayores (un montículo de tamaño $k$). Con $k = 1$ el elegido es $i$ con probabilidad exactamente $w_i / \sum_j w_j$; con $k > 1$ el resultado es un muestreo sucesivo sin reemplazamiento proporcional a los pesos.
+- **Claves aleatorias (bottom-k).** Asignar a cada elemento una clave $u_i \sim \Unif(0, 1)$ y quedarse con las $k$ menores da exactamente la misma distribución que el reservorio, porque todas las ordenaciones de las claves son equiprobables. Su ventaja es que dos muestras de streams distintos se combinan quedándose con las $k$ menores de la unión. Volverá en la sección de fusión.
+
+## Elementos frecuentes: Misra-Gries y Space-Saving
+
+Encontrar exactamente los elementos más frecuentes (heavy hitters) exige memoria lineal (por el mismo tipo de argumento que antes). Lo que sí se puede es encontrar todos los que superan una fracción fija del stream. La idea, que se remonta al algoritmo de la mayoría de Boyer y Moore, es cancelar apariciones de elementos distintos entre sí: si un elemento ocupa más de la mitad del stream, sobrevive a cualquier emparejamiento con elementos distintos de él.
+
+<Definition title="Misra-Gries">
+El algoritmo <Concept id="m08.misra-gries">Misra-Gries</Concept> (1982) mantiene a lo sumo $k$ pares (elemento, contador). Al llegar $x$: si $x$ tiene contador, se incrementa; si no lo tiene y hay menos de $k$ contadores, se crea con valor 1; si no lo tiene y los $k$ están ocupados, se **decrementan todos** en 1, se eliminan los que llegan a 0 y $x$ se descarta. La estimación $\hat f_x$ es el contador de $x$, o 0 si no tiene.
+</Definition>
+
+<Theorem title="Garantía de Misra-Gries">
+Sea $D$ el número de pasos de decremento. Para todo elemento $x$,
+
+$$
+f_x - \frac{n}{k+1} \;\le\; f_x - D \;\le\; \hat f_x \;\le\; f_x .
+$$
+
+En particular, todo $x$ con $f_x > n/(k+1)$ termina con contador.
+</Theorem>
+
+<Proof>
+El contador de $x$ solo crece cuando llega $x$, así que $\hat f_x \le f_x$. La diferencia $f_x - \hat f_x$ crece en una unidad solo en dos situaciones: llega $x$ y se descarta en un paso de decremento, o $x$ tiene contador y se decrementa. Las dos ocurren en pasos de decremento, como mucho una vez por paso, luego $f_x - \hat f_x \le D$. Para acotar $D$, cuenta unidades: cada elemento leído aporta una unidad a la suma de contadores, y cada paso de decremento destruye $k + 1$ (una de cada uno de los $k$ contadores y la del elemento descartado). Como la suma final $\sum_x \hat f_x$ es no negativa, $n - (k+1)D \ge 0$, es decir, $D \le n/(k+1)$. Si $f_x > n/(k+1) \ge D$, entonces $\hat f_x \ge f_x - D > 0$.
+</Proof>
+
+El coste por elemento es $\bigO(1)$ amortizado: un decremento recorre los $k$ contadores, pero cada unidad decrementada se creó antes con un incremento, así que el trabajo total de los decrementos no supera $n$. Con una lista de cubetas por valor del contador (la estructura de Demaine, López-Ortiz y Munro, 2002) se consigue $\bigO(1)$ en el peor caso.
+
+**Space-Saving** (Metwally, Agrawal y El Abbadi, 2005) cambia la regla del caso lleno: el recién llegado **sustituye** al elemento de menor contador $c_{\min}$ y hereda $c_{\min} + 1$. Así la suma de contadores es siempre $n$, las estimaciones pasan a ser **sobreestimaciones**, $f_x \le \hat f_x \le f_x + c_{\min}$, y como $k\,c_{\min} \le n$, todo elemento con $f_x > n/k$ está en la tabla. Los dos algoritmos son esencialmente el mismo: Agarwal y coautores (2012) demostraron que Space-Saving con $k + 1$ contadores y Misra-Gries con $k$ guardan la misma información, y en la práctica Space-Saving suele dar estimaciones más precisas para los primeros puestos.
+
+<Figure title="k contadores para los elementos frecuentes" interactive caption="Un stream de 40 letras con la A muy frecuente. Avanza paso a paso: cuando llega una letra sin contador y no hay sitio, Misra-Gries resta 1 a todos (borde rojo discontinuo) y se olvida de la recién llegada; cada uno de esos pasos destruye $k + 1$ apariciones, por eso no puede haber más de $n/(k+1)$. A la derecha, la frecuencia real (gris) frente a la estimación (azul) de cada letra y el umbral naranja: las letras que lo superan nunca se quedan sin contador. Cambia a Space-Saving y mira cómo la recién llegada hereda la cuenta del mínimo (la parte roja de la barra es el exceso heredado): ahora se sobreestima en lugar de infraestimar. Prueba $k = 1$: es el algoritmo de la mayoría de Boyer y Moore.">
+  <HeavyHitters client:visible />
+</Figure>
+
+## Filtro de Bloom
+
+Un filtro de Bloom responde a la pregunta de pertenencia con **falsos positivos** pero sin falsos negativos, y a cambio usa una fracción de la memoria de un conjunto exacto. Es el sketch más antiguo de la lección: Burton Bloom lo propuso en 1970 para un diccionario de separación silábica que no cabía en memoria.
+
+<Definition title="Filtro de Bloom">
+Un <Concept id="m08.bloom-filter">filtro de Bloom</Concept> es un array de $m$ bits, inicialmente a 0, junto con $k$ funciones hash $h_1, \dots, h_k : U \to \{0, \dots, m-1\}$. Para **insertar** $x$ se ponen a 1 los bits $h_1(x), \dots, h_k(x)$. Para **consultar** $x$ se responde «quizá está» si los $k$ bits están a 1 y «no está» si alguno está a 0.
+</Definition>
+
+Si $x$ se insertó, sus $k$ bits están a 1 y la respuesta es «quizá está»: no hay falsos negativos. Un falso positivo ocurre cuando los $k$ bits de una $x$ ausente los han puesto a 1 otras claves.
+
+<Theorem title="Tasa de falsos positivos">
+Supón que las $h_i$ se comportan como funciones independientes y uniformes. Tras insertar $n$ claves, la probabilidad de que un bit fijo siga a 0 es
+
+$$
+\Big(1 - \frac{1}{m}\Big)^{kn} \approx e^{-kn/m},
+$$
+
+y la tasa de falsos positivos de una clave ausente es aproximadamente
+
+$$
+p(k) = \big(1 - e^{-kn/m}\big)^k .
+$$
+
+Para $m$ y $n$ fijos, $p$ es mínima en $k^* = \frac{m}{n}\ln 2$, donde vale $p^* = 2^{-k^*} \approx 0.6185^{m/n}$.
+</Theorem>
+
+<Proof>
+Cada una de las $kn$ posiciones escritas es uniforme e independiente, y un bit fijo se libra de cada una con probabilidad $1 - 1/m$; de ahí la primera fórmula, y $(1 - 1/m)^{kn} = e^{kn\ln(1 - 1/m)} \approx e^{-kn/m}$. Una clave ausente tiene $k$ posiciones nuevas e independientes; si se aproxima la fracción de bits a 1 por su esperanza $1 - e^{-kn/m}$, las $k$ caen en bits a 1 con probabilidad $(1 - e^{-kn/m})^k$. Para optimizar, escribe $q = e^{-kn/m}$, de modo que $k = -\frac{m}{n}\ln q$ y
+
+$$
+\ln p = k\ln(1 - q) = -\frac{m}{n}\,\ln q\,\ln(1 - q).
+$$
+
+Hay que maximizar $\varphi(q) = \ln q\,\ln(1 - q)$ en $(0, 1)$, que es simétrica respecto a $q = 1/2$. Con $u(q) = q\ln q$, su derivada es $\varphi'(q) = -g(q)/\big(q(1 - q)\big)$, donde $g(q) = u(q) - u(1 - q)$. Esta $g$ tiende a 0 en $0^+$, se anula en $1/2$ y su derivada $g'(q) = 2 + \ln\big(q(1 - q)\big)$ es negativa cerca de 0 y positiva desde $q \approx 0.16$ hasta $1/2$; luego $g < 0$ en $(0, 1/2)$, $\varphi$ crece hasta $1/2$ y, por simetría, decrece después. El máximo de $\varphi$, y por tanto el mínimo de $p$, está en $q = 1/2$. Entonces $e^{-kn/m} = 1/2$ da $k^* = \frac{m}{n}\ln 2$ y $p^* = (1/2)^{k^*} = e^{-\frac{m}{n}(\ln 2)^2} \approx 0.6185^{m/n}$.
+</Proof>
+
+La segunda fórmula es una aproximación: los bits no son independientes entre sí (si uno está a 1 es un poco más probable que otro esté a 0, porque la suma está acotada). Bose y coautores (2008) mostraron que la tasa exacta es algo mayor que $(1 - e^{-kn/m})^k$, con una diferencia despreciable para $m$ de miles de bits en adelante. La interpretación del óptimo es bonita: con $k^*$ hashes **la mitad de los bits está a 1**, el array tiene entropía máxima y cada uno de los $k$ bits que mira una clave ausente está a 1 con probabilidad $1/2$, así que cada hash divide la tasa por 2.
+
+<Figure title="Falsos positivos de un filtro de Bloom" interactive caption="El array de $m$ bits tras insertar $n$ claves con $k$ hashes. Las 48 casillas de abajo son consultas de claves que nunca se insertaron: rojas las que dan falso positivo. Pulsa una para ver sus $k$ posiciones: con contorno verde las que están a 0 (basta una para responder «no está») y con contorno rojo las que están a 1. A la derecha, la tasa medida sobre 20 000 consultas frente a la fórmula. Mueve $k$ y busca el mínimo: está donde la línea magenta $k^* = (m/n)\ln 2$, y allí casi exactamente la mitad de los bits está a 1. Después elige posiciones consecutivas (las $k$ posiciones de una clave a partir de un único hash): con los mismos $m$, $n$ y $k$ la tasa se dispara, porque las posiciones dejan de ser independientes.">
+  <BloomFPR client:visible />
+</Figure>
+
+### Dimensionar un filtro
+
+Despejando $m$ de $p^* = e^{-\frac{m}{n}(\ln 2)^2}$ se obtiene la fórmula de diseño:
+
+$$
+m = \frac{n \ln(1/p)}{(\ln 2)^2} \approx 1.44\, n \log_2(1/p), \qquad k = \frac{m}{n}\ln 2 = \log_2(1/p).
+$$
+
+Un 1 % de falsos positivos cuesta 9.6 bits por clave y 7 hashes; un 0.1 %, 14.4 bits y 10 hashes. **El tamaño de las claves no aparece**: un filtro para URL de 80 bytes ocupa lo mismo que para enteros. Ninguna estructura sin falsos negativos y con tasa $p$ puede usar menos de $n\log_2(1/p)$ bits en el peor caso (Carter, Floyd, Gill, Markowsky y Wegman, 1978), así que el filtro de Bloom paga un factor $1/\ln 2 \approx 1.44$ sobre el óptimo.
+
+### Funciones hash y variantes
+
+El análisis supone $k$ funciones independientes. Calcular $k$ hashes de verdad cuesta, y la tentación es fabricar las posiciones a partir de uno solo. Hay que hacerlo bien:
+
+- **Doble hashing.** Kirsch y Mitzenmacher (2006) demostraron que $g_i(x) = h_1(x) + i\,h_2(x) \bmod m$, con $h_1, h_2$ independientes, conserva asintóticamente la misma tasa de falsos positivos. Con dos hashes basta. Hay que evitar que $h_2(x)$ sea 0 o comparta factores con $m$, porque entonces las $k$ posiciones se repiten.
+- **Posiciones correlacionadas.** Usar $h(x), h(x) + 1, \dots, h(x) + k - 1$, o tomar $k$ trozos de un hash demasiado corto, rompe la independencia: dos claves cuyo primer bit cae en la misma zona comparten casi todos los demás. En el laboratorio, con el dimensionado del 1 %, las posiciones consecutivas dan un 23 % de falsos positivos.
+
+Las variantes resuelven las limitaciones del filtro básico:
+
+- **Borrar.** En un filtro estándar no se puede borrar: poner a 0 los bits de $x$ borra también bits de otras claves y crea falsos negativos. El **filtro con conteo** (Fan, Cao, Almeida y Broder, 2000) sustituye cada bit por un contador de 4 bits, que se incrementa al insertar y se decrementa al borrar, al precio de cuadruplicar la memoria (y de un desbordamiento posible, aunque improbable).
+- **Filtro cuckoo.** Fan, Andersen, Kaminsky y Mitzenmacher (2014) guardan una **huella** de $f$ bits de cada clave en una tabla de <Ref to="m08.cuckoo-hashing">hashing cuckoo</Ref> con dos cubetas candidatas, la segunda calculada como la primera XOR el hash de la huella, lo que permite reubicar sin conocer la clave. Admite borrados y, para tasas por debajo de un 3 % aproximadamente, ocupa menos que un Bloom.
+- **Filtros por bloques.** Para que una consulta toque una sola línea de caché, se elige primero un bloque de 512 bits con un hash y se colocan las $k$ posiciones dentro. Se pierde un poco de tasa y se gana mucha velocidad.
+
+## Count-min y Count Sketch
+
+Ahora queremos estimar la frecuencia $f_x$ de cualquier elemento, no solo de los más frecuentes, y en el modelo turnstile.
+
+<Definition title="Count-min sketch">
+Un <Concept id="m08.count-min-sketch">count-min sketch</Concept> (Cormode y Muthukrishnan, 2005) es una matriz $\mat{C}$ de $d$ filas y $w$ columnas de contadores, inicialmente nula, con funciones hash $h_1, \dots, h_d : U \to \{1, \dots, w\}$ elegidas independientemente de una familia universal. Una actualización $(x, \Delta)$ suma $\Delta$ a $C[r, h_r(x)]$ en cada fila $r$. La estimación es
+
+$$
+\hat f_x = \min_{1 \le r \le d} C[r, h_r(x)].
+$$
+</Definition>
+
+Cada fila es una tabla hash sin claves: en la celda de $x$ se acumula $f_x$ más las frecuencias de todos los elementos que colisionan con $x$. En el turnstile estricto esas frecuencias son no negativas, así que cada fila sobreestima y el mínimo es la fila con menos basura.
+
+<Theorem title="Garantía del count-min">
+En el modelo turnstile estricto, con $w = \lceil e/\eps\rceil$ y $d = \lceil\ln(1/\delta)\rceil$, para cada elemento $x$:
+
+$$
+f_x \le \hat f_x \qquad\text{y}\qquad \Pr\big(\hat f_x > f_x + \eps\norm{\vb{f}}_1\big) \le \delta .
+$$
+</Theorem>
+
+La demostración usa la desigualdad de Markov en cada fila (basta que $h_r$ sea universal para que la basura esperada sea a lo sumo $\norm{\vb{f}}_1/w$) y la independencia entre filas, y la harás paso a paso en el ejercicio. La elección $w = e/\eps$ no es casual: minimiza la memoria total $wd$ para un $\eps$ y un $\delta$ dados. Con $\eps = 10^{-3}$ y $\delta = 10^{-2}$ hacen falta $2719 \times 5 = 13\,595$ contadores, independientemente de que el universo tenga mil o mil millones de elementos.
+
+El precio está en la palabra **aditivo**. El error se mide contra $\norm{\vb{f}}_1 = n$, el tamaño del stream entero, no contra $f_x$. Para un elemento con $f_x = 0.05\,n$ y $\eps = 10^{-3}$ el error relativo es como mucho del 2 %. Para uno con $f_x = 3$ en un stream de $10^6$, la cota permite estimar $1003$.
+
+<Figure title="Count-min con distribución de Zipf" interactive caption="Mil elementos con frecuencias de Zipf ($f_x \propto x^{-s}$, 50 000 apariciones) pasan por un sketch de $w \times d$ contadores. Cada punto es un elemento: frecuencia real en horizontal, estimada en vertical, ambas en escala log; la diagonal es la estimación perfecta y la línea roja discontinua, la cota $f + \eps N$. Los diez más frecuentes (naranja) están pegados a la diagonal y los raros flotan sobre un suelo horizontal de ruido del orden de $N/w$ (algo por debajo, porque se toma el mínimo de $d$ filas): el mismo error absoluto es enorme en términos relativos. Cambia $w$: el suelo sube y baja. Sube $d$: el suelo baja algo, pero menos que al doblar $w$. Prueba la actualización conservadora, que nunca empeora al count-min, y Count Sketch con la misma memoria. Después mueve el exponente $s$: con poco sesgo Count Sketch tiene bastante menos error que count-min, pero con $s$ por encima de 1.2, más o menos, el mínimo del count-min esquiva las colisiones con los pesados y es él quien estima mejor los raros.">
+  <CountMinZipf client:visible />
+</Figure>
+
+Dos mejoras prácticas del count-min:
+
+- **Actualización conservadora** (conservative update; Estan y Varghese, 2002). Al insertar $x$, solo se incrementan las celdas que valen el mínimo actual $\hat f_x$, y hasta $\hat f_x + 1$. Cada celda queda siempre entre la frecuencia de cualquier elemento que caiga en ella y el valor que tendría en el count-min normal, así que las estimaciones siguen siendo sobreestimaciones con la misma garantía y mejoran mucho en la práctica. Pero se pierde la linealidad: ya no admite borrados, y la suma de dos sketches conservadores sigue siendo una cota válida pero ya no es el sketch conservador del stream conjunto, de modo que parte de la ventaja se pierde al fusionar.
+- **Elementos frecuentes con count-min.** Junto al sketch se mantiene un montículo con los candidatos cuya estimación supera $\phi n$. Como $\hat f_x \ge f_x$, no se escapa ninguno con $f_x \ge \phi n$, y los falsos candidatos tienen $f_x \ge (\phi - \eps) n$ con probabilidad $1 - \delta$. Es lo que hace el laboratorio de logs.
+
+### Count Sketch: signos aleatorios y la mediana
+
+Count Sketch (Charikar, Chen y Farach-Colton, 2002) añade a cada fila una función de signo $g_r : U \to \{-1, +1\}$, independiente de $h_r$. Una actualización $(x, \Delta)$ suma $g_r(x)\,\Delta$ a $C[r, h_r(x)]$ y la estimación de cada fila es $g_r(x)\, C[r, h_r(x)]$. Desarrollando,
+
+$$
+g_r(x)\, C[r, h_r(x)] = f_x + \sum_{y \ne x} g_r(x) g_r(y)\, \ind[h_r(y) = h_r(x)]\, f_y .
+$$
+
+Si $g_r$ es independiente dos a dos, $\E[g_r(x) g_r(y)] = 0$ para $y \ne x$ y la estimación es **insesgada**: la basura ya no se acumula, se cancela en media. Su varianza, con $h_r$ también independiente dos a dos, es
+
+$$
+\Var = \sum_{y \ne x} f_y^2 \Pr\big(h_r(y) = h_r(x)\big) \le \frac{\norm{\vb{f}}_2^2}{w},
+$$
+
+porque los términos cruzados tienen esperanza cero. Por <Ref to="m04.chebyshev-inequality">Chebyshev</Ref>, con $w = \lceil 3/\eps^2\rceil$, cada fila se equivoca en más de $\eps\norm{\vb{f}}_2$ con probabilidad a lo sumo $1/3$. Para pasar de $1/3$ a $\delta$ no sirve el mínimo (los errores tienen los dos signos): se toma la **mediana** de las $d$ filas.
+
+<Theorem title="El truco de la mediana">
+Sean $Y_1, \dots, Y_d$ estimaciones independientes de $Q$ con $\Pr(\abs{Y_r - Q} > t) \le 1/3$ cada una. Entonces la mediana $Y$ cumple $\Pr(\abs{Y - Q} > t) \le e^{-d/18}$, de modo que $d = \lceil 18\ln(1/\delta)\rceil$ garantiza probabilidad de fallo $\delta$.
+</Theorem>
+
+<Proof>
+Si la mediana está fuera de $[Q - t, Q + t]$, al menos la mitad de las $Y_r$ están fuera en el mismo lado. Sea $X = \sum_r \ind[\abs{Y_r - Q} > t]$, suma de $d$ indicadoras independientes con media $\mu \le d/3$. Por la cota de Hoeffding (la versión aditiva de <Ref to="m04.chernoff-bound">Chernoff</Ref>), $\Pr(X \ge d/2) \le \Pr(X - \mu \ge d/6) \le e^{-2d(1/6)^2} = e^{-d/18}$.
+</Proof>
+
+Es la misma idea que la <Ref to="m08.probability-amplification">amplificación de la probabilidad</Ref>: un estimador que acierta con probabilidad constante se convierte, con $\bigO(\log(1/\delta))$ copias independientes, en uno que acierta con probabilidad $1 - \delta$. Las constantes del teorema son pesimistas; en la práctica bastan 5 o 7 filas.
+
+¿Cuál es mejor? Count Sketch garantiza $\eps\norm{\vb{f}}_2$ con $\bigO(1/\eps^2)$ columnas y count-min garantiza $\eps\norm{\vb{f}}_1$ con $\bigO(1/\eps)$. Siempre $\norm{\vb{f}}_2 \le \norm{\vb{f}}_1$, y la diferencia solo es pequeña si casi toda la masa está en un puñado de elementos: con $\vb{f}$ uniforme sobre $U$ elementos, $\norm{\vb{f}}_2 = \norm{\vb{f}}_1/\sqrt{U}$, y en la celda del laboratorio, con un millón de apariciones de una ley de Zipf de exponente 1.1 sobre $10^5$ elementos, $\norm{\vb{f}}_2 \approx 164\,000$ frente a $\norm{\vb{f}}_1 = 10^6$. Con la misma memoria, en esa celda Count Sketch tiene menos error medio, sobre todo en los elementos frecuentes, y no está sesgado; count-min es más simple, nunca infraestima y su cota no depende de la distribución. Con un sesgo fuerte la balanza se invierte para los elementos raros: el mínimo de las $d$ filas suele dar con una fila en la que $x$ no comparte celda con ningún pesado, mientras que la mediana de Count Sketch sí nota esas colisiones, y count-min acaba con menos error (Cormode y Muthukrishnan analizaron este régimen de datos de Zipf en 2005). La figura lo enseña al mover el exponente.
+
+### Sketches lineales y proyecciones aleatorias
+
+Count-min y Count Sketch son **lineales**: el sketch es $\mat{S}\vb{f}$ para una matriz aleatoria $\mat{S}$ de $wd$ filas y $U$ columnas que no se guarda (la definen las funciones hash). Cada columna de $\mat{S}$ tiene un único elemento no nulo por bloque de $w$ filas, igual a 1 o a $\pm 1$. De la linealidad salen gratis las actualizaciones turnstile, la diferencia de dos streams, $\mat{S}(\vb{f} - \vb{f}') = \mat{S}\vb{f} - \mat{S}\vb{f}'$, y la fusión. Y es la misma idea que el <Ref to="m04.johnson-lindenstrauss-lemma">lema de Johnson-Lindenstrauss</Ref>: una proyección aleatoria a pocas dimensiones conserva lo que importa. De hecho, $\sum_j C[r, j]^2$ en una fila de Count Sketch es un estimador insesgado de $F_2 = \norm{\vb{f}}_2^2$ (si $g_r$ es independiente cuatro a cuatro, su varianza se controla igual que en el sketch de Alon, Matias y Szegedy), y las matrices de Count Sketch se usan como proyecciones dispersas en el <Ref to="m09.matrix-sketching">sketching de matrices</Ref> del álgebra lineal numérica.
+
+## Contar elementos distintos: de Flajolet-Martin a HyperLogLog
+
+Lanza una moneda hasta que salga cara y apunta cuántos lanzamientos hicieron falta. Si alguien te dice que en una serie de rondas el récord fue de 20 lanzamientos, sospechas que jugó del orden de $2^{20}$ rondas: un récord de $r$ tiene probabilidad del orden de $2^{-r}$ por ronda. HyperLogLog es esta idea aplicada a un hash.
+
+Sea $h$ un hash que lleva cada elemento a una cadena de bits que se comporta como uniforme, y sea $\rho(x)$ la **posición del primer 1** de $h(x)$, contando desde 1. Entonces $\Pr(\rho(x) \ge r) = 2^{-(r-1)}$: hacen falta $r - 1$ ceros iniciales. Lo crucial es que los duplicados no importan: un elemento repetido tiene el mismo hash y el mismo $\rho$. Si el stream tiene $n$ distintos y $M = \max_x \rho(x)$,
+
+$$
+\Pr(M < r) = \big(1 - 2^{-(r-1)}\big)^n \approx \exp\big(-n\,2^{-(r-1)}\big),
+$$
+
+que pasa de casi 0 a casi 1 cuando $r$ cruza $\log_2 n$. Así que $2^M$ estima $n$ salvo un factor constante. Ese es el principio del algoritmo de Flajolet y Martin (1985). Tiene dos problemas: $2^M$ solo toma potencias de 2, y su varianza es enorme (un solo elemento con suerte dobla la estimación).
+
+La solución es el **promedio estocástico**: los $p$ primeros bits del hash eligen uno de $m = 2^p$ **registros** y el resto del hash se usa para $\rho$. Cada registro $M_j$ guarda el máximo $\rho$ de los elementos que caen en él, unos $n/m$, de modo que $2^{M_j}$ estima $n/m$. Queda combinar los $m$ registros. LogLog (Durand y Flajolet, 2003) usaba la media geométrica y lograba un error típico de $1.30/\sqrt m$. HyperLogLog usa la media armónica, que es mucho menos sensible a los registros con un valor anómalamente grande.
+
+<Definition title="HyperLogLog">
+<Concept id="m08.hyperloglog">HyperLogLog</Concept> (Flajolet, Fusy, Gandouet y Meunier, 2007) mantiene $m = 2^p$ registros $M_1, \dots, M_m$, inicialmente a 0. Para cada elemento $x$ calcula $h(x)$, toma $j$ de los $p$ primeros bits y $\rho$ de los restantes, y hace $M_j \leftarrow \max(M_j, \rho)$. La estimación es
+
+$$
+E = \alpha_m\, m^2 \Big(\sum_{j=1}^m 2^{-M_j}\Big)^{-1},
+$$
+
+con la constante de corrección del sesgo $\alpha_{16} = 0.673$, $\alpha_{32} = 0.697$, $\alpha_{64} = 0.709$ y $\alpha_m = 0.7213/(1 + 1.079/m)$ para $m \ge 128$.
+</Definition>
+
+El análisis del artículo, con técnicas de análisis complejo (transformadas de Mellin y poissonización), demuestra que $E$ es asintóticamente insesgado salvo una oscilación minúscula y que su **error típico relativo** es $\beta_m/\sqrt m$, con $\beta_m \to \sqrt{3\ln 2 - 1} \approx 1.039$. De ahí la regla $1.04/\sqrt m$: con $m = 2^{14}$ registros, 0.81 %. No reproduciremos esa demostración; el laboratorio lo comprueba empíricamente. La memoria también tiene una lectura bonita: un registro guarda un número del orden de $\log_2 n$, que cabe en $\log_2\log_2 n$ bits (de ahí el nombre). Con un hash de 64 bits y $p = 14$, $\rho \le 51$ y bastan 6 bits: $2^{14} \cdot 6 / 8 = 12\,288$ bytes cuentan hasta $2^{64}$ elementos con un error típico del 0.81 %.
+
+<Figure title="Los registros de HyperLogLog" interactive caption="Un stream de 30 000 direcciones IP, un 40 % de ellas repetidas. Arriba, el hash de 32 bits del último elemento: los $p$ bits naranjas eligen el registro, los ceros rojos cuentan y el primer 1 (magenta) fija $\rho$. Reproduce: los primeros pasos van de uno en uno (mira qué pasa con una IP repetida) y luego se aceleran mientras los registros se calientan. Abajo a la izquierda, la estimación frente al valor real con la banda de $\pm 2$ errores típicos; desactiva la corrección y vuelve al principio: con pocos elementos la media armónica se queda clavada cerca de $0.7\,m$. A la derecha, el error relativo en 300 conjuntos de 10 000 elementos frente a la campana de desviación $1.04/\sqrt m$: multiplica $m$ por 4 y la campana se estrecha a la mitad.">
+  <HLLRegisters client:visible />
+</Figure>
+
+### Las correcciones
+
+La fórmula cruda falla en los extremos, y las correcciones forman parte del algoritmo.
+
+**Cardinales pequeños.** Si $n$ es pequeño frente a $m$, la mayoría de los registros siguen a 0 y cada uno aporta $2^0 = 1$ a la suma: con todos a 0, $E = \alpha_m m$, unos $0.72\,m$, aunque no se haya visto nada. Pero en ese régimen hay un estimador mejor, el **conteo lineal** (linear counting; Whang, Vander-Zanden y Taylor, 1990): si $V$ registros están a 0, como cada uno se libra de los $n$ elementos con probabilidad $(1 - 1/m)^n \approx e^{-n/m}$, se tiene $\E[V] \approx m e^{-n/m}$, y despejando,
+
+$$
+\hat n = m \ln\frac{m}{V}.
+$$
+
+La regla del artículo: si $E \le \frac{5}{2} m$ y $V > 0$, se devuelve el conteo lineal.
+
+**Cardinales grandes.** Con un hash de 32 bits, cuando $n$ se acerca a $2^{32}$ empiezan a colisionar hashes de elementos distintos, y el artículo corrige con $E^* = -2^{32}\ln(1 - E/2^{32})$ si $E > 2^{32}/30$. Con 64 bits el problema desaparece en la práctica.
+
+**HyperLogLog++.** Heule, Nunkesser y Hall (2013), en Google, describieron las mejoras que usan hoy casi todas las implementaciones: hash de 64 bits, una **corrección empírica del sesgo** del estimador crudo para $E \le 5m$ (interpolando tablas medidas por simulación), un umbral empírico para cambiar al conteo lineal y una **representación dispersa** que, mientras hay pocos elementos, guarda solo los pares (registro, valor) no nulos. Esa corrección del sesgo no es un detalle: justo por encima del umbral $\frac{5}{2}m$ el estimador crudo sobreestima del orden de un 2 %, y una celda del laboratorio lo mide.
+
+## Sketches fusionables
+
+En un sistema distribuido los datos no pasan por un único sitio: cada servidor, cada partición de una tabla y cada intervalo de tiempo tiene su propio flujo. Lo que se necesita es poder resumir cada trozo por separado y **combinar los resúmenes** sin volver a los datos.
+
+<Definition title="Sketch fusionable">
+Un resumen es <Concept id="m08.mergeable-sketches">fusionable</Concept> (mergeable; Agarwal, Cormode, Huang, Phillips, Wei y Yi, 2012) si existe una operación $\operatorname{merge}$ tal que, para dos streams $A$ y $B$ resumidos con los mismos parámetros y las mismas funciones hash, $\operatorname{merge}(S(A), S(B))$ cumple la misma garantía de error, con el mismo tamaño, que el resumen $S(A \cup B)$ de la concatenación. En particular, se pueden fusionar en cualquier orden y en árbol, sin que el error crezca con el número de fusiones.
+</Definition>
+
+| Sketch | Fusión | Por qué funciona |
+|---|---|---|
+| filtro de Bloom | OR bit a bit | los bits de $A \cup B$ son la unión de los de $A$ y $B$; resultado idéntico |
+| count-min, Count Sketch | suma de matrices | son lineales: $\mat{S}\vb{f}_A + \mat{S}\vb{f}_B = \mat{S}(\vb{f}_A + \vb{f}_B)$; resultado idéntico |
+| HyperLogLog | máximo registro a registro | el máximo de $\rho$ sobre $A \cup B$ es el máximo de los dos máximos; resultado idéntico |
+| muestra por claves aleatorias | las $k$ claves menores de la unión | cada una de las $k$ menores de $A \cup B$ está entre las $k$ menores de su parte |
+| Misra-Gries | sumar contadores y restar el $(k+1)$-ésimo mayor | el error sigue acotado por $(n_A + n_B)/(k+1)$ |
+
+Las tres primeras fusiones son **exactas**: el resultado es bit a bit el mismo que si todo el stream hubiera pasado por un único sketch. Por eso estas estructuras son la base de la analítica aproximada a escala. Redis guarda HyperLogLog de 12 KB con `PFADD`, `PFCOUNT` y `PFMERGE`; BigQuery ofrece `APPROX_COUNT_DISTINCT` y las funciones `HLL_COUNT`, basadas en HyperLogLog++, y Spark tiene `approx_count_distinct`; la biblioteca Apache DataSketches ofrece versiones de producción, fusionables y serializables, de la mayoría de los de esta lección y de muchos más. El patrón típico es guardar un HyperLogLog por día y por país en una tabla y responder «usuarios únicos de la semana en Europa» fusionando 7 × 27 sketches en milisegundos, algo imposible con contadores exactos de distintos, que no se pueden sumar. Lo mismo pasa con los percentiles de latencia en los sistemas de monitorización, que usan sketches de cuantiles fusionables (KLL, t-digest, DDSketch) de la misma familia que el <Ref to="m11.weighted-quantile-sketch">sketch de cuantiles ponderado</Ref> de XGBoost, y así es como un servicio de inferencia de modelos a escala agrega, réplica a réplica, sus estadísticas de latencia y de uso.
+
+Dos advertencias. La primera: fusionar exige **las mismas funciones hash y los mismos parámetros** ($m$, $k$, $w$, $d$, semillas). Dos count-min con semillas distintas no se pueden sumar, y no hay forma de detectarlo mirando los contadores. La segunda: la unión se fusiona bien, la **intersección no**. El AND de dos filtros de Bloom no es el filtro de la intersección (tiene más falsos positivos), y estimar $\abs{A \cap B}$ con HyperLogLog por inclusión-exclusión, $\abs{A} + \abs{B} - \abs{A \cup B}$, arrastra un error proporcional a $\abs{A \cup B}$, inútil cuando la intersección es pequeña. Para similitudes de conjuntos la herramienta es <Ref to="m20.minhash">MinHash</Ref>, que verás en la deduplicación de corpus.
+
+## Implementación desde cero
+
+Las celdas construyen una pequeña biblioteca de sketches con numpy. Todas las funciones hash salen de una familia universal concreta, la de **multiplicar, sumar y desplazar** de Dietzfelbinger: para claves de 32 bits, $h_{a,b}(x) = \lfloor ((a x + b) \bmod 2^{64}) / 2^{32}\rfloor$ con $a, b$ aleatorios de 64 bits es fuertemente universal, y en numpy la aritmética de `uint64` ya es módulo $2^{64}$. Los streams sintéticos son de $10^5$ a $10^6$ elementos para que cada celda tarde pocos segundos en el navegador; en tu máquina, con CPython, puedes multiplicarlos por 10.
+
+Primero el reservorio y su versión ponderada. La prueba de uniformidad no mira solo las probabilidades marginales, sino la frecuencia de cada uno de los $\binom{6}{2} = 15$ subconjuntos posibles.
+
+```python run title="Muestreo por reservorio y su versión ponderada"
+import numpy as np
+import random
+import heapq
+from itertools import combinations
+
+def reservoir(stream, k, rng):
+    """Algoritmo R: muestra uniforme de k elementos de un stream de longitud desconocida."""
+    R = []
+    for t, x in enumerate(stream):          # x es el elemento número t + 1
+        if t < k:
+            R.append(x)
+        else:
+            j = rng.randrange(t + 1)        # uniforme en {0, ..., t}
+            if j < k:                       # con probabilidad k / (t + 1)
+                R[j] = x
+    return R
+
+rng = random.Random(0)
+n, k, reps = 6, 2, 30000
+cuenta = {S: 0 for S in combinations(range(n), k)}
+for _ in range(reps):
+    cuenta[tuple(sorted(reservoir(range(n), k, rng)))] += 1
+esperado = reps / len(cuenta)
+chi2 = sum((c - esperado) ** 2 / esperado for c in cuenta.values())
+print(f"{len(cuenta)} subconjuntos de tamaño {k}: frecuencias entre {min(cuenta.values())} y {max(cuenta.values())} (esperado {esperado:.0f})")
+print(f"chi cuadrado = {chi2:.1f} con {len(cuenta) - 1} grados de libertad (el 95 % de las veces queda por debajo de 23.7)")
+
+def reservoir_ponderado(stream, k, rng):
+    """Efraimidis-Spirakis (A-Res): clave u^(1/w) y se quedan las k mayores."""
+    H = []
+    for x, w in stream:
+        clave = rng.random() ** (1.0 / w)
+        if len(H) < k:
+            heapq.heappush(H, (clave, x))
+        elif clave > H[0][0]:
+            heapq.heapreplace(H, (clave, x))
+    return [x for _, x in H]
+
+pesos = [1, 2, 3, 4]
+veces = np.zeros(len(pesos))
+for _ in range(20000):
+    veces[reservoir_ponderado(list(enumerate(pesos)), 1, rng)[0]] += 1
+print("k = 1, frecuencia de cada elemento:", np.round(veces / 20000, 3), "  w / W:", np.round(np.array(pesos) / sum(pesos), 3))
+```
+
+Ahora los elementos frecuentes sobre un stream de Zipf de $10^5$ elementos con 99 contadores. Space-Saving usa un montículo «perezoso»: cada incremento añade una entrada nueva y las caducadas se descartan al sacar el mínimo.
+
+```python run title="Misra-Gries, Space-Saving y su fusión"
+from collections import Counter
+
+def misra_gries(stream, k):
+    C = {}
+    for x in stream:
+        if x in C:
+            C[x] += 1
+        elif len(C) < k:
+            C[x] = 1
+        else:                                   # se cancelan k + 1 apariciones distintas
+            for y in list(C):
+                C[y] -= 1
+                if C[y] == 0:
+                    del C[y]
+    return C
+
+def space_saving(stream, k):
+    C, heap = {}, []                            # montículo perezoso de (cuenta, elemento)
+    for x in stream:
+        if x in C:
+            C[x] += 1
+        elif len(C) < k:
+            C[x] = 1
+        else:
+            while heap[0][0] != C.get(heap[0][1]):   # descarta entradas caducadas
+                heapq.heappop(heap)
+            c, y = heapq.heappop(heap)
+            del C[y]
+            C[x] = c + 1                        # hereda la cuenta del expulsado
+        heapq.heappush(heap, (C[x], x))
+    return C
+
+gen = np.random.default_rng(1)
+U, s, N = 10_000, 1.1, 100_000
+p = 1 / np.arange(1, U + 1) ** s
+p /= p.sum()
+stream = gen.choice(U, size=N, p=p).tolist()
+f = Counter(stream)
+k = 99
+mg, ss = misra_gries(stream, k), space_saving(stream, k)
+err_mg = [f[x] - mg.get(x, 0) for x in f]
+err_ss = [ss[x] - f[x] for x in ss]
+print(f"Misra-Gries:  infraestima como mucho {max(err_mg)} (cota n/(k+1) = {N // (k + 1)}); nunca sobreestima: {min(err_mg) >= 0}")
+print(f"Space-Saving: sobreestima como mucho {max(err_ss)} (cota n/k = {N / k:.0f}); nunca infraestima: {min(err_ss) >= 0}")
+pesados = [x for x in f if f[x] > N / (k + 1)]
+print(f"{len(pesados)} elementos con f > n/(k+1); todos tienen contador en Misra-Gries: {all(x in mg for x in pesados)}")
+print("   x      f     MG     SS")
+for x, c in f.most_common(5):
+    print(f"{x:4d} {c:6d} {mg.get(x, 0):6d} {ss.get(x, 0):6d}")
+
+def fusionar_mg(A, B, k):
+    C = Counter(A) + Counter(B)
+    if len(C) <= k:
+        return dict(C)
+    resta = sorted(C.values(), reverse=True)[k]        # la (k+1)-ésima mayor cuenta
+    return {x: c - resta for x, c in C.items() if c > resta}
+
+M = fusionar_mg(misra_gries(stream[: N // 2], k), misra_gries(stream[N // 2:], k), k)
+print(f"fusión de las dos mitades: {len(M)} contadores, error máximo {max(f[x] - M.get(x, 0) for x in f)} (cota {N // (k + 1)})")
+```
+
+Misra-Gries infraestima todos los primeros puestos en la misma cantidad, el número de pasos de decremento $D$, que aquí queda bastante por debajo de la cota $n/(k+1) = 1000$; Space-Saving acierta exactamente los primeros puestos porque nunca los ha expulsado. La fusión mantiene la cota.
+
+El filtro de Bloom, dimensionado para un 1 % con $10^5$ claves, y las tres formas de elegir las posiciones:
+
+```python run title="Filtro de Bloom con hashing universal"
+import sys
+
+class MultiplyAddShift:
+    """h(x) = ((a x + b) mod 2^64) >> 32 para claves de 32 bits: familia fuertemente universal."""
+    def __init__(self, gen):
+        self.a, self.b = gen.integers(0, 2**64, size=2, dtype=np.uint64)     # a, b uniformes de 64 bits
+    def __call__(self, x):
+        x = np.asarray(x, dtype=np.uint64)
+        return (self.a * x + self.b) >> np.uint64(32)          # en [0, 2^32)
+
+def a_rango(h, m):
+    return (h * np.uint64(m)) >> np.uint64(32)                 # [0, 2^32) -> [0, m) sin módulo
+
+class Bloom:
+    def __init__(self, m, k, gen, modo="independientes"):
+        self.m, self.k, self.modo = m, k, modo
+        self.bits = np.zeros(m, dtype=bool)                    # un byte por bit, por claridad
+        self.h = [MultiplyAddShift(gen) for _ in range(max(k, 2))]
+    def posiciones(self, x):
+        if self.modo == "independientes":
+            return [a_rango(h(x), self.m) for h in self.h[: self.k]]
+        g1 = a_rango(self.h[0](x), self.m)
+        if self.modo == "doble":                               # Kirsch-Mitzenmacher: g1 + i g2
+            g2 = 1 + a_rango(self.h[1](x), self.m - 1)
+            return [(g1 + np.uint64(i) * g2) % np.uint64(self.m) for i in range(self.k)]
+        return [(g1 + np.uint64(i)) % np.uint64(self.m) for i in range(self.k)]   # consecutivas: mal
+    def add(self, x):
+        for pos in self.posiciones(x):
+            self.bits[pos] = True
+    def contiene(self, x):
+        r = np.ones(np.shape(x), dtype=bool)
+        for pos in self.posiciones(x):
+            r &= self.bits[pos]
+        return r
+
+def dimensionar(n, p):
+    m = int(np.ceil(-n * np.log(p) / np.log(2) ** 2))
+    return m, max(1, round(m / n * np.log(2)))
+
+gen = np.random.default_rng(2)
+n, objetivo = 100_000, 0.01
+m, kb = dimensionar(n, objetivo)
+claves = gen.permutation(np.unique(gen.integers(0, 2**32, size=3 * n, dtype=np.uint64)))[: 2 * n]   # 2n claves distintas
+dentro, fuera = claves[:n], claves[n:]
+print(f"n = {n}, objetivo {objetivo}: m = {m} bits ({m / 8 / 1024:.0f} KiB, {m / n:.2f} bits por clave), k = {kb}")
+for modo in ["independientes", "doble", "consecutivas"]:
+    B = Bloom(m, kb, gen, modo)
+    B.add(dentro)
+    assert B.contiene(dentro).all()                            # nunca hay falsos negativos
+    print(f"  {modo:15s} falsos positivos {B.contiene(fuera).mean():.4f}   (teoría {(1 - np.exp(-kb * n / m)) ** kb:.4f})")
+conjunto = set(dentro.tolist())
+bytes_set = sys.getsizeof(conjunto) + sum(sys.getsizeof(x) for x in conjunto)
+print(f"memoria: set de Python {bytes_set / 2**20:.1f} MiB frente a {m / 8 / 2**10:.0f} KiB del filtro con los bits empaquetados")
+```
+
+Count-min y Count Sketch sobre un millón de apariciones de $10^5$ elementos con ley de Zipf. El count-min recibe el stream en diez bloques, lo que muestra que procesar por bloques y procesar uno a uno da lo mismo (es lineal):
+
+```python run title="Count-min y Count Sketch"
+gen = np.random.default_rng(3)
+U, s, N = 100_000, 1.1, 1_000_000
+p = 1 / np.arange(1, U + 1) ** s
+p /= p.sum()
+stream = gen.choice(U, size=N, p=p).astype(np.uint64)
+f = np.bincount(stream.astype(np.int64), minlength=U)
+
+class CountMin:
+    def __init__(self, w, d, gen):
+        self.w, self.d = w, d
+        self.h = [MultiplyAddShift(gen) for _ in range(d)]
+        self.C = np.zeros((d, w), dtype=np.int64)
+    def _col(self, r, xs):
+        return a_rango(self.h[r](xs), self.w).astype(np.int64)
+    def update(self, xs):
+        for r in range(self.d):
+            self.C[r] += np.bincount(self._col(r, xs), minlength=self.w)
+    def query(self, xs):
+        return np.min([self.C[r, self._col(r, xs)] for r in range(self.d)], axis=0)
+    def merge(self, otro):
+        self.C += otro.C                                     # mismas funciones hash: basta sumar
+
+class CountSketch(CountMin):
+    def __init__(self, w, d, gen):
+        super().__init__(w, d, gen)
+        self.g = [MultiplyAddShift(gen) for _ in range(d)]   # signos, independientes de las columnas
+    def _signo(self, r, xs):
+        return 1 - 2 * (self.g[r](xs) >> np.uint64(31)).astype(np.int64)
+    def update(self, xs):
+        for r in range(self.d):
+            self.C[r] += np.bincount(self._col(r, xs), weights=self._signo(r, xs), minlength=self.w).astype(np.int64)
+    def query(self, xs):
+        return np.median([self._signo(r, xs) * self.C[r, self._col(r, xs)] for r in range(self.d)], axis=0)
+
+eps, delta = 1e-3, 1e-2
+w, d = int(np.ceil(np.e / eps)), int(np.ceil(np.log(1 / delta)))
+cm = CountMin(w, d, gen)
+for bloque in np.array_split(stream, 10):
+    cm.update(bloque)
+cs = CountSketch(w, d, gen)
+cs.update(stream)
+xs = np.arange(U, dtype=np.uint64)
+e_cm, e_cs = cm.query(xs) - f, cs.query(xs) - f
+print(f"w = {w}, d = {d}: {w * d} contadores frente a {U} elementos del universo")
+print(f"count-min:    error mínimo {e_cm.min()} (nunca infraestima), medio {e_cm.mean():.1f}, máximo {e_cm.max()}")
+print(f"              fracción con error > eps N = {eps * N:.0f}: {np.mean(e_cm > eps * N):.4f} (garantía: <= {delta})")
+print(f"Count Sketch: error medio {e_cs.mean():+.2f} (insesgado), |error| medio {np.abs(e_cs).mean():.1f}, máximo {np.abs(e_cs).max():.0f}")
+print(f"||f||_1 = {N}, ||f||_2 = {np.sqrt((f.astype(float) ** 2).sum()):.0f}")
+top = np.argsort(-f)[:10]
+raros = np.where((f > 0) & (f <= 5))[0]
+for nombre, e in [("count-min", e_cm), ("Count Sketch", e_cs)]:
+    print(f"{nombre:13s} error relativo medio: 10 más frecuentes {np.mean(np.abs(e[top]) / f[top]):.3%}, elementos con f <= 5 {np.mean(np.abs(e[raros]) / f[raros]):.0%}")
+```
+
+La garantía del count-min se cumple con muchísima holgura: el teorema permite que un 1 % de los elementos supere $\eps N = 1000$ y en la práctica el error máximo es de unas pocas centenas, porque la cota de Markov es pesimista. El error relativo de los elementos con $f \le 5$ es de miles por ciento en los dos sketches: es el suelo de ruido de la figura. Count Sketch tiene menos error medio pero un error máximo mayor, porque su error tiene colas en los dos sentidos.
+
+Por último, HyperLogLog con un hash de 64 bits. Para la posición del primer 1 se usa la longitud en bits de los $64 - p$ bits restantes, que `np.frexp` da exactamente porque esos números tienen menos de 53 bits y se representan sin redondeo en un `float64`.
+
+```python run title="HyperLogLog con correcciones y fusión"
+def splitmix64(x):
+    """Hash de 64 bits (finalizador de SplitMix64) vectorizado: una biyección de uint64."""
+    z = np.asarray(x, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+class HyperLogLog:
+    def __init__(self, p=14):
+        self.p, self.m = p, 1 << p
+        self.M = np.zeros(self.m, dtype=np.uint8)
+        self.alpha = 0.7213 / (1 + 1.079 / self.m)
+    def add_hashes(self, h):
+        q = 64 - self.p
+        j = (h >> np.uint64(q)).astype(np.int64)                     # p bits altos: el registro
+        resto = h & np.uint64((1 << q) - 1)                          # los 64 - p bits restantes
+        rho = q - np.frexp(resto.astype(np.float64))[1] + 1          # posición del primer 1
+        np.maximum.at(self.M, j, rho.astype(np.uint8))
+    def add(self, xs):
+        self.add_hashes(splitmix64(xs))
+    def estimate(self, corregir=True):
+        E = self.alpha * self.m ** 2 / np.sum(2.0 ** -self.M.astype(float))
+        V = int(np.sum(self.M == 0))
+        if corregir and E <= 2.5 * self.m and V > 0:
+            return self.m * np.log(self.m / V)                       # conteo lineal
+        return E
+    def merge(self, otro):
+        self.M = np.maximum(self.M, otro.M)
+
+gen = np.random.default_rng(11)
+# enteros aleatorios de 62 bits: con n = 10^6, la probabilidad de que dos coincidan es menor que n^2 / 2^63 < 10^-6
+print("       n   estimación    error   sin corrección")
+for n in [10, 100, 1_000, 10_000, 100_000, 1_000_000]:
+    xs = gen.integers(0, 2**62, size=n)
+    H = HyperLogLog(14)
+    H.add(np.concatenate([xs, xs[: n // 2]]))                          # con repeticiones
+    e = H.estimate()
+    print(f"{n:8d} {e:12.0f} {e / n - 1:+8.2%} {H.estimate(False) / n - 1:+16.1%}")
+
+errores = []
+for _ in range(40):
+    H = HyperLogLog(10)
+    H.add(gen.integers(0, 2**62, size=50_000))
+    errores.append(H.estimate() / 50_000 - 1)
+print(f"m = 1024, 40 repeticiones con n = 50 000: desviación típica {np.std(errores):.4f}; teoría 1.04/sqrt(m) = {1.04 / 32:.4f}")
+
+todos = gen.integers(0, 2**62, size=1_000_000)
+A, B = HyperLogLog(14), HyperLogLog(14)
+A.add(todos[:600_000])
+B.add(todos[400_000:])
+nA, nB = A.estimate(), B.estimate()
+A.merge(B)
+print(f"unión fusionada: {A.estimate():.0f} (real 1 000 000); intersección por inclusión-exclusión: {nA + nB - A.estimate():.0f} (real 200 000)")
+print(f"memoria: {A.m} registros de 6 bits = {A.m * 6 // 8} bytes")
+```
+
+Sin la corrección, con 10 elementos la estimación cruda es de más de diez mil: es el $0.72\,m \approx 11\,800$ de los registros vacíos. Con ella, el error es mínimo en todo el rango. La fusión de dos sketches de 600 000 elementos da la unión con el error típico de siempre, pero la intersección por inclusión-exclusión hereda los errores de los tres términos, de unos 4900, 4900 y 8100 ($0.81\,\%$ de $6\times 10^5$, $6\times 10^5$ y $10^6$). Como los tres sketches comparten elementos, esos errores se compensan en parte: repitiendo el experimento con 30 semillas, el error de la intersección tiene una desviación típica de unos 5000, un 2.5 % de los 200 000. Aquí ha salido con unos 2000 de error, el 1 %, con algo de suerte. Lo grave es que ese error es proporcional a los tamaños de los conjuntos, no al de la intersección: con una intersección de 2000 elementos seguiría siendo de miles, mayor que la propia intersección.
+
+La última celda mide el sesgo del estimador crudo justo por encima del umbral, la razón de la corrección de HyperLogLog++. Con $m = 1024$ el umbral $\frac{5}{2}m$ está en 2560:
+
+```python run title="El sesgo en la zona intermedia"
+gen = np.random.default_rng(22)
+reps = 300
+print("    n    n/m   error medio   desviación   usa conteo lineal")
+for n in [1500, 2300, 2500, 2700, 3000, 3500, 4000, 5000, 8000]:
+    e, lineal = [], 0
+    for _ in range(reps):
+        H = HyperLogLog(10)
+        H.add(gen.integers(0, 2**62, size=n))
+        e.append(H.estimate() / n - 1)
+        lineal += H.estimate() != H.estimate(corregir=False)
+    print(f"{n:5d} {n / 1024:6.2f} {np.mean(e):+11.2%} {np.std(e):11.2%} {lineal / reps:14.0%}")
+print(f"(error estándar de cada media: unos {0.03 / np.sqrt(reps):.2%})")
+```
+
+Lejos del umbral los dos estimadores son prácticamente insesgados: el conteo lineal a la izquierda y la media armónica a partir de unas $4m$. En medio, no. Con $n \approx 2.4\,m$, en unas ejecuciones la estimación cruda queda por debajo de $\frac{5}{2}m$ y manda el conteo lineal, y en otras queda por encima y manda la media armónica, que en esa zona sobreestima: la media sube en torno a un 1.4 % y la desviación crece. Justo por encima, con $n \approx 2.6\,m$, la media armónica sobreestima de media casi un 2 %, más de la mitad de su propio error típico del 3.25 %; el sesgo baja a un par de décimas hacia $4m$ y desaparece hacia $5m$. Una simulación con 8000 repeticiones por punto (error estándar de unos 0.04 puntos porcentuales) da $+0.2\,\%$, $+1.4\,\%$, $+1.9\,\%$, $+1.2\,\%$, $+0.6\,\%$ y $+0.2\,\%$ para $n/m = 2.25$, $2.44$, $2.64$, $2.93$, $3.42$ y $3.91$, y $+0.04\,\%$ para $4.88$. HyperLogLog++ resta ese sesgo con una tabla medida por simulación.
+
+## Análisis de logs en streaming
+
+Ahora con un problema completo: un log sintético de 300 000 peticiones web con tres columnas (IP, ruta y código de estado), que leemos en trozos de 10 000 líneas, como si llegaran por la red, y de una sola pasada sacamos tres cosas: IP distintas con HyperLogLog, rutas más frecuentes con count-min y candidatos, y una muestra uniforme de 1000 líneas por claves aleatorias. Las cadenas se convierten en enteros con `pd.util.hash_array`, el hash vectorizado de 64 bits de pandas. Al final, pandas calcula las respuestas exactas.
+
+```python run title="Una pasada sobre un log de accesos"
+import pandas as pd
+
+gen = np.random.default_rng(5)
+n_ips, n_rutas, N = 50_000, 300, 300_000
+ips = np.array([f"{a}.{b}.{c}.{d}" for a, b, c, d in gen.integers(1, 255, size=(n_ips, 4))])
+rutas = np.array([f"/api/recurso/{i}" for i in range(n_rutas)])
+actividad = gen.pareto(1.2, n_ips) + 1                       # unas pocas IP generan mucho tráfico
+p_ruta = 1 / np.arange(1, n_rutas + 1) ** 1.05
+log = pd.DataFrame({
+    "ip": ips[gen.choice(n_ips, size=N, p=actividad / actividad.sum())],
+    "ruta": rutas[gen.choice(n_rutas, size=N, p=p_ruta / p_ruta.sum())],
+    "estado": gen.choice([200, 304, 404, 500], size=N, p=[0.86, 0.08, 0.05, 0.01]),
+})
+
+def hash64(col):
+    return pd.util.hash_array(col.to_numpy())                    # uint64
+
+def resumir(trozos, semilla):
+    """Una pasada: HLL de IP, count-min de rutas con candidatos y muestra bottom-k."""
+    hll = HyperLogLog(12)
+    cm = CountMin(2048, 5, np.random.default_rng(6))             # semilla fija: sketches fusionables
+    candidatos, k_muestra, vistos = {}, 1000, 0
+    claves, muestra = np.empty(0), log.iloc[:0]
+    g = np.random.default_rng(semilla)
+    for trozo in trozos:
+        vistos += len(trozo)
+        hll.add_hashes(hash64(trozo["ip"]))
+        h32 = hash64(trozo["ruta"]) & np.uint64(0xFFFFFFFF)       # claves de 32 bits para el count-min
+        cm.update(h32)
+        rutas_t, idx = np.unique(trozo["ruta"].to_numpy(), return_index=True)
+        for r, e, h in zip(rutas_t, cm.query(h32[idx]), h32[idx]):
+            if e >= 0.005 * vistos:                              # candidata: más del 0.5 % de lo visto
+                candidatos[r] = h
+        claves = np.concatenate([claves, g.random(len(trozo))])  # claves aleatorias: se quedan las k menores
+        muestra = pd.concat([muestra, trozo])
+        sel = np.argsort(claves)[:k_muestra]
+        claves, muestra = claves[sel], muestra.iloc[sel]
+    return hll, cm, candidatos, muestra
+
+trozos = [log.iloc[i:i + 10_000] for i in range(0, N, 10_000)]
+hll, cm, cand, muestra = resumir(trozos, 7)
+
+exacto = log["ip"].nunique()
+print(f"IP distintas: HyperLogLog {hll.estimate():.0f}, exacto {exacto} ({hll.estimate() / exacto - 1:+.2%}; error típico {1.04 / 64:.1%})")
+vc = log["ruta"].value_counts()
+est = {r: cm.query(np.array([h], dtype=np.uint64))[0] for r, h in cand.items()}
+top = sorted(est, key=est.get, reverse=True)[:6]
+print(f"\n{'ruta':16s} {'count-min':>9s} {'exacto':>7s}")
+for r in top:
+    print(f"{r:16s} {est[r]:9d} {vc[r]:7d}")
+print("las 6 más frecuentes coinciden con las exactas:", top == list(vc.index[:6]))
+print("\nproporción de cada código de estado:")
+print(pd.DataFrame({"muestra (1000)": muestra["estado"].value_counts(normalize=True),
+                    "log completo": log["estado"].value_counts(normalize=True)}).round(3).to_string())
+```
+
+Con 300 rutas y 2048 columnas el count-min apenas tiene colisiones entre las rutas frecuentes y sus estimaciones son exactas o casi; HyperLogLog con $2^{12}$ registros (3 KiB) se desvía un 2.9 %, 1.8 veces su error típico del 1.6 % (en una ejecución concreta, una desviación así o mayor aparece aproximadamente una vez de cada catorce, y es una buena vacuna contra leer el error típico como un error máximo); y la muestra de 1000 líneas reproduce las proporciones de los códigos de estado con el error de muestreo esperable, del orden de $\sqrt{0.86 \cdot 0.14/1000} \approx 1.1$ puntos para el 200. El verdadero interés está en la fusión: si el log viniera de dos servidores, cada uno con su propio resumen, el resultado combinado sería idéntico.
+
+```python run title="Dos servidores, un resumen"
+hll1, cm1, cand1, m1 = resumir(trozos[:12], 8)                  # servidor 1: 120 000 líneas
+hll2, cm2, cand2, m2 = resumir(trozos[12:], 9)                  # servidor 2: 180 000 líneas
+hll1.merge(hll2)
+cm1.merge(cm2)
+print("HLL fusionado idéntico al de una sola pasada:", np.array_equal(hll1.M, hll.M))
+print("count-min fusionado idéntico:", np.array_equal(cm1.C, cm.C))
+e1, e2 = log.iloc[:120_000]["ip"].nunique(), log.iloc[120_000:]["ip"].nunique()
+print(f"IP distintas en la unión: HyperLogLog fusionado {hll1.estimate():.0f}, exacto {exacto}")
+print(f"exactos por servidor: {e1} + {e2} = {e1 + e2}, que cuenta dos veces las {e1 + e2 - exacto} IP comunes")
+```
+
+Los registros de HyperLogLog y los contadores del count-min fusionados son idénticos, bit a bit, a los de la pasada única: la fusión de estos dos sketches es exacta. En cambio, los recuentos exactos de distintos de cada servidor no se pueden sumar, porque las IP que visitan los dos se contarían dos veces; esa es la propiedad que hace tan útiles los sketches fusionables en una base de datos.
+
+## Errores típicos
+
+<Warning title="Usar funciones hash correlacionadas para las k posiciones">
+Las $k$ posiciones de un filtro de Bloom deben comportarse como independientes. Posiciones consecutivas, $k$ trozos de un hash de 32 bits con $m$ grande o $g_i = h_1 + i h_2$ con $h_2(x) = 0$ posible rompen el análisis: en el laboratorio, las consecutivas multiplican por más de 20 la tasa de falsos positivos. Usa $k$ funciones de una familia universal con semillas independientes o el doble hashing de Kirsch y Mitzenmacher con $h_2(x) \ne 0$. Lo mismo vale para las filas de un count-min: si comparten función hash, el mínimo no mejora nada.
+</Warning>
+
+<Warning title="Borrar de un filtro de Bloom estándar">
+Poner a 0 los $k$ bits de una clave borra también bits de otras claves, y aparecen **falsos negativos**, que el filtro garantizaba que no existían: un crawler volvería a descargar páginas vistas, o, peor, una caché negativa dejaría pasar lo que debía bloquear. Si necesitas borrar, usa un filtro con conteo o un filtro cuckoo, o reconstruye el filtro periódicamente.
+</Warning>
+
+<Warning title="Ignorar las correcciones de HyperLogLog para cardinales pequeños">
+La fórmula $\alpha_m m^2/\sum_j 2^{-M_j}$ vale unas $0.72\,m$ con el sketch vacío. Con $m = 2^{14}$, un día con 300 usuarios se estimaría en más de 11 000. El conteo lineal (o la representación dispersa de HyperLogLog++) no es opcional, y en la zona de transición, entre $\frac{5}{2}m$ y unas $4m$, el estimador crudo tiene un sesgo de hasta un 2 % que solo corrige HyperLogLog++.
+</Warning>
+
+<Warning title="Confundir error aditivo con error relativo">
+El count-min garantiza $\hat f_x \le f_x + \eps n$, un error **aditivo** respecto al total. Para un elemento con $f_x \ll \eps n$ el error relativo puede ser de miles por ciento: la estimación de un elemento raro es esencialmente ruido. Úsalo para elementos con $f_x \gg \eps n$ (los frecuentes), o para decidir si un elemento supera un umbral alto, nunca para comparar frecuencias pequeñas. Count Sketch cambia la escala del error a $\eps\norm{\vb{f}}_2$, que ayuda cuando la distribución está repartida, pero sigue siendo aditivo.
+</Warning>
+
+<Warning title="Fusionar sketches con parámetros o semillas distintos">
+Dos count-min de la misma anchura con funciones hash distintas se pueden sumar sin error de ejecución, y el resultado es basura silenciosa. Lo mismo con dos HyperLogLog con distinto $p$ o distinto hash. Guarda los parámetros y las semillas junto al sketch y compruébalos antes de fusionar, como hacen las bibliotecas serias.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="bloom-megabytes" title="Dimensionar un filtro de Bloom: memoria" difficulty={2} question="Quieres un filtro de Bloom para $n = 10^8$ URL con una tasa de falsos positivos del 0.1 %. ¿Cuántos megabytes ($10^6$ bytes) ocupa el array de bits con el $m$ óptimo?" answer={179.72} rtol={0.01} hints={[String.raw`Con el $k$ óptimo, la tasa es $e^{-(m/n)(\ln 2)^2}$.`, String.raw`Despeja $m = n\ln(1/p)/(\ln 2)^2$ y divide entre 8 para pasar a bytes.`]} solution="$m = 10^8 \cdot \ln(1000)/(\ln 2)^2 = 10^8 \cdot 6.9078/0.48045 \approx 1.4378\times 10^9$ bits, es decir, 14.38 bits por URL. En bytes, $1.4378\times 10^9/8 \approx 1.797\times 10^8$, unos 179.7 MB (171.4 MiB). Una tabla hash con las URL de 80 bytes ocuparía más de 8 GB." commonMistakes={{ "171.39": "Has dividido entre $2^{20}$: eso son MiB. El enunciado pide megabytes de $10^6$ bytes.", "1437.76": "Son megabits. Falta dividir entre 8.", "124.57": String.raw`Has usado $m = n\ln(1/p)/\ln 2$: el denominador es $(\ln 2)^2$.` }} />
+
+<NumericExercise id="bloom-k" title="Dimensionar un filtro de Bloom: hashes" difficulty={1} question="Para el filtro del ejercicio anterior ($n = 10^8$, $p = 0.1\,\%$, $m$ óptimo), ¿cuántas funciones hash hay que usar? Da el entero más próximo al óptimo." answer={10} hints={[String.raw`$k^* = (m/n)\ln 2$.`, String.raw`Con el $m$ óptimo, $k^* = \log_2(1/p)$.`]} solution="$k^* = (m/n)\ln 2 = 14.378 \cdot 0.6931 \approx 9.97$, es decir, $\log_2 1000 \approx 9.97$. Se usan 10 hashes. Con $k = 10$ la tasa es $(1 - e^{-10/14.378})^{10} \approx 0.00100$." commonMistakes={{ "7": String.raw`Has calculado $\ln(1/p) = 6.9$. El óptimo es $\log_2(1/p)$, en base 2.`, "14": String.raw`Eso son los bits por elemento, $m/n$. Falta multiplicar por $\ln 2$.`, "9": "$9.97$ redondea a 10." }} />
+
+<NumericExercise id="cm-contadores" title="Dimensionar un count-min" difficulty={1} question="¿Cuántos contadores en total ($w \cdot d$) necesita un count-min con $\varepsilon = 10^{-3}$ y $\delta = 10^{-2}$, con $w = \lceil e/\varepsilon \rceil$ y $d = \lceil \ln(1/\delta) \rceil$?" answer={13595} hints={[String.raw`$e/\varepsilon = 2718.28\ldots$ y $\ln 100 = 4.605\ldots$`, "Redondea los dos hacia arriba antes de multiplicar."]} solution="$w = \lceil 2718.28 \rceil = 2719$ y $d = \lceil 4.605 \rceil = 5$, así que $wd = 13\,595$ contadores: con 4 bytes cada uno, 54 KB, independientemente del tamaño del universo." commonMistakes={{ "2719": "Esa es solo la anchura; faltan las $d = 5$ filas.", "19033": String.raw`Has usado $\log_2 100 \approx 6.64$; la profundidad usa el logaritmo natural.`, "13590": String.raw`Has redondeado $e/\varepsilon$ hacia abajo: $w = \lceil 2718.28 \rceil = 2719$.` }} />
+
+<NumericExercise id="hll-bytes" title="Memoria de HyperLogLog" difficulty={2} question="Quieres un HyperLogLog con error típico $1.04/\sqrt{m}$ de como mucho el 1 %, con $m$ potencia de 2 y registros de 6 bits empaquetados. ¿Cuántos bytes ocupan los registros?" answer={12288} hints={[String.raw`$1.04/\sqrt{m} \le 0.01$ exige $m \ge 104^2$.`, String.raw`La menor potencia de 2 que supera $10\,816$ es $2^{14}$.`]} solution="$m \ge (1.04/0.01)^2 = 10\,816$, y la menor potencia de 2 es $m = 2^{14} = 16\,384$, con error típico $1.04/128 = 0.81\,\%$. Con 6 bits por registro: $16\,384 \cdot 6/8 = 12\,288$ bytes, los 12 KB que usa Redis." commonMistakes={{ "8112": String.raw`Has usado $m = 10\,816$, que no es potencia de 2: los registros se indexan con $p$ bits del hash.`, "16384": "Has contado un byte por registro; el enunciado los empaqueta en 6 bits.", "6144": String.raw`Con $m = 2^{13}$ el error típico es $1.04/90.5 = 1.15\,\%$, por encima del 1 %.` }} />
+
+<NumericExercise id="mg-error" title="Cuánto puede infraestimar Misra-Gries" difficulty={1} question="Un stream de $n = 10^7$ consultas se resume con Misra-Gries con $k = 999$ contadores. ¿Cuál es la mayor infraestimación posible de una frecuencia, según el teorema?" answer={10000} hints={["Cada paso de decremento destruye $k + 1$ apariciones."]} solution="$f_x - \hat f_x \le D \le n/(k+1) = 10^7/1000 = 10^4$. Toda consulta que aparezca más de 10 000 veces (el 0.1 % del stream) está garantizada en la tabla." commonMistakes={{ "10010": "Es $n/(k+1)$, no $n/k$; con $k = 999$ el denominador es exactamente 1000.", "1000": "Ese es el denominador $k + 1$, no la cota." }} />
+
+<Quiz id="elegir-sketch" title="La estructura adecuada para cada pregunta" difficulty={2} question="¿Cuáles de estas asignaciones de pregunta a estructura son correctas?" options={["«¿He visto ya esta URL?» en un crawler: un filtro de Bloom, aceptando saltarse alguna página nueva por un falso positivo.", "«¿Cuántos usuarios distintos hoy?»: un count-min, sumando los contadores de una fila.", "«¿Usuarios únicos de la semana?» a partir de los de cada día: un HyperLogLog por día y el máximo registro a registro de los siete.", "«¿Qué consultas son las más frecuentes?»: Misra-Gries o Space-Saving, o un count-min con un montículo de candidatos.", "«Una muestra uniforme de 1000 eventos del día»: los 1000 primeros eventos.", "«Una muestra uniforme de 1000 eventos de 50 servidores»: un reservorio de 1000 en cada servidor y 1000 elegidos al azar de las 50 000 muestras."]} answer={[0, 2, 3]} optionNotes={["Correcto. Sin falsos negativos, una página ya vista nunca se descarga dos veces; el falso positivo hace que se salte una página nueva con probabilidad $p$, que se fija al dimensionar.", String.raw`Incorrecto: la suma de una fila es $\|\vb{f}\|_1$, el número total de eventos, no el de usuarios distintos. Un usuario con 100 eventos suma 100.`, "Correcto: el máximo de los registros es exactamente el HyperLogLog de la unión de los siete días. Sumar las siete estimaciones contaría varias veces a quien vuelve.", "Correcto: cualquiera de los dos garantiza encontrar todo elemento por encima de una fracción fija del stream.", "Incorrecto: los primeros eventos son los de madrugada, no una muestra uniforme del día. Hace falta un reservorio.", "Incorrecto: si un servidor recibe diez veces más tráfico que otro, sus eventos deberían estar diez veces más representados. Hay que ponderar por el tamaño de cada stream o, más simple, usar claves aleatorias y quedarse con las 1000 menores de la unión."]} explanation="Pertenencia: Bloom. Distintos: HyperLogLog. Frecuentes: Misra-Gries, Space-Saving o count-min. Muestras: reservorio o claves aleatorias. Y si los datos están repartidos, solo la fusión correcta conserva la garantía." />
+
+<Quiz id="borrar-bloom" title="Borrar de un filtro de Bloom" difficulty={1} question="En un filtro de Bloom estándar con varias claves insertadas, borras la clave $x$ poniendo a 0 sus $k$ bits. ¿Qué puede pasar?" options={["Nada grave: la tasa de falsos positivos baja, porque hay menos unos.", "Que otra clave insertada $y$ que compartía algún bit con $x$ dé «no está»: un falso negativo.", "Que $x$ siga dando «quizá está».", "Solo es un problema si $k = 1$."]} answer={1} optionNotes={["Baja la tasa de falsos positivos, sí, pero a costa de romper la única garantía firme del filtro: que no hay falsos negativos.", "Correcto. Los bits no tienen dueño: si $h_i(x) = h_j(y)$, al borrar $x$ desaparece un bit de $y$ y la consulta de $y$ falla.", "Imposible: al menos uno de sus bits está ahora a 0, así que responde «no está».", "Con más hashes es más probable, no menos, que $x$ comparta algún bit con otra clave."]} explanation="Para borrar hace falta saber cuántas claves usan cada posición: es lo que guardan los contadores del filtro con conteo, o las huellas del filtro cuckoo." />
+
+<Quiz id="cm-raro" title="Lo que dice el count-min de un elemento raro" difficulty={2} question="Un count-min con $\varepsilon = 10^{-3}$ y $\delta = 10^{-2}$ resume $n = 10^8$ eventos. El elemento $x$ aparece de verdad $f_x = 50$ veces. ¿Qué garantiza el teorema sobre $\hat f_x$?" options={[String.raw`Que $\hat f_x \in [45, 55]$ con probabilidad al menos 0.99.`, String.raw`Que $50 \le \hat f_x \le 100\,050$ con probabilidad al menos 0.99.`, String.raw`Que $\hat f_x \le 50$ siempre.`, String.raw`Que $|\hat f_x - 50| \le 0.001 \cdot 50$ con probabilidad al menos 0.99.`]} answer={1} optionNotes={["Eso sería un error relativo del 10 %. El count-min no da garantías relativas.", String.raw`Correcto: nunca infraestima, y el exceso es como mucho $\varepsilon n = 10^5$ con probabilidad $1 - \delta$. La estimación de $x$ puede ser 2000 veces su valor real.`, String.raw`Al revés: el count-min nunca infraestima, $\hat f_x \ge f_x$.`, String.raw`Confunde el error aditivo $\varepsilon n$ con uno relativo $\varepsilon f_x$.`]} explanation="Con error aditivo, la información útil es para los elementos con $f_x \gg \varepsilon n = 10^5$. Para los raros, el sketch solo dice que no son frecuentes." />
+
+<ProofExercise id="reservorio-uniforme" title="El reservorio es uniforme" difficulty={2} statement="Tras procesar $t \ge k$ elementos con el algoritmo R, el reservorio $R_t$ es cada uno de los $\binom{t}{k}$ subconjuntos de $k$ posiciones con probabilidad $1/\binom{t}{k}$." setup="Inducción sobre $t$. Para $t = k$ el reservorio contiene las $k$ primeras posiciones, el único subconjunto posible. Supón el resultado para $t$ y fija un subconjunto $S$ de $k$ posiciones de $\{1, \dots, t+1\}$." steps={[
+  { prompt: String.raw`Primer caso: $t + 1 \notin S$. ¿Cuál es $\Pr(R_{t+1} = S)$?`, options: [String.raw`$\Pr(R_t = S)\cdot\big(1 - \frac{k}{t+1}\big) = \frac{1}{\binom{t}{k}}\cdot\frac{t+1-k}{t+1}$: el reservorio tenía que ser ya $S$ y el elemento $t+1$ tenía que descartarse.`, String.raw`$\Pr(R_t = S)\cdot\frac{k}{t+1}$, porque el elemento $t + 1$ entra con probabilidad $k/(t+1)$.`, String.raw`$\frac{1}{\binom{t}{k}}$, porque por hipótesis de inducción $R_t$ ya es uniforme.`], answer: 0, optionNotes: [String.raw`Correcto. Si $t+1$ entrara, el reservorio contendría $t+1 \notin S$. El sorteo de $j$ es independiente del pasado, y se descarta cuando $j > k$, con probabilidad $(t+1-k)/(t+1)$.`, String.raw`Si el elemento $t+1$ entra, el reservorio lo contiene y ya no es $S$. Hay que exigir que se descarte.`, String.raw`Falta el factor de que el elemento $t+1$ no entre: si entra, el reservorio cambia.`] },
+  { prompt: String.raw`¿Cuánto vale $\frac{1}{\binom{t}{k}}\cdot\frac{t+1-k}{t+1}$?`, options: [String.raw`$\frac{1}{\binom{t+1}{k}}$, porque $\binom{t+1}{k} = \binom{t}{k}\frac{t+1}{t+1-k}$.`, String.raw`$\frac{1}{\binom{t+1}{k+1}}$.`, String.raw`$\frac{k}{t+1}$.`], answer: 0, optionNotes: [String.raw`Correcto: $\binom{t+1}{k} = \frac{(t+1)!}{k!(t+1-k)!} = \frac{t!}{k!(t-k)!}\cdot\frac{t+1}{t+1-k}$.`, String.raw`Seguimos eligiendo $k$ posiciones, no $k + 1$.`, String.raw`Esa es la probabilidad de que una posición concreta esté en el reservorio, no la de un subconjunto entero.`] },
+  { prompt: String.raw`Segundo caso: $t + 1 \in S$, y escribe $S = S' \cup \{t+1\}$ con $\abs{S'} = k - 1$. ¿Cómo puede llegarse a $R_{t+1} = S$?`, options: [String.raw`$R_t$ tiene que ser $S' \cup \{y\}$ para alguna de las $t - k + 1$ posiciones $y \le t$ fuera de $S'$; después el elemento $t+1$ entra (probabilidad $\frac{k}{t+1}$) y sustituye justo a $y$ (probabilidad $\frac{1}{k}$).`, String.raw`$R_t$ tiene que ser $S'$, y después entra el elemento $t + 1$.`, String.raw`$R_t$ puede ser cualquiera y el elemento $t + 1$ entra con probabilidad $\frac{k}{t+1}$.`], answer: 0, optionNotes: [String.raw`Correcto. Condicionado a que entra, $j$ es uniforme en $\{1, \dots, k\}$, así que sustituye a la posición concreta de $y$ con probabilidad $1/k$. Los $t - k + 1$ casos son disjuntos.`, String.raw`$R_t$ tiene siempre $k$ elementos, no $k - 1$: hay un $y$ que tiene que salir.`, String.raw`No: si $R_t$ no contiene a $S'$, ningún reemplazo lo convierte en $S$.`] },
+  { prompt: String.raw`¿Qué probabilidad sale en el segundo caso?`, options: [String.raw`$(t-k+1)\cdot\frac{1}{\binom{t}{k}}\cdot\frac{k}{t+1}\cdot\frac{1}{k} = \frac{t+1-k}{(t+1)\binom{t}{k}} = \frac{1}{\binom{t+1}{k}}$, la misma que en el primer caso.`, String.raw`$\frac{1}{\binom{t}{k}}\cdot\frac{k}{t+1}$, que es mayor que la del primer caso: los últimos elementos están favorecidos.`, String.raw`$\frac{1}{\binom{t}{k-1}}\cdot\frac{k}{t+1}$.`], answer: 0, optionNotes: [String.raw`Correcto: los factores $k$ se cancelan y queda la misma expresión del primer caso. Todos los subconjuntos tienen la misma probabilidad.`, String.raw`Falta sumar sobre los $t - k + 1$ posibles $y$ y el factor $1/k$ de elegir a cuál sustituye.`, String.raw`$R_t$ no es un subconjunto de tamaño $k - 1$; por hipótesis de inducción, cada subconjunto de tamaño $k$ tiene probabilidad $1/\binom{t}{k}$.`] }
+]} conclusion="Por tanto, cada subconjunto de $k$ posiciones de $\{1, \dots, t+1\}$ tiene probabilidad $1/\binom{t+1}{k}$ y, por inducción, el reservorio es uniforme en todo instante $t \ge k$. En particular, cada posición está en la muestra con probabilidad $k/t$." />
+
+<ProofExercise id="countmin-garantia" title="La garantía del count-min" difficulty={3} statement="En el turnstile estricto ($f_y \ge 0$ para todo $y$), con $w = \lceil e/\varepsilon \rceil$, $d = \lceil \ln(1/\delta) \rceil$ y funciones $h_1, \dots, h_d$ elegidas independientemente de una familia universal, $\hat f_x \ge f_x$ y $\Pr(\hat f_x > f_x + \varepsilon\|\vb{f}\|_1) \le \delta$." setup="Fija $x$ y una fila $r$. Por linealidad, $C[r, h_r(x)] = f_x + Z_r$, con $Z_r = \sum_{y \neq x} \ind[h_r(y) = h_r(x)]\, f_y$." steps={[
+  { prompt: String.raw`¿Por qué $\hat f_x \ge f_x$?`, options: [String.raw`Porque cada $Z_r \ge 0$: es una suma de frecuencias no negativas multiplicadas por indicadoras. Así que cada fila da al menos $f_x$, y el mínimo también.`, String.raw`Porque $\E[Z_r] \ge 0$.`, String.raw`Porque el mínimo de $d$ números es mayor que su media.`], answer: 0, optionNotes: [String.raw`Correcto. Aquí se usa el turnstile estricto: con frecuencias negativas, $Z_r$ podría ser negativo y la cota inferior fallaría.`, String.raw`Una esperanza no negativa no impide que una realización concreta sea negativa. La cota es determinista porque cada término lo es.`, String.raw`Es al revés: el mínimo es menor o igual que la media. Y no hace falta ninguna media.`] },
+  { prompt: String.raw`¿Cuánto vale como mucho $\E[Z_r]$?`, options: [String.raw`$\E[Z_r] = \sum_{y \ne x} f_y \Pr\big(h_r(y) = h_r(x)\big) \le \frac{1}{w}\sum_{y \ne x} f_y \le \frac{\|\vb{f}\|_1}{w}$, por linealidad y universalidad.`, String.raw`$\E[Z_r] = \frac{\|\vb{f}\|_2^2}{w}$.`, String.raw`$\E[Z_r] = 0$, porque las colisiones se cancelan.`], answer: 0, optionNotes: [String.raw`Correcto. Solo hace falta que la probabilidad de colisión de cada par sea $\le 1/w$: universalidad, ni siquiera independencia dos a dos.`, String.raw`Esa cantidad aparece en la varianza de Count Sketch, que tiene signos. Aquí la esperanza es lineal en las $f_y$.`, String.raw`Se cancelan en Count Sketch gracias a los signos aleatorios; en el count-min todas suman.`] },
+  { prompt: String.raw`¿Cómo acotas la probabilidad de que una fila se equivoque en más de $\varepsilon\|\vb{f}\|_1$?`, options: [String.raw`Markov, porque $Z_r \ge 0$: $\Pr(Z_r > \varepsilon\|\vb{f}\|_1) \le \frac{\E[Z_r]}{\varepsilon\|\vb{f}\|_1} \le \frac{1}{\varepsilon w} \le \frac{1}{e}$.`, String.raw`Chebyshev: $\Pr(Z_r > \varepsilon\|\vb{f}\|_1) \le \frac{\Var(Z_r)}{\varepsilon^2\|\vb{f}\|_1^2}$.`, String.raw`Chernoff, porque $Z_r$ es una suma de variables independientes.`], answer: 0, optionNotes: [String.raw`Correcto. Con $w \ge e/\varepsilon$, $\varepsilon w \ge e$.`, String.raw`Funcionaría con más hipótesis (independencia dos a dos y una cota de la varianza), pero da una cota en $\|\vb{f}\|_2$, no la que buscamos. Markov basta y es más simple.`, String.raw`Los sumandos $\ind[h_r(y) = h_r(x)]f_y$ no son independientes con una familia universal, y además tienen pesos $f_y$ arbitrarios. Markov no necesita nada de eso.`] },
+  { prompt: String.raw`¿Cómo concluyes para el mínimo de las $d$ filas?`, options: [String.raw`$\hat f_x > f_x + \varepsilon\|\vb{f}\|_1$ exige que **todas** las filas fallen; como las $h_r$ son independientes, la probabilidad es $\le e^{-d} \le \delta$ con $d \ge \ln(1/\delta)$.`, String.raw`Por la cota de la unión: la probabilidad es $\le d/e$.`, String.raw`El mínimo falla si falla alguna fila, así que la probabilidad es $1 - (1 - 1/e)^d$.`], answer: 0, optionNotes: [String.raw`Correcto. El mínimo es grande solo si todas las filas lo son, y los $Z_r$ son independientes entre filas porque lo son las funciones hash.`, String.raw`La cota de la unión acota la probabilidad de que falle **alguna** fila, y eso no hace fallar el mínimo. Además crece con $d$, al revés de lo que queremos.`, String.raw`Es al revés: el mínimo solo falla si fallan todas. Esa expresión sería la del máximo.`] }
+]} conclusion="Por tanto $\hat f_x \ge f_x$ siempre y $\Pr(\hat f_x > f_x + \varepsilon\|\vb{f}\|_1) \le e^{-d} \le \delta$. La garantía es por elemento: para que valga a la vez para $q$ consultas basta reemplazar $\delta$ por $\delta/q$, que solo añade $\ln q$ filas." />
+
+<CodeExercise id="hyperloglog" title="HyperLogLog con 2^14 registros" difficulty={3} prompt="Completa la clase `HLL`: `add(xs)` recibe un array de enteros (con posibles repeticiones), los pasa por `splitmix64` y actualiza los registros; `estimate()` devuelve la estimación de HyperLogLog con $\alpha_m = 0.7213/(1 + 1.079/m)$ y la corrección para cardinales pequeños (conteo lineal si $E \le 2.5\,m$ y hay registros a 0). Usa los $p$ bits altos para el registro y la posición del primer 1 de los $64 - p$ restantes, contando desde 1. Los tests comprueban un error relativo menor que el 3 % en varios cardinales, de 500 a 600 000. Hazlo vectorizado con numpy: un bucle de Python por elemento sería demasiado lento." starter={`import numpy as np
+
+def splitmix64(x):
+    """Hash de 64 bits vectorizado (finalizador de SplitMix64)."""
+    z = np.asarray(x, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+class HLL:
+    def __init__(self, p=14):
+        self.p = p
+        self.m = 1 << p
+        self.M = np.zeros(self.m, dtype=np.uint8)
+
+    def add(self, xs):
+        """Añade un array de enteros (puede tener repeticiones)."""
+        h = splitmix64(xs)
+        # tu código: registro j (p bits altos), rho (primer 1 en los 64 - p bits restantes)
+        # y M[j] = max(M[j], rho)
+
+    def estimate(self):
+        # tu código: media armónica con alpha_m y corrección para cardinales pequeños
+        return 0.0`} tests={`import numpy as np
+
+def _conjunto(n, semilla):
+    g = np.random.default_rng(semilla)
+    return np.unique(g.integers(0, 2**60, size=n))   # n distintos salvo una coincidencia improbabilísima
+
+def test_registros():
+    "Los registros son 2^14 enteros de 8 bits y un elemento cambia exactamente uno"
+    H = HLL(14)
+    assert H.M.shape == (16384,) and H.M.dtype == np.uint8, "M debe ser un array uint8 de 2^14 registros"
+    H.add(np.array([12345], dtype=np.uint64))
+    assert np.count_nonzero(H.M) == 1, f"un solo elemento debe tocar un registro, tocó {np.count_nonzero(H.M)}"
+    assert 1 <= H.M.max() <= 51, f"rho debe estar entre 1 y 64 - p + 1 = 51, es {H.M.max()}"
+
+def test_pequenos():
+    "Cardinales pequeños: hace falta la corrección (conteo lineal)"
+    for n, s in [(500, 1), (5000, 2)]:
+        H = HLL(14)
+        H.add(_conjunto(n, s))
+        e = H.estimate()
+        assert abs(e / n - 1) < 0.03, f"n = {n}: estimación {e:.0f}, error {e / n - 1:+.2%}"
+
+def test_grandes():
+    "Cardinales grandes: media armónica con alpha_m"
+    for n, s in [(150_000, 3), (600_000, 4)]:
+        H = HLL(14)
+        H.add(_conjunto(n, s))
+        e = H.estimate()
+        assert abs(e / n - 1) < 0.03, f"n = {n}: estimación {e:.0f}, error {e / n - 1:+.2%}"
+
+def test_repeticiones():
+    "Repetir elementos no cambia nada"
+    xs = _conjunto(20_000, 5)
+    A, B = HLL(14), HLL(14)
+    A.add(xs)
+    B.add(np.concatenate([xs, xs, xs[:7000]]))
+    assert np.array_equal(A.M, B.M), "los registros deben ser idénticos con o sin repeticiones"
+    assert abs(A.estimate() - B.estimate()) < 1e-9, "la estimación no debe depender de las repeticiones"
+`} solution={`import numpy as np
+
+def splitmix64(x):
+    z = np.asarray(x, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)
+    z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return z ^ (z >> np.uint64(31))
+
+class HLL:
+    def __init__(self, p=14):
+        self.p = p
+        self.m = 1 << p
+        self.M = np.zeros(self.m, dtype=np.uint8)
+
+    def add(self, xs):
+        h = splitmix64(xs)
+        q = 64 - self.p
+        j = (h >> np.uint64(q)).astype(np.int64)
+        resto = h & np.uint64((1 << q) - 1)
+        rho = q - np.frexp(resto.astype(np.float64))[1] + 1
+        np.maximum.at(self.M, j, rho.astype(np.uint8))
+
+    def estimate(self):
+        m = self.m
+        alpha = 0.7213 / (1 + 1.079 / m)
+        E = alpha * m * m / np.sum(2.0 ** -self.M.astype(np.float64))
+        V = int(np.count_nonzero(self.M == 0))
+        if E <= 2.5 * m and V > 0:
+            return m * np.log(m / V)
+        return E`} hints={["El registro es `h >> (64 - p)`. Los bits restantes son `h & ((1 << (64 - p)) - 1)`.", "Si $L$ es la longitud en bits de esos $q = 64 - p$ bits, el primer 1 está en la posición $q - L + 1$ (y vale $q + 1$ si son todos 0). `np.frexp(x.astype(np.float64))[1]` da $L$ exactamente porque $q < 53$.", "Para el máximo por registro con índices repetidos usa `np.maximum.at(self.M, j, rho)`; `self.M[j] = np.maximum(self.M[j], rho)` pierde actualizaciones cuando `j` se repite."]} />
+
+## Resumen
+
+<KeyIdea>Cuando los datos pasan una vez y no caben en memoria, un hash bien elegido convierte cualquier stream en algo que se comporta como aleatorio, y un resumen de tamaño sublineal (un muestreo, unos contadores, un array de bits o unos máximos) responde con error y probabilidad de fallo acotados; si además se puede fusionar, el mismo resumen sirve para un sistema distribuido.</KeyIdea>
+
+- El modelo de streaming mide memoria, tiempo por elemento y pasadas, y sus garantías $(\eps, \delta)$ valen para todo stream fijado antes de sortear los hashes. Contar distintos exactamente cuesta $U$ bits: hace falta aproximar **y** aleatorizar.
+- El muestreo por reservorio mantiene una muestra uniforme de $k$ elementos de un stream de longitud desconocida; con claves aleatorias es además fusionable, y con claves $u^{1/w}$, ponderado.
+- Misra-Gries y Space-Saving encuentran con $k$ contadores todo elemento por encima de $n/(k+1)$ (o $n/k$), con error $\le n/(k+1)$.
+- El filtro de Bloom no tiene falsos negativos y su tasa de falsos positivos es $(1 - e^{-kn/m})^k$, mínima con $k = (m/n)\ln 2$; un objetivo $p$ cuesta $1.44\log_2(1/p)$ bits por clave, sea cual sea el tamaño de las claves. Sus hashes deben ser independientes y no admite borrados.
+- Count-min garantiza $f_x \le \hat f_x \le f_x + \eps n$ con probabilidad $1 - \delta$ usando $\lceil e/\eps\rceil \times \lceil\ln(1/\delta)\rceil$ contadores (Markov por fila, independencia entre filas); Count Sketch es insesgado con error $\eps\norm{\vb{f}}_2$ (Chebyshev por fila, mediana entre filas). Ambos son proyecciones lineales aleatorias, y su error es aditivo: inútil para los elementos raros.
+- HyperLogLog cuenta distintos con $m$ registros de 6 bits y error típico $1.04/\sqrt m$ (0.81 % con 12 KiB), gracias a la media armónica de $2^{M_j}$; el conteo lineal para cardinales pequeños y la corrección de sesgo de HyperLogLog++ son parte del algoritmo.
+- Bloom (OR), count-min y Count Sketch (suma) y HyperLogLog (máximo) se fusionan exactamente si comparten parámetros y semillas: por eso son la base de la analítica aproximada en bases de datos y sistemas de monitorización.

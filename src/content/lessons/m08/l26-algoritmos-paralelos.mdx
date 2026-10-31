@@ -1,0 +1,893 @@
+---
+lesson: m08-l26
+status: completa
+---
+
+import BlellochScan from '@/widgets/m08/l26/BlellochScan';
+import WorkSpanDag from '@/widgets/m08/l26/WorkSpanDag';
+import BitonicNetwork from '@/widgets/m08/l26/BitonicNetwork';
+
+## Motivación: miles de núcleos y algoritmos que no se aceleran
+
+Una CPU de escritorio actual tiene del orden de 24 núcleos (un Core i9-13900K, por ejemplo, combina 8 de alto rendimiento y 16 de eficiencia), y una RTX 4060 tiene 24 multiprocesadores con 128 núcleos CUDA cada uno: 3072 unidades que ejecutan a la vez decenas de miles de hilos. Pero el hardware paralelo no acelera nada por sí solo. Mira este bucle:
+
+```python
+total = 0
+for x in datos:
+    total = total + x
+```
+
+Cada iteración necesita el resultado de la anterior. Da igual cuántos núcleos tengas: las $n$ sumas forman una cadena y se ejecutan una detrás de otra. Si agrupas de otra forma, $((x_0 + x_1) + (x_2 + x_3)) + \dots$, las sumas de cada nivel son independientes y bastan $\lceil\log_2 n\rceil$ rondas. Mismo resultado (en aritmética exacta), mismo número de sumas, y una cadena de dependencias exponencialmente más corta. Lo que ha cambiado no es el trabajo, sino la **forma** del cómputo.
+
+Ese es el tema de la lección, y no es académico:
+
+- **Las sumas prefijas parecen intrínsecamente secuenciales**, porque $y_i = y_{i-1} + x_i$. No lo son: se calculan en $\bigO(\log n)$ rondas con $\bigO(n)$ operaciones, y esa primitiva, el **scan**, es la base de la compactación, del radix sort en GPU y de muchas cosas más.
+- **Una red recurrente no se entrena en paralelo a lo largo del tiempo**, porque $\vb{h}_t$ depende de $\vb{h}_{t-1}$ a través de una no linealidad. Los modelos de espacio de estados como Mamba (Gu y Dao, 2023) usan recurrencias **lineales**, $\vb{h}_t = \mat{A}_t\vb{h}_{t-1} + \vb{b}_t$, precisamente porque esas sí se resuelven con un scan: es la idea de las <Ref to="m17.parallelizable-recurrences">recurrencias paralelizables</Ref> y del <Ref to="m18.linear-recurrence-associative-scan">scan asociativo de recurrencias lineales</Ref>.
+- **Un all-reduce de gradientes entre 1024 GPU** es una reducción paralela con costes de comunicación, y su análisis es el de esta lección (<Ref to="m21.tree-hierarchical-collectives">colectivas en árbol</Ref> y <Ref to="m21.ring-all-reduce">en anillo</Ref>).
+
+Para razonar sobre todo esto sin depender de una máquina concreta hace falta un modelo de coste que separe dos cantidades: cuánto hay que calcular y cuánto hay que esperar.
+
+## El DAG de cómputo: trabajo y profundidad
+
+Cualquier ejecución de un algoritmo, para una entrada fija, se puede desplegar como un <Ref to="m01.dag">grafo acíclico dirigido</Ref>: un vértice por operación elemental y una arista $u \to v$ si $v$ usa el resultado de $u$. Un procesador puede ejecutar $v$ en cuanto han terminado todos sus predecesores; dos vértices sin camino entre ellos pueden ejecutarse a la vez. Cualquier ejecución válida recorre el DAG en un <Ref to="m08.topological-sort">orden topológico</Ref>, y la cuestión es cuántos vértices se pueden procesar en cada paso.
+
+<Definition title="Trabajo, profundidad y paralelismo">
+Sea $G$ el DAG de un cómputo en el que cada vértice cuesta una unidad de tiempo. Sea $T_p$ el tiempo mínimo para ejecutarlo con $p$ procesadores. En el <Concept id="m08.work-span-model">modelo de trabajo y profundidad</Concept> (work-span):
+
+- el **trabajo** $T_1$ es el número de vértices: el tiempo con un procesador;
+- la **profundidad** $T_\infty$ (span, o camino crítico) es el número de vértices del camino más largo: el tiempo con infinitos procesadores;
+- el **paralelismo** es el cociente $T_1/T_\infty$;
+- la **aceleración** con $p$ procesadores es $T_1/T_p$, y la **eficiencia**, $T_1/(p\,T_p)$.
+</Definition>
+
+Dos cotas inferiores salen directamente de la definición, y lo controlan casi todo:
+
+$$
+\underbrace{T_p \ge \frac{T_1}{p}}_{\text{ley del trabajo}} \qquad\qquad \underbrace{T_p \ge T_\infty}_{\text{ley de la profundidad}}
+$$
+
+La primera porque en cada paso se ejecutan como mucho $p$ vértices; la segunda porque los vértices de un camino deben ejecutarse en pasos distintos y en orden. De ahí, la aceleración nunca supera $\min(p,\; T_1/T_\infty)$: el paralelismo es el número máximo de procesadores que el algoritmo puede aprovechar. Más allá de él, añadir procesadores no sirve de nada.
+
+Para un algoritmo dado como pseudocódigo con bloques secuenciales y paralelos, las dos medidas se componen con dos reglas:
+
+| Composición | Trabajo | Profundidad |
+|---|---|---|
+| $A$ y después $B$ (en serie) | $T_1(A) + T_1(B)$ | $T_\infty(A) + T_\infty(B)$ |
+| $A$ y $B$ a la vez (en paralelo) | $T_1(A) + T_1(B)$ | $\max(T_\infty(A), T_\infty(B))$ |
+
+En un algoritmo de <Ref to="m08.divide-and-conquer">divide y vencerás</Ref> que resuelve sus $a$ subproblemas en paralelo, eso da dos recurrencias en lugar de una: $W(n) = a\,W(n/b) + f(n)$ para el trabajo y $S(n) = S(n/b) + g(n)$ para la profundidad, donde $g$ es la profundidad de dividir y combinar. Las dos se resuelven con el <Ref to="m08.master-theorem">teorema maestro</Ref>.
+
+<Example title="Sumar n números">
+La suma secuencial es una cadena: $T_1 = T_\infty = n - 1$ y el paralelismo es 1. La <Concept id="m08.parallel-reduction">reducción paralela en árbol</Concept> combina por parejas en rondas: en la ronda $d$ quedan $\lceil n/2^d\rceil$ valores, así que $T_1 = n - 1$ (cada suma elimina un valor) y $T_\infty = \lceil\log_2 n\rceil$. Funciona con cualquier operación **asociativa**, porque solo cambia la colocación de los paréntesis, y su paralelismo es $(n-1)/\lceil\log_2 n\rceil$. En la práctica, con $p \ll n$ procesadores, cada uno reduce secuencialmente un bloque de $n/p$ elementos y después se reducen en árbol los $p$ parciales: $T_p \approx n/p + \log_2 p$, que es como lo hacen OpenMP y las <Ref to="m09.gpu-reductions">reducciones en GPU</Ref>.
+</Example>
+
+### Amdahl desde el DAG
+
+La <Ref to="m09.amdahl-gustafson-laws">ley de Amdahl</Ref> es un caso particular. Si una fracción $f$ del trabajo forma una cadena que no se solapa con nada (el código «secuencial»), el DAG es la composición en serie de esa cadena, de longitud $fT_1$, y de una parte perfectamente paralela de trabajo $(1-f)T_1$. Entonces
+
+$$
+T_p \ge f\,T_1 + \frac{(1-f)\,T_1}{p} \quad\Longrightarrow\quad \frac{T_1}{T_p} \le \frac{1}{f + (1-f)/p} < \frac{1}{f}.
+$$
+
+Con un 5 % secuencial, la aceleración no pasa de 20 por muchos núcleos que haya. El modelo de trabajo y profundidad es más fino que Amdahl: no clasifica el código en secuencial y paralelo, sino que mide el camino crítico del grafo real, que puede ser mucho más corto que la parte «secuencial» aparente (como en las sumas prefijas) o mucho más largo.
+
+## Teorema de Brent y planificación voraz
+
+Las leyes del trabajo y la profundidad son cotas inferiores. ¿Se pueden alcanzar? No exactamente (planificar un DAG de forma óptima con $p$ procesadores es NP-difícil en general), pero casi, y con un algoritmo trivial.
+
+<Theorem title="Teorema de Brent (1974)">
+Un DAG con trabajo $T_1$ y profundidad $T_\infty$ se puede ejecutar con $p$ procesadores en tiempo
+$$
+T_p \le \frac{T_1 - T_\infty}{p} + T_\infty.
+$$
+</Theorem>
+
+<Proof>
+Agrupa los vértices por niveles: el nivel de $v$ es el número de vértices del camino más largo que termina en $v$. Hay exactamente $T_\infty$ niveles, los vértices de un mismo nivel son independientes (si hubiera una arista $u \to v$, el nivel de $v$ sería mayor que el de $u$) y todos los predecesores de un vértice están en niveles anteriores. Ejecuta los niveles en orden; el nivel $i$, con $m_i$ vértices, se hace en $\lceil m_i/p\rceil$ pasos. Como $\lceil m/p\rceil \le (m - 1)/p + 1$ para todo entero $m \ge 1$,
+$$
+T_p \le \sum_{i=1}^{T_\infty}\Big\lceil\frac{m_i}{p}\Big\rceil \le \sum_{i=1}^{T_\infty}\Big(\frac{m_i - 1}{p} + 1\Big) = \frac{T_1 - T_\infty}{p} + T_\infty.
+$$
+</Proof>
+
+Este es el <Concept id="m08.brent-theorem">teorema de Brent</Concept>. Brent lo demostró para evaluar expresiones aritméticas, pero el argumento es completamente general. La planificación por niveles tiene un defecto práctico: exige conocer el DAG de antemano. El resultado que se usa en los sistemas reales es otro, casi igual, que no lo exige. Un **planificador voraz** es cualquiera que, en cada paso, ejecuta $\min(p, r)$ de los $r$ vértices listos (los que tienen todos sus predecesores terminados), sin dejar procesadores ociosos si hay trabajo.
+
+<Theorem title="Cota del planificador voraz">
+Cualquier planificador voraz ejecuta un DAG con $p$ procesadores en tiempo
+$$
+T_p \le \frac{T_1}{p} + T_\infty.
+$$
+En consecuencia, está a un factor 2 del óptimo, y si $p \ll T_1/T_\infty$, la aceleración es casi lineal: $T_1/T_p \approx p$.
+</Theorem>
+
+El factor 2 sale de que $T_1/p + T_\infty \le 2\max(T_1/p, T_\infty)$, y el máximo es una cota inferior de cualquier planificación. La demostración, que harás guiada en los ejercicios, separa los pasos **completos** (con al menos $p$ listos), que no pueden ser más de $T_1/p$, de los **incompletos**, cada uno de los cuales acorta en uno el camino más largo de lo que queda por hacer. La palabra «cualquier» importa: el teorema vale sea cual sea el criterio para elegir entre los listos. Contando un poco mejor se recupera la cota de Brent: si hay $I \le T_\infty$ pasos incompletos, cada uno ejecuta al menos un vértice, así que los completos no pasan de $(T_1 - I)/p$ y $T_p \le T_1/p + I(1 - 1/p) \le (T_1 - T_\infty)/p + T_\infty$. Es la cota de Graham (1966) para la planificación por listas, y la figura muestra un DAG en el que se alcanza con igualdad.
+
+La condición $p \ll T_1/T_\infty$ tiene nombre: **holgura paralela** (parallel slackness). Cuando el paralelismo es, digamos, diez veces mayor que $p$, el término $T_\infty$ es despreciable y la aceleración es casi perfecta. Por eso el objetivo de diseño no es «usar $p$ procesadores» sino **minimizar la profundidad sin aumentar el trabajo**: un algoritmo con paralelismo $10^6$ escala igual de bien en 8 núcleos que en 10 000.
+
+<Figure title="Trabajo, profundidad y procesadores" interactive caption="Arriba, el DAG de tareas de un algoritmo; en medio, el diagrama de Gantt del planificador voraz con $p$ procesadores (cada fila es un procesador y cada columna un paso; los huecos son procesadores ociosos); abajo, la aceleración $T_1/T_p$ para todos los $p$ entre la garantía voraz, $T_1/(T_1/p + T_\infty)$, y el techo $\min(p, T_1/T_\infty)$. Empieza con la reducción en árbol ($T_1 = 31$, $T_\infty = 5$) y sube $p$: la curva se aplana al llegar al paralelismo, $6.2$. La suma secuencial no se acelera nunca. Compara los dos scans: Hillis-Steele hace 49 operaciones en 4 rondas y Blelloch 30 en 7, así que Blelloch gana con pocos procesadores ($T_2 = 15$ frente a 25) y Hillis-Steele con muchos ($T_{16} = 4$ frente a 7). En la cadena con tareas sueltas, la cola por orden de llegada tarda $T_4 = 28$, que es exactamente la cota de Brent, $(T_1 - T_\infty)/p + T_\infty = 48/4 + 16$ (la garantía voraz, $T_1/p + T_\infty$, da 32); con prioridad al camino crítico, 16, que es óptimo.">
+  <WorkSpanDag client:visible />
+</Figure>
+
+Tres observaciones de la figura. El mergesort con mezcla secuencial tiene $T_1 = 80$ y $T_\infty = 31$: la última mezcla, una cadena de 16 pasos, ya ocupa la mitad del camino crítico, y el paralelismo, $2.6$, no da para más de dos o tres procesadores. La cadena con tareas sueltas muestra que la cota se alcanza (no es pesimismo del análisis): con la cola por orden de llegada, $T_p = 48/p + 16$ para todo $p$ que divida a 48, justo $(T_1 - T_\infty)/p + T_\infty$. Un buen criterio de prioridad la evita en ese caso, aunque no en general. Y el scan de Blelloch tiene $T_\infty = 7$ y no $2\log_2 16 = 8$: la última suma de la subida calcula el total del array, que la bajada no necesita, así que no está en el camino crítico de los prefijos.
+
+El experimento de la figura, en grande: DAGs aleatorios, un planificador voraz que elige al azar entre los listos, y la comprobación de las dos cotas.
+
+```python run title="La cota de Brent en DAGs aleatorios"
+import random
+
+def dag_aleatorio(n, densidad, rng):
+    """DAG en orden topológico: arista u -> v (u < v) con probabilidad densidad / (v - u)."""
+    return [[u for u in range(max(0, v - 20), v) if rng.random() < densidad / (v - u)] for v in range(n)]
+
+def trabajo_profundidad(preds):
+    nivel = []
+    for ps in preds:
+        nivel.append(1 + max((nivel[u] for u in ps), default=0))
+    return len(preds), max(nivel)
+
+def voraz(preds, p, rng):
+    n = len(preds)
+    succ = [[] for _ in range(n)]
+    pendientes = [len(ps) for ps in preds]
+    for v, ps in enumerate(preds):
+        for u in ps:
+            succ[u].append(v)
+    listos = [v for v in range(n) if pendientes[v] == 0]
+    t = hechos = 0
+    while hechos < n:
+        rng.shuffle(listos)                       # cualquier elección vale: el teorema no depende de ella
+        ahora, listos = listos[:p], listos[p:]
+        t += 1
+        hechos += len(ahora)
+        for v in ahora:
+            for w in succ[v]:
+                pendientes[w] -= 1
+                if pendientes[w] == 0:
+                    listos.append(w)
+    return t
+
+rng = random.Random(1)
+peor_brent = peor_inferior = 0.0
+for _ in range(120):
+    preds = dag_aleatorio(rng.randint(50, 300), rng.uniform(0.2, 1.5), rng)
+    T1, Tinf = trabajo_profundidad(preds)
+    for p in (2, 4, 8, 16, 64):
+        Tp = voraz(preds, p, rng)
+        assert max(T1 / p, Tinf) <= Tp <= T1 / p + Tinf
+        peor_brent = max(peor_brent, Tp / (T1 / p + Tinf))
+        peor_inferior = max(peor_inferior, Tp / max(T1 / p, Tinf))
+print("120 DAGs x 5 valores de p: las dos cotas se cumplen siempre")
+print(f"máximo de T_p / (T1/p + Tinf):     {peor_brent:.3f}   (nunca pasa de 1)")
+print(f"máximo de T_p / max(T1/p, Tinf):   {peor_inferior:.3f}   (nunca pasa de 2)")
+```
+
+<Note>
+**El modelo PRAM.** Antes del modelo de trabajo y profundidad, los algoritmos paralelos se analizaban en la PRAM (parallel random access machine, Fortune y Wyllie, 1978): $p$ procesadores síncronos con una memoria compartida, en variantes según si se permiten lecturas y escrituras concurrentes en la misma celda (EREW, CREW, CRCW). Un algoritmo PRAM fija $p$ y cuenta pasos. El teorema de Brent es lo que permite olvidarse de $p$: describes el algoritmo con tanto paralelismo como tenga, calculas $T_1$ y $T_\infty$, y la planificación hace el resto. Lenguajes como NESL (Blelloch) y sistemas como Cilk se diseñaron alrededor de esa idea. Ninguno de los dos modelos cuenta la comunicación ni la jerarquía de memoria, que en una GPU real pesan tanto como las operaciones (lo verás con el <Ref to="m09.roofline-model">modelo roofline</Ref>).
+</Note>
+
+## Reducción y scan
+
+Sea $(M, \oplus, e)$ un <Ref to="m01.monoid">monoide</Ref>: $\oplus$ asociativa con neutro $e$. Dada una secuencia $x_0, \dots, x_{n-1}$ (indexamos desde 0, como en el código y en las figuras), su <Concept id="m08.parallel-prefix-scan">scan o suma prefija paralela</Concept> es la secuencia de todos sus prefijos. Hay dos variantes:
+
+$$
+\text{inclusivo: } y_i = x_0 \oplus x_1 \oplus \cdots \oplus x_i, \qquad \text{exclusivo: } y_i = x_0 \oplus \cdots \oplus x_{i-1}, \quad y_0 = e.
+$$
+
+Se pasa de una a otra con una operación por elemento: el inclusivo es el exclusivo $\oplus\, x_i$, y el exclusivo es el inclusivo desplazado una posición con $e$ delante. Las <Ref to="m08.prefix-sums">sumas prefijas</Ref> de la lección de consultas por rangos son el caso $\oplus = +$, y el bucle obvio cuesta $T_1 = T_\infty = n - 1$.
+
+### Hillis-Steele: profundidad mínima, trabajo de más
+
+La primera idea (Hillis y Steele, 1986, para la Connection Machine; en circuitos, el sumador de Kogge-Stone de 1973) es doblar la distancia en cada ronda:
+
+$$
+\text{para } d = 0, 1, \dots, \lceil\log_2 n\rceil - 1: \qquad x_i \leftarrow x_{i - 2^d} \oplus x_i \quad \text{para todo } i \ge 2^d \text{ a la vez}.
+$$
+
+Invariante: tras la ronda $d$, $x_i$ contiene el agregado de los $\min(i+1, 2^{d+1})$ elementos que terminan en $i$. Por inducción: si antes de la ronda cada casilla resume una ventana de $2^d$ elementos, combinar la casilla $i - 2^d$ con la $i$ junta dos ventanas contiguas. Tras $\lceil\log_2 n\rceil$ rondas, cada ventana llega hasta el principio: es el scan inclusivo. La profundidad es óptima, $\lceil\log_2 n\rceil$, pero el trabajo es
+
+$$
+T_1 = \sum_{d=0}^{\log_2 n - 1}(n - 2^d) = n\log_2 n - (n - 1),
+$$
+
+un factor $\log n$ más que el bucle. No es **eficiente en trabajo** (work-efficient): con pocos procesadores, es más lento que el algoritmo secuencial.
+
+### Blelloch: trabajo lineal en dos barridos
+
+El algoritmo de Blelloch (1990), basado en los circuitos de Ladner y Fischer (1980), es una reducción en árbol seguida de un recorrido de vuelta. Sea $n$ una potencia de 2 (si no lo es, se rellena con $e$) y piensa en el árbol binario completo sobre el array, cuyo nodo de cada bloque alineado de tamaño $2s$ se guarda en la última casilla del bloque.
+
+1. **Subida** (up-sweep). Para $s = 1, 2, 4, \dots, n/2$ y cada bloque $[k, k + 2s)$, con $l = k + s - 1$ y $r = k + 2s - 1$: $x_r \leftarrow x_l \oplus x_r$. Es la reducción en árbol; al acabar, cada nodo guarda el agregado de su bloque.
+2. **Raíz**: $x_{n-1} \leftarrow e$.
+3. **Bajada** (down-sweep). Para $s = n/2, \dots, 2, 1$ y cada bloque: $t \leftarrow x_l$; $x_l \leftarrow x_r$; $x_r \leftarrow x_r \oplus t$.
+
+<Figure title="El scan de Blelloch" interactive caption="Cada fila es el array tras una ronda paralela: con $n = 16$ (8 en pantallas estrechas), cuatro de subida (↑), el neutro en la raíz y cuatro de bajada (↓); la última fila es el scan exclusivo calculado con el bucle secuencial, y al final se marca en verde o rojo cada casilla que coincide o no. Reproduce desde el principio con la suma. Pasa a «Rangos»: cada casilla muestra qué trozo del array resume, y en la última ronda la casilla $i$ resume exactamente $0, \dots, i-1$, con cualquier operador. Prueba el máximo, y después las funciones afines ($x \mapsto \pm x + b$, combinadas por composición), que no conmutan: el scan sigue siendo correcto. Activa la bajada con el orden invertido: con la suma no pasa nada, con las afines falla. Por último, la resta: no es asociativa y el árbol da otro resultado que el bucle.">
+  <BlellochScan client:visible />
+</Figure>
+
+<Theorem title="Corrección y coste del scan de Blelloch">
+Si $\oplus$ es asociativa con neutro $e$ y $n$ es potencia de 2, al terminar la bajada $x_i = x_0 \oplus \cdots \oplus x_{i-1}$ para todo $i$ (el scan exclusivo). El algoritmo hace $2(n - 1)$ aplicaciones de $\oplus$ en $2\log_2 n$ rondas, cada una formada por operaciones independientes.
+</Theorem>
+
+<Proof>
+Escribe $\mathrm{agg}[a, b)$ para $x_a \oplus \cdots \oplus x_{b-1}$ con los valores originales, y $\mathrm{agg}[a, a) = e$. Tras la ronda de subida de tamaño $s$, la casilla final de cada bloque alineado de tamaño $2s$ vale $\mathrm{agg}$ del bloque: por inducción, combina los agregados de sus dos mitades, en orden, y la asociatividad hace que el resultado no dependa de cómo se agrupó dentro de cada mitad. Las casillas que no son finales de ningún bloque de tamaño mayor no se vuelven a tocar.
+
+Para la bajada, el invariante es: al empezar la ronda de tamaño $s$, para cada bloque $[k, k+2s)$, la casilla $r = k + 2s - 1$ vale $\mathrm{agg}[0, k)$ (el prefijo de todo lo anterior al bloque) y la casilla $l = k + s - 1$ conserva $\mathrm{agg}[k, k+s)$ de la subida. Al principio ($s = n/2$, un solo bloque con $k = 0$) se cumple porque la raíz vale $e = \mathrm{agg}[0, 0)$. La ronda deja $x_l = \mathrm{agg}[0, k)$, que es el prefijo anterior al bloque izquierdo $[k, k+s)$, y $x_r = \mathrm{agg}[0, k) \oplus \mathrm{agg}[k, k+s) = \mathrm{agg}[0, k+s)$, el prefijo anterior al bloque derecho. Esos son exactamente los valores que el invariante pide para los bloques de tamaño $s$ de la ronda siguiente. Tras la ronda $s = 1$, cada casilla $i$ es el final de su bloque de tamaño 1 y vale $\mathrm{agg}[0, i)$.
+
+Coste: cada ronda de tamaño $s$ tiene $n/(2s)$ bloques y hace una operación por bloque, así que cada barrido hace $n/2 + n/4 + \cdots + 1 = n - 1$ operaciones en $\log_2 n$ rondas.
+</Proof>
+
+El orden de los operandos en $x_r \leftarrow x_r \oplus t$ no es un detalle: $x_r$ es el prefijo $P$ y $t$ el agregado $L$ del subárbol izquierdo, que va **después**. Con un operador conmutativo, como la suma o el máximo, escribir $t \oplus x_r$ no cambia nada; con uno que no lo es, como la composición de funciones o el producto de matrices, da un resultado incorrecto. La figura lo permite comprobar. Lo que sí se necesita siempre es la asociatividad: el árbol agrupa los términos de forma distinta que el bucle, y solo la asociatividad garantiza que el resultado es el mismo.
+
+Por el teorema de Brent, $T_p \le 2(n-1)/p + 2\log_2 n$: con $p \le n/\log_2 n$ procesadores, el tiempo es $\bigO(n/p)$, aceleración lineal. La comparación con Hillis-Steele, para $n = 2^{20}$:
+
+| | Trabajo $T_1$ | Profundidad $T_\infty$ | Eficiente en trabajo |
+|---|---|---|---|
+| Bucle secuencial | $n - 1 \approx 1.0\times 10^6$ | $n - 1$ | sí |
+| Hillis-Steele | $n\log_2 n - n + 1 \approx 2.0\times 10^7$ | $20$ | no |
+| Blelloch | $2(n - 1) \approx 2.1\times 10^6$ | $40$ | sí |
+
+¿Se pueden tener las dos cosas, trabajo $n - 1$ y profundidad $\log_2 n$? No: Snir (1986) demostró que en cualquier circuito de prefijos de $n$ entradas, el número de operaciones más la profundidad es al menos $2n - 2$. Hay que elegir dónde estar en esa frontera, y en la práctica las GPU combinan las dos ideas: un scan secuencial dentro de cada hilo, Hillis-Steele dentro de cada warp de 32 hilos (donde las operaciones de más son gratis porque los 32 carriles se ejecutan igualmente) y un esquema eficiente en trabajo entre bloques.
+
+<MarginNote label="Un árbol de segmentos sin consultas">La subida de Blelloch calcula todos los nodos del <Ref to="m08.segment-tree">árbol de segmentos</Ref> del array y deja en su sitio la raíz y los hijos izquierdos (cada derecho lo pisa su padre): la casilla $i$ acaba con el bloque de tamaño $\operatorname{lowbit}(i+1)$ que termina en $i$, que es justo un <Ref to="m08.fenwick-tree">árbol de Fenwick</Ref>. La bajada responde a la vez las $n$ consultas de prefijo que en esa estructura costarían $\bigO(\log n)$ cada una.</MarginNote>
+
+## El scan como herramienta
+
+Lo que hace del scan una primitiva, y no un algoritmo más, es la cantidad de problemas que se reducen a él con trabajo lineal.
+
+**Compactación** (stream compaction, el `filter` paralelo). Para quedarte con los $x_i$ que cumplen un predicado, calcula las banderas $f_i \in \{0, 1\}$ y su scan exclusivo de sumas $s_i$. Si $f_i = 1$, el destino de $x_i$ es $s_i$: los destinos son distintos y consecutivos, y todos los elementos se escriben a la vez. Trabajo $\bigO(n)$, profundidad $\bigO(\log n)$.
+
+**Partición estable** (split). Para separar ceros y unos según un bit $b_i$ conservando el orden relativo, un scan exclusivo de $1 - b_i$ da la posición de cada cero, y la de cada uno es $n_0 + i - (\text{ceros antes de } i)$, donde $n_0$ es el total de ceros: un solo scan basta.
+
+**Radix sort paralelo.** Repetir la partición estable con cada bit, del menos al más significativo, es el <Ref to="m08.counting-radix-sort">radix sort</Ref> LSD: con claves de $b$ bits, trabajo $\bigO(bn)$ y profundidad $\bigO(b\log n)$. Las ordenaciones más rápidas en GPU son variantes de esta idea, con dígitos de varios bits y un scan de histogramas.
+
+### Recurrencias lineales como scan
+
+Considera la recurrencia de primer orden
+
+$$
+x_t = a_t\,x_{t-1} + b_t, \qquad t = 1, \dots, T,
+$$
+
+con $x_0$ dado. Parece el ejemplo perfecto de cálculo secuencial. Pero cada paso es una función afín $f_t(x) = a_t x + b_t$, y $x_t = (f_t \circ \cdots \circ f_1)(x_0)$. Representa $f_t$ por el par $(a_t, b_t)$ y define
+
+$$
+(a_1, b_1) \oplus (a_2, b_2) = (a_2 a_1,\; a_2 b_1 + b_2),
+$$
+
+que es el par de $f_2 \circ f_1$: «primero $f_1$, después $f_2$». La composición de funciones es asociativa, así que $\oplus$ también, con neutro $(1, 0)$, la identidad. Este es el monoide afín, y el ejemplo central de los <Concept id="m08.scan-associative-operators">operadores asociativos para scan</Concept>: cualquier operación asociativa con neutro, aunque no sea conmutativa ni parezca una suma, se puede escanear en paralelo. El scan inclusivo da todos los prefijos $(A_t, B_t) = (a_1, b_1) \oplus \cdots \oplus (a_t, b_t)$ y entonces $x_t = A_t x_0 + B_t$, en $\bigO(\log T)$ rondas.
+
+Lo mismo funciona con vectores: $\vb{h}_t = \mat{A}_t\vb{h}_{t-1} + \vb{b}_t$ se escanea con $(\mat{A}_1, \vb{b}_1) \oplus (\mat{A}_2, \vb{b}_2) = (\mat{A}_2\mat{A}_1, \mat{A}_2\vb{b}_1 + \vb{b}_2)$. El coste está en los productos $\mat{A}_2\mat{A}_1$: con matrices densas de $d\times d$ son $\bigO(d^3)$ por operación, frente a $\bigO(d^2)$ del paso secuencial; con matrices **diagonales** son $\bigO(d)$. Esa es una de las razones por las que los modelos de espacio de estados modernos usan matrices de transición diagonales: el <Ref to="m18.selective-ssm">SSM selectivo</Ref> de Mamba es, en el fondo, un scan de este monoide con $\mat{A}_t$ diagonal que depende de la entrada. Martin y Cundy (2018) ya habían propuesto entrenar RNN lineales así, con un scan a lo largo de la secuencia.
+
+Otros monoides útiles, todos con el mismo esquema (estado pequeño más regla de combinación asociativa):
+
+- **Media y varianza**: la media no es asociativa como operación binaria ($\tfrac{1}{2}(\tfrac{1}{2}(a + b) + c) \neq \tfrac{1}{2}(a + \tfrac{1}{2}(b + c))$), pero el par (suma, cuenta) sí lo es. Para la varianza se combinan ternas (cuenta, media, suma de cuadrados centrados) con la fórmula de Chan, Golub y LeVeque (1979).
+- **Softmax en línea**: el par $(m, s)$, máximo y $\sum_j e^{z_j - m}$, se combina con $M = \max(m_1, m_2)$ y $s = s_1 e^{m_1 - M} + s_2 e^{m_2 - M}$. Es asociativo (representa el número $s\,e^{m}$ sin desbordar) y es la base del <Ref to="m18.online-softmax">softmax en línea</Ref> de FlashAttention.
+- **Acarreos de una suma binaria**: el par (genera, propaga) de cada posición forma un monoide, y los sumadores rápidos de los procesadores (Kogge-Stone, Brent-Kung) son circuitos de scan sobre él.
+
+<Warning>
+La suma en coma flotante **no** es asociativa: en float64, $(0.1 + 0.2) + 0.3 = 0.6000000000000001$ y $0.1 + (0.2 + 0.3) = 0.6$, y $(10^{16} + 1) - 10^{16} = 0$ mientras que $(10^{16} - 10^{16}) + 1 = 1$. Un scan paralelo de floats da resultados distintos del bucle, y distintos entre sí según el número de hilos. No es un error del algoritmo; de hecho, el árbol suele ser **más** preciso, porque cada prefijo es una suma de $\bigO(\log n)$ parciales y el error crece como $\bigO(\varepsilon\log n)$ en lugar de $\bigO(\varepsilon n)$, igual que en la <Ref to="m09.pairwise-summation">suma por parejas</Ref>. Lo que no hay es reproducibilidad bit a bit gratis. Lo medirás en la celda de abajo.
+</Warning>
+
+## Mergesort paralelo y la mezcla paralela
+
+El <Ref to="m08.mergesort">mergesort</Ref> parece hecho para el paralelismo: las dos mitades son independientes. Ordenarlas en paralelo y mezclar después con el bucle de siempre da
+
+$$
+W(n) = 2W(n/2) + \Theta(n) = \Theta(n\log n), \qquad S(n) = S(n/2) + \Theta(n) = \Theta(n).
+$$
+
+El paralelismo es solo $\Theta(\log n)$: la mezcla final, secuencial y de longitud $n$, domina el camino crítico. Es lo que viste en la figura del DAG con $n = 16$. Para escalar hay que paralelizar la mezcla.
+
+**Mezcla paralela** (la de CLRS, capítulo 26). Para mezclar los arrays ordenados $A$ y $B$ con $\abs{A} \ge \abs{B}$, toma la mediana $x = A[q]$ de $A$ y busca por bisección su posición $j$ en $B$. Todo lo que hay en $A[0, q)$ y $B[0, j)$ es menor o igual que $x$, y todo lo que hay en $A(q, \cdot)$ y $B[j, \cdot)$ es mayor o igual. Así que $x$ va a la posición $q + j$ de la salida, y las dos submezclas $(A[0, q), B[0, j))$ y $(A(q, \cdot), B[j, \cdot))$ son independientes y se hacen en paralelo. Si $n = \abs{A} + \abs{B}$, cada submezcla tiene como mucho $\abs{A}/2 + \abs{B} \le n - n/4 = 3n/4$ elementos, porque $\abs{A} \ge n/2$. Con la bisección de profundidad $\bigO(\log n)$,
+
+$$
+S_{\text{mezcla}}(n) \le S_{\text{mezcla}}(3n/4) + \bigO(\log n) = \bigO(\log^2 n),
+$$
+
+y el trabajo sigue siendo $\Theta(n)$ (la recurrencia $W(n) = W(\alpha n) + W((1 - \alpha)n) + \bigO(\log n)$ con $\alpha \in [1/4, 3/4]$ se resuelve por sustitución). El mergesort con mezcla paralela tiene $W(n) = \Theta(n\log n)$, el mismo trabajo, y $S(n) = S(n/2) + \bigO(\log^2 n) = \bigO(\log^3 n)$: paralelismo $\Theta(n/\log^2 n)$. Para $n = 10^6$, del orden de miles en lugar de unos 10 (lo calcularás en los ejercicios).
+
+Ojo con las constantes: con $n = 16$ o $32$, y contando cada paso de bisección como una operación, la versión con mezcla paralela tiene **más** trabajo y **más** profundidad que la secuencial (las bisecciones y los nodos de reparto no compensan hasta tamaños grandes). Por eso las implementaciones reales cambian a la mezcla secuencial por debajo de un umbral, igual que los algoritmos recursivos cambian a inserción en arrays pequeños. En GPU se usa una variante más regular, *merge path* (Green, McColl y Bader, 2012), que reparte la mezcla en tramos de igual tamaño buscando por bisección en una diagonal.
+
+## Redes de ordenación
+
+Mergesort y quicksort deciden qué comparar según los resultados anteriores. Una red de ordenación no: fija de antemano la secuencia de comparaciones, lo que la hace perfecta para hardware y para GPU (no hay ramas que diverjan) y útil en seguridad, porque su patrón de accesos a memoria no depende de los datos.
+
+<Definition title="Red de comparadores">
+Una red de comparadores de $n$ cables es una secuencia de **comparadores** $[i : j]$ con $i < j$; cada uno toma los valores de los cables $i$ y $j$ y deja el mínimo en $i$ y el máximo en $j$ (o al revés, si es descendente). Las <Concept id="m08.sorting-networks">redes de ordenación</Concept> son las que dejan los valores ordenados para cualquier entrada. Los comparadores que actúan sobre cables disjuntos pueden ir a la vez: la **profundidad** es el número de etapas y el **tamaño**, el número de comparadores.
+</Definition>
+
+¿Cómo se comprueba que una red ordena? Probar las $n!$ permutaciones es imposible para $n = 32$. El resultado clave reduce el problema a $2^n$ casos, y es además una herramienta de demostración.
+
+<Theorem title="Principio 0-1">
+Si una red de comparadores ordena todas las $2^n$ entradas formadas por ceros y unos, ordena todas las entradas (de cualquier conjunto totalmente ordenado).
+</Theorem>
+
+<Proof>
+Sea $g$ una función monótona no decreciente. Un comparador conmuta con $g$: $\min(g(a), g(b)) = g(\min(a, b))$ y lo mismo con el máximo, porque $g$ conserva el orden. Por inducción sobre los comparadores, si la red transforma $\vb{x}$ en $\vb{y}$, transforma $g(\vb{x})$ (aplicada componente a componente) en $g(\vb{y})$.
+
+Supón que la red no ordena alguna entrada $\vb{x}$: la salida $\vb{y}$ tiene $y_i > y_{i+1}$ para algún $i$. Toma $g(z) = 1$ si $z \ge y_i$ y $g(z) = 0$ si no, que es monótona. La entrada $g(\vb{x})$ es de ceros y unos y la red la transforma en $g(\vb{y})$, con $g(y_i) = 1$ y $g(y_{i+1}) = 0$: una salida 0-1 desordenada. Contradicción.
+</Proof>
+
+**El bitonic sort de Batcher (1968).** Una secuencia es **bitónica** si crece y después decrece, o es una rotación cíclica de una así; las de ceros y unos tienen la forma $0^a1^b0^c$ o $1^a0^b1^c$. La pieza básica es el **semilimpiador** (half-cleaner): los $n/2$ comparadores $[i : i + n/2]$, en una sola etapa. Si la entrada es una secuencia 0-1 bitónica, a la salida las dos mitades son bitónicas, todo elemento de la mitad superior es menor o igual que todo elemento de la inferior, y al menos una de las dos mitades es **limpia** (toda ceros o toda unos). Se comprueba distinguiendo los casos según dónde caen los bloques de la forma $0^a1^b0^c$ respecto a la mitad, y gracias al principio 0-1 basta con los ceros y unos.
+
+De ahí sale todo por recursión. El **mezclador bitónico** de $n$ cables es un semilimpiador seguido de dos mezcladores de $n/2$: ordena cualquier secuencia bitónica en $\log_2 n$ etapas. El **ordenador bitónico** ordena las dos mitades en sentidos opuestos (así su concatenación es bitónica) y las mezcla. Su profundidad cumple $D(n) = D(n/2) + \log_2 n$, es decir,
+
+$$
+D(n) = \frac{\log_2 n\,(\log_2 n + 1)}{2}, \qquad \text{comparadores} = \frac{n}{2}\,D(n) = \frac{n\log_2 n\,(\log_2 n + 1)}{4}.
+$$
+
+Para $n = 8$, 6 etapas y 24 comparadores; para $n = 16$, 10 y 80. El trabajo es $\Theta(n\log^2 n)$, un factor $\log n$ por encima de la cota inferior de la <Ref to="m08.comparison-sort-lower-bound">ordenación por comparación</Ref>, y la profundidad $\Theta(\log^2 n)$. Existen redes de profundidad $\bigO(\log n)$ (Ajtai, Komlós y Szemerédi, 1983), pero sus constantes son tan grandes que no se usan: Batcher sigue siendo lo que se implementa.
+
+<Figure title="Red de ordenación bitónica" interactive caption="Cables horizontales con el índice 0 arriba; cada comparador es un segmento vertical y su flecha apunta al cable que recibe el máximo (naranja: ascendente; violeta: descendente). Las franjas sombreadas son las fases: primero bloques de 2, después de 4, después de 8. Avanza etapa a etapa: los unos (cables gruesos azules) van cayendo hacia abajo. Haz clic en las entradas para cambiar sus bits. Pasa a «Permutación» para ver enteros. Después rompe un comparador con un clic: la prueba exhaustiva de las $2^n$ entradas 0-1 encuentra las que fallan, y «Cargar contraejemplo» te enseña una. Ninguna rotura es inofensiva, pero algunas fallan en muy pocas entradas: con $n = 16$, quitar el primer comparador de la última fase, $[0 : 8]$, solo falla en 1 de las 65 536 entradas 0-1, y 200 permutaciones aleatorias no lo detectan.">
+  <BitonicNetwork client:visible />
+</Figure>
+
+## Salto de punteros
+
+Las listas enlazadas y los árboles con punteros al padre parecen todavía más secuenciales que un array: para saber a qué distancia está un nodo del final hay que recorrer la lista. El <Concept id="m08.pointer-jumping">salto de punteros</Concept> (pointer jumping, Wyllie, 1979) lo evita haciendo que cada nodo dé, en paralelo, saltos cada vez más largos.
+
+**List ranking.** Cada nodo $v$ tiene un sucesor $\mathrm{sig}[v]$, con $\mathrm{sig}[\text{último}] = \text{último}$, y queremos $\mathrm{rango}[v]$, su distancia al último. Empieza con $\mathrm{rango}[v] = 1$ (0 para el último) y repite, para todo $v$ a la vez y leyendo siempre los valores de la ronda anterior:
+
+$$
+\mathrm{rango}[v] \leftarrow \mathrm{rango}[v] + \mathrm{rango}[\mathrm{sig}[v]], \qquad \mathrm{sig}[v] \leftarrow \mathrm{sig}[\mathrm{sig}[v]].
+$$
+
+Invariante: $\mathrm{rango}[v]$ es la distancia de $v$ a $\mathrm{sig}[v]$ en la lista original, y tras $k$ rondas $\mathrm{sig}[v]$ está $2^k$ posiciones más adelante (o es el último). En $\lceil\log_2 n\rceil$ rondas todos los punteros llegan al final y los rangos son las distancias. Es un scan sobre una lista en lugar de sobre un array: la estructura ya no da el árbol, y los saltos lo construyen.
+
+El precio es el trabajo: $n$ operaciones por ronda, $\Theta(n\log n)$ en total, frente a $\Theta(n)$ del recorrido. No es eficiente en trabajo. Hay versiones que sí lo son, con trabajo $\bigO(n)$ y profundidad $\bigO(\log n)$, que primero reducen la lista quitando un conjunto independiente de nodos (elegidos al azar, o con el *deterministic coin tossing* de Cole y Vishkin, 1986), resuelven la lista pequeña y reinsertan.
+
+**Raíces de un bosque.** Con punteros al padre ($\mathrm{padre}[\text{raíz}] = \text{raíz}$), la regla $\mathrm{padre}[v] \leftarrow \mathrm{padre}[\mathrm{padre}[v]]$ lleva cada nodo a su raíz en $\lceil\log_2 h\rceil$ rondas, con $h$ la altura máxima. Es la versión paralela de la <Ref to="m08.path-compression">compresión de caminos</Ref> de union-find, y la base de los algoritmos paralelos de componentes conexas (Shiloach y Vishkin, 1982), que alternan enganchar árboles y saltar punteros.
+
+## Planificadores: fork-join y robo de trabajo
+
+El teorema del planificador voraz supone que alguien conoce en cada instante todos los vértices listos y los reparte sin coste. Un sistema real tiene $p$ hilos, cada uno con su trabajo, y coordinarlos a través de una cola central sería un cuello de botella. La solución estándar es descentralizada.
+
+En el modelo **fork-join**, un programa crea tareas (`spawn`) que pueden ejecutarse en paralelo con su creador y espera a que terminen (`sync`). El <Concept id="m08.work-stealing">robo de trabajo</Concept> (work stealing) lo ejecuta así:
+
+1. Cada hilo tiene una **deque** (cola doble) de tareas listas. Al hacer `spawn`, mete una tarea por abajo; cuando necesita trabajo, saca de abajo la más reciente (como una pila, lo que conserva la localidad de la ejecución secuencial).
+2. Un hilo sin trabajo se convierte en **ladrón**: elige otro hilo al azar e intenta robarle la tarea de **arriba**, la más antigua. En un árbol de divide y vencerás, la tarea más antigua es la más grande, así que un robo transfiere mucho trabajo de golpe.
+
+<Theorem title="Blumofe y Leiserson (1999)">
+Para un cómputo fork-join estricto con trabajo $T_1$ y profundidad $T_\infty$, el planificador por robo de trabajo aleatorio con $p$ hilos tiene tiempo esperado
+$$
+\E[T_p] \le \frac{T_1}{p} + \bigO(T_\infty),
+$$
+el número esperado de intentos de robo es $\bigO(p\,T_\infty)$, y la memoria usada es como mucho $p$ veces la de la ejecución secuencial.
+</Theorem>
+
+La demostración usa una función potencial sobre las tareas de las deques: cada tanda de $p$ intentos de robo reduce el potencial en una fracción constante con probabilidad constante, de modo que $\bigO(p\,T_\infty)$ intentos bastan en esperanza. La consecuencia práctica es el **principio del trabajo primero** (work-first, Frigo, Leiserson y Randall, 1998): si $T_1/T_\infty \gg p$, los robos son rarísimos comparados con el trabajo ($p\,T_\infty \ll T_1$), así que hay que optimizar el coste de `spawn` en el camino sin robos aunque los robos salgan más caros. Este esquema, con variaciones, es el de Cilk, oneTBB, el `ForkJoinPool` de Java, Rayon en Rust y los planificadores de Go y Tokio.
+
+La simulación siguiente ejecuta con robo de trabajo el DAG fork-join de una suma recursiva de 4096 hojas. Cada intento de robo cuesta un paso, así que el robo de trabajo no es un planificador voraz y el tiempo puede pasar un poco de $T_1/p + T_\infty$: el teorema promete $T_1/p + \bigO(T_\infty)$, no la constante 1.
+
+```python run title="Robo de trabajo simulado"
+import random
+from collections import deque
+
+def fork_join(n_hojas):
+    """DAG de una suma recursiva: cada nodo divide su rango en dos tareas y un join las combina."""
+    hijos, continua = [], []                      # continua[v]: join que espera a v
+    def nodo(join):
+        hijos.append([]); continua.append(join)
+        return len(hijos) - 1
+    def rec(lo, hi, join):
+        v = nodo(join)
+        if hi - lo > 1:
+            j = nodo(join)                        # el join de v hereda la continuación de v
+            mid = (lo + hi) // 2
+            hijos[v] = [rec(lo, mid, j), rec(mid, hi, j)]
+        return v
+    return hijos, continua, rec(0, n_hojas, None)
+
+def robo_de_trabajo(n_hojas, p, semilla):
+    hijos, continua, raiz = fork_join(n_hojas)
+    n = len(hijos)
+    faltan = {}
+    for v in range(n):
+        if hijos[v]:
+            faltan[continua[hijos[v][0]]] = 2
+    rng = random.Random(semilla)
+    deques = [deque() for _ in range(p)]
+    deques[0].append(raiz)
+    hechos = pasos = intentos = robos = 0
+    while hechos < n:
+        pasos += 1
+        for w in range(p):
+            if deques[w]:
+                v = deques[w].pop()               # el dueño trabaja por abajo
+                hechos += 1
+                if hijos[v]:                      # spawn: la segunda mitad queda arriba, para robar
+                    deques[w].append(hijos[v][1])
+                    deques[w].append(hijos[v][0])
+                elif continua[v] is not None:     # el último hijo en terminar continúa con el join
+                    faltan[continua[v]] -= 1
+                    if faltan[continua[v]] == 0:
+                        deques[w].append(continua[v])
+            else:
+                intentos += 1
+                victima = rng.randrange(p)
+                if victima != w and deques[victima]:
+                    deques[w].append(deques[victima].popleft())   # el ladrón roba por arriba
+                    robos += 1
+    return n, pasos, intentos, robos
+
+N = 4096
+T_inf = 2 * 12 + 1                                # 12 niveles de spawn, la hoja y 12 joins
+print(" p    T_p   T1/p+Tinf  aceleración  intentos  intentos/(p·Tinf)  robos")
+for p in (1, 2, 4, 8, 16, 32):
+    T1, Tp, intentos, robos = robo_de_trabajo(N, p, semilla=p)
+    print(f"{p:2d}  {Tp:5d}   {T1/p + T_inf:9.1f}   {T1/Tp:10.2f}  {intentos:8d}  {intentos/(p*T_inf):17.2f}  {robos:5d}")
+print(f"T1 = {T1}, Tinf = {T_inf}, paralelismo = {T1/T_inf:.0f}")
+```
+
+Con paralelismo de casi 500, la aceleración es prácticamente lineal hasta 16 hilos, y con 32 se nota el término de la profundidad. Los intentos de robo se mantienen en un múltiplo pequeño de $p\,T_\infty$, como predice el teorema, y son una fracción mínima del trabajo: con 16 hilos, unos 500 intentos frente a 12 286 tareas.
+
+<Note>
+En Python puro, los hilos no ejecutan bytecode en paralelo por el <Ref to="m09.threads-processes-gil">GIL</Ref> (salvo en la compilación experimental sin GIL de Python 3.13, PEP 703). El paralelismo real llega por tres vías: procesos (`multiprocessing`, `concurrent.futures`), código nativo que libera el GIL (NumPy, PyTorch) y la GPU. Las celdas de esta lección **simulan** algoritmos paralelos: cada ronda es una operación vectorizada de NumPy, que es exactamente un paso del modelo, y se cuentan el trabajo y la profundidad. En la GPU, cada ronda es uno o varios kernels.
+</Note>
+
+## Laboratorio: primitivas paralelas desde cero
+
+El scan de Blelloch con una operación vectorizada por ronda: el bucle de Python recorre las $2\log_2 n$ rondas, nunca los elementos. Es la forma de expresar un algoritmo paralelo con <Ref to="m00.vectorization">vectorización</Ref>, y los contadores miden el trabajo y la profundidad del modelo.
+
+```python run title="Scan de Blelloch y de Hillis-Steele vectorizados"
+import time
+import numpy as np
+
+def blelloch_exclusivo(x, op=np.add, e=0):
+    """Scan exclusivo de Blelloch. Cada ronda es UNA operación vectorizada: un paso paralelo."""
+    x = np.array(x, copy=True)
+    n = len(x)
+    assert n > 0 and n & (n - 1) == 0, "n debe ser potencia de 2"
+    trabajo = profundidad = 0
+    s = 1
+    while s < n:                                  # subida: reducción en árbol
+        r = np.arange(2 * s - 1, n, 2 * s)
+        x[r] = op(x[r - s], x[r])
+        trabajo += len(r); profundidad += 1
+        s *= 2
+    x[n - 1] = e                                  # neutro en la raíz
+    s = n // 2
+    while s >= 1:                                 # bajada
+        r = np.arange(2 * s - 1, n, 2 * s)
+        t = x[r - s].copy()                       # L: agregado del subárbol izquierdo
+        x[r - s] = x[r]                           # el hijo izquierdo hereda el prefijo P
+        x[r] = op(x[r], t)                        # el derecho recibe P ⊕ L, en este orden
+        trabajo += len(r); profundidad += 1
+        s //= 2
+    return x, trabajo, profundidad
+
+def hillis_steele_inclusivo(x, op=np.add):
+    x = np.array(x, copy=True)
+    n = len(x)
+    trabajo = profundidad = 0
+    s = 1
+    while s < n:
+        x[s:] = op(x[:-s], x[s:])                 # NumPy evalúa el lado derecho entero antes de escribir
+        trabajo += n - s; profundidad += 1
+        s *= 2
+    return x, trabajo, profundidad
+
+rng = np.random.default_rng(0)
+for n in (8, 1024, 2**20):
+    x = rng.integers(0, 10, n)
+    ex, w, d = blelloch_exclusivo(x)
+    inc, w2, d2 = hillis_steele_inclusivo(x)
+    ok = np.array_equal(ex, np.concatenate([[0], np.cumsum(x)[:-1]])) and np.array_equal(inc, np.cumsum(x))
+    print(f"n = {n:>7}: correctos={ok}  Blelloch: trabajo {w:>8} prof {d:>2}   Hillis-Steele: trabajo {w2:>8} prof {d2:>2}")
+
+x = rng.integers(0, 100, 16)
+mx = blelloch_exclusivo(x, np.maximum, np.iinfo(x.dtype).min)[0]
+print("máximo prefijo correcto:", np.array_equal(mx[1:], np.maximum.accumulate(x)[:-1]))
+
+# coma flotante: el árbol acumula menos error que el bucle
+x = rng.random(2**20).astype(np.float32)
+exacto = np.concatenate([[0.0], np.cumsum(x.astype(np.float64))[:-1]])
+bucle = np.concatenate([[0.0], np.cumsum(x)[:-1]]).astype(np.float64)    # cumsum acumula en float32, en orden
+arbol = blelloch_exclusivo(x, np.add, np.float32(0))[0].astype(np.float64)
+err = lambda y: np.max(np.abs(y - exacto)[1:] / exacto[1:])
+print(f"float32, error relativo máximo de los prefijos: bucle {err(bucle):.1e}, Blelloch {err(arbol):.1e}")
+```
+
+En un solo núcleo, el scan de Blelloch hace el doble de operaciones que `np.cumsum` y además con índices dispersos, así que es varias veces más lento: aquí el paralelismo es simulado y solo se paga el trabajo. Lo que la celda comprueba es la estructura: $2(n - 1)$ operaciones en $2\log_2 n$ rondas para Blelloch, $n\log_2 n - n + 1$ en $\log_2 n$ para Hillis-Steele, y un error en float32 unas cincuenta veces menor que el del bucle, por la razón que explicaba el aviso anterior.
+
+Ahora el scan como herramienta: compactación, partición estable y radix sort, todo con scans de sumas.
+
+```python run title="Compactación, partición y radix sort con scans"
+import time
+import numpy as np
+
+def scan_suma(f):
+    """Scan exclusivo de sumas para cualquier n: se rellena con el neutro hasta la potencia de 2."""
+    n = len(f)
+    m = 1 << max(0, (n - 1).bit_length())
+    relleno = np.zeros(m, dtype=np.int64)
+    relleno[:n] = f
+    return blelloch_exclusivo(relleno)[0][:n]
+
+def compactar(x, quedarse):
+    destino = scan_suma(quedarse.astype(np.int64))
+    out = np.empty(int(quedarse.sum()), dtype=x.dtype)
+    out[destino[quedarse]] = x[quedarse]          # escrituras independientes: un paso paralelo
+    return out
+
+def particion(claves, bit):
+    """Partición estable por un bit: primero los ceros, luego los unos, con un único scan."""
+    b = (claves >> bit) & 1
+    ceros_antes = scan_suma(1 - b)
+    n0 = len(claves) - b.sum()
+    destino = np.where(b == 1, n0 + np.arange(len(claves)) - ceros_antes, ceros_antes)
+    out = np.empty_like(claves)
+    out[destino] = claves
+    return out
+
+def radix_sort(claves, bits):
+    for bit in range(bits):                       # LSD: del bit menos significativo al más
+        claves = particion(claves, bit)
+    return claves
+
+rng = np.random.default_rng(1)
+x = rng.integers(-50, 50, 23)
+print("compactar los positivos:", compactar(x, x > 0))
+print("igual que x[x > 0]:", np.array_equal(compactar(x, x > 0), x[x > 0]))
+
+claves = rng.integers(0, 2**16, 100_000)
+t0 = time.perf_counter()
+ordenadas = radix_sort(claves, 16)
+t = time.perf_counter() - t0
+print(f"radix sort de 100 000 claves de 16 bits: correcto={np.array_equal(ordenadas, np.sort(claves))}, {t:.2f} s")
+print("trabajo del modelo: 16 bits x 2(n-1) operaciones de scan =", 16 * 2 * (2**17 - 1), "(con n rellenado a 2^17)")
+print("profundidad del modelo: 16 bits x 2 log2(2^17) rondas =", 16 * 2 * 17)
+```
+
+Y la recurrencia lineal de longitud $10^6$, con el scan sobre el monoide afín frente al bucle.
+
+```python run title="Una recurrencia lineal de un millón de pasos como scan"
+import time
+import numpy as np
+
+def scan_afin(a, b):
+    """Prefijos inclusivos (A_t, B_t) con (a1, b1) ⊕ (a2, b2) = (a2·a1, a2·b1 + b2): Blelloch sobre pares."""
+    n = len(a)
+    m = 1 << max(0, (n - 1).bit_length())
+    A = np.ones(m); B = np.zeros(m)               # relleno con el neutro (1, 0)
+    A[:n] = a; B[:n] = b
+    s = 1
+    while s < m:                                  # subida
+        r = np.arange(2 * s - 1, m, 2 * s); l = r - s
+        A[r], B[r] = A[r] * A[l], A[r] * B[l] + B[r]
+        s *= 2
+    A[m - 1], B[m - 1] = 1.0, 0.0
+    s = m // 2
+    while s >= 1:                                 # bajada: P ⊕ L, primero el prefijo
+        r = np.arange(2 * s - 1, m, 2 * s); l = r - s
+        tA, tB = A[l].copy(), B[l].copy()
+        A[l], B[l] = A[r], B[r]
+        A[r], B[r] = tA * A[r], tA * B[r] + tB
+        s //= 2
+    return a * A[:n], a * B[:n] + b               # exclusivo ⊕ propio elemento = inclusivo
+
+T = 10**6
+rng = np.random.default_rng(0)
+a = rng.uniform(0.9, 1.0, T)
+b = rng.normal(size=T)
+x0 = 2.0
+
+t0 = time.perf_counter()
+xs = np.empty(T)
+x = x0
+for t in range(T):
+    x = a[t] * x + b[t]
+    xs[t] = x
+t_bucle = time.perf_counter() - t0
+
+t0 = time.perf_counter()
+A, B = scan_afin(a, b)
+xs_scan = A * x0 + B
+t_scan = time.perf_counter() - t0
+
+print(f"bucle de Python: {t_bucle:.2f} s   scan afín vectorizado: {t_scan:.2f} s")
+print(f"diferencia máxima: {np.max(np.abs(xs - xs_scan)):.1e}   (valores de tamaño {np.max(np.abs(xs)):.0f})")
+print("rondas del scan:", 2 * 20, "  operaciones de pares:", 2 * (2**20 - 1))
+```
+
+Aquí el scan gana incluso en un núcleo, por una razón ajena al paralelismo: el bucle paga el intérprete de Python en cada uno de los $10^6$ pasos, y el scan solo en cada una de sus 40 rondas. Las dos versiones coinciden hasta el redondeo, aunque asocian los productos de forma distinta.
+
+Por último, el bitonic sort como red, con el principio 0-1 en acción y el salto de punteros.
+
+```python run title="Red bitónica, principio 0-1 y salto de punteros"
+import numpy as np
+
+def red_bitonica(n):
+    """Lista de etapas; cada etapa, lista de comparadores (i, l, ascendente) sobre cables disjuntos."""
+    etapas = []
+    k = 2
+    while k <= n:
+        j = k // 2
+        while j >= 1:
+            etapas.append([(i, i ^ j, (i & k) == 0) for i in range(n) if (i ^ j) > i])
+            j //= 2
+        k *= 2
+    return etapas
+
+def aplicar(X, etapas):
+    """Aplica la red a la vez a todas las filas de X: cada comparador es una operación vectorizada."""
+    X = X.copy()
+    for etapa in etapas:
+        for i, l, asc in etapa:
+            a, b = X[:, i].copy(), X[:, l].copy()
+            lo, hi = np.minimum(a, b), np.maximum(a, b)
+            X[:, i], X[:, l] = (lo, hi) if asc else (hi, lo)
+    return X
+
+ordenada = lambda Y: np.all(np.diff(Y.astype(np.int64), axis=1) >= 0, axis=1)
+for n in (8, 16, 1024):
+    et = red_bitonica(n)
+    print(f"n = {n:4d}: {len(et)} etapas, {sum(map(len, et))} comparadores")
+
+n = 16
+et = red_bitonica(n)
+todas = ((np.arange(2**n)[:, None] >> np.arange(n)) & 1).astype(np.uint8)   # las 65 536 entradas 0-1
+print("ordena las 2^16 entradas 0-1:", bool(ordenada(aplicar(todas, et)).all()))
+X = np.random.default_rng(1).normal(size=(200, n))
+print("y por tanto cualquier entrada, por ejemplo 200 de floats:", bool(ordenada(aplicar(X, et)).all()))
+
+for etapa, k in [(5, 0), (9, 3)]:                 # quitar un comparador
+    rota = [list(e) for e in et]
+    del rota[etapa][k]
+    fallos = int((~ordenada(aplicar(todas, rota))).sum())
+    print(f"sin el comparador {k} de la etapa {etapa}: fallan {fallos} de 65 536 entradas 0-1")
+
+def list_ranking(sig):
+    """Distancia de cada nodo al final de la lista; sig[último] = último."""
+    n = len(sig)
+    sig = sig.copy()
+    rango = (sig != np.arange(n)).astype(np.int64)
+    rondas = 0
+    while np.any(sig[sig] != sig):
+        rango = rango + rango[sig]                # los dos lados leen la ronda anterior
+        sig = sig[sig]
+        rondas += 1
+    return rango, rondas
+
+rng = np.random.default_rng(2)
+for n in (10, 1000, 10**6):
+    orden = rng.permutation(n)                    # orden[k] = nodo que ocupa la posición k
+    sig = np.empty(n, dtype=np.int64)
+    sig[orden[:-1]] = orden[1:]
+    sig[orden[-1]] = orden[-1]
+    rango, rondas = list_ranking(sig)
+    ok = np.array_equal(rango[orden], np.arange(n - 1, -1, -1))
+    print(f"list ranking, n = {n:>7}: correcto={ok}, rondas={rondas}, trabajo ≈ {n * rondas:.1e}")
+```
+
+## La versión con librerías
+
+| Herramienta | Qué hace | Nota |
+|---|---|---|
+| `np.cumsum`, `np.maximum.accumulate`, `ufunc.accumulate` | scan inclusivo | bucle secuencial en C; rápido, pero no paralelo |
+| `torch.cumsum`, `torch.cumprod`, `torch.cummax` | scan inclusivo en CPU o GPU | en GPU, kernels de scan paralelos |
+| `jax.lax.associative_scan(fn, elems)` | scan paralelo con **cualquier** operador asociativo | el usuario da `fn`; la asociatividad no se comprueba |
+| CUB `DeviceScan`, Thrust `inclusive_scan` | scan en CUDA | una sola pasada con *decoupled look-back* (Merrill y Garland, 2016) |
+| `concurrent.futures`, `joblib` | paralelismo de tareas en Python | procesos; el coste de comunicación decide |
+
+`jax.lax.associative_scan` es la herramienta que usan las implementaciones de investigación de modelos de espacio de estados: escribes el operador del monoide afín, y JAX genera el árbol. Con PyTorch no hay una primitiva estable equivalente, pero el scan de Hillis-Steele se escribe en unas líneas con operaciones sobre el tensor entero, y en la GPU cada ronda son unos pocos kernels.
+
+La celda siguiente se ejecuta en tu máquina (usa la GPU si hay una disponible, y si no, la CPU con un tamaño menor). Compara el scan afín logarítmico con `torch.cumsum` (en el caso $a_t = 1$, donde deben coincidir), con el bucle secuencial y con una referencia en float64, en float32 y float16.
+
+```python run runtime=local title="Scan afín en PyTorch: tiempos y error numérico"
+import time
+import torch
+
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+T = 2**22 if dev.type == "cuda" else 2**16        # longitud de la secuencia
+T_BUCLE = min(T, 4096)                            # el bucle secuencial solo se mide en un trozo
+
+def scan_afin_hs(a, b):
+    """Prefijos inclusivos de x_t = a_t x_{t-1} + b_t en log2(T) rondas (Hillis-Steele sobre pares)."""
+    A, B = a.clone(), b.clone()
+    s = 1
+    while s < A.shape[-1]:
+        B = torch.cat([B[..., :s], A[..., s:] * B[..., :-s] + B[..., s:]], dim=-1)
+        A = torch.cat([A[..., :s], A[..., s:] * A[..., :-s]], dim=-1)
+        s *= 2
+    return A, B
+
+def bucle(a, b, x0):
+    x = x0
+    out = torch.empty_like(b)
+    for t in range(b.shape[-1]):
+        x = a[t] * x + b[t]
+        out[t] = x
+    return out
+
+def cronometra(f, reps=3):
+    f()                                           # calentamiento
+    if dev.type == "cuda":
+        torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        r = f()
+    if dev.type == "cuda":
+        torch.cuda.synchronize()                  # sin esto se mediría solo el encolado de kernels
+    return r, (time.perf_counter() - t0) / reps
+
+g = torch.Generator().manual_seed(0)
+a64 = torch.empty(T, dtype=torch.float64).uniform_(0.95, 1.0, generator=g)
+b64 = torch.randn(T, dtype=torch.float64, generator=g) * 0.1
+x0 = 1.0
+A_ref, B_ref = scan_afin_hs(a64, b64)             # referencia en float64, en la CPU
+x_ref = A_ref * x0 + B_ref
+print(f"dispositivo: {dev}, T = {T:,}")
+
+unos = torch.ones(T, device=dev)
+b32 = b64.to(dev, torch.float32)
+(_, B1), t_scan = cronometra(lambda: scan_afin_hs(unos, b32))
+c, t_cum = cronometra(lambda: torch.cumsum(b32, 0))
+print(f"a = 1: |scan - cumsum| máx = {(B1 - c).abs().max().item():.1e};  scan {1e3*t_scan:.2f} ms, cumsum {1e3*t_cum:.2f} ms")
+
+a32 = a64.to(dev, torch.float32)
+_, t_bucle = cronometra(lambda: bucle(a32[:T_BUCLE], b32[:T_BUCLE], torch.tensor(x0, device=dev)), reps=1)
+print(f"bucle secuencial: {1e6*t_bucle/T_BUCLE:.1f} µs por paso, unos {t_bucle/T_BUCLE*T:.1f} s para la secuencia entera")
+
+for dt in (torch.float32, torch.float16):
+    (A, B), t = cronometra(lambda: scan_afin_hs(a64.to(dev, dt), b64.to(dev, dt)))
+    x = (A.double() * x0 + B.double()).cpu()
+    err = ((x - x_ref).abs() / x_ref.abs().clamp_min(1.0)).max().item()
+    print(f"{str(dt):14s}: scan {1e3*t:7.2f} ms, error relativo máximo {err:.1e}")
+```
+
+Qué mirar en la salida. El bucle secuencial cuesta microsegundos **por paso** incluso en la GPU, porque cada paso lanza kernels diminutos y la latencia de lanzamiento domina; el scan lanza unos pocos kernels por ronda y solo hay $\log_2 T$ rondas (22 con $T = 2^{22}$). `torch.cumsum` es más rápido que el scan casero, porque es un kernel de una pasada optimizado; el casero hace $T\log_2 T$ operaciones y escribe tensores intermedios en cada ronda. En precisión, float32 da errores relativos del orden de $10^{-7}$ a $10^{-6}$ y float16 del orden de $10^{-3}$: con 10 bits de mantisa, los productos $A_t$ de muchos factores cercanos a 1 pierden cifras deprisa. Por eso los kernels de scan de los modelos de espacio de estados acumulan en float32 aunque las entradas lleguen en float16 o bfloat16 (verás el detalle en el <Ref to="m18.hardware-aware-scan">scan consciente del hardware</Ref>).
+
+## Errores típicos
+
+<Warning title="Paralelizar un algoritmo con más trabajo y acabar más lento">
+Hillis-Steele hace $\log_2 n$ veces más operaciones que el bucle, y el salto de punteros, $\log_2 n$ veces más que recorrer la lista. Con 8 núcleos y $n = 2^{20}$, Hillis-Steele necesita más de 2.4 millones de operaciones por núcleo para un problema que un solo núcleo resuelve con 1 millón. Antes de paralelizar, compara el trabajo: un algoritmo paralelo útil es eficiente en trabajo, $T_1 = \bigO(T_{\text{secuencial}})$, o solo merece la pena con muchísimos procesadores.
+</Warning>
+
+<Warning title="Escanear con un operador que no es asociativo">
+La resta, la media de dos o la exponenciación no son asociativas, y el scan paralelo da un resultado distinto del bucle (la figura lo enseña con la resta). Antes de escanear, comprueba la asociatividad o, mejor, reformula el estado: la media se escanea como (suma, cuenta). Y recuerda que la suma de floats solo es asociativa en aritmética exacta: espera diferencias del orden del redondeo y que cambien con el número de hilos.
+</Warning>
+
+<Warning title="Invertir el orden de los operandos en la bajada">
+Con operadores conmutativos, $P \oplus L$ y $L \oplus P$ coinciden y el error no se ve en las pruebas con sumas. Con la composición de funciones afines, productos de matrices o concatenaciones, el resultado es incorrecto. Prueba siempre un scan con un operador no conmutativo, como hace el ejercicio de código.
+</Warning>
+
+<Warning title="Ignorar la profundidad">
+Un algoritmo con mucho trabajo paralelo pero un camino crítico lineal no escala: el mergesort con mezcla secuencial tiene paralelismo $\Theta(\log n)$, unos 10 para un millón de elementos, por muchos núcleos que haya. Calcula siempre $T_\infty$; si crece como $n$, el diseño, no la implementación, es el que limita.
+</Warning>
+
+<Warning title="Medir la aceleración contra una versión secuencial mala">
+Si comparas tu versión paralela con 32 hilos contra la misma versión ejecutada con 1 hilo, la aceleración incluye todo el trabajo de más del algoritmo paralelo y queda inflada. La aceleración honesta es $T_{\text{mejor secuencial}}/T_p$. Y si la versión secuencial es un bucle de Python, «acelerar» pasando a NumPy no tiene nada de paralelo, como mostró la recurrencia lineal.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="brent-voraz" title="La cota del planificador voraz" difficulty={2} statement="Todo planificador voraz ejecuta un DAG con trabajo $T_1$ y profundidad $T_\infty$ en $p$ procesadores en tiempo $T_p \le T_1/p + T_\infty$." setup="En cada paso, el planificador ejecuta $\min(p, r)$ de los $r$ vértices listos. Llama completo a un paso con $r \ge p$ e incompleto a uno con $r < p$." steps={[
+  { prompt: "¿Cuántos pasos completos puede haber como mucho?", options: [String.raw`Como mucho $T_1/p$: cada uno ejecuta exactamente $p$ vértices distintos y solo hay $T_1$ vértices.`, String.raw`Como mucho $T_\infty$: cada paso completo avanza un nivel del DAG.`, String.raw`Como mucho $T_1/p - T_\infty$, porque los pasos incompletos ya consumen $T_\infty$ vértices.`], answer: 0, optionNotes: [String.raw`Correcto. Si hubiera más de $T_1/p$ pasos completos, se ejecutarían más de $T_1$ vértices.`, String.raw`Un paso completo puede ejecutar vértices de niveles muy distintos, y puede haber muchos pasos completos en un mismo nivel ancho.`, String.raw`Un paso incompleto puede ejecutar más de un vértice, y no hace falta afinar: $T_1/p$ basta.`] },
+  { prompt: String.raw`Sea $G'$ el subgrafo de los vértices aún no ejecutados al empezar un paso incompleto. ¿Dónde empieza cualquier camino más largo de $G'$?`, options: [String.raw`En un vértice sin predecesores en $G'$, es decir, en un vértice listo.`, "En una fuente del DAG original.", "En cualquier vértice: los caminos más largos no tienen un comienzo especial."], answer: 0, optionNotes: [String.raw`Exacto. Si su primer vértice tuviera un predecesor sin ejecutar, se podría alargar el camino. Y un vértice cuyos predecesores ya se ejecutaron es justamente un vértice listo.`, String.raw`Las fuentes originales ya se ejecutaron hace tiempo; en $G'$ lo que importa es qué vértices tienen todos sus predecesores hechos.`, "Un camino de longitud máxima no se puede prolongar hacia atrás, y eso fija dónde empieza."] },
+  { prompt: "¿Qué hace un paso incompleto con la profundidad de lo que queda?", options: [String.raw`La reduce en 1: ejecuta todos los listos, en particular el primer vértice de cada camino más largo de $G'$.`, String.raw`La reduce a la mitad, como en una reducción en árbol.`, "Puede no cambiarla si los procesadores eligen mal."], answer: 0, optionNotes: [String.raw`Correcto. Con $r < p$ no hay elección: se ejecutan todos los listos, y cada camino de longitud máxima pierde su primer vértice.`, "No hay nada que la divida a la mitad; cada paso ejecuta un vértice por camino como mucho.", String.raw`En un paso incompleto no se elige: hay menos listos que procesadores y se ejecutan todos. La elección solo existe en los pasos completos.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`La profundidad empieza en $T_\infty$ y no baja de 0, así que hay como mucho $T_\infty$ pasos incompletos; con los completos, $T_p \le T_1/p + T_\infty$.`, String.raw`Multiplico: $T_p \le (T_1/p)\cdot T_\infty$.`, String.raw`Tomo el máximo: $T_p \le \max(T_1/p, T_\infty)$.`], answer: 0, optionNotes: ["Exacto: cada paso es completo o incompleto y se suman las dos cuentas.", "Las dos clases de pasos se suman, no se multiplican; el producto sería una cota inútilmente grande.", String.raw`El máximo es una cota **inferior** de cualquier planificación. La voraz puede llegar casi a la suma, como en la cadena con tareas sueltas de la figura.`] }
+]} conclusion="Por tanto $T_p \le T_1/p + T_\infty \le 2\max(T_1/p, T_\infty)$: cualquier planificador voraz está a un factor 2 del óptimo, sin conocer el DAG de antemano." />
+
+<ProofExercise id="afin-asociativa" title="Las recurrencias lineales son un scan" difficulty={2} statement="Con $(a_1, b_1) \oplus (a_2, b_2) = (a_2a_1, a_2b_1 + b_2)$, el conjunto $\R^2$ es un monoide, y la solución de $x_t = a_tx_{t-1} + b_t$ es $x_t = A_tx_0 + B_t$, donde $(A_t, B_t)$ es el scan inclusivo de los pares $(a_t, b_t)$." setup="Identifica $(a, b)$ con la función $f(x) = ax + b$." steps={[
+  { prompt: String.raw`¿Qué función representa $(a_1, b_1) \oplus (a_2, b_2)$?`, options: [String.raw`$f_2 \circ f_1$: $a_2(a_1x + b_1) + b_2 = a_2a_1x + (a_2b_1 + b_2)$.`, String.raw`$f_1 \circ f_2$: $a_1(a_2x + b_2) + b_1$.`, String.raw`$f_1 + f_2$, la suma de las dos funciones.`], answer: 0, optionNotes: ["Correcto: «primero $f_1$, después $f_2$», que es el orden en que se aplican los pasos de la recurrencia.", String.raw`Eso daría $(a_1a_2, a_1b_2 + b_1)$, que no es la fórmula. Los coeficientes de $a$ conmutan, pero los de $b$ delatan el orden.`, String.raw`La suma daría $(a_1 + a_2, b_1 + b_2)$.`] },
+  { prompt: "¿Cómo pruebas la asociatividad sin hacer cuentas?", options: [String.raw`La composición de funciones es asociativa, $(h \circ g) \circ f = h \circ (g \circ f)$, porque las dos aplican $f$, $g$ y $h$ en ese orden a cada $x$; y $\oplus$ es la composición escrita en coordenadas.`, String.raw`Porque $\oplus$ es conmutativa.`, "Porque el producto de reales es asociativo."], answer: 0, optionNotes: [String.raw`Exacto. Si quieres comprobarlo a mano, los dos lados dan $(a_3a_2a_1,\ a_3a_2b_1 + a_3b_2 + b_3)$.`, String.raw`No lo es: $(2, 0) \oplus (1, 1) = (2, 1)$ y $(1, 1) \oplus (2, 0) = (2, 2)$. Y la conmutatividad no implica asociatividad.`, String.raw`Eso solo cubre la primera coordenada; en la segunda se mezclan productos y sumas.`] },
+  { prompt: "¿Cuál es el elemento neutro?", options: [String.raw`$(1, 0)$, la identidad $x \mapsto x$.`, String.raw`$(0, 0)$, la función nula.`, String.raw`$(0, 1)$.`], answer: 0, optionNotes: [String.raw`Correcto: $(1, 0) \oplus (a, b) = (a, b)$ y $(a, b) \oplus (1, 0) = (a, b)$.`, String.raw`$(0, 0) \oplus (a, b) = (0, b)$: borra la información de $a$.`, String.raw`$(0, 1)$ es la constante 1, que tampoco deja nada intacto.`] },
+  { prompt: String.raw`¿Por qué $x_t = A_tx_0 + B_t$?`, options: [String.raw`$(A_t, B_t)$ representa $f_t \circ \cdots \circ f_1$, y aplicar esa función a $x_0$ es dar los $t$ pasos de la recurrencia.`, String.raw`Porque $A_t = \sum_s a_s$ y $B_t = \sum_s b_s$.`, String.raw`Solo es cierto si todos los $a_t$ son iguales.`], answer: 0, optionNotes: [String.raw`Exacto. Explícitamente, $A_t = \prod_{s \le t} a_s$ y $B_t = \sum_{s \le t} b_s\prod_{s < r \le t} a_r$.`, String.raw`$A_t$ es un producto, no una suma, y $B_t$ pondera cada $b_s$ por los $a$ posteriores.`, "La reformulación funciona con coeficientes que cambian en cada paso; ahí está su utilidad (los SSM selectivos los hacen depender de la entrada)."] }
+]} conclusion="La recurrencia se resuelve con un scan sobre el monoide afín: trabajo $\bigO(T)$ y profundidad $\bigO(\log T)$ con el algoritmo de Blelloch. El orden de los operandos importa, porque $\oplus$ no es conmutativa." />
+
+<NumericExercise id="mergesort-secuencial" title="Paralelismo del mergesort con mezcla secuencial" difficulty={2} question="Modela el mergesort con mezcla secuencial con $W(n) = 2W(n/2) + n$ y $S(n) = S(n/2) + n$, con $W(1) = S(1) = 1$. Para $n = 2^{20}$, ¿cuánto vale el paralelismo $W(n)/S(n)$?" answer={10.500005} rtol={1e-3} hints={[String.raw`Desenrolla: $W(2^k) = 2^k(k + 1)$.`, String.raw`La profundidad es $n + n/2 + \cdots + 2 + 1 = 2n - 1$.`]} solution="$W(2^{20}) = 2^{20}\cdot 21 = 22\,020\,096$ y $S(2^{20}) = 2^{21} - 1 = 2\,097\,151$, así que el paralelismo es $\approx 10.5$, es decir, $(\log_2 n + 1)/2$. Con un millón de elementos, más de 10 núcleos no sirven de nada: la mezcla final, secuencial, es la mitad del camino crítico." commonMistakes={{ "20": String.raw`Has dividido $n\log_2 n$ entre $n$. La profundidad es $2n - 1$, no $n$: cuentan todas las mezclas del camino.`, "21": String.raw`Has tomado $S(n) = n$; la cadena de mezclas suma $n + n/2 + \cdots$, casi $2n$.`, "1": String.raw`El trabajo crece como $n\log n$ y la profundidad como $n$: el cociente crece, aunque despacio.` }} />
+
+<NumericExercise id="mergesort-paralelo" title="Y con mezcla paralela" difficulty={3} question="Con la mezcla paralela, la profundidad de una mezcla de $n$ elementos es del orden de $\log^2 n$. Modela $S(n) = S(n/2) + (\log_2 n)^2$, con $S(1) = 1$, y el mismo trabajo que antes, $W(n) = 2^{20}\cdot 21$ para $n = 2^{20}$. ¿Cuánto vale el paralelismo $W(n)/S(n)$?" answer={7669.83} rtol={1e-3} hints={[String.raw`$S(2^k) = 1 + \sum_{j=1}^{k} j^2$.`, String.raw`$\sum_{j=1}^{k} j^2 = k(k+1)(2k+1)/6$.`]} solution="$S(2^{20}) = 1 + 20\cdot 21\cdot 41/6 = 1 + 2870 = 2871$, y el paralelismo es $22\,020\,096/2871 \approx 7670$, unas 730 veces más que con la mezcla secuencial. Asintóticamente, $\Theta(n\log n)/\Theta(\log^3 n) = \Theta(n/\log^2 n)$." commonMistakes={{ "55050.24": String.raw`Has usado $S(n) = (\log_2 n)^2 = 400$, solo la última mezcla. Las mezclas de todos los niveles están en el camino crítico.`, "1048576": String.raw`Ese es $n$; el paralelismo está limitado por la profundidad polilogarítmica.`, "7672.51": String.raw`Has olvidado el $S(1) = 1$ del caso base: la profundidad es $2871$, no $2870$.` }} />
+
+<NumericExercise id="brent-garantia" title="Lo que garantiza Brent" difficulty={1} question="Un algoritmo tiene $T_1 = 10^9$ y $T_\infty = 10^4$. Con un planificador voraz y $p = 64$ procesadores, ¿qué aceleración $T_1/T_p$ queda garantizada como mínimo?" answer={63.9590} rtol={1e-3} hints={[String.raw`Usa $T_p \le T_1/p + T_\infty$.`]} solution="$T_p \le 10^9/64 + 10^4 = 15\,625\,000 + 10\,000 = 15\,635\,000$, así que $T_1/T_p \ge 10^9/15\,635\,000 \approx 63.96$: casi lineal. El paralelismo es $10^5$, unas 1500 veces $p$, y el término de la profundidad es despreciable." commonMistakes={{ "64": "Esa es la aceleración ideal, el techo. La pregunta pide la garantía de la cota, que es un poco menor.", "100000": String.raw`Ese es el paralelismo $T_1/T_\infty$: el máximo con infinitos procesadores, no con 64.`, "62.46": String.raw`Has redondeado $T_1/p$ a $1.6\times 10^7$. La cuenta exacta es $10^9/64 = 15\,625\,000$, más $T_\infty = 10^4$.` }} />
+
+<NumericExercise id="cruce-scans" title="¿Cuándo gana Hillis-Steele?" difficulty={3} question="Para $n = 2^{20}$, estima el tiempo de cada scan con $T_p \approx T_1/p + T_\infty$: Hillis-Steele con $T_1 = n\log_2 n - n + 1$ y $T_\infty = 20$; Blelloch con $T_1 = 2(n - 1)$ y $T_\infty = 40$. ¿A partir de qué número de procesadores $p$ (redondea al entero más cercano) es más rápido Hillis-Steele?" answer={891290} rtol={2e-3} hints={["Iguala las dos estimaciones y despeja $p$.", String.raw`La diferencia de trabajos es $19\,922\,945 - 2\,097\,150$.`]} solution="$T_1^{HS} = 20\cdot 2^{20} - 2^{20} + 1 = 19\,922\,945$ y $T_1^{B} = 2\,097\,150$. Igualando, $(19\,922\,945 - 2\,097\,150)/p = 40 - 20$, así que $p = 17\,825\,795/20 \approx 891\,290$. Con menos procesadores (todas las CPU y GPU actuales: incluso una GPU de centro de datos mantiene del orden de $3\times 10^5$ hilos residentes) gana Blelloch; el trabajo de más de Hillis-Steele solo se amortiza si sobran procesadores, como dentro de un warp, donde los 32 carriles están de todas formas." commonMistakes={{ "1048576": "Ese es $n$. La comparación no es contra $n$ sino entre los dos tiempos estimados.", "445645": String.raw`Has dividido entre 40 en lugar de entre $40 - 20$.`, "20": "Esa es la diferencia de profundidades; falta compararla con la diferencia de trabajos repartida entre $p$." }} />
+
+<Quiz id="operadores-scan" title="¿Qué se puede escanear?" difficulty={2} question="¿Cuáles de estas operaciones binarias, tal como están escritas, se pueden usar directamente en un scan paralelo de Blelloch y dan el mismo resultado que el bucle (en aritmética exacta)?" options={["Suma de números reales.", "Máximo.", String.raw`Producto de matrices $2\times 2$.`, String.raw`Media de dos: $a \oplus b = (a + b)/2$.`, String.raw`Softmax en línea sobre pares $(m, s)$: $(m_1, s_1) \oplus (m_2, s_2) = (M,\ s_1e^{m_1 - M} + s_2e^{m_2 - M})$ con $M = \max(m_1, m_2)$.`, "Resta."]} answer={[0, 1, 2, 4]} optionNotes={["Sí: asociativa y con neutro 0. En coma flotante solo es asociativa aproximadamente.", String.raw`Sí: asociativo, conmutativo e idempotente, con neutro $-\infty$.`, "Sí: es asociativo aunque no conmutativo, con neutro la identidad. Hay que respetar el orden de los operandos en la bajada.", String.raw`No: $((a + b)/2 + c)/2$ pesa $c$ el doble que $a$, y $(a + (b + c)/2)/2$ al revés. Para medias, escanea pares (suma, cuenta) y divide al final.`, String.raw`Sí: el par representa el número $s\,e^{m}$, y la regla equivale a sumar esos números sin desbordar. Es asociativo con neutro $(-\infty, 0)$.`, String.raw`No: $(8 - 3) - 2 = 3$ y $8 - (3 - 2) = 7$. La figura del scan lo muestra.`]} explanation="Lo que hace falta es un monoide: asociatividad y neutro. La conmutatividad no es necesaria, y muchas operaciones que no son asociativas se vuelven escaneables cambiando el estado que se combina." />
+
+<Quiz id="principio-01" title="El argumento del principio 0-1" difficulty={2} question="En la demostración del principio 0-1, ¿qué propiedad de los comparadores es la que hace funcionar el argumento?" options={[String.raw`Que conmutan con las funciones monótonas: $\min(g(a), g(b)) = g(\min(a, b))$ si $g$ es no decreciente.`, "Que cada comparador intercambia como mucho dos valores.", "Que los comparadores de una etapa actúan sobre cables disjuntos.", String.raw`Que hay $2^n$ entradas 0-1 y solo $n!$ permutaciones.`]} answer={0} optionNotes={[String.raw`Correcto: así se transporta una salida desordenada cualquiera a una salida 0-1 desordenada, con el umbral $g(z) = \ind[z \ge y_i]$.`, "Es cierto, pero no dice nada sobre por qué los ceros y unos bastan.", "Eso importa para la profundidad, no para la corrección. El principio vale para cualquier red, se agrupe como se agrupe.", String.raw`De hecho $2^n < n!$ para $n \ge 4$, y eso es lo que hace útil el principio; pero no es el argumento de la demostración.`]} explanation="Cualquier fallo con valores arbitrarios se convierte, con un umbral bien elegido, en un fallo con ceros y unos." />
+
+<Quiz id="acelerar-honesto" title="Una aceleración sospechosa" difficulty={2} question="Paralelizas un scan con Hillis-Steele en 32 núcleos y mides que es 20 veces más rápido que el mismo código con 1 núcleo. ¿Qué conclusión es correcta?" options={["El algoritmo escala casi perfectamente: 20 de 32 es una eficiencia del 62 %.", String.raw`La comparación está inflada: con $n$ grande, Hillis-Steele hace unas $\log_2 n$ veces más trabajo que el bucle secuencial, así que frente al mejor secuencial la aceleración real es del orden de $20/\log_2 n$, y puede ser menor que 1.`, "La medida es correcta pero el problema es el GIL de Python.", "Habría que comparar con 32 ejecuciones secuenciales en paralelo."]} answer={1} optionNotes={["Esa eficiencia es respecto a la propia versión paralela con un núcleo, que hace mucho trabajo de más.", String.raw`Correcto. Para $n = 2^{20}$, $\log_2 n = 20$: la versión «paralela» con 32 núcleos apenas iguala a un bucle secuencial bien escrito.`, "El GIL afecta a hilos de Python puro; aquí el problema es de trabajo, y sería el mismo en C.", "Eso mide el rendimiento con muchos problemas independientes, otra pregunta distinta."]} explanation="La aceleración honesta se mide contra la mejor versión secuencial, y un algoritmo paralelo que no es eficiente en trabajo parte con desventaja." />
+
+<NumericExercise id="bitonica-1024" title="El tamaño de una red bitónica" difficulty={1} question="¿Cuántos comparadores tiene el ordenador bitónico de $n = 1024$ cables?" answer={28160} hints={[String.raw`Profundidad $D(n) = \log_2 n(\log_2 n + 1)/2$, con $n/2$ comparadores por etapa.`]} solution="$\log_2 1024 = 10$, así que hay $10\cdot 11/2 = 55$ etapas de $512$ comparadores: $55\cdot 512 = 28\,160$. Una ordenación por comparación necesita al menos $\log_2 1024! \approx 8769$ comparaciones; la red hace unas 3.2 veces más, a cambio de no depender de los datos y de tener profundidad 55." commonMistakes={{ "56320": "Has puesto $n$ comparadores por etapa; cada uno usa dos cables, así que son $n/2$.", "5120": String.raw`Eso es $(n/2)\log_2 n$, el tamaño de una sola mezcla bitónica completa en las 10 etapas finales, no el del ordenador entero.`, "55": "Eso es la profundidad, el número de etapas." }} />
+
+<NumericExercise id="punteros-rondas" title="Rondas de salto de punteros" difficulty={1} question="Una lista enlazada tiene $10^6$ nodos. ¿Cuántas rondas de salto de punteros hacen falta para calcular el rango de todos los nodos?" answer={20} hints={[String.raw`Tras $k$ rondas, cada puntero salta $2^k$ posiciones.`]} solution="Hace falta $2^k \ge n - 1$, es decir, $k = \lceil\log_2(10^6 - 1)\rceil = 20$. El trabajo es de unos $20\cdot 10^6$ actualizaciones, veinte veces el del recorrido secuencial: profundidad logarítmica a cambio de un factor $\log n$ de trabajo." commonMistakes={{ "19": String.raw`$2^{19} = 524\,288 < 10^6 - 1$: con 19 rondas los nodos más lejanos aún no han llegado al final.`, "1000000": "Esas son las rondas del recorrido secuencial; los saltos doblan la distancia en cada ronda.", "6": "El logaritmo es en base 2, no en base 10." }} />
+
+<CodeExercise id="scan-generico" title="Scan exclusivo de Blelloch para cualquier operador" difficulty={3} prompt="Implementa `blelloch_exclusivo(xs, op, e)`, que devuelva la lista del scan exclusivo de `xs` con el operador asociativo `op` (una función de dos argumentos) y su neutro `e`. Debe funcionar con cualquier longitud (rellena con `e` hasta la siguiente potencia de 2), con operadores no conmutativos (el resultado tiene que ser exactamente `e, x0, x0⊕x1, ...` con los operandos en ese orden) y seguir el esquema de subida y bajada: los tests cuentan las aplicaciones de `op` y comprueban que se combinan agregados parciales, no solo un acumulador con elementos sueltos." starter={`def blelloch_exclusivo(xs, op, e):
+    """Scan exclusivo de xs con el operador asociativo op y neutro e (subida y bajada de Blelloch)."""
+    n = len(xs)
+    if n == 0:
+        return []
+    m = 1
+    while m < n:
+        m *= 2
+    x = list(xs) + [e] * (m - n)
+    # tu código: subida (x[r] = op(x[l], x[r])), neutro en la raíz y bajada
+    return []`} tests={`from itertools import accumulate
+import random
+
+def _ref(xs, op, e):
+    return list(accumulate(xs, op, initial=e))[:-1] if xs else []
+
+class Contador:
+    def __init__(self, op):
+        self.op, self.llamadas, self.derechos = op, 0, []
+    def __call__(self, a, b):
+        self.llamadas += 1
+        self.derechos.append(b)
+        return self.op(a, b)
+
+def test_suma_varias_longitudes():
+    "Suma de enteros con longitudes de 1 a 40"
+    rng = random.Random(0)
+    for n in range(1, 41):
+        xs = [rng.randint(-9, 9) for _ in range(n)]
+        got = blelloch_exclusivo(xs, lambda a, b: a + b, 0)
+        assert got == _ref(xs, lambda a, b: a + b, 0), f"n = {n}: {got} frente a {_ref(xs, lambda a, b: a + b, 0)}"
+
+def test_vacio():
+    "La lista vacía da la lista vacía"
+    assert blelloch_exclusivo([], lambda a, b: a + b, 0) == []
+
+def test_no_conmutativo():
+    "Concatenación de cadenas: el orden de los operandos importa"
+    for n in (1, 2, 5, 8, 13, 16):
+        xs = [chr(97 + i) for i in range(n)]
+        got = blelloch_exclusivo(xs, lambda a, b: a + b, "")
+        assert got == _ref(xs, lambda a, b: a + b, ""), f"n = {n}: {got}"
+
+def test_afin():
+    "Composición de funciones afines (a, b): primero la izquierda"
+    comp = lambda f, g: (g[0] * f[0], g[0] * f[1] + g[1])
+    rng = random.Random(3)
+    xs = [(rng.choice([-2, -1, 1, 2]), rng.randint(-5, 5)) for _ in range(11)]
+    assert blelloch_exclusivo(xs, comp, (1, 0)) == _ref(xs, comp, (1, 0))
+
+def test_cuenta_de_operaciones():
+    "Como mucho 2(m - 1) aplicaciones, con m la potencia de 2 rellenada"
+    for n, m in ((64, 64), (50, 64), (9, 16), (1, 1)):
+        c = Contador(lambda a, b: a + b)
+        blelloch_exclusivo(list(range(n)), c, 0)
+        assert c.llamadas <= 2 * (m - 1), f"n = {n}: {c.llamadas} aplicaciones, el máximo es {2 * (m - 1)}"
+
+def test_es_un_arbol():
+    "Se combinan agregados parciales, no un acumulador con elementos sueltos"
+    c = Contador(lambda a, b: a + b)
+    xs = [chr(97 + i) for i in range(16)]
+    blelloch_exclusivo(xs, c, "")
+    assert max(len(b) for b in c.derechos) >= 2, "el operando derecho siempre es un elemento suelto: eso es el bucle secuencial, no Blelloch"
+`} solution={`def blelloch_exclusivo(xs, op, e):
+    n = len(xs)
+    if n == 0:
+        return []
+    m = 1
+    while m < n:
+        m *= 2
+    x = list(xs) + [e] * (m - n)
+    s = 1
+    while s < m:                       # subida
+        for r in range(2 * s - 1, m, 2 * s):
+            x[r] = op(x[r - s], x[r])
+        s *= 2
+    x[m - 1] = e                       # neutro en la raíz
+    s = m // 2
+    while s >= 1:                      # bajada
+        for r in range(2 * s - 1, m, 2 * s):
+            l = r - s
+            t = x[l]
+            x[l] = x[r]
+            x[r] = op(x[r], t)         # P ⊕ L: el prefijo va primero
+        s //= 2
+    return x[:n]`} hints={["La subida recorre s = 1, 2, 4, ... hasta m/2 y en cada bloque hace `x[r] = op(x[r - s], x[r])` con `r = k + 2s - 1`.", "Antes de bajar, pon el neutro en `x[m - 1]`.", "En la bajada, guarda `t = x[l]`, copia `x[l] = x[r]` y deja `x[r] = op(x[r], t)`: el prefijo a la izquierda."]} />
+
+## Resumen
+
+<KeyIdea>Un algoritmo paralelo se mide con dos números, el trabajo $T_1$ y la profundidad $T_\infty$; un planificador voraz consigue $T_p \le T_1/p + T_\infty$, así que el objetivo es acortar el camino crítico sin aumentar el trabajo, y el scan de Blelloch lo consigue para cualquier operador asociativo.</KeyIdea>
+
+- El DAG de cómputo tiene trabajo $T_1$ (vértices) y profundidad $T_\infty$ (camino más largo). Las leyes $T_p \ge T_1/p$ y $T_p \ge T_\infty$ limitan la aceleración a $\min(p, T_1/T_\infty)$; Amdahl es el caso de una cadena secuencial en serie con una parte paralela.
+- Brent y la cota voraz garantizan $T_p \le T_1/p + T_\infty$, a un factor 2 del óptimo y casi lineal cuando hay holgura paralela, $T_1/T_\infty \gg p$.
+- La reducción en árbol hace $n - 1$ operaciones en $\lceil\log_2 n\rceil$ rondas. Para los prefijos, Hillis-Steele tiene profundidad $\log_2 n$ pero trabajo $n\log_2 n$; Blelloch, trabajo $2(n-1)$ y profundidad $2\log_2 n$, y es correcto para cualquier monoide, conmutativo o no, si se respeta el orden $P \oplus L$.
+- El scan resuelve compactación, particiones, radix sort y recurrencias lineales: $x_t = a_tx_{t-1} + b_t$ es un scan sobre el monoide afín, la base del entrenamiento paralelo de los modelos de espacio de estados.
+- El mergesort con mezcla secuencial tiene paralelismo $\Theta(\log n)$; con la mezcla paralela por medianas, $\Theta(n/\log^2 n)$.
+- Las redes de ordenación fijan las comparaciones sin mirar los datos; por el principio 0-1 basta comprobar $2^n$ entradas, y el bitonic sort de Batcher usa $\tfrac{n}{4}\log_2 n(\log_2 n + 1)$ comparadores en $\tfrac{1}{2}\log_2 n(\log_2 n + 1)$ etapas.
+- El salto de punteros calcula rangos en listas y raíces en bosques en $\lceil\log_2 n\rceil$ rondas, a cambio de un factor $\log n$ de trabajo.
+- El robo de trabajo (deques locales, ladrones aleatorios que roban la tarea más antigua) consigue $T_1/p + \bigO(T_\infty)$ en esperanza con $\bigO(p\,T_\infty)$ robos, y es el planificador de Cilk, TBB, Rayon y el `ForkJoinPool` de Java.

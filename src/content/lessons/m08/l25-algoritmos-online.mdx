@@ -1,0 +1,853 @@
+---
+lesson: m08-l25
+status: completa
+---
+
+import SkiRentalGame from '@/widgets/m08/l25/SkiRentalGame';
+import CacheRace from '@/widgets/m08/l25/CacheRace';
+import LruInside from '@/widgets/m08/l25/LruInside';
+
+## Motivación: decidir sin conocer el futuro
+
+Cada vez que tu CPU lee una dirección de memoria, la caché L1 tiene unos pocos nanosegundos para decidir qué línea expulsar si la que hace falta no está. Un nodo de una CDN decide qué vídeos conserva en disco sin saber cuáles se pedirán mañana. Un servidor de LLMs como vLLM guarda en la GPU los bloques de caché KV de los prefijos ya calculados para no recalcularlos en la siguiente petición que empiece igual, y cuando la memoria se llena expulsa los bloques libres menos usados recientemente (lo verás en la <Ref to="m21.prefix-caching">caché de prefijos</Ref>). En los tres casos la decisión se toma ahora, y su acierto depende de peticiones que todavía no han llegado.
+
+No es solo un problema de cachés. ¿Pagas una instancia reservada de un año o sigues pagando por horas? ¿Un hilo que espera un cerrojo da vueltas activamente o se duerme, sabiendo que dormirse y despertar tiene un coste fijo? ¿A qué servidor mandas una petición que llega ahora, si no sabes cuáles llegarán después? Todas tienen la misma forma: una secuencia de peticiones que se revelan de una en una y decisiones irrevocables que hay que tomar al recibir cada una.
+
+Ya conoces dos maneras de analizar secuencias de operaciones. El <Ref to="m08.amortized-analysis">análisis amortizado</Ref> acota el coste total de cualquier secuencia sin compararlo con nada. El <Ref to="m08.streaming-model">modelo de streaming</Ref> limita la memoria, no la información: el algoritmo ve los datos en orden pero su respuesta solo se pide al final. Aquí la limitación es de información y la vara de medir es otra: compararemos el coste del algoritmo con el de un **óptimo offline** que conoce la secuencia entera de antemano. Ese cociente, en el peor caso, es el ratio competitivo, y la lección construye sus herramientas sobre dos problemas canónicos: el alquiler de esquís y el paginado.
+
+## El modelo online y el ratio competitivo
+
+Un **problema online de minimización** consiste en una secuencia de peticiones $\sigma = (\sigma_1, \dots, \sigma_n)$ y un estado (el contenido de la caché, si ya has comprado o no). Un algoritmo online recibe $\sigma_t$, debe atenderla eligiendo una acción que depende solo de $\sigma_1, \dots, \sigma_t$, y paga un coste. Llamamos $\mathrm{ALG}(\sigma)$ al coste total y $\mathrm{OPT}(\sigma)$ al mínimo coste que alcanzaría un algoritmo que conociera $\sigma$ entera, el **óptimo offline**.
+
+<Definition title="Ratio competitivo">
+Un algoritmo online determinista $\mathrm{ALG}$ es **$c$-competitivo** si existe una constante $\alpha$ tal que, para toda secuencia $\sigma$,
+
+$$
+\mathrm{ALG}(\sigma) \le c\cdot\mathrm{OPT}(\sigma) + \alpha.
+$$
+
+Si se cumple con $\alpha = 0$ es **estrictamente** $c$-competitivo. El <Concept id="m08.competitive-ratio">ratio competitivo</Concept> de $\mathrm{ALG}$ es el ínfimo de los $c$ para los que es $c$-competitivo. Un algoritmo aleatorizado es $c$-competitivo si $\E[\mathrm{ALG}(\sigma)] \le c\cdot\mathrm{OPT}(\sigma) + \alpha$ para toda $\sigma$, donde la <Ref to="m04.expectation">esperanza</Ref> se toma sobre sus decisiones aleatorias.
+</Definition>
+
+Tres comentarios sobre la definición. Primero, es una cota de **peor caso relativo**: no dice que el algoritmo sea barato, sino que nunca es mucho peor que lo mejor posible en esa misma entrada. Una secuencia que cuesta mucho a todos, incluido OPT, no penaliza. Segundo, la constante aditiva $\alpha$ absorbe efectos de arranque (la caché empieza vacía), pero puede trivializar problemas cuyo coste está acotado; en el alquiler de esquís, por ejemplo, todo coste razonable es como mucho $2B$, así que allí se usa la versión estricta. Tercero, no hay ninguna hipótesis sobre el tiempo de cálculo: OPT puede ser NP-difícil de calcular, y el algoritmo online puede ser exponencial. Lo que se mide es el precio de **no saber**, no el de no poder calcular, y en eso se distingue del <Ref to="m08.approximation-ratio">ratio de aproximación</Ref>.
+
+La definición describe un juego. El diseñador elige el algoritmo, y después un **adversario** elige la secuencia que más lo perjudica. Con un algoritmo determinista no hay más que decir: el adversario puede simular el algoritmo y conoce cada una de sus respuestas. Con aleatoriedad importa qué ve el adversario:
+
+- **Adversario ajeno** (oblivious). Conoce el algoritmo, incluida la distribución de sus monedas, pero fija toda la secuencia antes de que se lancen. Es el modelo de la definición anterior y el que tiene sentido cuando las peticiones las genera el mundo, no alguien que observa tus decisiones.
+- **Adversario adaptativo online.** Construye $\sigma_{t+1}$ viendo las decisiones del algoritmo hasta $t$, pero tiene que atender su propia secuencia también de forma online.
+- **Adversario adaptativo offline.** Ve las decisiones del algoritmo al construir la secuencia y al final paga el óptimo offline de la secuencia que ha construido.
+
+El tercero es tan fuerte que anula la aleatoriedad: Ben-David, Borodin, Karp, Tardos y Wigderson (1994) demostraron que si un algoritmo aleatorizado es $c$-competitivo frente a adversarios adaptativos offline, existe un algoritmo determinista $c$-competitivo. Todas las ganancias de la aleatoriedad que veremos son frente a adversarios ajenos.
+
+## Alquiler de esquís
+
+Vas a esquiar sin saber cuántos días: la temporada termina cuando se acaba la nieve o cuando te lesionas, y solo lo sabrás esa mañana. Alquilar cuesta 1 al día; comprar cuesta $B$ (un entero) y ya no pagas más. Si la temporada dura $D$ días, el óptimo offline es evidente: $\mathrm{OPT}(D) = \min(D, B)$. Este es el <Concept id="m08.ski-rental">alquiler de esquís</Concept>, el prototipo de todos los dilemas de alquilar o comprar: la instancia reservada, el cerrojo que gira o duerme, el disco que se apaga o se mantiene encendido.
+
+Un algoritmo determinista no recibe más información que «la temporada sigue», así que queda descrito por un único número: el día $k$ en que compra si todavía está esquiando (alquila los días $1, \dots, k - 1$ y compra al empezar el día $k$). Su coste es
+
+$$
+\mathrm{ALG}_k(D) = \begin{cases} D & \text{si } D < k, \\ k - 1 + B & \text{si } D \ge k. \end{cases}
+$$
+
+El adversario ve una única debilidad: hacer que la temporada termine justo el día en que compras, cuando has pagado el alquiler y la compra y no vas a disfrutar de nada.
+
+<Figure title="El juego del alquiler de esquís" interactive caption="Arriba, el coste de tu estrategia (azul) y el óptimo $\min(D, B)$ (gris) según la duración $D$ de la temporada; en medio, su cociente, con el peor caso rodeado en rojo. Mueve el día de compra $k$ y pulsa «Adversario: peor final»: ¿dónde está siempre el peor $D$? Busca el $k$ que minimiza el peor cociente. Después pasa a «Aleatoria óptima»: la curva de cocientes se vuelve plana en $1/(1 - (1 - 1/B)^B)$ y la tercera gráfica muestra con qué probabilidad compra cada día. Compárala con la uniforme. Por último, sortea el día y activa «El adversario ve la moneda».">
+  <SkiRentalGame client:visible />
+</Figure>
+
+<Theorem title="El ratio determinista del alquiler de esquís">
+Comprar al empezar el día $B$ es estrictamente $(2 - 1/B)$-competitivo, y ningún algoritmo determinista tiene un ratio competitivo estricto menor. Cuando $B \to \infty$ (o en la versión continua del problema), el ratio óptimo determinista es 2.
+</Theorem>
+
+<Proof>
+Cota superior con $k = B$: si $D < B$, el algoritmo paga $D = \mathrm{OPT}$; si $D \ge B$, paga $2B - 1$ y OPT paga $B$, con cociente $2 - 1/B$. Cota inferior: la figura sugiere el argumento (el adversario termina la temporada el día $k$ de la compra) y lo completas en el ejercicio guiado del final.
+</Proof>
+
+### Aleatorizar: que al adversario le dé igual
+
+Frente a un adversario ajeno, una estrategia aleatorizada es una distribución sobre el día de compra. La idea que la hace óptima es la de un juego de suma cero: si el adversario sabe qué $D$ te hace más daño, elige ese; la mejor defensa es una distribución que haga **igual de malo** cualquier $D$. Es más limpio verlo en la versión continua, donde el tiempo es real, alquilar cuesta 1 por unidad de tiempo y se compra en un instante $t \in [0, B]$ elegido con densidad $p$.
+
+<Theorem title="Alquiler de esquís aleatorizado (Karlin, Manasse, McGeoch y Owicki, 1994)">
+Comprar en el instante $T \in [0, B]$ con densidad
+
+$$
+p(t) = \frac{e^{t/B}}{B(e - 1)}
+$$
+
+da $\E[\mathrm{ALG}(y)] = \frac{e}{e - 1}\,\mathrm{OPT}(y)$ para toda duración $y \ge 0$. En la versión discreta, comprar el día $i \in \{1, \dots, B\}$ con probabilidad $p_i = \frac{c_B}{B}\big(1 - \frac1B\big)^{B - i}$ da un cociente esperado exactamente $c_B = \dfrac{1}{1 - (1 - 1/B)^B}$ para todo $D$, y $c_B \to e/(e - 1) \approx 1.582$.
+</Theorem>
+
+<Proof>
+Para $y \le B$, el algoritmo paga $t + B$ si compra en $t < y$ y $y$ si no ha comprado aún:
+
+$$
+\E[\mathrm{ALG}(y)] = \int_0^y (t + B)\,p(t)\dd t + y\int_y^B p(t)\dd t.
+$$
+
+Imponemos que sea $c\,y$ para todo $y \in [0, B]$. Derivando respecto a $y$, los términos $\pm y\,p(y)$ se cancelan y queda $B\,p(y) + \int_y^B p(t)\dd t = c$. Derivando otra vez, $B\,p'(y) - p(y) = 0$, así que $p(y) = K e^{y/B}$. La normalización $\int_0^B K e^{t/B}\dd t = KB(e - 1) = 1$ fija $K$, y evaluando la primera derivada en $y = 0$ se obtiene $c = B\,p(0) + 1 = \frac{1}{e - 1} + 1 = \frac{e}{e - 1}$. Para $y > B$ el coste no cambia (ya se ha comprado con seguridad) y $\mathrm{OPT} = B$, así que el cociente sigue siendo $e/(e - 1)$. En la versión discreta, el mismo razonamiento con diferencias da $\E[\mathrm{ALG}(D)] - \E[\mathrm{ALG}(D - 1)] = B\,p_D + \Pr(\text{comprar después de } D)$; igualarlo a $c$ para todo $D \le B$ obliga a $p_{D-1} = p_D(1 - 1/B)$, y la normalización da $c_B$.
+</Proof>
+
+Fíjate en dos cosas que se ven en la figura. La densidad crece: la estrategia óptima compra más bien tarde, pero conserva probabilidad de comprar pronto para que una temporada larga no le salga cara. Y la forma importa mucho: con la uniforme sobre $[0, B]$ el coste esperado es $2y - y^2/(2B)$, cuyo cociente tiende a 2 cuando $y \to 0$. Sortear sin más no mejora nada; lo que mejora es sortear con la distribución que iguala todos los casos. ¿Es $e/(e - 1)$ lo mejor posible? Sí, y lo demostraremos con el principio de Yao.
+
+<MarginNote label="Spin o dormir">El mismo análisis aparece en Karlin, Li, Manasse y Owicki (1991) para un hilo que espera un cerrojo: girar cuesta tiempo de CPU por unidad de espera y bloquearse cuesta un cambio de contexto fijo. Girar hasta haber gastado lo que cuesta bloquearse es 2-competitivo, y aleatorizar el umbral da $e/(e - 1)$.</MarginNote>
+
+<Warning>
+La garantía de $e/(e - 1)$ es frente a un adversario **ajeno**. Si quien decide cuándo termina la temporada ve el día que has sorteado, lo hace terminar ese mismo día y el cociente vuelve a ser como mínimo $2 - 1/B$: activa la última opción de la figura. Las cotas aleatorizadas suponen que el adversario no ve las monedas.
+</Warning>
+
+## Un análisis por potencial: mover al frente
+
+Antes del paginado, un ejemplo corto que muestra cómo se combinan el análisis competitivo y el <Ref to="m08.potential-method">método del potencial</Ref>, y que es el origen de todo el campo. Una lista enlazada de $m$ elementos recibe peticiones de acceso; acceder al elemento en la posición $i$ cuesta $i$, mover el elemento accedido hacia delante es gratis y cualquier otro intercambio de vecinos cuesta 1. La regla **mover al frente** (MTF) lleva cada elemento accedido a la cabeza.
+
+<Theorem title="Mover al frente es 2-competitivo (Sleator y Tarjan, 1985)">
+Si MTF y el óptimo offline empiezan con la misma lista, $\mathrm{MTF}(\sigma) \le 2\,\mathrm{OPT}(\sigma)$ para toda secuencia $\sigma$.
+</Theorem>
+
+<Proof>
+Sea $\Phi$ el número de **inversiones** entre la lista de MTF y la de OPT: pares $\{x, y\}$ que están en distinto orden en las dos. Empieza en 0 y nunca es negativo. Al acceder a $x$, sea $j$ el número de elementos delante de $x$ en ambas listas y $\ell$ el de los que están delante en la de MTF pero detrás en la de OPT. MTF paga $j + \ell + 1$; al llevar $x$ a la cabeza destruye las $\ell$ inversiones con esos elementos y crea como mucho $j$, así que $\Delta\Phi \le j - \ell$. OPT paga al menos $j + 1$ por el acceso; sus intercambios gratuitos solo pueden deshacer inversiones y cada intercambio de pago crea como mucho una, de modo que, si hace $P$ de pago, $\Delta\Phi$ aumenta como mucho $P$. El coste amortizado de MTF en el paso es $j + \ell + 1 + (j - \ell) + P = 2j + 1 + P \le 2(j + 1 + P) - 1$, menos que el doble de lo que paga OPT. Sumando, el potencial final es no negativo y el inicial es 0.
+</Proof>
+
+El potencial mide la distancia entre el estado del algoritmo y el del óptimo, y paga la diferencia de costes. Esa idea reaparece en los <Ref to="m08.splay-tree">splay trees</Ref>, que hacen lo mismo con árboles en lugar de listas, y en la todavía abierta <Ref to="m08.dynamic-optimality">conjetura de optimalidad dinámica</Ref>.
+
+## Paginado
+
+El problema central del análisis competitivo. Hay una memoria rápida con capacidad para $k$ páginas y una lenta con todas las demás. Cada petición es una página; si está en la memoria rápida es un **acierto** y no cuesta nada, y si no, es un **fallo** (page fault): cuesta 1, hay que traerla y, si la memoria rápida está llena, expulsar otra. El algoritmo solo decide **qué página desalojar**. Supondremos paginado por demanda (solo se carga una página cuando se pide); veremos enseguida que cargar por adelantado no ayuda. Es el modelo de la <Ref to="m08.external-memory-model">memoria externa</Ref> con bloques de tamaño 1 y sin poder elegir el orden de los accesos.
+
+### El óptimo offline: el más lejano en el futuro
+
+<Theorem title="Algoritmo de Belady (1966)">
+La regla **el más lejano en el futuro** (farthest in future, FF), que en cada fallo con la caché llena desaloja la página cuya siguiente petición está más lejos (o que no se vuelve a pedir), hace el mínimo número de fallos posible para cada secuencia.
+</Theorem>
+
+<Proof>
+Contaremos **cargas** en lugar de fallos y permitiremos planificaciones que carguen páginas sin que se pidan. No ganan nada: toda carga anticipada de $q$ puede retrasarse hasta la siguiente petición de $q$ (o suprimirse si no la hay) sin aumentar el número de cargas, así que el mínimo sobre todas las planificaciones lo alcanza una por demanda.
+
+Sea $S$ una planificación óptima por demanda que coincide con FF en las primeras $i$ peticiones. Construimos $S'$, también óptima, que coincide con FF en las primeras $i + 1$; iterando se llega a FF. Si la petición $i + 1$ es un acierto, o si $S$ desaloja lo mismo que FF, basta $S' = S$. Si no, sea $d$ la página pedida, $e$ la que desaloja FF y $f \neq e$ la que desaloja $S$. Que $S'$ desaloje $e$ y después imite a $S$. Las dos cachés difieren solo en que $S$ tiene $e$ y $S'$ tiene $f$, y así siguen hasta el primero de estos sucesos (si no ocurre ninguno, $S'$ hace exactamente las cargas de $S$):
+
+1. **$S$ desaloja $e$ para traer otra página $g$.** $S'$ desaloja $f$ y trae $g$: mismas cargas y cachés iguales desde ese momento.
+2. **Se pide $f$.** $S$ falla y $S'$ acierta. Si $S$ desaloja $e$ para traer $f$, las cachés se igualan y $S'$ lleva una carga menos. Si desaloja otra página $h$, $S'$ desaloja $h$ y carga $e$ por adelantado: las cachés se igualan con las mismas cargas.
+
+No puede pedirse $e$ antes que $f$: FF eligió $e$ precisamente porque su siguiente petición es la más lejana. En todos los casos $S'$ no hace más cargas que $S$, coincide con FF en el paso $i + 1$ y, tras eliminar sus cargas anticipadas como en el primer párrafo, sigue coincidiendo.
+</Proof>
+
+Belady no es un algoritmo online, porque necesita el futuro, pero es la vara de medir. Y explica por qué los resultados de esta sección son sobre cocientes: el contenido ideal de la caché depende de peticiones que el algoritmo online no ha visto.
+
+### LRU, FIFO y sus parientes
+
+Las políticas online clásicas desalojan según el pasado. **LRU** (least recently used) expulsa la página cuyo último uso es el más antiguo; **FIFO**, la que lleva más tiempo en la caché, aunque se use mucho; **LFU** (least frequently used), la que menos accesos acumula. CLOCK, la que usan muchos sistemas operativos, es una aproximación barata de LRU con un bit de uso por página. Las tres primeras son las del <Concept id="m08.paging-lru">paginado y LRU</Concept> que estudia esta sección.
+
+<Figure title="Carrera de políticas de caché" interactive caption="Cinco cachés sirven la misma traza en paralelo. En cada fila, un cuadro lleno es un fallo y un punto un acierto; las líneas magenta separan las fases de $k$ páginas distintas que usan las demostraciones. Debajo, el contenido de cada caché tras la petición elegida, con lo que mira cada política: cuánto hace del último uso (LRU), cuándo llegó (FIFO), cuántos usos lleva (LFU), si está marcada (marcado) y cuándo se volverá a pedir (Belady). Empieza con el bucle de $k + 1$ páginas: ¿cada cuánto falla Belady? Prueba el escaneo, que hunde a LRU y no a LFU, y la traza uniforme, en la que todas se parecen. Baja $h$ para dar a Belady una caché menor que la del resto, y escribe en «Peticiones» tu propia traza.">
+  <CacheRace client:visible />
+</Figure>
+
+La figura muestra la debilidad de todas las políticas deterministas. Con $k + 1$ páginas pedidas en bucle, LRU tiene en caché exactamente las $k$ últimas y la que se pide es la única que falta: falla en cada acceso. Belady, en cambio, desaloja la página que más tarda en volver y falla una vez cada $k$ peticiones. El cociente es $k$, y no es un accidente de LRU.
+
+Para analizar todas estas políticas a la vez conviene una noción. Divide la secuencia en **fases**: la primera empieza en la primera petición y cada fase es el tramo maximal que contiene a lo sumo $k$ páginas distintas, de modo que la siguiente empieza con la página distinta número $k + 1$. Un algoritmo es **conservador** si en cualquier tramo de peticiones con a lo sumo $k$ páginas distintas hace como mucho $k$ fallos. LRU lo es: una página pedida en un tramo así se queda entre las $k$ usadas más recientemente hasta que el tramo acaba. FIFO también: si una página $x$ fallara dos veces en el tramo, entre medias FIFO la habría expulsado, y eso solo ocurre cuando $x$ es la más antigua de una caché llena, es decir, tras cargar después de ella otras $k - 1$ páginas que siguen en caché más la que provoca la expulsión; con $x$, el tramo tendría $k + 1$ páginas distintas. (La noción de algoritmo conservador es de Young, 1994.)
+
+<Theorem title="Sleator y Tarjan (1985)">
+1. Todo algoritmo conservador, en particular LRU y FIFO, es $k$-competitivo.
+2. Ningún algoritmo determinista de paginado con caché $k$ es $c$-competitivo con $c < k$.
+</Theorem>
+
+La parte 1 se reduce a dos observaciones sobre las fases: el algoritmo conservador falla como mucho $k$ veces por fase, y OPT falla al menos una vez en cada tramo que va de la segunda petición de una fase a la primera de la siguiente. La demostración completa es uno de los ejercicios guiados, y en la sección de aumento de recursos la generalizamos. La parte 2 es la del bucle, pero contra cualquier algoritmo:
+
+<Proof>
+Sea $A$ determinista y considera $k + 1$ páginas. Como el adversario puede simular $A$, pide en cada paso la única de las $k + 1$ páginas que no está en la caché de $A$ (tras llenarla con $k$ peticiones iniciales). Así $A$ falla en todas las $n$ peticiones. Para acotar OPT basta Belady: cuando falla en el instante $t$ pidiendo $p$ y desaloja $q$, su caché queda con todas las páginas salvo $q$, y su siguiente fallo es la siguiente petición de $q$. Como $q$ era, de las $k$ páginas en caché antes del fallo, la que más tarda en volver, las otras $k - 1$ se piden antes que ella, así que entre dos fallos consecutivos de Belady hay al menos $k$ peticiones. Por tanto $\mathrm{OPT} \le n/k + k$, y si $A(\sigma) \le c\,\mathrm{OPT}(\sigma) + \alpha$ para toda $\sigma$, con $n \to \infty$ queda $c \ge k$.
+</Proof>
+
+LFU es peor: ni siquiera es competitiva. Con $k = 2$, pide la página $a$ un millón de veces y después alterna $b, c, b, c, \dots$. LFU protege a $a$, que acumula un millón de usos, y falla en cada petición de la alternancia durante mucho tiempo, mientras que OPT desaloja $a$ y no vuelve a fallar. Ninguna constante acota ese cociente. En el laboratorio lo verás en una traza real, la de una multiplicación de matrices: con el orden de bucles bueno, LFU hace casi 8 veces los fallos de Belady.
+
+<Note>
+Un ratio de $k$ parece terrible: con $k = 64$ páginas, LRU podría fallar 64 veces más que el óptimo. En la práctica LRU va muy bien: en la traza de Zipf del laboratorio, con $k = 8$, el cociente con Belady queda en torno a 1.6. El ratio competitivo describe el peor caso, no el comportamiento típico, y para el paginado es demasiado pesimista; distinguir LRU de FIFO, que en la práctica es claramente peor, requiere modelos de entrada más finos (localidad de referencia, análisis «más allá del peor caso»).
+</Note>
+
+## Aleatoriedad: el algoritmo de marcado
+
+La cota $k$ viene de que el adversario sabe qué página falta. Si el algoritmo elige al azar qué desalojar, un adversario ajeno ya no lo sabe.
+
+<Definition title="Algoritmo de marcado aleatorizado">
+Cada página en caché tiene un bit de **marca**. Al pedir una página, si está en caché se marca. Si no está y la caché está llena: si todas las páginas están marcadas, se desmarcan todas (empieza una fase nueva); después se desaloja una página **no marcada elegida uniformemente al azar**, se carga la pedida y se marca.
+</Definition>
+
+Las fases del algoritmo coinciden con las fases de $k$ páginas distintas de antes: una página marcada no se desaloja nunca, y las marcas se borran exactamente cuando aparece la página distinta número $k + 1$. LRU es un algoritmo de marcado determinista (la página menos recientemente usada nunca está marcada si hay alguna sin marcar); el <Concept id="m08.randomized-marking">algoritmo de marcado aleatorizado</Concept> solo cambia la elección del desalojado. Es un algoritmo de tipo <Ref to="m08.las-vegas-monte-carlo">Las Vegas</Ref>: siempre atiende correctamente todas las peticiones, y lo aleatorio es solo su coste.
+
+<Theorem title="Fiat, Karp, Luby, McGeoch, Sleator y Young (1991)">
+Frente a un adversario ajeno, el marcado aleatorizado es $2H_k$-competitivo, donde $H_k = 1 + \frac12 + \dots + \frac1k \approx \ln k + 0.577$.
+</Theorem>
+
+<Proof>
+Numera las fases $1, \dots, m$. Una página de la fase $i \ge 2$ es **nueva** si no se pidió en la fase $i - 1$ y **vieja** si sí; sea $m_i$ el número de páginas nuevas de la fase $i$ (en la primera, con la caché vacía, todas son nuevas: $m_1 = k$).
+
+*OPT paga al menos la mitad de las nuevas.* En las fases $i - 1$ e $i$ juntas se piden al menos $k + m_i$ páginas distintas, y al empezar la fase $i - 1$ OPT tiene como mucho $k$ en caché: falla al menos $m_i$ veces en esas dos fases. Sumando sobre los $i$ pares, cuyos pares de fases son disjuntos, $\mathrm{OPT} \ge \sum_{i\text{ par}} m_i$; sumando sobre los impares (con la fase 1 sola) $\mathrm{OPT} \ge \sum_{i\text{ impar}} m_i$. Luego $\mathrm{OPT} \ge \frac12\sum_i m_i$.
+
+*El marcado paga como mucho $H_k$ por cada nueva.* Al empezar la fase $i \ge 2$ la caché contiene exactamente las $k$ páginas de la fase $i - 1$, todas sin marcar. Cada página nueva provoca exactamente un fallo. Para las viejas usamos <Ref to="m08.indicator-random-variables-analysis">variables indicadoras</Ref>: sea $X_j$ la indicadora de que la $j$-ésima página vieja distinta pedida en la fase falle en su primera petición (las siguientes aciertan, porque ya está marcada). En ese momento hay $k - j + 1$ viejas aún no pedidas. Las marcadas ocupan $j - 1 + \ell$ ranuras, donde $\ell \le m_i$ es el número de nuevas pedidas hasta entonces, y el resto de la caché, $k - (j - 1) - \ell$ ranuras, son viejas no pedidas: faltan exactamente $\ell$ de ellas. Como el adversario es ajeno, la secuencia no depende de las monedas, y cada desalojo elige uniformemente entre las no marcadas; por simetría, el conjunto de las $\ell$ que faltan es uniforme entre las viejas no pedidas. Así $\E[X_j] = \ell/(k - j + 1) \le m_i/(k - j + 1)$, y por linealidad
+
+$$
+\E[\text{fallos en la fase } i] \le m_i + \sum_{j=1}^{k - m_i}\frac{m_i}{k - j + 1} = m_i\big(1 + H_k - H_{m_i}\big) \le m_i H_k.
+$$
+
+Sumando, $\E[\mathrm{MARK}] \le H_k\sum_i m_i \le 2H_k\,\mathrm{OPT}$.
+</Proof>
+
+La mejora es enorme: $2H_{64} \approx 9.49$ frente a 64. El análisis exacto (Achlioptas, Chrobak y Noga, 2000) da $2H_k - 1$ para este algoritmo, y existen algoritmos aleatorizados más elaborados que alcanzan exactamente $H_k$, como Partition (McGeoch y Sleator, 1991). En la figura, con el bucle de $k + 1$ páginas, el marcado falla de media unas $H_k$ veces por fase frente a la única de Belady: en esa traza la cota de la demostración es exacta, porque cada fase tiene una sola página nueva.
+
+## Cotas inferiores: el principio de Yao
+
+¿Puede un algoritmo aleatorizado bajar de $H_k$? Para demostrar que no, habría que razonar sobre todas las distribuciones posibles sobre todos los algoritmos. El principio de Yao cambia esa tarea por otra mucho más manejable: razonar sobre **un solo** reparto de entradas y algoritmos **deterministas**.
+
+<Theorem title="Principio minimax de Yao (1977)">
+Sea $\mathcal{A}$ un conjunto finito de algoritmos deterministas, $\mathcal{I}$ un conjunto finito de entradas y $C(a, \sigma)$ el coste de $a$ en $\sigma$. Para toda distribución $P$ sobre $\mathcal{A}$ (un algoritmo aleatorizado) y toda distribución $Q$ sobre $\mathcal{I}$,
+
+$$
+\max_{\sigma \in \mathcal{I}}\ \E_{a \sim P}[C(a, \sigma)] \ \ge\ \min_{a \in \mathcal{A}}\ \E_{\sigma \sim Q}[C(a, \sigma)].
+$$
+
+En versión competitiva: si para cierta familia de distribuciones $Q$ con $\E_Q[\mathrm{OPT}] \to \infty$ todo algoritmo determinista cumple $\E_Q[a(\sigma)] \ge c\,\E_Q[\mathrm{OPT}(\sigma)]$, ningún algoritmo aleatorizado es mejor que $c$-competitivo frente a un adversario ajeno.
+</Theorem>
+
+<Proof>
+El peor caso es al menos la media sobre $Q$, y las esperanzas se pueden intercambiar: $\max_\sigma \E_P[C] \ge \E_Q\E_P[C] = \E_P\E_Q[C] \ge \min_a \E_Q[C]$. Para la versión competitiva, si $\E_P[a(\sigma)] \le c'\,\mathrm{OPT}(\sigma) + \alpha$ para toda $\sigma$, promediando con $Q$ y usando la desigualdad anterior, $c\,\E_Q[\mathrm{OPT}] \le c'\,\E_Q[\mathrm{OPT}] + \alpha$; dividiendo y haciendo crecer $\E_Q[\mathrm{OPT}]$, $c' \ge c$.
+</Proof>
+
+La desigualdad es la mitad fácil de una igualdad. La partida entre el diseñador (filas, estrategias mixtas $P$) y el adversario (columnas, estrategias mixtas $Q$) es un <Ref to="m06.minimax-problem">problema minimax</Ref> de suma cero, y por el teorema de von Neumann el mejor algoritmo aleatorizado contra el peor caso cuesta exactamente lo mismo que el mejor determinista contra la peor distribución de entradas. El <Concept id="m08.yao-minimax-principle">principio minimax de Yao</Concept> dice que basta exhibir una distribución mala para obtener una cota inferior, y la dualidad garantiza que la cota óptima siempre se puede obtener así.
+
+<Theorem title="Cota inferior del paginado aleatorizado">
+Ningún algoritmo aleatorizado de paginado con caché $k$ es $c$-competitivo frente a un adversario ajeno con $c < H_k$.
+</Theorem>
+
+<Proof>
+Toma $k + 1$ páginas y peticiones independientes y uniformes sobre ellas, de longitud $n$. Para un algoritmo determinista, la petición $t$ es independiente de su caché en ese momento, que contiene como mucho $k$ de las $k + 1$ páginas: falla con probabilidad al menos $1/(k + 1)$, y $\E[A] \ge n/(k + 1)$. Para OPT, usa Belady: si falla en $t$ pidiendo $p$ y desaloja $q$, su siguiente fallo es la siguiente petición de $q$, y antes de ella se piden todas las demás páginas de su caché. Entre dos fallos consecutivos aparecen, por tanto, las $k$ páginas distintas de $p$, y esperar a ver $k$ cupones concretos de entre $k + 1$ equiprobables lleva de media $\sum_{i=1}^{k}\frac{k + 1}{i} = (k + 1)H_k$ peticiones (el coleccionista de cupones). Por la ley de los grandes números para procesos de renovación, $\E[\mathrm{OPT}] \le n/((k + 1)H_k) + o(n)$, y el cociente de esperanzas tiende a al menos $H_k$. El principio de Yao concluye.
+</Proof>
+
+El mismo argumento demuestra que la estrategia exponencial es óptima para el alquiler de esquís: hay una distribución sobre la duración de la temporada contra la que ningún día de compra determinista baja de $c_B$ en la versión discreta (ni de $e/(e - 1)$ en la continua). En el laboratorio la calcularás resolviendo el juego como programa lineal, y verás las dos estrategias óptimas, la del diseñador y la del adversario, salir de un primal y su dual.
+
+## Aumento de recursos
+
+El resultado de $k$ compara a LRU con un óptimo que tiene la misma caché. Sleator y Tarjan observaron que, si se le da al algoritmo online algo más de memoria que al óptimo, el pesimismo desaparece.
+
+<Theorem title="LRU con más memoria que el óptimo">
+Sea $h \le k$. LRU con caché $k$ cumple, para toda secuencia, $\mathrm{LRU}_k(\sigma) \le \dfrac{k}{k - h + 1}\,\mathrm{OPT}_h(\sigma) + k$, donde $\mathrm{OPT}_h$ es el óptimo offline con caché $h$. Con $k = 2h$, el factor es $2h/(h + 1) < 2$.
+</Theorem>
+
+<Proof>
+Divide la secuencia en fases de $k$ páginas distintas, $m$ en total. LRU falla como mucho $k$ veces por fase porque es conservador: $\mathrm{LRU}_k \le k\,m$. Sea $p$ la primera página de la fase $i < m$ y considera el tramo que va de la segunda petición de la fase $i$ a la primera de la fase $i + 1$. Contiene las $k - 1$ páginas de la fase $i$ distintas de $p$ y la página que abre la fase $i + 1$, que no es ninguna de ellas: al menos $k$ páginas distintas de $p$. Al empezar el tramo, OPT acaba de atender $p$, así que tiene $p$ y como mucho $h - 1$ páginas más; al menos $k - (h - 1)$ de esas $k$ páginas no están y cada una le cuesta un fallo dentro del tramo. Los tramos de fases distintas son disjuntos, así que $\mathrm{OPT}_h \ge (k - h + 1)(m - 1)$. Combinando, $\mathrm{LRU}_k \le k\,m \le \frac{k}{k - h + 1}\mathrm{OPT}_h + k$.
+</Proof>
+
+Con $h = k$ es exactamente la $k$-competitividad. En la carrera, baja $h$ con el bucle de $k + 1$ páginas y mira cómo se acercan las curvas de LRU y de Belady; en el laboratorio, con trazas largas, $k = 8$ y $h = 4$, el cociente medido es $1.60$, justo la cota $8/5$. Esta es una de las primeras formas de **análisis más allá del peor caso**: duplicar la caché cuesta poco en hardware y convierte una garantía inútil en una muy buena.
+
+## La caché LRU en O(1)
+
+Implementar LRU con una lista ordenada por recencia es natural y lento: al acceder a una página hay que encontrarla y moverla al final, y `list.remove` recorre la lista entera, $\bigO(k)$ por acceso. La estructura correcta combina dos piezas que ya conoces. Una <Ref to="m08.hash-table-chaining">tabla hash</Ref> lleva de cada clave a su nodo en $\bigO(1)$ esperado; una **lista doblemente enlazada** mantiene el orden de recencia y permite sacar un nodo del que tienes el puntero, o insertarlo en la cabeza, reescribiendo un número fijo de punteros. Dos nodos centinela en los extremos eliminan todos los casos especiales de lista vacía. Esta es la <Concept id="m08.lru-cache-structure">caché LRU en O(1)</Concept>.
+
+<Figure title="La caché LRU por dentro" interactive caption="Arriba, la tabla hash: cada clave está en la cubeta de su código módulo 8 y apunta a su nodo. Abajo, la lista doblemente enlazada entre los centinelas de cabeza (más reciente) y cola (menos reciente). Avanza micro-paso a micro-paso: un acierto es una consulta, desenganchar (2 punteros) y enganchar en la cabeza (4); un fallo con la caché llena desaloja el nodo anterior a la cola y borra su clave de la tabla, para lo que cada nodo guarda su propia clave. Pulsa letras para acceder a ellas, y sube la capacidad: los punteros y las consultas por acceso no cambian; lo que recorrería «list.remove», sí.">
+  <LruInside client:visible />
+</Figure>
+
+Dos detalles de la figura importan en cualquier implementación. El nodo guarda su clave porque, al desalojar el último, hay que borrarlo también de la tabla, y solo se tiene el nodo. Y el coste $\bigO(1)$ tiene dos matices: las operaciones de la lista son $\bigO(1)$ en el peor caso, pero las de la tabla hash lo son en esperanza, y su redimensionado ocasional hace que el coste sea además <Ref to="m08.amortized-analysis">amortizado</Ref>.
+
+## Laboratorio 1: simulador de políticas de caché
+
+Empezamos por la estructura de la figura, desde cero, comprobada contra `OrderedDict` y medida contra la versión con `list.remove`.
+
+```python run title="Caché LRU con diccionario y lista doblemente enlazada"
+import random, time
+from collections import OrderedDict
+
+class _Nodo:
+    __slots__ = ("clave", "valor", "prev", "next")
+    def __init__(self, clave=None, valor=None):
+        self.clave, self.valor = clave, valor
+        self.prev = self.next = None
+
+class LRUCache:
+    """Caché LRU: diccionario clave -> nodo y lista doblemente enlazada con centinelas."""
+    def __init__(self, capacidad):
+        self.cap = capacidad
+        self.tabla = {}
+        self.cabeza, self.cola = _Nodo(), _Nodo()      # centinelas: nunca hay que comprobar None
+        self.cabeza.next, self.cola.prev = self.cola, self.cabeza
+
+    def _desenganchar(self, nodo):                     # 2 punteros
+        nodo.prev.next, nodo.next.prev = nodo.next, nodo.prev
+
+    def _al_frente(self, nodo):                        # 4 punteros
+        nodo.prev, nodo.next = self.cabeza, self.cabeza.next
+        self.cabeza.next.prev = nodo
+        self.cabeza.next = nodo
+
+    def get(self, clave, defecto=None):
+        nodo = self.tabla.get(clave)
+        if nodo is None:
+            return defecto
+        self._desenganchar(nodo)
+        self._al_frente(nodo)
+        return nodo.valor
+
+    def put(self, clave, valor):
+        """Inserta o actualiza; devuelve la clave desalojada (o None)."""
+        nodo = self.tabla.get(clave)
+        if nodo is not None:
+            nodo.valor = valor
+            self._desenganchar(nodo)
+            self._al_frente(nodo)
+            return None
+        desalojada = None
+        if len(self.tabla) == self.cap:
+            viejo = self.cola.prev
+            self._desenganchar(viejo)
+            del self.tabla[viejo.clave]                # por eso el nodo guarda su clave
+            desalojada = viejo.clave
+        nodo = _Nodo(clave, valor)
+        self.tabla[clave] = nodo
+        self._al_frente(nodo)
+        return desalojada
+
+    def claves(self):
+        """De la más reciente a la menos reciente."""
+        out, n = [], self.cabeza.next
+        while n is not self.cola:
+            out.append(n.clave)
+            n = n.next
+        return out
+
+# comprobación contra OrderedDict en 20000 operaciones aleatorias
+random.seed(0)
+mia, ref = LRUCache(8), OrderedDict()
+for _ in range(20000):
+    c = random.randrange(20)
+    if random.random() < 0.5:
+        r2 = ref.get(c)
+        if c in ref:
+            ref.move_to_end(c)
+        assert mia.get(c) == r2
+    else:
+        mia.put(c, c * c)
+        ref[c] = c * c
+        ref.move_to_end(c)
+        if len(ref) > 8:
+            ref.popitem(last=False)
+    assert mia.claves() == list(reversed(ref))
+print("20000 operaciones: idéntica a OrderedDict")
+
+class LRUConLista:
+    """La versión ingenua: una lista con la más reciente al final y list.remove."""
+    def __init__(self, capacidad):
+        self.cap, self.orden, self.datos = capacidad, [], {}
+    def get(self, clave, defecto=None):
+        if clave not in self.datos:
+            return defecto
+        self.orden.remove(clave)                       # recorre la lista: O(k)
+        self.orden.append(clave)
+        return self.datos[clave]
+    def put(self, clave, valor):
+        if clave in self.datos:
+            self.orden.remove(clave)
+        elif len(self.datos) == self.cap:
+            del self.datos[self.orden.pop(0)]          # pop(0) también es O(k)
+        self.orden.append(clave)
+        self.datos[clave] = valor
+
+def microsegundos(Cache, k, m=4000):
+    c = Cache(k)
+    for i in range(k):
+        c.put(i, i)
+    rnd = random.Random(1)
+    claves = [rnd.randrange(k) for _ in range(m)]
+    t0 = time.perf_counter()
+    for x in claves:
+        c.get(x)
+    return 1e6 * (time.perf_counter() - t0) / m
+
+print(f"{'k':>6} {'dict + lista enlazada':>22} {'list.remove':>12}   (µs por acceso)")
+for k in (10, 1000, 10000):
+    print(f"{k:>6} {microsegundos(LRUCache, k):>22.2f} {microsegundos(LRUConLista, k):>12.2f}")
+```
+
+La columna de la lista enlazada no se mueve al multiplicar $k$ por mil; la de `list.remove` crece linealmente. Con $k = 10$ las dos cuestan lo mismo, y por eso el error pasa desapercibido en las pruebas pequeñas.
+
+Ahora las cinco políticas. Para el simulador basta contar fallos, así que LRU se escribe con `OrderedDict` (que es, por dentro, un diccionario con una lista doblemente enlazada) y Belady con un montículo de próximos usos.
+
+```python run title="Cinco políticas de desalojo"
+import heapq, random
+from collections import OrderedDict, deque
+
+def fallos_lru(traza, k):
+    cache, f = OrderedDict(), 0
+    for p in traza:
+        if p in cache:
+            cache.move_to_end(p)
+        else:
+            f += 1
+            if len(cache) == k:
+                cache.popitem(last=False)
+            cache[p] = True
+    return f
+
+def fallos_fifo(traza, k):
+    cache, cola, f = set(), deque(), 0
+    for p in traza:
+        if p not in cache:
+            f += 1
+            if len(cache) == k:
+                cache.discard(cola.popleft())
+            cache.add(p)
+            cola.append(p)
+    return f
+
+def fallos_lfu(traza, k):
+    """Frecuencia mientras la página está en caché; a igualdad, la usada hace más tiempo."""
+    freq, ultimo, f = {}, {}, 0
+    for t, p in enumerate(traza):
+        if p not in freq:
+            f += 1
+            if len(freq) == k:
+                del freq[min(freq, key=lambda q: (freq[q], ultimo[q]))]
+            freq[p] = 0
+        freq[p] += 1
+        ultimo[p] = t
+    return f
+
+def fallos_marcado(traza, k, semilla=0):
+    rnd = random.Random(semilla)
+    cache, marcadas, f = set(), set(), 0
+    for p in traza:
+        if p not in cache:
+            f += 1
+            if len(cache) == k:
+                if len(marcadas) == k:              # todas marcadas: empieza una fase
+                    marcadas.clear()
+                cache.remove(rnd.choice(sorted(cache - marcadas)))
+            cache.add(p)
+        marcadas.add(p)
+    return f
+
+def fallos_belady(traza, k):
+    """El más lejano en el futuro, en O(n log n) con un montículo perezoso."""
+    n = len(traza)
+    prox, visto = [0] * n, {}
+    for t in range(n - 1, -1, -1):
+        prox[t] = visto.get(traza[t], n + t)        # n + t: «no vuelve», con desempate estable
+        visto[traza[t]] = t
+    en_cache, heap, f = {}, [], 0                    # en_cache[p] = próximo uso vigente de p
+    for t, p in enumerate(traza):
+        if p not in en_cache:
+            f += 1
+            if len(en_cache) == k:
+                while True:                          # descarta entradas caducadas
+                    nu, q = heapq.heappop(heap)
+                    if en_cache.get(q) == -nu:
+                        del en_cache[q]
+                        break
+        en_cache[p] = prox[t]
+        heapq.heappush(heap, (-prox[t], p))
+    return f
+
+POLITICAS = {"LRU": fallos_lru, "FIFO": fallos_fifo, "LFU": fallos_lfu,
+             "marcado": fallos_marcado, "Belady": fallos_belady}
+
+s = [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5]
+for k in (3, 4):
+    print(f"k = {k}:", {nombre: f(s, k) for nombre, f in POLITICAS.items() if nombre != "marcado"})
+```
+
+La traza corta es la de la anomalía de Belady: con 3 marcos FIFO falla 9 veces y con 4 falla 10. Más memoria, más fallos. LRU y Belady no pueden sufrirla, porque el contenido de su caché con $k$ marcos está siempre contenido en el de su caché con $k + 1$ (son **algoritmos de pila**); FIFO no tiene esa propiedad.
+
+El experimento principal compara las cinco políticas en trazas sintéticas y en una traza generada por un programa real: las páginas de memoria que lee de $\mat{A}$ y $\mat{B}$ una multiplicación de matrices $\mat{C} = \mat{A}\mat{B}$ de $16\times 16$ doubles guardados por filas, con 4 doubles por página, en dos órdenes de bucles.
+
+```python run title="Carrera de políticas en seis trazas"
+import random
+
+def traza_bucle(n, k):
+    return [t % (k + 1) for t in range(n)]
+
+def traza_zipf(n, paginas, s=1.0, semilla=0):
+    rnd = random.Random(semilla)
+    return rnd.choices(range(paginas), weights=[1 / (i + 1) ** s for i in range(paginas)], k=n)
+
+def traza_escaneo(n, k, semilla=0):
+    rnd, out, nueva = random.Random(semilla), [], 10**6
+    while len(out) < n:
+        out += [rnd.randrange(k - 1) for _ in range(2 * k)]   # conjunto caliente de k - 1 páginas
+        out += list(range(nueva, nueva + k))                  # escaneo de k páginas que no vuelven
+        nueva += k
+    return out[:n]
+
+def traza_uniforme(n, paginas, semilla=0):
+    rnd = random.Random(semilla)
+    return [rnd.randrange(paginas) for _ in range(n)]
+
+def traza_matmul(N, pagina, orden):
+    """Páginas de A y B que lee C = A B con N x N doubles por filas y `pagina` doubles por página."""
+    pag = lambda m, i, j: (m, (i * N + j) // pagina)
+    out = []
+    for i in range(N):
+        for u in range(N):
+            for v in range(N):
+                kk, j = (v, u) if orden == "ijk" else (u, v)  # ijk: el bucle interno recorre B por columnas
+                out += [pag("A", i, kk), pag("B", kk, j)]
+    return out
+
+k, n = 8, 4000
+trazas = {
+    "bucle de k+1": traza_bucle(n, k),
+    "Zipf, 64 páginas": traza_zipf(n, 64),
+    "caliente + escaneos": traza_escaneo(n, k),
+    "uniforme, 16 págs.": traza_uniforme(n, 16),
+    "matmul ijk": traza_matmul(16, 4, "ijk"),
+    "matmul ikj": traza_matmul(16, 4, "ikj"),
+}
+print(f"k = {k}. Fallos y, entre paréntesis, cociente con Belady\n")
+print(f"{'traza':20s}{'accesos':>8}" + "".join(f"{p:>14s}" for p in POLITICAS))
+for nombre, tr in trazas.items():
+    res = {p: f(tr, k) for p, f in POLITICAS.items()}
+    print(f"{nombre:20s}{len(tr):>8}" + "".join(f"{v:>7d} ({v / res['Belady']:4.2f})" for v in res.values()))
+H8 = sum(1 / i for i in range(1, k + 1))
+print(f"\ncotas del peor caso: LRU y FIFO {k}, marcado 2H_k = {2 * H8:.2f}")
+```
+
+La tabla resume la lección. En el bucle, LRU, FIFO y LFU fallan en las 4000 peticiones, a $7.89$ veces Belady (prácticamente la cota $k = 8$), y el marcado se queda en $2.70$, casi $H_8 = 2.72$. Con escaneos, LFU empata con Belady y LRU paga $1.8$ veces más. Con la traza uniforme todas las online quedan en torno a 2: una traza sin estructura no distingue políticas. Y en la multiplicación de matrices, el orden `ikj`, que recorre $\mat{B}$ por filas, reduce los fallos de LRU de 5120 a 1088, mientras que LFU se hunde con $7.75$ veces el óptimo: las páginas de $\mat{A}$ acumulan usos y LFU se aferra a ellas cuando ya no se van a usar. El orden de los bucles importa más que la política, y ese es el tema de la <Ref to="m08.external-memory-model">memoria externa</Ref>.
+
+Ahora comprobamos las tres cotas de la teoría: la de Yao con peticiones uniformes sobre $k + 1$ páginas, el marcado en el bucle y el aumento de recursos.
+
+```python run title="Las cotas H_k y k/(k - h + 1), medidas"
+H = lambda k: sum(1 / i for i in range(1, k + 1))
+
+print("Peticiones uniformes sobre k + 1 páginas, n = 20000")
+print(f"{'k':>3} {'LRU/n':>8} {'1/(k+1)':>8} {'Belady/n':>9} {'1/((k+1)H_k)':>13} {'LRU/Belady':>11} {'H_k':>6}")
+for k in (2, 4, 8, 16):
+    tr = traza_uniforme(20000, k + 1, semilla=k)
+    lru, opt = fallos_lru(tr, k), fallos_belady(tr, k)
+    print(f"{k:>3} {lru / 20000:>8.4f} {1 / (k + 1):>8.4f} {opt / 20000:>9.4f} {1 / ((k + 1) * H(k)):>13.4f} {lru / opt:>11.2f} {H(k):>6.2f}")
+
+print("\nMarcado aleatorio en el bucle de k + 1 páginas (n = 8000, media de 10 semillas)")
+for k in (2, 4, 8, 16):
+    tr = traza_bucle(8000, k)
+    m = sum(fallos_marcado(tr, k, s) for s in range(10)) / 10
+    print(f"k = {k:>2}: marcado / Belady = {m / fallos_belady(tr, k):.2f}   H_k = {H(k):.2f}   2H_k = {2 * H(k):.2f}")
+
+print("\nAumento de recursos: LRU con caché k en su traza adversaria, Belady con caché h")
+for k, h in ((8, 8), (8, 6), (8, 4), (16, 8)):
+    tr = traza_bucle(4000, k)
+    print(f"k = {k:>2}, h = {h}: LRU / Belady = {fallos_lru(tr, k) / fallos_belady(tr, h):5.2f}   cota k/(k-h+1) = {k / (k - h + 1):.2f}")
+```
+
+Con peticiones uniformes, LRU falla en una fracción $1/(k + 1)$ de las peticiones, como cualquier algoritmo determinista, y Belady en $1/((k + 1)H_k)$, como predice el coleccionista de cupones: el cociente se acerca a $H_k$, que es la cota de Yao. El marcado en el bucle también se pega a $H_k$ (con $k = 16$ la convergencia es más lenta, porque los $k$ fallos de arranque pesan más). Y el aumento de recursos alcanza la cota $k/(k - h + 1)$: la traza del bucle es el peor caso también ahí.
+
+## Laboratorio 2: alquilar o comprar
+
+```python run title="Estrategias deterministas y aleatorizadas"
+import numpy as np
+
+def coste(k, D, B):
+    """Alquila los días 1..k-1 y compra al empezar el día k."""
+    return D if D < k else k - 1 + B
+
+def peor_cociente(k, B, Dmax=1000):
+    return max(coste(k, D, B) / min(D, B) for D in range(1, Dmax + 1))
+
+B = 10
+print("Deterministas, B = 10:")
+for k in (1, 5, 9, 10, 11, 15, 20):
+    print(f"  comprar el día {k:>2}: peor cociente {peor_cociente(k, B):.3f}")
+print(f"  2 - 1/B = {2 - 1 / B}")
+
+def dist_optima(B):
+    c = 1 / (1 - (1 - 1 / B) ** B)
+    return c, np.array([(c / B) * (1 - 1 / B) ** (B - i) for i in range(1, B + 1)])
+
+c, p = dist_optima(B)
+dias = np.arange(1, B + 1)
+esperado = lambda p, D: sum(pi * coste(i, D, B) for i, pi in zip(dias, p))
+print(f"\nAleatorizada óptima, B = 10: c_B = {c:.4f}, suma de p = {p.sum():.12f}")
+print("  E[ALG]/OPT para D = 1..15:", np.round([esperado(p, D) / min(D, B) for D in range(1, 16)], 4))
+u = np.full(B, 1 / B)
+print("  uniforme, E[ALG]/OPT para D = 1..5:", np.round([esperado(u, D) / min(D, B) for D in range(1, 6)], 3))
+
+# versión continua: comprar en T con densidad e^(t/B) / (B (e - 1)) en [0, B], muestreada por inversión
+rng = np.random.default_rng(0)
+Bc = 1.0
+T = Bc * np.log1p(rng.random(400_000) * (np.e - 1))
+print(f"\nContinua (Monte Carlo, 400 000 muestras): e/(e-1) = {np.e / (np.e - 1):.4f}")
+for y in (0.1, 0.3, 0.6, 1.0, 2.0):
+    alg = np.where(T < y, T + Bc, y).mean()
+    print(f"  temporada y = {y}: E[ALG]/OPT = {alg / min(y, Bc):.4f}")
+```
+
+El peor cociente determinista tiene forma de V con mínimo $1.9$ en $k = B$; la distribución óptima da $1.5353$ para todas las duraciones a la vez, y la uniforme empieza en $1.9$ con $D = 1$. Para ver que $c_B$ es lo mejor posible, resolvemos el juego entero. Las filas son los días de compra $k = 1, \dots, 6B + 1$ (el último hace de «no comprar nunca» dentro del horizonte) y las columnas, las duraciones $D = 1, \dots, 6B$; la entrada es el cociente $\mathrm{ALG}_k(D)/\mathrm{OPT}(D)$. El diseñador minimiza el máximo por columnas con una estrategia mixta, un programa lineal, y el dual da la estrategia mixta del adversario.
+
+```python run title="El juego como programa lineal: minimax y Yao"
+import numpy as np
+from scipy.optimize import linprog
+
+B, N = 10, 60
+K, Ds = np.arange(1, N + 2), np.arange(1, N + 1)
+M = np.array([[coste(k, D, B) / min(D, B) for D in Ds] for k in K])   # filas: algoritmo; columnas: entrada
+nk, nd = M.shape
+
+# diseñador: min v  sujeto a  p^T M[:, D] <= v para toda D,  p >= 0,  sum p = 1
+r = linprog(np.r_[np.zeros(nk), 1], A_ub=np.c_[M.T, -np.ones(nd)], b_ub=np.zeros(nd),
+            A_eq=[np.r_[np.ones(nk), 0]], b_eq=[1], bounds=[(0, None)] * nk + [(None, None)], method="highs")
+p = r.x[:-1]
+print(f"valor del juego (diseñador): {r.x[-1]:.6f}   c_B = {1 / (1 - 0.9**10):.6f}")
+print("días con probabilidad > 0:", K[p > 1e-9])
+print("p del LP:     ", np.round(p[:B], 4))
+print("p de la fórmula:", np.round(dist_optima(B)[1], 4))
+
+# adversario: max w  sujeto a  M[k, :] q >= w para todo k,  q >= 0,  sum q = 1
+r2 = linprog(np.r_[np.zeros(nd), -1], A_ub=np.c_[-M, np.ones(nk)], b_ub=np.zeros(nk),
+             A_eq=[np.r_[np.ones(nd), 0]], b_eq=[1], bounds=[(0, None)] * nd + [(None, None)], method="highs")
+q = r2.x[:-1]
+print(f"\nvalor del juego (adversario): {-r2.fun:.6f}")
+print("distribución de la duración:", {int(D): round(float(v), 4) for D, v in zip(Ds, q) if v > 1e-9})
+print(f"Yao: mejor determinista contra q -> {(M @ q).min():.6f}, alcanzado por los días {K[np.isclose(M @ q, (M @ q).min())][:12]}")
+```
+
+Las dos estrategias óptimas salen de un primal y su dual con el mismo valor. La del diseñador coincide con la fórmula exponencial. La del adversario es una distribución sobre duraciones contra la que **todo** día de compra determinista tiene un cociente esperado de al menos $c_B$: es exactamente el certificado que pide el principio de Yao. Aquí la cota es sobre la esperanza del cociente, $\E_Q[\mathrm{ALG}/\mathrm{OPT}]$, y no sobre el cociente de esperanzas; como $\mathrm{OPT}$ es fijo en cada columna, las dos formulaciones son equivalentes repesando $Q$ por $1/\mathrm{OPT}(D)$. La distribución del adversario no es única (el LP devuelve una de muchas), pero el valor sí.
+
+## La versión profesional
+
+En Python tienes dos piezas listas. `functools.lru_cache` memoiza una función con desalojo LRU (en CPython está escrita en C sobre un diccionario y una lista circular doblemente enlazada), y `OrderedDict` ofrece `move_to_end` y `popitem(last=False)` en $\bigO(1)$, con los que una caché LRU cabe en diez líneas. Comprobamos que `lru_cache` hace exactamente nuestros fallos de LRU:
+
+```python run title="functools.lru_cache y OrderedDict"
+from functools import lru_cache
+from collections import OrderedDict
+
+traza = traza_zipf(4000, 64, semilla=3)
+for k in (4, 8, 16):
+    @lru_cache(maxsize=k)
+    def pagina(p):
+        return p                     # «traer la página»: solo se ejecuta en un fallo
+    for p in traza:
+        pagina(p)
+    info = pagina.cache_info()
+    print(f"k = {k:>2}: lru_cache {info.misses} fallos, {info.hits} aciertos;  fallos_lru = {fallos_lru(traza, k)}")
+
+class LRU(OrderedDict):
+    """Caché LRU sobre OrderedDict: get y put en O(1)."""
+    def __init__(self, k):
+        super().__init__()
+        self.k = k
+    def get(self, clave, defecto=None):
+        if clave not in self:
+            return defecto
+        self.move_to_end(clave)
+        return self[clave]
+    def put(self, clave, valor):
+        self[clave] = valor
+        self.move_to_end(clave)
+        if len(self) > self.k:
+            self.popitem(last=False)
+
+c = LRU(2)
+c.put("a", 1); c.put("b", 2); c.get("a"); c.put("c", 3)
+print("\nclaves tras a, b, get(a), c con k = 2:", list(c))
+```
+
+Fuera de Python, las cachés reales rara vez son LRU exacto. Las de la CPU usan aproximaciones baratas (pseudo-LRU con un árbol de bits por conjunto) porque mantener el orden exacto en hardware es caro; los sistemas operativos usan CLOCK y variantes; las bases de datos y las CDN añaden resistencia a escaneos (2Q, ARC, LRU-K), que es justo la debilidad que viste con la traza de escaneos. En cachés de alto rendimiento con muchos hilos, la lista doblemente enlazada es un cuello de botella, porque cada acierto la modifica, y se recurre a CLOCK o a muestreo (Redis, por ejemplo, desaloja la clave usada hace más tiempo de entre una pequeña muestra aleatoria).
+
+## Hacia la frontera: algoritmos con predicciones
+
+El análisis competitivo es pesimista porque supone que no sabes nada del futuro. En la práctica, un modelo aprendido puede predecirlo razonablemente bien: cuántos días durará la temporada, cuándo se volverá a pedir una página. Los <Ref to="m08.learning-augmented-algorithms">algoritmos con predicciones</Ref> buscan dos propiedades a la vez: **consistencia** (si la predicción es perfecta, el ratio se acerca a 1) y **robustez** (si es arbitrariamente mala, el ratio sigue acotado por algo comparable al mejor algoritmo sin predicciones).
+
+Para el alquiler de esquís, Purohit, Svitkina y Kumar (NeurIPS 2018) proponen, con un parámetro de confianza $\lambda \in (0, 1)$ y una predicción $y$ de la duración: si $y \ge B$, comprar al empezar el día $\lceil\lambda B\rceil$; si $y < B$, al empezar el día $\lceil B/\lambda\rceil$. Demuestran que su ratio es como mucho $\min\big\{\frac{1 + \lambda}{\lambda},\ (1 + \lambda) + \frac{\eta}{(1 - \lambda)\mathrm{OPT}}\big\}$, donde $\eta = \abs{y - D}$ es el error de la predicción: es $(1 + \lambda)$-consistente y $(1 + 1/\lambda)$-robusto. Con $\lambda$ pequeño confías mucho en el modelo; cuando $\lambda$ se acerca a 1, los dos días de compra tienden a $B$ y recuperas la estrategia clásica, que ignora la predicción. Para el paginado, Lykouris y Vassilvitskii (ICML 2018) modifican el algoritmo de marcado para que use predicciones del siguiente uso de cada página: su ratio mejora cuando el error de las predicciones baja y nunca supera $\bigO(\log k)$, el del marcado sin predicciones; seguir a ciegas al oráculo, en cambio, puede ser muy malo aunque su error medio sea pequeño.
+
+La relación con el aprendizaje automático va más allá. En el aprendizaje online y los bandits se compara con el mejor experto fijo en retrospectiva en lugar de con el óptimo offline, y la cantidad que se acota es el <Ref to="m22.regret">regret</Ref>, una diferencia en lugar de un cociente. Es el mismo juego contra un adversario, con otra vara de medir.
+
+## Errores típicos
+
+<Warning title="Comparar políticas de caché en trazas aleatorias uniformes">
+Con peticiones uniformes no hay localidad que explotar, y todas las políticas online fallan en una fracción parecida de peticiones (en el laboratorio, en torno a 2 veces Belady todas ellas). Concluir de ahí que «da igual la política» es un error. Evalúa con trazas reales o con modelos que tengan la estructura que importa: popularidad sesgada, localidad temporal, escaneos.
+</Warning>
+
+<Warning title="Implementar LRU con una lista y list.remove">
+Cada acceso recorre la lista: $\bigO(k)$. Con $k = 10$ no se nota, y por eso el error sobrevive a las pruebas; con $k = 10\,000$ cada acceso es cientos de veces más lento. Usa un diccionario con una lista doblemente enlazada, `OrderedDict` con `move_to_end`, o `functools.lru_cache` si lo que quieres es memoizar una función. El mismo problema tienen `deque.remove` y `x in lista`.
+</Warning>
+
+<Warning title="Confundir el ratio competitivo con el comportamiento típico">
+Que LRU sea $k$-competitivo no significa que falle $k$ veces más que el óptimo: en la traza de Zipf del laboratorio falla 1.6 veces más. Y que dos políticas tengan el mismo ratio (LRU y FIFO, ambas $k$) no significa que rindan igual. El ratio es una garantía de peor caso, útil para descartar algoritmos sin garantía (LFU) y para entender estructuras, no para predecir la tasa de fallos.
+</Warning>
+
+<Warning title="Olvidar quién ve las monedas">
+Las cotas $e/(e - 1)$ y $2H_k$ suponen un adversario ajeno, que fija la secuencia sin ver las decisiones aleatorias. Si las peticiones pueden depender de lo que hizo el algoritmo (un atacante que mide tiempos de acceso para saber qué está en caché, por ejemplo), la garantía desaparece: frente a un adversario adaptativo offline, la aleatoriedad no ayuda nada.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="ski-determinista" title="El alquiler de esquís determinista" difficulty={2} statement="En el alquiler de esquís discreto con precio de compra $B$, comprar al empezar el día $B$ es estrictamente $(2 - 1/B)$-competitivo, y ningún algoritmo determinista tiene un ratio estricto menor." setup="Un algoritmo determinista queda descrito por el día $k$ en que compra si sigue esquiando; con $D$ días de temporada paga $D$ si $D < k$ y $k - 1 + B$ si $D \ge k$. El óptimo paga $\min(D, B)$." steps={[
+  { prompt: String.raw`¿Cómo acotas el cociente de la estrategia $k = B$?`, options: [String.raw`Si $D < B$ paga $D = \mathrm{OPT}$; si $D \ge B$ paga $2B - 1$ y $\mathrm{OPT} = B$. El cociente máximo es $(2B - 1)/B = 2 - 1/B$.`, String.raw`Paga siempre $B$ como mucho, así que el cociente es 1.`, String.raw`Paga $D + B$ en el peor caso, así que el cociente es $1 + B/D$, no acotado.`], answer: 0, optionNotes: [String.raw`Correcto: el peor caso es cualquier $D \ge B$, en particular $D = B$, cuando la temporada termina el día de la compra.`, String.raw`Si $D \ge B$ ha alquilado $B - 1$ días antes de comprar: paga $2B - 1$, no $B$.`, String.raw`Nunca paga $D + B$: deja de alquilar al comprar. Su coste está acotado por $2B - 1$.`] },
+  { prompt: String.raw`Para la cota inferior, fija un algoritmo determinista $k$. ¿Qué duración elige el adversario?`, options: [String.raw`$D = k$: la temporada termina justo el día de la compra.`, String.raw`$D = B$, la misma para todos los algoritmos.`, String.raw`$D = 1$: la temporada más corta posible.`], answer: 0, optionNotes: [String.raw`Exacto. Como el algoritmo es determinista, el adversario conoce $k$ y le hace pagar $k - 1 + B$.`, String.raw`Con $D = B$, la estrategia $k = 2B$ paga $B = \mathrm{OPT}$. El adversario tiene que adaptar $D$ al algoritmo.`, String.raw`Con $D = 1$ solo pierde quien compra el día 1. Contra los demás, $D = 1$ da cociente 1.`] },
+  { prompt: String.raw`Con $D = k$, el cociente es $(k - 1 + B)/\min(k, B)$. ¿Cómo concluyes?`, options: [String.raw`Si $k \le B$, vale $1 + (B - 1)/k \ge 1 + (B - 1)/B = 2 - 1/B$; si $k > B$, vale $(k - 1 + B)/B \ge 2B/B = 2$. En ambos casos, al menos $2 - 1/B$.`, String.raw`Es mínimo cuando $k \to \infty$, y su límite es 1.`, String.raw`Basta el caso $k = B$, que da $2 - 1/B$.`], answer: 0, optionNotes: [String.raw`Correcto: la función es decreciente en $k$ hasta $B$ y creciente después, con mínimo en $k = B$.`, String.raw`Para $k > B$ el cociente es $(k - 1 + B)/B$, que crece con $k$; y no comprar nunca tiene cociente no acotado ($D \to \infty$).`, String.raw`Eso solo muestra que $k = B$ no baja de $2 - 1/B$. La cota inferior tiene que valer para todo $k$.`] }
+]} conclusion="Por tanto el ratio estricto óptimo de los algoritmos deterministas es $2 - 1/B$, alcanzado por comprar el día $B$, y tiende a 2 cuando $B$ crece." />
+
+<ProofExercise id="lru-fases" title="LRU es k-competitivo" difficulty={3} statement="Para toda secuencia $\sigma$, $\mathrm{LRU}(\sigma) \le k\cdot\mathrm{OPT}(\sigma) + k$, donde ambos tienen caché $k$ y empiezan con el mismo contenido." setup="Divide $\sigma$ en fases: cada fase es el tramo maximal con a lo sumo $k$ páginas distintas, y la siguiente empieza con la página distinta número $k + 1$. Sean $m$ las fases." steps={[
+  { prompt: "¿Cuántas veces puede fallar LRU dentro de una fase?", options: [String.raw`Como mucho $k$: una página pedida en la fase sigue entre las $k$ más recientes, y por tanto en caché, hasta el final de la fase; así que cada una de las $\le k$ páginas distintas falla como mucho una vez.`, String.raw`Como mucho una vez, porque LRU desaloja la página menos reciente.`, "No se puede acotar: depende de la longitud de la fase."], answer: 0, optionNotes: [String.raw`Correcto. Dentro de la fase solo se piden $k$ páginas distintas, así que entre la petición de $x$ y el final de la fase no hay $k$ páginas distintas de $x$ más recientes que ella.`, String.raw`En el bucle de $k + 1$ páginas LRU falla en todas las peticiones: $k$ fallos por fase.`, String.raw`La longitud no importa: lo que limita los fallos es el número de páginas distintas, y una página que ya está no se desaloja hasta que aparezcan $k$ distintas más recientes.`] },
+  { prompt: String.raw`¿Cuántas veces falla OPT como mínimo? Sea $p$ la primera página de la fase $i < m$.`, options: [String.raw`Al menos una vez en el tramo que va de la segunda petición de la fase $i$ a la primera de la fase $i + 1$: ese tramo pide $k$ páginas distintas de $p$, y OPT, que acaba de atender $p$, solo tiene sitio para $k - 1$ de ellas.`, String.raw`Al menos $k$ veces por fase, como LRU.`, "Al menos una vez por fase, porque la primera petición de cada fase es siempre un fallo para OPT."], answer: 0, optionNotes: [String.raw`Exacto: las $k - 1$ páginas de la fase distintas de $p$ y la que abre la fase siguiente. Estos tramos son disjuntos, así que $\mathrm{OPT} \ge m - 1$.`, String.raw`En el bucle de $k + 1$ páginas OPT falla una sola vez por fase. Si fallara $k$ veces, LRU sería 1-competitivo.`, "La primera petición de una fase no tiene por qué fallar en OPT: puede haber guardado esa página. Por eso el tramo empieza en la segunda petición y termina en la primera de la fase siguiente."] },
+  { prompt: "¿Cómo combinas las dos cotas?", options: [String.raw`$\mathrm{LRU} \le k\,m = k(m - 1) + k \le k\cdot\mathrm{OPT} + k$.`, String.raw`$\mathrm{LRU} \le k\,m \le k\cdot\mathrm{OPT}$, sin constante aditiva.`, String.raw`$\mathrm{LRU} \le m \le \mathrm{OPT} + 1$.`], answer: 0, optionNotes: ["Correcto. La constante aditiva $k$ viene de la última fase, que no tiene un tramo asociado.", String.raw`Solo sabes $\mathrm{OPT} \ge m - 1$, no $\mathrm{OPT} \ge m$. Necesitas la constante para la última fase. (Si las dos cachés empiezan vacías, la primera petición es un fallo de OPT fuera de todos los tramos y la constante sobra, pero ese argumento es otro.)`, "LRU puede fallar $k$ veces por fase, no una."] }
+]} conclusion="Por tanto LRU, y con el mismo argumento cualquier algoritmo conservador, es $k$-competitivo. Con un óptimo de caché $h < k$ el mismo tramo obliga a OPT a fallar $k - h + 1$ veces, y sale la cota $k/(k - h + 1)$ del aumento de recursos." />
+
+<NumericExercise id="cotas-64" title="Las cotas con 64 páginas" difficulty={1} question="Con una caché de $k = 64$ páginas, ¿cuántas veces mayor es la cota competitiva de LRU, $k$, que la del marcado aleatorizado, $2H_k$?" answer={6.74551768781248} rtol={2e-3} hints={[String.raw`$H_{64} = \sum_{i=1}^{64} 1/i$. Una buena aproximación es $\ln 64 + 0.5772 + 1/128$.`, String.raw`$H_{64} \approx 4.744$.`]} solution="$H_{64} \approx 4.7439$, así que $2H_{64} \approx 9.488$ y $64/9.488 \approx 6.75$. La aproximación $\ln k + \gamma + 1/(2k) = 4.1589 + 0.5772 + 0.0078 = 4.7439$ es excelente. La mejora de la aleatoriedad crece como $k/(2\ln k)$: con $k = 1024$ ya pasa de 68." commonMistakes={{ "13.49": "Has dividido 64 entre $H_{64}$; la cota del marcado es $2H_k$, no $H_k$ ($H_k$ es la cota inferior de Yao).", "7.69": String.raw`Has usado $\ln 64 = 4.159$ en lugar de $H_{64}$: falta la constante de Euler, $H_k \approx \ln k + 0.577$.`, "15.39": String.raw`Has usado $\ln 64$ en lugar de $2H_{64}$.` }} />
+
+<NumericExercise id="belady-a-mano" title="Belady a mano" difficulty={2} question="Con una caché de $k = 3$ páginas, inicialmente vacía, y la secuencia 1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5, ¿cuántos fallos hace el algoritmo de Belady?" answer={7} hints={["Los tres primeros accesos son fallos obligatorios.", "En la petición de 4, mira cuál de 1, 2, 3 se vuelve a pedir más tarde: esa es la que sale."]} solution="Fallan 1, 2, 3 (caché vacía). En 4 sale 3, que es la que más tarda en volver: caché {1, 2, 4}. Aciertan 1 y 2. En 5 sale 4 (1 y 2 vuelven antes): {1, 2, 5}. Aciertan 1 y 2. En 3 sale 1 o 2, que no vuelven: {3, 2, 5} por ejemplo; 4 falla y desaloja 3 o 2 (ninguna vuelve); 5 acierta. Total: 3 + 1 + 1 + 1 + 1 = 7. LRU hace 10 y FIFO 9 con la misma secuencia." commonMistakes={{ "10": "Ese es el número de fallos de LRU.", "9": "Ese es el número de fallos de FIFO con 3 marcos.", "6": "Ese es el número de fallos de Belady con 4 marcos, no con 3." }} />
+
+<NumericExercise id="ski-aleatorio-b4" title="El ratio aleatorizado con B = 4" difficulty={2} question="En el alquiler de esquís discreto con $B = 4$, ¿cuál es el ratio competitivo de la estrategia aleatorizada óptima frente a un adversario ajeno?" answer={1.4628571428571429} rtol={1e-3} hints={[String.raw`La fórmula es $c_B = 1/(1 - (1 - 1/B)^B)$.`, String.raw`$(3/4)^4 = 81/256$.`]} solution="$c_4 = 1/(1 - 81/256) = 256/175 \approx 1.4629$. Las probabilidades de comprar los días 1 a 4 son $p_i = (c_4/4)(3/4)^{4 - i}$: $0.154, 0.206, 0.274, 0.366$. El determinista óptimo da $2 - 1/4 = 1.75$, y el límite cuando $B \to \infty$ es $e/(e - 1) \approx 1.582$." commonMistakes={{ "1.75": String.raw`Ese es el ratio del mejor algoritmo determinista, $2 - 1/B$.`, "1.582": String.raw`Ese es el límite $e/(e - 1)$ cuando $B \to \infty$; con $B$ finito el valor es menor.`, "0.3164": String.raw`Ese es $(1 - 1/B)^B = (3/4)^4$; el ratio es $1/(1 - 0.3164) = 1.4629$.` }} />
+
+<NumericExercise id="aumento-recursos" title="El doble de caché" difficulty={2} question="LRU dispone de una caché de $k = 16$ páginas y se compara con el óptimo offline con caché $h = 8$. ¿Qué factor da la cota de aumento de recursos?" answer={1.7777777777777777} rtol={1e-3} hints={[String.raw`La cota es $k/(k - h + 1)$.`]} solution="$16/(16 - 8 + 1) = 16/9 \approx 1.78$. Con el doble de caché que el óptimo, LRU nunca falla más de 1.78 veces lo que fallaría el mejor algoritmo posible con la mitad de memoria. En el laboratorio, el bucle de 17 páginas alcanza 1.77." commonMistakes={{ "2": String.raw`Es la cota asintótica $2h/(h + 1) \to 2$; con $h = 8$ el valor exacto es $16/9$.`, "16": "Esa es la cota con la misma caché para los dos.", "1.6": String.raw`Has calculado $k/(k - h + 2)$. El denominador es $k - h + 1 = 9$.` }} />
+
+<Quiz id="adversario-adaptativo" title="Un adversario que ve las monedas" difficulty={2} question="Un atacante mide tiempos de acceso y sabe en cada momento qué páginas tiene en caché el algoritmo de marcado aleatorizado, y elige la siguiente petición en función de eso. ¿Se mantiene la garantía $2H_k$?" options={["Sí: la cota es en esperanza sobre las monedas y vale para toda secuencia.", "No: puede pedir siempre la página que acaba de desalojar, el algoritmo falla en todas las peticiones y el cociente con el óptimo de la secuencia construida llega a $k$.", "Sí, pero empeora a $4H_k$ por la información extra del atacante.", "No, el cociente se vuelve infinito."]} answer={1} optionNotes={[String.raw`«Para toda secuencia» se refiere a secuencias fijadas de antemano. Una secuencia que depende de las monedas no es una secuencia fija, y la demostración usa justo esa independencia (la simetría de las páginas que faltan).`, String.raw`Correcto. Con $k + 1$ páginas, la pedida siempre falta: el algoritmo falla $n$ veces. La secuencia resultante usa $k + 1$ páginas, así que el óptimo offline falla como mucho una vez cada $k$ peticiones. Es la cota determinista: frente a un adversario adaptativo offline, la aleatoriedad no aporta nada.`, "No hay ninguna cota intermedia: el atacante puede forzar un fallo en cada petición.", String.raw`El óptimo offline de la secuencia construida falla como mucho una vez cada $k$ peticiones (más los fallos de arranque), así que el cociente se queda en $k$, no en infinito.`]} explanation="Las garantías aleatorizadas son frente a adversarios ajenos. Por eso, en seguridad, una caché aleatorizada no protege por sí sola frente a ataques de canal lateral que observan su estado." />
+
+<Quiz id="anomalia-belady" title="¿Más caché, más fallos?" difficulty={2} question="¿Qué políticas pueden hacer más fallos con una caché de $k + 1$ páginas que con una de $k$, en la misma secuencia?" options={["Solo FIFO.", "LRU y FIFO.", "LRU, FIFO y Belady.", "Ninguna: más caché nunca empeora."]} answer={0} optionNotes={[String.raw`Correcto. Con 1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5, FIFO hace 9 fallos con 3 marcos y 10 con 4: la anomalía de Belady. LRU y Belady son algoritmos de pila: el contenido con $k$ marcos está siempre incluido en el contenido con $k + 1$, así que todo acierto con $k$ lo es con $k + 1$.`, String.raw`LRU no puede: su caché con $k$ marcos son las $k$ páginas usadas más recientemente, que están entre las $k + 1$ más recientes.`, String.raw`Belady es óptimo con cada tamaño, y la planificación óptima con $k$ marcos es válida con $k + 1$ (dejando un marco sin usar), así que el óptimo con $k + 1$ no puede ser peor.`, "FIFO sí puede empeorar con más memoria; la secuencia del enunciado de la anomalía lo muestra."]} explanation="La propiedad de pila permite además simular una política para todos los tamaños de caché en una sola pasada (el algoritmo de Mattson y colaboradores, 1970), y es otra razón por la que LRU se prefiere a FIFO." />
+
+<CodeExercise id="lru-o1" title="Una caché LRU en O(1)" difficulty={3} prompt="El código inicial es una caché LRU correcta pero lenta: `list.remove` y `pop(0)` recorren la lista en cada acceso. Reescríbela para que `get(clave)` (devuelve el valor o `None` y marca la clave como la más reciente) y `put(clave, valor)` (inserta o actualiza; si no cabe, desaloja la menos reciente) hagan un número constante de operaciones. Puedes usar un diccionario y una lista doblemente enlazada propia, u `OrderedDict`. Los tests comprueban el comportamiento y cuentan cuántas comparaciones de claves hace cada operación con $k = 500$." starter={`class LRU:
+    """Caché LRU de capacidad k. Funciona, pero cada acceso cuesta O(k): arréglalo."""
+    def __init__(self, k):
+        self.k = k
+        self.orden = []          # claves, de la menos a la más reciente
+        self.datos = {}
+
+    def get(self, clave):
+        """Devuelve el valor (o None si no está) y marca la clave como la más reciente."""
+        if clave not in self.datos:
+            return None
+        self.orden.remove(clave)
+        self.orden.append(clave)
+        return self.datos[clave]
+
+    def put(self, clave, valor):
+        """Inserta o actualiza; si no cabe, desaloja la menos reciente."""
+        if clave in self.datos:
+            self.orden.remove(clave)
+        elif len(self.datos) == self.k:
+            del self.datos[self.orden.pop(0)]
+        self.orden.append(clave)
+        self.datos[clave] = valor
+
+    def __len__(self):
+        return len(self.datos)`} tests={`import random
+from collections import OrderedDict
+
+def test_basico():
+    "Desaloja la menos reciente, y get cuenta como uso"
+    c = LRU(2)
+    c.put("a", 1); c.put("b", 2)
+    assert c.get("a") == 1, "get('a') debe devolver 1"
+    c.put("c", 3)
+    assert c.get("b") is None, "tras get('a'), la menos reciente era 'b' y debía salir"
+    assert c.get("a") == 1 and c.get("c") == 3
+    assert len(c) == 2, f"la caché debe tener 2 claves, tiene {len(c)}"
+
+def test_actualizar():
+    "Actualizar una clave no desaloja nada y la refresca"
+    c = LRU(2)
+    c.put(1, "x"); c.put(2, "y"); c.put(1, "z")
+    assert len(c) == 2 and c.get(1) == "z", "put sobre una clave existente actualiza el valor"
+    c.put(3, "w")
+    assert c.get(2) is None and c.get(1) == "z" and c.get(3) == "w", "tras actualizar 1, la menos reciente era 2"
+
+def test_capacidad_uno():
+    "Capacidad 1"
+    c = LRU(1)
+    c.put(1, 1); c.put(2, 2)
+    assert c.get(1) is None and c.get(2) == 2 and len(c) == 1
+
+def test_contra_ordereddict():
+    "Coincide con una referencia en 5000 operaciones aleatorias"
+    rnd = random.Random(0)
+    c, ref = LRU(7), OrderedDict()
+    for i in range(5000):
+        x = rnd.randrange(15)
+        if rnd.random() < 0.5:
+            esperado = ref.get(x)
+            if x in ref:
+                ref.move_to_end(x)
+            assert c.get(x) == esperado, f"operación {i}: get({x})"
+        else:
+            c.put(x, i)
+            ref[x] = i
+            ref.move_to_end(x)
+            if len(ref) > 7:
+                ref.popitem(last=False)
+        assert len(c) == len(ref)
+
+class Clave:
+    """Clave que cuenta cuántas veces se compara por igualdad."""
+    comparaciones = 0
+    def __init__(self, v):
+        self.v = v
+    def __hash__(self):
+        return hash(self.v)
+    def __eq__(self, otra):
+        Clave.comparaciones += 1
+        return isinstance(otra, Clave) and self.v == otra.v
+
+def test_coste_constante():
+    "Cada get o put hace O(1) comparaciones de claves, no O(k)"
+    k = 500
+    c = LRU(k)
+    for i in range(k):
+        c.put(Clave(i), i)
+    rnd = random.Random(1)
+    Clave.comparaciones = 0
+    for _ in range(500):
+        x = rnd.randrange(k)
+        assert c.get(Clave(x)) == x
+        c.put(Clave(x), x)
+    for i in range(k, k + 200):
+        c.put(Clave(i), i)
+    por_op = Clave.comparaciones / 1200
+    assert por_op < 10, f"{por_op:.0f} comparaciones por operación con k = {k}: hay un recorrido lineal (list.remove, in sobre una lista...)"
+`} solution={`class _Nodo:
+    __slots__ = ("clave", "valor", "prev", "next")
+    def __init__(self, clave=None, valor=None):
+        self.clave, self.valor, self.prev, self.next = clave, valor, None, None
+
+class LRU:
+    def __init__(self, k):
+        self.k = k
+        self.tabla = {}
+        self.cab, self.cola = _Nodo(), _Nodo()
+        self.cab.next, self.cola.prev = self.cola, self.cab
+
+    def _quitar(self, n):
+        n.prev.next, n.next.prev = n.next, n.prev
+
+    def _frente(self, n):
+        n.prev, n.next = self.cab, self.cab.next
+        self.cab.next.prev = n
+        self.cab.next = n
+
+    def get(self, clave):
+        n = self.tabla.get(clave)
+        if n is None:
+            return None
+        self._quitar(n)
+        self._frente(n)
+        return n.valor
+
+    def put(self, clave, valor):
+        n = self.tabla.get(clave)
+        if n is not None:
+            n.valor = valor
+            self._quitar(n)
+            self._frente(n)
+            return
+        if len(self.tabla) == self.k:
+            v = self.cola.prev
+            self._quitar(v)
+            del self.tabla[v.clave]
+        n = _Nodo(clave, valor)
+        self.tabla[clave] = n
+        self._frente(n)
+
+    def __len__(self):
+        return len(self.tabla)`} hints={["Un diccionario te lleva de la clave a algo en O(1); el orden de recencia tiene que vivir en una estructura donde mover un elemento no obligue a desplazar los demás.", "Con una lista doblemente enlazada y dos centinelas, sacar un nodo del que tienes el puntero son 2 asignaciones y meterlo en la cabeza, 4.", "Al desalojar el último nodo tienes que borrarlo también del diccionario: guarda la clave dentro del nodo."]} />
+
+## Resumen
+
+<KeyIdea>El análisis competitivo mide el precio de no conocer el futuro: compara, en cada entrada, el coste de un algoritmo online con el del óptimo que la conoce entera, y busca el peor cociente posible frente a un adversario.</KeyIdea>
+
+- Un algoritmo es $c$-competitivo si $\mathrm{ALG}(\sigma) \le c\,\mathrm{OPT}(\sigma) + \alpha$ para toda $\sigma$. Con aleatoriedad importa qué ve el adversario: las ganancias son frente al ajeno, y frente al adaptativo offline desaparecen.
+- En el alquiler de esquís, comprar el día $B$ da $2 - 1/B$, lo mejor determinista; comprar en un instante con densidad $\propto e^{t/B}$ iguala el cociente en todas las duraciones y da $e/(e - 1) \approx 1.58$, también óptimo.
+- En el paginado, Belady (el más lejano en el futuro) es el óptimo offline; LRU, FIFO y todo algoritmo conservador son $k$-competitivos y ningún determinista lo mejora. LFU no es competitivo.
+- El marcado aleatorizado es $2H_k$-competitivo, y el principio de Yao, con peticiones uniformes sobre $k + 1$ páginas, demuestra que ningún aleatorizado baja de $H_k$. Yao es la mitad fácil del teorema minimax de von Neumann.
+- Con caché $k$ frente a un óptimo con caché $h$, LRU es $k/(k - h + 1)$-competitivo: el doble de memoria da una garantía menor que 2.
+- Una caché LRU se implementa en $\bigO(1)$ con una tabla hash y una lista doblemente enlazada con centinelas (o con `OrderedDict` y `functools.lru_cache`), nunca con `list.remove`.
