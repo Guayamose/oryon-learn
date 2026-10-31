@@ -1,0 +1,914 @@
+---
+lesson: m08-l12
+status: completa
+---
+
+import TrieRadix from '@/widgets/m08/l12/TrieRadix';
+import KmpShift from '@/widgets/m08/l12/KmpShift';
+import RabinKarpRolling from '@/widgets/m08/l12/RabinKarpRolling';
+import AhoCorasickAutomaton from '@/widgets/m08/l12/AhoCorasickAutomaton';
+import RedosExplorer from '@/widgets/m08/l12/RedosExplorer';
+
+## Motivación: mucho texto, muchos patrones
+
+Un escáner de código recibe un repositorio de varios gigabytes y una lista de firmas: nombres de funciones peligrosas (`eval`, `os.system`, `pickle.loads`), prefijos de credenciales (`AKIA`, `ghp_`, `xoxb-`), cabeceras de claves privadas. Tiene que decir en qué posiciones aparece cada una. Un antivirus o un sistema de detección de intrusiones hace lo mismo con miles de firmas sobre un flujo de red que no puede esperar. Un buscador de código, un editor con autocompletado, un enrutador que decide el siguiente salto de un paquete y un servidor de inferencia que reutiliza la memoria de un prompt ya procesado resuelven variantes del mismo problema: **relacionar muchas cadenas con un texto sin releer el texto una vez por cada cadena**.
+
+- **Autocompletado y diccionarios.** Dado el prefijo que ha escrito el usuario, listar las claves que lo extienden, en un tiempo que dependa de lo escrito y no de cuántas palabras tiene el diccionario.
+- **Enrutamiento IP.** Una tabla de rutas es un conjunto de prefijos de bits; el paquete va por la ruta cuyo prefijo coincide con su dirección y es el más largo. En Linux, por ejemplo, la tabla de rutas IPv4 es un trie comprimido por niveles.
+- **Caché de prefijos de un modelo de lenguaje.** Dos peticiones que comparten el comienzo del prompt comparten los cálculos de atención de ese comienzo. Sistemas como SGLang organizan esas memorias en un árbol radix indexado por la secuencia de tokens, con desalojo de las hojas menos usadas.
+- **Tokenización.** Los tokenizadores de coincidencia más larga, como WordPiece, buscan en cada posición el token más largo del vocabulario que empieza allí, y un trie del vocabulario lo encuentra en un solo descenso. BPE (<Ref to="m20.bpe-training">m20</Ref>) no funciona así: aplica sus fusiones por orden de prioridad, y no tiene por qué devolver el token más largo.
+- **Escáneres de seguridad.** Un motor de firmas debe ser lineal en el tamaño de la entrada *aunque la entrada la controle un atacante*. Eso descarta cualquier método cuyo peor caso dependa del contenido.
+
+La lección tiene tres hilos. Primero, las cadenas como árboles de prefijos: el trie y el árbol radix. Segundo, un solo patrón en tiempo lineal: la función de prefijos de KMP (con un análisis amortizado, como en <Ref to="m08.amortized-analysis">la lección de análisis amortizado</Ref>) y el hash rodante de Rabin-Karp, que reaprovecha lo que ya se sabe del hash universal de <Ref to="m08.universal-hashing">hashing universal</Ref>. Tercero, muchos patrones y patrones con estructura: el autómata de Aho-Corasick y los motores de <Ref to="m01.regular-expression">expresiones regulares</Ref>, donde la teoría de autómatas de m01 decide si una expresión es una herramienta o un arma contra tu propio servidor.
+
+## Tries: las claves como caminos
+
+Un diccionario de cadenas basado en <Ref to="m08.hash-table-chaining">tablas hash</Ref> responde si una cadena está, pero no sabe nada de prefijos: para listar las claves que empiezan por `rub` tendría que recorrerlas todas. Un árbol de búsqueda equilibrado las ordena, pero cada comparación puede costar la longitud de la cadena. La idea del trie es poner las propias letras como aristas.
+
+<Definition title="Trie">
+Sea $\Sigma$ un alfabeto de $\sigma$ símbolos. Un <Concept id="m08.trie">trie</Concept> (árbol de prefijos) de un conjunto de claves $S \subset \Sigma^*$ es un árbol con raíz en el que cada arista está etiquetada con un símbolo, los hijos de un nodo tienen etiquetas distintas, y cada nodo $v$ representa la cadena $\operatorname{str}(v)$ formada por las etiquetas de la ruta de la raíz a $v$. Los nodos son exactamente los prefijos de claves de $S$, y están marcados como *finales* aquellos cuya cadena es una clave.
+</Definition>
+
+Un nodo existe si y solo si su cadena es prefijo de alguna clave: el trie es la unión de los caminos de las claves, con los comienzos compartidos. De la definición salen las operaciones, todas guiadas por la cadena de entrada.
+
+- `insertar(w)`: se desciende siguiendo las letras de $w$ y se crean los nodos que falten; el último se marca final.
+- `buscar(w)`: se desciende; se responde que sí si se llega a un nodo final.
+- `con_prefijo(q)`: se desciende por $q$ y se recorre el subárbol que cuelga de ese nodo, que contiene exactamente las claves que empiezan por $q$.
+
+<Theorem title="Coste del trie" label="Proposición">
+Sea $S$ un conjunto de $n$ claves con $N = \sum_{w \in S} \abs{w}$ caracteres en total. El trie de $S$ tiene como mucho $N + 1$ nodos. `insertar` y `buscar` de una cadena $w$ recorren como mucho $\abs{w}$ aristas, con independencia de $n$. `con_prefijo(q)` cuesta $\bigO(\abs{q} + s)$, con $s$ el tamaño del subárbol del nodo de llegada; si se enumeran solo las $z$ claves, el recorrido es $\bigO(\abs{q} + z \cdot \ell)$ con $\ell$ la longitud máxima.
+</Theorem>
+
+<Proof>
+Cada clave aporta como mucho $\abs{w}$ nodos nuevos (uno por carácter) a los que ya existen, y la raíz es el único nodo sin aportar. Sumando, $\le N + 1$. Las operaciones consumen un carácter por arista recorrida. En el subárbol, cada nodo tiene una arista de entrada y todo nodo interno conduce a una clave, así que el recorrido no visita más de $\ell z$ nodos.
+</Proof>
+
+La cota $N + 1$ solo se alcanza cuando las claves no comparten prefijos. Cuanto más se repiten los comienzos (nombres de funciones de una misma biblioteca, rutas de ficheros, direcciones IP), menos nodos hay. En el ejemplo del primer interactivo, siete claves latinas suman $48$ caracteres y su trie tiene $28$ nodos.
+
+### Cómo se guardan los hijos
+
+La cuestión de ingeniería es la representación de los hijos de un nodo. Hay cuatro opciones habituales y sus costes difieren en una cantidad que depende de $\sigma$.
+
+| Representación | Espacio por nodo | Hijo por símbolo | Notas |
+|---|---|---|---|
+| Array de $\sigma$ punteros | $\Theta(\sigma)$ | $\bigO(1)$ | Con $\sigma = 256$ y punteros de 8 bytes, 2 KiB por nodo aunque tenga un hijo |
+| Tabla hash (`dict`) | $\bigO(\text{hijos})$ | $\bigO(1)$ esperado | Lo habitual en Python; con sobrecarga por entrada |
+| Lista de pares símbolo y puntero | $\bigO(\text{hijos})$ | $\bigO(\sigma)$ | Compacta; buena si los nodos tienen pocos hijos |
+| Árbol de búsqueda por símbolo | $\bigO(\text{hijos})$ | $\bigO(\log \sigma)$ | Orden alfabético gratis: el trie ternario de Bentley y Sedgewick |
+
+El array es la fuente del error de memoria más frecuente. Un diccionario de $10^5$ claves de 12 caracteres tiene, por la proposición, como mucho $1.2 \cdot 10^6 + 1$ nodos (con claves aleatorias sobre bytes, más de un millón, porque a partir del tercer carácter casi nada se comparte): con un array de 256 punteros por nodo son del orden de $2$ a $2.5$ GB; con un `dict` por nodo, del orden de cientos de megabytes (cada diccionario vacío de Python ya pesa decenas de bytes y crece a saltos); con una lista de aristas, mucho menos. Lo que mide el espacio de verdad es el número de nodos, y ahí un trie sufre: casi todos los nodos de un trie real tienen **un solo hijo**.
+
+## Árboles radix: comprimir los caminos
+
+Esa observación sugiere la compresión: una cadena de nodos con un único hijo y que no son final de clave no aporta decisiones, solo longitud. Se puede sustituir por una sola arista etiquetada con la subcadena entera.
+
+<Definition title="Árbol radix">
+Un <Concept id="m08.radix-tree">árbol radix</Concept> (trie compacto, o árbol de patricia en su variante binaria) se obtiene de un trie fusionando cada cadena maximal de nodos con un único hijo que no sean finales de clave. Sus aristas llevan subcadenas no vacías, y los hijos de un nodo empiezan por símbolos distintos. Todo nodo salvo quizá la raíz es final de clave o tiene al menos dos hijos.
+</Definition>
+
+<Theorem title="Tamaño del árbol radix">
+Un árbol radix de $n \ge 1$ claves distintas y no vacías tiene como mucho $2n$ nodos (la raíz incluida), con independencia de la longitud de las claves. Si cada etiqueta se guarda como una referencia a una de las claves más un par (inicio, longitud), el espacio de la estructura es $\bigO(n)$ palabras.
+</Theorem>
+
+<Proof>
+Clasifica los nodos distintos de la raíz en tres clases: las $L$ hojas, los $I_1$ internos con un solo hijo y los $I_2$ internos con al menos dos. Las hojas y los internos de un solo hijo son finales de clave (por definición de radix los segundos lo son, y una hoja que no fuera final no sería prefijo de ninguna clave), y cada clave marca un único nodo, luego $L + I_1 \le n$. Para acotar $I_2$, cuenta aristas: el número de aristas es el de nodos menos uno, $L + I_1 + I_2$, y es también la suma de los hijos de todos los nodos, que es al menos $2 I_2 + I_1 + 1$ (los de dos o más hijos aportan al menos dos, los de uno aportan uno y la raíz aporta al menos uno, pues $n \ge 1$). De $L + I_1 + I_2 \ge 2I_2 + I_1 + 1$ resulta $I_2 \le L - 1$. Por tanto el número de nodos es $1 + (L + I_1) + I_2 \le 1 + n + (L - 1) \le n + L \le 2n$. Cada etiqueta guardada como (clave, inicio, longitud) ocupa tres palabras y hay menos de $2n$ aristas.
+</Proof>
+
+La cota es ajustada: las siete claves latinas del interactivo dan exactamente $2n = 14$ nodos. A cambio de la compresión, `buscar` compara subcadenas en cada arista en lugar de un carácter, pero sigue leyendo cada carácter de la consulta una sola vez: el coste sigue siendo $\bigO(\abs{w})$, y el número de nodos visitados baja de $\abs{w} + 1$ a, como mucho, uno más que los nodos del camino que bifurcan o son final de clave. Insertar una clave puede exigir *partir* una arista en dos, con un nodo nuevo en el punto donde la clave se separa de la etiqueta.
+
+<Figure title="Trie y árbol radix de las mismas claves" interactive caption="Siete claves latinas (48 caracteres): el trie tiene 28 nodos y el árbol radix, 14 = 2n, la cota del teorema. Alterna entre las dos estructuras con el mismo prefijo y comprueba que la ruta es la misma: en el radix puede acabar en mitad de una arista. Cambia al ejemplo «Funciones» para ver los comienzos compartidos de un escáner de firmas, o al de «Bits» para ver cómo una tabla de rutas es un trie binario. Al final de la columna de lecturas, la memoria que ocuparía el array de 256 punteros por nodo: el árbol radix la reduce a la mitad aquí, y a mucho menos en diccionarios reales.">
+  <TrieRadix client:visible />
+</Figure>
+
+En la práctica el árbol radix aparece en tres sitios. En las **tablas de rutas**, el trie binario sobre los bits de la dirección con el prefijo más largo coincidente se comprime saltando los bits en los que no hay bifurcación (el árbol de patricia de Morrison, 1968), y los núcleos añaden compresión por niveles. En la **caché de prefijos** de un servidor de inferencia, las claves son secuencias de tokens y los nodos apuntan a bloques de memoria de atención; cuando falta memoria se desaloja la hoja menos usada recientemente. Y en la **tokenización** por coincidencia más larga (WordPiece y sus variantes), un trie del vocabulario devuelve en un descenso el token más largo posible en cada posición.
+
+## Un patrón en un texto: fuerza bruta y por qué retrocede
+
+Pasamos al problema de siempre: dado un texto $T[0..n)$ y un patrón $P[0..m)$, encontrar todas las posiciones $s$ con $T[s..s+m) = P$. La solución directa alinea el patrón en cada $s$ y compara hasta el primer fallo. Es correcta y cuesta $\Theta(nm)$ en el peor caso: con $T = a^n$ y $P = a^{m-1}b$, cada alineación compara $m$ caracteres antes de fallar en el último, $(n-m+1)\,m$ comparaciones en total. Con $n = 10^6$ y $m = 10^3$ son $10^9$ comparaciones para decir que no hay nada.
+
+Lo absurdo del método es lo que **tira**. Cuando falla la comparación en la posición $k$ del patrón, ya se sabe que los $k$ caracteres anteriores del texto son $P[0..k)$. La fuerza bruta lo olvida, retrocede el puntero del texto a $s + 1$ y vuelve a leer esos caracteres. KMP aprovecha lo que ya se leyó.
+
+### Bordes y la función de prefijos
+
+Para $P = abababca$, supón que el texto coincide con $ababab$ y falla en la $c$. Lo emparejado es $ababab$; la siguiente alineación posible empieza cuando un *sufijo* de lo emparejado coincide con un *prefijo* del patrón. El sufijo $abab$ es también prefijo del patrón: se puede continuar comparando en la posición $4$ sin releer nada.
+
+<Definition title="Borde y función de prefijos">
+Un **borde** de una cadena $u$ es una cadena no vacía, distinta de $u$, que es a la vez prefijo y sufijo de $u$. Para un patrón $P[0..m)$, la <Concept id="m08.kmp-prefix-function">función de prefijos</Concept> es $\pi[i] = $ la longitud del borde más largo de $P[0..i]$ (que vale $0$ si no hay ninguno), para $i = 0, \dots, m-1$. El algoritmo de Knuth, Morris y Pratt (KMP) usa $\pi$ para buscar $P$ en $T$ sin retroceder nunca en $T$.
+</Definition>
+
+Para $P = abababca$, $\pi = [0, 0, 1, 2, 3, 4, 0, 1]$: tras emparejar $ababab$ ($k = 6$) el borde más largo mide $\pi[5] = 4$. La clave es un hecho sobre bordes que permite recorrerlos todos.
+
+<Theorem title="Los bordes forman una cadena" label="Lema">
+Sea $u$ una cadena de longitud $k \ge 1$ y $b = \pi_u$ la longitud de su borde más largo. Si $b \ge 1$, los bordes de $u$ son exactamente el borde de longitud $b$ y los bordes de ese borde; escribiendo $\mathcal{B}(u)$ para el conjunto de longitudes de los bordes, $\mathcal{B}(u) = \{b\} \cup \mathcal{B}(u[0..b))$. Si $b = 0$, $u$ no tiene bordes. Así, las longitudes de los bordes de $P[0..k)$ son $\pi[k-1], \pi[\pi[k-1]-1], \dots$ hasta llegar a $0$.
+</Theorem>
+
+<Proof>
+Si $v$ es un borde de $u[0..b)$, es sufijo de $u[0..b)$, que a su vez es sufijo de $u$, luego $v$ es sufijo de $u$; y es prefijo de $u[0..b)$, que es prefijo de $u$, luego es prefijo de $u$: $v$ es un borde de $u$. Recíprocamente, sea $v$ un borde de $u$ con $\abs{v} < b$. Tanto $v$ como el borde $w$ de longitud $b$ son sufijos de $u$ y $\abs{v} < \abs{w}$, luego $v$ es sufijo de $w$; ambos son prefijos de $u$, luego $v$ es prefijo de $w$: $v$ es un borde de $w$.
+</Proof>
+
+### El algoritmo y el interactivo
+
+Con el estado $k$ = «número de caracteres del patrón emparejados con el final del texto leído», KMP es un bucle de una sola variable: si $T[i] = P[k]$ se avanza $i$ y $k$; si no, y $k > 0$, se sustituye $k$ por $\pi[k-1]$ sin mover $i$; y si $k = 0$ se avanza $i$. Al llegar $k$ a $m$ se anota una ocurrencia y se continúa con $k = \pi[m-1]$ (el patrón entero tiene también bordes: las ocurrencias pueden solaparse).
+
+<Figure title="El deslizamiento de KMP" interactive caption="El patrón (fila central) está alineado con el texto en la posición i − k. Si la comparación falla, la sombra discontinua muestra la alineación siguiente, que no es la inmediata sino la que respeta el borde más largo de lo ya emparejado (en violeta, los k′ = π[k−1] caracteres que no se vuelven a comparar). Con «Bordes», KMP hace 21 comparaciones frente a 44 de la fuerza bruta. Con «aaa…ab» (n = 26, m = 6), 47 frente a 126. En «Calcular π» se ve cómo la misma máquina construye la tabla comparando el patrón consigo mismo. Abajo, la longitud k en cada comparación: sube de uno en uno y cae a saltos, y por eso el total no pasa de 2n.">
+  <KmpShift client:visible />
+</Figure>
+
+La corrección sale de una pregunta: tras un fallo con $k$ caracteres emparejados, ¿qué alineaciones podemos descartar sin mirarlas?
+
+<Theorem title="Corrección del deslizamiento" label="Teorema">
+Sea $s$ la alineación actual y supón $T[s..s+k) = P[0..k)$ con $T[s+k] \ne P[k]$, $k \ge 1$. Entonces ninguna alineación $s + d$ con $0 < d < k - \pi[k-1]$ es una ocurrencia, y la alineación $s + (k - \pi[k-1])$ es compatible con todo lo leído hasta ahora, de modo que la comparación puede continuar en $T[s+k]$ contra $P[\pi[k-1]]$.
+</Theorem>
+
+<Proof>
+Si $s + d$ fuera una ocurrencia con $0 < d < k - \pi[k-1]$, el texto $T[s+d..s+k)$ valdría a la vez $P[d..k)$ (por la alineación $s$) y $P[0..k-d)$ (por la alineación $s+d$), de modo que $P[0..k-d)$ sería un borde de $P[0..k)$ de longitud $k - d > \pi[k-1]$, en contradicción con que $\pi[k-1]$ es la longitud del borde más largo. Para $d = k - \pi[k-1]$, la longitud $\pi[k-1]$ del borde es la que coincide con $T[s+d..s+k)$ por definición, así que esa alineación es compatible con los $k$ caracteres ya leídos. Si $\pi[k-1] = 0$ no hay borde y se salta a la alineación $s + k$.
+</Proof>
+
+Cuando el nuevo $k' = \pi[k-1]$ vuelve a fallar, se repite el argumento con $k'$: el lema de los bordes garantiza que se recorren todos los bordes por longitudes decrecientes y no se salta ninguno.
+
+### La función de prefijos es un KMP del patrón contra sí mismo
+
+Para calcular $\pi$ se aplica el mismo bucle con $T = P[1..m)$ y $P$ como patrón: $\pi[i]$ es el $k$ con que se llega tras leer $P[i]$. Es el modo «Calcular π» del interactivo, y por eso las dos fases (preprocesado y búsqueda) tienen el mismo análisis.
+
+<Theorem title="KMP es lineal">
+La fase de búsqueda de KMP realiza como mucho $2n$ comparaciones de caracteres, y el cálculo de $\pi$, como mucho $2(m-1)$. El tiempo total es $\bigO(n + m)$ y la memoria extra, $\Theta(m)$.
+</Theorem>
+
+<Proof>
+Se usa el <Ref to="m08.potential-method">método del potencial</Ref> con $\Phi = k \ge 0$, que empieza en $0$. Cada comparación hace una de tres cosas. Si coincide, $i$ y $k$ aumentan en uno: coste real $1$, $\Delta\Phi = +1$. Si falla con $k = 0$, $i$ aumenta y $\Phi$ no cambia. Si falla con $k > 0$, $k$ pasa a $\pi[k-1] < k$, es decir $\Delta\Phi \le -1$. El número de comparaciones que aumentan $i$ es como mucho $n$ (el texto se lee una vez). Las que disminuyen $k$ no pueden ser más que los aumentos de $k$, y estos son como mucho $n$ porque $k$ aumenta solo al avanzar $i$ y nunca es negativo. Total: $\le n + n = 2n$.
+</Proof>
+
+El truco es el mismo de la cuenta de bits del contador binario: la comparación que retrocede *paga* con el potencial que acumularon las que avanzaron. La demostración equivalente para $\pi$ es el primer ejercicio de la lección. Como en esta, el puntero $i$ del texto jamás retrocede, y por eso KMP funciona sobre un flujo que no se puede almacenar (una conexión de red, la salida de otro proceso): solo guarda el estado $k$.
+
+## Rabin-Karp: comparar huellas
+
+KMP evita comparar caracteres ya vistos. Rabin y Karp (1987) proponen otra cosa: comparar *huellas* de ventanas del texto con la huella del patrón, y solo mirar los caracteres cuando las huellas coinciden. La huella tiene que poder recalcularse en $\bigO(1)$ al deslizar la ventana un carácter.
+
+<Definition title="Hash polinómico rodante">
+Sea $p$ un primo mayor que el tamaño del alfabeto (con los símbolos codificados como enteros $0, \dots, \sigma - 1$), y $b \in \{0, \dots, p-1\}$ la base. El hash de una cadena $x_0 x_1 \cdots x_{m-1}$ es
+$$
+H_b(x) \;=\; \sum_{j=0}^{m-1} x_j \, b^{\,m-1-j} \bmod p .
+$$
+Si $h_s = H_b(T[s..s+m))$, la ventana siguiente se obtiene con
+$$
+h_{s+1} \;=\; \big( (h_s - T[s]\, b^{m-1})\, b + T[s+m] \big) \bmod p ,
+$$
+con $b^{m-1} \bmod p$ calculado una vez. <Concept id="m08.rabin-karp">Rabin-Karp</Concept> compara $h_s$ con $H_b(P)$ en cada ventana y, cuando coinciden, verifica $T[s..s+m) = P$ carácter a carácter.
+</Definition>
+
+Con la verificación, el algoritmo siempre responde bien: los hashes iguales con cadenas distintas (**falsos positivos**) solo cuestan tiempo. Y aquí aparece la pregunta que decide si el método es lineal: ¿cuántos falsos positivos habrá?
+
+<Theorem title="Probabilidad de colisión con base aleatoria">
+Sea $p$ primo con $p > \sigma$, y sean $u \ne v$ dos cadenas de longitud $m$. Si la base $b$ se elige uniformemente en $\{0, \dots, p-1\}$,
+$$
+\Pr_b\big[\, H_b(u) = H_b(v) \,\big] \;\le\; \frac{m-1}{p}.
+$$
+En consecuencia, el número esperado de falsos positivos en un texto de longitud $n$ es como mucho $(n - m + 1)(m-1)/p$.
+</Theorem>
+
+<Proof>
+Sea $D(x) = \sum_{j=0}^{m-1} (u_j - v_j)\, x^{m-1-j}$, un polinomio sobre el cuerpo $\mathbb{F}_p$. Hay colisión si y solo si $D(b) = 0$. Como $u \ne v$ y los símbolos son menores que $p$, algún coeficiente es no nulo y $D$ no es el polinomio cero; tiene grado a lo sumo $m-1$, así que tiene como mucho $m-1$ raíces en $\mathbb{F}_p$. De los $p$ valores posibles de $b$, a lo sumo $m-1$ son raíces. La segunda afirmación es la linealidad de la esperanza, sumando sobre las $n-m+1$ ventanas distintas del patrón.
+</Proof>
+
+Dos observaciones. Primero: lo aleatorio es la **base**, no el texto; la cota vale para *cualquier* par de cadenas fijas, como en <Ref to="m08.universal-hashing">hashing universal</Ref> (la familia $\{H_b\}$ es casi universal, con $\varepsilon = (m-1)/p$). Segundo: con $p = 2^{61} - 1$ (un primo de Mersenne para el que la reducción módulo cuesta unas pocas operaciones) y $n = 10^6$, $m = 10^3$, el número esperado de falsos positivos es menor que $4.4 \cdot 10^{-10}$. La verificación que se ejecuta en las coincidencias reales cuesta $\bigO(m)$ cada una, y con ello el tiempo esperado es $\bigO(n + m + \mathrm{occ}\cdot m)$.
+
+<Figure title="El hash rodante de Rabin-Karp" interactive caption="Cada casilla de la banda inferior es el hash de la ventana que empieza en esa posición. Con p = 13 hay muchos falsos positivos (rojo), porque cada ventana distinta del patrón puede colisionar con probabilidad de hasta (m − 1)/p = 3/13; sube p y desaparecen. Pulsa «Base aleatoria»: el número de falsos positivos cambia con la base, pero su media exacta sobre las p bases posibles (la esperanza del teorema) nunca supera la cota de (m − 1)/p por ventana distinta del patrón. Debajo del texto, la actualización aritmética de la ventana actual con sus números reales.">
+  <RabinKarpRolling client:visible />
+</Figure>
+
+Rabin-Karp no gana a KMP con un patrón, pero resuelve lo que KMP no puede con facilidad: **muchos patrones de igual longitud**. Se guardan los hashes de los $k$ patrones en una tabla hash y, en cada ventana, se consulta si su hash está: tiempo esperado $\bigO(n + km)$ más $\bigO(m)$ por cada coincidencia que haya que verificar, de modo que $k$ solo pesa en el preprocesado (los falsos positivos esperados suben a lo sumo a $(n-m+1)\,k\,(m-1)/p$, despreciables con $p = 2^{61}-1$). La misma idea de huella rodante (no siempre con este polinomio) está en la detección de plagio, en la búsqueda de bloques ya conocidos de rsync y en el troceado por contenido de las herramientas de copia de seguridad, que corta el flujo allí donde el hash rodante cumple una condición.
+
+<Warning title="La base fija y conocida">
+Con una base constante (por ejemplo $31$ o $256$) un atacante que la conoce puede fabricar un texto y un patrón con hashes iguales en muchas ventanas y volver cuadrático el tiempo, igual que en el *hash flooding* de <Ref to="m08.algorithmic-complexity-attack">los ataques de complejidad algorítmica</Ref>. Con la aritmética natural de un entero de 64 bits (módulo $2^{64}$, sin reducción explícita) la situación es peor: las cadenas de la sucesión de Thue y Morse de longitud $2^{10}$ y su complementaria colisionan **para toda base impar**, cualquiera que sea, y no hay aleatoriedad que lo evite (con base par solo cuentan los últimos 64 caracteres, y colisionar es trivial). Defensa: módulo primo, base elegida al azar en cada ejecución y verificación de cada coincidencia.
+</Warning>
+
+## Aho-Corasick: todos los patrones en una pasada
+
+Para buscar $k$ patrones, $k$ pasadas de KMP cuestan $\bigO(kn + M)$ con $M = \sum_i \abs{P_i}$. Aho y Corasick (1975), para un sistema de búsqueda bibliográfica, mostraron cómo hacerlo en $\bigO(n + M + z)$, con $z$ el número de ocurrencias. La idea es la de KMP con el trie de los patrones como esqueleto.
+
+El estado del autómata, tras leer $T[0..i]$, será el nodo del trie cuya cadena es el **sufijo más largo** de lo leído que es prefijo de algún patrón. Cuando el siguiente carácter no tiene arista desde ese nodo, hay que degradarse al siguiente sufijo más largo que siga siendo prefijo de algún patrón: eso es un enlace de fallo, la generalización de $\pi$.
+
+<Definition title="Autómata de Aho-Corasick">
+Sea $\mathcal{T}$ el trie de los patrones $P_1, \dots, P_k$. El <Concept id="m08.aho-corasick">autómata de Aho-Corasick</Concept> añade a cada nodo $v \ne$ raíz dos enlaces:
+
+- el **enlace de fallo** $f(v)$: el nodo cuya cadena es el sufijo propio más largo de $\operatorname{str}(v)$ que también es nodo del trie (es decir, prefijo de algún patrón); para los hijos de la raíz, $f(v) = $ raíz;
+- el **enlace de salida** $o(v)$: el primer nodo final de patrón en la cadena $f(v), f(f(v)), \dots$ (o ninguno).
+
+El estado inicial es la raíz. Al leer $c$ desde el estado $v$: mientras $v \ne$ raíz y $v$ no tenga hijo $c$, $v \leftarrow f(v)$; después, si $v$ tiene hijo $c$, se pasa a él; si no, se queda en la raíz. Tras cada carácter se emiten el patrón que termina en el estado (si lo hay) y los de la cadena de enlaces de salida.
+</Definition>
+
+<Theorem title="Invariante del estado" label="Lema">
+Tras leer $T[0..i]$, el estado es el nodo $v$ cuya cadena $\operatorname{str}(v)$ es el sufijo más largo de $T[0..i]$ que es prefijo de algún patrón. Además, los patrones que terminan en la posición $i$ son exactamente los que están en $v$ y en la cadena de enlaces de salida de $v$.
+</Theorem>
+
+<Proof>
+Inducción sobre $i$. Si el estado antes de leer $c = T[i]$ era $v$ (el sufijo más largo de $T[0..i-1]$ que es prefijo), los sufijos de $T[0..i]$ que son prefijos de algún patrón son de la forma $x\,c$, con $x$ un sufijo de $T[0..i-1]$ que es prefijo y tal que $x\,c$ también lo es. Los candidatos $x$ son $\operatorname{str}(v)$ y los sufijos de $\operatorname{str}(v)$ que son nodos, es decir, la cadena $v, f(v), f(f(v)), \dots$ (por el mismo argumento que el lema de los bordes, aplicado a los nodos del trie). El bucle recorre esa cadena de mayor a menor y se detiene en el primero con hijo $c$, que da el sufijo más largo. Si ninguno lo tiene, solo queda el sufijo vacío: la raíz. En cuanto a las salidas, un patrón termina en $i$ si y solo si es sufijo de $T[0..i]$; todo patrón sufijo de $T[0..i]$ es prefijo (de sí mismo), luego su nodo está en la cadena $v, f(v), \dots$, y la cadena de enlaces de salida salta justo a los que son finales.
+</Proof>
+
+### Construcción de los enlaces de fallo por anchura
+
+Los fallos se calculan nivel por nivel, con una búsqueda en anchura. Los hijos de la raíz tienen fallo en la raíz. Para un nodo $v$ hijo de $u$ por el símbolo $c$, con $u$ ya procesado: se parte de $f(u)$ y se sube por la cadena de fallos hasta un nodo con hijo $c$; ese hijo es $f(v)$ (o la raíz si no existe). Es exactamente el bucle de $\pi$. Y el enlace de salida sale de $f$: $o(v) = f(v)$ si $f(v)$ es final de patrón y, si no, $o(f(v))$.
+
+<Figure title="Construye un autómata de Aho-Corasick" interactive caption="Con los patrones he, she, his y hers (M = 12) el trie tiene 10 nodos y el texto «ushers» emite tres coincidencias, dos de ellas terminando en la misma posición. En «Construir», cada paso fija el enlace de fallo de un nodo en orden de anchura y muestra la cadena de fallos que se recorre. En «Escanear», el estado salta con cada carácter: al leer «r» desde «she» se sigue un fallo hasta «he» y se entra en «her». El enlace naranja punteado desde «she» a «he» es el que permite emitir los dos patrones al leer la «e». Prueba el ejemplo «Firmas» (nombres de funciones peligrosas, como los de un escáner de código) o escribe los tuyos.">
+  <AhoCorasickAutomaton client:visible />
+</Figure>
+
+<Theorem title="Coste de Aho-Corasick">
+Con los hijos en tabla hash (acceso en $\bigO(1)$ esperado), la construcción del trie y de los enlaces de fallo y de salida cuesta $\bigO(M)$, y el escaneo de un texto de longitud $n$, $\bigO(n + z)$, con $z$ el número de ocurrencias emitidas. El número de saltos de fallo en el escaneo es como mucho $n$.
+</Theorem>
+
+<Proof>
+*Escaneo.* Sea $d_i$ la profundidad del estado tras leer $T[i]$. Leer un carácter aumenta la profundidad como mucho en uno, y cada salto de fallo la disminuye al menos en uno. Como $d \ge 0$, los saltos no superan los aumentos, que son $\le n$. La emisión recorre la cadena de enlaces de salida, y cada paso emite una ocurrencia: $\bigO(z)$ en total. *Construcción.* Sea $P_j$ un patrón y $v_1, \dots, v_{\abs{P_j}}$ los nodos de su camino. Los fallos de $v_{t+1}$ se buscan partiendo de $f(v_t)$ y, por el lema, $\operatorname{prof}(f(v_{t+1})) \le \operatorname{prof}(f(v_t)) + 1$, mientras que cada paso por la cadena la reduce al menos en uno: el mismo argumento amortizado de KMP da $\bigO(\abs{P_j})$ por patrón y $\bigO(M)$ en total.
+</Proof>
+
+Sin los enlaces de salida el escaneo sigue siendo correcto pero pierde la garantía: para ver si el nodo actual está dentro de otro patrón habría que recorrer toda la cadena de fallos en cada carácter, con un coste proporcional a su longitud y no al número de coincidencias.
+
+Hay una variante que elimina los saltos: calcular la **función de transición completa** $\delta(v, c) = $ hijo $c$ de $v$ si existe, o $\delta(f(v), c)$ si no (y la raíz en la raíz). Se construye con la misma BFS y da un autómata finito determinista de $\le M + 1$ estados que consume cada carácter con exactamente una transición. Es el DFA de <Ref to="m01.dfa">m01</Ref> que reconoce «el texto termina en alguno de los patrones», y es instructivo compararlo con la <Ref to="m01.nfa-subset-construction">construcción de subconjuntos</Ref>: el NFA de $\Sigma^*(P_1 | \cdots | P_k)$ (el trie con un bucle en la raíz) tiene a lo sumo $M + 1$ estados, y la construcción de subconjuntos podría llegar a $2^{M}$, pero aquí solo se alcanzan $M + 1$, porque cada subconjunto alcanzable está determinado por el sufijo más largo (el lema del invariante). Lo que cuesta la tabla completa es memoria, $\Theta(M\sigma)$, que se comprime en los motores reales.
+
+## Expresiones regulares: dos familias de motores
+
+Hasta ahora todos los patrones eran cadenas fijas. Una <Ref to="m01.regular-expression">expresión regular</Ref> describe un lenguaje: `(a|b)*abb`, `[0-9]+\.[0-9]+`, `^[a-z]+@[a-z]+\.com$`. Hay dos maneras de construir un buscador, y la diferencia es la de esta sección.
+
+**Simulación del autómata.** La construcción de Thompson (1968) convierte la expresión $r$ en un NFA con $m = \bigO(\abs{r})$ estados: uno por cada literal, más estados de bifurcación para `|`, `*`, `+` y `?`. Para decidir si una cadena de longitud $n$ pertenece al lenguaje, se mantiene el **conjunto de estados activos** y se avanza un carácter cada vez: nunca hay más de $m$ estados activos, así que el coste es $\bigO(nm)$, en tiempo y con $\bigO(m)$ de memoria, **para cualquier expresión y cualquier entrada**. Si se guardan los conjuntos ya visitados como estados de un DFA, y solo los que se necesitan (un DFA *perezoso*), cada carácter cuesta $\bigO(1)$ una vez construido el estado.
+
+**Retroceso.** Los motores de Perl, PCRE, Java, JavaScript, Python (`re`) o Ruby recorren la expresión de forma recursiva y, en cada bifurcación, *prueban* una alternativa y, si falla, vuelven atrás y prueban la siguiente. Admiten extensiones que no son regulares (referencias hacia atrás como `\1`), y son rápidos en los casos típicos. Pero cada fallo obliga a deshacer, y las bifurcaciones se acumulan. (Ruby, desde la versión 3.2, memoriza los pares (estado, posición) ya fallidos y con ello vuelve lineal el retroceso en la mayoría de las expresiones, aunque no en todas: por ejemplo, no en las que usan referencias hacia atrás.)
+
+<Definition title="Motores con retroceso y por autómata">
+Un <Concept id="m08.regex-engine-design">motor de expresiones regulares</Concept> es **por retroceso** si explora las rutas del NFA en profundidad, una cada vez, y abandona una al fallar; su coste en el peor caso puede ser exponencial en $n$. Es **por simulación** si avanza todas las rutas a la vez manteniendo el conjunto de estados activos (o el estado del DFA correspondiente); su coste es $\bigO(nm)$ (o $\bigO(n)$ con el DFA ya construido), a costa de no poder implementar las referencias hacia atrás.
+</Definition>
+
+### Un ejemplo que cuesta $2^n$
+
+Considera `(a+)+b` sobre la cadena $a^n$ (sin $b$ al final). Cada $a$ puede pertenecer al bloque en curso de $a+$ o abrir uno nuevo, y el motor no sabe que no va a haber una $b$ hasta llegar al final: tiene que intentar todas las maneras de partir $a^n$ en bloques.
+
+<Theorem title="Retroceso exponencial" label="Proposición">
+Con la expresión `(a+)+b`, un motor con retroceso que pruebe en cada bifurcación las dos alternativas hasta agotarlas necesita al menos $2^{n-1}$ rutas distintas para rechazar $a^n$. La simulación del NFA necesita $\bigO(n)$ pasos con un número constante de estados.
+</Theorem>
+
+<Proof>
+Cada partición de $a^n$ en bloques consecutivos no vacíos es una ruta de reconocimiento del subpatrón `(a+)+` que consume toda la cadena, y el motor debe agotarlas antes de poder afirmar que no hay $b$ después. Las particiones corresponden a los subconjuntos de las $n-1$ fronteras entre caracteres: $2^{n-1}$. Para el NFA, el conjunto de estados activos tras cada carácter es siempre el mismo (los estados del bucle y el de la $b$), de tamaño constante, y se actualiza en tiempo constante por carácter.
+</Proof>
+
+El explorador siguiente dibuja ese árbol de intentos y, debajo, los estados activos del NFA para la misma entrada. Es un motor didáctico que cuenta visitas a pares (estado, posición) y exige que la expresión cubra toda la entrada: no es el de ningún lenguaje, pero muestra el fenómeno.
+
+<Figure title="Explorador de ReDoS" interactive caption="Panel A: el árbol de intentos de un motor con retroceso para (a+)+b sobre aⁿ; cada nivel es un carácter consumido, cada hoja roja un fallo. Son exactamente 5·2ⁿ − 4 visitas: 636 con n = 7, y desde n = 16 (327 676) el motor didáctico se corta en su tope de 3·10⁵; con n = 20 serían más de 5·10⁶. Panel B: la simulación del NFA con el conjunto de estados activos (2n + 1 estados examinados). Panel C: pasos según n en escala logarítmica; la recta roja es el retroceso (exponencial) y la curva azul, casi plana, la simulación (lineal). Prueba `(a|aa)+b` (crecimiento de Fibonacci), `a*a*a*b` (polinómica, n³) y `a+b`, que acepta el mismo lenguaje que `(a+)+b` y es lineal. Añade el sufijo «b» y verás que la entrada se acepta y el retroceso acierta a la primera: el peligro está en los *fallos*.">
+  <RedosExplorer client:visible />
+</Figure>
+
+### ReDoS: un ataque de complejidad algorítmica
+
+El **ReDoS** (*regular expression denial of service*) es el ataque de complejidad algorítmica sobre este fenómeno: una expresión vulnerable evaluada sobre una entrada que controla el atacante deja un hilo, y a veces un servidor entero, ocupado durante minutos. Es el mismo patrón que el *hash flooding* (<Ref to="m08.algorithmic-complexity-attack">m08</Ref>) trasladado de las colisiones a la ambigüedad. No es teórico. En julio de 2016, según el informe posterior de Stack Overflow, una expresión para recortar espacios en blanco aplicada a un mensaje con unos veinte mil espacios seguidos dejó el sitio fuera de servicio; y en julio de 2019, según el de Cloudflare, una regla nueva de su cortafuegos de aplicaciones web con una expresión que retrocedía en exceso llevó al 100 % la CPU de sus servidores y los dejó sin servicio durante casi media hora. En ambos casos las expresiones eran legítimas; lo que nadie había examinado era su comportamiento sobre entradas hostiles.
+
+¿Qué hace vulnerable a una expresión? La ambigüedad de su NFA: existen cadenas con **muchas** rutas de reconocimiento. El caso exponencial es el de un estado con dos ciclos distintos que consumen la misma palabra (como las dos maneras de repartir las $a$ en `(a+)+`, o las alternativas `a` y `aa` de `(a|aa)+`); el polinómico es el de varios bucles en cadena que consumen la misma palabra (como `a*a*a*`, con tres bucles sobre la letra $a$). Si el NFA no es ambiguo (cada cadena se reconoce por una sola ruta), el retroceso no explota por esta causa.
+
+**Defensas.** Ninguna sustituye a las demás.
+
+1. **Usar un motor lineal para entradas no confiables**: RE2, el crate `regex` de Rust, el paquete `regexp` de Go, `NonBacktracking` de .NET o Hyperscan simulan el NFA o construyen el DFA bajo demanda y garantizan $\bigO(nm)$. A cambio no soportan referencias hacia atrás ni algunas aserciones.
+2. **Reescribir sin ambigüedad**: `(a+)+b` equivale a `a+b`; `^(\d+)*$` a `^\d*$`. Los cuantificadores posesivos y los grupos atómicos (`(?>...)`, disponibles en Python desde la 3.11, en Java y en PCRE) impiden que el motor vuelva atrás sobre lo ya consumido.
+3. **Limitar la entrada**: longitud máxima antes de aplicar la expresión, y evaluarla en un proceso aislado al que se pueda matar, con un presupuesto de tiempo.
+4. **Analizar las expresiones** en el repositorio con detectores estáticos de ambigüedad (existen herramientas para ello, como `recheck` o `regexploit`), y probar las propias con entradas de longitud creciente midiendo el crecimiento.
+
+<Warning title="Un timeout no protege el hilo de la petición">
+Si la expresión vulnerable se evalúa en el mismo hilo que atiende la petición, un temporizador a su alrededor no basta: en Python no se puede matar un hilo desde fuera, y la espera «expira» mientras el hilo sigue consumiendo CPU hasta que el motor devuelva. Un límite de tiempo útil mata un *proceso*; un motor lineal elimina el problema de raíz.
+</Warning>
+
+### En las herramientas
+
+| Herramienta | Estrategia | Garantía de tiempo |
+|---|---|---|
+| `grep` de GNU | DFA perezoso con prefiltro de cadenas fijas; retroceso solo si hay referencias hacia atrás | lineal sin referencias hacia atrás |
+| RE2 (Google) y el paquete `regexp` de Go | NFA y DFA perezoso | lineal en $n$ |
+| Crate `regex` de Rust (y `ripgrep`) | DFA perezoso, NFA, y literales con Aho-Corasick y SIMD | $\bigO(nm)$ |
+| Hyperscan (y su derivado Vectorscan) | NFA y DFA con vectorización, muchas expresiones a la vez y modo flujo | lineal, diseñado para miles de reglas |
+| Módulo `re` de Python, PCRE, Java, JavaScript | retroceso | exponencial en el peor caso |
+
+## Laboratorio: un escáner de firmas desde cero
+
+Vamos a escribir todo desde cero y a contrastarlo con la definición. La primera celda implementa el trie (y cuenta los nodos del árbol radix), la función de prefijos con KMP y Rabin-Karp con base aleatoria; cada pieza se verifica contra la fuerza bruta.
+
+```python run title="Trie, KMP y Rabin-Karp desde cero"
+import random, time
+
+# ---------- trie con diccionarios ----------
+class Nodo:
+    __slots__ = ("hijos", "fin")
+    def __init__(self):
+        self.hijos = {}
+        self.fin = False
+
+def insertar(raiz, palabra):
+    nodo = raiz
+    for c in palabra:
+        nodo = nodo.hijos.setdefault(c, Nodo())
+    nodo.fin = True
+
+def descender(raiz, prefijo):
+    """Nodo al que llega el prefijo, o None. Cuesta O(|prefijo|), con independencia de cuántas claves haya."""
+    nodo = raiz
+    for c in prefijo:
+        nodo = nodo.hijos.get(c)
+        if nodo is None:
+            return None
+    return nodo
+
+def con_prefijo(raiz, prefijo):
+    """Todas las claves con ese prefijo: O(|prefijo| + tamaño del subárbol)."""
+    nodo = descender(raiz, prefijo)
+    salida, pila = [], ([(nodo, prefijo)] if nodo else [])
+    while pila:
+        v, s = pila.pop()
+        if v.fin:
+            salida.append(s)
+        for c, h in v.hijos.items():
+            pila.append((h, s + c))
+    return sorted(salida)
+
+def contar(raiz):
+    """(nodos del trie, nodos del árbol radix): el radix conserva la raíz, los finales de clave y los nodos con != 1 hijo."""
+    trie = radix = 0
+    pila = [(raiz, True)]
+    while pila:
+        v, es_raiz = pila.pop()
+        trie += 1
+        if es_raiz or v.fin or len(v.hijos) != 1:
+            radix += 1
+        pila.extend((h, False) for h in v.hijos.values())
+    return trie, radix
+
+rnd = random.Random(4)
+silabas = ["ro", "ma", "ne", "bu", "ri", "co", "un", "ul", "us", "an", "bi", "ce", "do", "la", "mi"]
+claves = sorted({"".join(rnd.choice(silabas) for _ in range(rnd.randint(2, 5))) for _ in range(3000)})
+raiz = Nodo()
+for k in claves:
+    insertar(raiz, k)
+conjunto = set(claves)
+for _ in range(500):                         # contraste con un set y con un filtro por prefijo
+    q = "".join(rnd.choice(silabas) for _ in range(rnd.randint(1, 3)))[: rnd.randint(1, 6)]
+    assert con_prefijo(raiz, q) == [k for k in claves if k.startswith(q)]
+    nodo = descender(raiz, q)
+    assert (nodo is not None and nodo.fin) == (q in conjunto)
+caracteres = sum(len(k) for k in claves)
+nt, nr = contar(raiz)
+print(f"{len(claves)} claves, {caracteres} caracteres: trie {nt} nodos (cota {caracteres + 1}), radix {nr} nodos (cota 2n = {2 * len(claves)})")
+print(f"con 256 punteros de 8 bytes por nodo, el trie ocuparía {nt * 256 * 8 / 2**20:.1f} MiB; con un dict por nodo, solo las aristas que existen")
+
+# ---------- función de prefijos y KMP ----------
+def funcion_prefijos(p):
+    pi, k = [0] * len(p), 0
+    for i in range(1, len(p)):
+        while k and p[i] != p[k]:
+            k = pi[k - 1]
+        if p[i] == p[k]:
+            k += 1
+        pi[i] = k
+    return pi
+
+def kmp(t, p):
+    """Posiciones de todas las ocurrencias y número de comparaciones de caracteres."""
+    pi, k, comps, ocurrencias = funcion_prefijos(p), 0, 0, []
+    for i, c in enumerate(t):
+        while True:
+            comps += 1
+            if c == p[k]:
+                k += 1
+                break
+            if k == 0:
+                break
+            k = pi[k - 1]
+        if k == len(p):
+            ocurrencias.append(i - len(p) + 1)
+            k = pi[k - 1]
+    return ocurrencias, comps
+
+def fuerza_bruta(t, p):
+    comps, ocurrencias = 0, []
+    for s in range(len(t) - len(p) + 1):
+        j = 0
+        while j < len(p):
+            comps += 1
+            if t[s + j] != p[j]:
+                break
+            j += 1
+        if j == len(p):
+            ocurrencias.append(s)
+    return ocurrencias, comps
+
+print("pi('abababca') =", funcion_prefijos("abababca"))
+for _ in range(300):
+    t = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 40)))
+    p = "".join(rnd.choice("ab") for _ in range(rnd.randint(1, 6)))
+    oc, c = kmp(t, p)
+    assert oc == fuerza_bruta(t, p)[0] and c <= 2 * len(t)
+n, m = 1000, 500
+t, p = "a" * n, "a" * (m - 1) + "b"
+print(f"t = a^{n}, p = a^{m - 1}b: fuerza bruta {fuerza_bruta(t, p)[1]} comparaciones (= (n-m+1)m = {(n - m + 1) * m}); KMP {kmp(t, p)[1]} (cota 2n = {2 * n})")
+
+# ---------- Rabin-Karp con base aleatoria ----------
+P61 = (1 << 61) - 1
+
+def rabin_karp(t, p, mod=P61, base=None, rng=random):
+    """Devuelve (ocurrencias, falsos positivos). Verifica cada coincidencia de hash carácter a carácter."""
+    n, m = len(t), len(p)
+    if m > n:
+        return [], 0
+    if base is None:
+        base = rng.randrange(mod)
+    alto = pow(base, m - 1, mod)
+    hp = ht = 0
+    for i in range(m):
+        hp = (hp * base + ord(p[i])) % mod
+        ht = (ht * base + ord(t[i])) % mod
+    ocurrencias, falsos = [], 0
+    for s in range(n - m + 1):
+        if ht == hp:
+            if t[s:s + m] == p:
+                ocurrencias.append(s)
+            else:
+                falsos += 1
+        if s + m < n:
+            ht = ((ht - ord(t[s]) * alto) * base + ord(t[s + m])) % mod
+    return ocurrencias, falsos
+
+rnd = random.Random(5)
+t = "".join(rnd.choice("ab") for _ in range(3000))
+p = "abbabbab"
+assert rabin_karp(t, p, rng=rnd)[0] == fuerza_bruta(t, p)[0]
+print(f"módulo 2^61-1: {rabin_karp(t, p, rng=rnd)[1]} falsos positivos")
+for mod in (101, 1009):
+    medias = sum(rabin_karp(t, p, mod=mod, rng=rnd)[1] for _ in range(100)) / 100
+    cota = (len(t) - len(p) + 1) * (len(p) - 1) / mod
+    print(f"módulo {mod}: media de falsos positivos con 100 bases aleatorias = {medias:.1f}; cota (n-m+1)(m-1)/p = {cota:.1f}")
+```
+
+Cuatro cosas que mirar. El trie tiene bastantes menos nodos que la cota $N+1$ porque las sílabas se repiten, y el radix queda por debajo de $2n$. KMP cumple la cota $2n$ en todos los casos aleatorios y, en el peor caso de la fuerza bruta, hace unas $1.5\,n$ comparaciones frente a $(n-m+1)m = 250\,500$. Con $p = 2^{61}-1$ no aparece ningún falso positivo, y con $p$ pequeño la media sobre bases aleatorias queda por debajo de la cota teórica. La cota es una *garantía de peor caso* y se queda holgada: aquí vale $(m-1)/p$ por ventana, mientras que una huella aleatoria colisionaría con probabilidad $1/p$.
+
+La siguiente celda implementa el autómata de Aho-Corasick y lo contrasta con la definición sobre cientos de casos aleatorios con patrones que son sufijos y subcadenas unos de otros, que es donde fallan las implementaciones sin enlaces de salida.
+
+```python run title="Aho-Corasick desde cero, con enlaces de fallo y de salida"
+import random
+from collections import deque
+
+class AhoCorasick:
+    """Autómata de Aho-Corasick: trie + enlaces de fallo (BFS) + enlaces de salida."""
+    def __init__(self, patrones):
+        self.patrones = list(patrones)
+        self.hijos = [{}]            # hijos[v][c] = nodo hijo
+        self.fallo = [0]             # fallo[v] = nodo del sufijo propio más largo que es prefijo de algún patrón
+        self.salida = [-1]           # salida[v] = primer nodo terminal en la cadena de fallos de v (-1 si no hay)
+        self.fin = [[]]              # fin[v] = índices de los patrones que terminan exactamente en v
+        self.texto = [""]            # cadena de cada nodo (solo para depurar)
+        for i, p in enumerate(self.patrones):
+            v = 0
+            for c in p:
+                if c not in self.hijos[v]:
+                    self.hijos[v][c] = len(self.hijos)
+                    self.hijos.append({}); self.fallo.append(0); self.salida.append(-1); self.fin.append([])
+                    self.texto.append(self.texto[v] + c)
+                v = self.hijos[v][c]
+            self.fin[v].append(i)
+        cola = deque(self.hijos[0].values())        # los hijos de la raíz tienen fallo 0
+        while cola:
+            u = cola.popleft()
+            f = self.fallo[u]                        # ya calculado: pertenece a un nivel menos profundo
+            self.salida[u] = f if self.fin[f] else self.salida[f]
+            for c, v in self.hijos[u].items():
+                f = self.fallo[u]
+                while f and c not in self.hijos[f]:  # sube por la cadena de fallos hasta un nodo con hijo c
+                    f = self.fallo[f]
+                self.fallo[v] = self.hijos[f].get(c, 0)
+                cola.append(v)
+
+    def buscar(self, texto):
+        """Todas las ocurrencias como (inicio, índice de patrón). Tiempo O(n + z)."""
+        s, res = 0, []
+        for i, c in enumerate(texto):
+            while s and c not in self.hijos[s]:
+                s = self.fallo[s]
+            s = self.hijos[s].get(c, 0)
+            v = s if self.fin[s] else self.salida[s]
+            while v > 0:
+                for p in self.fin[v]:
+                    res.append((i - len(self.patrones[p]) + 1, p))
+                v = self.salida[v]
+        return res
+
+    def completo(self, alfabeto):
+        """Autómata determinista completo: delta[v][c] para todo símbolo. Cada carácter cuesta exactamente un paso."""
+        delta = [dict() for _ in self.hijos]
+        cola = deque([0])
+        while cola:
+            v = cola.popleft()
+            for c in alfabeto:
+                if c in self.hijos[v]:
+                    delta[v][c] = self.hijos[v][c]
+                    cola.append(self.hijos[v][c])
+                else:
+                    delta[v][c] = delta[self.fallo[v]][c] if v else 0
+        return delta
+
+ac = AhoCorasick(["he", "she", "his", "hers"])
+print("nodo  cadena  fallo  salida")
+for v in range(len(ac.hijos)):
+    print(f"{v:4d}  {ac.texto[v] or 'ε':6s}  {ac.texto[ac.fallo[v]] or 'ε':5s}  {ac.texto[ac.salida[v]] if ac.salida[v] > 0 else '-'}")
+print("ushers ->", [(i, ac.patrones[p]) for i, p in ac.buscar("ushers")])
+
+def por_definicion(patrones, t):
+    return sorted((s, i) for i, p in enumerate(patrones) for s in range(len(t) - len(p) + 1) if t.startswith(p, s))
+
+rnd = random.Random(2)
+for _ in range(400):                          # contraste con la definición, con patrones que son sufijos y subcadenas unos de otros
+    pats = list({"".join(rnd.choice("ab") for _ in range(rnd.randint(1, 5))) for _ in range(rnd.randint(1, 6))})
+    t = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 40)))
+    a = AhoCorasick(pats)
+    assert sorted(a.buscar(t)) == por_definicion(pats, t)
+    delta, s, n_ocurr = a.completo("ab"), 0, 0
+    for c in t:                               # recorrido con el autómata completo: un paso por carácter
+        s = delta[s][c]
+        v = s if a.fin[s] else a.salida[s]
+        while v > 0:
+            n_ocurr += len(a.fin[v]); v = a.salida[v]
+    assert n_ocurr == len(a.buscar(t))
+print("400 casos aleatorios: coincide con la definición, también con el autómata completo")
+```
+
+La tabla impresa es la del interactivo: el nodo `she` tiene fallo `he` y, al ser `he` final de patrón, también salida `he`. Y `ushers` emite `she` y `he` terminando en la misma posición, más `hers`. Ahora el escáner de verdad: cientos de firmas (llamadas peligrosas, prefijos de credenciales y un relleno de firmas sintéticas) sobre un corpus de pseudocódigo con firmas inyectadas. Se mide el autómata frente a un bucle de `str.find` por firma y frente a una alternación de `re`, y se comprueba que los tres encuentran las mismas posiciones.
+
+```python run title="Escáner de firmas: Aho-Corasick frente a str.find y re"
+import random, re, time
+
+reales = ["eval(", "exec(", "os.system(", "pickle.loads(", "yaml.load(", "subprocess.call(", "strcpy(", "AKIA", "ghp_", "xoxb-", "sk_live_", "-----BEGIN RSA PRIVATE KEY-----"]
+
+def firmas(k, rnd):
+    extra = ["fn_%06x(" % rnd.randrange(1 << 24) for _ in range(max(0, k - len(reales)))]
+    return reales[:k] + extra
+
+def corpus(n_car, rnd, sigs):
+    vocab = ["def ", "return ", "x = ", "foo(", "bar", "baz", "import ", "for i in range(", "):\n    ", "if ", " == ", "else:\n", "data", "[0]", "len(", "self.", "#", "\n"]
+    partes, tam = [], 0
+    while tam < n_car:
+        s = rnd.choice(sigs) if rnd.random() < 0.01 else rnd.choice(vocab)
+        partes.append(s)
+        tam += len(s)
+    return "".join(partes)
+
+def con_find(sigs, t):
+    pos = set()
+    for s in sigs:
+        i = t.find(s)
+        while i >= 0:
+            pos.add(i)
+            i = t.find(s, i + 1)
+    return pos
+
+def con_re(sigs, t):
+    pat = re.compile("(?=(" + "|".join(re.escape(s) for s in sorted(sigs, key=len, reverse=True)) + "))")
+    return {m.start() for m in pat.finditer(t)}
+
+rnd = random.Random(11)
+print(f"{'firmas':>7} {'AC construir':>13} {'AC escanear':>12} {'find x k':>10} {'re':>9}  {'posiciones':>10}")
+medidas = []
+for k in (12, 100, 400, 1500):
+    sigs = firmas(k, rnd)
+    t = corpus(200_000, rnd, sigs)
+    t0 = time.perf_counter(); ac = AhoCorasick(sigs); t1 = time.perf_counter()
+    pos_ac = {i for i, p in ac.buscar(t)}; t2 = time.perf_counter()
+    pos_f = con_find(sigs, t); t3 = time.perf_counter()
+    pos_r = con_re(sigs, t) if k <= 100 else None; t4 = time.perf_counter()
+    assert pos_ac == pos_f and (pos_r is None or pos_r == pos_ac)
+    medidas.append((k, t2 - t1, t3 - t2))
+    re_txt = f"{1000 * (t4 - t3):7.1f}ms" if pos_r is not None else "        -"
+    print(f"{k:7d} {1000 * (t1 - t0):11.1f}ms {1000 * (t2 - t1):10.1f}ms {1000 * (t3 - t2):8.1f}ms {re_txt}  {len(pos_ac):10d}")
+
+k, t_ac, t_find = medidas[-1]
+print(f"\ncon {k} firmas, el bucle de find cuesta ≈ {1e6 * t_find / k:.0f} µs por firma; el autómata, {1e3 * t_ac:.0f} ms para todas")
+print("el cruce se da hacia las", round(t_ac / (t_find / k)), "firmas: antes gana find (C puro), después el autómata (su tiempo no depende de k)")
+```
+
+Dos lecciones. La primera es honesta: en Python el autómata paga el intérprete (un bucle de Python por carácter), y `str.find` es C; con pocas firmas gana `find`. La segunda es la forma de las curvas: el tiempo de Aho-Corasick es casi constante al pasar de 12 a 1500 firmas (solo crece la construcción, y poco), mientras que el de `find` y el de `re` crecen con $k$. Un motor de producción escrito en un lenguaje compilado (el crate `aho-corasick` de Rust, que usan `ripgrep` y otros, o Hyperscan) mueve el cruce a unas pocas firmas.
+
+### Un motor de expresiones regulares lineal
+
+La segunda práctica construye los dos motores sobre el mismo NFA de Thompson para un subconjunto de la sintaxis (literales, `.`, `|`, `*`, `+`, `?` y paréntesis): la simulación con el conjunto de estados activos y el retroceso con un contador de visitas. Se verifica contra `re.fullmatch` con 150 expresiones aleatorias y todas las cadenas sobre $\{a, b\}$ de longitud hasta $6$.
+
+```python run title="Thompson, simulación del NFA y retroceso, contra re"
+import random, re, itertools
+
+# ---------- sintaxis: literales, ., |, *, +, ?, paréntesis ----------
+def parsear(src):
+    pos = 0
+    def alt():
+        nonlocal pos
+        r = cat()
+        while pos < len(src) and src[pos] == "|":
+            pos += 1
+            r = ("alt", r, cat())
+        return r
+    def cat():
+        nonlocal pos
+        r = ("eps",)
+        while pos < len(src) and src[pos] not in "|)":
+            r = rep() if r == ("eps",) else ("cat", r, rep())
+        return r
+    def rep():
+        nonlocal pos
+        r = atomo()
+        while pos < len(src) and src[pos] in "*+?":
+            r = ({"*": "star", "+": "plus", "?": "opt"}[src[pos]], r)
+            pos += 1
+        return r
+    def atomo():
+        nonlocal pos
+        c = src[pos]
+        pos += 1
+        if c == "(":
+            r = alt()
+            assert src[pos] == ")", "falta )"
+            pos += 1
+            return r
+        return ("any",) if c == "." else ("lit", c)
+    r = alt()
+    assert pos == len(src), "sobra )"
+    return r
+
+# ---------- construcción de Thompson: un estado por literal y uno por bifurcación ----------
+class NFA:
+    def __init__(self, ast):
+        self.est = []                         # ('c', símbolo o None, sig) | ('s', sig1, sig2, es_bucle) | ('m',)
+        self.fin = self._nuevo(("m",))
+        self.ini = self._construir(ast, self.fin)
+
+    def _nuevo(self, e):
+        self.est.append(e)
+        return len(self.est) - 1
+
+    def _construir(self, r, sig):
+        t = r[0]
+        if t == "eps":
+            return sig
+        if t == "lit":
+            return self._nuevo(("c", r[1], sig))
+        if t == "any":
+            return self._nuevo(("c", None, sig))
+        if t == "cat":
+            return self._construir(r[1], self._construir(r[2], sig))
+        if t == "alt":
+            return self._nuevo(("s", self._construir(r[1], sig), self._construir(r[2], sig), False))
+        if t == "opt":
+            return self._nuevo(("s", self._construir(r[1], sig), sig, False))
+        s = self._nuevo(None)                 # star / plus: la bifurcación vuelve al cuerpo o sale
+        cuerpo = self._construir(r[1], s)
+        self.est[s] = ("s", cuerpo, sig, True)
+        return s if t == "star" else cuerpo
+
+def cierre(nfa, semillas):
+    visto, pila, res = set(), list(semillas), set()
+    while pila:
+        s = pila.pop()
+        if s in visto:
+            continue
+        visto.add(s)
+        e = nfa.est[s]
+        if e[0] == "s":
+            pila.extend((e[1], e[2]))
+        else:
+            res.add(s)
+    return res
+
+def simular(nfa, texto):
+    """Simulación del NFA (Thompson, 1968): O(n m) en el peor caso. Devuelve (acepta, estados examinados)."""
+    activos, trabajo = cierre(nfa, [nfa.ini]), 0
+    for c in texto:
+        trabajo += len(activos)
+        activos = cierre(nfa, [nfa.est[s][2] for s in activos if nfa.est[s][0] == "c" and nfa.est[s][1] in (None, c)])
+    return nfa.fin in activos, trabajo + len(activos)
+
+def retroceso(nfa, texto, tope=10**7):
+    """Motor con retroceso sobre el mismo NFA. Cuenta visitas (estado, posición); None si supera el tope."""
+    visitas, en_pila, n = 0, {}, len(texto)
+    class Tope(Exception):
+        pass
+    def dfs(s, i):
+        nonlocal visitas
+        visitas += 1
+        if visitas > tope:
+            raise Tope
+        e = nfa.est[s]
+        if e[0] == "m":
+            return i == n
+        if e[0] == "c":
+            return i < n and e[1] in (None, texto[i]) and dfs(e[2], i + 1)
+        if not e[3]:
+            return dfs(e[1], i) or dfs(e[2], i)
+        if en_pila.get(s) == i:               # iteración vacía: se rechaza, como hacen los motores reales
+            return False
+        previo = en_pila.get(s)
+        en_pila[s] = i
+        r = dfs(e[1], i)
+        en_pila[s] = previo
+        return r or dfs(e[2], i)
+    try:
+        return dfs(nfa.ini, 0), visitas
+    except Tope:
+        return None, visitas
+
+# ---------- verificación frente a re, con todas las cadenas sobre {a, b} de longitud <= 6 ----------
+def aleatoria(rnd, d):
+    if d == 0 or rnd.random() < 0.25:
+        return rnd.choice("ab.")
+    t = rnd.choice(["cat", "alt", "star", "plus", "opt"])
+    if t == "cat":
+        return aleatoria(rnd, d - 1) + aleatoria(rnd, d - 1)
+    if t == "alt":
+        return "(" + aleatoria(rnd, d - 1) + "|" + aleatoria(rnd, d - 1) + ")"
+    return "(" + aleatoria(rnd, d - 1) + ")" + {"star": "*", "plus": "+", "opt": "?"}[t]
+
+cadenas = [""]
+for L in range(1, 7):
+    cadenas += ["".join(c) for c in itertools.product("ab", repeat=L)]
+rnd = random.Random(3)
+n_pruebas = 0
+for _ in range(150):
+    r = aleatoria(rnd, 3)
+    nfa = NFA(parsear(r))
+    comp = re.compile(r)
+    for s in cadenas:
+        esperado = comp.fullmatch(s) is not None
+        assert simular(nfa, s)[0] == esperado, (r, s)
+        assert retroceso(nfa, s)[0] == esperado, (r, s)
+        n_pruebas += 1
+print(f"{n_pruebas} pares (expresión, cadena) coinciden con re.fullmatch, con la simulación y con el retroceso")
+```
+
+Con el motor verificado, se mide el fenómeno: el número de visitas del retroceso y el trabajo de la simulación sobre `(a+)+b` con $a^n$, junto al tiempo de `re` en esa misma entrada y el de la simulación del NFA con cadenas enormes.
+
+```python run title="Cuando re explota y la simulación del NFA no"
+import time
+
+nfa = NFA(parsear("(a+)+b"))
+seguro = NFA(parsear("a+b"))
+print(f"{'n':>6} {'retroceso (visitas)':>20} {'5*2^n-4':>10} {'NFA (examinados)':>17} {'re.fullmatch':>13}")
+for n in (8, 12, 16, 18, 20):
+    s = "a" * n
+    if n <= 18:
+        acepta, v = retroceso(nfa, s)
+        assert not acepta and v == 5 * 2 ** n - 4
+    else:
+        v = None
+    ok, trabajo = simular(nfa, s)
+    t0 = time.perf_counter(); re.fullmatch("(a+)+b", s); dt = time.perf_counter() - t0
+    assert not ok
+    vis = f"{v:20d}" if v is not None else f"{'(no se ejecuta)':>20}"
+    print(f"{n:6d} {vis} {5 * 2 ** n - 4:10d} {trabajo:17d} {1000 * dt:11.1f}ms")
+for n in (2000, 20000):
+    s = "a" * n
+    t0 = time.perf_counter(); ok, trabajo = simular(nfa, s); dt = time.perf_counter() - t0
+    print(f"{n:6d} {'(inviable)':>20} {'':>10} {trabajo:17d} {1000 * dt:11.1f}ms   <- simulación del NFA, no re")
+print("reescritura a+b sobre a^20:", retroceso(seguro, "a" * 20)[1], "visitas del retroceso;", simular(seguro, "a" * 20)[1], "estados examinados")
+```
+
+Las visitas del retroceso son exactamente $5 \cdot 2^n - 4$ (cada carácter más duplica el trabajo), la simulación examina $2n + 1$ estados, y `re` (que es un motor con retroceso optimizado) duplica su tiempo con cada $a$ más: entre $n = 8$ y $n = 20$ pasa de una décima de milisegundo a decenas de milisegundos, y con cuarenta caracteres serían del orden de un día (veinte duplicaciones más, un factor $2^{20} \approx 10^6$). Y la simulación de nuestro NFA, escrita en Python puro, procesa veinte mil caracteres sin inmutarse; es el comportamiento que RE2 y el crate `regex` garantizan.
+
+## Errores típicos
+
+<Warning title="Olvidar los enlaces de salida">
+Un autómata de Aho-Corasick que solo mira si el estado *actual* es final pierde las coincidencias que son sufijo de otra: con los patrones `he` y `she` y el texto `ushers`, al leer la `e` el estado es `she` y `he` quedaría sin emitir. Hay que seguir la cadena de salida en cada carácter. La prueba aleatoria con patrones que son sufijos unos de otros (como la de la celda) lo detecta; una con patrones disjuntos no.
+</Warning>
+
+<Warning title="Un array de 256 punteros por nodo">
+Un trie con hijos en un array de $\sigma = 256$ punteros ocupa unos 2 KiB por nodo aunque casi todos tengan un solo hijo. Con $10^6$ nodos son dos gigabytes. Usa `dict`, listas de aristas o un árbol radix, y mide los nodos antes de decidir.
+</Warning>
+
+<Warning title="Confundir la cota de la teoría con lo que hace tu intérprete">
+En Python, `str.find` es C con algoritmos de búsqueda muy afinados (y gana a cualquier KMP escrito en Python). La complejidad dice cómo escala; no dice dónde cruzan las curvas. Lo que sí es independiente del lenguaje es la *forma*: el autómata es plano en $k$ y el bucle de `find` crece con $k$.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="prefijos-lineal" title="El cálculo de π hace O(m) comparaciones" difficulty={3} statement="Demuestra que el cálculo de la función de prefijos de un patrón de longitud $m$ (el bucle que mantiene $k$, la longitud del borde actual, y para cada $i = 1, \dots, m-1$ ejecuta `while k > 0 and P[i] != P[k]: k = pi[k-1]`, y después `if P[i] == P[k]: k += 1; pi[i] = k`) realiza como mucho $2(m-1)$ comparaciones de caracteres distintas (la que cierra el while y la del if comparan el mismo par y cuentan como una)." setup="Sea $k_i$ el valor de $k$ al terminar la iteración $i$ (con $k_0 = 0$). Usa $\Phi = k$ como potencial." steps={[
+  { prompt: String.raw`¿Cuánto vale $k$ al final de la iteración $i$ en función de $k$ al final de la $i-1$ y de los fallos ocurridos dentro del bucle while?`, options: [String.raw`$k_i \le k_{i-1} - (\text{fallos de la iteración}) + 1$, con el $+1$ solo si la comparación final acierta: cada fallo hace $k \leftarrow \pi[k-1] < k$, es decir, lo disminuye al menos en uno, y la comparación final lo aumenta como mucho en uno.`, String.raw`$k_i = k_{i-1} + 1$ siempre: el borde crece con cada carácter.`, String.raw`$k_i = \pi[i]$ y no depende de $k_{i-1}$.`], answer: 0, optionNotes: [String.raw`Correcto: $k$ solo sube en la comparación final de cada iteración y baja en cada fallo del bucle interior. Lo que queda es contar cuántas veces ocurre cada cosa.`, String.raw`No: tras un fallo, $k$ se sustituye por un valor menor.`, String.raw`$k_i$ sí es igual a $\pi[i]$ al terminar, pero para acotar el trabajo hay que saber cómo se pasa de $k_{i-1}$ a $k_i$.`] },
+  { prompt: String.raw`¿Cuántas veces, en total, puede aumentar $k$?`, options: [String.raw`Como mucho $m-1$: solo aumenta en el if final, una vez por iteración como mucho.`, String.raw`Como mucho $\log m$ veces.`, String.raw`Tantas como fallos haya.`], answer: 0, optionNotes: [String.raw`Correcto: es una cota determinista, sin hipótesis sobre el patrón: hay $m-1$ iteraciones y cada una suma a lo sumo uno.`, String.raw`No hay razón para que sean tan pocas: en $aaaa\dots$ aumenta en cada iteración.`, "Es al revés: los fallos están acotados por los aumentos, no los aumentos por los fallos."] },
+  { prompt: String.raw`¿Cuántos fallos (ejecuciones del cuerpo del bucle while) puede haber en total?`, options: [String.raw`Como mucho $m-1$: cada fallo disminuye $k$ al menos en uno, $k \ge 0$ siempre y $k$ solo sube $\le m-1$ veces en total.`, String.raw`Como mucho $m-1$ por cada iteración del bucle for, es decir, $(m-1)^2$ en total.`, String.raw`Como mucho uno por iteración: el borde siguiente siempre sirve.`], answer: 0, optionNotes: [String.raw`Correcto. Es el argumento del potencial: $\Phi = k \ge 0$, cada aumento suma $\le 1$ y cada fallo resta $\ge 1$.`, "Es la cota ingenua: un solo `while` puede dar muchas vueltas, pero no en todas las iteraciones, porque cada vuelta gasta al menos una unidad de potencial y el potencial solo se repone a razón de una unidad por iteración.", "Un fallo puede encadenar varios saltos por la cadena de bordes."] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`Comparaciones $=$ fallos $+$ comparaciones del if final (una por iteración): $\le (m-1) + (m-1) = 2(m-1)$. Cuando el while termina porque $P[i] = P[k]$ con $k > 0$, esa comparación es la misma que repite el if y se cuenta una vez; cuando termina con $k = 0$, no compara nada.`, String.raw`Comparaciones $= m \log m$, por la cota del lema.`, String.raw`Comparaciones $= m$, porque cada carácter se compara una sola vez.`], answer: 0, optionNotes: [String.raw`Correcto: el coste es $\bigO(m)$, con constante $2$ y sin ningún factor que dependa de la estructura del patrón.`, "El lema de los bordes no introduce ningún logaritmo.", "Cada carácter puede compararse más de una vez (con distintos $k$), pero no demasiadas."] }
+]} conclusion="El cálculo de $\pi$ hace $\bigO(m)$ comparaciones: la cuenta ingenua ($m$ iteraciones por $\bigO(m)$ saltos cada una) da $\bigO(m^2)$, y el potencial $k$ muestra que los saltos de una iteración se pagan con los avances de las anteriores. La misma demostración, con $n$ en lugar de $m$ y $T$ en lugar de $P$, da la cota $2n$ de la búsqueda." />
+
+<CodeExercise id="periodo-minimo" title="Función de prefijos y periodo mínimo" difficulty={3} prompt="Implementa `funcion_prefijos(s)`, que devuelve la lista `pi` con `pi[i]` = longitud del borde propio más largo de `s[:i+1]`, y que debe usar solo indexación y comparaciones `==` o `!=` entre elementos (los tests cuentan las comparaciones y exigen un coste lineal). Úsala para implementar `periodo_minimo(s)`: el menor $p \ge 1$ tal que `s[j] == s[j + p]` para todo $j$ válido (si no hay periodo menor, es `len(s)`; para la cadena vacía, `0`). Pista de teoría: $p = n - \pi[n-1]$. El código inicial calcula $\pi$ en tiempo cuadrático y no sabe calcular el periodo." starter={`def funcion_prefijos(s):
+    """pi[i] = longitud del borde propio más largo de s[:i+1]."""
+    n = len(s)
+    pi = [0] * n
+    for i in range(1, n):
+        # versión ingenua: prueba todos los bordes posibles, del mayor al menor (cuadrática)
+        for k in range(i, 0, -1):
+            if s[:k] == s[i + 1 - k:i + 1]:
+                pi[i] = k
+                break
+    return pi
+
+def periodo_minimo(s):
+    """Menor p >= 1 con s[j] == s[j + p] para todo j válido; len(s) si no hay periodo menor; 0 para ''."""
+    return len(s)`} tests={`import random
+
+class Car:
+    """Carácter que cuenta cuántas comparaciones se hacen con él y corta en cuanto se pasa del presupuesto."""
+    n = 0
+    limite = None
+    def __init__(self, c): self.c = c
+    def _contar(self):
+        Car.n += 1
+        if Car.limite is not None and Car.n > Car.limite:
+            raise AssertionError(f"más de {Car.limite} comparaciones: no es lineal")
+    def __eq__(self, o): self._contar(); return self.c == o.c
+    def __ne__(self, o): self._contar(); return self.c != o.c
+
+def _pi_definicion(s):
+    n = len(s)
+    return [max([k for k in range(1, i + 1) if s[:k] == s[i + 1 - k:i + 1]] or [0]) for i in range(n)]
+
+def test_pi_conocidos():
+    "pi de abababca, aabaaab, a, ''"
+    assert funcion_prefijos("abababca") == [0, 0, 1, 2, 3, 4, 0, 1]
+    assert funcion_prefijos("aabaaab") == [0, 1, 0, 1, 2, 2, 3]
+    assert funcion_prefijos("a") == [0]
+    assert funcion_prefijos("") == []
+
+def test_pi_aleatorio_contra_la_definicion():
+    "Coincide con la definición (el mayor k con prefijo = sufijo) en cadenas sobre {a, b}"
+    rnd = random.Random(1)
+    for _ in range(300):
+        s = "".join(rnd.choice("ab") for _ in range(rnd.randint(0, 14)))
+        assert funcion_prefijos(s) == _pi_definicion(s), f"s = {s!r}"
+
+def test_periodos():
+    "Cadenas periódicas y aperiódicas"
+    assert periodo_minimo("") == 0
+    assert periodo_minimo("a") == 1
+    assert periodo_minimo("aaaa") == 1
+    assert periodo_minimo("abab") == 2
+    assert periodo_minimo("abcabcab") == 3       # el periodo no tiene por qué dividir a la longitud
+    assert periodo_minimo("abcd") == 4
+    assert periodo_minimo("aabaab") == 3
+    assert periodo_minimo("abaabaabaab") == 3
+
+def test_periodo_aleatorio():
+    "Contra la definición por fuerza bruta"
+    rnd = random.Random(2)
+    for _ in range(300):
+        s = "".join(rnd.choice("ab") for _ in range(rnd.randint(1, 16)))
+        esperado = next(p for p in range(1, len(s) + 1) if all(s[j] == s[j + p] for j in range(len(s) - p)))
+        assert periodo_minimo(s) == esperado, f"s = {s!r}"
+
+def test_coste_lineal():
+    "El cálculo de pi hace O(len(s)) comparaciones de caracteres (como mucho 4 por carácter)"
+    rnd = random.Random(3)
+    casos = ["a" * 600 + "b" + "a" * 600, "ab" * 500, "".join(rnd.choice("ab") for _ in range(1200))]
+    for s in casos:
+        seq = [Car(c) for c in s]
+        Car.n, Car.limite = 0, 4 * len(s)
+        try:
+            pi = funcion_prefijos(seq)
+        finally:
+            Car.limite = None
+        assert len(pi) == len(s)
+        assert Car.n <= 4 * len(s), f"{Car.n} comparaciones para una cadena de longitud {len(s)}: no es lineal"
+`} solution={`def funcion_prefijos(s):
+    """pi[i] = longitud del borde propio más largo de s[:i+1]."""
+    pi = [0] * len(s)
+    k = 0
+    for i in range(1, len(s)):
+        while k and s[i] != s[k]:
+            k = pi[k - 1]
+        if s[i] == s[k]:
+            k += 1
+        pi[i] = k
+    return pi
+
+def periodo_minimo(s):
+    """Menor p >= 1 con s[j] == s[j + p] para todo j válido; len(s) si no hay periodo menor; 0 para ''."""
+    if not s:
+        return 0
+    return len(s) - funcion_prefijos(s)[-1]`} hints={[String.raw`Es el bucle de KMP sobre sí mismo: $k$ es la longitud del borde del prefijo anterior; mientras falle la comparación, baja con $k \leftarrow \pi[k-1]$.`, String.raw`Un periodo $p$ de $s$ equivale a que $s[0..n-p)$ sea un borde de $s$: el periodo mínimo corresponde al borde más largo, $n - \pi[n-1]$.`, String.raw`No olvides la cadena vacía, donde no existe $\pi[n-1]$.`]} />
+
+<NumericExercise id="rk-colision-p61" title="Colisión de Rabin-Karp con p = 2^61 − 1" difficulty={2} question="Dos cadenas distintas de longitud $10^4$ sobre un alfabeto de bytes, y una base $b$ elegida uniformemente en $\{0, \dots, p-1\}$ con $p = 2^{61} - 1$. Acota la probabilidad de que tengan el mismo hash polinómico módulo $p$. Da la cota en unidades de $10^{-15}$." answer={4.336} rtol={0.01} hints={[String.raw`La diferencia de los dos hashes es un polinomio de grado a lo sumo $m-1$ en $b$, no nulo.`, String.raw`Un polinomio no nulo de grado $d$ sobre $\mathbb{F}_p$ tiene a lo sumo $d$ raíces.`]} solution="El polinomio $D(x) = \sum_j (u_j - v_j) x^{m-1-j}$ no es nulo (los símbolos son menores que $p$), tiene grado $\le m - 1 = 9999$ y por tanto $\le 9999$ raíces en $\mathbb{F}_p$. La probabilidad es $\le 9999 / (2^{61} - 1) \approx 4.336 \cdot 10^{-15}$. Para un texto de $n = 10^6$ y esta longitud, el número esperado de falsos positivos es del orden de $10^6 \cdot 4.3 \cdot 10^{-15}$, es decir, unos $4 \cdot 10^{-9}$." commonMistakes={{ "1": "El 1 es la cota trivial. La probabilidad se acota con el número de raíces entre el número de bases posibles.", "0.0001": String.raw`Eso sería $1/10^4$; se ha dividido por la longitud en lugar de por $p$.`, "9999": String.raw`Es el numerador $m - 1$; falta dividirlo por $p \approx 2.3 \cdot 10^{18}$.` }} />
+
+<NumericExercise id="kmp-comparaciones-a40" title="Comparaciones de KMP sobre a^40" difficulty={3} question="Se busca $P = a^7 b$ en $T = a^{40}$ con el KMP de la lección (una comparación de caracteres por iteración; al fallar con $k > 0$ se pasa a $k = \pi[k-1]$ sin mover $i$). ¿Cuántas comparaciones de caracteres hace?" answer={73} rtol={0.0001} hints={[String.raw`Para $P = a^7 b$, $\pi = [0, 1, 2, 3, 4, 5, 6, 0]$: tras emparejar $a^7$ el fallo en la $b$ lleva a $k = \pi[6] = 6$.`, "Los primeros 7 caracteres del texto se comparan una vez (aciertos). Cada carácter siguiente cuesta una comparación con la $b$, que falla, y otra con la $a$, que acierta."]} solution="Los primeros $7$ caracteres coinciden: $7$ comparaciones y $k = 7$. A partir de $T[7]$, cada carácter se compara con $P[7] = b$ (falla), se pasa a $k = \pi[6] = 6$ y se compara con $P[6] = a$ (acierta, $k = 7$): $2$ comparaciones por carácter. Quedan $33$ caracteres: $7 + 2 \cdot 33 = 73 = 2n - 7$. La cota $2n = 80$ no se alcanza. La fuerza bruta hace $(n - m + 1)\,m = 33 \cdot 8 = 264$." commonMistakes={{ "264": String.raw`Ese es el número de la fuerza bruta, $(n - m + 1)\,m$.`, "40": "Una comparación por carácter es el mejor caso (todos aciertan); aquí cada carácter a partir del séptimo paga dos.", "80": "Es la cota $2n$, que no se alcanza: los siete primeros caracteres cuestan una sola comparación cada uno." }} />
+
+<NumericExercise id="trie-memoria-2048" title="Memoria de un trie con arrays de punteros" difficulty={2} question="Un diccionario tiene $10^5$ claves de $12$ caracteres sobre bytes ($\sigma = 256$). Cada nodo del trie guarda un array de $256$ punteros de $8$ bytes. Con la cota de nodos de la proposición del coste del trie, ¿cuántos gigabytes ($10^9$ bytes) puede ocupar como mucho?" answer={2.458} rtol={0.01} hints={[String.raw`El número de nodos es como mucho $N + 1$, con $N$ la suma de las longitudes.`, String.raw`Cada nodo ocupa $256 \cdot 8$ bytes.`]} solution="$N = 10^5 \cdot 12 = 1.2 \cdot 10^6$, así que hay a lo sumo $1\,200\,001$ nodos. Cada uno ocupa $256 \cdot 8 = 2048$ bytes: $1\,200\,001 \cdot 2048 \approx 2.458 \cdot 10^9$ bytes, unos $2.46$ GB. La cota no es exacta aquí: con solo $256$ primeros caracteres posibles, las claves comparten forzosamente comienzos, y el máximo real es $1 + 256 + 256^2 + 10 \cdot 10^5 = 1\,065\,793$ nodos, unos $2.18$ GB; el orden de magnitud no cambia. Con listas de aristas (símbolo y puntero, 16 bytes por arista y una arista por nodo) serían unos $19$ MB, más de cien veces menos." commonMistakes={{ "1.2": "Es el número de nodos en millones; falta multiplicar por los 2048 bytes de cada nodo.", "0.0096": String.raw`Se ha usado $12 \cdot 8 \cdot 10^5$ bytes, es decir, un puntero por carácter, en lugar de $256$ por nodo.`, "2.4": String.raw`Está cerca, pero con $2048$ bytes por nodo y $1.2 \cdot 10^6$ nodos resulta $2.458$ GB.`, "2.183": String.raw`Es el máximo exacto ($1\,065\,793$ nodos), más fino que lo pedido: la pregunta es la cota $N + 1$ de la proposición.` }} />
+
+<Quiz id="aho-corasick-fallos" title="Enlaces de fallo y de salida" difficulty={3} question="El autómata de Aho-Corasick se construye con los patrones $\{aab,\ abab,\ bab,\ babb\}$. ¿Cuáles son los enlaces de fallo de los nodos $aab$, $aba$, $abab$ y $babb$, y el enlace de salida de $abab$?" options={[String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = bab$, $f(babb) = b$; y la salida de $abab$ es $bab$, que es un patrón.`, String.raw`$f(aab) = b$, $f(aba) = a$, $f(abab) = b$, $f(babb) = b$; la salida de $abab$ no existe.`, String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = ab$, $f(babb) = \varepsilon$; la salida de $abab$ no existe.`, String.raw`$f(aab) = ab$, $f(aba) = ba$, $f(abab) = \varepsilon$ porque $abab$ es un patrón completo, $f(babb) = \varepsilon$.`]} answer={0} optionNotes={[String.raw`Correcto. Para $abab$, los sufijos propios $bab$, $ab$ y $b$ son nodos y el más largo es $bab$; como $bab$ es un patrón, la salida de $abab$ es $bab$ y al emitir $abab$ también se emite $bab$. Para $babb$, ni $abb$ ni $bb$ son nodos (no son prefijos de ningún patrón), y queda $b$.`, String.raw`Son sufijos que son nodos, pero los más cortos (solo en $babb$ coincide el más corto con el más largo, $b$). El enlace de fallo es el sufijo propio *más largo* que sea nodo: para $aab$ es $ab$, para $aba$ es $ba$ y para $abab$ es $bab$, que además es patrón, así que la salida sí existe.`, String.raw`Para $abab$, $ab$ es sufijo y nodo, pero $bab$ también lo es y es más largo. Para $babb$, el sufijo $b$ es nodo, así que el fallo no es la raíz. Y con $f(abab) = bab$ hay salida.`, String.raw`El fallo no depende de que el nodo sea un patrón completo: se define con los sufijos de la cadena, y $abab$ tiene el sufijo $bab$, que es nodo. Lo mismo para $babb$, con el sufijo $b$.`]} explanation="Se construye por anchura con la regla de KMP: $f(abab)$ se obtiene partiendo de $f(aba) = ba$, que tiene hijo $b$ (el nodo $bab$), así que $f(abab) = bab$. Para $babb$ se parte de $f(bab) = ab$, que no tiene hijo $b$; se sube a $f(ab) = b$, que tampoco; se sube a la raíz, que sí tiene hijo $b$, y $f(babb) = b$. Los patrones que terminan juntos en una posición están en la cadena de salida." />
+
+<Quiz id="redos-vulnerables" title="Retroceso catastrófico" difficulty={3} question="Con un motor de expresiones regulares con retroceso (como el módulo `re` de Python, con `fullmatch`) se evalúan (i) `(\d+)*`, (ii) `(a|a?)+`, (iii) `[a-z]+@[a-z]+\.com` y (iv) `(a|b)*c` sobre cadenas hostiles que casi coinciden (por ejemplo, una larga serie de dígitos y un carácter inválido al final). ¿Cuáles son vulnerables a retroceso exponencial?" options={["Solo (i) y (ii): ambas son ambiguas y tienen una reescritura equivalente de un solo camino de reconocimiento.", "Las cuatro: cualquier expresión con un cuantificador y una alternación es vulnerable.", "Solo (iii), porque tiene dos cuantificadores + seguidos.", "Ninguna: el motor memoriza los fallos y evita repetir trabajo."]} answer={0} optionNotes={["Correcto. En (i) cada serie de $n$ dígitos puede repartirse entre las repeticiones del grupo de $2^{n-1}$ maneras, y en (ii) la alternativa `a?` coincide con `a` y con la cadena vacía, lo que da muchas rutas por cada carácter. Las otras dos tienen caminos únicos: en (iii) el delimitador `@` separa los dos cuantificadores, y en (iv) las alternativas `a` y `b` son disjuntas.", "Las alternaciones con ramas **disjuntas** (como `a|b`) no son ambiguas: cada carácter tiene una sola rama posible. Lo que dispara el retroceso es la *ambigüedad* (varias rutas para la misma cadena), no la mera presencia de un cuantificador o de `|`.", "Los dos cuantificadores de (iii) están separados por un delimitador (`@`) que no pertenece a la clase `[a-z]`: solo hay una manera de repartir la cadena, y el coste es lineal.", "Los motores con retroceso clásicos no memorizan (el de Python, no). Hay motores que simulan el NFA y de ahí sale su garantía, pero no es el caso aquí."]} explanation="Reescrituras seguras: (i) equivale a `\d*` y (ii) a `a*`, que aceptan el mismo lenguaje con un solo camino de reconocimiento. Mide con tu motor: con (i) y `re.fullmatch` sobre veinticinco dígitos y una `x`, Python tarda del orden de segundos; con `\d*`, microsegundos. Ante una entrada que controla un atacante, la defensa de fondo es un motor lineal (RE2, el crate regex de Rust) y un límite de longitud, no solo reescribir." />
+
+<Quiz id="elegir-algoritmo" title="Qué algoritmo elegir" difficulty={3} question="Un escáner de red debe buscar a la vez $5\,000$ firmas fijas en un flujo que no se puede almacenar y cuyo contenido controla un atacante, con un presupuesto de tiempo estrictamente lineal en el tamaño del flujo. ¿Qué eliges?" options={[String.raw`Un autómata de Aho-Corasick (completo o con enlaces de fallo): una pasada, estado acotado por la suma de longitudes y tiempo $\bigO(n + z)$ sin importar quién escriba el flujo.`, "Una pasada de KMP por firma: cada una es lineal.", String.raw`Rabin-Karp con base fija $31$ y módulo $2^{64}$: es el más sencillo y rapidísimo.`, "Una alternación de las firmas (firma1|firma2|...) con el motor de retroceso de tu lenguaje."]} answer={0} optionNotes={["Correcto: una sola pasada, sin retroceder en el flujo, con la garantía de peor caso de la teoría. Solo hay que vigilar la memoria de la tabla de transiciones (compresión) y el número de coincidencias $z$, que el atacante también controla.", String.raw`Cada pasada es lineal, pero $5\,000$ pasadas son $5\,000\,n$, y además exigen releer el flujo, que no se puede almacenar.`, "Con base fija conocida y módulo $2^{64}$, un atacante construye colisiones a voluntad y vuelve el tiempo cuadrático. Rabin-Karp para varias cadenas exige base aleatoria, módulo primo y verificar.", "Una alternación de miles de literales en un motor con retroceso prueba las ramas una por una en cada posición, lo que depende del número de firmas, y la entrada hostil puede explotar la ambigüedad si las firmas se solapan."]} explanation="La combinación flujo no almacenable, adversario y muchas firmas fija el método: Aho-Corasick (o un DFA de un motor lineal como Hyperscan o RE2 sobre el conjunto de firmas)." />
+
+## Resumen
+
+<KeyIdea>Buscar patrones eficientemente es no volver a mirar lo que ya se sabe: el trie comparte prefijos, KMP y Aho-Corasick guardan en un estado «el sufijo más largo de lo leído que es prefijo del patrón» y con potencial $k$ pagan $\bigO(n + z)$ en total, Rabin-Karp cambia caracteres por huellas con una base aleatoria, y los motores de expresiones regulares solo son seguros si simulan el NFA en lugar de retroceder.</KeyIdea>
+
+- Un trie de $n$ claves con $N$ caracteres tiene $\le N + 1$ nodos y responde pertenencia y prefijos en $\bigO(\abs{w})$; el árbol radix, con $\le 2n$ nodos, es la versión que se usa en tablas de rutas y cachés de prefijos. Un array de $\sigma$ punteros por nodo es el error de memoria típico.
+- La función de prefijos $\pi$ da el borde más largo de cada prefijo del patrón; tras un fallo se desliza el patrón $k - \pi[k-1]$ sin retroceder en el texto. Con el potencial $k$, KMP hace $\le 2n$ comparaciones y $\pi$ cuesta $\le 2(m-1)$.
+- Rabin-Karp compara hashes polinómicos rodantes y verifica las coincidencias. Con módulo primo y base uniforme, dos cadenas distintas colisionan con probabilidad $\le (m-1)/p$; con base fija o módulo $2^{64}$, un adversario construye colisiones.
+- Aho-Corasick añade al trie enlaces de fallo (calculados por BFS, con el mismo análisis amortizado que KMP) y de salida, y encuentra todas las ocurrencias de todos los patrones en $\bigO(n + M + z)$ con una sola pasada; es el DFA de «termina en algún patrón» con $\le M + 1$ estados.
+- Un motor con retroceso puede costar $\Theta(2^n)$ (`(a+)+b` sobre $a^n$: exactamente $5 \cdot 2^n - 4$ visitas en el motor de la lección); la simulación del NFA de Thompson cuesta $\bigO(nm)$ siempre. La defensa frente a ReDoS es un motor lineal (RE2, Rust `regex`), expresiones sin ambigüedad, límites de entrada y aislamiento del proceso: un temporizador en el mismo hilo no basta.
+
+<Connection>
+Los autómatas y las expresiones regulares de <Ref to="m01.dfa">m01</Ref> se convierten aquí en motores de búsqueda eficientes, y la construcción de subconjuntos aparece como el DFA de Aho-Corasick. La lección siguiente (<Ref to="m08.suffix-array">arrays de sufijos</Ref>) invierte el problema: en lugar de preprocesar el patrón, preprocesa el texto para responder muchas consultas. Fuera del módulo, la caché de prefijos de los servidores de inferencia (m21) es un árbol radix con desalojo LRU, los tokenizadores de coincidencia más larga (m20) recorren el vocabulario con un trie, y los escáneres de seguridad y los filtros de contenido (m30) usan búsqueda multipatrón y expresiones con garantías lineales.
+</Connection>
