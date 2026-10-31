@@ -1,11 +1,13 @@
 import type { APIRoute } from 'astro';
 import { BLOCKS } from '@/data/blocks';
 import { getCurriculum, moduleCode, moduleUrl } from '@/lib/curriculum';
+import { buildItinerary } from '@/lib/itinerary';
 import type { GraphData } from '@/lib/graph-types';
 
 /** Datos del grafo de conocimiento: módulos, lecciones, conceptos y dependencias entre lecciones. */
 export const GET: APIRoute = async () => {
   const cur = await getCurriculum();
+  const it = buildItinerary(cur);
   const lessons: GraphData['lessons'] = [];
   const moduleDeps = new Map<string, Map<string, number>>();
   for (const m of cur.modules) {
@@ -31,16 +33,20 @@ export const GET: APIRoute = async () => {
         deps: [...deps],
         concepts: l.concepts,
         written: cur.writtenLessons.has(l.id),
+        ready: cur.completeLessons.has(l.id),
       });
     }
   }
   const data: GraphData = {
     blocks: BLOCKS.map((b) => ({ id: b.id, numeral: b.numeral, title: b.title })),
+    stages: it.stages.map((s) => ({ id: s.id, title: s.title, items: s.items.map((m) => m.id) })),
+    edges: it.edges,
     modules: cur.modules.map((m) => ({
       id: m.id,
       code: moduleCode(m),
       title: m.title,
       block: m.block,
+      question: m.centralQuestion,
       url: moduleUrl(m),
       lessons: m.lessons.map((l) => l.id),
       deps: Object.fromEntries(moduleDeps.get(m.id)!),

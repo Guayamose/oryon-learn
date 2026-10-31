@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Route, Network, Check, Clock, X, ArrowRight } from 'lucide-react';
-import { DagView } from './DagView';
+import { Search, Route, Network, Clock, X, ArrowRight } from 'lucide-react';
+import { ModuleMap } from './ModuleMap';
 import { useHydrated, useProgress } from '@/lib/progress/store';
 import { prerequisiteClosure, studyOrder, type GraphData } from '@/lib/graph-types';
 import styles from './graph.module.css';
@@ -8,6 +8,7 @@ import styles from './graph.module.css';
 const norm = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 
 type Target = { kind: 'module' | 'lesson' | 'concept'; id: string; label: string; sub: string; lessons: string[] };
+type Status = (lessonId: string) => 'done' | 'started' | 'none';
 
 function useGraph() {
   const [data, setData] = useState<GraphData | null>(null);
@@ -24,7 +25,7 @@ function formatHours(min: number) {
   return `${Math.round((min / 60) * 10) / 10} h`;
 }
 
-/** Explorador del grafo de conocimiento: mapa de módulos y planificador de rutas ("qué me falta para llegar a X"). */
+/** Explorador del mapa de conocimiento: el itinerario con sus dependencias y el planificador de rutas. */
 export default function GraphExplorer() {
   const data = useGraph();
   const hydrated = useHydrated();
@@ -46,9 +47,14 @@ export default function GraphExplorer() {
     }
   }, [data]);
 
-  if (!data) return <div className={styles.loading}>Cargando el grafo…</div>;
+  if (!data) return <div className={styles.loading}>Cargando el mapa…</div>;
 
-  const status = (lessonId: string) => (!hydrated ? 'none' : progress[lessonId]?.completedAt ? 'done' : progress[lessonId]?.visitedAt ? 'started' : 'none');
+  const status: Status = (lessonId) =>
+    !hydrated ? 'none' : progress[lessonId]?.completedAt ? 'done' : progress[lessonId]?.visitedAt ? 'started' : 'none';
+  const modProgress = (id: string) => {
+    const m = data.modules.find((x) => x.id === id);
+    return m && m.lessons.length ? m.lessons.filter((l) => status(l) === 'done').length / m.lessons.length : 0;
+  };
 
   return (
     <div className={styles.explorer}>
@@ -61,40 +67,26 @@ export default function GraphExplorer() {
         </button>
       </div>
       {tab === 'mapa' ? (
-        <ModuleMap
-          data={data}
-          status={status}
-          selected={selected}
-          onSelect={setSelected}
-          onRoute={(t) => {
-            setTarget(t);
-            setTab('ruta');
-          }}
-        />
+        <>
+          <p className={styles.scrollHint}>Desliza a los lados para recorrer las {data.stages.length} etapas.</p>
+          <ModuleMap data={data} progress={modProgress} selected={selected} onSelect={setSelected} />
+          <Details
+            data={data}
+            id={selected}
+            status={status}
+            onClose={() => setSelected(null)}
+            onRoute={(t) => {
+              setTarget(t);
+              setTab('ruta');
+              history.replaceState(null, '', `#ruta=${t.id}`);
+            }}
+          />
+        </>
       ) : (
-        <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} hideDone={hideDone} setHideDone={setHideDone} />
+        <RoutePlanner data={data} target={target} setTarget={setTarget} status={status} progress={modProgress} hideDone={hideDone} setHideDone={setHideDone} />
       )}
     </div>
   );
-}
-
-/** Quita las aristas implicadas por caminos más largos (A→C si ya hay A→B→C): el mapa se lee mucho mejor. */
-function transitiveReduction(edges: { from: string; to: string; weight: number }[]) {
-  const adj = new Map<string, Set<string>>();
-  for (const e of edges) (adj.get(e.from) ?? adj.set(e.from, new Set()).get(e.from)!).add(e.to);
-  const reachableWithout = (from: string, to: string) => {
-    const seen = new Set<string>();
-    const stack = [...(adj.get(from) ?? [])].filter((n) => n !== to);
-    while (stack.length) {
-      const n = stack.pop()!;
-      if (n === to) return true;
-      if (seen.has(n) || n === from) continue;
-      seen.add(n);
-      for (const m of adj.get(n) ?? []) stack.push(m);
-    }
-    return false;
-  };
-  return edges.filter((e) => !reachableWithout(e.from, e.to));
 }
 
 function buildTargets(data: GraphData): Target[] {
@@ -112,94 +104,102 @@ function buildTargets(data: GraphData): Target[] {
 
 /* ------------------------------------------------------------------ */
 
-function ModuleMap({
+/** Ficha del módulo seleccionado, o la leyenda del mapa si no hay ninguno. */
+function Details({
   data,
+  id,
   status,
-  selected,
-  onSelect,
+  onClose,
   onRoute,
 }: {
   data: GraphData;
-  status: (id: string) => string;
-  selected: string | null;
-  onSelect: (id: string | null) => void;
+  id: string | null;
+  status: Status;
+  onClose: () => void;
   onRoute: (t: Target) => void;
 }) {
-  const nodes = data.modules.map((m) => ({ id: m.id, width: 220, height: 66 }));
-  const edges = useMemo(() => {
-    const all = data.modules.flatMap((m) => {
-      const real = Object.entries(m.deps);
-      if (real.length) return real.map(([from, w]) => ({ from, to: m.id, weight: w }));
-      return m.declared.map((from) => ({ from, to: m.id, weight: 1 }));
-    });
-    return transitiveReduction(all);
-  }, [data]);
   const modById = new Map(data.modules.map((m) => [m.id, m]));
-  const sel = selected ? modById.get(selected) : null;
+  const sel = id ? modById.get(id) : null;
+  if (!sel)
+    return (
+      <div className={styles.legend}>
+        <p>
+          Cada columna es una etapa del <a href="/#itinerario">itinerario</a> y cada línea, un prerrequisito directo. Señala un módulo para ver en{' '}
+          <span className={styles.needsText}>azul</span> lo que necesita y en <span className={styles.opensText}>tinta</span> lo que se apoya en él; púlsalo
+          para ver su ficha.
+        </p>
+        <ul className={styles.legendKeys}>
+          <li>
+            <span className={styles.keyMark} data-avail="disponible" /> Disponible
+          </li>
+          <li>
+            <span className={styles.keyMark} data-avail="parcial" /> En parte
+          </li>
+          <li>
+            <span className={styles.keyMark} data-avail="pendiente" /> En preparación
+          </li>
+          <li>
+            <span className={styles.keyMark} data-project /> Proyecto
+          </li>
+          <li>
+            <span className={styles.keyMark} data-avail="disponible" style={{ '--frac': 0.6 } as React.CSSProperties} /> Relleno: tu progreso
+          </li>
+        </ul>
+      </div>
+    );
+
+  const project = sel.block === 'bp';
+  const done = sel.lessons.filter((l) => status(l) === 'done').length;
+  const ready = data.lessons.filter((l) => l.module === sel.id && l.ready).length;
+  const needs = data.edges.filter((e) => e.to === sel.id).map((e) => modById.get(e.from)!);
+  const opens = data.edges.filter((e) => e.from === sel.id).map((e) => modById.get(e.to)!);
+  const list = (items: GraphData['modules']) =>
+    items.length ? (
+      <ul className={styles.depList}>
+        {items.map((m) => (
+          <li key={m.id}>
+            <a href={m.url}>
+              <span className={styles.mono}>{m.code}</span> {m.title}
+            </a>
+          </li>
+        ))}
+      </ul>
+    ) : (
+      <p className={styles.muted}>Ninguno</p>
+    );
+
   return (
-    <div className={styles.mapLayout}>
-      <DagView
-        nodes={nodes}
-        edges={edges}
-        selected={selected}
-        onSelect={(id) => onSelect(id === selected ? null : id)}
-        direction="DOWN"
-        height={760}
-        renderNode={(id, st) => {
-          const m = modById.get(id)!;
-          const done = m.lessons.filter((l) => status(l) === 'done').length;
-          const frac = m.lessons.length ? done / m.lessons.length : 0;
-          return (
-            <div className={styles.node} data-dim={st.dim || undefined} data-selected={st.selected || undefined} style={{ '--block': `var(--block-${m.block})` } as React.CSSProperties}>
-              <span className={styles.nodeCode}>{m.code}</span>
-              <span className={styles.nodeTitle}>{m.title}</span>
-              <span className={styles.nodeBar}>
-                <span style={{ width: `${frac * 100}%` }} />
-              </span>
-            </div>
-          );
-        }}
-      />
-      <aside className={styles.side}>
-        {sel ? (
-          <>
-            <span className="eyebrow">Módulo {sel.code}</span>
-            <h3>{sel.title}</h3>
-            <p className={styles.muted}>
-              {sel.lessons.length} lecciones · {sel.lessons.filter((l) => status(l) === 'done').length} completadas
-            </p>
-            <div className={styles.sideActions}>
-              <a className="btn btn-primary" href={sel.url}>
-                Abrir módulo <ArrowRight size={15} aria-hidden="true" />
-              </a>
-              <button className="btn" type="button" onClick={() => onRoute({ kind: 'module', id: sel.id, label: sel.title, sub: `Módulo ${sel.code}`, lessons: sel.lessons })}>
-                <Route size={15} aria-hidden="true" /> Ruta hasta aquí
-              </button>
-            </div>
-            <h4>Depende de</h4>
-            <ul className={styles.depList}>
-              {Object.entries(sel.deps)
-                .sort((a, b) => b[1] - a[1])
-                .map(([id, w]) => (
-                  <li key={id}>
-                    <span className={styles.mono}>{modById.get(id)?.code}</span> {modById.get(id)?.title} <span className={styles.muted}>· {w}</span>
-                  </li>
-                ))}
-              {Object.keys(sel.deps).length === 0 && sel.declared.map((id) => <li key={id}><span className={styles.mono}>{modById.get(id)?.code}</span> {modById.get(id)?.title}</li>)}
-            </ul>
-          </>
-        ) : (
-          <>
-            <h3>Cómo leer el mapa</h3>
-            <p className={styles.muted}>
-              Cada flecha va de un módulo a otro que usa sus conceptos; el grosor indica cuántos. Pasa el ratón sobre un módulo para ver de qué depende y qué se
-              apoya en él. La barra inferior de cada módulo es tu progreso.
-            </p>
-            <p className={styles.muted}>Pulsa un módulo para ver detalles o planificar la ruta hasta él.</p>
-          </>
-        )}
-      </aside>
-    </div>
+    <section className={styles.details} aria-live="polite">
+      <div className={styles.detailsMain}>
+        <span className="eyebrow">
+          {project ? 'Proyecto' : 'Módulo'} {sel.code}
+        </span>
+        <h3>{sel.title}</h3>
+        <p className={styles.question}>{sel.question}</p>
+        <p className={styles.facts}>
+          {sel.lessons.length} lecciones · {ready === sel.lessons.length ? 'todas disponibles' : `${ready} disponibles`} · {done} completadas por ti
+        </p>
+        <div className={styles.sideActions}>
+          <a className="btn btn-primary" href={sel.url}>
+            Abrir {project ? 'proyecto' : 'módulo'} <ArrowRight size={15} aria-hidden="true" />
+          </a>
+          <button className="btn" type="button" onClick={() => onRoute({ kind: 'module', id: sel.id, label: sel.title, sub: `Módulo ${sel.code}`, lessons: sel.lessons })}>
+            <Route size={15} aria-hidden="true" /> Ruta hasta aquí
+          </button>
+          <button className="btn btn-ghost" type="button" onClick={onClose} aria-label="Cerrar la ficha">
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div>
+        <h4>Necesita</h4>
+        {list(needs)}
+      </div>
+      <div>
+        <h4>Abre paso a</h4>
+        {list(opens)}
+      </div>
+    </section>
   );
 }
 
@@ -210,13 +210,15 @@ function RoutePlanner({
   target,
   setTarget,
   status,
+  progress,
   hideDone,
   setHideDone,
 }: {
   data: GraphData;
   target: Target | null;
   setTarget: (t: Target | null) => void;
-  status: (id: string) => string;
+  status: Status;
+  progress: (moduleId: string) => number;
   hideDone: boolean;
   setHideDone: (v: boolean) => void;
 }) {
@@ -235,10 +237,19 @@ function RoutePlanner({
     const closure = prerequisiteClosure(data, target.lessons);
     const order = studyOrder(data, closure);
     const visible = order.filter((id) => !(hideDone && status(id) === 'done'));
-    return { all: order, visible };
-  }, [target, data, hideDone, status]);
+    const modules = new Set(order.map((id) => lessonById.get(id)!.module));
+    // lecciones agrupadas por módulo, conservando el orden de estudio
+    const groups: { module: string; lessons: string[] }[] = [];
+    for (const id of visible) {
+      const m = lessonById.get(id)!.module;
+      if (groups.at(-1)?.module === m) groups.at(-1)!.lessons.push(id);
+      else groups.push({ module: m, lessons: [id] });
+    }
+    return { all: order, visible, modules, groups };
+  }, [target, data, hideDone, status, lessonById]);
 
   const remainingMin = plan ? plan.all.filter((id) => status(id) !== 'done').reduce((n, id) => n + (lessonById.get(id)?.minutes ?? 0), 0) : 0;
+  let step = 0;
 
   return (
     <div className={styles.route}>
@@ -279,58 +290,50 @@ function RoutePlanner({
               <span className="eyebrow">Objetivo</span>
               <h3>{target.label}</h3>
               <p className={styles.muted}>
-                {plan.all.length} lecciones en la ruta · {plan.all.filter((id) => status(id) === 'done').length} ya dominadas ·{' '}
-                <Clock size={13} aria-hidden="true" /> {formatHours(remainingMin)} pendientes
+                {plan.all.length} lecciones en {plan.modules.size} {plan.modules.size === 1 ? 'módulo' : 'módulos'} · {plan.all.filter((id) => status(id) === 'done').length} ya
+                dominadas · <Clock size={13} aria-hidden="true" /> {formatHours(remainingMin)} pendientes
               </p>
             </div>
             <label className={styles.check}>
               <input type="checkbox" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ocultar lo ya dominado
             </label>
           </div>
-          <div className={styles.planGrid}>
-            <DagView
-              nodes={plan.visible.map((id) => ({ id, width: 230, height: 58 }))}
-              edges={plan.visible.flatMap((id) => (lessonById.get(id)?.deps ?? []).filter((d) => plan.visible.includes(d)).map((d) => ({ from: d, to: id })))}
-              height={560}
-              onSelect={(id) => (window.location.href = lessonById.get(id)!.url)}
-              renderNode={(id, st) => {
-                const l = lessonById.get(id)!;
-                const m = modById.get(l.module)!;
-                const s = status(id);
-                return (
-                  <div className={styles.node} data-dim={st.dim || undefined} data-status={s} style={{ '--block': `var(--block-${m.block})` } as React.CSSProperties} title={l.title}>
-                    <span className={styles.nodeCode}>
-                      {m.code}.{l.order} {s === 'done' && <Check size={12} aria-hidden="true" />}
-                    </span>
-                    <span className={styles.nodeTitle}>{l.title}</span>
-                  </div>
-                );
-              }}
-            />
-            <ol className={styles.planList}>
-              {plan.visible.map((id, i) => {
-                const l = lessonById.get(id)!;
-                const m = modById.get(l.module)!;
-                return (
-                  <li key={id} data-status={status(id)}>
-                    <span className={styles.step}>{i + 1}</span>
-                    <a href={l.url}>
-                      <span className={styles.mono}>
-                        {m.code}.{l.order}
-                      </span>{' '}
-                      {l.title}
-                    </a>
-                    <span className={styles.muted}>{l.minutes} min</span>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
+          <ModuleMap data={data} progress={progress} selected={null} onSelect={(id) => id && (window.location.href = modById.get(id)!.url)} route={plan.modules} />
+          <ol className={styles.planGroups}>
+            {plan.groups.map((g, gi) => {
+              const m = modById.get(g.module)!;
+              return (
+                <li key={`${g.module}-${gi}`}>
+                  <h4>
+                    <span className={styles.mono}>{m.code}</span> {m.title}
+                  </h4>
+                  <ol className={styles.planList}>
+                    {g.lessons.map((id) => {
+                      const l = lessonById.get(id)!;
+                      step += 1;
+                      return (
+                        <li key={id} data-status={status(id)}>
+                          <span className={styles.step}>{step}</span>
+                          <a href={l.url}>
+                            <span className={styles.mono}>
+                              {m.code}.{l.order}
+                            </span>{' '}
+                            {l.title}
+                          </a>
+                          <span className={styles.muted}>{l.ready ? `${l.minutes} min` : 'en preparación'}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </li>
+              );
+            })}
+          </ol>
         </>
       ) : (
         <div className={styles.empty}>
           <Route size={28} aria-hidden="true" />
-          <p>Elige un objetivo (un concepto, una lección o un módulo) y Atlas calculará todas las lecciones que necesitas antes, en un orden de estudio válido.</p>
+          <p>Elige un objetivo (un concepto, una lección o un módulo) y verás todas las lecciones que necesitas antes, en un orden de estudio válido.</p>
         </div>
       )}
     </div>
