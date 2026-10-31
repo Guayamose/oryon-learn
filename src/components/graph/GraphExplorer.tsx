@@ -47,7 +47,30 @@ export default function GraphExplorer() {
     }
   }, [data]);
 
-  if (!data) return <div className={styles.loading}>Cargando el mapa…</div>;
+  const head = (
+    <div className={styles.toolbar}>
+      <div>
+        <p className="eyebrow">Mapa de conocimiento</p>
+        <h1 className={styles.title}>Cómo se conecta todo</h1>
+      </div>
+      <div className={styles.tabs} role="tablist">
+        <button role="tab" aria-selected={tab === 'mapa'} data-active={tab === 'mapa' || undefined} onClick={() => setTab('mapa')}>
+          <Network size={15} aria-hidden="true" /> Mapa de módulos
+        </button>
+        <button role="tab" aria-selected={tab === 'ruta'} data-active={tab === 'ruta' || undefined} onClick={() => setTab('ruta')}>
+          <Route size={15} aria-hidden="true" /> Ruta hacia un objetivo
+        </button>
+      </div>
+    </div>
+  );
+
+  if (!data)
+    return (
+      <div className={styles.explorer}>
+        {head}
+        <div className={styles.loading}>Cargando el mapa…</div>
+      </div>
+    );
 
   const status: Status = (lessonId) =>
     !hydrated ? 'none' : progress[lessonId]?.completedAt ? 'done' : progress[lessonId]?.visitedAt ? 'started' : 'none';
@@ -57,29 +80,29 @@ export default function GraphExplorer() {
   };
 
   return (
-    <div className={styles.explorer}>
-      <div className={styles.tabs} role="tablist">
-        <button role="tab" aria-selected={tab === 'mapa'} data-active={tab === 'mapa' || undefined} onClick={() => setTab('mapa')}>
-          <Network size={15} aria-hidden="true" /> Mapa de módulos
-        </button>
-        <button role="tab" aria-selected={tab === 'ruta'} data-active={tab === 'ruta' || undefined} onClick={() => setTab('ruta')}>
-          <Route size={15} aria-hidden="true" /> Ruta hacia un objetivo
-        </button>
-      </div>
+    <div className={styles.explorer} data-tab={tab}>
+      {head}
       {tab === 'mapa' ? (
         <>
-          <p className={styles.scrollHint}>Desliza a los lados para recorrer las {data.stages.length} etapas.</p>
-          <ModuleMap data={data} progress={modProgress} selected={selected} onSelect={setSelected} />
-          <Details
+          <ModuleMap
             data={data}
-            id={selected}
-            status={status}
-            onClose={() => setSelected(null)}
-            onRoute={(t) => {
-              setTarget(t);
-              setTab('ruta');
-              history.replaceState(null, '', `#ruta=${t.id}`);
-            }}
+            progress={modProgress}
+            selected={selected}
+            onSelect={setSelected}
+            fit
+            panel={
+              <Details
+                data={data}
+                id={selected}
+                status={status}
+                onClose={() => setSelected(null)}
+                onRoute={(t) => {
+                  setTarget(t);
+                  setTab('ruta');
+                  history.replaceState(null, '', `#ruta=${t.id}`);
+                }}
+              />
+            }
           />
         </>
       ) : (
@@ -125,8 +148,8 @@ function Details({
       <div className={styles.legend}>
         <p>
           Cada columna es una etapa del <a href="/#itinerario">itinerario</a> y cada línea, un prerrequisito directo. Señala un módulo para ver en{' '}
-          <span className={styles.needsText}>azul</span> lo que necesita y en <span className={styles.opensText}>tinta</span> lo que se apoya en él; púlsalo
-          para ver su ficha.
+          <span className={styles.needsText}>azul</span> lo que necesita y en <span className={styles.opensText}>negro</span> lo que se apoya en él. Púlsalo para
+          ver su ficha aquí.
         </p>
         <ul className={styles.legendKeys}>
           <li>
@@ -177,7 +200,7 @@ function Details({
         <h3>{sel.title}</h3>
         <p className={styles.question}>{sel.question}</p>
         <p className={styles.facts}>
-          {sel.lessons.length} lecciones · {ready === sel.lessons.length ? 'todas disponibles' : `${ready} disponibles`} · {done} completadas por ti
+          {sel.lessons.length} lecciones · {ready === sel.lessons.length ? 'todas disponibles' : `${ready} disponibles`} · {done} hechas por ti
         </p>
         <div className={styles.sideActions}>
           <a className="btn btn-primary" href={sel.url}>
