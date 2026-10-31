@@ -537,7 +537,7 @@ export function makeLasso(seed = 7, m = 40, n = 60, frac = 0.06): Lasso {
     const w = atv(A, av(A, v), n);
     const nw = Math.hypot(...w);
     L = nw / Math.hypot(...v);
-    v = w.map((x) => x / nw) as Float64Array;
+    v = Float64Array.from(w, (x) => x / nw);
   }
   return { m, n, A, b, lam, L: L * 1.001 };
 }

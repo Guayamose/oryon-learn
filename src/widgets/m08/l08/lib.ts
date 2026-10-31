@@ -233,7 +233,7 @@ export function dswSequence(t0: BNode | null): number[] {
     for (let i = 0; i < count; i++) {
       const child: BNode | null = scanner === null ? t : (findNode(t, scanner) as BNode).r;
       if (!child || !child.r) break;
-      const top = child.r.id;
+      const top: number = child.r.id;
       seq.push(top);
       t = rotateUp(t, top);
       scanner = top;

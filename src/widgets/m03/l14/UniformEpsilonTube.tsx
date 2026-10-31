@@ -174,7 +174,7 @@ export default function UniformEpsilonTube() {
   const runs = useMemo(() => {
     const M = key === 'sin' ? 900 : 700;
     const out: { pts: Vec2[]; outside: boolean }[] = [];
-    let cur: { pts: Vec2[]; outside: boolean } | null = null;
+    let cur = null as { pts: Vec2[]; outside: boolean } | null;
     for (let i = 0; i <= M; i++) {
       const x = s.a + ((s.b - s.a) * i) / M;
       const y = s.f(nn, x);

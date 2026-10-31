@@ -54,8 +54,8 @@ export default function ProperScoringGame() {
     const r = rng(1000 + seed * 31);
     return Array.from({ length: N_ROUNDS }, () => (r.uniform() < p ? 1 : 0)) as (0 | 1)[];
   }, [seed, p]);
-  const ones = outcomes.reduce((s, y) => s + y, 0);
-  const realized = (rule: RuleKey, qq: number) => outcomes.reduce((s, y) => s + lossOf(rule, qq, y), 0) / N_ROUNDS;
+  const ones = outcomes.reduce<number>((s, y) => s + y, 0);
+  const realized = (rule: RuleKey, qq: number) => outcomes.reduce<number>((s, y) => s + lossOf(rule, qq, y), 0) / N_ROUNDS;
 
   const setQc = (v: number) => {
     setQ(Math.round(clamp(v, 0.01, 0.99) * 100) / 100);

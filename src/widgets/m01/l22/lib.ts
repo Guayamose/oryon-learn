@@ -87,7 +87,7 @@ export function tyKey(t: Ty): string {
 }
 export const tyEq = (a: Ty, b: Ty) => tyKey(a) === tyKey(b);
 
-const isNeg = (t: Ty): t is { k: 'arr'; a: Ty; b: Ty } => t.k === 'arr' && t.b.k === 'bot';
+const isNeg = (t: Ty): boolean => t.k === 'arr' && t.b.k === 'bot';
 
 /** Texto Unicode con los paréntesis mínimos. Niveles: → 1, ∨ 2, ∧ 3, ¬ y átomos 4. */
 export function tyStr(t: Ty, p = 0): string {

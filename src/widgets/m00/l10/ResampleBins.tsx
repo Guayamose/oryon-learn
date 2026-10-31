@@ -48,7 +48,7 @@ export default function ResampleBins() {
   const narrow = useNarrow();
 
   const assign = TICKS.map(([s]) => binOf(s, closed));
-  const bars = [];
+  const bars: { k: number; stamp: number; n: number; o: number; h: number; l: number; c: number; complete: number; future: number }[] = [];
   for (let k = K_MIN; k <= K_MAX; k++) {
     const idx = TICKS.map((_, i) => i).filter((i) => assign[i] === k);
     if (!idx.length) continue;

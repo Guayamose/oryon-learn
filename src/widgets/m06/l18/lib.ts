@@ -216,7 +216,7 @@ export function newton(D: Logistic, lam: number, iters = 25): { w: Float64Array;
     for (let j = 0; j < d; j++) nu += u[j] * u[j];
     nu = Math.sqrt(nu);
     lamMax = nu / n;
-    v = u.map((t) => t / (nu || 1)) as Float64Array;
+    v = Float64Array.from(u, (t) => t / (nu || 1));
   }
   Lmax = lamMax / 4 + lam;
   return { w, fStar: lossFull(D, w, lam), L: Lmax };

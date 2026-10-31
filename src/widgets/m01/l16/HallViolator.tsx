@@ -66,6 +66,7 @@ function describe(fr: MatchFrame, g: Bip, size: number): string {
         ? `Emparejamiento máximo con $|M| = ${size} = |X|$: todos los candidatos tienen puesto. El certificado del sí es el propio $M$.`
         : `Máximo: $|M| = ${size} < ${g.nx} = |X|$. Certificado del no: $S = ${setText(fr.S, XL)}$ tiene ${fr.S.length} candidatos y solo ${fr.NS.length} puesto${fr.NS.length === 1 ? '' : 's'} en $N(S)$. Su déficit, ${fr.S.length - fr.NS.length}, es justo lo que le falta a $M$.`;
   }
+  return '';
 }
 
 export default function HallViolator() {

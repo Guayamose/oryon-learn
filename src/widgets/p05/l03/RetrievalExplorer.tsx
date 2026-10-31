@@ -27,7 +27,7 @@ const FEATURES = [
   { name: 'vulnerabilidad', terms: ['cve-2099-0001', 'cve-2099-0002', 'parche', 'vulnerabilidad', 'vulnerable', 'corrige'] },
   { name: 'acceso', terms: ['api', 'clave', 'autentica', 'acceso'] },
 ];
-const tokens = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? [];
+const tokens = (s: string): string[] => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? [];
 const vector = (text: string) => {
   const words = tokens(text);
   return FEATURES.map((f) => words.filter((w) => f.terms.includes(w)).length);

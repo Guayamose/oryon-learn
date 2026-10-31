@@ -14,7 +14,7 @@ import { dpllGen, dpllTrace, median, mulberry, php, r2, randomKSat, type FastRes
 const NMIN = 3;
 const NMAX = 9;
 const NRAND = 11;
-const fact = (n: number) => (n <= 1 ? 1 : n * fact(n - 1));
+const fact = (n: number): number => (n <= 1 ? 1 : n * fact(n - 1));
 const binom2 = (n: number) => (n * (n - 1)) / 2;
 const fmt = (x: number) => (x < 1e4 ? String(Math.round(x)) : Math.round(x).toLocaleString('es-ES').replace(/\./g, ' '));
 

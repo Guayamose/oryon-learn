@@ -162,7 +162,7 @@ export default function SumAsProduct() {
           <Readout label="$\Var$ de A, B y A + B" value={`${num(pmfVar(a), 2)} + ${num(pmfVar(b), 2)} = ${num(pmfVar(s), 2)}`} />
           {dirac && (
             <Callout tone="info">
-              Una pmf concentrada en $k$ tiene $\varphi(t) = e^{itk}$, un giro de ángulo $kt$: sumar una constante desplaza la ley y gira la curva.
+              Una pmf concentrada en $k$ tiene {String.raw`$\varphi(t) = e^{itk}$`}, un giro de ángulo $kt$: sumar una constante desplaza la ley y gira la curva.
             </Callout>
           )}
         </>

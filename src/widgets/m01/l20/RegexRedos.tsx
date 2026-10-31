@@ -94,7 +94,7 @@ export default function RegexRedos() {
       } else bt.push(null);
       if ('states' in nfa) {
         const r = nfaRun(nfa, s, mode);
-        nf.push({ steps: r.steps, matched: r.matched });
+        nf.push({ steps: r.steps, matched: r.matched === true });
       }
     }
     return { bt, nf, nfa, capAt: bt.findIndex((x) => x === null) + 1 };

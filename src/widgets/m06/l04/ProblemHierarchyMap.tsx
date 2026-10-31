@@ -143,7 +143,7 @@ export default function ProblemHierarchyMap() {
 
   const active = TERMS.filter((t) => on.includes(t.id));
   const nonconvex = active.some((t) => t.rank === -1);
-  const rank: Rank = nonconvex ? -1 : (active.reduce((r, t) => Math.max(r, t.rank), 0) as Rank);
+  const rank: Rank = nonconvex ? -1 : (active.reduce<number>((r, t) => Math.max(r, t.rank), 0) as Rank);
   const c = canon(active, m, n, k);
   const narrow = W < 420;
 

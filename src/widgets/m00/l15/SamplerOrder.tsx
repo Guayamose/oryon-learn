@@ -137,7 +137,7 @@ export default function SamplerOrder() {
   const message = (() => {
     if (kind === 'seq')
       return 'Con el sampler secuencial cada época es idéntica y los lotes heredan el orden del fichero: los primeros son solo de la clase A y la B se concentra al final, donde además drop_last descarta siempre las mismas muestras. Si los datos están ordenados por clase, por fecha o por longitud, el gradiente de cada paso está sesgado.';
-    if (sameEpochs && kind !== 'seq') return 'Las tres épocas son idénticas: al volver a sembrar el generador al empezar cada época se repite la misma permutación. Siembra una vez, antes del bucle de épocas.';
+    if (sameEpochs) return 'Las tres épocas son idénticas: al volver a sembrar el generador al empezar cada época se repite la misma permutación. Siembra una vez, antes del bucle de épocas.';
     if (kind === 'random') return dropLast && plans.some((p) => p.dropped) ? 'Sin reemplazo cada época es una permutación: nunca hay duplicados. Con drop_last, las muestras que caen en el lote incompleto cambian de una época a otra, así que es muy raro que una se pierda en todas.' : 'Sin reemplazo cada época es una permutación: cada muestra aparece exactamente una vez.';
     if (kind === 'replace') return `Con reemplazo hay ${st.dup} repeticiones y ${N - st.seen} muestras sin ver en esta época. En media, una fracción $(1 - 1/n)^n \\approx e^{-1} \\approx 37\\,\\%$ se queda sin ver.`;
     const all = [0, 1, 2].map(stats);
@@ -179,7 +179,7 @@ export default function SamplerOrder() {
           <Readout label={`época ${curEpoch + 1}: repeticiones`} value={`${st.dup}`} color={st.dup ? C_BAD : undefined} />
           <Readout label={`época ${curEpoch + 1}: clase B en lo visto`} value={`${pct(st.fracB)} (datos: 25 %)`} color={C_B} />
           <Readout label="nunca vistas en las 3 épocas" value={neverAll === null ? '…' : `${neverAll}`} emphasis={!!neverAll} />
-          <Callout tone={kind === 'seq' || (sameEpochs && kind !== 'seq') ? 'warn' : 'info'}>
+          <Callout tone={kind === 'seq' || sameEpochs ? 'warn' : 'info'}>
             <RichText text={message} />
           </Callout>
         </>

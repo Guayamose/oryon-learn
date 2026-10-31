@@ -45,7 +45,6 @@ export default defineConfig({
         'd3-contour',
         'd3-zoom',
         'd3-selection',
-        'elkjs/lib/elk.bundled.js',
         'three',
         '@react-three/fiber',
         '@react-three/drei',

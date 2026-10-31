@@ -322,10 +322,10 @@ export default function CountingTree() {
       </div>
       <Legend
         items={[
-          { label: ordered ? 'secuencia permitida' : 'representante canónica (creciente)', color: ordered ? COL_SEQ : COL_CANON, kind: 'dot' },
+          { label: ordered ? 'secuencia permitida' : 'representante canónica (creciente)', color: ordered ? COL_SEQ : COL_CANON, kind: 'dot' as const },
           ...(ordered ? [] : [{ label: 'otra ordenación de la misma selección', color: 'var(--ink-3)', kind: 'dot' as const }]),
           { label: 'rama que repite (descartada)', color: 'var(--ink-3)', kind: 'dash' as const },
-          { label: ordered ? 'secuencia seleccionada' : 'clase seleccionada', color: COL_SEL, kind: 'dot' },
+          { label: ordered ? 'secuencia seleccionada' : 'clase seleccionada', color: COL_SEL, kind: 'dot' as const },
         ].filter((it) => repeat ? !it.label.startsWith('rama') : true)}
       />
       {/* hojas como palabras, agrupadas por clase cuando no importa el orden */}
