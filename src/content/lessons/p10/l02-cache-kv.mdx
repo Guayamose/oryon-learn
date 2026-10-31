@@ -1,0 +1,687 @@
+---
+lesson: p10-l02
+status: completa
+---
+
+import RecomputeStaircase from '@/widgets/p10/l02/RecomputeStaircase';
+import KVCacheGrowth from '@/widgets/p10/l02/KVCacheGrowth';
+import AbsolutePositions from '@/widgets/p10/l02/AbsolutePositions';
+import SpeedupModel from '@/widgets/p10/l02/SpeedupModel';
+
+## El trabajo que la línea base repite
+
+El motor de <Ref to="p10-l01">la lección anterior</Ref> genera así: ejecuta el modelo sobre el prompt, elige el token más probable, lo pega al final y vuelve a ejecutar el modelo sobre **todo** el prefijo. Para producir el token número 500 vuelve a proyectar, capa a capa, las 499 posiciones anteriores, aunque ya lo hizo en la llamada 499 y en la 498 y en todas las demás. Si las salidas de esas posiciones no cambiaran nunca, ese trabajo sería puro desperdicio.
+
+No cambian, y la razón es la <Ref to="m18.causal-mask">máscara causal</Ref>: ninguna posición puede mirar a su derecha, así que añadir texto por la derecha no altera nada de lo que ya estaba calculado. Lo único que una posición nueva necesita del pasado son sus claves y sus valores en cada capa. Si los guardamos, cada llamada posterior al prompt procesa **una** posición en lugar de todas. Esa memoria es la <Ref to="m18.kv-cache">caché KV</Ref>, que en el módulo de transformers viste como idea y que aquí vas a construir, demostrar y medir sobre el modelo propio.
+
+La figura muestra el trabajo de las dos estrategias. Cada fila es una llamada al modelo; cada columna, una posición de entrada (desde 0, como en el código).
+
+<Figure title="La escalera del recálculo" interactive caption="Cada fila es una llamada y cada casilla una posición que esa llamada proyecta. Sin caché, la llamada $i$ vuelve a proyectar todo el prefijo (rojo); con caché, solo la posición nueva (naranja) y el resto se lee de la memoria (azul tenue). Las lecturas cuentan filas proyectadas y pares de atención hasta la fila que muestra la animación.">
+  <RecomputeStaircase client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Sin caché, el trabajo es un trapecio; con caché, una fila (el prefill) más una diagonal.** Con un prompt de $P$ tokens y $G$ tokens generados, la llamada que produce el token $i$ procesa $P + i - 1$ posiciones sin caché y una sola con caché (salvo el prefill, que procesa las $P$ del prompt en ambos casos).
+- **La primera fila es idéntica en los dos modos.** El primer token sale del prefill. La caché no lo acelera: solo abarata lo que viene después.
+- **El cociente de filas crece sin límite con $G$.** Con $P = 6$ y $G = 10$ es $105/15 = 7$; con $G = 16$ ya es $216/21 \approx 10.3$.
+- **La atención no desaparece.** Incluso con caché, la consulta nueva se compara con todas las claves anteriores: lo que se elimina es volver a **calcular** esas claves, no volver a **leerlas**.
+
+Las dos sumas se cuentan en una línea. Sin caché, las llamadas procesan prefijos de longitudes $P, P+1, \dots, P+G-1$; con caché, el prefill procesa $P$ filas y cada una de las $G-1$ llamadas restantes procesa una:
+
+$$
+N_{\text{sin}} = \sum_{i=0}^{G-1} (P+i) = GP + \frac{G(G-1)}{2},\qquad
+N_{\text{con}} = P + G - 1,\qquad
+N_{\text{sin}} - N_{\text{con}} = (G-1)P + \frac{(G-1)(G-2)}{2}.
+$$
+
+Es el número de filas que atraviesa cada proyección por posición (Q, K, V, la salida de la atención y la MLP), en cada capa. Con $P$ fijo, $N_{\text{sin}} = \Theta(G^2)$ y $N_{\text{con}} = \Theta(G)$. La atención empeora un grado más: una llamada sin caché con $t$ posiciones puntúa los $t(t+1)/2$ pares causales, y la suma sobre la generación es $\Theta(G^3)$; con caché, la llamada con $t$ posiciones válidas puntúa $t$ pares y la suma es $\Theta(G^2)$. La caché quita un grado al crecimiento de cada término, pero la atención sobre contexto completo sigue siendo cuadrática en la longitud generada. Esa cuadrática es la que atacan <Ref to="p10-l08">los kernels de atención para contexto largo</Ref> de este mismo proyecto.
+
+## Por qué el pasado se puede guardar
+
+La afirmación «añadir texto por la derecha no cambia el pasado» es un teorema con hipótesis, y cada una de ellas aparecerá después como un error real si se incumple. Fijamos un transformador decodificador como el de la línea base y llamamos $\vb{x}_j^{(\ell)}$ a la representación de la posición $j$ a la entrada de la capa $\ell$ (con $\ell = 0$ para los embeddings), y $\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)}$ a su clave y su valor en esa capa.
+
+<Theorem title="Invariancia causal del prefijo">
+
+Supón que (i) los pesos están fijos durante la generación; (ii) la entrada de la posición $j$ se determina por su token y por su índice absoluto $j$; (iii) toda operación salvo la atención actúa posición a posición (proyecciones, RMSNorm, MLP, residuales); y (iv) la atención de la posición $i$ solo combina claves y valores de posiciones $j \le i$. Entonces, en aritmética exacta, $\vb{x}_i^{(\ell)}$, $\vb{k}_i^{(\ell)}$ y $\vb{v}_i^{(\ell)}$ dependen solo de los tokens $w_0, \dots, w_i$, para toda capa $\ell$. En particular, no cambian al añadir tokens después de $i$.
+
+</Theorem>
+
+La demostración es una inducción sobre las capas. Constrúyela tú:
+
+<ProofExercise id="invariancia-causal" title="Inducción sobre las capas" difficulty={3} statement="Con las hipótesis (i) a (iv), la representación $\vb{x}_i^{(\ell)}$ de cada posición $i$ en cada capa $\ell$ depende solo de los tokens $w_0, \dots, w_i$." setup="Llama $\mathcal{D}(i)$ a la propiedad «depende solo de $w_0, \dots, w_i$» e induce sobre $\ell$." steps={[
+  { prompt: String.raw`¿Cuál es el caso base, $\ell = 0$?`, options: [String.raw`$\vb{x}_i^{(0)}$ es el embedding del token $w_i$ con la información de su índice absoluto $i$, así que cumple $\mathcal{D}(i)$ por la hipótesis (ii).`, String.raw`$\vb{x}_i^{(0)}$ no depende de ningún token, porque es un vector de entrada.`, String.raw`$\vb{x}_i^{(0)}$ depende de todos los tokens, pero el modelo aprende a ignorar los futuros.`], answer: 0, optionNotes: ["Correcto. Si el índice dependiera de la longitud total (por ejemplo, posiciones contadas desde el final), el caso base ya fallaría.", String.raw`Depende del token $w_i$: es su embedding.`, "La causalidad no es algo que el modelo aprenda: la impone la máscara. Aquí no hay nada que ignorar."] },
+  { prompt: String.raw`Supón que todas las $\vb{x}_j^{(\ell)}$ cumplen $\mathcal{D}(j)$. ¿Qué puedes decir de $\vb{k}_j^{(\ell)}$ y $\vb{v}_j^{(\ell)}$?`, options: [String.raw`Cumplen $\mathcal{D}(j)$: son $\vb{x}_j^{(\ell)}$ normalizada, multiplicada por matrices fijas y, en el caso de K, rotada según el índice $j$.`, String.raw`Cumplen $\mathcal{D}(j)$ solo si la cabeza no usa GQA.`, String.raw`Dependen de todo el prefijo, porque la normalización mezcla posiciones.`], answer: 0, optionNotes: ["Correcto: hipótesis (i), (ii) y (iii).", "Agrupar cabezas cambia cuántas K y V hay, no de qué dependen.", "RMSNorm actúa sobre cada vector por separado. Una normalización a lo largo de la secuencia sí violaría (iii), y el teorema dejaría de valer."] },
+  { prompt: String.raw`¿Por qué la salida de atención de la posición $i$ cumple $\mathcal{D}(i)$?`, options: [String.raw`Porque combina $\vb{q}_i^{(\ell)}$ con $\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)}$ para $j \le i$, y cada $\mathcal{D}(j)$ con $j \le i$ implica $\mathcal{D}(i)$.`, String.raw`Porque el softmax asigna peso casi nulo a las posiciones futuras.`, String.raw`Porque la caché ya contiene esas claves.`], answer: 0, optionNotes: [String.raw`Correcto: depender de $w_0, \dots, w_j$ con $j \le i$ es, en particular, depender solo de $w_0, \dots, w_i$.`, "Sin máscara, el peso de una posición futura puede ser cualquiera. Es la máscara, hipótesis (iv), la que lo hace exactamente cero.", "Eso sería circular: la caché es la consecuencia que queremos justificar, no un argumento."] },
+  { prompt: String.raw`¿Cómo se cierra el paso a la capa $\ell+1$?`, options: [String.raw`El residual, la segunda RMSNorm y la MLP actúan sobre la posición $i$ sola, así que $\vb{x}_i^{(\ell+1)}$ cumple $\mathcal{D}(i)$.`, String.raw`Hace falta además que la coma flotante sea asociativa.`, String.raw`Hace falta que el prompt no contenga tokens repetidos.`], answer: 0, optionNotes: ["Correcto. Por inducción, la propiedad vale en todas las capas, y con ella para las K y V de cada capa.", "El teorema es de aritmética exacta. La coma flotante es justo lo que lo rompe en la práctica, como verás en el laboratorio.", "Los tokens repetidos no intervienen en el argumento."] }
+]} conclusion="Por inducción, cada representación, clave y valor de la posición $i$ depende solo de $w_0, \dots, w_i$: queda fija en cuanto se procesa esa posición y puede guardarse." />
+
+El teorema dice algo más fuerte que «se puede guardar algo». La única vía por la que una posición futura lee el pasado es la atención, y la atención solo lee $\vb{k}_j^{(\ell)}$ y $\vb{v}_j^{(\ell)}$. Las representaciones $\vb{x}_j^{(\ell)}$ y las consultas $\vb{q}_j^{(\ell)}$ del pasado no vuelven a usarse. Así que el par $(\vb{k}_j^{(\ell)}, \vb{v}_j^{(\ell)})$, para todas las capas, es exactamente el estado que hay que conservar: guardar menos obligaría a recalcular, y guardar más (las consultas, las salidas de la MLP) no sirve para nada. La otra cara del mismo hecho: la caché es el único canal por el que el pasado influye en el futuro, así que también es un punto natural para **intervenir** el modelo. Sustituir el valor de una posición en una capa cambia todo lo que se genera después sin tocar los pesos, y el proyecto de interpretabilidad mecanicista (P11) usará intervenciones de este tipo para localizar qué información viaja por dónde.
+
+Cada hipótesis tiene su forma de romperse. Cambiar los pesos a mitad de generación rompe (i). Contar posiciones desde el final de la secuencia rompe (ii). Una normalización por lotes a lo largo de la secuencia rompe (iii). Y (iv) falla si la máscara deja ver el futuro, que es justo lo que ocurre si un bloque de varios tokens nuevos se procesa sin máscara, como verás enseguida. Fíjate también en lo que el teorema **no** dice: que dos implementaciones en coma flotante del mismo cálculo den los mismos bits. Esa distancia entre la función y el programa será el tema central del laboratorio.
+
+## Diseño de la caché: forma, capacidad y longitud válida
+
+<Definition title="Caché KV preasignada">
+
+Para un modelo de $L$ capas con $h$ cabezas de consulta, $h_{kv}$ cabezas de clave y valor de dimensión $d_h$, y un lote de $B$ secuencias de igual longitud, la <Concept id="p10.kv-cache-implementation">caché KV preasignada</Concept> guarda, para cada capa $\ell$, dos tensores $\mat{K}^{(\ell)}, \mat{V}^{(\ell)} \in \R^{B \times h_{kv} \times C \times d_h}$ de **capacidad** $C$ fija y un contador de **longitud válida** $s^{(\ell)} \le C$. Su contrato tiene dos operaciones:
+
+- `update(l, k, v, pos)` escribe un bloque de $n \ge 1$ posiciones en `[pos, pos + n)` y exige `pos == s` (sin huecos ni sobrescrituras) y `pos + n <= C` (sin desbordamiento). Después, $s^{(\ell)} \leftarrow \text{pos} + n$.
+- `get(l)` devuelve las vistas `K[:, :, :s]` y `V[:, :, :s]`: la parte válida y nada más.
+
+</Definition>
+
+Cada decisión del contrato responde a un error concreto. **Preasignar** evita la alternativa ingenua, `torch.cat` en cada paso, que copia toda la caché para añadir una posición: $\Theta(t)$ bytes por paso y $\Theta(G^2)$ en total, además de fragmentar el asignador. **El contador** separa capacidad de contenido: la memoria reservada contiene basura (`torch.empty` no inicializa) y solo el contador dice qué parte es estado. **La comprobación `pos == s`** convierte un error de índice, que de otro modo produciría salidas plausibles y falsas, en una excepción inmediata. **Un contador por capa**, y no uno global, permite verificar que todas las capas avanzan juntas; el laboratorio lo comprueba al final de cada generación.
+
+La caché guarda K y V **antes** de expandirlas para <Ref to="m18.grouped-query-attention">GQA</Ref>. Con $h$ cabezas de consulta y $h_{kv}$ de clave y valor, cada cabeza KV sirve a un grupo de $h/h_{kv}$ consultas; la expansión (`repeat_interleave` en el eje de cabezas) se hace al leer, en cada llamada. Guardar la versión expandida multiplicaría la memoria por $h/h_{kv}$ sin aportar información. Con eso, la memoria de la caché para $T$ posiciones válidas y $b$ bytes por componente es
+
+$$
+M = 2 \cdot L \cdot B \cdot h_{kv} \cdot T \cdot d_h \cdot b,
+$$
+
+donde el 2 cuenta K y V. La reserva física usa $C$ en lugar de $T$ y se paga desde el principio. Para SmolLM2-135M ($L = 30$, $h = 9$, $h_{kv} = 3$, $d_h = 64$) en bf16, cada token cuesta $2 \cdot 30 \cdot 3 \cdot 64 \cdot 2 = 23\,040$ bytes, unos 22.5 KiB. Es el cálculo de <Ref to="m18.kv-cache-memory">memoria de la caché</Ref> del módulo de transformers, ahora con un modelo que vas a ejecutar.
+
+<Figure title="La caché crece token a token" interactive caption="Cada fila es una capa con sus dos tensores: K arriba y V abajo, de capacidad $C$. El prefill escribe las $P$ posiciones del prompt (azul) y cada paso de decodificación una más (aguamarina). Cambia de modelo, de capas y de cabezas KV, y compara la memoria válida, la reservada y la de una atención multicabeza equivalente.">
+  <KVCacheGrowth client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **La reserva no cambia durante la generación; la parte válida sí.** Con capacidad fija se paga el máximo desde el primer token. Ajustar la capacidad a cada petición ahorra memoria pero exige saber de antemano cuánto va a durar, que en un servidor no se sabe. La <Ref to="p10-l04">caché paginada</Ref> resuelve ese dilema reservando por bloques.
+- **GQA divide la memoria por $h/h_{kv}$.** Llama 2 7B usa atención multicabeza ($h_{kv} = h = 32$, $d_h = 128$): 512 KiB por token. Llama 3 8B tiene casi la misma forma con $h_{kv} = 8$: 128 KiB por token, cuatro veces menos. La idea viene de la atención multiconsulta de [Shazeer (2019)](https://arxiv.org/abs/1911.02150), que comparte una sola cabeza KV para reducir el tráfico de memoria en decodificación, y de su generalización por grupos de [Ainslie et al. (2023)](https://arxiv.org/abs/2305.13245).
+- **La caché puede pesar más que el modelo.** La lectura «contexto con KV igual a los pesos» es el número de tokens a partir del cual la caché de una sola secuencia ocupa lo mismo que los pesos en bf16: unos 11 700 en SmolLM2-135M, unos 25 700 en Llama 2 7B y unos 122 500 en Llama 3 8B. Con lote $B$ el umbral se divide por $B$. Por eso, en servicio, la caché y no los pesos es lo que limita cuántas peticiones caben a la vez; [Pope et al. (2022)](https://arxiv.org/abs/2211.05102) analizan ese compromiso en detalle.
+- **Los FLOP evitados crecen como $G^2$.** Son las filas evitadas de la fórmula anterior por el coste de las matrices de un bloque.
+
+Un último detalle de diseño: la caché guarda las claves **ya rotadas** con RoPE. Cada clave se rota una vez, con su posición absoluta, en la llamada que la escribe, y no se vuelve a tocar. La siguiente sección explica por qué eso funciona y cómo se rompe.
+
+```python run title="Bytes, filas y pares: las fórmulas contra el recuento directo"
+def kv_bytes(layers, kv_heads, head_dim, tokens, batch=1, bytes_per=2):
+    return 2 * layers * batch * kv_heads * tokens * head_dim * bytes_per
+
+print("SmolLM2-135M, bytes por token:", kv_bytes(30, 3, 64, 1))
+print("Llama 2 7B y Llama 3 8B, KiB por token:", kv_bytes(32, 32, 128, 1) / 1024, kv_bytes(32, 8, 128, 1) / 1024)
+print("SmolLM2-135M, 2048 posiciones, MiB:", kv_bytes(30, 3, 64, 2048) / 2**20)
+
+for P, G in [(6, 10), (6, 16), (16, 2048)]:
+    rows_sin = sum(P + i for i in range(G))                       # cada llamada reproyecta todo
+    rows_con = P + (G - 1)                                        # prefill y una fila por paso
+    pairs_sin = sum((P + i) * (P + i + 1) // 2 for i in range(G))
+    pairs_con = P * (P + 1) // 2 + sum(P + i for i in range(1, G))
+    assert rows_sin == G * P + G * (G - 1) // 2 and rows_con == P + G - 1
+    assert rows_sin - rows_con == (G - 1) * P + (G - 1) * (G - 2) // 2
+    print(f"P={P}, G={G}: filas {rows_sin} frente a {rows_con} ({rows_sin / rows_con:.1f}x), "
+          f"pares {pairs_sin} frente a {pairs_con} ({pairs_sin / pairs_con:.1f}x)")
+```
+
+## Prefill y decodificación: un contrato de posiciones
+
+La <Concept id="p10.prefill-decode-split">separación entre prefill y decodificación</Concept> divide la generación en dos clases de llamada al **mismo** modelo con la misma caché:
+
+- **Prefill.** Entran las $P$ posiciones del prompt a la vez. Cada capa calcula sus Q, K y V en paralelo, escribe K y V en las posiciones $0, \dots, P-1$ y aplica la atención con la máscara causal cuadrada. Solo hace falta la fila de logits de la última posición: de ella sale el primer token.
+- **Decodificación.** Entra **un** token, el último elegido, en la posición absoluta siguiente a las ya escritas. Cada capa calcula su Q, K y V, escribe K y V en esa posición y compara su consulta con todas las claves válidas, incluida la suya. No hace falta máscara: ninguna clave escrita está en su futuro.
+
+Ojo con el contador. El token que acaba de elegirse todavía no está en la caché: es una salida, no una entrada ya procesada. Tras generar $G$ tokens, la caché contiene $P + G - 1$ posiciones, porque el último token elegido nunca se ha introducido en el modelo. Por eso el laboratorio reserva capacidad $P + G - 1$, ni una más.
+
+Las dos clases son casos de una sola regla. Supón que la caché tiene $S$ posiciones válidas y entra un bloque de $K$ tokens nuevos. Sus posiciones absolutas son $S, S+1, \dots, S+K-1$; tras escribirlos, hay $S + K$ claves. La consulta $i$ del bloque ($0 \le i < K$) ocupa la posición $S + i$, y la máscara correcta es
+
+$$
+\text{visible}(i, j) \iff j \le S + i, \qquad 0 \le i < K,\ 0 \le j < S + K.
+$$
+
+El prefill es el caso $S = 0$, $K = P$ (la máscara cuadrada de siempre). La decodificación es $K = 1$: la única fila ve las $S + 1$ columnas, todas. Con $1 < K$ y $S > 0$ tienes un prefill **por trozos**, que los servidores usan para no bloquear la GPU con prompts largos y que el laboratorio usa como prueba.
+
+Con <Ref to="m18.rope">RoPE</Ref> la regla de posiciones se extiende a las rotaciones. Para cada par de coordenadas con frecuencia $\theta$, la consulta de la posición $m$ se multiplica por la rotación $\mat{R}_{m\theta}$ y la clave de la posición $n$ por $\mat{R}_{n\theta}$. La propiedad que hace funcionar la caché es que la puntuación solo depende de la diferencia:
+
+<Derivation steps={[
+  { tex: String.raw`(\mat{R}_{m\theta}\vb{q})\T(\mat{R}_{n\theta}\vb{k}) = \vb{q}\T\mat{R}_{m\theta}\T\mat{R}_{n\theta}\vb{k}`, note: "Traspuesta de un producto." },
+  { tex: String.raw`\mat{R}_{m\theta}\T = \mat{R}_{-m\theta}`, note: "Una rotación es ortogonal: su inversa es su traspuesta, que es la rotación del ángulo opuesto." },
+  { tex: String.raw`\mat{R}_{-m\theta}\mat{R}_{n\theta} = \mat{R}_{(n-m)\theta}`, note: "Las rotaciones del plano componen sumando ángulos." },
+  { tex: String.raw`(\mat{R}_{m\theta}\vb{q})\T(\mat{R}_{n\theta}\vb{k}) = \vb{q}\T\mat{R}_{(n-m)\theta}\,\vb{k}`, note: String.raw`La puntuación ve la distancia $m - n$, no las posiciones por separado. Es la propiedad de diseño de RoPE ([Su et al., 2021](https://arxiv.org/abs/2104.09864)).` }
+]} />
+
+Dos consecuencias para la implementación. La primera: como la clave de la posición $n$ se guarda ya multiplicada por $\mat{R}_{n\theta}$, sirve tal cual para cualquier consulta futura; volver a rotarla cambiaría la distancia. La segunda: la consulta nueva **debe** rotarse con su posición absoluta $m = S + i$. Si una implementación usa el índice dentro de la llamada ($m = i$, que en decodificación es siempre 0), la puntuación frente a una clave guardada ve la distancia $i - n$ en lugar de $S + i - n$: todo el pasado parece $S$ posiciones más cerca. Las claves del propio bloque, en cambio, se rotan con el mismo desplazamiento erróneo y conservan sus distancias relativas, lo que hace el error más difícil de ver en pruebas pequeñas.
+
+<Figure title="El índice que no se reinicia" interactive caption="Filas: las $K$ consultas nuevas, en sus posiciones absolutas. Columnas: las $S + K$ claves. El número de cada casilla es la distancia $m - n$ que ve RoPE. Elige la implementación correcta y los tres errores, y pulsa una casilla para ver en el dial el ángulo entre consulta y clave en una frecuencia: la línea discontinua marca dónde debería estar la consulta.">
+  <AbsolutePositions client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **«Triángulo arriba a la izquierda» oculta pasado.** Una máscara causal construida como si las filas fueran las posiciones $0, \dots, K-1$ deja a la consulta $i$ ver solo las columnas $0, \dots, i$. Es exactamente lo que hace `is_causal=True` en `scaled_dot_product_attention` de PyTorch con una matriz no cuadrada: [su documentación](https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html) indica que la máscara se alinea con la esquina superior izquierda. Con $K = 1$ y $S > 0$, la única consulta solo vería la clave 0.
+- **«Bloque sin máscara» filtra el futuro.** Leer el bloque entero sin máscara es correcto con $K = 1$ (pon $K = 1$ y el aviso desaparece) y falso con $K > 1$: las primeras filas del bloque ven claves posteriores.
+- **«RoPE reiniciada» deja la máscara intacta y estropea las distancias** frente a la caché: todas restan $S$. Con $S = 0$ no hay error, y por eso el prefill de una ruta con este fallo es correcto y el primer token coincide siempre. El error solo puede aparecer desde el segundo token.
+
+La máscara del laboratorio implementa la regla con índices absolutos, en una línea: `blocked = arange(S + K)[None, :] > (S + arange(K))[:, None]`. Funciona para el prefill, el prefill por trozos y la decodificación sin casos especiales.
+
+<Warning title="Errores típicos de una caché KV">
+
+- **RoPE con posiciones relativas a la llamada.** Síntoma: el primer token siempre coincide y la divergencia empieza en el segundo o más tarde. Corrección: pasar a cada llamada su posición de inicio $S$ y rotar con $S + i$.
+- **Leer toda la capacidad preasignada.** Si la atención recibe `K[:, :, :C]` en lugar de `K[:, :, :s]`, las posiciones sin escribir entran en el softmax. Con memoria recién reservada que resulte contener ceros, el error puede pasar desapercibido en una prueba; por eso el laboratorio rellena la zona libre con `NaN` antes de comparar.
+- **Verificar con muestreo aleatorio.** Con muestreo, dos ejecuciones correctas pueden producir textos distintos y dos incorrectas pueden coincidir por azar. La prueba de corrección usa decodificación voraz, que hace de la salida una función determinista de los logits, y además compara los logits.
+- **Guardar K y V expandidas para GQA.** Multiplica la memoria por $h/h_{kv}$ sin cambiar el resultado.
+- **Mezclar longitudes en el lote con un solo contador.** Secuencias de longitudes distintas necesitan su propia longitud válida, sus posiciones y una <Ref to="m18.padding-mask">máscara de padding</Ref>. El laboratorio procesa lotes de longitud uniforme.
+
+</Warning>
+
+## Laboratorio: la caché desde cero
+
+El laboratorio reescribe aquí el modelo propio de <Ref to="p10.llama-weights-own-implementation">la carga de pesos Llama</Ref> (cada página de Atlas tiene su propio kernel, así que no depende de celdas de la lección anterior) y le añade la caché. Usa el mismo checkpoint y revisión: [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M). Necesita una GPU con CUDA, PyTorch y Transformers. Todos los tamaños se leen de variables de entorno con los valores completos por defecto: 100 prompts de 32 tokens en la batería de corrección y salidas de hasta 2048 tokens en la de rendimiento. Con esos valores, la ejecución completa dura del orden de media hora en una GPU de portátil (estimación a partir de los tiempos de nuestra ejecución corta), casi toda en las generaciones largas sin caché; para una primera pasada, `P10_L02_PROMPTS=12`, `P10_L02_CONTEXTS=16,256,1024`, `P10_L02_LENGTHS=16,64,256` y `P10_L02_REPS=1` la reducen a unos tres o cuatro minutos. Es la configuración de la ejecución corta cuyas cifras se comentan más abajo.
+
+La primera celda carga el modelo directamente en la GPU. Incluye una guardia de memoria: un hilo que mide la memoria residente del propio proceso y lo termina si supera un límite. Un barrido mal configurado sin caché puede reservar mucha memoria temporal, y es preferible que el proceso muera a que la máquina deje de responder.
+
+```python run runtime=local title="Carga, configuración y guardia de memoria"
+import math, os, statistics, threading, time
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+
+def memory_guard(limit_gb):
+    """Termina el proceso si su memoria residente supera limit_gb."""
+    import psutil
+    proc = psutil.Process(os.getpid())
+
+    def watch():
+        while True:
+            if proc.memory_info().rss > limit_gb * 2**30:
+                print(f"memoria residente por encima de {limit_gb} GB: se aborta", flush=True)
+                os._exit(3)
+            time.sleep(0.5)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+if not globals().get("GUARD_ON"):
+    memory_guard(float(os.environ.get("P10_L02_MAX_RSS_GB", "8")))
+    GUARD_ON = True
+
+MODEL, REV = "HuggingFaceTB/SmolLM2-135M", "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
+assert torch.cuda.is_available(), "El laboratorio necesita una GPU con CUDA"
+dev = torch.device("cuda")
+torch.backends.cuda.matmul.allow_tf32 = False      # FP32 de verdad en la prueba de paridad
+torch.backends.cudnn.allow_tf32 = False
+
+tok = AutoTokenizer.from_pretrained(MODEL, revision=REV)
+ref = AutoModelForCausalLM.from_pretrained(MODEL, revision=REV, dtype=torch.bfloat16, device_map="cuda",
+                                           low_cpu_mem_usage=True, attn_implementation="eager").eval()
+cfg = ref.config
+rope = getattr(cfg, "rope_parameters", None) or getattr(cfg, "rope_scaling", None) or {}
+assert cfg.model_type == "llama" and rope.get("rope_type", rope.get("type", "default")) == "default"
+assert not cfg.attention_bias and cfg.hidden_act == "silu"
+THETA = rope.get("rope_theta", getattr(cfg, "rope_theta", 10000.0))
+L, HQ, HKV = cfg.num_hidden_layers, cfg.num_attention_heads, cfg.num_key_value_heads
+D = cfg.hidden_size // HQ
+assert HQ % HKV == 0 and D % 2 == 0
+INV_FREQ = 1.0 / THETA ** (torch.arange(0, D, 2, device=dev, dtype=torch.float32) / D)
+
+W16 = dict(ref.state_dict())                        # comparte memoria con la referencia
+W16.setdefault("lm_head.weight", W16["model.embed_tokens.weight"])
+W32 = {k: v.float() for k, v in W16.items() if k != "lm_head.weight"}   # mismos valores, cálculo en FP32
+W32["lm_head.weight"] = W32["model.embed_tokens.weight"] if cfg.tie_word_embeddings else W16["lm_head.weight"].float()
+print(f"{MODEL}: {L} capas, h = {HQ}, h_kv = {HKV}, d_h = {D}; KV por token en bf16: {2 * L * HKV * D * 2} bytes")
+```
+
+`W32` contiene **los mismos valores** que el checkpoint bf16, convertidos a float32 para calcular. No recupera precisión que el checkpoint no tiene; sirve para ejecutar la misma función con un redondeo mucho más fino, y su papel se verá en la prueba de igualdad.
+
+La clase sigue el contrato de la definición al pie de la letra. Las comprobaciones lanzan `ValueError` antes de escribir, así que una llamada rechazada no deja la caché a medias en esa capa.
+
+```python run runtime=local title="La clase KVCache"
+class KVCache:
+    """Por capa, K y V preasignados de forma (B, h_kv, C, d_h) y una longitud válida."""
+
+    def __init__(self, batch, capacity, dtype):
+        shape = (batch, HKV, capacity, D)
+        self.k = [torch.empty(shape, dtype=dtype, device=dev) for _ in range(L)]
+        self.v = [torch.empty(shape, dtype=dtype, device=dev) for _ in range(L)]
+        self.length = [0] * L
+        self.capacity = capacity
+
+    def update(self, layer, k, v, pos):
+        n = k.shape[2]
+        if pos != self.length[layer]:
+            raise ValueError(f"capa {layer}: se escribe en {pos} pero hay {self.length[layer]} posiciones válidas")
+        if pos + n > self.capacity:
+            raise ValueError(f"capa {layer}: {pos} + {n} supera la capacidad {self.capacity}")
+        self.k[layer][:, :, pos:pos + n] = k
+        self.v[layer][:, :, pos:pos + n] = v
+        self.length[layer] = pos + n
+
+    def get(self, layer):
+        n = self.length[layer]
+        return self.k[layer][:, :, :n], self.v[layer][:, :, :n]
+
+    def reset(self):
+        self.length = [0] * L
+
+    def nbytes(self):
+        return sum(t.numel() * t.element_size() for t in self.k + self.v)
+```
+
+El paso hacia delante es el de la línea base con tres cambios: recibe la posición de inicio `pos`, construye la máscara con índices absolutos y, si hay caché, escribe en ella y lee la parte válida. El argumento `bug` inyecta a propósito dos de los errores de la sección anterior; una prueba que no detecta un error inyectado no vale nada, y lo comprobaremos.
+
+```python run runtime=local title="Paso hacia delante con caché y generación voraz"
+def rms_norm(x, w):
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + cfg.rms_norm_eps)).to(x.dtype) * w
+
+
+def rotate_half(x):
+    a, b = x.chunk(2, dim=-1)
+    return torch.cat((-b, a), dim=-1)
+
+
+def forward(W, ids, cache=None, pos=0, last_only=True, bug=None):
+    """Logits de las posiciones pos..pos+T-1. Con caché, las anteriores se leen de ella."""
+    B, T = ids.shape
+    assert cache is not None or pos == 0
+    x = F.embedding(ids, W["model.embed_tokens.weight"])
+    absolute = torch.arange(pos, pos + T, device=dev)
+    rope_pos = absolute - pos if bug == "rope-relativa" else absolute   # el error: reiniciar en cada llamada
+    ang = torch.outer(rope_pos.float(), INV_FREQ)
+    ang = torch.cat((ang, ang), dim=-1)
+    cos, sin = ang.cos().to(x.dtype)[None, None], ang.sin().to(x.dtype)[None, None]
+    # La fila i es la posición absoluta pos+i y ve las columnas j <= pos+i.
+    blocked = torch.arange(pos + T, device=dev)[None, :] > absolute[:, None]
+    for l in range(L):
+        p = f"model.layers.{l}."
+        h = rms_norm(x, W[p + "input_layernorm.weight"])
+        q = F.linear(h, W[p + "self_attn.q_proj.weight"]).view(B, T, HQ, D).transpose(1, 2)
+        k = F.linear(h, W[p + "self_attn.k_proj.weight"]).view(B, T, HKV, D).transpose(1, 2)
+        v = F.linear(h, W[p + "self_attn.v_proj.weight"]).view(B, T, HKV, D).transpose(1, 2)
+        q = q * cos + rotate_half(q) * sin
+        k = k * cos + rotate_half(k) * sin             # K se guarda ya rotada con su posición
+        if cache is not None:
+            cache.update(l, k, v, pos)
+            k, v = cache.get(l)
+            if bug == "leer-todo":                     # el error: toda la capacidad, escrita o no
+                k, v = cache.k[l], cache.v[l]
+        k = k.repeat_interleave(HQ // HKV, dim=1)      # GQA: cada cabeza KV sirve a su grupo
+        v = v.repeat_interleave(HQ // HKV, dim=1)
+        s = (q @ k.transpose(-1, -2)) / math.sqrt(D)
+        if bug != "leer-todo":
+            s = s.masked_fill(blocked, torch.finfo(s.dtype).min)
+        a = F.softmax(s, dim=-1, dtype=torch.float32).to(q.dtype)
+        x = x + F.linear((a @ v).transpose(1, 2).reshape(B, T, HQ * D), W[p + "self_attn.o_proj.weight"])
+        h = rms_norm(x, W[p + "post_attention_layernorm.weight"])
+        gate = F.silu(F.linear(h, W[p + "mlp.gate_proj.weight"]))
+        x = x + F.linear(gate * F.linear(h, W[p + "mlp.up_proj.weight"]), W[p + "mlp.down_proj.weight"])
+    if last_only:
+        x = x[:, -1:]
+    return F.linear(rms_norm(x, W["model.norm.weight"]), W["lm_head.weight"]).float()
+
+
+@torch.inference_mode()
+def generate(W, ids, n_new, use_cache, bug=None, keep_logits=False):
+    """Voraz. Devuelve los n_new tokens nuevos y, si se pide, los logits de cada paso."""
+    B, P = ids.shape
+    cache = KVCache(B, P + n_new - 1, W["lm_head.weight"].dtype) if use_cache else None
+    seq, kept = ids, []
+    for i in range(n_new):
+        if not use_cache:
+            logits = forward(W, seq)                                     # recalcula todo el prefijo
+        elif i == 0:
+            logits = forward(W, ids, cache, 0)                           # prefill: P posiciones
+        else:
+            logits = forward(W, seq[:, -1:], cache, P + i - 1, bug=bug)  # una posición, la P+i-1
+        nxt = logits[:, -1].argmax(-1, keepdim=True)
+        seq = torch.cat((seq, nxt), dim=1)
+        if keep_logits:
+            kept.append(logits[:, -1])
+    if use_cache:                                                        # todas las capas, a la par
+        assert cache.length == [P + n_new - 1] * L, cache.length
+    return (seq[:, P:], torch.stack(kept, 1)) if keep_logits else seq[:, P:]
+
+
+with torch.inference_mode():
+    probe = tok("The capital of France is a city with a long history", return_tensors="pt").input_ids.to(dev)
+    err = (forward(W16, probe, last_only=False) - ref(probe, use_cache=False).logits.float()).abs().max().item()
+print(f"paridad con Transformers en bf16, sin caché: error máximo de logits {err:.3g}")
+```
+
+Antes de comparar generaciones completas conviene probar las piezas por separado, con casos diseñados para fallar si el contrato no se cumple: escrituras con hueco, solapadas y en el límite exacto de la capacidad; una zona libre envenenada con `NaN`, que contaminaría cualquier lectura de más; y un prefill por trozos, que ejercita la máscara rectangular con $S = 5$.
+
+```python run runtime=local title="Pruebas del contrato"
+with torch.inference_mode():
+    # 1) Escritura contigua, rechazo de huecos, sobrescrituras y desbordamiento; capas independientes.
+    c = KVCache(1, 4, torch.float32)
+    one = torch.ones(1, HKV, 1, D, device=dev)
+    c.update(0, one, 2 * one, 0)
+    c.update(0, 3 * one.repeat(1, 1, 2, 1), 4 * one.repeat(1, 1, 2, 1), 1)
+    k0, v0 = c.get(0)
+    assert k0.shape == (1, HKV, 3, D) and k0[0, 0, :, 0].tolist() == [1, 3, 3] and v0[0, 0, :, 0].tolist() == [2, 4, 4]
+    assert c.get(1)[0].shape[2] == 0
+    for pos, n in [(5, 1), (2, 1), (3, 2)]:              # hueco, sobrescritura, desbordamiento
+        try:
+            c.update(0, one.repeat(1, 1, n, 1), one.repeat(1, 1, n, 1), pos)
+            raise AssertionError(f"aceptó pos={pos}, n={n}")
+        except ValueError:
+            pass
+    c.update(0, one, one, 3)                             # la última posición libre sí cabe
+    c.reset()
+    assert c.get(0)[0].shape[2] == 0
+    print("contrato de KVCache: correcto")
+
+    # 2) La zona no escrita no influye: se envenena con NaN y la salida no cambia ni un bit.
+    ids = tok("Rain falls because water vapour condenses into droplets", return_tensors="pt").input_ids.to(dev)
+    P = ids.shape[1]
+    clean, poisoned = KVCache(1, P + 8, torch.float32), KVCache(1, P + 8, torch.float32)
+    for t in poisoned.k + poisoned.v:
+        t.fill_(float("nan"))
+    nxt = forward(W32, ids, clean)[:, -1].argmax(-1, keepdim=True)
+    forward(W32, ids, poisoned)
+    a, b = forward(W32, nxt, clean, P), forward(W32, nxt, poisoned, P)
+    assert torch.equal(a, b) and not b.isnan().any()
+    print("zona libre con NaN y lectura de la parte válida: logits idénticos bit a bit")
+    leak = KVCache(1, P + 8, torch.float32)
+    for t in leak.k + leak.v:
+        t.fill_(float("nan"))
+    forward(W32, ids, leak)
+    print("la misma caché leída entera (error inyectado), logits NaN:", bool(forward(W32, nxt, leak, P, bug="leer-todo").isnan().all()))
+
+    # 3) Prefill por trozos: 5 posiciones y después un bloque rectangular con el resto.
+    full = forward(W32, ids, last_only=False)
+    c = KVCache(1, P, torch.float32)
+    forward(W32, ids[:, :5], c, 0, last_only=False)
+    chunk = forward(W32, ids[:, 5:], c, 5, last_only=False)
+    print(f"bloque de {P - 5} consultas sobre {P} claves, FP32: error máximo frente al prefill entero "
+          f"{(chunk - full[:, 5:]).abs().max().item():.2g}")
+    del c, clean, poisoned, leak
+```
+
+### La prueba de igualdad
+
+La prueba de corrección que exige el proyecto es dura: con decodificación voraz, la secuencia generada con caché debe ser **idéntica token a token** a la generada sin caché, en una batería de 100 prompts distintos. Tres decisiones de diseño la hacen fiable.
+
+1. **Voraz, no muestreo.** Con muestreo, la salida es una variable aleatoria y una diferencia no distingue un error de la suerte. Con `argmax`, la salida es una función determinista de los logits.
+2. **Logits solo con el mismo historial.** En cuanto dos generaciones eligen tokens distintos, sus entradas siguientes difieren y comparar sus logits mezcla dos causas. La batería compara los logits de cada paso hasta la primera divergencia, inclusive, y nada después.
+3. **Primero en FP32, después en bf16.** El teorema es de aritmética exacta. FP32 es la mejor aproximación disponible a esa aritmética; bf16 es lo que usarás en producción. Las dos preguntas son distintas y conviene no mezclarlas.
+
+Para cada generación que diverge, la celda también registra el **margen** entre los dos mejores logits de la ruta sin caché en el paso de la divergencia, medido en ulps de bf16 (la distancia entre dos números bf16 consecutivos a esa magnitud: $2^{\lfloor \log_2 \abs{z} \rfloor - 7}$, porque bf16 tiene 8 bits de significando). Y termina con una prueba de mutación: la misma batería con el error de RoPE inyectado.
+
+```python run runtime=local title="Batería de igualdad: FP32, bf16 y un error inyectado"
+N_PROMPTS = int(os.environ.get("P10_L02_PROMPTS", "100"))
+N_NEW = int(os.environ.get("P10_L02_NEW", "32"))
+topics = ["why rain falls", "how plants grow", "what causes tides", "how magnets work", "why stars shine",
+          "how vaccines help", "how computers add", "why ice floats", "how bridges stand", "what makes music"]
+frames = ["Explain {} to a student.", "Summarize {} for a beginner.", "Describe {} with an example.",
+          "Teach {} in simple words.", "Write a short paragraph on {}.", "What should we know about {}?",
+          "Give an overview of {}.", "Write a brief lesson about {}.", "Help me understand {}.",
+          "Start an explanation of {}."]
+PROMPTS = [f.format(t) for f in frames for t in topics][:N_PROMPTS]
+assert len(set(PROMPTS)) == len(PROMPTS)
+
+
+def first_divergence(a, b):
+    diff = (a != b).nonzero()
+    return None if len(diff) == 0 else int(diff[0])
+
+
+def battery(W, prompts, bug=None):
+    """Generación voraz con y sin caché, prompt a prompt (lote 1, sin padding)."""
+    same, firsts, max_err, ulps = 0, [], 0.0, []
+    for text in prompts:
+        ids = tok(text, return_tensors="pt").input_ids.to(dev)
+        a, la = generate(W, ids, N_NEW, use_cache=False, keep_logits=True)
+        b, lb = generate(W, ids, N_NEW, use_cache=True, bug=bug, keep_logits=True)
+        j = first_divergence(a[0], b[0])
+        upto = N_NEW if j is None else j + 1            # solo logits con el mismo historial
+        max_err = max(max_err, (la[0, :upto] - lb[0, :upto]).abs().max().item())
+        if j is None:
+            same += 1
+        else:
+            firsts.append(j + 1)                         # 1 = el token que sale del prefill
+            top = la[0, j].topk(2).values
+            ulp = 2.0 ** (math.floor(math.log2(abs(top[0].item()))) - 7)
+            ulps.append(round((top[0] - top[1]).item() / ulp))
+    return same, firsts, max_err, ulps
+
+
+t0 = time.perf_counter()
+for name, W in [("fp32", W32), ("bf16", W16)]:
+    same, firsts, err, ulps = battery(W, PROMPTS)
+    print(f"{name}: {same}/{len(PROMPTS)} generaciones idénticas de {N_NEW} tokens; "
+          f"error máximo de logits con el mismo historial: {err:.3g}")
+    if firsts:
+        print(f"   primer token distinto: {sorted(firsts)}")
+        print(f"   margen entre los dos mejores logits sin caché allí, en ulps de bf16: {sorted(ulps)}")
+n_bug = min(20, len(PROMPTS))
+same, firsts, _, _ = battery(W32, PROMPTS[:n_bug], bug="rope-relativa")
+print(f"fp32 con RoPE relativa a la llamada (error inyectado): {same}/{n_bug} idénticas; "
+      f"primer token distinto: mínimo {min(firsts) if firsts else '-'}, mediana {statistics.median(firsts) if firsts else '-'}")
+print(f"tiempo de la batería: {time.perf_counter() - t0:.0f} s")
+```
+
+### Lo que dice la batería
+
+La salida que comentamos es la de nuestra **ejecución corta** de verificación, con 12 prompts de 32 tokens (`P10_L02_PROMPTS=12`); la completa usa los 100. Tres resultados, y los tres enseñan algo.
+
+**En FP32, 12 de 12 generaciones idénticas**, con un error máximo de logits de $7.06 \times 10^{-5}$ mientras el historial coincide. Ese número es la huella de la coma flotante: las dos rutas no ejecutan las mismas operaciones (una multiplica matrices de $t$ filas, la otra de una) y suman en otro orden. Con un error así, para que la decisión voraz cambie haría falta que los dos mejores logits estuvieran a menos de $10^{-4}$ el uno del otro, algo raro cuando el logit ganador vale entre 10 y 40, como en este modelo. Con 100 prompts y 3200 decisiones esperamos el mismo resultado, 100 de 100; si alguna generación divergiera, el procedimiento es mirar el margen en ese paso antes de sospechar de la lógica.
+
+**Con el error de RoPE inyectado, 0 de 12**, con la primera divergencia como pronto en el segundo token (mínimo 2, mediana 3). Es exactamente la firma que predijo la figura anterior: el prefill es correcto ($S = 0$), así que el primer token no puede fallar, y a veces el segundo tampoco porque el error desplaza los logits sin cambiar su máximo. La prueba detecta el fallo en todos los prompts: tiene dientes.
+
+**En bf16, 8 de 12.** Las cuatro divergencias aparecen tarde (tokens 14, 24, 30 y 32) y en las cuatro el margen entre los dos mejores logits de la ruta sin caché era de **0 o 1 ulp** de bf16. Un margen de 0 ulps es un empate exacto: dos tokens con el mismo logit representable, y `argmax` elige el de menor índice. El error máximo de logits, 0.688, es diez mil veces mayor que en FP32 porque bf16 redondea cada activación a 8 bits de significando y las diferencias de orden de suma se propagan por las 30 capas.
+
+¿Es un error de la caché? No, y el argumento es preciso. El teorema garantiza la igualdad de la **función**; las dos rutas son dos **programas** en coma flotante que la aproximan con redondeos distintos, porque las bibliotecas eligen kernels y órdenes de reducción según la forma de la operación. [He y Thinking Machines Lab (2025)](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) llaman a la propiedad que falta **invariancia al lote**: que el resultado de una fila no dependa de cuántas filas la acompañan. Ninguna de las dos rutas es la verdadera: la ruta sin caché es otro redondeo de la misma función, no una referencia exacta. Lo que sí debe exigirse es lo que la batería comprueba: igualdad en FP32, donde el redondeo es demasiado fino para cambiar decisiones salvo en empates casi exactos, y divergencias en bf16 que ocurren solo en empates de pocos ulps. Si quisieras igualdad bit a bit también en bf16, necesitarías kernels invariantes al lote, que fijan el orden de reducción con independencia de la forma, a costa de rendimiento.
+
+<Quiz id="bf16-divergencia" title="Leer una batería en bf16" difficulty={3} question="Tu batería da 100 de 100 generaciones idénticas en FP32 y 81 de 100 en bf16. En las 19 divergencias de bf16, el margen entre los dos mejores logits de la ruta sin caché era de 0, 1 o 2 ulps. ¿Qué concluyes?" options={["La lógica de la caché es correcta; las divergencias de bf16 son redondeos distintos de la misma función que deciden empates de otra manera. Ninguna de las dos rutas bf16 es la salida exacta.", "Hay un error de posiciones que solo se manifiesta con poca precisión; hay que revisar RoPE.", "La ruta con caché es menos precisa que la ruta sin caché y debe desactivarse en producción.", "Hay que comparar con una tolerancia mayor hasta que las 100 generaciones coincidan."]} answer={0} optionNotes={["Correcto. FP32 certifica la lógica; los márgenes de pocos ulps explican cada divergencia de bf16.", "Un error de posiciones es sistemático: rompería también la batería en FP32 y no esperaría a los empates. Compara con la prueba de mutación, que falla en todos los prompts.", "No hay ruta privilegiada: la ruta sin caché también redondea, solo que en otro orden. En bf16 ambas son aproximaciones igual de legítimas de la función.", "La comparación de secuencias no tiene tolerancia: un token es igual o no. Aumentar la tolerancia de los logits no cambia qué token se elige, solo oculta la información."]} explanation="El margen en ulps es el dato que separa un error de lógica (divergencias con márgenes grandes, también en FP32) de un empate numérico (márgenes de 0 a 2 ulps, solo en baja precisión)." />
+
+### Con la biblioteca
+
+Transformers implementa la misma idea en sus clases de caché (`DynamicCache`, que crece por concatenación, y `StaticCache`, preasignada como la nuestra), y `generate(use_cache=...)` permite activarla o no. La celda repite la comparación con la biblioteca y además contrasta nuestra caché con la suya, token a token, sobre los primeros prompts de la batería.
+
+```python run runtime=local title="La misma pregunta a Transformers"
+HF_PROMPTS = PROMPTS[:min(20, len(PROMPTS))]
+same_hf = same_ours = 0
+for text in HF_PROMPTS:
+    ids = tok(text, return_tensors="pt").input_ids.to(dev)
+    kw = dict(max_new_tokens=N_NEW, min_new_tokens=N_NEW, do_sample=False, pad_token_id=tok.eos_token_id)
+    with torch.inference_mode():
+        hf_cache = ref.generate(ids, use_cache=True, **kw)[0, ids.shape[1]:]
+        hf_plain = ref.generate(ids, use_cache=False, **kw)[0, ids.shape[1]:]
+    ours = generate(W16, ids, N_NEW, use_cache=True)[0]
+    same_hf += bool(torch.equal(hf_cache, hf_plain))
+    same_ours += bool(torch.equal(ours, hf_cache))
+print(f"Transformers bf16, con su caché frente a sin caché: {same_hf}/{len(HF_PROMPTS)} idénticas")
+print(f"nuestra caché bf16 frente a la caché de Transformers: {same_ours}/{len(HF_PROMPTS)} idénticas")
+```
+
+En la ejecución corta, Transformers con su caché coincidió con Transformers sin caché en **8 de 12** generaciones, la misma proporción que la nuestra, y nuestra caché coincidió con la suya en **12 de 12**. La biblioteca tiene el mismo fenómeno, por la misma razón, y nuestra ruta con caché reproduce token a token la suya, porque ejecuta las mismas operaciones con las mismas formas. Es la confirmación independiente que faltaba: las divergencias de bf16 no son un defecto de nuestra implementación.
+
+## Rendimiento: cuándo se nota la caché en el reloj
+
+La caché elimina casi todas las filas proyectadas. ¿Acelera en la misma proporción? La respuesta depende de qué limita una llamada. En la línea base, cada llamada lanza desde Python del orden de mil kernels pequeños (unas 45 operaciones por capa en 30 capas), y la GPU termina cada uno antes de que llegue el siguiente. Mientras eso ocurra, la llamada cuesta lo mismo procese 1 posición o 200: su duración la marca un **suelo** de lanzamiento, no el trabajo. La última celda mide primero ese efecto en llamadas sueltas y después la generación completa con el <Ref to="p10.inference-metrics-harness">arnés de métricas</Ref> de la lección anterior (sincronización y token disponible en la CPU en cada paso).
+
+```python run runtime=local title="Coste por llamada, aceleración y memoria"
+CONTEXTS = [int(x) for x in os.environ.get("P10_L02_CONTEXTS", "16,256,1024,2048").split(",")]
+LENGTHS = [int(x) for x in os.environ.get("P10_L02_LENGTHS", "16,64,256,1024,2048").split(",")]
+REPS = int(os.environ.get("P10_L02_REPS", "3"))
+
+
+def median_ms(fn, n=5):
+    fn()
+    samples = []
+    for _ in range(n):
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        fn()
+        torch.cuda.synchronize()
+        samples.append(1e3 * (time.perf_counter() - t0))
+    return statistics.median(samples)
+
+
+@torch.inference_mode()
+def timed(W, ids, n_new, use_cache):
+    """Instante en que cada token está en la CPU: TTFT, TPOT, total y tokens."""
+    B, P = ids.shape
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    cache = KVCache(B, P + n_new - 1, W["lm_head.weight"].dtype) if use_cache else None
+    seq, marks = ids, []
+    for i in range(n_new):
+        if not use_cache:
+            logits = forward(W, seq)
+        elif i == 0:
+            logits = forward(W, ids, cache, 0)
+        else:
+            logits = forward(W, seq[:, -1:], cache, P + i - 1)
+        nxt = logits[:, -1].argmax(-1, keepdim=True)
+        seq = torch.cat((seq, nxt), dim=1)
+        nxt.cpu()
+        marks.append(time.perf_counter())
+    return marks[0] - t0, (marks[-1] - marks[0]) / max(1, n_new - 1), marks[-1] - t0, seq
+
+
+with torch.inference_mode():
+    print("coste de una llamada en bf16, lote 1, mediana de 5:")
+    gen = torch.Generator(device=dev).manual_seed(0)
+    for t in CONTEXTS:
+        x = torch.randint(0, cfg.vocab_size, (1, t), generator=gen, device=dev)
+        plain = median_ms(lambda: forward(W16, x))
+        c = KVCache(1, t, torch.bfloat16)
+        forward(W16, x[:, :-1], c, 0)
+
+        def step():
+            c.length = [t - 1] * L          # reescribe siempre la última posición
+            forward(W16, x[:, -1:], c, t - 1)
+
+        print(f"  t = {t:5d}: sin caché (t posiciones) {plain:7.1f} ms | con caché (1 posición) {median_ms(step):6.1f} ms")
+        del c, x
+
+ids = tok(PROMPTS[0], return_tensors="pt").input_ids.to(dev)
+P = ids.shape[1]
+timed(W16, ids, 4, False), timed(W16, ids, 4, True)              # calentamiento
+print(f"\ngeneración voraz en bf16, prompt de {P} tokens, mediana de {REPS} repeticiones:")
+print("      G | TPOT sin  | TPOT con  | total sin | total con | aceleración | mismos tokens")
+for G in LENGTHS:
+    runs = {u: [timed(W16, ids, G, u) for _ in range(REPS)] for u in (False, True)}
+    tpot = {u: 1e3 * statistics.median(r[1] for r in runs[u]) for u in runs}
+    total = {u: statistics.median(r[2] for r in runs[u]) for u in runs}
+    equal = torch.equal(runs[False][0][3], runs[True][0][3])
+    print(f" {G:6d} | {tpot[False]:6.1f} ms | {tpot[True]:6.1f} ms | {total[False]:7.2f} s | {total[True]:7.2f} s |"
+          f" {total[False] / total[True]:10.2f}x | {'sí' if equal else 'no'}")
+
+# Memoria: la caché frente a la fórmula y el pico adicional de cada ruta.
+before = torch.cuda.memory_allocated()
+c = KVCache(1, P + max(LENGTHS) - 1, torch.bfloat16)
+formula = 2 * L * HKV * (P + max(LENGTHS) - 1) * D * 2
+print(f"\ncaché para {P + max(LENGTHS) - 1} posiciones: fórmula {formula / 2**20:.2f} MiB, "
+      f"tensores {c.nbytes() / 2**20:.2f} MiB, asignador {(torch.cuda.memory_allocated() - before) / 2**20:.2f} MiB")
+assert c.nbytes() == formula
+del c
+for u in (False, True):
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    timed(W16, ids, max(LENGTHS), u)
+    print(f"pico de memoria sobre lo ya asignado, {max(LENGTHS)} tokens {'con' if u else 'sin'} caché: "
+          f"{(torch.cuda.max_memory_allocated() - base) / 2**20:.1f} MiB")
+del ids
+torch.cuda.empty_cache()
+```
+
+En la ejecución corta (contextos hasta 1024 y salidas hasta 256 tokens, una repetición, en una GPU de portátil compartida con otros procesos), una llamada sin caché costó 20.1 ms con 16 posiciones, 23.9 ms con 256 y 54.5 ms con 1024; una llamada con caché, entre 23.7 y 27.7 ms en los tres contextos. Procesar 256 posiciones costó lo mismo que procesar una. En la generación completa, la aceleración fue de 1.01, 0.96 y 0.95 para 16, 64 y 256 tokens, con los mismos tokens en ambas rutas. **La caché quitó entre el 90 % y el 99 % de las filas proyectadas y el reloj no se enteró.**
+
+Repetimos la misma ejecución corta más tarde, con la máquina más cargada, y el suelo subió: entre 36 y 38 ms por llamada con caché en los tres contextos, 37.2 y 34.3 ms sin caché con 16 y con 256 posiciones y 60.2 ms con 1024. Las aceleraciones fueron 0.96, 1.06 y 1.13. Las dos ejecuciones difieren hasta en casi dos décimas (0.95 frente a 1.13 con 256 tokens), lo que con una sola repetición en una máquina compartida es ruido de medida; coinciden en lo que importa: con este modelo y estas longitudes, la aceleración se queda cerca de 1. Las dos cifras de corrección, en cambio, se repitieron exactamente (12 de 12 en FP32, 8 de 12 en bf16 con los mismos tokens de divergencia), porque no dependen del reloj. Cuando midas la versión completa, usa varias repeticiones y mira la dispersión antes de interpretar diferencias de un 5 %: cada capa de la ruta con caché lanza dos kernels más (las escrituras en K y en V), y cuando el reloj lo marca el lanzamiento, ese detalle basta para mover el resultado en un sentido u otro.
+
+No es una contradicción, es el suelo. Una llamada cuesta el máximo entre el tiempo de lanzar sus kernels y el tiempo que la GPU tarda en ejecutarlos. Con un modelo de 135 millones de parámetros y menos de mil posiciones, la GPU ejecuta cada kernel antes de que Python lance el siguiente, y quitarle trabajo no acorta nada. Solo cuando la llamada sin caché supera el suelo (con 1024 posiciones ya lo hace) empieza a notarse la caché. La figura convierte ese razonamiento en un modelo explícito.
+
+<Figure title="¿Cuándo se nota la caché?" interactive caption="Modelo de coste, no una medición. A la izquierda, el coste de una llamada sin caché ($t$ posiciones) y con caché (una posición) frente al contexto $t$; a la derecha, la aceleración del tiempo total frente a los tokens generados $G$. Cada llamada dura el máximo entre el suelo $\tau$ y la suma de los techos de cómputo y memoria de sus operaciones. Mueve el suelo, el lote, el tipo de atención y la GPU efectiva. Las líneas discontinuas son las mediciones de la primera ejecución corta.">
+  <SpeedupModel client:visible />
+</Figure>
+
+Lo que deberías haber visto:
+
+- **Con los valores iniciales, la aceleración es 1 hasta unos cientos de tokens.** El modelo, ajustado a la primera ejecución corta (suelo de 25 ms, y 56 ms frente a los 54.5 medidos para una llamada sin caché con 1024 posiciones), sitúa la llamada sin caché por encima del suelo a partir de unas 640 posiciones y predice una aceleración total de 1.2 a 1024 tokens y de 3.0 a 2048. Es la expectativa razonada para la ejecución completa del laboratorio, que llega a 2048: una aceleración modesta que despega al final de la curva. Tu cifra será otra, porque depende del suelo de tu máquina, pero la forma debería ser esa.
+- **Bajar el suelo cambia la historia.** Con $\tau = 1$ ms, el mismo modelo da unos 2.3 a 256 tokens y 15 a 1024. Reducir el coste de lanzamiento es el objetivo de los <Ref to="p10-l03">CUDA Graphs de la lección siguiente</Ref>: la caché crea el margen y los grafos lo hacen visible.
+- **El lote también lo hace visible.** Con $B = 8$ cada llamada sin caché procesa ocho veces más filas y supera el suelo mucho antes. Es lo que aprovecha el <Ref to="p10-l05">batching continuo</Ref>.
+- **Con atención fusionada, la ruta sin caché se abarata mucho.** Buena parte del coste sin caché de la línea base no son las proyecciones sino las matrices de puntuaciones de $t \times t$ que la atención eager escribe y relee en memoria. Una atención fusionada no las materializa, y entonces la caché tarda más en compensar con este suelo.
+
+La memoria se comportó como predice la fórmula. Para las 263 posiciones de la salida más larga, la fórmula da 5.78 MiB y los tensores de la caché suman exactamente eso (la celda lo comprueba con un `assert`); el asignador de PyTorch contabilizó 5.80 MiB, porque reserva por bloques. El pico de memoria por encima de lo ya asignado fue de 9.7 MiB sin caché y 6.9 MiB con caché: la ruta sin caché no guarda estado, pero en cada llamada crea temporales que crecen como $t^2$. En la ejecución completa, con 2048 tokens, cada matriz de puntuaciones de una capa tiene $9 \times 2048 \times 2048$ elementos, unos 72 MiB en bf16 y el doble en el softmax en FP32, mientras que toda la caché ocupa unos 45 MiB: la ruta que «no gasta memoria» es la que más pico tiene.
+
+## Ejercicios
+
+<NumericExercise id="memoria-kv" title="Reservar antes de generar" difficulty={2} question="Un modelo tiene 28 capas y 2 cabezas KV de dimensión 128. ¿Cuántos MiB ocupa su caché KV en bf16 para una sola secuencia con un contexto de 32 768 tokens? Ignora metadatos y temporales; un MiB son $2^{20}$ bytes." answer={896} hints={["Por token y por capa se guardan una clave y un valor por cabeza KV, de 128 componentes cada uno.", "bf16 ocupa 2 bytes por componente."]} solution="$2 \cdot 28 \cdot 2 \cdot 128 \cdot 2 = 28\,672$ bytes por token; por $32\,768$ tokens, $939\,524\,096$ bytes $= 896$ MiB. Con atención multicabeza y, por ejemplo, 12 cabezas KV serían seis veces más: 5.25 GiB solo de estado para una petición." />
+
+<NumericExercise id="filas-evitadas" title="Filas que no se recalculan" difficulty={2} question="Con un prompt de $P = 100$ tokens se generan $G = 50$ tokens. ¿Cuántas filas por proyección y por capa evita la caché frente a la línea base que recalcula el prefijo?" answer={6076} hints={["Sin caché, la llamada que produce el token $i$ procesa $P + i - 1$ filas. Con caché, el prefill procesa $P$ y cada llamada posterior, una.", "Resta las dos sumas, o usa la fórmula de la diferencia."]} solution="$N_{\text{sin}} = 50 \cdot 100 + 50 \cdot 49 / 2 = 6225$ y $N_{\text{con}} = 100 + 49 = 149$. La diferencia es $6076 = 49 \cdot 100 + 49 \cdot 48 / 2$." />
+
+<CodeExercise id="cache-posiciones" title="Escribir sin huecos" difficulty={3} prompt="Completa la clase KVCache en NumPy, con un buffer por capa de forma (lote, cabezas, capacidad, dimensión). update(layer, k, v, pos) recibe bloques k y v de igual forma (lote, cabezas, n, dimensión) con n ≥ 1. Debe lanzar ValueError si la capa no existe, si las formas no encajan, si pos no es exactamente la longitud válida de esa capa (hueco o sobrescritura) o si el bloque no cabe en la capacidad; si todo es correcto, escribe y avanza la longitud. get(layer) devuelve copias de las partes válidas de K y V. Cada capa lleva su propia longitud." starter={`import numpy as np
+
+class KVCache:
+    def __init__(self, layers, batch, heads, capacity, dim):
+        self.shape = (batch, heads, capacity, dim)
+        self.keys = [np.empty(self.shape) for _ in range(layers)]
+        self.values = [np.empty(self.shape) for _ in range(layers)]
+        self.lengths = [0] * layers
+
+    def update(self, layer, k, v, pos):
+        pass
+
+    def get(self, layer):
+        pass`} tests={`import numpy as np
+
+def test_prefill_y_decode():
+    c = KVCache(2, 1, 2, 4, 1)
+    a = np.array([[[[1.], [2.]], [[3.], [4.]]]])
+    c.update(0, a, a + 10, 0)
+    c.update(0, a[:, :, :1, :] + 20, a[:, :, :1, :] + 30, 2)
+    k, v = c.get(0)
+    assert k.shape == (1, 2, 3, 1) and v.shape == k.shape
+    assert list(k[0, 0, :, 0]) == [1, 2, 21]
+    assert list(v[0, 1, :, 0]) == [13, 14, 33]
+    assert c.get(1)[0].shape == (1, 2, 0, 1)
+    k[:] = -5
+    assert c.get(0)[0][0, 0, 0, 0] == 1
+
+def test_rechazos():
+    c = KVCache(1, 1, 1, 2, 1)
+    x = np.ones((1, 1, 1, 1))
+    for layer, k, v, pos in [(0, x, x, 1), (-1, x, x, 0), (1, x, x, 0), (0, x, x[:, :, :0, :], 0), (0, np.ones((1, 2, 1, 1)), np.ones((1, 2, 1, 1)), 0)]:
+        try: c.update(layer, k, v, pos)
+        except ValueError: pass
+        else: assert False, 'Debe rechazar la escritura'
+    c.update(0, x, x, 0)
+    for pos, n in [(0, 1), (1, 2)]:
+        try: c.update(0, np.ones((1, 1, n, 1)), np.ones((1, 1, n, 1)), pos)
+        except ValueError: pass
+        else: assert False, 'Debe rechazar solape o desbordamiento'
+    assert c.get(0)[0].shape[2] == 1
+    c.update(0, x, x, 1)
+    assert c.get(0)[0].shape[2] == 2`} solution={`import numpy as np
+
+class KVCache:
+    def __init__(self, layers, batch, heads, capacity, dim):
+        self.shape = (batch, heads, capacity, dim)
+        self.keys = [np.empty(self.shape) for _ in range(layers)]
+        self.values = [np.empty(self.shape) for _ in range(layers)]
+        self.lengths = [0] * layers
+
+    def update(self, layer, k, v, pos):
+        if not 0 <= layer < len(self.keys):
+            raise ValueError('capa inexistente')
+        b, h, capacity, d = self.shape
+        if k.ndim != 4 or v.shape != k.shape or k.shape[:2] != (b, h) or k.shape[3] != d or k.shape[2] == 0:
+            raise ValueError('forma incorrecta')
+        end = pos + k.shape[2]
+        if pos != self.lengths[layer]:
+            raise ValueError('hueco o sobrescritura')
+        if end > capacity:
+            raise ValueError('desbordamiento')
+        self.keys[layer][:, :, pos:end, :] = k
+        self.values[layer][:, :, pos:end, :] = v
+        self.lengths[layer] = end
+
+    def get(self, layer):
+        if not 0 <= layer < len(self.keys):
+            raise ValueError('capa inexistente')
+        end = self.lengths[layer]
+        return self.keys[layer][:, :, :end, :].copy(), self.values[layer][:, :, :end, :].copy()`} />
+
+<Quiz id="rope-incremental" title="Diverge desde el segundo token" difficulty={3} question="Tu ruta con caché coincide con la referencia en el primer token de todos los prompts y diverge en muchos a partir del segundo o el tercero, también en FP32. Al revisar el código ves que cada llamada construye las fases de RoPE con torch.arange(T), donde T es el número de tokens de esa llamada. ¿Cuál es el diagnóstico?" options={[String.raw`La consulta y la clave del token nuevo se rotan con la posición 0 en lugar de su posición absoluta $S$: frente a las claves guardadas, RoPE ve una distancia $S$ menor que la real. En el prefill $S = 0$, por eso el primer token siempre coincide.`, "Las claves guardadas deben volver a rotarse en cada paso con la posición del token nuevo, para que todas compartan la misma referencia.", "Es redondeo de coma flotante acumulado a lo largo de la generación; basta con ampliar la tolerancia de la comparación.", "La máscara de la llamada de decodificación oculta las claves del pasado, porque con una sola consulta la máscara causal solo permite la diagonal."]} answer={0} optionNotes={["Correcto. La corrección es pasar el inicio $S$ a cada llamada y rotar con $S + i$; las claves guardadas se dejan como están.", String.raw`Volver a rotar las claves cambia su distancia a todas las consultas futuras. Cada clave ya lleva $\mat{R}_{n\theta}$ con su posición absoluta $n$, y eso es exactamente lo que la puntuación necesita.`, "En FP32 los errores de redondeo de esta implementación se quedan por debajo de 1e-4 en los logits; un fallo sistemático desde el segundo token es un error de lógica, y una tolerancia mayor solo lo escondería.", "Con una sola consulta en la posición S y una máscara de índices absolutos, todas las claves escritas son visibles. Además, el código que has revisado es el de las fases de RoPE, no el de la máscara."]} explanation="El síntoma (primer token siempre bien, divergencias desde el segundo, también en FP32) apunta a algo que solo actúa cuando $S > 0$. La prueba de mutación del laboratorio reproduce exactamente este caso." />
+
+<Quiz id="mascara-decode" title="Una consulta y muchas claves" difficulty={3} question="En la llamada de decodificación usas scaled_dot_product_attention(q, k, v, is_causal=True) de PyTorch con q de longitud 1 y k, v con las S + 1 posiciones válidas de la caché (S > 0). ¿Qué calcula?" options={["La consulta solo atiende a la clave 0: la máscara causal de una matriz no cuadrada se alinea con la esquina superior izquierda. Para un único token hay que llamar sin máscara (todas las claves válidas son pasado o presente) o con una máscara de índices absolutos.", "Atiende a todas las claves: PyTorch alinea la máscara rectangular con la esquina inferior derecha, que es lo que necesita la decodificación.", "Lanza un error de forma, porque is_causal exige que consultas y claves tengan la misma longitud.", "Atiende a todas las claves salvo la de su propia posición, que la máscara causal excluye."]} answer={0} optionNotes={["Correcto, y es un error silencioso: el modelo sigue produciendo texto plausible, solo que sin contexto. Es el modo «triángulo arriba a la izquierda» de la tercera figura.", "La documentación de PyTorch indica la alineación arriba a la izquierda para is_causal; otras bibliotecas eligen otra convención, y precisamente por eso no conviene depender de ninguna sin comprobarla.", "La función acepta formas rectangulares con is_causal=True; el problema es qué máscara construye, no la forma.", "La máscara causal permite la diagonal: una posición siempre se atiende a sí misma."]} explanation="La regla visible(i, j) ⇔ j ≤ S + i no depende de ninguna convención de alineación: es la que hay que implementar, o comprobar que implementa la función que llamas." />
+
+<KeyIdea>
+
+La máscara causal garantiza que las claves y valores de una posición, en cada capa, dependen solo de su prefijo: son el estado exacto que una posición futura necesita, y la caché KV los guarda una vez en lugar de recalcularlos en cada paso. La implementación correcta es un contrato de posiciones: escritura contigua en la longitud válida, lectura de la parte válida, RoPE con índices absolutos y una máscara $j \le S + i$ que cubre prefill, prefill por trozos y decodificación. La igualdad token a token se certifica en FP32; en bf16, las dos rutas son redondeos distintos de la misma función y divergen en los empates. La caché elimina un factor $G$ de trabajo, pero el reloj solo lo nota cuando ese trabajo, y no el lanzamiento de kernels, domina cada llamada.
+
+</KeyIdea>
