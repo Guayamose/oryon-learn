@@ -8,6 +8,8 @@ export interface GraphData {
     id: string;
     code: string;
     title: string;
+    /** nombre corto para el mapa */
+    short: string;
     block: string;
     question: string;
     url: string;

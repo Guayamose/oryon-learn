@@ -147,9 +147,9 @@ function Details({
     return (
       <div className={styles.legend}>
         <p>
-          Cada columna es una etapa del <a href="/#itinerario">itinerario</a> y cada línea, un prerrequisito directo. Señala un módulo para ver en{' '}
-          <span className={styles.needsText}>azul</span> lo que necesita y en <span className={styles.opensText}>negro</span> lo que se apoya en él. Púlsalo para
-          ver su ficha aquí.
+          La línea recorre el <a href="/#itinerario">itinerario</a> en orden, etapa a etapa; en azul, el tramo que ya has completado. Señala un módulo para
+          ver lo que necesita (<span className={styles.needsText}>azul</span>) y lo que abre (<span className={styles.opensText}>negro</span>); púlsalo para ver
+          su ficha aquí.
         </p>
         <ul className={styles.legendKeys}>
           <li>

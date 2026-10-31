@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { BLOCKS } from '@/data/blocks';
 import { getCurriculum, moduleCode, moduleUrl } from '@/lib/curriculum';
 import { buildItinerary } from '@/lib/itinerary';
+import { SHORT_TITLES } from '@/data/itinerary';
 import type { GraphData } from '@/lib/graph-types';
 
 /** Datos del grafo de conocimiento: módulos, lecciones, conceptos y dependencias entre lecciones. */
@@ -45,6 +46,7 @@ export const GET: APIRoute = async () => {
       id: m.id,
       code: moduleCode(m),
       title: m.title,
+      short: SHORT_TITLES[m.id] ?? m.title,
       block: m.block,
       question: m.centralQuestion,
       url: moduleUrl(m),
