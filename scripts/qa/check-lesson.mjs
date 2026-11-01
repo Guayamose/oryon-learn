@@ -372,7 +372,9 @@ print(json.dumps(res))
   if (plan.some((x) => !x.skip)) {
     if (!existsSync(py)) W('no existe .venv: no se ejecutan las celdas runtime=local');
     else {
-      const r = spawnSync(py, [join(outDir, 'runner.py'), join(outDir, 'plan.json')], { cwd: outDir, encoding: 'utf8', timeout: 20 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+      // con el turno de la GPU (un proceso a la vez entre todos los agentes) y límite de RAM: scripts/qa/gpu_run.py
+      const guard = [join(ROOT, 'scripts', 'qa', 'gpu_run.py'), '--who', `check-lesson ${lessonId}`, '--timeout', '20', '--'];
+      const r = spawnSync(py, [...guard, py, join(outDir, 'runner.py'), join(outDir, 'plan.json')], { cwd: outDir, encoding: 'utf8', timeout: 90 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
       for (const x of parseOut(r, 'Python local')) if (!x.skipped) merged[x.i] = { ...x, runtime: 'local' };
     }
   }

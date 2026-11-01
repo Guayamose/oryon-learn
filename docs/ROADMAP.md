@@ -63,7 +63,7 @@ Cada ciclo del bucle hace lo siguiente:
 
 ## Trabajo en paralelo con Codex
 
-Codex sigue `docs/CODEX.md`: pide su lección con `next-batch.mjs --agent codex`, trabaja solo en sus módulos reservados (empieza por los proyectos, de p14 hacia atrás), hace autor y revisión y no ejecuta git. Claude nunca toca los módulos reservados para Codex y hace los commits de ambos. El servidor de desarrollo es compartido: antes de arrancarlo, comprobar si ya responde.
+Desde el 2026-11-01, tres hilos de Codex, uno por área: Deep Learning (codex1), Procesos estocásticos, cuant y causalidad (codex2) y Grandes modelos, agentes y refuerzo (codex3); Claude hace Matemáticas, Machine Learning y los proyectos finales. Los hilos leen solos `AGENTS.md` (antes `docs/CODEX.md`): hacen sus lecciones en orden, con autor y revisión, sin git. El reparto está en `scripts/production/claims.json`; Claude nunca toca esas áreas, hace los commits de todos y revisa algunas lecciones de cada tema que terminen. Todo lo que usa la GPU pasa por `scripts/qa/gpu_run.py` (un proceso a la vez, corte a 5 GB de RAM, 45 min o menos de 1,5 GB libres en el equipo); `check-lesson.mjs --local` ya lo usa. El servidor de desarrollo es compartido: antes de arrancarlo, comprobar si ya responde.
 
 ## Cómo arrancar
 
@@ -135,10 +135,12 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
   - Las claves internas (`atlas-progress`, `atlas-theme`, nombre del paquete) no cambian para no perder el progreso guardado.
 - 2026-10-31 18:30: revisión profunda aplicada a petición del usuario. **Norma: los textos hablan como si el temario estuviera al 100 %**, pero los indicadores de estado («disponible», «en preparación», «X de Y listas») se quedan durante el desarrollo porque le sirven al usuario; al terminar todo saldrá como disponible. Los textos del temario hablan de tú: 8 agentes reescribieron 2 716 frases de las especificaciones que decían «el usuario» (interactivos, resúmenes, motivación, laboratorios), dejando los usos del dominio (usuarios de un recomendador, turno del usuario en un chat, privacidad de los usuarios...). Además: página de módulo con la estructura de la explicación del mapa, contraste del azul en texto pequeño (`--accent`), Progreso por etapas (los bloques I a VII ya no se ven), 29 errores de tipos corregidos (uno era un fallo real: el interactivo de m04-l13 rompía al mostrar $e^{itk}$), pruebas unitarias con vitest (itinerario con el temario real, ruta, normas de texto) y pruebas de la web del diseño. Los prerrequisitos no se tocan: los proyectos al final tienen sentido.
   - Al producir lecciones nuevas: nada de «el usuario» en los textos; la prueba `tests/unit/content.test.ts` vigila las frases típicas.
+- 2026-11-01: disco. C: tenía 11,6 GB libres de 940 (el disco virtual de WSL ocupa 500 GB y no se encoge solo; `pagefile.sys` llegó a 37 GB con los picos de RAM). Borrados con permiso del usuario los temporales de los agentes de lecciones ya completas, `.reports/shots`, las ejecuciones de Codex, la caché de uv y temporales de Windows: 30 GB libres. Reiniciar debería devolver `pagefile.sys` a su tamaño normal.
+- 2026-11-01: reparto nuevo con tres hilos de Codex (ver «Trabajo en paralelo con Codex»). Los hilos antiguos de Codex se borraron y sus proyectos pasan a Claude. `docs/CODEX.md` pasa a `AGENTS.md` (Codex lo lee solo al abrir el proyecto) con el reparto, el turno de GPU, el límite de RAM y el disco. Los mensajes a los hilos son encargos cortos y naturales: qué área, qué temas, hacerlo todo sin parar y revisar cada lección.
 
 ## Decisiones pendientes del usuario
 
 - TransformerLens no está en `.venv`: p11-l01 lo detecta y se salta la comparación de equivalencia. ¿Añadirlo a `labs/requirements.txt`?
 - Ficheros sueltos sin git: `src/widgets/p09/l06/SoftPolicy.tsx` y `LearningCurves.tsx` (interactivos viejos de Codex que ya no se usan), `MUJOCO_LOG.TXT` (registro de MuJoCo en la raíz) y `scripts/production/codex-runner.mjs`. ¿Borrar, guardar o ignorar?
-- Espacio recuperable en disco si hace falta: unos 8 GB en `.reports`, 8 GB de temporales de los agentes, 11 GB de la caché de Hugging Face y 6 GB de la caché de uv.
+- WSL: su disco virtual ocupa 500 GB y no se encoge solo. Mirar con permiso cuánto ocupa de verdad por dentro y, si hay mucha diferencia, compactarlo con WSL apagado.
 - m00-l21: ¿añadir un interactivo con la anatomía de un pickle manipulado (opcodes con una llamada inocua, `print`) o dejar la lección solo con la parte defensiva? Por defecto se deja defensiva.
