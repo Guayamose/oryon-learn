@@ -137,6 +137,7 @@ npm run lab                # opcional: laboratorio local con GPU (abre el enlace
   - Al producir lecciones nuevas: nada de «el usuario» en los textos; la prueba `tests/unit/content.test.ts` vigila las frases típicas.
 - 2026-11-01: disco. C: tenía 11,6 GB libres de 940 (el disco virtual de WSL ocupa 500 GB y no se encoge solo; `pagefile.sys` llegó a 37 GB con los picos de RAM). Borrados con permiso del usuario los temporales de los agentes de lecciones ya completas, `.reports/shots`, las ejecuciones de Codex, la caché de uv y temporales de Windows: 30 GB libres. Reiniciar debería devolver `pagefile.sys` a su tamaño normal.
 - 2026-11-01: reparto nuevo con tres hilos de Codex (ver «Trabajo en paralelo con Codex»). Los hilos antiguos de Codex se borraron y sus proyectos pasan a Claude. `docs/CODEX.md` pasa a `AGENTS.md` (Codex lo lee solo al abrir el proyecto) con el reparto, el turno de GPU, el límite de RAM y el disco. Los mensajes a los hilos son encargos cortos y naturales: qué área, qué temas, hacerlo todo sin parar y revisar cada lección.
+- 2026-11-01 06:00: los tres hilos de Codex arrancan (m15, m19 y m26). Con WSL encendido (de 5 a 12 GB) y los hilos haciendo capturas, la RAM libre bajó dos veces a unos 2 GB con un solo agente de Claude; el usuario decide parar todos los agentes de Claude para dejar sitio a Codex. Pendiente al retomar: m08-l31 (el autor dejó tres widgets en `src/widgets/m08/l31/`, sin MDX; continúa desde ellos), l32 y l33 sin empezar.
 
 ## Decisiones pendientes del usuario
 
