@@ -1,0 +1,36 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Legend, Plot, PointMark, Slider, Widget, num, r2, usePlot, type Vec2 } from '@/widgets/kit';
+import model from './ncsn-short.json';
+import { mixtureScore } from './math';
+
+const N=32, LIMIT=20;
+const centers=model.centers as Vec2[], weights=centers.map(()=>1/centers.length);
+function learned(point:Vec2,sigma:number):Vec2{
+  const [w1,b1,w2,b2]=model.weights, input=[point[0],point[1],Math.log(sigma)];
+  const hidden=b1.map((bias,j)=>Math.tanh(bias+input.reduce((sum,x,i)=>sum+x*w1[i][j],0)));
+  return [0,1].map(k=>(b2[k]+hidden.reduce((sum,h,j)=>sum+h*w2[j][k],0))/sigma) as Vec2;
+}
+function errorAt(point:Vec2,sigma:number){const exact=mixtureScore(point,centers,weights,model.data_std**2+sigma**2),estimate=learned(point,sigma);return Math.hypot(estimate[0]-exact[0],estimate[1]-exact[1]);}
+function tiles(sigma:number){return Array.from({length:N*N},(_,k)=>{const x=-4+(k%N+.5)*8/N,y=-4+(Math.floor(k/N)+.5)*8/N;return {x,y,error:errorAt([x,y],sigma)};});}
+function Grid({cells}:{cells:ReturnType<typeof tiles>}){const {sx,sy}=usePlot(),d=8/N;return <g>{cells.map((c,i)=><rect key={i} x={r2(sx(c.x-d/2))} y={r2(sy(c.y+d/2))} width={r2(sx(c.x+d/2)-sx(c.x-d/2)+.3)} height={r2(sy(c.y-d/2)-sy(c.y+d/2)+.3)} fill="var(--viz-2)" fillOpacity={.75*Math.min(1,c.error/LIMIT)}/>)}</g>;}
+
+export default function ScoreErrorHeatmap(){
+  const [level,setLevel]=useState(model.sigmas.length-1),[mounted,setMounted]=useState(false);
+  useEffect(()=>setMounted(true),[]);
+  const sigma=model.sigmas[level],cells=useMemo(()=>tiles(sigma),[sigma]);
+  const rms=Math.sqrt(cells.reduce((sum,c)=>sum+c.error**2,0)/cells.length),maximum=Math.max(...cells.map(c=>c.error));
+  return <Widget layout="bottom" hint="Recorre los niveles de ruido y compara el mapa con la misma escala fija; observa dónde hay datos y dónde no." onReset={()=>setLevel(model.sigmas.length-1)}
+    controls={<Slider label="Nivel de ruido" value={level} min={0} max={model.sigmas.length-1} step={1} onChange={setLevel} format={i=>num(model.sigmas[i],3)}/>}
+    readouts={<><div><span style={{color:'var(--ink-2)'}}>σ evaluada</span><br/><strong>{num(sigma,3)}</strong></div><div><span style={{color:'var(--ink-2)'}}>Error RMS en la rejilla</span><br/><strong>{num(rms,3)}</strong></div><div><span style={{color:'var(--ink-2)'}}>Máximo en la rejilla</span><br/><strong>{num(maximum,3)}</strong></div></>}
+  >
+    <div style={{minWidth:0}}>
+      <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .5rem'}}>Cada celda muestra ‖score aprendido − score exacto‖ en su centro. La intensidad es comparable entre niveles.</p>
+      <div style={{maxWidth:430,margin:'0 auto'}}>{mounted?<Plot x={[-4,4]} y={[-4,4]} height={370} equal xLabel="x₁" yLabel="x₂" ariaLabel="Mapa de error medido del score condicionado">
+        <Grid cells={cells}/>{centers.map((p,i)=><PointMark key={i} at={p} color="var(--viz-3)" r={5}/>)}
+      </Plot>:<div style={{height:370}}/>}</div>
+      <div style={{marginTop:'.8rem'}}><Legend items={[{label:'Error: intensidad 0 a 20, saturada',color:'var(--viz-2)'},{label:'Centros de los datos',color:'var(--viz-3)'}]}/></div>
+      <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>La red de 24 unidades tanh recibe (x₁, x₂, log σ) y produce σ·score. Se entrenó realmente con DSM ponderado, {model.updates} actualizaciones, lote {model.batch_size}, tasa {num(model.learning_rate,3)} y semillas {model.train_seed}, {model.init_seed} y {model.optimizer_seed}. Los pesos y el procedimiento están en ncsn-short.json y export_ncsn.py, derivados del laboratorio de la lección. Los datos son una mezcla equiprobable de cuatro gaussianas con desviación {num(model.data_std,2)}. El score exacto se calcula con varianza {num(model.data_std,2)}² + σ².</p>
+      <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.5rem 0 0'}}>La rejilla uniforme tiene {N} × {N} centros en [−4, 4]². El RMS es √media(‖error‖²), sin ponderación por densidad; el máximo también es solo sobre esa rejilla. La opacidad se satura en error {LIMIT}, pero los números no se recortan. Es una ejecución corta, no necesariamente convergida; el error no tiene por qué desaparecer ni disminuir de manera monótona con σ.</p>
+    </div>
+  </Widget>;
+}

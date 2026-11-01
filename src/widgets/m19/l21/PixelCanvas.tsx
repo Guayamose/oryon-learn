@@ -1,0 +1,14 @@
+import { useEffect, useRef, type PointerEvent } from 'react';
+const SIDE=28;
+function gray(v:number){return Math.max(0,Math.min(255,Math.round((v+1)*127.5)))}
+export function PixelCanvas({values,label}:{values:number[];label:string}){
+ const ref=useRef<HTMLCanvasElement>(null);useEffect(()=>{const c=ref.current?.getContext('2d');if(!c)return;const im=c.createImageData(SIDE,SIDE);for(let i=0;i<SIDE*SIDE;i++){const v=gray(values[i]);im.data[4*i]=im.data[4*i+1]=im.data[4*i+2]=v;im.data[4*i+3]=255}c.putImageData(im,0,0)},[values]);
+ return <div style={{textAlign:'center',minWidth:0}}><strong style={{display:'flex',alignItems:'end',justifyContent:'center',minHeight:'2.5em',fontSize:'var(--text-xs)',marginBottom:'.4rem'}}>{label}</strong><canvas ref={ref} width={SIDE} height={SIDE} aria-label={label} style={{width:'100%',maxWidth:200,aspectRatio:1,imageRendering:'pixelated',border:'1px solid var(--line)',borderRadius:4}}/></div>
+}
+export function EditCanvas({base,values,mode,brush,onCommit,label}:{base:number[];values:number[];mode:'mask'|'sketch';brush:'paint'|'erase';onCommit:(v:number[])=>void;label:string}){
+ const ref=useRef<HTMLCanvasElement>(null),work=useRef<number[]|null>(null);
+ function paint(vals:number[]){const el=ref.current,c=el?.getContext('2d');if(!c||!el)return;const im=c.createImageData(SIDE,SIDE);for(let i=0;i<SIDE*SIDE;i++){const val=gray(mode==='sketch'?vals[i]:base[i]);im.data[4*i]=im.data[4*i+1]=im.data[4*i+2]=val;im.data[4*i+3]=255}c.putImageData(im,0,0);if(mode==='mask'){c.fillStyle=getComputedStyle(el).getPropertyValue('--viz-1').trim();c.globalAlpha=.55;for(let i=0;i<SIDE*SIDE;i++)if(vals[i])c.fillRect(i%SIDE,Math.floor(i/SIDE),1,1);c.globalAlpha=1}}
+ useEffect(()=>paint(values),[base,values,mode]);
+ function apply(e:PointerEvent<HTMLCanvasElement>){if(!work.current)return;const rect=e.currentTarget.getBoundingClientRect(),x=Math.floor((e.clientX-rect.left)*SIDE/rect.width),y=Math.floor((e.clientY-rect.top)*SIDE/rect.height);for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){if(dx*dx+dy*dy>5)continue;const px=x+dx,py=y+dy;if(px>=0&&px<SIDE&&py>=0&&py<SIDE)work.current[py*SIDE+px]=mode==='mask'?(brush==='paint'?1:0):(brush==='paint'?1:-1)}paint(work.current)}
+ return <div style={{textAlign:'center',minWidth:0}}><strong style={{display:'flex',alignItems:'end',justifyContent:'center',minHeight:'2.5em',fontSize:'var(--text-xs)',marginBottom:'.4rem'}}>{label}</strong><canvas ref={ref} width={SIDE} height={SIDE} aria-label={label} onPointerDown={e=>{work.current=values.slice();e.currentTarget.setPointerCapture(e.pointerId);apply(e)}} onPointerMove={e=>{if(work.current)apply(e)}} onPointerUp={e=>{apply(e);if(work.current)onCommit(work.current);work.current=null}} onPointerCancel={()=>{work.current=null;paint(values)}} style={{width:'100%',maxWidth:220,aspectRatio:1,imageRendering:'pixelated',border:'2px solid var(--viz-1)',borderRadius:4,touchAction:'none',cursor:'crosshair'}}/></div>
+}

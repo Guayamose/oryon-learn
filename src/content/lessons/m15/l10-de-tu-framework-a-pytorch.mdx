@@ -1,0 +1,1012 @@
+---
+lesson: m15-l10
+status: completa
+---
+
+import FrameworkRosetta from '@/widgets/m15/l10/FrameworkRosetta';
+import ParitySignatures from '@/widgets/m15/l10/ParitySignatures';
+import MLPRoofline from '@/widgets/m15/l10/MLPRoofline';
+
+## El mismo grafo, otra implementación
+
+Ya has construido un motor que guarda operaciones y propaga adjuntos. PyTorch hace lo mismo a una escala distinta: `torch.Tensor` mantiene datos, forma, dispositivo y, cuando corresponde, `grad`; una operación registrada conecta el resultado con su función de backward mediante `grad_fn`. `nn.Module` registra parámetros y submódulos, y un optimizador actualiza los parámetros que recibe. Esta <Concept id="m15.framework-pytorch-correspondence">correspondencia entre el micro framework y PyTorch</Concept> convierte una API grande en piezas que ya conoces.
+
+Una diferencia importa desde el primer paso: `nn.Linear` almacena sus pesos como `(salidas, entradas)` y calcula $XW^\mathsf{T}+b$, mientras la capa de la lección anterior almacena $W$ como `(entradas, salidas)` y calcula $XW+b$. Para comparar debes copiar el peso traspuesto y también trasponer su gradiente antes de cotejarlo. Una comparación de formas o de pérdidas finales por sí sola no detecta todos los errores.
+
+<Figure title="Tu framework y PyTorch, línea a línea" interactive caption="Recorre las piezas correspondientes y compara las contribuciones de cada capa. La figura calcula una red explícita en el navegador; el laboratorio local ejecuta PyTorch de verdad.">
+  <FrameworkRosetta client:visible />
+</Figure>
+
+Los gradientes de hojas se acumulan. En PyTorch, `optimizer.zero_grad(set_to_none=True)` deja `grad` en `None` hasta la siguiente contribución; nuestro motor llena arrays existentes con cero. No son estados idénticos: si un parámetro no recibe gradiente, un optimizador puede tratar `None` y un tensor cero de manera distinta. El grafo dinámico y sus reglas se explican en <Ref to="m00.autograd-dynamic-graph">autograd</Ref>; aquí los aplicas a tu MLP.
+
+## Comparar antes de optimizar
+
+Una prueba de paridad fija datos, parámetros, reducción, dtype y convención de no diferenciabilidad. Compara el forward y los adjuntos de las activaciones, además de cada gradiente de parámetro. Con una pérdida media, tanto nuestro motor como `CrossEntropyLoss` dividen por el número de ejemplos; si uno calcula una suma, sus gradientes son $B$ veces los de la media en el mismo lote. Un error que aparece por primera vez en una capa orienta la búsqueda, pero no identifica automáticamente su causa.
+
+<Figure title="Firmas de discrepancia" interactive caption="Compara distribuciones por capa y activa una discrepancia. La vista explica cuáles son cálculos de un modelo numérico y cuáles son errores introducidos a propósito; no representa una medición de TF32 en esta GPU.">
+  <ParitySignatures client:visible />
+</Figure>
+
+Para valores cerca de cero el cociente $|a-b|/|a|$ puede explotar aunque el error absoluto sea pequeño. Una condición como $|a-b|\leq \mathrm{atol}+\mathrm{rtol}|a|$ combina ambas escalas; las tolerancias se justifican por dtype, tamaño de reducción y operación, no por un número mágico universal. Cambiar el orden de las sumas puede alterar los últimos bits. En algunas multiplicaciones float32 de NVIDIA, TF32 puede reducir la precisión interna de los operandos manteniendo salida float32: no supone que todas las operaciones usen Tensor Cores ni que toda diferencia sea un bug. La [semántica CUDA de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) documenta el comportamiento y sus controles.
+
+## Una operación propia en PyTorch
+
+Una `torch.autograd.Function` separa `forward` y `backward`. `ctx.save_for_backward` conserva los tensores que necesita la derivada y permite que PyTorch controle su ciclo de vida y las mutaciones. En una entropía cruzada fusionada, el backward de la pérdida media multiplica $(P-Y)/B$ por la semilla recibida: incluso para una salida escalar, olvidar esa semilla rompe composiciones que escalan la pérdida. La [documentación de `save_for_backward`](https://docs.pytorch.org/docs/stable/generated/torch.autograd.function.FunctionCtx.save_for_backward.html) describe sus restricciones y el caso de derivadas de orden superior.
+
+La implementación siguiente exige logits flotantes finitos de forma $(B,C)$ con $B,C>0$ y etiquetas enteras válidas en el mismo dispositivo. Guarda las probabilidades calculadas en el forward y soporta la primera derivada; no construye un grafo para derivar de nuevo su backward. `once_differentiable` hace explícita esa limitación. `gradcheck` contrasta derivadas de primer orden y no prueba automáticamente un doble backward.
+
+La celda local copia la implementación actual de la lección anterior para que sea autónoma. Compara cada activación y gradiente en float64 con pesos y datos iguales, valida una función de entropía cruzada con `gradcheck`, y compara 100 actualizaciones de SGD. El `Tensor` original fuerza float64; para float32 se declara una variante explícita y se contrasta con PyTorch float32, además de comparar con float64. El experimento usa CPU y las tolerancias indicadas en el código; no es una medida de TF32 en GPU.
+
+```python run runtime=local title="Paridad capa a capa y autograd.Function"
+# Motor copiado de m15-l09, seguido de una variante explícita float32.
+import numpy as np
+from copy import deepcopy
+
+def unbroadcast(grad, shape):
+    grad = np.asarray(grad)
+    while grad.ndim > len(shape):
+        grad = grad.sum(axis=0)
+    for axis, size in enumerate(shape):
+        if size == 1 and grad.shape[axis] != 1:
+            grad = grad.sum(axis=axis, keepdims=True)
+    if grad.shape != tuple(shape):
+        raise ValueError('formas incompatibles')
+    return grad
+
+class Tensor:
+    def __init__(self, data, parents=(), backward=None):
+        self.data = np.array(data, dtype=np.float64, copy=True)
+        self.grad = np.zeros_like(self.data)
+        self.parents = tuple(parents)
+        self._backward = backward or (lambda: None)
+
+    @staticmethod
+    def wrap(x): return x if isinstance(x, Tensor) else Tensor(x)
+
+    def __add__(self, other):
+        other = Tensor.wrap(other)
+        a_shape, b_shape = self.data.shape, other.data.shape
+        out = Tensor(self.data + other.data, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad, a_shape)
+            other.grad += unbroadcast(out.grad, b_shape)
+        out._backward = backward
+        return out
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        out = Tensor(a*b, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad*b, a.shape)
+            other.grad += unbroadcast(out.grad*a, b.shape)
+        out._backward = backward
+        return out
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-Tensor.wrap(other))
+    def __rsub__(self, other): return Tensor.wrap(other) - self
+
+    def __matmul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError('matmul admite matrices 2D')
+        out = Tensor(a @ b, (self, other))
+        def backward():
+            self.grad += out.grad @ b.T
+            other.grad += a.T @ out.grad
+        out._backward = backward
+        return out
+
+    def tanh(self):
+        y = np.tanh(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*(1-y*y))
+        return out
+    def sigmoid(self):
+        x = self.data
+        y = np.exp(-np.logaddexp(0, -x))
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y*(1-y))
+        return out
+    def relu(self):
+        mask = self.data > 0
+        out = Tensor(np.maximum(self.data, 0), (self,))
+        out._backward = lambda: self._accumulate(out.grad*mask)
+        return out
+    def exp(self):
+        y = np.exp(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y)
+        return out
+    def log(self):
+        x = self.data.copy()
+        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        out = Tensor(np.log(x), (self,))
+        out._backward = lambda: self._accumulate(out.grad/x)
+        return out
+    def _accumulate(self, value): self.grad += value
+
+    def sum(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        out = Tensor(self.data.sum(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += np.broadcast_to(g, shape)
+        out._backward = backward
+        return out
+    def mean(self, axis=None, keepdims=False):
+        axes = tuple(range(self.data.ndim)) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        count = int(np.prod([self.data.shape[a] for a in axes]))
+        return self.sum(axis, keepdims) * (1.0/count)
+    def max(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        maxima = self.data.max(axis=axis, keepdims=True)
+        mask = self.data == maxima
+        counts = mask.sum(axis=axis, keepdims=True)
+        out = Tensor(self.data.max(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += mask * (g/counts)
+        out._backward = backward
+        return out
+    def reshape(self, *shape):
+        original = self.data.shape
+        out = Tensor(self.data.reshape(*shape), (self,))
+        out._backward = lambda: self._accumulate(out.grad.reshape(original))
+        return out
+    def transpose(self, *axes):
+        perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
+                else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
+        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
+        inverse = np.argsort(normalized)
+        out = Tensor(transposed, (self,))
+        out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
+        return out
+    def __getitem__(self, index):
+        # También pueden mutarse listas o estructuras anidadas de índices.
+        index = deepcopy(index)
+        out = Tensor(self.data[index], (self,))
+        def backward(): np.add.at(self.grad, index, out.grad)
+        out._backward = backward
+        return out
+    @staticmethod
+    def concat(tensors, axis=0):
+        tensors = tuple(tensors)
+        cuts = np.cumsum([t.data.shape[axis] for t in tensors])[:-1]
+        out = Tensor(np.concatenate([t.data for t in tensors], axis=axis), tensors)
+        def backward():
+            for tensor, g in zip(tensors, np.split(out.grad, cuts, axis=axis)):
+                tensor.grad += g
+        out._backward = backward
+        return out
+
+    def backward(self, seed=None):
+        if seed is None:
+            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            seed = np.ones_like(self.data)
+        seed = np.asarray(seed, dtype=float)
+        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        topo, seen, stack = [], set(), [(self, False)]
+        while stack:
+            node, done = stack.pop()
+            if done: topo.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((p, False) for p in reversed(node.parents))
+        for node in topo:
+            if node.parents: node.grad.fill(0)
+        self.grad += seed
+        for node in reversed(topo): node._backward()
+        return len(topo)
+
+def cross_entropy(logits, labels):
+    z = logits.data.copy()
+    labels = np.asarray(labels)
+    if (z.ndim != 2 or z.shape[0] == 0 or z.shape[1] == 0 or
+            labels.ndim != 1 or labels.shape[0] != z.shape[0] or
+            not np.issubdtype(labels.dtype, np.integer) or
+            np.any(labels < 0) or np.any(labels >= z.shape[1])):
+        raise ValueError('formas o etiquetas incorrectas')
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    probabilities = exp/exp.sum(axis=1, keepdims=True)
+    loss = np.mean(np.log(exp.sum(axis=1))-shifted[np.arange(len(labels)), labels])
+    delta = probabilities.copy()
+    delta[np.arange(len(labels)), labels] -= 1
+    delta /= len(labels)
+    out = Tensor(loss, (logits,))
+    out._backward = lambda: logits._accumulate(out.grad*delta)
+    return out
+
+# Misma implementación con cada dato de Tensor convertido a float32.
+class Tensor32:
+    def __init__(self, data, parents=(), backward=None):
+        self.data = np.array(data, dtype=np.float32, copy=True)
+        self.grad = np.zeros_like(self.data)
+        self.parents = tuple(parents)
+        self._backward = backward or (lambda: None)
+
+    @staticmethod
+    def wrap(x): return x if isinstance(x, Tensor32) else Tensor32(x)
+
+    def __add__(self, other):
+        other = Tensor32.wrap(other)
+        a_shape, b_shape = self.data.shape, other.data.shape
+        out = Tensor32(self.data + other.data, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad, a_shape)
+            other.grad += unbroadcast(out.grad, b_shape)
+        out._backward = backward
+        return out
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        other = Tensor32.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        out = Tensor32(a*b, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad*b, a.shape)
+            other.grad += unbroadcast(out.grad*a, b.shape)
+        out._backward = backward
+        return out
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-Tensor32.wrap(other))
+    def __rsub__(self, other): return Tensor32.wrap(other) - self
+
+    def __matmul__(self, other):
+        other = Tensor32.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError('matmul admite matrices 2D')
+        out = Tensor32(a @ b, (self, other))
+        def backward():
+            self.grad += out.grad @ b.T
+            other.grad += a.T @ out.grad
+        out._backward = backward
+        return out
+
+    def tanh(self):
+        y = np.tanh(self.data)
+        out = Tensor32(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*(1-y*y))
+        return out
+    def sigmoid(self):
+        x = self.data
+        y = np.exp(-np.logaddexp(0, -x))
+        out = Tensor32(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y*(1-y))
+        return out
+    def relu(self):
+        mask = self.data > 0
+        out = Tensor32(np.maximum(self.data, 0), (self,))
+        out._backward = lambda: self._accumulate(out.grad*mask)
+        return out
+    def exp(self):
+        y = np.exp(self.data)
+        out = Tensor32(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y)
+        return out
+    def log(self):
+        x = self.data.copy()
+        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        out = Tensor32(np.log(x), (self,))
+        out._backward = lambda: self._accumulate(out.grad/x)
+        return out
+    def _accumulate(self, value): self.grad += value
+
+    def sum(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        out = Tensor32(self.data.sum(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += np.broadcast_to(g, shape)
+        out._backward = backward
+        return out
+    def mean(self, axis=None, keepdims=False):
+        axes = tuple(range(self.data.ndim)) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        count = int(np.prod([self.data.shape[a] for a in axes]))
+        return self.sum(axis, keepdims) * (1.0/count)
+    def max(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        maxima = self.data.max(axis=axis, keepdims=True)
+        mask = self.data == maxima
+        counts = mask.sum(axis=axis, keepdims=True)
+        out = Tensor32(self.data.max(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += mask * (g/counts)
+        out._backward = backward
+        return out
+    def reshape(self, *shape):
+        original = self.data.shape
+        out = Tensor32(self.data.reshape(*shape), (self,))
+        out._backward = lambda: self._accumulate(out.grad.reshape(original))
+        return out
+    def transpose(self, *axes):
+        perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
+                else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
+        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
+        inverse = np.argsort(normalized)
+        out = Tensor32(transposed, (self,))
+        out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
+        return out
+    def __getitem__(self, index):
+        # También pueden mutarse listas o estructuras anidadas de índices.
+        index = deepcopy(index)
+        out = Tensor32(self.data[index], (self,))
+        def backward(): np.add.at(self.grad, index, out.grad)
+        out._backward = backward
+        return out
+    @staticmethod
+    def concat(tensors, axis=0):
+        tensors = tuple(tensors)
+        cuts = np.cumsum([t.data.shape[axis] for t in tensors])[:-1]
+        out = Tensor32(np.concatenate([t.data for t in tensors], axis=axis), tensors)
+        def backward():
+            for tensor, g in zip(tensors, np.split(out.grad, cuts, axis=axis)):
+                tensor.grad += g
+        out._backward = backward
+        return out
+
+    def backward(self, seed=None):
+        if seed is None:
+            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            seed = np.ones_like(self.data)
+        seed = np.asarray(seed, dtype=float)
+        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        topo, seen, stack = [], set(), [(self, False)]
+        while stack:
+            node, done = stack.pop()
+            if done: topo.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((p, False) for p in reversed(node.parents))
+        for node in topo:
+            if node.parents: node.grad.fill(0)
+        self.grad += seed
+        for node in reversed(topo): node._backward()
+        return len(topo)
+
+def cross_entropy32(logits, labels):
+    z = logits.data.copy()
+    labels = np.asarray(labels)
+    if (z.ndim != 2 or z.shape[0] == 0 or z.shape[1] == 0 or
+            labels.ndim != 1 or labels.shape[0] != z.shape[0] or
+            not np.issubdtype(labels.dtype, np.integer) or
+            np.any(labels < 0) or np.any(labels >= z.shape[1])):
+        raise ValueError('formas o etiquetas incorrectas')
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    probabilities = exp/exp.sum(axis=1, keepdims=True)
+    loss = np.mean(np.log(exp.sum(axis=1))-shifted[np.arange(len(labels)), labels])
+    delta = probabilities.copy()
+    delta[np.arange(len(labels)), labels] -= 1
+    delta /= len(labels)
+    out = Tensor32(loss, (logits,))
+    out._backward = lambda: logits._accumulate(out.grad*delta)
+    return out
+
+import torch
+from torch import nn
+from torch.autograd import Function, gradcheck
+from torch.autograd.function import once_differentiable
+
+torch.set_num_threads(1)
+torch.manual_seed(23)
+torch.backends.cuda.matmul.allow_tf32 = False
+torch.backends.cudnn.allow_tf32 = False
+
+class CrossEntropyMean(Function):
+    @staticmethod
+    def forward(ctx, logits, labels):
+        if logits.ndim != 2 or logits.shape[0] == 0 or logits.shape[1] == 0:
+            raise ValueError('logits deben tener forma (B, C), con B y C positivos')
+        if not logits.is_floating_point():
+            raise TypeError('logits deben ser de coma flotante')
+        if not bool(torch.isfinite(logits).all()):
+            raise ValueError('logits deben ser finitos')
+        if labels.device != logits.device:
+            raise ValueError('logits y etiquetas deben estar en el mismo dispositivo')
+        if labels.ndim != 1 or labels.shape[0] != logits.shape[0]:
+            raise ValueError('etiquetas deben tener forma (B,)')
+        if labels.dtype != torch.long:
+            raise TypeError('etiquetas deben tener dtype torch.long')
+        if torch.any(labels < 0) or torch.any(labels >= logits.shape[1]):
+            raise ValueError('etiqueta fuera de rango')
+        shifted = logits - logits.max(dim=1, keepdim=True).values
+        logp = shifted - shifted.logsumexp(dim=1, keepdim=True)
+        probabilities = logp.exp()
+        ctx.save_for_backward(probabilities, labels)
+        return -logp[torch.arange(logits.shape[0], device=logits.device), labels].mean()
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_output):
+        probabilities, labels = ctx.saved_tensors
+        delta = probabilities.clone()
+        delta[torch.arange(labels.shape[0], device=labels.device), labels] -= 1
+        return grad_output * delta / labels.shape[0], None
+
+class Model(nn.Module):
+    def __init__(self, dtype):
+        super().__init__()
+        self.first = nn.Linear(4, 5, dtype=dtype)
+        self.last = nn.Linear(5, 3, dtype=dtype)
+
+    def forward(self, x):
+        z1 = self.first(x)
+        hidden = z1.relu()
+        z2 = self.last(hidden)
+        return z1, hidden, z2
+
+random = np.random.default_rng(23)
+data = random.normal(size=(7, 4))
+labels = np.array([0, 1, 2, 0, 2, 1, 0], dtype=np.int64)
+weights = [random.normal(scale=0.3, size=(4, 5)), random.normal(scale=0.2, size=5),
+           random.normal(scale=0.3, size=(5, 3)), random.normal(scale=0.2, size=3)]
+
+def load_torch(dtype):
+    model = Model(dtype)
+    with torch.no_grad():
+        model.first.weight.copy_(torch.tensor(weights[0].T, dtype=dtype))
+        model.first.bias.copy_(torch.tensor(weights[1], dtype=dtype))
+        model.last.weight.copy_(torch.tensor(weights[2].T, dtype=dtype))
+        model.last.bias.copy_(torch.tensor(weights[3], dtype=dtype))
+    return model
+
+def own_forward(parameters, tensor_type=Tensor):
+    x = tensor_type(data)
+    z1 = x @ parameters[0] + parameters[1]
+    hidden = z1.relu()
+    z2 = hidden @ parameters[2] + parameters[3]
+    return x, z1, hidden, z2
+
+def torch_forward(model, dtype):
+    x = torch.tensor(data, dtype=dtype, requires_grad=True)
+    z1, hidden, z2 = model(x)
+    for node in (z1, hidden, z2): node.retain_grad()
+    return x, z1, hidden, z2
+
+def maxdiff(a, b):
+    return float(np.max(np.abs(np.asarray(a) - np.asarray(b))))
+
+own_params = [Tensor(w) for w in weights]
+net64 = load_torch(torch.float64)
+own_nodes = own_forward(own_params)
+torch_nodes = torch_forward(net64, torch.float64)
+own_loss = cross_entropy(own_nodes[-1], labels)
+torch_loss = CrossEntropyMean.apply(torch_nodes[-1], torch.tensor(labels))
+own_loss.backward()
+torch_loss.backward()
+for name, a, b in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes, torch_nodes):
+    assert np.allclose(a.data, b.detach().numpy(), rtol=1e-10, atol=1e-12)
+    assert np.allclose(a.grad, b.grad.numpy(), rtol=1e-10, atol=1e-12)
+    print(name, 'error salida', maxdiff(a.data, b.detach().numpy()), 'error adjunto', maxdiff(a.grad, b.grad.numpy()))
+torch_params = [net64.first.weight.grad.numpy().T, net64.first.bias.grad.numpy(),
+                net64.last.weight.grad.numpy().T, net64.last.bias.grad.numpy()]
+for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params, torch_params):
+    assert np.allclose(own.grad, ref, rtol=1e-10, atol=1e-12)
+    print(name, 'error gradiente', maxdiff(own.grad, ref))
+assert np.allclose(own_loss.data, torch_loss.detach().numpy(), rtol=1e-10, atol=1e-12)
+print('pérdidas float64', float(own_loss.data), float(torch_loss.detach()))
+
+# Tensor32 es una copia explícita de l09 que convierte cada nodo a float32.
+net32 = load_torch(torch.float32)
+nodes32 = torch_forward(net32, torch.float32)
+loss32 = CrossEntropyMean.apply(nodes32[-1], torch.tensor(labels))
+loss32.backward()
+own_params32 = [Tensor32(w) for w in weights]
+own_nodes32 = own_forward(own_params32, Tensor32)
+own_loss32 = cross_entropy32(own_nodes32[-1], labels)
+own_loss32.backward()
+for name, own, ref in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes32, nodes32):
+    assert own.data.dtype == np.float32 and own.grad.dtype == np.float32
+    assert np.allclose(own.data, ref.detach().numpy(), rtol=1e-4, atol=1e-6)
+    assert np.allclose(own.grad, ref.grad.numpy(), rtol=1e-4, atol=1e-6)
+    print('motor float32 vs PyTorch float32', name, 'error salida', maxdiff(own.data, ref.detach().numpy()), 'error adjunto', maxdiff(own.grad, ref.grad.numpy()))
+torch_params32 = [net32.first.weight.grad.numpy().T, net32.first.bias.grad.numpy(),
+                  net32.last.weight.grad.numpy().T, net32.last.bias.grad.numpy()]
+for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params32, torch_params32):
+    assert own.data.dtype == np.float32 and own.grad.dtype == np.float32
+    assert np.allclose(own.grad, ref, rtol=1e-4, atol=1e-6)
+    print('motor float32 vs PyTorch float32', name, 'error gradiente', maxdiff(own.grad, ref))
+assert np.allclose(own_loss32.data, loss32.detach().numpy(), rtol=1e-4, atol=1e-6)
+print('pérdidas float32', float(own_loss32.data), float(loss32.detach()))
+for name, own, ref in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), own_nodes32, torch_nodes):
+    assert np.allclose(own.data, ref.detach().numpy(), rtol=1e-4, atol=1e-6)
+    assert np.allclose(own.grad, ref.grad.numpy(), rtol=1e-4, atol=1e-6)
+    print('motor float32 vs PyTorch float64', name, 'error salida', maxdiff(own.data, ref.detach().numpy()), 'error adjunto', maxdiff(own.grad, ref.grad.numpy()))
+for name, own, ref in zip(('W1', 'b1', 'W2', 'b2'), own_params32, torch_params):
+    assert np.allclose(own.grad, ref, rtol=1e-4, atol=1e-6)
+    print('motor float32 vs PyTorch float64', name, 'error gradiente', maxdiff(own.grad, ref))
+for name, a, b in zip(('entrada', 'lineal 1', 'ReLU', 'lineal 2'), torch_nodes, nodes32):
+    assert np.allclose(a.detach().numpy(), b.detach().numpy(), rtol=1e-4, atol=1e-6)
+    assert np.allclose(a.grad.numpy(), b.grad.numpy(), rtol=1e-4, atol=1e-6)
+    print('float32 vs float64', name, 'error salida', maxdiff(a.detach().numpy(), b.detach().numpy()), 'error adjunto', maxdiff(a.grad.numpy(), b.grad.numpy()))
+for name, p64, p32 in zip(('W1', 'b1', 'W2', 'b2'), net64.parameters(), net32.parameters()):
+    assert np.allclose(p64.grad.numpy(), p32.grad.numpy(), rtol=1e-4, atol=1e-6)
+    print('float32 vs float64', name, 'error gradiente', maxdiff(p64.grad.numpy(), p32.grad.numpy()))
+
+test_logits = torch.randn(4, 3, dtype=torch.float64, requires_grad=True)
+test_labels = torch.tensor([0, 2, 1, 2])
+assert gradcheck(CrossEntropyMean.apply, (test_logits, test_labels), eps=1e-6, atol=1e-5, rtol=1e-3)
+assert torch.allclose(CrossEntropyMean.apply(test_logits, test_labels), nn.functional.cross_entropy(test_logits, test_labels), rtol=1e-12, atol=1e-12)
+print('entropía cruzada: gradcheck y pérdida de referencia correctos')
+
+for bad_logits, bad_labels in [
+    (torch.tensor([[float('nan'), 0.]]), torch.tensor([0])),
+    (torch.zeros(2, 3), torch.tensor([0., 1.])),
+    (torch.zeros(2, 3), torch.tensor([[0], [1]])),
+    (torch.zeros(2, 3), torch.tensor([0, 3])),
+    (torch.zeros(0, 3), torch.empty(0, dtype=torch.long)),
+    (torch.zeros(2, 3), torch.empty(2, dtype=torch.long, device='meta')),
+]:
+    try:
+        CrossEntropyMean.apply(bad_logits, bad_labels)
+    except (ValueError, TypeError):
+        pass
+    else:
+        raise AssertionError('una entrada inválida fue aceptada')
+first = torch.autograd.grad(CrossEntropyMean.apply(test_logits, test_labels), test_logits, create_graph=True)[0]
+try:
+    torch.autograd.grad(first.sum(), test_logits)
+except RuntimeError:
+    print('entradas inválidas y doble backward: rechazados')
+else:
+    raise AssertionError('el backward de orden superior debería rechazarse')
+
+# 100 actualizaciones de SGD, sin barajado, con datos idénticos y sin optimizador con estado.
+own_params = [Tensor(w) for w in weights]
+model = load_torch(torch.float64)
+optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
+trajectory_error = 0.
+parameter_error = 0.
+for step in range(100):
+    for p in own_params: p.grad.fill(0)
+    optimizer.zero_grad(set_to_none=True)
+    own_output = own_forward(own_params)[-1]
+    own_loss = cross_entropy(own_output, labels)
+    torch_output = model(torch.tensor(data, dtype=torch.float64))[-1]
+    loss = CrossEntropyMean.apply(torch_output, torch.tensor(labels))
+    own_loss.backward()
+    loss.backward()
+    trajectory_error = max(trajectory_error, abs(float(own_loss.data)-float(loss.detach())))
+    for p in own_params: p.data -= 0.05*p.grad
+    optimizer.step()
+    trained = [model.first.weight.detach().numpy().T, model.first.bias.detach().numpy(),
+               model.last.weight.detach().numpy().T, model.last.bias.detach().numpy()]
+    parameter_error = max(parameter_error, *(maxdiff(p.data, t) for p, t in zip(own_params, trained)))
+    for p, t in zip(own_params, trained): assert np.allclose(p.data, t, rtol=1e-10, atol=1e-12)
+print('100 pasos SGD, pérdida final', float(own_loss.data), 'máxima diferencia de pérdidas', trajectory_error, 'máxima diferencia de parámetros', parameter_error)
+```
+
+El resultado de 100 pasos es una prueba de trayectoria para **esta** red, estos datos y este SGD sin estado. No garantiza que dos entrenamientos grandes coincidan bit a bit: la reducción, el hardware, los kernels y la precisión pueden cambiar el orden de operaciones. Si usas una función propia en una aplicación, añade pruebas de dominios, formas y casos extremos que correspondan a esa aplicación.
+
+## De FLOPs a tiempo
+
+Una matriz de pesos con $N$ entradas y un lote $B$ cuesta aproximadamente $2BN$ FLOPs en el forward si contamos dos por producto y suma. Gradiente de pesos y gradiente de entrada añaden aproximadamente otros $4BN$, de ahí la regla $6BN$ para el paso completo. Omite activaciones, sesgos, pérdida, optimizador, comunicaciones y memoria. Si no necesitas gradiente respecto a los datos de entrada, falta un producto en la primera capa: para $784\to h\to h\to10$ la cuenta matricial pasa a $6BN-2B\cdot784h$.
+
+Para la multiplicación $A_{m\times k}B_{k\times n}$, un modelo ideal de tráfico lee cada operando una vez y escribe el resultado una vez. Con $s$ bytes por elemento, la intensidad es $2mkn/[s(mk+kn+mn)]$ FLOPs por byte. Es una cuenta de tráfico ideal, no una medición de caché ni de tráfico real. El <Ref to="m09.roofline-model">roofline</Ref> limita el rendimiento ideal por $\min(P,\,I\,M)$, donde $P$ es el pico de cómputo, $M$ el ancho de banda e $I$ la intensidad aritmética.
+
+<Figure title="El MLP sobre el roofline" interactive caption="Cambia el lote, la anchura y las características supuestas de la GPU. Cada punto y el rendimiento estimado son cotas ideales de un modelo explícito, no una medida del hardware.">
+  <MLPRoofline client:visible />
+</Figure>
+
+La cota no demuestra qué limita una ejecución real. Lanzamientos, ocupación, cachés, conversiones, pérdida y optimizador pueden dominar; además, los picos dependen de dtype y modo de cálculo. Elige explícitamente el denominador antes de hablar de fracción del pico. La regla $6BN$ dividida por tiempo y por un pico supuesto es una aproximación, no una medición directa de FLOPs ejecutados ni la definición completa de MFU que estudiarás en entrenamiento distribuido.
+
+La GPU compartida de esta comprobación se identifica como RTX 4060 **Laptop**. La [tabla de NVIDIA para portátiles](https://www.nvidia.com/en-us/geforce/laptops/compare/) describe rangos de esa familia; frecuencia y potencia de una unidad concreta pueden variar. No atribuyas a un portátil el pico de una tarjeta de sobremesa solo porque comparten nombre. En la figura, introduce cifras adecuadas para el modo y el dispositivo que quieres modelar, o mantén valores explícitamente hipotéticos.
+
+## Una plantilla que se puede interrumpir
+
+El siguiente experimento divide `load_digits` en entrenamiento, validación y prueba. La evaluación usa `model.eval()` y `torch.no_grad()`: el primero cambia el comportamiento de capas como dropout, mientras el segundo evita registrar el grafo. Se guardan parámetros, estado de SGD con momentum, número de épocas y estados de los generadores usados para permutación y dropout, tanto de CPU como de CUDA. El CSV recoge validación por época y el test se consulta al final.
+
+El código contrasta una ejecución continua con una interrumpida y reanudada en una **frontera de época**, en el mismo dispositivo, versiones y configuración determinista. No promete igualdad entre máquinas ni reanudación a mitad de una época; para esta última habría que guardar también la permutación y la posición del lote. Guarda checkpoints y métricas en un directorio nuevo cuyo nombre imprime. Consulta la [guía de guardado de PyTorch](https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html) y la <Ref to="m00.exact-resumption">reanudación exacta</Ref> para ampliar la plantilla con scheduler o precisión mixta si los usas.
+
+```python run runtime=local title="Plantilla de entrenamiento, validación y reanudación"
+import os
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import copy
+import csv
+import tempfile
+import time
+import statistics
+from pathlib import Path
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+import numpy as np
+
+if not torch.cuda.is_available():
+    raise RuntimeError('se necesita CUDA')
+torch.set_num_threads(1)
+torch.use_deterministic_algorithms(True)
+torch.backends.cuda.matmul.allow_tf32 = False
+device = torch.device('cuda')
+features, labels = load_digits(return_X_y=True)
+train_val, test_index = train_test_split(np.arange(len(labels)), test_size=0.2,
+                                         stratify=labels, random_state=42)
+train_index, valid_index = train_test_split(train_val, test_size=0.2,
+                                             stratify=labels[train_val], random_state=43)
+X_cpu = torch.tensor(features/16, dtype=torch.float32)
+y_cpu = torch.tensor(labels, dtype=torch.long)
+X_gpu, y_gpu = X_cpu.to(device), y_cpu.to(device)
+
+def build_model():
+    return nn.Sequential(nn.Linear(64, 128), nn.ReLU(), nn.Dropout(0.1),
+                         nn.Linear(128, 10)).to(device)
+
+def epoch(model, optimizer, sampler, ids, batch=64):
+    model.train()
+    shuffled = ids[torch.randperm(len(ids), generator=sampler).to(device)]
+    for ix in shuffled.split(batch):
+        optimizer.zero_grad(set_to_none=True)
+        loss = nn.functional.cross_entropy(model(X_gpu[ix]), y_gpu[ix])
+        loss.backward()
+        optimizer.step()
+
+def evaluate(model, ids):
+    model.eval()
+    with torch.no_grad():
+        logits = model(X_gpu[ids])
+        return float(nn.functional.cross_entropy(logits, y_gpu[ids])), float((logits.argmax(1)==y_gpu[ids]).float().mean())
+
+def save_checkpoint(path, model, optimizer, sampler, completed):
+    torch.save({'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
+                'completed': completed, 'sampler_rng': sampler.get_state(),
+                'cpu_rng': torch.get_rng_state(), 'cuda_rng': torch.cuda.get_rng_state_all()}, path)
+
+def load_checkpoint(path, model, optimizer, sampler):
+    state = torch.load(path, map_location=device, weights_only=True)
+    model.load_state_dict(state['model'])
+    optimizer.load_state_dict(state['optimizer'])
+    sampler.set_state(state['sampler_rng'].cpu())
+    torch.set_rng_state(state['cpu_rng'].cpu())
+    torch.cuda.set_rng_state_all([s.cpu() for s in state['cuda_rng']])
+    return state['completed']
+
+train_ids = torch.tensor(train_index, device=device)
+valid_ids = torch.tensor(valid_index, device=device)
+test_ids = torch.tensor(test_index, device=device)
+torch.manual_seed(11)
+base = build_model()
+initial = copy.deepcopy(base.state_dict())
+del base
+
+def setup():
+    model = build_model()
+    model.load_state_dict(initial)
+    opt = torch.optim.SGD(model.parameters(), lr=0.03, momentum=0.9)
+    sampler = torch.Generator().manual_seed(99)
+    torch.manual_seed(101)
+    torch.cuda.manual_seed_all(101)
+    return model, opt, sampler
+
+continuous, optimizer, sampler = setup()
+for _ in range(4): epoch(continuous, optimizer, sampler, train_ids)
+reference = copy.deepcopy(continuous.state_dict())
+
+interrupted, optimizer, sampler = setup()
+run_dir = Path(os.environ['ORYON_RUN_DIR']) if 'ORYON_RUN_DIR' in os.environ else Path(tempfile.mkdtemp(prefix='oryon-m15-l10-'))
+run_dir.mkdir(parents=True, exist_ok=True)
+initial_metrics = []
+for _ in range(2):
+    epoch(interrupted, optimizer, sampler, train_ids)
+    initial_metrics.append(evaluate(interrupted, valid_ids))
+path = run_dir/'checkpoint-2.pt'
+save_checkpoint(path, interrupted, optimizer, sampler, 2)
+restored = build_model()
+restored_optimizer = torch.optim.SGD(restored.parameters(), lr=0.03, momentum=0.9)
+restored_sampler = torch.Generator()
+completed = load_checkpoint(path, restored, restored_optimizer, restored_sampler)
+with (run_dir/'metricas.csv').open('w', newline='', encoding='utf-8') as stream:
+    writer = csv.writer(stream)
+    writer.writerow(['epoch', 'validation_loss', 'validation_accuracy'])
+    for index, metrics in enumerate(initial_metrics, start=1):
+        writer.writerow([index, *metrics])
+    for index in range(completed, 4):
+        epoch(restored, restored_optimizer, restored_sampler, train_ids)
+        metrics = evaluate(restored, valid_ids)
+        writer.writerow([index+1, *metrics])
+        save_checkpoint(run_dir/f'checkpoint-{index+1}.pt', restored, restored_optimizer, restored_sampler, index+1)
+# eval no consume RNG para este modelo; la ruta continua no evalúa entre épocas.
+print('máximo error al reanudar', max((reference[k]-restored.state_dict()[k]).abs().max().item() for k in reference))
+print('evaluación final', evaluate(restored, test_ids))
+print('checkpoints y métricas guardados en', run_dir)
+
+loader = DataLoader(TensorDataset(X_cpu, y_cpu), batch_size=64, shuffle=False,
+                    num_workers=0, pin_memory=True)
+def time_training(source):
+    # Las dos mediciones usan una copia y el mismo orden; no alteran el modelo evaluado.
+    measured_model = copy.deepcopy(restored)
+    measured_optimizer = torch.optim.SGD(measured_model.parameters(), lr=0.01)
+    measured_model.train()
+    torch.manual_seed(202)
+    torch.cuda.manual_seed_all(202)
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    if source == 'resident':
+        batches = zip(X_gpu.split(64), y_gpu.split(64))
+    else:
+        batches = ((x.to(device, non_blocking=True), y.to(device, non_blocking=True)) for x, y in loader)
+    for x, y in batches:
+        measured_optimizer.zero_grad(set_to_none=True)
+        loss = nn.functional.cross_entropy(measured_model(x), y)
+        loss.backward()
+        measured_optimizer.step()
+    torch.cuda.synchronize()
+    elapsed = time.perf_counter()-start
+    del measured_model, measured_optimizer
+    return elapsed
+
+for source in ('resident', 'loader'):
+    time_training(source)  # calentamiento
+    samples = [time_training(source) for _ in range(3)]
+    print(source, 'mediana de segundos de entrenamiento de extremo a extremo', statistics.median(samples))
+del continuous, interrupted, restored, optimizer, restored_optimizer, X_gpu, y_gpu
+torch.cuda.empty_cache()
+```
+
+El pequeño contraste de `DataLoader` y datos residentes mide entrenamiento de extremo a extremo en copias de la red, incluyendo copias de datos en el caso del cargador. Procesa el conjunto completo solo para medir el circuito, descarta las redes resultantes y mantiene aparte el modelo evaluado. Sincroniza antes y después y muestra la mediana de tres pasadas tras calentar. Una configuración no demuestra que un método sea siempre mejor; prueba también tu propio preprocesamiento. Los tiempos de una GPU compartida fluctúan.
+
+## Medir lote y anchura en la GPU
+
+Las operaciones CUDA son asíncronas respecto a CPU. Calienta la ejecución, registra eventos CUDA alrededor de las pasadas y sincroniza el evento final antes de leer su duración. El reloj de CPU sin sincronización puede medir solo el envío de trabajo. El código calcula ejemplos por segundo y dos cuentas: $6BN$ y la cuenta matricial que omite el gradiente de entrada. También informa la memoria máxima de tensores asignados por este proceso, no el total reservado ni el consumo de otros procesos.
+
+El <Concept id="m15.mlp-training-throughput">rendimiento de entrenamiento de un MLP</Concept> depende del lote y de la anchura: más trabajo por lanzamiento puede aumentar la tasa de ejemplos, pero la memoria y la aritmética también crecen. Un lote mayor cambia el número de actualizaciones por pasada sobre los datos, así que más ejemplos por segundo no implica automáticamente aprender antes o generalizar mejor.
+
+Por defecto el barrido entrega las anchuras y lotes del diseño. Antes de cada caso consulta la memoria CUDA libre y omite configuraciones que exceden una estimación conservadora; esa estimación no garantiza evitar una falta de memoria si cambia el uso concurrente o si los kernels requieren más temporales. La prueba de la lección se ejecutó con una selección pequeña de anchuras y lotes; los tiempos que produces al ejecutar el barrido completo son tuyos y no se infieren de esa prueba corta. Si necesitas repetir la verificación breve, ajusta `ORYON_VERIFY_SHORT` a `1` antes de ejecutar la celda local.
+
+El presupuesto separa parámetros float32, gradientes, estado de SGD sin momentum, datos y una estimación de activaciones, además de un colchón para partidas no modeladas. SGD con momentum necesitaría también un acumulador por parámetro; otros optimizadores tienen estados distintos. Esta cuenta no incluye con exactitud los temporales de kernels ni la memoria reservada por el asignador. El campo `peak_allocated_bytes` es una medición de tensores asignados durante cada caso, no una garantía sobre el próximo. Para calcular un cociente aproximado respecto a un pico, indica en `ORYON_PEAK_TFLOPS` un valor positivo adecuado al dtype y modo que estés midiendo; sin ese dato la celda no inventa un denominador.
+
+```python run runtime=local title="Barrido CUDA: lote y anchura"
+import os
+import gc
+import json
+import math
+import time
+import torch
+from torch import nn
+
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+peak_input = os.environ.get('ORYON_PEAK_TFLOPS')
+supplied_peak = float(peak_input) if peak_input is not None else None
+if supplied_peak is not None and (not math.isfinite(supplied_peak) or supplied_peak <= 0):
+    raise ValueError('ORYON_PEAK_TFLOPS debe ser un número finito positivo')
+
+def counts(h, batch):
+    weights = 784*h + h*h + 10*h
+    biases = 2*h + 10
+    approx_6n = 6*batch*weights
+    # La entrada X no requiere gradiente.
+    matrix_flops = approx_6n - 2*batch*784*h
+    return weights, biases, approx_6n, matrix_flops
+
+def memory_budget(h, batch):
+    weights, biases, _, _ = counts(h, batch)
+    # Parámetros y gradientes float32. SGD de este ejemplo no usa momentum.
+    parameters = 4*(weights + biases)
+    gradients = parameters
+    optimizer_state = 0
+    data = 4*batch*784 + 8*batch  # entrada float32 y etiquetas int64
+    # Aproximación deliberada, no medición ni límite del pico real de activaciones.
+    activations_estimate = 4*batch*(6*h + 10)
+    subtotal = parameters + gradients + optimizer_state + data + activations_estimate
+    cushion = int(0.5*subtotal) + 256*1024**2
+    return {'parameter_bytes': parameters, 'gradient_bytes': gradients,
+            'optimizer_state_bytes': optimizer_state, 'data_bytes': data,
+            'activation_bytes_heuristic': activations_estimate,
+            'subtotal_bytes': subtotal, 'cushion_bytes': cushion,
+            'estimated_bytes': subtotal + cushion}
+
+if not torch.cuda.is_available():
+    raise RuntimeError('se necesita CUDA para la medición')
+torch.set_num_threads(1)
+torch.backends.cuda.matmul.allow_tf32 = False
+torch.manual_seed(123)
+torch.cuda.manual_seed_all(123)
+device = torch.device('cuda')
+print('device:', torch.cuda.get_device_name(device), flush=True)
+widths = [256, 512, 1024] if short else [256, 512, 1024, 2048, 4096, 8192]
+batches = [32, 128, 512] if short else [32, 64, 128, 256, 512, 1024, 2048, 4096]
+warmup = 2 if short else 5
+repeats = 4 if short else 20
+results = []
+for h in widths:
+    for batch in batches:
+        n, biases, flops, matrix_flops = counts(h, batch)
+        free, total = torch.cuda.mem_get_info(device)
+        budget = memory_budget(h, batch)
+        # Heurística: kernels, caché y otros procesos pueden cambiar el pico real.
+        if budget['estimated_bytes'] > free*0.6:
+            print('omitido por memoria libre', h, batch, free, json.dumps(budget), flush=True)
+            continue
+        model = nn.Sequential(nn.Linear(784, h), nn.ReLU(), nn.Linear(h, h),
+                              nn.ReLU(), nn.Linear(h, 10)).to(device)
+        opt = torch.optim.SGD(model.parameters(), lr=0.001)
+        X = torch.randn(batch, 784, device=device)
+        y = torch.randint(0, 10, (batch,), device=device)
+        def step():
+            opt.zero_grad(set_to_none=True)
+            loss = nn.functional.cross_entropy(model(X), y)
+            loss.backward()
+            opt.step()
+        for _ in range(warmup): step()
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+        begin = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        begin.record()
+        for _ in range(repeats): step()
+        end.record()
+        end.synchronize()
+        seconds = begin.elapsed_time(end)/1000/repeats
+        peak = torch.cuda.max_memory_allocated(device)
+        matrix_tflops = matrix_flops/seconds/1e12
+        result = {'h': h, 'batch': batch, 'weights': n, 'biases': biases, 'seconds': seconds,
+                  'samples_per_second': batch/seconds, 'flops_approx': flops,
+                  'matrix_flops_without_input_gradient': matrix_flops,
+                  'matrix_tflops_without_input_gradient': matrix_tflops,
+                  'memory_budget_heuristic': budget,
+                  'peak_allocated_bytes': peak}
+        if supplied_peak is not None:
+            # Cociente aproximado, no contador real de FLOPs ni utilización medida.
+            result['peak_tflops_supplied'] = supplied_peak
+            result['matrix_flops_fraction_of_supplied_peak_approx'] = matrix_tflops/supplied_peak
+        results.append(result)
+        print(json.dumps(result), flush=True)
+        del model, opt, X, y, begin, end
+        gc.collect()
+        torch.cuda.empty_cache()
+```
+
+## Ejercicios
+
+<NumericExercise id="flops-y-tiempo-ideal" title="Un límite inferior de tiempo" difficulty={3} question="Un MLP 784-4096-4096-10 procesa un lote de 512. Cuenta dos FLOPs por multiplicación y suma, aplica 6BN a los pesos y supone que se calculan ambos productos del backward en todas las capas. Si la GPU sostuviera 20 TFLOP/s, ¿cuántos milisegundos tardaría como mínimo esa cuenta matricial? Omite sesgos, activaciones, pérdida y actualizaciones." answer={3.076521984} rtol={0.00001} hints={['Cuenta los pesos de las tres matrices, sin los sesgos.', 'Divide 6BN por 20·10¹² FLOP/s y convierte segundos a milisegundos.']} solution="Hay 784·4096+4096²+4096·10=20029440 pesos. La cuenta 6BN da 61530439680 FLOPs y, a 20·10¹² FLOP/s sostenidos, 0,003076521984 s, es decir 3,076521984 ms. Es una cota ideal bajo esos supuestos, no el tiempo real." />
+
+<NumericExercise id="intensidad-bf16" title="Intensidad aritmética y lote" difficulty={3} question="Para (B×1024)·(1024×1024), cuenta dos FLOPs por multiplicación y suma y dos bytes por elemento BF16. Supón que cada entrada se lee una vez y que el resultado se escribe una vez. Calcula las intensidades para B=16 y B=2048 y compáralas con un punto de inflexión de 100 FLOPs/byte. ¿Cuál es la intensidad del lote B=2048?" answer={409.6} rtol={0.00001} hints={['La cuenta de FLOPs es 2B·1024².', 'Los bytes son 2(B·1024+1024²+B·1024).']} solution="La intensidad es 2B·1024² / [2(B·1024+1024²+B·1024)]. Para B=16 resulta aproximadamente 15,5152 FLOPs/byte y para B=2048, 409,6 FLOPs/byte. En el roofline ideal el primero cae por debajo y el segundo por encima de 100; eso no demuestra el cuello de botella real." />
+
+<CodeExercise id="comparar-gradientes" title="Localiza la primera discrepancia" difficulty={3} prompt="Implementa compare_grads(model_ref, model_test, rtol, atol). Cada modelo ofrece named_parameters(), iterable de pares (nombre, parámetro); compara los gradientes de parámetro.grad, que pueden ser ndarray o tensores PyTorch en CPU o GPU. Devuelve (report, first_bad), donde report asigna a cada nombre un diccionario con max_abs, max_rel y ok, y first_bad es el primer nombre fuera de tolerancia en el orden del modelo de referencia, o None. Un componente pasa si |test−ref| ≤ atol + rtol·|ref|; informa max_rel usando denominador max(|ref|, 10⁻¹²), sin usar esa métrica para decidir ok. Rechaza con ValueError gradientes None o no finitos, y nombres o formas incompatibles." starter={`import numpy as np
+
+def compare_grads(model_ref, model_test, rtol, atol):
+    pass`} tests={`import numpy as np
+
+class DummyParam:
+    def __init__(self, grad):
+        self.grad = grad
+
+class FakeTorchGrad:
+    def __init__(self, value):
+        self.value = np.asarray(value)
+    def detach(self): return self
+    def cpu(self): return self
+    def double(self): return self
+    def numpy(self): return self.value
+
+class DummyModel:
+    def __init__(self, pairs):
+        self.pairs = [(name, DummyParam(grad)) for name, grad in pairs]
+    def named_parameters(self):
+        return iter(self.pairs)
+
+def test_capas_y_primer_fallo():
+    ref = DummyModel([('entrada.weight', np.array([1., -2.])),
+                      ('oculta.bias', np.array([0., 2.])),
+                      ('salida.bias', np.array([1.]))])
+    test = DummyModel([('entrada.weight', np.array([1., -2.])),
+                       ('oculta.bias', np.array([2e-8, 2.])),
+                       ('salida.bias', np.array([2.]))])
+    report, first = compare_grads(ref, test, rtol=1e-4, atol=1e-8)
+    assert first == 'oculta.bias'
+    assert report['entrada.weight']['ok']
+    assert not report['oculta.bias']['ok'] and not report['salida.bias']['ok']
+    assert abs(report['oculta.bias']['max_abs']-2e-8) < 1e-15
+
+def test_cerca_de_cero_atol_no_relativo():
+    ref = DummyModel([('capa', np.array([0., 1e-12, 2.]))])
+    test = DummyModel([('capa', np.array([5e-9, 6e-9, 2.0001]))])
+    report, first = compare_grads(ref, test, rtol=1e-3, atol=1e-8)
+    assert first is None and report['capa']['ok']
+    assert report['capa']['max_rel'] > 1000
+
+def test_interfaz_tensor():
+    ref = DummyModel([('capa', FakeTorchGrad([1., 2.]))])
+    test = DummyModel([('capa', FakeTorchGrad([1., 2.]))])
+    report, first = compare_grads(ref, test, rtol=0., atol=0.)
+    assert first is None and report['capa']['max_abs'] == 0.
+
+def test_orden_distinto():
+    ref = DummyModel([('a', np.array([1.])), ('b', np.array([2.]))])
+    test = DummyModel([('b', np.array([3.])), ('a', np.array([1.]))])
+    report, first = compare_grads(ref, test, rtol=0., atol=0.)
+    assert first == 'b' and report['a']['ok'] and not report['b']['ok']
+
+def test_rechaza_nombres_formas_y_nan():
+    cases = [
+        (DummyModel([('a', np.zeros(2))]), DummyModel([('b', np.zeros(2))])),
+        (DummyModel([('a', np.zeros(2))]), DummyModel([('a', np.zeros(3))])),
+        (DummyModel([('a', np.zeros(2))]), DummyModel([('a', np.array([0., np.nan]))])),
+        (DummyModel([('a', np.zeros(2))]), DummyModel([('a', None)])),
+    ]
+    for ref, test in cases:
+        try:
+            compare_grads(ref, test, 1e-5, 1e-8)
+        except ValueError:
+            continue
+        assert False, 'debería rechazar la comparación'`} solution={`import numpy as np
+
+def compare_grads(model_ref, model_test, rtol, atol):
+    def array(parameter):
+        grad = parameter.grad
+        if grad is None:
+            raise ValueError('gradiente ausente')
+        value = grad.detach().cpu().double().numpy() if hasattr(grad, 'detach') else grad
+        return np.asarray(value, dtype=np.float64)
+    ref = list(model_ref.named_parameters())
+    test = list(model_test.named_parameters())
+    ref_names = [name for name, _ in ref]
+    test_names = [name for name, _ in test]
+    if len(set(ref_names)) != len(ref_names) or len(set(test_names)) != len(test_names) or set(ref_names) != set(test_names):
+        raise ValueError('nombres incompatibles o repetidos')
+    candidates = dict(test)
+    report, first_bad = {}, None
+    for name, original in ref:
+        candidate = candidates[name]
+        a, b = array(original), array(candidate)
+        if a.shape != b.shape or not np.all(np.isfinite(a)) or not np.all(np.isfinite(b)):
+            raise ValueError('formas o valores incompatibles')
+        error = np.abs(b-a)
+        max_abs = float(np.max(error, initial=0.0))
+        max_rel = float(np.max(error/np.maximum(np.abs(a), 1e-12), initial=0.0))
+        ok = bool(np.all(error <= atol + rtol*np.abs(a)))
+        report[name] = {'max_abs': max_abs, 'max_rel': max_rel, 'ok': ok}
+        if not ok and first_bad is None:
+            first_bad = name
+    return report, first_bad`} />
+
+<Quiz id="firmas-paridad" title="Interpretar firmas sin sobreinterpretarlas" difficulty={3} question="Al comparar gradientes bajo el mismo protocolo observas cuatro patrones: errores cercanos a 10⁻⁷ en float32, errores cercanos a 10⁻³ solo con TF32, todos los gradientes multiplicados por B y error grande concentrado en una capa. ¿Qué interpretación es la más razonable?" options={['Los dos primeros pueden ser de precisión; el factor B sugiere suma frente a media y el error local invita a revisar esa capa.', 'Todos prueban que PyTorch calcula gradientes incorrectos.', 'TF32 garantiza siempre errores de exactamente 10⁻³ y una diferencia local nunca indica un bug.', 'El factor B y el error local son necesariamente ruido de redondeo sin necesidad de pruebas adicionales.']} answer={0} optionNotes={['Son hipótesis coherentes que hay que contrastar con formas, tolerancias y nuevos casos; el patrón por sí solo no prueba la causa.', 'Hay que comprobar la referencia y el protocolo antes de atribuir el fallo a una biblioteca.', 'El tamaño del error depende de los datos y del kernel, y un fallo puede concentrarse en una capa.', 'Una escala común igual a B o una diferencia localizada justifican investigar la reducción y la implementación.']} explanation="Una firma orienta el diagnóstico; no identifica inequívocamente su causa." />
+
+<Quiz id="piezas-autograd" title="Del motor propio a PyTorch" difficulty={2} question="¿Qué correspondencia describe correctamente las piezas del grafo y la limpieza de gradientes?" options={['El cierre local se corresponde con la regla de un nodo grad_fn; parameters() enumera parámetros y zero_grad(set_to_none=True) puede dejar grad en None.', 'La lista de padres es el optimizador y cada cierre sustituye al lote de entrenamiento.', 'grad_fn contiene los valores actuales de todos los pesos, y zero_grad calcula los gradientes.', 'Un gradiente None es siempre idéntico a un tensor de ceros en cualquier optimizador.']} answer={0} optionNotes={['La relación es conceptual: el motor PyTorch gestiona nodos y reglas, y None no es un array de ceros.', 'Los padres representan dependencias del grafo y el optimizador actualiza parámetros.', 'grad_fn identifica la operación del grafo; zero_grad limpia o descarta gradientes.', 'Un optimizador puede tratar un gradiente ausente de forma distinta de un tensor de ceros.']} explanation="La correspondencia entre mecanismos no obliga a que ambas implementaciones tengan la misma representación interna." />
+
+Después de resolver los ejercicios numéricos, comprueba las cuentas y los supuestos con esta celda. La clasificación por intensidad usa únicamente el punto de inflexión dado, no una medición del cuello de botella.
+
+```python run title="Comprobar FLOPs e intensidad ideal"
+N = 784*4096 + 4096*4096 + 4096*10
+flops = 6*512*N
+print('pesos, FLOPs y milisegundos a 20 TFLOP/s:', N, flops, flops/(20e12)*1000)
+for B in (16, 2048):
+    arithmetic = 2*B*1024*1024
+    traffic = 2*(B*1024 + 1024*1024 + B*1024)
+    print('lote e intensidad en FLOPs/byte:', B, arithmetic/traffic)
+```
+
+<KeyIdea>
+
+Compara pesos, activaciones y gradientes antes de atribuir una discrepancia a la precisión. El tiempo CUDA requiere sincronización, y $6BN$ y el roofline son modelos con supuestos, no contadores exactos. Una plantilla reproducible conserva también el estado del optimizador y de los generadores relevantes.
+
+</KeyIdea>

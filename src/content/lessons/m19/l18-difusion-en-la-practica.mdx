@@ -1,0 +1,1024 @@
+---
+lesson: m19-l18
+status: completa
+---
+
+import ScheduleLogSnr from '@/widgets/m19/l18/ScheduleLogSnr';
+import PredictionParameterization from '@/widgets/m19/l18/PredictionParameterization';
+import LogSnrWeights from '@/widgets/m19/l18/LogSnrWeights';
+import UnetTracer from '@/widgets/m19/l18/UnetTracer';
+
+## La receta también define el modelo
+
+Dos implementaciones pueden usar la misma fórmula de difusión y producir comportamientos muy distintos. El calendario determina qué señales ve la red; la parametrización y la distribución de tiempos deciden cuánto pesa cada tarea; la arquitectura y el presupuesto condicionan qué puede aprender. Antes de comparar resultados, identifica esas decisiones y registra el preprocesamiento, las semillas, el número de actualizaciones y los pesos con los que generas.
+
+## Una U-Net que conoce el nivel de ruido
+
+La <Concept id="m19.diffusion-unet">U-Net de difusión</Concept> conserva la idea de un camino descendente, un cuello de botella y un camino ascendente de la <Ref to="m16.unet">U-Net de segmentación</Ref>. Una entrada de imagen $B\times C\times H\times W$ se proyecta a canales internos. Los bloques residuales procesan características en varias resoluciones; las reducciones agregan contexto, y las conexiones de salto devuelven detalle al camino ascendente. La salida tiene la misma forma espacial que el objetivo de predicción, no una clase por píxel.
+
+La atención espacial permite relacionar posiciones lejanas. En una cuadrícula con $N=H W$ posiciones, la matriz de afinidades de atención completa tiene $N^2$ entradas por cabeza y ejemplo: duplicar ambos lados de la imagen multiplica $N$ por cuatro y esa matriz por dieciséis. La memoria real depende también del kernel de atención, sus activaciones guardadas, el optimizador y la precisión. Colocar atención en resoluciones bajas es una decisión de diseño para controlar ese coste, no una garantía de caber en cualquier GPU.
+
+<Figure title="Un tensor recorre la U-Net" interactive caption="Sigue las formas, los saltos y las inyecciones de tiempo. La figura indica qué arquitectura cuenta y qué memoria estima.">
+  <UnetTracer client:visible />
+</Figure>
+
+La red necesita saber cuánto ruido tiene la entrada. Un <Concept id="m19.noise-level-conditioning">condicionamiento por nivel de ruido</Concept> habitual transforma $t$ normalizado o una escala continua como $\log\sigma$ mediante frecuencias sinusoidales y una pequeña MLP. El vector resultante modula cada bloque. Con GroupNorm adaptativa, una forma común es
+
+$$
+h'=\operatorname{GN}(h)\odot(1+\gamma(e))+\delta(e),
+$$
+
+donde $e$ es el embedding y $\gamma,\delta$ son proyecciones por canal, difundidas espacialmente. Esta modulación FiLM permite que el mismo bloque actúe de forma distinta a distintos niveles. [Dhariwal y Nichol](https://arxiv.org/abs/2105.05233) estudian la modulación adaptativa en U-Nets de difusión. Las constantes y el modo exacto de inyección forman parte de la arquitectura.
+
+GroupNorm no depende de estadísticas de otros ejemplos del lote. BatchNorm durante entrenamiento sí los acopla y usa estadísticas distintas en evaluación; esto puede crear discrepancias, especialmente con lotes pequeños, aunque no implica que toda red con BatchNorm sea incapaz de muestrear. Pasar un entero $t$ sin embedding no es matemáticamente imposible, pero su escala y representación pueden dificultar la optimización. Comprueba que cambiar el nivel realmente modifica la salida.
+
+## Señal, ruido y extremos del calendario
+
+Escribe el proceso que preserva varianza como
+
+$$
+x_t=a_t x_0+\sigma_t\epsilon,\qquad
+a_t^2+\sigma_t^2=1,\quad \epsilon\sim\Normal(0,I).
+$$
+
+Aquí $a_t=\sqrt{\bar\alpha_t}$ y $\sigma_t=\sqrt{1-\bar\alpha_t}$. La <Concept id="m19.snr-noise-schedule">relación señal-ruido</Concept> es $\operatorname{SNR}(t)=a_t^2/\sigma_t^2$ y su logaritmo natural $\lambda(t)=\log\operatorname{SNR}(t)$, cuando ambos coeficientes son positivos. En los extremos exactos puede valer $+\infty$ o $-\infty$; un gráfico finito debe declarar el recorte usado para representarlos.
+
+El calendario lineal de la lección anterior distribuye linealmente las $\beta_t$, no la SNR. En el calendario coseno de [Nichol y Dhariwal](https://arxiv.org/abs/2102.09672), una forma continua antes de recortar es
+
+$$
+\bar\alpha(u)=
+\frac{\cos^2\!\left(\frac{u+s}{1+s}\frac{\pi}{2}\right)}
+{\cos^2\!\left(\frac{s}{1+s}\frac{\pi}{2}\right)},
+\quad u=t/T,\quad s=0{,}008.
+$$
+
+Para construir un calendario discreto, calcula $\beta_t=1-\bar\alpha(t/T)/\bar\alpha((t-1)/T)$. Si recortas $\beta_t$ por estabilidad, el producto de los $\alpha_t$ recortados es el que debes usar después, y puede dejar señal terminal no nula. El valor continuo y el discreto recortado no son necesariamente idénticos.
+
+<Figure title="Schedules en el plano log SNR" interactive caption="Compara curvas e imagen con sus supuestos de resolución y representación.">
+  <ScheduleLogSnr client:visible />
+</Figure>
+
+Al promediar un bloque de píxeles, el ruido independiente se reduce y la señal espacial correlacionada puede seguir siendo visible. En el análisis de [Hoogeboom, Heek y Salimans](https://arxiv.org/abs/2301.11093), esto motiva desplazar el log SNR aproximadamente por $2\log(d_{\mathrm{ref}}/d)$ al cambiar la resolución lateral de $d_{\mathrm{ref}}$ a $d$. Es una guía basada en un modelo de reducción concreto, no una ley universal sobre toda imagen o método de remuestreo. Si amplías una imagen pequeña para ilustrarlo, no has creado detalle real de alta resolución.
+
+[Lin y colaboradores](https://arxiv.org/abs/2305.08891) identifican una discrepancia cuando el entrenamiento deja $a_T>0$ pero la generación empieza desde ruido puro; en sus experimentos con Stable Diffusion 2.1 observan una limitación de brillo. Proponen varias correcciones conjuntas, entre ellas SNR terminal nula y comenzar el sampler en el último paso. Para un calendario discreto con $a_1>a_T\ge0$, una corrección reescala los niveles ruidosos:
+
+$$
+a'_t=\frac{a_t-a_T}{a_1-a_T}\,a_1,\quad 1\le t\le T,
+\qquad \bar\alpha'_t=(a'_t)^2,\quad \bar\alpha'_0=1.
+$$
+
+Preserva el primer nivel ruidoso $a_1$ y hace $a'_T=0$. Recupera $\alpha'_t=\bar\alpha'_t/\bar\alpha'_{t-1}$ y $\beta'_t=1-\alpha'_t$; el último paso tiene $\beta'_T=1$. Por eso la fórmula de media inversa que divide por $\sqrt{\alpha_T}$ en la <Ref to="m19.ddpm-ancestral-sampler">lección DDPM</Ref> deja de ser válida en ese extremo. Para predicción $v$, reconstruye $\hat x_0$ sin dividir por $a_T$ y usa los coeficientes de la posterior; también hay que entrenar y muestrear con un calendario coherente.
+
+## Tres objetivos, una rotación
+
+La <Concept id="m19.v-parameterization">parametrización $v$</Concept> define
+
+$$
+v_t=a_t\epsilon-\sigma_t x_0,\qquad
+\begin{pmatrix}x_t\\v_t\end{pmatrix}=
+\begin{pmatrix}a_t&\sigma_t\\-\sigma_t&a_t\end{pmatrix}
+\begin{pmatrix}x_0\\\epsilon\end{pmatrix}.
+$$
+
+La matriz es ortogonal porque $a_t^2+\sigma_t^2=1$. Su inversa produce
+
+$$
+x_0=a_t x_t-\sigma_t v_t,\qquad
+\epsilon=\sigma_t x_t+a_t v_t.
+$$
+
+Estas dos conversiones siguen siendo finitas con $a_t=0$ o $\sigma_t=0$. En el extremo ruidoso $v_T=-x_0$; en el limpio $v=\epsilon$. La parametrización se emplea en [Salimans y Ho](https://arxiv.org/abs/2202.00512). En cambio, despejar $x_0=(x_t-\sigma_t\epsilon)/a_t$ requiere $a_t>0$, y convertir ruido a score mediante $s=-\epsilon/\sigma_t$ requiere $\sigma_t>0$. El ruido real da así el score condicional dado $x_0$; $-\epsilon_\theta/\sigma_t$ define el campo modelado, que coincide con el score marginal en el óptimo de DSM bajo las hipótesis de la lección anterior.
+
+<Figure title="ε, x₀ y v como vectores" interactive caption="Mueve el nivel y compara objetivos y errores que corresponden a la misma predicción convertida.">
+  <PredictionParameterization client:visible />
+</Figure>
+
+Para comparar errores, mantén fijo $x_t$ y convierte **la misma predicción** entre parametrizaciones. Si $a_t,\sigma_t>0$, los errores cumplen $a_t\Delta x_0+\sigma_t\Delta\epsilon=0$ y $\Delta v=\Delta\epsilon/a_t$. Por tanto:
+
+$$
+\|\Delta x_0\|^2=\frac{1}{\operatorname{SNR}(t)}\|\Delta\epsilon\|^2,\qquad
+\|\Delta v\|^2=\left(1+\frac{1}{\operatorname{SNR}(t)}\right)\|\Delta\epsilon\|^2.
+$$
+
+No son igualdades entre errores de tres redes independientes. En SNR cero no se sustituyen directamente las fracciones divergentes: se usan las conversiones sin división o se estudian límites con hipótesis sobre los errores.
+
+## Qué pondera realmente una pérdida
+
+Una <Concept id="m19.diffusion-loss-weighting">ponderación de difusión</Concept> combina al menos tres elecciones: parametrización de la diana, peso explícito y distribución con la que se elige el nivel. Para comparar, convierte primero todos los errores a la misma parametrización. Si $\lambda(t)$ es monótona y diferenciable, $t$ tiene densidad $q(t)$ y la pérdida en ruido tiene factor $w_t$, el peso respecto de $d\lambda$ es
+
+$$
+q(t(\lambda))\,w_{t(\lambda)}
+\left|\frac{dt}{d\lambda}\right|.
+$$
+
+La misma curva en tiempo puede dar otro peso en log SNR por el jacobiano. Si cambias $q$ pero divides por su densidad para mantener la misma integral, cambias la varianza del estimador Monte Carlo sin cambiar su esperanza, siempre que $q$ sea positiva donde el integrando contribuya y que la esperanza exista. En un calendario discreto se suman masas por nivel: una densidad continua es una aproximación que necesita una convención explícita.
+
+<Figure title="El peso efectivo de tu pérdida" interactive caption="Selecciona objetivo, ponderación y muestreo; las curvas declaran la medida y normalización usadas.">
+  <LogSnrWeights client:visible />
+</Figure>
+
+En la formulación continua de [Kingma y Gao](https://arxiv.org/abs/2303.00848), el objetivo variacional de referencia tiene una representación especialmente sencilla en log SNR. Su teorema interpreta una pérdida ponderada como ELBO de datos aumentados bajo hipótesis concretas, entre ellas que el peso correspondiente sea monótono creciente con el tiempo, o decreciente con $\lambda$. Una ponderación arbitraria sigue pudiendo escribirse como una integral ponderada, pero no queda automáticamente cubierta por ese teorema. Comparar recetas DDPM, EDM y flow matching exige declarar el cambio de variables, la normalización de la señal y el precondicionamiento: sus símbolos de ruido no son intercambiables sin conversión.
+
+Como ejemplo, [Hang y colaboradores](https://arxiv.org/abs/2303.09556) proponen Min-SNR-$\gamma$. En una convención que pondera el error de $x_0$ por $\min(\mathrm{SNR},\gamma)$, los pesos equivalentes para errores vinculados son $\min(\mathrm{SNR},\gamma)/\mathrm{SNR}$ para $\epsilon$ y $\min(\mathrm{SNR},\gamma)/(\mathrm{SNR}+1)$ para $v$. En SNR cero sus límites son 1 para $\epsilon$ y 0 para $x_0$ y $v$. La conversión entre errores deja de ser invertible exactamente allí: si el calendario discreto incluye ese extremo y asignas a $v$ peso cero, ese término no supervisa $v_T$. Esto no demuestra por sí solo que el modelo falle, pero debe tenerse en cuenta al diseñar la pérdida. La equivalencia de pesos no afirma que modelos con arquitecturas o entrenamientos distintos tengan el mismo error.
+
+## Varianza inversa aprendida
+
+En DDPM con varianza fija, $L_{\mathrm{simple}}$ no entrena una varianza inversa. [Nichol y Dhariwal](https://arxiv.org/html/2102.09672) proponen predecir un parámetro $r$ por coordenada y escribir, para los pasos intermedios,
+
+$$
+\log\Sigma_\theta=r\log\beta_t+(1-r)\log\tilde\beta_t.
+$$
+
+Su $r$ no se restringe explícitamente al intervalo $[0,1]$, de modo que la expresión puede extrapolar. El caso $t=1$, con $\tilde\beta_1=0$, requiere tratamiento específico. Su objetivo híbrido suma $L_{\mathrm{simple}}+0{,}001 L_{\mathrm{VLB}}$ y detiene el gradiente de la media en el término variacional, permitiendo que este guíe la varianza. Esa constante y esa elección de gradiente describen su experimento, no una regla obligatoria para todos los modelos.
+
+## EMA, precisión y memoria
+
+La <Concept id="m19.ema-weights">media exponencial de pesos</Concept> mantiene una copia $\bar\theta$ y actualiza $\bar\theta\leftarrow\beta\bar\theta+(1-\beta)\theta$ tras cada paso de optimizador. Guardar la copia junto al checkpoint permite evaluar tanto pesos crudos como EMA. Un calentamiento puede aumentar gradualmente el decaimiento o copiar los pesos al principio: declara el esquema, porque iniciar una media muy lenta demasiado pronto conserva una influencia grande de la inicialización.
+
+Con $\beta$ fijo, la contribución de un iterado de hace $k$ pasos es proporcional a $\beta^k$; su semivida es $\log(1/2)/\log\beta$. Para 50 000 actualizaciones, valores como 0,999 y 0,9999 promedian escalas distintas. No hay un decaimiento universalmente óptimo: compáralos con el mismo protocolo y presupuesto. [Karras y colaboradores](https://arxiv.org/abs/2312.02696) analizan la dinámica de entrenamiento y las elecciones de EMA.
+
+La precisión mixta reduce el tamaño de muchas activaciones y acelera operaciones compatibles. Con float16, usa escalado de gradientes y comprueba si se omite algún paso por desbordamiento; conserva en precisión adecuada el schedule, las acumulaciones sensibles y los estados que lo necesiten. La acumulación de gradientes simula un lote efectivo mayor solo si escalas correctamente las pérdidas y consideras cómo se actualiza cada capa; la EMA debe actualizarse al paso efectivo de optimizador. En una GPU de 8 GB, mide el pico real de memoria, incluidos optimizador, gradientes y buffers. Un cálculo de activaciones aisladas es una estimación, no una medida de pico.
+
+## Laboratorio: parametrizaciones y pesos en log SNR
+
+En un proceso VP, xₜ = a x₀ + σ ε y a² + σ² = 1. La primera celda transforma predicciones entre ε, x₀, v y score para un mismo xₜ. Verifica las relaciones de sus errores y distingue las conversiones que requieren dividir por a o σ. La rotación por v también funciona en los dos extremos: en a = 0 recupera x₀ = −v sin dividir por cero.
+
+La segunda implementa el calendario coseno discreto con β capado a 0,999 y después el rescalado de Lin. Se mantiene el primer nivel ruidoso y se comprueba que el terminal tenga ᾱ_T = 0 y β_T = 1. Este terminal singular debe tratarse de forma explícita en un sampler; no permite aplicar fórmulas que dividan por √α_T.
+
+La tercera expresa las pérdidas respecto al error de ε que corresponde al mismo predictor. En λ = log SNR, la densidad incluye la densidad de muestreo de t y el jacobiano 1/|dλ/dt|. Compara cuadratura en t y λ y Monte Carlo para Min-SNR con γ = 5 en el intervalo interior [0,02, 0,98]. El intervalo excluye extremos singulares; no se extrapola esta igualdad numérica a una integral impropia sin comprobar convergencia. Las celdas comparten variables y se ejecutan en orden.
+
+```python run title="Conversión de objetivos y extremos"
+"""Conversiones exactas de objetivos VP, con extremos explícitos."""
+import numpy as np
+
+
+def require_vp(a, sigma):
+    if a < 0 or sigma < 0 or not np.isclose(a * a + sigma * sigma, 1, atol=1e-12, rtol=0):
+        raise ValueError('Se requieren a, σ no negativos y a² + σ² = 1')
+
+
+def from_v(xt, v, a, sigma):
+    require_vp(a, sigma)
+    return a * xt - sigma * v, sigma * xt + a * v
+
+
+def from_epsilon(xt, eps, a, sigma):
+    require_vp(a, sigma)
+    if a == 0:
+        raise ValueError('No se puede recuperar x₀ desde ε cuando a=0')
+    return (xt - sigma * eps) / a, eps
+
+
+def from_x0(xt, x0, a, sigma):
+    require_vp(a, sigma)
+    if sigma == 0:
+        raise ValueError('No se puede recuperar ε desde x₀ cuando σ=0')
+    return x0, (xt - a * x0) / sigma
+
+
+def from_score(xt, score, a, sigma):
+    require_vp(a, sigma)
+    if sigma == 0:
+        raise ValueError('La conversión del score de ruido requiere σ>0')
+    return from_epsilon(xt, -sigma * score, a, sigma)
+
+
+def score_from_epsilon(eps, sigma):
+    if sigma <= 0:
+        raise ValueError('La conversión al score requiere σ>0')
+    return -eps / sigma
+
+
+rng = np.random.default_rng(1801)
+x0 = rng.normal(size=(1024, 3))
+eps = rng.normal(size=x0.shape)
+a, sigma = .6, .8
+xt = a * x0 + sigma * eps
+v = a * eps - sigma * x0
+conditional_score = -eps / sigma
+for fn, target in ((from_epsilon, eps), (from_x0, x0), (from_v, v), (from_score, conditional_score)):
+    x_rec, e_rec = fn(xt, target, a, sigma)
+    assert np.allclose(x_rec, x0, atol=1e-12, rtol=0)
+    assert np.allclose(e_rec, eps, atol=1e-12, rtol=0)
+# Un mismo error de v produce errores relacionados entre las parametrizaciones.
+v_hat = v + rng.normal(size=v.shape) * .3
+x_hat, e_hat = from_v(xt, v_hat, a, sigma)
+ev = np.mean(np.sum((v_hat - v) ** 2, axis=1))
+ex = np.mean(np.sum((x_hat - x0) ** 2, axis=1))
+ee = np.mean(np.sum((e_hat - eps) ** 2, axis=1))
+es = np.mean(np.sum((score_from_epsilon(e_hat, sigma) - conditional_score) ** 2, axis=1))
+snr = a * a / (sigma * sigma)
+assert np.allclose([ex, ev, es], [ee / snr, ee / (a * a), ee / (sigma * sigma)])
+print(f'SNR={snr:.5f}: error ε={ee:.6f}, x₀={ex:.6f}, v={ev:.6f}, score={es:.6f}.')
+# La rotación por v conserva información también en ambos extremos.
+assert all(np.allclose(u, w) for u, w in zip(from_v(x0, eps, 1., 0.), (x0, eps)))
+assert all(np.allclose(u, w) for u, w in zip(from_v(eps, -x0, 0., 1.), (x0, eps)))
+for fn, args in ((from_epsilon, (eps, eps, 0., 1.)),
+                 (from_x0, (x0, x0, 1., 0.)),
+                 (from_score, (x0, conditional_score, 1., 0.))):
+    try:
+        fn(*args)
+        raise AssertionError('La conversión singular debe rechazarse')
+    except ValueError:
+        pass
+print('Conversión v finita en σ=0 y a=0; divisiones singulares rechazadas.')
+```
+
+```python run title="Coseno y SNR terminal nula"
+"""Coseno de Nichol y Dhariwal y rescalado de Lin para SNR terminal cero."""
+
+
+def cosine_schedule(T, offset=.008, max_beta=.999):
+    if T < 2 or offset < 0 or not 0 < max_beta < 1:
+        raise ValueError('Parámetros de schedule inválidos')
+    u = np.arange(T + 1, dtype=np.float64) / T
+    f = np.cos((u + offset) / (1 + offset) * np.pi / 2) ** 2
+    beta = np.minimum(1 - f[1:] / f[:-1], max_beta)
+    return np.concatenate(([0.], beta))
+
+
+def zero_terminal_snr(beta):
+    beta = np.asarray(beta, dtype=np.float64)
+    if len(beta) < 3 or beta[0] != 0 or np.any(beta[1:] <= 0) or np.any(beta[1:] >= 1):
+        raise ValueError('Se esperan β₀=0 y 0<βₜ<1')
+    root = np.sqrt(np.cumprod(1 - beta)[1:])
+    first, last = root[0], root[-1]
+    if first <= last:
+        raise ValueError('El primer nivel debe contener más señal que el terminal')
+    transformed = (root - last) * first / (first - last)
+    new_bar = np.concatenate(([1.], transformed ** 2))
+    new_beta = np.concatenate(([0.], 1 - new_bar[1:] / new_bar[:-1]))
+    return new_beta, new_bar
+
+
+original_beta = cosine_schedule(1000)
+original_bar = np.cumprod(1 - original_beta)
+fixed_beta, fixed_bar = zero_terminal_snr(original_beta)
+assert np.isclose(original_bar[1], fixed_bar[1], atol=1e-15, rtol=0)
+assert fixed_bar[-1] == 0 and fixed_beta[-1] == 1
+assert np.all(fixed_beta[1:-1] > 0) and np.all(fixed_beta[1:-1] < 1)
+assert np.all(np.diff(fixed_bar) < 0)
+print(f'Coseno capado: ᾱ₁={original_bar[1]:.10f}, ᾱ_T={original_bar[-1]:.10g}.')
+print(f'Lin: ᾱ₁={fixed_bar[1]:.10f}, ᾱ_T={fixed_bar[-1]:.1f}, β_T={fixed_beta[-1]:.1f}.')
+# La conversión desde v es finita incluso al final de ruido puro.
+terminal_x, terminal_eps = from_v(eps, -x0, np.sqrt(fixed_bar[-1]), np.sqrt(1 - fixed_bar[-1]))
+assert np.all(np.isfinite(terminal_x)) and np.allclose(terminal_x, x0)
+assert np.allclose(terminal_eps, eps)
+print('En el terminal, v=-x₀ y la conversión a x₀ permanece finita.')
+```
+
+```python run title="Ponderación y log SNR"
+"""Cambio de variable a log SNR y control por cuadratura y Monte Carlo."""
+
+
+def continuous_cosine(u, offset=.008):
+    u = np.asarray(u, dtype=np.float64)
+    theta = (u + offset) / (1 + offset) * np.pi / 2
+    theta0 = offset / (1 + offset) * np.pi / 2
+    abar = (np.cos(theta) / np.cos(theta0)) ** 2
+    derivative = -np.pi / (2 * (1 + offset)) * np.sin(2 * theta) / np.cos(theta0) ** 2
+    lam = np.log(abar) - np.log1p(-abar)
+    dlam = derivative / (abar * (1 - abar))
+    return abar, lam, dlam
+
+
+def relative_factor(kind, abar):
+    if np.any(abar <= 0) or np.any(abar >= 1):
+        raise ValueError('Los factores se expresan solo en el interior 0<ᾱ<1')
+    if kind == 'epsilon':
+        return np.ones_like(abar)
+    if kind == 'x0':
+        return (1 - abar) / abar
+    if kind == 'v':
+        return 1 / abar
+    if kind == 'score':
+        return 1 / (1 - abar)
+    raise ValueError('Parametrización desconocida')
+
+
+def min_snr_weight(kind, abar, gamma=5.):
+    snr = abar / (1 - abar)
+    clipped = np.minimum(snr, gamma)
+    if kind == 'epsilon':
+        return clipped / snr
+    if kind == 'x0':
+        return clipped
+    if kind == 'v':
+        return clipped / (snr + 1)
+    raise ValueError('Min-SNR aquí solo está definido para ε, x₀ y v')
+
+
+def integral(y, x):
+    return np.sum((y[1:] + y[:-1]) * np.diff(x) / 2)
+
+
+lo, hi = .02, .98
+u = np.linspace(lo, hi, 30001)
+abar_grid, lam, dlam = continuous_cosine(u)
+assert np.all(np.diff(lam) < 0) and np.all(dlam < 0)
+pdf_uniform = np.full_like(u, 1 / (hi - lo))
+pdf_tilted = 2 * u / (hi * hi - lo * lo)
+
+# Para cada parametrización, su receta Min-SNR induce el mismo peso relativo
+# al error de ε, siempre que las predicciones se correspondan exactamente.
+effective = [min_snr_weight(kind, abar_grid) * relative_factor(kind, abar_grid)
+             for kind in ('epsilon', 'x0', 'v')]
+assert np.allclose(effective[0], effective[1]) and np.allclose(effective[0], effective[2])
+weight = effective[0]
+pdf = pdf_tilted
+density = pdf * weight / np.abs(dlam)
+by_time = integral(pdf * weight, u)
+by_logsnr = integral(density[::-1], lam[::-1])
+assert abs(by_time - by_logsnr) < 1e-7
+
+# Muestra de un pdf proporcional a t en el intervalo acotado; nueva semilla.
+mc_rng = np.random.default_rng(1802)
+draws = np.sqrt(lo * lo + (hi * hi - lo * lo) * mc_rng.random(100000))
+abar_mc = continuous_cosine(draws)[0]
+mc = np.mean(min_snr_weight('v', abar_mc) * relative_factor('v', abar_mc))
+assert abs(mc - by_time) < .006
+print(f'Min-SNR γ=5 y p(t) proporcional a t: integral en t={by_time:.6f}; integral en log SNR={by_logsnr:.6f}; Monte Carlo={mc:.6f}.')
+for name, p in (('uniforme', pdf_uniform), ('proporcional a t', pdf_tilted)):
+    print(f'ε sin ponderar, p(t) {name}: integral={integral(p * relative_factor("epsilon", abar_grid), u):.6f}.')
+print('La densidad expresada en log SNR incluye el jacobiano; no se evalúa en los extremos singulares.')
+```
+
+La celda siguiente calcula el log SNR del coseno **continuo** a mitad del intervalo y compara escalas de EMA. No emplea el recorte discreto de $\beta$.
+
+```python run title="Mitad del coseno y escalas de EMA"
+import numpy as np
+
+s = 0.008
+abar_half = (np.cos((0.5+s)/(1+s)*np.pi/2) /
+             np.cos(s/(1+s)*np.pi/2))**2
+logsnr_half = np.log(abar_half/(1-abar_half))
+print(f'coseno continuo: ᾱ(0.5)={abar_half:.11f}; log SNR={logsnr_half:.11f}')
+for decay in (0.999, 0.9999):
+    print(f'EMA {decay}: semivida={np.log(0.5)/np.log(decay):.2f} pasos')
+```
+
+## Ejercicios
+
+<ProofExercise id="errores-vp" title="Comparar el mismo predictor" difficulty={4} statement="Demuestra las relaciones entre los errores en ε, x₀ y v para un proceso VP." setup="Fija xₜ y un nivel con a > 0, σ > 0 y a² + σ² = 1. Convierte una misma predicción entre parametrizaciones." steps={[
+  { prompt: "¿Qué relación deben satisfacer los errores de x₀ y ε?", options: ["a Δx₀ + σ Δε = 0", "Δx₀ + Δε = 0 siempre", "Son independientes por definición"], answer: 0, optionNotes: ["Correcto: ambas predicciones reconstruyen el mismo xₜ.", "Faltan los coeficientes de señal y ruido.", "Las conversiones imponen una relación determinista."] },
+  { prompt: "¿Cómo se expresa Δv en función de Δε?", options: ["Δε/a", "a Δε", "σ Δε"], answer: 0, optionNotes: ["Correcto: sustituye Δx₀ = −σ Δε/a en Δv = a Δε − σ Δx₀.", "Omite el término que procede del error de x₀.", "No se obtiene de la rotación salvo en casos accidentales."] },
+  { prompt: "¿Qué ocurre con las igualdades escritas mediante 1/SNR en el extremo a = 0?", options: ["Hay que usar las conversiones sin dividir o estudiar un límite; no se sustituye directamente", "Siguen siendo cocientes ordinarios finitos para cualquier error", "v deja de contener información sobre x₀"], answer: 0, optionNotes: ["Correcto: SNR cero hace singular esa expresión, aunque la rotación sigue definida.", "La división por cero no está definida.", "En ese extremo v = −x₀."] }
+]} conclusion="Al elevar al cuadrado se obtienen las ponderaciones en función de SNR, únicamente para errores vinculados por la misma conversión." />
+
+<NumericExercise id="snr-mitad-coseno" title="Log SNR a medio recorrido" difficulty={3} question="Para el coseno continuo normalizado con s = 0,008, ¿cuál es log(ᾱ/(1−ᾱ)) en t/T = 0,5? Usa logaritmo natural y da cuatro decimales." answer={-0.02462688281} rtol={0.0021} hints={["Calcula primero ᾱ(0,5) dividiendo por el valor inicial de cos².", "Después toma el logaritmo natural de ᾱ/(1−ᾱ)."]} solution="ᾱ(0,5) ≈ 0,49384359044, por lo que log SNR ≈ −0,02462688281." />
+
+<Quiz id="terminal-brillo" title="Detectar una discrepancia terminal" difficulty={3} question="En el caso estudiado por Lin y colaboradores, una cadena se entrena con SNR terminal positiva y se inicia desde ruido puro al generar. ¿Qué diagnóstico y corrección son razonables?" options={["La señal terminal de entrenamiento no coincide con la inicialización; revisar SNR terminal, parametrización y último paso del sampler.", "El brillo limitado prueba que cualquier modelo con ruido gaussiano falla.", "Basta aumentar el tamaño de lote para eliminar toda discrepancia del calendario.", "La SNR terminal debe aumentarse para que el inicio sea ruido puro."]} answer={0} optionNotes={["Correcto: el artículo identifica esa discrepancia y evalúa varias correcciones conjuntas.", "La observación corresponde a un protocolo y modelo concretos.", "El lote no cambia por sí solo la ley terminal del calendario.", "El ruido puro corresponde a señal terminal cero, no mayor."]} explanation="La solución requiere coherencia entre entrenamiento y generación; una única métrica de brillo no identifica todas las posibles causas." />
+
+<Quiz id="ema-escala" title="Elegir una escala de EMA" difficulty={3} question="Vas a entrenar 50 000 pasos y quieres una media que retenga información durante centenares de pasos, con un arranque explícito. ¿Qué elección es un punto de partida razonable?" options={["β = 0,999, cuya semivida es de unos 693 pasos; compara con otras escalas en validación.", "β = 1, porque actualiza la media con todos los pesos nuevos.", "β = 0, porque conserva miles de iterados.", "β = 0,999 es matemáticamente óptimo para cualquier modelo de 50 000 pasos."]} answer={0} optionNotes={["Correcto: su escala coincide con el objetivo, sin garantizar optimalidad.", "Con β = 1 la copia no incorpora actualizaciones.", "Con β = 0 la copia pasa a ser el peso actual.", "La mejor escala depende de la dinámica y el protocolo."]} explanation="La semivida de 0,9999 es de unos 6931 pasos; puede ser útil si se busca una media mucho más lenta." />
+
+<CodeExercise id="coseno-snr-cero" title="Un extremo sin división por cero" difficulty={4} runtime="pyodide" prompt="Implementa cosine_schedule(T,s=0.008,max_beta=0.999), zero_terminal_snr(beta) y x0_from_v(xt,v,abar). La primera devuelve beta y abar con índices 0..T: beta[0]=0, abar[0]=1, y cada beta posterior se obtiene del cociente coseno y se recorta a max_beta antes de acumular. La segunda reescala las raíces de abar en los tiempos 1..T para conservar a₁ y hacer aT=0; reconstruye y devuelve beta nueva sin modificar la entrada. La tercera usa x₀ = √abar·xt − √(1−abar)·v, incluso en abar=0." starter={`import numpy as np
+
+def cosine_schedule(T, s=0.008, max_beta=0.999):
+    pass
+
+def zero_terminal_snr(beta):
+    pass
+
+def x0_from_v(xt, v, abar):
+    pass
+`} tests={`import numpy as np
+
+def test_calendario_y_rescalado():
+    beta, abar = cosine_schedule(1000)
+    assert beta.shape == abar.shape == (1001,)
+    assert beta[0] == 0 and abar[0] == 1
+    assert np.all(beta[1:] > 0) and np.all(beta[1:] <= .999)
+    assert np.allclose(abar, np.cumprod(1-beta), rtol=1e-13, atol=1e-15)
+    before = beta.copy()
+    fixed = zero_terminal_snr(beta)
+    transformed = np.cumprod(1-fixed)
+    assert np.array_equal(beta, before)
+    assert np.isclose(transformed[1], abar[1], atol=1e-14, rtol=0)
+    assert fixed[-1] == 1 and transformed[-1] == 0
+    assert np.all(np.diff(transformed) <= 0)
+
+def test_extremo_v():
+    xt = np.array([2., -3.])
+    v = np.array([.3, -.7])
+    assert np.allclose(x0_from_v(xt,v,0.), -v)
+    assert np.allclose(x0_from_v(xt,v,1.), xt)
+    assert np.isfinite(x0_from_v(xt,v,0.)).all()
+
+def test_formula_coseno_y_reescalado_interior():
+    T, s, cap = 8, .03, .8
+    beta, abar = cosine_schedule(T, s, cap)
+    f = lambda u: np.cos((u+s)/(1+s)*np.pi/2)**2
+    expected = np.array([min(1-f(i/T)/f((i-1)/T), cap) for i in range(1,T+1)])
+    assert np.allclose(beta[1:], expected, rtol=1e-13, atol=1e-15)
+    a = np.sqrt(abar)
+    fixed = zero_terminal_snr(beta)
+    actual = np.sqrt(np.cumprod(1-fixed))
+    expected_a = (a[4]-a[-1])*a[1]/(a[1]-a[-1])
+    assert np.isclose(actual[4], expected_a, rtol=1e-13, atol=1e-15)
+`} solution={`import numpy as np
+
+def cosine_schedule(T, s=0.008, max_beta=0.999):
+    if T < 2 or s < 0 or not 0 < max_beta < 1:
+        raise ValueError('Parámetros inválidos')
+    u = np.arange(T+1, dtype=np.float64)/T
+    f = np.cos((u+s)/(1+s)*np.pi/2)**2
+    beta = np.concatenate(([0.], np.minimum(1-f[1:]/f[:-1], max_beta)))
+    return beta, np.cumprod(1-beta)
+
+def zero_terminal_snr(beta):
+    beta = np.asarray(beta, dtype=np.float64)
+    if beta.ndim != 1 or len(beta) < 3 or beta[0] != 0 or np.any(beta[1:] <= 0) or np.any(beta[1:] >= 1):
+        raise ValueError('Se requiere un calendario positivo con terminal no nulo')
+    a = np.sqrt(np.cumprod(1-beta))
+    levels = (a[1:]-a[-1])*a[1]/(a[1]-a[-1])
+    levels[-1] = 0.
+    abar = np.concatenate(([1.], levels**2))
+    return np.concatenate(([0.], 1-abar[1:]/abar[:-1]))
+
+def x0_from_v(xt, v, abar):
+    if not 0 <= abar <= 1:
+        raise ValueError('abar debe estar entre cero y uno')
+    return np.sqrt(abar)*xt - np.sqrt(1-abar)*v
+`} />
+
+## Laboratorio local: U-Net de difusión y ablaciones en CIFAR-10
+
+Construye desde cero una U-Net para imágenes RGB de 32 por 32. El modelo completo tiene anchura 128 y **18 477 315 parámetros**: usa bloques residuales, saltos entre resoluciones, atención en mapas de 16 y 8, embedding sinusoidal del tiempo y AdaGN. En cada bloque, la proyección temporal produce escala y desplazamiento para modular la salida de GroupNorm, siguiendo la idea de [Dhariwal y Nichol](https://arxiv.org/abs/2105.05233). La arquitectura exacta es la del trazador anterior.
+
+El experimento entrena cuatro redes independientes: calendario lineal o coseno, cada uno con predicción $\epsilon$ o $v$. Comparten inicialización, orden de datos, semillas de tiempos y ruido, número de intentos y tamaño de lote; esto facilita la comparación, pero no elimina la variabilidad entre entrenamientos. En cada intento se acumulan cuatro microlotes de ocho imágenes antes de actualizar. En CUDA se usa `autocast` float16 y `GradScaler`; el calendario y los productos acumulados se construyen en float64. El escalador puede rechazar un paso si detecta desbordamiento: el código registra los intentos, pasos saltados y actualizaciones efectivas. La EMA empieza como copia exacta, calienta su coeficiente hasta un máximo de 0,9999 y se actualiza solo tras un paso efectivo. En CPU se usa precisión float32, sin escalado AMP.
+
+El sampler ancestral usa la media posterior expresada mediante $\hat x_0$ y varianza $\beta_t$, sin ruido en el último paso ni recorte interno. Con $v$, $\hat x_0=a_t x_t-\sigma_t\hat v$ sigue siendo finita cuando $a_T=0$. Opcionalmente, `ORYON_ZERO_SNR=1` aplica la corrección de SNR terminal nula y exige seleccionar un caso `linear-v` o `cosine-v` mediante `ORYON_CASE`. La conversión desde $\epsilon$ se rechaza en ese extremo porque divide por $a_T=0$. La ablación predeterminada conserva SNR terminal positiva para comparar las cuatro variantes con el mismo calendario dentro de cada par.
+
+Como en el laboratorio Inception de la lección 16, la evaluación usa características Inception de 2048 dimensiones de `clean-fid==0.1.35`, referencia CIFAR-10 **test** separada, recorte a $[0,1]$, cuantización RGB a `uint8` y redimensionado bicúbico `clean` a 299 por 299. La distancia de Fréchet se calcula con la identidad de rango bajo y se contrasta con una fórmula matricial independiente. Crudo y EMA parten de las mismas semillas de ruido; se informa la fracción de valores generados fuera del intervalo antes del recorte. Los resultados de FID de tamaño finito tienen sesgo y el protocolo completo debe coincidir antes de comparar modelos o artículos. El hash del extractor, semillas, tamaños, selección de datos y configuración se guardan en cada `report.json`. Las ejecuciones con SNR terminal cero llevan el sufijo `-zero-snr` en su carpeta, para conservar sus resultados junto a los del calendario convencional.
+
+Instala `torch`, `torchvision`, `numpy`, `pillow` y `clean-fid==0.1.35`. Por defecto `ORYON_CASE=all` ejecuta las cuatro combinaciones; también admite `linear-epsilon`, `linear-v`, `cosine-epsilon` y `cosine-v`. `ORYON_DATA_ROOT` controla la caché CIFAR-10, `ORYON_OUTPUT_DIR` la salida y `ORYON_INCEPTION_PT` la ruta que termina en `inception-2015-12-05.pt`. Si faltan los pesos, el programa los descarga desde la fuente de NVIDIA. Por defecto el modo completo usa todas las imágenes CIFAR-10 de entrenamiento, $T=1000$, 50 000 intentos por caso y 1024 imágenes de test y generadas; `ORYON_UPDATES` y `ORYON_EVAL_COUNT` permiten cambiar esos presupuestos. Los cuatro entrenamientos y su muestreo ancestral son costosos: una prueba breve no anticipa cuánto tardarán ni su calidad. Se guardan red, EMA, optimizador, escalador y configuración, pero el ejemplo no implementa reanudación automática.
+
+Con `ORYON_QUICK=1`, se usan 64 imágenes de entrenamiento, una red reducida, dos intentos por caso, 20 pasos de difusión y 8 imágenes por grupo. Para reutilizar el parquet local solo en este modo, define `ORYON_CIFAR_PARQUET` y ten instalado `pyarrow`: se toman las primeras 64 filas de train y las primeras 8 de test. Con torchvision, el modo rápido selecciona 64 ejemplos de una permutación de train con semilla 1810 y las primeras 8 imágenes de test; en ambos casos se baraja train con semilla 1813. En una ejecución de comprobación con parquet, los FID crudo/EMA fueron aproximadamente 553,2/553,1 para lineal $\epsilon$, 555,9/555,7 para lineal $v$, 537,9/537,8 para coseno $\epsilon$ y 548,0/548,0 para coseno $v$. Con coseno $\epsilon$ casi todos los componentes salieron fuera de rango antes de recortar. Esos valores con ocho muestras y dos intentos sirven solo para comprobar el recorrido: no demuestran aprendizaje, ventaja de EMA ni una conclusión de ablación.
+
+Antes de entrenar se verifican la cuenta de parámetros, gradientes de AdaGN, una actualización AMP finita y un desbordamiento inducido que no avanza ni parámetros ni EMA. También se contrastan las conversiones en ambos calendarios, el extremo de SNR cero, la ausencia de ruido final y la fórmula de Fréchet. Una prueba independiente de una actualización sintética con la red completa y microlote 8 comprobó sus formas y gradientes; no sustituye el entrenamiento ni garantiza el pico de memoria de todas sus fases.
+
+```python run runtime=local title="U-Net de difusión y ablaciones en CIFAR-10"
+"""Ablación de U-Net de difusión en CIFAR-10.
+
+Dependencias: torch, torchvision, numpy, pillow, scipy y clean-fid==0.1.35.
+ORYON_QUICK=1 reduce arquitectura, datos y trabajo. ORYON_DATA_ROOT y
+ORYON_OUTPUT_DIR controlan datos y resultados; ORYON_INCEPTION_PT localiza pesos.
+ORYON_CIFAR_PARQUET solo reutiliza parquet en modo quick.
+"""
+import copy
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+from torch import nn
+from torch.utils.data import DataLoader, Dataset, Subset
+from torchvision import datasets, transforms
+from torchvision.utils import save_image
+from cleanfid.inception_torchscript import InceptionV3W
+from cleanfid.resize import build_resizer
+
+torch.set_num_threads(2)
+
+
+def groups(channels):
+    return math.gcd(32, channels)
+
+
+class AdaResidual(nn.Module):
+    def __init__(self, channels, embedding):
+        super().__init__()
+        self.norm1 = nn.GroupNorm(groups(channels), channels)
+        self.conv1 = nn.Conv2d(channels, channels, 3, padding=1)
+        self.norm2 = nn.GroupNorm(groups(channels), channels, affine=False)
+        self.condition = nn.Linear(embedding, 2 * channels)
+        self.conv2 = nn.Conv2d(channels, channels, 3, padding=1)
+
+    def forward(self, x, embedding):
+        h = self.conv1(F.silu(self.norm1(x)))
+        scale, shift = self.condition(embedding).chunk(2, dim=1)
+        h = self.norm2(h) * (1 + scale[:, :, None, None]) + shift[:, :, None, None]
+        return x + self.conv2(F.silu(h))
+
+
+class SpatialAttention(nn.Module):
+    """Atención de producto escalar solo en mapas de 16×16 y 8×8."""
+    def __init__(self, channels, head_dim=32):
+        super().__init__()
+        self.heads = max(1, channels // min(head_dim, channels))
+        if channels % self.heads:
+            raise ValueError('Los canales deben dividirse entre las cabezas')
+        self.norm = nn.GroupNorm(groups(channels), channels)
+        self.qkv = nn.Conv2d(channels, 3 * channels, 1)
+        self.output = nn.Conv2d(channels, channels, 1)
+
+    def forward(self, x):
+        batch, channels, height, width = x.shape
+        q, k, v = self.qkv(self.norm(x)).chunk(3, dim=1)
+        def arrange(z):
+            return z.reshape(batch, self.heads, channels // self.heads, height * width).transpose(2, 3)
+        h = F.scaled_dot_product_attention(arrange(q), arrange(k), arrange(v))
+        h = h.transpose(2, 3).reshape(batch, channels, height, width)
+        return x + self.output(h)
+
+
+class DiffusionUNet(nn.Module):
+    """CIFAR 32×32, niveles 32/16/8; ancho 128 en el modo completo."""
+    def __init__(self, width=128):
+        super().__init__()
+        if width < 8 or width % 8:
+            raise ValueError('El ancho debe ser un múltiplo de ocho')
+        embedding = 4 * width
+        self.width = width
+        self.time = nn.Sequential(nn.Linear(width, embedding), nn.SiLU(), nn.Linear(embedding, embedding))
+        self.input = nn.Conv2d(3, width, 3, padding=1)
+        self.enc32a = AdaResidual(width, embedding)
+        self.enc32b = AdaResidual(width, embedding)
+        self.down16 = nn.Conv2d(width, 2 * width, 3, stride=2, padding=1)
+        self.enc16a = AdaResidual(2 * width, embedding)
+        self.enc16b = AdaResidual(2 * width, embedding)
+        self.attn16_down = SpatialAttention(2 * width)
+        self.down8 = nn.Conv2d(2 * width, 3 * width, 3, stride=2, padding=1)
+        self.mid8a = AdaResidual(3 * width, embedding)
+        self.attn8 = SpatialAttention(3 * width)
+        self.mid8b = AdaResidual(3 * width, embedding)
+        self.up16 = nn.ConvTranspose2d(3 * width, 2 * width, 4, stride=2, padding=1)
+        self.merge16 = nn.Conv2d(4 * width, 2 * width, 1)
+        self.dec16a = AdaResidual(2 * width, embedding)
+        self.dec16b = AdaResidual(2 * width, embedding)
+        self.attn16_up = SpatialAttention(2 * width)
+        self.up32 = nn.ConvTranspose2d(2 * width, width, 4, stride=2, padding=1)
+        self.merge32 = nn.Conv2d(2 * width, width, 1)
+        self.dec32a = AdaResidual(width, embedding)
+        self.dec32b = AdaResidual(width, embedding)
+        self.out_norm = nn.GroupNorm(groups(width), width)
+        self.output = nn.Conv2d(width, 3, 3, padding=1)
+
+    def forward(self, x, t, T):
+        half = self.width // 2
+        freq = torch.exp(torch.linspace(0, -math.log(10000), half, device=x.device, dtype=x.dtype))
+        phase = (t.to(x.dtype) * (1000. / T))[:, None] * freq[None]
+        emb = self.time(torch.cat((phase.sin(), phase.cos()), dim=1))
+        h = self.input(x)
+        s32 = self.enc32b(self.enc32a(h, emb), emb)
+        h = self.down16(s32)
+        s16 = self.attn16_down(self.enc16b(self.enc16a(h, emb), emb))
+        h = self.mid8a(self.down8(s16), emb)
+        h = self.mid8b(self.attn8(h), emb)
+        h = self.merge16(torch.cat((self.up16(h), s16), dim=1))
+        h = self.attn16_up(self.dec16b(self.dec16a(h, emb), emb))
+        h = self.merge32(torch.cat((self.up32(h), s32), dim=1))
+        h = self.dec32b(self.dec32a(h, emb), emb)
+        return self.output(F.silu(self.out_norm(h)))
+
+
+def make_schedule(kind, T, device, zero_terminal=False):
+    if T < 2 or kind not in ('linear', 'cosine'):
+        raise ValueError('Calendario o número de pasos inválidos')
+    if kind == 'linear':
+        beta = torch.linspace(1e-4, .02, T, dtype=torch.float64, device=device)
+    else:
+        t = torch.arange(T + 1, dtype=torch.float64, device=device) / T
+        f = torch.cos((t + .008) / 1.008 * math.pi / 2).square()
+        beta = (1 - f[1:] / f[:-1]).clamp(max=.999)
+    bar = torch.cumprod(1 - beta, dim=0)
+    if zero_terminal:
+        a = bar.sqrt()
+        # Preserva el primer nivel ruidoso, no el índice t=0 que se añade después.
+        a = (a - a[-1]) * a[0] / (a[0] - a[-1])
+        bar = a.square()
+        previous = torch.cat((torch.ones(1, dtype=bar.dtype, device=device), bar[:-1]))
+        beta = 1 - bar / previous
+    beta = torch.cat((torch.zeros(1, dtype=beta.dtype, device=device), beta))
+    bar = torch.cat((torch.ones(1, dtype=bar.dtype, device=device), bar))
+    previous = torch.cat((bar[:1], bar[:-1]))
+    return {'T': T, 'kind': kind, 'beta': beta, 'bar': bar, 'previous': previous,
+            'zero_terminal': zero_terminal}
+
+
+def coeff(values, t, x):
+    return values[t].to(dtype=x.dtype).reshape(-1, *([1] * (x.ndim - 1)))
+
+
+def target(x0, noise, t, schedule, parameterization):
+    bar = coeff(schedule['bar'], t, x0)
+    if parameterization == 'epsilon':
+        return noise
+    if parameterization == 'v':
+        return bar.sqrt() * noise - (1 - bar).sqrt() * x0
+    raise ValueError('La parametrización debe ser epsilon o v')
+
+
+def infer_x0(xt, prediction, t, schedule, parameterization):
+    bar = coeff(schedule['bar'], t, xt)
+    if parameterization == 'v':
+        return bar.sqrt() * xt - (1 - bar).sqrt() * prediction
+    if parameterization == 'epsilon':
+        if torch.any(bar <= 0):
+            raise ValueError('La predicción epsilon divide por cero con SNR terminal cero')
+        return (xt - (1 - bar).sqrt() * prediction) / bar.sqrt()
+    raise ValueError('La parametrización debe ser epsilon o v')
+
+
+def posterior_mean(xt, x0_hat, t, schedule):
+    beta = coeff(schedule['beta'], t, xt)
+    bar = coeff(schedule['bar'], t, xt)
+    prev = coeff(schedule['previous'], t, xt)
+    return beta * prev.sqrt() / (1 - bar) * x0_hat + (1-beta).sqrt() * (1-prev) / (1-bar) * xt
+
+
+def p_sample(model, xt, t, noise, schedule, parameterization):
+    pred = model(xt, t, schedule['T'])
+    x0_hat = infer_x0(xt, pred, t, schedule, parameterization)
+    mean = posterior_mean(xt, x0_hat, t, schedule)
+    beta = coeff(schedule['beta'], t, xt)
+    mask = (t > 1).to(xt.dtype).reshape(-1, *([1] * (xt.ndim - 1)))
+    return mean + mask * beta.sqrt() * noise
+
+
+@torch.no_grad()
+def update_ema(ema, model, step, max_decay=.9999):
+    decay = min(max_decay, (1 + step) / (10 + step))
+    for avg, current in zip(ema.parameters(), model.parameters(), strict=True):
+        avg.mul_(decay).add_(current, alpha=1-decay)
+    for avg, current in zip(ema.buffers(), model.buffers(), strict=True):
+        avg.copy_(current)
+    return decay
+
+
+def optimizer_and_ema_step(scaler, optimizer, model, ema, completed):
+    """No avanza EMA ni el contador si GradScaler rechaza la actualización."""
+    previous_scale = scaler.get_scale()
+    scaler.step(optimizer)
+    scaler.update()
+    skipped = scaler.get_scale() < previous_scale
+    if skipped:
+        return completed, True
+    completed += 1
+    update_ema(ema, model, completed)
+    return completed, False
+
+
+def low_rank_fid(real, fake):
+    """Misma identidad de rango bajo empleada por la lección m19-l16."""
+    real, fake = np.asarray(real, np.float64), np.asarray(fake, np.float64)
+    if (real.ndim != 2 or fake.ndim != 2 or real.shape[1] != fake.shape[1] or
+            min(len(real), len(fake)) < 2 or not np.isfinite(real).all() or not np.isfinite(fake).all()):
+        raise ValueError('Las características deben ser finitas y compatibles')
+    x, y = real - real.mean(0), fake - fake.mean(0)
+    trace_x, trace_y = (x*x).sum() / (len(x)-1), (y*y).sum() / (len(y)-1)
+    cross = np.linalg.svd(x @ y.T, compute_uv=False).sum() / math.sqrt((len(x)-1) * (len(y)-1))
+    result = float(np.square(real.mean(0)-fake.mean(0)).sum() + trace_x + trace_y - 2 * cross)
+    if result < -1e-7 * max(1., trace_x + trace_y):
+        raise ValueError('Fréchet negativo fuera de tolerancia numérica')
+    return max(result, 0.)
+
+
+def check_all(device):
+    # La cuenta se hace en meta, sin reservar la red completa en GPU o RAM.
+    with torch.device('meta'):
+        full = DiffusionUNet(128)
+    count = sum(p.numel() for p in full.parameters())
+    assert 15_000_000 <= count <= 35_000_000 and count == 18_477_315
+    del full
+    torch.manual_seed(1801)
+    x0 = torch.randn((2, 3, 8, 8), device=device)
+    noise = torch.randn_like(x0)
+    for kind in ('linear', 'cosine'):
+        schedule = make_schedule(kind, 20, device)
+        corrected = make_schedule(kind, 20, device, zero_terminal=True)
+        assert corrected['bar'][-1].item() == 0 and corrected['beta'][-1].item() == 1
+        assert torch.allclose(corrected['bar'][1], schedule['bar'][1])
+        assert torch.all(torch.diff(corrected['bar']) < 0)
+        t = torch.tensor([7, 20], device=device, dtype=torch.long)
+        abar = coeff(corrected['bar'], t, x0)
+        xt = abar.sqrt() * x0 + (1 - abar).sqrt() * noise
+        v = target(x0, noise, t, corrected, 'v')
+        assert torch.allclose(infer_x0(xt, v, t, corrected, 'v'), x0, atol=1e-6)
+        assert torch.isfinite(posterior_mean(xt, x0, t, corrected)).all()
+        try:
+            infer_x0(xt, noise, t, corrected, 'epsilon')
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Debe rechazarse epsilon en el extremo de SNR cero')
+        t1 = torch.ones(2, device=device, dtype=torch.long)
+        class Oracle(nn.Module):
+            def forward(self, x, t, T):
+                return torch.zeros_like(x)
+        left = p_sample(Oracle(), x0, t1, torch.ones_like(x0), corrected, 'v')
+        right = p_sample(Oracle(), x0, t1, -torch.ones_like(x0), corrected, 'v')
+        assert torch.equal(left, right)
+    # Proyección temporal AdaGN y backward genuino en la misma U-Net reducida.
+    model = DiffusionUNet(8).to(device)
+    model.train()
+    example_t = torch.tensor([3, 10], device=device, dtype=torch.long)
+    loss = model(x0, example_t, 20).square().mean()
+    loss.backward()
+    g = model.enc32a.condition.weight.grad
+    assert g is not None and torch.isfinite(g).all() and g.abs().sum() > 0
+    ema = copy.deepcopy(model).requires_grad_(False)
+    before = ema.output.bias.detach().clone()
+    with torch.no_grad():
+        model.output.bias.add_(2)
+    factor = update_ema(ema, model, 1)
+    assert torch.allclose(ema.output.bias, before + 2 * (1 - factor), atol=1e-6)
+    assert 0 < factor < .9999
+    optimizer = torch.optim.AdamW(model.parameters(), lr=.0002)
+    scaler = torch.amp.GradScaler('cuda', enabled=device.type == 'cuda')
+    # GradScaler puede saltar pasos al ajustar su escala inicial; se comprueba
+    # que, tras corregirla, una actualización real tenga gradientes finitos.
+    for attempt in range(12):
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == 'cuda'):
+            amp_loss = model(x0, example_t, 20).float().square().mean()
+        scaler.scale(amp_loss).backward()
+        scaler.unscale_(optimizer)
+        finite = all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+        scaler.step(optimizer)
+        scaler.update()
+        if finite:
+            break
+    assert finite
+    # Induce desbordamiento para comprobar que no cambien ni parámetros ni EMA.
+    if device.type == 'cuda':
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type='cuda', dtype=torch.float16):
+            deliberate = model(x0, example_t, 20).float().square().mean()
+        scaler.scale(deliberate).backward()
+        model.output.bias.grad.fill_(float('inf'))
+        scaler.unscale_(optimizer)
+        old_model = model.output.bias.detach().clone()
+        old_ema = ema.output.bias.detach().clone()
+        completed, skipped = optimizer_and_ema_step(scaler, optimizer, model, ema, 7)
+        assert skipped and completed == 7
+        assert torch.equal(model.output.bias, old_model) and torch.equal(ema.output.bias, old_ema)
+    # Fréchet contra raíz simétrica en un ejemplo independiente de rango completo.
+    rng = np.random.default_rng(1802)
+    a, b = rng.normal(size=(12, 4)), rng.normal(size=(10, 4))
+    ca, cb = np.cov(a, rowvar=False), np.cov(b, rowvar=False)
+    eig, vec = np.linalg.eigh(ca)
+    root = (vec * np.sqrt(np.maximum(eig, 0))) @ vec.T
+    middle = root @ cb @ root
+    expected = np.square(a.mean(0)-b.mean(0)).sum() + np.trace(ca) + np.trace(cb) - 2 * np.sqrt(
+        np.maximum(np.linalg.eigvalsh((middle + middle.T) / 2), 0)).sum()
+    assert abs(low_rank_fid(a, b) - expected) < 1e-10
+    print(f'Controles: U-Net {count} parámetros, gradientes AdaGN, AMP (descensos iniciales {attempt}), '
+          'salto de AMP/EMA, SNR cero, conversión y Fréchet correctos.', flush=True)
+    del model, ema, optimizer
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+
+
+class ParquetCifar(Dataset):
+    def __init__(self, folder, split, count):
+        import pyarrow.parquet as pq
+        self.images = []
+        self.files_used = []
+        for path in sorted(Path(folder).glob(f'{split}-*.parquet')):
+            self.files_used.append(str(path))
+            for batch in pq.ParquetFile(path).iter_batches(batch_size=128, columns=['img']):
+                self.images.extend(row['img']['bytes'] for row in batch.to_pylist())
+                if len(self.images) >= count:
+                    break
+            if len(self.images) >= count:
+                break
+        if len(self.images) < count:
+            raise ValueError('Faltan imágenes CIFAR en parquet')
+        self.images = self.images[:count]
+
+    def __len__(self):
+        return len(self.images)
+
+    def __getitem__(self, index):
+        with Image.open(io.BytesIO(self.images[index])) as image:
+            return transforms.ToTensor()(image.convert('RGB')), 0
+
+
+def get_data(root, quick, parquet, n_eval):
+    if quick and parquet:
+        train = ParquetCifar(parquet, 'train', 64)
+        test = ParquetCifar(parquet, 'test', n_eval)
+        metadata = {'source': 'parquet', 'train_selection': 'primeras 64 filas de train',
+                    'test_selection': f'primeras {n_eval} filas de test', 'selection_seed': None,
+                    'train_files_used': train.files_used, 'test_files_used': test.files_used,
+                    'training_shuffle_seed': 1813}
+        return train, test, metadata
+    train = datasets.CIFAR10(root, train=True, download=True, transform=transforms.ToTensor())
+    test = datasets.CIFAR10(root, train=False, download=True, transform=transforms.ToTensor())
+    if quick:
+        order = torch.randperm(len(train), generator=torch.Generator().manual_seed(1810)).tolist()
+        train = Subset(train, order[:64])
+    metadata = {'source': 'torchvision CIFAR10',
+                'train_selection': 'primeras 64 de una permutación' if quick else 'todos los ejemplos de train',
+                'test_selection': f'primeras {n_eval} filas de test',
+                'selection_seed': 1810 if quick else None, 'training_shuffle_seed': 1813,
+                'data_root': str(root)}
+    return train, Subset(test, range(n_eval)), metadata
+
+
+def inception_file():
+    default = Path.home() / '.cache' / 'huggingface' / 'oryon-generative-weights' / 'inception-2015-12-05.pt'
+    path = Path(os.environ.get('ORYON_INCEPTION_PT', str(default)))
+    if path.name != 'inception-2015-12-05.pt':
+        raise ValueError('ORYON_INCEPTION_PT debe terminar en inception-2015-12-05.pt')
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.hub.download_url_to_file(
+            'https://nvlabs-fi-cdn.nvidia.com/stylegan2-ada-pytorch/pretrained/metrics/inception-2015-12-05.pt',
+            str(path), progress=True)
+    return path
+
+
+def image_features(images, inception, device):
+    resize = build_resizer('clean')
+    output = []
+    with torch.inference_mode():
+        for start in range(0, len(images), 4):
+            pixels = (images[start:start+4].clamp(0, 1) * 255).round().to(torch.uint8)
+            arrays = pixels.permute(0, 2, 3, 1).cpu().numpy()
+            resized = np.stack([resize(array).transpose(2, 0, 1) for array in arrays])
+            output.append(inception(torch.from_numpy(resized).to(device)).cpu().numpy())
+    return np.concatenate(output)
+
+
+def sampling(model, schedule, parameterization, count, device, seed, quick):
+    generator = torch.Generator(device=device).manual_seed(seed)
+    samples = []
+    batch = 4 if quick else 16
+    model.eval()
+    with torch.no_grad():
+        for start in range(0, count, batch):
+            size = min(batch, count - start)
+            x = torch.randn((size, 3, 32, 32), device=device, generator=generator)
+            for step in range(schedule['T'], 0, -1):
+                t = torch.full((size,), step, device=device, dtype=torch.long)
+                noise = (torch.randn(x.shape, device=device, generator=generator)
+                         if step > 1 else torch.zeros_like(x))
+                x = p_sample(model, x, t, noise, schedule, parameterization)
+                if not torch.isfinite(x).all():
+                    raise FloatingPointError('La cadena ancestral dejó de ser finita')
+            samples.append(x.cpu())
+    return torch.cat(samples)
+
+
+def train_case(kind, parameterization, train, data_metadata, reference_features, inception_path, inception_hash, output_root,
+               quick, n_eval, device, zero_terminal):
+    if zero_terminal and parameterization == 'epsilon':
+        raise ValueError('En SNR terminal cero ejecuta v, no la conversión singular de epsilon')
+    T, width, microbatch, accumulation = (20, 8, 4, 2) if quick else (1000, 128, 8, 4)
+    updates = 2 if quick else int(os.environ.get('ORYON_UPDATES', '50000'))
+    if updates < 1:
+        raise ValueError('ORYON_UPDATES debe ser positivo')
+    schedule = make_schedule(kind, T, device, zero_terminal)
+    # Mismos pesos iniciales, orden y ruido para cada caso de la ablación.
+    torch.manual_seed(1812)
+    model = DiffusionUNet(width).to(device)
+    ema = copy.deepcopy(model).eval().requires_grad_(False)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=.0002)
+    scaler = torch.amp.GradScaler('cuda', enabled=device.type == 'cuda')
+    loader = DataLoader(train, batch_size=microbatch, shuffle=True, drop_last=True, num_workers=0,
+                        generator=torch.Generator().manual_seed(1813))
+    batches = iter(loader)
+    generator = torch.Generator(device=device).manual_seed(1814)
+    run_id = f'{kind}-{parameterization}' + ('-zero-snr' if zero_terminal else '')
+    out = Path(output_root) / run_id
+    out.mkdir(parents=True, exist_ok=True)
+    history, skipped, completed = [], 0, 0
+    if device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
+    for step in range(1, updates + 1):
+        model.train()
+        optimizer.zero_grad(set_to_none=True)
+        accumulated = 0.
+        for _ in range(accumulation):
+            try:
+                images, _ = next(batches)
+            except StopIteration:
+                batches = iter(loader)
+                images, _ = next(batches)
+            clean = images.to(device) * 2 - 1
+            t = torch.randint(1, T+1, (len(clean),), device=device, generator=generator)
+            noise = torch.randn(clean.shape, device=device, generator=generator)
+            bar = coeff(schedule['bar'], t, clean)
+            xt = bar.sqrt() * clean + (1-bar).sqrt() * noise
+            truth = target(clean, noise, t, schedule, parameterization)
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=device.type == 'cuda'):
+                prediction = model(xt, t, T)
+                loss = (prediction.float() - truth).square().mean()
+            if not torch.isfinite(loss):
+                raise FloatingPointError('La pérdida dejó de ser finita')
+            scaler.scale(loss / accumulation).backward()
+            accumulated += loss.item() / accumulation
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+        completed, was_skipped = optimizer_and_ema_step(scaler, optimizer, model, ema, completed)
+        if was_skipped:
+            skipped += 1
+        if step == 1 or step == updates or step % 500 == 0:
+            history.append({'attempt': step, 'effective_updates': completed, 'loss': accumulated, 'skipped': skipped})
+            print(f'{kind}/{parameterization} paso {step}: pérdida {accumulated:.6f}, '
+                  f'AMP saltados {skipped}', flush=True)
+    peak = torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None
+    checkpoint = {'model': model.state_dict(), 'ema': ema.state_dict(), 'optimizer': optimizer.state_dict(),
+                  'scaler': scaler.state_dict(), 'width': width, 'T': T, 'schedule': kind,
+                  'parameterization': parameterization, 'zero_terminal': zero_terminal,
+                  'attempts': updates, 'effective_updates': completed, 'skipped': skipped, 'history': history}
+    torch.save(checkpoint, out / 'diffusion.pt')
+    restored = torch.load(out / 'diffusion.pt', map_location=device, weights_only=True)
+    assert all(torch.equal(restored['ema'][key], value) for key, value in ema.state_dict().items())
+    del checkpoint, restored, optimizer, scaler, batches
+    # Las dos ramas consumen las mismas semillas, puntos iniciales y ruidos por paso.
+    raw = sampling(model, schedule, parameterization, n_eval, device, 1815, quick)
+    averaged = sampling(ema, schedule, parameterization, n_eval, device, 1815, quick)
+    raw_outside = float(((raw < -1) | (raw > 1)).float().mean())
+    ema_outside = float(((averaged < -1) | (averaged > 1)).float().mean())
+    save_image(((raw[:16] + 1)/2).clamp(0, 1), out / 'raw.png', nrow=4)
+    save_image(((averaged[:16] + 1)/2).clamp(0, 1), out / 'ema.png', nrow=4)
+    del model, ema, clean, noise, xt, prediction, loss
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    inception = InceptionV3W(str(inception_path.parent), download=False, resize_inside=False).to(device).eval()
+    raw_features = image_features((raw + 1) / 2, inception, device)
+    ema_features = image_features((averaged + 1) / 2, inception, device)
+    raw_fid, ema_fid = low_rank_fid(reference_features, raw_features), low_rank_fid(reference_features, ema_features)
+    np.savez_compressed(out / 'features.npz', reference=reference_features, raw=raw_features, ema=ema_features)
+    report = {'case': f'{kind}-{parameterization}', 'run_id': run_id, 'quick': quick, 'zero_terminal': zero_terminal,
+              'T': T, 'params': 18_477_315 if not quick else sum(p.numel() for p in DiffusionUNet(width).parameters()),
+              'attempts': updates, 'effective_updates': completed, 'skipped_amp_updates': skipped, 'microbatch': microbatch,
+              'gradient_accumulation': accumulation, 'effective_batch': microbatch * accumulation,
+              'train_count': len(train), 'reference_split': 'CIFAR-10 test', 'n_real': n_eval, 'n_generated': n_eval,
+              'data_selection': data_metadata,
+              'initialization_seed': 1812, 'data_shuffle_seed': 1813, 'training_noise_seed': 1814,
+              'sample_seed': 1815, 'history': history, 'fid_raw': raw_fid, 'fid_ema': ema_fid,
+              'raw_fraction_outside_before_clip': raw_outside, 'ema_fraction_outside_before_clip': ema_outside,
+              'fid_protocol': 'InceptionV3W clean-fid 0.1.35, RGB uint8, PIL float bicúbico a 299',
+              'inception_sha256': inception_hash,
+              'gpu_peak_allocated_bytes_training': peak, 'torch_version': str(torch.__version__)}
+    (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f'{kind}/{parameterization}: FID crudo={raw_fid:.4f}, EMA={ema_fid:.4f}; '
+          f'fuera de rango crudo={raw_outside:.4f}, EMA={ema_outside:.4f}', flush=True)
+    print('FID con pocas muestras es sesgado; EMA y entrenamiento breves no garantizan mejora.', flush=True)
+    del inception, raw, averaged
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+
+
+def main():
+    quick = os.environ.get('ORYON_QUICK') == '1'
+    zero = os.environ.get('ORYON_ZERO_SNR') == '1'
+    chosen = os.environ.get('ORYON_CASE', 'all')
+    cases = [('linear', 'epsilon'), ('linear', 'v'), ('cosine', 'epsilon'), ('cosine', 'v')]
+    if chosen != 'all':
+        cases = [case for case in cases if '-'.join(case) == chosen]
+        if not cases:
+            raise ValueError('ORYON_CASE debe ser all, linear-epsilon, linear-v, cosine-epsilon o cosine-v')
+    if zero and any(parameterization == 'epsilon' for _, parameterization in cases):
+        raise ValueError('Para ORYON_ZERO_SNR=1 selecciona una variante v con ORYON_CASE')
+    root = os.environ.get('ORYON_DATA_ROOT', './data')
+    output = os.environ.get('ORYON_OUTPUT_DIR', './diffusion-ablation')
+    parquet = os.environ.get('ORYON_CIFAR_PARQUET')
+    if parquet and not quick:
+        raise ValueError('ORYON_CIFAR_PARQUET solo se utiliza en quick')
+    n_eval = 8 if quick else int(os.environ.get('ORYON_EVAL_COUNT', '1024'))
+    if n_eval < 2 or n_eval > 10000:
+        raise ValueError('ORYON_EVAL_COUNT debe estar entre 2 y 10000')
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f'dispositivo {device}; quick {quick}; casos {cases}', flush=True)
+    check_all(device)
+    train, test, data_metadata = get_data(root, quick, parquet, n_eval)
+    reference = torch.stack([test[i][0] for i in range(n_eval)])
+    path = inception_file()
+    digest = hashlib.sha256()
+    with path.open('rb') as file:
+        for block in iter(lambda: file.read(1024 * 1024), b''):
+            digest.update(block)
+    inception_hash = digest.hexdigest()
+    print(f'Inception SHA256 {inception_hash}; referencia CIFAR-10 test, n={n_eval}', flush=True)
+    inception = InceptionV3W(str(path.parent), download=False, resize_inside=False).to(device).eval()
+    reference_features = image_features(reference, inception, device)
+    del inception
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    for kind, parameterization in cases:
+        train_case(kind, parameterization, train, data_metadata, reference_features, path, inception_hash, output,
+                   quick, n_eval, device, zero)
+
+
+if __name__ == '__main__':
+    main()
+
+```
+
+<KeyIdea>
+
+Schedule, parametrización, distribución de tiempos y pesos forman un solo objetivo. Las conversiones exactas facilitan compararlo, pero los extremos y las convenciones importan; EMA, precisión y arquitectura deben formar parte del protocolo experimental.
+
+</KeyIdea>

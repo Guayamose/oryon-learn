@@ -1,0 +1,5 @@
+reflow_rng=np.random.default_rng(2414)
+teacher_start=reflow_rng.normal(size=(1024,2))
+teacher_end=solve(independent,teacher_start,32,method='midpoint')
+reflow1,loss_reflow1=train('independent',2415,pairs=(teacher_start,teacher_end))
+print('Reflow ronda 1: 1024 pares del maestro, 64 NFE por punto; pérdidas cada 50:',*[f'{v:.6f}' for v in loss_reflow1])

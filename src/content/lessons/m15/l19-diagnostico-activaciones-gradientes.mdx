@@ -1,0 +1,668 @@
+---
+lesson: m15-l19
+status: completa
+---
+
+import LayerHealthDashboard from '@/widgets/m15/l19/LayerHealthDashboard';
+import UpdateRatioThermometer from '@/widgets/m15/l19/UpdateRatioThermometer';
+import BlindDiagnosis from '@/widgets/m15/l19/BlindDiagnosis';
+
+## Cuando la pérdida oculta una capa parada
+
+Dos redes pueden mostrar la misma pérdida y, sin embargo, una puede tener una capa congelada o una sucesión de activaciones saturadas. Una curva global comprime miles de variables en un escalar. Para decidir qué intervención merece la pena necesitamos observar, a la vez, qué entra y sale de cada capa, qué gradiente recibe y cuánto cambia realmente.
+
+<Figure title="Salud capa a capa" interactive caption="Compara histogramas y medidas de entrenamientos registrados. Cada fila corresponde a una capa y cada condición conserva su protocolo.">
+  <LayerHealthDashboard client:visible />
+</Figure>
+
+El <Concept id="m15.activation-statistics">registro de activaciones</Concept> empieza con un lote de diagnóstico fijo, elegido sin consultar test. Observa la media, la desviación típica y el histograma de cada salida, y mantén separados los pasos de entrenamiento y el modo de evaluación. El resumen de un lote es una muestra: repítelo con otros ejemplos antes de afirmar que un síntoma es persistente.
+
+Para ReLU, «fracción de ceros» cuenta elementos, mientras que «unidades inactivas en el lote» cuenta canales que son cero en **todos** los ejemplos y posiciones observadas. No son lo mismo. Una unidad inactiva en un lote podría activarse con otro; incluso estar inactiva en todos los ejemplos observados no demuestra que esté muerta para todas las entradas posibles. Para sigmoide podemos definir como saturadas las salidas menores de 0,01 o mayores de 0,99. Es un umbral de diagnóstico, no una frontera matemática de muerte.
+
+## Un valor por capa, sin convertir el entrenamiento en una medición
+
+Un hook de PyTorch puede observar la salida de un módulo o el gradiente asociado. En el paso de muestreo, desengancha las salidas del grafo y reduce las estadísticas en el dispositivo. Evita `.item()`, impresiones o copias inmediatas a CPU dentro del hook CUDA: leer el resultado en el host puede obligar a esperar al dispositivo. Agrupa los datos y transfiérelos cuando toque presentar o guardar el informe. El entrenamiento sigue pagando el coste de las reducciones y de la captura; no existe instrumentación gratuita.
+
+En la implementación de abajo, el ciclo de vida es explícito: se instalan handles, se registran cada `k` pasos y se eliminan con `remove()` incluso si hay una excepción. El nombre de módulo identifica qué se mide; si un módulo se reutiliza, registra cada llamada o define cómo agregarlas. No conserves tensores con su grafo durante todo el entrenamiento. El <Ref to="m00.module-hooks">mecanismo de hooks</Ref> y la <Ref to="m00.cuda-async-execution">ejecución asíncrona de CUDA</Ref> explican las herramientas; aquí importa interpretar sus lecturas.
+
+### Segundo momento frente a desviación típica
+
+Para una activación aleatoria $a$, el segundo momento es $q=\mathbb E[a^2]$ y su varianza centrada es $q-\mathbb E[a]^2$. ReLU tiene salida no negativa, de modo que su media no es cero en general. Cuando los pesos son independientes y centrados, los sesgos nulos y las preactivaciones aproximadamente simétricas, la inicialización He está diseñada para conservar aproximadamente el **segundo momento** a través de capas ReLU, no para garantizar desviación típica constante en cada red finita.
+
+El laboratorio compara la predicción con las mediciones de un MLP de 30 capas, antes y después de entrenar. Su discrepancia también enseña algo: los pesos entrenados ya no cumplen las hipótesis de independencia de la cuenta inicial, y una anchura o un lote finitos introducen variación. Normalizar puede estabilizar escala bajo sus propias condiciones, pero no garantiza por sí solo que todo gradiente útil llegue a cada capa. Para recordar la derivación, vuelve a <Ref to="m15.variance-propagation">propagación de varianza</Ref> y <Ref to="m15.he-initialization">He</Ref>.
+
+## Gradiente, peso y cambio real
+
+La <Concept id="m15.gradient-norm-monitoring">norma del gradiente</Concept> indica sensibilidad de la pérdida a cada tensor, pero comparar normas brutas favorece a tensores con más elementos. Complementa $\|g\|_2$ con $\|g\|_2/\sqrt{n}$ y con $\|g\|_2/\|w\|_2$ cuando el denominador sea distinto de cero. Mantén pesos y sesgos separados. Un gradiente pequeño puede reflejar convergencia, escala de parametrización o bloqueo: su interpretación requiere contexto y una intervención.
+
+La <Concept id="m15.update-to-data-ratio">razón actualización/peso</Concept> de un tensor antes del paso es
+
+$$
+r_t=\frac{\|w_{t+1}-w_t\|_2}{\|w_t\|_2}.
+$$
+
+Si $\|w_t\|_2=0$, esta razón no está definida; informa también la norma absoluta del cambio. En SGD simple sin momentum, clipping ni regularización, $\Delta w=-\eta g$ y por tanto $r=\eta\|g\|_2/\|w\|_2$. Con $\|w\|=10$, $\|g\|=0,5$ y $\eta=0,04$, resulta 0,002.
+
+<Figure title="Termómetro de actualización" interactive caption="Cambia la tasa de aprendizaje y observa una red entrenada en vivo. La referencia es una orientación, no una condición de éxito.">
+  <UpdateRatioThermometer client:visible />
+</Figure>
+
+[CS231n](https://cs231n.github.io/neural-networks-3/) presenta $10^{-3}$ como referencia aproximada para cada tensor. No es una ley universal: importan parametrización, arquitectura, etapa de entrenamiento y optimizador. Si $r$ parece grande, comprueba la evolución de pérdida, los valores no finitos y el efecto de reducir la tasa; si es pequeña, investiga si la capa ya convergió, está congelada o recibe señal insuficiente.
+
+Para Adam, si **toda** la historia de gradientes se multiplica por una constante positiva $c$, los momentos corregidos se transforman como $m\mapsto cm$ y $v\mapsto c^2v$. Ignorando epsilon, decay y otras transformaciones, $m/\sqrt v$ no cambia en las componentes con $v>0$; con $v=0$ la expresión ideal sin epsilon no está definida. En el algoritmo real, epsilon, la historia previa, clipping y weight decay pueden romper esa invariancia. Por eso la tasa influye en la escala del paso, pero no determina por sí sola la razón. Con momentum o AdamW mide el cambio efectivo antes y después de `optimizer.step()`, en vez de sustituirlo por $\eta\|g\|$.
+
+## Pesos, rango y plasticidad
+
+Las normas de pesos y sus valores singulares ayudan a localizar crecimiento de escala o transformaciones casi degeneradas. El espectro de una matriz de pesos no es el espectro de la matriz de activaciones obtenidas con datos: responden preguntas distintas. También hay varias definiciones de rango efectivo. Si usas el rango estable $\|A\|_F^2/\|A\|_2^2$ para una matriz no nula, indica la fórmula y el conjunto con el que se calculó; para una matriz nula este cociente es indefinido.
+
+La <Concept id="m15.plasticity-loss-reinitialization">pérdida de plasticidad</Concept> describe una reducción de la capacidad de aprender tareas nuevas a lo largo de un entrenamiento continuo, no simplemente una pérdida mayor en un paso. [Dohare y colaboradores](https://www.nature.com/articles/s41586-024-07711-7) estudiaron tareas cambiantes y observaron asociaciones entre pérdida de plasticidad, magnitud de pesos, unidades poco activas y diversidad de representaciones. En su clasificación incremental CIFAR-100, la figura 2 promedia 30 ejecuciones: el sistema de referencia se degrada después de 40 clases y aumenta la proporción de unidades activas menos del 1 % del tiempo.
+
+Reinicializar selectivamente unidades o capas introduce diversidad, pero también borra parte de lo aprendido y puede requerir reiniciar su estado del optimizador. *Shrink and Perturb* encoge pesos y añade ruido, con intensidad y frecuencia que deben declararse. Los resultados dependen de tarea e hiperparámetros: el mismo estudio informa que en Ant esta intervención no mejoró marcadamente frente a regularización L2. Un rango menor y más unidades inactivas son señales para investigar, no una demostración causal universal.
+
+Para poner a prueba la plasticidad, cambia el objetivo después de un presupuesto fijo y mide cuánto aprende la red en cada tarea nueva, usando ejemplos de evaluación separados. Compara una red que continúa con sus pesos, otra que reinicializa los parámetros y otra que encoge y perturba: registra la semilla, los pesos afectados y qué ocurre con los momentos del optimizador. Después de cada cambio observa también normas, canales inactivos y rango de activaciones en una sonda declarada. Compara curvas bajo el mismo presupuesto y no atribuyas causalidad a una correlación. Reinicializar puede mejorar la adaptación a una tarea nueva mientras deteriora lo aprendido antes: mide ambas cosas si la retención importa.
+
+En la ejecución corta reproducible de abajo hay cinco tareas sintéticas, 40 pasos por tarea y tres semillas; se reinicia Adam para todas las estrategias al cambiar de tarea. La MSE media de validación en la última tarea fue 0,05824 al continuar, 0,18590 al reinicializar toda la red y 0,05451 al encoger y perturbar. En esta muestra reinicializar no mejoró la adaptación. La sonda de validación cambia con cada tarea y el experimento no mide retención de tareas anteriores: estas observaciones no establecen una ley sobre plasticidad ni reproducen el presupuesto de un artículo.
+
+## Diagnóstico a ciegas
+
+<Figure title="¿Qué capa está enferma?" interactive caption="Inspecciona el panel, elige una intervención y compara con su corrida registrada. Una sola señal puede admitir varias hipótesis.">
+  <BlindDiagnosis client:visible />
+</Figure>
+
+Una capa con gradiente casi nulo puede estar saturada, recibir entradas de escala inadecuada o estar cerca de un óptimo. Una capa congelada mediante `requires_grad=False` suele tener gradiente `None`, no necesariamente un tensor de ceros. Si un parámetro recibe gradiente pero se excluye del optimizador, su gradiente puede ser no nulo y su cambio, cero. Estas situaciones no deben dibujarse como equivalentes.
+
+Para comparar intervenciones conserva la semilla, los datos, el orden de lotes y el presupuesto, cambiando únicamente lo que quieres estudiar. Una tasa diez veces mayor no tiene por qué ser demasiado alta; evalúa la pérdida, los gradientes y la razón de actualización de la ejecución concreta. Si dos condiciones son indistinguibles en el panel, informa la ambigüedad.
+
+## Una ventana pequeña al paisaje
+
+Un corte fija un punto $\theta$ y dos direcciones $d_1,d_2$, y evalúa $L(\theta+\alpha d_1+\beta d_2)$ sobre una cuadrícula. [Li y colaboradores](https://proceedings.neurips.cc/paper_files/paper/2018/hash/a41b3bb3e6b050b6c9067c67f663b915-Abstract.html) normalizan cada filtro de cada dirección con la norma del filtro correspondiente de $\theta$, para que diferencias de escala no dominen la comparación.
+
+Elige y publica las direcciones, el tratamiento de filtros con norma cero, el conjunto de evaluación y el estado del modelo. Congela dropout y evita actualizar estadísticas de BN al evaluar el corte. Una superficie bidimensional solo representa el plano elegido: puede ocultar direcciones pronunciadas y no demuestra que dos mínimos generalicen igual. La normalización por filtro ayuda a comparar escalas, pero no convierte una proyección en una visión completa del espacio; vuelve a <Ref to="m06.loss-landscape-visualization">visualización del paisaje</Ref>.
+
+## Laboratorios
+
+La primera celda comprueba las cuentas de SGD y la invariancia aproximada de un paso de Adam. Es deliberadamente pequeña para ejecutarse en el navegador. Los laboratorios locales instrumentan una red, comparan la propagación medida con la predicción y estudian la adaptación a objetivos cambiantes. Sus ejecuciones cortas alimentan las figuras cuando corresponde; el presupuesto completo queda disponible para que lo explores.
+
+```python run title="Dos razones y una invariancia con límites"
+import numpy as np
+
+w = np.array([10.])
+g = np.array([0.5])
+eta = 0.04
+ratio = np.linalg.norm(-eta*g)/np.linalg.norm(w)
+print('SGD, razón:', ratio)
+assert np.isclose(ratio, 0.002)
+
+# Primer paso Adam, momentos corregidos iguales a g y g².
+def first_adam_step(gradient, rate, epsilon):
+    return -rate*gradient/(np.abs(gradient)+epsilon)
+
+for epsilon in (0., 0.1):
+    delta = first_adam_step(np.array([0.4]), eta, epsilon)
+    scaled = first_adam_step(np.array([4.]), eta, epsilon)
+    print('epsilon', epsilon, 'pasos', delta[0], scaled[0])
+assert np.allclose(first_adam_step(g, eta, 0), first_adam_step(10*g, eta, 0))
+assert not np.allclose(first_adam_step(g, eta, .1), first_adam_step(10*g, eta, .1))
+```
+
+```python run runtime=local title="Panel de diagnóstico y propagación medida"
+"""Clínica de activaciones, gradientes y actualizaciones en Fashion-MNIST.
+
+Las estadísticas se construyen en el dispositivo cada k pasos y se copian en
+un único bloque al acabar cada corrida. ORYON_VERIFY_SHORT=1 reduce anchura,
+profundidad, ejemplos y pasos. No usa el test oficial. Los tiempos son de esta
+ejecución y dependen del equipo y de la carga compartida.
+"""
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torchvision.datasets import FashionMNIST
+
+torch.set_num_threads(1)
+SHORT = os.getenv('ORYON_VERIFY_SHORT') == '1'
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+TRAIN_SIZE, VALID_SIZE = (1024, 256) if SHORT else (5000, 1000)
+WIDTH, DEPTH, STEPS, EVERY, BATCH = (64, 5, 60, 15, 64) if SHORT else (256, 8, 600, 50, 128)
+SEED = 19191
+INIT_SEED, BATCH_SEED = 19191, 19192
+
+FashionMNIST.mirrors = ['https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/master/data/fashion/']
+dataset = FashionMNIST(Path.home()/'.cache'/'atlas-data', train=True, download=True)
+permutation = torch.randperm(len(dataset), generator=torch.Generator().manual_seed(19190))
+train_ids, validation_ids = permutation[:TRAIN_SIZE], permutation[TRAIN_SIZE:TRAIN_SIZE+VALID_SIZE]
+assert not set(train_ids.tolist()).intersection(validation_ids.tolist())
+raw_train = dataset.data[train_ids].reshape(TRAIN_SIZE, -1).float()/255
+raw_valid = dataset.data[validation_ids].reshape(VALID_SIZE, -1).float()/255
+mean, std = raw_train.mean(), raw_train.std(unbiased=False)
+train_x = ((raw_train-mean)/(std+1e-6)).to(DEVICE)
+valid_x = ((raw_valid-mean)/(std+1e-6)).to(DEVICE)
+train_y, valid_y = dataset.targets[train_ids].to(DEVICE), dataset.targets[validation_ids].to(DEVICE)
+generator = torch.Generator().manual_seed(BATCH_SEED)
+indices = torch.randint(TRAIN_SIZE, (STEPS, BATCH), generator=generator)
+
+
+class MLP(nn.Module):
+    def __init__(self, width, depth, activation='relu', init_scale=1., batchnorm=False, frozen=-1, dead=-1):
+        super().__init__()
+        torch.manual_seed(INIT_SEED)
+        sizes = [784] + [width]*depth
+        self.layers = nn.ModuleList([nn.Linear(sizes[i], sizes[i+1]) for i in range(depth)])
+        self.norms = nn.ModuleList([nn.BatchNorm1d(width) if batchnorm else nn.Identity() for _ in range(depth)])
+        self.activations = nn.ModuleList([nn.ReLU() if activation == 'relu' else nn.Sigmoid() for _ in range(depth)])
+        self.output = nn.Linear(width, 10)
+        for layer in self.layers:
+            nn.init.kaiming_normal_(layer.weight, nonlinearity='relu')
+            with torch.no_grad(): layer.weight.mul_(init_scale)
+            nn.init.zeros_(layer.bias)
+        nn.init.xavier_normal_(self.output.weight)
+        nn.init.zeros_(self.output.bias)
+        if frozen >= 0:
+            for parameter in self.layers[frozen].parameters(): parameter.requires_grad_(False)
+        if dead >= 0:
+            # Una capa muerta demostrable: entradas cero y bias negativo.
+            with torch.no_grad():
+                self.layers[dead].weight.zero_()
+                self.layers[dead].bias.fill_(-1.)
+
+    def forward(self, x):
+        for layer, norm, act in zip(self.layers, self.norms, self.activations):
+            x = act(norm(layer(x)))
+        return self.output(x)
+
+
+class Diagnostics:
+    """Hooks por activación sin .item(), .cpu(), impresiones ni sincronización dentro del hook."""
+    def __init__(self, model, activation):
+        self.model, self.activation = model, activation
+        self.capture = False
+        self.current = {}
+        self.handles = [module.register_forward_hook(self._hook(i)) for i, module in enumerate(model.activations)]
+
+    def _hook(self, index):
+        def hook(module, args, output):
+            if not self.capture: return
+            x = output.detach()
+            # MLP (N,D): inactiva en el lote si nunca fue positiva.
+            inactive = (x <= 0).all(dim=0).float().mean() if self.activation == 'relu' else x.new_tensor(float('nan'))
+            saturated = ((x < .01) | (x > .99)).float().mean() if self.activation == 'sigmoid' else x.new_tensor(float('nan'))
+            high = 4. if self.activation == 'relu' else 1.
+            summary = torch.stack((x.mean(), x.std(unbiased=False), x.square().mean().sqrt(),
+                                   (x == 0).float().mean(), inactive, saturated,
+                                   (x < 0).float().mean(), (x > high).float().mean()))
+            hist = torch.histc(x.float(), bins=20, min=0, max=high)
+            self.current[index] = {'activation':summary, 'histogram':hist, 'range':[0., high]}
+            if output.requires_grad:
+                def backward_hook(grad):
+                    g = grad.detach()
+                    self.current[index]['activation_gradient'] = torch.stack((g.norm(), g.square().mean().sqrt(),
+                        (g < -.01).float().mean(), (g > .01).float().mean()))
+                    self.current[index]['gradient_histogram'] = torch.histc(g.float(), bins=20, min=-.01, max=.01)
+                output.register_hook(backward_hook)
+        return hook
+
+    def close(self):
+        for handle in self.handles: handle.remove()
+
+
+def pack(tensors):
+    """Una sola transferencia de todos los resúmenes y pesos del caso."""
+    sizes = [t.numel() for t in tensors]
+    flat = torch.cat([t.detach().reshape(-1).to(dtype=torch.float64) for t in tensors]).cpu().numpy()
+    result, offset = [], 0
+    for size in sizes:
+        result.append(flat[offset:offset+size])
+        offset += size
+    return result
+
+
+def finite(value):
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def run(case, instrument=True):
+    activation = case.get('activation','relu')
+    model = MLP(WIDTH, DEPTH, activation, case.get('init_scale',1.), case.get('batchnorm',False),
+                case.get('frozen',-1), case.get('dead',-1)).to(DEVICE)
+    optimizer = torch.optim.SGD((p for p in model.parameters() if p.requires_grad), lr=case.get('lr',.03))
+    diagnostics = Diagnostics(model, activation) if instrument else None
+    pending, schema = [], []
+    # Se sincroniza únicamente en las fronteras de cronometraje, no dentro de los hooks.
+    if DEVICE.type == 'cuda': torch.cuda.synchronize(DEVICE)
+    start = time.perf_counter()
+    try:
+        for step in range(1, STEPS+1):
+            sample = instrument and (step == 1 or step % EVERY == 0 or step == STEPS)
+            if sample:
+                diagnostics.capture = True
+                diagnostics.current = {}
+                before = [layer.weight.detach().clone() for layer in model.layers]
+            model.train()
+            ids = indices[step-1].to(DEVICE)
+            optimizer.zero_grad(set_to_none=True)
+            loss = nn.functional.cross_entropy(model(train_x[ids]),train_y[ids])
+            loss.backward()
+            if sample:
+                weights = [layer.weight.detach().norm() for layer in model.layers]
+                gradients = [layer.weight.grad.detach().norm() if layer.weight.grad is not None else None for layer in model.layers]
+            optimizer.step()
+            if sample:
+                diagnostics.capture = False
+                offsets = []
+                for i, layer in enumerate(model.layers):
+                    info = diagnostics.current[i]
+                    names = ['activation','histogram','activation_gradient','gradient_histogram']
+                    ids_for_fields = {}
+                    for name in names:
+                        item = info.get(name)
+                        ids_for_fields[name] = None if item is None else len(pending)
+                        if item is not None: pending.append(item)
+                    ids_for_fields['weight'] = len(pending)
+                    # Gradiente None se conserva como None, no se dibuja como cero.
+                    pending.append(torch.stack((weights[i], (layer.weight.detach()-before[i]).norm())))
+                    ids_for_fields['gradient'] = None if gradients[i] is None else len(pending)
+                    if gradients[i] is not None: pending.append(gradients[i].reshape(1))
+                    offsets.append({'fields':ids_for_fields,'hist_range':info['range']})
+                schema.append({'step':step,'loss_index':len(pending),'layers':offsets})
+                pending.append(loss.detach().reshape(1))
+        model.eval()
+        with torch.no_grad():
+            logits = model(valid_x)
+            val_loss = nn.functional.cross_entropy(logits,valid_y)
+            val_accuracy = (logits.argmax(1)==valid_y).float().mean()
+        if DEVICE.type == 'cuda': torch.cuda.synchronize(DEVICE)
+        elapsed = time.perf_counter()-start
+        # Pesos completos para espectro final, procesado en CPU después del entrenamiento.
+        final_weights = [layer.weight.detach() for layer in model.layers]
+        pending += [val_loss.reshape(1),val_accuracy.reshape(1)] + final_weights
+        values = pack(pending)
+        result = []
+        for entry in schema:
+            layers = []
+            for info in entry['layers']:
+                fields=info['fields']
+                activation_stats = values[fields['activation']]
+                weight_norm, delta_norm = values[fields['weight']]
+                grad = None if fields['gradient'] is None else finite(values[fields['gradient']][0])
+                g_act = None if fields['activation_gradient'] is None else [finite(v) for v in values[fields['activation_gradient']]]
+                g_hist = None if fields['gradient_histogram'] is None else [finite(v) for v in values[fields['gradient_histogram']]]
+                layers.append({'activation_mean':finite(activation_stats[0]),'activation_std':finite(activation_stats[1]),
+                    'activation_rms':finite(activation_stats[2]),'zero_fraction':finite(activation_stats[3]),
+                    'inactive_units_on_batch':finite(activation_stats[4]),'sigmoid_saturated_fraction':finite(activation_stats[5]),
+                    'hist_under_fraction':finite(activation_stats[6]),'hist_over_fraction':finite(activation_stats[7]),
+                    'histogram':[finite(x) for x in values[fields['histogram']]],'histogram_range':info['hist_range'],
+                    'activation_gradient_norm_rms_outside':g_act,'gradient_histogram':g_hist,'gradient_histogram_range':[-.01,.01],
+                    'weight_norm':finite(weight_norm),'weight_gradient_norm':grad,
+                    'actual_update_norm':finite(delta_norm),
+                    'update_ratio':finite(delta_norm/weight_norm) if np.isfinite(weight_norm) and weight_norm > 0 else None})
+            result.append({'step':entry['step'],'training_loss':finite(values[entry['loss_index']][0]),'layers':layers})
+        val_index = len(values)-DEPTH-2
+        spectra = []
+        for layer, raw in zip(model.layers,values[-DEPTH:]):
+            matrix=raw.reshape(layer.weight.shape)
+            if np.isfinite(matrix).all():
+                singular=np.linalg.svd(matrix,compute_uv=False)
+                spectra.append({'spectral_norm':finite(singular[0]),'frobenius_norm':finite(np.linalg.norm(singular)),
+                                'stable_rank':finite((singular@singular)/(singular[0]**2)) if singular[0]>0 else None})
+            else: spectra.append({'spectral_norm':None,'frobenius_norm':None,'stable_rank':None})
+        status = 'complete' if (not instrument or (result and all(row['training_loss'] is not None for row in result))) and finite(values[val_index][0]) is not None else 'nonfinite_observed'
+        validation_loss = finite(values[val_index][0])
+        return {'id':case['id'],'settings':case,'status':status,'history':result,
+                'validation_loss':validation_loss,'validation_accuracy':finite(values[val_index+1][0]) if validation_loss is not None else None,
+                'final_weight_spectra':spectra,'elapsed_seconds':elapsed,'instrumented':instrument}
+    finally:
+        if diagnostics is not None: diagnostics.close()
+        del model,optimizer
+        if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+
+
+def variance_study():
+    """30 capas, evolución al inicio/final, predicción del segundo momento en ReLU."""
+    result = []
+    study_depth, study_width, study_steps = 30, (64 if SHORT else 256), (5 if SHORT else 50)
+    for scale in (.5,1.,3.):
+        for use_bn in (False,True):
+            model = MLP(study_width,study_depth,'relu',scale,use_bn).to(DEVICE)
+            probe = Diagnostics(model,'relu')
+            optimizer = torch.optim.SGD(model.parameters(),lr=.01)
+            captures=[]
+            updates=[]
+            try:
+                def fixed_probe():
+                    # Misma sonda disjunta de validación, estadísticas de lote
+                    # para BN y restauración de sus buffers tras la medición.
+                    snapshots=[(bn.running_mean.clone(),bn.running_var.clone(),bn.num_batches_tracked.clone())
+                               for bn in model.norms if isinstance(bn,nn.BatchNorm1d)]
+                    model.train()
+                    probe.capture=True
+                    probe.current={}
+                    with torch.no_grad(): model(valid_x[:BATCH])
+                    measurement=[probe.current[i]['activation'][:3] for i in range(study_depth)]
+                    for bn,(m,v,n) in zip((b for b in model.norms if isinstance(b,nn.BatchNorm1d)),snapshots):
+                        bn.running_mean.copy_(m); bn.running_var.copy_(v); bn.num_batches_tracked.copy_(n)
+                    probe.capture=False
+                    return measurement
+                captures.append(fixed_probe())
+                for step in range(study_steps):
+                    model.train()
+                    ids=indices[step % STEPS].to(DEVICE)
+                    optimizer.zero_grad(set_to_none=True)
+                    loss=nn.functional.cross_entropy(model(train_x[ids]),train_y[ids])
+                    loss.backward()
+                    save_update = step in (0, study_steps-1)
+                    if save_update:
+                        before = [layer.weight.detach().clone() for layer in model.layers]
+                    optimizer.step()
+                    if save_update:
+                        updates.append([torch.stack((old.norm(), (layer.weight.detach()-old).norm()))
+                                        for layer,old in zip(model.layers,before)])
+                captures.append(fixed_probe())
+                flat = pack([item for batch in captures for item in batch] + [item for batch in updates for item in batch])
+                phases = [[{'mean':finite(v[0]),'std':finite(v[1]),'rms':finite(v[2])} for v in flat[k*study_depth:(k+1)*study_depth]] for k in range(2)]
+                update_records = []
+                for k, update_step in enumerate((1,study_steps)):
+                    values = flat[(2+k)*study_depth:(3+k)*study_depth]
+                    update_records.append({'step':update_step, 'ratio':[finite(v[1]/v[0]) if np.isfinite(v[0]) and v[0]>0 else None for v in values]})
+                result.append({'init_scale':scale,'batchnorm':use_bn,'steps':study_steps,'initial':phases[0],'final':phases[1],
+                    'updates':update_records,
+                    'probe':'Mismo lote de validación disjunta, BN en modo train con buffers restaurados antes y después de entrenar.',
+                    'theoretical_rms_multiplier_per_relu_layer':scale,
+                    'theory_scope':'Solo predicción aproximada para ReLU sin BN, pesos i.i.d. centrados e hipótesis de simetría; no es predicción con BN.'})
+            finally:
+                probe.close()
+                del model,optimizer
+                if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    return result
+
+
+def main():
+    cases=[{'id':'control','lr':.03}, {'id':'sigmoide','activation':'sigmoid','lr':.03},
+           {'id':'he_x3','init_scale':3.,'lr':.03}, {'id':'lr_x10','lr':.3},
+           {'id':'congelada','frozen':2,'lr':.03}, {'id':'muerta','dead':2,'lr':.03},
+           {'id':'he_x3_bn','init_scale':3.,'batchnorm':True,'lr':.03},
+           {'id':'sigmoide_bn','activation':'sigmoid','batchnorm':True,'lr':.03}]
+    results=[]
+    for case in cases:
+        row=run(case)
+        results.append(row)
+        print(case['id'],row['status'],'pérdida de validación',row['validation_loss'],flush=True)
+    # Comparación de coste emparejada: un solo ensayo, no valor universal.
+    uninstrumented=run(cases[0], instrument=False)
+    measurements={'with_hooks_seconds':results[0]['elapsed_seconds'],'without_hooks_seconds':uninstrumented['elapsed_seconds'],
+                  'scope':'Una ejecución por variante, sin warmup independiente; el coste depende del dispositivo y de su carga.'}
+    study=variance_study()
+    output={'dataset':'Fashion-MNIST train oficial, particiones disjuntas','mode':'short' if SHORT else 'full',
+            'device':str(DEVICE),'torch':torch.__version__,'train_examples':TRAIN_SIZE,'validation_examples':VALID_SIZE,
+            'width':WIDTH,'depth':DEPTH,'steps':STEPS,'batch_size':BATCH,'capture_every':EVERY,
+            'seed':SEED,'batch_seed':BATCH_SEED,'train_mean':float(mean),'train_std':float(std),
+            'protocol':'SGD sin momentum ni decay; inicialización y lotes emparejados; resumen en dispositivo y transferencia en bloque al final. Test oficial sin consultar.',
+            'records':results,'instrumentation_timing':measurements,'variance_study':study}
+    target=Path(os.getenv('ORYON_DIAGNOSTICS_OUTPUT','diagnostics-fashion.json'))
+    target.parent.mkdir(parents=True,exist_ok=True)
+    target.write_text(json.dumps(output,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(4,len(results),figsize=(3*len(results),11),constrained_layout=True,squeeze=False)
+    for column,row in enumerate(results):
+        visible = next((entry for entry in reversed(row['history']) if entry['training_loss'] is not None),row['history'][0])
+        layers=visible['layers']
+        hist=np.array([[float(v) if v is not None else np.nan for v in layer['histogram']] for layer in layers])
+        # Cuentas por capa; cada fila usa un rango explícito, 0..4 en ReLU y 0..1 en sigmoide.
+        axes[0,column].imshow(hist,aspect='auto',origin='lower',interpolation='nearest')
+        axes[0,column].set_title(f"{row['id']}\npaso {visible['step']} ({row['status']})",fontsize=8)
+        axes[0,column].set_xlabel('Bin activación')
+        depths=np.arange(1,len(layers)+1)
+        for axis,key in ((axes[1,column],'activation_rms'),(axes[3,column],'update_ratio')):
+            vals=[layer[key] if layer[key] is not None and layer[key]>0 else np.nan for layer in layers]
+            axis.plot(depths,vals,marker='.')
+            axis.set_xlim(.5,len(layers)+.5)
+            axis.set_yscale('log')
+            if not np.isfinite(vals).any():
+                axis.set_ylim(1e-4,1e-2)
+                axis.text(.5,.5,'Sin valor positivo',transform=axis.transAxes,ha='center',va='center',fontsize=7)
+            axis.grid(alpha=.2); axis.set_xlabel('Capa')
+        relative=[]
+        for layer in layers:
+            w,g=layer['weight_norm'],layer['weight_gradient_norm']
+            relative.append(g/w if w is not None and g is not None and w>0 and g>0 else np.nan)
+        axes[2,column].plot(depths,relative,marker='.')
+        axes[2,column].set_xlim(.5,len(layers)+.5)
+        axes[2,column].set_yscale('log')
+        if not np.isfinite(relative).any():
+            axes[2,column].set_ylim(1e-4,1e-2)
+            axes[2,column].text(.5,.5,'Sin valor positivo',transform=axes[2,column].transAxes,ha='center',va='center',fontsize=7)
+        axes[2,column].grid(alpha=.2); axes[2,column].set_xlabel('Capa')
+        axes[3,column].axhline(1e-3,color='gray',linestyle=':',linewidth=.8)
+    for i,label in enumerate(('Histograma por capa','RMS activación','‖g‖/‖w‖','‖Δw‖/‖w‖')):
+        axes[i,0].set_ylabel(label)
+    fig.suptitle('Escala log: los valores cero y no definidos se omiten; consulta el JSON para distinguirlos.',fontsize=10)
+    figure=target.with_suffix('.png')
+    fig.savefig(figure,dpi=120)
+    plt.close(fig)
+    print('Panel guardado en',figure,flush=True)
+    print('Guardado en',target,flush=True)
+    if DEVICE.type=='cuda': torch.cuda.empty_cache()
+
+
+if __name__=='__main__': main()
+```
+
+```python run runtime=local title="Plasticidad ante objetivos cambiantes"
+"""Plasticidad en tareas sintéticas cambiantes, con intervenciones emparejadas.
+
+ORYON_VERIFY_SHORT=1 verifica el flujo. El resto es una comparación mayor para
+el lector, no una reproducción del presupuesto ni de los resultados de un paper.
+Se reinicia Adam en cada tarea para todas las condiciones.
+"""
+import json
+import math
+import os
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+
+torch.set_num_threads(1)
+short = os.getenv('ORYON_VERIFY_SHORT') == '1'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+tasks, steps, width, seeds = (5, 40, 32, (11, 23, 37)) if short else (10, 250, 128, (11, 23, 37))
+dimension, train_size, validation_size, batch_size = 8, 256, 128, 64
+
+
+class Model(nn.Module):
+    def __init__(self, init_seed):
+        super().__init__()
+        torch.manual_seed(init_seed)
+        self.layers=nn.ModuleList([nn.Linear(dimension,width),nn.Linear(width,width)])
+        self.output=nn.Linear(width,1)
+        for layer in self.layers:
+            nn.init.kaiming_normal_(layer.weight,nonlinearity='relu'); nn.init.zeros_(layer.bias)
+        nn.init.xavier_normal_(self.output.weight); nn.init.zeros_(self.output.bias)
+
+    def forward(self,x,features=False):
+        for layer in self.layers: x=torch.relu(layer(x))
+        out=self.output(x)
+        return (out,x) if features else out
+
+
+def task_data(seed, task):
+    """La tarea cambia el vector maestro; ejemplos y lotes se emparejan."""
+    generator=torch.Generator().manual_seed(190000+seed*100+task)
+    teacher=torch.randn(dimension,1,generator=generator)
+    x=torch.randn(train_size+validation_size,dimension,generator=generator)
+    y=torch.tanh(x@teacher/math.sqrt(dimension))
+    train_x,valid_x=x[:train_size].to(device),x[train_size:].to(device)
+    train_y,valid_y=y[:train_size].to(device),y[train_size:].to(device)
+    indices=torch.randint(train_size,(steps,batch_size),generator=generator)
+    return train_x,train_y,valid_x,valid_y,indices
+
+
+def evaluate(model,x,y):
+    model.eval()
+    with torch.no_grad():
+        pred,features=model(x,features=True)
+        loss=(pred-y).square().mean()
+        dead=(features<=0).all(dim=0).float().mean()
+        weight_norm=torch.stack([p.detach().norm() for p in model.parameters() if p.ndim==2]).norm()
+        # Transferencia una sola vez para las métricas de esta tarea; SVD en CPU.
+        size=features.numel()
+        packed=torch.cat((loss.reshape(1),dead.reshape(1),weight_norm.reshape(1),features.reshape(-1))).cpu().numpy()
+        matrix=packed[3:].reshape(features.shape)
+    if not np.isfinite(packed).all():
+        return {'validation_mse':None,'inactive_units_on_probe':None,'weight_norm':None,'effective_rank':None}
+    singular=np.linalg.svd(matrix-matrix.mean(axis=0),compute_uv=False)
+    if singular.sum()==0: effective_rank=0.
+    else:
+        probs=singular[singular>0]/singular.sum()
+        effective_rank=float(np.exp(-np.sum(probs*np.log(probs))))
+    assert size==len(packed)-3
+    return {'validation_mse':float(packed[0]),'inactive_units_on_probe':float(packed[1]),
+            'weight_norm':float(packed[2]),'effective_rank':effective_rank}
+
+
+def run(seed, strategy):
+    model=Model(200000+seed*100).to(device)
+    history=[]
+    for task in range(tasks):
+        x,y,vx,vy,indices=task_data(seed,task)
+        if task>0 and strategy in ('reiniciar','encoger_perturbar'):
+            reference=Model(200000+seed*100+task).to(device)
+            with torch.no_grad():
+                for parameter,initial in zip(model.parameters(),reference.parameters()):
+                    if strategy=='reiniciar': parameter.copy_(initial)
+                    else: parameter.mul_(.9).add_(initial,alpha=.1)
+            del reference
+        # Mismo tratamiento del estado del optimizador al cambiar de tarea.
+        optimizer=torch.optim.Adam(model.parameters(),lr=.003)
+        for step in range(steps):
+            model.train()
+            ids=indices[step].to(device)
+            optimizer.zero_grad(set_to_none=True)
+            pred=model(x[ids]); loss=(pred-y[ids]).square().mean()
+            loss.backward(); optimizer.step()
+        metrics=evaluate(model,vx,vy)
+        history.append({'task':task+1,**metrics})
+        del optimizer,x,y,vx,vy
+    del model
+    if device.type=='cuda': torch.cuda.empty_cache()
+    return {'seed':seed,'strategy':strategy,'history':history}
+
+
+def main():
+    records=[]
+    for seed in seeds:
+        for strategy in ('continuar','reiniciar','encoger_perturbar'):
+            row=run(seed,strategy);records.append(row)
+            print('semilla',seed,'estrategia',strategy,'última tarea',row['history'][-1],flush=True)
+    for strategy in ('continuar','reiniciar','encoger_perturbar'):
+        values=[row['history'][-1]['validation_mse'] for row in records if row['strategy']==strategy]
+        mean=float(np.mean(values)) if all(value is not None for value in values) else None
+        print('MSE media última tarea',strategy,mean,flush=True)
+    output={'dataset':'tareas sintéticas de regresión tanh con maestro nuevo por tarea',
+        'mode':'short' if short else 'full','torch':torch.__version__,'device':str(device),
+        'tasks':tasks,'steps_per_task':steps,'seeds':list(seeds),'input_dimension':dimension,
+        'width':width,'train_examples':train_size,'validation_examples':validation_size,'batch_size':batch_size,
+        'optimizer':'Adam, lr 0,003; estado reiniciado al comienzo de cada tarea en todas las estrategias',
+        'conditions':{'continuar':'Conserva los pesos entre tareas.',
+                      'reiniciar':'Reinicializa todas las capas con semilla específica de tarea; pierde lo aprendido.',
+                      'encoger_perturbar':'Aplica 0,9·peso anterior + 0,1·inicialización nueva a cada parámetro.'},
+        'metrics':'MSE y fracción de neuronas nunca positivas sobre validación disjunta; rango efectivo entrópico de valores singulares de activaciones centradas.',
+        'caveat':'Datos sintéticos y presupuestos pequeños: no prueban un mecanismo universal ni equivalen a un experimento de aprendizaje continuo publicado.',
+        'records':records}
+    target=Path(os.getenv('ORYON_PLASTICITY_OUTPUT','plasticity-changing-tasks.json'))
+    target.parent.mkdir(parents=True,exist_ok=True)
+    target.write_text(json.dumps(output,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+    print('Guardado en',target,flush=True)
+    if device.type=='cuda': torch.cuda.empty_cache()
+
+
+if __name__=='__main__': main()
+```
+
+## Ejercicios
+
+<NumericExercise id="ratio-sgd" title="Paso relativo" difficulty={2} question="Con SGD sin momentum ni regularización, ‖w‖=12,0, ‖g‖=0,4 y tasa 0,03, ¿cuál es ‖Δw‖/‖w‖?" answer={0.001} rtol={0.000001} hints={['Calcula primero la norma del paso.', 'Divide η‖g‖ entre ‖w‖.']} solution="La norma del paso es 0,012 y la razón 0,001. Coincide con una heurística de referencia, pero no demuestra por sí sola que la tasa sea adecuada." />
+
+<Quiz id="gradiente-capa-siete" title="Una capa con poca señal" difficulty={3} question="La capa 7 recibe gradientes cuatro órdenes menores que capas cercanas. ¿Cuál es el siguiente paso más defendible?" options={['Medir saturación, escala y cambio real, y contrastar hipótesis con una intervención controlada.', 'Concluir sin más que está congelada.', 'Multiplicar siempre la tasa por 10000.', 'Afirmar que la red ya ha generalizado.']} answer={0} optionNotes={['Un gradiente pequeño tiene varias causas posibles y requiere contexto.', 'Una capa con requires_grad=False suele mostrar gradiente None; un gradiente pequeño no prueba congelación.', 'Cambiar la tasa ciegamente puede desestabilizar otras capas.', 'Las normas de entrenamiento no miden generalización.']} explanation="La medición indica dónde mirar; no identifica por sí sola una causa única." />
+
+El ejercicio siguiente utiliza la misma interfaz de hooks que PyTorch, con dobles ligeros en las pruebas para ejecutarlo en el navegador. En PyTorch real, define `nn` mediante `from torch import nn` antes de instalar los hooks. Cada salida tiene forma `(N,C,...)`: la unidad es el canal, no un elemento individual. Conserva los resultados como tensores desenganchados en dispositivo y deja la transferencia al lector.
+
+<CodeExercise id="activacion-inactiva" title="Detectar unidades inactivas en el lote" difficulty={4} prompt="Implementa register_activation_stats(model), que recorre named_modules(), instala un forward hook en cada nn.ReLU y devuelve (stats, handles). Cada clave stats[nombre] es la fracción de canales que producen exactamente cero en todos los ejemplos y posiciones espaciales de la última llamada. La salida tiene forma (N,C,...) con N y C positivos. Usa output.detach(), operaciones tensoriales, sin copiar a CPU ni llamar item(). Los handles deben permitir retirar los hooks. Rechaza con ValueError una salida sin dos dimensiones o con ejes vacíos." starter={`def register_activation_stats(model):
+    pass`} tests={`import numpy as np
+
+class Value:
+    def __init__(self,x): self.a=np.asarray(x); self.shape=self.a.shape
+    def detach(self): return self
+    def ne(self,x): return Value(self.a!=x)
+    def any(self,dim): return Value(self.a.any(axis=dim))
+    def __invert__(self): return Value(~self.a)
+    def float(self): return Value(self.a.astype(float))
+    def mean(self): return Value(self.a.mean())
+
+class Handle:
+    def __init__(self,layer,hook): self.layer,self.hook=layer,hook
+    def remove(self): self.layer.hooks.remove(self.hook)
+
+class ReLU:
+    def __init__(self): self.hooks=[]
+    def register_forward_hook(self,hook):
+        self.hooks.append(hook)
+        return Handle(self,hook)
+    def emit(self,a):
+        for h in list(self.hooks): h(self,(),Value(a))
+
+class nn: pass
+nn.ReLU=ReLU
+class Model:
+    def __init__(self): self.first=ReLU(); self.other=object(); self.second=ReLU()
+    def named_modules(self): return [('first',self.first),('other',self.other),('second',self.second)]
+
+def test_lote_y_espacio():
+    model=Model(); stats,handles=register_activation_stats(model)
+    assert len(handles)==2
+    model.first.emit(np.array([[[0,0],[1,0],[0,0]],[[0,0],[0,0],[0,1]]]))
+    assert np.isclose(stats['first'].a,1/3)
+    model.second.emit(np.zeros((2,3)))
+    assert np.isclose(stats['second'].a,1.)
+    model.first.emit(np.ones((2,3,4)))
+    assert np.isclose(stats['first'].a,0.)
+    for h in handles: h.remove()
+    assert not model.first.hooks and not model.second.hooks
+
+def test_forma_vacia():
+    model=Model(); stats,handles=register_activation_stats(model)
+    for data in [np.zeros((3,)),np.zeros((0,3)),np.zeros((2,0))]:
+        try: model.first.emit(data)
+        except ValueError: pass
+        else: assert False
+    for h in handles: h.remove()`} solution={`def register_activation_stats(model):
+    stats, handles = {}, []
+    for name, module in model.named_modules():
+        if not isinstance(module, nn.ReLU):
+            continue
+        def hook(module, inputs, output, name=name):
+            a = output.detach()
+            if len(a.shape) < 2 or any(n == 0 for n in a.shape):
+                raise ValueError('salida vacía o sin eje de canales')
+            reduce_dims = (0,) + tuple(range(2, len(a.shape)))
+            inactive = ~a.ne(0).any(dim=reduce_dims)
+            stats[name] = inactive.float().mean()
+        handles.append(module.register_forward_hook(hook))
+    return stats, handles`} />
+
+<Quiz id="adam-escala" title="Escala de gradientes en Adam" difficulty={4} question="¿Cuándo permanece invariante el paso de Adam ante multiplicar los gradientes por una constante positiva?" options={['Aproximadamente si se reescala toda su historia, epsilon es despreciable y no hay otras transformaciones.', 'Siempre, incluso si se cambia solo el gradiente actual y el estado anterior permanece igual.', 'Nunca, porque Adam equivale exactamente a SGD.', 'Solo cuando la norma de cada peso es cero.']} answer={0} optionNotes={['Los momentos primero y segundo se escalan por c y c², respectivamente; epsilon y decay introducen excepciones.', 'Los momentos dependen de toda la trayectoria, no solo del gradiente actual.', 'Adam normaliza usando momentos y no es SGD simple.', 'La norma del peso no interviene en esa invariancia del paso, aunque sí en la razón relativa.']} explanation="Mide el cambio efectivo para incluir epsilon, estado, clipping y decay." />
+
+## Referencias
+
+- Glorot y Bengio (2010), [Understanding the difficulty of training deep feedforward neural networks](https://proceedings.mlr.press/v9/glorot10a.html). Miden activaciones y gradientes; en su ejemplo una capa sigmoide saturada puede salir lentamente de saturación.
+- Li y colaboradores (2018), [Visualizing the Loss Landscape of Neural Nets](https://papers.neurips.cc/paper/7875-visualizing-the-loss-landscape-of-neural-nets.pdf). Presentan cortes con normalización por filtro.
+- Dohare y colaboradores (2024), [Loss of plasticity in deep continual learning](https://www.nature.com/articles/s41586-024-07711-7). Estudian plasticidad en tareas cambiantes, sus correlatos y varias intervenciones.
+- [CS231n, Learning and Evaluation](https://cs231n.github.io/neural-networks-3/). Propone observar distribuciones y usar la razón actualización/peso como heurística.
+- [PyTorch Module hooks](https://docs.pytorch.org/docs/stable/generated/torch.nn.Module.html) y [CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html). Detallan la interfaz y la ejecución asíncrona.
