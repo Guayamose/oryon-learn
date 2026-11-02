@@ -1,0 +1,1124 @@
+---
+lesson: m09-l07
+status: completa
+---
+
+import CsrAnatomy from '@/widgets/m09/l07/CsrAnatomy';
+import PoissonRelaxation from '@/widgets/m09/l07/PoissonRelaxation';
+import CgVsSteepest from '@/widgets/m09/l07/CgVsSteepest';
+import CgSpectrumDesigner from '@/widgets/m09/l07/CgSpectrumDesigner';
+
+## Motivación: un millón de incógnitas, cinco millones de números
+
+Quieres la temperatura de equilibrio de una placa cuadrada con los bordes a temperatura fija, o el potencial eléctrico en una región, o el campo de presiones que hace incompresible un fluido en cada paso de una simulación. Las tres cosas son la ecuación de Poisson, $-\Delta u = f$. Discretízala en una malla de $m \times m$ puntos interiores con paso $h = 1/(m+1)$ y la <Ref to="m29.finite-difference-stencil">plantilla de cinco puntos</Ref>:
+
+$$
+\frac{4u_{ij} - u_{i-1,j} - u_{i+1,j} - u_{i,j-1} - u_{i,j+1}}{h^2} = f_{ij}.
+$$
+
+Numerando los puntos por filas, eso es un sistema $\mat{A}\vb{u} = \vb{b}$ con $n = m^2$ incógnitas. Con $m = 1000$, $n = 10^6$. Cada fila de $\mat{A}$ tiene como mucho cinco entradas no nulas, y en total hay $5n - 4m \approx 5\cdot 10^6$. La matriz es <Ref to="m02.positive-definite-matrix">simétrica definida positiva</Ref> y está casi vacía: de sus $10^{12}$ entradas, solo una de cada $200\,000$ no es cero.
+
+Ahora mira qué cuesta cada forma de resolverlo:
+
+- **LU o Cholesky densas** (las de la <Ref to="m09-l04">lección 4</Ref>). Solo guardar $\mat{A}$ como matriz densa en float64 son $10^{12} \times 8$ bytes $= 8$ TB. Factorizarla son unos $\tfrac13 n^3 \approx 3\cdot 10^{17}$ flops con Cholesky (el <Ref to="m09.flop-count">recuento de flops</Ref> de la lección 4): unos cuatro días a un teraflop por segundo sostenido.
+- **Guardar solo los no nulos.** Con valores en float64 e índices en int32, $5\cdot 10^6 \times 12$ bytes más un puntero por fila: unos 64 MB. Un producto $\mat{A}\vb{x}$ cuesta $2\,\text{nnz} \approx 10^7$ flops, milésimas de segundo.
+
+Entre esos dos extremos está todo el tema de esta lección. Si solo puedes permitirte productos matriz-vector, ¿cómo resuelves el sistema? La respuesta son los **métodos iterativos**: empiezan con una aproximación y la mejoran usando $\mat{A}$ solo a través de $\vb{v} \mapsto \mat{A}\vb{v}$. Los clásicos (Jacobi, Gauss-Seidel) son sencillos y lentos; los de **Krylov** (gradiente conjugado, GMRES) son óptimos en un sentido preciso, y con un buen **precondicionador** convierten miles de iteraciones en decenas (en los laboratorios verás 2792 convertirse en 108, y 275 en 9). Por el camino verás que los métodos directos no están muertos: con la reordenación adecuada, una Cholesky dispersa resuelve este mismo problema con un relleno moderado.
+
+## Formatos dispersos
+
+Una matriz dispersa se guarda como la lista de sus no nulos y una forma de encontrarlos. El formato decide qué operaciones son baratas.
+
+<Definition title="Formatos COO, CSR y CSC">
+Sea $\mat{A} \in \R^{m \times n}$ con $\text{nnz}$ entradas no nulas. Los <Concept id="m09.sparse-matrix-formats">formatos de matrices dispersas</Concept> básicos son:
+
+- **COO** (coordenadas): tres arrays de longitud $\text{nnz}$, `row`, `col` y `data`, con $a_{\texttt{row}[k],\,\texttt{col}[k]} = \texttt{data}[k]$. Sin orden obligatorio; las entradas repetidas se suman al convertir.
+- **CSR** (compressed sparse row): los no nulos ordenados por filas en `data`, sus columnas en `indices` (longitud $\text{nnz}$) y un array `indptr` de longitud $m + 1$ tal que la fila $i$ ocupa las posiciones `indptr[i]` a `indptr[i+1] - 1`. Así `indptr[0] = 0` e `indptr[m] = nnz`.
+- **CSC** (compressed sparse column): lo mismo por columnas. El CSC de $\mat{A}$ es exactamente el CSR de $\mat{A}\T$.
+</Definition>
+
+CSR comprime el array `row` de COO: en lugar de repetir el número de fila en cada no nulo, guarda dónde empieza cada fila. Con índices de 4 bytes ocupa $12\,\text{nnz} + 4(m+1)$ bytes frente a los $16\,\text{nnz}$ de COO.
+
+<Figure title="Anatomía de CSR" interactive caption="Una matriz $6\times 6$ con 13 no nulos y sus arrays. En «Explorar», pulsa un no nulo: se resaltan su posición en `data` e `indices`, el tramo de su fila y los dos punteros de `indptr` que lo delimitan. Cambia a CSC y la misma entrada se mueve a otra posición. En «Insertar o borrar», pulsa una casilla vacía de la fila 0 en CSR y cuenta lo que se desplaza; compáralo con una de la fila 5 y con COO. En «Producto», recorre $\vb{y} = \mat{A}\vb{x}$ en CSR (tramos contiguos, una escritura por fila) y en CSC (escrituras dispersas en $\vb{y}$).">
+  <CsrAnatomy client:visible />
+</Figure>
+
+El producto matriz-vector en CSR es un bucle por filas, cada una un producto escalar de un tramo contiguo de `data` con las entradas de $\vb{x}$ que señala `indices`:
+
+$$
+y_i = \sum_{k = \texttt{indptr}[i]}^{\texttt{indptr}[i+1] - 1} \texttt{data}[k]\; x_{\texttt{indices}[k]}.
+$$
+
+Son $2\,\text{nnz}$ flops, pero por cada no nulo se leen 12 bytes de la matriz más un $x_j$ en una posición arbitraria. Eso da una intensidad aritmética de menos de $1/6$ de flop por byte: el producto disperso está limitado por el ancho de banda de memoria, nunca por la aritmética (lo cuantificarás con el <Ref to="m09.roofline-model">modelo roofline</Ref>). Las consecuencias prácticas del formato:
+
+| Operación | COO | CSR | CSC |
+|---|---|---|---|
+| Construir añadiendo entradas | barata (añadir al final) | cara (desplazar e indexar) | cara |
+| $\mat{A}\vb{x}$ | correcta, sin localidad por filas | la mejor | escrituras dispersas |
+| $\mat{A}\T\vb{x}$ | igual | escrituras dispersas | la mejor |
+| Extraer la fila $i$ | recorrer todo | $\bigO(\text{nnz de la fila})$ | recorrer todo |
+| Extraer la columna $j$ | recorrer todo | recorrer todo | $\bigO(\text{nnz de la columna})$ |
+| Factorizar (LU, Cholesky dispersas) | no | sí | la habitual (SuperLU, CHOLMOD) |
+
+La regla de uso es: **construye en COO** (o en LIL, listas por fila, si insertas de forma incremental), **convierte una vez** a CSR o CSC y opera. Hay más formatos para estructuras concretas: DIA guarda diagonales completas (ideal para plantillas en mallas regulares), BSR guarda bloques densos pequeños (elementos finitos con varias incógnitas por nodo) y ELLPACK rellena todas las filas al mismo número de no nulos para que la GPU lea con accesos regulares.
+
+```python run title="Poisson 2D en formato disperso"
+import numpy as np
+import scipy.sparse as sp
+
+def poisson2d(m):
+    """Matriz de la plantilla de 5 puntos en una malla m x m con contorno nulo (sin el factor 1/h^2)."""
+    T = sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(m, m))
+    I = sp.identity(m)
+    A = (sp.kron(I, T) + sp.kron(T, I)).tocsr()
+    A.eliminate_zeros()      # kron puede guardar bloques con ceros explícitos: fuera
+    return A
+
+A = poisson2d(3)
+print(A.toarray().astype(int))          # toarray solo con matrices diminutas
+print("data   :", A.data.astype(int))
+print("indices:", A.indices)
+print("indptr :", A.indptr)
+
+for m in [100, 300]:
+    A = poisson2d(m)
+    n = m * m
+    print(f"\nm = {m}: n = {n}, nnz = {A.nnz} (5n - 4m = {5 * n - 4 * m})")
+    print(f"  CSR: {A.data.nbytes + A.indices.nbytes + A.indptr.nbytes:,} bytes   densa: {8 * n * n:,} bytes")
+
+m = 1000; n = m * m; nnz = 5 * n - 4 * m
+print(f"\nm = 1000: nnz = {nnz:,}, CSR con int32 = {12 * nnz + 4 * (n + 1):,} bytes, densa = {8 * n * n:.1e} bytes")
+```
+
+La suma $\mat{I} \otimes \mat{T} + \mat{T} \otimes \mat{I}$, con $\mat{T} = \operatorname{tridiag}(-1, 2, -1)$, es la forma compacta de escribir la plantilla: el primer término acopla cada punto con sus vecinos de la misma fila de la malla y el segundo con los de la misma columna. `sp.kron` la construye y `tocsr()` la convierte. Un detalle real de SciPy: cuando el segundo factor es pequeño y casi lleno, `kron` trabaja por bloques densos y puede **guardar ceros explícitos** (sin `eliminate_zeros`, la $9\times 9$ de la celda guardaba 63 entradas en lugar de 33). No cambian el resultado de ningún producto, pero inflan la memoria y el coste: `A.nnz` cuenta entradas guardadas, no entradas no nulas. Fíjate en el `indptr` de la $9\times 9$: las filas de los puntos de esquina tienen 3 no nulos, las de los lados 4 y la del centro 5.
+
+Ahora el producto desde cero, de dos formas: con bucles de Python, que es la traducción literal de la fórmula, y vectorizado con NumPy. La versión vectorizada repite cada índice de fila tantas veces como no nulos tiene (`np.repeat` con `np.diff(indptr)`) y suma por filas con `np.bincount`.
+
+```python run title="El producto CSR desde cero"
+import time
+import numpy as np
+
+def csr_matvec_bucles(data, indices, indptr, x):
+    n = len(indptr) - 1
+    y = np.zeros(n)
+    for i in range(n):
+        s = 0.0
+        for k in range(indptr[i], indptr[i + 1]):
+            s += data[k] * x[indices[k]]
+        y[i] = s
+    return y
+
+def csr_matvec(data, indices, indptr, x):
+    n = len(indptr) - 1
+    filas = np.repeat(np.arange(n), np.diff(indptr))       # fila de cada no nulo
+    return np.bincount(filas, weights=data * x[indices], minlength=n)
+
+A = poisson2d(64)
+x = np.random.default_rng(0).normal(size=A.shape[0])
+ref = A @ x
+
+def mide(f, rep):
+    t = time.perf_counter()
+    for _ in range(rep):
+        y = f()
+    return (time.perf_counter() - t) / rep, y
+
+t_b, y_b = mide(lambda: csr_matvec_bucles(A.data, A.indices, A.indptr, x), 1)
+t_v, y_v = mide(lambda: csr_matvec(A.data, A.indices, A.indptr, x), 20)
+t_s, _ = mide(lambda: A @ x, 200)
+print(f"n = {A.shape[0]}, nnz = {A.nnz}")
+print(f"bucles de Python : {t_b * 1e3:8.2f} ms   error {np.max(np.abs(y_b - ref)):.1e}")
+print(f"NumPy vectorizado: {t_v * 1e3:8.3f} ms   error {np.max(np.abs(y_v - ref)):.1e}")
+print(f"scipy A @ x      : {t_s * 1e3:8.3f} ms")
+print(f"bucles / scipy = {t_b / t_s:.0f} veces más lento")
+```
+
+Los tres dan el mismo vector, pero el bucle de Python es varios órdenes de magnitud más lento que el producto de SciPy (el cociente exacto lo imprime la celda en tu navegador). El intérprete paga cada `data[k] * x[indices[k]]` como una operación con objetos; SciPy ejecuta el mismo bucle compilado. La versión con NumPy queda entre medias, porque crea arrays intermedios del tamaño de $\text{nnz}$.
+
+## Métodos directos dispersos: el grafo de eliminación
+
+Antes de iterar, conviene saber hasta dónde llegan los métodos directos, porque a menudo son la mejor opción. En la lección 4 viste que eliminar una variable conecta entre sí a todos sus vecinos y que el orden de eliminación decide el **relleno**. La forma limpia de razonarlo es con grafos.
+
+<Definition title="Grafo de eliminación y relleno">
+Sea $\mat{A} \in \R^{n\times n}$ simétrica definida positiva. Su grafo $G(\mat{A})$ tiene un vértice por incógnita y una arista $\{i, j\}$ por cada $a_{ij} \neq 0$ con $i \neq j$. Eliminar el vértice $k$ (el paso $k$ de Cholesky) equivale a borrarlo del grafo y **unir entre sí todos sus vecinos** que quedan: forman una clique. Las aristas nuevas son el relleno. El patrón del factor $\mat{L}$ es el de $\mat{A}$ más todo el relleno acumulado (suponiendo que no hay cancelaciones exactas). Su estudio y el de las técnicas para reducirlo (reordenación, factorización simbólica, árbol de eliminación) es la <Concept id="m09.sparse-cholesky-fill-in">Cholesky dispersa y el relleno</Concept>.
+</Definition>
+
+El modelo es exacto porque Cholesky no necesita pivotar: el <Ref to="m09.cholesky-stability-jitter">análisis de estabilidad de Cholesky</Ref> garantiza que cualquier permutación simétrica $\mat{P}\mat{A}\mat{P}\T$ se factoriza de forma estable, así que el orden se puede elegir **solo** para reducir el relleno. Con LU general no es así: el <Ref to="m09.partial-pivoting">pivoteo parcial</Ref> elige filas por estabilidad durante la factorización, y los programas de LU dispersa negocian entre las dos cosas con umbrales.
+
+Esto separa el trabajo en tres fases, que es como funcionan los programas de verdad:
+
+1. **Reordenación.** Elegir $\mat{P}$ con poco relleno. Encontrar la óptima es NP-completo (Yannakakis, 1981), así que se usan heurísticas. El **grado mínimo** elimina en cada paso el vértice con menos vecinos, que crea la clique más pequeña posible; su versión aproximada, AMD (Amestoy, Davis y Duff, 1996), es la estándar. La **disección anidada** (George, 1973) busca un separador pequeño que parte el grafo en dos mitades sin aristas entre sí, numera el separador al final y repite en cada mitad: las dos mitades se eliminan sin tocarse.
+2. **Factorización simbólica.** Calcular el patrón exacto de $\mat{L}$ solo con el grafo, sin hacer aritmética, y reservar la memoria. Se organiza con el **árbol de eliminación**: el padre de la columna $j$ es la fila del primer no nulo de $\mat{L}$ bajo la diagonal en esa columna. Las columnas en ramas distintas se pueden factorizar en paralelo.
+3. **Factorización numérica.** Rellenar los números. Los programas supernodales agrupan columnas consecutivas con el mismo patrón en bloques densos y usan BLAS de nivel 3 sobre ellos: así funciona CHOLMOD (Chen, Davis, Hager y Rajamanickam, 2008), que es lo que usan MATLAB con `chol` disperso y `scikit-sparse` en Python.
+
+Para la malla de Poisson, el orden natural da una matriz en banda con semiancho $m$: todo lo que hay dentro de la banda se rellena, $\bigO(nm) = \bigO(n^{3/2})$ entradas y $\bigO(nm^2) = \bigO(n^2)$ flops. George demostró en 1973 que la disección anidada en una malla de $k\times k$ (es decir, $n = k^2$) baja el almacenamiento a $\bigO(n \log n)$ y las operaciones a $\bigO(n^{3/2})$, y Hoffman, Martin y Rose (1973) probaron que ningún orden hace asintóticamente mejor en esas mallas. En tres dimensiones los separadores son planos y la misma estrategia cuesta $\bigO(n^{4/3})$ de memoria y $\bigO(n^2)$ flops: ahí es donde los métodos iterativos se vuelven imprescindibles.
+
+```python run title="El orden decide el relleno"
+import time
+import numpy as np
+import scipy.sparse.linalg as spla
+from scipy.sparse.csgraph import reverse_cuthill_mckee
+
+m = 48
+A = poisson2d(m).tocsc()
+n = m * m
+print(f"Poisson {m}x{m}: n = {n}, nnz(A) = {A.nnz}, nnz(tril(A)) = {(A.nnz + n) // 2}")
+
+def relleno(M, spec):
+    t = time.perf_counter()
+    lu = spla.splu(M, permc_spec=spec, diag_pivot_thresh=0.0, options=dict(SymmetricMode=True))
+    return lu.L.nnz, time.perf_counter() - t
+
+for spec, nombre in [("NATURAL", "orden natural (banda)"), ("COLAMD", "COLAMD"),
+                     ("MMD_ATA", "grado mínimo sobre AᵀA"), ("MMD_AT_PLUS_A", "grado mínimo sobre A + Aᵀ")]:
+    nL, t = relleno(A, spec)
+    print(f"{nombre:28s} nnz(L) = {nL:7d}   ({nL / ((A.nnz + n) // 2):4.1f} veces tril(A))")
+
+p = reverse_cuthill_mckee(A.tocsr(), symmetric_mode=True)
+nL, _ = relleno(A[p][:, p].tocsc(), "NATURAL")
+print(f"{'Cuthill-McKee inverso':28s} nnz(L) = {nL:7d}   ({nL / ((A.nnz + n) // 2):4.1f} veces tril(A))")
+```
+
+`splu` es la LU dispersa de SuperLU, que es también lo que llama `spsolve`. Con `diag_pivot_thresh=0` y `SymmetricMode` se comporta como una Cholesky: no pivota y aplica la misma permutación a filas y columnas, así que $\text{nnz}(\mat{L})$ mide el relleno de Cholesky. El orden natural rellena la banda entera; el grado mínimo sobre el grafo de $\mat{A} + \mat{A}\T$, que aquí es el propio grafo de la malla, deja un factor unas tres veces y media más pequeño. Cuthill-McKee inverso solo busca reducir el perfil (la banda): numera la malla por diagonales y quita un 30 % del relleno, pero lo que queda dentro de su perfil se sigue rellenando entero. La moraleja coincide con la teoría: para reducir el relleno hay que romper el grafo, no estrechar la banda.
+
+## Métodos estacionarios: Jacobi, Gauss-Seidel y SOR
+
+La idea más antigua para iterar es partir la matriz en una parte fácil de invertir y el resto.
+
+<Definition title="Método iterativo estacionario">
+Sea $\mat{A} = \mat{M} - \mat{N}$ con $\mat{M}$ invertible y barata de invertir. El método
+$$
+\mat{M}\vb{x}_{k+1} = \mat{N}\vb{x}_k + \vb{b}, \qquad\text{es decir,}\qquad \vb{x}_{k+1} = \mat{G}\vb{x}_k + \vb{c},\quad \mat{G} = \mat{I} - \mat{M}\inv\mat{A},\quad \vb{c} = \mat{M}\inv\vb{b},
+$$
+es un <Concept id="m09.stationary-iterative-methods">método iterativo estacionario</Concept>: la misma $\mat{G}$ en todas las iteraciones. Con $\mat{A} = \mat{D} + \mat{L} + \mat{U}$ (diagonal, estrictamente inferior y estrictamente superior):
+
+- **Jacobi**: $\mat{M} = \mat{D}$. Cada $x_i$ nuevo se calcula con los valores viejos de todos los demás.
+- **Gauss-Seidel**: $\mat{M} = \mat{D} + \mat{L}$. Cada $x_i$ nuevo usa los $x_j$ ya actualizados en este barrido ($j < i$).
+- **SOR** (sobrerrelajación sucesiva): $\mat{M} = \tfrac{1}{\omega}\mat{D} + \mat{L}$, que mezcla el paso de Gauss-Seidel con el valor anterior con un peso $\omega \in (0, 2)$.
+</Definition>
+
+La solución $\vb{x}^*$ es un punto fijo: $\vb{x}^* = \mat{G}\vb{x}^* + \vb{c}$. Restando, el error $\vb{e}_k = \vb{x}_k - \vb{x}^*$ cumple $\vb{e}_{k+1} = \mat{G}\vb{e}_k$, así que $\vb{e}_k = \mat{G}^k\vb{e}_0$. Todo depende de las potencias de $\mat{G}$.
+
+<Theorem title="Convergencia de los métodos estacionarios">
+El método $\vb{x}_{k+1} = \mat{G}\vb{x}_k + \vb{c}$ converge a $\vb{x}^*$ para todo $\vb{x}_0$ si y solo si el <Ref to="m02.spectral-radius">radio espectral</Ref> cumple $\rho(\mat{G}) < 1$. En ese caso, para cualquier norma, $\lim_k \norm{\vb{e}_k}^{1/k} \le \rho(\mat{G})$, con igualdad para casi todo $\vb{e}_0$.
+</Theorem>
+
+<Proof>
+Si $\rho(\mat{G}) \ge 1$, toma un autovector $\vb{v}$ (complejo si hace falta) con $\mat{G}\vb{v} = \lambda\vb{v}$ y $\abs{\lambda} \ge 1$. Si $\vb{v}$ es real, $\vb{e}_0 = \vb{v}$ da $\norm{\vb{e}_k} = \abs{\lambda}^k\norm{\vb{v}} \not\to 0$. Si no, su parte real o su parte imaginaria es un $\vb{e}_0$ real que no converge, porque $\mat{G}^k\vb{v} = \mat{G}^k(\operatorname{Re}\vb{v}) + i\,\mat{G}^k(\operatorname{Im}\vb{v})$ no tiende a cero. Recíprocamente, si $\rho(\mat{G}) < 1$, para cada $\eps > 0$ existe una norma inducida con $\norm{\mat{G}} \le \rho(\mat{G}) + \eps$ (se construye con la forma de Jordan escalando los unos de los bloques), así que $\norm{\vb{e}_k} \le (\rho + \eps)^k\norm{\vb{e}_0} \to 0$ eligiendo $\eps < 1 - \rho$. Equivalentemente, por la fórmula de Gelfand, $\norm{\mat{G}^k}^{1/k} \to \rho(\mat{G})$.
+</Proof>
+
+Dos condiciones suficientes fáciles de comprobar:
+
+<Theorem title="Dos casos en los que se garantiza la convergencia">
+1. Si $\mat{A}$ es **estrictamente diagonal dominante por filas**, $\abs{a_{ii}} > \sum_{j\neq i}\abs{a_{ij}}$ para todo $i$, Jacobi converge (y Gauss-Seidel también).
+2. Si $\mat{A}$ es **simétrica definida positiva**, Gauss-Seidel converge, y SOR converge para todo $\omega \in (0, 2)$ (teorema de Ostrowski y Reich).
+</Theorem>
+
+<Proof>
+Para (1) con Jacobi, $\mat{G} = -\mat{D}\inv(\mat{L} + \mat{U})$ tiene como fila $i$ los números $-a_{ij}/a_{ii}$ ($j \neq i$) y un cero en la diagonal. Su norma infinito, la máxima suma por filas de valores absolutos, es $\max_i \sum_{j\neq i}\abs{a_{ij}}/\abs{a_{ii}} < 1$, y $\rho(\mat{G}) \le \norm{\mat{G}}_\infty < 1$. La parte de Gauss-Seidel y el caso (2) se demuestran con argumentos de energía; los encontrarás en el capítulo 4 de Saad.
+</Proof>
+
+El recíproco de (1) es falso, y el caso que nos ocupa lo muestra: la matriz de Poisson **no** es estrictamente dominante (en una fila interior, $4 = 1 + 1 + 1 + 1$), y aun así Jacobi converge. Para ver a qué velocidad hay que calcular $\rho(\mat{G})$, y en el problema modelo se puede hacer a mano.
+
+### El problema modelo, analizado
+
+Los autovectores de $\mat{T} = \operatorname{tridiag}(-1, 2, -1)$ de tamaño $m$ son los senos discretos $(\vb{s}_i)_p = \sin(i p \pi h)$, con autovalores $2 - 2\cos(i\pi h) = 4\sin^2(i\pi h/2)$, $i = 1, \dots, m$. Los de $\mat{A} = \mat{I}\otimes\mat{T} + \mat{T}\otimes\mat{I}$ son los productos $\vb{s}_i \otimes \vb{s}_j$, con autovalores
+
+$$
+\lambda_{ij} = 4\sin^2\!\Big(\frac{i\pi h}{2}\Big) + 4\sin^2\!\Big(\frac{j\pi h}{2}\Big), \qquad 1 \le i, j \le m.
+$$
+
+El modo $(1, 1)$ es una sola joroba suave; el $(m, m)$, un tablero de ajedrez. Como la diagonal es constante, $\mat{D} = 4\mat{I}$ y la matriz de Jacobi $\mat{G}_J = \mat{I} - \mat{A}/4$ tiene los mismos autovectores, con autovalores
+
+$$
+\mu_{ij} = 1 - \frac{\lambda_{ij}}{4} = \frac{\cos(i\pi h) + \cos(j\pi h)}{2}.
+$$
+
+El mayor en módulo es $\rho(\mat{G}_J) = \cos(\pi h) \approx 1 - \tfrac{\pi^2h^2}{2}$, que se alcanza en los dos extremos: el modo más suave y el tablero de ajedrez. Para reducir el error un factor $10^{-6}$ hacen falta unas $\ln(10^6)/(\pi^2h^2/2) \approx 2.8\,(m+1)^2$ iteraciones: con $m = 1000$, casi tres millones. Para la ordenación por filas, Gauss-Seidel cumple $\rho(\mat{G}_{GS}) = \rho(\mat{G}_J)^2 = \cos^2(\pi h)$ (la matriz es *consistentemente ordenada*, en la terminología de Young), así que solo dobla la velocidad. SOR con el $\omega$ óptimo, $\omega^* = 2/(1 + \sin\pi h)$, consigue $\rho = \omega^* - 1 \approx 1 - 2\pi h$: las iteraciones bajan de $\bigO(m^2)$ a $\bigO(m)$, pero hay que conocer $\omega^*$, y fuera del problema modelo casi nunca se conoce.
+
+### Suavizan, pero no resuelven
+
+Que $\rho$ se acerque a 1 no significa que todo el error vaya despacio. El factor de cada modo es distinto: los modos con $i$ o $j$ grandes (ondas cortas) tienen $\abs{\mu_{ij}}$ pequeño y desaparecen en unas pocas iteraciones; los de $i, j$ pequeños (ondas largas) tienen $\mu_{ij} \approx 1$ y se arrastran. Hay una trampa: con Jacobi puro, el tablero de ajedrez tiene $\mu_{mm} = -\cos\pi h \approx -1$ y tampoco se va; solo cambia de signo en cada iteración. Por eso se usa **Jacobi ponderado**, $\vb{x}_{k+1} = \vb{x}_k + \omega\mat{D}\inv(\vb{b} - \mat{A}\vb{x}_k)$, con factores $1 - \omega + \omega\mu_{ij}$. Para los modos de alta frecuencia (los que tienen $\max(i,j) \ge (m+1)/2$), $\mu_{ij} \in [-1, \tfrac12]$, y con $\omega = 2/3$ los factores quedan en $[-\tfrac13, \tfrac23]$: cada iteración reduce las ondas cortas al menos un tercio. Las largas, con $\mu \approx 1$, siguen con factor $\approx 1$.
+
+<Figure title="Relajación de la ecuación de Poisson" interactive caption="Error de la ecuación de Poisson en una malla $32\times 32$ desde ruido uniforme. A la izquierda, el campo de error (la escala se ajusta en cada paso para que veas su forma). A la derecha, la amplitud de cada modo de seno $\abs{\hat e_{ij}}$ en escala logarítmica fija: la esquina superior izquierda son las ondas largas y la inferior derecha, las cortas. La figura empieza en la iteración 50 de Jacobi ponderado: el error ha bajado al 8 % del inicial, el campo es ya una superposición de ondas suaves y el 99 % de la energía está en las 16 ondas más largas; pulsa el botón de inicio y reprodúcelo desde el ruido. Esas ondas siguen ahí tras 4000 iteraciones. Cambia a Jacobi puro: en la iteración 50 el 40 % de la energía está en la esquina opuesta, el tablero de ajedrez. Después prueba Gauss-Seidel y CG, y compara las curvas de abajo (las cifras son las de la semilla inicial; «Otro error aleatorio» las cambia un poco).">
+  <PoissonRelaxation client:visible />
+</Figure>
+
+Las curvas de la figura cuentan la historia completa. Los tres métodos estacionarios caen deprisa al principio, mientras eliminan el ruido, y después se arrastran con pendiente $\log\rho$ (en escala logarítmica de iteraciones la recta se ve como una caída tardía): con la semilla inicial, Gauss-Seidel baja de $10^{-8}$ en la iteración 1727, Jacobi puro en la 3459 y Jacobi ponderado no lo consigue en 4000. CG lo consigue en 98: es lo que vas a entender en el resto de la lección. Esta división del trabajo es la idea de **multigrid**: unas pocas iteraciones de un método estacionario dejan un error suave, un error suave se representa bien en una malla con el doble de paso, y en esa malla las ondas largas ya no son tan largas. Lo estudiarás como <Ref to="m29.multigrid-smoothing">suavizado en multigrid</Ref>.
+
+```python run title="Jacobi y Gauss-Seidel en el problema modelo"
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+def jacobi(A, b, tol=1e-6, maxiter=100_000, omega=1.0):
+    d = A.diagonal()
+    x = np.zeros_like(b)
+    nb = np.linalg.norm(b)
+    for k in range(maxiter):
+        r = b - A @ x
+        if np.linalg.norm(r) <= tol * nb:
+            return x, k
+        x = x + omega * r / d
+    return x, maxiter
+
+def gauss_seidel(A, b, tol=1e-6, maxiter=100_000):
+    DL = sp.tril(A, format="csr")            # D + L
+    U = sp.triu(A, k=1, format="csr")
+    x = np.zeros_like(b)
+    nb = np.linalg.norm(b)
+    for k in range(maxiter):
+        if np.linalg.norm(b - A @ x) <= tol * nb:
+            return x, k
+        x = spla.spsolve_triangular(DL, b - U @ x, lower=True)
+    return x, maxiter
+
+print(" m    Jacobi (pred.)   Gauss-Seidel (pred.)   Jacobi/(m+1)^2")
+for m in [8, 16, 24]:
+    A = poisson2d(m)
+    b = np.ones(m * m)
+    rho = np.cos(np.pi / (m + 1))
+    _, kj = jacobi(A, b)
+    _, kg = gauss_seidel(A, b)
+    pj = np.log(1e-6) / np.log(rho)
+    pg = np.log(1e-6) / np.log(rho**2)
+    print(f"{m:2d}   {kj:5d} ({pj:5.0f})      {kg:5d} ({pg:5.0f})          {kj / (m + 1)**2:.2f}")
+
+# rho(G) de Jacobi calculado frente a la fórmula, en m = 16
+m = 16
+A = poisson2d(m).toarray()
+G = np.eye(m * m) - A / 4
+print(f"\nm = 16: rho(G_J) = {np.max(np.abs(np.linalg.eigvals(G))):.6f}, cos(pi h) = {np.cos(np.pi / 17):.6f}")
+```
+
+Las iteraciones medidas siguen de cerca la predicción $\ln(10^{-6})/\ln\rho$, Gauss-Seidel necesita la mitad que Jacobi, y el cociente entre las iteraciones de Jacobi y $(m+1)^2$ se estabiliza: el coste crece como $m^2 = n$ iteraciones, cada una de coste $\bigO(n)$. Hay que hacerlo mejor.
+
+## Subespacios de Krylov
+
+Fíjate en qué espacio vive el iterado de Jacobi. Con $\vb{x}_0 = \vb{0}$ y $\mat{D} = 4\mat{I}$, $\vb{x}_k$ es una combinación de $\vb{b}, \mat{A}\vb{b}, \dots, \mat{A}^{k-1}\vb{b}$, con coeficientes fijados de antemano por el método. Lo mismo pasa con cualquier método que use $\mat{A}$ solo a través de productos. La pregunta natural es: ya que el iterado está en ese espacio, ¿por qué no elegir **el mejor** elemento del espacio?
+
+<Definition title="Subespacio de Krylov">
+Dados $\mat{A} \in \R^{n\times n}$ y $\vb{r}_0 \in \R^n$, el $k$-ésimo <Concept id="m09.krylov-subspaces">subespacio de Krylov</Concept> es
+$$
+\mathcal{K}_k(\mat{A}, \vb{r}_0) = \spn\{\vb{r}_0, \mat{A}\vb{r}_0, \mat{A}^2\vb{r}_0, \dots, \mat{A}^{k-1}\vb{r}_0\} = \{q(\mat{A})\vb{r}_0 : q \text{ polinomio de grado} < k\}.
+$$
+Un método de Krylov para $\mat{A}\vb{x} = \vb{b}$ elige $\vb{x}_k \in \vb{x}_0 + \mathcal{K}_k(\mat{A}, \vb{r}_0)$, con $\vb{r}_0 = \vb{b} - \mat{A}\vb{x}_0$, según algún criterio de optimalidad.
+</Definition>
+
+Los espacios crecen con $k$ hasta que se estabilizan, y el momento en que lo hacen garantiza que la solución está dentro.
+
+<Theorem title="La solución está en un espacio de Krylov">
+Sea $\mat{A}$ invertible y sea $d$ el menor entero tal que $\mathcal{K}_{d+1} = \mathcal{K}_d$. Entonces $\vb{x}^* \in \vb{x}_0 + \mathcal{K}_d(\mat{A}, \vb{r}_0)$. Si $\mat{A}$ es diagonalizable, $d$ es como mucho el número de autovalores distintos de $\mat{A}$ (en concreto, el de los que tienen componente en $\vb{r}_0$).
+</Theorem>
+
+<Proof>
+Si $\mathcal{K}_{d+1} = \mathcal{K}_d$, entonces $\mat{A}^d\vb{r}_0 = \sum_{j<d}c_j\mat{A}^j\vb{r}_0$, y por inducción $\mat{A}\mathcal{K}_d \subseteq \mathcal{K}_d$. Como $\mat{A}$ es invertible, $\mat{A}$ restringida a $\mathcal{K}_d$ es inyectiva y por tanto biyectiva, así que $\vb{r}_0 = \mat{A}\vb{z}$ para algún $\vb{z} \in \mathcal{K}_d$; ese $\vb{z}$ es $\mat{A}\inv\vb{r}_0 = \vb{x}^* - \vb{x}_0$. Para la cota, escribe $\vb{r}_0 = \sum_{\ell}\vb{v}_\ell$ como suma de sus componentes en los autoespacios de los $s$ autovalores distintos $\lambda_\ell$ que aparecen. El polinomio $p(z) = \prod_\ell (z - \lambda_\ell)$ de grado $s$ anula cada componente, así que $p(\mat{A})\vb{r}_0 = \vb{0}$: $\mat{A}^s\vb{r}_0$ es combinación de las potencias menores y $d \le s$.
+</Proof>
+
+Este teorema es la clave de todo lo que sigue: si el espectro tiene pocos valores distintos, o pocos **grupos**, un método de Krylov bien elegido termina pronto.
+
+### La base de Arnoldi y la de Lanczos
+
+La base $\vb{r}_0, \mat{A}\vb{r}_0, \mat{A}^2\vb{r}_0, \dots$ es la peor posible para trabajar: sus vectores se alinean con el autovector dominante, exactamente como en el <Ref to="m09.power-iteration">método de la potencia</Ref>, y se vuelven casi paralelos. Hay que ortonormalizar sobre la marcha. La **iteración de Arnoldi** (1951) lo hace con Gram-Schmidt modificado, que es la versión estable que estudiaste en la <Ref to="m09.gram-schmidt-stability">estabilidad de Gram-Schmidt</Ref>:
+
+1. $\vb{q}_1 = \vb{r}_0/\norm{\vb{r}_0}$.
+2. Para $j = 1, 2, \dots$: $\vb{w} = \mat{A}\vb{q}_j$; para $i = 1, \dots, j$: $h_{ij} = \vb{q}_i\T\vb{w}$ y $\vb{w} \leftarrow \vb{w} - h_{ij}\vb{q}_i$. Después $h_{j+1,j} = \norm{\vb{w}}$ y $\vb{q}_{j+1} = \vb{w}/h_{j+1,j}$.
+
+Al cabo de $k$ pasos, $\mat{Q}_{k+1} = [\vb{q}_1 \cdots \vb{q}_{k+1}]$ es una base ortonormal de $\mathcal{K}_{k+1}$ y los coeficientes forman una matriz de Hessenberg $\tilde{\mat{H}}_k \in \R^{(k+1)\times k}$ (ceros bajo la primera subdiagonal) con
+
+$$
+\mat{A}\mat{Q}_k = \mat{Q}_{k+1}\tilde{\mat{H}}_k, \qquad \mat{Q}_k\T\mat{A}\mat{Q}_k = \mat{H}_k \;(\text{las } k \text{ primeras filas de } \tilde{\mat{H}}_k).
+$$
+
+El paso $j$ cuesta un producto con $\mat{A}$ y $j$ productos escalares: el coste y la memoria crecen con $k$.
+
+Si $\mat{A}$ es simétrica, $\mat{H}_k = \mat{Q}_k\T\mat{A}\mat{Q}_k$ también lo es, y una Hessenberg simétrica es **tridiagonal**. Casi todos los $h_{ij}$ son cero por construcción y el paso de Arnoldi se reduce a una recurrencia de tres términos: es la **iteración de Lanczos** (1950),
+
+$$
+\beta_j\vb{q}_{j+1} = \mat{A}\vb{q}_j - \alpha_j\vb{q}_j - \beta_{j-1}\vb{q}_{j-1}, \qquad \alpha_j = \vb{q}_j\T\mat{A}\vb{q}_j,
+$$
+
+con $\mat{T}_k = \mat{Q}_k\T\mat{A}\mat{Q}_k = \operatorname{tridiag}(\beta, \alpha, \beta)$. Ya no hace falta guardar la base para seguir: coste y memoria constantes por paso. Los autovalores de $\mat{T}_k$, los **valores de Ritz**, aproximan los autovalores extremos de $\mat{A}$ mucho antes de $k = n$, y tanto antes cuanto más separados estén del resto (los resultados de Kaniel, Paige y Saad lo cuantifican con polinomios de Chebyshev, como verás para CG), y por eso Lanczos es el método estándar para unos pocos autovalores de una matriz simétrica grande (los <Ref to="m09.symmetric-eigensolvers">métodos para matrices simétricas</Ref> de la lección anterior trabajan con matrices densas; este, con productos).
+
+El precio de la recurrencia corta aparece en coma flotante: los $\vb{q}_j$ pierden la ortogonalidad. Paige (1971) demostró que no es un accidente ni un error que crece sin control: la ortogonalidad se pierde precisamente en la dirección de los vectores de Ritz que **ya han convergido**. Cuando eso pasa, el método «vuelve a descubrir» ese autovalor y aparecen copias espurias, los autovalores fantasma. Lo verás en el segundo laboratorio.
+
+## El gradiente conjugado
+
+Para $\mat{A}$ simétrica definida positiva, resolver $\mat{A}\vb{x} = \vb{b}$ es lo mismo que minimizar la <Ref to="m02.quadratic-form">forma cuadrática</Ref>
+
+$$
+\phi(\vb{x}) = \tfrac12\vb{x}\T\mat{A}\vb{x} - \vb{b}\T\vb{x}, \qquad \grad\phi(\vb{x}) = \mat{A}\vb{x} - \vb{b} = -\vb{r},
+$$
+
+porque $\phi$ es estrictamente convexa y su único punto crítico es $\vb{x}^*$. Con un poco de álgebra, $\phi(\vb{x}) - \phi(\vb{x}^*) = \tfrac12\norm{\vb{x} - \vb{x}^*}_A^2$, donde $\norm{\vb{v}}_A = \sqrt{\vb{v}\T\mat{A}\vb{v}}$ es la **norma de la energía**. Minimizar $\phi$ es minimizar el error en norma $A$.
+
+### El descenso más pronunciado y su zigzag
+
+La idea obvia es moverse en la dirección del residuo, $-\grad\phi = \vb{r}_k$, con el paso que minimiza $\phi$ en esa recta: $\alpha_k = \vb{r}_k\T\vb{r}_k / \vb{r}_k\T\mat{A}\vb{r}_k$. Con ese paso exacto, el nuevo residuo es ortogonal al anterior ($\vb{r}_{k+1}\T\vb{r}_k = 0$): cada paso gira $90°$ respecto al anterior. Kantorovich demostró la cota
+
+$$
+\norm{\vb{e}_{k+1}}_A \le \frac{\kappa - 1}{\kappa + 1}\norm{\vb{e}_k}_A, \qquad \kappa = \frac{\lambda_{\max}}{\lambda_{\min}},
+$$
+
+donde $\kappa$ es el <Ref to="m09.linear-system-sensitivity">número de condición</Ref> de $\mat{A}$. Con $\kappa = 100$, cada paso solo garantiza un factor $0.98$.
+
+<Figure title="Gradiente conjugado frente a descenso más pronunciado" interactive caption="Curvas de nivel de $\phi(\vb{x}) = \tfrac12\vb{x}\T\mat{A}\vb{x}$ (solución $\vb{x}^* = \vb{0}$) con una $\mat{A}$ simétrica definida positiva de $2\times 2$ cuyo número de condición $\kappa$ eliges tú. En rojo, el descenso más pronunciado con paso exacto: cada tramo es perpendicular al anterior y el camino zigzaguea. En azul, el gradiente conjugado: llega a $\vb{x}^*$ en dos pasos exactos. El $\vb{x}_0$ inicial es el más desfavorable para el descenso (su residuo tiene la misma componente en los dos autovectores) y ahí el factor medio por paso coincide con la cota $(\kappa - 1)/(\kappa + 1)$; sube $\kappa$ y mira cómo se disparan las iteraciones. Arrastra $\vb{x}_0$ hasta un eje de la elipse: el descenso mejora mucho, CG sigue necesitando dos pasos. Pulsa «Ver con la métrica de A»: el plano se deforma por $\mat{A}^{1/2}$, las elipses se vuelven círculos, los dos pasos de CG se ven perpendiculares y los del descenso dejan de serlo.">
+  <CgVsSteepest client:visible />
+</Figure>
+
+La deformación de la figura es la idea entera. En las coordenadas $\vb{y} = \mat{A}^{1/2}\vb{x}$, la función es $\tfrac12\norm{\vb{y}}^2 - \ldots$, con curvas de nivel circulares, y en un problema circular basta con moverse en direcciones **ortogonales** y dar en cada una el paso exacto: $n$ pasos y has terminado. Volviendo a $\vb{x}$, ortogonal en $\vb{y}$ significa $\vb{p}_i\T\mat{A}\vb{p}_j = 0$: direcciones **conjugadas** respecto a $\mat{A}$.
+
+### Derivación
+
+Busca $\vb{x}_k \in \vb{x}_0 + \mathcal{K}_k$ que minimice $\norm{\vb{x} - \vb{x}^*}_A$ en todo el espacio de Krylov. Si tienes una base $\vb{p}_0, \dots, \vb{p}_{k-1}$ de $\mathcal{K}_k$ que es $\mat{A}$-conjugada ($\vb{p}_i\T\mat{A}\vb{p}_j = 0$ para $i \neq j$), escribe $\vb{x} = \vb{x}_0 + \sum_j c_j\vb{p}_j$:
+
+$$
+\phi(\vb{x}) = \phi(\vb{x}_0) + \sum_j\Big(\tfrac12 c_j^2\,\vb{p}_j\T\mat{A}\vb{p}_j - c_j\,\vb{p}_j\T\vb{r}_0\Big).
+$$
+
+Los términos cruzados han desaparecido: el problema se desacopla en $k$ minimizaciones de una variable, $c_j = \vb{p}_j\T\vb{r}_0 / \vb{p}_j\T\mat{A}\vb{p}_j$, y los $c_j$ ya calculados **no cambian** al añadir una dirección. Por eso el mínimo sobre $\mathcal{K}_{k+1}$ se obtiene del mínimo sobre $\mathcal{K}_k$ con un solo paso, $\vb{x}_{k+1} = \vb{x}_k + \alpha_k\vb{p}_k$. La condición de mínimo dice además que el residuo es ortogonal a todo el espacio: $\vb{r}_k \perp \mathcal{K}_k$ (la condición de Galerkin).
+
+Falta construir las direcciones de forma barata. La idea de Hestenes y Stiefel es conjugar el nuevo residuo contra la dirección anterior: $\vb{p}_k = \vb{r}_k + \beta_{k-1}\vb{p}_{k-1}$, con $\beta_{k-1}$ elegido para que $\vb{p}_k\T\mat{A}\vb{p}_{k-1} = 0$. Lo sorprendente es que esto basta: $\vb{p}_k$ resulta conjugada con **todas** las anteriores. Para $j \le k - 2$, $\mat{A}\vb{p}_j \in \mathcal{K}_{j+2} \subseteq \mathcal{K}_k$ y $\vb{r}_k \perp \mathcal{K}_k$, así que $\vb{r}_k\T\mat{A}\vb{p}_j = 0$, y $\vb{p}_{k-1}\T\mat{A}\vb{p}_j = 0$ por inducción. Es la simetría de $\mat{A}$ la que permite olvidar el pasado; es el mismo fenómeno que convierte Arnoldi en Lanczos.
+
+<Definition title="Gradiente conjugado (Hestenes y Stiefel, 1952)">
+Para $\mat{A}$ simétrica definida positiva, el <Concept id="m09.conjugate-gradient">gradiente conjugado</Concept> parte de $\vb{x}_0$, $\vb{r}_0 = \vb{b} - \mat{A}\vb{x}_0$, $\vb{p}_0 = \vb{r}_0$ y repite, para $k = 0, 1, \dots$:
+$$
+\alpha_k = \frac{\vb{r}_k\T\vb{r}_k}{\vb{p}_k\T\mat{A}\vb{p}_k}, \quad \vb{x}_{k+1} = \vb{x}_k + \alpha_k\vb{p}_k, \quad \vb{r}_{k+1} = \vb{r}_k - \alpha_k\mat{A}\vb{p}_k, \quad \beta_k = \frac{\vb{r}_{k+1}\T\vb{r}_{k+1}}{\vb{r}_k\T\vb{r}_k}, \quad \vb{p}_{k+1} = \vb{r}_{k+1} + \beta_k\vb{p}_k.
+$$
+Cada iteración cuesta un producto $\mat{A}\vb{p}_k$, dos productos escalares y tres actualizaciones de vectores, y guarda cuatro vectores.
+</Definition>
+
+Las fórmulas de $\alpha_k$ y $\beta_k$ son las formas simplificadas de $\vb{p}_k\T\vb{r}_k/\vb{p}_k\T\mat{A}\vb{p}_k$ y de $-\vb{r}_{k+1}\T\mat{A}\vb{p}_k/\vb{p}_k\T\mat{A}\vb{p}_k$, que usan las relaciones de ortogonalidad del teorema siguiente; las demostrarás en el ejercicio guiado.
+
+<Theorem title="Propiedades del gradiente conjugado">
+Mientras $\vb{r}_k \neq \vb{0}$, para todo $k$:
+1. $\mathcal{K}_{k+1}(\mat{A}, \vb{r}_0) = \spn\{\vb{r}_0, \dots, \vb{r}_k\} = \spn\{\vb{p}_0, \dots, \vb{p}_k\}$.
+2. Los residuos son ortogonales: $\vb{r}_i\T\vb{r}_j = 0$ para $i \neq j$.
+3. Las direcciones son $\mat{A}$-conjugadas: $\vb{p}_i\T\mat{A}\vb{p}_j = 0$ para $i \neq j$.
+4. $\vb{x}_k$ minimiza $\norm{\vb{x} - \vb{x}^*}_A$ sobre $\vb{x}_0 + \mathcal{K}_k$, y en aritmética exacta CG termina en como mucho $n$ pasos (en realidad, en $d$ pasos, con $d$ el del teorema de Krylov).
+</Theorem>
+
+Hestenes y Stiefel lo presentaron en 1952 como un método **directo** que termina en $n$ pasos. En coma flotante no termina, y durante casi veinte años se usó poco. Reid (1971) lo rehabilitó como lo que es en la práctica: un método **iterativo** que da una buena aproximación mucho antes de $n$ pasos cuando $\mat{A}$ es grande y dispersa.
+
+### Convergencia: polinomios, $\sqrt\kappa$ y la forma del espectro
+
+Como $\vb{x}_k - \vb{x}_0 \in \mathcal{K}_k$, el error es $\vb{e}_k = \vb{e}_0 + q(\mat{A})\vb{r}_0 = (\mat{I} - q(\mat{A})\mat{A})\vb{e}_0 = p_k(\mat{A})\vb{e}_0$, con $p_k$ un polinomio de grado $\le k$ y $p_k(0) = 1$. La optimalidad de CG dice que elige el mejor:
+
+$$
+\norm{\vb{e}_k}_A = \min_{\substack{p \in \mathcal{P}_k\\ p(0) = 1}}\norm{p(\mat{A})\vb{e}_0}_A \le \min_{\substack{p \in \mathcal{P}_k\\ p(0) = 1}}\;\max_{\lambda \in \sigma(\mat{A})}\abs{p(\lambda)}\;\norm{\vb{e}_0}_A.
+$$
+
+La desigualdad sale de escribir $\vb{e}_0 = \sum_i c_i\vb{v}_i$ en la base ortonormal de <Ref to="m02.eigenvector">autovectores</Ref>: $\norm{p(\mat{A})\vb{e}_0}_A^2 = \sum_i\lambda_i c_i^2 p(\lambda_i)^2 \le \max_i p(\lambda_i)^2\,\norm{\vb{e}_0}_A^2$. La convergencia de CG es un **problema de aproximación polinómica**: encontrar un polinomio de grado $k$ que valga 1 en el origen y sea pequeño en todos los autovalores. Dos consecuencias inmediatas:
+
+- **Pocos autovalores distintos.** Si $\mat{A}$ tiene $s$ autovalores distintos, $p(\lambda) = \prod_\ell(1 - \lambda/\lambda_\ell)$ tiene grado $s$, vale 1 en 0 y se anula en todo el espectro: CG termina en $s$ pasos.
+- **Autovalores en grupos.** Si el espectro está en $s$ grupos estrechos, ese mismo polinomio es pequeño en todos ellos y CG converge en unas pocas iteraciones por grupo.
+
+Si solo sabes que el espectro está en $[\lambda_{\min}, \lambda_{\max}]$, el mejor polinomio para el intervalo entero es un polinomio de Chebyshev reescalado, $p(\lambda) = T_k\!\big(\tfrac{\lambda_{\max} + \lambda_{\min} - 2\lambda}{\lambda_{\max} - \lambda_{\min}}\big)\big/T_k(z_0)$ con $z_0 = \tfrac{\kappa + 1}{\kappa - 1}$. En el intervalo, el numerador está entre $-1$ y $1$, así que el máximo es $1/T_k(z_0)$. Para $z \ge 1$, $T_k(z) = \tfrac12\big[(z + \sqrt{z^2 - 1})^k + (z - \sqrt{z^2-1})^k\big] \ge \tfrac12(z + \sqrt{z^2-1})^k$, y con $z_0$:
+
+$$
+z_0 + \sqrt{z_0^2 - 1} = \frac{\kappa + 1 + 2\sqrt\kappa}{\kappa - 1} = \frac{(\sqrt\kappa + 1)^2}{(\sqrt\kappa + 1)(\sqrt\kappa - 1)} = \frac{\sqrt\kappa + 1}{\sqrt\kappa - 1}.
+$$
+
+De ahí la cota clásica:
+
+$$
+\frac{\norm{\vb{e}_k}_A}{\norm{\vb{e}_0}_A} \le 2\left(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\right)^k.
+$$
+
+Compárala con la del descenso más pronunciado: $\sqrt\kappa$ en lugar de $\kappa$. Para reducir el error un factor $\eps$, el descenso necesita unas $\tfrac{\kappa}{2}\ln\tfrac1\eps$ iteraciones y CG unas $\tfrac{\sqrt\kappa}{2}\ln\tfrac2\eps$. En el problema de Poisson, $\kappa = \lambda_{mm}/\lambda_{11} \approx 4(m+1)^2/\pi^2$, así que CG necesita $\bigO(m)$ iteraciones frente a las $\bigO(m^2)$ de Jacobi. Pero la cota solo usa los extremos del espectro, y ahí está su límite.
+
+<Figure title="Diseña el espectro y mira converger a CG" interactive caption="Arriba, los autovalores de una matriz diagonal en escala logarítmica (trazos azules; los círculos de debajo son los tiradores de los grupos) y el polinomio residual de CG tras $k$ pasos, $R_k(\lambda)$, con $\vb{e}_k = R_k(\mat{A})\vb{e}_0$ y $R_k(0) = 1$. Abajo, el error relativo en norma $A$ frente a la cota en $\sqrt\kappa$ (discontinua). El estado inicial son tres grupos de 12 autovalores, cada uno de anchura $\pm 1\,\%$, con $\kappa \approx 1050$: CG converge en 25 iteraciones y la cota pide 310. Mueve $k$ desde 0: las primeras raíces del polinomio no caen sobre los grupos, pero en $k = 6$ ya hay una en cada uno. Lleva la anchura a 0 (CG termina en 3 pasos) y ensánchala; arrastra los tiradores. Pasa a «Repartido» para ver cuándo la cota acierta, a «Atípicos» para ver lo que cuesta cada autovalor aislado y a «Poisson 2D» para comparar precondicionadores. Modelo: $\vb{b}$ con las mismas componentes en todos los autovectores y $\vb{x}_0 = \vb{0}$.">
+  <CgSpectrumDesigner client:visible />
+</Figure>
+
+La figura muestra tres regímenes que conviene distinguir:
+
+1. **Espectro que llena el intervalo.** Con 500 autovalores en los nodos de Chebyshev de $[1, \kappa]$, la cota en $\sqrt\kappa$ acierta casi exactamente (con $\kappa = 1000$, 297 iteraciones frente a 302): hay autovalores por todas partes, y el polinomio de Chebyshev es casi el mejor posible.
+2. **Espectro en grupos.** CG acaba colocando raíces sobre cada grupo, y el número de iteraciones depende de la anchura relativa de los grupos, no de $\kappa$. Con anchura nula (tres valores distintos) son 3 iteraciones; con $\pm 1\,\%$, 25 frente a las 310 de la cota.
+3. **Unos pocos autovalores atípicos.** Con 200 autovalores en $[1, 2]$, CG necesita 11 iteraciones; añadir atípicos en $10^2$, $10^3$, $10^{3.5}$ y $10^4$ dispara $\kappa$ y la cota (de 11 a 956), pero las iteraciones solo suben a 13, 16, 19 y 23. En aritmética exacta cada atípico cuesta como mucho una iteración (el polinomio le dedica una raíz): con reortogonalización completa, que imita la aritmética exacta, salen 12, 13, 14 y 15. La diferencia es la pérdida de ortogonalidad de la nota siguiente. Por eso un precondicionador que deja unos pocos autovalores sueltos sigue siendo excelente.
+
+Estas cifras salen del mismo modelo que dibuja la figura, que puedes reproducir aquí:
+
+```python run title="El modelo de la figura del espectro"
+import numpy as np
+
+def cg_diagonal(lam, tol=1e-8, maxiter=600, reortogonalizar=False):
+    """CG sobre diag(lam) con b = 1 y x0 = 0; devuelve la primera k con ||e_k||_A <= tol ||e_0||_A."""
+    lam = np.asarray(lam, dtype=float)
+    xs = 1 / lam
+    x = np.zeros_like(lam); r = np.ones_like(lam); p = r.copy(); rr = r @ r
+    e0 = np.sqrt(np.sum(lam * xs**2))
+    P = []
+    for k in range(1, maxiter + 1):
+        if reortogonalizar:                       # conjuga p contra todas las direcciones anteriores
+            for q in P:
+                p = p - (q @ (lam * p)) / (q @ (lam * q)) * q
+            P.append(p.copy())
+        Ap = lam * p
+        alpha = (r @ p if reortogonalizar else rr) / (p @ Ap)
+        x += alpha * p
+        r = 1 - lam * x if reortogonalizar else r - alpha * Ap
+        if np.sqrt(np.sum(lam * (x - xs) ** 2)) <= tol * e0:
+            return k
+        rr_nuevo = r @ r
+        p = r + (rr_nuevo / rr) * p
+        rr = rr_nuevo
+    return None
+
+def cota(kappa, tol=1e-8):
+    s = np.sqrt(kappa)
+    return int(np.ceil(np.log(tol / 2) / np.log((s - 1) / (s + 1))))
+
+for ancho in [0.0, 0.01]:
+    lam = [10 ** (c + ancho * (2 * i / 11 - 1)) for c in [0, 1.5, 3] for i in range(12)]
+    print(f"tres grupos, anchura ±{ancho:4.2f} décadas: CG {cg_diagonal(lam)}, cota {cota(max(lam) / min(lam))}")
+kappa = 1000
+lam = (kappa + 1) / 2 - (kappa - 1) / 2 * np.cos(np.pi * (np.arange(500) + 0.5) / 500)
+print(f"500 nodos de Chebyshev en [1, 1000]: CG {cg_diagonal(lam)}, cota {cota(lam[-1] / lam[0])}")
+base = list(1 + np.arange(200) / 199)
+atipicos = [1e2, 1e3, 10**3.5, 1e4]
+for s in range(5):
+    lam = base + atipicos[:s]
+    print(f"{s} atípicos: CG {cg_diagonal(lam)}, con reortogonalización {cg_diagonal(lam, reortogonalizar=True)}, "
+          f"cota {cota(max(lam) / min(lam))}")
+```
+
+Este comportamiento, en el que la convergencia se acelera a medida que los valores de Ritz atrapan los autovalores extremos, se llama **convergencia superlineal** y lo analizaron van der Sluis y van der Vorst (1986).
+
+<Note>
+En coma flotante, CG pierde la ortogonalidad de los residuos igual que Lanczos (CG **es** Lanczos con otra contabilidad: los $\alpha_k$ y $\beta_k$ dan las entradas de $\mat{T}_k$). El efecto es un retraso en la convergencia, no un fallo: Greenbaum (1989) demostró que CG en coma flotante se comporta como CG exacto aplicado a una matriz más grande cuyos autovalores forman grupos diminutos alrededor de los de $\mat{A}$, y Greenbaum y Strakoš (1992) lo usaron para predecir el comportamiento real. La propiedad de terminar en $n$ pasos no sobrevive; la de minimizar casi en el espacio de Krylov, sí.
+</Note>
+
+```python run title="CG desde cero en el problema de Poisson"
+import numpy as np
+
+def cg(A_mv, b, tol=1e-8, maxiter=None):
+    """Gradiente conjugado con x0 = 0. A_mv(v) devuelve A v. Criterio: ||r|| <= tol ||b||."""
+    n = len(b)
+    maxiter = maxiter or 10 * n
+    x = np.zeros(n)
+    r = b.copy()
+    p = r.copy()
+    rr = r @ r
+    nb = np.linalg.norm(b)
+    historia = [1.0]
+    for k in range(1, maxiter + 1):
+        Ap = A_mv(p)
+        alpha = rr / (p @ Ap)
+        x += alpha * p
+        r -= alpha * Ap
+        rr_nuevo = r @ r
+        historia.append(np.sqrt(rr_nuevo) / nb)
+        if historia[-1] <= tol:
+            break
+        p = r + (rr_nuevo / rr) * p
+        rr = rr_nuevo
+    return x, np.array(historia)
+
+print("  m      n    iteraciones   iter/(m+1)   cota sqrt(kappa) para 1e-8")
+for m in [16, 32, 64, 128]:
+    A = poisson2d(m)
+    b = np.ones(m * m)
+    x, h = cg(lambda v: A @ v, b)
+    kappa = (np.sin(m * np.pi / (2 * (m + 1))) / np.sin(np.pi / (2 * (m + 1)))) ** 2
+    cota = np.ceil(np.log(1e-8 / 2) / np.log((np.sqrt(kappa) - 1) / (np.sqrt(kappa) + 1)))
+    res = np.linalg.norm(b - A @ x) / np.linalg.norm(b)
+    print(f"{m:4d} {m*m:6d}   {len(h) - 1:6d}       {(len(h) - 1) / (m + 1):.2f}       {cota:6.0f}   (kappa = {kappa:7.1f}, residuo {res:.1e})")
+
+# en coma flotante CG no termina en n pasos: 48 autovalores muy desigualmente repartidos (Strakoš)
+nS = 48
+i = np.arange(1, nS + 1)
+lam = 0.1 + (i - 1) / (nS - 1) * (100 - 0.1) * 0.8 ** (nS - i)
+_, hS = cg(lambda v: lam * v, np.ones(nS), tol=1e-10, maxiter=500)
+print(f"\nmatriz diagonal de Strakoš con n = {nS}: CG necesita {len(hS) - 1} iteraciones para 1e-10")
+```
+
+Las iteraciones crecen linealmente con $m$ (la columna «iter/(m+1)» es casi constante), como predice $\sqrt\kappa \approx 2(m+1)/\pi$, y quedan por debajo de la cota porque la convergencia es superlineal. Con $m = 128$ son $16\,384$ incógnitas resueltas en unas pocas centenas de productos matriz-vector; Jacobi habría necesitado del orden de $2.8 \times 129^2 \cdot \ln(10^8)/\ln(10^6) \approx 6\cdot 10^4$. La última línea muestra el efecto de la coma flotante: la matriz de Strakoš tiene autovalores muy apiñados cerca de $0.1$ y muy separados cerca de $100$, y CG necesita más iteraciones que su dimensión, cosa imposible en aritmética exacta.
+
+## GMRES y los métodos para matrices no simétricas
+
+Si $\mat{A}$ no es simétrica, $\phi$ ya no tiene sentido (su gradiente sería $\tfrac12(\mat{A} + \mat{A}\T)\vb{x} - \vb{b}$) y la norma $A$ no existe. El criterio natural pasa a ser el residuo.
+
+<Definition title="GMRES (Saad y Schultz, 1986)">
+El método <Concept id="m09.gmres">GMRES</Concept> (generalized minimal residual) elige
+$$
+\vb{x}_k = \argmin_{\vb{x} \in \vb{x}_0 + \mathcal{K}_k(\mat{A}, \vb{r}_0)}\norm{\vb{b} - \mat{A}\vb{x}}_2.
+$$
+Con la base de Arnoldi, $\vb{x} = \vb{x}_0 + \mat{Q}_k\vb{y}$ y $\vb{b} - \mat{A}\vb{x} = \vb{r}_0 - \mat{Q}_{k+1}\tilde{\mat{H}}_k\vb{y} = \mat{Q}_{k+1}(\beta\vb{e}_1 - \tilde{\mat{H}}_k\vb{y})$, con $\beta = \norm{\vb{r}_0}$. Como $\mat{Q}_{k+1}$ tiene columnas ortonormales, el problema de dimensión $n$ se reduce a un mínimo cuadrado pequeño:
+$$
+\vb{y}_k = \argmin_{\vb{y} \in \R^k}\norm{\beta\vb{e}_1 - \tilde{\mat{H}}_k\vb{y}}_2.
+$$
+</Definition>
+
+$\tilde{\mat{H}}_k$ es de Hessenberg, así que su QR se actualiza en cada paso con una sola rotación de Givens, y la norma del residuo se obtiene gratis sin formar $\vb{x}_k$. El residuo de GMRES nunca crece y, en aritmética exacta, GMRES termina en como mucho $n$ pasos. El problema es el coste: el paso $k$ de Arnoldi cuesta $\bigO(kn)$ y hay que guardar $k$ vectores de longitud $n$. Con $n = 10^6$ y $k = 500$, la base ocupa 4 GB.
+
+La solución práctica es **reiniciar**: GMRES($r$) hace $r$ pasos, calcula $\vb{x}_r$, lo toma como nuevo $\vb{x}_0$ y descarta la base. Memoria acotada, pero se pierde la optimalidad global y puede estancarse: si el residuo no baja en un ciclo de $r$ pasos, no bajará nunca (el ejemplo clásico es una matriz de permutación cíclica con $r < n$). El valor de $r$ es un compromiso sin regla universal; el valor por defecto de SciPy es 20.
+
+¿Por qué no un método con recurrencia corta como CG para el caso no simétrico? Faber y Manteuffel (1984) demostraron que no existe: un método de Krylov con recurrencias de longitud fija que además minimice el error en una norma fija solo existe, salvo casos excepcionales, para matrices de la forma $e^{i\theta}(\mat{T} + \sigma\mat{I})$ con $\mat{T}$ hermítica (respecto a ese producto interno): esencialmente, las simétricas. Hay que elegir entre optimalidad (GMRES, coste creciente) y recurrencias cortas sin optimalidad:
+
+- **MINRES** (Paige y Saunders, 1975): para matrices **simétricas indefinidas**. Minimiza el residuo como GMRES, pero con la base de Lanczos y recurrencias cortas.
+- **BiCGSTAB** (van der Vorst, 1992): para no simétricas, con memoria constante. Parte de BiCG, que recupera las recurrencias cortas renunciando a la ortogonalidad (impone condiciones de Petrov-Galerkin con un segundo espacio de Krylov, el de $\mat{A}\T$), evita los productos con $\mat{A}\T$ y suaviza la convergencia irregular de BiCG con un paso de residuo mínimo local. Usa dos productos con $\mat{A}$ por iteración, no minimiza nada y puede romperse, pero cuando funciona es muy barato.
+
+La convergencia de GMRES también se puede escribir con polinomios: $\norm{\vb{r}_k} = \min_{p(0) = 1}\norm{p(\mat{A})\vb{r}_0}$, y si $\mat{A} = \mat{V}\mat{\Lambda}\mat{V}\inv$ es diagonalizable,
+
+$$
+\frac{\norm{\vb{r}_k}_2}{\norm{\vb{r}_0}_2} \le \kappa_2(\mat{V})\min_{p(0)=1}\max_{\lambda\in\sigma(\mat{A})}\abs{p(\lambda)}.
+$$
+
+Para matrices normales, $\kappa_2(\mat{V}) = 1$ y los autovalores lo dicen todo. Para matrices muy no normales, no: Greenbaum, Pták y Strakoš (1996) demostraron que **cualquier** curva de convergencia no creciente es posible para GMRES con **cualquier** conjunto de autovalores. Los autovalores de una matriz no normal pueden no decir nada sobre GMRES.
+
+```python run title="GMRES desde cero y CG en una matriz no simétrica"
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+def conveccion_difusion(m, c):
+    """-Δu + c (u_x + u_y) en la malla m x m, convección con diferencias hacia atrás (upwind)."""
+    h = 1 / (m + 1)
+    T = sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(m, m))
+    B = sp.diags([-1.0, 1.0], [-1, 0], shape=(m, m))
+    I = sp.identity(m)
+    return (sp.kron(I, T) + sp.kron(T, I) + c * h * (sp.kron(I, B) + sp.kron(B, I))).tocsr()
+
+def gmres_desde_cero(A_mv, b, k_max, tol=1e-8):
+    """GMRES sin reinicio con x0 = 0: Arnoldi (Gram-Schmidt modificado) y mínimos cuadrados con H."""
+    n = len(b)
+    beta = np.linalg.norm(b)
+    Q = np.zeros((n, k_max + 1))
+    H = np.zeros((k_max + 1, k_max))
+    Q[:, 0] = b / beta
+    residuos = [1.0]
+    for j in range(k_max):
+        w = A_mv(Q[:, j])
+        for i in range(j + 1):
+            H[i, j] = Q[:, i] @ w
+            w -= H[i, j] * Q[:, i]
+        H[j + 1, j] = np.linalg.norm(w)
+        Q[:, j + 1] = w / H[j + 1, j]
+        e1 = np.zeros(j + 2); e1[0] = beta
+        y = np.linalg.lstsq(H[: j + 2, : j + 1], e1, rcond=None)[0]
+        residuos.append(np.linalg.norm(e1 - H[: j + 2, : j + 1] @ y) / beta)
+        if residuos[-1] <= tol:
+            break
+    return Q[:, : j + 1] @ y, np.array(residuos), Q[:, : j + 2], H[: j + 2, : j + 1]
+
+m, c = 64, 100
+A = conveccion_difusion(m, c)
+b = np.ones(m * m)
+print(f"n = {m * m}, ||A - Aᵀ||_F / ||A||_F = {spla.norm(A - A.T) / spla.norm(A):.2f}")
+
+x, res, Q, H = gmres_desde_cero(lambda v: A @ v, b, 300)
+print(f"GMRES desde cero: {len(res) - 1} iteraciones, residuo real {np.linalg.norm(b - A @ x) / np.linalg.norm(b):.1e}")
+print(f"  comprobaciones: ||A Q_k - Q_(k+1) H|| = {np.linalg.norm(A @ Q[:, :-1] - Q @ H):.1e},  ||QᵀQ - I|| = {np.linalg.norm(Q.T @ Q - np.eye(Q.shape[1])):.1e}")
+
+# CG aplicado a una matriz no simétrica: no hay ninguna garantía
+cuenta = [0]
+x_cg, info = spla.cg(A, b, rtol=1e-8, maxiter=2000, callback=lambda xk: cuenta.__setitem__(0, cuenta[0] + 1))
+print(f"CG (scipy) en la matriz no simétrica: {cuenta[0]} iteraciones, info = {info}, residuo {np.linalg.norm(b - A @ x_cg) / np.linalg.norm(b):.1e}")
+
+def iteraciones_gmres(A, b, restart, M=None):
+    cuenta = [0]
+    x, info = spla.gmres(A, b, rtol=1e-8, restart=restart, maxiter=500, M=M,
+                         callback=lambda r: cuenta.__setitem__(0, cuenta[0] + 1), callback_type="pr_norm")
+    return cuenta[0], info, np.linalg.norm(b - A @ x) / np.linalg.norm(b)
+
+for r in [10, 30, 300]:
+    it, info, rr = iteraciones_gmres(A, b, r)
+    print(f"GMRES({r:3d}) de scipy: {it:4d} iteraciones, info = {info}, residuo {rr:.1e}")
+cuenta = [0]
+x_b, info = spla.bicgstab(A, b, rtol=1e-8, maxiter=2000, callback=lambda xk: cuenta.__setitem__(0, cuenta[0] + 1))
+print(f"BiCGSTAB: {cuenta[0]} iteraciones (dos productos con A en cada una), info = {info}")
+```
+
+Lo que imprime la celda:
+
+- **GMRES desde cero y GMRES sin reinicio de SciPy coinciden**: 138 iteraciones las dos. La relación de Arnoldi se cumple a precisión de máquina ($4\cdot 10^{-14}$), pero la base no es ortonormal a esa precisión: $\norm{\mat{Q}\T\mat{Q} - \mat{I}} \approx 2\cdot 10^{-3}$. Es la pérdida de ortogonalidad de Gram-Schmidt modificado, que crece a medida que el residuo baja. No es grave: Paige, Rozložník y Strakoš (2006) demostraron que GMRES con Gram-Schmidt modificado es estable hacia atrás a pesar de ella, y el residuo real lo confirma.
+- **CG diverge** en la matriz no simétrica. No da error: devuelve `info > 0` (no alcanzó la tolerancia) y un residuo enorme. Si no miras `info`, usas un resultado sin sentido.
+- **Reiniciar cuesta iteraciones**, pero no de forma monótona: GMRES(10) puede necesitar menos iteraciones totales que GMRES(30) en esta matriz, aunque ninguno baja de las de GMRES completo. Cada iteración de GMRES($r$) es además más barata cuanto menor sea $r$.
+
+## Precondicionamiento
+
+Con la convergencia ligada al espectro, la idea es obvia: cambiar el sistema por otro equivalente con mejor espectro. Si $\mat{M} \approx \mat{A}$ y resolver con $\mat{M}$ es barato, $\mat{M}\inv\mat{A}\vb{x} = \mat{M}\inv\vb{b}$ tiene la misma solución, y si $\mat{M}\inv\mat{A} \approx \mat{I}$ su espectro está agrupado cerca de 1.
+
+<Definition title="Precondicionador">
+Un <Concept id="m09.preconditioning">precondicionador</Concept> es una matriz $\mat{M}$ invertible tal que (1) resolver $\mat{M}\vb{z} = \vb{r}$ es barato y (2) $\mat{M}\inv\mat{A}$ tiene un espectro más favorable para el método de Krylov (agrupado, o con menor $\kappa$) que $\mat{A}$. Se aplica por la izquierda ($\mat{M}\inv\mat{A}$), por la derecha ($\mat{A}\mat{M}\inv\vb{y} = \vb{b}$, $\vb{x} = \mat{M}\inv\vb{y}$) o partido ($\mat{L}\inv\mat{A}\mat{L}^{-\top}$ si $\mat{M} = \mat{L}\mat{L}\T$).
+</Definition>
+
+Los dos extremos aclaran el compromiso: $\mat{M} = \mat{I}$ es gratis y no ayuda; $\mat{M} = \mat{A}$ resuelve en una iteración, pero aplicarlo es resolver el problema original. Todo precondicionador útil está entre medias.
+
+Para CG hay una sutileza: $\mat{M}\inv\mat{A}$ no es simétrica. Si $\mat{M}$ es simétrica definida positiva con $\mat{M} = \mat{L}\mat{L}\T$, CG sobre $\hat{\mat{A}} = \mat{L}\inv\mat{A}\mat{L}^{-\top}$ (simétrica, semejante a $\mat{M}\inv\mat{A}$) se puede reescribir en las variables originales, y $\mat{L}$ desaparece. El resultado es el **CG precondicionado** (PCG): igual que CG, con $\vb{z}_k = \mat{M}\inv\vb{r}_k$ en lugar de $\vb{r}_k$ en dos sitios,
+
+$$
+\alpha_k = \frac{\vb{r}_k\T\vb{z}_k}{\vb{p}_k\T\mat{A}\vb{p}_k}, \qquad \beta_k = \frac{\vb{r}_{k+1}\T\vb{z}_{k+1}}{\vb{r}_k\T\vb{z}_k}, \qquad \vb{p}_{k+1} = \vb{z}_{k+1} + \beta_k\vb{p}_k.
+$$
+
+Su convergencia es la de CG con $\kappa(\mat{M}\inv\mat{A})$ y el espectro de $\mat{M}\inv\mat{A}$. **$\mat{M}$ tiene que ser simétrica definida positiva**; un precondicionador no simétrico rompe la teoría y, como verás, la práctica.
+
+Los precondicionadores algebraicos clásicos, de menos a más caros:
+
+- **Jacobi**: $\mat{M} = \operatorname{diag}(\mat{A})$. Gratis. Corrige diferencias de escala entre incógnitas (unidades distintas, coeficientes que varían órdenes de magnitud), y nada más. Si la diagonal es constante, como en Poisson, no hace absolutamente nada.
+- **Cholesky incompleta IC(0)** (Meijerink y van der Vorst, 1977): hace la factorización de Cholesky pero descarta todo el relleno, de modo que $\mat{L}$ tiene el mismo patrón que la parte triangular inferior de $\mat{A}$ y $\mat{L}\mat{L}\T$ coincide con $\mat{A}$ en ese patrón. Aplicarla son dos sustituciones triangulares dispersas. Para M-matrices (como la de Poisson) existe y es definida positiva; en general puede encontrar pivotes no positivos, y se arregla con desplazamientos diagonales como el *jitter* de la lección 4.
+- **ILU** (incomplete LU): lo mismo para matrices no simétricas. ILU(0) conserva el patrón de $\mat{A}$; ILUT descarta las entradas por debajo de un umbral relativo y limita el relleno por fila. `scipy.sparse.linalg.spilu` llama a la ILU con umbral de SuperLU.
+- Más allá: SSOR, inversas aproximadas dispersas, multigrid algebraico (que en problemas elípticos da un número de iteraciones independiente de $h$) y precondicionadores específicos del problema.
+
+Lo que hay que retener es el criterio. Un buen precondicionador no es el que más se parece a $\mat{A}$ en norma, sino el que **agrupa el espectro** de $\mat{M}\inv\mat{A}$: si deja la mayoría de los autovalores cerca de 1 y unos pocos sueltos, CG lo agradecerá aunque $\kappa$ siga siendo grande. En la figura del espectro, el modo «Poisson 2D» usa los autovalores exactos de la matriz de una malla $24\times 24$ y los de los precondicionados que calcula la celda siguiente.
+
+```python run title="Espectros de la figura: Jacobi, IC(0) y una matriz mal escalada"
+import numpy as np
+import scipy.sparse as sp
+
+def ic0(A):
+    """Cholesky incompleta sin relleno: L con el patrón de tril(A), L Lᵀ = A en ese patrón."""
+    Lo = sp.tril(A, format="csr")
+    Lo.sort_indices()
+    data, ind, ptr = Lo.data.copy(), Lo.indices, Lo.indptr
+    n = A.shape[0]
+    pos = [dict(zip(ind[ptr[i]:ptr[i + 1]].tolist(), range(ptr[i], ptr[i + 1]))) for i in range(n)]
+    for i in range(n):
+        for kk in range(ptr[i], ptr[i + 1]):
+            j = ind[kk]
+            s = data[kk]
+            for k2 in range(ptr[i], kk):              # resta sum_{k<j} L[i,k] L[j,k] en el patrón
+                q = pos[j].get(ind[k2])
+                if q is not None:
+                    s -= data[k2] * data[q]
+            if j < i:
+                data[kk] = s / data[ptr[j + 1] - 1]  # L[j,j] es la última entrada de la fila j
+            else:
+                if s <= 0:
+                    raise ValueError(f"pivote no positivo en la fila {i}")
+                data[kk] = np.sqrt(s)
+    return sp.csr_matrix((data, ind, ptr), shape=A.shape)
+
+m = 24
+A = poisson2d(m)
+n = m * m
+L = ic0(A)
+print("max |L Lᵀ - A| en el patrón de A:", abs((L @ L.T - A).multiply(A != 0)).max())
+print("nnz(L) =", L.nnz, " nnz(tril(A)) =", sp.tril(A).nnz)
+
+Ad = A.toarray()
+Li = np.linalg.inv(L.toarray())
+s = 10.0 ** np.random.default_rng(7).uniform(-1, 1, n)   # escalas de las incógnitas
+casos = {
+    "A (Poisson 24x24)": np.linalg.eigvalsh(Ad),
+    "D⁻¹A (Jacobi)": np.linalg.eigvalsh(Ad / 4),
+    "L⁻¹AL⁻ᵀ (IC(0))": np.linalg.eigvalsh(Li @ Ad @ Li.T),
+    "SAS (mal escalada)": np.linalg.eigvalsh(s[:, None] * Ad * s[None, :]),
+}
+for nombre, ev in casos.items():
+    dentro = np.mean(np.abs(ev / np.median(ev) - 1) < 0.25)
+    print(f"{nombre:22s} λmin = {ev[0]:.4g}  λmax = {ev[-1]:.4g}  κ = {ev[-1] / ev[0]:9.1f}  "
+          f"fracción a ±25 % de la mediana: {dentro:.2f}")
+```
+
+IC(0) reduce $\kappa$ de 252.6 a 23.2, y lo que es más importante, amontona la mayoría de los autovalores alrededor de 1: la fracción que cae a menos de un 25 % de la mediana pasa de una minoría a casi todos. Jacobi no cambia nada en Poisson (divide todo el espectro por 4, y CG es invariante a ese escalado). En cambio, en la matriz mal escalada $\mat{S}\mat{A}\mat{S}$, con escalas de las incógnitas entre $0.1$ y $10$, $\kappa$ sube a cerca de $1.5\cdot 10^5$, y Jacobi devuelve exactamente el espectro de $\mat{A}/4$: si $\mat{D}_S = \operatorname{diag}(\mat{S}\mat{A}\mat{S}) = 4\mat{S}^2$, entonces $\mat{D}_S^{-1/2}\mat{S}\mat{A}\mat{S}\mat{D}_S^{-1/2} = \mat{A}/4$. IC(0) también es inmune a ese escalado: la Cholesky incompleta de $\mat{S}\mat{A}\mat{S}$ es $\mat{S}\mat{L}$, y $(\mat{S}\mat{L})\inv\mat{S}\mat{A}\mat{S}(\mat{S}\mat{L})^{-\top} = \mat{L}\inv\mat{A}\mat{L}^{-\top}$.
+
+Un matiz con respaldo en la literatura: IC(0) mejora la constante pero no el orden. Para el problema modelo, $\kappa(\mat{M}\inv\mat{A})$ sigue creciendo como $h^{-2}$; la versión **modificada** MIC, que suma a la diagonal lo que descarta, lo baja a $\bigO(h^{-1})$ (Gustafsson, 1978), y solo multigrid lo deja acotado.
+
+Ahora el laboratorio completo: CG y PCG con IC(0) desde cero frente a SciPy, a medida que crece la malla.
+
+```python run title="Un solver de Poisson con CG precondicionado"
+import time
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spla
+
+def pcg(A, b, M_inv=None, tol=1e-8, maxiter=10_000):
+    x = np.zeros_like(b)
+    r = b.copy()
+    z = r if M_inv is None else M_inv(r)
+    p = z.copy()
+    rz = r @ z
+    nb = np.linalg.norm(b)
+    for k in range(1, maxiter + 1):
+        Ap = A @ p
+        alpha = rz / (p @ Ap)
+        x += alpha * p
+        r -= alpha * Ap
+        if np.linalg.norm(r) <= tol * nb:
+            return x, k
+        z = r if M_inv is None else M_inv(r)
+        rz, rz_viejo = r @ z, rz
+        p = z + (rz / rz_viejo) * p
+    return x, maxiter
+
+print("   m       n    CG   PCG-IC(0)   t CG    t PCG (+IC0)   t spsolve   err vs spsolve")
+for m in [32, 64, 128]:
+    A = poisson2d(m)
+    b = np.ones(m * m)
+    t = time.perf_counter(); x1, k1 = pcg(A, b); t1 = time.perf_counter() - t
+    t = time.perf_counter()
+    L = ic0(A)
+    LU_L = spla.splu(L.tocsc(), permc_spec="NATURAL", diag_pivot_thresh=0.0)  # L es triangular: sin relleno
+    M_inv = lambda r: LU_L.solve(LU_L.solve(r), trans="T")                      # z = L⁻ᵀ (L⁻¹ r)
+    x2, k2 = pcg(A, b, M_inv)
+    t2 = time.perf_counter() - t
+    t = time.perf_counter(); xs = spla.spsolve(A.tocsc(), b); ts = time.perf_counter() - t
+    err = max(np.linalg.norm(x1 - xs), np.linalg.norm(x2 - xs)) / np.linalg.norm(xs)
+    print(f"{m:4d} {m*m:7d}  {k1:4d}   {k2:6d}     {t1*1e3:6.0f} ms   {t2*1e3:6.0f} ms     {ts*1e3:6.0f} ms     {err:.1e}")
+
+# Jacobi sí ayuda cuando las incógnitas están mal escaladas
+m = 32
+A = poisson2d(m)
+s = 10.0 ** np.random.default_rng(7).uniform(-1, 1, m * m)
+B = sp.diags(s) @ A @ sp.diags(s)
+b = np.ones(m * m)
+_, k_sin = pcg(B.tocsr(), b, maxiter=20_000)
+d = B.diagonal()
+_, k_jac = pcg(B.tocsr(), b, lambda r: r / d)
+print(f"\nS A S con m = 32: CG {k_sin} iteraciones, PCG-Jacobi {k_jac}")
+```
+
+```python run title="La versión de SciPy: cg, spsolve y spilu"
+import time
+import numpy as np
+import scipy.sparse.linalg as spla
+
+def contador():
+    c = [0]
+    return c, (lambda *_: c.__setitem__(0, c[0] + 1))
+
+print("   m   cg (scipy)          spilu + gmres(30)        spsolve")
+for m in [32, 64, 128]:
+    A = poisson2d(m)
+    b = np.ones(m * m)
+    c, cb = contador()
+    t = time.perf_counter(); x, info = spla.cg(A, b, rtol=1e-8, callback=cb); tc = time.perf_counter() - t
+    t = time.perf_counter()
+    ilu = spla.spilu(A.tocsc(), drop_tol=1e-2, fill_factor=2, drop_rule="basic")
+    M = spla.LinearOperator(A.shape, ilu.solve)
+    c2, cb2 = contador()
+    x2, info2 = spla.gmres(A, b, rtol=1e-8, restart=30, M=M, callback=cb2, callback_type="pr_norm")
+    ti = time.perf_counter() - t
+    t = time.perf_counter(); xs = spla.spsolve(A.tocsc(), b); ts = time.perf_counter() - t
+    print(f"{m:4d}   {c[0]:4d} it {tc*1e3:6.0f} ms      {c2[0]:4d} it {ti*1e3:6.0f} ms        {ts*1e3:6.0f} ms")
+
+# spilu NO es simétrico: no es un precondicionador válido para CG
+m = 64
+A = poisson2d(m)
+b = np.ones(m * m)
+u, v = np.random.default_rng(1).normal(size=(2, m * m))
+for nombre, ilu in [("spilu por defecto", spla.spilu(A.tocsc())),
+                    ("spilu drop_rule='basic'", spla.spilu(A.tocsc(), drop_tol=1e-2, fill_factor=2, drop_rule="basic"))]:
+    asim = abs(u @ ilu.solve(v) - v @ ilu.solve(u)) / abs(u @ ilu.solve(v))
+    c, cb = contador()
+    x, info = spla.cg(A, b, rtol=1e-8, maxiter=1000, M=spla.LinearOperator(A.shape, ilu.solve), callback=cb)
+    print(f"{nombre:24s} asimetría {asim:.1e}: cg hace {c[0]} iteraciones, info = {info}, "
+          f"residuo {np.linalg.norm(b - A @ x) / np.linalg.norm(b):.1e}")
+
+# y en el problema no simétrico de antes, ILU sí es la herramienta
+A = conveccion_difusion(64, 100)
+it0, info0, r0 = iteraciones_gmres(A, b, 30)
+ilu = spla.spilu(A.tocsc(), drop_tol=1e-2, fill_factor=2, drop_rule="basic")
+it1, info1, r1 = iteraciones_gmres(A, b, 30, spla.LinearOperator(A.shape, ilu.solve))
+print(f"\nconvección-difusión: GMRES(30) {it0} iteraciones; con ILU {it1} (residuo {r1:.1e})")
+```
+
+Lee las dos tablas juntas:
+
+- **Iteraciones.** En Poisson, las de CG se doblan al doblar $m$ (59, 119, 239), y PCG con IC(0) las divide por algo más de dos (29, 52, 100) **con el mismo crecimiento** lineal en $m$, como dice la teoría: IC(0) mejora la constante, no el orden. La matriz mal escalada es otra historia: CG necesita 2792 iteraciones y PCG con Jacobi 108, porque Jacobi deshace exactamente el escalado.
+- **Tiempo.** En tu navegador, PCG con IC(0) tarda más que CG sin precondicionar, porque construir IC(0) con bucles de Python domina (es el error del producto CSR con bucles otra vez). Un IC(0) compilado cuesta del orden de un producto matriz-vector y la comparación cambia; las iteraciones, en cambio, no dependen de la implementación. Las cifras de tiempo de tu ejecución las imprime la celda.
+- **Directo frente a iterativo.** `spsolve` es muy competitivo a estos tamaños: un problema 2D de $16\,384$ incógnitas es pequeño para una LU dispersa con buena reordenación. Los iterativos ganan cuando el problema es 3D, cuando $n$ es tan grande que el factor no cabe en memoria, o cuando solo dispones de productos matriz-vector.
+- **ILU con CG, un error real.** `spilu` no es simétrico. Con sus parámetros por defecto, `cg` no converge en 1000 iteraciones aunque $\mat{A}$ sea perfecta; con la ILU de umbral más simple (`drop_rule="basic"`) converge en 70, peor que las 19 de GMRES con el mismo precondicionador. Que a veces funcione es lo peligroso: nada lo garantiza. Con GMRES, que no exige simetría, el ILU es la herramienta adecuada, y en el problema de convección-difusión baja GMRES(30) de 275 iteraciones a 9.
+
+## Operadores sin matriz
+
+Los métodos de Krylov solo tocan $\mat{A}$ a través de $\vb{v} \mapsto \mat{A}\vb{v}$. No hace falta tener la matriz: basta con una función que calcule el producto.
+
+<Definition title="Operador sin matriz">
+Un <Concept id="m09.matrix-free-operators">operador sin matriz</Concept> (matrix-free) es una representación de una aplicación lineal $\vb{v} \mapsto \mat{A}\vb{v}$ como una función, sin almacenar las entradas de $\mat{A}$. En SciPy se construye con `LinearOperator(shape, matvec=..., rmatvec=...)` y se pasa a `cg`, `gmres`, `minres`, `eigsh` o `svds` exactamente igual que una matriz.
+</Definition>
+
+Esto amplía mucho el alcance de los métodos:
+
+- **Plantillas en mallas.** Aplicar el laplaciano con desplazamientos de arrays no necesita guardar ni los índices. En GPU, los solvers de EDP suelen ser así.
+- **Productos hessiano-vector.** En optimización, el hessiano de una pérdida con $10^8$ parámetros no se puede formar, pero $\hess\Loss\cdot\vb{v}$ cuesta lo mismo que un par de gradientes (el <Ref to="m03.hessian-vector-product">producto hessiano-vector</Ref>, y su cálculo con diferenciación automática en la <Ref to="m09-l16">lección 16</Ref>). Con él, CG resuelve el sistema de Newton sin formar el hessiano: es el método de <Ref to="m06.newton-cg">Newton-CG</Ref>.
+- **Núcleos estructurados.** Los <Ref to="m14.gaussian-process">procesos gaussianos</Ref> escalables resuelven $(\mat{K} + \sigma^2\mat{I})\vb{\alpha} = \vb{y}$ con CG precondicionado y productos $\mat{K}\vb{v}$ calculados por bloques en GPU, sin guardar nunca $\mat{K}$ entera.
+- **Composiciones**. $\mat{A}\T\mat{A}$, $\mat{A}\mat{B}$ o $(\mat{A} - \sigma\mat{I})$ se aplican como composición de productos, sin formar la matriz producto (que puede ser densa aunque los factores no lo sean).
+
+```python run title="Poisson y Newton-CG sin matriz"
+import numpy as np
+import scipy.sparse.linalg as spla
+
+# 1. La plantilla de 5 puntos sin guardar la matriz
+m = 64
+
+def laplaciano(v):
+    U = v.reshape(m, m)
+    Y = 4 * U
+    Y[1:, :] -= U[:-1, :]
+    Y[:-1, :] -= U[1:, :]
+    Y[:, 1:] -= U[:, :-1]
+    Y[:, :-1] -= U[:, 1:]
+    return Y.ravel()
+
+op = spla.LinearOperator((m * m, m * m), matvec=laplaciano, rmatvec=laplaciano, dtype=float)
+b = np.ones(m * m)
+cuenta = [0]
+x_mf, info = spla.cg(op, b, rtol=1e-8, callback=lambda xk: cuenta.__setitem__(0, cuenta[0] + 1))
+x_sp = spla.spsolve(poisson2d(m).tocsc(), b)
+print(f"sin matriz: {cuenta[0]} iteraciones, |x - x_spsolve| / |x| = {np.linalg.norm(x_mf - x_sp) / np.linalg.norm(x_sp):.1e}")
+
+# 2. Un paso de Newton-CG para regresión logística con regularización L2
+rng = np.random.default_rng(0)
+N, d, lam = 2000, 300, 1e-3
+X = rng.normal(size=(N, d))
+w_true = 2 * rng.normal(size=d) / np.sqrt(d)
+y = (rng.uniform(size=N) < 1 / (1 + np.exp(-X @ w_true))).astype(float)
+
+def gradiente(w):
+    p = 1 / (1 + np.exp(-X @ w))
+    return X.T @ (p - y) / N + lam * w
+
+def hess_vec(w, v):
+    """H v = Xᵀ diag(p(1-p)) X v / N + lam v, sin formar H (d x d)."""
+    p = 1 / (1 + np.exp(-X @ w))
+    return X.T @ (p * (1 - p) * (X @ v)) / N + lam * v
+
+w = np.zeros(d)
+for it in range(7):
+    g = gradiente(w)
+    H = spla.LinearOperator((d, d), matvec=lambda v, w=w: hess_vec(w, v), dtype=float)
+    pasos = [0]
+    paso, _ = spla.cg(H, -g, rtol=1e-6, callback=lambda xk: pasos.__setitem__(0, pasos[0] + 1))
+    w = w + paso
+    print(f"Newton {it}: ||grad|| = {np.linalg.norm(g):.2e}, iteraciones de CG = {pasos[0]}")
+```
+
+El primer bloque confirma que el operador sin matriz y la matriz CSR dan la misma solución. El segundo es Newton-CG en miniatura: cada paso de Newton resuelve $\hess\Loss\,\Delta\vb{w} = -\grad\Loss$ con CG usando solo productos hessiano-vector, y la norma del gradiente cae de forma cuadrática en las últimas iteraciones. El hessiano es $300\times 300$ aquí, pero el código no cambia con $10^8$ parámetros.
+
+### Lanczos para estimar autovalores extremos
+
+La otra gran aplicación de Krylov sin matriz es espectral: estimar $\lambda_{\max}$ (para elegir un paso de aprendizaje estable, o la constante de Lipschitz de un gradiente), $\lambda_{\min}$, o $\kappa$ (para saber cuántas iteraciones de CG esperar). `scipy.sparse.linalg.eigsh` usa ARPACK, que implementa Lanczos con **reinicio implícito**: mantiene una base pequeña, la comprime periódicamente sin perder la información de los valores de Ritz buenos y controla la ortogonalidad. El siguiente laboratorio construye Lanczos desde cero, lo compara con `eigsh` y con la fórmula exacta de Poisson, y provoca los autovalores fantasma.
+
+```python run title="Lanczos, autovalores fantasma y eigsh"
+import numpy as np
+import scipy.sparse.linalg as spla
+
+def lanczos(A_mv, q0, k, reortogonalizar=False):
+    """k pasos de Lanczos. Devuelve la tridiagonal T_k y la base Q (n x k)."""
+    n = len(q0)
+    Q = np.zeros((n, k + 1))
+    alfa, beta = np.zeros(k), np.zeros(k)
+    Q[:, 0] = q0 / np.linalg.norm(q0)
+    for j in range(k):
+        w = A_mv(Q[:, j])
+        if j > 0:
+            w -= beta[j - 1] * Q[:, j - 1]
+        alfa[j] = Q[:, j] @ w
+        w -= alfa[j] * Q[:, j]
+        if reortogonalizar:                        # Gram-Schmidt completo contra toda la base
+            w -= Q[:, : j + 1] @ (Q[:, : j + 1].T @ w)
+        beta[j] = np.linalg.norm(w)
+        Q[:, j + 1] = w / beta[j]
+    T = np.diag(alfa) + np.diag(beta[:-1], 1) + np.diag(beta[:-1], -1)
+    return T, Q[:, :k]
+
+# 1. Autovalores extremos de Poisson 2D (m = 64): Lanczos, eigsh y la fórmula exacta
+m = 64
+A = poisson2d(m)
+s = lambda i: 4 * np.sin(i * np.pi / (2 * (m + 1))) ** 2
+lmax_exacto, lmin_exacto = 2 * s(m), 2 * s(1)
+q0 = np.random.default_rng(0).normal(size=m * m)
+for k in [20, 60, 150]:
+    T, _ = lanczos(lambda v: A @ v, q0, k)
+    th = np.linalg.eigvalsh(T)
+    print(f"k = {k:3d}: Ritz máx = {th[-1]:.8f} (error rel. {abs(th[-1] - lmax_exacto) / lmax_exacto:.0e})   "
+          f"Ritz mín = {th[0]:.8f} (error rel. {abs(th[0] - lmin_exacto) / lmin_exacto:.0e})")
+print(f"exactos:   λmax = {lmax_exacto:.8f}   λmin = {lmin_exacto:.8f}")
+w_max = spla.eigsh(A, k=3, which="LA", return_eigenvectors=False)
+w_min = spla.eigsh(A, k=1, sigma=0, which="LM", return_eigenvectors=False)   # desplazamiento e inversión
+print("eigsh (ARPACK):", np.sort(w_max), w_min)
+
+# 2. Autovalores fantasma: matriz de Strakoš (n = 100) con autovalores muy separados arriba
+n = 100
+i = np.arange(1, n + 1)
+lam = 0.1 + (i - 1) / (n - 1) * (100 - 0.1) * 0.9 ** (n - i)
+print("\nlos cinco mayores autovalores exactos:", np.round(lam[-5:], 4))
+for k in [20, 40, 80]:
+    for reort in [False, True]:
+        T, Q = lanczos(lambda v: lam * v, np.ones(n), k, reort)
+        th = np.linalg.eigvalsh(T)
+        copias = np.sum(np.abs(th - lam[-1]) < 1e-6)
+        print(f"k = {k:2d}, reortogonalizar = {reort!s:5}: copias de λ = 100: {copias}, "
+              f"||QᵀQ - I|| = {np.linalg.norm(Q.T @ Q - np.eye(k)):.1e}, 3 mayores Ritz = {np.round(th[-3:], 4)}")
+```
+
+Con 150 productos (frente a $n = 4096$), Lanczos da los dos extremos con unas siete cifras correctas (errores relativos de $2\cdot 10^{-8}$ y $10^{-7}$). A los 20 y 60 pasos todavía no: el espectro de Poisson es simétrico alrededor de 4 ($\lambda$ y $8 - \lambda$ son ambos autovalores), sus extremos están apiñados (el segundo mayor, doble, está a $0.007$ del primero, en un espectro de anchura 8) y Lanczos converge deprisa solo a los autovalores extremos **bien separados** del resto. En términos absolutos los dos extremos van a la par, pero en términos relativos el pequeño es mucho peor: a los 60 pasos, $0.00557$ frente a $0.00467$ es un 19 % de error. Por eso `eigsh` usa para los pequeños el modo de desplazamiento e inversión (`sigma=0`), que aplica Lanczos a $(\mat{A} - \sigma\mat{I})\inv$, cuyos autovalores dominantes $1/(\lambda - \sigma)$ sí están muy separados, resolviendo sistemas con una LU dispersa: la <Ref to="m09.inverse-iteration-rayleigh">iteración inversa</Ref> llevada a Krylov.
+
+En la matriz de Strakoš, sin reortogonalizar, aparecen dos, tres y más copias del autovalor $100$ a medida que crece $k$, y la ortogonalidad de la base se ha perdido por completo ($\norm{\mat{Q}\T\mat{Q} - \mat{I}}$ de orden 1). Con reortogonalización completa la base es ortonormal a precisión de máquina y cada autovalor aparece una vez. Ese es exactamente el fenómeno que explicó Paige: la ortogonalidad se pierde en la dirección del vector de Ritz que ya ha convergido. Reortogonalizar contra toda la base cuesta $\bigO(nk)$ por paso y devuelve el coste de Arnoldi; los programas serios usan reortogonalización **selectiva** (solo contra los vectores de Ritz convergidos) o el reinicio implícito de ARPACK.
+
+## La versión profesional
+
+| Necesidad | Función de `scipy.sparse.linalg` | Notas |
+|---|---|---|
+| Construir | `sp.coo_array`, `sp.diags`, `sp.kron`, `sp.lil_array` | después `.tocsr()` o `.tocsc()` |
+| Directo, una vez | `spsolve(A, b)` | SuperLU con reordenación COLAMD por defecto |
+| Directo, muchos lados derechos | `splu(A)` y `lu.solve(b)` | factoriza una vez |
+| Simétrica definida positiva | `cg(A, b, rtol, M=...)` | `M` simétrica definida positiva |
+| Simétrica indefinida | `minres(A, b, M=...)` | |
+| No simétrica | `gmres(A, b, restart=..., M=...)`, `bicgstab`, `lgmres` | `gmres` reinicia cada 20 pasos por defecto |
+| Precondicionador ILU | `spilu(A)` y `LinearOperator(A.shape, ilu.solve)` | no simétrico: no lo uses con `cg` |
+| Sin matriz | `LinearOperator(shape, matvec=...)` | sirve para todo lo anterior salvo los directos |
+| Autovalores extremos | `eigsh` (simétrica, Lanczos), `eigs` (Arnoldi), `svds` | `sigma=` para desplazamiento e inversión |
+
+Cuatro detalles de la interfaz de SciPy 1.18 que importan. La tolerancia es **relativa** a $\norm{\vb{b}}$ por defecto (`rtol=1e-5`, `atol=0`), que es lo correcto. El valor devuelto `info` es 0 si converge y positivo si agotó las iteraciones: compruébalo siempre. `gmres` precondiciona por la izquierda, así que minimiza el residuo **precondicionado** $\norm{\mat{M}\inv(\vb{b} - \mat{A}\vb{x})}$, aunque la parada final se comprueba con $\vb{b} - \mat{A}\vb{x}$. Y su `callback` tiene trampa: con el modo por defecto (`legacy`) se llama en cada iteración interna, pero `maxiter` pasa a contar iteraciones internas en lugar de ciclos de reinicio; con `callback_type="pr_norm"`, como en las celdas, `maxiter` cuenta ciclos. Fuera de SciPy, PETSc y Trilinos son los entornos de referencia en computación científica; PyAMG da multigrid algebraico en Python; CHOLMOD (vía `scikit-sparse`) y PARDISO son los directos rápidos; y en GPU, `cupyx.scipy.sparse.linalg` replica la interfaz de SciPy y `torch.sparse` cubre los productos que necesitan las redes.
+
+## Errores típicos
+
+<Warning title="Aplicar CG a una matriz no simétrica o indefinida">
+CG supone $\mat{A}$ simétrica definida positiva. Con una no simétrica pierde toda garantía y puede divergir; con una simétrica indefinida, $\vb{p}_k\T\mat{A}\vb{p}_k$ puede anularse (división por cero) o volverse negativo y el método deja de minimizar nada. Lo peor es que no avisa: devuelve un vector con `info > 0`. Comprueba la simetría ($\norm{\mat{A} - \mat{A}\T}$ con `scipy.sparse.linalg.norm`), comprueba siempre `info` y el residuo final, y usa MINRES para simétricas indefinidas y GMRES o BiCGSTAB para no simétricas. Lo mismo vale para el precondicionador: `spilu` no es simétrico.
+</Warning>
+
+<Warning title="Convertir sin querer una dispersa en densa">
+`A.toarray()`, `A.todense()`, `np.asarray(A)`, sumar un array denso a una dispersa (el resultado es denso), `A.mean(axis=...)` restado a `A`, o `np.linalg.solve(A.toarray(), b)` en un bucle. Con $n = 10^6$, cualquiera de ellos pide 8 TB. Mantén las operaciones dentro de `scipy.sparse`, comprueba el tipo de los resultados intermedios (`sp.issparse`) y desconfía de cualquier línea que mezcle un array de NumPy de forma $(n, n)$ con una dispersa.
+</Warning>
+
+<Warning title="Recorrer una matriz CSR con bucles de Python">
+Un bucle de Python sobre los no nulos es varios órdenes de magnitud más lento que `A @ x` (lo has medido en tu navegador en la celda del producto CSR). Usa las operaciones vectorizadas de `scipy.sparse` (`A @ x`, `A.multiply`, `A.sum(axis=...)`, `A.diagonal()`, indexado por bloques) o compila el bucle con Numba. Indexar `A[i, j]` elemento a elemento en un bucle es aún peor: cada acceso es una búsqueda.
+</Warning>
+
+<Warning title="Parar con un residuo absoluto">
+`while np.linalg.norm(r) > 1e-8` depende de las unidades: si multiplicas $\vb{b}$ por $10^{-10}$, el bucle termina en la primera iteración con una solución inútil; si lo multiplicas por $10^{10}$, no termina nunca. El criterio estándar es relativo, $\norm{\vb{r}_k} \le \text{rtol}\,\norm{\vb{b}}$, más un `atol` pequeño si $\vb{b}$ puede ser nulo. Recuerda también que un residuo pequeño solo garantiza un error pequeño si $\mat{A}$ está bien condicionada: $\norm{\vb{e}}/\norm{\vb{x}^*} \le \kappa(\mat{A})\,\norm{\vb{r}}/\norm{\vb{b}}$.
+</Warning>
+
+<Warning title="Construir una matriz elemento a elemento en CSR">
+`A = sp.csr_array((n, n))` seguido de `A[i, j] = v` en un bucle provoca un `SparseEfficiencyWarning`, y con razón: cada inserción desplaza todo lo que viene detrás en `data` e `indices` y actualiza `indptr`, así que construir con $\text{nnz}$ inserciones cuesta $\bigO(\text{nnz}^2)$. Acumula las tripletas en listas o arrays, crea un COO de una vez (`sp.coo_array((data, (row, col)))`, que además suma los duplicados, justo lo que hace falta al ensamblar elementos finitos) y convierte a CSR. Si necesitas insertar de forma incremental, usa LIL o DOK y convierte al final.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="memoria-csr" title="Cuánto ocupa la matriz de Poisson" difficulty={1} question="La matriz de Poisson de una malla $1000\times 1000$ tiene $n = 10^6$ filas y $4\,996\,000$ no nulos. ¿Cuántos megabytes (de $10^6$ bytes) ocupa en CSR con valores float64 e índices y punteros int32?" answer={63.952004} rtol={0.002} hints={["`data` y `indices` tienen una entrada por no nulo; `indptr`, una por fila más una.", "8 + 4 bytes por no nulo y 4 bytes por puntero."]} solution="`data`: $4\,996\,000 \times 8 = 39\,968\,000$ bytes. `indices`: $4\,996\,000 \times 4 = 19\,984\,000$. `indptr`: $(10^6 + 1)\times 4 = 4\,000\,004$. Total: $63\,952\,004$ bytes, unos 64 MB, frente a los 8 TB de la matriz densa: un factor de más de $10^5$." commonMistakes={{ "59.952": "Te falta `indptr`: son $10^6 + 1$ punteros de 4 bytes, 4 MB.", "79.936": String.raw`Eso es COO con índices de fila y columna de 4 bytes: $16 \times$ nnz. CSR comprime el array de filas en «indptr».`, "39.968": "Solo has contado `data`. Faltan los índices de columna y los punteros de fila." }} />
+
+<Quiz id="convergencia-condiciones" title="¿Converge?" difficulty={2} question="Señala las afirmaciones verdaderas." options={[String.raw`Si $\mat{A}$ es estrictamente diagonal dominante por filas, Jacobi converge para cualquier $\vb{x}_0$.`, String.raw`Si Jacobi converge para $\mat{A}$, entonces $\mat{A}$ es estrictamente diagonal dominante.`, String.raw`Si $\mat{A}$ es simétrica e invertible pero indefinida, CG converge en como mucho $n$ pasos en aritmética exacta.`, String.raw`Si $\mat{A}$ es simétrica definida positiva, Gauss-Seidel converge para cualquier $\vb{x}_0$.`, String.raw`Si $\rho(\mat{G}) < 1$, el error del método estacionario decrece en norma 2 en cada iteración.`]} answer={[0, 3]} optionNotes={[String.raw`Cierto: la matriz de Jacobi tiene $\norm{\mat{G}_J}_\infty = \max_i\sum_{j\ne i}\abs{a_{ij}}/\abs{a_{ii}} < 1$, y $\rho \le \norm{\cdot}_\infty$.`, String.raw`Falso: es suficiente, no necesaria. La matriz de Poisson no es estrictamente dominante ($4 = 1+1+1+1$ en las filas interiores) y Jacobi converge con $\rho = \cos\pi h < 1$.`, String.raw`Falso: con $\mat{A}$ indefinida, $\vb{p}_k\T\mat{A}\vb{p}_k$ puede ser cero y $\alpha_k$ no está definido. Por ejemplo, $\mat{A} = \diag(1, -1)$ y $\vb{b} = (1, 1)$ dan $\vb{p}_0\T\mat{A}\vb{p}_0 = 0$ en el primer paso. Para simétricas indefinidas se usa MINRES.`, String.raw`Cierto: es el teorema de Ostrowski y Reich (que además da la convergencia de SOR para $\omega \in (0, 2)$).`, String.raw`Falso: $\rho < 1$ garantiza que $\norm{\mat{G}^k} \to 0$, no que $\norm{\mat{G}} < 1$ en norma 2. Si $\mat{G}$ es no normal, el error puede crecer durante bastantes iteraciones antes de decaer.`]} explanation="Las condiciones de convergencia de los métodos estacionarios hablan de $\rho(\mat{G})$; la dominancia diagonal y la definición positiva son formas cómodas de garantizarla. CG necesita definición positiva para que $\alpha_k$ exista y para que exista la norma $A$ que minimiza." />
+
+<Quiz id="elegir-solver" title="Elegir el método" difficulty={2} question="Tienes una matriz $\mat{A}$ dispersa, grande, **no simétrica**, con un precondicionador ILU disponible, y puedes guardar unas decenas de vectores de longitud $n$. ¿Qué eliges?" options={["CG con el precondicionador ILU.", "MINRES con el precondicionador ILU.", "GMRES con reinicio (por ejemplo, GMRES(30)) precondicionado con ILU.", String.raw`CG sobre las ecuaciones normales $\mat{A}\T\mat{A}\vb{x} = \mat{A}\T\vb{b}$, sin precondicionador.`]} answer={2} optionNotes={[String.raw`CG exige una matriz simétrica definida positiva y un precondicionador también simétrico definido positivo; aquí no se cumple ninguna de las dos cosas. Puede divergir sin avisar (lo has visto en la celda de convección-difusión).`, String.raw`MINRES requiere $\mat{A}$ simétrica (aunque sea indefinida) y un precondicionador simétrico definido positivo. Con una no simétrica, la recurrencia corta de Lanczos no es válida.`, String.raw`Correcto: GMRES solo pide productos con $\mat{A}$ y con $\mat{M}\inv$, minimiza el residuo y el reinicio acota la memoria a unas decenas de vectores. ILU es el precondicionador natural para no simétricas. BiCGSTAB sería la alternativa con memoria constante.`, String.raw`Funciona en teoría, porque $\mat{A}\T\mat{A}$ es simétrica definida positiva, pero $\kappa(\mat{A}\T\mat{A}) = \kappa(\mat{A})^2$: la cota en $\sqrt\kappa$ pasa a ser en $\kappa$ y se pierde toda la ventaja de CG. Además se desaprovecha el ILU.`]} explanation="La elección sigue la estructura: simétrica definida positiva, CG; simétrica indefinida, MINRES; no simétrica, GMRES (o BiCGSTAB si la memoria aprieta). El precondicionador debe respetar las hipótesis del método." />
+
+<NumericExercise id="iteraciones-cota-cg" title="Iteraciones garantizadas por la cota" difficulty={2} question="Con la cota $2\big((\sqrt\kappa - 1)/(\sqrt\kappa + 1)\big)^k$, ¿cuántas iteraciones de CG garantizan reducir el error en norma $A$ en un factor $10^{-8}$ si $\kappa = 10^4$? Da el menor entero." answer={956} rtol={0.0005} hints={[String.raw`Con $\kappa = 10^4$, el cociente es $99/101$.`, String.raw`Resuelve $2(99/101)^k \le 10^{-8}$ con logaritmos; ojo con el signo al dividir por $\ln(99/101) < 0$.`]} solution="$(\sqrt\kappa - 1)/(\sqrt\kappa + 1) = 99/101$. La condición $2(99/101)^k \le 10^{-8}$ equivale a $k \ge \ln(5\cdot 10^{-9})/\ln(99/101) = 19.114/0.020001 \approx 955.66$, así que $k = 956$. Con el descenso más pronunciado y la cota $((\kappa - 1)/(\kappa + 1))^k$ harían falta unas $92\,000$. Y recuerda que es una cota: si el espectro está agrupado, CG puede necesitar muchas menos." commonMistakes={{ "921": String.raw`Has olvidado el factor 2 de la cota: $\ln(10^{-8})/\ln(99/101) \approx 921.0$.`, "955": String.raw`$955.66$ se redondea hacia arriba: con 955 iteraciones la cota todavía es ligeramente mayor que $10^{-8}$.`, "92104": String.raw`Esa es la cuenta con $(\kappa - 1)/(\kappa + 1)$, la cota del descenso más pronunciado, no la de CG.`, "100": String.raw`$\sqrt\kappa = 100$ da el orden de magnitud por cada factor $e^{2}$, pero hay que multiplicar por $\tfrac12\ln(2/10^{-8}) \approx 9.6$.` }} />
+
+<NumericExercise id="jacobi-poisson" title="Cuánto tarda Jacobi" difficulty={2} question="En la malla $m\times m$ de Poisson con $m = 99$ (paso $h = 1/100$), ¿cuántas iteraciones de Jacobi hacen falta, según $\rho(\mat{G}_J)$, para reducir el error un factor $10^{-6}$? Da el menor entero $k$ con $\rho^k \le 10^{-6}$." answer={27992} rtol={0.0002} hints={[String.raw`Para Jacobi en Poisson, $\rho(\mat{G}_J) = \cos(\pi h)$.`, String.raw`$k = \lceil \ln(10^{-6})/\ln\cos(\pi/100)\rceil$, y cuidado: $\ln\rho < 0$ invierte la desigualdad.`]} solution="$\rho = \cos(\pi/100) = 0.9995066$ y $\ln\rho = -4.93561\cdot 10^{-4}$, así que $k \ge 13.81551/4.93561\cdot 10^{-4} = 27\,991.5$ y $k = 27\,992$. La aproximación $\ln\cos x \approx -x^2/2$ da $27\,996$, casi lo mismo. Con Gauss-Seidel, $\rho^2$: la mitad, $13\,996$. Con CG, $\kappa \approx 4052$ y la cota pide 462 iteraciones para el mismo factor." commonMistakes={{ "13996": String.raw`Esas son las de Gauss-Seidel, con $\rho^2 = \cos^2(\pi h)$.`, "4398": String.raw`Has usado $\rho \approx 1 - \pi h$ en lugar de $1 - \pi^2h^2/2$. El hueco de Jacobi, $1 - \rho$, es cuadrático en $h$.`, "27991": String.raw`$27\,991.5$ hay que redondearlo hacia arriba: con 27 991 iteraciones, $\rho^k$ todavía supera $10^{-6}$.` }} />
+
+<Quiz id="espectro-agrupado" title="Lo que importa del espectro" difficulty={2} question="Una matriz simétrica definida positiva de tamaño $10^5$ tiene todos sus autovalores en $[1, 1.1]$ salvo cinco, que valen $10^3$, $10^4$, $10^5$, $10^6$ y $10^7$. ¿Qué esperas de CG con una tolerancia de $10^{-8}$?" options={[String.raw`Del orden de decenas de miles de iteraciones, porque $\kappa = 10^7$ y la cota da unas 30 000.`, String.raw`Unas pocas decenas como mucho: unas cinco iteraciones para los atípicos más las que necesita el bloque $[1, 1.1]$, que tiene $\kappa = 1.1$.`, "Exactamente 6 iteraciones, porque hay seis grupos.", String.raw`No converge, porque $\kappa$ es demasiado grande para la aritmética de doble precisión.`]} answer={1} optionNotes={[String.raw`La cota en $\sqrt\kappa$ solo usa los extremos y aquí es muy pesimista: el polinomio óptimo dedica una raíz a cada atípico y aproxima el bloque principal como si $\kappa$ fuera 1.1.`, String.raw`Correcto. Con $p(\lambda) = \prod_{\ell=1}^5(1 - \lambda/\lambda_\ell)\,\tilde{p}(\lambda)$, donde $\tilde{p}$ es el Chebyshev del intervalo $[1, 1.1]$, el factor de los atípicos vale como mucho 1 en el bloque y $\tilde p$ baja a $10^{-8}$ en unos pocos pasos (la cota con $\kappa = 1.1$ da 6 iteraciones). Lo puedes reproducir en el modo «Atípicos» de la figura.`, String.raw`El bloque $[1, 1.1]$ no es un único valor: contiene muchos autovalores distintos y el polinomio necesita varias iteraciones para ser pequeño en todo el intervalo, no una.`, String.raw`Un $\kappa$ de $10^7$ es grande pero manejable en doble precisión ($\eps\,\kappa \approx 10^{-9}$). El efecto de la coma flotante es un pequeño retraso, no un fallo.`]} explanation="CG no ve $\kappa$, ve el espectro entero. Por eso un precondicionador que agrupa casi todo y deja unos pocos autovalores sueltos es excelente aunque $\kappa(\mat{M}\inv\mat{A})$ siga siendo grande." />
+
+<Quiz id="reinicio-gmres" title="El precio del reinicio" difficulty={3} question="Sea $\mat{A}$ la matriz de permutación cíclica de tamaño $n$ ($\mat{A}\vb{e}_i = \vb{e}_{i+1}$, $\mat{A}\vb{e}_n = \vb{e}_1$), $\vb{b} = \vb{e}_1$ y $\vb{x}_0 = \vb{0}$. ¿Qué hace GMRES($r$) con $r < n$?" options={[String.raw`Converge en $r$ pasos, porque $\mat{A}$ es ortogonal y está perfectamente condicionada.`, String.raw`El residuo se queda exactamente en $\norm{\vb{b}}$: GMRES($r$) se estanca para siempre, mientras que GMRES completo termina en el paso $n$.`, String.raw`Converge linealmente con factor $\cos(2\pi/n)$.`, "Diverge, porque los autovalores están en el círculo unidad."]} answer={1} optionNotes={[String.raw`$\kappa(\mat{A}) = 1$ no basta para GMRES: lo que cuenta es si un polinomio de grado $r$ con $p(0) = 1$ puede ser pequeño en los autovalores, que aquí son las $n$ raíces $n$-ésimas de la unidad, repartidas por todo el círculo alrededor del 0.`, String.raw`Correcto. $\mathcal{K}_r(\mat{A}, \vb{e}_1) = \spn\{\vb{e}_1, \dots, \vb{e}_r\}$, así que $\mat{A}\vb{x}$ con $\vb{x} \in \mathcal{K}_r$ vive en $\spn\{\vb{e}_2, \dots, \vb{e}_{r+1}\}$, ortogonal a $\vb{b} = \vb{e}_1$. El mínimo de $\norm{\vb{b} - \mat{A}\vb{x}}$ es $\norm{\vb{b}}$ con $\vb{x} = \vb{0}$, y cada reinicio vuelve a empezar desde el mismo punto. Solo en el paso $n$ aparece $\mat{A}\vb{e}_n = \vb{e}_1$.`, String.raw`No hay convergencia lineal posible: el mínimo en $\vb{x}_0 + \mathcal{K}_r$ es exactamente $\vb{x}_0$ y el residuo no cambia nada en cada ciclo.`, String.raw`El residuo de GMRES nunca crece, por construcción: minimiza sobre un espacio que contiene el punto de partida.`]} explanation="La optimalidad de GMRES es dentro de cada ciclo. El reinicio tira la información acumulada, y hay matrices (normales y perfectamente condicionadas) en las que esa información era imprescindible." />
+
+<ProofExercise id="cg-ortogonalidad" title="Residuos ortogonales y direcciones conjugadas" difficulty={3} statement="En el gradiente conjugado con $\mat{A}$ simétrica definida positiva, mientras los residuos no se anulen, se cumple para todo $k$: $\vb{r}_k\T\vb{r}_j = 0$ y $\vb{p}_k\T\mat{A}\vb{p}_j = 0$ para todo $j < k$." setup="Se razona por inducción sobre $k$, usando las fórmulas $\alpha_k = \vb{r}_k\T\vb{r}_k/\vb{p}_k\T\mat{A}\vb{p}_k$, $\vb{r}_{k+1} = \vb{r}_k - \alpha_k\mat{A}\vb{p}_k$, $\beta_k = \vb{r}_{k+1}\T\vb{r}_{k+1}/\vb{r}_k\T\vb{r}_k$ y $\vb{p}_{k+1} = \vb{r}_{k+1} + \beta_k\vb{p}_k$. Hipótesis de inducción: las dos propiedades valen hasta $k$, es decir, para todos los pares de índices $j < i \le k$." steps={[
+  { prompt: String.raw`Primero, un hecho auxiliar: ¿cuánto vale $\vb{p}_k\T\vb{r}_k$?`, options: [String.raw`$\vb{p}_k\T\vb{r}_k = \vb{r}_k\T\vb{r}_k$, porque $\vb{p}_k = \vb{r}_k + \beta_{k-1}\vb{p}_{k-1}$ y $\vb{p}_{k-1}\T\vb{r}_k = 0$.`, String.raw`$\vb{p}_k\T\vb{r}_k = 0$, porque las direcciones son conjugadas.`, String.raw`$\vb{p}_k\T\vb{r}_k = \vb{p}_k\T\mat{A}\vb{p}_k$.`], answer: 0, optionNotes: [String.raw`Correcto. $\vb{p}_{k-1}\T\vb{r}_k = \vb{p}_{k-1}\T\vb{r}_{k-1} - \alpha_{k-1}\vb{p}_{k-1}\T\mat{A}\vb{p}_{k-1} = 0$ por la definición de $\alpha_{k-1}$ (usando el mismo hecho en $k-1$, por inducción). Por eso $\alpha_k$ se puede escribir con $\vb{r}_k\T\vb{r}_k$ en el numerador.`, String.raw`La conjugación es entre direcciones a través de $\mat{A}$; $\vb{p}_k\T\vb{r}_k$ no es un producto de ese tipo. Si fuera cero, $\alpha_k$ sería cero y CG no avanzaría.`, String.raw`Eso solo pasaría si $\alpha_k = 1$; en general no.`] },
+  { prompt: String.raw`Ortogonalidad de $\vb{r}_{k+1}$ con $\vb{r}_k$. ¿Cómo la obtienes?`, options: [String.raw`$\vb{r}_k\T\vb{r}_{k+1} = \vb{r}_k\T\vb{r}_k - \alpha_k\vb{r}_k\T\mat{A}\vb{p}_k$, y como $\vb{r}_k = \vb{p}_k - \beta_{k-1}\vb{p}_{k-1}$ y $\vb{p}_{k-1}\T\mat{A}\vb{p}_k = 0$, queda $\vb{r}_k\T\mat{A}\vb{p}_k = \vb{p}_k\T\mat{A}\vb{p}_k$; con el valor de $\alpha_k$, la diferencia es cero.`, String.raw`Es inmediata porque $\vb{r}_{k+1}$ es el gradiente en $\vb{x}_{k+1}$ y $\vb{r}_k$ el gradiente en $\vb{x}_k$, y gradientes consecutivos son siempre ortogonales.`, String.raw`$\vb{r}_k\T\vb{r}_{k+1} = \vb{r}_k\T\vb{r}_k - \alpha_k\vb{r}_k\T\mat{A}\vb{p}_k$, y $\vb{r}_k\T\mat{A}\vb{p}_k = 0$ por la conjugación.`], answer: 0, optionNotes: [String.raw`Correcto: $\vb{r}_k\T\vb{r}_{k+1} = \vb{r}_k\T\vb{r}_k - \frac{\vb{r}_k\T\vb{r}_k}{\vb{p}_k\T\mat{A}\vb{p}_k}\vb{p}_k\T\mat{A}\vb{p}_k = 0$. Se usa la conjugación de $\vb{p}_k$ con $\vb{p}_{k-1}$ (hipótesis de inducción) y la simetría de $\mat{A}$.`, String.raw`Eso es cierto en el descenso más pronunciado, donde la dirección es el propio gradiente. En CG la búsqueda lineal es sobre $\vb{p}_k$, y la búsqueda exacta da $\vb{r}_{k+1} \perp \vb{p}_k$, no $\vb{r}_{k+1} \perp \vb{r}_k$; esto último necesita el argumento.`, String.raw`$\vb{r}_k\T\mat{A}\vb{p}_k$ no es cero: es $\vb{p}_k\T\mat{A}\vb{p}_k > 0$. La conjugación anula $\vb{p}_j\T\mat{A}\vb{p}_k$ con $j \neq k$, y $\vb{r}_k$ tiene componente sobre $\vb{p}_k$.`] },
+  { prompt: String.raw`Ahora $j < k$. ¿Por qué $\vb{r}_j\T\vb{r}_{k+1} = \vb{r}_j\T\vb{r}_k - \alpha_k\vb{r}_j\T\mat{A}\vb{p}_k$ es cero?`, options: [String.raw`$\vb{r}_j\T\vb{r}_k = 0$ por inducción, y $\vb{r}_j = \vb{p}_j - \beta_{j-1}\vb{p}_{j-1}$ (con $\vb{p}_{-1} = \vb{0}$) es combinación de direcciones con índice $< k$, todas conjugadas con $\vb{p}_k$.`, String.raw`Porque $\alpha_k$ es pequeño cuando $j$ es lejano.`, String.raw`Porque $\vb{r}_j$ y $\mat{A}\vb{p}_k$ están en espacios de Krylov de dimensión distinta.`], answer: 0, optionNotes: [String.raw`Correcto. Los dos términos se anulan por separado: el primero por la hipótesis sobre los residuos y el segundo por la hipótesis sobre las direcciones.`, String.raw`No es una cuestión de tamaño: la ortogonalidad es exacta, no aproximada.`, String.raw`Estar en espacios de dimensión distinta no implica ortogonalidad (los espacios de Krylov están encajados: uno contiene al otro). Hace falta la conjugación concreta.`] },
+  { prompt: String.raw`Conjugación de $\vb{p}_{k+1}$ con $\vb{p}_j$ para $j < k$. ¿Por qué $\vb{p}_{k+1}\T\mat{A}\vb{p}_j = \vb{r}_{k+1}\T\mat{A}\vb{p}_j + \beta_k\vb{p}_k\T\mat{A}\vb{p}_j$ se anula?`, options: [String.raw`El segundo término es cero por inducción. Para el primero, $\mat{A}\vb{p}_j = (\vb{r}_j - \vb{r}_{j+1})/\alpha_j$, y $\vb{r}_{k+1}$ es ortogonal a $\vb{r}_j$ y a $\vb{r}_{j+1}$ porque $j + 1 \le k$.`, String.raw`El primero es cero porque $\vb{r}_{k+1}$ es ortogonal a $\vb{p}_j$, y $\mat{A}$ no cambia la ortogonalidad.`, String.raw`Por la elección de $\beta_k$, que se hizo justo para anular ese producto.`], answer: 0, optionNotes: [String.raw`Correcto. Aquí está el truco que permite la recurrencia corta: $\mat{A}\vb{p}_j$ es una diferencia de dos residuos antiguos, y el residuo nuevo es ortogonal a todos ellos (pasos anteriores). Hace falta $\alpha_j \neq 0$, que se cumple porque $\vb{r}_j \neq \vb{0}$.`, String.raw`$\mat{A}$ sí cambia la ortogonalidad: $\vb{u} \perp \vb{v}$ no implica $\vb{u} \perp \mat{A}\vb{v}$. El argumento correcto reescribe $\mat{A}\vb{p}_j$ con residuos.`, String.raw`$\beta_k$ se elige para anular $\vb{p}_{k+1}\T\mat{A}\vb{p}_k$, el caso $j = k$. El caso $j < k$ es el que no se ha impuesto y hay que demostrar.`] },
+  { prompt: String.raw`Queda el caso $j = k$: $\vb{p}_{k+1}\T\mat{A}\vb{p}_k = 0$. ¿Por qué?`, options: [String.raw`$\vb{r}_{k+1}\T\mat{A}\vb{p}_k = (\vb{r}_{k+1}\T\vb{r}_k - \vb{r}_{k+1}\T\vb{r}_{k+1})/\alpha_k = -\vb{r}_{k+1}\T\vb{r}_{k+1}/\alpha_k$, y con $\beta_k\vb{p}_k\T\mat{A}\vb{p}_k = \frac{\vb{r}_{k+1}\T\vb{r}_{k+1}}{\vb{r}_k\T\vb{r}_k}\vb{p}_k\T\mat{A}\vb{p}_k = \vb{r}_{k+1}\T\vb{r}_{k+1}/\alpha_k$ la suma es cero.`, String.raw`Es cero porque $\vb{r}_{k+1}$ y $\vb{p}_k$ son ortogonales.`, String.raw`No hace falta demostrarlo: es la hipótesis de inducción.`], answer: 0, optionNotes: [String.raw`Correcto: la fórmula de $\beta_k$ con residuos es exactamente la que anula ese producto, gracias a $\vb{r}_{k+1}\T\vb{r}_k = 0$ del paso 2.`, String.raw`$\vb{r}_{k+1} \perp \vb{p}_k$ es cierto, pero aquí el producto pasa por $\mat{A}$: hace falta $\vb{r}_{k+1}\T\mat{A}\vb{p}_k$, no $\vb{r}_{k+1}\T\vb{p}_k$.`, String.raw`La hipótesis de inducción cubre índices hasta $k$; $\vb{p}_{k+1}$ es nueva.`] }
+]} conclusion="Por inducción, los residuos son mutuamente ortogonales y las direcciones mutuamente $\mat{A}$-conjugadas. Como $n + 1$ vectores no nulos ortogonales no caben en $\R^n$, algún $\vb{r}_k$ con $k \le n$ es nulo: en aritmética exacta CG termina en como mucho $n$ pasos." />
+
+<CodeExercise id="pcg-solo-productos" title="CG precondicionado con funciones" difficulty={3} prompt="Implementa `pcg(A_mv, b, M_inv, tol=1e-8, maxiter=1000)`, donde `A_mv(v)` devuelve $\mat{A}\vb{v}$ y `M_inv(r)` devuelve $\mat{M}\inv\vb{r}$ (las dos son funciones; no tienes la matriz). Empieza en $\vb{x}_0 = \vb{0}$ y para en cuanto $\norm{\vb{r}_k}_2 \le \text{tol}\,\norm{\vb{b}}_2$. Devuelve `(x, k)` con `k` el número de iteraciones hechas (0 si $\vb{b} = \vb{0}$). Cada iteración debe usar un solo producto con $\mat{A}$." starter={`import numpy as np
+
+def pcg(A_mv, b, M_inv, tol=1e-8, maxiter=1000):
+    """CG precondicionado: devuelve (x, k)."""
+    b = np.asarray(b, dtype=float)
+    x = np.zeros_like(b)
+    # tu código: r, z = M_inv(r), p, y el bucle con alpha y beta
+    return x, 0`} tests={`import numpy as np
+
+class Contador:
+    def __init__(self, A):
+        self._A = np.asarray(A, dtype=float)
+        self.llamadas = 0
+    def __call__(self, v):
+        self.llamadas += 1
+        return self._A @ v
+
+def _poisson1d(n):
+    return 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1)
+
+ident = lambda r: r
+
+def test_solucion():
+    "Resuelve Poisson 1D (n = 60) con la precisión pedida"
+    A = _poisson1d(60)
+    b = np.random.default_rng(0).normal(size=60)
+    x, k = pcg(lambda v: A @ v, b, ident, tol=1e-10, maxiter=500)
+    res = np.linalg.norm(b - A @ x) / np.linalg.norm(b)
+    assert res <= 1.5e-10, f"residuo relativo {res:.2e}, se pedía 1e-10"
+    assert 0 < k <= 120, f"iteraciones = {k}"
+
+def test_tres_autovalores():
+    "Con tres autovalores distintos, termina en como mucho 4 iteraciones"
+    d = np.repeat([1.0, 5.0, 20.0], 10)
+    b = np.random.default_rng(1).normal(size=30)
+    x, k = pcg(lambda v: d * v, b, ident, tol=1e-10)
+    assert k <= 4, f"esperaba unas 3 iteraciones (tres autovalores distintos), hiciste {k}"
+    assert np.allclose(d * x, b, atol=1e-8)
+
+def test_precondicionador():
+    "Con M = diag(A) en una diagonal mal escalada, una iteración"
+    d = 10.0 ** np.linspace(0, 6, 200)
+    b = np.ones(200)
+    _, k_sin = pcg(lambda v: d * v, b, ident, tol=1e-8, maxiter=1000)
+    x, k_con = pcg(lambda v: d * v, b, lambda r: r / d, tol=1e-8, maxiter=1000)
+    assert k_con == 1, f"con el precondicionador exacto debe bastar una iteración, hiciste {k_con}"
+    assert k_sin > 20, f"sin precondicionador deberían hacer falta muchas más ({k_sin}): ¿usas M_inv cuando no debes?"
+    assert np.allclose(d * x, b)
+
+def test_solo_productos():
+    "Un producto con A por iteración, y nada más"
+    A = _poisson1d(40)
+    A_mv = Contador(A)
+    b = np.ones(40)
+    x, k = pcg(A_mv, b, ident, tol=1e-8)
+    assert A_mv.llamadas <= k + 1, f"{A_mv.llamadas} productos para {k} iteraciones: reutiliza A p"
+    assert np.linalg.norm(b - A @ x) <= 1e-8 * np.linalg.norm(b) * 1.5
+
+def test_tolerancia_relativa():
+    "El criterio es relativo: escalar b no cambia las iteraciones"
+    A = _poisson1d(50)
+    b = np.random.default_rng(2).normal(size=50)
+    _, k1 = pcg(lambda v: A @ v, b, ident, tol=1e-8)
+    _, k2 = pcg(lambda v: A @ v, 1e-12 * b, ident, tol=1e-8)
+    _, k3 = pcg(lambda v: A @ v, 1e12 * b, ident, tol=1e-8)
+    assert abs(k1 - k2) <= 1 and abs(k1 - k3) <= 1, f"iteraciones {k1}, {k2}, {k3}: el criterio debe ser relativo a ||b||"
+
+def test_b_nulo():
+    "Con b = 0 devuelve x = 0 y k = 0"
+    A = _poisson1d(10)
+    x, k = pcg(lambda v: A @ v, np.zeros(10), ident)
+    assert k == 0 and np.all(x == 0)
+`} solution={`import numpy as np
+
+def pcg(A_mv, b, M_inv, tol=1e-8, maxiter=1000):
+    b = np.asarray(b, dtype=float)
+    x = np.zeros_like(b)
+    nb = np.linalg.norm(b)
+    if nb == 0:
+        return x, 0
+    r = b.copy()
+    z = M_inv(r)
+    p = z.copy()
+    rz = r @ z
+    for k in range(1, maxiter + 1):
+        Ap = A_mv(p)
+        alpha = rz / (p @ Ap)
+        x += alpha * p
+        r -= alpha * Ap
+        if np.linalg.norm(r) <= tol * nb:
+            return x, k
+        z = M_inv(r)
+        rz_nuevo = r @ z
+        p = z + (rz_nuevo / rz) * p
+        rz = rz_nuevo
+    return x, maxiter`} hints={[String.raw`Guarda $\vb{q} = \mat{A}\vb{p}_k$ en una variable: lo necesitas para $\alpha_k$ y para actualizar $\vb{r}$. Así haces un solo producto por iteración.`, String.raw`Con precondicionador, los productos escalares son $\vb{r}\T\vb{z}$, no $\vb{r}\T\vb{r}$, y la nueva dirección es $\vb{z} + \beta\vb{p}$.`, String.raw`El criterio de parada compara $\norm{\vb{r}}$ con $\text{tol}\cdot\norm{\vb{b}}$; trata aparte el caso $\vb{b} = \vb{0}$.`]} />
+
+## Resumen
+
+<KeyIdea>Cuando la matriz es enorme y casi vacía, se guarda solo lo que no es cero y se resuelve con productos matriz-vector: los métodos de Krylov eligen el mejor iterado en el espacio que generan esos productos, su velocidad la decide la forma del espectro (no solo $\kappa$), y precondicionar es el arte de agrupar ese espectro.</KeyIdea>
+
+- **Formatos.** COO para construir, CSR para $\mat{A}\vb{x}$ y por filas, CSC para $\mat{A}\T\vb{x}$ y factorizar. El producto disperso cuesta $2\,\text{nnz}$ flops y está limitado por la memoria. Insertar en CSR desplaza todo lo que viene detrás.
+- **Directos dispersos.** El orden de eliminación decide el relleno; grado mínimo y disección anidada lo reducen (en mallas 2D, $\bigO(n\log n)$ de memoria y $\bigO(n^{3/2})$ flops). La factorización simbólica separa el patrón de los números. En 2D son muy competitivos; en 3D, mucho menos.
+- **Estacionarios.** $\vb{e}_{k+1} = \mat{G}\vb{e}_k$, convergen si y solo si $\rho(\mat{G}) < 1$. En Poisson, $\rho = \cos\pi h$ y hacen falta $\bigO(n)$ iteraciones, pero eliminan deprisa las ondas cortas: son suavizadores, la base de multigrid.
+- **Krylov.** $\vb{x}_k \in \vb{x}_0 + \mathcal{K}_k$, con base ortonormal de Arnoldi (o de Lanczos, con recurrencia de tres términos, si $\mat{A}$ es simétrica).
+- **CG** minimiza el error en norma $A$, usa recurrencias cortas, converge con la cota $2((\sqrt\kappa - 1)/(\sqrt\kappa + 1))^k$ y, mejor aún, en unas pocas iteraciones por grupo de autovalores. Solo para simétricas definidas positivas.
+- **GMRES** minimiza el residuo para cualquier $\mat{A}$, con coste y memoria que crecen con $k$; se reinicia y se precondiciona con ILU. MINRES para simétricas indefinidas, BiCGSTAB si la memoria aprieta.
+- **Precondicionar** (Jacobi para escalas, IC(0) e ILU, multigrid) transforma el espectro; PCG necesita un $\mat{M}$ simétrico definido positivo.
+- **Sin matriz.** Basta con $\vb{v}\mapsto\mat{A}\vb{v}$: `LinearOperator`, productos hessiano-vector, Newton-CG, Lanczos para autovalores extremos (con su pérdida de ortogonalidad y sus fantasmas).
+
+**Conexiones.** Las EDP discretizadas con diferencias finitas o elementos finitos producen exactamente estos sistemas, y allí los resolverás con multigrid (tema de EDP numéricas). CG es también un método de optimización de cuadráticas; su versión no lineal y Newton-CG aparecen en optimización. Los procesos gaussianos escalables resuelven sus sistemas con CG precondicionado y productos con el núcleo. Y los laplacianos de grafos grandes, como el <Ref to="m25.combinatorial-laplacian">laplaciano combinatorio</Ref>, se guardan en CSR y se tratan con Lanczos y CG.
