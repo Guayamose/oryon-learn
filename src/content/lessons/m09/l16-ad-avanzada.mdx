@@ -1,0 +1,1488 @@
+---
+lesson: m09-l16
+status: completa
+---
+
+import HvpProbe from '@/widgets/m09/l16/HvpProbe';
+import JacobianColoring from '@/widgets/m09/l16/JacobianColoring';
+import ImplicitVsUnrolled from '@/widgets/m09/l16/ImplicitVsUnrolled';
+import AdjointOdeFlow from '@/widgets/m09/l16/AdjointOdeFlow';
+import CheckpointSchedule from '@/widgets/m09/l16/CheckpointSchedule';
+
+## Motivación: tres problemas que autograd no resuelve solo
+
+Con las dos lecciones anteriores sabes calcular un JVP en modo forward y un gradiente en modo reverse por el coste de unas pocas evaluaciones de la función. Eso basta para entrenar una red con descenso por gradiente. No basta para tres problemas que aparecen en cuanto haces algo un poco más ambicioso:
+
+- **Curvatura.** Un método de Newton, un análisis de la nitidez de un mínimo o una función de influencia necesitan el hessiano $\mat{H} = \hess f$ de una pérdida con $n = 10^6$ parámetros. Formarlo cuesta $n$ gradientes y $10^{12}$ números: 4 TB en float32. Pero casi todos esos algoritmos solo usan productos $\mat{H}\vb{v}$, y un producto cuesta lo mismo que unos pocos gradientes.
+- **Capas definidas como solución de un problema.** Una Deep Equilibrium Model define su capa como el punto fijo $\vb{z}^* = g(\vb{z}^*, \theta)$; una capa de optimización, como el mínimo de una energía. Retropropagar por las 200 iteraciones del solver guarda 200 estados y da la derivada del solver truncado, no la de la solución. El <Ref to="m03.implicit-function-theorem">teorema de la función implícita</Ref> da la derivada de la solución con un estado y un sistema lineal.
+- **Simulaciones largas.** Ajustar los parámetros de una EDO, de un modelo climático o de una Neural ODE exige el gradiente de algo que depende de miles de pasos de un integrador. El modo reverse guarda los miles de estados; el <Ref to="m03.adjoint-method">método adjunto</Ref> continuo no guarda ninguno pero puede dar un gradiente inservible; el checkpointing binomial guarda $\bigO(\log n)$ estados a cambio de recomputar.
+
+Las tres tienen la misma estructura: la teoría matemática (el producto hessiano-vector, la función implícita y el adjunto continuo) ya la viste en el curso de cálculo. Lo que añade esta lección es convertirla en algoritmos con coste, memoria y precisión controlados, y saber cuándo cada uno da el número correcto. Al final tendrás un HVP sobre el motor propio, Newton-CG, un compresor de jacobianos dispersos, reglas de derivada propias verificadas, una capa implícita en la GPU y tres formas de calcular el gradiente de una simulación, con sus fallos medidos.
+
+## Composición de modos: derivar el programa del gradiente
+
+El gradiente que calcula el modo reverse es, a su vez, un programa: una secuencia de operaciones elementales que recibe $\vb{x}$ y devuelve $\nabla f(\vb{x})$. Nada impide aplicarle otra vez la diferenciación automática. Como hay dos modos, hay cuatro composiciones, y el <Ref to="m03.hessian-vector-product">producto hessiano-vector</Ref> sale de cualquiera de ellas.
+
+<Definition title="Producto hessiano-vector por composición de modos">
+Sea $f: \R^n \to \R$ de clase $C^2$ y $\vb{v} \in \R^n$. El producto hessiano-vector es la derivada direccional del gradiente,
+
+$$
+\mat{H}(\vb{x})\vb{v} = \frac{d}{dr}\nabla f(\vb{x} + r\vb{v})\Big|_{r=0} = \nabla_{\vb{x}}\big(\nabla f(\vb{x})\T\vb{v}\big),
+$$
+
+donde la segunda igualdad usa la simetría de $\mat{H}$. La <Concept id="m09.mode-composition">composición de modos</Concept> calcula esta cantidad aplicando un modo de AD al programa que produce otro: **forward sobre reverse** es un JVP del programa del gradiente (la primera expresión); **reverse sobre forward** es el gradiente de la función escalar $\vb{x} \mapsto \nabla f(\vb{x})\T\vb{v}$ calculada con un JVP; **reverse sobre reverse** es el gradiente de esa misma función con $\nabla f$ calculado en modo reverse.
+</Definition>
+
+¿Qué cuesta cada una? Llama $C$ al coste de evaluar $f$, $\omega_F$ al factor del modo forward (como mucho 4 en el modelo de operaciones de la <Ref to="m09.forward-mode-ad">lección del modo forward</Ref>) y $\omega_R$ al del modo reverse (la constante del <Ref to="m09.cheap-gradient-principle">principio del gradiente barato</Ref>).
+
+| Composición | Qué se ejecuta | Coste de un $\mat{H}\vb{v}$ | Memoria |
+|---|---|---|---|
+| forward sobre reverse | el programa del gradiente con duales | $\le \omega_F\,\omega_R\,C$ | la cinta de $f$, con cada entrada doble |
+| reverse sobre forward | la cinta del programa tangente, recorrida hacia atrás | $\le \omega_R\,\omega_F\,C$ | la cinta del programa tangente, mayor que la de $f$ |
+| reverse sobre reverse | la cinta de la pasada hacia atrás, recorrida hacia atrás | $\le \omega_R^2\,C$ | la cinta de $f$ más la de su pasada hacia atrás |
+| forward sobre forward | hiperduales: $\vb{u}\T\mat{H}\vb{w}$ por pasada | $n$ pasadas, $\bigO(n\,C)$ | mínima |
+
+<Theorem title="Coste del HVP">
+Si $f$ se evalúa con un programa de coste $C$ compuesto de operaciones elementales de clase $C^2$, forward sobre reverse calcula $\mat{H}(\vb{x})\vb{v}$ exactamente (salvo redondeo) con coste $\le \omega_F\,\omega_R\,C$, independiente de $n$. Formar $\mat{H}$ con $n$ productos cuesta $\le n\,\omega_F\,\omega_R\,C$ y $n^2$ de memoria.
+</Theorem>
+
+<Proof>
+El modo reverse produce $\nabla f(\vb{x})$ con un programa de operaciones elementales (las de $f$ y sus derivadas locales) de coste $\le \omega_R C$. Cada derivada local $\varphi'(u)$ es derivable porque $\varphi \in C^2$, así que ese programa es él mismo diferenciable y el modo forward le aplica el teorema del JVP: una pasada con la semilla $\vb{v}$ da $\mat{J}_{\nabla f}(\vb{x})\vb{v}$ con coste $\le \omega_F$ veces el del programa. Como $\mat{J}_{\nabla f} = \mat{H}$, el resultado es $\mat{H}\vb{v}$. La aritmética de duales no trunca nada: el único error es el de redondeo de las operaciones.
+</Proof>
+
+¿Por qué no da igual cuál usar? Las dos primeras filas cuestan lo mismo en operaciones, pero no en memoria ni en gastos generales. Forward sobre reverse ejecuta la pasada hacia atrás una sola vez, arrastrando tangentes: no tiene que grabar esa pasada para recorrerla después. Reverse sobre reverse sí: graba la pasada hacia atrás de $f$ y después la invierte. La guía de JAX (The Autodiff Cookbook) lo resume así: el modo forward tiene menos gastos generales que el reverse, así que conviene dejarlo fuera, y en su medida de ejemplo forward sobre reverse tardó 2.76 ms, reverse sobre forward 8.83 ms, reverse sobre reverse 13.2 ms y formar el hessiano completo 28.5 ms. En el laboratorio de PyTorch verás que la diferencia depende mucho de la implementación.
+
+### El operador R de Pearlmutter
+
+En 1994, mucho antes de que las librerías de AD fueran la herramienta habitual en redes neuronales, Barak Pearlmutter mostró cómo calcular $\mat{H}\vb{v}$ exactamente, sin aproximaciones, para cualquier red y con un coste del orden del de un gradiente. Definió el operador
+
+$$
+\mathcal{R}_{\vb{v}}\{h(\vb{x})\} = \frac{d}{dr}h(\vb{x} + r\vb{v})\Big|_{r=0},
+$$
+
+que cumple las reglas de una derivada ($\mathcal{R}\{\vb{x}\} = \vb{v}$, $\mathcal{R}\{c\} = 0$, linealidad, producto y $\mathcal{R}\{\varphi(a)\} = \varphi'(a)\mathcal{R}\{a\}$), y lo aplicó a cada ecuación de la pasada hacia delante y de la retropropagación. Para una capa $\vb{a}_\ell = \mat{W}_\ell\vb{h}_{\ell-1}$, $\vb{h}_\ell = \sigma(\vb{a}_\ell)$, con retropropagación $\vb{\delta}_\ell = \sigma'(\vb{a}_\ell)\odot(\mat{W}_{\ell+1}\T\vb{\delta}_{\ell+1})$ y $\partial L/\partial\mat{W}_\ell = \vb{\delta}_\ell\vb{h}_{\ell-1}\T$, y una dirección $\mat{V}_\ell$ para cada matriz de pesos:
+
+$$
+\begin{aligned}
+\mathcal{R}\{\vb{a}_\ell\} &= \mat{V}_\ell\vb{h}_{\ell-1} + \mat{W}_\ell\,\mathcal{R}\{\vb{h}_{\ell-1}\}, \qquad \mathcal{R}\{\vb{h}_\ell\} = \sigma'(\vb{a}_\ell)\odot\mathcal{R}\{\vb{a}_\ell\},\\
+\mathcal{R}\{\vb{\delta}_\ell\} &= \sigma''(\vb{a}_\ell)\odot\mathcal{R}\{\vb{a}_\ell\}\odot(\mat{W}_{\ell+1}\T\vb{\delta}_{\ell+1}) + \sigma'(\vb{a}_\ell)\odot\big(\mat{V}_{\ell+1}\T\vb{\delta}_{\ell+1} + \mat{W}_{\ell+1}\T\mathcal{R}\{\vb{\delta}_{\ell+1}\}\big),\\
+\mathcal{R}\Big\{\frac{\partial L}{\partial\mat{W}_\ell}\Big\} &= \mathcal{R}\{\vb{\delta}_\ell\}\,\vb{h}_{\ell-1}\T + \vb{\delta}_\ell\,\mathcal{R}\{\vb{h}_{\ell-1}\}\T.
+\end{aligned}
+$$
+
+Las últimas cantidades, juntas, son $\mat{H}\vb{v}$. Mira lo que es: una pasada hacia delante que propaga $\mathcal{R}\{\cdot\}$ junto a los valores y una pasada hacia atrás que propaga $\mathcal{R}\{\vb{\delta}\}$ junto a los $\vb{\delta}$. Es exactamente forward sobre reverse escrito a mano: $\mathcal{R}\{\cdot\}$ es la parte $\eps$ de un número dual. Hoy no se escribe a mano, pero el operador R sigue siendo la forma de leer qué hace la composición.
+
+<Intuition>
+$\mat{H}\vb{v}$ es cuánto cambia el gradiente cuando te mueves un poco en la dirección $\vb{v}$. Si te mueves $\delta$, el gradiente pasa de $\nabla f(\vb{x})$ a aproximadamente $\nabla f(\vb{x}) + \delta\,\mat{H}\vb{v}$. Y $\vb{v}\T\mat{H}\vb{v}$, con $\vb{v}$ unitario, es la curvatura de $f$ a lo largo de esa recta: la segunda derivada de $t \mapsto f(\vb{x} + t\vb{v})$.
+</Intuition>
+
+<Figure title="Sonda de curvatura con HVP" interactive caption="Arrastra el punto $\vb{p}$ y la punta de la dirección unitaria $\vb{v}$. La flecha naranja fuerte es $\nabla f(\vb{p})$; la tenue, $\nabla f(\vb{p} + \delta\vb{v})$; la magenta, $\delta\,\mat{H}\vb{v}$ colocada en la punta de la primera: para $\delta$ pequeño, el HVP es lo que le falta al gradiente de $\vb{p}$ para convertirse en el de $\vb{p} + \delta\vb{v}$. Baja $\delta$ y compara las dos lecturas de color. A la derecha, el corte $\varphi(t) = f(\vb{p} + t\vb{v})$ y la parábola cuya curvatura es $\vb{v}\T\mat{H}\vb{v}$. Pulsa «Iterar»: cada paso hace $\vb{v} \leftarrow \mat{H}\vb{v}/\norm{\mat{H}\vb{v}}$ y la dirección gira hasta la de mayor curvatura en valor absoluto. Prueba la silla: ¿cuándo sale negativa la curvatura? Todo se calcula con números hiperduales, sin diferencias finitas.">
+  <HvpProbe client:visible />
+</Figure>
+
+En el estado inicial, en el valle curvado con $\vb{p} = (-0.6, 0.9)$, $\vb{v} = \vb{e}_1$ y $\delta = 0.3$, el HVP exacto es $\mat{H}\vb{v} = (4.88, 9.6)$, pero la diferencia de gradientes $(\nabla f(\vb{p} + \delta\vb{v}) - \nabla f(\vb{p}))/\delta$ vale $(-2.32, 7.2)$: la flecha magenta no cierra el triángulo, porque en un valle tan curvado el hessiano cambia mucho en $0.3$ unidades. Con $\delta = 0.05$ la diferencia ya es $(3.48, 9.2)$ y con $0.02$, $(4.31, 9.44)$: se acerca a $\mat{H}\vb{v}$ con un error $\bigO(\delta)$, el de una diferencia progresiva. El HVP de la AD no tiene ese error porque no hay $\delta$. En ese mismo punto el hessiano es indefinido, con autovalores $16.17$ y $-3.29$, aunque la curvatura a lo largo de $\vb{e}_1$ sea positiva ($4.88$). La iteración de potencia alinea $\vb{v}$ con el autovector de $16.17$ en pocos pasos porque el cociente de los módulos es $0.2$; cuanto más cerca de 1 esté ese cociente, más pasos necesita. En la silla el autovalor de mayor módulo puede ser negativo, y la iteración converge a él igualmente: la potencia busca el mayor $\abs{\lambda}$, no el mayor $\lambda$.
+
+## Laboratorio 1: HVP y Newton-CG con el motor propio
+
+El motor de esta celda junta los de las dos lecciones anteriores en su forma mínima: un `Dual` (el de la <Ref to="m09.dual-numbers">lección de los números duales</Ref>) y una cinta `Var` del <Ref to="m09.reverse-mode-ad">modo reverse</Ref> recorrida en <Ref to="m09.tape-topological-order">orden topológico</Ref>. La única decisión de diseño que importa es que la cinta es genérica: guarda en `val` y en las derivadas locales lo que le den, floats o duales, y las funciones elementales despachan por tipo. Si llamas a `grad` con entradas $x_i + v_i\eps$, la pasada hacia atrás opera con duales sin saberlo y cada componente del gradiente sale con su derivada direccional en la parte $\eps$: forward sobre reverse en una línea.
+
+```python run title="Forward sobre reverse: un HVP con el motor propio"
+import math, time
+import numpy as np
+
+# ---------- modo forward: duales mínimos (los de la lección 14) ----------
+class Dual:
+    __slots__ = ("val", "tan")
+    def __init__(self, val, tan=0.0):
+        self.val, self.tan = val, tan
+    def __add__(self, o):
+        return Dual(self.val + o.val, self.tan + o.tan) if isinstance(o, Dual) else Dual(self.val + o, self.tan)
+    __radd__ = __add__
+    def __sub__(self, o):
+        return Dual(self.val - o.val, self.tan - o.tan) if isinstance(o, Dual) else Dual(self.val - o, self.tan)
+    def __rsub__(self, o):
+        return Dual(o - self.val, -self.tan)
+    def __neg__(self):
+        return Dual(-self.val, -self.tan)
+    def __mul__(self, o):
+        if isinstance(o, Dual):
+            return Dual(self.val * o.val, self.tan * o.val + self.val * o.tan)
+        return Dual(self.val * o, self.tan * o)
+    __rmul__ = __mul__
+    def __truediv__(self, o):
+        if isinstance(o, Dual):
+            w = self.val / o.val
+            return Dual(w, (self.tan - w * o.tan) / o.val)
+        return Dual(self.val / o, self.tan / o)
+    def __rtruediv__(self, o):
+        w = o / self.val
+        return Dual(w, -w * self.tan / self.val)
+    def __pow__(self, p):
+        return Dual(self.val ** p, p * self.val ** (p - 1) * self.tan)
+    def __lt__(self, o): return self.val < (o.val if isinstance(o, Dual) else o)
+    def __gt__(self, o): return self.val > (o.val if isinstance(o, Dual) else o)
+    def __repr__(self): return f"Dual({self.val!r}, {self.tan!r})"
+
+# ---------- modo reverse: una cinta cuyos valores pueden ser floats o duales ----------
+class Var:
+    """Nodo de la cinta. val y las parciales locales usan aritmética genérica: si son duales, la pasada
+    hacia atrás arrastra tangentes y el gradiente sale con su derivada direccional (forward sobre reverse)."""
+    __slots__ = ("val", "padres")
+    def __init__(self, val, padres=()):
+        self.val, self.padres = val, padres
+    def __add__(self, o):
+        if isinstance(o, Var):
+            return Var(self.val + o.val, ((self, 1.0), (o, 1.0)))
+        return Var(self.val + o, ((self, 1.0),))
+    __radd__ = __add__
+    def __sub__(self, o):
+        if isinstance(o, Var):
+            return Var(self.val - o.val, ((self, 1.0), (o, -1.0)))
+        return Var(self.val - o, ((self, 1.0),))
+    def __rsub__(self, o):
+        return Var(o - self.val, ((self, -1.0),))
+    def __neg__(self):
+        return Var(-self.val, ((self, -1.0),))
+    def __mul__(self, o):
+        if isinstance(o, Var):
+            return Var(self.val * o.val, ((self, o.val), (o, self.val)))
+        return Var(self.val * o, ((self, o),))
+    __rmul__ = __mul__
+    def __truediv__(self, o):
+        if isinstance(o, Var):
+            w = self.val / o.val
+            return Var(w, ((self, 1.0 / o.val), (o, -1.0 * w / o.val)))
+        return Var(self.val / o, ((self, 1.0 / o),))
+    def __pow__(self, p):
+        return Var(self.val ** p, ((self, p * self.val ** (p - 1)),))
+
+def _elemental(f, df):
+    """f sobre floats; df(u) escrita con las propias funciones genéricas, para que valga con duales."""
+    def g(x):
+        if isinstance(x, Var):
+            return Var(g(x.val), ((x, df(x.val)),))
+        if isinstance(x, Dual):
+            return Dual(f(x.val), df(x.val) * x.tan)
+        if isinstance(x, np.ndarray):
+            return np.array([g(xi) for xi in x], dtype=object)
+        if hasattr(x, "_elemental"):          # otros tipos (el trazador de dispersión) la interceptan
+            return x._elemental()
+        return f(x)
+    return g
+
+exp = _elemental(math.exp, lambda u: exp(u))
+log = _elemental(math.log, lambda u: 1.0 / u)
+sin = _elemental(math.sin, lambda u: cos(u))
+cos = _elemental(math.cos, lambda u: -sin(u))
+tanh = _elemental(math.tanh, lambda u: 1.0 - tanh(u) ** 2)
+
+def _orden(y):
+    """Orden topológico de la cinta (DFS iterativo)."""
+    orden, visto, pila = [], set(), [(y, False)]
+    while pila:
+        nodo, hecho = pila.pop()
+        if hecho:
+            orden.append(nodo); continue
+        if id(nodo) in visto:
+            continue
+        visto.add(id(nodo))
+        pila.append((nodo, True))
+        for p, _ in nodo.padres:
+            if id(p) not in visto:
+                pila.append((p, False))
+    return orden
+
+def grad(f, x):
+    """Valor y gradiente de f: R^n -> R en modo reverse. Las entradas pueden ser floats o duales.
+    Una parcial local puede ser una función del adjunto (para las reglas propias de más abajo)."""
+    xs = np.array([Var(xi) for xi in x], dtype=object)
+    y = f(xs)
+    adj = {id(y): 1.0}
+    for nodo in reversed(_orden(y)):
+        a = adj.get(id(nodo))
+        if a is None:
+            continue
+        for p, d in nodo.padres:
+            adj[id(p)] = adj.get(id(p), 0.0) + (d(a) if callable(d) else a * d)
+    return y.val, [adj.get(id(xi), 0.0) for xi in xs]
+
+def hvp(f, x, v):
+    """Forward sobre reverse: el gradiente calculado con entradas x + v·ε. Su parte ε es H v."""
+    _, g = grad(f, [Dual(float(xi), float(vi)) for xi, vi in zip(x, v)])
+    return np.array([gi.tan if isinstance(gi, Dual) else 0.0 for gi in g])
+
+def gradiente(f, x):
+    val, g = grad(f, [float(xi) for xi in x])
+    return val, np.array(g, dtype=float)
+
+# --- validación 1: cuadrática, cuyo hessiano exacto es (A + A^T)/2 ---
+rng = np.random.default_rng(0)
+n = 6
+A = rng.normal(size=(n, n)); b = rng.normal(size=n)
+cuad = lambda x: 0.5 * (x @ (A @ x)) + b @ x
+x0, v = rng.normal(size=n), rng.normal(size=n)
+print("cuadrática: |Hv - (A+A^T)v/2| =", np.max(np.abs(hvp(cuad, x0, v) - 0.5 * (A + A.T) @ v)))
+
+# --- validación 2: Rosenbrock en R^10 frente al hessiano analítico y a diferencias de gradientes ---
+def rosen(x):
+    return sum(100.0 * (x[i + 1] - x[i] ** 2) ** 2 + (1.0 - x[i]) ** 2 for i in range(len(x) - 1))
+
+def rosen_hess(x):
+    n = len(x); H = np.zeros((n, n))
+    for i in range(n - 1):
+        H[i, i] += 1200 * x[i] ** 2 - 400 * x[i + 1] + 2
+        H[i + 1, i + 1] += 200
+        H[i, i + 1] += -400 * x[i]; H[i + 1, i] += -400 * x[i]
+    return H
+
+x = rng.normal(size=10); v = rng.normal(size=10)
+Hv = hvp(rosen, x, v)
+print("Rosenbrock: error relativo frente al hessiano analítico =", np.linalg.norm(Hv - rosen_hess(x) @ v) / np.linalg.norm(Hv))
+for h in (1e-3, 1e-5, 1e-7):
+    dif = (gradiente(rosen, x + h * v)[1] - gradiente(rosen, x - h * v)[1]) / (2 * h)
+    print(f"  diferencia central de gradientes, h = {h:.0e}: error relativo {np.linalg.norm(dif - Hv) / np.linalg.norm(Hv):.1e}")
+
+# --- coste: un HVP frente a un gradiente y frente a formar el hessiano con n HVPs ---
+def cronometra(fn, rep):
+    t = time.perf_counter()
+    for _ in range(rep):
+        fn()
+    return (time.perf_counter() - t) / rep
+for n in (20, 80):
+    x = rng.normal(size=n); v = rng.normal(size=n)
+    tg = cronometra(lambda: gradiente(rosen, x), 5)
+    th = cronometra(lambda: hvp(rosen, x, v), 5)
+    print(f"n = {n:3d}: HVP / gradiente = {th / tg:.1f}   hessiano completo (n HVPs) / gradiente ≈ {n * th / tg:.0f}")
+```
+
+El HVP del motor coincide con el hessiano exacto de la cuadrática y con el analítico de Rosenbrock hasta el redondeo ($10^{-16}$). La diferencia central de gradientes, en cambio, tiene los dos errores de la <Ref to="m09.optimal-step-size">elección del paso</Ref>: $8.5\times 10^{-7}$ con $h = 10^{-3}$ (truncamiento), $8.8\times 10^{-11}$ con $h = 10^{-5}$ (cerca del óptimo, del orden de $u^{2/3}$) y $5.9\times 10^{-10}$ con $h = 10^{-7}$ (redondeo). En coste, el HVP sale por unos dos gradientes en este motor (el cociente varía entre ejecuciones; en las de comprobación estuvo entre 1.5 y 2), con independencia de $n$, mientras que formar el hessiano cuesta $n$ veces eso. Fíjate en que el cociente es menor que $\omega_F$: en un motor interpretado buena parte del coste es el propio intérprete, que se paga una vez por nodo tanto con floats como con duales.
+
+### Newton-CG: Newton sin hessiano
+
+El paso de Newton resuelve $\mat{H}_k\vb{p} = -\nabla f_k$. El <Ref to="m09.conjugate-gradient">gradiente conjugado</Ref> resuelve ese sistema tocando $\mat{H}_k$ solo a través de productos $\mat{H}_k\vb{d}$, es decir, como un <Ref to="m09.matrix-free-operators">operador sin matriz</Ref>. Con un HVP cada iteración de CG cuesta un par de gradientes y la memoria es la de unos pocos vectores. Dos detalles convierten esta idea en el método de <Ref to="m06.newton-cg">Newton-CG</Ref> (también llamado Newton truncado):
+
+- **Resolver solo lo necesario.** Lejos del mínimo no merece la pena resolver el sistema con precisión. La teoría de los métodos de Newton inexactos (Dembo, Eisenstat y Steihaug, 1982) dice que si el residuo cumple $\norm{\mat{H}_k\vb{p}_k + \nabla f_k} \le \eta_k\norm{\nabla f_k}$ con $\eta_k \to 0$, la convergencia local es superlineal, y cuadrática si $\eta_k = \bigO(\norm{\nabla f_k})$. La elección habitual, la del algoritmo 7.1 de Nocedal y Wright, es $\eta_k = \min(0.5, \sqrt{\norm{\nabla f_k}})$.
+- **Curvatura negativa.** CG supone $\mat{H}$ definida positiva. Si en una iteración $\vb{d}\T\mat{H}\vb{d} \le 0$, el modelo cuadrático no tiene mínimo en esa dirección: se para y se devuelve el último iterado (o $-\nabla f$ si es la primera iteración), que sigue siendo una dirección de descenso. Es el mismo número que la sonda de curvatura mostraba en rojo.
+
+```python run title="Newton-CG, Lanczos y potencia con HVPs"
+import numpy as np
+from scipy.optimize import minimize
+from scipy.sparse.linalg import LinearOperator, eigsh
+
+def cg_truncado(Hv, g, tol, maxit):
+    """CG de la lección 7 sobre H p = -g, parando si encuentra curvatura no positiva (Newton-CG truncado)."""
+    p = np.zeros_like(g); r = -g.copy(); d = r.copy(); rr = r @ r; usados = 0
+    for _ in range(maxit):
+        Hd = Hv(d); usados += 1
+        dHd = d @ Hd
+        if dHd <= 1e-12 * (d @ d):              # curvatura negativa o nula: H no es definida positiva aquí
+            return (p if p.any() else -g), usados, True
+        a = rr / dHd
+        p = p + a * d; r = r - a * Hd
+        rr_nuevo = r @ r
+        if np.sqrt(rr_nuevo) <= tol:
+            break
+        d = r + (rr_nuevo / rr) * d; rr = rr_nuevo
+    return p, usados, False
+
+def newton_cg(f, x0, tol=1e-8, maxit=200):
+    x = np.array(x0, dtype=float); total_hvp = 0; negativas = 0; normas = []
+    for k in range(maxit):
+        fx, g = gradiente(f, x)
+        ng = np.linalg.norm(g); normas.append(ng)
+        if ng < tol:
+            break
+        eta = min(0.5, np.sqrt(ng)) * ng                  # forzado de Nocedal y Wright, algoritmo 7.1
+        p, usados, neg = cg_truncado(lambda d: hvp(f, x, d), g, eta, 2 * len(x))
+        total_hvp += usados; negativas += neg
+        t = 1.0                                            # búsqueda lineal de Armijo con retroceso
+        while f(x + t * p) > fx + 1e-4 * t * (g @ p):
+            t *= 0.5
+        x = x + t * p
+    return x, k, total_hvp, negativas, normas
+
+x0 = np.zeros(10)
+x, it, nh, neg, normas = newton_cg(rosen, x0)
+print(f"Rosenbrock n = 10: {it} iteraciones de Newton, {nh} HVPs, {neg} con curvatura negativa, error final {np.max(np.abs(x - 1)):.1e}")
+print("  |grad| en las últimas iteraciones:", " ".join(f"{g:.1e}" for g in normas[-5:]))
+for metodo, extra in (("Newton-CG", dict(hessp=lambda x, p: hvp(rosen, x, p))), ("BFGS", {})):
+    r = minimize(lambda x: gradiente(rosen, x)[0], x0, jac=lambda x: gradiente(rosen, x)[1], method=metodo, **extra)
+    print(f"scipy {metodo:9s}: {r.nit} iteraciones, {r.njev} gradientes, {getattr(r, 'nhev', 0)} HVPs, error {np.max(np.abs(r.x - 1)):.1e}")
+
+# regresión logística con regularización L2 y características de escalas muy distintas
+rng = np.random.default_rng(1)
+N, d, lam = 80, 4, 1e-2
+X = rng.normal(size=(N, d)) * np.array([3.0, 1.0, 0.3, 0.1])
+w_real = np.array([1.0, -2.0, 3.0, 0.5])
+y = np.where(rng.random(N) < 1 / (1 + np.exp(-X @ w_real)), 1.0, -1.0)
+
+def logistica(w):
+    z = X @ w
+    return sum(log(1.0 + exp(-yi * zi)) for yi, zi in zip(y, z)) / N + 0.5 * lam * (w @ w)
+
+def logistica_hess(w):
+    s = 1 / (1 + np.exp(-X @ w))
+    return X.T @ (X * (s * (1 - s))[:, None]) / N + lam * np.eye(d)
+
+v = rng.normal(size=d)
+print("\nlogística: |HVP - H v| =", np.max(np.abs(hvp(logistica, np.full(d, 0.3), v) - logistica_hess(np.full(d, 0.3)) @ v)))
+w, it, nh, neg, normas = newton_cg(logistica, np.zeros(d), tol=1e-10)
+print(f"logística: {it} iteraciones de Newton, {nh} HVPs; |grad| por iteración:", " ".join(f"{g:.0e}" for g in normas))
+
+# espectro del hessiano en el óptimo sin formarlo: potencia y Lanczos
+ev = np.linalg.eigvalsh(logistica_hess(w))
+q = np.ones(d) / 2
+for k in range(1, 9):
+    Hq = hvp(logistica, w, q); rayleigh = q @ Hq; q = Hq / np.linalg.norm(Hq)
+    if k in (1, 2, 4, 8):
+        print(f"potencia, {k} HVPs: error relativo de λ_max {abs(rayleigh - ev[-1]) / ev[-1]:.1e}")
+Hop = LinearOperator((d, d), matvec=lambda u: hvp(logistica, w, np.ravel(u)), dtype=float)
+print("Lanczos (eigsh), extremos:", np.round(eigsh(Hop, k=2, which="BE", return_eigenvectors=False), 6))
+print("eigvalsh de H formada:   ", np.round(ev, 6), f"  condición {ev[-1] / ev[0]:.1f},  λ2/λ1 = {ev[-2] / ev[-1]:.3f}")
+```
+
+Lee los resultados con cuidado, porque dicen cosas distintas en cada problema.
+
+- **Rosenbrock en $\R^{10}$.** Newton-CG llega al mínimo $(1, \dots, 1)$ con una norma del gradiente que, en las últimas iteraciones, cae más deprisa que linealmente: es la convergencia superlineal de la teoría. Pero necesita 56 iteraciones y 215 HVPs, y en 7 de ellas CG encuentra curvatura negativa: el valle es estrecho y curvo, el modelo cuadrático solo vale cerca y la búsqueda lineal recorta los pasos. BFGS, sin un solo HVP, necesita un número de iteraciones parecido. Newton no es mágico lejos del mínimo; su ventaja es la convergencia local y que no depende del condicionamiento.
+- **Regresión logística.** El problema es convexo y suave, y Newton-CG lo resuelve en unas pocas iteraciones con un puñado de HVPs, con la norma del gradiente bajando de forma cuadrática al final. El hessiano en el óptimo tiene número de condición $\kappa = 32.3$. En un problema cuadrático con ese condicionamiento, el descenso por gradiente con el paso óptimo reduce el error un factor $(\kappa - 1)/(\kappa + 1) \approx 0.94$ por iteración: unas 480 iteraciones para ganar los 13 órdenes de magnitud que Newton gana en 7.
+- **Espectro.** Con $\lambda_2/\lambda_1 = 0.15$ la <Ref to="m09.power-iteration">iteración de potencia</Ref> converge en muy pocos HVPs, y Lanczos (`eigsh` sobre un `LinearOperator` que solo sabe hacer HVPs) da los dos extremos del espectro sin haber formado $\mat{H}$. Con $n = 10^7$ parámetros, este es el único modo de mirar la curvatura de una red: es lo que hacen las herramientas de análisis del <Ref to="m06.hessian-spectrum">espectro del hessiano</Ref> en redes reales.
+
+## Estrategias para calcular jacobianos
+
+Para $F: \R^n \to \R^m$, cada pasada forward da una columna $\mat{J}\vb{e}_j$ y cada pasada reverse una fila $\vb{e}_i\T\mat{J}$. Las <Concept id="m09.jacobian-computation-strategies">estrategias para calcular jacobianos</Concept> eligen cuántas pasadas, de qué tipo y con qué semillas:
+
+| Estrategia | Pasadas | Coste aproximado | Cuándo |
+|---|---|---|---|
+| `jacfwd` | $n$ JVPs (vectorizados) | $n\,\omega_F\,C$ | $n \ll m$: pocas entradas, muchas salidas |
+| `jacrev` | $m$ VJPs (vectorizados) | $m\,\omega_R\,C$, más la cinta | $m \ll n$: pocas salidas |
+| coloreado de columnas | $p$ JVPs, $p$ = número de colores | $p\,\omega_F\,C$ | $\mat{J}$ dispersa con filas cortas |
+| coloreado de filas | $q$ VJPs | $q\,\omega_R\,C$ | $\mat{J}$ dispersa con columnas cortas |
+| bidireccional | $p$ JVPs + $q$ VJPs | | pocas filas o columnas densas |
+
+`vmap` no cambia el número de pasadas: las ejecuta a la vez, convirtiendo $n$ productos matriz-vector en un producto matriz-matriz. En la GPU eso es la diferencia entre lanzar $n$ núcleos pequeños y uno grande, y en el laboratorio de PyTorch lo medirás.
+
+### Compresión de jacobianos dispersos
+
+La <Ref to="m09-l14">lección del modo forward</Ref> ya mostró que un jacobiano tridiagonal se obtiene con tres semillas. Aquí está la teoría completa, de Curtis, Powell y Reid (1974), en el lenguaje de grafos que formalizaron Coleman y Moré (1983).
+
+<Definition title="Columnas estructuralmente ortogonales">
+Dos columnas $j \neq k$ de un patrón de dispersión son **estructuralmente ortogonales** si no hay ninguna fila $i$ con $J_{ij} \neq 0$ y $J_{ik} \neq 0$. Una partición de las columnas en grupos de columnas mutuamente ortogonales es una **coloración válida**; con $p$ grupos, la matriz de semillas $\mat{S} \in \{0, 1\}^{n\times p}$ tiene $S_{jc} = 1$ si la columna $j$ es del color $c$, y el jacobiano comprimido es $\mat{B} = \mat{J}\mat{S} \in \R^{m\times p}$.
+</Definition>
+
+<Theorem title="Recuperación desde el jacobiano comprimido">
+Si la coloración es válida, cada entrada no nula se lee directamente: $J_{ij} = B_{i,c(j)}$, donde $c(j)$ es el color de la columna $j$. Además:
+
+1. $p \ge \max_i \#\{j : J_{ij} \neq 0\}$: hacen falta al menos tantos colores como no nulos tiene la fila más larga.
+2. Las coloraciones válidas son exactamente las coloraciones de vértices del **grafo de intersección de columnas** (un vértice por columna, una arista si dos columnas comparten fila), así que el mínimo $p$ es su número cromático. Calcularlo es NP-difícil en general (Coleman y Moré, 1983), pero el algoritmo voraz usa como mucho $\Delta + 1$ colores, con $\Delta$ el grado máximo del grafo.
+3. Para una matriz en banda con $b_\ell$ subdiagonales y $b_u$ superdiagonales, $p = b_\ell + b_u + 1$ y basta colorear $j \bmod (b_\ell + b_u + 1)$.
+</Theorem>
+
+<Proof>
+Por definición, $B_{ic} = \sum_{j:\,c(j) = c} J_{ij}$. Si la coloración es válida, en esa suma hay como mucho un término no nulo, así que $B_{i,c(j)} = J_{ij}$. (1): los no nulos de una misma fila están en columnas que comparten esa fila, luego deben tener colores distintos. (2): «comparten fila» es exactamente la relación de adyacencia, y una coloración válida es una asignación de colores sin dos vértices adyacentes del mismo color. El voraz asigna a cada vértice el menor color que no usa ningún vecino ya coloreado; como tiene como mucho $\Delta$ vecinos, nunca necesita más de $\Delta + 1$. (3): en una banda, las columnas $j$ y $k$ comparten una fila si y solo si $\abs{j - k} \le b_\ell + b_u$; con $c(j) = j \bmod (b_\ell + b_u + 1)$, dos columnas del mismo color distan al menos $b_\ell + b_u + 1$. Y una fila interior tiene $b_\ell + b_u + 1$ no nulos, así que por (1) no se puede hacer con menos.
+</Proof>
+
+Una fila densa arruina el coloreado por columnas: todas las columnas comparten esa fila y hacen falta $n$ colores. La salida es el **coloreado bidireccional** (Coleman y Verma, 1998): esa fila se obtiene con un VJP del modo reverse y el resto se colorea sin ella. Para los hessianos, que son simétricos, existen coloraciones más finas (el coloreado en estrella) que aprovechan $H_{ij} = H_{ji}$; el artículo de referencia es *What color is your Jacobian?* de Gebremedhin, Manne y Pothen (2005).
+
+<Figure title="Colorear un jacobiano disperso" interactive caption="Elige un color del pincel y pulsa columnas para pintarlas. Columnas del mismo color se suman en una semilla y cuestan un solo JVP. Una fila en rojo tiene dos no nulos del mismo color: en la matriz comprimida $\mat{B} = \mat{J}\mat{S}$ de la derecha esas entradas se suman (la casilla roja dice cuántas) y ya no se pueden separar. El estado inicial alterna dos colores en una pentadiagonal: ¿por qué falla? Busca el menor número de colores sin conflictos y compáralo con la cota inferior y con el voraz. Después prueba la flecha, primero sola y luego sacando la fila densa a un VJP.">
+  <JacobianColoring client:visible />
+</Figure>
+
+En la pentadiagonal, dos colores no bastan porque las columnas $j$ y $j + 2$ comparten la fila $j + 1$: los conflictos aparecen en todas las filas interiores. Cada fila interior tiene 5 no nulos, así que la cota inferior es 5, y el voraz la alcanza. En la flecha, la última fila toca todas las columnas: el voraz necesita 12 colores, tantos como columnas, y comprimir no sirve de nada. Al sacar esa fila a un VJP, lo que queda es la diagonal más la última columna: las once primeras columnas ya no comparten ninguna fila entre sí y van en un color, y la última, que toca todas las filas, en otro. Son 3 pasadas en total en lugar de 12, y para un $n$ cualquiera seguirían siendo 3. En el patrón aleatorio, el voraz en orden natural usa 4 colores y la cota inferior es 3: la cota no siempre se alcanza, el orden de las columnas cambia el resultado del voraz y encontrar el mínimo es, en general, NP-difícil.
+
+```python run title="Patrón, coloreado y compresión con el motor propio"
+import numpy as np
+
+def jvp(F, x, v):
+    """J v con una pasada de modo forward (duales escalares)."""
+    y = F(np.array([Dual(float(a), float(b)) for a, b in zip(x, v)], dtype=object))
+    return np.array([yi.tan if isinstance(yi, Dual) else 0.0 for yi in y])
+
+def vjp(F, x, w):
+    """w^T J con una pasada de modo reverse: el gradiente de x -> w · F(x)."""
+    return gradiente(lambda u: sum(wi * Fi for wi, Fi in zip(w, F(u)) if wi != 0), x)[1]
+
+class Dep:
+    """Trazador de dispersión: en lugar de un valor, el conjunto de entradas de las que depende."""
+    __slots__ = ("s",)
+    def __init__(self, s): self.s = s
+    def _op(self, o): return Dep(self.s | o.s) if isinstance(o, Dep) else Dep(self.s)
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = __rtruediv__ = _op
+    def __pow__(self, p): return Dep(self.s)
+    def __neg__(self): return Dep(self.s)
+    def _elemental(self): return Dep(self.s)
+
+def patron(F, n):
+    """Patrón de dispersión del jacobiano con una sola evaluación de F sobre conjuntos de dependencias."""
+    y = F(np.array([Dep({j}) for j in range(n)], dtype=object))
+    P = np.zeros((len(y), n), dtype=bool)
+    for i, yi in enumerate(y):
+        if isinstance(yi, Dep):
+            P[i, list(yi.s)] = True
+    return P
+
+def colorear(P):
+    """Coloreado voraz de columnas: dos columnas comparten color solo si no comparten ninguna fila."""
+    n = P.shape[1]; color = -np.ones(n, dtype=int)
+    for j in range(n):
+        prohibidos = {color[k] for k in range(n) if color[k] >= 0 and np.any(P[:, j] & P[:, k])}
+        c = 0
+        while c in prohibidos:
+            c += 1
+        color[j] = c
+    return color
+
+def jacobiano_comprimido(F, x, P, color):
+    """Un JVP por color con semilla = suma de las columnas de ese color; cada entrada se lee sin ambigüedad."""
+    J = np.zeros(P.shape)
+    for c in range(color.max() + 1):
+        Jd = jvp(F, x, (color == c).astype(float))
+        for j in np.flatnonzero(color == c):
+            J[P[:, j], j] = Jd[P[:, j]]
+    return J
+
+n, h = 30, 1 / 31
+def banda(u):                       # pentadiagonal: cada ecuación mira dos vecinos a cada lado
+    up = np.concatenate([[0.0, 0.0], u, [0.0, 0.0]])
+    return (up[:-4] - 4 * up[1:-3] + 6 * up[2:-2] - 4 * up[3:-1] + up[4:]) / h**4 + exp(u)
+def flecha(u):                      # flecha: diagonal + una última fila densa + una última columna densa
+    out = [u[i] ** 2 + 0.5 * u[-1] for i in range(n - 1)]
+    out.append(sum(u[i] for i in range(n)) ** 2)
+    return np.array(out, dtype=object)
+
+u = np.random.default_rng(2).normal(size=n) * 0.1
+for nombre, F in (("pentadiagonal", banda), ("flecha", flecha)):
+    P = patron(F, n)
+    col = colorear(P)
+    J_ref = np.column_stack([jvp(F, u, np.eye(n)[j]) for j in range(n)])
+    J = jacobiano_comprimido(F, u, P, col)
+    print(f"{nombre:13s}: {P.sum()} no nulos, máx. por fila {P.sum(1).max()}, colores (JVPs) = {col.max() + 1},"
+          f" error = {np.max(np.abs(J - J_ref)):.1e}")
+
+# la flecha en dos direcciones: la fila densa con un VJP y el resto por columnas
+P = patron(flecha, n)
+P_sin_fila = P.copy(); P_sin_fila[-1] = False
+col = colorear(P_sin_fila)
+J = jacobiano_comprimido(flecha, u, P_sin_fila, col)
+J[-1] = vjp(flecha, u, np.eye(n)[-1])
+J_ref = np.column_stack([jvp(flecha, u, np.eye(n)[j]) for j in range(n)])
+print(f"flecha bidireccional: {col.max() + 1} JVPs + 1 VJP, error = {np.max(np.abs(J - J_ref)):.1e}")
+```
+
+Dos cosas nuevas respecto a la lección 14. La primera, el **patrón se calcula, no se escribe**: el trazador `Dep` evalúa $F$ una vez sobre conjuntos de índices en lugar de números, con la regla «el resultado depende de la unión de lo que dependen los operandos». Es la idea de las herramientas de detección de dispersión de las librerías (en Julia, por ejemplo, SparseConnectivityTracer.jl), y su coste es el de una evaluación. Como solo mira la estructura del programa, puede marcar como no nula una entrada que vale cero por cancelación, nunca al revés. La segunda, el **resultado**: la pentadiagonal con 30 columnas sale con 5 JVPs en lugar de 30, y la flecha pasa de 30 colores a 2 JVPs y 1 VJP, ambas con error 0 porque cada entrada se lee de una suma con un solo término.
+
+## Reglas de derivada propias
+
+A veces no quieres que la AD derive lo que has escrito. Hay tres motivos: la derivada automática es numéricamente mala aunque la función sea buena, la función contiene un solver o una llamada externa que no quieres o no puedes grabar, o la función no es derivable y necesitas una pseudoderivada útil. En los tres casos declaras una primitiva nueva con su propia regla.
+
+<Definition title="Regla VJP propia">
+Una <Concept id="m09.custom-derivative-rules">regla de derivada propia</Concept> en modo reverse para una función $f: \R^n \to \R^m$ es un par formado por la evaluación $\vb{y} = f(\vb{x})$, que puede guardar unos **residuos** (lo que la regla necesitará después), y una función $\bar{f}(\text{residuos}, \bar{\vb{y}}) = \bar{\vb{x}}$. La regla es **consistente** si $\bar{\vb{x}} = \mat{J}_f(\vb{x})\T\bar{\vb{y}}$ para todo $\bar{\vb{y}}$. En PyTorch es una `torch.autograd.Function` con `forward` y `backward`; en JAX, `jax.custom_vjp` con `fwd` (que devuelve la salida y los residuos) y `bwd`.
+</Definition>
+
+La AD no puede comprobar la consistencia por ti: la regla sustituye a la derivada y cualquier error se propaga en silencio a todo el gradiente. Por eso cada regla propia se verifica con la <Ref to="m09.dot-product-test">prueba del producto escalar</Ref> de la lección anterior: para vectores aleatorios $\vb{v}$ y $\vb{w}$, $\vb{w}\T(\mat{J}\vb{v}) = (\mat{J}\T\vb{w})\T\vb{v}$, donde $\mat{J}\vb{v}$ se calcula de forma independiente (en modo forward sobre la implementación sin regla, o con diferencias finitas como en el <Ref to="m09.gradient-checking">verificador de gradientes</Ref>) y $\mat{J}\T\vb{w}$ con la regla.
+
+**Logsumexp.** $\operatorname{lse}(\vb{x}) = \log\sum_i e^{x_i}$ desborda en cuanto algún $x_i$ pasa de 709 en float64. La forma estable $m + \log\sum_i e^{x_i - m}$, con $m = \max_i x_i$, no desborda, y la AD la deriva bien (el $m$ desaparece del gradiente porque $1 - \sum_i \operatorname{softmax}_i = 0$). Pero graba $3n$ nodos y, en la pasada hacia atrás, reconstruye el gradiente sumando contribuciones que se cancelan. La regla propia guarda $\vb{x}$ e $y$ y devuelve directamente $\bar{\vb{x}} = \bar y\,e^{\vb{x} - y} = \bar y\,\softmax(\vb{x})$.
+
+**Recorte del gradiente.** Una primitiva que es la identidad hacia delante y recorta el adjunto hacia atrás, $\bar x = \operatorname{clip}(\bar y, -c, c)$. No es la derivada de nada: la regla es inconsistente a propósito, y la prueba del producto escalar debe fallar.
+
+**Estimador straight-through.** El redondeo tiene derivada cero en casi todo punto, así que un parámetro cuantizado no recibe gradiente. El estimador straight-through (Bengio, Léonard y Courville, 2013) redondea hacia delante y usa la identidad hacia atrás. Tampoco es una derivada: es un estimador sesgado que funciona en la práctica, el que se usa para entrenar con <Ref to="m19.straight-through-estimator">variables discretas o cuantizadas</Ref>.
+
+```python run title="Reglas propias en la cinta y su verificación"
+import math
+import numpy as np
+
+def regla_propia(f, vjp_regla):
+    """Declara una primitiva con su VJP: hacia delante, f sobre floats sin grabar nada; en la cinta, un solo nodo
+    cuyo padre j recibe vjp_regla(x, y, ā)[j] en la pasada hacia atrás."""
+    def g(*xs):
+        vals = [x.val if isinstance(x, Var) else x for x in xs]
+        y = f(*vals)
+        if not any(isinstance(x, Var) for x in xs):
+            return y
+        padres = tuple((x, (lambda a, j=j: vjp_regla(vals, y, a)[j])) for j, x in enumerate(xs) if isinstance(x, Var))
+        return Var(y, padres)
+    return g
+
+# 1) logsumexp: ingenua, estable derivada por la cinta y estable con regla propia
+def lse_ingenua(*x):
+    return log(sum(exp(xi) for xi in x))
+def lse_estable_cinta(*x):
+    m = max(xi.val if isinstance(xi, Var) else xi for xi in x)       # constante para la cinta
+    return m + log(sum(exp(xi - m) for xi in x))
+def _lse(*x):
+    m = max(x)
+    return m + math.log(sum(math.exp(xi - m) for xi in x))
+lse = regla_propia(_lse, lambda x, y, a: [a * math.exp(xi - y) for xi in x])   # VJP: ā · softmax(x)
+
+x = [1000.0, 999.0, 998.0]
+try:
+    gradiente(lambda v: lse_ingenua(*v), x)
+except OverflowError as e:
+    print("ingenua:", type(e).__name__, e)
+for nombre, f in (("estable por la cinta", lse_estable_cinta), ("regla propia", lse)):
+    val, g = gradiente(lambda v: f(*v), x)
+    nodos = len(_orden(f(*np.array([Var(xi) for xi in x], dtype=object))))
+    print(f"{nombre:20s}: lse = {val:.6f}, gradiente = {np.round(g, 6)}, nodos en la cinta = {nodos}")
+
+# 2) la prueba del producto escalar: w·(J v) con un JVP independiente frente a (J^T w)·v con la regla
+def prueba_producto_escalar(f_dual, f_regla, x, pruebas=5, seed=0):
+    r = np.random.default_rng(seed); peor = 0.0
+    for _ in range(pruebas):
+        v, w = r.normal(size=len(x)), r.normal()
+        Jv = f_dual(*[Dual(xi, vi) for xi, vi in zip(x, v)]).tan
+        JTw = np.array(gradiente(lambda u: w * f_regla(*u), x)[1])
+        peor = max(peor, abs(w * Jv - JTw @ v) / max(abs(w * Jv), 1e-300))
+    return peor
+def lse_dual(*x):                                     # la versión estable sobre duales da el JVP de referencia
+    m = max(xi.val for xi in x)
+    return m + log(sum(exp(xi - m) for xi in x))
+x = np.random.default_rng(3).normal(size=6) * 3
+olvida_a = regla_propia(_lse, lambda x, y, a: [math.exp(xi - y) for xi in x])       # error típico: no multiplica por ā
+print(f"\nproducto escalar, regla correcta:        discrepancia relativa {prueba_producto_escalar(lse_dual, lse, x):.1e}")
+print(f"producto escalar, regla que olvida ā:   discrepancia relativa {prueba_producto_escalar(lse_dual, olvida_a, x):.1e}")
+
+# 3) reglas que cambian el gradiente a propósito
+recorte = regla_propia(lambda x: x, lambda x, y, a: [max(-1.0, min(1.0, a))])   # identidad; recorta ā en [-1, 1]
+redondeo_ste = regla_propia(lambda x: float(round(x)), lambda x, y, a: [a])        # straight-through
+print("\nrecorte: d/dx de 5·x en x = 2 ->", gradiente(lambda v: 5.0 * recorte(v[0]), [2.0])[1][0], "(sin recorte, 5)")
+print(f"producto escalar del recorte: {prueba_producto_escalar(lambda x: x, recorte, [2.0]):.2f} (falla por diseño)")
+w, objetivo = 0.2, 3.4
+for paso in range(8):
+    val, g = gradiente(lambda v: (redondeo_ste(v[0]) - objetivo) ** 2, [w])
+    w -= 0.3 * g[0]
+print(f"STE: tras 8 pasos w = {w:.3f}, round(w) = {round(w)}; la derivada verdadera de round es 0 casi en todo punto")
+```
+
+La versión ingenua ni siquiera llega a la pasada hacia atrás: `math.exp(1000)` lanza `OverflowError` (con NumPy o PyTorch daría `inf` y un gradiente `nan`). La estable por la cinta da el gradiente correcto, $(0.665, 0.245, 0.090)$, con 14 nodos; la regla propia da los mismos números con 4 (las tres entradas y la salida). Con $n$ entradas la diferencia es de $\bigO(n)$ nodos a uno, y en la memoria de una red grande eso cuenta. La prueba del producto escalar separa sin ambigüedad la regla correcta, con discrepancia del orden de $10^{-16}$, de la que olvida multiplicar por $\bar y$, un error que se comete de verdad y que con $\bar y = 1$ (el caso de una pérdida escalar sola) pasaría desapercibido. El recorte da 1 donde la derivada es 5 y la prueba lo marca: es lo que se quiere, pero conviene documentarlo como un estimador, no como una derivada. El straight-through lleva el parámetro desde $0.2$ hasta una zona donde redondea a 3, el entero más cercano al objetivo $3.4$, aunque la derivada verdadera del redondeo es nula.
+
+<Note>
+En PyTorch, una `torch.autograd.Function` escrita solo con `forward(ctx, ...)` y `backward` funciona con `loss.backward()`, pero no con las transformaciones de `torch.func` (`vmap`, `jvp`, `grad` anidado). Para eso la documentación pide separar `forward` (sin `ctx`) de `setup_context`, y dar una regla `jvp` si quieres el modo forward. Y si quieres derivar dos veces a través de la regla, su `backward` debe estar escrito con operaciones diferenciables de PyTorch.
+</Note>
+
+## Diferenciar a través de solvers iterativos
+
+Muchas capas y modelos se definen como la solución de un problema: el punto fijo de una iteración, el mínimo de una energía, la raíz de un sistema. Escribe el caso general como una iteración
+
+$$
+\vb{z}_{k+1} = g(\vb{z}_k, \theta), \qquad \vb{z}^*(\theta) = g(\vb{z}^*(\theta), \theta),
+$$
+
+donde $g$ es una contracción en $\vb{z}$: $\norm{\partial_{\vb{z}}g} \le \rho < 1$, la condición de convergencia de la <Ref to="m09.fixed-point-iteration">iteración de punto fijo</Ref>. Una pérdida $L(\vb{z}^*)$ depende de $\theta$ a través de la solución. Hay dos formas de obtener $dL/d\theta$, y elegir entre ellas es lo que llamamos <Concept id="m09.differentiating-iterative-solvers">diferenciar a través de solvers iterativos</Concept>.
+
+**Desenrollar.** Ejecuta $k$ iteraciones grabándolas y retropropaga por todas, como por una red de $k$ capas con pesos compartidos. Da la derivada exacta de lo que has ejecutado, $dL(\vb{z}_k)/d\theta$, y cuesta $k$ estados de memoria.
+
+**Diferenciar el punto fijo.** Deriva la identidad $\vb{z}^* = g(\vb{z}^*, \theta)$, como en la <Ref to="m03.implicit-differentiation">derivación implícita</Ref>: $\frac{d\vb{z}^*}{d\theta} = \partial_{\vb{z}}g\,\frac{d\vb{z}^*}{d\theta} + \partial_\theta g$, es decir,
+
+$$
+\frac{d\vb{z}^*}{d\theta} = (\mat{I} - \partial_{\vb{z}}g)^{-1}\,\partial_\theta g, \qquad \frac{dL}{d\theta} = \vb{u}\T\partial_\theta g \quad\text{con}\quad (\mat{I} - \partial_{\vb{z}}g)\T\vb{u} = \nabla L(\vb{z}^*).
+$$
+
+La matriz $\mat{I} - \partial_{\vb{z}}g$ es invertible porque los autovalores de $\partial_{\vb{z}}g$ tienen módulo menor que 1. La segunda forma es la que se implementa: un único **sistema adjunto** de tamaño $\dim\vb{z}$, que se resuelve tocando $\partial_{\vb{z}}g\T$ solo a través de VJPs de $g$. Solo hay que guardar $\vb{z}^*$, sea cual sea el número de iteraciones hacia delante: esa es la memoria constante de las Deep Equilibrium Models de Bai, Kolter y Koltun (2019), que en su artículo informan de hasta un 88 % menos de memoria en sus experimentos. Blondel y colaboradores (2022) lo generalizaron: basta con dar la condición de optimalidad $F(\vb{z}, \theta) = \vb{0}$ (aquí, $F = \vb{z} - g$; para un mínimo, $F = \nabla_{\vb{z}}E$) y la librería aplica la misma fórmula, $d\vb{z}^*/d\theta = -(\partial_{\vb{z}}F)^{-1}\partial_\theta F$.
+
+¿Y la derivada desenrollada converge a la implícita? Sí, pero tarde. Es un resultado de Gilbert (1992), y la forma cuantitativa es la siguiente.
+
+<Theorem title="Las derivadas van por detrás de los iterados">
+Sea $g$ de clase $C^1$ en un convexo $\Omega \times \Theta$ que contiene los iterados, con $\norm{\partial_{\vb{z}}g} \le \rho < 1$ y con $\partial_{\vb{z}}g$, $\partial_\theta g$ lipschitzianas en $\vb{z}$. Si $\vb{z}_0$ no depende de $\theta$, las derivadas $\mat{Z}_k = d\vb{z}_k/d\theta$ cumplen
+
+$$
+\norm{\vb{z}_k - \vb{z}^*} \le \rho^k\norm{\vb{z}_0 - \vb{z}^*}, \qquad \norm{\mat{Z}_k - \mat{Z}^*} \le \rho^k\norm{\mat{Z}^*} + c\,k\,\rho^{k-1},
+$$
+
+con $\mat{Z}^* = d\vb{z}^*/d\theta$ y $c$ una constante que depende de las constantes de Lipschitz, de $\norm{\mat{Z}^*}$ y de $\norm{\vb{z}_0 - \vb{z}^*}$. El error de la derivada es $\bigO(k\rho^k)$ frente al $\bigO(\rho^k)$ del estado.
+</Theorem>
+
+La demostración es el ejercicio guiado del final. La idea cabe en una línea: derivando la iteración, $\mat{Z}_{k+1} = \mat{A}_k\mat{Z}_k + \mat{B}_k$ con $\mat{A}_k = \partial_{\vb{z}}g(\vb{z}_k, \theta)$, y el error $\mat{E}_k = \mat{Z}_k - \mat{Z}^*$ se contrae por $\rho$ en cada paso pero recibe a la vez una fuente $(\mat{A}_k - \mat{A}^*)\mat{Z}^* + (\mat{B}_k - \mat{B}^*)$ de tamaño $\bigO(\rho^k)$, porque $\vb{z}_k$ todavía no ha llegado a $\vb{z}^*$. Sumar $k$ fuentes de tamaño $\rho^k$ da el factor $k$. Si $g$ es afín en $\vb{z}$, $\mat{A}_k = \mat{A}^*$ y la fuente solo viene de $\mat{B}_k$.
+
+<Figure title="Implícito frente a desenrollado" interactive caption="Una capa de punto fijo $\vb{z} = \tanh(\mat{W}\vb{z} + \theta\vb{x} + \vb{b})$ con $n = 8$ y $\mat{W}$ simétrica de norma $\rho$, iterada desde $\vb{z}_0 = \vb{0}$, y la pérdida $L = \tfrac12\norm{\vb{z} - \vb{y}}^2$. Las tres curvas, en escala logarítmica, son la distancia del iterado al punto fijo (gris), el error del gradiente desenrollado $dL(\vb{z}_k)/d\theta$ (rojo) y el error de la fórmula implícita evaluada en $\vb{z}_k$ (aguamarina). Mueve $k$: pasadas las primeras iteraciones, la curva roja va por encima de la gris, y el cociente de las lecturas crece con $k$. Las curvas se cortan al llegar a $10^{-14}$, donde solo queda redondeo. Sube $\rho$ hacia 1. Después desactiva el adjunto exacto y resuélvelo con $m$ iteraciones de punto fijo: ¿cuántas hacen falta para que su error no domine? Las barras comparan la memoria: $k$ estados frente a dos vectores.">
+  <ImplicitVsUnrolled client:visible />
+</Figure>
+
+En el estado inicial, con $\rho = 0.9$ y $k = 20$, las tres curvas bajan como rectas en escala logarítmica con la pendiente de la tasa observada ($0.694$, menor que $\rho$ porque $\tanh' < 1$), pero la roja se separa poco a poco de la gris: el cociente entre el error del desenrollado y el del estado vale $1.9$ en $k = 20$, $6.1$ en $k = 40$ y $14.6$ en $k = 80$, una recta en $k$, que es el factor $k$ del teorema. La aguamarina, en cambio, sigue a la gris a distancia constante (cociente $0.45$ para todo $k$): el gradiente implícito evaluado en un $\vb{z}_k$ sin converger tiene un error del orden de $\norm{\vb{z}_k - \vb{z}^*}$, ni más ni menos. Con el adjunto resuelto por $m$ iteraciones de punto fijo aparece un tercer error que decrece con $m$ al mismo ritmo que el estado con $k$: la iteración del adjunto, $\vb{u} \leftarrow \partial_{\vb{z}}g\T\vb{u} + \nabla L$, tiene la misma matriz de iteración traspuesta y, por tanto, el mismo radio espectral.
+
+### Criterios de parada y sesgo
+
+Christianson (1994) estudió justo esta situación: la acumulación reverse a través de una iteración convergente $\vb{y} \leftarrow \Phi(\vb{y}, \vb{u})$. Propuso reutilizar el grafo de $\Phi$ para iterar el adjunto con criterios de parada explícitos, fijados según la precisión que se quiera en el gradiente, y mostró que así el gradiente alcanza el mismo orden de precisión que el valor de la función, con un coste del mismo orden. Que la iteración del adjunto converja al mismo ritmo que la original se ve en la propia fórmula: su matriz de iteración es $\partial_{\vb{z}}g\T$, con el mismo radio espectral que $\partial_{\vb{z}}g$. Las cotas que convierten esto en criterios de parada salen de la contracción. Si $\vb{r}_k = \vb{z}_k - g(\vb{z}_k, \theta)$ es el residuo hacia delante,
+
+$$
+\norm{\vb{z}_k - \vb{z}^*} \le \frac{\norm{\vb{r}_k}}{1 - \rho},
+$$
+
+porque $\vb{z}_k - \vb{z}^* = \vb{r}_k + g(\vb{z}_k) - g(\vb{z}^*)$ y el último término mide como mucho $\rho\norm{\vb{z}_k - \vb{z}^*}$. Y si el sistema adjunto se resuelve con residuo $\vb{s}$, es decir, $(\mat{I} - \partial_{\vb{z}}g)\T\hat{\vb{u}} = \nabla L + \vb{s}$, el error del gradiente es $\abs{(\hat{\vb{u}} - \vb{u})\T\partial_\theta g} \le \norm{\vb{s}}\,\norm{\partial_\theta g}/(1 - \rho)$. Dos residuos que se pueden medir, dos tolerancias que se pueden fijar.
+
+El **sesgo** aparece cuando la iteración hacia delante no converge y aun así se aplica la fórmula implícita. La fórmula supone que $\vb{z}$ es un punto fijo: evaluada en un $\vb{z}_k$ con residuo grande da el gradiente de otro problema, ni el del programa que has ejecutado (ese sería el desenrollado) ni el de la solución. El error es proporcional a $\norm{\vb{r}_k}/(1 - \rho)$ y no desaparece promediando: todos los pasos del optimizador lo arrastran en la misma dirección. Y si $g$ deja de ser contractiva durante el entrenamiento (el radio espectral de $\partial_{\vb{z}}g$ cruza 1), la iteración del adjunto diverge, y si el autovalor que cruza lo hace por 1, el sistema adjunto se vuelve singular o casi y su solución, enorme.
+
+```python run title="Desenrollado, implícito y la iteración del adjunto"
+import numpy as np
+from scipy.sparse.linalg import gmres, LinearOperator
+
+rng = np.random.default_rng(4)
+n = 40
+W0 = rng.normal(size=(n, n)); W0 = W0 + W0.T                 # simétrica: radio espectral = norma
+W = 0.95 * W0 / np.linalg.norm(W0, 2)          # ||W||_2 = 0.95 y tanh' <= 1: g es una contracción con rho <= 0.95
+x, b, y = rng.normal(size=n), 0.1 * rng.normal(size=n), rng.normal(size=n) * 0.5
+theta = 0.7
+g = lambda z, th: np.tanh(W @ z + th * x + b)
+
+def desenrollado(k, th=theta):
+    """k iteraciones desde z0 = 0 y la derivada exacta de L(z_k) respecto a theta (lo que da retropropagar por ellas)."""
+    z, dz = np.zeros(n), np.zeros(n)
+    for _ in range(k):
+        D = 1 - np.tanh(W @ z + th * x + b) ** 2
+        z, dz = g(z, th), D * (W @ dz + x)
+    return z, (z - y) @ dz
+
+def implicito(z, th=theta, iters=None):
+    """Gradiente implícito evaluado en z: resuelve (I - J_z)^T u = dL/dz y devuelve u · dg/dtheta."""
+    D = 1 - np.tanh(W @ z + th * x + b) ** 2
+    Jz = D[:, None] * W
+    gL = z - y
+    if iters is None:                                   # resolución exacta (densa, n pequeño)
+        u = np.linalg.solve((np.eye(n) - Jz).T, gL)
+    else:                                               # iteración de punto fijo del adjunto: u <- J_z^T u + dL/dz
+        u = np.zeros(n)
+        for _ in range(iters):
+            u = Jz.T @ u + gL
+    return u @ (D * x)
+
+z_ref, _ = desenrollado(3000)
+G_ref = implicito(z_ref)
+print(f"gradiente de referencia dL/dθ = {G_ref:.12f}")
+print(" k   |z_k - z*|    error desenrollado   cociente    error implícito en z_k")
+for k in (10, 25, 50, 75, 100, 125):
+    zk, Gk = desenrollado(k)
+    ez = np.linalg.norm(zk - z_ref)
+    print(f"{k:3d}   {ez:.2e}      {abs(Gk - G_ref):.2e}         {abs(Gk - G_ref) / ez:7.1f}     {abs(implicito(zk) - G_ref):.2e}")
+
+zs = [np.zeros(n)]
+for _ in range(100):
+    zs.append(g(zs[-1], theta))
+e = [np.linalg.norm(z - z_ref) for z in zs]
+D = 1 - np.tanh(W @ z_ref + theta * x + b) ** 2
+print(f"tasa observada ≈ {np.exp(np.polyfit(np.arange(20, 100), np.log(e[20:100]), 1)[0]):.3f}"
+      f"   (cota rho = 0.95;  radio espectral de J_z en z*: {np.max(np.abs(np.linalg.eigvals(D[:, None] * W))):.3f})")
+
+# el adjunto: iteración de punto fijo frente a GMRES, cada producto es un VJP de g
+A = LinearOperator((n, n), matvec=lambda u: u - W.T @ (D * u), dtype=float)   # (I - J_z)^T u
+for m in (25, 50, 100):
+    print(f"adjunto por punto fijo, {m:3d} iteraciones: error del gradiente {abs(implicito(z_ref, iters=m) - G_ref):.1e}")
+cuenta = []
+u, info = gmres(A, z_ref - y, rtol=1e-10, restart=n, callback=lambda r: cuenta.append(r), callback_type="pr_norm")
+print(f"GMRES: {len(cuenta)} productos, error del gradiente {abs(u @ (D * x) - G_ref):.1e}")
+```
+
+La tabla confirma el teorema en un problema de tamaño 40. El estado converge con una tasa de $0.775$, que es exactamente el radio espectral de $\partial_{\vb{z}}g$ en $\vb{z}^*$ (la cota $\rho = 0.95$ es pesimista porque $\tanh' < 1$). El error del desenrollado va siempre por encima, y el cociente entre los dos crece de forma casi lineal: $3.9$, $9.0$, $17.3$, $25.6$ y $33.9$ para $k = 10, 25, 50, 75, 100$, unas $k/3$ veces (en $k = 125$ el estado ya está en $10^{-14}$ y el cociente empieza a mezclarse con el redondeo). El implícito evaluado en $\vb{z}_k$ tiene un error del orden del del estado, alrededor de $1.3$ veces. Para obtener el gradiente con 10 cifras, el desenrollado necesita unas 100 iteraciones y 100 estados guardados; el implícito, el mismo número de iteraciones hacia delante (que no se guardan) y un sistema adjunto. Ese sistema converge con la misma tasa por punto fijo (error $3.2\times 10^{-4}$, $5.5\times 10^{-7}$ y $1.6\times 10^{-12}$ con 25, 50 y 100 iteraciones), y GMRES, que no depende de un radio espectral sino de la distribución de los autovalores, lo resuelve con 23 productos. Cuando $\mat{I} - \partial_{\vb{z}}g$ es simétrica y definida positiva, por ejemplo si $g$ es un paso de gradiente sobre una energía convexa, el solver natural es CG: lo usarás en la GPU.
+
+## Adjuntos de EDOs: discretizar y derivar, o derivar y discretizar
+
+Sea $\vb{z}' = f(\vb{z}, \theta)$ en $[0, T]$ con $\vb{z}(0) = \vb{z}_0$ y una pérdida $L = \ell(\vb{z}(T))$. El <Ref to="m03.adjoint-method">método adjunto</Ref> continuo, que viste junto a la <Ref to="m03.ode-sensitivity">sensibilidad de una EDO</Ref>, define $\vb{a}(t) = \partial L/\partial\vb{z}(t)$ y da
+
+$$
+\vb{a}' = -\Big(\frac{\partial f}{\partial\vb{z}}\Big)\T\vb{a}, \quad \vb{a}(T) = \nabla\ell(\vb{z}(T)), \qquad \frac{dL}{d\theta} = \int_0^T \vb{a}(t)\T\frac{\partial f}{\partial\theta}(\vb{z}(t), \theta)\,dt.
+$$
+
+En el ordenador hay que discretizar algo, y el orden importa. Es la distinción entre <Concept id="m09.discrete-vs-continuous-adjoint">adjunto discreto y adjunto continuo</Concept>:
+
+- **Discretizar y luego derivar** (adjunto discreto). Integras con un método concreto, por ejemplo RK4 con $N$ pasos, y aplicas el modo reverse al programa resultante. Obtienes el gradiente **exacto** de la pérdida que has calculado, $L_h(\theta)$, hasta el redondeo. Necesita los estados de cada paso (y de cada etapa) en la pasada hacia atrás.
+- **Derivar y luego discretizar** (adjunto continuo). Integras numéricamente la ecuación del adjunto hacia atrás, junto con la integral de $dL/d\theta$. Obtienes una aproximación del gradiente de la pérdida exacta, con un error de discretización del orden del integrador. Y necesitas $\vb{z}(t)$ en cada instante en el que el integrador evalúa $\partial f/\partial\vb{z}$.
+
+¿De dónde sale ese $\vb{z}(t)$? Hay tres opciones: guardar la trayectoria (memoria $\bigO(N)$, como el adjunto discreto), recalcularla desde puntos de control (lo verás en la sección siguiente) o **reconstruirla integrando la EDO hacia atrás** junto con el adjunto, desde el $\vb{z}(T)$ final. La tercera es la que propusieron Chen, Rubanova, Bettencourt y Duvenaud (2018) para las Neural ODEs: un sistema aumentado $(\vb{z}, \vb{a}, \vb{g})$ que se integra de $T$ a 0 con memoria constante; el resumen de su artículo destaca precisamente que estos modelos de profundidad continua tienen un coste de memoria constante.
+
+La trampa está en que integrar hacia atrás es integrar otro sistema dinámico, $\vb{z}' = -f$, cuyos autovalores de linealización son los de $f$ cambiados de signo. Un modo que hacia delante se amortigua como $e^{-\kappa t}$ crece hacia atrás como $e^{\kappa t}$. En un sistema rígido o disipativo, cualquier diferencia entre el $\vb{z}$ reconstruido y el verdadero (el redondeo, o simplemente que el paso de RK4 hacia atrás no es el inverso exacto del paso hacia delante) se amplifica exponencialmente, y el adjunto se evalúa en estados que nada tienen que ver con la trayectoria. En un sistema caótico pasa lo mismo con la parte contractiva del atractor: en el de Lorenz, los volúmenes del espacio de fases se contraen como $e^{-(\sigma + 1 + \beta)t} = e^{-13.67t}$, así que hacia atrás se expanden igual de deprisa. Gholami, Keutzer y Biros (2019) señalaron este problema en las Neural ODEs y propusieron volver al adjunto discreto con checkpointing.
+
+<Figure title="El adjunto viaja hacia atrás" interactive caption="Arriba, la trayectoria calculada hacia delante con RK4 (trazo continuo) y, en el modo «z reconstruida», el estado que el adjunto continuo obtiene al integrar la EDO hacia atrás (discontinuo). Abajo, el adjunto $\vb{a}(t)$ del modo elegido y, en gris, el adjunto discreto. Reproduce la pasada de $T$ a 0. En el sistema rígido, la reconstrucción se despega casi enseguida y el gradiente sale mal aunque la trayectoria hacia delante sea perfecta. Pasa a Lotka-Volterra: la reconstrucción aguanta. En Lorenz, sube el horizonte $T$. Compara siempre las lecturas: el adjunto discreto coincide con la diferencia central del propio programa; los continuos, solo hasta el error de discretización, y la reconstrucción, solo mientras no se separa.">
+  <AdjointOdeFlow client:visible />
+</Figure>
+
+El sistema rígido de la figura es $z_1' = -\theta z_1 + z_2$, $z_2' = 10(z_1^2 - z_2)$: una variable lenta y otra rápida que se relaja hacia $z_1^2$ con constante de tiempo $0.1$. Hacia delante, RK4 con $h = 0.04$ es estable y preciso. Hacia atrás, el modo rápido crece como $e^{10t}$ y en $T = 2$ eso es $e^{20} \approx 5\times 10^8$: la reconstrucción se dispara, el adjunto se evalúa donde no debe y el gradiente sale con un error relativo de decenas por ciento. El adjunto continuo con la trayectoria guardada y el discreto coinciden entre sí hasta el error de discretización. En Lotka-Volterra, que conserva una cantidad y no tiene modos disipativos, las tres opciones coinciden. Y en Lorenz, con $T = 1.5$ la reconstrucción ya se ha perdido.
+
+```python run title="Adjunto discreto de RK4 frente al adjunto continuo"
+import numpy as np
+
+def rk4_paso(f, z, th, h):
+    k1 = f(z, th); k2 = f(z + h / 2 * k1, th); k3 = f(z + h / 2 * k2, th); k4 = f(z + h * k3, th)
+    return z + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4), (k1, k2, k3)
+
+def adjunto_discreto(f, fz, fth, z0, th, T, N, dLdz):
+    """Gradiente exacto del programa RK4: pasada hacia delante guardando estados y VJP de cada paso al revés."""
+    h = T / N; zs = [z0]
+    for _ in range(N):
+        zs.append(rk4_paso(f, zs[-1], th, h)[0])
+    a, gth = dLdz(zs[-1]), 0.0
+    for z in reversed(zs[:-1]):
+        _, (k1, k2, k3) = rk4_paso(f, z, th, h)
+        y1, y2, y3, y4 = z, z + h / 2 * k1, z + h / 2 * k2, z + h * k3     # puntos donde se evaluó f
+        kb4, kb3, kb2, kb1 = h / 6 * a, h / 3 * a, h / 3 * a, h / 6 * a  # adjuntos de las etapas k_i
+        nuevo = a.copy()
+        r = fz(y4, th).T @ kb4; nuevo += r; kb3 = kb3 + h * r;     gth += fth(y4, th) @ kb4
+        r = fz(y3, th).T @ kb3; nuevo += r; kb2 = kb2 + h / 2 * r; gth += fth(y3, th) @ kb3
+        r = fz(y2, th).T @ kb2; nuevo += r; kb1 = kb1 + h / 2 * r; gth += fth(y2, th) @ kb2
+        nuevo += fz(y1, th).T @ kb1;                               gth += fth(y1, th) @ kb1
+        a = nuevo
+    return zs, gth
+
+def adjunto_continuo(f, fz, fth, zT, th, T, N, dLdz, z_guardada=None):
+    """Integra hacia atrás con RK4 el sistema aumentado (z, a, g): z' = f, a' = -f_z^T a, g' = -f_th^T a.
+    Si z_guardada (estados en la rejilla de paso h/2) no es None, usa la trayectoria guardada en vez de reconstruirla."""
+    h = T / N; d = len(zT)
+    def F(s, zz=None):
+        z = s[:d] if zz is None else zz
+        a = s[d:2 * d]
+        return np.concatenate([f(z, th), -fz(z, th).T @ a, [-(fth(z, th) @ a)]])
+    s = np.concatenate([zT, dLdz(zT), [0.0]])
+    rec = [zT]
+    for i in range(N, 0, -1):
+        if z_guardada is None:
+            k1 = F(s); k2 = F(s - h / 2 * k1); k3 = F(s - h / 2 * k2); k4 = F(s - h * k3)
+        else:
+            zi, zm, zp = z_guardada[2 * i], z_guardada[2 * i - 1], z_guardada[2 * i - 2]
+            k1 = F(s, zi); k2 = F(s - h / 2 * k1, zm); k3 = F(s - h / 2 * k2, zm); k4 = F(s - h * k3, zp)
+        s = s - h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        rec.append(s[:d].copy())
+    return np.array(rec[::-1]), s[-1]
+
+def comparar(nombre, f, fz, fth, z0, th, T, N, objetivo):
+    dLdz = lambda z: z - objetivo
+    L = lambda zz: 0.5 * np.sum((zz - objetivo) ** 2)
+    zs, g_disc = adjunto_discreto(f, fz, fth, z0, th, T, N, dLdz)
+    final = lambda t: adjunto_discreto(f, fz, fth, z0, t, T, N, dLdz)[0][-1]
+    eps = 1e-6
+    g_fd = (L(final(th + eps)) - L(final(th - eps))) / (2 * eps)
+    rec, g_rec = adjunto_continuo(f, fz, fth, zs[-1], th, T, N, dLdz)
+    zf = [z0]
+    for _ in range(2 * N):
+        zf.append(rk4_paso(f, zf[-1], th, T / (2 * N))[0])
+    _, g_guard = adjunto_continuo(f, fz, fth, zs[-1], th, T, N, dLdz, z_guardada=zf)
+    _, g_fino = adjunto_discreto(f, fz, fth, z0, th, T, 20 * N, dLdz)   # referencia del gradiente de la EDO
+    print(f"{nombre}  (h = {T / N:g})")
+    print(f"  discreto                  {g_disc: .10e}   frente a la diferencia central del programa: {abs(g_disc - g_fd) / abs(g_fd):.1e}")
+    print(f"  errores relativos frente al gradiente de la EDO (h/20):  discreto {abs(g_disc - g_fino) / abs(g_fino):.1e},"
+          f"  continuo con z guardada {abs(g_guard - g_fino) / abs(g_fino):.1e},  continuo reconstruyendo z {abs(g_rec - g_fino) / abs(g_fino):.1e}")
+    print(f"  |z reconstruida(0) - z(0)| = {np.linalg.norm(rec[0] - z0):.1e}")
+
+# rígido: z1 lenta, z2 rápida (constante de tiempo 0.1) acoplada de forma no lineal
+f = lambda z, th: np.array([-th * z[0] + z[1], 10 * (z[0] ** 2 - z[1])])
+fz = lambda z, th: np.array([[-th, 1.0], [20 * z[0], -10.0]])
+fth = lambda z, th: np.array([-z[0], 0.0])
+comparar("rígido", f, fz, fth, np.array([1.0, 0.0]), 2.0, 2.0, 50, np.array([0.0, 0.0]))
+
+# Lotka-Volterra, theta = alfa (tasa de crecimiento de las presas)
+f = lambda z, th: np.array([th * z[0] - 0.4 * z[0] * z[1], 0.1 * z[0] * z[1] - 0.4 * z[1]])
+fz = lambda z, th: np.array([[th - 0.4 * z[1], -0.4 * z[0]], [0.1 * z[1], 0.1 * z[0] - 0.4]])
+fth = lambda z, th: np.array([z[0], 0.0])
+comparar("Lotka-Volterra", f, fz, fth, np.array([10.0, 5.0]), 1.1, 15.0, 300, np.array([5.0, 5.0]))
+```
+
+Tres resultados, que conviene separar. El adjunto discreto coincide con la diferencia central del propio programa hasta el error de esta (del orden de $10^{-10}$) en los dos sistemas: es el gradiente de lo que has calculado. Respecto al gradiente de la EDO (aproximado con un paso 20 veces menor, cuyo error de RK4 es unas $20^4 = 160\,000$ veces más pequeño), el adjunto discreto y el continuo con la trayectoria guardada tienen errores comparables, los de un RK4 con ese paso: ninguno de los dos es «el bueno», cada uno aproxima una cosa distinta. Y el continuo que reconstruye $\vb{z}$ falla en el sistema rígido, con un error relativo del orden de $0.35$ y un estado reconstruido en $t = 0$ que está a decenas de unidades del verdadero, mientras que en Lotka-Volterra coincide con los otros.
+
+Hay una razón más para preferir el adjunto discreto cuando el gradiente alimenta un optimizador: es **consistente** con la función objetivo calculada. Una búsqueda lineal comprueba que $L_h$ baja en la dirección del gradiente; con el adjunto continuo, el gradiente es el de otra función ($L$ exacta) y la búsqueda puede fallar cerca del óptimo, donde los errores de discretización dominan. Para los métodos Runge-Kutta se sabe además que el adjunto discreto es a su vez un Runge-Kutta (particionado) aplicado a la ecuación adjunta; Hager (2000) dio las condiciones para que conserve el orden del método, y Sanz-Serna (2016) explica la relación con los integradores simplécticos.
+
+<Warning>
+Que el adjunto discreto sea exacto no lo hace útil en un sistema caótico con horizonte largo. El gradiente exacto de $\ell(\vb{z}(T))$ crece como $e^{\lambda_1 T}$, con $\lambda_1 \approx 0.91$ el mayor exponente de Lyapunov del sistema de Lorenz con los parámetros clásicos, y describe una función tan rugosa que no sirve para optimizar. Para estadísticas a largo plazo de un sistema caótico hacen falta otros métodos (los de sombra, por ejemplo); lo verás en el laboratorio.
+</Warning>
+
+## Checkpointing binomial
+
+El adjunto discreto necesita los estados $\vb{x}_0, \dots, \vb{x}_{n-1}$ en orden inverso. Guardarlos todos cuesta $n$ estados; no guardar ninguno obliga a recalcular desde $\vb{x}_0$ para cada paso, $n(n - 1)/2$ avances. El checkpointing está en medio: guarda unos pocos estados (los puntos de control) y recomputa el resto cuando hace falta. Es la respuesta al <Ref to="m09.reverse-mode-memory-cost">coste en memoria del modo reverse</Ref> de la lección anterior.
+
+**El modelo.** Una cadena $\vb{x}_i = F_i(\vb{x}_{i-1})$, $i = 1, \dots, n$. Hay $s$ huecos de memoria para estados (los puntos de control, uno de ellos ocupado al principio por $\vb{x}_0$), además del estado de trabajo. Un **avance** calcula $\vb{x}_i$ a partir de $\vb{x}_{i-1}$ sin grabar nada y cuesta 1. **Invertir el paso** $i$ exige tener $\vb{x}_{i-1}$: lo graba, lo retropropaga y su coste (que es el mismo en cualquier esquema) no se cuenta. La **repetición** de un esquema es el máximo número de veces que se avanza un mismo paso.
+
+<Theorem title="Griewank (1992): el número binomial">
+Con $s$ puntos de control y repetición como mucho $r$, el mayor número de pasos que se puede invertir es
+
+$$
+\beta(s, r) = \binom{s + r}{s}.
+$$
+
+Para invertir $n$ pasos con $s$ puntos de control, sea $r$ el menor entero con $\beta(s, r) \ge n$. El mínimo número total de avances es
+
+$$
+t(n, s) = r\,n - \binom{s + r}{s + 1}.
+$$
+</Theorem>
+
+<Proof>
+Esbozo de la parte constructiva, que es la recursión de Revolve. Si $s = 1$, solo hay un punto de control, el de $\vb{x}_0$: para invertir el paso $j$ hay que avanzar desde $\vb{x}_0$ hasta $\vb{x}_{j-1}$, y el paso 1 se avanza $n - 1$ veces, así que $\beta(1, r) = r + 1$. Si $s \ge 2$, avanza $m$ pasos desde $\vb{x}_0$, guarda $\vb{x}_m$ en un punto de control nuevo e invierte primero el tramo $m + 1, \dots, n$, que dispone de $s - 1$ puntos de control (el de $\vb{x}_0$ sigue ocupado) y de toda la repetición $r$. Después libera $\vb{x}_m$ e invierte el tramo $1, \dots, m$ con $s$ puntos de control; sus pasos ya se avanzaron una vez para llegar a $\vb{x}_m$, así que dentro del tramo solo pueden avanzarse $r - 1$ veces más. Eligiendo $m = \beta(s, r - 1)$ se invierten
+
+$$
+\beta(s, r) = \beta(s, r - 1) + \beta(s - 1, r)
+$$
+
+pasos, que es la relación de Pascal, y con $\beta(s, 0) = \beta(0, r) = 1$ su solución es $\binom{s + r}{s}$. Que ningún esquema lo hace mejor, y la fórmula del coste mínimo, son el teorema de Griewank (1992); la celda siguiente las comprueba por búsqueda exhaustiva sobre todos los esquemas recursivos para $n \le 120$.
+</Proof>
+
+La consecuencia es la del título del artículo de Griewank: crecimiento logarítmico. Si tomas $s = r$, $\binom{2r}{r} \approx 4^r/\sqrt{\pi r}$, así que con $s \approx \log_4 n$ puntos de control cada paso se recomputa unas $\log_4 n$ veces. Con la fórmula del teorema, un millón de pasos se invierte con 12 puntos de control y 9.9 veces el coste de la pasada hacia delante, en lugar de un millón de estados. Esto es el <Concept id="m09.binomial-checkpointing">checkpointing binomial</Concept>. Revolve (Griewank y Walther, 2000) es la implementación de referencia: genera el esquema óptimo como una secuencia de acciones (avanzar, guardar, restaurar, invertir).
+
+<Figure title="El esquema de checkpointing" interactive caption="El tiempo avanza hacia la derecha y el índice del estado hacia arriba. Un trazo azul que sube es un avance sin grabar; uno magenta que baja, la inversión de un paso. Las barras naranjas son los puntos de control mientras viven: su número en cada instante es la memoria. A la derecha, cuántas veces se avanzó cada paso; las barras magentas alcanzan la repetición $r$. Reproduce el esquema y mira la escalera: el primer tramo se invierte con un punto de control menos y, al terminar, su punto se libera y lo reutiliza el tramo de la izquierda. Baja $s$ a 1 (cuadrático) y súbelo a 8; compara las lecturas con guardarlo todo y con el esquema equiespaciado.">
+  <CheckpointSchedule client:visible />
+</Figure>
+
+Con $n = 20$ y $s = 3$, la repetición es $r = 3$ (porque $\binom{5}{3} = 10 < 20 \le \binom{6}{3} = 20$) y el esquema hace $3\cdot 20 - \binom{6}{4} = 45$ avances con 3 estados en memoria, frente a 19 avances y 20 estados de guardarlo todo. El equiespaciado con 3 tramos, que es lo que hace `torch.utils.checkpoint_sequential`, guarda los 3 inicios de tramo y, al invertir cada tramo, todos sus estados: 9 estados y 36 avances. Con $s = 1$ la escalera se vuelve un triángulo (190 avances) y con $s = 8$ casi desaparece la recomputación.
+
+```python run title="La fórmula binomial, comprobada por búsqueda exhaustiva"
+from functools import lru_cache
+from math import comb
+
+@lru_cache(maxsize=None)
+def T(l, s):
+    """Mínimo de avances para invertir l pasos con s puntos de control, uno de ellos ocupado por el inicio del tramo."""
+    if l == 1:
+        return 0
+    if s == 1:
+        return l * (l - 1) // 2               # sin más memoria: rehacer desde el principio para cada paso
+    return min(m + T(l - m, s - 1) + T(m, s) for m in range(1, l))
+
+@lru_cache(maxsize=None)
+def R(l, s):
+    """Mínimo, entre todos los esquemas recursivos, del número máximo de veces que se avanza un mismo paso."""
+    if l == 1:
+        return 0
+    if s == 1:
+        return l - 1
+    return min(max(1 + R(m, s), R(l - m, s - 1)) for m in range(1, l))
+
+beta = lambda s, r: comb(s + r, s)
+
+ok = all(max(l for l in range(1, 130) if R(l, s) <= r) == beta(s, r) for s in range(1, 6) for r in range(1, 5) if beta(s, r) < 130)
+print("pasos invertibles con s puntos de control y repetición r = C(s + r, s):", ok)
+print("tabla de C(s + r, s):")
+print("      " + "".join(f"r={r:<6d}" for r in range(1, 6)))
+for s in range(1, 5):
+    print(f"s = {s} " + "".join(f"{beta(s, r):<8d}" for r in range(1, 6)))
+
+def t_griewank(l, s):
+    r = next(r for r in range(0, l + 1) if beta(s, r) >= l)
+    return r * l - comb(s + r, s + 1)
+print("coste mínimo = r·n − C(s + r, s + 1) en todos los casos n ≤ 120, s ≤ 6:",
+      all(T(l, s) == t_griewank(l, s) for l in range(1, 121) for s in range(1, 7)))
+
+l = 1000
+print(f"\nn = {l}: guardarlo todo usa {l} estados y {l - 1} avances")
+for s in (2, 3, 5, 10, 20):
+    t = t_griewank(l, s)
+    r = next(r for r in range(l + 1) if beta(s, r) >= l)
+    print(f"  s = {s:2d} puntos de control: {t:6d} avances  ({t / (l - 1):.2f} veces la pasada hacia delante), r = {r}")
+```
+
+La búsqueda exhaustiva confirma las dos fórmulas. Para $n = 1000$, con 10 puntos de control el coste es $3.64$ veces la pasada hacia delante, y con 20, $2.75$ veces; con 2, en cambio, casi 29 veces. La curva es muy plana a partir de unos pocos puntos de control: duplicar la memoria de 10 a 20 solo ahorra un tercio de la recomputación.
+
+<Note>
+**Puntos de control en la práctica.** `torch.utils.checkpoint.checkpoint(fn, *args)` no guarda las activaciones internas de `fn` y las recalcula en la pasada hacia atrás: es un nivel de checkpointing, y `checkpoint_sequential(modulos, segmentos, x)` lo aplica a tramos equiespaciados, el esquema de $\bigO(\sqrt n)$ de memoria de Chen y colaboradores (2016). JAX ofrece `jax.checkpoint` (también llamado `jax.remat`) con políticas sobre qué guardar, y su guía de diferenciación automática menciona expresamente el checkpointing binomial. En el entrenamiento de grandes modelos, el <Ref to="m21.gradient-checkpointing">gradient checkpointing</Ref> es este mismo compromiso, normalmente con un punto de control por bloque del transformer.
+</Note>
+
+## Laboratorio 2: torch.func, reglas propias y una capa implícita en la GPU
+
+PyTorch expone las transformaciones componibles en `torch.func`: `grad`, `jvp`, `vjp`, `jacrev`, `jacfwd`, `hessian` (que es `jacfwd(jacrev(f))`, forward sobre reverse para el hessiano completo) y `vmap`, al estilo de JAX. En JAX, la referencia de este estilo, las mismas ideas se escriben así:
+
+```python
+import jax, jax.numpy as jnp
+
+hvp = lambda f, x, v: jax.jvp(jax.grad(f), (x,), (v,))[1]      # forward sobre reverse
+
+@jax.custom_vjp
+def lse(x):
+    return jax.nn.logsumexp(x)
+def lse_fwd(x):
+    y = jax.nn.logsumexp(x)
+    return y, (x, y)                                                # fwd: salida y residuos
+lse.defvjp(lse_fwd,
+           lambda res, g: (g * jnp.exp(res[0] - res[1]),))         # bwd: ȳ · softmax(x)
+
+paso_sin_guardar = jax.checkpoint(lambda z: z + 0.1 * jnp.tanh(z))  # se recalcula en la pasada hacia atrás
+```
+
+La celda siguiente, que se ejecuta en local con la GPU, compara las estrategias de jacobiano en tiempo, mide las tres composiciones para el HVP de un MLP de unos 200 000 parámetros, escribe la regla de logsumexp como `torch.autograd.Function` y construye una capa de punto fijo diferenciada implícitamente con CG.
+
+La capa es el mínimo de una energía convexa,
+
+$$
+\vb{z}^*(\vb{x}, \mat{U}) = \argmin_{\vb{z}}\ \tfrac12\norm{\vb{z}}^2 + \lambda\sum_i\log\cosh z_i - (\mat{U}\vb{x})\T\vb{z},
+$$
+
+que es también el punto fijo del paso de gradiente $\vb{z} \leftarrow \vb{z} - \alpha\nabla_{\vb{z}}E$. Su condición de optimalidad es $F = \nabla_{\vb{z}}E = \vb{0}$, el hessiano $\mat{H} = \mat{I} + \lambda\diag(\operatorname{sech}^2 z_i)$ es simétrico definido positivo, y la fórmula implícita da $\bar{\mat{U}} = -(\partial_{\mat{U}}F)\T\vb{u}$ con $\mat{H}\vb{u} = \bar{\vb{z}}$: un sistema que CG resuelve usando solo HVPs de $E$, que aquí son JVPs de $\nabla_{\vb{z}}E$.
+
+```python run runtime=local title="torch.func, reglas propias y una capa implícita en la GPU"
+import time
+import torch
+from torch.func import jacrev, jacfwd, vmap, vjp, jvp, grad
+
+dev = "cuda" if torch.cuda.is_available() else "cpu"
+torch.manual_seed(0)
+
+def cronometra(fn, rep=10):
+    fn()                                                   # calentamiento (compilación de núcleos, cachés)
+    if dev == "cuda": torch.cuda.synchronize()
+    t = time.perf_counter()
+    for _ in range(rep):
+        fn()
+    if dev == "cuda": torch.cuda.synchronize()
+    return (time.perf_counter() - t) / rep
+
+# 1) jacrev frente a jacfwd según la forma del jacobiano
+n_grande, oculta = 8000, 2048
+A = torch.randn(oculta, n_grande, device=dev) / n_grande**0.5
+B = torch.randn(4, oculta, device=dev) / oculta**0.5
+ancha = lambda x: B @ torch.tanh(A @ x)                    # R^8000 -> R^4: pocas salidas
+alta = lambda x: torch.tanh(A.T @ torch.tanh(B.T @ x))     # R^4 -> R^8000: pocas entradas
+x_ancha, x_alta = torch.randn(n_grande, device=dev), torch.randn(4, device=dev)
+for nombre, f, x in (("R^8000 -> R^4", ancha, x_ancha), ("R^4 -> R^8000", alta, x_alta)):
+    tr, tf = cronometra(lambda: jacrev(f)(x)), cronometra(lambda: jacfwd(f)(x))
+    err = (jacrev(f)(x) - jacfwd(f)(x)).abs().max().item()
+    print(f"{nombre}: jacfwd / jacrev = {tf / tr:7.2f}   jacrev / jacfwd = {tr / tf:7.2f}   (|diferencia| = {err:.1e})")
+
+# vmap frente a un bucle de Python de VJPs (las filas del jacobiano de la función ancha)
+_, f_vjp = vjp(ancha, x_ancha)
+I4 = torch.eye(4, device=dev)
+t_bucle = cronometra(lambda: torch.stack([f_vjp(I4[i])[0] for i in range(4)]))
+t_vmap = cronometra(lambda: vmap(f_vjp)(I4)[0])
+print(f"4 VJPs: bucle / vmap = {t_bucle / t_vmap:.1f}")
+
+# 2) HVP de la pérdida de un MLP de unos 200 000 parámetros, sin formar el hessiano
+X = torch.randn(4096, 784, device=dev); y = torch.randint(0, 10, (4096,), device=dev)
+formas = [(256, 784), (256,), (10, 256), (10,)]
+tam = [torch.Size(s).numel() for s in formas]
+def perdida(theta):
+    W1, b1, W2, b2 = [t.view(s) for t, s in zip(torch.split(theta, tam), formas)]
+    return torch.nn.functional.cross_entropy(torch.tanh(X.to(theta.dtype) @ W1.T + b1) @ W2.T + b2, y)
+p = sum(tam)
+theta = torch.randn(p, device=dev) * 0.05
+v = torch.randn(p, device=dev)
+print(f"\nMLP: {p} parámetros; el hessiano en float32 ocuparía {p * p * 4 / 1e9:.0f} GB")
+
+fwd_sobre_rev = lambda: jvp(grad(perdida), (theta,), (v,))[1]
+rev_sobre_rev = lambda: grad(lambda t: grad(perdida)(t) @ v)(theta)
+rev_sobre_fwd = lambda: grad(lambda t: jvp(perdida, (t,), (v,))[1])(theta)
+ref = fwd_sobre_rev()
+t_grad = cronometra(lambda: grad(perdida)(theta))
+for nombre, fn in (("forward sobre reverse", fwd_sobre_rev), ("reverse sobre reverse", rev_sobre_rev), ("reverse sobre forward", rev_sobre_fwd)):
+    if dev == "cuda":
+        torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+    r = fn()
+    pico = (torch.cuda.max_memory_allocated() - base) / 2**20 if dev == "cuda" else float("nan")
+    print(f"{nombre}: tiempo / gradiente = {cronometra(fn) / t_grad:4.1f}   memoria pico extra = {pico:6.1f} MiB"
+          f"   |diferencia| relativa = {((r - ref).norm() / ref.norm()).item():.1e}")
+eps = 1e-6                                                  # diferencia central de gradientes en float64
+g64 = grad(perdida)
+vd = v.double()
+dif = (g64(theta.double() + eps * vd) - g64(theta.double() - eps * vd)) / (2 * eps)
+print(f"diferencia central de gradientes (float64) frente al HVP (float32): error relativo {((dif.float() - ref).norm() / ref.norm()).item():.1e}")
+
+# 3) logsumexp con regla propia
+class LogSumExp(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        m = x.max(dim=-1, keepdim=True).values
+        y = m.squeeze(-1) + torch.log(torch.exp(x - m).sum(-1))
+        ctx.save_for_backward(x, y)                        # se guardan x e y, no los exponenciales intermedios
+        return y
+    @staticmethod
+    def backward(ctx, ybar):
+        x, y = ctx.saved_tensors
+        return ybar.unsqueeze(-1) * torch.exp(x - y.unsqueeze(-1))   # ȳ · softmax(x)
+
+x = torch.tensor([[1000.0, 999.0, 998.0]], dtype=torch.float64, requires_grad=True)
+ingenua = torch.log(torch.exp(x).sum(-1))
+ingenua.backward()
+print(f"\nlogsumexp ingenua: valor {ingenua.item()}, gradiente {x.grad.tolist()}")
+x.grad = None
+LogSumExp.apply(x).backward()
+print(f"logsumexp con regla propia: gradiente {[round(g, 6) for g in x.grad[0].tolist()]}")
+xg = (torch.randn(5, 7, dtype=torch.float64) * 30).requires_grad_()
+print("gradcheck de la regla:", torch.autograd.gradcheck(LogSumExp.apply, (xg,)))
+
+# 4) una capa de punto fijo diferenciada implícitamente con CG
+lam, alfa = 4.0, 0.15
+
+def grad_E(z, x, U):
+    return z + lam * torch.tanh(z) - x @ U.T
+
+def resolver(x, U, iters):
+    z = torch.zeros(x.shape[0], U.shape[0], device=x.device)
+    for _ in range(iters):
+        z = z - alfa * grad_E(z, x, U)                     # contracción: H tiene autovalores en [1, 1 + lam]
+    return z
+
+def cg(Hmul, b, tol=1e-6, maxit=100):
+    u = torch.zeros_like(b); r = b.clone(); d = r.clone(); rr = (r * r).sum()
+    for k in range(maxit):
+        Hd = Hmul(d); a = rr / (d * Hd).sum()
+        u = u + a * d; r = r - a * Hd; rr_n = (r * r).sum()
+        if rr_n.sqrt() < tol * b.norm():
+            break
+        d = r + rr_n / rr * d; rr = rr_n
+    return u, k + 1
+
+class CapaImplicita(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, U, iters):
+        with torch.no_grad():
+            z = resolver(x, U, iters)                       # no se graba ninguna iteración
+        ctx.save_for_backward(z, x, U)
+        return z
+    @staticmethod
+    def backward(ctx, zbar):
+        z, x, U = ctx.saved_tensors
+        Hmul = lambda u: jvp(lambda zz: grad_E(zz, x, U), (z,), (u,))[1]     # HVP de E: un JVP de grad_E
+        u, its = cg(Hmul, zbar)
+        CapaImplicita.its = its
+        _, vjp_U = vjp(lambda UU: grad_E(z, x, UU), U)                       # Ū = -(dF/dU)^T u
+        return None, -vjp_U(u)[0], None
+
+Bsz, din, dz, K = 512, 512, 1024, 200
+x = torch.randn(Bsz, din, device=dev)
+U = (torch.randn(dz, din, device=dev) / din**0.5).requires_grad_()
+objetivo = torch.randn(Bsz, dz, device=dev) * 0.1
+for nombre, capa in (("desenrollada", lambda: resolver(x, U, K)), ("implícita + CG", lambda: CapaImplicita.apply(x, U, K))):
+    U.grad = None
+    if dev == "cuda":
+        torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats(); base = torch.cuda.memory_allocated()
+    z = capa()
+    L = ((z - objetivo) ** 2).mean()
+    L.backward()
+    pico = (torch.cuda.max_memory_allocated() - base) / 2**20 if dev == "cuda" else float("nan")
+    if nombre == "desenrollada":
+        g_des = U.grad.clone()
+        print(f"\ncapa {nombre}: {K} iteraciones, memoria pico {pico:7.1f} MiB")
+    else:
+        print(f"capa {nombre}: {CapaImplicita.its} productos H·u en CG, memoria pico {pico:7.1f} MiB,"
+              f" diferencia relativa con el desenrollado {((U.grad - g_des).norm() / g_des.norm()).item():.1e}")
+with torch.no_grad():
+    zK = resolver(x, U, K)
+    print(f"residuo relativo del punto fijo tras {K} iteraciones: {grad_E(zK, x, U).norm().item() / zK.norm().item():.1e}")
+    for k in (10, 20, 40):
+        print(f"  con {k:2d} iteraciones: {grad_E(resolver(x, U, k), x, U).norm().item() / zK.norm().item():.1e}")
+del x, U, objetivo, zK, A, B, X
+if dev == "cuda":
+    torch.cuda.empty_cache()
+```
+
+En la RTX 4060, las dos formas extremas del jacobiano invierten el ganador como predice la tabla: para $\R^{8000} \to \R^4$, `jacfwd` (8000 JVPs vectorizados) fue entre 25 y 63 veces más lento que `jacrev` (4 VJPs) en tres ejecuciones de comprobación, y para $\R^4 \to \R^{8000}$, `jacrev` fue entre 18 y 29 veces más lento que `jacfwd`. Los cocientes exactos dependen de la carga de la GPU; el orden de magnitud no. `vmap` sobre los 4 VJPs fue unas 3 veces más rápido que el bucle de Python. Las tres composiciones dan el mismo HVP (diferencias relativas de $10^{-7}$, el redondeo de float32), que coincide con la diferencia central de gradientes calculada en float64 hasta $5\times 10^{-7}$, por entre 1.5 y 4 gradientes cada una según la ejecución; en este MLP de PyTorch, a diferencia de la medida de la guía de JAX, reverse sobre reverse no salió más caro ni en tiempo ni en memoria: cuánto pesa grabar la pasada hacia atrás depende de cómo implementa la librería la doble derivada. Lo que no depende de nada es el hessiano: 166 GB en float32 para un MLP pequeño. La regla de logsumexp da el softmax donde la versión ingenua da `inf` y `nan`, y `gradcheck` la acepta.
+
+La capa implícita es el resultado central: con 200 iteraciones hacia delante, desenrollarla ocupó unos 410 MiB de pico y la versión implícita unos 21 MiB, unas 20 veces menos, con un gradiente que coincide con el desenrollado hasta $6.5\times 10^{-7}$ en norma relativa (lo que permite float32 tras 200 iteraciones) y que CG obtuvo con 10 productos. El residuo muestra por qué hace falta tanta iteración hacia delante: con 10 iteraciones el punto fijo está lejos ($10^{-3}$ relativo) y la fórmula implícita, aplicada ahí, estaría sesgada.
+
+## Laboratorio 3: adjunto discreto, adjunto continuo y checkpointing
+
+El laboratorio final junta las piezas sobre un problema de calibración: ajustar los cuatro parámetros de un modelo de Lotka-Volterra a 30 observaciones ruidosas de las dos poblaciones. El gradiente se calcula de tres formas: (a) retropropagando con PyTorch por los 300 pasos de RK4, que es el adjunto discreto; (b) con el adjunto continuo escrito a mano, con saltos del adjunto en cada observación y el estado reconstruido hacia atrás; y (c) con un checkpointing binomial propio sobre el RK4, que usa la misma programación dinámica de la celda anterior para decidir dónde guardar. Después se ajustan los parámetros con L-BFGS-B y se repite la comparación en el régimen caótico del sistema de Lorenz.
+
+```python run runtime=local title="Lotka-Volterra: tres gradientes, checkpointing propio y Lorenz"
+import time
+import torch
+from torch.func import vjp
+from functools import lru_cache
+
+torch.set_default_dtype(torch.float64)
+
+# ---------------- el modelo y los datos ----------------
+def lv(z, th):
+    a, b, d, g = th
+    x, y = z[0], z[1]
+    return torch.stack([a * x - b * x * y, d * x * y - g * y])
+
+def paso_rk4(f, z, th, h):
+    k1 = f(z, th); k2 = f(z + h / 2 * k1, th); k3 = f(z + h / 2 * k2, th); k4 = f(z + h * k3, th)
+    return z + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+T, N = 15.0, 300
+h = T / N
+z0 = torch.tensor([10.0, 5.0])
+th_real = torch.tensor([1.1, 0.4, 0.1, 0.4])
+obs_cada = 10                                      # una observación cada 10 pasos (cada 0.5 unidades de tiempo)
+gen = torch.Generator().manual_seed(0)
+with torch.no_grad():
+    z, datos = z0.clone(), {}
+    for j in range(1, N + 1):
+        z = paso_rk4(lv, z, th_real, h)
+        if j % obs_cada == 0:
+            datos[j] = z + 0.3 * torch.randn(2, generator=gen)
+n_obs = len(datos)
+termino = lambda j, z: 0.5 * ((z - datos[j]) ** 2).sum() / n_obs if j in datos else z.new_zeros(())
+
+# ---------------- (a) adjunto discreto: retropropagar por el RK4 ----------------
+def perdida_rk4(th):
+    z, L = z0, 0.0
+    for j in range(1, N + 1):
+        z = paso_rk4(lv, z, th, h)
+        L = L + termino(j, z)
+    return L
+
+def con_bytes_guardados(fn):
+    """Ejecuta fn y suma los bytes de los tensores que autograd guarda para la pasada hacia atrás."""
+    total = [0]
+    def empaqueta(t):
+        total[0] += t.numel() * t.element_size()
+        return t
+    with torch.autograd.graph.saved_tensors_hooks(empaqueta, lambda t: t):
+        out = fn()
+    return out, total[0]
+
+th0 = torch.tensor([0.8, 0.3, 0.15, 0.5])
+def grad_discreto(th):
+    th = th.clone().requires_grad_()
+    L, bytes_ = con_bytes_guardados(lambda: perdida_rk4(th))
+    L.backward()
+    return L.item(), th.grad.clone(), bytes_
+
+# ---------------- (b) adjunto continuo a mano, reconstruyendo z hacia atrás ----------------
+def grad_continuo(th):
+    with torch.no_grad():
+        z = z0.clone()
+        for j in range(1, N + 1):
+            z = paso_rk4(lv, z, th, h)
+    def aumentado(s, th):                                   # s = (z, a, g): z' = f, a' = -f_z^T a, g' = -f_th^T a
+        zz, a = s[:2], s[2:4]
+        fz, f_vjp = vjp(lambda zz_, th_: lv(zz_, th_), zz, th)
+        az, ath = f_vjp(a)
+        return torch.cat([fz, -az, -ath])
+    a = torch.autograd.grad(termino(N, z.requires_grad_()), z)[0]
+    s = torch.cat([z.detach(), a, torch.zeros(4)])
+    for j in range(N, 0, -1):
+        s = paso_rk4(aumentado, s, th, -h)                  # un paso hacia atrás en el tiempo
+        if j - 1 in datos:                                  # salto del adjunto en cada observación
+            zj = s[:2].clone().requires_grad_()
+            s = s.clone(); s[2:4] += torch.autograd.grad(termino(j - 1, zj), zj)[0]
+    return s[4:], torch.linalg.norm(s[:2] - z0).item()
+
+# ---------------- (c) checkpointing binomial propio sobre el RK4 ----------------
+@lru_cache(maxsize=None)
+def coste(l, s):
+    """(mínimo de avances, división óptima m) para invertir l pasos con s puntos de control."""
+    if l == 1: return 0, 0
+    if s == 1: return l * (l - 1) // 2, 0
+    return min((m + coste(l - m, s - 1)[0] + coste(m, s)[0], m) for m in range(1, l))
+
+class Revolve:
+    def __init__(self, th, s):
+        self.th, self.s = th, s
+        self.avances, self.vivos, self.pico, self.g = 0, 1, 1, torch.zeros(4)   # z0 ocupa el primero
+    def avanzar(self, z, k):
+        with torch.no_grad():
+            for _ in range(k):
+                z = paso_rk4(lv, z, self.th, h); self.avances += 1
+        return z
+    def invertir_paso(self, j, z, abar):                      # paso j: de z_(j-1) a z_j, grabado y retropropagado
+        z = z.clone().requires_grad_(); th = self.th.clone().requires_grad_()
+        y = paso_rk4(lv, z, th, h)
+        gz, gth = torch.autograd.grad((y * abar).sum() + termino(j, y), (z, th))
+        self.g += gth
+        return gz
+    def invertir(self, i, l, s, zi, abar):                    # invierte los pasos i+1..i+l; zi ocupa un punto de control
+        if l == 1:
+            abar = self.invertir_paso(i + 1, zi, abar)
+        elif s == 1:
+            for j in range(l, 0, -1):
+                abar = self.invertir_paso(i + j, self.avanzar(zi, j - 1), abar)
+        else:
+            m = coste(l, s)[1]
+            zm = self.avanzar(zi, m)
+            self.vivos += 1; self.pico = max(self.pico, self.vivos)     # z_(i+m) ocupa un punto de control nuevo
+            abar = self.invertir(i + m, l - m, s - 1, zm, abar)
+            self.vivos -= 1                                             # se libera y lo reutiliza el tramo izquierdo
+            abar = self.invertir(i, m, s, zi, abar)
+        return abar
+
+def grad_revolve(th, s):
+    r = Revolve(th, s)
+    r.invertir(0, N, s, z0, torch.zeros(2))
+    return r.g, r.avances, r.pico
+
+# ---------------- comparación ----------------
+def dif_finitas(th, eps=1e-6):
+    g = torch.zeros(4)
+    with torch.no_grad():
+        for k in range(4):
+            e = torch.zeros(4); e[k] = eps
+            g[k] = (perdida_rk4(th + e) - perdida_rk4(th - e)) / (2 * eps)
+    return g
+
+def mide(fn, rep=3):
+    t = time.perf_counter()
+    for _ in range(rep): out = fn()
+    return out, (time.perf_counter() - t) / rep
+
+g_fd = dif_finitas(th0)
+(L0, g_a, bytes_a), t_a = mide(lambda: grad_discreto(th0))
+(g_b, rec_err), t_b = mide(lambda: grad_continuo(th0))
+rel = lambda g: ((g - g_fd).norm() / g_fd.norm()).item()
+print(f"Lotka-Volterra, N = {N} pasos de RK4, {n_obs} observaciones, pérdida inicial {L0:.4f}")
+print(f"gradiente por diferencias del programa: {[round(v, 6) for v in g_fd.tolist()]}")
+print(f"(a) adjunto discreto (autograd): error relativo {rel(g_a):.1e}, tensores guardados {bytes_a / 1024:.0f} KiB, tiempo 1.00")
+print(f"(b) adjunto continuo:            error relativo {rel(g_b):.1e}, estado de tamaño fijo, tiempo {t_b / t_a:.2f},"
+      f" |z reconstruida(0) - z0| = {rec_err:.1e}")
+for s in (3, 6, 12):
+    (g_c, avances, pico), t_c = mide(lambda: grad_revolve(th0, s), rep=1)
+    print(f"(c) binomial con s = {s:2d}: |g - g_autograd| = {(g_c - g_a).abs().max().item():.1e}, {pico} estados a la vez,"
+          f" {avances} avances (óptimo {coste(N, s)[0]}), tiempo {t_c / t_a:.2f}")
+
+# ajuste de los parámetros con L-BFGS-B y el gradiente del adjunto discreto. Las cotas impiden que la búsqueda
+# lineal pruebe parámetros con los que la EDO explota (sin ellas, un paso largo da inf y la búsqueda se pierde)
+import numpy as np
+from scipy.optimize import minimize
+evals = [0]
+def valor_y_grad(p):
+    th = torch.tensor(p).requires_grad_()
+    L = perdida_rk4(th); L.backward(); evals[0] += 1
+    return L.item(), th.grad.numpy().copy()
+r = minimize(valor_y_grad, th0.numpy(), jac=True, method="L-BFGS-B", bounds=[(0.05, 3.0)] * 4)
+print(f"L-BFGS-B: {r.nit} iteraciones, {evals[0]} gradientes, pérdida final {r.fun:.4f}, theta = {np.round(r.x, 3).tolist()}")
+print("parámetros con los que se generaron los datos:", th_real.tolist(), " pérdida esperada del ruido ≈ 0.3² = 0.09")
+
+# ---------------- Lorenz: el régimen caótico ----------------
+def lorenz(z, th):
+    rho = th[0]
+    return torch.stack([10.0 * (z[1] - z[0]), z[0] * (rho - z[2]) - z[1], z[0] * z[1] - 8.0 / 3.0 * z[2]])
+
+print("\nLorenz, theta = rho = 28, L = |z(T)|^2 / 2, RK4 con h = 0.01")
+zL0 = torch.tensor([1.0, 1.0, 20.0])
+for TL in (0.5, 1.0, 2.0, 5.0, 10.0, 20.0):
+    NL, hL = int(round(TL / 0.01)), 0.01
+    def LL(th):
+        z = zL0
+        for _ in range(NL): z = paso_rk4(lorenz, z, th, hL)
+        return 0.5 * (z ** 2).sum(), z
+    th = torch.tensor([28.0], requires_grad=True)
+    (L, zT) = LL(th); L.backward(); g_disc = th.grad.item()
+    def aumentado(s, th_):
+        zz, a = s[:3], s[3:6]
+        fz, f_vjp = vjp(lambda zz_, t_: lorenz(zz_, t_), zz, th_)
+        az, ath = f_vjp(a)
+        return torch.cat([fz, -az, -ath])
+    s = torch.cat([zT.detach(), zT.detach(), torch.zeros(1)])
+    th_d = torch.tensor([28.0])
+    for _ in range(NL): s = paso_rk4(aumentado, s, th_d, -hL)
+    with torch.no_grad():
+        fd = lambda eps: ((LL(torch.tensor([28.0 + eps]))[0] - LL(torch.tensor([28.0 - eps]))[0]) / (2 * eps)).item()
+        g_fd, g_fd2 = fd(1e-7), fd(1e-9)
+    print(f"T = {TL:4.1f}: dL/drho discreto {g_disc: .3e}, diferencias (1e-7 y 1e-9) {g_fd: .3e} {g_fd2: .3e},"
+          f" continuo reconstruido {s[6].item(): .3e}, |z reconstruida(0) - z0| = {torch.linalg.norm(s[:3] - zL0).item():.1e}")
+```
+
+En Lotka-Volterra, el adjunto discreto coincide con las diferencias del programa con un error relativo de $10^{-10}$ y guarda unos 113 KiB de tensores para la pasada hacia atrás, que crecen en proporción a $N$. El adjunto continuo tiene un error de $6\times 10^{-7}$ (el de discretización, porque el sistema no es disipativo y la reconstrucción vuelve a $\vb{z}_0$ con un error de $3\times 10^{-7}$) y usa memoria constante. El checkpointing binomial reproduce el gradiente de autograd hasta $3\times 10^{-13}$ con 3, 6 o 12 estados en memoria, y el número de avances que mide la clase coincide exactamente con el óptimo de la programación dinámica: 2299, 1170 y 795 frente a los 299 de una sola pasada. La celda imprime también tiempos relativos, pero no los tomes como medida del coste: cada paso de este sistema es diminuto, domina el intérprete de Python (las llamadas a `torch.autograd.grad` paso a paso, los VJPs del sistema aumentado) y en dos ejecuciones de comprobación los cocientes cambiaron casi en un orden de magnitud. Con pasos caros (un bloque de una red, un paso de una simulación grande) pesa la recomputación, y el coste del checkpointing se acerca al número de avances dividido entre $N$.
+
+Con el gradiente del adjunto discreto, L-BFGS-B recupera los parámetros con los que se generaron los datos, $(1.1, 0.4, 0.1, 0.4)$, con un error de una o dos centésimas, en unas 25 iteraciones, y la pérdida final queda en el nivel que corresponde al ruido de las observaciones ($\approx 0.09$). Las cotas no son un detalle: sin ellas, la búsqueda lineal prueba un paso largo con el que la EDO explota, la pérdida sale `inf` y el optimizador se pierde.
+
+En Lorenz el panorama es otro. El adjunto discreto y las diferencias coinciden en todos los horizontes en que las diferencias son fiables, y el gradiente crece de forma exponencial: de unos $10^2$ con $T = 0.5$ a $5.6\times 10^4$ con $T = 10$ y $7.3\times 10^7$ con $T = 20$. En $T = 20$ las dos diferencias finitas ya no coinciden entre sí (con $\eps = 10^{-7}$ sale diez veces mayor que con $10^{-9}$, que sí se acerca al adjunto discreto): la función es tan rugosa a esa escala que la diferencia solo es fiable con pasos minúsculos. El adjunto continuo con reconstrucción ya se aleja en $T = 1$ (error de casi el 8 % y estado reconstruido a $1.7$ unidades del verdadero) y a partir de $T = 2$ desborda a `nan`: la contracción de volúmenes $e^{-13.67t}$, invertida.
+
+## Errores típicos
+
+<Warning title="Materializar el hessiano">
+Llamar a `torch.autograd.functional.hessian` o `jax.hessian` sobre la pérdida de una red para después multiplicarlo por un vector cuesta $n$ veces un HVP y $n^2$ de memoria: para $2\times 10^5$ parámetros, los 166 GB del laboratorio. Si el algoritmo solo usa $\mat{H}\vb{v}$ (Newton-CG, Lanczos, potencia, funciones de influencia con CG), usa `jvp(grad(f), ...)` y pásale al solver un operador, nunca la matriz.
+</Warning>
+
+<Warning title="Aplicar el gradiente implícito con un punto fijo sin converger">
+La fórmula implícita da la derivada de la solución, no la del programa. Evaluada en un $\vb{z}_k$ con residuo grande, da el gradiente de otro problema con un sesgo del orden de $\norm{\vb{z}_k - g(\vb{z}_k)}/(1 - \rho)$, el mismo en todos los pasos. Vigila el residuo hacia delante y el del sistema adjunto, y si el solver no converge, retropropaga por lo que has ejecutado o arregla la contracción (normalización espectral de los pesos, regularización del jacobiano).
+</Warning>
+
+<Warning title="Una regla VJP propia sin verificar">
+Una regla propia sustituye a la derivada y la AD no la comprueba. Olvidar el factor $\bar{\vb{y}}$, devolver la derivada respecto a otro argumento o guardar un residuo que se modifica después en el sitio produce gradientes plausibles y falsos. Pásale siempre la prueba del producto escalar o `torch.autograd.gradcheck` (en float64), y si la regla es un estimador a propósito (recorte, straight-through), documéntalo como tal.
+</Warning>
+
+<Warning title="Usar el adjunto continuo con reconstrucción en sistemas rígidos o caóticos">
+Integrar la EDO hacia atrás invierte el signo de los autovalores: lo que hacia delante se amortigua, hacia atrás explota, y el adjunto se evalúa en estados falsos. En sistemas rígidos, disipativos o caóticos usa el adjunto discreto con la trayectoria guardada o con checkpoints (en `torchdiffeq`, `odeint` en lugar de `odeint_adjoint`; en `diffrax`, `RecursiveCheckpointAdjoint`, su opción por defecto). Comprueba siempre el estado reconstruido en $t = 0$ contra el inicial.
+</Warning>
+
+<Warning title="Recomputar tramos con aleatoriedad sin restaurar el generador">
+El checkpointing recalcula la pasada hacia delante de un tramo. Si el tramo tiene dropout, ruido o cualquier muestreo, la recomputación genera números aleatorios distintos y la pasada hacia atrás corresponde a otro programa. `torch.utils.checkpoint` guarda y restaura el estado del generador por defecto (`preserve_rng_state=True`); si escribes tu propio checkpointing, guarda el estado del generador con cada punto de control o usa generadores basados en contadores con una clave por paso.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="jvp-tridiagonal" title="Pasadas para un jacobiano tridiagonal" difficulty={1} question="$F: \R^{1000} \to \R^{1000}$ tiene jacobiano tridiagonal (cada salida $F_i$ depende de $x_{i-1}$, $x_i$ y $x_{i+1}$). ¿Cuántos JVPs bastan para obtenerlo entero con coloreado de columnas?" answer={3} hints={["Dos columnas pueden compartir color si no comparten ninguna fila con no nulos.", "¿Qué columnas comparten fila con la columna $j$?"]} solution="Las columnas $j$ y $k$ comparten una fila si y solo si $\abs{j - k} \le 2$ (la fila $j + 1$ toca a $j$ y a $j + 2$). Coloreando con $j \bmod 3$, dos columnas del mismo color distan al menos 3 y no comparten filas, así que 3 JVPs bastan, sea cual sea $n$. No se puede con menos: una fila interior tiene 3 no nulos, que necesitan 3 colores distintos." commonMistakes={{ "2": "Con dos colores, las columnas $j$ y $j + 2$ tendrían el mismo y comparten la fila $j + 1$: sus entradas se sumarían en el JVP comprimido.", "1000": "Ese es el número sin compresión, una columna por JVP. La dispersión permite juntar columnas.", "1": "Un solo JVP da la suma de todas las columnas, y cada fila mezcla tres entradas." }} />
+
+<NumericExercise id="flecha-bidireccional" title="La flecha, en dos direcciones" difficulty={2} question="$\mat{J} \in \R^{1000\times 1000}$ tiene no nulos en la diagonal, en toda la última fila y en toda la última columna. ¿Cuál es el menor número total de pasadas (JVPs más VJPs) con el que lo obtienes si puedes combinar coloreado de columnas y de filas?" answer={3} hints={["Con solo coloreado de columnas, la última fila toca todas las columnas.", "Saca la última fila a un VJP y mira qué columnas comparten fila en lo que queda."]} solution="Solo por columnas harían falta 1000 colores, porque la última fila toca todas las columnas. Con un VJP para la última fila (una pasada reverse con semilla $\vb{e}_{1000}$), lo que queda son las filas $1, \dots, 999$, cada una con su diagonal y la última columna. Las columnas $1, \dots, 999$ no comparten ninguna fila entre sí y van en un color; la columna 1000 comparte fila con todas y necesita otro. Total: 2 JVPs y 1 VJP, 3 pasadas. No puede bajar de 3. La fila densa necesita un VJP (o 1000 colores). Con un único JVP, cada fila $i < 1000$ que no salga por un VJP tiene dos no nulos del mismo color, y cada VJP aísla como mucho una de esas filas, porque todas comparten la última columna: harían falta 999 VJPs más. Así que hacen falta al menos 2 JVPs y 1 VJP." commonMistakes={{ "2": "Un VJP para la fila densa y un JVP para las columnas de la diagonal no cubren la última columna, que comparte fila con todas las demás y necesita su propio color.", "1000": "Es lo que cuesta solo con columnas o solo con filas. Combinando las dos direcciones se baja a 3.", "4": "La columna densa se obtiene con un único JVP aparte; la fila densa, con un único VJP; el resto, con uno. No hace falta un cuarto." }} />
+
+<NumericExercise id="binomial-pasos" title="¿Cuántos pasos se pueden invertir?" difficulty={2} question="Con $s = 10$ puntos de control y permitiendo que cada paso se avance como mucho $r = 2$ veces, ¿cuál es el mayor número de pasos que se pueden invertir con el esquema binomial?" answer={66} hints={[String.raw`El número máximo es $\beta(s, r)$, que cumple la relación de Pascal.`, String.raw`$\beta(s, r) = \binom{s + r}{s}$.`]} solution="$\beta(10, 2) = \binom{12}{10} = \binom{12}{2} = 66$. Con repetición 1 serían $\binom{11}{10} = 11$ pasos: guardar 10 estados y tener el undécimo como estado de trabajo. Permitir una recomputación más multiplica por seis el horizonte." commonMistakes={{ "20": String.raw`Has multiplicado $s\cdot r$. El crecimiento es combinatorio, no lineal.`, "11": String.raw`Ese es $\beta(10, 1) = \binom{11}{10}$, sin ninguna recomputación.`, "45": String.raw`Ese es $\binom{10}{2}$; el número es $\binom{s + r}{s} = \binom{12}{2}$.`, "286": String.raw`Ese es $\binom{13}{3}$, que correspondería a $r = 3$.` }} />
+
+<NumericExercise id="binomial-coste" title="El coste mínimo de invertir" difficulty={3} question="Debes invertir $n = 100$ pasos con $s = 4$ puntos de control. ¿Cuál es el mínimo número total de avances (sin contar la grabación de cada paso al invertirlo)?" answer={374} hints={[String.raw`Primero la repetición: el menor $r$ con $\binom{4 + r}{4} \ge 100$.`, String.raw`Después, $t = r\,n - \binom{s + r}{s + 1}$.`]} solution="$\binom{8}{4} = 70 < 100 \le \binom{9}{4} = 126$, así que $r = 5$. El coste mínimo es $5\cdot 100 - \binom{9}{5} = 500 - 126 = 374$ avances, unas 3.8 veces la pasada hacia delante, con 4 estados en memoria en lugar de 100." commonMistakes={{ "500": String.raw`Ese es $r\,n$: has olvidado restar $\binom{s + r}{s + 1}$, los avances que se ahorran porque los pasos del final se repiten menos de $r$ veces.`, "430": String.raw`Has restado $\binom{8}{4} = 70$. El término correcto es $\binom{s + r}{s + 1} = \binom{9}{5} = 126$.`, "330": String.raw`Has usado $r = 4$, pero $\binom{8}{4} = 70 < 100$: con repetición 4 no se pueden invertir 100 pasos.`, "4950": "Ese es $n(n-1)/2$, el coste con un solo punto de control." }} />
+
+<Quiz id="forward-sobre-reverse" title="¿Por qué forward sobre reverse?" difficulty={2} question="Para calcular $\mat{H}\vb{v}$ de una pérdida de red neuronal, ¿por qué se suele preferir forward sobre reverse a reverse sobre reverse?" options={[String.raw`Porque reverse sobre reverse solo da una aproximación de $\mat{H}\vb{v}$, mientras que forward sobre reverse es exacto.`, "Porque forward sobre reverse ejecuta la pasada hacia atrás una sola vez arrastrando tangentes, sin grabarla; reverse sobre reverse tiene que grabar también la pasada hacia atrás y recorrerla después, con más memoria y más gastos generales.", String.raw`Porque forward sobre reverse cuesta $\bigO(C)$ y reverse sobre reverse $\bigO(n\,C)$.`, "Porque reverse sobre reverse necesita formar el hessiano completo antes de multiplicar."]} answer={1} optionNotes={["Las dos composiciones son exactas salvo redondeo: las dos aplican AD a un programa diferenciable, sin truncamiento.", "Correcto. Las dos cuestan un múltiplo constante de $C$ en operaciones; la diferencia está en la memoria de la cinta adicional y en los gastos generales del modo reverse, que es lo que resume la guía de JAX. Cuánto pesa en la práctica depende de la librería: en el MLP del laboratorio, PyTorch dio tiempos parecidos.", String.raw`Las dos son $\bigO(C)$: reverse sobre reverse es el gradiente de la función escalar $\nabla f\T\vb{v}$, que por el principio del gradiente barato cuesta un múltiplo constante de calcularla. Lo que cuesta $\bigO(n\,C)$ es forward sobre forward.`, String.raw`Ninguna de las dos forma el hessiano: las dos devuelven directamente el vector $\mat{H}\vb{v}$.`]} explanation="Las cuatro composiciones calculan el mismo vector; se distinguen por la memoria y los gastos generales. Forward sobre reverse no añade ninguna cinta a la del gradiente: solo duplica cada entrada." />
+
+<Quiz id="deq-sin-converger" title="Un DEQ que entrena mal" difficulty={2} question="Entrenas una Deep Equilibrium Model con gradiente implícito. Cuando el solver hacia delante no llega a converger (se para por el límite de iteraciones con un residuo grande), el entrenamiento se degrada. ¿Por qué?" options={[String.raw`Porque la fórmula implícita supone que $\vb{z}$ es un punto fijo; aplicada a un $\vb{z}_k$ con residuo grande da el gradiente de otro problema, con un sesgo del orden del residuo dividido entre $1 - \rho$ que no se cancela entre pasos.`, "Porque el gradiente implícito es un estimador estocástico y su varianza crece cuando el solver no converge.", "Porque el gradiente implícito tiene que guardar todas las iteraciones del solver y se queda sin memoria.", String.raw`Porque el error del gradiente implícito decrece como $k\rho^k$, más despacio que el del estado.`, "Porque el teorema de la función implícita solo vale para capas lineales."]} answer={0} optionNotes={[String.raw`Correcto. El error es sistemático, no ruido: todos los pasos del optimizador van sesgados en la dirección del error. Y si además $\partial_{\vb{z}}g$ deja de ser contractiva, el sistema adjunto se acerca a ser singular y su solución se dispara.`, String.raw`No hay nada aleatorio en el gradiente implícito: con el mismo $\vb{z}_k$ da siempre el mismo número. El problema es un sesgo, no una varianza.`, String.raw`Al contrario: su ventaja es que solo guarda $\vb{z}^*$, sea cual sea el número de iteraciones.`, String.raw`Ese comportamiento, $\bigO(k\rho^k)$, es el del gradiente desenrollado. El implícito evaluado en $\vb{z}_k$ tiene un error del orden de $\norm{\vb{z}_k - \vb{z}^*}$.`, String.raw`Vale para cualquier $g$ de clase $C^1$ con $\mat{I} - \partial_{\vb{z}}g$ invertible; la capa del laboratorio es no lineal.`]} explanation="Vigila el residuo hacia delante y el del adjunto: las cotas $\norm{\vb{z}_k - \vb{z}^*} \le \norm{\vb{r}_k}/(1 - \rho)$ y el error del gradiente $\le \norm{\vb{s}}\,\norm{\partial_\theta g}/(1 - \rho)$ dicen cuándo parar." />
+
+<Quiz id="caso-afin" title="El retraso en el caso afín" difficulty={3} question="Si la iteración es afín en $\vb{z}$, $g(\vb{z}, \theta) = \mat{A}\vb{z} + \vb{b}(\theta)$ con $\norm{\mat{A}} \le \rho < 1$, y $\vb{z}_0 = \vb{0}$, ¿cómo se comporta el error de la derivada desenrollada $\norm{d\vb{z}_k/d\theta - d\vb{z}^*/d\theta}$?" options={[String.raw`Como $\bigO(k\rho^k)$, igual que en el caso general.`, String.raw`Como $\bigO(\rho^k)$: decrece al mismo ritmo que el estado.`, "No converge: la derivada desenrollada de una iteración afín es constante.", String.raw`Es exactamente cero para todo $k \ge 1$.`]} answer={1} optionNotes={[String.raw`El factor $k$ viene de la fuente $(\mat{A}_k - \mat{A}^*)\mat{Z}^*$, que aparece porque el jacobiano se evalúa en $\vb{z}_k$ y no en $\vb{z}^*$. Si $g$ es afín, $\mat{A}_k = \mat{A}$ para todo $k$ y esa fuente desaparece.`, String.raw`Correcto. La derivada cumple $\mat{Z}_{k+1} = \mat{A}\mat{Z}_k + \vb{b}'(\theta)$, con $\mat{B}_k = \vb{b}'(\theta)$ constante, la misma iteración que el estado; el error es $\mat{E}_k = \mat{A}^k\mat{E}_0$ y $\norm{\mat{E}_k} \le \rho^k\norm{\mat{Z}^*}$.`, String.raw`La derivada cambia en cada iteración: $\mat{Z}_1 = \vb{b}'$, $\mat{Z}_2 = (\mat{I} + \mat{A})\vb{b}'$, y converge a $(\mat{I} - \mat{A})^{-1}\vb{b}'$.`, String.raw`Solo si $\mat{A} = \mat{0}$. En general $\mat{Z}_k = (\mat{I} + \mat{A} + \cdots + \mat{A}^{k-1})\vb{b}'$, que difiere del límite en $\mat{A}^k(\mat{I} - \mat{A})^{-1}\vb{b}'$.`]} explanation="El retraso de las derivadas es un efecto no lineal: el jacobiano que se usa en cada paso aún no es el del punto fijo. En la capa tanh del interactivo, el cociente entre los dos errores crece con $k$ justamente por eso." />
+
+<Quiz id="reglas-consistentes" title="¿Qué reglas pasan la prueba?" difficulty={2} question="¿Cuáles de estas reglas VJP propias pasan la prueba del producto escalar (es decir, devuelven $\mat{J}\T\bar{\vb{y}}$ de la función que calculan hacia delante)?" options={[String.raw`logsumexp con $\bar{\vb{x}} = \bar y\,\softmax(\vb{x})$.`, String.raw`redondeo con $\bar x = \bar y$ (straight-through).`, String.raw`identidad hacia delante con $\bar x = \operatorname{clip}(\bar y, -1, 1)$.`, String.raw`$\norm{\vb{x}}_2$ con $\bar{\vb{x}} = \bar y\,\vb{x}/\norm{\vb{x}}_2$ fuera del origen.`, String.raw`logsumexp con $\bar{\vb{x}} = \softmax(\vb{x})$, sin multiplicar por $\bar y$.`]} answer={[0, 3]} optionNotes={[String.raw`Pasa: $\partial\operatorname{lse}/\partial x_i = e^{x_i}/\sum_j e^{x_j} = \softmax_i$, y la salida es escalar, así que $\mat{J}\T\bar y = \bar y\,\softmax(\vb{x})$.`, "No pasa: la derivada del redondeo es 0 en casi todo punto. Es un estimador útil, no una derivada.", "No pasa: la derivada de la identidad es 1 y la regla recorta el adjunto. Lo hace a propósito, pero la prueba lo detecta (en la celda, discrepancia relativa de $0.21$ en una muestra).", String.raw`Pasa: fuera del origen, $\nabla\norm{\vb{x}}_2 = \vb{x}/\norm{\vb{x}}_2$.`, String.raw`No pasa salvo cuando $\bar y = 1$, que es justo el caso que no detectas si solo pruebas con una pérdida escalar. La prueba con $\bar y$ aleatorio sí lo detecta.`]} explanation="La prueba compara la regla con un JVP independiente para direcciones aleatorias. Los estimadores deliberados la suspenden por definición, y eso es información: te dice que el gradiente que obtienes no es el de la función que evalúas." />
+
+<Quiz id="adjunto-neural-ode" title="Arreglar el gradiente de una Neural ODE" difficulty={2} question="Entrenas una Neural ODE con un adjunto continuo que reconstruye el estado integrando hacia atrás (como `odeint_adjoint` de torchdiffeq). La dinámica aprendida es muy disipativa y los gradientes salen erráticos aunque la pasada hacia delante es precisa. ¿Qué cambio ataca la causa?" options={["Bajar las tolerancias del integrador hacia atrás.", "Pasar a float32 para que el integrador vaya más deprisa y pueda dar más pasos.", "Usar el adjunto discreto (retropropagar por el integrador), guardando la trayectoria o con checkpoints.", "Usar un integrador de mayor orden para la pasada hacia atrás, sin cambiar nada más."]} answer={2} optionNotes={[String.raw`Ayuda poco: reduce el error que se introduce en cada paso, pero hacia atrás los modos disipativos lo amplifican como $e^{\kappa t}$, y con $\kappa T$ grande ninguna tolerancia razonable lo compensa.`, "Empeora: más redondeo que amplificar. El problema es la inestabilidad de la integración hacia atrás, no la velocidad.", "Correcto. Con los estados de la pasada hacia delante (guardados o recalculados desde puntos de control) no se integra nada hacia atrás, y el gradiente es el exacto del programa. Es la propuesta de Gholami, Keutzer y Biros (2019), y la opción por defecto de varias librerías.", String.raw`Un integrador de mayor orden aproxima mejor $\vb{z}' = -f$, pero ese sistema sigue siendo inestable: el problema es de condicionamiento, no de precisión del método.`]} explanation="Integrar hacia atrás un sistema que hacia delante contrae es un problema mal condicionado. La memoria constante de la reconstrucción se paga con gradientes inservibles en sistemas rígidos, disipativos o caóticos." />
+
+<ProofExercise id="retraso-derivadas" title="Las derivadas desenrolladas van por detrás" difficulty={3} statement="Sea $\vb{z}_{k+1} = g(\vb{z}_k, \theta)$ con $g$ de clase $C^1$ en un convexo que contiene los iterados, $\norm{\partial_{\vb{z}}g} \le \rho < 1$, $\partial_{\vb{z}}g$ y $\partial_\theta g$ lipschitzianas en $\vb{z}$ con constantes $L_A$ y $L_B$, y $\vb{z}_0$ independiente de $\theta$. Entonces $\mat{Z}_k = d\vb{z}_k/d\theta$ cumple $\norm{\mat{Z}_k - \mat{Z}^*} \le \rho^k\norm{\mat{Z}^*} + c\,k\,\rho^{k-1}$, con $c = (L_A\norm{\mat{Z}^*} + L_B)\norm{\vb{z}_0 - \vb{z}^*}$." setup="Llama $\mat{A}_k = \partial_{\vb{z}}g(\vb{z}_k, \theta)$, $\mat{B}_k = \partial_\theta g(\vb{z}_k, \theta)$, y $\mat{A}^*$, $\mat{B}^*$ a los mismos jacobianos en $\vb{z}^*$. Sea $\mat{E}_k = \mat{Z}_k - \mat{Z}^*$." steps={[
+  { prompt: String.raw`¿Qué ecuaciones cumplen $\mat{Z}_k$ y $\mat{Z}^*$?`, options: [String.raw`$\mat{Z}_{k+1} = \mat{A}_k\mat{Z}_k + \mat{B}_k$ (regla de la cadena en la iteración) y $\mat{Z}^* = \mat{A}^*\mat{Z}^* + \mat{B}^*$ (derivando la identidad del punto fijo).`, String.raw`$\mat{Z}_{k+1} = \mat{A}^*\mat{Z}_k + \mat{B}^*$, porque la derivada se evalúa siempre en la solución.`, String.raw`$\mat{Z}_{k+1} = \mat{A}_k\mat{Z}_k$, porque $\vb{z}_0$ no depende de $\theta$.`], answer: 0, optionNotes: [String.raw`Correcto. Derivar $\vb{z}_{k+1} = g(\vb{z}_k, \theta)$ respecto a $\theta$ da la primera; derivar $\vb{z}^*(\theta) = g(\vb{z}^*(\theta), \theta)$ da la segunda.`, String.raw`Es justo lo contrario de lo que pasa al desenrollar: cada paso usa el jacobiano en el iterado $\vb{z}_k$, que aún no es $\vb{z}^*$. De esa diferencia sale el retraso.`, String.raw`Falta el término $\partial_\theta g$: $\theta$ entra directamente en cada paso, no solo a través de $\vb{z}_0$. Que $\vb{z}_0$ no dependa de $\theta$ solo dice que $\mat{Z}_0 = \mat{0}$.`] },
+  { prompt: String.raw`Restando, ¿qué recurrencia cumple el error $\mat{E}_k$?`, options: [String.raw`$\mat{E}_{k+1} = \mat{A}_k\mat{E}_k + (\mat{A}_k - \mat{A}^*)\mat{Z}^* + (\mat{B}_k - \mat{B}^*)$.`, String.raw`$\mat{E}_{k+1} = \mat{A}_k\mat{E}_k$.`, String.raw`$\mat{E}_{k+1} = \mat{A}^*\mat{E}_k + (\mat{B}_k - \mat{B}^*)$.`], answer: 0, optionNotes: [String.raw`Correcto: suma y resta $\mat{A}_k\mat{Z}^*$. El primer término contrae; los otros dos son una fuente que se anula cuando $\vb{z}_k = \vb{z}^*$.`, String.raw`Eso supondría $\mat{A}_k = \mat{A}^*$ y $\mat{B}_k = \mat{B}^*$, es decir, que el jacobiano no cambia de un iterado a otro: solo pasa si $g$ es afín en $\vb{z}$.`, String.raw`Hay que escribir $\mat{A}_k\mat{Z}_k - \mat{A}^*\mat{Z}^*$ entero. Si sacas factor común $\mat{A}^*$ te queda el término $(\mat{A}_k - \mat{A}^*)\mat{Z}_k$, que has perdido, y que además depende de $\mat{Z}_k$.`] },
+  { prompt: "¿Cómo acotas la fuente?", options: [String.raw`Por la lipschitzianidad, $\norm{\mat{A}_k - \mat{A}^*} \le L_A\norm{\vb{z}_k - \vb{z}^*}$ y lo mismo con $\mat{B}$; y por la contracción, $\norm{\vb{z}_k - \vb{z}^*} \le \rho^k\norm{\vb{z}_0 - \vb{z}^*}$. La fuente mide como mucho $c\,\rho^k$.`, String.raw`Por la contracción, $\norm{\mat{A}_k - \mat{A}^*} \le \rho$.`, String.raw`Con la desigualdad triangular, $\norm{\mat{A}_k - \mat{A}^*} \le 2\rho$, que es una constante.`], answer: 0, optionNotes: [String.raw`Correcto. La contracción de los iterados es el teorema del punto fijo de Banach, que usa la convexidad para la desigualdad del valor medio: $\norm{g(\vb{z}) - g(\vb{z}')} \le \rho\norm{\vb{z} - \vb{z}'}$.`, String.raw`La contracción acota $\norm{\mat{A}_k}$, no la diferencia entre dos jacobianos. Para que la diferencia tienda a 0 hace falta relacionarla con $\vb{z}_k - \vb{z}^*$: eso es la lipschitzianidad.`, String.raw`Es cierto pero inútil: una fuente constante haría que $\mat{E}_k$ no tendiera a 0.`] },
+  { prompt: String.raw`Con $\norm{\mat{E}_{k+1}} \le \rho\norm{\mat{E}_k} + c\rho^k$ y $\mat{E}_0 = -\mat{Z}^*$, ¿qué obtienes al desarrollar?`, options: [String.raw`$\norm{\mat{E}_k} \le \rho^k\norm{\mat{Z}^*} + \sum_{j=0}^{k-1}\rho^{k-1-j}c\rho^j = \rho^k\norm{\mat{Z}^*} + c\,k\,\rho^{k-1}$.`, String.raw`$\norm{\mat{E}_k} \le \rho^k\norm{\mat{Z}^*} + c\rho^k/(1 - \rho)$, sumando una serie geométrica.`, String.raw`$\norm{\mat{E}_k} \le (\rho + c)^k\norm{\mat{Z}^*}$.`], answer: 0, optionNotes: [String.raw`Correcto. Cada uno de los $k$ términos de la suma vale exactamente $c\rho^{k-1}$: las fuentes se contraen tan deprisa como nacen, así que se acumulan en lugar de formar una serie geométrica. De ahí el factor $k$.`, String.raw`La suma no es geométrica: $\rho^{k-1-j}\rho^j = \rho^{k-1}$ no depende de $j$. Sería geométrica si la fuente decreciera más deprisa o más despacio que la contracción.`, String.raw`Has metido la fuente en el factor de contracción; la fuente es aditiva y no multiplica a $\mat{E}_k$.`] }
+]} conclusion="Por tanto $\norm{\mat{Z}_k - \mat{Z}^*} = \bigO(k\rho^k)$: la derivada desenrollada converge a la implícita con la misma tasa geométrica que los iterados, pero con un factor $k$ de retraso. Es el resultado de Gilbert (1992) en forma cuantitativa, y el factor que mide el interactivo." />
+
+<CodeExercise id="hvp-motor" title="Un HVP con forward sobre reverse" difficulty={3} prompt="El código inicial trae duales (`Dual`) y una cinta (`Var`) cuyos valores y parciales locales pueden ser floats o duales. Implementa `grad(f, x)`, que devuelva la lista de derivadas $\partial f/\partial x_i$ recorriendo la cinta en orden topológico inverso y acumulando adjuntos (deben funcionar tanto con floats como con duales: no conviertas nada a `float`), y `hvp(f, x, v)`, que devuelva $\mat{H}(\vb{x})\vb{v}$ como array de NumPy usando forward sobre reverse. Una variable puede usarse varias veces: su adjunto es la suma de todas las contribuciones." starter={`import math
+import numpy as np
+
+class Dual:
+    __slots__ = ("val", "tan")
+    def __init__(self, val, tan=0.0): self.val, self.tan = val, tan
+    def _d(o): return o if isinstance(o, Dual) else Dual(o, 0.0)
+    def __add__(s, o): o = Dual._d(o); return Dual(s.val + o.val, s.tan + o.tan)
+    __radd__ = __add__
+    def __sub__(s, o): o = Dual._d(o); return Dual(s.val - o.val, s.tan - o.tan)
+    def __rsub__(s, o): return Dual._d(o) - s
+    def __mul__(s, o): o = Dual._d(o); return Dual(s.val * o.val, s.tan * o.val + s.val * o.tan)
+    __rmul__ = __mul__
+    def __truediv__(s, o): o = Dual._d(o); w = s.val / o.val; return Dual(w, (s.tan - w * o.tan) / o.val)
+    def __neg__(s): return Dual(-s.val, -s.tan)
+
+class Var:
+    """Nodo de la cinta: val y las parciales de padres pueden ser floats o duales."""
+    def __init__(self, val, padres=()): self.val, self.padres = val, padres
+    def _v(o): return o if isinstance(o, Var) else Var(o)
+    def __add__(s, o): o = Var._v(o); return Var(s.val + o.val, ((s, 1.0), (o, 1.0)))
+    __radd__ = __add__
+    def __sub__(s, o): o = Var._v(o); return Var(s.val - o.val, ((s, 1.0), (o, -1.0)))
+    def __rsub__(s, o): return Var._v(o) - s
+    def __mul__(s, o): o = Var._v(o); return Var(s.val * o.val, ((s, o.val), (o, s.val)))
+    __rmul__ = __mul__
+    def __neg__(s): return Var(-s.val, ((s, -1.0),))
+
+def sin(x):
+    if isinstance(x, Var): return Var(sin(x.val), ((x, cos(x.val)),))
+    if isinstance(x, Dual): return Dual(math.sin(x.val), math.cos(x.val) * x.tan)
+    return math.sin(x)
+
+def cos(x):
+    if isinstance(x, Var): return Var(cos(x.val), ((x, -1.0 * sin(x.val)),))
+    if isinstance(x, Dual): return Dual(math.cos(x.val), -math.sin(x.val) * x.tan)
+    return math.cos(x)
+
+def grad(f, x):
+    """Gradiente de f en x por modo reverse. x: lista de floats o de duales."""
+    xs = [Var(xi) for xi in x]
+    y = f(xs)
+    # tu código: orden topológico de los nodos que llevan a y, y acumulación de adjuntos al revés
+    return [0.0 for _ in xs]
+
+def hvp(f, x, v):
+    """H(x) v con forward sobre reverse."""
+    # tu código
+    return np.zeros(len(x))`} tests={`import numpy as np
+
+def test_gradiente_floats():
+    "grad con floats en una función que reutiliza variables"
+    f = lambda x: x[0] * x[0] * x[1] + sin(x[0] * x[1])
+    g = grad(f, [1.3, -0.7])
+    gx = 2 * 1.3 * -0.7 + np.cos(1.3 * -0.7) * -0.7
+    gy = 1.3 ** 2 + np.cos(1.3 * -0.7) * 1.3
+    assert np.allclose([float(gi) for gi in g], [gx, gy], atol=1e-12), f"esperaba {[gx, gy]}, obtuve {g}"
+
+def test_variable_compartida():
+    "Un nodo intermedio usado muchas veces: los adjuntos se suman y cada nodo se procesa una vez"
+    def f(x):
+        u = x[0] * x[1]
+        w = u
+        for _ in range(12):
+            w = w * u + u
+        return w
+    x = [0.9, 0.8]
+    eps = 1e-6
+    g = [float(gi) for gi in grad(f, x)]
+    num = [(f([x[0] + eps, x[1]]) - f([x[0] - eps, x[1]])) / (2 * eps), (f([x[0], x[1] + eps]) - f([x[0], x[1] - eps])) / (2 * eps)]
+    assert np.allclose(g, num, rtol=1e-6), f"esperaba {num}, obtuve {g}"
+
+def test_hvp_cuadratica():
+    "Cuadrática: H es exacta y conocida"
+    rng = np.random.default_rng(0)
+    A = rng.normal(size=(5, 5)); A = A + A.T
+    f = lambda x: 0.5 * sum(float(A[i, j]) * x[i] * x[j] for i in range(5) for j in range(5))
+    for _ in range(3):
+        x, v = rng.normal(size=5), rng.normal(size=5)
+        Hv = np.asarray(hvp(f, list(x), list(v)), dtype=float)
+        assert np.allclose(Hv, A @ v, atol=1e-10), f"esperaba {A @ v}, obtuve {Hv}"
+
+def test_hvp_no_lineal():
+    "Frente a la diferencia central de gradientes"
+    f = lambda x: sin(x[0] * x[1]) * x[2] + x[0] * x[0] * x[2] * x[2] - cos(x[1])
+    x, v = np.array([0.4, -1.1, 0.8]), np.array([0.3, 0.5, -0.9])
+    Hv = np.asarray(hvp(f, list(x), list(v)), dtype=float)
+    h = 1e-5
+    g = lambda z: np.array([float(gi) for gi in grad(f, list(z))])
+    num = (g(x + h * v) - g(x - h * v)) / (2 * h)
+    assert np.linalg.norm(Hv - num) < 1e-7 * np.linalg.norm(num), f"esperaba {num}, obtuve {Hv}"`} solution={`import math
+import numpy as np
+
+class Dual:
+    __slots__ = ("val", "tan")
+    def __init__(self, val, tan=0.0): self.val, self.tan = val, tan
+    def _d(o): return o if isinstance(o, Dual) else Dual(o, 0.0)
+    def __add__(s, o): o = Dual._d(o); return Dual(s.val + o.val, s.tan + o.tan)
+    __radd__ = __add__
+    def __sub__(s, o): o = Dual._d(o); return Dual(s.val - o.val, s.tan - o.tan)
+    def __rsub__(s, o): return Dual._d(o) - s
+    def __mul__(s, o): o = Dual._d(o); return Dual(s.val * o.val, s.tan * o.val + s.val * o.tan)
+    __rmul__ = __mul__
+    def __truediv__(s, o): o = Dual._d(o); w = s.val / o.val; return Dual(w, (s.tan - w * o.tan) / o.val)
+    def __neg__(s): return Dual(-s.val, -s.tan)
+
+class Var:
+    def __init__(self, val, padres=()): self.val, self.padres = val, padres
+    def _v(o): return o if isinstance(o, Var) else Var(o)
+    def __add__(s, o): o = Var._v(o); return Var(s.val + o.val, ((s, 1.0), (o, 1.0)))
+    __radd__ = __add__
+    def __sub__(s, o): o = Var._v(o); return Var(s.val - o.val, ((s, 1.0), (o, -1.0)))
+    def __rsub__(s, o): return Var._v(o) - s
+    def __mul__(s, o): o = Var._v(o); return Var(s.val * o.val, ((s, o.val), (o, s.val)))
+    __rmul__ = __mul__
+    def __neg__(s): return Var(-s.val, ((s, -1.0),))
+
+def sin(x):
+    if isinstance(x, Var): return Var(sin(x.val), ((x, cos(x.val)),))
+    if isinstance(x, Dual): return Dual(math.sin(x.val), math.cos(x.val) * x.tan)
+    return math.sin(x)
+
+def cos(x):
+    if isinstance(x, Var): return Var(cos(x.val), ((x, -1.0 * sin(x.val)),))
+    if isinstance(x, Dual): return Dual(math.cos(x.val), -math.sin(x.val) * x.tan)
+    return math.cos(x)
+
+def grad(f, x):
+    xs = [Var(xi) for xi in x]
+    y = f(xs)
+    orden, visto, pila = [], set(), [(y, False)]
+    while pila:
+        nodo, hecho = pila.pop()
+        if hecho:
+            orden.append(nodo)
+            continue
+        if id(nodo) in visto:
+            continue
+        visto.add(id(nodo))
+        pila.append((nodo, True))
+        for p, _ in nodo.padres:
+            if id(p) not in visto:
+                pila.append((p, False))
+    adj = {id(y): 1.0}
+    for nodo in reversed(orden):
+        a = adj.get(id(nodo))
+        if a is None:
+            continue
+        for p, d in nodo.padres:
+            adj[id(p)] = adj.get(id(p), 0.0) + a * d
+    return [adj.get(id(xi), 0.0) for xi in xs]
+
+def hvp(f, x, v):
+    g = grad(f, [Dual(float(a), float(b)) for a, b in zip(x, v)])
+    return np.array([gi.tan if isinstance(gi, Dual) else 0.0 for gi in g])`} hints={["El orden topológico se obtiene con un recorrido en profundidad que añade cada nodo después de todos sus padres; recórrelo al revés.", "Guarda los adjuntos en un diccionario indexado por `id(nodo)` e inicializa el de la salida con 1.0. Con `a * d` y `+` genéricos, la misma función sirve para duales.", "Para el HVP, llama a `grad` con entradas `Dual(x_i, v_i)` y quédate con la parte `tan` de cada componente."]} />
+
+## Conexiones y lecturas
+
+- **Optimización.** <Ref to="m06.newton-cg">Newton-CG</Ref>, los métodos cuasi-Newton y el análisis de curvatura usan HVPs; el método libre de hessiano de Martens (2010) los combina con productos de Gauss-Newton para redes profundas.
+- **Modelos generativos y dinámicos.** Las <Ref to="m03.neural-ode">Neural ODEs</Ref> y los flujos continuos se entrenan con el método adjunto, con las precauciones de esta lección.
+- **Interpretabilidad.** Las <Ref to="m30.influence-functions">funciones de influencia</Ref> necesitan productos con la inversa del hessiano, que se calculan con CG o LiSSA sobre HVPs.
+- **Problemas inversos.** La calibración de modelos físicos y la <Ref to="m29.data-assimilation-problem">asimilación de datos</Ref> usan adjuntos discretos o continuos sobre simulaciones de millones de variables, con <Ref to="m29.adjoint-gradient-pde">gradientes adjuntos de EDPs</Ref>.
+- **Grandes modelos.** El <Ref to="m21.gradient-checkpointing">gradient checkpointing</Ref> en el entrenamiento de transformers es el compromiso entre memoria y recomputación de la última sección.
+
+Lecturas: el artículo de Pearlmutter (1994) es corto y sigue siendo la mejor explicación del operador R; The Autodiff Cookbook de JAX muestra la composición de modos en código; Blondel y colaboradores (2022) explican la diferenciación implícita modular; Griewank y Walther, *Evaluating Derivatives* (2.ª ed., SIAM, 2008), es la referencia de todo lo que hay en esta lección, del checkpointing a los adjuntos de iteraciones.
+
+## Resumen
+
+<KeyIdea>Un gradiente es un programa, y se le puede volver a aplicar la diferenciación automática: componiendo modos se obtiene el HVP por el precio de unos pocos gradientes, y diferenciando la condición que define una solución, en lugar de los pasos que la calculan, se obtienen derivadas de solvers y simulaciones con memoria constante o logarítmica, siempre que se vigile qué función se está derivando de verdad.</KeyIdea>
+
+- **Composición de modos.** $\mat{H}\vb{v}$ es el JVP del programa del gradiente (forward sobre reverse), exacto y con coste $\le \omega_F\omega_R C$, independiente de $n$. El operador R de Pearlmutter es la misma idea escrita a mano. Con HVPs, CG resuelve el paso de Newton y Lanczos da el espectro sin formar $\mat{H}$.
+- **Jacobianos.** `jacfwd` cuesta una pasada por entrada y `jacrev` una por salida. Si $\mat{J}$ es dispersa, el coloreado de columnas (Curtis, Powell y Reid) reduce las pasadas al número cromático del grafo de intersección, que es al menos la longitud de la fila más larga; el bidireccional resuelve las filas densas con VJPs.
+- **Reglas propias.** Sustituyen a la derivada: dan estabilidad (logsumexp) o pseudoderivadas (straight-through, recorte). Se verifican con la prueba del producto escalar o `gradcheck`, y los estimadores deliberados la suspenden.
+- **Solvers iterativos.** La derivada desenrollada converge a la implícita como $\bigO(k\rho^k)$, por detrás del estado; la implícita resuelve un sistema adjunto con VJPs (punto fijo, CG o GMRES) y guarda un solo estado, pero está sesgada si el punto fijo no ha convergido.
+- **Adjuntos de EDOs.** El adjunto discreto da el gradiente exacto del programa; el continuo, una aproximación con error de discretización, y si reconstruye el estado hacia atrás falla en sistemas rígidos, disipativos o caóticos.
+- **Checkpointing binomial.** Con $s$ puntos de control y repetición $r$ se invierten $\binom{s + r}{s}$ pasos; memoria y recomputación crecen como $\log n$, y Revolve da el esquema óptimo.
