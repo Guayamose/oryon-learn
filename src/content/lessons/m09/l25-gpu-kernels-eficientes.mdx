@@ -1,0 +1,1191 @@
+---
+lesson: m09-l25
+status: completa
+---
+
+import TiledMatmulBlock from '@/widgets/m09/l25/TiledMatmulBlock';
+import SharedMemoryBanks from '@/widgets/m09/l25/SharedMemoryBanks';
+import Rtx4060Roofline from '@/widgets/m09/l25/Rtx4060Roofline';
+import FusionTimeline from '@/widgets/m09/l25/FusionTimeline';
+import ReductionOrder from '@/widgets/m09/l25/ReductionOrder';
+
+## Motivación: ¿dónde se va el tiempo de un transformer?
+
+Ivanov, Dryden, Ben-Nun, Li y Hoefler midieron en 2021 dónde se iba el tiempo del entrenamiento de una capa codificadora de BERT en PyTorch ([Data Movement Is All You Need](https://arxiv.org/abs/2007.00072), tabla 1). Las contracciones de tensores (los productos de matrices) hacían el 99.80 % de las operaciones en coma flotante y se llevaban el 61.0 % del tiempo. Las normalizaciones estadísticas (softmax, layer norm) hacían el 0.17 % de las operaciones y se llevaban el 25.5 % del tiempo; las operaciones elemento a elemento (sesgos, activaciones, dropout, sumas residuales), el 0.03 % de las operaciones y el 13.5 % del tiempo. Casi cuatro de cada diez segundos se iban en operaciones que apenas calculan nada.
+
+El <Ref to="m09.roofline-model">modelo roofline</Ref> lo explica: un producto de matrices grande tiene cientos de flops por byte y está limitado por el cálculo; una GELU hace unos pocos flops por cada número que lee y escribe, y está limitada por la memoria. Saber cuál es cuál decide qué optimizar: a un matmul hay que acercarlo al pico de cálculo, y eso exige reutilizar cada dato muchas veces desde memorias pequeñas y rápidas; a una cadena de operaciones elementales hay que quitarle bytes, y eso exige fusionarla en un solo kernel. Las dos ideas son la misma, el **tiling** de la <Ref to="m09.loop-tiling">jerarquía de memoria</Ref> llevado a la GPU, y juntas dan FlashAttention.
+
+En la lección anterior viste la <Ref to="m09.gpu-simt-architecture">arquitectura SIMT</Ref>, el <Ref to="m09.cuda-execution-model">modelo de ejecución de CUDA</Ref> (rejilla, bloques, warps de 32 hilos), la <Ref to="m09.gpu-memory-hierarchy">jerarquía de memoria de la GPU</Ref>, la <Ref to="m09.memory-coalescing">coalescencia</Ref> y la <Ref to="m09.occupancy-latency-hiding">ocupación</Ref>. Aquí pasas de un kernel que funciona a uno que rinde, en la RTX 4060 Laptop del curso:
+
+- El **matmul por tiles** en memoria compartida, sus **conflictos de banco** y el **tiling en registros**, midiendo cada paso frente a cuBLAS. Verás un resultado que contradice al libro de texto, y por qué.
+- **Reducciones y scans**: árboles, shuffles de warp, atómicas y por qué dos ejecuciones pueden no dar el mismo número.
+- Los **Tensor Cores** y la precisión de TF32, FP16 y BF16, con su error predicho y medido.
+- El **diseño de kernels fusionados**, escrito a mano, con Triton y con `torch.compile`.
+- El **perfilado** de un kernel con Nsight Compute, y un **Monte Carlo** de $10^9$ muestras.
+
+## Tu GPU, medida
+
+Todo lo que sigue se mide en tu GPU. La primera celda imprime sus parámetros y define las dos herramientas del laboratorio: un compilador de kernels de CUDA en unas cincuenta líneas y un cronómetro con eventos de CUDA.
+
+El compilador usa NVRTC, la biblioteca de NVIDIA que compila código CUDA C++ en tiempo de ejecución y que PyTorch trae consigo, y la API de driver de CUDA para cargar el binario y lanzarlo sobre la memoria de tensores de PyTorch. No necesitas instalar el toolkit de CUDA ni `nvcc`. Lanzar un kernel es exactamente esto: compilar el código para la arquitectura de tu GPU (`sm_89` en la serie RTX 40), cargar el módulo y llamar a `cuLaunchKernel` con la rejilla, el bloque y un array de punteros a los argumentos. `cupy.RawKernel` y `torch.utils.cpp_extension.load_inline` hacen lo mismo con más comodidad; aquí lo ves sin cajas negras.
+
+```python run runtime=local title="Tu GPU y un compilador de kernels en 50 líneas"
+import ctypes, glob, os, sys, math, time
+import torch
+
+def _cargar_nvrtc():
+    base = os.path.dirname(torch.__file__)          # NVRTC viene con las ruedas de PyTorch con CUDA
+    patrones = ["lib/nvrtc64_1*_0.dll"] if sys.platform == "win32" else ["lib/libnvrtc.so*", "../nvidia/cu*/lib/libnvrtc.so*"]
+    for p in patrones:
+        for ruta in sorted(glob.glob(os.path.join(base, p)), reverse=True):
+            try:
+                return ctypes.CDLL(ruta)
+            except OSError:
+                pass
+    raise OSError("no encuentro NVRTC: instala PyTorch con CUDA o usa cupy.RawKernel")
+
+nvrtc = _cargar_nvrtc()
+cuda = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")   # API de driver
+
+def _ok(r, que):
+    if r != 0:
+        raise RuntimeError(f"{que} devolvió el código {r}")
+
+class Kernel:
+    """Compila código CUDA con NVRTC y lo lanza sobre tensores de PyTorch, en su stream actual."""
+    def __init__(self, fuente, nombre, **defs):
+        torch.zeros(1, device="cuda")                               # contexto de CUDA activo (el de PyTorch)
+        fuente = "".join(f"#define {k} {v}\n" for k, v in defs.items()) + fuente
+        prog = ctypes.c_void_p()
+        _ok(nvrtc.nvrtcCreateProgram(ctypes.byref(prog), fuente.encode(), b"k.cu", 0, None, None), "nvrtcCreateProgram")
+        p = torch.cuda.get_device_properties(0)
+        opts = [f"--gpu-architecture=sm_{p.major}{p.minor}".encode()]
+        if nvrtc.nvrtcCompileProgram(prog, len(opts), (ctypes.c_char_p * len(opts))(*opts)) != 0:
+            tam = ctypes.c_size_t(); nvrtc.nvrtcGetProgramLogSize(prog, ctypes.byref(tam))
+            log = ctypes.create_string_buffer(tam.value); nvrtc.nvrtcGetProgramLog(prog, log)
+            raise RuntimeError("error de compilación:\n" + log.value.decode())
+        tam = ctypes.c_size_t(); _ok(nvrtc.nvrtcGetCUBINSize(prog, ctypes.byref(tam)), "nvrtcGetCUBINSize")
+        cubin = ctypes.create_string_buffer(tam.value); _ok(nvrtc.nvrtcGetCUBIN(prog, cubin), "nvrtcGetCUBIN")
+        nvrtc.nvrtcDestroyProgram(ctypes.byref(prog))
+        self.modulo, self.f = ctypes.c_void_p(), ctypes.c_void_p()
+        _ok(cuda.cuModuleLoadData(ctypes.byref(self.modulo), cubin), "cuModuleLoadData")
+        _ok(cuda.cuModuleGetFunction(ctypes.byref(self.f), self.modulo, nombre.encode()), "cuModuleGetFunction")
+
+    def __call__(self, grid, block, *args, smem=0):
+        vals = [ctypes.c_void_p(a.data_ptr()) if isinstance(a, torch.Tensor) else ctypes.c_int(a) if isinstance(a, int)
+                else ctypes.c_float(a) for a in args]                # punteros, int32 y float32
+        params = (ctypes.c_void_p * len(vals))(*[ctypes.cast(ctypes.byref(v), ctypes.c_void_p) for v in vals])
+        g = tuple(grid) + (1,) * (3 - len(grid)); b = tuple(block) + (1,) * (3 - len(block))
+        stream = ctypes.c_void_p(torch.cuda.current_stream().cuda_stream)
+        _ok(cuda.cuLaunchKernel(self.f, *g, *b, smem, stream, params, None), "cuLaunchKernel")
+
+    def _atributo(self, codigo):
+        v = ctypes.c_int(); _ok(cuda.cuFuncGetAttribute(ctypes.byref(v), codigo, self.f), "cuFuncGetAttribute"); return v.value
+    def registros(self): return self._atributo(4)                  # CU_FUNC_ATTRIBUTE_NUM_REGS
+    def smem_estatica(self): return self._atributo(1)              # CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES
+    def bloques_por_sm(self, hilos, smem=0):                       # ocupación teórica, según el driver
+        v = ctypes.c_int()
+        _ok(cuda.cuOccupancyMaxActiveBlocksPerMultiprocessor(ctypes.byref(v), self.f, hilos, ctypes.c_size_t(smem)), "cuOccupancy")
+        return v.value
+
+def tiempo_gpu(f, rep=20):
+    """Mejor tiempo (s) de f() con eventos de CUDA, tras una ejecución de calentamiento."""
+    f(); torch.cuda.synchronize()
+    ts = []
+    for _ in range(rep):
+        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        e0.record(); f(); e1.record(); torch.cuda.synchronize()
+        ts.append(e0.elapsed_time(e1) / 1e3)
+    return min(ts)
+
+p = torch.cuda.get_device_properties(0)
+print(f"{p.name}: cómputo {p.major}.{p.minor}, {p.multi_processor_count} SM, {p.total_memory / 2**30:.1f} GiB")
+print(f"por SM: {p.max_threads_per_multi_processor} hilos, {p.regs_per_multiprocessor} registros, "
+      f"{p.shared_memory_per_multiprocessor // 1024} KiB de memoria compartida (hasta {p.shared_memory_per_block_optin // 1024} KiB por bloque)")
+print(f"L2: {p.L2_cache_size // 2**20} MiB; bus de {p.memory_bus_width} bits a {p.memory_clock_rate / 1e6:.3f} GHz "
+      f"-> ancho de banda teórico {2 * p.memory_clock_rate * 1e3 * p.memory_bus_width / 8 / 1e9:.0f} GB/s")
+SUMA = r'''
+extern "C" __global__ void suma(const float* x, const float* y, float* z, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) z[i] = x[i] + y[i];
+}'''
+k_suma = Kernel(SUMA, "suma")
+x = torch.arange(10, dtype=torch.float32, device="cuda"); z = torch.empty_like(x)
+k_suma((1,), (32,), x, x, z, 10)
+print("prueba:", z.tolist())
+```
+
+El ancho de banda teórico sale de la fórmula habitual: la GDDR6 transfiere dos datos por ciclo de su reloj, así que $2 \times 8.001 \times 10^9 \times 128 / 8 \approx 256$ GB/s. Es el techo de memoria del fabricante; el que importa es el que alcanzas.
+
+### Suma de vectores: el techo de memoria
+
+$\vb{z} = \vb{x} + \vb{y}$ en `float32` hace 1 flop por elemento y mueve 12 bytes (dos lecturas y una escritura de 4 bytes): su intensidad aritmética es $1/12 \approx 0.083$ flops por byte, la más baja de cualquier kernel útil. Mide, por tanto, el ancho de banda que tu GPU sostiene, y el barrido de tamaños muestra la caché L2: mientras los tres vectores caben en ella, el kernel no va a la DRAM.
+
+```python run runtime=local title="Suma de vectores: ancho de banda de L2 y de DRAM"
+for lg in (18, 20, 21, 22, 24, 26):
+    n = 1 << lg
+    x, y = torch.randn(n, device="cuda"), torch.randn(n, device="cuda"); z = torch.empty_like(x)
+    def diez():                                     # diez lanzamientos seguidos: amortiza el coste fijo con n pequeño
+        for _ in range(10): k_suma(((n + 255) // 256,), (256,), x, y, z, n)
+    t = tiempo_gpu(diez) / 10
+    print(f"n = 2^{lg:2d} ({12 * n / 2**20:5.0f} MiB entre los tres): {12 * n / t / 1e9:6.0f} GB/s, {n / t / 1e9:5.1f} GFLOP/s")
+assert torch.equal(z, x + y)
+B_DRAM = 12 * n / t / 1e9
+t = tiempo_gpu(lambda: torch.add(x, y, out=z))
+print(f"torch.add con n = 2^26: {12 * n / t / 1e9:.0f} GB/s")
+del x, y, z
+```
+
+Mientras los tres vectores caben en los 32 MiB de la L2 ($n = 2^{20}$ y $2^{21}$, 12 y 24 MiB), el kernel pasa de 900 GB/s: la L2 sirve más de cuatro veces más deprisa que la DRAM. Con $n = 2^{18}$ baja a 165 GB/s porque cada lanzamiento mueve solo 3 MiB y pesa el coste fijo de lanzar. Desde $2^{22}$ (48 MiB) los datos ya no caben y el ancho de banda cae a 208-213 GB/s, el 81-83 % de los 256 teóricos; `torch.add` llega a 227. El valor con $n = 2^{26}$, $B = 212$ GB/s, es el techo de memoria global que usa el resto de la lección.
+
+Un aviso sobre todas las cifras de tiempo que siguen. Son de una ejecución de referencia en la RTX 4060 Laptop del curso, y en un portátil el reloj de la GPU cambia con la temperatura, con la energía disponible y con lo que hagan otros procesos: en las ejecuciones de prueba de esta lección, el mismo kernel ingenuo dio entre 590 y 970 GFLOP/s. Por eso las celdas de los matmul repiten cada medida en tres vueltas intercaladas y se quedan con la mejor, y por eso las conclusiones se apoyan en diferencias de un factor 2 o más, que sí se repiten en todas las ejecuciones. Tus números serán otros; los cocientes grandes, no.
+
+## Matmul por tiles en memoria compartida
+
+El kernel ingenuo de la lección anterior asigna un hilo a cada elemento de $\mat{C} = \mat{A}\mat{B}$, con matrices $n \times n$ en orden por filas, y recorre el producto escalar entero desde memoria global. Con `threadIdx.x` sobre las columnas, los 32 hilos de un warp leen la misma $a_{ik}$ (una difusión) y 32 elementos consecutivos de una fila de $\mat{B}$ (un acceso coalescido): es la versión buena del ingenuo.
+
+```cuda
+extern "C" __global__ void mm_ingenuo(const float* A, const float* B, float* C, int n) {
+    int fila = blockIdx.y * blockDim.y + threadIdx.y;
+    int col  = blockIdx.x * blockDim.x + threadIdx.x;
+    if (fila < n && col < n) {
+        float acc = 0.0f;
+        for (int k = 0; k < n; ++k) acc += A[fila * n + k] * B[k * n + col];
+        C[fila * n + col] = acc;
+    }
+}
+```
+
+Cada hilo pide $2n$ números a memoria global para hacer $2n$ flops, y el kernel entero pide $2n^3$: cada elemento de $\mat{A}$ y de $\mat{B}$ se pide $n$ veces. Si cada petición fuera a la DRAM, la intensidad sería de 2 flops por cada 8 bytes, $0.25$, y con $n = 2048$ el kernel tardaría $2 \cdot 2048^3 \cdot 4 \text{ B} / 212 \text{ GB/s} \approx 0.32$ s. La reutilización es enorme y está desaprovechada: todos los hilos de una fila de bloques leen la misma fila de $\mat{A}$.
+
+La solución es la de la CPU un nivel más abajo. Un bloque de $T \times T$ hilos calcula un tile $T \times T$ de $\mat{C}$ y recorre el producto en fases: en cada una, los hilos cargan **cooperativamente** un tile de $\mat{A}$ y uno de $\mat{B}$ en memoria compartida (cada hilo trae un elemento de cada uno), se sincronizan, y cada hilo acumula los $T$ productos que le tocan leyendo de la memoria compartida, que está dentro del SM.
+
+<Definition title="Tiling en memoria compartida">
+El <Concept id="m09.shared-memory-tiling">tiling en memoria compartida</Concept> organiza un kernel para que cada bloque de hilos cargue de memoria global, de forma cooperativa y coalescida, los fragmentos (tiles) de datos que va a reutilizar, los deje en la memoria compartida del SM y haga con ellos todo el trabajo posible antes de cargar los siguientes. Dos barreras `__syncthreads()` por fase garantizan que nadie lee un tile antes de que esté completo ni lo sobrescribe mientras otro hilo aún lo lee.
+</Definition>
+
+```cuda
+extern "C" __global__ void mm_tiles(const float* A, const float* B, float* C, int n) {
+    __shared__ float As[T][T];
+    __shared__ float Bs[T][T];
+    int tx = threadIdx.x, ty = threadIdx.y;
+    int fila = blockIdx.y * T + ty, col = blockIdx.x * T + tx;
+    float acc = 0.0f;
+    for (int t = 0; t < n; t += T) {
+        As[ty][tx] = (fila < n && t + tx < n) ? A[fila * n + t + tx] : 0.0f;   // carga cooperativa y coalescida
+        Bs[ty][tx] = (t + ty < n && col < n) ? B[(t + ty) * n + col] : 0.0f;
+        __syncthreads();                                                      // los dos tiles, completos
+        for (int k = 0; k < T; ++k) acc += As[ty][k] * Bs[k][tx];
+        __syncthreads();                                                      // nadie los pisa antes de tiempo
+    }
+    if (fila < n && col < n) C[fila * n + col] = acc;
+}
+```
+
+Los ceros de relleno hacen que el kernel funcione con cualquier $n$, no solo con múltiplos de $T$. Las dos barreras son imprescindibles: sin la primera, un hilo rápido leería posiciones de `As` que su vecino aún no ha escrito; sin la segunda, un hilo rápido empezaría a cargar el tile siguiente sobre uno que otro hilo todavía está leyendo. Son errores que no siempre se manifiestan, porque dependen del orden en que el planificador ejecuta los warps.
+
+<Theorem title="Tráfico de memoria global del matmul por tiles">
+Si $T$ divide a $n$, el kernel por tiles pide a memoria global $2n^3/T$ números para calcular $\mat{C}$, frente a los $2n^3$ del ingenuo: un factor $T$ menos. Su intensidad aritmética respecto a esas peticiones es $T/4$ flops por byte en `float32`. Ocupa $2T^2 \cdot 4$ bytes de memoria compartida por bloque.
+</Theorem>
+
+<Proof>
+Hay $(n/T)^2$ bloques y cada uno recorre $n/T$ fases. En cada fase carga $2T^2$ números (un tile de $\mat{A}$ y uno de $\mat{B}$), así que el total es $(n/T)^2 \cdot (n/T) \cdot 2T^2 = 2n^3/T$. El kernel hace $2n^3$ flops con $4 \cdot 2n^3/T$ bytes pedidos, es decir, $2n^3 / (8n^3/T) = T/4$ flops por byte. Los dos tiles de $T \times T$ floats ocupan $8T^2$ bytes.
+</Proof>
+
+El tamaño del tile tiene dos topes. $T^2 \le 1024$, porque un bloque no puede tener más de 1024 hilos, así que $T \le 32$ con un elemento por hilo. Y la memoria compartida por bloque y por SM es finita: con $T = 32$ son 8 KiB por bloque, lejos de los 48 KiB que un bloque puede reservar de forma estática. El límite real llega por la **ocupación**: un SM de la 4060 admite 1536 hilos, así que con $T = 32$ (1024 hilos por bloque) solo cabe un bloque por SM y la ocupación baja al 67 %; con $T = 16$ caben seis bloques de 256 hilos, el 100 %.
+
+<Figure title="Matmul por tiles en un bloque de hilos" interactive caption="C = AB con n = 128 en memoria global (arriba) y un bloque de T × T hilos que calcula el tile resaltado de C. Abajo, los dos tiles en memoria compartida y los acumuladores, un registro por hilo. Reproduce la animación: cada vuelta carga, sincroniza (borde rojo), acumula T productos y vuelve a sincronizar. Pincha en el tile de C para seguir a otro hilo: ¿qué fila de As y qué columna de Bs lee? Compara las lecturas globales del hilo con las del ingenuo, y cambia T a 8 y a 32: ¿qué gana y qué paga cada tamaño? La última lectura da los GFLOP/s medidos en el laboratorio.">
+  <TiledMatmulBlock client:visible />
+</Figure>
+
+<NumericExercise id="factor-tiles" title="Cuánto ahorra el tile" difficulty={1} question="En el matmul por tiles con tiles de $T \times T$ y $T$ divisor de $n$, ¿en qué factor se reduce el número de lecturas de memoria global respecto al kernel ingenuo cuando $T = 32$?" answer={32} rtol={1e-9} hints={[String.raw`Cuenta cuántas veces se pide cada elemento de $\mat{A}$ en cada kernel.`, String.raw`En el ingenuo, cada $a_{ik}$ lo piden los $n$ hilos de la fila $i$ de $\mat{C}$. ¿Y en el de tiles?`]} solution="En el ingenuo, cada elemento de $\mat{A}$ y de $\mat{B}$ se pide $n$ veces: $2n^3$ lecturas. En el de tiles, cada elemento de $\mat{A}$ lo carga una vez cada bloque de la misma fila de bloques, que son $n/T$: $2n^2 \cdot n/T = 2n^3/T$ lecturas. El cociente es $T = 32$." commonMistakes={{ "1024": "Has dividido por $T^2$, el número de hilos del bloque. Cada elemento cargado se reutiliza $T$ veces (una por hilo de la fila o columna del tile), no $T^2$.", "16": String.raw`Has contado solo uno de los dos operandos o has dividido entre dos: el ahorro es el mismo para $\mat{A}$ y para $\mat{B}$, así que el factor total también es $T$.`, "64": "Has sumado los factores de los dos operandos. Los dos se reducen en el mismo factor $T$, y el total también." }} />
+
+### Lo que mide tu GPU
+
+Toca medir. La celda compila el ingenuo y el de tiles con $T = 8, 16, 32$, los ejecuta con $n = 2048$, comprueba el error frente a un producto en `float64` y pregunta al driver los registros por hilo y los bloques que caben por SM.
+
+```python run runtime=local title="Matmul ingenuo y por tiles"
+INGENUO = r'''
+extern "C" __global__ void mm_ingenuo(const float* A, const float* B, float* C, int n) {
+    int fila = blockIdx.y * blockDim.y + threadIdx.y;
+    int col  = blockIdx.x * blockDim.x + threadIdx.x;
+    if (fila < n && col < n) {
+        float acc = 0.0f;
+        for (int k = 0; k < n; ++k) acc += A[fila * n + k] * B[k * n + col];
+        C[fila * n + col] = acc;
+    }
+}'''
+TILES = r'''
+extern "C" __global__ void mm_tiles(const float* A, const float* B, float* C, int n) {
+    __shared__ float As[T][T];
+    __shared__ float Bs[T][T];
+    int tx = threadIdx.x, ty = threadIdx.y;
+    int fila = blockIdx.y * T + ty, col = blockIdx.x * T + tx;
+    float acc = 0.0f;
+    for (int t = 0; t < n; t += T) {
+        As[ty][tx] = (fila < n && t + tx < n) ? A[fila * n + t + tx] : 0.0f;
+        Bs[ty][tx] = (t + ty < n && col < n) ? B[(t + ty) * n + col] : 0.0f;
+        __syncthreads();
+        #pragma unroll
+        for (int k = 0; k < T; ++k) acc += As[ty][k] * Bs[k][tx];
+        __syncthreads();
+    }
+    if (fila < n && col < n) C[fila * n + col] = acc;
+}'''
+torch.backends.cuda.matmul.allow_tf32 = False          # float32 de verdad en la referencia (lo verás en Tensor Cores)
+n = 2048
+g = torch.Generator(device="cuda").manual_seed(0)
+A = torch.randn(n, n, device="cuda", generator=g); B = torch.randn(n, n, device="cuda", generator=g)
+C = torch.empty_like(A)
+REF64 = A.double() @ B.double()
+def err_rel(X): return ((X.double() - REF64).norm() / REF64.norm()).item()
+k_ing = Kernel(INGENUO, "mm_ingenuo")
+k_tiles = {T: Kernel(TILES, "mm_tiles", T=T) for T in (8, 16, 32)}
+lanzar = {"ingenuo": (lambda: k_ing((n // 32, n // 8), (32, 8), A, B, C, n), k_ing, 256)}
+for T in (8, 16, 32):
+    lanzar[f"tiles {T}"] = (lambda k=k_tiles[T], T=T: k((n // T, n // T), (T, T), A, B, C, n), k_tiles[T], T * T)
+res = {nombre: float("inf") for nombre in lanzar}
+for vuelta in range(3):                # tres vueltas intercaladas, el mejor tiempo: el reloj de un portátil varía
+    for nombre, (f, _, _) in lanzar.items():
+        res[nombre] = min(res[nombre], tiempo_gpu(f, rep=5))
+print(f"{'kernel':10s} {'ms':>7s} {'GFLOP/s':>8s} {'error':>8s} {'regs':>5s} {'bloques/SM':>10s} {'ocupación':>9s}")
+for nombre, (f, k, h) in lanzar.items():
+    C.zero_(); f(); bl = k.bloques_por_sm(h)
+    print(f"{nombre:10s} {res[nombre] * 1e3:7.2f} {2 * n**3 / res[nombre] / 1e9:8.0f} {err_rel(C):8.1e} "
+          f"{k.registros():5d} {bl:10d} {bl * h / 1536:9.0%}")
+```
+
+Los cuatro kernels son correctos y tienen el mismo error, $8.1 \times 10^{-7}$, el de sumar 2048 productos en `float32`. El driver confirma las cuentas de ocupación: 67 % con $T = 32$ (un bloque de 1024 hilos por SM) y 100 % con los demás; con $T = 8$ el límite son los 24 bloques por SM, que justo llenan los 1536 hilos. Y el teorema dice que los de tiles piden a memoria global 8, 16 y 32 veces menos que el ingenuo. Pero en la ejecución de referencia el ingenuo da 659 GFLOP/s, el de $T = 8$ va **más despacio** (541) y los de $T = 16$ y $T = 32$ ganan un 11 % y un 5 % (729 y 695). En las ejecuciones de prueba, el cociente entre el mejor de tiles y el ingenuo osciló entre 0.8 y 1.8. Ni rastro de un factor 16.
+
+### Por qué el libro de texto falla aquí
+
+El argumento del teorema supone que cada petición del ingenuo va a la DRAM. Haz la cuenta al revés: el ingenuo pide $2n^3 \cdot 4$ bytes $= 68.7$ GB en 26.1 ms, 2.6 TB/s, doce veces lo que la DRAM puede dar. Casi ninguna petición llega a la DRAM. Las sirven las cachés: en un bloque de $32 \times 8$ hilos, los 32 hilos de un warp piden la misma $a_{ik}$ (una sola transacción) y los 8 warps piden el mismo trozo de fila de $\mat{B}$, que queda en la L1 del SM; los bloques vecinos reutilizan lo que queda en los 32 MiB de L2, donde caben $\mat{A}$ y $\mat{B}$ (16 MiB cada una). El ingenuo ya tiene, gratis, un tiling hecho por las cachés. Simon Boehm encontró lo mismo en una A6000: su kernel con memoria compartida solo ganó un 50 % al ingenuo coalescido (2980 frente a 1987 GFLOP/s), «en parte porque el anterior ya tenía buenas tasas de acierto en L1» ([worklog](https://siboehm.com/articles/22/CUDA-MMM)).
+
+¿Qué limita entonces a los dos? El bucle interior. Por cada FMA, el ingenuo hace dos lecturas que acaban en la L1 (una de $\mat{A}$, una de $\mat{B}$) y el de tiles, dos lecturas de memoria compartida (una de `As`, una de `Bs`). La L1 y la memoria compartida son la misma SRAM del SM, con el mismo ancho de banda. Los dos kernels necesitan 8 bytes de esa memoria por cada 2 flops, $0.25$ flops por byte, y ese es su cuello de botella. En la sección de conflictos de banco medirás cuánto da la memoria compartida con lecturas de 4 bytes, y verás que el de $T = 16$ va al 81 % de ese techo. Mover el tile de la L1 a la memoria compartida no cambia cuántos operandos hay que entregar por FMA; solo cambia quién gestiona la caché. Para ganar de verdad hay que reducir las lecturas **por FMA**, y eso es lo que hace el tiling en registros de más abajo.
+
+El tamaño del tile tampoco ayuda como esperarías. Con $T = 8$ hay cuatro veces más bloques, cada uno con dos warps, y cada fase de 8 FMA paga sus cargas, sus dos barreras y la sobrecarga del bucle; con $T = 32$, los 1024 hilos del bloque esperan en cada barrera al más lento y solo cabe un bloque por SM. $T = 16$ suele ser el punto medio.
+
+<Warning title="__syncthreads dentro de una rama divergente">
+`__syncthreads()` es una barrera para **todos** los hilos del bloque: cada uno tiene que llegar a la misma llamada. Si la pones dentro de un `if` que solo cumplen algunos hilos, por ejemplo `if (fila < n) { ...; __syncthreads(); }` para no salirte de la matriz, los hilos que no entran nunca llegan, y el comportamiento es indefinido: el kernel puede bloquearse o dar resultados erróneos sin avisar. Por eso el kernel de arriba no sale antes de tiempo con los hilos sobrantes: los deja cargar ceros y llegar a todas las barreras, y solo condiciona la escritura final.
+</Warning>
+
+## Conflictos de banco
+
+La memoria compartida no es un bloque monolítico: está dividida en 32 **bancos** que sirven una palabra de 4 bytes cada uno por ciclo. La palabra de dirección $a$ (medida en palabras de 4 bytes) vive en el banco $a \bmod 32$. Cuando un warp ejecuta una lectura, cada banco sirve a la vez a todos los hilos que piden **la misma** palabra (una difusión); si dos hilos piden palabras **distintas** del mismo banco, el hardware divide la petición en varias pasadas.
+
+<Theorem title="Grado de conflicto de un acceso con stride">
+Sea un warp de 32 hilos en el que el hilo $\ell$ lee la palabra $a_0 + \ell s$, con $s \ge 1$ entero. Entonces cada banco usado recibe exactamente $\gcd(s, 32)$ direcciones distintas, así que el acceso necesita $\gcd(s, 32)$ pasadas. En particular, no hay conflicto si y solo si $s$ es impar.
+</Theorem>
+
+<Proof>
+Los hilos $\ell$ y $\ell'$ van al mismo banco si y solo si $(\ell - \ell')s \equiv 0 \pmod{32}$. Con $g = \gcd(s, 32)$, eso equivale a $(\ell - \ell') (s/g) \equiv 0 \pmod{32/g}$, y como $s/g$ y $32/g$ son primos entre sí, a $\ell \equiv \ell' \pmod{32/g}$. Las clases de $\{0, \dots, 31\}$ módulo $32/g$ tienen $g$ elementos cada una, así que cada banco usado recibe $g$ hilos. Sus direcciones son distintas porque $s \ge 1$. Hay conflicto si y solo si $g > 1$, es decir, si $s$ es par.
+</Proof>
+
+El caso que importa es el de leer una **columna** de un tile de $32 \times 32$ floats guardado por filas: el hilo $\ell$ lee `tile[ℓ][c]`, en la palabra $32\ell + c$. El stride es 32 y los 32 hilos van al mismo banco: un conflicto de 32 vías, que convierte una lectura en 32. El arreglo clásico es declarar el tile como `tile[32][33]`: la columna de relleno, que nunca se usa, hace el stride 33, impar, y el teorema dice que no queda ningún conflicto. Cuesta 128 bytes por tile.
+
+<Figure title="Conflictos de banco" interactive caption="Arriba, los 32 hilos de un warp y el banco al que va cada uno; debajo de cada banco, una barra por dirección distinta que recibe. En medio, el tile en memoria compartida dibujado sobre los bancos: cada fila del dibujo son 32 palabras consecutivas, una por banco, y en color las palabras que pide el warp. Empieza leyendo una columna sin relleno: las 32 palabras caen en el banco 0. Sube el relleno a 1 y mira cómo la columna se vuelve una diagonal. Prueba el modo «Stride» con 2, 6, 16, 31 y 0. Abajo, las lecturas por segundo medidas en tu GPU con el microbenchmark del laboratorio.">
+  <SharedMemoryBanks client:visible />
+</Figure>
+
+El grado de conflicto se puede calcular para cualquier patrón de acceso, no solo para un stride. Esta celda lo hace y comprueba el teorema para todos los strides hasta 64:
+
+```python run title="El grado de conflicto de un patrón de acceso"
+from math import gcd
+from collections import defaultdict
+
+def grado_conflicto(direcciones):
+    """Pasadas que necesita un warp: máximo de direcciones distintas por banco (palabras de 4 bytes)."""
+    por_banco = defaultdict(set)
+    for a in direcciones:
+        por_banco[a % 32].add(a)
+    return max(len(v) for v in por_banco.values())
+
+assert all(grado_conflicto([l * s for l in range(32)]) == gcd(s, 32) for s in range(1, 65))
+patrones = {
+    "fila de tile[32][32]": [5 * 32 + l for l in range(32)],
+    "columna de tile[32][32]": [l * 32 for l in range(32)],
+    "columna de tile[32][33]": [l * 33 for l in range(32)],
+    "todos la misma palabra": [7] * 32,
+    "double, stride 1 (dos palabras por hilo)": [2 * l for l in range(32)],
+    "escritura de A traspuesta: As[l % 8][l // 8]": [(l % 8) * 32 + l // 8 for l in range(32)],
+    "la misma, con relleno 4: As[8][32 + 4]": [(l % 8) * 36 + l // 8 for l in range(32)],
+}
+for nombre, d in patrones.items():
+    print(f"{nombre:42s} grado {grado_conflicto(d)}")
+```
+
+Dos líneas merecen un comentario. La de `double` sale con grado 2 en este modelo de palabras de 4 bytes, pero el hardware real sirve los accesos de 64 bits de un warp en dos mitades sin penalización extra: el modelo de 32 bancos de 4 bytes describe bien los accesos de 32 bits y hay que matizarlo para los anchos. Las dos últimas son el patrón con que el kernel de tiling en registros de más abajo escribe $\mat{A}$ traspuesta en memoria compartida: grado 8 sin relleno y 1 con un relleno de 4 columnas, no de 1. El relleno correcto depende del patrón de acceso, y este cálculo es la forma de elegirlo.
+
+### El microbenchmark y un caso en que no importa
+
+En el laboratorio, un kernel lee de memoria compartida en bucle con el stride que le pidas, sin apenas tocar memoria global, para que el único cuello de botella sea la propia memoria compartida. Las direcciones cambian con cada vuelta en un múltiplo de 32 palabras (los bancos no cambian), para que el compilador no pueda sacar las lecturas del bucle y dejarlas en registros: un microbenchmark que el compilador «optimiza» mide otra cosa. Un segundo kernel lee sin conflictos de 16 en 16 bytes (`float4`), y al final se repite el experimento clásico, la traspuesta de una matriz grande por tiles, con y sin relleno.
+
+```python run runtime=local title="Bancos: microbenchmark de strides y traspuesta"
+from math import gcd
+BANCOS = r'''
+extern "C" __global__ void bancos(float* out, int stride, int reps) {
+    __shared__ float s[32 * 72];
+    for (int i = threadIdx.x; i < 32 * 72; i += blockDim.x) s[i] = (float)i;
+    __syncthreads();
+    int base = (threadIdx.x & 31) * stride;                 // hilo l del warp: palabra l * stride
+    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;      // cuatro acumuladores independientes
+    for (int r = 0; r < reps; ++r) {
+        int o = base + 32 * (r & 7);                         // cambia con r (el compilador no puede sacar las lecturas
+        #pragma unroll                                       // del bucle) y en un múltiplo de 32: los mismos bancos
+        for (int j = 0; j < 32; j += 4) {                    // desplazamientos constantes: una instrucción LDS por lectura
+            a0 += s[o + j]; a1 += s[o + j + 1]; a2 += s[o + j + 2]; a3 += s[o + j + 3];
+        }
+    }
+    out[blockIdx.x * blockDim.x + threadIdx.x] = a0 + a1 + a2 + a3;
+}
+extern "C" __global__ void bancos128(float* out, int reps) {      // lo mismo con lecturas de 16 bytes (float4)
+    __shared__ float4 s4[768];
+    for (int i = threadIdx.x; i < 768; i += blockDim.x) s4[i] = make_float4(i, i, i, i);
+    __syncthreads();
+    int base = threadIdx.x & 31;                            // un warp lee 32 float4 seguidos: 512 bytes sin conflicto
+    float4 a = make_float4(0.0f, 0.0f, 0.0f, 0.0f), c = a, e = a;
+    for (int r = 0; r < reps; ++r) {
+        int o = (base + 32 * r) & 255;                      // no se repite con un periodo corto: nada que sacar del bucle
+        float4 v = s4[o], w = s4[o + 256], z = s4[o + 512];
+        a.x += v.x; a.y += v.y; a.z += v.z; a.w += v.w;
+        c.x += w.x; c.y += w.y; c.z += w.z; c.w += w.w;
+        e.x += z.x; e.y += z.y; e.z += z.z; e.w += z.w;
+    }
+    out[blockIdx.x * blockDim.x + threadIdx.x] = a.x + a.y + a.z + a.w + c.x + c.y + c.z + c.w + e.x + e.y + e.z + e.w;
+}'''
+k_bancos, k_bancos128 = Kernel(BANCOS, "bancos"), Kernel(BANCOS, "bancos128")
+bloques, hilos, reps = 24 * 6, 256, 512
+out = torch.empty(bloques * hilos, device="cuda")
+strides = (0, 1, 2, 3, 4, 8, 16, 32, 33, 64, 65)
+medida_bancos = {s: 0.0 for s in strides}
+for vuelta in range(3):                                     # tres vueltas intercaladas: el reloj de la GPU varía
+    for s in strides:
+        t = tiempo_gpu(lambda: k_bancos((bloques,), (hilos,), out, s, reps), rep=10)
+        medida_bancos[s] = max(medida_bancos[s], bloques * hilos * reps * 32 / t / 1e9)
+for s in strides:
+    print(f"stride {s:2d}: grado {gcd(s, 32) if s else 1:2d}   {medida_bancos[s]:6.0f} miles de millones de lecturas/s"
+          f"   ({medida_bancos[s] / medida_bancos[1]:5.0%} del stride 1)")
+t128 = min(tiempo_gpu(lambda: k_bancos128((bloques,), (hilos,), out, reps), rep=10) for _ in range(3))
+print(f"memoria compartida sin conflictos, lecturas de 4 bytes:  {medida_bancos[1] * 4 / 1e3:.1f} TB/s entre los 24 SM")
+print(f"memoria compartida sin conflictos, lecturas de 16 bytes: {bloques * hilos * reps * 48 / t128 / 1e12:.1f} TB/s")
+
+TRASPUESTA = r'''
+extern "C" __global__ void traspuesta(const float* A, float* B, int n) {
+    __shared__ float tile[32][32 + RELLENO];
+    int x = blockIdx.x * 32 + threadIdx.x, y = blockIdx.y * 32 + threadIdx.y;
+    for (int j = 0; j < 32; j += 8) tile[threadIdx.y + j][threadIdx.x] = A[(y + j) * n + x];   // lee filas: coalescido
+    __syncthreads();
+    x = blockIdx.y * 32 + threadIdx.x; y = blockIdx.x * 32 + threadIdx.y;
+    for (int j = 0; j < 32; j += 8) B[(y + j) * n + x] = tile[threadIdx.x][threadIdx.y + j]; // lee columnas del tile
+}'''
+n_t = 8192
+M = torch.randn(n_t, n_t, device="cuda"); Mt = torch.empty_like(M)
+for relleno in (0, 1):
+    k = Kernel(TRASPUESTA, "traspuesta", RELLENO=relleno)
+    t = tiempo_gpu(lambda: k((n_t // 32, n_t // 32), (32, 8), M, Mt, n_t))
+    assert torch.equal(Mt, M.T)
+    print(f"traspuesta por tiles, relleno {relleno}: {8 * n_t * n_t / t / 1e9:5.0f} GB/s")
+t = tiempo_gpu(lambda: Mt.copy_(M)); print(f"copia (cota superior):         {8 * n_t * n_t / t / 1e9:5.0f} GB/s")
+del M, Mt
+```
+
+El grado de conflicto se ve en el tiempo. Los strides 32 y 64 (grado 32) leen al 6-7 % del stride 1, y los impares (3, 33, 65) no pierden nada que no explique la variación del reloj (86-107 %): la columna de relleno funciona, y el stride 33 va tan deprisa como el 1. Pero la curva no es exactamente $1/\text{grado}$: un conflicto de dos vías sale gratis (101 %), y a partir de cuatro el rendimiento se parece más a $2/\text{grado}$ (39, 23, 13 y 7 %, frente a 50, 25, 12.5 y 6.25 %).
+
+La explicación está en las dos líneas siguientes. Con lecturas de 16 bytes sin conflictos, la misma memoria compartida entrega 6.6 TB/s, 1.8 veces lo que da con lecturas de 4 bytes (3.6 TB/s). Los bancos pueden dar casi el doble: lo que limita las lecturas de 4 bytes no son los bancos, sino el ritmo al que el SM procesa instrucciones de lectura. Un conflicto de dos vías ocupa los bancos el doble de tiempo, pero ese tiempo cabe en la holgura; a partir de cuatro vías, mandan los bancos. Las dos cifras, 3.6 y 6.6 TB/s, son los techos de la memoria compartida que usarás en el roofline.
+
+La traspuesta cuenta la otra mitad de la historia. Sin relleno, cada lectura de una columna del tile tiene un conflicto de 32 vías, y aun así el kernel va a 222 GB/s, lo mismo que con relleno (218) y que una copia de la matriz (219). Está limitado por la DRAM, y la memoria compartida le sobra aunque sirva cada columna en 32 pasadas. Un conflicto de banco solo cuesta tiempo cuando la memoria compartida es el cuello de botella.
+
+Antes de seguir, una pregunta. Ya sabes que los kernels de $1 \times 1$ (un elemento de $\mat{C}$ por hilo) están limitados por la entrega de operandos desde la L1 y la memoria compartida, no por la memoria global.
+
+<Quiz id="orden-optimizaciones" title="¿Qué toco primero?" difficulty={2} question="Tu matmul por tiles en memoria compartida, sin tiling en registros, alcanza en tu RTX 4060 una fracción pequeña de cuBLAS en `float32`. Puedes aplicar cuatro cambios: tiling en registros, cargas vectorizadas (`float4`), doble buffer de los tiles y Tensor Cores con TF32. ¿Qué orden de impacto probable es el correcto, de mayor a menor?" options={["Tiling en registros, Tensor Cores con TF32, cargas vectorizadas, doble buffer.", "Tensor Cores con TF32, tiling en registros, cargas vectorizadas, doble buffer.", "Doble buffer, cargas vectorizadas, tiling en registros, Tensor Cores con TF32.", "Cargas vectorizadas, tiling en registros, doble buffer, Tensor Cores con TF32.", "Tiling en registros, doble buffer, Tensor Cores con TF32, cargas vectorizadas."]} answer={0} optionNotes={["Correcto. En tu GPU, el tiling en registros multiplica por 6.5 a 9 el kernel por tiles (de 729 a 4916-6634 GFLOP/s); TF32 da 1.75 veces `float32` en cuBLAS; las cargas vectorizadas subieron un 14 % el kernel de Boehm (de 15972 a 18237 GFLOP/s en una A6000), y el doble buffer ataca una latencia de memoria global que aquí ya ocultan los warps de otros bloques.", "Los Tensor Cores suben el techo, pero no puedes usarlos desde este kernel sin reescribirlo con instrucciones `mma` que operan sobre fragmentos en registros: es decir, con tiling en registros incluido. Y aun en cuBLAS, TF32 da 1.75 veces `float32`, mientras que el tiling en registros multiplica tu kernel por 6.5 a 9. Un kernel limitado por la entrega de operandos no gana nada con unidades de cálculo más rápidas.", "El doble buffer solapa la carga del tile siguiente con el cálculo del actual: oculta latencia de memoria global. Pero tu kernel no está esperando a la memoria global (el ingenuo, que la usa mucho más, va más rápido): está limitado por la entrega de operandos desde memoria compartida, y el doble buffer no la cambia.", "Las cargas vectorizadas reducen el número de instrucciones de carga, pero no el número de bytes que cada FMA necesita de memoria compartida. Sin tiling en registros, siguen haciendo falta dos lecturas por FMA.", "El tiling en registros va primero, pero el doble buffer no es lo siguiente: con varios bloques por SM, los warps de otros bloques ya calculan mientras uno espera su carga, y la ocupación hace el trabajo del doble buffer."]} explanation="El primer cambio tiene que atacar el cuello de botella real, la entrega de operandos desde memoria compartida, y eso solo lo hace el tiling en registros. Los Tensor Cores suben el techo, pero necesitan los operandos en registros, así que vienen después; las otras dos optimizaciones pulen un kernel que ya está cerca de su techo." />
+
+## Más allá: tiling en registros, cargas vectorizadas y doble buffer
+
+Si el cuello de botella es la entrega de operandos desde L1 y memoria compartida, el remedio es el mismo tiling un nivel más abajo: que cada hilo calcule no un elemento de $\mat{C}$, sino un pequeño bloque de $TM \times TN$, y que guarde en **registros** lo que reutiliza. En cada paso $k$, el hilo lee de memoria compartida $TM$ valores de una columna del tile de $\mat{A}$ y $TN$ de una fila del de $\mat{B}$, y hace con ellos $TM \cdot TN$ FMA sin volver a leer nada: el producto exterior de dos vectores pequeños.
+
+<Theorem title="Lecturas de memoria compartida por FMA">
+Con tiling en registros de $TM \times TN$ elementos por hilo, cada FMA necesita en promedio $\dfrac{TM + TN}{TM \cdot TN}$ lecturas de memoria compartida, y la intensidad aritmética respecto a esas lecturas es $\dfrac{TM \cdot TN}{2(TM + TN)}$ flops por byte en `float32`. Con $1 \times 1$ (el kernel por tiles), 2 lecturas por FMA y $0.25$ flops por byte; con $4 \times 4$, $0.5$ y $1$; con $8 \times 8$, $0.25$ y $2$.
+</Theorem>
+
+<Proof>
+En cada paso $k$ el hilo hace $TM + TN$ lecturas de 4 bytes y $TM \cdot TN$ FMA, es decir, $2\,TM\,TN$ flops. Las lecturas por FMA son $(TM + TN)/(TM\,TN)$ y la intensidad, $2\,TM\,TN / (4(TM + TN))$. Sustituir da los tres casos.
+</Proof>
+
+Pasar de $1 \times 1$ a $8 \times 8$ multiplica por ocho la intensidad respecto a la memoria compartida. El precio está en los registros: $TM \cdot TN$ acumuladores más $TM + TN$ operandos son 80 floats por hilo con $8 \times 8$, y un SM tiene 65536 registros de 32 bits, así que caben menos hilos. No importa: cada hilo tiene ahora 64 FMA independientes por paso, paralelismo de sobra para ocultar latencias sin necesidad de muchos warps (Volkov lo llamó «mejor rendimiento con menos ocupación» en 2010).
+
+El nivel de bloque se elige con la misma cuenta. Un bloque que calcula un tile de $B_M \times B_N$ de $\mat{C}$ con pasos de $B_K$ carga $(B_M + B_N)B_K$ números de memoria global por fase y hace $2B_M B_N B_K$ flops: $\frac{B_M B_N}{2(B_M + B_N)}$ flops por byte, 32 con $B_M = B_N = 128$. En el kernel de abajo, cada bloque de 256 hilos calcula un tile de $128 \times 128$ y cada hilo, uno de $8 \times 8$.
+
+Un detalle de la carga explica la constante `RELLENO`. El tile de $\mat{A}$ se guarda **traspuesto**, `As[k][r]`, para que las $TM$ lecturas de un hilo sean contiguas. Al cargarlo, los hilos consecutivos de un warp leen $\mat{A}$ por filas (coalescido) y escriben en `As` con $k$ variando más deprisa: el hilo $\ell$ escribe la palabra $k \cdot (B_M + \text{RELLENO}) + r$ con $k = \ell \bmod 8$ y $r = 4w + \lfloor \ell / 8 \rfloor$ ($w$ es el warp). Sin relleno, $B_M$ es múltiplo de 32 y el banco es $r \bmod 32$: solo cuatro bancos para 32 hilos, un conflicto de 8 vías (es el último patrón de la celda del grado de conflicto). Con relleno 4, el banco es $(4k + r) \bmod 32$, y $4k + \lfloor \ell / 8 \rfloor$ recorre $0, \dots, 31$ exactamente una vez: ningún conflicto, y cada fila de `As` sigue empezando en una dirección múltiplo de 16 bytes, como necesitan las cargas vectorizadas. Un relleno de 1 rompería esa alineación.
+
+```python run runtime=local title="Tiling en registros y la comparación con cuBLAS"
+REGISTROS = r'''
+extern "C" __global__ void __launch_bounds__((BM * BN) / (TM * TN))
+mm_registros(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C, int n) {
+    __shared__ float As[BK][BM + RELLENO];          // A traspuesta: As[k][r] = A[f0 + r][t + k]
+    __shared__ float Bs[BK][BN];
+    const int hilos = (BM * BN) / (TM * TN), tid = threadIdx.x;
+    const int tf = tid / (BN / TN), tc = tid % (BN / TN);  // el hilo calcula C[f0 + tf*TM + i][c0 + tc*TN + j]
+    const int f0 = blockIdx.y * BM, c0 = blockIdx.x * BN;
+    float acc[TM][TN] = {0.0f}, rA[TM], rB[TN];
+    for (int t = 0; t < n; t += BK) {
+        for (int i = tid; i < BM * BK; i += hilos) { int r = i / BK, k = i % BK; As[k][r] = A[(f0 + r) * n + t + k]; }
+        for (int i = tid; i < BK * BN; i += hilos) { int k = i / BN, c = i % BN; Bs[k][c] = B[(t + k) * n + c0 + c]; }
+        __syncthreads();
+        #pragma unroll
+        for (int k = 0; k < BK; ++k) {
+            #pragma unroll
+            for (int i = 0; i < TM; ++i) rA[i] = As[k][tf * TM + i];   // TM + TN lecturas de memoria compartida...
+            #pragma unroll
+            for (int j = 0; j < TN; ++j) rB[j] = Bs[k][tc * TN + j];
+            #pragma unroll
+            for (int i = 0; i < TM; ++i)
+                #pragma unroll
+                for (int j = 0; j < TN; ++j) acc[i][j] += rA[i] * rB[j];  // ...para TM * TN FMA desde registros
+        }
+        __syncthreads();
+    }
+    for (int i = 0; i < TM; ++i)
+        for (int j = 0; j < TN; ++j) C[(f0 + tf * TM + i) * n + c0 + tc * TN + j] = acc[i][j];
+}'''
+# requiere que BM, BN y BK dividan a n (aquí n = 2048)
+k_reg, lanzar_reg = {}, {}
+for (BM, BN, BK, TM, TN) in [(64, 64, 8, 4, 4), (128, 128, 8, 8, 8)]:
+    for relleno in (0, 4):
+        k = k_reg[(BM, TM, relleno)] = Kernel(REGISTROS, "mm_registros", BM=BM, BN=BN, BK=BK, TM=TM, TN=TN, RELLENO=relleno)
+        h = BM * BN // (TM * TN)
+        lanzar_reg[f"{BM}x{BN}x{BK}, {TM}x{TN} por hilo, relleno {relleno}"] = (lambda k=k, BM=BM, BN=BN, h=h: k((n // BN, n // BM), (h,), A, B, C, n), k)
+
+def con_torch(dt, tf32=False, rep=10):
+    torch.backends.cuda.matmul.allow_tf32 = tf32
+    a, b = A.to(dt), B.to(dt)
+    t = tiempo_gpu(lambda: a @ b, rep=rep)
+    e = err_rel(a @ b)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    return t, e
+blas = [("cuBLAS float32", torch.float32, False), ("cuBLAS TF32 (Tensor Cores)", torch.float32, True),
+        ("cuBLAS float16 (Tensor Cores)", torch.float16, False), ("cuBLAS bfloat16 (Tensor Cores)", torch.bfloat16, False),
+        ("cuBLAS float64", torch.float64, False)]
+err_blas = {}
+for nombre in list(lanzar_reg) + [b[0] for b in blas]:
+    res[nombre] = float("inf")
+for vuelta in range(3):                                  # intercalado, como antes
+    for nombre, (f, _) in lanzar_reg.items():
+        res[nombre] = min(res[nombre], tiempo_gpu(f, rep=5))
+    for nombre, dt, tf in blas:
+        t, err_blas[nombre] = con_torch(dt, tf, rep=2 if dt == torch.float64 else 5)
+        res[nombre] = min(res[nombre], t)
+print(f"{'configuración':34s} {'ms':>6s} {'GFLOP/s':>8s} {'error':>8s} {'regs':>5s}")
+for nombre, (f, k) in lanzar_reg.items():
+    C.zero_(); f()
+    print(f"{nombre:34s} {res[nombre] * 1e3:6.2f} {2 * n**3 / res[nombre] / 1e9:8.0f} {err_rel(C):8.1e} {k.registros():5d}")
+print()
+for nombre, _, _ in blas:
+    print(f"{nombre:34s} {res[nombre] * 1e3:6.2f} {2 * n**3 / res[nombre] / 1e9:8.0f} {err_blas[nombre]:8.1e}")
+```
+
+El salto es el que predice el teorema. Con $4 \times 4$ por hilo, 4750 y 5054 GFLOP/s (sin relleno y con relleno 4); con $8 \times 8$, 6634 y 4916: entre 6.5 y 9.1 veces el kernel por tiles con $T = 16$. El mejor llega al nivel de cuBLAS en `float32` (6658). El error no cambia, $8.1 \times 10^{-7}$, porque cada $c_{ij}$ se sigue sumando en el mismo orden.
+
+Dos detalles merecen atención. El kernel de $4 \times 4$ hace 1 flop por byte leído de memoria compartida y va a 5054 GFLOP/s: necesita 5.1 TB/s, más de los 3.6 que dan las lecturas de 4 bytes. No puede estar leyendo de 4 en 4. Sus $TM$ valores de `As` y sus $TN$ de `Bs` son contiguos y están alineados a 16 bytes, y el ensamblador puede servirlos con lecturas de 16 bytes, cuyo techo es 6.6 TB/s. En el PTX que genera NVRTC siguen siendo lecturas escalares; para ver las instrucciones que ejecuta de verdad la GPU necesitas el SASS (`cuobjdump -sass`, del toolkit de CUDA) o Nsight Compute. El segundo detalle: el relleno, que quita el conflicto de 8 vías al escribir `As`, no cambia el tiempo de forma sistemática (según la ejecución, gana o pierde). La cuenta lo explica: en cada fase, un hilo del kernel de $8 \times 8$ escribe 4 valores en `As` y 4 en `Bs`, y lee 128 de memoria compartida. Un conflicto en el 3 % de los accesos no se nota.
+
+Los Tensor Cores cambian de escala: TF32 da 11652 GFLOP/s, 1.75 veces `float32`, y `float16` y `bfloat16`, 19531 y 18790, casi tres veces. `float64` se queda en 166 GFLOP/s, 40 veces menos que `float32`: las GPU de consumo de NVIDIA tienen muy pocas unidades de doble precisión. Si tu problema necesita `float64`, una GPU de consumo no es la herramienta; si puede vivir con 16 bits, sí.
+
+
+## Reducciones y scans en GPU
+
+Sumar $n$ números es el patrón de las normas, los productos escalares, la softmax, las medias de un Monte Carlo y la pérdida de una red. En una CPU, un bucle; en una GPU, un problema de diseño: hay decenas de miles de hilos y una sola respuesta.
+
+<Definition title="Reducción en GPU">
+Una <Concept id="m09.gpu-reductions">reducción en GPU</Concept> combina $n$ valores con una operación asociativa (suma, máximo, producto) en tres niveles: cada hilo acumula secuencialmente unos pocos elementos (recorriendo el array con un stride igual al número total de hilos, para que los accesos sean coalescidos); los hilos de un bloque combinan sus parciales en un **árbol**, en memoria compartida o con instrucciones de **shuffle** entre los registros de un warp; y los parciales de los bloques se combinan con un segundo kernel o con **operaciones atómicas** sobre un acumulador en memoria global.
+</Definition>
+
+El árbol en memoria compartida, con direccionamiento secuencial, es así: en cada nivel, los hilos $t < p$ suman `s[t] += s[t + p]` y $p$ se divide por dos.
+
+```cuda
+for (int p = blockDim.x / 2; p > 0; p >>= 1) {
+    if (tid < p) s[tid] += s[tid + p];      // los hilos activos son contiguos: warps enteros se quedan quietos
+    __syncthreads();
+}
+```
+
+Dos detalles de la versión ingenua cuestan caro. Si los activos son los hilos con `tid % (2*p) == 0` (direccionamiento intercalado), todos los warps tienen hilos activos e inactivos mezclados hasta el final: <Ref to="m09.warp-divergence">divergencia</Ref> en cada nivel y, además, conflictos de banco, porque los hilos activos leen con stride par. Con el direccionamiento secuencial, los hilos activos son un prefijo y los warps sobrantes no hacen nada. Y en los cinco últimos niveles basta un warp, que no necesita memoria compartida ni barreras: `__shfl_down_sync(0xffffffff, v, d)` le da a cada hilo el valor del registro `v` del hilo $d$ posiciones más allá, en una instrucción.
+
+```cuda
+for (int d = 16; d > 0; d >>= 1) v += __shfl_down_sync(0xffffffff, v, d);   // el hilo 0 del warp acaba con la suma
+```
+
+Un árbol de profundidad $\lceil \log_2 n \rceil$ es exactamente la <Ref to="m09.pairwise-summation">suma por parejas</Ref>: su error relativo está acotado por $\lceil \log_2 n \rceil\, u$ veces $\sum \abs{x_i} / \abs{\sum x_i}$ (a primer orden), frente a $(n - 1)\,u$ de la suma secuencial. La reducción real es un híbrido: con $H$ hilos en total, cada uno suma en secuencia unos $n/H$ elementos y después el árbol combina los $H$ parciales, así que la cota pasa a ser del orden de $(n/H + \log_2 H)\,u$. Con $n = 2^{26}$ y $H = 192 \cdot 256 = 49152$ hilos son unas 1380 sumas en cadena frente a los 67 millones del bucle secuencial: la GPU suma mejor que el bucle ingenuo de la CPU, y no por casualidad, sino porque necesita paralelismo.
+
+### Atómicas y no determinismo
+
+`atomicAdd(&total, v)` hace la lectura, la suma y la escritura de `total` como una sola operación indivisible: varios hilos pueden acumular sobre la misma dirección sin carreras. Pero el **orden** en que llegan los bloques depende del planificador, y la suma en coma flotante no es asociativa: $(a + b) + c$ y $a + (b + c)$ pueden diferir en el último bit. Dos ejecuciones del mismo kernel con los mismos datos pueden dar resultados distintos. Todos son igual de correctos: la diferencia está dentro de la cota de error de la suma.
+
+<Figure title="El orden de una reducción en float32" interactive caption="n números uniformes en [0, 1) en float32, sumados de verdad en float32 de tres formas: secuencial, en árbol (memoria compartida o shuffles) y con atómicas (cada warp suma sus 32 valores en árbol y hace un atomicAdd; el orden de llegada de los warps cambia en cada ejecución). Arriba, la estructura de la suma; abajo, el error de cada ejecución en ulps de float32. Empieza con atómicas y pulsa «Otra ejecución»: mismos datos, otro resultado. Cambia a árbol y a secuencial, y sube n hasta 2^22: ¿cómo crece el error de cada una?">
+  <ReductionOrder client:visible />
+</Figure>
+
+```python run runtime=local title="Tres reducciones en tu GPU"
+REDUCCIONES = r'''
+extern "C" __global__ void suma_arbol(const float* x, float* parciales, int n) {
+    __shared__ float s[256];
+    int tid = threadIdx.x;
+    float acc = 0.0f;
+    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += gridDim.x * blockDim.x) acc += x[i];  // stride de rejilla
+    s[tid] = acc;
+    __syncthreads();
+    for (int p = blockDim.x / 2; p > 0; p >>= 1) {
+        if (tid < p) s[tid] += s[tid + p];
+        __syncthreads();
+    }
+    if (tid == 0) parciales[blockIdx.x] = s[0];
+}
+extern "C" __global__ void suma_shuffles(const float* x, float* parciales, int n) {
+    __shared__ float s[32];
+    int tid = threadIdx.x;
+    float acc = 0.0f;
+    for (int i = blockIdx.x * blockDim.x + tid; i < n; i += gridDim.x * blockDim.x) acc += x[i];
+    for (int d = 16; d > 0; d >>= 1) acc += __shfl_down_sync(0xffffffff, acc, d);   // árbol dentro del warp
+    if ((tid & 31) == 0) s[tid >> 5] = acc;
+    __syncthreads();
+    if (tid < 32) {                                                                  // el primer warp suma los parciales
+        acc = (tid < blockDim.x / 32) ? s[tid] : 0.0f;
+        for (int d = 16; d > 0; d >>= 1) acc += __shfl_down_sync(0xffffffff, acc, d);
+        if (tid == 0) parciales[blockIdx.x] = acc;
+    }
+}
+extern "C" __global__ void suma_atomica(const float* x, float* total, int n) {
+    float acc = 0.0f;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) acc += x[i];
+    for (int d = 16; d > 0; d >>= 1) acc += __shfl_down_sync(0xffffffff, acc, d);
+    if ((threadIdx.x & 31) == 0) atomicAdd(total, acc);                              // un atomicAdd por warp
+}'''
+N = 1 << 26
+x = torch.rand(N, device="cuda", generator=torch.Generator(device="cuda").manual_seed(1))
+exacta = x.double().sum().item()
+G = 24 * 8                                              # 8 bloques de 256 hilos por SM
+parciales = torch.empty(G, device="cuda"); total = torch.zeros(1, device="cuda")
+k_arbol, k_shfl, k_atom = (Kernel(REDUCCIONES, nm) for nm in ("suma_arbol", "suma_shuffles", "suma_atomica"))
+def segunda_pasada(): return parciales.sum().item()     # los 192 parciales, con torch.sum
+for nombre, k in (("árbol en compartida", k_arbol), ("shuffles de warp", k_shfl)):
+    t = tiempo_gpu(lambda: k((G,), (256,), x, parciales, N))
+    print(f"{nombre:22s} {4 * N / t / 1e9:5.0f} GB/s   error relativo {abs(segunda_pasada() - exacta) / exacta:.1e}")
+def atomica():
+    total.zero_(); k_atom((G,), (256,), x, total, N)
+t = tiempo_gpu(atomica)
+vistos = []
+for _ in range(20):
+    atomica(); vistos.append(total.item())
+print(f"{'atómicas':22s} {4 * N / t / 1e9:5.0f} GB/s   {len(set(vistos))} resultados distintos en 20 ejecuciones, "
+      f"de {min(vistos):.1f} a {max(vistos):.1f} (exacta {exacta:.3f})")
+t = tiempo_gpu(lambda: x.sum())
+print(f"{'torch.sum':22s} {4 * N / t / 1e9:5.0f} GB/s   error relativo {abs(x.sum().item() - exacta) / exacta:.1e}")
+import numpy as np
+xc = x.cpu().numpy()                                    # np.cumsum suma en orden, un elemento tras otro
+sec = float(np.cumsum(xc, dtype=np.float32)[-1])
+print(f"{'secuencial (CPU)':22s}            error relativo {abs(sec - exacta) / exacta:.1e}   (resultado {sec:.1f})")
+del x, xc
+```
+
+Las tres reducciones van al ritmo de la memoria, 210-217 GB/s, como la suma de vectores, y `torch.sum` llega a 241 porque solo lee: sumar sale gratis comparado con traer los datos. Las dos en árbol dan errores relativos de $5.0 \times 10^{-8}$ y $9.2 \times 10^{-9}$, por debajo de la unidad de redondeo de `float32` ($6.0 \times 10^{-8}$). Las atómicas dan 11 resultados distintos en 20 ejecuciones, entre 33 553 424 y 33 553 474: hasta 25 ulps de distancia (en esa zona, dos `float32` consecutivos distan 2), todos igual de válidos.
+
+Y la suma secuencial en `float32` da exactamente $16\,777\,216 = 2^{24}$, un error del 50 %. A partir de $2^{24}$, la distancia entre dos `float32` consecutivos es 2, y sumar un número menor que 1 redondea siempre al mismo valor: el bucle sigue «sumando» los más de 33 millones de números que quedan sin cambiar el resultado. Es el estancamiento de la suma secuencial llevado al extremo, y la razón práctica de que ninguna reducción de GPU acumule en serie más que unos pocos elementos por hilo.
+
+### Scans
+
+El **scan** (suma prefija) calcula $y_i = x_1 + \dots + x_i$ para todo $i$. Es el corazón de la compactación de arrays, la ordenación por radix, los histogramas acumulados y, en modelos de secuencias, de las recurrencias lineales en paralelo que viste en la <Ref to="m09.linear-recurrence-vectorization">vectorización de recurrencias</Ref>. Tiene dos algoritmos clásicos de memoria compartida:
+
+- **Hillis y Steele** (1986): en el nivel $d = 0, 1, \dots$, cada $y_i$ con $i \ge 2^d$ suma $y_{i - 2^d}$. Son $\lceil \log_2 n \rceil$ pasos, pero $\sum_d (n - 2^d) = n\lceil\log_2 n\rceil - (n - 1)$ sumas cuando $n$ es potencia de dos: no es eficiente en trabajo.
+- **Blelloch** (1990): un barrido hacia arriba (un árbol de reducción que deja sumas parciales en sus nodos, $n - 1$ sumas) y uno hacia abajo que reparte los prefijos ($n - 1$ sumas y otros tantos intercambios). Son $2\log_2 n$ pasos y $\bigO(n)$ trabajo, como el bucle secuencial, y da el scan **exclusivo** ($y_i = x_1 + \dots + x_{i-1}$).
+
+Para arrays más grandes que un bloque, cada bloque escanea su trozo, se escanean las sumas de los bloques y se suman de vuelta: tres kernels. El scan de una pasada de Merrill y Garland (2016), que usan CUB y Thrust, lo hace en un kernel: cada bloque publica su suma parcial y mira hacia atrás (*decoupled look-back*) los estados de los bloques anteriores en lugar de esperar a una segunda pasada, y así mueve solo $2n$ elementos de memoria global, el mínimo.
+
+<CodeExercise id="scan-blelloch" title="El scan de Blelloch, nivel a nivel" difficulty={3} prompt="Implementa `scan_blelloch(x)`, que devuelva el scan exclusivo de un array de NumPy `x` de longitud potencia de dos ($y_0 = 0$, $y_i = x_0 + \dots + x_{i-1}$) con el algoritmo de Blelloch. Cada nivel de los dos barridos debe ser **una sola operación vectorizada de NumPy** sobre los índices de ese nivel (simula un paso en el que todos los hilos activos trabajan a la vez): nada de bucles sobre elementos, solo sobre niveles. Devuelve también el número total de sumas que has hecho, como `(y, sumas)`." starter={`import numpy as np
+
+def scan_blelloch(x):
+    y = np.concatenate([[0], np.cumsum(x)[:-1]]).astype(float)
+    return y, 0`} tests={`import numpy as np
+def test_correcto():
+    "Coincide con el scan exclusivo para varios tamaños"
+    rng = np.random.default_rng(0)
+    for n in (1, 2, 8, 64, 1024):
+        x = rng.integers(-5, 6, n).astype(float)
+        y, _ = scan_blelloch(x)
+        esperado = np.concatenate([[0.0], np.cumsum(x)[:-1]])
+        assert np.array_equal(y, esperado), f"n = {n}: esperaba {esperado[:6]}, obtuve {y[:6]}"
+def test_trabajo():
+    "Hace 2(n - 1) sumas: trabajo lineal"
+    for n in (8, 1024):
+        _, s = scan_blelloch(np.ones(n))
+        assert s == 2 * (n - 1), f"n = {n}: esperaba {2 * (n - 1)} sumas, contaste {s}"
+def test_no_modifica():
+    "No modifica la entrada"
+    x = np.arange(16.0); c = x.copy(); scan_blelloch(x)
+    assert np.array_equal(x, c)`} solution={`import numpy as np
+
+def scan_blelloch(x):
+    n = len(x)
+    a = np.array(x, dtype=float)
+    sumas = 0
+    d = 1
+    while d < n:                                  # barrido hacia arriba: a[k + 2d - 1] += a[k + d - 1]
+        der = np.arange(2 * d - 1, n, 2 * d)
+        a[der] += a[der - d]
+        sumas += len(der)
+        d *= 2
+    if n > 0:
+        a[n - 1] = 0.0
+    d = n // 2
+    while d >= 1:                                 # barrido hacia abajo: intercambio y suma
+        der = np.arange(2 * d - 1, n, 2 * d)
+        izq = der - d
+        t = a[izq].copy()
+        a[izq] = a[der]
+        a[der] += t
+        sumas += len(der)
+        d //= 2
+    return a, sumas`} hints={[String.raw`En el barrido hacia arriba, con distancia $d = 1, 2, 4, \dots$, los índices activos son $2d - 1, 4d - 1, \dots$; cada uno suma el valor que está $d$ posiciones a su izquierda.`, String.raw`Antes del barrido hacia abajo, pon a cero el último elemento. Después, con $d = n/2, \dots, 1$, cada pareja (izquierda, derecha) hace: izquierda recibe el valor de la derecha, y derecha suma el valor antiguo de la izquierda.`, String.raw`Cuenta las sumas: $n/2 + n/4 + \dots + 1 = n - 1$ en cada barrido.`]} />
+
+## Tensor Cores
+
+Desde Volta (2017), cada SM de NVIDIA tiene unas unidades dedicadas a un único trabajo: multiplicar matrices pequeñas.
+
+<Definition title="Tensor Core">
+Un <Concept id="m09.tensor-cores">Tensor Core</Concept> es una unidad de cálculo del SM que ejecuta, como una sola operación colectiva de un warp, $\mat{D} = \mat{A}\mat{B} + \mat{C}$ sobre fragmentos pequeños (por ejemplo, $16 \times 8$ con $k = 16$ en la instrucción `mma.sync.m16n8k16` de Ampere y Ada), con $\mat{A}$ y $\mat{B}$ en un formato de pocos bits (FP16, BF16, TF32, FP8 desde Ada y Hopper, o enteros) y la acumulación $\mat{C}, \mat{D}$ normalmente en FP32. Los fragmentos viven repartidos entre los registros de los 32 hilos del warp.
+</Definition>
+
+Los formatos de entrada se distinguen por cuántos bits dan al exponente (el rango) y a la mantisa (la precisión). Con la notación de los <Ref to="m09.ieee-754-formats">formatos IEEE 754</Ref>, $u = 2^{-(p+1)}$ es la unidad de redondeo de un formato con $p$ bits de mantisa:
+
+| Formato | Bits (signo, exponente, mantisa) | $u$ | Máximo finito |
+|---|---|---|---|
+| FP32 | 1, 8, 23 | $2^{-24} \approx 6.0 \times 10^{-8}$ | $3.4 \times 10^{38}$ |
+| TF32 | 1, 8, 10 (19 bits útiles en un contenedor de 32) | $2^{-11} \approx 4.9 \times 10^{-4}$ | el de FP32 |
+| FP16 | 1, 5, 10 | $2^{-11} \approx 4.9 \times 10^{-4}$ | 65504 |
+| BF16 | 1, 8, 7 | $2^{-8} \approx 3.9 \times 10^{-3}$ | el de FP32 |
+| FP8 E4M3 | 1, 4, 3 | $2^{-4}$ | 448 |
+| FP8 E5M2 | 1, 5, 2 | $2^{-3}$ | 57344 |
+
+TF32 no es un formato de almacenamiento: los tensores siguen en `float32` en memoria y el Tensor Core redondea sus entradas a 10 bits de mantisa al leerlas. Tiene el rango de FP32 (no hay desbordamientos nuevos) y la precisión de FP16. BF16 hace la misma apuesta con 16 bits: el rango de FP32 a cambio de solo 7 bits de mantisa.
+
+### El error, predicho y medido
+
+¿Cuánto error introduce un matmul con entradas de pocos bits y acumulación en FP32? Un modelo sencillo lo predice casi exactamente. El producto de dos mantisas de 11 bits (10 más el implícito) cabe en 22 bits, así que es exacto en FP32; la acumulación en FP32 añade errores del orden de $2^{-24}$, despreciables frente a $2^{-11}$. Todo el error viene, por tanto, de redondear las entradas y, si el resultado se guarda en el mismo formato de 16 bits (como hace `a @ b` con tensores `float16` o `bfloat16`), de redondear también la salida. Con TF32 la salida sigue en `float32`.
+
+Redondear $x = m \cdot 2^e$, con $m \in [1, 2)$, a $p$ bits de mantisa comete un error absoluto que, para datos genéricos, se comporta como uniforme en $[-2^{e-p-1}, 2^{e-p-1}]$, con media cuadrática $2^{e-p}/\sqrt{12}$. El error relativo tiene media cuadrática $\frac{2^{-p}}{\sqrt{12}}\sqrt{\E[m^{-2}]}$. Para datos cuyas mantisas siguen la ley logarítmica de Benford (densidad $1/(m \ln 2)$ en $[1, 2)$, una buena aproximación para datos gaussianos), $\E[m^{-2}] = \frac{1}{\ln 2}\int_1^2 m^{-3} \dd m = \frac{3}{8 \ln 2} \approx 0.541$. Cada término $a_{ik}b_{kj}$ acumula los errores de dos entradas independientes, y si los términos son independientes y de magnitudes parecidas, el error relativo del producto (en norma de Frobenius) tiene la misma media cuadrática que el de un término:
+
+$$
+\frac{\norm{\hat{\mat{C}} - \mat{C}}_F}{\norm{\mat{C}}_F} \approx \sqrt{2} \cdot \frac{2^{-p}}{\sqrt{12}} \cdot \sqrt{0.541} \approx
+\begin{cases} 2.93 \times 10^{-4} & p = 10 \text{ (TF32, FP16)} \\ 2.35 \times 10^{-3} & p = 7 \text{ (BF16)} \end{cases}
+$$
+
+El redondeo de la salida es un tercer error independiente de la misma media cuadrática relativa (las entradas de $\mat{C}$ también tienen mantisas «genéricas»), así que con la salida en 16 bits el factor $\sqrt{2}$ pasa a ser $\sqrt{3}$: $3.59 \times 10^{-4}$ en FP16 y $2.87 \times 10^{-3}$ en BF16.
+
+```python run runtime=local title="Precisión de los Tensor Cores: predicción y medida"
+pred = {p: math.sqrt(2) * 2**-p / math.sqrt(12) * math.sqrt(3 / (8 * math.log(2))) for p in (10, 7)}
+print(f"predicción, dos entradas redondeadas: p = 10 -> {pred[10]:.3e},  p = 7 -> {pred[7]:.3e}")
+print(f"y con la salida también en 16 bits:   p = 10 -> {pred[10] * math.sqrt(1.5):.3e},  p = 7 -> {pred[7] * math.sqrt(1.5):.3e}")
+for nombre, dt, tf in [("float32 (sin TF32)", torch.float32, False), ("TF32", torch.float32, True),
+                       ("float16", torch.float16, False), ("bfloat16", torch.bfloat16, False)]:
+    print(f"{nombre:20s} error relativo de A @ B: {con_torch(dt, tf)[1]:.3e}")
+for dt in (torch.float16, torch.bfloat16):   # solo el redondeo de las entradas, producto exacto en float64
+    Ar, Br = A.to(dt).double(), B.to(dt).double()
+    print(f"entradas redondeadas a {str(dt):15s} y producto exacto: {((Ar @ Br - REF64).norm() / REF64.norm()).item():.3e}")
+print()
+print("allow_tf32 en matmul:", torch.backends.cuda.matmul.allow_tf32, "| en cuDNN (convoluciones):", torch.backends.cudnn.allow_tf32,
+      "| float32_matmul_precision:", torch.get_float32_matmul_precision())
+for nombre in ("torch.backends.cuda.matmul.fp32_precision", "torch.backends.cudnn.conv.fp32_precision"):
+    try:
+        print(nombre, "=", eval(nombre))
+    except AttributeError:
+        print(nombre, "no existe en esta versión de PyTorch")
+```
+
+El modelo acierta con tres cifras. Con las entradas redondeadas y el producto exacto en `float64`, el error es $2.937 \times 10^{-4}$ con 10 bits de mantisa y $2.348 \times 10^{-3}$ con 7, frente a las predicciones $2.932 \times 10^{-4}$ y $2.346 \times 10^{-3}$. En los Tensor Cores, TF32 da $2.938 \times 10^{-4}$: exactamente el error de redondear las entradas, así que la acumulación en FP32 no añade nada visible. `float16` y `bfloat16` dan $3.592 \times 10^{-4}$ y $2.873 \times 10^{-3}$, las predicciones con $\sqrt{3}$: el tercer redondeo es el de guardar el resultado en 16 bits. Sin TF32, el producto en `float32` tiene un error de $8.1 \times 10^{-7}$, unas 360 veces menor que con TF32.
+
+Las últimas líneas muestran los interruptores de tu versión de PyTorch: `allow_tf32` vale `False` en los matmul y `True` en las convoluciones de cuDNN, y en la interfaz nueva, `ieee` y `tf32`. Son los valores por defecto, y no coinciden.
+
+### TF32 en PyTorch: dónde se activa sin que lo pidas
+
+PyTorch tiene interruptores **distintos** para los productos de matrices y para las convoluciones de cuDNN, y sus valores por defecto no coinciden ([CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html)):
+
+- `torch.backends.cuda.matmul.allow_tf32` controla los matmul en `float32`. Desde PyTorch 1.12 vale `False` por defecto. `torch.set_float32_matmul_precision("high")` lo activa (TF32) y `"highest"` lo desactiva; `"medium"` permite además BF16 internamente.
+- `torch.backends.cudnn.allow_tf32` controla las convoluciones de cuDNN y vale `True` por defecto: una red convolucional en `float32` ya usa TF32 en una GPU desde Ampere.
+- Las versiones recientes añaden una interfaz más fina, `torch.backends.cuda.matmul.fp32_precision` y `torch.backends.cudnn.conv.fp32_precision` (con valores como `"ieee"` y `"tf32"`), que la celda imprime si existe en tu versión.
+
+El entrenamiento en precisión mixta, con `autocast`, pesos maestros en FP32 y escalado de la pérdida, lo estudiarás en <Ref to="m21.mixed-precision-training">precisión mixta</Ref>. Aquí importa algo previo: saber qué precisión tiene cada producto de tu programa.
+
+### Un gradiente conjugado que deja de converger
+
+El <Ref to="m09.conjugate-gradient">gradiente conjugado</Ref> resuelve $\mat{A}\vb{x} = \vb{b}$ con $\mat{A}$ simétrica definida positiva usando solo productos $\mat{A}\vb{p}$. Si esos productos pasan por TF32, cada uno tiene un error relativo del orden de $10^{-4}$, y el residuo verdadero $\vb{b} - \mat{A}\hat{\vb{x}}$ no puede bajar mucho de ahí. La celda lo comprueba en la GPU con ocho sistemas a la vez (un matmul $n \times 8$, que cuBLAS sí ejecuta con Tensor Cores) y con uno solo (un producto matriz por vector, que no los usa):
+
+```python run runtime=local title="Gradiente conjugado con y sin TF32"
+def gc(A_op, Bm, tol=1e-6, maxit=1000):
+    """GC sobre las columnas de Bm a la vez; para cuando el residuo recursivo de todas baja de tol."""
+    X = torch.zeros_like(Bm); R = Bm.clone(); P = R.clone(); rr = (R * R).sum(0); nb = Bm.norm(dim=0)
+    for it in range(1, maxit + 1):
+        AP = A_op(P)
+        alfa = rr / (P * AP).sum(0)
+        X += alfa * P; R -= alfa * AP
+        rr2 = (R * R).sum(0)
+        if ((rr2.sqrt() / nb) < tol).all():
+            break
+        P = R + (rr2 / rr) * P; rr = rr2
+    return it, (rr2.sqrt() / nb).max().item(), X
+
+m = 2048
+gg = torch.Generator(device="cuda").manual_seed(3)
+Q, _ = torch.linalg.qr(torch.randn(m, m, device="cuda", dtype=torch.float64, generator=gg))
+lam = torch.logspace(0, 2, m, device="cuda", dtype=torch.float64)                 # autovalores de 1 a 100
+S64 = (Q * lam) @ Q.T; S = S64.float(); del Q
+Bm = torch.randn(m, 8, device="cuda", generator=gg)
+def verdadero(X, Bc):                                   # residuo verdadero, calculado en float64
+    return ((Bc.double() - S64 @ X.double()).norm(dim=0) / Bc.double().norm(dim=0)).max().item()
+print(f"{'':30s} {'iter.':>5s} {'residuo recursivo':>18s} {'residuo verdadero':>18s}")
+for tf in (False, True):
+    torch.backends.cuda.matmul.allow_tf32 = tf
+    for nombre, cols in (("8 sistemas (matmul)", Bm), ("1 sistema (matriz x vector)", Bm[:, :1].contiguous())):
+        it, rec, X = gc(lambda P: S @ P, cols)
+        print(f"{('TF32 ' if tf else 'FP32 ') + nombre:30s} {it:5d} {rec:18.1e} {verdadero(X, cols):18.1e}")
+torch.backends.cuda.matmul.allow_tf32 = False
+amp = (lam.max() * X.double().norm(dim=0) / cols.double().norm(dim=0)).max().item()
+print(f"||A|| ||x|| / ||b|| = {amp:.0f}:  u(float32) * {amp:.0f} = {2**-24 * amp:.1e},  u(TF32) * {amp:.0f} = {2**-11 * amp:.1e}")
+del S, S64
+```
+
+Las cuatro ejecuciones paran en 72 iteraciones con un residuo recursivo de $10^{-6}$: según el propio método, las cuatro han convergido. El residuo verdadero, calculado en `float64`, cuenta otra historia. En FP32 es $3.1 \times 10^{-6}$, el límite que permite la propia precisión: $u_{\text{FP32}}\,\norm{\mat{A}}\norm{\hat{\vb{x}}}/\norm{\vb{b}} = 2.0 \times 10^{-6}$ con el factor 34 que imprime la celda. Con TF32 y ocho sistemas, $2.5 \times 10^{-3}$, unas 800 veces peor, y nada en las iteraciones lo delata: la recurrencia $\vb{r} \leftarrow \vb{r} - \alpha\,\mat{A}\vb{p}$ usa los mismos productos inexactos y sigue bajando como si fueran exactos. Con un solo sistema, el producto matriz por vector no pasa por los Tensor Cores y TF32 no cambia nada ($2.5 \times 10^{-6}$ en los dos casos).
+
+La cota con $u_{\text{TF32}}$, $1.6 \times 10^{-2}$, es pesimista en un factor 6: $u$ es el peor caso de cada redondeo, el error típico de un producto con entradas TF32 es el $2.9 \times 10^{-4}$ que acabas de medir, y los errores de los distintos términos se compensan en parte. Pero el orden de magnitud manda: si pides un residuo de $10^{-5}$, FP32 te lo da y TF32 no puede.
+
+## Kernels fusionados
+
+Una operación elemento a elemento sobre $N$ números `float32` lee y escribe $8N$ bytes para hacer un puñado de flops por elemento: su intensidad es de décimas de flop por byte, cien veces por debajo del punto de equilibrio de la GPU. Su tiempo es el de mover sus bytes. Una cadena de cuatro, ejecutada como cuatro kernels, escribe cada resultado intermedio en memoria global para que el kernel siguiente lo vuelva a leer: paga cuatro veces el tráfico que necesita. Es la <Ref to="m00.operator-fusion">fusión de operadores</Ref> que viste en PyTorch, ahora desde el lado del que escribe el kernel.
+
+<Definition title="Diseño de kernels fusionados">
+El <Concept id="m09.fused-kernel-design">diseño de un kernel fusionado</Concept> sustituye una cadena de operaciones limitadas por la memoria por un único kernel que lee cada entrada de memoria global una sola vez, encadena todas las operaciones sobre valores en registros (o en memoria compartida, si hay reducciones) y escribe solo las salidas que alguien necesita. Lo que haría falta guardar para después, como la máscara de un dropout, se **recalcula** cuando sea más barato que leerlo, y las reducciones se reorganizan para hacerse en una sola pasada (como la softmax en línea).
+</Definition>
+
+### Sesgo, GELU, dropout y suma residual
+
+La salida de una capa lineal de un transformer pasa por $\vb{y} = \operatorname{dropout}_p(\operatorname{GELU}(\vb{x} + \vb{b})) + \vb{r}$. En PyTorch, en modo eager, son cuatro kernels. Contando los bytes de memoria global con $N$ elementos, el sesgo de $d$ y $s$ bytes por número:
+
+| Kernel | Lee | Escribe |
+|---|---|---|
+| $\vb{t}_1 = \vb{x} + \vb{b}$ | $s(N + d)$ | $sN$ |
+| $\vb{t}_2 = \operatorname{GELU}(\vb{t}_1)$ | $sN$ | $sN$ |
+| $\vb{t}_3 = \operatorname{dropout}(\vb{t}_2)$ | $sN$ | $sN$ y la máscara, $N$ bytes |
+| $\vb{y} = \vb{t}_3 + \vb{r}$ | $2sN$ | $sN$ |
+
+En total $9sN + N + sd$ bytes, frente a los $3sN + sd$ del kernel fusionado, que lee $\vb{x}$, $\vb{b}$ y $\vb{r}$ y escribe $\vb{y}$: con $s = 4$ y $d \ll N$, un cociente de $37/12 \approx 3.1$. El dropout fusionado no lee ni escribe ninguna máscara: la genera con un <Ref to="m09.counter-based-rng">generador basado en contador</Ref>, Philox4x32-10, que convierte el índice del elemento y una semilla en cuatro enteros aleatorios de 32 bits. Para el paso hacia atrás basta con volver a llamarlo con el mismo contador. Cada hilo procesa cuatro elementos consecutivos con cargas vectorizadas `float4`, una llamada a Philox para los cuatro.
+
+```python run runtime=local title="Un kernel fusionado con Philox: sesgo, GELU, dropout y residuo"
+FUSIONADO = r'''
+__device__ __forceinline__ uint4 philox4x32_10(uint4 c, uint2 k) {
+    #pragma unroll
+    for (int r = 0; r < 10; ++r) {                       // 10 rondas de Philox4x32 (Salmon et al., 2011)
+        unsigned hi0 = __umulhi(0xD2511F53u, c.x), lo0 = 0xD2511F53u * c.x;
+        unsigned hi1 = __umulhi(0xCD9E8D57u, c.z), lo1 = 0xCD9E8D57u * c.z;
+        c = make_uint4(hi1 ^ c.y ^ k.x, lo1, hi0 ^ c.w ^ k.y, lo0);
+        k.x += 0x9E3779B9u; k.y += 0xBB67AE85u;
+    }
+    return c;
+}
+extern "C" __global__ void philox_prueba(const unsigned* e, unsigned* s) {
+    uint4 r = philox4x32_10(make_uint4(e[0], e[1], e[2], e[3]), make_uint2(e[4], e[5]));
+    s[0] = r.x; s[1] = r.y; s[2] = r.z; s[3] = r.w;
+}
+__device__ __forceinline__ float gelu(float v) { return 0.5f * v * (1.0f + erff(v * 0.70710678118654752f)); }
+__device__ __forceinline__ float drop(float v, unsigned r, float p, float esc) {
+    return ((r >> 8) * (1.0f / 16777216.0f) >= p) ? v * esc : 0.0f;   // u uniforme en [0, 1) con 24 bits
+}
+extern "C" __global__ void sesgo_gelu_dropout_residuo(const float4* x, const float4* b, const float4* res, float4* y,
+                                                     int n4, int d4, float p, int semilla) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n4) return;
+    uint4 r = philox4x32_10(make_uint4(i, 0, 0, 0), make_uint2((unsigned)semilla, 0u));
+    float4 v = x[i], bb = b[i % d4], rr = res[i];
+    float esc = 1.0f / (1.0f - p);
+    v.x = drop(gelu(v.x + bb.x), r.x, p, esc) + rr.x;
+    v.y = drop(gelu(v.y + bb.y), r.y, p, esc) + rr.y;
+    v.z = drop(gelu(v.z + bb.z), r.z, p, esc) + rr.z;
+    v.w = drop(gelu(v.w + bb.w), r.w, p, esc) + rr.w;
+    y[i] = v;
+}'''
+# 1) Philox contra los vectores de prueba conocidos de Random123 (contador, clave -> salida)
+k_kat = Kernel(FUSIONADO, "philox_prueba")
+kat = [([0] * 6, "6627e8d5 e169c58d bc57ac4c 9b00dbd8"),
+       ([0xffffffff] * 6, "408f276d 41c83b0e a20bc7c6 6d5451fd"),
+       ([0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344, 0xa4093822, 0x299f31d0], "d16cfe09 94fdcceb 5001e420 24126ea1")]
+for ent, esperado in kat:
+    e = torch.tensor([v - 2**32 if v >= 2**31 else v for v in ent], dtype=torch.int32, device="cuda")
+    s = torch.empty(4, dtype=torch.int32, device="cuda"); k_kat((1,), (1,), e, s)
+    obtenido = " ".join(f"{v % 2**32:08x}" for v in s.tolist())
+    assert obtenido == esperado, (obtenido, esperado)
+print("Philox4x32-10 coincide con los tres vectores de prueba de Random123")
+
+# 2) el kernel fusionado frente a la cadena de PyTorch
+import torch.nn.functional as F
+filas, d = 8192, 4096                                    # N = 2^25 elementos, 128 MiB por tensor
+g = torch.Generator(device="cuda").manual_seed(0)
+x = torch.randn(filas, d, device="cuda", generator=g); res_ = torch.randn(filas, d, device="cuda", generator=g)
+b = torch.randn(d, device="cuda", generator=g); y = torch.empty_like(x)
+N = filas * d
+k_fus = Kernel(FUSIONADO, "sesgo_gelu_dropout_residuo")
+fusionado = lambda p=0.1, sem=1234: k_fus(((N // 4 + 255) // 256,), (256,), x, b, res_, y, N // 4, d // 4, p, sem)
+def separado():
+    return F.dropout(F.gelu(x + b), 0.1, training=True) + res_
+fusionado(0.0); torch.cuda.synchronize()
+print(f"p = 0: diferencia máxima con F.gelu(x + b) + r: {(y - (F.gelu(x + b) + res_)).abs().max().item():.1e}")
+fusionado(0.1)
+print(f"p = 0.1: fracción anulada {((y - res_) == 0).float().mean().item():.4f}")
+t_sep, t_fus = tiempo_gpu(separado), tiempo_gpu(fusionado)
+print(f"cuatro kernels de PyTorch: {t_sep * 1e3:.2f} ms;  fusionado a mano: {t_fus * 1e3:.2f} ms ({12 * N / t_fus / 1e9:.0f} GB/s útiles)")
+try:
+    separado_c = torch.compile(separado)
+    separado_c()
+    t_c = tiempo_gpu(separado_c)
+    print(f"torch.compile de la cadena: {t_c * 1e3:.2f} ms")
+except Exception as e:                                   # sin Triton (o en una versión rota), no hay compilación
+    t_c = float("nan"); print("torch.compile no disponible aquí:", type(e).__name__)
+print(f"cociente separado / fusionado: {t_sep / t_fus:.2f}  (el modelo de bytes predice {37 / 12:.2f})")
+diminuto = torch.zeros(1024, device="cuda")
+def cien():
+    for _ in range(100): diminuto.add_(1.0)
+print(f"coste mínimo de un kernel lanzado desde Python: {tiempo_gpu(cien, rep=5) / 100 * 1e6:.1f} µs")
+```
+
+Primero, la corrección. Philox coincide con los vectores de prueba publicados con Random123, así que es el generador de verdad y no uno parecido. Con $p = 0$ el kernel reproduce `F.gelu(x + b) + r` sin ninguna diferencia, y con $p = 0.1$ anula exactamente la fracción pedida (0.1000).
+
+Después, el tiempo. Los cuatro kernels de PyTorch tardan 5.55 ms y el fusionado 1.81 ms: un cociente de 3.08, el mismo que predice el modelo de bytes. El kernel fusionado mueve sus $12N$ bytes a 223 GB/s, el techo de la suma de vectores: no le queda nada que ganar. `torch.compile` genera por su cuenta un kernel de Triton para la cadena y tarda 2.19 ms, del mismo orden que el tuyo (en las ejecuciones de prueba osciló entre 1.79 y 2.19 ms): la fusión automática recupera casi toda la ganancia sin escribir una línea de CUDA. La última línea es el coste mínimo de un kernel lanzado desde Python, 14.3 µs: con tensores pequeños, eso es lo que dominaría.
+
+<Figure title="Línea temporal de la fusión" interactive caption="La cadena sesgo → GELU → dropout → suma residual como cuatro kernels (rojo) y como un kernel fusionado (verde), en el mismo eje de tiempo. Cada barra es un kernel: la parte clara, lo que lee de memoria global; la oscura, lo que escribe. El modelo usa el ancho de banda y el coste mínimo por kernel medidos en el laboratorio; las líneas discontinuas son los tiempos medidos para N = 2^25 en float32. Reproduce y mira los bytes movidos en el cursor. Pasa a bf16, quita la máscara del dropout, y baja N hasta 2^14: ¿qué domina entonces?">
+  <FusionTimeline client:visible />
+</Figure>
+
+### Softmax por filas en un solo kernel
+
+La softmax de una fila, $y_j = e^{x_j - m}/\sum_k e^{x_k - m}$ con $m = \max_k x_k$, necesita dos reducciones (el máximo y la suma) antes de poder escribir nada. Escrita con operaciones de PyTorch (`max`, resta, `exp`, `sum`, división) son cinco kernels y $8N$ números de tráfico. Un kernel fusionado con un bloque por fila puede leer la fila, reducir en memoria compartida y escribir: $2N$ números si la fila se lee dos veces desde la caché.
+
+El truco que lo hace en una sola lectura es la **softmax en línea** de Milakov y Gimelshein (2018): mantener a la vez el máximo parcial $m$ y la suma parcial $\ell = \sum e^{x_k - m}$, y al ver un valor nuevo $x$ actualizar
+$$
+m' = \max(m, x), \qquad \ell' = \ell\, e^{m - m'} + e^{x - m'}.
+$$
+Dos pares $(m_1, \ell_1)$ y $(m_2, \ell_2)$ de trozos distintos se combinan igual: $m = \max(m_1, m_2)$, $\ell = \ell_1 e^{m_1 - m} + \ell_2 e^{m_2 - m}$. Esa operación es asociativa, así que cabe en un árbol de shuffles. Es la pieza que, aplicada a bloques de la matriz de atención, da la <Ref to="m18.online-softmax">softmax en línea de FlashAttention</Ref>.
+
+Triton, el lenguaje de Tillet, Kung y Cox (2019), permite escribir lo mismo **por bloques**: describes lo que hace un programa con un bloque entero de datos (cargar una fila, reducirla, escribirla) y el compilador reparte el trabajo entre hilos, coalesce los accesos y gestiona la memoria compartida. Es lo que genera `torch.compile` por dentro, como viste en m00, y lo que estudiarás a fondo en el <Ref to="m21.triton-programming-model">modelo de programación de Triton</Ref>.
+
+```python run runtime=local title="Softmax por filas: cinco kernels, uno a mano, Triton y torch.compile"
+SOFTMAX = r'''
+__device__ __forceinline__ void combina(float& m, float& s, float m2, float s2) {   // (m, l) asociativo
+    float mm = fmaxf(m, m2);
+    s = (s == 0.0f ? 0.0f : s * __expf(m - mm)) + (s2 == 0.0f ? 0.0f : s2 * __expf(m2 - mm));
+    m = mm;
+}
+extern "C" __global__ void softmax_filas(const float* x, float* y, int d) {
+    const float* fila = x + (size_t)blockIdx.x * d;
+    float* sal = y + (size_t)blockIdx.x * d;
+    const float MENOS_INF = __int_as_float(0xff800000);                              // -inf (NVRTC no trae math.h)
+    float m = MENOS_INF, s = 0.0f;
+    for (int j = threadIdx.x; j < d; j += blockDim.x) combina(m, s, fila[j], 1.0f);  // en línea: una lectura
+    for (int o = 16; o > 0; o >>= 1)
+        combina(m, s, __shfl_xor_sync(0xffffffff, m, o), __shfl_xor_sync(0xffffffff, s, o));
+    __shared__ float sm[32], ss[32];
+    int w = threadIdx.x >> 5, l = threadIdx.x & 31;
+    if (l == 0) { sm[w] = m; ss[w] = s; }
+    __syncthreads();
+    if (w == 0) {
+        m = (l < (blockDim.x >> 5)) ? sm[l] : MENOS_INF; s = (l < (blockDim.x >> 5)) ? ss[l] : 0.0f;
+        for (int o = 16; o > 0; o >>= 1)
+            combina(m, s, __shfl_xor_sync(0xffffffff, m, o), __shfl_xor_sync(0xffffffff, s, o));
+        if (l == 0) { sm[0] = m; ss[0] = s; }
+    }
+    __syncthreads();
+    m = sm[0]; float inv = 1.0f / ss[0];
+    for (int j = threadIdx.x; j < d; j += blockDim.x) sal[j] = __expf(fila[j] - m) * inv;   // segunda lectura: de L2
+}'''
+filas, d = 4096, 4096
+xs = torch.randn(filas, d, device="cuda", generator=g) * 4; ys = torch.empty_like(xs)
+k_sm = Kernel(SOFTMAX, "softmax_filas")
+def softmax_separada(z):
+    m = z.max(dim=1, keepdim=True).values; e = torch.exp(z - m); return e / e.sum(dim=1, keepdim=True)
+tiempos = {"cinco kernels": tiempo_gpu(lambda: softmax_separada(xs)),
+           "torch.softmax": tiempo_gpu(lambda: torch.softmax(xs, dim=1)),
+           "a mano (en línea)": tiempo_gpu(lambda: k_sm((filas,), (256,), xs, ys, d))}
+print(f"error del kernel a mano: {(ys - torch.softmax(xs, 1)).abs().max().item():.1e}")
+try:
+    os.environ["TRITON_DISABLE_LINE_INFO"] = "1"         # sin información de líneas: ptxas falla si la ruta del código no es ASCII
+    import triton, triton.language as tl
+    @triton.jit
+    def softmax_triton(X, Y, d, BLOQUE: tl.constexpr):
+        fila = tl.program_id(0)                          # un programa por fila: todo el bloque de columnas a la vez
+        cols = tl.arange(0, BLOQUE)
+        z = tl.load(X + fila * d + cols, mask=cols < d, other=-float("inf"))
+        z = z - tl.max(z, axis=0)
+        e = tl.exp(z)
+        tl.store(Y + fila * d + cols, e / tl.sum(e, axis=0), mask=cols < d)
+    lanzar_triton = lambda: softmax_triton[(filas,)](xs, ys, d, BLOQUE=triton.next_power_of_2(d), num_warps=8)
+    lanzar_triton()
+    print(f"error de Triton: {(ys - torch.softmax(xs, 1)).abs().max().item():.1e}")
+    tiempos["Triton"] = tiempo_gpu(lanzar_triton)
+    sm_c = torch.compile(softmax_separada); sm_c(xs)
+    tiempos["torch.compile"] = tiempo_gpu(lambda: sm_c(xs))
+except Exception as e:
+    print("Triton o torch.compile no disponibles aquí:", type(e).__name__, str(e)[:300])
+for nombre, t in tiempos.items():
+    print(f"{nombre:18s} {t * 1e3:6.3f} ms   {8 * filas * d / t / 1e9:5.0f} GB/s útiles (leer y escribir una vez)")
+del xs, ys, x, res_, y
+```
+
+Los cinco kernels de PyTorch van a 51 GB/s «útiles» (contando solo leer la entrada y escribir la salida una vez): mueven cuatro veces los bytes necesarios y tardan 3.7 veces más que el kernel a mano (2.63 frente a 0.71 ms). Tu kernel en línea, `torch.softmax`, el de Triton y el de `torch.compile` quedan todos en el mismo sitio, entre 190 y 231 GB/s, cerca del techo de la memoria: una vez fusionada, la softmax no tiene más que ganar, y las diferencias entre los cuatro son del orden de la variación entre ejecuciones. La segunda lectura de cada fila llega casi gratis desde la caché, porque una fila de 4096 `float32` ocupa 16 KiB. Y el kernel de Triton, que describe la operación por bloques en una docena de líneas, iguala a los escritos a mano.
+
+### De aquí a FlashAttention
+
+La atención estándar calcula $\mat{S} = \mat{Q}\mat{K}\T$, de $N \times N$ para una secuencia de longitud $N$, la escribe en memoria global, la vuelve a leer para la softmax, escribe $\mat{P}$ y la lee para $\mat{O} = \mat{P}\mat{V}$. Dao, Fu, Ermon, Rudra y Ré ([FlashAttention](https://arxiv.org/abs/2205.14135), 2022) la reorganizan exactamente con las dos ideas de esta lección: tiles de $\mat{Q}$, $\mat{K}$ y $\mat{V}$ que caben en memoria compartida y una softmax en línea que permite acumular $\mat{O}$ sin materializar $\mat{S}$ ni $\mat{P}$. Su teorema 2 da el número de accesos a memoria global: $\Theta(Nd + N^2)$ para la atención estándar y $\Theta(N^2 d^2 / M)$ para FlashAttention, con $d$ la dimensión de cabeza y $M$ el tamaño de la memoria rápida ($d \le M \le Nd$). En su figura 2, para GPT-2 medium (secuencias de 1024, cabezas de 64, 16 cabezas, lote de 64) en una A100, la atención estándar hace 66.6 GFLOP y mueve 40.3 GB en 41.7 ms (paso hacia delante y hacia atrás), y FlashAttention hace **más** cálculo, 75.2 GFLOP (recalcula $\mat{S}$ en el paso hacia atrás en lugar de guardarla), pero mueve 4.4 GB y tarda 7.3 ms. Menos bytes ganan a menos flops.
+
+## Perfilado: de la línea temporal al kernel
+
+Optimizar sin medir es adivinar. El perfilado tiene dos escalas, y cada una responde a una pregunta distinta.
+
+- **¿Qué kernels se llevan el tiempo, y hay huecos entre ellos?** Es la línea temporal: `torch.profiler`, que ya usaste en las <Ref to="m00.torch-profiler-traces">trazas del profiler</Ref>, y Nsight Systems (`nsys`), que añade la actividad de la CPU, las copias, los <Ref to="m09.cuda-streams-overlap">streams</Ref> y las llamadas a la API de CUDA. Aquí descubres kernels diminutos que no amortizan su lanzamiento, sincronizaciones innecesarias (un `.item()` en el bucle) y copias que no se solapan.
+- **¿Por qué este kernel tarda lo que tarda?** Es el análisis de un kernel: Nsight Compute (`ncu`) lo repite varias veces leyendo los contadores de hardware del SM y compara lo que consigue con lo que el hardware podría dar.
+
+<Definition title="Perfilado a nivel de kernel">
+El <Concept id="m09.kernel-level-profiling">perfilado a nivel de kernel</Concept> mide, con los contadores de hardware de la GPU, cómo usa un kernel concreto cada recurso: el **throughput** de cómputo y de memoria como porcentaje del máximo teórico de cada unidad (la sección *Speed Of Light* de Nsight Compute), la **ocupación teórica y alcanzada** (warps activos por SM frente al máximo, según los recursos que pide el kernel y según lo medido durante la ejecución) y las **causas de espera de los warps**: en qué estaban los warps los ciclos en que no emitieron instrucción.
+</Definition>
+
+Las causas de espera son el diagnóstico más directo. Las que vas a ver con más frecuencia, según la [guía de perfilado de Nsight Compute](https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html):
+
+| Causa | Qué espera el warp | Qué suele indicar |
+|---|---|---|
+| `long_scoreboard` | el resultado de una operación de L1TEX (memoria global, local, texturas) | latencia de memoria global sin ocultar: poca ocupación o poco paralelismo por hilo |
+| `lg_throttle` | sitio en la cola de L1 para instrucciones de memoria global o local | demasiadas instrucciones de memoria pequeñas: vectoriza las cargas |
+| `short_scoreboard` | el resultado de una operación de MIO, como una lectura de memoria compartida | dependencia de lecturas de memoria compartida (o de funciones especiales) |
+| `mio_throttle` | sitio en la cola de MIO (memoria compartida, funciones especiales, saltos dinámicos) | la memoria compartida está saturada, o hay conflictos de banco |
+| `barrier` | a los demás warps del bloque en un `__syncthreads()` | trabajo desequilibrado antes de la barrera, o bloques muy grandes |
+| `math_pipe_throttle` | una unidad de cálculo ocupada | el kernel está limitado por el cálculo: es lo que quieres ver en un matmul |
+| `not_selected` | nada: estaba listo y el planificador eligió a otro | hay warps de sobra; no es un problema |
+
+Con los resultados de esta lección puedes formular hipótesis que `ncu` confirma o refuta. El kernel por tiles con $T = 32$ debería mostrar esperas en `barrier` (1024 hilos esperándose en cada fase) y en la memoria compartida (`mio_throttle` o `short_scoreboard`), y throughput de memoria compartida alto con throughput de FMA bajo. El de tiling en registros debería desplazar el peso hacia `math_pipe_throttle` y `not_selected`. La traspuesta sin relleno debería mostrar conflictos de banco en la sección de memoria compartida, aunque su tiempo no cambie, porque su cuello de botella es la DRAM.
+
+Las órdenes, desde una terminal con el entorno del laboratorio activado:
+
+```bash
+# línea temporal de todo el programa (Nsight Systems): abre el .nsys-rep con la interfaz gráfica
+nsys profile -t cuda,nvtx,osrt -o traza python entrena.py
+# análisis completo de los kernels cuyo nombre empiece por mm_ (Nsight Compute), cinco lanzamientos como mucho
+ncu --set full -k regex:^mm_ -c 5 -o informe python laboratorio.py
+ncu --import informe.ncu-rep --page details      # o ábrelo en ncu-ui
+```
+
+`ncu` repite cada kernel muchas veces para leer todos los contadores (con `--set full`, decenas de pasadas): un kernel que modifica sus entradas, como uno que acumula con atómicas, se perfila sobre datos distintos en cada pasada, y el informe es lento de generar. Filtra los kernels con `-k` y limita su número con `-c`. Y en Windows hace falta un paso previo, el último de los errores típicos de esta lección.
+
+La celda de abajo hace las dos cosas que puedes hacer sin instalar nada más. Pregunta al driver la ocupación teórica de tus kernels, la misma que calcula Nsight Compute a partir de los registros y la memoria compartida que piden, y perfila con `torch.profiler` unos pasos de entrenamiento de un bloque MLP de transformer para repartir el tiempo de la GPU entre matmuls y el resto.
+
+```python run runtime=local title="Ocupación teórica y la línea temporal de un entrenamiento"
+print(f"{'kernel':34s} {'hilos/bloque':>12s} {'regs/hilo':>9s} {'compartida':>10s} {'bloques/SM':>10s} {'ocupación':>9s}")
+candidatos = [("mm_ingenuo", k_ing, 256)] + [(f"mm_tiles T={T}", k_tiles[T], T * T) for T in (8, 16, 32)] + \
+             [(f"mm_registros {BM}, {TM}x{TM}, relleno {r}", k_reg[(BM, TM, r)], BM * BM // (TM * TM)) for (BM, TM, r) in k_reg]
+for nombre, k, h in candidatos:
+    bl = k.bloques_por_sm(h)
+    print(f"{nombre:34s} {h:12d} {k.registros():9d} {k.smem_estatica():9d}B {bl:10d} {bl * h / 1536:9.0%}")
+
+import torch.nn as nn
+from torch.profiler import profile, ProfilerActivity
+torch.manual_seed(0)
+mlp = nn.Sequential(nn.Linear(1024, 4096), nn.GELU(), nn.Dropout(0.1), nn.Linear(4096, 1024)).cuda()
+opt = torch.optim.AdamW(mlp.parameters(), lr=1e-3)
+xb, yb = torch.randn(8192, 1024, device="cuda"), torch.randn(8192, 1024, device="cuda")
+def paso():
+    opt.zero_grad(set_to_none=True)
+    F.mse_loss(mlp(xb), yb).backward()
+    opt.step()
+for _ in range(3): paso()                               # calentamiento: handles de cuBLAS, selección de algoritmos
+torch.cuda.synchronize()
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+    for _ in range(5): paso()
+    torch.cuda.synchronize()
+por_clase, n_kernels = {"matmul": 0.0, "resto": 0.0}, 0
+for ev in prof.events():
+    if ev.device_type == torch.autograd.DeviceType.CUDA:
+        nm = ev.name.lower()
+        es_mm = any(s in nm for s in ("gemm", "xmma", "cutlass", "s1688", "s16816", "sgemm"))
+        por_clase["matmul" if es_mm else "resto"] += ev.device_time
+        n_kernels += 1
+tot = sum(por_clase.values())
+print(f"\n5 pasos: {n_kernels} kernels, {tot / 1e3:.1f} ms de GPU; matmuls {por_clase['matmul'] / tot:.0%}, resto {por_clase['resto'] / tot:.0%}")
+print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=8, max_name_column_width=40))
+del mlp, opt, xb, yb
+```
+
+La tabla de ocupación es la que calcularía Nsight Compute, y tiene una sorpresa. El kernel de tiling en registros de $8 \times 8$ pide 126 registros por hilo, así que solo caben dos bloques de 256 hilos por SM: un 33 % de ocupación, la más baja de todos, y su versión sin relleno fue la más rápida de las tuyas (6634 GFLOP/s). El de $4 \times 4$ (48 registros, 83 %) y los de tiles (100 %) tienen mucha más ocupación y rinden menos. Cada hilo del de $8 \times 8$ tiene 64 FMA independientes por paso: el paralelismo que necesita para ocultar latencias lo encuentra dentro del hilo y no en el número de warps. Es el «mejor rendimiento con menos ocupación» de Volkov: la ocupación es un medio, no un fin.
+
+En el entrenamiento del bloque MLP (lote de 8192, $1024 \to 4096 \to 1024$), cinco pasos lanzan 155 kernels y los matmul se llevan el 79 % del tiempo de GPU, más que el 61 % de BERT de la motivación, porque aquí no hay atención ni normalizaciones, solo dos capas lineales enormes. Los nombres de los kernels de la tabla dicen mucho: `ampere_sgemm_128x64_tn` o `ampere_sgemm_64x64_nn` son matmul en `float32` sin Tensor Cores (*sgemm*), con tiles de bloque de $128 \times 64$ o $64 \times 64$ como los tuyos, y con las matrices traspuestas o no (`t`, `n`) según vengan del paso hacia delante o del gradiente. Son kernels de la generación Ampere que cuBLAS usa también en Ada. Activa TF32 o `autocast` y verás aparecer otros.
+
+## Monte Carlo masivo en la GPU
+
+Un estimador de <Ref to="m09.monte-carlo-error">Monte Carlo</Ref> con $N$ muestras tiene un error típico $\sigma/\sqrt{N}$: para ganar una cifra hay que multiplicar las muestras por cien. Una GPU genera y procesa cientos de millones de muestras por segundo, pero hay que organizar el cálculo con tres cuidados:
+
+- **Generadores reproducibles en paralelo.** El generador de CUDA de PyTorch es Philox4x32-10, el mismo generador basado en contador que acabas de implementar: cada número es una función pura de la semilla y de su posición, así que miles de hilos generan su parte sin coordinarse y la secuencia completa es reproducible. `torch.Generator(device="cuda").manual_seed(s)` fija la semilla; cada llamada avanza un desplazamiento interno.
+- **Lotes que caben en 8 GB.** $10^9$ normales en `float32` ocupan 4 GB, y cada operación intermedia crea otro tensor del mismo tamaño. Se procesan en lotes de $2^{24}$ muestras (64 MiB por tensor) y solo se acumulan sumas.
+- **Acumulación cuidadosa.** Cada lote se reduce con un árbol (`torch.sum`) y las sumas de los lotes se acumulan en `float64`. Con eso, la precisión de `float32` en la generación basta: el error de redondeo queda muy por debajo del error de Monte Carlo.
+
+El ejemplo es el precio de una opción de compra europea en el modelo de Black y Scholes, que tiene fórmula cerrada y por eso permite comprobar el resultado: con $S_T = S_0 \exp((r - \sigma^2/2)T + \sigma\sqrt{T}Z)$ y $Z \sim \Normal(0, 1)$, el precio es $e^{-rT}\E[\max(S_T - K, 0)]$. La <Ref to="m28.monte-carlo-option-pricing">valoración por Monte Carlo</Ref> en finanzas cuantitativas usa exactamente este patrón, y las simulaciones científicas en GPU de <Ref to="m29.multilevel-monte-carlo">Monte Carlo multinivel</Ref> o de <Ref to="m29.finite-difference-stencil">stencils de diferencias finitas</Ref> reutilizan las mismas piezas: generación por contador, lotes acotados, reducciones en árbol y tiles en memoria compartida.
+
+```python run runtime=local title="Monte Carlo de 10^9 muestras con Philox, en float32 y en float64"
+S0, K_, r_, sig, Tm = 100.0, 110.0, 0.05, 0.2, 1.0
+Phi = lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2)))
+d1 = (math.log(S0 / K_) + (r_ + sig**2 / 2) * Tm) / (sig * math.sqrt(Tm)); d2 = d1 - sig * math.sqrt(Tm)
+exacto = S0 * Phi(d1) - K_ * math.exp(-r_ * Tm) * Phi(d2)
+
+def mc_call(N, lote, dt, semilla):
+    g = torch.Generator(device="cuda"); g.manual_seed(semilla)
+    s1 = torch.zeros((), dtype=torch.float64, device="cuda"); s2 = torch.zeros_like(s1)
+    s32 = torch.zeros((), dtype=torch.float32, device="cuda")       # acumulador entre lotes en float32, para comparar
+    a, b = (r_ - sig**2 / 2) * Tm, sig * math.sqrt(Tm)
+    for i in range(0, N, lote):
+        z = torch.randn(min(lote, N - i), device="cuda", dtype=dt, generator=g)
+        pago = torch.clamp(S0 * torch.exp(a + b * z) - K_, min=0)
+        s1 += pago.sum(dtype=torch.float64); s2 += (pago * pago).sum(dtype=torch.float64); s32 += pago.float().sum()
+    media = s1.item() / N
+    D = math.exp(-r_ * Tm)
+    return D * media, D * math.sqrt((s2.item() / N - media**2) / N), D * s32.item() / N
+
+print(f"precio exacto (Black-Scholes): {exacto:.6f}")
+for dt in (torch.float32, torch.float64):
+    torch.cuda.synchronize(); t0 = time.perf_counter()
+    v, et, v32 = mc_call(10**9, 1 << 24, dt, semilla=7)
+    torch.cuda.synchronize(); t = time.perf_counter() - t0
+    print(f"{str(dt):14s} {v:.6f} ± {et:.6f}  (error {v - exacto:+.6f} = {(v - exacto) / et:+.2f} errores típicos)  "
+          f"{t:5.2f} s, {1e9 / t / 1e6:5.0f} M muestras/s;  acumulando en float32 entre lotes: {v32:.6f}")
+v1, v2 = mc_call(10**8, 1 << 24, torch.float32, 7)[0], mc_call(10**8, 1 << 24, torch.float32, 7)[0]
+v3 = mc_call(10**8, 1 << 22, torch.float32, 7)[0]
+print(f"misma semilla y lote, dos veces: {'idénticos' if v1 == v2 else 'distintos'};  con otro tamaño de lote: {v3:.6f} frente a {v1:.6f}")
+print(torch.cuda.memory_summary(abbreviated=True).splitlines()[5:9])
+torch.cuda.empty_cache()
+```
+
+El precio exacto es 6.040088. Con $10^9$ muestras en `float32`, la estimación es $6.039973 \pm 0.000368$, a 0.31 errores típicos del valor exacto: lo que se espera de un Monte Carlo correcto. En `float64` sale 6.039767, a 0.87 errores típicos: otros $10^9$ normales (el generador produce números distintos en cada precisión), igual de buenos. El redondeo de `float32` no se ve: queda muy por debajo del error de Monte Carlo, $3.7 \times 10^{-4}$. Tampoco importa aquí acumular entre lotes en `float32` (6.039974): son solo 60 sumas de lotes. Lo que protege la precisión es la reducción en árbol dentro de cada lote; acumula en `float64` de todos modos, porque con lotes pequeños o con $10^{12}$ muestras sí importaría.
+
+`float32` procesa unos 2000 millones de muestras por segundo y `float64`, 640 millones: 3.1 veces menos, lejos del factor 40 entre los picos de cuBLAS, porque aquí pesan tanto la generación y el tráfico de memoria como la aritmética. La misma semilla con el mismo lote da resultados idénticos; con otro tamaño de lote, otro valor (6.039859 frente a 6.039830): cada llamada al generador consume un tramo de la secuencia de Philox que depende del tamaño del tensor pedido, así que reproducir un resultado exige fijar también el tamaño de lote. El pico de memoria de PyTorch fue de 1088 MiB, lejos de los 8 GiB.
+
+## El roofline de tu RTX 4060
+
+Ahora tienes todo lo necesario para dibujar el roofline de tu GPU con números tuyos y colocar en él cada kernel de la lección.
+
+Los techos son tuyos. El de memoria global, los 212 GB/s de la suma de vectores con $n = 2^{26}$. Los de cálculo, los GFLOP/s de cuBLAS con $n = 2048$ en cada precisión: lo mejor que has medido, no el pico del fabricante. Y los de memoria compartida, los dos del microbenchmark: 3.6 TB/s con lecturas de 4 bytes y 6.6 TB/s con lecturas de 16 bytes. La intensidad de cada punto sale de un modelo de bytes explícito:
+
+- **Suma de vectores**: $1/12$ flops por byte.
+- **Matmul respecto a la memoria global**: como mínimo, cada matriz cruza la DRAM una vez, $3n^2 s$ bytes para $2n^3$ flops, es decir, $2n/(3s)$: 341 flops por byte en `float32` y TF32, 683 en 16 bits y 171 en `float64` con $n = 2048$. Todos los matmul comparten ese valor, porque es una cota del problema y no del kernel.
+- **Matmul respecto a la memoria compartida** (o la L1): los bytes que cada FMA necesita de ella, los del teorema de las lecturas por FMA. $0.25$ flops por byte para el ingenuo y los de tiles, que leen de 4 en 4 bytes; 1 y 2 para el tiling en registros de $4 \times 4$ y $8 \times 8$, que leen grupos contiguos de 16 bytes.
+- **Softmax por filas**: 5 operaciones por elemento (máximo, resta, exponencial, suma y producto por el inverso) y $8N$ números de tráfico en cinco kernels, $5/32$ flops por byte, frente a $2N$ en el fusionado, $5/8$. Sus GFLOP/s son esas $5N$ operaciones entre el tiempo medido.
+
+Con la memoria global, el roofline de un solo nivel no explica tus matmul: todos están muy a la derecha del punto de equilibrio en `float32` (31 flops por byte), así que según él todos deberían ir al pico, y van de 541 a 6634 GFLOP/s. Con la memoria compartida se ordenan. El ingenuo y los de tiles están a $0.25$ flops por byte, con un techo de 900 GFLOP/s, y van al 60-81 % de él. El tiling en registros los lleva a 1 y 2 flops por byte, donde el techo es de 6.6 TFLOP/s o ya el de cálculo, y ahí rinden entre 6.5 y 9 veces más que el de tiles con $T = 16$. Las dos softmax, en cambio, se quedan sobre la diagonal de la memoria global (al 96 % y al 89 % de su techo): fusionar no cambia el techo, multiplica por 4 la intensidad y con ella el rendimiento. Ten en cuenta que los kernels que solo leen llegan algo más arriba que la suma de vectores (`torch.sum` daba 241 GB/s), así que un punto así puede quedar ligeramente por encima de la línea.
+
+<Figure title="El roofline de tu RTX 4060" interactive caption="Techos medidos en el laboratorio: el ancho de banda de memoria global (suma de vectores) y los picos de cuBLAS en float64, float32, TF32, float16 y bfloat16; con «Memoria compartida», los dos anchos de banda del microbenchmark de bancos (lecturas de 16 bytes, línea continua, y de 4 bytes, discontinua). Los puntos son los kernels de la lección en su intensidad y con sus GFLOP/s medidos. Empieza con la memoria global: todos los matmul tienen la misma intensidad y, aun así, rinden cosas muy distintas. Cambia a memoria compartida para ver por qué. Activa y desactiva cada techo de precisión.">
+  <Rtx4060Roofline client:visible />
+</Figure>
+
+## Errores típicos
+
+<Warning title="Usar TF32 sin saberlo">
+`torch.backends.cuda.matmul.allow_tf32` y `torch.backends.cudnn.allow_tf32` son interruptores distintos y por defecto valen `False` y `True`: tu red convolucional en `float32` ya calcula con 10 bits de mantisa, y una biblioteca que llame a `torch.set_float32_matmul_precision("high")` cambia también tus matmul. Imprime los dos (y `fp32_precision` en versiones recientes) al principio de cualquier experimento numérico, y fíjalos explícitamente cuando la precisión importe.
+</Warning>
+
+<Warning title="__syncthreads en una rama divergente">
+Una barrera que solo alcanzan algunos hilos del bloque tiene comportamiento indefinido: puede bloquear el kernel o corromper resultados. Las barreras van fuera de los `if` que dependen del hilo; si hay hilos sobrantes, déjalos participar en las cargas con ceros y condiciona solo la escritura.
+</Warning>
+
+<Warning title="Comparar bit a bit">
+Un resultado de la GPU no tiene por qué coincidir bit a bit con el de la CPU (otro orden de suma, FMA, otras funciones `exp`), ni dos ejecuciones de un kernel con atómicas entre sí. Compara con tolerancias justificadas por el análisis de error (`torch.testing.assert_close`, o $\norm{\hat{x} - x}/\norm{x}$ frente a la cota) y, si necesitas reproducibilidad, usa reducciones deterministas: `torch.use_deterministic_algorithms(True)` hace que PyTorch elija implementaciones deterministas o lance un error si no las tiene.
+</Warning>
+
+<Warning title="Medir la primera iteración">
+La primera llamada a un matmul crea el handle de cuBLAS y elige el algoritmo; la primera de `torch.compile`, compila; la primera de un kernel de NVRTC o de Triton, también. Incluirlas en la medida infla el tiempo en órdenes de magnitud. Calienta siempre, mide con eventos de CUDA (o sincroniza antes de leer el reloj) y repite.
+</Warning>
+
+<Warning title="Quedarse sin memoria por la caché del asignador">
+PyTorch no devuelve al driver la memoria que liberas: la guarda en su caché para reutilizarla. `nvidia-smi` muestra entonces casi toda la GPU ocupada aunque tus tensores vivos sean pocos, y la fragmentación puede provocar un `OutOfMemoryError` con memoria libre en total. `torch.cuda.memory_summary()` distingue lo asignado de lo reservado, `torch.cuda.empty_cache()` devuelve lo que no se usa, y los lotes (como en el Monte Carlo) mantienen el pico acotado. En 8 GB, un solo tensor intermedio de más decide si el programa cabe.
+</Warning>
+
+<Warning title="Nsight Compute en Windows sin permiso para los contadores">
+Por defecto, el driver de NVIDIA en Windows solo deja leer los contadores de rendimiento de la GPU a los administradores, y `ncu` termina con el error `ERR_NVGPUCTRPERM` sin ninguna métrica. Se habilita en el Panel de control de NVIDIA: activa la configuración de desarrollador (menú Escritorio) y, en Desarrollador, Administrar contadores de rendimiento de GPU, elige permitir el acceso a todos los usuarios. En Linux, el equivalente es la opción `NVreg_RestrictProfilingToAdminUsers=0` del módulo del driver.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="intensidad-suma" title="La intensidad de la suma de vectores" difficulty={1} question="¿Cuál es la intensidad aritmética, en flops por byte de memoria global, de la suma de vectores $\vb{z} = \vb{x} + \vb{y}$ con vectores `float32` de longitud $n$ grande?" answer={0.08333333333333333} rtol={1e-3} hints={["Cuenta las operaciones por elemento.", "Cuenta los bytes por elemento: ¿cuántos números se leen y cuántos se escriben?"]} solution="Por elemento hay 1 flop (una suma) y se mueven 12 bytes: se leen $x_i$ y $y_i$ (8 bytes) y se escribe $z_i$ (4 bytes). $I = 1/12 \approx 0.083$ flops por byte. Con los 212 GB/s medidos, como mucho 17.7 GFLOP/s (la celda midió 17.6), menos del tres por mil de los 6658 GFLOP/s de cuBLAS en `float32`." commonMistakes={{ "0.125": "Has contado solo las lecturas (8 bytes): la escritura de $z_i$ también cruza la memoria global.", "0.0416666": "Has usado 8 bytes por número: eso es `float64`.", "0.25": "Has contado 4 bytes por elemento: cada elemento mueve tres números." }} />
+
+<NumericExercise id="ocupacion-t32" title="La ocupación del tile de 32" difficulty={2} question="El kernel por tiles con $T = 32$ usa bloques de $32 \times 32$ hilos, 8 KiB de memoria compartida y 38 registros por hilo (lo que dice el driver en el laboratorio). Un SM de la RTX 4060 admite como mucho 1536 hilos, 24 bloques, 65536 registros y 100 KiB de memoria compartida. ¿Qué ocupación teórica tiene, en porcentaje?" answer={66.66666666666667} rtol={1e-3} hints={["Calcula cuántos bloques caben por cada recurso y quédate con el mínimo.", String.raw`Por hilos: $\lfloor 1536 / 1024 \rfloor$.`]} solution="Cuenta los bloques que caben por cada recurso. Hilos: $\lfloor 1536/1024 \rfloor = 1$. Bloques: 24. Memoria compartida: $\lfloor 100/9 \rfloor = 11$ (8 KiB más 1 KiB que el sistema reserva por bloque). Registros: $38 \cdot 32 = 1216$ por warp, que se asignan en unidades de 256, así que 1280; el bloque tiene 32 warps y pide $40\,960$ de los $65\,536$: cabe 1. El mínimo es 1 bloque, 1024 hilos de 1536: $66.7\,\%$. El límite lo ponen los hilos (y, casi a la vez, los registros), y es el $67\,\%$ que da el driver en la celda de ocupación." commonMistakes={{ "100": "Un bloque de 1024 hilos no llena un SM de 1536: el segundo bloque no cabe entero, y los bloques no se parten.", "150": "La ocupación no puede pasar del 100 %: has dividido 1536 entre 1024 sin redondear el número de bloques.", "50": "Has supuesto un máximo de 2048 hilos por SM, el de las GPU de centro de datos; la 4060 (cómputo 8.9) admite 1536." }} />
+
+<NumericExercise id="conflicto-stride" title="Un stride de seis" difficulty={2} question="Los 32 hilos de un warp leen de memoria compartida las palabras de 4 bytes de índice $6\ell$, con $\ell = 0, \dots, 31$. ¿Cuántas pasadas necesita el acceso?" answer={2} rtol={1e-9} hints={[String.raw`¿A qué banco va la palabra $6\ell$?`, String.raw`Dos hilos chocan si $6(\ell - \ell') \equiv 0 \pmod{32}$.`]} solution="Por el teorema del grado de conflicto, son $\gcd(6, 32) = 2$ pasadas: $6\ell \equiv 6\ell' \pmod{32}$ si y solo si $3(\ell - \ell') \equiv 0 \pmod{16}$, es decir, $\ell \equiv \ell' \pmod{16}$. Los hilos $\ell$ y $\ell + 16$ van al mismo banco con direcciones distintas, y cada banco usado recibe dos. Solo se usan 16 de los 32 bancos." commonMistakes={{ "6": String.raw`El grado no es el stride: es $\gcd(s, 32)$. Con stride 6 solo chocan los hilos que distan 16.`, "1": "Un stride par siempre provoca conflicto: 6 y 32 comparten el factor 2.", "16": "16 es el número de bancos distintos que se usan, no el número de pasadas." }} />
+
+<NumericExercise id="bytes-fusion" title="Los bytes de la cadena en bf16" difficulty={2} question="La cadena sesgo → GELU → dropout → suma residual se ejecuta en `bfloat16` ($s = 2$ bytes) sobre $N$ elementos, con $d \ll N$. Los cuatro kernels separados mueven $9sN + N$ bytes (el dropout guarda una máscara de un byte por elemento) y el fusionado, que regenera la máscara, $3sN$. ¿Cuál es el cociente entre los bytes de la versión separada y los de la fusionada?" answer={3.1666666666666665} rtol={1e-3} hints={["Sustituye $s = 2$ en las dos expresiones.", "La máscara pesa lo mismo que antes, pero los tensores la mitad."]} solution="Separados: $9 \cdot 2N + N = 19N$ bytes; fusionado: $3 \cdot 2N = 6N$. Cociente $19/6 \approx 3.17$, algo más que el $37/12 \approx 3.08$ de `float32`, porque la máscara de un byte pesa relativamente más cuando los tensores ocupan menos." commonMistakes={{ "3": "Has olvidado la máscara del dropout, que la versión separada escribe y la fusionada no.", "3.0833333333333335": "Ese es el cociente en `float32` ($37/12$). Con $s = 2$ la máscara pesa más.", "6.333333333333333": "Has contado la máscara con $s$ bytes por elemento, y además dos veces. Es un byte por elemento, escrito una vez." }} />
+
+<Quiz id="gc-tf32" title="El gradiente conjugado y TF32" difficulty={2} question="Resuelves en la GPU ocho sistemas $\mat{A}\vb{x} = \vb{b}$ a la vez con gradiente conjugado en `float32`, con $\mat{A}$ simétrica definida positiva de número de condición $10^2$, y necesitas un residuo relativo de $10^{-5}$. Al activar `torch.backends.cuda.matmul.allow_tf32 = True`, el residuo que calcula el método sigue bajando hasta $10^{-6}$, pero el residuo **verdadero** $\norm{\vb{b} - \mat{A}\hat{\vb{x}}}/\norm{\vb{b}}$ se queda en torno a $10^{-3}$. ¿Por qué?" options={[String.raw`TF32 redondea las entradas de cada producto $\mat{A}\mat{P}$ a 10 bits de mantisa: cada producto tiene un error relativo del orden de $10^{-4}$ que el método no ve, y el residuo verdadero no puede bajar mucho de ese error amplificado por $\norm{\mat{A}}\norm{\hat{\vb{x}}}/\norm{\vb{b}}$, por muchas iteraciones que hagas.`, "TF32 tiene menos rango que `float32`, y los productos se desbordan cuando los vectores de búsqueda crecen.", "Con TF32, el producto ya no es simétrico, y el gradiente conjugado necesita una matriz simétrica para converger.", String.raw`TF32 acumula las sumas en 10 bits de mantisa, y el error crece como $n \cdot 2^{-11}$ con la dimensión.`, "El número de condición se eleva al cuadrado al usar TF32, como en las ecuaciones normales."]} answer={0} optionNotes={["Correcto. El método sigue iterando sobre productos con un error relativo de $10^{-4}$ a $10^{-3}$: la recurrencia del residuo puede seguir bajando (el residuo recursivo engaña), pero el residuo verdadero, que se calcula con un producto exacto, se estanca. Es el límite de exactitud alcanzable de los métodos de Krylov con productos inexactos.", "TF32 tiene el mismo exponente de 8 bits que `float32`, y por tanto el mismo rango. Lo que pierde es precisión, no rango.", "La matriz almacenada sigue siendo simétrica y el redondeo de las entradas es el mismo para $a_{ij}$ que para $a_{ji}$. El problema no es la simetría, sino que cada producto se calcula con error.", "Los Tensor Cores acumulan en FP32: solo las entradas se redondean a TF32. El error no crece con $n$ de esa forma.", String.raw`Eso pasa al formar $\mat{A}\T\mat{A}$, no al redondear las entradas de un producto. El número de condición de $\mat{A}$ no cambia.`]} explanation="La tolerancia que puedes pedir a un método iterativo está limitada por la precisión con que calculas su operación básica. En el laboratorio, el residuo verdadero fue $3.1 \times 10^{-6}$ en FP32 y $2.5 \times 10^{-3}$ con TF32; con un producto matriz por vector de una sola columna, que cuBLAS no lleva a los Tensor Cores, el problema desaparece aunque TF32 esté activado." />
+
+<CodeExercise id="matmul-tiling-1d" title="Tiling en registros en una dimensión" difficulty={3} runtime="local" prompt="Escribe en `FUENTE` el código CUDA de un kernel `mm_ejercicio(const float* A, const float* B, float* C, int n)` y en `lanzar(k, A, B, C, n)` la llamada que lo lanza con tu rejilla y tu bloque, de modo que para $n = 2048$ sea **al menos 2 veces más rápido** que el kernel por tiles `mm_tiles` con $T = 16$ (el test toma la mediana de tres medidas intercaladas) y su error relativo frente al producto en `float64` sea menor que $10^{-5}$. Puedes suponer que $n$ es múltiplo de 64. El código inicial es el propio kernel por tiles, que por definición no basta. Usa tiling en registros en una dimensión: cada hilo calcula una columna de $TM = 8$ elementos de $\mat{C}$ y, para cada $k$, lee de memoria compartida un solo valor de $\mat{B}$ que reutiliza en sus 8 productos (no copies el kernel 2D del laboratorio). Tienes `Kernel`, `tiempo_gpu` y `TILES` de las celdas anteriores." starter={`FUENTE = TILES.replace("mm_tiles", "mm_ejercicio")
+
+def lanzar(k, A, B, C, n):
+    k((n // 16, n // 16), (16, 16), A, B, C, n)
+
+DEFINES = {"T": 16}`} tests={`import torch
+def _preparar():
+    n = 2048
+    g = torch.Generator(device="cuda").manual_seed(5)
+    A = torch.randn(n, n, device="cuda", generator=g); B = torch.randn(n, n, device="cuda", generator=g)
+    return n, A, B, torch.empty_like(A)
+def test_correcto():
+    "Calcula C = AB con error relativo menor que 1e-5"
+    n, A, B, C = _preparar()
+    k = Kernel(FUENTE, "mm_ejercicio", **DEFINES)
+    lanzar(k, A, B, C, n); torch.cuda.synchronize()
+    R = A.double() @ B.double()
+    e = ((C.double() - R).norm() / R.norm()).item()
+    assert e < 1e-5, f"error relativo {e:.2e}"
+def test_rapido():
+    "Es al menos 2 veces más rápido que el kernel por tiles con T = 16, para n = 2048"
+    n, A, B, C = _preparar()
+    k = Kernel(FUENTE, "mm_ejercicio", **DEFINES)
+    kt = Kernel(TILES, "mm_tiles", T=16)
+    cocientes = []
+    for _ in range(3):                                   # intercalado: el reloj de la GPU cambia con el tiempo
+        t_tiles = tiempo_gpu(lambda: kt((n // 16, n // 16), (16, 16), A, B, C, n), rep=5)
+        t = tiempo_gpu(lambda: lanzar(k, A, B, C, n), rep=5)
+        cocientes.append(t_tiles / t)
+    c = sorted(cocientes)[1]
+    assert c >= 2, f"solo {c:.2f} veces más rápido que el kernel por tiles (mediana de 3; {t * 1e3:.2f} ms frente a {t_tiles * 1e3:.2f} ms)"`} solution={`FUENTE = r'''
+extern "C" __global__ void mm_ejercicio(const float* __restrict__ A, const float* __restrict__ B, float* __restrict__ C, int n) {
+    __shared__ float As[BM * BK];
+    __shared__ float Bs[BK * BN];
+    const int tc = threadIdx.x % BN, tf = threadIdx.x / BN;     // columna del hilo y su grupo de TM filas
+    const int f0 = blockIdx.y * BM, c0 = blockIdx.x * BN;
+    const int ra = threadIdx.x / BK, ca = threadIdx.x % BK;      // qué elemento de A carga cada hilo
+    const int rb = threadIdx.x / BN, cb = threadIdx.x % BN;      // y cuál de B
+    float acc[TM] = {0.0f};
+    for (int t = 0; t < n; t += BK) {
+        As[ra * BK + ca] = A[(f0 + ra) * n + t + ca];
+        Bs[rb * BN + cb] = B[(t + rb) * n + c0 + cb];
+        __syncthreads();
+        for (int k = 0; k < BK; ++k) {
+            float b = Bs[k * BN + tc];                           // una lectura de B...
+            for (int i = 0; i < TM; ++i) acc[i] += As[(tf * TM + i) * BK + k] * b;   // ...para TM productos
+        }
+        __syncthreads();
+    }
+    for (int i = 0; i < TM; ++i) C[(f0 + tf * TM + i) * n + c0 + tc] = acc[i];
+}'''
+DEFINES = {"BM": 64, "BN": 64, "BK": 8, "TM": 8}
+
+def lanzar(k, A, B, C, n):
+    k((n // 64, n // 64), (64 * 64 // 8,), A, B, C, n)`} hints={[String.raw`Con $B_M = B_N = 64$, $B_K = 8$ y $TM = 8$, el bloque tiene $64 \cdot 64 / 8 = 512$ hilos: cada uno carga exactamente un elemento del tile de $\mat{A}$ ($64 \times 8$) y uno del de $\mat{B}$ ($8 \times 64$).`, String.raw`En el bucle interior, guarda $b_{kj}$ en un registro y úsalo en los 8 productos de tu columna: así haces 8 FMA por cada lectura de $\mat{B}$ y una lectura de $\mat{A}$ por FMA, en lugar de dos lecturas por FMA.`, "Los hilos consecutivos deben tener columnas consecutivas (`tc = threadIdx.x % BN`) para que las lecturas de `Bs` y la escritura final sean coalescidas y sin conflictos."]} />
+
+## Resumen
+
+<KeyIdea>Un kernel rinde cuando cada dato que trae de una memoria lenta se reutiliza muchas veces desde una rápida: tiles en memoria compartida, tiles en registros, Tensor Cores alimentados por ambos, y kernels fusionados que no escriben lo que nadie va a leer. Mide en qué techo estás antes de optimizar: el roofline de tu GPU, con sus distintos niveles, te dice cuál.</KeyIdea>
+
+- El **tiling en memoria compartida** divide por $T$ las peticiones a memoria global del matmul, pero en una GPU con cachés grandes eso no basta: cada FMA sigue necesitando dos operandos de L1 o de memoria compartida. El **tiling en registros** divide esa necesidad por $2\,TM\,TN/(TM + TN)$ (por 8 con $8 \times 8$) y es lo que acerca un kernel a cuBLAS.
+- La memoria compartida tiene **32 bancos**; un acceso con stride $s$ necesita $\gcd(s, 32)$ pasadas. Una columna de relleno arregla las columnas de un tile, pero el relleno correcto depende del patrón, y el conflicto solo cuesta tiempo si la memoria compartida es el cuello de botella.
+- Las **reducciones** se hacen en árbol (memoria compartida y shuffles de warp): más rápidas y más exactas que la suma secuencial. Las **atómicas** hacen que el resultado dependa del orden de llegada: no compares bit a bit. Los **scans** tienen versiones eficientes en trabajo (Blelloch) y de una sola pasada (*decoupled look-back*).
+- Los **Tensor Cores** multiplican fragmentos con entradas de pocos bits y acumulación en FP32. El error lo dominan los redondeos de las entradas ($u = 2^{-11}$ en TF32 y FP16, $2^{-8}$ en BF16) y, si el resultado se guarda en 16 bits, el de la salida, y un modelo de tres líneas lo predice con tres cifras; TF32 se activa por separado en matmul y en convoluciones, y basta para romper un método iterativo que pide $10^{-6}$.
+- Una cadena de operaciones elementales está limitada por la memoria: **fusionarla** en un kernel que lee una vez y escribe una vez la acelera en la proporción de bytes ahorrados. La softmax en línea fusiona dos reducciones en una pasada, y con tiles da FlashAttention.
+- **Perfila** en dos escalas: la línea temporal (torch.profiler, Nsight Systems) dice qué kernels y qué huecos; Nsight Compute dice por qué un kernel tarda (throughput frente al máximo, ocupación teórica y alcanzada, causas de espera).
+- Un **Monte Carlo** de $10^9$ muestras cabe en 8 GB en lotes, con Philox reproducible y sumas por lote en árbol acumuladas en `float64`.
+
+En la lección siguiente, la <Ref to="m09.mixed-precision-iterative-refinement">precisión mixta con refinamiento iterativo</Ref> responde a la pregunta que deja abierto el gradiente conjugado: cómo aprovechar la velocidad de los Tensor Cores sin renunciar a la precisión de `float64`. En el módulo de inferencia escribirás estos mismos kernels en Triton, del <Ref to="m21.triton-tiled-matmul">matmul por tiles</Ref> a <Ref to="m21.triton-flash-attention">FlashAttention</Ref>, y en <Ref to="m18.tiled-attention">la atención por tiles</Ref> verás de dónde sale cada línea de su algoritmo.

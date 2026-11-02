@@ -1,0 +1,1261 @@
+---
+lesson: m09-l22
+status: completa
+---
+
+import OverheadAnatomy from '@/widgets/m09/l22/OverheadAnatomy';
+import SpeedupLadder from '@/widgets/m09/l22/SpeedupLadder';
+import BoundaryCopyOrView from '@/widgets/m09/l22/BoundaryCopyOrView';
+
+## Motivación: el bucle que NumPy no puede tragarse
+
+La regla que aprendiste en la <Ref to="m09-l20">lección de vectorización</Ref> es sacar el bucle de Python y dárselo a NumPy, que lo ejecuta en C. Funciona cuando el bucle es una operación sobre arrays enteros. Pero hay bucles que no lo son, y aparecen justo en los proyectos que quieres construir:
+
+- **El autojuego de AlphaZero.** Cada jugada exige cientos de simulaciones de búsqueda en árbol de Monte Carlo (en el artículo de AlphaZero, 800 por jugada durante el entrenamiento). Cada simulación baja por el árbol eligiendo un hijo con la fórmula PUCT, aplica una jugada a un tablero y vuelve a subir actualizando contadores. Es un recorrido secuencial, con ramas y estructuras de datos irregulares: el <Ref to="m22.self-play-pipeline">pipeline de autojuego</Ref> pasa casi todo su tiempo en código así.
+- **Un backtest evento a evento.** Una estrategia con stop dinámico decide en cada evento según su estado (¿estoy dentro?, ¿cuál fue el máximo desde que entré?), y ese estado depende de todo el camino anterior. Es la arquitectura del <Ref to="m28.event-driven-backtester">backtester por eventos</Ref>, y no hay una expresión de arrays que la sustituya.
+
+La celda ejecuta un backtest así sobre 200000 precios, primero recorriendo un array de NumPy y después una lista de Python, y lo compara con un cálculo que sí se vectoriza (comprar y mantener).
+
+```python run title="Un backtest que no se deja vectorizar"
+import time
+import numpy as np
+
+rng = np.random.default_rng(0)
+n = 200_000
+precios = 100 * np.exp(np.cumsum(0.001 * rng.standard_normal(n)))   # un camino aleatorio de 200000 eventos
+
+def backtest(p, stop=0.02, espera=50):
+    """Largo con stop dinámico: cierra si el precio cae un 2 % desde el máximo desde la entrada y reentra 50 eventos después."""
+    dentro, maximo, entrada, reabrir, pnl, operaciones = True, p[0], p[0], 0, 0.0, 0
+    for t in range(1, len(p)):
+        x = p[t]
+        if dentro:
+            if x > maximo:
+                maximo = x
+            if x < maximo * (1 - stop):                 # salta el stop: el estado depende de todo el camino
+                pnl += x / entrada - 1
+                dentro, reabrir, operaciones = False, t + espera, operaciones + 1
+        elif t >= reabrir:
+            dentro, maximo, entrada = True, x, x
+    return pnl, operaciones
+
+for nombre, datos in (("array de NumPy", precios), ("lista de floats", precios.tolist())):
+    t0 = time.perf_counter()
+    pnl, ops = backtest(datos)
+    dt = time.perf_counter() - t0
+    print(f"{nombre:16s}: {dt * 1e3:6.0f} ms, {dt / n * 1e9:5.0f} ns por evento  ({ops} operaciones, P&L {pnl:+.3f})")
+t0 = time.perf_counter(); r = np.diff(np.log(precios)).sum(); dt = time.perf_counter() - t0
+print(f"comprar y mantener, vectorizado: {dt * 1e3:6.2f} ms, {dt / n * 1e9:5.1f} ns por evento")
+```
+
+Tres cosas de la salida (en tu navegador, con Pyodide; los números concretos dependen de la máquina y de su carga, los cocientes mucho menos). El bucle cuesta del orden de cien nanosegundos por evento (171 ns en la ejecución de referencia, 62 ns en otra con el equipo menos cargado) para hacer media docena de comparaciones y multiplicaciones, que un procesador resuelve en unos pocos nanosegundos. Recorrer el array de NumPy elemento a elemento es **más lento** que recorrer una lista, entre tres y cuatro veces (650 frente a 171 ns por evento en la referencia, 219 frente a 62 en la otra): cada `p[t]` sobre un array fabrica un objeto `np.float64` nuevo, mientras que la lista ya guarda objetos `float`. Y el cálculo vectorizado, que es otra cuenta (comprar y mantener, sin estado), tarda unos 40 ns por evento con tres operaciones de arrays (20 en la otra ejecución). Al backtest con stop no se le puede aplicar esa receta; lo que le sobra es el intérprete.
+
+Esta lección te da las herramientas para ese caso, en orden de intervención creciente:
+
+- **Medir el sobrecoste** del intérprete y de cada llamada a NumPy, para saber cuándo compensa compilar.
+- **Numba**, que compila funciones de Python numérico a código máquina en tiempo de ejecución.
+- **pybind11 y nanobind**, que exponen C++ como módulos de Python, y la forma de **cruzar la frontera sin copiar**: el protocolo de buffer y DLPack, que comparten memoria entre NumPy, PyTorch y C++.
+- **Extensiones de PyTorch** en C++.
+- **Comparar con justicia**: un banco de pruebas del mismo kernel en ocho versiones, con exactitud verificada, el roofline como árbitro y las reglas de Bailey y de Hoefler y Belli para no engañarte.
+
+## Anatomía del sobrecoste
+
+Para saber cuánto puede ganar un compilador hay que saber en qué se va el tiempo del intérprete. Mira qué ejecuta CPython para `return x + y`:
+
+```python run title="El intérprete por dentro"
+import dis, sys, timeit
+import numpy as np
+
+def suma(x, y):
+    return x + y
+dis.dis(suma)
+print("\nun float de Python ocupa", sys.getsizeof(1.0), "bytes; en un array float64 ocupa 8")
+
+def ns(stmt, setup="pass", number=20_000):
+    return min(timeit.repeat(stmt, setup, number=number, repeat=5)) / number * 1e9
+
+base = ns("pass")
+print(f"z = x + y con floats: {ns('z = x + y', 'x = 3.0; y = 4.0') - base:5.0f} ns, descontado el bucle")
+ts = {}
+for n in (1, 10, 100, 1000, 10_000, 100_000):
+    s = f"import numpy as np; a = np.ones({n}); b = np.ones({n}); c = np.empty({n})"
+    ts[n] = ns("np.add(a, b, out=c)", s, number=max(20, 20_000 * 100 // (100 + n)))
+N = np.array(list(ts), dtype=float); T = np.array(list(ts.values()))
+t0, c = np.linalg.lstsq(np.stack([np.ones_like(N), N], 1) / T[:, None], np.ones_like(T), rcond=None)[0]
+for n, t in ts.items():
+    print(f"np.add con n = {n:>6d}: {t:9.0f} ns  ({t / n:8.2f} ns por elemento)")
+print(f"ajuste t(n) = t0 + c·n:  t0 = {t0:.0f} ns,  c = {c:.2f} ns por elemento,  10 % de sobrecoste en n = {9 * t0 / c:.0f}")
+```
+
+El desensamblado tiene tres instrucciones de bytecode, además de `RESUME`, que marca la entrada a la función: una superinstrucción que carga los dos argumentos en la pila (las versiones recientes de CPython fusionan así las cargas consecutivas; su nombre exacto cambia de versión a versión), `BINARY_OP` con el operando 0, que significa `+`, y `RETURN_VALUE`. Detrás de cada una hay mucho trabajo:
+
+1. **Despacho.** El bucle de evaluación del intérprete lee la instrucción, salta a su manejador y mueve punteros por una pila de valores. Desde Python 3.11 el intérprete es **adaptativo y especializado** (PEP 659): tras unas ejecuciones reescribe `BINARY_OP` como `BINARY_OP_ADD_FLOAT` o `BINARY_OP_ADD_INT` si los tipos se repiten, lo que ahorra parte del trabajo siguiente, pero cada ejecución sigue comprobando que la suposición se cumple.
+2. **Despacho dinámico por tipo.** `x` e `y` pueden ser cualquier cosa. El intérprete mira el tipo de cada operando (un puntero en la cabecera del objeto) y llama a la función de suma de ese tipo; si no la hay o devuelve `NotImplemented`, prueba la del otro operando.
+3. **Objetos en el montón.** Un número de Python no es un número: es un objeto con un contador de referencias, un puntero a su tipo y, después, el valor. En CPython de 64 bits un `float` ocupa 24 bytes para guardar 8 de datos (la celda imprime 16 porque Pyodide es WebAssembly de 32 bits, con punteros de 4 bytes). Sumar significa desempaquetar los dos `double`, sumarlos y **crear un objeto nuevo** para el resultado, además de ajustar contadores de referencias y liberar el valor anterior de la variable.
+
+<Definition title="Sobrecoste del intérprete">
+El <Concept id="m09.interpreter-overhead">sobrecoste del intérprete</Concept> es el tiempo que un programa interpretado gasta en todo lo que no es la operación útil: decodificar y despachar instrucciones, resolver en tiempo de ejecución el tipo de cada operando, empaquetar y desempaquetar valores en objetos del montón y mantener sus contadores de referencias. En una operación de arrays de NumPy aparece como un **coste fijo por llamada**, $t_0$, independiente del número de elementos $n$, que se suma al coste del bucle compilado:
+$$
+t(n) = t_0 + c\,n,
+$$
+donde $c$ es el coste por elemento del bucle en C.
+</Definition>
+
+En la celda, `np.add` sobre arrays de un elemento cuesta del orden de un microsegundo en Pyodide (968 ns en la ejecución de referencia), y por elemento baja hasta alrededor de un nanosegundo cuando $n$ crece: el ajuste por mínimos cuadrados relativos de $t(n) = t_0 + c\,n$ separa las dos partes ($t_0 = 926$ ns, $c = 1.19$ ns). Una suma de dos `float` en Python cuesta allí 28 ns: una llamada de NumPy con un elemento vale más de treinta sumas del intérprete. En otra ejecución, con el equipo menos cargado, todo fue más rápido ($t_0 = 511$ ns, $c = 0.56$ ns, 11 ns por suma), pero el cociente entre la llamada y la suma siguió siendo de varias decenas. La consecuencia práctica es una cuenta sencilla.
+
+<Theorem title="Cuándo deja de importar el coste fijo">
+Si una operación cuesta $t(n) = t_0 + c\,n$ con $t_0, c > 0$, la fracción de su tiempo que es coste fijo, $\varphi(n) = t_0 / (t_0 + c\,n)$, es decreciente en $n$, y para cada $\varepsilon \in (0, 1)$
+$$
+\varphi(n) < \varepsilon \iff n > \frac{1 - \varepsilon}{\varepsilon}\cdot\frac{t_0}{c}.
+$$
+Con $\varepsilon = 0.1$, el umbral es $n^* = 9\,t_0 / c$.
+</Theorem>
+
+<Proof>
+$\varphi$ es decreciente porque su denominador crece con $n$. Como $t_0 + c\,n > 0$, $\varphi(n) < \varepsilon \iff t_0 < \varepsilon(t_0 + c\,n) \iff (1 - \varepsilon)\,t_0 < \varepsilon\, c\, n$, y dividir por $\varepsilon c > 0$ da el resultado.
+</Proof>
+
+El cociente $t_0 / c$ es la escala natural del problema: el número de elementos que «vale» una llamada. En la máquina de referencia, con CPython nativo, la celda local siguiente mide $t_0 \approx 400$ ns y $c \approx 0.36$ ns cuando los datos caben en caché, así que $t_0 / c \approx 1100$ y una operación de NumPy necesita unos diez mil elementos para que su coste fijo baje del 10 %. Con arrays de diez elementos, más del 90 % del tiempo es sobrecoste: vectorizar un bucle sobre arrays pequeños no sirve.
+
+La celda siguiente mide en tu máquina, con CPython nativo, cada etapa por separado: cada medida difiere de otra en una sola cosa, y la diferencia es el coste de esa cosa. `z = x` frente al bucle vacío mide el despacho de dos instrucciones (cargar `x` y guardar `z`); `z = x + y` con enteros pequeños añade cargar `y` y la suma, sin crear objetos, porque CPython tiene precreados los enteros de −5 a 256; con enteros grandes hay que crear el resultado. Para los arrays compara `np.add(a, b, c)`, que escribe en un array existente (el tercer argumento posicional es `out`), con `np.add(a, b)`, que reserva uno nuevo: la llamada es la misma salvo la reserva.
+
+```python run runtime=local title="Anatomía del sobrecoste en tu máquina"
+import json, timeit
+import numpy as np
+
+def ns(stmt, setup="pass"):
+    t = timeit.Timer(stmt, setup)
+    number, _ = t.autorange()
+    return min(t.repeat(7, number)) / number * 1e9
+
+m = {
+    "bucle": ns("pass"),
+    "carga": ns("z = x", "x = 3"),
+    "is": ns("z = x is y", "x = 3; y = 4"),
+    "int_peq": ns("z = x + y", "x = 3; y = 4"),
+    "int_grande": ns("z = x + y", "x = 10**6; y = 2 * 10**6"),
+    "float": ns("z = x + y", "x = 3.0; y = 4.0"),
+    "np_escalar": ns("z = x + y", "import numpy as np; x = np.float64(3); y = np.float64(4)"),
+}
+arr = {}
+for n in (1, 10, 100, 1000, 10_000, 100_000, 1_000_000):
+    s = f"import numpy as np; a = np.ones({n}); b = np.ones({n}); c = np.empty({n})"
+    arr[n] = (ns("np.add(a, b, c)", s), ns("np.add(a, b)", s))   # el tercer argumento es out: misma llamada, sin reservar
+for k, v in m.items():
+    print(f"{k:11s} {v:7.1f} ns por iteración")
+print(f"\n{'n':>9s} {'np.add(a, b, c)':>16s} {'np.add(a, b)':>13s} {'ns/elem':>8s}")
+for n, (t_out, t_new) in arr.items():
+    print(f"{n:9d} {t_out:14.0f} ns {t_new:11.0f} ns {t_out / n:8.2f}")
+n_ = np.array([1, 10, 100, 1000, 10_000, 100_000], dtype=float); t_ = np.array([arr[int(k)][0] for k in n_])
+t0, c = np.linalg.lstsq(np.stack([np.ones_like(n_), n_], 1) / t_[:, None], np.ones_like(t_), rcond=None)[0]
+print(f"\nt(n) = t0 + c·n con n <= 1e5: t0 = {t0:.0f} ns, c = {c:.3f} ns/elem (en caché);"
+      f" con n = 1e6, {arr[1_000_000][0] / 1e6:.2f} ns/elem;  10 % de sobrecoste en n = {9 * t0 / c:.0f}")
+print("datos del interactivo:", json.dumps({**{k: round(v, 1) for k, v in m.items()}, "t0": round(t0, 1), "c": round(c, 4),
+      "arr": {n: [round(a, 1), round(b, 1)] for n, (a, b) in arr.items()}}))
+```
+
+En la ejecución de referencia, una iteración vacía del bucle de `timeit` costó 6.2 ns, cargar y guardar una variable 11 ns más, cargar `y` y sumar dos enteros pequeños otros 7 ns, y crear el entero del resultado (con `10**6 + 2 * 10**6`) otros 8.6 ns: de los 26.5 ns que cuesta sumar dos enteros grandes (descontado el bucle), unas tres cuartas partes se van en mover punteros por la pila del intérprete y crear el objeto del resultado. Una suma de dos `np.float64` costó 62.6 ns por iteración (bucle incluido), más del doble que la de dos `float` (27.3 ns): los escalares de NumPy pasan por la maquinaria de tipos de NumPy, pensada para arrays. En los arrays, el ajuste da $t_0 = 398$ ns y $c = 0.36$ ns por elemento, con un umbral del 10 % en $n^* = 9\,t_0/c = 10000$. Con un millón de elementos el coste por elemento sube a 1.19 ns: los tres arrays (24 MB) ya no caben en la L2 de 2 MiB de un núcleo y la operación pasa a depender del ancho de banda de la L3 y de la memoria, no de la aritmética. Y reservar el resultado, que cuesta unas decenas de nanosegundos con arrays pequeños, cuesta casi tanto como la propia suma con arrays grandes (70.7 frente a 32.8 µs con $n = 10^5$): la memoria recién reservada hay que tocarla por primera vez. Es el motivo de las versiones con `out=` de la <Ref to="m09.array-expression-traffic">lección de vectorización</Ref>.
+
+<Figure title="Anatomía del sobrecoste" interactive caption="Cada barra descompone el tiempo de una operación en las etapas medidas en la celda anterior (ejecución de referencia). Empieza en «array de n» con n = 1000: reproduce las etapas y mira cuánto es trabajo útil. Baja n a 1 y súbelo a un millón. Después compara int 3 + 4 con int grande, float y np.float64. La gráfica de abajo da el coste por elemento: ¿desde qué n es NumPy más barato que un bucle de Python, y desde cuál deja de importar su coste fijo?">
+  <OverheadAnatomy client:visible />
+</Figure>
+
+La gráfica del interactivo lo resume. El coste por elemento de NumPy cae como $t_0/n$ hasta encontrarse con $c$, y queda por debajo del de un `z = x + y` de Python desde unas pocas decenas de elementos: para un array de veinte números, NumPy ya es más barato por elemento que un bucle. Pero el coste fijo solo deja de importar hacia los diez mil. Entre medias está la zona incómoda: arrays de cientos de elementos procesados en un bucle de Python, que es exactamente lo que hacen una búsqueda en árbol o un simulador con estado. Ahí NumPy no ayuda y hay que compilar.
+
+## Numba: compilar el bucle en tiempo de ejecución
+
+Si el bucle no se puede expresar con operaciones de arrays, la alternativa es eliminar el intérprete: traducir la función a código máquina que trabaje directamente con `double` en registros. Hacerlo **en tiempo de ejecución**, cuando ya se conocen los tipos de los argumentos, es la idea de la compilación JIT.
+
+<Definition title="Compilación JIT">
+La <Concept id="m09.jit-compilation">compilación JIT</Concept> (*just in time*) traduce una función a código máquina durante la ejecución del programa, normalmente en su primera llamada, especializándola para los tipos concretos de los argumentos con los que se llama. El código generado se guarda y se reutiliza en las llamadas siguientes con los mismos tipos; unos tipos distintos provocan una nueva compilación.
+</Definition>
+
+Numba (Lam, Pitrou y Seibert, 2015) es un compilador JIT para un subconjunto de Python numérico construido sobre LLVM. Cuando llamas por primera vez a una función decorada con `@njit`:
+
+1. **Análisis del bytecode.** Numba lee el bytecode de la función (el mismo que viste con `dis`) y lo traduce a su propia representación intermedia, con el flujo de control explícito.
+2. **Inferencia de tipos.** A partir de los tipos de los argumentos de esta llamada (por ejemplo, `float64[:, ::1]`, un array 2D de `float64` contiguo en orden C) propaga tipos a cada variable y cada operación. Si una variable puede tener dos tipos que no se unifican, o una operación no está soportada, la compilación falla con un `TypingError`.
+3. **Generación de LLVM IR.** Con todos los tipos conocidos, cada operación se convierte en instrucciones de bajo nivel sobre valores sin empaquetar: un `float64` es un registro, un array es un puntero, una forma y unos strides.
+4. **Optimización y código máquina.** LLVM aplica las optimizaciones de un compilador de C (las que estudias en la lección de <Ref to="m09.compiler-optimizations">optimizaciones del compilador</Ref>: propagación de constantes, desenrollado, <Ref to="m09.simd-vectorization">vectorización SIMD</Ref>...) y genera código para la CPU donde se ejecuta, con las instrucciones que esta tenga (AVX2, AVX-512).
+
+El objeto que devuelve `@njit` es un **despachador**: guarda una versión compilada por cada combinación de tipos de argumentos (sus *firmas*), y en cada llamada mira los tipos, elige la versión y la llama. Ese despacho tiene su propio coste fijo, que medirás más abajo.
+
+Las opciones que importan:
+
+- **`@njit`** es `@jit(nopython=True)`: todo el cuerpo se compila sin objetos de Python. Desde Numba 0.59, `@jit` también compila en modo *nopython* por defecto y ya no vuelve en silencio al «modo objeto» (que llamaba al intérprete para lo que no sabía compilar) cuando la inferencia falla: ahora falla con un error.
+- **`parallel=True` con `prange`** reparte las iteraciones del bucle entre hilos. Numba no comprueba que las iteraciones sean independientes: si dos escriben en el mismo sitio, es una <Ref to="m09.race-conditions-false-sharing">condición de carrera</Ref>. Sí reconoce reducciones simples (`s += ...` sobre un escalar) y las combina bien.
+- **`fastmath=True`** activa los permisos de LLVM para tratar la aritmética de coma flotante como si fuera la de los reales: reasociar sumas, suponer que no hay NaN ni infinitos, usar recíprocos aproximados. El permiso clave es el de reasociar: sin él, una reducción `s += x[i]` tiene que sumarse en orden y no se puede vectorizar. Es el mismo problema de las <Ref to="m09.linear-recurrence-vectorization">recurrencias</Ref> de la lección de vectorización.
+- **`cache=True`** guarda el código compilado en disco, junto al fichero fuente (en `__pycache__`), y los procesos siguientes lo cargan en lugar de compilar.
+
+El laboratorio de esta lección usa un kernel que con arrays se expresa mal (necesita temporales de $N \times N$ o un bucle por bloques) y que tiene mucha aritmética por dato: las fuerzas de Lennard-Jones entre todas las parejas de $N$ partículas. Sobre la partícula $i$ actúa
+$$
+\vb{F}_i = \sum_{j \ne i} 24\,\epsilon \left[2\left(\frac{\sigma}{r_{ij}}\right)^{12} - \left(\frac{\sigma}{r_{ij}}\right)^{6}\right] \frac{\vb{r}_i - \vb{r}_j}{r_{ij}^2}, \qquad r_{ij} = \norm{\vb{r}_i - \vb{r}_j}_2,
+$$
+con $\epsilon = \sigma = 1$. Por pareja ordenada $(i, j)$, el código calcula la diferencia (3 restas), $r^2$ (3 productos y 2 sumas), $1/r^2$ (una división), $(1/r^2)^3$ (2 productos), el coeficiente (5 operaciones) y acumula las tres componentes (3 productos y 3 sumas): **22 flops por pareja**, contando la división como uno. Es el núcleo de una simulación de dinámica molecular sin lista de vecinos y es $\bigO(N^2)$: con $N = 16384$ son 268 millones de parejas.
+
+```python run runtime=local title="El kernel de Lennard-Jones en Python y en Numba"
+import time
+import numpy as np
+import numba
+from numba import njit, prange
+
+def red(N, seed=0):
+    """N partículas en una red cúbica de paso 1.12 (cerca del mínimo del potencial) con un poco de ruido."""
+    k = int(np.ceil(N ** (1 / 3)))
+    g = np.stack(np.meshgrid(*(np.arange(k),) * 3, indexing="ij"), -1).reshape(-1, 3)[:N]
+    return 1.12 * g + 0.05 * np.random.default_rng(seed).standard_normal((N, 3))
+
+def lj_python(X):
+    P = X.tolist(); n = len(P); F = []
+    for i in range(n):
+        xi, yi, zi = P[i]; fx = fy = fz = 0.0
+        for j in range(n):
+            if j != i:
+                dx, dy, dz = xi - P[j][0], yi - P[j][1], zi - P[j][2]
+                inv2 = 1.0 / (dx * dx + dy * dy + dz * dz)
+                s6 = inv2 * inv2 * inv2
+                c = 24.0 * inv2 * s6 * (2.0 * s6 - 1.0)
+                fx += c * dx; fy += c * dy; fz += c * dz
+        F.append((fx, fy, fz))
+    return np.array(F)
+
+def cuerpo(X):
+    """El mismo algoritmo, escrito para Numba: bucles explícitos sobre un array (N, 3)."""
+    n = X.shape[0]; F = np.zeros_like(X)
+    for i in prange(n):                     # sin parallel=True, prange es un range normal
+        xi, yi, zi = X[i, 0], X[i, 1], X[i, 2]
+        fx = fy = fz = 0.0
+        for j in range(n):
+            if j != i:
+                dx = xi - X[j, 0]; dy = yi - X[j, 1]; dz = zi - X[j, 2]
+                inv2 = 1.0 / (dx * dx + dy * dy + dz * dz)
+                s6 = inv2 * inv2 * inv2
+                c = 24.0 * inv2 * s6 * (2.0 * s6 - 1.0)
+                fx += c * dx; fy += c * dy; fz += c * dz
+        F[i, 0] = fx; F[i, 1] = fy; F[i, 2] = fz
+    return F
+
+lj_numba = njit(cuerpo)
+lj_numba_fm = njit(fastmath=True)(cuerpo)
+lj_numba_par = njit(parallel=True, fastmath=True)(cuerpo)
+HILOS = 8
+numba.set_num_threads(HILOS)
+
+X = red(1024)
+for nombre, f in (("njit", lj_numba), ("njit fastmath", lj_numba_fm), ("njit parallel fastmath", lj_numba_par)):
+    t0 = time.perf_counter(); f(X); t1 = time.perf_counter(); f(X); t2 = time.perf_counter()
+    print(f"{nombre:24s} primera llamada {t1 - t0:6.2f} s, segunda {1e3 * (t2 - t1):6.2f} ms")
+t0 = time.perf_counter(); F_py = lj_python(X); t_py = time.perf_counter() - t0
+print(f"{'Python puro':24s} {1e3 * t_py:6.0f} ms ({1e9 * t_py / (1024 * 1023):.0f} ns por par)")
+for nombre, f in (("njit", lj_numba), ("njit fastmath", lj_numba_fm), ("parallel", lj_numba_par)):
+    print(f"error relativo de {nombre:14s}: {np.abs(f(X) - F_py).max() / np.abs(F_py).max():.1e}")
+print("firmas compiladas:", lj_numba.signatures)
+for nombre, f in (("njit", lj_numba), ("njit fastmath", lj_numba_fm)):
+    asm = f.inspect_asm(f.signatures[0])
+    print(f"{nombre:14s}: divisiones vectoriales (vdivpd) {asm.count('vdivpd'):3d}, escalares (vdivsd) {asm.count('vdivsd'):3d}")
+```
+
+Lo que dice la salida de la ejecución de referencia, con $N = 1024$:
+
+- **La compilación cuesta segundos; la ejecución, milisegundos.** La primera llamada a `njit` tardó 1.59 s y la segunda 7.53 ms. Las otras dos variantes compilaron más deprisa (0.42 y 0.81 s), en buena parte porque la primera compilación de un proceso paga además la puesta en marcha del compilador de Numba, que no se repite: el orden de las medidas importa, y es otro motivo para declarar cómo se ha medido.
+- **Quitar el intérprete gana dos órdenes de magnitud.** Python puro tardó 402 ms, 384 ns por pareja; `njit`, unas cincuenta veces menos, y la versión paralela con 8 hilos (0.71 ms), más de quinientas.
+- **El resultado coincide.** Sin `fastmath`, la versión compilada da exactamente los mismos bits que Python (error 0): hace las mismas operaciones en el mismo orden. Con `fastmath`, el error relativo es $3.6 \times 10^{-16}$, del orden de la unidad de redondeo: los permisos de `fastmath` (fusionar productos y sumas en una FMA, reordenar operaciones) han cambiado algún redondeo, como cabía esperar.
+- **`fastmath` no ha vectorizado este bucle.** El ensamblador de las dos versiones tiene una sola división, `vdivsd`, la escalar de doble precisión, y ninguna `vdivpd`, la vectorial. Con el acceso a saltos de tres en un array `(N, 3)` y la rama `if j != i`, el vectorizador de LLVM no ha generado código SIMD, y las dos versiones en serie tardan lo mismo dentro del ruido (7.53 y 4.96 ms en esta ejecución, con una sola medida cada una; en otras ejecuciones, al revés). La lección general: no atribuyas una aceleración a SIMD sin mirar el ensamblador, que `inspect_asm` te da en una línea.
+- **Una firma por combinación de tipos.** `signatures` muestra la única especialización compilada: un array de `float64` de dos dimensiones, contiguo en orden C (`'C'`). Llamarla con un array no contiguo o de `float32` compilaría otra.
+
+La segunda celda muestra los otros dos comportamientos que tienes que conocer: la caché de compilación entre procesos y lo que pasa cuando Numba no consigue inferir los tipos.
+
+```python run runtime=local title="Caché de compilación y errores de tipos"
+import inspect, os, shutil, subprocess, sys, tempfile, warnings
+from pathlib import Path
+from numba import njit, errors
+
+carpeta = Path(tempfile.gettempdir()) / "oryon-m09-l22" / "cache_demo"
+carpeta.mkdir(parents=True, exist_ok=True)
+fuente = "import time\nt0 = time.perf_counter()\nimport numpy as np\nfrom numba import njit, prange\nt1 = time.perf_counter()\n\n"
+fuente += "@njit(parallel=True, fastmath=True, cache=True)\n" + inspect.getsource(cuerpo)    # el kernel de Lennard-Jones
+fuente += "\ncuerpo(np.ones((8, 3)) * np.arange(8)[:, None])\nt2 = time.perf_counter()\nprint(f'{t1 - t0:.2f} {t2 - t1:.2f}')\n"
+(carpeta / "kernel.py").write_text(fuente, encoding="utf-8")
+entorno = {**os.environ, "NUMBA_CACHE_DIR": str(carpeta / "cache"), "PYTHONUTF8": "1"}
+shutil.rmtree(carpeta / "cache", ignore_errors=True)
+for intento in ("primer proceso (compila y guarda)", "segundo proceso (lee la caché)"):
+    t_imp, t_llamada = subprocess.run([sys.executable, str(carpeta / "kernel.py")], capture_output=True, text=True, env=entorno).stdout.split()
+    print(f"{intento:36s}: importar NumPy y Numba {t_imp} s, primera llamada {t_llamada} s")
+print("ficheros de caché:", sorted(p.suffix for p in (carpeta / "cache").rglob("*.nb*")))
+
+@njit
+def raiz_o_aviso(x):
+    if x >= 0:
+        return x ** 0.5
+    return "negativo"          # dos tipos de retorno: float64 y str
+try:
+    raiz_o_aviso(4.0)
+except errors.TypingError as e:
+    print("\nTypingError:", " ".join(str(e).split())[:230], "...")
+
+@njit
+def total(xs):
+    s = 0.0
+    for v in xs:
+        s += v
+    return s
+with warnings.catch_warnings(record=True) as w:
+    warnings.simplefilter("always")
+    total([1.0, 2.0, 3.0])     # una lista de Python: Numba la «refleja» y avisa
+print("\naviso al pasar una lista:", w[0].category.__name__ if w else "ninguno")
+```
+
+La caché funciona como promete, con matices. El primer proceso tardó 1.25 s en su primera llamada (compilar la versión paralela del kernel) y el segundo, que la leyó de los ficheros `.nbi` (el índice) y `.nbc` (el código), 0.61 s: no es cero, porque cargar el código y arrancar los hilos de Numba también cuesta, pero es la mitad, y el ahorro es mayor cuanto más cueste compilar la función. Importar NumPy y Numba, unos 0.7 s, se paga siempre. La función con dos tipos de retorno no compila: `Can't unify return type`, un `TypingError` en la fase de inferencia de tipos. Y pasar una lista de Python produce un `NumbaPendingDeprecationWarning`: Numba la convierte en una lista con tipo y, al volver, copia los cambios de vuelta a la lista original (la «reflexión»), un comportamiento caro que va a desaparecer; usa arrays o `numba.typed.List`.
+
+## Panorama: otras formas de compilar Python
+
+Numba no es la única forma de quitar el intérprete de en medio. Cada herramienta compila una cosa distinta y en un momento distinto, y elegir mal cuesta más que no compilar:
+
+| Herramienta | Cuándo compila | Qué compila | De dónde salen los tipos | Cuándo usarla |
+|---|---|---|---|---|
+| **Numba** | en la primera llamada con cada combinación de tipos | funciones con bucles sobre escalares y arrays de NumPy | de los argumentos, por inferencia | bucles numéricos que no se expresan con arrays |
+| **Cython** | antes de ejecutar: traduce el módulo a C y lo compila como extensión | un superconjunto de Python con declaraciones de tipos de C | de las declaraciones (`cdef`, anotaciones) | extensiones de biblioteca y envolver C existente; SciPy, scikit-learn y pandas la usan |
+| **mypyc** | antes de ejecutar | módulos de Python normales con anotaciones de tipo | de las anotaciones, comprobadas al ejecutar | código de aplicación con clases y tipos; mypy se distribuye compilado con mypyc |
+| **torch.compile** | al ejecutar, al capturar cada grafo | grafos de operaciones de tensores, capturados del bytecode | de los tensores de ejemplo: formas, tipos y dispositivo | fusionar las operaciones de un modelo de PyTorch: TorchInductor genera kernels de Triton en la GPU y de C++ con OpenMP en la CPU |
+| **jax.jit** | al ejecutar, trazando la función | funciones puras sobre arrays, convertidas en un grafo que compila XLA | de las formas y tipos de los argumentos (cambiarlas recompila) | programas numéricos funcionales en GPU o TPU, junto con `grad` y `vmap` |
+
+La línea que separa a Numba de `torch.compile` y `jax.jit` es qué capturan: Numba compila **bucles escalares** y los optimiza como un compilador de C; los otros dos capturan **grafos de operaciones de arrays** y los fusionan, como viste en la lección sobre <Ref to="m00.graph-capture-dynamo">captura de grafos</Ref> y <Ref to="m00.operator-fusion">fusión de operadores</Ref>. Un backtest evento a evento o un árbol de búsqueda no son un grafo de tensores: para ellos, Numba o C++.
+
+## pybind11 y nanobind: C++ con forma de módulo de Python
+
+Numba compila un subconjunto de Python. Cuando necesitas más (estructuras de datos de C++, plantillas, una biblioteca de C++ existente como Eigen o una implementación de MCTS, control total de la memoria y los hilos), escribes C++ y lo expones como un módulo de Python. Es lo que la <Ref to="m09.cpp-compilation-model">compilación de C++</Ref> llama una biblioteca compartida: un `.so` en Linux o un `.pyd` en Windows que el intérprete carga con `import` y que define una función de inicialización con un nombre fijado por el módulo.
+
+<Definition title="Enlaces entre Python y C++">
+Unos <Concept id="m09.python-cpp-bindings">enlaces entre Python y C++</Concept> (*bindings*) son el código que expone funciones y clases de C++ como objetos de Python: registra cada función con su nombre y sus argumentos, convierte cada argumento de Python al tipo de C++ que espera la función (y el resultado de vuelta), traduce las excepciones de C++ a excepciones de Python y gestiona la vida de los objetos que cruzan de un lado a otro. pybind11 y nanobind generan ese código con plantillas de C++ a partir de una declaración como `m.def("fuerzas", &fuerzas)`.
+</Definition>
+
+pybind11 (Wenzel Jakob y colaboradores) es el estándar de hecho desde hace una década; nanobind, del mismo autor, es su sucesor más ligero. Según los benchmarks de su documentación (Ryzen 9 7950X, Clang 15), nanobind compila unas 2.7 a 4.4 veces más deprisa, genera binarios de 3 a 5 veces más pequeños (compilando para tamaño) y tiene unas 3 veces menos sobrecoste por llamada en funciones simples y unas 10 veces menos al pasar objetos de clases. La API es casi la misma: `PYBIND11_MODULE` frente a `NB_MODULE`, `py::` frente a `nb::`.
+
+Lo que hace falta saber para escribir enlaces que no sean el cuello de botella:
+
+- **Tres formas de pasar datos.** La documentación de pybind11 las distingue: (1) un tipo de C++ envuelto en un objeto de Python (las clases que expones con `py::class_`), que cruza **por referencia**, sin copiar; (2) un tipo de Python manipulado desde C++ (`py::object`, `py::list`, `py::array`), que tampoco se copia; y (3) un **conversor** (*type caster*) entre un tipo nativo de C++ y uno de Python, como `std::vector<double>` y una lista, que **construye un objeto nuevo en cada cruce**. Los conversores son cómodos y caros.
+- **Arrays sin copia.** `py::array_t<double, flags>` envuelve un array de NumPy (es del tipo 2). Por defecto lleva el indicador `forcecast`: si el `dtype` no es `float64`, pybind11 convierte (copiando); `py::array::c_style` exige además contigüidad en orden C, también copiando si hace falta. En nanobind, `nb::ndarray<double, nb::c_contig, nb::device::cpu>` expresa las mismas restricciones con parámetros de plantilla y acepta, además de NumPy, tensores de PyTorch, JAX o CuPy.
+- **Excepciones.** Una `std::invalid_argument` lanzada en C++ llega a Python como `ValueError`, `std::out_of_range` como `IndexError`, `std::bad_alloc` como `MemoryError` y el resto de `std::exception` como `RuntimeError`. Comprueba las formas de los arrays en C++ y lanza: un acceso fuera de rango en C++ no da un error, da <Ref to="m09.undefined-behavior-sanitizers">comportamiento indefinido</Ref>.
+- **Vida de los objetos.** Cuando C++ devuelve un puntero o una referencia a algo que ya existe, pybind11 tiene que saber quién lo libera: lo dicen las *return value policies* (`copy`, `reference`, `reference_internal`, `take_ownership`...) y `py::keep_alive`. Para un array que apunta a memoria de un objeto C++, el patrón es dar ese objeto como **base** del array; lo harás en un ejercicio. Es la versión con Python de lo que aprendiste sobre <Ref to="m09.cpp-memory-and-raii">memoria y RAII</Ref>.
+- **El GIL.** El intérprete de CPython estándar tiene un cerrojo global (*global interpreter lock*): solo un hilo ejecuta código de Python a la vez. Una función de C++ llamada desde Python lo tiene cogido mientras corre, salvo que lo suelte con `py::gil_scoped_release` (o `nb::gil_scoped_release`) durante el cálculo. Con el GIL suelto **no puedes tocar ningún objeto de Python**, ni siquiera crear un array o imprimir con `py::print`: extrae antes punteros y tamaños, suelta, calcula y recupera el GIL al salir del bloque. Una excepción de C++ sí puede lanzarse dentro: al salir del bloque, el destructor de `gil_scoped_release` recupera el GIL y después pybind11 la traduce. Es lo que permite que varios hilos de Python ejecuten C++ en paralelo; la <Ref to="m09.threads-processes-gil">lección de paralelismo</Ref> estudia el GIL a fondo, incluida la versión de CPython sin GIL (PEP 703) que empezó como experimental en Python 3.13.
+
+### Compilar: a mano y con scikit-build-core
+
+Una extensión es un fichero C++ compilado como biblioteca compartida contra las cabeceras de Python y las de pybind11 o nanobind, y enlazada (en Windows) con la biblioteca de importación de Python. La celda siguiente lo hace a mano para que veas la línea de compilación: busca el compilador (en Windows, carga el entorno de Visual Studio con `vcvars64.bat`; en Linux usa `c++`), compila con optimización `/O2` u `-O3`, y carga el módulo con `importlib`. Si no tienes pybind11 o nanobind, la celda los instala con pip, la primera vez (hace falta conexión), en una carpeta propia de la lección dentro del directorio temporal, sin tocar tu entorno; en un proyecto real los declaras como dependencias de compilación, como en tu <Ref to="m00.pyproject-packaging">pyproject.toml</Ref>. Necesitas un compilador de C++ (en Windows, las *Build Tools* de Visual Studio con la carga de trabajo de C++; lo preparaste al <Ref to="m00.cpp-toolchain-setup">configurar la cadena de C++</Ref>).
+
+```python run runtime=local title="La cadena de compilación: pybind11, nanobind y el compilador"
+import hashlib, importlib, importlib.util, os, platform, shutil, subprocess, sys, sysconfig, tempfile, time
+from pathlib import Path
+
+BUILD = Path(tempfile.gettempdir()) / "oryon-m09-l22"
+BUILD.mkdir(parents=True, exist_ok=True)
+WIN = platform.system() == "Windows"
+
+def asegurar(paquete):
+    """Importa el paquete; si falta, lo instala en una carpeta propia de la lección (sin tocar tu entorno)."""
+    try:
+        return importlib.import_module(paquete)
+    except ImportError:
+        destino = BUILD / "pip" / paquete                 # una carpeta por paquete: pip --target no fusiona carpetas
+        if not (destino / paquete).is_dir():
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", str(destino), paquete], check=True)
+        sys.path.insert(0, str(destino))
+        return importlib.import_module(paquete)
+
+pybind11 = asegurar("pybind11")
+nanobind = asegurar("nanobind")
+
+def entorno_msvc():
+    """En Windows, carga las variables de vcvars64.bat (PATH, INCLUDE, LIB) para poder llamar a cl.exe."""
+    if shutil.which("cl"):
+        return
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    vs = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+                         "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
+                        capture_output=True, text=True).stdout.strip()
+    salida = subprocess.run(f'"{Path(vs) / "VC/Auxiliary/Build/vcvars64.bat"}" >nul && set',
+                            shell=True, capture_output=True, text=True).stdout
+    for linea in salida.splitlines():
+        if "=" in linea:
+            k, v = linea.split("=", 1)
+            os.environ[k] = v
+
+if WIN:
+    entorno_msvc()
+
+def compilar(nombre, fuente, nb=False, rapido=False, openmp=False, ver=False):
+    """Compila `fuente` (C++ con pybind11 o, si nb=True, con nanobind) como módulo de extensión y lo importa.
+    rapido: fast-math y AVX2 (/fp:fast /arch:AVX2 o -ffast-math -march=native); openmp: hilos OpenMP."""
+    h = hashlib.sha1(f"{fuente}{nb}{rapido}{openmp}".encode()).hexdigest()[:8]
+    mod = f"{nombre}_{h}"                                   # un nombre por versión: un .pyd no se puede recargar
+    destino = BUILD / (mod + sysconfig.get_config_var("EXT_SUFFIX"))
+    if not destino.exists():
+        cpp = BUILD / f"{mod}.cpp"
+        cpp.write_text(fuente, encoding="utf-8")
+        inc, srcs = [sysconfig.get_paths()["include"]], [str(cpp)]
+        if nb:                                              # nanobind se compila junto con el módulo
+            raiz = Path(nanobind.source_dir()).parent
+            inc += [str(raiz / "include"), str(raiz / "ext/robin_map/include")]
+            srcs.append(str(raiz / "src/nb_combined.cpp"))
+        else:
+            inc.append(pybind11.get_include())
+        if WIN:
+            cmd = ["cl", "/nologo", "/O2", "/EHsc", "/std:c++17", "/MD", "/LD", "/bigobj", "/DNDEBUG", f"/DMODNAME={mod}"]
+            cmd += (["/fp:fast", "/arch:AVX2"] if rapido else []) + (["/openmp"] if openmp else [])
+            cmd += [f"/I{d}" for d in inc] + srcs + ["/link", f"/LIBPATH:{Path(sys.base_prefix) / 'libs'}", f"/OUT:{destino}"]
+        else:
+            cmd = ["c++", "-O3", "-shared", "-fPIC", "-std=c++17", "-DNDEBUG", f"-DMODNAME={mod}"]
+            cmd += (["-ffast-math", "-march=native"] if rapido else []) + (["-fopenmp"] if openmp else [])
+            cmd += [f"-I{d}" for d in inc] + srcs + ["-o", str(destino)]
+        if ver:
+            print("$", " ".join(Path(c).name if os.sep in c or "/" in c else c for c in cmd))
+        t0 = time.perf_counter()
+        r = subprocess.run(cmd, cwd=BUILD, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"error de compilación:\n{r.stdout[-3000:]}{r.stderr[-3000:]}")
+        print(f"compilado {mod} en {time.perf_counter() - t0:.1f} s")
+    spec = importlib.util.spec_from_file_location(mod, destino)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+print(f"pybind11 {pybind11.__version__}, nanobind {nanobind.__version__}, compilador:",
+      shutil.which("cl") if WIN else shutil.which("c++"))
+
+LJ_CPP = r'''
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <stdexcept>
+namespace py = pybind11;
+using Posiciones = py::array_t<double, py::array::c_style | py::array::forcecast>;
+
+py::array_t<double> fuerzas(Posiciones Xa, int hilos) {
+    if (Xa.ndim() != 2 || Xa.shape(1) != 3) throw std::invalid_argument("X debe tener forma (N, 3)");
+    const py::ssize_t n = Xa.shape(0);
+    py::array_t<double> Fa({n, py::ssize_t(3)});           // el resultado lo crea C++ y lo posee NumPy
+    const double* X = Xa.data();
+    double* F = Fa.mutable_data();
+    {
+        py::gil_scoped_release sin_gil;                     // desde aquí no se toca ningún objeto de Python
+        #pragma omp parallel for num_threads(hilos) schedule(static)
+        for (py::ssize_t i = 0; i < n; ++i) {
+            const double xi = X[3 * i], yi = X[3 * i + 1], zi = X[3 * i + 2];
+            double fx = 0, fy = 0, fz = 0;
+            for (py::ssize_t j = 0; j < n; ++j) {
+                if (j != i) {
+                    const double dx = xi - X[3 * j], dy = yi - X[3 * j + 1], dz = zi - X[3 * j + 2];
+                    const double inv2 = 1.0 / (dx * dx + dy * dy + dz * dz);
+                    const double s6 = inv2 * inv2 * inv2;
+                    const double c = 24.0 * inv2 * s6 * (2.0 * s6 - 1.0);
+                    fx += c * dx; fy += c * dy; fz += c * dz;
+                }
+            }
+            F[3 * i] = fx; F[3 * i + 1] = fy; F[3 * i + 2] = fz;
+        }
+    }
+    return Fa;
+}
+
+PYBIND11_MODULE(MODNAME, m) {
+    m.doc() = "Fuerzas de Lennard-Jones por pares";
+    m.def("fuerzas", &fuerzas, py::arg("X"), py::arg("hilos") = 1, "Fuerzas sobre cada partícula (N x 3)");
+}
+'''
+lj_cpp = compilar("lj", LJ_CPP, ver=True)
+lj_cpp_rapido = compilar("lj", LJ_CPP, rapido=True)
+lj_cpp_omp = compilar("lj", LJ_CPP, rapido=True, openmp=True)
+X = red(1024)
+print("error relativo frente a Python:", f"{np.abs(lj_cpp.fuerzas(X) - F_py).max() / np.abs(F_py).max():.1e}")
+print(lj_cpp.fuerzas.__doc__.strip().splitlines()[0])
+```
+
+La línea de compilación que imprime la celda (abreviada) es la del modelo de compilación de C++: optimización `/O2`, excepciones de C++ (`/EHsc`), C++17, la biblioteca de ejecución en DLL (`/MD`), salida como biblioteca compartida (`/LD`), las cabeceras de Python y de pybind11, y el enlace con `python313.lib`. Cada módulo de pybind11 tardó unos 4 a 6 segundos en compilarse y cada uno de nanobind, que se compila junto con su propia biblioteca, unos 2 en las ejecuciones de referencia. La macro `MODNAME` da a cada versión un nombre de módulo distinto, derivado de un resumen del código, porque un proceso no puede cargar dos veces un módulo de extensión con el mismo nombre: si cambias el C++, cambia el nombre y se compila de nuevo; si no, se reutiliza el `.pyd` ya compilado.
+
+Las tres versiones del kernel son la de `/O2` sin más, una con `/fp:fast /arch:AVX2` (el equivalente en MSVC de `fastmath` y de compilar para la CPU con AVX2, que Numba hace siempre) y otra con eso más OpenMP. La firma recibe `py::array_t<double, c_style | forcecast>`, comprueba la forma y lanza `std::invalid_argument` (que llega como `ValueError`) si no es `(N, 3)`, reserva el resultado mientras tiene el GIL y lo suelta para calcular. El resultado coincide bit a bit con Python. Y la firma que imprime `__doc__` la ha generado pybind11 a partir de los tipos de C++.
+
+Compilar a mano está bien para experimentar; para distribuir la extensión (a ti mismo en otra máquina o a otros) se empaqueta con **scikit-build-core**, un backend de construcción de `pyproject.toml` que llama a CMake. Con estos dos ficheros y el código en `src/main.cpp`, `pip install .` compila y instala el paquete, y `pip wheel .` genera una rueda binaria; en la máquina de referencia, construir una rueda de prueba así tardó unos 40 segundos, descarga de las dependencias de compilación incluida, y scikit-build-core encontró el compilador de Visual Studio sin cargar `vcvars64.bat`.
+
+```toml
+# pyproject.toml
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "ljfast"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+```
+
+```cmake
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.15...3.30)
+project(${SKBUILD_PROJECT_NAME} LANGUAGES CXX)
+
+set(PYBIND11_FINDPYTHON ON)
+find_package(pybind11 CONFIG REQUIRED)
+find_package(OpenMP)
+
+pybind11_add_module(_core MODULE src/main.cpp)
+target_compile_features(_core PRIVATE cxx_std_17)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(_core PRIVATE OpenMP::OpenMP_CXX)
+endif()
+install(TARGETS _core DESTINATION ljfast)
+install(FILES src/ljfast/__init__.py DESTINATION ljfast)
+```
+
+Con nanobind cambian la dependencia (`nanobind` en lugar de `pybind11`) y dos líneas de CMake: `find_package(nanobind CONFIG REQUIRED)` y `nanobind_add_module(...)` en lugar de `pybind11_add_module(...)`. Fíjate en lo que el fichero no dice: no fija `-O3` ni `-march=native`. CMake compila en modo *Release* por defecto con scikit-build-core, pero las banderas de arquitectura y de matemática rápida son decisión tuya, y forman parte de lo que tienes que declarar al comparar.
+
+Cada llamada a una extensión cruza la frontera entre Python y C++, y ese cruce tiene un coste fijo, como el de NumPy. La celda mide una función que no hace nada en cuatro versiones, y la suma de 1000 elementos con dos firmas de C++ distintas.
+
+```python run runtime=local title="Lo que cuesta cruzar la frontera"
+import timeit
+import numpy as np
+from numba import njit
+
+NADA_PB = r'''
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <pybind11/stl.h>
+#include <vector>
+namespace py = pybind11;
+double nada(double x) { return x; }
+double suma_vector(const std::vector<double>& v) { double s = 0; for (double x : v) s += x; return s; }
+double suma_array(py::array_t<double, py::array::c_style | py::array::forcecast> a) {
+    auto r = a.unchecked<1>(); double s = 0;
+    for (py::ssize_t i = 0; i < r.shape(0); ++i) s += r(i);
+    return s;
+}
+PYBIND11_MODULE(MODNAME, m) {
+    m.def("nada", &nada); m.def("suma_vector", &suma_vector); m.def("suma_array", &suma_array);
+}
+'''
+NADA_NB = r'''
+#include <nanobind/nanobind.h>
+namespace nb = nanobind;
+double nada(double x) { return x; }
+NB_MODULE(MODNAME, m) { m.def("nada", &nada); }
+'''
+pb = compilar("nada_pb", NADA_PB)
+nbm = compilar("nada_nb", NADA_NB, nb=True)
+
+@njit
+def nada_numba(x):
+    return x
+nada_numba(1.0)
+def nada_py(x):
+    return x
+
+def ns(stmt, g):
+    t = timeit.Timer(stmt, globals=g)
+    number, _ = t.autorange()
+    return min(t.repeat(7, number)) / number * 1e9
+g = {"pb": pb, "nbm": nbm, "nada_numba": nada_numba, "nada_py": nada_py, "x": np.random.rand(1000), "np": np}
+base = ns("pass", g)
+print("una llamada que no hace nada (descontado el bucle de timeit):")
+for nombre, s in (("función de Python", "nada_py(1.0)"), ("Numba (despachador)", "nada_numba(1.0)"),
+                  ("pybind11", "pb.nada(1.0)"), ("nanobind", "nbm.nada(1.0)")):
+    print(f"  {nombre:20s} {ns(s, g) - base:6.0f} ns")
+print("\nsumar un array de 1000 float64 en C++:")
+for nombre, s in (("std::vector<double>", "pb.suma_vector(x)"), ("py::array_t<double>", "pb.suma_array(x)"), ("np.sum (referencia)", "np.sum(x)")):
+    print(f"  {nombre:20s} {ns(s, g) / 1e3:7.2f} µs por llamada")
+```
+
+Los números de la ejecución de referencia ordenan las fronteras. Una función de Python que no hace nada cuesta 27 ns por llamada; la misma función en nanobind, 34 ns; en Numba, 158 ns, porque el despachador examina el tipo de cada argumento para elegir la especialización; y en pybind11, 193 ns, unas seis veces nanobind, el orden de magnitud que da su propio benchmark (unas 3 veces para funciones simples, en otra máquina y otro compilador). Para kernels que tardan milisegundos da igual; para una función llamada un millón de veces desde un bucle de Python, son 0.2 s de pura frontera.
+
+La segunda parte enseña el coste que de verdad duele. Sumar 1000 elementos recibiéndolos como `std::vector<double>` costó 49.4 µs por llamada; con `py::array_t`, 1.62 µs, treinta veces menos (y menos que `np.sum`, 3.71 µs, que tiene su propio coste fijo de ufunc). El conversor de `std::vector` recorre el array elemento a elemento como una secuencia de Python: pide cada elemento (un `np.float64` nuevo), lo convierte a `double` y lo añade al vector, unos 50 ns por elemento. Es la diferencia entre los tipos 2 y 3 de la lista de arriba.
+
+## Cruzar la frontera sin copiar
+
+Un array de un millón de `float64` son 8 MB. Si cada llamada a tu kernel lo copia, a los unos 8 GB/s que mueve un solo núcleo desde la DRAM (lo mediste en la lección de la jerarquía de memoria) eso es del orden de un milisegundo de copia, y además la escritura que hace C++ va a parar a la copia, no al array que tienes en Python. La interoperabilidad buena consiste en que los dos lados lean y escriban **el mismo buffer**, y para eso basta con que se pongan de acuerdo en cómo describirlo.
+
+<Definition title="Interoperabilidad sin copia">
+Hay <Concept id="m09.zero-copy-interop">interoperabilidad sin copia</Concept> entre dos bibliotecas cuando una puede trabajar sobre la memoria de un array de la otra sin duplicarla, porque la otra le entrega una **descripción** del buffer: dirección del primer elemento, tipo de elemento, forma, strides, dispositivo donde vive y quién es su dueño (para mantenerlo vivo mientras se use). Los dos protocolos estándar en Python son el **protocolo de buffer** (PEP 3118), para memoria de CPU, y **DLPack**, para memoria de CPU o de cualquier acelerador.
+</Definition>
+
+El **protocolo de buffer** existe desde Python 3.0. Un objeto que lo implementa sabe rellenar una estructura `Py_buffer` con el puntero `buf`, la longitud en bytes, `itemsize`, una cadena de formato al estilo de `struct` (`'d'` es `double`), `ndim`, `shape`, `strides` **en bytes**, un indicador de solo lectura y una referencia `obj` al dueño, que se mantiene viva hasta que el consumidor libera el buffer. `bytes`, `bytearray`, `array.array`, `memoryview`, los arrays de NumPy y los tensores de CPU de PyTorch lo hablan, y `py::array_t` y `py::buffer` lo usan por debajo. Es lo que vimos en la lección del <Ref to="m00.strides">ndarray por dentro</Ref> desde el lado de NumPy: un array es un buffer más una forma y unos strides, y una <Ref to="m00.views-vs-copies">vista</Ref> es otra descripción del mismo buffer.
+
+La celda lo hace explícito en tu navegador: crea 48 bytes anónimos, los interpreta como seis `float64` sin copiarlos y muestra que las vistas habituales de NumPy (traspuesta, columnas alternas) apuntan al mismo buffer con otros strides.
+
+```python run title="El protocolo de buffer, desde Python"
+import numpy as np
+
+datos = bytearray(8 * 6)                          # 48 bytes que no sabe nadie que son números
+v = np.frombuffer(datos, dtype=np.float64)        # una vista de NumPy sobre ese buffer, sin copiar
+v[:] = np.arange(6)
+print("bytes 8 a 16 del bytearray:", bytes(datos[8:16]).hex(), "=", np.frombuffer(datos[8:16], dtype=np.float64)[0])
+m = memoryview(v)
+print(f"memoryview: formato {m.format!r}, itemsize {m.itemsize}, forma {m.shape}, strides {m.strides}, C-contiguo {m.c_contiguous}")
+A = np.arange(12.0).reshape(3, 4)
+for nombre, x in (("A", A), ("A.T", A.T), ("A[:, ::2]", A[:, ::2])):
+    d = x.__array_interface__
+    print(f"{nombre:10s} desplazamiento del dato respecto de A: {d['data'][0] - A.__array_interface__['data'][0]:3d} B, "
+          f"strides {x.strides}, comparte memoria con A: {np.shares_memory(x, A)}")
+c = np.ascontiguousarray(A[:, ::2])
+print("np.ascontiguousarray(A[:, ::2]) comparte memoria con A:", np.shares_memory(c, A))
+```
+
+Los bytes 8 a 16 del `bytearray` contienen `000000000000f03f`: es el `1.0` de IEEE 754 en orden *little-endian* (el exponente sesgado `0x3ff` en los bits altos), escrito por NumPy en una memoria que no es suya. Y `np.ascontiguousarray` sobre una vista a saltos ya no comparte memoria: para dar un buffer contiguo tiene que copiar.
+
+Ese último detalle es el que decide qué pasa en la frontera. Un kernel de C++ escrito con un bucle `for (i...) x[i]` supone que el array es contiguo y de `float64`. Si la firma lo exige y el array que llega no lo cumple, el conversor tiene tres opciones: rechazarlo, pasar la vista tal cual (y entonces el kernel tiene que usar los strides) o **copiarlo a un buffer que sí cumpla**. La tercera es la que hacen por defecto pybind11 y nanobind, y tiene una consecuencia peligrosa: si el kernel escribe su resultado en el argumento, escribe en la copia, y en Python no cambia nada. La celda prueba ocho firmas con seis entradas: cada función de C++ escribe −1 en el primer elemento y devuelve el puntero que ha recibido; si coincide con el del array de Python, es una vista, y la celda comprueba que entonces, y solo entonces, el −1 aparece en Python.
+
+```python run runtime=local title="¿Copia o vista? Firmas y entradas, comprobadas"
+import json
+import numpy as np
+import torch
+
+FIRMAS_PB = r'''
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <pybind11/stl.h>
+#include <vector>
+#include <cstdint>
+namespace py = pybind11;
+using P = std::uintptr_t;
+P vec(std::vector<double> v) { v[0] = -1; return reinterpret_cast<P>(v.data()); }
+template <class A> P marca(A a) { auto* p = const_cast<typename A::value_type*>(a.data()); p[0] = -1; return reinterpret_cast<P>(p); }
+PYBIND11_MODULE(MODNAME, m) {
+    m.def("vector", &vec);
+    m.def("array_t", &marca<py::array_t<double>>);
+    m.def("array_t_c", &marca<py::array_t<double, py::array::c_style | py::array::forcecast>>);
+    m.def("array_t_sin_forcecast", &marca<py::array_t<double, py::array::c_style>>);
+    m.def("array_t_noconvert", &marca<py::array_t<double>>, py::arg("a").noconvert());
+}
+'''
+FIRMAS_NB = r'''
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <cstdint>
+namespace nb = nanobind;
+using P = std::uintptr_t;
+using Contig = nb::ndarray<double, nb::c_contig, nb::device::cpu>;
+using Libre = nb::ndarray<double, nb::device::cpu>;
+template <class A> P marca(A a) { a.data()[0] = -1; return reinterpret_cast<P>(a.data()); }
+NB_MODULE(MODNAME, m) {
+    m.def("ndarray_c", &marca<Contig>);
+    m.def("ndarray_c_noconvert", &marca<Contig>, nb::arg("a").noconvert());
+    m.def("ndarray_strides", &marca<Libre>);
+}
+'''
+fpb = compilar("firmas_pb", FIRMAS_PB)
+fnb = compilar("firmas_nb", FIRMAS_NB, nb=True)
+firmas = [("vector", fpb.vector), ("array_t", fpb.array_t), ("array_t_c", fpb.array_t_c),
+          ("array_t_sin_forcecast", fpb.array_t_sin_forcecast), ("array_t_noconvert", fpb.array_t_noconvert),
+          ("ndarray_c", fnb.ndarray_c), ("ndarray_c_noconvert", fnb.ndarray_c_noconvert), ("ndarray_strides", fnb.ndarray_strides)]
+
+def entradas():
+    base = np.arange(1.0, 13.0).reshape(3, 4)
+    return {"f64_c": base.copy(), "f64_t": base.copy().T, "f64_salto": base.copy()[:, ::2], "f32_c": base.astype(np.float32),
+            "i64_c": np.arange(1, 13).reshape(3, 4), "torch_f64": torch.arange(1.0, 13.0, dtype=torch.float64).reshape(3, 4)}
+
+tabla = {}
+print(f"{'firma':22s}" + "".join(f"{k:>12s}" for k in entradas()))
+for nombre, f in firmas:
+    fila = {}
+    for k, x in entradas().items():
+        p = x.data_ptr() if isinstance(x, torch.Tensor) else x.ctypes.data
+        try:
+            q = f(x[0] if nombre == "vector" else x)       # std::vector<double> es 1D: le pasamos la primera fila
+            primero = float(x[0, 0])
+            fila[k] = "vista" if q == p else "copia"
+            assert (primero == -1) == (q == p)       # en una vista, lo que escribe C++ se ve en Python
+        except TypeError:
+            fila[k] = "error"
+    tabla[nombre] = fila
+    print(f"{nombre:22s}" + "".join(f"{v:>12s}" for v in fila.values()))
+print("\ndatos del interactivo:", json.dumps(tabla))
+```
+
+<Figure title="¿Copia o vista en la frontera?" interactive caption="Un array de 3 × 4 cruza a C++ con la firma que elijas. Arriba, el array tal como lo ve Python y su buffer en el orden real de los bytes; abajo, lo que recibe C++. Los resultados son los medidos en la celda anterior. Empieza con la traspuesta y la firma habitual de kernels (c_style | forcecast): reproduce la llamada y mira si el −1 llega a Python. Prueba la misma entrada con py::array_t<double> a secas, con noconvert() y con nanobind. ¿Qué firmas aceptan un tensor de PyTorch sin copiarlo?">
+  <BoundaryCopyOrView client:visible />
+</Figure>
+
+La tabla de la celda tiene más sorpresas de las que parece:
+
+- **Ninguna firma de arrays (`py::array_t` o `nb::ndarray`) copia un `float64` contiguo**, y todas las que no prohíben convertir copian un `float32` o un `int64`. Una conversión de `float32` a `float64` es inevitablemente una copia (cambia el tamaño de cada elemento). `std::vector` copia siempre.
+- **`py::array_t<double>` a secas acepta la traspuesta y la vista a saltos sin copiarlas**: solo exige el tipo. Si tu kernel hace `a.data()[i]` suponiendo contigüidad, con esas entradas lee los elementos equivocados sin ningún error. Con `py::array::c_style`, copia; con `nb::ndarray` sin `c_contig`, pasa la vista y te toca usar los strides.
+- **Sin `forcecast`, pybind11 sigue convirtiendo** `float32` e `int64`: el indicador solo habilita las conversiones que NumPy considera inseguras (con pérdida), y estas dos son seguras.
+- **Un tensor de PyTorch** llega como vista a `py::array_t` (NumPy lo convierte con el método `__array__` del tensor, que devuelve una vista de su memoria) y a `nb::ndarray` (por DLPack), pero `noconvert()` en pybind11 lo rechaza porque no es un `ndarray` de NumPy, mientras que en nanobind lo acepta sin copia. `std::vector` lo rechaza: para pybind11 un tensor no es una secuencia que sepa convertir.
+- **`noconvert()` convierte cada copia silenciosa en un `TypeError`.** Es lo que quieres en una función que escribe en su argumento: mejor un error al llamar que un resultado que no llega.
+
+### DLPack: el mismo tensor en NumPy, PyTorch y C++
+
+El protocolo de buffer no sabe nada de GPU, y su formato de tipos es el de `struct`, sin `bfloat16` ni otros tipos de aprendizaje profundo. **DLPack** es la estructura común que adoptaron los marcos de arrays para intercambiar tensores en cualquier dispositivo. Su núcleo es una estructura de C, `DLTensor`, con el puntero a los datos, el dispositivo (tipo y número: CPU, CUDA, ROCm...), el número de dimensiones, el tipo de dato (código, bits y carriles), la forma, los strides **en elementos, no en bytes** (o un puntero nulo, que significa contiguo en orden C) y un desplazamiento en bytes. Va dentro de un `DLManagedTensor` que añade un puntero al contexto del productor y una función `deleter` que el consumidor llama cuando ya no necesita el tensor: así se transfiere la gestión de la vida sin que ninguno de los dos conozca al otro.
+
+En Python, un objeto que puede exportarse tiene dos métodos: `__dlpack_device__()`, que devuelve el par (tipo de dispositivo, número), y `__dlpack__(stream=None)`, que devuelve una cápsula de Python con el `DLManagedTensor`; el consumidor renombra la cápsula como usada para que no se consuma dos veces. `np.from_dlpack(x)`, `torch.from_dlpack(x)` y las funciones equivalentes de JAX y CuPy aceptan cualquier objeto con esos dos métodos. nanobind habla DLPack directamente: por eso `nb::ndarray` acepta tensores de PyTorch sin copiarlos, como viste en la tabla. La celda comprueba los dos sentidos entre NumPy y PyTorch y lo que pasa con un tensor que vive en la GPU.
+
+```python run runtime=local title="DLPack y el protocolo de buffer entre NumPy y PyTorch"
+import numpy as np
+import torch
+
+a = np.arange(6.0)
+t = torch.from_dlpack(a)                      # NumPy -> PyTorch por DLPack
+b = np.from_dlpack(t)                         # y de vuelta
+t[0] = 100.0
+print("torch.from_dlpack(a) comparte memoria:", t.data_ptr() == a.ctypes.data, "| a[0] =", a[0])
+print("np.from_dlpack(t) comparte memoria:   ", np.shares_memory(a, b))
+print("torch.from_numpy y Tensor.numpy:       ", np.shares_memory(torch.from_numpy(a).numpy(), a))
+m = memoryview(a)                             # el protocolo de buffer (PEP 3118), sin NumPy de por medio
+print(f"memoryview: formato {m.format!r}, itemsize {m.itemsize}, forma {m.shape}, strides {m.strides}, solo lectura {m.readonly}")
+v = memoryview(np.arange(12.0).reshape(3, 4).T)
+print("memoryview de una traspuesta: strides", v.strides, "| C-contiguo:", v.c_contiguous, "| F-contiguo:", v.f_contiguous)
+print("t.__dlpack_device__():", t.__dlpack_device__(), "(1 = CPU)")
+if torch.cuda.is_available():
+    g = torch.arange(6.0, device="cuda")
+    print("tensor en la GPU, __dlpack_device__():", g.__dlpack_device__(), "(2 = CUDA, dispositivo 0)")
+    try:
+        np.from_dlpack(g)
+    except Exception as e:
+        print("np.from_dlpack(tensor CUDA):", type(e).__name__, "-", str(e)[:90])
+    print("copia explícita a la CPU y vista:", np.from_dlpack(g.cpu()).sum())
+```
+
+La salida confirma las tres propiedades que importan. `torch.from_dlpack` y `np.from_dlpack` comparten memoria en los dos sentidos: el `t[0] = 100.0` de PyTorch se ve en `a[0]`. Las strides del protocolo de buffer van en bytes, `(8, 32)` para la traspuesta, que es contigua en orden Fortran y no en orden C. Y un tensor que vive en la GPU anuncia su dispositivo, `(kDLCUDA, 0)`, y NumPy, que solo sabe leer memoria de CPU, lo rechaza con `BufferError` en lugar de copiarlo en silencio: cruzar de la GPU a la CPU siempre es una copia explícita, `.cpu()`.
+
+### Laboratorio: una extensión sin copias que libera el GIL
+
+Ahora juntas las piezas. La extensión de nanobind de la celda tiene un kernel puramente de cálculo ($k$ pasos de la recurrencia $v \leftarrow \sqrt{v^2 + 1} - 0.5$ por elemento; de $v + 1/2 = \sqrt{v^2 + 1}$ sale su punto fijo, $v^* = 3/4$, y con un solo paso desde $v = 1$ da $\sqrt{2} - 0.5 = 0.9142\ldots$, que es lo que imprimen las dos primeras líneas) en dos versiones, con y sin GIL. La firma exige un array 1D contiguo de `float64` en CPU y prohíbe convertir (`noconvert()`): o recibe el buffer de verdad o falla. Primero comprueba que recibe el mismo puntero de un array de NumPy y de un tensor de PyTorch, y que lo modifica en su sitio; después lanza de 1 a 8 hilos de Python, cada uno con su propio array, y mide el tiempo total.
+
+```python run runtime=local title="Laboratorio: extensión sin copias que libera el GIL"
+import time
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import torch
+
+GIL_NB = r'''
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <cmath>
+#include <cstdint>
+namespace nb = nanobind;
+using Vec = nb::ndarray<double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+static void trabajo(double* x, size_t n, int k) {         // k pasos de una recurrencia por elemento: puro cálculo
+    for (size_t i = 0; i < n; ++i) {
+        double v = x[i];
+        for (int j = 0; j < k; ++j) v = std::sqrt(v * v + 1.0) - 0.5;
+        x[i] = v;
+    }
+}
+std::uintptr_t con_gil(Vec a, int k) { trabajo(a.data(), a.shape(0), k); return reinterpret_cast<std::uintptr_t>(a.data()); }
+std::uintptr_t sin_gil(Vec a, int k) {
+    double* p = a.data(); size_t n = a.shape(0);          // todo lo que toca objetos de Python, antes
+    {
+        nb::gil_scoped_release suelta;
+        trabajo(p, n, k);
+    }
+    return reinterpret_cast<std::uintptr_t>(p);
+}
+NB_MODULE(MODNAME, m) {
+    m.def("con_gil", &con_gil, nb::arg("a").noconvert(), nb::arg("k"));
+    m.def("sin_gil", &sin_gil, nb::arg("a").noconvert(), nb::arg("k"));
+}
+'''
+ext = compilar("gil", GIL_NB, nb=True)
+
+a = np.ones(5); t = torch.ones(5, dtype=torch.float64)
+print("NumPy: mismo puntero", ext.sin_gil(a, 1) == a.ctypes.data, "| modificado en su sitio:", a[0])
+print("PyTorch (DLPack): mismo puntero", ext.sin_gil(t, 1) == t.data_ptr(), "| modificado en su sitio:", float(t[0]))
+try:
+    ext.sin_gil(np.ones(5, dtype=np.float32), 1)
+except TypeError:
+    print("float32 con noconvert(): TypeError, en lugar de una copia silenciosa")
+
+n, k = 200_000, 100
+print(f"\n{'hilos':>5s} {'con GIL':>10s} {'sin GIL':>10s}   (cada hilo procesa su propio array de {n} elementos)")
+escala = {}
+for hilos in (1, 2, 4, 8):
+    fila = []
+    for f in (ext.con_gil, ext.sin_gil):
+        trozos = [np.random.default_rng(h).random(n) for h in range(hilos)]
+        mejores = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            with ThreadPoolExecutor(hilos) as ex:
+                list(ex.map(lambda x: f(x, k), trozos))
+            mejores.append(time.perf_counter() - t0)
+        fila.append(min(mejores))
+    escala[hilos] = fila
+    print(f"{hilos:5d} {1e3 * fila[0]:8.0f} ms {1e3 * fila[1]:8.0f} ms   aceleración sin GIL: {hilos * escala[1][1] / fila[1]:.1f}x")
+```
+
+Las dos comprobaciones de identidad salen bien: el puntero que recibe C++ es el del array de NumPy y el del tensor de PyTorch, y los dos quedan modificados en su sitio con $\sqrt{2} - 0.5$. El `float32` con `noconvert()` da `TypeError`. Y la tabla de hilos es la del GIL de libro. **Con el GIL**, el tiempo crece con el número de hilos (181, 316, 643 y 1275 ms para 1, 2, 4 y 8): los hilos se turnan y el trabajo total, proporcional a los hilos, se hace en serie. **Sin el GIL**, el tiempo se queda plano (entre 153 y 161 ms): ocho hilos hacen ocho veces el trabajo en el mismo tiempo, una aceleración de 7.9 con 8 hilos. Las dos versiones hacen exactamente el mismo cálculo; la única diferencia son las tres líneas del bloque `gil_scoped_release`.
+
+## Extensiones de PyTorch en C++
+
+Si tus datos ya son tensores de PyTorch, la vía natural no es pybind11 a secas sino `torch.utils.cpp_extension`, que compila C++ contra la biblioteca de tensores de PyTorch (ATen) y genera los enlaces con pybind11 por ti. Tiene tres formas: `load_inline`, que recibe el código como cadena y lo compila con ninja la primera vez que se llama (y lo reutiliza después); `load`, igual pero con ficheros; y `CppExtension` o `CUDAExtension` para `setup.py`, para distribuir. El código recibe y devuelve `torch::Tensor`, comprueba sus supuestos con `TORCH_CHECK` (que lanza una excepción de Python legible) y puede usar `at::parallel_for`, que reparte un rango entre los hilos del propio PyTorch.
+
+La celda fusiona `relu(a·x + y)` en un solo recorrido. En PyTorch normal son tres operaciones que leen y escriben arrays completos (`2 * x`, `+ y` y `relu`), con dos temporales: el mismo problema de <Ref to="m09.array-expression-traffic">tráfico de las expresiones de arrays</Ref> que estudiaste con NumPy.
+
+```python run runtime=local title="Una extensión de PyTorch con load_inline"
+import os, time
+from pathlib import Path
+import torch
+ninja = asegurar("ninja")                        # load_inline compila con ninja
+os.environ["PATH"] = os.pathsep.join([ninja.BIN_DIR, str(Path(ninja.__file__).parents[1] / "bin"), os.environ["PATH"]])
+from torch.utils.cpp_extension import load_inline
+
+AXPY_RELU = r'''
+#include <torch/extension.h>
+torch::Tensor axpy_relu(torch::Tensor x, torch::Tensor y, double a) {
+    TORCH_CHECK(x.device().is_cpu() && x.scalar_type() == torch::kFloat64 && x.is_contiguous(), "x: float64 contiguo en CPU");
+    TORCH_CHECK(y.sizes() == x.sizes() && y.scalar_type() == x.scalar_type() && y.is_contiguous(), "y: como x");
+    auto out = torch::empty_like(x);
+    const double* px = x.data_ptr<double>(); const double* py = y.data_ptr<double>(); double* po = out.data_ptr<double>();
+    at::parallel_for(0, x.numel(), 1 << 14, [&](int64_t b, int64_t e) {    // el pool de hilos de PyTorch
+        for (int64_t i = b; i < e; ++i) { const double v = a * px[i] + py[i]; po[i] = v > 0 ? v : 0; }
+    });
+    return out;
+}
+'''
+torch.set_num_threads(HILOS)                     # los mismos hilos para las dos versiones
+t0 = time.perf_counter()
+ext_t = load_inline(name="l22_axpy_relu", cpp_sources=AXPY_RELU, functions=["axpy_relu"], build_directory=str(BUILD),
+                    extra_cflags=["/O2", "/openmp"] if WIN else ["-O3", "-fopenmp"])   # sin OpenMP, at::parallel_for va en serie
+print(f"load_inline: {time.perf_counter() - t0:.1f} s (la segunda vez reutiliza lo compilado)")
+x = torch.randn(10**7, dtype=torch.float64); y = torch.randn(10**7, dtype=torch.float64)
+print("coincide con torch.relu(2x + y):", torch.equal(ext_t.axpy_relu(x, y, 2.0), torch.relu(2 * x + y)))
+def mejor(f, rep=10):
+    f(); ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+print(f"fusionado en C++: {1e3 * mejor(lambda: ext_t.axpy_relu(x, y, 2.0)):.1f} ms;  "
+      f"tres operaciones de PyTorch: {1e3 * mejor(lambda: torch.relu(2 * x + y)):.1f} ms  ({torch.get_num_threads()} hilos)")
+```
+
+La primera llamada a `load_inline` tardó 30 s (las cabeceras de PyTorch son enormes); las siguientes, al encontrar la biblioteca ya compilada en la carpeta de construcción, menos de un segundo. Con los mismos 8 hilos, la versión fusionada tardó 5.1 ms y las tres operaciones de PyTorch 13.3 ms, 2.6 veces más, para $10^7$ elementos. El tráfico predice ese cociente: con *write-allocate*, la versión fusionada mueve 32 bytes por elemento (lee `x` e `y`, trae y escribe la salida) y las tres operaciones, 80 (24 la primera, 32 la segunda y 24 la tercera), un cociente de 2.5.
+
+Hay un detalle que costó encontrar y que conviene saber: `at::parallel_for` solo reparte el trabajo entre hilos si la extensión se compila con OpenMP (`/openmp` en MSVC, `-fopenmp` en GCC y Clang). Sin esa bandera compila y funciona, pero en un solo hilo: en una primera ejecución del laboratorio sin ella, la versión fusionada salió el doble de lenta que PyTorch (27.7 ms frente a 13.7 ms, con PyTorch usando además todos sus hilos). Es exactamente el tipo de comparación injusta de la sección siguiente, y solo se detecta preguntándose por qué un resultado contradice lo que predice el tráfico.
+
+Una función hecha así es invisible para el resto de PyTorch: `torch.compile` no sabe qué hace y autograd no sabe derivarla. Para que sea una operación de primera clase se registra con `TORCH_LIBRARY` y se le da una implementación por dispositivo y, si hace falta, una derivada; es el <Ref to="m21.custom-op-registration">registro de operadores propios</Ref> de la parte de deep learning, y el paso siguiente, el kernel de CUDA, es el tema de las lecciones de GPU.
+
+## Comparar con justicia
+
+Ya tienes cinco formas de ejecutar el mismo cálculo. La pregunta «¿cuál es más rápida?» parece sencilla y es donde más se miente, a menudo sin querer. En 1991, David Bailey publicó en *Supercomputing Review* una sátira con las doce formas más eficaces de engañar al público con resultados de rendimiento en computadores paralelos. Las doce siguen vigentes; traducidas a tu situación:
+
+1. Dar solo resultados en 32 bits, sin decirlo, y compararlos con resultados de 64 bits de otros sistemas.
+2. Medir un kernel interior y presentarlo como el rendimiento de la aplicación entera.
+3. Usar ensamblador y construcciones de bajo nivel sin mencionarlo.
+4. Escalar el tamaño del problema con el número de procesadores sin decirlo.
+5. Dar resultados proyectados a un sistema completo que no se ha usado.
+6. Comparar con código escalar y sin optimizar en la máquina rival (en 1991, los Cray).
+7. Comparar con código antiguo en un sistema obsoleto.
+8. Contar los flops de la implementación paralela, inflada, en lugar de los de la mejor implementación secuencial.
+9. Dar el rendimiento como utilización de procesadores, aceleración paralela o flops por dólar.
+10. Mutilar el algoritmo para que encaje en la arquitectura, aunque tarde más en resolver el problema.
+11. Medir la versión paralela en una máquina dedicada y la convencional en una cargada.
+12. Si todo falla, enseñar imágenes bonitas y no hablar de rendimiento.
+
+La versión seria la escribieron Torsten Hoefler y Roberto Belli en 2015. Revisaron una muestra estratificada de 120 artículos de tres congresos de referencia (diez al azar de cada edición de HPDC, SC y PPoPP de 2011 a 2014). De los 95 que daban medidas de experimentos reales, solo 17 incluían alguna medida de su variación, y de los 39 que daban aceleraciones, 15 (el 38 %) no daban el rendimiento absoluto del caso base. Propusieron doce reglas; las que más te afectan aquí son estas:
+
+- **Regla 1.** Al dar una aceleración, decir cuál es el caso base (una ejecución paralela con un proceso o la mejor serie) y dar también su tiempo absoluto. Generalizando: nunca un cociente sin los valores absolutos.
+- **Reglas 3 y 4.** Media aritmética solo para costes (tiempos); para tasas (flops por segundo), la media armónica. No resumir cocientes: resumir los costes o tasas de los que salen y, solo si no hay otra, usar la media geométrica.
+- **Reglas 5 a 8.** Decir si las medidas son deterministas; si no, dar intervalos de confianza, no suponer normalidad sin comprobarla, comparar con métodos estadísticos y pensar si la media o la mediana es lo que importa (a veces es un percentil alto).
+- **Regla 9.** Documentar todos los factores que varían y el montaje completo: hardware, software, versiones, banderas.
+- **Regla 11.** Mostrar, si se puede, una cota superior del rendimiento (como el roofline) para que el resultado se pueda interpretar.
+
+<Definition title="Comparación de rendimiento justa">
+Una <Concept id="m09.fair-performance-comparison">comparación de rendimiento justa</Concept> entre implementaciones de un cálculo cumple: (1) **el mismo algoritmo** y el mismo número de operaciones útiles, o la diferencia declarada; (2) **las mismas entradas**, de tamaños que representen el uso real, en el mismo estado (en caché o no); (3) **la mejor versión razonable de cada opción**, con las mismas libertades (precisión, banderas de compilación, número de hilos), y cualquier asimetría declarada; (4) el **tiempo de compilación** excluido de la medida y declarado aparte, o incluido si el uso real lo paga; (5) **exactitud verificada** contra una referencia con una tolerancia explícita; (6) un estadístico declarado sobre **repeticiones** tras calentar, con su dispersión; y (7) una **cota de referencia**, como el roofline, que diga qué fracción de lo posible alcanza cada una.
+</Definition>
+
+### Laboratorio: el banco de pruebas en ocho versiones
+
+El laboratorio aplica la definición al kernel de Lennard-Jones. Todas las versiones calculan las mismas $N(N-1)$ interacciones (ninguna usa la tercera ley de Newton, que ahorraría la mitad pero complica el paralelismo), reciben el mismo array `(N, 3)` y se comparan con la versión en Python puro. Las versiones paralelas usan los mismos 8 hilos (de 32 posibles: el equipo de referencia se comparte con otros procesos). Las versiones con arrays (NumPy y PyTorch) recorren las filas por bloques de $b$ filas, y el bloque se elige para cada una: es la «mejor versión razonable» del punto 3, y la celda imprime la exploración. La GPU se mide con los datos ya en ella y, aparte, con la ida y vuelta de las posiciones y las fuerzas; en `float32` es otra precisión, y se da aparte, como pide la primera de Bailey. Las versiones de C++ son los módulos compilados a mano más arriba; si prefieres el camino de distribución, empaqueta el mismo `main.cpp` con los ficheros de scikit-build-core de la sección anterior e impórtalo en su lugar: el código máquina es el mismo con las mismas banderas. Es la celda larga de la lección: unos minutos.
+
+```python run runtime=local title="Laboratorio: el banco de pruebas en ocho versiones"
+import json, time
+import numpy as np
+import torch
+
+torch.set_num_threads(HILOS)
+torch.backends.cuda.matmul.allow_tf32 = False
+
+def lj_numpy(X, b=None):
+    """Por bloques de b filas: los temporales de b x N caben en la L2. B_NP = 2**15 elementos por temporal es el mejor de los probados."""
+    n = len(X); b = b or max(1, B_NP // n); F = np.empty_like(X)
+    x, y, z = X[:, 0], X[:, 1], X[:, 2]
+    for i0 in range(0, n, b):
+        i1 = min(i0 + b, n)
+        dx = x[i0:i1, None] - x; dy = y[i0:i1, None] - y; dz = z[i0:i1, None] - z
+        r2 = dx * dx + dy * dy + dz * dz
+        r2[np.arange(i1 - i0), np.arange(i0, i1)] = np.inf          # j = i no cuenta: 1/inf = 0
+        inv2 = 1.0 / r2
+        s6 = inv2 * inv2 * inv2
+        c = 24.0 * inv2 * s6 * (2.0 * s6 - 1.0)
+        F[i0:i1, 0] = (c * dx).sum(1); F[i0:i1, 1] = (c * dy).sum(1); F[i0:i1, 2] = (c * dz).sum(1)
+    return F
+
+def lj_torch(X, b):
+    n = X.shape[0]; F = torch.empty_like(X)
+    x, y, z = X[:, 0], X[:, 1], X[:, 2]
+    idx = torch.arange(n, device=X.device)
+    for i0 in range(0, n, b):
+        i1 = min(i0 + b, n)
+        dx = x[i0:i1, None] - x; dy = y[i0:i1, None] - y; dz = z[i0:i1, None] - z
+        r2 = dx * dx + dy * dy + dz * dz
+        r2[idx[: i1 - i0], idx[i0:i1]] = float("inf")
+        inv2 = 1.0 / r2
+        s6 = inv2 * inv2 * inv2
+        c = 24.0 * inv2 * s6 * (2.0 * s6 - 1.0)
+        F[i0:i1, 0] = (c * dx).sum(1); F[i0:i1, 1] = (c * dy).sum(1); F[i0:i1, 2] = (c * dz).sum(1)
+    return F
+
+def mejor(f, presupuesto=1.0, minrep=3, maxrep=30):
+    """Calienta, repite hasta gastar el presupuesto y devuelve (mínimo, mediana) en segundos."""
+    f(); ts = []; t_ini = time.perf_counter()
+    while len(ts) < minrep or (time.perf_counter() - t_ini < presupuesto and len(ts) < maxrep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts), float(np.median(ts))
+
+# 1. la mejor versión de cada opción: el tamaño de bloque importa mucho, y no es el mismo para NumPy y para PyTorch
+X = red(4096); Xt = torch.from_numpy(X)
+print("NumPy, N = 4096:  ", ", ".join(f"b={b}: {1e3 * mejor(lambda: lj_numpy(X, b), 0.5, 2, 3)[0]:.0f} ms" for b in (2, 8, 32, 128)))
+print("PyTorch, N = 4096:", ", ".join(f"b={b}: {1e3 * mejor(lambda: lj_torch(Xt, b), 0.5, 2, 3)[0]:.0f} ms" for b in (8, 32, 128, 512)))
+if torch.cuda.is_available():
+    Xg = Xt.cuda()
+    print("GPU, N = 4096:    ", ", ".join(f"b={b}: {1e3 * mejor(lambda: (lj_torch(Xg, b), torch.cuda.synchronize()), 0.5, 2, 3)[0]:.0f} ms" for b in (64, 256, 1024)))
+    del Xg
+B_NP, B_TORCH, B_GPU = 2**15, 2**19, 2**20     # elementos por temporal de b x N: los mejores de los probados en cada caso
+
+# 2. exactitud: todas las versiones contra Python puro
+X = red(512); ref = lj_python(X)
+cuda = torch.cuda.is_available()
+dev = torch.device("cuda" if cuda else "cpu")
+versiones = {
+    "numpy": lambda X: lj_numpy(X), "numba": lj_numba, "numba_par": lj_numba_par,
+    "cpp": lambda X: lj_cpp.fuerzas(X), "cpp_omp": lambda X: lj_cpp_omp.fuerzas(X, HILOS),
+    "torch_cpu": lambda X: lj_torch(torch.from_numpy(X), max(1, B_TORCH // len(X))).numpy(),
+}
+if cuda:
+    versiones["torch_gpu"] = lambda X: lj_torch(torch.from_numpy(X).to(dev), max(1, B_GPU // len(X))).cpu().numpy()
+    versiones["torch_gpu32"] = lambda X: lj_torch(torch.from_numpy(X).float().to(dev), max(1, B_GPU // len(X))).double().cpu().numpy()
+print("error relativo máximo frente a Python (N = 512):",
+      ", ".join(f"{k} {np.abs(f(X) - ref).max() / np.abs(ref).max():.0e}" for k, f in versiones.items()))
+
+# 3. tiempos: datos ya en su sitio (la GPU, aparte, también con la ida y vuelta de los datos)
+res = {}
+for N in (64, 256, 1024, 4096, 16384):
+    X = red(N); Xt = torch.from_numpy(X)
+    pruebas = {k: (lambda f=f: f(X)) for k, f in versiones.items() if not k.startswith("torch_gpu")}
+    if N <= 1024:
+        pruebas["python"] = lambda: lj_python(X)
+    if cuda:
+        bg = max(1, B_GPU // N); Xg = Xt.to(dev); Xg32 = Xg.float()
+        def g64(): lj_torch(Xg, bg); torch.cuda.synchronize()
+        def g32(): lj_torch(Xg32, bg); torch.cuda.synchronize()
+        def gtr(): lj_torch(Xt.to(dev), bg).cpu()
+        pruebas.update(torch_gpu=g64, torch_gpu_tr=gtr, torch_gpu32=g32)
+    res[N] = {k: mejor(f) for k, f in pruebas.items()}   # todos los mínimos van en la última línea de la salida
+
+# 4. tabla en la mayor N con rendimiento, techo de cómputo y dispersión
+A = np.ones((4096, 4096)); pico = 2 * 4096**3 / mejor(lambda: A @ A, 2.0, 3, 5)[0] / 1e9; del A
+N = 16384; pares = N * (N - 1)
+print(f"\nN = {N}, {pares:.3g} pares, 22 flops por par; pico práctico np.matmul float64: {pico:.0f} GFLOP/s")
+print(f"{'versión':14s} {'mínimo':>10s} {'mediana':>10s} {'Gpares/s':>9s} {'GFLOP/s':>8s} {'% pico':>7s} {'vs numba':>9s}")
+for k, (tmin, tmed) in res[N].items():
+    print(f"{k:14s} {1e3 * tmin:8.1f} ms {1e3 * tmed:8.1f} ms {pares / tmin / 1e9:9.2f} {22 * pares / tmin / 1e9:8.1f} "
+          f"{100 * 22 * pares / tmin / 1e9 / pico:6.1f}% {res[N]['numba'][0] / tmin:8.2f}x")
+if cuda:   # la versión eager de PyTorch en la GPU: cada una de sus operaciones lee y escribe arrays de b x N
+    M = 2**26; a_, b_, c_ = (torch.ones(M, device=dev) for _ in range(3))
+    Bg = 12 * M / mejor(lambda: (torch.add(b_, c_, alpha=3.0, out=a_), torch.cuda.synchronize()), 1.0, 5, 20)[0] / 1e9
+    del a_, b_, c_; torch.cuda.empty_cache()
+    print(f"\nGPU: ancho de banda de la DRAM (triad float32) {Bg:.0f} GB/s; si los 400 B por par de la versión eager en float64 "
+          f"fueran todos a la DRAM: {1e3 * 400 * pares / (Bg * 1e9):.0f} ms; medido {1e3 * res[N]['torch_gpu'][0]:.0f} ms "
+          f"(temporales de {8 * max(1, B_GPU // N) * N / 2**20:.0f} MiB: parte del tráfico se queda en la L2 de la GPU)")
+print("\ndatos del interactivo:", json.dumps({N: {k: round(v[0], 7) for k, v in r.items()} for N, r in res.items()}))
+
+# 5. el roofline de la CPU con las versiones medidas (la figura aparece en tu cuaderno)
+import matplotlib.pyplot as plt
+from numba import njit, prange
+@njit(parallel=True)
+def _triad(a, b, c):
+    for i in prange(a.size):
+        a[i] = b[i] + 3.0 * c[i]
+M = 2**25; a_, b_, c_ = np.empty(M), np.ones(M), np.ones(M)     # 256 MiB por array, muy por encima de la L3
+B_cpu = 32 * M / mejor(lambda: _triad(a_, b_, c_), 1.0, 5, 20)[0] / 1e9     # GB/s con write-allocate
+del a_, b_, c_
+I_comp = 22 * pares / (48 * N)     # bucles compilados: de la DRAM solo leen posiciones y escriben fuerzas (48 B por partícula)
+I_eager = 22 / 400                 # NumPy y PyTorch eager: 400 B de temporales por par (sirven la L2 o la DRAM)
+Is = np.logspace(-2, 4, 200)
+fig, ax = plt.subplots(figsize=(7, 4.5))
+ax.loglog(Is, np.minimum(pico, Is * B_cpu), "k-", lw=2, label=f"techo CPU: min({pico:.0f} GFLOP/s, I·{B_cpu:.0f} GB/s)")
+for k in ("numpy", "numba", "numba_par", "cpp", "cpp_omp", "torch_cpu"):
+    I = I_eager if k in ("numpy", "torch_cpu") else I_comp
+    ax.loglog(I, 22 * pares / res[N][k][0] / 1e9, "o", label=k)
+ax.set_xlabel("intensidad aritmética (flops por byte movido)"); ax.set_ylabel("GFLOP/s")
+ax.set_title(f"Lennard-Jones, N = {N}"); ax.legend(fontsize=7)
+plt.show()
+```
+
+Antes de leer la tabla, una advertencia que es parte del resultado: esta celda se ejecutó en un equipo compartido con otros procesos que usaban la CPU y la GPU a la vez, y en esta ejecución la carga fue especialmente alta (Python puro tardó 618 ms con $N = 1024$, 590 ns por pareja, frente a 373 ms en otra ejecución de la misma celda). Los datos de la figura de abajo son los de esta ejecución. Lo que sigue se apoya solo en diferencias grandes frente a esa dispersión.
+
+- **La mejor versión de cada opción importa más que la opción.** Con $N = 4096$, NumPy tardó 355 ms con bloques de 8 filas y 1303 ms con bloques de 32: un factor 3.7 por un parámetro. El mejor bloque de PyTorch en CPU es otro (128 filas: 131 ms, frente a 612 con 8), porque cada operación suya tiene más coste fijo y usa varios hilos; y el de la GPU, otro más (256 filas: 39 ms, frente a 189 con 64). Comparar NumPy con un bloque malo contra Numba habría inflado la ventaja de Numba casi cuatro veces.
+- **Todas las versiones calculan lo mismo.** El error relativo frente a Python es como mucho $10^{-15}$ en `float64`, y $3 \times 10^{-6}$ en `float32`, lo esperable con 24 bits de mantisa: la precisión simple no es la misma respuesta.
+- **Con $N = 16384$**, NumPy por bloques tardó 2.95 s; Numba en serie, 1.26 s (2.3 veces menos); Numba con 8 hilos, 209 ms; C++ con OpenMP, 141 ms. Paralelizar con 8 hilos dio un factor 6.0 en Numba y 5.5 en C++.
+- **Numba y C++ en serie no se pueden ordenar con estos datos.** C++ tuvo un mínimo de 780 ms con $N = 16384$ y Numba de 1259 ms, pero la mediana de C++ fue 1391 ms, y con $N = 4096$ el orden se invierte (121 frente a 57 ms). Las dos versiones generan código parecido (un bucle escalar con una división por pareja) y la dispersión de un equipo cargado es mayor que su diferencia. Es la regla 7 de Hoefler y Belli en acción: sin una comparación estadística, no hay ganador.
+- **Respecto al techo, el mejor resultado es modesto**: 41.9 GFLOP/s con C++ y OpenMP, el 15.7 % del pico práctico de `np.matmul` en `float64` (267 GFLOP/s, con todos los núcleos). El roofline explica por qué, más abajo.
+- **La GPU no gana siempre.** Con $N \le 1024$ tarda entre 0.6 y 1.3 ms sin depender apenas de $N$: es coste fijo, y con $N = 64$ es 111 veces más lenta que C++ con OpenMP. Con $N = 4096$, la GPU en `float64` (13.8 ms) y la CPU con 8 hilos (15.7 ms) empatan dentro del ruido; con $N = 16384$ ganó la CPU (141 frente a 311 ms). En `float32`, la GPU fue la más rápida desde $N = 4096$ (6.8 ms y 125 ms), pero eso ya es otra precisión. La ida y vuelta de los datos apenas cambia nada en este kernel: son $\bigO(N)$ bytes (unos 800 KB con $N = 16384$) para $\bigO(N^2)$ trabajo, y las diferencias entre las dos medidas de GPU de la tabla son ruido (con $N = 16384$ difieren en 134 ms, cuando copiar 800 KB por PCIe cuesta del orden de una décima de milisegundo; con $N = 4096$, la medida con copia salió incluso más rápida). En un kernel $\bigO(N)$, como triad, la copia sería del mismo orden que el cálculo y decidiría.
+
+<Figure title="La escalera de aceleraciones" interactive caption="El tiempo del kernel de Lennard-Jones en cada versión, medido en la ejecución de referencia del laboratorio (mínimo de las repeticiones), en escala logarítmica. Empieza en N = 4096 y baja a N = 64: ¿quién gana ahora, y qué le pasa a la GPU? Activa la ida y vuelta de los datos y float32. La gráfica de abajo da el tiempo frente a N: busca los cruces. Pega la última línea de tu laboratorio en «Tus resultados» para ver los tuyos.">
+  <SpeedupLadder client:visible />
+</Figure>
+
+### El roofline como árbitro
+
+Los porcentajes del pico de la tabla parecen decepcionantes: ninguna versión pasa de una fracción pequeña de lo que `np.matmul` saca de la misma CPU. El <Ref to="m09.roofline-model">modelo roofline</Ref> explica por qué, y explica también lo que les pasa a las versiones con arrays.
+
+**El algoritmo está limitado por el cómputo.** Cada pareja hace 22 flops y lee 24 bytes de posiciones que, para $N = 16384$ (384 KB de posiciones), están en la L2: la intensidad aritmética respecto a la DRAM es enorme. El techo es el de cómputo, pero no el de un matmul: este kernel tiene una **división** por pareja, y la unidad de división de una CPU tiene mucho menos rendimiento que las de suma y producto, y además el ensamblador mostró que el bucle no se vectorizó. Williams, Waterman y Patterson proponen precisamente eso: dibujar techos adicionales por debajo del pico (sin SIMD, con la mezcla de instrucciones real) para explicar la distancia.
+
+**Las versiones con arrays lo convierten en un kernel limitado por la memoria.** NumPy y PyTorch en modo *eager* ejecutan la expresión operación a operación, y cada una lee y escribe arrays temporales de $b \times N$. Si cuentas las 22 operaciones del cuerpo de `lj_torch` (3 restas con difusión, que solo escriben, 5 para $r^2$, la división, 2 para la potencia, 5 para el coeficiente y 3 productos con sus 3 sumas por filas), salen 31 lecturas y 19 escrituras de 8 bytes por pareja: **unos 400 B por pareja** en `float64`, para 22 flops, una intensidad de $22/400 \approx 0.055$ flops por byte, del orden de la de un producto escalar. En la GPU, con su ancho de banda medido (226 GB/s), eso da la estimación de la última línea de la salida: 476 ms si todo ese tráfico fuera a la DRAM. Se midieron 311 ms, menos, porque con bloques de 64 filas cada temporal ocupa 8 MiB y una parte del tráfico la sirve la L2 de la GPU; el orden de magnitud, en todo caso, es el de un kernel limitado por la memoria, no el de los 0.03 s que costarían sus $5.9 \times 10^9$ flops al ritmo del matmul en `float64` de esta GPU (unos 0.2 TFLOP/s en la lección del roofline).
+
+La última parte de la celda del laboratorio dibuja ese roofline en tu cuaderno con tus medidas: el techo de la CPU con el pico de `np.matmul` y el ancho de banda de un triad paralelo, los bucles compilados a la derecha (de la DRAM solo leen las posiciones y escriben las fuerzas, 48 bytes por partícula para $22N(N-1)$ flops) y las versiones eager a la izquierda, en $22/400$ flops por byte. Verás los compilados muy por debajo de su techo de cómputo, por la división y la falta de SIMD, y las eager en la zona de la rampa, a veces incluso por encima de la rampa de la DRAM: con bloques que caben en la L2, su tráfico lo sirve una memoria más rápida, con su propio techo, más alto.
+
+Este es el caso general: una expresión de arrays con muchas operaciones elementales sobre temporales grandes se queda en el techo de memoria aunque el algoritmo de fondo tenga muchísima aritmética por dato. Los bucles compilados (Numba, C++) mantienen todo en registros y solo leen las posiciones; un kernel de GPU escrito a mano haría lo mismo y está limitado por el cómputo, que es la razón de ser de las lecciones de GPU.
+
+**Cuándo gana la GPU.** El tiempo de la GPU tiene un coste fijo grande (lanzar decenas de kernels desde Python, sincronizar, y con datos fuera, copiar) y un coste por pareja que puede ser menor; el de la CPU paralela tiene un coste fijo pequeño. Con un modelo de dos parámetros para cada una sale el tamaño de cruce:
+
+<Derivation steps={[
+  { tex: String.raw`t_{\text{G}}(N) = L + a\,N^2, \quad t_{\text{C}}(N) = \ell + c\,N^2`, note: String.raw`G es la GPU y C la CPU: coste fijo por llamada más coste por pareja, con $L > \ell \ge 0$ y $a, c > 0$. El número de parejas es $N(N - 1)$, aproximadamente $N^2$ para $N$ grande.` },
+  { tex: String.raw`t_{\text{G}} < t_{\text{C}} \iff (c - a)\,N^2 > L - \ell`, note: "Restando las dos expresiones." },
+  { tex: String.raw`c > a:\quad t_{\text{G}} < t_{\text{C}} \iff N > N^* = \sqrt{\tfrac{L - \ell}{c - a}}`, note: String.raw`Si $c - a > 0$ se puede dividir sin cambiar el sentido de la desigualdad y tomar la raíz positiva.` },
+  { tex: String.raw`c \le a:\quad t_{\text{G}}(N) > t_{\text{C}}(N)\ \ \forall N`, note: String.raw`El miembro izquierdo, $(c - a)N^2$, es entonces menor o igual que cero y el derecho, $L - \ell$, positivo: si su coste por pareja no es menor, ningún tamaño compensa el coste fijo.` }
+]} />
+
+Con los datos de la tabla: el coste fijo de la GPU es $L \approx 0.8$ ms (la media de sus tiempos con $N = 64$ y $256$), y los costes por pareja con $N = 4096$ son $a \approx 0.82$ ns en la GPU en `float64` y $c \approx 0.94$ ns en C++ con 8 hilos. La fórmula da $N^* \approx 2700$, pero fíjate en lo frágil que es: $c - a = 0.11$ ns es una diferencia del 12 %, del orden del ruido de las medidas, y con $N = 16384$ la CPU midió 0.52 ns por pareja, por debajo de la GPU. Cuando dos opciones tienen costes por elemento parecidos, el cruce no está bien definido y lo deciden el ruido y los detalles. En `float32`, con $a \approx 0.41$ ns, la diferencia es clara y $N^* \approx 1200$. La lección general: **por debajo de unos miles de elementos de trabajo por llamada, el coste fijo de la GPU manda**; por encima, gana quien tenga menor coste por elemento, y eso depende de cómo esté escrito el kernel.
+
+### Fusionar es mover menos bytes
+
+El roofline también predice cuánto puede ganar compilar un kernel que **ya está** limitado por la memoria. Toma triad, $a_i = b_i + q\,c_i$, con arrays de 256 MiB. La mejor versión de NumPy (sin reservar memoria) son dos pasadas: `np.multiply(c, q, out=tmp)` y `np.add(b, tmp, out=a)`. Contando el *write-allocate* de x86 (escribir una línea obliga a leerla antes), la primera mueve 3 arrays (leer `c`, leer y escribir `tmp`) y la segunda 4 (leer `b` y `tmp`, leer y escribir `a`): 7 arrays, 56 bytes por elemento. Un bucle fusionado mueve 4: 32 bytes. Si los dos van a la misma velocidad de memoria, la aceleración tiene que ser $56/32 = 1.75$: compilar no puede ganar más de lo que ahorra en bytes.
+
+```python run runtime=local title="El roofline como árbitro: fusionar triad"
+import numpy as np
+from numba import njit, prange
+
+def triad(a, b, c, q):
+    for i in prange(a.size):
+        a[i] = b[i] + q * c[i]
+triad_1 = njit(triad)                          # un hilo, como NumPy
+triad_par = njit(parallel=True)(triad)         # HILOS hilos
+
+N = 2**25                                      # 256 MiB por array: muy por encima de la L3
+a, b, c = np.empty(N), np.ones(N), np.ones(N); tmp = np.empty(N)
+def numpy_dos_pasadas():
+    np.multiply(c, 3.0, out=tmp); np.add(b, tmp, out=a)   # la mejor versión de NumPy: sin reservar memoria
+t_np = mejor(numpy_dos_pasadas, 1.0, 5, 20)[0]
+t_1 = mejor(lambda: triad_1(a, b, c, 3.0), 1.0, 5, 20)[0]
+t_p = mejor(lambda: triad_par(a, b, c, 3.0), 1.0, 5, 20)[0]
+# bytes con write-allocate: NumPy lee c, escribe tmp (x2), lee b y tmp, escribe a (x2) = 7 arrays de 8 B; fusionado: 4
+print(f"NumPy, dos pasadas, 1 hilo:    {1e3 * t_np:5.0f} ms  ({56 * N / t_np / 1e9:4.1f} GB/s con 56 B por elemento)")
+print(f"Numba fusionado, 1 hilo:       {1e3 * t_1:5.0f} ms  ({32 * N / t_1 / 1e9:4.1f} GB/s con 32 B por elemento)")
+print(f"Numba fusionado, {HILOS} hilos:     {1e3 * t_p:5.0f} ms  ({32 * N / t_p / 1e9:4.1f} GB/s)")
+print(f"con un hilo: aceleración medida {t_np / t_1:.2f}x; la que predice el tráfico, 56/32 = 1.75x")
+del a, b, c, tmp
+```
+
+La predicción se cumple: en la ejecución de referencia, NumPy en dos pasadas tardó 152 ms y el bucle fusionado de Numba en un hilo 85 ms, un cociente de 1.79 frente a los 1.75 que predice el tráfico. Los dos van a la misma velocidad de memoria (12.4 y 12.7 GB/s con su tráfico real): ninguno calcula más deprisa que el otro, uno mueve menos. Con 8 hilos, el bucle fusionado llegó a 50.8 GB/s. En otra ejecución, con el equipo mucho menos cargado, las versiones de un hilo fueron casi tres veces más rápidas (NumPy 54 ms, Numba en un hilo 30 ms, 34.5 y 35.3 GB/s, y 89.5 GB/s con 8 hilos), pero el cociente fue exactamente el mismo, 1.79. Es la lección de método de esta sección: el ancho de banda absoluto depende de cuánto tráfico de memoria generan a la vez los demás procesos (por eso tus cifras de la <Ref to="m09.memory-microbenchmarks">lección de la jerarquía de memoria</Ref> pueden no coincidir con estas), mientras que el cociente entre dos versiones medidas en el mismo momento lo fija el tráfico que cada una mueve. Con 8 hilos el bucle fusionado sube hasta donde le deja la memoria, y de ese techo no lo saca ningún compilador. Fíjate, además, en qué habría pasado si hubieras comparado NumPy en un hilo con Numba en ocho: una «aceleración» de entre 4.5 y 7 según la carga del equipo, que no tiene nada que ver con compilar.
+
+## Del diagnóstico a la decisión
+
+Con todo lo anterior, el flujo para acelerar un programa numérico de Python tiene cinco pasos, y cada uno puede terminar el trabajo:
+
+1. **Perfila.** Un <Ref to="m00.deterministic-vs-sampling-profilers">perfilador</Ref> dice dónde se va el tiempo. Si la función caliente es el 60 % del total, la <Ref to="m09.amdahl-gustafson-laws">ley de Amdahl</Ref> limita la aceleración total a $1/0.4 = 2.5$ aunque la hagas infinitamente rápida: a veces no merece la pena seguir.
+2. **Clasifica el cuello de botella**, como en la <Ref to="m00.bottleneck-classification">clasificación de cuellos de botella</Ref>: intérprete (muchas operaciones pequeñas), memoria (pocas operaciones grandes sobre arrays grandes), cómputo (mucha aritmética por dato), entrada y salida.
+3. **Calcula la cota.** Intensidad aritmética del algoritmo, techo del roofline y tiempo mínimo. Si la implementación actual ya está cerca, no hay nada que ganar compilando; si no, la distancia dice cuánto puedes ganar.
+4. **Elige la herramienta mínima que lo resuelve:**
+
+| Situación | Herramienta | Por qué |
+|---|---|---|
+| Operaciones de arrays grandes, pocas y ya cerca del techo de memoria | NumPy tal cual | compilar no reduce bytes que ya son obligatorios |
+| Expresión de arrays con muchos temporales | NumPy con `out=` y bloques, o fusión (Numba, `torch.compile`) | lo que sobra es tráfico; fusionar lo elimina |
+| Bucle con dependencias, ramas o estructuras irregulares sobre arrays y escalares | Numba (`@njit`, `prange`) | quita el intérprete sin salir de Python |
+| Estructuras de datos de C++, bibliotecas existentes, control fino de memoria e hilos, una biblioteca para distribuir | C++ con nanobind o pybind11 | todo C++ disponible, con una frontera barata si se diseña bien |
+| Operación nueva dentro de un modelo de PyTorch | extensión de PyTorch (y su registro como operador) | autograd, `torch.compile` y dispositivos la entienden |
+| Mucho paralelismo de datos y tamaño suficiente para amortizar el lanzamiento y las copias | GPU, con un kernel que no sea eager | más ancho de banda y más flops, si el kernel no se queda en la memoria |
+
+5. **Mide con justicia** y compara con la cota: el resultado, la referencia y el porcentaje del techo.
+
+En los dos ejemplos de la motivación, el paso 4 da respuestas distintas. El backtest con stop dinámico es un bucle con estado sobre un array: Numba, o C++ si el motor de eventos ya es una base de código grande (como el <Ref to="p01.event-driven-engine">motor por eventos</Ref> del proyecto de backtesting). La búsqueda de AlphaZero recorre un árbol con nodos de tamaño variable y llama a una red neuronal en lotes: el árbol en C++ con nanobind o en Numba, la red en PyTorch en la GPU, y la frontera entre los dos, sin copias.
+
+## Errores típicos
+
+<Warning title="Medir la compilación como si fuera ejecución, o esconderla cuando importa">
+La primera llamada a una función de Numba incluye su compilación, del orden de un segundo en el laboratorio frente a milisegundos de ejecución. Medirla mezcla dos cosas; descártala calentando antes. Pero si tu programa real llama a la función una sola vez en un proceso corto (un script que se lanza mil veces), la compilación sí la pagas: decláralo, o usa `cache=True` y mide con la caché.
+</Warning>
+
+<Warning title="Comparar versiones con libertades distintas">
+C++ compilado en modo depuración (o sin `-O2`) contra NumPy, Python ingenuo contra C++ afinado a mano, Numba con `fastmath` contra C++ sin `/fp:fast`, ocho hilos contra uno, `float32` contra `float64`, la mejor de diez ejecuciones de una contra la mediana de otra. Cada una es una de las doce de Bailey. Fija las mismas libertades o declara la diferencia.
+</Warning>
+
+<Warning title="Copiar en cada cruce sin darte cuenta">
+`std::vector<double>` como argumento convierte el array elemento a elemento en cada llamada; `py::array_t` y `nb::ndarray` copian en silencio si el tipo o la contigüidad no encajan. Además del coste, una función que escribe en su argumento escribe en la copia. Usa `noconvert()` cuando la copia sería un error y compruébalo con `np.shares_memory` o comparando punteros.
+</Warning>
+
+<Warning title="Mantener el GIL durante código nativo largo">
+Una función de C++ que no suelta el GIL bloquea todos los demás hilos de Python mientras corre: con ocho hilos, el laboratorio tardó 1275 ms frente a 181 con uno. Suéltalo con `gil_scoped_release` alrededor del cálculo, después de haber extraído punteros y tamaños y sin tocar ningún objeto de Python dentro.
+</Warning>
+
+<Warning title="Que Numba no infiera los tipos">
+Una variable que es un `float` en una rama y una cadena en otra, una lista de Python con tipos mezclados o una función de una biblioteca que Numba no conoce hacen fallar la compilación con un `TypingError` (desde Numba 0.59 ya no cae en silencio al modo objeto). Más sutil: una lista de Python como argumento se «refleja» en cada llamada (Numba avisa de que está obsoleto) y un array no contiguo genera otra especialización, más lenta. Pasa arrays de NumPy contiguos, usa `numba.typed.List` si necesitas listas y mira `f.signatures`.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="umbral-sobrecoste" title="Cuándo deja de importar la llamada" difficulty={1} question="Cada llamada a una función de NumPy tiene un coste fijo de 1 µs y el bucle compilado cuesta 1 ns por elemento. ¿A partir de qué número de elementos $n$ el coste fijo es menos del 10 % del tiempo total? Da el valor frontera." answer={9000} rtol={1e-9} hints={[String.raw`Escribe la fracción de coste fijo $t_0 / (t_0 + c\,n)$ y exige que sea menor que 0.1.`, "Despeja $n$: el umbral es un múltiplo de $t_0 / c$."]} solution="La fracción fija es $t_0/(t_0 + c\,n)$ con $t_0 = 1000$ ns y $c = 1$ ns. Es menor que 0.1 si $t_0 < 0.1\,t_0 + 0.1\,c\,n$, es decir, $n > 9\,t_0/c = 9000$. Con 9000 elementos el coste fijo es exactamente el 10 %; con más, menos. En la máquina de referencia $t_0/c$ es del mismo orden, así que la regla práctica es: NumPy necesita del orden de diez mil elementos por llamada." commonMistakes={{ "10000": String.raw`Has exigido $t_0 < 0.1\,c\,n$, comparando el coste fijo con el 10 % del bucle y no con el 10 % del total.`, "1000": "Ese es $t_0/c$, el punto en que el coste fijo y el bucle cuestan lo mismo (50 %).", "99000": String.raw`Ese es el umbral del 1 %: $n > 99\,t_0/c$. El enunciado pide el 10 %.` }} />
+
+<Quiz id="primera-llamada-njit" title="La primera llamada" difficulty={2} question="Una función decorada con `@njit` tarda 1.2 s en su primera llamada y 6 ms en las siguientes, con los mismos argumentos. ¿Qué explica la diferencia y qué haces en un servicio de producción que arranca procesos nuevos a menudo?" options={["En la primera llamada Numba infiere los tipos de esa firma y compila con LLVM; en producción usas `cache=True` (o compilas al importar con una firma explícita) y calientas al arrancar, y mides aparte la compilación.", "La primera llamada se ejecuta en el intérprete mientras Numba compila en segundo plano; basta con esperar un poco antes de llamar.", "La primera llamada arranca el pool de hilos de Numba; con `parallel=False` desaparece la diferencia.", "La primera llamada carga los datos en la caché del procesador; la diferencia desaparece con arrays más pequeños.", "Numba descarga LLVM la primera vez; con instalarlo con conda en lugar de pip se evita."]} answer={0} optionNotes={["Correcto. La compilación es por firma y ocurre al llamar. `cache=True` la guarda en disco para otros procesos (en el laboratorio, la primera llamada en un proceso nuevo bajó de 1.25 s a 0.61 s), y una firma explícita en el decorador (`@njit('float64[:, ::1](float64[:, ::1])')`) compila al importar. Al medir, la compilación se excluye y se declara.", "Numba no ejecuta la función en el intérprete mientras compila: la llamada espera a que termine la compilación y después ejecuta el código máquina.", "El pool de hilos tiene un coste de arranque, pero la diferencia aparece también con `@njit` en serie, que no usa hilos: en el laboratorio, su primera llamada tardó 1.59 s y la segunda 7.5 ms.", "Calentar la caché cambia milisegundos, no un segundo, y la diferencia no depende del tamaño de los datos sino de la compilación, que es la misma para cualquier tamaño.", "LLVM viene dentro de llvmlite, que se instala con Numba; no se descarga al ejecutar."]} explanation="Un compilador JIT cambia tiempo de ejecución por tiempo de compilación. Compensa si la función se llama muchas veces o tarda mucho; si no, hay que guardar el resultado de la compilación entre procesos." />
+
+<Quiz id="vector-millon" title="Un millón de llamadas con std::vector" difficulty={2} question="Una función de pybind11 con la firma `double f(const std::vector<double>& v)` se llama un millón de veces desde un bucle de Python, cada vez con el mismo array de NumPy de 1000 elementos. ¿Qué coste oculto tiene y cuál es el mejor arreglo?" options={["Cada llamada convierte el array elemento a elemento en un `std::vector` nuevo, pasando por un objeto de Python por elemento: unos 50 µs por llamada en el laboratorio frente a 1.6 µs con `py::array_t`. Se arregla recibiendo `py::array_t<double, py::array::c_style | py::array::forcecast>` (o `nb::ndarray`), y aún mejor moviendo el bucle del millón de llamadas a C++.", "Ninguno: al pasarlo por referencia constante, pybind11 entrega a C++ el buffer de NumPy sin copiarlo.", "El coste es la reserva de memoria del vector; se arregla con `v.reserve(1000)` dentro de la función.", "El coste es el GIL, que se coge y se suelta en cada llamada; se arregla con `py::gil_scoped_release`.", "El array se copia una sola vez y pybind11 guarda el vector en caché para las llamadas siguientes con el mismo objeto."]} answer={0} optionNotes={["Correcto. `std::vector` es un tipo nativo de C++ y se pasa con un conversor, que construye un objeto nuevo en cada cruce: la referencia constante no cambia nada, porque es una referencia al vector temporal recién construido. Y aunque la llamada cueste 1.6 µs, un millón son 1.6 s de sobrecoste de frontera: el bucle exterior también debería estar en C++.", "Pasar por referencia evita una segunda copia dentro de C++, no la conversión: un `std::vector` es dueño de su memoria y no puede apuntar al buffer de NumPy.", "La reserva es una parte pequeña. Lo caro es convertir cada elemento a través de un objeto de Python, y la función no controla cómo construye pybind11 el argumento.", "Coger el GIL es parte del coste fijo de cualquier llamada, pero no depende del tamaño del array; soltarlo dentro de la función no evita la conversión, que ocurre antes.", "pybind11 no guarda conversiones entre llamadas: cada llamada vuelve a convertir el argumento."]} explanation="El coste de la frontera tiene una parte fija por llamada y otra proporcional a lo que se convierte. Los conversores de contenedores de la STL son de la segunda clase; los envoltorios de arrays, no." />
+
+<Quiz id="gil-suelto" title="Con el GIL suelto" difficulty={2} question="Dentro de una función de nanobind que recibe `nb::ndarray<double, nb::c_contig, nb::device::cpu> a`, sueltas el GIL con `nb::gil_scoped_release` antes de un bucle largo. ¿Qué afirmaciones son ciertas?" options={["Otros hilos de Python pueden ejecutar código de Python, o esta misma función con otros datos, mientras dura el bucle.", "Dentro del bloque sin GIL puedes crear un array de NumPy para el resultado siempre que no lo devuelvas hasta recuperar el GIL.", "El array `a` no se libera mientras dura el bucle, aunque otro hilo de Python borre la única variable que lo nombraba, porque el argumento mantiene una referencia al objeto.", "Si otro hilo de Python escribe en el mismo array mientras tanto, nanobind serializa los accesos y no hay carrera.", "Soltar el GIL acelera la función aunque se llame desde un solo hilo."]} answer={[0, 2]} optionNotes={["Cierto: es la razón de soltarlo. En el laboratorio, ocho hilos sin GIL tardaron lo mismo que uno (155 frente a 154 ms), y con él, siete veces más (1275 frente a 181 ms).", "Falso: crear un array es crear un objeto de Python y exige el GIL. Créalo antes de soltarlo o recupéralo con `nb::gil_scoped_acquire`.", "Cierto: el `nb::ndarray` del argumento guarda una referencia al objeto de Python mientras existe, y el objeto no puede liberarse antes.", "Falso: nadie protege el contenido del buffer. Dos hilos que escriben en el mismo array sin sincronización son una carrera de datos, como en cualquier programa de C++.", "Falso: con un solo hilo no hay nadie esperando el GIL. En el laboratorio, con un hilo las dos versiones tardaron casi lo mismo (181 y 154 ms, dentro de la dispersión de un equipo compartido)."]} explanation="El GIL protege los objetos de Python, no tus datos. Soltarlo permite paralelismo real con hilos a cambio de no tocar objetos de Python dentro del bloque y de ocuparte tú de las carreras sobre los buffers compartidos." />
+
+<NumericExercise id="media-armonica" title="Promediar velocidades" difficulty={2} question="Ejecutas dos veces el mismo kernel, que hace $10^{11}$ flops. La primera ejecución va a 50 GFLOP/s y la segunda a 200 GFLOP/s. ¿Cuál es el rendimiento medio de las dos ejecuciones, entendido como flops totales entre tiempo total, en GFLOP/s?" answer={80} rtol={1e-9} hints={["Calcula el tiempo de cada ejecución.", "El rendimiento medio es el trabajo total entre el tiempo total; mira qué media de las dos tasas da eso."]} solution="Los tiempos son $10^{11}/(5 \times 10^{10}) = 2$ s y $10^{11}/(2 \times 10^{11}) = 0.5$ s. El trabajo total, $2 \times 10^{11}$ flops, en 2.5 s da 80 GFLOP/s. Es la media armónica de las dos tasas, $2/(1/50 + 1/200) = 80$: la regla 3 de Hoefler y Belli. La media aritmética, 125, sobrestima porque da el mismo peso a una ejecución que tarda cuatro veces menos." commonMistakes={{ "125": "Es la media aritmética de las tasas: pondera igual dos ejecuciones de duración muy distinta. Para tasas con el mismo trabajo, la media armónica.", "100": "Es la media geométrica; tampoco da trabajo total entre tiempo total.", "250": "Has sumado las tasas como si las dos ejecuciones ocurrieran a la vez." }} />
+
+<NumericExercise id="amdahl-numba" title="Compilar la función caliente" difficulty={2} question="El perfilador dice que el 80 % del tiempo de tu backtest está en una función. La compilas con Numba y esa función pasa a ser 100 veces más rápida; el resto no cambia. ¿Cuál es la aceleración total del programa?" answer={4.807692307692308} rtol={1e-3} hints={["Normaliza el tiempo original a 1 y separa la parte que acelera de la que no.", "La parte acelerada pasa de 0.8 a 0.8/100."]} solution="El tiempo nuevo es $0.2 + 0.8/100 = 0.208$ del original, así que la aceleración total es $1/0.208 \approx 4.81$. Aunque la función fuera infinitamente rápida, el límite sería $1/0.2 = 5$: el 20 % que no tocas manda. Es la ley de Amdahl, y es el motivo de perfilar antes y después de compilar." commonMistakes={{ "100": "Es la aceleración de la función, no del programa: el 20 % restante no se acelera.", "80": "Has multiplicado la aceleración por la fracción; la composición correcta es con los tiempos.", "5": "Ese es el límite con la función infinitamente rápida; con 100 veces queda un poco por debajo." }} />
+
+<NumericExercise id="cruce-gpu" title="El tamaño de cruce" difficulty={3} question="Para un kernel $\bigO(N^2)$, la GPU tiene un coste fijo de 1 ms por llamada y 2 ns por pareja; la CPU, 10 µs fijos y 10 ns por pareja. Con el modelo $t = \text{fijo} + \text{coste por pareja}\cdot N^2$, ¿a partir de qué $N$ gana la GPU? Da el valor frontera (no hace falta redondear)." answer={351.7811819867572} rtol={2e-3} hints={["Iguala los dos tiempos y despeja $N^2$.", "Pasa todo a segundos antes de dividir: 1 ms, 10 µs, 2 ns y 10 ns."]} solution="$N^{*2} = (L - \ell)/(c - a) = (10^{-3} - 10^{-5})\,\text{s} / (8 \times 10^{-9}\,\text{s}) = 123750$, así que $N^* \approx 351.8$. Por debajo de unas 350 partículas la CPU gana porque la GPU no amortiza su coste fijo; por encima, gana la GPU, cada vez por más, hasta un factor que tiende a $c/a = 5$." commonMistakes={{ "353.5533905932738": String.raw`Has despreciado el coste fijo de la CPU: $\sqrt{10^{-3}/(8 \times 10^{-9})}$. Es pequeño, pero no cero.`, "123750": "Ese es $N^{*2}$: falta la raíz.", "314.6426544510455": "Has dividido por $c$ en lugar de por $c - a$: lo que importa es cuánto ahorra la GPU por pareja." }} />
+
+<Quiz id="informe-tramposo" title="Un informe de rendimiento" difficulty={3} question="Un compañero presenta: «Mi kernel en C++ con OpenMP es 350 veces más rápido que la versión de Python». Su montaje: la versión de Python es un doble bucle puro medido con $N = 1024$ y extrapolado a $N = 16384$; la de C++ usa 32 hilos, `-O3 -march=native -ffast-math` y `float32`; da el mejor de 20 tiempos de C++ y una sola ejecución de Python; no compara los resultados de las dos versiones. ¿Qué cambios son imprescindibles para que la comparación sea justa?" options={["Comparar con la mejor versión razonable en Python (NumPy por bloques o Numba) además de con Python puro, y con el mismo número de hilos o declarando la diferencia.", "Usar la misma precisión, o dar el resultado en float32 aparte y medir el error frente a una referencia en float64.", "Medir las dos versiones con el mismo protocolo (calentamiento, repeticiones y el mismo estadístico, con su dispersión) y medir Python en el tamaño real o declarar que es una extrapolación con su modelo.", "Quitar `-march=native`, porque optimizar para la CPU concreta siempre es una trampa.", "Dar solo el tiempo de C++, sin la aceleración, para que no haya cociente que discutir."]} answer={[0, 1, 2]} optionNotes={["Imprescindible: es la sexta de Bailey (comparar con código sin optimizar de la máquina rival) y la regla 1 de Hoefler y Belli (decir cuál es el caso base). En el laboratorio, Python puro fue unas cincuenta veces más lento que Numba en serie y cientos de veces más que Numba en paralelo, que son las competidoras reales.", "Imprescindible: es la primera de Bailey. Además, sin verificar la exactitud no sabes si `-ffast-math` y `float32` siguen dando el resultado correcto.", "Imprescindible: la mejor de 20 frente a una sola es la undécima de Bailey en versión casera, y una extrapolación sin declarar es la quinta.", "No: optimizar para la máquina donde se ejecuta es legítimo si se declara y si la otra opción tiene la misma libertad (Numba ya compila para la CPU anfitriona).", "No: la regla es la contraria. Hay que dar los valores absolutos y, si se da un cociente, decir de qué sale."]} explanation="Un resultado de rendimiento justo dice qué se compara con qué, con las mismas libertades, con el mismo protocolo de medida y con la exactitud comprobada. El cociente final es lo último que importa." />
+
+<CodeExercise id="conv2d-numba" title="Convolución 2D con Numba" difficulty={2} runtime="local" prompt="Implementa con Numba la convolución 2D completa de `scipy.signal.convolve2d(img, k)` (modo `full`, relleno con ceros): la salida tiene forma $(H + k_h - 1) \times (W + k_w - 1)$ y $\text{out}[m, n] = \sum_{a, b} \text{img}[m - a, n - b]\,k[a, b]$ sobre los índices válidos. Tiene que coincidir con SciPy hasta el redondeo y ser más rápida que ella con una imagen de $512 \times 512$ y un filtro de $5 \times 5$ (los tests llaman una vez a tu función antes de medir, para excluir la compilación)." starter={`import numpy as np
+from numba import njit
+
+@njit
+def conv2d(img, k):
+    """Convolución 2D completa, como scipy.signal.convolve2d(img, k)."""
+    H, W = img.shape
+    kh, kw = k.shape
+    out = np.zeros((H + kh - 1, W + kw - 1))
+    # tu código
+    return out`} tests={`import time
+import numpy as np
+from scipy.signal import convolve2d
+
+def test_coincide_con_scipy():
+    "Coincide con scipy.signal.convolve2d con filtros no simétricos y formas no cuadradas"
+    rng = np.random.default_rng(1)
+    for (h, w), (kh, kw) in (((40, 33), (5, 4)), ((7, 9), (3, 2)), ((64, 48), (3, 3))):
+        img, k = rng.standard_normal((h, w)), rng.standard_normal((kh, kw))
+        ref = convolve2d(img, k)
+        out = conv2d(img, k)
+        assert out.shape == ref.shape, f"forma {out.shape}, se esperaba {ref.shape}"
+        assert np.allclose(out, ref, rtol=1e-12, atol=1e-12), f"máximo error {np.abs(out - ref).max():.2e} con imagen {h}x{w} y filtro {kh}x{kw}"
+
+def test_mas_rapida_que_scipy():
+    "Más rápida que SciPy con 512 x 512 y un filtro 5 x 5 (sin contar la compilación)"
+    rng = np.random.default_rng(2)
+    img, k = rng.standard_normal((512, 512)), rng.standard_normal((5, 5))
+    conv2d(img, k)
+    def mejor(f):
+        ts = []
+        for _ in range(5):
+            t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+        return min(ts)
+    t_nb, t_sp = mejor(lambda: conv2d(img, k)), mejor(lambda: convolve2d(img, k))
+    assert t_nb < t_sp, f"{1e3 * t_nb:.1f} ms frente a {1e3 * t_sp:.1f} ms de SciPy"`} solution={`import numpy as np
+from numba import njit
+
+@njit
+def conv2d(img, k):
+    """Convolución 2D completa, como scipy.signal.convolve2d(img, k)."""
+    H, W = img.shape
+    kh, kw = k.shape
+    out = np.zeros((H + kh - 1, W + kw - 1))
+    for i in range(H):                 # cada píxel de entrada reparte su valor, ponderado por el filtro
+        for j in range(W):
+            v = img[i, j]
+            for a in range(kh):
+                for b in range(kw):    # el bucle interior recorre una fila de out: acceso contiguo
+                    out[i + a, j + b] += v * k[a, b]
+    return out`} hints={[String.raw`Empieza por la forma de dispersión: el píxel $(i, j)$ contribuye a $\text{out}[i + a, j + b]$ con peso $k[a, b]$. Es la misma suma que la de la definición con $m = i + a$, $n = j + b$, y te ahorra calcular los límites de los índices.`, "Una correlación (sin invertir el filtro) da otra cosa con filtros no simétricos: compara con `scipy.signal.correlate2d` si tu resultado no coincide.", "Deja que el bucle más interior recorra el último índice de `out` para que los accesos sean contiguos."]} />
+
+<CodeExercise id="vista-con-duenio" title="Una vista sobre memoria de C++" difficulty={3} runtime="local" prompt="La clase `Bloque` de C++ guarda sus datos en un `std::vector<double>`. Completa el método `vista` para que devuelva un array de NumPy que vea esos datos **sin copiarlos** y que **mantenga vivo** el `Bloque` mientras exista la vista (y solo entonces). Usa `compilar` de la celda de la cadena de compilación (ejecútala antes). El contador `vivos()` dice cuántos `Bloque` existen; los tests lo usan para detectar tanto un acceso a memoria liberada como una fuga. `py::module_local()` evita que dos versiones de la extensión choquen al registrar la misma clase en el mismo proceso." starter={`FUENTE = r'''
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <vector>
+namespace py = pybind11;
+
+static int vivos = 0;                       // cuántos Bloque existen ahora mismo
+struct Bloque {
+    std::vector<double> datos;
+    explicit Bloque(py::ssize_t n) : datos(n, 0.0) { ++vivos; }
+    ~Bloque() { --vivos; }
+};
+
+PYBIND11_MODULE(MODNAME, m) {
+    py::class_<Bloque>(m, "Bloque", py::module_local())
+        .def(py::init<py::ssize_t>())
+        .def("get", [](const Bloque& b, py::ssize_t i) { return b.datos.at(i); })
+        .def("vista", [](Bloque& b) {
+            // TODO: una vista sin copia sobre b.datos que mantenga vivo el Bloque
+            return py::array_t<double>(b.datos.size(), b.datos.data());
+        });
+    m.def("vivos", [] { return vivos; });
+}
+'''
+ext = compilar("bloque", FUENTE)
+Bloque, vivos = ext.Bloque, ext.vivos`} tests={`import gc
+import numpy as np
+
+def test_sin_copia():
+    "Escribir en la vista cambia los datos del Bloque"
+    b = Bloque(5)
+    v = b.vista()
+    v[2] = 7.0
+    assert b.get(2) == 7.0, "la vista es una copia: lo que escribes en ella no llega a C++"
+    assert not v.flags.owndata, "el array es dueño de sus datos: es una copia"
+
+def test_dos_vistas_comparten():
+    "Dos vistas del mismo Bloque comparten memoria"
+    b = Bloque(4)
+    assert np.shares_memory(b.vista(), b.vista())
+
+def test_vida():
+    "La vista mantiene vivo el Bloque y, al soltarla, se libera"
+    gc.collect(); antes = vivos()
+    v = Bloque(4).vista()                  # nadie más guarda el Bloque
+    gc.collect()
+    assert vivos() == antes + 1, "el Bloque se destruyó con la vista viva: la vista apunta a memoria liberada"
+    v[:] = 1.0
+    assert v.sum() == 4.0
+    del v; gc.collect()
+    assert vivos() == antes, "el Bloque no se liberó al soltar la vista: hay una fuga"`} solution={`FUENTE = r'''
+#include <pybind11/pybind11.h>
+#include <pybind11/numpy.h>
+#include <vector>
+namespace py = pybind11;
+
+static int vivos = 0;                       // cuántos Bloque existen ahora mismo
+struct Bloque {
+    std::vector<double> datos;
+    explicit Bloque(py::ssize_t n) : datos(n, 0.0) { ++vivos; }
+    ~Bloque() { --vivos; }
+};
+
+PYBIND11_MODULE(MODNAME, m) {
+    py::class_<Bloque>(m, "Bloque", py::module_local())
+        .def(py::init<py::ssize_t>())
+        .def("get", [](const Bloque& b, py::ssize_t i) { return b.datos.at(i); })
+        .def("vista", [](py::object self) {           // recibe el objeto de Python, no solo la referencia de C++
+            Bloque& b = self.cast<Bloque&>();
+            return py::array_t<double>({py::ssize_t(b.datos.size())}, {py::ssize_t(sizeof(double))},
+                                       b.datos.data(), self);   // base = self: el array guarda una referencia al Bloque
+        });
+    m.def("vivos", [] { return vivos; });
+}
+'''
+ext = compilar("bloque", FUENTE)
+Bloque, vivos = ext.Bloque, ext.vivos`} hints={["Mira el último parámetro del constructor `py::array_t(shape, strides, ptr, base)`. ¿Qué hace pybind11 con los datos cuando no le pasas `base`?", "La base tiene que ser un objeto de Python cuya vida ate la del `Bloque`. ¿Cuál? El propio objeto Python del `Bloque`: haz que la lambda reciba `py::object self` y conviértelo con `self.cast<Bloque&>()`.", "Pasar `py::none()` como base evita la copia, pero entonces nadie mantiene vivo el `Bloque`: el test de vida lo detecta."]} />
+
+## Resumen
+
+<KeyIdea>Compilar solo gana lo que quita: el intérprete en los bucles que no se vectorizan, los bytes de los temporales en las expresiones de arrays, las copias en la frontera. Mide cuál de esas cosas es tu cuello de botella, compara con la cota del roofline y elige la herramienta mínima que la elimina.</KeyIdea>
+
+- El intérprete gasta decenas de nanosegundos por operación en despachar bytecode, resolver tipos y crear objetos. Cada llamada a NumPy tiene un coste fijo $t_0$ de unos cientos de nanosegundos y un coste por elemento $c$ por debajo del nanosegundo: el coste fijo baja del 10 % a partir de $n^* = 9\,t_0/c$, del orden de diez mil elementos.
+- Numba compila funciones numéricas a código máquina con LLVM en la primera llamada con cada combinación de tipos. `prange` paraleliza, `fastmath` permite reasociar (y vectorizar reducciones, si el bucle se deja) y `cache=True` guarda la compilación entre procesos. Lo que no sabe tipar falla con `TypingError`.
+- pybind11 y nanobind exponen C++ como módulos de Python. Las clases envueltas y los arrays cruzan sin copia; los contenedores de la STL, copiando. `py::array_t` y `nb::ndarray` copian en silencio si el tipo o la contigüidad no encajan, salvo con `noconvert()`. Para que varios hilos ejecuten C++ a la vez hay que soltar el GIL.
+- El protocolo de buffer (strides en bytes, solo CPU) y DLPack (strides en elementos, cualquier dispositivo, con un `deleter` para la vida) permiten que NumPy, PyTorch y C++ compartan memoria sin copiarla.
+- Una comparación justa usa el mismo algoritmo, las mismas entradas y las mismas libertades para todas las opciones, en su mejor versión razonable; excluye y declara la compilación; verifica la exactitud; da valores absolutos con su estadístico y su dispersión; y se interpreta frente a una cota. Bailey enumeró en 1991 las doce formas de no hacerlo, y Hoefler y Belli, en 2015, las doce reglas para hacerlo.
+
+Lo que viene conecta directamente: la <Ref to="m09-l23">lección siguiente</Ref> estudia los hilos, los procesos, el GIL y las leyes de la aceleración paralela; las de GPU escriben los kernels fusionados que aquí solo has estimado con el roofline. Fuera del tema, las herramientas de esta lección son las que aceleran el autojuego de AlphaZero en el tema de <Ref to="m22.self-play">aprendizaje por refuerzo</Ref>, los backtests evento a evento de <Ref to="m28.event-driven-backtester">finanzas cuantitativas</Ref> y los operadores propios de PyTorch en C++ y CUDA de la parte de <Ref to="m21.custom-op-registration">deep learning</Ref>, y empiezan siempre por el perfilado de la <Ref to="m00.benchmarking-methodology">metodología de benchmarking</Ref>.
