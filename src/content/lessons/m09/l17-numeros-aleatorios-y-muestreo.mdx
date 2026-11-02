@@ -1,0 +1,1028 @@
+---
+lesson: m09-l17
+status: completa
+---
+
+import RanduPlanes from '@/widgets/m09/l17/RanduPlanes';
+import InverseTransformMachine from '@/widgets/m09/l17/InverseTransformMachine';
+import RejectionDarts from '@/widgets/m09/l17/RejectionDarts';
+import ZigguratLayers from '@/widgets/m09/l17/ZigguratLayers';
+import AliasBuilder from '@/widgets/m09/l17/AliasBuilder';
+
+## Motivación: tres fallos que no dan ningún error
+
+Todo Monte Carlo, toda inicialización de pesos, cada máscara de dropout y cada token que genera un modelo de lenguaje salen de la misma fuente: una función determinista que, a partir de unos pocos bytes de estado, produce números que **parecen** independientes y uniformes. Cuando esa fuente falla, casi nunca falla con una excepción. Falla así:
+
+- **Un backtest que no se repite.** Fijas `np.random.seed(0)` al principio del script, pero una librería que actualizas llama a `np.random.shuffle` una vez más durante la carga de datos. A partir de ese momento todas las trayectorias simuladas son otras, las métricas del backtest cambian y nada avisa: el estado global es uno solo y lo consume cualquiera.
+- **Ocho procesos que hacen lo mismo.** Tu `Dataset` crea `self.rng = np.random.default_rng(0)` en `__init__`. El `DataLoader` copia el objeto a cada uno de sus ocho trabajadores, con su estado, y los ocho aplican exactamente las mismas aumentaciones en el mismo orden. El modelo ve ocho veces menos variedad de la que crees.
+- **Un muestreo de tokens sesgado.** Conviertes bits aleatorios en un índice de vocabulario con `x % V`, o generas el ruido de Gumbel con `-log(-log(u))` y un `u` que puede valer exactamente 0 o 1. Lo primero favorece sistemáticamente a una parte del vocabulario, tanto más cuantos menos bits uses; lo segundo, de vez en cuando, devuelve $\pm\infty$ y fuerza un token cualquiera.
+
+Esta lección abre la caja. Primero, los **generadores**: cómo funcionan por dentro los congruenciales, Mersenne Twister, la familia xorshift, PCG y los generadores basados en contador que usan las GPU, y cómo se detecta un generador malo. Después, el paso de **bits a números**: flotantes uniformes sin ceros traicioneros y enteros en un rango sin sesgo. Y por último los **algoritmos de muestreo** que transforman uniformes en cualquier distribución: inversión, rechazo, el método polar, el Ziggurat, el método de alias y el truco de Gumbel-max. La gestión práctica de semillas y flujos para que un experimento sea reproducible es el tema de <Ref to="m00.prng-generators-streams">generadores y flujos</Ref>; aquí estudiamos los mecanismos sobre los que se apoya.
+
+## Generadores pseudoaleatorios por dentro
+
+<Definition title="Generador pseudoaleatorio">
+Un <Concept id="m09.pseudorandom-generators">generador pseudoaleatorio</Concept> es una cuaterna $(S, T, G, s_0)$: un conjunto finito de estados $S$, una transición $T: S \to S$, una función de salida $G: S \to \{0, 1\}^w$ (palabras de $w$ bits) y un estado inicial $s_0$ obtenido de la semilla. Produce $x_n = G(s_n)$ con $s_{n+1} = T(s_n)$. Su **periodo** es el menor $P$ tal que la sucesión de estados se repite con periodo $P$ a partir de algún momento; como $S$ es finito, $P \le \abs{S}$.
+</Definition>
+
+Todos los diseños son variaciones de la misma pregunta: cuánta complejidad poner en $T$ y cuánta en $G$. Los congruenciales y Mersenne Twister ponen casi todo en $T$ y usan una salida sencilla; PCG pone una transición sencilla y una salida que mezcla; los generadores basados en contador llevan la idea al extremo, con $T(s) = s + 1$ y toda la complejidad en $G$.
+
+### Congruenciales y su retículo: el caso RANDU
+
+El congruencial lineal (LCG) es $x_{n+1} = (a x_n + c) \bmod m$ con $u_n = x_n/m$. Su periodo depende de $a$, $c$ y $m$ de forma completamente conocida. Si $c \neq 0$, el teorema de Hull y Dobell (Knuth, vol. 2, §3.2.1.2) dice que el periodo es el máximo, $m$, si y solo si $\gcd(c, m) = 1$, $a - 1$ es divisible por todos los primos que dividen a $m$, y $a - 1$ es múltiplo de 4 si $m$ lo es. Si $c = 0$ y $m = 2^k$ con $k \ge 3$, el máximo es $2^{k-2}$, y se alcanza si y solo si $a \equiv 3$ o $5 \pmod 8$ y la semilla es impar.
+
+RANDU, el generador de la biblioteca científica de IBM para los System/360 en los años sesenta, es el ejemplo de manual de lo que puede ir mal:
+
+$$
+x_{n+1} = 65539\, x_n \bmod 2^{31}, \qquad u_n = x_n / 2^{31}.
+$$
+
+El multiplicador $65539 = 2^{16} + 3$ se eligió porque multiplicar por él es un desplazamiento y dos sumas, y $65539 \equiv 3 \pmod 8$, así que con semilla impar el periodo es $2^{29}$. Hasta aquí, nada grave. El problema está en su cuadrado:
+
+$$
+a^2 = (2^{16} + 3)^2 = 2^{32} + 6\cdot 2^{16} + 9 \equiv 6\cdot 2^{16} + 9 = 6(a - 3) + 9 = 6a - 9 \pmod{2^{31}}.
+$$
+
+Como $x_{n+2} \equiv a^2 x_n$ y $x_{n+1} \equiv a x_n$, se sigue $x_{n+2} \equiv 6x_{n+1} - 9x_n \pmod{2^{31}}$. Dividiendo por $2^{31}$,
+
+$$
+u_{n+2} - 6u_{n+1} + 9u_n = k \in \Z.
+$$
+
+Cada terna de salidas consecutivas está en uno de los planos $9u_1 - 6u_2 + u_3 = k$. ¿Cuántos? Con $u_i \in (0, 1)$, el lado izquierdo está estrictamente entre $0 - 6 + 0 = -6$ y $9 + 0 + 1 = 10$, así que $k \in \{-5, \dots, 9\}$: **quince planos** paralelos, de normal $(9, -6, 1)$ y separados $1/\norm{(9, -6, 1)}_2 = 1/\sqrt{118} \approx 0.092$. Una simulación en tres dimensiones con RANDU no explora el cubo: explora quince láminas, y entre ellas no cae ni un punto.
+
+<Figure title="Los 15 planos de RANDU" interactive caption="Cada punto es una terna de salidas consecutivas de RANDU con semilla 1, dibujada en el cubo unidad. Desde la vista inicial la nube parece homogénea. Gira el cubo arrastrando, o pulsa «Girar», y busca el ángulo en que la nube se parte en láminas; la lectura del ángulo entre la vista y los planos te dice lo cerca que estás. Activa el coloreado por el entero $u_3 - 6u_2 + 9u_1$: cada lámina es un color. Después cambia a PCG64 (son exactamente los números de `np.random.default_rng(0)`) y repite la búsqueda: no hay ningún ángulo especial.">
+  <RanduPlanes client:visible />
+</Figure>
+
+Lo inquietante de la figura es la vista inicial: la estructura solo aparece desde unas pocas direcciones. Por eso RANDU pasó años en uso. Una prueba de uniformidad en una dimensión o una correlación entre pares consecutivos no la detecta; lo comprobarás en el laboratorio.
+
+RANDU es un caso extremo, pero no una excepción. Marsaglia (1968) demostró que las $d$-tuplas de **cualquier** congruencial caen en como mucho $(d!\,m)^{1/d}$ hiperplanos paralelos: para $m = 2^{31}$ y $d = 3$, unos 2344. RANDU usa 15 de ese máximo. La **prueba espectral** de Coveyou y MacPherson, que Knuth convierte en el criterio central para elegir $a$, mide justamente la mayor separación entre hiperplanos de la familia en cada dimensión; un buen multiplicador la hace pequeña en todas las dimensiones bajas a la vez. Pero ningún multiplicador elimina el retículo: con $m = 2^{31}$ el estado es demasiado pequeño, y los congruenciales módulo $2^k$ tienen además bits bajos de periodo corto (el bit más bajo de RANDU vale siempre 1, porque todos los $x_n$ son impares).
+
+### Lineales sobre el cuerpo de dos elementos: xorshift y Mersenne Twister
+
+Otra familia evita las multiplicaciones. Marsaglia (2003) propuso los generadores **xorshift**, que aplican al estado operaciones de desplazamiento y XOR. El de 32 bits con desplazamientos $(13, 17, 5)$ es
+
+```python
+x ^= (x << 13) & 0xFFFFFFFF
+x ^= x >> 17
+x ^= (x << 5) & 0xFFFFFFFF
+```
+
+y tiene periodo $2^{32} - 1$: recorre todos los estados salvo el cero. Si miras $x$ como un vector de $\mathbb{F}_2^{32}$ (el cuerpo de dos elementos, donde la suma es el XOR), cada desplazamiento es una matriz y cada `x ^= x << a` multiplica por $(\mat{I} + \mat{L}^a)$. La transición entera es **lineal**: $\vb{s}_{n+1} = \mat{T}\vb{s}_n$ con $\mat{T} \in \mathbb{F}_2^{32\times 32}$. Mersenne Twister (Matsumoto y Nishimura, 1998), el generador por defecto de Python, de la interfaz heredada de NumPy y de la CPU en PyTorch, es la misma idea a lo grande: 624 palabras de 32 bits (19937 bits útiles, casi 2.5 KB), periodo $2^{19937} - 1$, que es un primo de Mersenne, y una salida que aplica al estado una transformación también lineal y biyectiva, el *tempering*. Esa linealidad tiene un precio que se puede demostrar.
+
+<Theorem title="Los bits de un generador lineal sobre F₂ cumplen una recurrencia corta">
+Sea $\vb{s}_{n+1} = \mat{T}\vb{s}_n$ con $\mat{T} \in \mathbb{F}_2^{k\times k}$, y sea $b_n = \vb{c}\T\vb{s}_n$ cualquier bit de salida que dependa linealmente del estado. Si $p(z) = z^k + \sum_{j<k} a_j z^j$ es el polinomio característico de $\mat{T}$, entonces para todo $n$
+
+$$
+b_{n+k} = \sum_{j=0}^{k-1} a_j\, b_{n+j} \pmod 2.
+$$
+</Theorem>
+
+<Proof>
+Por el teorema de Cayley-Hamilton, $p(\mat{T}) = \mat{0}$, también sobre $\mathbb{F}_2$. Entonces $\vb{c}\T\mat{T}^n p(\mat{T})\vb{s}_0 = 0$ para todo $n$. Desarrollando $p$, el término $\mat{T}^{n+j}\vb{s}_0$ es $\vb{s}_{n+j}$, y queda $b_{n+k} + \sum_{j<k} a_j b_{n+j} = 0$, que en $\mathbb{F}_2$ es lo mismo que la igualdad del enunciado.
+</Proof>
+
+Un bit de verdad aleatorio no cumple ninguna recurrencia lineal corta: su **complejidad lineal**, la longitud de la recurrencia más corta que reproduce los primeros $N$ bits, ronda $N/2$. Los bits de un generador lineal con estado de $k$ bits tienen complejidad lineal como mucho $k$, y el algoritmo de Berlekamp-Massey (1969) encuentra esa recurrencia a partir de $2k$ bits. Es la prueba `LinearComp` de TestU01, y es exactamente donde falla Mersenne Twister: pasa casi toda la batería, pero tiene dos fallos claros, ambos de complejidad lineal, en Crush y en BigCrush (L'Ecuyer y Simard, 2007). Lo verás en el laboratorio con xorshift32, donde $k = 32$ y bastan 64 bits.
+
+La linealidad tiene otra consecuencia, esta vez de seguridad. Como el tempering es invertible, cada salida de 32 bits de Mersenne Twister revela una palabra del estado, y 624 salidas consecutivas lo determinan entero: a partir de ahí, todas las salidas futuras son predecibles. No hace falta ningún ingenio especial, solo álgebra lineal. Volveremos a esto al hablar de generadores criptográficos.
+
+Los sucesores modernos conservan la velocidad de la parte lineal y rompen su estructura con una salida no lineal. **xoshiro256\*\*** (Blackman y Vigna, 2021) tiene 256 bits de estado lineal, periodo $2^{256} - 1$, y devuelve una función con multiplicaciones y rotaciones de una de sus palabras, el *scrambler* `**`, que destruye la recurrencia en los bits de salida.
+
+### PCG: un congruencial con una permutación a la salida
+
+PCG (O'Neill, 2014) parte de la observación contraria: los bits **altos** de un congruencial módulo $2^{64}$ son excelentes; los malos son los bajos. Así que usa un congruencial de 64 o 128 bits como transición y una salida que usa los bits altos del estado para decidir cómo permutar los demás. En PCG32 (estado de 64 bits, salida de 32):
+
+1. Avanza el estado: $s \leftarrow 6364136223846793005\, s + c \bmod 2^{64}$, con $c$ impar.
+2. Sobre el estado **anterior**, aplica un xorshift (`(s >> 18) ^ s`) y se queda con 32 bits, los que van de la posición 27 a la 58.
+3. Rota esos 32 bits un número de posiciones dado por los 5 bits más altos del estado (`s >> 59`).
+
+Los bits que deciden la rotación son los de periodo más largo, así que la permutación cambia de un paso a otro sin patrón corto, y los bits bajos de la salida heredan la calidad de los altos del estado. El resultado pasa BigCrush con 16 bytes de estado y una multiplicación por número. `np.random.default_rng` usa PCG64: estado de 128 bits, salida XSL RR (XOR de las dos mitades y rotación de 64 bits), periodo $2^{128}$. En el laboratorio la implementas desde cero y compruebas que coincide bit a bit con NumPy.
+
+### Periodo, equidistribución y baterías de pruebas
+
+Que un generador sea «bueno» se descompone en propiedades que se pueden demostrar y en propiedades que solo se pueden poner a prueba.
+
+- **Periodo.** Necesario pero barato: un periodo de $2^{64}$ basta para cualquier uso razonable en un solo flujo. Los periodos astronómicos ($2^{19937} - 1$) no compran calidad estadística por sí mismos.
+- **Equidistribución.** Un generador con salidas de $w$ bits es **$k$-distribuido con $t$ bits de precisión** si, recorrido el periodo completo, cada una de las $2^{kt}$ celdas que forman los $t$ bits altos de $k$ salidas consecutivas aparece el mismo número de veces (salvo, a veces, la celda de todo ceros). Mersenne Twister es 623-distribuido con 32 bits. Es una garantía estructural, sobre el periodo entero, no sobre los números que vas a usar.
+- **Baterías empíricas.** TestU01 (L'Ecuyer y Simard, 2007) agrupa decenas de pruebas en SmallCrush, Crush y BigCrush; PractRand aplica pruebas cada vez más largas hasta que el generador falla o se agota el tiempo. Cada prueba calcula un estadístico cuya ley conoces si los números fueran independientes y uniformes, y mira si el valor observado es creíble. Un generador que falla una prueba de forma reproducible (con un valor $p$ de $10^{-15}$, no de $0.01$) tiene un defecto; pasar todas no demuestra nada, solo que el defecto, si existe, no es de los que estas pruebas buscan.
+
+### Laboratorio: generadores desde cero y pruebas estadísticas
+
+Empieza por comprobar la aritmética de RANDU: el cuadrado del multiplicador, los quince enteros y la cota de Marsaglia.
+
+```python run title="RANDU por dentro"
+import numpy as np
+
+a, m = 65539, 2**31
+print("a² mod 2^31 =", a * a % m, "   6a − 9 =", 6 * a - 9, "   a mod 8 =", a % 8)
+
+def randu(seed, n):
+    x, out = seed, np.empty(n, dtype=np.int64)
+    for i in range(n):
+        x = (a * x) % m
+        out[i] = x
+    return out
+
+x = randu(1, 30_000)
+comb = x[2:] - 6 * x[1:-1] + 9 * x[:-2]          # x_{n+2} − 6x_{n+1} + 9x_n, en enteros exactos
+print("restos módulo 2^31:", set((comb % m).tolist()))
+print("valores de k:", sorted(set((comb // m).tolist())))
+print(f"separación entre planos 1/√118 = {1 / np.sqrt(118):.4f}")
+print(f"cota de Marsaglia (3!·2^31)^(1/3) = {(6 * m) ** (1 / 3):.0f} planos")
+print("¿todas las salidas impares?", bool(np.all(x % 2 == 1)))
+```
+
+Ahora los cuatro generadores siguiendo su especificación: MINSTD (el congruencial de Park y Miller, $a = 16807$, $m = 2^{31} - 1$), RANDU, xorshift32 y PCG32. Para PCG32 se comprueba la salida con la del programa de demostración de O'Neill (`pcg32-demo`, semilla 42 y secuencia 54), que empieza por `0xa15c02b7`.
+
+```python run title="Cuatro generadores desde cero"
+import numpy as np
+
+M32, M64 = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
+
+def lcg(a, c, m, seed, n):
+    x, out = seed, np.empty(n)
+    for i in range(n):
+        x = (a * x + c) % m
+        out[i] = x / m
+    return out
+
+def xorshift32(seed, n):
+    x, out = seed, np.empty(n)
+    for i in range(n):
+        x ^= (x << 13) & M32
+        x ^= x >> 17
+        x ^= (x << 5) & M32
+        out[i] = x / 2**32
+    return out
+
+class PCG32:
+    MULT = 6364136223846793005
+    def __init__(self, seed, seq):
+        self.inc = ((seq << 1) | 1) & M64          # el incremento c tiene que ser impar
+        self.state = 0
+        self.next()
+        self.state = (self.state + seed) & M64
+        self.next()
+    def next(self):
+        old = self.state
+        self.state = (old * self.MULT + self.inc) & M64
+        xs = (((old >> 18) ^ old) >> 27) & M32     # xorshift y 32 bits del medio
+        rot = old >> 59                            # los 5 bits más altos deciden la rotación
+        return ((xs >> rot) | (xs << ((-rot) & 31))) & M32
+    def floats(self, n):
+        return np.array([self.next() for _ in range(n)]) / 2**32
+    def float53(self):
+        """Flotante de 53 bits con dos salidas de 32: 27 bits altos de una y 26 de otra (como Python)."""
+        a, b = self.next() >> 5, self.next() >> 6
+        return (a * 2**26 + b) * 2.0**-53
+
+p = PCG32(42, 54)
+print("PCG32(42, 54):", [hex(p.next()) for _ in range(3)], "  referencia: 0xa15c02b7 0x7b47f409 0xba1d3330")
+q = PCG32(42, 54)
+print("flotantes de 53 bits:", [q.float53() for _ in range(2)])
+
+N = 3 * 2**16
+muestras = {
+    "RANDU": lcg(65539, 0, 2**31, 1, N),
+    "MINSTD": lcg(16807, 0, 2**31 - 1, 1, N),
+    "xorshift32": xorshift32(2463534242, N),
+    "PCG32": PCG32(42, 54).floats(N),
+    "PCG64 (NumPy)": np.random.default_rng(0).random(N),
+}
+print({k: v[:3].round(4).tolist() for k, v in muestras.items()})
+```
+
+`float53` es la conversión a flotante de 53 bits que se estudia más abajo; para las pruebas basta la resolución de 32 bits, $x/2^{32}$, porque ninguna mira más allá de los 8 bits altos. Las cuatro pruebas que siguen son versiones pequeñas de las de TestU01. Cada una devuelve un valor $p$: la probabilidad, si los números fueran de verdad independientes y uniformes, de ver un estadístico al menos tan extremo.
+
+- **Chi-cuadrado en una dimensión**: 64 casillas iguales en $[0, 1)$.
+- **Correlación serial**: el coeficiente entre $u_n$ y $u_{n+1}$; bajo independencia, $\sqrt{N}\,\hat\rho$ es aproximadamente normal estándar.
+- **Chi-cuadrado en tres dimensiones**: las ternas disjuntas $(u_{3i}, u_{3i+1}, u_{3i+2})$ en $10^3$ celdas.
+- **Espaciamientos de cumpleaños** (Marsaglia): se reparten $m = 512$ «cumpleaños» en $2^{24}$ «días» (aquí, celdas de $256^3$ formadas con las ternas), se ordenan, y se cuenta cuántos espaciamientos entre cumpleaños consecutivos se repiten. Bajo la hipótesis nula ese número es aproximadamente de Poisson con media $\lambda = m^3/(4 \cdot 2^{24}) = 2$; se suman 128 repeticiones y se compara con una Poisson de media 256.
+
+```python run title="Cuatro pruebas estadísticas"
+import numpy as np
+from scipy import stats
+
+def bateria(u):
+    n = len(u)
+    p_chi1 = stats.chisquare(np.bincount((u * 64).astype(int), minlength=64)).pvalue
+    r = np.corrcoef(u[:-1], u[1:])[0, 1]
+    p_corr = 2 * stats.norm.sf(abs(r) * np.sqrt(n))
+    tri = u[: n // 3 * 3].reshape(-1, 3)
+    c = (tri * 10).astype(int)
+    p_chi3 = stats.chisquare(np.bincount(c[:, 0] * 100 + c[:, 1] * 10 + c[:, 2], minlength=1000)).pvalue
+    d = (tri * 256).astype(np.int64)
+    dias = d[:, 0] * 65536 + d[:, 1] * 256 + d[:, 2]          # 2^24 días
+    rep = 0
+    for j in range(len(dias) // 512):
+        esp = np.sort(np.diff(np.sort(dias[512 * j: 512 * (j + 1)])))
+        rep += int(np.sum(esp[1:] == esp[:-1]))
+    lam = 2 * (len(dias) // 512)
+    p_bday = min(1.0, 2 * min(stats.poisson.cdf(rep, lam), stats.poisson.sf(rep - 1, lam)))
+    return p_chi1, p_corr, p_chi3, rep, lam, p_bday
+
+print(f"{'generador':14s} {'χ² 1D':>8s} {'corr.':>8s} {'χ² 3D':>9s} {'cumpleaños':>18s}")
+for nombre, u in muestras.items():
+    p1, pc, p3, rep, lam, pb = bateria(u)
+    print(f"{nombre:14s} {p1:8.3f} {pc:8.3f} {p3:9.1e}   {rep:5d}/{lam} p={pb:.1e}")
+```
+
+La tabla cuenta la historia de RANDU con números. Pasa el chi-cuadrado en una dimensión y la correlación serial sin despeinarse: sus valores marginales son uniformes y los pares consecutivos no están correlacionados linealmente. Pero el chi-cuadrado en tres dimensiones da un valor $p$ del orden de $10^{-13}$, y en los espaciamientos de cumpleaños aparecen unas 2900 repeticiones donde se esperan 256: los cumpleaños de RANDU caen en una red regular y sus distancias se repiten muchísimo más que al azar. MINSTD, xorshift32 y los dos PCG no muestran nada parecido. Fíjate, eso sí, en el $0.009$ de PCG64 en el chi-cuadrado de una dimensión y en el $0.04$ de xorshift32 en el de tres: con veinte valores $p$ en la tabla, que uno o dos bajen de $0.05$ es lo esperable por puro azar. Lo que delata un defecto no es un $p$ pequeño aislado, sino uno astronómico y reproducible al repetir con otra semilla.
+
+Que xorshift32 pase no lo absuelve. La prueba de complejidad lineal lo hunde con 64 bits:
+
+```python run title="Complejidad lineal con Berlekamp-Massey"
+import numpy as np
+
+def berlekamp_massey(bits):
+    """Longitud de la recurrencia lineal más corta (sobre F2) que genera la sucesión de bits."""
+    s = np.array(bits, dtype=np.uint8)
+    n = len(s)
+    c = np.zeros(n + 1, dtype=np.uint8); b = np.zeros(n + 1, dtype=np.uint8)
+    c[0] = b[0] = 1
+    L, mm = 0, -1
+    for i in range(n):
+        d = s[i] ^ (np.dot(c[1:L + 1], s[i - L:i][::-1]) & 1) if L else s[i]
+        if d:
+            t = c.copy()
+            c[i - mm:] ^= b[: n + 1 - (i - mm)]
+            if 2 * L <= i:
+                L, mm, b = i + 1 - L, i, t
+    return L
+
+def bits_bajos(gen_next, n):
+    return [gen_next() & 1 for _ in range(n)]
+
+estado = [2463534242]
+def xs_next():
+    x = estado[0]
+    x ^= (x << 13) & 0xFFFFFFFF; x ^= x >> 17; x ^= (x << 5) & 0xFFFFFFFF
+    estado[0] = x
+    return x
+
+pcg = PCG32(42, 54)
+for N in (64, 400):
+    print(f"N = {N}:  xorshift32 → {berlekamp_massey(bits_bajos(xs_next, N)):3d}"
+          f"   PCG32 → {berlekamp_massey(bits_bajos(pcg.next, N)):3d}   (azar: ≈ N/2 = {N // 2})")
+```
+
+El bit bajo de xorshift32 cumple una recurrencia de orden 32, la dimensión de su estado, y Berlekamp-Massey la encuentra con 64 bits; con 400 bits sigue siendo 32. El de PCG32 tiene complejidad lineal $N/2$, como un bit al azar, porque la rotación dependiente del estado no es lineal. Para Mersenne Twister la cifra sería 19937, y bastan unos 40000 bits para verla: es la prueba que falla en BigCrush.
+
+## De bits a números
+
+Un generador produce palabras de bits. Casi siempre necesitas otra cosa: un flotante en $[0, 1)$, un entero en $\{0, \dots, n-1\}$. Las dos conversiones tienen trampas.
+
+### Flotantes uniformes: 53 bits y los extremos
+
+Un `float64` tiene 53 bits de mantisa (<Ref to="m09.floating-point-representation">representación en coma flotante</Ref>). La conversión estándar toma los 53 bits altos de una palabra de 64 y los escala:
+
+$$
+u = \lfloor x / 2^{11} \rfloor \cdot 2^{-53} \in \{0,\ 2^{-53},\ 2\cdot 2^{-53},\ \dots,\ 1 - 2^{-53}\}.
+$$
+
+Son $2^{53}$ valores equiespaciados, todos representables exactamente, equiprobables, y el mayor es $1 - 2^{-53} < 1$. Es lo que hacen NumPy y PCG64; Python y Mersenne Twister juntan 27 y 26 bits de dos salidas de 32 bits para llegar a lo mismo. La alternativa ingenua, `x / 2**64` en coma flotante, es peor de lo que parece: el cociente se redondea al flotante más próximo, y como cerca de 1 los flotantes están separados $2^{-53}$, todos los $x \ge 2^{64} - 2^{10}$ se redondean a **exactamente 1.0**. Es una probabilidad de $2^{-54}$, pequeña, pero rompe la promesa de que $u < 1$ y produce un valor que nadie espera.
+
+El extremo inferior es más peligroso. Con la conversión estándar, $u = 0$ tiene probabilidad $2^{-53}$, y en `float32` (24 bits de mantisa) la conversión análoga da $\Pr(u = 0) = 2^{-24} \approx 6\times 10^{-8}$. Una sola máscara de dropout sobre las activaciones de un lote grande, o el ruido de Gumbel de un lote de 2048 secuencias sobre un vocabulario de 50000 tokens, consume del orden de $10^8$ uniformes: el número esperado de ceros exactos es del orden de 6. Y $-\log(0) = +\infty$. Las soluciones son sencillas:
+
+- usar $1 - u \in (0, 1]$ cuando vas a tomar $\log$: `-np.log1p(-u)` en lugar de `-np.log(u)`;
+- o generar en el intervalo abierto, $u = (\lfloor x/2^{11} \rfloor + \tfrac12)\, 2^{-53} \in (0, 1)$;
+- o comprobar qué intervalo devuelve tu librería: `curand_uniform` de cuRAND, por ejemplo, devuelve valores en $(0, 1]$, que excluye el 0 e incluye el 1 (lo dice su documentación).
+
+```python run title="Los extremos del intervalo"
+import numpy as np
+
+# 1. la conversión de NumPy es (x >> 11) * 2^-53 sobre la salida de PCG64
+raw = np.random.PCG64(0).random_raw(4)
+print("random() == (x >> 11)·2^-53:", np.array_equal(np.random.default_rng(0).random(4), (raw >> np.uint64(11)) * 2.0**-53))
+
+# 2. x / 2^64 en coma flotante: los x más altos se redondean a 1.0
+for x in (2**64 - 1025, 2**64 - 1024, 2**64 - 1):
+    print(f"x = 2^64 − {2**64 - x:4d}:  x / 2^64 = {float(x) / 2**64!r}")
+
+# 3. convertir un float64 casi 1 a float32 también da 1.0
+print("float32(1 − 2^-30) == 1.0:", np.float32(1 - 2.0**-30) == 1.0)
+
+# 4. ceros exactos en float32: P(u = 0) = 2^-24
+g = np.random.default_rng(1)
+ceros, n = 0, 0
+for _ in range(8):
+    u = g.random(2**22, dtype=np.float32)
+    ceros += int(np.count_nonzero(u == 0)); n += u.size
+print(f"{n:,} uniformes float32: {ceros} ceros exactos (esperados {n / 2**24:.1f})")
+with np.errstate(divide="ignore"):
+    print("−log(0) =", -np.log(np.float32(0.0)), "   −log1p(−0) =", -np.log1p(-np.float32(0.0)))
+```
+
+La celda confirma las tres trampas: los 1024 valores más altos de $x$ dan exactamente 1.0, el redondeo a `float32` también produce unos, y entre $2^{25}$ uniformes `float32` aparecen ceros exactos (uno en esta ejecución, cuando se esperan 2), cada uno de ellos un $+\infty$ esperando a un logaritmo.
+
+### Enteros en un rango sin sesgo de módulo
+
+Para elegir un índice en $\{0, \dots, n - 1\}$ con una palabra $x$ uniforme de $w$ bits, la tentación es `x % n`. Si $n$ no divide a $2^w$, los restos no son equiprobables: hay $\lceil (2^w - r)/n \rceil$ valores de $x$ con resto $r$, que vale $\lfloor 2^w/n \rfloor + 1$ para los $r < 2^w \bmod n$ y $\lfloor 2^w/n\rfloor$ para el resto. Con $n$ pequeño frente a $2^w$ el sesgo relativo es como mucho $n/2^w$ y suele ser despreciable, pero crece con $n$. El caso extremo es instructivo: con $w = 32$ y $n = 3\cdot 2^{30}$, los restos menores que $2^{30}$ tienen probabilidad doble que los demás, y el primer tercio del rango sale **la mitad** de las veces en lugar de un tercio.
+
+La solución clásica es el rechazo: descartar los $x \ge 2^w - (2^w \bmod n)$ y quedarse con `x % n`. Es correcta pero hace una división en cada número, que es la operación entera más cara. Lemire (2019) evita casi todas las divisiones con una multiplicación de $2w$ bits. Es el método que usa `Generator.integers` de NumPy (su documentación cita el artículo).
+
+<Theorem title="Enteros en un rango por multiplicación (Lemire, 2019)">
+Sea $x$ uniforme en $\{0, \dots, 2^w - 1\}$, $1 \le n \le 2^w$ y $t = 2^w \bmod n$. Escribe $x\,n = h\, 2^w + \ell$ con $0 \le \ell < 2^w$ (es decir, $h$ es la palabra alta y $\ell$ la baja del producto). Condicionado a $\ell \ge t$, el entero $h$ es uniforme en $\{0, \dots, n - 1\}$, y la probabilidad de rechazar ($\ell < t$) es $t/2^w < n/2^w$.
+</Theorem>
+
+<Proof>
+Fija $r \in \{0, \dots, n-1\}$. Los $x$ con $h = r$ son los que cumplen $r\,2^w \le x n < (r + 1)\,2^w$, y para ellos $\ell = xn - r\,2^w$. La aplicación $x \mapsto \ell$ es inyectiva, y su imagen es exactamente el conjunto de los $\ell \in [0, 2^w)$ con $\ell \equiv -r\,2^w \pmod n$: dado uno de ellos, $x = (\ell + r\,2^w)/n$ es entero y menor que $(2^w + (n-1)2^w)/n = 2^w$. Así que los $\ell$ de la clase $r$ forman una clase de restos módulo $n$ dentro de $[0, 2^w)$. El intervalo $[t, 2^w)$ tiene longitud $2^w - t = n\lfloor 2^w/n \rfloor$, un múltiplo de $n$, y por tanto contiene exactamente $\lfloor 2^w/n \rfloor$ elementos de cualquier clase de restos. Cada $r$ tiene, pues, el mismo número de $x$ aceptados, $\lfloor 2^w/n \rfloor$. Sumando sobre los $n$ valores de $r$, se aceptan $n\lfloor 2^w/n\rfloor = 2^w - t$ de los $2^w$ valores de $x$, así que se rechazan $t$, con probabilidad $t/2^w$, y $t < n$.
+</Proof>
+
+El truco práctico es que $t < n$, así que solo hace falta calcular $t$ (con su división) cuando $\ell < n$, lo que pasa con probabilidad $n/2^w$. Casi siempre, un entero en un rango cuesta una multiplicación.
+
+```python run title="Módulo frente a Lemire"
+import numpy as np
+from scipy import stats
+
+g = np.random.default_rng(3)
+n = 3 * 2**30
+x = (g.bit_generator.random_raw(1_000_000) >> np.uint64(32)).astype(np.uint64)   # palabras de 32 bits
+
+mod = x % np.uint64(n)
+print(f"x % n:   fracción en el primer tercio = {np.mean(mod < n // 3):.4f}   (debería ser 0.3333)")
+
+def lemire(xs, n, w=32):
+    """Vectorizado: devuelve los h aceptados y cuántos se rechazaron."""
+    prod = xs * np.uint64(n)                      # cabe en 64 bits porque x, n < 2^32
+    h, l = prod >> np.uint64(w), prod & np.uint64(2**w - 1)
+    t = (2**w) % n
+    ok = l >= np.uint64(t)
+    return h[ok], int(np.count_nonzero(~ok))
+
+h, rech = lemire(x, n)
+print(f"Lemire:  fracción en el primer tercio = {np.mean(h < n // 3):.4f},  rechazados {rech / len(x):.4f} (t/2^32 = {2**32 % n / 2**32:.4f})")
+tercios = np.bincount((h // (n // 3)).astype(int), minlength=3)
+print("chi-cuadrado de los tercios, p =", round(stats.chisquare(tercios).pvalue, 3))
+_, r6 = lemire(x, 6)
+print("con n = 6, rechazados:", r6, " (t = 2^32 mod 6 =", 2**32 % 6, ")")
+```
+
+## Generadores basados en contador
+
+En una GPU hay decenas de miles de hilos, y cada uno necesita sus propios números. Con un generador con estado tienes dos opciones malas: un generador compartido (y una cola de espera para usarlo) o un estado por hilo (2.5 KB por hilo con Mersenne Twister, y el problema de garantizar que los flujos no se solapan). Salmon, Moraes, Dror y Shaw (2011) propusieron cambiar el diseño de raíz.
+
+<Definition title="Generador basado en contador">
+Un <Concept id="m09.counter-based-rng">generador basado en contador</Concept> calcula la salida $i$-ésima como $x_i = g_k(i)$, donde $k$ es una **clave** y $g_k$ es una biyección de las palabras de $b$ bits en sí mismas, construida como un cifrado por bloques simplificado. La transición es $T(i) = i + 1$; toda la calidad está en $g$.
+</Definition>
+
+Las consecuencias son exactamente las que pide el cómputo paralelo:
+
+- **Acceso aleatorio.** El número $10^{12}$ se calcula directamente, sin generar los anteriores: saltar es gratis.
+- **Flujos por clave.** Dos claves distintas dan dos permutaciones distintas del espacio de contadores, sin relación entre sí. No hay que demostrar que dos flujos no se solapan: son dos funciones distintas evaluadas en los mismos puntos.
+- **Estado mínimo y reproducibilidad.** El hilo $j$ de un núcleo usa $g_k(\text{desplazamiento} + j)$ en sus registros; el resultado no depende de cuántos hilos haya ni del orden en que se ejecuten.
+
+**Philox** sustituye las cajas de un cifrado por productos de enteros. Una ronda de Philox4x32 toma cuatro palabras de 32 bits, multiplica dos de ellas por dos constantes, y combina las mitades alta y baja de los productos de 64 bits con las otras dos palabras y con la clave mediante XOR, cambiando las posiciones; la clave se incrementa con constantes de Weyl entre rondas. La multiplicación es la operación que más mezcla por ciclo en una GPU. Con las diez rondas de la versión estándar, Philox pasa SmallCrush, Crush y BigCrush, como todos los generadores de la biblioteca Random123 según su documentación. **Threefry** adapta Threefish, el cifrado de bloques del candidato Skein a SHA-3, con sumas, rotaciones y XOR (ARX), y es el generador por defecto de JAX (Threefry-2x32). La biblioteca Random123, que implementa ambos, advierte expresamente que no son adecuados para criptografía: las rondas se reducen al mínimo que pasa las pruebas estadísticas, no al que resiste a un adversario.
+
+Donde están: cuRAND ofrece Philox4_32_10 junto a XORWOW (su generador por defecto, un xorshift con un contador de Weyl), MRG32k3a y MTGP32; los núcleos de CUDA de PyTorch usan Philox con un estado de semilla y desplazamiento, de modo que cada operación aleatoria reserva un tramo del contador; NumPy ofrece `np.random.Philox` (la variante 4x64).
+
+```python run title="PCG64 y Philox por dentro, contra NumPy"
+import numpy as np
+
+M64, M128 = 2**64 - 1, 2**128 - 1
+
+# --- PCG64 (XSL RR): estado de 128 bits, salida de 64
+bg = np.random.PCG64(0)
+s, inc = bg.state["state"]["state"], bg.state["state"]["inc"]
+print(f"estado inicial de default_rng(0): {s:#x}\nincremento:                       {inc:#x}")
+MULT = 0x2360ED051FC65DA44385DF649FCCF645
+def pcg64_next():
+    global s
+    s = (s * MULT + inc) & M128                   # paso del congruencial de 128 bits
+    v = (s >> 64) ^ (s & M64)                     # XSL: XOR de las dos mitades
+    rot = s >> 122                                # RR: rotación según los 6 bits altos
+    return ((v >> rot) | (v << ((-rot) & 63))) & M64
+mio = [pcg64_next() for _ in range(5)]
+print("PCG64 desde cero == NumPy:", mio == [int(v) for v in np.random.PCG64(0).random_raw(5)])
+
+# --- Philox4x64-10: 10 rondas de multiplicaciones de 128 bits
+MUL = (0xD2E7470EE14C6C93, 0xCA5A826395121157)
+WEYL = (0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B)
+def philox4x64(ctr, key, rondas=10):
+    c, k = list(ctr), list(key)
+    for _ in range(rondas):
+        p0, p1 = MUL[0] * c[0], MUL[1] * c[2]
+        c = [(p1 >> 64) ^ c[1] ^ k[0], p1 & M64, (p0 >> 64) ^ c[3] ^ k[1], p0 & M64]
+        k = [(k[0] + WEYL[0]) & M64, (k[1] + WEYL[1]) & M64]
+    return c
+
+ref = [int(v) for v in np.random.Philox(key=7).random_raw(8)]
+print("Philox desde cero == NumPy:", philox4x64([1, 0, 0, 0], [7, 0]) + philox4x64([2, 0, 0, 0], [7, 0]) == ref,
+      " (NumPy incrementa el contador antes de usarlo)")
+# acceso aleatorio: el bloque 10^12, directamente
+directo = philox4x64([10**12 + 1, 0, 0, 0], [7, 0])
+saltado = np.random.Philox(key=7, counter=[10**12, 0, 0, 0]).random_raw(4)
+print("bloque 10^12 sin generar los anteriores:", directo == [int(v) for v in saltado])
+```
+
+### Flujos paralelos por dentro
+
+Con un generador con estado hay dos formas limpias de repartir flujos. La primera es **saltar**: PCG64 avanza $n$ pasos en $\bigO(\log n)$, porque componer congruenciales es otro congruencial ($s \mapsto a^n s + c\,(a^n - 1)/(a - 1)$, calculable por cuadrados sucesivos), y `jumped()` salta unos $(\varphi - 1)\,2^{128} \approx 2.1\times 10^{38}$ pasos; en Mersenne Twister el salto existe pero es caro (se calcula con polinomios sobre $\mathbb{F}_2$ de grado 19937), y NumPy lo ofrece como `MT19937.jumped()`, que avanza $2^{128}$ pasos. La segunda es **sembrar cada flujo con una mezcla de buena calidad** de la semilla raíz y su posición en el árbol, que es lo que hace `SeedSequence`.
+
+Sembrar con `semilla + i` mezcla dos riesgos. Uno es de contabilidad: el proceso 1 del experimento con semilla 0 y el proceso 0 del experimento con semilla 1 reciben la misma semilla, y por tanto el mismo flujo. El otro depende de cómo convierte el generador la semilla en estado. Si la conversión es casi lineal, semillas consecutivas dan estados consecutivos y flujos relacionados (en un congruencial con $x_0' = x_0 + d$, la diferencia $x_n' - x_n \equiv a^n d \pmod m$ no depende de $x_0$, como se demuestra en un ejercicio de la lección de reproducibilidad). Mersenne Twister tiene además una debilidad propia: desde estados con muchos ceros su mezcla es lenta, y la inicialización de 2002 se rediseñó para hacer improbables esos estados. Con un generador basado en contador el problema no existe: cada proceso usa su propia clave, y la independencia de los flujos es la de las permutaciones $g_k$ para claves distintas.
+
+### Generadores pseudoaleatorios frente a criptográficos
+
+Todo lo anterior busca **calidad estadística**: que ninguna prueba razonable distinga las salidas del azar. Un generador **criptográficamente seguro** (CSPRNG) promete algo mucho más fuerte: que ningún algoritmo eficiente que vea las salidas anteriores pueda predecir el bit siguiente con probabilidad apreciablemente mayor que $1/2$. Mersenne Twister y los congruenciales la incumplen de forma trivial: el estado se reconstruye a partir de unas pocas salidas (624 en Mersenne Twister, por la linealidad que acabas de ver) y con él se predice todo lo demás. PCG es mucho más difícil de invertir, pero tampoco está diseñado para resistir a un adversario, y se han publicado ataques que recuperan su estado a partir de la salida. Por eso:
+
+- **Nunca uses `random` ni `numpy.random` para secretos**: tokens de sesión, contraseñas, claves, enlaces de restablecimiento, identificadores que no se deben poder adivinar.
+- Usa el módulo `secrets` de Python (PEP 506), que toma los bytes del generador criptográfico del sistema operativo (`os.urandom`), o el CSPRNG de tu plataforma.
+- **Cómo se detecta**: los analizadores estáticos de seguridad lo marcan (Bandit, por ejemplo, señala los usos del módulo `random` con su regla B311), y una revisión de código debería buscar `random.` en cualquier ruta que genere algo que un atacante quiera adivinar.
+
+```python run title="secrets: la forma correcta para secretos"
+import secrets
+
+token = secrets.token_urlsafe(32)        # 32 bytes del CSPRNG del sistema, en base64 para URL
+print("longitud del token:", len(token), "caracteres;  ¿es str?", isinstance(token, str))
+print("entero uniforme en [0, 10^6):", 0 <= secrets.randbelow(10**6) < 10**6)
+print("comparación en tiempo constante:", secrets.compare_digest("abc", "abc"))
+```
+
+La relación es asimétrica: un CSPRNG es un PRNG excelente (aunque más lento), pero un PRNG excelente no es un CSPRNG. Philox y Threefry, a pesar de su origen en cifrados de bloques, tampoco lo son, como advierten sus autores.
+
+## Transformada inversa como algoritmo
+
+A partir de aquí damos por resuelta la fuente de uniformes y construimos muestreadores. El primero ya lo conoces como teorema: si $F$ es una función de distribución y $F^{-1}(u) = \inf\{x : F(x) \ge u\}$ es su <Ref to="m04.quantile-function">inversa generalizada</Ref>, entonces $X = F^{-1}(U)$ con $U \sim \Unif(0, 1)$ tiene función de distribución $F$ (la <Ref to="m04.probability-integral-transform">transformada integral de probabilidad</Ref>). La clave es la equivalencia $F^{-1}(u) \le x \iff u \le F(x)$, que vale para cualquier $F$ continua por la derecha, tenga saltos o tramos planos.
+
+<Definition title="Muestreo por transformada inversa">
+El <Concept id="m09.inverse-transform-sampling">muestreo por transformada inversa</Concept> genera $X = F^{-1}(U)$. Hay tres formas de evaluar $F^{-1}$: con una fórmula cerrada, resolviendo $F(x) = u$ con un buscador de raíces, o interpolando una tabla precalculada de $(x_j, F(x_j))$.
+</Definition>
+
+<Figure title="La máquina de la transformada inversa" interactive caption="Arriba, la función de distribución $F$; cada uniforme $U$ nace en el eje vertical, viaja en horizontal hasta tocar la curva y baja al eje $x$: ese punto es $F^{-1}(U)$. Abajo, la densidad objetivo y el histograma de las muestras. Lanza muestras y mira cómo $D_n$, la mayor distancia entre la función de distribución empírica y $F$, cae como $1/\sqrt n$. Prueba la ley con un hueco: ¿algún $U$ cae en el tramo plano? Y la mixta: ¿qué les pasa a los $U$ que chocan con el salto? En «Dibuja tú», pinta tu propia densidad arrastrando sobre el panel inferior.">
+  <InverseTransformMachine client:visible />
+</Figure>
+
+La figura muestra la intuición geométrica: la pendiente de $F$ decide cuántos uniformes caen en cada zona. Donde $F$ es empinada (densidad alta), un intervalo pequeño de $x$ recoge un intervalo grande de $u$; donde es plana, ninguno. Los átomos se ven como saltos verticales que capturan un intervalo de $u$ de longitud igual a su masa.
+
+**Fórmulas cerradas.** Exponencial: $F(x) = 1 - e^{-\lambda x}$, $F^{-1}(u) = -\log(1 - u)/\lambda$; como $1 - U$ también es uniforme, se escribe a menudo $-\log(U)/\lambda$, pero esa forma es la que se rompe con $U = 0$, y `-np.log1p(-u)` es exacta además para $u$ pequeños. Cauchy: $F^{-1}(u) = \tan(\pi(u - \tfrac12))$. Weibull, logística, Pareto y Gumbel tienen también inversa explícita.
+
+**Inversión numérica.** Para la gamma o la normal, $F$ se evalúa con funciones especiales pero $F^{-1}$ no tiene fórmula. Para cada $u$ se resuelve $F(x) - u = 0$ con un método con horquilla como Brent (<Ref to="m09.secant-and-brent">secante y Brent</Ref>): $F$ es monótona y la horquilla $[a, b]$ con $F(a) \le u \le F(b)$ garantiza convergencia. Cuesta unas decenas de evaluaciones de $F$ por muestra: es exacto pero lento.
+
+**Tablas con interpolación.** Se evalúa $F$ una vez en una rejilla y se invierte por interpolación lineal (o mejor, polinómica) de los pares $(F(x_j), x_j)$. El coste por muestra es una búsqueda binaria, pero el error depende de la curvatura de $F^{-1}$, que explota en las colas, donde la densidad es pequeña. Las implementaciones serias, como `NumericalInversePolynomial` de `scipy.stats.sampling` (el método PINV de Derflinger, Hörmann y Leydold, 2010), controlan el **error en $u$**, $\abs{F(\hat x) - u}$, que es la magnitud natural: si la aproximación de $F^{-1}$ es monótona y su error en $u$ no pasa de $\eps$, la función de distribución de las muestras está a distancia como mucho $\eps$ de $F$ (en la distancia de Kolmogorov, la misma de la prueba KS), aunque el error en $x$ en una cola pueda ser mucho mayor.
+
+### Laboratorio: inversión
+
+```python run title="Inversión: cerrada, numérica y por tablas"
+import numpy as np, time
+from scipy import stats, optimize, special
+
+g = np.random.default_rng(2024)
+u = g.random(100_000)
+x_exp = -np.log1p(-u)                            # Exp(1)
+x_cau = np.tan(np.pi * (u - 0.5))                # Cauchy estándar
+print("KS exponencial p =", round(stats.kstest(x_exp, "expon").pvalue, 4),
+      "  KS Cauchy p =", round(stats.kstest(x_cau, "cauchy").pvalue, 4))
+
+# Gamma(2.5): F es la gamma incompleta regularizada; F^{-1} no tiene fórmula cerrada
+F = lambda x: special.gammainc(2.5, x)
+uu = g.random(2000)
+exacta = special.gammaincinv(2.5, uu)            # referencia de SciPy
+t0 = time.perf_counter()
+x_brent = np.array([optimize.brentq(lambda x: F(x) - ui, 0.0, 60.0, xtol=1e-12) for ui in uu])
+t_brent = (time.perf_counter() - t0) / len(uu)
+rejilla = np.linspace(0, 30, 4097)
+Fr = F(rejilla)
+t0 = time.perf_counter()
+x_tabla = np.interp(g.random(1_000_000), Fr, rejilla)
+t_tabla = (time.perf_counter() - t0) / 1e6
+print(f"Brent:  error máx en x {np.max(np.abs(x_brent - exacta)):.1e}, {t_brent * 1e6:.1f} µs por muestra")
+err_tabla = np.abs(np.interp(uu, Fr, rejilla) - exacta)
+print(f"tabla:  error máx en x {err_tabla.max():.1e}, {t_tabla * 1e9:.0f} ns por muestra"
+      f"  (cociente de tiempos ≈ {t_brent / t_tabla:.0f})")
+peor = uu[np.argmax(err_tabla)]
+print(f"el peor caso de la tabla está en u = {peor:.4f} (una cola)")
+
+from scipy.stats.sampling import NumericalInversePolynomial
+pinv = NumericalInversePolynomial(stats.gamma(2.5), random_state=1)
+print("PINV: error en u máximo", f"{pinv.u_error().max_error:.1e}",
+      "  KS p =", round(stats.kstest(pinv.rvs(100_000), stats.gamma(2.5).cdf).pvalue, 3))
+```
+
+Dos detalles de la salida merecen atención. Primero, los dos valores $p$ de Kolmogorov-Smirnov son **idénticos**. No es casualidad: el estadístico de KS es invariante por transformaciones monótonas, y comparar $F^{-1}(U)$ con $F$ es exactamente lo mismo que comparar $U$ con la uniforme; la prueba evalúa los uniformes, no la fórmula. Para detectar un error en una fórmula de inversión hay que compararla con otra referencia, como se hace con la gamma. Segundo, Brent da casi la precisión de la máquina pero cuesta del orden de cientos de veces más por muestra que la tabla, y la tabla falla precisamente donde la densidad es pequeña, en las colas. PINV combina lo mejor: una preparación única y un error en $u$ certificado del orden de $10^{-10}$.
+
+## Muestreo por rechazo
+
+Cuando ni siquiera $F$ es manejable, pero sabes evaluar la densidad $f$ (aunque sea sin normalizar), el rechazo funciona con solo una propuesta $g$ fácil de muestrear y una constante que la eleve por encima de $f$.
+
+<Definition title="Muestreo por rechazo">
+Sean $f$ y $g$ densidades y $M$ una constante con $f(x) \le M g(x)$ para todo $x$. El <Concept id="m09.rejection-sampling">muestreo por rechazo</Concept> repite: genera $Y \sim g$ y $U \sim \Unif(0, 1)$ independientes; si $U \le f(Y)/(M g(Y))$, acepta y devuelve $X = Y$; si no, vuelve a empezar.
+</Definition>
+
+<Theorem title="Corrección y coste del rechazo">
+Las muestras aceptadas tienen densidad $f$. Cada propuesta se acepta con probabilidad $1/M$, de forma independiente, así que el número $N$ de propuestas hasta aceptar sigue una distribución geométrica con $\Pr(N = k) = (1 - 1/M)^{k-1}/M$ y $\E[N] = M$. En particular $M \ge 1$, y la mejor constante posible es $M^* = \sup_x f(x)/g(x)$.
+</Theorem>
+
+La imagen que lo explica todo: el punto $(Y, U\,M g(Y))$ es uniforme bajo la gráfica de $M g$, una región de área $M$. Condicionar a que caiga bajo la gráfica de $f$ (área 1) da un punto uniforme bajo $f$, y la abscisa de un punto uniforme bajo una densidad tiene esa densidad. La probabilidad de caer bajo $f$ es el cociente de áreas, $1/M$. Harás la demostración analítica completa en el ejercicio guiado.
+
+Tres consecuencias prácticas:
+
+- **No hace falta normalizar.** Si solo conoces $\tilde f = Z f$ y $\tilde g$, con $\tilde f \le M \tilde g$, el algoritmo funciona igual con $\tilde f/(M\tilde g)$; la tasa de aceptación pasa a ser $Z_f/(M Z_g)$. Es la situación habitual en estadística bayesiana, donde la constante de la posterior es desconocida.
+- **La propuesta debe tener colas al menos tan pesadas como el objetivo.** Si $f/g \to \infty$ en alguna cola, no existe $M$. Puedes muestrear una normal con propuesta de Cauchy, pero no una Cauchy con propuesta normal.
+- **Si $M$ es demasiado pequeña, el resultado es incorrecto en silencio.** Donde $f > M g$ se aceptan todas las propuestas, pero se proponen demasiado pocas, y las muestras siguen la densidad $\min(f, Mg)$ normalizada. Ninguna excepción lo avisa.
+
+<Figure title="Dardos de rechazo" interactive caption="Arriba, la densidad objetivo $f$ (naranja), la envolvente $Mg$ (discontinua) y los dardos $(Y, U\,M g(Y))$: verdes si caen bajo $f$ y se aceptan, rojos si no. El histograma de las aceptadas converge a $f$ y la tasa observada, a $1/M$. Prueba la propuesta Beta(1.5, 3), más parecida a la Beta(2, 5): $M^*$ baja y se rechaza mucho menos. Baja $M/M^*$ por debajo de 1 y fíjate en la zona roja, donde la envolvente no cubre: el histograma se queda por debajo de $f$. Abajo, el número medio de propuestas por muestra aceptada, $2^d/V_d$, al muestrear la bola unidad de $\R^d$ proponiendo puntos uniformes del cubo $[-1, 1]^d$, en escala logarítmica; por encima de la línea roja, 20 000 propuestas ya no bastan, en media, para aceptar ni una sola.">
+  <RejectionDarts client:visible />
+</Figure>
+
+### El colapso en dimensión alta
+
+La tasa $1/M$ es un número inocente en una dimensión. En $d$ dimensiones, para objetivos y propuestas que factorizan por coordenadas, las constantes se multiplican: $M_d = M_1^d$. La aceptación cae **exponencialmente** con la dimensión.
+
+El ejemplo más limpio es el de la figura: muestrear la bola unidad de $\R^d$ proponiendo puntos del cubo $[-1, 1]^d$. La aceptación es el cociente de volúmenes,
+
+$$
+\frac{V_d}{2^d}, \qquad V_d = \frac{\pi^{d/2}}{\Gamma(d/2 + 1)},
+$$
+
+que vale $\pi/4 \approx 0.785$ en el plano, $0.164$ en $d = 5$ y $2.5\times 10^{-8}$ en $d = 20$, unos 40 millones de propuestas por muestra. Casi todo el volumen del cubo está en sus esquinas, lejos de la bola. Lo mismo ocurre con una propuesta normal ligeramente más ancha que el objetivo: con $f = \Normal(\vb{0}, \mat{I}_d)$ y $g = \Normal(\vb{0}, \sigma^2\mat{I}_d)$, $\sigma > 1$, el cociente $f/g = \sigma^d e^{-\norm{\vb{x}}^2(1 - \sigma^{-2})/2}$ alcanza su máximo en el origen, $M = \sigma^d$, y con $\sigma = 1.1$ y $d = 100$ la aceptación es $1.1^{-100} \approx 7\times 10^{-5}$. Por eso el rechazo puro es una herramienta de baja dimensión, y en dimensión alta se recurre a <Ref to="m14.markov-chain-monte-carlo">MCMC</Ref>, que ya no produce muestras independientes pero no paga ese precio exponencial. La misma maldición reaparece en la integración de Monte Carlo en <Ref to="m09.monte-carlo-high-dimension">dimensión alta</Ref>.
+
+### Laboratorio: rechazo
+
+```python run title="Rechazo: una beta, una normal truncada y la dimensión"
+import numpy as np
+from scipy import stats, special
+
+g = np.random.default_rng(7)
+
+def rechazo(f, propuesta, densidad_g, M, n):
+    """Vectorizado por tandas; devuelve n muestras y el número de propuestas usadas."""
+    out, usadas = [], 0
+    while sum(len(o) for o in out) < n:
+        m = int(1.2 * M * (n - sum(len(o) for o in out))) + 16
+        y = propuesta(m)
+        acepta = g.random(m) * M * densidad_g(y) <= f(y)
+        out.append(y[acepta]); usadas += m
+    x = np.concatenate(out)
+    return x[:n], usadas * n / len(x)
+
+# Beta(2, 5) desde la uniforme: M* = f(moda) = f(1/5)
+f_beta = lambda x: 30 * x * (1 - x) ** 4
+M = f_beta(0.2)
+x, usadas = rechazo(f_beta, g.random, np.ones_like, M, 100_000)
+print(f"Beta(2,5): M = {M:.4f}, 1/M = {1 / M:.4f}, aceptación observada = {len(x) / usadas:.4f},"
+      f"  KS p = {stats.kstest(x, 'beta', args=(2, 5)).pvalue:.3f}")
+
+# normal truncada a [a, ∞): ingenua frente a propuesta exponencial desplazada (Robert, 1995)
+a = 4.0
+print(f"ingenua (normal y quedarse con X > {a}): aceptación = 1 − Φ(a) = {stats.norm.sf(a):.2e}")
+lam = (a + np.sqrt(a * a + 4)) / 2                       # tasa óptima de la exponencial
+f_tn = lambda x: np.exp(-x * x / 2)                      # sin normalizar
+g_tn = lambda x: lam * np.exp(-lam * (x - a))
+M_tn = np.exp(lam * lam / 2 - lam * a) / lam             # sup de f/g, alcanzado en x = λ
+x, usadas = rechazo(f_tn, lambda m: a + g.exponential(1 / lam, m), g_tn, M_tn, 100_000)
+Z = np.sqrt(2 * np.pi) * stats.norm.sf(a)                # masa de f sin normalizar
+print(f"exponencial: aceptación teórica Z/M = {Z / M_tn:.4f}, observada = {len(x) / usadas:.4f},"
+      f"  KS p = {stats.kstest(x, stats.truncnorm(a, np.inf).cdf).pvalue:.3f}")
+
+# dimensión: bola desde el cubo y normal desde una normal más ancha
+for d in (2, 5, 8):
+    pts = g.uniform(-1, 1, size=(200_000, d))
+    obs = np.mean((pts ** 2).sum(1) <= 1)
+    exacta = np.pi ** (d / 2) / special.gamma(d / 2 + 1) / 2**d
+    print(f"bola d = {d:2d}: exacta {exacta:.5f}, observada {obs:.5f}")
+for d in (1, 10, 100):
+    print(f"N(0, I) desde N(0, 1.1² I), d = {d:3d}: aceptación 1.1^-d = {1.1 ** -d:.2e}")
+```
+
+Las cifras confirman la teoría. La Beta(2, 5) desde la uniforme acepta el 40.7 % ($1/M$ con $M = 2.4576$). Para la normal truncada en $a = 4$, el método ingenuo acepta 3 de cada 100000 normales, mientras que la exponencial desplazada con la tasa óptima de Robert acepta el 97.5 %: la elección de la propuesta cambia el coste en cuatro órdenes de magnitud. Y la aceptación de la bola cae de $0.785$ en el plano a menos de $0.02$ en ocho dimensiones.
+
+## Normales rápidas: polar y Ziggurat
+
+La normal es la distribución que más se muestrea, y merece algoritmos específicos. El punto de partida es <Ref to="m04.box-muller-transform">Box-Muller</Ref>: con $U_1, U_2$ uniformes independientes,
+
+$$
+X = \sqrt{-2\log U_1}\cos(2\pi U_2), \qquad Y = \sqrt{-2\log U_1}\sin(2\pi U_2)
+$$
+
+son dos normales estándar independientes. Cuesta un logaritmo, una raíz, un seno y un coseno por pareja.
+
+**El método polar** de Marsaglia y Bray (1964) elimina el seno y el coseno. Genera $(V_1, V_2)$ uniforme en el cuadrado $[-1, 1]^2$ y lo rechaza si $S = V_1^2 + V_2^2 \ge 1$ o $S = 0$; si lo acepta, devuelve
+
+$$
+X = V_1\sqrt{\frac{-2\log S}{S}}, \qquad Y = V_2\sqrt{\frac{-2\log S}{S}}.
+$$
+
+Es correcto por una razón geométrica. El punto aceptado es uniforme en el disco unidad, así que en polares $V = \sqrt{S}(\cos\Theta, \sin\Theta)$, con $\Pr(S \le s) = \pi s/\pi = s$: $S$ es uniforme en $(0, 1)$, $\Theta$ es uniforme en $[0, 2\pi)$ y ambos son independientes. Además $V_1/\sqrt S = \cos\Theta$ y $V_2/\sqrt S = \sin\Theta$. Sustituyendo, $X = \sqrt{-2\log S}\cos\Theta$ y $Y = \sqrt{-2\log S}\sin\Theta$: es Box-Muller con $U_1 = S$ y $2\pi U_2 = \Theta$, y el rechazo ha fabricado el seno y el coseno gratis. Acepta con probabilidad $\pi/4 \approx 0.785$, así que consume en media $8/\pi \approx 2.55$ uniformes por pareja.
+
+**El Ziggurat** de Marsaglia y Tsang (2000) va más lejos: en la inmensa mayoría de los casos no evalúa ninguna función. Cubre la semidensidad $f(x) = e^{-x^2/2}$, $x \ge 0$ (sin normalizar: el rechazo no lo necesita), con $n$ capas horizontales de **igual área** $v$. La capa de abajo está formada por el rectángulo $[0, r] \times [0, f(r)]$ y por toda la región bajo $f$ más allá de un punto $r$, la cola; su área, $r f(r) + \int_r^\infty f$, se fija igual a $v$. Para muestrearla se usa un rectángulo de la misma área, $[0, v/f(r)] \times [0, f(r)]$: un punto con $x < r$ cae en la parte rectangular, y uno con $x \ge r$, lo que ocurre con probabilidad igual a la masa relativa de la cola, se sustituye por una muestra de la cola. Encima, la capa $i$ es el rectángulo $[0, x_i] \times [f(x_i), f(x_{i+1})]$, con $x_1 = r$ y las $x_i$ decrecientes hasta la cima; la igualdad de áreas da la recurrencia
+
+$$
+x_i\,\big(f(x_{i+1}) - f(x_i)\big) = v \quad\Longrightarrow\quad x_{i+1} = f^{-1}\!\Big(\frac{v}{x_i} + f(x_i)\Big),
+$$
+
+y $r$ se ajusta (por bisección) para que la última capa cierre exactamente en la cima, $x_{n-1}(1 - f(x_{n-1})) = v$. Como las capas tienen igual área, elegir una capa al azar y un punto uniforme en ella es elegir un punto uniforme en la unión, que contiene a la región bajo $f$: es un muestreo por rechazo con una propuesta hecha de rectángulos. El algoritmo:
+
+1. Elige una capa $i$ uniforme en $\{0, \dots, n - 1\}$ y $x = U\,x_i$, con $x_0 = v/f(r)$ la anchura de la base.
+2. **Vía rápida**: si $x < x_{i+1}$, el punto está bajo la curva sea cual sea su altura, porque $f(x) > f(x_{i+1})$ y $f(x_{i+1})$ es la altura máxima de la capa (en la base, la condición es $x < x_1 = r$): acepta $x$.
+3. Si no, y es la base, la muestra está en la cola: genérala con el método de Marsaglia (1964) para la cola, que repite $\xi = -\log(U_1)/r$, $\eta = -\log(U_2)$ hasta que $2\eta > \xi^2$ y devuelve $r + \xi$.
+4. Si no, estás en la **cuña** entre $x_{i+1}$ y $x_i$: genera una altura uniforme $y$ en $[f(x_i), f(x_{i+1})]$ y acepta si $y < f(x)$. Si no, vuelve al paso 1.
+
+La normal completa se obtiene con un bit de signo. En la implementación real, el paso 1 y la comparación del paso 2 se hacen con un único entero aleatorio y una tabla precalculada de $x_{i+1}/x_i$: un número aleatorio, una consulta y una comparación.
+
+<Definition title="Muestreadores rápidos de normales">
+Los <Concept id="m09.fast-normal-samplers">muestreadores rápidos de normales</Concept> son las variantes de Box-Muller que evitan funciones caras: el método polar sustituye el seno y el coseno por un rechazo en el disco con aceptación $\pi/4$, y el Ziggurat cubre la densidad con capas de igual área para resolver casi todas las muestras con una consulta a una tabla y una sola comparación.
+</Definition>
+
+<Figure title="Las capas del Ziggurat" interactive caption="La semidensidad $e^{-x^2/2}$ cubierta por $n$ capas de igual área. Cada punto es un intento: azul si cae en la parte interior de su capa ($x < x_{i+1}$) y se acepta sin evaluar nada; aguamarina o rojo si cae en la cuña y hay que comparar con $e^{-x^2/2}$; magenta si cae en la base más allá de $r$ y va a la cola. La altura de los puntos azules es solo para dibujarlos: el algoritmo no la genera. Sube $n$ de 4 a 256 y mira cómo se estrechan las cuñas y crece la fracción azul; la gráfica inferior la muestra para cada $n$. Con $n = 128$, $r$ y $v$ son los del artículo de Marsaglia y Tsang.">
+  <ZigguratLayers client:visible />
+</Figure>
+
+La fracción de intentos que resuelve la vía rápida es $\frac1n\sum_{i=0}^{n-1} x_{i+1}/x_i$, porque la capa $i$ se elige con probabilidad $1/n$ y, dentro de ella, $x$ es uniforme en $[0, x_i]$. La celda siguiente la calcula para cada $n$: con 128 capas es el 97.2 % y con 256, el 98.5 %. NumPy usa en `Generator` un Ziggurat de 256 capas para la normal, la exponencial y la gamma, y su documentación lo presenta como de 2 a 10 veces más rápido que los métodos de la interfaz heredada.
+
+En la GPU la cuenta cambia. El Ziggurat y el rechazo son algoritmos con ramas: si un hilo de un warp cae en la cuña y los otros 31 no, todos esperan a que termine. Por eso las bibliotecas para GPU prefieren métodos sin ramas: la documentación de cuRAND indica que sus funciones de normales por parejas (`curand_normal2`) usan Box-Muller.
+
+Una vez tienes normales estándar independientes, cualquier normal multivariante $\Normal(\vb{\mu}, \mat{\Sigma})$ sale de un producto por el factor de Cholesky de $\mat{\Sigma}$ (<Ref to="m04.gaussian-sampling-cholesky">muestreo gaussiano con Cholesky</Ref>); el coste de generar las normales queda en segundo plano frente al de esa multiplicación.
+
+### Laboratorio: normales
+
+```python run title="Box-Muller, polar y un Ziggurat simplificado"
+import numpy as np, time, math
+from scipy import stats, special
+
+g = np.random.default_rng(11)
+n = 200_000
+
+def box_muller(n):
+    u1, u2 = 1.0 - g.random(n // 2), g.random(n // 2)    # u1 en (0, 1]: nunca log(0)
+    r = np.sqrt(-2 * np.log(u1))
+    return np.concatenate([r * np.cos(2 * np.pi * u2), r * np.sin(2 * np.pi * u2)])
+
+def polar(n):
+    out, total = [], 0
+    while total < n:
+        v = g.uniform(-1, 1, size=(int(0.66 * (n - total)) + 16, 2))
+        s = (v ** 2).sum(1)
+        ok = (s < 1) & (s > 0)
+        v, s = v[ok], s[ok]
+        k = v * np.sqrt(-2 * np.log(s) / s)[:, None]
+        out.append(k.ravel()); total += k.size
+    return np.concatenate(out)[:n]
+
+# tablas del Ziggurat (n = 128) por bisección sobre r
+f = lambda x: np.exp(-0.5 * x * x)
+finv = lambda y: np.sqrt(-2 * np.log(y))
+cola = lambda r: np.sqrt(np.pi / 2) * special.erfc(r / np.sqrt(2))
+def tablas(N):
+    def construir(r):
+        v = r * f(r) + cola(r); xs = [r]
+        for _ in range(N - 2):
+            y = v / xs[-1] + f(xs[-1])
+            if y >= 1: return None, v
+            xs.append(finv(y))
+        return xs, v
+    lo, hi = 0.5, 10.0
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        xs, v = construir(mid)
+        if xs is None or xs[-1] * (1 - f(xs[-1])) < v: lo = mid
+        else: hi = mid
+    xs, v = construir(hi)
+    return hi, v, np.array([v / f(hi)] + xs + [0.0])
+for N in (8, 32, 128, 256):
+    r, v, X = tablas(N)
+    print(f"n = {N:3d}: r = {r:.6f}, v = {v:.6e}, vía rápida = {np.mean(X[1:] / X[:-1]):.4f}")
+r, v, X = tablas(128)
+
+def via_lenta(i, xi):
+    """Intento que no ha pasado la vía rápida: cola (capa 0) o cuña. None si se rechaza."""
+    if i == 0:
+        while True:                                    # cola de Marsaglia (1964)
+            a, b = -math.log(1 - g.random()) / r, -math.log(1 - g.random())
+            if 2 * b > a * a:
+                return r + a
+    y = f(X[i]) + g.random() * (f(X[i + 1]) - f(X[i]))
+    return xi if y < f(xi) else None
+
+def intento_completo():
+    while True:
+        i = int(g.integers(0, 128)); xi = g.random() * X[i]
+        if xi < X[i + 1]:
+            return xi
+        v = via_lenta(i, xi)
+        if v is not None:
+            return v
+
+def ziggurat(n):
+    capa = g.integers(0, 128, n)
+    x = g.random(n) * X[capa]
+    rapida = x < X[capa + 1]                           # la comparación de la vía rápida, vectorizada
+    out = x.copy()
+    lentas = np.flatnonzero(~rapida)
+    for k in lentas:                                   # cada intento lento se resuelve, uno a uno, en Python
+        v = via_lenta(int(capa[k]), x[k])
+        out[k] = v if v is not None else intento_completo()   # si se rechaza, se repite el algoritmo entero
+    signo = np.where(g.random(n) < 0.5, -1.0, 1.0)
+    return signo * out, rapida.mean(), len(lentas)
+
+for nombre, fn in [("Box-Muller", box_muller), ("polar", polar), ("NumPy (Ziggurat 256)", g.standard_normal)]:
+    t0 = time.perf_counter(); z = fn(n); dt = time.perf_counter() - t0
+    print(f"{nombre:22s} KS p = {stats.kstest(z, 'norm').pvalue:.3f}   {dt / n * 1e9:6.1f} ns por muestra")
+t0 = time.perf_counter(); z, frac, lentas = ziggurat(n); dt = time.perf_counter() - t0
+print(f"{'Ziggurat simplificado':22s} KS p = {stats.kstest(z, 'norm').pvalue:.3f}   {dt / n * 1e9:6.1f} ns por muestra"
+      f"   (vía rápida {frac:.3f}; {lentas} intentos lentos en Python)")
+```
+
+Los $r$ y $v$ para $n = 128$ coinciden con los del artículo de Marsaglia y Tsang ($r = 3.442620$, $v = 9.912563\times 10^{-3}$), y los cuatro muestreadores pasan la prueba de Kolmogorov-Smirnov. Los tiempos, en cambio, hay que leerlos con cuidado: en NumPy lo que importa es cuántas pasadas sobre el array hace cada método, no cuántas funciones evalúa. Box-Muller y el polar vectorizados cuestan prácticamente lo mismo; el Ziggurat simplificado es varias veces más lento que ambos, porque resuelve sus intentos lentos (un 2.8 %, unos 5500 de 200000) con un bucle de Python, que es con diferencia lo más caro por elemento; y `standard_normal`, que es un Ziggurat en C, gana a todos. La ventaja algorítmica del Ziggurat (casi nunca evaluar $\exp$) solo se materializa en código compilado escalar, donde cada muestra es un puñado de instrucciones.
+
+## Distribuciones discretas
+
+Para muestrear una categórica con probabilidades $p_1, \dots, p_n$ hay tres algoritmos que conviene conocer, con costes muy distintos.
+
+<Definition title="Muestreo de distribuciones discretas">
+El <Concept id="m09.discrete-sampling">muestreo de distribuciones discretas</Concept> elige el valor $i$ con probabilidad $p_i$. **Búsqueda en la CDF**: se precalculan las sumas acumuladas $P_i = p_1 + \dots + p_i$ y se devuelve el menor $i$ con $U \le P_i$ (es la inversa generalizada), por búsqueda binaria en $\bigO(\log n)$. **Método de alias**: se precalculan en $\bigO(n)$ dos tablas de tamaño $n$ y cada muestra cuesta $\bigO(1)$. **Gumbel-max**: se devuelve $\argmax_i(\log p_i + G_i)$ con $G_i$ Gumbel independientes, en $\bigO(n)$ por muestra pero sin normalizar y en paralelo.
+</Definition>
+
+### El método de alias de Walker y Vose
+
+Walker (1974) observó que cualquier distribución sobre $n$ valores se puede escribir como una mezcla uniforme de $n$ distribuciones de, como mucho, dos valores. Escala las probabilidades a $q_i = n p_i$, cuya media es 1. Las columnas con $q_i < 1$ son **pequeñas** y las demás, **grandes**. Cada paso toma una pequeña $s$ y una grande $\ell$, completa la columna $s$ hasta altura 1 con masa de $\ell$ (anotando $\text{prob}[s] = q_s$ y $\text{alias}[s] = \ell$), y resta a $\ell$ lo que ha cedido, $q_\ell \leftarrow q_\ell + q_s - 1$. Para muestrear, se elige una columna $j$ uniforme y un $U$; si $U < \text{prob}[j]$ se devuelve $j$, y si no, $\text{alias}[j]$.
+
+<Theorem title="El método de alias es correcto y se construye en O(n)">
+Para toda distribución $(p_1, \dots, p_n)$, la construcción anterior termina tras como mucho $n$ pasos con tablas $\text{prob} \in [0, 1]^n$ y $\text{alias} \in \{1, \dots, n\}^n$ tales que el muestreo devuelve $i$ con probabilidad exactamente $p_i$.
+</Theorem>
+
+<Proof>
+**Invariante.** Al empezar cada paso, la suma de las $q$ de las columnas sin cerrar es igual a su número. Al principio, $\sum_i n p_i = n$. Un paso cierra la columna $s$, que aporta $q_s$, y quita $1 - q_s$ a $\ell$: la suma baja en $q_s + (1 - q_s) = 1$ y el número de columnas abiertas también. Además $q_\ell$ sigue siendo no negativa, porque $q_\ell + q_s - 1 \ge q_s \ge 0$ al ser $q_\ell \ge 1$.
+
+**Terminación.** Si queda alguna columna pequeña abierta, por el invariante tiene que haber alguna con $q > 1$, que es grande; así que el paso siempre es posible mientras haya pequeñas. Cada paso cierra una columna, luego hay como mucho $n$ pasos, cada uno en $\bigO(1)$ con dos listas. Las columnas que quedan abiertas al final tienen todas $q = 1$ (por el invariante, si no hay pequeñas y la media es 1) y se cierran con $\text{prob} = 1$.
+
+**Corrección.** La masa de la columna $i$ nunca se crea ni se destruye: $n p_i$ se reparte entre la parte inferior de su propia columna, $\text{prob}[i]$, y las partes superiores de las columnas que la tienen como alias, $1 - \text{prob}[j]$ para cada $j$ con $\text{alias}[j] = i$. Como cada columna se elige con probabilidad $1/n$,
+
+$$
+\Pr(\text{salida} = i) = \frac1n\Big(\text{prob}[i] + \sum_{j:\ \text{alias}[j] = i}(1 - \text{prob}[j])\Big) = \frac{n p_i}{n} = p_i.
+$$
+</Proof>
+
+La versión con dos listas es la de Vose (1991), que además estudió cómo hacerla robusta en coma flotante: los redondeos pueden dejar una columna «grande» con $q_\ell = 0.9999999999$ al final, y la forma correcta de terminar es cerrar con $\text{prob} = 1$ lo que quede en cualquiera de las dos listas.
+
+<Figure title="La mesa de alias" interactive caption="Columnas escaladas $n p_i$ con la línea de altura 1. Avanza la construcción de Vose: en cada paso, la columna pequeña con borde se completa hasta 1 con el exceso de la grande, que baja y pasa a la lista que le toque. Al final todas las columnas miden 1 y tienen como mucho dos colores; la flecha indica el alias. Lanza dardos: cada uno elige columna y altura al azar, y su color es el valor que devuelve. El panel inferior compara las frecuencias con $p_i$.">
+  <AliasBuilder client:visible />
+</Figure>
+
+### El truco de Gumbel-max
+
+La distribución de Gumbel estándar tiene función de distribución $\Phi(g) = \exp(-e^{-g})$ y se muestrea por inversión: $G = -\log(-\log U)$.
+
+<Theorem title="Gumbel-max">
+Sean $a_1, \dots, a_n \in \R$ y $G_1, \dots, G_n$ Gumbel estándar independientes. Entonces $\Pr\big(\argmax_i (a_i + G_i) = k\big) = e^{a_k}/\sum_i e^{a_i}$.
+</Theorem>
+
+<Proof>
+Llama $p_i = e^{a_i}$ y $Z = \sum_i p_i$. La densidad de $G$ es $\phi(g) = e^{-g}\exp(-e^{-g})$, y $\Pr(a_i + G_i \le t) = \Phi(t - a_i) = \exp(-p_i e^{-t})$. El índice $k$ gana si $a_k + G_k = t$ y todos los demás quedan por debajo de $t$ (los empates tienen probabilidad cero):
+
+$$
+\Pr(\argmax = k) = \int_{-\infty}^{\infty} \phi(t - a_k)\prod_{i \ne k}\Phi(t - a_i)\dd t = \int_{-\infty}^{\infty} p_k e^{-t} \exp(-p_k e^{-t})\prod_{i\ne k} \exp(-p_i e^{-t}) \dd t = \int_{-\infty}^{\infty} p_k e^{-t} e^{-Z e^{-t}} \dd t.
+$$
+
+Con el cambio $s = e^{-t}$, $\dd s = -s\dd t$, la integral es $\int_0^\infty p_k e^{-Zs}\dd s = p_k/Z$.
+</Proof>
+
+Su valor práctico está en lo que **no** necesita: ni normalizar los logits (se usan $a_i$ directamente, sin softmax), ni sumas acumuladas secuenciales. Todo es elemento a elemento más un `argmax`, que en una GPU se paraleliza perfectamente. Tomar los $k$ mayores de $a_i + G_i$ da una muestra **sin reemplazamiento** (el truco de Gumbel-top-$k$), y relajar el `argmax` con un softmax con temperatura da el estimador de <Ref to="m19.gumbel-softmax">Gumbel-softmax</Ref>. Es también una de las formas de implementar el <Ref to="m21.gumbel-max-sampling">muestreo de tokens</Ref>. La trampa numérica es la de antes: si $U = 1$, $-\log(-\log 1) = +\infty$ y ese token gana siempre, sin importar su logit. Genera $U$ en el intervalo abierto.
+
+### Laboratorio: discretas y velocidad
+
+```python run title="CDF, alias y Gumbel-max"
+import numpy as np, time
+from scipy import stats
+
+g = np.random.default_rng(5)
+V = 2000                                              # un «vocabulario» con ley de Zipf
+p = 1 / np.arange(1, V + 1) ** 1.1
+p /= p.sum()
+n = 200_000
+
+def por_cdf(p, n):
+    return np.searchsorted(np.cumsum(p), g.random(n), side="right").clip(max=len(p) - 1)
+
+def alias_walker(p):
+    """Construcción directa O(n²): en cada paso, la columna abierta más baja y la más alta."""
+    m = len(p)
+    q = p * m
+    prob, alias = np.ones(m), np.arange(m)
+    abierta = np.ones(m, dtype=bool)
+    for _ in range(m - 1):
+        s = np.where(abierta, q, np.inf).argmin()
+        l = np.where(abierta, q, -np.inf).argmax()
+        if q[s] >= 1 - 1e-12: break
+        prob[s], alias[s], abierta[s] = q[s], l, False
+        q[l] -= 1 - q[s]
+    return prob, alias
+
+def por_alias(prob, alias, n):
+    j = g.integers(0, len(prob), n)
+    return np.where(g.random(n) < prob[j], j, alias[j])
+
+def por_gumbel(logits, n, lote=500):
+    out = []
+    for _ in range(n // lote):
+        u = g.random((lote, len(logits)))
+        u = np.where(u == 0.0, np.finfo(float).tiny, u)   # U en (0, 1): ni −∞ ni +∞
+        out.append(np.argmax(logits - np.log(-np.log(u)), axis=1))
+    return np.concatenate(out)
+
+t0 = time.perf_counter(); prob, alias = alias_walker(p); t_tabla = time.perf_counter() - t0
+logits = np.log(p) + 3.7                              # una constante cualquiera: Gumbel-max no normaliza
+for nombre, fn in [("CDF + búsqueda binaria", lambda: por_cdf(p, n)),
+                   ("alias", lambda: por_alias(prob, alias, n)),
+                   ("Gumbel-max", lambda: por_gumbel(logits, n // 40))]:
+    t0 = time.perf_counter(); x = fn(); dt = time.perf_counter() - t0
+    obs = np.bincount(x, minlength=V)[:50]             # las 50 categorías más probables, más el resto
+    esp = p[:50] * len(x)
+    obs = np.append(obs, len(x) - obs.sum()); esp = np.append(esp, len(x) - esp.sum())
+    print(f"{nombre:24s} χ² p = {stats.chisquare(obs, esp).pvalue:.3f}   {dt / len(x) * 1e9:8.1f} ns por muestra")
+print(f"construcción de la mesa de alias (versión O(n²) de esta celda): {t_tabla * 1e3:.0f} ms para n = {V}")
+```
+
+Los tres pasan la prueba de chi-cuadrado. En coste por muestra, el alias es varias veces más rápido que la búsqueda binaria, que da unos $\log_2 2000 \approx 11$ pasos por muestra frente a una consulta y una comparación. Gumbel-max es cientos de veces más caro que ambos aquí, porque genera $V = 2000$ uniformes y dos logaritmos **por muestra**. En una GPU, con el vector de logits ya en memoria y una sola muestra por secuencia, la cuenta se invierte: Gumbel-max es una operación elemento a elemento más una reducción, sin la suma acumulada de la CDF. La construcción de la mesa de esta celda es cuadrática a propósito; en el ejercicio de código escribirás la de Vose, lineal.
+
+## En las librerías
+
+| Herramienta | Qué hay dentro | Para qué |
+|---|---|---|
+| `np.random.default_rng(semilla)` | `Generator` sobre PCG64 | el muestreo por defecto en NumPy |
+| `np.random.Generator(np.random.Philox(clave))` | Philox4x64-10 | flujos por clave, acceso aleatorio con `advance` |
+| `Generator.random`, `.integers` | 53 bits por flotante; método de Lemire para los enteros | uniformes y enteros sin sesgo |
+| `Generator.standard_normal`, `.exponential` | Ziggurat de 256 capas | normales y exponenciales |
+| `Generator.choice(a, p=...)` | categórica con probabilidades | muestreo discreto general |
+| `scipy.stats.<dist>.rvs(random_state=rng)` | métodos específicos de cada ley | muestrear cualquier distribución de SciPy |
+| `scipy.stats.sampling` | PINV, rechazo transformado (UNU.RAN) | inversión y rechazo automáticos para densidades propias |
+| `scipy.stats.kstest`, `chisquare` | pruebas de bondad de ajuste | validar un muestreador |
+| `torch.Generator(device)`, `torch.manual_seed` | Mersenne Twister en CPU, Philox en CUDA | aleatoriedad de PyTorch con estado explícito |
+| `secrets` | CSPRNG del sistema operativo | tokens, claves y contraseñas |
+
+`torch.manual_seed(s)` siembra a la vez el generador de la CPU y el de cada GPU. El de la CPU es un Mersenne Twister (su estado, `torch.Generator().get_state()`, ocupa 5056 bytes), y el de CUDA es Philox con semilla y desplazamiento. Para que una parte del código no consuma el flujo de las demás, pasa un `torch.Generator` explícito a `torch.randn(..., generator=gen)`, a `torch.multinomial` o al `DataLoader`. Este último siembra en cada trabajador el estado global de `random`, el de PyTorch y el estado global de NumPy con valores distintos, pero **no** toca los `np.random.Generator` que tu `Dataset` haya creado en su constructor: esos se copian tal cual a cada trabajador, que es el fallo de la motivación.
+
+```python run title="Un Generator copiado a cada trabajador"
+import numpy as np, pickle
+
+class Aumentaciones:
+    def __init__(self):
+        self.rng = np.random.default_rng(0)            # creado una vez, en el proceso principal
+    def __call__(self):
+        return self.rng.integers(0, 360, 4).tolist()   # cuatro ángulos de rotación
+
+ds = Aumentaciones()
+# el DataLoader envía una copia del dataset a cada trabajador (fork o pickle): la misma copia del estado
+trabajadores = [pickle.loads(pickle.dumps(ds)) for _ in range(4)]
+print("copias:", [w() for w in trabajadores])
+
+# corrección: cada trabajador deriva su propio flujo de la semilla raíz y de su índice
+raiz = np.random.SeedSequence(0)
+for w, hijo in zip(trabajadores, raiz.spawn(4)):
+    w.rng = np.random.default_rng(hijo)               # lo que haría un worker_init_fn
+print("con SeedSequence.spawn:", [w() for w in trabajadores])
+```
+
+## Errores típicos
+
+<Warning title="Usar el estado global en código paralelo o en librerías">
+`np.random.seed` y `random.seed` fijan un único estado que consume todo el proceso, incluidas las librerías que importas. Cualquier llamada adicional desplaza todo lo que viene después, y en código paralelo el orden de consumo depende de la planificación. Crea un `Generator` explícito por componente y pásalo como argumento; para varios procesos, deriva sus semillas con `SeedSequence.spawn`.
+</Warning>
+
+<Warning title="Enteros en un rango con el operador módulo">
+`x % n` sobre palabras de $w$ bits favorece a los restos menores que $2^w \bmod n$, con un sesgo relativo de hasta $n/2^w$. Es despreciable para un dado y enorme cuando $n$ se acerca a $2^w$. Usa `Generator.integers` (método de Lemire), `random.randrange` o `secrets.randbelow`, que rechazan lo necesario.
+</Warning>
+
+<Warning title="Uniformes que pueden valer 0 antes de un logaritmo">
+Las conversiones estándar dan $u \in [0, 1)$, con $\Pr(u = 0) = 2^{-53}$ en `float64` y $2^{-24}$ en `float32`, que en $10^8$ muestras ya no es despreciable. `-log(u)`, Box-Muller con `log(u1)` o el ruido de Gumbel devuelven entonces $\pm\infty$. Usa `log1p(-u)`, genera en el intervalo abierto o comprueba qué intervalo devuelve tu librería.
+</Warning>
+
+<Warning title="random o numpy.random para secretos">
+Mersenne Twister, PCG y cualquier generador estadístico son predecibles a partir de unas pocas salidas. Para tokens, contraseñas, claves o identificadores que no se deben adivinar, usa `secrets` (o el CSPRNG del sistema). Los analizadores estáticos como Bandit detectan el uso de `random` en estos contextos.
+</Warning>
+
+<Warning title="La misma semilla de NumPy en todos los trabajadores del DataLoader">
+Un `np.random.Generator` creado en el constructor del `Dataset` se copia con su estado a cada trabajador, y todos producen las mismas aumentaciones. Las versiones antiguas de PyTorch hacían lo mismo con el estado global de NumPy. Deriva el flujo de cada trabajador en un `worker_init_fn` a partir de `torch.utils.data.get_worker_info().seed` o de `SeedSequence.spawn`, y compruébalo imprimiendo las primeras aumentaciones de cada trabajador.
+</Warning>
+
+## Conexiones
+
+- Los estimadores de <Ref to="m09.monte-carlo-estimator">Monte Carlo</Ref> de la lección siguiente consumen estos muestreadores, y su error se analiza suponiendo que los uniformes son independientes, que es exactamente lo que un generador debe imitar.
+- El <Ref to="m29.randomized-qmc">quasi-Monte Carlo aleatorizado</Ref> sustituye los uniformes por sucesiones de baja discrepancia, y las técnicas de reducción de varianza como el <Ref to="m29.stratified-sampling">muestreo estratificado</Ref> se construyen sobre la inversión.
+- <Ref to="m14.metropolis-hastings">Metropolis-Hastings</Ref> y <Ref to="m14.gibbs-sampling">Gibbs</Ref> usan uniformes para aceptar y propuestas generadas con estos algoritmos; son la respuesta al colapso del rechazo en dimensión alta.
+- El muestreo de tokens con <Ref to="m21.temperature-sampling">temperatura</Ref>, top-$k$ y top-$p$ es muestreo de una categórica: CDF o Gumbel-max sobre logits modificados.
+- La gestión de semillas para que un experimento sea reproducible, en <Ref to="m00.prng-generators-streams">generadores y flujos</Ref>, se apoya en `SeedSequence`, los saltos y los generadores por contador de esta lección.
+- La diferencia entre un PRNG y un generador criptográfico es crítica en privacidad; la <Ref to="m30.randomized-response">respuesta aleatorizada</Ref> y los mecanismos de privacidad diferencial necesitan ruido que nadie pueda predecir.
+
+## Ejercicios
+
+<NumericExercise id="tasa-rechazo-beta" title="Tasa de aceptación con la mejor M" difficulty={2} question="Quieres muestrear $f = \mathrm{Beta}(2, 5)$, con densidad $30x(1-x)^4$ en $[0, 1]$, por rechazo con la propuesta $g = \mathrm{Beta}(2, 4)$, de densidad $20x(1-x)^3$. Con la menor constante $M$ válida, ¿qué fracción de las propuestas se acepta en media?" answer={0.6666666667} rtol={0.002} hints={[String.raw`La menor constante válida es $M^* = \sup_x f(x)/g(x)$.`, String.raw`Simplifica el cociente: los factores $x(1-x)^3$ se cancelan.`]} solution="El cociente es $f(x)/g(x) = \frac{30x(1-x)^4}{20x(1-x)^3} = 1.5\,(1 - x)$, decreciente en $[0, 1]$, con supremo $M^* = 1.5$ cuando $x \to 0$. La tasa de aceptación es $1/M^* = 2/3 \approx 0.667$: dos de cada tres propuestas se aceptan, y el número de propuestas por muestra es geométrico de media $1.5$. Compara con la propuesta uniforme, que exige $M = f(1/5) = 2.4576$ y acepta solo el 40.7 %." commonMistakes={{ "0.4069": String.raw`Esa es la tasa con la propuesta uniforme ($1/2.4576$). Con $g = \mathrm{Beta}(2, 4)$ el cociente $f/g$ es mucho más plano.`, "1.5": "$1.5$ es $M^*$, el número medio de propuestas por muestra aceptada; la fracción aceptada es su inverso.", "0.3333333333": "$1 - 1/M$ es la fracción que se **rechaza**." }} />
+
+<NumericExercise id="bola-en-cubo" title="La bola dentro del cubo en diez dimensiones" difficulty={2} question="Generas puntos uniformes en el cubo $[-1, 1]^{10}$ y te quedas con los que caen en la bola unidad (el rechazo más sencillo para muestrear la bola). ¿Qué fracción de los puntos se acepta?" answer={0.00249039457} rtol={0.002} hints={[String.raw`La aceptación es el cociente de volúmenes $V_{10}/2^{10}$.`, String.raw`$V_d = \pi^{d/2}/\Gamma(d/2 + 1)$, y $\Gamma(6) = 5! = 120$.`]} solution="$V_{10} = \pi^5/\Gamma(6) = \pi^5/120 \approx 2.5502$, y el cubo tiene volumen $2^{10} = 1024$. La fracción aceptada es $2.5502/1024 \approx 0.00249$: hacen falta unas 402 propuestas por punto. En $d = 2$ era $\pi/4 \approx 0.785$; casi todo el volumen del cubo de dimensión alta está en sus esquinas." commonMistakes={{ "2.550164040": String.raw`Ese es el volumen de la bola, $\pi^5/120$; falta dividir por el volumen del cubo, $2^{10}$.`, "401.5427965": "Ese es el número medio de propuestas por muestra aceptada, $2^{10}/V_{10}$: el inverso de lo que se pide.", "0.0009765625": "$1/2^{10}$ sería la fracción si la bola tuviera volumen 1." }} />
+
+<NumericExercise id="sesgo-modulo" title="El sesgo de un módulo" difficulty={2} question="Un generador produce bytes uniformes, $x \in \{0, \dots, 255\}$, y eliges un número del 0 al 99 con $r = x \bmod 100$. ¿Cuál es la probabilidad exacta de obtener $r = 42$?" answer={0.01171875} rtol={0.001} hints={["¿Cuántos valores de $x$ entre 0 y 255 dejan resto 42 al dividir por 100?"]} solution="Los $x$ con resto 42 son $42$, $142$ y $242$: tres de 256, probabilidad $3/256 = 0.0117$. En cambio $r = 70$ solo sale con $x = 70$ y $x = 170$, probabilidad $2/256 = 0.0078$. Los restos $0, \dots, 55$ (los menores que $256 \bmod 100 = 56$) son un 50 % más probables que los demás. La solución por rechazo descarta los $x \ge 200$ y reintenta." commonMistakes={{ "0.01": "Eso sería sin sesgo. 256 no es múltiplo de 100, así que no todos los restos tienen el mismo número de preimágenes.", "0.0078125": "Esa es la probabilidad de los restos de 56 a 99, que solo tienen dos preimágenes. El 42 tiene tres: 42, 142 y 242." }} />
+
+<NumericExercise id="rechazo-lemire" title="¿Cuánto rechaza Lemire?" difficulty={3} question="Con palabras de $w = 32$ bits, el método de Lemire genera enteros en $\{0, \dots, n - 1\}$ con $n = 6\times 10^8$. ¿Con qué probabilidad rechaza una palabra?" answer={0.02211129665} rtol={0.002} hints={[String.raw`Se rechaza cuando la palabra baja del producto es menor que $t = 2^{32} \bmod n$.`, String.raw`$2^{32} = 4294967296$; cuenta cuántas veces cabe $6\times 10^8$.`]} solution="$2^{32} = 4294967296 = 7\cdot 6\times 10^8 + 94967296$, así que $t = 94967296$ y la probabilidad de rechazo es $t/2^{32} \approx 0.0221$. Es menor que la cota $n/2^{32} \approx 0.1397$. Sin el rechazo, los restos tendrían 7 u 8 preimágenes: un sesgo de hasta el 14 % entre valores." commonMistakes={{ "0.1396983862": String.raw`Esa es la cota $n/2^{32}$, no la probabilidad exacta: se rechaza con probabilidad $t/2^{32}$, y $t = 2^{32} \bmod n$ es menor que $n$.`, "0": "Lemire no evita el rechazo; evita la división en casi todos los casos. Sin rechazo no puede ser exacto, porque $n$ no divide a $2^{32}$.", "0.8603016138": "Esa es la probabilidad de aceptar." }} />
+
+<NumericExercise id="ceros-float32" title="Ceros exactos en float32" difficulty={2} question="Generas $10^9$ uniformes en `float32` con la conversión estándar $u = \lfloor x/2^8 \rfloor\cdot 2^{-24}$ a partir de palabras $x$ de 32 bits uniformes. ¿Cuántos valen exactamente 0, en media?" answer={59.6046447754} rtol={0.002} hints={[String.raw`$u = 0$ si y solo si $\lfloor x/2^8\rfloor = 0$.`]} solution="$u = 0$ exactamente cuando los 24 bits altos de $x$ son cero, con probabilidad $2^{-24} \approx 5.96\times 10^{-8}$. En $10^9$ muestras se esperan $10^9/2^{24} \approx 59.6$ ceros, y cada uno convierte $-\log u$ en $+\infty$. Por eso hay que usar $1 - u$ o el intervalo abierto." commonMistakes={{ "0.2328306437": String.raw`Eso supondría que los 32 bits llegan al flotante. Un float32 con esta conversión solo usa 24, así que $\Pr(u = 0) = 2^{-24}$, no $2^{-32}$.`, "0": "La conversión devuelve valores en $[0, 1)$, que incluye el 0. Es raro en cada muestra pero no imposible, y $10^9$ muestras es mucho." }} />
+
+<ProofExercise id="correccion-rechazo" title="Por qué funciona el rechazo" difficulty={3} statement="Sean $f$ y $g$ densidades en $\R$ con $f \le M g$. Si se generan pares independientes $Y_k \sim g$, $U_k \sim \mathrm{Unif}(0, 1)$ y se acepta el primero con $U_k \le f(Y_k)/(M g(Y_k))$, el valor aceptado tiene densidad $f$ y el número $N$ de pares usados es geométrico de media $M$." setup="Llama $A$ al suceso «el par $(Y, U)$ se acepta» para un par genérico y $F(x) = \int_{-\infty}^x f$." steps={[
+  { prompt: String.raw`¿Cuánto vale $\Pr(Y \le x,\ A)$?`, options: [String.raw`$\int_{-\infty}^x g(y)\,\frac{f(y)}{M g(y)}\dd y = F(x)/M$: se condiciona a $Y = y$ y se integra la probabilidad de aceptar.`, String.raw`$\Pr(Y \le x)\Pr(A) = G(x)/M$, porque $Y$ y $U$ son independientes.`, String.raw`$\int_{-\infty}^x f(y)\dd y = F(x)$, porque solo se aceptan puntos bajo $f$.`], answer: 0, optionNotes: [String.raw`Correcto. Dado $Y = y$, aceptar tiene probabilidad $\Pr(U \le f(y)/(Mg(y))) = f(y)/(Mg(y))$, que está en $[0, 1]$ precisamente porque $f \le Mg$. Donde $g(y) = 0$ también $f(y) = 0$ y no hay contribución.`, String.raw`$Y$ y $U$ son independientes, pero $Y$ y el suceso $A$ no lo son: $A$ depende de $Y$ a través de $f(Y)/(Mg(Y))$. Esa dependencia es justo lo que corrige la ley de $Y$.`, String.raw`Falta el factor $g(y)$ de la propuesta y la probabilidad de aceptación: no todos los puntos se proponen con la misma frecuencia.`] },
+  { prompt: String.raw`¿Cuánto vale $\Pr(A)$?`, options: [String.raw`$1/M$: es el límite de lo anterior cuando $x \to \infty$, porque $F(\infty) = 1$.`, String.raw`$1 - 1/M$.`, String.raw`$\sup_x f(x)/g(x)$.`], answer: 0, optionNotes: [String.raw`Correcto. Y como $\Pr(A) \le 1$, se deduce de paso que $M \ge 1$ siempre.`, "Esa es la probabilidad de **rechazar** un par.", String.raw`Eso es $M^*$, la menor constante válida, un número mayor o igual que 1; no puede ser una probabilidad salvo que valga exactamente 1.`] },
+  { prompt: String.raw`¿Qué ley tiene el valor aceptado?`, options: [String.raw`$\Pr(Y \le x \given A) = \frac{F(x)/M}{1/M} = F(x)$, y el primer par aceptado tiene esa misma ley porque los pares son independientes e idénticamente distribuidos.`, String.raw`$\Pr(Y \le x \given A) = F(x)/M$, así que hay que reescalar las muestras por $M$.`, String.raw`La de $g$, porque las muestras aceptadas son propuestas de $g$.`], answer: 0, optionNotes: [String.raw`Correcto. El paso del par genérico al primer par aceptado se justifica sumando sobre $N = k$: $\Pr(X \le x, N = k) = (1 - 1/M)^{k-1}\Pr(Y \le x, A)$, y al sumar en $k$ queda $F(x)$.`, String.raw`Se ha olvidado dividir por $\Pr(A)$ al condicionar: la probabilidad condicionada es un cociente.`, String.raw`Son propuestas de $g$, pero filtradas: el filtro depende de $Y$ y cambia su ley de $g$ a $f$.`] },
+  { prompt: String.raw`¿Cuál es la ley de $N$, el número de pares hasta el primero aceptado?`, options: [String.raw`Geométrica: cada par se acepta con probabilidad $1/M$ independientemente de los anteriores, así que $\Pr(N = k) = (1 - 1/M)^{k-1}/M$ y $\E[N] = M$.`, String.raw`Poisson de media $M$, porque cuenta sucesos raros.`, String.raw`Constante e igual a $\lceil M\rceil$.`], answer: 0, optionNotes: [String.raw`Correcto: es el primer éxito de ensayos de Bernoulli independientes de parámetro $1/M$. Y por la factorización del paso anterior, $N$ y el valor aceptado son independientes.`, String.raw`$N \ge 1$ cuenta ensayos hasta el primer éxito, no éxitos en un intervalo; su ley es geométrica. Por ejemplo, $\Pr(N = 1) = 1/M$, que una Poisson no reproduce.`, "El número de intentos es aleatorio: puede aceptarse el primero o hacer falta muchos más. Solo su media es $M$."] }
+]} conclusion="El valor aceptado tiene densidad $f$, es independiente del número de intentos, y ese número es geométrico de media $M$. Por eso la mejor constante es $M^* = \sup f/g$, y todo el arte del rechazo está en elegir $g$ para que $M^*$ sea pequeña." />
+
+<Quiz id="semillas-mersenne" title="Treinta y dos procesos" difficulty={2} question="Lanzas 32 procesos de una simulación, y el proceso $i$ crea su Mersenne Twister con la semilla `semilla_base + i`. ¿Qué afirmaciones son correctas?" options={["Con un periodo de $2^{19937} - 1$ no puede haber ningún problema: los flujos no se solaparán nunca.", "Si otro experimento usa `semilla_base + 1`, sus procesos 0 a 30 repetirán exactamente los flujos de los procesos 1 a 31 de este.", "Que las semillas sean distintas no garantiza flujos independientes: eso depende de cómo convierte el generador la semilla en estado, y en un congruencial semillas consecutivas dan flujos atados.", "Una alternativa correcta es derivar las 32 semillas con `SeedSequence(semilla_base).spawn(32)`, o usar Philox con 32 claves distintas.", "Basta con descartar los primeros 1000 números de cada proceso."]} answer={[1, 2, 3]} optionNotes={["Falso. El periodo dice cuántos números hay en el ciclo, no dónde empieza cada flujo dentro de él. Dos semillas pueden caer cerca, y semillas que coinciden entre experimentos dan exactamente el mismo flujo.", "Cierto: es el problema de contabilidad. La semilla de un proceso identifica a la vez el experimento y el proceso, y las dos cosas se mezclan al sumar.", "Cierto. La calidad de un generador se garantiza para un flujo; la relación entre flujos con semillas próximas depende de la inicialización. Mersenne Twister, además, mezcla despacio desde estados con muchos ceros.", "Cierto. SeedSequence pasa la raíz y la posición en el árbol por una función de mezcla con avalancha; con Philox, cada clave es una permutación distinta del espacio de contadores.", "Falso. Descartar números no cambia la relación entre flujos: si dos semillas dan flujos relacionados o iguales, lo siguen siendo después del descarte."]} explanation="El problema no es la calidad del generador, sino la forma de obtener muchos flujos de una semilla. Las soluciones correctas separan la identidad del experimento de la posición del proceso y usan una mezcla de buena calidad (SeedSequence), saltos garantizados (`jumped`) o claves de un generador por contador." />
+
+<Quiz id="por-que-contador" title="¿Por qué contadores en la GPU?" difficulty={2} question="¿Cuál es la razón principal por la que cuRAND, PyTorch en CUDA y JAX usan generadores basados en contador como Philox o Threefry?" options={["Porque pasan más pruebas estadísticas que cualquier generador con estado.", "Porque el número $i$-ésimo es una función pura de (clave, $i$): cada hilo calcula los suyos sin estado compartido, sin coordinación y con el mismo resultado sea cual sea el número de hilos.", "Porque son criptográficamente seguros, al derivar de cifrados de bloques.", "Porque tienen un periodo más largo que Mersenne Twister."]} answer={1} optionNotes={["PCG64 o xoshiro256** también pasan BigCrush. La calidad estadística es una condición, no lo que los distingue.", "Correcto. Es la propiedad que necesitan miles de hilos: acceso aleatorio al flujo, estado mínimo en registros y reproducibilidad independiente de la planificación.", "Falso: sus autores advierten que no son adecuados para criptografía, porque reducen las rondas al mínimo que pasa las pruebas estadísticas.", "Philox4x32 tiene un periodo de $2^{128}$ por clave, mucho menor que $2^{19937} - 1$. El periodo no es el motivo."]} explanation="El diseño por contador convierte la generación en una función sin estado, $x_i = g_k(i)$, que es exactamente lo que necesita un modelo de ejecución con decenas de miles de hilos." />
+
+<Quiz id="propuesta-colas" title="Elegir la propuesta" difficulty={2} question="Quieres muestrear por rechazo una distribución de Cauchy estándar, $f(x) = 1/(\pi(1 + x^2))$. ¿Qué propuesta permite hacerlo?" options={[String.raw`Una normal $\Normal(0, \sigma^2)$ con $\sigma$ grande, para cubrir las colas.`, String.raw`Una Cauchy de escala 2, de densidad $g(x) = 2/(\pi(4 + x^2))$.`, "Una uniforme en $[-L, L]$ con $L$ grande.", "Ninguna: la Cauchy no tiene media, así que el rechazo no se aplica."]} answer={1} optionNotes={[String.raw`Por grande que sea $\sigma$, $f/g$ crece como $e^{x^2/(2\sigma^2)}/x^2 \to \infty$: la normal tiene colas mucho más ligeras y no existe $M$.`, String.raw`Correcto: $f(x)/g(x) = \frac{4 + x^2}{2(1 + x^2)}$, que decrece de 2 (en $x = 0$) a $1/2$. Así que $M = 2$ y se acepta la mitad de las propuestas. (Por supuesto, la Cauchy se muestrea mejor por inversión.)`, String.raw`La uniforme tiene densidad cero fuera de $[-L, L]$, donde $f > 0$: no cubre las colas y no existe $M$.`, String.raw`El rechazo no necesita momentos: solo $f \le Mg$. La falta de media afecta a los promedios de las muestras, no a cómo se generan.`]} explanation="La condición $f \le Mg$ exige que $g$ tenga colas al menos tan pesadas como $f$. Las normales y las uniformes nunca sirven como propuesta para una ley de colas pesadas." />
+
+<CodeExercise id="alias-vose" title="El método de alias de Vose" difficulty={3} prompt="Implementa `construir_alias(p)`, que reciba un array de probabilidades (no negativas, suma 1) y devuelva `(prob, alias)` con el algoritmo de Vose en $\bigO(n)$: escala a $q_i = n p_i$, reparte los índices en dos listas (pequeños con $q < 1$ y grandes), y mientras haya de los dos tipos saca uno de cada, cierra el pequeño y devuelve el grande a la lista que le corresponda. Lo que quede al final en cualquiera de las listas se cierra con `prob = 1` (son redondeos). Implementa también `muestrear_alias(prob, alias, n, rng)`, vectorizado, que devuelva `n` índices: columna `j` uniforme y `j` si `rng.random() < prob[j]`, si no `alias[j]`." starter={`import numpy as np
+
+def construir_alias(p):
+    p = np.asarray(p, dtype=float)
+    n = len(p)
+    prob = np.ones(n)
+    alias = np.arange(n)
+    # tu código: q = n p, listas de pequeños y grandes, y el bucle de Vose
+    return prob, alias
+
+def muestrear_alias(prob, alias, n, rng):
+    # tu código: columnas uniformes y una comparación por muestra
+    return np.zeros(n, dtype=int)`} tests={`import numpy as np
+from scipy import stats
+
+def _reconstruir(prob, alias):
+    n = len(prob)
+    r = np.array(prob, dtype=float).copy()
+    for j in range(n):
+        r[alias[j]] += 1 - prob[j]
+    return r / n
+
+def test_tablas_validas():
+    "prob en [0, 1], alias en rango y la mezcla reconstruye p exactamente"
+    for p in ([0.3, 0.25, 0.2, 0.12, 0.08, 0.05], [0.5, 0.5], [1.0], [0.1] * 10, [0.7, 0.1, 0.1, 0.1]):
+        prob, alias = construir_alias(p)
+        prob, alias = np.asarray(prob), np.asarray(alias)
+        assert prob.shape == (len(p),) and alias.shape == (len(p),), "prob y alias deben tener longitud n"
+        assert np.all((prob >= -1e-12) & (prob <= 1 + 1e-12)), f"prob fuera de [0, 1]: {prob}"
+        assert np.all((alias >= 0) & (alias < len(p))), f"alias fuera de rango: {alias}"
+        assert np.allclose(_reconstruir(prob, alias), p, atol=1e-12), f"la mesa no reconstruye p = {p}"
+
+def test_ceros_y_aleatorias():
+    "Probabilidades nulas y 100 distribuciones aleatorias de tamaño hasta 500"
+    rng = np.random.default_rng(0)
+    p = np.array([0.0, 0.5, 0.0, 0.5])
+    prob, alias = construir_alias(p)
+    assert np.allclose(_reconstruir(prob, alias), p, atol=1e-12)
+    for _ in range(100):
+        m = int(rng.integers(1, 500))
+        p = rng.dirichlet(np.full(m, 0.3))
+        prob, alias = construir_alias(p)
+        assert np.allclose(_reconstruir(np.asarray(prob), np.asarray(alias)), p, atol=1e-10)
+
+def test_frecuencias_chi2():
+    "Las frecuencias de 200 000 muestras pasan una prueba de chi-cuadrado"
+    p = np.array([0.3, 0.25, 0.2, 0.12, 0.08, 0.05])
+    prob, alias = construir_alias(p)
+    x = np.asarray(muestrear_alias(prob, alias, 200_000, np.random.default_rng(1)))
+    assert x.shape == (200_000,), "muestrear_alias debe devolver n índices"
+    cuentas = np.bincount(x, minlength=len(p))
+    pv = stats.chisquare(cuentas, 200_000 * p).pvalue
+    assert pv > 1e-4, f"las frecuencias no siguen p (p-valor {pv:.1e}): {cuentas / 200_000}"
+
+def test_lineal():
+    "Construye la mesa de n = 200 000 categorías en poco tiempo (O(n))"
+    import time
+    p = np.random.default_rng(2).random(200_000); p /= p.sum()
+    t0 = time.perf_counter()
+    prob, alias = construir_alias(p)
+    dt = time.perf_counter() - t0
+    assert dt < 3.0, f"tarda {dt:.1f} s: ¿es lineal?"
+    assert np.allclose(_reconstruir(np.asarray(prob), np.asarray(alias)), p, atol=1e-12)`} solution={`import numpy as np
+
+def construir_alias(p):
+    p = np.asarray(p, dtype=float)
+    n = len(p)
+    q = (p * n).tolist()
+    prob = [1.0] * n
+    alias = list(range(n))
+    pequenos = [i for i in range(n) if q[i] < 1.0]
+    grandes = [i for i in range(n) if q[i] >= 1.0]
+    while pequenos and grandes:
+        s = pequenos.pop()
+        l = grandes.pop()
+        prob[s] = q[s]
+        alias[s] = l
+        q[l] = q[l] + q[s] - 1.0
+        (pequenos if q[l] < 1.0 else grandes).append(l)
+    for i in pequenos + grandes:      # redondeos: columnas que ya valen 1
+        prob[i] = 1.0
+        alias[i] = i
+    return np.array(prob), np.array(alias)
+
+def muestrear_alias(prob, alias, n, rng):
+    j = rng.integers(0, len(prob), n)
+    return np.where(rng.random(n) < prob[j], j, alias[j])`} hints={["Usa listas de Python como pilas (`append` y `pop`): cada operación es $O(1)$, y así el bucle entero es lineal.", String.raw`Al cerrar el pequeño $s$ con el grande $\ell$: prob[s] = q[s], alias[s] = l y q[l] = q[l] + q[s] - 1. Después decide si $\ell$ vuelve a grandes o pasa a pequeños.`, "El muestreo vectorizado es una línea con `np.where` sobre los índices `j` generados con `rng.integers`."]} />
+
+## Resumen
+
+<KeyIdea>Un generador pseudoaleatorio es una función determinista de un estado, y su calidad es una propiedad estructural que se diseña (periodo, equidistribución, salida no lineal) y se pone a prueba (baterías estadísticas); los muestreadores convierten sus uniformes en cualquier distribución con tres ideas: invertir la función de distribución, rechazar bajo una envolvente y precalcular tablas que hagan casi todo el trabajo con una comparación.</KeyIdea>
+
+- Los congruenciales tienen estructura de retículo: las ternas de RANDU caen en 15 planos porque $a^2 \equiv 6a - 9 \pmod{2^{31}}$. Los generadores lineales sobre $\mathbb{F}_2$ (xorshift, Mersenne Twister) tienen bits con complejidad lineal acotada por su estado, y por eso fallan las pruebas de complejidad lineal y son predecibles. PCG y xoshiro rompen la linealidad con una salida no lineal.
+- Los generadores basados en contador calculan $x_i = g_k(i)$: acceso aleatorio, flujos por clave y paralelismo masivo. Son los de la GPU (Philox en cuRAND y PyTorch, Threefry en JAX). Ni ellos ni ningún PRNG estadístico son criptográficos: para secretos, `secrets`.
+- Un flotante uniforme son 53 bits escalados por $2^{-53}$, con $u = 0$ posible: usa $1 - u$ antes de un logaritmo. Un entero en un rango con `x % n` está sesgado; el método de Lemire es exacto y casi siempre cuesta una multiplicación.
+- La inversión es exacta si $F^{-1}$ es explícita, lenta con Brent y rápida con tablas, cuyo error se mide en $u$. El rechazo acepta con probabilidad $1/M$, necesita $f \le Mg$ (y falla en silencio si no se cumple) y colapsa exponencialmente con la dimensión.
+- Para normales, el método polar evita el seno y el coseno con un rechazo de aceptación $\pi/4$, y el Ziggurat resuelve el 97 % (128 capas) o el 98.5 % (256 capas) de los intentos con una comparación. Para discretas: búsqueda binaria en la CDF ($\bigO(\log n)$), alias de Vose ($\bigO(1)$ por muestra tras $\bigO(n)$ de preparación) y Gumbel-max (sin normalizar y paralelo).
