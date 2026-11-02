@@ -1,0 +1,1143 @@
+---
+lesson: m09-l14
+status: completa
+---
+
+import WengertTape from '@/widgets/m09/l14/WengertTape';
+import DualChain from '@/widgets/m09/l14/DualChain';
+import JvpPushforward from '@/widgets/m09/l14/JvpPushforward';
+
+## Motivación: derivar programas, no fórmulas
+
+En la lección anterior viste las tres formas clásicas de que un ordenador calcule derivadas, y cómo falla cada una. Las <Ref to="m09.finite-differences">diferencias finitas</Ref> pierden la mitad o un tercio de las cifras por la cancelación y obligan a elegir un paso. La <Ref to="m09.symbolic-differentiation">derivación simbólica</Ref> es exacta, pero necesita una expresión cerrada y, sin compartir subexpresiones, la derivada de un mapa logístico iterado siete veces pasaba de 2000 operaciones. Y el paso complejo es exacto hasta la precisión de máquina, pero solo para funciones holomorfas y solo da una derivada direccional por evaluación compleja.
+
+Lo que de verdad necesitas casi nunca es la derivada de una fórmula. Es la derivada de un programa:
+
+- una pérdida que recorre un lote con un bucle `for`, aplica una ReLU (que es un `if`) y llama a `logsumexp`;
+- un integrador de Runge-Kutta que avanza mil pasos y del que quieres saber cuánto cambia el estado final si tocas un parámetro;
+- un método de Newton cuyo número de iteraciones depende de los datos, dentro de una función que a su vez quieres derivar.
+
+Escribir esas derivadas a mano es lento y es la primera fuente de fallos que caza el <Ref to="m09.gradient-checking">verificador de gradientes</Ref>. La **diferenciación automática** (AD, de *automatic differentiation*) resuelve el problema con una idea casi obvia una vez vista: todo programa numérico, por complicado que sea, se ejecuta como una secuencia de operaciones elementales (sumas, productos, `exp`, `sin`...), y de cada una conocemos la derivada. Basta aplicar la <Ref to="m03.multivariable-chain-rule">regla de la cadena</Ref> a esa secuencia concreta, con números, no con símbolos.
+
+El resultado no es una aproximación: salvo el redondeo de las propias operaciones, la AD da la derivada exacta del programa ejecutado, sin paso $h$ y sin expresión intermedia que crezca. Hay dos maneras de recorrer la cadena. Esta lección construye la primera, el **modo forward**, que propaga derivadas en el mismo orden en que se ejecuta el programa; la siguiente, <Ref to="m09-l15">el modo reverse</Ref>, las propaga al revés y es la base de la retropropagación. Al terminar habrás escrito un motor de modo forward con números duales, lo habrás validado con el verificador de la lección 13 y lo habrás usado para darle a Newton un jacobiano exacto sin escribirlo y para obtener la sensibilidad de una simulación respecto a sus parámetros.
+
+## La traza de evaluación
+
+Toma la función que usan Baydin, Pearlmutter, Radul y Siskind en su revisión de 2018 como ejemplo conductor:
+
+$$
+f(x_1, x_2) = \ln x_1 + x_1 x_2 - \sin x_2 .
+$$
+
+Un ordenador no la evalúa «de golpe». Python la descompone en operaciones elementales, cada una con su resultado intermedio. Si las numeras, obtienes una lista de asignaciones.
+
+<Definition title="Traza de evaluación">
+Sea un programa que calcula $F: \R^n \to \R^m$ mediante operaciones elementales. Su <Concept id="m09.evaluation-trace">traza de evaluación</Concept> (o **lista de Wengert**) es la secuencia de asignaciones
+
+$$
+\begin{aligned}
+v_{i-n} &= x_i, && i = 1, \dots, n \quad \text{(entradas)},\\
+v_i &= \varphi_i\big((v_j)_{j \prec i}\big), && i = 1, \dots, \ell \quad \text{(intermedios)},\\
+y_{m-i} &= v_{\ell - i}, && i = m - 1, \dots, 0 \quad \text{(salidas)},
+\end{aligned}
+$$
+
+donde cada $\varphi_i$ es una operación elemental (suma, producto, cociente, $\exp$, $\ln$, $\sin$...) con derivadas parciales conocidas, y $j \prec i$ significa que $v_i$ depende directamente de $v_j$, lo que exige $j < i$. Las relaciones $j \prec i$ definen un <Ref to="m01.dag">grafo dirigido acíclico</Ref> (el **grafo de cómputo**) cuyos nodos son las variables, y el orden $1, 2, \dots, \ell$ es un orden topológico de ese grafo.
+</Definition>
+
+La notación, con las entradas en índices no positivos, es la de Griewank y Walther, y la usan también Baydin et al. Para el ejemplo en el punto $(x_1, x_2) = (2, 5)$:
+
+| Variable | Definición | Valor |
+|---|---|---|
+| $v_{-1}$ | $x_1$ | $2$ |
+| $v_0$ | $x_2$ | $5$ |
+| $v_1$ | $\ln v_{-1}$ | $0.693147$ |
+| $v_2$ | $v_{-1} \cdot v_0$ | $10$ |
+| $v_3$ | $\sin v_0$ | $-0.958924$ |
+| $v_4$ | $v_1 + v_2$ | $10.693147$ |
+| $v_5$ | $v_4 - v_3$ | $11.652071$ |
+
+La salida es $y = v_5 \approx 11.652$. Tres observaciones que importan para todo lo que sigue:
+
+1. **La traza depende de la ejecución, no solo del texto del programa.** Un bucle de 1000 pasos aparece desenrollado en 1000 grupos de instrucciones; un `if` aparece solo con la rama que se ejecutó. Para un programa sin ramas ni bucles dependientes de los datos, la traza es siempre la misma; para los demás, cambia con la entrada.
+2. **Compartir es gratis.** $x_1$ se usa dos veces, en $v_1$ y en $v_2$, pero es una sola variable. Si $x_1 x_2$ apareciera dos veces en la expresión, un programa que lo calcula una vez y lo reutiliza tiene una sola variable para él. Esa es exactamente la diferencia entre el árbol y el grafo que viste en el crecimiento de expresiones de la lección anterior: la traza *es* el grafo con subexpresiones compartidas.
+3. **Cada instrucción es pequeña.** Sus derivadas parciales $\partial\varphi_i/\partial v_j$ son fórmulas de una línea que se evalúan con números.
+
+<MarginNote label="Wengert, 1964">R. E. Wengert publicó en *Communications of the ACM* una nota breve, «A simple automatic derivative evaluation program», con la idea de evaluar a la vez cada variable de la lista y su derivada. Es el origen del modo forward y del nombre «lista de Wengert».</MarginNote>
+
+## El modo forward a mano
+
+Supón que quieres la derivada de $y$ respecto a $x_1$. Asocia a cada variable $v_i$ su **tangente** $\dot v_i = \partial v_i / \partial x_1$. Para las entradas es inmediato: $\dot v_{-1} = 1$ y $\dot v_0 = 0$. Para cada intermedio, la regla de la cadena aplicada a una sola instrucción da
+
+$$
+\dot v_i = \sum_{j \prec i} \frac{\partial \varphi_i}{\partial v_j}\,\dot v_j ,
+$$
+
+y como $j \prec i$ implica $j < i$, todas las tangentes del lado derecho ya están calculadas cuando llegas a la instrucción $i$. Recorres la traza en el mismo orden en que se ejecuta y calculas, en cada instrucción, el valor y la tangente.
+
+| Variable | Tangente | Valor |
+|---|---|---|
+| $\dot v_{-1}$ | $\dot x_1$ | $1$ |
+| $\dot v_0$ | $\dot x_2$ | $0$ |
+| $\dot v_1$ | $\dot v_{-1} / v_{-1}$ | $0.5$ |
+| $\dot v_2$ | $\dot v_{-1} v_0 + v_{-1} \dot v_0$ | $5$ |
+| $\dot v_3$ | $\cos(v_0)\, \dot v_0$ | $0$ |
+| $\dot v_4$ | $\dot v_1 + \dot v_2$ | $5.5$ |
+| $\dot v_5$ | $\dot v_4 - \dot v_3$ | $5.5$ |
+
+Así que $\partial f/\partial x_1 (2, 5) = 5.5$, que coincide con la derivada analítica $1/x_1 + x_2 = 0.5 + 5$. Fíjate en que la tangente de cada instrucción solo necesita los **valores** de sus argumentos (por ejemplo, $v_0$ en $\dot v_2$ o $\cos v_0$ en $\dot v_3$), que se acaban de calcular, y sus **tangentes**. Ninguna fila mira hacia delante ni necesita recordar filas antiguas que ya no se usan.
+
+Si en lugar de $(\dot x_1, \dot x_2) = (1, 0)$ siembras una dirección cualquiera $(\dot x_1, \dot x_2)$, la misma recursión calcula $\dot y = \frac{\partial f}{\partial x_1}\dot x_1 + \frac{\partial f}{\partial x_2}\dot x_2$, la derivada direccional, porque cada fila es lineal en las tangentes. Con la semilla $(0, 1)$ sale la otra parcial, $x_1 - \cos x_2 = 1.716338$.
+
+<Figure title="La cinta de Wengert hacia delante" interactive caption="Arriba, el grafo de cómputo de la expresión, con las entradas a la izquierda y cada columna a una profundidad; debajo de cada nodo, su valor y, en naranja, su tangente. Abajo, la traza como tabla. Al avanzar, cada instrucción calcula a la vez su valor y su tangente con la regla de la derivada de esa sola operación, y las aristas que llegan al nodo en curso se iluminan: son los únicos datos que necesita. El estado inicial está a mitad de la pasada del ejemplo de Baydin et al. Llévala hasta el final y compara $\dot y$ con las diferencias centradas; después cambia la semilla a $(0, 1)$ y vuelve a reproducir: ¿qué columna cambia y cuál no? Prueba la subexpresión compartida, en la que $x_1 x_2$ es un solo nodo usado dos veces, y escribe tus propias expresiones.">
+  <WengertTape client:visible />
+</Figure>
+
+Con la figura puedes comprobar tres cosas que el resto de la lección convierte en teoremas. Los valores primales no dependen de la semilla: solo cambian las tangentes. La diferencia con las diferencias centradas ronda $10^{-10}$ o $10^{-11}$, el error de truncamiento y redondeo de la diferencia centrada con $h = 10^{-5}$, no de la AD. Y en la norma $\sqrt{x_1^2 + x_2^2}$, con la expresión `sqrt(x1^2 + x2^2)`, la tangente de $v_3 = \sqrt{v_2}$ divide por $2v_3$: el día que $v_3 = 0$ la AD tendrá un problema, que veremos en la sección sobre puntos no derivables.
+
+### El modo forward en general
+
+<Definition title="Diferenciación automática en modo forward">
+Dada la traza de $F: \R^n \to \R^m$ y una **semilla** $\dot{\vb{x}} \in \R^n$, la <Concept id="m09.forward-mode-ad">diferenciación automática en modo forward</Concept> asigna $\dot v_{i-n} = \dot x_i$ a las entradas y recorre los intermedios en orden calculando, junto a cada valor $v_i = \varphi_i\big((v_j)_{j\prec i}\big)$, su tangente
+
+$$
+\dot v_i = \sum_{j \prec i} \frac{\partial \varphi_i}{\partial v_j}\big((v_k)_{k\prec i}\big)\,\dot v_j .
+$$
+
+Devuelve $\vb{y} = F(\vb{x})$ y $\dot{\vb{y}} = (\dot v_{\ell-m+1}, \dots, \dot v_\ell)$.
+</Definition>
+
+<Theorem title="El modo forward calcula un producto jacobiano-vector">
+Si cada $\varphi_i$ es derivable con continuidad en un entorno de los valores intermedios que toma en $\vb{x}$, y la traza no cambia en un entorno de $\vb{x}$, entonces $F$ es derivable en $\vb{x}$ y el modo forward con semilla $\dot{\vb{x}}$ devuelve
+
+$$
+\dot{\vb{y}} = \mat{J}_F(\vb{x})\,\dot{\vb{x}},
+$$
+
+el <Ref to="m03.jacobian-vector-product">producto jacobiano-vector</Ref> (JVP), sin formar nunca el <Ref to="m03.jacobian-matrix">jacobiano</Ref> $\mat{J}_F(\vb{x}) \in \R^{m\times n}$.
+</Theorem>
+
+<Proof>
+Para cada $i$, la variable $v_i$, vista como función de $\vb{x}$ en ese entorno, es la composición de $\varphi_i$ con las funciones $\vb{x} \mapsto v_j$, $j \prec i$. Por inducción sobre $i$ (en el orden de la traza, que es topológico): las entradas son las coordenadas, derivables, con $\nabla v_{k-n} = \vb{e}_k$. Si todas las $v_j$ con $j < i$ son derivables, $v_i$ lo es por la regla de la cadena, y
+
+$$
+\nabla v_i(\vb{x}) = \sum_{j\prec i} \frac{\partial\varphi_i}{\partial v_j}\,\nabla v_j(\vb{x}).
+$$
+
+Multiplica escalarmente por $\dot{\vb{x}}$: $\nabla v_i \cdot \dot{\vb{x}} = \sum_{j \prec i} \frac{\partial\varphi_i}{\partial v_j}\,(\nabla v_j\cdot\dot{\vb{x}})$. Es la misma recursión que define $\dot v_i$, con la misma condición inicial $\nabla v_{k-n}\cdot\dot{\vb{x}} = \dot x_k$, así que $\dot v_i = \nabla v_i(\vb{x})\cdot\dot{\vb{x}}$ para todo $i$. Las salidas son las filas de $F$, luego $\dot y_r = \nabla F_r(\vb{x})\cdot\dot{\vb{x}}$, que es la fila $r$ de $\mat{J}_F\dot{\vb{x}}$.
+</Proof>
+
+La hipótesis de que la traza no cambia en un entorno no es decorativa. Si el programa tiene un `if x > 0`, en $\vb{x}$ con $x > 0$ la traza es la misma en un entorno y el teorema vale; en $x = 0$ no, y lo que calcula la AD puede no ser la derivada de nada. Volveremos a ello.
+
+## Números duales: la regla de la cadena como álgebra
+
+Llevar dos columnas a mano funciona, pero se puede hacer que el ordenador las lleve solas con un truco algebraico precioso. La idea es empaquetar el valor y la tangente en un solo número.
+
+<Definition title="Números duales">
+Los <Concept id="m09.dual-numbers">números duales</Concept> son las expresiones $a + b\eps$ con $a, b \in \R$ y un símbolo $\eps$ que cumple $\eps^2 = 0$ (con $\eps \neq 0$). Se suman y multiplican como polinomios en $\eps$, quitando $\eps^2$:
+
+$$
+(a + b\eps) + (c + d\eps) = (a + c) + (b + d)\eps, \qquad (a + b\eps)(c + d\eps) = ac + (ad + bc)\eps .
+$$
+
+Forman el álgebra $\mathbb{D} = \R[\eps]/(\eps^2)$. Llamamos a $a$ la **parte primal** y a $b$ la **tangente**. Si $c \neq 0$, el cociente es
+
+$$
+\frac{a + b\eps}{c + d\eps} = \frac{a}{c} + \frac{bc - ad}{c^2}\,\eps ,
+$$
+
+como se comprueba multiplicando por $c + d\eps$.
+</Definition>
+
+Mira los coeficientes de $\eps$: el de la suma es la regla de la suma y el del producto, $ad + bc$, es la **regla del producto**; el del cociente, la del cociente. El álgebra hace la derivación por ti. $\mathbb{D}$ no es un cuerpo: $\eps \cdot \eps = 0$ con $\eps \neq 0$, así que $\eps$ es un divisor de cero y $b\eps$ no tiene inverso. Los duales los introdujo Clifford en 1873, y una forma concreta de verlos es como matrices:
+
+$$
+a + b\eps \;\longleftrightarrow\; \begin{bmatrix} a & b \\ 0 & a \end{bmatrix}, \qquad \eps \;\longleftrightarrow\; \begin{bmatrix} 0 & 1 \\ 0 & 0 \end{bmatrix},
+$$
+
+donde el producto de matrices reproduce exactamente el de duales, y $\eps^2 = 0$ es que esa matriz nilpotente al cuadrado da cero.
+
+Para funciones que no son polinomios necesitamos decir qué significa $f(a + b\eps)$. La definición que lo hace funcionar todo es
+
+$$
+f(a + b\eps) = f(a) + f'(a)\,b\,\eps ,
+$$
+
+y el ejercicio de demostración del final te pide comprobar que no es arbitraria: para polinomios es lo que da el álgebra, y para funciones analíticas es lo que da su serie de Taylor, en la que $\eps^2 = 0$ mata todos los términos a partir del segundo. De ahí salen las reglas de todas las funciones elementales:
+
+| Operación | Primal | Tangente |
+|---|---|---|
+| $e^{u}$ | $w = e^{a}$ | $w\,b$ |
+| $\ln u$ | $\ln a$ | $b / a$, si $a > 0$ |
+| $\sin u$, $\cos u$ | $\sin a$, $\cos a$ | $\cos(a)\,b$, $\;-\sin(a)\,b$ |
+| $\tanh u$ | $w = \tanh a$ | $(1 - w^2)\,b$ |
+| $\sqrt{u}$ | $w = \sqrt{a}$ | $b / (2w)$, si $a > 0$ |
+| $u^p$, $p$ constante | $a^p$ | $p\,a^{p-1}\,b$ |
+| $u^v$, ambos variables | $e^{v\ln u}$ | se deriva como composición, si $a > 0$ |
+
+Lo que convierte esto en una máquina es el siguiente teorema: la composición se comporta bien.
+
+<Theorem title="La extensión a duales respeta la composición">
+Sean $f, g$ derivables. Con la definición $h(a + b\eps) = h(a) + h'(a)b\eps$ para $h = f, g, g\circ f$,
+
+$$
+g\big(f(a + b\eps)\big) = (g\circ f)(a + b\eps).
+$$
+
+En particular, evaluar una composición etapa a etapa sobre duales da el valor y la derivada de la composición: si $F = g_k\circ\cdots\circ g_1$, entonces $F(a + \eps) = F(a) + F'(a)\eps$.
+</Theorem>
+
+<Proof>
+$g(f(a + b\eps)) = g\big(f(a) + f'(a)b\eps\big) = g(f(a)) + g'(f(a))\,f'(a)\,b\,\eps$, aplicando la definición a $g$ en el dual $f(a) + [f'(a)b]\eps$. Por la regla de la cadena, $g'(f(a))f'(a) = (g\circ f)'(a)$, que es el coeficiente de $\eps$ en $(g\circ f)(a + b\eps)$. La afirmación para $k$ etapas sigue por inducción.
+</Proof>
+
+Dicho de otra manera: $a + b\eps$ es un punto con una velocidad. Lo que hace $f$ con ese par es lo que hace su diferencial con los vectores tangentes: lleva el punto $a$ a $f(a)$ y la velocidad $b$ a $f'(a)b$. Una composición encadena esas transformaciones, y el número dual las lleva sin que nadie escriba la regla de la cadena.
+
+<Figure title="El número dual como punto con tangente" interactive caption="Cada panel es una etapa de la composición $F = g_3\circ g_2\circ g_1$. El dual que entra, $u + \dot u\,\eps$, se dibuja como el punto $(u, g(u))$ y un triángulo de pendiente: el cateto horizontal es la tangente que entra, $\dot u$, y el vertical, la que sale, $g'(u)\,\dot u$. El cateto vertical de una etapa reaparece con el mismo color como cateto horizontal de la siguiente. Arrastra $a$ o la punta del cateto naranja: los triángulos cambian a la vez y la tangente final coincide con el producto $b\prod_k g_k'$ y con las diferencias centradas. Prueba $g_1 = \cos$ en $a = 0$: ¿qué le pasa a la tangente en todas las etapas siguientes?">
+  <DualChain client:visible />
+</Figure>
+
+En el estado inicial, $F(x) = (e^{\sin x})^2$ en $a = 1$, $b = 1$: el primer triángulo tiene cateto vertical $\cos 1 = 0.540$, el segundo lo multiplica por $e^{\sin 1} = 2.320$ y el tercero por $2u_2 = 4.640$. La tangente final, $5.815$, es $F'(1)$. Con $g_1 = \cos$ en $a = 0$, la pendiente es 0: el primer cateto vertical se anula y con él todas las tangentes posteriores, porque cada etapa solo puede multiplicar lo que le llega.
+
+### Duales y paso complejo
+
+Compara con el paso complejo de la lección anterior. Allí se evaluaba $f(x + ih)$ con $i^2 = -1$ y se tomaba $\operatorname{Im} f(x + ih)/h = f'(x) - f'''(x)h^2/6 + \cdots$: el término de $h^2$ sobrevive porque $i^2 \neq 0$, y por eso hacía falta un $h$ pequeño (que, sin resta, podía ser $10^{-20}$). Con $\eps^2 = 0$ ese término desaparece por construcción: no hay $h$, no hay truncamiento, y la derivada solo tiene el redondeo de las operaciones. Además los duales no exigen que $f$ sea holomorfa: $\abs{x}$ o $\max(x, 0)$ son triviales de extender, mientras que el paso complejo necesita adaptarlas a mano.
+
+## El JVP: coste, columnas y tangentes vectoriales
+
+El teorema del JVP dice qué calcula una pasada: $\mat{J}_F(\vb{x})\dot{\vb{x}}$. Lo importante en la práctica es cuánto cuesta y qué hay que hacer para obtener más.
+
+**Coste de una pasada.** Cuenta operaciones en coma flotante por instrucción, con el valor primal ya calculado:
+
+- suma o resta: 1 operación más para la tangente;
+- producto $w = uv$: $\dot w = \dot u v + u\dot v$, 3 operaciones (dos productos y una suma);
+- cociente $w = u/v$: $\dot w = (\dot u - w\dot v)/v$, 3 operaciones, reutilizando $w$;
+- función elemental $w = \varphi(u)$: $\dot w = \varphi'(u)\dot u$, un producto más el cálculo de $\varphi'(u)$, que es gratis para $\exp$ (es $w$), cuesta una operación para $\ln$, dos para $\tanh$ y $\sqrt{\cdot}$, y una función elemental más ($\cos$) para $\sin$.
+
+Si cada operación, incluidas las elementales, cuenta como una unidad, ninguna instrucción cuesta con su tangente más de 4 veces lo que costaba sola, así que
+
+$$
+\operatorname{coste}\big(F, \mat{J}_F\dot{\vb{x}}\big) \le 4\,\operatorname{coste}(F)
+$$
+
+en este modelo. En memoria, cada variable viva guarda dos números en lugar de uno, y una variable se puede olvidar en cuanto ninguna instrucción posterior la usa, igual que en la evaluación normal. Esta última propiedad es la gran ventaja del modo forward frente al reverse, que tiene que guardar la traza entera.
+
+**El jacobiano por columnas.** Con la semilla $\dot{\vb{x}} = \vb{e}_j$, el JVP es la columna $j$ de $\mat{J}_F$. Así que $n$ pasadas, con semillas $\vb{e}_1, \dots, \vb{e}_n$, dan el jacobiano completo por un coste de a lo sumo $4n\,\operatorname{coste}(F)$, **sea cual sea $m$**. Es la misma cuenta de $n$ columnas que las diferencias progresivas ($n + 1$ evaluaciones), pero cada columna es exacta.
+
+<Figure title="El JVP empuja vectores" interactive caption="A la izquierda, el dominio con su rejilla, un punto $\vb{p}$ y una dirección $\vb{v}$; a la derecha, la rejilla deformada por $F$, el punto $F(\vb{p})$ y la curva discontinua $t\mapsto F(\vb{p} + t\vb{v})$. La flecha azul de la derecha es $\mat{J}(\vb{p})\vb{v}$, calculada con una sola evaluación de $F$ sobre duales: es la velocidad de la curva imagen en $t = 0$, tangente a ella. La flecha roja es la secante con paso $h$; baja $h$ y mira cómo se pega a la azul. Pulsa $\vb{v} = \vb{e}_1$ y $\vb{v} = \vb{e}_2$: cada pasada registra una columna del jacobiano. En coordenadas polares, ¿qué columna depende de $r$ y cuál no?">
+  <JvpPushforward client:visible />
+</Figure>
+
+En el estado inicial, el remolino $F(x, y) = (x + 0.5\sin y,\ y + 0.5x^2 - 0.5)$ con $\vb{p} = (0.8, 0.4)$ y $\vb{v} = (0.9, 0.2)$, la secante con $h = 1$ es la cuerda hasta el extremo de la curva discontinua y se separa de $\mat{J}\vb{v} = (0.992, 0.920)$ en $0.41$, porque la curva imagen se dobla. Al bajar $h$ la separación decrece como $\bigO(h)$, el error de truncamiento de la diferencia progresiva de la lección anterior. La flecha azul no tiene ese error porque no hay $h$: es la derivada de la curva, calculada con el álgebra de los duales. Y fíjate en la geometría: el JVP empuja vectores tangentes del dominio a vectores tangentes de la imagen; en geometría diferencial se llama **pushforward** o diferencial de $F$ en $\vb{p}$.
+
+**Tangentes vectoriales.** Nada obliga a que la tangente sea un número. Si cada variable lleva un vector de $p$ tangentes, $\dot v_i \in \R^p$, la misma recursión, ahora con vectores, propaga a la vez $p$ direcciones: con la matriz de semillas $\mat{S} = [\dot{\vb{x}}_1 \cdots \dot{\vb{x}}_p] \in \R^{n\times p}$ se obtiene $\mat{J}_F\mat{S}$ en una sola pasada. Con $\mat{S} = \mat{I}_n$, el jacobiano entero. Las operaciones de tangente son las mismas ($3p$ para un producto en lugar de 3), pero el valor primal y los $\varphi'(u)$ se calculan una vez en lugar de $n$, y las operaciones sobre vectores aprovechan la vectorización. Es lo que hacen `jax.jacfwd` y `torch.func.jacfwd`: vectorizan el JVP sobre las columnas de la identidad.
+
+<Note>
+**Cuándo conviene el modo forward.** El coste del jacobiano completo es proporcional a $n$, el número de entradas. Es ideal cuando $n$ es pequeño y $m$ grande: la sensibilidad de una simulación con millones de salidas respecto a cuatro parámetros cuesta unas cuatro pasadas. Para el gradiente de una pérdida escalar ($m = 1$) con $n = 10^6$ parámetros sería desastroso: un millón de pasadas. Ese caso, el de entrenar una red, es el del modo reverse, que obtiene un gradiente entero en un número constante de pasadas.
+</Note>
+
+**Jacobianos dispersos.** Si cada salida depende de pocas entradas, se pueden juntar columnas en una semilla. Cuando $\mat{J}$ es tridiagonal, como en la discretización del problema de Bratu de la <Ref to="m09.newton-systems">lección de Newton para sistemas</Ref>, las columnas $1, 4, 7, \dots$ no comparten ninguna fila no nula: la semilla $\vb{e}_1 + \vb{e}_4 + \vb{e}_7 + \cdots$ da en una pasada la suma de esas columnas, y como no se solapan, cada entrada se recupera sin ambigüedad. Tres semillas bastan para un jacobiano tridiagonal de cualquier tamaño. Es la idea de Curtis, Powell y Reid (1974), y elegir los grupos es un problema de coloreado de grafos que veremos con las <Ref to="m09.jacobian-computation-strategies">estrategias para calcular jacobianos</Ref>. Lo comprobarás en el laboratorio.
+
+## Laboratorio 1: un motor de modo forward con números duales
+
+La implementación con sobrecarga de operadores cabe en una celda. Cada `Dual` guarda `val` y `tan`; la tangente puede ser un número o un array de NumPy, de modo que la misma clase propaga una dirección o varias a la vez. Hay tres decisiones de diseño que importan más que el código:
+
+- **Las comparaciones miran el valor primal.** `x > 0` con `x` dual compara `x.val`, así que un `if` del programa sigue la rama que se ejecuta.
+- **`float(x)` lanza un error** en lugar de devolver `x.val`. Así, si alguien llama a `math.sin(x)` por descuido, el programa se para en lugar de perder la tangente en silencio. Es el error típico más traicionero de la AD con sobrecarga.
+- **Las funciones elementales despachan por tipo.** `sin(x)` comprueba si `x` es un dual; si es un objeto con su propio método `_elemental`, como el trazador que escribirás después, se lo delega. Es la misma idea que `__torch_function__` en PyTorch o los *tracers* de JAX.
+
+```python run title="Un motor de modo forward con números duales"
+import math
+import numpy as np
+
+class Dual:
+    """a + b·ε con ε² = 0. La tangente b es un float o un array de NumPy (varias direcciones a la vez)."""
+    __slots__ = ("val", "tan")
+
+    def __init__(self, val, tan=0.0):
+        self.val = val
+        self.tan = tan
+
+    # aritmética: el coeficiente de ε es la regla de derivación de cada operación
+    def __add__(self, o):
+        if isinstance(o, Dual):
+            return Dual(self.val + o.val, self.tan + o.tan)
+        return Dual(self.val + o, self.tan)
+    __radd__ = __add__
+
+    def __sub__(self, o):
+        if isinstance(o, Dual):
+            return Dual(self.val - o.val, self.tan - o.tan)
+        return Dual(self.val - o, self.tan)
+
+    def __rsub__(self, o):
+        return Dual(o - self.val, -self.tan)
+
+    def __neg__(self):
+        return Dual(-self.val, -self.tan)
+
+    def __mul__(self, o):
+        if isinstance(o, Dual):
+            return Dual(self.val * o.val, self.tan * o.val + self.val * o.tan)
+        return Dual(self.val * o, self.tan * o)
+    __rmul__ = __mul__
+
+    def __truediv__(self, o):
+        if isinstance(o, Dual):
+            w = self.val / o.val
+            return Dual(w, (self.tan - w * o.tan) / o.val)
+        return Dual(self.val / o, self.tan / o)
+
+    def __rtruediv__(self, o):              # c / x
+        w = o / self.val
+        return Dual(w, -w * self.tan / self.val)
+
+    def __pow__(self, p):
+        if isinstance(p, Dual):              # u^v = exp(v ln u), solo para u > 0
+            return exp(p * log(self))
+        if p == 0:
+            return Dual(1.0, 0.0 * self.tan)
+        return Dual(self.val ** p, p * self.val ** (p - 1) * self.tan)
+
+    def __rpow__(self, c):                   # c^x = exp(x ln c)
+        return exp(self * math.log(c))
+
+    # las ramas siguen la ejecución: se compara el valor primal
+    def _v(o):
+        return o.val if isinstance(o, Dual) else o
+    def __lt__(self, o): return self.val < Dual._v(o)
+    def __le__(self, o): return self.val <= Dual._v(o)
+    def __gt__(self, o): return self.val > Dual._v(o)
+    def __ge__(self, o): return self.val >= Dual._v(o)
+    def __eq__(self, o): return self.val == Dual._v(o)
+    __hash__ = None
+
+    def __float__(self):
+        raise TypeError("float() de un Dual perdería la tangente: usa x.val si de verdad la quieres tirar")
+
+    def __repr__(self):
+        return f"Dual({self.val!r}, {self.tan!r})"
+
+
+def _elemental(nombre, f, df):
+    """Extiende f a duales con f(a + bε) = f(a) + f'(a) b ε; acepta también arrays de objetos."""
+    def g(x):
+        if isinstance(x, Dual):
+            return Dual(f(x.val), df(x.val) * x.tan)
+        if isinstance(x, np.ndarray):
+            return np.array([g(xi) for xi in x.ravel()], dtype=object).reshape(x.shape)
+        if hasattr(x, "_elemental"):         # otros tipos (el trazador) interceptan la llamada
+            return x._elemental(nombre)
+        return f(x)
+    g.__name__ = nombre
+    return g
+
+exp = _elemental("exp", math.exp, math.exp)
+log = _elemental("log", math.log, lambda a: 1.0 / a)
+sin = _elemental("sin", math.sin, math.cos)
+cos = _elemental("cos", math.cos, lambda a: -math.sin(a))
+tanh = _elemental("tanh", math.tanh, lambda a: 1.0 - math.tanh(a) ** 2)
+sqrt = _elemental("sqrt", math.sqrt, lambda a: 0.5 / math.sqrt(a) if a > 0 else math.inf)
+
+
+def _partes(y, n=None):
+    """Valores y tangentes de una salida escalar o vectorial (las constantes tienen tangente 0)."""
+    ys = list(y) if isinstance(y, (list, tuple, np.ndarray)) else [y]
+    val = np.array([yi.val if isinstance(yi, Dual) else float(yi) for yi in ys])
+    cero = 0.0 if n is None else np.zeros(n)
+    tan = np.array([yi.tan if isinstance(yi, Dual) else cero for yi in ys], dtype=float)
+    if not isinstance(y, (list, tuple, np.ndarray)):
+        return float(val[0]), (tan[0] if n is not None else float(tan[0]))
+    return val, tan
+
+
+def jvp(f, x, v):
+    """(f(x), J_f(x) v) con una sola evaluación de f sobre duales."""
+    x = np.asarray(x, dtype=float)
+    v = np.asarray(v, dtype=float)
+    xd = np.array([Dual(xi, vi) for xi, vi in zip(x, v)], dtype=object)
+    return _partes(f(xd))
+
+
+def jacfwd(f):
+    """Jacobiano completo en una pasada con tangentes vectoriales: semillas = columnas de I."""
+    def J(x):
+        x = np.asarray(x, dtype=float)
+        n = x.size
+        I = np.eye(n)
+        xd = np.array([Dual(x[j], I[j]) for j in range(n)], dtype=object)
+        _, T = _partes(f(xd), n)
+        return T                              # escalar: gradiente (n,); vectorial: jacobiano (m, n)
+    return J
+
+
+# 1) el ejemplo de Baydin et al.
+f = lambda x: log(x[0]) + x[0] * x[1] - sin(x[1])
+print("f(2, 5) y df/dx1:", jvp(f, [2.0, 5.0], [1.0, 0.0]))
+print("gradiente con jacfwd:", jacfwd(f)([2.0, 5.0]), "  analítico:", [1 / 2 + 5, 2 - math.cos(5)])
+
+# 2) un jacobiano R^3 -> R^2 frente al analítico
+G = lambda x: [x[0] * x[1] * x[2], sin(x[0]) + x[1] ** 2 / x[2]]
+x0 = np.array([0.7, -1.2, 2.0])
+J_ana = np.array([[x0[1] * x0[2], x0[0] * x0[2], x0[0] * x0[1]],
+                  [math.cos(x0[0]), 2 * x0[1] / x0[2], -x0[1] ** 2 / x0[2] ** 2]])
+print("error del jacobiano 2x3:", np.max(np.abs(jacfwd(G)(x0) - J_ana)))
+```
+
+El motor reproduce el $5.5$ de la tabla y la otra parcial, $2 - \cos 5$, y el jacobiano de $\R^3$ en $\R^2$ coincide con el analítico hasta el redondeo. Ahora la prueba de verdad: una función con algo de estructura, un vector de parámetros y el verificador de gradientes de la lección 13 (`grad_check`, la solución de su ejercicio de código, copiada aquí) como juez independiente. La función es la pérdida logística regularizada de 20 ejemplos con 8 características, escrita con operaciones de NumPy sobre arrays de objetos: `X @ w` con `w` un array de duales llama a los `+` y `*` sobrecargados.
+
+```python run title="Validación con el verificador de gradientes de la lección 13"
+import numpy as np
+
+def grad_check(f, grad_f, x, eps=None):
+    """El verificador de la lección 13: máximo error relativo frente a diferencias centradas."""
+    x = np.asarray(x, dtype=float)
+    if eps is None:
+        eps = (3 * 2.0**-53) ** (1 / 3)
+    g = np.asarray(grad_f(x.copy()), dtype=float)
+    peor = 0.0
+    for j in range(x.size):
+        h = eps * max(1.0, abs(x[j]))
+        xp, xm = x.copy(), x.copy()
+        xp[j] += h
+        xm[j] -= h
+        num = (f(xp) - f(xm)) / (xp[j] - xm[j])
+        den = max(abs(g[j]), abs(num))
+        peor = max(peor, 0.0 if den == 0 else abs(g[j] - num) / den)
+    return peor
+
+rng = np.random.default_rng(14)
+X = rng.normal(size=(20, 8))
+yb = np.where(rng.random(20) < 0.5, -1.0, 1.0)
+LAM = 0.1
+
+def perdida(w):
+    """Logística regularizada; funciona igual con floats que con duales."""
+    z = X @ w                                  # con duales: productos y sumas sobrecargados
+    terminos = [log(1 + exp(-yi * zi)) for yi, zi in zip(yb.tolist(), z)]
+    return sum(terminos) / len(yb) + 0.5 * LAM * (w @ w)
+
+def grad_analitico(w):
+    z = X @ w
+    s = 1 / (1 + np.exp(yb * z))               # sigma(-y z)
+    return -(X.T @ (yb * s)) / len(yb) + LAM * w
+
+w0 = rng.normal(size=8)
+g_ad = jacfwd(perdida)(w0)
+print("AD frente a la fórmula analítica:", np.max(np.abs(g_ad - grad_analitico(w0))))
+print("verificador sobre el gradiente AD:  ", f"{grad_check(perdida, jacfwd(perdida), w0):.1e}")
+
+def grad_con_fallo(w):                          # olvida la regularización, como en la lección 13
+    return jacfwd(perdida)(w) - LAM * w
+print("verificador sobre un gradiente roto:", f"{grad_check(perdida, grad_con_fallo, w0):.1e}")
+
+# el error típico: math.sin en lugar del sin dual
+try:
+    math.sin(Dual(0.3, 1.0))
+except TypeError as e:
+    print("\nmath.sin(Dual):", e)
+```
+
+El gradiente por AD coincide con la fórmula analítica con diferencias del orden de $10^{-17}$, y el verificador le da un error relativo del orden de $10^{-10}$: el error de las diferencias centradas, no de la AD. El gradiente al que le falta la regularización da un error relativo de $0.67$ en su peor componente: con $\lambda = 0.1$ el término olvidado es comparable al resto del gradiente. Y `math.sin` sobre un dual, gracias a que `__float__` lanza, se para con un mensaje en lugar de devolver un número sin tangente.
+
+### Columnas una a una o todas a la vez
+
+Las dos formas de obtener el jacobiano hacen las mismas operaciones de tangente. La diferencia está en lo demás: $n$ pasadas escalares recalculan $n$ veces los valores primales y pagan $n$ veces el coste del intérprete por cada operación; una pasada vectorial los calcula una vez y hace la parte de tangentes con operaciones de NumPy sobre vectores de longitud $n$.
+
+```python run title="Jacobiano de Bratu: n pasadas escalares, una vectorial o tres colores"
+import time
+import numpy as np
+
+def bratu_F(lam, n):
+    h = 1 / (n + 1)
+    def F(u):
+        up = np.concatenate([[0.0], u, [0.0]])  # con duales: array de objetos
+        return (-up[:-2] + 2 * up[1:-1] - up[2:]) / h**2 - lam * exp(u)
+    return F
+
+def bratu_J(lam, n, u):
+    h = 1 / (n + 1)
+    return (np.diag(np.full(n, 2 / h**2)) - np.diag(np.full(n - 1, 1 / h**2), 1)
+            - np.diag(np.full(n - 1, 1 / h**2), -1) - lam * np.diag(np.exp(u)))
+
+n = 40
+F = bratu_F(3.0, n)
+u = 0.3 * np.sin(np.pi * np.arange(1, n + 1) / (n + 1))
+J_ref = bratu_J(3.0, n, u)
+
+t0 = time.perf_counter()
+J_cols = np.column_stack([jvp(F, u, np.eye(n)[j])[1] for j in range(n)])
+t1 = time.perf_counter()
+J_vec = jacfwd(F)(u)
+t2 = time.perf_counter()
+
+# compresión de Curtis, Powell y Reid: la columna j entra en la semilla j mod 3
+S = np.zeros((n, 3))
+S[np.arange(n), np.arange(n) % 3] = 1.0
+ud = np.array([Dual(u[j], S[j]) for j in range(n)], dtype=object)
+_, C = _partes(F(ud), 3)                        # n x 3: J S
+J_col = np.zeros((n, n))
+for i in range(n):
+    for j in range(max(0, i - 1), min(n, i + 2)):
+        J_col[i, j] = C[i, j % 3]
+t3 = time.perf_counter()
+
+print(f"n = {n}")
+print(f"{n} pasadas escalares: error {np.max(np.abs(J_cols - J_ref)):.1e}   {1e3 * (t1 - t0):6.1f} ms")
+print(f"1 pasada vectorial:  error {np.max(np.abs(J_vec - J_ref)):.1e}   {1e3 * (t2 - t1):6.1f} ms")
+print(f"3 colores:           error {np.max(np.abs(J_col - J_ref)):.1e}   {1e3 * (t3 - t2):6.1f} ms")
+print(f"cociente escalares / vectorial: {(t1 - t0) / (t2 - t1):.1f}")
+```
+
+Las tres formas dan el jacobiano tridiagonal exacto: el error es 0, ni siquiera redondeo, porque las entradas son sumas y productos de los mismos números que la fórmula analítica. La pasada vectorial fue entre 8 y 18 veces más rápida que las 40 escalares en dos ejecuciones de comprobación en Pyodide (la celda imprime el cociente de la tuya; los tiempos tan cortos varían mucho). La diferencia no viene de las operaciones de tangente, que son las mismas, sino del intérprete de Python, que en las pasadas escalares ejecuta 40 veces cada instrucción del programa, con su valor primal incluido. Los tres colores obtienen las 118 entradas no nulas con tangentes de longitud 3 en lugar de 40.
+
+## Ramas, bucles y puntos no derivables
+
+La AD deriva **la traza que se ejecutó**. Eso le permite derivar programas que ninguna herramienta simbólica podría, pero tiene consecuencias que hay que conocer.
+
+**Bucles.** Un bucle se desenrolla en la traza, así que la AD lo atraviesa sin hacer nada especial, aunque el número de iteraciones dependa de los datos. Con el método de Herón para $\sqrt{a}$, $x_{k+1} = \tfrac12(x_k + a/x_k)$, iterado hasta que deja de cambiar, la tangente que llega al final es la derivada de la última iterada respecto a $a$. Para iteraciones contractivas como esta, la derivada de las iteradas converge a la derivada de la solución (Gilbert, 1992, lo demostró para iteraciones de punto fijo bajo hipótesis de contracción); cuándo conviene derivar el bucle y cuándo derivar directamente la ecuación que resuelve es tema de la <Ref to="m09-l16">tercera lección de AD</Ref>.
+
+**Ramas.** Un `if` sobre un valor intermedio elige una rama, y la traza solo contiene esa rama. En el interior de la región en que se ejecuta una rama, la traza no cambia en un entorno y el teorema del JVP se aplica. En la frontera, no. El ejemplo extremo es
+
+```python
+def f(x):
+    if x == 1.0:
+        return 1.0      # caso especial "optimizado"
+    return x * x
+```
+
+que como función matemática es $x^2$ en todo $\R$ (porque $1^2 = 1$), con $f'(1) = 2$. La AD en $x = 1$ ejecuta la primera rama, una constante, y devuelve 0.
+
+**Puntos no derivables.** $\abs{x}$, $\max(x, 0)$ y $\sqrt{x}$ en $x = 0$ no tienen derivada (o es infinita). Una implementación tiene que devolver algo: PyTorch y JAX dan 0 para la derivada de $\abs{x}$ y de la ReLU en 0 (un subgradiente), e infinito para $\sqrt{x}$. Lo peligroso es la composición: la norma $\sqrt{x_1^2 + x_2^2}$ en el origen calcula $v = 0$ con tangente 0 y después $\sqrt{v}$ multiplica $\infty$ por $0$, que en IEEE 754 es NaN.
+
+```python run title="Bucles, ramas y puntos no derivables"
+import math
+import numpy as np
+
+# bucle con número de iteraciones que depende de los datos: Herón para sqrt(a)
+def primal(z):
+    return z.val if isinstance(z, Dual) else z
+
+def raiz(a, tol=1e-15):
+    x = a if a > 1 else 1.0                     # comparación de un dual: usa su valor
+    for k in range(1, 100):
+        nuevo = 0.5 * (x + a / x)
+        if abs(primal(nuevo) - primal(x)) <= tol * primal(nuevo):
+            return nuevo, k
+        x = nuevo
+    return x, k
+
+for a in [2.0, 50.0]:
+    r, it = raiz(Dual(a, 1.0))
+    print(f"a = {a:4}: {it} iteraciones   d sqrt(a)/da por AD = {r.tan:.16f}   exacta = {0.5 / math.sqrt(a):.16f}")
+
+# una rama sobre un valor intermedio
+def f_rama(x):
+    if x == 1.0:
+        return 1.0
+    return x * x
+for x in [1.0, 1.0 + 2**-52]:
+    y = f_rama(Dual(x, 1.0))
+    print(f"x = {x!r}: tangente {y.tan if isinstance(y, Dual) else 0.0}")
+
+# puntos no derivables
+relu = lambda x: x if x > 0 else 0.0 * x
+absd = lambda x: x if x >= 0 else -x
+print("\nrelu'(0) por AD:", relu(Dual(0.0, 1.0)).tan, "   |x|'(0) por AD:", absd(Dual(0.0, 1.0)).tan)
+print("sqrt'(0) por AD:", sqrt(Dual(0.0, 1.0)).tan)
+norma = lambda x: sqrt(x[0] * x[0] + x[1] * x[1])
+print("norma en el origen, dirección e1:", jvp(norma, [0.0, 0.0], [1.0, 0.0]))
+print("norma en (3, 4), dirección e1:   ", jvp(norma, [3.0, 4.0], [1.0, 0.0]))
+```
+
+Herón converge en 6 iteraciones para $a = 2$ y en 8 para $a = 50$, y la tangente coincide con $1/(2\sqrt a)$ en todas las cifras que imprime la celda: el bucle de longitud variable no es un problema. La rama `x == 1.0` da tangente 0 en $x = 1$ y $2.0000000000000004$ en el siguiente número en coma flotante, que es $2x$. La ReLU que escribí con `x > 0` da 0 en el origen; el valor absoluto con `x >= 0`, 1: la derivada en el punto no derivable la decide quien escribe la rama, y dos implementaciones razonables discrepan. La raíz en 0 da infinito y la norma en el origen, NaN, aunque la norma tiene en el origen derivada direccional por la derecha, $\lim_{t\to 0^+}\norm{t\vb{v}}/t = \norm{\vb{v}}$ (no hay derivada bilateral, porque por la izquierda vale $-\norm{\vb{v}}$, ni jacobiano). Las librerías lo resuelven con reglas propias para las funciones con problemas: `torch.linalg.norm` define su derivada en 0 como 0, como verás en la celda de PyTorch.
+
+## Anidar derivadas: duales de duales y la confusión de perturbaciones
+
+Si un dual lleva una derivada, ¿qué pasa si su parte primal y su tangente son a su vez duales? Toma dos perturbaciones distintas, $\eps_1$ y $\eps_2$, con $\eps_1^2 = \eps_2^2 = 0$ pero $\eps_1\eps_2 \neq 0$. Para un polinomio, desarrollar $f(a + \eps_1 + \eps_2)$ da
+
+$$
+f(a + \eps_1 + \eps_2) = f(a) + f'(a)\,\eps_1 + f'(a)\,\eps_2 + f''(a)\,\eps_1\eps_2 ,
+$$
+
+porque el término $\tfrac12 f''(a)(\eps_1 + \eps_2)^2 = \tfrac12 f''(a)\cdot 2\eps_1\eps_2$ sobrevive y todos los de grado 3 o más contienen $\eps_1^2$ o $\eps_2^2$. El coeficiente de $\eps_1\eps_2$ es la segunda derivada. En la práctica no hace falta un tipo nuevo: un dual en $\eps_2$ cuyas partes son duales en $\eps_1$ es exactamente $\R[\eps_1, \eps_2]/(\eps_1^2, \eps_2^2)$, y derivar con duales una función que ya deriva con duales calcula $f''$. Esto es el <Concept id="m09.nested-forward-mode">modo forward anidado</Concept>: aplicar el operador derivada $\mathcal{D}$ a una función que usa $\mathcal{D}$ por dentro. Los **números hiperduales** de Fike y Alonso (2011) son la misma construcción, presentada como un tipo con cuatro componentes.
+
+Para que funcione hay una condición que la notación esconde: **cada nivel de derivación necesita su propia $\eps$**. Si solo hay una, las perturbaciones de niveles distintos se suman donde no deben. Siskind y Pearlmutter (2005) bautizaron el fenómeno como **confusión de perturbaciones**. Un ejemplo mínimo que lo muestra es
+
+$$
+\frac{\dd}{\dd x}\left( x \cdot \left.\frac{\dd}{\dd y}(x + y)\right|_{y = 1} \right)\Bigg|_{x = 1} .
+$$
+
+La derivada interior vale 1 para cualquier $x$, así que la exterior es $\frac{\dd}{\dd x}(x \cdot 1) = 1$. Con una sola $\eps$: la derivada exterior pone $x = 1 + \eps$; la interior pone $y = 1 + \eps$, con la *misma* $\eps$; entonces $x + y = 2 + 2\eps$ y la derivada interior sale 2 en lugar de 1, porque ha contado como suya la perturbación de $x$. El resultado final es 2.
+
+La solución es **etiquetar** las perturbaciones: cada llamada al operador derivada crea una etiqueta nueva, cada dual sabe a qué etiqueta pertenece su tangente, y la derivada de un nivel solo extrae la tangente de su etiqueta, tratando las demás como constantes. Con etiquetas, $x = 1 + \eps_1$, $y = 1 + \eps_2$, $x + y = 2 + \eps_1 + \eps_2$, la derivada interior extrae el coeficiente de $\eps_2$, que es 1, y todo cuadra.
+
+```python run title="Confusión de perturbaciones y su solución con etiquetas"
+import itertools
+import math
+
+# 1) la versión ingenua: una única ε para todos los niveles
+def D_ingenua(f):
+    return lambda x: f(x + Dual(0.0, 1.0)).tan     # x + ε, la misma ε siempre
+
+print("ingenua:   d/dx [x · d/dy (x + y)] =", D_ingenua(lambda x: x * D_ingenua(lambda y: x + y)(1.0))(1.0))
+
+# 2) perturbaciones etiquetadas: val + tan·ε_etiqueta, con val y tan de etiquetas menores
+_etiquetas = itertools.count(1)
+
+class P:
+    __slots__ = ("val", "tan", "tag")
+    def __init__(self, val, tan, tag):
+        self.val, self.tan, self.tag = val, tan, tag
+    def __add__(self, o): return suma(self, o)
+    __radd__ = __add__
+    def __mul__(self, o): return producto(self, o)
+    __rmul__ = __mul__
+    def __sub__(self, o): return suma(self, producto(-1.0, o))
+    def __rsub__(self, o): return suma(o, producto(-1.0, self))
+
+def _tag(a):
+    return a.tag if isinstance(a, P) else 0
+
+def _respecto(a, t):
+    """(primal, tangente) de a respecto a la perturbación t; si a no la contiene, es constante."""
+    if isinstance(a, P) and a.tag == t:
+        return a.val, a.tan
+    return a, 0.0
+
+def suma(a, b):
+    t = max(_tag(a), _tag(b))                     # la perturbación más reciente es la exterior
+    if t == 0:
+        return a + b
+    (a0, a1), (b0, b1) = _respecto(a, t), _respecto(b, t)
+    return P(suma(a0, b0), suma(a1, b1), t)
+
+def producto(a, b):
+    t = max(_tag(a), _tag(b))
+    if t == 0:
+        return a * b
+    (a0, a1), (b0, b1) = _respecto(a, t), _respecto(b, t)
+    return P(producto(a0, b0), suma(producto(a1, b0), producto(a0, b1)), t)
+
+def seno(a):
+    if not isinstance(a, P):
+        return math.sin(a)
+    return P(seno(a.val), producto(coseno(a.val), a.tan), a.tag)
+
+def coseno(a):
+    if not isinstance(a, P):
+        return math.cos(a)
+    return P(coseno(a.val), producto(-1.0, producto(seno(a.val), a.tan)), a.tag)
+
+def tangente(y, t):
+    if isinstance(y, P):
+        if y.tag == t:
+            return y.tan
+        if y.tag > t:                             # contiene perturbaciones más recientes: recorre sus partes
+            return P(tangente(y.val, t), tangente(y.tan, t), y.tag)
+    return 0.0
+
+def D(f):
+    def df(x):
+        t = next(_etiquetas)                      # una etiqueta nueva por llamada
+        return tangente(f(P(x, 1.0, t)), t)
+    return df
+
+print("etiquetada: d/dx [x · d/dy (x + y)] =", D(lambda x: x * D(lambda y: x + y)(1.0))(1.0))
+
+# 3) derivadas de orden superior anidando D
+cubo = lambda x: x * x * x
+print("\nf(x) = x³ en 2:   f'' =", D(D(cubo))(2.0), "  f''' =", D(D(D(cubo)))(2.0))
+for k, nombre in [(1, "sin'"), (2, "sin''"), (3, "sin'''"), (4, "sin''''")]:
+    g = seno
+    for _ in range(k):
+        g = D(g)
+    exacta = [math.cos, lambda z: -math.sin(z), lambda z: -math.cos(z), math.sin][k - 1](0.7)
+    print(f"{nombre:8s}(0.7) = {g(0.7): .16f}   exacta {exacta: .16f}")
+```
+
+La versión ingenua da 2 y la etiquetada, 1. Con las etiquetas, anidar $\mathcal{D}$ da derivadas de cualquier orden: $f''(2) = 12$ y $f'''(2) = 6$ para $x^3$, y las cuatro primeras derivadas de $\sin$ en $0.7$ coinciden con las exactas en todas las cifras impresas. El precio es el coste: $k$ niveles anidados llevan $2^k$ componentes por número, porque cada nivel duplica. Para derivadas altas de una variable hay métodos mejores (la aritmética de Taylor truncada, con coste cuadrático en el orden), y para hessianos de muchas variables se combina el forward con el reverse, como verás en la <Ref to="m09-l16">tercera lección de AD</Ref>.
+
+<MarginNote label="Etiquetas en la práctica">ForwardDiff.jl, la librería de modo forward de Julia, incluye la etiqueta en el tipo de cada dual por esta razón; JAX y `torch.func` resuelven el mismo problema con niveles de transformación, de modo que un `jvp` dentro de otro `jvp` nunca confunde sus tangentes.</MarginNote>
+
+## Estrategias de implementación
+
+El motor que has escrito es una de las tres familias de herramientas de AD. Las tres calculan las mismas derivadas; difieren en **cuándo** y **sobre qué** se aplican las reglas, y esas diferencias deciden su velocidad, lo que pueden derivar y lo fácil que es usarlas. Juntas son las <Concept id="m09.ad-implementation-strategies">estrategias de implementación de la AD</Concept>.
+
+- **Sobrecarga de operadores.** Un tipo nuevo (el `Dual`) redefine las operaciones, y el programa original se ejecuta tal cual sobre él. La traza nunca existe como objeto: se recorre mientras se ejecuta. Es lo más sencillo de escribir y deriva cualquier programa que acepte el tipo nuevo, con ramas y bucles de Python incluidos. Su coste es que cada operación paga el despacho dinámico, y que no se puede optimizar el programa de derivadas en conjunto. Así funcionan el modo forward de PyTorch (`torch.autograd.forward_ad`), autograd de Python o ForwardDiff.jl.
+- **Transformación de código.** Una herramienta lee el código fuente y escribe otro programa, en el mismo lenguaje, que calcula valores y tangentes. El resultado se compila con el optimizador habitual y corre casi tan rápido como código escrito a mano. Es el enfoque de herramientas para Fortran y C como ADIFOR y Tapenade (Hascoët y Pascual, 2013), muy usadas en dinámica de fluidos computacional. El precio es que la herramienta tiene que entender el lenguaje entero: punteros, memoria dinámica, llamadas a librerías.
+- **Trazado a una representación intermedia.** Se ejecuta el programa una vez con objetos especiales (*tracers*) que, en lugar de calcular, **registran** cada operación en una lista: la traza de Wengert como estructura de datos. Después se transforma esa lista (para derivar, vectorizar o compilar) y se ejecuta. Es lo que hace JAX: sus transformaciones (`jvp`, `vmap`, `grad`) se aplican a las operaciones primitivas que registra la ejecución trazada, `jax.make_jaxpr(f)` muestra esa traza (un *jaxpr*) y `jax.jit` la compila con XLA (Frostig, Johnson y Leary, 2018). Combina las dos ventajas, pero cuando el trazado es abstracto, como en `jit`, los tracers no llevan valores y el control de flujo de Python se resuelve durante el trazado: un `if` sobre un valor trazado no se puede evaluar, y por eso JAX tiene primitivas como `lax.cond` y `lax.while_loop`.
+
+La celda siguiente hace las dos últimas cosas en miniatura. Un trazador ejecuta la función de Baydin et al. y registra la lista de Wengert; un generador de código la transforma en el texto de una función Python nueva que calcula valor y tangente con sentencias de coma flotante, sin duales.
+
+```python run title="Trazar una función y generar su programa tangente"
+import math
+import time
+
+class Traza:
+    def __init__(self):
+        self.instr = []                      # (nombre, operación, argumentos)
+    def nueva(self, op, *args):
+        nombre = f"v{len(self.instr) + 1}"
+        self.instr.append((nombre, op, args))
+        return Var(self, nombre)
+
+def _nom(o):
+    return o.nombre if isinstance(o, Var) else repr(float(o))
+
+class Var:
+    """Un tracer: no calcula nada, registra la operación en la traza."""
+    def __init__(self, traza, nombre):
+        self.traza, self.nombre = traza, nombre
+    def __add__(self, o): return self.traza.nueva("add", self.nombre, _nom(o))
+    def __radd__(self, o): return self.traza.nueva("add", _nom(o), self.nombre)
+    def __sub__(self, o): return self.traza.nueva("sub", self.nombre, _nom(o))
+    def __rsub__(self, o): return self.traza.nueva("sub", _nom(o), self.nombre)
+    def __mul__(self, o): return self.traza.nueva("mul", self.nombre, _nom(o))
+    def __rmul__(self, o): return self.traza.nueva("mul", _nom(o), self.nombre)
+    def __truediv__(self, o): return self.traza.nueva("div", self.nombre, _nom(o))
+    def _elemental(self, nombre): return self.traza.nueva(nombre, self.nombre)
+
+def traza_de(f, nargs):
+    t = Traza()
+    entradas = [Var(t, f"x{i + 1}") for i in range(nargs)]
+    salida = f(*entradas)                    # las funciones exp, log, sin... despachan al tracer
+    return t, [e.nombre for e in entradas], salida.nombre
+
+PRIMAL = {"add": "{0} + {1}", "sub": "{0} - {1}", "mul": "{0} * {1}", "div": "{0} / {1}",
+          "log": "math.log({0})", "exp": "math.exp({0})", "sin": "math.sin({0})", "cos": "math.cos({0})"}
+
+def programa_tangente(traza, entradas, salida, nombre="f_jvp"):
+    """Transformación de código: cada instrucción da una línea primal y otra tangente."""
+    d = lambda a: f"d{a}" if a[0] in "vx" else None   # las constantes tienen tangente 0
+    lineas = [f"def {nombre}({', '.join(entradas + ['d' + e for e in entradas])}):"]
+    for v, op, args in traza.instr:
+        a, b = (args + (None,))[:2]
+        lineas.append(f"    {v} = {PRIMAL[op].format(a, b)}")
+        da, db = d(a), (d(b) if b else None)
+        if op in ("add", "sub"):
+            s = "+" if op == "add" else "-"
+            partes = [p for p in [da, (f"{s} {db}" if db else None)] if p]
+            tan = " ".join(partes) if da else (f"-{db}" if op == "sub" else db)
+        elif op == "mul":
+            partes = [f"{da} * {b}" if da else None, f"{a} * {db}" if db else None]
+            tan = " + ".join(p for p in partes if p)
+        elif op == "div":
+            tan = f"({da or '0.0'} - {v} * {db}) / {b}" if db else f"{da} / {b}"
+        elif op == "log":
+            tan = f"{da} / {a}"
+        elif op == "exp":
+            tan = f"{v} * {da}"
+        elif op == "sin":
+            tan = f"math.cos({a}) * {da}"
+        elif op == "cos":
+            tan = f"-math.sin({a}) * {da}"
+        lineas.append(f"    d{v} = {tan}")
+    lineas.append(f"    return {salida}, d{salida}")
+    return "\n".join(lineas)
+
+def f_baydin(x1, x2):
+    return log(x1) + x1 * x2 - sin(x2)
+
+traza, entradas, salida = traza_de(f_baydin, 2)
+print("traza registrada (lista de Wengert):")
+for v, op, args in traza.instr:
+    print(f"  {v} = {op}({', '.join(args)})")
+
+codigo = programa_tangente(traza, entradas, salida)
+print("\nprograma tangente generado:\n" + codigo)
+espacio = {"math": math}
+exec(codigo, espacio)
+f_jvp = espacio["f_jvp"]
+print("\nf_jvp(2, 5, 1, 0) =", f_jvp(2.0, 5.0, 1.0, 0.0))
+
+# misma derivada, distinto coste por evaluación
+N = 20000
+t0 = time.perf_counter()
+for _ in range(N):
+    f_jvp(2.0, 5.0, 1.0, 0.0)
+t1 = time.perf_counter()
+for _ in range(N):
+    f_baydin(Dual(2.0, 1.0), Dual(5.0, 0.0))
+t2 = time.perf_counter()
+print(f"código generado: {1e6 * (t1 - t0) / N:.2f} µs por JVP   sobrecarga: {1e6 * (t2 - t1) / N:.2f} µs   cociente {(t2 - t1) / (t1 - t0):.1f}")
+```
+
+El trazador registra cinco instrucciones, las mismas operaciones de la tabla, porque `log(x1)` y `sin(x2)` le delegan la llamada y los operadores de `Var` registran la suya. El orden es otro: Python calcula la suma $\ln x_1 + x_1x_2$ antes que $\sin x_2$, así que la suma es $v_3$ y el seno $v_4$. Es otro orden topológico del mismo grafo, igual de válido. El programa generado es una función de Python con diez sentencias de coma flotante que devuelve $(11.652\ldots, 5.5)$. En la ejecución de comprobación en Pyodide fue unas cuatro veces más rápido por JVP que la versión con sobrecarga (la celda imprime el cociente de la tuya), porque no crea objetos ni despacha métodos: la misma ventaja, a otra escala, que tiene Tapenade sobre una librería de duales en C++. Lo que el trazador no puede hacer es un `if` sobre `x1`: `Var` no tiene valor, y compararlo no tiene sentido. Es la limitación de JAX con el control de flujo de Python, ahora vista desde dentro.
+
+## Laboratorio 2: Newton automático y sensibilidades de una EDO
+
+### Newton con jacobiano exacto sin escribirlo
+
+En la lección de Newton para sistemas resolviste el problema de Bratu con el jacobiano analítico, con el jacobiano por diferencias ($n + 1$ evaluaciones de $F$ por iteración y errores de $10^{-8}$ en sus entradas) y con Broyden. Con el motor de duales, el jacobiano exacto sale de la propia $F$, sin escribir una sola derivada:
+
+```python run title="Newton para sistemas con el jacobiano de jacfwd"
+import numpy as np
+from scipy.linalg import lu_factor, lu_solve
+
+def newton_ad(F, x0, tol=1e-10, maxiter=50):
+    """Newton para F(x) = 0 con el jacobiano exacto de la AD en modo forward."""
+    x = np.array(x0, dtype=float)
+    JF = jacfwd(F)
+    Fx = np.asarray(F(x), dtype=float)
+    hist = [np.linalg.norm(Fx)]
+    while hist[-1] > tol and len(hist) <= maxiter:
+        x = x + lu_solve(lu_factor(JF(x)), -Fx)   # el jacobiano lo da la AD
+        Fx = np.asarray(F(x), dtype=float)
+        hist.append(np.linalg.norm(Fx))
+    return x, hist
+
+n = 40
+for lam in (1.0, 3.0, 3.5):
+    F = bratu_F(lam, n)
+    u, hist = newton_ad(F, np.zeros(n))
+    print(f"lambda = {lam}: {len(hist) - 1} iteraciones   max u = {u.max():.6f}   "
+          f"|F|: {' '.join(f'{v:.0e}' for v in hist)}")
+
+# el jacobiano de la AD en la solución frente al analítico
+print("error del jacobiano en la solución:", np.max(np.abs(jacfwd(F)(u) - bratu_J(3.5, n, u))))
+```
+
+Las iteraciones (3, 5 y 7) y los residuos son los del Newton con jacobiano analítico de la lección 8: la misma solución (con $\max u = 0.640005$ para $\lambda = 3$), la misma firma de convergencia cuadrática en la que el exponente del residuo se duplica en cada paso, y un jacobiano que coincide con el analítico exactamente. Lo que ha cambiado es lo que has tenido que escribir: solo $F$. Y la cuenta de coste es la del jacobiano por columnas: con tangentes de longitud 40, una pasada vectorial por iteración; con los tres colores, una pasada con tangentes de longitud 3.
+
+### Sensibilidad de una simulación respecto a sus parámetros
+
+El modelo depredador-presa de Lotka-Volterra,
+
+$$
+\dot x = \alpha x - \beta x y, \qquad \dot y = \delta x y - \gamma y ,
+$$
+
+con $x$ las presas e $y$ los depredadores, tiene cuatro parámetros $\vb{\theta} = (\alpha, \beta, \gamma, \delta)$. La pregunta típica de un análisis de <Ref to="m03.ode-sensitivity">sensibilidad de una EDO</Ref> es cuánto cambia el estado en un instante $T$ si se toca cada parámetro: la matriz $\mat{S}(T) = \partial(x(T), y(T))/\partial\vb{\theta} \in \R^{2\times 4}$.
+
+Con el modo forward no hay que deducir nada: se ejecuta el integrador de <Ref to="m09.runge-kutta-methods">Runge-Kutta</Ref> de la lección 12, sin tocar una línea, con los parámetros convertidos en duales cuyas tangentes son las columnas de $\mat{I}_4$. Cada número del integrador lleva entonces sus cuatro derivadas, y el estado final trae $\mat{S}(T)$ en sus tangentes. El coste es una pasada vectorial con 4 tangentes: el modo forward en su terreno, pocas entradas y un programa largo.
+
+```python run title="Sensibilidades de Lotka-Volterra: duales a través de RK4"
+import numpy as np
+
+def lotka_volterra(t, z, th):
+    x, y = z
+    a, b, c, d = th
+    return [a * x - b * x * y, d * x * y - c * y]
+
+def rk4(f, z0, th, T, N):
+    """RK4 clásico con listas: funciona igual con floats que con duales."""
+    h = T / N
+    z = list(z0)
+    t = 0.0
+    for _ in range(N):
+        k1 = f(t, z, th)
+        k2 = f(t + h / 2, [zi + h / 2 * ki for zi, ki in zip(z, k1)], th)
+        k3 = f(t + h / 2, [zi + h / 2 * ki for zi, ki in zip(z, k2)], th)
+        k4 = f(t + h, [zi + h * ki for zi, ki in zip(z, k3)], th)
+        z = [zi + h / 6 * (p + 2 * q + 2 * r + s) for zi, p, q, r, s in zip(z, k1, k2, k3, k4)]
+        t += h
+    return z
+
+th0 = np.array([1.0, 0.1, 1.5, 0.075])          # alfa, beta, gamma, delta
+z0, T, N = [10.0, 5.0], 10.0, 1000
+
+thd = [Dual(th0[j], np.eye(4)[j]) for j in range(4)]
+zT = rk4(lotka_volterra, z0, thd, T, N)
+S_ad = np.array([zi.tan for zi in zT])
+print("estado en T = 10:", [round(float(zi.val), 6) for zi in zT])
+print("S(T) = d(x, y)/d(alfa, beta, gamma, delta):")
+print(np.array2string(S_ad, precision=4, suppress_small=False))
+
+print("\ndiferencias centradas sobre el mismo integrador (h relativo a cada parámetro):")
+for hfd in [1e-2, 1e-4, 1e-6, 1e-8]:
+    S_fd = np.zeros((2, 4))
+    for j in range(4):
+        e = np.zeros(4)
+        e[j] = hfd * th0[j]
+        zp = rk4(lotka_volterra, z0, th0 + e, T, N)
+        zm = rk4(lotka_volterra, z0, th0 - e, T, N)
+        S_fd[:, j] = (np.array(zp) - np.array(zm)) / (2 * e[j])
+    print(f"  h = {hfd:.0e}: máximo error relativo {np.max(np.abs(S_fd - S_ad) / np.abs(S_ad)):.1e}")
+```
+
+La matriz de sensibilidades sale de una sola ejecución del integrador. Sus entradas varían en más de tres órdenes de magnitud: $\partial x(T)/\partial\gamma = -0.097$ y $\partial y(T)/\partial\delta = -237.5$. Que algunas sean tan grandes es propio de un sistema oscilante: tocar un parámetro cambia en general el periodo de la órbita, el desfase entre la órbita original y la perturbada crece con el tiempo, y el estado en un instante fijo lo nota cada vez más. Las diferencias centradas reproducen la historia de la lección 13: con $h = 10^{-2}$ el truncamiento domina y el error relativo es del 1.7 %; baja como $h^2$ (un factor $10^4$ al pasar a $h = 10^{-4}$) hasta un mínimo de $1.2\times 10^{-7}$ con $h = 10^{-6}$, y vuelve a subir a $3\times 10^{-6}$ con $h = 10^{-8}$, cuando el redondeo gana. La AD no tiene que elegir $h$.
+
+### Derivar la simulación frente a la sensibilidad de la EDO
+
+Hay una sutileza. Lo que calcula la AD es la derivada **del programa**: la del estado que produce RK4 con $N$ pasos, no la de la solución exacta de la EDO. Las dos difieren, y la diferencia se debe solo a la discretización. Para comprobarlo, la sensibilidad exacta de la EDO cumple las **ecuaciones variacionales**: si $\dot{\vb{z}} = \vb{f}(\vb{z}, \vb{\theta})$, derivar respecto a $\vb{\theta}$ da
+
+$$
+\dot{\mat{S}} = \frac{\partial\vb{f}}{\partial\vb{z}}\,\mat{S} + \frac{\partial\vb{f}}{\partial\vb{\theta}}, \qquad \mat{S}(0) = \mat{0},
+$$
+
+un sistema lineal de 8 ecuaciones más, que resolvemos con `solve_ivp` a tolerancia muy fina como referencia.
+
+```python run title="Derivada del programa frente a sensibilidad de la EDO"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+def aumentado(t, w, th):
+    x, y = w[:2]
+    a, b, c, d = th
+    S = w[2:].reshape(2, 4)
+    fz = np.array([[a - b * y, -b * x], [d * y, d * x - c]])
+    fth = np.array([[x, -x * y, 0.0, 0.0], [0.0, 0.0, -y, x * y]])
+    return np.concatenate([[a * x - b * x * y, d * x * y - c * y], (fz @ S + fth).ravel()])
+
+ref = solve_ivp(aumentado, (0, T), np.concatenate([z0, np.zeros(8)]), args=(th0,),
+                method="DOP853", rtol=1e-13, atol=1e-13)
+S_ode = ref.y[2:, -1].reshape(2, 4)
+
+errores = []
+for NN in [125, 250, 500, 1000]:
+    zN = rk4(lotka_volterra, z0, [Dual(th0[j], np.eye(4)[j]) for j in range(4)], T, NN)
+    S_N = np.array([zi.tan for zi in zN])
+    errores.append(np.max(np.abs(S_N - S_ode)) / np.max(np.abs(S_ode)))
+    cociente = "" if len(errores) == 1 else f"   cociente con el anterior: {errores[-2] / errores[-1]:.1f}"
+    print(f"N = {NN:5d}: |S_AD - S_EDO| / |S_EDO| = {errores[-1]:.1e}{cociente}")
+```
+
+Al duplicar $N$, la diferencia relativa entre la derivada del programa y la sensibilidad exacta se divide por un factor cercano a 16: es $\bigO(h^4)$, el orden de RK4. No es una casualidad. RK4 aplicado a la EDO es una función suave de $\vb{\theta}$, y su derivada coincide con lo que se obtendría aplicando el mismo esquema de RK4 al sistema aumentado con las ecuaciones variacionales (los métodos de Runge-Kutta conmutan con la linealización), que converge con el mismo orden. La moraleja práctica: la AD da la derivada exacta de la aproximación, que es justo lo que necesitas para optimizar el programa que de verdad ejecutas, y que se acerca a la de la EDO tan deprisa como la propia solución. Cuando derivar el método discreto y discretizar la ecuación continua de la derivada dan cosas distintas, y cuál conviene, es la discusión de <Ref to="m09.discrete-vs-continuous-adjoint">adjuntos discretos y continuos</Ref>.
+
+## En las librerías
+
+PyTorch tiene dos interfaces para el modo forward. `torch.func.jvp(f, primals, tangents)` es la funcional, al estilo de JAX: devuelve el valor y el JVP. `torch.autograd.forward_ad` es la de bajo nivel, con duales explícitos: dentro de un `dual_level`, `make_dual(x, t)` crea un tensor dual y `unpack_dual(y)` lo separa en primal y tangente. `torch.func.jacfwd(f)` vectoriza el JVP sobre las columnas de la identidad. La celda se ejecuta en local, en la CPU, porque Pyodide no tiene PyTorch.
+
+```python run runtime=local title="torch.func.jvp, forward_ad y jacfwd"
+import math
+import torch
+import torch.autograd.forward_ad as fwAD
+from torch.func import jvp, jacfwd
+
+torch.set_default_dtype(torch.float64)
+
+def f(x):
+    return torch.log(x[0]) + x[0] * x[1] - torch.sin(x[1])
+
+x = torch.tensor([2.0, 5.0])
+y, dy = jvp(f, (x,), (torch.tensor([1.0, 0.0]),))
+print("torch.func.jvp:", y.item(), dy.item())
+print("torch.func.jacfwd:", jacfwd(f)(x).tolist(), "  analítico:", [0.5 + 5, 2 - math.cos(5)])
+
+with fwAD.dual_level():
+    xd = fwAD.make_dual(x, torch.tensor([0.0, 1.0]))
+    yd = f(xd)
+    print("forward_ad, semilla e2:", fwAD.unpack_dual(yd).tangent.item())
+
+# Bratu: jacobiano con jacfwd frente al analítico
+n, lam = 40, 3.0
+h = 1 / (n + 1)
+def F(u):
+    up = torch.cat([torch.zeros(1), u, torch.zeros(1)])
+    return (-up[:-2] + 2 * up[1:-1] - up[2:]) / h**2 - lam * torch.exp(u)
+u = 0.3 * torch.sin(math.pi * torch.arange(1, n + 1) / (n + 1))
+J = jacfwd(F)(u)
+J_ref = (torch.diag(torch.full((n,), 2 / h**2)) - torch.diag(torch.full((n - 1,), 1 / h**2), 1)
+         - torch.diag(torch.full((n - 1,), 1 / h**2), -1) - lam * torch.diag(torch.exp(u)))
+print("Bratu, error de jacfwd:", (J - J_ref).abs().max().item())
+
+# puntos no derivables: lo que deciden las reglas de PyTorch
+cero, uno = torch.tensor(0.0), torch.tensor(1.0)
+for g in (torch.abs, torch.relu, torch.sqrt):
+    print(f"{g.__name__:5s}: tangente en 0 = {jvp(g, (cero,), (uno,))[1].item()}")
+e1 = torch.tensor([1.0, 0.0])
+print("sqrt(x1² + x2²) en el origen:", jvp(lambda v: torch.sqrt((v * v).sum()), (torch.zeros(2),), (e1,))[1].item())
+print("torch.linalg.norm en el origen:", jvp(torch.linalg.norm, (torch.zeros(2),), (e1,))[1].item())
+```
+
+PyTorch reproduce el $5.5$ y el $1.716$ del ejemplo y el jacobiano de Bratu. Las tangentes en 0 son las del motor propio salvo en el valor absoluto: PyTorch da 0 para $\abs{x}$ (usa $\operatorname{sign}(0) = 0$) y para la ReLU, infinito para $\sqrt{x}$ y NaN para la norma escrita a mano, mientras que `torch.linalg.norm` trae su propia regla y devuelve 0. En JAX, la referencia de este estilo funcional, la llamada equivalente es `jax.jvp(f, (x,), (v,))`, y `jax.jacfwd` se construye con `vmap` sobre `jvp`:
+
+```python
+import jax, jax.numpy as jnp
+f = lambda x: jnp.log(x[0]) + x[0] * x[1] - jnp.sin(x[1])
+y, dy = jax.jvp(f, (jnp.array([2.0, 5.0]),), (jnp.array([1.0, 0.0]),))
+J = jax.jacfwd(f)(jnp.array([2.0, 5.0]))
+print(jax.make_jaxpr(f)(jnp.array([2.0, 5.0])))   # la traza registrada
+```
+
+## Errores típicos
+
+<Warning title="Confundir las perturbaciones al anidar derivadas">
+Si tu implementación usa una sola $\eps$ para todos los niveles, una derivada dentro de otra cuenta como propia la perturbación del nivel exterior. El ejemplo mínimo de la lección da 2 en lugar de 1, y en código real el error es un número plausible que nadie detecta. Usa librerías que etiqueten (ForwardDiff.jl, JAX, `torch.func`) o etiqueta tú cada llamada a la derivada, como en la celda de anidamiento.
+</Warning>
+
+<Warning title="Perder la tangente en silencio">
+`float(x)`, `math.sin(x)`, `np.float64(x)` o escribir un dual en un array de `float` convierten el dual en su parte primal. Si tu clase permite la conversión, la tangente desaparece sin error y la derivada sale 0 o incompleta. Haz que la conversión lance (como `__float__` en el motor de la lección), usa las funciones elementales de tu motor y, en PyTorch, evita `.item()`, `.numpy()` y `float()` dentro de la función que derivas.
+</Warning>
+
+<Warning title="Creer que la AD deriva la función matemática">
+Deriva el programa ejecutado. Con ramas, da la derivada de la rama tomada: la función `x * x if x != 1 else 1.0` (que es $x^2$ escrita con un caso especial) tiene derivada 0 en $x = 1$ según la AD. Con aproximaciones (un número fijo de iteraciones, una serie truncada, un integrador con paso $h$) da la derivada de la aproximación, que puede diferir de la exacta tanto como la propia aproximación. Si el resultado importa en los bordes de las ramas, compruébalo con el verificador en puntos genéricos y en la frontera.
+</Warning>
+
+<Warning title="Derivar sqrt o abs exactamente en 0">
+$\sqrt{x}$ tiene derivada infinita en 0 y $\abs{x}$ no tiene derivada: la AD devuelve infinito, NaN tras una composición (como en la norma, $\infty\cdot 0$) o el valor que haya elegido quien escribió la regla. Los casos reales aparecen con normas de vectores nulos, distancias de un punto a sí mismo o $\sqrt{\operatorname{Var}}$ con varianza 0. Usa funciones con reglas propias (`torch.linalg.norm`), suaviza ($\sqrt{x^2 + \delta}$) o reordena la fórmula para no pasar por el punto problemático.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="tangente-traza" title="Una pasada a mano" difficulty={1} question="Escribe la traza de $f(x) = x\sin(x^2)$ con $v_1 = v_0^2$, $v_2 = \sin v_1$, $v_3 = v_0 v_2$, y propaga tangentes con $\dot v_0 = 1$ en $x = 1.5$. ¿Cuánto vale $\dot v_3$?" answer={-2.0487} rtol={1e-3} hints={[String.raw`$\dot v_1 = 2v_0\dot v_0$ y $\dot v_2 = \cos(v_1)\,\dot v_1$.`, "Para $v_3 = v_0v_2$ usa la regla del producto con las dos tangentes."]} solution="$v_1 = 2.25$, $\dot v_1 = 3$; $v_2 = \sin 2.25 = 0.77807$, $\dot v_2 = \cos(2.25)\cdot 3 = -1.88454$; $\dot v_3 = \dot v_0 v_2 + v_0\dot v_2 = 0.77807 + 1.5\cdot(-1.88454) = -2.04874$. Es $f'(x) = \sin(x^2) + 2x^2\cos(x^2)$ en $1.5$." commonMistakes={{ "-2.8268": String.raw`Has olvidado el término $\dot v_0 v_2$ de la regla del producto: solo has sumado $v_0\dot v_2$.`, "0.7781": String.raw`Ese es $v_2$, el término $\dot v_0 v_2$ solo; falta $v_0\dot v_2$.`, "-0.6353": String.raw`Has tomado $\dot v_1 = v_0 = 1.5$ en lugar de $2v_0\dot v_0 = 3$.` }} />
+
+<NumericExercise id="pasadas-jacobiano" title="¿Cuántas pasadas?" difficulty={1} question="$F: \R^3 \to \R^{1000}$ es una función densa (cada salida depende de las tres entradas). ¿Cuántas pasadas de modo forward con tangentes escalares hacen falta, como mínimo, para obtener su jacobiano completo?" answer={3} hints={[String.raw`Cada pasada con semilla $\vb{e}_j$ da una columna del jacobiano entera, sea cual sea el número de filas.`]} solution="El jacobiano es $1000\times 3$: tres columnas. Cada pasada con semilla $\vb{e}_j$ da la columna $j$ completa, así que bastan 3 pasadas (o una con tangentes de longitud 3). Con menos no se puede: una pasada da una combinación lineal $\mat{J}\vb{s}$ de las columnas, y con columnas densas y genéricas no se pueden separar tres columnas a partir de dos combinaciones. El modo reverse necesitaría una pasada por fila: 1000." commonMistakes={{ "1000": "Ese es el número de pasadas del modo reverse, una por salida. El forward necesita una por entrada.", "1": "Una pasada escalar da una sola combinación de columnas. Con tangentes vectoriales de longitud 3 sí es una pasada, pero hace el trabajo de tres.", "3000": "No hace falta una pasada por entrada del jacobiano: cada pasada da una columna entera." }} />
+
+<NumericExercise id="colores-banda" title="Colores de un jacobiano en banda" difficulty={2} question="$F: \R^{1000} \to \R^{1000}$ con $F_i$ que depende solo de $x_{i-2}, x_{i-1}, x_i, x_{i+1}, x_{i+2}$ (las que existan). ¿Cuál es el mínimo número de semillas de la compresión por columnas de Curtis, Powell y Reid que recupera todo el jacobiano?" answer={5} hints={["Dos columnas pueden ir en la misma semilla si no tienen ninguna fila no nula en común.", String.raw`La columna $j$ tiene no nulos en las filas $j - 2, \dots, j + 2$. ¿A qué distancia deben estar dos columnas para no compartir filas?`]} solution="La columna $j$ tiene no nulos en las filas $j-2$ a $j+2$. Las columnas $j$ y $k$ comparten alguna fila si $\abs{j - k} \le 4$. Por tanto, cinco columnas consecutivas comparten dos a dos alguna fila (la del centro) y necesitan cinco semillas distintas: el mínimo es al menos 5. Y 5 basta: la semilla $c$ suma las columnas $j \equiv c \pmod 5$, que están a distancia al menos 5. En el laboratorio, el tridiagonal ($\pm 1$) necesitaba 3." commonMistakes={{ "3": "Tres semillas valen para un tridiagonal (vecinos a distancia 1). Aquí la banda llega a distancia 2 y las columnas a distancia 3 o 4 todavía comparten filas.", "1000": "Esas son las pasadas sin comprimir. La estructura en banda permite agruparlas.", "9": "9 es el número de columnas que comparten fila con una dada, contándola a ella; lo que cuenta es el mayor grupo de columnas que se solapan dos a dos, que es 5." }} />
+
+<NumericExercise id="hiperdual" title="El coeficiente de ε₁ε₂" difficulty={2} question="Evalúa $f(x) = e^{x^2}$ en el dual anidado $1 + \eps_1 + \eps_2$, con $\eps_1^2 = \eps_2^2 = 0$ y $\eps_1\eps_2 \neq 0$. ¿Cuál es el coeficiente de $\eps_1\eps_2$? Da cuatro cifras." answer={16.3097} rtol={1e-3} hints={[String.raw`Desarrolla $f(a + h)$ hasta segundo orden con $h = \eps_1 + \eps_2$ y calcula $h^2$ con las reglas de $\eps_1$ y $\eps_2$.`, "$f'(x) = 2xe^{x^2}$."]} solution="$f(a + \eps_1 + \eps_2) = f(a) + f'(a)(\eps_1 + \eps_2) + \tfrac12 f''(a)(\eps_1 + \eps_2)^2 = f(a) + f'(a)(\eps_1 + \eps_2) + f''(a)\eps_1\eps_2$. Con $f''(x) = (2 + 4x^2)e^{x^2}$, en $x = 1$ vale $6e = 16.3097$." commonMistakes={{ "8.1548": String.raw`Has tomado $\tfrac12 f''(1) = 3e$. El cuadrado $(\eps_1 + \eps_2)^2 = 2\eps_1\eps_2$ cancela el $\tfrac12$.`, "5.4366": String.raw`Ese es $f'(1) = 2e$, el coeficiente de $\eps_1$ (y de $\eps_2$).`, "10.8731": String.raw`Has derivado $2xe^{x^2}$ como $2xe^{x^2}\cdot 2x$, olvidando el término $2e^{x^2}$ de la regla del producto: eso da $4x^2e^{x^2} = 4e$.` }} />
+
+<Quiz id="forward-gradiente" title="El gradiente de una red con el modo forward" difficulty={2} question="Quieres el gradiente de una pérdida escalar $L: \R^{10^6} \to \R$ (los parámetros de una red). ¿Por qué el modo forward no es la herramienta adecuada?" options={["Porque el modo forward solo funciona con funciones escalares de una variable.", String.raw`Porque cada pasada da una derivada direccional $\nabla L\cdot\dot{\vb{x}}$, un solo número, y hacen falta $10^6$ pasadas (o tangentes de longitud $10^6$) para obtener las $10^6$ componentes.`, "Porque el modo forward tiene error de truncamiento y con $10^6$ parámetros se acumula.", "Porque el modo forward tiene que guardar toda la traza en memoria y con $10^6$ parámetros no cabe."]} answer={1} optionNotes={[String.raw`Falso: el modo forward funciona para cualquier $F: \R^n\to\R^m$ y da un JVP por pasada; lo has usado en $\R^{40}\to\R^{40}$ y en $\R^4\to\R^2$.`, "Correcto. El coste del jacobiano en modo forward es proporcional al número de entradas. Aquí el jacobiano es una sola fila de $10^6$ entradas: un millón de pasadas, cada una tan cara como una evaluación de la pérdida. El modo reverse da la fila entera en una pasada hacia atrás.", "La AD no tiene error de truncamiento: solo el redondeo de cada operación. El problema es de coste, no de precisión.", "Es al revés: el modo forward puede olvidar cada variable en cuanto deja de usarse. El que necesita guardar la traza es el modo reverse."]} explanation="La regla general: el forward cuesta proporcional a $n$ (entradas) y el reverse a $m$ (salidas). Para entrenar redes, $m = 1$ y $n$ enorme: reverse." />
+
+<Quiz id="confusion-perturbaciones" title="La confusión de perturbaciones" difficulty={2} question="Implementas la derivada como $\mathcal{D}f(x) = $ coeficiente de $\eps$ en $f(x + \eps)$, con una única $\eps$. Al calcular $\frac{\dd}{\dd x}\big(x\cdot\frac{\dd}{\dd y}(x + y)|_{y=1}\big)$ en $x = 1$ obtienes 2 en lugar de 1. ¿Qué ha pasado y cómo se evita?" options={[String.raw`La derivada interior, al poner $y = 1 + \eps$, suma la $\eps$ que ya traía $x$ y extrae como suya una tangente que pertenece al nivel exterior. Se evita dando a cada llamada a $\mathcal{D}$ una etiqueta propia y extrayendo solo la tangente de esa etiqueta.`, String.raw`Es un error de redondeo: $\eps$ es un número muy pequeño y $2$ es $1$ más el error. Se evita usando precisión doble.`, String.raw`Los duales no admiten productos de dos variables, y $x\cdot(\ldots)$ rompe la regla. Se evita escribiendo el producto con logaritmos.`, "La derivada de una derivada no está definida con duales. Se evita calculando la interior con diferencias finitas."]} answer={0} optionNotes={[String.raw`Correcto. Con una sola $\eps$: $x = 1 + \eps$, $y = 1 + \eps$, $x + y = 2 + 2\eps$, y la derivada interior vale 2. Con etiquetas, $x + y = 2 + \eps_1 + \eps_2$ y el nivel interior extrae el coeficiente de $\eps_2$, que es 1.`, String.raw`No hay redondeo en juego: el resultado es exactamente 2.0. $\eps$ no es un número pequeño sino un símbolo con $\eps^2 = 0$.`, "El producto de duales está perfectamente definido y es la regla del producto. El problema no es la operación sino que dos niveles comparten la misma perturbación.", String.raw`Sí está definida: los duales anidados con perturbaciones distintas dan derivadas de cualquier orden (el coeficiente de $\eps_1\eps_2$ es $f''$). Mezclar diferencias finitas reintroduciría el error de truncamiento.`]} explanation="Cada nivel de derivación es una dirección de perturbación independiente. Si dos niveles comparten el mismo símbolo, sus tangentes se suman y ninguno puede saber qué parte es suya." />
+
+<Quiz id="rama-ad" title="Lo que deriva la AD" difficulty={2} question="Un compañero escribe `def f(x): return 1.0 if x == 1.0 else x * x` para ahorrarse un producto. ¿Qué devuelve el modo forward con semilla 1 en $x = 1$ y en $x = 1 + 2^{-52}$?" options={["2 en los dos puntos: la AD deriva la función $x^2$.", "0 en $x = 1$ y aproximadamente 2 en $x = 1 + 2^{-52}$.", "Un error en $x = 1$, porque la función no es derivable allí.", "NaN en $x = 1$ y 2 en el otro punto."]} answer={1} optionNotes={["La AD no ve la función matemática, solo la traza ejecutada. En $x = 1$ esa traza es la constante 1.", String.raw`Correcto. En $x = 1$ se ejecuta la rama constante y su tangente es 0, aunque la función que el código representa, $x^2$, tiene derivada 2. En el siguiente número en coma flotante se ejecuta $x\cdot x$ y la tangente es $2x = 2.0000000000000004$.`, "La función $x^2$ es derivable en 1, y la AD no detecta nada raro: simplemente sigue la rama.", "No aparece ninguna operación indefinida: la rama devuelve una constante, con tangente 0."]} explanation="La AD es exacta para el programa, no para la función que el programador tenía en mente. En las fronteras de las ramas el teorema del JVP no se aplica porque la traza cambia en cualquier entorno." />
+
+<Quiz id="estrategias-ad" title="¿Qué estrategia?" difficulty={2} question="Tienes una función de Python con un bucle `while` cuya condición depende de un valor intermedio (por ejemplo, iterar hasta que un residuo baje de una tolerancia). ¿Cuál de estas afirmaciones es correcta?" options={["Con sobrecarga de operadores (tu clase `Dual`, `torch.autograd.forward_ad`) se deriva sin cambiar el código: el bucle se ejecuta con los valores primales y las tangentes viajan con ellos.", "Con trazado abstracto (el de `jax.jit` o `jax.make_jaxpr`) se deriva y compila sin cambiar nada: el tracer evalúa la condición del `while` con su valor.", "Ninguna estrategia de AD puede derivar un bucle con un número de iteraciones variable.", "Solo la transformación de código puede, porque es la única que ve el bucle."]} answer={0} optionNotes={["Correcto: la sobrecarga ejecuta el programa de verdad y la comparación usa el valor primal, como en el Herón del laboratorio.", "Un tracer abstracto no tiene valor, solo registra operaciones: la condición no se puede evaluar durante el trazado (bajo `jax.jit` da un error de concreción). Hay que reescribir el bucle con `lax.while_loop`. Sin `jit`, `jax.jvp` sí ejecuta el bucle con valores concretos, como la sobrecarga.", "La sobrecarga lo hace sin problema: lo has visto con Herón, 6 iteraciones para $a = 2$ y 8 para $a = 50$.", "La transformación de código puede hacerlo (genera un bucle tangente), pero no es la única: la sobrecarga también."]} explanation="La sobrecarga deriva lo que se ejecuta; el trazado deriva lo que se registró y necesita primitivas de control de flujo; la transformación de código deriva el texto del programa y tiene que entender cada construcción del lenguaje." />
+
+<ProofExercise id="duales-taylor" title="Por qué f(a + bε) = f(a) + f′(a)bε" difficulty={2} statement="Para todo polinomio $p$ con coeficientes reales y todo $a, b \in \R$, $p(a + b\eps) = p(a) + p'(a)\,b\,\eps$ en $\mathbb{D}$. Si $f(x) = \sum_{k\ge 0} c_kx^k$ con radio de convergencia $R > \abs{a}$, la definición $f(a + b\eps) := \sum_k c_k(a + b\eps)^k$ da $f(a) + f'(a)\,b\,\eps$." setup="Trabajas en $\mathbb{D} = \R[\eps]/(\eps^2)$, donde la suma y el producto son los de polinomios en $\eps$ con $\eps^2 = 0$." steps={[
+  { prompt: String.raw`¿Cómo empiezas para un polinomio?`, options: [String.raw`Por los monomios: demuestro por inducción en $k$ que $(a + b\eps)^k = a^k + k\,a^{k-1}b\,\eps$.`, String.raw`Aplico el teorema de Taylor con resto a $p$ en $a$ y tomo $h = b\eps$.`, String.raw`Derivo $p(a + b\eps)$ respecto a $\eps$ y evalúo en $\eps = 0$.`], answer: 0, optionNotes: [String.raw`Correcto: el resultado es lineal en $p$, así que basta con los monomios, y para ellos la inducción es inmediata.`, String.raw`El resto de Taylor habla de números reales $h$; $b\eps$ no es un real y el resto (una derivada en un punto intermedio) no tiene sentido en $\mathbb{D}$. Hay que razonar con el álgebra.`, String.raw`$\eps$ no es una variable real: no hay derivada respecto a él en el sentido del análisis. Eso es precisamente lo que queremos demostrar con álgebra, no suponer.`] },
+  { prompt: String.raw`Paso de inducción: supón $(a + b\eps)^k = a^k + k\,a^{k-1}b\,\eps$. ¿Qué es $(a + b\eps)^{k+1}$?`, options: [String.raw`$(a^k + k\,a^{k-1}b\,\eps)(a + b\eps) = a^{k+1} + (k\,a^k b + a^k b)\eps + k\,a^{k-1}b^2\eps^2 = a^{k+1} + (k+1)\,a^k b\,\eps$.`, String.raw`$a^{k+1} + (k+1)\,a^k b\,\eps + \binom{k+1}{2}a^{k-1}b^2\eps^2$, y el último término es pequeño.`, String.raw`$a^{k+1} + b^{k+1}\eps^{k+1} = a^{k+1}$, porque las potencias de $\eps$ se anulan.`], answer: 0, optionNotes: [String.raw`Correcto: el término en $\eps^2$ se anula exactamente, no por ser pequeño.`, String.raw`El término $\eps^2$ no es «pequeño»: es exactamente 0 en $\mathbb{D}$. Decir que es pequeño confunde los duales con una aproximación.`, String.raw`$(a + b\eps)^{k+1} \neq a^{k+1} + (b\eps)^{k+1}$: el binomio tiene términos cruzados, y el de grado 1 en $\eps$ es justo el que buscamos.`] },
+  { prompt: String.raw`Con los monomios resueltos, ¿cómo concluyes para $p(x) = \sum_{k=0}^d c_kx^k$?`, options: [String.raw`Sumo: $p(a + b\eps) = \sum c_k a^k + \big(\sum_k k\,c_k a^{k-1}\big) b\,\eps = p(a) + p'(a)\,b\,\eps$, porque $\sum_k k\,c_kx^{k-1}$ es $p'$.`, String.raw`Multiplico los resultados de los monomios entre sí.`, String.raw`Necesito además que $p$ tenga raíces reales.`], answer: 0, optionNotes: [String.raw`Correcto: la suma de duales suma partes primales y tangentes por separado, y el coeficiente de $\eps$ es la derivada término a término.`, String.raw`$p$ es una suma de monomios, no un producto. Multiplicarlos daría otro polinomio.`, String.raw`Las raíces no intervienen: la identidad es algebraica y vale para todo polinomio real.`] },
+  { prompt: String.raw`Para $f(x) = \sum_k c_kx^k$ con radio $R > \abs{a}$, ¿qué justifica que $\sum_k c_k(a + b\eps)^k$ tenga sentido y valga $f(a) + f'(a)\,b\,\eps$?`, options: [String.raw`Por los monomios, la serie es $\sum_k c_ka^k + \big(\sum_k k\,c_ka^{k-1}\big)b\,\eps$: dos series reales. La primera converge a $f(a)$ y la segunda, la serie derivada, tiene el mismo radio $R$ y converge a $f'(a)$.`, String.raw`La serie converge porque $\eps$ es menor que cualquier número positivo.`, String.raw`Truncando la serie en el término $k = 1$, ya que los demás contienen $\eps^2$.`], answer: 0, optionNotes: [String.raw`Correcto: la convergencia en $\mathbb{D}$ se reduce a la de dos series reales, componente a componente, y la derivación término a término de series de potencias en el interior del disco de convergencia da $f'$.`, String.raw`$\eps$ no es un número real positivo y no hay ningún orden en $\mathbb{D}$ que lo haga «menor». La convergencia es la de las dos componentes.`, String.raw`Para la serie centrada en 0, $(a + b\eps)^k = a^k + k\,a^{k-1}b\,\eps$ no contiene $\eps^2$: todos los términos contribuyen a las dos partes. Lo que dices vale para la serie centrada en $a$, en potencias de $(x - a)$.`] }
+]} conclusion="Por tanto, extender una función analítica a duales con su serie da exactamente $f(a) + f'(a)b\eps$. Esto justifica las reglas de $\exp$, $\sin$, $\cos$ o $\tanh$ de la tabla, y para funciones solo derivables (como $\abs{x}$ fuera de 0) la misma regla se toma como definición, que es coherente con la composición por el teorema de la lección." />
+
+<CodeExercise id="clase-dual" title="Tu clase Dual" difficulty={2} prompt="Implementa una clase `Dual(val, tan)` con `+`, `-`, `*`, `/` (con duales y con números por los dos lados), el signo menos unario y la potencia `x ** p` con `p` un número, y las funciones `exp`, `log`, `sin`, `cos` que acepten duales o números. Los tests derivan composiciones con semillas aleatorias y las comparan con derivadas analíticas." starter={`import math
+
+class Dual:
+    def __init__(self, val, tan=0.0):
+        self.val = val
+        self.tan = tan
+
+    def __add__(self, o):
+        o = o if isinstance(o, Dual) else Dual(o)
+        return Dual(self.val + o.val, self.tan + o.tan)
+    __radd__ = __add__
+
+    # tu código: __sub__, __rsub__, __neg__, __mul__, __rmul__,
+    # __truediv__, __rtruediv__, __pow__
+
+def exp(x):
+    return math.exp(x)          # tu código: que acepte duales
+
+def log(x):
+    return math.log(x)
+
+def sin(x):
+    return math.sin(x)
+
+def cos(x):
+    return math.cos(x)`} tests={`import math, random
+
+def _d(f, x):
+    y = f(Dual(x, 1.0))
+    return y.tan if isinstance(y, Dual) else 0.0
+
+def test_aritmetica():
+    "Suma, resta, producto y cociente con números por los dos lados"
+    x = 1.7
+    casos = [
+        (lambda t: 3 - t, -1.0),
+        (lambda t: -t + 2 * t, 1.0),
+        (lambda t: t * t * t, 3 * x**2),
+        (lambda t: 1 / t, -1 / x**2),
+        (lambda t: (t + 1) / (t - 0.5), -1.5 / (x - 0.5) ** 2),
+    ]
+    for f, ref in casos:
+        assert abs(_d(f, x) - ref) < 1e-12, f"derivada {_d(f, x)} frente a {ref}"
+
+def test_potencia():
+    "x ** p con p entero, fraccionario, negativo y 0"
+    x = 2.3
+    for p in [3, 0.5, -2, 0]:
+        ref = p * x ** (p - 1) if p != 0 else 0.0
+        assert abs(_d(lambda t: t ** p, x) - ref) < 1e-12, f"p = {p}: {_d(lambda t: t ** p, x)} frente a {ref}"
+
+def test_elementales():
+    "exp, log, sin y cos sobre duales y sobre números"
+    x = 0.8
+    assert abs(_d(exp, x) - math.exp(x)) < 1e-12
+    assert abs(_d(log, x) - 1 / x) < 1e-12
+    assert abs(_d(sin, x) - math.cos(x)) < 1e-12
+    assert abs(_d(cos, x) + math.sin(x)) < 1e-12
+    assert abs(sin(0.3) - math.sin(0.3)) < 1e-15, "sin de un número debe devolver un número"
+
+def test_composiciones_aleatorias():
+    "Composiciones con semillas aleatorias frente a las derivadas analíticas"
+    rng = random.Random(14)
+    for _ in range(50):
+        x = rng.uniform(0.2, 2.0)
+        b = rng.uniform(-2, 2)
+        y = exp(sin(Dual(x, b)) ** 2) * log(Dual(x, b) + 1) / cos(Dual(x, b) / 3)
+        s, c3 = math.sin(x), math.cos(x / 3)
+        f = math.exp(s * s) * math.log(x + 1) / c3
+        df = f * (2 * s * math.cos(x) + 1 / ((x + 1) * math.log(x + 1)) + math.tan(x / 3) / 3)
+        assert abs(y.val - f) < 1e-12 * max(1, abs(f)), "el valor primal no coincide"
+        assert abs(y.tan - b * df) < 1e-9 * max(1, abs(b * df)), f"x = {x:.3f}: tangente {y.tan} frente a {b * df}"`} solution={`import math
+
+class Dual:
+    def __init__(self, val, tan=0.0):
+        self.val = val
+        self.tan = tan
+
+    @staticmethod
+    def _c(o):
+        return o if isinstance(o, Dual) else Dual(o)
+
+    def __add__(self, o):
+        o = Dual._c(o)
+        return Dual(self.val + o.val, self.tan + o.tan)
+    __radd__ = __add__
+
+    def __sub__(self, o):
+        o = Dual._c(o)
+        return Dual(self.val - o.val, self.tan - o.tan)
+
+    def __rsub__(self, o):
+        return Dual._c(o) - self
+
+    def __neg__(self):
+        return Dual(-self.val, -self.tan)
+
+    def __mul__(self, o):
+        o = Dual._c(o)
+        return Dual(self.val * o.val, self.tan * o.val + self.val * o.tan)
+    __rmul__ = __mul__
+
+    def __truediv__(self, o):
+        o = Dual._c(o)
+        w = self.val / o.val
+        return Dual(w, (self.tan - w * o.tan) / o.val)
+
+    def __rtruediv__(self, o):
+        return Dual._c(o) / self
+
+    def __pow__(self, p):
+        if p == 0:
+            return Dual(1.0, 0.0)
+        return Dual(self.val ** p, p * self.val ** (p - 1) * self.tan)
+
+def _ext(f, df):
+    def g(x):
+        if isinstance(x, Dual):
+            return Dual(f(x.val), df(x.val) * x.tan)
+        return f(x)
+    return g
+
+exp = _ext(math.exp, math.exp)
+log = _ext(math.log, lambda a: 1 / a)
+sin = _ext(math.sin, math.cos)
+cos = _ext(math.cos, lambda a: -math.sin(a))`} hints={[String.raw`Cada operación devuelve un dual cuya tangente es la regla de derivación: producto, $\dot u v + u\dot v$; cociente, $(\dot u - w\dot v)/v$ con $w = u/v$.`, "Para los métodos reflejados (`__rsub__`, `__rtruediv__`) convierte el número en un `Dual` con tangente 0 y reutiliza la operación directa.", "Escribe una función que, dadas `f` y `f'`, devuelva la extensión: `Dual(f(a), f'(a) * b)` para duales y `f(x)` para números."]} />
+
+## Conexiones y lecturas
+
+<Connection>
+- **Retropropagación.** El modo forward da $\mat{J}\vb{v}$; el <Ref to="m09.reverse-mode-ad">modo reverse</Ref> de la lección siguiente da $\vb{u}\T\mat{J}$, el <Ref to="m03.vector-jacobian-product">producto vector-jacobiano</Ref>, y con él el gradiente de una pérdida en una pasada. La <Ref to="m15.backpropagation">retropropagación</Ref> de las redes es ese modo aplicado a la traza de una red, y el modo forward reaparece en los productos hessiana-vector de los métodos de segundo orden (<Ref to="m03.hessian-vector-product">forward sobre reverse</Ref>).
+- **Simulación y problemas inversos.** La sensibilidad de una simulación respecto a sus parámetros es la base del <Ref to="m29.local-sensitivity-analysis">análisis de sensibilidad local</Ref> y de la calibración de modelos; con pocos parámetros, el modo forward a través del integrador es la forma más simple y robusta de obtenerla.
+- **Grafos.** La traza es un grafo dirigido acíclico recorrido en orden topológico; los algoritmos sobre DAG de la lección de grafos (orden topológico, caminos) son los que usan los motores de AD para planificar la evaluación.
+</Connection>
+
+Para profundizar: la sección 3 de Baydin et al. (2018) presenta los dos modos con el mismo ejemplo; los capítulos 2 a 4 de Griewank y Walther (2008) formalizan la traza, el modo tangente y su análisis de coste; Blondel y Roulet (2024) lo cuentan desde el punto de vista de la programación diferenciable; y Siskind y Pearlmutter (2005) explican la confusión de perturbaciones y por qué las etiquetas deben ser dinámicas.
+
+## Resumen
+
+<KeyIdea>La diferenciación automática aplica la regla de la cadena a la traza de evaluación de un programa, operación a operación y con números. En modo forward, cada variable lleva un valor y una tangente, empaquetados en un número dual $a + b\eps$ con $\eps^2 = 0$, y una pasada calcula $F(\vb{x})$ y el producto $\mat{J}_F(\vb{x})\dot{\vb{x}}$ exactos por un coste de unas pocas evaluaciones de $F$.</KeyIdea>
+
+- La traza de evaluación (lista de Wengert) es la secuencia de operaciones elementales que ejecuta el programa; forma un grafo acíclico con las subexpresiones compartidas y depende de la ejecución concreta.
+- Los duales hacen la regla de la cadena automáticamente: $f(a + b\eps) = f(a) + f'(a)b\eps$, coherente con polinomios, series y composiciones.
+- Una pasada da un JVP por como mucho unas 4 veces el coste de $F$ y sin guardar la traza. El jacobiano completo cuesta $n$ pasadas (una con tangentes vectoriales), y menos si es disperso. Por eso el forward es para pocas entradas y el reverse para pocas salidas.
+- La AD deriva el programa ejecutado: atraviesa bucles, sigue la rama tomada y, en puntos no derivables, devuelve lo que decida la regla (0, infinito o NaN).
+- Anidar derivadas exige una perturbación distinta por nivel; sin etiquetas aparece la confusión de perturbaciones.
+- Sobrecarga de operadores, transformación de código y trazado calculan lo mismo y difieren en velocidad, en el control de flujo que admiten y en lo que hay que reescribir.

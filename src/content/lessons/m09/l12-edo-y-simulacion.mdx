@@ -1,0 +1,1216 @@
+---
+lesson: m09-l12
+status: completa
+---
+
+import LorenzDivergence from '@/widgets/m09/l12/LorenzDivergence';
+import AdaptiveStepComet from '@/widgets/m09/l12/AdaptiveStepComet';
+import StabilityRegionExplorer from '@/widgets/m09/l12/StabilityRegionExplorer';
+import StiffVanDerPol from '@/widgets/m09/l12/StiffVanDerPol';
+import OrbitIntegratorDuel from '@/widgets/m09/l12/OrbitIntegratorDuel';
+
+## Motivación: de $\vb{y}' = f(t, \vb{y})$ a una simulación en la que se pueda confiar
+
+Casi todo lo que se simula en ciencia e ingeniería es, en el fondo, un <Ref to="m03.ode-ivp">problema de valor inicial</Ref>: conoces el estado $\vb{y}_0$ de un sistema en el instante $t_0$ y una ley $\vb{y}' = f(t, \vb{y})$ que dice cómo cambia, y quieres el estado en instantes posteriores.
+
+- **Un robot.** El estado son los ángulos y velocidades de las articulaciones; la ley, las ecuaciones de Newton-Euler con gravedad, motores, rozamiento y contactos. Un simulador como MuJoCo avanza ese estado con pasos de unos milisegundos (su paso por defecto es de $0.002$ s) miles de veces por segundo de tiempo simulado, y un agente de refuerzo aprende dentro de esa simulación.
+- **Una órbita.** El estado son posiciones y velocidades; la ley, la gravitación. Aquí no basta con que cada paso sea preciso: una sonda o un planeta se integran durante millones de pasos, y un error que añade un poco de energía en cada vuelta acaba lanzando el planeta fuera del sistema solar.
+- **Una reacción química.** Las concentraciones obedecen a la ley de acción de masas, con constantes de reacción que difieren en nueve órdenes de magnitud. En la reacción de Robertson, que verás en el laboratorio, Euler explícito necesitaría del orden de $10^{14}$ pasos para seguirla hasta que se completa, hacia $t = 10^{11}$; un método implícito lo hace en unos 600.
+- **Un modelo de difusión.** Generar una imagen equivale a integrar hacia atrás en el tiempo la <Ref to="m19.probability-flow-ode">EDO de flujo de probabilidad</Ref>, cuyo campo $f$ es una red neuronal. Cada evaluación de $f$ es una pasada completa de la red, así que el número de evaluaciones es el coste del muestreo. DDPM muestreaba con 1000 pasos (Ho, Jain y Abbeel, 2020); DPM-Solver, un integrador diseñado para esa EDO, obtiene muestras de alta calidad con solo 10 a 20 evaluaciones (Lu et al., 2022).
+
+Los cuatro problemas tienen el mismo esqueleto y fallan de cuatro maneras distintas: por falta de precisión, por inestabilidad, por rigidez o por no respetar la geometría del sistema. Esta lección construye las herramientas para cada uno: los métodos de Euler y de Runge-Kutta, el control automático del paso, la teoría de la estabilidad absoluta, los métodos implícitos para problemas rígidos y los integradores simplécticos que conservan la energía durante millones de pasos. Al final sabrás leer las opciones de `scipy.integrate.solve_ivp` y de MuJoCo como lo que son: decisiones de análisis numérico.
+
+## El problema de valor inicial y su condicionamiento
+
+Trabajamos con
+$$
+\vb{y}'(t) = f(t, \vb{y}(t)), \qquad \vb{y}(t_0) = \vb{y}_0, \qquad t \in [t_0, T],
+$$
+con $\vb{y}(t) \in \R^d$ y $f$ continua y **lipschitziana en $\vb{y}$** con constante $L$: $\norm{f(t, \vb{y}) - f(t, \vb{z})} \le L\norm{\vb{y} - \vb{z}}$. El <Ref to="m03.picard-lindelof">teorema de Picard-Lindelöf</Ref> garantiza entonces que hay una solución única en todo $[t_0, T]$. Toda ecuación de orden superior se reduce a esta forma añadiendo derivadas como variables: el péndulo $\theta'' = -\sin\theta$ es el sistema $y_1' = y_2$, $y_2' = -\sin y_1$.
+
+Antes de discretizar conviene preguntarse lo que preguntaríamos de cualquier problema numérico: ¿cómo de sensible es la respuesta a los datos? Es su <Ref to="m09.problem-conditioning">condicionamiento</Ref>. Si dos soluciones parten de $\vb{y}_0$ y $\vb{z}_0$, la <Ref to="m03.gronwall-inequality">desigualdad de Grönwall</Ref> da
+$$
+\norm{\vb{y}(t) - \vb{z}(t)} \le e^{L(t - t_0)}\norm{\vb{y}_0 - \vb{z}_0}.
+$$
+La cota puede ser muy pesimista. La información fina está en la ecuación variacional: la matriz $\mat{\Phi}(t) = \partial\vb{y}(t)/\partial\vb{y}_0$ cumple $\mat{\Phi}' = \mat{J}(t, \vb{y}(t))\,\mat{\Phi}$ con $\mat{\Phi}(t_0) = \mat{I}$ y $\mat{J} = \partial f/\partial\vb{y}$ (es la <Ref to="m03.ode-sensitivity">sensibilidad de una EDO</Ref>). Una perturbación pequeña $\delta\vb{y}_0$ se convierte en $\mat{\Phi}(t)\,\delta\vb{y}_0$, así que $\norm{\mat{\Phi}(t)}$ es el número de condición absoluto del mapa $\vb{y}_0 \mapsto \vb{y}(t)$.
+
+Dos casos extremos fijan las ideas de toda la lección:
+
+- **Problemas contractivos.** En $y' = -1000\,(y - \cos t) - \sin t$, cuya solución con $y(0) = 1$ es $\cos t$, la constante de Lipschitz es $L = 1000$, pero dos soluciones cualesquiera se acercan como $e^{-1000t}$: el problema está magníficamente condicionado. La cota de Grönwall, con su $e^{1000t}$, no dice nada útil. Lo que mide la contracción es la **norma logarítmica** $\mu_2(\mat{J}) = \lambda_{\max}\big((\mat{J} + \mat{J}\T)/2\big)$: si $\mu_2(\mat{J}) \le \mu$ a lo largo del camino, entonces $\norm{\mat{\Phi}(t)}_2 \le e^{\mu(t - t_0)}$, y aquí $\mu = -1000$. Este contraste (problema bien condicionado, $L$ enorme) es exactamente la **rigidez**, y la estudiaremos más abajo.
+- **Problemas caóticos.** En el sistema de Lorenz (1963), $x' = 10(y - x)$, $y' = x(28 - z) - y$, $z' = xy - \tfrac{8}{3}z$, las perturbaciones crecen en promedio como $e^{\lambda_1 t}$, con el mayor exponente de Lyapunov $\lambda_1 \approx 0.9056$ (el valor que da Sprott, 2003; lo estudiarás como <Ref to="m29.lyapunov-exponents">exponentes de Lyapunov</Ref>). El número de condición crece exponencialmente con el horizonte. Con un error relativo inicial de $10^{-16}$, el de la propia representación en coma flotante, la trayectoria calculada deja de parecerse a la exacta hacia $t \approx \ln(10^{16})/0.9 \approx 40$, y ningún integrador puede evitarlo.
+
+<Figure title="Caos: dos simulaciones correctas que no se parecen" interactive caption="Dos trayectorias del sistema de Lorenz integradas con RK4 y paso fijo. En el modo «condición inicial» parten separadas $\delta_0$ en $x$; en el modo «paso», parten del mismo punto, pero una usa $h = 0.002$ y la otra $h = 0.001$. Abajo, la distancia entre ambas en escala logarítmica y la recta de pendiente $\lambda_1 = 0.9056$. Prueba $\delta_0 = 10^{-3}$ y $10^{-15}$: doce órdenes de magnitud de precisión solo retrasan la separación de $t \approx 18$ a algo más allá de $t = 50$. Después pasa al modo «paso» y compara la media de $z$ de las dos simulaciones.">
+  <LorenzDivergence client:visible />
+</Figure>
+
+La figura enseña dos cosas que conviene separar. Pasado un primer tramo, la distancia crece como una recta en escala logarítmica, con pendiente parecida a $\lambda_1$, hasta saturar al tamaño del atractor: cada factor 10 de precisión inicial compra solo $\ln 10/\lambda_1 \approx 2.5$ unidades de tiempo de predicción. El primer tramo, en el que la distancia casi no crece durante unas 14 unidades de tiempo, también tiene explicación: desde $(1, 1, 1)$ la trayectoria gira en espiral alrededor de uno de los dos puntos fijos $C_\pm = (\pm\sqrt{72}, \pm\sqrt{72}, 27)$, cuya linealización solo tiene autovalores inestables de parte real $0.094$, y no cambia de lóbulo hasta $t \approx 13.6$. Por eso la recta de referencia, que parte de $\delta_0$ en $t = 0$, va por delante de la curva medida: $\lambda_1$ es una media sobre todo el atractor, y el ritmo local de separación varía mucho de una zona a otra. Y en el modo «paso», dos simulaciones de la misma condición inicial con pasos distintos también se separan: el error del integrador actúa como una perturbación más. Ninguna de las dos sigue a la solución exacta más allá de cierto instante y, sin embargo, las dos son útiles: las medias temporales, los histogramas y la forma del atractor coinciden. En un sistema caótico se puede confiar en la estadística de una simulación, no en su trayectoria a largo plazo. Lo medirás con números en el segundo laboratorio.
+
+## Euler: el primer integrador
+
+Divide $[t_0, T]$ en $N$ pasos de tamaño $h = (T - t_0)/N$, con $t_n = t_0 + nh$, y llama $\vb{y}_n$ a la aproximación de $\vb{y}(t_n)$. La idea más simple es seguir la tangente.
+
+<Definition title="Métodos de Euler">
+El **método de Euler explícito** avanza con la pendiente al principio del paso,
+$$
+\vb{y}_{n+1} = \vb{y}_n + h\, f(t_n, \vb{y}_n),
+$$
+y el **método de Euler implícito** (o regresivo), con la pendiente al final,
+$$
+\vb{y}_{n+1} = \vb{y}_n + h\, f(t_{n+1}, \vb{y}_{n+1}).
+$$
+El segundo exige resolver en cada paso el sistema no lineal $\vb{G}(\vb{Y}) = \vb{Y} - \vb{y}_n - h f(t_{n+1}, \vb{Y}) = \vb{0}$. Estos son los <Concept id="m09.euler-methods">métodos de Euler</Concept>.
+</Definition>
+
+Para cuantificar lo que se pierde hay que distinguir dos errores.
+
+<Definition title="Error local y error global">
+Un método de un paso se escribe $\vb{y}_{n+1} = \vb{\Psi}_h(t_n, \vb{y}_n)$. Su **error local** en $t_{n+1}$ es el que comete un solo paso que parte del valor exacto,
+$$
+\vb{\tau}_{n+1} = \vb{y}(t_{n+1}) - \vb{\Psi}_h\big(t_n, \vb{y}(t_n)\big),
+$$
+y el **error global** es $\vb{e}_n = \vb{y}(t_n) - \vb{y}_n$, lo que de verdad te interesa. El método tiene **orden $p$** si $\norm{\vb{\tau}_{n+1}} \le C h^{p+1}$ para toda $f$ suficientemente regular.
+</Definition>
+
+Para Euler explícito, el desarrollo de Taylor con resto da, si $\vb{y} \in C^2$ y $M_2 = \max\norm{\vb{y}''}$,
+$$
+\vb{\tau}_{n+1} = \vb{y}(t_n + h) - \vb{y}(t_n) - h\,\vb{y}'(t_n) = \int_{t_n}^{t_{n+1}} (t_{n+1} - s)\,\vb{y}''(s)\dd s, \qquad \norm{\vb{\tau}_{n+1}} \le \frac{h^2}{2}M_2.
+$$
+Es de orden 1: un error local $\bigO(h^2)$ por paso. Para llegar a $T$ hacen falta $N = (T - t_0)/h$ pasos, así que es natural esperar un error global $N \cdot \bigO(h^2) = \bigO(h)$. Pero los errores no solo se suman: cada uno se propaga por los pasos siguientes, y podría amplificarse. La herramienta para controlar esa propagación es la versión discreta de Grönwall.
+
+<Theorem title="Lema de Grönwall discreto">
+Si $a_n \ge 0$ cumple $a_{n+1} \le (1 + hL)\,a_n + B$ para $n \ge 0$, con $h, L > 0$ y $B \ge 0$, entonces
+$$
+a_n \le e^{nhL}a_0 + B\,\frac{e^{nhL} - 1}{hL}.
+$$
+</Theorem>
+
+<Proof>
+Por inducción, $a_n \le (1 + hL)^n a_0 + B\sum_{j=0}^{n-1}(1 + hL)^j = (1 + hL)^n a_0 + B\,\frac{(1 + hL)^n - 1}{hL}$, sumando la serie geométrica. Como $1 + x \le e^x$, $(1 + hL)^n \le e^{nhL}$.
+</Proof>
+
+<Theorem title="Convergencia de Euler explícito">
+Sea $f$ continua en $[t_0, T]\times\R^d$ y lipschitziana en $\vb{y}$ con constante $L$, y supón que la solución es $C^2$ con $M_2 = \max_{[t_0, T]}\norm{\vb{y}''}$. Entonces el método de Euler explícito con $\vb{y}_0 = \vb{y}(t_0)$ cumple
+$$
+\max_{0 \le n \le N}\norm{\vb{y}(t_n) - \vb{y}_n} \le \frac{hM_2}{2L}\left(e^{L(T - t_0)} - 1\right).
+$$
+</Theorem>
+
+La demostración es una aplicación directa del lema y la reconstruirás en el ejercicio guiado del final. Tres lecturas del teorema:
+
+1. **El orden global es el local menos uno.** Es general: un método de un paso de orden $p$ cuya función de incremento es lipschitziana tiene error global $\bigO(h^p)$, con el mismo argumento. Por eso se dice que un método «es de orden $p$» refiriéndose al error global.
+2. **El factor $e^{L(T - t_0)}$** es el condicionamiento del problema visto con la lente pesimista de Lipschitz. En un problema contractivo el error real es mucho menor; en uno caótico, el crecimiento exponencial es real.
+3. **No dice nada del redondeo.** Con $N$ pasos se acumulan además unos $N$ errores de redondeo de tamaño $\varepsilon_{\text{mach}}\norm{\vb{y}}$; el error total se comporta como $C_1 h + C_2\,\varepsilon_{\text{mach}}/h$, y reducir $h$ indefinidamente acaba empeorando el resultado. Con un método de orden 1 ese suelo llega pronto, una razón más para usar orden alto.
+
+Euler implícito tiene el mismo orden (su error local también es $\tfrac{h^2}{2}\vb{y}''$, con el signo contrario), y en un paso cuesta mucho más: hay que resolver $\vb{G}(\vb{Y}) = \vb{0}$ con el <Ref to="m09.newton-systems">método de Newton para sistemas</Ref>,
+$$
+\big(\mat{I} - h\,\mat{J}(t_{n+1}, \vb{Y}^{(k)})\big)\,\Delta^{(k)} = -\vb{G}(\vb{Y}^{(k)}), \qquad \vb{Y}^{(k+1)} = \vb{Y}^{(k)} + \Delta^{(k)},
+$$
+partiendo de $\vb{Y}^{(0)} = \vb{y}_n$ o de una predicción explícita. Cada iteración es un sistema lineal $d\times d$ que se resuelve con <Ref to="m09.partial-pivoting">LU con pivoteo parcial</Ref>. Para $h$ pequeño, $\mat{I} - h\mat{J}$ está cerca de la identidad: bien condicionado y con convergencia rápida. En la práctica se usa **Newton simplificado**: se congela la matriz $\mat{I} - h\mat{J}$, se factoriza una vez y se reutiliza en todas las iteraciones y en varios pasos seguidos. ¿Por qué pagar ese precio? La respuesta es la estabilidad, y llega más abajo.
+
+## Runge-Kutta: más evaluaciones por paso, más orden
+
+Euler usa una sola pendiente. La idea de Runge (1895), Heun (1900) y Kutta (1901) es tomar varias pendientes dentro del paso y combinarlas de modo que los errores de Taylor se cancelen.
+
+<Definition title="Método de Runge-Kutta y tabla de Butcher">
+Un método de Runge-Kutta de $s$ etapas calcula
+$$
+\vb{k}_i = f\Big(t_n + c_i h,\; \vb{y}_n + h\sum_{j=1}^{s} a_{ij}\vb{k}_j\Big), \quad i = 1, \dots, s, \qquad \vb{y}_{n+1} = \vb{y}_n + h\sum_{i=1}^{s} b_i\vb{k}_i,
+$$
+y se resume en su **tabla de Butcher**
+$$
+\begin{array}{c|c} \vb{c} & \mat{A} \\ \hline & \vb{b}\T \end{array}
+$$
+con la convención $c_i = \sum_j a_{ij}$. Es **explícito** si $\mat{A}$ es estrictamente triangular inferior (cada etapa solo usa las anteriores) e **implícito** en otro caso. Estos son los <Concept id="m09.runge-kutta-methods">métodos de Runge-Kutta</Concept>.
+</Definition>
+
+¿Qué exige el orden? Desarrolla la solución exacta en un paso. Con $\vb{y}' = f$ y $\vb{y}'' = f_t + f_{\vb{y}}f$ (todo evaluado en $(t_n, \vb{y}_n)$),
+$$
+\vb{y}(t_n + h) = \vb{y}_n + h f + \frac{h^2}{2}\big(f_t + f_{\vb{y}}f\big) + \bigO(h^3).
+$$
+En el método, $\vb{k}_i = f + c_i h\,(f_t + f_{\vb{y}}f) + \bigO(h^2)$, porque el argumento de $f$ se desplaza $c_i h$ en $t$ y $h\sum_j a_{ij}\vb{k}_j = c_i h f + \bigO(h^2)$ en $\vb{y}$. Así que
+$$
+\vb{y}_{n+1} = \vb{y}_n + h\Big(\sum_i b_i\Big)f + h^2\Big(\sum_i b_i c_i\Big)(f_t + f_{\vb{y}}f) + \bigO(h^3).
+$$
+Igualando coeficientes: orden 1 si $\sum_i b_i = 1$, y orden 2 si además $\sum_i b_i c_i = \tfrac12$. Con dos etapas hay una familia de soluciones, $b_2 c_2 = \tfrac12$: el **punto medio** ($c_2 = \tfrac12$, $\vb{b} = (0, 1)$) y el **método de Heun** ($c_2 = 1$, $\vb{b} = (\tfrac12, \tfrac12)$).
+
+Al seguir desarrollando, los términos se multiplican: en $\vb{y}'''$ aparecen $f_{\vb{y}\vb{y}}(f, f)$ y $f_{\vb{y}}f_{\vb{y}}f$, que son independientes y dan cada uno su condición. Butcher (1963) descubrió que las condiciones están en biyección con los **árboles con raíz**: cada árbol $\tau$ con $\abs{\tau}$ nodos da una condición $\vb{b}\T\Phi(\tau) = 1/\gamma(\tau)$. Para orden 4 son ocho:
+$$
+\begin{aligned}
+&\textstyle\sum b_i = 1, \quad \sum b_i c_i = \frac12, \quad \sum b_i c_i^2 = \frac13, \quad \sum b_i a_{ij} c_j = \frac16,\\
+&\textstyle\sum b_i c_i^3 = \frac14, \quad \sum b_i c_i a_{ij} c_j = \frac18, \quad \sum b_i a_{ij} c_j^2 = \frac1{12}, \quad \sum b_i a_{ij} a_{jk} c_k = \frac1{24}.
+\end{aligned}
+$$
+El número de condiciones crece deprisa: 1, 2, 4, 8, 17, 37, 85 y 200 para los órdenes 1 a 8. Y aparecen las **barreras de Butcher**: un método explícito de $s$ etapas tiene orden $p \le s$, con igualdad solo hasta $p = 4$; orden 5 necesita 6 etapas, orden 6 necesita 7, orden 7 necesita 9 y orden 8 necesita 11 (Hairer, Nørsett y Wanner, cap. II). Por eso el método clásico de Kutta, de cuatro etapas y orden 4, es el punto dulce:
+$$
+\begin{array}{c|cccc}
+0 & & & & \\
+\tfrac12 & \tfrac12 & & & \\
+\tfrac12 & 0 & \tfrac12 & & \\
+1 & 0 & 0 & 1 & \\ \hline
+ & \tfrac16 & \tfrac13 & \tfrac13 & \tfrac16
+\end{array}
+\qquad\Longleftrightarrow\qquad
+\begin{aligned}
+\vb{k}_1 &= f(t_n, \vb{y}_n), & \vb{k}_2 &= f(t_n + \tfrac h2, \vb{y}_n + \tfrac h2\vb{k}_1),\\
+\vb{k}_3 &= f(t_n + \tfrac h2, \vb{y}_n + \tfrac h2\vb{k}_2), & \vb{k}_4 &= f(t_n + h, \vb{y}_n + h\vb{k}_3),
+\end{aligned}
+$$
+con $\vb{y}_{n+1} = \vb{y}_n + \tfrac h6(\vb{k}_1 + 2\vb{k}_2 + 2\vb{k}_3 + \vb{k}_4)$. Para $f$ que no depende de $\vb{y}$ se reduce a la regla de Simpson, lo que ya sugiere su orden.
+
+El orden se comprueba empíricamente como en las <Ref to="m09.empirical-order-verification">verificaciones de orden</Ref> de las ecuaciones no lineales: si el error global se comporta como $Ch^p$, en escala log-log es una recta de pendiente $p$, y el error local, de pendiente $p + 1$. El primer laboratorio lo hace para Euler, Euler implícito, el punto medio, el método 3/8 de Kutta y RK4. La misma idea da un estimador del error: integrando con $h$ y con $h/2$, la <Ref to="m09.richardson-extrapolation">extrapolación de Richardson</Ref> estima el error de la solución fina como $(\vb{y}_{h/2} - \vb{y}_h)/(2^p - 1)$. Funciona, pero triplica el coste. La siguiente sección obtiene un estimador casi gratis.
+
+<Note>
+**¿Cuánto cuesta una cifra?** Si el error global es $Ch^p$ y cada paso cuesta $s$ evaluaciones, alcanzar un error $\varepsilon$ en $[t_0, T]$ cuesta unas $s\,(T - t_0)\,(C/\varepsilon)^{1/p}$ evaluaciones. Ganar 4 cifras más multiplica el coste por $10^{4/p}$: por $10\,000$ con Euler, por $10$ con RK4 y por unos $3.2$ con un método de orden 8. Por eso se usa orden alto cuando se pide mucha precisión y $f$ es suave.
+</Note>
+
+## Paso adaptativo: Dormand-Prince
+
+Con paso fijo hay que elegir $h$ para la parte más difícil de la trayectoria, y se desperdicia en el resto. Un cometa en una órbita muy excéntrica pasa casi todo el tiempo lejos del Sol, despacio, y unos días cerca, a gran velocidad: un paso que resuelve bien el perihelio es absurdamente pequeño en el afelio. Lo razonable es que el integrador mida su propio error en cada paso y ajuste $h$. Esa es la idea del <Concept id="m09.adaptive-step-size">control adaptativo del paso</Concept>, y tiene tres piezas.
+
+**1. Un estimador del error local: pares encajados.** Se diseñan dos métodos de Runge-Kutta con las mismas etapas $\vb{k}_i$ y distintos pesos: $\vb{b}$ de orden $p$ y $\hat{\vb{b}}$ de orden $\hat p = p - 1$. Su diferencia,
+$$
+\vb{e}_{n+1} = \vb{y}_{n+1} - \hat{\vb{y}}_{n+1} = h\sum_{i}(b_i - \hat b_i)\,\vb{k}_i,
+$$
+cuesta solo unas sumas y aproxima el error local del método de orden menor, $C h^{\hat p + 1}$. El par más usado es el de **Dormand y Prince (1980)**, DP5(4): siete etapas, orden 5 para avanzar y orden 4 para estimar. Sus coeficientes se eligieron para que el error de la solución de orden 5 sea pequeño, porque es la que se usa para seguir (a eso se le llama **extrapolación local**). Su última etapa se evalúa en $(t_{n+1}, \vb{y}_{n+1})$ y es la primera del paso siguiente (la propiedad FSAL, *first same as last*), así que cada paso aceptado cuesta 6 evaluaciones de $f$, no 7. Es el método `RK45` de `solve_ivp`, y `RK23` es el par de Bogacki y Shampine (1989), de órdenes 3 y 2.
+
+**2. Una norma con escala.** El error se compara con una tolerancia mixta, componente a componente:
+$$
+\mathrm{err} = \sqrt{\frac1d\sum_{i=1}^{d}\left(\frac{e_{n+1, i}}{\mathrm{atol}_i + \mathrm{rtol}\cdot\max(\abs{y_{n,i}}, \abs{y_{n+1,i}})}\right)^2}.
+$$
+El paso se acepta si $\mathrm{err} \le 1$. La tolerancia relativa `rtol` controla las cifras correctas de las componentes grandes; la absoluta `atol` evita exigir precisión relativa a una componente que pasa por cero, y fija qué valores se consideran ruido. Si una componente vive en escala $10^{-6}$ y pones `atol = 1e-6`, le estás diciendo al integrador que no te importa ninguna de sus cifras.
+
+**3. Un controlador.** Como $\mathrm{err} \approx C h^{\hat p + 1}$, el paso que habría dado justo $\mathrm{err} = 1$ es $h\,\mathrm{err}^{-1/(\hat p + 1)}$. Se toma un margen de seguridad y se limita el cambio:
+$$
+h_{\text{nuevo}} = h\cdot\min\Big(f_{\max},\; \max\big(f_{\min},\; 0.9\,\mathrm{err}^{-1/(\hat p + 1)}\big)\Big),
+$$
+con $f_{\min} = 0.2$ y $f_{\max} = 10$ en scipy. Si el paso se rechaza, se repite con el $h$ reducido; si se acepta, el siguiente usa el $h$ nuevo. Para DP5(4), el exponente es $1/5$.
+
+Dos piezas más completan un integrador de verdad. El **paso inicial** se elige con una heurística de Hairer, Nørsett y Wanner que estima las derivadas con una evaluación extra de $f$. Y la **salida densa**: cada paso de DP5(4) lleva asociado un polinomio interpolador de orden 4 que se evalúa en cualquier $t$ intermedio sin nuevas evaluaciones de $f$ (en `DOP853` el interpolante es de orden 7). Así se obtienen soluciones en los instantes que pides con `t_eval` o `dense_output=True`, y se localizan eventos como «la órbita cruza el eje». Fíjate en la consecuencia: **los puntos de `t_eval` no influyen en los pasos**, que solo dependen de las tolerancias.
+
+<Figure title="Paso adaptativo en un cometa" interactive caption="Dormand-Prince 5(4), con el mismo controlador que `RK45` de scipy, integra una vuelta de una órbita de Kepler muy excéntrica. Cada punto azul es un paso aceptado y cada círculo rojo, un intento rechazado, dibujado donde habría llegado. Reproduce la vuelta: los pasos se apiñan en el perihelio. Abajo, $h$ frente a la distancia $r$ al Sol en escala log-log, con la recta de pendiente $3/2$. Sube la excentricidad hasta 0.98 y cambia la tolerancia: ¿cambia la pendiente o solo la altura de la nube?">
+  <AdaptiveStepComet client:visible />
+</Figure>
+
+La pendiente $3/2$ no es casualidad. Cerca del Sol, a distancia $r$, el cometa va a velocidad $v \approx \sqrt{2/r}$ (en unidades con $\mu = 1$) y recorre una distancia del orden de $r$ en un tiempo $\tau(r) \sim r/v \sim r^{3/2}$: es la escala de tiempo local de la órbita. Las derivadas de la solución escalan como potencias de $1/\tau$, así que mantener el error local constante obliga a $h \propto \tau(r) \propto r^{3/2}$. El control adaptativo ha descubierto solo la tercera ley de Kepler en versión local. En el laboratorio verás que la pendiente medida con `solve_ivp` está entre 1.41 y 1.51 para excentricidades de 0.5 a 0.97, y que con $e = 0.97$ el paso más largo es unas 900 veces el más corto.
+
+<Warning title="La tolerancia controla el error local, no el global">
+Las tolerancias limitan el error que se comete en cada paso, no el error acumulado al final. En un problema contractivo, el global es parecido a la tolerancia; en uno inestable o caótico, puede ser órdenes de magnitud mayor. Lo que sí suele cumplirse es la **proporcionalidad**: dividir la tolerancia por 100 divide el error global por un factor parecido. Para saber cuántas cifras tienes de verdad, repite la integración con tolerancias más estrictas y compara.
+</Warning>
+
+## Estabilidad absoluta
+
+Integra $y' = -1000\,y$ con Euler explícito y $h = 0.0025$. La solución exacta decae a una velocidad brutal; la numérica, en cambio, se multiplica por $1 - 2.5 = -1.5$ en cada paso: cambia de signo y explota. No es un problema de precisión (la solución es casi cero, es fácil de aproximar), sino de **estabilidad**. Para entenderlo se estudia la ecuación más simple posible.
+
+### La ecuación de prueba
+
+Toma la **ecuación de prueba de Dahlquist** $y' = \lambda y$ con $\lambda \in \C$. No es tan particular como parece. Cerca de una solución, el error se rige por la linealización $\vb{e}' = \mat{J}\vb{e}$, y si $\mat{J}$ es <Ref to="m03.linear-ode-system">diagonalizable</Ref> con $\mat{J} = \mat{V}\mat{\Lambda}\mat{V}\inv$, el cambio $\vb{w} = \mat{V}\inv\vb{e}$ desacopla el sistema en ecuaciones escalares $w_i' = \lambda_i w_i$, con $\lambda_i$ complejos si hay oscilaciones. Los métodos de Runge-Kutta conmutan con los cambios de variable lineales (aplicar el método y luego cambiar de base es lo mismo que al revés), así que basta con entender cada modo por separado.
+
+Aplica un Runge-Kutta a $y' = \lambda y$ y llama $z = h\lambda$. Las etapas cumplen $\vb{k} = \lambda(y_n\mathbb{1} + h\mat{A}\vb{k})$, con $\mathbb{1}$ el vector de unos, luego $\vb{k} = \lambda(\mat{I} - z\mat{A})\inv\mathbb{1}\,y_n$, y
+$$
+y_{n+1} = R(z)\,y_n, \qquad R(z) = 1 + z\,\vb{b}\T(\mat{I} - z\mat{A})\inv\mathbb{1}.
+$$
+$R$ es la **función de estabilidad**. La solución numérica es $y_n = R(z)^n y_0$ y la exacta, $e^{nz}y_0$; un método de orden $p$ cumple $R(z) = e^z + \bigO(z^{p+1})$. Para un método explícito, $\mat{A}$ es nilpotente, $(\mat{I} - z\mat{A})\inv = \sum_{k<s} z^k\mat{A}^k$, y $R$ es un polinomio de grado $\le s$. Si $p = s \le 4$, el polinomio queda fijado por el orden: $R(z) = \sum_{k=0}^{p} z^k/k!$, el desarrollo de Taylor de $e^z$ truncado. Para los implícitos, $R$ es racional:
+$$
+R_{\text{Euler}}(z) = 1 + z, \qquad R_{\text{RK4}}(z) = 1 + z + \tfrac{z^2}{2} + \tfrac{z^3}{6} + \tfrac{z^4}{24}, \qquad R_{\text{impl}}(z) = \frac{1}{1 - z}, \qquad R_{\text{trap}}(z) = \frac{1 + z/2}{1 - z/2}.
+$$
+
+<Definition title="Región de estabilidad absoluta">
+La <Concept id="m09.absolute-stability-region">región de estabilidad absoluta</Concept> de un método es $\mathcal{S} = \{z \in \C : \abs{R(z)} \le 1\}$. Si $\mathrm{Re}\,\lambda < 0$, la solución exacta de $y' = \lambda y$ decae, y la numérica no crece si y solo si $h\lambda \in \mathcal{S}$. Un método es **A-estable** si $\mathcal{S}$ contiene todo el semiplano $\C^- = \{\mathrm{Re}\,z \le 0\}$, y **L-estable** si además $R(z) \to 0$ cuando $\abs{z} \to \infty$.
+</Definition>
+
+<Figure title="Regiones de estabilidad" interactive caption="El plano complejo de $z = h\lambda$ con las fronteras $\abs{R(z)} = 1$ de seis métodos y la región del elegido sombreada. Arrastra $z$, o deja $\lambda$ fijo y mueve $h$, que desliza $z$ por la semirrecta discontinua. Abajo, $\abs{y_n} = \abs{R(z)}^n$ para cada método y la solución exacta. Con $y' = -1000y$, sube $h$ de 0.0015 a 0.003: ¿cuál explota primero? Con el oscilador, ¿qué método no inventa ni crecimiento ni amortiguamiento? Con el caso rígido, compara cómo decaen Euler implícito y el trapecio.">
+  <StabilityRegionExplorer client:visible />
+</Figure>
+
+Lo que muestra la figura, en fórmulas:
+
+- **Euler explícito**: $\mathcal{S}$ es el disco $\abs{1 + z} \le 1$, de centro $-1$ y radio 1. Para $\lambda < 0$ real exige $h \le 2/\abs{\lambda}$. En el eje imaginario, $\abs{1 + iy} = \sqrt{1 + y^2} > 1$: Euler explícito amplifica **cualquier** oscilación sin amortiguar, con cualquier paso.
+- **RK4**: la región es mayor. Corta el eje real en $-2.785$ y contiene el segmento imaginario $\abs{y} \le 2\sqrt 2 \approx 2.828$; dentro de él, $\abs{R(iy)}^2 = 1 - y^6/72 + y^8/576 < 1$, de modo que RK4 amortigua ligeramente las oscilaciones. Dormand-Prince 5 llega a $-3.307$ en el eje real.
+- **Euler implícito**: $\abs{1/(1 - z)} \le 1 \iff \abs{1 - z} \ge 1$, el exterior del disco de centro $1$ y radio 1, que contiene $\C^-$: es A-estable y, como $R(z) \to 0$, L-estable.
+- **Trapecio**: $\abs{1 + z/2} \le \abs{1 - z/2} \iff \mathrm{Re}\,z \le 0$. Su región es exactamente el semiplano: A-estable, y conserva el módulo en el eje imaginario. Pero $R(z) \to -1$ cuando $z \to -\infty$: no es L-estable. Con $z = -50$, $R = -24/26 \approx -0.92$: el modo rígido, que debería desaparecer de inmediato, sobrevive oscilando de signo durante decenas de pasos. Euler implícito lo reduce a $1/51$ en uno.
+
+<Theorem title="Ningún método de Runge-Kutta explícito es A-estable">
+Si un método de Runge-Kutta explícito es consistente, su región de estabilidad es acotada.
+</Theorem>
+
+<Proof>
+$R$ es un polinomio, y la consistencia ($\sum b_i = 1$) hace que su coeficiente de $z$ valga 1, así que tiene grado al menos 1. Un polinomio no constante cumple $\abs{R(z)} \to \infty$ cuando $\abs{z} \to \infty$, luego $\abs{R(z)} > 1$ fuera de un disco. En particular, en el eje real negativo hay un $x^*$ tal que $\abs{R(x)} > 1$ para $x < x^*$.
+</Proof>
+
+Los métodos multipaso tienen su propia barrera. **Segunda barrera de Dahlquist (1963)**: un método lineal multipaso A-estable tiene orden como mucho 2, y entre los de orden 2 el trapecio tiene la menor constante de error. Las **fórmulas BDF** (backward differentiation formulas), que verás enseguida, son A-estables para órdenes 1 y 2; para los órdenes 3 a 6 solo son $A(\alpha)$-estables (su región contiene un sector de semiángulo $\alpha$ alrededor del eje real negativo), con $\alpha \approx 86.03°$, $73.35°$, $51.84°$ y $17.84°$; y desde el orden 7 son inestables incluso con $\lambda = 0$ (Hairer y Wanner, cap. V).
+
+<Warning title="El análisis lineal es una guía, no una garantía">
+Para un sistema no lineal se aplica a los autovalores del jacobiano a lo largo de la trayectoria, que cambian con el tiempo. Y si $\mat{J}$ es muy no normal (autovectores casi paralelos), puede haber crecimiento transitorio aunque todos los $h\lambda_i$ estén en $\mathcal{S}$. En la práctica funciona muy bien como diagnóstico: en el laboratorio de MuJoCo predice los pasos a partir de los cuales la simulación diverge con un error menor que la rejilla de un milisegundo con la que se prueban.
+</Warning>
+
+## Rigidez y métodos implícitos
+
+### Qué es la rigidez
+
+La palabra viene de Curtiss y Hirschfelder (1952), que estudiaban cinética química. No hay una definición matemática única y satisfactoria; la operativa, que recogen Hairer y Wanner, es: **un problema es rígido cuando los métodos explícitos no funcionan**, en el sentido de que su paso lo decide la estabilidad y no la precisión. La causa típica es un jacobiano con algunos autovalores de parte real muy negativa (modos que decaen casi al instante) junto a una solución que, pasado el transitorio, varía despacio. Con $y' = -1000\,(y - \cos t) - \sin t$, la solución $\cos t$ es suave y se aproximaría bien con $h = 0.1$, pero el modo $e^{-1000t}$ obliga a Euler explícito a usar $h \le 0.002$ durante toda la integración, aunque ese modo se haya extinguido hace mucho. El error de cada paso excita el modo rígido, y si $h\lambda \notin \mathcal{S}$, lo amplifica. Este es el fenómeno que llamamos <Concept id="m09.stiffness-implicit-methods">rigidez y métodos implícitos</Concept>: el remedio es un método cuya región de estabilidad contenga esos $h\lambda$.
+
+Los síntomas en un integrador explícito adaptativo son inconfundibles:
+
+- toma muchísimos pasos de tamaño casi constante, del orden de $3/\abs{\lambda_{\max}}$, aunque la solución apenas cambie;
+- rechaza pasos con regularidad: el controlador intenta alargar $h$, sale de la región de estabilidad, el error estimado se dispara y vuelve atrás;
+- **relajar la tolerancia casi no reduce el coste**, porque el paso no lo limita la tolerancia.
+
+El último es el diagnóstico más fiable. En el laboratorio verás que `RK45` necesita 4712 evaluaciones para llevar la reacción de Robertson de $t = 0$ a $t = 1$, mientras que `BDF` la lleva hasta $t = 10^{11}$ con 1782.
+
+<Figure title="La rigidez de Van der Pol" interactive caption="El oscilador de Van der Pol, $y_1' = y_2$, $y_2' = \mu(1 - y_1^2)y_2 - y_1$, integrado durante dos periodos por Dormand-Prince 5(4) (explícito) y por BDF2 de paso variable con Newton (implícito), con las mismas tolerancias. Arriba, la solución; abajo, el paso que toma cada uno y, en discontinuo, el límite de estabilidad de DP5 calculado con los autovalores del jacobiano en cada punto. Empieza con $\mu = 100$: ¿qué marca el paso del explícito en las ramas lentas? Baja luego a $\mu = 1$ para ver el caso no rígido y sube hasta 1000.">
+  <StiffVanDerPol client:visible />
+</Figure>
+
+Con $\mu = 1$ el problema no es rígido y el explícito de orden 5 gana con claridad al implícito de orden 2: 392 evaluaciones de $f$ frente a 839. Con $\mu = 10$ empatan, y con $\mu = 100$ el explícito ya necesita unas 38 veces más. A partir de $\mu \approx 10$ la solución alterna tramos lentos, en los que $y_1$ se arrastra entre $\pm 2$ y $\pm 1$, con saltos rápidos. En los tramos lentos el jacobiano tiene un autovalor cercano a $\mu(1 - y_1^2)$, muy negativo, y el paso de DP5 se pega a la curva discontinua: no lo marca la tolerancia sino $h\abs{\lambda} \lesssim 3.3$. El implícito, en cambio, alarga el paso en los tramos lentos y solo lo acorta en los saltos, donde la solución de verdad cambia deprisa. El coste del explícito crece como $\mu^2$ (el intervalo crece como $\mu$ y el paso estable decrece como $1/\mu$): en el interactivo, de $\mu = 100$ a $\mu = 300$ sus evaluaciones pasan de unas $1.2\cdot 10^5$ a $1.1\cdot 10^6$, un factor 9. El implícito, en todo el rango de $\mu = 100$ a $\mu = 1000$, solo pasa de unas 3300 a 4400.
+
+### Métodos implícitos en la práctica
+
+Un método implícito resuelve en cada paso un sistema no lineal cuyo jacobiano es $\mat{I} - h\gamma\mat{J}$ para cierto $\gamma$ del método. Para un sistema de dimensión $d$ con jacobiano denso, cada factorización cuesta $\bigO(d^3)$ y cada resolución $\bigO(d^2)$; por eso los códigos reutilizan la factorización mientras Newton converja y solo recalculan $\mat{J}$ cuando hace falta. Si $\mat{J}$ es dispersa (el caso de las EDP discretizadas), se pasa su patrón con `jac_sparsity` y se usan las factorizaciones dispersas de la lección de <Ref to="m09-l07">métodos de Krylov y matrices dispersas</Ref>. Las tres familias que encontrarás en las librerías:
+
+- **BDF** (fórmulas de diferenciación regresiva). La de $k$ pasos ajusta un polinomio a $\vb{y}_{n+1}, \vb{y}_n, \dots, \vb{y}_{n+1-k}$ y exige que su derivada en $t_{n+1}$ sea $f(t_{n+1}, \vb{y}_{n+1})$. BDF1 es Euler implícito; BDF2, con paso constante, es $\tfrac32\vb{y}_{n+1} - 2\vb{y}_n + \tfrac12\vb{y}_{n-1} = h f(t_{n+1}, \vb{y}_{n+1})$. Solo necesitan una evaluación de $f$ y un sistema por paso; son las preferidas para sistemas grandes. El `BDF` de scipy es de orden variable de 1 a 5, con las fórmulas NDF de Shampine y Reichelt (1997).
+- **Radau IIA**. Runge-Kutta implícito de 3 etapas y orden 5, L-estable; su función de estabilidad es el aproximante de Padé $(2, 3)$ de $e^z$. Resuelve un sistema de dimensión $3d$ por paso (que se descompone en uno real y uno complejo de dimensión $d$). Es la opción precisa para problemas rígidos: el `Radau` de scipy sigue el código RADAU5 de Hairer y Wanner.
+- **LSODA** (Petzold, 1983). Detecta la rigidez sobre la marcha y alterna entre métodos de Adams (resueltos por iteración funcional, sin jacobiano, como un método explícito) y BDF. Es una buena elección por defecto cuando no sabes si el problema es rígido o cuando cambia de régimen.
+
+La documentación de scipy resume la elección así: `RK45` o `RK23` para problemas no rígidos (`DOP853` si quieres mucha precisión); `Radau` o `BDF` para rígidos; y si `RK45` toma un número inusual de pasos, diverge o falla, probablemente el problema es rígido.
+
+## Integración geométrica: sistemas hamiltonianos
+
+En una órbita o en una simulación de dinámica molecular, el problema no es la rigidez sino el tiempo: se integran millones de pasos y lo que importa es que las cantidades conservadas no se desvíen. Ningún integrador conserva todo, pero algunos conservan la estructura que hace que la energía se conserve.
+
+### Sistemas hamiltonianos y simplecticidad
+
+Un sistema **hamiltoniano** con posiciones $\vb{q} \in \R^m$ y momentos $\vb{p} \in \R^m$ es
+$$
+\vb{q}' = \nabla_{\vb{p}}H(\vb{q}, \vb{p}), \qquad \vb{p}' = -\nabla_{\vb{q}}H(\vb{q}, \vb{p}),
+$$
+o, con $\vb{y} = (\vb{q}, \vb{p})$ y $\mat{\Omega} = \begin{bmatrix} \mat{0} & \mat{I} \\ -\mat{I} & \mat{0}\end{bmatrix}$, $\vb{y}' = \mat{\Omega}\inv\nabla H(\vb{y})$. La energía $H$ se conserva: $\frac{\dd}{\dd t}H = \nabla_{\vb{q}}H\cdot\vb{q}' + \nabla_{\vb{p}}H\cdot\vb{p}' = 0$. Además, su flujo $\varphi_t$ es **simpléctico**: su jacobiano cumple $\varphi_t'(\vb{y})\T\mat{\Omega}\,\varphi_t'(\vb{y}) = \mat{\Omega}$ (Poincaré). Con un grado de libertad, esa condición equivale a $\det\varphi_t' = 1$: el flujo conserva el área en el plano de fases. El caso más frecuente es el **separable**, $H = T(\vb{p}) + V(\vb{q})$ con $T = \tfrac12\vb{p}\T\mat{M}\inv\vb{p}$: masas en un potencial.
+
+Mira qué hace Euler explícito con el oscilador armónico $q' = p$, $p' = -\omega^2 q$, cuya energía es $H = \tfrac12 p^2 + \tfrac12\omega^2 q^2$. Un paso da $q_{n+1} = q_n + hp_n$, $p_{n+1} = p_n - h\omega^2 q_n$, y un cálculo directo muestra que
+$$
+H(q_{n+1}, p_{n+1}) = (1 + h^2\omega^2)\,H(q_n, p_n).
+$$
+La energía crece un factor fijo en cada paso: la espiral hacia fuera de Euler es exponencial. El jacobiano del paso tiene determinante $1 + h^2\omega^2 > 1$: Euler explícito dilata el área del plano de fases.
+
+<Definition title="Integrador simpléctico">
+Un método de un paso $\vb{\Psi}_h$ es **simpléctico** si $\vb{\Psi}_h'(\vb{y})\T\mat{\Omega}\,\vb{\Psi}_h'(\vb{y}) = \mat{\Omega}$ para todo $\vb{y}$ cuando se aplica a cualquier sistema hamiltoniano. Estos son los <Concept id="m09.symplectic-integrators">integradores simplécticos</Concept>. Los dos básicos, para $H = T(\vb{p}) + V(\vb{q})$:
+
+- **Euler simpléctico**: $\vb{p}_{n+1} = \vb{p}_n - h\nabla V(\vb{q}_n)$, $\ \vb{q}_{n+1} = \vb{q}_n + h\mat{M}\inv\vb{p}_{n+1}$. Primero la velocidad, después la posición con la velocidad nueva. Orden 1.
+- **Störmer-Verlet o leapfrog** (en su forma «patada-deriva-patada»):
+$$
+\vb{p}_{n+\frac12} = \vb{p}_n - \tfrac h2\nabla V(\vb{q}_n), \qquad \vb{q}_{n+1} = \vb{q}_n + h\mat{M}\inv\vb{p}_{n+\frac12}, \qquad \vb{p}_{n+1} = \vb{p}_{n+\frac12} - \tfrac h2\nabla V(\vb{q}_{n+1}).
+$$
+Orden 2, simétrico (invertir el signo de $h$ deshace el paso) y con **una sola evaluación de fuerza por paso**, porque $\nabla V(\vb{q}_{n+1})$ se reutiliza en el paso siguiente.
+</Definition>
+
+¿Por qué son simplécticos? Cada uno es una composición de dos aplicaciones de tipo «cizalla»: $(\vb{q}, \vb{p}) \mapsto (\vb{q}, \vb{p} - h\nabla V(\vb{q}))$, con jacobiano $\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{S} & \mat{I}\end{bmatrix}$ y $\mat{S} = -h\nabla^2 V$ simétrica, y $(\vb{q}, \vb{p}) \mapsto (\vb{q} + h\mat{M}\inv\vb{p}, \vb{p})$, análoga con el bloque arriba. Un cálculo de bloques da
+$$
+\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{S} & \mat{I}\end{bmatrix}\T\mat{\Omega}\begin{bmatrix} \mat{I} & \mat{0} \\ \mat{S} & \mat{I}\end{bmatrix} = \begin{bmatrix} \mat{S} - \mat{S}\T & \mat{I} \\ -\mat{I} & \mat{0}\end{bmatrix} = \mat{\Omega} \iff \mat{S} = \mat{S}\T,
+$$
+y la composición de aplicaciones simplécticas es simpléctica, por la regla de la cadena. Leapfrog es la composición de media patada, deriva y media patada. El método, que Verlet popularizó en dinámica molecular en 1967, ya lo había usado Störmer en 1907 para calcular trayectorias de partículas cargadas en el campo magnético terrestre.
+
+Para un Runge-Kutta general hay un criterio algebraico (Sanz-Serna, 1988; Lasagni, 1988; Suris, 1988): el método es simpléctico si y solo si $b_i a_{ij} + b_j a_{ji} - b_i b_j = 0$ para todo $i, j$. Con $i = j$ exige $2b_i a_{ii} = b_i^2$; en un método explícito $a_{ii} = 0$, luego todos los $b_i$ serían nulos, lo que contradice $\sum b_i = 1$. **Ningún Runge-Kutta explícito es simpléctico**, RK4 incluido. La regla del punto medio implícita ($s = 1$, $a_{11} = \tfrac12$, $b_1 = 1$) sí lo es, y la usaremos para el péndulo doble, cuyo hamiltoniano no es separable.
+
+### Por qué la energía queda acotada
+
+Un integrador simpléctico no conserva $H$ exactamente. Lo que hace es mejor de lo que parece: el **análisis de error regresivo** muestra que, para $H$ analítico, los iterados de un método simpléctico de orden $p$ coinciden, salvo un error exponencialmente pequeño, con la solución exacta de un **hamiltoniano modificado**
+$$
+\tilde H = H + h^p H_{p+1} + h^{p+1}H_{p+2} + \cdots,
+$$
+y como $\tilde H$ se conserva exactamente a lo largo de su propio flujo, $H(\vb{y}_n) - H(\vb{y}_0) = \bigO(h^p)$ durante tiempos exponencialmente largos, $nh \le e^{c/h}$ (Benettin y Giorgilli, 1994; Hairer y Lubich, 1997; Hairer, Lubich y Wanner, cap. IX). En el oscilador armónico se ve sin aproximaciones: leapfrog conserva **exactamente**
+$$
+\tilde H(q, p) = \tfrac12 p^2 + \tfrac12\omega^2 q^2\left(1 - \tfrac{h^2\omega^2}{4}\right),
+$$
+como puedes comprobar sustituyendo un paso. Mientras $h\omega < 2$, $\tilde H$ es definida positiva, sus curvas de nivel son elipses cerradas y $H$ oscila acotada, con amplitud relativa $\bigO(h^2)$, para siempre.
+
+RK4 no es simpléctico. En el oscilador, $\abs{R(ih\omega)}^2 = 1 - (h\omega)^6/72 + (h\omega)^8/576$, ligeramente menor que 1: pierde una fracción fija de energía en cada paso, una deriva diminuta pero sistemática que, tras $n$ pasos, es proporcional a $n$. Con un error local de orden $h^5$ y una deriva secular, la energía de RK4 se aleja linealmente con el tiempo; la de leapfrog, con un error de orden $h^2$, no se aleja nunca. A tiempos cortos gana RK4; a tiempos largos, siempre el simpléctico. En problemas integrables como Kepler hay además un resultado sobre la trayectoria: el error global de un método simpléctico crece como $t$ y el de uno no simpléctico, como $t^2$ (Hairer, Lubich y Wanner, cap. X).
+
+<Figure title="Duelo de integradores en una órbita" interactive caption="Una órbita de Kepler integrada a la vez con Euler explícito, RK4 y leapfrog. Arriba, la vuelta que recorre cada método en el instante elegido, sobre la órbita exacta; abajo, el error relativo de energía (el máximo de cada ventana) frente al número de vueltas, en escala logarítmica. Reproduce la animación con los valores iniciales: 100 pasos por vuelta durante 1000 vueltas. Acorta luego la integración a 30 vueltas: ¿quién conserva mejor la energía a corto plazo? Por último, pasa a «mismo coste», que da a Euler y leapfrog un paso 4 veces menor que a RK4 para igualar las evaluaciones de la fuerza.">
+  <OrbitIntegratorDuel client:visible />
+</Figure>
+
+Tres cosas que muestra el duelo y que el segundo laboratorio cuantifica. Euler explícito gana energía en cada vuelta hasta que la órbita se abre y el cuerpo escapa. RK4 pierde energía despacio, en línea recta en la gráfica: su órbita se va cerrando hacia el Sol. Leapfrog empieza con un error de energía mayor que el de RK4 (orden 2 frente a 4) pero no se mueve de esa banda; su órbita **precesa**, gira lentamente, porque el error de fase sí se acumula: lo que se conserva es la forma de la órbita, no la posición del planeta en ella.
+
+Esta propiedad tiene consecuencias fuera de la mecánica celeste. El <Ref to="m14.hamiltonian-monte-carlo">Monte Carlo hamiltoniano</Ref> propone saltos integrando un sistema hamiltoniano ficticio con <Ref to="m14.leapfrog-integrator">leapfrog</Ref>: necesita un integrador que conserve el volumen y sea reversible para que la corrección de Metropolis sea exacta, y la energía acotada hace que la probabilidad de aceptación siga siendo alta con trayectorias largas.
+
+## Laboratorio 1: integradores desde cero
+
+Empezamos con los tres integradores básicos, escritos para sistemas: funciones `f(t, y)` que reciben y devuelven arrays de NumPy. Euler implícito resuelve cada paso con Newton y LU (`np.linalg.solve` usa LU con pivoteo parcial de LAPACK). El problema de prueba es $y' = -2ty^2$, $y(0) = 1$, con solución $y = 1/(1 + t^2)$, y se mide tanto el error global en $t = 2$ como el local de un paso que parte de la solución exacta en $t = 0.5$.
+
+```python run title="Euler, Euler implícito y RK4: errores local y global"
+import numpy as np
+
+def euler_paso(f, t, y, h):
+    return y + h * f(t, y)
+
+def rk4_paso(f, t, y, h):
+    k1 = f(t, y)
+    k2 = f(t + h / 2, y + h / 2 * k1)
+    k3 = f(t + h / 2, y + h / 2 * k2)
+    k4 = f(t + h, y + h * k3)
+    return y + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+def euler_implicito_paso(f, jac, t, y, h, tol=1e-12, max_iter=20):
+    """Resuelve Y - y - h f(t+h, Y) = 0 con Newton; cada iteración es un sistema lineal (LU con pivoteo)."""
+    Y = y + h * f(t, y)                      # predicción explícita
+    I = np.eye(len(y))
+    for it in range(max_iter):
+        G = Y - y - h * f(t + h, Y)
+        dY = np.linalg.solve(I - h * jac(t + h, Y), -G)
+        Y = Y + dY
+        if np.linalg.norm(dY) <= tol * (1 + np.linalg.norm(Y)):
+            return Y, it + 1
+    raise RuntimeError("Newton no converge: reduce h")
+
+def integra(paso, f, t0, y0, T, n, **kw):
+    h = (T - t0) / n
+    t, y = t0, np.array(y0, dtype=float)
+    for _ in range(n):
+        y = paso(f, t, y, h, **kw) if not kw else paso(f, kw["jac"], t, y, h)[0]
+        t += h
+    return y
+
+f = lambda t, y: -2 * t * y**2
+jac = lambda t, y: np.array([[-4 * t * y[0]]])
+exacta = lambda t: 1 / (1 + t**2)
+
+ns = np.array([10, 20, 40, 80, 160, 320, 640])
+hs = 2.0 / ns
+for nombre, paso, kw in [("Euler", euler_paso, {}), ("Euler implícito", euler_implicito_paso, {"jac": jac}), ("RK4", rk4_paso, {})]:
+    glob = np.array([abs(integra(paso, f, 0, [1.0], 2.0, n, **kw)[0] - exacta(2.0)) for n in ns])
+    loc = []
+    for h in hs:
+        y1 = paso(f, 0.5, np.array([exacta(0.5)]), h) if not kw else paso(f, jac, 0.5, np.array([exacta(0.5)]), h)[0]
+        loc.append(abs(y1[0] - exacta(0.5 + h)))
+    pg = np.polyfit(np.log(hs), np.log(glob), 1)[0]
+    pl = np.polyfit(np.log(hs), np.log(loc), 1)[0]
+    print(f"{nombre:16s} error global con h = {hs[-1]:.4f}: {glob[-1]:.2e}   pendiente global {pg:.2f}   pendiente local {pl:.2f}")
+```
+
+Las pendientes salen como predice la teoría: el error local de Euler y de Euler implícito decrece como $h^2$ y el global como $h$; el de RK4, como $h^5$ y $h^4$. Ahora el problema rígido de antes, $y' = -1000\,(y - \cos t) - \sin t$ con $y(0) = 1$, en $[0, 2]$:
+
+```python run title="Un problema rígido: Euler explícito frente a implícito"
+import numpy as np
+
+lam = 1000.0
+f = lambda t, y: -lam * (y - np.cos(t)) - np.sin(t)
+jac = lambda t, y: np.array([[-lam]])
+
+def euler_hasta(T, h):
+    t, y = 0.0, np.array([1.0])
+    for _ in range(int(round(T / h))):
+        y = y + h * f(t, y); t += h
+    return y[0]
+
+def implicito_hasta(T, h):
+    t, y, its = 0.0, np.array([1.0]), 0
+    for _ in range(int(round(T / h))):
+        y, k = euler_implicito_paso(f, jac, t, y, h); t += h; its += k
+    return y[0], its
+
+for h in [0.0019, 0.0021, 0.0025]:
+    print(f"Euler explícito, h = {h}: y(2) = {euler_hasta(2.0, h):.4g}   (exacta {np.cos(2.0):.6f})")
+for h in [0.1, 0.01]:
+    y2, its = implicito_hasta(2.0, h)
+    print(f"Euler implícito, h = {h}: y(2) = {y2:.6f}   error {abs(y2 - np.cos(2.0)):.1e}   iteraciones de Newton {its}")
+```
+
+Con $h = 0.0019$, Euler explícito acierta; con $h = 0.0021$, ya fuera de $h \le 2/1000$, la solución numérica explota (cada paso multiplica la perturbación por $\abs{1 - 2.1} = 1.1$, y en 952 pasos eso es un factor $1.1^{952} \approx 10^{39}$). Euler implícito, con un paso 50 veces mayor, da cuatro cifras correctas (error $1.9\cdot 10^{-5}$), y como el problema es lineal en $y$, Newton converge en una iteración por paso (más una de comprobación).
+
+### Runge-Kutta genérico desde su tabla de Butcher
+
+Un solo integrador sirve para cualquier método explícito si recibe la tabla $(\mat{A}, \vb{b}, \vb{c})$. Con aritmética racional exacta se comprueban además las ocho condiciones de orden 4 y se calculan los coeficientes de $R(z) = 1 + \sum_{k \ge 1} z^k\,\vb{b}\T\mat{A}^{k-1}\mathbb{1}$.
+
+```python run title="Runge-Kutta explícito a partir de su tabla"
+import numpy as np
+from fractions import Fraction as F
+
+def rk_paso(f, t, y, h, A, b, c):
+    s = len(b)
+    k = []
+    for i in range(s):
+        yi = y + h * sum(float(A[i][j]) * k[j] for j in range(i)) if i else y
+        k.append(f(t + float(c[i]) * h, yi))
+    return y + h * sum(float(b[i]) * k[i] for i in range(s))
+
+def tabla(A, b):
+    A = [[F(x) for x in fila] + [F(0)] * (len(b) - len(fila)) for fila in A]
+    return A, [F(x) for x in b], [sum(fila, F(0)) for fila in A]
+
+TABLAS = {
+    "Euler": tabla([[0]], [1]),
+    "punto medio": tabla([[0], [F(1, 2)]], [0, 1]),
+    "Kutta 3/8": tabla([[0], [F(1, 3)], [F(-1, 3), 1], [1, -1, 1]], [F(1, 8), F(3, 8), F(3, 8), F(1, 8)]),
+    "RK4": tabla([[0], [F(1, 2)], [0, F(1, 2)], [0, 0, 1]], [F(1, 6), F(1, 3), F(1, 3), F(1, 6)]),
+    "Dormand-Prince 5": tabla(
+        [[0], [F(1, 5)], [F(3, 40), F(9, 40)], [F(44, 45), F(-56, 15), F(32, 9)],
+         [F(19372, 6561), F(-25360, 2187), F(64448, 6561), F(-212, 729)],
+         [F(9017, 3168), F(-355, 33), F(46732, 5247), F(49, 176), F(-5103, 18656)],
+         [F(35, 384), 0, F(500, 1113), F(125, 192), F(-2187, 6784), F(11, 84)]],
+        [F(35, 384), 0, F(500, 1113), F(125, 192), F(-2187, 6784), F(11, 84), 0]),
+}
+
+def condiciones(A, b, c):
+    s = len(b)
+    Ac = [sum(A[i][j] * c[j] for j in range(s)) for i in range(s)]
+    Ac2 = [sum(A[i][j] * c[j]**2 for j in range(s)) for i in range(s)]
+    AAc = [sum(A[i][j] * Ac[j] for j in range(s)) for i in range(s)]
+    lados = [sum(b), sum(bi * ci for bi, ci in zip(b, c)), sum(bi * ci**2 for bi, ci in zip(b, c)),
+             sum(bi * x for bi, x in zip(b, Ac)), sum(bi * ci**3 for bi, ci in zip(b, c)),
+             sum(bi * ci * x for bi, ci, x in zip(b, c, Ac)), sum(bi * x for bi, x in zip(b, Ac2)),
+             sum(bi * x for bi, x in zip(b, AAc))]
+    objetivo = [F(1), F(1, 2), F(1, 3), F(1, 6), F(1, 4), F(1, 8), F(1, 12), F(1, 24)]
+    orden_de = [1, 2, 3, 3, 4, 4, 4, 4]
+    ok = [l == o for l, o in zip(lados, objetivo)]
+    p = 0
+    for q in (1, 2, 3, 4):
+        if all(ok[i] for i in range(8) if orden_de[i] <= q):
+            p = q
+    return p
+
+def coef_R(A, b):
+    s = len(b)
+    v = [F(1)] * s                       # A^0 · 1
+    out = [F(1)]
+    for k in range(1, s + 1):
+        out.append(sum(bi * vi for bi, vi in zip(b, v)))
+        v = [sum(A[i][j] * v[j] for j in range(s)) for i in range(s)]
+    while out and out[-1] == 0:
+        out.pop()
+    return out
+
+f = lambda t, y: -2 * t * y**2
+for nombre, (A, b, c) in TABLAS.items():
+    errs = []
+    for n in (20, 40, 80, 160):
+        h, y = 2.0 / n, np.array([1.0])
+        for i in range(n):
+            y = rk_paso(f, i * h, y, h, A, b, c)
+        errs.append(abs(y[0] - 0.2))
+    pend = np.polyfit(np.log(2.0 / np.array([20, 40, 80, 160])), np.log(errs), 1)[0]
+    print(f"{nombre:16s} etapas {len(b)}  condiciones hasta orden {condiciones(A, b, c)}  pendiente medida {pend:.2f}")
+    print(f"{'':16s} R(z) = " + " + ".join(f"({r}) z^{k}" for k, r in enumerate(coef_R(A, b))))
+```
+
+Las condiciones algebraicas y las pendientes medidas coinciden. La comprobación con aritmética racional solo llega a orden 4 (la de orden 5 requiere nueve condiciones más), pero la pendiente de Dormand-Prince confirma su orden 5 mientras el error está por encima del redondeo. Su función de estabilidad, $\sum_{k \le 5} z^k/k! + z^6/600$, es la que dibuja el explorador de regiones.
+
+### Paso adaptativo desde cero: el par de Bogacki y Shampine
+
+El esqueleto completo de un integrador adaptativo, con el par 3(2) de Bogacki y Shampine (el `RK23` de scipy): cuatro etapas, la última reutilizable (FSAL), el paso inicial de Hairer, Nørsett y Wanner y el mismo controlador que scipy. Si está bien hecho, debe tomar casi los mismos pasos que `solve_ivp(method="RK23")`. Lo comprobamos en una órbita de Kepler con excentricidad 0.9.
+
+```python run title="Integrador adaptativo RK23 desde cero frente a solve_ivp"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+def norma(x, escala):
+    return np.sqrt(np.mean((x / escala) ** 2))
+
+def paso_inicial(f, t0, y0, f0, rtol, atol, orden_est):
+    escala = atol + rtol * np.abs(y0)
+    d0, d1 = norma(y0, escala), norma(f0, escala)
+    h0 = 1e-6 if d0 < 1e-5 or d1 < 1e-5 else 0.01 * d0 / d1
+    f1 = f(t0 + h0, y0 + h0 * f0)
+    d2 = norma(f1 - f0, escala) / h0
+    h1 = max(1e-6, h0 * 1e-3) if max(d1, d2) <= 1e-15 else (0.01 / max(d1, d2)) ** (1 / (orden_est + 1))
+    return min(100 * h0, h1)
+
+def rk23(f, t_span, y0, rtol=1e-3, atol=1e-6):
+    t, T = t_span
+    y = np.array(y0, dtype=float)
+    k1 = f(t, y); nfev = 2
+    h = min(paso_inicial(f, t, y, k1, rtol, atol, 2), T - t)
+    ts, ys, rechazos = [t], [y], 0
+    while t < T:
+        h = min(h, T - t)
+        rechazado = False
+        while True:
+            k2 = f(t + h / 2, y + h / 2 * k1)
+            k3 = f(t + 3 * h / 4, y + 3 * h / 4 * k2)
+            y_nuevo = y + h * (2 / 9 * k1 + 1 / 3 * k2 + 4 / 9 * k3)      # orden 3
+            k4 = f(t + h, y_nuevo); nfev += 3                             # FSAL: k4 es el k1 siguiente
+            e = h * (-5 / 72 * k1 + 1 / 12 * k2 + 1 / 9 * k3 - 1 / 8 * k4)  # orden 3 menos orden 2
+            err = norma(e, atol + rtol * np.maximum(np.abs(y), np.abs(y_nuevo)))
+            if err <= 1:
+                factor = 10 if err == 0 else min(10, 0.9 * err ** (-1 / 3))
+                if rechazado:
+                    factor = min(1, factor)
+                t, y, k1 = t + h, y_nuevo, k4
+                h *= factor
+                break
+            h *= max(0.2, 0.9 * err ** (-1 / 3)); rechazado = True; rechazos += 1
+        ts.append(t); ys.append(y)
+    return np.array(ts), np.array(ys).T, nfev, rechazos
+
+def kepler(t, y):
+    r3 = (y[0]**2 + y[1]**2) ** 1.5
+    return np.array([y[2], y[3], -y[0] / r3, -y[1] / r3])
+
+e = 0.9
+y0 = np.array([1 - e, 0.0, 0.0, np.sqrt((1 + e) / (1 - e))])
+for rtol in (1e-3, 1e-5, 1e-7):
+    atol = rtol * 1e-2
+    ts, ys, nfev, rech = rk23(kepler, (0, 2 * np.pi), y0, rtol, atol)
+    ref = solve_ivp(kepler, (0, 2 * np.pi), y0, method="RK23", rtol=rtol, atol=atol)
+    err = np.hypot(*(ys[:2, -1] - y0[:2]))
+    print(f"rtol = {rtol:.0e}: desde cero {len(ts) - 1:5d} pasos, {nfev:5d} evaluaciones, {rech:3d} rechazos, "
+          f"error de posición tras una vuelta {err:.1e}   |   scipy RK23 {len(ref.t) - 1:5d} pasos, {ref.nfev:5d} evaluaciones")
+```
+
+Los dos integradores toman exactamente los mismos pasos y hacen las mismas evaluaciones (61, 250 y 1164 pasos), así que el esqueleto reproduce el algoritmo de scipy. El error tras una vuelta cae al bajar la tolerancia, aunque no por el mismo factor que esta: al dividir `rtol` por 100, baja unas 55 y 86 veces. Dormand-Prince es el mismo esqueleto con siete etapas y exponente $1/5$: lo implementas tú en el ejercicio de código del final, y los tests comparan tus pasos con los de `RK45`.
+
+### Dónde pone los pasos un integrador adaptativo
+
+Con `RK45` de scipy medimos lo que mostraba la figura del cometa: la pendiente de $\log h$ frente a $\log r$, el cociente entre el paso más largo y el más corto y cómo responde el error global a la tolerancia. La última parte comprueba que pedir la solución en 1000 instantes con `t_eval` no cambia ni los pasos ni el error.
+
+```python run title="RK45 en órbitas excéntricas: h frente a r, tolerancias y t_eval"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+for e in (0.5, 0.9, 0.97):
+    y0 = [1 - e, 0.0, 0.0, np.sqrt((1 + e) / (1 - e))]
+    for rtol in (1e-4, 1e-6, 1e-8):
+        s = solve_ivp(kepler, (0, 2 * np.pi), y0, method="RK45", rtol=rtol, atol=rtol * 1e-2)
+        h = np.diff(s.t)[2:-1]                       # sin el arranque ni el último paso, recortado para llegar a T
+        r = np.hypot(s.y[0], s.y[1])[2:-2]
+        pend = np.polyfit(np.log(r), np.log(h), 1)[0]
+        err = np.hypot(s.y[0, -1] - y0[0], s.y[1, -1] - y0[1])
+        print(f"e = {e}, rtol = {rtol:.0e}: {len(s.t) - 1:4d} pasos, {s.nfev:5d} evaluaciones, "
+              f"pendiente {pend:.2f}, h_max/h_min = {h.max() / h.min():6.0f}, error tras una vuelta {err:.1e}")
+
+y0 = [0.1, 0.0, 0.0, np.sqrt(1.9 / 0.1)]
+a = solve_ivp(kepler, (0, 2 * np.pi), y0, rtol=1e-6, atol=1e-8)
+b = solve_ivp(kepler, (0, 2 * np.pi), y0, rtol=1e-6, atol=1e-8, t_eval=np.linspace(0, 2 * np.pi, 1000))
+print(f"\nsin t_eval: {a.nfev} evaluaciones, y(2π) = {a.y[:2, -1]}")
+print(f"con t_eval: {b.nfev} evaluaciones, y(2π) = {b.y[:2, -1]}, {b.t.size} salidas")
+```
+
+La pendiente se queda entre 1.41 y 1.51 en los nueve casos, cerca del $3/2$ que predice el argumento del tiempo dinámico local; el valor más alejado, 1.51 con `rtol = 1e-4` y $e = 0.5$, sale de un ajuste con solo 17 pasos. El cociente entre el paso más largo y el más corto crece con la excentricidad: 7 u 8 con $e = 0.5$, de 115 a 129 con $e = 0.9$ y de 887 a 986 con $e = 0.97$. La ley $h \propto r^{3/2}$ aplicada a $r_{\max}/r_{\min} = (1 + e)/(1 - e)$ predice 5, 83 y 532: el orden de magnitud es el mismo, y los cocientes medidos son algo mayores porque comparan dos pasos sueltos, que fluctúan alrededor de la tendencia, y no la recta ajustada. Y `t_eval` no cambia nada: mismas evaluaciones, mismo resultado, porque las 1000 salidas se obtienen del interpolante.
+
+### solve_ivp en problemas no rígidos y rígidos
+
+La reacción de Robertson (1966) es el banco de pruebas clásico de la rigidez:
+$$
+y_1' = -0.04\,y_1 + 10^4 y_2 y_3, \qquad y_2' = 0.04\,y_1 - 10^4 y_2 y_3 - 3\cdot 10^7 y_2^2, \qquad y_3' = 3\cdot 10^7 y_2^2,
+$$
+con $\vb{y}(0) = (1, 0, 0)$. Las constantes van de $0.04$ a $3\cdot 10^7$ y $y_2$ vive en la escala de $10^{-5}$, así que necesita su propia `atol`. Los métodos explícitos solo se lanzan hasta $t = 1$: más allá serían demasiado lentos para el navegador.
+
+```python run title="Robertson: explícitos frente a implícitos"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+def robertson(t, y):
+    y1, y2, y3 = y
+    return [-0.04 * y1 + 1e4 * y2 * y3, 0.04 * y1 - 1e4 * y2 * y3 - 3e7 * y2**2, 3e7 * y2**2]
+
+def robertson_jac(t, y):
+    y1, y2, y3 = y
+    return [[-0.04, 1e4 * y3, 1e4 * y2], [0.04, -1e4 * y3 - 6e7 * y2, -1e4 * y2], [0, 6e7 * y2, 0]]
+
+atol = [1e-8, 1e-14, 1e-8]
+finales = {}
+print("método  t final   pasos  evaluaciones  jacobianos  LU    y(t final)")
+for metodo, T in [("RK45", 1.0), ("DOP853", 1.0), ("Radau", 1.0), ("BDF", 1.0), ("LSODA", 1.0),
+                  ("Radau", 1e5), ("BDF", 1e5), ("LSODA", 1e5), ("BDF", 1e11)]:
+    kw = {"jac": robertson_jac} if metodo in ("Radau", "BDF", "LSODA") else {}
+    s = solve_ivp(robertson, (0, T), [1, 0, 0], method=metodo, rtol=1e-6, atol=atol, **kw)
+    finales[T] = s.y[:, -1]
+    print(f"{metodo:7s} {T:8.0e} {len(s.t) - 1:6d} {s.nfev:12d} {s.njev:10d} {s.nlu:5d}   {np.array2string(s.y[:, -1], precision=4)}")
+
+# el síntoma: relajar la tolerancia casi no abarata el método explícito
+for rtol in (1e-3, 1e-6):
+    s = solve_ivp(robertson, (0, 1.0), [1, 0, 0], method="RK45", rtol=rtol, atol=[x * rtol / 1e-6 for x in atol])
+    print(f"RK45 con rtol = {rtol:.0e}: {s.nfev} evaluaciones")
+
+for T in (1.0, 1e5, 1e11):
+    lam = np.linalg.eigvals(np.array(robertson_jac(T, finales[T])))
+    print(f"t = {T:.0e}: autovalor más negativo del jacobiano {lam.real.min():.4g}, paso máximo de Euler explícito {2 / abs(lam.real.min()):.1e}")
+```
+
+Los números cuentan la historia de la rigidez. Hasta $t = 1$, `RK45` necesita 678 pasos y 4712 evaluaciones y `DOP853`, 4310, mientras que `BDF` y `LSODA` se quedan por debajo de 250 evaluaciones y `Radau`, en unas 400. Con mil veces menos exigencia en la tolerancia, `RK45` no se abarata en absoluto (4868 evaluaciones frente a 4712): su paso lo marca el autovalor más negativo del jacobiano, unos $-2.2\cdot 10^3$ en $t = 1$, y no la precisión. Con la frontera de DP5 en $-3.31$, el paso estable es de unos $1.5\cdot 10^{-3}$, es decir, unos 660 pasos por unidad de tiempo: justo los 678 que da. Los implícitos llegan a $t = 10^5$ con unos cientos de pasos y `BDF` a $t = 10^{11}$ con 624, porque cuando la reacción se calma alargan el paso sin límite de estabilidad. Un explícito no podría: el autovalor rápido sigue ahí y se acerca a $-10^4$, así que Euler explícito necesitaría pasos de $2\cdot 10^{-4}$ y unos $5\cdot 10^{14}$ pasos para llegar a $t = 10^{11}$. Fíjate también en la columna de jacobianos: `BDF` evalúa $\mat{J}$ entre 2 y 22 veces y reutiliza sus factorizaciones durante muchos pasos.
+
+El oscilador de Van der Pol de la figura, ahora con los métodos de scipy:
+
+```python run title="Van der Pol: el coste de cada método al crecer μ"
+import numpy as np
+from scipy.integrate import solve_ivp
+
+periodos = {1: 6.663, 10: 19.078, 100: 162.837, 1000: 1614.401}   # calculados con Radau, rtol = 1e-10
+print("   μ   método   pasos  evaluaciones  LU")
+for mu, P in periodos.items():
+    f = lambda t, y, mu=mu: [y[1], mu * (1 - y[0]**2) * y[1] - y[0]]
+    jac = lambda t, y, mu=mu: [[0, 1], [-2 * mu * y[0] * y[1] - 1, mu * (1 - y[0]**2)]]
+    metodos = ["RK45", "Radau", "BDF", "LSODA"] if mu <= 10 else ["Radau", "BDF", "LSODA"]
+    for m in metodos:
+        kw = {} if m == "RK45" else {"jac": jac}
+        s = solve_ivp(f, (0, 2 * P), [2, 0], method=m, rtol=1e-4, atol=1e-6, **kw)
+        print(f"{mu:5d}   {m:6s} {len(s.t) - 1:6d} {s.nfev:12d} {s.nlu:4d}")
+    if mu == 100:
+        s = solve_ivp(f, (0, P / 4), [2, 0], method="RK45", rtol=1e-4, atol=1e-6)
+        print(f"{mu:5d}   RK45 solo hasta t = {P / 4:.0f}: {len(s.t) - 1} pasos, {s.nfev} evaluaciones")
+```
+
+Con $\mu = 1$, `RK45` es el más barato (392 evaluaciones); con $\mu = 10$ ya lo superan `LSODA` y `BDF`. Con $\mu = 100$, solo para recorrer un cuarto de periodo necesita 20 882 evaluaciones, más que cualquiera de los implícitos para dos periodos completos, y con $\mu = 1000$ ni lo intentamos: el interactivo, que usa el mismo par de Dormand-Prince con el mismo controlador (y da los mismos pasos que `RK45` con $\mu = 1$ y $\mu = 10$), estima unos 2.5 millones de pasos. `LSODA` se adapta solo a los dos regímenes.
+
+## Laboratorio 2: energía, caos y simplecticidad
+
+### Kepler durante $10^5$ pasos
+
+La órbita del duelo, con excentricidad 0.5 y 100 pasos por vuelta, durante 1000 vueltas: $10^5$ pasos por método. El bucle está escrito con escalares de Python en lugar de arrays de NumPy, que para un estado de cuatro números serían más lentos. Se anota el error relativo de energía al final de las vueltas 1, 10, 100 y 1000, y su máximo en toda la integración.
+
+```python run title="Kepler: Euler, RK4 y leapfrog durante 10⁵ pasos"
+import math
+
+def energia(x, y, vx, vy):
+    return 0.5 * (vx * vx + vy * vy) - 1 / math.sqrt(x * x + y * y)
+
+def aceleracion(x, y):
+    r2 = x * x + y * y
+    k = 1 / (r2 * math.sqrt(r2))
+    return -x * k, -y * k
+
+def kepler_fijo(metodo, e, pasos_vuelta, vueltas):
+    x, y, vx, vy = 1 - e, 0.0, 0.0, math.sqrt((1 + e) / (1 - e))
+    E0 = energia(x, y, vx, vy)
+    h = 2 * math.pi / pasos_vuelta
+    ax, ay = aceleracion(x, y)
+    registro, peor = {}, 0.0
+    for i in range(1, pasos_vuelta * vueltas + 1):
+        if metodo == "Euler":
+            x, y, vx, vy = x + h * vx, y + h * vy, vx + h * ax, vy + h * ay
+            ax, ay = aceleracion(x, y)
+        elif metodo == "leapfrog":
+            vx += 0.5 * h * ax; vy += 0.5 * h * ay
+            x += h * vx; y += h * vy
+            ax, ay = aceleracion(x, y)
+            vx += 0.5 * h * ax; vy += 0.5 * h * ay
+        else:  # RK4
+            a1 = (ax, ay)
+            a2 = aceleracion(x + 0.5 * h * vx, y + 0.5 * h * vy)
+            u2, w2 = vx + 0.5 * h * a1[0], vy + 0.5 * h * a1[1]
+            a3 = aceleracion(x + 0.5 * h * u2, y + 0.5 * h * w2)
+            u3, w3 = vx + 0.5 * h * a2[0], vy + 0.5 * h * a2[1]
+            a4 = aceleracion(x + h * u3, y + h * w3)
+            u4, w4 = vx + h * a3[0], vy + h * a3[1]
+            x += h / 6 * (vx + 2 * u2 + 2 * u3 + u4); y += h / 6 * (vy + 2 * w2 + 2 * w3 + w4)
+            vx += h / 6 * (a1[0] + 2 * a2[0] + 2 * a3[0] + a4[0]); vy += h / 6 * (a1[1] + 2 * a2[1] + 2 * a3[1] + a4[1])
+            ax, ay = aceleracion(x, y)
+        rel = (energia(x, y, vx, vy) - E0) / abs(E0)
+        if rel >= 1:
+            return {"escapa en la vuelta": i / pasos_vuelta}, peor
+        peor = max(peor, abs(rel))
+        if i % pasos_vuelta == 0 and (i // pasos_vuelta) in (1, 10, 100, 1000):
+            registro[i // pasos_vuelta] = rel
+    return registro, peor
+
+for metodo in ("Euler", "RK4", "leapfrog"):
+    reg, peor = kepler_fijo(metodo, 0.5, 100, 1000)
+    print(f"{metodo:9s}", "  ".join(f"vuelta {k}: {v:+.2e}" if isinstance(k, int) else f"{k} {v:.1f}" for k, v in reg.items()),
+          f"  máximo |ΔE/E0| = {peor:.2e}")
+
+# a igual coste: leapfrog con 400 pasos por vuelta hace tantas evaluaciones como RK4 con 100
+reg, peor = kepler_fijo("leapfrog", 0.5, 400, 1000)
+print("leapfrog con 400 pasos por vuelta: máximo |ΔE/E0| en 1000 vueltas =", f"{peor:.2e}")
+```
+
+El resultado es el que anunciaba la teoría. Euler gana energía hasta escapar en pocas vueltas. RK4 pierde energía al mismo ritmo cada vuelta: el error con signo pasa de $-3.0\cdot 10^{-5}$ en la vuelta 1 a unos $-3\cdot 10^{-4}$ en la 10, $-3\cdot 10^{-3}$ en la 100 y $-3\cdot 10^{-2}$ en la 1000, proporcional al número de vueltas. Leapfrog tiene en la vuelta 1 un error mayor que RK4 ($1.5\cdot 10^{-3}$), pero no se aleja de una banda fija: vale $1.1\cdot 10^{-2}$ al final de las vueltas 10, 100 y 1000, y ese es también su máximo en toda la integración. Por eso RK4 gana al principio y pierde hacia la vuelta 360, cuando su deriva de unos $3\cdot 10^{-5}$ por vuelta alcanza esa banda. A igual coste, con 400 pasos por vuelta, el máximo de leapfrog baja 16 veces, a $6.7\cdot 10^{-4}$, como corresponde a un método de orden 2 ($4^2 = 16$), y el error de RK4 lo rebasa ya hacia la vuelta 22.
+
+### El péndulo doble: un hamiltoniano no separable
+
+Con masas, longitudes y gravedad iguales a 1 y ángulos medidos desde la vertical, el péndulo doble tiene
+$$
+H(\vb{q}, \vb{p}) = \frac{p_1^2 + 2p_2^2 - 2p_1p_2\cos(q_1 - q_2)}{2\,\big(1 + \sin^2(q_1 - q_2)\big)} - 2\cos q_1 - \cos q_2.
+$$
+La energía cinética depende de las posiciones: $H$ no es separable y leapfrog explícito no se aplica. Usamos la regla del punto medio implícita, $\vb{y}_{n+1} = \vb{y}_n + h f\big(\tfrac12(\vb{y}_n + \vb{y}_{n+1})\big)$, simpléctica, resuelta por iteración de punto fijo, y la comparamos con RK4 durante $10^5$ pasos de $h = 0.02$ (un tiempo de 2000) desde una posición muy energética y caótica.
+
+```python run title="Péndulo doble con RK4: 10⁵ pasos"
+import math
+
+def H(q1, q2, p1, p2):
+    d = q1 - q2
+    return (p1 * p1 + 2 * p2 * p2 - 2 * p1 * p2 * math.cos(d)) / (2 * (1 + math.sin(d) ** 2)) - 2 * math.cos(q1) - math.cos(q2)
+
+def campo(q1, q2, p1, p2):
+    s, c = math.sin(q1 - q2), math.cos(q1 - q2)
+    den = 1 + s * s
+    A = p1 * p2 * s / den
+    B = (p1 * p1 + 2 * p2 * p2 - 2 * p1 * p2 * c) * s * c / (den * den)
+    return (p1 - p2 * c) / den, (2 * p2 - p1 * c) / den, -2 * math.sin(q1) - A + B, -math.sin(q2) + A - B
+
+def pendulo_rk4(y, h, n, cada):
+    q1, q2, p1, p2 = y
+    E0, out = H(*y), []
+    for i in range(1, n + 1):
+        k1 = campo(q1, q2, p1, p2)
+        k2 = campo(q1 + .5 * h * k1[0], q2 + .5 * h * k1[1], p1 + .5 * h * k1[2], p2 + .5 * h * k1[3])
+        k3 = campo(q1 + .5 * h * k2[0], q2 + .5 * h * k2[1], p1 + .5 * h * k2[2], p2 + .5 * h * k2[3])
+        k4 = campo(q1 + h * k3[0], q2 + h * k3[1], p1 + h * k3[2], p2 + h * k3[3])
+        q1 += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]); q2 += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+        p1 += h / 6 * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]); p2 += h / 6 * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3])
+        if i % cada == 0:
+            out.append((H(q1, q2, p1, p2) - E0) / abs(E0))
+    return out
+
+y0 = (2.0, 2.0, 0.0, 0.0)         # los dos brazos a 115° de la vertical, en reposo
+print(f"energía inicial H = {H(*y0):.6f}")
+rk = pendulo_rk4(y0, 0.02, 100_000, 20_000)
+print("RK4, error relativo de energía cada 2·10⁴ pasos:", "  ".join(f"{v:+.2e}" for v in rk))
+```
+
+```python run title="Péndulo doble con el punto medio implícito: 10⁵ pasos"
+def pendulo_punto_medio(y, h, n, cada, tol=1e-12):
+    q1, q2, p1, p2 = y
+    E0, out, picos, iters, peor = H(*y), [], [], 0, 0.0
+    k = campo(q1, q2, p1, p2)
+    for i in range(1, n + 1):
+        for _ in range(50):     # punto fijo para k = f(y_n + h k / 2)
+            kn = campo(q1 + .5 * h * k[0], q2 + .5 * h * k[1], p1 + .5 * h * k[2], p2 + .5 * h * k[3])
+            dif = abs(kn[0] - k[0]) + abs(kn[1] - k[1]) + abs(kn[2] - k[2]) + abs(kn[3] - k[3])
+            k = kn; iters += 1
+            if h * dif < tol:
+                break
+        q1 += h * k[0]; q2 += h * k[1]; p1 += h * k[2]; p2 += h * k[3]
+        rel = (H(q1, q2, p1, p2) - E0) / abs(E0)
+        peor = max(peor, abs(rel))
+        if i % cada == 0:
+            out.append(rel); picos.append(peor); peor = 0.0
+    return out, picos, iters / n
+
+pm, picos, it_medio = pendulo_punto_medio(y0, 0.02, 100_000, 20_000)
+print("punto medio, error relativo de energía cada 2·10⁴ pasos:", "  ".join(f"{v:+.2e}" for v in pm))
+print("máximo de |ΔE/E0| en cada bloque de 2·10⁴ pasos:        ", "  ".join(f"{v:.2e}" for v in picos))
+print(f"evaluaciones de f por paso (iteraciones de punto fijo): {it_medio:.1f}")
+```
+
+Fíjate en la forma de las dos series, no solo en su tamaño. RK4 pierde energía al mismo ritmo, unos $1.9\cdot 10^{-4}$ cada $2\cdot 10^4$ pasos, y llega a $-9.7\cdot 10^{-4}$ al final. El punto medio implícito, de orden 2, comete un error mayor en cada instante (su máximo ronda $5.4\cdot 10^{-3}$), pero ese máximo es el mismo en los cinco bloques: $5.37$, $5.39$, $5.38$, $5.44$ y $5.10\cdot 10^{-3}$. No hay deriva, aunque el movimiento es caótico: el análisis de error regresivo no necesita que el sistema sea integrable, basta con que el método sea simpléctico y $H$, analítico. Con este paso y este horizonte, RK4 sigue siendo más preciso; su deriva lineal alcanzaría la banda del punto medio hacia los $6\cdot 10^5$ pasos y a partir de ahí solo empeora. El precio de la simplecticidad aquí es doble: orden 2 y la iteración en cada paso, 6.6 evaluaciones de $f$ por paso frente a las 4 de RK4. Con un hamiltoniano separable el balance es mucho mejor, como muestra el problema siguiente.
+
+### Tres cuerpos en forma de ocho
+
+Moore (1993) encontró numéricamente una órbita periódica en la que tres masas iguales se persiguen sobre una curva en forma de ocho, y Chenciner y Montgomery (2000) demostraron su existencia. Con $G = m = 1$, las condiciones iniciales de su artículo dan un periodo de $6.3259$. Es un banco de pruebas exigente: las distancias cambian mucho a lo largo de la órbita. Comparamos leapfrog con $10^5$ pasos de $h = T/250$ (400 periodos) y RK4 con el mismo número de evaluaciones de fuerza, es decir, $2.5\cdot 10^4$ pasos de $4h$.
+
+```python run title="La órbita en ocho: leapfrog frente a RK4 al mismo coste"
+import math
+
+def aceleraciones(x):
+    a = [0.0] * 6
+    for i in range(3):
+        for j in range(i + 1, 3):
+            dx, dy = x[2 * j] - x[2 * i], x[2 * j + 1] - x[2 * i + 1]
+            r2 = dx * dx + dy * dy
+            k = 1 / (r2 * math.sqrt(r2))
+            a[2 * i] += dx * k; a[2 * i + 1] += dy * k
+            a[2 * j] -= dx * k; a[2 * j + 1] -= dy * k
+    return a
+
+def energia3(x, v):
+    U = -sum(1 / math.hypot(x[2 * j] - x[2 * i], x[2 * j + 1] - x[2 * i + 1]) for i in range(3) for j in range(i + 1, 3))
+    return 0.5 * sum(vi * vi for vi in v) + U
+
+x0 = [0.97000436, -0.24308753, -0.97000436, 0.24308753, 0.0, 0.0]
+v3 = (-0.93240737, -0.86473146)
+v0 = [-v3[0] / 2, -v3[1] / 2, -v3[0] / 2, -v3[1] / 2, v3[0], v3[1]]
+T = 6.32591398
+E0 = energia3(x0, v0)
+
+def leapfrog3(h, n, cada):
+    x, v, a, out = x0[:], v0[:], aceleraciones(x0), []
+    for k in range(1, n + 1):
+        for i in range(6):
+            v[i] += 0.5 * h * a[i]; x[i] += h * v[i]
+        a = aceleraciones(x)
+        for i in range(6):
+            v[i] += 0.5 * h * a[i]
+        if k % cada == 0:
+            out.append((energia3(x, v) - E0) / abs(E0))
+    return out
+
+def rk4_3(h, n, cada):
+    x, v, out = x0[:], v0[:], []
+    for k in range(1, n + 1):
+        a1 = aceleraciones(x)
+        x2 = [x[i] + .5 * h * v[i] for i in range(6)]; u2 = [v[i] + .5 * h * a1[i] for i in range(6)]; a2 = aceleraciones(x2)
+        x3 = [x[i] + .5 * h * u2[i] for i in range(6)]; u3 = [v[i] + .5 * h * a2[i] for i in range(6)]; a3 = aceleraciones(x3)
+        x4 = [x[i] + h * u3[i] for i in range(6)]; u4 = [v[i] + h * a3[i] for i in range(6)]; a4 = aceleraciones(x4)
+        x = [x[i] + h / 6 * (v[i] + 2 * u2[i] + 2 * u3[i] + u4[i]) for i in range(6)]
+        v = [v[i] + h / 6 * (a1[i] + 2 * a2[i] + 2 * a3[i] + a4[i]) for i in range(6)]
+        if k % cada == 0:
+            out.append((energia3(x, v) - E0) / abs(E0))
+    return out
+
+h = T / 250
+lf = leapfrog3(h, 100_000, 20_000)
+rk = rk4_3(4 * h, 25_000, 5_000)
+print(f"energía inicial {E0:.6f}")
+print("leapfrog (10⁵ pasos de T/250), error de energía cada 80 periodos:", "  ".join(f"{e:+.1e}" for e in lf))
+print("RK4 (2.5·10⁴ pasos de T/62.5), mismo coste:                    ", "  ".join(f"{e:+.1e}" for e in rk))
+```
+
+Al mismo coste, la diferencia es de órdenes de magnitud: leapfrog mantiene el error de energía entre $4\cdot 10^{-5}$ y $4\cdot 10^{-4}$ durante 400 periodos, sin tendencia, mientras que RK4, con un paso cuatro veces mayor, pierde energía cada vez más deprisa: $-2.5\cdot 10^{-2}$ a los 80 periodos y $-0.50$ a los 400: con la energía desviada un 50 %, lo que simula ya no es la órbita en ocho de partida. En este problema, gastar las evaluaciones en pasos más pequeños de un método simpléctico de orden 2 es mucho mejor que gastarlas en las etapas de un método de orden 4.
+
+### Lorenz: $10^{-12}$ y el exponente de Lyapunov
+
+Por último, el caos del principio con números. Integramos con RK4 y $h = 0.002$ dos trayectorias separadas $10^{-12}$ en $x$, otra con $h = 0.001$ desde el mismo punto, y estimamos $\lambda_1$ con el método de Benettin: se sigue una trayectoria vecina a distancia $10^{-8}$, se mide cuánto se aleja en cada unidad de tiempo y se renormaliza la separación.
+
+```python run title="Lorenz: separación de trayectorias y exponente de Lyapunov"
+import math
+import numpy as np
+
+def lorenz(x, y, z):
+    return 10 * (y - x), x * (28 - z) - y, x * y - 8 / 3 * z
+
+def paso(u, h):
+    x, y, z = u
+    a = lorenz(x, y, z)
+    b = lorenz(x + .5 * h * a[0], y + .5 * h * a[1], z + .5 * h * a[2])
+    c = lorenz(x + .5 * h * b[0], y + .5 * h * b[1], z + .5 * h * b[2])
+    d = lorenz(x + h * c[0], y + h * c[1], z + h * c[2])
+    return (x + h / 6 * (a[0] + 2 * b[0] + 2 * c[0] + d[0]), y + h / 6 * (a[1] + 2 * b[1] + 2 * c[1] + d[1]),
+            z + h / 6 * (a[2] + 2 * b[2] + 2 * c[2] + d[2]))
+
+def trayectoria(u, h, T, cada_t=0.02):
+    n, cada = int(round(T / h)), int(round(cada_t / h))
+    out = [u]
+    for k in range(1, n + 1):
+        u = paso(u, h)
+        if k % cada == 0:
+            out.append(u)
+    return np.array(out)
+
+A = trayectoria((1.0, 1.0, 1.0), 0.002, 50)
+B = trayectoria((1.0 + 1e-12, 1.0, 1.0), 0.002, 50)
+C = trayectoria((1.0, 1.0, 1.0), 0.001, 50)
+t = np.arange(len(A)) * 0.02
+dAB = np.linalg.norm(A - B, axis=1)
+dAC = np.linalg.norm(A - C, axis=1)
+m = (t > 2) & (dAB < 1e-2)
+print(f"δ0 = 1e-12: la distancia llega a 1 en t = {t[np.argmax(dAB >= 1)]:.1f};  pendiente de log(distancia) en t > 2: {np.polyfit(t[m], np.log(dAB[m]), 1)[0]:.3f}")
+print(f"h frente a h/2: distancia en t = 1: {dAC[50]:.1e}, en t = 5: {dAC[250]:.1e}; llega a 1 en t = {t[np.argmax(dAC >= 1)]:.1f}")
+print(f"media de z en [5, 50]: {A[t > 5, 2].mean():.2f} (h = 0.002), {C[t > 5, 2].mean():.2f} (h = 0.001), {B[t > 5, 2].mean():.2f} (δ0 = 1e-12)")
+
+# por qué la separación apenas crece al principio: la trayectoria gira alrededor de un punto fijo
+cruces = t[1:][np.sign(A[1:, 0]) != np.sign(A[:-1, 0])]
+print("primeros instantes en que x cambia de signo:", np.round(cruces[:3], 1))
+s = math.sqrt(8 / 3 * 27)                       # puntos fijos C± = (±s, ±s, 27)
+J = np.array([[-10, 10, 0], [1, -1, -s], [s, s, -8 / 3]])
+print("autovalores del jacobiano en C+:", np.round(np.linalg.eigvals(J), 3))
+
+# Benettin: λ1 como tasa media de separación, renormalizando cada unidad de tiempo
+h, u = 0.01, (1.0, 1.0, 1.0)
+for _ in range(1000):
+    u = paso(u, h)                            # descarta el transitorio
+d0, suma = 1e-8, 0.0
+v = (u[0] + d0, u[1], u[2])
+for k in range(1, 50_001):
+    u, v = paso(u, h), paso(v, h)
+    if k % 100 == 0:
+        d = math.dist(u, v)
+        suma += math.log(d / d0)
+        v = tuple(u[i] + (v[i] - u[i]) * d0 / d for i in range(3))
+print(f"λ1 estimado con t = 500: {suma / 500:.3f}   (Sprott, 2003: 0.9056)")
+```
+
+El exponente estimado, 0.905, coincide con el de referencia. La pendiente de la separación entre $t = 2$ y el momento en que llega a $10^{-2}$ sale menor, unos 0.71: el ritmo de separación local fluctúa mucho a lo largo del atractor y un solo tramo de unas decenas de unidades de tiempo no es una media fiable. Las dos últimas líneas de la salida muestran el caso extremo del principio: $x$ no cambia de signo entre $t = 0.5$ y $t = 13.6$, mientras la trayectoria gira alrededor de $C_-$ (con $x < 0$), y el jacobiano en los puntos fijos (el mismo espectro en $C_+$ y $C_-$, por la simetría $(x, y) \mapsto (-x, -y)$) tiene autovalores $-13.85$ y $0.094 \pm 10.19i$. Con $\delta_0 = 10^{-12}$, las trayectorias se separan del todo hacia $t = 41$. Y las simulaciones con $h$ y $h/2$, que parten del mismo punto, difieren $7\cdot 10^{-8}$ en $t = 1$ y $2\cdot 10^{-7}$ en $t = 5$, y se separan del todo hacia $t = 25$: ninguna es la trayectoria exacta a partir de ahí. Aun así, la media de $z$ en $[5, 50]$ coincide en las tres con una diferencia menor del 1 % (23.89, 23.83 y 24.07), y esa diferencia es la fluctuación estadística de un promedio sobre solo 45 unidades de tiempo, no un sesgo del integrador. Eso es lo que significa que una simulación caótica sea «correcta».
+
+## Los integradores de MuJoCo
+
+MuJoCo, el simulador físico que usarás en los proyectos de robótica y de refuerzo (<Ref to="m22.mujoco-physics">MuJoCo</Ref>), integra la dinámica de cuerpos articulados $\mat{M}(\vb{q})\,\vb{v}' = \vb{\tau}(\vb{q}, \vb{v}) + \text{fuerzas de restricción}$ con paso fijo, y ofrece varios integradores. Según su documentación (sección *Computation*, «Numerical integration»):
+
+- **`Euler`** (el valor por defecto, que la documentación ya solo aconseja por compatibilidad con modelos antiguos) no es Euler explícito, que MuJoCo no ofrece porque es estrictamente peor: es **Euler semiimplícito**, que actualiza primero la velocidad y después la posición con la velocidad nueva. Para fuerzas conservativas es el Euler simpléctico de esta lección. Además trata de forma implícita el amortiguamiento de las articulaciones (opción `eulerdamp`, activada por defecto).
+- **`implicit`** es implícito en la velocidad: linealiza todas las fuerzas que dependen de la velocidad (amortiguamiento, actuadores, fuerzas de Coriolis y centrípetas), salvo las de restricción, y resuelve un sistema con una LU.
+- **`implicitfast`** hace lo mismo sin las derivadas de Coriolis y centrípetas, lo que deja una matriz simétrica que se factoriza con Cholesky. Es el que la documentación recomienda por su equilibrio entre estabilidad y coste.
+- **`RK4`** es el Runge-Kutta clásico de cuatro etapas, que la documentación recomienda para sistemas que conservan, o casi conservan, la energía.
+
+Las versiones recientes añaden además un integrador `discrete`, que la propia documentación describe como nuevo y en desarrollo; aquí nos quedamos con los cuatro clásicos.
+
+El laboratorio usa un péndulo: una bola de 1 kg en el extremo de una varilla de 0.5 m con una bisagra, y una pared contra la que puede chocar. Mide tres cosas: la energía sin rozamiento, la estabilidad con un amortiguamiento fuerte y el contacto. Se ejecuta en tu equipo (`pip install mujoco`).
+
+```python run runtime=local title="MuJoCo: Euler, implicit, implicitfast y RK4 en un péndulo"
+import time
+import numpy as np
+import mujoco
+
+XML = """
+<mujoco model="pendulo">
+  <option timestep="{dt}" integrator="{integ}">
+    <flag energy="enable" contact="{contacto}" eulerdamp="{eulerdamp}"/>
+  </option>
+  <worldbody>
+    <body name="brazo" pos="0 0 1">
+      <joint name="bisagra" type="hinge" axis="0 1 0" damping="{b}"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.02" mass="0.1"/>
+      <geom name="bola" type="sphere" pos="0 0 -0.5" size="0.05" mass="1"/>
+    </body>
+    <geom name="pared" type="box" pos="0.3 0 0.5" size="0.02 0.2 0.3"/>
+  </worldbody>
+</mujoco>
+"""
+
+def modelo(integ, dt, b=0.0, contacto="disable", eulerdamp="enable"):
+    m = mujoco.MjModel.from_xml_string(XML.format(dt=dt, integ=integ, b=b, contacto=contacto, eulerdamp=eulerdamp))
+    return m, mujoco.MjData(m)
+
+def simula(integ, dt, T, q0, **kw):
+    m, d = modelo(integ, dt, **kw)
+    d.qpos[0] = q0
+    mujoco.mj_forward(m, d)
+    E0, E, pen = d.energy.sum(), [], 0.0
+    for i in range(int(round(T / dt))):
+        mujoco.mj_step(m, d)
+        if not np.isfinite(d.qpos[0]) or abs(d.qvel[0]) > 1e4:
+            return None, i * dt, None
+        E.append(d.energy.sum() - E0)
+        for c in d.contact[: d.ncon]:
+            pen = max(pen, -c.dist)
+    return np.array(E), d.qpos[0], pen
+
+def coste_por_paso(integ, dt=0.002, n=20_000, repeticiones=7):
+    """Tiempo por paso con el bucle dentro de MuJoCo (nstep), el mejor de varias repeticiones."""
+    m, d = modelo(integ, dt)
+    mejor = float("inf")
+    for _ in range(repeticiones):
+        mujoco.mj_resetData(m, d)
+        d.qpos[0] = 1.5
+        t0 = time.perf_counter()
+        mujoco.mj_step(m, d, nstep=n)
+        mejor = min(mejor, time.perf_counter() - t0)
+    return mejor / n
+
+m, _ = modelo("Euler", 0.002)
+I = m.dof_M0[0]
+print(f"inercia de la bisagra I = {I:.4f} kg·m²;  escala de energía m g l = {9.81 * 0.5:.2f} J\n")
+
+print("1) Sin rozamiento ni contacto, 100 s desde 1.5 rad: error de energía en julios")
+for integ in ["Euler", "implicit", "implicitfast", "RK4"]:
+    for dt in [0.001, 0.01, 0.05]:
+        E, q, _ = simula(integ, dt, 100.0, 1.5)
+        n = len(E)
+        print(f"   {integ:12s} dt = {dt:5.3f}: máx |ΔE| primer 10 % = {np.abs(E[: n // 10]).max():.2e}   "
+              f"último 10 % = {np.abs(E[-n // 10:]).max():.2e}   ΔE final = {E[-1]:+.2e}")
+coste = {integ: coste_por_paso(integ) for integ in ["Euler", "implicit", "implicitfast", "RK4"]}
+print("   coste por paso relativo a Euler:", "  ".join(f"{k} {v / coste['Euler']:.2f}" for k, v in coste.items()))
+
+b = 50.0
+print(f"\n2) Amortiguamiento b = {b} N·m·s/rad: tasa b/I = {b / I:.1f} 1/s")
+print(f"   predicción de la teoría lineal: Euler explícito estable si dt < 2 I/b = {2 * I / b:.4f} s;  RK4 si dt < 2.785 I/b = {2.785 * I / b:.4f} s")
+for dt in [0.008, 0.010, 0.011, 0.012, 0.014, 0.015, 0.02, 0.05]:
+    fila = []
+    for integ, ed in [("Euler", "disable"), ("RK4", "enable"), ("Euler", "enable"), ("implicitfast", "enable")]:
+        E, q, _ = simula(integ, dt, 5.0, -1.5, b=b, eulerdamp=ed)
+        nombre = integ + ("" if ed == "enable" or integ != "Euler" else " sin eulerdamp")
+        fila.append(f"{nombre}: {'DIVERGE' if E is None else f'q(5) = {q:.4f}'}")
+    print(f"   dt = {dt:5.3f}   " + "   ".join(fila))
+
+print("\n3) Contacto con la pared (b = 0.05), 5 s desde -1.5 rad: ángulo final y penetración máxima")
+for dt in [0.001, 0.002, 0.005, 0.01, 0.02, 0.04]:
+    fila = []
+    for integ in ["Euler", "implicitfast", "RK4"]:
+        E, q, pen = simula(integ, dt, 5.0, -1.5, b=0.05, contacto="enable")
+        fila.append(f"{integ}: q = {q:.4f}, penetración {1000 * pen:.1f} mm")
+    print(f"   dt = {dt:5.3f}   " + "   ".join(fila))
+```
+
+Lo que sale, leído con la teoría de la lección:
+
+1. **Sin rozamiento**, `Euler`, `implicit` e `implicitfast` dan exactamente los mismos números. No hay fuerzas que dependan de la velocidad (una sola bisagra no tiene términos de Coriolis), así que los tres se reducen a Euler semiimplícito, es decir, simpléctico. Su error de energía es proporcional a $\Delta t$ (unos $9.5\cdot 10^{-3}$, $9.6\cdot 10^{-2}$ y $0.51$ J con $\Delta t = 0.001$, $0.01$ y $0.05$ s, sobre una escala de $4.9$ J) y **no crece**: el máximo en el último 10 % de la simulación es idéntico al del primero. `RK4` es muchísimo más preciso con el mismo paso ($2\cdot 10^{-8}$ J con $\Delta t = 0.001$), pero su error sí crece con el tiempo, como en Kepler: con $\Delta t = 0.05$ pasa de $5.4\cdot 10^{-3}$ a $1.4\cdot 10^{-2}$ J. Por paso cuesta unas cuatro veces lo que `Euler` (entre 3.4 y 5 en nuestras ejecuciones, en un equipo compartido), porque evalúa la dinámica cuatro veces; `implicit` e `implicitfast` cuestan del mismo orden que `Euler` (entre 0.9 y 1.6 veces) en este modelo de un grado de libertad. Mide el coste con el bucle dentro de MuJoCo (`nstep`): cronometrar un bucle de Python que llama a `mj_step` paso a paso mide sobre todo la sobrecarga del intérprete.
+2. **Con amortiguamiento fuerte**, el modo de la velocidad tiene $\lambda \approx -b/I \approx -193\ \text{s}^{-1}$. La teoría de la estabilidad absoluta predice que Euler con el amortiguamiento explícito (`eulerdamp` desactivado) diverge para $\Delta t > 2I/b \approx 0.0104$ s, y RK4 para $\Delta t > 2.785\,I/b \approx 0.0145$ s. Eso es exactamente lo que ocurre: Euler sin `eulerdamp` es estable con $\Delta t = 0.010$ y diverge con $0.011$, y RK4 es estable con $0.014$ y diverge con $0.015$. Con `eulerdamp` (el valor por defecto) o con `implicitfast`, el amortiguamiento es implícito y la simulación es estable con cualquier paso.
+3. **Con contacto**, el ángulo final coincide en los tres integradores probados con cada paso: las fuerzas de restricción las calcula el resolvedor de contactos y ningún integrador las linealiza. `Euler` e `implicitfast` dan incluso la misma penetración; la de `RK4` difiere algo porque resuelve el contacto en cada una de sus etapas. La penetración máxima, medida solo en los instantes de los pasos, es de unos 10 mm con $\Delta t \le 0.002$ s y varía de forma irregular con pasos mayores (de 3.9 a 23.8 mm), porque el muestreo se hace más grueso y porque entra en juego una salvaguarda: MuJoCo exige que la constante de tiempo del muelle virtual del contacto (`solref[0]`, 0.02 s por defecto) sea al menos $2\Delta t$, y la sube por su cuenta salvo que desactives `refsafe`. Con $\Delta t = 0.02$ s pasa a 0.04 s: un contacto más blando, estable para ese paso, que se hunde más (23.8 mm). Es la lógica de la estabilidad absoluta aplicada al contacto: un modo con escala de tiempo menor que el paso volvería inestable la simulación, así que se ablanda hasta que el paso lo resuelve.
+
+La moraleja práctica: en robótica, el paso de MuJoCo no lo limita la precisión de la trayectoria, sino la estabilidad de los modos rápidos (amortiguamientos, actuadores con ganancias altas, contactos). Los integradores implícitos en la velocidad existen para eso, y la tabla anterior muestra con números por qué la documentación los recomienda. Lo verás en la <Ref to="m24.simulation-timestep-stability">estabilidad del paso de simulación</Ref>.
+
+## Con librerías: `solve_ivp` a fondo
+
+`scipy.integrate.solve_ivp(fun, t_span, y0, method="RK45", t_eval=None, dense_output=False, events=None, ...)` es la interfaz moderna. Lo que conviene saber de sus opciones:
+
+| Opción | Qué hace | Cuidado con |
+|---|---|---|
+| `method` | `RK45`, `RK23`, `DOP853` (explícitos), `Radau`, `BDF` (implícitos), `LSODA` (cambia solo) | el valor por defecto, `RK45`, sufre en problemas rígidos |
+| `rtol`, `atol` | tolerancias del error local; `atol` admite un vector, una por componente | por defecto `rtol = 1e-3` y `atol = 1e-6`, solo unas tres cifras |
+| `jac`, `jac_sparsity` | jacobiano analítico o su patrón de dispersión (implícitos) | sin `jac` se aproxima por diferencias finitas, más caro y menos preciso |
+| `t_eval`, `dense_output` | dónde quieres la solución; se obtiene del interpolante | no cambian la precisión ni los pasos |
+| `events` | funciones $g(t, \vb{y})$ cuyos ceros se localizan con el interpolante; pueden terminar la integración | un evento que cruza y vuelve a cruzar dentro de un paso se pierde |
+| `max_step` | limita el paso | necesario si $f$ tiene detalles más cortos que el paso que elegiría el integrador |
+| `first_step` | paso inicial | normalmente es mejor la heurística automática |
+
+El resultado trae `t`, `y`, `nfev`, `njev`, `nlu`, `status` y `message`: mira siempre `status` y los contadores, que son el primer síntoma de rigidez. En PyTorch y JAX hay integradores diferenciables (`torchdiffeq`, `diffrax`) que siguen el mismo diseño de pares encajados y control del paso, y que se usan en las <Ref to="m03.neural-ode">EDOs neuronales</Ref> y en los muestreadores de difusión. Allí la cuenta que importa es la misma que aquí: evaluaciones de $f$, que son pasadas de una red.
+
+## Errores típicos
+
+<Warning title="Usar un integrador explícito en un problema rígido y culpar al hardware">
+Si `RK45` tarda horas en un modelo químico o en una EDP discretizada, el problema casi nunca es el ordenador. Mira `nfev` y si relajar la tolerancia lo reduce: si no, es rigidez. Cambia a `Radau`, `BDF` o `LSODA`, y dale el jacobiano (o su patrón de dispersión).
+</Warning>
+
+<Warning title="Fijar rtol y atol sin pensar en la escala de cada componente">
+`atol` es un umbral absoluto: por debajo de él, el integrador da la componente por buena. Si una variable vive en $10^{-5}$ (la $y_2$ de Robertson, una probabilidad pequeña, una concentración traza) y usas `atol = 1e-6`, la estás integrando con una sola cifra o ninguna. Pasa un vector `atol` con una entrada por componente o reescala las variables a órdenes de magnitud comparables.
+</Warning>
+
+<Warning title="Confundir la divergencia de un sistema caótico con un fallo del integrador">
+Dos simulaciones de Lorenz, del tiempo o de un péndulo doble que se separan tras cierto tiempo no indican un error de programación: es el sistema el que amplifica cualquier diferencia como $e^{\lambda_1 t}$. Para validar una simulación caótica, compara estadísticas (medias, histogramas, espectros) y converge la trayectoria solo hasta el horizonte de predictibilidad.
+</Warning>
+
+<Warning title="Creer que t_eval controla la precisión">
+Pedir la solución en 10 000 instantes no hace que el integrador dé pasos más pequeños: interpola entre los pasos que ya decidía con sus tolerancias. Si la gráfica sale angulosa o la solución imprecisa, baja `rtol` y `atol` (o fija `max_step` si $f$ tiene detalles cortos), no densifiques `t_eval`.
+</Warning>
+
+<Warning title="Usar Runge-Kutta de alto orden en simulaciones hamiltonianas muy largas">
+RK4, `RK45` o `DOP853` dan errores minúsculos a corto plazo, pero su energía deriva de forma secular. Para millones de pasos de mecánica celeste, dinámica molecular o Monte Carlo hamiltoniano, usa un integrador simpléctico (leapfrog o composiciones de orden superior) con paso fijo. El paso adaptativo ingenuo rompe la simplecticidad: un integrador simpléctico con paso variable necesita técnicas específicas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="paso-maximo-euler" title="El paso máximo de Euler" difficulty={1} question="¿Cuál es el mayor paso $h$ con el que Euler explícito es estable en $y' = -1000\,y$?" answer={0.002} rtol={1e-6} hints={[String.raw`Un paso multiplica $y_n$ por $1 + h\lambda$.`, String.raw`La condición es $\abs{1 + h\lambda} \le 1$ con $\lambda = -1000$.`]} solution="Euler explícito da $y_{n+1} = (1 - 1000h)\,y_n$. Hace falta $\abs{1 - 1000h} \le 1$, es decir, $0 \le 1000h \le 2$: $h \le 2/1000 = 0.002$. Con $h$ entre $0.001$ y $0.002$ los iterados decaen cambiando de signo; con $h > 0.002$ crecen en módulo. El problema es la estabilidad, no la precisión: la solución exacta es prácticamente cero tras $t = 0.01$." commonMistakes={{ "0.001": String.raw`Ese es el paso por debajo del cual los iterados decaen sin cambiar de signo ($1 - 1000h \ge 0$). La estabilidad solo pide $\abs{1 - 1000h} \le 1$.`, "0.002785": "Ese es el límite de RK4, cuya región corta el eje real en $-2.785$.", "2": String.raw`Falta dividir por $\abs{\lambda} = 1000$: la condición es sobre $z = h\lambda$, no sobre $h$.` }} />
+
+<NumericExercise id="coste-rigido-rk4" title="¿Sale a cuenta RK4 en un problema rígido?" difficulty={2} question="En $y' = -1000\,y$, cada método usa su mayor paso estable. ¿Cuántas evaluaciones de $f$ por unidad de tiempo necesita RK4? (Su región de estabilidad corta el eje real en $-2.785$.)" answer={1436.2} rtol={0.002} hints={["El mayor paso estable de RK4 es $2.785/1000$.", "Cada paso de RK4 cuesta cuatro evaluaciones de $f$."]} solution="El paso máximo de RK4 es $h = 2.785/1000 = 0.002785$, así que hacen falta $1/0.002785 \approx 359$ pasos por unidad de tiempo, y con 4 evaluaciones por paso, unas $1436$ evaluaciones. Euler explícito, con $h = 0.002$ y una evaluación por paso, necesita 500: en el régimen limitado por la estabilidad, el método de orden alto es casi tres veces más caro. La región de estabilidad de RK4 es mayor, pero no cuatro veces mayor. Un método implícito no tiene este límite." commonMistakes={{ "359": "Ese es el número de pasos. Cada paso de RK4 hace cuatro evaluaciones.", "500": "Ese es el coste de Euler explícito, con $h = 0.002$ y una evaluación por paso.", "2000": "Has usado el paso de Euler, $0.002$, con las cuatro evaluaciones de RK4. El paso estable de RK4 es mayor, $0.002785$." }} />
+
+<NumericExercise id="pasos-tolerancia" title="Cuatro cifras más" difficulty={2} question="Un integrador Dormand-Prince 5(4) resuelve un problema no rígido en 400 pasos con rtol = 1e-6. Supón que el controlador mantiene el error local estimado igual a la tolerancia y que la solución es suave. ¿Cuántos pasos aproximadamente necesitará con rtol = 1e-10?" answer={2524} rtol={0.02} hints={["El estimador de error es el del método de orden 4: su error local se comporta como $Ch^5$.", "Si la tolerancia se divide por $10^4$, el paso se multiplica por $(10^{-4})^{1/5}$."]} solution="El error local estimado es el del método encajado de orden $\hat p = 4$, proporcional a $h^{\hat p + 1} = h^5$. Mantenerlo igual a la tolerancia exige $h \propto \mathrm{tol}^{1/5}$, y el número de pasos es proporcional a $1/h \propto \mathrm{tol}^{-1/5}$. Dividir la tolerancia por $10^4$ multiplica los pasos por $10^{4/5} \approx 6.31$: unos $400 \cdot 6.31 \approx 2524$. Es el exponente $1/5$ del controlador." commonMistakes={{ "4000": String.raw`Has supuesto que el paso escala como $\mathrm{tol}^{1/4}$. El estimador tiene error local $\bigO(h^5)$, así que el exponente es $1/5$.`, "1857": String.raw`Has usado el exponente $1/6$, como si el error local estimado fuera el del método de orden 5, $\bigO(h^6)$. El error que se estima es el del método de orden 4.`, "4000000": "El número de pasos no es inversamente proporcional a la tolerancia: el error local depende de una potencia alta de $h$." }} />
+
+<NumericExercise id="horizonte-lorenz" title="Lo que compra la precisión cuádruple" difficulty={2} question="En el sistema de Lorenz, con $\lambda_1 = 0.9056$, una simulación en doble precisión parte con un error relativo de $10^{-16}$. Si la hicieras en precisión cuádruple, con error inicial $10^{-34}$ y un integrador tan preciso como haga falta, ¿cuántas unidades de tiempo más podrías predecir la trayectoria antes de que el error alcance el mismo tamaño?" answer={45.77} rtol={0.01} hints={[String.raw`El error crece como $\delta_0 e^{\lambda_1 t}$.`, String.raw`Iguala $10^{-16}e^{\lambda_1 t_1} = 10^{-34}e^{\lambda_1 t_2}$ y despeja $t_2 - t_1$.`]} solution="El instante en que el error alcanza un tamaño fijo $\Delta$ es $t = \ln(\Delta/\delta_0)/\lambda_1$. La diferencia entre los dos horizontes es $\ln(10^{-16}/10^{-34})/\lambda_1 = 18\ln 10/0.9056 \approx 41.45/0.9056 \approx 45.8$ unidades de tiempo. Dieciocho cifras más de precisión compran solo unas 46 unidades de tiempo, unas 2.5 por cifra: la predictibilidad de un sistema caótico crece con el logaritmo de la precisión." commonMistakes={{ "18": String.raw`Ese es el número de cifras ganadas. Cada cifra compra $\ln 10/\lambda_1 \approx 2.54$ unidades de tiempo.`, "19.88": String.raw`Has usado logaritmos decimales: $18/0.9056$. El crecimiento es $e^{\lambda_1 t}$, así que hace falta $\ln(10^{18}) = 41.45$.`, "37.5": String.raw`Has multiplicado por $\lambda_1$ en lugar de dividir: $41.45 \cdot 0.9056$.` }} />
+
+<Quiz id="leapfrog-energia" title="La energía de leapfrog y la de RK4" difficulty={2} question="En el duelo de la órbita, leapfrog (orden 2) mantiene la energía acotada durante cientos de vueltas mientras que la de RK4 (orden 4) deriva sin parar. ¿Cuál es la explicación correcta?" options={["Leapfrog conserva exactamente la energía en cada paso, porque sus dos medias patadas se compensan; RK4 no tiene esa simetría.", String.raw`Leapfrog sigue casi exactamente el flujo de otro hamiltoniano $\tilde H$, cercano a $H$, que sí conserva; RK4 no conserva ninguna cantidad así y su error de energía se acumula.`, "RK4 acumula más error de redondeo: hace cuatro evaluaciones de la fuerza por paso y sus errores de coma flotante se suman vuelta tras vuelta.", "Con el mismo paso, el error de truncamiento de leapfrog en el perihelio es menor que el de RK4, porque solo evalúa la fuerza una vez y no extrapola a puntos intermedios.", "Es una casualidad de la órbita elegida: con otra excentricidad, RK4 conservaría la energía y leapfrog derivaría."]} answer={1} optionNotes={[String.raw`Falso: la energía de leapfrog oscila (en el oscilador armónico, con amplitud relativa del orden de $h^2\omega^2$, y en el duelo la has visto moverse en una banda de $10^{-2}$). Lo que conserva exactamente, en ese caso, es otra cantidad: $\tilde H$.`, String.raw`Correcto. Es el análisis de error regresivo de Benettin y Giorgilli y de Hairer y Lubich. En el oscilador armónico se ve sin aproximaciones: leapfrog conserva $\tilde H = \tfrac12 p^2 + \tfrac12\omega^2q^2(1 - h^2\omega^2/4)$, mientras que RK4 multiplica la amplitud por $\abs{R(ih\omega)} < 1$ en cada paso.`, "El redondeo, del orden de $10^{-16}$ por operación, es irrelevante frente al error de truncamiento de RK4 con estos pasos. La deriva es de truncamiento y es sistemática.", String.raw`Al revés: en la primera vuelta el error de energía de leapfrog ($1.5\cdot 10^{-3}$ en el laboratorio) es mucho mayor que el de RK4 ($3\cdot 10^{-5}$), como corresponde a un método de orden 2 frente a uno de orden 4. Lo que cambia es que el de leapfrog no se acumula.`, "No: el fenómeno es general para sistemas hamiltonianos y lo has visto también en el péndulo doble y en la órbita en ocho. Con cualquier excentricidad, el error de RK4 crece linealmente y el de leapfrog queda acotado."]} explanation="Un orden alto da poco error por paso; la simplecticidad da un error que no se acumula. A tiempos cortos gana el orden; a tiempos largos, la estructura." />
+
+<Quiz id="pasos-diminutos" title="Pasos cada vez más pequeños" difficulty={2} question="Integras con RK45 un modelo cinético. La solución que te interesa es suave y casi no cambia, pero el integrador toma pasos cada vez más pequeños, rechaza muchos y, al pasar de rtol = 1e-6 a rtol = 1e-3, el número de evaluaciones apenas baja. ¿Qué indica y qué haces?" options={["La solución tiene una singularidad cerca: reduce max_step para que el integrador no la salte.", "El problema es rígido: el paso lo limita la estabilidad de modos rápidos que ya han decaído. Cambia a un método implícito (Radau, BDF) o a LSODA y proporciona el jacobiano.", "Las tolerancias son demasiado estrictas: súbelas hasta que el coste baje.", "Es un error de redondeo: pasa a precisión extendida.", "Usa DOP853: con orden 8 podrá dar pasos más largos."]} answer={1} optionNotes={["Una singularidad haría crecer la solución o sus derivadas, y aquí la solución es suave. Además, limitar el paso solo puede aumentar el número de pasos.", String.raw`Correcto. Los tres síntomas juntos (solución suave, pasos mínimos, coste insensible a la tolerancia) son la firma de la rigidez: $h$ está atado a $h\abs{\lambda_{\max}} \lesssim 3.3$ por la región de estabilidad de DP5.`, "Ya has comprobado que relajar la tolerancia no ayuda: el paso no lo decide la precisión.", "Los errores de redondeo no hacen que el controlador reduzca el paso de forma sistemática con una solución suave; y la precisión extendida no cambia la región de estabilidad.", "La región de estabilidad de un método explícito de orden alto sigue siendo acotada y no mucho mayor: el paso quedaría igual de atado y cada paso costaría 12 evaluaciones."]} explanation="En un problema rígido, el paso de un método explícito es $\bigO(1/\abs{\lambda_{\max}})$ diga lo que diga la tolerancia. Solo un método cuya región de estabilidad contenga $h\lambda$ para pasos grandes (A-estable o $A(\alpha)$-estable) se libra." />
+
+<Quiz id="estabilidad-afirmaciones" title="Regiones de estabilidad" difficulty={3} question="¿Cuáles de estas afirmaciones son ciertas?" options={["Ningún método de Runge-Kutta explícito es A-estable.", "La regla del trapecio es L-estable.", "BDF3 es A-estable.", "Todo método A-estable da iterados que decaen tan deprisa como la solución exacta en los modos muy rígidos.", "Un método lineal multipaso A-estable no puede tener orden mayor que 2."]} answer={[0, 4]} optionNotes={["Cierto: su función de estabilidad es un polinomio no constante, que crece sin límite, así que su región es acotada.", String.raw`Falso: $R(z) = (1 + z/2)/(1 - z/2) \to -1$ cuando $z \to -\infty$. Es A-estable, pero los modos muy rígidos sobreviven oscilando de signo.`, String.raw`Falso: BDF3 es $A(\alpha)$-estable con $\alpha \approx 86°$, no A-estable. Solo BDF1 y BDF2 lo son, como exige la barrera de Dahlquist.`, String.raw`Falso: A-estable solo garantiza $\abs{R(z)} \le 1$ en el semiplano. El trapecio tiene $\abs{R} \to 1$ en los modos rígidos; hace falta L-estabilidad ($R(\infty) = 0$) para que los amortigüe deprisa.`, "Cierto: es la segunda barrera de Dahlquist (1963)."]} explanation="A-estabilidad: no explota. L-estabilidad: además amortigua los modos rígidos. Los explícitos no tienen ninguna de las dos; entre los multipaso, el orden 2 es el techo para la primera." />
+
+<Quiz id="atol-escala" title="Una tolerancia para todo" difficulty={2} question="Resuelves Robertson con solve_ivp(..., method='BDF', rtol=1e-6, atol=1e-6). La componente $y_2$ vale como mucho unos $3.7\cdot 10^{-5}$. ¿Qué precisión puedes esperar en $y_2$?" options={["Unas seis cifras significativas, por rtol = 1e-6.", "Muy poca: el umbral absoluto 1e-6 domina la escala del error para $y_2$, que puede tener un error relativo de varios puntos porcentuales o más sin que el integrador lo note.", "Ninguna: BDF no puede integrar componentes pequeñas.", "Exactamente la misma que con atol = 1e-14, porque atol solo actúa cuando una componente vale cero."]} answer={1} optionNotes={[String.raw`La escala del error de la componente $i$ es $\mathrm{atol} + \mathrm{rtol}\abs{y_i} \approx 10^{-6} + 3.7\cdot 10^{-11}$: manda atol, no rtol.`, String.raw`Correcto. Con $\abs{y_2} \le 3.7\cdot 10^{-5}$, un error de $10^{-6}$ se considera aceptable, y eso es un 3 % del valor máximo y mucho más cuando $y_2$ es menor. Por eso el laboratorio usa atol = [1e-8, 1e-14, 1e-8].`, "BDF integra bien componentes de cualquier escala si las tolerancias son coherentes con ella.", String.raw`Falso: atol actúa siempre, sumado a rtol·|y|. Domina cuando $\abs{y_i} < \mathrm{atol}/\mathrm{rtol}$, aquí cuando $\abs{y_i} < 1$.`]} explanation="Elige atol por componente pensando en qué valor es «cero» para esa variable, o reescala las variables para que sean de orden 1." />
+
+<ProofExercise id="convergencia-euler" title="El error global de Euler es O(h)" difficulty={2} statement="Si $f$ es continua y lipschitziana en $\vb{y}$ con constante $L$ y la solución es $C^2$ con $\norm{\vb{y}''} \le M_2$, el método de Euler explícito con $\vb{y}_0 = \vb{y}(t_0)$ cumple $\norm{\vb{y}(t_n) - \vb{y}_n} \le \frac{hM_2}{2L}\big(e^{L(t_n - t_0)} - 1\big)$." setup="Llama $\vb{e}_n = \vb{y}(t_n) - \vb{y}_n$ al error global y $\vb{\tau}_{n+1} = \vb{y}(t_{n+1}) - \vb{y}(t_n) - hf(t_n, \vb{y}(t_n))$ al error local." steps={[
+  { prompt: String.raw`¿Qué recurrencia cumple $\vb{e}_n$?`, options: [String.raw`$\vb{e}_{n+1} = \vb{e}_n + h\big[f(t_n, \vb{y}(t_n)) - f(t_n, \vb{y}_n)\big] + \vb{\tau}_{n+1}$, restando el paso de Euler de la identidad que define $\vb{\tau}_{n+1}$.`, String.raw`$\vb{e}_{n+1} = \vb{e}_n + \vb{\tau}_{n+1}$: el error global es la suma de los errores locales.`, String.raw`$\vb{e}_{n+1} = (1 + hL)\,\vb{e}_n$.`], answer: 0, optionNotes: [String.raw`Correcto: $\vb{y}(t_{n+1}) = \vb{y}(t_n) + hf(t_n, \vb{y}(t_n)) + \vb{\tau}_{n+1}$ y $\vb{y}_{n+1} = \vb{y}_n + hf(t_n, \vb{y}_n)$.`, String.raw`Falta el término de propagación: el error ya cometido cambia el punto donde se evalúa $f$, y esa diferencia se arrastra.`, String.raw`Eso sería una cota, no una igualdad, y además falta el error local nuevo de cada paso.`] },
+  { prompt: "¿Qué cota sale de la recurrencia?", options: [String.raw`$\norm{\vb{e}_{n+1}} \le (1 + hL)\norm{\vb{e}_n} + \tfrac{h^2}{2}M_2$, por la condición de Lipschitz y la cota del resto de Taylor.`, String.raw`$\norm{\vb{e}_{n+1}} \le \norm{\vb{e}_n} + hL + \tfrac{h^2}{2}M_2$.`, String.raw`$\norm{\vb{e}_{n+1}} \le (1 + hL)\norm{\vb{e}_n}\cdot\tfrac{h^2}{2}M_2$.`], answer: 0, optionNotes: [String.raw`Correcto: $\norm{f(t_n, \vb{y}(t_n)) - f(t_n, \vb{y}_n)} \le L\norm{\vb{e}_n}$ y $\norm{\vb{\tau}_{n+1}} \le \tfrac{h^2}{2}M_2$ por la fórmula del resto integral.`, String.raw`La constante de Lipschitz multiplica a $\norm{\vb{e}_n}$; no se suma.`, String.raw`Las dos contribuciones se suman por la desigualdad triangular, no se multiplican.`] },
+  { prompt: "¿Cómo se resuelve la desigualdad?", options: [String.raw`Con el lema de Grönwall discreto, $a_n = \norm{\vb{e}_n}$, $B = \tfrac{h^2}{2}M_2$ y $a_0 = 0$: $\norm{\vb{e}_n} \le \tfrac{h^2M_2}{2}\cdot\tfrac{e^{nhL} - 1}{hL}$.`, String.raw`Sumando las desigualdades de $0$ a $n - 1$: $\norm{\vb{e}_n} \le n\,\tfrac{h^2}{2}M_2$.`, String.raw`Por inducción, $\norm{\vb{e}_n} \le (1 + hL)^n\,\tfrac{h^2}{2}M_2$.`], answer: 0, optionNotes: [String.raw`Correcto: $a_0 = \norm{\vb{e}_0} = 0$ porque se parte del valor exacto.`, String.raw`Esa suma ignora el factor $(1 + hL)$ que amplifica el error de los pasos anteriores; solo vale si $L = 0$.`, String.raw`Falta la suma de las contribuciones de todos los pasos: cada error local se amplifica un número distinto de veces.`] },
+  { prompt: "¿Cómo se llega a la forma final?", options: [String.raw`Con $nh = t_n - t_0$: $\norm{\vb{e}_n} \le \tfrac{hM_2}{2L}\big(e^{L(t_n - t_0)} - 1\big)$, que es $\bigO(h)$ con una constante que no depende de $h$.`, String.raw`Usando $e^{x} - 1 \le x$, se obtiene $\norm{\vb{e}_n} \le \tfrac{h^2M_2}{2}\,n$.`, String.raw`Haciendo $h \to 0$ con $n$ fijo.`], answer: 0, optionNotes: [String.raw`Correcto: el factor $h^2/(hL)$ deja un solo $h$. El error global es de orden 1 aunque el local sea de orden 2.`, String.raw`La desigualdad va al revés: $e^x - 1 \ge x$.`, String.raw`Con $n$ fijo y $h \to 0$ no se llega a un instante fijo $T$; lo que interesa es $nh = t_n - t_0$ fijo.`] }
+]} conclusion="El error global de Euler explícito es $\bigO(h)$. El mismo argumento, con la constante de Lipschitz de la función de incremento, muestra que todo método de un paso de orden $p$ tiene error global $\bigO(h^p)$." />
+
+<CodeExercise id="dormand-prince" title="Dormand-Prince adaptativo" difficulty={3} prompt="Implementa `dopri5(f, t_span, y0, rtol=1e-6, atol=1e-9)`, un integrador adaptativo con el par de Dormand-Prince 5(4): avanza con la solución de orden 5, estima el error con `E = b − b̂`, aprovecha que la última etapa es la primera del paso siguiente (FSAL), usa la norma RMS con escala `atol + rtol·max(|y|, |y_nuevo|)` (`atol` puede ser un escalar o un array) y el controlador `h·min(10, max(0.2, 0.9·err^(−1/5)))`, sin dejar que el factor supere 1 justo después de un rechazo. El último paso debe acabar exactamente en `t_span[1]`. Devuelve `(t, y, stats)`: `t` de forma `(n,)` con los instantes aceptados (incluido el inicial), `y` de forma `(d, n)` y `stats` un diccionario con `nfev`, `naccept` y `nreject`. Puedes elegir el paso inicial con la heurística del laboratorio o con otra razonable." starter={`import numpy as np
+
+C = np.array([0, 1/5, 3/10, 4/5, 8/9, 1, 1])
+A = [[], [1/5], [3/40, 9/40], [44/45, -56/15, 32/9],
+     [19372/6561, -25360/2187, 64448/6561, -212/729],
+     [9017/3168, -355/33, 46732/5247, 49/176, -5103/18656],
+     [35/384, 0, 500/1113, 125/192, -2187/6784, 11/84]]
+B = np.array([35/384, 0, 500/1113, 125/192, -2187/6784, 11/84, 0])            # orden 5
+E = np.array([71/57600, 0, -71/16695, 71/1920, -17253/339200, 22/525, -1/40])  # b - b_gorro
+
+def dopri5(f, t_span, y0, rtol=1e-6, atol=1e-9):
+    t, T = t_span
+    y = np.array(y0, dtype=float)
+    # tu código: paso inicial, bucle de pasos con las 7 etapas, error, aceptación o rechazo y nuevo h
+    ts, ys = [t], [y]
+    stats = {"nfev": 0, "naccept": 0, "nreject": 0}
+    return np.array(ts), np.array(ys).T, stats`} tests={`import numpy as np
+from scipy.integrate import solve_ivp
+
+def _kepler(t, y):
+    r3 = (y[0]**2 + y[1]**2) ** 1.5
+    return np.array([y[2], y[3], -y[0] / r3, -y[1] / r3])
+
+def test_forma_y_extremos():
+    "Devuelve t de forma (n,), y de forma (d, n) y acaba exactamente en t_span[1]"
+    t, y, st = dopri5(lambda t, y: -y, (0.0, 3.0), [1.0, 2.0])
+    assert t.ndim == 1 and y.shape == (2, t.size), f"formas: t {t.shape}, y {y.shape}"
+    assert t[0] == 0.0 and t[-1] == 3.0, f"t empieza en {t[0]} y acaba en {t[-1]}"
+    assert st["naccept"] == t.size - 1, f"naccept = {st['naccept']} pero hay {t.size - 1} pasos"
+
+def test_precision_exponencial():
+    "y' = -y/2 con rtol = 1e-8: error final menor que 1e-7"
+    t, y, st = dopri5(lambda t, y: -0.5 * y, (0.0, 10.0), [1.0, -3.0], rtol=1e-8, atol=1e-10)
+    err = np.abs(y[:, -1] - np.array([1.0, -3.0]) * np.exp(-5.0)).max()
+    assert err < 1e-7, f"error {err:.2e}"
+
+def test_precision_oscilador():
+    "Oscilador armónico en [0, 20] con rtol = 1e-9: error menor que 1e-6"
+    t, y, st = dopri5(lambda t, y: np.array([y[1], -y[0]]), (0.0, 20.0), [1.0, 0.0], rtol=1e-9, atol=1e-12)
+    err = abs(y[0, -1] - np.cos(20.0)) + abs(y[1, -1] + np.sin(20.0))
+    assert err < 1e-6, f"error {err:.2e}"
+
+def test_pasos_como_scipy():
+    "En una órbita de excentricidad 0.7, el número de pasos está a ±25 % del de RK45 de scipy"
+    e = 0.7
+    y0 = [1 - e, 0.0, 0.0, np.sqrt((1 + e) / (1 - e))]
+    for rtol in (1e-5, 1e-8):
+        t, y, st = dopri5(_kepler, (0.0, 2 * np.pi), y0, rtol=rtol, atol=rtol * 1e-2)
+        ref = solve_ivp(_kepler, (0.0, 2 * np.pi), y0, method="RK45", rtol=rtol, atol=rtol * 1e-2)
+        n_ref = len(ref.t) - 1
+        assert 0.75 * n_ref <= st["naccept"] <= 1.25 * n_ref, f"rtol = {rtol}: {st['naccept']} pasos frente a {n_ref} de scipy"
+        err = np.hypot(y[0, -1] - y0[0], y[1, -1] - y0[1])
+        err_ref = np.hypot(ref.y[0, -1] - y0[0], ref.y[1, -1] - y0[1])
+        assert err < 5 * err_ref + 1e-12, f"rtol = {rtol}: error {err:.1e} frente a {err_ref:.1e} de scipy"
+
+def test_fsal():
+    "Usa FSAL: como mucho 6 evaluaciones por intento de paso, más unas pocas para arrancar"
+    e = 0.7
+    y0 = [1 - e, 0.0, 0.0, np.sqrt((1 + e) / (1 - e))]
+    t, y, st = dopri5(_kepler, (0.0, 2 * np.pi), y0, rtol=1e-7, atol=1e-9)
+    intentos = st["naccept"] + st["nreject"]
+    assert st["nfev"] <= 6 * intentos + 4, f"{st['nfev']} evaluaciones para {intentos} intentos"
+
+def test_atol_vectorial():
+    "atol por componente: una componente de escala 1e-6 se integra con precisión relativa"
+    f = lambda t, y: np.array([-y[0], -2 * y[1]])
+    t, y, st = dopri5(f, (0.0, 2.0), [1.0, 1e-6], rtol=1e-8, atol=np.array([1e-10, 1e-16]))
+    rel = abs(y[1, -1] - 1e-6 * np.exp(-4.0)) / (1e-6 * np.exp(-4.0))
+    assert rel < 1e-6, f"error relativo en la componente pequeña: {rel:.1e}"
+`} solution={`import numpy as np
+
+C = np.array([0, 1/5, 3/10, 4/5, 8/9, 1, 1])
+A = [[], [1/5], [3/40, 9/40], [44/45, -56/15, 32/9],
+     [19372/6561, -25360/2187, 64448/6561, -212/729],
+     [9017/3168, -355/33, 46732/5247, 49/176, -5103/18656],
+     [35/384, 0, 500/1113, 125/192, -2187/6784, 11/84]]
+B = np.array([35/384, 0, 500/1113, 125/192, -2187/6784, 11/84, 0])
+E = np.array([71/57600, 0, -71/16695, 71/1920, -17253/339200, 22/525, -1/40])
+
+def _norma(x, escala):
+    return np.sqrt(np.mean((x / escala) ** 2))
+
+def dopri5(f, t_span, y0, rtol=1e-6, atol=1e-9):
+    t, T = t_span
+    y = np.array(y0, dtype=float)
+    k1 = np.asarray(f(t, y), dtype=float)
+    nfev = 1
+    # paso inicial (Hairer, Nørsett y Wanner)
+    esc = atol + rtol * np.abs(y)
+    d0, d1 = _norma(y, esc), _norma(k1, esc)
+    h0 = 1e-6 if d0 < 1e-5 or d1 < 1e-5 else 0.01 * d0 / d1
+    f1 = np.asarray(f(t + h0, y + h0 * k1), dtype=float); nfev += 1
+    d2 = _norma(f1 - k1, esc) / h0
+    h1 = max(1e-6, h0 * 1e-3) if max(d1, d2) <= 1e-15 else (0.01 / max(d1, d2)) ** (1 / 5)
+    h = min(100 * h0, h1, T - t)
+    ts, ys = [t], [y]
+    nacc = nrej = 0
+    while t < T:
+        h = min(h, T - t)
+        rechazado = False
+        while True:
+            K = [k1]
+            for s in range(1, 7):
+                ys_ = y + h * sum(A[s][j] * K[j] for j in range(s))
+                K.append(np.asarray(f(t + C[s] * h, ys_), dtype=float))
+            nfev += 6
+            y_new = y + h * sum(B[j] * K[j] for j in range(6))
+            err_vec = h * sum(E[j] * K[j] for j in range(7))
+            err = _norma(err_vec, atol + rtol * np.maximum(np.abs(y), np.abs(y_new)))
+            if err <= 1:
+                fac = 10.0 if err == 0 else min(10.0, 0.9 * err ** (-1 / 5))
+                if rechazado:
+                    fac = min(1.0, fac)
+                t_new = T if T - (t + h) < 1e-14 * max(1.0, abs(T)) else t + h
+                t, y, k1 = t_new, y_new, K[6]
+                h *= fac
+                nacc += 1
+                break
+            h *= max(0.2, 0.9 * err ** (-1 / 5))
+            rechazado = True
+            nrej += 1
+        ts.append(t)
+        ys.append(y)
+    return np.array(ts), np.array(ys).T, {"nfev": nfev, "naccept": nacc, "nreject": nrej}`} hints={["Empieza por el bucle con paso fijo y las 7 etapas: comprueba que con h pequeño reproduce la solución del oscilador.", String.raw`El error es $h\sum_j E_j\vb{k}_j$ con las 7 etapas; la séptima, evaluada en $(t + h, \vb{y}_{\text{nuevo}})$, es la primera del paso siguiente.`, "Antes de cada intento, recorta h a T − t; tras un rechazo, repite el paso desde el mismo t con el h reducido."]} />
+
+## Resumen
+
+<KeyIdea>Integrar una EDO es elegir qué propiedad del sistema no puedes permitirte perder: la precisión (orden y paso adaptativo), la estabilidad de los modos rápidos (métodos implícitos en problemas rígidos) o la geometría (integradores simplécticos en sistemas hamiltonianos). Ningún método las da todas a la vez.</KeyIdea>
+
+- Euler explícito tiene error local $\bigO(h^2)$ y global $\bigO(h)$: el lema de Grönwall discreto controla cómo se propagan los errores locales, con un factor $e^{L(T - t_0)}$ que es el condicionamiento del problema. Un Runge-Kutta de orden $p$ cumple las condiciones de orden de Butcher hasta $p$; RK4 es el punto dulce de los explícitos.
+- Un par encajado como Dormand-Prince 5(4) estima el error local casi gratis; un controlador con exponente $1/(\hat p + 1)$ ajusta el paso a la escala de tiempo local, como $h \propto r^{3/2}$ en una órbita. Las tolerancias controlan el error local; `t_eval` no controla nada.
+- La ecuación de prueba $y' = \lambda y$ da $y_{n+1} = R(h\lambda)\,y_n$. Los explícitos tienen regiones de estabilidad acotadas; los A-estables contienen el semiplano izquierdo, y los L-estables, además, amortiguan los modos rígidos.
+- Un problema es rígido cuando la estabilidad, y no la precisión, decide el paso de un método explícito. Se resuelve con métodos implícitos (BDF, Radau, LSODA) que pagan un sistema lineal por paso a cambio de pasos grandes.
+- Los integradores simplécticos como leapfrog conservan un hamiltoniano modificado y mantienen la energía acotada durante tiempos exponencialmente largos; RK4, de mayor orden, deriva. En sistemas caóticos solo las estadísticas, no las trayectorias, son reproducibles a largo plazo.
+
+Estas herramientas reaparecen por todo el temario: el <Ref to="m29.method-of-lines">método de líneas</Ref> convierte las EDP en grandes sistemas rígidos de EDOs; los modelos de difusión y de flow matching muestrean integrando EDOs con métodos de Runge-Kutta de bajo orden; el Monte Carlo hamiltoniano se apoya en leapfrog; los simuladores robóticos integran la dinámica con los esquemas de MuJoCo que has medido; y las ecuaciones diferenciales estocásticas extienden Euler al método de <Ref to="m26.euler-maruyama">Euler-Maruyama</Ref>.
