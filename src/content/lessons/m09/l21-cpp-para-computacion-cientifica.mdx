@@ -1,0 +1,1383 @@
+---
+lesson: m09-l21
+status: completa
+---
+
+import StackHeapRAII from '@/widgets/m09/l21/StackHeapRAII';
+import CompilerExplorer from '@/widgets/m09/l21/CompilerExplorer';
+import UBGallery from '@/widgets/m09/l21/UBGallery';
+
+## Motivación: el código que de verdad se ejecuta
+
+Cuando llamas a `np.sum`, a `torch.matmul` o a `mujoco.mj_step`, Python no hace casi nada: prepara los argumentos y salta a código compilado. El núcleo de NumPy está escrito en C, con kernels SIMD en C++; ATen, la biblioteca de tensores de PyTorch, en C++ y CUDA; MuJoCo es una biblioteca C/C++ con una API en C; y los motores de backtesting y de ejecución que tienen que procesar millones de eventos (los verás como <Ref to="m28.event-driven-backtester">backtester dirigido por eventos</Ref>) suelen estar en C++. Antes o después vas a tener que leer ese código para entender por qué algo es lento o da un resultado raro, y escribirlo cuando ninguna biblioteca haga lo que necesitas: un kernel propio, el bucle interno de un simulador, una extensión de PyTorch.
+
+La diferencia que está en juego no es pequeña. En el laboratorio de esta lección, un barrido de Jacobi sobre una rejilla de $2048\times 2048$ cuesta unos 100 ns por punto en Python puro y alrededor de 1 ns en C++ compilado con optimización: dos órdenes de magnitud. Pero C++ no regala esa velocidad. El mismo código compilado en modo depuración es entre 7 y 14 veces más lento; una opción de compilación (`-ffast-math`) acelera casi treinta veces una suma de Kahan y a la vez destruye exactamente la propiedad por la que la escribiste; y un acceso fuera de rango puede hacer que el compilador reescriba tu función entera sin avisar.
+
+Esta lección te da lo esencial para trabajar ahí sin dispararte en el pie:
+
+- El **modelo de compilación**: qué hace cada fase desde el `.cpp` hasta el ejecutable, qué es una biblioteca y por qué existe el ABI, y un proyecto CMake mínimo.
+- La **memoria**: pila y montón, valores, referencias, movimiento y RAII, con `std::vector`, `std::span` y `std::unique_ptr`, y una clase `Matrix` contigua.
+- Las **plantillas**, que permiten escribir un kernel una vez para `float` y `double`, y las expresiones plantilla de Eigen.
+- El **comportamiento indefinido**, por qué el optimizador lo aprovecha y cómo lo detectan AddressSanitizer y UndefinedBehaviorSanitizer.
+- Lo que hace el **compilador** con `-O0` a `-O3`, `-march=native` y `-ffast-math`, leído directamente en el ensamblador.
+
+Todo se mide en tu máquina: los laboratorios compilan con g++ (en Linux o en WSL), y las figuras usan los datos que produjo ese mismo laboratorio en la máquina de referencia, un Intel Core i9-14900HX con g++ 13.3 bajo WSL 2.
+
+## Del fuente al ejecutable: el modelo de compilación
+
+Python lee tu programa entero y lo ejecuta. C++ no: cada fichero `.cpp` se compila **por separado**, sin saber nada de los demás, y al final un programa distinto, el enlazador, cose los trozos. Casi todos los errores desconcertantes de C++ (un «undefined reference», una «multiple definition», una plantilla que no enlaza, dos bibliotecas que no se entienden) son consecuencias directas de este diseño.
+
+<Definition title="Modelo de compilación separada">
+El <Concept id="m09.cpp-compilation-model">modelo de compilación de C++</Concept> tiene cuatro fases:
+
+1. **Preprocesado.** `#include` copia literalmente el texto de la cabecera; `#define` sustituye texto; `#if` elimina texto. El resultado es una **unidad de traducción**: el `.cpp` con todas sus cabeceras expandidas.
+2. **Compilación.** Cada unidad de traducción se traduce, de forma independiente, a ensamblador y después a un **fichero objeto** (`.o` en Linux, `.obj` en Windows): código máquina más una tabla de símbolos que dice qué funciones y variables define y cuáles usa sin definir.
+3. **Archivado** (opcional). Varios objetos se agrupan en una **biblioteca estática** (`.a`, `.lib`), que no es más que un archivo de objetos.
+4. **Enlazado.** El enlazador une objetos y bibliotecas, asigna a cada símbolo usado una única definición y produce el ejecutable o una **biblioteca dinámica** (`.so`, `.dll`), cuyo código se carga al arrancar el programa y se comparte entre procesos.
+
+La regla de una definición (ODR) exige que cada función o variable no `inline` se defina exactamente una vez en todo el programa.
+</Definition>
+
+De ahí salen las convenciones de cualquier proyecto C++. Las **cabeceras** (`.hpp`) contienen declaraciones: lo que otras unidades necesitan saber para llamar a una función (su tipo), no su cuerpo. Los `.cpp` contienen las definiciones. Si defines una función normal en una cabecera y la incluyes desde dos `.cpp`, cada objeto tendrá su copia y el enlazador protestará con «multiple definition»; si la declaras y no la defines en ningún sitio, con «undefined reference». Las funciones `inline`, las que se definen dentro de una clase y las plantillas son la excepción: pueden (y, en el caso de las plantillas, suelen tener que) definirse en la cabecera, y el enlazador se queda con una copia. `#pragma once` evita que una cabecera se expanda dos veces dentro de la misma unidad.
+
+El enlazador no ve nombres de C++, sino **símbolos**. Como C++ permite sobrecargar funciones y meterlas en espacios de nombres, el compilador **decora** cada nombre con sus argumentos. En el laboratorio, `nm` lista lo que define la biblioteca `libnumlab.a`; la función `numlab::suma(std::span<const double>)` aparece como `_ZN6numlab4sumaESt4spanIKdLm18446744073709551615EE`: `N6numlab4sumaE` es el nombre con su espacio de nombres, `St4spanIKd...` el tipo del argumento, y el número enorme es $2^{64} - 1$, el valor de `std::dynamic_extent` que marca un `span` de tamaño variable. `extern "C"` desactiva la decoración y deja el símbolo con su nombre desnudo: es lo que permite llamar a una función de C++ desde C, desde `ctypes` o desde cualquier otro lenguaje (lo usarás en la próxima lección para las <Ref to="m09.python-cpp-bindings">extensiones de Python</Ref>).
+
+### El ABI y por qué no se mezclan compiladores
+
+Para que un objeto compilado por un compilador pueda llamar a otro hace falta un acuerdo binario, el **ABI** (application binary interface): en qué registros van los argumentos, quién limpia la pila, cómo se disponen en memoria las clases, cómo se decoran los nombres, cómo se lanzan las excepciones. En Linux, gcc y clang siguen el ABI System V para x86-64 y el ABI de Itanium para C++, así que sus objetos se mezclan. Lo verás en el ensamblador de la figura del compilador: en `saxpy(float a, const float* x, float* y, std::size_t n)`, el escalar `a` llega en `xmm0` y los punteros y el tamaño en `rdi`, `rsi` y `rdx`. En Windows conviven dos mundos incompatibles: MSVC, con su propia convención, su propia decoración de nombres y su biblioteca estándar, y MinGW (gcc para Windows), con las de gcc y libstdc++. Un `std::string` o un `std::vector` no tienen la misma disposición en memoria en las dos bibliotecas estándar, así que una interfaz C++ entre una DLL de MSVC y un programa de MinGW o no enlaza o, peor, enlaza y corrompe memoria. Entre mundos distintos, la única frontera segura es una API en C (`extern "C"`, tipos simples y punteros).
+
+### Un proyecto CMake mínimo
+
+Nadie escribe a mano las órdenes de compilación de un proyecto de verdad. **CMake** describe el proyecto en términos de *objetivos* (bibliotecas y ejecutables) y genera los ficheros de construcción para Ninja, Make o Visual Studio. Este es el `CMakeLists.txt` entero del laboratorio:
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(numlab LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(NUMLAB_NATIVE "Compilar para la CPU de esta máquina (-march=native)" OFF)
+
+add_library(numlab STATIC src/kernels.cpp)          # biblioteca estática: libnumlab.a
+target_include_directories(numlab PUBLIC include)
+if(NUMLAB_NATIVE)
+  target_compile_options(numlab PUBLIC -march=native)
+endif()
+
+add_executable(bench src/bench.cpp)
+target_link_libraries(bench PRIVATE numlab)         # hereda include/ y las opciones PUBLIC
+```
+
+`PUBLIC` significa «para mí y para quien me use»: `bench` hereda el directorio de cabeceras y `-march=native` de `numlab` sin repetirlos. Se configura y se construye con
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+El **tipo de construcción** decide los flags. Con gcc y clang, `Debug` añade solo `-g` (es decir, `-O0`), `RelWithDebInfo` usa `-O2 -g -DNDEBUG` y `Release` usa `-O3 -DNDEBUG`. Con MSVC, `Debug` usa `/Od` y `Release` `/O2`. Si no indicas ninguno, CMake no añade optimización: es el error más frecuente al medir rendimiento en C++. Con el generador de Visual Studio, que admite varias configuraciones a la vez, el tipo se elige al construir: `cmake --build build --config Release`.
+
+La equivalencia de los flags que aparecen en la lección es esta:
+
+| Qué | gcc y clang | MSVC |
+|---|---|---|
+| Optimizar | `-O2`, `-O3` | `/O2` |
+| Instrucciones de esta CPU | `-march=native` | `/arch:AVX2` (no hay «native») |
+| Matemática rápida | `-ffast-math` | `/fp:fast` |
+| Informe de vectorización | `-fopt-info-vec` (gcc), `-Rpass=loop-vectorize` (clang) | `/Qvec-report:2` |
+| AddressSanitizer | `-fsanitize=address` | `/fsanitize=address` |
+| UndefinedBehaviorSanitizer | `-fsanitize=undefined` | no existe |
+| Información de depuración | `-g` | `/Zi` |
+
+Los laboratorios usan g++ porque cubre todas las filas, incluido UBSan. En Windows se ejecutan dentro de WSL; el CMake de arriba también funciona con MSVC (quitando `-march=native`), que es el compilador con el que configuraste la <Ref to="m00.cpp-toolchain-setup">toolchain de C++</Ref>.
+
+## Tipos y memoria: pila, montón, valores y referencias
+
+Un programa C++ coloca sus objetos en dos sitios con reglas muy distintas.
+
+- **La pila.** Cada llamada a función reserva un *marco* con sus variables locales; reservar y liberar es mover un registro (el puntero de pila), así que cuesta prácticamente nada. El tamaño de cada marco se conoce al compilar y la pila es pequeña: 8 MiB por defecto para el hilo principal en Linux y 1 MiB en Windows. Un `double datos[10'000'000]` local la desborda.
+- **El montón.** `new`, `malloc` y todos los contenedores piden memoria a un asignador, que busca un bloque libre del tamaño pedido. Sirve para tamaños que solo se conocen en ejecución y para objetos que deben sobrevivir a la función que los crea. Cuesta una llamada al asignador (decenas de nanosegundos o más) y alguien tiene que devolverla.
+
+Un `std::vector<double>` vive a caballo entre los dos: el objeto en sí son tres palabras de 8 bytes (puntero, tamaño y capacidad) que van donde vaya la variable, normalmente en la pila; los elementos van en un bloque del montón al que apunta.
+
+**Semántica de valor.** En C++, una variable *es* su objeto, no una etiqueta pegada a un objeto como en Python. `std::vector<double> b = a;` copia todos los elementos: después hay dos bloques y modificar `b` no toca `a`. Para no copiar se usan **referencias**: `const std::vector<double>& v` es otro nombre para un vector que existe en otra parte, y se pasa por dentro como una dirección. Una referencia tiene que inicializarse y no puede cambiar de objeto; un **puntero** (`double*`) es una dirección explícita que puede ser nula, cambiar y desplazarse con aritmética. `const` promete que no modificarás el objeto a través de ese nombre. La regla práctica para los argumentos: los tipos pequeños (`double`, `std::size_t`, `std::span`) por valor; los grandes que solo lees, por `const&`; los que vas a modificar, por `&`.
+
+**Semántica de movimiento.** Copiar un vector de un millón de elementos para devolverlo de una función sería absurdo si el original va a destruirse justo después. Desde C++11 existen las **referencias a rvalue** (`T&&`), que se ligan a objetos que nadie va a volver a usar, y los **constructores de movimiento**, que en vez de copiar *roban* los recursos del original: el vector nuevo se queda con el puntero del viejo y el viejo queda vacío. Copiar es $O(n)$; mover, $O(1)$. `std::move(a)` no mueve nada por sí mismo: es una conversión a `T&&` que te permite decir «puedes saquear `a`». Tras `std::vector<double> b = std::move(a);`, el estándar garantiza que `a` queda vacío (para otros tipos, solo que queda en un estado válido pero no especificado: puedes destruirlo o asignarle algo, nada más). Y al devolver una variable local (`return v;`) ni siquiera hace falta: el compilador construye `v` directamente en el destino (NRVO) o, si no puede, la mueve.
+
+Lo que nunca es seguro es usar una referencia o un puntero más allá de la **vida** del objeto al que apuntan. La figura siguiente recorre un programa que lo hace sin que se note.
+
+<Figure title="Pila, montón y RAII" interactive caption="Recorre `ejemplo()` línea a línea. A la izquierda, los marcos de la pila con las tres palabras de cada vector (puntero, tamaño y capacidad); a la derecha (debajo, en una pantalla estrecha), los bloques del montón. El estado inicial está en la línea 12: `b.push_back` no cabe, reserva un bloque del doble, mueve los elementos y libera el viejo, y la referencia `r` se queda apuntando a memoria liberada. Cambia la línea 11 a una copia, o haz que `crea` reserve capacidad de sobra, y comprueba cuándo sobrevive `r`. Avanza hasta el final para ver a los destructores liberar todo sin un solo `delete` escrito a mano.">
+  <StackHeapRAII client:visible />
+</Figure>
+
+Tres lecciones de la figura. La primera: devolver `v` desde `crea` no copia los datos, y el bloque sobrevive a la función que lo creó porque cambia de dueño. La segunda: una referencia a un elemento de un vector no está atada al vector, sino al **bloque**; cualquier operación que cambie la capacidad (un `push_back` sin sitio, `reserve`, `resize`, `shrink_to_fit`) invalida todas las referencias, punteros e iteradores a sus elementos. Con capacidad de sobra `r` sobrevive al `push_back`; con la copia, `r` apunta al bloque de `a`, que nadie toca. La tercera: escribir por la referencia colgante no produce ningún error visible; el programa sigue como si nada. Lo verás repetido, y detectado, en la galería de comportamiento indefinido.
+
+## RAII y contenedores
+
+¿Quién libera el bloque del montón? En C se responde a mano, con un `free` por cada `malloc` en cada camino de salida, incluidos los de error. C++ lo ata a la vida de un objeto.
+
+<Definition title="RAII">
+**RAII** (*resource acquisition is initialization*) es la técnica de encapsular cada recurso (memoria, un fichero, un mutex, un contexto de GPU) en un objeto cuyo constructor lo adquiere y cuyo destructor lo libera. Como el destructor de un objeto automático se ejecuta siempre al salir de su ámbito, también cuando se sale por un `return` anticipado o por una excepción, el recurso se libera exactamente una vez sin código explícito. La <Concept id="m09.cpp-memory-and-raii">gestión de memoria con semántica de valor y RAII</Concept> combina las dos ideas: los objetos se copian o se mueven como valores, y cada recurso tiene un único dueño cuya destrucción lo libera.
+</Definition>
+
+La consecuencia práctica es la **regla del cero**: si tu clase guarda sus recursos en miembros que ya se gestionan solos (`std::vector`, `std::unique_ptr`, `std::string`), no escribas destructor, ni constructor de copia, ni de movimiento, ni operadores de asignación: los que genera el compilador hacen lo correcto miembro a miembro. Solo una clase que gestione directamente un recurso crudo necesita escribir los cinco (regla de los cinco), y es mejor que exista una sola así por recurso. En código numérico moderno casi nunca escribes `new` ni `delete`.
+
+Los contenedores y vistas que usarás todo el tiempo:
+
+- **`std::vector<T>`**: array dinámico en un único bloque contiguo del montón. Acceso $O(1)$, `push_back` en $O(1)$ amortizado (abajo lo demuestras) y compatible con cualquier API que espere un puntero y una longitud (`v.data()`, `v.size()`).
+- **`std::array<T, N>`**: tamaño fijo en compilación, sin montón; los $N$ elementos van dentro del objeto. Ideal para vectores de 3 componentes o matrices $4\times 4$.
+- **`std::span<T>`** (C++20): una **vista** sin propiedad, un puntero más una longitud. Sustituye a los pares `(const double* x, std::size_t n)`: cualquier contenedor contiguo se convierte en `span` sin copiar, y el `span` no libera nada al destruirse. Como vista, no debe sobrevivir a lo que mira.
+- **`std::unique_ptr<T>`**: dueño exclusivo de un objeto del montón. No se puede copiar, solo mover, y su destructor llama a `delete`. `std::make_unique<double[]>(n)` es la forma correcta de pedir un bloque crudo. `std::shared_ptr` permite varios dueños con un contador de referencias, a cambio de operaciones atómicas en cada copia.
+
+<Theorem title="push_back cuesta O(1) amortizado">
+Sea un vector que, cuando se llena, reserva un bloque de capacidad $g$ veces la actual ($g > 1$), mueve allí sus elementos y libera el viejo. Entonces $n$ llamadas a `push_back` desde el vector vacío hacen menos de $\frac{g}{g - 1}\,n$ movimientos de elementos en total, además de las $n$ escrituras de los elementos nuevos.
+</Theorem>
+
+<Proof>
+Los movimientos solo ocurren en las realojaciones. Si la última antes de llegar a tamaño $n$ ocurre con el vector lleno a capacidad $c_K < n$, las anteriores ocurrieron a capacidades $c_K/g, c_K/g^2, \dots$, y en cada una se movieron tantos elementos como la capacidad. El total está acotado por la serie geométrica
+$$
+c_K\left(1 + \frac{1}{g} + \frac{1}{g^2} + \cdots\right) = c_K\,\frac{g}{g - 1} < \frac{g}{g - 1}\,n.
+$$
+Dividiendo entre $n$, cada `push_back` cuesta en promedio una escritura más menos de $g/(g-1)$ movimientos: una constante. (La demostración supone que cada capacidad es exactamente $g$ veces la anterior. Con capacidades enteras redondeadas hacia abajo, como hace MSVC con $g = 1.5$, la razón efectiva es algo menor que $g$ en algunos pasos y la constante empeora un poco, pero el argumento de la serie geométrica es el mismo y el coste sigue siendo $O(1)$ amortizado.)
+</Proof>
+
+libstdc++ (la biblioteca estándar de gcc) usa $g = 2$, como has visto en la figura al pasar de 3 a 6: menos de $2n$ movimientos. La de MSVC usa $g = 1.5$: hasta $3n$ movimientos, pero con menos memoria desperdiciada. Si sabes cuántos elementos habrá, `reserve(n)` evita todas las realojaciones y, de paso, mantiene válidas las referencias.
+
+### Una matriz contigua frente al vector de vectores
+
+La forma «natural» de escribir una matriz densa en C++, `std::vector<std::vector<double>>`, hace una reserva por fila: $n + 1$ bloques en sitios arbitrarios del montón, cada fila con su propio objeto `vector` de 24 bytes en el vector exterior y su propia cabecera del asignador. La forma correcta es un único bloque de $n\times m$ elementos y una función que traduzca $(i, j)$ al índice $i\,m + j$, la <Ref to="m09.memory-layout">disposición por filas</Ref> de la lección 19:
+
+```cpp
+template <class T>
+class Matrix {
+public:
+    Matrix(std::size_t filas, std::size_t cols, T valor = T{})
+        : filas_(filas), cols_(cols), datos_(filas * cols, valor) {}
+
+    T& operator()(std::size_t i, std::size_t j) { return datos_[i * cols_ + j]; }
+    const T& operator()(std::size_t i, std::size_t j) const { return datos_[i * cols_ + j]; }
+
+    std::size_t filas() const { return filas_; }
+    std::size_t cols() const { return cols_; }
+    std::span<T> fila(std::size_t i) { return {datos_.data() + i * cols_, cols_}; }
+    std::span<const T> plano() const { return datos_; }      // todos los elementos, sin copia
+
+private:
+    std::size_t filas_, cols_;
+    std::vector<T> datos_;
+};
+```
+
+No hay destructor ni constructor de copia: `std::vector` ya los tiene, y la regla del cero hace el resto. ¿Cuánto cuesta de verdad la alternativa? Depende de la forma de la matriz, y conviene medirlo en vez de repetir un dogma. La celda siguiente aplica el modelo del asignador de glibc (cada bloque ocupa lo pedido más 8 bytes de cabecera, redondeado a múltiplo de 16 y con un mínimo de 32; lo comprobé reservando bloques seguidos con `malloc` en la máquina de referencia).
+
+```python run title="Lo que ocupa un vector de vectores"
+def bloque_glibc(pedido):
+    """Bytes que consume un malloc(pedido) en glibc x86-64: cabecera de 8 bytes, múltiplo de 16, mínimo 32."""
+    return max(32, (pedido + 8 + 15) // 16 * 16)
+
+print(f"{'columnas':>8s} {'contigua':>10s} {'vector de vectores':>19s} {'cociente':>9s}")
+for m in (1, 2, 4, 8, 64, 2048):
+    contigua = 8 * m                          # bytes por fila en Matrix
+    vv = 24 + bloque_glibc(8 * m)             # objeto vector en el exterior + su bloque
+    print(f"{m:8d} {contigua:10d} {vv:19d} {vv / contigua:9.2f}")
+```
+
+Con filas largas el sobrecoste es despreciable (un 0.2 % con 2048 columnas), y en el laboratorio el barrido de Jacobi sobre $2048\times 2048$ tarda prácticamente lo mismo con las dos representaciones: el asignador acaba colocando las filas de 16 KiB casi seguidas y el bucle interno recorre cada una de forma contigua. Con filas cortas el modelo predice más del doble de bytes por elemento útil (2.25 con 4 columnas), pero el cronómetro no siempre lo refleja: en la ejecución de verificación del laboratorio, sumar $2^{21}$ filas de 4 columnas costó 0.78 ns por elemento frente a 0.72 con `Matrix`, solo un 8 % más. La razón es que esa suma en orden está limitada por la latencia de la cadena de sumas dependientes (en el laboratorio, la suma de 128 MiB en `Release` cuesta casi lo mismo por elemento, 0.71 ns), y el tráfico de memoria extra queda escondido detrás. Donde sí se paga es al construirla: 98.9 ms frente a 25.3, casi 4 veces más, porque son dos millones de llamadas al asignador. Un kernel limitado por el ancho de banda (una suma vectorizada, una copia) sí tendría que mover esos bytes de más. Y hay un coste que no aparece en ningún cronómetro: un `vector<vector>` no se puede pasar a BLAS, a LAPACK, a NumPy o a la GPU sin copiarlo antes a un bloque contiguo, mientras que `Matrix` entrega su `data()` tal cual.
+
+## Plantillas: código numérico genérico
+
+Quieres la suma de Kahan para `float` y para `double`, y quizá para un tipo de precisión extendida. Escribirla tres veces es invitar a que las copias diverjan. Una **plantilla** es una receta que el compilador rellena con el tipo concreto:
+
+```cpp
+template <std::floating_point T>
+T suma_kahan(std::span<const T> x) {
+    T s = 0, c = 0;
+    for (T v : x) { T y = v - c; T t = s + y; c = (t - s) - y; s = t; }
+    return s;
+}
+```
+
+<Definition title="Plantillas e instanciación">
+Una plantilla de función o de clase se parametriza por tipos o valores constantes. Cada vez que se usa con unos argumentos concretos (`suma_kahan<float>`), el compilador genera una **instancia**: una función ordinaria, compilada y optimizada para ese tipo, como si la hubieras escrito a mano. Las <Concept id="m09.cpp-templates-numerics">plantillas para código numérico</Concept> dan genericidad sin coste en ejecución: no hay indirecciones ni comprobaciones de tipo, solo código especializado. Un *concept* de C++20 como `std::floating_point` restringe los tipos admitidos y convierte un error ilegible en un mensaje claro.
+</Definition>
+
+Esto tiene tres consecuencias. Primera: como la instancia se genera donde se usa, el cuerpo de la plantilla tiene que ser visible en esa unidad de traducción, así que las plantillas se definen en cabeceras (si defines una plantilla en un `.cpp` y la usas desde otro, obtendrás un «undefined reference»). Segunda: cada instancia es código distinto; en el laboratorio, `nm` muestra `suma_kahan<float>` y `suma_kahan<double>` como dos símbolos, marcados `W` (débiles) para que el enlazador se quede con una sola copia si varias unidades instancian lo mismo. Tercera: más instancias significan más tiempo de compilación y binarios más grandes. Frente a la alternativa dinámica (funciones virtuales que eligen en ejecución), las plantillas deciden todo al compilar, y por eso el optimizador puede integrar y vectorizar a través de ellas.
+
+### Eigen y las expresiones plantilla
+
+Eigen es la biblioteca de álgebra lineal densa de referencia en C++ (la usan, entre otros, Ceres Solver y TensorFlow), y consiste solo en cabeceras: todo es plantilla. Ofrece matrices de tamaño fijo (`Eigen::Matrix3d`, sin montón, ideales para geometría) y dinámico (`Eigen::MatrixXd`, `Eigen::VectorXd`), factorizaciones (`A.partialPivLu().solve(b)`, `A.llt()`, `A.householderQr()`) y una idea que está en el corazón de su rendimiento: las **expresiones plantilla**.
+
+En NumPy, `d = a + b + c` calcula primero `a + b` en un array temporal y después le suma `c`: dos pasadas y un temporal, que ya contaste como <Ref to="m09.array-expression-traffic">tráfico de las expresiones de arrays</Ref> en la lección anterior. En Eigen, `a + b` no calcula nada: devuelve un objeto pequeño de tipo `CwiseBinaryOp<scalar_sum_op, ...>` que recuerda «la suma de `a` y `b`». Sumarle `c` produce otro objeto que anida al primero. Solo al asignarlo a `d` se genera, por instanciación, un único bucle que calcula `d[i] = a[i] + b[i] + c[i]`: una pasada y ningún temporal. El laboratorio lo enseña con el propio compilador: el tipo de `a + b + c` es un `CwiseBinaryOp` anidado, el objeto ocupa 48 bytes (referencias a los operandos, no los 32 MiB de los datos), y con $n = 2^{22}$ la asignación de Eigen fue unas siete veces más rápida (3.9 ms frente a 28.7 en la ejecución de verificación) que la versión con `std::vector` y un `operator+` que devuelve vectores nuevos. Es mucho más de lo que explica el número de pasadas sobre la memoria, y la causa más probable está en el asignador: cada `+` de la versión ingenua reserva 32 MiB nuevos, y un bloque así de grande lo pide glibc directamente al sistema operativo con `mmap`, que entrega páginas sin tocar; cada primera escritura en una página provoca un fallo de página y el núcleo tiene que ponerla a cero.
+
+La pereza tiene dos trampas documentadas por Eigen. `auto x = a + b;` no guarda un vector, guarda la *expresión*, que se evalúa cada vez que la usas y que cuelga si sus operandos eran temporales: con Eigen, declara el tipo (`Eigen::VectorXd x = a + b;`) o llama a `.eval()`. Y en un producto `C = A * B` Eigen evalúa primero en un temporal por si `C` aparece a la derecha (`A = A * B` sería incorrecto calculado sobre la marcha); si sabes que no hay solapamiento, `C.noalias() = A * B` ahorra el temporal.
+
+La celda siguiente construye en Python una versión de juguete de la misma idea, para ver la mecánica sin ruido.
+
+```python run title="Expresiones plantilla en miniatura"
+import numpy as np
+
+class Expr:
+    """Un nodo que recuerda una operación elemento a elemento sin calcularla."""
+    def __add__(self, otro):
+        return Suma(self, otro)
+    def tipo(self):
+        return type(self).__name__
+
+class Vec(Expr):
+    def __init__(self, datos):
+        self.datos = np.asarray(datos, dtype=float)
+    def __len__(self):
+        return len(self.datos)
+    def en(self, i):
+        return self.datos[i]
+    def tipo(self):
+        return "Vec"
+
+class Suma(Expr):
+    def __init__(self, a, b):
+        self.a, self.b = a, b
+    def __len__(self):
+        return len(self.a)
+    def en(self, i):                      # el valor i-ésimo se calcula bajo demanda
+        return self.a.en(i) + self.b.en(i)
+    def tipo(self):
+        return f"Suma<{self.a.tipo()}, {self.b.tipo()}>"
+
+def asigna(destino, expr):
+    """La única pasada: aquí se 'instancia' el bucle fusionado."""
+    for i in range(len(expr)):
+        destino[i] = expr.en(i)
+
+a, b, c = Vec([1, 2, 3]), Vec([10, 20, 30]), Vec([100, 200, 300])
+e = a + b + c
+print("tipo de a + b + c:", e.tipo())
+d = np.empty(3)
+asigna(d, e)
+print("d =", d, "  (una pasada y ningún array temporal)")
+```
+
+En C++ la diferencia decisiva es que `en(i)` no es una llamada dinámica: el tipo `Suma<Suma<Vec, Vec>, Vec>` se conoce al compilar, todo se integra y el bucle resultante es el mismo que escribirías a mano, vectorizado.
+
+## Comportamiento indefinido
+
+El estándar de C++ clasifica lo que no está totalmente determinado en tres categorías. Lo **definido por la implementación** lo decide cada compilador y lo documenta (cuántos bytes tiene un `long`). Lo **no especificado** admite varias posibilidades sin que haya que documentar cuál (el orden en que se evalúan los argumentos de una función). Y el **comportamiento indefinido** (UB) es, literalmente, comportamiento para el que el estándar «no impone ningún requisito». Un programa que lo ejecuta no tiene significado: cualquier cosa que haga, incluido funcionar, es conforme.
+
+Las fuentes clásicas en código numérico:
+
+- **Desbordamiento con signo.** `int` que pasa de $2^{31} - 1$. Los enteros sin signo, en cambio, están definidos como aritmética módulo $2^{32}$ o $2^{64}$.
+- **Acceso fuera de rango** de un array, un `std::vector` (con `operator[]`) o un puntero.
+- **Uso tras liberar**: una referencia, puntero o iterador a un objeto cuya vida terminó, como la `r` de la figura de la pila.
+- **Violación del aliasing estricto**: leer un objeto a través de un puntero a otro tipo (un `float` como `int*`), salvo `char`, `unsigned char` y `std::byte`.
+- Leer una variable sin inicializar, desreferenciar un puntero nulo, desplazar un entero más bits de los que tiene o una carrera de datos entre hilos (la verás en la lección de paralelismo).
+
+¿Por qué no se limita el compilador a hacer «lo que haga la máquina»? Porque el UB es un **contrato**: el programador promete que no ocurre y, a cambio, el optimizador puede razonar como si fuera así. Esa promesa vale mucho. En `for (int i = 0; i <= n; ++i) s += x[i];` (con `int n`), como `i` no puede desbordar, el compilador sabe que el bucle hace exactamente $n + 1$ iteraciones y que `i` crece de uno en uno sin saltos, así que puede sustituir `i` por un puntero de 64 bits que avanza 4 bytes, calcular de antemano el número de iteraciones y vectorizar. Sin la promesa tendría que contemplar el caso `n == INT_MAX`, en el que `i` daría la vuelta a negativo y el bucle no terminaría nunca. El precio es que, cuando la promesa se rompe, el optimizador no produce «un valor raro»: produce un programa razonado sobre premisas falsas.
+
+<Figure title="Galería de comportamiento indefinido" interactive caption="Cuatro programas breves con comportamiento indefinido, compilados con g++ 13.3. Ves la salida con -O0; predice qué hace el mismo fuente con -O2 y después compara con lo que produjo el binario de verdad y con el informe de AddressSanitizer y UndefinedBehaviorSanitizer. Ninguno de los cuatro genera un solo aviso con -Wall -Wextra.">
+  <UBGallery client:visible />
+</Figure>
+
+Lo que tienen en común los cuatro casos es que **el resultado de -O0 no es «el correcto»**; es simplemente lo que sale de traducir el programa sin razonar sobre él. El desbordamiento convierte un bucle de 31 iteraciones en uno infinito, porque si `i > 0` y `2i` no desborda, `2i > 0`, así que la condición nunca puede fallar. La lectura fuera de rango hace que `esta_en_tabla(42)` responda que sí: como un programa correcto nunca lee `tabla[4]`, el bucle tiene que salir antes por `return true`, y la única forma de que eso valga para todo `v` es devolver `true` siempre. El UB afecta a la ejecución entera, también a lo que ocurre *antes* de la línea culpable. El uso tras liberar es el más traicionero porque no cambia nada visible: con -O0 y con -O2 imprime `primero = 10, v[0] = 1`. Y el aliasing estricto hace que `f` devuelva la constante 1 que acaba de guardar sin releer la memoria que el `float` sobrescribió.
+
+### Sanitizers: instrumentar para ver
+
+<Definition title="Sanitizers">
+Un **sanitizer** es una instrumentación que el compilador inserta en el programa para comprobar en ejecución una clase de errores e informar en cuanto ocurren, con el fichero y la línea. El <Concept id="m09.undefined-behavior-sanitizers">comportamiento indefinido y los sanitizers que lo detectan</Concept> forman la pareja de esta sección:
+
+- **AddressSanitizer** (ASan, `-fsanitize=address`) detecta accesos fuera de rango en el montón, la pila y las variables globales, uso tras liberar, doble liberación y fugas. Reserva una **memoria sombra** en la que cada 8 bytes del programa tienen 1 byte de estado, rodea cada bloque de **zonas rojas** prohibidas y mantiene los bloques liberados en **cuarentena** un tiempo antes de reutilizarlos; cada acceso a memoria se precede de una consulta a la sombra.
+- **UndefinedBehaviorSanitizer** (UBSan, `-fsanitize=undefined`) inserta comprobaciones en las operaciones peligrosas: desbordamiento con signo, desplazamientos inválidos, índices fuera de un array de tamaño conocido, punteros nulos o desalineados. Algunas comprobaciones hay que pedirlas aparte; en gcc, por ejemplo, la de conversiones de coma flotante a entero fuera de rango (`-fsanitize=float-cast-overflow`).
+</Definition>
+
+El coste es moderado para lo que dan: Serebryany y coautores, que diseñaron ASan en Google, midieron una ralentización media del 73 % sobre la suite SPEC CPU2006. Por eso se usan en las pruebas, en la integración continua y en los entrenamientos cortos de depuración, no en producción. En la galería, ASan señala el desbordamiento de `tabla` y la escritura en el bloque liberado (con la pila del `operator delete` que lo liberó: la realojación de `push_back`), y UBSan el `1073741824 * 2` que no cabe en un `int`. Fíjate en la cuarta fila: **ningún sanitizer de gcc detecta el aliasing estricto**, y el binario instrumentado, que se compila con `-O1`, ni siquiera reproduce el fallo. Ahí la defensa es no escribir el patrón: `std::bit_cast` (C++20) o `std::memcpy` para reinterpretar bits, o `-fno-strict-aliasing` en código heredado.
+
+Estos errores no son solo un problema de corrección. Escribir o leer fuera de un bloque, o en uno ya liberado, es la puerta clásica por la que una entrada maliciosa toma el control de un programa: el equipo de seguridad de Chromium estima que en torno al 70 % de sus fallos de seguridad de gravedad alta son problemas de seguridad de memoria en C y C++. Por eso las defensas van en capas: abstracciones que conocen sus límites (`std::span`, `std::vector::at`, `std::string` en lugar de arrays crudos), comprobaciones de límites activables en la biblioteca estándar (`-D_GLIBCXX_ASSERTIONS` en libstdc++), protecciones del compilador (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`), y sanitizers combinados con pruebas y *fuzzing* en la integración continua. Es el mismo razonamiento de superficie de ataque que verás aplicado a los sistemas de aprendizaje automático en <Ref to="m30.ml-attack-surface">la superficie de ataque del ML</Ref>: todo el código nativo que procesa datos externos (lectores de formatos de modelos, de imágenes, de tokenizadores) forma parte de ella.
+
+## Lo que hace el compilador con tu bucle
+
+Con `-O0`, gcc traduce cada expresión por separado y guarda cada variable en la pila después de cada sentencia, para que el depurador pueda inspeccionarla. Es la traducción más fiel y la más lenta. Los niveles superiores encadenan cientos de transformaciones.
+
+<Definition title="Optimizaciones del compilador">
+Las <Concept id="m09.compiler-optimizations">optimizaciones del compilador</Concept> son transformaciones que conservan el significado del programa (según el estándar, no según la máquina) y reducen su coste. Las que más importan en código numérico:
+
+- **Asignación de registros**, **propagación de constantes**, eliminación de subexpresiones comunes y de código muerto, y extracción de lo invariante fuera de los bucles (`-O1` y `-O2`).
+- **Integración** (*inlining*): sustituir una llamada por el cuerpo de la función. Elimina el coste de la llamada y, sobre todo, permite optimizar el código integrado junto con el que lo rodea. Entre unidades de traducción distintas solo es posible con optimización en el enlazado (`-flto`).
+- **Autovectorización**: transformar un bucle escalar en uno que procesa varios elementos por instrucción con los registros SIMD de la <Ref to="m09.simd-vectorization">vectorización</Ref>. En gcc está activa desde `-O2` con un modelo de coste mínimo («very cheap», desde gcc 12) y plenamente en `-O3`.
+- **Desenrollado** y **versionado** de bucles: repetir el cuerpo para reducir saltos, o generar dos versiones de un bucle y elegir en ejecución (por ejemplo, según si dos punteros se solapan).
+
+`-march=native` permite además usar todas las instrucciones de la CPU que compila. Sin él, gcc para x86-64 solo puede suponer SSE2, con registros `xmm` de 128 bits.
+</Definition>
+
+Para que un bucle se vectorice, el compilador tiene que demostrar tres cosas: que el número de iteraciones se puede calcular al entrar, que ninguna iteración depende de otra (salvo las reducciones que sabe reorganizar) y que las escrituras no pisan datos que otras iteraciones leen. Con punteros, lo último casi nunca se puede demostrar al compilar: `y` podría apuntar al interior de `x`. gcc lo resuelve **versionando**: comprueba en ejecución si los rangos se solapan y elige entre la versión vectorial y la escalar. `__restrict` (una extensión de los compiladores; en C es la palabra clave `restrict`) es tu promesa de que no se solapan, y elimina la comprobación. Romper esa promesa es, de nuevo, comportamiento indefinido.
+
+¿Cómo sabes qué ha pasado? Pidiéndoselo al compilador (`-fopt-info-vec-optimized` y `-fopt-info-vec-missed` en gcc, `-Rpass=loop-vectorize` en clang, `/Qvec-report:2` en MSVC) y, sobre todo, leyendo el ensamblador (`-S -masm=intel`), en local o en Compiler Explorer (godbolt.org), donde ves el código máquina de cualquier compilador mientras escribes. La figura siguiente es tu Compiler Explorer de bolsillo: cinco kernels compilados con cinco juegos de flags, con su ensamblador, el informe de vectorización y los tiempos medidos.
+
+<Figure title="Qué hace el compilador con tu bucle" interactive caption="Datos de la celda «Qué hace el compilador con cada flag» del laboratorio 1 (g++ 13.3, i9-14900HX, WSL 2): ensamblador del bucle caliente, informe de vectorización de gcc y nanosegundos por elemento con los datos en caché L1 (n = 4096) y en RAM (n = 16 M), mejor de 45 medidas. Empieza con saxpy en -O3 -march=native y baja hasta -O0. Después elige suma: ¿qué te dice el informe en -O3 y qué te dice el ensamblador? Termina con Kahan y el bucle con rama en los dos últimos juegos de flags.">
+  <CompilerExplorer client:visible />
+</Figure>
+
+Lo que enseñan los datos de la figura, kernel a kernel:
+
+- **saxpy.** De `-O0` a `-O2` el tiempo por elemento en L1 baja de 1.20 a 0.27 ns sin una sola instrucción vectorial: solo por quitar las idas y vueltas a la pila. `-O3` vectoriza con SSE (registros `xmm`, 4 `float` por instrucción) y baja a 0.085 ns; `-march=native` pasa a AVX2 (registros `ymm`, 8 `float`) con una FMA por cada 8 elementos y llega a 0.039 ns, 31 veces menos que `-O0`. Con los datos en RAM, en cambio, todas las versiones vectoriales tardan lo mismo, entre 0.36 y 0.43 ns: el núcleo espera a la memoria, y el <Ref to="m09.roofline-model">modelo roofline</Ref> dice que ninguna instrucción más ancha lo arregla. Antes del bucle vectorial está la comprobación de solapamiento; con `__restrict` desaparece, y el tiempo apenas cambia porque es una comprobación por llamada, no por elemento.
+- **suma.** Aquí está la sorpresa. En `-O3` el informe dice *loop vectorized using 16 byte vectors* y el tiempo es el de `-O2` (0.52 ns): el bucle caliente son cuatro `addss` escalares encadenadas, y con `-march=native`, ocho `vaddss`. gcc ha hecho una **reducción en orden**: lee de 4 en 4 u 8 en 8, pero suma en el orden exacto del fuente, porque la suma en coma flotante no es asociativa y reordenarla cambiaría el resultado. El informe cuenta lo que ha intentado; el ensamblador, lo que pasa. Solo con `-ffast-math` aparece una única `vaddps ymm` por iteración (8 sumas en paralelo en 8 acumuladores) y el tiempo cae a 0.074 ns, siete veces menos.
+- **Kahan.** Sin `-ffast-math` no se vectoriza (*unsupported use in stmt*: `s` se usa en el cálculo de `c`, así que no es una reducción simple) y cuesta 2.2 ns por elemento, porque cada iteración encadena cuatro operaciones dependientes. Con `-ffast-math` cuesta 0.075 ns, 29 veces menos, y su ensamblador es **idéntico** al de `suma`: el error relativo pasa de $3.2\times 10^{-8}$ a $-8.4\times 10^{-6}$. La sección siguiente explica qué ha ocurrido.
+- **Bucle con rama.** El *leaky ReLU* no se vectoriza sin `-ffast-math` (*control flow in loop*). Convertir la rama en una selección exige calcular `0.01f * x[i]` también cuando `x[i] > 0`, y por defecto gcc respeta que esa multiplicación podría lanzar una excepción de coma flotante que el original no lanza (`-ftrapping-math`); con `-fno-trapping-math` basta para que lo vectorice. El coste de la rama depende de los datos: con $n = 16$ M signos aleatorios, la versión escalar tarda unos 4.3 ns por elemento, y la misma función con todos los `x` positivos, unos 0.5 ns. Como el código y el tráfico de memoria son los mismos, la diferencia es el precio de las predicciones de salto fallidas. Con $n = 4096$ cuesta de 0.8 a 1 ns: el mismo patrón de signos se repite en cada una de las miles de llamadas medidas, y lo más probable es que el predictor, que decide con el historial de los saltos recientes, aprenda buena parte de él. La versión vectorial no tiene saltos que fallar: 0.07 ns en L1.
+
+<NumericExercise id="carriles-avx2" title="Carriles de un registro AVX2" difficulty={1} question="Un registro `ymm` de AVX2 tiene 256 bits. ¿Cuántos `float` (IEEE 754 binary32) procesa una instrucción vectorial como `vaddps ymm0, ymm0, ymm1`?" answer={8} hints={["Mira cuántos bits tiene un float en la lección de coma flotante IEEE 754.", "Divide el ancho del registro entre el de un elemento."]} solution="Un `float` ocupa 32 bits, así que $256/32 = 8$ carriles. Con `double` (64 bits) serían $256/64 = 4$, por eso `vaddpd ymm` suma 4 números a la vez. Con SSE (registros `xmm` de 128 bits) son 4 `float` o 2 `double`, que es lo que usa `-O3` sin `-march=native`, y con AVX-512 (registros `zmm`), 16 `float`." commonMistakes={{ "4": "Eso son 4 double en un ymm, o 4 float en un registro xmm de SSE (128 bits).", "32": "32 son los bytes del registro, no el número de elementos: cada float ocupa 4 bytes.", "16": "16 float caben en un registro zmm de AVX-512 (512 bits), no en uno de AVX2.", "256": "256 es el ancho en bits; un float ocupa 32 bits." }} />
+
+## -ffast-math: cuando el compilador deja de respetar IEEE 754
+
+`-ffast-math` no es un interruptor, sino un paquete. En gcc activa `-fno-math-errno`, `-funsafe-math-optimizations` (que a su vez incluye `-fassociative-math`, `-freciprocal-math`, `-fno-signed-zeros` y `-fno-trapping-math`), `-ffinite-math-only`, `-fno-rounding-math`, `-fno-signaling-nans`, `-fcx-limited-range` y `-fexcess-precision=fast`. Cada pieza autoriza al compilador a tratar los números de coma flotante como si fueran reales, renunciando a una garantía de <Ref to="m09.ieee-754-formats">IEEE 754</Ref>:
+
+- **Reasociar** (`-fassociative-math`): $(a + b) + c$ y $a + (b + c)$ pasan a ser intercambiables. Es lo que permite repartir una suma entre 8 acumuladores y vectorizarla. El resultado cambia, a veces a mejor y a veces a peor, y depende del ancho del registro y del desenrollado: deja de ser reproducible entre flags y máquinas.
+- **Suponer que no hay NaN ni infinitos** (`-ffinite-math-only`): `std::isnan(x)` se compila como `false`.
+- **Ignorar el signo del cero** e **invertir divisiones**: `x / y` puede convertirse en `x * (1 / y)`, que no siempre coincide en el último bit.
+
+### Por qué desaparece la compensación de Kahan
+
+La <Ref to="m09.compensated-summation">suma compensada</Ref> funciona porque, en aritmética de coma flotante, $t = \mathrm{fl}(s + y)$ pierde los bits bajos de $y$, y $c = \mathrm{fl}(\mathrm{fl}(t - s) - y)$ los recupera con el signo cambiado. Pero en los números reales
+$$
+c = \big((s + y) - s\big) - y = 0
+$$
+idénticamente. Un compilador autorizado a reasociar hace exactamente esa simplificación: $c$ es siempre 0, la línea `float y = x[i] - c` se reduce a `y = x[i]`, y lo que queda es la suma ingenua, que además ya puede vectorizar. Eso es lo que muestra la figura: el ensamblador de `kahan` con `-ffast-math` es el de `suma` y su error relativo, $-8.4\times 10^{-6}$, el mismo. Ni siquiera es el de la suma ingenua en orden ($3.3\times 10^{-5}$): es el de 8 sumas ingenuas en paralelo, que acumulan menos error porque cada acumulador es más pequeño. Kahan, sin `-ffast-math`, da $3.2\times 10^{-8}$: el redondeo final a `float` del resultado exacto.
+
+La celda reproduce los tres comportamientos en NumPy con `float32` y un modelo explícito de cada compilación: la suma en orden (lo que hace `-O3`), ocho acumuladores combinados al final (lo que hace `-ffast-math` con AVX2) y Kahan en orden.
+
+```python run title="Kahan, la suma en orden y la de ocho carriles"
+import math
+import numpy as np
+import sympy as sp
+
+def kahan32(xs):
+    s = c = np.float32(0.0)
+    for v in xs:
+        y = v - c
+        t = s + y
+        c = (t - s) - y
+        s = t
+    return s
+
+def en_orden(x):                       # cumsum en float32 es secuencial: el bucle de -O3
+    return np.cumsum(x, dtype=np.float32)[-1]
+
+def ocho_carriles(x):                  # 8 acumuladores, uno por carril de un ymm, y la suma final
+    c = np.cumsum(x.reshape(-1, 8), axis=0, dtype=np.float32)[-1]
+    return np.float32(c[:4] + c[4:]).sum(dtype=np.float32)
+
+rng = np.random.default_rng(42)
+n, repeticiones = 1 << 16, 12
+errores = {"en orden (-O3)": [], "8 carriles (-ffast-math)": [], "Kahan (-O3)": []}
+for _ in range(repeticiones):
+    x = rng.random(n, dtype=np.float32)
+    exacta = math.fsum(x.tolist())     # suma correctamente redondeada de los float32 guardados
+    for nombre, f in zip(errores, (en_orden, ocho_carriles, kahan32)):
+        errores[nombre].append(abs(float(f(x)) - exacta) / exacta)
+print(f"Error relativo de sumar {n} uniformes en float32 (mediana y máximo de {repeticiones} sumas):")
+for nombre, e in errores.items():
+    print(f"  {nombre:26s} mediana {np.median(e):.1e}   máximo {max(e):.1e}")
+
+s, y = sp.symbols("s y", real=True)
+print("\nEn los reales, c = ((s + y) - s) - y se simplifica a:", sp.simplify(((s + y) - s) - y))
+```
+
+En mediana, el orden de los tres errores es el mismo que en C++: la suma en orden es la peor, los ocho carriles mejoran en torno a un orden de magnitud y Kahan queda en el redondeo del resultado. Hacen falta varias sumas para afirmarlo: en una sola, la suma en orden puede tener suerte y quedar por debajo de la de ocho carriles, porque sus errores de redondeo se cancelan parcialmente. `sympy` hace el álgebra que hace gcc.
+
+`-ffast-math` tiene además efectos que se escapan de tu bucle. La celda local del laboratorio lo enseña con dos programas de tres líneas: `std::isnan(x)` se compila como `xor eax, eax`, es decir, `return false`, así que cualquier detección de NaN en tu código (como la <Ref to="m00.nan-inf-tracing">búsqueda de NaN e infinitos</Ref> en un entrenamiento) desaparece en silencio; y **enlazar** con `-ffast-math`, aunque el código se haya compilado sin él, hace que gcc añada `crtfastmath.o`, que al arrancar activa en la CPU los modos que convierten los <Ref to="m09.special-values-subnormals">subnormales</Ref> en cero para todo el proceso, incluidas las bibliotecas que no pidieron nada. En la máquina de referencia, `1e-310 * 1` imprime `1e-310` sin la opción y `0` con ella, tanto si se compila como si solo se enlaza con `-ffast-math`.
+
+Si una reducción te importa en rendimiento, hay formas de pedir reasociación solo donde la quieres: escribir tú mismo varios acumuladores (el resultado queda fijado por tu código, no por los flags), compilar esa unidad de traducción aparte con `-fassociative-math -fno-signed-zeros -fno-trapping-math`, o anotar el bucle con `#pragma omp simd reduction(+:s)` (con `-fopenmp-simd`), que autoriza reordenar esa suma y nada más.
+
+## Laboratorio 1: del bucle de Python al bucle de C++
+
+Este laboratorio se ejecuta en tu máquina (`runtime=local`) y necesita g++ y, si está, CMake. En Linux los usa directamente; en Windows, a través de WSL (`sudo apt install build-essential cmake` dentro de Ubuntu). La primera celda localiza la toolchain y define dos utilidades que usan las demás: `sh`, que ejecuta una orden de shell en el entorno de compilación, y `escribe`, que crea los ficheros del proyecto en la carpeta `cpp_lab`.
+
+```python run runtime=local title="El entorno de compilación"
+import json, platform, re, shlex, shutil, subprocess
+from pathlib import Path
+
+LAB = Path("cpp_lab").resolve()
+LAB.mkdir(exist_ok=True)
+
+def _ruta_wsl(p):
+    """C:\\a\\b -> /mnt/c/a/b, para pasar rutas de Windows a WSL."""
+    p = str(Path(p).resolve())
+    return "/mnt/" + p[0].lower() + p[2:].replace("\\", "/")
+
+def _hay_gpp_en_wsl():
+    try:
+        r = subprocess.run(["wsl", "-e", "bash", "-c", "command -v g++"], capture_output=True, timeout=60)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+if platform.system() != "Windows" and shutil.which("bash") and (shutil.which("g++") or shutil.which("clang++")):
+    MODO = "nativo"
+elif platform.system() == "Windows" and shutil.which("wsl") and _hay_gpp_en_wsl():
+    MODO = "wsl"
+else:
+    MODO = None
+
+def sh(orden, cwd=LAB, timeout=600):
+    """Ejecuta una orden de shell POSIX en el entorno de compilación (Linux, macOS o WSL)."""
+    if MODO is None:
+        raise RuntimeError("No hay g++ o clang++: instala build-essential en Linux o WSL (m00, lección 1).")
+    if MODO == "wsl":
+        args = ["wsl", "-e", "bash", "-c", f"cd {shlex.quote(_ruta_wsl(cwd))} && {orden}"]
+    else:
+        args = ["bash", "-c", orden]
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout)
+
+def escribe(ruta, texto):
+    ruta = LAB / ruta
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(texto, encoding="utf-8", newline="\n")
+
+if MODO:
+    r = sh("g++ --version | head -1; (command -v cmake >/dev/null && cmake --version | head -1) || echo 'cmake: no instalado'; "
+           "grep -m1 'model name' /proc/cpuinfo | cut -d: -f2; "
+           "grep -o -w -E 'avx2|fma|avx512f' /proc/cpuinfo | sort -u | tr '\\n' ' '")
+    print(f"Compilación en: {MODO}\n{r.stdout.strip()}")
+else:
+    print("No se ha encontrado g++ ni clang++ (ni en WSL). Instálalo y vuelve a ejecutar.")
+```
+
+### Un proyecto con una biblioteca y un banco de pruebas
+
+La celda siguiente escribe el proyecto completo: la cabecera de `Matrix`, la de los kernels, una biblioteca estática con una reducción, un barrido de Jacobi (con `Matrix` y con `vector<vector>`) y el cálculo de aceleraciones de $N$ cuerpos, y un programa de medida. Lo construye con CMake en cinco configuraciones y ejecuta cada una. La metodología es la de la <Ref to="m00.benchmarking-methodology">medida de rendimiento</Ref>: mismas entradas en todas las variantes, el mejor de varias repeticiones, tamaños que no caben en caché para los kernels limitados por memoria, tiempo por unidad de trabajo (elemento, punto o interacción) para poder comparar tamaños distintos y una suma de comprobación que impide que el compilador elimine el trabajo y verifica que todas las versiones calculan lo mismo.
+
+```python run runtime=local title="Proyecto CMake: Matrix, kernels y banco de pruebas"
+escribe("proyecto/CMakeLists.txt", r'''cmake_minimum_required(VERSION 3.20)
+project(numlab LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(NUMLAB_NATIVE "Compilar para la CPU de esta máquina (-march=native)" OFF)
+
+add_library(numlab STATIC src/kernels.cpp)          # biblioteca estática: libnumlab.a
+target_include_directories(numlab PUBLIC include)
+if(NUMLAB_NATIVE)
+  target_compile_options(numlab PUBLIC -march=native)
+endif()
+
+add_executable(bench src/bench.cpp)
+target_link_libraries(bench PRIVATE numlab)         # hereda include/ y las opciones PUBLIC
+''')
+
+escribe("proyecto/include/numlab/matrix.hpp", r'''#pragma once
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace numlab {
+
+// Matriz densa en un único bloque contiguo, por filas. Regla del cero: copiar, mover y
+// destruir los genera el compilador a partir de std::vector, que ya gestiona la memoria.
+template <class T>
+class Matrix {
+public:
+    Matrix(std::size_t filas, std::size_t cols, T valor = T{})
+        : filas_(filas), cols_(cols), datos_(filas * cols, valor) {}
+
+    T& operator()(std::size_t i, std::size_t j) { return datos_[i * cols_ + j]; }
+    const T& operator()(std::size_t i, std::size_t j) const { return datos_[i * cols_ + j]; }
+
+    std::size_t filas() const { return filas_; }
+    std::size_t cols() const { return cols_; }
+    std::span<T> fila(std::size_t i) { return {datos_.data() + i * cols_, cols_}; }
+    std::span<const T> fila(std::size_t i) const { return {datos_.data() + i * cols_, cols_}; }
+    std::span<const T> plano() const { return datos_; }      // todos los elementos, sin copia
+
+private:
+    std::size_t filas_, cols_;
+    std::vector<T> datos_;
+};
+
+}  // namespace numlab
+''')
+
+escribe("proyecto/include/numlab/kernels.hpp", r'''#pragma once
+#include <span>
+#include <vector>
+#include "numlab/matrix.hpp"
+
+namespace numlab {
+double suma(std::span<const double> x);
+void jacobi(const Matrix<double>& u, Matrix<double>& v);
+void jacobi_vv(const std::vector<std::vector<double>>& u, std::vector<std::vector<double>>& v);
+void aceleraciones(std::span<const double> x, std::span<const double> y, std::span<const double> z,
+                   std::span<const double> m, std::span<double> ax, std::span<double> ay,
+                   std::span<double> az, double eps2);
+}
+''')
+
+escribe("proyecto/src/kernels.cpp", r'''#include "numlab/kernels.hpp"
+#include <cmath>
+
+namespace numlab {
+
+double suma(std::span<const double> x) {
+    double s = 0.0;
+    for (double v : x) s += v;
+    return s;
+}
+
+// Un barrido de Jacobi para la ecuación de Laplace: media de los cuatro vecinos.
+void jacobi(const Matrix<double>& u, Matrix<double>& v) {
+    const std::size_t n = u.filas(), m = u.cols();
+    for (std::size_t i = 1; i + 1 < n; ++i)
+        for (std::size_t j = 1; j + 1 < m; ++j)
+            v(i, j) = 0.25 * (u(i - 1, j) + u(i + 1, j) + u(i, j - 1) + u(i, j + 1));
+}
+
+void jacobi_vv(const std::vector<std::vector<double>>& u, std::vector<std::vector<double>>& v) {
+    const std::size_t n = u.size(), m = u[0].size();
+    for (std::size_t i = 1; i + 1 < n; ++i)
+        for (std::size_t j = 1; j + 1 < m; ++j)
+            v[i][j] = 0.25 * (u[i - 1][j] + u[i + 1][j] + u[i][j - 1] + u[i][j + 1]);
+}
+
+// Aceleración gravitatoria (G = 1) con suavizado eps2, en estructura de arrays (SoA).
+void aceleraciones(std::span<const double> x, std::span<const double> y, std::span<const double> z,
+                   std::span<const double> m, std::span<double> ax, std::span<double> ay,
+                   std::span<double> az, double eps2) {
+    const std::size_t n = x.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            double dx = x[j] - x[i], dy = y[j] - y[i], dz = z[j] - z[i];
+            double r2 = dx * dx + dy * dy + dz * dz + eps2;
+            double inv = 1.0 / std::sqrt(r2);
+            double s = m[j] * inv * inv * inv;
+            sx += s * dx; sy += s * dy; sz += s * dz;
+        }
+        ax[i] = sx; ay[i] = sy; az[i] = sz;
+    }
+}
+
+}  // namespace numlab
+''')
+
+escribe("proyecto/src/bench.cpp", r'''#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+#include "numlab/kernels.hpp"
+
+using numlab::Matrix;
+
+template <class F> double mejor_s(F f, int rep) {      // mejor de rep ejecuciones, en segundos
+    double mejor = 1e300;
+    for (int r = 0; r < rep; ++r) {
+        auto t0 = std::chrono::steady_clock::now();
+        f();
+        mejor = std::min(mejor, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return mejor;
+}
+
+int main() {
+    // reducción: 2^24 doubles (128 MiB, no cabe en caché)
+    const std::size_t nr = std::size_t(1) << 24;
+    std::vector<double> r(nr);
+    for (std::size_t k = 0; k < nr; ++k) r[k] = std::sin(1e-3 * double(k));
+    double s = 0;
+    double t = mejor_s([&] { s = numlab::suma(r); }, 5);
+    std::printf("suma %.4f %.3f %.3f %.10e\n", t * 1e9 / nr, nr / t * 1e-9, 8.0 * nr / t * 1e-9, s);
+    std::vector<double> w(nr);                          // techo de memoria: copiar lee 8 y escribe 8 bytes
+    t = mejor_s([&] { std::copy(r.begin(), r.end(), w.begin()); }, 5);
+    std::printf("copia %.4f 0 %.3f %.10e\n", t * 1e9 / nr, 16.0 * nr / t * 1e-9, w[nr / 2]);
+
+    // stencil: rejilla 2048 x 2048 (32 MiB por matriz)
+    const std::size_t n = 2048, pts = (n - 2) * (n - 2);
+    Matrix<double> u(n, n), v(n, n);
+    std::vector<std::vector<double>> uu(n, std::vector<double>(n)), vv(n, std::vector<double>(n));
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) uu[i][j] = u(i, j) = std::sin(0.01 * double(i)) * std::cos(0.02 * double(j));
+    t = mejor_s([&] { numlab::jacobi(u, v); }, 7);
+    double cs = 0;
+    for (double q : v.plano()) cs += q;
+    std::printf("jacobi %.4f %.3f %.3f %.10e\n", t * 1e9 / pts, 4.0 * pts / t * 1e-9, 16.0 * pts / t * 1e-9, cs);
+    t = mejor_s([&] { numlab::jacobi_vv(uu, vv); }, 7);
+    cs = 0;
+    for (auto& f : vv) for (double q : f) cs += q;
+    std::printf("jacobi_vv %.4f %.3f %.3f %.10e\n", t * 1e9 / pts, 4.0 * pts / t * 1e-9, 16.0 * pts / t * 1e-9, cs);
+
+    // filas cortas: 2^21 filas de 4 columnas, construir y sumar todo
+    const std::size_t fc = std::size_t(1) << 21, cc = 4;
+    double sc = 0, svv = 0;
+    double tb_c = mejor_s([&] { Matrix<double> a(fc, cc, 1.0); sc = a(fc - 1, cc - 1); }, 3);
+    double tb_v = mejor_s([&] { std::vector<std::vector<double>> a(fc, std::vector<double>(cc, 1.0)); svv = a[fc - 1][cc - 1]; }, 3);
+    Matrix<double> ac(fc, cc, 1.0);
+    std::vector<std::vector<double>> av(fc, std::vector<double>(cc, 1.0));
+    double ts_c = mejor_s([&] { sc = numlab::suma(ac.plano()); }, 7);
+    double ts_v = mejor_s([&] { svv = 0; for (auto& f : av) for (double q : f) svv += q; }, 7);
+    std::printf("cortas %.4f %.4f %.4f %.4f %.1f %.1f\n", ts_c * 1e9 / (fc * cc), ts_v * 1e9 / (fc * cc),
+                tb_c * 1e3, tb_v * 1e3, sc, svv);
+
+    // N cuerpos: 2048 cuerpos, 2048^2 interacciones de 20 flops
+    const std::size_t nb = 2048;
+    std::vector<double> x(nb), y(nb), z(nb), m(nb), ax(nb), ay(nb), az(nb);
+    for (std::size_t k = 0; k < nb; ++k) {
+        x[k] = std::cos(0.7 * double(k)); y[k] = std::sin(1.3 * double(k)); z[k] = std::cos(2.9 * double(k) + 1.0);
+        m[k] = 1.0 / double(nb);
+    }
+    t = mejor_s([&] { numlab::aceleraciones(x, y, z, m, ax, ay, az, 1e-4); }, 5);
+    double ca = 0;
+    for (std::size_t k = 0; k < nb; ++k) ca += std::fabs(ax[k]) + std::fabs(ay[k]) + std::fabs(az[k]);
+    double pares = double(nb) * double(nb);
+    std::printf("nbody %.4f %.3f 0 %.10e\n", t * 1e9 / pares, 20.0 * pares / t * 1e-9, ca);
+}
+''')
+
+# Configuraciones de CMake: Debug es -O0 (solo -g), RelWithDebInfo -O2 y Release -O3.
+CONFIGS = [("Debug (-O0)", "Debug", False, ""), ("RelWithDebInfo (-O2)", "RelWithDebInfo", False, ""),
+           ("Release (-O3)", "Release", False, ""), ("Release + native", "Release", True, ""),
+           ("native + fast-math", "Release", True, "-ffast-math")]
+P = LAB / "proyecto"
+tiene_cmake = sh("command -v cmake").returncode == 0
+res_cpp = {}
+for k, (nombre, tipo, nativo, extra) in enumerate(CONFIGS):
+    b = f"build{k}"
+    if tiene_cmake:
+        r = sh(f"cmake -S . -B {b} -DCMAKE_BUILD_TYPE={tipo} -DNUMLAB_NATIVE={'ON' if nativo else 'OFF'} "
+               f"-DCMAKE_CXX_FLAGS='{extra}' > /dev/null && cmake --build {b} -j 4 > /dev/null", cwd=P)
+    else:   # lo mismo a mano: compilar cada unidad de traducción, archivar y enlazar
+        fl = {"Debug": "-g", "RelWithDebInfo": "-O2 -g -DNDEBUG", "Release": "-O3 -DNDEBUG"}[tipo]
+        fl += (" -march=native" if nativo else "") + " " + extra
+        r = sh(f"mkdir -p {b} && g++ -std=c++20 {fl} -Iinclude -c src/kernels.cpp -o {b}/kernels.o && "
+               f"ar rcs {b}/libnumlab.a {b}/kernels.o && g++ -std=c++20 {fl} -Iinclude src/bench.cpp "
+               f"{b}/libnumlab.a -o {b}/bench", cwd=P)
+    assert r.returncode == 0, r.stderr[-1500:]
+    salida = sh(f"./{b}/bench", cwd=P).stdout
+    res_cpp[nombre] = {l.split()[0]: [float(v) for v in l.split()[1:]] for l in salida.splitlines()}
+r = sh("nm build2/libnumlab.a | grep ' T ' | grep suma; nm -C build2/libnumlab.a | grep ' T ' | grep -E 'suma|jacobi\\('", cwd=P)
+print("Símbolos que define libnumlab.a (nm, primero tal cual y después descodificados con -C):\n" + r.stdout)
+print(f"Compilado con {'CMake' if tiene_cmake else 'g++ directamente (no hay CMake)'}. "
+      "ns por elemento (suma), por punto (Jacobi) o por interacción (N cuerpos), y GFLOP/s:")
+print(f"  {'configuración':22s}{'suma':>16s}{'Jacobi':>16s}{'N cuerpos':>17s}")
+for nombre, d in res_cpp.items():
+    print(f"  {nombre:22s}" + "".join(f"{d[k][0]:8.3f} ({d[k][1]:5.2f})" for k in ("suma", "jacobi", "nbody")))
+c = res_cpp["Release (-O3)"]
+print(f"\nMatrix contigua frente a vector<vector<double>>, en Release (-O3):")
+print(f"  Jacobi 2048 x 2048: {c['jacobi'][0]:.3f} frente a {c['jacobi_vv'][0]:.3f} ns por punto")
+print(f"  2^21 filas de 4: sumar {c['cortas'][0]:.3f} frente a {c['cortas'][1]:.3f} ns por elemento; "
+      f"construir {c['cortas'][2]:.1f} frente a {c['cortas'][3]:.1f} ms")
+print(f"Comprobación (deben coincidir entre configuraciones salvo redondeo): suma {c['suma'][3]:.6e}, "
+      f"Jacobi {c['jacobi'][3]:.6e}, N cuerpos {c['nbody'][3]:.6e}")
+
+# Qué bucles dice gcc que ha vectorizado, con y sin -ffast-math (el informe, no el ensamblador)
+fuente = (P / "src" / "kernels.cpp").read_text(encoding="utf-8").splitlines()
+for extra in ("", "-ffast-math"):
+    r = sh(f"g++ -std=c++20 -O3 -march=native {extra} -Iinclude -fopt-info-vec-optimized -c src/kernels.cpp -o /dev/null", cwd=P)
+    lineas = sorted({int(q) for q in re.findall(r"kernels\.cpp:(\d+):\d+: optimized: loop vectorized", r.stderr)})
+    print(f"\nBucles que el informe da por vectorizados con -O3 -march=native {extra}:")
+    for q in lineas:
+        print(f"  línea {q:2d}: {fuente[q - 1].strip()}")
+```
+
+Ahora lo mismo en Python puro y en NumPy, con las mismas entradas. Python puro se mide con tamaños más pequeños (el coste por unidad de trabajo no depende del tamaño) y NumPy con los mismos que C++. La celda compara además los resultados con los de C++ y sitúa los kernels limitados por memoria bajo el techo del roofline, usando como ancho de banda el mejor que midió la copia de 128 MiB.
+
+```python run runtime=local title="Python puro, NumPy y C++ con las mismas entradas"
+import time
+import numpy as np
+
+def mejor_s(f, rep=3):
+    ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); ts.append(time.perf_counter() - t0)
+    return min(ts)
+
+# --- mismas entradas que bench.cpp ---
+r = np.sin(1e-3 * np.arange(1 << 24))
+n = 2048
+i, j = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+u = np.sin(0.01 * i) * np.cos(0.02 * j)
+nb = 2048
+k = np.arange(nb)
+x, y, z = np.cos(0.7 * k), np.sin(1.3 * k), np.cos(2.9 * k + 1.0)
+m = np.full(nb, 1.0 / nb)
+eps2 = 1e-4
+
+def jacobi_np(u):
+    v = np.zeros_like(u)
+    v[1:-1, 1:-1] = 0.25 * (u[:-2, 1:-1] + u[2:, 1:-1] + u[1:-1, :-2] + u[1:-1, 2:])
+    return v
+
+def acel_np(x, y, z, m):
+    dx, dy, dz = x[None, :] - x[:, None], y[None, :] - y[:, None], z[None, :] - z[:, None]
+    inv = 1.0 / np.sqrt(dx * dx + dy * dy + dz * dz + eps2)
+    s = m[None, :] * inv * inv * inv
+    return (s * dx).sum(1), (s * dy).sum(1), (s * dz).sum(1)
+
+# --- Python puro, con tamaños menores (el coste por unidad no depende del tamaño) ---
+rl = r[: 1 << 20].tolist()
+def suma_py(xs):
+    s = 0.0
+    for v in xs:
+        s += v
+    return s
+nl = 256
+ul = u[:nl, :nl].tolist()
+def jacobi_py(u):
+    n = len(u)
+    v = [[0.0] * n for _ in range(n)]
+    for a in range(1, n - 1):
+        for b in range(1, n - 1):
+            v[a][b] = 0.25 * (u[a - 1][b] + u[a + 1][b] + u[a][b - 1] + u[a][b + 1])
+    return v
+npy = 256
+xl, yl, zl, ml = (q[:npy].tolist() for q in (x, y, z, m))
+def acel_py(x, y, z, m):
+    n = len(x); ax = [0.0] * n; ay = [0.0] * n; az = [0.0] * n
+    for a in range(n):
+        sx = sy = sz = 0.0
+        for b in range(n):
+            dx, dy, dz = x[b] - x[a], y[b] - y[a], z[b] - z[a]
+            inv = 1.0 / (dx * dx + dy * dy + dz * dz + eps2) ** 0.5
+            s = m[b] * inv * inv * inv
+            sx += s * dx; sy += s * dy; sz += s * dz
+        ax[a], ay[a], az[a] = sx, sy, sz
+    return ax, ay, az
+
+pts = (n - 2) ** 2
+t = {
+    "Python puro": [mejor_s(lambda: suma_py(rl)) * 1e9 / len(rl),
+                    mejor_s(lambda: jacobi_py(ul)) * 1e9 / (nl - 2) ** 2,
+                    mejor_s(lambda: acel_py(xl, yl, zl, ml), 2) * 1e9 / npy ** 2],
+    "NumPy": [mejor_s(lambda: r.sum(), 5) * 1e9 / r.size,
+              mejor_s(lambda: jacobi_np(u), 5) * 1e9 / pts,
+              mejor_s(lambda: acel_np(x, y, z, m), 3) * 1e9 / nb ** 2],
+}
+for nombre in ("Debug (-O0)", "Release (-O3)", "Release + native", "native + fast-math"):
+    t[f"C++ {nombre}"] = [res_cpp[nombre][q][0] for q in ("suma", "jacobi", "nbody")]
+
+ax, ay, az = acel_np(x, y, z, m)
+ref_np = {"suma": r.sum(), "jacobi": jacobi_np(u).sum(), "nbody": (np.abs(ax) + np.abs(ay) + np.abs(az)).sum()}
+print("Mismos resultados que C++: mayor diferencia relativa con NumPy entre las cinco configuraciones,")
+print("fast-math incluida (C++ imprime 11 cifras, así que el mínimo visible es del orden de 1e-11):")
+print("  " + ", ".join(f"{nom} {max(abs(res_cpp[c][q][3] - v) / abs(v) for c in res_cpp):.1e}"
+                       for (q, v), nom in zip(ref_np.items(), ("suma", "Jacobi", "N cuerpos"))))
+ref = t["C++ Release + native"]
+print(f"\nns por unidad de trabajo y, entre paréntesis, cuántas veces más lento que C++ Release + native:")
+print(f"  {'':28s}{'suma':>18s}{'Jacobi':>18s}{'N cuerpos':>20s}")
+for nombre, v in t.items():
+    print(f"  {nombre:28s}" + "".join(f"{a:10.3f} ({a / b:6.1f})" for a, b in zip(v, ref)))
+
+bw = max(res_cpp[c]["copia"][2] for c in res_cpp)        # el mejor de las cinco medidas de la copia
+print(f"\nTecho de memoria medido (copiar 128 MiB): {bw:.1f} GB/s con un hilo.")
+for q, inten, nom in (("suma", 1 / 8, "suma, 1/8 flop/B"), ("jacobi", 4 / 16, "Jacobi, 1/4 flop/B")):
+    mejor = max(res_cpp[c][q][1] for c in res_cpp)
+    print(f"  {nom}: techo {inten * bw:.2f} GFLOP/s; lo mejor medido {mejor:.2f} GFLOP/s ({mejor / (inten * bw):.0%})")
+nb_best = max(res_cpp[c]["nbody"][1] for c in res_cpp)
+print(f"  N cuerpos: unas {nb:d} interacciones por cuerpo leídas de caché; lo mejor medido {nb_best:.1f} GFLOP/s")
+```
+
+Las cifras exactas cambian de una ejecución a otra (la máquina de referencia se comparte con otros procesos), pero la estructura es estable. En la ejecución de verificación de la lección salió esto:
+
+- **Python puro frente a C++** (`Release + native`): 23 veces más lento en la suma, 116 en el stencil y 131 en $N$ cuerpos. Cada iteración de Python crea y destruye objetos `float`, busca nombres en diccionarios y despacha cada operación en tiempo de ejecución; la próxima lección mide ese <Ref to="m09.interpreter-overhead">sobrecoste del intérprete</Ref>.
+- **NumPy frente a C++**: empatados en la suma (1.0 veces), porque `r.sum()` ya es un bucle compilado sobre datos contiguos; 14 veces más lento en el stencil y otras 14 en $N$ cuerpos. No es que NumPy calcule despacio, es que cada operación es una pasada completa sobre la memoria con un array temporal: el stencil crea cuatro vistas y tres temporales de 32 MiB, y la versión de $N$ cuerpos materializa matrices $2048\times 2048$ de diferencias. NumPy se ejecuta en Python de Windows y C++ en WSL, y el coste de reservar memoria nueva para cada temporal también entra en la cuenta.
+- **Debug frente a Release**: `Debug` fue entre 7 y 14 veces más lento que `Release (-O3)` según el kernel. La configuración por defecto de muchos proyectos es la que no quieres para medir.
+- **`-O2`, `-O3` y `-march=native` quedan cerca entre sí** (a menos de un factor 1.5) y lejísimos de `-O0`, y la razón de que no haya otro salto es distinta en cada kernel. La suma en `double` sin `-ffast-math` es una cadena de sumas dependientes: está limitada por la latencia de la suma, no por la memoria (en la figura del compilador, `suma` tarda lo mismo en L1 que en RAM). El stencil está limitado por la memoria. Y en $N$ cuerpos el bucle interno es una reducción sobre `j` que, igual que la suma, gcc no reordena sin permiso: al final de la celda de CMake, el informe de vectorización (`-fopt-info-vec`) solo cita ese bucle cuando se añade `-ffast-math`. (El de `suma` aparece en los dos casos, pero ya sabes por la figura del compilador que «vectorizado» puede significar una reducción en orden que no gana nada.)
+- **`-ffast-math`** acelera $N$ cuerpos algo más de un 50 % (13.1 GFLOP/s frente a 8.4 con `Release + native`), porque ahora sí vectoriza la reducción interna. La suma de 128 MiB baja de 0.68 a 0.32 ns por elemento: con ocho acumuladores independientes deja de esperar a la latencia de cada suma y pasa a estar limitada por la memoria. La celda compara además las sumas de comprobación de las cinco configuraciones, `-ffast-math` incluida, con las de NumPy, y coinciden en todas las cifras que imprime C++ (diferencias relativas de $10^{-11}$ como mucho): aquí la reasociación es inocua, porque el redondeo de estos kernels apenas depende del orden. En la suma de Kahan no lo era.
+- **Roofline.** Con la copia de 128 MiB a 39.1 GB/s como techo de memoria, la mejor suma (la de `-ffast-math`) alcanzó un 64 % del techo y el mejor stencil un 61 %. Para el stencil hay una explicación cuantitativa: la cuenta de 16 bytes por punto ignora que, antes de escribir `v`, la caché lee su línea (*write-allocate*), así que el tráfico real es de 24 bytes por punto y el techo efectivo es dos tercios del calculado, unos 6.5 GFLOP/s. Los 5.96 GFLOP/s medidos son el 91 % de ese techo efectivo: el stencil mueve unos 36 GB/s, casi todo el ancho de banda. La medida del techo con un hilo también varía de una ejecución a otra en una máquina compartida, y por eso conviene repetirla junto a cada experimento, como hace la celda. La suma sin `-ffast-math` (1.5 GFLOP/s) se queda en un 30 % del techo por la latencia de su cadena de dependencias. $N$ cuerpos tiene una intensidad aritmética alta (los 2048 cuerpos caben en caché y cada interacción son 20 flops contando la raíz y la división como una cada una), así que está limitado por el cómputo; la raíz y la división son mucho más caras que una suma, y por eso queda lejos del pico de FMA de un núcleo.
+
+### Qué hace el compilador con cada flag
+
+La última celda del laboratorio genera los datos de la figura del compilador: compila los cinco kernels con cada juego de flags, extrae del `.s` el ensamblador de cada función y su bucle interno (de una etiqueta al salto condicional que vuelve a ella), guarda el informe de `-fopt-info-vec` y mide cada variante en L1 y en RAM, con el mejor de tres procesos de 15 medidas. El kernel se compila en una unidad de traducción aparte del programa de medida, para que los flags afecten solo a él y el compilador no pueda integrarlo en el bucle de medida. La figura muestra el fichero `explorer.json` que escribió una ejecución en la máquina de referencia. Al repetirla, incluso allí, los tiempos cambian (es una máquina compartida) y la estructura del ensamblador no: en la ejecución de verificación de la lección, los bucles calientes tuvieron exactamente las mismas instrucciones que en la figura. En tu máquina, compara sobre todo los cocientes entre flags.
+
+```python run runtime=local title="Qué hace el compilador con cada flag"
+KERNELS = r'''
+#include <cstddef>
+extern "C" {
+float suma(const float* x, std::size_t n) {
+    float s = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) s += x[i];
+    return s;
+}
+float kahan(const float* x, std::size_t n) {
+    float s = 0.0f, c = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) {
+        float y = x[i] - c;
+        float t = s + y;
+        c = (t - s) - y;   // lo que se perdió al redondear s + y
+        s = t;
+    }
+    return s;
+}
+void saxpy(float a, const float* x, float* y, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) y[i] = a * x[i] + y[i];
+}
+void saxpy_restrict(float a, const float* __restrict x, float* __restrict y, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) y[i] = a * x[i] + y[i];
+}
+void leaky_relu(const float* x, float* y, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+        if (x[i] > 0.0f) y[i] = x[i];
+        else             y[i] = 0.01f * x[i];
+    }
+}
+}
+'''
+
+BENCH = r'''
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <vector>
+extern "C" {
+float suma(const float*, std::size_t);
+float kahan(const float*, std::size_t);
+void saxpy(float, const float*, float*, std::size_t);
+void saxpy_restrict(float, const float*, float*, std::size_t);
+void leaky_relu(const float*, float*, std::size_t);
+}
+template <class F> double ns_por_elemento(F f, std::size_t n) {
+    using reloj = std::chrono::steady_clock;
+    std::size_t veces = std::max<std::size_t>(1, (1u << 25) / n);   // unos 32 M elementos por medida
+    double mejor = 1e300;
+    for (int t = 0; t < 15; ++t) {                                     // mejor de 15 medidas
+        auto t0 = reloj::now();
+        for (std::size_t k = 0; k < veces; ++k) f();
+        double ns = std::chrono::duration<double, std::nano>(reloj::now() - t0).count();
+        mejor = std::min(mejor, ns / double(veces * n));
+    }
+    return mejor;
+}
+int main(int argc, char** argv) {
+    std::size_t n = std::strtoull(argv[1], nullptr, 10);
+    std::mt19937 gen(42);
+    std::uniform_real_distribution<float> U(0.0f, 1.0f);
+    std::vector<float> x(n), y(n), z(n);
+    for (auto& v : x) v = U(gen);
+    for (std::size_t i = 0; i < n; ++i) z[i] = 2.0f * x[i] - 1.0f;
+    double ref = 0.0, c = 0.0;                                       // referencia: Kahan en double
+    for (float v : x) { double yy = v - c, t = ref + yy; c = (t - ref) - yy; ref = t; }
+    volatile float sumidero = 0;
+    float rs = suma(x.data(), n), rk = kahan(x.data(), n);
+    std::printf("suma %.4f %.6e %.17g\n", ns_por_elemento([&] { sumidero = suma(x.data(), n); }, n), (rs - ref) / ref, double(rs));
+    std::printf("kahan %.4f %.6e %.17g\n", ns_por_elemento([&] { sumidero = kahan(x.data(), n); }, n), (rk - ref) / ref, double(rk));
+    std::printf("saxpy %.4f 0 0\n", ns_por_elemento([&] { saxpy(1e-3f, x.data(), y.data(), n); }, n));
+    std::printf("saxpy_restrict %.4f 0 0\n", ns_por_elemento([&] { saxpy_restrict(1e-3f, x.data(), y.data(), n); }, n));
+    std::printf("leaky_relu %.4f 0 0\n", ns_por_elemento([&] { leaky_relu(z.data(), y.data(), n); }, n));
+    for (auto& v : z) v = std::fabs(v);                               // misma función, rama predecible
+    std::printf("relu_positivos %.4f 0 0\n", ns_por_elemento([&] { leaky_relu(z.data(), y.data(), n); }, n));
+    std::printf("ref %.17g\n", ref);
+}
+'''
+
+FLAGS = ["-O0", "-O2", "-O3", "-O3 -march=native", "-O3 -march=native -ffast-math"]
+FUNCS = ["suma", "kahan", "saxpy", "saxpy_restrict", "leaky_relu"]
+escribe("flags/kernels.cpp", KERNELS)
+escribe("flags/bench.cpp", BENCH)
+d = LAB / "flags"
+
+def funciones_asm(s):
+    """Separa el .s por función y quita directivas: queda lo que verías en Compiler Explorer."""
+    out, actual = {}, None
+    for linea in s.splitlines():
+        m = re.match(r"^([A-Za-z_]\w*):", linea)
+        if m and m.group(1) in FUNCS:
+            actual = m.group(1); out[actual] = []; continue
+        if actual is None:
+            continue
+        t = linea.strip()
+        if t.startswith(".size") or t.startswith(".LFE"):
+            actual = None; continue
+        if re.match(r"^\.L\w+:", t) and not t.startswith(".LFB"):
+            out[actual].append(t)
+        elif t and not t.startswith(".") and not t.startswith("#"):
+            out[actual].append("    " + re.sub(r"\s+", " ", t))
+    return out
+
+VECT = re.compile(r"ymm|\bv?(add|sub|mul|div|max|min|blendv|cmp\w*|f\w*madd\w*)p[sd]\b")
+es_vectorial = lambda l: bool(VECT.search(l))   # operación empaquetada (varios carriles a la vez)
+
+def bucle_caliente(lineas):
+    """El bucle interno: de una etiqueta al salto condicional que vuelve a ella. Si hay varios, el más vectorial."""
+    pos = {l[:-1]: i for i, l in enumerate(lineas) if l.endswith(":")}
+    bucles = []
+    for j, l in enumerate(lineas):
+        m = re.match(r"\s+j(?!mp)\w+ (\.L\w+)$", l)
+        # salto hacia atrás sin un ret en medio: es un bucle, no un salto a la salida
+        if m and m.group(1) in pos and pos[m.group(1)] < j and not any(
+                lineas[k].strip() == "ret" for k in range(pos[m.group(1)], j)):
+            bucles.append((pos[m.group(1)], j))
+    if not bucles:
+        return None
+    vec = lambda b: sum(es_vectorial(lineas[k]) for k in range(b[0], b[1] + 1))
+    return max(bucles, key=lambda b: (vec(b), -(b[1] - b[0])))
+
+# líneas del fuente que pertenecen a cada función, para repartir el informe de vectorización
+_lin = KERNELS.splitlines()
+_ini = {f: next(i + 1 for i, l in enumerate(_lin) if re.search(rf"\b{f}\(", l)) for f in FUNCS}
+_ord = sorted(_ini.values()) + [len(_lin) + 1]
+rango = {f: (a, _ord[_ord.index(a) + 1]) for f, a in _ini.items()}
+
+datos = {"cpu": "", "compilador": "", "flags": FLAGS, "funcs": {}}
+datos["compilador"] = sh("g++ --version | head -1").stdout.strip()
+datos["cpu"] = sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2").stdout.strip()
+for k, fl in enumerate(FLAGS):
+    r = sh(f"g++ -std=c++20 {fl} -fno-asynchronous-unwind-tables -masm=intel -S kernels.cpp -o k{k}.s "
+           f"-fopt-info-vec-optimized-missed 2> vec{k}.txt && g++ -std=c++20 {fl} -c kernels.cpp -o k{k}.o && "
+           f"g++ -std=c++20 -O2 bench.cpp k{k}.o -o bench{k}", cwd=d)
+    assert r.returncode == 0, r.stderr
+    asm = funciones_asm((d / f"k{k}.s").read_text(encoding="utf-8"))
+    informe = (d / f"vec{k}.txt").read_text(encoding="utf-8")
+    for f in FUNCS:
+        lin = asm[f]
+        b = bucle_caliente(lin)
+        e = datos["funcs"].setdefault(f, {"asm": [], "loop": [], "vec": [], "t_l1": [], "t_ram": [], "err": []})
+        e["asm"].append(lin)
+        e["loop"].append(list(b) if b else None)
+    for f in FUNCS:
+        a, b = rango[f]
+        notas = []
+        for l in informe.splitlines():
+            m = re.match(r"kernels\.cpp:(\d+):\d+: (.*)", l)
+            if m and a <= int(m.group(1)) < b and m.group(2) not in notas:
+                notas.append(m.group(2))
+        datos["funcs"][f]["vec"].append(notas)
+    for n, clave in ((4096, "t_l1"), (1 << 24, "t_ram")):
+        # tres procesos y el mínimo de cada medida: la máquina puede estar ocupada con otras cosas
+        mejor = {}
+        for _ in range(3):
+            for linea in sh(f"./bench{k} {n}", cwd=d).stdout.splitlines():
+                p = linea.split()
+                if p[0] != "ref":
+                    t, e = float(p[1]), float(p[2])
+                    mejor[p[0]] = (min(t, mejor.get(p[0], (1e9, 0))[0]), e)
+        for f in FUNCS:
+            datos["funcs"][f][clave].append(mejor[f][0])
+            if clave == "t_ram" and f in ("suma", "kahan"):
+                datos["funcs"][f]["err"].append(mejor[f][1])
+        if clave == "t_ram":
+            datos.setdefault("relu_pos", []).append(mejor["relu_positivos"][0])
+
+print(f"{datos['compilador']} en {datos['cpu']}")
+print("Por kernel y flags: ns por elemento con n = 4096 (en L1) y n = 16 M (en RAM), error relativo")
+print("de las sumas con n = 16 M e instrucciones del bucle caliente (las vectoriales entre paréntesis).")
+for f in FUNCS:
+    e = datos["funcs"][f]
+    print(f"\n{f}")
+    for k, fl in enumerate(FLAGS):
+        lin, b = e["asm"][k], e["loop"][k]
+        cuerpo = lin[b[0] + 1:b[1] + 1] if b else []
+        nv = sum(es_vectorial(l) for l in cuerpo)
+        err = f"  err {e['err'][k]:+.1e}" if e["err"] else ""
+        print(f"  {fl:29s} {e['t_l1'][k]:6.3f} | {e['t_ram'][k]:6.3f} ns{err}  bucle {len(cuerpo):2d} ({nv:2d})")
+print("\nleaky_relu con n = 16 M y todos los x > 0 (la rama siempre va al mismo lado): " +
+      ", ".join(f"{fl} {t:.3f} ns" for fl, t in zip(FLAGS, datos["relu_pos"])))
+(LAB / "flags" / "explorer.json").write_text(json.dumps(datos), encoding="utf-8")
+```
+
+Los otros dos efectos de `-ffast-math` de los que habla la lección, la comprobación de NaN que desaparece y los subnormales que se vuelven cero aunque solo se enlace con la opción, se ven con dos programas de tres líneas:
+
+```python run runtime=local title="-ffast-math fuera del bucle: NaN y subnormales"
+escribe("fm/nan.cpp", r'''#include <cmath>
+bool es_nan(double x) { return std::isnan(x); }
+''')
+escribe("fm/subnormal.cpp", r'''#include <cstdio>
+int main(int argc, char**) {
+    volatile double x = 1e-310 * argc;          // un subnormal (lección 1), calculado en tiempo de ejecución
+    std::printf("1e-310 * 1 = %g\n", x * 1.0);
+}
+''')
+d = LAB / "fm"
+for fl in ("-O2", "-O2 -ffast-math"):
+    r = sh(f"g++ {fl} -masm=intel -fno-asynchronous-unwind-tables -S nan.cpp -o - | "
+           "sed -n '/^_Z6es_nand:/,/ret/p' | grep -v -E '^_Z|endbr64|^\\s*\\.'", cwd=d)
+    print(f"es_nan con {fl}:  " + " ; ".join(l.strip() for l in r.stdout.splitlines()))
+print()
+casos = [("sin -ffast-math", "-O2", "-O2"),
+         ("-ffast-math al compilar y enlazar", "-O2 -ffast-math", "-ffast-math"),
+         ("-ffast-math solo al enlazar", "-O2", "-ffast-math")]
+for nombre, fc, fe in casos:
+    r = sh(f"g++ {fc} -c subnormal.cpp -o s.o && g++ {fe} s.o -o s && ./s", cwd=d)
+    print(f"{nombre:34s} {r.stdout.strip()}")
+```
+
+### Plantillas y Eigen en el laboratorio
+
+La celda de plantillas instancia `suma_kahan` para `float` y para `double`, lista los símbolos de las dos instancias, enseña el tipo de una expresión de Eigen y resuelve un sistema lineal con LU con <Ref to="m09.partial-pivoting">pivoteo parcial</Ref>. Si Eigen no está instalado (`sudo apt install libeigen3-dev`), descarga sus cabeceras, que son unos pocos MiB.
+
+```python run runtime=local title="Plantillas y Eigen"
+import tarfile, urllib.request
+
+# Eigen es solo cabeceras: si no está en el sistema, se descarga la versión 3.4.0 junto al laboratorio.
+eig = LAB / "eigen-3.4.0"
+if sh("test -f /usr/include/eigen3/Eigen/Dense").returncode == 0:
+    INC = "-I/usr/include/eigen3"
+else:
+    if not (eig / "Eigen" / "Dense").exists():
+        url = "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz"
+        tgz = LAB / "eigen-3.4.0.tar.gz"
+        urllib.request.urlretrieve(url, tgz)
+        with tarfile.open(tgz) as t:
+            t.extractall(LAB, members=[m for m in t.getmembers() if m.name.startswith("eigen-3.4.0/Eigen/")],
+                         filter="data")
+        tgz.unlink()
+    INC = "-Ieigen-3.4.0"
+
+escribe("plantillas.cpp", r'''#include <Eigen/Dense>
+#include <chrono>
+#include <concepts>
+#include <cstdio>
+#include <cxxabi.h>
+#include <span>
+#include <typeinfo>
+#include <vector>
+
+// Una sola definición genérica; el compilador genera una versión por cada T que se use.
+template <std::floating_point T>
+T suma_kahan(std::span<const T> x) {
+    T s = 0, c = 0;
+    for (T v : x) { T y = v - c; T t = s + y; c = (t - s) - y; s = t; }
+    return s;
+}
+
+// La forma ingenua de sumar vectores: cada + devuelve un vector nuevo.
+std::vector<double> operator+(const std::vector<double>& a, const std::vector<double>& b) {
+    std::vector<double> r(a.size());
+    for (std::size_t i = 0; i < a.size(); ++i) r[i] = a[i] + b[i];
+    return r;
+}
+
+template <class F> double mejor_ms(F f) {
+    double m = 1e300;
+    for (int r = 0; r < 7; ++r) {
+        auto t0 = std::chrono::steady_clock::now(); f();
+        m = std::min(m, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return m;
+}
+
+int main() {
+    std::vector<float> xf(10'000'000, 0.1f);
+    std::vector<double> xd(10'000'000, 0.1);
+    float ingenua = 0.0f;
+    for (float v : xf) ingenua += v;
+    std::printf("10^7 veces 0.1: suma_kahan<float> %.4f, suma_kahan<double> %.4f, bucle ingenuo en float %.4f\n",
+                double(suma_kahan<float>(xf)), suma_kahan<double>(xd), double(ingenua));
+
+    using Eigen::VectorXd;
+    const int n = 1 << 22;
+    VectorXd a = VectorXd::LinSpaced(n, 0.0, 1.0), b = a.array().sin().matrix(), c = a.array().cos().matrix(), d(n);
+    auto expr = a + b + c;                              // aún no se ha calculado nada
+    int st;
+    char* nombre = abi::__cxa_demangle(typeid(expr).name(), nullptr, nullptr, &st);
+    std::printf("tipo de a + b + c: %.150s...\n", nombre);
+    std::printf("sizeof(expr) = %zu bytes (referencias a los operandos, no %zu bytes de datos)\n", sizeof(expr), sizeof(double) * n);
+    std::free(nombre);
+
+    std::vector<double> va(a.data(), a.data() + n), vb(b.data(), b.data() + n), vc(c.data(), c.data() + n), vd;
+    double te = mejor_ms([&] { d = a + b + c; });
+    double tv = mejor_ms([&] { vd = va + vb + vc; });
+    std::printf("d = a + b + c con n = 2^22: Eigen %.2f ms (un bucle), vector con operator+ %.2f ms (dos bucles y un temporal)\n", te, tv);
+
+    Eigen::MatrixXd A = Eigen::MatrixXd::Random(500, 500) + 500.0 * Eigen::MatrixXd::Identity(500, 500);
+    VectorXd x0 = VectorXd::Ones(500), rhs = A * x0;
+    VectorXd x = A.partialPivLu().solve(rhs);
+    std::printf("A x = b con LU con pivoteo parcial (n = 500): error relativo %.1e, residuo relativo %.1e\n",
+                (x - x0).norm() / x0.norm(), (A * x - rhs).norm() / rhs.norm());
+}
+''')
+r = sh(f"g++ -std=c++20 -O3 -march=native -DNDEBUG {INC} plantillas.cpp -o plantillas && ./plantillas")
+print(r.stdout if r.returncode == 0 else r.stderr[-2000:])
+# Sin optimizar, las instancias no se integran en main y se ven como símbolos (W: débiles, por si
+# otra unidad de traducción instancia lo mismo; el enlazador se queda con una).
+r = sh(f"g++ -std=c++20 -O0 {INC} -c plantillas.cpp -o p0.o && nm -C p0.o | grep suma_kahan")
+print("Instancias de la plantilla en el objeto (-O0):\n" + r.stdout)
+```
+
+Con diez millones de sumandos iguales a `0.1f`, el bucle ingenuo en `float` da 1087937 en lugar de un millón: un error del 8.8 %. Cuando la suma es grande, cada `s + 0.1f` se redondea al múltiplo más cercano del espaciado de los `float` en ese tramo, y el redondeo deja de ser aleatorio: entre $2^{17}$ y $2^{18}$ cada paso suma exactamente $0.09375$, y por encima de $2^{20}$, $0.125$. (Lo puedes comprobar con `np.cumsum` en `float32`, que reproduce el 1087937.) La misma plantilla de Kahan, instanciada en `float`, da exactamente el millón (el valor exacto de la suma de los `0.1f` guardados, $1000000.0149\ldots$, redondeado a `float`). El sistema de $500\times 500$ se resuelve con un error relativo del orden de $10^{-16}$, como corresponde a una matriz bien condicionada.
+
+## Laboratorio 2: los sanitizers como red de seguridad
+
+Las celdas usan g++ con `-fsanitize=address,undefined`. Si trabajas con MSVC en Windows, `/fsanitize=address` (con `/Zi` para tener líneas en el informe) da el mismo AddressSanitizer; UBSan no existe allí, así que los errores de desbordamiento con signo tendrás que buscarlos con g++ o clang en WSL.
+
+La primera celda genera los datos de la galería: compila cada caso con `-O0`, con `-O2` y con `-O1 -g -fsanitize=address,undefined`, lo ejecuta con un límite de 2 segundos y extrae las líneas importantes del informe.
+
+```python run runtime=local title="Galería de comportamiento indefinido"
+CASOS = {
+    "desbordamiento": r'''#include <cstdio>
+int main() {
+    int n = 0;
+    for (int i = 1; i > 0; i *= 2)   // ¿cuántas veces se duplica i antes de pasar a negativo?
+        ++n;
+    std::printf("n = %d\n", n);
+}
+''',
+    "fuera_de_rango": r'''#include <cstdio>
+int tabla[4] = {2, 3, 5, 7};
+__attribute__((noinline)) bool esta_en_tabla(int v) {
+    for (int i = 0; i <= 4; ++i)     // <= en lugar de <: lee tabla[4]
+        if (tabla[i] == v) return true;
+    return false;
+}
+int main() { std::printf("esta_en_tabla(42) = %d\n", esta_en_tabla(42)); }
+''',
+    "uso_tras_liberar": r'''#include <cstdio>
+#include <vector>
+int main() {
+    std::vector<double> v = {1.0, 2.0, 3.0};
+    double& primero = v[0];
+    v.push_back(4.0);                // capacidad agotada: v se muda a otro bloque
+    primero = 10.0;
+    std::printf("primero = %g, v[0] = %g\n", primero, v[0]);
+}
+''',
+    "aliasing": r'''#include <cstdio>
+__attribute__((noinline)) int f(int* i, float* x) {
+    *i = 1;
+    *x = 0.0f;                       // si x apunta a *i, sobrescribe sus bits
+    return *i;
+}
+int main() {
+    int a = 0;
+    std::printf("f = %d\n", f(&a, reinterpret_cast<float*>(&a)));
+}
+''',
+}
+VARIANTES = [("-O0", "-O0"), ("-O2", "-O2"),
+             ("ASan + UBSan", "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer")]
+
+def resumen_informe(texto):
+    """Las líneas que importan de un informe de ASan o UBSan."""
+    claves = []
+    for l in texto.splitlines():
+        l = l.strip()
+        if ("runtime error" in l or "ERROR: AddressSanitizer" in l or re.match(r"(READ|WRITE) of size", l)
+                or re.match(r"#0 0x\w+ in ", l) or "is located" in l or "by thread" in l
+                or "SUMMARY:" in l) and "ubsan_data" not in l:
+            l = l.replace(_ruta_wsl(LAB) + "/", "").replace(str(LAB) + "/", "")   # sin rutas largas
+            l = re.sub(r"(\.\./)+src/libsanitizer/\w+/", "", l)
+            l = re.sub(r"\b\w+/(\w+\.cpp:)", r"\1", l)
+            l = re.sub(r"0x[0-9a-f]{6,}", "0x…", l)
+            l = re.sub(r"^==\d+==", "", l)
+            if l not in claves:
+                claves.append(l)
+    return claves[:10]
+
+galeria = {}
+for nombre, codigo in CASOS.items():
+    escribe(f"ub/{nombre}.cpp", codigo)
+    galeria[nombre] = {"codigo": codigo, "salidas": []}
+    for etiqueta, fl in VARIANTES:
+        r = sh(f"g++ -std=c++20 {fl} -Wall -Wextra {nombre}.cpp -o {nombre}.bin 2> {nombre}.warn; "
+               f"cat {nombre}.warn | grep -E 'warning' | head -3; "
+               f"echo '@@'; timeout 2 ./{nombre}.bin; echo \"@@$?\"", cwd=LAB / "ub")
+        avisos, resto = r.stdout.split("@@", 1)
+        salida, codigo_salida = resto.rsplit("@@", 1)
+        codigo_salida = int(codigo_salida.strip() or 0)
+        galeria[nombre]["salidas"].append({
+            "flags": etiqueta, "stdout": salida.strip(), "exit": codigo_salida,
+            "colgado": codigo_salida == 124, "avisos": [re.sub(r"^\S+:\d+:\d+: ", "", a) for a in avisos.strip().splitlines()],
+            "informe": resumen_informe(r.stderr)})
+    print(f"\n== {nombre}")
+    for s in galeria[nombre]["salidas"]:
+        estado = "no termina (cortado a los 2 s)" if s["colgado"] else (s["stdout"] or "(sin salida)")
+        print(f"  {s['flags']:13s} -> {estado}  [código {s['exit']}]")
+        for a in s["avisos"]:
+            print(f"      aviso: {a[:110]}")
+        for l in s["informe"][:4]:
+            print(f"      {l[:110]}")
+(LAB / "ub" / "galeria.json").write_text(json.dumps(galeria, ensure_ascii=False), encoding="utf-8")
+```
+
+La segunda celda es el trabajo real con sanitizers: un programa numérico pequeño (estimar $\pi$ por Monte Carlo con un <Ref to="m09.pseudorandom-generators">generador congruencial</Ref> e histogramar las muestras) con tres errores sembrados. El ciclo es el que seguirás con tu propio código: compilar con los sanitizers, ejecutar, leer el informe, corregir y repetir hasta que el programa termine limpio. La celda aplica las tres correcciones en el orden en que los informes las piden.
+
+```python run runtime=local title="Tres errores sembrados y sus informes"
+MONTECARLO = r'''// montecarlo.cpp: estima pi por Monte Carlo con un generador congruencial y dibuja
+// un histograma de las muestras. Tiene tres errores sembrados.
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+int estado = 12345;
+double uniforme() {                                  // congruencial lineal (lección 17)
+    estado = estado * 1103515245 + 12345;            // ERROR A
+    return ((estado >> 8) & 0xFFFFFF) / 16777216.0;  // 24 bits altos, en [0, 1)
+}
+
+double estima_pi(int n, std::vector<int>& hist) {
+    int dentro = 0;
+    for (int k = 0; k < n; ++k) {
+        double x = uniforme(), y = uniforme();
+        dentro += (x * x + y * y < 1.0);
+        hist[int(x * hist.size())]++;
+    }
+    return 4.0 * dentro / n;
+}
+
+int main() {
+    std::vector<int> hist(10, 0);
+    std::vector<double> lotes = {estima_pi(20000, hist)};
+    const double& anterior = lotes.back();           // ERROR B
+    for (int k = 1; k < 4; ++k) {
+        lotes.push_back(estima_pi(20000, hist));
+        std::printf("lote %d: pi ~ %.4f (cambio %+.4f)\n", k, lotes.back(), lotes.back() - anterior);
+    }
+    for (int b = 0; b <= 10; ++b)                    // ERROR C
+        std::printf("%d ", hist[b]);
+    std::printf("\n");
+}
+'''
+
+# Las tres correcciones, en el orden en que los informes las piden.
+ARREGLOS = [
+    ("int estado = 12345;",
+     "std::uint32_t estado = 12345;                    // sin signo: aritmética módulo 2^32"),
+    ("const double& anterior = lotes.back();           // ERROR B",
+     "double anterior = lotes.back();                  // una copia, no una referencia"),
+    ("b <= 10; ++b)                    // ERROR C",
+     "b < 10; ++b)                     // los índices válidos son 0..9"),
+]
+
+SAN = "-std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+fuente = MONTECARLO
+for paso in range(len(ARREGLOS) + 1):
+    escribe("san/montecarlo.cpp", fuente)
+    r = sh(f"g++ {SAN} montecarlo.cpp -o mc && ./mc", cwd=LAB / "san")
+    informe = resumen_informe(r.stderr)
+    print(f"--- ejecución {paso + 1}: código de salida {r.returncode}")
+    print("    salida: " + " | ".join(r.stdout.strip().splitlines()[-2:]))
+    for l in informe[:4]:
+        print("    " + l[:120])
+    if paso < len(ARREGLOS):
+        viejo, nuevo = ARREGLOS[paso]
+        assert viejo in fuente
+        fuente = fuente.replace(viejo, nuevo)
+        print(f"    corrección: {nuevo.split('//')[0].strip()}")
+```
+
+Léelo como un diario de depuración:
+
+1. **Primera ejecución.** UBSan informa en la línea 9 de que `12345 * 1103515245` no cabe en un `int`: el generador congruencial clásico multiplica en aritmética con signo y desborda en la primera llamada. UBSan informa y deja seguir (es su comportamiento por defecto), y entonces ASan detiene el programa con un `heap-use-after-free`: una lectura de 8 bytes en la línea 29, la que imprime `lotes.back() - anterior`. La corrección del desbordamiento es usar `std::uint32_t`, cuya aritmética es módulo $2^{32}$ por definición.
+2. **Segunda ejecución.** Queda el uso tras liberar, ahora con más detalle: la lectura cae «0 bytes dentro de una región de 8 bytes», el bloque de un `double` que tenía `lotes` cuando se tomó la referencia `anterior`. El primer `push_back` lo realojó. La corrección es guardar una copia del valor.
+3. **Tercera ejecución.** ASan encuentra un `heap-buffer-overflow`: una lectura de 4 bytes «0 bytes después de una región de 40 bytes» en la línea 32. Cuarenta bytes son los 10 `int` del histograma; el bucle `b <= 10` lee el undécimo.
+4. **Cuarta ejecución.** Sin informes: el programa imprime sus estimaciones de $\pi$ y el histograma.
+
+Un detalle práctico: en las ejecuciones que abortan, la salida normal del programa no aparece aunque se hubiera impreso algo antes del error. Cuando la salida estándar va a una tubería, la biblioteca de C la acumula en un búfer, y ASan termina el proceso sin vaciarlo. Si necesitas esa salida para depurar, imprime en `stderr` o vacía el búfer.
+
+## Errores típicos
+
+<Warning title="Representar una matriz como vector de vectores">
+`std::vector<std::vector<double>>` reserva un bloque por fila, añade una indirección por acceso y no se puede entregar a BLAS, LAPACK, NumPy o la GPU sin copiarlo. Con filas cortas, además, gasta más del doble de memoria por elemento útil. Usa un único bloque y calcula el índice, como `Matrix`, o una biblioteca (Eigen, `std::mdspan` de C++23).
+</Warning>
+
+<Warning title="Medir con una compilación de depuración">
+Una configuración `Debug` de CMake (o el `cmake` sin `CMAKE_BUILD_TYPE`, o la configuración por defecto de Visual Studio) compila sin optimizar. En el laboratorio, los mismos tres kernels fueron entre 7 y 14 veces más lentos en `Debug` que en `Release`, y las conclusiones sobre qué es caro cambian: con `-O0` el coste está en ir y volver a la pila, no en la memoria ni en las operaciones. Comprueba siempre los flags con los que mides (`cmake --build build --verbose` los muestra).
+</Warning>
+
+<Warning title="Activar -ffast-math de forma global">
+Rompe la suma de Kahan y cualquier otro algoritmo que dependa del orden de las operaciones de IEEE 754, convierte `std::isnan` en `false` y, al enlazar, pone a cero los subnormales en todo el proceso. Si una reducción necesita velocidad, reasocia a mano con varios acumuladores o activa solo `-fassociative-math` (y compañía) en una unidad de traducción concreta.
+</Warning>
+
+<Warning title="Mezclar en Windows bibliotecas de MSVC y de MinGW">
+Los dos compiladores tienen convenciones, decoración de nombres y bibliotecas estándar distintas. Una interfaz C++ entre ellos no enlaza o corrompe memoria. Compila todo con la misma toolchain o deja entre ellas una API en C.
+</Warning>
+
+<Warning title="Ignorar el aliasing">
+Si el compilador no puede demostrar que dos punteros no se solapan, añade comprobaciones en ejecución o renuncia a vectorizar. `__restrict` y las vistas que no se solapan por construcción le dan esa información; prométela solo si es cierta, porque romperla es comportamiento indefinido. Y no reinterpretes la memoria de un tipo como otro con punteros: usa `std::bit_cast` o `std::memcpy`.
+</Warning>
+
+## Conexiones
+
+En la <Ref to="m09-l22">lección siguiente</Ref> llamarás a estos kernels desde Python sin copiar los datos, y compararás de forma justa C++, Numba y NumPy. Los kernels de entrenamiento y de inferencia de los modelos grandes y las extensiones de PyTorch se escriben en C++ y en CUDA C++, y se registran como operadores propios (<Ref to="m21.custom-op-registration">registro de operadores propios</Ref>); el modelo de compilación, las plantillas y la disciplina de memoria de esta lección son los mismos. Los motores de backtesting y de ejecución de baja latencia del proyecto de backtesting también suelen implementarse en C++ (<Ref to="p01.backtester-architecture">arquitectura del backtester</Ref>). Y el comportamiento indefinido en código nativo es una fuente clásica de vulnerabilidades, que reaparecerá al estudiar la fiabilidad y la seguridad de los sistemas de ML.
+
+Para seguir: *A Tour of C++* de Stroustrup es el recorrido más corto por el lenguaje moderno; *Effective Modern C++* de Meyers, la referencia sobre movimiento, `auto` y punteros inteligentes; cppreference.com, la referencia del estándar; el manual *Optimizing software in C++* de Agner Fog, lo que cuesta cada construcción en la máquina; y el artículo de AddressSanitizer, cómo funciona por dentro.
+
+## Ejercicios
+
+<Quiz id="referencia-a-local" title="Devolver una referencia a un vector local" difficulty={1} question="¿Qué tiene de incorrecto esta función y qué ocurre en la práctica? `const std::vector<double>& crea(std::size_t n) { std::vector<double> v(n, 1.0); return v; }`" options={["Nada: devolver por referencia evita la copia, y el const garantiza que nadie modifique el vector.", "v se destruye al salir de crea y su bloque se libera, así que quien la llama recibe una referencia colgante. Usarla es comportamiento indefinido: puede parecer que funciona, leer basura o fallar, y ASan lo detecta.", "No compila: no se puede devolver una referencia a una variable local.", "Funciona, porque ligar un objeto a una referencia const alarga su vida hasta el final de la expresión que llama."]} answer={1} optionNotes={["La referencia evita la copia, pero de un objeto que deja de existir al terminar la función. La forma correcta es devolver por valor: return v se elide o se mueve y no copia ningún elemento.", "Correcto. La vida de v termina en el return. gcc lo avisa incluso sin -Wall («reference to local variable 'v' returned», -Wreturn-local-addr), pero es un aviso, no un error, y el programa se compila.", "Compila, con un aviso. El lenguaje permite la construcción porque en general el compilador no puede saber a qué apunta una referencia.", "La prolongación de vida solo se aplica cuando un temporal se liga directamente a una referencia local const, no cuando una función devuelve una referencia a su variable local."]} explanation="Devuelve por valor. Desde C++11, devolver una variable local la mueve o, casi siempre, la construye directamente en el destino (NRVO): el coste es el de copiar tres palabras, no los elementos." />
+
+<Quiz id="x-mas-uno" title="La comprobación que desaparece" difficulty={2} question="Con `int x`, gcc compila `if (x + 1 < x) desbordamiento();` con -O2 como si el if no existiera. ¿Por qué puede hacerlo?" options={["Porque el desbordamiento de un int con signo es comportamiento indefinido: el compilador puede suponer que x + 1 no desborda, y entonces x + 1 < x es falso para todo x.", "Porque en complemento a dos x + 1 da la vuelta a un valor menor, y el compilador sabe que eso nunca ocurre en la práctica.", "Porque -O2 activa -ftrapv y el desbordamiento se detecta antes de llegar a la comparación.", "Porque el procesador no puede desbordar un registro de 32 bits: el resultado se guarda en 64 bits."]} answer={0} optionNotes={["Correcto. La comprobación solo puede ser cierta en una ejecución con comportamiento indefinido, y el compilador razona sobre las que no lo tienen. Para comprobar el desbordamiento hay que hacerlo antes de operar (x == INT_MAX), con aritmética sin signo o con __builtin_add_overflow.", "Al revés: si el compilador modelara el complemento a dos, x + 1 < x sería cierto para x = INT_MAX y tendría que conservar la comprobación. La elimina precisamente porque no modela esa vuelta.", "-ftrapv no forma parte de -O2, y si estuviera activo convertiría el desbordamiento en una parada del programa, no en la eliminación del if.", "La suma se hace en un registro de 32 bits y sí da la vuelta en la máquina. Lo que importa no es la máquina, sino lo que el estándar permite suponer."]} explanation="Es el mismo razonamiento que convierte en infinito el bucle `for (int i = 1; i > 0; i *= 2)` de la galería: sin desbordamiento, ciertas comparaciones tienen un valor fijo." />
+
+<Quiz id="vector-de-vectores" title="Matrices densas en C++" difficulty={2} question="¿Por qué `std::vector<std::vector<double>>` es una mala representación para una matriz densa en código de alto rendimiento? Marca todas las razones correctas." options={["Cada fila es un bloque independiente del montón: n + 1 reservas, una cabecera del asignador por fila y filas no contiguas, así que no se puede pasar a BLAS, LAPACK, NumPy o la GPU sin copiar.", "Cada acceso a[i][j] necesita primero cargar el puntero de la fila i, y el compilador no puede saber si dos filas se solapan, lo que complica vectorizar operaciones entre filas.", "Porque std::vector guarda sus elementos en memoria no contigua.", "Porque recorrerla es siempre al menos dos veces más lento que una matriz contigua, sea cual sea la forma de la matriz."]} answer={[0, 1]} optionNotes={["Correcto. Y con filas cortas el coste en memoria es grande: con 4 columnas, 72 bytes por fila según el modelo del asignador frente a 32 útiles.", "Correcto: es una indirección dependiente por fila (o por acceso, si el compilador no la saca del bucle) y una incógnita de aliasing más.", "Cada std::vector es contiguo por dentro; lo que no es contiguo es el conjunto de filas.", "Demasiado fuerte: en el laboratorio, el stencil de 2048 × 2048 tardó prácticamente lo mismo con las dos representaciones, porque las filas son largas y cada una se recorre contigua. La penalización depende de la forma, y los argumentos de fondo son los otros dos."]} explanation="Usa un bloque único con índice i·m + j (como Matrix) o una biblioteca: Eigen, o std::mdspan en C++23, que da la vista multidimensional sin propiedad sobre cualquier bloque contiguo." />
+
+<Quiz id="despues-de-mover" title="Lo que queda tras un movimiento" difficulty={2} question="Tras `std::vector<double> b = std::move(a);`, ¿qué afirmación es correcta?" options={["a sigue teniendo sus elementos: std::move solo marca a como movible, y la copia la decide después el compilador.", "a queda vacío y b tiene el bloque que era de a; las referencias que apuntaban a elementos de a ahora apuntan a elementos de b y siguen siendo válidas.", "a se destruye inmediatamente y usarlo después es comportamiento indefinido.", "b tiene una copia de los elementos y a los conserva, porque el constructor de movimiento cae en una copia cuando a es una variable con nombre."]} answer={1} optionNotes={["std::move no hace nada por sí mismo, pero aquí su resultado se usa para construir b, y eso llama al constructor de movimiento, que se queda con el bloque de a.", "Correcto: el constructor de movimiento copia el puntero, el tamaño y la capacidad y deja a vacío (el estándar lo garantiza para este constructor). El bloque no se mueve de sitio, así que punteros y referencias a sus elementos siguen siendo válidos: es lo que muestra la figura de la pila en la línea 11.", "a sigue existiendo hasta el final de su ámbito y puede usarse: preguntar su tamaño (0), asignarle otro vector o destruirlo es perfectamente válido. Lo que no tiene sentido es leer a[0], porque está vacío.", "Una variable con nombre se copiaría si escribieras b = a. std::move(a) la convierte en un rvalue precisamente para seleccionar el constructor de movimiento."]} explanation="Mover un vector cuesta O(1) y no toca los elementos. Compara con la variante de copia de la figura: un bloque nuevo y 3 elementos copiados." />
+
+<Quiz id="fast-math-nan" title="Una comprobación de NaN que no comprueba" difficulty={2} question="Un bucle de entrenamiento escrito en C++ llama a `if (std::isnan(perdida)) abortar();` en cada paso. El equipo compila todo con `-O3 -ffast-math` y un día la pérdida se vuelve NaN. ¿Qué ocurre?" options={["Se aborta: isnan es una función de biblioteca y -ffast-math solo afecta a la aritmética.", "No se aborta: -ffinite-math-only permite suponer que no hay NaN, y gcc compila isnan como false; el entrenamiento sigue con NaN.", "No compila: isnan no está disponible con -ffast-math.", "Se aborta, pero más tarde, porque -ffast-math reordena las operaciones."]} answer={1} optionNotes={["Las funciones de cmath son conocidas por el compilador y se integran. En el laboratorio, es_nan con -ffast-math se compila como xor eax, eax: devuelve 0 sin mirar el argumento.", "Correcto. Es la parte más peligrosa del paquete: las comprobaciones defensivas desaparecen justo cuando más falta hacen.", "Compila sin avisos; ese es el problema.", "Reordenar no retrasa una comprobación que ya no existe en el código máquina."]} explanation="Si necesitas velocidad en un kernel concreto, aísla allí las opciones de reasociación y mantén -ffinite-math-only fuera de cualquier código que compruebe NaN o infinitos." />
+
+<Quiz id="plantilla-en-cpp" title="La plantilla que no enlaza" difficulty={2} question="Declaras `template <class T> T suma_kahan(std::span<const T>);` en kahan.hpp, la defines en kahan.cpp y la llamas como `suma_kahan<double>(x)` desde main.cpp. Todo compila, pero el enlazador falla con «undefined reference to double suma_kahan<double>». ¿Por qué?" options={["Porque la plantilla solo se instancia donde su definición es visible y se usa: kahan.cpp no la usa con double, así que ningún objeto contiene esa instancia, y main.cpp solo ve la declaración.", String.raw`Porque el enlazador no admite símbolos de plantillas: hay que marcarlas extern "C".`, "Porque falta #pragma once en kahan.hpp y la declaración se duplica.", "Porque std::span no se puede usar como parámetro de una plantilla."]} answer={0} optionNotes={["Correcto. Las soluciones son definir la plantilla en la cabecera (lo habitual) o añadir en kahan.cpp una instanciación explícita: template double suma_kahan<double>(std::span<const double>);", String.raw`extern "C" es incompatible con las plantillas, que necesitan la decoración para distinguir cada instancia (suma_kahan<float> y suma_kahan<double> son símbolos distintos).`, "Una declaración repetida no es un error, y el fallo es del enlazador, no del compilador.", "std::span<const T> como parámetro funciona perfectamente; es justo lo que hace la celda de plantillas del laboratorio."]} explanation="Es una consecuencia directa de la compilación separada: el compilador de main.cpp no puede generar el cuerpo de una función que no ve." />
+
+<NumericExercise id="bytes-por-fila" title="El precio de las filas cortas" difficulty={2} question="Con el modelo del asignador de glibc de la lección (cada bloque ocupa lo pedido más 8 bytes, redondeado hacia arriba a múltiplo de 16, mínimo 32) y objetos `std::vector` de 24 bytes, ¿cuántos bytes ocupa en total cada fila de un `std::vector<std::vector<double>>` con 4 columnas, contando el objeto vector de la fila y su bloque?" answer={72} hints={["La fila pide 4 · 8 = 32 bytes al asignador.", "Redondea 32 + 8 hacia arriba a múltiplo de 16 y súmale el objeto vector que vive en el vector exterior."]} solution="El bloque pide $4\cdot 8 = 32$ bytes; con la cabecera son 40, que redondeado a múltiplo de 16 da 48. El objeto `vector` de la fila, guardado en el bloque del vector exterior, ocupa 24 bytes. Total: $48 + 24 = 72$ bytes por fila, frente a los 32 de la fila en una `Matrix` contigua: 2.25 veces más memoria que recorrer, y una indirección más." commonMistakes={{ "32": "Eso son solo los datos de la fila; falta la cabecera del asignador, el redondeo y el objeto vector.", "56": "Has sumado los 24 bytes del objeto a los 32 pedidos, pero el bloque ocupa 48, no 32.", "48": "Ese es el bloque del montón; falta el objeto vector de 24 bytes que vive en el vector exterior.", "64": "Has sumado la cabecera (40) y el objeto (24) sin redondear el bloque a múltiplo de 16." }} />
+
+<NumericExercise id="roofline-jacobi" title="El techo del stencil" difficulty={2} question="Un barrido de Jacobi hace 4 operaciones en coma flotante por punto (tres sumas y un producto). Suponiendo que los vecinos se reutilizan desde la caché, cada punto cuesta leer u (8 bytes), escribir v (8 bytes) y la lectura previa de la línea de v que exige la política write-allocate (8 bytes más). Con un ancho de banda de memoria de 20 GB/s, ¿cuántos GFLOP/s puede alcanzar como máximo?" answer={3.3333333333} rtol={0.01} hints={["La intensidad aritmética es flops entre bytes movidos.", "El techo de memoria del roofline es intensidad por ancho de banda."]} solution="La intensidad aritmética es $I = 4/24 = 1/6$ flop por byte, muy a la izquierda del punto de inflexión de cualquier CPU, así que el techo es el de memoria: $I\cdot\beta = 20/6 \approx 3.33$ GFLOP/s. Ningún flag del compilador lo supera; para mejorar hay que mover menos bytes (almacenamiento no temporal para evitar el write-allocate, o varios barridos fusionados por bloques, el tiling temporal)." commonMistakes={{ "5": "Has contado 16 bytes por punto y olvidado el write-allocate.", "80": "Has multiplicado flops por ancho de banda; la intensidad es flops por byte, 4/24.", "120": "Eso sería 24 · 20/4: has invertido el cociente." }} />
+
+<NumericExercise id="memoria-sombra" title="La memoria sombra de ASan" difficulty={1} question="AddressSanitizer guarda 1 byte de memoria sombra por cada 8 bytes de memoria del programa. Si tu simulación usa 4 GiB de datos, ¿cuántos MiB de memoria sombra hacen falta para ellos?" answer={512} hints={["4 GiB son 4096 MiB."]} solution="$4096/8 = 512$ MiB de sombra. A eso se suman las zonas rojas alrededor de cada bloque y la cuarentena de bloques liberados, por lo que el consumo real de memoria con ASan es varias veces el del programa sin instrumentar: tenlo en cuenta al elegir el tamaño del problema en las pruebas con sanitizers." commonMistakes={{ "32768": "Has multiplicado por 8 en lugar de dividir.", "0.5": "Ese es el resultado en GiB; la pregunta pide MiB.", "4096": "Esa es la memoria del programa, no la sombra." }} />
+
+<ProofExercise id="bucle-infinito" title="Por qué el bucle se vuelve infinito" difficulty={2} statement="En `for (int i = 1; i > 0; i *= 2) ++n;`, si ninguna evaluación de `i * 2` desborda, la condición `i > 0` es cierta en todas las comprobaciones y el bucle no termina. Por tanto, un compilador que suponga que no hay desbordamiento puede eliminar la comprobación." setup="Trabaja con enteros matemáticos: la hipótesis de que no hay desbordamiento dice que cada valor calculado de i es exactamente el producto entero, sin reducción módulo 2³²." steps={[
+  { prompt: "¿Qué propiedad demuestras por inducción?", options: ["Que al llegar a la comprobación número k, i vale 2^(k-1), y en particular i > 0.", "Que i es siempre par.", "Que i nunca supera INT_MAX."], answer: 0, optionNotes: ["Correcto: es la invariante que necesitas. El caso base es la primera comprobación, con i = 1 = 2⁰.", "i = 1 en la primera comprobación, que es impar; y la paridad no dice nada sobre el signo.", "Eso es la hipótesis (sin desbordamiento), no lo que hay que demostrar; además, por sí sola no da el signo."] },
+  { prompt: "Paso inductivo: en la comprobación k, i = 2^(k-1) > 0 y se ejecuta el cuerpo. ¿Qué vale i en la comprobación k + 1?", options: ["2 · 2^(k-1) = 2^k, que es positivo porque el producto de dos enteros positivos es positivo y, por hipótesis, no hay reducción módulo 2³².", "2^k módulo 2³², que puede ser negativo.", "No se puede saber sin conocer k."], answer: 0, optionNotes: ["Correcto. Aquí se usa la hipótesis de no desbordamiento: el valor almacenado es el producto exacto.", "Eso es lo que hace la máquina, pero la hipótesis (y la promesa del estándar) excluye esa reducción.", "Sí se puede: la fórmula 2^k vale para todo k, y su signo no depende de k."] },
+  { prompt: "¿Qué concluye el compilador y qué pasa en la máquina real?", options: ["Que i > 0 es invariante, así que la comprobación es siempre cierta y la puede quitar. En la máquina, tras 31 duplicaciones i daría la vuelta a -2³¹, pero el código que lo comprobaba ya no existe: el bucle es infinito.", "Que el bucle termina tras 31 iteraciones, como con -O0.", "Que el programa es incorrecto y emite un error de compilación."], answer: 0, optionNotes: ["Correcto. La demostración es válida para todas las ejecuciones sin comportamiento indefinido; la ejecución real tiene UB en la iteración 31 y queda fuera de cualquier garantía.", "Eso supone la vuelta módulo 2³², que es justo lo que el compilador puede ignorar.", "El compilador no está obligado a diagnosticar el UB, y en general no puede: aquí sería posible, pero gcc no avisa ni con -Wall -Wextra."] }
+]} conclusion="Por tanto, con -O2, gcc convierte el bucle en uno infinito, que es lo que mide la galería. La corrección es comprobar antes de multiplicar o usar un tipo sin signo, cuya aritmética está definida módulo 2³²." />
+
+<CodeExercise id="kahan-span" title="Kahan sobre std::span, con -O3 y con -ffast-math" difficulty={3} runtime="local" prompt="Completa el código C++ de `KAHAN_CPP` para que `kahan` calcule la suma compensada de Kahan de un `std::span<const float>`. Los tests compilan tu función en una unidad de traducción aparte con `-O3 -march=native` y con `-O3 -march=native -ffast-math`, suman $2^{24}$ valores uniformes en $[0, 1)$ y comparan con una referencia en doble precisión: con `-O3` el error relativo debe quedar por debajo de $10^{-7}$, y el segundo test comprueba que `-ffast-math` lo rompe. Necesita las utilidades `sh` y `escribe` de la primera celda del laboratorio 1." starter={String.raw`KAHAN_CPP = r'''
+#include <span>
+
+float kahan(std::span<const float> x) {
+    float s = 0.0f;
+    // tu código: añade la compensación c que recupera lo que se pierde al redondear s + y
+    for (float v : x) s += v;
+    return s;
+}
+'''`} tests={String.raw`PRUEBA_CPP = r'''
+#include <cstdio>
+#include <random>
+#include <span>
+#include <vector>
+float kahan(std::span<const float> x);
+int main() {
+    std::mt19937 gen(7);
+    std::uniform_real_distribution<float> U(0.0f, 1.0f);
+    std::vector<float> x(1 << 24);
+    double ref = 0.0;
+    for (auto& v : x) { v = U(gen); ref += v; }
+    std::printf("%.6e\n", (kahan(x) - ref) / ref);
+}
+'''
+
+def _error(flags):
+    escribe("ejercicio/kahan.cpp", KAHAN_CPP)
+    escribe("ejercicio/prueba.cpp", PRUEBA_CPP)
+    r = sh(f"g++ -std=c++20 {flags} -c kahan.cpp -o kahan.o && "
+           "g++ -std=c++20 -O2 prueba.cpp kahan.o -o prueba && ./prueba", cwd=LAB / "ejercicio")
+    assert r.returncode == 0, "no compila o falla al ejecutarse:\n" + r.stderr[-800:]
+    return abs(float(r.stdout))
+
+def test_sobrevive_a_O3():
+    e = _error("-O3 -march=native")
+    assert e < 1e-7, f"con -O3 el error relativo es {e:.1e}: la compensación no funciona"
+
+def test_fast_math_la_rompe():
+    e = _error("-O3 -march=native -ffast-math")
+    assert e > 1e-6, (f"con -ffast-math el error relativo es {e:.1e}: si has protegido c con volatile "
+                      "o similar, el test pide ver el efecto de -ffast-math sobre el algoritmo tal cual")`} solution={String.raw`KAHAN_CPP = r'''
+#include <span>
+
+float kahan(std::span<const float> x) {
+    float s = 0.0f, c = 0.0f;
+    for (float v : x) {
+        float y = v - c;      // el sumando corregido con lo que se perdió antes
+        float t = s + y;      // aquí se pierden los bits bajos de y
+        c = (t - s) - y;      // y aquí se recuperan, con el signo cambiado
+        s = t;
+    }
+    return s;
+}
+'''`} />
+
+## Resumen
+
+- C++ compila cada unidad de traducción por separado y el enlazador une los símbolos: de ahí las cabeceras, la regla de una definición, la decoración de nombres, `extern "C"` y la incompatibilidad de ABI entre MSVC y MinGW. CMake describe el proyecto por objetivos; el tipo de construcción (`Debug`, `Release`) decide si se optimiza.
+- Los objetos son valores; las referencias y los punteros no poseen nada. Mover cuesta $O(1)$ y copiar $O(n)$. RAII ata cada recurso a la vida de un dueño y la regla del cero hace que casi nunca escribas `delete`. Las realojaciones de `std::vector` invalidan referencias y punteros a sus elementos.
+- Una matriz densa es un bloque contiguo con índice $i\,m + j$. Las plantillas generan una versión optimizada por tipo; Eigen las usa para fusionar expresiones en un solo bucle sin temporales.
+- El comportamiento indefinido es un contrato que el optimizador explota: bucles infinitos, funciones reescritas, lecturas que no se releen. ASan y UBSan lo detectan en ejecución con un coste moderado; el aliasing estricto se previene, no se detecta.
+- `-O2` y `-O3` cambian el coste por órdenes de magnitud; `-march=native` desbloquea AVX2 y FMA. El informe de vectorización cuenta lo que el compilador intentó; el ensamblador, lo que hizo. `-ffast-math` reasocia, borra la compensación de Kahan, convierte `isnan` en `false` y pone a cero los subnormales de todo el proceso.
+
+<KeyIdea>El compilador optimiza el programa que describe el estándar, no el que tú imaginas: si respetas sus reglas (memoria con dueño, sin comportamiento indefinido, coma flotante sin `-ffast-math` donde importa el orden), te da código vectorial a la velocidad del hardware; si las rompes, razona sobre premisas falsas sin avisarte. Lee el ensamblador y usa los sanitizers para saber en cuál de los dos casos estás.</KeyIdea>

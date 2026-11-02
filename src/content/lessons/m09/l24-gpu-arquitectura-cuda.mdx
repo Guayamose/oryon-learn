@@ -1,0 +1,1117 @@
+---
+lesson: m09-l24
+status: completa
+---
+
+import WarpScheduler from '@/widgets/m09/l24/WarpScheduler';
+import GridBlockMapper from '@/widgets/m09/l24/GridBlockMapper';
+import CoalescingVisualizer from '@/widgets/m09/l24/CoalescingVisualizer';
+import OccupancyCalculator from '@/widgets/m09/l24/OccupancyCalculator';
+import WarpDivergence from '@/widgets/m09/l24/WarpDivergence';
+import CopyComputePipeline from '@/widgets/m09/l24/CopyComputePipeline';
+
+## Motivación: miles de hilos para esconder medio microsegundo
+
+Entrenar tu propio GPT, simular diez millones de trayectorias de un proceso estocástico o hacer self-play para AlphaZero son, en el fondo, la misma operación repetida miles de millones de veces sobre datos distintos. En la CPU del curso (el i9-14900HX), la <Ref to="m09.roofline-model">lección del roofline</Ref> midió unos 64 GB/s de ancho de banda de memoria y del orden de 160 GFLOP/s en `float64` con todos los núcleos. La GPU del mismo portátil, una RTX 4060 Laptop, tiene 256 GB/s de ancho de banda teórico, cuatro veces más, y en `float32` hace varios TFLOP/s, decenas de veces lo que la CPU en `float64`. Pero esa ventaja no es automática. En el laboratorio de esta lección verás un kernel que suma un vector y aprovecha el 1 % del ancho de banda de la tarjeta, y en el ejercicio final escribirás otro que pasa del 80 %; la diferencia entre los dos no está en la aritmética, sino en cómo se reparten los hilos el trabajo.
+
+Una GPU no es una CPU con muchos núcleos. Es una máquina diseñada con otra filosofía: en vez de hacer muy deprisa una cosa y esperar lo menos posible a la memoria, hace muchísimas cosas a la vez y **esconde** la espera detrás de otras. Para programarla bien hay que entender cuatro mecanismos, y cada uno tiene una sección con su interactivo:
+
+- El **modelo SIMT**: grupos de 32 hilos (warps) que ejecutan la misma instrucción, y un planificador que alterna entre warps para que la aritmética no espere a la memoria.
+- La **jerarquía de hilos de CUDA** (rejilla, bloques, hilos) y la **jerarquía de memoria** (registros, memoria compartida, L2, memoria global), que son el contrato entre tu código y el hardware.
+- La **coalescencia**: la memoria se sirve en sectores de 32 bytes, y un warp que pide 32 números dispersos paga 32 sectores.
+- La **ocupación**, la **divergencia** y las **transferencias** entre CPU y GPU, que deciden si los miles de hilos existen de verdad, si trabajan todos a la vez y si los datos llegan a tiempo.
+
+Todo se mide en la GPU de este curso. Partes de lo que ya sabes sobre la <Ref to="m09.memory-hierarchy">jerarquía de memoria</Ref>, la <Ref to="m09.arithmetic-intensity">intensidad aritmética</Ref>, la <Ref to="m09.simd-vectorization">vectorización SIMD</Ref> y el <Ref to="m09.openmp-shared-memory">paralelismo con memoria compartida</Ref> en CPU, y de las herramientas: la <Ref to="m00.gpu-software-stack">pila de software de la GPU</Ref>, la <Ref to="m00.device-placement">ubicación en dispositivo</Ref> y la <Ref to="m00.cuda-async-execution">ejecución asíncrona</Ref> de CUDA.
+
+## CPU frente a GPU: latencia frente a rendimiento
+
+Un núcleo de CPU está optimizado para la **latencia** de un único hilo: ejecuta fuera de orden, predice saltos, adelanta cargas y dedica una gran parte de su área a cachés y a lógica de control para que cada instrucción termine cuanto antes. Una GPU está optimizada para el **rendimiento** (*throughput*) agregado: dedica casi todo su silicio a unidades aritméticas sencillas, renuncia a casi todo lo demás y acepta que cada operación individual tarde mucho, siempre que haya muchas en curso.
+
+La pieza que conecta las dos cosas es la **ley de Little**, que ya usaste en la jerarquía de memoria de la CPU: en régimen estacionario, el número medio de peticiones en vuelo es el producto del ritmo por el tiempo que pasa cada una en el sistema,
+
+$$
+N = \lambda \cdot t.
+$$
+
+Aplicada a la memoria global de la GPU: si una carga tarda unos 300 ns en volver (es lo que estima el laboratorio con la memoria poco cargada, a partir de cuánto ancho de banda consigue un solo warp por SM) y quieres sostener $B = 256$ GB/s, necesitas en vuelo
+
+$$
+B \cdot t = 256 \times 10^{9}\ \text{B/s} \cdot 3 \times 10^{-7}\ \text{s} = 76\,800\ \text{bytes}.
+$$
+
+Si cada hilo tiene en vuelo una carga de un `float` de 4 bytes, eso son **19 200 hilos** esperando a la vez, y más en la práctica, porque cuando la memoria se acerca a su límite las peticiones hacen cola y la latencia crece (en el laboratorio pasa de unos 300 ns a más de 900). Un núcleo de CPU mantiene del orden de una o dos decenas de fallos de caché en vuelo; para la GPU harían falta miles de veces más. Volkov hizo la misma cuenta en 2010 para una GTX 480 (177 GB/s y menos de 800 ciclos de latencia): había que tener unos 100 KB en vuelo, es decir, unos 25 000 hilos con cargas de 4 bytes ([Volkov, *Better Performance at Lower Occupancy*, GTC 2010](https://www.nvidia.com/content/GTC-2010/pdfs/2238_GTC2010.pdf)). La GPU resuelve el problema con hardware para mantener residentes decenas de miles de hilos y cambiar entre ellos sin coste.
+
+| | CPU (i9-14900HX, un P-core) | GPU (RTX 4060 Laptop, un SM) |
+|---|---|---|
+| Hilos que mantiene a la vez | 2 (hyperthreading) | 1536 (48 warps de 32) |
+| Registros | 16 vectoriales de 256 bits por hilo | 65 536 de 32 bits por SM (256 KiB) |
+| Cambio de hilo | lo hace el sistema operativo, microsegundos | cada ciclo, sin coste |
+| Estrategia ante la latencia | evitarla: cachés, prefetch, fuera de orden | esconderla: otro warp trabaja mientras tanto |
+
+Fíjate en los registros: un SM tiene 256 KiB de registros, el doble que su L1. El estado de todos los hilos residentes vive en el chip todo el tiempo, y por eso cambiar de hilo es gratis: no hay nada que guardar ni que restaurar.
+
+## La arquitectura: SM, núcleos, Tensor Cores y planificadores
+
+El chip de una GPU de NVIDIA es una colección de **multiprocesadores de streaming** (SM), unidos a una L2 común y a la memoria global por los controladores de memoria. Según el [whitepaper de la arquitectura Ada](https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf), cada SM de los chips AD10x tiene 128 núcleos CUDA, cuatro Tensor Cores de cuarta generación, un RT Core, un banco de registros de 256 KB y 128 KB de L1 y memoria compartida. El SM está dividido en **cuatro particiones** (*processing blocks*), y cada una tiene:
+
+- un banco de registros de 64 KB (16 384 registros de 32 bits),
+- **un planificador de warps** y una unidad de despacho,
+- 16 núcleos que solo hacen operaciones FP32 y 16 que hacen FP32 o INT32 (hasta 32 operaciones FP32 por ciclo entre los dos grupos),
+- un Tensor Core, cuatro unidades de carga y almacenamiento y una unidad de funciones especiales (exponenciales, senos, raíces inversas).
+
+Además, según una nota del whitepaper, cada SM tiene solo dos unidades FP64, frente a 128 núcleos FP32: la tabla de rendimientos de la [guía de programación de CUDA](https://docs.nvidia.com/cuda/cuda-c-programming-guide/) da para la capacidad 8.9 un cociente de 64 entre FP32 y FP64. NVIDIA no diseñó estas GPU para el cálculo en doble precisión; volverás sobre esto al final.
+
+<Definition title="Arquitectura SIMT">
+Una GPU con <Concept id="m09.gpu-simt-architecture">arquitectura SIMT</Concept> (*single instruction, multiple threads*) agrupa los hilos en **warps** de 32 que comparten un único flujo de instrucciones: en cada ciclo, el planificador de una partición elige un warp que tenga lista su siguiente instrucción y la emite para sus 32 hilos a la vez, cada uno con sus propios registros y sus propias direcciones. Cada SM mantiene residentes muchos warps (hasta 48 en capacidad de cómputo 8.9) con todo su estado en el chip, y alterna entre ellos sin coste para que, mientras unos esperan a la memoria, otros calculen.
+</Definition>
+
+El término lo introdujo NVIDIA con la arquitectura Tesla de 2006 ([Lindholm, Nickolls, Oberman y Montrym, 2008](https://doi.org/10.1109/MM.2008.31)). La diferencia con el <Ref to="m09.simd-vectorization">SIMD</Ref> de la CPU es de modelo de programación, no de hardware: en SIMD escribes una instrucción que opera sobre un vector de 8 o 16 carriles y te ocupas tú de las máscaras y de los restos; en SIMT escribes el código de **un** hilo escalar, y el hardware agrupa 32 hilos y gestiona las máscaras cuando no van todos por el mismo camino. Por debajo, cada instrucción de un warp ocupa 32 carriles igual que una instrucción vectorial.
+
+### La RTX 4060 Laptop de este curso
+
+Las cifras de tu GPU las imprime la primera celda del laboratorio con `torch.cuda.get_device_properties`. En este portátil:
+
+| Propiedad | RTX 4060 Laptop | De dónde sale |
+|---|---|---|
+| Capacidad de cómputo | 8.9 (Ada Lovelace) | propiedades del dispositivo |
+| SM | 24 | propiedades del dispositivo |
+| Núcleos CUDA | $24 \times 128 = 3072$ | whitepaper de Ada; coincide con la [ficha de NVIDIA](https://www.nvidia.com/en-us/geforce/laptops/compare/) |
+| Tensor Cores | $24 \times 4 = 96$ | whitepaper de Ada |
+| Hilos residentes por SM | 1536 (48 warps) | propiedades y guía de CUDA |
+| Registros por SM | 65 536 | propiedades del dispositivo |
+| Memoria compartida por SM | hasta 100 KiB (99 KiB por bloque) | propiedades y guía de CUDA |
+| L2 | 32 MiB | propiedades del dispositivo |
+| Memoria global | 8 GiB GDDR6, bus de 128 bits a 8001 MHz | propiedades del dispositivo |
+| Ancho de banda teórico | $2 \cdot 8.001 \times 10^{9} \cdot 128/8 \approx 256$ GB/s | calculado |
+| Reloj boost de los SM | de 1470 a 2370 MHz según el portátil | ficha de NVIDIA |
+| Enlace con la CPU | PCIe 4.0 x8 | `nvidia-smi` |
+
+El pico FP32 es el producto de núcleos, dos flops por FMA (*fused multiply-add*, $a \cdot b + c$ en una instrucción) y frecuencia: $3072 \cdot 2 \cdot f$, unos 9 TFLOP/s a 1.5 GHz y 14.6 a 2.37 GHz. La frecuencia real depende de cuánta potencia deja el portátil a la GPU (la ficha da un rango de 35 a 115 W según el fabricante) y de la temperatura, y cambia de una medida a otra. Es el primer aviso de que en este portátil ninguna cifra de rendimiento es una constante.
+
+<Figure title="El planificador de warps" interactive caption="Una partición de SM con W warps residentes. Cada warp emite una carga (naranja), espera L ciclos a que llegue el dato (línea gris) y emite c instrucciones aritméticas (azul) que lo usan; en cada ciclo el planificador emite una instrucción de un warp listo, siguiendo con el mismo warp mientras pueda (codiciosa) o dando el turno al que lleva más tiempo sin emitir (rotatoria). La franja inferior es la unidad aritmética: en rojo, los ciclos ociosos. Empieza con 4 warps, L = 40 y c = 4: ¿cuántos warps hacen falta para llenar la franja? Reprodúcelo ciclo a ciclo, alarga la latencia y, con los warps justos, cambia a la política rotatoria.">
+  <WarpScheduler client:visible />
+</Figure>
+
+El interactivo es un modelo deliberadamente simple de una partición, pero captura la cuenta esencial. Un warp que repite «carga, espera $L$, $c$ instrucciones que usan el dato» necesita al menos $c + 1 + L$ ciclos por vuelta, de los que solo $c$ son aritmética útil. Con $W$ warps intercalados, la unidad aritmética está ocupada, con cualquier política, como mucho una fracción
+
+$$
+u(W) \;\le\; \min\!\left(\frac{c}{c + 1},\ \frac{W c}{c + 1 + L}\right),
+$$
+
+y el primer término es el que impone la propia carga, que ocupa un ciclo de emisión. Para saturarla hacen falta $W \ge (c + 1 + L)/(c + 1)$ warps: con $L = 40$ y $c = 4$, nueve. Es la ley de Little otra vez, contada en warps. Las latencias reales son mayores (cientos de ciclos para la memoria global) y los kernels limitados por la memoria tienen $c$ pequeño, así que una partición necesitaría decenas de warps, y solo admite 12 (48 por SM). Esa escasez es la que obliga a los kernels de verdad a tener, además, **paralelismo de instrucciones**: varias cargas independientes en vuelo por hilo, como verás en la sección de ocupación.
+
+Que la cota se alcance depende de **a quién** da el turno el planificador. La política codiciosa (*greedy-then-oldest*, GTO) sigue emitiendo del mismo warp mientras tenga una instrucción lista y, cuando se para en su carga, pasa al que lleva más tiempo sin emitir: así cada warp hace sus $c + 1$ instrucciones seguidas y los warps quedan **escalonados**, cada uno en una fase distinta de su ciclo. La política rotatoria (*round-robin*) da el turno a todos por igual, con lo que todos avanzan al mismo ritmo, llegan a sus cargas casi a la vez y esperan juntos. En el límite en que van en bloque, una vuelta dura $W(c + 1) + L$ ciclos y el uso es $Wc/(W(c + 1) + L)$, que solo tiende a $c/(c + 1)$ cuando $W \to \infty$. Es el defecto que identificaron Narasiman, Lee, Shebanow, Miftakhutdinov, Mutlu y Patt ([*Improving GPU Performance via Large Warps and Two-Level Warp Scheduling*, MICRO 2011](https://utw10235.utweb.utexas.edu/pub/TR-HPS-2010-006.pdf)): con rotación, los warps alcanzan las operaciones de latencia larga casi al mismo tiempo y no queda nadie para esconderlas; su remedio, repartir los warps en grupos que se turnan, persigue el mismo escalonamiento que la política codiciosa. NVIDIA no documenta qué política usan sus planificadores; el modelo sirve para entender por qué el orden de emisión importa, no para describir el de Ada.
+
+La celda siguiente es el mismo simulador en Python, con las dos políticas. Con la codiciosa la cota se alcanza exactamente: el uso crece linealmente con $W$ hasta los nueve warps y se queda en $c/(c + 1) = 80\,\%$. Con la rotatoria, nueve warps dan menos del 50 %, y ni con dieciséis se llega a la cota.
+
+```python run title="Simulador del planificador de warps"
+def simula(W, L, c, ciclos, calentamiento=0, politica="codiciosa"):
+    """Una partición de SM: W warps que repiten 'carga, espera L ciclos, c instrucciones aritméticas'.
+    Cada ciclo se emite una instrucción de un warp listo: con la política codiciosa, del mismo warp
+    que en el ciclo anterior si sigue listo; si no (o con la rotatoria), del que lleva más tiempo sin emitir."""
+    pendientes = [0] * W          # aritméticas que le quedan a cada warp
+    listo_en = [0] * W            # ciclo en que llega su carga
+    ultima = [-1] * W             # último ciclo en que emitió
+    alu, anterior = 0, -1
+    for t in range(ciclos + calentamiento):
+        listos = [w for w in range(W) if listo_en[w] <= t]
+        if not listos:
+            continue
+        if politica == "codiciosa" and anterior in listos:
+            w = anterior
+        else:
+            w = min(listos, key=lambda k: ultima[k])
+        ultima[w], anterior = t, w
+        if pendientes[w] > 0:
+            pendientes[w] -= 1
+            alu += t >= calentamiento
+        else:
+            listo_en[w] = t + 1 + L   # emite la carga: el dato llega L ciclos después
+            pendientes[w] = c
+    return alu / ciclos
+
+L, c = 40, 4
+print(f"L = {L} ciclos, c = {c} aritméticas por carga; warps necesarios = {-(-(c + 1 + L) // (c + 1))}")
+print(" W   codiciosa   cota min(c/(c+1), W c/(c+1+L))   rotatoria   en bloque W c/(W(c+1)+L)")
+for W in (1, 2, 4, 6, 8, 9, 10, 12, 16):
+    u = simula(W, L, c, 4000, 1000)
+    r = simula(W, L, c, 4000, 1000, "rotatoria")
+    print(f"{W:2d}   {u:8.1%}   {min(c / (c + 1), W * c / (c + 1 + L)):10.1%}{'':22s}{r:8.1%}   {W * c / (W * (c + 1) + L):10.1%}")
+```
+
+## El modelo de ejecución: kernels, rejillas, bloques e hilos
+
+CUDA no te deja programar warps directamente: te da una jerarquía de hilos más cómoda y deja que el hardware la reparta.
+
+<Definition title="Modelo de ejecución de CUDA">
+El <Concept id="m09.cuda-execution-model">modelo de ejecución de CUDA</Concept> organiza el trabajo así. Un **kernel** es una función marcada `__global__` que la CPU (el *host*) lanza en la GPU (el *device*) con una configuración `<<<rejilla, bloque>>>`. El lanzamiento crea una **rejilla** (*grid*) de **bloques** idénticos, de dimensiones `gridDim` $= (G_x, G_y, G_z)$; cada bloque tiene `blockDim` $= (D_x, D_y, D_z)$ **hilos**. Cada hilo ejecuta el cuerpo del kernel y se distingue por las variables `blockIdx` y `threadIdx`. Un bloque entero se asigna a un único SM y se queda allí hasta terminar; sus hilos pueden cooperar mediante memoria compartida y barreras. Los bloques son independientes: el hardware los ejecuta en cualquier orden y en cualquier SM, y no hay forma de sincronizar bloques dentro de un mismo kernel normal.
+</Definition>
+
+En capacidad de cómputo 8.9, un bloque tiene como mucho 1024 hilos (con $D_x, D_y \le 1024$ y $D_z \le 64$), y la rejilla hasta $2^{31} - 1$ bloques en $x$. Dentro del bloque, los hilos se numeran linealmente con $x$ como índice más rápido,
+
+$$
+\text{tid} = x + y\,D_x + z\,D_x D_y,
+$$
+
+y el warp $w$ del bloque lo forman los hilos con $\text{tid} \in \{32w, \dots, 32w + 31\}$. Si el bloque no es múltiplo de 32, el último warp va incompleto y sus carriles sobrantes se desperdician.
+
+El patrón básico asigna un hilo a cada dato con un **índice global**. En una dimensión, $i = \texttt{blockIdx.x} \cdot \texttt{blockDim.x} + \texttt{threadIdx.x}$; como la rejilla se hace con bloques enteros, se lanzan $\lceil n / D \rceil \cdot D \ge n$ hilos y cada uno comprueba que su $i$ existe. Este es SAXPY, $\vb{y} \leftarrow a\vb{x} + \vb{y}$, en CUDA C:
+
+```cpp
+extern "C" __global__ void saxpy(float a, const float* x, float* y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;   // índice global de este hilo
+    if (i < n)                                      // la rejilla puede tener hilos de sobra
+        y[i] = a * x[i] + y[i];
+}
+// en el host: saxpy<<<(n + 255) / 256, 256>>>(2.0f, x, y, n);
+```
+
+No hay bucle: el bucle es la rejilla. En dos dimensiones, para una imagen de $H$ filas y $W$ columnas guardada por filas, la convención es que $x$ recorra columnas y $y$ filas:
+
+$$
+\text{col} = \texttt{blockIdx.x} \cdot D_x + \texttt{threadIdx.x}, \qquad \text{fila} = \texttt{blockIdx.y} \cdot D_y + \texttt{threadIdx.y},
+$$
+
+con una rejilla de $\lceil W/D_x \rceil \times \lceil H/D_y \rceil$ bloques. La convención no es estética: como los carriles consecutivos de un warp tienen `threadIdx.x` consecutivos, son los que leen columnas consecutivas de una misma fila, es decir, direcciones contiguas. En el laboratorio medirás qué pasa si lo inviertes.
+
+<Figure title="Mapeo de rejilla y bloques" interactive caption="Cada píxel de una imagen pequeña coloreado por el bloque (o por el warp dentro del bloque) que lo procesa; las celdas discontinuas rojas son hilos que la rejilla lanza pero caen fuera de la imagen. Pincha un píxel para ver su blockIdx, su threadIdx y su warp. Empieza con 21 × 13 píxeles y bloques de 8 × 8: ¿cuántos hilos sobran? Colorea por warp con bloques de 8 × 8 y con 32 × 1: ¿qué forma tiene un warp en la imagen? Abajo, cuántos bloques de ese tamaño caben en un SM.">
+  <GridBlockMapper client:visible />
+</Figure>
+
+Tres cosas que enseña el mapeo. Los hilos sobrantes son el precio de usar bloques enteros: con $21 \times 13$ píxeles y bloques de $8 \times 8$ se lanzan $24 \times 16 = 384$ hilos para 273 píxeles; en una imagen grande ese desperdicio es una franja en dos bordes y no importa. Un warp de un bloque $8 \times 8$ son cuatro filas de 8 píxeles, así que sus accesos son cuatro tramos contiguos de 32 bytes en lugar de uno de 128: verás en la sección de coalescencia que eso sigue siendo eficiente, porque la memoria se sirve en sectores de 32 bytes. Y el tamaño de bloque decide cuántos bloques caben en un SM, que es la ocupación, tema de más adelante.
+
+Hay un patrón más que conviene conocer desde ya, el **bucle de rejilla** (*grid-stride loop*): en vez de lanzar un hilo por dato, lanzas una rejilla de tamaño fijo (por ejemplo, unos pocos bloques por SM) y cada hilo recorre los datos con paso igual al número total de hilos:
+
+```cpp
+for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+    y[i] = x[i];
+```
+
+El kernel funciona para cualquier $n$ con cualquier rejilla, cada hilo amortiza su arranque sobre muchos elementos, y los accesos de cada iteración siguen siendo contiguos entre los carriles del warp. Lo usarás en la reducción.
+
+## La jerarquía de memoria de la GPU
+
+La GPU tiene su propia <Ref to="m09.memory-hierarchy">jerarquía de memoria</Ref>, con una diferencia importante respecto a la de la CPU: varios de sus niveles los gestionas tú explícitamente.
+
+<Definition title="Jerarquía de memoria de la GPU">
+La <Concept id="m09.gpu-memory-hierarchy">jerarquía de memoria de la GPU</Concept> la forman, de más rápida y privada a más lenta y compartida:
+- **Registros**: privados de cada hilo, en el banco de registros del SM; los asigna el compilador. Si un hilo necesita más de los que hay, el compilador vuelca valores a la **memoria local**, que es privada del hilo pero vive en la memoria global (con caché en L1 y L2).
+- **Memoria compartida**: un espacio de memoria en el chip, del SM, visible para todos los hilos de un **bloque** y solo durante la vida del bloque; la declaras con `__shared__` y la gestionas tú. Comparte los 128 KB de cada SM con la **caché L1**.
+- **Caché L2**: común a todos los SM; guarda líneas de la memoria global.
+- **Memoria global**: la DRAM de la tarjeta, visible para todos los hilos de todos los kernels y para el host mediante copias; persiste entre lanzamientos. Hay además una memoria **constante** de 64 KB, de solo lectura en el kernel, con caché propia que difunde un mismo valor a todo un warp.
+</Definition>
+
+En la RTX 4060 Laptop:
+
+| Nivel | Tamaño | Visible para | Vida |
+|---|---|---|---|
+| Registros | 64 Ki registros de 32 bits por SM, hasta 255 por hilo | un hilo | el hilo |
+| Memoria compartida y L1 | 128 KiB por SM, de los que hasta 100 KiB pueden ser compartida | un bloque (la compartida) | el bloque |
+| L2 | 32 MiB | todo el chip | gestionada por el hardware |
+| Memoria global (GDDR6) | 8 GiB, 256 GB/s teóricos | todos los hilos y el host | hasta que la liberes |
+
+El reparto entre L1 y compartida (el *carveout*) se elige entre 0, 8, 16, 32, 64 y 100 KiB de compartida por SM; el driver lo ajusta según lo que pidan los kernels. La L2 de Ada es enorme comparada con generaciones anteriores (en el chip grande, AD102, 96 MB frente a los 6 MB de su predecesor, según el whitepaper): en la RTX 4060, un conjunto de trabajo de unos pocos megabytes que se reutiliza entre kernels puede no tocar nunca la DRAM.
+
+### Visibilidad y sincronización
+
+Los hilos de un bloque se comunican a través de la memoria compartida, y eso exige un orden. La primitiva es `__syncthreads()`: una **barrera** que ningún hilo del bloque cruza hasta que todos han llegado a ella, y que además garantiza que todas las escrituras en memoria compartida y global hechas antes de la barrera por los hilos del bloque son visibles para todos ellos después. El patrón típico es escribir, sincronizar y leer lo que escribieron otros:
+
+```cpp
+__shared__ float buf[256];
+buf[threadIdx.x] = x[i];          // cada hilo escribe su casilla
+__syncthreads();                  // todos han escrito antes de que nadie lea
+float vecino = buf[(threadIdx.x + 1) % 256];
+```
+
+Sin la barrera, un hilo podría leer la casilla de su vecino antes de que el vecino la escribiera: es la <Ref to="m09.race-conditions-false-sharing">condición de carrera</Ref> de la CPU, con la diferencia de que aquí el planificador de warps la hace muy probable. Dos reglas que no se pueden romper:
+
+- **Todos los hilos del bloque deben llegar a la misma barrera.** Un `__syncthreads()` dentro de un `if` cuya condición no es igual para todo el bloque es un error: el comportamiento no está definido y, en la práctica, el kernel se cuelga o da resultados erróneos.
+- **No hay barrera entre bloques.** Si un resultado depende de todos los bloques (la suma total de un vector, por ejemplo), o se combina con operaciones atómicas en memoria global, o se lanza un segundo kernel: el final de un kernel es una barrera global.
+
+La memoria compartida está dividida en 32 **bancos** de 4 bytes: la palabra de 32 bits con dirección $a$ está en el banco $(a/4) \bmod 32$. Si los 32 hilos de un warp acceden a palabras de bancos distintos, el acceso se sirve de una vez; si varios acceden a palabras **distintas** del mismo banco, hay un **conflicto de bancos** y se sirven en serie (leer todos la misma palabra no es conflicto: se difunde). Es el equivalente en memoria compartida de la coalescencia, y lo trabajarás con el <Ref to="m09.shared-memory-tiling">tiling en memoria compartida</Ref> de la lección siguiente.
+
+## Coalescencia: sectores de 32 bytes
+
+Cuando un warp ejecuta una instrucción de carga, sus 32 hilos piden 32 direcciones, y el hardware no las sirve una a una. Desde la capacidad de cómputo 6.0, la memoria global se sirve en **sectores** de 32 bytes alineados (las líneas de la L1 y la L2 son de 128 bytes, cuatro sectores), y la unidad de carga calcula qué sectores distintos cubren las direcciones del warp y pide solo esos ([CUDA C++ Best Practices Guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/), sección sobre acceso coalescido a memoria global).
+
+<Definition title="Coalescencia">
+Los accesos de un warp a memoria global están <Concept id="m09.memory-coalescing">coalescidos</Concept> cuando las direcciones de sus hilos caen en el mínimo número de sectores de 32 bytes que pueden contener los bytes pedidos. La **eficiencia** de una instrucción de carga o almacenamiento es
+$$
+\eta = \frac{\text{bytes que piden los hilos activos}}{32 \cdot (\text{número de sectores distintos que tocan})}.
+$$
+Un warp que lee 32 `float` consecutivos y alineados toca 4 sectores y tiene $\eta = 128/128 = 1$; uno que lee 32 `float` separados 128 bytes toca 32 sectores y tiene $\eta = 128/1024 = 1/8$.
+</Definition>
+
+<Theorem title="Eficiencia de un acceso con stride">
+Si el carril $t = 0, \dots, 31$ de un warp lee el elemento $x[t\,s]$ de un array de `float` alineado a 32 bytes, con stride entero $s \ge 1$, el warp toca $\min(4s,\ 32)$ sectores y su eficiencia es $\eta = \max(1/s,\ 1/8)$.
+</Theorem>
+
+<Proof>
+El carril $t$ lee los bytes $4ts$ a $4ts + 3$, que están en el sector $\lfloor 4ts/32 \rfloor = \lfloor ts/8 \rfloor$ (no cruzan frontera porque $4ts$ es múltiplo de 4 y los sectores son múltiplos de 32). Si $s \ge 8$, dos carriles distintos $t < t'$ cumplen $t's/8 - ts/8 \ge 1$, luego caen en sectores distintos: 32 sectores. Si $1 \le s \le 8$, los índices $\lfloor ts/8 \rfloor$ avanzan con paso $s/8 \le 1$, así que no se salta ningún sector entre el primero, 0, y el último, $\lfloor 31s/8 \rfloor$. Como $31s/8 = 4s - s/8$ y $0 < s/8 \le 1$, el último es $4s - 1$, y hay $4s$ sectores. Los bytes útiles son $32 \cdot 4 = 128$, así que $\eta = 128/(32 \cdot 4s) = 1/s$ para $s \le 8$ y $\eta = 128/1024 = 1/8$ para $s \ge 8$.
+</Proof>
+
+El caso $s = 1$ con un desplazamiento que no es múltiplo de 8 elementos ya no está alineado: los 128 bytes caen en 5 sectores y la eficiencia baja al 80 %. Y con elementos de 8 o 16 bytes (`double`, `float4`), un warp contiguo pide 256 o 512 bytes en 8 o 16 sectores, todos útiles.
+
+<Figure title="Coalescencia de accesos" interactive caption="Los 32 carriles de un warp (arriba) leen x[o + t·s]; abajo, la memoria global con los sectores de 32 B que hay que traer (naranja) y los bytes que de verdad se usan (azul). Empieza con stride 2: la mitad de cada sector se tira. Lleva el stride a 8 y a 32 y compara con el teorema; prueba stride 1 con desplazamiento 1. En «AoS frente a SoA», lee un campo de un array de partículas de 8 floats y cambia a estructura de arrays.">
+  <CoalescingVisualizer client:visible />
+</Figure>
+
+La celda siguiente es el modelo que dibuja el interactivo: cuenta sectores para cualquier patrón y reproduce el teorema.
+
+```python run title="Contar sectores"
+def sectores(direcciones, tam):
+    """Sectores de 32 B distintos que cubren los accesos [a, a + tam) de un warp."""
+    s = set()
+    for a in direcciones:
+        for b in range(a, a + tam):
+            s.add(b // 32)
+    return len(s)
+
+def eficiencia(stride, desplazamiento=0, tam=4):
+    dirs = [(desplazamiento + t * stride) * tam for t in range(32)]
+    n = sectores(dirs, tam)
+    return n, 32 * tam / (32 * n)
+
+print("float32, alineado:   stride  sectores  eficiencia  teorema max(1/s, 1/8)")
+for s in (1, 2, 3, 4, 5, 8, 16, 32):
+    n, e = eficiencia(s)
+    print(f"{'':21s}{s:4d}  {n:8d}  {e:9.1%}  {max(1 / s, 1 / 8):9.1%}")
+print("\nstride 1 con desplazamiento 1 (desalineado):", eficiencia(1, 1))
+print("double contiguo:", eficiencia(1, 0, 8), "   float4 contiguo:", eficiencia(1, 0, 16))
+
+# AoS: partículas de 8 floats (32 B); el kernel lee solo x y vx (campos 0 y 3)
+aos = sectores([(8 * t + f) * 4 for t in range(32) for f in (0, 3)], 4)
+soa = sectores([4 * t for t in range(32)], 4) + sectores([4096 + 4 * t for t in range(32)], 4)
+print(f"\nleer x y vx de 32 partículas: AoS {aos} sectores ({aos * 32} B), SoA {soa} sectores ({soa * 32} B) para 256 B útiles")
+```
+
+### Array de estructuras frente a estructura de arrays
+
+La consecuencia práctica más frecuente de la coalescencia es la disposición de los datos. Un **array de estructuras** (AoS) guarda cada partícula seguida, `struct Particula { float x, y, z, vx, vy, vz, masa, carga; }`, y es lo natural en código orientado a objetos. Una **estructura de arrays** (SoA) guarda un array por campo: todos los `x` seguidos, todos los `vx` seguidos. Si un kernel actualiza solo $x \mathrel{+}= \Delta t \cdot v_x$, con AoS cada carril lee de una partícula distinta, a 32 bytes de la anterior: cada instrucción de carga toca 32 sectores y usa 4 bytes de cada uno. Las dos cargas, de `x` y de `vx`, tocan los mismos 32 sectores (cada partícula ocupa justo uno), así que la caché los aprovecha entre instrucciones, pero de cada sector de 32 bytes traído solo se usan 8. Con SoA las dos cargas son contiguas: 8 sectores, todos útiles. La cuenta de la celda da 32 sectores (1024 B) con AoS frente a 8 (256 B) con SoA: un factor 4 en la lectura. La escritura de `x` es peor: con AoS toca 32 sectores para escribir 128 bytes, y con SoA, 4. En total, por warp, $1024 + 1024 = 2048$ bytes de tráfico frente a $256 + 128 = 384$, un factor 5.3. En las ejecuciones del laboratorio, el kernel AoS tardó de 5.0 a 5.1 veces más que el SoA.
+
+Si el kernel usa todos los campos de cada partícula, el AoS deja de ser un problema de tráfico, porque cada sector traído acaba siendo útil (el interactivo lo muestra al leer los 8 campos con caché). La regla es: **dispón los datos según el patrón de acceso de los kernels que más tiempo consumen**, no según el diseño del código.
+
+## Ocupación y ocultación de latencia
+
+El simulador del planificador dejó una pregunta pendiente: ¿cuántos warps puede tener de verdad un SM? Depende de tu kernel.
+
+<Definition title="Ocupación">
+La **ocupación** de un kernel es el número de warps residentes por SM dividido entre el máximo que admite el hardware (48 en capacidad de cómputo 8.9). Un bloque solo puede quedarse residente en un SM si caben a la vez sus warps, sus registros y su memoria compartida, así que el número de bloques por SM es el mínimo de cuatro límites: el de warps, el de bloques (24 en CC 8.9), el de registros y el de memoria compartida. La <Concept id="m09.occupancy-latency-hiding">ocultación de latencia</Concept> es el mecanismo por el que esos warps residentes, junto con el paralelismo de instrucciones de cada uno, mantienen ocupadas las unidades mientras otros esperan.
+</Definition>
+
+Los cuatro límites, con un bloque de $T$ hilos, $R$ registros por hilo y $S$ bytes de memoria compartida, en CC 8.9:
+
+$$
+\begin{aligned}
+b_{\text{warps}} &= \left\lfloor \frac{48}{\lceil T/32 \rceil} \right\rfloor, \qquad b_{\text{bloques}} = 24,\\
+b_{\text{reg}} &= \left\lfloor \frac{4 \left\lfloor 16384 \big/ \lceil 32R \rceil_{256} \right\rfloor}{\lceil T/32 \rceil} \right\rfloor, \qquad
+b_{\text{comp}} = \left\lfloor \frac{102400}{\lceil S + 1024 \rceil_{128}} \right\rfloor,
+\end{aligned}
+$$
+
+donde $\lceil \cdot \rceil_u$ redondea hacia arriba al múltiplo de $u$. Los registros se asignan por warp en unidades de 256, y cada warp vive en una de las cuatro particiones, con su banco de 16 384 registros: por eso el recuento se hace por partición. La memoria compartida se asigna en unidades de 128 bytes, con 1 KiB reservado por el sistema en cada bloque. En el laboratorio, esta calculadora coincide con la del driver (`cuOccupancyMaxActiveBlocksPerMultiprocessor`) en todas las configuraciones probadas; sin el recuento por partición fallaba en 43 de 1152, todas con más de 100 registros por hilo.
+
+<Figure title="Calculadora de ocupación (CC 8.9)" interactive caption="Hilos por bloque, registros por hilo y memoria compartida por bloque. Las barras son los bloques por SM que permite cada recurso; el más corto manda. Abajo, la ocupación frente al tamaño de bloque (la línea discontinua, sin límites de registros ni memoria). Empieza con 256 hilos y 64 registros: los registros limitan a 32 de 48 warps. Prueba 32 registros, y después pide 40 KiB de memoria compartida. ¿Por qué la curva tiene dientes?">
+  <OccupancyCalculator client:visible />
+</Figure>
+
+Con 64 registros por hilo, un warp ocupa $64 \cdot 32 = 2048$ registros, una partición admite 8 warps y el SM, 32: un 67 % de ocupación, aunque el bloque sea pequeño. Con 32 registros por hilo se llega al 100 %. Los dientes de la curva son el redondeo: con bloques de 640 hilos (20 warps) solo caben 2 por SM, 40 de 48 warps, mientras que con 512 caben 3, 48 warps. El número de registros lo decide el compilador; puedes consultarlo (en el laboratorio, con `cuFuncGetAttribute`) y acotarlo con `__launch_bounds__` o con la opción `-maxrregcount`, a cambio de que el compilador vuelque a memoria local lo que no quepa.
+
+### Lo que mide el laboratorio
+
+¿Cuánta ocupación hace falta? El laboratorio lanza un kernel de copia con bucle de rejilla y controla el número de warps por SM con el tamaño de la rejilla. En cuatro ejecuciones del laboratorio, con un solo warp por SM la copia alcanzó de 21 a 22 GB/s; el ancho de banda creció casi en proporción al número de warps hasta 4 por SM (de 74 a 80 GB/s, 3.4 a 3.6 veces más), y después cada vez más despacio: de 130 a 139 con 8, de 188 a 197 con 16 y de 207 a 220 desde 24, donde se satura. Es lo que predice la ley de Little: cada warp tiene en vuelo una carga de 128 bytes, y mientras la memoria va holgada la latencia es constante y el ancho de banda, proporcional a los bytes en vuelo. Con un warp por SM, $24 \cdot 128 = 3072$ bytes en vuelo dan unos 10.5 GB/s de lectura (la mitad de los 21, que cuentan lectura y escritura), lo que corresponde a una latencia de $3072 / 10.5 \times 10^{9} \approx 290$ ns; la celda imprime de 278 a 294 ns según la ejecución. Es la cifra que usaste en la motivación. Al acercarse al techo, la misma cuenta da latencias cada vez mayores (más de 900 ns con 32 warps): las peticiones de más no aumentan el caudal, solo alargan la cola.
+
+La otra lección del barrido es que el ancho de banda se satura antes de la ocupación máxima: con 24 de 48 warps ya está en el techo, y subir a 48 no gana nada. Volkov lo llevó al extremo en 2010: en una GTX 480, una copia que mueve 14 `float4` por hilo alcanzó el 84 % del pico con un 4 % de ocupación, porque cada hilo tenía muchas cargas independientes en vuelo. **La ocupación no es el objetivo; lo es tener suficientes operaciones en vuelo**, sea con muchos warps o con más trabajo independiente por warp. Más registros por hilo bajan la ocupación pero pueden permitir más paralelismo de instrucciones y más reutilización de datos en registros, que es justo lo que hacen los kernels de multiplicación de matrices de cuBLAS. Al revés, perseguir el 100 % forzando pocos registros puede provocar volcados a memoria local y empeorar el kernel.
+
+## Divergencia de warps
+
+SIMT te deja escribir `if` como en cualquier lenguaje, pero el warp tiene un único flujo de instrucciones. Si la condición no vale lo mismo para sus 32 hilos, el warp ejecuta las dos ramas una detrás de otra, con los carriles que no corresponden desactivados.
+
+<Definition title="Divergencia de warps">
+Un warp sufre <Concept id="m09.warp-divergence">divergencia</Concept> cuando sus hilos toman caminos distintos en una instrucción de control (un `if`, un bucle con distinto número de iteraciones, un `switch`). El hardware ejecuta en serie cada camino que tome algún hilo, con una **máscara de activos** que desactiva a los demás, y los hilos vuelven a ejecutar juntos cuando los caminos convergen. Si las ramas tienen $a$ y $b$ instrucciones y las toman $n_A$ y $n_B$ carriles, el warp emite $[n_A > 0]\,a + [n_B > 0]\,b$ instrucciones y solo una fracción $(n_A a + n_B b)/(32(a + b))$ de los carriles trabaja.
+</Definition>
+
+Desde Volta (capacidad 7.0), cada hilo tiene su propio contador de programa y el hardware puede intercalar las ramas de un warp divergente (*independent thread scheduling*): eso permite que hilos de un mismo warp se esperen entre sí sin bloquearse, pero no cambia el coste, porque en cada ciclo el warp sigue emitiendo una sola instrucción para los carriles de un camino. También obliga a no suponer que los 32 hilos de un warp van sincronizados: si un algoritmo lo necesita, se usa `__syncwarp()` o las primitivas `*_sync` que reciben la máscara de carriles.
+
+<Figure title="Divergencia en un warp" interactive caption="Un bloque de 8 warps ejecuta x = datos[i]; if (cond) { a instrucciones } else { b instrucciones }; datos[i] = y. Cada fila es una instrucción emitida por el warp dibujado; los carriles grises están enmascarados. Empieza con if (i < 80): solo el warp 2 se parte. Cambia a «i impar» y mira las lecturas del bloque; después a «por warp», donde la mitad de los hilos toma cada rama y aun así nadie diverge.">
+  <WarpDivergence client:visible />
+</Figure>
+
+El interactivo muestra lo que importa: la divergencia es un asunto **de cada warp**. `if (i < 80)` reparte los 256 hilos del bloque en dos grupos, pero solo el warp que contiene la frontera paga las dos ramas. `if (i % 2 == 1)` divide cada warp por la mitad y duplica el tiempo de todos. Y `if ((i / 32) % 2 == 0)` reparte el trabajo igual que el anterior (la mitad de los hilos por cada rama), pero sin divergencia: los hilos que toman cada rama están agrupados en warps completos. En cuatro ejecuciones del laboratorio, un kernel con dos ramas de 2000 FMA cada una tardó de 1.70 a 1.87 veces más con la condición `i` impar que con todos los hilos por la misma rama, y prácticamente lo mismo (de 0.96 a 0.99 veces) con la condición por warp. Las ramas dominan el tiempo del kernel, pero no lo son todo (también lee, escribe y reparte los bloques), y por eso el factor se queda algo por debajo de 2.
+
+Las formas de evitarla son reorganizar los datos para que la condición sea uniforme por warp (ordenar o agrupar los elementos por la rama que tomarán), sustituir ramas cortas por aritmética (`v = c ? a : b` suele compilarse sin saltos, con predicación) o, si la divergencia es inevitable, que las ramas sean cortas. Un caso que no es divergencia aunque lo parezca: la comprobación `if (i < n)` del final de la rejilla solo parte el último warp.
+
+## CPU y GPU: transferencias, memoria fijada y streams
+
+Recuerda de la <Ref to="m00.cuda-async-execution">ejecución asíncrona</Ref> de las herramientas que la CPU encola trabajo en un **stream** y sigue adelante, que las operaciones de un stream se ejecutan en orden y las de streams distintos pueden solaparse, y que el tiempo de la GPU se mide con eventos CUDA o sincronizando antes de parar el reloj. Aquí falta el otro protagonista: el bus PCIe por el que viajan los datos entre la memoria de la CPU y la de la GPU.
+
+El enlace de la RTX 4060 Laptop es PCIe 4.0 con 8 carriles: $16 \times 10^{9}$ transferencias por segundo por carril, codificación 128b/130b y 8 carriles dan $16 \cdot 8 \cdot \tfrac{128}{130} / 8 \approx 15.75$ GB/s en cada sentido. Es **dieciséis veces menos** que el ancho de banda de la memoria de la propia GPU. Cualquier dato que cruce el bus cuesta lo mismo que leerlo 16 veces en la GPU, y por eso la regla número uno es que los datos vivan en la GPU y crucen el bus lo menos posible.
+
+### Memoria paginable y memoria fijada
+
+El motor DMA de la GPU copia directamente desde la memoria física de la CPU, sin intervención de la CPU, y para eso necesita que las páginas de origen no se muevan ni se lleven a disco durante la copia. La memoria normal de un proceso es **paginable**: el sistema operativo puede moverla. Al copiar desde ella, el driver copia primero cada trozo a un buffer interno **fijado** (*pinned*, *page-locked*) y desde ahí hace el DMA, de modo que la copia cuesta dos pasadas y no puede ser asíncrona respecto a la CPU. Si reservas tú la memoria fijada (`torch.empty(..., pin_memory=True)`, `tensor.pin_memory()` o `cudaMallocHost`), el DMA lee directamente de ella.
+
+En cuatro ejecuciones del laboratorio, copiar 256 MiB de la CPU a la GPU alcanzó de 10.4 a 11.5 GB/s desde memoria paginable y de 12.2 a 12.7 GB/s desde memoria fijada, entre el 77 y el 81 % del teórico del enlace (de la GPU a la CPU, de 11.4 a 12.7 frente a 13.1 o 13.2). En cada ejecución, la memoria fijada ganó entre un 9 y un 21 % en la subida: en este portátil, la copia intermedia del driver cuesta poco frente al propio bus. La razón decisiva para usar memoria fijada no es esa diferencia, que depende de la máquina, sino que sin ella la copia no es asíncrona, y sin copias asíncronas no hay solapamiento con el cómputo. La memoria fijada no es gratis: es memoria física que el sistema operativo no puede reutilizar, así que se reserva una vez, para los buffers de transferencia, y no para todo.
+
+### Solapar copia y cómputo
+
+Si un lote de datos tiene que subir a la GPU, procesarse y volver, en serie el tiempo es $t_{\text{sube}} + t_{\text{kernel}} + t_{\text{baja}}$. Partiendo el lote en $k$ trozos y repartiéndolos entre varios streams, la subida del trozo $j + 1$ puede hacerse mientras se procesa el trozo $j$ y baja el $j - 1$: una canalización.
+
+<Definition title="Solapamiento de copia y cómputo con streams">
+El <Concept id="m09.cuda-streams-overlap">solapamiento de copia y cómputo</Concept> consiste en partir el trabajo en trozos y encolar la copia de subida, el kernel y la copia de bajada de cada trozo en streams distintos, de modo que los **motores de copia** (*copy engines*, que hacen el DMA) y las unidades de cómputo trabajen a la vez sobre trozos diferentes. Requiere memoria fijada en el host, copias asíncronas (`non_blocking=True` en PyTorch, `cudaMemcpyAsync` en CUDA C) en streams distintos del predeterminado, y una GPU con motores de copia que puedan trabajar en paralelo con los kernels.
+</Definition>
+
+<Theorem title="Tiempo de una canalización de tres etapas">
+Un lote partido en $k$ trozos iguales, con tiempos por trozo $h$ (subida), $\kappa$ (kernel) y $d$ (bajada), cada etapa en un motor propio que procesa los trozos en orden y uno a uno, no puede terminar antes de
+$$
+T_{\min} = h + \kappa + d + (k - 1)\max(h, \kappa, d),
+$$
+y, si cada trozo va en su propio stream, la planificación que arranca cada operación en cuanto su trozo y su motor lo permiten alcanza esa cota. Si las dos copias comparten un único motor, $T \ge k(h + d)$.
+</Theorem>
+
+<Proof>
+*Cota inferior.* Numera las etapas $1, 2, 3$ con tiempos $p_1 = h$, $p_2 = \kappa$, $p_3 = d$, y sea $e$ la más lenta, $p_e = \max(h, \kappa, d)$. Su motor procesa los $k$ trozos uno tras otro, así que está ocupado $k\,p_e$. No puede empezar el primer trozo antes de que este haya pasado por las etapas anteriores a $e$, y el último trozo, al salir de $e$, aún tiene que pasar por las etapas posteriores. Sumando, $T \ge \sum_{j < e} p_j + k\,p_e + \sum_{j > e} p_j = h + \kappa + d + (k - 1)p_e$.
+
+*Se alcanza.* Sea $C(j, s)$ el instante en que el trozo $j = 0, \dots, k - 1$ termina la etapa $s$, y sean $S_s = p_1 + \dots + p_s$ y $M_s = \max(p_1, \dots, p_s)$. En la planificación voraz, la etapa $s$ del trozo $j$ empieza cuando terminan su etapa anterior y el trozo anterior en ese motor: $C(j, s) = \max\big(C(j, s - 1),\ C(j - 1, s)\big) + p_s$, con $C(\cdot, 0) = 0$ y $C(-1, \cdot) = 0$. Por inducción en $s$ y $j$, $C(j, s) = S_s + j\,M_s$. En efecto, sustituyendo la hipótesis,
+$$
+C(j, s) = S_s + \max\big(j\,M_{s-1},\ (j - 1)M_s + p_s\big).
+$$
+Si $p_s \ge M_{s-1}$, entonces $M_s = p_s$ y el segundo término, $j\,p_s$, es el mayor. Si $p_s < M_{s-1}$, entonces $M_s = M_{s-1}$ y el primero, $j\,M_s$, es el mayor, porque $(j - 1)M_s + p_s < j\,M_s$. En los dos casos sale $S_s + j\,M_s$. El último trozo termina en $C(k - 1, 3) = h + \kappa + d + (k - 1)\max(h, \kappa, d)$.
+
+*Un solo motor de copia.* Ese motor tiene que hacer $k$ subidas y $k$ bajadas en serie, lo que da $T \ge k(h + d)$.
+</Proof>
+
+Si el lote completo tarda $H = kh$ en subir, $K = k\kappa$ en procesarse y $D = kd$ en bajar, la cota es $(H + K + D)/k + (1 - 1/k)\max(H, K, D)$, que con muchos trozos tiende a $\max(H, K, D)$: el tiempo del recurso más cargado, el mejor resultado posible. Si el kernel es más rápido que la copia, el solapamiento puede como mucho esconder el kernel: **el bus manda**, y la única mejora real es mover menos datos.
+
+Hay un detalle del hardware que la teoría no ve: el orden en que se emiten las operaciones. Cada motor atiende sus operaciones en el orden en que llegaron. Si el bucle emite, para cada trozo, subida, kernel y bajada, y la GPU tiene **un solo** motor de copia, en su cola queda «subida 0, bajada 0, subida 1, bajada 1...»: la bajada 0 espera a que acabe el kernel 0, y la subida 1 espera detrás de ella aunque no dependa de nada. Es una **dependencia falsa**, y el resultado es una ejecución en serie. Emitir por fases (todas las subidas, luego todos los kernels, luego todas las bajadas) la evita. Mark Harris lo midió en 2012 en una Tesla C1060, con un solo motor de copia: emitiendo trozo a trozo, la versión con streams tardó 13.6 ms frente a 12.9 en serie; emitiendo por fases, 8.8 ms ([*How to Overlap Data Transfers in CUDA C/C++*](https://developer.nvidia.com/blog/how-overlap-data-transfers-cuda-cc/)). Con dos motores de copia, uno por sentido, el orden trozo a trozo funciona.
+
+<Figure title="Canalización de copia y cómputo" interactive caption="128 MiB que suben a la GPU, se procesan y bajan, partidos en trozos repartidos entre streams; cada copia completa tarda 11 ms (unos 12 GB/s, el orden de lo que mide el laboratorio con memoria fijada) y el kernel completo, r veces eso. Cada motor atiende sus operaciones en orden de emisión. Empieza como la RTX 4060 de este curso, con un solo motor de copia, 4 streams y emisión trozo a trozo: no se gana nada. Cambia a «por fases»; luego sube r por encima de 2 y prueba con dos motores de copia.">
+  <CopyComputePipeline client:visible />
+</Figure>
+
+La celda siguiente es el mismo modelo, con tiempos redondeados del orden de los que mide el laboratorio para 128 MiB (subida en 11 ms, bajada en 10 y un kernel de 5), y compara los dos órdenes de emisión con uno y dos motores de copia.
+
+```python run title="Simular la canalización"
+def canalizacion(trozos, streams, t_sube, t_kernel, t_baja, motores_copia=1, orden="trozo"):
+    """Cada operación empieza cuando terminan la anterior de su stream y la anterior de su motor."""
+    motor = {"sube": 0, "kernel": 1, "baja": 0 if motores_copia == 1 else 2}
+    dur = {"sube": t_sube / trozos, "kernel": t_kernel / trozos, "baja": t_baja / trozos}
+    if orden == "trozo":
+        ops = [(c, f) for c in range(trozos) for f in ("sube", "kernel", "baja")]
+    else:
+        ops = [(c, f) for f in ("sube", "kernel", "baja") for c in range(trozos)]
+    fin_stream, fin_motor = [0.0] * streams, [0.0, 0.0, 0.0]
+    for c, f in ops:
+        s, m = c % streams, motor[f]
+        fin = max(fin_stream[s], fin_motor[m]) + dur[f]
+        fin_stream[s] = fin_motor[m] = fin
+    return max(fin_stream)
+
+h, k, d = 11.0, 5.0, 10.0          # ms para 128 MiB, del orden de lo que mide el laboratorio
+print(f"en serie: {h + k + d:.1f} ms;  cota con un motor de copia: {h + d:.1f} ms;  con dos: {max(h, k, d):.1f} ms")
+for motores in (1, 2):
+    for orden in ("trozo", "fase"):
+        fila = [canalizacion(8, s, h, k, d, motores, orden) for s in (1, 2, 4, 8)]
+        print(f"{motores} motor(es), orden {orden:5s}, 8 trozos, 1/2/4/8 streams: " + ", ".join(f"{t:5.1f}" for t in fila) + " ms")
+
+# la cota del teorema con dos motores (trozos iguales): h + k + d + (n - 1) max
+for n in (1, 2, 4, 8, 16):
+    sim = canalizacion(n, n, h, k, d, 2, "trozo")
+    print(f"dos motores, {n:2d} trozos: simulado {sim:5.2f} ms, teorema {(h + k + d) / n + (n - 1) * max(h, k, d) / n:5.2f} ms")
+```
+
+El modelo predice para la RTX 4060, con un solo motor de copia, que emitir trozo a trozo no gana nada (26 ms con cualquier número de streams) y que emitir por fases sí: 24.8 ms con 2 streams, 22.2 con 4 y 21 con 8, el tiempo de las dos copias. Ahí el kernel queda escondido y el bus (más exactamente, su único motor de copia) manda. Con menos streams que trozos, por fases, cada stream encola la subida de un trozo posterior antes que el kernel del primero, y eso retrasa los kernels; por eso hacen falta tantos streams como trozos para llegar a la cota. Con dos motores de copia, en cambio, el orden trozo a trozo funciona y con 4 streams se llega a 12.9 ms, el teorema con $k = 8$. El laboratorio pone a prueba el caso de un motor.
+
+## FP64 en una GPU de consumo
+
+En la <Ref to="m09.ieee-754-formats">coma flotante</Ref> estudiaste por qué `float64` es la precisión por defecto del cálculo científico. En esta GPU es una precisión de segunda clase. La guía de CUDA da para la capacidad 8.9 un cociente de 64 entre el rendimiento FP32 y el FP64, y el whitepaper explica que cada SM de Ada tiene 2 unidades FP64 frente a 128 núcleos FP32. En el laboratorio, un kernel con 8 cadenas independientes de FMA por hilo, medido en las dos precisiones de forma alternada, da un cociente de alrededor de 60 (de 55 a 67 según la ronda), muy cerca del 64 de los picos teóricos.
+
+Las consecuencias para el cálculo científico en esta máquina son de diseño, no de ajuste fino:
+
+- Lo que necesite `float64` de verdad y sea limitado por el cómputo (un matmul grande en doble precisión, por ejemplo) **no va más deprisa en la GPU que en la CPU**: los unos 130 GFLOP/s del laboratorio en `double` están por debajo de los 164 que la CPU del curso hace en `float64` con todos sus núcleos, y la GPU añade además el coste de subir y bajar los datos.
+- Lo que sea limitado por la memoria (la mayoría de los kernels de vectores y stencils) sufre menos: en `float64` cada elemento ocupa el doble y el ancho de banda útil en elementos por segundo se reduce a la mitad, no a una sexagésima parte.
+- La salida habitual es la **precisión mixta**: hacer en `float32` (o menos) la mayor parte del trabajo y en `float64` solo los pasos que lo necesitan, como el <Ref to="m09.mixed-precision-iterative-refinement">refinamiento iterativo en precisión mixta</Ref> de la última lección del tema. Las GPU de centro de datos (A100, H100) tienen cocientes de 2, y en ellas el problema no existe.
+
+## Laboratorio 1: conoce tu GPU
+
+Este laboratorio se ejecuta en tu máquina (`runtime=local`), con PyTorch. Para escribir kernels en CUDA C sin instalar el toolkit completo usa `torch.cuda._compile_kernel`, que compila el código fuente con NVRTC (el compilador de CUDA en tiempo de ejecución que PyTorch incluye) y devuelve un lanzador al que se le pasan la rejilla, el bloque y los argumentos. Es lo mismo que hace `cupy.RawKernel`. Dos avisos: es una API privada de PyTorch (el guion bajo lo indica) y puede cambiar entre versiones, y los argumentos `float` de Python llegan al kernel como `double`, por eso los kernels de abajo declaran `double` sus parámetros escalares.
+
+La primera celda consulta las propiedades del dispositivo y define cuatro utilidades que usan las demás: compilar un kernel, preguntar al driver cuántos registros usa, preguntarle cuántos bloques caben por SM y medir tiempos de GPU con eventos (mediana de varias repeticiones tras calentar, como en la <Ref to="m09.memory-microbenchmarks">metodología de microbenchmarks</Ref>).
+
+```python run runtime=local title="Propiedades de la GPU y utilidades del laboratorio"
+import ctypes, os, statistics, subprocess, time
+import torch
+import torch.utils.cpp_extension as cpp_ext
+
+assert torch.cuda.is_available(), "este laboratorio necesita una GPU con CUDA"
+dev = torch.device("cuda")
+p = torch.cuda.get_device_properties(0)
+print(f"{p.name}  capacidad de cómputo {p.major}.{p.minor}")
+print(f"SM: {p.multi_processor_count}   warp: {p.warp_size} hilos   hilos residentes por SM: {p.max_threads_per_multi_processor}")
+print(f"registros por SM: {p.regs_per_multiprocessor}   memoria compartida por SM: {p.shared_memory_per_multiprocessor // 1024} KiB"
+      f"   por bloque (opt-in): {p.shared_memory_per_block_optin // 1024} KiB")
+print(f"L2: {p.L2_cache_size / 2**20:.0f} MiB   memoria global: {p.total_memory / 2**30:.2f} GiB")
+print(f"reloj de memoria: {p.memory_clock_rate / 1e3:.0f} MHz   bus: {p.memory_bus_width} bits   reloj de los SM que informa el driver: {p.clock_rate / 1e3:.0f} MHz")
+B_teor = 2 * p.memory_clock_rate * 1e3 * p.memory_bus_width / 8          # GDDR: dos transferencias por ciclo
+print(f"ancho de banda teórico de la memoria: {B_teor / 1e9:.0f} GB/s")
+
+libcuda = torch.cuda._utils._get_gpu_runtime_library()                  # la API del driver de CUDA
+def atributo(attr):
+    v = ctypes.c_int()
+    libcuda.cuDeviceGetAttribute(ctypes.byref(v), attr, 0)
+    return v.value
+print(f"motores de copia asíncrona: {atributo(40)}   bloques residentes por SM: {atributo(106)}")
+try:
+    pcie = subprocess.run(["nvidia-smi", "--query-gpu=pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader"],
+                          capture_output=True, text=True, timeout=10).stdout.strip()
+    print(f"enlace PCIe (generación, carriles): {pcie}")
+except (OSError, subprocess.SubprocessError):
+    print("nvidia-smi no está disponible")
+
+if cpp_ext.CUDA_HOME is None:
+    # NVRTC solo necesita una carpeta de cabeceras de CUDA; nuestros kernels no incluyen ninguna,
+    # así que basta con las que trae Triton si no tienes el toolkit instalado
+    import triton
+    cpp_ext.CUDA_HOME = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia")
+
+def kernel(fuente, nombre, opciones=None):
+    """Compila CUDA C con NVRTC y devuelve un lanzador: k(grid=(gx,gy,gz), block=(bx,by,bz), args=[...])."""
+    return torch.cuda._compile_kernel(fuente, nombre, nvcc_options=opciones)
+
+def registros(k):
+    v = ctypes.c_int()
+    libcuda.cuFuncGetAttribute(ctypes.byref(v), 4, k.func)              # CU_FUNC_ATTRIBUTE_NUM_REGS
+    return v.value
+
+def bloques_residentes(k, hilos, smem=0):
+    v = ctypes.c_int()
+    libcuda.cuOccupancyMaxActiveBlocksPerMultiprocessor(ctypes.byref(v), k.func, hilos, smem)
+    return v.value
+
+def t_gpu(f, rep=20):
+    """Mediana del tiempo de GPU de f() medido con eventos CUDA, tras una ejecución de calentamiento."""
+    f(); torch.cuda.synchronize()
+    ts = []
+    for _ in range(rep):
+        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        e0.record(); f(); e1.record(); e1.synchronize()
+        ts.append(e0.elapsed_time(e1) / 1e3)
+    return statistics.median(ts)
+```
+
+En este portátil, la celda dio las cifras de la tabla de la arquitectura: 24 SM, 1536 hilos y 65 536 registros por SM, 100 KiB de memoria compartida por SM, 32 MiB de L2, un bus de 128 bits a 8001 MHz (256 GB/s teóricos) y un enlace PCIe 4.0 x8. Dos cifras merecen comentario. El reloj de los SM que informa el driver (1890 MHz) no es el que tendrá la GPU durante tus medidas, que depende de la potencia y la temperatura. Y hay **un solo motor de copia asíncrona**: las copias en los dos sentidos comparten cola, lo que importará en la canalización.
+
+### Transferencias y sobrecoste de lanzamiento
+
+```python run runtime=local title="Transferencias: memoria paginable frente a fijada"
+N = 256 * 2**20                                          # 256 MiB
+d = torch.empty(N, dtype=torch.uint8, device=dev)
+for nombre, h in [("paginable", torch.empty(N, dtype=torch.uint8)),
+                  ("fijada (pinned)", torch.empty(N, dtype=torch.uint8).pin_memory())]:
+    h2d = t_gpu(lambda: d.copy_(h), rep=10)
+    d2h = t_gpu(lambda: h.copy_(d), rep=10)
+    print(f"{nombre:16s} CPU -> GPU {N / h2d / 1e9:5.1f} GB/s   GPU -> CPU {N / d2h / 1e9:5.1f} GB/s")
+print(f"teórico de PCIe 4.0 x8 por sentido: {16e9 * 8 * 128 / 130 / 8 / 1e9:.2f} GB/s")
+del d, h
+torch.cuda.empty_cache()
+```
+
+Lanzar un kernel tiene un coste fijo en la CPU (preparar los argumentos, escribir la orden en la cola) y otro en la GPU (repartir los bloques). La celda lanza 2000 kernels vacíos con nuestro lanzador escrito en Python, 2000 sumas de un elemento con PyTorch y los mismos kernels de PyTorch grabados en un **CUDA Graph**, que la CPU envía de una vez y la GPU reproduce sin más intervención de la CPU.
+
+```python run runtime=local title="El sobrecoste de lanzar un kernel"
+vacio = kernel('extern "C" __global__ void vacio() {}', "vacio")
+L = 2000
+for _ in range(100): vacio(grid=(1, 1, 1), block=(32, 1, 1))
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(L): vacio(grid=(1, 1, 1), block=(32, 1, 1))
+t1 = time.perf_counter(); torch.cuda.synchronize(); t2 = time.perf_counter()
+print(f"kernel vacío con el lanzador de Python: {(t1 - t0) / L * 1e6:6.1f} µs de CPU por lanzamiento, {(t2 - t0) / L * 1e6:6.1f} µs por kernel en total")
+
+x = torch.zeros(1, device=dev)
+for _ in range(100): x.add_(1)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(L): x.add_(1)
+t1 = time.perf_counter(); torch.cuda.synchronize(); t2 = time.perf_counter()
+print(f"x.add_(1) de PyTorch:                   {(t1 - t0) / L * 1e6:6.1f} µs de CPU por llamada,     {(t2 - t0) / L * 1e6:6.1f} µs por kernel en total")
+
+g = torch.cuda.CUDAGraph()
+s = torch.cuda.Stream()
+s.wait_stream(torch.cuda.current_stream())
+with torch.cuda.stream(s):                               # calentamiento en un stream aparte, como pide PyTorch
+    for _ in range(3): x.add_(1)
+torch.cuda.current_stream().wait_stream(s)
+with torch.cuda.graph(g):
+    for _ in range(100): x.add_(1)
+g.replay(); torch.cuda.synchronize()
+t0 = time.perf_counter()
+for _ in range(L // 100): g.replay()
+torch.cuda.synchronize(); t2 = time.perf_counter()
+print(f"x.add_(1) dentro de un CUDA Graph:      {(t2 - t0) / L * 1e6:6.2f} µs por kernel en total")
+```
+
+En cuatro ejecuciones, el lanzador escrito en Python costó de 27 a 45 µs por kernel (en cada llamada convierte los argumentos con `ctypes` y vuelve a abrir la biblioteca del driver), una operación de PyTorch de 10 a 14 µs, y dentro de un CUDA Graph el coste por kernel bajó a entre 1 y 1.7 µs. Ese último número es lo que cuesta de verdad poner un kernel diminuto en marcha en la GPU; los anteriores son el coste de la CPU, que en un bucle de kernels pequeños es el cuello de botella. Un kernel que procesa unos pocos miles de elementos tarda menos de un microsegundo en la GPU, así que **lanzar kernels diminutos es tirar el tiempo**: hay que fusionarlos, agrupar el trabajo en lotes o grabarlos en un grafo.
+
+### Ancho de banda de la memoria global y ocultación de latencia
+
+```python run runtime=local title="Ancho de banda con un kernel de copia y warps por SM"
+copia = kernel(r'''
+extern "C" __global__ void copia(const float* __restrict__ x, float* __restrict__ y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = x[i];
+}''', "copia")
+n = 2**26                                                # 256 MiB por array
+a = torch.rand(n, device=dev); b = torch.empty_like(a)
+tc = t_gpu(lambda: copia(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[a, b, n]))
+assert torch.equal(a, b)
+bw_copia = 8 * n / tc                                    # lee 4n bytes y escribe 4n
+print(f"copia de {4 * n / 2**20:.0f} MiB: {bw_copia / 1e9:.0f} GB/s ({bw_copia / B_teor:.0%} del teórico)")
+
+copia_rejilla = kernel(r'''
+extern "C" __global__ void copia_rejilla(const float* __restrict__ x, float* __restrict__ y, int n) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x) y[i] = x[i];
+}''', "copia_rejilla")
+print("\nwarps por SM   GB/s    latencia estimada (ley de Little)")
+for wps in (1, 2, 4, 8, 16, 24, 32, 48):
+    hilos = 32 * min(wps, 8)
+    bloques = p.multi_processor_count * wps * 32 // hilos
+    t = t_gpu(lambda: copia_rejilla(grid=(bloques, 1, 1), block=(hilos, 1, 1), args=[a, b, n]), rep=10)
+    bw = 8 * n / t
+    en_vuelo = p.multi_processor_count * wps * 128       # una carga de 128 B por warp en vuelo
+    print(f"{wps:8d}     {bw / 1e9:6.1f}   {en_vuelo / (bw / 2) * 1e9:6.0f} ns")
+```
+
+El kernel de copia alcanzó de 207 a 213 GB/s en cuatro ejecuciones, del 81 al 83 % del teórico: ese es el techo de memoria real que usará el roofline del final. El barrido de warps por SM es el de la sección de ocupación: el ancho de banda crece casi en proporción a los warps hasta unos 4 por SM y se satura hacia 24. La columna de latencia aplica la ley de Little: con pocos warps sale de 280 a 330 ns; con muchos, la latencia estimada crece porque el ancho de banda ya no puede crecer y las peticiones hacen cola.
+
+### FP32 frente a FP64
+
+```python run runtime=local title="Rendimiento FP32 frente a FP64"
+fma_src = r'''
+extern "C" __global__ void fma_T(T* out, int iters) {
+    T a0 = threadIdx.x * (T)1e-3, a1 = a0 + 1, a2 = a0 + 2, a3 = a0 + 3, a4 = a0 + 4, a5 = a0 + 5, a6 = a0 + 6, a7 = a0 + 7;
+    const T b = (T)0.999, c = (T)1e-3;
+    for (int k = 0; k < iters; ++k) {      // 8 cadenas independientes de FMA: paralelismo de instrucciones
+        a0 = a0 * b + c; a1 = a1 * b + c; a2 = a2 * b + c; a3 = a3 * b + c;
+        a4 = a4 * b + c; a5 = a5 * b + c; a6 = a6 * b + c; a7 = a7 * b + c;
+    }
+    out[blockIdx.x * blockDim.x + threadIdx.x] = a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7;
+}'''
+bloques, hilos = 64 * p.multi_processor_count, 256
+fmas = {}
+for T, iters in (("float", 16384), ("double", 512)):       # unos 10 ms por lanzamiento cada uno
+    k = kernel(f"typedef {T} T;\n" + fma_src.replace("fma_T", f"fma_{T}"), f"fma_{T}")
+    out = torch.empty(bloques * hilos, device=dev, dtype=torch.float32 if T == "float" else torch.float64)
+    fmas[T] = (k, out, iters)
+# la frecuencia de la GPU cambia de una medida a otra: alternar los dos kernels hace que el cociente
+# compare medidas tomadas en las mismas condiciones
+medidas = {"float": [], "double": []}
+for ronda in range(5):
+    for T, (k, out, iters) in fmas.items():
+        t = t_gpu(lambda: k(grid=(bloques, 1, 1), block=(hilos, 1, 1), args=[out, iters]), rep=3)
+        medidas[T].append(2 * 8 * iters * bloques * hilos / t)
+picos = {T: statistics.median(v) for T, v in medidas.items()}
+cocientes = [f / d for f, d in zip(medidas["float"], medidas["double"])]
+for T, (k, _, _) in fmas.items():
+    print(f"FMA en {T:6s}: {picos[T] / 1e9:8.0f} GFLOP/s   (de {min(medidas[T]) / 1e9:.0f} a {max(medidas[T]) / 1e9:.0f} en 5 rondas; {registros(k)} registros por hilo)")
+print(f"cociente FP32 / FP64 por ronda: de {min(cocientes):.0f} a {max(cocientes):.0f}, mediana {statistics.median(cocientes):.0f}   (teórico en CC 8.9: 64)")
+for f_ghz in (1.47, 2.37):
+    print(f"pico FP32 teórico a {f_ghz} GHz: {p.multi_processor_count * 128 * 2 * f_ghz / 1e3:.1f} TFLOP/s")
+```
+
+Cada hilo hace 8 cadenas de FMA independientes para que la latencia de cada FMA (unos pocos ciclos) quede escondida por las otras siete, y la rejilla tiene 64 bloques por SM para que haya warps de sobra. La celda mide los dos kernels alternados, cinco rondas, porque la frecuencia de la GPU cambia de una medida a otra: en una primera versión, que medía cada kernel una sola vez, el cociente salió 66 en dos ejecuciones y 95 en una tercera. Alternando, en la ejecución de referencia salieron 8.0 TFLOP/s en `float` (de 7.7 a 8.9 según la ronda) y 129 GFLOP/s en `double`, con un cociente por ronda de 55 a 67 y una mediana de 62, cerca del 64 teórico. Con el pico $3072 \cdot 2 \cdot f$, los 8.0 TFLOP/s corresponden a una frecuencia de al menos $8.0 \times 10^{12} / 6144 \approx 1.31$ GHz: con kernels sostenidos de unos 10 ms, el portátil llega a bajar el reloj por debajo del mínimo del rango de reloj boost de la ficha, y no hay forma de fijarlo desde aquí.
+
+### La canalización con streams
+
+La última celda del laboratorio pone a prueba el modelo de la canalización con 128 MiB, 8 trozos, un kernel que hace 800 FMA por elemento y los dos órdenes de emisión. Como el tiempo de pared de este experimento varía mucho de una repetición a otra en este portátil, informa de la mejor de siete repeticiones, el mismo estadístico que STREAM: estima lo que la máquina puede hacer cuando nada interfiere.
+
+```python run runtime=local title="Canalización: orden de emisión y número de streams"
+trabajo = kernel(r'''
+extern "C" __global__ void trabajo(float* x, int n, int reps) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) { float v = x[i]; for (int r = 0; r < reps; ++r) v = v * 0.999f + 0.001f; x[i] = v; }
+}''', "trabajo")
+N = 2**25                                                # 128 MiB de float32
+h_in = torch.rand(N).pin_memory(); h_out = torch.empty(N).pin_memory()
+d = torch.empty(N, device=dev)
+
+def canal(ns, trozos, reps, orden):
+    streams = [torch.cuda.Stream() for _ in range(ns)]
+    for s in streams: s.wait_stream(torch.cuda.current_stream())
+    m = N // trozos
+    sl = [slice(c * m, (c + 1) * m) for c in range(trozos)]
+    def sube(c):
+        with torch.cuda.stream(streams[c % ns]): d[sl[c]].copy_(h_in[sl[c]], non_blocking=True)
+    def calcula(c):
+        trabajo(grid=((m + 255) // 256, 1, 1), block=(256, 1, 1), args=[d[sl[c]], m, reps], stream=streams[c % ns])
+    def baja(c):
+        with torch.cuda.stream(streams[c % ns]): h_out[sl[c]].copy_(d[sl[c]], non_blocking=True)
+    if orden == "trozo":
+        for c in range(trozos): sube(c); calcula(c); baja(c)
+    else:
+        for c in range(trozos): sube(c)
+        for c in range(trozos): calcula(c)
+        for c in range(trozos): baja(c)
+    for s in streams: torch.cuda.current_stream().wait_stream(s)
+
+def mejor_pared(f, rep=7):
+    f(); torch.cuda.synchronize(); ts = []
+    for _ in range(rep):
+        t0 = time.perf_counter(); f(); torch.cuda.synchronize(); ts.append(time.perf_counter() - t0)
+    return min(ts), statistics.median(ts)
+
+reps = 800
+t_h = mejor_pared(lambda: d.copy_(h_in, non_blocking=True))[0]
+t_d = mejor_pared(lambda: h_out.copy_(d, non_blocking=True))[0]
+t_k = mejor_pared(lambda: trabajo(grid=((N + 255) // 256, 1, 1), block=(256, 1, 1), args=[d, N, reps]))[0]
+print(f"subida {t_h*1e3:.1f} ms, kernel {t_k*1e3:.1f} ms, bajada {t_d*1e3:.1f} ms: en serie {(t_h + t_k + t_d)*1e3:.1f} ms, "
+      f"cota con un motor de copia {(t_h + t_d)*1e3:.1f} ms")
+for orden in ("trozo", "fase"):
+    for ns in (1, 2, 4):
+        mejor, mediana = mejor_pared(lambda: canal(ns, 8, reps, orden))
+        print(f"orden {orden:5s}, {ns} stream(s): mejor {mejor*1e3:5.1f} ms   mediana {mediana*1e3:5.1f} ms")
+del h_in, h_out, d
+torch.cuda.empty_cache()
+```
+
+En cuatro ejecuciones, la subida tardó de 10.6 a 11.1 ms, el kernel de 4.4 a 5.3 y la bajada 10.2 o 10.3: de 25.2 a 26.2 ms en serie y una cota de 20.8 a 21.3 ms con un solo motor de copia. Emitiendo trozo a trozo, ningún número de streams bajó de 26.3 ms, nunca mejor que en serie: la dependencia falsa en la cola de copia lo serializa todo, como predice el modelo. Emitiendo por fases, el mejor tiempo bajó a entre 23.1 y 24.2 ms con 2 streams y a entre 20.9 y 21.3 ms con 4: con 4 streams el kernel queda escondido y el tiempo es prácticamente el de las dos copias, la cota. Con los tiempos de cada ejecución, el modelo de la celda anterior predice de 24.1 a 25.0 ms con 2 streams y de 21.9 a 22.5 con 4: la medida va en la misma dirección y llega aún un milisegundo más cerca de la cota que el modelo, que es más pesimista de lo necesario con pocos streams. Con 1 stream no hay solapamiento posible en ningún orden.
+
+Las medianas quedaron a un 4 % o menos del mínimo en estas ejecuciones, pero no lo des por hecho. En Windows, el driver de las GPU de consumo funciona en modo WDDM, en el que el sistema operativo planifica la GPU y el driver agrupa los envíos de trabajo, y la GPU de un portátil la comparten además otros procesos (el escritorio, el navegador); el resultado es un reparto temporal que no controlas desde CUDA. Por eso el experimento informa del mínimo y de la mediana, y por eso el resultado que hay que retener es estructural (el orden de emisión decide si hay solapamiento con un motor de copia) y no la cifra exacta.
+
+## Laboratorio 2: primeros kernels
+
+### SAXPY y una imagen en dos dimensiones
+
+```python run runtime=local title="SAXPY"
+saxpy = kernel(r'''
+extern "C" __global__ void saxpy(double alfa, const float* __restrict__ x, float* __restrict__ y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = (float)alfa * x[i] + y[i];
+}''', "saxpy")
+y = torch.rand(n, device=dev); y0 = y.clone()
+saxpy(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[2.0, a, y, n]); torch.cuda.synchronize()
+assert torch.allclose(y, 2 * a + y0)
+ts = t_gpu(lambda: saxpy(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[2.0, a, y, n]))
+print(f"saxpy con n = 2^26: {12 * n / ts / 1e9:.0f} GB/s ({12 * n / ts / bw_copia:.0%} de la copia), "
+      f"{2 * n / ts / 1e9:.0f} GFLOP/s, intensidad {2 / 12:.3f} flops/B")
+```
+
+SAXPY lee dos `float` y escribe uno por cada dos flops: $I = 2/12 = 1/6$ flops por byte, muy por debajo del punto de equilibrio de la GPU. En cuatro ejecuciones movió de 199 a 208 GB/s (del 96 al 99 % de la copia) y calculó de 33 a 35 GFLOP/s, menos del 0.5 % del pico FP32: es un kernel limitado por la memoria, y lo único que importa es cuántos bytes mueve y lo bien que los mueve.
+
+La transformación de imagen aplica una corrección gamma, $p \mapsto p^{2.2}$, a una imagen 8K ($7680 \times 4320$) en `float32`, con dos kernels idénticos salvo en qué índice recorre `threadIdx.x`: en `gamma_bien`, las columnas (direcciones contiguas en un warp); en `gamma_mal`, las filas (direcciones a $4 \cdot 7680$ bytes de distancia).
+
+```python run runtime=local title="Una imagen en 2D: qué recorre threadIdx.x"
+src2d = r'''
+extern "C" __global__ void gamma_bien(const float* x, float* y, int H, int W, double g) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;      // threadIdx.x recorre columnas: contiguo
+    int fila = blockIdx.y * blockDim.y + threadIdx.y;
+    if (fila < H && col < W) y[fila * W + col] = powf(x[fila * W + col], (float)g);
+}
+extern "C" __global__ void gamma_mal(const float* x, float* y, int H, int W, double g) {
+    int fila = blockIdx.x * blockDim.x + threadIdx.x;     // threadIdx.x recorre filas: saltos de W elementos
+    int col = blockIdx.y * blockDim.y + threadIdx.y;
+    if (fila < H && col < W) y[fila * W + col] = powf(x[fila * W + col], (float)g);
+}'''
+gb, gm = kernel(src2d, "gamma_bien"), kernel(src2d, "gamma_mal")
+H, W = 4320, 7680
+img = torch.rand(H, W, device=dev); out = torch.empty_like(img)
+gb(grid=((W + 15) // 16, (H + 15) // 16, 1), block=(16, 16, 1), args=[img, out, H, W, 2.2]); torch.cuda.synchronize()
+assert torch.allclose(out, img ** 2.2, rtol=1e-5, atol=1e-6)
+print(f"bloques de 16 x 16 para 7680 x 4320: rejilla de {(W + 15) // 16} x {(H + 15) // 16} = {((W + 15) // 16) * ((H + 15) // 16)} bloques")
+print("bloque     x -> columnas   x -> filas    (GB/s)")
+for bx, by in ((16, 16), (32, 8), (8, 32), (32, 32)):
+    t_b = t_gpu(lambda: gb(grid=((W + bx - 1) // bx, (H + by - 1) // by, 1), block=(bx, by, 1), args=[img, out, H, W, 2.2]))
+    t_m = t_gpu(lambda: gm(grid=((H + bx - 1) // bx, (W + by - 1) // by, 1), block=(bx, by, 1), args=[img, out, H, W, 2.2]))
+    print(f"{bx:2d} x {by:2d}   {8 * H * W / t_b / 1e9:10.0f}   {8 * H * W / t_m / 1e9:10.0f}")
+print(f"registros por hilo: {registros(gb)}; bloques residentes por SM con 256 y con 1024 hilos: "
+      f"{bloques_residentes(gb, 256)}, {bloques_residentes(gb, 1024)}")
+del img, out
+```
+
+En cuatro ejecuciones, con bloques de $16 \times 16$ el kernel bien orientado movió de 215 a 229 GB/s y el invertido, de 128 a 144; con $32 \times 8$, de 201 a 227 frente a 62 a 79, unas tres veces menos. El invertido es peor cuanto más ancho es el bloque en $x$, porque más carriles del warp caen en filas distintas: con $32 \times 8$ los 32 carriles de un warp leen 32 filas, un sector por carril, y la eficiencia es la de stride grande del teorema. Con $8 \times 32$, en cambio, un warp del kernel invertido cubre 8 filas por 4 columnas consecutivas: 8 tramos de 16 bytes, la mitad de 8 sectores, y el daño es menor (de 163 a 189 GB/s). La lección es la convención de la sección del modelo de ejecución: **`threadIdx.x` recorre el índice contiguo en memoria**.
+
+El bloque de $32 \times 32$ (1024 hilos) quedó peor incluso bien orientado (de 144 a 176 GB/s). El driver dice que caben 6 bloques de 256 hilos por SM (48 warps), pero solo 1 de 1024 (32 warps): con bloques enormes, la ocupación baja y además un SM espera a que termine el último warp del bloque antes de recibir otro. Bloques de 128 a 256 hilos son un buen punto de partida.
+
+### Coalescencia medida: stride y AoS frente a SoA
+
+```python run runtime=local title="Coalescencia: stride y disposición de los datos"
+salto = kernel(r'''
+extern "C" __global__ void lee_con_salto(const float* __restrict__ x, float* __restrict__ y, int m, int s) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < m) y[i] = x[(long long)i * s];
+}''', "lee_con_salto")
+
+def t_frio(f, rep=10):
+    """Como t_gpu, pero vacía la L2 antes de cada repetición: con stride 1 este kernel toca 32 MiB,
+    lo mismo que la L2, y entre repeticiones se serviría de la caché en lugar de la DRAM."""
+    f(); ts = []
+    for _ in range(rep):
+        b.zero_()                                    # escribir 256 MiB expulsa de la L2 lo anterior
+        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        e0.record(); f(); e1.record(); e1.synchronize()
+        ts.append(e0.elapsed_time(e1) / 1e3)
+    return statistics.median(ts)
+
+m = 2**22
+xs = torch.rand(m * 32, device=dev); ys = torch.empty(m, device=dev)
+print("stride   GB/s útiles   modelo de sectores (fracción útil del tráfico)")
+for s in (1, 2, 4, 8, 16, 32):
+    t = t_frio(lambda: salto(grid=((m + 255) // 256, 1, 1), block=(256, 1, 1), args=[xs, ys, m, s]))
+    util = 8 / (4 * min(s, 8) + 4)                  # 4 B útiles leídos de 4·min(s, 8) traídos, más 4 B escritos
+    print(f"{s:6d}   {8 * m / t / 1e9:10.1f}   {util:10.0%}")
+t = t_gpu(lambda: salto(grid=((m + 255) // 256, 1, 1), block=(256, 1, 1), args=[xs, ys, m, 1]))
+print(f"stride 1 sin vaciar la L2 entre repeticiones: {8 * m / t / 1e9:.1f} GB/s (el techo teórico de la DRAM es {B_teor / 1e9:.0f})")
+del xs, ys
+
+aos_src = r'''
+struct Particula { float x, y, z, vx, vy, vz, masa, carga; };   // 32 bytes
+extern "C" __global__ void mueve_aos(Particula* p, int n, double dt) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) p[i].x += (float)dt * p[i].vx;
+}
+extern "C" __global__ void mueve_soa(float* x, const float* vx, int n, double dt) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] += (float)dt * vx[i];
+}'''
+ka, ks = kernel(aos_src, "mueve_aos"), kernel(aos_src, "mueve_soa")
+npart = 2**23
+P = torch.rand(npart, 8, device=dev)                       # AoS: una fila de 8 floats por partícula
+X, VX = P[:, 0].contiguous(), P[:, 3].contiguous()         # SoA: un array por campo
+g = ((npart + 255) // 256, 1, 1)
+ka(grid=g, block=(256, 1, 1), args=[P, npart, 0.01]); ks(grid=g, block=(256, 1, 1), args=[X, VX, npart, 0.01])
+torch.cuda.synchronize()
+assert torch.allclose(P[:, 0], X)
+t_a = t_frio(lambda: ka(grid=g, block=(256, 1, 1), args=[P, npart, 0.01]))
+t_s = t_frio(lambda: ks(grid=g, block=(256, 1, 1), args=[X, VX, npart, 0.01]))
+print(f"\nx += dt·vx con {npart} partículas: AoS {t_a*1e3:.2f} ms, SoA {t_s*1e3:.2f} ms, cociente {t_a / t_s:.1f}")
+del P, X, VX
+```
+
+La celda mide con la L2 vacía (`t_frio`), y no es un detalle: con stride 1 el kernel solo toca 32 MiB, lo que cabe en la L2, y midiendo con `t_gpu`, como imprime la última línea del barrido, salen más de 300 GB/s «útiles», por encima de los 256 teóricos de la DRAM. Cuando una medida supera el techo de la ficha técnica, estás midiendo una caché. Con la L2 fría, el stride se comporta como dice el teorema: en tres ejecuciones, de 207 a 211 GB/s útiles con stride 1, de 135 a 142 con 2, de 80 a 82 con 4 y unos 45 desde 8. Relativos al stride 1 son del 64 al 67 %, el 38 o 39 % y del 21 al 22 %, y el modelo de sectores (que cuenta también los 4 bytes que escribe cada hilo) predice el 67, el 40 y el 22 %. Con stride 8 o más, siete de cada ocho bytes que se leen de la DRAM se tiran, y el ancho de banda útil ya no empeora: cada carril paga un sector entero, y más no puede pagar. La actualización de partículas tardó de 5.0 a 5.1 veces más con AoS que con SoA, frente al factor 5.3 que da el recuento de tráfico de la sección de coalescencia.
+
+### Reducción en memoria compartida
+
+Sumar un vector es la <Ref to="m08.parallel-reduction">reducción paralela</Ref> que analizaste con trabajo y profundidad: $n - 1$ sumas en profundidad $\log_2 n$ si se organizan en árbol. En la GPU, el árbol tiene tres niveles naturales: dentro de un warp, dentro de un bloque (con memoria compartida) y entre bloques (con atómicas o con un segundo kernel). La celda compara dos versiones:
+
+- **Atómica ingenua**: cada hilo suma su elemento a un único acumulador con `atomicAdd`. Correcta en exactitud de enteros, pero $n$ atómicas sobre la misma dirección se serializan en la L2.
+- **Árbol en memoria compartida**: cada bloque de 256 hilos carga 256 elementos en memoria compartida, los reduce en $\log_2 256 = 8$ pasos separados por barreras y hace una única atómica.
+
+```python run runtime=local title="Reducción: atómicas frente a árbol en memoria compartida"
+red_src = r'''
+extern "C" __global__ void suma_atomica(const float* x, float* s, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) atomicAdd(s, x[i]);
+}
+extern "C" __global__ void suma_compartida(const float* x, float* s, int n) {
+    __shared__ float buf[256];
+    int t = threadIdx.x, i = blockIdx.x * blockDim.x + t;
+    buf[t] = (i < n) ? x[i] : 0.0f;
+    __syncthreads();
+    for (int k = blockDim.x / 2; k > 0; k >>= 1) {     // en cada paso, la mitad de los hilos suma un par
+        if (t < k) buf[t] += buf[t + k];
+        __syncthreads();
+    }
+    if (t == 0) atomicAdd(s, buf[0]);                   // una atómica por bloque
+}'''
+acum = torch.zeros(1, device=dev)
+ref = a.double().sum().item()
+for nombre in ("suma_atomica", "suma_compartida"):
+    k = kernel(red_src, nombre)
+    def f(): acum.zero_(); k(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[a, acum, n])
+    t = t_gpu(f, rep=10)
+    print(f"{nombre:16s}: {4 * n / t / 1e9:6.1f} GB/s ({4 * n / t / bw_copia:4.0%} de la copia)   "
+          f"error relativo {abs(acum.item() - ref) / ref:.1e}   {registros(k)} registros")
+tt = t_gpu(lambda: a.sum())
+print(f"{'torch.sum':16s}: {4 * n / tt / 1e9:6.1f} GB/s ({4 * n / tt / bw_copia:4.0%} de la copia)   "
+      f"error relativo {abs(a.sum().item() - ref) / ref:.1e}")
+```
+
+En cuatro ejecuciones, la versión atómica movió 2.7 o 2.8 GB/s, el 1 % de la copia, y además dio un resultado con un **50 % de error**. No es un fallo de la atómica: es <Ref to="m09.pairwise-summation">la suma recursiva</Ref> de 67 millones de números entre 0 y 1 en `float32`. Cuando el acumulador llega a $2^{24} \approx 1.7 \times 10^{7}$, la distancia entre `float` consecutivos es 2, y sumarle un número menor que 1 lo deja igual al redondear: el acumulador se estanca en la mitad del valor exacto, que es unos $3.4 \times 10^{7}$. El árbol de memoria compartida hace las sumas por parejas dentro de cada bloque, tiene un error relativo de $5.5 \times 10^{-6}$ a $1.1 \times 10^{-5}$ y llega al 55 a 59 % de la copia. `torch.sum` llega al 112 a 118 %: una reducción solo lee, y leer sin escribir rinde más que la copia, que alterna lectura y escritura.
+
+Al árbol le faltan dos ideas para acercarse al ancho de banda, y son el ejercicio de código del final. La primera: un hilo por elemento obliga a lanzar 262 144 bloques, cada uno con 8 barreras y una atómica para sumar solo 256 números; con un bucle de rejilla, cada hilo suma primero muchos elementos en un registro. La segunda son las **primitivas de warp**: `__shfl_down_sync(mascara, v, k)` devuelve a cada carril el valor `v` del carril que está $k$ posiciones por encima, directamente entre registros, sin memoria compartida ni barreras. Cinco pasos con $k = 16, 8, 4, 2, 1$ suman los 32 valores de un warp en el carril 0. Con eso, la reducción de un bloque son dos rondas de cinco desplazamientos y una única escritura en memoria compartida por warp.
+
+### Divergencia y ocupación medidas
+
+```python run runtime=local title="Divergencia medida"
+div = kernel(r'''
+extern "C" __global__ void rama(float* x, int modo, int iters) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float v = x[i];
+    bool c = (modo == 0) ? true : (modo == 1) ? ((i & 1) == 1) : (((i >> 5) & 1) == 1);
+    if (c) { for (int k = 0; k < iters; ++k) v = v * 0.999f + 0.001f; }
+    else   { for (int k = 0; k < iters; ++k) v = v * 1.001f - 0.001f; }
+    x[i] = v;
+}''', "rama")
+nd = 24 * 1536 * 16
+xd = torch.rand(nd, device=dev)
+t0 = None
+for modo, nombre in ((0, "todos por la misma rama"), (1, "i impar: divergen todos los warps"), (2, "(i / 32) impar: por warp")):
+    t = t_gpu(lambda: div(grid=(nd // 256, 1, 1), block=(256, 1, 1), args=[xd, modo, 2000]), rep=10)
+    t0 = t0 or t
+    print(f"{nombre:36s}: {t * 1e3:6.2f} ms  ({t / t0:.2f} veces)")
+```
+
+La última celda comprueba la calculadora de ocupación del interactivo contra el driver. Compila un kernel con un número creciente de valores vivos, para que el compilador use cada vez más registros, y compara, para cada tamaño de bloque y varias cantidades de memoria compartida dinámica, los bloques por SM que da la fórmula con los de `cuOccupancyMaxActiveBlocksPerMultiprocessor`. También prueba la variante ingenua que cuenta los registros del SM como un único banco.
+
+```python run runtime=local title="La calculadora de ocupación contra el driver"
+import math
+
+def ocupacion(hilos, regs, smem, por_particion=True):
+    """Bloques residentes por SM en CC 8.9: el mínimo de los cuatro límites."""
+    wpb = math.ceil(hilos / 32)
+    regs_warp = math.ceil(regs * 32 / 256) * 256
+    warps_por_regs = 4 * (16384 // regs_warp) if por_particion else 65536 // regs_warp
+    smem_bloque = math.ceil((smem + 1024) / 128) * 128
+    return min(48 // wpb, 24, warps_por_regs // wpb, (100 * 1024) // smem_bloque)
+
+goloso = r'''
+extern "C" __global__ void goloso(float* out, int iters) {
+    extern __shared__ float sm[];
+    float a[NV];
+    #pragma unroll
+    for (int j = 0; j < NV; ++j) a[j] = threadIdx.x + j;
+    for (int k = 0; k < iters; ++k) {
+        #pragma unroll
+        for (int j = 0; j < NV; ++j) a[j] = a[j] * a[(j + 1) % NV] + 1.0f;
+    }
+    float s = 0;
+    #pragma unroll
+    for (int j = 0; j < NV; ++j) s += a[j];
+    if (blockDim.x > 4096) sm[threadIdx.x] = s;     // nunca se ejecuta: solo declara memoria compartida dinámica
+    out[blockIdx.x * blockDim.x + threadIdx.x] = s;
+}'''
+total, bien, bien_ingenua = 0, 0, 0
+for nv in (4, 16, 40, 60, 100, 200):
+    k = kernel(f"#define NV {nv}\n" + goloso, "goloso")
+    R = registros(k)
+    for hilos in range(32, 1025, 32):
+        for smem in (0, 1024, 8 * 1024, 20 * 1024, 40 * 1024, 47 * 1024):
+            d_ = bloques_residentes(k, hilos, smem)
+            total += 1
+            bien += d_ == ocupacion(hilos, R, smem)
+            bien_ingenua += d_ == ocupacion(hilos, R, smem, por_particion=False)
+    print(f"{nv:3d} valores vivos: {R:3d} registros por hilo")
+print(f"la calculadora coincide con el driver en {bien} de {total} configuraciones "
+      f"(contando los registros como un solo banco: {bien_ingenua})")
+```
+
+### Los kernels en el roofline
+
+```python run runtime=local title="Los kernels del laboratorio en el roofline"
+import numpy as np
+import matplotlib.pyplot as plt
+
+B = bw_copia                                         # techo de memoria: la copia medida
+P32, P64 = picos["float"], picos["double"]           # techos de cómputo: las FMA medidas
+puntos = {                                           # (intensidad en flops/B, GFLOP/s medidos)
+    "saxpy": (2 / 12, 2 * n / ts / 1e9),
+    "suma en árbol": (1 / 4, None),
+    "FMA float": (2 * 8 * fmas["float"][2] / 4, P32 / 1e9),
+    "FMA double": (2 * 8 * fmas["double"][2] / 8, P64 / 1e9),
+}
+k = kernel(red_src, "suma_compartida")
+def f(): acum.zero_(); k(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[a, acum, n])
+puntos["suma en árbol"] = (1 / 4, n / t_gpu(f, rep=10) / 1e9)
+puntos["torch.sum"] = (1 / 4, n / t_gpu(lambda: a.sum()) / 1e9)
+I = np.logspace(-2, 5, 200)
+fig, ax = plt.subplots(figsize=(7, 4.5))
+ax.loglog(I, np.minimum(P32, I * B) / 1e9, "k-", lw=2, label="techo float32")
+ax.loglog(I, np.minimum(P64, I * B) / 1e9, "k--", lw=1.5, label="techo float64")
+for nombre, (x_, y_) in puntos.items():
+    ax.loglog(x_, y_, "o", ms=8, label=nombre)
+    print(f"{nombre:14s} I = {x_:8.3f} flops/B   {y_:8.1f} GFLOP/s   {y_ / min(P32 if 'double' not in nombre else P64, x_ * B) * 1e9:5.0%} de su techo")
+print(f"punto de equilibrio: {P32 / B:.0f} flops/B en float32 y {P64 / B:.2f} en float64")
+ax.set_xlabel("intensidad aritmética (flops por byte de memoria global)")
+ax.set_ylabel("GFLOP/s")
+ax.legend(fontsize=8)
+plt.show()
+```
+
+En el roofline de la GPU se ve de un vistazo lo que el laboratorio ha ido midiendo. SAXPY y las reducciones están en la rampa de la memoria, con intensidades por debajo de 1 flop por byte, y la única forma de acercarlas a su techo es mover mejor los bytes (coalescencia, bucles de rejilla, menos kernels). Los kernels de FMA están en la meseta: su techo es el cómputo. El punto de equilibrio de la GPU en `float32` sale de unas decenas de flops por byte, frente a menos de un flop por byte en `float64`: con doble precisión, en esta GPU casi todo kernel con algo de aritmética está limitado por el cómputo.
+
+## En las herramientas
+
+En el laboratorio has escrito los kernels en CUDA C y los has compilado con NVRTC. Las tres herramientas que vas a encontrar en Python para lo mismo son estas:
+
+- **Numba CUDA** escribe el kernel en Python. La versión mantenida por NVIDIA es el paquete [`numba-cuda`](https://nvidia.github.io/numba-cuda/) (`pip install numba-cuda[cu12]`, que trae su propio compilador NVVM; en el entorno de este curso Numba está instalado pero sin NVVM, por eso el laboratorio no lo usa). SAXPY y el árbol de la reducción se escriben así:
+
+```python
+from numba import cuda, float32
+
+@cuda.jit
+def saxpy(a, x, y):
+    i = cuda.grid(1)                     # blockIdx.x * blockDim.x + threadIdx.x
+    if i < x.size:
+        y[i] = a * x[i] + y[i]
+
+@cuda.jit
+def suma_bloques(x, parciales):
+    buf = cuda.shared.array(256, float32)
+    t = cuda.threadIdx.x
+    i = cuda.grid(1)
+    buf[t] = x[i] if i < x.size else 0.0
+    cuda.syncthreads()
+    k = cuda.blockDim.x // 2
+    while k > 0:
+        if t < k:
+            buf[t] += buf[t + k]
+        cuda.syncthreads()
+        k //= 2
+    if t == 0:
+        parciales[cuda.blockIdx.x] = buf[0]
+
+x = cuda.to_device(x_host)               # copia explícita a la GPU
+saxpy[(n + 255) // 256, 256](2.0, x, y)  # rejilla y bloque entre corchetes
+```
+
+- **CuPy** imita la API de NumPy en la GPU y permite kernels en CUDA C con `cp.RawKernel(fuente, "saxpy")`, que se lanzan con `k((rejilla,), (bloque,), (args...))`; los argumentos escalares hay que pasarlos con el tipo exacto (`cp.float32(2.0)`, `cp.int32(n)`).
+- **torch.cuda** es lo que usarás a diario: `get_device_properties` para el hardware, `torch.cuda.Event(enable_timing=True)` y `synchronize` para medir, `torch.cuda.Stream` y `non_blocking=True` para solapar, `pin_memory` para las transferencias, `torch.cuda.CUDAGraph` para los kernels diminutos. Para kernels propios en el día a día de PyTorch se usa Triton, que trabaja por bloques en lugar de por hilos y gestiona por ti la coalescencia y la memoria compartida; lo verás en el tema de entrenamiento a escala.
+- **Medir de verdad**: `nvidia-smi` da relojes, consumo y ocupación instantáneos, y Nsight Systems (líneas de tiempo de kernels, copias y streams) y Nsight Compute (métricas de cada kernel: sectores por petición, ocupación lograda, divergencia) los miden en lugar de inferirlos. Los usarás en la <Ref to="m09.kernel-level-profiling">medición a nivel de kernel</Ref> de la lección siguiente.
+
+## Errores típicos
+
+<Warning title="Medir el lanzamiento en lugar del kernel">
+`t0 = time.perf_counter(); k(...); t1 = time.perf_counter()` mide lo que tarda la CPU en encolar el kernel, no lo que tarda la GPU en ejecutarlo: el lanzamiento es asíncrono. Mide con eventos CUDA y sincroniza (`e1.synchronize()` o `torch.cuda.synchronize()`) antes de leer el tiempo, y calienta antes: la primera llamada incluye la compilación y la reserva de memoria.
+</Warning>
+
+<Warning title="Copiar entre CPU y GPU en cada iteración">
+Un bucle que sube un tensor, hace una operación y baja el resultado en cada paso está limitado por el bus, que en este portátil es 16 veces más lento que la memoria de la GPU, y además sincroniza en cada bajada. Sube los datos una vez, haz todo el trabajo en la GPU y baja solo lo que necesites, y cuando la copia sea inevitable, usa memoria fijada y solápala con cómputo.
+</Warning>
+
+<Warning title="Usar float64 sin pensarlo">
+En una GPU de consumo, `float64` rinde del orden de 64 veces menos que `float32` en cómputo: en el laboratorio, unos 0.13 TFLOP/s frente a 8. Un array de NumPy es `float64` por defecto, y `torch.from_numpy` o `torch.tensor` lo conservan; si un kernel limitado por el cómputo va de repente decenas de veces más lento, mira primero el tipo de dato.
+</Warning>
+
+<Warning title="Kernels diminutos">
+Si cada kernel procesa unos pocos miles de elementos, el tiempo lo domina su lanzamiento (en el laboratorio, de 10 a 14 µs de CPU por operación de PyTorch, frente a uno o dos en un grafo) y la GPU pasa la mayor parte del tiempo ociosa. Agrupa el trabajo en lotes, fusiona operaciones o usa CUDA Graphs.
+</Warning>
+
+<Warning title="Fiarse de una medida en un portátil">
+La frecuencia de la GPU de un portátil depende de la potencia que le asigna el fabricante y de la temperatura, y cambia de una medida a otra: en cinco rondas de una misma celda de este laboratorio, el kernel de FMA en `float` fue de 7.7 a 8.9 TFLOP/s, y un cociente FP32/FP64 medido sin alternar los dos kernels llegó a salir 66 en una ejecución y 95 en otra. En Windows, además, el sistema operativo planifica la GPU. Repite, informa de la mediana y del mínimo, mira `nvidia-smi` mientras mides y compara cocientes (copia frente a stride, FP32 frente a FP64) mejor que cifras absolutas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="bloques-hd" title="Bloques para una imagen Full HD" difficulty={1} question="Procesas una imagen de $1920 \times 1080$ píxeles con un hilo por píxel y bloques de $16 \times 16$ hilos. ¿Cuántos bloques tiene la rejilla?" answer={8160} rtol={1e-9} hints={["Cuenta por separado los bloques en $x$ (columnas) y en $y$ (filas).", "La rejilla se hace con bloques enteros: redondea hacia arriba."]} solution="En $x$ hacen falta $\lceil 1920/16 \rceil = 120$ bloques y en $y$, $\lceil 1080/16 \rceil = \lceil 67.5 \rceil = 68$. La rejilla tiene $120 \times 68 = 8160$ bloques y lanza $1920 \times 1088$ hilos: las 8 filas de hilos de más caen fuera de la imagen y no hacen nada gracias a la comprobación de límites." commonMistakes={{ "8040": "Has redondeado 67.5 hacia abajo: con 67 bloques en $y$ las 8 últimas filas de la imagen no las procesa nadie.", "2073600": "Ese es el número de píxeles (de hilos útiles), no de bloques.", "2088960": String.raw`Ese es el número de hilos lanzados: $1920 \cdot 1088$. Divide entre los 256 hilos de cada bloque.`, "8100": "Has dividido el número de píxeles entre 256: así no salen bloques enteros en cada dimensión." }} />
+
+<NumericExercise id="pcie-1gb" title="Un gigabyte por PCIe" difficulty={1} question="Mides 12 GB/s copiando de la CPU a la GPU desde memoria fijada. ¿Cuántos segundos tarda en subir 1 GB ($10^{9}$ bytes) de datos?" answer={0.08333333333333333} rtol={5e-3} hints={["Tiempo = bytes / ancho de banda.", "Cuidado con las unidades: GB/s son $10^{9}$ bytes por segundo."]} solution="$t = 10^{9}\ \text{B} / (12 \times 10^{9}\ \text{B/s}) = 0.0833$ s, unos 83 ms. Leer ese mismo gigabyte de la memoria de la GPU, a los unos 200 GB/s que mide el kernel de copia, cuesta unos 5 ms: el bus es más de diez veces más lento, y por eso los datos se suben una vez y se quedan en la GPU." commonMistakes={{ "83.33333333333333": "Ese es el resultado en milisegundos; la pregunta pide segundos.", "12": "Has multiplicado en lugar de dividir.", "0.08947848533333333": "Has usado un GiB ($2^{30}$ bytes); la pregunta dice $10^9$ bytes." }} />
+
+<Quiz id="miles-de-hilos" title="¿Por qué tantos hilos?" difficulty={2} question="Una CPU de 8 núcleos rinde con 8 o 16 hilos, mientras que una GPU necesita decenas de miles de hilos en vuelo para acercarse a su ancho de banda de memoria. ¿Cuál es la razón principal?" options={["La GPU no tiene ni ejecución fuera de orden ni cachés grandes por hilo: tolera la latencia de memoria (cientos de nanosegundos) teniendo muchísimas peticiones en vuelo a la vez, y por la ley de Little lo que debe haber en vuelo es el producto de su gran ancho de banda por esa latencia: decenas de miles de cargas de 4 bytes.", "Cada núcleo CUDA es mucho más lento que un núcleo de CPU, así que hacen falta muchos más para igualar el rendimiento.", "Los hilos de la GPU se crean y se destruyen muy deprisa, así que conviene crear muchos aunque la mayoría no haga nada.", "La memoria de la GPU tiene más latencia que la de la CPU porque es GDDR6 en lugar de DDR5; con DDR5 bastarían unos pocos hilos.", "Porque cada warp solo puede emitir una instrucción cada 32 ciclos, una por hilo."]} answer={0} optionNotes={["Correcto. La CPU reduce la latencia que ve cada hilo con cachés, prefetch y ejecución fuera de orden; la GPU la acepta y la esconde con paralelismo. Ley de Little: bytes en vuelo = ancho de banda × latencia. El número de hilos necesario baja si cada hilo tiene varias cargas independientes en vuelo (paralelismo de instrucciones).", "Que cada núcleo sea más sencillo explica que haya muchos núcleos, pero no que haga falta un número de hilos mucho mayor que el de núcleos (3072 núcleos frente a decenas de miles de hilos). Lo que exige tantos hilos es esconder la latencia de memoria.", "Los hilos residentes no se crean ni se destruyen en cada cambio: viven en el SM con todo su estado. Un hilo que no hace nada no aporta nada; el sentido de tener muchos es que mientras unos esperan, otros calculan.", "La latencia de la DRAM es del mismo orden en los dos casos (cientos de nanosegundos). La diferencia está en el ancho de banda que se quiere sostener (256 GB/s frente a 64) y en que la GPU no dedica silicio a reducir la latencia que ve cada hilo.", "Falso: el planificador de cada partición puede emitir una instrucción de warp por ciclo, que se ejecuta para los 32 hilos a la vez. No hay un ciclo por hilo."]} explanation="La cantidad que manda es el producto ancho de banda × latencia: lo que hay que tener en vuelo. Una GPU tiene mucho más ancho de banda que una CPU y la misma latencia de DRAM, y no tiene mecanismos para reducir la latencia de cada hilo; solo le queda el paralelismo." />
+
+<Quiz id="stride-32" title="Un stride de 32" difficulty={2} question="Un kernel lee `x[threadIdx.x * 32]` de un array de `float32` alineado. ¿Está coalescido el acceso de un warp, y cuántos sectores de 32 bytes pide?" options={["No: cada carril lee un `float` a 128 bytes del anterior, así que cada uno cae en un sector distinto. Pide 32 sectores (1024 bytes) para usar 128: eficiencia del 12.5 %.", "Sí: las direcciones son regulares (progresión aritmética) y el hardware las agrupa en una transacción de 128 bytes.", "No del todo: pide 4 sectores, uno por cada línea de 128 bytes que toca.", "No: pide 32 líneas de 128 bytes, 4096 bytes para usar 128, eficiencia del 3.1 %.", "Sí, porque los 32 sectores son contiguos en memoria: el primero empieza en el byte 0 y cada uno sigue al anterior."]} answer={0} optionNotes={[String.raw`Correcto. Con stride $s = 32 \ge 8$, el teorema da $\min(4s, 32) = 32$ sectores y eficiencia $1/8$. Si ese patrón es inevitable (leer una columna de una matriz por filas), la solución es reorganizar los datos o pasar por memoria compartida.`, "La regularidad no basta: el hardware sirve sectores de 32 bytes alineados, y aquí las 32 direcciones caen en 32 sectores distintos. Coalescido quiere decir que las direcciones están juntas, no que sigan una regla.", "Cada carril toca una línea distinta de 128 bytes (la línea del carril $t$ es la $t$), así que son 32 líneas, no 4. Y la memoria se sirve por sectores: de cada línea se trae solo el sector que hace falta.", "Desde la capacidad de cómputo 6.0 la memoria global se sirve en sectores de 32 bytes: de cada una de las 32 líneas solo viaja el sector que contiene el dato. Son 1024 bytes, no 4096.", "Los sectores que se piden son el 0, el 4, el 8... (uno de cada cuatro): no son contiguos. Y aunque lo fueran, de cada sector solo se usan 4 de 32 bytes."]} explanation="Una instrucción de carga de un warp cuesta tantos sectores como sectores distintos tocan sus direcciones. Con un stride de 32 floats, cada carril paga un sector entero por 4 bytes." />
+
+<NumericExercise id="ocupacion-72" title="La ocupación de un kernel" difficulty={2} question="Un kernel usa bloques de 256 hilos, 72 registros por hilo y 8 KiB de memoria compartida por bloque, en una GPU de capacidad de cómputo 8.9 (48 warps y 24 bloques por SM como máximo, 64 Ki registros por SM repartidos en 4 particiones de 16 384, registros asignados por warp en unidades de 256, 100 KiB de memoria compartida por SM con 1 KiB reservado por bloque). ¿Cuál es su ocupación, en porcentaje?" answer={50} rtol={1e-6} hints={["Calcula los bloques por SM que permite cada uno de los cuatro recursos y quédate con el mínimo.", String.raw`Registros: un warp necesita $72 \cdot 32 = 2304$ registros; ¿cuántos warps caben en una partición de 16 384?`]} solution="Un bloque son 8 warps. Por warps caben $\lfloor 48/8 \rfloor = 6$ bloques; por el máximo de bloques, 24. Por registros: un warp usa $72 \cdot 32 = 2304$ registros (ya múltiplo de 256), una partición admite $\lfloor 16384/2304 \rfloor = 7$ warps y el SM, 28; eso son $\lfloor 28/8 \rfloor = 3$ bloques. Por memoria compartida: $8 + 1 = 9$ KiB por bloque y $\lfloor 100/9 \rfloor = 11$ bloques. El mínimo es 3 bloques, 24 warps de 48: una ocupación del 50 %, limitada por los registros." commonMistakes={{ "58.333333333333336": "28 warps de 48 serían el 58 %, pero los bloques entran enteros: con bloques de 8 warps solo caben 3, 24 warps.", "66.66666666666667": String.raw`Has redondeado hacia arriba $65\,536 / 18\,432 \approx 3.56$ bloques: un bloque solo entra si caben todos sus registros, así que caben 3, no 4.`, "100": "No has tenido en cuenta los registros: con 72 por hilo, un bloque de 256 hilos necesita 18 432 registros.", "22.916666666666668": "Has tomado el límite de memoria compartida como número de warps (11 de 48); ese límite permite 11 bloques, y el que manda es el de los registros." }} />
+
+<NumericExercise id="hilos-en-vuelo" title="Cuántos hilos esconden la latencia" difficulty={2} question="La memoria global de una GPU tiene 256 GB/s de ancho de banda y unos 500 ns de latencia. Si cada hilo tiene en vuelo una sola carga de 4 bytes, ¿cuántos hilos hacen falta, según la ley de Little, para sostener todo el ancho de banda?" answer={32000} rtol={1e-3} hints={["Ley de Little: lo que hay en vuelo = ritmo × tiempo en el sistema.", "Calcula primero los bytes en vuelo y divide entre los bytes de cada hilo."]} solution="Bytes en vuelo: $256 \times 10^{9}\ \text{B/s} \cdot 5 \times 10^{-7}\ \text{s} = 1.28 \times 10^{5}$ B. Con 4 bytes por hilo, $32\,000$ hilos. La RTX 4060 Laptop admite $24 \cdot 1536 = 36\,864$ hilos residentes, así que solo con ocupación casi completa y una carga por hilo se roza el ancho de banda; con cargas de 16 bytes (`float4`) o varias cargas independientes por hilo, basta con la cuarta parte." commonMistakes={{ "128000": "Esos son los bytes en vuelo; divide entre los 4 bytes de cada hilo.", "1000": "Has dividido entre 128 bytes, lo que tiene en vuelo un warp entero, y has contado warps, no hilos.", "32": String.raw`Revisa las potencias de diez: 500 ns son $5 \times 10^{-7}$ s.` }} />
+
+<Quiz id="divergencia-cual" title="¿Qué condición diverge?" difficulty={2} question="Un kernel 1D con bloques de 256 hilos e índice global `i` procesa un vector de $10^{6}$ elementos. ¿Qué condiciones provocan divergencia en la mayoría de los warps?" options={["`if (i % 2 == 0)`", "`if ((i / 32) % 2 == 0)`", "`if (i < n)` con $n = 10^{6}$", "`if (x[i] > 0)` con `x` de signo aleatorio, independiente en cada posición", "`if (blockIdx.x % 2 == 0)`"]} answer={[0, 3]} optionNotes={["Diverge: en cada warp, los 16 carriles pares van por un lado y los 16 impares por otro, y el warp ejecuta las dos ramas.", "No diverge: los 32 hilos de un warp tienen el mismo valor de `i / 32`, así que todos toman la misma rama. La mitad de los hilos va por cada rama, pero agrupados por warps.", String.raw`Solo el warp que contiene la frontera $i = n$ (si $n$ no es múltiplo de 32) diverge; todos los demás tienen sus 32 hilos dentro o fuera. Con $10^{6} = 32 \cdot 31250$, ni siquiera ese.`, String.raw`Diverge casi siempre: la probabilidad de que los 32 signos coincidan es $2 \cdot 2^{-32}$. Si las ramas son largas y los datos lo permiten, compensa ordenar o agrupar los elementos por signo antes.`, "No diverge: la condición es igual para todos los hilos de un bloque, y por tanto para todos los de cada warp."]} explanation="La divergencia depende de si la condición es uniforme dentro de cada warp, no de cuántos hilos toman cada rama en total." />
+
+<NumericExercise id="canal-dos-motores" title="El tiempo de una canalización" difficulty={2} question="Una GPU con dos motores de copia (uno por sentido) procesa un lote partido en 4 trozos iguales con 4 streams. Subir el lote entero tarda 8 ms, el kernel sobre el lote entero 12 ms y bajarlo 8 ms. Si cada operación empieza en cuanto puede, ¿cuántos milisegundos tarda el lote?" answer={16} rtol={1e-6} hints={["Por trozo: 2 ms de subida, 3 de kernel, 2 de bajada.", String.raw`Usa $T = h + \kappa + d + (k - 1)\max(h, \kappa, d)$.`]} solution="Por trozo, $h = 2$, $\kappa = 3$ y $d = 2$ ms. El cómputo es la etapa más lenta, así que $T = 2 + 3 + 2 + 3 \cdot 3 = 16$ ms, frente a 28 en serie. Con muchos trozos el tiempo bajaría hacia 12 ms, el del kernel: aquí el bus no manda. Con un solo motor de copia, en cambio, las copias suman 16 ms y, por muchos trozos que uses, no se bajaría de ahí." commonMistakes={{ "28": "Ese es el tiempo en serie, sin solapamiento.", "12": "Esa es la cota con infinitos trozos: el primero y el último trozo no se solapan con todo lo demás.", "13": String.raw`Has tomado como etapa más lenta una copia: $7 + 3 \cdot 2$. La más lenta es el kernel, 3 ms por trozo.`, "21": "Revisa el factor: son $k - 1 = 3$ trozos que esperan a la etapa más lenta, no 4." }} />
+
+<Quiz id="medir-mal" title="Una medida demasiado buena" difficulty={2} question="Mides un kernel así: `t0 = time.perf_counter(); k(grid=g, block=b, args=[x, y, n]); t1 = time.perf_counter()`. Sale 15 µs para un kernel que mueve 1 GB, es decir, más de 60 TB/s. ¿Qué ha pasado?" options={["El lanzamiento es asíncrono: has medido lo que tarda la CPU en encolar el kernel. Hay que sincronizar (o usar eventos CUDA y esperar al de fin) antes de parar el reloj.", "El kernel estaba en caché de la primera ejecución y no ha tenido que leer la memoria.", "`time.perf_counter` no tiene resolución suficiente para medir kernels de GPU.", "La L2 de 32 MiB ha servido todos los datos y por eso el ancho de banda es tan alto.", "La GPU ha comprimido los datos en el bus y ha movido menos de 1 GB."]} answer={0} optionNotes={["Correcto. La llamada vuelve en cuanto el kernel está en la cola. Con eventos: registrar uno antes y otro después en el mismo stream, esperar al segundo y leer `elapsed_time`, o bien `torch.cuda.synchronize()` antes de `t1`. Y calentar antes, porque la primera llamada incluye compilación y reservas.", "La GPU no guarda resultados de kernels anteriores: cada ejecución vuelve a leer y escribir. Y 1 GB no cabe en ninguna caché de la GPU.", "Su resolución es del orden de cien nanosegundos, de sobra para 15 µs. El problema no es la resolución sino qué se está midiendo.", "1 GB no cabe en 32 MiB. Además, ni la L2 da 60 TB/s.", "La memoria global no comprime de forma transparente los datos de tus arrays en un kernel corriente, y aunque lo hiciera no daría un factor 300."]} explanation="Toda medida de GPU tiene que esperar a la GPU. Si un resultado supera el ancho de banda o el pico de la ficha técnica, la medida está mal." />
+
+<CodeExercise id="reduccion-rapida" title="Una reducción que se acerque al ancho de banda" difficulty={3} runtime="local" prompt="Escribe en `FUENTE` un kernel `suma` que calcule la suma de un tensor `float32` de la GPU y alcance **al menos el 80 % del ancho de banda del kernel de copia** del laboratorio (contando $4n$ bytes leídos para la suma y $8n$ para la copia); el árbol en memoria compartida del laboratorio se queda en algo más de la mitad. El resultado debe coincidir con la suma exacta (en `float64`) con un error relativo menor que $10^{-5}$ también para $n = 2^{26}$, y cada bloque debe hacer una única `atomicAdd` sobre `s[0]`. Ajusta también la rejilla en `suma_gpu`. El código inicial es la versión atómica del laboratorio: correcta para vectores pequeños, lenta y con un error enorme para los grandes." starter={String.raw`import os
+import torch
+import torch.utils.cpp_extension as cpp_ext
+if cpp_ext.CUDA_HOME is None:
+    import triton
+    cpp_ext.CUDA_HOME = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia")
+
+FUENTE = r'''
+extern "C" __global__ void suma(const float* __restrict__ x, float* s, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) atomicAdd(s, x[i]);
+}'''
+_suma = torch.cuda._compile_kernel(FUENTE, "suma")
+
+def suma_gpu(x):
+    """Suma de un tensor float32 contiguo de la GPU; devuelve un tensor de un elemento."""
+    s = torch.zeros(1, device=x.device)
+    n = x.numel()
+    _suma(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[x, s, n])
+    return s`} tests={String.raw`import statistics
+import torch
+
+_COPIA = torch.cuda._compile_kernel(r'''
+extern "C" __global__ void copia(const float* __restrict__ x, float* __restrict__ y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = x[i];
+}''', "copia")
+
+def _mediana(f, rep=15):
+    f(); torch.cuda.synchronize()
+    ts = []
+    for _ in range(rep):
+        e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        e0.record(); f(); e1.record(); e1.synchronize()
+        ts.append(e0.elapsed_time(e1) / 1e3)
+    return statistics.median(ts)
+
+def test_correcta():
+    "Coincide con la suma exacta para varios tamaños, también 2^26"
+    g = torch.Generator(device="cuda").manual_seed(0)
+    for n in (1, 1000, 2**20 + 7, 2**26):
+        x = torch.rand(n, device="cuda", generator=g)
+        ref = x.double().sum().item()
+        r = suma_gpu(x).item()
+        assert abs(r - ref) <= 1e-5 * abs(ref), f"n = {n}: obtuve {r}, la suma exacta es {ref}"
+
+def test_ancho_de_banda():
+    "Al menos el 80 % del ancho de banda del kernel de copia"
+    n = 2**26
+    x = torch.rand(n, device="cuda"); y = torch.empty_like(x)
+    t_copia = _mediana(lambda: _COPIA(grid=((n + 255) // 256, 1, 1), block=(256, 1, 1), args=[x, y, n]))
+    t_suma = _mediana(lambda: suma_gpu(x))
+    bw_copia, bw_suma = 8 * n / t_copia / 1e9, 4 * n / t_suma / 1e9
+    assert bw_suma >= 0.8 * bw_copia, f"la suma mueve {bw_suma:.0f} GB/s y la copia {bw_copia:.0f}: hace falta al menos {0.8 * bw_copia:.0f}"`} solution={String.raw`import os
+import torch
+import torch.utils.cpp_extension as cpp_ext
+if cpp_ext.CUDA_HOME is None:
+    import triton
+    cpp_ext.CUDA_HOME = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia")
+
+FUENTE = r'''
+__device__ float suma_warp(float v) {
+    for (int k = 16; k > 0; k >>= 1) v += __shfl_down_sync(0xffffffff, v, k);
+    return v;                                   // el carril 0 tiene la suma del warp
+}
+extern "C" __global__ void suma(const float* __restrict__ x, float* s, int n) {
+    __shared__ float parciales[32];
+    float v = 0.0f;
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+        v += x[i];                              // bucle de rejilla: muchos elementos por hilo
+    v = suma_warp(v);
+    int carril = threadIdx.x % 32, w = threadIdx.x / 32;
+    if (carril == 0) parciales[w] = v;
+    __syncthreads();
+    if (w == 0) {
+        v = (carril < blockDim.x / 32) ? parciales[carril] : 0.0f;
+        v = suma_warp(v);
+        if (carril == 0) atomicAdd(s, v);       // una atómica por bloque
+    }
+}'''
+_suma = torch.cuda._compile_kernel(FUENTE, "suma")
+_SM = torch.cuda.get_device_properties(0).multi_processor_count
+
+def suma_gpu(x):
+    """Suma de un tensor float32 contiguo de la GPU; devuelve un tensor de un elemento."""
+    s = torch.zeros(1, device=x.device)
+    n = x.numel()
+    bloques = max(1, min(8 * _SM, (n + 255) // 256))
+    _suma(grid=(bloques, 1, 1), block=(256, 1, 1), args=[x, s, n])
+    return s`} hints={["Lanza solo unos pocos bloques por SM (por ejemplo, 8) y haz que cada hilo recorra el vector con un bucle de rejilla, acumulando en un registro.", "Para sumar los 32 valores de un warp sin memoria compartida, `__shfl_down_sync(0xffffffff, v, k)` con k = 16, 8, 4, 2, 1.", "Los 8 warps de un bloque dejan su suma parcial en un array `__shared__` de 32 posiciones; tras `__syncthreads()`, el warp 0 las suma y hace la única atómica."]} />
+
+## Resumen
+
+<KeyIdea>Una GPU no reduce la latencia de memoria: la esconde con decenas de miles de hilos agrupados en warps de 32 que el planificador alterna cada ciclo. Rinde cuando los warps tienen accesos coalescidos, no divergen, hay suficientes operaciones en vuelo para cubrir la latencia y los datos no cruzan el bus PCIe más de lo imprescindible.</KeyIdea>
+
+- **SIMT**: un warp de 32 hilos ejecuta una instrucción a la vez para todos; cada SM de Ada tiene cuatro particiones con un planificador cada una y hasta 48 warps residentes, con su estado en el chip. La ley de Little da cuántas operaciones deben estar en vuelo: en la RTX 4060, del orden de 80 KB (unos 20 000 hilos con una carga de 4 bytes) solo con la latencia en reposo, y más cuando la memoria se carga.
+- **Modelo de ejecución**: kernel, rejilla de bloques, bloques de hasta 1024 hilos; índice global `blockIdx·blockDim + threadIdx`, comprobación de límites, bucles de rejilla; `threadIdx.x` recorre el índice contiguo en memoria.
+- **Memoria**: registros (por hilo), memoria compartida (por bloque, con `__syncthreads`), L2 de 32 MiB y memoria global de 256 GB/s. No hay barreras entre bloques dentro de un kernel.
+- **Coalescencia**: un warp paga por sectores de 32 bytes; con stride $s$, la eficiencia es $\max(1/s, 1/8)$. Dispón los datos (SoA frente a AoS) según los accesos de los kernels caros.
+- **Ocupación**: el mínimo de los límites de warps, bloques, registros y memoria compartida. Hace falta suficiente paralelismo en vuelo, no ocupación máxima.
+- **Divergencia**: un warp ejecuta en serie cada rama que tome algún hilo; lo que cuenta es si la condición es uniforme por warp.
+- **CPU y GPU**: PCIe es 16 veces más lento que la memoria de la GPU; memoria fijada, copias asíncronas, varios streams y el orden de emisión correcto solapan copias y cómputo hasta la cota del recurso más cargado.
+- **FP64** rinde 64 veces menos que FP32 en esta GPU: una restricción de diseño para el cálculo científico.
+
+En la lección siguiente, <Ref to="m09-l25">kernels eficientes</Ref>, usarás la memoria compartida para el <Ref to="m09.shared-memory-tiling">tiling</Ref> de un producto de matrices, escribirás <Ref to="m09.gpu-reductions">reducciones</Ref> y scans completos (el <Ref to="m08.parallel-prefix-scan">scan paralelo</Ref> que analizaste con trabajo y profundidad), conocerás los <Ref to="m09.tensor-cores">Tensor Cores</Ref> y medirás tus kernels con Nsight. Más adelante, los kernels de Triton y la comunicación entre GPUs del tema de entrenamiento a escala se construyen sobre este mismo modelo, y el entrenamiento de redes en tu GPU dependerá de él para elegir tamaños de lote y tipos de dato.

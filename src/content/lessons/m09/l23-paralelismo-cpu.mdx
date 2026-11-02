@@ -1,0 +1,1179 @@
+---
+lesson: m09-l23
+status: completa
+---
+
+import AmdahlExplorer from '@/widgets/m09/l23/AmdahlExplorer';
+import RaceReplay from '@/widgets/m09/l23/RaceReplay';
+import FalseSharing from '@/widgets/m09/l23/FalseSharing';
+import SchedulingGantt from '@/widgets/m09/l23/SchedulingGantt';
+
+## Motivación: 24 núcleos y un intérprete que usa uno
+
+El i9-14900HX de referencia de este temario tiene 24 núcleos físicos y 32 procesadores lógicos: 8 núcleos de rendimiento (P-cores) con dos hilos de hardware cada uno y 16 núcleos de eficiencia (E-cores) con uno. Un bucle de Python normal usa uno solo. Las cargas que vas a construir en este temario están llenas de trabajo independiente que podría repartirse:
+
+- **Autojuego para AlphaZero.** Cada partida de entrenamiento es independiente de las demás: 24 procesos jugando a la vez generan datos 24 veces más deprisa, si nada se interpone (lo verás en el <Ref to="m22.self-play-pipeline">pipeline de autojuego</Ref>).
+- **Barridos de hiperparámetros.** Cien configuraciones de un modelo pequeño son cien entrenamientos sin ninguna comunicación entre ellos.
+- **Backtests.** Evaluar mil estrategias, o una estrategia sobre mil ventanas de un <Ref to="m28.walk-forward-validation">walk-forward</Ref>, es el ejemplo de manual de carga «embarazosamente paralela».
+- **Monte Carlo.** Cada bloque de muestras de un <Ref to="m09.monte-carlo-estimator">estimador de Monte Carlo</Ref> se calcula sin mirar a los demás.
+
+Y aun así, cuando lo intentes, verás speedups decepcionantes: 24 hilos que van 1.0 veces más rápido que uno, 32 que van más lentos que 16, o un resultado que cambia con el número de hilos. Esta lección explica cada una de esas sorpresas con un modelo cuantitativo y te da las herramientas para evitarlas. Empieza por las leyes que dicen cuánto speedup cabe esperar; sigue con lo que separa a los hilos de los procesos en Python (el GIL); baja a C++ con OpenMP; estudia los dos fallos clásicos de la memoria compartida (las condiciones de carrera, que rompen la corrección, y el false sharing, que rompe el rendimiento); trata los núcleos heterogéneos y el reparto de carga, y termina con un Monte Carlo paralelo cuyo resultado no depende de cuántos workers uses. Los dos laboratorios miden todo esto en tu máquina.
+
+El <Ref to="m08.work-span-model">modelo de trabajo y profundidad</Ref> de la lección de algoritmos paralelos da el límite teórico: con trabajo $W$ y profundidad $D$, ningún planificador baja de $\max(W/p, D)$. Aquí la pregunta es más terrenal: qué pasa en un procesador concreto, con un lenguaje concreto y con la memoria compartida entre todos.
+
+## Speedup, eficiencia y la ley de Amdahl
+
+Antes de paralelizar nada, hace falta saber qué se mide.
+
+<Definition title="Speedup y eficiencia">
+Sea $T^\star$ el tiempo del **mejor programa secuencial** que conoces para el problema y $T(p)$ el tiempo de tu programa paralelo con $p$ procesadores. El **speedup** es $S(p) = T^\star / T(p)$ y la **eficiencia**, $E(p) = S(p)/p$. Si en lugar de $T^\star$ usas $T(1)$, el tiempo del programa paralelo ejecutado con un solo procesador, obtienes la **escalabilidad relativa** $T(1)/T(p)$, que solo dice cómo escala tu programa, no si merece la pena.
+</Definition>
+
+La diferencia no es pedante. Un programa paralelo con un procesador suele ser más lento que el secuencial (crea hilos, sincroniza, reparte trabajo en trozos), así que $T(1)/T(p)$ es siempre más halagüeño que $T^\star/T(p)$. Es la <Ref to="m09.fair-performance-comparison">comparación justa</Ref> de la lección anterior aplicada al paralelismo: el punto de comparación es el mejor código secuencial, no tu versión paralela atada a un hilo. En los laboratorios de esta lección las dos cosas coinciden porque la versión paralela con un worker hace exactamente el mismo trabajo que la secuencial; cuando no sea así, dilo.
+
+### La ley de Amdahl: escalado fuerte
+
+En 1967 Gene Amdahl defendió en la conferencia AFIPS que los multiprocesadores tenían un techo: la parte del programa que no se reparte. El argumento cabe en una línea, y conviene escribirlo con todas sus hipótesis.
+
+<Theorem title="Ley de Amdahl">
+Supón que el tiempo del programa con un procesador es $T(1) = 1$ (normalizado), que una fracción $f \in [0, 1]$ de ese tiempo es secuencial y que el resto se reparte en $p$ partes iguales que se ejecutan a la vez sin ningún coste adicional. Entonces
+
+$$
+S(p) = \frac{1}{f + \dfrac{1 - f}{p}}, \qquad S(p) < \frac{1}{f} \quad \text{para todo } p \text{ si } 0 < f < 1,
+$$
+
+y $S(p) \to 1/f$ cuando $p \to \infty$.
+</Theorem>
+
+<Proof>
+Con $p$ procesadores, la parte secuencial sigue tardando $f$ y la paralela tarda $(1 - f)/p$, así que $T(p) = f + (1 - f)/p$ y $S(p) = T(1)/T(p)$ es la fórmula. Como $(1 - f)/p > 0$ para $f < 1$, el denominador es mayor que $f$ y $S(p) < 1/f$; si $f = 1$, $S(p) = 1 = 1/f$ y la cota estricta no vale, pero tampoco hay nada que paralelizar. El límite sale de $(1 - f)/p \to 0$.
+</Proof>
+
+Este es el primer componente de las <Concept id="m09.amdahl-gustafson-laws">leyes de Amdahl y Gustafson</Concept>. Lo que la ley mide es el **escalado fuerte**: el problema es fijo y se añaden procesadores. Sus números son brutales. Con $f = 5\,\%$ y 24 núcleos, $S = 1/(0.05 + 0.95/24) \approx 11.16$: la mitad de los núcleos se pierde. Con infinitos núcleos no pasarías de 20. La derivada en $p = 1$ es $S'(1) = 1 - f$, casi ideal, pero la curva se dobla en cuanto $(1 - f)/p$ se acerca a $f$, es decir, hacia $p \approx (1 - f)/f$, que con $f = 5\,\%$ son 19 núcleos.
+
+Las hipótesis son optimistas en todo menos en $f$: suponen reparto perfecto, ningún coste de sincronizar y procesadores iguales que no compiten por nada. En la práctica cada una falla, y por eso es útil darle la vuelta a la ley.
+
+### La métrica de Karp-Flatt
+
+Si mides $S(p)$, puedes despejar la $f$ que, según Amdahl, lo explicaría:
+
+$$
+\frac{1}{S} = f + \frac{1 - f}{p} \quad\Longrightarrow\quad e(p) = \frac{1/S(p) - 1/p}{1 - 1/p}.
+$$
+
+Alan Karp y Horace Flatt propusieron en 1990 esta **fracción secuencial determinada experimentalmente** como diagnóstico (*Measuring parallel processor performance*, Communications of the ACM 33(5)). Su valor está en cómo cambia con $p$:
+
+- **$e(p)$ constante**: el programa se comporta como Amdahl dice, con una parte secuencial de verdad. Para mejorar hay que reducirla.
+- **$e(p)$ creciente**: hay un coste que crece con $p$ (sincronización, comunicación, contención por la memoria o por un cerrojo). Amdahl, que no lo tiene, lo interpreta como una fracción secuencial cada vez mayor.
+
+La primera celda lo comprueba con dos modelos explícitos de $T(p)$: uno con solo $f = 2\,\%$ y otro con, además, un coste de sincronizar $0.002\,p$ que crece con los procesadores.
+
+```python run title="Amdahl, Gustafson y Karp-Flatt desde cero"
+import numpy as np
+
+def amdahl(f, p):
+    """Speedup con una fracción f del tiempo secuencial que no se paraleliza."""
+    return 1.0 / (f + (1.0 - f) / p)
+
+def gustafson(s, p):
+    """Speedup escalado: s es la fracción secuencial de la ejecución PARALELA."""
+    return p - s * (p - 1)
+
+def karp_flatt(S, p):
+    """Fracción secuencial que explicaría, según Amdahl, el speedup S medido con p procesadores."""
+    return (1.0 / S - 1.0 / p) / (1.0 - 1.0 / p)
+
+print(f"Amdahl, f = 5 %:  S(24) = {amdahl(0.05, 24):.4f},  S(1e6) = {amdahl(0.05, 1e6):.4f},  1/f = {1 / 0.05:.0f}")
+s = 0.05
+f_eq = s / (s + 24 * (1 - s))           # la misma ejecución vista desde un solo procesador
+print(f"Gustafson, s = 5 %:  S(24) = {gustafson(s, 24):.2f};  f de Amdahl equivalente = {f_eq:.5f} "
+      f"-> amdahl = {amdahl(f_eq, 24):.2f}")
+
+# Karp-Flatt sobre dos modelos explícitos de T(p): solo fracción secuencial, o además un coste de sincronizar c·p
+ps = np.array([2, 4, 8, 16, 24, 32])
+for nombre, c in (("f = 2 %", 0.0), ("f = 2 % y sincronización 0.002 p", 0.002)):
+    T = 0.02 + 0.98 / ps + c * ps        # T(1) = 1 + c
+    S = (1.0 + c) / T
+    print(f"{nombre:34s} S = {np.round(S, 2)}\n{'':34s} e = {np.round(karp_flatt(S, ps), 4)}")
+```
+
+Con solo la parte secuencial, $e(p) = 0.02$ en todos los $p$. Con el coste de sincronizar, $e$ sube de $0.026$ a $0.086$ y el speedup tiene un máximo (9.21 con 24) y luego baja: 32 procesadores van más lentos que 24. Ninguna $f$ constante produce eso, porque la curva de Amdahl es creciente en $p$. Cuando veas un speedup que baja, busca un coste que crece con $p$.
+
+### La ley de Gustafson: escalado débil
+
+En 1988 John Gustafson publicó en Communications of the ACM una nota de dos páginas, *Reevaluating Amdahl's law*, con resultados de Sandia en un hipercubo de 1024 procesadores: speedups de 1021 en un análisis de tensiones con gradiente conjugado, 1020 en una simulación de ondas con diferencias finitas y 1016 en un flujo inestable, con fracciones secuenciales del 0.4 al 0.8 %. Con Amdahl, $f = 0.4\,\%$ y $p = 1024$ darían $S \approx 201$. ¿Dónde está el truco?
+
+En que nadie compra 1024 procesadores para resolver el mismo problema. Con más máquina se resuelve un problema más grande (una malla más fina, más pasos, más partidas) en el **mismo tiempo**. Si en la ejecución paralela una fracción $s$ del tiempo es secuencial y el resto, $1 - s$, es trabajo repartido en $p$ procesadores, ese mismo trabajo tardaría $s + p(1 - s)$ en un procesador. El cociente es el **speedup escalado**:
+
+$$
+S_G(p) = \frac{s + p(1 - s)}{s + (1 - s)} = p - s\,(p - 1).
+$$
+
+Es la ley de Gustafson (él la atribuye a una sugerencia de E. Barsis) y mide el **escalado débil**: trabajo por procesador constante. Con $s = 5\,\%$ y 24 procesadores da $22.85$; es una recta de pendiente $1 - s$, sin techo.
+
+Las dos leyes no se contradicen: describen la misma ejecución con dos normalizaciones distintas. La parte secuencial pesa $s$ en el tiempo de la ejecución paralela, pero en el tiempo hipotético de un procesador pesa
+
+$$
+f = \frac{s}{s + p(1 - s)},
+$$
+
+que con $s = 5\,\%$ y $p = 24$ es $0.00219$. Sustituida en Amdahl, da otra vez $22.85$ (la celda anterior lo comprueba). Lo que cambia es la pregunta: Amdahl pregunta cuánto más rápido resuelvo **este** problema y Gustafson, cuánto más problema resuelvo en **este** tiempo. Para el autojuego o un barrido de hiperparámetros, la pregunta buena suele ser la de Gustafson; para la latencia de una consulta o un backtest que necesitas ya, la de Amdahl.
+
+### Núcleos heterogéneos
+
+Las dos leyes suponen procesadores iguales. Un 14900HX no los tiene: el primer laboratorio mide que, en un producto escalar vectorizado con AVX2, un E-core va a menos de la mitad de velocidad que el P-core más rápido (0.43), y en un bucle escalar como el de Mandelbrot, a unos dos tercios (0.69). Mark Hill y Michael Marty extendieron Amdahl a procesadores asimétricos (*Amdahl's Law in the Multicore Era*, IEEE Computer, 2008); el caso que necesitas aquí es sencillo. Con 8 núcleos de velocidad 1 y 16 de velocidad $r$, y usando primero los rápidos, la **capacidad** de $p$ hilos es
+
+$$
+C(p) = \min(p, 8) + r\,\max(0, p - 8).
+$$
+
+Si la parte paralela se reparte **en proporción a la velocidad** (reparto dinámico: cada núcleo coge trabajo cuando termina el que tenía), tarda $(1 - f)/C(p)$ y $S = 1/(f + (1 - f)/C(p))$. Si se reparte **en partes iguales** (reparto estático), cada hilo recibe $(1 - f)/p$ y el último en terminar es uno lento: la parte paralela tarda $(1 - f)/(p\,r)$ en cuanto $p > 8$. Con $r < 8/9$, pasar de 8 a 9 hilos **empeora** el tiempo, y con 24 hilos el reparto estático rinde lo que 24 núcleos lentos.
+
+<Figure title="Amdahl, Gustafson y tus medidas" interactive caption="En modo Amdahl, la curva naranja es $S(p)$ con la $f$ del deslizador y los puntos azules son speedups medidos en la ejecución de referencia de los laboratorios: Monte Carlo con hilos de Python, el stencil con hilos y el Mandelbrot de OpenMP; también puedes escribir los tuyos. La curva magenta discontinua es la $f$ que mejor los explica, y la lectura de Karp-Flatt usa el último punto. Empieza con $f = 5\,\%$: los puntos de Monte Carlo quedan muy por debajo. ¿Qué $f$ haría falta? En modo Gustafson compara la recta escalada con Amdahl para el mismo número. En modo heterogéneo, baja la velocidad $r$ de los 16 núcleos lentos y mira qué le pasa al reparto estático al cruzar $p = 8$.">
+  <AmdahlExplorer client:visible />
+</Figure>
+
+Los puntos de la figura salen del primer laboratorio, y la $f$ ajustada a los de Monte Carlo y el stencil con hilos de Python es enorme: del 20 % y del 33 %. Ninguno de esos programas tiene tanta parte secuencial escrita: casi todo es trabajo repartido en bloques independientes. Lo que Amdahl atribuye a $f$ es el resto de la lección: el GIL, el ancho de banda compartido, los núcleos lentos y el coste de sincronizar. Y hay algo que Amdahl no puede explicar con ninguna $f$: los dos speedups tienen un máximo y luego **bajan** (Monte Carlo, de 4.34 con 12 hilos a 3.54 con 32). La métrica de Karp-Flatt, que crece con $p$, es la pista de que se trata de costes que crecen con los procesadores. El Mandelbrot de OpenMP, en cambio, sin GIL y con reparto dinámico, se ajusta con una $f$ inferior al 1 %.
+
+## Hilos y procesos
+
+Un **proceso** es un programa en ejecución con su propio espacio de direcciones: su memoria, sus ficheros abiertos, su copia del intérprete. Un **hilo** es un flujo de ejecución dentro de un proceso: los hilos de un mismo proceso comparten toda la memoria y cada uno tiene solo su pila y sus registros. Esa diferencia decide qué cuesta comunicarse.
+
+| | Hilos | Procesos |
+|---|---|---|
+| Memoria | compartida: un array lo ven todos sin copiarlo | aislada: los datos se copian (serializados con `pickle`) o se ponen en memoria compartida explícita |
+| Crear uno | microsegundos | decenas a cientos de milisegundos con `spawn`: arranca otro intérprete e importa tus módulos |
+| Un fallo | puede tumbar el proceso entero | queda aislado en su proceso |
+| Peligro típico | condiciones de carrera | coste de serializar y de arrancar |
+
+Es lo que se agrupa bajo <Concept id="m09.threads-processes-gil">hilos, procesos y el GIL</Concept>, y en C++ la elección es casi siempre hilos. En Python hay un tercer factor que lo cambia todo.
+
+### El GIL
+
+CPython protege su estado interno (los contadores de referencias de cada objeto, el asignador de memoria, los diccionarios de los módulos) con un único cerrojo global, el **GIL** (*global interpreter lock*). Un hilo solo puede ejecutar bytecode de Python mientras tiene el GIL. Si otro hilo lo pide, el que lo tiene lo suelta tras un intervalo de conmutación (`sys.getswitchinterval()`, 5 ms por defecto) o al bloquearse. Consecuencia: **dos hilos que ejecutan código Python puro nunca corren a la vez**, aunque tengas 32 procesadores lógicos. Se turnan.
+
+El GIL no es una prohibición de paralelismo, sino de paralelismo *dentro del intérprete*. El código en C que no toca objetos de Python puede soltarlo mientras trabaja, y mucho del código que importa lo hace:
+
+- **NumPy** suelta el GIL en el bucle interno de las ufuncs y reducciones sobre tipos numéricos, y durante las llamadas a BLAS. Su documentación sobre generación aleatoria multihilo muestra precisamente varios `Generator` independientes rellenando arrays desde hilos distintos.
+- **E/S**: leer un fichero, esperar a un socket o a una petición HTTP suelta el GIL mientras espera. Por eso los hilos de Python sí sirven para cargas limitadas por la E/S.
+- **Extensiones compiladas**: `ctypes` suelta el GIL durante la llamada a una función de una biblioteca cargada con `CDLL`; Numba lo suelta en las funciones `@njit(nogil=True)`, y sus bucles `prange` reparten el trabajo entre hilos nativos que no lo necesitan; en pybind11 se suelta con `py::gil_scoped_release` (lo viste en los <Ref to="m09.python-cpp-bindings">enlaces entre Python y C++</Ref>).
+
+La regla práctica: **los hilos aceleran Python en la medida en que el tiempo se pasa fuera del intérprete**. Si cada trozo de trabajo pasa una fracción $g$ de su tiempo con el GIL y $1 - g$ sin él, como mucho un hilo a la vez está en la parte con GIL, y el speedup no pasa de $1/g$, que es Amdahl con $f = g$. Por eso, en NumPy, el tamaño del trozo importa: con arrays de 4096 elementos cada ufunc tarda poco más que su coste fijo de llamada (que se paga con el GIL), y con arrays de 65 536 el coste fijo se diluye. El primer laboratorio lo mide.
+
+### Python sin GIL (PEP 703)
+
+En 2023 Sam Gross propuso en el PEP 703 una compilación de CPython sin GIL (`--disable-gil`), basada en conteo de referencias sesgado (*biased reference counting*), objetos inmortales, conteo diferido de referencias y el asignador `mimalloc`, que es seguro con hilos. En su prototipo, el sobrecoste en un solo hilo era del 6 % en un Intel Skylake y del 5 % en un AMD Zen 3 sobre el banco de pruebas `pyperformance`. Python 3.13 la incorporó como compilación experimental, que los instaladores oficiales de Windows y macOS ofrecen como opción (el ejecutable lleva una `t`: `python3.13t`). El PEP 779 fijó los criterios para que pasara a estar soportada y la declaró soportada en Python 3.14, aún no por defecto; la documentación actual estima su sobrecoste en un hilo entre un 1 % en macOS sobre ARM y un 8 % en Linux x86-64.
+
+Dos detalles prácticos. `sys._is_gil_enabled()` dice si el GIL está activo en el proceso, porque **importar una extensión en C que no declara compatibilidad con el modo sin GIL lo vuelve a activar** (con un aviso). Y quitar el GIL no quita las carreras: sin él, dos hilos que hacen `x += 1` sobre la misma variable de Python pueden perder actualizaciones, como en C++ (CPython garantiza que sus objetos internos no se corrompen, pero no que tu read-modify-write sea atómico). En un entorno científico de hoy, lo robusto sigue siendo: hilos para NumPy, E/S y código compilado que suelta el GIL; procesos para Python puro.
+
+## Herramientas de Python
+
+`concurrent.futures` da la misma interfaz para hilos y procesos, y conviene empezar por ella:
+
+```python
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+
+with ThreadPoolExecutor(max_workers=8) as ex:          # hilos: NumPy, E/S, código que suelta el GIL
+    resultados = list(ex.map(tarea, argumentos))       # map devuelve en el orden de los argumentos
+
+with ProcessPoolExecutor(max_workers=8) as ex:         # procesos: Python puro
+    futuros = [ex.submit(tarea, a) for a in argumentos]
+    resultados = [f.result() for f in futuros]         # result() relanza la excepción del worker
+```
+
+`map` devuelve los resultados en el orden de entrada aunque terminen en otro orden; `as_completed` los da según terminan. Para procesos, `map(..., chunksize=k)` envía las tareas de $k$ en $k$ y reduce el coste de comunicación cuando hay muchas pequeñas.
+
+### multiprocessing y el método de arranque
+
+Un `ProcessPoolExecutor` crea sus procesos con uno de tres métodos de `multiprocessing`. **fork** duplica el proceso padre (rápido, pero copia también cerrojos tomados por otros hilos y puede dejar el hijo bloqueado); **spawn** arranca un intérprete nuevo que importa el módulo principal y después desempaqueta la función y sus argumentos; **forkserver** pide los hijos a un servidor limpio creado con fork al principio. `spawn` es el método por defecto en Windows y macOS (en macOS desde Python 3.8); desde Python 3.14, en Linux y los demás POSIX que lo permiten el defecto es `forkserver`, y `fork` ha dejado de ser el defecto en todas las plataformas.
+
+Con `spawn` hay dos reglas, y su incumplimiento produce los errores más desconcertantes de `multiprocessing`:
+
+1. **El módulo principal se reimporta en cada hijo.** Si el código que crea los procesos está a nivel de módulo, cada hijo lo ejecuta otra vez al importarlo e intenta crear sus propios hijos. Python lo detecta: cada hijo falla con un `RuntimeError` que habla de la «fase de arranque» del proceso y el pool se rompe (`BrokenProcessPool`); en versiones antiguas, o con lanzadores que lo enmascaran, el síntoma es una avalancha de procesos. La solución es el guardián:
+
+   ```python
+   def main():
+       with ProcessPoolExecutor() as ex:
+           print(sum(ex.map(trabajo, range(100))))
+
+   if __name__ == "__main__":       # en el hijo, __name__ es "__mp_main__": no se ejecuta
+       main()
+   ```
+
+2. **Las funciones viajan por nombre.** `pickle` no envía el código de la función, sino su módulo y su nombre, y el hijo la importa. Una función definida en el intérprete interactivo o en una celda de Jupyter vive en un `__main__` que el hijo no puede importar: la documentación avisa de que esos ejemplos no funcionan en el intérprete interactivo y fallan con `AttributeError: Can't get attribute 'f' on <module '__main__'>`. Pon las funciones de los workers en un fichero `.py` importable. El laboratorio lo hace escribiendo un pequeño módulo.
+
+### joblib y la memoria compartida
+
+`joblib.Parallel(n_jobs=8)(delayed(f)(x) for x in xs)` es la interfaz que usa scikit-learn. Su motor por defecto, `loky`, reutiliza los procesos entre llamadas (el arranque se paga una vez) y pasa los arrays grandes de NumPy a los workers mediante ficheros mapeados en memoria en lugar de copiarlos por una tubería. Si tus datos son un array grande de solo lectura, eso es justo lo que quieres.
+
+Cuando necesites compartir un array entre procesos de forma explícita, `multiprocessing.shared_memory.SharedMemory` crea un bloque con nombre que cada proceso envuelve con `np.ndarray(forma, dtype, buffer=shm.buf)` sin copiarlo. Funciona, pero devuelve a los procesos todos los problemas de los hilos: si dos escriben en la misma zona, hay carrera.
+
+## OpenMP en C++
+
+Para el bucle caliente que ya has <Ref to="m09.compiler-optimizations">compilado y optimizado</Ref> en C++, la forma más directa de usar todos los núcleos es **OpenMP**, un estándar de directivas para memoria compartida que soportan GCC, Clang y MSVC. El programa empieza con un hilo; al llegar a una región `parallel`, crea un **equipo** de hilos (o reutiliza uno ya creado), todos ejecutan la región y al final esperan en una barrera implícita. Es el modelo *fork-join* del <Ref to="m08.work-span-model">trabajo y la profundidad</Ref>, escrito con anotaciones:
+
+```cpp
+#include <omp.h>
+
+double suma_cuadrados(const double* x, std::int64_t n) {
+    double s = 0.0;
+    #pragma omp parallel for reduction(+:s) schedule(static)
+    for (std::int64_t i = 0; i < n; ++i)
+        s += x[i] * x[i];
+    return s;
+}
+```
+
+Compila con `-fopenmp` (GCC, Clang) o `/openmp` (MSVC) y ya está. Los elementos que vas a usar, que llamamos en conjunto <Concept id="m09.openmp-shared-memory">OpenMP y memoria compartida</Concept>:
+
+- **`parallel for`**: reparte las iteraciones del bucle entre los hilos del equipo. El bucle tiene que estar en forma canónica (un índice entero, un límite que no cambia dentro) y sus iteraciones tienen que ser independientes: OpenMP no lo comprueba.
+- **Variables compartidas y privadas.** Lo declarado fuera de la región es compartido por defecto; lo declarado dentro, y el índice del bucle, es privado de cada hilo. `private(t)` da a cada hilo una copia sin inicializar; `firstprivate(t)`, una copia inicializada con el valor de antes; `default(none)` obliga a declarar el estado de cada variable y convierte un olvido en un error de compilación, lo que en código serio es lo recomendable.
+- **`reduction(+:s)`**: cada hilo acumula en una copia privada de `s`, inicializada con el neutro de la operación, y al final se combinan las copias con la original. Sin esa cláusula, `s += ...` desde todos los hilos sería una condición de carrera. Es la <Ref to="m08.parallel-reduction">reducción paralela</Ref> de la lección de algoritmos, con el árbol de combinación escondido.
+- **`schedule`**: cómo se reparten las iteraciones. `static` las divide en bloques contiguos casi iguales, uno por hilo, decididos antes de empezar. `static, c` hace bloques de $c$ iteraciones y los asigna por turnos. `dynamic, c` mete bloques de $c$ en una cola de la que cada hilo coge el siguiente al terminar (con $c = 1$ por defecto). `guided, c` hace lo mismo con bloques que empiezan grandes y menguan en proporción a las iteraciones que quedan divididas por el número de hilos, sin bajar de $c$. Lo estudias a fondo más abajo.
+- **`num_threads(h)`**, `omp_set_num_threads` o la variable de entorno `OMP_NUM_THREADS` fijan el tamaño del equipo; `omp_get_thread_num()` da el índice del hilo y `omp_get_wtime()`, un reloj de pared.
+
+MSVC implementa con `/openmp` la versión 2.0 del estándar, de 2002, que basta para todo lo de esta lección; GCC y Clang soportan versiones mucho más recientes (tareas, `simd`, descarga a GPU). Desde Python, la forma más sencilla de llamar a ese código es compilarlo como biblioteca compartida y cargarlo con `ctypes`, que suelta el GIL durante la llamada: es lo que hace el segundo laboratorio.
+
+## Corrección: condiciones de carrera
+
+Con memoria compartida, el fallo más grave no es la lentitud sino el resultado incorrecto.
+
+<Definition title="Condición de carrera">
+Hay una **carrera de datos** (*data race*) cuando dos hilos acceden a la misma posición de memoria, al menos uno escribe, al menos uno de los accesos no es atómico y no hay ninguna sincronización que ordene uno antes que el otro. Una **condición de carrera** (*race condition*), en sentido amplio, es cualquier error que depende del orden relativo en que se ejecutan los hilos. Las carreras y su primo de rendimiento, el false sharing que verás más abajo, son las dos caras de <Concept id="m09.race-conditions-false-sharing">las condiciones de carrera y el false sharing</Concept>.
+</Definition>
+
+El ejemplo canónico es un contador compartido. La instrucción `x = x + 1` no es una operación, sino tres: leer `x` de memoria a un registro, sumarle 1 en el registro y escribir el registro en `x`. Si dos hilos leen el mismo valor antes de que ninguno escriba, los dos escriben el mismo resultado y un incremento se pierde. En C++ es peor que eso: el estándar dice que un programa con una carrera de datos tiene **comportamiento indefinido**, así que el compilador puede, por ejemplo, mantener `x` en un registro durante todo el bucle y escribirlo una sola vez al final.
+
+<Figure title="Reproducir una condición de carrera" interactive caption="Dos hilos hacen $K$ incrementos cada uno de un contador compartido. Tú decides el entrelazado pulsando «Paso de A» o «Paso de B»; la traza de abajo muestra lo que se ha ejecutado. Empieza con el entrelazado clásico: los dos leen 0, los dos escriben 1 y se pierde un incremento. Carga «El peor caso» y explica cómo termina en $x = 2$ con $K = 4$, cuando debería valer 8. Después cambia a «Atómico» y a «Reducción por hilo» y busca un entrelazado que pierda algo. El histograma cuenta el resultado de 2000 entrelazados al azar.">
+  <RaceReplay client:visible />
+</Figure>
+
+¿Cuánto se puede perder? Casi todo.
+
+<Theorem title="El peor entrelazado de dos hilos">
+Dos hilos ejecutan cada uno $K \ge 2$ veces `x = x + 1` sobre una variable que empieza en 0, y cada incremento son tres pasos (leer `x` en un registro propio, sumar 1 al registro, escribir el registro en `x`) que pueden entrelazarse de cualquier forma. Entonces el valor final de `x` es al menos 2, y hay un entrelazado que deja exactamente 2.
+</Theorem>
+
+<Proof>
+Toda escritura escribe un valor leído más 1, y `x` nunca baja de 0, así que toda escritura escribe al menos 1. Sea B el hilo que hace la última escritura del programa; escribe (lo que leyó en su última lectura) + 1. Como $K \ge 2$, la última lectura de B es posterior a su penúltima escritura, de modo que en ese instante `x` ya ha sido escrita al menos una vez y vale al menos 1: B escribe al menos 2, y ese es el valor final. Para la construcción: A lee 0 y suma (registro 1), sin escribir. B hace $K - 1$ incrementos completos. A escribe 1. B lee 1 y suma (registro 2), sin escribir. A hace sus $K - 1$ incrementos restantes. B escribe 2.
+</Proof>
+
+Es el botón «El peor caso» de la figura. La celda siguiente cuenta, para cada $K$, cuántos de los $\binom{6K}{3K}$ entrelazados posibles dejan cada valor, con programación dinámica sobre el estado (contadores de programa, registros y $x$) en lugar de enumerarlos uno a uno; confirma el mínimo y que, además, todos los valores entre 2 y $2K$ son alcanzables.
+
+```python run title="Todos los resultados de una carrera"
+from functools import lru_cache
+from math import comb
+
+def distribucion(K):
+    """Para dos hilos con K incrementos no atómicos cada uno (leer, sumar, escribir), cuenta cuántos de los
+    C(6K, 3K) entrelazados dejan cada valor final de x. Programación dinámica sobre el estado de la máquina."""
+    n = 3 * K
+    @lru_cache(maxsize=None)
+    def contar(a, b, ra, rb, x):
+        if a == n and b == n:
+            return {x: 1}
+        total = {}
+        for hilo in (0, 1):
+            pc, r = (a, ra) if hilo == 0 else (b, rb)
+            if pc == n:
+                continue
+            x2 = x
+            if pc % 3 == 0:
+                r = x            # leer
+            elif pc % 3 == 1:
+                r = r + 1        # sumar en el registro
+            else:
+                x2 = r           # escribir
+            sig = (pc + 1, b, r, rb, x2) if hilo == 0 else (a, pc + 1, ra, r, x2)
+            for v, c in contar(*sig).items():
+                total[v] = total.get(v, 0) + c
+        return total
+    return dict(sorted(contar(0, 0, 0, 0, 0).items()))
+
+for K in range(1, 6):
+    d = distribucion(K)
+    tot = sum(d.values())
+    assert tot == comb(6 * K, 3 * K)
+    todos = list(d) == list(range(min(d), max(d) + 1))     # ¿aparece cada valor intermedio?
+    print(f"K = {K}: {tot:>11,d} entrelazados; valores {min(d)}..{max(d)} (todos: {todos}); "
+          f"correctos (x = {2 * K}): {d[2 * K] / tot:7.3%}; con x = 2: {d.get(2, 0):,d}")
+```
+
+Con $K = 2$, solo 6 de los 924 entrelazados (los que no solapan ningún par de incrementos) dan el valor correcto, y 702 dan el mínimo, 2. Con $K = 5$ hay más de 155 millones de entrelazados y la fracción correcta es despreciable. Contar entrelazados uniformemente no es una probabilidad física (el hardware no elige al azar), pero el mensaje es robusto: sin sincronización, el resultado correcto es la excepción. El laboratorio de OpenMP lo confirma en hardware real: con 2 hilos y diez millones de incrementos, el contador se queda en el 60 %.
+
+### Tres formas de arreglarlo
+
+- **Operaciones atómicas.** `#pragma omp atomic` antes de `c += 1`, o `std::atomic<long long>` con `fetch_add`, hacen del incremento una sola operación indivisible (en x86, una instrucción con prefijo `lock`). Es correcto, pero cada incremento obliga al núcleo a tener la línea de caché de `c` en exclusiva, y con varios hilos esa línea viaja de núcleo en núcleo: el laboratorio mide que el bucle atómico con 2 hilos va más lento que con 1.
+- **Cerrojos.** `#pragma omp critical`, `std::mutex` o `threading.Lock` en Python protegen una sección entera: solo un hilo a la vez la ejecuta. Sirven para actualizar estructuras complejas (un diccionario, una lista), pero serializan: la sección crítica es, literalmente, la $f$ de Amdahl.
+- **Reducción por hilo.** Cada hilo acumula en su variable privada y al final se combinan las $p$ variables, con un atómico o un cerrojo por hilo, no por incremento. Es lo que hace `reduction(+:c)`, y es la opción por defecto siempre que el problema lo permita.
+
+Las herramientas para encontrar carreras que no ves son los detectores dinámicos: ThreadSanitizer (`-fsanitize=thread` en GCC y Clang) instrumenta cada acceso y avisa de los pares de accesos conflictivos sin sincronización. Su coste es alto (el programa va varias veces más lento), así que se usa en los tests, no en producción. *The Art of Multiprocessor Programming* (Herlihy, Shavit, Luchangco y Spear) es la referencia para todo lo que hay detrás: cerrojos, atómicos, estructuras sin cerrojos y los modelos de memoria.
+
+### Reducciones en coma flotante: el orden importa
+
+Una reducción paralela correcta tiene otro efecto que sorprende: **el resultado cambia con el número de hilos**. La suma en coma flotante no es asociativa (lo viste con la <Ref to="m09.pairwise-summation">suma por parejas</Ref>), y `reduction(+:s)` con $p$ hilos suma $p$ tramos por separado y luego combina los parciales: otro orden, otro redondeo. El estándar de OpenMP dice expresamente que el orden en que se combinan los valores de una reducción no está especificado, así que ni siquiera dos ejecuciones con los mismos hilos tienen por qué coincidir bit a bit (con `schedule(static)` y el mismo número de hilos, en la práctica suelen hacerlo).
+
+Si necesitas reproducibilidad (para depurar, para comparar dos versiones o para un resultado que se audita), la receta es separar la descomposición del trabajo del número de hilos: **bloques de tamaño fijo**, cada uno sumado en orden, y los parciales combinados siempre en el mismo orden. El número de hilos decide quién suma cada bloque, no qué se suma con qué.
+
+```python run title="El orden de la suma y los bloques fijos"
+import math
+import numpy as np
+
+rng = np.random.default_rng(23)
+x = rng.normal(size=1 << 20) * np.logspace(0, 8, 1 << 20)    # sumandos de magnitudes muy distintas
+exacta = math.fsum(x)
+
+def secuencial(v):
+    return float(np.cumsum(v)[-1])          # cumsum suma de izquierda a derecha, como un bucle for
+
+def reduccion_openmp(x, p):
+    """Como reduction(+:s) con schedule(static): un tramo contiguo por hilo y luego se combinan los parciales."""
+    parciales = [secuencial(t) for t in np.array_split(x, p)]
+    return secuencial(np.array(parciales))
+
+def bloques_fijos(x, B=4096):
+    """Bloques de tamaño fijo, independientes del número de hilos, combinados siempre en el mismo orden."""
+    parciales = [secuencial(x[i:i + B]) for i in range(0, len(x), B)]
+    return secuencial(np.array(parciales))
+
+print(f"exacta (fsum)        {exacta!r}")
+for p in (1, 2, 3, 4, 8, 24):
+    r = reduccion_openmp(x, p)
+    print(f"reduction, p = {p:2d}   {r!r}   error relativo {abs(r - exacta) / abs(exacta):.1e}")
+b = bloques_fijos(x)
+print(f"bloques fijos        {b!r}   error relativo {abs(b - exacta) / abs(exacta):.1e}  (no depende de p)")
+```
+
+Los seis resultados de la reducción son distintos y todos tienen errores relativos del orden de $10^{-14}$: ninguno es «el bueno». La versión por bloques no depende de $p$ porque $p$ no aparece en ella, y además es más exacta (un error relativo de $2.8 \times 10^{-15}$), porque sumar en bloques es un paso hacia la suma por parejas. El laboratorio de OpenMP hace lo mismo en C++ con hilos de verdad.
+
+## Rendimiento: false sharing, ancho de banda y sobresuscripción
+
+Un programa paralelo correcto puede seguir siendo lento por razones que no están en el código, sino en el hardware que comparten los núcleos.
+
+### False sharing
+
+Las cachés no guardan bytes sueltos, sino **líneas** de 64 bytes (la <Ref to="m09.cache-locality">localidad</Ref> de la lección 19). Cuando varios núcleos tienen copia de la misma línea, un protocolo de **coherencia** (MESI y sus variantes) garantiza que todos ven el mismo valor: para escribir, un núcleo necesita la línea en estado *Modificado*, que exige que las demás copias se invaliden. Si después otro núcleo escribe en esa línea, la tiene que pedir: la línea viaja de una caché a otra y la copia del primero queda inválida.
+
+Ahora imagina cuatro hilos, cada uno incrementando **su propio** contador, con los contadores en un array `long long c[4]`. No comparten ningún dato y no hay carrera. Pero los cuatro contadores ocupan 32 bytes consecutivos, la misma línea, y cada escritura de un hilo invalida la copia de los otros tres. Eso es el **false sharing**: compartir una línea sin compartir datos.
+
+<Figure title="False sharing en líneas de caché" interactive caption="Cuatro núcleos, cada uno con su L1, escriben por turnos en su contador. «Juntos»: los contadores son 8 B consecutivos de una sola línea de 64 B, y casi cada escritura obliga a traer la línea desde la caché del núcleo que la modificó (flecha roja), dejando inválida su copia. «Con relleno»: cada contador en su línea; tras la primera carga no hay tráfico. Alarga las ráfagas $b$ (escrituras seguidas de cada hilo) y mira cómo bajan las transferencias por escritura. Debajo, la ralentización medida en el laboratorio: con incrementos atómicos cada escritura necesita la línea (ráfagas de 1); con incrementos normales, el buffer de escrituras agrupa varias por viaje (ráfagas largas), y el efecto es mucho menor.">
+  <FalseSharing client:visible />
+</Figure>
+
+La solución es separar los datos que escriben hilos distintos: **relleno** (*padding*) hasta el tamaño de la línea (`struct alignas(64) Contador { long long v; };`), o mejor aún, variables locales en cada hilo que se combinan al final, que es otra vez una reducción. C++17 define `std::hardware_destructive_interference_size` para el tamaño mínimo de separación; en los Intel recientes se suele recomendar 128 bytes porque el prefetcher trae las líneas por parejas, aunque en el laboratorio separar 64 B ya basta. El false sharing aparece sin que lo busques en arrays de resultados por hilo (`resultado[hilo] += ...` dentro del bucle) y en estructuras pequeñas con un campo por hilo.
+
+### El ancho de banda es compartido
+
+El <Ref to="m09.roofline-model">modelo roofline</Ref> dice que un kernel con poca intensidad aritmética está limitado por el ancho de banda de la memoria. Lo que no dijo es que ese ancho de banda es **del chip**, no de cada núcleo: en la lección 19, todo el chip movía unos 54 GB/s de tráfico físico desde la DRAM. Un kernel limitado por la memoria, como un stencil o un producto matriz-vector, no puede ir más deprisa con $p$ hilos que (ancho de banda del chip) / (ancho de banda de un hilo), por mucho que añadas núcleos. Más allá de ese punto, los hilos extra solo compiten por la misma memoria. En el laboratorio, el stencil compilado con Numba mueve 23.4 GB/s con un solo hilo y 58.6 GB/s como mucho con todos: un speedup máximo de 2.51, fijado por la memoria y no por el código.
+
+### Sobresuscripción con BLAS
+
+NumPy llama a una biblioteca BLAS (OpenBLAS en las ruedas de PyPI, MKL en otras distribuciones; es la <Ref to="m09.blas-lapack-stack">pila BLAS</Ref> de la lección 20) que ya es multihilo: un `A @ A` grande usa todos los núcleos. Si además lanzas 24 procesos y cada uno hace productos de matrices, cada proceso crea su propio equipo de 24 hilos de BLAS: 576 hilos para 32 procesadores lógicos. Eso es **sobresuscribir**: el sistema operativo reparte el tiempo entre hilos que compiten por las mismas cachés, los hilos de un equipo esperan en sus barreras a compañeros que no están en ejecución y todo va más lento que con un hilo de BLAS por proceso. La regla es que el producto (workers) × (hilos por worker) no supere el número de núcleos. Se controla con `threadpoolctl`:
+
+```python
+from threadpoolctl import threadpool_limits
+
+with threadpool_limits(limits=1, user_api="blas"):     # BLAS secuencial dentro de este bloque
+    resultados = list(pool.map(tarea, datos))
+```
+
+o con las variables `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` y `MKL_NUM_THREADS`, que tienen que fijarse **antes** de importar NumPy. En procesos, el límite se pone dentro de cada worker (en la propia tarea o en el `initializer` del pool). joblib con `loky` limita automáticamente los hilos de BLAS de cada worker para que el producto no sobresuscriba la máquina.
+
+## Núcleos heterogéneos y balanceo de carga
+
+El reparto estático es el más barato (no hay cola compartida ni comunicación), pero solo es bueno si todas las iteraciones cuestan lo mismo y todos los núcleos van igual de rápido. Ninguna de las dos cosas es cierta en general, y el <Concept id="m09.load-balancing-scheduling">balanceo de carga y la planificación</Concept> trata de cómo repartir cuando fallan.
+
+**Tareas irregulares.** El ejemplo de manual es el conjunto de Mandelbrot dibujado por filas: una fila que cruza el interior del conjunto agota las 2000 iteraciones en cada píxel y una del borde de la imagen escapa en dos o tres. En la imagen de 1024 × 1024 del laboratorio, la fila más barata hace 2215 iteraciones y la más cara, más de 1.6 millones: un factor de más de 700. Con `schedule(static)`, cada hilo recibe un bloque contiguo de filas, y los que reciben el centro del conjunto trabajan mucho más.
+
+**Núcleos desiguales.** Aunque todas las tareas costaran lo mismo, un E-core tarda más que un P-core en cada una. El sistema operativo decide en qué núcleo corre cada hilo (en los Intel desde Alder Lake, con las pistas del hardware de *Thread Director*), y puede moverlos durante la ejecución. Con reparto estático, el último hilo en terminar marca el tiempo.
+
+Las tres planificaciones de OpenMP responden de forma distinta:
+
+| | Bloques | Reparto | Coste | Va bien con |
+|---|---|---|---|---|
+| `static` | $\lceil n/p \rceil$ contiguos, o de $c$ por turnos | antes de empezar | nulo | tareas uniformes en núcleos iguales |
+| `dynamic, c` | de $c$ | cola compartida: el primero que acaba coge el siguiente | uno por bloque (un atómico sobre el índice de la cola) | tareas irregulares, núcleos desiguales |
+| `guided, c` | empiezan en $\approx n/p$ y menguan hasta $c$ | cola compartida | menos bloques que `dynamic` | irregulares sin un final muy caro |
+
+El tamaño de bloque es un compromiso: bloques pequeños equilibran mejor, pero cada uno paga el coste de pedirlo y pierde localidad; bloques grandes amortizan el coste pero pueden dejar a un núcleo lento con el último bloque caro mientras los demás esperan. Y `guided` tiene un punto débil que el Mandelbrot muestra bien: sus primeros bloques son enormes, y si caen en la zona cara del conjunto o en un E-core, el resto no puede compensarlo.
+
+<Figure title="Planificación en núcleos heterogéneos" interactive caption="Las 128 filas de un Mandelbrot de 128 × 128 (la misma región que el laboratorio, con 400 iteraciones como máximo) repartidas entre 8 P-cores de velocidad 1 y 16 E-cores de velocidad $r$, por defecto la velocidad escalar media de los E-cores medida en el laboratorio. Arriba, el coste de cada fila; abajo, qué hace cada núcleo en el tiempo (color más intenso, filas más caras). La línea discontinua es el ideal, trabajo total entre capacidad total, y la magenta, el final del último núcleo. Empieza en static y mira qué núcleos se quedan ociosos. Prueba dynamic con bloques de 1 y de 16, guided, y sube el coste de pedir cada bloque.">
+  <SchedulingGantt client:visible />
+</Figure>
+
+La celda siguiente es el mismo simulador escrito en Python: calcula el coste de las 128 filas y simula `static`, `dynamic` y `guided` con un coste de reparto de 0.05 filas medias por bloque. Es el modelo que dibuja la figura.
+
+```python run title="Un simulador de planificación"
+import numpy as np
+
+def coste_filas(filas=128, cols=128, maxit=400):
+    """Iteraciones de cada fila del Mandelbrot en [-2.1, 0.7] x [-1.25, 1.25] (la región del laboratorio)."""
+    ci = -1.25 + 2.5 * np.arange(filas) / filas
+    cr = -2.1 + 2.8 * np.arange(cols) / cols
+    CR, CI = np.broadcast_to(cr[None, :], (filas, cols)), np.broadcast_to(ci[:, None], (filas, cols))
+    zr, zi = np.zeros((filas, cols)), np.zeros((filas, cols))
+    it = np.zeros((filas, cols), dtype=np.int64)
+    for _ in range(maxit):
+        vivo = zr * zr + zi * zi < 4.0                     # el mismo test que el bucle while del C++
+        t = zr * zr - zi * zi + CR
+        zi = np.where(vivo, 2.0 * zr * zi + CI, zi)
+        zr = np.where(vivo, t, zr)
+        it += vivo
+    return it.sum(axis=1)
+
+def simula(costes, velocidades, plan, c=1, sobrecoste=0.0):
+    """Reparto estilo OpenMP; devuelve el instante en que termina el último hilo."""
+    n, p = len(costes), len(velocidades)
+    libre = np.zeros(p)
+    if plan == "static":                                   # bloques contiguos casi iguales, uno por hilo
+        for t, idx in enumerate(np.array_split(np.arange(n), p)):
+            libre[t] += costes[idx].sum() / velocidades[t]
+        return libre.max()
+    i = 0
+    while i < n:
+        tam = max(c, -(-(n - i) // p)) if plan == "guided" else c
+        t = int(np.argmin(libre))                          # el primer hilo que queda libre
+        libre[t] += costes[i:i + tam].sum() / velocidades[t] + sobrecoste
+        i += tam
+    return libre.max()
+
+costes = coste_filas()
+vel = np.array([1.0] * 8 + [0.69] * 16)                     # 8 P-cores y 16 E-cores de velocidad 0.69
+ideal = costes.sum() / vel.sum()
+media = costes.mean()
+print(f"filas: {len(costes)}, coste mín {costes.min()}, máx {costes.max()}, total {costes.sum():,d}")
+for plan, c in (("static", 1), ("dynamic", 1), ("dynamic", 4), ("dynamic", 16), ("guided", 1), ("guided", 4)):
+    t = simula(costes, vel, plan, c, 0.05 * media)
+    print(f"{plan:8s} c = {c:2d}: tiempo / ideal = {t / ideal:.2f}, speedup frente a un P-core = {costes.sum() / t:.2f}")
+print(f"24 núcleos iguales, static: tiempo / ideal = {simula(costes, np.ones(24), 'static') / (costes.sum() / 24):.2f}")
+```
+
+Con la velocidad de los E-cores medida en el laboratorio (0.69 en código escalar), `static` tarda 3.00 veces el ideal y `dynamic` con bloques de 1, 1.15. Los bloques de 16 son un desastre (5.66 veces el ideal) por una razón aritmética: 128 filas en bloques de 16 son 8 bloques para 24 núcleos, así que 16 núcleos no hacen nada. `guided` queda en medio (1.94 con $c = 1$): sus 24 primeros bloques, de 6 a 2 filas, se reparten de golpe y cubren las filas 0 a 87, así que la zona cara del centro va en bloques de 3 o 4 filas, y el que cae en un E-core marca el final. Y la última línea separa las dos causas: incluso con 24 núcleos iguales, `static` tarda 2.61 veces el ideal; la irregularidad de las filas explica la mayor parte del problema y la heterogeneidad, el resto.
+
+**Afinidad.** Puedes fijar en qué núcleos corre un proceso o un hilo: `psutil.Process().cpu_affinity([...])` (Windows y Linux), `os.sched_setaffinity` (Linux) o, en OpenMP 4.0 y posteriores, `OMP_PROC_BIND` y `OMP_PLACES`. Fijar los hilos evita que el sistema los mueva y conserva sus cachés, y permite medir cada tipo de núcleo por separado, que es lo que hace el primer laboratorio. Pero en un procesador heterogéneo fijar a mano es frágil: el reparto dinámico se adapta solo a la velocidad de cada núcleo, a la carga de otros programas y a la frecuencia del momento.
+
+## Monte Carlo paralelo y reproducible
+
+Un Monte Carlo es la carga paralela perfecta: cada muestra es independiente. Pero hay que repartir dos cosas, el trabajo y la aleatoriedad, y la segunda se hace mal con frecuencia.
+
+Lo que no hay que hacer es compartir un generador entre hilos (los `Generator` de NumPy tienen un cerrojo interno, así que es correcto pero serializa, y el orden en que cada hilo obtiene números depende de la planificación) ni sembrar cada worker con `semilla + id_worker` (los flujos pueden solaparse y el resultado depende del número de workers). La solución sigue la idea de <Ref to="m00.prng-generators-streams">generadores y flujos</Ref> y de los <Ref to="m09.counter-based-rng">generadores basados en contadores</Ref>:
+
+1. Divide las $n$ muestras en $B$ **bloques de tamaño fijo**, con $B$ independiente del número de workers.
+2. Da a cada bloque su propio flujo con `np.random.SeedSequence(semilla).spawn(B)`: el hijo $k$ se deriva de la entropía de la semilla y de su índice $k$ con una función de mezcla diseñada para que los flujos de los hijos no se solapen ni se correlacionen en la práctica.
+3. Reparte los bloques entre los workers como quieras y **combina los resultados en el orden de los bloques**.
+
+Así, el número de workers decide quién calcula cada bloque, pero no qué números ve cada bloque ni en qué orden se suman: el resultado es idéntico bit a bit con 1, 4 o 32 workers. Es la misma idea que la suma por bloques fijos de antes. La celda lo comprueba sin hilos (Pyodide no puede crear hilos): agrupa los bloques en «workers» de distintas formas y compara con el error de sembrar por worker.
+
+```python run title="Flujos por bloque, no por worker"
+import numpy as np
+
+def bloque(semilla, m):
+    """Suma de 4·sqrt(1 − U²) sobre m uniformes del flujo de este bloque (su media es π)."""
+    u = np.random.default_rng(semilla).random(m)
+    return float(np.sum(4.0 * np.sqrt(1.0 - u * u)))
+
+def por_bloques(n_bloques, m, workers, semilla=2026):
+    hijos = np.random.SeedSequence(semilla).spawn(n_bloques)
+    # cada worker calcula los bloques k ≡ w (mod workers); el orden de cálculo no importa...
+    sumas = [None] * n_bloques
+    for w in range(workers):
+        for k in range(w, n_bloques, workers):
+            sumas[k] = bloque(hijos[k], m)
+    return sum(sumas) / (n_bloques * m)     # ...porque se combinan siempre en el orden de los bloques
+
+def por_worker(n, workers, semilla=2026):
+    hijos = np.random.SeedSequence(semilla).spawn(workers)          # el reparto depende de workers
+    return sum(bloque(h, n // workers) for h in hijos) / n
+
+for w in (1, 4, 16, 64):
+    print(f"workers = {w:2d}:  por bloques {por_bloques(64, 4096, w)!r}   por worker {por_worker(64 * 4096, w)!r}")
+```
+
+Con flujos por bloque los cuatro resultados son el mismo número de coma flotante; con flujos por worker cambian a partir de la tercera cifra decimal, que es el tamaño del error de Monte Carlo con $2.6 \times 10^5$ muestras (su error típico es de unas $1.7 \times 10^{-3}$). Con 64 workers coinciden por una razón trivial: entonces cada worker es exactamente un bloque, con la misma semilla hija. Los dos son estimadores igual de buenos; solo uno es reproducible. En el laboratorio lo harás con hilos de verdad, y el ejercicio de código te pide escribir la función general.
+
+## Laboratorio 1: escalado fuerte y débil en Python
+
+Este laboratorio se ejecuta en tu máquina (`runtime=local`): necesita varios núcleos, hilos y procesos de verdad, Numba para los kernels compilados y `psutil` para la afinidad. Las cifras que cita el texto son de la ejecución de referencia en el i9-14900HX con Windows 11, **con el equipo compartido con otros procesos**: los tiempos absolutos variaban bastante entre ejecuciones (el de un solo hilo, hasta un factor 2 según la frecuencia de turbo del momento), así que fíjate en las tendencias y en los cocientes, no en los milisegundos. Repítelo en tu máquina con todo lo demás cerrado.
+
+### Tu procesador: núcleos rápidos y lentos
+
+La primera celda fija el proceso en cada procesador lógico por turnos (`cpu_affinity`) y mide dos kernels compilados con Numba: un producto escalar que cabe en la L1 y que el compilador vectoriza con AVX2, y un bucle escalar de Mandelbrot. El mínimo de tres rondas intercaladas filtra la interferencia de otros procesos.
+
+```python run runtime=local title="Topología: la velocidad de cada núcleo"
+import os, sys, time, platform
+import numpy as np
+import psutil
+from numba import njit
+
+@njit(fastmath=True)
+def simd(a, b, rep):
+    """Producto escalar sobre un array que cabe en L1: el compilador lo vectoriza con AVX2."""
+    s = 0.0
+    for r in range(rep):
+        for i in range(a.size):
+            s += a[i] * b[i]
+    return s
+
+@njit
+def escalar(rep):
+    """Iteraciones de Mandelbrot: código escalar, con saltos y dependencias."""
+    tot = 0
+    for r in range(rep):
+        for j in range(64):
+            cr, ci = -2.0 + 2.5 * j / 64, 0.3
+            zr = zi = 0.0
+            k = 0
+            while k < 200 and zr * zr + zi * zi < 4.0:
+                zr, zi = zr * zr - zi * zi + cr, 2 * zr * zi + ci
+                k += 1
+            tot += k
+    return tot
+
+a = np.random.default_rng(0).random(1024)
+simd(a, a, 1); escalar(1)                        # compila antes de medir
+L = os.cpu_count()
+print(f"{platform.processor()}: {psutil.cpu_count(logical=False)} núcleos físicos, {L} procesadores lógicos")
+
+yo = psutil.Process()
+original = yo.cpu_affinity()
+t_simd, t_esc = np.full(L, np.inf), np.full(L, np.inf)
+try:
+    for ronda in range(3):                       # rondas intercaladas; el mínimo filtra la carga de otros procesos
+        for k in range(L):
+            yo.cpu_affinity([k])                 # el proceso solo puede correr en el procesador lógico k
+            t0 = time.perf_counter(); simd(a, a, 60_000); t_simd[k] = min(t_simd[k], time.perf_counter() - t0)
+            t0 = time.perf_counter(); escalar(600); t_esc[k] = min(t_esc[k], time.perf_counter() - t0)
+finally:
+    yo.cpu_affinity(original)
+
+v_simd, v_esc = t_simd.min() / t_simd, t_esc.min() / t_esc
+orden = np.sort(v_simd)                          # dos grupos: se corta por el mayor salto de velocidad
+g = int(np.argmax(np.diff(orden)))
+rapido = v_simd > (orden[g] + orden[g + 1]) / 2
+print("velocidad relativa al lógico más rápido (SIMD | escalar):")
+for k in range(0, L, 8):
+    print("  ".join(f"{j:2d}: {v_simd[j]:.2f}|{v_esc[j]:.2f}" for j in range(k, min(k + 8, L))))
+print(f"grupo rápido: {rapido.sum()} lógicos; grupo lento: {(~rapido).sum()} lógicos")
+if (~rapido).any():
+    print(f"velocidad media del grupo lento: SIMD {v_simd[~rapido].mean():.2f}, escalar {v_esc[~rapido].mean():.2f}")
+```
+
+En la ejecución de referencia, el corte por el mayor salto separa dos grupos de 16 procesadores lógicos. Los lógicos 0 a 15 son los 8 P-cores con sus dos hilos de hardware cada uno: van entre 0.79 y 1.00 en el kernel vectorizado (la dispersión es la carga de otros procesos y la frecuencia del momento, que cambia de un núcleo a otro). Los lógicos 16 a 31 son los E-cores: 0.43 de media en el kernel vectorizado y 0.69 en el escalar. Dos conclusiones. Primera, **la velocidad relativa de un E-core depende del código**: no hay un único $r$, y para modelar tu carga tienes que medirla con tu kernel. Segunda, el «24 núcleos» de la ficha técnica vale, para código vectorizado, algo así como $8 + 16 \cdot 0.43 \approx 14.9$ P-cores, y para código escalar, $8 + 16 \cdot 0.69 \approx 19.0$: son las capacidades $C(24)$ del modelo heterogéneo. Tómalas como estimaciones: cada núcleo se mide aquí solo, con la frecuencia de turbo de un núcleo, y con todos ocupados el chip reparte su límite de potencia y las frecuencias cambian. Los hilos de hardware de un P-core comparten sus unidades de ejecución, así que no cuentan como núcleos enteros.
+
+### El GIL en acción
+
+La segunda celda escribe un pequeño módulo con las funciones de los workers (con `spawn` tienen que ser importables, como viste) y reparte una cantidad fija de trabajo en $p$ tareas iguales: aritmética entera en Python puro, el mismo volumen de trabajo en ufuncs de NumPy, y Python puro en procesos.
+
+```python run runtime=local title="Hilos, procesos y el GIL"
+import tempfile, textwrap
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+
+# Con spawn (Windows, macOS), cada proceso hijo importa las funciones que ejecuta: tienen que vivir en un módulo.
+carpeta = tempfile.mkdtemp(prefix="l23_")
+with open(os.path.join(carpeta, "trabajos_l23.py"), "w", encoding="utf-8") as fh:
+    fh.write(textwrap.dedent('''
+        import numpy as np
+
+        def python_puro(n):
+            """Aritmética entera en el intérprete: nunca suelta el GIL."""
+            s = 0
+            for i in range(n):
+                s += (i * i) % 7
+            return s
+
+        def con_numpy(n, trozo=1 << 15):
+            """Trabajo en ufuncs de NumPy, que sueltan el GIL durante su bucle interno."""
+            x = np.linspace(0.0, 1.0, trozo)
+            s = 0.0
+            for _ in range(n // trozo):
+                s += float(np.sin(x * 3.0).sum())
+            return s
+
+        def matmuls(args):
+            """reps productos n x n con hilos_blas hilos de BLAS dentro de este proceso."""
+            hilos_blas, reps, n = args
+            from threadpoolctl import threadpool_limits
+            A = np.random.default_rng(0).random((n, n))
+            with threadpool_limits(limits=hilos_blas, user_api="blas"):
+                for _ in range(reps):
+                    A @ A
+            return reps
+    '''))
+sys.path.insert(0, carpeta)                      # los hijos creados con spawn reciben el sys.path del padre
+import trabajos_l23 as tr
+
+def tiempo(fn, total, p, pool, rep=2):
+    """Mejor de rep: crea el pool, reparte total en p tareas iguales y espera a todas."""
+    mejor = np.inf
+    for _ in range(rep):
+        t0 = time.perf_counter()
+        with pool(max_workers=p) as ex:
+            list(ex.map(fn, [total // p] * p))
+        mejor = min(mejor, time.perf_counter() - t0)
+    return mejor
+
+N_PY, N_NP = 8_000_000, 1 << 26
+base_py = tiempo(tr.python_puro, N_PY, 1, ThreadPoolExecutor)
+base_np = tiempo(tr.con_numpy, N_NP, 1, ThreadPoolExecutor)
+print(f"secuencial: Python puro {base_py:.2f} s, NumPy {base_np:.2f} s")
+print(" p | hilos, Python puro | hilos, NumPy | procesos, Python puro (con arranque)")
+for p in (2, 4, 8, 16):
+    s1 = base_py / tiempo(tr.python_puro, N_PY, p, ThreadPoolExecutor)
+    s2 = base_np / tiempo(tr.con_numpy, N_NP, p, ThreadPoolExecutor)
+    s3 = base_py / tiempo(tr.python_puro, N_PY, p, ProcessPoolExecutor)
+    print(f"{p:2d} | {s1:18.2f} | {s2:12.2f} | {s3:10.2f}")
+t0 = time.perf_counter()
+with ProcessPoolExecutor(max_workers=8) as ex:
+    list(ex.map(tr.python_puro, [1] * 8))
+print(f"crear 8 procesos y hacer 8 tareas vacías: {(time.perf_counter() - t0) * 1e3:.0f} ms")
+print("procesos ya arrancados (pool reutilizado), Python puro:")
+for p in (4, 8, 16):
+    with ProcessPoolExecutor(max_workers=p) as ex:
+        list(ex.map(tr.python_puro, [1] * p))      # arranca los p procesos
+        t0 = time.perf_counter()
+        list(ex.map(tr.python_puro, [N_PY // p] * p))
+        print(f"  {p:2d} procesos: speedup {base_py / (time.perf_counter() - t0):.2f}")
+```
+
+Tres columnas, tres comportamientos:
+
+- **Hilos con Python puro**: speedups entre 0.66 y 1.04 sin ninguna tendencia con $p$. Los hilos se turnan el GIL; las variaciones son ruido del equipo compartido y de la frecuencia (el hilo de la medida secuencial no corre siempre en el mismo tipo de núcleo).
+- **Hilos con NumPy**: 2.00, 1.92, 6.00 y 5.62 con 2, 4, 8 y 16 hilos. Sí acelera, porque `np.sin` y `sum` sueltan el GIL, pero se queda lejos de $p$ y no crece de forma regular: con trozos de $2^{15}$ elementos, cada vuelta del bucle pasa una parte apreciable de su tiempo en el intérprete, con el GIL, y esa parte es una $f$ de Amdahl; el resto de la irregularidad es el ruido de la máquina compartida.
+- **Procesos con Python puro**: entre 0.63 y 0.97 **contando el arranque**, es decir, nada. Crear 8 procesos y hacer 8 tareas vacías cuesta 443 ms, casi tanto como los 0.58 s del trabajo entero: cada hijo arranca un intérprete e importa NumPy. Con el pool ya arrancado, el mismo trabajo da 3.22, 5.13 y 5.71 con 4, 8 y 16 procesos. Los procesos aceleran Python puro, pero solo si el trabajo por tarea es mucho mayor que el arranque, o si el pool se reutiliza entre muchas tareas, como hacen `joblib` y un servidor de autojuego.
+
+### Monte Carlo: escalado fuerte, débil y reproducible
+
+La tercera celda estima $\pi = \int_0^1 4\sqrt{1 - u^2}\dd u$ con 256 bloques de $2^{18}$ muestras, un flujo de `SeedSequence.spawn` por bloque y hilos (los `Generator` y las ufuncs sueltan el GIL). Cada bloque procesa sus muestras en trozos con un buffer propio y ufuncs con `out=`, sin temporales. Se mide el escalado fuerte con trozos de $2^{16}$ y de $2^{12}$, el débil con 8 bloques por worker, y se comprueba la reproducibilidad.
+
+```python run runtime=local title="Escalado fuerte y débil de Monte Carlo con hilos"
+def bloque(semilla, m, trozo=1 << 16):
+    """Suma de 4·sqrt(1 − U²) sobre m uniformes del flujo de este bloque (su media es π)."""
+    rng = np.random.default_rng(semilla)
+    u = np.empty(trozo)
+    s = 0.0
+    for _ in range(m // trozo):
+        rng.random(out=u)                        # sin temporales: todo en el mismo buffer
+        np.multiply(u, u, out=u)
+        np.subtract(1.0, u, out=u)
+        np.sqrt(u, out=u)
+        s += u.sum()
+    return 4.0 * s
+
+def mc_paralelo(n_bloques, m, workers, semilla=2026, trozo=1 << 16):
+    hijos = np.random.SeedSequence(semilla).spawn(n_bloques)    # un flujo por BLOQUE, no por worker
+    with ThreadPoolExecutor(workers) as ex:
+        sumas = list(ex.map(lambda h: bloque(h, m, trozo), hijos))  # map devuelve en el orden de los bloques
+    return sum(sumas) / (n_bloques * m)                           # se combinan siempre en el mismo orden
+
+def mc_por_worker(n, workers, semilla=2026):
+    hijos = np.random.SeedSequence(semilla).spawn(workers)      # mal: el reparto depende de workers
+    with ThreadPoolExecutor(workers) as ex:
+        sumas = list(ex.map(lambda h: bloque(h, n // workers), hijos))
+    return sum(sumas) / n
+
+def mejor(f, rep=3):
+    t = np.inf
+    for _ in range(rep):
+        t0 = time.perf_counter(); r = f(); t = min(t, time.perf_counter() - t0)
+    return t, r
+
+M = 1 << 18
+P_LIST = (1, 2, 4, 8, 12, 16, 24, 32)
+fuerte, fuerte_peq, debil, valores = {}, {}, {}, {}
+for p in P_LIST:
+    fuerte[p], valores[p] = mejor(lambda: mc_paralelo(256, M, p))
+    fuerte_peq[p], _ = mejor(lambda: mc_paralelo(256, M, p, trozo=1 << 12))
+    debil[p], _ = mejor(lambda: mc_paralelo(8 * p, M, p))
+print(f"fuerte: 256 bloques de {M} ({256 * M / 1e6:.0f} M muestras); débil: 8 bloques por worker")
+print(" p | trozos 2^16: T (s)  speedup  eficiencia | trozos 2^12: speedup | débil: T (s)  eficiencia")
+for p in P_LIST:
+    S = fuerte[1] / fuerte[p]
+    print(f"{p:2d} | {fuerte[p]:16.3f} {S:8.2f} {S / p:11.2f} | {fuerte_peq[1] / fuerte_peq[p]:20.2f} | "
+          f"{debil[p]:12.3f} {debil[1] / debil[p]:11.2f}")
+print("π estimado con bloques, igual bit a bit para todo p:", len({valores[p] for p in P_LIST}) == 1, repr(float(valores[1])))
+print("con un flujo por worker (1, 4, 16 workers):", [f"{mc_por_worker(64 * M, w):.10f}" for w in (1, 4, 16)])
+```
+
+La reproducibilidad es la parte limpia del resultado: con un flujo por bloque, la estimación es `3.141651855309759` con 1, 2, 4, ..., 32 workers, bit a bit; con un flujo por worker, 3.1421431867, 3.1415432256 y 3.1415743455 con 1, 4 y 16 workers. La parte de rendimiento es la que conviene mirar con lupa:
+
+- **Escalado fuerte con trozos de $2^{16}$.** Speedup 2.07, 3.40, 3.94 y 4.34 con 2, 4, 8 y 12 hilos, y después **baja**: 3.95 con 16 y 3.54 con 24 y 32. Un Monte Carlo es tan paralelo como puede serlo un problema, así que nada de esto es una parte secuencial del algoritmo. Cada trozo hace cinco llamadas a NumPy y entre ellas vuelve al intérprete a por el GIL; con muchos hilos, la cola por el GIL crece y los traspasos cuestan más que lo que se gana. Súmale que el hilo de la medida secuencial corre con la frecuencia de turbo de un solo núcleo, que es más alta que la que el chip sostiene con todos los núcleos ocupados.
+- **Trozos de $2^{12}$.** Con trozos 16 veces más pequeños, el tiempo con GIL pesa 16 veces más: 1.37 con 2 hilos, 1.65 con 4 y, a partir de 8, **más lento que un solo hilo** (0.55 con 8, 0.51 con 32). Es la demostración más directa de que en Python con hilos el tamaño del trozo de trabajo nativo decide el speedup.
+- **Escalado débil.** Con 8 bloques por worker, el tiempo debería quedarse constante; la eficiencia cae a 0.58 con 4 workers, 0.41 con 8 y 0.08 con 32. Con 9 ms de trabajo por worker en la ejecución de un hilo, el coste de crear el pool y la contención por el GIL dominan. Un escalado débil bueno necesita trabajo nativo grande por tarea y por llamada.
+
+Si repites la celda, los números cambiarán, sobre todo con muchos hilos, porque el equipo de referencia estaba compartido con otros procesos. Lo que no cambia es la forma: speedup modesto que se aplana o baja con hilos de Python, peor con trozos pequeños, y resultado idéntico con flujos por bloque.
+
+### Un stencil limitado por la memoria
+
+La cuarta celda hace 20 iteraciones de Jacobi del laplaciano en una malla de $2048 \times 2048$ (32 MiB por array) de dos formas: con hilos de Python que reparten bandas de filas y operan con NumPy en trozos de 64 filas, y con Numba y `prange`, que no pasa nunca por el intérprete. Las dos dan exactamente el mismo resultado. Cada iteración mueve como mínimo 24 bytes por punto: leer `u`, escribir `v` y traer antes la línea de `v` (*write-allocate*).
+
+```python run runtime=local title="Stencil de Jacobi: hilos de Python frente a Numba"
+import numba
+from numba import prange
+
+def jacobi(u0, iters, p, filas=64):
+    """Jacobi del laplaciano 2D con p hilos: cada hilo actualiza una banda de filas, en trozos de 64 filas
+    con un buffer propio (sin temporales nuevos), y todos esperan al final de cada iteración."""
+    u, v = u0.copy(), u0.copy()
+    n = u.shape[0]
+    cortes = np.linspace(1, n - 1, p + 1).astype(int)
+    buf = [np.empty((filas, n - 2)) for _ in range(p)]
+    def banda(k, a, b):
+        t = buf[k]
+        for i0 in range(cortes[k], cortes[k + 1], filas):
+            i1 = min(i0 + filas, cortes[k + 1])
+            tt = t[: i1 - i0]
+            np.add(a[i0 - 1:i1 - 1, 1:-1], a[i0 + 1:i1 + 1, 1:-1], out=tt)
+            np.add(tt, a[i0:i1, :-2], out=tt)
+            np.add(tt, a[i0:i1, 2:], out=tt)
+            np.multiply(tt, 0.25, out=b[i0:i1, 1:-1])
+    with ThreadPoolExecutor(p) as ex:
+        for _ in range(iters):
+            list(ex.map(lambda k: banda(k, u, v), range(p)))   # barrera: espera a todas las bandas
+            u, v = v, u
+    return u
+
+@njit(parallel=True)
+def jacobi_numba(u, v, iters):
+    """El mismo stencil compilado: prange reparte las filas entre los hilos de Numba, sin GIL."""
+    n = u.shape[0]
+    for _ in range(iters):
+        for i in prange(1, n - 1):
+            for j in range(1, n - 1):
+                v[i, j] = 0.25 * (u[i - 1, j] + u[i + 1, j] + u[i, j - 1] + u[i, j + 1])
+        u, v = v, u
+    return u
+
+n, ITERS = 2048, 20
+u0 = np.zeros((n, n)); u0[0, :] = 1.0
+ref = jacobi(u0, ITERS, 1)
+jacobi_numba(u0.copy(), u0.copy(), 1)            # compila
+sten, nb = {}, {}
+for p in P_LIST:
+    sten[p], r = mejor(lambda: jacobi(u0, ITERS, p))
+    assert np.array_equal(r, ref)                # cada punto se calcula igual: resultado idéntico
+    numba.set_num_threads(p)
+    nb[p], r = mejor(lambda: jacobi_numba(u0.copy(), u0.copy(), ITERS))
+    assert np.array_equal(r, ref)
+numba.set_num_threads(numba.config.NUMBA_NUM_THREADS)
+trafico = 3 * 8 * n * n                          # bytes por iteración: leer u, escribir v y traer antes su línea
+print(f"stencil {n} x {n}, {ITERS} iteraciones; tráfico mínimo por iteración ~ {trafico / 2**20:.0f} MiB")
+print(" p | hilos de Python + NumPy        | Numba prange")
+for p in P_LIST:
+    print(f"{p:2d} | {sten[p]:.3f} s  x{sten[1] / sten[p]:5.2f}  {trafico * ITERS / sten[p] / 1e9:5.1f} GB/s | "
+          f"{nb[p]:.3f} s  x{nb[1] / nb[p]:5.2f}  {trafico * ITERS / nb[p] / 1e9:5.1f} GB/s")
+```
+
+La comparación separa las dos causas del techo. Numba, sin GIL, mueve 23.4 GB/s con un hilo y entre 53 y 59 GB/s con 8, 16, 24 y 32 hilos, del orden de los 54 GB/s de tráfico físico que la lección 19 midió con STREAM para todo el chip. Su speedup máximo, 2.51 con 24 hilos, es simplemente $58.6/23.4$: un kernel limitado por la memoria escala hasta que satura la memoria, y como un solo hilo ya mueve casi la mitad de lo que da el chip, el margen es pequeño (y ruidoso: 1.83 con 12 hilos y 2.37 con 8). Los hilos de Python con NumPy llegan a 3.01 con 8 hilos y 21.4 GB/s, y bajan a 2.14 con 32: además del ancho de banda, pagan el GIL entre trozo y trozo y la barrera de cada iteración. Fíjate también en el tiempo de un hilo: el bucle compilado tarda 0.086 s y la versión NumPy, 0.283 s, 3.3 veces más, porque recorre los datos en cuatro pasadas con un buffer intermedio. Antes de paralelizar, el mejor programa secuencial.
+
+### Amdahl contra tus medidas
+
+La última celda del laboratorio ajusta la $f$ de Amdahl a cada curva de speedup (por mínimos cuadrados en $\log S$, porque los errores de los tiempos son relativos) y calcula la métrica de Karp-Flatt en cada $p$.
+
+```python run runtime=local title="Ajuste de Amdahl y Karp-Flatt"
+from scipy.optimize import minimize_scalar
+
+def ajusta_f(ps, S):
+    """f de Amdahl por mínimos cuadrados en log S (los errores de medida son relativos)."""
+    ps, S = np.asarray(ps, float), np.asarray(S, float)
+    obj = lambda f: np.sum((np.log(S) - np.log(1 / (f + (1 - f) / ps))) ** 2)
+    return minimize_scalar(obj, bounds=(0, 1), method="bounded").x
+
+for nombre, T in (("Monte Carlo, trozos 2^16", fuerte), ("Monte Carlo, trozos 2^12", fuerte_peq),
+                  ("stencil, hilos de Python", sten), ("stencil, Numba", nb)):
+    ps = np.array([p for p in P_LIST if p > 1])
+    S = np.array([T[1] / T[p] for p in ps])
+    e = (1 / S - 1 / ps) / (1 - 1 / ps)
+    print(f"{nombre}: f ajustada = {ajusta_f(ps, S):.3f}")
+    print("   speedups:", "  ".join(f"{p}:{x:.2f}" for p, x in zip(ps, S)))
+    print("   Karp-Flatt:", "  ".join(f"{p}:{x:.3f}" for p, x in zip(ps, e)))
+```
+
+Las $f$ ajustadas son del 20 % para Monte Carlo con trozos de $2^{16}$, del 33 % para el stencil con hilos de Python y del 40 % para el stencil de Numba. Para Monte Carlo con trozos de $2^{12}$ el ajuste se va al borde, $f = 1$: ningún $f \in [0, 1]$ produce un speedup menor que 1, y a partir de 8 hilos la métrica de Karp-Flatt sale mayor que 1 (entre 1.72 y 1.97), un valor imposible para una fracción, que significa que el sobrecoste paralelo supera todo el trabajo útil. En Monte Carlo con trozos de $2^{16}$ y en el stencil de Python, $e(p)$ crece de forma sostenida desde 4 hilos (de 0.059 a 0.259 y de 0.143 a 0.449 con 32): costes que crecen con los procesadores. Con 2 hilos, la de Monte Carlo sale incluso negativa, $-0.032$, porque el speedup medido, 2.07, supera a $p$: es ruido de la medida, y te recuerda que con speedups cercanos a $p$ la métrica es muy sensible. En el stencil de Numba se mueve entre 0.34 y 0.51 sin una tendencia clara: es lo que ve Amdahl ante un techo fijo como el ancho de banda, una $f$ aparente cercana a $1/S_{\max}$. Puedes llevar estos puntos, o los tuyos, a la primera figura.
+
+## Laboratorio 2: OpenMP, false sharing y planificación
+
+Este laboratorio compila un pequeño fichero C++ con OpenMP como biblioteca compartida y lo llama con `ctypes`. En Linux usa `g++ -fopenmp`; en Windows busca Visual Studio (o sus Build Tools) con `vswhere`, carga el entorno de `vcvars64.bat` y compila con `cl /openmp`, igual que la función `compilar` de la <Ref to="m09-l22">lección anterior</Ref>, que ya compilaba con `openmp=True` el kernel de Lennard-Jones de su extensión. Aquí se usa `ctypes` para no depender de pybind11, pero cada función se envuelve en tu extensión sin cambiar una línea de C++: recibe un `py::array_t`, extrae el puntero y el tamaño, suelta el GIL con `py::gil_scoped_release` y llama al mismo bucle con sus `#pragma omp`. Las funciones son cinco: una reducción con `reduction(+:s)`, una suma reproducible por bloques fijos, un contador compartido con carrera, con `atomic` y con reducción, un experimento de false sharing con una separación configurable entre contadores, y un Mandelbrot por filas con las tres planificaciones, que registra qué hilo hizo cada fila y cuánto tardó.
+
+```python run runtime=local title="Compilar el código OpenMP y la carrera del contador"
+import ctypes, shutil, subprocess
+from pathlib import Path
+
+FUENTE = r'''
+#include <omp.h>
+#include <cstdint>
+#ifdef _WIN32
+#define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C"
+#endif
+
+// Reducción: cada hilo acumula en su copia privada de s y OpenMP combina las copias al final.
+API double suma_omp(const double* x, int64_t n, int hilos) {
+    double s = 0.0;
+    #pragma omp parallel for reduction(+:s) schedule(static) num_threads(hilos)
+    for (int64_t i = 0; i < n; ++i) s += x[i];
+    return s;
+}
+
+// Suma reproducible: bloques de tamaño fijo B, sumados en paralelo y combinados en orden.
+API double suma_bloques(const double* x, int64_t n, int hilos, int64_t B, double* parciales) {
+    int64_t nb = (n + B - 1) / B;
+    #pragma omp parallel for schedule(static) num_threads(hilos)
+    for (int64_t b = 0; b < nb; ++b) {
+        double s = 0.0;
+        int64_t fin = (b + 1) * B < n ? (b + 1) * B : n;
+        for (int64_t i = b * B; i < fin; ++i) s += x[i];
+        parciales[b] = s;
+    }
+    double total = 0.0;
+    for (int64_t b = 0; b < nb; ++b) total += parciales[b];   // orden fijo: 0, 1, 2, ...
+    return total;
+}
+
+// Contador compartido: con carrera (modo 0), con atomic (modo 1) o con reducción (modo 2).
+API int64_t contador(int64_t n, int hilos, int modo) {
+    if (modo == 0) {
+        volatile int64_t c = 0;   // volatile: cada c = c + 1 lee y escribe de verdad en memoria
+        #pragma omp parallel for num_threads(hilos)
+        for (int64_t i = 0; i < n; ++i) c = c + 1;      // carrera de datos
+        return c;
+    }
+    if (modo == 1) {
+        int64_t c = 0;
+        #pragma omp parallel for num_threads(hilos)
+        for (int64_t i = 0; i < n; ++i) {
+            #pragma omp atomic
+            c += 1;
+        }
+        return c;
+    }
+    int64_t c = 0;
+    #pragma omp parallel for reduction(+:c) num_threads(hilos)
+    for (int64_t i = 0; i < n; ++i) c += 1;
+    return c;
+}
+
+// False sharing: el hilo t incrementa n veces su contador, que está en c[t * separacion].
+// Incremento normal (atomico = 0, volatile: lee y escribe en memoria cada vez) o atómico (atomico = 1).
+// Todos empiezan a la vez tras una barrera; devuelve el tiempo del hilo más lento.
+API double contadores(int64_t n, int hilos, int separacion, int64_t* c, int atomico) {
+    double peor = 0.0;
+    #pragma omp parallel num_threads(hilos)
+    {
+        int64_t* mio = c + omp_get_thread_num() * separacion;
+        volatile int64_t* mio_v = mio;
+        #pragma omp barrier
+        double t0 = omp_get_wtime();
+        if (atomico) {
+            for (int64_t i = 0; i < n; ++i) {
+                #pragma omp atomic
+                *mio += 1;
+            }
+        } else {
+            for (int64_t i = 0; i < n; ++i) *mio_v = *mio_v + 1;
+        }
+        double t = omp_get_wtime() - t0;
+        #pragma omp critical
+        { if (t > peor) peor = t; }
+    }
+    return peor;
+}
+
+// Mandelbrot por filas en [-2.1, 0.7] x [-1.25, 1.25] con planificación static, dynamic o guided.
+static int64_t fila(int i, int alto, int ancho, int maxit) {
+    double ci = -1.25 + 2.5 * i / alto;
+    int64_t tot = 0;
+    for (int j = 0; j < ancho; ++j) {
+        double cr = -2.1 + 2.8 * j / ancho, zr = 0.0, zi = 0.0;
+        int k = 0;
+        while (k < maxit && zr * zr + zi * zi < 4.0) {
+            double t = zr * zr - zi * zi + cr;
+            zi = 2.0 * zr * zi + ci;
+            zr = t;
+            ++k;
+        }
+        tot += k;
+    }
+    return tot;
+}
+#define CUERPO { iters[i] = fila(i, alto, ancho, maxit); quien[i] = omp_get_thread_num(); dur[i] = omp_get_wtime(); }
+API double mandelbrot(int alto, int ancho, int maxit, int hilos, int plan, int chunk,
+                      int64_t* iters, int* quien, double* dur) {
+    double t0 = omp_get_wtime();
+    if (plan == 0) {
+        #pragma omp parallel for schedule(static) num_threads(hilos)
+        for (int i = 0; i < alto; ++i) { double a = omp_get_wtime(); CUERPO dur[i] -= a; }
+    } else if (plan == 1) {
+        #pragma omp parallel for schedule(dynamic, chunk) num_threads(hilos)
+        for (int i = 0; i < alto; ++i) { double a = omp_get_wtime(); CUERPO dur[i] -= a; }
+    } else {
+        #pragma omp parallel for schedule(guided, chunk) num_threads(hilos)
+        for (int i = 0; i < alto; ++i) { double a = omp_get_wtime(); CUERPO dur[i] -= a; }
+    }
+    return omp_get_wtime() - t0;
+}
+'''
+
+def entorno_msvc():
+    """Variables de entorno de vcvars64.bat (Visual Studio o Build Tools con «Desarrollo para escritorio con C++»)."""
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    ruta = subprocess.run([str(vswhere), "-latest", "-products", "*", "-property", "installationPath"],
+                          capture_output=True, text=True).stdout.strip()
+    vcvars = Path(ruta) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    salida = subprocess.run(f'"{vcvars}" >nul && set', shell=True, capture_output=True, text=True).stdout
+    return dict(linea.split("=", 1) for linea in salida.splitlines() if "=" in linea)
+
+def compilar(fuente, nombre):
+    """Compila fuente como biblioteca compartida con OpenMP y la carga con ctypes."""
+    dirc = Path(tempfile.mkdtemp(prefix="omp_"))
+    (dirc / f"{nombre}.cpp").write_text(fuente, encoding="utf-8")
+    if sys.platform == "win32":
+        env = entorno_msvc()
+        cl = shutil.which("cl", path=next(v for k, v in env.items() if k.upper() == "PATH"))
+        orden, lib = [cl, "/nologo", "/O2", "/openmp", "/LD", f"{nombre}.cpp", f"/Fe:{nombre}.dll"], f"{nombre}.dll"
+    else:
+        env = None
+        orden, lib = ["g++", "-O2", "-fopenmp", "-shared", "-fPIC", f"{nombre}.cpp", "-o", f"{nombre}.so"], f"{nombre}.so"
+    r = subprocess.run(orden, cwd=dirc, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stdout + r.stderr)
+    return ctypes.CDLL(str(dirc / lib))      # ctypes suelta el GIL durante la llamada
+
+t0 = time.perf_counter()
+omp = compilar(FUENTE, "omp_l23")
+print(f"compilado y cargado en {time.perf_counter() - t0:.1f} s")
+P, I64, I32, D = ctypes.c_void_p, ctypes.c_int64, ctypes.c_int, ctypes.c_double
+omp.suma_omp.restype, omp.suma_omp.argtypes = D, [P, I64, I32]
+omp.suma_bloques.restype, omp.suma_bloques.argtypes = D, [P, I64, I32, I64, P]
+omp.contador.restype, omp.contador.argtypes = I64, [I64, I32, I32]
+omp.contadores.restype, omp.contadores.argtypes = D, [I64, I32, I32, P, I32]
+omp.mandelbrot.restype, omp.mandelbrot.argtypes = D, [I32] * 6 + [P, P, P]
+
+N = 10_000_000
+print("hilos |      con carrera       |   atomic   | reducción")
+for h in (1, 2, 4, 8, 16):
+    r = []
+    for modo in (0, 1, 2):
+        t0 = time.perf_counter(); v = omp.contador(N, h, modo); r.append((v, time.perf_counter() - t0))
+    print(f"{h:5d} | {r[0][0]:>10,d} ({r[0][0] / N:6.1%}) | {r[1][1] * 1e3:6.0f} ms | {r[2][1] * 1e3:6.2f} ms   "
+          f"(atomic y reducción dan {r[1][0]:,d} y {r[2][0]:,d})")
+```
+
+Con un hilo, el contador con carrera llega a los diez millones; con 2 hilos, al 59.7 %; con 16, al 30.7 %. Cerca de la mitad de los incrementos se pierde en cuanto hay dos hilos, y el porcentaje cambia de una ejecución a otra (con 8 hilos salió 42.1 %, más que con 4): depende de cuántas veces coinciden los hilos, no de una fórmula. La versión con `atomic` da siempre el valor correcto, pero cuesta: 82 ms con un hilo, 121 ms con dos y 170 ms con 16, **más lenta con más hilos**, porque cada incremento obliga a mover la línea de caché del contador de un núcleo a otro. La reducción da el valor correcto en centésimas de milisegundo: cada hilo incrementa una variable privada que el compilador puede mantener en un registro (y de hecho convierte el bucle en una suma), y solo se combinan $p$ números al final. Ese es el orden de preferencia: reducción, atómico y, si no queda otra, cerrojo.
+
+```python run runtime=local title="False sharing"
+def mide_fs(hilos, sep, atomico=0, n=100_000_000, rep=5):
+    """Mediana de rep ejecuciones del tiempo del hilo más lento. Mediana, no mínimo: con la máquina ocupada,
+    el mínimo elegiría la ejecución en la que los hilos coincidieron menos, que es la que menos false sharing sufre."""
+    c = np.zeros(hilos * 16 + 16, dtype=np.int64)
+    ts = []
+    for _ in range(rep):
+        c[:] = 0
+        ts.append(omp.contadores(n, hilos, sep, c.ctypes.data, atomico))
+        assert all(c[k * sep] == n for k in range(hilos))
+    return float(np.median(ts))
+
+N_AT = 20_000_000                                # el atómico es más lento: menos incrementos
+print("      | incremento normal (1e8 por hilo)            | incremento atómico (2e7 por hilo)")
+print("hilos | juntos  | a 64 B  | a 128 B | juntos / 64 B | juntos  | a 64 B  | juntos / 64 B")
+for h in (1, 2, 4, 8, 16):
+    t1, t8, t16 = mide_fs(h, 1), mide_fs(h, 8), mide_fs(h, 16)
+    a1, a8 = mide_fs(h, 1, 1, N_AT), mide_fs(h, 8, 1, N_AT)
+    print(f"{h:5d} | {t1:5.3f} s | {t8:5.3f} s | {t16:5.3f} s | {t1 / t8:12.1f}x | "
+          f"{a1:5.3f} s | {a8:5.3f} s | {a1 / a8:12.1f}x")
+```
+
+Cada hilo incrementa su propio contador: cien millones de veces con un incremento normal, en el que el `volatile` obliga a leer y escribir en memoria cada vez (como haría un contador que otros hilos consultan), y veinte millones con un incremento atómico. Todos los hilos arrancan a la vez tras una barrera y se toma la mediana de cinco ejecuciones del hilo más lento. En la ejecución de referencia:
+
+- **Con un hilo, la separación no importa**: 0.040 s juntos y 0.039 s a 64 B con el incremento normal; 0.190 y 0.188 s con el atómico.
+- **Incremento atómico**: con los contadores juntos, el tiempo se dispara con los hilos (0.688 s con 2, 1.885 s con 8, 3.212 s con 16), mientras que con 64 B de separación se queda entre 0.188 y 0.274 s. La ralentización por false sharing es de 3.3 veces con 2 hilos, 7.1 con 4, 9.4 con 8 y 11.7 con 16. Un `lock add` de x86 necesita la línea en exclusiva y vacía el buffer de escrituras del núcleo antes de seguir, así que **cada** incremento espera a que la línea llegue: es la animación con ráfagas de 1.
+- **Incremento normal**: el efecto existe pero es mucho menor, de 1.1 a 1.8 veces (0.144 s juntos frente a 0.082 s separados con 16 hilos). Las escrituras normales entran en el buffer de escrituras y el núcleo sigue ejecutando mientras espera la línea; cuando la recibe, vuelca varias seguidas. La línea cambia de dueño cada varias escrituras, como en la animación con ráfagas largas.
+- **Separar 64 B basta** en este procesador: las columnas de 64 y 128 B son casi iguales.
+
+Son las barras de la figura del false sharing. La lección práctica es que el false sharing duele más justo donde más se usa memoria compartida a propósito: contadores atómicos, cerrojos y colas por hilo puestos uno al lado del otro.
+
+```python run runtime=local title="Reducción de OpenMP frente a bloques fijos"
+import math
+x = np.random.default_rng(23).normal(size=1 << 24) * np.logspace(0, 8, 1 << 24)
+parciales = np.empty((len(x) + 4095) // 4096)
+exacta = math.fsum(x)
+print("hilos | reduction(+) de OpenMP | bloques fijos de 4096")
+for h in (1, 2, 3, 8, 16, 32):
+    a_ = omp.suma_omp(x.ctypes.data, len(x), h)
+    b_ = omp.suma_bloques(x.ctypes.data, len(x), h, 4096, parciales.ctypes.data)
+    print(f"{h:5d} | {a_!r:22} | {b_!r}")
+print(f"exacta (math.fsum): {exacta!r}")
+del x
+```
+
+La reducción de OpenMP da cinco valores distintos para 1, 2, 3, 8, 16 y 32 hilos (con 1 y 3 coincide por casualidad), todos a menos de $2.3 \times 10^{-3}$ del valor exacto, $-2240709507.831042$ (un error relativo de $10^{-12}$ como mucho). La suma por bloques fijos da `-2240709507.8308144` con cualquier número de hilos, a $2.3 \times 10^{-4}$ del exacto: casi tan exacta como la mejor de las reducciones (la de 16 hilos, a $2.0 \times 10^{-4}$), diez veces más que la peor y, sobre todo, siempre la misma. Es lo mismo que la celda de Pyodide hizo con NumPy, ahora con hilos de verdad.
+
+```python run runtime=local title="Mandelbrot: static, dynamic y guided"
+alto, ancho, maxit = 1024, 1024, 2000
+iters, quien, dur = np.zeros(alto, np.int64), np.zeros(alto, np.int32), np.zeros(alto)
+
+def corre(h, plan, chunk=1, rep=3):
+    t = np.inf
+    for _ in range(rep):
+        t = min(t, omp.mandelbrot(alto, ancho, maxit, h, plan, chunk, iters.ctypes.data, quien.ctypes.data, dur.ctypes.data))
+    ocupado = np.bincount(quien, weights=dur, minlength=h)   # tiempo de trabajo de cada hilo (última repetición)
+    return t, ocupado.max() / ocupado.mean()
+
+t1, _ = corre(1, 0)
+print(f"1 hilo: {t1:.3f} s; iteraciones por fila: mín {iters.min():,d}, máx {iters.max():,d}")
+print("hilos | static: speedup, máx/media | dynamic,1 | guided,1 | dynamic,64")
+for h in (4, 8, 16, 24, 32):
+    cols = [corre(h, plan, c) for plan, c in ((0, 1), (1, 1), (2, 1), (1, 64))]
+    print(f"{h:5d} | " + " | ".join(f"{t1 / t:5.2f}x {d:4.2f}" for t, d in cols))
+```
+
+La segunda cifra de cada columna es el cociente entre el tiempo de trabajo del hilo más cargado y la media: 1.00 es reparto perfecto. Con 24 hilos, `static` da un speedup de 8.72 con un desequilibrio de 2.60 (el hilo más cargado trabaja 2.60 veces la media); `dynamic, 1` da 21.78 con un desequilibrio de 1.00; `guided, 1`, 14.78; y `dynamic, 64`, solo 6.44, porque 1024 filas en bloques de 64 son 16 bloques para 24 hilos (su desequilibrio, 3.82, cuenta los 8 hilos sin trabajo). Es el orden que predice el simulador de la figura de planificación: `dynamic, 1` cerca del ideal, `guided` en medio y `static` muy lejos.
+
+Los speedups absolutos hay que leerlos con más cuidado. El de `dynamic, 1` con 24 hilos supera la capacidad $C(24) = 8 + 16 \cdot 0.69 \approx 19.0$ que predice la velocidad escalar de los E-cores de la primera celda, y con 8 hilos sale 9.83, más que 8, algo imposible en un kernel que apenas toca la memoria. Lo que se desvía es la referencia de un hilo: corre donde el sistema operativo lo pone y con la frecuencia que el chip le da en ese momento, y con la máquina compartida esa medida es la más frágil. Lo robusto es la comparación entre planificaciones con el mismo número de hilos, que comparten la referencia. Con 32 hilos, `dynamic, 1` sube a 23.38: los 8 hilos extra son los segundos hilos de hardware de los P-cores, que comparten las unidades de ejecución con el primero y aportan poco. Este kernel, sin GIL, sin memoria y con reparto dinámico, es el techo de lo que la máquina puede dar.
+
+```python run runtime=local title="Sobresuscripción con BLAS"
+from threadpoolctl import threadpool_limits, threadpool_info
+print("pools de hilos cargados:", [(i["internal_api"], i["num_threads"]) for i in threadpool_info()])
+A = np.random.default_rng(0).random((384, 384))
+
+def con_hilos(py, blas, tareas=32, reps=40):
+    with threadpool_limits(limits=blas, user_api="blas"):
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(py) as ex:
+            list(ex.map(lambda _: [A @ A for _ in range(reps)], range(tareas)))
+        return time.perf_counter() - t0
+
+def con_procesos(procs, blas, tareas=16, reps=80):
+    with ProcessPoolExecutor(procs) as ex:
+        list(ex.map(tr.matmuls, [(1, 1, 8)] * procs))          # arranca los procesos antes de medir
+        t0 = time.perf_counter()
+        list(ex.map(tr.matmuls, [(blas, reps, 384)] * tareas))
+        return time.perf_counter() - t0
+
+print("hilos de Python x hilos de BLAS (32 tareas de 40 productos 384 x 384):")
+for py, bl in ((1, 1), (1, 24), (8, 24), (24, 24), (8, 1), (24, 1)):
+    print(f"  {py:2d} x {bl:2d} = {py * bl:3d} hilos: {con_hilos(py, bl):.2f} s")
+print("procesos x hilos de BLAS (16 tareas de 80 productos):")
+for pr, bl in ((8, 24), (8, 1)):
+    print(f"  {pr:2d} x {bl:2d} = {pr * bl:3d} hilos: {con_procesos(pr, bl):.2f} s")
+```
+
+Con hilos de Python, el BLAS de 24 hilos tarda casi lo mismo con 1, 8 o 24 hilos de Python (1.31, 1.34 y 1.41 s): las llamadas concurrentes no multiplican el trabajo en paralelo, sino que, por lo que indica la medida, se turnan en el mismo equipo de hilos de OpenBLAS. Lo rápido es lo contrario: 24 hilos de Python con un hilo de BLAS cada uno, 0.75 s, 1.75 veces más rápido que dejar que BLAS reparta cada producto de $384 \times 384$, que es demasiado pequeño para aprovechar 24 hilos (todo en un hilo, 4.32 s). Con procesos la sobresuscripción es real, porque cada proceso tiene su propio equipo: 8 procesos con 24 hilos de BLAS cada uno, 192 hilos, tardan 6.24 s, y con un hilo de BLAS por proceso, 0.80 s, casi ocho veces menos. Paraleliza en un solo nivel: o muchas tareas con BLAS secuencial, o una tarea con BLAS paralelo.
+
+## Errores típicos
+
+<Warning title="Sobresuscribir: 24 procesos con un BLAS de 24 hilos">
+Cada proceso que llama a NumPy trae su propio equipo de hilos de BLAS, del tamaño de la máquina. Un `ProcessPoolExecutor(24)` que hace productos de matrices lanza cientos de hilos que compiten por 32 procesadores lógicos y por las mismas cachés. Limita los hilos de BLAS a uno por worker con `threadpoolctl` (dentro de cada worker) o con `OMP_NUM_THREADS=1` antes de importar NumPy, o deja que BLAS use toda la máquina en un solo proceso. Nunca las dos cosas a la vez.
+</Warning>
+
+<Warning title="Medir el speedup contra tu versión paralela con un hilo">
+$T(1)$ de un programa paralelo incluye su propio sobrecoste: crear el pool, trocear, sincronizar. Compararte con él infla el speedup. La referencia honesta es el mejor programa secuencial que conozcas, compilado y optimizado igual, y medido en las mismas condiciones (mismo turbo, misma carga de la máquina). Y si tu versión paralela usa un algoritmo distinto, compara con el mejor secuencial para ese problema, no con el tuyo.
+</Warning>
+
+<Warning title="Olvidar if __name__ == '__main__' en Windows">
+Con `spawn`, cada proceso hijo importa el módulo principal. Si la creación del pool está a nivel de módulo, el hijo intenta crear sus propios hijos. Pon el código que lanza procesos dentro de `if __name__ == "__main__":` y las funciones de los workers en un módulo importable (en Jupyter, en un fichero `.py` aparte).
+</Warning>
+
+<Warning title="Repartir estáticamente con núcleos heterogéneos o tareas irregulares">
+`schedule(static)`, `np.array_split` en $p$ trozos o un `map` con una tarea por worker suponen que todas las partes tardan lo mismo. Con filas de coste irregular o con E-cores, el último en terminar marca el tiempo y el resto espera. Usa una cola dinámica con bloques bastante más numerosos que los workers (de 4 a 10 veces más es un buen punto de partida) y comprueba con un diagrama de tiempos que nadie se queda ocioso.
+</Warning>
+
+<Warning title="Esperar que una reducción paralela en coma flotante dé lo mismo que la secuencial">
+La suma en coma flotante no es asociativa y una reducción paralela cambia el orden: el resultado depende del número de hilos, y el estándar de OpenMP no garantiza ni siquiera que dos ejecuciones iguales coincidan. Compara con una tolerancia relativa, no con `==`. Si necesitas reproducibilidad bit a bit, usa bloques de tamaño fijo combinados en un orden fijo, que además suelen ser más exactos.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="amdahl-24" title="Amdahl con 24 núcleos" difficulty={1} question="El 95 % del tiempo de un programa (medido con un núcleo) es perfectamente paralelizable y el resto es secuencial. ¿Qué speedup predice la ley de Amdahl con 24 núcleos? Da tres decimales." answer={11.162790697674419} rtol={1e-3} hints={["La fracción secuencial es $f = 0.05$.", "$S(p) = 1/(f + (1 - f)/p)$."]} solution="$S(24) = 1/(0.05 + 0.95/24) = 1/(0.05 + 0.039583) = 1/0.089583 \approx 11.163$. La eficiencia es $11.16/24 \approx 47\,\%$: con solo un 5 % secuencial, más de la mitad de los núcleos se desperdicia." commonMistakes={{ "22.85": "Esa es la ley de Gustafson con $s = 0.05$: el problema crece con los núcleos. Aquí el problema es fijo.", "22.8": "Esa es la ley de Gustafson con $s = 0.05$: el problema crece con los núcleos. Aquí el problema es fijo.", "20": "Ese es el límite con infinitos núcleos, $1/f$; con 24 se queda bastante por debajo.", "1.0503282": String.raw`Has calculado $1/(1 - f + f/p)$: has intercambiado la parte secuencial y la paralela.` }} />
+
+<NumericExercise id="amdahl-limite" title="El techo de Amdahl" difficulty={1} question="Con una fracción secuencial del 5 %, ¿cuál es el speedup máximo que se puede alcanzar con cualquier número de núcleos?" answer={20} rtol={1e-6} hints={["Haz tender $p$ a infinito en la ley de Amdahl."]} solution="$\lim_{p\to\infty} 1/(f + (1 - f)/p) = 1/f = 1/0.05 = 20$. Ni con un millón de núcleos: $S(10^6) \approx 19.9996$. La parte secuencial, que con un núcleo era el 5 % del tiempo, pasa a ser casi todo." commonMistakes={{ "95": "Has invertido 0.95 en lugar de 0.05: el techo lo pone la parte que NO se paraleliza.", "1.0526315789": String.raw`Ese es $1/0.95$: el tiempo de la parte secuencial no desaparece, la que desaparece es la paralela.` }} />
+
+<NumericExercise id="karp-flatt-16" title="Diagnóstico con Karp-Flatt" difficulty={2} question="Mides $S(8) = 6$ y $S(16) = 8$. Calcula la métrica de Karp-Flatt $e(16)$ con tres decimales." answer={0.0666666667} rtol={2e-3} hints={[String.raw`$e(p) = (1/S - 1/p)/(1 - 1/p)$.`, "Calcula también $e(8)$ y compara: ¿qué dice que $e$ cambie?"]} solution="$e(16) = (1/8 - 1/16)/(1 - 1/16) = 0.0625/0.9375 = 0.0667$, y $e(8) = (1/6 - 1/8)/(7/8) = 0.04167/0.875 = 0.0476$. La fracción secuencial aparente crece con $p$: no hay una parte secuencial fija, sino un coste que crece con los procesadores (sincronización, comunicación, contención por la memoria). Una $f$ constante de 0.048 predeciría $S(16) = 9.3$, no 8." commonMistakes={{ "0.0476190476": "Ese es $e(8)$. Con $S(16) = 8$ sale 0.0667.", "0.0625": String.raw`Te has quedado en el numerador, $1/S - 1/p$; falta dividir por $1 - 1/p = 0.9375$.`, "0.5": "Esa es la eficiencia $S/p = 8/16$, no la fracción secuencial." }} />
+
+<NumericExercise id="gustafson-f" title="La misma ejecución en dos leyes" difficulty={2} question="Un programa escalado débilmente pasa el 5 % de su tiempo en una parte secuencial cuando corre en 24 núcleos (es decir, $s = 0.05$ en la ley de Gustafson). Si esa misma carga se hubiera ejecutado en un solo núcleo, ¿qué fracción $f$ de su tiempo sería secuencial? Da cuatro decimales." answer={0.0021881838} rtol={3e-3} hints={["En un núcleo, la parte secuencial sigue tardando $s$, pero la paralela tarda $p$ veces más: $p(1 - s)$.", "$f$ es la parte secuencial dividida por el tiempo total en un núcleo."]} solution="En un núcleo, el tiempo sería $s + p(1 - s) = 0.05 + 24 \cdot 0.95 = 22.85$, del que la parte secuencial es $0.05$: $f = 0.05/22.85 \approx 0.0022$. Con esa $f$, Amdahl da $1/(0.0022 + 0.9978/24) = 22.85$, el mismo número que Gustafson. Las dos leyes describen la misma ejecución; lo que cambia es respecto a qué se mide la fracción secuencial." commonMistakes={{ "0.05": "Ese es $s$, la fracción en la ejecución paralela. En un núcleo, la parte paralela pesa 24 veces más y la secuencial se diluye.", "0.0020833333": String.raw`Ese es $s/p = 0.05/24$: olvidas que el tiempo total en un núcleo es $s + p(1 - s)$, no $p$.`, "0.0526315789": "Has calculado $s/(1 - s)$, que no tiene en cuenta el número de núcleos." }} />
+
+<NumericExercise id="estatico-heterogeneo" title="Partes iguales en núcleos desiguales" difficulty={2} question="Un procesador tiene 8 P-cores de velocidad 1 y 16 E-cores de velocidad 0.5. Un trabajo perfectamente paralelizable ($f = 0$) se reparte en 24 partes iguales, una por núcleo. ¿Qué speedup se obtiene respecto a un solo P-core?" answer={12} rtol={1e-6} hints={["Cada núcleo recibe 1/24 del trabajo. ¿Cuánto tarda el más lento?"]} solution="Cada parte tarda $(1/24)/1$ en un P-core y $(1/24)/0.5 = 1/12$ en un E-core. El trabajo termina cuando termina el último, en $1/12$: speedup 12. Los P-cores están ociosos la mitad del tiempo. Con un reparto proporcional a la velocidad, la capacidad sería $8 + 16 \cdot 0.5 = 16$ y el speedup, 16; y con solo los 8 P-cores, 8. Pasar de 8 a 24 núcleos con reparto estático solo gana un 50 %." commonMistakes={{ "16": "Esa sería la capacidad total con reparto dinámico, proporcional a la velocidad. En partes iguales manda el más lento.", "24": "Solo con 24 núcleos iguales. Los E-cores tardan el doble en su parte.", "8": "Eso es usar solo los P-cores. Con los 24 en partes iguales, cada parte es más pequeña y el tiempo baja a 1/12." }} />
+
+<NumericExercise id="atomico-a-medias" title="Atómico a medias" difficulty={3} question="Dos hilos incrementan 10 veces cada uno una variable compartida `x` que empieza en 0. El hilo A lo hace bien, con un incremento atómico indivisible (`fetch_add`). El hilo B lo hace con tres pasos sin protección: leer `x` en su registro, sumar 1 al registro y escribir el registro en `x`. Las operaciones pueden entrelazarse de cualquier forma. ¿Cuál es el menor valor final posible de `x`?" answer={10} hints={["El incremento atómico de A no puede partirse, pero nada impide que B lea antes y escriba después.", "Demuestra por inducción que la escritura número $j$ de B escribe al menos $j$: ¿qué puede haber entre la escritura $j - 1$ de B y su lectura $j$?"]} solution="Es 10: se pueden perder los 10 incrementos de A. Cota inferior: entre la escritura $j - 1$ de B y su lectura $j$ solo pueden ocurrir incrementos atómicos de A, que no bajan `x`; así que la lectura $j$ ve al menos lo que escribió la escritura $j - 1$, y por inducción la escritura $j$ de B escribe al menos $j$. Después de la décima escritura de B, `x` vale al menos 10 y solo puede subir. Construcción: B lee 0; A hace sus 10 incrementos atómicos (x = 10); B suma y escribe 1, borrándolos todos; B hace sus 9 incrementos restantes (x = 10). Un incremento atómico solo es indivisible frente a otros accesos atómicos: si cualquier otro acceso a la misma variable no lo es, sigue habiendo carrera de datos (y en C++, comportamiento indefinido)." commonMistakes={{ "20": "Eso supondría que el atómico de A protege la variable. No: B puede leer antes de los incrementos de A y escribir después, borrándolos.", "2": "Ese es el mínimo cuando los dos hilos son no atómicos. Aquí A nunca escribe un valor viejo, así que las escrituras de B solo pueden ir creciendo.", "11": "Se puede perder también el último incremento de A: basta con que B escriba después de todos ellos.", "1": "B escribe 10 veces y cada escritura suya vale al menos una más que la anterior, así que termina en al menos 10.", "19": "Perder un solo incremento es el caso del intercalado clásico, pero B puede borrar todos los de A con una sola escritura." }} />
+
+<Quiz id="gil-python-puro" title="Ocho hilos que no aceleran" difficulty={2} question="Una función de Python puro que solo hace aritmética con enteros (sin NumPy ni E/S) se reparte en 8 tareas iguales con `ThreadPoolExecutor(8)` en una máquina de 24 núcleos. Tarda lo mismo que en un solo hilo, o un poco más. ¿Por qué, y qué harías?" options={["El GIL deja que solo un hilo ejecute bytecode a la vez: los 8 hilos se turnan. Usaría procesos (`ProcessPoolExecutor`), compilaría la función con Numba (`nogil=True`) o en C++ para que suelte el GIL, o probaría la compilación de Python sin GIL.", "Python solo crea hilos de usuario que el sistema operativo ejecuta en un único núcleo. Fijaría la afinidad de cada hilo a un núcleo distinto con `cpu_affinity`.", "Ocho tareas son pocas para 24 núcleos: el reparto está desequilibrado. Lo dividiría en 24 tareas.", "Los hilos comparten la caché y se produce false sharing en los enteros de Python. Rellenaría los datos hasta 64 bytes.", "El intervalo de conmutación del GIL (5 ms) es demasiado largo. Lo bajaría con `sys.setswitchinterval(1e-6)` para que los hilos se alternen más deprisa."]} answer={0} optionNotes={["Correcto. Los hilos de Python son hilos reales del sistema operativo y pueden estar en núcleos distintos, pero solo el que tiene el GIL ejecuta bytecode. El laboratorio mide un speedup de 0.7 a 1.0 con hilos y de 3.2 a 5.7 con 4 a 16 procesos ya arrancados.", "Falso: los hilos de CPython son hilos del sistema operativo, y el planificador los reparte por todos los núcleos. El problema no es dónde corren sino que esperan el GIL; fijar la afinidad no cambia nada.", "Con 24 tareas pasaría exactamente lo mismo: el límite no es el reparto sino que el código no puede ejecutarse a la vez. Además, 8 tareas iguales en 8 hilos estarían perfectamente equilibradas.", "El false sharing es un problema de escrituras en la misma línea de caché desde hilos que corren a la vez. Aquí los hilos ni siquiera corren a la vez; y el relleno no es algo que controles en objetos de Python.", "Alternar más deprisa no hace que corran a la vez: solo añade más traspasos del GIL, que cuestan tiempo. El trabajo total con GIL sigue siendo el mismo y se ejecuta de uno en uno."]} explanation="Los hilos aceleran Python solo en la medida en que el tiempo se pasa fuera del intérprete: en NumPy, en E/S o en código compilado que suelta el GIL. Para Python puro, procesos o compilación." />
+
+<Quiz id="windows-spawn" title="Procesos sin fin en Windows" difficulty={2} question="Un script define `trabajo(i)` a nivel de módulo y, justo debajo, también a nivel de módulo (fuera de cualquier función), abre `with ProcessPoolExecutor() as ex:` e imprime `sum(ex.map(trabajo, range(100)))`. Funciona en Linux con Python 3.12, pero en Windows los procesos hijos fallan con un `RuntimeError` sobre la «fase de arranque» y el pool se rompe con `BrokenProcessPool` (o, con algunos lanzadores, se queda creando procesos). ¿Qué falta?" options={["El guardián `if __name__ == '__main__':` alrededor del código que crea el pool: con `spawn`, cada hijo importa el módulo principal y vuelve a ejecutar el `with`.", "Llamar a `multiprocessing.freeze_support()` al principio del script.", "Pasar `max_workers=os.cpu_count()`: sin ese argumento, Windows crea procesos sin límite.", "Mover `trabajo` dentro del bloque `with` para que los hijos la vean.", "Cambiar a `ThreadPoolExecutor`: en Windows no se pueden usar procesos desde Python."]} answer={0} optionNotes={["Correcto. En Linux con Python 3.12 el método por defecto era `fork`, que no reimporta nada. En Windows es `spawn`: el hijo arranca un intérprete nuevo, importa el módulo principal (con `__name__` igual a `'__mp_main__'`) y, sin guardián, ejecuta el `with` otra vez. Desde 3.14 Linux usa `forkserver`, que también importa el módulo principal en cada hijo, así que el guardián es necesario en todas partes.", "`freeze_support()` solo hace falta en programas congelados en un ejecutable (con PyInstaller y similares), y también va dentro del guardián. No evita que el `with` se ejecute al importar.", "Sin `max_workers`, el pool usa por defecto el número de procesadores; no crea procesos sin límite. El problema es que cada hijo crea su propio pool al importar el módulo.", "Al revés: la función tiene que estar a nivel de módulo, con nombre, para que el hijo la importe. Dentro del `with` (o como lambda) ni siquiera se podría serializar.", "Los procesos funcionan perfectamente en Windows con el guardián; los hilos no acelerarían este trabajo de Python puro por el GIL."]} explanation="Con `spawn` (Windows y macOS) y con `forkserver` (POSIX desde Python 3.14), todo lo que hay a nivel de módulo se ejecuta en cada hijo. El código que lanza procesos va siempre bajo `if __name__ == '__main__':` y las funciones de los workers, en un módulo importable." />
+
+<Quiz id="false-sharing-arreglo" title="Contadores por hilo" difficulty={2} question="Un programa C++ con OpenMP cuenta eventos por hilo en `long long cuenta[16];`, con `cuenta[omp_get_thread_num()]++` dentro de un bucle caliente. Con 8 hilos va 5 veces más lento que con 1. No hay carrera: cada hilo escribe solo en su posición. ¿Qué arreglos funcionan? (Puede haber varios.)" options={["Declarar cada contador en su propia línea: `struct alignas(64) C { long long v; }; C cuenta[16];`.", "Acumular en una variable local del hilo dentro del bucle y escribir `cuenta[t]` una sola vez al final.", "Hacer el incremento atómico con `#pragma omp atomic`.", "Declarar el array `volatile` para que el compilador no reordene los accesos.", "Usar `reduction(+:total)` sobre una variable escalar si solo necesitas el total."]} answer={[0, 1, 4]} optionNotes={["Funciona: cada contador ocupa una línea de 64 B y las escrituras de un hilo ya no invalidan las líneas de los demás. En el laboratorio, separar los contadores 64 B elimina la ralentización.", "Funciona y es lo mejor: la variable local vive en un registro, y el array solo se toca una vez por hilo. Es una reducción hecha a mano.", "No: atómico garantiza que el incremento es indivisible, pero sigue necesitando la línea en exclusiva, que sigue siendo compartida. Suele ir aún más lento, y aquí no hay carrera que arreglar.", "No: `volatile` obliga a hacer cada lectura y escritura en memoria, lo que empeora el tráfico. Es justo lo que el laboratorio usa para provocar el false sharing.", "Funciona si lo que necesitas es el total: cada hilo acumula en su copia privada y OpenMP las combina al final, sin escrituras compartidas en el bucle."]} explanation="El false sharing es un problema de disposición en memoria, no de sincronización: se arregla separando lo que escriben hilos distintos (relleno) o, mejor, no escribiendo en memoria compartida dentro del bucle (variables locales, reducciones)." />
+
+<Quiz id="planificacion-mandelbrot" title="Qué planificación" difficulty={2} question="Dibujas un Mandelbrot de 1024 filas con OpenMP en un procesador de 8 P-cores y 16 E-cores, con 24 hilos. Las filas centrales cuestan cientos de veces más que las de los bordes. ¿Qué planificación esperas que dé el menor tiempo?" options={["`schedule(static)`: no tiene coste de reparto y cada hilo recibe el mismo número de filas.", "`schedule(dynamic, 1)`: cada hilo coge la siguiente fila al terminar, así que se adapta al coste de cada fila y a la velocidad de cada núcleo.", "`schedule(dynamic, 64)`: menos coste de reparto que con bloques de 1 y el mismo equilibrio.", "`schedule(guided, 1)`: bloques grandes al principio (poco coste) y pequeños al final (equilibrio); siempre es la mejor."]} answer={1} optionNotes={["El mismo número de filas no es el mismo trabajo: los hilos que reciben el centro trabajan mucho más, y los E-cores tardan más en todo. En el laboratorio, static queda muy por detrás de dynamic con 24 hilos.", "Correcto. Con 1024 filas que cuestan milisegundos, el coste de pedir cada una (un atómico) es despreciable y el equilibrio es casi perfecto. Es la mejor de las cuatro en el laboratorio.", "1024/64 = 16 bloques para 24 hilos: 8 hilos no reciben nada y el último bloque caro marca el tiempo. El laboratorio lo mide muy por debajo de dynamic,1.", "guided reparte primero bloques de unas 1024/24 ≈ 43 filas: si uno de esos cae en el centro del conjunto o en un E-core, el resto no puede compensarlo. En el laboratorio queda entre static y dynamic,1."]} explanation="Con tareas irregulares y núcleos desiguales, una cola dinámica con bloques mucho más numerosos que los hilos gana, siempre que el coste de cada tarea sea grande frente al de pedirla." />
+
+<CodeExercise id="parallel-mc" title="Monte Carlo paralelo reproducible" difficulty={3} runtime="local" prompt="Implementa `parallel_mc(f, n, workers, seed=0, block=1 << 14)`, que estime $\E[f(U)]$ con $U \sim \Unif[0, 1)$ usando $n$ muestras repartidas entre `workers` hilos con `concurrent.futures.ThreadPoolExecutor`. `f` recibe un array de NumPy de uniformes y devuelve un array del mismo tamaño. El resultado tiene que ser **idéntico bit a bit** con cualquier número de workers: divide las $n$ muestras en bloques de `block` (el último puede ser más corto), da a cada bloque su flujo con `np.random.SeedSequence(seed).spawn(...)` y combina las sumas de los bloques siempre en el mismo orden. Devuelve un `float`." starter={`import numpy as np
+from concurrent.futures import ThreadPoolExecutor
+
+def parallel_mc(f, n, workers, seed=0, block=1 << 14):
+    # Versión ingenua: un flujo por worker. Funciona, pero el resultado depende de workers.
+    hijos = np.random.SeedSequence(seed).spawn(workers)
+    tam = [n // workers + (1 if w < n % workers else 0) for w in range(workers)]
+    def tarea(w):
+        u = np.random.default_rng(hijos[w]).random(tam[w])
+        return float(np.sum(f(u)))
+    with ThreadPoolExecutor(workers) as ex:
+        return sum(ex.map(tarea, range(workers))) / n`} tests={`import numpy as np
+
+def test_reproducible():
+    "El mismo resultado bit a bit con 1, 4 y 16 workers"
+    f = lambda u: np.exp(-u * u)
+    r = [parallel_mc(f, 300_000, w, seed=7) for w in (1, 4, 16)]
+    assert r[0] == r[1] == r[2], f"los resultados dependen de workers: {r}"
+
+def test_resto():
+    "n que no es múltiplo del bloque: se usan exactamente n muestras"
+    f = lambda u: np.ones_like(u)
+    assert parallel_mc(f, 100_003, 3, block=1000) == 1.0, "con f = 1 la media debe ser exactamente 1"
+    g = lambda u: u
+    a = parallel_mc(g, 100_003, 1, block=1000)
+    b = parallel_mc(g, 100_003, 7, block=1000)
+    assert a == b, f"{a} frente a {b}"
+
+def test_exactitud():
+    "La estimación de E[U^2] = 1/3 está dentro de 4 errores típicos"
+    n = 400_000
+    est = parallel_mc(lambda u: u * u, n, 8, seed=3)
+    sd = np.sqrt(1 / 5 - 1 / 9) / np.sqrt(n)
+    assert abs(est - 1 / 3) < 4 * sd, f"estimación {est}, error {abs(est - 1 / 3):.2e} > {4 * sd:.2e}"
+
+def test_semillas():
+    "Semillas distintas dan estimaciones distintas; la misma semilla, la misma"
+    f = lambda u: u
+    assert parallel_mc(f, 50_000, 2, seed=1) == parallel_mc(f, 50_000, 5, seed=1)
+    assert parallel_mc(f, 50_000, 2, seed=1) != parallel_mc(f, 50_000, 2, seed=2)
+
+def test_tipo():
+    "Devuelve un float de Python"
+    assert isinstance(parallel_mc(lambda u: u, 10_000, 2), float)
+`} solution={`import numpy as np
+from concurrent.futures import ThreadPoolExecutor
+
+def parallel_mc(f, n, workers, seed=0, block=1 << 14):
+    nb = (n + block - 1) // block                       # número de bloques: no depende de workers
+    hijos = np.random.SeedSequence(seed).spawn(nb)      # un flujo por bloque
+    def tarea(k):
+        m = min(block, n - k * block)                   # el último bloque puede ser más corto
+        u = np.random.default_rng(hijos[k]).random(m)
+        return float(np.sum(f(u)))
+    with ThreadPoolExecutor(workers) as ex:
+        sumas = list(ex.map(tarea, range(nb)))          # map conserva el orden de los bloques
+    total = 0.0
+    for s in sumas:                                     # combinación en orden fijo
+        total += s
+    return total / n`} hints={["El número de bloques tiene que depender solo de `n` y `block`, nunca de `workers`.", "`ex.map` devuelve los resultados en el orden de los argumentos aunque terminen en otro orden; súmalos en ese orden.", "Si la última muestra no llena un bloque, ese bloque es más corto: `min(block, n - k * block)`."]} />
+
+## Resumen
+
+<KeyIdea>El paralelismo en una CPU no lo limita el número de núcleos, sino lo que comparten: la parte secuencial (Amdahl), el intérprete (el GIL), la memoria y sus líneas de caché (carreras, false sharing, ancho de banda) y un reparto que ignora que las tareas y los núcleos son desiguales.</KeyIdea>
+
+- **Amdahl** ($S = 1/(f + (1 - f)/p) < 1/f$) mide el escalado fuerte de un problema fijo; **Gustafson** ($S = p - s(p - 1)$) el débil, con el trabajo por procesador fijo. Son la misma ejecución con dos normalizaciones. La métrica de **Karp-Flatt** despeja la $f$ que explicaría un speedup medido; si crece con $p$, hay un coste que crece con los procesadores.
+- En Python, **los hilos aceleran lo que se ejecuta fuera del intérprete** (NumPy, E/S, código compilado que suelta el GIL), y los **procesos**, el Python puro, a cambio de arrancar y serializar. Con `spawn`, guardián `if __name__ == "__main__"` y funciones en módulos importables. La compilación sin GIL (PEP 703) está soportada desde 3.14, pero no por defecto.
+- **OpenMP** paraleliza un bucle de C++ con una línea: `parallel for`, `reduction`, `schedule` y variables privadas.
+- Las **carreras** pierden actualizaciones (con dos hilos, hasta dejar el contador en 2); se arreglan con atómicos, cerrojos o, mejor, reducciones por hilo. El **false sharing** ralentiza sin romper nada; se arregla separando los datos de cada hilo. Las reducciones en coma flotante cambian con el número de hilos; los **bloques fijos** las hacen reproducibles.
+- El **ancho de banda** es del chip: un kernel limitado por la memoria satura con pocos hilos. No **sobresuscribas**: workers por hilos de BLAS no debe superar los núcleos.
+- Con **tareas irregulares y núcleos heterogéneos**, reparto dinámico con bloques numerosos. Para un Monte Carlo reproducible, **un flujo de `SeedSequence.spawn` por bloque** de tamaño fijo y combinación en orden.
+
+Lo que sigue: la GPU lleva todo esto al extremo, con miles de hilos que comparten memoria y caché, en la lección sobre su <Ref to="m09-l24">arquitectura y el modelo de programación CUDA</Ref>; el <Ref to="m21.data-parallelism">paralelismo de datos</Ref> entre varias GPUs generaliza el reparto por bloques y la reducción a varios dispositivos.
