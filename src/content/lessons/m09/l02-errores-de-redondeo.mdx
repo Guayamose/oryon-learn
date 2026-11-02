@@ -1,0 +1,943 @@
+---
+lesson: m09-l02
+status: completa
+---
+
+import CancellationMicroscope from '@/widgets/m09/l02/CancellationMicroscope';
+import SummationRace from '@/widgets/m09/l02/SummationRace';
+import SoftmaxOverflowLab from '@/widgets/m09/l02/SoftmaxOverflowLab';
+import VarianceOnePass from '@/widgets/m09/l02/VarianceOnePass';
+
+## Motivación: dos fallos que no avisan
+
+La lección anterior te enseñó qué números hay en la máquina: los <Ref to="m09.floating-point-representation">números en coma flotante</Ref>, su <Ref to="m09.machine-epsilon">épsilon de máquina</Ref> y el <Ref to="m09.rounding-modes">redondeo al más cercano</Ref>. Esta lección trata de lo que pasa cuando haces cuentas con ellos. Cada operación comete un error minúsculo, del orden de $10^{-16}$ en float64, y casi siempre da igual. Pero hay dos mecanismos que convierten esos errores minúsculos en resultados completamente falsos, y aparecen en código de producción todos los días. Antes de ninguna teoría, míralos fallar.
+
+```python run title="Dos fallos de producción"
+import numpy as np
+
+# 1. Un softmax con temperatura: al bajar T, la pérdida se vuelve NaN
+logits = np.array([2.0, 1.0, 0.5, -1.0], dtype=np.float32)
+with np.errstate(all="ignore"):
+    for T in [1.0, 0.1, 0.01]:
+        e = np.exp(logits / np.float32(T))
+        print(f"T = {T:<5} softmax ingenuo = {e / e.sum()}")
+
+# 2. La varianza de una serie de precios con la fórmula de los apuntes
+rng = np.random.default_rng(0)
+precios = 1e9 + rng.normal(0.0, 1.0, size=1000)      # media 1e9, desviación típica 1
+print("\nmedia(x²) − media(x)² =", np.mean(precios**2) - np.mean(precios) ** 2)
+print("np.var(x)             =", np.var(precios))
+```
+
+Con $T = 0.01$ el softmax devuelve `nan` para las dos clases más probables: $e^{200}$ no cabe en float32, se convierte en `inf`, e $\infty/\infty$ no está definido. Y la varianza calculada como «media de los cuadrados menos cuadrado de la media», la fórmula que aparece en cualquier libro de estadística, sale **negativa**, $-128$, sobre datos cuya varianza es $0.954$. No es un valor cualquiera: $\overline{x^2}$ y $\bar{x}^2$ valen unos $10^{18}$, y entre $2^{59}$ y $2^{60}$ dos doubles consecutivos están separados por $2^{59-52} = 128$, así que su diferencia solo puede ser un múltiplo de 128. Ninguno de los dos fallos lanza una excepción: el NaN se propaga por el grafo de entrenamiento y la varianza negativa entra en una raíz cuadrada o en un tamaño de posición.
+
+Ninguno es un fallo de NumPy ni de IEEE 754: las dos fórmulas son matemáticamente correctas y numéricamente insensatas. El objetivo de la lección es que sepas predecir estos fallos con una cota, reconocerlos en una fórmula y reescribirla para que no ocurran. El camino:
+
+1. Un modelo de una línea para el error de cada operación y el álgebra para acumularlos.
+2. La cancelación catastrófica: por qué restar números parecidos revela errores anteriores.
+3. Cómo sumar millones de números sin perder cifras: suma recursiva, por pares, de Kahan y exacta.
+4. Exponenciales sin desbordar: log-sum-exp, softmax, softplus y la entropía cruzada desde logits.
+5. Estadísticos en una pasada: el algoritmo de Welford y su fusión por lotes.
+6. Por qué una reducción en paralelo no da el mismo resultado dos veces.
+
+## El modelo estándar
+
+Sea $\mathbb{F}$ un formato binario con $p$ bits de significando (contando el implícito): $p = 53$ en float64, $24$ en float32, $11$ en float16 y $8$ en bfloat16 (son los <Ref to="m09.ieee-754-formats">formatos de IEEE 754</Ref>). Con redondeo al más cercano, todo real $x$ dentro del rango normal se redondea a un $\operatorname{fl}(x) \in \mathbb{F}$ con
+
+$$
+\operatorname{fl}(x) = x(1 + \delta), \qquad \abs{\delta} \le u = 2^{-p}.
+$$
+
+$u$ es la **unidad de redondeo**: media separación relativa entre números consecutivos, la mitad del épsilon de máquina $\eps_{\text{mach}} = 2^{1-p}$. Vale $2^{-53} \approx 1.11\times 10^{-16}$ en float64, $2^{-24} \approx 5.96\times 10^{-8}$ en float32, $2^{-11} \approx 4.88\times 10^{-4}$ en float16 y $2^{-8} \approx 3.91\times 10^{-3}$ en bfloat16.
+
+IEEE 754 exige que las cuatro operaciones y la raíz cuadrada se calculen **como si** se hiciera la operación exacta y después se redondeara el resultado. Eso es todo lo que hace falta para analizar algoritmos.
+
+<Definition title="Modelo estándar de la aritmética en coma flotante">
+Para $x, y \in \mathbb{F}$ y $\circ \in \{+, -, \times, /\}$, si $x \circ y$ no desborda ni cae en el rango subnormal,
+
+$$
+\operatorname{fl}(x \circ y) = (x \circ y)(1 + \delta), \qquad \abs{\delta} \le u,
+$$
+
+y lo mismo para $\operatorname{fl}(\sqrt{x})$. Es el <Concept id="m09.standard-model-floating-point">modelo estándar de la coma flotante</Concept>. A veces conviene la variante equivalente $\operatorname{fl}(x \circ y) = (x \circ y)/(1 + \delta)$, $\abs{\delta} \le u$, que también se cumple con redondeo al más cercano.
+</Definition>
+
+Tres observaciones antes de usarlo:
+
+- **El error es relativo al resultado, no a los operandos.** Si $x + y$ es pequeño porque $x \approx -y$, el error absoluto de la suma también lo es. Lo que puede ser grande es el error que $x$ e $y$ ya traían: volveremos a esto con la cancelación.
+- **Las hipótesis importan.** Fuera del rango normal el modelo falla: un producto que cae en el rango subnormal pierde precisión relativa (los <Ref to="m09.special-values-subnormals">subnormales</Ref> tienen menos bits) y uno que desborda da $\infty$. La suma y la resta son la excepción buena: si $x + y$ cae en el rango subnormal, el resultado es **exacto**, porque $x$ e $y$ son múltiplos enteros del menor subnormal $2^{e_{\min} - p + 1}$, su suma también lo es y, al ser menor que $2^{e_{\min}}$, cabe en $p - 1$ bits de significando.
+- **Las funciones de librería no están en el modelo.** IEEE 754 recomienda, pero no exige, que `exp`, `log` o `cos` estén correctamente redondeadas. Las librerías matemáticas habituales garantizan errores de uno o pocos ulp, lo que en la práctica equivale a un $\abs{\delta} \le c\,u$ con $c$ pequeño.
+
+Comprobarlo cuesta poco: basta con comparar cada operación de float32 con su valor exacto, que `fractions.Fraction` calcula sin redondear.
+
+```python run title="El modelo estándar, comprobado"
+import numpy as np
+from fractions import Fraction
+import operator
+
+u32 = 2.0**-24
+rng = np.random.default_rng(0)
+a = rng.uniform(-10, 10, 4000).astype(np.float32)
+b = rng.uniform(-10, 10, 4000).astype(np.float32)
+ops = {"+": (np.add, operator.add), "−": (np.subtract, operator.sub),
+       "×": (np.multiply, operator.mul), "/": (np.divide, operator.truediv)}
+for nombre, (f_np, f_exacta) in ops.items():
+    c = f_np(a, b)
+    peor = 0.0
+    for ai, bi, ci in zip(a.tolist(), b.tolist(), c.tolist()):
+        exacto = f_exacta(Fraction(ai), Fraction(bi))
+        if exacto != 0:
+            peor = max(peor, abs(float((Fraction(ci) - exacto) / exacto)))
+    print(f"x {nombre} y en float32:  max |δ|/u = {peor / u32:.4f}")
+
+# Un error relativo del orden de u en cada operación no impide sorpresas:
+print("\n0.1 + 0.2 == 0.3:", 0.1 + 0.2 == 0.3, "  (0.1 + 0.2) - 0.3 =", (0.1 + 0.2) - 0.3)
+```
+
+En las cuatro operaciones el peor $\abs{\delta}$ observado está por debajo de $u$, como promete el modelo. Y la última línea recuerda que $0.1$, $0.2$ y $0.3$ ya se redondearon al escribirlos: el modelo habla de la operación, no de los datos.
+
+### El álgebra de los factores $(1 + \delta)$
+
+Un algoritmo hace muchas operaciones y cada una aporta su factor. Lo que permite analizar algoritmos enteros es que los productos de factores $(1 + \delta_i)$ se agrupan en uno solo con una cota limpia.
+
+<Theorem title="Acumulación de errores relativos (Higham, lema 3.1)">
+Si $\abs{\delta_i} \le u$, $\rho_i \in \{+1, -1\}$ para $i = 1, \dots, n$ y $nu < 1$, entonces
+
+$$
+\prod_{i=1}^n (1 + \delta_i)^{\rho_i} = 1 + \theta_n, \qquad \abs{\theta_n} \le \gamma_n := \frac{nu}{1 - nu}.
+$$
+</Theorem>
+
+<Proof>
+Cada factor está en el intervalo $[1 - u, (1 - u)^{-1}]$: si $\rho_i = +1$, porque $1 - u \le 1 + \delta_i \le 1 + u \le (1 - u)^{-1}$; si $\rho_i = -1$, porque $(1 + \delta_i)^{-1} \in [(1 + u)^{-1}, (1 - u)^{-1}]$ y $(1 + u)^{-1} \ge 1 - u$. Por tanto el producto está en $[(1 - u)^n, (1 - u)^{-n}]$. La desigualdad de Bernoulli da $(1 - u)^n \ge 1 - nu$, que se usa dos veces. Por arriba, $\theta_n \le (1 - u)^{-n} - 1 \le (1 - nu)^{-1} - 1 = \gamma_n$. Por abajo, $\theta_n \ge (1 - u)^n - 1 \ge -nu \ge -\gamma_n$.
+</Proof>
+
+La notación $\theta_k$ designa «algún número con $\abs{\theta_k} \le \gamma_k$», distinto en cada aparición, y con ella las reglas de cálculo son directas: $(1 + \theta_k)(1 + \theta_j) = 1 + \theta_{k + j}$, $\gamma_k \le \gamma_{k+1}$ y $\gamma_k + \gamma_j + \gamma_k\gamma_j \le \gamma_{k+j}$. Mientras $nu \ll 1$, $\gamma_n = nu + \bigO(u^2)$: **cada operación en cadena añade una $u$ a la cota**.
+
+<Example title="El producto escalar y la acumulación en un matmul">
+Calcula $s = \vb{x}\T\vb{y}$ con productos y sumas sucesivas: $\hat{s}_1 = x_1y_1(1 + \delta_1)$ y $\hat{s}_k = \big(\hat{s}_{k-1} + x_ky_k(1 + \delta_k)\big)(1 + \eps_k)$. El término $x_ky_k$ arrastra su propio $\delta_k$ y los $\eps_j$ de todas las sumas posteriores, y $x_1y_1$ el máximo, $n$ factores. Por el lema,
+
+$$
+\abs{\operatorname{fl}(\vb{x}\T\vb{y}) - \vb{x}\T\vb{y}} \le \gamma_n \sum_{i=1}^n \abs{x_iy_i}.
+$$
+
+Cada entrada de un producto de matrices es uno de estos productos escalares. Con $n = 4096$ (la dimensión interna de una capa de un transformer mediano) y acumulación en float16, $nu = 4096 \cdot 2^{-11} = 2$: el lema ni siquiera se aplica, porque exige $nu < 1$, y la cota no garantiza ninguna cifra. Con acumulación en float32, $nu = 4096 \cdot 2^{-24} \approx 2.4\times 10^{-4}$. Por eso los productos de matrices en float16 o bfloat16 se hacen con las entradas en precisión reducida pero **acumulando en float32**, que es como se configuran las unidades tensoriales de las GPU en el entrenamiento, una idea que reaparece en el <Ref to="m21.mixed-precision-training">entrenamiento con precisión mixta</Ref>.
+</Example>
+
+## Cancelación catastrófica
+
+Empieza por el caso más simple. Supón que $\hat{a} = a(1 + \alpha)$ y $\hat{b} = b(1 + \beta)$ son aproximaciones de dos números, con errores relativos pequeños que vienen de cálculos anteriores. Aunque la resta $\hat{a} - \hat{b}$ se hiciera exactamente,
+
+$$
+\frac{\abs{(\hat{a} - \hat{b}) - (a - b)}}{\abs{a - b}} = \frac{\abs{a\alpha - b\beta}}{\abs{a - b}} \le \max(\abs{\alpha}, \abs{\beta})\,\frac{\abs{a} + \abs{b}}{\abs{a - b}}.
+$$
+
+El factor $(\abs{a} + \abs{b})/\abs{a - b}$ es enorme cuando $a \approx b$. Si $a$ y $b$ coinciden en sus $k$ primeras cifras decimales, el factor es del orden de $10^k$ y el resultado pierde $k$ cifras correctas.
+
+<Definition title="Cancelación catastrófica">
+Hay <Concept id="m09.catastrophic-cancellation">cancelación catastrófica</Concept> cuando se restan dos cantidades casi iguales que ya contienen errores: las cifras iniciales comunes se cancelan y el resultado queda formado por las cifras finales, que son precisamente las afectadas por los errores previos. El error relativo se amplifica por $(\abs{a} + \abs{b})/\abs{a - b}$.
+</Definition>
+
+Lo sorprendente es que la resta en sí no comete **ningún** error en ese caso. Es un resultado clásico.
+
+<Theorem title="Lema de Sterbenz">
+Si $x, y \in \mathbb{F}$ son finitos y $y/2 \le x \le 2y$, entonces $x - y \in \mathbb{F}$: la resta en coma flotante es exacta.
+</Theorem>
+
+<Proof>
+Supón $0 < y \le x \le 2y$ (el caso $x \le y \le 2x$ es simétrico y $x = 0$ o $y = 0$ es trivial). Escribe $y = m_y 2^{e_y - p + 1}$ con $m_y$ entero, $\abs{m_y} < 2^p$ y $e_y$ el exponente de $y$ (con $e_y = e_{\min}$ si es subnormal). Como $x \ge y$, su exponente es $e_x \ge e_y$, así que $x$ también es un múltiplo entero de $2^{e_y - p + 1}$. Entonces $x - y = k\,2^{e_y - p + 1}$ con $k$ entero, y como $0 \le x - y \le y$, también $0 \le k \le m_y < 2^p$. Un entero de menos de $p$ bits por una potencia de 2 con exponente al menos $e_{\min} - p + 1$ es representable.
+</Proof>
+
+Así que la frase correcta es: **la resta no crea errores, los revela**. Cuando restas dos números parecidos que ya traían errores, el resultado es exacto, pero exactamente igual a la diferencia de dos valores equivocados.
+
+### El ejemplo de laboratorio: $(1 - \cos x)/x^2$
+
+Su límite cuando $x \to 0$ es $1/2$, por el <Ref to="m03.taylor-polynomial">polinomio de Taylor</Ref> $\cos x = 1 - x^2/2 + x^4/24 - \cdots$. En float64, $\operatorname{fl}(\cos x)$ es correcto hasta un error de una $u$ relativa. La resta $1 - \operatorname{fl}(\cos x)$ es exacta por Sterbenz. Y sin embargo, cuando $x$ es pequeño, $1 - \cos x \approx x^2/2$ es diminuto y el error absoluto de $\cos x$, del orden de $u$, se convierte en un error relativo de $u\cos x/(1 - \cos x) \approx 2u/x^2$.
+
+<Figure title="Microscopio de cancelación" interactive caption="Arriba, las cifras decimales exactas de 1, del double $\operatorname{fl}(\cos x)$, de $\cos x$ y de las dos restas. Las cifras tachadas son comunes a 1 y a $\cos x$ y se cancelan; las verdes son las cifras correctas que sobreviven; las rojas son el error de redondeo de $\cos x$ y lo que contamina. Debajo, a la izquierda, la fórmula ingenua frente a la estable $2\sin^2(x/2)/x^2$; a la derecha, su error relativo frente a la predicción $u\cos x/(1 - \cos x)$. Desliza $x$ hasta $10^{-8}$: ¿qué queda del resultado? ¿Y justo por encima, en $1.1\times 10^{-8}$?">
+  <CancellationMicroscope client:visible />
+</Figure>
+
+En la figura se ve lo que dice la cota: el número de cifras correctas del resultado es, casi exactamente, 16 menos el número de cifras comunes de 1 y $\cos x$. Por debajo de $x \approx 1.05\times 10^{-8}$, $\cos x$ está a menos de media separación de 1 ($2^{-54}$) y se redondea a 1 exactamente: la fórmula da 0. Justo por encima, hasta $x \approx 1.8\times 10^{-8}$, $\operatorname{fl}(\cos x) = 1 - 2^{-53}$ y la fórmula devuelve $2^{-53}/x^2$, que recorre todo el intervalo de 1 a $1/3$ sin tener nada que ver con $1/2$.
+
+La solución no es más precisión, sino otra fórmula. Con la identidad $1 - \cos x = 2\sin^2(x/2)$ no hay ninguna resta: $\sin(x/2)$ tiene error relativo de una $u$, el cuadrado y la división añaden otras tres, y el resultado tiene error relativo de unas pocas $u$ para todo $x$.
+
+```python run title="Tres cancelaciones y sus reformulaciones"
+import numpy as np
+
+print("   x        (1 − cos x)/x²         2 sen²(x/2)/x²        error relativo   2u/x²")
+for k in [1, 2, 4, 6, 7, 8]:
+    x = 10.0**-k
+    ingenua = (1 - np.cos(x)) / x**2
+    estable = 2 * np.sin(x / 2) ** 2 / x**2
+    print(f"1e-{k:<2}  {ingenua:.15f}   {estable:.15f}   {abs(ingenua - estable) / estable:.1e}        {2 * 2**-53 / x**2:.1e}")
+
+# La raíz pequeña de x² + b x + c con b = 1e8, c = 1 (raíces ≈ −1e8 y −1e-8)
+b, c = 1e8, 1.0
+d = np.sqrt(b * b - 4 * c)
+print("\nraíz pequeña, fórmula del colegio  :", (-b + d) / 2)
+print("raíz pequeña, 2c / (−b − √(b²−4c)):", 2 * c / (-b - d))
+
+# Diferencias de precios: dos cotizaciones de 4 cifras decimales
+p1, p0 = 101.37, 101.36
+print("\np1 − p0 en float64:", p1 - p0, "  error relativo:", abs((p1 - p0) - 0.01) / 0.01)
+print("p1 − p0 en float32:", np.float32(p1) - np.float32(p0))
+print("en céntimos enteros:", (round(p1 * 100) - round(p0 * 100)) / 100)
+```
+
+La tabla confirma la predicción: el error relativo medido crece como $1/x^2$ (dos órdenes de magnitud por cada orden de $x$) y se mantiene por debajo de la cota $2u/x^2$, que supone el peor redondeo posible de $\cos x$, hasta que llega a 1. Con $x = 10^{-4}$ el error es $5.2\times 10^{-9}$ y el resultado conserva unas 8 cifras; con $x = 10^{-8}$, ninguna: la fórmula devuelve exactamente 0. Los otros dos casos son el mismo fenómeno:
+
+- **La fórmula cuadrática.** Con $b \gg 0$, la raíz pequeña $(-b + \sqrt{b^2 - 4c})/2$ resta dos números casi iguales: $\sqrt{b^2 - 4c}$ ya está redondeado y la resta revela su error. La raíz grande $x_1 = (-b - \sqrt{b^2 - 4c})/2$ no resta nada, y por Vieta $x_1x_2 = c$, así que $x_2 = c/x_1 = 2c/(-b - \sqrt{b^2 - 4c})$ se obtiene sin cancelación. En general, se calcula $q = -\big(b + \operatorname{sign}(b)\sqrt{b^2 - 4c}\big)/2$ y las raíces son $q$ y $c/q$.
+- **Diferencias de precios.** $101.37$ y $101.36$ no son representables en binario; cada uno lleva un error relativo de hasta $u$ y la resta lo amplifica unas $2\cdot 101/0.01 \approx 2\times 10^4$ veces. En float64 el error relativo de la diferencia es $5.1\times 10^{-13}$, unas 4600 veces $u$, pero sobran cifras; en float32 sale $0.010002136$, que solo conserva cuatro cifras. Cuando los datos son decimales exactos (céntimos, ticks), restar en enteros y convertir al final elimina el problema.
+
+### Reformular: el catálogo
+
+Todas las soluciones anteriores siguen la misma receta: localizar la resta de cantidades casi iguales que ya contienen error y reescribir la expresión, con una identidad exacta, para que esa resta desaparezca o se haga sobre datos exactos. Eso es una <Concept id="m09.stable-reformulation">reformulación estable</Concept>. Las más útiles:
+
+| Expresión inestable | Dónde falla | Reformulación estable |
+|---|---|---|
+| $1 - \cos x$ | $x \to 0$ | $2\sin^2(x/2)$ |
+| $\sqrt{x + 1} - \sqrt{x}$ | $x \to \infty$ | $1/(\sqrt{x + 1} + \sqrt{x})$ |
+| $(-b + \sqrt{b^2 - 4c})/2$ | $b^2 \gg \abs{c}$, $b > 0$ | $2c/(-b - \sqrt{b^2 - 4c})$ |
+| $\log(1 + x)$ | $x \to 0$ | `log1p(x)` |
+| $e^x - 1$ | $x \to 0$ | `expm1(x)` |
+| $x^2 - y^2$ | $x \approx y$ | $(x - y)(x + y)$ |
+| $\log x - \log y$ | $x \approx y$ | `log1p((x - y) / y)` |
+| $\sin x - \sin y$ | $x \approx y$ | $2\cos\frac{x + y}{2}\sin\frac{x - y}{2}$ |
+
+Fíjate en la sexta fila: en $(x - y)(x + y)$ también hay una resta, pero de los datos **originales**, que son exactos, y por Sterbenz $x - y$ se calcula sin error si $x \approx y$. En $x^2 - y^2$ se restan $\operatorname{fl}(x^2)$ y $\operatorname{fl}(y^2)$, que ya están redondeados. El problema nunca es restar; es restar números que ya tienen error.
+
+Las funciones `log1p` y `expm1` merecen un comentario. $\log(1 + x)$ con $x = 10^{-10}$ calcula primero $1 + x$, que se redondea con un error absoluto de hasta $u \approx 1.1\times 10^{-16}$, enorme frente a $x$: se pierden unas 9 de sus 16 cifras (la celda de funciones de librería, más abajo, da $1.0000000827\times 10^{-10}$ en lugar de $9.9999999995\times 10^{-11}$), y el logaritmo, aunque sea perfecto, ya no puede recuperarlas. `log1p` recibe $x$ directamente y nunca forma $1 + x$. Por eso existen en C, NumPy, PyTorch y cualquier librería seria: no son atajos, son la única forma de calcular esas funciones con precisión.
+
+## Sumar bien
+
+Sumar parece la operación más inocente y es la que más se repite: medias, normas, pérdidas, gradientes acumulados, P&L, integrales. El algoritmo obvio es la **suma recursiva**: $\hat{s}_1 = x_1$ y $\hat{s}_k = \operatorname{fl}(\hat{s}_{k-1} + x_k)$.
+
+<Theorem title="Cota de la suma recursiva">
+Si $(n - 1)u < 1$, la suma recursiva de $x_1, \dots, x_n \in \mathbb{F}$ cumple
+
+$$
+\abs{\hat{s}_n - s_n} \le \gamma_{n-1}\sum_{i=1}^n \abs{x_i} = (n - 1)u\sum_{i=1}^n \abs{x_i} + \bigO(u^2).
+$$
+</Theorem>
+
+La idea de la demostración, que harás completa en el ejercicio guiado del final, es seguir a cada sumando: $x_1$ y $x_2$ pasan por las $n - 1$ sumas, $x_3$ por $n - 2$, y $x_n$ solo por la última. Cada suma por la que pasa le añade un factor $(1 + \delta)$, el lema los agrupa en un $1 + \theta$, y el peor es el de $n - 1$ factores.
+
+Tres consecuencias que importan en la práctica:
+
+- **La cota es relativa a $\sum\abs{x_i}$, no a $\abs{s}$.** Si los sumandos tienen signos distintos y se cancelan, $\abs{s}$ puede ser mucho menor que $\sum\abs{x_i}$ y el error relativo respecto a $s$, enorme. Es la cancelación otra vez, ahora repartida a lo largo de la suma.
+- **El orden importa.** Con la variante $\operatorname{fl}(a + b) = (a + b)/(1 + \delta)$ del modelo, cada paso comete el error $\hat{s}_k - (\hat{s}_{k-1} + x_k) = -\delta_k\hat{s}_k$, y sumándolos sale la cota más fina $\abs{\hat{s}_n - s_n} \le u\sum_{k=2}^n \abs{\hat{s}_k}$: lo que cuenta es el tamaño de las **sumas parciales**. Para sumandos del mismo signo conviene sumarlos de menor a mayor, para que las sumas parciales crezcan lo más tarde posible; con signos mezclados no hay un orden universalmente mejor (Higham, 1993).
+- **La cota es de peor caso.** Si los errores de redondeo se comportan como variables independientes de media cero, el error típico crece como $\sqrt{n}\,u$ y no como $nu$; Higham y Mary (2019) lo convirtieron en una cota rigurosa que se cumple con alta probabilidad.
+
+### Suma por pares
+
+En la suma recursiva $x_1$ atraviesa $n - 1$ sumas. Si en lugar de una cadena se usa un árbol binario equilibrado (sumar por parejas, luego las parejas por parejas, y así sucesivamente), cada sumando atraviesa solo la profundidad del árbol.
+
+<Definition title="Suma por pares">
+La <Concept id="m09.pairwise-summation">suma por pares</Concept> (pairwise summation) divide la lista en dos mitades, suma cada una por pares de forma recursiva y suma los dos resultados. Hace las mismas $n - 1$ sumas que la recursiva, pero cada sumando atraviesa como mucho $\lceil\log_2 n\rceil$ de ellas, de modo que
+
+$$
+\abs{\hat{s}_n - s_n} \le \gamma_{\lceil\log_2 n\rceil}\sum_{i=1}^n \abs{x_i}.
+$$
+</Definition>
+
+La deducción de esa cota es el último paso del ejercicio guiado. La mejora es enorme: para $n = 10^6$, la constante pasa de $n - 1 \approx 10^6$ a $\lceil\log_2 n\rceil = 20$. Y no cuesta nada, porque hace el mismo número de sumas. Es lo que hace `np.sum` en muchos casos, como verás en el laboratorio.
+
+### Suma compensada: Kahan y Neumaier
+
+Se puede hacer todavía mejor y conseguir un error que no crezca con $n$. La clave es que el error de una suma en coma flotante es, a su vez, un número representable que se puede calcular.
+
+<Theorem title="El error de una suma es calculable (Fast2Sum)">
+Si $a, b \in \mathbb{F}$, $\abs{a} \ge \abs{b}$ y $s = \operatorname{fl}(a + b)$, entonces $e = \operatorname{fl}\big(b - \operatorname{fl}(s - a)\big)$ cumple $s + e = a + b$ exactamente (en base 2 con redondeo al más cercano, sin desbordamiento; Dekker, 1971).
+</Theorem>
+
+Kahan (1965) lo aplicó a la suma recursiva: en cada paso calcula lo que se acaba de perder y lo resta del siguiente sumando.
+
+<Definition title="Suma compensada de Kahan">
+La <Concept id="m09.compensated-summation">suma compensada</Concept> de Kahan mantiene la suma $s$ y una corrección $c$, ambas inicialmente 0, y para cada $x_k$ hace
+
+$$
+y = x_k - c, \qquad t = s + y, \qquad c = (t - s) - y, \qquad s = t.
+$$
+
+Todas las operaciones son de coma flotante. $(t - s)$ es la parte de $y$ que realmente entró en la suma, así que $c$ es (menos) la parte que se perdió, y se descuenta del siguiente sumando.
+</Definition>
+
+Su análisis (Higham, 2002, capítulo 4) da $\abs{\hat{s}_n - s_n} \le \big(2u + \bigO(nu^2)\big)\sum\abs{x_i}$: mientras $nu \ll 1$, el error ya no depende de $n$. El precio son cuatro operaciones por sumando en lugar de una y una dependencia en cadena que impide vectorizar de forma ingenua.
+
+Kahan tiene un punto débil: el análisis de Fast2Sum exige $\abs{s} \ge \abs{y}$. Si un sumando es mayor que la suma acumulada, $(t - s)$ no es la parte de $y$ que entró y la corrección se pierde. Neumaier (1974) lo arregló comparando los tamaños en cada paso:
+
+$$
+t = s + x_k, \qquad c \mathrel{+}= \begin{cases} (s - t) + x_k & \text{si } \abs{s} \ge \abs{x_k}, \\ (x_k - t) + s & \text{si no}, \end{cases} \qquad s = t,
+$$
+
+y devuelve $s + c$ al final. Lo implementarás en un ejercicio de código, con un caso en el que Kahan falla y Neumaier no.
+
+<MarginNote label="Suma exacta">`math.fsum` va más lejos: mantiene una lista de sumas parciales que no se solapan (el algoritmo de Shewchuk, 1997) y devuelve la suma exacta redondeada una sola vez. Es la referencia perfecta para comprobar las demás.</MarginNote>
+
+<Figure title="Carrera de sumas" interactive caption="Se suman en float32 los $n$ primeros de $10^6$ valores con suma recursiva (rojo), por pares (azul) y de Kahan (aguamarina); las líneas discontinuas del mismo color son sus cotas de peor caso $\gamma_{n-1}$, $\gamma_{\lceil\log_2 n\rceil}$ y $2u$. La referencia es exacta: los datos son múltiplos de $2^{-24}$ y su suma cabe en un double. Reproduce la animación y cambia los datos: compara la pendiente de la roja con la de su cota, y prueba «un 1 y muchos diminutos». Debajo, el último paso de Kahan en bits: los bits de $y$ que caen a la derecha del último bit de $t$ se pierden en la suma y reaparecen en $c$.">
+  <SummationRace client:visible />
+</Figure>
+
+Con datos uniformes en $[0, 1)$, el error de la suma recursiva crece con $n$ claramente por debajo de su cota de peor caso: sube unos tres órdenes de magnitud en cinco décadas de $n$, más cerca de $\sqrt{n}$ que de $n$, como predice el análisis probabilístico. Ordenar estos datos apenas cambia nada: con $n = 10^6$, la suma recursiva de menor a mayor y la de mayor a menor quedan en el mismo orden de magnitud que sin ordenar, porque con sumandos de tamaño parecido las sumas parciales crecen casi igual en cualquier orden. Con signos alternos, las sumas parciales se quedan pequeñas y la suma recursiva comete errores mucho menores en relación con $\sum\abs{x_i}$. La suma por pares y la de Kahan se quedan cerca del error que tendría el mejor resultado posible en float32, que es el redondeo de la suma exacta (un error relativo de hasta $u \approx 6\times 10^{-8}$ respecto a $s$). Con «un 1 y muchos diminutos» la suma recursiva **se estanca**: cada sumando es menor que media separación de float32 alrededor de 1, $\operatorname{fl}(1 + x_i) = 1$ y la suma no se mueve, de modo que su error crece exactamente como $n$. El zoom de bits muestra por qué Kahan no se estanca: los bits de $y$ que $t$ no puede guardar son exactamente los que aparecen en $-c$.
+
+## Laboratorio de sumas
+
+Implementa las cuatro sumas desde cero en float32. Las variables son escalares `np.float32`, así que cada operación se redondea a float32 como en una GPU. La suma por pares se escribe de forma iterativa sobre arrays: sumar `x[0::2] + x[1::2]` es un nivel del árbol, y repetirlo hasta que quede un elemento recorre el árbol entero.
+
+```python run title="Cuatro sumas desde cero"
+import numpy as np
+import math
+
+f32 = np.float32
+
+def suma_recursiva(x):
+    s = f32(0)
+    for xi in x:
+        s = s + xi
+    return s
+
+def suma_por_pares(x):
+    x = np.asarray(x, dtype=np.float32)
+    while len(x) > 1:
+        if len(x) % 2:                      # número impar: el último pasa al siguiente nivel tal cual
+            x = np.append(x[:-1][0::2] + x[:-1][1::2], x[-1])
+        else:
+            x = x[0::2] + x[1::2]           # un nivel del árbol, cada suma redondeada a float32
+    return x[0]
+
+def suma_kahan(x):
+    s, c = f32(0), f32(0)
+    for xi in x:
+        y = xi - c
+        t = s + y
+        c = (t - s) - y                     # menos lo que se perdió al sumar y
+        s = t
+    return s
+
+def suma_neumaier(x):
+    s, c = f32(0), f32(0)
+    for xi in x:
+        t = s + xi
+        if abs(s) >= abs(xi):
+            c += (s - t) + xi
+        else:
+            c += (xi - t) + s
+        s = t
+    return s + c
+
+u = 2.0**-24
+gamma = lambda k: k * u / (1 - k * u)
+rng = np.random.default_rng(0)
+datos = (rng.integers(0, 2**24, 10**5) / 2**24).astype(np.float32)   # uniformes en [0, 1)
+
+print("     n   recursiva   por pares   Kahan       Neumaier    cota rec.  cota pares")
+for n in [10**2, 10**3, 10**4, 10**5]:
+    x = datos[:n]
+    exacta = math.fsum(x.astype(float))          # suma exacta, redondeada una vez
+    sa = math.fsum(np.abs(x).astype(float))
+    errs = [abs(float(f(x)) - exacta) / sa for f in (suma_recursiva, suma_por_pares, suma_kahan, suma_neumaier)]
+    assert errs[0] <= gamma(n - 1) and errs[1] <= gamma(math.ceil(math.log2(n))) and errs[2] <= 2 * u + n * u * u
+    print(f"{n:>6}   " + "   ".join(f"{e:.2e}" for e in errs) + f"   {gamma(n - 1):.1e}    {gamma(math.ceil(math.log2(n))):.1e}")
+
+print("\nla suma recursiva coincide con np.cumsum(x)[-1]:", suma_recursiva(datos[:1000]) == np.cumsum(datos[:1000])[-1])
+```
+
+Las cuatro sumas respetan sus cotas (los `assert` no saltan) y el patrón es el de la figura. El error de la recursiva pasa de $1.4\times 10^{-7}$ con $n = 100$ a $2.8\times 10^{-6}$ con $n = 10^5$: veinte veces más para mil veces más sumandos, cerca de $\sqrt{n}$ y muy lejos de su cota, $6\times 10^{-3}$. Por pares, Kahan y Neumaier se quedan por debajo de $10^{-7}$ en todos los tamaños, en el nivel del redondeo final del resultado. La última línea muestra algo útil: `np.cumsum` acumula en orden, así que su último elemento es la suma recursiva. Ahora, ¿qué hace `np.sum`?
+
+```python run title="Cuándo suma np.sum por pares"
+import numpy as np
+import math
+
+rng = np.random.default_rng(1)
+x = (rng.integers(0, 2**24, 10**6) / 2**24).astype(np.float32)
+exacta = math.fsum(x.astype(float))
+rel = lambda v, ref: abs(float(v) - ref) / ref
+
+print(f"np.sum(x)          error relativo {rel(np.sum(x), exacta):.1e}")
+print(f"np.cumsum(x)[-1]   error relativo {rel(np.cumsum(x)[-1], exacta):.1e}   (recursiva)")
+print(f"np.sum(x[::2])     error relativo {rel(np.sum(x[::2]), math.fsum(x[::2].astype(float))):.1e}   (con paso 2)")
+
+# Una matriz 1000×1000 en orden C: las filas son contiguas en memoria
+A = x.reshape(1000, 1000)
+filas = A.sum(axis=1)       # suma a lo largo del eje rápido
+columnas = A.sum(axis=0)    # suma a lo largo del eje lento
+e_filas = max(rel(filas[i], math.fsum(A[i].astype(float))) for i in range(1000))
+e_cols = max(rel(columnas[j], math.fsum(A[:, j].astype(float))) for j in range(1000))
+print(f"\nA.sum(axis=1), peor fila:    {e_filas:.1e}")
+print(f"A.sum(axis=0), peor columna: {e_cols:.1e}")
+print("A.sum(axis=0) es exactamente la recursiva por filas:", np.array_equal(columnas, np.cumsum(A, axis=0)[-1]))
+print("Con float64 como acumulador, axis=0:", f"{max(rel(c, math.fsum(A[:, j].astype(float))) for j, c in enumerate(A.sum(axis=0, dtype=np.float64))):.1e}")
+```
+
+La documentación de `numpy.sum` lo dice así: NumPy usa a menudo una suma por pares parcial, que siempre se aplica cuando no se da `axis`, pero cuando se suma a lo largo de un eje solo se usa si ese eje es el rápido en memoria. Sobre un vector de $10^6$ elementos, `np.sum` da un error de $3.9\times 10^{-8}$ frente a $1.0\times 10^{-5}$ de la suma recursiva, unas 250 veces menos, y lo mismo con un vector con paso 2, que no es contiguo pero tiene una sola dimensión. En la matriz, `axis=1` recorre filas contiguas y usa la suma por pares (peor fila, $1.1\times 10^{-7}$); `axis=0` suma fila a fila, que para cada columna es exactamente la suma recursiva (lo comprueba la penúltima línea), con un error trece veces mayor en la peor columna. La solución barata, si los datos son float32, es acumular en float64 con `dtype=np.float64`: la última línea da error 0, porque aquí cada columna suma mil valores de 24 bits y la suma cabe exactamente en los 53 bits de un double.
+
+¿Cuánto cuesta la compensación? En Python puro, cada operación paga el coste del intérprete, así que conviene medir cocientes y no tiempos absolutos.
+
+```python run title="El precio de la compensación"
+import time
+
+x_lista = (np.random.default_rng(2).integers(0, 2**24, 2 * 10**5) / 2**24).astype(np.float32)
+
+def cronometra(f, *args, reps=3):
+    mejor = float("inf")
+    for _ in range(reps):
+        t0 = time.perf_counter()
+        f(*args)
+        mejor = min(mejor, time.perf_counter() - t0)
+    return mejor
+
+t_rec = cronometra(suma_recursiva, x_lista)
+t_kahan = cronometra(suma_kahan, x_lista)
+x64 = x_lista.astype(float)
+t_np = cronometra(np.sum, x64, reps=20)
+t_fsum = cronometra(math.fsum, x64.tolist(), reps=5)
+print(f"Kahan / recursiva (bucles en Python): {t_kahan / t_rec:.1f}×")
+print(f"math.fsum / np.sum (código compilado): {t_fsum / t_np:.0f}×")
+```
+
+Los tiempos dependen de la máquina, pero los cocientes son estables: en bucles de Python, Kahan cuesta unas dos veces lo que la suma recursiva (aquí, $2.2\times$), menos que el cociente de operaciones, cuatro a una, porque buena parte del tiempo es el propio bucle del intérprete. La comparación que importa en producción es la segunda: `np.sum` (compilado y por pares) es más de un orden de magnitud más rápido que `math.fsum` (exacto, pero con una lista de sumas parciales que gestiona elemento a elemento). En código compilado la diferencia entre la suma por pares y la compensada es estructural: la suma por pares hace las mismas $n - 1$ sumas que la recursiva y sus ramas son independientes, así que se vectoriza igual de bien; la de Kahan hace cuatro operaciones por sumando, encadenadas de forma que cada paso necesita el $c$ del anterior. Por eso las librerías numéricas eligen la suma por pares como opción por defecto y dejan la compensada para cuando de verdad hace falta.
+
+## Exponenciales sin desbordar
+
+La exponencial es la función más peligrosa de la aritmética en coma flotante: su argumento solo puede vivir en un intervalo estrecho. $e^x$ desborda cuando $x > \ln(\text{máx})$, que vale $709.78$ en float64, $88.72$ en float32 y bfloat16 y solo $11.09$ en float16 (su máximo es $65504$). Y se redondea a 0 cuando $x$ es muy negativo: por debajo de $-745.1$ en float64, de unos $-104$ en float32 y de $-17.3$ en float16 (allí donde $e^x$ es menor que la mitad del menor subnormal). Las redes neuronales calculan exponenciales de logits sin parar.
+
+### El truco log-sum-exp
+
+La función $\operatorname{LSE}(\vb{x}) = \log\sum_{i=1}^n e^{x_i}$ es un máximo suavizado (<Ref to="m03.log-sum-exp-smooth-max">la conociste como suavizado del máximo</Ref>): cumple $\max_i x_i \le \operatorname{LSE}(\vb{x}) \le \max_i x_i + \log n$. Su valor es perfectamente razonable aunque cada $e^{x_i}$ desborde. El problema es la fórmula, no la función.
+
+<Definition title="El truco log-sum-exp">
+Para cualquier $a \in \R$, $\log\sum_i e^{x_i} = a + \log\sum_i e^{x_i - a}$. El <Concept id="m09.log-sum-exp-trick">truco log-sum-exp</Concept> consiste en tomar $a = \max_i x_i$:
+
+$$
+\operatorname{LSE}(\vb{x}) = m + \log\sum_{i=1}^n e^{x_i - m}, \qquad m = \max_i x_i.
+$$
+</Definition>
+
+Con ese desplazamiento, todos los exponentes son $\le 0$, así que ninguna exponencial desborda, y el término del máximo vale exactamente $e^0 = 1$, así que la suma está en $[1, n]$: nunca es 0 y el logaritmo nunca es $-\infty$. Los términos que se redondean a 0 son muchísimo menores que $u$ y, sumados a ese 1, no lo habrían cambiado: perderlos no cambia el resultado.
+
+Blanchard, Higham y Higham (2021) analizaron el error de redondeo de estas fórmulas. Su conclusión principal es que las versiones desplazadas son tan precisas como las no desplazadas, así que se pueden usar sin reparo; su algoritmo recomendado añade un detalle, usar `log1p` para el término del máximo, $\operatorname{LSE}(\vb{x}) = m + \operatorname{log1p}\big(\sum_{i \ne k} e^{x_i - m}\big)$ con $k$ el índice del máximo, que evita perder información cuando la suma de los demás términos es pequeña.
+
+### Softmax, log-softmax y la entropía cruzada
+
+El mismo desplazamiento arregla el softmax, porque es invariante a sumar una constante a todos los logits:
+
+$$
+\softmax(\vb{z})_i = \frac{e^{z_i}}{\sum_j e^{z_j}} = \frac{e^{z_i - m}}{\sum_j e^{z_j - m}}, \qquad \log\softmax(\vb{z})_i = (z_i - m) - \log\sum_j e^{z_j - m}.
+$$
+
+Blanchard y coautores comparan también dos formas de calcular el softmax: dividir por la suma, como en la fórmula de la izquierda, o calcular $e^{z_i - \operatorname{LSE}(\vb{z})}$ sin división. Encuentran que la segunda tiene una cota de error peor y errores mayores en sus experimentos, y recomiendan la división.
+
+La segunda fórmula, el log-softmax, es la que de verdad se necesita para entrenar. La <Ref to="m07.softmax-cross-entropy">entropía cruzada con softmax</Ref> de un ejemplo con clase $y$ es
+
+$$
+\ell(\vb{z}, y) = -\log\softmax(\vb{z})_y = \operatorname{LSE}(\vb{z}) - z_y,
+$$
+
+y se calcula así, desde los logits. Calcular primero el softmax y luego su logaritmo es un error clásico: si $\softmax(\vb{z})_y$ es tan pequeño que se redondea a 0 (algo normal al principio del entrenamiento, o con una clase muy improbable), $-\log 0 = \infty$, aunque la pérdida real sea un número finito y su gradiente esté bien definido.
+
+<Figure title="Softmax al límite" interactive caption="Cinco logits que puedes llevar hasta $\pm 1000$, una temperatura $T$ y el formato. Cada operación (división, exponencial, suma y logaritmo) se redondea al formato elegido. En rojo, el softmax ingenuo $e^{z_i/T}/\sum_j e^{z_j/T}$ (rayado cuando sale NaN); en azul, el que resta el máximo; la raya horizontal sobre cada barra azul es la referencia en float64. Empieza en float16 con logits modestos: $e^{12}$ ya no cabe. Mira las tres entropías cruzadas de la clase resaltada: ¿cuál sobrevive? Después prueba la temperatura baja, los logits enormes y los muy negativos.">
+  <SoftmaxOverflowLab client:visible />
+</Figure>
+
+La figura enseña que hay tres fallos distintos, y que el desplazamiento solo arregla dos. El desbordamiento ($\infty/\infty$) y el subdesbordamiento total ($0/0$) desaparecen al restar el máximo. El tercero, $\log 0$ en la entropía cruzada, sigue ahí aunque el softmax esté bien calculado: lo único que lo evita es no formar nunca la probabilidad, que es lo que hace `log_softmax`. Fíjate también en el error del softmax estable frente a float64: en float16 es del orden de $10^{-4}$ a $10^{-3}$, el tamaño de $u$ en ese formato. Restar el máximo evita el desastre, no hace exacto un formato de 11 bits.
+
+### La familia de las funciones sigmoides
+
+Para clasificación binaria las funciones son otras, pero el principio es el mismo. Con $\sigmoid(x) = 1/(1 + e^{-x})$:
+
+- **Softplus**, $\operatorname{softplus}(x) = \log(1 + e^x)$. Para $x$ grande, $e^x$ desborda; para $x$ muy negativo, $1 + e^x$ se redondea a 1 y se pierde todo. La forma estable es $\operatorname{softplus}(x) = \max(x, 0) + \operatorname{log1p}(e^{-\abs{x}})$, que se obtiene sacando factor común $e^{\max(x, 0)}$.
+- **Log-sigmoide**, $\log\sigmoid(x) = -\operatorname{softplus}(-x)$.
+- **Entropía cruzada binaria desde el logit.** Con $p = \sigmoid(z)$ y etiqueta $y \in \{0, 1\}$, $-y\log p - (1 - y)\log(1 - p) = \operatorname{softplus}(z) - yz$, que en forma estable es $\max(z, 0) - yz + \operatorname{log1p}(e^{-\abs{z}})$. Es exactamente lo que calcula `torch.nn.BCEWithLogitsLoss`, cuya documentación dice que es más estable que una sigmoide seguida de `BCELoss` porque aprovecha el truco log-sum-exp.
+- **$\log(1 - e^{-a})$ para $a > 0$**, que aparece al restar probabilidades en escala logarítmica. Ninguna de las dos fórmulas obvias sirve en todo el rango. Mächler (2012) mostró que la buena es $\log(-\operatorname{expm1}(-a))$ cuando $a \le \log 2$ y $\operatorname{log1p}(-e^{-a})$ cuando $a > \log 2$. La implementarás en un ejercicio.
+
+## Biblioteca mínima de funciones estables
+
+Implementa la biblioteca entera con NumPy, de forma que funcione en float16, float32 y float64 sin convertir entre formatos, y compárala con SciPy.
+
+```python run title="Funciones estables desde cero"
+import numpy as np
+
+def logsumexp(z, axis=-1):
+    z = np.asarray(z)
+    m = np.max(z, axis=axis, keepdims=True)
+    m = np.where(np.isfinite(m), m, 0)              # si todo es −inf, no restar −inf − (−inf) = NaN
+    s = np.sum(np.exp(z - m), axis=axis, keepdims=True)
+    return np.squeeze(m + np.log(s), axis=axis)
+
+def log_softmax(z, axis=-1):
+    z = np.asarray(z)
+    m = np.max(z, axis=axis, keepdims=True)
+    d = z - m
+    return d - np.log(np.sum(np.exp(d), axis=axis, keepdims=True))
+
+def softmax(z, axis=-1):
+    z = np.asarray(z)
+    e = np.exp(z - np.max(z, axis=axis, keepdims=True))
+    return e / np.sum(e, axis=axis, keepdims=True)
+
+def softplus(x):
+    x = np.asarray(x)
+    return np.maximum(x, 0) + np.log1p(np.exp(-np.abs(x)))
+
+def log_sigmoid(x):
+    return -softplus(-np.asarray(x))
+
+def bce_con_logits(z, y):
+    z = np.asarray(z)
+    return np.maximum(z, 0) - y * z + np.log1p(np.exp(-np.abs(z)))
+
+def ce_con_logits(z, y):
+    """Entropía cruzada media de un lote: z de forma (B, K), y enteros de forma (B,)."""
+    lp = log_softmax(z, axis=-1)
+    return -np.mean(lp[np.arange(len(y)), y])
+
+def log1mexp(a):
+    a = np.asarray(a, dtype=float)
+    return np.where(a <= np.log(2), np.log(-np.expm1(-a)), np.log1p(-np.exp(-a)))
+
+z = np.array([[1000.0, 999.0, 990.0], [-1000.0, -1001.0, -1010.0], [0.5, 0.2, -0.3]])
+y = np.array([0, 2, 1])
+with np.errstate(all="ignore"):
+    ingenuo = np.log(np.sum(np.exp(z), axis=1))
+print("log Σ exp ingenuo:", ingenuo)
+print("logsumexp estable:", logsumexp(z))
+print("entropía cruzada media:", ce_con_logits(z, y))
+print("softplus(±800):", softplus(np.array([800.0, -800.0])), "   log σ(−800):", log_sigmoid(-800.0))
+print("BCE(z = 40, y = 0):", bce_con_logits(40.0, 0), "   ingenua:", -np.log(1 - 1 / (1 + np.exp(-40.0))))
+```
+
+Las salidas muestran los tres modos de fallo y su arreglo: el `log Σ exp` ingenuo da `inf` en la primera fila y `-inf` en la segunda, mientras que el desplazado da valores finitos; la entropía cruzada se calcula sin formar ninguna probabilidad; y la BCE ingenua con un logit de 40 da `inf` porque $1 - \sigmoid(40)$ se redondea a 0, cuando el valor correcto es 40. Ahora, la prueba de fuego: comparar con SciPy en los tres formatos y barrer entradas extremas.
+
+```python run title="Contra SciPy y un test de propiedades"
+import numpy as np
+from scipy import special
+
+rng = np.random.default_rng(3)
+for dt in [np.float16, np.float32, np.float64]:
+    z = (rng.normal(size=(200, 10)) * 30).astype(dt)
+    ref = special.logsumexp(z.astype(np.float64), axis=1)
+    err_lse = np.max(np.abs(logsumexp(z).astype(np.float64) - ref) / np.abs(ref).clip(1))
+    ref_ls = special.log_softmax(z.astype(np.float64), axis=1)
+    err_ls = np.max(np.abs(log_softmax(z).astype(np.float64) - ref_ls) / np.abs(ref_ls).clip(1))
+    print(f"{np.dtype(dt).name:8s} error de logsumexp {err_lse:.1e}   de log_softmax {err_ls:.1e}   (u = {2.0**-(np.finfo(dt).nmant + 1):.1e})")
+
+# Test de propiedades: entradas extremas en los tres formatos, nada de inf ni NaN
+extremos = [0.0, 1e-8, -1e-8, 1.0, -1.0, 20.0, -20.0, 80.0, -80.0, 700.0, -700.0, 1e4, -1e4]
+fallos = 0
+for dt in [np.float16, np.float32, np.float64]:
+    big = float(np.finfo(dt).max) / 4
+    vals = np.array([v for v in extremos if abs(v) < big], dtype=dt)
+    with np.errstate(over="ignore"):
+        for i in range(len(vals)):
+            for j in range(len(vals)):
+                fila = np.array([vals[i], vals[j], vals[(i + j) % len(vals)]], dtype=dt)
+                r = [logsumexp(fila), log_softmax(fila), softmax(fila), softplus(fila), log_sigmoid(fila),
+                     bce_con_logits(fila, 1), ce_con_logits(fila[None, :], np.array([2]))]
+                fallos += sum(int(not np.all(np.isfinite(v))) for v in r)
+print("\nresultados no finitos en el barrido:", fallos)
+a = np.array([1e-20, 1e-5, 0.5, np.log(2), 1.0, 10.0, 50.0, 700.0])
+print("log1mexp:", log1mexp(a))
+```
+
+En los tres formatos el error de `logsumexp` y de `log_softmax` es del orden de la $u$ de cada formato: la versión desplazada no pierde precisión, como predicen Blanchard y coautores. El barrido de propiedades no encuentra ningún resultado no finito en ninguna de las siete funciones.
+
+## Estadísticos en una pasada
+
+Vuelve a la varianza negativa del principio. Para $n$ datos, la varianza poblacional es $\sigma^2 = S/n$ con $S = \sum_i (x_i - \bar{x})^2$, y la identidad $S = \sum_i x_i^2 - n\bar{x}^2$ permite calcularla en una sola pasada acumulando $\sum x_i$ y $\sum x_i^2$. Es la «fórmula de los apuntes», y es una resta de dos números casi iguales.
+
+¿Cuánto de casi iguales? Chan y Lewis (1979) definieron el número de condición de la varianza,
+
+$$
+\kappa = \frac{\norm{\vb{x}}_2}{\sqrt{S}} = \sqrt{1 + \frac{n\bar{x}^2}{S}},
+$$
+
+que mide cuánto mayores son los datos que su dispersión. Aunque las dos sumas se calcularan perfectamente, redondear $\sum x_i^2$ una sola vez ya introduce un error absoluto de hasta $u\sum x_i^2 = u\kappa^2 S$: un error relativo de $u\kappa^2$ en $S$. Las sumas reales añaden un factor $n$ (o $\log_2 n$ si son por pares). Para precios de $10^9$ con desviación típica 1, $\kappa^2 \approx 10^{18}$ y $u\kappa^2 \approx 111$: el resultado no tiene ninguna cifra, y su signo es cuestión de suerte.
+
+La **fórmula de dos pasadas**, que calcula primero $\bar{x}$ y después $\sum(x_i - \bar{x})^2$, evita esa resta: las desviaciones $x_i - \bar{x}$ son pequeñas y se suman cantidades positivas. Su inconveniente es que necesita los datos dos veces, lo que no es posible con datos en streaming (ticks de mercado, métricas de entrenamiento, una media móvil de normalización por lotes).
+
+<Definition title="Algoritmo de Welford">
+El <Concept id="m09.welford-algorithm">algoritmo de Welford</Concept> (1962) actualiza la media $m_k$ y la suma de cuadrados centrada $M_k = \sum_{i \le k}(x_i - m_k)^2$ con cada dato nuevo:
+
+$$
+\delta = x_k - m_{k-1}, \qquad m_k = m_{k-1} + \frac{\delta}{k}, \qquad M_k = M_{k-1} + \delta\,(x_k - m_k),
+$$
+
+con $m_0 = M_0 = 0$. La varianza poblacional es $M_n/n$ y la muestral, $M_n/(n - 1)$.
+</Definition>
+
+<Proof>
+La media nueva cumple $m_k - m_{k-1} = \delta/k$, luego $x_k - m_k = \delta(k - 1)/k$. Basta probar que $M_k - M_{k-1} = \frac{k - 1}{k}\delta^2$, porque eso es $\delta(x_k - m_k)$. Escribe $M_k = \sum_{i \le k}(x_i - m_k)^2$ y, para los $k - 1$ primeros, usa la descomposición $\sum_{i < k}(x_i - m_k)^2 = M_{k-1} + (k - 1)(m_{k-1} - m_k)^2$, que se obtiene desarrollando el cuadrado y usando $\sum_{i < k}(x_i - m_{k-1}) = 0$. Entonces
+
+$$
+M_k = M_{k-1} + (k - 1)\frac{\delta^2}{k^2} + \Big(\frac{k - 1}{k}\delta\Big)^2 = M_{k-1} + \frac{(k - 1)\delta^2}{k^2}(1 + k - 1) = M_{k-1} + \frac{k - 1}{k}\delta^2.
+$$
+</Proof>
+
+Welford nunca forma $\sum x_i^2$: trabaja con desviaciones respecto a la media actual, que son del tamaño de la dispersión de los datos. En el análisis de Chan, Golub y LeVeque (1983), las cotas de error de este algoritmo de actualización crecen con $\kappa$, frente a $\kappa^2$ en la fórmula de una pasada; la de dos pasadas es aún mejor, con un término de primer orden que no depende de $\kappa$.
+
+<Figure title="La varianza que sale negativa" interactive caption="200 precios $x_i = \operatorname{fl}(M + z_i)$ con $z_i \sim \Normal(0, 1)$. A la izquierda, la serie menos su nivel $M$. A la derecha, el error relativo de cada método frente a la varianza exacta de los datos guardados (aritmética entera) en todo el rango de $M$, con la predicción $uM^2/\sigma^2$ de la fórmula ingenua. Empieza en $M = 10^9$: la varianza ingenua sale negativa. Baja $M$ hasta que la fórmula ingenua recupere cifras y compara con la recta discontinua. Pasa a float32: ¿dónde empieza a fallar, y qué les pasa a los propios datos cuando $M = 10^6$?">
+  <VarianceOnePass client:visible />
+</Figure>
+
+La figura confirma el análisis: el error de la fórmula ingenua sigue la recta $uM^2/\sigma^2$, con pendiente 2 en escala logarítmica, y no queda ninguna cifra a partir de $M \approx 10^8$ en float64 o de $M \approx 4000$ en float32; más allá, la varianza ingenua es un múltiplo de la separación entre doubles cercanos a $M^2$ y sale negativa en muchos de los valores barridos. El error de Welford crece con pendiente 1, como $\kappa$, y el de las dos pasadas apenas se mueve hasta valores de $M$ enormes. En float32 las dos pasadas pierden esa ventaja: la media calculada lleva un error $\eps_m$ de hasta unas $nuM$ unidades, y $\frac{1}{n}\sum(x_i - \hat{m})^2 = \sigma^2 + \eps_m^2$ exactamente, así que ese error entra al cuadrado. La versión «corregida» de las dos pasadas que analizan Chan, Golub y LeVeque resta el término $\big(\sum_i(x_i - \hat{m})\big)^2/n$, que estima precisamente $n\eps_m^2$. En float32 con $M = 10^6$ aparece un fenómeno distinto: los propios datos se han cuantizado a múltiplos de $2^{-4}$, porque $10^6$ necesita 20 de los 24 bits. Ningún algoritmo recupera lo que se perdió al guardar los datos; para eso hay que restar un nivel de referencia **antes** de convertir a float32.
+
+### Fusión por lotes
+
+Para paralelizar o procesar por bloques hace falta combinar dos resúmenes $(n_A, m_A, M_A)$ y $(n_B, m_B, M_B)$. Chan, Golub y LeVeque (1979) dieron la fórmula: con $n = n_A + n_B$ y $\delta = m_B - m_A$,
+
+$$
+m = m_A + \delta\frac{n_B}{n}, \qquad M = M_A + M_B + \delta^2\frac{n_An_B}{n}.
+$$
+
+Se demuestra con la misma descomposición de antes: $\sum_{i \in A}(x_i - m)^2 = M_A + n_A(m_A - m)^2$ y lo mismo para $B$, con $m_A - m = -\delta n_B/n$ y $m_B - m = \delta n_A/n$, así que los dos términos extra suman $\delta^2(n_An_B^2 + n_Bn_A^2)/n^2 = \delta^2 n_An_B/n$. Aplicada sobre un árbol binario de bloques es el **algoritmo por pares** de los mismos autores, el análogo de la suma por pares para la varianza. La covarianza se combina igual, con $C = C_A + C_B + \delta_x\delta_y n_An_B/n$, y se actualiza dato a dato con $C_k = C_{k-1} + (x_k - m^x_{k-1})(y_k - m^y_k)$.
+
+```python run title="Welford y su fusión desde cero"
+import numpy as np
+
+class Momentos:
+    """Media, varianza y covarianza de pares (x, y) en una pasada, con fusión por lotes."""
+    def __init__(self):
+        self.n, self.mx, self.my, self.Mx, self.My, self.C = 0, 0.0, 0.0, 0.0, 0.0, 0.0
+
+    def actualiza(self, x, y):
+        self.n += 1
+        dx = x - self.mx
+        dy = y - self.my
+        self.mx += dx / self.n
+        self.my += dy / self.n
+        self.Mx += dx * (x - self.mx)
+        self.My += dy * (y - self.my)
+        self.C += dx * (y - self.my)
+        return self
+
+    def fusiona(self, o):
+        r = Momentos()
+        r.n = self.n + o.n
+        if r.n == 0:
+            return r
+        dx, dy = o.mx - self.mx, o.my - self.my
+        f = self.n * o.n / r.n
+        r.mx = self.mx + dx * o.n / r.n
+        r.my = self.my + dy * o.n / r.n
+        r.Mx = self.Mx + o.Mx + dx * dx * f
+        r.My = self.My + o.My + dy * dy * f
+        r.C = self.C + o.C + dx * dy * f
+        return r
+
+    def var_x(self): return self.Mx / self.n
+    def cov(self): return self.C / self.n
+
+rng = np.random.default_rng(4)
+x, y = rng.normal(size=1000), rng.normal(size=1000)
+y = 0.6 * x + 0.8 * y
+uno = Momentos()
+for a, b in zip(x, y):
+    uno.actualiza(a, b)
+bloques = []
+for k in range(0, 1000, 128):                       # lotes de 128, fusionados al final
+    m = Momentos()
+    for a, b in zip(x[k:k + 128], y[k:k + 128]):
+        m.actualiza(a, b)
+    bloques.append(m)
+total = Momentos()
+for m in bloques:
+    total = total.fusiona(m)
+print("var: Welford", uno.var_x(), "  por lotes", total.var_x(), "  np.var", np.var(x))
+print("cov: Welford", uno.cov(), "  por lotes", total.cov(), "  np.cov", np.cov(x, y, bias=True)[0, 1])
+```
+
+Las tres formas coinciden hasta las últimas cifras. Ahora el experimento que justifica todo esto: rendimientos y precios simulados de un activo, procesados por bloques como llegarían de un feed.
+
+```python run title="Precios y rendimientos en streaming"
+import numpy as np
+from fractions import Fraction
+
+def var_exacta(v):
+    q = [Fraction(float(t)) for t in v]
+    m = sum(q) / len(q)
+    return float(sum((t - m) ** 2 for t in q) / len(q))
+
+def var_ingenua(v):
+    return np.mean(v * v) - np.mean(v) ** 2
+
+def var_welford_bloques(v, tam=250):
+    total = Momentos()
+    for k in range(0, len(v), tam):
+        m = Momentos()
+        for a in v[k:k + tam]:
+            m.actualiza(a, 0.0)
+        total = total.fusiona(m)
+    return total.var_x()
+
+rng = np.random.default_rng(5)
+r = rng.normal(5e-4, 0.01, size=2000)                   # rendimientos diarios
+print("rendimientos: κ ≈", f"{np.sqrt(1 + np.mean(r)**2 / np.var(r)):.3f}")
+ex = var_exacta(r)
+for nombre, f in [("ingenua", var_ingenua), ("np.var", np.var), ("Welford por bloques", var_welford_bloques)]:
+    print(f"   {nombre:20s} error relativo {abs(f(r) - ex) / ex:.1e}")
+
+print("\nprecios M + ruido con σ = 1:")
+print("     M       κ          ingenua     np.var      Welford por bloques")
+z = rng.normal(0, 1, size=2000)
+for M in [1e2, 1e4, 1e6, 1e8, 1e10]:
+    p = M + z
+    ex = var_exacta(p)
+    kappa = np.sqrt(1 + np.mean(p) ** 2 / ex)
+    errs = [abs(f(p) - ex) / ex for f in (var_ingenua, np.var, var_welford_bloques)]
+    print(f"   1e{int(np.log10(M)):<3}  {kappa:.1e}   " + "   ".join(f"{e:.1e}" for e in errs))
+```
+
+Con rendimientos, $\kappa = 1.003$ (la media es mucho menor que la desviación típica) y las tres fórmulas aciertan hasta la última cifra: la fórmula ingenua no es mala siempre, es mala cuando $\kappa$ es grande. Con precios, cada fila multiplica $M$ y $\kappa$ por 100, y el error de la fórmula ingenua se multiplica por unos $10^4$, es decir, por $\kappa^2$: $4.0\times 10^{-12}$ con $M = 10^2$, $1.5\times 10^{-4}$ con $M = 10^6$, ninguna cifra con $M = 10^8$ y un error de $1.6\times 10^4$ veces la varianza con $M = 10^{10}$. Welford por bloques crece como $\kappa$, unas cien veces por fila, de $8.6\times 10^{-16}$ a $2.9\times 10^{-7}$, tal como predice el análisis de Chan, Golub y LeVeque. Y `np.var`, que hace dos pasadas, es el más preciso de los tres: su peor error es $3.2\times 10^{-13}$ con $M = 10^{10}$. Si tienes todos los datos, dos pasadas; si llegan en streaming, Welford. La moraleja práctica: si calculas varianzas de precios, volatilidades o la normalización de una red con la fórmula de una pasada, haz antes el trabajo de restar un nivel de referencia, o usa Welford.
+
+## Funciones de librería que existen por esto
+
+Todo lo anterior está ya implementado y probado en las librerías. Saber que existen y por qué es la mitad del trabajo.
+
+| Función | Qué evita |
+|---|---|
+| `np.log1p(x)`, `np.expm1(x)` | formar $1 + x$ o restar $e^x - 1$ cuando $x \approx 0$ |
+| `np.hypot(x, y)` | el desbordamiento de $x^2 + y^2$ en $\sqrt{x^2 + y^2}$ |
+| `scipy.special.logsumexp` | el desbordamiento de $\sum e^{x_i}$; admite pesos y signos |
+| `scipy.special.xlogy(x, y)`, `xlog1py` | el $0 \cdot \log 0 = $ NaN de la entropía (devuelve 0 si $x = 0$) |
+| `scipy.special.log_softmax`, `log_expit` | el $\log 0$ de calcular primero la probabilidad |
+| `torch.nn.functional.log_softmax`, `cross_entropy` | lo mismo en PyTorch; `cross_entropy` recibe logits |
+| `torch.nn.functional.logsigmoid`, `softplus`, `BCEWithLogitsLoss` | la sigmoide seguida de un logaritmo |
+| `math.fsum`, `np.sum` | la suma recursiva (exacta y por pares, respectivamente) |
+| `np.var`, `np.std` | la fórmula de una pasada (calculan dos pasadas) |
+
+```python run title="Las funciones de librería, en acción"
+import numpy as np
+from scipy import special
+
+x = 1e-10
+print("log(1 + x):", np.log(1 + x), "   log1p(x):", np.log1p(x), "   (exacto ≈ 9.9999999995e-11)")
+print("exp(x) − 1:", np.exp(x) - 1, "   expm1(x):", np.expm1(x))
+with np.errstate(all="ignore"):
+    g = np.float64(1e200)
+    print("sqrt(x² + y²) con x = y = 1e200:", np.sqrt(g * g + g * g), "   hypot:", np.hypot(g, g))
+    print("0·log 0:", 0.0 * np.log(0.0), "   xlogy(0, 0):", special.xlogy(0.0, 0.0))
+z = np.array([1000.0, 999.0, 990.0])
+print("log_softmax de SciPy:", special.log_softmax(z), "   log_expit(−800):", special.log_expit(-800.0))
+```
+
+Los mismos nombres existen en PyTorch, y es ahí donde más importan, porque los modelos se entrenan en float16 o bfloat16:
+
+```python
+import torch
+import torch.nn.functional as F
+
+z = torch.tensor([[12.0, 10.0, 3.0, -2.0, -20.0]], dtype=torch.float16)
+y = torch.tensor([4])
+F.cross_entropy(z.float(), y)                  # recibe logits: internamente log_softmax + nll_loss
+torch.log(torch.softmax(z, dim=-1))[0, 4]      # MAL: el softmax de la clase 4 se redondea a 0 y log 0 = -inf
+F.log_softmax(z.float(), dim=-1)[0, 4]         # BIEN
+F.binary_cross_entropy_with_logits(z[:, 0].float(), torch.ones(1))   # no sigmoid + BCELoss
+```
+
+## No asociatividad y reproducibilidad
+
+En coma flotante, $(a + b) + c$ y $a + (b + c)$ son dos operaciones distintas con dos redondeos distintos: la suma no es asociativa. Una suma de $n$ números tiene muchísimos órdenes posibles y, en general, cada uno da un resultado ligeramente distinto. Eso tiene una consecuencia directa en cualquier código paralelo.
+
+Una reducción en paralelo reparte el vector entre $p$ hilos, cada hilo suma su trozo y después se combinan las sumas parciales. El árbol de sumas depende de $p$, del tamaño de los bloques y, si los parciales se combinan con operaciones atómicas (`atomicAdd` en CUDA), del orden en que terminan los hilos, que el planificador decide en cada ejecución. Las <Ref to="m08.parallel-reduction">reducciones paralelas</Ref> son correctas como algoritmos, pero su resultado en coma flotante depende del árbol.
+
+```python run title="El mismo vector, otro árbol"
+import math
+import numpy as np
+
+print("(0.1 + 0.2) + 0.3 =", (0.1 + 0.2) + 0.3, "   0.1 + (0.2 + 0.3) =", 0.1 + (0.2 + 0.3))
+
+rng = np.random.default_rng(6)
+x = rng.normal(size=2**20).astype(np.float32)
+
+def reduccion_paralela(x, hilos):
+    parciales = np.cumsum(x.reshape(hilos, -1), axis=1)[:, -1]   # cada hilo suma su trozo en orden
+    return np.cumsum(parciales)[-1]                              # y se combinan los parciales
+
+resultados = {p: reduccion_paralela(x, p) for p in [1, 2, 4, 8, 16, 32, 64, 128, 256, 1024]}
+for p, s in resultados.items():
+    print(f"{p:5d} hilos: {s:.9g}")
+distintos = len(set(float(s) for s in resultados.values()))
+ulp = np.spacing(np.float32(abs(np.sum(x.astype(np.float64)))))
+vals = np.array([float(s) for s in resultados.values()])
+print("valores distintos:", distintos, "de", len(resultados), "   ulp del resultado:", ulp,
+      "   dispersión:", round((vals.max() - vals.min()) / float(ulp)), "ulp")
+exacta = math.fsum(x.astype(float))
+print("error de 1 hilo y de 1024 hilos, en ulp:", round((float(resultados[1]) - exacta) / float(ulp)), round((float(resultados[1024]) - exacta) / float(ulp)),
+      "   np.sum (por pares):", round((float(np.sum(x)) - exacta) / float(ulp)))
+print("permutar los datos cambia la suma recursiva:", np.cumsum(rng.permutation(x))[-1] != np.cumsum(x)[-1])
+
+# Acumular en float16: la suma de unos se estanca
+unos = np.ones(5000, dtype=np.float16)
+print("\nsuma de 5000 unos en float16:", np.cumsum(unos, dtype=np.float16)[-1], "   en float32:", np.cumsum(unos, dtype=np.float32)[-1])
+```
+
+Los diez «números de hilos» dan diez resultados distintos para el mismo vector, repartidos en 280 ulp: con un hilo el error es de 7 ulp y con 1024, de 27, mientras que `np.sum` (por pares) se queda en 4. Todos son igual de legítimos, todos están dentro de la cota de error, y ninguno coincide con otro. En una GPU, con árboles de reducción mucho más equilibrados, las diferencias suelen quedarse en los últimos bits, pero el fenómeno es el mismo. Eso es lo que ves cuando dos ejecuciones idénticas de un entrenamiento divergen en el último bit, y después, por la naturaleza caótica del entrenamiento, en mucho más.
+
+La última línea es otro aviso: en float16, la suma de unos se queda en 2048. A partir de $2^{11}$ la separación entre números de float16 es 2, así que $2048 + 1 = 2049$ queda justo en medio de 2048 y 2050 y el empate se resuelve hacia el par, 2048. En bfloat16, con 8 bits de significando, el estancamiento llega en $2^8 = 256$. Por eso las métricas, las pérdidas acumuladas y los gradientes acumulados se guardan en float32 aunque el modelo calcule en precisión reducida.
+
+La reproducibilidad bit a bit es posible, pero hay que pedirla: fijar el orden de reducción (mismo número de hilos y bloques, sin atómicas), en PyTorch activar `torch.use_deterministic_algorithms(True)` (que lanza un error si una operación no tiene versión determinista) y, con cuBLAS, fijar `CUBLAS_WORKSPACE_CONFIG`. Lo verás en detalle con el <Ref to="m00.gpu-nondeterminism">no determinismo en GPU</Ref> y con las <Ref to="m09.gpu-reductions">reducciones en GPU</Ref>.
+
+## Errores típicos
+
+<Warning title="Creer que float64 resuelve cualquier problema de precisión">
+float64 da 16 cifras en lugar de 7, pero la cancelación destruye cifras igual: solo tarda más en notarse. $(1 - \cos x)/x^2$ falla en $x = 10^{-8}$ en float64 en lugar de en $10^{-4}$ en float32, y $\overline{x^2} - \bar{x}^2$ falla con precios de $10^8$ en lugar de con precios de $10^4$. Si la fórmula es inestable, más bits solo mueven el umbral; la solución es reformular.
+</Warning>
+
+<Warning title="Calcular log(softmax(x)) o log(sigmoid(x)) en dos pasos">
+Si la probabilidad se redondea a 0, su logaritmo es $-\infty$ y el gradiente, NaN, aunque la pérdida real sea finita. Usa `log_softmax`, `logsigmoid`, `cross_entropy` (que recibe logits) y `BCEWithLogitsLoss`. Lo mismo para la entropía de una distribución: `xlogy`, no `p * log(p)`.
+</Warning>
+
+<Warning title="Compilar con -ffast-math o permitir reasociación agresiva">
+En la suma de Kahan, $c = (t - s) - y$ con $t = s + y$ vale **algebraicamente** cero. Un compilador al que permites reasociar (`-ffast-math` en GCC y Clang, `/fp:fast` en MSVC, o `fastmath=True` en Numba) puede simplificar $c$ a 0 y convertir la suma compensada en la recursiva sin avisar. La compensación vive precisamente en que la aritmética de coma flotante no es la de los reales.
+</Warning>
+
+<Warning title="Acumular sumas largas en float16 o bfloat16">
+Con 11 u 8 bits de significando, una suma de unos se estanca en 2048 o en 256, y una suma de valores pequeños sobre un acumulador grande no se mueve. Los acumuladores (métricas, pérdidas, gradientes, el interior de un matmul) van en float32; el resultado se puede convertir después.
+</Warning>
+
+<Warning title="Esperar reproducibilidad bit a bit de una reducción paralela">
+Cambiar el número de hilos, el tamaño del lote, la GPU o la versión de la librería cambia el árbol de sumas y los últimos bits. Si necesitas resultados idénticos (tests de regresión, auditoría de un backtest), fija el orden de reducción y activa los algoritmos deterministas; si no, compara con tolerancias, nunca con `==`.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="cifras-perdidas-coseno" title="Cifras perdidas en 1 − cos x" difficulty={1} question="Calculas $1 - \cos(10^{-4})$ en float64, con $\cos$ correctamente redondeado. ¿Cuántas cifras decimales significativas se pierden aproximadamente respecto a las 16 que da float64?" answer={8} rtol={0.1} hints={[String.raw`El error absoluto de $\operatorname{fl}(\cos x)$ es del orden de $u \approx 1.1\times 10^{-16}$ y la resta es exacta.`, String.raw`Compara ese error absoluto con el tamaño del resultado, $1 - \cos x \approx x^2/2$.`]} solution="El resultado vale $1 - \cos(10^{-4}) \approx x^2/2 = 5\times 10^{-9}$. El error absoluto es el de $\operatorname{fl}(\cos x)$, del orden de $u \approx 1.1\times 10^{-16}$ (la resta es exacta por Sterbenz), así que el error relativo es $u/(5\times 10^{-9}) \approx 2.2\times 10^{-8}$: unas 8 cifras correctas de 16. Se pierden $\log_{10}\big(\cos x/(1 - \cos x)\big) \approx \log_{10}(2\times 10^{8}) \approx 8.3$ cifras. La celda de cancelación mide $5.2\times 10^{-9}$ de error relativo para $(1 - \cos x)/x^2$." commonMistakes={{ "4": String.raw`Has usado el número de ceros iniciales de $x = 10^{-4}$. El resultado es del orden de $x^2$, no de $x$: se cancelan unos 8 nueves de $\cos x$.`, "16": String.raw`No se pierden todas: el resultado aún tiene unas 8 cifras correctas. Se pierden todas cuando $x \approx 10^{-8}$.`, "0": String.raw`La resta es exacta, pero revela el error que $\cos x$ ya tenía. Eso es la cancelación catastrófica.` }} />
+
+<NumericExercise id="cota-suma-float32" title="La cota de un millón de sumandos" difficulty={1} question="Sumas $n = 10^6$ números de float32 con la suma recursiva. Calcula la constante de la cota de peor caso, $\gamma_{n-1} = (n - 1)u/(1 - (n - 1)u)$ con $u = 2^{-24}$. Da el resultado con tres cifras." answer={0.0634} rtol={0.005} hints={[String.raw`$(n - 1)u = 999999 \cdot 2^{-24}$.`]} solution="$(n - 1)u = 999999/16777216 \approx 0.059604$ y $\gamma_{n-1} = 0.059604/(1 - 0.059604) \approx 0.06338$. La cota garantiza solo un error de hasta el 6.3 % de $\sum\abs{x_i}$: apenas una cifra. En la práctica el error es mucho menor (la carrera de sumas lo mide), pero ninguna cota rigurosa de la suma recursiva promete más. Con la suma por pares, $\gamma_{20} \approx 1.2\times 10^{-6}$." commonMistakes={{ "0.0596": String.raw`Ese es $(n - 1)u$, la aproximación de primer orden. La constante exacta del lema es $nu/(1 - nu)$ y aquí la diferencia ya se nota en la tercera cifra.`, "0.0000596": String.raw`Has dividido por $10^3$ de más: $999999 \cdot 5.96\times 10^{-8} \approx 0.0596$.`, "1.2e-6": String.raw`Esa sería la constante de la suma por pares, $\gamma_{\lceil\log_2 n\rceil} = \gamma_{20}$.` }} />
+
+<NumericExercise id="estancamiento-float16" title="El acumulador que se estanca" difficulty={2} question="Sumas $1$ repetidamente en un acumulador float16 (redondeo al más cercano, empates al par), empezando en 0. ¿En qué valor se queda para siempre?" answer={2048} hints={["float16 tiene 11 bits de significando, contando el implícito.", "En el intervalo $[2^k, 2^{k+1})$ la separación entre números consecutivos es $2^{k - 10}$."]} solution="Mientras la separación es 1 (en $[1024, 2048)$), sumar 1 es exacto. En $[2048, 4096)$ la separación es $2^{11-10} = 2$, así que $2048 + 1 = 2049$ no es representable y está justo en medio de 2048 y 2050. El empate se resuelve hacia el significando par, que es 2048. A partir de ahí, $\operatorname{fl}(2048 + 1) = 2048$ siempre. La celda de reproducibilidad lo comprueba con 5000 unos." commonMistakes={{ "65504": "Ese es el mayor número finito de float16, pero la suma se estanca mucho antes: lo que importa es la separación entre números, no el rango.", "1024": "En $[1024, 2048)$ la separación aún es 1 y sumar 1 es exacto.", "2049": "2049 no es representable en float16: entre 2048 y 4096 solo hay números pares.", "4096": "Para llegar a 4096 habría que pasar por 2050, pero $2048 + 1$ se redondea a 2048 (empate al par), no a 2050." }} />
+
+<Quiz id="raiz-pequena" title="La raíz pequeña" difficulty={2} question="Quieres la raíz de menor módulo de $x^2 + bx + c$ con $b = 10^8$ y $c = 1$, en float64. ¿Qué expresiones la calculan con error relativo de unas pocas $u$?" options={[String.raw`$\big(-b + \sqrt{b^2 - 4c}\big)/2$`, String.raw`$2c/\big(-b - \sqrt{b^2 - 4c}\big)$`, String.raw`$\big(-b - \sqrt{b^2 - 4c}\big)/2$`, String.raw`$\big(-b + \sqrt{b^2 - 4c}\big)/2$, pero calculada con np.longdouble`, String.raw`$c/x_1$, con $x_1 = \big(-b - \sqrt{b^2 - 4c}\big)/2$`]} answer={[1, 4]} optionNotes={[String.raw`Resta $b = 10^8$ de $\sqrt{b^2 - 4c} \approx 10^8 - 2\times 10^{-8}$: cancelación catastrófica. La celda lo mide: da $-7.45\times 10^{-9}$ en lugar de $-10^{-8}$, un 25 % de error.`, String.raw`Correcta: en el denominador se suman dos números del mismo signo, sin cancelación, y la identidad $x_1x_2 = c$ hace el resto.`, String.raw`Esa es la raíz grande, $\approx -10^8$. Se calcula bien (no resta nada), pero no es la que se pide.`, String.raw`Más bits retrasan el problema, no lo quitan: en Windows y en otras plataformas np.longdouble es el mismo float64, y aunque tuviera 64 bits de significando, la cancelación seguiría costando unas 16 cifras.`, String.raw`Correcta: es la misma fórmula que la segunda escrita de otra forma, por Vieta ($x_1x_2 = c$).`]} explanation="La regla es calcular primero la raíz que no tiene cancelación, $q = -(b + \operatorname{sign}(b)\sqrt{b^2 - 4c})/2$, y obtener la otra como $c/q$. Es la misma idea que usa la fórmula estable de los autovalores de una matriz $2\times 2$." />
+
+<Quiz id="donde-cancela" title="¿Dónde hay cancelación?" difficulty={2} question="¿Cuáles de estas expresiones pierden muchas cifras en coma flotante en el régimen indicado?" options={[String.raw`$\sqrt{x + 1} - \sqrt{x}$ con $x = 10^{12}$`, String.raw`$(x - y)(x + y)$ con $x, y \in \mathbb{F}$ y $x \approx y$`, String.raw`$e^x - 1$ con $x = 10^{-9}$`, String.raw`$x^2 + y^2$ con $x, y \in \mathbb{F}$ positivos`, String.raw`$x - \sin x$ con $x = 10^{-3}$`, String.raw`$\log(x) - \log(y)$ con $x \approx y$`]} answer={[0, 2, 4, 5]} optionNotes={[String.raw`Pierde: las dos raíces coinciden en unas 12 cifras y ya están redondeadas. Usa $1/(\sqrt{x + 1} + \sqrt{x})$.`, String.raw`No pierde: $x - y$ es exacta por Sterbenz (se restan los datos, que no tienen error) y $x + y$ no cancela. Es la reformulación estable de $x^2 - y^2$.`, String.raw`Pierde: $e^{x}$ se redondea a $1 + 10^{-9}$ con error absoluto de $u$, y la resta deja un error relativo de $\approx 10^{-7}$. Usa expm1.`, String.raw`No pierde: es una suma de términos positivos, sin cancelación. (Puede desbordar si $x$ es enorme, que es otro problema y lo resuelve hypot.)`, String.raw`Pierde: $x - \sin x \approx x^3/6 \approx 1.7\times 10^{-10}$, frente a operandos de $10^{-3}$: se cancelan unas 7 cifras. Para $x$ pequeño se usa la serie de Taylor $x^3/6 - x^5/120 + \cdots$.`, String.raw`Pierde: $\log x$ y $\log y$ ya están redondeados y casi iguales. Usa $\operatorname{log1p}\big((x - y)/y\big)$, donde $x - y$ es exacta.`]} explanation="La pregunta clave no es «¿hay una resta?», sino «¿se restan dos cantidades casi iguales que ya contienen error?». Restar los datos de entrada es inocuo; restar resultados intermedios redondeados es lo peligroso." />
+
+<Quiz id="kahan-fast-math" title="Kahan con -ffast-math" difficulty={2} question="Compilas en C una suma de Kahan con `-O3 -ffast-math` y el error resulta idéntico al de la suma recursiva. ¿Qué ha pasado?" options={["El compilador ha reasociado $(t - s) - y$ con $t = s + y$, ha deducido que vale 0 y ha eliminado la compensación.", "-ffast-math desactiva el redondeo al más cercano y Kahan necesita redondeo hacia cero.", "-ffast-math hace los cálculos en float16 para ir más rápido.", "Kahan solo mejora la suma cuando los datos están ordenados de mayor a menor."]} answer={0} optionNotes={["Correcto. `-ffast-math` incluye `-fassociative-math`, que permite tratar la suma de coma flotante como asociativa. Con esa licencia, $c = ((s + y) - s) - y$ se simplifica a 0 y la suma compensada degenera en la recursiva. Se arregla compilando esa función sin reasociación.", "-ffast-math no cambia el modo de redondeo, y Kahan funciona precisamente con redondeo al más cercano.", "No cambia el formato de los datos: un `float` sigue siendo float32.", String.raw`Falso: Kahan da un error de unas $2u\sum\abs{x_i}$ con cualquier orden. Su punto débil es otro, los sumandos mayores que la suma acumulada, que arregla Neumaier.`]} explanation="La compensación existe porque la aritmética de coma flotante no es la de los reales. Cualquier transformación que suponga que lo es (reasociar, simplificar algebraicamente) puede destruirla." />
+
+<Quiz id="gpu-ultimo-bit" title="El último bit en la GPU" difficulty={2} question="Sumas dos veces el mismo tensor de float32 en una GPU con `torch.sum` sobre los mismos datos y obtienes resultados que difieren en el último bit. ¿Cuál es la causa más probable?" options={["La GPU no cumple IEEE 754 en las sumas de float32.", "El orden de reducción no es fijo: los parciales se combinan, por ejemplo con operaciones atómicas, en el orden en que terminan los bloques, y la suma en coma flotante no es asociativa.", "Un error de memoria o un bit cambiado por radiación.", "La GPU usa redondeo estocástico por defecto en las sumas."]} answer={1} optionNotes={["Las sumas de float32 de una GPU moderna se redondean como manda IEEE 754. Con el mismo orden de operaciones, dos ejecuciones darían exactamente lo mismo.", "Correcto: con un orden de reducción distinto cambia el árbol de sumas y, por la no asociatividad, los últimos bits. `torch.use_deterministic_algorithms(True)` obliga a usar versiones con orden fijo o falla si no existen.", "Es posible, pero rarísimo; diferencias en el último bit que aparecen a menudo entre ejecuciones son la firma de un orden de reducción no determinista.", "El redondeo estocástico existe en algunos aceleradores para entrenamiento, pero no es el comportamiento por defecto de las sumas de float32 en una GPU. Y la diferencia aparecería en cualquier suma, no solo en las reducciones."]} explanation="Las dos sumas son igual de correctas: ambas están dentro de la cota de error. El problema es solo de reproducibilidad, y se resuelve fijando el orden, no aumentando la precisión." />
+
+<ProofExercise id="cota-suma-recursiva" title="La cota de la suma recursiva y la de la suma por pares" difficulty={3} statement="La suma recursiva $\hat{s}_1 = x_1$, $\hat{s}_k = \operatorname{fl}(\hat{s}_{k-1} + x_k)$ de $x_1, \dots, x_n \in \mathbb{F}$ cumple $\abs{\hat{s}_n - s_n} \le \gamma_{n-1}\sum_i\abs{x_i}$ si $(n - 1)u < 1$; y la suma por pares de $n = 2^k$ números cumple $\abs{\hat{s} - s} \le \gamma_k\sum_i\abs{x_i}$." setup="Usa el modelo estándar (sin desbordamiento ni subdesbordamiento) y el lema $\prod_{i=1}^m(1 + \delta_i) = 1 + \theta_m$, $\abs{\theta_m} \le \gamma_m$." steps={[
+  { prompt: "¿Cómo escribes el paso $k$ con el modelo estándar?", options: [String.raw`$\hat{s}_k = (\hat{s}_{k-1} + x_k)(1 + \delta_k)$ con $\abs{\delta_k} \le u$.`, String.raw`$\hat{s}_k = \hat{s}_{k-1}(1 + \delta_k) + x_k$: solo se redondea el término grande.`, String.raw`$\hat{s}_k = \hat{s}_{k-1} + x_k + \delta_k$ con $\abs{\delta_k} \le u$.`], answer: 0, optionNotes: [String.raw`Correcto: el modelo dice que el resultado de la suma exacta de los dos operandos (que ya son números de la máquina) se multiplica por $1 + \delta_k$.`, "El redondeo actúa sobre el resultado de la suma, no sobre uno de los sumandos.", String.raw`El error del modelo es relativo, no absoluto: $\abs{\delta_k} \le u$ acota $\abs{\hat{s}_k - (\hat{s}_{k-1} + x_k)}/\abs{\hat{s}_{k-1} + x_k}$.`] },
+  { prompt: String.raw`Desenrollando la recurrencia, $\hat{s}_n = \sum_i x_i\prod(\dots)$. ¿Cuántos factores $(1 + \delta)$ multiplican a cada $x_i$?`, options: [String.raw`$x_1$ y $x_2$ llevan $n - 1$ (los $\delta_2, \dots, \delta_n$), y $x_i$ con $i \ge 2$ lleva $n - i + 1$ (los $\delta_i, \dots, \delta_n$).`, String.raw`Todos llevan $n - 1$ factores.`, String.raw`$x_i$ lleva $i - 1$ factores: cuanto más tarde entra, más errores acumula.`], answer: 0, optionNotes: [String.raw`Correcto: $x_i$ entra en la suma $i$ (o en la 2 si $i = 1$) y a partir de ahí pasa por todas las siguientes. $\hat{s}_1 = x_1$ no se redondea.`, String.raw`Solo los dos primeros. $x_n$ solo pasa por la última suma.`, "Es al revés: el que entra tarde pasa por menos sumas. Por eso los sumandos que entran primero pesan más en el error y conviene que sean los pequeños."] },
+  { prompt: String.raw`Con el lema, $\hat{s}_n = \sum_i x_i(1 + \theta^{(i)})$. ¿Cómo acotas $\abs{\hat{s}_n - s_n}$?`, options: [String.raw`$\abs{\sum_i x_i\theta^{(i)}} \le \sum_i\abs{x_i}\gamma_{n_i} \le \gamma_{n-1}\sum_i\abs{x_i}$, con $n_i \le n - 1$ el número de factores de $x_i$ y $\gamma$ creciente.`, String.raw`$\abs{\sum_i x_i\theta^{(i)}} \le \gamma_{n-1}\abs{s_n}$.`, String.raw`$\abs{\sum_i x_i\theta^{(i)}} \le u\sum_i\abs{x_i}$, porque cada $\abs{\delta} \le u$.`], answer: 0, optionNotes: [String.raw`Correcto: desigualdad triangular, el lema para cada sumando y la monotonía de $\gamma_k$ en $k$.`, String.raw`Falso en general: los $\theta^{(i)}$ son distintos y no se pueden sacar factor común. Con cancelación, $\abs{s_n}$ puede ser 0 y el error no. Por eso la cota es relativa a $\sum\abs{x_i}$.`, String.raw`Cada sumando acumula varios factores; el error de $x_1$ puede llegar a $\gamma_{n-1}\abs{x_1}$, no a $u\abs{x_1}$.`] },
+  { prompt: String.raw`Ahora la suma por pares con $n = 2^k$. ¿Cuántas sumas atraviesa cada $x_i$?`, options: [String.raw`Exactamente $k = \log_2 n$: una por nivel del árbol, así que $\abs{\hat{s} - s} \le \gamma_k\sum\abs{x_i}$ por el mismo argumento.`, String.raw`$n/2$, porque hay $n/2$ sumas en el primer nivel.`, String.raw`$n - 1$, porque el algoritmo hace $n - 1$ sumas en total.`], answer: 0, optionNotes: [String.raw`Correcto. El argumento de los dos pasos anteriores solo usa cuántos factores lleva cada sumando; en el árbol equilibrado son $\log_2 n$ para todos. Para $n$ que no es potencia de 2 la profundidad es $\lceil\log_2 n\rceil$.`, String.raw`En el primer nivel hay $n/2$ sumas, pero cada $x_i$ solo participa en una de ellas.`, String.raw`El número total de sumas es el mismo que en la recursiva; lo que cambia es cuántas atraviesa cada sumando.`] }
+]} conclusion="Por tanto $\abs{\hat{s}_n - s_n} \le \gamma_{n-1}\sum\abs{x_i}$ para la suma recursiva y $\le \gamma_{\lceil\log_2 n\rceil}\sum\abs{x_i}$ para la suma por pares. La misma cuenta vale para cualquier árbol de sumas: la constante es $\gamma_h$ con $h$ la profundidad máxima del árbol." />
+
+<CodeExercise id="log1mexp" title="log(1 − exp(−a)) en todo el rango" difficulty={2} prompt="Implementa `log1mexp(a)` $= \log(1 - e^{-a})$ para $a > 0$, que acepte un escalar o un array de NumPy y tenga error relativo de unas pocas $u$ en todo el rango, desde $a = 10^{-20}$ hasta $a = 700$. Usa la regla de Mächler: $\log(-\operatorname{expm1}(-a))$ si $a \le \log 2$ y $\operatorname{log1p}(-e^{-a})$ si $a > \log 2$. Los tests comparan con una referencia de `mpmath` en alta precisión." starter={`import numpy as np
+
+def log1mexp(a):
+    a = np.asarray(a, dtype=float)
+    return np.log(1 - np.exp(-a))`} tests={`import numpy as np
+import mpmath
+
+mpmath.mp.dps = 400       # 1 − exp(−700) necesita más de 304 cifras para no cancelar
+
+def _ref(a):
+    a = mpmath.mpf(float(a))
+    return float(mpmath.log(1 - mpmath.exp(-a)))
+
+def _comprueba(vals, tol=1e-14):
+    out = np.asarray(log1mexp(np.array(vals)))
+    assert out.shape == (len(vals),), f"debe devolver un array de forma {(len(vals),)}, devuelve {out.shape}"
+    for a, v in zip(vals, out):
+        r = _ref(a)
+        assert np.isfinite(v), f"log1mexp({a}) = {v}, no es finito (exacto {r:.6e})"
+        assert abs(v - r) <= tol * abs(r), f"log1mexp({a}) = {v!r}, exacto {r!r}: error relativo {abs(v - r) / abs(r):.1e}"
+
+def test_pequenos():
+    "a muy pequeño: 1 − exp(−a) cancela"
+    _comprueba([1e-20, 1e-12, 1e-8, 1e-5, 1e-3])
+
+def test_grandes():
+    "a grande: el resultado es ≈ −exp(−a), diminuto"
+    _comprueba([5.0, 20.0, 40.0, 100.0, 700.0])
+
+def test_frontera():
+    "alrededor de log 2"
+    _comprueba([0.5, float(np.log(2)), 0.7, 1.0, 2.0])
+
+def test_escalar():
+    "también con un escalar"
+    v = float(np.asarray(log1mexp(1e-10)))
+    assert abs(v - _ref(1e-10)) <= 1e-14 * abs(_ref(1e-10)), f"log1mexp(1e-10) = {v}"
+`} solution={`import numpy as np
+
+def log1mexp(a):
+    a = np.asarray(a, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pequeno = np.log(-np.expm1(-a))
+        grande = np.log1p(-np.exp(-a))
+    return np.where(a <= np.log(2), pequeno, grande)`} hints={[String.raw`Para $a$ pequeño, $e^{-a} \approx 1$ y $1 - e^{-a}$ cancela: `+"`expm1`"+String.raw` calcula $e^{-a} - 1$ sin cancelación.`, String.raw`Para $a$ grande, $1 - e^{-a} \approx 1$ y el logaritmo de algo próximo a 1 pierde cifras: `+"`log1p`"+String.raw` recibe $-e^{-a}$ directamente.`, "`np.where` evalúa las dos ramas en todo el array: silencia los avisos con `np.errstate`."]} />
+
+<CodeExercise id="neumaier" title="Neumaier frente a Kahan" difficulty={2} prompt="Implementa `neumaier(xs)`, la suma compensada de Neumaier sobre una lista de floats de Python (float64), y define `caso_dificil`, una lista de floats en la que la suma de Kahan (que tienes en `kahan`) da un resultado distinto de `math.fsum` y la tuya da exactamente el de `math.fsum`. Pista sobre el caso: el punto débil de Kahan es un sumando mayor en módulo que la suma acumulada." starter={`import math
+
+def kahan(xs):
+    s = c = 0.0
+    for x in xs:
+        y = x - c
+        t = s + y
+        c = (t - s) - y
+        s = t
+    return s
+
+def neumaier(xs):
+    # tu código: suma y corrección, comparando |s| con |x| en cada paso
+    return sum(xs)
+
+caso_dificil = [1.0, 2.0, 3.0]`} tests={`import math
+import random
+
+def test_conocido():
+    "Un 1 que se pierde dos veces"
+    assert neumaier([1.0, 1e100, 1.0, -1e100]) == 2.0, f"esperaba 2.0, obtuve {neumaier([1.0, 1e100, 1.0, -1e100])}"
+
+def test_aleatorios():
+    "Coincide con math.fsum en sumas sin cancelación extrema"
+    rnd = random.Random(0)
+    for _ in range(50):
+        xs = [rnd.uniform(-1, 1) * 10 ** rnd.randint(-5, 5) for _ in range(500)]
+        ref = math.fsum(xs)
+        assert abs(neumaier(xs) - ref) <= 4e-16 * math.fsum(abs(x) for x in xs), "error mayor que 2u·Σ|x|"
+
+def test_caso_dificil():
+    "Tu caso separa a Kahan de Neumaier"
+    xs = list(caso_dificil)
+    ref = math.fsum(xs)
+    assert neumaier(xs) == ref, f"neumaier da {neumaier(xs)!r}, math.fsum da {ref!r}"
+    assert kahan(xs) != ref, f"Kahan también da {kahan(xs)!r}: el caso no muestra la diferencia"
+`} solution={`import math
+
+def kahan(xs):
+    s = c = 0.0
+    for x in xs:
+        y = x - c
+        t = s + y
+        c = (t - s) - y
+        s = t
+    return s
+
+def neumaier(xs):
+    s = c = 0.0
+    for x in xs:
+        t = s + x
+        if abs(s) >= abs(x):
+            c += (s - t) + x      # se perdieron bits de x
+        else:
+            c += (x - t) + s      # se perdieron bits de s
+        s = t
+    return s + c
+
+caso_dificil = [1.0, 1e100, 1.0, -1e100]`} hints={["Neumaier no resta la corrección del siguiente sumando: la acumula aparte y la suma al final.", String.raw`Si $\abs{s} \ge \abs{x}$, lo perdido en $t = s + x$ es $(s - t) + x$; si no, es $(x - t) + s$.`, String.raw`Para el caso: un 1, luego un número enorme que se «come» al 1, otro 1 y el enorme con el signo contrario. La suma exacta es 2.`]} />
+
+## Resumen
+
+<KeyIdea>Cada operación de coma flotante es exacta salvo un factor $(1 + \delta)$ con $\abs{\delta} \le u$; los desastres no vienen de esos errores, sino de fórmulas que los amplifican. La cancelación, las sumas largas y las exponenciales se arreglan reescribiendo la fórmula, no añadiendo bits.</KeyIdea>
+
+- **Modelo estándar.** $\operatorname{fl}(x \circ y) = (x \circ y)(1 + \delta)$ con $\abs{\delta} \le u = 2^{-p}$; $k$ factores en cadena se agrupan en $1 + \theta_k$ con $\abs{\theta_k} \le \gamma_k = ku/(1 - ku)$.
+- **Cancelación catastrófica.** La resta de números casi iguales es exacta (Sterbenz), pero revela los errores que traían: el error relativo se multiplica por $(\abs{a} + \abs{b})/\abs{a - b}$. Se arregla con identidades: $2\sin^2(x/2)$, $c/q$ en la cuadrática, `log1p`, `expm1`, $(x - y)(x + y)$.
+- **Sumas.** Recursiva: $\gamma_{n-1}\sum\abs{x_i}$. Por pares: $\gamma_{\lceil\log_2 n\rceil}\sum\abs{x_i}$, al mismo coste (es lo que hace `np.sum` por el eje rápido). Kahan y Neumaier: $(2u + \bigO(nu^2))\sum\abs{x_i}$. `math.fsum`: exacta.
+- **Exponenciales.** Resta el máximo antes de exponenciar (log-sum-exp, softmax) y nunca formes una probabilidad para luego tomar su logaritmo: `log_softmax`, `cross_entropy` desde logits, `softplus` y `logsigmoid` con $\max(x, 0) + \operatorname{log1p}(e^{-\abs{x}})$.
+- **Varianza.** $\overline{x^2} - \bar{x}^2$ pierde $\log_{10}\kappa^2$ cifras; Welford actualiza media y suma de cuadrados centrada en una pasada, y la fusión de Chan, Golub y LeVeque combina lotes.
+- **Reproducibilidad.** La suma no es asociativa; las reducciones paralelas cambian los últimos bits según el árbol. Acumula en float32, compara con tolerancias y fija el orden cuando necesites resultados idénticos.
+
+Estas ideas reaparecen por todo el temario: el softmax de la atención y su versión en línea en FlashAttention (<Ref to="m18.online-softmax">softmax en línea</Ref>) son el truco log-sum-exp aplicado por bloques; la entropía cruzada se calcula siempre desde logits; los <Ref to="m28.log-returns">rendimientos logarítmicos</Ref> y las varianzas de carteras sufren cancelación; y la siguiente lección, <Ref to="m09.problem-conditioning">condicionamiento</Ref> y <Ref to="m09.backward-stability">estabilidad hacia atrás</Ref>, separa con precisión lo que es culpa del problema de lo que es culpa del algoritmo.

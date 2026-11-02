@@ -1,0 +1,822 @@
+---
+lesson: m09-l01
+status: completa
+---
+
+import FloatBitExplorer from '@/widgets/m09/l01/FloatBitExplorer';
+import ToyFloatLine from '@/widgets/m09/l01/ToyFloatLine';
+import FormatRuler from '@/widgets/m09/l01/FormatRuler';
+import DecimalToBinary from '@/widgets/m09/l01/DecimalToBinary';
+
+## Motivación: los reales no caben en 64 bits
+
+Dos fallos que aparecen tarde o temprano en cualquier proyecto numérico, y que no tienen nada que ver con un error de programación.
+
+- **Un entrenamiento que diverge en FP16.** Una capa de normalización calcula la media de los cuadrados de 256 activaciones. Si las activaciones valen 20, cada cuadrado vale 400 y la suma, 102 400. En `float16` el mayor número finito es 65 504: la suma se convierte en $+\infty$, la varianza en $\infty$, la salida normalizada en 0 o en NaN según el orden de las operaciones, y en el backward los gradientes que pasan por esa capa se vuelven NaN y contaminan los pesos. Nadie ha escrito nada mal: el formato no tiene sitio para 102 400.
+- **Un saldo que no cuadra.** Diez ingresos de 0.10 € sumados en `float64` no dan 1.00. Dan `0.9999999999999999`, y la comparación `saldo == 1.0` es falsa.
+
+```python run title="Dos fallos con números corrientes"
+import numpy as np
+
+# 1) Un entrenamiento en FP16: la suma de los cuadrados de 256 activaciones de valor 20
+a = np.full(256, 20.0, dtype=np.float16)
+with np.errstate(over="ignore"):
+    sq16 = np.sum(a * a)                      # 256 · 400 = 102400
+print("suma de cuadrados en float16:", sq16, "  en float32:", np.sum(a.astype(np.float32) ** 2))
+print("mayor float16 finito:", np.finfo(np.float16).max)
+
+# 2) Un saldo que no cuadra: diez ingresos de 0.10
+saldo = 0.0
+for _ in range(10):
+    saldo += 0.1
+print("\nsaldo tras diez ingresos de 0.1:", repr(saldo), "  ¿== 1.0?", saldo == 1.0)
+print("0.1 + 0.2 =", repr(0.1 + 0.2), "  ¿== 0.3?", 0.1 + 0.2 == 0.3)
+```
+
+Los dos fallos tienen la misma raíz. Los reales son un conjunto no numerable y en 64 bits solo caben $2^{64}$ patrones distintos, así que un ordenador trabaja con un subconjunto **finito** $\mathbb{F} \subset \R$ y sustituye cada resultado por un elemento cercano de ese subconjunto. Hay que decidir qué números entran. Una rejilla uniforme (coma fija) desperdicia bits: con el mismo paso no puedes representar a la vez la masa de un electrón y la de una galaxia. La coma flotante elige otra cosa: mantener constante la **precisión relativa**, de forma que todo número representable tenga más o menos el mismo número de cifras significativas, sea grande o pequeño. El precio es que la rejilla deja de ser uniforme.
+
+Esta lección construye ese conjunto bit a bit y fija el vocabulario que usarás en todo el módulo: qué garantiza el estándar IEEE 754 sobre cada operación, qué son el épsilon de máquina, la unidad de redondeo y el ulp, cómo se comportan los ceros con signo, los infinitos, los NaN y los subnormales, y por qué el aprendizaje profundo ha añadido formatos de 16 y 8 bits con propiedades muy distintas. Ya conoces los `dtype` como herramienta (<Ref to="m00.numpy-dtypes-promotion">dtypes y reglas de promoción</Ref>) y cómo se guardan en memoria (<Ref to="m00.ndarray-memory-model">el modelo de memoria del ndarray</Ref>); aquí miras dentro de cada uno. La lección siguiente usa todo esto para analizar <Ref to="m09.standard-model-floating-point">el error de redondeo de los algoritmos</Ref>.
+
+## Sistemas de coma flotante
+
+Antes que IEEE 754, la definición general. Es la misma notación científica que usas en papel, con un número fijo de cifras.
+
+<Definition title="Sistema de coma flotante">
+Un sistema de coma flotante $\mathbb{F}(\beta, p, e_{\min}, e_{\max})$ está formado por el $0$ y los números
+
+$$
+x = \pm\, (d_0.d_1 d_2 \ldots d_{p-1})_\beta \times \beta^{e}, \qquad d_i \in \{0, \ldots, \beta - 1\},\quad d_0 \neq 0,\quad e_{\min} \le e \le e_{\max},
+$$
+
+donde $\beta$ es la **base**, $p$ la **precisión** (número de cifras del significando) y $[e_{\min}, e_{\max}]$ el **rango del exponente**. La condición $d_0 \neq 0$ hace única la escritura de cada número: es la forma **normalizada**. Equivalentemente, $x = \pm M \beta^{e - p + 1}$ con $M$ entero y $\beta^{p-1} \le M < \beta^p$. Esta es la <Concept id="m09.floating-point-representation">representación en coma flotante</Concept>; el factor $(d_0.d_1\ldots d_{p-1})_\beta$ se llama **significando** (o mantisa).
+</Definition>
+
+Tres propiedades se leen directamente de la definición.
+
+1. **$\mathbb{F}$ es finito.** Para cada exponente hay $(\beta - 1)\beta^{p-1}$ significandos normalizados, así que el número de elementos no nulos es $2(\beta - 1)\beta^{p-1}(e_{\max} - e_{\min} + 1)$.
+2. **El espaciado es constante dentro de cada binada y crece con ella.** Llamamos **binada** (en base 2) al intervalo $[\beta^e, \beta^{e+1})$. Dentro de ella los elementos de $\mathbb{F}$ son $M\beta^{e-p+1}$ con $M$ entero consecutivo, separados exactamente $\beta^{e-p+1}$. En la binada siguiente el espaciado se multiplica por $\beta$: en base 2, se **duplica**.
+3. **El espaciado relativo está acotado.** Dividiendo el espaciado por el tamaño de los números de la binada, $\beta^{e-p+1}/x$ está entre $\beta^{-p}$ y $\beta^{1-p}$ para todo $x$ de la binada. Ese es el sentido preciso de «precisión relativa constante»: oscila en un factor $\beta$, pero no depende de la magnitud de $x$.
+
+<Example title="Un formato de juguete">
+Con $\beta = 2$, $p = 4$, $e_{\min} = -2$ y $e_{\max} = 3$, los números de $[1, 2)$ son $1, 1.125, 1.25, \ldots, 1.875$, con espaciado $2^{-3} = 0.125$. En $[2, 4)$ son $2, 2.25, \ldots, 3.75$, con espaciado $0.25$. El mayor es $1.875 \times 2^3 = 15$ y el menor positivo normalizado, $2^{-2} = 0.25$. Entre $0$ y $0.25$ no hay nada: un agujero de anchura $0.25$, el doble del espaciado junto a 1. Es exactamente el formato de 1 bit de signo, 3 de exponente y 3 de fracción que dibuja la figura siguiente cuando desactivas los subnormales.
+</Example>
+
+<Figure title="La recta real de una coma flotante de juguete" interactive caption="Arriba, todos los valores positivos de un formato binario tipo IEEE con $w$ bits de exponente y $m$ de fracción (precisión $p = m + 1$); el formato es simétrico respecto a 0. Los corchetes marcan el espaciado $\Delta$ de cada binada. Empieza con el zoom y mira cómo $\Delta$ se duplica al cruzar cada potencia de 2. Abajo, el error relativo real $|\mathrm{fl}(x) - x|/|x|$ al redondear cada $x$ al más cercano, con los dos ejes en escala $\log_2$: dientes de sierra que nunca superan la línea $u = 2^{-p}$ en el rango normal. Desactiva los subnormales y lleva $x$ por debajo de $2^{e_{\min}}$: ¿qué le pasa al error? Cambia $m$ y comprueba que la altura de los dientes se mueve con $u$.">
+  <ToyFloatLine client:visible />
+</Figure>
+
+Lo que muestra la figura y el resto de la lección formaliza: el error relativo de redondeo en el rango normal es un diente de sierra cuya cumbre se acerca a $u = 2^{-p}$ (en el primer hueco de cada binada) y cae a la mitad al final de la binada, porque el espaciado absoluto es fijo mientras $x$ se duplica. Por debajo de $2^{e_{\min}}$ el panorama cambia por completo. Sin subnormales, los números de esa zona se redondean a 0 o a $2^{e_{\min}}$ con errores relativos de hasta el 100 %. Con subnormales, el espaciado deja de reducirse y el error relativo crece de forma gradual. Volveremos a esa zona en la sección de valores especiales.
+
+## IEEE 754 bit a bit
+
+Hasta 1985 cada fabricante tenía su aritmética, con bases 2, 8 o 16, reglas de redondeo distintas y comportamientos distintos ante el desbordamiento, y el mismo programa daba resultados distintos en cada máquina. El estándar IEEE 754, publicado en 1985 y promovido por William Kahan (premio Turing en 1989 en buena parte por este trabajo), fijó los formatos binarios, el redondeo de cada operación y el tratamiento de las excepciones. La revisión de 2008 añadió, entre otras cosas, el formato de 16 bits `binary16`, los formatos decimales y la operación fusionada $\mathrm{fma}(a, b, c) = ab + c$ con un único redondeo; la de 2019 es una revisión menor.
+
+<Definition title="Formato binario IEEE 754">
+Un formato binario de $1 + w + t$ bits guarda un **signo** $s$ (1 bit), un **exponente sesgado** $E$ ($w$ bits) y una **fracción** $f$ ($t$ bits). Con el **sesgo** $b = 2^{w-1} - 1$, el valor representado es:
+
+| Exponente $E$ | Fracción $f$ | Valor |
+|---|---|---|
+| $1 \le E \le 2^w - 2$ | cualquiera | $(-1)^s \times 2^{E - b} \times (1.f)_2$ (**normal**) |
+| $0$ | $\neq 0$ | $(-1)^s \times 2^{1 - b} \times (0.f)_2$ (**subnormal**) |
+| $0$ | $0$ | $(-1)^s \times 0$ (cero con signo) |
+| $2^w - 1$ | $0$ | $(-1)^s \times \infty$ |
+| $2^w - 1$ | $\neq 0$ | NaN |
+
+La precisión es $p = t + 1$: el primer bit del significando de un número normal es siempre 1 y **no se guarda** (bit implícito). El rango de exponentes normales es $e_{\min} = 1 - b$, $e_{\max} = b$. Estos son los <Concept id="m09.ieee-754-formats">formatos IEEE 754</Concept>.
+</Definition>
+
+| Formato | Bits (s, w, t) | $p$ | Sesgo | Mayor finito | Menor normal | Menor subnormal | $u = 2^{-p}$ |
+|---|---|---|---|---|---|---|---|
+| binary64 (`float64`) | 1, 11, 52 | 53 | 1023 | $1.80 \times 10^{308}$ | $2.23 \times 10^{-308}$ | $4.94 \times 10^{-324}$ | $1.11 \times 10^{-16}$ |
+| binary32 (`float32`) | 1, 8, 23 | 24 | 127 | $3.40 \times 10^{38}$ | $1.18 \times 10^{-38}$ | $1.40 \times 10^{-45}$ | $5.96 \times 10^{-8}$ |
+| binary16 (`float16`) | 1, 5, 10 | 11 | 15 | $65\,504$ | $6.10 \times 10^{-5}$ | $5.96 \times 10^{-8}$ | $4.88 \times 10^{-4}$ |
+| bfloat16 | 1, 8, 7 | 8 | 127 | $3.39 \times 10^{38}$ | $1.18 \times 10^{-38}$ | $9.18 \times 10^{-41}$ | $3.91 \times 10^{-3}$ |
+
+Cada fila sale de la definición: en binary16, por ejemplo, $b = 15$, el mayor exponente normal es $E = 30$ y el mayor significando $(1.1111111111)_2 = 2 - 2^{-10}$, así que el mayor finito es $(2 - 2^{-10}) \times 2^{15} = 65\,504$. bfloat16 no es un formato de IEEE 754, pero sigue sus reglas: es binary32 con la fracción cortada a 7 bits. La celda de librerías, más abajo, imprime estos valores con `np.finfo` y `torch.finfo`.
+
+### Descodificar a mano
+
+Toma el patrón binary32 `0x40490FDB`:
+
+$$
+\underbrace{0}_{s}\;\underbrace{10000000}_{E = 128}\;\underbrace{10010010000111111011011}_{f}.
+$$
+
+El signo es positivo. $E = 128$ es un exponente normal, así que $e = 128 - 127 = 1$. La fracción vale $f = \texttt{0x490FDB}/2^{23} = 4788187/8388608 \approx 0.5707963705$, y el valor es $(1 + f) \times 2^1 = 3.14159274101257\ldots$: el `float32` más cercano a $\pi$, que se pasa de $\pi$ en unos $8.7 \times 10^{-8}$.
+
+Dos decisiones de diseño explican el orden de los campos y el sesgo. Con el signo delante, el exponente sesgado (siempre no negativo) después y la fracción al final, **dos flotantes no negativos (y que no sean NaN) se ordenan igual que sus patrones de bits leídos como enteros sin signo**. Por eso comparar o clasificar flotantes puede hacerse con instrucciones enteras, y por eso sumar 1 al patrón de un flotante positivo da el siguiente flotante: si la fracción está toda a unos, el acarreo pasa al exponente y la fracción vuelve a cero, que es exactamente el primer número de la binada siguiente. El bit implícito, por su parte, regala un bit de precisión: binary64 guarda 52 bits de fracción y tiene $p = 53$.
+
+<Figure title="Los bits de un float, uno a uno" interactive caption="Cada casilla es un bit: rojo el signo, naranja el exponente sesgado, azul la fracción. Pulsa cualquiera para cambiarlo, o escribe un decimal y se redondeará al formato elegido (al más cercano, con empate al par). Empieza con 0.1 en FP32: el valor guardado no es 0.1. Usa «patrón + 1» desde el mayor subnormal y desde el mayor finito: el primero da el menor normal sin ningún salto de espaciado, el segundo da $\infty$. Pasa a FP16, BF16 y E4M3 con el mismo decimal y compara el error relativo; en E4M3, busca el patrón que en IEEE sería $\infty$.">
+  <FloatBitExplorer client:visible />
+</Figure>
+
+## Redondeo correcto
+
+Un sistema de coma flotante solo es útil si dice qué pasa con el resultado de una operación, que en general no está en $\mathbb{F}$. Sea $\mathrm{fl}: \R \to \mathbb{F} \cup \{\pm\infty\}$ una función de redondeo. IEEE 754 define cuatro modos binarios obligatorios.
+
+<Definition title="Modos de redondeo">
+Para $x \in \R$ en el rango de $\mathbb{F}$:
+
+- **Al más cercano, empate al par** (roundTiesToEven, el modo por defecto): $\mathrm{fl}(x)$ es el elemento de $\mathbb{F}$ más cercano a $x$; si hay dos a la misma distancia, el que tiene par el último bit del significando.
+- **Hacia cero** (roundTowardZero): el más cercano con $|\mathrm{fl}(x)| \le |x|$, es decir, truncar.
+- **Hacia $+\infty$** (roundTowardPositive) y **hacia $-\infty$** (roundTowardNegative): el menor elemento $\ge x$ y el mayor elemento $\le x$.
+
+El estándar exige **redondeo correcto** de $+$, $-$, $\times$, $\div$, $\sqrt{\ }$, la fma y las conversiones entre formatos: el resultado calculado es $\mathrm{fl}(\text{resultado exacto})$, con el modo activo. Si escribimos $\oplus$ para la suma en coma flotante, $x \oplus y = \mathrm{fl}(x + y)$, y lo mismo para las demás. Este es el <Concept id="m09.rounding-modes">redondeo correcto y sus modos</Concept>. La revisión de 2008 añadió un quinto modo, al más cercano con empate lejos de cero, pensado sobre todo para los formatos decimales.
+</Definition>
+
+La exigencia es fuerte: el hardware tiene que comportarse como si calculara el resultado exacto con infinitas cifras y solo después redondeara. Basta con unos pocos bits de más (los de guarda, redondeo y el bit «pegajoso», que recuerda si algo distinto de cero se perdió por la derecha) para conseguirlo. A cambio, cada operación aislada comete el menor error posible y el resultado es **reproducible**: el mismo cálculo, en el mismo formato y con las operaciones en el mismo orden, da el mismo patrón de bits en cualquier máquina conforme. Las funciones elementales ($\exp$, $\sin$, $\log$) no están en esa lista: el estándar solo **recomienda** que estén correctamente redondeadas, y las librerías habituales no lo garantizan.
+
+¿Por qué empate al par y no empate hacia arriba, como en el colegio? Porque redondear siempre los empates en el mismo sentido introduce un sesgo que se acumula. El ejemplo clásico es de Reiser y Knuth (1975), recogido como teorema 5 en el artículo de Goldberg (1991): con base 10 y 3 cifras, itera $x_{n+1} = (x_n \ominus y) \oplus y$ desde $x_0 = 1.00$ con $y = -0.555$.
+
+```python run title="Empate hacia arriba frente a empate al par"
+import decimal
+
+# Reiser y Knuth (1975): x_{n+1} = (x_n - y) + y con 3 cifras decimales, x_0 = 1.00 e y = -0.555
+for modo in [decimal.ROUND_HALF_UP, decimal.ROUND_HALF_EVEN]:
+    ctx = decimal.Context(prec=3, rounding=modo)
+    x, y = decimal.Decimal("1.00"), decimal.Decimal("-0.555")
+    serie = [x]
+    for _ in range(6):
+        x = ctx.add(ctx.subtract(x, y), y)
+        serie.append(x)
+    print(f"{modo:>16}:", " ".join(str(v) for v in serie))
+```
+
+Con empate hacia arriba, $1.00 + 0.555 = 1.555 \to 1.56$ y $1.56 - 0.555 = 1.005 \to 1.01$: cada vuelta suma un céntimo que no existe, y la serie deriva sin límite. Con empate al par, $1.555 \to 1.56$ (el 6 es par) y $1.005 \to 1.00$ (el 0 es par): la serie se queda quieta. El teorema dice que con empate al par la sucesión es siempre constante a partir de $x_1$. Los modos dirigidos tienen otro uso: si calculas lo mismo hacia $-\infty$ y hacia $+\infty$, obtienes un intervalo que contiene con certeza el resultado exacto. Es la base de la aritmética de intervalos, y lo comprobarás en el laboratorio.
+
+## Épsilon de máquina, unidad de redondeo y ulp
+
+Tres cantidades miden la granularidad de $\mathbb{F}$ y se confunden a menudo. Conviene fijarlas con precisión.
+
+<Definition title="Épsilon de máquina, unidad de redondeo y ulp">
+En $\mathbb{F}(\beta, p, e_{\min}, e_{\max})$:
+
+- El <Concept id="m09.machine-epsilon">épsilon de máquina</Concept> es $\eps = \beta^{1-p}$: la distancia de $1$ al siguiente elemento de $\mathbb{F}$. En binary64, $\eps = 2^{-52} \approx 2.22 \times 10^{-16}$.
+- La **unidad de redondeo** es $u = \tfrac{1}{2}\beta^{1-p} = \eps/2$ con redondeo al más cercano (y $u = \eps$ con los modos dirigidos). En binary64, $u = 2^{-53} \approx 1.11 \times 10^{-16}$.
+- El <Concept id="m09.ulp">ulp</Concept> (unit in the last place) de un real $x \neq 0$ con $\beta^e \le |x| < \beta^{e+1}$ es $\mathrm{ulp}(x) = \beta^{\max(e, e_{\min}) - p + 1}$: el espaciado de $\mathbb{F}$ en la binada de $x$ (o el de los subnormales, si $|x| < \beta^{e_{\min}}$).
+</Definition>
+
+<MarginNote label="Convenciones">No todos los textos usan los mismos nombres: algunos llaman «épsilon de máquina» a $u$. NumPy y PyTorch siguen la convención de esta lección: `np.finfo(np.float64).eps` es $2^{-52}$.</MarginNote>
+
+Las dos primeras son constantes del formato; el ulp depende de $x$. Se relacionan así: $\mathrm{ulp}(1) = \eps$, $\mathrm{ulp}(x) = \eps \cdot \beta^{e}$ en el rango normal, y por tanto $\eps|x|/\beta < \mathrm{ulp}(x) \le \eps|x|$. El épsilon **no** es la separación entre flotantes en todas partes: cerca de $10^{16}$ los `float64` están separados por $2$, y cerca de $10^{-300}$, por unos $10^{-316}$.
+
+El teorema central de la lección dice que el redondeo comete un error relativo uniforme.
+
+<Theorem title="Error relativo del redondeo">
+Sea $x \in \R$ con $\beta^{e_{\min}} \le |x| \le \max\mathbb{F}$ (rango normal) y sea $\mathrm{fl}$ el redondeo al más cercano. Entonces
+
+$$
+\mathrm{fl}(x) = x(1 + \delta), \qquad |\delta| \le \frac{u}{1 + u} < u = \tfrac{1}{2}\beta^{1-p}.
+$$
+
+Con un modo dirigido, la misma conclusión vale con $|\delta| < \eps = 2u$.
+</Theorem>
+
+<Proof>
+Sea $e \ge e_{\min}$ con $\beta^e \le |x| < \beta^{e+1}$ (si $|x| = \max\mathbb{F}$, $x \in \mathbb{F}$ y no hay nada que probar). Por simetría, supón $x > 0$. Los elementos de $\mathbb{F}$ en $[\beta^e, \beta^{e+1}]$ son $M\beta^{e-p+1}$ con $\beta^{p-1} \le M \le \beta^p$ (el último, $\beta^{e+1}$, pertenece a $\mathbb{F}$ si $e < e_{\max}$; si $e = e_{\max}$, $x \le \max\mathbb{F}$ y basta con los anteriores). Así que $x$ está entre dos elementos consecutivos $a \le x \le a + \beta^{e-p+1}$ con $a \ge \beta^e$, y el más cercano dista como mucho la mitad del hueco:
+
+$$
+d := |\mathrm{fl}(x) - x| \le \tfrac{1}{2}\beta^{e-p+1}.
+$$
+
+Además $x \ge \beta^e + d$: si $\mathrm{fl}(x) = a$, entonces $x = a + d \ge \beta^e + d$; si $\mathrm{fl}(x)$ es el de arriba, $d \le x - a$, luego $x \ge a + d \ge \beta^e + d$. Como $t \mapsto t/(\beta^e + t)$ es creciente,
+
+$$
+\frac{d}{x} \le \frac{d}{\beta^e + d} \le \frac{\tfrac{1}{2}\beta^{e-p+1}}{\beta^e + \tfrac{1}{2}\beta^{e-p+1}} = \frac{u}{1 + u}.
+$$
+
+Basta definir $\delta = (\mathrm{fl}(x) - x)/x$. Con un modo dirigido, $d < \beta^{e-p+1}$ y la misma cuenta, dividiendo por $x \ge \beta^e$, da $|\delta| < \beta^{1-p} = \eps$.
+</Proof>
+
+Fíjate en las dos hipótesis. Si $|x| > \max\mathbb{F}$ (más allá de medio ulp por encima del máximo), $\mathrm{fl}(x) = \pm\infty$ y el error relativo es infinito: es el desbordamiento de la motivación. Si $|x| < \beta^{e_{\min}}$, el espaciado ya no se reduce con $x$, el paso de la demostración que divide por $\beta^e$ falla y la cota deja de valer: en la figura de juguete lo has visto subir por encima de $u$. Lo cuantificarás en el ejercicio de demostración.
+
+La forma $\mathrm{fl}(x) = x(1 + \delta)$ es el ladrillo de todo el análisis de errores: combinada con el redondeo correcto, dice que **cada operación básica comete un error relativo de como mucho $u$**, $x \oplus y = (x + y)(1 + \delta)$ con $|\delta| \le u$, siempre que el resultado exacto esté en el rango normal. La lección siguiente construye sobre eso el <Ref to="m09.standard-model-floating-point">modelo estándar de la aritmética de coma flotante</Ref>.
+
+### Por qué 0.1 + 0.2 != 0.3
+
+Ahora puedes explicar el segundo fallo de la motivación con precisión. $0.1 = 1/10$ y $10 = 2 \cdot 5$; un racional tiene desarrollo binario finito si y solo si su denominador reducido es una potencia de 2, así que $0.1$ tiene un desarrollo binario periódico y no está en $\mathbb{F}$. Se guarda $\mathrm{fl}(0.1)$, que es un poco mayor. Lo mismo pasa con $0.2$ y $0.3$, y los tres errores no se compensan.
+
+<Figure title="Por qué 0.1 no existe en binario" interactive caption="Modo «Un decimal»: el algoritmo de multiplicar por 2 aplicado a la parte fraccionaria, con aritmética racional exacta. Cada paso duplica lo que queda y su parte entera es el siguiente bit. Pulsa reproducir con 0.1: el resto vuelve a valer 0.2 al cabo de cuatro pasos y aparece el bloque periódico 0011. Al llegar a $p$ bits significativos, lo que queda decide el redondeo, y abajo ves el número que se guarda con todas sus cifras. Prueba 0.375 (termina), 0.2 y 3.14, y cambia a bfloat16. En el modo «Suma», mira cómo $\mathrm{fl}(0.1) + \mathrm{fl}(0.2)$ cae exactamente en un empate.">
+  <DecimalToBinary client:visible />
+</Figure>
+
+La cuenta completa en binary64, que la figura reproduce con aritmética exacta. Estos son los tres valores que intervienen, con todas sus cifras:
+
+```text
+fl(0.1)                = 0.1000000000000000055511151231257827021181583404541015625
+fl(fl(0.1) + fl(0.2))  = 0.3000000000000000444089209850062616169452667236328125
+fl(0.3)                = 0.299999999999999988897769753748434595763683319091796875
+```
+
+- $\mathrm{fl}(0.1)$ es $M \cdot 2^{-56}$ con $M = 7205759403792794$, y $\mathrm{fl}(0.2) = 2\,\mathrm{fl}(0.1) = M \cdot 2^{-55}$ (multiplicar por 2 es exacto).
+- Su suma exacta es $3M \cdot 2^{-56}$, y $3M$ tiene 55 bits: sobran 2. Como $M \equiv 2 \pmod 4$, los dos bits sobrantes de $3M$ son `10`: exactamente medio ulp. Es un empate y gana el par, que aquí está hacia arriba: $0.1 \oplus 0.2$ es el segundo valor de la lista.
+- Pero $\mathrm{fl}(0.3)$, el tercero, es el flotante inmediatamente anterior. Los dos resultados difieren en un ulp, $2^{-54} \approx 5.55 \times 10^{-17}$, y `0.1 + 0.2 == 0.3` es falso.
+
+Cada paso es correcto en el sentido del teorema: los tres redondeos cometen errores relativos menores que $u$. El problema es la **comparación exacta** entre dos resultados que llevan errores distintos. De aquí salen las reglas para comparar:
+
+- `==` es fiable cuando todos los valores intermedios son exactamente representables: enteros de valor absoluto menor que $2^{53}$ en `float64`, sumas de fracciones diádicas pequeñas como $0.5 + 0.25$, productos por potencias de 2 sin desbordamiento ni subnormales.
+- En cualquier otro caso, compara con tolerancia: $|a - b| \le \max(r \cdot \max(|a|, |b|),\ a_{\text{abs}})$. La tolerancia relativa $r$ se elige según los redondeos acumulados (unos pocos ulp para una operación, mucho más para un algoritmo largo); la absoluta $a_{\text{abs}}$ solo tiene sentido cuando el valor esperado puede ser 0 y depende de la escala del problema.
+- Cuidado con los valores por defecto. `math.isclose(a, b)` usa $r = 10^{-9}$ y $a_{\text{abs}} = 0$, simétrico en $a$ y $b$. `np.isclose(a, b)` comprueba $|a - b| \le a_{\text{abs}} + r|b|$ con $r = 10^{-5}$ y $a_{\text{abs}} = 10^{-8}$: no es simétrico, y para cantidades del orden de $10^{-8}$ o menores la tolerancia absoluta lo vuelve casi siempre verdadero.
+
+## Valores especiales y subnormales
+
+IEEE 754 cierra $\mathbb{F}$ con unos pocos valores más para que **toda** operación tenga un resultado definido y el cálculo pueda seguir. Junto con los subnormales forman los <Concept id="m09.special-values-subnormals">valores especiales y subnormales</Concept>.
+
+- **$\pm 0$.** Hay dos ceros. Se comparan iguales (`0.0 == -0.0` es verdadero), pero el signo se conserva y tiene consecuencias: $1/(+0) = +\infty$ y $1/(-0) = -\infty$. Un resultado que desborda por abajo recuerda de qué lado venía, lo que importa en funciones con corte como $\log$ o $\sqrt{\ }$ en el plano complejo.
+- **$\pm\infty$.** Resultado del desbordamiento (en el modo por defecto) y de dividir por cero un número no nulo. Se comportan como límites: $\infty + x = \infty$ para $x$ finito, $1/\infty = 0$.
+- **NaN** (not a number). Resultado de las operaciones sin valor razonable: $\infty - \infty$, $0 \times \infty$, $0/0$, $\sqrt{-1}$. Toda operación con un NaN da NaN, y **toda comparación ordenada con un NaN es falsa**: `nan == nan`, `nan < 1` y `nan > 1` dan `False`, y `nan != nan` da `True`. Hay NaN silenciosos (se propagan) y señalizadores (lanzan una excepción al usarlos); en la práctica numérica solo verás los primeros. Los bits de fracción de un NaN son una «carga» (payload) que el estándar permite usar para diagnóstico.
+
+Cada uno de estos casos activa además una **bandera** de excepción (desbordamiento, división por cero, operación inválida, underflow, inexacto). NumPy las traduce en los `RuntimeWarning` que controlas con `np.errstate`.
+
+```python run title="Ceros con signo, infinitos, NaN y subnormales"
+import math
+from fractions import Fraction
+import numpy as np
+
+inf, nan = math.inf, math.nan
+with np.errstate(divide="ignore", invalid="ignore"):
+    uno, cero, mcero = np.float64(1.0), np.float64(0.0), np.float64(-0.0)
+    print("+0 == -0:", cero == mcero, "   1/+0 =", uno / cero, "   1/-0 =", uno / mcero, "   copysign(1, -0) =", math.copysign(1, -0.0))
+    print("inf - inf =", np.float64(inf) - inf, "   0 * inf =", cero * inf, "   0/0 =", cero / cero, "   sqrt(-1) =", np.sqrt(np.float64(-1.0)))
+print("1/inf =", 1 / inf, "   inf + 1e308 =", inf + 1e308, "   exp(1000) en NumPy:", end=" ")
+with np.errstate(over="ignore"):
+    print(np.exp(np.float64(1000.0)))
+
+# NaN: no es igual a nada, ni a sí mismo, y todas las comparaciones ordenadas son falsas
+print("\nnan == nan:", nan == nan, "  nan != nan:", nan != nan, "  nan < 1:", nan < 1, "  nan > 1:", nan > 1)
+print("max(nan, 1) =", max(nan, 1), "  max(1, nan) =", max(1, nan), "   (el max de Python depende del orden)")
+print("np.max([1, nan]) =", np.max([1, nan]), "  np.nanmax([1, nan]) =", np.nanmax([1, nan]),
+      "  np.fmax(1, nan) =", np.fmax(1, nan))
+print("sorted([3, nan, 1, 2]) =", sorted([3, nan, 1, 2]), "   np.sort:", np.sort([3, nan, 1, 2]))
+
+# subnormales y underflow gradual
+tiny = np.finfo(np.float64).smallest_normal
+print(f"\nmenor normal 2^-1022 = {tiny:.6e}   menor subnormal 2^-1074 = {np.finfo(np.float64).smallest_subnormal:.6e}")
+x, y = 1.5 * tiny, tiny
+print("x = 1.5·2^-1022, y = 2^-1022:  x - y =", x - y, "(subnormal, no 0)   ¿x - y == 0?", x - y == 0)
+r = Fraction(3, 2 ** 1075)          # 1.5 veces el menor subnormal: empate entre 2^-1074 y 2^-1073
+fl = Fraction(float(r))             # float(Fraction) redondea correctamente: gana el par, 2^-1073
+print("fl(3·2^-1075) == 2^-1073:", fl == Fraction(1, 2 ** 1073), "  error relativo:", float(abs(fl - r) / r))
+```
+
+Lee la salida con atención, porque cada línea es una trampa habitual. `max` de Python compara con `<` y, como toda comparación con NaN es falsa, devuelve lo primero que vea: `max(nan, 1)` es NaN y `max(1, nan)` es 1. `sorted` con un NaN dentro deja la lista sin ordenar, porque la relación ya no es un orden total. NumPy, en cambio, propaga: `np.max` devuelve NaN si hay alguno, `np.nanmax` y `np.fmax` los ignoran y `np.sort` los manda al final.
+
+### Subnormales y underflow gradual
+
+Sin los subnormales, el menor positivo sería $2^{e_{\min}}$ y entre él y 0 habría el agujero que viste en la figura de juguete. Los subnormales, con exponente fijo $e_{\min}$ y sin bit implícito, lo rellenan con el espaciado de la primera binada, $2^{e_{\min} - p + 1}$. Se pierde precisión de forma **gradual**: un subnormal con el primer bit no nulo en la posición $k$ de la fracción tiene solo $p - k$ bits significativos. La recompensa es una propiedad que el código da por supuesta sin saberlo.
+
+<Theorem title="Con underflow gradual, restar distinto nunca da cero">
+En un formato binario IEEE con subnormales y redondeo al más cercano, si $x, y \in \mathbb{F}$ son finitos y $x \neq y$, entonces $x \ominus y \neq 0$.
+</Theorem>
+
+<Proof>
+Sea $\eta = 2^{e_{\min} - p + 1}$, el menor subnormal positivo. Todo elemento finito de $\mathbb{F}$ es un múltiplo entero de $\eta$: los subnormales son $k\eta$ y un normal es $M 2^{e-p+1} = M 2^{e - e_{\min}}\eta$ con $e \ge e_{\min}$. Por tanto $x - y$ es un múltiplo entero no nulo de $\eta$ y $|x - y| \ge \eta$. Como $\eta \in \mathbb{F}$ y el redondeo es monótono, $|\mathrm{fl}(x - y)| \ge \mathrm{fl}(\eta) = \eta > 0$.
+</Proof>
+
+Sin subnormales la propiedad falla: con $x = 1.5 \times 2^{e_{\min}}$ e $y = 2^{e_{\min}}$, la diferencia exacta es $2^{e_{\min} - 1}$, que cae en el agujero y se redondea a 0. Entonces un `if x != y: z = 1 / (x - y)` divide por cero. La celda anterior muestra el otro lado de la moneda: en la zona subnormal la cota del teorema de error relativo ya no vale, y redondear $3 \times 2^{-1075}$ (empate entre uno y dos subnormales mínimos) da $2^{-1073}$, un error relativo de $1/3$.
+
+<Note>
+**Flush-to-zero.** Muchos procesadores ofrecen modos que se saltan los subnormales: FTZ (flush-to-zero) convierte en 0 los resultados subnormales y DAZ (denormals-are-zero) trata como 0 las entradas subnormales. En x86 son dos bits del registro de control MXCSR; en CUDA, el compilador `nvcc` los aplica a la precisión simple con `-ftz=true`, una de las opciones que activa `--use_fast_math`; en PyTorch, `torch.set_flush_denormal(True)` lo activa en la CPU. Se usan porque en muchas CPU una operación con operandos o resultado subnormal sale del camino rápido del hardware y es mucho más lenta: la celda local de la sección de librerías lo mide en tu máquina. El precio es perder el teorema anterior y la precisión gradual.
+</Note>
+
+## Formatos para aprendizaje profundo
+
+Una red neuronal tolera mucho error relativo en cada número (los pesos se perturban con ruido de todos modos) pero necesita **rango**: gradientes minúsculos y activaciones grandes conviven en el mismo entrenamiento. Y cada bit menos es memoria, ancho de banda y unidades aritméticas más baratas. Eso ha producido una familia de formatos que reparten los bits de forma distinta.
+
+- **binary16 (FP16).** 5 bits de exponente y 10 de fracción: $u = 2^{-11} \approx 4.9 \times 10^{-4}$, pero el rango normal es solo $[6.1 \times 10^{-5}, 65\,504]$ y por debajo de $2^{-25} \approx 3 \times 10^{-8}$ todo se anula. Es el formato de la motivación.
+- **bfloat16 (BF16).** El exponente de 8 bits de FP32 y solo 7 de fracción: $u = 2^{-8} \approx 3.9 \times 10^{-3}$, ocho veces peor que FP16, pero el mismo rango que FP32. Kalamkar et al. (2019) lo explican en el resumen de su estudio: mantener el rango de FP32 es lo que permite que el entrenamiento converja «sin ajustar hiperparámetros», mientras que FP16 sí los requiere, y en sus experimentos de clasificación de imágenes, reconocimiento de voz, modelos de lenguaje, redes generativas y recomendación BF16 alcanzó los resultados de FP32 en el mismo número de iteraciones. Convertir de FP32 a BF16 es además trivial: quedarse con los 16 bits altos y redondear.
+- **TF32.** No es un formato de almacenamiento sino un modo interno de los tensor cores de NVIDIA desde la arquitectura Ampere: los factores de una multiplicación de matrices en FP32 se convierten a 1 + 8 + 10 bits (el rango de FP32 con la precisión de FP16) y se acumula en FP32. En PyTorch lo controla `torch.set_float32_matmul_precision`; verás los <Ref to="m09.tensor-cores">tensor cores</Ref> por dentro más adelante en este módulo.
+- **FP8 E4M3 y E5M2.** Micikevicius et al. (2022, NVIDIA, Arm e Intel) proponen dos codificaciones de 8 bits. E5M2 sigue las reglas de IEEE: es FP16 con 2 bits de fracción, máximo 57 344 y 32 binadas de rango contando los subnormales (menor subnormal $2^{-16}$). E4M3 rompe las reglas para ganar rango: **no tiene infinitos** y solo el patrón `S.1111.111` es NaN, de modo que el exponente máximo vuelve a ser útil. Así gana siete magnitudes (256, 288, ..., 448), su máximo pasa de 240 a **448** y su rango de 17 a 18 binadas (menor normal $2^{-6}$, menor subnormal $2^{-9}$). Recomiendan E4M3 para pesos y activaciones y E5M2 para gradientes, con un factor de escala por tensor que lleve el máximo de cada tensor cerca del máximo del formato, y con ese esquema igualan los resultados de los entrenamientos de 16 bits en CNN, RNN y transformers de hasta 175 000 millones de parámetros sin cambiar ningún hiperparámetro.
+
+<Figure title="Regla de rango y precisión de FP32, BF16, FP16 y FP8" interactive caption="Cada barra es el rango de un formato en escala logarítmica: llena la zona normal, clara la subnormal. La línea vertical es el valor que se guarda; la tabla dice, para cada formato, el valor redondeado, si es normal, subnormal, se anula o desborda, y el error relativo. Empieza con el gradiente de $10^{-8}$: en FP16 se anula y en BF16 no. Sube el factor de escala $2^k$ hasta que FP16 lo guarde: multiplicar por una potencia de 2 solo cambia el exponente, así que no añade error. Prueba después la activación grande, la suma de cuadrados de la motivación y la probabilidad 0.9999.">
+  <FormatRuler client:visible />
+</Figure>
+
+La figura condensa la diferencia práctica. Un gradiente de $10^{-8}$ se anula en FP16, porque está por debajo de la mitad del menor subnormal, y sobrevive en BF16 con un error relativo de $1.2 \times 10^{-3}$. Multiplicar la pérdida por $2^{k}$ multiplica todos los gradientes por lo mismo (la derivada es lineal), los lleva al rango de FP16 y se deshace al final dividiendo por $2^k$: es el **escalado de la pérdida**, imprescindible con FP16 e innecesario con BF16, que ya tiene el rango de FP32. Pero el escalado desplaza una ventana de anchura fija: si los gradientes de un mismo tensor abarcan más binadas de las que caben, algunos se pierden por arriba o por abajo hagas lo que hagas. Y ningún escalado arregla la precisión: $0.9999$ se guarda como $1$ en BF16 y FP16, de modo que $\log(1 - p)$ da $-\infty$; la solución es representar $1 - p$ (o el logit) directamente. El escalado, los pesos maestros en FP32 y las recetas de FP8 se estudian en <Ref to="m21.mixed-precision-training">entrenamiento en precisión mixta</Ref>, <Ref to="m21.loss-scaling">escalado de la pérdida</Ref> y <Ref to="m21.fp8-formats-training">FP8 en entrenamiento</Ref>.
+
+## Implementación desde cero
+
+El laboratorio tiene dos partes. Primero, convertir entre flotantes y bits con `struct`, descodificar cualquier formato, calcular el ulp y el siguiente flotante, y una minicoma flotante genérica con los cuatro modos de redondeo, verificada contra NumPy. Después, simular BF16 y FP8 con NumPy y medir qué les pasa a tensores típicos de una red.
+
+### Bits, campos y valor
+
+`struct.pack("<d", x)` da los 8 bytes de un `float64` y `struct.unpack("<Q", ...)` los reinterpreta como entero sin signo: es la forma portátil de ver los bits. Con desplazamientos y máscaras se separan los campos, y la tabla de la definición se convierte en cuatro líneas. `math.ldexp(M, k)` calcula $M \cdot 2^k$ exactamente.
+
+```python run title="Descodificador IEEE 754 genérico"
+import math
+import struct
+import numpy as np
+
+def f64_to_bits(x):
+    return struct.unpack("<Q", struct.pack("<d", x))[0]
+
+def bits_to_f64(b):
+    return struct.unpack("<d", struct.pack("<Q", b))[0]
+
+def f32_to_bits(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+def fields(b, ebits, mbits):
+    """(signo, exponente almacenado E, fracción F) del patrón b."""
+    return b >> (ebits + mbits), (b >> mbits) & ((1 << ebits) - 1), b & ((1 << mbits) - 1)
+
+def decode(b, ebits, mbits):
+    """Valor exacto del patrón b en un formato IEEE binario con ebits de exponente y mbits de fracción."""
+    s, E, F = fields(b, ebits, mbits)
+    bias = (1 << (ebits - 1)) - 1
+    sign = -1.0 if s else 1.0
+    if E == (1 << ebits) - 1:                          # exponente todo a unos: inf o NaN
+        return sign * math.inf if F == 0 else math.nan
+    if E == 0:                                         # subnormal (o cero): 0.F · 2^(1 - bias)
+        return sign * math.ldexp(F, 1 - bias - mbits)
+    return sign * math.ldexp((1 << mbits) | F, E - bias - mbits)   # normal: 1.F · 2^(E - bias)
+
+def show(x):
+    b = f64_to_bits(x)
+    s, E, F = fields(b, 11, 52)
+    print(f"{x!r:>24}  s={s}  E={E:4d} (e={E - 1023:5d})  F={F:013x}  hex={x.hex()}")
+
+for x in [1.0, 0.1, -2.5, 5e-324, float("inf")]:
+    show(x)
+
+# pi en binary32, como en el ejemplo a mano
+b = f32_to_bits(math.pi)
+print(f"\npi en binary32: {b:032b} = 0x{b:08X} ->", decode(b, 8, 23))
+
+# comprobación exhaustiva: los 65536 patrones de binary16 frente a NumPy
+todos = np.arange(1 << 16, dtype=np.uint16)
+ref = todos.view(np.float16).astype(np.float64)
+mio = np.array([decode(int(k), 5, 10) for k in range(1 << 16)])
+iguales = (mio == ref) | (np.isnan(mio) & np.isnan(ref))
+print("binary16: patrones descodificados igual que NumPy:", int(iguales.sum()), "de", len(todos))
+```
+
+La línea de `0.1` muestra la fracción `999999999999a`: el bloque periódico `1001` (en hexadecimal, 9) repetido y redondeado hacia arriba en el último dígito, `a` en lugar de `9`. La de `5e-324` tiene $E = 0$ y $F = 1$: el menor subnormal, $2^{-1074}$. Y el descodificador coincide con NumPy en los 65 536 patrones de binary16, NaN incluidos.
+
+### Siguiente flotante y ulp
+
+El orden de los patrones da el siguiente flotante sin ninguna aritmética real: sumar 1 al patrón de un positivo, restar 1 al de un negativo. El ulp sale del exponente que devuelve `math.frexp`.
+
+```python run title="Siguiente flotante y ulp, contra NumPy"
+def next_up(x):
+    """Menor float64 estrictamente mayor que x (x finito o -inf)."""
+    if x != x or x == math.inf:
+        return x
+    if x == 0.0:
+        return 5e-324                         # el menor subnormal positivo, venga de +0 o de -0
+    b = f64_to_bits(x)
+    return bits_to_f64(b + 1 if x > 0 else b - 1)   # los positivos crecen con el patrón; los negativos, al revés
+
+def ulp(x):
+    """Espaciado de la binada de x: 2^(max(e, emin) - 52)."""
+    x = abs(x)
+    if x == 0.0:
+        return 5e-324
+    e = math.frexp(x)[1] - 1                  # x = m · 2^e con 1 <= m < 2
+    return math.ldexp(1.0, max(e, -1022) - 52)
+
+rng = np.random.default_rng(0)
+xs = np.concatenate([rng.standard_normal(3000) * 10.0 ** rng.integers(-300, 300, 3000),
+                     [0.0, -0.0, 1.0, 2.0 ** -1022, 5e-324, -5e-324, 1.7976931348623157e308]])
+with np.errstate(over="ignore"):
+    ok_next = all(next_up(float(x)) == np.nextafter(x, np.inf) for x in xs)
+    ok_ulp = all(ulp(float(x)) == np.spacing(abs(x)) for x in xs if np.isfinite(np.spacing(abs(x))))
+print("next_up coincide con np.nextafter:", ok_next, "  ulp coincide con np.spacing:", ok_ulp)
+print("ulp(1) =", ulp(1.0), " ulp(1e16) =", ulp(1e16), " ulp(5e-324) =", ulp(5e-324))
+print("1 + 2**-52 es el siguiente a 1:", next_up(1.0) == 1 + 2 ** -52)
+
+fi = np.finfo(np.float64)                     # y frente a las constantes de np.finfo
+print("ulp(1) == finfo.eps:", ulp(1.0) == fi.eps,
+      "  next_up(0) == finfo.smallest_subnormal:", next_up(0.0) == fi.smallest_subnormal,
+      "  next_up(finfo.smallest_subnormal * (2**52 - 1)) == finfo.smallest_normal:",
+      next_up(fi.smallest_subnormal * (2 ** 52 - 1)) == fi.smallest_normal,
+      "  next_up(finfo.max) == inf:", next_up(float(fi.max)) == math.inf)
+```
+
+`np.spacing(x)` es la distancia de $|x|$ al siguiente flotante en dirección contraria a 0, que coincide con el ulp de la definición incluso en las potencias de 2 (donde el espaciado por debajo es la mitad). `ulp(1e16)` vale 2: el dato que necesitarás en uno de los ejercicios.
+
+### Una minicoma flotante con cuatro modos de redondeo
+
+La clase siguiente implementa el redondeo de la definición para cualquier formato tipo IEEE con `ebits` de exponente y `mbits` de fracción. Trabaja con `Fraction`, así que el «resultado exacto» que el estándar pide redondear es de verdad exacto. El algoritmo es la demostración del teorema hecha código: encontrar la binada de $|x|$, tomar como cuanto su ulp ($2^{\max(e, e_{\min}) - m}$, que cubre también los subnormales), dividir, decidir con el resto y detectar el desbordamiento.
+
+```python run title="MiniFloat(1, 4, 3) y su verificación"
+from fractions import Fraction
+
+class MiniFloat:
+    """Coma flotante binaria tipo IEEE: 1 bit de signo, ebits de exponente y mbits de fracción."""
+
+    MODES = ("RNE", "RZ", "RU", "RD")   # al más cercano par, hacia cero, hacia +inf, hacia -inf
+
+    def __init__(self, ebits=4, mbits=3):
+        self.ebits, self.mbits = ebits, mbits
+        self.p = mbits + 1                               # precisión, con el bit implícito
+        self.bias = (1 << (ebits - 1)) - 1
+        self.emin, self.emax = 1 - self.bias, (1 << ebits) - 2 - self.bias
+        self.max = Fraction((1 << self.p) - 1, 1 << mbits) * Fraction(2) ** self.emax
+
+    def round(self, x, mode="RNE"):
+        """Redondea el real x (float, int o Fraction) al formato. Devuelve un Fraction exacto o ±inf."""
+        x = Fraction(x)
+        if x == 0:
+            return x
+        s, a = (1, x) if x > 0 else (-1, -x)
+        e = a.numerator.bit_length() - a.denominator.bit_length()   # 2^e <= a < 2^(e+1), corrigiendo abajo
+        if Fraction(2) ** e > a:
+            e -= 1
+        q = Fraction(2) ** (max(e, self.emin) - self.mbits)   # cuanto: ulp de la binada (o de los subnormales)
+        n, r = divmod(a, q)                                   # a = n·q + r con 0 <= r < q
+        if r:
+            if mode == "RNE":
+                n += r > q / 2 or (r == q / 2 and n % 2 == 1)
+            elif mode == "RU":
+                n += s > 0
+            elif mode == "RD":
+                n += s < 0
+        v = n * q
+        if v > self.max:                                      # desbordamiento
+            hacia_inf = mode == "RNE" or (mode == "RU" and s > 0) or (mode == "RD" and s < 0)
+            return s * math.inf if hacia_inf else s * self.max
+        return s * v
+
+    def decode(self, b):
+        v = decode(b, self.ebits, self.mbits)
+        return v if not math.isfinite(v) else Fraction(v)
+
+    def values(self):
+        """Todos los valores finitos no negativos, en orden (el patrón crece con el valor)."""
+        n = 1 << (self.ebits + self.mbits)
+        return [v for v in (self.decode(b) for b in range(n)) if v == v and abs(v) != math.inf]
+
+mf = MiniFloat(4, 3)
+vals = mf.values()
+print(f"MiniFloat(4, 3): p = {mf.p}, emin = {mf.emin}, emax = {mf.emax}, máximo = {mf.max}")
+print("finitos no negativos:", len(vals), "  finitos en total (con -0):", 2 * len(vals))
+binadas = {"subnormales": [v for v in vals if 0 < v < Fraction(2) ** mf.emin]}
+for e in [mf.emin, 0, mf.emax]:
+    binadas[f"[2^{e}, 2^{e + 1})"] = [v for v in vals if Fraction(2) ** e <= v < Fraction(2) ** (e + 1)]
+for nombre, b in binadas.items():
+    print(f"  {nombre:>14}: {len(b)} valores, espaciado {b[1] - b[0]}:", [str(v) for v in b[:4]], "...")
+
+# con (5, 10) debe redondear igual que np.float16, y con (8, 23) igual que np.float32
+xs16 = np.concatenate([rng.standard_normal(1500) * 10.0 ** rng.uniform(-9, 5, 1500), [2.0 ** -25, 3 * 2.0 ** -25, 65519.99, 65520.0]])
+h = MiniFloat(5, 10)
+with np.errstate(over="ignore"):
+    ok16 = all(float(h.round(float(x))) == float(np.float16(x)) for x in xs16)
+xs32 = rng.standard_normal(800) * 10.0 ** rng.uniform(-44, 38, 800)
+f = MiniFloat(8, 23)
+ok32 = all(float(f.round(float(x))) == float(np.float32(x)) for x in xs32)
+print("\nMiniFloat(5, 10) == np.float16:", ok16, "   MiniFloat(8, 23) == np.float32:", ok32)
+fh = np.finfo(np.float16)
+print("máximo, menor normal y menor subnormal de MiniFloat(5, 10) == np.finfo(np.float16):",
+      [float(h.max), 2.0 ** h.emin, 2.0 ** (h.emin - h.mbits)] == [float(fh.max), float(fh.smallest_normal), float(fh.smallest_subnormal)])
+```
+
+`MiniFloat(4, 3)` tiene 240 valores finitos (los 256 patrones menos los 16 con exponente `1111`), máximo 240 y siete subnormales con el mismo espaciado, $1/512$, que la primera binada normal. La parte importante es la última: la misma clase, con los parámetros de binary16 y binary32, redondea exactamente igual que NumPy en todos los valores probados, incluidos los empates delicados de la zona subnormal ($2^{-25}$, a medio camino entre 0 y el menor subnormal $2^{-24}$, se anula; $3 \times 2^{-25}$, a medio camino entre uno y dos subnormales mínimos, sube a $2^{-23}$) y el umbral de desbordamiento ($65\,519.99$ baja a 65 504; $65\,520$ es un empate cuyo vecino par está por encima del máximo, así que desborda a $\infty$). Eso es lo que significa que el redondeo de IEEE está completamente especificado.
+
+Con los modos dirigidos se obtiene lo prometido en la sección de redondeo: sumar diez veces $0.1$ en binary32 hacia $-\infty$ y hacia $+\infty$ da un intervalo que contiene con certeza la suma exacta, que es 1.
+
+```python run title="Redondeo dirigido: un intervalo garantizado"
+f32 = MiniFloat(8, 23)
+lo = hi = cerca = Fraction(0)
+for _ in range(10):
+    lo = f32.round(lo + f32.round(Fraction(1, 10), "RD"), "RD")
+    hi = f32.round(hi + f32.round(Fraction(1, 10), "RU"), "RU")
+    cerca = f32.round(cerca + f32.round(Fraction(1, 10)))
+print("suma de diez 0.1 en binary32:")
+print("  hacia -inf:", float(lo), "  al más cercano:", float(cerca), "  hacia +inf:", float(hi))
+print("  ¿el intervalo contiene 1?", lo <= 1 <= hi, "  anchura:", float(hi - lo), "=", (hi - lo) / Fraction(2) ** -23, "ulp(1)")
+```
+
+El resultado al más cercano, $1.0000001192\ldots$, se ha pasado de 1 en un ulp; el intervalo $[0.99999982, 1.00000024]$ lo contiene, con una anchura de $3.5$ ulp. La aritmética de intervalos hace esto con cada operación de un algoritmo y devuelve resultados con garantía, a cambio de intervalos que pueden crecer muy deprisa.
+
+### Simular bfloat16 y FP8 con NumPy
+
+NumPy no tiene `bfloat16` ni FP8, pero se simulan fácilmente. BF16 son los 16 bits altos de un `float32`: se reinterpreta el array como `uint32` y se redondea al más cercano par sumando `0x7FFF` más el último bit que se conserva antes de truncar (si lo descartado es exactamente `0x8000`, el empate sube solo si el bit conservado es 1). Los FP8 tienen tan pocos valores que basta una tabla ordenada y `np.searchsorted`; el desbordamiento se trata añadiendo al final de la tabla un valor «virtual», el que seguiría al máximo, de modo que la regla de empate al par decide también el umbral de desbordamiento.
+
+```python run title="BF16 por bits y FP8 por tablas"
+def to_bf16(x):
+    """Redondea un array float32 a bfloat16 (al más cercano par) y lo devuelve como float32."""
+    x = np.asarray(x, dtype=np.float32)
+    u = x.view(np.uint32).astype(np.uint64)
+    lsb = (u >> 16) & 1                        # último bit que se conserva: decide los empates
+    r = ((u + 0x7FFF + lsb) >> 16) << 16       # sumar medio ulp (menos 1 si el conservado es par) y truncar
+    out = r.astype(np.uint32).view(np.float32)
+    return np.where(np.isnan(x), np.float32(np.nan), out)
+
+def fp8_table(ebits, mbits, fn):
+    """Valores no negativos de un FP8 en orden de patrón, más el valor «virtual» que seguiría al máximo."""
+    bias = (1 << (ebits - 1)) - 1
+    vals = []
+    for b in range(1 << (ebits + mbits)):          # patrones con signo +, en orden creciente
+        E, F = b >> mbits, b & ((1 << mbits) - 1)
+        if E == (1 << ebits) - 1 and (not fn or F == (1 << mbits) - 1):
+            break                                  # E5M2: inf y NaN; E4M3: solo S.1111.111 es NaN
+        vals.append(math.ldexp(F, 1 - bias - mbits) if E == 0 else math.ldexp((1 << mbits) | F, E - bias - mbits))
+    return np.array(vals + [vals[-1] + (vals[-1] - vals[-2])])   # redondear al virtual es desbordar
+
+E4M3 = fp8_table(4, 3, fn=True)                     # sin infinitos: desbordar da NaN
+E5M2 = fp8_table(5, 2, fn=False)                    # IEEE: desbordar da inf
+print("E4M3: máximo", E4M3[-2], " menor normal", E4M3[8], " menor subnormal", E4M3[1], " valores >= 0:", len(E4M3) - 1)
+print("E5M2: máximo", E5M2[-2], " menor normal", E5M2[4], " menor subnormal", E5M2[1], " valores >= 0:", len(E5M2) - 1)
+
+def to_fp8(x, table, overflow):
+    """Redondeo al más cercano par a la tabla (índice par = patrón par). overflow: np.inf o np.nan."""
+    x = np.asarray(x, dtype=np.float64)
+    a = np.abs(x)
+    i = np.clip(np.searchsorted(table, a), 1, len(table) - 1)   # table[i-1] < a <= table[i]
+    lo, hi = table[i - 1], table[i]
+    up = (a - lo > hi - a) | ((a - lo == hi - a) & ((i - 1) % 2 == 1))
+    idx = np.where(up, i, i - 1)
+    v = np.where(a >= table[-1], len(table) - 1, idx)            # por encima del virtual: también desborda
+    out = np.where(v == len(table) - 1, overflow, table[v])
+    return np.where(np.isnan(x), np.nan, np.copysign(out, x))
+
+print("\n464 en E4M3 ->", to_fp8(464.0, E4M3, np.nan), "  470 ->", to_fp8(470.0, E4M3, np.nan),
+      "  61440 en E5M2 ->", to_fp8(61440.0, E5M2, np.inf))
+print("0.1 en BF16 ->", to_bf16(np.float32(0.1)), "   0.9999 ->", to_bf16(np.float32(0.9999)), "   7e4 ->", to_bf16(np.float32(7e4)))
+
+# comprobación cruzada con MiniFloat, una implementación independiente
+xs = (rng.standard_normal(1500) * 10.0 ** rng.uniform(-30, 30, 1500)).astype(np.float32)
+bf = MiniFloat(8, 7)
+print("\nto_bf16 == MiniFloat(8, 7):", all(float(bf.round(float(x))) == float(y) for x, y in zip(xs, to_bf16(xs))))
+x8 = rng.standard_normal(1500) * 10.0 ** rng.uniform(-3, 2, 1500)
+m52 = MiniFloat(5, 2)
+print("to_fp8(E5M2) == MiniFloat(5, 2):", all(float(m52.round(float(x))) == float(y) for x, y in zip(x8, to_fp8(x8, E5M2, np.inf))))
+```
+
+Las tablas reproducen la tabla 1 de Micikevicius et al.: E4M3 con máximo 448, menor normal $2^{-6}$ y menor subnormal $2^{-9}$; E5M2 con máximo 57 344, menor normal $2^{-14}$ y menor subnormal $2^{-16}$. Los empates del borde se resuelven distinto en cada uno, y la regla es la misma: 464 está a medio camino entre 448 (fracción `110`, par) y el virtual 480, así que queda en 448, mientras que 470 ya pasa del punto medio y desborda a NaN; en E5M2, 61 440 es el punto medio entre 57 344 (fracción `11`, impar) y $2^{16}$, así que el empate sube y desborda a $\infty$. Son exactamente los resultados de las conversiones de PyTorch, como comprueba la celda local de la sección siguiente. Las dos simulaciones coinciden con `MiniFloat` en todos los valores probados.
+
+Ahora el experimento. Se cuantizan tres tensores con un modelo explícito de cada uno: pesos $\Normal(0, 0.02^2)$, la escala habitual de inicialización de un transformer; gradientes con magnitud log-uniforme entre $10^{-12}$ y $10^{-2}$ (diez órdenes de magnitud, como los de las distintas capas de una red profunda), y activaciones $\Normal(0, 30^2)$ con 20 valores atípicos multiplicados por 3000. Para cada formato se mide cuántos valores desbordan, qué fracción se anula, qué fracción queda subnormal y el error relativo mediano del resto, sin escala y con una escala por tensor: la potencia de 2 que lleva el máximo del tensor justo por debajo del máximo del formato.
+
+```python run title="Cuantizar pesos, gradientes y activaciones"
+FORMATOS = {   # nombre: (cuantizar, menor normal, mayor finito)
+    "FP16": (lambda x: x.astype(np.float16).astype(np.float64), 2.0 ** -14, 65504.0),
+    "BF16": (lambda x: to_bf16(x.astype(np.float32)).astype(np.float64), 2.0 ** -126, float(to_bf16(np.float32(3.38e38)))),
+    "E5M2": (lambda x: to_fp8(x, E5M2, np.inf), 2.0 ** -14, 57344.0),
+    "E4M3": (lambda x: to_fp8(x, E4M3, np.nan), 2.0 ** -6, 448.0),
+}
+
+def informe(nombre, x):
+    print(f"\n{nombre}: {x.size} valores, |x| entre {np.abs(x).min():.1e} y {np.abs(x).max():.1e}")
+    print(f"  {'formato':7} {'escala':>7} {'desbordan':>10} {'se anulan':>10} {'subnormales':>12} {'err. rel. mediano':>18}")
+    for f, (q, tiny, big) in FORMATOS.items():
+        escalas = [1.0] if f == "BF16" else [1.0, 2.0 ** np.floor(np.log2(big / np.abs(x).max()))]
+        for s in escalas:                                  # potencia de 2: escalar y desescalar es exacto
+            with np.errstate(over="ignore", invalid="ignore"):
+                y = q(x * s) / s
+            over = ~np.isfinite(y)
+            zero = (y == 0) & (x != 0)
+            sub = np.isfinite(y) & (y != 0) & (np.abs(y * s) < tiny)
+            ok = np.isfinite(y) & (y != 0)
+            rel = np.median(np.abs(y[ok] - x[ok]) / np.abs(x[ok]))
+            print(f"  {f if s == escalas[0] else '':7} {'2^%d' % np.log2(s):>7} {int(over.sum()):10d} {zero.mean():10.1%} {sub.mean():12.1%} {rel:18.2e}")
+
+rng = np.random.default_rng(1)
+W = rng.normal(0.0, 0.02, size=65536)                                    # pesos de una capa
+g = rng.choice([-1.0, 1.0], 65536) * 10.0 ** rng.uniform(-12, -2, 65536)  # modelo de gradientes: |g| log-uniforme
+a = rng.standard_normal(65536) * 30.0                                    # activaciones...
+a[rng.choice(65536, 20, replace=False)] *= 3000.0                        # ...con 20 valores atípicos
+
+informe("pesos N(0, 0.02²)", W)
+informe("gradientes, |g| log-uniforme en [1e-12, 1e-2]", g)
+informe("activaciones N(0, 30²) con 20 atípicos x3000", a)
+```
+
+Lo que dice la tabla, fila a fila:
+
+- **La precisión de cada formato se ve en el error mediano**, que cuando no hay subnormales ronda $0.35\,u$ en todos: $1.7 \times 10^{-4}$ en FP16 ($u = 4.9 \times 10^{-4}$), $1.35 \times 10^{-3}$ en BF16 ($u = 3.9 \times 10^{-3}$), $2.2 \times 10^{-2}$ en E4M3 ($u = 6.25 \times 10^{-2}$) y $4.3 \times 10^{-2}$ en E5M2 ($u = 0.125$). La cota $u$ solo se roza en el primer hueco de cada binada (el diente más alto de la figura de juguete); el valor típico es bastante menor.
+- **Los pesos en E4M3 sin escala son un desastre silencioso**: con desviación 0.02 y menor normal $2^{-6} \approx 0.0156$, la mitad de los pesos (50.1 %) quedan subnormales y un 3.9 % se anulan. Multiplicar por $2^{12}$ los lleva al rango normal y el error mediano baja a $2.2 \times 10^{-2}$, mejor que E5M2: con el rango resuelto por la escala, el bit de fracción extra de E4M3 vale más que el de exponente. Es la razón de la recomendación de Micikevicius et al.
+- **Los gradientes muestran el problema del rango.** Sin escala, FP16 anula el 44.5 % (todos los de magnitud menor que $2^{-25}$: en escala logarítmica, la fracción $(\log_{10} 2^{-25} + 12)/10$) y E5M2 el 69 %; BF16 no pierde ninguno. Con la escala $2^{22}$, FP16 ya no anula nada, aunque deja un 11.5 % de subnormales; E5M2 aún pierde un 2.6 % y E4M3 un 44.5 %: diez órdenes de magnitud son unas 33 binadas, más de las 32 de E5M2 y muchas más de las 18 de E4M3. Ninguna escala por tensor hace caber lo que no cabe.
+- **Los atípicos rompen la escala.** Sin escala, desbordan 13 de los 20 atípicos en FP16 y en E5M2, los 20 en E4M3 y ninguno en BF16. En E4M3, escalar para que quepan (por $2^{-9}$) empuja hacia abajo todo lo demás: un 1.3 % se anula y un 18.7 % queda subnormal. Un puñado de valores grandes estropea la cuantización de todo el tensor; las soluciones (escalado por bloques, suavizar los atípicos) son parte de <Ref to="m21.fine-grained-block-scaling">el escalado por bloques</Ref> y de la cuantización.
+
+## En las librerías
+
+Todo lo anterior está en las librerías estándar, y conviene saber leerlo.
+
+| Herramienta | Qué da |
+|---|---|
+| `np.finfo(t)` | `eps` ($\eps$), `epsneg` ($\eps/2$, distancia de 1 al anterior), `smallest_normal`, `smallest_subnormal`, `max`, `nmant` ($t$), `bits` |
+| `np.nextafter(x, y)`, `math.nextafter` | el flotante siguiente a `x` en dirección a `y` |
+| `np.spacing(x)`, `math.ulp(x)` | el ulp de `x` |
+| `float.hex`, `float.fromhex` | el valor exacto en notación hexadecimal: significando y exponente sin redondeo decimal |
+| `x.as_integer_ratio()`, `Fraction(x)`, `Decimal(x)` | el valor exacto como racional o con todas sus cifras decimales |
+| `struct.pack`, `arr.view(np.uint32)` | los bits |
+| `torch.finfo(t)` | lo mismo para `float16`, `bfloat16`, `float8_e4m3fn`, `float8_e5m2` |
+
+```python run title="np.finfo, nextafter, spacing, float.hex y struct"
+import math
+import struct
+import numpy as np
+
+for t in (np.float16, np.float32, np.float64):
+    fi = np.finfo(t)
+    print(f"{t.__name__:8} bits={fi.bits:2d}  nmant={fi.nmant:2d}  eps={fi.eps:.3e}  epsneg={fi.epsneg:.3e}  "
+          f"smallest_normal={fi.smallest_normal:.3e}  smallest_subnormal={fi.smallest_subnormal:.3e}  max={fi.max:.4e}")
+
+print("\nnp.nextafter(1, 2) - 1 =", np.nextafter(1.0, 2.0) - 1, "  1 - np.nextafter(1, 0) =", 1 - np.nextafter(1.0, 0.0))
+print("np.spacing:", np.spacing(np.float64(1.0)), np.spacing(np.float32(1.0)), np.spacing(np.float16(1000)), np.spacing(1e16))
+print("math.ulp(1e16) =", math.ulp(1e16), "  math.nextafter(1, 0) =", math.nextafter(1.0, 0.0))
+
+print("\n(0.1).hex() =", (0.1).hex(), "   float.fromhex('0x1.8p-1') =", float.fromhex("0x1.8p-1"))
+print("(0.1).as_integer_ratio() =", (0.1).as_integer_ratio())
+print("struct, 0.1 como float32:", struct.pack(">f", 0.1).hex(), "  como float64:", struct.pack(">d", 0.1).hex())
+print("vista de bits en NumPy:", hex(np.float32(0.1).view(np.uint32)), "   y al revés:", np.uint32(0x3F800000).view(np.float32))
+print("repr(0.1) =", repr(0.1), "  pero f'{0.1:.20f}' =", f"{0.1:.20f}")
+```
+
+La última línea explica por qué `0.1` «parece» exacto: `repr` imprime la cadena decimal **más corta** que, leída de nuevo, da el mismo flotante, que para $\mathrm{fl}(0.1)$ es `0.1`. Con 20 decimales aparece la verdad. `epsneg` es $\eps/2$ porque por debajo de 1 empieza otra binada con la mitad de espaciado. Y `0x3F800000` es el patrón de $1.0$ en binary32: exponente sesgado 127 y fracción nula.
+
+La celda siguiente necesita PyTorch y se ejecuta en tu máquina. Imprime `torch.finfo` de los cinco formatos de la lección, convierte los valores de la regla, provoca un NaN en un `backward` y lo localiza con `torch.autograd.detect_anomaly`, muestra `torch.set_flush_denormal` y mide cuánto más lenta es tu CPU con subnormales.
+
+```python run runtime=local title="PyTorch: formatos, NaN en el backward y subnormales"
+import time
+import warnings
+import numpy as np
+import torch
+
+for t in (torch.float32, torch.bfloat16, torch.float16, torch.float8_e5m2, torch.float8_e4m3fn):
+    fi = torch.finfo(t)
+    print(f"{str(t):22} bits={fi.bits:2d}  eps={fi.eps:.3e}  tiny={fi.tiny:.3e}  max={fi.max:.4e}")
+
+x = torch.tensor([1e-8, 7e4, 0.9999, 464.0, 470.0, 61440.0], dtype=torch.float32)
+for t in (torch.bfloat16, torch.float16, torch.float8_e5m2, torch.float8_e4m3fn):
+    print(f"{str(t):22}", x.to(t).float().tolist())
+
+# un NaN que nace en el backward: d sqrt(w)/dw en w = 0 es inf, e inf · 0 = NaN
+w = torch.tensor([0.0, 4.0], requires_grad=True)
+(torch.sqrt(w) * torch.tensor([0.0, 1.0])).sum().backward()
+print("\ngradiente:", w.grad.tolist(), "  ¿finito?", torch.isfinite(w.grad).tolist())
+w.grad = None
+warnings.filterwarnings("ignore")                # detect_anomaly avisa de que es lento; aquí lo sabemos
+with torch.autograd.detect_anomaly():
+    try:
+        (torch.sqrt(w) * torch.tensor([0.0, 1.0])).sum().backward()
+    except RuntimeError as e:
+        print("detect_anomaly:", str(e).splitlines()[0])
+
+# flush-to-zero en la CPU
+print("\nset_flush_denormal disponible:", torch.set_flush_denormal(True))
+print("1e-310 con flush:", torch.tensor([1e-310], dtype=torch.float64).item())
+torch.set_flush_denormal(False)
+print("1e-310 sin flush:", torch.tensor([1e-310], dtype=torch.float64).item())
+
+# ¿son lentos los subnormales en esta CPU?
+n = 2_000_000
+def mejor(a, b, k=7):
+    ts = []
+    for _ in range(k):
+        t0 = time.perf_counter()
+        a * b
+        ts.append(time.perf_counter() - t0)
+    return min(ts)
+t_norm = mejor(np.full(n, 1e-300), np.full(n, 0.5))
+t_sub = mejor(np.full(n, 1e-310), np.full(n, 0.5))
+print(f"multiplicar {n} subnormales frente a {n} normales: {t_sub / t_norm:.1f} veces más tiempo")
+```
+
+PyTorch coincide con las simulaciones del laboratorio: $10^{-8}$ se anula en FP16 y en los dos FP8, $7 \times 10^4$ desborda a $\infty$ en FP16 y E5M2 y a NaN en E4M3, $0.9999$ se convierte en 1 en todos los formatos de 16 y 8 bits, y los empates del borde caen como en `to_fp8`: en E4M3, 464 queda en 448 y 470 es NaN; en E5M2, 61 440 desborda a $\infty$. El NaN del `backward` es instructivo: el forward no tiene ningún problema ($\sqrt{0} \cdot 0 = 0$), pero la derivada de $\sqrt{w}$ en 0 es $\infty$ y la regla de la cadena la multiplica por 0. `detect_anomaly` señala la operación culpable, `SqrtBackward0`. El cociente de tiempos de la última línea depende de tu CPU: en la CPU Intel reciente en la que se preparó esta lección, multiplicar subnormales salió varias veces más lento; en otras puede no haber diferencia.
+
+## Errores típicos
+
+<Warning title="Comparar flotantes con ==">
+`0.1 + 0.2 == 0.3` es falso, y una suma acumulada en un bucle rara vez coincide con su fórmula cerrada. Usa una tolerancia relativa adaptada al número de operaciones y, si el valor esperado puede ser 0, una absoluta en la escala del problema: `math.isclose(a, b, rel_tol=..., abs_tol=...)` o `np.isclose`, sabiendo que este último tiene `atol=1e-8` por defecto y considera «cercanos» $10^{-10}$ y $2 \times 10^{-10}$. Reserva `==` para valores que sabes exactos (enteros pequeños, fracciones diádicas).
+</Warning>
+
+<Warning title="Confundir épsilon, unidad de redondeo y espaciado">
+En `float64`, $\eps = 2^{-52}$ es la distancia de 1 al siguiente flotante y $u = 2^{-53}$ la cota del error relativo de redondeo al más cercano. Ninguno es la separación absoluta entre flotantes en general: el ulp crece con $|x|$, vale 2 cerca de $10^{16}$ y es diminuto cerca de 0. Sumar $10^{-16}$ a $1$ no cambia nada; sumarlo a $10^{-10}$ sí.
+</Warning>
+
+<Warning title="Usar FP16 para valores grandes">
+El máximo de FP16 es 65 504. Una suma de cuadrados, una varianza, un producto escalar largo o un `exp` de un logit moderado lo superan enseguida y producen $\infty$, que se convierte en NaN dos operaciones después. Acumula en FP32, normaliza antes de elevar al cuadrado y usa BF16 cuando el rango importe más que la precisión.
+</Warning>
+
+<Warning title="Olvidar los subnormales">
+En muchas CPU una operación con subnormales es mucho más lenta que con normales (mide la tuya con la celda local), y muchas GPU y modos de compilación rápida los anulan (flush-to-zero), con lo que valores pequeños pero no nulos pasan a ser 0 y $x \neq y$ deja de implicar $x - y \neq 0$. Si un algoritmo depende de valores cerca del menor normal, reescálalo.
+</Warning>
+
+<Warning title="Dejar que un NaN se propague en silencio">
+Un NaN contamina todo lo que toca y no lanza ninguna excepción en NumPy ni en PyTorch: un entrenamiento puede seguir horas con la pérdida en NaN y los pesos destruidos. Comprueba `np.isfinite(loss)` o `torch.isfinite(loss)` en cada paso, guarda puntos de control, y cuando aparezca, localiza su origen con `torch.autograd.detect_anomaly()` (solo mientras depuras: es lento). Las técnicas para rastrearlos están en <Ref to="m00.nan-inf-tracing">rastreo de NaN e Inf</Ref>.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="flotantes-entre-1-y-2" title="¿Cuántos flotantes hay entre 1 y 2?" difficulty={1} question="¿Cuántos números binary64 hay en el intervalo $[1, 2)$?" answer={4503599627370496} rtol={1e-17} hints={["En $[1, 2)$ todos los números tienen el mismo exponente, $e = 0$.", "Con el exponente fijo, el número solo depende de los 52 bits de la fracción."]} solution="En $[1, 2)$ el exponente es $e = 0$ y el número es $(1.f)_2$, con $f$ cualquiera de los $2^{52}$ patrones de 52 bits. Hay $2^{52} = 4\,503\,599\,627\,370\,496$ flotantes, separados por $\eps = 2^{-52}$. En cada binada hay los mismos $2^{52}$: en $[2^{100}, 2^{101})$ también, pero separados por $2^{48}$." commonMistakes={{ "9007199254740992": "Ese es $2^{53}$: has contado el bit implícito como si se pudiera elegir. En los números normales vale siempre 1.", "4503599627370495": "Has excluido uno de más: el 1 está en el intervalo y corresponde a la fracción nula.", "18446744073709551616": "Ese es $2^{64}$, el número total de patrones de 64 bits, no los de una binada." }} />
+
+<NumericExercise id="u-bfloat16" title="La unidad de redondeo de bfloat16" difficulty={1} question="bfloat16 tiene 7 bits de fracción. ¿Cuánto vale su unidad de redondeo $u$ con redondeo al más cercano?" answer={0.00390625} rtol={1e-9} hints={["La precisión $p$ cuenta también el bit implícito.", String.raw`Con redondeo al más cercano, $u$ es la mitad de $\eps$.`]} solution="La precisión es $p = 7 + 1 = 8$, así que $\eps = 2^{1-p} = 2^{-7} = 0.0078125$ y $u = \eps/2 = 2^{-8} = 0.00390625$. Cualquier número del rango normal se guarda en BF16 con un error relativo menor que un 0.4 %: menos de tres cifras decimales significativas." commonMistakes={{ "0.0078125": String.raw`Ese es $\eps = 2^{-7}$, la distancia de 1 al siguiente BF16. Con redondeo al más cercano el error es como mucho la mitad.`, "0.001953125": "Es $2^{-9}$: has tomado $p = 9$, o has dividido dos veces por 2.", "0.00048828125": String.raw`Ese es el $u$ de FP16 ($2^{-11}$), que tiene 10 bits de fracción, no 7.` }} />
+
+<NumericExercise id="descodificar-c1480000" title="Descodifica un patrón" difficulty={1} question="¿Qué número representa el patrón binary32 `0xC1480000`?" answer={-12.5} rtol={1e-9} hints={["Escribe los 32 bits: `1100 0001 0100 1000 0000 ...`.", "Separa 1 bit de signo, 8 de exponente y 23 de fracción, y resta el sesgo 127."]} solution="En binario, `1 10000010 10010000000000000000000`. El signo es 1 (negativo); $E = 130$, así que $e = 130 - 127 = 3$; la fracción es $(0.1001)_2 = 0.5625$. El valor es $-(1.5625) \times 2^3 = -12.5$." commonMistakes={{ "12.5": "Falta el signo: el primer bit es 1.", "-25": "Has usado $e = 4$: el sesgo de binary32 es 127, no 126.", "-6.25": "Has usado $e = 2$, quizá restando 128 en lugar de 127.", "-4.5": "Has olvidado el bit implícito: el significando es $1.5625$, no $0.5625$." }} />
+
+<NumericExercise id="maximo-fp16" title="El máximo de FP16" difficulty={2} question="Calcula el mayor número finito de binary16 (5 bits de exponente, 10 de fracción) a partir de la definición." answer={65504} rtol={1e-9} hints={["El exponente todo a unos está reservado: ¿cuál es el mayor exponente almacenado de un número normal?", "El mayor significando es $(1.1111111111)_2$."]} solution="El sesgo es $2^4 - 1 = 15$ y el mayor exponente almacenado normal es $E = 30$ (el 31 es para $\infty$ y NaN), así que $e_{\max} = 15$. El mayor significando es $2 - 2^{-10}$. El máximo es $(2 - 2^{-10}) \times 2^{15} = 65536 - 32 = 65\,504$." commonMistakes={{ "65536": "Ese es $2^{16}$: has tomado el significando como 2. El mayor significando es $2 - 2^{-10}$.", "131008": String.raw`Has usado $E = 31$ como exponente normal; en IEEE está reservado para $\infty$ y NaN.`, "65535": "Es el mayor entero de 16 bits sin signo, no el mayor binary16.", "32752": String.raw`Has usado $e_{\max} = 14$: con sesgo 15, el exponente almacenado 30 da $e = 15$.` }} />
+
+<Quiz id="uno-mas-diez-a-la-16" title="Sumar 1 a 10¹⁶" difficulty={2} question="Con `x = 1e16` en `float64` y redondeo al más cercano par, ¿cuánto vale `(x + 1) - x`?" options={["0", "1", "2", "Error: se desborda"]} answer={0} optionNotes={[String.raw`Correcto. $10^{16}$ está en la binada $[2^{53}, 2^{54})$, donde el ulp es $2^{53 - 52} = 2$. El número exacto $10^{16} + 1$ está justo en medio de $10^{16}$ y $10^{16} + 2$: empate. Gana el de significando par, y $10^{16} = 5\cdot 10^{15} \times 2$ tiene significando $5\cdot 10^{15}$, par. Así que $x \oplus 1 = x$ y la resta da 0.`, String.raw`Sería la respuesta en aritmética exacta, pero $10^{16} + 1$ no es representable: el ulp de $10^{16}$ es 2.`, String.raw`Es la respuesta si el empate se resolviera hacia arriba: $x \oplus 1 = 10^{16} + 2$ y la resta, exacta, daría 2. Con empate al par gana $10^{16}$, cuyo significando es par. Compruébalo: $(10^{16} + 3) - 10^{16}$ sí da 4.`, String.raw`Nada se acerca al máximo de float64, $1.8 \times 10^{308}$. Perder precisión no es desbordar.`]} explanation="El ulp de un número no es $\eps$: es $\eps \cdot 2^{e}$. A partir de $2^{53} \approx 9 \times 10^{15}$, los `float64` ya no representan todos los enteros, y sumar 1 puede no hacer nada." />
+
+<Quiz id="menor-x-uno-mas-x" title="El menor x que cambia a 1" difficulty={3} question="En `float64` con redondeo al más cercano par, ¿cuál es el menor flotante positivo `x` tal que `1.0 + x != 1.0`?" options={[String.raw`$2^{-52}$, el épsilon de máquina.`, String.raw`$2^{-53}$, la unidad de redondeo.`, String.raw`$2^{-53} + 2^{-105}$, el flotante siguiente a $2^{-53}$.`, String.raw`$2^{-1074}$, el menor subnormal.`]} answer={2} optionNotes={[String.raw`$2^{-52}$ funciona, pero no es el menor: cualquier $x$ un poco mayor que $2^{-53}$ también lleva $1 + x$ más cerca de $1 + 2^{-52}$ que de 1. La definición de $\eps$ como «el menor $x$ con $1 + x \neq 1$» es un error frecuente.`, String.raw`$1 + 2^{-53}$ está exactamente a medio camino entre 1 y $1 + 2^{-52}$: empate, y gana 1, cuyo significando es par. Así que $1 \oplus 2^{-53} = 1$.`, String.raw`Correcto. Es el primer flotante mayor que $2^{-53}$ (en la binada de $2^{-53}$ el ulp es $2^{-53-52} = 2^{-105}$). $1 + 2^{-53} + 2^{-105}$ ya pasa del punto medio y se redondea a $1 + 2^{-52}$.`, String.raw`$1 + 2^{-1074}$ se redondea a 1: está muchísimo más cerca de 1 que de $1 + 2^{-52}$.`]} explanation="El épsilon de máquina es la distancia de 1 a su sucesor, no el menor número que «se nota» al sumarlo a 1. Ese umbral está justo por encima de $u$, por el empate al par." />
+
+<Quiz id="comparaciones-seguras" title="Comparaciones que hacen lo que esperas" difficulty={2} question="¿Qué expresiones de Python devuelven lo mismo que darían con números reales exactos?" options={["`0.5 + 0.25 == 0.75`", "`0.1 + 0.2 == 0.3`", "`np.isclose(1e-10, 2e-10)` (con números reales: 1e-10 y 2e-10 no son «cercanos», uno es el doble del otro)", "`math.isclose(1e-10, 2e-10)`", "`(1e16 + 1) - 1e16 == 1`"]} answer={[0, 3]} optionNotes={[String.raw`Correcto: $0.5$, $0.25$ y $0.75$ son fracciones diádicas exactas y la suma es exacta, así que da True, como con reales.`, String.raw`Da False: los tres redondeos de $0.1$, $0.2$ y la suma no coinciden con el redondeo de $0.3$.`, String.raw`Da True: np.isclose comprueba $|a - b| \le 10^{-8} + 10^{-5}|b|$, y $10^{-10} \le 10^{-8}$. La tolerancia absoluta por defecto hace «cercano» cualquier par de números menores que $10^{-8}$.`, String.raw`Correcto: math.isclose tiene tolerancia absoluta 0 y relativa $10^{-9}$; la diferencia relativa es del 50 % y devuelve False, que es lo que se espera.`, String.raw`Da False: $10^{16} + 1$ se redondea a $10^{16}$ (empate al par, ulp 2) y la resta da 0.`]} explanation="`==` es fiable con valores exactamente representables; `math.isclose` y `np.isclose` no son intercambiables: el segundo es asimétrico y trae una tolerancia absoluta que hay que ajustar a la escala de los datos." />
+
+<Quiz id="nan-en-numpy" title="NaN en NumPy" difficulty={1} question="¿Qué devuelven, en este orden, `np.nan == np.nan`, `np.max([1, np.nan])` y `np.nanmax([1, np.nan])`?" options={["`False`, `nan`, `1.0`", "`True`, `1.0`, `1.0`", "`False`, `1.0`, `1.0`", "`False`, `nan`, `nan`"]} answer={0} optionNotes={["Correcto. NaN no es igual a nada, ni a sí mismo; `np.max` propaga el NaN; `np.nanmax` lo ignora y devuelve el máximo de lo demás.", "Ninguna comparación ordenada con NaN es verdadera, tampoco la igualdad consigo mismo: por eso `x != x` es la forma clásica de detectar un NaN.", "`np.max` propaga los NaN: si hay alguno, el resultado es NaN. Es el `max` de Python el que puede «saltárselo» según el orden de los argumentos.", "`np.nanmax` existe precisamente para ignorar los NaN; solo devuelve NaN (con un aviso) si todos los valores lo son."]} explanation="NumPy ofrece las dos semánticas: propagar (`max`, `sum`, `mean`) o ignorar (`nanmax`, `nansum`, `nanmean`, `fmax`). Decide cuál quieres; en un entrenamiento, casi siempre quieres enterarte del NaN, no ignorarlo." />
+
+<Quiz id="formato-gradientes" title="¿Qué formato para estos gradientes?" difficulty={2} question="Los gradientes de una red van, en magnitud, de $10^{-9}$ a $10^{-3}$. Quieres guardarlos en 16 bits **sin** escalado de la pérdida y perder la menor cantidad posible de información. ¿Qué formato eliges?" options={["FP16, porque tiene más precisión que BF16.", "BF16.", "FP8 E5M2, que está pensado para gradientes.", "FP16, escalando por una potencia de 2 al cargar los datos."]} answer={1} optionNotes={[String.raw`La precisión no sirve de nada si el valor se anula: todo lo menor que $2^{-25} \approx 3 \times 10^{-8}$ da 0 en FP16, y entre $3 \times 10^{-8}$ y $6 \times 10^{-5}$ los valores son subnormales, con pocos bits significativos. Más de la mitad del rango de estos gradientes cae ahí.`, String.raw`Correcto: BF16 tiene el rango de FP32 (menor normal $1.2 \times 10^{-38}$), así que todos se guardan como normales con error relativo menor que $2^{-8}$. Es exactamente por qué BF16 no necesita escalado.`, String.raw`E5M2 tiene 8 bits, no 16, y su menor subnormal es $2^{-16} \approx 1.5 \times 10^{-5}$: sin escala anula casi todos estos gradientes. Con escala por tensor se usa, pero el enunciado la excluye.`, String.raw`Eso es escalar, que el enunciado excluye. Además, seis órdenes de magnitud son unas 20 binadas, y FP16 tiene 30 en su rango normal: con escala cabrían. Sin ella, no.`]} explanation="Elegir formato es comparar dos cosas con el tensor: su rango (¿cabe entre el menor normal y el máximo?) y la precisión que necesita. FP16 gana en precisión y BF16 en rango; el escalado de la pérdida existe para compensar el rango de FP16." />
+
+<Quiz id="formato-pesos-inferencia" title="¿Y para estos pesos?" difficulty={2} question="Vas a guardar para inferencia los pesos de una red ya entrenada. Todos cumplen $10^{-3} \le |w| \le 4$ y quieres el menor error de redondeo posible con 16 bits por peso. ¿Qué formato eliges?" options={["BF16, porque es el estándar en aprendizaje profundo.", "FP16.", "Da igual: los dos tienen 16 bits."]} answer={1} optionNotes={[String.raw`BF16 tiene $u = 2^{-8}$, ocho veces más error relativo que FP16, y su rango extra no hace falta aquí.`, String.raw`Correcto: todo el intervalo $[10^{-3}, 4]$ está dentro del rango normal de FP16 ($[6.1 \times 10^{-5}, 65\,504]$), así que no hay desbordamiento ni subnormales, y su $u = 2^{-11}$ es ocho veces menor que el de BF16.`, String.raw`Los 16 bits se reparten distinto: 5 de exponente y 10 de fracción en FP16, 8 y 7 en BF16. Con valores que caben en el rango de FP16, sus 3 bits extra de fracción dividen el error por 8.`]} explanation="Con el rango asegurado, la precisión manda. Es la misma lógica de E4M3 frente a E5M2 en FP8: una vez escalado el tensor, el bit de fracción vale más que el de exponente." />
+
+<ProofExercise id="cota-error-relativo" title="La cota del error relativo y dónde falla" difficulty={3} statement="Con redondeo al más cercano, todo $x$ del rango normal cumple $|\mathrm{fl}(x) - x|/|x| \le u = \tfrac{1}{2}\beta^{1-p}$. En cambio, en la zona subnormal el error relativo puede llegar a 1." setup="Sea $x > 0$ (el caso negativo es simétrico) y sea $e$ el entero con $\beta^e \le x < \beta^{e+1}$." steps={[
+  { prompt: String.raw`Supón $e \ge e_{\min}$ (rango normal). ¿Cómo están repartidos los elementos de $\mathbb{F}$ alrededor de $x$?`, options: [String.raw`Son $M\beta^{e-p+1}$ con $M$ entero y $\beta^{p-1} \le M \le \beta^p$: entre $\beta^e$ y $\beta^{e+1}$ están separados exactamente $\beta^{e-p+1}$.`, String.raw`Están separados $\beta^{1-p}$, el épsilon de máquina, en todo el eje.`, String.raw`Están separados $\beta^{e_{\min}-p+1}$, el espaciado de los subnormales.`], answer: 0, optionNotes: [String.raw`Correcto. Es la propiedad 2 de los sistemas de coma flotante: espaciado constante en la binada.`, String.raw`$\beta^{1-p}$ es el espaciado solo en $[1, \beta)$. En la binada de $x$ es $\beta^{1-p}\cdot\beta^{e}$.`, String.raw`Ese es el espaciado en la zona subnormal y en la primera binada normal. En una binada más alta los elementos están más separados.`] },
+  { prompt: String.raw`¿Qué cota da el redondeo al más cercano para $d = |\mathrm{fl}(x) - x|$?`, options: [String.raw`$d \le \tfrac{1}{2}\beta^{e-p+1}$: $x$ está entre dos elementos consecutivos y el más cercano dista como mucho la mitad del hueco.`, String.raw`$d \le \beta^{e-p+1}$: como mucho un hueco entero.`, String.raw`$d \le \tfrac{1}{2}\beta^{1-p}$: la mitad del épsilon.`], answer: 0, optionNotes: ["Correcto. La mitad del espaciado de la binada.", String.raw`Esa cota es la del redondeo dirigido (truncar, por ejemplo). Al más cercano se gana un factor 2.`, String.raw`Esa es una cota del error **relativo**; el error absoluto depende de la binada de $x$.`] },
+  { prompt: String.raw`¿Cómo pasas a una cota relativa?`, options: [String.raw`Divido por $x \ge \beta^e$: $d/x \le \tfrac{1}{2}\beta^{e-p+1}/\beta^e = \tfrac{1}{2}\beta^{1-p} = u$.`, String.raw`Divido por $\beta^{e+1}$, que es mayor que $x$: $d/x \le \tfrac{1}{2}\beta^{-p}$.`, String.raw`Divido por $\mathrm{fl}(x)$, que puede ser 0.`], answer: 0, optionNotes: [String.raw`Correcto. Como $x$ está en la binada, $x \ge \beta^e$, y dividir por algo menor o igual que $x$ da una cota superior válida.`, String.raw`La desigualdad va al revés: $x < \beta^{e+1}$ implica $d/x > d/\beta^{e+1}$, así que $\tfrac{1}{2}\beta^{-p}$ no acota nada. De hecho, cerca de $\beta^e$ el error relativo se acerca a $u$, que es $\beta$ veces mayor.`, String.raw`En el rango normal $\mathrm{fl}(x) \ge \beta^e > 0$, pero dividir por $\mathrm{fl}(x)$ da otra cantidad (el error relativo al valor calculado), no la del enunciado.`] },
+  { prompt: String.raw`Ahora sea $x$ subnormal, $0 < x < \beta^{e_{\min}}$. ¿Por qué falla el argumento?`, options: [String.raw`El espaciado es fijo, $\eta = \beta^{e_{\min}-p+1}$, mientras $x$ puede ser tan pequeño como $\eta$: con $x = \tfrac{3}{2}\eta$ (en base 2, un empate entre $\eta$ y $2\eta$), el error relativo es $\tfrac{1}{3}$, y con $x$ justo por encima de $\eta/2$, que sube a $\eta$, se acerca a 1.`, String.raw`No falla: la cota $u$ vale para todo $x \neq 0$.`, String.raw`Falla porque los subnormales no están correctamente redondeados.`], answer: 0, optionNotes: [String.raw`Correcto. Ya no se puede dividir por $\beta^e$ con $e \ge e_{\min}$: el error absoluto sigue acotado por $\eta/2$, pero $x$ puede ser del orden de $\eta$. Por debajo de $\eta/2$, $\mathrm{fl}(x) = 0$ y el error relativo es exactamente 1.`, String.raw`La celda de valores especiales lo refuta: $\mathrm{fl}(3\cdot 2^{-1075}) = 2^{-1073}$ con error relativo $1/3$, muy por encima de $u = 2^{-53}$.`, String.raw`IEEE exige redondeo correcto también en la zona subnormal: el problema no es el redondeo sino que el espaciado no se reduce con $x$.`] }
+]} conclusion="En el rango normal, $|\mathrm{fl}(x) - x| \le u|x|$; con un argumento un poco más fino (usar $x \ge \beta^e + d$) se obtiene $u/(1+u)$. En la zona subnormal solo queda la cota absoluta $|\mathrm{fl}(x) - x| \le \eta/2$, y el error relativo puede llegar a 1. Por eso los análisis de error suponen que no hay underflow, o añaden un término absoluto." />
+
+<CodeExercise id="to-float16" title="Redondear a binary16 con aritmética entera" difficulty={3} prompt="Implementa `to_float16(x)`, que reciba un `float` de Python (binary64) y devuelva, como entero de 0 a 65535, el **patrón de bits** del binary16 más cercano: redondeo al más cercano con empate al par, subnormales, ceros con signo, desbordamiento a $\pm\infty$ y NaN para NaN (exponente `11111` y fracción no nula). Trabaja solo con enteros sobre los bits de `x` (usa `struct` para obtenerlos); no uses `np.float16` ni conversiones de coma flotante. Los tests comparan con NumPy los 63 488 valores finitos de binary16, todos los empates entre binary16 consecutivos y sus vecinos en float64, y 100 000 valores aleatorios." starter={`import struct
+
+def to_float16(x):
+    """Patrón de 16 bits (int) del binary16 más cercano a x."""
+    b = struct.unpack("<Q", struct.pack("<d", x))[0]
+    s = (b >> 63) << 15             # signo, ya en su posición de binary16
+    E = (b >> 52) & 0x7FF           # exponente almacenado de float64
+    F = b & ((1 << 52) - 1)         # fracción de float64
+    # tu código: casos inf/NaN y cero; significando entero M de 53 bits;
+    # cuántos bits sobran según la binada (o la zona subnormal) de binary16;
+    # redondeo al más cercano par; acarreo a la binada siguiente; desbordamiento
+    return 0`} tests={`import math
+import numpy as np
+
+def _ref(x):
+    with np.errstate(over="ignore"):
+        return int(np.array([x], dtype=np.float64).astype(np.float16).view(np.uint16)[0])
+
+def _check(xs, nombre):
+    for x in xs:
+        x = float(x)
+        got, ref = to_float16(x), _ref(x)
+        if math.isnan(x):
+            assert isinstance(got, int) and (got & 0x7C00) == 0x7C00 and (got & 0x3FF) != 0, f"{nombre}: NaN debe dar exponente 11111 y fracción no nula, no {got:#06x}"
+        else:
+            assert got == ref, f"{nombre}: to_float16({x!r}) = {got:#06x}, esperado {ref:#06x} ({np.uint16(ref).view(np.float16)})"
+
+def test_casos_limite():
+    "Ceros con signo, infinitos, NaN, máximo, umbral de desbordamiento y subnormales"
+    _check([0.0, -0.0, math.inf, -math.inf, math.nan, 1.0, -2.5, 65504.0, 65519.99, 65520.0, -65520.0, 1e300, 5e-324,
+            2.0 ** -14, 2.0 ** -24, 2.0 ** -25, 2.0 ** -25 * (1 + 2.0 ** -52), 3 * 2.0 ** -25, 3 * 2.0 ** -26, 2.0 ** -14 - 2.0 ** -25, 1e-300], "casos límite")
+
+def test_todos_los_float16():
+    "Los 63 488 valores finitos de binary16 se conservan exactamente"
+    v = np.arange(1 << 16, dtype=np.uint16).view(np.float16)
+    _check(v[np.isfinite(v)].astype(np.float64), "valor exacto de binary16")
+
+def test_empates():
+    "Los puntos medios entre binary16 consecutivos (empates) y sus vecinos en float64"
+    v = np.arange(1, 0x7C00, dtype=np.uint16).view(np.float16).astype(np.float64)
+    mid = (v[:-1] + v[1:]) / 2
+    _check(mid, "empate")
+    rng = np.random.default_rng(7)
+    sel = rng.choice(mid, 4000, replace=False)
+    _check(np.nextafter(sel, np.inf), "justo por encima del empate")
+    _check(np.nextafter(sel, -np.inf), "justo por debajo del empate")
+
+def test_aleatorios():
+    "100 000 valores aleatorios de 1e-9 a 1e6, con signo"
+    rng = np.random.default_rng(3)
+    xs = rng.choice([-1.0, 1.0], 100_000) * 10.0 ** rng.uniform(-9, 6, 100_000)
+    _check(xs, "aleatorio")
+`} solution={`import struct
+
+def to_float16(x):
+    """Patrón de 16 bits (int) del binary16 más cercano a x."""
+    b = struct.unpack("<Q", struct.pack("<d", x))[0]
+    s = (b >> 63) << 15
+    E = (b >> 52) & 0x7FF
+    F = b & ((1 << 52) - 1)
+    if E == 0x7FF:                                   # inf o NaN
+        return s | 0x7C00 | (0x200 if F else 0)
+    if E == 0:                                       # cero o subnormal de float64: muy por debajo de 2^-25
+        return s
+    M = F | (1 << 52)                                # |x| = M · 2^(E - 1075), M de 53 bits
+    e = E - 1023                                     # 2^e <= |x| < 2^(e+1)
+    k = (max(e, -14) - 10) - (E - 1075)              # bits que sobran: el cuanto es 2^(max(e, -14) - 10)
+    if k > 54:                                       # |x| < 2^-26: se anula sin empate posible
+        return s
+    q, r = M >> k, M & ((1 << k) - 1)
+    half = 1 << (k - 1)
+    if r > half or (r == half and q & 1):
+        q += 1
+    if e < -14:                                      # subnormal: q <= 1024, y q = 1024 es justo el menor normal
+        return s | q
+    if q == 2048:                                    # el redondeo pasó a la binada siguiente
+        q, e = 1024, e + 1
+    if e > 15:
+        return s | 0x7C00                            # desborda a inf
+    return s | ((e + 15) << 10) | (q - 1024)`} hints={[String.raw`Escribe $|x| = M \cdot 2^{E - 1075}$ con $M = 2^{52} + F$. El resultado tiene que ser un múltiplo del cuanto $2^{\max(e, -14) - 10}$, con $e = E - 1023$: calcula cuántos bits $k$ de $M$ sobran.`, "Con `q = M >> k` y el resto `r`, compara `r` con `1 << (k - 1)`: mayor, sube; igual, sube solo si `q` es impar.", "Si al subir `q` llega a 2048, has pasado a la binada siguiente. En la zona subnormal, `q` es directamente la fracción, y `q = 1024` da justo el patrón del menor normal."]} />
+
+## Resumen
+
+<KeyIdea>Un ordenador no calcula con reales sino con un conjunto finito de números cuya separación crece con su tamaño, de modo que el error **relativo** es casi uniforme: IEEE 754 garantiza que cada operación básica devuelve el resultado exacto redondeado, con un error relativo de como mucho $u = 2^{-p}$ mientras no se salga del rango normal.</KeyIdea>
+
+- Un sistema de coma flotante $\mathbb{F}(\beta, p, e_{\min}, e_{\max})$ es finito; en cada binada $[\beta^e, \beta^{e+1})$ el espaciado es constante, $\beta^{e-p+1}$, y en base 2 se duplica al pasar a la siguiente.
+- Un formato binario IEEE guarda signo, exponente sesgado y fracción con bit implícito. El exponente todo a ceros codifica ceros y subnormales; todo a unos, infinitos y NaN. Los patrones de los no negativos están ordenados como enteros, y sumar 1 da el siguiente flotante.
+- El redondeo es correcto en $+, -, \times, \div, \sqrt{\ }$ y fma, por defecto al más cercano con empate al par (que evita la deriva sistemática). Los modos dirigidos acotan el resultado exacto.
+- $\eps = 2^{1-p}$ es la distancia de 1 a su sucesor, $u = \eps/2$ la cota del error relativo, y el ulp, el espaciado local, que crece con $|x|$. $0.1 + 0.2 \neq 0.3$ porque tres redondeos legítimos no tienen por qué coincidir: compara con tolerancias.
+- Los ceros con signo, los infinitos y los NaN hacen que toda operación tenga resultado; los NaN se propagan y hacen falsas todas las comparaciones. Los subnormales dan underflow gradual ($x \neq y \Rightarrow x \ominus y \neq 0$) a cambio de precisión y, a veces, de velocidad.
+- FP16 tiene precisión ($u = 2^{-11}$) pero poco rango (máximo 65 504); BF16 tiene el rango de FP32 con $u = 2^{-8}$ y no necesita escalado de la pérdida; FP8 E4M3 (máximo 448) y E5M2 (máximo 57 344) necesitan en general una escala por tensor.
+
+Lo verás reaparecer muchas veces: en los <Ref to="m15.vanishing-gradients">gradientes que se desvanecen</Ref> y <Ref to="m15.exploding-gradients">que explotan</Ref>, que numéricamente son underflow y overflow; en <Ref to="m09.catastrophic-cancellation">la cancelación catastrófica</Ref> y <Ref to="m09.log-sum-exp-trick">el truco log-sum-exp</Ref> de la lección siguiente; y en las finanzas, donde los importes monetarios se guardan como enteros de céntimos o en aritmética decimal (`decimal.Decimal`), nunca en binary64, para que el redondeo siga las reglas contables y diez ingresos de 0.10 sumen exactamente 1.00.
