@@ -1,0 +1,1231 @@
+---
+lesson: m10-l14
+status: completa
+---
+
+import UnsatCoreExplorer from '@/widgets/m10/l14/UnsatCoreExplorer';
+import FuMalikSteps from '@/widgets/m10/l14/FuMalikSteps';
+import InstantiationLoop from '@/widgets/m10/l14/InstantiationLoop';
+import CegisLoop from '@/widgets/m10/l14/CegisLoop';
+
+## Motivación: el mismo solver, horas o milisegundos
+
+En la lección anterior abriste un solver SMT por dentro: <Ref to="m10.dpll-t">DPLL(T)</Ref> coordina un CDCL booleano con procedimientos de decisión para cada <Ref to="m10.smt-theories">teoría</Ref>. Esta lección trata del otro lado: cómo se **usa** Z3 cuando el problema es real. La diferencia entre un uso ingenuo y uno profesional no es de un 10 %. En los laboratorios de esta lección verás consultas que pasan de no terminar en 20 segundos a resolverse con un único conflicto, cuantificadores que pasan de agotar el tiempo a dar sat en milisegundos con una sola instancia y baterías de consultas que van más de diez veces más rápido sin cambiar una sola restricción.
+
+Los problemas que motivan cada sección son los que aparecen en la práctica:
+
+- **Muchas preguntas sobre el mismo modelo.** Un validador de configuraciones comprueba cientos de variantes de una política; un planificador pregunta «¿y si fijo este turno?» una y otra vez. Reconstruir el solver en cada pregunta tira todo lo aprendido.
+- **Explicar un «no».** Cuando un conjunto de reglas de firewall o de dependencias de paquetes es contradictorio, «unsat» no sirve: hace falta saber qué reglas chocan y cuántas hay que quitar como mínimo. Eso es un núcleo insatisfacible y su dual, el conjunto de corrección.
+- **Optimizar.** Un cuadrante de turnos casi nunca cumple todas las preferencias: se quiere el que viola menos. Es MaxSAT, y los mejores algoritmos usan los núcleos como motor.
+- **Cuantificadores.** Verificar un programa obliga a axiomatizar estructuras (listas, montículos, arrays) con $\forall$. Ahí está la causa más habitual de `unknown` y de los timeouts inexplicables.
+- **Síntesis.** Encontrar un programa que cumple una especificación para *todas* las entradas es un problema $\exists\forall$. El bucle CEGIS lo reduce a una secuencia de consultas sin cuantificadores y es la base de los superoptimizadores de código.
+
+El hilo común es el uso incremental del solver: casi todo lo que sigue es un bucle que llama a Z3 muchas veces sobre fórmulas que cambian poco. Construirás cada pieza desde cero en el navegador (un DPLL que devuelve núcleos, la minimización, Fu-Malik, un CEGIS exhaustivo de 8 bits) y después la versión con Z3 en tu equipo. Las celdas marcadas como locales necesitan `pip install z3-solver`; los resultados que se citan salen de ejecutarlas con la versión 5.3.1.
+
+## El flujo profesional con Z3
+
+Un modelo de Z3 en Python tiene tres partes: los **símbolos** (`z3.Int`, `z3.Bool`, `z3.BitVec(nombre, 32)`, funciones no interpretadas con `z3.Function`), las **aserciones** que se añaden a un `Solver` con `add` y las **consultas** (`check`), que devuelven `sat`, `unsat` o `unknown`; tras un `sat`, `model()` da una interpretación que satisface todo. El primer criterio de modelado es elegir la teoría que corresponde al problema: enteros matemáticos (`Int`) si el problema es aritmético de verdad, vectores de bits si modela código de máquina, donde $2^{31} - 1 + 1$ es $-2^{31}$ (lo verás en la síntesis) y donde Z3 aplica <Ref to="m10.bit-blasting">bit-blasting</Ref>.
+
+Lo que distingue el flujo profesional es que el solver **vive** a lo largo de muchas consultas. Hay dos mecanismos.
+
+**Ámbitos: `push` y `pop`.** `push()` abre un ámbito; lo que se añade después se retira con el `pop()` correspondiente. Sirve para preguntas del tipo «¿y si además...?» anidadas, como en una búsqueda.
+
+**Suposiciones.** `check(l1, l2, ...)` comprueba la satisfacibilidad de las aserciones **suponiendo** los literales $l_i$, sin añadirlos. Si la respuesta es `unsat`, `unsat_core()` devuelve un subconjunto de esos literales que ya basta para la contradicción. Para suponer una restricción arbitraria $C$, y no solo un literal, se usa un **selector**: una variable booleana nueva $p$, la aserción permanente $p \rightarrow C$ y la suposición $p$. Es exactamente lo que hace `assert_and_track(C, p)`; según *Programming Z3* (Bjørner, de Moura, Nachmanson y Wintersteiger, 2019), «tiene el mismo efecto que añadir `Implies(p, q)` y añade `p` como suposición implícita».
+
+<Definition title="Resolución incremental, suposiciones y núcleos">
+Sea $F$ un conjunto de aserciones permanentes y $A = \{a_1, \dots, a_m\}$ un conjunto de literales. La consulta **bajo suposiciones** $\mathrm{check}(A)$ decide si $F \cup A$ es satisfacible. Si no lo es, un **núcleo insatisfacible** es cualquier $K \subseteq A$ con $F \cup K$ insatisfacible. El núcleo es **mínimo por inclusión** (un MUS, *minimal unsatisfiable subset*) si ningún subconjunto propio de $K$ es núcleo, y **de cardinal mínimo** si ningún núcleo tiene menos elementos. La <Concept id="m10.incremental-solving-unsat-cores">resolución incremental con suposiciones y núcleos</Concept> es el uso de un mismo solver para una secuencia de consultas $\mathrm{check}(A_1), \mathrm{check}(A_2), \dots$ (y de ámbitos `push`/`pop`) que conserva el estado aprendido entre ellas y devuelve un núcleo con cada respuesta insatisfacible.
+</Definition>
+
+Todo MUS de cardinal mínimo es MUS, pero no al revés: en el explorador de esta sección hay MUS de 3 reglas y de 6, y los de 6 son igual de mínimos por inclusión.
+
+### Qué se conserva entre consultas
+
+La razón de que las suposiciones sean tan eficaces está en cómo las trata un CDCL. Eén y Sörensson las introdujeron en MiniSat ([*An Extensible SAT-solver*, 2003](https://doi.org/10.1007/978-3-540-24605-3_37)) de la forma más sencilla posible: antes de decidir nada, el solver toma $a_1, \dots, a_m$ como **decisiones** de los primeros niveles del <Ref to="m10.trail-decision-levels">trail</Ref>.
+
+<Theorem title="Lo aprendido bajo suposiciones sobrevive">
+En un CDCL que trata las suposiciones como decisiones, toda cláusula aprendida es consecuencia lógica de las cláusulas permanentes. En consecuencia, puede conservarse en todas las consultas posteriores, con cualesquiera otras suposiciones.
+</Theorem>
+
+<Proof>
+Por inducción sobre el número de cláusulas aprendidas. El <Ref to="m10.conflict-analysis-1uip">análisis de conflictos</Ref> construye la cláusula aprendida por resolución a partir de la cláusula en conflicto y de las razones de los literales implicados; todas ellas están en la base de cláusulas, que contiene las permanentes y las aprendidas antes, consecuencias de las permanentes por hipótesis de inducción. La resolución es correcta, luego la cláusula nueva también es consecuencia de las permanentes. Las suposiciones nunca entran en la base: son decisiones, y una decisión no es la razón de ningún literal ni aparece como premisa de una resolución.
+</Proof>
+
+Con `push`/`pop` la situación es distinta. Una aserción añadida dentro de un ámbito sí es una cláusula de la base, y lo aprendido a partir de ella deja de ser válido cuando se retira: el solver tiene que descartar, al hacer `pop`, lo que pueda depender del ámbito cerrado. Los selectores lo evitan: $p \rightarrow C$ es permanente y verdadera siempre (basta $p$ falso), así que lo aprendido a partir de ella, que contendrá el literal $\neg p$, sigue siendo válido después. Por eso las suposiciones suelen ser la opción por defecto para consultas que no se anidan.
+
+Hay un detalle de Z3 que conviene conocer. El objeto `Solver()` combina dos motores: *Programming Z3* explica que «Z3 usa un solver de un solo uso durante el primer check» y que, si se hacen más llamadas, «el comportamiento por defecto es pasar a un solver incremental». El de un solo uso aplica preprocesados agresivos que no se pueden deshacer; el incremental renuncia a algunos para poder retirar aserciones. La consecuencia práctica es que la primera consulta de un solver nuevo puede seguir un camino distinto de las siguientes, y que crear un solver por consulta paga cada vez el preprocesado y vuelve a aprender desde cero.
+
+La celda siguiente lo mide. Plantea 196 preguntas sobre las 14 reinas («¿hay solución con la reina de la fila 0 en la columna $j$ y la de la fila 1 en la columna $k$?») de tres maneras: un solver nuevo por pregunta, un solver con suposiciones y un solver con `push`/`pop`. Los tiempos varían con la máquina; el cociente es lo que cuenta.
+
+```python run runtime=local title="Un solver nuevo por consulta frente a suposiciones y push/pop"
+import z3, time
+
+def reinas(n):
+    q = [[z3.Bool(f'q_{i}_{j}') for j in range(n)] for i in range(n)]
+    F = [z3.PbEq([(q[i][j], 1) for j in range(n)], 1) for i in range(n)]
+    F += [z3.PbEq([(q[i][j], 1) for i in range(n)], 1) for j in range(n)]
+    for d in range(-n + 1, n):
+        diag = [q[i][i - d] for i in range(n) if 0 <= i - d < n]
+        anti = [q[i][d + n - 1 - i] for i in range(n) if 0 <= d + n - 1 - i < n]
+        F += [z3.AtMost(*l, 1) for l in (diag, anti) if len(l) > 1]
+    return q, F
+
+n = 14
+q, F = reinas(n)
+pares = [(j, k) for j in range(n) for k in range(n)]   # ¿hay solución con las dos primeras reinas en (0, j) y (1, k)?
+
+t = time.perf_counter(); nuevo = []
+for j, k in pares:                                      # 1) un solver nuevo por consulta
+    s = z3.Solver(); s.add(F); s.add(q[0][j], q[1][k]); nuevo.append(s.check() == z3.sat)
+t_nuevo = time.perf_counter() - t
+
+s = z3.Solver(); s.add(F)                               # 2) un solver, consultas con suposiciones
+t = time.perf_counter(); sup = [s.check(q[0][j], q[1][k]) == z3.sat for j, k in pares]
+t_sup = time.perf_counter() - t
+
+s = z3.Solver(); s.add(F)                               # 3) un solver, consultas con push/pop
+t = time.perf_counter(); pp = []
+for j, k in pares:
+    s.push(); s.add(q[0][j], q[1][k]); pp.append(s.check() == z3.sat); s.pop()
+t_pp = time.perf_counter() - t
+
+assert nuevo == sup == pp
+print(f'{len(pares)} consultas, {sum(nuevo)} satisfacibles')
+print(f'tiempo con solver nuevo / con suposiciones = {t_nuevo / t_sup:.1f}')
+print(f'tiempo con solver nuevo / con push-pop     = {t_nuevo / t_pp:.1f}')
+```
+
+Las tres variantes dan las mismas 156 respuestas satisfacibles de 196, pero el solver reutilizado es más de un orden de magnitud más rápido (en nuestras ejecuciones, entre 16 y 23 veces, según la variante y la carga del equipo). Las 196 consultas comparten casi todo: las restricciones de filas, columnas y diagonales, y lo que el CDCL aprende de ellas. El solver nuevo vuelve a preprocesar las $2 \cdot 14$ restricciones de cardinalidad y a redescubrir los mismos conflictos 196 veces.
+
+## Núcleos insatisfacibles
+
+### De dónde sale un núcleo
+
+Un solver no busca el núcleo: le sale como subproducto de la refutación. En un CDCL con suposiciones, cuando el conflicto obliga a deshacer una suposición, el análisis final recorre el grafo de implicaciones hacia atrás y recoge las suposiciones de las que depende (MiniSat lo llama `analyzeFinal`). Aquí vas a construir la versión más transparente de esa idea sobre un DPLL: cada literal asignado lleva la lista de **suposiciones de las que depende**. Una suposición depende de sí misma; una decisión, de nada; un literal implicado por una cláusula, de la unión de las dependencias de los literales falsos de esa cláusula. Un conflicto depende de la unión de las de sus literales, y cuando las dos ramas de una decisión fracasan, la refutación de la decisión depende de la unión de ambas. Por inducción sobre el árbol de búsqueda, cada nodo refutado con dependencias $D$ cumple que $F \cup D \cup \{\text{decisiones del camino}\}$ es insatisfacible; en la raíz no hay decisiones, así que $D$ es un núcleo.
+
+```python run title="Un solver con suposiciones y núcleos"
+class Solver:
+    """DPLL con suposiciones. Si check() responde unsat, core() da las suposiciones que usó la refutación."""
+    def __init__(self):
+        self.clausulas, self.nvars, self.llamadas = [], 0, 0
+        self._nucleo, self._modelo = set(), None
+
+    def nueva_var(self):
+        self.nvars += 1
+        return self.nvars
+
+    def add(self, clausula):
+        self.clausulas.append(list(clausula))
+        self.nvars = max([self.nvars] + [abs(l) for l in clausula])
+
+    def _propaga(self, val, dep):
+        """Propagación unitaria. dep[v]: suposiciones de las que depende el valor de v. Devuelve las del conflicto."""
+        cambio = True
+        while cambio:
+            cambio = False
+            for c in self.clausulas:
+                libres, d = [], set()
+                for l in c:
+                    v = val.get(abs(l))
+                    if v is None:
+                        libres.append(l)
+                    elif v == (l > 0):
+                        break                                  # cláusula satisfecha
+                    else:
+                        d |= dep[abs(l)]                       # literal falso: hereda sus dependencias
+                else:                                          # ningún literal verdadero
+                    if not libres:
+                        return d                               # conflicto
+                    if len(libres) == 1:
+                        l = libres[0]
+                        val[abs(l)], dep[abs(l)] = l > 0, d    # implicado por la cláusula
+                        cambio = True
+        return None
+
+    def _dpll(self, val, dep):
+        conflicto = self._propaga(val, dep)
+        if conflicto is not None:
+            return conflicto
+        v = next((v for v in range(1, self.nvars + 1) if v not in val), None)
+        if v is None:
+            self._modelo = dict(val)
+            return None
+        usadas = set()
+        for b in (True, False):                                # una decisión no depende de ninguna suposición
+            r = self._dpll({**val, v: b}, {**dep, v: set()})
+            if r is None:
+                return None
+            usadas |= r                                        # la refutación de v y la de ¬v se combinan
+        return usadas
+
+    def check(self, suposiciones=()):
+        self.llamadas += 1
+        val, dep = {}, {}
+        for a in suposiciones:
+            if abs(a) in val and val[abs(a)] != (a > 0):
+                self._nucleo = dep[abs(a)] | {a}
+                return 'unsat'
+            val[abs(a)], dep[abs(a)] = a > 0, {a}
+        r = self._dpll(val, dep)
+        if r is None:
+            return 'sat'
+        self._nucleo = r
+        return 'unsat'
+
+    def core(self):
+        return set(self._nucleo)
+
+    def model(self):
+        return self._modelo
+
+def minimiza(s, nucleo):
+    """Minimización por eliminación: una llamada por elemento del núcleo."""
+    nucleo, i = list(nucleo), 0
+    while i < len(nucleo):
+        if s.check(nucleo[:i] + nucleo[i + 1:]) == 'unsat':
+            nucleo.pop(i)                                      # sobraba
+        else:
+            i += 1                                             # imprescindible
+    return nucleo
+
+# x = 1, p = 2, y = 3, w = 4. Cada cláusula lleva un selector: (C ∨ ¬s) y se supone s.
+clausulas = {'A': [-1, 2], 'B': [-1, -2],                      # x → p, x → ¬p: x tiene que ser falsa
+             'E': [3, 4], 'F': [3, -4], 'G': [-3, 4], 'H': [-3, -4]}   # las cuatro combinaciones de y, w
+s = Solver()
+s.nvars = 4                                                    # las variables 1 a 4 ya están en uso
+sel = {}
+for nombre, c in clausulas.items():
+    sel[nombre] = s.nueva_var()
+    s.add(c + [-sel[nombre]])
+nombre_de = {v: k for k, v in sel.items()}
+print(s.check(list(sel.values())))
+crudo = sorted(nombre_de[a] for a in s.core())
+print('núcleo devuelto:', crudo)
+mus = sorted(nombre_de[a] for a in minimiza(s, sorted(s.core())))
+print('tras minimizar:', mus, '| llamadas en total:', s.llamadas)
+```
+
+El ejemplo está construido para que se vea el fenómeno. Las cláusulas $E, F, G, H$ forman por sí solas un conjunto insatisfacible (son las cuatro combinaciones de signos sobre $y, w$), pero el DPLL decide primero $x$. En la rama $x = 1$, $A$ y $B$ chocan enseguida; en la rama $x = 0$, $A$ y $B$ se satisfacen y la refutación usa $E, F, G, H$. La unión, $\{A, B, E, F, G, H\}$, es un núcleo legítimo pero no mínimo: $A$ y $B$ solo estaban ahí por el orden de las decisiones. Las seis llamadas de la minimización lo reducen a $\{E, F, G, H\}$, siete llamadas en total con la primera.
+
+No es un defecto de nuestro DPLL: el núcleo de cualquier solver refleja el camino de su refutación. *Programming Z3* lo dice sin rodeos: «por defecto, los solvers no devuelven núcleos mínimos». Z3 puede minimizarlos (`set('core.minimize', True)` en su núcleo SMT), y el laboratorio lo compara con la minimización a mano.
+
+### Minimizar por eliminación
+
+<Theorem title="La eliminación devuelve un MUS con una llamada por elemento">
+Sea $K = \{c_1, \dots, c_n\}$ un núcleo. Recórrelo en orden manteniendo un conjunto actual $M$, inicialmente $K$: para cada $c_i$, si $M \setminus \{c_i\}$ es insatisfacible, haz $M \leftarrow M \setminus \{c_i\}$. Al terminar, $M$ es un MUS contenido en $K$, y el proceso ha hecho exactamente $n$ llamadas al solver.
+</Theorem>
+
+<Proof>
+$M$ es insatisfacible en todo momento: lo es al principio y solo se quita $c_i$ cuando el resto sigue siéndolo. Sea $c \in M$ al final y sea $M_c$ el valor de $M$ cuando se probó $c$. Como $c$ se quedó, $M_c \setminus \{c\}$ es satisfacible. Después solo se quitan elementos, así que $M \setminus \{c\} \subseteq M_c \setminus \{c\}$, y un subconjunto de un conjunto satisfacible es satisfacible (cualquier modelo del grande lo es del pequeño). Luego quitar cualquier elemento de $M$ lo hace satisfacible, que es la definición de MUS. Cada elemento de $K$ se prueba una sola vez: $n$ llamadas.
+</Proof>
+
+La monotonía que usa la demostración (los subconjuntos de un conjunto satisfacible son satisfacibles) es también la que hace innecesario mirar los $2^n$ subconjuntos para comprobar que un núcleo es mínimo: basta comprobar las $n$ eliminaciones individuales. Hay dos mejoras habituales. La **refinación por el núcleo**: cuando $M \setminus \{c_i\}$ resulta insatisfacible, el solver devuelve un núcleo de esa llamada, que puede ser mucho menor, y se sustituye $M$ por él, ahorrando las pruebas de todo lo que ha caído. Y **QuickXplain** ([Junker, 2004](https://cdn.aaai.org/AAAI/2004/AAAI04-027.pdf)), que divide el núcleo por la mitad recursivamente y necesita del orden de $k \log(n/k)$ llamadas cuando el MUS tiene $k$ elementos, mucho menos que $n$ si $k$ es pequeño. Encontrar un núcleo de **cardinal mínimo**, en cambio, es otro problema: decidir si un conjunto es un MUS ya es $D^P$-completo ([Papadimitriou y Wolfe, 1988](https://doi.org/10.1016/0022-0000(88)90039-6)), y el MUS más pequeño exige en general explorar muchos.
+
+### Explicar y reparar un conflicto
+
+Un núcleo explica **un** motivo del conflicto. Para reparar hay que pensar en el problema dual: qué reglas quitar.
+
+<Definition title="Conjuntos de corrección">
+Sea $F$ un conjunto finito insatisfacible de restricciones. Un **conjunto de corrección** es un $C \subseteq F$ tal que $F \setminus C$ es satisfacible. Es una **MCS** (*minimal correction set*) si ningún subconjunto propio suyo es de corrección; su complementario $F \setminus C$ es entonces un subconjunto satisfacible maximal (MSS).
+</Definition>
+
+<Theorem title="Dualidad entre núcleos y correcciones">
+$C \subseteq F$ es un conjunto de corrección si y solo si corta a todos los MUS de $F$. En consecuencia, las MCS son exactamente los conjuntos que cortan a todos los MUS y son minimales con esa propiedad, y la reparación con menos restricciones es un conjunto de cardinal mínimo que corta a todos los MUS.
+</Theorem>
+
+<Proof>
+Si $C$ es de corrección y algún MUS $M$ no corta a $C$, entonces $M \subseteq F \setminus C$, y $F \setminus C$, que contiene un conjunto insatisfacible, sería insatisfacible: contradicción. Recíprocamente, si $C$ corta a todos los MUS y $F \setminus C$ fuera insatisfacible, contendría un MUS (quita elementos mientras siga siendo insatisfacible; $F$ es finito), y ese MUS no cortaría a $C$. La segunda frase es la primera aplicada a la minimalidad y al cardinal.
+</Proof>
+
+El resultado aparece en el diagnóstico basado en modelos de Reiter (1987) y es la base de los algoritmos de enumeración de [Liffiton y Sakallah (2008)](https://doi.org/10.1007/s10817-007-9084-z). Su lectura práctica es inmediata: **quitar una regla del núcleo que te ha dado el solver no repara nada si hay otros núcleos**. Hay que cortarlos todos, y para eso hay que conocerlos todos o resolver el problema de optimización correspondiente (MaxSAT, en la sección siguiente).
+
+<Figure title="Explorador de núcleos insatisfacibles" interactive caption="Diez reglas de dependencias de una aplicación sobre cinco decisiones (web 1 o 2, orm 1 o 2, Python 3.8 o 3.12, ssl 1 o 3, con o sin módulo de pagos). Todo se calcula en tu navegador recorriendo las 32 combinaciones. Con las diez reglas activas el conjunto es insatisfacible: reproduce la minimización por eliminación y mira qué núcleo sale con el orden de R1 a R10; después cambia el orden. A la derecha están los seis núcleos mínimos y las tres reparaciones mínimas. Quita R2, que está en el núcleo de R10 a R1: ¿se arregla algo? Encuentra una reparación de dos reglas sin mirar la lista, y busca cuál de las diez reglas aparece en cinco de los seis núcleos.">
+  <UnsatCoreExplorer client:visible />
+</Figure>
+
+La celda reproduce el explorador con el solver anterior: el núcleo que devuelve la primera llamada, la eliminación en los dos órdenes, todos los MUS por fuerza bruta sobre los subconjuntos y las reparaciones mínimas.
+
+```python run title="Reglas de paquetes: núcleos, MUS y reparaciones"
+from itertools import combinations
+
+# 1 web 2 · 2 orm 2 · 3 Python 3.12 · 4 ssl 3 · 5 módulo de pagos (falsa: web 1, orm 1, Python 3.8, ssl 1, sin pagos)
+reglas = {
+    'R1': [[1]],        # la aplicación necesita web 2
+    'R2': [[-2]],       # requirements.txt fija orm 1
+    'R3': [[-1, 2]],    # web 2 depende de orm 2
+    'R4': [[-1, 3]],    # web 2 exige Python 3.12
+    'R5': [[-3]],       # el servidor solo tiene Python 3.8
+    'R6': [[5]],        # hay que instalar el módulo de pagos
+    'R7': [[-5, -4]],   # el módulo de pagos solo funciona con ssl 1
+    'R8': [[-3, 4]],    # Python 3.12 se compila con ssl 3
+    'R9': [[4]],        # seguridad exige ssl 3
+    'R10': [[-2, 3]],   # orm 2 exige Python 3.12
+}
+s = Solver(); s.nvars = 5
+sel = {}
+for r, cs in reglas.items():
+    sel[r] = s.nueva_var()
+    for c in cs:
+        s.add(c + [-sel[r]])
+regla_de = {v: k for k, v in sel.items()}
+nombres = lambda sels: [regla_de[a] for a in sels]
+
+print('todas:', s.check(list(sel.values())), '| núcleo del solver:', sorted(nombres(s.core()), key=lambda r: int(r[1:])))
+for orden, lista in [('R1 a R10', list(sel.values())), ('R10 a R1', list(sel.values())[::-1])]:
+    s.llamadas = 0
+    print(f'eliminación de {orden} sobre las diez:', nombres(minimiza(s, lista)), f'({s.llamadas} llamadas)')
+
+def satisfacible(rs):
+    return s.check([sel[r] for r in rs]) == 'sat'
+todas = list(reglas)
+muses = []
+for k in range(1, len(todas) + 1):
+    for sub in combinations(todas, k):
+        if not any(set(m) <= set(sub) for m in muses) and not satisfacible(sub):
+            muses.append(sub)
+print(len(muses), 'MUS:', [' '.join(m) for m in muses])
+for k in range(1, len(todas) + 1):
+    reparaciones = [q for q in combinations(todas, k) if satisfacible([r for r in todas if r not in q])]
+    if reparaciones:
+        print('reparaciones mínimas:', reparaciones)
+        break
+print('¿cada reparación toca todos los MUS?', all(set(q) & set(m) for q in reparaciones for m in muses))
+```
+
+Con las diez reglas, el solver devuelve directamente $\{R1, R2, R3\}$, que ya es un MUS. La eliminación sobre las diez reglas, en cambio, depende del orden: de R1 a R10 acaba en $\{R6, R7, R9\}$ (el conflicto del ssl) y de R10 a R1 en $\{R1, R2, R3\}$ (el del orm), cada una con 10 llamadas. Ninguno de los dos es «el» conflicto: hay seis MUS, de tamaños 3 a 6, y R1 está en cinco de ellos. Las reparaciones mínimas tienen dos reglas, $\{R1, R6\}$, $\{R1, R7\}$ o $\{R1, R9\}$: renunciar a web 2 y, además, al módulo de pagos, a su restricción de ssl o a la exigencia de ssl 3. Las tres cortan los seis MUS, como dice el teorema.
+
+### Laboratorio: núcleos y reparación de un firewall con Z3
+
+El laboratorio pasa a Z3 con una política de firewall de trece requisitos sobre un puerto SSH, un puerto HTTP (vectores de 16 bits), la IP de administración (32 bits) y el prefijo de una lista de acceso (entero). Cada requisito va con su selector. Además de la eliminación, enumera **todos** los MUS y todas las MCS con MARCO ([Liffiton, Previti, Malik y Marques-Silva, 2016](https://doi.org/10.1007/s10601-015-9183-0)): un segundo solver, el «mapa», propone subconjuntos de requisitos que no contienen ningún MUS ya conocido y sí cortan todas las MCS conocidas; si el subconjunto es insatisfacible se minimiza a un MUS nuevo y, si es satisfacible, se amplía a un MSS cuyo complementario es una MCS nueva. Cada respuesta añade una cláusula al mapa y descarta la región correspondiente, así que el proceso termina cuando el mapa queda insatisfacible.
+
+```python run runtime=local title="Firewall: núcleo de Z3, MARCO y reparación mínima"
+import z3, time, itertools
+
+ssh, http = z3.BitVecs('ssh_port http_port', 16)
+admin = z3.BitVec('admin_ip', 32)
+prefijo = z3.Int('prefijo')
+
+def en_red(ip, base, bits):
+    mascara = (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF
+    return ip & mascara == base & mascara
+
+reglas = {
+    'F1':  ('SSH fuera del puerto 22',                  ssh != 22),
+    'F2':  ('SSH en un puerto privilegiado (< 1024)',   z3.ULT(ssh, 1024)),
+    'F3':  ('el balanceador solo reenvía 22 y 2222',    z3.Or(ssh == 22, ssh == 2222)),
+    'F4':  ('administración desde 10.0.0.0/8',          en_red(admin, 0x0A000000, 8)),
+    'F5':  ('administración desde 192.168.0.0/16',      en_red(admin, 0xC0A80000, 16)),
+    'F6':  ('prefijo de la ACL de /24 o más fino',      prefijo >= 24),
+    'F7':  ('la ACL cubre la VPN entera (/16 o más)',   prefijo <= 16),
+    'F8':  ('la aplicación antigua escucha en 2222',    http == 2222),
+    'F9':  ('SSH y HTTP en puertos distintos',          ssh != http),
+    'F10': ('HTTP fuera de los puertos privilegiados',  z3.UGE(http, 1024)),
+    'F11': ('HTTP por encima de 8000',                  z3.UGT(http, 8000)),
+    'F12': ('SSH y HTTP en el mismo bloque de 1000',    z3.UDiv(ssh, 1000) == z3.UDiv(http, 1000)),
+    'F13': ('SSH por debajo de HTTP',                   z3.ULT(ssh, http)),
+}
+sel = {nombre: z3.Bool(nombre) for nombre in reglas}
+s = z3.Solver()
+for nombre, (_, f) in reglas.items():
+    s.add(z3.Implies(sel[nombre], f))     # equivale a s.assert_and_track(f, sel[nombre])
+todas = list(sel.values())
+print('todas las reglas:', s.check(todas))
+crudo = s.unsat_core()
+print('núcleo de Z3:', sorted(map(str, crudo), key=lambda t: int(t[1:])))
+
+def minimiza(s, nucleo):
+    nucleo, i = list(nucleo), 0
+    while i < len(nucleo):
+        if s.check(nucleo[:i] + nucleo[i + 1:]) == z3.unsat:
+            nucleo.pop(i)
+        else:
+            i += 1
+    return nucleo
+
+def crece(s, semilla, todas):                     # amplía un conjunto satisfacible hasta uno maximal (MSS)
+    mss = list(semilla)
+    for p in todas:
+        if p not in mss and s.check(mss + [p]) == z3.sat:
+            mss.append(p)
+    return mss
+
+def marco(s, todas):
+    """Enumera todos los MUS y todas las MCS (Liffiton et al., 2016) con un solver «mapa» sobre los selectores."""
+    mapa, muses, mcses = z3.Solver(), [], []
+    while mapa.check() == z3.sat:
+        m = mapa.model()
+        semilla = [p for p in todas if not z3.is_false(m.eval(p, model_completion=True))]
+        if s.check(semilla) == z3.sat:
+            mcs = [p for p in todas if p not in crece(s, semilla, todas)]
+            mcses.append(mcs)
+            mapa.add(z3.Or(mcs))                       # todo conjunto futuro debe recuperar algo de esta MCS
+        else:
+            mus = minimiza(s, s.unsat_core())
+            muses.append(mus)
+            mapa.add(z3.Or([z3.Not(p) for p in mus]))  # y ninguno puede contener entero este MUS
+    return muses, mcses
+
+orden = lambda L: sorted(map(str, L), key=lambda t: int(t[1:]))
+muses, mcses = marco(s, todas)
+print(f'{len(muses)} MUS:')
+for m in sorted(muses, key=len):
+    print('  ', orden(m), '·', '; '.join(reglas[n][0] for n in orden(m)))
+minimo = min(map(len, mcses))
+print(f'{len(mcses)} MCS; la más pequeña tiene {minimo} reglas ({sum(len(c) == minimo for c in mcses)} de ese tamaño)')
+
+o = z3.Optimize()                                  # reparación óptima: MaxSAT sobre los selectores
+for nombre, (_, f) in reglas.items():
+    o.add(z3.Implies(sel[nombre], f))
+    o.add_soft(sel[nombre], 1)
+o.check(); m = o.model()
+print('Optimize quita:', [n for n in sel if z3.is_false(m.eval(sel[n], model_completion=True))])
+
+activas, quitadas = list(todas), []                # reparación voraz: quitar una regla de cada núcleo
+while s.check(activas) == z3.unsat:
+    mus = minimiza(s, s.unsat_core())
+    activas.remove(mus[0]); quitadas.append(str(mus[0]))
+print('la reparación voraz quita:', quitadas)
+```
+
+La primera consulta da el núcleo $\{F6, F7\}$ (un prefijo no puede ser a la vez $\geq 24$ y $\leq 16$), que es solo uno de los **12 MUS** de la política. Hay pares evidentes ($\{F4, F5\}$, $\{F8, F11\}$), tríos ($\{F1, F2, F3\}$: fuera del 22, por debajo de 1024 y en 22 o 2222) y conflictos de cuatro requisitos que nadie vería a ojo, como $\{F1, F3, F8, F9\}$: si SSH no puede ir al 22 y el balanceador solo admite 22 y 2222, SSH va al 2222, que es donde escucha la aplicación antigua. MARCO encuentra además **44 MCS**, la más pequeña de **5 requisitos**, y hay 36 de ese tamaño; `Optimize` devuelve una de ellas. La estrategia voraz de quitar un requisito de cada núcleo según aparecen quita uno de más en nuestra ejecución (6): elige cada requisito mirando un solo núcleo, cuando la dualidad dice que hay que cortarlos todos a la vez.
+
+## Optimización: MaxSAT y optimización módulo teorías
+
+<Definition title="MaxSAT parcial con pesos y OMT">
+Una instancia de <Concept id="m10.maxsat-omt">MaxSAT parcial con pesos</Concept> es un par $(H, S)$: un conjunto $H$ de cláusulas **duras**, que deben cumplirse, y un multiconjunto $S$ de cláusulas **blandas** $C$ con pesos $w_C > 0$. El coste de una asignación $I$ que satisface $H$ es $\mathrm{coste}(I) = \sum_{C \in S,\ I \not\models C} w_C$, y el óptimo es $\mathrm{opt}(H, S) = \min_{I \models H} \mathrm{coste}(I)$ (infinito si $H$ es insatisfacible). La **optimización módulo teorías** (OMT) generaliza la idea a fórmulas SMT y a funciones objetivo sobre términos de una teoría, por ejemplo minimizar un término de aritmética lineal entera sujeto a una fórmula de $\mathrm{LIA}$.
+</Definition>
+
+MaxSAT con pesos 1 es NP-difícil (contiene SAT: el óptimo es 0 si y solo si todo es satisfacible) y, como las <Ref to="m10.cardinality-pb-encodings">codificaciones de cardinalidad</Ref> permiten expresar «como mucho $k$ blandas falsas», hay una solución directa: búsqueda lineal sobre $k$. Se añade a cada blanda una variable de relajación $r_C$ (la cláusula pasa a ser $C \vee r_C$) y se pregunta si existe un modelo con $\sum r_C \leq k$. Bajando $k$ desde arriba (SAT-UNSAT) cada modelo mejora el anterior; subiendo desde 0 (UNSAT-SAT) el primer sat es el óptimo. Los algoritmos **guiados por núcleos** (*core-guided*) hacen algo más inteligente con las llamadas insatisfacibles: no solo dicen «$k$ no basta», sino **qué** blandas son incompatibles entre sí, y relajan solo esas. El primero fue el de Fu y Malik.
+
+### El algoritmo de Fu y Malik
+
+[Fu y Malik (2006)](https://doi.org/10.1007/11814948_25) propusieron, para MaxSAT parcial con pesos 1, el bucle siguiente sobre un solver con suposiciones:
+
+1. Cada blanda $C$ lleva un selector $a_C$: se añade $C \vee \neg a_C$ y se supone $a_C$.
+2. Si $\mathrm{check}(\{a_C\})$ es sat, se devuelve el modelo con el coste acumulado.
+3. Si es unsat, el núcleo $K$ (restringido a selectores) dice qué blandas son incompatibles con las duras. Si $K = \emptyset$, las duras son insatisfacibles. Si no, a cada $C \in K$ se le añade una **variable de relajación nueva** $b_C$ (la blanda pasa a ser $C \vee b_C$, con un selector nuevo), se añade como dura la restricción **exactamente una** de las $b_C$ de este núcleo, el coste sube en uno y se vuelve al paso 2.
+
+La restricción «exactamente una» dice: de este grupo de blandas incompatibles, se permite romper **una** (no más). Una blanda puede caer en varios núcleos y acumular varias variables de relajación. Para la versión del algoritmo que se analiza a continuación, cada blanda relajada es una blanda nueva del problema transformado.
+
+<Theorem title="Cada núcleo baja el óptimo en uno">
+Sea $(H, S)$ una instancia con pesos 1 y $\mathrm{opt}(H, S)$ finito, y sea $K \subseteq S$ no vacío con $H \cup K$ insatisfacible. Sea $(H', S')$ la instancia que resulta de sustituir cada $C \in K$ por $C \vee b_C$ con variables nuevas $b_C$ y de añadir a $H$ la restricción «exactamente una de las $b_C$». Entonces $\mathrm{opt}(H', S') = \mathrm{opt}(H, S) - 1$. En consecuencia, Fu-Malik hace exactamente $\mathrm{opt}(H, S)$ llamadas insatisfacibles, la siguiente es satisfacible y el coste devuelto es el óptimo.
+</Theorem>
+
+<Proof>
+($\leq$) Sea $I$ óptima para $(H, S)$. Como $I \models H$ y $H \cup K$ es insatisfacible, $I$ falsifica al menos una $C^\ast \in K$. Extiende $I$ con $b_{C^\ast} = 1$ y las demás $b_C = 0$: cumple $H$ y la nueva restricción, así que cumple $H'$. Las blandas fuera de $K$ no cambian; las de $K$ distintas de $C^\ast$ conservan su valor (su $b$ es 0); $C^\ast \vee b_{C^\ast}$ pasa a cumplirse. El coste baja exactamente en uno, y $\mathrm{opt}(H', S') \leq \mathrm{opt}(H, S) - 1$.
+
+($\geq$) Sea $I'$ cualquier asignación que cumple $H'$. Restringida a las variables antiguas cumple $H$. Exactamente una $b_{C^\ast}$ vale 1. Las blandas fuera de $K$ y las $C \in K$ con $b_C = 0$ tienen el mismo valor en las dos instancias; la única que puede cumplirse en $S'$ y fallar en $S$ es $C^\ast$. Luego $\mathrm{coste}_S(I') \leq \mathrm{coste}_{S'}(I') + 1$, y tomando $I'$ óptima, $\mathrm{opt}(H, S) \leq \mathrm{opt}(H', S') + 1$.
+
+Para el algoritmo: si una llamada es satisfacible, todas las blandas actuales se cumplen a la vez con las duras, es decir, el óptimo actual es 0. Si es insatisfacible con $H$ satisfacible, el núcleo contiene alguna blanda, y por lo anterior el óptimo baja en uno. Como empieza en $\mathrm{opt}(H, S)$ y nunca es negativo, hay exactamente $\mathrm{opt}(H, S)$ llamadas insatisfacibles antes de la primera satisfacible. Por último, el modelo final viola exactamente ese número de blandas originales: cada blanda violada necesita una $b$ verdadera propia, cada $b$ pertenece a un solo grupo y cada grupo tiene una sola $b$ verdadera, así que hay como mucho tantas violadas como grupos, y como mínimo $\mathrm{opt}$.
+</Proof>
+
+Fíjate en lo que **no** hace falta: el núcleo no tiene que ser mínimo. Con un núcleo grande la relajación es más floja (se permite romper una de entre muchas) y se añaden más variables, pero la demostración solo usa que $H \cup K$ es insatisfacible. La minimización cuesta llamadas y suele compensar en tamaño de las restricciones, no en número de iteraciones, que es siempre el óptimo.
+
+<Figure title="Fu-Malik paso a paso" interactive caption="Tres personas (Ana, Bea, Ciro) y cuatro turnos (lunes y martes, mañana y tarde). Duras: cada turno lo cubre exactamente una persona, nadie hace los dos turnos de un día y todos trabajan algún turno. Blandas: ocho preferencias de peso 1. Fu-Malik se ejecuta en tu navegador sobre el DPLL con núcleos de la sección anterior, y el óptimo de referencia sale de recorrer las 4096 asignaciones. Reproduce las llamadas: cada núcleo se resalta con su color, cada preferencia del núcleo recibe una variable de relajación y aparece una restricción «exactamente una». ¿Qué preferencia acaba con dos variables de relajación, y por qué? Activa la minimización: ¿cambian los núcleos, el coste o el número de llamadas? Quita preferencias (pulsándolas) y comprueba que la cota inferior final coincide siempre con la fuerza bruta.">
+  <FuMalikSteps client:visible />
+</Figure>
+
+```python run title="Fu-Malik desde cero, comprobado contra la fuerza bruta"
+import itertools, random, time
+
+def fu_malik(duras, blandas, minimizar=False):
+    """MaxSAT parcial con pesos 1. Devuelve (coste, modelo, núcleos, llamadas); coste None si las duras son insatisfacibles."""
+    s = Solver()
+    for c in duras:
+        s.add(c)
+    s.nvars = max([abs(l) for c in duras + blandas for l in c] + [0])
+    blandas = [list(c) for c in blandas]
+    sel = []
+    for c in blandas:                                  # blanda i activa  <=>  se supone sel[i]
+        sel.append(s.nueva_var())
+        s.add(c + [-sel[-1]])
+    nucleos = []
+    while True:
+        if s.check(sel) == 'sat':
+            return len(nucleos), s.model(), nucleos, s.llamadas
+        nucleo = minimiza(s, sorted(s.core())) if minimizar else s.core()
+        K = [i for i, a in enumerate(sel) if a in nucleo]
+        if not K:
+            return None, None, nucleos, s.llamadas     # el núcleo solo tiene duras
+        nucleos.append(K)
+        bs = []
+        for i in K:
+            s.add([-sel[i]])                           # retira la versión anterior de la blanda i
+            b = s.nueva_var()
+            blandas[i] = blandas[i] + [b]              # ... y la relaja con una variable nueva
+            sel[i] = s.nueva_var()
+            s.add(blandas[i] + [-sel[i]])
+            bs.append(b)
+        s.add(bs)                                      # exactamente una de las b nuevas:
+        for p, q in itertools.combinations(bs, 2):     # al menos una y, por pares, como mucho una
+            s.add([-p, -q])
+
+def fuerza_bruta(duras, blandas, n):
+    mejor = None
+    for bits in itertools.product([False, True], repeat=n):
+        cumple = lambda c: any(bits[abs(l) - 1] == (l > 0) for l in c)
+        if all(map(cumple, duras)):
+            k = sum(not cumple(c) for c in blandas)
+            mejor = k if mejor is None else min(mejor, k)
+    return mejor
+
+# Turnos: Ana, Bea, Ciro × lunes mañana, lunes tarde, martes mañana, martes tarde
+P, T = ['Ana', 'Bea', 'Ciro'], ['LM', 'LT', 'MM', 'MT']
+X = {(p, t): 1 + i * 4 + j for i, p in enumerate(P) for j, t in enumerate(T)}
+duras = []
+for t in T:
+    duras.append([X[p, t] for p in P])                                      # alguien cubre el turno
+    duras += [[-X[p, t], -X[q, t]] for p, q in itertools.combinations(P, 2)]  # y solo una persona
+for p in P:
+    duras += [[-X[p, 'LM'], -X[p, 'LT']], [-X[p, 'MM'], -X[p, 'MT']]]      # nadie dobla en un día
+    duras.append([X[p, t] for t in T])                                      # todos trabajan algún turno
+prefs = [('Ana', 'MM', True), ('Ana', 'MT', True), ('Bea', 'MM', True), ('Bea', 'LT', True),
+         ('Bea', 'MT', False), ('Ciro', 'MM', True), ('Ciro', 'LT', True), ('Ciro', 'LM', False)]
+blandas = [[X[p, t] if quiere else -X[p, t]] for p, t, quiere in prefs]
+
+for minimizar in (False, True):
+    coste, modelo, nucleos, llamadas = fu_malik(duras, blandas, minimizar)
+    print(f'minimizar={minimizar}: coste {coste}, núcleos {[[f"s{i + 1}" for i in K] for K in nucleos]}, {llamadas} llamadas')
+print('óptimo por fuerza bruta:', fuerza_bruta(duras, blandas, 12))
+print('cuadrante:', {t: p for (p, t), v in X.items() if modelo[v]})
+print('preferencias violadas:', [f's{i + 1}' for i, c in enumerate(blandas) if modelo[abs(c[0])] != (c[0] > 0)])
+
+# Comprobación en instancias aleatorias: el coste de Fu-Malik coincide con la fuerza bruta
+rnd = random.Random(1); t0 = time.perf_counter(); casos = 0
+for _ in range(300):
+    n = rnd.randint(3, 8)
+    lit = lambda: rnd.choice([1, -1]) * rnd.randint(1, n)
+    d = [[lit() for _ in range(rnd.randint(1, 3))] for _ in range(rnd.randint(0, 4))]
+    b = [[lit() for _ in range(rnd.randint(1, 2))] for _ in range(rnd.randint(1, 8))]
+    assert fu_malik(d, b)[0] == fuerza_bruta(d, b, n)
+    casos += 1
+print(f'{casos} instancias aleatorias: Fu-Malik = fuerza bruta en todas ({time.perf_counter() - t0:.2f} s)')
+```
+
+Los tres núcleos son $\{s4, s7\}$ (Bea y Ciro quieren los dos el lunes por la tarde), $\{s1, s3\}$ (Ana y Bea, el martes por la mañana) y $\{s1, s3, s6\}$: tras el segundo núcleo se permite romper una de $s1$ o $s3$, pero Ciro también quiere el martes por la mañana y solo una de las tres puede cumplirse. Por eso $s1$ y $s3$ acaban con dos variables de relajación cada una. El coste es 3, el mismo que la fuerza bruta, tras exactamente tres llamadas insatisfacibles y una satisfacible (4 en total). Con minimización los núcleos ya eran mínimos y salen iguales, pero las llamadas suben a 11: cada eliminación cuesta una por elemento. El cuadrante final (Ana el lunes por la mañana y el martes por la tarde, Bea el lunes por la tarde, Ciro el martes por la mañana) viola $s1$, $s3$ y $s7$: tres preferencias, tantas como núcleos. Las 300 instancias aleatorias, con duras insatisfacibles incluidas, coinciden todas con la fuerza bruta.
+
+### Pesos, MaxRes y lo que hace Z3
+
+Con pesos, Fu-Malik no vale tal cual: un núcleo de blandas con pesos 5 y 1 no debe subir el coste en 1. La generalización estándar, WPM1 ([Ansótegui, Bonet y Levy, 2009](https://doi.org/10.1007/978-3-642-02777-2_39)), toma el menor peso $w_{\min}$ del núcleo, **duplica** cada blanda $C$ de peso $w_C > w_{\min}$ en una copia de peso $w_{\min}$ (que se relaja) y otra de peso $w_C - w_{\min}$ (que queda intacta) y sube el coste en $w_{\min}$. *Programming Z3* lo resume como que las aserciones con pesos se reducen a MaxSAT sin pesos separando los pesos de los núcleos.
+
+Z3 no usa Fu-Malik. Su motor de MaxSAT por defecto (`opt.maxsat_engine = maxres`) es **MaxRes** ([Narodytska y Bacchus, 2014](https://doi.org/10.1609/aaai.v28i1.9124)), también guiado por núcleos pero con una transformación distinta: en lugar de añadir una variable de relajación nueva por blanda y núcleo y una restricción «exactamente una», sube el coste en uno y sustituye las $k$ blandas del núcleo por $k - 1$ blandas nuevas, $C_{i+1} \vee (C_1 \wedge \dots \wedge C_i)$ en su forma básica, obtenidas por la regla de resolución de MaxSAT: la primera blanda del núcleo que falla ya está pagada, y cada una más que falle vuelve a costar. No hay restricciones «exactamente una», las variables de relajación no se acumulan y la fórmula crece mucho menos.
+
+El laboratorio compara las dos cosas: Fu-Malik sobre un solver incremental de Z3 (con `PbEq` para la restricción «exactamente una») y `Optimize` con `add_soft`, primero en los turnos de antes y después en uno de ocho personas, catorce días con dos turnos y 120 preferencias aleatorias.
+
+```python run runtime=local title="Fu-Malik con Z3 frente a Optimize"
+import itertools, random
+
+def fu_malik_z3(duras, blandas):
+    """Fu-Malik con un solo solver incremental de Z3. duras y blandas: fórmulas booleanas."""
+    s = z3.Solver()
+    s.add(duras)
+    blandas = list(blandas)
+    sel = [z3.Bool(f'a_{i}_0') for i in range(len(blandas))]
+    for a, c in zip(sel, blandas):
+        s.add(z3.Implies(a, c))
+    nucleos, nuevo = [], itertools.count(1)
+    while True:
+        if s.check(sel) == z3.sat:
+            return len(nucleos), s.model(), nucleos
+        en_nucleo = set(map(str, s.unsat_core()))
+        K = [i for i, a in enumerate(sel) if str(a) in en_nucleo]
+        if not K:
+            return None, None, nucleos
+        nucleos.append(K)
+        bs = []
+        for i in K:
+            k = next(nuevo)
+            b = z3.Bool(f'b_{i}_{k}')
+            blandas[i] = z3.Or(blandas[i], b)
+            sel[i] = z3.Bool(f'a_{i}_{k}')         # selector nuevo; el anterior deja de suponerse
+            s.add(z3.Implies(sel[i], blandas[i]))
+            bs.append(b)
+        s.add(z3.PbEq([(b, 1) for b in bs], 1))      # exactamente una
+
+def turnos(personas, franjas, dias, prefs):
+    x = {(p, t): z3.Bool(f'x_{p}_{t}') for p in personas for t in franjas}
+    duras = [z3.PbEq([(x[p, t], 1) for p in personas], 1) for t in franjas]
+    for p in personas:
+        duras += [z3.AtMost(*[x[p, t] for t in franjas if t.startswith(d)], 1) for d in dias]
+        duras.append(z3.Or([x[p, t] for t in franjas]))
+    blandas = [x[p, t] if quiere else z3.Not(x[p, t]) for p, t, quiere in prefs]
+    return x, duras, blandas
+
+def coste(modelo, blandas, pesos=None):
+    pesos = pesos or [1] * len(blandas)
+    return sum(w for c, w in zip(blandas, pesos) if not z3.is_true(modelo.eval(c, model_completion=True)))
+
+P, T = ['Ana', 'Bea', 'Ciro'], ['LM', 'LT', 'MM', 'MT']
+prefs = [('Ana', 'MM', True), ('Ana', 'MT', True), ('Bea', 'MM', True), ('Bea', 'LT', True),
+         ('Bea', 'MT', False), ('Ciro', 'MM', True), ('Ciro', 'LT', True), ('Ciro', 'LM', False)]
+x, duras, blandas = turnos(P, T, ['L', 'M'], prefs)
+c_fm, m, nuc = fu_malik_z3(duras, blandas)
+print('Fu-Malik con Z3: coste', c_fm, '· núcleos', [[f's{i + 1}' for i in K] for K in nuc])
+o = z3.Optimize(); o.add(duras)
+for c in blandas:
+    o.add_soft(c, 1)
+o.check(); print('Optimize: coste', coste(o.model(), blandas))
+
+# Más grande: 8 personas, 14 días con turno de mañana y de tarde, 120 preferencias al azar
+rnd = random.Random(0)
+P2 = [f'p{i}' for i in range(8)]; D2 = [f'd{j:02d}' for j in range(14)]
+T2 = [d + s for d in D2 for s in 'MT']
+prefs2 = [(rnd.choice(P2), rnd.choice(T2), rnd.random() < 0.5) for _ in range(120)]
+x2, duras2, blandas2 = turnos(P2, T2, D2, prefs2)
+t0 = time.perf_counter(); c_fm2, _, nuc2 = fu_malik_z3(duras2, blandas2); t_fm = time.perf_counter() - t0
+o = z3.Optimize(); o.add(duras2)
+for c in blandas2:
+    o.add_soft(c, 1)
+t0 = time.perf_counter(); o.check(); t_opt = time.perf_counter() - t0
+print(f'grande: Fu-Malik coste {c_fm2} ({len(nuc2)} núcleos), Optimize coste {coste(o.model(), blandas2)}')
+print(f'tiempo de Fu-Malik / tiempo de Optimize = {t_fm / t_opt:.1f}')
+```
+
+En los turnos, Z3 encuentra núcleos distintos de los del DPLL ($\{s1, s2\}$: Ana no puede hacer los dos turnos del martes; $\{s3, s6\}$; $\{s4, s7\}$), pero el coste es el mismo, 3, como predice el teorema: el número de iteraciones no depende de qué núcleos salgan. En el caso grande, los dos llegan al mismo coste, 29, y Fu-Malik necesita exactamente 29 núcleos; aun así es más de diez veces más lento que `Optimize` (unas 18 veces en nuestras ejecuciones; el cociente exacto depende de la máquina). Parte de la diferencia es el bucle en Python, y parte es el algoritmo: con 120 blandas y 29 núcleos que se solapan, Fu-Malik acumula variables de relajación y restricciones «exactamente una» que MaxRes no necesita.
+
+### Varios objetivos: νZ
+
+El optimizador de Z3 se describió como νZ ([Bjørner, Phan y Fleckenstein, 2015](https://doi.org/10.1007/978-3-662-46681-0_14)). Admite blandas con pesos y objetivos `minimize`/`maximize` sobre términos de aritmética lineal o de vectores de bits, y *Programming Z3* explica que hay tres formas de combinar varios objetivos: **lexicográfica** (`lex`, la opción por defecto: optimiza el primero, lo fija y optimiza el siguiente), **independiente** (`box`: cada objetivo por separado, como si los demás no existieran) y **Pareto** (`pareto`: cada `check` devuelve un punto no dominado distinto). La celda lo aplica a dos problemas: los turnos con las preferencias de Bea con peso 3, y seis tareas en dos máquinas, una rápida y cara, otra que tarda el doble y gasta menos, con los objetivos «acabar pronto» y «gastar poca energía».
+
+```python run runtime=local title="Pesos y varios objetivos con Optimize"
+pesos = [3 if p == 'Bea' else 1 for p, _, _ in prefs]
+o = z3.Optimize(); o.add(duras)
+for c, w in zip(blandas, pesos):
+    o.add_soft(c, w)
+o.check(); m = o.model()
+print('con peso 3 en las preferencias de Bea: coste', coste(m, blandas, pesos), '· violadas',
+      [f's{i + 1}' for i, c in enumerate(blandas) if not z3.is_true(m.eval(c, model_completion=True))])
+
+# OMT con dos objetivos: seis tareas en dos máquinas; A es rápida y gasta 3 por unidad de trabajo,
+# B tarda el doble y gasta 2 por unidad de trabajo
+d = [4, 3, 3, 2, 2, 1]
+en_A = [z3.Bool(f'A{i}') for i in range(len(d))]
+carga_A = z3.Sum([z3.If(a, di, 0) for a, di in zip(en_A, d)])
+carga_B = z3.Sum([z3.If(a, 0, 2 * di) for a, di in zip(en_A, d)])
+energia = z3.Sum([z3.If(a, 3 * di, 2 * di) for a, di in zip(en_A, d)])
+fin = z3.Int('fin')                                   # instante en que acaba la última tarea
+def optimiza(prioridad, objetivos):
+    o = z3.Optimize(); o.set(priority=prioridad)
+    o.add(fin >= carga_A, fin >= carga_B)
+    hs = [o.minimize(fin if k == 'fin' else energia) for k in objetivos]
+    if prioridad == 'pareto':
+        frente = []
+        while o.check() == z3.sat:
+            frente.append(tuple(h.value().as_long() for h in hs))
+        return sorted(frente)
+    o.check()
+    return tuple(h.value().as_long() for h in hs)
+print('lex (fin, energía):', optimiza('lex', ['fin', 'energia']))
+print('lex (energía, fin):', optimiza('lex', ['energia', 'fin']))
+print('box (fin, energía):', optimiza('box', ['fin', 'energia']))
+print('pareto (fin, energía):', optimiza('pareto', ['fin', 'energia']))
+```
+
+Con peso 3 en las tres preferencias de Bea, el óptimo cambia de forma: ahora cuesta 4 y viola cuatro preferencias de peso 1 ($s1$, $s6$, $s7$ y $s8$) en lugar de tocar ninguna de Bea, porque romper una de ellas ya cuesta 3. En las tareas, las 15 unidades de trabajo dan un compromiso limpio: todo en la máquina lenta acaba en 30 y gasta 30; repartir para acabar en 10 gasta 40. El orden lexicográfico importa: (fin, energía) da $(10, 40)$ y (energía, fin) da $(30, 30)$. El modo `box` devuelve $(10, 30)$, los óptimos de cada objetivo por separado, que **no** corresponden a ninguna solución: son dos soluciones distintas. El frente de Pareto tiene 11 puntos, de $(10, 40)$ a $(30, 30)$, y cada 2 unidades de tiempo que se aceptan ahorran 1 de energía. Este tipo de problema también se formula como programación entera, y la <Ref to="m06.linear-programming">relajación lineal</Ref> que usan esos solvers volverá a aparecer en el diagnóstico de rendimiento.
+
+## Cuantificadores: por qué Z3 dice unknown
+
+Hasta aquí todo era decidible: SAT, vectores de bits, aritmética lineal sin cuantificadores. Con $\forall$ eso se acaba. La validez en <Ref to="m01.first-order-semantics">lógica de primer orden</Ref> con símbolos no interpretados es indecidible (Church y Turing, 1936). Es semidecidible: por el <Ref to="m10.herbrand-theorem">teorema de Herbrand</Ref>, si un conjunto de fórmulas universales es insatisfacible, algún conjunto **finito** de instancias cerradas suyas ya lo es, y un procedimiento que vaya generando instancias acabará encontrándolo. Si es satisfacible, en general ningún procedimiento puede certificarlo (la satisfacibilidad de primer orden no es ni siquiera semidecidible), y puede que solo tenga modelos infinitos. Con aritmética y funciones no interpretadas, ni siquiera queda eso: la aritmética de Presburger con un solo predicado unario ya es $\Pi^1_1$-completa ([Halpern, 1991](https://doi.org/10.2307/2274919)). Un solver SMT con cuantificadores es, por tanto, un buscador de instancias con heurísticas, y `unknown` es una respuesta legítima.
+
+<Definition title="Instanciación de cuantificadores">
+Sea $\forall \vb{x}.\, \varphi(\vb{x})$ una aserción, con $\varphi$ sin cuantificadores (tras pasar a <Ref to="m01.quantifier-laws">forma prenexa</Ref> y skolemizar los existenciales). Una **instancia** es $\varphi(\vb{t})$ para una tupla $\vb{t}$ de términos cerrados; es consecuencia de la aserción. La <Concept id="m10.quantifier-instantiation">instanciación de cuantificadores</Concept> es la estrategia de un solver SMT para elegir qué instancias añadir a la parte sin cuantificadores, que resuelve DPLL(T). Z3 combina dos: **E-matching**, que busca instancias guiado por los términos que ya existen, y **MBQI** (*model-based quantifier instantiation*), guiado por modelos candidatos.
+</Definition>
+
+### E-matching y patrones
+
+E-matching viene del demostrador Simplify ([Detlefs, Nelson y Saxe, 2005](https://doi.org/10.1145/1066100.1066102)). Cada cuantificador lleva uno o varios **patrones** (*triggers*): términos con todas las variables ligadas, que no pueden ser una variable sola. Cuando en el E-grafo del solver (el de la <Ref to="m10.congruence-closure">clausura de congruencia</Ref>) aparece un término que encaja con el patrón **módulo las igualdades conocidas**, se instancia el cuantificador con la sustitución resultante. Un **multipatrón** $\{p_1, p_2\}$ exige que encajen los dos, con las mismas variables. La eficiencia depende de encontrar esas coincidencias rápido sobre E-grafos que cambian sin parar; [de Moura y Bjørner (2007)](https://doi.org/10.1007/978-3-540-73595-3_13) compilan los patrones en árboles de código y usan índices para saber qué patrones pueden encajar con cada término nuevo.
+
+El ejemplo de la lección es la longitud de una lista enlazada, una función recursiva axiomatizada con funciones no interpretadas $\mathrm{next}$ y $\mathrm{len}$:
+
+$$
+\forall x.\; x \neq \mathrm{nil} \;\rightarrow\; \mathrm{len}(x) = 1 + \mathrm{len}(\mathrm{next}(x)), \qquad \mathrm{len}(\mathrm{nil}) = 0.
+$$
+
+Los candidatos a patrón son $\mathrm{len}(x)$, $\mathrm{next}(x)$, $\mathrm{len}(\mathrm{next}(x))$ y el multipatrón $\{\mathrm{len}(x), \mathrm{next}(x)\}$. Con $\{\mathrm{len}(x)\}$ hay un problema: cada instancia sobre un término $\mathrm{len}(t)$ crea el término $\mathrm{len}(\mathrm{next}(t))$, que vuelve a encajar con el patrón, y así sin fin. Eso es un **bucle de instanciación** (*matching loop*). Z3 lo frena con un coste: cada término creado por una instancia hereda una **generación** una unidad mayor que la de la instancia que lo creó, el coste de una instancia es por defecto `weight + generation` y las instancias de coste mayor que `qi.eager_threshold` (10) se aplazan; según las estadísticas de los laboratorios, lo que supera `qi.lazy_threshold` (20) ya no se instancia y se cuenta como *missed*. Cuando ha dejado instancias sin hacer, Z3 no puede responder sat y devuelve `unknown`.
+
+<Figure title="El bucle de instanciación" interactive caption="Simulación explícita, en tu navegador, del axioma de la longitud de una lista. Cada caja es una clase de términos iguales (next(next(a)) y nil son la misma en la lista de dos celdas), la flecha es next y la etiqueta len aparece cuando existe el término len de esa clase, con el color de la ronda que lo creó. En E-matching, cada ronda instancia todas las coincidencias del patrón con los términos actuales. Empieza en la lista abierta con el patrón {len(x)}, ya con tres rondas: cada instancia ha creado un término que vuelve a encajar; reproduce hasta el final. Cambia a {len(x), next(x)}: ¿cuántas instancias hay y qué responde Z3? Pasa a la lista de dos celdas y prueba los cuatro patrones, incluido {len(next(x))}, que encaja con len(nil) porque nil es next(next(a)). Después activa MBQI en las dos consultas: el modelo candidato da a cada valor libre un valor por defecto y solo se instancia donde el axioma falla.">
+  <InstantiationLoop client:visible />
+</Figure>
+
+En la lista de dos celdas ($a \neq \mathrm{nil}$, $\mathrm{next}(a) \neq \mathrm{nil}$, $\mathrm{next}(\mathrm{next}(a)) = \mathrm{nil}$), cualquier patrón produce las dos instancias que hacen falta, $x := a$ y $x := \mathrm{next}(a)$, y la contradicción con $\mathrm{len}(a) \neq 2$ aparece enseguida. La coincidencia $x := \mathrm{nil}$ de $\{\mathrm{len}(x)\}$ no aporta nada: su guarda $\mathrm{nil} \neq \mathrm{nil}$ es falsa. El patrón $\{\mathrm{len}(\mathrm{next}(x))\}$ es el más curioso: al principio no existe ningún término $\mathrm{len}(\mathrm{next}(\cdot))$ escrito como tal, pero $\mathrm{len}(\mathrm{nil})$ encaja módulo la igualdad $\mathrm{nil} = \mathrm{next}(\mathrm{next}(a))$ con $x := \mathrm{next}(a)$. Eso es lo que significa «módulo E».
+
+En la lista abierta (solo se sabe $\mathrm{len}(b) > 5$), los patrones ajustados no encuentran **ningún** término con el que encajar, porque no hay ningún $\mathrm{next}(\cdot)$, y E-matching se detiene sin instancias. Terminar no es lo mismo que responder: E-matching nunca puede concluir sat, porque no sabe si el axioma se cumple para los infinitos $x$ que no ha mirado. Para eso está MBQI.
+
+### MBQI: instanciar donde el modelo falla
+
+[Ge y de Moura (2009)](https://doi.org/10.1007/978-3-642-02658-4_25) proponen el bucle siguiente. Se resuelve la parte sin cuantificadores (con las instancias acumuladas) y se obtiene un modelo candidato $M$, con un universo finito y tablas finitas para cada función. Para cada $\forall \vb{x}.\, \varphi(\vb{x})$ se construye $\varphi^M$, la fórmula en la que cada símbolo no interpretado se sustituye por su tabla en $M$, y se pregunta si $\neg\varphi^M(\vb{x})$ es satisfacible, una consulta **sin cuantificadores**. Si no lo es, $M$ cumple el cuantificador. Si lo es, el testigo señala un punto donde $M$ incumple el axioma; se traduce a términos cerrados $\vb{t}$ y se añade la instancia $\varphi(\vb{t})$, que descarta ese modelo. Si un modelo pasa todas las comprobaciones, la respuesta es sat con ese modelo. Los autores identifican fragmentos (el más conocido, el de fórmulas **esencialmente no interpretadas**, en las que las variables ligadas solo aparecen como argumentos de símbolos no interpretados) en los que este proceso es completo. *Programming Z3* lo resume así: MBQI «es bastante potente cuando el espacio de búsqueda de términos de instanciación es finito».
+
+MBQI busca modelos **finitos**, y eso marca su límite. Con la consulta $b \neq \mathrm{nil} \wedge \mathrm{len}(b) < 0$:
+
+- En todo modelo finito, $\mathrm{len}(b) \geq 1$. Sigue $b = e_0, e_1 = \mathrm{next}(e_0), \dots$ Si la cadena llega a $\mathrm{nil}$ en el paso $m \geq 1$ y antes no lo toca, aplicar el axioma a $e_0, \dots, e_{m-1}$ da $\mathrm{len}(b) = m + \mathrm{len}(\mathrm{nil}) = m \geq 1$. Si nunca llega, el universo finito obliga a un ciclo $e_i = e_j$ con $i < j$ y todos distintos de $\mathrm{nil}$; sumando el axioma de $i$ a $j-1$ sale $\mathrm{len}(e_i) = (j - i) + \mathrm{len}(e_i)$, imposible.
+- Pero la consulta es satisfacible: en el modelo infinito $e_0 = b, e_1, e_2, \dots$, con $\mathrm{next}(e_k) = e_{k+1}$ y $\mathrm{len}(e_k) = -1 - k$, el axioma se cumple para todo $x$.
+
+Así que ningún modelo finito existe y ningún conjunto finito de instancias es contradictorio: ni E-matching ni MBQI pueden terminar con una respuesta. `unknown`, o un timeout, es lo más que un solver puede decir.
+
+### Laboratorio: cuantificadores sin sorpresas
+
+La celda reproduce los escenarios del interactivo con Z3 y registra las estadísticas de cuantificadores. Cada consulta usa un contexto de Z3 nuevo (`z3.Context()`): con cuantificadores, Z3 es sensible a detalles que no cambian la lógica (el orden de las aserciones, los nombres, lo que se ejecutó antes en el mismo proceso), un fenómeno que [Zhou y colaboradores (2023)](https://doi.org/10.34727/2023/isbn.978-3-85448-060-0_26) miden en verificadores reales con el nombre de *inestabilidad*. Las dos últimas partes muestran un bucle a través de **dos** axiomas: Z3 bloquea al inferir patrones los bucles de un solo axioma (`pi.block_loop_patterns`, activo por defecto), pero no los que pasan de un axioma a otro.
+
+```python run runtime=local title="Patrones, MBQI y un bucle entre dos axiomas"
+import z3, time
+
+def resuelve(construye, mbqi=True, ematching=True, timeout=5000):
+    """construye(ctx) devuelve la lista de fórmulas; cada consulta usa un contexto de Z3 nuevo."""
+    ctx = z3.Context()
+    s = z3.Solver(ctx=ctx)
+    s.set('auto_config', False, 'mbqi', mbqi, 'ematching', ematching, 'timeout', timeout)
+    s.add(construye(ctx))
+    t = time.perf_counter(); r = s.check(); t = time.perf_counter() - t
+    st = s.statistics()
+    q = {k: st.get_key_value(k) for k in st.keys() if k in ('quant instantiations', 'max generation', 'missed quant instantiations')}
+    motivo = s.reason_unknown() if r == z3.unknown else ''
+    motivo = ' (incomplete quantifiers)' if 'incomplete' in motivo else f' ({motivo})' if motivo else ''
+    return f'{str(r) + motivo:<34} {t:6.3f} s  {q}'
+
+def lista(patron, consulta):
+    def construye(ctx):
+        L = z3.DeclareSort('Lista', ctx)
+        nil, a, b, x = z3.Consts('nil a b x', L)
+        nxt = z3.Function('next', L, L); ln = z3.Function('len', L, z3.IntSort(ctx))
+        pats = {'{len(x)}': [ln(x)], '{next(x)}': [nxt(x)], '{len(x), next(x)}': [z3.MultiPattern(ln(x), nxt(x))],
+                '{len(next(x))}': [ln(nxt(x))]}[patron]
+        F = [z3.ForAll([x], z3.Implies(x != nil, ln(x) == 1 + ln(nxt(x))), patterns=pats), ln(nil) == 0]
+        if consulta == 'cerrada': F += [a != nil, nxt(a) != nil, nxt(nxt(a)) == nil, ln(a) != 2]
+        if consulta == 'abierta': F += [ln(b) > 5]
+        if consulta == 'negativa': F += [b != nil, ln(b) < 0]
+        return F
+    return construye
+
+print('Lista de dos celdas, demostrar len(a) = 2, solo E-matching:')
+for p in ['{len(x)}', '{next(x)}', '{len(x), next(x)}', '{len(next(x))}']:
+    print(f'  {p:<19}', resuelve(lista(p, 'cerrada'), mbqi=False))
+print('Lista abierta, len(b) > 5:')
+for p in ['{len(x)}', '{len(x), next(x)}']:
+    print(f'  {p:<19} solo E-matching', resuelve(lista(p, 'abierta'), mbqi=False))
+    print(f'  {p:<19} con MBQI       ', resuelve(lista(p, 'abierta')))
+print('Lista abierta, b != nil y len(b) < 0, con MBQI:')
+print('  {len(x), next(x)}  ', resuelve(lista('{len(x), next(x)}', 'negativa')))
+
+def dos_axiomas(explicitos):
+    def construye(ctx):
+        S = z3.DeclareSort('S', ctx)
+        f, g, h = (z3.Function(n, S, S) for n in 'fgh')
+        c, d, x, y = z3.Consts('c d x y', S)
+        if explicitos:
+            ax = [z3.ForAll([x], f(x) == g(h(x)), patterns=[f(x)]), z3.ForAll([y], g(y) == f(h(y)), patterns=[f(h(y))])]
+        else:                                    # Z3 elige los patrones
+            ax = [z3.ForAll([x], f(x) == g(h(x))), z3.ForAll([y], g(y) == f(h(y)))]
+        return ax + [f(c) != d]
+    return construye
+print('Dos axiomas que se alimentan, consulta f(c) != d:')
+print('  patrones de Z3, E-matching y MBQI ', resuelve(dos_axiomas(False)))
+print('  patrones de Z3, solo E-matching   ', resuelve(dos_axiomas(False), mbqi=False))
+print('  patrones de Z3, solo MBQI         ', resuelve(dos_axiomas(False), ematching=False))
+print('  patrones {f(x)} y {f(h(y))}       ', resuelve(dos_axiomas(True)))
+print('  ídem, solo E-matching             ', resuelve(dos_axiomas(True), mbqi=False))
+```
+
+Lo que sale, consulta a consulta:
+
+- **Lista de dos celdas.** Los cuatro patrones demuestran $\mathrm{len}(a) = 2$ con exactamente 2 instancias, las mismas que predice el interactivo.
+- **Lista abierta con $\{\mathrm{len}(x)\}$ y solo E-matching.** Es el bucle: `max generation` llega a 20 (el umbral perezoso), hay 21 instancias y 11 *missed*, y la respuesta es `unknown (incomplete quantifiers)`. Con el multipatrón no hay ni una instancia y la respuesta es la misma: sin MBQI no hay forma de decir sat.
+- **Lista abierta con MBQI.** Las dos variantes responden sat en milisegundos, pero el multipatrón lo hace con 10 instancias y $\{\mathrm{len}(x)\}$ con 34: el bucle sigue generando instancias inútiles mientras MBQI trabaja.
+- **$\mathrm{len}(b) < 0$.** Agota los 5 segundos con miles de instancias, como exige el argumento anterior: solo hay modelos infinitos.
+- **Dos axiomas.** Con los patrones que elige Z3 ($f(x)$ y $g(y)$), cada instancia de un axioma crea un término que dispara el otro; la configuración por defecto agota los 5 segundos, solo E-matching se rinde con `unknown` y 39 instancias, y solo MBQI responde sat con 4. Con el patrón $\{f(h(y))\}$ en el segundo axioma, que exige un término que el primero nunca crea, basta 1 instancia y la respuesta, con la configuración por defecto, es sat.
+
+La lección práctica: escribe tú los patrones de los axiomas que importan, cuenta las instancias (`quant instantiations`, `max generation`) en cuanto algo tarde, y desconfía de un `max generation` que toca el umbral.
+
+## Síntesis guiada por contraejemplos
+
+Sintetizar un programa es encontrar uno que cumple una especificación **para todas las entradas**. Con un *sketch* (un programa con huecos, en la terminología de [Solar-Lezama y colaboradores, 2006](https://doi.org/10.1145/1168857.1168907)) el problema es
+
+$$
+\exists h \in \mathcal{H}\;\; \forall x \in \mathcal{X}.\;\; \varphi\big(P[h](x),\, x\big),
+$$
+
+donde $h$ son los valores de los huecos, $P[h]$ el programa resultante y $\varphi$ la especificación. Es una fórmula con alternancia de cuantificadores $\exists\forall$: no se puede pasar directamente a un solver sin cuantificadores, y con MBQI suele ser inmanejable. La idea de CEGIS es no tratar el $\forall$ de golpe.
+
+<Definition title="Síntesis inductiva guiada por contraejemplos (CEGIS)">
+La <Concept id="m10.cegis-program-synthesis">síntesis guiada por contraejemplos (CEGIS)</Concept> mantiene un conjunto finito de ejemplos $E \subseteq \mathcal{X}$ y alterna dos solvers:
+
+1. **Síntesis (inductiva):** busca $h$ con $\bigwedge_{e \in E} \varphi(P[h](e), e)$, una fórmula sin cuantificadores en $h$. Si no existe, no hay ningún programa correcto en el sketch.
+2. **Verificación:** con $h$ fijo, busca $x$ con $\neg\varphi(P[h](x), x)$, otra fórmula sin cuantificadores. Si no existe, $P[h]$ es correcto para todo $x$; si existe, $x$ es un **contraejemplo** y se añade a $E$.
+</Definition>
+
+<Theorem title="CEGIS es correcto y termina en espacios finitos">
+Supón que los dos solvers son correctos y completos: el sintetizador devuelve un $h$ compatible con los ejemplos siempre que existe, y solo esos; el verificador encuentra un contraejemplo siempre que lo hay, y solo contraejemplos verdaderos. Supón además que el espacio de huecos $\mathcal{H}$ es finito. Entonces CEGIS termina tras como mucho $\abs{\mathcal{H}} + 1$ llamadas de síntesis; si devuelve un programa, este cumple $\varphi$ para todas las entradas, y si declara que no hay programa, ninguno del sketch es correcto.
+</Theorem>
+
+La demostración es el último ejercicio de la lección. Lo interesante es el comportamiento real: la cota $\abs{\mathcal{H}}$ es enorme, pero el número de vueltas es pequeño, porque cada contraejemplo descarta de golpe todos los candidatos que fallan en él, no solo el propuesto. Los dos solvers, además, se usan de forma incremental: el de síntesis solo recibe un ejemplo nuevo por vuelta y conserva lo aprendido.
+
+### Un CEGIS exhaustivo de 8 bits
+
+El ejemplo es el máximo de dos enteros con signo sin ramas, a partir de dos sketches con operaciones de bits. Los dos parten de la identidad $\max(x, y) = y \oplus \big((x \oplus y) \wedge m\big)$, donde $m$ es una máscara de unos si $x \geq y$ y de ceros si no: el sketch **corto** intenta obtener $m$ desplazando aritméticamente $x \mathbin{?_b} y$ y negando; el **completo** desplaza una expresión más rica, con cuatro operadores por elegir. Cada $?$ es un hueco entre $+, -, \oplus, \wedge, \vee$, y el desplazamiento $k$ es otro hueco. En 8 bits hay $2^{16} = 65\,536$ pares de entradas: el verificador puede probarlos todos, y el sintetizador puede recorrer los candidatos en orden.
+
+```python run title="CEGIS enumerativo para el máximo sin ramas, en 8 bits"
+import itertools, time
+
+B = 8                                             # ancho de palabra: 8 bits, 2^16 pares de entradas
+def w(v):                                         # envuelve a B bits con signo (complemento a dos)
+    return ((v + (1 << (B - 1))) & ((1 << B) - 1)) - (1 << (B - 1))
+OPS = ['+', '-', '^', '&', '|']
+F = [lambda a, b: w(a + b), lambda a, b: w(a - b), lambda a, b: a ^ b, lambda a, b: a & b, lambda a, b: a | b]
+
+def corto(h, x, y):                               # y ^ ((x ?a y) & ~((x ?b y) >> ?k))
+    a, b, k = h
+    return y ^ (F[a](x, y) & ~(F[b](x, y) >> k))
+def completo(h, x, y):                            # y ^ ((x ^ y) & ~(((x ?a y) ^ ((x ?b y) & ((x ?c y) ?d x))) >> ?k))
+    a, b, c, d, k = h
+    return y ^ ((x ^ y) & ~((F[a](x, y) ^ (F[b](x, y) & F[d](F[c](x, y), x))) >> k))
+ESPACIO = {corto: list(itertools.product(range(5), range(5), range(B))),
+           completo: list(itertools.product(range(5), range(5), range(5), range(5), range(B)))}
+VALORES = range(-(1 << (B - 1)), 1 << (B - 1))
+
+def cegis_enumerativo(sketch, ejemplo0=(0, 0)):
+    espacio, ejemplos, i, traza = ESPACIO[sketch], [ejemplo0], 0, []
+    while True:
+        # síntesis: el primer candidato que acierta en todos los ejemplos. Los descartados no vuelven,
+        # así que basta seguir desde i (los ejemplos solo crecen)
+        while i < len(espacio) and any(sketch(espacio[i], x, y) != max(x, y) for x, y in ejemplos):
+            i += 1
+        if i == len(espacio):
+            return None, traza, len(ejemplos)
+        h = espacio[i]
+        # verificación exhaustiva: el primer par (x, y) en que falla, si lo hay
+        cex = next(((x, y) for x in VALORES for y in VALORES if sketch(h, x, y) != max(x, y)), None)
+        traza.append((h, cex))
+        if cex is None:
+            return h, traza, len(ejemplos)
+        ejemplos.append(cex)
+
+for sk in (corto, completo):
+    t0 = time.perf_counter(); h, traza, n_ej = cegis_enumerativo(sk); t = time.perf_counter() - t0
+    print(f'sketch {sk.__name__}: {len(ESPACIO[sk])} candidatos, {len(traza)} candidatos propuestos, {n_ej} ejemplos, {t:.2f} s')
+    for cand, cex in traza:
+        print('   ', ' '.join(OPS[v] for v in cand[:-1]), f'k={cand[-1]}', '-> contraejemplo', cex)
+    print('   resultado:', 'ningún programa del sketch es correcto' if h is None else
+          'correcto en las 65536 entradas: ' + ' '.join(OPS[v] for v in h[:-1]) + f' k={h[-1]}')
+```
+
+El sketch corto tiene 200 candidatos; CEGIS propone 9, todos con contraejemplos en los extremos del rango (el verificador recorre las entradas desde $-128$), y concluye que **ninguno** es correcto. El completo tiene 5000 candidatos; tras 10 propuestas y 10 ejemplos encuentra $(-, \oplus, -, \oplus, k = 7)$, es decir
+
+$$
+\max(x, y) = y \oplus \Big((x \oplus y) \wedge \neg\big(\big((x - y) \oplus ((x \oplus y) \wedge ((x - y) \oplus x))\big) \gg 7\big)\Big).
+$$
+
+La expresión desplazada es la que *Hacker's Delight* (Warren) da para el predicado $x < y$ con signo: su bit de signo es el de la diferencia **verdadera** $x - y$, corrigiendo el desbordamiento. Ahí está la razón del fracaso del corto: el truco de libro $(x - y) \gg 7$ solo funciona si $x - y$ no desborda. La celda siguiente comprueba que en 8 bits el programa hallado es el único correcto de los 5000.
+
+```python run title="¿Cuántos programas correctos tiene el sketch completo?"
+import numpy as np
+
+v = np.arange(-128, 128, dtype=np.int8)
+X, Y = (a.ravel() for a in np.meshgrid(v, v))      # los 65536 pares de entradas, de una vez
+M = np.maximum(X, Y)
+G = [lambda a, b: a + b, lambda a, b: a - b, lambda a, b: a ^ b, lambda a, b: a & b, lambda a, b: a | b]
+correctos = []
+with np.errstate(over='ignore'):                    # int8 envuelve como el hardware de 8 bits
+    for a, b, c, d in itertools.product(range(5), repeat=4):
+        t = G[a](X, Y) ^ (G[b](X, Y) & G[d](G[c](X, Y), X))
+        for k in range(8):
+            if np.array_equal(Y ^ ((X ^ Y) & ~(t >> k)), M):
+                correctos.append((a, b, c, d, k))
+print(f'candidatos correctos del sketch completo en 8 bits: {len(correctos)} de 5000 ->',
+      [' '.join(OPS[o] for o in h[:-1]) + f' k={h[-1]}' for h in correctos])
+```
+
+### Laboratorio: CEGIS con dos solvers de Z3 en 32 bits
+
+En 32 bits hay $2^{64}$ pares de entradas y el verificador exhaustivo deja de existir. Lo sustituye Z3 con vectores de bits: el solver de verificación busca $x, y$ con $P[h](x, y) \neq \max(x, y)$ y, por <Ref to="m10.bit-blasting">bit-blasting</Ref>, decide la pregunta para las $2^{64}$ entradas a la vez. El de síntesis codifica cada hueco de operador como un entero entre 0 y 4 y el programa con `If` encadenados; cada vuelta añade la restricción del ejemplo nuevo al mismo solver. Además del máximo, el laboratorio sintetiza el valor absoluto y el redondeo hacia arriba a potencia de dos (con cinco huecos de desplazamiento lógico), y termina con el error que da título a uno de los errores típicos.
+
+```python run runtime=local title="CEGIS con Z3: máximo, valor absoluto y potencia de dos"
+import z3, time
+
+W = 32
+OPS = ['+', '-', '^', '&', '|']
+
+def op(h, a, b):
+    """Operador del hueco h (entero de Z3 al sintetizar, entero de Python al verificar)."""
+    tabla = [a + b, a - b, a ^ b, a & b, a | b]
+    if isinstance(h, int):
+        return tabla[h]
+    r = tabla[-1]
+    for i in reversed(range(len(OPS) - 1)):
+        r = z3.If(h == i, tabla[i], r)
+    return r
+
+class Sketch:
+    """Programa con huecos de dos clases: operador ('op') y desplazamiento ('sh', de 0 a W - 1)."""
+    def __init__(self, nombre, huecos, cuerpo, spec, texto, pre=None):
+        self.nombre, self.huecos, self.cuerpo, self.spec, self.texto = nombre, huecos, cuerpo, spec, texto
+        self.pre = pre or (lambda *e: z3.BoolVal(True, e[0].ctx))
+
+def cegis(sk, ejemplo0, max_vueltas=40):
+    ctx = z3.Context()                               # contexto propio: la traza no depende de lo ejecutado antes
+    H = {h: z3.Int(f'h_{h}', ctx) if t == 'op' else z3.BitVec(f'h_{h}', W, ctx) for h, t in sk.huecos.items()}
+    sintesis = z3.Solver(ctx=ctx)                    # solver 1: ∃ huecos. el programa acierta en todos los ejemplos
+    for h, t in sk.huecos.items():
+        sintesis.add(z3.And(0 <= H[h], H[h] < len(OPS)) if t == 'op' else z3.ULT(H[h], W))
+    entradas = [z3.BitVec(f'in{i}', W, ctx) for i in range(len(ejemplo0))]
+    ejemplos, traza = [ejemplo0], []
+    for _ in range(max_vueltas):
+        e = [z3.BitVecVal(v, W, ctx) for v in ejemplos[-1]]
+        sintesis.add(sk.cuerpo(H, *e) == sk.spec(*e))      # solo el ejemplo nuevo: el solver es incremental
+        if sintesis.check() == z3.unsat:
+            traza.append(dict(cand=None, cex=None))
+            return None, traza
+        m = sintesis.model()
+        cand = {h: m.eval(H[h], model_completion=True).as_long() for h in sk.huecos}
+        fijo = {h: v if sk.huecos[h] == 'op' else z3.BitVecVal(v, W, ctx) for h, v in cand.items()}
+        verif = z3.Solver(ctx=ctx)                   # solver 2: ∃ entradas. el candidato falla
+        verif.add(sk.pre(*entradas), sk.cuerpo(fijo, *entradas) != sk.spec(*entradas))
+        if verif.check() == z3.unsat:
+            traza.append(dict(cand=cand, cex=None))
+            return cand, traza
+        mv = verif.model()
+        cex = tuple(mv.eval(v, model_completion=True).as_signed_long() for v in entradas)
+        traza.append(dict(cand=cand, cex=cex))
+        ejemplos.append(cex)
+    return None, traza
+
+def muestra(sk, cand):
+    t = sk.texto
+    for h, v in cand.items():
+        t = t.replace('?' + h, OPS[v] if sk.huecos[h] == 'op' else str(v))
+    return t
+
+def informe(sk, ejemplo0):
+    t0 = time.perf_counter(); cand, traza = cegis(sk, ejemplo0); t = time.perf_counter() - t0
+    print(f'{sk.nombre}: {len(traza)} vueltas, {t:.2f} s')
+    for i, paso in enumerate(traza):
+        if paso['cand'] is None:
+            print(f'  {i + 1}. síntesis unsat: ningún programa del sketch acierta en todos los ejemplos')
+        else:
+            print(f'  {i + 1}. {muestra(sk, paso["cand"])}   contraejemplo: {paso["cex"]}')
+    return cand
+
+maximo = lambda x, y: z3.If(x >= y, x, y)            # >= sobre vectores de bits de Z3: comparación con signo
+corto = Sketch('máximo, sketch corto', {'a': 'op', 'b': 'op', 'k': 'sh'},
+               lambda H, x, y: y ^ (op(H['a'], x, y) & ~(op(H['b'], x, y) >> H['k'])),
+               maximo, 'y ^ ((x ?a y) & ~((x ?b y) >> ?k))')
+completo = Sketch('máximo, sketch completo', {'a': 'op', 'b': 'op', 'c': 'op', 'd': 'op', 'k': 'sh'},
+                  lambda H, x, y: y ^ ((x ^ y) & ~((op(H['a'], x, y) ^ (op(H['b'], x, y) & op(H['d'], op(H['c'], x, y), x))) >> H['k'])),
+                  maximo, 'y ^ ((x ^ y) & ~(((x ?a y) ^ ((x ?b y) & ((x ?c y) ?d x))) >> ?k))')
+informe(corto, (0, 0))
+informe(completo, (0, 0))
+
+absoluto = Sketch('valor absoluto', {'a': 'op', 'b': 'op', 'k': 'sh'},
+                  lambda H, x: op(H['b'], op(H['a'], x, x >> H['k']), x >> H['k']),
+                  lambda x: z3.If(x >= 0, x, -x), '(x ?a (x >> ?k)) ?b (x >> ?k)')
+
+def potencia_de_dos(x):                              # la menor potencia de dos >= x, para 1 <= x <= 2^30
+    r = z3.BitVecVal(2 ** 30, W, x.ctx)
+    for i in reversed(range(30)):
+        r = z3.If(z3.ULE(x, 2 ** i), z3.BitVecVal(2 ** i, W, x.ctx), r)
+    return r
+def cuerpo_pot2(H, x):
+    v = x - 1
+    for h in 'pqrst':
+        v = v | z3.LShR(v, H[h])                     # desplazamiento lógico (>>> en C sin signo)
+    return v + 1
+potencia = Sketch('redondeo a potencia de dos', {h: 'sh' for h in 'pqrst'}, cuerpo_pot2, potencia_de_dos,
+                  'v = x - 1; v |= v >> ?p; v |= v >> ?q; v |= v >> ?r; v |= v >> ?s; v |= v >> ?t; v + 1',
+                  pre=lambda x: z3.And(z3.UGE(x, 1), z3.ULE(x, 2 ** 30)))
+for sk, e0 in [(absoluto, (0,)), (potencia, (1,))]:
+    cand = informe(sk, e0)
+    print('  resultado:', muestra(sk, cand) if cand else 'ningún programa')
+
+# El error de modelar con enteros matemáticos: ¿x - y < 0 equivale a x < y?
+xi, yi = z3.Ints('x y')
+s = z3.Solver(); s.add((xi - yi < 0) != (xi < yi)); print('enteros:', s.check())
+xb, yb = z3.BitVecs('x y', W)
+s = z3.Solver(); s.add((xb - yb < 0) != (xb < yb)); r = s.check(); m = s.model()
+print('32 bits:', r, 'x =', m.eval(xb).as_signed_long(), 'y =', m.eval(yb).as_signed_long())
+```
+
+En 32 bits el sketch corto vuelve a ser irrealizable, y la traza lo cuenta bien: en la cuarta vuelta el sintetizador propone exactamente el truco de libro, $y \oplus ((x \oplus y) \wedge \neg((x - y) \gg 31))$, y el verificador lo tumba con $x = -1\,073\,741\,825$, $y = 1\,073\,741\,824$, donde $x - y = -2^{31} - 1$ desborda a $2^{31} - 1$, positivo. Con ese ejemplo, la síntesis responde unsat. El sketch completo encuentra en 7 vueltas la misma fórmula que en 8 bits, ahora con $k = 31$. El valor absoluto sale en 6 vueltas, $(x \oplus (x \gg 31)) - (x \gg 31)$, y el redondeo a potencia de dos en 11, con desplazamientos $8, 4, 16, 2, 1$: cualquier orden de $1, 2, 4, 8, 16$ funciona, porque tras las cinco operaciones cada bit es el «o» de los bits situados a todas las distancias que son sumas de un subconjunto de los desplazamientos, y esas sumas cubren de 0 a 31.
+
+La última pregunta del laboratorio resume el error típico: con enteros matemáticos, $x - y < 0 \iff x < y$ es válida (unsat su negación); con 32 bits, Z3 da un contraejemplo en cuanto se lo pides. Un programa sintetizado o verificado sobre `Int` puede fallar en la máquina real.
+
+<Figure title="El bucle CEGIS" interactive caption="Trazas reales del laboratorio con Z3 (guardadas de ejecuciones de la celda anterior con tres ejemplos iniciales distintos). Arriba, el sketch con sus huecos en naranja y el candidato de la vuelta actual. Reproduce las vueltas: cada una muestra el candidato, el contraejemplo que encuentra el verificador y el conjunto creciente de ejemplos. La lectura «candidatos compatibles» se calcula en tu navegador recorriendo todo el espacio del sketch (800 o 20000 candidatos): mira cuánto lo reduce cada ejemplo. En el sketch corto, la lectura llega a 0 justo cuando la síntesis responde unsat. Usa la prueba con tus entradas: el preset (2³¹ − 1, −1) tumba el truco de libro; ¿qué candidato del sketch completo lo supera? Cambia el ejemplo inicial: ¿cambia el programa final?">
+  <CegisLoop client:visible />
+</Figure>
+
+En el interactivo verás que el ejemplo inicial cambia el camino (entre 4 y 7 vueltas en las seis trazas) pero no el destino: el sketch corto es irrealizable desde cualquier ejemplo y el completo acaba siempre en la misma fórmula. Esto es la **superoptimización**: buscar el programa más corto o más rápido equivalente a uno dado. El término es de [Massalin (1987)](https://doi.org/10.1145/36177.36194), que enumeraba programas y los probaba con tests; con solvers, [Gulwani, Jha, Tiwari y Venkatesan (2011)](https://doi.org/10.1145/1993498.1993506) sintetizan programas sin bucles a partir de componentes, con un bucle inductivo como este, y reproducen los trucos de *Hacker's Delight*, y [Souper](https://arxiv.org/abs/1711.04422) aplica la misma idea a las optimizaciones de LLVM. El mismo esquema de «proponer y refutar» con dos solvers reaparece en la <Ref to="m10.ic3-pdr">verificación con IC3</Ref> y en los <Ref to="m23.agent-loop">agentes</Ref> que generan una solución y llaman a un verificador para comprobarla.
+
+## Diagnóstico de rendimiento
+
+Cuando una consulta tarda, hay tres herramientas, en este orden.
+
+**Estadísticas.** `s.statistics()` dice qué ha hecho el solver: `conflicts` y `decisions` del núcleo SMT, `sat conflicts` si el problema acabó en el solver SAT tras un preprocesado, `arith-conflicts` del simplex, `quant instantiations` y `max generation` con cuantificadores, `memory`. *Programming Z3* advierte que son valiosas sobre todo combinadas con un conocimiento detallado de cómo funcionan los procedimientos de decisión: la lectura útil es comparar órdenes de magnitud y preguntar qué componente está trabajando.
+
+**Lógica y tácticas.** `z3.SolverFor('QF_BV')` fija la lógica en lugar de dejar que `auto_config` la adivine. Las **tácticas** son transformaciones de objetivos que se componen: `z3.Then('simplify', 'solve-eqs', 'bit-blast', 'sat')` simplifica, elimina variables por igualdades, pasa a bits y llama al SAT; `z3.Tactic('smt')` es el núcleo SMT sin el preprocesado previo; `t.solver()` convierte una táctica en solver. `z3.describe_tactics()` lista las disponibles.
+
+**Reformulación.** Cotas explícitas en los enteros, vectores de bits en lugar de aritmética no lineal sobre enteros, restricciones globales (`Distinct`, `PbEq`, `AtMost`) en lugar de sus descomposiciones, rotura de simetrías, patrones explícitos y uso incremental. Ninguna es universalmente mejor: se mide.
+
+El laboratorio muestra un caso extremo. El principio del palomar con $n + 1$ palomas y $n$ huecos, escrito con variables enteras $x_{ij} \in \{0, 1\}$, $\sum_j x_{ij} \geq 1$ para cada paloma y $\sum_i x_{ij} \leq 1$ para cada hueco, es insatisfacible por un argumento de una línea: sumando, $n + 1 \leq \sum_{ij} x_{ij} \leq n$. Ese argumento es exactamente lo que ve el simplex de la <Ref to="m10.linear-arithmetic-simplex">aritmética lineal</Ref>: la relajación lineal ya es infactible. En cambio, por resolución el palomar exige refutaciones de tamaño exponencial (Haken, 1985), y en la lección de CDCL viste el muro que eso supone.
+
+```python run runtime=local title="El palomar: estadísticas y elección de táctica"
+import z3, time
+
+def palomar(n, hacer_solver, timeout=20000):
+    """n + 1 palomas en n huecos con variables enteras 0-1: x_ij = 1 si la paloma i va al hueco j."""
+    x = [[z3.Int(f'x_{i}_{j}') for j in range(n)] for i in range(n + 1)]
+    s = hacer_solver(); s.set('timeout', timeout)
+    for fila in x:
+        s.add([z3.And(0 <= v, v <= 1) for v in fila])
+        s.add(z3.Sum(fila) >= 1)                                   # cada paloma, en algún hueco
+    for j in range(n):
+        s.add(z3.Sum([x[i][j] for i in range(n + 1)]) <= 1)        # cada hueco, como mucho una paloma
+    t = time.perf_counter(); r = s.check(); t = time.perf_counter() - t
+    st = s.statistics()
+    claves = [k for k in st.keys() if 'conflicts' in k or k == 'decisions']
+    return f'{str(r):8s} {t:7.3f} s  ' + ', '.join(f'{k}: {st.get_key_value(k)}' for k in claves)
+
+for n in (10, 20):
+    print(f'n = {n:3d}, Solver() por defecto:   ', palomar(n, z3.Solver))
+for n in (10, 40, 100):
+    print(f'n = {n:3d}, Tactic("smt").solver():', palomar(n, lambda: z3.Tactic('smt').solver()))
+```
+
+Con el `Solver()` por defecto, $n = 10$ cuesta segundos y más de cien mil `sat conflicts` (el número exacto varía de una ejecución a otra), y $n = 20$ agota los 20 segundos. Las estadísticas delatan el motivo: **todos** los conflictos son del solver SAT, así que el preprocesado por defecto ha convertido las variables enteras 0-1 en booleanas y las sumas en restricciones pseudobooleanas, y el problema ha caído en el terreno donde el palomar es exponencial. Con `Tactic('smt').solver()`, que no aplica ese preprocesado, la aritmética llega al simplex: **un único conflicto aritmético** para $n = 10$, $40$ y $100$, en milisegundos. No cambia ninguna restricción; cambia qué procedimiento ve el problema.
+
+## Errores típicos
+
+<Warning title="Tomar un núcleo como mínimo sin minimizarlo">
+El núcleo que devuelve un solver es la huella de su refutación, no la explicación más corta. En la celda del DPLL, el núcleo tenía seis cláusulas y dos sobraban; en el explorador, el mismo conjunto de reglas tiene MUS de 3 y de 6. Si vas a mostrar el núcleo a una persona o a usarlo para reparar, minimízalo (por eliminación, con refinación, o con `core.minimize` en Z3) y recuerda que mínimo por inclusión no es mínimo en cardinal.
+</Warning>
+
+<Warning title="Reconstruir el solver en cada consulta">
+Crear un `Solver()` por pregunta repite el preprocesado y tira todas las cláusulas aprendidas. Con 196 consultas sobre las 14 reinas, el solver reutilizado fue más de diez veces más rápido. Usa suposiciones con selectores para consultas independientes y `push`/`pop` para consultas anidadas.
+</Warning>
+
+<Warning title="Dejar que Z3 elija los patrones de los axiomas">
+Z3 evita los bucles evidentes de un solo axioma, pero no los que pasan de un axioma a otro: en el laboratorio, dos axiomas con los patrones elegidos por Z3 agotan el tiempo, y uno escrito a mano responde sat con una instancia. Para cada axioma que importe, escribe el patrón y pregúntate qué términos nuevos crea cada instancia y si alguno vuelve a disparar un patrón. Vigila `max generation`.
+</Warning>
+
+<Warning title="Esperar una decisión garantizada con cuantificadores o aritmética no lineal">
+La lógica de primer orden es indecidible, la aritmética entera no lineal también, y una fórmula puede ser satisfacible solo en modelos infinitos (la lista con $\mathrm{len}(b) < 0$). `unknown` es una respuesta correcta, no un fallo del solver: lee `reason_unknown()` (`incomplete quantifiers`, `timeout`) y diseña el código que llama a Z3 para tratarla, en lugar de interpretarla como sat o como unsat.
+</Warning>
+
+<Warning title="Modelar código de máquina con enteros matemáticos">
+Con `Int`, $x - y < 0 \iff x < y$ es válida; con vectores de 32 bits es falsa. El truco del máximo con $(x - y) \gg 31$ es correcto sobre $\Z$ y falla con $x = -1\,073\,741\,825$, $y = 1\,073\,741\,824$. Si el programa va a ejecutarse en una máquina, síntesis y verificación tienen que usar `BitVec` del ancho real.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="fu-malik-llamadas" title="Llamadas insatisfacibles de Fu-Malik" difficulty={1} question="Una instancia de MaxSAT parcial tiene restricciones duras satisfacibles y 6 cláusulas blandas de peso 1, y su óptimo es 2. ¿Cuántas llamadas insatisfacibles hace Fu-Malik antes de la primera llamada satisfacible, sea cual sea el núcleo que devuelva el solver en cada paso?" answer={2} hints={["¿Cuánto baja el óptimo de la instancia transformada con cada núcleo?", "¿Qué valor tiene el óptimo cuando la llamada es satisfacible?"]} solution="Cada núcleo transforma la instancia en otra con óptimo una unidad menor (la demostración no necesita que el núcleo sea mínimo), y una llamada es satisfacible exactamente cuando el óptimo de la instancia actual es 0. Empezando en 2 hacen falta 2 llamadas insatisfacibles; la tercera es satisfacible. El número de blandas (6) no interviene." commonMistakes={{ "6": "Ese es el número de blandas. Fu-Malik no relaja las blandas una a una: cada llamada insatisfacible baja el óptimo en uno, independientemente de cuántas blandas haya en el núcleo.", "3": "Has contado también la llamada satisfacible. La pregunta es por las insatisfacibles antes de ella.", "4": "Eso sería el número de blandas que se cumplen en el óptimo. Las llamadas insatisfacibles cuentan las que se violan." }} />
+
+<NumericExercise id="llamadas-con-minimizacion" title="El precio de minimizar" difficulty={2} question="Ejecutas Fu-Malik con minimización por eliminación de cada núcleo (sin refinación). La instancia tiene óptimo 3, y en cada iteración el solver devuelve un núcleo de 5 cláusulas blandas cuyo MUS tiene 2. ¿Cuántas llamadas al solver hace el algoritmo en total, contando la llamada satisfacible final?" answer={19} hints={["¿Cuántas iteraciones insatisfacibles hay? Lo fija el óptimo.", "La eliminación sin refinación hace una llamada por elemento del núcleo de partida, no del MUS."]} solution="Hay exactamente 3 llamadas insatisfacibles, una por unidad de óptimo. Cada núcleo de 5 elementos se minimiza con 5 llamadas (una por elemento, se quede o no). Total: $3 \cdot (1 + 5) + 1 = 19$, donde el último 1 es la llamada satisfacible. Sin minimizar serían $3 + 1 = 4$, como en la celda de los turnos (4 frente a 11 allí, con núcleos más pequeños)." commonMistakes={{ "18": "Te falta la llamada satisfacible del final.", "10": String.raw`Has contado 2 llamadas por minimización (el tamaño del MUS). La eliminación prueba los 5 elementos del núcleo de partida: $3 \cdot (1 + 5) + 1$.`, "16": String.raw`Has olvidado contar las 3 llamadas insatisfacibles que producen los núcleos: $3 \cdot 5 + 1 = 16$.` }} />
+
+<Quiz id="nucleo-doce" title="¿Es mínimo este núcleo?" difficulty={2} question="Un solver devuelve un núcleo insatisfacible de 12 restricciones, con core.minimize desactivado. ¿Qué afirmación es correcta?" options={["Hay que comprobar los $2^{12}$ subconjuntos para saber si es mínimo; por eso solo se minimiza con heurísticas.", "Basta comprobar, para cada una de las 12, que sin ella el resto es satisfacible. La eliminación hace eso mismo y, cuando alguna sobra, la quita y sigue: con 12 llamadas termina en un MUS.", "Es mínimo si ninguna de las 12 restricciones es redundante respecto a las aserciones permanentes, es decir, si ninguna es consecuencia lógica de ellas.", "Es mínimo porque el solver solo incluye en el núcleo las restricciones que ha usado en la refutación."]} answer={1} optionNotes={["La satisfacibilidad es monótona: si quitar cada elemento por separado da un conjunto satisfacible, cualquier subconjunto propio, que está contenido en uno de esos, también lo es. Bastan 12 comprobaciones.", "Correcto. La minimalidad se comprueba con las 12 eliminaciones individuales por monotonía, y la eliminación las convierte en un algoritmo: invariante «el conjunto actual es insatisfacible», y cada elemento que se queda es imprescindible para siempre.", String.raw`Que una restricción no se deduzca de las aserciones permanentes no la hace imprescindible en el núcleo. En la celda del DPLL no había aserciones permanentes de las que deducir $A$ ni $B$, y aun así sobraban: $\{E, F, G, H\}$ ya era contradictorio sin ellas. Lo que importa es la relación con las otras restricciones del núcleo: sin ella, ¿el resto es satisfacible?`, String.raw`El solver incluye las que usó en **su** refutación, que depende del orden de las decisiones. En la celda del DPLL, la rama $x = 1$ metió $A$ y $B$ en un núcleo cuyo MUS era $\{E, F, G, H\}$.`]} explanation="Comprobar la minimalidad de un núcleo de $n$ elementos cuesta $n$ llamadas, y la minimización por eliminación cuesta lo mismo. Encontrar un núcleo de cardinal mínimo, en cambio, es mucho más caro." />
+
+<Quiz id="patron-fg" title="Un patrón para la inversa" difficulty={2} question="Quieres axiomatizar que $f$ es inversa por la izquierda de $g$ con $\forall x.\, f(g(x)) = x$. ¿Qué patrón eliges y por qué?" options={[String.raw`$\{f(g(x))\}$: solo instancia cuando ya existe un término $f(g(t))$, y la instancia no crea ningún término nuevo de esa forma, así que no hay bucle y no se instancia nada inútil.`, String.raw`$\{g(x)\}$: es más general y así no se pierde ninguna instancia; además, al ser más corto, es más rápido de encajar.`, String.raw`$\{f(x)\}$: $f$ es el símbolo exterior del axioma, que es lo que Z3 recomienda.`, String.raw`Ninguno: sin patrón explícito Z3 usa MBQI, que siempre termina en este axioma.`]} answer={0} optionNotes={[String.raw`Correcto. Lo comprobamos con Z3: con $\{f(g(x))\}$, demostrar $f(g(a)) = a$ cuesta 1 instancia, y en una consulta que solo menciona $f(a)$ y $g(b)$ no hay ninguna.`, String.raw`$\{g(x)\}$ también termina (la instancia crea $f(g(t))$, que no contiene ningún $g$ nuevo), pero instancia el axioma con cada $g(t)$, también los que nunca aparecen bajo $f$: con $f(a)$ y $g(b)$ hace 1 instancia inútil. En un problema grande eso son miles.`, String.raw`Es el bucle de libro: con $x := g(a)$ sobre $f(g(a))$ crea $f(g(g(a)))$, que encaja con $x := g(g(a))$, y así sin fin. En Z3, ni siquiera demuestra $f(g(a)) = a$: llega a 20 instancias y responde unknown, porque la instancia útil, $x := a$, exige un término $f(a)$ que no existe.`, String.raw`Sin patrón explícito Z3 **infiere** uno para E-matching; MBQI es un mecanismo adicional y ni termina siempre ni sustituye a los patrones.`]} explanation="Un buen patrón es lo bastante específico para disparar solo cuando la instancia es útil y no crea términos que lo vuelvan a disparar." />
+
+<NumericExercise id="mcs-tres-mus" title="Reparaciones a partir de los núcleos" difficulty={2} question="Un conjunto de cuatro reglas $A, B, C, D$ tiene exactamente tres MUS: $\{A, B\}$, $\{B, C\}$ y $\{C, D\}$. ¿Cuántos conjuntos de corrección minimales (MCS) tiene?" answer={3} hints={["Por la dualidad, las MCS son los conjuntos minimales que cortan a los tres MUS.", "¿Basta una sola regla? Prueba después todas las parejas."]} solution="Ninguna regla sola corta a los tres MUS ($B$ deja fuera a $\{C, D\}$ y $C$ deja fuera a $\{A, B\}$). Entre las seis parejas, cortan a los tres $\{A, C\}$, $\{B, C\}$ y $\{B, D\}$; $\{A, B\}$ no corta a $\{C, D\}$, $\{A, D\}$ no corta a $\{B, C\}$ y $\{C, D\}$ no corta a $\{A, B\}$. Cualquier trío contiene una de las tres parejas buenas, así que no es minimal. Hay 3 MCS, todas de dos reglas." commonMistakes={{ "1": String.raw`Ninguna regla corta a los tres núcleos a la vez; quitar $B$, que está en dos, deja intacto $\{C, D\}$.`, "6": "Has contado todas las parejas. Solo tres de ellas cortan a los tres MUS.", "2": String.raw`Te falta una: revisa $\{A, C\}$, que corta a $\{A, B\}$ por $A$ y a los otros dos por $C$.` }} />
+
+<Quiz id="box-objetivos" title="Lo que devuelve box" difficulty={2} question="En el laboratorio de las tareas, el modo box devuelve (fin, energía) = (10, 30). ¿Qué significa?" options={["Que existe una asignación de tareas que acaba en 10 y gasta 30, y es la mejor en los dos objetivos.", "Que 10 es el menor fin posible y 30 la menor energía posible, cada uno optimizado por separado; ninguna asignación consigue los dos a la vez.", "Que es el punto del frente de Pareto más cercano al origen.", "Que Z3 ha optimizado primero el fin y después la energía con el fin fijado."]} answer={1} optionNotes={["El frente de Pareto va de (10, 40) a (30, 30): acabar en 10 exige gastar 40, y gastar 30 exige acabar en 30. El punto (10, 30) no es factible.", "Correcto. box resuelve cada objetivo como si los demás no existieran; sus valores son una cota inferior de lo alcanzable en cada eje, útil para acotar, no una solución.", "El frente de Pareto lo da el modo pareto, punto a punto. box no calcula distancias ni compromisos.", "Eso es lex con el orden (fin, energía), que da (10, 40)."]} explanation="lex fija prioridades, pareto enumera compromisos y box da el ideal de cada objetivo por separado, que en general no es alcanzable." />
+
+<Quiz id="unknown-legitimo" title="Un unknown que no se arregla con más tiempo" difficulty={3} question="Con el axioma de la longitud de una lista, Z3 agota el tiempo con la consulta $b \neq \mathrm{nil} \wedge \mathrm{len}(b) < 0$ incluso con MBQI. ¿Cuál es la explicación correcta?" options={[String.raw`El patrón es malo: con $\{\mathrm{len}(\mathrm{next}(x))\}$ Z3 respondería unsat.`, "La consulta es satisfacible, pero solo en modelos infinitos; MBQI construye modelos finitos y ningún conjunto finito de instancias es contradictorio, así que ni MBQI ni E-matching pueden terminar.", "La consulta es insatisfacible, porque una longitud no puede ser negativa; Z3 solo necesita más instancias para demostrarlo.", "La aritmética no lineal hace la consulta indecidible."]} answer={1} optionNotes={["Ningún patrón puede hacer que Z3 diga unsat de algo satisfacible. Con un patrón ajustado, E-matching se detiene antes, pero la respuesta sigue siendo unknown.", String.raw`Correcto. En un modelo finito la cadena de next desde $b$ llega a nil (y entonces $\mathrm{len}(b) \geq 1$) o entra en un ciclo (y el axioma sumado da $0 = j - i$ con $j > i$). El modelo infinito con $\mathrm{len}(e_k) = -1 - k$ cumple todo.`, "Nada en los axiomas dice que len sea no negativa; el modelo infinito lo demuestra. Si fuera insatisfacible, por Herbrand bastaría un conjunto finito de instancias y E-matching podría encontrarlo.", String.raw`Todas las restricciones aritméticas son lineales: $\mathrm{len}(x) = 1 + \mathrm{len}(\mathrm{next}(x))$ y $\mathrm{len}(b) < 0$.`]} explanation="Indecidible no es una palabra abstracta: hay fórmulas concretas y pequeñas en las que ningún procedimiento basado en instancias o en modelos finitos puede responder." />
+
+<ProofExercise id="cegis-correcto" title="CEGIS es correcto y termina" difficulty={3} statement="Sea $\mathcal{H}$ un espacio finito de valores de los huecos y $\varphi(h, x)$ la especificación del programa $P[h]$ en la entrada $x$. Si el sintetizador y el verificador son correctos y completos, CEGIS hace como mucho $\abs{\mathcal{H}} + 1$ llamadas de síntesis; si devuelve $h$, entonces $\varphi(h, x)$ se cumple para toda $x$, y si declara que no hay programa, ningún $h \in \mathcal{H}$ es correcto." setup="Llama $E_i$ al conjunto de ejemplos antes de la vuelta $i$ y $h_i$ al candidato que propone el sintetizador en esa vuelta, que cumple $\varphi(h_i, e)$ para todo $e \in E_i$. Si el verificador encuentra $x_i$ con $\neg\varphi(h_i, x_i)$, entonces $E_{i+1} = E_i \cup \{x_i\}$." steps={[
+  { prompt: String.raw`¿Por qué el sintetizador nunca propone dos veces el mismo candidato?`, options: [String.raw`Porque $h_i$ falla en $x_i \in E_{i+1}$, y los conjuntos de ejemplos solo crecen: $h_i$ es incompatible con todo $E_j$, $j > i$, y el sintetizador solo propone candidatos compatibles con los ejemplos.`, String.raw`Porque el sintetizador guarda la lista de candidatos ya propuestos y los excluye.`, String.raw`Porque el verificador devuelve en cada vuelta un contraejemplo distinto de los anteriores.`], answer: 0, optionNotes: [String.raw`Correcto. La exclusión es semántica: la hacen los ejemplos, no una lista de candidatos prohibidos. Por eso un contraejemplo elimina a la vez a todos los candidatos que fallan en él.`, String.raw`El sintetizador del laboratorio no guarda ninguna lista: solo recibe ejemplos. La exclusión es consecuencia de ellos.`, String.raw`Es cierto que $x_i \notin E_i$ (porque $h_i$ acierta en $E_i$), pero eso no impide por sí solo repetir candidato; lo que lo impide es que $h_i$ falla en $x_i$.`] },
+  { prompt: String.raw`¿Qué da la cota de terminación?`, options: [String.raw`Cada vuelta que no termina consume un candidato distinto de $\mathcal{H}$; tras como mucho $\abs{\mathcal{H}}$ vueltas así, la llamada de síntesis siguiente devuelve un programa correcto o declara que no hay ninguno.`, String.raw`Cada vuelta descarta al menos la mitad de los candidatos que quedan, así que hay $\log_2 \abs{\mathcal{H}}$ vueltas.`, String.raw`El número de vueltas está acotado por el número de entradas $\abs{\mathcal{X}}$, porque cada contraejemplo es una entrada nueva, y esa es la única cota.`], answer: 0, optionNotes: [String.raw`Correcto: $\abs{\mathcal{H}} + 1$ llamadas de síntesis como mucho. En la práctica son muchas menos, porque cada ejemplo descarta muchos candidatos (de 5000 a 1 en 10 vueltas en el sketch de 8 bits).`, String.raw`Nada garantiza que un contraejemplo elimine la mitad: puede eliminar solo al candidato propuesto. La cota de caso peor es lineal en $\abs{\mathcal{H}}$.`, String.raw`Esa cota también es válida cuando $\mathcal{X}$ es finito (cada $x_i$ es nuevo), pero no es la única, y en 32 bits ($\abs{\mathcal{X}} = 2^{64}$) no dice nada útil. La que se pide usa la finitud de $\mathcal{H}$.`] },
+  { prompt: String.raw`Si CEGIS devuelve $h$, ¿por qué es correcto para todas las entradas?`, options: [String.raw`Porque el verificador, que es completo, no encontró ningún $x$ con $\neg\varphi(h, x)$: no existe, así que $\varphi(h, x)$ vale para toda $x$.`, String.raw`Porque $h$ acierta en todos los ejemplos de $E$.`, String.raw`Porque los ejemplos acumulados cubren todas las clases de entradas relevantes.`], answer: 0, optionNotes: [String.raw`Correcto. Aquí se usa la completitud del verificador; con un verificador por tests aleatorios, CEGIS devolvería programas que solo son correctos con alta probabilidad, como el truco de libro, que acierta en casi todas las entradas.`, String.raw`Acertar en $E$ es lo que garantiza el sintetizador y es insuficiente: en la traza de 32 bits, el truco de libro del máximo acertaba en los cuatro ejemplos acumulados y el verificador lo tumbó con un quinto.`, String.raw`No hay ninguna noción de «clases relevantes» en el algoritmo, y en general los ejemplos son una fracción ínfima de las entradas (7 de $2^{64}$).`] },
+  { prompt: String.raw`Si la síntesis declara que no hay candidato, ¿por qué ningún $h \in \mathcal{H}$ es correcto?`, options: [String.raw`Un $h$ correcto cumpliría $\varphi(h, x)$ para toda $x$, en particular para todos los ejemplos de $E$, y la síntesis lo habría encontrado. Como no existe ninguno compatible con $E$, no existe ninguno correcto.`, String.raw`Porque el verificador ha comprobado todos los candidatos.`, String.raw`Porque el número de vueltas ha alcanzado $\abs{\mathcal{H}}$.`], answer: 0, optionNotes: [String.raw`Correcto: es una refutación por ejemplos. En el sketch corto de 32 bits bastaron 5 ejemplos para demostrar que ninguno de sus 800 programas es correcto.`, String.raw`El verificador solo ve los candidatos propuestos. La conclusión se apoya en la síntesis: la insatisfacibilidad sobre $E$ cubre todos los candidatos a la vez.`, String.raw`El sketch corto se declaró irrealizable en 5 vueltas, lejos de 800. Lo que importa es la respuesta unsat de la síntesis, no el número de vueltas.`] }
+]} conclusion="CEGIS reduce el problema $\exists\forall$ a una secuencia de consultas sin cuantificadores. Termina porque los ejemplos excluyen candidatos de forma permanente, es correcto porque el verificador es completo, y su veredicto negativo es una prueba: ningún programa acierta en los ejemplos." />
+
+<CodeExercise id="minimiza-eliminacion" title="Minimización por eliminación" difficulty={2} prompt="Implementa `minimiza(check, nucleo)`: `nucleo` es una lista de restricciones (cualquier objeto) cuyo conjunto es insatisfacible, y `check(lista)` devuelve 'sat' o 'unsat' para una lista de restricciones. Devuelve una lista que sea un núcleo mínimo por inclusión (MUS), contenida en `nucleo`, haciendo exactamente `len(nucleo)` llamadas a `check`. Los tests usan conjuntos de cláusulas aleatorios, comprueban por fuerza bruta que el resultado es insatisfacible y que quitar cualquier elemento lo hace satisfacible, y cuentan las llamadas." starter={`def minimiza(check, nucleo):
+    """Devuelve un MUS contenido en nucleo con len(nucleo) llamadas a check."""
+    # tu código
+    return list(nucleo)`} tests={`import itertools, random
+
+def _sat(clausulas, n):
+    for bits in itertools.product([False, True], repeat=n):
+        if all(any(bits[abs(l) - 1] == (l > 0) for l in c) for c in clausulas):
+            return True
+    return False
+
+def _caso(seed):
+    rnd = random.Random(seed)
+    while True:
+        n = rnd.randint(2, 5)
+        cl = [tuple(rnd.choice([1, -1]) * rnd.randint(1, n) for _ in range(rnd.randint(1, 3))) for _ in range(rnd.randint(4, 12))]
+        if not _sat(cl, n):
+            return cl, n
+
+def test_es_mus():
+    "El resultado es insatisfacible y cada elemento es imprescindible"
+    for seed in range(40):
+        cl, n = _caso(seed)
+        chk = lambda L: 'sat' if _sat(L, n) else 'unsat'
+        m = minimiza(chk, cl)
+        assert all(c in cl for c in m), "el resultado tiene que estar contenido en el núcleo"
+        assert not _sat(m, n), f"semilla {seed}: el resultado es satisfacible"
+        for i in range(len(m)):
+            assert _sat(m[:i] + m[i + 1:], n), f"semilla {seed}: sobra {m[i]}, el resultado no es mínimo"
+
+def test_llamadas():
+    "Hace exactamente una llamada por elemento del núcleo de partida"
+    for seed in range(40):
+        cl, n = _caso(seed)
+        cuenta = [0]
+        def chk(L):
+            cuenta[0] += 1
+            return 'sat' if _sat(L, n) else 'unsat'
+        minimiza(chk, cl)
+        assert cuenta[0] == len(cl), f"semilla {seed}: {cuenta[0]} llamadas para un núcleo de {len(cl)}"`} solution={`def minimiza(check, nucleo):
+    """Devuelve un MUS contenido en nucleo con len(nucleo) llamadas a check."""
+    actual = list(nucleo)
+    for c in list(nucleo):
+        sin_c = [d for d in actual if d is not c]
+        if check(sin_c) == 'unsat':
+            actual = sin_c
+    return actual`} hints={["Mantén el conjunto actual, que siempre es insatisfacible, y recorre los elementos del núcleo original uno a uno.", "Para cada elemento, pregunta si el conjunto actual sin él sigue siendo insatisfacible; si lo es, quítalo para siempre.", "Cuidado con las cláusulas repetidas: quita el elemento por identidad (`is`), no por igualdad, o quitarás también sus copias."]} />
+
+<CodeExercise id="fu-malik-codigo" title="Fu-Malik sobre un solver con núcleos" difficulty={3} prompt="Implementa `fu_malik(duras, blandas, Solver)`. `duras` y `blandas` son listas de cláusulas (listas de enteros no nulos, como en DIMACS). `Solver` es la clase de la celda de la lección: `s = Solver()`, `s.add(clausula)`, `s.nueva_var()`, `s.nvars`, `s.check(suposiciones)` devuelve 'sat' o 'unsat', `s.core()` el conjunto de suposiciones del núcleo y `s.model()` un diccionario variable → bool. Devuelve `(coste, modelo)` con el coste óptimo (número mínimo de blandas violadas con todas las duras cumplidas) y un modelo que lo alcanza, o `(None, None)` si las duras son insatisfacibles. Los tests lo comparan con la fuerza bruta en instancias aleatorias y comprueban que el modelo cumple las duras y viola exactamente `coste` blandas." starter={`def fu_malik(duras, blandas, Solver):
+    """MaxSAT parcial con pesos 1 por el algoritmo de Fu y Malik."""
+    s = Solver()
+    for c in duras:
+        s.add(c)
+    # tu código: selectores, bucle de núcleos, relajación y restricción exactamente-una
+    return 0, None`} tests={`import itertools, random
+
+class Solver:
+    def __init__(self):
+        self.clausulas, self.nvars, self._nucleo, self._modelo = [], 0, set(), None
+    def nueva_var(self):
+        self.nvars += 1
+        return self.nvars
+    def add(self, c):
+        self.clausulas.append(list(c))
+        self.nvars = max([self.nvars] + [abs(l) for l in c])
+    def _propaga(self, val, dep):
+        cambio = True
+        while cambio:
+            cambio = False
+            for c in self.clausulas:
+                libres, d = [], set()
+                for l in c:
+                    v = val.get(abs(l))
+                    if v is None:
+                        libres.append(l)
+                    elif v == (l > 0):
+                        break
+                    else:
+                        d |= dep[abs(l)]
+                else:
+                    if not libres:
+                        return d
+                    if len(libres) == 1:
+                        val[abs(libres[0])], dep[abs(libres[0])] = libres[0] > 0, d
+                        cambio = True
+        return None
+    def _dpll(self, val, dep):
+        r = self._propaga(val, dep)
+        if r is not None:
+            return r
+        v = next((v for v in range(1, self.nvars + 1) if v not in val), None)
+        if v is None:
+            self._modelo = dict(val)
+            return None
+        usadas = set()
+        for b in (True, False):
+            r = self._dpll({**val, v: b}, {**dep, v: set()})
+            if r is None:
+                return None
+            usadas |= r
+        return usadas
+    def check(self, sup=()):
+        val, dep = {}, {}
+        for a in sup:
+            if abs(a) in val and val[abs(a)] != (a > 0):
+                self._nucleo = dep[abs(a)] | {a}
+                return 'unsat'
+            val[abs(a)], dep[abs(a)] = a > 0, {a}
+        r = self._dpll(val, dep)
+        if r is None:
+            return 'sat'
+        self._nucleo = r
+        return 'unsat'
+    def core(self):
+        return set(self._nucleo)
+    def model(self):
+        return self._modelo
+
+def _bruta(d, b, n):
+    mejor = None
+    for bits in itertools.product([False, True], repeat=n):
+        ok = lambda c: any(bits[abs(l) - 1] == (l > 0) for l in c)
+        if all(map(ok, d)):
+            k = sum(not ok(c) for c in b)
+            mejor = k if mejor is None else min(mejor, k)
+    return mejor
+
+def _caso(seed):
+    rnd = random.Random(seed)
+    n = rnd.randint(2, 6)
+    lit = lambda: rnd.choice([1, -1]) * rnd.randint(1, n)
+    d = [[lit() for _ in range(rnd.randint(1, 3))] for _ in range(rnd.randint(0, 5))]
+    b = [[lit() for _ in range(rnd.randint(1, 2))] for _ in range(rnd.randint(1, 8))]
+    return d, b, n
+
+def test_coste_optimo():
+    "El coste coincide con la fuerza bruta (None si las duras son insatisfacibles)"
+    for seed in range(120):
+        d, b, n = _caso(seed)
+        coste, _ = fu_malik(d, b, Solver)
+        assert coste == _bruta(d, b, n), f"semilla {seed}: coste {coste}, óptimo {_bruta(d, b, n)}"
+
+def test_modelo():
+    "El modelo cumple las duras y viola exactamente coste blandas"
+    for seed in range(120):
+        d, b, n = _caso(seed)
+        coste, m = fu_malik(d, b, Solver)
+        if coste is None:
+            continue
+        val = lambda l: m.get(abs(l), False) == (l > 0)
+        assert all(any(val(l) for l in c) for c in d), f"semilla {seed}: el modelo viola una dura"
+        violadas = sum(not any(val(l) for l in c) for c in b)
+        assert violadas == coste, f"semilla {seed}: el modelo viola {violadas} blandas y el coste es {coste}"`} solution={`import itertools
+
+def fu_malik(duras, blandas, Solver):
+    """MaxSAT parcial con pesos 1 por el algoritmo de Fu y Malik."""
+    s = Solver()
+    for c in duras:
+        s.add(c)
+    s.nvars = max([s.nvars] + [abs(l) for c in blandas for l in c])
+    blandas = [list(c) for c in blandas]
+    sel = []
+    for c in blandas:
+        sel.append(s.nueva_var())
+        s.add(c + [-sel[-1]])
+    coste = 0
+    while True:
+        if s.check(sel) == 'sat':
+            return coste, s.model()
+        nucleo = s.core()
+        K = [i for i, a in enumerate(sel) if a in nucleo]
+        if not K:
+            return None, None
+        bs = []
+        for i in K:
+            s.add([-sel[i]])
+            b = s.nueva_var()
+            blandas[i] = blandas[i] + [b]
+            sel[i] = s.nueva_var()
+            s.add(blandas[i] + [-sel[i]])
+            bs.append(b)
+        s.add(bs)
+        for p, q in itertools.combinations(bs, 2):
+            s.add([-p, -q])
+        coste += 1`} hints={["Reserva antes las variables de las blandas (`s.nvars` al máximo índice que aparece) para que los selectores y las variables de relajación no choquen con ellas.", "Cada blanda i se añade como `blandas[i] + [-sel[i]]` y se supone `sel[i]`. Para relajarla, desactiva el selector viejo con la cláusula unitaria `[-sel[i]]` y crea uno nuevo para la versión con la variable de relajación.", "Exactamente una de las variables de relajación del núcleo: una cláusula con todas y una cláusula `[-p, -q]` por cada pareja.", "Si el núcleo no contiene ningún selector de blanda, las duras ya son insatisfacibles."]} />
+
+## Resumen
+
+<KeyIdea>Un solver SMT rinde según cómo se usa: un solo solver incremental con selectores y suposiciones conserva lo aprendido; los núcleos explican los conflictos y, minimizados y enumerados, dicen qué reparar; MaxSAT y OMT convierten las llamadas insatisfacibles en cotas que suben hasta el óptimo; con cuantificadores, los patrones y MBQI deciden si la búsqueda de instancias termina, y unknown es a veces la única respuesta posible; y CEGIS reduce un problema ∃∀ a dos solvers sin cuantificadores que se pasan contraejemplos.</KeyIdea>
+
+- Las suposiciones son decisiones del CDCL, así que todo lo aprendido con ellas es consecuencia de las aserciones permanentes y sobrevive entre consultas; `assert_and_track` es un selector $p \rightarrow C$. Con 196 consultas sobre las 14 reinas, reutilizar el solver fue más de diez veces más rápido.
+- El núcleo de un solver refleja su refutación y no tiene por qué ser mínimo. La eliminación da un MUS con una llamada por elemento; la monotonía hace innecesario mirar subconjuntos. Las reparaciones son los conjuntos que cortan a **todos** los MUS (dualidad MUS-MCS): en la política de firewall, 12 MUS y una reparación mínima de 5 requisitos.
+- Fu-Malik relaja cada núcleo con variables nuevas y una restricción «exactamente una»; cada núcleo baja el óptimo en uno, así que hace exactamente $\mathrm{opt}$ llamadas insatisfacibles, con núcleos mínimos o no. Z3 usa MaxRes, que no acumula variables de relajación, y νZ combina objetivos de forma lexicográfica, independiente o de Pareto; `box` da óptimos por separado, no una solución.
+- Con cuantificadores, la decisión se pierde. E-matching instancia por patrones módulo el E-grafo; un patrón que crea términos que vuelven a encajar produce un bucle, que Z3 corta por generación y convierte en unknown. MBQI instancia donde falla un modelo candidato finito y puede responder sat, pero no cuando solo hay modelos infinitos.
+- CEGIS alterna un sintetizador sobre ejemplos y un verificador completo; termina en espacios finitos y es correcto. En el sketch completo, 10 ejemplos en 8 bits y 7 en 32 bits bastaron para dar con el máximo sin ramas (en 8 bits, el único correcto de los 5000 candidatos), y 5 ejemplos demostraron en 32 bits que el corto no tiene ninguno. Si el programa es de máquina, se modela con vectores de bits.
+- Ante una consulta lenta: estadísticas para ver qué componente trabaja, tácticas y lógica para elegir quién ve el problema, reformulación para que lo vea bien. El palomar con enteros pasa de no terminar a un único conflicto del simplex con solo cambiar de táctica.
