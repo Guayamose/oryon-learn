@@ -1,0 +1,775 @@
+---
+lesson: m11-l06
+status: completa
+---
+
+import LogisticSurface from '@/widgets/m11/l06/LogisticSurface';
+import NewtonVsGd from '@/widgets/m11/l06/NewtonVsGd';
+import SeparableDivergence from '@/widgets/m11/l06/SeparableDivergence';
+import SoftmaxRegions from '@/widgets/m11/l06/SoftmaxRegions';
+
+## Motivación: probabilidades, no etiquetas
+
+Un banco no quiere saber si un cliente «va a impagar»: quiere $\Pr(\text{impago} \given \vb{x})$, porque la decisión depende de esa probabilidad multiplicada por lo que se pierde. Prestar 10 000 euros con un margen de 800 compensa si la probabilidad de impago (con pérdida total) está por debajo de $800/10\,800 \approx 0.074$, y el umbral cambia con cada importe. Lo mismo pasa al decidir qué transacciones bloquear por fraude o qué alertas de seguridad revisa primero un analista con tiempo para cien al día: se ordena por probabilidad, se fija un umbral según el coste de cada error (lo harás en la lección de <Ref to="m11.cost-sensitive-threshold">umbrales sensibles al coste</Ref>) y se necesita que un 0.3 signifique de verdad «tres de cada diez».
+
+La regresión lineal sobre etiquetas 0/1 no sirve para eso: sus predicciones salen de $[0, 1]$ en cuanto $\vb{x}$ se aleja un poco, y un punto muy lejos en el lado correcto mueve la recta tanto como uno mal clasificado. La regresión logística arregla las dos cosas con una idea mínima: modelar linealmente no la probabilidad sino su **logaritmo de las odds**, y ajustar por máxima verosimilitud de Bernoulli. El resultado es un modelo convexo, con gradiente y hessiana en forma cerrada, coeficientes interpretables y una salida que es una probabilidad. Es la base del scoring de crédito desde hace décadas y, con $K$ clases, la última capa de cualquier red de clasificación y de cualquier modelo de lenguaje.
+
+Esta lección la construye entera: el modelo y su interpretación, la pérdida y su convexidad, dos algoritmos desde cero (gradiente y Newton, que aquí se llama IRLS), los solvers que se usan a escala, el caso patológico de los datos separables, la extensión softmax a varias clases y, para terminar, el marco GLM visto desde la predicción: qué pérdida elegir cuando la respuesta es un conteo o un coste.
+
+## El modelo: log-odds lineales
+
+Para una probabilidad $p \in (0, 1)$, las **odds** son $p/(1 - p)$ (un 0.8 son odds de 4 a 1) y la función **logit** es su logaritmo, $\operatorname{logit}(p) = \log\frac{p}{1 - p}$, que recorre todo $\R$. Su inversa es la **sigmoide** (función logística),
+
+$$
+\sigmoid(z) = \frac{1}{1 + e^{-z}} = \frac{e^z}{1 + e^z}, \qquad \operatorname{logit}(\sigmoid(z)) = z.
+$$
+
+Tres propiedades que se usan constantemente: $\sigmoid(-z) = 1 - \sigmoid(z)$; $\sigmoid'(z) = \sigmoid(z)\big(1 - \sigmoid(z)\big)$, con máximo $1/4$ en $z = 0$; y $\log\sigmoid(z) = -\log(1 + e^{-z})$.
+
+<Definition title="Regresión logística">
+Con $Y \in \{0, 1\}$ y características $\vb{x} \in \R^d$, la <Concept id="m11.logistic-regression">regresión logística</Concept> (logistic regression) es el modelo
+
+$$
+\Pr(Y = 1 \given \vb{x}) = \sigmoid(\vb{w}\T\vb{x} + b), \qquad\text{equivalentemente}\qquad \log\frac{\Pr(Y = 1 \given \vb{x})}{\Pr(Y = 0 \given \vb{x})} = \vb{w}\T\vb{x} + b,
+$$
+
+con parámetros $\vb{w} \in \R^d$ y $b \in \R$. Las log-odds son lineales en $\vb{x}$; la probabilidad no.
+</Definition>
+
+Geométricamente, el modelo es una superficie en forma de escalón suave sobre el espacio de las $\vb{x}$. La frontera $\Pr(Y = 1 \given \vb{x}) = 0.5$ es el hiperplano $\vb{w}\T\vb{x} + b = 0$; $\vb{w}$ apunta hacia donde crece la probabilidad, y su norma decide lo abrupto del escalón: a lo largo de la dirección $\vb{w}/\norm{\vb{w}}$, la probabilidad es $\sigmoid(\norm{\vb{w}}\,t + \text{cte})$, con pendiente máxima $\norm{\vb{w}}/4$ justo sobre la frontera. La distancia (con signo) de $\vb{x}$ a la frontera es $(\vb{w}\T\vb{x} + b)/\norm{\vb{w}}$: el logit es esa distancia multiplicada por $\norm{\vb{w}}$.
+
+<Figure title="La sigmoide sobre el plano" interactive caption="Cuarenta puntos de dos clases, a altura $y \in \{0, 1\}$, generados con un modelo explícito: clases equiprobables y $\vb{x} \given y = k \sim \Normal(\vb{\mu}_k, \mat{I})$ con $\vb{\mu}_1 = (1, 0.5)$ y $\vb{\mu}_0 = (-1, -0.5)$. Mueve $w_1$, $w_2$ y $b$: la dirección de $\vb{w}$ gira la superficie, su norma la endurece y $b$ la desplaza. Cada segmento vertical mide $\abs{y_i - p_i}$. La curva de abajo es la pérdida a lo largo del rayo $s\cdot(\vb{w}, b)$: pulsa «Máxima verosimilitud» y comprueba que su mínimo cae en $s = 1$. ¿Se parece el ajuste a la posterior verdadera? Cambia después a datos separables y busca una frontera que los separe todos: ¿dónde está ahora el mínimo de la curva?">
+  <LogisticSurface client:visible />
+</Figure>
+
+El modelo de los datos de la figura no es arbitrario. Si las dos clases son gaussianas con la misma covarianza $\mat{\Sigma}$, la regla de Bayes da exactamente una logística:
+
+$$
+\log\frac{\Pr(Y = 1 \given \vb{x})}{\Pr(Y = 0 \given \vb{x})} = \log\frac{\pi_1\,\Normal(\vb{x}; \vb{\mu}_1, \mat{\Sigma})}{\pi_0\,\Normal(\vb{x}; \vb{\mu}_0, \mat{\Sigma})} = (\vb{\mu}_1 - \vb{\mu}_0)\T\mat{\Sigma}\inv\vb{x} - \tfrac{1}{2}\big(\vb{\mu}_1\T\mat{\Sigma}\inv\vb{\mu}_1 - \vb{\mu}_0\T\mat{\Sigma}\inv\vb{\mu}_0\big) + \log\frac{\pi_1}{\pi_0},
+$$
+
+porque los términos cuadráticos $\vb{x}\T\mat{\Sigma}\inv\vb{x}$ se cancelan. Con los valores de la figura, $\vb{w} = (2, 1)$ y $b = 0$ (el botón «Posterior verdadera»). El ajuste por máxima verosimilitud con esos 40 puntos apunta en una dirección parecida pero con una norma del doble, $\norm{\hat{\vb{w}}} = 4.52$ frente a $\sqrt{5} \approx 2.24$: con tan pocos datos el estimador varía mucho, y en muestras pequeñas el MLE logístico tiende a exagerar los coeficientes (la corrección de Firth, 1993, existe precisamente para reducir ese sesgo). El cálculo se generaliza: si las dos densidades condicionales son de la misma <Ref to="m05.exponential-family">familia exponencial</Ref>, $p(\vb{x} \given y = k) = h(\vb{x})\exp\big(\vb{\eta}_k\T T(\vb{x}) - A(\vb{\eta}_k)\big)$, las log-odds son $(\vb{\eta}_1 - \vb{\eta}_0)\T T(\vb{x})$ más una constante: lineales en el estadístico suficiente $T(\vb{x})$, y en $\vb{x}$ cuando las componentes no lineales de $T$ tienen el mismo parámetro natural en las dos clases (como el término $\vb{x}\vb{x}\T$ de dos gaussianas con igual covarianza). La logística es la forma funcional que comparten muchos modelos generativos, y la regresión logística la ajusta directamente sin modelar $p(\vb{x} \given y)$. Ese contraste entre <Ref to="m11.generative-vs-discriminative">modelos generativos y discriminativos</Ref> es el tema de la lección 11.
+
+### Coeficientes como odds ratios
+
+Si la variable $x_j$ aumenta en una unidad y las demás se quedan fijas, las log-odds suben $w_j$, así que las odds se multiplican por $e^{w_j}$, sea cual sea el punto de partida. Es la lectura habitual en epidemiología y en riesgo de crédito: un coeficiente de $0.7$ en una variable binaria (fumador, cliente con impagos previos) significa que las odds se multiplican por $e^{0.7} \approx 2.01$. Ojo con dos cosas. Primero, lo que se multiplica son las odds, no la probabilidad: pasar de $p = 0.5$ (odds 1) a odds 2 da $p = 0.67$, pero pasar de $p = 0.01$ a odds doble da $p \approx 0.0198$. Segundo, «con las demás fijas» es una condición fuerte: si dos variables están muy correlacionadas, el coeficiente de cada una mide un efecto que casi nunca ocurre en los datos. El laboratorio te mostrará un caso extremo.
+
+## Verosimilitud de Bernoulli y pérdida logística
+
+A partir de aquí absorbemos el término independiente: $\vb{x}_i$ lleva un 1 como primera coordenada y $\vb{w}$ lleva $b$ como primera componente (la matriz de diseño $\mat{X} \in \R^{n \times (d+1)}$ tiene una columna de unos). Cuando haya penalización, $b$ no se penaliza.
+
+Cada etiqueta es una <Ref to="m04.bernoulli-trial-distributions">Bernoulli</Ref> con probabilidad $p_i = \sigmoid(z_i)$, $z_i = \vb{w}\T\vb{x}_i$, y su masa se escribe en una línea como $p_i^{y_i}(1 - p_i)^{1 - y_i}$. Con observaciones independientes, la log-verosimilitud negativa es
+
+$$
+\Loss(\vb{w}) = -\sum_{i=1}^n \Big[y_i\log p_i + (1 - y_i)\log(1 - p_i)\Big] = \sum_{i=1}^n \Big[\log\big(1 + e^{z_i}\big) - y_i z_i\Big].
+$$
+
+La segunda forma sale de $\log p_i = z_i - \log(1 + e^{z_i})$ y $\log(1 - p_i) = -\log(1 + e^{z_i})$. Esta es la <Concept id="m11.logistic-loss-bernoulli-mle">pérdida logística como log-verosimilitud negativa de Bernoulli</Concept>, y su minimizador es el <Ref to="m05.maximum-likelihood-estimator">estimador de máxima verosimilitud</Ref>. Tiene tres nombres según quién hable:
+
+- **Entropía cruzada binaria.** El primer corchete es la <Ref to="m07.cross-entropy">entropía cruzada</Ref> $\Ent(q_i, p_i)$ entre la distribución empírica $q_i = (1 - y_i, y_i)$ y la del modelo. Minimizarla es minimizar $\sum_i\KL(q_i \,\|\, p_i)$, porque la entropía de $q_i$ no depende de $\vb{w}$.
+- **Pérdida logística sobre el margen.** Con etiquetas $s_i = 2y_i - 1 \in \{-1, +1\}$, cada término es $\log(1 + e^{-s_i z_i})$: una función decreciente del margen $m_i = s_i z_i$ que ya conoces de las <Ref to="m11.classification-loss-functions">pérdidas de clasificación</Ref>. Para márgenes muy negativos crece como $-m_i$, linealmente, no cuadráticamente: un error grosero pesa, pero no domina como en mínimos cuadrados.
+- **Log-loss.** El nombre de `sklearn.metrics.log_loss`, que la usa como métrica (media en lugar de suma).
+
+¿Por qué los $p_i$ ajustados se pueden leer como probabilidades? Porque la pérdida logística es una regla de puntuación propia: en un punto con $\Pr(Y = 1 \given \vb{x}) = \eta$, el riesgo condicional $\eta\log(1 + e^{-f}) + (1 - \eta)\log(1 + e^{f})$ se minimiza exactamente en $f = \operatorname{logit}(\eta)$ (lo demostraste en la lección 1: es el <Ref to="m11.loss-elicited-functionals">funcional que elicita</Ref> la pérdida). Si el modelo es lo bastante flexible y hay datos suficientes, la salida converge a la probabilidad verdadera. Con un modelo lineal mal especificado no tiene por qué, y medir cuánto se aleja es el tema de la <Ref to="m11.classifier-calibration">calibración</Ref>.
+
+### Gradiente y hessiana
+
+La derivada de cada término respecto a su logit es limpia: $\frac{\dd}{\dd z}\big[\log(1 + e^z) - yz\big] = \sigmoid(z) - y$. Con la regla de la cadena:
+
+<Derivation steps={[
+  { tex: String.raw`\Loss(\vb{w}) = \sum_i \ell_i(z_i), \qquad z_i = \vb{w}\T\vb{x}_i`, note: "La pérdida solo depende de w a través de los logits." },
+  { tex: String.raw`\ell_i(z) = \log(1 + e^z) - y_i z`, note: "La pérdida de un ejemplo como función de su logit." },
+  { tex: String.raw`\ell_i'(z) = \frac{e^z}{1 + e^z} - y_i = \sigmoid(z) - y_i`, note: "Derivada escalar." },
+  { tex: String.raw`\ell_i''(z) = \sigmoid(z)\big(1 - \sigmoid(z)\big)`, note: "La segunda derivada no depende de la etiqueta." },
+  { tex: String.raw`\grad\Loss(\vb{w}) = \sum_i \ell_i'(z_i)\,\grad_{\vb{w}} z_i = \sum_i (p_i - y_i)\,\vb{x}_i`, note: "Cadena con ∇z_i = x_i." },
+  { tex: String.raw`= \mat{X}\T(\vb{p} - \vb{y})`, note: "Una suma de filas ponderadas es un producto por la traspuesta." },
+  { tex: String.raw`\hess\Loss(\vb{w}) = \sum_i \ell_i''(z_i)\,\vb{x}_i\vb{x}_i\T`, note: "Derivar otra vez p_i = σ(w·x_i) respecto a w da p_i(1 - p_i) x_i." },
+  { tex: String.raw`= \mat{X}\T\mat{W}\mat{X}, \qquad \mat{W} = \diag\big(p_i(1 - p_i)\big)`, note: "La misma suma de productos exteriores, escrita con una matriz diagonal de pesos." }
+]} />
+
+El gradiente tiene la misma forma que en <Ref to="m11.least-squares-gaussian-mle">mínimos cuadrados</Ref>, $\mat{X}\T(\hat{\vb{y}} - \vb{y})$: predicción menos etiqueta, proyectada sobre las columnas. No es casualidad: es lo que ocurre siempre que se usa el <Ref to="m05.canonical-link">enlace canónico</Ref> de una familia exponencial, y volverá a ocurrir con softmax y con Poisson. La hessiana, en cambio, ya no es constante: cada ejemplo pesa $p_i(1 - p_i)$, mucho cuando el modelo duda ($p_i \approx 0.5$) y casi nada cuando está seguro.
+
+<Theorem title="Convexidad de la pérdida logística">
+$\hess\Loss(\vb{w}) = \mat{X}\T\mat{W}\mat{X}$ es semidefinida positiva para todo $\vb{w}$, así que $\Loss$ es convexa. Si además $\mat{X}$ tiene rango completo por columnas, la hessiana es definida positiva en todo punto y $\Loss$ es estrictamente convexa: tiene **como mucho** un minimizador.
+</Theorem>
+
+La demostración es el primer ejercicio guiado de la lección. Fíjate en el «como mucho»: la convexidad estricta da unicidad, no existencia. La función $e^{-t}$ es estrictamente convexa en $\R$ y no tiene mínimo. Veremos que a la pérdida logística le pasa exactamente eso cuando los datos son separables.
+
+Dos consecuencias cuantitativas importan para optimizar. Como $p(1 - p) \le 1/4$, la hessiana de la pérdida media $\hat{R} = \Loss/n$ está acotada por $\frac{1}{4n}\mat{X}\T\mat{X}$, así que su gradiente es Lipschitz con constante
+
+$$
+L = \frac{\lambda_{\max}(\mat{X}\T\mat{X})}{4n},
+$$
+
+y el descenso por gradiente con paso $1/L$ tiene la <Ref to="m06.gd-convex-smooth-rate">garantía de las funciones convexas y suaves</Ref>, $\hat{R}(\vb{w}_t) - \hat{R}^\star \le L\norm{\vb{w}_0 - \vb{w}^\star}^2/(2t)$. Pero la pérdida no es fuertemente convexa en todo $\R^{d+1}$: lejos del origen las $p_i$ se saturan, $\mat{W} \to \mat{0}$ y la curvatura tiende a cero. Si $\mat{X}$ tiene rango completo, en cada conjunto acotado hay una curvatura mínima positiva (la hessiana es continua y definida positiva), así que cerca del óptimo, si existe, con $\mu$ el menor autovalor de la hessiana allí, el gradiente converge <Ref to="m06.gd-strongly-convex-rate">linealmente</Ref>, con un factor del orden de $1 - \mu/L$ por iteración.
+
+Hay también una condición de optimalidad con lectura directa. En el óptimo, $\mat{X}\T(\vb{p} - \vb{y}) = \vb{0}$. La componente de la columna de unos dice $\sum_i p_i = \sum_i y_i$: **con término independiente, la probabilidad media ajustada coincide exactamente con la frecuencia de la clase positiva** en el entrenamiento. Las demás dicen que los residuos $p_i - y_i$ son ortogonales a cada característica.
+
+### Calcular la pérdida sin desbordes
+
+La fórmula $-y\log\sigmoid(z) - (1 - y)\log(1 - \sigmoid(z))$ es correcta en papel y desastrosa en coma flotante. En float64, $\sigmoid(z)$ redondea a 1 en cuanto $z \gtrsim 37$, y entonces $\log(1 - \sigmoid(z)) = \log 0 = -\infty$; y para $z \lesssim -709.8$, $e^{-z}$ desborda, $1/(1 + e^{-z})$ vale 0 exactamente y $\log\sigmoid(z) = -\infty$ cuando el valor correcto es $\approx z$. La forma estable es la de la derecha de la definición: $\log(1 + e^z) - yz$, con $\log(1 + e^z)$ calculado como `np.logaddexp(0, z)`, que usa la <Ref to="m09.stable-reformulation">reformulación estable</Ref> $\max(z, 0) + \log(1 + e^{-\abs{z}})$.
+
+```python run title="La pérdida logística sin desbordes"
+import numpy as np
+
+z = np.array([-800.0, -40.0, 0.0, 40.0, 800.0])
+with np.errstate(over="ignore", divide="ignore"):
+    sig = 1 / (1 + np.exp(-z))
+    ingenuo_1 = -np.log(sig)          # pérdida si y = 1
+    ingenuo_0 = -np.log(1 - sig)      # pérdida si y = 0
+estable_1 = np.logaddexp(0, z) - z    # log(1 + e^z) - y z con y = 1
+estable_0 = np.logaddexp(0, z)        # con y = 0
+
+print(f"{'z':>7} {'sigma(z)':>10} {'ingenua y=1':>12} {'estable y=1':>12} {'ingenua y=0':>12} {'estable y=0':>12}")
+for fila in zip(z, sig, ingenuo_1, estable_1, ingenuo_0, estable_0):
+    print(f"{fila[0]:7.0f} {fila[1]:10.3g} {fila[2]:12.6g} {fila[3]:12.6g} {fila[4]:12.6g} {fila[5]:12.6g}")
+```
+
+En $z = 40$ con $y = 0$ la fórmula ingenua da infinito cuando el valor correcto es $40$, y en $z = -800$ con $y = 1$, infinito donde debería dar $800$. Un solo ejemplo así convierte la pérdida media en `inf` y el gradiente en `nan`. No son casos exóticos: aparecen en cuanto un modelo se vuelve muy seguro, y con datos separables es justo lo que ocurre.
+
+## Optimización desde cero: gradiente y Newton
+
+### Descenso por gradiente
+
+La iteración es $\vb{w}_{t+1} = \vb{w}_t - \eta\,\mat{X}\T(\vb{p}_t - \vb{y})/n$. Cada paso cuesta dos productos matriz por vector, $\bigO(nd)$ operaciones (o $\bigO(\operatorname{nnz}(\mat{X}))$ si $\mat{X}$ es dispersa), y la memoria es la de los datos. El precio es el número de pasos: cerca del óptimo, el error se reduce en un factor $\approx 1 - \mu/L$ por iteración. El cociente $L/\mu$ es un número de condición efectivo (mayor o igual que el de la hessiana en el óptimo, porque $L$ acota la curvatura en todas partes) y empeora con variables en escalas distintas o muy correlacionadas. Por eso hay que <Ref to="m11.feature-standardization">estandarizar</Ref>.
+
+### Newton es mínimos cuadrados ponderados iterados
+
+El método de Newton usa la hessiana: $\vb{w}_{t+1} = \vb{w}_t - (\mat{X}\T\mat{W}_t\mat{X})\inv\mat{X}\T(\vb{p}_t - \vb{y})$. Reordenando,
+
+$$
+\vb{w}_{t+1} = (\mat{X}\T\mat{W}_t\mat{X})\inv\mat{X}\T\mat{W}_t\,\vb{z}_t, \qquad \vb{z}_t = \mat{X}\vb{w}_t + \mat{W}_t\inv(\vb{y} - \vb{p}_t).
+$$
+
+Compruébalo multiplicando: $\mat{X}\T\mat{W}_t\vb{z}_t = \mat{X}\T\mat{W}_t\mat{X}\vb{w}_t + \mat{X}\T(\vb{y} - \vb{p}_t)$. Cada paso de Newton es una regresión por **mínimos cuadrados ponderados** de una respuesta de trabajo $\vb{z}_t$ (el logit actual más una corrección linealizada) con pesos $p_i(1 - p_i)$. Por eso se llama **IRLS** (iteratively reweighted least squares). En un GLM general, el paso análogo usa la información de Fisher esperada (<Ref to="m05.irls-fisher-scoring">scoring de Fisher</Ref>); con el enlace canónico, la información esperada y la observada coinciden y IRLS es exactamente Newton.
+
+| | Coste por iteración | Memoria | Convergencia |
+|---|---|---|---|
+| Gradiente | $\bigO(nd)$ | $\bigO(d)$ además de los datos | lineal cerca del óptimo, factor $\approx 1 - \mu/L$ |
+| Newton / IRLS | $\bigO(nd^2 + d^3)$ | $\bigO(d^2)$ | <Ref to="m06.newton-quadratic-convergence">cuadrática</Ref> cerca del óptimo |
+| SGD (un ejemplo) | $\bigO(d)$ | $\bigO(d)$ | sublineal, limitada por el ruido del gradiente |
+
+La convergencia cuadrática es local: necesita que la hessiana sea definida positiva y Lipschitz cerca del óptimo, y la logística cumple las dos cosas si el óptimo existe y $\mat{X}$ tiene rango completo. Lejos del óptimo no hay garantía: si los logits iniciales son grandes, $\mat{W}_t \approx \mat{0}$, la hessiana es casi singular y el paso puede salir disparado. Las implementaciones serias amortiguan el paso con una búsqueda lineal o una región de confianza. Desde $\vb{w}_0 = \vb{0}$, donde todos los $p_i = 0.5$ y los pesos son máximos, Newton puro suele funcionar bien.
+
+<Figure title="Newton frente a gradiente" interactive caption="Curvas de nivel de la pérdida media $f(b, w)$ de una logística con una sola variable, $\sigma(b + wx)$, en el plano de los parámetros. Datos de un modelo explícito: $n = 50$, $x_i = 5 + 1.3\,\varepsilon_i$ con $\varepsilon_i \sim \Normal(0, 1)$ e $y_i \sim \Bern(\sigma(-7.5 + 1.5x_i))$. Reproduce las iteraciones (el eje de la derecha es logarítmico, hasta $k = 20\,000$): el gradiente con paso $1/L$ (azul) avanza a duras penas por el valle alargado, Newton (magenta) llega en pocos pasos y SGD (amarillo, una muestra por paso, dibujado una vez por época de $n$ pasos) apenas se mueve. A la derecha, $f - f^\star$ en escala logarítmica: la curva de Newton cae casi en vertical al final, la firma de la convergencia cuadrática. Estandariza $x$: ¿qué pasa con las curvas de nivel, con $\kappa$, con el gradiente y con SGD? Arrastra el punto de partida lejos y quita la búsqueda lineal a Newton.">
+  <NewtonVsGd client:visible />
+</Figure>
+
+Con $x$ sin centrar ($\bar{x} \approx 5$), las columnas $\vb{1}$ y $\vb{x}$ de la matriz de diseño son casi paralelas: subir $b$ y bajar $w$ a la vez apenas cambia las predicciones. La hessiana en el óptimo tiene un número de condición cercano a mil y el valle es estrecho y largo. El gradiente necesita más de nueve mil iteraciones para bajar de $10^{-6}$, mientras que Newton, que corrige esa geometría porque multiplica por la inversa de la hessiana, tarda cuatro. SGD sufre lo mismo que el gradiente y además su paso, que aquí empieza en $\eta_0 = 1/\max_i(\norm{\vb{x}_i}^2/4)$ para que ningún ejemplo lo desestabilice y decrece como $1/t$, es todavía más pequeño: en veinte mil épocas casi no sale del punto de partida. Al estandarizar, el número de condición baja a 2, el valle se vuelve casi redondo y el gradiente pasa a necesitar 17 iteraciones; SGD se acerca rápido y luego avanza entre oscilaciones, al ritmo que le permite el ruido de usar un ejemplo cada vez. Newton no cambia: es **invariante a reparametrizaciones lineales**, una propiedad que el gradiente no tiene (en aritmética exacta, estandarizar no le cambia nada; en coma flotante, ayuda a que la hessiana esté mejor condicionada al resolver el sistema).
+
+## Laboratorio: regresión logística desde cero
+
+El conjunto `breast_cancer` de scikit-learn tiene 569 tumores con 30 medidas de núcleos celulares y la etiqueta 1 para benigno. Empezamos con las diez medias («mean radius», «mean texture»...), estandarizadas. Primero, la pérdida, el gradiente y la hessiana, con la comprobación de que el gradiente analítico coincide con diferencias finitas centradas.
+
+```python run title="Pérdida, gradiente y hessiana con comprobación numérica"
+import numpy as np
+from scipy.special import expit            # sigmoide estable
+from sklearn.datasets import load_breast_cancer
+
+datos = load_breast_cancer()
+nombres = list(datos.feature_names[:10])   # las diez medias
+X = datos.data[:, :10]
+y = datos.target.astype(float)              # 1 = benigno
+X = (X - X.mean(axis=0)) / X.std(axis=0)
+A = np.column_stack([np.ones(len(y)), X])   # columna de unos para b
+n, p = A.shape
+
+def perdida(w, A, y):
+    z = A @ w
+    return np.mean(np.logaddexp(0, z) - y * z)
+
+def gradiente(w, A, y):
+    return A.T @ (expit(A @ w) - y) / len(y)
+
+def hessiana(w, A, y):
+    q = expit(A @ w)
+    return (A * (q * (1 - q))[:, None]).T @ A / len(y)
+
+rng = np.random.default_rng(0)
+w = rng.normal(scale=0.5, size=p)
+h = 1e-6
+g_fd = np.array([(perdida(w + h * e, A, y) - perdida(w - h * e, A, y)) / (2 * h) for e in np.eye(p)])
+g = gradiente(w, A, y)
+print(f"gradiente: error relativo frente a diferencias finitas = {np.linalg.norm(g - g_fd) / np.linalg.norm(g):.1e}")
+
+H = hessiana(w, A, y)
+H_fd = np.array([(gradiente(w + h * e, A, y) - gradiente(w - h * e, A, y)) / (2 * h) for e in np.eye(p)])
+print(f"hessiana:  error relativo frente a diferencias finitas = {np.linalg.norm(H - H_fd) / np.linalg.norm(H):.1e}")
+print(f"autovalor mínimo de la hessiana en ese punto: {np.linalg.eigvalsh(H)[0]:.2e} (> 0)")
+```
+
+Ahora los dos algoritmos. IRLS desde $\vb{w} = \vb{0}$ hasta que el gradiente es del orden del error de redondeo, y descenso por gradiente con paso $1/L$ durante diez mil iteraciones, midiendo cuánto le falta.
+
+```python run title="Gradiente frente a IRLS en breast_cancer"
+from sklearn.linear_model import LogisticRegression
+
+w = np.zeros(p)
+print(" it   pérdida media        ‖gradiente‖")
+for it in range(1, 30):
+    w = w - np.linalg.solve(hessiana(w, A, y), gradiente(w, A, y))
+    ng = np.linalg.norm(gradiente(w, A, y))
+    print(f"{it:3d}   {perdida(w, A, y):.15f}   {ng:.2e}")
+    if ng < 1e-12:
+        break
+w_irls, f_opt = w, perdida(w, A, y)
+
+L = np.linalg.eigvalsh(A.T @ A / n)[-1] / 4
+mu = np.linalg.eigvalsh(hessiana(w_irls, A, y))[0]
+print(f"\nL = {L:.3f}   curvatura mínima en el óptimo mu = {mu:.2e}   L/mu = {L / mu:.2e}")
+
+w = np.zeros(p)
+for t in range(1, 10001):
+    w = w - gradiente(w, A, y) / L
+    if t in (10, 100, 1000, 10000):
+        print(f"gradiente, t = {t:5d}: f - f* = {perdida(w, A, y) - f_opt:.2e}   max|w - w*| = {np.abs(w - w_irls).max():.2f}")
+
+for solver in ["lbfgs", "newton-cholesky"]:
+    m = LogisticRegression(C=np.inf, solver=solver, tol=1e-10, max_iter=10_000).fit(X, y)
+    w_sk = np.r_[m.intercept_, m.coef_.ravel()]
+    print(f"scikit-learn {solver:15s}: {int(m.n_iter_[0]):3d} iteraciones, max|w - w_IRLS| = {np.abs(w_sk - w_irls).max():.1e}")
+
+q = expit(A @ w_irls)
+print(f"\nsuma de p_i = {q.sum():.6f}   suma de y_i = {y.sum():.0f}")
+print("coeficientes:", {k: round(v, 2) for k, v in zip(["b"] + nombres, w_irls)})
+print("correlaciones entre radio, perímetro y área:\n", np.corrcoef(datos.data[:, [0, 2, 3]].T).round(4))
+```
+
+Los resultados merecen leerse con calma.
+
+- **IRLS converge en 9 iteraciones**, y en las tres últimas se ve la convergencia cuadrática: la norma del gradiente pasa de $4.2\times 10^{-5}$ a $8.6\times 10^{-8}$ y a $3.5\times 10^{-13}$, es decir, $\norm{\vb{g}_{k+1}} \approx 48\,\norm{\vb{g}_k}^2$. El número de cifras correctas se duplica en cada paso.
+- **El gradiente, tras diez mil iteraciones, sigue lejos**: $f - f^\star = 2.4\times 10^{-3}$ y algún coeficiente se desvía casi 10 unidades del óptimo. La explicación es la línea del medio: $L/\mu \approx 2.4\times 10^{5}$, así que el factor de contracción local es $1 - 4\times 10^{-6}$ por paso. Necesitaría del orden de millones de iteraciones.
+- **La culpa es de tres columnas.** Radio, perímetro y área medios tienen correlaciones de $0.987$ a $0.998$ (el perímetro es casi proporcional al radio y el área, a su cuadrado). La hessiana es casi singular en la dirección que cambia las tres a la vez sin cambiar las predicciones.
+- **Por eso los coeficientes no se pueden leer como importancias.** El radio tiene coeficiente $+7.22$ y el área $-13.99$, de signo contrario aunque los dos miden lo mismo, y los dos enormes comparados con los demás. Lo que el modelo usa es una combinación de los tres; los coeficientes individuales están mal determinados (su varianza es grande, como cuantifica la inferencia sobre <Ref to="m05.generalized-linear-model">modelos lineales generalizados</Ref>) y cambian mucho con cualquier perturbación de los datos.
+- **scikit-learn coincide**: con `newton-cholesky`, hasta $1.5\times 10^{-13}$ en 9 iteraciones (es Newton, igual que el nuestro); con `lbfgs`, hasta $4.5\times 10^{-5}$ en 87 iteraciones, porque su criterio de parada es más laxo. Y la suma de los $p_i$ es exactamente el número de benignos, 357, como predice la condición de optimalidad.
+
+`C=np.inf` es como se pide «sin penalización» desde scikit-learn 1.8; la forma antigua, `penalty=None`, está obsoleta y desaparecerá en la 1.10.
+
+## Solvers a escala
+
+Con $n = 569$ y $d = 11$ da igual qué algoritmo uses. Con $n = 10^7$ filas o $d = 10^5$ variables dispersas, no. `LogisticRegression` ofrece seis <Concept id="m11.logistic-regression-solvers">optimizadores para la regresión logística</Concept>, y cada uno resuelve un compromiso distinto entre coste por iteración, número de iteraciones, memoria y tipo de penalización.
+
+- **`lbfgs`** (el que se usa por defecto desde la versión 0.22). L-BFGS (Liu y Nocedal, 1989) aproxima la inversa de la hessiana con los últimos $m$ pares de diferencias de iterados y de gradientes (10 en SciPy), así que cada iteración cuesta un gradiente, $\bigO(\operatorname{nnz}(\mat{X}))$, más $\bigO(md)$, y no guarda ninguna matriz $d \times d$. Converge en pocas decenas de iteraciones en problemas bien condicionados. Necesita una pérdida diferenciable: L2 o sin penalización.
+- **`newton-cg`**: Newton inexacto. Resuelve $\mat{H}\vb{s} = -\vb{g}$ por gradiente conjugado usando solo productos hessiana por vector, $\mat{X}\T\big(\mat{W}(\mat{X}\vb{v})\big)$, de coste $\bigO(\operatorname{nnz}(\mat{X}))$ cada uno. Pocas iteraciones externas, sin formar $\mat{H}$. L2 o sin penalización.
+- **`newton-cholesky`**: Newton exacto. Forma $\mat{X}\T\mat{W}\mat{X}$ ($\bigO(nd^2)$) y la factoriza ($\bigO(d^3)$). Es lo que has implementado. Ideal con $n \gg d$; prohibitivo en memoria con $d$ grande, porque guarda una matriz $d \times d$ densa.
+- **`liblinear`**: la librería C++ LIBLINEAR (Fan et al., 2008), pensada para problemas lineales grandes y dispersos. Para la logística con L2 usa un método de Newton con región de confianza; para L1, descenso por coordenadas (la idea del <Ref to="m11.lasso-coordinate-descent">descenso por coordenadas del lasso</Ref>, adaptada a la pérdida logística). Dos peculiaridades: solo hace clasificación binaria (para varias clases hay que envolverlo en `OneVsRestClassifier`, uno contra el resto) y **penaliza el término independiente**, que trata como una variable más con valor `intercept_scaling`.
+- **`sag`** y **`saga`**: métodos incrementales. SAG (Schmidt, Le Roux y Bach) guarda el último gradiente calculado de cada ejemplo y da pasos con su media; en un modelo lineal basta guardar un escalar por ejemplo. Cada paso cuesta $\bigO(d)$ (o lo que ocupe una fila dispersa), como SGD, pero converge linealmente en problemas fuertemente convexos, como el gradiente completo. SAGA (Defazio, Bach y Lacoste-Julien, 2014) es una variante que admite un operador proximal, y por tanto L1 y <Ref to="m11.elastic-net">elastic net</Ref>, y converge también sin convexidad fuerte. Los dos solo convergen deprisa si las variables tienen escalas parecidas: estandariza antes.
+
+| solver | penalizaciones (`l1_ratio`) | multiclase multinomial | coste dominante | cuándo |
+|---|---|---|---|---|
+| `lbfgs` | L2 o ninguna | sí | un gradiente por iteración | por defecto, densos y dispersos moderados |
+| `newton-cg` | L2 o ninguna | sí | productos hessiana-vector | $d$ grande, buena precisión |
+| `newton-cholesky` | L2 o ninguna | sí | $nd^2 + d^3$ | $n \gg d$, categóricas one-hot con niveles raros |
+| `liblinear` | L1 o L2 | no (solo binaria) | Newton con región de confianza o coordenadas | datos pequeños o dispersos, L1 binario |
+| `sag` | L2 o ninguna | sí | $\bigO(d)$ por ejemplo | $n$ muy grande, variables escaladas |
+| `saga` | L1, L2, elastic net o ninguna | sí | $\bigO(d)$ por ejemplo | $n$ muy grande, dispersos, L1 o elastic net |
+
+La tabla resume la de la documentación de `LogisticRegression`. El laboratorio mide los seis en datos densos de tamaño creciente y en una matriz dispersa con L2 y con L1. El objetivo que se compara es el que minimiza scikit-learn, $C\sum_i \ell_i + \frac{1}{2}\norm{\vb{w}}_2^2$ (o $+\norm{\vb{w}}_1$ con L1), con el término independiente fuera de la penalización; la columna «obj» es la distancia relativa al mejor valor encontrado. Para `sag` y `saga`, las iteraciones son épocas: pasadas completas por los datos.
+
+```python run title="Comparativa de solvers: datos densos"
+import time, warnings
+import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.linear_model import LogisticRegression
+from sklearn.exceptions import ConvergenceWarning
+warnings.simplefilter("ignore", ConvergenceWarning)
+
+def objetivo(m, X, y, C, l1):
+    w = m.coef_.ravel()
+    z = X @ w + m.intercept_[0]
+    perdida = np.sum(np.logaddexp(0, z) - y * z)
+    return C * perdida + (np.abs(w).sum() if l1 else 0.5 * w @ w)
+
+def banco(X, y, C, solvers, l1=False):
+    filas = []
+    for s in solvers:
+        m = LogisticRegression(C=C, l1_ratio=1.0 if l1 else 0.0, solver=s, max_iter=1000, tol=1e-4)
+        t0 = time.perf_counter()
+        m.fit(X, y)
+        filas.append((s, time.perf_counter() - t0, int(np.max(m.n_iter_)), objetivo(m, X, y, C, l1), np.mean(m.coef_ == 0)))
+    mejor = min(f[3] for f in filas)
+    for s, dt, it, obj, ceros in filas:
+        print(f"  {s:16s} {1000 * dt:8.1f} ms   iter {it:4d}   obj {(obj - mejor) / mejor:8.1e}   coef. nulos {ceros:.2f}")
+
+for n in [1000, 10000]:
+    X, y = make_classification(n_samples=n, n_features=50, n_informative=10, random_state=0)
+    X = (X - X.mean(axis=0)) / X.std(axis=0)
+    print(f"denso, n = {n}, d = 50, L2 con C = 1")
+    banco(X, y, 1.0, ["lbfgs", "newton-cg", "newton-cholesky", "liblinear", "sag", "saga"])
+```
+
+```python run title="Comparativa de solvers: datos dispersos con L2 y con L1"
+import scipy.sparse as sp
+
+rng = np.random.default_rng(0)
+n, d = 4000, 4000
+X = sp.random(n, d, density=0.005, format="csr", random_state=1, data_rvs=lambda k: np.ones(k))
+w_real = np.zeros(d)
+w_real[rng.choice(d, 100, replace=False)] = rng.normal(0, 2, 100)
+z = X @ w_real
+y = (rng.uniform(size=n) < 1 / (1 + np.exp(-(z - z.mean())))).astype(int)
+print(f"disperso: n = {n}, d = {d}, {X.nnz / n:.0f} no nulos por fila ({100 * X.nnz / (n * d):.1f} %), 100 coeficientes reales no nulos")
+print("L2 con C = 0.3")
+banco(X, y, 0.3, ["lbfgs", "newton-cg", "liblinear", "sag", "saga"])
+print("L1 con C = 0.3")
+banco(X, y, 0.3, ["liblinear", "saga"], l1=True)
+print(f"memoria que necesitaría newton-cholesky para la hessiana: {d * d * 8 / 2**20:.0f} MiB (frente a {X.data.nbytes / 2**20:.2f} MiB de datos)")
+```
+
+Los tiempos que ves son los del navegador (Python compilado a WebAssembly, sin BLAS y en un solo hilo), así que importan las tendencias, no los milisegundos. Las que se mantienen:
+
+- **Los métodos de segundo orden necesitan muy pocas iteraciones** (4 o 5 para `newton-cg`, `newton-cholesky` y `liblinear`), pero cada una es cara. `lbfgs`, con algo más de iteraciones baratas, es el más rápido o casi en los densos: por eso es el que se usa por defecto.
+- **`newton-cholesky` paga su $nd^2$**: con $n = 10\,000$ es varias veces más lento que `lbfgs` aunque necesite la mitad de iteraciones, porque formar $\mat{X}\T\mat{W}\mat{X}$ sin BLAS es caro. En un entorno con BLAS ese producto es mucho más eficiente y la diferencia se reduce.
+- **`sag` y `saga` necesitan entre 19 y 40 épocas** y en estos tamaños no ganan a `lbfgs`; en los densos, `sag` es el más lento de todos. Su ventaja es asintótica: para un problema fuertemente convexo necesitan del orden de $(n + L_{\max}/\mu)\log(1/\eps)$ gradientes de un ejemplo (con $L_{\max}$ la constante de suavidad del peor ejemplo), frente a $n\,(L/\mu)\log(1/\eps)$ del gradiente completo. En épocas, $1 + L_{\max}/(n\mu)$ frente a $L/\mu$: cuanto mayor es $n$, menos épocas, y el número de épocas deja de depender del condicionamiento cuando $n \gtrsim L_{\max}/\mu$. Con $n = 1000$ o $10\,000$ y un problema bien condicionado, ese régimen no llega.
+- **Todos llegan al mismo óptimo**, salvo diferencias relativas de $10^{-10}$ a $10^{-3}$ que reflejan sus distintos criterios de parada con el mismo `tol`, no la calidad del método. Si te importan las últimas cifras, baja `tol` y compara.
+- **Con L1 solo quedan `liblinear` y `saga`**, y los dos dan el mismo modelo disperso (en torno al 90 % de coeficientes exactamente nulos). `liblinear` es mucho más rápido en este tamaño; `saga` es el que escala a millones de filas y el único que admite elastic net y multinomial con L1. `newton-cholesky` ni siquiera es una opción razonable aquí: su hessiana ocuparía 122 MiB frente a 0.6 MiB de datos.
+
+## Datos separables: cuando el máximo no existe
+
+Si alguna recta (hiperplano) separa perfectamente las dos clases, la regresión logística sin penalizar no tiene solución. La razón cabe en una línea: si $s_i\bar{\vb{w}}\T\vb{x}_i > 0$ para todo $i$, la pérdida a lo largo del rayo $t\bar{\vb{w}}$ es $\sum_i\log(1 + e^{-t\,s_i\bar{\vb{w}}\T\vb{x}_i})$, que tiende a 0 cuando $t \to \infty$; y la pérdida es estrictamente positiva en cualquier $\vb{w}$ finito. Es lo que viste en la curva del rayo de la primera figura con los datos separables.
+
+<Theorem title="Separabilidad y no existencia del MLE">
+Si los datos son linealmente separables (existe $\bar{\vb{w}}$ con $s_i\bar{\vb{w}}\T\vb{x}_i > 0$ para todo $i$), entonces $\inf_{\vb{w}}\Loss(\vb{w}) = 0$, el ínfimo no se alcanza y toda sucesión minimizante tiene $\norm{\vb{w}_k} \to \infty$.
+</Theorem>
+
+Lo demostrarás en un ejercicio guiado. El resultado completo es de Albert y Anderson (1984): el MLE existe (y, con $\mat{X}$ de rango completo, es único) si y solo si los datos se **solapan**, es decir, si no hay separación completa ni **cuasi completa**, la situación en la que un hiperplano deja cada clase en un lado cerrado con algunos puntos exactamente sobre él. En la práctica, este es el caso de <Concept id="m11.separable-data-divergence">datos separables y divergencia del MLE logístico</Concept>, y es mucho más frecuente de lo que parece: con $d$ del orden de $n$, unos datos genéricos suelen ser separables (en $\R^d$, $n \le d + 1$ puntos en posición general son separables con cualquier etiquetado, y según el teorema de Cover, de 1965, con etiquetas al azar la probabilidad de que lo sean todavía es $1/2$ cuando $n = 2(d + 1)$), y una variable categórica con un nivel en el que todos los ejemplos son de la misma clase produce separación cuasi completa.
+
+¿Qué hace entonces el descenso por gradiente? No para nunca, pero hace algo muy concreto. Soudry, Hoffer, Nacson, Gunasekar y Srebro (2018) lo describieron para el modelo homogéneo (sin término independiente aparte, o con él como una coordenada más): con datos separables, cualquier punto inicial y paso $\eta < 2\beta\inv\sigma_{\max}^{-2}(\mat{X})$, donde $\beta$ es la constante de suavidad de la pérdida de un ejemplo ($1/4$ para la logística) y la pérdida se suma, no se promedia, las iteraciones cumplen
+
+$$
+\vb{w}(t) = \hat{\vb{w}}\ln t + \vb{\rho}(t), \qquad \hat{\vb{w}} = \argmin_{\vb{w}} \norm{\vb{w}}^2 \ \text{ s.a. } \ s_i\vb{w}\T\vb{x}_i \ge 1 \ \forall i,
+$$
+
+con $\vb{\rho}(t)$ acotado. El vector $\hat{\vb{w}}$ es la solución del <Ref to="m11.maximum-margin-classifier">SVM de margen máximo</Ref> (margen duro), cuyo margen geométrico es $\gamma = 1/\norm{\hat{\vb{w}}}$. Tres consecuencias: la norma crece como $\norm{\hat{\vb{w}}}\ln t$, sin límite; la pérdida tiende a cero como $1/t$; y la dirección converge a la del margen máximo, pero muy despacio: $\big\lVert\vb{w}(t)/\norm{\vb{w}(t)} - \hat{\vb{w}}/\norm{\hat{\vb{w}}}\big\rVert = \bigO(1/\ln t)$ para casi todos los conjuntos de datos (su Teorema 5; en casos degenerados, $\bigO(\ln\ln t/\ln t)$). Nadie le ha pedido al gradiente que maximice el margen: es un **sesgo implícito** del algoritmo, y los autores subrayan que es propio del descenso por gradiente: otros optimizadores, como Adam, tienen otro sesgo.
+
+<Figure title="Datos separables: la norma de w hacia infinito" interactive caption="Veinte puntos separables por una recta que pasa por el origen y descenso por gradiente sobre la pérdida logística media sin término independiente, con paso $1/L$ y desde $\vb{w} = \vb{0}$. El tiempo avanza en escala logarítmica hasta $t = 10^5$. Arriba a la derecha, $\norm{\vb{w}_t}$ frente a $t$: con el eje en escala logarítmica, la curva tiende a una recta de pendiente $\norm{\hat{\vb{w}}}$, paralela a la discontinua $\norm{\hat{\vb{w}}}\ln t$ (la separación entre ellas se mantiene acotada, por el término $\vb{\rho}(t)$ del teorema). Abajo, el ángulo con la dirección de margen máximo, dibujada en gris con sus dos márgenes: baja, pero cada década de iteraciones gana menos. Compara la pendiente medida con $1/\gamma$ en las lecturas. Activa la penalización L2: ¿qué le pasa a la norma? ¿Y al ángulo con $\hat{\vb{w}}$ cuando subes $\lambda$?">
+  <SeparableDivergence client:visible />
+</Figure>
+
+La penalización cambia el problema. Con $\frac{\lambda}{2}\norm{\vb{w}}^2$ el objetivo del modelo homogéneo es fuertemente convexo y coercivo, así que tiene un único minimizador finito para cualquier conjunto de datos (con término independiente sin penalizar, basta que haya ejemplos de las dos clases): separable o no, la norma se estabiliza (en la figura, la curva verde se aplana). Ese minimizador no apunta exactamente al margen máximo, pero Rosset, Zhu y Hastie (NIPS 2003) demostraron que, cuando $\lambda \to 0$, la solución normalizada de la logística penalizada con la norma $\ell_p$ converge al separador de margen máximo **medido en la norma $\ell_p$**: el SVM de margen máximo con L2 y, con L1, el separador de margen $\ell_1$ máximo, que tiende a ser disperso. La regularización y el gradiente sin regularizar acaban en el mismo sitio por caminos distintos: uno explícito y otro implícito.
+
+### En el laboratorio
+
+Primero, los veinte puntos de la figura: el vector de margen máximo $\hat{\vb{w}}$ con un optimizador con restricciones, y veinte mil iteraciones del mismo descenso por gradiente.
+
+```python run title="Datos separables: el descenso por gradiente y el margen máximo"
+import numpy as np
+from scipy.optimize import minimize
+
+Xs = np.array([[2.09, 2.25], [-0.7, -0.07], [-2.58, -1.41], [-0.87, -0.84], [-0.5, 0.61], [1.5, 2.4], [-1.3, -1.92],
+               [2.26, 2.22], [-1.6, -1.8], [0.89, 0.33], [-1.36, -1.03], [0.93, -0.54], [1.37, 1.52], [0.79, 1.18],
+               [0.76, -0.74], [1.43, 2.71], [-2.31, 0.19], [-1.17, -0.52], [1.39, 2.05], [1.84, 1.65]])
+s = np.array([1, -1, -1, -1, -1, 1, -1, 1, -1, 1, -1, 1, 1, 1, 1, 1, -1, -1, 1, 1])
+Z = s[:, None] * Xs                         # filas s_i x_i: margen de w en el ejemplo i = (Z w)_i
+n = len(s)
+
+# SVM de margen duro homogéneo: min ||w||^2  s.a.  Z w >= 1
+res = minimize(lambda w: w @ w, x0=np.ones(2), jac=lambda w: 2 * w, method="SLSQP",
+               constraints=[{"type": "ineq", "fun": lambda w: Z @ w - 1, "jac": lambda w: Z}], options={"ftol": 1e-15})
+w_hat = res.x
+print(f"w_hat = {np.round(w_hat, 4)}   ||w_hat|| = {np.linalg.norm(w_hat):.4f}   margen gamma = {1 / np.linalg.norm(w_hat):.4f}")
+print("vectores soporte (margen 1):", np.where(np.abs(Z @ w_hat - 1) < 1e-6)[0])
+
+L = np.linalg.eigvalsh(Xs.T @ Xs / n)[-1] / 4
+w = np.zeros(2)
+angulo = lambda u, v: np.degrees(np.arccos(np.clip(u @ v / np.linalg.norm(u) / np.linalg.norm(v), -1, 1)))
+normas = {}
+print("\n      t    ||w_t||   ||w_t||/ln t   ángulo con w_hat   margen de w_t   pérdida media")
+for t in range(1, 20001):
+    m = Z @ w
+    w = w + (Z.T @ np.exp(-np.logaddexp(0, m))) / n / L     # exp(-logaddexp(0, m)) = sigma(-m)
+    if t in (1, 10, 100, 1000, 10000, 20000):
+        nw = np.linalg.norm(w)
+        normas[t] = nw
+        print(f"{t:7d}   {nw:7.3f}   {nw / np.log(t) if t > 1 else np.nan:10.3f}   {angulo(w, w_hat):12.2f}°   {(Z @ w).min() / nw:12.4f}   {np.mean(np.logaddexp(0, -Z @ w)):.2e}")
+print(f"\npendiente medida entre t = 10^4 y 2·10^4: {(normas[20000] - normas[10000]) / np.log(2):.3f}   (||w_hat|| = {np.linalg.norm(w_hat):.3f})")
+```
+
+El margen máximo es $\gamma = 0.591$, con $\norm{\hat{\vb{w}}} = 1.692$ y dos vectores soporte. El gradiente empieza apuntando a 47° de $\hat{\vb{w}}$ (su primer paso es la media de los $s_i\vb{x}_i$, que mira hacia donde está la masa de cada clase, no hacia el hueco entre ellas) y el ángulo baja a unos 14° en $t = 100$, 6.6° en $t = 1000$ y 3.8° en $t = 10^4$: cada década ganada cuesta diez veces más iteraciones, la firma del $\bigO(1/\ln t)$. La pendiente medida de $\norm{\vb{w}_t}$ frente a $\ln t$ se acerca a $\norm{\hat{\vb{w}}}$ desde abajo, y el margen del clasificador sube hacia $\gamma$ mientras la pérdida media ya es del orden de $10^{-4}$. Si hubieras parado en cuanto la pérdida «dejó de bajar», te habrías quedado con un clasificador bastante peor en margen.
+
+Ahora un caso real. ¿Recuerdas que en el laboratorio anterior usamos solo diez variables de `breast_cancer`? Con las treinta, los datos son separables. Lo certifica un problema lineal de factibilidad: buscar $(\vb{w}, b)$ con $s_i(\vb{w}\T\vb{x}_i + b) \ge 1$ para todo $i$.
+
+```python run title="breast_cancer con las 30 variables: separable"
+from scipy.optimize import linprog
+from sklearn.datasets import load_breast_cancer
+from sklearn.linear_model import LogisticRegression
+import warnings
+from sklearn.exceptions import ConvergenceWarning
+
+X30, y30 = load_breast_cancer(return_X_y=True)
+X30 = (X30 - X30.mean(axis=0)) / X30.std(axis=0)
+s30 = 2 * y30 - 1
+A30 = np.column_stack([X30, np.ones(len(y30))])
+lp = linprog(np.zeros(A30.shape[1]), A_ub=-(s30[:, None] * A30), b_ub=-np.ones(len(y30)),
+             bounds=[(None, None)] * A30.shape[1], method="highs")
+print("¿existe (w, b) con s_i (w·x_i + b) >= 1 para todo i?", lp.status == 0)
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", ConvergenceWarning)
+    for max_iter in [100, 1000, 10000]:
+        m = LogisticRegression(C=np.inf, max_iter=max_iter).fit(X30, y30)
+        z = m.decision_function(X30)
+        pr = m.predict_proba(X30)[:, 1]
+        print(f"sin penalizar, max_iter = {max_iter:5d}: {int(m.n_iter_[0]):5d} iteraciones   ||w|| = {np.linalg.norm(m.coef_):9.1f}"
+              f"   pérdida media = {np.mean(np.logaddexp(0, -s30 * z)):.1e}   p fuera de [0.01, 0.99]: {np.mean((pr < 0.01) | (pr > 0.99)):.0%}   exactitud: {m.score(X30, y30):.3f}")
+for C in [1.0, 100.0]:
+    m = LogisticRegression(C=C, max_iter=10000).fit(X30, y30)
+    pr = m.predict_proba(X30)[:, 1]
+    print(f"L2 con C = {C:5.0f}: {int(m.n_iter_[0]):3d} iteraciones   ||w|| = {np.linalg.norm(m.coef_):6.2f}"
+          f"   p fuera de [0.01, 0.99]: {np.mean((pr < 0.01) | (pr > 0.99)):.0%}")
+```
+
+La respuesta sin penalizar la decide el optimizador, no los datos. Con `max_iter=100`, `lbfgs` se detiene por el límite con $\norm{\vb{w}} = 68.5$; con más margen, se para por su propio criterio en la iteración 305, con $\norm{\vb{w}} = 440.7$, pérdida media $1.5\times 10^{-2}$ y exactitud $0.993$: ni siquiera ha encontrado uno de los separadores que el problema lineal acaba de certificar. Ninguno de esos modelos es «el» MLE, que no existe, y sus probabilidades son extremas (el 95 % fuera de $[0.01, 0.99]$). Con la penalización por defecto ($C = 1$), el problema tiene una única solución, con $\norm{\vb{w}} = 3.84$, a la que se llega en 19 iteraciones y que no depende de `max_iter`. Por eso scikit-learn regulariza por defecto.
+
+## Varias clases: regresión softmax
+
+Con $K$ clases, $y \in \{1, \dots, K\}$, se da a cada clase su propia función lineal, $z_k = \vb{w}_k\T\vb{x} + b_k$ (los **logits**), y se convierten en probabilidades con la función softmax.
+
+<Definition title="Regresión softmax">
+La <Concept id="m11.softmax-regression">regresión softmax</Concept> (regresión logística multinomial) modela
+
+$$
+\Pr(Y = k \given \vb{x}) = \softmax(\vb{z})_k = \frac{e^{z_k}}{\sum_{j=1}^K e^{z_j}}, \qquad z_k = \vb{w}_k\T\vb{x} + b_k, \quad k = 1, \dots, K.
+$$
+
+La predicción es $\argmax_k z_k$, y las regiones de decisión son intersecciones de semiespacios: poliedros convexos.
+</Definition>
+
+Con $K = 2$ es la logística de siempre: $\softmax(\vb{z})_1 = 1/(1 + e^{-(z_1 - z_2)}) = \sigmoid\big((\vb{w}_1 - \vb{w}_2)\T\vb{x} + b_1 - b_2\big)$. Y ahí se ve la característica central del modelo: **solo importan las diferencias**. Si sumas el mismo vector $\vb{c}$ a todos los $\vb{w}_k$ y la misma constante $c_0$ a todos los $b_k$, cada logit aumenta en $\vb{c}\T\vb{x} + c_0$, y el factor $e^{\vb{c}\T\vb{x} + c_0}$ se cancela entre numerador y denominador. Los $K(d + 1)$ parámetros solo determinan $(K - 1)(d + 1)$ cantidades identificables. Es la falta de **identificabilidad** de la softmax.
+
+<Figure title="Regiones de decisión softmax" interactive caption="Tres o cuatro grupos de puntos (gaussianas de desviación 0.6, doce por clase) y los vectores de pesos $\vb{w}_k$ de una regresión softmax, que puedes arrastrar. Cada punto del plano se colorea mezclando los colores de las clases con pesos iguales a sus probabilidades: los colores puros son zonas de certeza y los mezclados, zonas de duda. Al cargar, los pesos son los ajustados con una penalización L2 pequeña más un vector común $\vb{c}$ (el asa gris), que se suma a todos los $\vb{w}_k$. Pulsa «Quitar c» o arrastra el asa: las flechas se mueven en bloque, pero ¿cambia algo de lo que importa? Sube la escala de los logits para ver cómo las regiones se vuelven nítidas, y lleva un $\vb{w}_k$ hacia otro: ¿qué le pasa a la región de esa clase?">
+  <SoftmaxRegions client:visible />
+</Figure>
+
+La frontera entre las clases $k$ y $j$ es el hiperplano $(\vb{w}_k - \vb{w}_j)\T\vb{x} + (b_k - b_j) = 0$, y por eso el asa $\vb{c}$ no la mueve. Hay dos formas habituales de fijar un representante:
+
+- **Clase de referencia.** Fijar $\vb{w}_K = \vb{0}$ y $b_K = 0$: los demás coeficientes son log-odds frente a la clase $K$, $\log\frac{\Pr(Y = k \given \vb{x})}{\Pr(Y = K \given \vb{x})} = \vb{w}_k\T\vb{x} + b_k$. Es la parametrización de la estadística clásica (y de `statsmodels`).
+- **Penalización.** Con $\frac{\lambda}{2}\sum_k\norm{\vb{w}_k}^2$, el óptimo cumple $\sum_k \vb{w}_k = \vb{0}$: si no, restar la media $\bar{\vb{w}} = \frac{1}{K}\sum_k\vb{w}_k$ a todos dejaría la pérdida igual y bajaría la penalización, porque $\sum_k\norm{\vb{w}_k - \vb{c}}^2$ se minimiza en $\vb{c} = \bar{\vb{w}}$. Es lo que hace scikit-learn (verás en el laboratorio que sus filas de `coef_` suman cero).
+
+La log-verosimilitud negativa es la entropía cruzada multiclase. Con $\vb{Y} \in \{0, 1\}^{n \times K}$ la codificación one-hot de las etiquetas, $\mat{P} \in \R^{n \times K}$ la matriz de probabilidades y $\mat{\Theta} \in \R^{(d+1) \times K}$ los parámetros por columnas,
+
+$$
+\Loss(\mat{\Theta}) = \sum_{i=1}^n \Big[\log\sum_{j=1}^K e^{z_{ij}} - z_{i,y_i}\Big], \qquad \grad_{\mat{\Theta}}\Loss = \mat{X}\T(\mat{P} - \vb{Y}).
+$$
+
+El gradiente tiene otra vez la forma «predicción menos etiqueta». La hessiana respecto a los logits de un ejemplo es $\diag(\vb{p}_i) - \vb{p}_i\vb{p}_i\T$, semidefinida positiva (es la matriz de covarianza de una variable categórica one-hot con probabilidades $\vb{p}_i$), así que $\Loss$ es convexa; pero tiene el vector $\vb{1}$ en su núcleo, que es la falta de identificabilidad vista desde la curvatura: la pérdida es plana en la dirección «sumar lo mismo a todos los logits», y la hessiana completa es singular. Newton necesita una clase de referencia o una penalización; el gradiente no, y además, como $\sum_k(p_{ik} - y_{ik}) = 0$, desde $\mat{\Theta} = \mat{0}$ cada paso conserva $\sum_k\vb{w}_k = \vb{0}$.
+
+El cálculo estable usa el <Ref to="m09.log-sum-exp-trick">truco log-sum-exp</Ref>: $\log\sum_j e^{z_j} = M + \log\sum_j e^{z_j - M}$ con $M = \max_j z_j$, que no desborda y no pierde el término dominante. Es la operación con la que termina cualquier red de clasificación y cualquier modelo de lenguaje: predecir el siguiente token es una regresión softmax sobre un vocabulario de decenas de miles de clases, con las características aprendidas por la red.
+
+### Softmax desde cero
+
+El conjunto `wine` tiene 178 vinos de tres cultivares con 13 medidas químicas. Implementamos la pérdida con log-sum-exp, su gradiente y un descenso por gradiente sobre el mismo objetivo que minimiza scikit-learn, $C\sum_i\ell_i + \frac{1}{2}\sum_k\norm{\vb{w}_k}^2$ con los $b_k$ sin penalizar. La hessiana de la entropía cruzada respecto a los logits de un ejemplo tiene autovalores como mucho $1/2$, así que $L = \frac{C}{2}\lambda_{\max}(\mat{X}\T\mat{X}) + 1$ es una constante de Lipschitz del gradiente.
+
+```python run title="Regresión softmax desde cero frente a LogisticRegression"
+import numpy as np
+from sklearn.datasets import load_wine
+from sklearn.linear_model import LogisticRegression
+
+Xv, yv = load_wine(return_X_y=True)
+Xv = (Xv - Xv.mean(axis=0)) / Xv.std(axis=0)
+n, d = Xv.shape
+K = 3
+Y = np.eye(K)[yv]                              # one-hot, n x K
+A = np.column_stack([Xv, np.ones(n)])          # última columna: término independiente
+C = 1.0
+
+def logsumexp_filas(Z):
+    M = Z.max(axis=1, keepdims=True)
+    return (M + np.log(np.exp(Z - M).sum(axis=1, keepdims=True))).ravel()
+
+def objetivo(T):                               # T: (d + 1) x K
+    Z = A @ T
+    return C * np.sum(logsumexp_filas(Z) - Z[np.arange(n), yv]) + 0.5 * np.sum(T[:-1] ** 2)
+
+def gradiente(T):
+    Z = A @ T
+    P = np.exp(Z - logsumexp_filas(Z)[:, None])
+    G = C * A.T @ (P - Y)
+    G[:-1] += T[:-1]                           # penalización solo en los pesos
+    return G
+
+L = C / 2 * np.linalg.eigvalsh(A.T @ A)[-1] + 1
+T = np.zeros((d + 1, K))
+for t in range(1, 3001):
+    T -= gradiente(T) / L
+    if t in (100, 1000, 3000):
+        print(f"t = {t:4d}: objetivo = {objetivo(T):.6f}   ||gradiente|| = {np.linalg.norm(gradiente(T)):.1e}")
+
+sk = LogisticRegression(C=C, tol=1e-10, max_iter=10000).fit(Xv, yv)
+T_sk = np.vstack([sk.coef_.T, sk.intercept_])
+print(f"scikit-learn:  objetivo = {objetivo(T_sk):.6f}")
+print(f"max|W - W_sk| = {np.abs(T[:-1] - T_sk[:-1]).max():.1e}   max|b - b_sk| = {np.abs(T[-1] - T_sk[-1]).max():.1e}")
+print(f"suma de los w_k (desde cero): {np.abs(T[:-1].sum(axis=1)).max():.1e}   predicciones iguales: {np.mean((A @ T).argmax(axis=1) == sk.predict(Xv)):.0%}")
+
+z = np.array([[1000.0, 999.0, 0.0]])
+with np.errstate(over="ignore", invalid="ignore"):
+    print("softmax ingenua de (1000, 999, 0):", np.exp(z) / np.exp(z).sum(), "  estable:", np.exp(z - logsumexp_filas(z)[:, None]).round(4))
+```
+
+Tras 3000 iteraciones, el objetivo queda a $6\times 10^{-5}$ del de scikit-learn (12.090398 frente a 12.090336), los pesos coinciden hasta $2.3\times 10^{-3}$ y los términos independientes, hasta $1.1\times 10^{-2}$: el descenso por gradiente todavía no ha terminado, sobre todo en los términos independientes, que no están penalizados y tienen poca curvatura, mientras que el `lbfgs` de scikit-learn llega a la tolerancia pedida. Las predicciones coinciden en todos los vinos. La suma de los $\vb{w}_k$ es cero hasta el redondeo sin haberla impuesto, como predice el argumento de los gradientes, y la softmax ingenua de unos logits grandes devuelve `nan`.
+
+### Uno contra el resto frente a multinomial
+
+La alternativa a softmax es entrenar $K$ logísticas binarias independientes, «clase $k$ frente a todas las demás», y predecir la de mayor puntuación (**uno contra el resto**, OvR). Es lo que hace `liblinear` y lo que hacía scikit-learn por defecto antes de la versión 0.22. Tiene tres inconvenientes: las $K$ probabilidades no suman uno (hay que normalizarlas a posteriori, y el resultado no es la estimación de máxima verosimilitud de ningún modelo conjunto de las $K$ clases); cada clasificador ve un problema desequilibrado ($1$ contra $K - 1$); y los $K$ modelos no se coordinan, así que cerca de las fronteras pueden contradecirse. La softmax ajusta una única distribución conjunta y es la elección por defecto; OvR tiene sentido cuando las clases no son excluyentes (clasificación multietiqueta) o cuando $K$ es tan grande que entrenar por separado y en paralelo compensa.
+
+## El marco GLM desde la predicción: Poisson y Tweedie
+
+La regresión logística es el caso Bernoulli de un <Ref to="m05.generalized-linear-model">modelo lineal generalizado</Ref>: una distribución de la familia exponencial para $Y \given \vb{x}$, un predictor lineal $\eta = \vb{w}\T\vb{x}$ y una función de enlace $g(\E[Y \given \vb{x}]) = \eta$. En la lección de GLM lo estudiaste como modelo estadístico (inferencia, desviación, tests). Aquí interesa la otra lectura: **elegir un GLM es elegir una pérdida y un enlace** para un problema de predicción.
+
+Cuando $y$ es un conteo (siniestros por póliza, visitas por día, fallos por máquina), la elección natural es la <Ref to="m04.poisson-distribution">Poisson</Ref> con enlace logarítmico, $\E[Y \given \vb{x}] = \mu(\vb{x}) = e^{\vb{w}\T\vb{x}}$. La log-verosimilitud negativa, quitando el término $\log y_i!$ que no depende de $\vb{w}$, es
+
+$$
+\Loss(\vb{w}) = \sum_i \big[\mu_i - y_i\log\mu_i\big] = \sum_i \big[e^{\eta_i} - y_i\eta_i\big], \qquad \grad\Loss = \mat{X}\T(\vb{\mu} - \vb{y}), \qquad \hess\Loss = \mat{X}\T\diag(\mu_i)\,\mat{X},
+$$
+
+con la misma estructura que la logística: convexa, gradiente «media menos observación» (otra vez el enlace canónico) y una hessiana que pesa cada ejemplo por su varianza. La métrica asociada es la desviación de Poisson, $D = 2\sum_i\big[y_i\log(y_i/\mu_i) - (y_i - \mu_i)\big]$, que es dos veces la diferencia de log-verosimilitud con el modelo saturado. ¿Por qué no usar la pérdida cuadrática? Con el enlace correcto, ambas estiman lo mismo, porque las dos elicitan la media; pero la de Poisson pondera cada ejemplo según la varianza que la Poisson le supone ($\Var(Y) = \mu$) y, si esa varianza es la correcta, es más eficiente. Y con la pérdida cuadrática y el enlace identidad (una regresión lineal sobre los conteos) aparecen predicciones negativas y se pierde la estructura multiplicativa.
+
+Para **costes** (el importe total de los siniestros de una póliza, el gasto de un cliente), la variable tiene una masa de ceros y una parte continua positiva y asimétrica. La familia **Tweedie** con potencia $1 < p < 2$ es exactamente eso: un modelo Poisson-gamma compuesto, $Y = \sum_{j=1}^N G_j$ con $N \sim \Pois$ y $G_j$ gamma, que tiene $\Var(Y) = \phi\,\mu^p$. La potencia interpola entre la normal ($p = 0$), la Poisson ($p = 1$) y la gamma ($p = 2$); en seguros de no vida es una elección habitual para modelar la prima pura, y en scikit-learn está en `TweedieRegressor(power=p, link="log")`.
+
+```python run title="Conteos: pérdida cuadrática frente a Poisson, desde cero y con scikit-learn"
+import numpy as np
+from sklearn.linear_model import LinearRegression, PoissonRegressor, TweedieRegressor
+from sklearn.metrics import mean_poisson_deviance, mean_squared_error
+
+rng = np.random.default_rng(0)
+n, d = 4000, 3
+X = rng.normal(size=(n, d))
+beta, b0 = np.array([0.6, -0.4, 0.25]), 0.3
+y = rng.poisson(np.exp(b0 + X @ beta)).astype(float)      # conteos con media log-lineal
+tr = np.arange(n) < 3000
+Xtr, ytr, Xte, yte = X[tr], y[tr], X[~tr], y[~tr]
+print(f"ceros: {np.mean(y == 0):.1%}   media: {y.mean():.3f}   máximo: {y.max():.0f}")
+
+# Poisson desde cero: descenso por gradiente sobre la pérdida media
+A = np.column_stack([np.ones(len(ytr)), Xtr])
+th = np.zeros(d + 1)
+for t in range(2000):
+    th -= 0.1 * A.T @ (np.exp(A @ th) - ytr) / len(ytr)
+print("Poisson desde cero:", np.round(th, 4), "  verdad:", np.r_[b0, beta])
+
+modelos = {
+    "cuadrática, enlace identidad": LinearRegression().fit(Xtr, ytr).predict(Xte),
+    "cuadrática sobre log(1 + y)": np.expm1(LinearRegression().fit(Xtr, np.log1p(ytr)).predict(Xte)),
+    "cuadrática, enlace log": TweedieRegressor(power=0, link="log", alpha=0, tol=1e-10, max_iter=1000).fit(Xtr, ytr).predict(Xte),
+    "Poisson desde cero": np.exp(np.column_stack([np.ones(len(yte)), Xte]) @ th),
+    "PoissonRegressor": PoissonRegressor(alpha=0, tol=1e-10, max_iter=1000).fit(Xtr, ytr).predict(Xte),
+    "media verdadera": np.exp(b0 + Xte @ beta),
+}
+print(f"\nmedia observada en test: {yte.mean():.3f}")
+print(f"{'modelo':30s} {'desv. Poisson':>14s} {'ECM':>7s} {'media pred.':>12s} {'pred. <= 0':>11s}")
+for nombre, mu in modelos.items():
+    print(f"{nombre:30s} {mean_poisson_deviance(yte, np.clip(mu, 1e-3, None)):14.4f} {mean_squared_error(yte, mu):7.4f}"
+          f" {mu.mean():12.3f} {np.mean(mu <= 0):11.1%}")
+```
+
+La tabla dice cuatro cosas, con números:
+
+- **El enlace identidad falla por estructura**: el 11.2 % de sus predicciones son negativas (hay que recortarlas para poder calcular la desviación) y su desviación media en test, 1.615, es la peor.
+- **Transformar la respuesta no es lo mismo que cambiar el enlace.** Ajustar $\log(1 + y)$ por mínimos cuadrados y deshacer la transformación da una media predicha de 1.519 frente a 1.731 observada: estima $\exp\E[\log(1 + Y) \given \vb{x}] - 1$, que por la desigualdad de Jensen es menor que $\E[Y \given \vb{x}]$. Un sesgo sistemático del 12 % en el total, inaceptable si con ese total se fija un precio (y un 4.5 % de predicciones siguen siendo negativas).
+- **Con el enlace log, la pérdida cuadrática ya funciona** (desviación 1.089): elicita la media, como la de Poisson. La diferencia que queda es de eficiencia.
+- **Poisson desde cero y `PoissonRegressor` coinciden** en todas las cifras mostradas (1.0862), muy cerca de la desviación de la media verdadera, 1.0828, que es el límite de lo alcanzable con este ruido.
+
+Para ver la diferencia de eficiencia hace falta repetir el experimento, y para Tweedie basta comprobar que recupera los coeficientes de un modelo de costes con muchos ceros.
+
+```python run title="Eficiencia de la pérdida de Poisson y un modelo Tweedie de costes"
+errores = []
+for r in range(20):
+    rr = np.random.default_rng(100 + r)
+    Xr = rr.normal(size=(1000, d))
+    yr = rr.poisson(np.exp(b0 + Xr @ beta)).astype(float)
+    verdad = np.r_[b0, beta]
+    po = PoissonRegressor(alpha=0, tol=1e-10).fit(Xr, yr)
+    cu = TweedieRegressor(power=0, link="log", alpha=0, tol=1e-10, max_iter=1000).fit(Xr, yr)
+    errores.append([np.sum((np.r_[po.intercept_, po.coef_] - verdad) ** 2), np.sum((np.r_[cu.intercept_, cu.coef_] - verdad) ** 2)])
+e = np.mean(errores, axis=0)
+print(f"error cuadrático medio de los coeficientes en 20 repeticiones: Poisson {e[0]:.4f}   cuadrática con enlace log {e[1]:.4f}   cociente {e[1] / e[0]:.2f}")
+
+# costes: número de siniestros Poisson, importe de cada uno gamma(forma 2, escala 500)
+rc = np.random.default_rng(1)
+Xc = rc.normal(size=(4000, 2))
+lam = np.exp(-1.0 + Xc @ np.array([0.5, -0.3]))
+coste = np.array([rc.gamma(2.0, 500.0, size=k).sum() for k in rc.poisson(lam)])
+tw = TweedieRegressor(power=1.5, link="log", alpha=0, max_iter=1000).fit(Xc, coste)
+print(f"\ncostes: {np.mean(coste == 0):.1%} de ceros, media {coste.mean():.1f}")
+print(f"Tweedie p = 1.5: término independiente {tw.intercept_:.3f} (verdad log(1000) - 1 = {np.log(1000) - 1:.3f}), coeficientes {np.round(tw.coef_, 3)} (verdad [0.5, -0.3])")
+```
+
+En veinte repeticiones con 1000 ejemplos, el error cuadrático medio de los coeficientes es 1.8 veces mayor con la pérdida cuadrática que con la de Poisson: los dos estimadores son consistentes, pero el de Poisson aprovecha que sabe cuánta varianza tiene cada observación. Y el modelo Tweedie recupera la estructura de un coste con un 67.7 % de ceros: la media de cada póliza es $\lambda(\vb{x})\cdot 2\cdot 500$, así que el término independiente verdadero es $\log 1000 - 1$, y los coeficientes son los de la frecuencia.
+
+## Con scikit-learn
+
+En la práctica todo esto son unas pocas clases, y lo que más errores produce son sus convenciones.
+
+```python run title="LogisticRegression, SGDClassifier y la corrección del prior"
+import numpy as np
+from sklearn.datasets import load_breast_cancer, load_wine
+from sklearn.linear_model import LogisticRegression, SGDClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+Xb, yb = load_breast_cancer(return_X_y=True)
+for C in [0.01, 1.0, 100.0]:
+    pipe = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=5000)).fit(Xb, yb)
+    lr = pipe[-1]
+    print(f"C = {C:6.2f}  (fuerza 1/C = {1 / C:6.2f}):  ||w|| = {np.linalg.norm(lr.coef_):6.2f}   p media = {pipe.predict_proba(Xb)[:, 1].mean():.4f}")
+
+sgd = make_pipeline(StandardScaler(), SGDClassifier(loss="log_loss", alpha=1e-3, max_iter=50, tol=None, random_state=0)).fit(Xb, yb)
+print(f"\nSGDClassifier(loss='log_loss'): exactitud en entrenamiento {sgd.score(Xb, yb):.3f}, primera probabilidad {sgd.predict_proba(Xb[:1])[0, 1]:.3f}")
+
+# softmax: filas de coef_ que suman cero e invariancia a un desplazamiento común
+Xw, yw = load_wine(return_X_y=True)
+Xw = StandardScaler().fit_transform(Xw)
+mw = LogisticRegression(C=1.0, max_iter=5000).fit(Xw, yw)
+c = np.random.default_rng(0).normal(size=Xw.shape[1])
+Zc = Xw @ (mw.coef_ + c).T + mw.intercept_
+Pc = np.exp(Zc - Zc.max(axis=1, keepdims=True)); Pc /= Pc.sum(axis=1, keepdims=True)
+print(f"\nwine, multinomial: |suma de las filas de coef_| máx = {np.abs(mw.coef_.sum(axis=0)).max():.1e},"
+      f" cambio en las probabilidades al sumar c a todas = {np.abs(Pc - mw.predict_proba(Xw)).max():.1e}")
+
+# reponderar clases desplaza el término independiente en log(n0/n1)
+rng = np.random.default_rng(0)
+Xr = rng.normal(size=(20000, 2))
+yr = (rng.uniform(size=20000) < 1 / (1 + np.exp(-(-3.5 + Xr @ np.array([1.0, -0.8]))))).astype(int)
+n1 = yr.sum(); n0 = len(yr) - n1
+normal = LogisticRegression(C=np.inf).fit(Xr, yr)
+bal = LogisticRegression(C=np.inf, class_weight="balanced").fit(Xr, yr)
+print(f"\nprevalencia {yr.mean():.4f}:  p media sin pesos {normal.predict_proba(Xr)[:, 1].mean():.4f},  con class_weight='balanced' {bal.predict_proba(Xr)[:, 1].mean():.4f}")
+print(f"b_balanced - b = {bal.intercept_[0] - normal.intercept_[0]:.3f}   log(n0/n1) = {np.log(n0 / n1):.3f}   coeficientes: {np.round(normal.coef_[0], 3)} y {np.round(bal.coef_[0], 3)}")
+z_corr = bal.decision_function(Xr) - np.log(n0 / n1)
+print(f"tras restar log(n0/n1): p media {np.mean(1 / (1 + np.exp(-z_corr))):.4f}")
+```
+
+Los puntos que conviene retener:
+
+- **`C` es el inverso de la fuerza de regularización** y multiplica la suma de pérdidas: el objetivo es $C\sum_i\ell_i + \frac{1}{2}\norm{\vb{w}}^2$. Subir `C` es regularizar menos: en la celda, $\norm{\vb{w}}$ pasa de 0.90 a 3.84 y a 21.41. La probabilidad media, en cambio, vale 0.6274 (la proporción de benignos) con los tres valores, porque $b$ no se penaliza y la condición $\sum_i p_i = \sum_i y_i$ sigue valiendo con L2. Equivale a ridge con $\lambda = 1/C$ sobre la **suma** de pérdidas, o $\lambda = 1/(nC)$ sobre la media; al pasar de una librería a otra hay que traducirlo. Y la regularización está activa por defecto ($C = 1$).
+- **`SGDClassifier(loss="log_loss")`** es la misma regresión logística entrenada por SGD, con su penalización `alpha` sobre la pérdida media. Escala a datos que no caben en memoria con `partial_fit`.
+- **La softmax de scikit-learn** penaliza con L2 y, como predijimos, sus filas de `coef_` suman cero hasta el redondeo; sumar un vector común a todas no cambia ni una probabilidad.
+- **`class_weight="balanced"` cambia las probabilidades.** Con una prevalencia del 5.4 %, la probabilidad media predicha sube al 37 %. Los coeficientes apenas cambian; el término independiente se desplaza casi exactamente $\log(n_0/n_1)$, y restarlo devuelve probabilidades con la media correcta. El siguiente apartado explica por qué.
+
+## Errores típicos
+
+<Warning title="Calcular log(sigmoid(z)) de forma directa">
+`np.log(1 / (1 + np.exp(-z)))` da `-inf` para $z \lesssim -709.8$ y `np.log(1 - sigmoid(z))` da `-inf` en cuanto $z \gtrsim 37$, y un solo `inf` contamina la media y el gradiente. Escribe la pérdida como `np.logaddexp(0, z) - y * z`, usa `scipy.special.expit` para la sigmoide y `scipy.special.log_expit` si necesitas $\log\sigmoid$. En PyTorch, pasa logits a `BCEWithLogitsLoss` o `cross_entropy`, nunca probabilidades a `BCELoss` ni el logaritmo de una softmax ya calculada.
+</Warning>
+
+<Warning title="Leer los coeficientes como importancias">
+Un coeficiente mide el cambio en log-odds por unidad de su variable con las demás fijas. Si las variables no están en la misma escala, comparar coeficientes compara unidades (milímetros frente a años). Si están correlacionadas, ni siquiera estandarizar basta: en `breast_cancer`, radio y área medios tienen correlación $0.987$ y coeficientes $+7.22$ y $-13.99$, de signo opuesto aunque los dos midan el tamaño. Para hablar de importancia, estandariza, revisa la colinealidad y usa técnicas pensadas para ello (importancia por permutación sobre datos de validación, o los intervalos de confianza de la inferencia sobre GLM).
+</Warning>
+
+<Warning title="Olvidar que C es el inverso de la regularización y que está activa por defecto">
+`LogisticRegression()` es ridge logístico con $C = 1$, no el MLE. Si comparas sus coeficientes con los de `statsmodels` o de un libro, no coincidirán. Y si buscas «más regularización», tienes que **bajar** `C`. Además, la fuerza efectiva depende de $n$ (multiplica la suma de pérdidas) y de la escala de las variables: elige `C` por <Ref to="m11.k-fold-cross-validation">validación cruzada</Ref> dentro de una pipeline con el escalado.
+</Warning>
+
+<Warning title="Tomar como probabilidades las salidas de un modelo entrenado con datos rebalanceados">
+Si submuestreas la clase mayoritaria (o la reponderas) para entrenar, cambias el prior. Por la regla de Bayes, si conservas todos los positivos y una fracción $r$ de los negativos, las densidades condicionales no cambian y las odds de la muestra son $\text{odds}' = \text{odds}/r$. Para recuperar probabilidades reales, corrige el logit: $\operatorname{logit}p = \operatorname{logit}p' + \log r$ (con `class_weight="balanced"` el desplazamiento es $-\log(n_0/n_1)$, como acabas de ver). Si el modelo logístico está bien especificado, solo cambia el término independiente; si no, la corrección es aproximada y conviene <Ref to="m11.classifier-calibration">recalibrar</Ref> sobre datos con la prevalencia real. Los <Ref to="m11.class-imbalance">problemas desequilibrados</Ref> se tratan mejor eligiendo el umbral que reponderando.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="odds-ratio" title="Un coeficiente como odds ratio" difficulty={1} question="Un modelo logístico de impago tiene coeficiente $0.7$ en la variable binaria «ha tenido impagos antes». Con las demás variables fijas, ¿por qué factor se multiplican las odds de impago al pasar de 0 a 1?" answer={2.0137527074704766} rtol={1e-3} hints={["Las log-odds son lineales: ¿cuánto suben al pasar la variable de 0 a 1?"]} solution="Las log-odds suben $0.7$, así que las odds se multiplican por $e^{0.7} \approx 2.014$. Lo que se duplica son las odds, no la probabilidad: un cliente con $p = 0.05$ (odds $0.0526$) pasa a odds $0.106$, es decir, $p \approx 0.096$." commonMistakes={{ "0.7": "Eso es el cambio en log-odds. Las odds se multiplican por la exponencial.", "1.7": "Has sumado 1 al coeficiente. El factor es $e^{0.7}$, no $1 + 0.7$, aunque para coeficientes pequeños se parezcan.", "0.668": String.raw`Eso es $\sigma(0.7)$, una probabilidad, no un cociente de odds.` }} />
+
+<NumericExercise id="softmax-logits" title="Probabilidad softmax" difficulty={1} question="Una regresión softmax con tres clases asigna a un ejemplo los logits $(2, 1, 0)$. ¿Qué probabilidad da a la primera clase?" answer={0.6652409557748219} rtol={1e-3} hints={["Exponencia cada logit y normaliza por la suma.", "Sumar la misma constante a los tres logits no cambia nada: puedes restar 2 a todos."]} solution="$p_1 = e^2/(e^2 + e + 1) = 7.389/11.107 \approx 0.665$. Restando 2 a todos los logits: $1/(1 + e^{-1} + e^{-2}) = 1/1.503 \approx 0.665$, el mismo número, como debe ser por la invariancia a traslaciones." commonMistakes={{ "0.6667": "Eso es $2/(2 + 1 + 0)$: has normalizado los logits sin exponenciarlos.", "0.8808": String.raw`Eso es $\sigma(2)$, como si solo hubiera dos clases con logits 2 y 0.`, "0.7311": String.raw`Eso es $\sigma(2 - 1)$: has comparado solo con la segunda clase.` }} />
+
+<NumericExercise id="prior-correccion" title="Deshacer el submuestreo" difficulty={2} question="Para entrenar un detector de fraude conservaste todas las transacciones fraudulentas y solo el 2 % de las legítimas, elegidas al azar. El modelo, bien especificado y ajustado sobre esa muestra, da $p' = 0.8$ a una transacción nueva. ¿Qué probabilidad de fraude corresponde a la población real?" answer={0.07407407407407407} rtol={2e-3} hints={[String.raw`Por la regla de Bayes, quitar negativos al azar no cambia $p(\vb{x} \given y)$; solo cambia el prior.`, "Escribe las odds en la muestra en función de las odds reales y de la fracción conservada."]} solution="En la muestra, las odds son $\text{odds}' = \text{odds}/r$ con $r = 0.02$, porque el numerador (fraudes) no cambia y el denominador (legítimas) se multiplica por $r$. Así, $\text{odds} = r\cdot\text{odds}' = 0.02\cdot 4 = 0.08$ y $p = 0.08/1.08 \approx 0.074$. En logits: $\operatorname{logit}p = \log 4 + \log 0.02 = -2.526$." commonMistakes={{ "0.016": String.raw`Has multiplicado la probabilidad por $r$ en lugar de las odds: $0.8\cdot 0.02$.`, "0.8": "Esa es la probabilidad en la muestra rebalanceada; en la población, con el 98 % de las legítimas de vuelta, es mucho menor.", "0.9950": "Has dividido las odds por $r$ en lugar de multiplicarlas: la corrección va en el otro sentido." }} />
+
+<NumericExercise id="iteraciones-gradiente" title="¿Cuántas iteraciones de gradiente?" difficulty={2} question="En el óptimo de la logística sobre las diez variables de `breast_cancer`, el laboratorio mide $L/\mu \approx 2.44\times 10^5$. Si el error se contrae un factor $1 - \mu/L$ por iteración, ¿cuántas iteraciones hacen falta, aproximadamente, para reducirlo un factor $10^6$? Usa $\ln(1 - x) \approx -x$." answer={3371000} rtol={0.02} hints={[String.raw`Necesitas $(1 - \mu/L)^t \le 10^{-6}$.`, String.raw`Con la aproximación, $t \approx (L/\mu)\ln(10^6)$.`]} solution="$t \approx (L/\mu)\ln(10^6) = 2.44\times 10^5 \cdot 13.82 \approx 3.37\times 10^6$ iteraciones, frente a las 9 de IRLS. Cada iteración de IRLS cuesta $\bigO(nd^2 + d^3)$ en lugar de $\bigO(nd)$, unas $d \approx 11$ veces más, pero la diferencia en número de iteraciones es de cinco órdenes de magnitud. Con $d = 10^5$ la cuenta sería otra." commonMistakes={{ "244000": String.raw`Eso es $L/\mu$, el número de iteraciones para reducir el error un factor $e$, no $10^6$.`, "1464000": String.raw`Has usado $\log_{10}(10^6) = 6$ en lugar del logaritmo natural, $13.8$.`, "9": "Esas son las iteraciones de IRLS, que no se contrae a ritmo lineal sino cuadrático." }} />
+
+<NumericExercise id="parametros-softmax" title="Parámetros identificables" difficulty={2} question="Una regresión softmax clasifica imágenes de $28\times 28$ píxeles en 10 dígitos, con un vector de pesos y un término independiente por clase. ¿Cuántas cantidades identificables determinan sus parámetros?" answer={7065} hints={["Cuenta los parámetros: $K(d + 1)$.", "Sumar el mismo vector y la misma constante a todas las clases no cambia nada: ¿cuántas dimensiones tiene esa familia de cambios?"]} solution="Hay $K(d + 1) = 10\cdot 785 = 7850$ parámetros, pero las traslaciones comunes $(\vb{c}, c_0) \in \R^{785}$ no cambian ninguna probabilidad. Quedan $(K - 1)(d + 1) = 9\cdot 785 = 7065$, los que se obtienen fijando una clase de referencia." commonMistakes={{ "7850": "Esos son todos los parámetros; 785 de ellos son redundantes por la invariancia a traslaciones.", "7056": String.raw`Has quitado una clase pero te has olvidado de los términos independientes: $9\cdot 784$.`, "7849": "La redundancia no es un único número: es un vector entero de 785 componentes que se puede sumar a todas las clases." }} />
+
+<Quiz id="solver-grande" title="Diez millones de filas y L1" difficulty={2} question="Tienes $10^7$ filas, $10^5$ variables dispersas (una media de 50 no nulas por fila) y quieres un modelo logístico binario con penalización L1. ¿Qué solver de `LogisticRegression` eliges?" options={["newton-cg", "lbfgs", "saga", "IRLS con la hessiana densa (newton-cholesky)"]} answer={2} optionNotes={["Solo admite L2 o ninguna penalización: no puede producir coeficientes exactamente nulos.", "Necesita una pérdida diferenciable y la norma L1 no lo es en el 0; scikit-learn no lo permite con L1.", String.raw`Correcto: admite L1 por su paso proximal, cada actualización cuesta lo que una fila dispersa (unas 50 operaciones) y converge en pocas épocas, sin formar ninguna matriz $d\times d$. liblinear también admitiría L1 en binario, pero no está entre las opciones.`, "La hessiana tendría $10^{10}$ entradas, 80 GB en float64, y formarla costaría del orden de $nd^2 = 10^{17}$ operaciones. Además, la L1 no es diferenciable y Newton no la maneja."]} explanation="Con $n$ enorme, los métodos incrementales ganan porque su coste por época es una pasada por los datos y su número de épocas no crece con $n$. Con L1 o elastic net, `saga` es la opción de scikit-learn; fuera de ella, `liblinear` o los métodos de coordenadas tipo glmnet." />
+
+<Quiz id="c-sklearn" title="Subir C" difficulty={1} question="Ajustas `LogisticRegression(C=1.0)` y luego `LogisticRegression(C=100.0)` sobre los mismos datos estandarizados y no separables. ¿Qué esperas?" options={["La norma de los coeficientes crece y el modelo se acerca al de máxima verosimilitud.", "La norma de los coeficientes baja, porque C es la fuerza de la penalización.", "Nada, porque con datos estandarizados la penalización no influye.", "Los coeficientes se vuelven dispersos."]} answer={0} optionNotes={[String.raw`Correcto: $C$ multiplica la pérdida, así que subirlo pesa menos la penalización $\frac{1}{2}\norm{\vb{w}}^2$. Cuando $C \to \infty$ te acercas al MLE, que existe porque los datos no son separables.`, "Es el error clásico: en scikit-learn, como en los SVM, $C$ es el inverso de la fuerza. La fuerza es $1/C$.", "La estandarización solo hace que la penalización trate igual a todas las variables; su efecto sigue dependiendo de $C$ y de $n$.", "La dispersión la produce L1 (`l1_ratio=1`), no L2, que encoge sin anular."]} explanation="El objetivo es $C\sum_i\ell_i + \frac{1}{2}\norm{\vb{w}}^2$: más $C$, menos regularización." />
+
+<Quiz id="separable-sklearn" title="Coeficientes que dependen de max_iter" difficulty={2} question="Con variables estandarizadas, `LogisticRegression(C=np.inf)` avisa de que no converge con `max_iter=100` y devuelve $\norm{\vb{w}} = 68$; con `max_iter=1000` se detiene sola en la iteración 305 con $\norm{\vb{w}} = 441$ y una pérdida media más baja. Con los mismos datos, `C=1` converge en 19 iteraciones con $\norm{\vb{w}} = 3.8$. ¿Qué es lo más probable?" options={["Los datos son linealmente separables y el MLE no existe.", "El problema está mal condicionado y lbfgs converge despacio hacia un MLE lejano.", "Hay un error numérico por calcular la pérdida de forma inestable.", "El modelo está sobreajustando porque tiene demasiados parámetros, y el MLE existe pero es grande."]} answer={0} optionNotes={["Correcto: la pérdida tiende a 0 mientras la norma crece sin parar, que es exactamente el comportamiento de la teoría. Es lo que pasa con las 30 variables de `breast_cancer`. Un problema lineal de factibilidad lo confirma.", "El mal condicionamiento frena la convergencia hacia un punto fijo, y una penalización mínima ($C = 1$) no lo arreglaría en 19 iteraciones con una norma cien veces menor. Lo que cambia entre los dos ajustes no es la geometría de los datos sino la existencia del mínimo.", "La inestabilidad produce `inf` o `nan`, no una sucesión ordenada de normas crecientes con pérdidas decrecientes.", "Si el MLE existiera, por grande que fuera, más iteraciones acercarían la norma a la suya en lugar de multiplicarla por seis mientras la pérdida sigue bajando. Esa es la firma de la separabilidad, y un problema lineal de factibilidad la confirma."]} explanation="Con datos separables, la respuesta sin penalizar la decide el criterio de parada. La solución es regularizar (o, si lo que quieres es el margen, usar un SVM)." />
+
+<Quiz id="ovr-multinomial" title="Uno contra el resto" difficulty={2} question="¿Cuál de estas afirmaciones sobre uno contra el resto (OvR) frente a la softmax multinomial es cierta?" options={[String.raw`Con OvR, las $K$ probabilidades $\sigma(z_k)$ suman uno por construcción.`, String.raw`La softmax es identificable si se penaliza con L2, y sus pesos ajustados cumplen $\sum_k\vb{w}_k = \vb{0}$.`, "OvR y softmax dan siempre las mismas regiones de decisión, porque las dos predicen el argmax de funciones lineales.", "La softmax con $K = 2$ tiene el doble de parámetros identificables que la logística binaria."]} answer={1} optionNotes={[String.raw`Cada $\sigma(z_k)$ sale de un clasificador binario independiente; nada las obliga a sumar uno, y hay que normalizarlas a posteriori.`, "Correcto: la penalización es estrictamente convexa en la dirección de las traslaciones comunes y se minimiza con media cero, mientras que la pérdida no cambia en esa dirección.", String.raw`Las dos dan regiones poliédricas, pero no las mismas: OvR ajusta cada $\vb{w}_k$ por separado y la softmax los ajusta conjuntamente, así que los vectores (y sus diferencias) son distintos.`, String.raw`Tiene el doble de parámetros, pero solo las diferencias $\vb{w}_1 - \vb{w}_2$ y $b_1 - b_2$ son identificables: los mismos $d + 1$ que la binaria.`]} explanation="La softmax ajusta una única distribución sobre las $K$ clases; OvR, $K$ problemas binarios descoordinados." />
+
+<ProofExercise id="hessiana-convexa" title="La hessiana y la convexidad" difficulty={2} statement="Para $\Loss(\vb{w}) = \sum_{i=1}^n[\log(1 + e^{z_i}) - y_iz_i]$ con $z_i = \vb{w}\T\vb{x}_i$, la hessiana es $\mat{X}\T\mat{W}\mat{X}$ con $\mat{W} = \diag(p_i(1 - p_i))$, $\Loss$ es convexa y, si $\mat{X}$ tiene rango completo por columnas, estrictamente convexa." setup="Escribe $p_i = \sigma(z_i)$ y usa que $\grad\Loss(\vb{w}) = \sum_i (p_i - y_i)\vb{x}_i$." steps={[
+  { prompt: String.raw`¿Cuánto vale la derivada de $p_i = \sigma(\vb{w}\T\vb{x}_i)$ respecto a $\vb{w}$?`, options: [String.raw`$\grad_{\vb{w}} p_i = p_i(1 - p_i)\,\vb{x}_i$, porque $\sigma'(z) = \sigma(z)(1 - \sigma(z))$ y $\grad_{\vb{w}} z_i = \vb{x}_i$.`, String.raw`$\grad_{\vb{w}} p_i = p_i\,\vb{x}_i$, porque la sigmoide se comporta como una exponencial.`, String.raw`$\grad_{\vb{w}} p_i = (p_i - y_i)\,\vb{x}_i$.`], answer: 0, optionNotes: [String.raw`Correcto: $\sigma'(z) = e^{-z}/(1 + e^{-z})^2 = \sigma(z)\cdot\frac{e^{-z}}{1 + e^{-z}} = \sigma(z)(1 - \sigma(z))$.`, String.raw`La exponencial cumple $f' = f$, pero la sigmoide no: falta el factor $1 - p_i$, que es lo que hace que la curvatura desaparezca cuando $p_i \to 1$.`, "Ese es el gradiente de la pérdida del ejemplo $i$, no de la probabilidad."] },
+  { prompt: "¿Qué hessiana resulta?", options: [String.raw`$\hess\Loss = \sum_i p_i(1 - p_i)\,\vb{x}_i\vb{x}_i\T = \mat{X}\T\mat{W}\mat{X}$, porque $y_i$ y $\vb{x}_i$ no dependen de $\vb{w}$.`, String.raw`$\hess\Loss = \sum_i (p_i - y_i)\,\vb{x}_i\vb{x}_i\T$.`, String.raw`$\hess\Loss = \mat{X}\T\mat{X}/4$.`], answer: 0, optionNotes: [String.raw`Correcto: se deriva el término $p_i\vb{x}_i$ del gradiente, y el producto exterior aparece al derivar el escalar $p_i$ respecto al vector $\vb{w}$.`, "Has derivado mal: $(p_i - y_i)$ es el factor del gradiente. Además, esa matriz podría ser indefinida (los $p_i - y_i$ tienen signos distintos).", String.raw`Esa es la cota superior que se obtiene con $p(1 - p) \le 1/4$, útil para la constante de Lipschitz, pero no es la hessiana.`] },
+  { prompt: String.raw`¿Cómo ves que es semidefinida positiva?`, options: [String.raw`Para todo $\vb{v}$, $\vb{v}\T\mat{X}\T\mat{W}\mat{X}\vb{v} = \sum_i p_i(1 - p_i)(\vb{x}_i\T\vb{v})^2 \ge 0$, porque cada peso es positivo.`, String.raw`Porque es simétrica, y toda matriz simétrica es semidefinida positiva.`, String.raw`Porque su traza, $\sum_i p_i(1 - p_i)\norm{\vb{x}_i}^2$, es positiva.`], answer: 0, optionNotes: ["Correcto: una suma de cuadrados con pesos no negativos. Y una función dos veces diferenciable con hessiana semidefinida positiva en todo punto es convexa.", String.raw`$\begin{bmatrix} 0 & 1 \\ 1 & 0 \end{bmatrix}$ es simétrica y tiene el autovalor $-1$.`, String.raw`Una traza positiva no impide autovalores negativos: $\diag(2, -1)$ tiene traza 1.`] },
+  { prompt: "¿Cuándo es definida positiva en todo punto?", options: [String.raw`Si $\mat{X}$ tiene rango completo por columnas: $\vb{v} \neq \vb{0}$ implica $\mat{X}\vb{v} \neq \vb{0}$, algún $\vb{x}_i\T\vb{v} \neq 0$, y como $p_i(1 - p_i) > 0$ para todo $\vb{w}$ finito, la suma es estrictamente positiva.`, String.raw`Siempre, porque $p_i(1 - p_i) > 0$.`, String.raw`Solo si los datos no son separables.`], answer: 0, optionNotes: ["Correcto. Con hessiana definida positiva en todo punto la función es estrictamente convexa y tiene, como mucho, un minimizador.", String.raw`Los pesos positivos no bastan: si $\mat{X}\vb{v} = \vb{0}$ para algún $\vb{v} \neq \vb{0}$ (columnas linealmente dependientes), la forma cuadrática se anula en $\vb{v}$ y la pérdida es constante en esa dirección.`, "La separabilidad decide si el mínimo existe, no la curvatura: con datos separables la hessiana sigue siendo definida positiva en cada punto finito, aunque tienda a cero lejos."] }
+]} conclusion="Por tanto $\hess\Loss = \mat{X}\T\mat{W}\mat{X} \succeq \mat{0}$ y la pérdida logística es convexa; con $\mat{X}$ de rango completo, estrictamente convexa. La convexidad estricta da unicidad, no existencia." />
+
+<ProofExercise id="separable-sin-maximo" title="Con datos separables no hay máximo" difficulty={2} statement="Si existe $\bar{\vb{w}}$ con $s_i\bar{\vb{w}}\T\vb{x}_i > 0$ para todo $i$ (etiquetas $s_i \in \{-1, +1\}$), entonces $\Loss(\vb{w}) = \sum_i\log(1 + e^{-s_i\vb{w}\T\vb{x}_i})$ no alcanza su ínfimo en ningún $\vb{w}$ finito, y la log-verosimilitud no alcanza su supremo." setup="Llama $m_i = s_i\bar{\vb{w}}\T\vb{x}_i > 0$ y $m = \min_i m_i > 0$." steps={[
+  { prompt: String.raw`¿Qué cota inferior tiene $\Loss(\vb{w})$ para un $\vb{w}$ cualquiera?`, options: [String.raw`$\Loss(\vb{w}) > 0$, porque cada término $\log(1 + e^{u})$ es estrictamente positivo para todo $u$ real.`, String.raw`$\Loss(\vb{w}) \ge n\log 2$, el valor en $\vb{w} = \vb{0}$.`, String.raw`$\Loss(\vb{w}) \ge 0$, sin más información.`], answer: 0, optionNotes: ["Correcto: $1 + e^u > 1$. Este «estrictamente» es el que impedirá alcanzar el ínfimo.", String.raw`$n\log 2$ es el valor en el origen, pero cualquier $\vb{w}$ que acierte en la mayoría lo mejora.`, "Es cierto, pero no basta: para ver que el ínfimo no se alcanza hace falta la desigualdad estricta."] },
+  { prompt: String.raw`¿Qué pasa con $\Loss(t\bar{\vb{w}})$ cuando $t \to \infty$?`, options: [String.raw`$\Loss(t\bar{\vb{w}}) = \sum_i\log(1 + e^{-tm_i}) \le n\log(1 + e^{-tm}) \to 0$.`, String.raw`Crece sin límite, porque $\norm{t\bar{\vb{w}}} \to \infty$.`, String.raw`Converge a $\Loss(\bar{\vb{w}})$, porque la sigmoide se satura.`], answer: 0, optionNotes: ["Correcto: todos los márgenes son positivos, así que cada término tiende a 0.", "La pérdida logística no penaliza la norma; solo los márgenes, y aquí todos crecen con $t$.", "Lo que se satura son las probabilidades, que tienden a 1 en la clase correcta; por eso la pérdida tiende a 0, no a un valor fijo."] },
+  { prompt: "¿Qué concluyes sobre el ínfimo?", options: [String.raw`$\inf\Loss = 0$, y no se alcanza: si lo hiciera en $\vb{w}^\star$, tendríamos $\Loss(\vb{w}^\star) = 0$, contra la cota estricta del primer paso.`, String.raw`El ínfimo es $\Loss(\bar{\vb{w}})$, alcanzado en $\bar{\vb{w}}$.`, String.raw`El ínfimo se alcanza en el SVM de margen máximo.`], answer: 0, optionNotes: [String.raw`Correcto. La log-verosimilitud, que es $-\Loss$, tiene supremo 0 y no lo alcanza: el MLE no existe.`, String.raw`$\Loss(2\bar{\vb{w}}) < \Loss(\bar{\vb{w}})$, así que $\bar{\vb{w}}$ no es un mínimo.`, String.raw`El margen máximo describe la dirección hacia la que va el descenso por gradiente, pero la pérdida en $\hat{\vb{w}}$ sigue siendo positiva y se puede bajar escalándolo.`] },
+  { prompt: "¿Por qué toda sucesión minimizante tiene norma que tiende a infinito?", options: [String.raw`En cada bola cerrada $\{\norm{\vb{w}} \le R\}$, $\Loss$ es continua y positiva, así que alcanza un mínimo $c_R > 0$; una sucesión con $\Loss(\vb{w}_k) \to 0$ acaba saliendo de cada bola.`, String.raw`Porque $\Loss$ es estrictamente convexa.`, String.raw`Porque el gradiente nunca se anula.`], answer: 0, optionNotes: ["Correcto: compacidad más continuidad (teorema de Weierstrass).", "La convexidad estricta da unicidad del mínimo cuando existe, pero no dice nada sobre la norma de las sucesiones minimizantes.", "Que el gradiente no se anule dice que no hay mínimo, no que las sucesiones minimizantes escapen a infinito; hace falta el argumento de compacidad."] }
+]} conclusion="Con datos separables, la log-verosimilitud logística tiene supremo 0 sin alcanzarlo, y cualquier algoritmo que la maximice hace crecer $\norm{\vb{w}}$ sin límite. Hace falta regularizar, o saber qué dirección elige el algoritmo." />
+
+<CodeExercise id="logistic-irls" title="IRLS con penalización L2" difficulty={3} prompt="Implementa `logistic_irls(X, y, l2=0.0, tol=1e-10, max_iter=50)`, que ajuste una regresión logística con término independiente por Newton (IRLS) y devuelva `(b, w, n_iter)`. El objetivo es $\sum_i[\log(1 + e^{z_i}) - y_iz_i] + \frac{l2}{2}\norm{\vb{w}}^2$, con $z_i = b + \vb{w}\T\vb{x}_i$ y **sin penalizar** $b$ (así coincide con `LogisticRegression(C=1/l2)`). Empieza en cero y para cuando el paso de Newton tenga todas sus componentes por debajo de `tol` en valor absoluto. `n_iter` es el número de pasos dados. Usa `np.linalg.solve`, no la inversa." starter={`import numpy as np
+
+def logistic_irls(X, y, l2=0.0, tol=1e-10, max_iter=50):
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n, d = X.shape
+    A = np.column_stack([np.ones(n), X])
+    theta = np.zeros(d + 1)
+    # tu código: en cada iteración, p, gradiente y hessiana (con la penalización
+    # solo en las componentes de w), paso de Newton y criterio de parada
+    return theta[0], theta[1:], 0`} tests={`import numpy as np
+from sklearn.datasets import load_breast_cancer
+from sklearn.linear_model import LogisticRegression
+
+_X, _y = load_breast_cancer(return_X_y=True)
+_X = (_X - _X.mean(axis=0)) / _X.std(axis=0)
+
+def _ref(X, y, l2):
+    C = 1 / l2 if l2 > 0 else np.inf
+    m = LogisticRegression(C=C, solver="newton-cholesky", tol=1e-12, max_iter=1000).fit(X, y)
+    return m.intercept_[0], m.coef_.ravel()
+
+def test_sin_penalizar():
+    "Sin penalización, en las diez primeras variables (no separables)"
+    b, w, k = logistic_irls(_X[:, :10], _y, 0.0)
+    rb, rw = _ref(_X[:, :10], _y, 0.0)
+    assert 0 < k < 15, f"esperaba entre 1 y 14 iteraciones, obtuve {k}"
+    assert np.abs(w - rw).max() < 1e-6 and abs(b - rb) < 1e-6, f"no coincide con scikit-learn: max|w - w_ref| = {np.abs(w - rw).max():.2e}"
+
+def test_l2_separable():
+    "Con L2 y las 30 variables (separables): la penalización hace que exista el óptimo"
+    for l2 in [1.0, 0.1]:
+        b, w, k = logistic_irls(_X, _y, l2)
+        rb, rw = _ref(_X, _y, l2)
+        assert 0 < k < 15, f"l2 = {l2}: esperaba menos de 15 iteraciones, obtuve {k}"
+        assert np.abs(w - rw).max() < 1e-6 and abs(b - rb) < 1e-6, f"l2 = {l2}: no coincide con LogisticRegression(C={1 / l2}): {np.abs(w - rw).max():.2e}"
+
+def test_gradiente_nulo():
+    "En la solución, el gradiente del objetivo penalizado se anula (b sin penalizar)"
+    b, w, k = logistic_irls(_X, _y, 0.5)
+    z = b + _X @ w
+    p = 1 / (1 + np.exp(-z))
+    g_b = np.sum(p - _y)
+    g_w = _X.T @ (p - _y) + 0.5 * w
+    assert abs(g_b) < 1e-6, f"la derivada respecto a b debe ser 0 (b no se penaliza), vale {g_b:.2e}"
+    assert np.abs(g_w).max() < 1e-6, f"el gradiente respecto a w no se anula: {np.abs(g_w).max():.2e}"
+`} solution={`import numpy as np
+
+def logistic_irls(X, y, l2=0.0, tol=1e-10, max_iter=50):
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    n, d = X.shape
+    A = np.column_stack([np.ones(n), X])
+    theta = np.zeros(d + 1)
+    P = np.diag(np.r_[0.0, np.full(d, l2)])      # b sin penalizar
+    for k in range(1, max_iter + 1):
+        p = 1 / (1 + np.exp(-(A @ theta)))
+        g = A.T @ (p - y) + P @ theta
+        H = (A * (p * (1 - p))[:, None]).T @ A + P
+        paso = np.linalg.solve(H, g)
+        theta = theta - paso
+        if np.max(np.abs(paso)) < tol:
+            return theta[0], theta[1:], k
+    return theta[0], theta[1:], max_iter`} hints={[String.raw`El gradiente del objetivo penalizado es $\mat{A}\T(\vb{p} - \vb{y}) + \mat{P}\vb{\theta}$, con $\mat{P} = \diag(0, l2, \dots, l2)$.`, String.raw`La hessiana es $\mat{A}\T\mat{W}\mat{A} + \mat{P}$. Construye $\mat{A}\T\mat{W}\mat{A}$ sin formar $\mat{W}$: multiplica cada fila de $\mat{A}$ por su peso.`, "Con las 30 variables y `l2 = 0` no convergería nunca: por eso el test sin penalizar usa solo diez."]} />
+
+## Resumen
+
+<KeyIdea>La regresión logística modela las log-odds como una función lineal y se ajusta minimizando la entropía cruzada, que es la log-verosimilitud negativa de Bernoulli: una pérdida convexa con gradiente $\mat{X}\T(\vb{p} - \vb{y})$ y hessiana $\mat{X}\T\mat{W}\mat{X}$. Su versión con $K$ clases, la softmax, es la capa de salida de cualquier clasificador neuronal.</KeyIdea>
+
+- El modelo es $\Pr(Y = 1 \given \vb{x}) = \sigma(\vb{w}\T\vb{x} + b)$: frontera lineal, dureza $\norm{\vb{w}}$, y cada coeficiente multiplica las odds por $e^{w_j}$, una lectura que solo vale con variables comparables y poco correlacionadas.
+- La pérdida es convexa, y estrictamente convexa si $\mat{X}$ tiene rango completo; en el óptimo, con término independiente, $\sum_i p_i = \sum_i y_i$. Se calcula con `logaddexp`, nunca con $\log\sigma$ directo.
+- Newton es IRLS: mínimos cuadrados ponderados con pesos $p_i(1 - p_i)$, convergencia cuadrática en unas pocas iteraciones de coste $\bigO(nd^2 + d^3)$. El gradiente cuesta $\bigO(nd)$ por paso pero sufre con el mal condicionamiento: 9 iteraciones frente a millones en `breast_cancer`.
+- A escala: `lbfgs` por defecto, `newton-cholesky` si $n \gg d$, `liblinear` para problemas pequeños o L1 binario, `sag` y `saga` para $n$ enorme, y `saga` para L1 o elastic net multinomial.
+- Con datos separables el MLE no existe: $\norm{\vb{w}}$ crece como $\norm{\hat{\vb{w}}}\ln t$ y la dirección del gradiente converge, muy despacio, a la del margen máximo. La regularización (activa por defecto en scikit-learn, con $C$ como inverso de su fuerza) da una solución finita.
+- La softmax solo determina las diferencias entre clases: los parámetros son identificables salvo una traslación común, que fijan una clase de referencia o una penalización L2 (con $\sum_k\vb{w}_k = \vb{0}$).
+- Elegir un GLM es elegir pérdida y enlace: Poisson con enlace log para conteos, Tweedie con $1 < p < 2$ para costes con ceros. Transformar la respuesta con un logaritmo no es equivalente y sesga la media.
