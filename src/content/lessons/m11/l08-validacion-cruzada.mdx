@@ -1,0 +1,906 @@
+---
+lesson: m11-l08
+status: completa
+---
+
+import KFoldSplitter from '@/widgets/m11/l08/KFoldSplitter';
+import WhatCvEstimates from '@/widgets/m11/l08/WhatCvEstimates';
+import LeakageSimulator from '@/widgets/m11/l08/LeakageSimulator';
+import NestedCvBias from '@/widgets/m11/l08/NestedCvBias';
+
+## Motivación: el número que decide demasiado
+
+Casi todas las decisiones de un proyecto de ML pasan por un único número: la estimación del error de generalización. Con él eliges entre modelos, ajustas hiperparámetros, decides si algo está listo para producción y escribes la tabla del artículo. Si ese número está mal, todo lo que se apoya en él está mal, y lo peligroso es que un número mal estimado casi siempre se equivoca en la dirección que te gusta: hacia arriba.
+
+En la lección de regresión polinómica viste la <Ref to="m11.holdout-validation">validación con un conjunto reservado</Ref> (hold-out): separas una parte de los datos, entrenas con el resto y mides en la parte separada. Tiene dos problemas que se agravan cuanto menos datos hay.
+
+- **Es ruidoso.** Con 200 ejemplos de validación y una exactitud real de $0.8$, la exactitud medida es una binomial dividida por 200 con desviación típica $\sqrt{0.8 \cdot 0.2 / 200} = 0.028$: un intervalo del 95 % mide $\pm 5.5$ puntos. Una diferencia de 3 puntos entre dos modelos queda dentro de ese ruido, y cambiar la semilla de la partición puede invertir el orden.
+- **Desperdicia datos.** Los ejemplos de validación no se usan para entrenar, así que mides un modelo peor que el que entregarías. Y si la partición cae mal (todas las imágenes difíciles en validación, o ningún ejemplo de la clase rara), la estimación está sesgada para esos datos concretos.
+
+Hay un tercer problema, más grave que los dos anteriores y que no arregla ninguna partición: la **fuga de información** (data leakage) entre lo que el modelo ve al entrenar y lo que se usa para evaluarlo. Kapoor y Narayanan (2023) revisaron la literatura de las disciplinas que usan ML y encontraron errores de fuga documentados en 17 campos que afectan a 329 artículos (cifras del resumen de su versión en arXiv), con casos en los que la ventaja publicada de los modelos complejos desaparece al corregir la evaluación. No son errores exóticos: elegir variables con todos los datos antes de validar, normalizar con la media global o dejar que el mismo paciente aparezca a ambos lados de la partición.
+
+Esta lección construye la evaluación honrada pieza a pieza. Primero la validación cruzada y su variante extrema, LOOCV. Después una pregunta que casi nadie se hace: qué estima exactamente, y por qué su varianza no se puede estimar sin sesgo. Luego las particiones que respetan la estructura de los datos (clases, grupos, tiempo), las fugas y la herramienta que las evita por construcción, el pipeline. Terminamos con la validación cruzada anidada, que separa elegir de evaluar. Todo se implementa desde cero y se contrasta con `sklearn.model_selection`.
+
+## k-fold y LOOCV
+
+La idea es reutilizar cada ejemplo para validar exactamente una vez. Partes los índices $\{1, \dots, n\}$ en $k$ bloques, entrenas $k$ modelos, cada uno sin su bloque, y promedias los errores de cada modelo en el bloque que no vio.
+
+<Definition title="Validación cruzada de k pliegues">
+Sea $\Data = \{(\vb{x}_i, y_i)\}_{i=1}^n$ y sea $\{F_1, \dots, F_k\}$ una partición de $\{1, \dots, n\}$ en $k$ **pliegues** (folds) de tamaños $n_f = \abs{F_f}$ que difieren como mucho en 1. Sea $\mathcal{A}$ un procedimiento de entrenamiento que a partir de unos datos devuelve un predictor, y $\hat f^{(-f)} = \mathcal{A}(\Data \setminus F_f)$ el predictor entrenado sin el pliegue $f$. La estimación por <Concept id="m11.k-fold-cross-validation">validación cruzada de k pliegues</Concept> (k-fold cross-validation) del error es
+
+$$
+\widehat{\mathrm{CV}}_k = \frac{1}{n}\sum_{f=1}^{k}\sum_{i \in F_f} \ell\big(\hat f^{(-f)}(\vb{x}_i), y_i\big).
+$$
+
+El caso $k = n$, con un ejemplo por pliegue, es la **validación cruzada dejando uno fuera** (LOOCV, leave-one-out).
+</Definition>
+
+Tres detalles de la definición que conviene fijar. Primero, lo que se valida es $\mathcal{A}$, el procedimiento completo, no un modelo concreto: los $k$ modelos son distintos y ninguno es el que entregarás, que se entrena con los $n$ datos. Segundo, la pérdida $\ell$ es cualquiera de las de la lección de <Ref to="m11.confusion-matrix-metrics">métricas</Ref>: error cuadrático, 0-1, log-loss. Para métricas que no son medias por ejemplo, como el AUC, se calcula la métrica en cada pliegue y se promedian las $k$ cifras, que no es lo mismo que calcularla sobre las predicciones concatenadas porque los $k$ modelos no comparten escala. Tercero, la partición es aleatoria salvo que la estructura de los datos imponga otra, y de eso trata la sección de particiones.
+
+### Elegir k: sesgo, varianza y coste
+
+Cada modelo se entrena con $n(1 - 1/k)$ datos en lugar de $n$, y un modelo entrenado con menos datos es peor en media. Por tanto $\widehat{\mathrm{CV}}_k$ tiene un **sesgo pesimista** que depende de la pendiente de la <Ref to="m11.learning-curve">curva de aprendizaje</Ref> entre $n(1 - 1/k)$ y $n$. En un caso se calcula exactamente: para regresión lineal por mínimos cuadrados con $\vb{x} \sim \Normal(\vb{0}, \mat{I}_d)$, ruido de varianza $\sigma^2$ y $m$ datos de entrenamiento, el error esperado de predicción es
+
+$$
+\mathrm{Err}(m) = \sigma^2\Big(1 + \frac{d}{m - d - 1}\Big), \qquad m > d + 1,
+$$
+
+porque $\E\norm{\hat{\vb{w}} - \vb{w}}^2 = \sigma^2\tr\E[(\mat{X}\T\mat{X})\inv]$ y la media de una Wishart inversa es $\mat{I}_d/(m - d - 1)$. Con $n = 40$ y $d = 10$, $\mathrm{Err}(40) = 1.345\,\sigma^2$, mientras que 5 pliegues entrenan con 32 datos y estiman $\mathrm{Err}(32) = 1.476\,\sigma^2$: un 10 % de pesimismo. Con $k = 2$ se entrena con 20 datos y el sesgo se dispara.
+
+LOOCV minimiza ese sesgo, porque cada modelo usa $n - 1$ datos. A cambio cuesta $n$ entrenamientos, salvo en los modelos lineales en $\vb{y}$, donde ya conoces la <Ref to="m11.closed-form-loocv">fórmula cerrada de LOOCV</Ref>: $\frac{1}{n}\sum_i \big(e_i / (1 - h_{ii})\big)^2$ con los residuos y la diagonal de la matriz sombrero de un único ajuste. ¿Y la varianza? El folclore dice que LOOCV tiene mucha varianza porque sus $n$ modelos son casi idénticos y sus errores están muy correlados. No es una ley: depende de lo estable que sea el algoritmo, es decir, de cuánto cambia su predicción al quitar un punto (la misma propiedad que en teoría del aprendizaje liga <Ref to="m13.stability-generalization-equivalence">estabilidad y generalización</Ref>). Para mínimos cuadrados, que es muy estable, la primera celda de la sección siguiente mide la desviación típica de $\widehat{\mathrm{CV}}_k$ sobre 2000 conjuntos de datos y obtiene $0.874$, $0.445$, $0.385$ y $0.354$ para $k = 2, 5, 10, 40$: aquí más pliegues es mejor en las dos cosas. Para algoritmos inestables (árboles profundos, k-NN con $k = 1$, selección de variables) el panorama cambia, y por eso la recomendación práctica habitual es $k = 5$ o $10$: sesgo moderado, coste moderado y comportamiento razonable con casi cualquier algoritmo. Ambroise y McLachlan, en el trabajo de selección de genes que veremos, recomiendan explícitamente 10 pliegues frente a LOOCV.
+
+<Note title="El bootstrap .632">
+Una alternativa clásica es entrenar en remuestras bootstrap y evaluar en los puntos que cada remuestra no contiene. La probabilidad de que un punto concreto aparezca en una remuestra de tamaño $n$ es $1 - (1 - 1/n)^n \to 1 - e^{-1} \approx 0.632$, así que cada modelo ve en media un 63.2 % de puntos distintos y el error fuera de la remuestra, $\widehat{\mathrm{Err}}^{(1)}$, es pesimista. Efron (1983) propuso corregirlo con el error de entrenamiento: $\widehat{\mathrm{Err}}^{(.632)} = 0.368\,\overline{\mathrm{err}} + 0.632\,\widehat{\mathrm{Err}}^{(1)}$. Falla con modelos que memorizan ($\overline{\mathrm{err}} = 0$), y por eso Efron y Tibshirani (1997) propusieron la versión .632+, que da más peso a $\widehat{\mathrm{Err}}^{(1)}$ cuanto más sobreajusta el modelo. Es la base del <Ref to="m05.nonparametric-bootstrap">bootstrap no paramétrico</Ref> que ya conoces aplicada a la evaluación; en la práctica la CV de 5 o 10 pliegues es más simple y es lo que usarás casi siempre.
+</Note>
+
+### Los generadores de índices, desde cero
+
+Una implementación de CV es solo un generador de pares (entrenamiento, validación). Aquí están los cuatro que necesitas: k-fold aleatorio, estratificado, por grupos y temporal (el temporal devuelve los pares directamente porque entrenamiento y validación no son complementarios). Los datos de juguete son 30 muestras ordenadas en el tiempo, con un 30 % de positivos y 7 pacientes.
+
+```python run title="Generadores de pliegues desde cero"
+import numpy as np
+
+def kfold_indices(n, k, seed=0):
+    """k pliegues aleatorios de tamaños que difieren como mucho en 1 (índices de validación)."""
+    perm = np.random.default_rng(seed).permutation(n)
+    return [np.sort(perm[f::k]) for f in range(k)]
+
+def stratified_naive(y, k, seed=0):
+    """Reparte cada clase por turnos empezando siempre en el pliegue 0."""
+    rng = np.random.default_rng(seed)
+    folds = [[] for _ in range(k)]
+    for c in np.unique(y):
+        idx = rng.permutation(np.flatnonzero(y == c))
+        for j, i in enumerate(idx):
+            folds[j % k].append(i)
+    return [np.sort(np.array(f, dtype=int)) for f in folds]
+
+def group_kfold_indices(groups, k):
+    """Grupos enteros a pliegues: el más grande primero, al pliegue con menos muestras (la regla de GroupKFold)."""
+    labels, counts = np.unique(groups, return_counts=True)
+    load = np.zeros(k, dtype=int)
+    fold_of = {}
+    for g in labels[np.argsort(counts)[::-1]]:
+        f = int(np.argmin(load))
+        fold_of[g] = f
+        load[f] += counts[labels == g][0]
+    f_arr = np.array([fold_of[g] for g in groups])
+    return [np.flatnonzero(f_arr == f) for f in range(k)]
+
+def time_series_splits(n, k, gap=0, max_train=None):
+    """k + 1 bloques consecutivos; en la iteración j se valida el bloque j + 1 con el pasado."""
+    test = n // (k + 1)
+    out = []
+    for j in range(k):
+        va_start = n - (k - j) * test
+        tr_end = va_start - gap
+        tr_start = 0 if max_train is None else max(0, tr_end - max_train)
+        out.append((np.arange(tr_start, tr_end), np.arange(va_start, va_start + test)))
+    return out
+
+def complemento(n, va):
+    m = np.ones(n, bool)
+    m[va] = False
+    return np.flatnonzero(m)
+
+rng = np.random.default_rng(1)
+n, k = 30, 5
+y = np.r_[np.ones(9, int), np.zeros(21, int)][rng.permutation(n)]
+grupos = rng.integers(0, 7, n)
+
+print("k-fold aleatorio:")
+for f, va in enumerate(kfold_indices(n, k)):
+    tr = complemento(n, va)
+    comp = len(set(grupos[va]) & set(grupos[tr]))
+    futuro = int((tr > va.min()).sum())
+    print(f"  pliegue {f}: positivos {y[va].mean():.2f}   pacientes a ambos lados {comp}   "
+          f"entrenamiento posterior al inicio de la validación {futuro}")
+print("estratificado (reparto ingenuo por clase):")
+for f, va in enumerate(stratified_naive(y, k)):
+    print(f"  pliegue {f}: tamaño {len(va)}   positivos {y[va].sum()}   proporción {y[va].mean():.2f}")
+print("por grupos:")
+for f, va in enumerate(group_kfold_indices(grupos, k)):
+    tr = complemento(n, va)
+    print(f"  pliegue {f}: tamaño {len(va)}   pacientes {sorted(set(grupos[va].tolist()))}   "
+          f"a ambos lados {len(set(grupos[va]) & set(grupos[tr]))}")
+print("temporal expansiva | deslizante (ventana 10, hueco 1):")
+for (tr, va), (tr2, va2) in zip(time_series_splits(n, k), time_series_splits(n, k, gap=1, max_train=10)):
+    print(f"  entrena {tr.min()}..{tr.max()} valida {va.min()}..{va.max()}   |   "
+          f"entrena {tr2.min()}..{tr2.max()} valida {va2.min()}..{va2.max()}")
+```
+
+Lee la salida con calma porque resume la sección de particiones antes de llegar a ella. El k-fold aleatorio deja la proporción de positivos en validación entre 0 y 0.50 aunque la global sea 0.30, mete pacientes a ambos lados en todos los pliegues y entrena siempre con muestras posteriores a las de validación. El estratificado ingenuo arregla la proporción, pero fíjate en los tamaños: 7, 6, 6, 6, 5. Cada clase empieza a repartir en el pliegue 0, así que los primeros pliegues acumulan los «restos» de todas las clases. Con muchas clases pequeñas la diferencia crece; el ejercicio de código del final te pide la versión que mantiene a la vez las proporciones y los tamaños. Por grupos, ningún paciente queda a ambos lados, a cambio de pliegues desiguales (9 frente a 5). Y la temporal nunca entrena con el futuro.
+
+## Qué estima la validación cruzada
+
+Hay dos cantidades distintas que solemos llamar «el error del modelo», y la diferencia importa. Sea $\Data$ tu muestra de entrenamiento y $\hat f = \mathcal{A}(\Data)$ el modelo que entregas. Su **error condicional** es
+
+$$
+\mathrm{Err}_{XY} = \E\big[\ell(\hat f(X), Y) \given \Data\big],
+$$
+
+el error del modelo concreto que tienes, sobre datos nuevos de la misma distribución. El **error esperado** del procedimiento promedia también sobre las muestras de entrenamiento posibles:
+
+$$
+\mathrm{Err}(n) = \E_{\Data}\big[\mathrm{Err}_{XY}\big].
+$$
+
+Lo que querrías saber casi siempre es $\mathrm{Err}_{XY}$: vas a desplegar $\hat f$, no la media de todos los modelos que podrías haber entrenado. ¿Cuál de los dos estima la CV? Bates, Hastie y Tibshirani (2021) responden: la CV estima el error medio de modelos ajustados en *otros* conjuntos de entrenamiento de la misma población, no el del modelo ajustado a tus datos. Lo demuestran para mínimos cuadrados y argumentan que vale para los estimadores habituales, y también para el hold-out y el bootstrap. Puedes comprobarlo tú mismo: en el modelo lineal gaussiano anterior, $\mathrm{Err}_{XY} = \sigma^2 + \norm{\hat{\vb{w}} - \vb{w}}^2$ se calcula exactamente para cada conjunto de datos, así que basta simular muchos conjuntos y comparar.
+
+<Figure title="¿Qué estima la validación cruzada?" interactive caption="Cada punto es un conjunto de datos de tamaño $n$ generado con $\vb{x} \sim \Normal(\vb{0}, \mat{I}_d)$ e $y = \vb{x}\T\vb{w} + \eps$, $\eps \sim \Normal(0, 1)$. En horizontal, el error real $\mathrm{Err}_{XY}$ del modelo de mínimos cuadrados ajustado con sus $n$ datos (exacto); en vertical, su estimación por CV de $k$ pliegues (LOO, con la fórmula cerrada). Si la CV estimara el error de tu modelo, la nube caería sobre la diagonal. No cae: es casi una nube redonda centrada en la línea naranja, el error esperado del procedimiento entrenando con $n(1 - 1/k)$ datos. Cambia $k$, $n$ y $d$ y mira la correlación.">
+  <WhatCvEstimates client:visible />
+</Figure>
+
+La celda siguiente hace la misma simulación con 2000 conjuntos y la descompone.
+
+```python run title="La CV frente al error del modelo que entregas"
+import numpy as np
+
+# x ~ N(0, I_d), y = x·w + eps, eps ~ N(0, sigma^2); mínimos cuadrados sin intercepto.
+# Para un ajuste concreto, Err_XY = sigma^2 + ||w_hat - w||^2 exactamente.
+n, d, k, sigma, R = 40, 10, 5, 1.0, 2000
+rng = np.random.default_rng(0)
+w = np.ones(d)
+X = rng.standard_normal((R, n, d))
+Y = X @ w + sigma * rng.standard_normal((R, n))
+
+def ols(X, y):                                    # en lotes: X (..., m, d), y (..., m)
+    XtX = np.swapaxes(X, -1, -2) @ X
+    Xty = np.einsum("...md,...m->...d", X, y)
+    return np.linalg.solve(XtX, Xty[..., None])[..., 0]
+
+def cv_ols(X, Y, fold):
+    """Errores cuadráticos de validación de cada ejemplo, para todos los conjuntos a la vez."""
+    loss = np.empty(Y.shape)
+    for f in np.unique(fold):
+        tr, va = fold != f, fold == f
+        b = ols(X[:, tr], Y[:, tr])
+        loss[:, va] = (Y[:, va] - np.einsum("rmd,rd->rm", X[:, va], b)) ** 2
+    return loss
+
+err_xy = sigma**2 + ((ols(X, Y) - w) ** 2).sum(1)          # error real del modelo de cada conjunto
+Err = lambda m: sigma**2 * (1 + d / (m - d - 1))            # error esperado entrenando con m datos
+
+print(" k   media CV   Err(n(1-1/k))   desv. típ. CV   corr(CV, Err_XY)")
+for kk in (2, 5, 10, n):
+    cv_k = cv_ols(X, Y, np.arange(n) % kk).mean(1)
+    print(f"{kk:2d}   {cv_k.mean():8.3f}   {Err(n - n // kk):13.3f}   {cv_k.std():13.3f}   {np.corrcoef(cv_k, err_xy)[0, 1]:+16.3f}")
+
+fold = np.arange(n) % k                                       # los datos ya son iid: basta un reparto fijo
+loss = cv_ols(X, Y, fold)
+cv = loss.mean(1)
+print(f"\nmedia de Err_XY {err_xy.mean():.3f}   Err(n = {n}) = {Err(n):.3f}   desv. típ. de Err_XY {err_xy.std():.3f}")
+
+# intervalo «de libro»: los n errores por ejemplo tratados como independientes
+se_naive = loss.std(1, ddof=1) / np.sqrt(n)
+lo, hi = cv - 1.96 * se_naive, cv + 1.96 * se_naive
+print(f"cobertura del IC ingenuo del 95 % (k = {k}):  de Err_XY {np.mean((lo <= err_xy) & (err_xy <= hi)):.3f}   "
+      f"de Err(n) {np.mean((lo <= Err(n)) & (Err(n) <= hi)):.3f}")
+```
+
+Tres resultados. **El centro es el correcto, pero de otra cantidad**: la media de la CV de 5 pliegues es $1.494$ y $\mathrm{Err}(32) = 1.476$; la de LOOCV, $1.363$ frente a $\mathrm{Err}(39) = 1.357$. La CV estima bien el error esperado entrenando con $n(1 - 1/k)$ datos. **No sabe nada del modelo concreto**: la correlación entre la CV y $\mathrm{Err}_{XY}$ es $+0.016$ con 5 pliegues y está entre $-0.01$ y $+0.022$ con cualquier $k$. Si tus datos te han dado un modelo especialmente bueno o malo, la CV no se entera; es exactamente lo que Bates, Hastie y Tibshirani demuestran para mínimos cuadrados. **Los intervalos de libro mienten**: el intervalo $\widehat{\mathrm{CV}} \pm 1.96\,s/\sqrt{n}$, que trata los $n$ errores como independientes, cubre $\mathrm{Err}_{XY}$ el 83.6 % de las veces y $\mathrm{Err}(n)$ el 85.3 %, no el 95 %. La desviación típica de la CV, $0.445$, es más del doble que la de lo que quieres estimar, $0.184$.
+
+<Intuition>
+La CV no es un termómetro de tu modelo; es un termómetro de tu receta. Te dice cuánto se equivoca, en media, la receta «entrenar este algoritmo con unos 32 datos de esta población». Para comparar recetas (algoritmos, hiperparámetros, preprocesados) es justo lo que necesitas. Para prometer el error del modelo que despliegas, es lo único razonable que tienes, pero con más incertidumbre de la que sugiere su error típico ingenuo.
+</Intuition>
+
+## La varianza de la CV no tiene estimador insesgado
+
+El intervalo anterior falla porque infravalora la varianza. ¿Por qué no estimarla bien? Bengio y Grandvalet (2004) demostraron que no se puede, al menos no sin hipótesis sobre la distribución. Sea $e_i = \ell(\hat f^{(-f(i))}(\vb{x}_i), y_i)$ el error de validación del ejemplo $i$, donde $f(i)$ es su pliegue, de modo que $\widehat{\mathrm{CV}} = \frac{1}{n}\sum_i e_i$. Supón $k$ pliegues de igual tamaño $m = n/k$. Por simetría (los ejemplos son intercambiables), la matriz de covarianzas de los $e_i$ solo tiene tres valores distintos:
+
+$$
+\Cov(e_i, e_j) = \begin{cases} \sigma^2 & i = j, \\ \omega & i \neq j, \text{ mismo pliegue}, \\ \gamma & \text{pliegues distintos}. \end{cases}
+$$
+
+$\omega$ recoge que dos ejemplos del mismo pliegue se evalúan con el mismo modelo, y $\gamma$, que modelos de pliegues distintos comparten $n - 2m$ datos de entrenamiento y que cada ejemplo de validación de uno está en el entrenamiento del otro. Sumando las $n^2$ covarianzas,
+
+$$
+\Var\big(\widehat{\mathrm{CV}}\big) = \frac{1}{n^2}\sum_{i,j}\Cov(e_i, e_j) = \frac{\sigma^2}{n} + \frac{m - 1}{n}\,\omega + \frac{n - m}{n}\,\gamma.
+$$
+
+<Theorem title="Bengio y Grandvalet, 2004">
+No existe ningún estimador universal (válido para todas las distribuciones) e insesgado de la varianza de la validación cruzada de $k$ pliegues.
+</Theorem>
+
+La demostración del caso de los estimadores cuadráticos en los $e_i$, que son los que se usan en la práctica (todos los de la forma «suma de cuadrados de desviaciones»), es un ejercicio guiado al final de la lección y cabe en cuatro líneas: la esperanza de cualquier forma cuadrática $\sum_{ij} W_{ij}e_ie_j$ es una combinación de $\sigma^2 + \mu^2$, $\omega + \mu^2$ y $\gamma + \mu^2$, con $\mu = \E e_i$, y no hay forma de que los coeficientes reproduzcan los de la varianza y a la vez anulen el $\mu^2$. El artículo trata el caso general. Lo que este teorema no dice es que no se pueda hacer nada: dice que todo estimador de la varianza de la CV tiene sesgo para alguna distribución, y que el ingenuo lo tiene casi siempre en la mala dirección. En efecto, para el estimador $s^2/n$ con $s^2 = \frac{1}{n-1}\sum_i(e_i - \bar e)^2$,
+
+$$
+\E\Big[\frac{s^2}{n}\Big] = \frac{\sigma^2 - \Var(\widehat{\mathrm{CV}})}{n - 1} = \frac{\sigma^2}{n} - \frac{(m - 1)\,\omega + (n - m)\,\gamma}{n(n-1)},
+$$
+
+que se obtiene de $\E\sum_i(e_i - \bar e)^2 = n(\sigma^2 + \mu^2) - n\big(\Var(\bar e) + \mu^2\big)$. Con correlaciones positivas, el ingenuo ignora casi toda la contribución de $\omega$ y $\gamma$, y esa contribución lleva factores $m - 1$ y $n - m$ que no se diluyen al crecer $n$. Esa es la <Concept id="m11.cv-estimate-variance">varianza de la estimación por CV</Concept> y su problema: no se puede estimar sin sesgo, y la forma obvia de hacerlo la infravalora.
+
+```python run title="La descomposición de Bengio y Grandvalet, medida"
+# continúa la celda anterior: loss (R x n) son los errores por ejemplo con k = 5
+C = np.cov(loss.T)                                  # covarianzas entre ejemplos, estimadas con las R réplicas
+mismo = fold[:, None] == fold[None, :]
+diag = np.eye(n, dtype=bool)
+s2, om, ga = C[diag].mean(), C[mismo & ~diag].mean(), C[~mismo].mean()
+m = n // k
+print(f"sigma^2 = {s2:.4f}   omega = {om:.4f}   gamma = {ga:.4f}")
+print(f"Var(CV): por la descomposición {s2/n + (m - 1)*om/n + (n - m)*ga/n:.4f}   medida {cv.var(ddof=1):.4f}")
+print(f"E[s^2/n] del estimador ingenuo {np.mean(se_naive**2):.4f}")
+
+# CV repetida: 10 particiones aleatorias distintas de cada conjunto
+B = 10
+rep = np.empty((R, B))
+for b in range(B):
+    fb = np.empty(n, int)
+    fb[np.random.default_rng(b).permutation(n)] = np.arange(n) % k
+    rep[:, b] = cv_ols(X, Y, fb).mean(1)
+dentro = rep.var(1, ddof=1).mean()
+print(f"\nvarianza de una CV {rep[:, 0].var(ddof=1):.4f}   de ella, debida a la partición {dentro:.4f}   "
+      f"varianza de la media de {B} repeticiones {rep.mean(1).var(ddof=1):.4f}")
+```
+
+La descomposición reproduce la varianza medida, $0.1978$, y el estimador ingenuo da en media $0.1152$: un 58 % de la verdad. Las dos covarianzas son pequeñas comparadas con $\sigma^2 = 4.69$, pero pesan $(m - 1)/n$ y $(n - m)/n$, mientras que $\sigma^2$ pesa $1/n$. La segunda parte mide la **CV repetida** (repeated k-fold): repetir la CV con particiones distintas y promediar. De una varianza total de $0.1993$, solo $0.0429$ (un 22 %) se debe a la partición; el resto se debe a la muestra, y ninguna repetición lo quita. Con 10 repeticiones la varianza baja a $0.1539$. Repetir es barato y útil para que tu número no dependa de la semilla, pero no te da datos nuevos.
+
+<Warning title="Tratar los k pliegues como independientes">
+Calcular un intervalo de confianza o un test t con las $k$ puntuaciones de los pliegues, como si fueran $k$ medidas independientes, subestima la varianza por la misma razón: los conjuntos de entrenamiento se solapan en una fracción $1 - 2/k$ de los datos. Las alternativas razonables son el t de remuestreo corregido de Nadeau y Bengio (2003), que infla la varianza con un factor que tiene en cuenta el solape (lo verás en <Ref to="m31.corrected-resampled-t-test">comparación de modelos</Ref>), y el esquema de CV anidada que proponen Bates, Hastie y Tibshirani para estimar la varianza, con el que obtienen empíricamente intervalos de cobertura aproximadamente correcta en muchos ejemplos en los que los de libro fallan.
+</Warning>
+
+## Particiones que respetan la estructura de los datos
+
+Todo lo anterior supone que los $n$ ejemplos son independientes e idénticamente distribuidos y que tu modelo verá en producción ejemplos nuevos de esa misma distribución. Cuando los datos tienen estructura, la partición aleatoria rompe la segunda condición: la validación deja de parecerse al despliegue. Llamamos <Concept id="m11.structured-cv-splits">particiones con estructura</Concept> a las que imitan cómo llegarán los datos nuevos.
+
+- **Estratificada.** Cada pliegue conserva la proporción de clases del conjunto (en regresión, a veces de cuantiles de $y$). No cambia qué se estima, pero reduce la varianza debida a la partición y evita pliegues sin ningún ejemplo de la clase rara, cosa que ocurre con frecuencia en <Ref to="m11.class-imbalance">problemas desequilibrados</Ref> y que hace imposible calcular la sensibilidad o el AUC en ese pliegue. Es el valor por defecto de scikit-learn para clasificación.
+- **Por grupos.** Si hay varias muestras por unidad (imágenes por paciente, sesiones por usuario, ficheros por repositorio, frases por documento) y en producción la unidad será nueva, todas las muestras de una unidad van al mismo pliegue. Si no, el modelo puede acertar en validación reconociendo a la unidad (su escáner, su letra, su estilo de código) en lugar de aprender la tarea. `GroupKFold` asigna grupos enteros a pliegues, equilibrando tamaños; `StratifiedGroupKFold` intenta además conservar las proporciones de clase, que no siempre es posible cuando la etiqueta es de la unidad.
+- **Repetida.** Repetir la CV con $B$ particiones aleatorias y promediar quita la varianza debida a la partición, como acabas de medir. Se combina con las anteriores (`RepeatedStratifiedKFold`).
+- **Temporal.** Si el modelo predecirá el futuro, la validación debe estar en el futuro de su entrenamiento. `TimeSeriesSplit` toma los $k$ últimos bloques consecutivos de tamaño $\lfloor n/(k+1) \rfloor$ como validaciones sucesivas y, en cada iteración, entrena con todo lo anterior al bloque que valida (ventana **expansiva**); con `max_train_size`, la ventana es **deslizante** y olvida lo antiguo, útil cuando el proceso cambia. Con `gap` se deja un hueco entre entrenamiento y validación, necesario cuando la etiqueta de un instante depende de lo que pasa después (por ejemplo, el rendimiento a 5 días). La versión con purga y embargo, imprescindible en finanzas, es la <Ref to="m28.purged-kfold">validación cruzada purgada</Ref>, y su prima, la <Ref to="m28.walk-forward-validation">validación walk-forward</Ref>.
+
+<Figure title="Cómo se reparten los pliegues" interactive caption="32 muestras en orden temporal de 8 pacientes (A a H); la etiqueta es del paciente (● enfermo, ○ sano) y 3 de los 8 están enfermos. Cada fila es una iteración de la CV: azul entrena, naranja valida, vacío no se usa. En la iteración activa, debajo, los anillos rojos marcan las muestras de entrenamiento de un paciente que también está en validación, y los rombos, las muestras de entrenamiento posteriores al comienzo de la validación. Recorre las cinco estrategias: el k-fold aleatorio tiene las dos fugas y proporciones que bailan; el estratificado iguala las proporciones pero mantiene las fugas; por grupos elimina la fuga por paciente; las temporales, la del futuro. Ordena las columnas por paciente para ver los grupos.">
+  <KFoldSplitter client:visible />
+</Figure>
+
+Fíjate en lo que ninguna estrategia hace sola: las temporales siguen repartiendo pacientes a ambos lados del corte, y la de grupos sigue entrenando con el futuro. Si tus datos tienen las dos estructuras y el despliegue es «pacientes nuevos en el futuro», necesitas las dos restricciones a la vez (validar en un bloque temporal y quitar del entrenamiento los pacientes que aparecen en él). La regla general: **la partición debe imitar la relación entre los datos de entrenamiento y los de despliegue**. Cuando esa relación es un cambio de distribución conocido (otro hospital, otro país), la partición debe reproducirlo, lo que en <Ref to="m30.shift-detection-pipeline">fiabilidad</Ref> se trata como validación ante el cambio de distribución.
+
+¿Cuánto importa? La celda siguiente construye dos situaciones sin ninguna señal y las evalúa con un clasificador de vecino más próximo (1-NN), que es el que más fácilmente memoriza. En la primera, 40 pacientes con 6 imágenes cada uno; la etiqueta es del paciente y no depende de las imágenes, pero cada paciente tiene un «aspecto» propio que comparten sus imágenes. En la segunda, $x_t$ (5 variables) e $y_t$ son paseos aleatorios **independientes**: no hay ninguna relación que aprender.
+
+```python run title="Fugas por estructura: grupos y tiempo"
+class Uno_NN:
+    def fit(self, X, y):
+        self.X_, self.y_ = X, y
+        return self
+    def predict(self, X):
+        d2 = (X**2).sum(1)[:, None] - 2 * X @ self.X_.T + (self.X_**2).sum(1)[None]
+        return self.y_[d2.argmin(1)]
+
+def cv_predict(model_cls, X, y, folds):
+    pred = np.empty_like(y)
+    for va in folds:
+        tr = complemento(len(y), va)
+        pred[va] = model_cls().fit(X[tr], y[tr]).predict(X[va])
+    return pred
+
+rng = np.random.default_rng(0)
+P, por, dg = 40, 6, 20
+grupos = np.repeat(np.arange(P), por)
+y_pac = rng.permutation(np.r_[np.ones(P // 2, int), np.zeros(P // 2, int)])
+yg = y_pac[grupos]
+Xg = rng.standard_normal((P, dg))[grupos] * 2.0 + rng.standard_normal((P * por, dg))
+acc_k = (cv_predict(Uno_NN, Xg, yg, kfold_indices(len(yg), 5)) == yg).mean()
+acc_g = (cv_predict(Uno_NN, Xg, yg, group_kfold_indices(grupos, 5)) == yg).mean()
+print(f"Pacientes, sin señal:  k-fold aleatorio {acc_k:.3f}   GroupKFold {acc_g:.3f}")
+
+def r2(y, yhat):
+    return 1 - ((y - yhat) ** 2).sum() / ((y - y.mean()) ** 2).sum()
+
+T = 300
+xt = np.cumsum(rng.standard_normal((T, 5)), axis=0)
+yt = np.cumsum(rng.standard_normal(T))
+r2_k = r2(yt, cv_predict(Uno_NN, xt, yt, kfold_indices(T, 5)))
+r2_t = [r2(yt[va], Uno_NN().fit(xt[tr], yt[tr]).predict(xt[va])) for tr, va in time_series_splits(T, 5)]
+print(f"Paseos independientes:  R² con k-fold aleatorio {r2_k:.3f}   R² por bloque con la partición temporal {np.round(r2_t, 2)}")
+```
+
+Con pacientes a ambos lados, el 1-NN acierta el 100 % sin que exista ninguna relación entre imagen y diagnóstico: el vecino más próximo de cada imagen es otra imagen del mismo paciente, con la misma etiqueta. Por grupos, 56.2 %, compatible con el azar: como la etiqueta es del paciente, la exactitud se decide en realidad sobre 40 pacientes, y con 40 lanzamientos de moneda su desviación típica es $\sqrt{0.25/40} \approx 0.08$. Con las series, el k-fold aleatorio da $R^2 = 0.967$ entre dos paseos independientes: el vecino más próximo de un instante en el espacio de $x$ es casi siempre un instante contiguo, cuyo $y$ se parece porque los paseos son continuos. Con la partición temporal todos los $R^2$ son negativos: el modelo predice peor que la media del propio bloque, que es lo que corresponde a no tener señal. Ninguna de las dos cifras infladas avisa de nada: un 100 % o un $R^2$ de 0.97 parecen buenos resultados.
+
+## Fugas de datos
+
+<Definition title="Fuga de datos">
+Hay una <Concept id="m11.data-leakage">fuga de datos</Concept> (data leakage) cuando el procedimiento de entrenamiento o la evaluación usan información que no estaría disponible en el momento de hacer la predicción en el despliegue. Kaufman, Rosset, Perlich y Stitelman (2012) la definen como la introducción de información sobre el objetivo que no debería estar legítimamente disponible para aprender de ella. El síntoma es una estimación de rendimiento que no se reproduce en datos nuevos.
+</Definition>
+
+La taxonomía de Kapoor y Narayanan (2023) tiene ocho tipos en tres familias. Merece la pena tenerla a mano como lista de comprobación:
+
+| Tipo | Qué ocurre | Ejemplo | Cómo se evita |
+|---|---|---|---|
+| L1.1 Sin conjunto de prueba | se reporta el error de entrenamiento | «exactitud del 99 %» del modelo ajustado | CV o hold-out |
+| L1.2 Preprocesado con entrenamiento y prueba | escalado, imputación o reducción ajustados con todo | media global para imputar | pipeline |
+| L1.3 Selección de variables con entrenamiento y prueba | se eligen variables mirando las etiquetas de validación | los 20 genes más correlados, y luego CV | pipeline |
+| L1.4 Duplicados | el mismo ejemplo (o casi) en ambos lados | fotos repetidas, filas fusionadas dos veces | deduplicar, partir por grupo |
+| L2 Variables ilegítimas | una variable contiene o anticipa el objetivo | «importe reembolsado» para predecir fraude | auditar cada variable |
+| L3.1 Fuga temporal | se entrena con información del futuro | k-fold aleatorio en series | partición temporal |
+| L3.2 Dependencia entre entrenamiento y prueba | unidades compartidas entre ambos lados | imágenes del mismo paciente | partición por grupos |
+| L3.3 Sesgo de muestreo en la prueba | la prueba no representa el uso real | evaluar solo en casos fáciles | diseñar la prueba |
+
+Las de la familia L3 ya las has visto. La L2 no la resuelve ningún procedimiento: hay que preguntarse, para cada variable, si su valor se conoce en el instante de la predicción. Kaufman y coautores citan la KDD Cup 2008 de detección de cáncer en mamografías, en la que el identificador del paciente resultó contener información predictiva sobre el diagnóstico (lo documentaron Rosset y coautores, que ganaron la competición). Un identificador no debería predecir nada; cuando lo hace, es que el proceso que generó los datos ha dejado una huella del objetivo. Las L1.2 y L1.3, en cambio, se cuelan por el orden del código sin que nadie las haya decidido, y son las que vamos a desmontar.
+
+### La fuga por selección de variables
+
+Ambroise y McLachlan (2002) estudiaron trabajos que construían clasificadores de tumores con unos pocos genes elegidos entre miles y reportaban errores de CV cercanos a cero. Sus datos de cáncer de colon tenían $n = 62$ muestras y $p = 2000$ genes. El error estaba en el orden: se elegían los genes con todas las muestras y después se hacía la CV con esos genes, de modo que las etiquetas de validación habían participado en la elección. Para medir el efecto permutaron al azar las etiquetas del conjunto de colon, de modo que no quedara ninguna relación entre genes y clase, y repitieron el procedimiento. La CV dejando uno fuera calculada tras la selección dio un error medio cercano a cero con 128 genes y de alrededor del 10 % con solo 8. La CV de 10 pliegues con la selección dentro de cada pliegue, y el bootstrap .632+, dieron entre 0.40 y 0.45, lo que corresponde a un conjunto sin información.
+
+El mecanismo es una <Ref to="m04.maximal-inequality">desigualdad maximal</Ref> en acción. Con $y$ independiente de todo, la correlación muestral de cada variable con $y$ es aproximadamente $\Normal(0, 1/n)$, y entre $p$ de ellas las mayores rondan $\sqrt{2\log p / n}$: con $n = 62$ y $p = 2000$, unos $0.50$. Elegidas con todas las filas, esas correlaciones también valen en las filas de validación, porque son ellas, en parte, las que las han producido. El clasificador no aprende nada de la población; aprende el ruido de estas 62 filas, y la CV lo evalúa en esas mismas filas.
+
+<Figure title="Simulador de fugas" interactive caption="Datos de ruido puro: $n = 60$ filas, $p$ variables normales y una etiqueta equilibrada independiente de todo, más una variable categórica de $L$ niveles también independiente. El clasificador es una LDA diagonal (cada variable pesa la diferencia de medias entre clases dividida por su varianza, estimadas en entrenamiento) y la CV es estratificada de 5 pliegues. Cada punto es uno de 20 conjuntos de datos; la fila azul es el pipeline correcto con los mismos datos y los mismos pliegues. Empieza con la selección de variables fuera de la CV; apágala; baja $p$. Después prueba el target encoding en sus tres variantes y compara la exactitud de entrenamiento con la de CV.">
+  <LeakageSimulator client:visible />
+</Figure>
+
+Cuatro cosas que muestra el simulador y que el resto de la sección explica. La selección fuera de la CV convierte ruido en exactitudes del 90 % o más, y la fuga crece con $p$: hay más variables entre las que encontrar correlaciones espurias. El escalado con todas las filas no cambia nada aquí, porque la LDA diagonal es invariante a la escala de cada variable; en general es una fuga leve, ya que el escalador no mira $y$, pero sigue siendo un error de procedimiento y con pocos datos o con transformaciones más ricas (PCA, imputación por vecinos) puede pesar. El target encoding con todos los datos inventa señal de la nada. Y el target encoding sin cross-fitting dentro del pipeline da una CV honrada y, sin embargo, un modelo dañado.
+
+### Un pipeline mínimo desde cero
+
+La forma de no cometer L1.2 y L1.3 es no tener que acordarse: convertir el preprocesado en parte del modelo, de modo que la CV lo reajuste en cada pliegue.
+
+<Definition title="Pipeline">
+Un <Concept id="m11.preprocessing-pipeline">pipeline de preprocesado</Concept> es una composición $\hat f = h \circ T_r \circ \cdots \circ T_1$ de transformaciones con parámetros ($T_j$: escalado, imputación, codificación, selección...) y un modelo final $h$, que se ajusta como una unidad: $\mathtt{fit}(\Data)$ ajusta $T_1$ con $\Data$, transforma, ajusta $T_2$ con el resultado, y así hasta $h$. En predicción solo se aplican las transformaciones ya ajustadas. La regla que encapsula es que **ningún parámetro de ninguna etapa se calcula con datos de validación**: al pasar el pipeline entero a la CV, cada $T_j$ se reajusta dentro de cada pliegue.
+</Definition>
+
+```python run title="Pipeline mínimo y el experimento de Ambroise y McLachlan"
+class SelectTopK:
+    """Se queda con las m columnas de mayor |correlación| con y en los datos de fit."""
+    def __init__(self, m):
+        self.m = m
+    def fit(self, X, y):
+        Xc, yc = X - X.mean(0), y - y.mean()
+        score = np.abs(Xc.T @ yc) / (np.sqrt((Xc**2).sum(0)) * np.sqrt((yc**2).sum()) + 1e-12)
+        self.idx_ = np.sort(np.argsort(-score, kind="stable")[: self.m])
+        return self
+    def transform(self, X):
+        return X[:, self.idx_]
+
+class Standardize:
+    def fit(self, X, y=None):
+        self.mu_, self.sd_ = X.mean(0), X.std(0) + 1e-12
+        return self
+    def transform(self, X):
+        return (X - self.mu_) / self.sd_
+
+class NearestCentroid:
+    def fit(self, X, y):
+        self.classes_ = np.unique(y)
+        self.C_ = np.stack([X[y == c].mean(0) for c in self.classes_])
+        return self
+    def predict(self, X):
+        d2 = ((X[:, None, :] - self.C_[None]) ** 2).sum(-1)
+        return self.classes_[d2.argmin(1)]
+
+class Pipeline:
+    """fit encadena fit y transform de cada paso con los datos que recibe; predict solo transforma."""
+    def __init__(self, steps):
+        self.steps = steps
+    def fit(self, X, y):
+        for s in self.steps[:-1]:
+            X = s.fit(X, y).transform(X)
+        self.steps[-1].fit(X, y)
+        return self
+    def predict(self, X):
+        for s in self.steps[:-1]:
+            X = s.transform(X)
+        return self.steps[-1].predict(X)
+
+def cv_accuracy(make_model, X, y, folds):
+    """Exactitud de CV: cada pliegue se predice con un modelo NUEVO ajustado solo con el resto."""
+    pred = np.empty_like(y)
+    for va in folds:
+        tr = complemento(len(y), va)
+        pred[va] = make_model().fit(X[tr], y[tr]).predict(X[va])
+    return (pred == y).mean()
+
+# Ruido puro con n = 62, como el conjunto de colon; 20 repeticiones por cada p
+n, m, k, reps = 62, 10, 5, 20
+for p in (100, 500, 2000):
+    fuera, dentro = [], []
+    for r in range(reps):
+        rng = np.random.default_rng(100 * p + r)
+        X = rng.standard_normal((n, p))
+        y = rng.permutation(np.r_[np.ones(n // 2, int), np.zeros(n - n // 2, int)])
+        folds = stratified_naive(y, k, seed=r)
+        S = SelectTopK(m).fit(X, y).idx_                    # MAL: elige con todas las filas
+        fuera.append(cv_accuracy(lambda: Pipeline([Standardize(), NearestCentroid()]), X[:, S], y, folds))
+        dentro.append(cv_accuracy(lambda: Pipeline([SelectTopK(m), Standardize(), NearestCentroid()]), X, y, folds))
+    print(f"p = {p:4d}:  selección antes de la CV {np.mean(fuera):.3f} ± {np.std(fuera):.3f}   "
+          f"selección dentro del pipeline {np.mean(dentro):.3f} ± {np.std(dentro):.3f}")
+```
+
+Con 10 variables elegidas antes de la CV, la exactitud sobre ruido es $0.760$ con $p = 100$, $0.835$ con $p = 500$ y $0.904$ con $p = 2000$. Con el selector dentro del pipeline, $0.498$, $0.495$ y $0.519$, compatibles con el azar (la desviación típica entre repeticiones es de unos 9 puntos, así que el error típico de cada media es de unos 2). La función `cv_accuracy` recibe una *fábrica* de modelos, no un modelo: cada pliegue construye uno nuevo, sin nada ajustado de antes. Ese detalle es todo el truco.
+
+### Codificar variables categóricas
+
+Los modelos lineales, las redes y los k-NN necesitan números. La <Concept id="m11.categorical-encoding">codificación de variables categóricas</Concept> traduce una variable con $L$ niveles a columnas numéricas, y cada codificación tiene su lugar.
+
+- **One-hot.** Un indicador por nivel: $L$ columnas (o $L - 1$ si el modelo tiene término independiente y no está regularizado, porque las $L$ suman 1 y son colineales con él). No impone orden ni distancias. Problemas: la dimensión crece con $L$, los niveles raros dan columnas casi vacías y un nivel nuevo en producción no tiene columna (`handle_unknown="ignore"` lo codifica como todo ceros).
+- **Ordinal.** Un entero por nivel. Correcto cuando hay un orden real (talla S < M < L, nivel educativo) y el modelo lo puede explotar; con niveles nominales impone un orden arbitrario a un modelo lineal, aunque a un árbol le hace poco daño porque puede separar cualquier conjunto de umbrales.
+- **Target encoding.** Sustituye cada nivel por un resumen de $y$ en ese nivel. Para una variable de alta cardinalidad (códigos postales, identificadores de producto) es a menudo la única opción razonable para un modelo lineal. Con suavizado tipo m-estimate (Micci-Barreca, 2001, propuso una mezcla de este tipo para variables de alta cardinalidad), el nivel $c$ con $n_c$ filas se codifica como
+
+$$
+\mathrm{enc}(c) = \frac{\sum_{i: c_i = c} y_i + a\,\bar y}{n_c + a},
+$$
+
+una media del nivel que se contrae hacia la media global $\bar y$ con fuerza $a$: los niveles con pocas filas apenas se separan de $\bar y$. Para $y$ binaria es la media a posteriori de la probabilidad del nivel con una a priori $\mathrm{Beta}(a\bar y, a(1 - \bar y))$, el mismo mecanismo que la <Ref to="m11.laplace-smoothing">corrección de Laplace</Ref>.
+
+El target encoding es en sí mismo una fuga si se calcula con las filas que luego codifica. Mira la fila $i$ de un nivel con $n_c$ filas: su codificación contiene su propia etiqueta con peso $1/(n_c + a)$. Si $y_i$ pasa de 0 a 1, con la media global fija, $\mathrm{enc}(c_i)$ sube exactamente $1/(n_c + a)$. Con $n_c = 1$ y $a = 1$, la codificación es $(y_i + \bar y)/2$: separa perfectamente las clases sin que la variable tenga ninguna relación con $y$. Hay dos formas de equivocarse, y la segunda es sutil:
+
+1. **Codificar con todos los datos antes de la CV** (L1.2): la codificación de las filas de validación contiene sus etiquetas. La CV miente.
+2. **Codificar dentro del pipeline, pero sin cross-fitting**: el codificador se ajusta con las filas de entrenamiento y las transforma a ellas mismas. La CV es honrada, porque las filas de validación se codifican con estadísticos de entrenamiento. Pero el modelo se entrena con una columna en la que cada fila contiene su propia etiqueta, la cree muy predictiva y le da un peso enorme, y en datos nuevos esa columna vale mucho menos. La CV no miente: te dice correctamente que el modelo es malo.
+
+La solución de la segunda es el **cross-fitting**: dentro del entrenamiento, cada fila se codifica con estadísticos calculados en las *otras* filas, partiendo el entrenamiento en $K$ trozos y codificando cada trozo con los $K - 1$ restantes. Las filas de validación o de producción se codifican con todo el entrenamiento. Así, en el entrenamiento, la codificación de cada fila es independiente de su etiqueta dados los demás datos, igual que lo será en producción. CatBoost resuelve el mismo problema con otro esquema, los <Ref to="m11.ordered-target-statistics">estadísticos ordenados</Ref>: codifica cada fila solo con las anteriores en una permutación aleatoria.
+
+```python run title="Target encoding: la fuga y el pipeline, desde cero"
+class MEstimateEncoder:
+    """Sustituye la columna categórica `col` por (suma de y en el nivel + a·media global) / (cuenta + a)."""
+    def __init__(self, col, a=1.0):
+        self.col, self.a = col, a
+    def fit(self, X, y):
+        cat = X[:, self.col].astype(int)
+        L = cat.max() + 1
+        self.g_ = y.mean()
+        s = np.bincount(cat, weights=y, minlength=L)
+        c = np.bincount(cat, minlength=L)
+        self.enc_ = (s + self.a * self.g_) / (c + self.a)
+        return self
+    def transform(self, X):
+        X = X.astype(float).copy()
+        cat = X[:, self.col].astype(int)
+        conocido = cat < len(self.enc_)
+        X[:, self.col] = np.where(conocido, self.enc_[np.minimum(cat, len(self.enc_) - 1)], self.g_)
+        return X
+
+# Una sola variable: un código casi único (L = 300 niveles para n = 200 filas), sin relación con y
+n, L, k, reps = 200, 300, 5, 30
+res = {"codificar antes de la CV": [], "codificar dentro del pipeline": [], "entrenamiento (dentro)": []}
+for r in range(reps):
+    rng = np.random.default_rng(r)
+    y = rng.permutation(np.r_[np.ones(n // 2, int), np.zeros(n - n // 2, int)])
+    X = rng.integers(0, L, n)[:, None].astype(float)
+    folds = stratified_naive(y, k, seed=r)
+    Xe = MEstimateEncoder(0).fit(X, y).transform(X)              # MAL: cada fila lleva su propia y
+    res["codificar antes de la CV"].append(cv_accuracy(lambda: NearestCentroid(), Xe, y, folds))
+    res["codificar dentro del pipeline"].append(cv_accuracy(lambda: Pipeline([MEstimateEncoder(0), NearestCentroid()]), X, y, folds))
+    pipe = Pipeline([MEstimateEncoder(0), NearestCentroid()]).fit(X, y)
+    res["entrenamiento (dentro)"].append((pipe.predict(X) == y).mean())
+for nombre, v in res.items():
+    print(f"{nombre:30s} {np.mean(v):.3f} ± {np.std(v):.3f}")
+```
+
+Codificando antes de la CV, un código sin ninguna relación con $y$ «predice» con un 86.2 % de exactitud. Dentro del pipeline, la CV dice $0.499$, la verdad. Pero el mismo pipeline acierta el 87.4 % de sus propias filas de entrenamiento: es la segunda trampa, y su coste real lo medirás con scikit-learn al final de la lección, en un problema con señal. El cross-fitting lo implementas tú en un ejercicio de código.
+
+### Cómo detectar una fuga
+
+Ninguna lista es exhaustiva, pero estas comprobaciones atrapan la mayoría de los casos:
+
+- **Resultados demasiado buenos.** Un 99 % donde la literatura obtiene un 80 %, o un modelo simple que gana por mucho a todo lo publicado, merece una auditoría antes que una celebración.
+- **Una variable domina.** Si la importancia de una variable es muy superior a las demás, pregúntate cuándo se conoce su valor. Es el síntoma típico de L2.
+- **Entrenamiento y validación se distinguen.** Entrena un clasificador para distinguir filas de entrenamiento de filas de prueba (validación adversaria): si lo consigue, las dos muestras no vienen de la misma distribución, y las variables que usa para distinguirlas suelen señalar la fuga temporal o el sesgo de muestreo.
+- **Coincidencias exactas o casi exactas.** Busca identificadores, hashes de imagen o filas casi idénticas a ambos lados de la partición.
+- **El procedimiento en orden.** Recorre el código buscando cualquier `fit` o estadístico (media, cuantil, vocabulario, selección) calculado antes de partir.
+
+## Validación cruzada anidada
+
+Hasta aquí hemos evaluado un procedimiento fijo. En la práctica pruebas $N$ configuraciones (hiperparámetros, preprocesados, algoritmos), te quedas con la de mejor puntuación de CV y la reportas. Ese último paso es una fuga de otro tipo: la puntuación ganadora se ha usado para elegir, y por eso está sesgada hacia arriba. Es el mismo fenómeno que la selección de variables, solo que ahora seleccionas modelos.
+
+Para verlo en su forma más pura, supón que las $N$ configuraciones tienen el mismo rendimiento real $\mu$ y que sus estimaciones de CV son $\hat s_j = \mu + \sigma Z_j$ con $Z_j$ normales estándar independientes. Lo que reportas es $\max_j \hat s_j$ y su esperanza es
+
+$$
+\E\big[\max_j \hat s_j\big] = \mu + \sigma\,e_N, \qquad e_N = \E\big[\max(Z_1, \dots, Z_N)\big] = \int_{-\infty}^{\infty} z\,N\phi(z)\Phi(z)^{N-1}\dd z,
+$$
+
+que se obtiene de la densidad del máximo de $N$ variables independientes, $N\phi(z)\Phi(z)^{N-1}$ (los <Ref to="m04.order-statistics">estadísticos de orden</Ref>). La <Ref to="m04.maximal-inequality">desigualdad maximal</Ref> gaussiana da la cota $e_N \le \sqrt{2\log N}$: el sesgo crece sin límite, aunque despacio, con el número de cosas que pruebas. Si las configuraciones se parecen, sus errores están correlados: con correlación $\rho$ entre cada par, $\hat s_j = \mu + \sigma(\sqrt{\rho}\,W + \sqrt{1 - \rho}\,Z_j)$, y la parte común $W$ no afecta a cuál gana, así que el sesgo es $\sigma\sqrt{1 - \rho}\,e_N$.
+
+```python run title="El sesgo del mejor de N"
+import numpy as np
+from scipy import integrate, stats
+
+def e_max(N):
+    """E[máximo de N normales estándar independientes]."""
+    f = lambda z: z * N * stats.norm.pdf(z) * stats.norm.cdf(z) ** (N - 1)
+    return integrate.quad(f, -10, 10)[0]
+
+rng = np.random.default_rng(0)
+print("   N    e_N   simulado   sqrt(2 log N)")
+for N in (1, 2, 5, 10, 20, 100):
+    sim = rng.standard_normal((20000, N)).max(1).mean()
+    print(f"{N:4d}  {e_max(N):5.3f}  {sim:8.3f}   {np.sqrt(2 * np.log(N)):8.3f}")
+print(f"\n20 configuraciones de rendimiento 0.80 con sigma = 0.02: E[mejor] = {0.80 + 0.02 * e_max(20):.4f}")
+```
+
+Con 20 configuraciones equivalentes, $e_{20} = 1.867$: la mejor puntuación supera a la verdad en casi dos desviaciones típicas de la CV. Cawley y Talbot (2010) mostraron que este sobreajuste del criterio de selección puede degradar el rendimiento de forma sorprendentemente grande, y que en sus experimentos su efecto era a menudo tan grande como las diferencias de rendimiento entre algoritmos de aprendizaje. Es decir, muchas comparaciones publicadas podrían estar midiendo cuánto se buscó en lugar de qué algoritmo es mejor.
+
+<Definition title="Validación cruzada anidada">
+La <Concept id="m11.nested-cross-validation">validación cruzada anidada</Concept> (nested cross-validation) evalúa el procedimiento completo «buscar la mejor configuración y entrenarla». Tiene dos bucles:
+
+1. **Bucle externo** ($k_{\text{ext}}$ pliegues): para cada pliegue externo $F_f$, separa $\Data \setminus F_f$ y $F_f$.
+2. **Bucle interno**: con $\Data \setminus F_f$ solamente, haz una CV de $k_{\text{int}}$ pliegues de cada una de las $N$ configuraciones y elige la mejor, $c^*_f$. Entrena $c^*_f$ con todo $\Data \setminus F_f$.
+3. Evalúa ese modelo en $F_f$, que no ha intervenido en la elección.
+
+La estimación es la media de los $k_{\text{ext}}$ errores externos. Cuesta $k_{\text{ext}}(N k_{\text{int}} + 1)$ entrenamientos.
+</Definition>
+
+Dos aclaraciones que evitan confusiones frecuentes. La CV anidada no elige *el* modelo: cada pliegue externo puede elegir una configuración distinta, y eso es correcto, porque lo que evalúa es la receta de selección. El modelo que entregas se obtiene aplicando esa receta (la CV interna) a todos los datos. Y la estimación anidada estima, como toda CV, el error esperado de esa receta con muestras de tamaño $n(1 - 1/k_{\text{ext}})$, con todo lo que has visto sobre su varianza.
+
+<Figure title="El sesgo del mejor de N" interactive caption="Modelo explícito: $N$ configuraciones con la misma exactitud real $p$. Sobre $n$ ejemplos de validación, cada configuración acierta cada ejemplo con probabilidad $p$; con probabilidad $\lambda$ copia el acierto «común» del ejemplo, de modo que dos configuraciones aciertan a la vez con correlación $\rho = \lambda^2$. En 250 repeticiones se calculan la mejor de las $N$ puntuaciones (naranja) y la CV anidada (azul), que para cada pliegue externo elige la configuración con mejor exactitud en el resto de ejemplos y la puntúa en ese pliegue. La línea discontinua es la predicción $p + \sigma\sqrt{1 - \rho}\,e_N$ con $\sigma = \sqrt{p(1-p)/n}$. Sube $N$, cambia $n$ y $\lambda$, y comprueba que la anidada se queda en $p$ con cualquier $k$.">
+  <NestedCvBias client:visible />
+</Figure>
+
+El modelo del interactivo no entrena nada: solo sortea aciertos. Por eso el número de pliegues externos no cambia el sesgo de la anidada, que es nulo con cualquier $k$; con un algoritmo de verdad, $k$ mueve además el sesgo pesimista por entrenar con menos datos. Fíjate también en las desviaciones típicas: con los valores iniciales, la anidada es bastante más ancha que el máximo, e incluso que una sola CV (la $\sigma$ de las lecturas). Cada pliegue externo puede elegir una configuración distinta, y los aciertos de un pliegue han servido para elegir la configuración de los demás, así que sus puntuaciones no son independientes. La anidada cambia sesgo por varianza, y por eso tampoco su dispersión entre pliegues es un error típico fiable. En la celda siguiente la búsqueda es real: 10 configuraciones de un pipeline que elige las $m$ mejores variables, con $m \in \{1, 2, 3, 5, 8, 13, 21, 34, 55, 89\}$, sobre datos sin señal.
+
+```python run title="CV anidada desde cero"
+def nested_cv_accuracy(make_model, grid, X, y, k_out=5, k_in=5, seed=0):
+    """Bucle externo para evaluar; en cada pliegue externo, una CV interna (solo con su entrenamiento) elige."""
+    pred = np.empty_like(y)
+    elegidas = []
+    for f, va in enumerate(stratified_naive(y, k_out, seed)):
+        tr = complemento(len(y), va)
+        inner = stratified_naive(y[tr], k_in, seed + 1000 + f)
+        scores = [cv_accuracy(lambda: make_model(g), X[tr], y[tr], inner) for g in grid]
+        best = grid[int(np.argmax(scores))]
+        elegidas.append(best)
+        pred[va] = make_model(best).fit(X[tr], y[tr]).predict(X[va])
+    return (pred == y).mean(), elegidas
+
+make = lambda m: Pipeline([SelectTopK(m), Standardize(), NearestCentroid()])
+grid = [1, 2, 3, 5, 8, 13, 21, 34, 55, 89]
+n, p, reps = 60, 300, 16
+mejor, anidada = [], []
+for r in range(reps):
+    rng = np.random.default_rng(r)
+    X = rng.standard_normal((n, p))
+    y = rng.permutation(np.r_[np.ones(n // 2, int), np.zeros(n - n // 2, int)])
+    folds = stratified_naive(y, 5, seed=r)
+    mejor.append(max(cv_accuracy(lambda: make(g), X, y, folds) for g in grid))
+    acc, elegidas = nested_cv_accuracy(make, grid, X, y, seed=r)
+    anidada.append(acc)
+print(f"mejor puntuación de la búsqueda  {np.mean(mejor):.3f} ± {np.std(mejor):.3f}")
+print(f"CV anidada                        {np.mean(anidada):.3f} ± {np.std(anidada):.3f}")
+print("configuraciones elegidas en los pliegues externos de la última repetición:", elegidas)
+```
+
+Sobre 16 conjuntos sin señal, la mejor puntuación de la búsqueda promedia $0.559$ y la CV anidada $0.473$, a poco más de un error típico ($0.082/\sqrt{16} \approx 0.02$) del 0.5 real. El sesgo medido de la búsqueda, unos 6 puntos, es menor que el que predecirían 10 configuraciones independientes: una exactitud medida sobre 60 ejemplos tiene $\sigma \approx \sqrt{0.25/60} = 0.065$, y $e_{10}\,\sigma \approx 1.539 \cdot 0.065 = 0.10$. La razón es que no son independientes: quedarse con 21 o con 34 variables da casi las mismas predicciones, y la correlación reduce el sesgo por el factor $\sqrt{1 - \rho}$. La última línea muestra que cada pliegue externo puede elegir una $m$ distinta.
+
+## La versión con scikit-learn
+
+Todo lo anterior tiene su equivalente en `sklearn.model_selection`, `sklearn.pipeline` y `sklearn.compose`:
+
+| Desde cero | scikit-learn |
+|---|---|
+| `kfold_indices`, `stratified_naive`, `group_kfold_indices`, `time_series_splits` | `KFold`, `StratifiedKFold`, `GroupKFold`, `TimeSeriesSplit`, `RepeatedStratifiedKFold`, `StratifiedGroupKFold` |
+| `Pipeline` | `Pipeline` / `make_pipeline`, y `ColumnTransformer` para tratar columnas distintas de forma distinta |
+| `SelectTopK`, `Standardize`, `NearestCentroid` | `SelectKBest(f_classif)`, `StandardScaler`, `NearestCentroid` |
+| `MEstimateEncoder` | `TargetEncoder` (con cross-fitting en `fit_transform`), `OneHotEncoder`, `OrdinalEncoder` |
+| `cv_accuracy` | `cross_val_score`, `cross_validate`, `cross_val_predict` |
+| `nested_cv_accuracy` | `cross_val_score(GridSearchCV(...))` |
+
+Primero, la comprobación de que nuestra implementación hace lo mismo. Para dos clases, el estadístico F de `f_classif` es $F = (n - 2)\,r^2/(1 - r^2)$, creciente en $\abs{r}$, así que elige las mismas variables que nuestro `SelectTopK`; y `cross_val_predict` acepta una lista de pares (entrenamiento, validación), de modo que podemos darle exactamente nuestros pliegues.
+
+```python run title="La misma CV con scikit-learn"
+from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.model_selection import GroupKFold, TimeSeriesSplit, cross_val_predict
+from sklearn.neighbors import NearestCentroid as SkNearestCentroid
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+rng = np.random.default_rng(7)
+n, p, m = 62, 2000, 10
+X = rng.standard_normal((n, p))
+y = rng.permutation(np.r_[np.ones(31, int), np.zeros(31, int)])
+cv_list = [(complemento(n, va), va) for va in stratified_naive(y, 5, seed=0)]
+
+nuestro = np.empty(n, int)
+for tr, va in cv_list:
+    nuestro[va] = Pipeline([SelectTopK(m), Standardize(), NearestCentroid()]).fit(X[tr], y[tr]).predict(X[va])
+sk = cross_val_predict(make_pipeline(SelectKBest(f_classif, k=m), StandardScaler(), SkNearestCentroid()), X, y, cv=cv_list)
+print("mismas predicciones que scikit-learn:", np.array_equal(nuestro, sk), "  exactitud", round((sk == y).mean(), 3))
+
+grupos = rng.integers(0, 12, n)
+iguales_g = all(np.array_equal(np.sort(va), vb)
+                for (_, va), vb in zip(GroupKFold(5).split(X, y, grupos), group_kfold_indices(grupos, 5)))
+iguales_t = all(np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+                for a, b in zip(TimeSeriesSplit(5, gap=2, max_train_size=20).split(X), time_series_splits(n, 5, gap=2, max_train=20)))
+print("GroupKFold coincide:", iguales_g, "  TimeSeriesSplit coincide:", iguales_t)
+```
+
+Ahora un problema con señal y con todos los tipos de columna: dos numéricas (una con un 10 % de huecos), una nominal de 3 niveles, una ordinal (talla S, M, L) y un código de 400 niveles con efecto real pero ruidoso. `ColumnTransformer` aplica a cada grupo de columnas su propio pipeline. Comparamos el `TargetEncoder` de scikit-learn, que en `fit_transform` hace cross-fitting (con `StratifiedKFold` de 5 pliegues para un objetivo binario), con un envoltorio que lo usa mal: `fit` y después `transform` sobre las mismas filas. Medimos en un conjunto de prueba aparte, que no interviene en nada.
+
+```python run title="ColumnTransformer y target encoding con y sin cross-fitting"
+import warnings
+import pandas as pd
+from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, TargetEncoder
+warnings.filterwarnings("ignore", category=FutureWarning)   # versiones recientes avisan de cambios en TargetEncoder
+
+def datos(n, seed):
+    rng = np.random.default_rng(seed)
+    efecto_codigo = np.random.default_rng(999).normal(0, 0.6, 400)     # el efecto real de cada código
+    df = pd.DataFrame({
+        "x1": rng.normal(size=n), "x2": rng.normal(size=n),
+        "color": rng.choice(["rojo", "verde", "azul"], n),
+        "talla": rng.choice(["S", "M", "L"], n),
+        "codigo": rng.integers(0, 400, n).astype(str),
+    })
+    logit = (0.8 * df.x1 - 0.5 * df.x2 + df.color.map({"rojo": 0.4, "verde": 0.0, "azul": -0.4})
+             + df.talla.map({"S": -0.5, "M": 0.0, "L": 0.5}) + efecto_codigo[df.codigo.astype(int)])
+    y = (rng.uniform(size=n) < 1 / (1 + np.exp(-logit))).astype(int).to_numpy()
+    df.loc[rng.uniform(size=n) < 0.1, "x1"] = np.nan
+    return df, y
+
+class SinCrossFit(BaseEstimator, TransformerMixin):
+    """TargetEncoder usado mal: fit y luego transform sobre las mismas filas."""
+    def fit(self, X, y):
+        self.te_ = TargetEncoder(random_state=0).fit(X, y)
+        return self
+    def transform(self, X):
+        return self.te_.transform(X)
+
+def preproc(te):
+    return ColumnTransformer([
+        ("num", make_pipeline(SimpleImputer(strategy="median"), StandardScaler()), ["x1", "x2"]),
+        ("nom", OneHotEncoder(handle_unknown="ignore"), ["color"]),
+        ("ord", OrdinalEncoder(categories=[["S", "M", "L"]]), ["talla"]),
+        ("alta", te, ["codigo"]),
+    ])
+
+df, y = datos(1500, 0)
+Xtr, Xte, ytr, yte = train_test_split(df, y, test_size=0.5, random_state=0, stratify=y)
+cv5 = StratifiedKFold(5, shuffle=True, random_state=0)
+for nombre, te in [("con cross-fitting", TargetEncoder(random_state=0)), ("sin cross-fitting", SinCrossFit())]:
+    pipe = make_pipeline(preproc(te), LogisticRegression(max_iter=1000))
+    r = cross_validate(pipe, Xtr, ytr, cv=cv5, scoring="roc_auc", return_train_score=True)
+    pipe.fit(Xtr, ytr)
+    auc = roc_auc_score(yte, pipe.predict_proba(Xte)[:, 1])
+    print(f"{nombre:18s} AUC entrenamiento {r['train_score'].mean():.3f}   CV {r['test_score'].mean():.3f}   "
+          f"prueba {auc:.3f}   coeficiente del código {pipe[-1].coef_[0][-1]:.2f}")
+```
+
+Con cross-fitting: AUC de entrenamiento $0.817$, de CV $0.753$ y de prueba $0.709$, y el código recibe un coeficiente de $0.74$. Sin cross-fitting: entrenamiento $0.954$, CV $0.671$ y prueba $0.605$, con un coeficiente de $6.26$ para el código. El modelo ha confiado ocho veces más en una columna que, en las filas de entrenamiento, contenía su propia etiqueta, y lo paga con 10 puntos de AUC en datos nuevos. La CV lo detecta (0.671 frente a 0.753): no hay fuga en la evaluación, hay un modelo peor. Que la prueba quede de 4 a 7 puntos por debajo de la CV en ambos casos no es un fallo de la CV: la CV estima el error medio de la receta, y el modelo concreto entrenado con estas 750 filas, medido en otras 750 concretas, se desvía de esa media. Es la diferencia entre $\mathrm{Err}$ y $\mathrm{Err}_{XY}$ en directo; lo que sí es robusto es el orden y el tamaño de la diferencia entre las dos variantes. Fíjate en el detalle que hace correcto el pipeline de scikit-learn: `Pipeline.fit` llama a `fit_transform` en cada paso intermedio, y `TargetEncoder.fit_transform` hace cross-fitting, mientras que `fit(X, y).transform(X)` no lo hace. La documentación lo advierte; son dos llamadas que en cualquier otro transformador darían lo mismo.
+
+Por último, la CV anidada con scikit-learn es una línea: un `GridSearchCV` es un estimador, y `cross_val_score` lo reajusta (búsqueda incluida) en cada pliegue externo.
+
+```python run title="CV anidada con GridSearchCV dentro de cross_val_score"
+from sklearn.model_selection import GridSearchCV, cross_val_score
+
+pipe = make_pipeline(preproc(TargetEncoder(random_state=0)), LogisticRegression(max_iter=1000))
+grid = GridSearchCV(pipe, {"logisticregression__C": [0.01, 0.1, 1, 10]},
+                    cv=StratifiedKFold(5, shuffle=True, random_state=1), scoring="roc_auc")
+grid.fit(Xtr, ytr)
+anidada = cross_val_score(grid, Xtr, ytr, cv=StratifiedKFold(5, shuffle=True, random_state=2), scoring="roc_auc")
+print(f"mejor puntuación de la rejilla {grid.best_score_:.3f} (C = {grid.best_params_['logisticregression__C']})")
+print(f"CV anidada {anidada.mean():.3f}   por pliegue {np.round(anidada, 3)}")
+```
+
+Aquí la rejilla tiene solo 4 valores, muy correlados entre sí, y el sesgo optimista es pequeño: $0.752$ frente a $0.748$. No siempre será así; con rejillas grandes, búsquedas aleatorias largas o muchas decisiones de preprocesado probadas a mano, el sesgo crece como $e_N$. La lección siguiente, sobre <Ref to="m11.validation-overfitting">ajuste de hiperparámetros</Ref>, vuelve sobre esto con búsquedas de verdad.
+
+## Errores típicos
+
+<Warning title="Ajustar el escalado, la imputación o la selección antes de dividir">
+Toda transformación con parámetros estimados de los datos (medias, desviaciones, cuantiles, vocabularios, componentes principales, variables seleccionadas, codificaciones) va dentro del pipeline, y el pipeline entero se pasa a la CV. Las que miran $y$, como la selección o el target encoding, pueden convertir ruido en un 90 % de exactitud; las que no la miran suelen hacer menos daño, pero no hay ninguna razón para arriesgarse.
+</Warning>
+
+<Warning title="Usar k-fold aleatorio con datos temporales o agrupados">
+Si en producción verás el futuro o unidades nuevas, la validación debe estar en el futuro de su entrenamiento o en unidades que no aparecen en él. Con datos agrupados, k-fold aleatorio puede dar un 100 % sin señal; con series autocorreladas, un $R^2$ de 0.97 entre dos paseos independientes.
+</Warning>
+
+<Warning title="Reportar la mejor puntuación de GridSearchCV como rendimiento futuro">
+`best_score_` es el máximo de $N$ estimaciones ruidosas y está sesgado hacia arriba en unas $\sigma\sqrt{1 - \rho}\,e_N$. Para reportar, usa CV anidada o un conjunto de prueba que no haya intervenido en ninguna decisión.
+</Warning>
+
+<Warning title="Calcular intervalos tratando los pliegues como independientes">
+Los conjuntos de entrenamiento se solapan y los errores de los pliegues están correlados: la varianza de la CV no tiene estimador insesgado y el de libro la infravalora. En el ejemplo lineal, el intervalo nominal del 95 % cubría el 84 %.
+</Warning>
+
+<Warning title="Target encoding sin cross-fitting">
+Codificar con todos los datos antes de la CV es una fuga en la evaluación; codificar las filas de entrenamiento con sus propias etiquetas, aunque sea dentro del pipeline, enseña al modelo a confiar en una columna que en producción vale mucho menos. Usa `TargetEncoder` dentro de un `Pipeline` (que llama a `fit_transform`), o cross-fitting a mano.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="imagenes-paciente" title="Imágenes médicas" difficulty={1} question="Tienes 5000 radiografías de 800 pacientes (varias por paciente) y quieres estimar cómo funcionará tu clasificador con pacientes nuevos. ¿Qué partición usas para la validación cruzada?" options={["k-fold aleatorio sobre las imágenes.", "k-fold estratificado por clase sobre las imágenes.", "GroupKFold con el paciente como grupo.", "LOOCV sobre las imágenes, que aprovecha al máximo los datos."]} answer={2} optionNotes={["Las imágenes de un mismo paciente acabarán a ambos lados de la partición, y el modelo podrá acertar reconociendo al paciente (su anatomía, su escáner) en lugar de la enfermedad. La estimación será optimista.", "Estratificar arregla las proporciones de clase, pero no impide que un paciente esté en entrenamiento y validación a la vez: la fuga por paciente sigue intacta.", "Correcto: todas las imágenes de un paciente van al mismo pliegue, así que cada pliegue de validación contiene solo pacientes que el modelo no ha visto, que es la situación del despliegue. Si además hay desequilibrio de clases, StratifiedGroupKFold intenta conservar las proporciones.", "Dejar fuera una imagen deja en entrenamiento las demás imágenes del mismo paciente: es el caso extremo de la fuga por grupos, además de costar 5000 entrenamientos."]} explanation="La partición debe imitar la relación entre entrenamiento y despliegue. Aquí el despliegue son pacientes nuevos, así que la unidad de partición es el paciente." />
+
+<Quiz id="que-estima-cv" title="¿Qué estima la CV?" difficulty={2} question="Ajustas un modelo con tus $n$ datos y calculas su CV de 10 pliegues. ¿Qué estima mejor ese número?" options={[String.raw`El error del modelo concreto que has entrenado con todos los datos, $\mathrm{Err}_{XY}$.`, String.raw`El error esperado del procedimiento de entrenamiento sobre muestras de tamaño parecido, $\mathrm{Err}$.`, "El error de Bayes del problema.", "El error de entrenamiento del modelo."]} answer={1} optionNotes={["Es lo que querrías, pero Bates, Hastie y Tibshirani muestran que la CV apenas está correlada con él: en el ejemplo lineal de la lección, la correlación entre ambos fue de $+0.016$.", String.raw`Correcto: la CV promedia modelos entrenados con muestras de unos $0.9\,n$ datos y estima el error medio de la receta en muestras de ese tamaño (con un ligero sesgo pesimista por usar $0.9\,n$ en vez de $n$).`, "El error de Bayes es el mínimo alcanzable por cualquier predictor. La CV mide un algoritmo concreto con datos finitos, que en general está por encima.", "Cada ejemplo se evalúa con un modelo que no lo ha visto, precisamente para no medir el error de entrenamiento."]} explanation="La CV es un termómetro del procedimiento, no del modelo concreto: estima $\mathrm{Err}(n(1-1/k))$, y su varianza es la de la muestra, no la de la partición." />
+
+<Quiz id="taxonomia-fugas" title="¿Fuga o no?" difficulty={2} question="¿Cuáles de estos procedimientos introducen una fuga en la estimación de la CV?" options={["Imputar los huecos con la mediana de todo el conjunto y después hacer la CV.", "Ajustar un StandardScaler dentro de un Pipeline que se pasa a cross_val_score.", "Predecir si una transacción es fraudulenta usando la variable «importe devuelto al cliente», que el banco rellena tras investigar el fraude.", "Hacer CV de 5 pliegues aleatorios en un conjunto de fotos de productos en el que cada producto aparece fotografiado desde varios ángulos, para un modelo que reconocerá productos nuevos.", "Elegir la mejor de 50 configuraciones por su CV y reportar después la CV anidada de ese procedimiento de búsqueda."]} answer={[0, 2, 3]} optionNotes={["Fuga (L1.2): la mediana se calcula con filas de validación. Es leve porque no mira $y$, pero el procedimiento es incorrecto; un SimpleImputer dentro del pipeline lo evita.", "No es una fuga: el escalador se reajusta con el entrenamiento de cada pliegue, que es justo lo que hace el pipeline.", "Fuga de variable ilegítima (L2): el valor no existe en el momento en que hay que decidir si la transacción es fraudulenta, y el modelo la usará como si fuera la respuesta.", "Fuga por dependencia (L3.2): las fotos de un mismo producto acaban a ambos lados y el modelo las reconoce por similitud. Hay que partir por producto.", "No es una fuga: la CV anidada evalúa la búsqueda completa, así que la selección no sesga la estimación. Lo que sí sería una fuga es reportar la mejor de las 50 puntuaciones."]} explanation="Pregunta siempre dos cosas: ¿algún parámetro se ha calculado con filas de validación?, y ¿alguna variable o alguna unidad lleva información que no estará disponible, o no será nueva, en el despliegue?" />
+
+<NumericExercise id="mejor-de-20" title="El mejor de 20" difficulty={2} question="Pruebas 20 configuraciones cuyo rendimiento real es el mismo, $0.80$. Sus estimaciones de CV son independientes y tienen desviación típica $0.02$. ¿Cuál es aproximadamente el valor esperado de la mejor puntuación?" answer={0.8373} rtol={0.0015} hints={[String.raw`El máximo de $N$ normales independientes $\Normal(\mu, \sigma^2)$ tiene esperanza $\mu + \sigma\,e_N$, donde $e_N$ es la esperanza del máximo de $N$ normales estándar.`, "Calcúlala con la integral de la lección o búscala en la tabla de la celda «El sesgo del mejor de N»."]} solution="$\mathbb{E}[\max] = 0.80 + 0.02\cdot e_{20} = 0.80 + 0.02\cdot 1.8675 \approx 0.837$. La mejor configuración aparenta 3.7 puntos más de los que tiene. Con correlación $\rho$ entre las estimaciones el sesgo sería $0.02\sqrt{1-\rho}\cdot 1.8675$, menor." commonMistakes={{ "0.8": "Esa es la exactitud real de todas, no la esperanza de la mayor de sus estimaciones: el máximo de 20 variables ruidosas está sesgado hacia arriba.", "0.8490": String.raw`Has usado la cota $\sqrt{2\log 20} \approx 2.45$, que es una cota superior de $e_{20}$, no su valor.`, "0.8392": "Has usado $1.96$, el cuantil del 97.5 % de una normal, que no tiene que ver con el máximo de 20." }} />
+
+<NumericExercise id="peso-propia-etiqueta" title="Cuánto pesa la propia etiqueta" difficulty={2} question="Codificas una variable categórica con el m-estimate con suavizado $a = 2$, usando todas las filas. Un nivel tiene $n_c = 3$ filas. Si la etiqueta binaria de una de esas filas pasa de 0 a 1 (y nada más cambia salvo la media global, que con miles de filas consideras fija), ¿cuánto cambia la codificación de esa fila?" answer={0.2} rtol={1e-6} hints={[String.raw`Escribe $\mathrm{enc}(c) = (\sum_{i: c_i = c} y_i + a\bar y)/(n_c + a)$ y mira qué término depende de $y_i$.`, "Solo cambia una de las $n_c$ etiquetas del numerador."]} solution="El numerador sube en 1 y el denominador es $n_c + a = 5$, así que la codificación sube $1/5 = 0.2$. Es el peso de la propia etiqueta en su codificación: con $n_c = 1$ y $a = 1$ sería $0.5$, y la codificación separaría las clases perfectamente. El cross-fitting lo reduce a 0 para las filas de entrenamiento." commonMistakes={{ "0.3333333333": "Has olvidado el suavizado en el denominador: es $n_c + a = 5$, no $n_c = 3$.", "0.5": "Ese sería el peso con $n_c + a = 2$, por ejemplo una sola fila y $a = 1$.", "1": "Una etiqueta no fija la codificación entera: se promedia con las otras dos filas y con $a$ veces la media global." }} />
+
+<ProofExercise id="sin-estimador-insesgado" title="Ningún estimador cuadrático insesgado" difficulty={3} statement="Sea $\widehat{\mathrm{CV}} = \frac{1}{n}\sum_i e_i$ con $k$ pliegues de tamaño $m = n/k$, $\mathbb{E}e_i = \mu$ y la estructura de covarianzas $(\sigma^2, \omega, \gamma)$ de la lección. No existe ninguna forma cuadrática $\hat\theta = \sum_{i,j} W_{ij}e_ie_j$ que sea un estimador insesgado de $\mathrm{Var}(\widehat{\mathrm{CV}})$ para todos los valores posibles de $(\mu, \sigma^2, \omega, \gamma)$." setup="Recuerda que $\mathrm{Var}(\widehat{\mathrm{CV}}) = \frac{\sigma^2}{n} + \frac{m-1}{n}\omega + \frac{n-m}{n}\gamma$." steps={[
+  { prompt: String.raw`¿Cuánto vale $\E[e_ie_j]$?`, options: [String.raw`$\Cov(e_i, e_j) + \mu^2$: es decir, $\sigma^2 + \mu^2$ si $i = j$, $\omega + \mu^2$ si están en el mismo pliegue y $\gamma + \mu^2$ si no.`, String.raw`$\Cov(e_i, e_j)$, porque las esperanzas se cancelan.`, String.raw`$\mu^2$ si $i \neq j$, porque los errores de ejemplos distintos son independientes.`], answer: 0, optionNotes: [String.raw`Correcto: $\E[e_ie_j] = \Cov(e_i, e_j) + \E e_i\,\E e_j$.`, String.raw`Las esperanzas no se cancelan: $\E[e_ie_j]$ es un momento no centrado.`, String.raw`Justo lo contrario de lo que pasa en la CV: los errores comparten modelo (dentro de un pliegue) o datos de entrenamiento (entre pliegues), y por eso $\omega, \gamma \neq 0$.`] },
+  { prompt: String.raw`Llama $a = \sum_i W_{ii}$, $b = \sum W_{ij}$ sobre los pares $i \neq j$ del mismo pliegue y $c = \sum W_{ij}$ sobre los pares de pliegues distintos. ¿Cuánto vale $\E\hat\theta$?`, options: [String.raw`$a(\sigma^2 + \mu^2) + b(\omega + \mu^2) + c(\gamma + \mu^2)$.`, String.raw`$a\sigma^2 + b\omega + c\gamma$.`, String.raw`$(a + b + c)\,\mu^2$.`], answer: 0, optionNotes: [String.raw`Correcto: por linealidad de la esperanza, agrupando los pares según su tipo.`, String.raw`Te has dejado los $\mu^2$ de cada momento no centrado.`, String.raw`Esa es solo la parte en $\mu^2$.`] },
+  { prompt: String.raw`¿Qué exige que $\E\hat\theta = \Var(\widehat{\mathrm{CV}})$ para todos los $(\mu, \sigma^2, \omega, \gamma)$?`, options: [String.raw`Igualar coeficientes: $a = 1/n$, $b = (m-1)/n$, $c = (n-m)/n$ y, para que no quede término en $\mu^2$, $a + b + c = 0$.`, String.raw`Solo $a = 1/n$, porque $\omega$ y $\gamma$ son pequeños.`, String.raw`$a + b + c = 1$, para que el estimador sea una media.`], answer: 0, optionNotes: [String.raw`Correcto: una igualdad entre funciones lineales de $(\sigma^2, \omega, \gamma, \mu^2)$ que vale para todos sus valores exige coeficientes iguales; la varianza no depende de $\mu$.`, String.raw`Insesgado significa exacto en esperanza para todas las distribuciones, no aproximado; además, $\omega$ y $\gamma$ pesan $(m-1)/n$ y $(n-m)/n$, que no son pequeños.`, String.raw`No se busca una media: la varianza no tiene término en $\mu^2$, así que su coeficiente total debe ser 0.`] },
+  { prompt: "¿Dónde está la contradicción?", options: [String.raw`$a + b + c = \frac{1}{n} + \frac{m-1}{n} + \frac{n-m}{n} = 1 \neq 0$.`, String.raw`En que $b$ y $c$ deberían ser negativos.`, String.raw`En que $W$ no puede ser simétrica.`], answer: 0, optionNotes: [String.raw`Exacto: los coeficientes que exige la varianza suman 1, y los que exige la ausencia de $\mu^2$ suman 0.`, String.raw`El signo de $b$ y $c$ no está restringido; la contradicción está en su suma.`, String.raw`Cualquier forma cuadrática puede escribirse con $W$ simétrica sin cambiar su valor.`] }
+]} conclusion="Ninguna forma cuadrática en los errores es insesgada para la varianza de la CV en todas las distribuciones. Bengio y Grandvalet (2004) demuestran el resultado sin restringirse a formas cuadráticas. La raíz es que la CV da un único reparto de $n$ errores, y con un solo reparto no se pueden separar las tres fuentes de covarianza de la media." />
+
+<CodeExercise id="stratified-kfold" title="k-fold estratificado de verdad" difficulty={2} prompt="Implementa `stratified_kfold_indices(y, k, seed)`, que devuelva una lista de `k` arrays de índices de validación tales que: (1) entre todos cubren `0..n-1` sin repetir; (2) para cada clase, el número de ejemplos de esa clase en dos pliegues cualesquiera difiere como mucho en 1; (3) los tamaños de dos pliegues cualesquiera difieren como mucho en 1; (4) la asignación es aleatoria y reproducible con `np.random.default_rng(seed)`. El reparto ingenuo de la lección, que empieza cada clase en el pliegue 0, cumple (2) pero no (3). Las etiquetas pueden ser de cualquier tipo comparable (enteros, cadenas)." starter={`import numpy as np
+
+def stratified_kfold_indices(y, k, seed=0):
+    """Lista de k arrays de índices de validación, estratificados por clase y de tamaños equilibrados."""
+    y = np.asarray(y)
+    rng = np.random.default_rng(seed)
+    # tu código
+    return []`} tests={`import numpy as np
+
+def _check(y, k, seed):
+    y = np.asarray(y)
+    folds = stratified_kfold_indices(y, k, seed)
+    assert len(folds) == k, f"esperaba {k} pliegues, hay {len(folds)}"
+    todos = np.concatenate([np.asarray(f, dtype=int) for f in folds])
+    assert len(todos) == len(y) and np.array_equal(np.sort(todos), np.arange(len(y))), "los pliegues deben cubrir 0..n-1 sin repetir"
+    tam = [len(f) for f in folds]
+    assert max(tam) - min(tam) <= 1, f"tamaños desequilibrados: {tam}"
+    for c in np.unique(y):
+        cuenta = [int((y[np.asarray(f, dtype=int)] == c).sum()) for f in folds]
+        assert max(cuenta) - min(cuenta) <= 1, f"la clase {c!r} está mal repartida: {cuenta}"
+    return folds
+
+def test_binario():
+    "Dos clases desequilibradas"
+    y = np.r_[np.ones(9, int), np.zeros(21, int)]
+    _check(np.random.default_rng(1).permutation(y), 5, 0)
+
+def test_muchas_clases():
+    "Tres clases de 7: el reparto ingenuo da tamaños 6, 6, 3, 3, 3"
+    _check(np.repeat([0, 1, 2], 7), 5, 3)
+    _check(np.repeat(["a", "b", "c", "d"], [5, 3, 3, 2]), 4, 0)
+
+def test_reproducible_y_aleatorio():
+    "Misma semilla, mismo reparto; semillas distintas, repartos distintos"
+    y = np.r_[np.ones(20, int), np.zeros(40, int)]
+    a = [np.sort(f) for f in stratified_kfold_indices(y, 5, 0)]
+    b = [np.sort(f) for f in stratified_kfold_indices(y, 5, 0)]
+    c = [np.sort(f) for f in stratified_kfold_indices(y, 5, 1)]
+    assert all(np.array_equal(u, v) for u, v in zip(a, b)), "con la misma semilla debe salir el mismo reparto"
+    assert not all(np.array_equal(u, v) for u, v in zip(a, c)), "con otra semilla el reparto debería cambiar"
+
+def test_aleatorios():
+    "Muchos casos aleatorios"
+    g = np.random.default_rng(0)
+    for _ in range(100):
+        n = int(g.integers(10, 80)); k = int(g.integers(2, 8)); C = int(g.integers(2, 5))
+        _check(g.integers(0, C, n), k, int(g.integers(0, 1000)))
+`} solution={`import numpy as np
+
+def stratified_kfold_indices(y, k, seed=0):
+    y = np.asarray(y)
+    rng = np.random.default_rng(seed)
+    orden = []
+    for c in np.unique(y):                      # cada clase, barajada, una detrás de otra
+        orden.extend(rng.permutation(np.flatnonzero(y == c)).tolist())
+    folds = [[] for _ in range(k)]
+    for j, i in enumerate(orden):               # turno continuo: no se reinicia al cambiar de clase
+        folds[j % k].append(i)
+    return [np.sort(np.array(f, dtype=int)) for f in folds]`} hints={[String.raw`Si repartes por turnos una lista de $n$ índices, los pliegues reciben $\lfloor n/k \rfloor$ o $\lceil n/k \rceil$ elementos.`, "Si en esa lista los índices de cada clase están en posiciones consecutivas, ¿cuántos de una misma clase puede recibir cada pliegue?", "Baraja dentro de cada clase, concatena las clases y reparte por turnos sin volver al pliegue 0 al cambiar de clase."]} />
+
+<CodeExercise id="target-encoder-crossfit" title="Target encoder con cross-fitting" difficulty={3} prompt="Completa la clase `CrossFitTargetEncoder(a, k, seed)` para una sola columna categórica (array 1-D de valores hashables) y un objetivo binario o real. `fit_transform(cats, y)` debe devolver la codificación de las filas de entrenamiento con cross-fitting: parte las filas con `perm = np.random.default_rng(seed).permutation(n)` y asigna la posición `j` de `perm` al trozo `j % k`; cada fila se codifica con el m-estimate $(\sum y + a\bar y)/(n_c + a)$ calculado solo con las filas de los otros trozos (incluida su media $\bar y$). Además debe guardar los estadísticos de todas las filas para que `transform(cats)` codifique datos nuevos con el m-estimate de todo el entrenamiento, y los niveles no vistos con la media global. El código inicial es la versión con fuga." starter={`import numpy as np
+
+class CrossFitTargetEncoder:
+    def __init__(self, a=1.0, k=5, seed=0):
+        self.a, self.k, self.seed = a, k, seed
+
+    def _stats(self, cats, y):
+        g = float(np.mean(y))
+        sums, counts = {}, {}
+        for c, v in zip(cats, y):
+            sums[c] = sums.get(c, 0.0) + v
+            counts[c] = counts.get(c, 0) + 1
+        enc = {c: (sums[c] + self.a * g) / (counts[c] + self.a) for c in sums}
+        return enc, g
+
+    def fit_transform(self, cats, y):
+        cats, y = np.asarray(cats), np.asarray(y, dtype=float)
+        self.enc_, self.g_ = self._stats(cats, y)
+        return self.transform(cats)          # FUGA: cada fila se codifica con su propia etiqueta
+
+    def transform(self, cats):
+        return np.array([self.enc_.get(c, self.g_) for c in np.asarray(cats)])`} tests={`import numpy as np
+
+def _datos(seed=0, n=120, L=15):
+    g = np.random.default_rng(seed)
+    return g.integers(0, L, n).astype(str), g.integers(0, 2, n).astype(float)
+
+def test_no_usa_su_propia_etiqueta():
+    "Cambiar la etiqueta de una fila no cambia su codificación de entrenamiento"
+    cats, y = _datos()
+    base = CrossFitTargetEncoder(a=2.0, k=5, seed=0).fit_transform(cats, y)
+    for i in [0, 7, 33, 90]:
+        y2 = y.copy(); y2[i] = 1 - y2[i]
+        e2 = CrossFitTargetEncoder(a=2.0, k=5, seed=0).fit_transform(cats, y2)
+        assert abs(e2[i] - base[i]) < 1e-12, f"la fila {i} cambia de {base[i]:.4f} a {e2[i]:.4f} al cambiar su propia etiqueta"
+
+def test_formula_fuera_de_pliegue():
+    "Cada fila se codifica con el m-estimate de las filas de los otros trozos"
+    cats, y = _datos(1)
+    a, k, seed = 1.5, 4, 3
+    enc = CrossFitTargetEncoder(a=a, k=k, seed=seed).fit_transform(cats, y)
+    n = len(y)
+    trozo = np.empty(n, int); trozo[np.random.default_rng(seed).permutation(n)] = np.arange(n) % k
+    for i in range(0, n, 11):
+        otros = trozo != trozo[i]
+        g = y[otros].mean()
+        same = otros & (cats == cats[i])
+        esperado = (y[same].sum() + a * g) / (same.sum() + a)
+        assert abs(enc[i] - esperado) < 1e-10, f"fila {i}: {enc[i]:.6f} en lugar de {esperado:.6f}"
+
+def test_transform_con_todo_el_entrenamiento():
+    "transform usa todas las filas y la media global para niveles nuevos"
+    cats = np.array(["a", "a", "b", "b", "b", "c"])
+    y = np.array([1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
+    te = CrossFitTargetEncoder(a=1.0, k=3, seed=0)
+    te.fit_transform(cats, y)
+    out = te.transform(np.array(["a", "b", "zzz"]))
+    g = y.mean()
+    assert np.allclose(out, [(1 + g) / 3, (2 + g) / 4, g]), f"transform devuelve {out}"
+
+def test_ruido_no_separa():
+    "Con un código sin señal, la codificación de entrenamiento no separa las clases"
+    g = np.random.default_rng(5)
+    cats = g.integers(0, 300, 400).astype(str); y = g.integers(0, 2, 400).astype(float)
+    enc = CrossFitTargetEncoder(a=1.0, k=5, seed=0).fit_transform(cats, y)
+    dif = enc[y == 1].mean() - enc[y == 0].mean()
+    assert abs(dif) < 0.1, f"la diferencia de medias entre clases es {dif:.3f}: la codificación contiene la etiqueta"
+`} solution={`import numpy as np
+
+class CrossFitTargetEncoder:
+    def __init__(self, a=1.0, k=5, seed=0):
+        self.a, self.k, self.seed = a, k, seed
+
+    def _stats(self, cats, y):
+        g = float(np.mean(y))
+        sums, counts = {}, {}
+        for c, v in zip(cats, y):
+            sums[c] = sums.get(c, 0.0) + v
+            counts[c] = counts.get(c, 0) + 1
+        enc = {c: (sums[c] + self.a * g) / (counts[c] + self.a) for c in sums}
+        return enc, g
+
+    def fit_transform(self, cats, y):
+        cats, y = np.asarray(cats), np.asarray(y, dtype=float)
+        n = len(y)
+        trozo = np.empty(n, int)
+        trozo[np.random.default_rng(self.seed).permutation(n)] = np.arange(n) % self.k
+        out = np.empty(n)
+        for t in range(self.k):
+            dentro, fuera = trozo == t, trozo != t
+            enc, g = self._stats(cats[fuera], y[fuera])
+            out[dentro] = [enc.get(c, g) for c in cats[dentro]]
+        self.enc_, self.g_ = self._stats(cats, y)   # para datos nuevos: todo el entrenamiento
+        return out
+
+    def transform(self, cats):
+        return np.array([self.enc_.get(c, self.g_) for c in np.asarray(cats)])`} hints={["Construye un array `trozo` con el trozo de cada fila: `trozo[perm] = np.arange(n) % k`.", "Para cada trozo, calcula los estadísticos con las filas de los demás trozos y codifica con ellos las de este trozo; un nivel que no aparece fuera del trozo recibe la media de las filas de fuera.", "No olvides guardar `enc_` y `g_` de todas las filas para `transform`."]} />
+
+## Resumen
+
+<KeyIdea>Una estimación de rendimiento solo es honrada si cada decisión que la produce (preprocesado, selección de variables, codificación, elección de hiperparámetros) se toma sin mirar los datos con los que se evalúa, y si la partición imita la relación entre los datos de entrenamiento y los del despliegue.</KeyIdea>
+
+- La CV de $k$ pliegues valida cada ejemplo una vez con un modelo que no lo ha visto. Tiene un sesgo pesimista por entrenar con $n(1-1/k)$ datos; $k = 5$ o $10$ es un buen compromiso, y LOOCV es barata en modelos lineales.
+- La CV estima el error esperado del procedimiento, $\mathrm{Err}$, no el del modelo que entregas, $\mathrm{Err}_{XY}$: en el ejemplo lineal su correlación con este fue prácticamente nula.
+- Su varianza tiene tres componentes ($\sigma^2$, $\omega$, $\gamma$) y no admite estimador insesgado universal; el ingenuo la infravalora y los intervalos de libro no cubren. Repetir la CV solo quita la parte debida a la partición.
+- Estratifica en clasificación, agrupa cuando hay varias muestras por unidad y respeta el tiempo cuando predices el futuro. Con grupos o series, el k-fold aleatorio puede dar resultados espectaculares sin ninguna señal.
+- Las fugas más comunes (preprocesado o selección con todos los datos, variables ilegítimas, duplicados, información del futuro) se evitan con pipelines que se reajustan dentro de cada pliegue y con una auditoría de cada variable.
+- El target encoding necesita cross-fitting incluso dentro del pipeline; `TargetEncoder.fit_transform` lo hace y `fit(...).transform(...)` no.
+- La mejor puntuación de una búsqueda está sesgada en unas $\sigma\sqrt{1-\rho}\,e_N$; la CV anidada evalúa la búsqueda completa y elimina ese sesgo.

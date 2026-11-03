@@ -1,0 +1,1561 @@
+---
+lesson: m10-l13
+status: completa
+---
+
+import DpllTDialogue from '@/widgets/m10/l13/DpllTDialogue';
+import CongruenceClosure from '@/widgets/m10/l13/CongruenceClosure';
+import DifferenceGraph from '@/widgets/m10/l13/DifferenceGraph';
+import SimplexBounds from '@/widgets/m10/l13/SimplexBounds';
+
+## Motivación: cuando los booleanos no bastan
+
+En la lección anterior construiste un <Ref to="m10-l12">CDCL</Ref>: un motor capaz de decidir fórmulas con millones de cláusulas. Pero las preguntas que de verdad interesan casi nunca vienen en cláusulas. Vienen así:
+
+- **¿Puede desbordar esta reserva de memoria?** En C, `malloc(n * 4)` reserva menos de lo pedido si `n * 4` da la vuelta en 32 bits. La pregunta es si existe un `n` con $n > 0$ y $4n \bmod 2^{32} < n$. Es aritmética de enteros de máquina.
+- **¿Cabe este calendario?** Unas tareas con duraciones, precedencias y una sola máquina, con todas terminadas antes de un plazo. Es aritmética lineal sobre los instantes de inicio, con disyunciones («A antes que B, o B antes que A»).
+- **¿Son equivalentes estos dos programas?** Un compilador ha eliminado una subexpresión común. Para validar la traducción no hace falta saber qué hace la multiplicación: basta con que sea una función, de modo que argumentos iguales den resultados iguales.
+- **¿Puede esta red neuronal dar la salida equivocada en una región de entradas?** Es aritmética lineal real con restricciones ReLU, y es lo que resuelve Reluplex ([Katz y otros, 2017](https://arxiv.org/abs/1702.01135)), que estudiarás junto a la <Ref to="m30-l26">robustez certificada</Ref>.
+
+Todo esto se puede traducir a SAT: los enteros de 32 bits son 32 booleanos y los instantes de inicio se pueden codificar con la codificación de orden de la <Ref to="m10.csp-sat-encodings">lección 11</Ref>. Pero la traducción tiene un precio que medirás en esta lección: la codificación de orden de un calendario crece con el horizonte de tiempo, y la de una multiplicación de 32 bits pasa de las ocho mil cláusulas. Además, se pierde la estructura: para un algoritmo de caminos mínimos, $x < y < z < x$ es un ciclo de peso negativo que encuentra en tiempo polinómico, mientras que en la CNF el SAT tiene que redescubrir esa imposibilidad cláusula a cláusula.
+
+La **satisfacibilidad módulo teorías** (SMT) resuelve esa tensión con una división del trabajo. El CDCL se queda con la estructura booleana de la fórmula, y cada teoría (igualdad, aritmética, bit-vectores, arrays) aporta un procedimiento de decisión especializado que razona sobre conjunciones de átomos: union-find, Bellman-Ford, el símplex. El arte está en la interfaz entre los dos, y esa interfaz es el tema central de la lección: cómo explica la teoría sus conflictos para que el CDCL aprenda de ellos. Al final sabrás cómo está hecho Z3 por dentro, habrás programado un DPLL(T) para lógica de diferencias y un cierre por congruencia con explicaciones, y sabrás elegir la teoría correcta para cada problema.
+
+## Teorías, lógicas y SMT-LIB
+
+Una fórmula SMT es una fórmula de <Ref to="m01.first-order-syntax">primer orden</Ref> sin cuantificadores cuyos símbolos tienen un significado fijado de antemano. En $x + 1 \le y \land f(x) \neq f(y)$, el símbolo $+$ y el $\le$ no se interpretan libremente, como en la <Ref to="m01.first-order-semantics">semántica de primer orden</Ref> general: significan la suma y el orden de los enteros. El símbolo $f$, en cambio, sí es libre.
+
+<Definition title="Teoría y satisfacibilidad módulo una teoría">
+Una **teoría** $T$ sobre una signatura $\Sigma$ (símbolos de constante, función y predicado) es una clase de $\Sigma$-estructuras, sus **modelos**; normalmente se da por un conjunto de axiomas. Una fórmula $\varphi$ sobre $\Sigma$ es **$T$-satisfacible** si existe un modelo de $T$ (y una asignación de sus variables) en el que $\varphi$ es cierta, y es **$T$-válida** si es cierta en todos. Un conjunto de literales es **$T$-consistente** si su conjunción es $T$-satisfacible.
+
+Las <Concept id="m10.smt-theories">teorías de SMT</Concept> son fragmentos sin cuantificadores, decidibles y útiles en la práctica, y se organizan en **lógicas** estándar de SMT-LIB.
+</Definition>
+
+Las teorías que más se usan, con el coste de decidir una **conjunción** de literales (el trabajo del solver de teoría; la disyunción la pone el CDCL):
+
+| Teoría | Átomos típicos | Conjunciones de literales | Procedimiento |
+|---|---|---|---|
+| Igualdad con funciones no interpretadas (EUF) | $f(a) = b$, $g(x, y) \neq z$ | $\bigO(n \log n)$ | cierre por congruencia |
+| Lógica de diferencias (IDL, RDL) | $x - y \le c$ | polinómico, $\bigO(nm)$ | Bellman-Ford |
+| Aritmética lineal real (LRA) | $2x - 3y + z \le 7$ | polinómico | símplex (exponencial en el peor caso, rápido en la práctica) |
+| Aritmética lineal entera (LIA) | lo mismo, sobre $\Z$ | NP-completo | símplex con ramificación y cortes |
+| Bit-vectores (BV) | `bvadd x y = z`, `bvult` | NP-completo (contando cada bit en el tamaño) | bit-blasting a SAT |
+| Arrays (AX) | `select(store(a, i, v), j)` | NP-completo | axiomas de lectura sobre escritura |
+
+Las cotas de la tercera columna son resultados clásicos: el cierre por congruencia de Downey, Sethi y Tarjan (1980) es $\bigO(n \log n)$; la programación lineal es polinómica desde el método del elipsoide de Khachiyan (1979), aunque los solvers usan el símplex; y la aritmética lineal entera contiene la programación entera 0-1, que es NP-difícil.
+
+Las funciones no interpretadas merecen un comentario porque parecen inútiles y son de lo más útil que hay. Solo cumplen los axiomas de la igualdad (reflexiva, simétrica, transitiva) y la **congruencia**: $s_1 = t_1 \land \dots \land s_k = t_k \Rightarrow f(s_1, \dots, s_k) = f(t_1, \dots, t_k)$. Sirven para **abstraer**: si quieres demostrar que dos programas calculan lo mismo y la prueba no depende de lo que hace la multiplicación, sustituyes la multiplicación por una $f$ cualquiera. Si la equivalencia se demuestra para toda $f$, vale en particular para la multiplicación, y el problema ha pasado de aritmética no lineal (indecidible en los enteros) a EUF, que se decide en tiempo casi lineal.
+
+### SMT-LIB: el formato común
+
+[SMT-LIB](https://smt-lib.org/) fija un lenguaje común para todos los solvers y un catálogo de lógicas. El nombre de cada lógica se arma con piezas: `QF_` (sin cuantificadores), `UF` (funciones no interpretadas), `A` o `AX` (arrays), `BV` (bit-vectores), `IDL` y `RDL` (diferencias enteras y reales), `LIA`, `LRA`, `NIA` (aritmética lineal entera, lineal real, no lineal entera). Así, `QF_AUFLIA` son arrays, funciones no interpretadas y aritmética lineal entera sin cuantificadores, la lógica típica de la verificación de programas con arrays. Declarar la lógica no es burocracia: le dice al solver qué procedimientos cargar y qué simplificaciones son correctas. Un problema en SMT-LIB 2 tiene este aspecto (en el laboratorio 3, `s.sexpr()` imprime las declaraciones y los asertos de este mismo ejemplo):
+
+```
+(set-logic QF_LIA)
+(declare-fun p () Int)
+(declare-fun q () Int)
+(assert (>= (+ p (* 2 q)) 3))
+(assert (<= (- p q) 1))
+(assert (or (< p 0) (> q 5)))
+(check-sat)
+(get-model)
+```
+
+Los arrays tienen una teoría con dos símbolos, `select` (leer) y `store` (escribir), y dos axiomas de **lectura sobre escritura**: $\mathrm{select}(\mathrm{store}(a, i, v), i) = v$ y $i \neq j \Rightarrow \mathrm{select}(\mathrm{store}(a, i, v), j) = \mathrm{select}(a, j)$, más la extensionalidad (dos arrays que coinciden en todos los índices son iguales). El segundo axioma obliga a distinguir casos según si dos índices coinciden: de ahí la NP-completitud de las conjunciones.
+
+## Ansioso o perezoso
+
+Hay dos maneras de usar un SAT para decidir una fórmula SMT.
+
+**El enfoque ansioso** (eager) traduce la fórmula entera a una CNF equisatisfacible de una vez y llama al SAT una sola vez. Para bit-vectores es lo natural: el bit-blasting que verás más abajo. Para EUF existe la **reducción de Ackermann** (1954): cada aplicación $f(t_i)$ se sustituye por una constante nueva $F_i$ y, por cada par de aplicaciones del mismo símbolo, se añade la restricción de consistencia funcional $t_i = t_j \Rightarrow F_i = F_j$. Lo que queda es lógica de igualdades, que a su vez se codifica en SAT. Para la lógica de diferencias hay codificaciones que añaden restricciones de transitividad entre las diferencias ([Strichman, Seshia y Bryant, 2002](https://doi.org/10.1007/3-540-45657-0_16)). El atractivo es usar el SAT tal cual, con todo su preprocesado. El problema es el tamaño: Ackermann es cuadrático en el número de aplicaciones de cada símbolo, la transitividad puede ser cúbica, y la codificación de orden crece con las constantes.
+
+**El enfoque perezoso** (lazy) no traduce nada. Sustituye cada átomo de teoría por una variable booleana nueva y obtiene la **abstracción booleana** (o esqueleto proposicional) de la fórmula. Por ejemplo,
+
+$$
+\underbrace{(x - y \le -2)}_{p_1} \land \big(\underbrace{(y - z \le -3)}_{p_2} \lor \underbrace{(z - x \le 4)}_{p_3}\big) \;\longmapsto\; p_1 \land (p_2 \lor p_3).
+$$
+
+Cada modelo de la abstracción dice qué átomos son ciertos y cuáles falsos: una conjunción de literales de teoría, justo lo que el solver de teoría sabe decidir. Si es $T$-consistente, hay modelo de la fórmula original. Si no, la teoría devuelve un subconjunto inconsistente $E$ de esos literales, su **explicación**, y el SAT aprende la cláusula $\bigvee_{\ell \in E} \neg\ell$, que es $T$-válida: ningún modelo de $T$ hace ciertos a la vez todos los literales de $E$.
+
+El bucle más simple, llamado perezoso *offline*, alterna las dos cosas hasta que el SAT se queda sin modelos o la teoría acepta uno. Lo que decide su eficiencia es el tamaño de las explicaciones. La figura lo muestra con un problema de calendario: tres tareas en una máquina, de duraciones 2, 3 y 1, todas dentro de $[0, H]$ y con A antes que C. Cada par de tareas da dos átomos, «X antes que Y» ($s_X - s_Y \le -d_X$) y su opuesto, y la abstracción exige al menos uno de los dos.
+
+<Figure title="Diálogo entre SAT y teoría" interactive caption="El SAT propone una asignación completa de la abstracción booleana; la teoría la comprueba con Bellman-Ford y, si es inconsistente, responde con una explicación, cuya negación es la cláusula de bloqueo. Con «el ciclo negativo» la explicación tiene de dos a cuatro literales; con «toda la asignación» bloquea solo la asignación propuesta. Compara las vueltas con H = 5 (insatisfacible: las duraciones suman 6) y con H = 6, y después pasa a cuatro tareas.">
+  <DpllTDialogue client:visible />
+</Figure>
+
+Con $H = 5$ el problema es insatisfacible, porque las duraciones suman 6. Con explicaciones mínimas, la teoría lo demuestra en 8 vueltas; devolviendo la asignación completa, en 27. Con cuatro tareas y $H = 7$ la diferencia es de 38 frente a 729, y no es casualidad: $729 = 3^6$. Cada uno de los 6 pares admite tres combinaciones (una orden, la otra o las dos), la abstracción tiene $3^6$ modelos, todos inconsistentes, y una cláusula que niega la asignación completa elimina exactamente uno. En cambio, una cláusula con $k$ literales sobre $n$ átomos libres elimina las $2^{n-k}$ asignaciones totales que la falsifican. Esa es la diferencia entre enumerar y razonar.
+
+Las cuentas no dependen del widget: la celda siguiente implementa el mismo bucle en Python, con el mismo orden de decisión (el SAT devuelve el primer modelo en orden lexicográfico, cierto antes que falso) y el mismo Bellman-Ford.
+
+```python run title="El bucle perezoso más simple"
+import itertools
+
+def planificacion(tareas, H, prec=()):
+    """Átomos x - y <= c (z es el origen de tiempos). Devuelve los átomos y los pares de órdenes alternativas."""
+    atomos, pares = [], []
+    dur = dict(tareas)
+    for t, d in tareas:
+        atomos.append(("z", t, 0, f"{t} ≥ 0", True))            # s_t >= 0
+        atomos.append((t, "z", H - d, f"{t} ≤ {H - d}", True))   # s_t + d <= H
+    for a, b in prec:
+        atomos.append((a, b, -dur[a], f"{a} → {b}", True))       # a termina antes de que empiece b
+    for (a, da), (b, db) in itertools.combinations(tareas, 2):
+        atomos.append((a, b, -da, f"{a} < {b}", False))
+        atomos.append((b, a, -db, f"{b} < {a}", False))
+        pares.append((len(atomos) - 2, len(atomos) - 1))
+    return atomos, pares
+
+def arista(atomos, l):
+    x, y, c = atomos[abs(l) - 1][:3]
+    return (y, x, c) if l > 0 else (x, y, -c - 1)   # ¬(x - y <= c)  <=>  y - x <= -c - 1 en enteros
+
+def teoria(atomos, lits):
+    """Bellman-Ford desde una fuente virtual: (True, modelo) o (False, literales de un ciclo negativo)."""
+    E = [(arista(atomos, l), l) for l in lits]
+    nodos = sorted({v for (u, w, _), _ in E for v in (u, w)})
+    dist = {v: 0 for v in nodos}; pred = {}
+    for _ in range(len(nodos)):
+        ultimo = None
+        for (u, v, w), l in E:
+            if dist[u] + w < dist[v]:
+                dist[v] = dist[u] + w; pred[v] = (u, l); ultimo = v
+        if ultimo is None:
+            return True, {v: dist[v] - dist["z"] for v in nodos}
+    v = ultimo
+    for _ in range(len(nodos)):
+        v = pred[v][0]
+    ciclo, u = [], v
+    while True:
+        u, l = pred[u]; ciclo.append(l)
+        if u == v:
+            return False, ciclo
+
+def bucle_perezoso(atomos, pares, modo):
+    """El SAT devuelve el primer modelo (cierto antes que falso, en el orden de los átomos) de la abstracción
+    booleana más lo aprendido; la teoría lo comprueba y explica con el ciclo ('min') o con todo ('full')."""
+    unidades = [k + 1 for k, a in enumerate(atomos) if a[4]]
+    libres = [k for k, a in enumerate(atomos) if not a[4]]
+    n = len(libres); bit = {a: 1 << (n - 1 - i) for i, a in enumerate(libres)}
+    aprendidas, vueltas, mask = [], 0, 0      # bit a 1: ese átomo libre es falso
+    while True:
+        while mask < (1 << n):
+            if all(not (mask & bit[p] and mask & bit[q]) for p, q in pares) and \
+               all((~mask & t) or (mask & f) for t, f in aprendidas):
+                break
+            mask += 1
+        else:
+            return "unsat", vueltas, None
+        vueltas += 1
+        lits = [-(a + 1) if mask & bit[a] else a + 1 for a in libres]
+        ok, res = teoria(atomos, unidades + lits)
+        if ok:
+            return "sat", vueltas, res
+        expl = res if modo == "min" else unidades + lits
+        if any(l < 0 and atomos[-l - 1][4] for l in expl):
+            continue                                    # la cláusula contiene una unidad: siempre cierta
+        t = sum(bit[-l - 1] for l in expl if l < 0)     # cláusula: alguno de estos libres cierto...
+        f = sum(bit[l - 1] for l in expl if l > 0 and not atomos[l - 1][4])  # ...o alguno de estos falso
+        aprendidas.append((t, f))
+
+tres = [("A", 2), ("B", 3), ("C", 1)]
+cuatro = tres + [("D", 2)]
+for nombre, tareas, prec, Hs in (("3 tareas, A antes que C", tres, [("A", "C")], (5, 6)),
+                                 ("4 tareas", cuatro, [], (7, 8))):
+    for H in Hs:
+        atomos, pares = planificacion(tareas, H, prec)
+        r1, v1, modelo = bucle_perezoso(atomos, pares, "min")
+        r2, v2, _ = bucle_perezoso(atomos, pares, "full")
+        print(f"{nombre}, H = {H}: {r1}; vueltas con el ciclo: {v1:3d}, con la asignación completa: {v2:3d}")
+        if modelo:
+            print("   modelo:", {t: modelo[t] for t, _ in tareas})
+```
+
+Fíjate en una cosa de las explicaciones mínimas: varias de las 8 vueltas acaban con conflictos como «$C < B$ y $B < C$», que dicen algo evidente (dos tareas no pueden ir cada una antes que la otra). El SAT los descubre uno a uno porque no sabe nada de aritmética. Si la teoría, al ver que el SAT hace cierto «$B < C$», le dijera en el acto que «$C < B$» tiene que ser falso, esos conflictos ni se producirían. Es la propagación de teoría. Junto con la consulta a la teoría durante la búsqueda, y no solo con asignaciones completas, es lo que separa el bucle offline de DPLL(T).
+
+## DPLL(T): el SAT y la teoría dentro del mismo bucle
+
+<Definition title="DPLL(T)">
+<Concept id="m10.dpll-t">DPLL(T)</Concept> ([Nieuwenhuis, Oliveras y Tinelli, 2006](https://doi.org/10.1145/1217856.1217859)) integra un solver de teoría $\mathrm{Solver}_T$ dentro de la búsqueda de un CDCL que trabaja sobre la abstracción booleana. El CDCL asigna átomos (por decisión o por propagación unitaria) y se los comunica a $\mathrm{Solver}_T$ a medida que entran en el <Ref to="m10.trail-decision-levels">trail</Ref>; $\mathrm{Solver}_T$ mantiene su estado de forma incremental, informa de inconsistencias con una explicación, deduce átomos implicados y deshace su estado cuando el CDCL retrocede.
+</Definition>
+
+El artículo de Nieuwenhuis, Oliveras y Tinelli formaliza DPLL(T) como un sistema de transiciones sobre estados $M \parallel F$ (un trail $M$ y una fórmula $F$), con reglas que reproducen el CDCL abstracto (propagar, decidir, fallar, saltar atrás, aprender, olvidar, reiniciar) y otras que dejan entrar a la teoría. Las tres que definen DPLL(T) son:
+
+- **T-Propagate**: si $M \models_T \ell$ para un literal $\ell$ de $F$ no asignado, añade $\ell$ al trail.
+- **T-Learn**: si $\ell_1 \lor \dots \lor \ell_k$ es $T$-válida (y sus átomos están en $F$ o en $M$), añádela a $F$.
+- **T-Forget**: elimina una cláusula aprendida $T$-válida.
+
+Y el resultado central es de corrección: si $\mathrm{Solver}_T$ decide la $T$-consistencia de conjunciones de literales, las ejecuciones que respetan unas condiciones de equidad (no reiniciar ni olvidar indefinidamente sin hacer progreso) terminan, y terminan en un estado de fallo solo si $F$ es $T$-insatisfacible, o con un trail $T$-consistente que satisface $F$ en caso contrario.
+
+<Proof>
+Para el bucle offline la demostración cabe en tres líneas, y contiene la idea. **Corrección de unsat**: toda cláusula aprendida es la negación de una conjunción $T$-inconsistente, así que es $T$-válida y añadirla no cambia los $T$-modelos de la fórmula. Si la abstracción con las cláusulas aprendidas se queda sin modelos booleanos, la fórmula original no tiene $T$-modelos, porque un $T$-modelo induciría por evaluación de los átomos un modelo booleano de la abstracción que satisface todas las cláusulas $T$-válidas. **Corrección de sat**: si la teoría acepta una asignación, su modelo hace ciertos exactamente esos literales, y por tanto satisface la abstracción y la fórmula. **Terminación**: la cláusula aprendida en cada vuelta es falsa en la asignación propuesta, así que esa asignación no vuelve a salir; hay $2^n$ asignaciones. Para DPLL(T) completo el argumento de terminación es el del CDCL: cada backjump produce un trail mayor en un orden lexicográfico bien fundado, y las reglas de teoría solo añaden literales o cláusulas $T$-válidas.
+</Proof>
+
+### Lo que se le pide a un solver de teoría
+
+Dutertre y de Moura ([2006](https://doi.org/10.1007/11817963_11)) describen la interfaz que espera el CDCL, y es la que implementarás en el laboratorio:
+
+- **Assert($\ell$)** añade un literal. Debe ser correcta pero puede ser incompleta: puede aceptar un literal aunque el conjunto ya sea inconsistente, si detectarlo sale caro.
+- **Check()** decide la consistencia del estado actual, y esta sí debe ser correcta y completa. Así se pueden asertar varios literales seguidos y comprobar una sola vez.
+- **Backtrack()** vuelve al último punto de control: los literales asertados después se olvidan.
+- **Propagate()**, opcional, devuelve literales implicados (puede no encontrarlos todos).
+- Y, para dialogar con el CDCL, el solver debe **explicar** cada conflicto y cada literal que propaga.
+
+<Definition title="Explicaciones">
+Si el conjunto $S$ de literales asertados es $T$-inconsistente, una **explicación** del conflicto es cualquier $E \subseteq S$ $T$-inconsistente; es **mínima** si ningún subconjunto propio suyo lo es. Si $\mathrm{Solver}_T$ propaga $\ell$, una explicación de $\ell$ es un $E \subseteq S$ con $E \models_T \ell$. La pareja formada por la deducción de literales y su justificación es la <Concept id="m10.theory-propagation-explanations">propagación de teoría con explicaciones</Concept>.
+</Definition>
+
+Las explicaciones encajan sin costuras en el <Ref to="m10.conflict-analysis-1uip">análisis de conflictos 1-UIP</Ref>. Un conflicto de teoría con explicación $E$ se trata como si la cláusula $\bigvee_{\ell \in E} \neg\ell$ estuviera en la fórmula y se hubiera vuelto falsa: se resuelve hacia atrás hasta el primer punto de implicación único y se salta con <Ref to="m10.non-chronological-backjumping">backjumping no cronológico</Ref>. Una propagación de teoría de $\ell$ con explicación $E$ entra en el grafo de implicaciones con la **cláusula razón** $\ell \lor \bigvee_{e \in E} \neg e$, igual que una propagación unitaria. Los solvers serios generan esas razones de forma perezosa, solo cuando el análisis de conflictos las pide, porque la mayoría de las propagaciones nunca participan en un conflicto.
+
+Dos consecuencias prácticas:
+
+- **La explicación debe ser pequeña.** Ya has visto por qué: es la diferencia entre 38 y 729 vueltas. Encontrar una explicación mínima puede ser caro en algunas teorías; los solvers se conforman con explicaciones pequeñas que salen gratis del algoritmo (un ciclo, una fila del símplex, un camino en el bosque de pruebas).
+- **La teoría debe deshacer barato.** Un CDCL retrocede miles de veces por segundo. Un solver de teoría que reconstruye su estado desde cero en cada retroceso es inservible. Verás que el de diferencias y el símplex retroceden sin recalcular nada; para el cierre por congruencia, los solvers guardan un registro de las fusiones y las deshacen en orden inverso (por eso suelen renunciar a la compresión de caminos, que no se puede deshacer barato; los de esta lección, que no retroceden, sí la usan).
+
+## Igualdad y funciones no interpretadas: cierre por congruencia
+
+Un conjunto de igualdades $s_i = t_i$ y desigualdades $u_j \neq v_j$ entre términos de EUF es satisfacible si y solo si ninguna desigualdad une dos términos que las igualdades obligan a ser iguales. Lo que hay que calcular es la menor relación de equivalencia sobre los subtérminos que contiene las igualdades y es cerrada bajo congruencia.
+
+<Definition title="Cierre por congruencia">
+Sea $\mathcal{T}$ un conjunto de términos cerrado bajo subtérminos y $E$ un conjunto de igualdades entre elementos de $\mathcal{T}$. El <Concept id="m10.congruence-closure">cierre por congruencia</Concept> de $E$ es la menor relación de equivalencia $\sim$ sobre $\mathcal{T}$ que contiene $E$ y cumple: si $f(s_1, \dots, s_k), f(t_1, \dots, t_k) \in \mathcal{T}$ y $s_i \sim t_i$ para todo $i$, entonces $f(s_1, \dots, s_k) \sim f(t_1, \dots, t_k)$.
+</Definition>
+
+<Theorem title="Decisión de EUF">
+La conjunción de $E$ y de las desigualdades $u_j \neq v_j$ (con todos los términos en $\mathcal{T}$) es satisfacible si y solo si $u_j \not\sim v_j$ para todo $j$.
+</Theorem>
+
+<Proof>
+Si hay un modelo, la relación «tienen el mismo valor en el modelo» contiene $E$, es de equivalencia y es cerrada bajo congruencia (las funciones son funciones), así que contiene a la menor de todas, $\sim$; si $u_j \sim v_j$, tendrían el mismo valor y la desigualdad sería falsa. Recíprocamente, si ninguna desigualdad une términos equivalentes, se construye un modelo con un elemento por clase: el universo es $\mathcal{T}/\!\sim$, cada término se interpreta como su clase, y $f([s_1], \dots, [s_k]) = [f(t_1, \dots, t_k)]$ si hay algún $f(t_1, \dots, t_k) \in \mathcal{T}$ con $t_i \sim s_i$ (y una clase cualquiera si no). Está bien definida justamente porque $\sim$ es cerrada bajo congruencia: dos aplicaciones de $\mathcal{T}$ con argumentos equivalentes caen en la misma clase. Por inducción sobre los términos, cada $t \in \mathcal{T}$ se evalúa a su clase $[t]$, así que el modelo satisface $E$ y, como $[u_j] \neq [v_j]$, también las desigualdades.
+</Proof>
+
+El algoritmo es una <Ref to="m08.disjoint-set-union">estructura union-find</Ref> con <Ref to="m08.union-by-rank">unión por rango</Ref> y <Ref to="m08.path-compression">compresión de caminos</Ref>, más dos índices:
+
+1. Para cada clase, la **lista de usos**: las aplicaciones que tienen algún argumento en la clase.
+2. Una **tabla de firmas**: a cada aplicación $f(t_1, \dots, t_k)$ le corresponde la firma $(f, \mathrm{find}(t_1), \dots, \mathrm{find}(t_k))$. Dos aplicaciones con la misma firma son congruentes.
+
+Para procesar $s = t$: si están en clases distintas, se fusionan; las aplicaciones de la lista de usos de la clase absorbida cambian de firma, y si alguna coincide con una existente, la nueva igualdad se mete en la cola de pendientes. Fusionar siempre la clase menor en la mayor da la cota $\bigO(n \log n)$ de Downey, Sethi y Tarjan, porque cada término cambia de clase como mucho $\log_2 n$ veces.
+
+<Figure title="Cierre por congruencia" interactive caption="Cada aplicación apunta a sus argumentos. Añade las igualdades de entrada en el orden que quieras: las clases de union-find comparten color y las fusiones por congruencia suben por el grafo. Los arcos discontinuos son el bosque de pruebas, del que sale la explicación cuando la desigualdad queda dentro de una clase. En el primer problema, f³(a) = a sola no basta para el conflicto: ¿por qué hace falta también f⁵(a) = a? En el segundo, ¿interviene la igualdad e1 en la explicación? ¿Y qué explicación sale si llegas al conflicto con e4 y e5 en lugar de e3?">
+  <CongruenceClosure client:visible />
+</Figure>
+
+El primer problema es el ejemplo clásico del artículo de Nelson y Oppen sobre el cierre por congruencia (1980). Con $f^3(a) = a$, la congruencia da $f^4(a) = f(a)$ y $f^5(a) = f^2(a)$, pero las clases siguen siendo tres, $\{a, f^3(a)\}$, $\{f(a), f^4(a)\}$ y $\{f^2(a), f^5(a)\}$: un modelo con tres elementos que $f$ permuta cíclicamente satisface $f^3(a) = a$ y $f(a) \neq a$. Al añadir $f^5(a) = a$, la clase de $f^2(a)$ se une a la de $a$ y la congruencia arrastra a $f^3(a) = f(a)$: todo colapsa en una clase y la desigualdad $f(a) \neq a$ entra en conflicto, con las dos igualdades como explicación.
+
+### Explicaciones: el bosque de pruebas
+
+Para que el cierre por congruencia sirva como solver de teoría, tiene que explicar por qué dos términos están en la misma clase. Union-find no lo sabe: la compresión de caminos y la unión por rango borran la historia. Nieuwenhuis y Oliveras ([2007](https://doi.org/10.1016/j.ic.2006.08.009)) mantienen aparte un **bosque de pruebas**: un grafo no dirigido sobre los términos con una arista por cada fusión, etiquetada con su razón (una igualdad de entrada o una congruencia entre dos aplicaciones concretas). Al fusionar las clases de $s$ y $t$ se invierte el camino de $s$ a su raíz, para que $s$ sea raíz de su árbol, y se añade la arista $s \to t$. Las aristas nunca se comprimen, así que entre dos términos de la misma clase hay un único camino. Para explicar $s = t$:
+
+1. Se busca el antepasado común de $s$ y $t$ en el bosque y se recorren los dos caminos.
+2. Cada arista de entrada aporta su igualdad.
+3. Cada arista de congruencia entre $f(s_1, \dots, s_k)$ y $f(t_1, \dots, t_k)$ genera los subproblemas $s_i = t_i$, que se explican recursivamente.
+
+El resultado es correcto (un conjunto de igualdades de entrada que implica $s = t$) y suele ser pequeño, pero depende de la historia. En el segundo problema de la figura, si llegas al conflicto con e4 ($a = c$) y e5 ($b = c$), la explicación es $\{e_2, e_4, e_5\}$, y sigue siéndolo aunque después añadas e3 ($a = b$), con la que $\{e_2, e_3\}$ bastaría: e3 llega cuando $a$ y $b$ ya están en la misma clase, no produce ninguna fusión y no deja arista en el bosque. Las igualdades de entrada que la explicación ignora (aquí e1) son las que no están en ningún camino recorrido. El laboratorio implementa exactamente este esquema.
+
+### Laboratorio 1: un cierre por congruencia que explica
+
+La implementación sigue el esquema anterior: términos como cadenas (constantes) o tuplas `(f, arg1, ..., argk)`, union-find con rango y compresión, listas de usos, tabla de firmas y bosque de pruebas. La primera prueba es el ejemplo de la figura.
+
+```python run title="Cierre por congruencia con bosque de pruebas"
+class Congruencia:
+    """Cierre por congruencia con union-find (rango + compresión de caminos), listas de uso y bosque de pruebas.
+    Términos: cadenas (constantes) o tuplas (f, arg1, ..., argk)."""
+
+    def __init__(self):
+        self.id, self.term = {}, []
+        self.padre, self.rango = [], []
+        self.miembros, self.usos = [], []        # por representante: miembros de la clase y aplicaciones que la usan
+        self.firma = {}                          # (f, rep(arg1), ..., rep(argk)) -> nodo
+        self.prueba, self.razon = [], []         # bosque de pruebas: arista hacia el padre y su razón
+        self.pendiente = []
+
+    def nodo(self, t):
+        if t in self.id:
+            return self.id[t]
+        args = [self.nodo(a) for a in t[1:]] if isinstance(t, tuple) else []
+        i = len(self.term)
+        self.id[t] = i; self.term.append(t)
+        self.padre.append(i); self.rango.append(0); self.miembros.append([i]); self.usos.append([])
+        self.prueba.append(None); self.razon.append(None)
+        if args:
+            for a in set(self.find(a) for a in args):
+                self.usos[a].append(i)
+            clave = (t[0],) + tuple(self.find(a) for a in args)
+            if clave in self.firma:              # congruente con un nodo ya existente
+                self.pendiente.append((i, self.firma[clave], ("cong", i, self.firma[clave])))
+                self._procesa()
+            else:
+                self.firma[clave] = i
+        return i
+
+    def find(self, i):
+        r = i
+        while self.padre[r] != r:
+            r = self.padre[r]
+        while self.padre[i] != r:
+            self.padre[i], i = r, self.padre[i]
+        return r
+
+    def _args(self, i):
+        t = self.term[i]
+        return [self.id[a] for a in t[1:]] if isinstance(t, tuple) else []
+
+    def igual(self, s, t, etiqueta):
+        a, b = self.nodo(s), self.nodo(t)
+        self.pendiente.append((a, b, ("entrada", etiqueta)))
+        self._procesa()
+
+    def _procesa(self):
+        while self.pendiente:
+            a, b, razon = self.pendiente.pop()
+            ra, rb = self.find(a), self.find(b)
+            if ra == rb:
+                continue
+            self._enraiza(a); self.prueba[a], self.razon[a] = b, razon
+            if self.rango[ra] > self.rango[rb]:
+                ra, rb = rb, ra                  # ra (la de menor rango) se cuelga de rb
+            self.padre[ra] = rb
+            self.rango[rb] += self.rango[ra] == self.rango[rb]
+            self.miembros[rb] += self.miembros[ra]
+            for u in self.usos[ra]:              # las aplicaciones que usaban ra cambian de firma
+                clave = (self.term[u][0],) + tuple(self.find(x) for x in self._args(u))
+                if clave in self.firma and self.find(self.firma[clave]) != self.find(u):
+                    v = self.firma[clave]
+                    self.pendiente.append((u, v, ("cong", u, v)))
+                else:
+                    self.firma[clave] = u
+                self.usos[rb].append(u)
+
+    def _enraiza(self, x):
+        """Invierte el camino de x a su raíz en el bosque de pruebas: x pasa a ser raíz."""
+        previo, razon_previa = None, None
+        while x is not None:
+            sig, r = self.prueba[x], self.razon[x]
+            self.prueba[x], self.razon[x] = previo, razon_previa
+            previo, razon_previa, x = x, r, sig
+
+    def explica(self, s, t):
+        """Conjunto de etiquetas de igualdades de entrada que implican s = t (None si no se deduce)."""
+        a, b = self.nodo(s), self.nodo(t)
+        if self.find(a) != self.find(b):
+            return None
+        usadas, hecho, tareas = set(), set(), [(a, b)]
+        while tareas:
+            x, y = tareas.pop()
+            anc = []
+            z = x
+            while z is not None:
+                anc.append(z); z = self.prueba[z]
+            z = y
+            while z not in anc:
+                z = self.prueba[z]
+            comun = z
+            for z in (x, y):
+                while z != comun:
+                    if z not in hecho:
+                        hecho.add(z)
+                        r = self.razon[z]
+                        if r[0] == "entrada":
+                            usadas.add(r[1])
+                        else:
+                            tareas += list(zip(self._args(r[1]), self._args(r[2])))
+                    z = self.prueba[z]
+        return usadas
+
+# Comprobación: el ejemplo clásico f³(a) = a, f⁵(a) = a  ⊢  f(a) = a
+def f(t, n=1):
+    for _ in range(n): t = ("f", t)
+    return t
+cc = Congruencia()
+for k in range(6): cc.nodo(f("a", k))
+cc.igual(f("a", 3), "a", "e1")
+print("tras e1: ¿f(a) = a?", cc.explica(f("a"), "a"), "  ¿f⁴(a) = f(a)?", sorted(cc.explica(f("a", 4), f("a"))))
+cc.igual(f("a", 5), "a", "e2")
+print("tras e2: ¿f(a) = a?", sorted(cc.explica(f("a"), "a")))
+```
+
+Tras e1, $f(a) = a$ no se deduce (devuelve `None`) y $f^4(a) = f(a)$ se explica con e1 sola; tras e2, $f(a) = a$ necesita las dos.
+
+Ahora un uso real: la **validación de traducciones** (translation validation; Pnueli, Siegel y Singerman, 1998; Necula, 2000). En lugar de demostrar que un optimizador es correcto para todos los programas, se comprueba cada traducción concreta: el programa fuente y el optimizado, en forma SSA, se convierten en igualdades, los operadores se dejan sin interpretar y se pregunta si las salidas son iguales. Las reescrituras de abajo son la eliminación de subexpresiones comunes (CSE) aplicada una y dos veces, una reescritura con un error y una que usa la conmutatividad de la suma.
+
+```python run title="Validar las reescrituras de un compilador de juguete"
+# Validación de traducciones: dos cadenas de reescrituras de un compilador de juguete.
+# Un programa es una lista de asignaciones en SSA (cada variable se asigna una vez); los operadores son
+# funciones NO interpretadas: no sabemos nada de mul ni de add salvo que son funciones.
+def ecuaciones(prog, sufijo):
+    """Cada asignación v = op(a, b) da la igualdad v_sufijo = op(a', b'); las entradas son comunes."""
+    nombre = lambda x: x if x in ENTRADAS else f"{x}{sufijo}"
+    eqs = []
+    for v, (op, *args) in prog:
+        rhs = nombre(args[0]) if op == "copia" else (op, *[nombre(a) for a in args])
+        eqs.append((nombre(v), rhs, f"{v}{sufijo}"))
+    return eqs
+
+ENTRADAS = {"a", "b", "c"}
+fuente = [("t1", ("mul", "a", "b")), ("t2", ("mul", "a", "b")), ("t3", ("add", "t1", "c")),
+          ("t4", ("add", "t2", "c")), ("r", ("sub", "t3", "t4"))]
+# reescritura 1: eliminación de subexpresiones comunes (t2 := t1) y propagación de copias
+cse = [("t1", ("mul", "a", "b")), ("t3", ("add", "t1", "c")), ("t4", ("add", "t1", "c")), ("r", ("sub", "t3", "t4"))]
+# reescritura 2: otra vez CSE (t4 := t3)
+cse2 = [("t1", ("mul", "a", "b")), ("t3", ("add", "t1", "c")), ("r", ("sub", "t3", "t3"))]
+# una reescritura con un error: confunde b con c en la segunda multiplicación
+mala = [("t1", ("mul", "a", "b")), ("t3", ("add", "t1", "c")), ("t4", ("add", ("mul", "a", "c"), "c")),
+        ("r", ("sub", "t3", "t4"))]
+# una correcta que EUF no puede justificar: usa que add es conmutativa
+conm = [("t1", ("mul", "a", "b")), ("t3", ("add", "c", "t1")), ("r", ("sub", "t3", "t3"))]
+
+def plano(prog):
+    """Las subexpresiones anidadas se nombran con temporales nuevos (el programa queda en forma plana)."""
+    out, n = [], 0
+    def sube(e):
+        nonlocal n
+        if isinstance(e, tuple):
+            n += 1; v = f"_k{n}"; out.append((v, (e[0], *[sube(a) for a in e[1:]]))); return v
+        return e
+    for v, (op, *args) in prog:
+        out.append((v, (op, *[sube(a) for a in args])))
+    return out
+
+def equivalentes(p, q):
+    cc = Congruencia()
+    for x, y, et in ecuaciones(plano(p), "_p") + ecuaciones(plano(q), "_q"):
+        cc.igual(x, y, et)
+    return cc.explica("r_p", "r_q"), cc
+
+OPS = {"mul": lambda x, y: x * y, "add": lambda x, y: x + y, "sub": lambda x, y: x - y}
+def evalua(prog, entrada):
+    env = dict(entrada)
+    for v, (op, *args) in plano(prog):
+        env[v] = OPS[op](*[env[a] for a in args])
+    return env["r"]
+
+punto = {"a": 3, "b": 5, "c": 7}
+for nombre, q in (("CSE", cse), ("CSE dos veces", cse2), ("con error", mala), ("conmutatividad", conm)):
+    expl, cc = equivalentes(fuente, q)
+    if expl is None:
+        print(f"{nombre:15s}: r_fuente = r_optimizado NO se deduce en EUF ({len(set(map(cc.find, range(len(cc.term))))):d} clases); "
+              f"con la aritmética de verdad en {punto}: fuente {evalua(fuente, punto)}, optimizado {evalua(q, punto)}")
+    else:
+        print(f"{nombre:15s}: equivalentes; la prueba usa {len(expl)} de las {len(fuente) + len(plano(q))} definiciones: {sorted(expl)}")
+```
+
+Los cuatro casos ilustran lo que la abstracción da y lo que quita. Las dos CSE se validan con una prueba que usa todas las definiciones. La reescritura con el error no se valida, y la evaluación con números de verdad confirma que es incorrecta (la fuente da 0 y la versión optimizada, −6). La que conmuta `add` tampoco se valida, pero las dos versiones dan 0: es una **falsa alarma**. EUF no sabe que la suma es conmutativa; la respuesta «no se deduce» significa «no se deduce de que los operadores son funciones», no «son distintos». Para validar esa reescritura hay que darle al solver más teoría, por ejemplo la aritmética entera, y en el laboratorio 3 verás que Z3 lo consigue en cuanto los operadores dejan de ser no interpretados.
+
+## Lógica de diferencias: los conflictos son ciclos negativos
+
+Muchos problemas de calendarios, de análisis de tiempos de circuitos o de verificación de sistemas temporizados solo usan restricciones de la forma «$x$ no puede superar a $y$ en más de $c$».
+
+<Definition title="Lógica de diferencias">
+La <Concept id="m10.difference-logic">lógica de diferencias</Concept> tiene átomos $x - y \le c$ con $x, y$ variables y $c$ una constante, entera (IDL) o racional (RDL). Las cotas $x \le c$ se escriben $x - z \le c$ con una variable $z$ que hace de origen. Sobre los enteros, $x - y < c$ equivale a $x - y \le c - 1$, y la negación de $x - y \le c$ es $y - x \le -c - 1$; sobre los racionales, las estrictas se tratan con un infinitesimal, como en el símplex. El **grafo de restricciones** tiene un vértice por variable y, por cada restricción $x - y \le c$, una arista $y \to x$ de peso $c$.
+</Definition>
+
+La dirección de la arista no es arbitraria: con distancias, la restricción dice $d(x) \le d(y) + c$, que es la desigualdad triangular de la arista $y \to x$. Y si recorres un ciclo y sumas sus restricciones, las variables se cancelan dos a dos y queda $0 \le$ peso del ciclo. Por eso:
+
+<Theorem title="Satisfacibilidad de restricciones de diferencia">
+Un conjunto de restricciones de diferencia es satisfacible si y solo si su grafo no tiene ciclos de peso negativo. En ese caso, si se añade un vértice $s$ con aristas $s \to x$ de peso 0 hacia todos los vértices, las distancias mínimas $x \mapsto \delta(s, x)$ son un modelo; si las constantes son enteras, el modelo es entero.
+</Theorem>
+
+La demostración es el ejercicio guiado del final. Dos consecuencias importan para DPLL(T):
+
+- **Explicaciones mínimas gratis.** Las aristas de un ciclo negativo **simple** forman un conjunto inconsistente mínimo: si quitas cualquiera, el resto es un camino, sin ciclos, y un grafo sin ciclos no tiene ciclos negativos. Bellman-Ford encuentra uno siguiendo los predecesores desde el último vértice relajado.
+- **Los modelos se trasladan.** Si $x \mapsto v(x)$ es un modelo, $x \mapsto v(x) + k$ también lo es, porque solo hay diferencias. Por eso se puede fijar el origen $z = 0$ al final.
+
+<Figure title="Restricciones de diferencia como grafo" interactive caption="Cada restricción xᵢ − xⱼ ≤ c es una arista xⱼ → xᵢ de peso c. Con los pesos iniciales los cinco ciclos simples pesan al menos 1 y las distancias desde la fuente virtual dan un modelo. Baja la constante de r2: ¿con qué valor aparece el conflicto, y por qué afecta a la vez a tres ciclos? Prueba también a bajar r3, que solo está en dos.">
+  <DifferenceGraph client:visible />
+</Figure>
+
+Con los pesos iniciales, los cinco ciclos simples pesan 1, 1, 1, 5 y 6, y las distancias desde la fuente virtual son $(x_1, x_2, x_3, x_4) = (-3, -1, -3, 0)$, que trasladadas para que $x_1 = 0$ dan $(0, 2, 0, 3)$: compruébalo restricción a restricción. La arista r2 ($x_2 \to x_3$, peso $-2$) está en cuatro de los cinco ciclos, tres de ellos de peso 1, así que basta bajarla a $-4$ para que tres ciclos pasen a pesar $-1$; Bellman-Ford devuelve uno de ellos.
+
+### Un solver incremental
+
+Para DPLL(T) no basta con un Bellman-Ford desde cero en cada consulta. El solver del laboratorio mantiene un **potencial** $\pi$, un modelo de las restricciones activas, y al añadir una arista $u \to v$ de peso $w$:
+
+1. Si $\pi(u) + w \ge \pi(v)$, la arista ya se cumple y no hay nada que hacer.
+2. Si no, baja $\pi(v)$ a $\pi(u) + w$ y propaga la bajada a los sucesores, como en Bellman-Ford pero solo por la zona afectada.
+3. Si la propagación llega a bajar $\pi(u)$, el camino de reparación desde $v$ hasta $u$, cerrado con la arista nueva, es un ciclo negativo: se deshacen los cambios de $\pi$ y se devuelve el ciclo como explicación.
+
+Retroceder es trivial: se quitan las aristas y **$\pi$ se queda como está**, porque un modelo de un conjunto de restricciones lo es de cualquier subconjunto. Es la misma idea que hace barato el retroceso del símplex. Para la propagación de teoría, al añadir $u \to v$ se calculan con Dijkstra las distancias hacia $u$ y desde $v$ (con costes reducidos $\pi(a) + w - \pi(b) \ge 0$, que no son negativos porque $\pi$ es un modelo): un átomo libre $x - y \le c$ es consecuencia si $\delta(y, u) + w + \delta(v, x) \le c$, y su explicación es ese camino. Es una versión sencilla de la propagación de Cotton y Maler ([2006](https://doi.org/10.1007/11814948_19)).
+
+### Laboratorio 2: DPLL(T) para lógica de diferencias
+
+Primero, el motor: un CDCL compacto (vigilados, análisis 1-UIP, backjumping, actividad de variables y fase guardada, como en la lección anterior) con un gancho para la teoría, y el solver de diferencias incremental con explicaciones y propagación. Al final, las tareas de la figura del diálogo.
+
+```python run title="CDCL con solver de teoría para lógica de diferencias"
+import time, heapq
+
+class CDCL:
+    """CDCL compacto: vigilados, 1-UIP, backjumping, actividad tipo VSIDS y fase guardada.
+    Opcionalmente dialoga con un solver de teoría (DPLL(T)): ver el método _teoria."""
+
+    def __init__(self, nvars, clauses, theory=None):
+        self.n = nvars
+        self.val = [0] * (nvars + 1)          # 1, -1 o 0
+        self.level = [0] * (nvars + 1)
+        self.reason = [None] * (nvars + 1)    # índice de cláusula o None (decisión)
+        self.act = [0.0] * (nvars + 1)
+        self.phase = [-1] * (nvars + 1)
+        self.inc = 1.0
+        self.trail, self.lim = [], []
+        self.clauses, self.watch = [], {}
+        self.qhead = 0
+        self.th, self.thead = theory, 0       # el solver de teoría ve el trail a partir de thead
+        self.stats = dict(conflicts=0, decisions=0, props=0, t_conflicts=0, t_props=0)
+        self.ok = True
+        for c in clauses:
+            if not self.add_clause(list(c)):
+                self.ok = False
+
+    def value(self, l):
+        v = self.val[abs(l)]
+        return v if l > 0 else -v
+
+    def add_clause(self, c, learnt=False):
+        c = list(dict.fromkeys(c))
+        if not learnt and any(-l in c for l in c):
+            return True                         # tautología
+        if len(c) == 0:
+            return False
+        if len(c) == 1:
+            if self.value(c[0]) == -1:
+                return False
+            if self.value(c[0]) == 0:
+                self.enqueue(c[0], None)
+            return True
+        i = len(self.clauses)
+        self.clauses.append(c)
+        self.watch.setdefault(c[0], []).append(i)
+        self.watch.setdefault(c[1], []).append(i)
+        return True
+
+    def enqueue(self, l, reason):
+        v = abs(l)
+        self.val[v] = 1 if l > 0 else -1
+        self.level[v] = len(self.lim)
+        self.reason[v] = reason
+        self.trail.append(l)
+
+    def propagate(self):
+        while self.qhead < len(self.trail):
+            l = self.trail[self.qhead]; self.qhead += 1
+            fl = -l                              # literal que acaba de hacerse falso
+            ws = self.watch.get(fl, [])
+            keep = []
+            i = 0
+            while i < len(ws):
+                ci = ws[i]; i += 1
+                c = self.clauses[ci]
+                if c[0] == fl:
+                    c[0], c[1] = c[1], c[0]
+                if self.value(c[0]) == 1:
+                    keep.append(ci); continue
+                for k in range(2, len(c)):
+                    if self.value(c[k]) != -1:
+                        c[1], c[k] = c[k], c[1]
+                        self.watch.setdefault(c[1], []).append(ci)
+                        break
+                else:
+                    keep.append(ci)
+                    if self.value(c[0]) == -1:   # conflicto
+                        keep.extend(ws[i:])
+                        self.watch[fl] = keep
+                        return ci
+                    self.enqueue(c[0], ci); self.stats['props'] += 1
+            self.watch[fl] = keep
+        return None
+
+    def analyze(self, confl):
+        seen = set(); learnt = [None]; cnt = 0
+        lits = self.clauses[confl]
+        idx = len(self.trail) - 1
+        cur = len(self.lim)
+        p = None
+        while True:
+            for q in (lits if p is None else lits[1:]):
+                v = abs(q)
+                if v not in seen and self.level[v] > 0:
+                    seen.add(v)
+                    self.act[v] += self.inc
+                    if self.level[v] == cur:
+                        cnt += 1
+                    else:
+                        learnt.append(q)
+            while abs(self.trail[idx]) not in seen:
+                idx -= 1
+            p = self.trail[idx]; idx -= 1
+            seen.discard(abs(p)); cnt -= 1
+            if cnt == 0:
+                break
+            lits = self.clauses[self.reason[abs(p)]]
+            # la razón tiene el literal propagado en la posición 0
+            if lits[0] != p:
+                j = lits.index(p); lits[0], lits[j] = lits[j], lits[0]
+        learnt[0] = -p
+        self.inc *= 1.05
+        bt = 0
+        if len(learnt) > 1:
+            j = max(range(1, len(learnt)), key=lambda k: self.level[abs(learnt[k])])
+            learnt[1], learnt[j] = learnt[j], learnt[1]
+            bt = self.level[abs(learnt[1])]
+        return learnt, bt
+
+    def backjump(self, lvl):
+        if len(self.lim) <= lvl:
+            return
+        start = self.lim[lvl]
+        for l in self.trail[start:]:
+            v = abs(l); self.phase[v] = self.val[v]; self.val[v] = 0; self.reason[v] = None
+        del self.trail[start:]; del self.lim[lvl:]
+        self.qhead = min(self.qhead, start)
+        if self.th is not None and self.thead > start:
+            self.th.backtrack(start)            # la teoría olvida lo que vio más allá de start
+            self.thead = start
+
+    def _teoria(self):
+        """Pasa a la teoría los literales nuevos del trail. Devuelve el índice de una cláusula
+        de conflicto (explicación), o None. Las propagaciones de teoría entran como cláusulas razón."""
+        while self.thead < len(self.trail):
+            l = self.trail[self.thead]; self.thead += 1
+            expl = self.th.assert_lit(l, self.thead)
+            if expl is not None:                 # conflicto: los literales de expl son todos ciertos
+                self.stats['t_conflicts'] += 1
+                c = [-e for e in expl]
+                c.sort(key=lambda q: -self.level[abs(q)])
+                return self._add_reason(c)
+        for l, expl in self.th.implied(self.value):
+            if self.value(l) == 0:
+                self.stats['t_props'] += 1
+                ci = self._add_reason([l] + [-e for e in expl])
+                self.enqueue(l, ci)
+        return None
+
+    def _add_reason(self, c):
+        i = len(self.clauses); self.clauses.append(c)
+        if len(c) >= 2:
+            self.watch.setdefault(c[0], []).append(i); self.watch.setdefault(c[1], []).append(i)
+        return i
+
+    def solve(self, budget=200000):
+        if not self.ok:
+            return False
+        while True:
+            confl = self.propagate()
+            if confl is None and self.th is not None:
+                confl = self._teoria()
+                if confl is None and self.qhead < len(self.trail):
+                    continue                     # la teoría ha propagado: vuelve a BCP
+            if confl is not None:
+                self.stats['conflicts'] += 1
+                if not self.lim:
+                    return False
+                learnt, bt = self.analyze(confl)
+                self.backjump(bt)
+                if len(learnt) == 1:
+                    self.enqueue(learnt[0], None)
+                else:
+                    ci = self._add_reason(learnt)
+                    self.enqueue(learnt[0], ci)
+                if self.stats['conflicts'] > budget:
+                    return None
+                continue
+            free = [v for v in range(1, self.n + 1) if self.val[v] == 0]
+            if not free:
+                return True
+            v = max(free, key=lambda u: self.act[u])
+            self.stats['decisions'] += 1
+            self.lim.append(len(self.trail))
+            self.enqueue(v if self.phase[v] > 0 else -v, None)
+
+
+class DiffLogic:
+    """Solver de teoría incremental para lógica de diferencias entera.
+    Átomo k: x - y <= c, arista y -> x de peso c. Su negación: y - x <= -c - 1.
+    Mantiene un potencial pi factible (un modelo) y lo repara al añadir cada arista."""
+
+    def __init__(self, atoms, propagate=True):
+        self.atoms = atoms                       # atoms[k] = (x, y, c); variable booleana k + 1
+        self.nodes = list(dict.fromkeys([a[0] for a in atoms] + [a[1] for a in atoms]))
+        self.pi = {v: 0 for v in self.nodes}
+        self.out = {v: [] for v in self.nodes}   # aristas activas: (destino, peso, literal)
+        self.inn = {v: [] for v in self.nodes}
+        self.stack = []                          # (posición en el trail, origen, destino)
+        self.do_prop = propagate
+        self.pending = []
+
+    def edge(self, l):
+        x, y, c = self.atoms[abs(l) - 1]
+        return (y, x, c) if l > 0 else (x, y, -c - 1)
+
+    def assert_lit(self, l, pos):
+        u, v, w = self.edge(l)
+        self.out[u].append((v, w, l)); self.inn[v].append((u, w, l)); self.stack.append((pos, u, v))
+        if self.pi[u] + w < self.pi[v]:
+            old = {v: self.pi[v]}; pred = {v: (u, l)}
+            self.pi[v] = self.pi[u] + w
+            queue = [v]
+            while queue:
+                a = queue.pop()
+                for b, wb, lb in self.out[a]:
+                    if self.pi[a] + wb < self.pi[b]:
+                        if b == u:               # la reparación vuelve al origen: ciclo negativo
+                            cyc = [l, lb]; z = a
+                            while z != v:
+                                z, lz = pred[z]; cyc.append(lz)
+                            for k, val in old.items():
+                                self.pi[k] = val # deshace la reparación a medias
+                            return cyc
+                        old.setdefault(b, self.pi[b])
+                        self.pi[b] = self.pi[a] + wb; pred[b] = (a, lb)
+                        queue.append(b)
+        if self.do_prop:
+            self._propagar(u, v, w, l)
+        return None
+
+    def _dijkstra(self, s, forward):
+        # caminos mínimos con costes reducidos pi(a) + w - pi(b) >= 0 (no negativos)
+        pi = self.pi; dist = {s: 0}; pred = {}; heap = [(0, 0, s)]; done = set(); n = 0
+        adj = self.out if forward else self.inn
+        while heap:
+            d, _, a = heapq.heappop(heap)
+            if a in done:
+                continue
+            done.add(a)
+            for b, w, l in adj[a]:
+                rc = (pi[a] + w - pi[b]) if forward else (pi[b] + w - pi[a])
+                if b not in dist or d + rc < dist[b]:
+                    dist[b] = d + rc; pred[b] = (a, l); n += 1; heapq.heappush(heap, (dist[b], n, b))
+        # deshace la reducción: distancia real entre s y b
+        real = {b: (d - pi[s] + pi[b]) if forward else (d - pi[b] + pi[s]) for b, d in dist.items()}
+        return real, pred
+
+    def _camino(self, pred, s, t):
+        path = []
+        while t != s:
+            t, l = pred[t]; path.append(l)
+        return path
+
+    def _propagar(self, u, v, w, l):
+        """Átomos implicados por un camino que usa la arista nueva u -> v."""
+        hacia_u, pu = self._dijkstra(u, False)   # dist(a, u) para cada a
+        desde_v, pv = self._dijkstra(v, True)    # dist(v, b) para cada b
+        for k, (x, y, c) in enumerate(self.atoms):
+            # x - y <= c es consecuencia si dist(y, x) <= c; su negación, si dist(x, y) <= -c - 1
+            for lit, a, b, bound in ((k + 1, y, x, c), (-(k + 1), x, y, -c - 1)):
+                if a in hacia_u and b in desde_v and hacia_u[a] + w + desde_v[b] <= bound:
+                    expl = self._camino(pu, u, a) + [l] + self._camino(pv, v, b)
+                    self.pending.append((lit, expl)); break
+
+    def implied(self, value):
+        res = [(lit, e) for lit, e in self.pending if value(lit) == 0]
+        self.pending = []
+        return res
+
+    def backtrack(self, pos):
+        self.pending = []
+        while self.stack and self.stack[-1][0] > pos:
+            _, u, v = self.stack.pop(); self.out[u].pop(); self.inn[v].pop()
+        # pi sigue siendo un modelo de las aristas que quedan: no hay nada más que deshacer
+
+    def model(self):
+        return dict(self.pi)
+# Prueba: las tareas de la figura del diálogo, ahora con CDCL + teoría incremental
+for H in (5, 6):
+    atomos, pares = planificacion(tres, H, [("A", "C")])
+    clausulas = [[k + 1] for k, a in enumerate(atomos) if a[4]] + [[p + 1, q + 1] for p, q in pares]
+    for prop in (False, True):
+        th = DiffLogic([a[:3] for a in atomos], propagate=prop)
+        s = CDCL(len(atomos), clausulas, theory=th)
+        r = s.solve()
+        modelo = {t: th.pi[t] - th.pi["z"] for t, _ in tres} if r else None
+        print(f"H = {H}, propagación de teoría {'sí' if prop else 'no'}: {'sat' if r else 'unsat'}; "
+              f"conflictos {s.stats['conflicts']} (de teoría {s.stats['t_conflicts']}), "
+              f"propagaciones de teoría {s.stats['t_props']}, decisiones {s.stats['decisions']}; modelo {modelo}")
+```
+
+Con propagación de teoría, el caso $H = 5$ se resuelve sin una sola decisión: las unidades (plazos y la precedencia A antes que C) bastan para que la teoría deduzca 4 órdenes y llegue al conflicto en el nivel 0. Sin propagación hacen falta 4 decisiones y 5 conflictos de teoría. Con $H = 6$, el calendario que da el potencial ($B$ en 0, $A$ en 3, $C$ en 5) cumple la precedencia y el plazo.
+
+Ahora un problema de verdad: un **job shop** de 5 trabajos y 5 máquinas generado al azar, con duraciones de 1 a 9. Cada trabajo recorre las máquinas en su orden, y en cada máquina las operaciones no se solapan. La pregunta es si se puede terminar todo antes de $M$. Las precedencias dentro de cada trabajo son unidades, y cada par de operaciones de una misma máquina da una disyunción de dos átomos de diferencias: 150 átomos en total. Como comprobación independiente, el mismo CDCL resuelve también la **codificación de orden** del mismo problema, la de la lección 11, con variables $[s \le t]$ para cada instante $t$.
+
+```python run title="Un job shop: makespan óptimo con DPLL(T) y con la codificación de orden"
+import itertools, random, time
+def jobshop(n_jobs, n_mach, seed, dmax=9):
+    rnd = random.Random(seed)
+    jobs = []
+    for j in range(n_jobs):
+        orden = list(range(n_mach)); rnd.shuffle(orden)
+        jobs.append([(m, rnd.randint(1, dmax)) for m in orden])
+    return jobs
+
+def escalar(jobs, k):
+    return [[(m, d * k) for m, d in job] for job in jobs]
+
+def codifica_dl(jobs, M):
+    """Átomos x - y <= c sobre los inicios s_jk y el origen z. Devuelve (átomos, cláusulas)."""
+    atoms, clauses = [], []
+    def atom(x, y, c):
+        atoms.append((x, y, c)); return len(atoms)
+    ops = {}
+    for j, job in enumerate(jobs):
+        for k, (m, d) in enumerate(job):
+            ops[(j, k)] = (m, d)
+            clauses.append([atom('z', (j, k), 0)])                  # s >= 0
+            if k + 1 < len(job):
+                clauses.append([atom((j, k), (j, k + 1), -d)])      # precedencia en el trabajo
+        k = len(job) - 1
+        clauses.append([atom((j, k), 'z', M - job[k][1])])          # termina antes de M
+    por_maquina = {}
+    for o, (m, d) in ops.items():
+        por_maquina.setdefault(m, []).append(o)
+    for m, lst in por_maquina.items():
+        for a, b in itertools.combinations(lst, 2):
+            da, db = ops[a][1], ops[b][1]
+            clauses.append([atom(a, b, -da), atom(b, a, -db)])      # a antes que b, o b antes que a
+    return atoms, clauses
+
+def resuelve_dl(jobs, M, propagar=True):
+    atoms, clauses = codifica_dl(jobs, M)
+    th = DiffLogic(atoms, propagate=propagar)
+    s = CDCL(len(atoms), clauses, theory=th)
+    t0 = time.perf_counter(); r = s.solve(); t = time.perf_counter() - t0
+    modelo = None
+    if r:
+        pi = th.model(); modelo = {o: pi[o] - pi['z'] for o in th.nodes if o != 'z'}
+    return r, s, t, modelo, len(atoms), len(s.clauses)
+
+def codifica_orden(jobs, M):
+    """Codificación de orden: q[o][t] <=> s_o <= t, t = 0..H-1 con H = M - d_o (s_o <= H siempre)."""
+    nv = 0; clauses = []
+    def var():
+        nonlocal nv; nv += 1; return nv
+    ops = {}; q = {}
+    for j, job in enumerate(jobs):
+        for k, (m, d) in enumerate(job):
+            ops[(j, k)] = (m, d)
+    for o, (m, d) in ops.items():
+        H = M - d
+        if H < 0:
+            return nv, [[]]
+        q[o] = [var() for _ in range(H)]            # q[o][t] para t < H; s_o <= H se cumple siempre
+        for t in range(H - 1):
+            clauses.append([-q[o][t], q[o][t + 1]])  # s <= t  ->  s <= t + 1
+    def le(o, t):    # literal de s_o <= t (True/False si es constante)
+        H = M - ops[o][1]
+        if t < 0: return False
+        if t >= H: return True
+        return q[o][t]
+    def precede(a, b, sel=None):
+        # s_b >= s_a + d_a   <=>  para todo t: s_b <= t  ->  s_a <= t - d_a
+        da = ops[a][1]; Hb = M - ops[b][1]
+        for t in range(-1, Hb + 1):
+            lb, la = le(b, t), le(a, t - da)
+            if lb is False or la is True:
+                continue
+            c = [] if sel is None else [-sel]
+            if lb is not True: c.append(-lb)
+            if la is not False: c.append(la)
+            clauses.append(c)
+    for j, job in enumerate(jobs):
+        for k in range(len(job) - 1):
+            precede((j, k), (j, k + 1))
+    por_maquina = {}
+    for o, (m, d) in ops.items():
+        por_maquina.setdefault(m, []).append(o)
+    for m, lst in por_maquina.items():
+        for a, b in itertools.combinations(lst, 2):
+            sel = var()
+            precede(a, b, sel); precede(b, a, -sel)
+    return nv, clauses
+
+def resuelve_orden(jobs, M):
+    nv, clauses = codifica_orden(jobs, M)
+    s = CDCL(nv, clauses)
+    t0 = time.perf_counter(); r = s.solve(); t = time.perf_counter() - t0
+    return r, s, t, nv, len(clauses)
+
+def valida(jobs, M, inicio):
+    ok = all(v >= 0 for v in inicio.values())
+    for j, job in enumerate(jobs):
+        for k, (m, d) in enumerate(job):
+            if k + 1 < len(job): ok &= inicio[(j, k + 1)] >= inicio[(j, k)] + d
+        ok &= inicio[(j, len(job) - 1)] + job[-1][1] <= M
+    ops = [(j, k) for j, job in enumerate(jobs) for k in range(len(job))]
+    for a, b in itertools.combinations(ops, 2):
+        (ma, da), (mb, db) = jobs[a[0]][a[1]], jobs[b[0]][b[1]]
+        if ma == mb: ok &= inicio[b] >= inicio[a] + da or inicio[a] >= inicio[b] + db
+    return ok
+
+jobs = jobshop(5, 5, seed=2)
+print("trabajos (máquina, duración):")
+for j, job in enumerate(jobs): print(f"  J{j}: {job}")
+cota = max(max(sum(d for _, d in job) for job in jobs),
+           max(sum(d for job in jobs for m, d in job if m == mm) for mm in range(5)))
+# búsqueda del makespan óptimo: subir desde la cota inferior hasta el primer M satisfacible
+M = cota
+while not resuelve_dl(jobs, M)[0]:
+    M += 1
+print(f"cota inferior trivial {cota}; makespan óptimo {M}")
+for MM in (M - 1, M):
+    for prop in (False, True):
+        r, s, t, ini, na, nc = resuelve_dl(jobs, MM, prop)
+        print(f"M = {MM}  DPLL(T) {'con' if prop else 'sin'} propagación de teoría: {'sat' if r else 'unsat'}"
+              f"{' (calendario válido: ' + str(valida(jobs, MM, ini)) + ')' if r else ''}; "
+              f"{na} átomos, conflictos {s.stats['conflicts']}, propagaciones de teoría {s.stats['t_props']}")
+    r, s, t, nv, nc = resuelve_orden(jobs, MM)
+    print(f"M = {MM}  codificación de orden, mismo CDCL: {'sat' if r else 'unsat'}; {nv} variables, {nc} cláusulas, "
+          f"conflictos {s.stats['conflicts']}")
+```
+
+Las dos codificaciones están de acuerdo: 53 es insatisfacible y 54 satisfacible, y el calendario de DPLL(T) pasa la validación independiente. La propagación de teoría divide los conflictos por más de diez (de 55 a 5 en $M = 53$ y de 47 a 4 en $M = 54$). En tamaño, la codificación de orden necesita del orden de 1200 variables y 7000 cláusulas frente a 150 átomos, porque tiene una variable por operación e instante. Con duraciones de un solo dígito esa diferencia no la penaliza: propaga tan bien como la teoría (5 conflictos en $M = 53$) y, en la celda siguiente con $k = 1$, es incluso más rápida que nuestro DPLL(T) en Python. Pero ¿qué pasa si las duraciones se miden en una unidad diez veces más fina?
+
+```python run title="Escalar las duraciones: el tamaño de cada codificación"
+import matplotlib.pyplot as plt
+filas = []
+for k in (1, 2, 4, 8):
+    J = escalar(jobs, k)
+    t0 = time.perf_counter(); r1, s1, _, _, na, _ = resuelve_dl(J, (M - 1) * k); t1 = time.perf_counter() - t0
+    t0 = time.perf_counter(); r2, s2, _, nv, nc = resuelve_orden(J, (M - 1) * k); t2 = time.perf_counter() - t0
+    filas.append((k, na, len(s1.clauses), t1, nv, nc, t2))
+    print(f"duraciones x{k}: M = {(M - 1) * k} ({'sat' if r1 else 'unsat'}/{'sat' if r2 else 'unsat'})  "
+          f"DPLL(T): {na} átomos, {s1.stats['conflicts']} conflictos, {t1:.3f} s  |  "
+          f"orden: {nv} variables, {nc} cláusulas, {s2.stats['conflicts']} conflictos, {t2:.3f} s")
+fig, ax = plt.subplots(1, 2, figsize=(9, 3.2))
+ks = [f[0] for f in filas]
+ax[0].plot(ks, [f[1] for f in filas], "o-", label="DPLL(T): átomos")
+ax[0].plot(ks, [f[5] for f in filas], "s-", label="orden: cláusulas")
+ax[0].set_xscale("log", base=2); ax[0].set_yscale("log"); ax[0].set_xlabel("factor de escala de las duraciones")
+ax[0].set_title("Tamaño de la codificación"); ax[0].legend()
+ax[1].plot(ks, [f[3] for f in filas], "o-", label="DPLL(T)")
+ax[1].plot(ks, [f[6] for f in filas], "s-", label="orden (codificar y resolver)")
+ax[1].set_xscale("log", base=2); ax[1].set_yscale("log"); ax[1].set_xlabel("factor de escala de las duraciones")
+ax[1].set_title("Tiempo hasta probar M − 1 insatisfacible (s)"); ax[1].legend()
+plt.tight_layout(); plt.show()
+```
+
+Al multiplicar todas las duraciones por $k$ (y el plazo, por $k$), el problema es el mismo: los átomos y los conflictos de DPLL(T) no cambian, y su tiempo apenas se mueve. La codificación de orden crece linealmente con $k$ en variables y cláusulas (con $k = 8$ ya son unas 55 000) y su tiempo crece al menos igual de deprisa, aunque los conflictos sigan siendo los mismos: lo que se paga es el tamaño. Es el argumento a favor del enfoque perezoso en una figura: la teoría trabaja con las constantes como números, y la codificación booleana tiene que representarlas.
+
+## Aritmética lineal: el símplex general
+
+Para restricciones lineales generales, $\sum_j a_j x_j \bowtie c$, el procedimiento de decisión es el símplex de la <Ref to="m06.linear-programming">programación lineal</Ref>, pero adaptado a lo que necesita DPLL(T): no hay función objetivo (solo factibilidad), los átomos llegan y se van miles de veces por segundo y cada conflicto necesita una explicación. La versión en la que se basan Yices, Z3 y otros solvers actuales es la de Dutertre y de Moura (2006).
+
+<Definition title="El símplex general de SMT">
+El <Concept id="m10.linear-arithmetic-simplex">símplex general para aritmética lineal</Concept> pone el problema en forma $\mat{A}\vb{x} = \vb{0}$, $\ell_i \le x_i \le u_i$: cada forma lineal distinta que aparece en la fórmula recibe una variable de holgura $s = \sum_j a_j x_j$, de una vez y antes de la búsqueda, y cada átomo pasa a ser una **cota** sobre una variable ($s \le c$, $s \ge c$). El estado es un **tableau** $x_i = \sum_{j \in \mathcal{N}} a_{ij} x_j$ para cada variable básica $x_i \in \mathcal{B}$, las cotas $\ell_i, u_i$ (posiblemente infinitas) y una asignación $\beta$ que cumple $\mat{A}\beta = \vb{0}$ y el invariante
+
+$$
+\ell_j \le \beta(x_j) \le u_j \quad \text{para toda } x_j \in \mathcal{N}.
+$$
+
+Las básicas pueden violar sus cotas; reparar eso es el trabajo de Check.
+</Definition>
+
+Como $\mat{A}$ es fijo, **ninguna fila se añade ni se quita nunca**: asertar un átomo es cambiar una cota, y retroceder es restaurar las cotas anteriores (guardadas en una pila) más la última asignación que pasó Check, que satisface todas las cotas de cualquier punto de control anterior. Ni un pivote. El artículo lo presenta así frente al símplex incremental clásico, que añadía y quitaba filas y podía tener que pivotar al retroceder.
+
+**Check** repite, hasta que ninguna básica viole sus cotas:
+
+1. Toma la menor básica $x_i$ (en un orden total fijo) con $\beta(x_i) < \ell_i$ o $\beta(x_i) > u_i$.
+2. Si está por debajo, busca la menor no básica $x_j$ de su fila que pueda subirla: $a_{ij} > 0$ y $\beta(x_j) < u_j$, o $a_{ij} < 0$ y $\beta(x_j) > \ell_j$. Si está por encima, al revés.
+3. Si no hay ninguna, **conflicto**. Si la hay, pivota $x_i$ con $x_j$ y fija $x_i$ en la cota que violaba.
+
+Elegir siempre la menor variable es la **regla de Bland**, que garantiza que no se cicla y que Check termina.
+
+La explicación sale de la fila. Si $x_i$ está por debajo de $\ell_i$ y ninguna no básica puede subirla, cada $x_j$ con $a_{ij} > 0$ está en su cota superior y cada una con $a_{ij} < 0$ en su inferior. Entonces, para cualquier $\vb{x}$ con $\mat{A}\vb{x} = \vb{0}$ que cumpla esas cotas,
+
+$$
+x_i = \sum_{a_{ij} > 0} a_{ij} x_j + \sum_{a_{ij} < 0} a_{ij} x_j \;\le\; \sum_{a_{ij} > 0} a_{ij} u_j + \sum_{a_{ij} < 0} a_{ij} \ell_j \;=\; \beta(x_i) \;<\; \ell_i,
+$$
+
+así que $\{x_i \ge \ell_i\} \cup \{x_j \le u_j : a_{ij} > 0\} \cup \{x_j \ge \ell_j : a_{ij} < 0\}$ es inconsistente. Es un certificado de Farkas leído directamente del tableau.
+
+<Figure title="Símplex con cotas" interactive caption="El tableau fijo es s₁ = x + y, s₂ = x − y. Al empezar, b1 ya está asertada y comprobada, y b2 acaba de asertarse: s₂ = 0 viola s₂ ≥ 1. Pivota y mira cómo se mueve la asignación (x, y). Aserta b3 (una cota sobre una no básica: no hace falta pivotar) y b4. Después retrocede: el tableau no cambia. Por último, retrocede hasta b1, bájala a 4 antes de volver a asertar y repite: ¿qué cotas forman la explicación?">
+  <SimplexBounds client:visible />
+</Figure>
+
+En la figura, al pivotar desde el estado inicial sale $s_2$ y entra $x$: el tableau pasa a $x = s_2 + y$, $s_1 = s_2 + 2y$, y la asignación salta a $(1, 0)$. La cota b3 ($y \ge 2$) mueve la no básica $y$ hasta 2 sin pivotar, y la asignación queda en $(3, 2)$. Con $x + y \le 4$ en lugar de 6, la fila $s_1 = s_2 + 2y$ ya no puede bajar: $s_2$ está en su cota inferior 1 e $y$ en la suya, 2, así que $s_1 \ge 1 + 2 \cdot 2 = 5 > 4$, y la explicación es $\{b_1, b_2, b_3\}$. La cota b4 no participa, aunque esté asertada.
+
+### Lo que añade un solver real
+
+- **Desigualdades estrictas.** Dutertre y de Moura las resuelven sin tocar el algoritmo: $x < c$ se sustituye por $x \le c - \delta$ con un $\delta > 0$ simbólico, infinitesimal. Las cotas y los valores pasan a ser pares $(c, k)$ que representan $c + k\delta$, ordenados lexicográficamente, y su Lema 1 garantiza que un conjunto con estrictas es satisfacible si y solo si lo es el no estricto para algún $\delta$ racional suficientemente pequeño, que se calcula al final.
+- **Propagación de teoría por refinamiento de cotas.** De una fila y las cotas de sus no básicas se deducen cotas para la básica, y con ellas se propagan átomos como $s \le c'$. Los autores atribuyen a este retroceso barato, a la simplificación previa y a esa propagación las mejoras de su evaluación, en la que su solver era incluso más rápido en lógica de diferencias que los solvers especializados de entonces.
+- **Enteros.** Si alguna variable es entera, la solución del símplex puede no serlo. El artículo usa **ramificación y corte**: ramificar sobre una variable con valor fraccionario $v$ con los átomos $x \le \lfloor v \rfloor$ o $x \ge \lceil v \rceil$, que el CDCL trata como cualquier otro, y añadir cortes de Gomory, que según los autores aceleran drásticamente la convergencia en varios casos.
+
+**El coste.** Un pivote cuesta del orden del tamaño del tableau (filas por columnas en denso; mucho menos con filas dispersas, que es lo normal). El número de pivotes de Check puede ser exponencial en el peor caso, también con la regla de Bland (Avis y Chvátal, 1978), pero en la práctica de SMT cada Check repara unas pocas cotas a partir de una asignación casi válida y hace muy pocos pivotes. Lo que domina es la cantidad de veces que se llama, y por eso importan tanto el retroceso sin pivotes y la propagación.
+
+```python run title="Símplex general con racionales exactos, validado con HiGHS"
+from fractions import Fraction as F
+import random
+
+class SimplexSMT:
+    """Símplex general de Dutertre y de Moura (2006): tableau fijo, cotas que van y vienen, Check con la regla de Bland.
+    Variables 0..n-1 originales; cada forma lineal sum a_j x_j recibe una holgura básica s_i = sum a_j x_j."""
+
+    def __init__(self, n, formas):
+        self.N = n + len(formas)
+        self.fila = {n + i: {j: F(a) for j, a in enumerate(f) if a} for i, f in enumerate(formas)}  # básica -> fila
+        self.val = [F(0)] * self.N
+        self.lo, self.hi = [None] * self.N, [None] * self.N   # (valor, etiqueta del átomo)
+        self.pivotes = 0
+
+    def _actualiza(self, j, v):
+        d = v - self.val[j]
+        for b, r in self.fila.items():
+            if j in r:
+                self.val[b] += r[j] * d
+        self.val[j] = v
+
+    def aserta(self, x, tipo, k, etiqueta):
+        """tipo '<=' o '>='. Devuelve una explicación si choca con la otra cota de x; si no, None."""
+        k = F(k)
+        if tipo == "<=":
+            if self.lo[x] and k < self.lo[x][0]: return {self.lo[x][1], etiqueta}
+            if self.hi[x] is None or k < self.hi[x][0]:
+                self.hi[x] = (k, etiqueta)
+                if x not in self.fila and self.val[x] > k: self._actualiza(x, k)
+        else:
+            if self.hi[x] and k > self.hi[x][0]: return {self.hi[x][1], etiqueta}
+            if self.lo[x] is None or k > self.lo[x][0]:
+                self.lo[x] = (k, etiqueta)
+                if x not in self.fila and self.val[x] < k: self._actualiza(x, k)
+        return None
+
+    def _pivota(self, xi, xj):
+        r = self.fila.pop(xi); a = r.pop(xj)
+        nueva = {k: -c / a for k, c in r.items()}; nueva[xi] = 1 / a      # xj en función de xi y del resto
+        for b, rb in self.fila.items():
+            if xj in rb:
+                c = rb.pop(xj)
+                for k, ck in nueva.items():
+                    v = rb.get(k, 0) + c * ck
+                    if v: rb[k] = v
+                    else: rb.pop(k, None)
+        self.fila[xj] = nueva
+        self.pivotes += 1
+
+    def check(self):
+        """Devuelve None si las cotas son compatibles; si no, la explicación (etiquetas de las cotas de una fila)."""
+        while True:
+            malas = [b for b in sorted(self.fila) if (self.lo[b] and self.val[b] < self.lo[b][0]) or
+                                                     (self.hi[b] and self.val[b] > self.hi[b][0])]
+            if not malas:
+                return None
+            xi = malas[0]; r = self.fila[xi]
+            baja = bool(self.lo[xi]) and self.val[xi] < self.lo[xi][0]
+            def puede(j):            # ¿puede xj mover xi en la dirección necesaria?
+                sube_j = (r[j] > 0) == baja
+                return (self.hi[j] is None or self.val[j] < self.hi[j][0]) if sube_j else \
+                       (self.lo[j] is None or self.val[j] > self.lo[j][0])
+            cand = [j for j in sorted(r) if puede(j)]
+            if not cand:
+                expl = {self.lo[xi][1] if baja else self.hi[xi][1]}
+                for j, c in r.items():
+                    b = self.hi[j] if (c > 0) == baja else self.lo[j]
+                    expl.add(b[1])
+                return expl
+            xj = cand[0]
+            objetivo = self.lo[xi][0] if baja else self.hi[xi][0]
+            theta = (objetivo - self.val[xi]) / r[xj]
+            self.val[xi] = objetivo; self.val[xj] += theta
+            for b, rb in self.fila.items():
+                if b != xi and xj in rb: self.val[b] += rb[xj] * theta
+            self._pivota(xi, xj)
+
+def resuelve(n, formas, atomos):
+    """atomos: lista de (índice de forma o -1-j para la variable j, tipo, k). Devuelve (sat, explicación, pivotes)."""
+    s = SimplexSMT(n, formas)
+    for e, (f, tipo, k) in enumerate(atomos):
+        x = n + f if f >= 0 else -1 - f
+        ex = s.aserta(x, tipo, k, e)
+        if ex: return False, ex, s.pivotes, s
+        ex = s.check()
+        if ex: return False, ex, s.pivotes, s
+    return True, None, s.pivotes, s
+
+# El ejemplo de la figura: s1 = x + y <= 4, s2 = x - y >= 1, y >= 2, x <= 4
+sat, ex, piv, s = resuelve(2, [[1, 1], [1, -1]], [(0, "<=", 4), (1, ">=", 1), (-2, ">=", 2), (-1, "<=", 4)])
+print("figura con b1: x + y <= 4 ->", "sat" if sat else f"unsat, explicación {sorted(f'b{e + 1}' for e in ex)}", f"tras {piv} pivote(s)")
+sat, ex, piv, s = resuelve(2, [[1, 1], [1, -1]], [(0, "<=", 6), (1, ">=", 1), (-2, ">=", 2), (-1, "<=", 4)])
+print("figura con b1: x + y <= 6 ->", "sat" if sat else "unsat", f"tras {piv} pivote(s); modelo x = {s.val[0]}, y = {s.val[1]}")
+
+# Validación aleatoria contra HiGHS y tamaño de las explicaciones
+from scipy.optimize import linprog
+import numpy as np
+rnd = random.Random(3)
+acuerdos = minimas = conflictos = 0; tam = []
+for prueba in range(150):
+    n, m = 3, 4
+    formas = [[rnd.randint(-3, 3) for _ in range(n)] for _ in range(m)]
+    atomos = [(rnd.randrange(-n, m), rnd.choice(["<=", ">="]), rnd.randint(-4, 4)) for _ in range(6)]
+    sat, ex, piv, _ = resuelve(n, formas, atomos)
+    # el mismo problema para HiGHS: A_ub x <= b_ub con cada forma (o variable) y su cota
+    filas, b = [], []
+    for f, tipo, k in atomos:
+        a = formas[f] if f >= 0 else [1 if j == -1 - f else 0 for j in range(n)]
+        sg = 1 if tipo == "<=" else -1
+        filas.append([sg * v for v in a]); b.append(sg * k)
+    ref = linprog(np.zeros(n), A_ub=filas, b_ub=b, bounds=[(None, None)] * n, method="highs").status == 0
+    acuerdos += sat == ref
+    if not sat:
+        conflictos += 1; tam.append(len(ex))
+        sub = [atomos[e] for e in sorted(ex)]
+        assert not resuelve(n, formas, sub)[0], "la explicación debe ser insatisfacible por sí sola"
+        minimas += all(resuelve(n, formas, sub[:i] + sub[i + 1:])[0] for i in range(len(sub)))
+print(f"coincide con HiGHS en {acuerdos} de 150 problemas; {conflictos} insatisfacibles")
+print(f"explicaciones: tamaño medio {sum(tam) / len(tam):.2f} de 6 átomos; {minimas} de {conflictos} son mínimas "
+      f"(quitar cualquier átomo las hace satisfacibles)")
+```
+
+La implementación decide igual que HiGHS en los 150 problemas aleatorios, de los que 67 son insatisfacibles. Sus explicaciones tienen una media de 2.37 de los 6 átomos y, en esta muestra, las 67 son mínimas: quitar cualquier átomo de la explicación la vuelve satisfacible. No es un teorema general (una fila puede arrastrar cotas innecesarias), pero en problemas pequeños es lo habitual.
+
+**Reluplex.** El símplex general se puede extender con restricciones que no son lineales. Reluplex (Katz y otros, 2017) añade la restricción $y = \max(0, x)$ de las ReLU: deja que el símplex viole temporalmente la relación entre $x$ e $y$, la repara con pivotes específicos y, solo cuando una ReLU se resiste, se ramifica en sus dos fases (activa o inactiva) como haría DPLL(T). Con ello verificaron propiedades de las redes del prototipo ACAS Xu de anticolisión de drones, y según los autores, redes un orden de magnitud mayores que las que alcanzaban los métodos existentes.
+
+## Bit-vectores: bit-blasting
+
+La teoría de bit-vectores modela los enteros de máquina: vectores de $w$ bits con aritmética módulo $2^w$ (`bvadd`, `bvmul`, `bvudiv`), operaciones bit a bit, desplazamientos y dos familias de comparaciones, sin signo (`bvult`) y con signo en complemento a dos (`bvslt`). Es la teoría de la verificación de software de bajo nivel y de la ejecución simbólica que verás en la <Ref to="m10-l15">lección 15</Ref>, porque reproduce exactamente los desbordamientos.
+
+El <Concept id="m10.bit-blasting">bit-blasting</Concept> la reduce a SAT: cada bit-vector de $w$ bits se convierte en $w$ variables booleanas, cada operador en el circuito que lo implementa en hardware y cada puerta del circuito en unas pocas cláusulas con la <Ref to="m01.tseitin-transformation">transformación de Tseitin</Ref>: una variable nueva $g$ por puerta y las cláusulas de $g \leftrightarrow (a \land b)$ (tres), $g \leftrightarrow (a \lor b)$ (tres) o $g \leftrightarrow (a \oplus b)$ (cuatro). Un sumador de $w$ bits es una cadena de sumadores completos, cada uno con $s_i = a_i \oplus b_i \oplus c_i$ y $c_{i+1} = (a_i \land b_i) \lor (c_i \land (a_i \oplus b_i))$: tamaño lineal. Un multiplicador de sumas desplazadas completo tiene $w^2$ puertas AND para los productos parciales y $w - 1$ sumadores (el de la celda, que solo calcula los $w$ bits bajos, se ahorra la mitad de las AND): tamaño cuadrático. La división sin signo se codifica con un multiplicador y una suma, $a = q \cdot b + r \land r < b$ para $b \neq 0$ (y vigilando que $q \cdot b + r$ no desborde), y hereda su tamaño.
+
+```python run title="Bit-blasting: sumador y multiplicador con Tseitin"
+import random
+
+class Circuito:
+    """Bit-blasting con la transformación de Tseitin: cada puerta es una variable nueva y unas pocas cláusulas."""
+    def __init__(self):
+        self.n, self.cls = 0, []
+    def var(self):
+        self.n += 1
+        return self.n
+    def AND(self, a, b):
+        x = self.var(); self.cls += [[-x, a], [-x, b], [x, -a, -b]]; return x
+    def OR(self, a, b):
+        x = self.var(); self.cls += [[x, -a], [x, -b], [-x, a, b]]; return x
+    def XOR(self, a, b):
+        x = self.var(); self.cls += [[-x, a, b], [-x, -a, -b], [x, -a, b], [x, a, -b]]; return x
+    def entrada(self, w):
+        return [self.var() for _ in range(w)]
+    def suma(self, A, B, c=None):
+        """Sumador de acarreo en cascada, módulo 2^w. Con c = None el bit 0 es un semisumador."""
+        S = []
+        for i, (a, b) in enumerate(zip(A, B)):
+            t = self.XOR(a, b)
+            if c is None:
+                S.append(t); c = self.AND(a, b)
+            else:
+                S.append(self.XOR(t, c))
+                if i + 1 < len(A):               # el acarreo del último bit se descarta (módulo 2^w)
+                    c = self.OR(self.AND(a, b), self.AND(t, c))
+        return S
+    def producto(self, A, B):
+        """Multiplicador de sumas desplazadas, módulo 2^w: w² puertas AND y w − 1 sumadores."""
+        w = len(A)
+        acc = [self.AND(A[i], B[0]) for i in range(w)]
+        for j in range(1, w):
+            fila = [self.AND(A[i - j], B[j]) for i in range(j, w)]
+            acc = acc[:j] + self.suma(acc[j:], fila)
+        return acc
+    def distintos(self, X, Y):
+        """Cláusula «algún bit difiere» (el inglete, miter, de dos circuitos)."""
+        d = [self.XOR(x, y) for x, y in zip(X, Y)]
+        self.cls.append(d)
+
+def cuenta(op, w):
+    c = Circuito(); A, B = c.entrada(w), c.entrada(w)
+    (c.suma if op == "suma" else c.producto)(A, B)
+    return c.n - 2 * w, len(c.cls)
+
+print("variables auxiliares y cláusulas de Tseitin, módulo 2^w:")
+for w in (8, 16, 32, 64):
+    va, ca = cuenta("suma", w); vm, cm = cuenta("producto", w)
+    print(f"  w = {w:2d}   suma: {va:5d} aux, {ca:6d} cláusulas   producto: {vm:6d} aux, {cm:7d} cláusulas")
+
+def comprueba(op, w, pruebas, rnd):
+    """Fija las entradas con cláusulas unitarias y lee la salida del modelo (con el CDCL del laboratorio 2)."""
+    for _ in range(pruebas):
+        c = Circuito(); A, B = c.entrada(w), c.entrada(w)
+        S = (c.suma if op == "suma" else c.producto)(A, B)
+        x, y = rnd.randrange(2 ** w), rnd.randrange(2 ** w)
+        unit = [[v if (x >> i) & 1 else -v] for i, v in enumerate(A)] + [[v if (y >> i) & 1 else -v] for i, v in enumerate(B)]
+        s = CDCL(c.n, c.cls + unit); assert s.solve()
+        z = sum(1 << i for i, v in enumerate(S) if s.val[v] == 1)
+        esperado = (x + y if op == "suma" else x * y) % 2 ** w
+        assert z == esperado, (op, x, y, z, esperado)
+        assert s.stats["decisions"] == 0, "con las entradas fijadas, la propagación unitaria basta"
+    return True
+rnd = random.Random(0)
+print("suma de 16 bits correcta en 20 pruebas:", comprueba("suma", 16, 20, rnd))
+print("producto de 8 bits correcto en 20 pruebas:", comprueba("producto", 8, 20, rnd))
+```
+
+Con 32 bits, la suma son 525 cláusulas y el producto 9436, dieciocho veces más; con 64 bits la proporción es de 37 (1069 frente a 39 324). Las dos comprobaciones fijan las entradas con cláusulas unitarias, y la salida queda determinada solo por propagación unitaria (cero decisiones): es lo que significa que la codificación de Tseitin de un circuito propaga bien hacia delante.
+
+Pero el tamaño no es el verdadero problema de la multiplicación. Hacia delante, con las entradas fijadas, todo es propagación. Hacia atrás (¿qué entradas dan esta salida?) o en relaciones entre dos multiplicadores, el SAT tiene que buscar, y los multiplicadores son de lo peor que se le puede dar. La celda siguiente pide demostrar que la suma y el producto son conmutativos para todo par de entradas de $w$ bits: construye el **inglete** (miter) de $f(x, y)$ y $f(y, x)$, una CNF que dice «alguna salida difiere», que es insatisfacible si y solo si son iguales, y cuenta los conflictos de CaDiCaL.
+
+```python run title="La conmutatividad de un multiplicador, por fuerza bruta lógica"
+from pysat.solvers import Solver
+
+def inglete(op, w):
+    """CNF de «existen x, y de w bits con op(x, y) != op(y, x)»: insatisfacible si op es conmutativa."""
+    c = Circuito(); A, B = c.entrada(w), c.entrada(w)
+    f = c.suma if op == "suma" else c.producto
+    c.distintos(f(A, B), f(B, A))
+    return c
+
+print("conmutatividad por bit-blasting: conflictos de CaDiCaL hasta probar que el inglete es insatisfacible")
+previo = None
+for w in (4, 5, 6, 7):                     # añade 8 y 9 en local: el producto sigue multiplicándose
+    fila = []
+    for op in ("suma", "producto"):
+        c = inglete(op, w)
+        with Solver(name="cadical153", bootstrap_with=c.cls) as s:
+            r = s.solve(); conf = s.accum_stats()["conflicts"]
+        assert r is False
+        fila.append((conf, len(c.cls)))
+    (cs, ns), (cp, np_) = fila
+    crece = f"   (x{cp / previo:.1f} respecto a w - 1)" if previo else ""
+    print(f"  w = {w}: suma {cs:5d} conflictos ({ns:4d} cláusulas)   producto {cp:6d} conflictos ({np_:5d} cláusulas){crece}")
+    previo = cp
+```
+
+Para la suma los conflictos crecen despacio, más o menos en proporción a $w$. Para el producto se multiplican por un factor de entre 3 y 5 con cada bit que se añade, como indica la última columna (la celda se detiene en $w = 7$ para no pasar de unos segundos en el navegador; añade 8 y 9 en tu máquina y lo verás seguir): crecimiento exponencial para una propiedad que un humano demuestra en una línea. La verificación de multiplicadores por SAT es un problema difícil conocido y ha motivado técnicas específicas, como combinar SAT con álgebra computacional sobre los polinomios del circuito (Kaufmann, Biere y Kauers, 2019). Por eso los solvers de bit-vectores no hacen bit-blasting a ciegas: primero simplifican a nivel de palabra (reescrituras como $x \cdot y = y \cdot x$, propagación de constantes, extracción de bits), y algunos solo bit-blastean lo que hace falta, de forma perezosa (Hadarean y otros, 2014, comparan los dos enfoques en CVC4).
+
+## Combinar teorías: Nelson-Oppen
+
+Las fórmulas reales mezclan teorías: $f(x + 1) = y \land x \ge 0$ usa EUF y aritmética a la vez. Nelson y Oppen ([1979](https://doi.org/10.1145/357073.357079)) dieron el método estándar para combinar procedimientos de decisión.
+
+**Purificación.** Se introducen variables nuevas para separar los términos de cada teoría hasta que cada literal sea puro, de una sola teoría. $f(x + 1) = y$ se convierte en $f(v) = y$ (EUF) y $v = x + 1$ (aritmética). Las variables que aparecen en literales de las dos teorías son las **compartidas**, aquí $v$.
+
+**Intercambio de igualdades.** Cada solver decide su parte. Si la de una teoría implica una igualdad entre variables compartidas, se la comunica a la otra. Se repite hasta que alguna parte es inconsistente (insatisfacible) o no hay nada nuevo que propagar (satisfacible).
+
+<Definition title="Combinación de Nelson-Oppen">
+La <Concept id="m10.nelson-oppen">combinación de Nelson-Oppen</Concept> decide la satisfacibilidad de conjunciones de literales en $T_1 \cup T_2$ a partir de procedimientos para $T_1$ y $T_2$, purificando e intercambiando igualdades entre variables compartidas. Su versión no determinista (adivinar qué variables compartidas son iguales y comprobar cada parte con esa elección) es correcta y completa si las signaturas son disjuntas (solo comparten la igualdad) y las dos teorías son **establemente infinitas**: toda fórmula satisfacible en la teoría lo es en un modelo infinito. Una teoría es **convexa** si, siempre que una conjunción de literales implica una disyunción $x_1 = y_1 \lor \dots \lor x_n = y_n$, implica alguna de las igualdades por separado. Con teorías convexas, propagar las igualdades implicadas basta y no hay que adivinar nada; con teorías no convexas hay que propagar disyunciones de igualdades y distinguir casos.
+</Definition>
+
+La condición de estable infinitud aparece en la demostración de corrección: los modelos de las dos partes deben poder pegarse en uno solo, y para eso hacen falta universos del mismo cardinal (la demostración moderna es de Tinelli y Harandi, 1996). La convexidad decide el coste. La aritmética lineal real y EUF son convexas; la aritmética entera no:
+
+$$
+1 \le x \land x \le 2 \;\models_{\mathrm{LIA}}\; x = 1 \lor x = 2, \quad\text{pero no implica } x = 1 \text{ ni } x = 2.
+$$
+
+Con $f(x) \neq f(1) \land f(x) \neq f(2)$ añadidas (y purificadas con $c_1 = 1$, $c_2 = 2$), la fórmula es insatisfacible en LIA más EUF, pero ninguna de las dos partes deduce por sí sola una igualdad entre compartidas. Hay que distinguir casos: si $x = c_1$, EUF da $f(x) = f(c_1)$ y conflicto; si $x = c_2$, lo mismo. Sobre los reales, la misma fórmula es satisfacible con $x = 3/2$, y el laboratorio 3 lo comprueba con Z3. Oppen (1980) estudió este coste: con teorías convexas y procedimientos polinómicos la combinación sigue siendo polinómica, y sin convexidad la distinción de casos puede hacerla NP-difícil.
+
+<Example title="Igualdades que van y vienen">
+Toma, sobre la aritmética lineal real y EUF,
+
+$$
+x_2 \ge x_1 \;\land\; x_1 - x_3 \ge x_2 \;\land\; x_3 \ge 0 \;\land\; g(g(x_1) - g(x_2)) \neq g(x_3).
+$$
+
+Purificando: $a_1 = g(x_1)$, $a_2 = g(x_2)$, $a_3 = g(a_4)$ y $a_5 = g(x_3)$ en EUF, con $a_3 \neq a_5$; y $a_4 = a_1 - a_2$ en la aritmética. La aritmética deduce $x_3 \le x_1 - x_2 \le 0$, luego $x_3 = 0$ y $x_1 = x_2$, y envía $x_1 = x_2$. EUF deduce $a_1 = a_2$ y lo envía. La aritmética obtiene $a_4 = 0 = x_3$ y envía $a_4 = x_3$. EUF deduce $g(a_4) = g(x_3)$, es decir, $a_3 = a_5$, que contradice $a_3 \neq a_5$. Insatisfacible, después de tres intercambios.
+</Example>
+
+En un solver real la combinación se integra en DPLL(T): las igualdades entre variables compartidas son átomos más, que el CDCL puede decidir. Z3 usa la **combinación basada en modelos** (de Moura y Bjørner, 2008): en lugar de deducir todas las igualdades implicadas, cosa cara en teorías como la aritmética, cada teoría construye un modelo candidato y solo se reconcilian las igualdades que ese modelo asume. Si $x$ e $y$ valen lo mismo en el modelo de la aritmética, se propone $x = y$ como decisión a las demás teorías y, si resulta incompatible, el CDCL retrocede como de costumbre. Sus autores lo describen como la idea central del diseño de Z3, que reaparece en su manejo de los arrays y de los cuantificadores ([Bjørner y de Moura, 2019](https://www.microsoft.com/en-us/research/blog/the-inner-magic-behind-the-z3-theorem-prover/)).
+
+## El mismo patrón en programación con restricciones
+
+La arquitectura de DPLL(T) no es exclusiva de SMT. En la <Ref to="m10-l10">lección 10</Ref> usaste CP-SAT y sus <Ref to="m10.global-constraints">restricciones globales</Ref>. Un propagador de programación con restricciones hace lo mismo que un solver de teoría: recibe cambios de dominio y deduce otros. La **generación perezosa de cláusulas** (lazy clause generation; [Ohrimenko, Stuckey y Codish, 2009](https://doi.org/10.1007/s10601-008-9064-x)) lleva la analogía hasta el final:
+
+- Los dominios se representan con literales booleanos de la codificación de orden y la directa, $[x \le v]$ y $[x = v]$, creados según se necesitan.
+- Cada vez que un propagador poda un valor, lo explica con una cláusula sobre esos literales. Por ejemplo, el propagador de $x + y \le 10$ que deduce $y \le 6$ a partir de $x \ge 4$ registra la razón $[x \le 3] \lor [y \le 6]$.
+- El motor SAT trata esas razones como cualquier otra: analiza los conflictos, aprende nogoods y hace backjumping.
+
+Es exactamente T-Propagate con explicaciones, con un propagador por restricción en lugar de un solver por teoría. CP-SAT, de OR-Tools, sigue este esquema: sus autores lo describen como un solver de programación con restricciones construido sobre un SAT con generación perezosa de cláusulas, al que añaden un símplex ([Perron, Didier y Gay, 2023](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.CP.2023.3)). Una restricción global como `NoOverlap` o `Cumulative` se paga en la calidad de sus explicaciones, igual que un solver de teoría.
+
+## El diseño de Z3
+
+Z3 ([de Moura y Bjørner, 2008](https://doi.org/10.1007/978-3-540-78800-3_24)) es el resultado de juntar todo lo anterior:
+
+- Un núcleo DPLL(T) con un CDCL moderno.
+- Un **E-graph**: el cierre por congruencia compartido por todas las teorías, que mantiene las clases de términos y hace de pizarra común. Los solvers de teoría se enganchan a sus nodos.
+- Solvers de teoría: aritmética (el símplex general, con ramificación y cortes para los enteros), bit-vectores (bit-blasting tras simplificar a nivel de palabra), arrays, tipos de datos y otros.
+- Combinación basada en modelos.
+- Para cuantificadores, E-matching (instanciar con términos del E-graph) y MBQI (instanciar guiándose por el modelo candidato), que estudiarás en la <Ref to="m10-l14">lección 14</Ref>.
+- **Tácticas**: transformaciones componibles de la fórmula (`simplify`, `solve-eqs`, `bit-blast`, `tseitin-cnf`...) que permiten elegir una estrategia por problema. Cuando declaras una lógica con `SolverFor("QF_BV")`, eliges una estrategia preparada para ella.
+
+### Laboratorio 3: primeros pasos con Z3
+
+La primera celda resuelve con Z3 problemas que ya conoces: los enteros de máquina, reales frente a enteros, el job shop del laboratorio 2 en `QF_IDL` y el bit-blasting de las tres operaciones de 32 bits, contando cláusulas con las tácticas de Z3.
+
+```python run runtime=local title="Z3: enteros de máquina, teorías y bit-blasting"
+import itertools, random, time
+from z3 import *
+
+print("z3", get_version_string())
+
+# 1. Enteros matemáticos frente a enteros de máquina
+x = Int("x")
+print("Int:        ", end=" "); prove(x + 1 > x)
+b = BitVec("b", 32)
+print("BitVec 32:  ", end=" "); prove(b + 1 > b)          # > es la comparación con signo
+n = BitVec("n", 32)
+s = Solver()
+s.add(UGT(n, 0), ULT(n * 4, n))                           # n * 4 da la vuelta: tamaño de reserva que se queda corto
+print("¿n * 4 < n sin signo?", s.check(), "con n =", s.model()[n], "y n * 4 =", s.model().eval(n * 4))
+
+# 2. Reales frente a enteros: la misma fórmula, dos teorías
+for Srt, nombre in ((Real, "Real"), (Int, "Int")):
+    y = Srt("y")
+    s = Solver(); s.add(2 * y == 1)
+    print(f"2y = 1 sobre {nombre}: {s.check()}", s.model() if s.check() == sat else "")
+r = Real("r"); s = Solver(); s.add(r > 0, r < 1); s.check(); print("0 < r < 1:", s.model())
+
+# 3. El job shop del laboratorio 2 en QF_IDL
+def jobshop(n_jobs, n_mach, seed, dmax=9):
+    rnd = random.Random(seed); jobs = []
+    for j in range(n_jobs):
+        orden = list(range(n_mach)); rnd.shuffle(orden)
+        jobs.append([(m, rnd.randint(1, dmax)) for m in orden])
+    return jobs
+jobs = jobshop(5, 5, seed=2)
+def modelo_js(s, M):
+    S = {(j, k): Int(f"s_{j}_{k}") for j, job in enumerate(jobs) for k in range(len(job))}
+    for (j, k), v in S.items():
+        s.add(v >= 0)
+        if k + 1 < len(jobs[j]): s.add(S[(j, k + 1)] - v >= jobs[j][k][1])
+        else: s.add(v + jobs[j][k][1] <= M)
+    for a, c in itertools.combinations(S, 2):
+        (ma, da), (mc, dc) = jobs[a[0]][a[1]], jobs[c[0]][c[1]]
+        if ma == mc: s.add(Or(S[c] - S[a] >= da, S[a] - S[c] >= dc))
+    return S
+for M in (53, 54):
+    s = SolverFor("QF_IDL"); modelo_js(s, M)
+    t0 = time.perf_counter(); r = s.check(); t = time.perf_counter() - t0
+    st = s.statistics()
+    print(f"job shop 5x5, M = {M}: {r}; conflictos {st.get_key_value('conflicts') if 'conflicts' in st.keys() else '-'}, "
+          f"decisiones {st.get_key_value('decisions') if 'decisions' in st.keys() else '-'}")
+o = Optimize(); Mk = Int("M"); S = modelo_js(o, Mk); o.minimize(Mk); o.check()
+print("Optimize: makespan mínimo", o.model()[Mk])
+
+# 4. Bit-blasting dentro de Z3: cuántas cláusulas cuesta cada operación de 32 bits
+p, q, c = BitVecs("p q c", 32)
+for nombre, f in (("p + q == c", p + q == c), ("p * q == c", p * q == c), ("p / q == c (udiv)", UDiv(p, q) == c)):
+    g = Goal(); g.add(f)
+    cnf = Then("simplify", "bit-blast", "tseitin-cnf")(g)[0]
+    print(f"{nombre:20s} -> {len(cnf):6d} cláusulas")
+```
+
+Lo que conviene mirar:
+
+- `x + 1 > x` es válido sobre `Int` y falso sobre bit-vectores de 32 bits: el contraejemplo es $b = 2^{31} - 1$, el mayor entero con signo, cuyo sucesor da la vuelta al negativo. Y la pregunta del desbordamiento de `malloc(n * 4)` tiene respuesta: con $n = 1431655764$, `n * 4` vale 1431655760 en 32 bits, menos que `n`. Es la manera defensiva de usar un solver: encontrar el valor que rompe una comprobación de tamaño antes de que lo encuentre otro.
+- $2y = 1$ es satisfacible sobre los reales ($y = 1/2$) e insatisfacible sobre los enteros: la teoría cambia la respuesta.
+- El job shop da lo mismo que tu DPLL(T): 53 insatisfacible, 54 satisfacible, y `Optimize` confirma 54 como mínimo. Sus conflictos (28 para $M = 53$) quedan entre los de tu solver con propagación de teoría (5) y sin ella (55); las cifras exactas dependen de la versión de Z3 y de sus heurísticas.
+- Las tácticas de Z3 cuentan 445 cláusulas para la suma de 32 bits, 8213 para el producto y 19 174 para la división sin signo: la misma escala que tu bit-blasting (525 y 9436), con algo de simplificación.
+
+La segunda celda pasa a EUF, la combinación de teorías, la aritmética no lineal y el formato SMT-LIB.
+
+```python run runtime=local title="Z3: funciones no interpretadas, Nelson-Oppen, unknown y SMT-LIB"
+from z3 import *
+
+# 5. Funciones no interpretadas: la validación de traducciones del laboratorio 1
+V = DeclareSort("V")
+mul, add, sub = (Function(f, V, V, V) for f in ("mul", "add", "sub"))
+a, b, c = Consts("a b c", V)
+t1, t2, t3, t4 = mul(a, b), mul(a, b), add(mul(a, b), c), add(mul(a, b), c)
+r_fuente = sub(t3, t4)
+print("CSE en EUF:          ", end=" "); prove(r_fuente == sub(add(mul(a, b), c), add(mul(a, b), c)))
+print("add conmutada (EUF): ", end=" "); prove(add(mul(a, b), c) == add(c, mul(a, b)))
+ai, bi, ci = Ints("a b c")
+print("add conmutada (Int): ", end=" "); prove(ai * bi + ci == ci + ai * bi)
+
+# 6. Convexidad: la misma fórmula sobre enteros y sobre reales
+for nombre, Srt, dom in (("Int", Int, IntSort()), ("Real", Real, RealSort())):
+    f = Function("f", dom, IntSort())
+    x = Srt("x")
+    s = Solver(); s.add(1 <= x, x <= 2, f(x) != f(1), f(x) != f(2))
+    r = s.check()
+    print(f"1 <= x <= 2, f(x) != f(1), f(x) != f(2) sobre {nombre}: {r}", s.model()[x] if r == sat else "")
+
+# 6 bis. Nelson-Oppen en acción: aritmética lineal real y funciones no interpretadas
+x1, x2, x3 = Reals("x1 x2 x3")
+g = Function("g", RealSort(), RealSort())
+s = Solver()
+s.add(x2 >= x1, x1 - x3 >= x2, x3 >= 0, g(g(x1) - g(x2)) != g(x3))
+print("x2 >= x1, x1 - x3 >= x2, x3 >= 0, g(g(x1) - g(x2)) != g(x3):", s.check())
+
+# 7. Aritmética no lineal entera: indecidible en general; Z3 puede rendirse
+x, y, z = Ints("x y z")
+s = Solver(); s.set("timeout", 2000)
+s.add(x**3 + y**3 + z**3 == 33)
+r = s.check()
+print("x³ + y³ + z³ = 33 con 2 s:", r, "| motivo:", s.reason_unknown() if r == unknown else "")
+
+# 8. Lógicas SMT-LIB y el texto que ve el solver
+s = SolverFor("QF_LIA")
+p, q = Ints("p q")
+s.add(p + 2 * q >= 3, p - q <= 1, Or(p < 0, q > 5))
+print(s.sexpr())
+print(s.check(), s.model())
+st = s.statistics()
+print({k: st.get_key_value(k) for k in st.keys() if k in ("conflicts", "decisions", "arith-pivots", "arith-make-feasible", "propagations")})
+```
+
+- Con `DeclareSort` y `Function`, Z3 hace lo mismo que tu cierre por congruencia: valida la CSE y no la conmutación de `add`, con un contraejemplo en el que `add` es una tabla arbitraria. Sobre `Int`, la conmutación se demuestra.
+- La fórmula no convexa ($1 \le x \le 2$, $f(x) \neq f(1)$, $f(x) \neq f(2)$) es insatisfacible sobre `Int` y satisfacible sobre `Real` con $x = 3/2$. El ejemplo de las igualdades que van y vienen es insatisfacible, como dedujiste a mano.
+- $x^3 + y^3 + z^3 = 33$ sobre los enteros devuelve `unknown` con un límite de 2 segundos: la aritmética entera no lineal es indecidible (es el décimo problema de Hilbert) y Z3 solo puede aplicar heurísticas. Esta ecuación concreta tiene solución, con números de 16 cifras, que encontró Booker en 2019 con una búsqueda dedicada.
+- `s.sexpr()` imprime el problema en SMT-LIB, el mismo texto que viste al principio de la lección, y las estadísticas muestran las llamadas al símplex (`arith-make-feasible`).
+
+## Errores típicos
+
+<Warning title="Devolver conflictos de teoría con todos los átomos asignados">
+Es correcto, porque la conjunción entera es inconsistente, pero convierte el CDCL en una enumeración: cada cláusula aprendida bloquea una sola asignación. En el diálogo, cuatro tareas con $H = 7$ piden 729 vueltas en lugar de 38. Devuelve el ciclo negativo, la fila del símplex o el camino del bosque de pruebas, y si tu teoría no da explicaciones pequeñas de forma natural, minimízalas (por ejemplo, quitando literales uno a uno y volviendo a comprobar) antes de devolverlas.
+</Warning>
+
+<Warning title="Modelar enteros de máquina con Int matemáticos">
+`Int` es $\Z$: no desborda nunca. Si verificas código C, Rust o Solidity con `Int`, demostrarás que `x + 1 > x` siempre, y es justo la propiedad que falla con $x = 2^{31} - 1$. En seguridad, el desbordamiento es el fallo: tamaños de reserva que se quedan cortos, comprobaciones de límites que se saltan, saldos que dan la vuelta. Usa `BitVec` con la anchura real y las comparaciones con o sin signo que use el código (`<` es con signo; `ULT`, sin signo).
+</Warning>
+
+<Warning title="Esperar una respuesta garantizada con cuantificadores o aritmética no lineal">
+La lógica de primer orden con cuantificadores es indecidible en general, y la aritmética entera no lineal también. Z3 puede devolver `unknown` (con `reason_unknown()` explicando por qué), o no terminar. No interpretes `unknown` como `unsat`, pon siempre un límite de tiempo y, si puedes, reformula: acota las variables, linealiza, sustituye la multiplicación por bit-vectores de anchura fija (que es decidible) o instancia tú los cuantificadores.
+</Warning>
+
+<Warning title="Tratar la CNF de Tseitin como si fuera equivalente a la fórmula">
+La transformación de Tseitin es equisatisfacible, no equivalente: la CNF tiene variables nuevas y solo dice que existe una manera de darles valor. De ahí tres errores. Negar la CNF no da la negación de la fórmula (la negación de una CNF de Tseitin no habla de las puertas). Contar modelos de la CNF no cuenta modelos de la fórmula si se usa la variante de Plaisted y Greenbaum, que solo impone una dirección de cada equivalencia. Y en esa variante el valor de una variable auxiliar en un modelo puede no coincidir con lo que calcula su puerta: no leas un acarreo intermedio del modelo como si fuera la señal del circuito. Restringe el modelo a las variables originales, o recalcula las auxiliares evaluando el circuito.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="dl-ciclos-negativos" title="Ciclos negativos y modelos" difficulty={2} statement="Un conjunto finito de restricciones $x - y \le c$ es satisfacible si y solo si su grafo (arista $y \to x$ de peso $c$) no tiene ciclos de peso negativo; en ese caso, las distancias mínimas desde un vértice nuevo $s$ unido a todos con peso 0 son un modelo, entero si las constantes son enteras." setup="Escribe $\delta(s, x)$ para la distancia mínima de $s$ a $x$ en el grafo ampliado." steps={[
+  { prompt: String.raw`Para la implicación directa, supón que hay un modelo $v$ y un ciclo $x_0 \to x_1 \to \dots \to x_k = x_0$ con pesos $c_1, \dots, c_k$. ¿Qué haces?`, options: [String.raw`Cada arista $x_{i-1} \to x_i$ dice $v(x_i) - v(x_{i-1}) \le c_i$. Sumo las $k$ desigualdades: el lado izquierdo es telescópico y vale $v(x_k) - v(x_0) = 0$, así que $0 \le \sum_i c_i$.`, String.raw`Aplico Bellman-Ford desde $x_0$: como hay modelo, termina, y por tanto no hay ciclos negativos.`, String.raw`Cada arista dice $v(x_{i-1}) - v(x_i) \le c_i$; sumando, $0 \le \sum_i c_i$.`], answer: 0, optionNotes: ["Correcto: el peso de cualquier ciclo es una suma de cotas superiores de diferencias que se cancelan.", "Circular: que Bellman-Ford termine sin detectar un ciclo negativo es justo lo que hay que relacionar con la existencia de modelo. Además, desde $x_0$ no se alcanzan todos los ciclos.", String.raw`El sentido está cambiado: la arista $y \to x$ de peso $c$ codifica $x - y \le c$, el destino menos el origen. Con tu convención la suma sigue dando $0 \le \sum c_i$, pero estarías demostrando el teorema para el grafo traspuesto.`] },
+  { prompt: String.raw`Para la recíproca, supón que no hay ciclos negativos. ¿Por qué están bien definidas las distancias $\delta(s, x)$ en el grafo ampliado?`, options: [String.raw`$s$ no tiene aristas de entrada, así que no está en ningún ciclo y el grafo ampliado tiene los mismos ciclos, ninguno negativo; como $s$ alcanza a todos los vértices, cada $\delta(s, x)$ es un número finito (y $\le 0$).`, String.raw`Porque todos los pesos que salen de $s$ son 0, que no es negativo.`, String.raw`Porque el grafo original es fuertemente conexo.`], answer: 0, optionNotes: [String.raw`Correcto: sin ciclos negativos alcanzables, el mínimo sobre caminos se alcanza en un camino simple, de los que hay un número finito; y la arista directa de peso 0 da la cota $\delta(s, x) \le 0$.`, String.raw`Que las aristas nuevas no sean negativas no basta: un ciclo negativo en el grafo original haría $-\infty$ las distancias aunque las aristas desde $s$ pesen 0.`, "No hace falta y en general es falso; precisamente por eso se añade $s$, para alcanzar todos los vértices."] },
+  { prompt: String.raw`¿Por qué $v(x) = \delta(s, x)$ satisface cada restricción $x - y \le c$?`, options: [String.raw`Por la desigualdad triangular de los caminos mínimos: un camino mínimo a $y$ seguido de la arista $y \to x$ es un camino a $x$, luego $\delta(s, x) \le \delta(s, y) + c$.`, String.raw`Porque $\delta(s, x) \le 0$ para todo $x$, y por tanto todas las diferencias están acotadas.`, String.raw`Por la desigualdad $\delta(s, y) \le \delta(s, x) + c$, que es la triangular de la arista.`], answer: 0, optionNotes: [String.raw`Exacto, y reordenando: $\delta(s, x) - \delta(s, y) \le c$.`, String.raw`De $\delta \le 0$ no se deduce ninguna cota sobre $x - y$ con la constante $c$ concreta de cada restricción.`, String.raw`Es la desigualdad de la arista $x \to y$, que en general no existe. La arista que hay es $y \to x$.`] },
+  { prompt: "¿Y si todas las constantes son enteras?", options: [String.raw`Las distancias son sumas de pesos de caminos simples, luego enteras, y el modelo es entero. Por eso IDL se decide con el mismo algoritmo que RDL (lo que cambia es la negación: $\neg(x - y \le c)$ es $y - x \le -c - 1$).`, String.raw`Hay que redondear las distancias hacia abajo para obtener un modelo entero.`, String.raw`Hay que resolver además un problema de programación entera, porque LIA es NP-completa.`], answer: 0, optionNotes: ["Correcto: la lógica de diferencias entera es polinómica aunque LIA no lo sea.", "No hace falta redondear: ya son enteras. Y redondear distancias racionales podría romper alguna restricción.", "La NP-completitud es de LIA general; las restricciones de diferencia tienen una matriz totalmente unimodular y el caso entero es tan fácil como el real."] }
+]} conclusion="Un conjunto de restricciones de diferencia es satisfacible si y solo si su grafo no tiene ciclos negativos, y las distancias desde la fuente virtual son un modelo (entero si lo son las constantes). En DPLL(T), un ciclo negativo simple es además una explicación mínima." />
+
+<CodeExercise id="congruence-closure" title="Decidir EUF con cierre por congruencia" difficulty={3} prompt="Implementa `congruence_closure(igualdades, desigualdades, terminos)`, que devuelva `True` si la conjunción de las igualdades y desigualdades es satisfacible en EUF y `False` si no. Los términos son cadenas (constantes) o tuplas `(f, arg1, ..., argk)`; `igualdades` y `desigualdades` son listas de pares de términos, y `terminos` es una lista de términos adicionales (que no cambian la respuesta, pero tu código debe aceptarlos). Recuerda registrar todos los subtérminos: la congruencia actúa sobre ellos. Los tests comparan con una fuerza bruta que prueba todas las particiones de los subtérminos." starter={`def congruence_closure(igualdades, desigualdades, terminos):
+    """True si la conjunción es satisfacible en EUF."""
+    # 1. reúne todos los subtérminos de terminos, igualdades y desigualdades
+    # 2. union-find: une los dos lados de cada igualdad
+    # 3. repite hasta el punto fijo: dos aplicaciones con el mismo símbolo y argumentos en la misma clase se unen
+    # 4. comprueba las desigualdades
+    return True`} tests={`import random
+
+def _sub(t, acc):
+    if t not in acc:
+        if isinstance(t, tuple):
+            for a in t[1:]:
+                _sub(a, acc)
+        acc.append(t)
+    return acc
+
+def _particiones(n):
+    def rec(i, rgs, m):
+        if i == n:
+            yield list(rgs); return
+        for b in range(m + 1):
+            rgs.append(b); yield from rec(i + 1, rgs, max(m, b + 1)); rgs.pop()
+    yield from rec(0, [], 0)
+
+def _fuerza_bruta(eqs, neqs, terms):
+    ts = []
+    for t in list(terms) + [x for e in eqs + neqs for x in e]:
+        _sub(t, ts)
+    ix = {t: i for i, t in enumerate(ts)}
+    apps = [(ix[t], t[0], [ix[a] for a in t[1:]]) for t in ts if isinstance(t, tuple)]
+    for p in _particiones(len(ts)):
+        if any(p[ix[s]] != p[ix[t]] for s, t in eqs): continue
+        if any(p[ix[s]] == p[ix[t]] for s, t in neqs): continue
+        if all(p[i] == p[j] for k, (i, f, xs) in enumerate(apps) for (j, g, ys) in apps[k + 1:]
+               if f == g and len(xs) == len(ys) and all(p[x] == p[y] for x, y in zip(xs, ys))):
+            return True
+    return False
+
+def _termino(rnd, prof):
+    if prof == 0 or rnd.random() < 0.35:
+        return rnd.choice("abc")
+    if rnd.random() < 0.6:
+        return ("f", _termino(rnd, prof - 1))
+    return ("g", _termino(rnd, prof - 1), _termino(rnd, prof - 1))
+
+def _sub_all(ts, eqs, neqs):
+    acc = []
+    for t in ts + [x for e in eqs + neqs for x in e]:
+        _sub(t, acc)
+    return acc
+
+def test_clasico():
+    "f³(a) = a y f⁵(a) = a implican f(a) = a; f³(a) = a sola, no"
+    f = lambda t, n: t if n == 0 else ("f", f(t, n - 1))
+    assert congruence_closure([(f("a", 3), "a"), (f("a", 5), "a")], [(f("a", 1), "a")], []) is False
+    assert congruence_closure([(f("a", 3), "a")], [(f("a", 1), "a")], []) is True, "solo con f³(a) = a no se deduce f(a) = a"
+
+def test_aridad_dos():
+    "La congruencia exige todos los argumentos iguales"
+    assert congruence_closure([("a", "c"), ("b", "d")], [(("g", "a", "b"), ("g", "c", "d"))], []) is False
+    assert congruence_closure([("a", "c")], [(("g", "a", "b"), ("g", "c", "d"))], []) is True
+    assert congruence_closure([("a", "b")], [(("g", "a", "b"), ("g", "b", "a"))], []) is False
+
+def test_subterminos():
+    "La congruencia se aplica también a subtérminos que no aparecen sueltos"
+    assert congruence_closure([(("f", "a"), "b")], [(("f", ("f", "a")), ("f", "b"))], []) is False
+    assert congruence_closure([(("f", "a"), "b")], [(("f", ("f", "b")), ("f", "b"))], [("f", "a")]) is True
+
+def test_fuerza_bruta():
+    "Coincide con la fuerza bruta sobre todas las particiones de los subtérminos (60 casos aleatorios)"
+    rnd = random.Random(7)
+    hechos = 0
+    while hechos < 60:
+        ts = [_termino(rnd, 2) for _ in range(4)]
+        eqs = [(rnd.choice(ts), rnd.choice(ts)) for _ in range(rnd.randint(1, 3))]
+        neqs = [(rnd.choice(ts), rnd.choice(ts)) for _ in range(rnd.randint(1, 2))]
+        if len(_sub_all(ts, eqs, neqs)) > 7:
+            continue
+        hechos += 1
+        esperado = _fuerza_bruta(eqs, neqs, ts)
+        assert congruence_closure(eqs, neqs, ts) == esperado, f"igualdades {eqs}, desigualdades {neqs}: esperaba {esperado}"
+`} solution={String.raw`def subterminos(t, acc):
+    if t not in acc:
+        if isinstance(t, tuple):
+            for a in t[1:]:
+                subterminos(a, acc)
+        acc.append(t)
+    return acc
+
+def congruence_closure(igualdades, desigualdades, terminos):
+    ts = []
+    for t in list(terminos) + [x for e in igualdades + desigualdades for x in e]:
+        subterminos(t, ts)
+    padre = {t: t for t in ts}
+    def find(t):
+        while padre[t] != t:
+            padre[t] = padre[padre[t]]
+            t = padre[t]
+        return t
+    def une(s, t):
+        rs, rt = find(s), find(t)
+        if rs != rt:
+            padre[rs] = rt
+            return True
+        return False
+    for s, t in igualdades:
+        une(s, t)
+    apps = [t for t in ts if isinstance(t, tuple)]
+    cambio = True
+    while cambio:
+        cambio = False
+        for i, p in enumerate(apps):
+            for q in apps[i + 1:]:
+                if p[0] == q[0] and len(p) == len(q) and find(p) != find(q) \
+                        and all(find(x) == find(y) for x, y in zip(p[1:], q[1:])):
+                    cambio |= une(p, q)
+    return all(find(s) != find(t) for s, t in desigualdades)`} hints={["Reúne primero los subtérminos de forma recursiva: si te saltas f(a) dentro de f(f(a)), la congruencia no se propagará hasta arriba.", "No hace falta la versión eficiente: un bucle que repasa todos los pares de aplicaciones hasta que nada cambia es correcto (cuadrático por pasada).", "La fuerza bruta de los tests usa el teorema de la lección: es satisfacible si y solo si existe una relación de equivalencia congruente que contiene las igualdades y separa las desigualdades."]} />
+
+<Quiz id="lia-convexa" title="¿Es convexa la aritmética entera?" difficulty={2} question="Una teoría es convexa si, cuando una conjunción de literales implica una disyunción de igualdades entre variables, implica alguna de ellas. ¿Es convexa la aritmética lineal entera (LIA), y qué consecuencia tiene para Nelson-Oppen al combinarla con EUF?" options={["Sí: las restricciones lineales definen poliedros convexos, así que basta con propagar igualdades.", String.raw`No: por ejemplo, $1 \le x \land x \le 2$ implica $x = 1 \lor x = 2$ sin implicar ninguna de las dos. Nelson-Oppen sigue siendo aplicable, pero tiene que propagar disyunciones de igualdades y distinguir casos.`, "No, y por eso Nelson-Oppen no se puede aplicar a LIA combinada con EUF.", "Es convexa sobre los racionales y no sobre los enteros, así que basta con resolver la relajación real y redondear."]} answer={1} optionNotes={["La convexidad geométrica del poliedro no es la convexidad de la teoría: los puntos enteros de un poliedro convexo no forman un conjunto convexo. LRA sí es convexa como teoría; LIA no.", String.raw`Correcto. Con $f(x) \neq f(1) \land f(x) \neq f(2)$ añadidas, la fórmula es insatisfacible, pero ninguna parte deduce por sí sola una igualdad; hace falta probar $x = 1$ y $x = 2$ por separado. Oppen (1980) mostró que es esta falta de convexidad lo que vuelve cara la combinación.`, "Las hipótesis de Nelson-Oppen son signaturas disjuntas y teorías establemente infinitas, y LIA y EUF las cumplen. La convexidad solo decide si basta con propagar igualdades.", "La relajación cambia la respuesta: la fórmula del ejemplo es satisfacible sobre los reales con $x = 3/2$ e insatisfacible sobre los enteros. Redondear no repara eso."]} explanation="Las teorías convexas (EUF, LRA) se combinan propagando igualdades; las no convexas (LIA, arrays, bit-vectores) obligan a distinguir casos sobre las igualdades entre variables compartidas. En DPLL(T) esos casos se delegan al CDCL como decisiones sobre átomos de igualdad, y Z3 los guía con el modelo candidato." />
+
+<NumericExercise id="tseitin-sumador-32" title="Las cláusulas de un sumador de 32 bits" difficulty={2} question="Un sumador ripple-carry de 32 bits se construye con 32 sumadores completos idénticos (el acarreo de entrada $c_0$ es una variable más, y se calcula también el acarreo final $c_{32}$). Cada sumador completo usa cinco puertas: $t = a \oplus b$, $s = t \oplus c$, $g = a \land b$, $h = t \land c$ y $c' = g \lor h$. Con la transformación de Tseitin (una variable por puerta; 4 cláusulas por XOR y 3 por AND u OR), ¿cuántas cláusulas tiene la CNF?" answer={544} hints={["Cuenta primero las cláusulas de un solo sumador completo: dos XOR, dos AND y un OR.", "Los 32 sumadores son iguales y no comparten puertas: solo el acarreo de uno es la entrada del siguiente."]} solution="Cada sumador completo tiene dos XOR ($2 \cdot 4 = 8$ cláusulas), dos AND ($2 \cdot 3 = 6$) y un OR (3): 17 cláusulas y 5 variables auxiliares. Con 32 sumadores, $32 \cdot 17 = 544$ cláusulas y $32 \cdot 5 = 160$ variables auxiliares, más las $64 + 1$ de entrada. La celda de bit-blasting da 525 para 32 bits porque su sumador aprovecha que el acarreo de entrada es 0 (el bit 0 es un semisumador, con 7 cláusulas) y no calcula el acarreo final (el bit 31 solo tiene sus dos XOR, 8 cláusulas): $7 + 30 \cdot 17 + 8 = 525$." commonMistakes={{ "160": "Ese es el número de variables auxiliares (5 por sumador), no de cláusulas.", "525": "Es lo que da la celda de la lección, cuyo sumador simplifica el primer y el último bit. El enunciado pide 32 sumadores completos idénticos.", "17": "Esas son las cláusulas de un solo sumador completo; hay 32.", "480": "Has contado 3 cláusulas por XOR (15 por sumador). Una XOR necesita 4: una por cada combinación de entradas, que fija el valor de la salida." }} />
+
+<Quiz id="logica-smtlib" title="Elegir la lógica SMT-LIB" difficulty={2} question="Cuatro problemas: (1) comprobar que una función en C que calcula `len * sizeof(T)` con `uint32_t` no puede desbordar; (2) un calendario con instantes enteros y restricciones como $2s_A + 3s_B \le 40$; (3) verificar un bucle que recorre un array de enteros con índices aritméticos y llama a una función auxiliar que se quiere abstraer; (4) decidir si un sistema de inecuaciones lineales con coeficientes racionales sobre variables reales es factible. ¿Qué asignación de lógicas es la adecuada?" options={["(1) QF_BV, (2) QF_LIA, (3) QF_AUFLIA, (4) QF_LRA.", "(1) QF_LIA, (2) QF_LIA, (3) QF_AUFLIA, (4) QF_LRA.", "(1) QF_BV, (2) QF_IDL, (3) QF_AUFLIA, (4) QF_LRA.", "(1) QF_BV, (2) QF_LIA, (3) QF_LIA, (4) QF_LIA."]} answer={0} optionNotes={["Correcto: aritmética de máquina, aritmética lineal entera, arrays más funciones no interpretadas más aritmética entera, y aritmética lineal real.", "Con `Int` matemáticos el producto nunca desborda y demostrarías una propiedad falsa. El desbordamiento solo existe en bit-vectores de 32 bits.", String.raw`La lógica de diferencias solo admite átomos $x - y \le c$. Con coeficientes 2 y 3 hace falta aritmética lineal general.`, "Sin `A` ni `UF` no hay arrays ni funciones abstractas en (3), y en (4) las variables son reales: sobre los enteros la respuesta puede cambiar (recuerda $2y = 1$)."]} explanation="Declarar la lógica correcta no es un trámite: decide qué procedimientos usa el solver y qué simplificaciones son válidas. La elección equivocada da respuestas equivocadas (problema 1) o deja el solver sin la teoría que necesita (problema 3)." />
+
+<NumericExercise id="ackermann" title="El coste de Ackermann" difficulty={1} question="Una fórmula contiene un símbolo unario $f$ aplicado a 6 términos distintos y un símbolo binario $g$ aplicado a 4 pares de argumentos distintos. ¿Cuántas restricciones de consistencia funcional añade la reducción de Ackermann?" answer={21} hints={["Hay una restricción por cada par no ordenado de aplicaciones del mismo símbolo.", String.raw`Para $g$, la restricción de un par es $(t_1 = u_1 \land t_2 = u_2) \Rightarrow G_i = G_j$: sigue siendo una por par.`]} solution="Para $f$, $\binom{6}{2} = 15$ restricciones $t_i = t_j \Rightarrow F_i = F_j$; para $g$, $\binom{4}{2} = 6$. En total, 21. El crecimiento es cuadrático en el número de aplicaciones de cada símbolo, y es una de las razones para preferir el cierre por congruencia, que solo genera las igualdades que de verdad se deducen." commonMistakes={{ "42": "Has contado pares ordenados: la restricción de $(i, j)$ y la de $(j, i)$ son la misma.", "15": "Falta $g$: también necesita sus 6 restricciones.", "10": String.raw`Son 6 aplicaciones de $f$, no 5: $\binom{6}{2} = 15$.` }} />
+
+<NumericExercise id="clausula-bloqueo" title="Cuánto poda una explicación" difficulty={2} question="La abstracción booleana de un problema tiene 12 átomos libres. La teoría encuentra un conflicto y lo explica con 3 literales, todos sobre átomos libres. ¿Cuántas de las $2^{12}$ asignaciones totales de esos átomos quedan eliminadas por la cláusula aprendida?" answer={512} hints={["Una cláusula elimina exactamente las asignaciones que la hacen falsa.", "Para que la cláusula sea falsa, sus 3 literales tienen que ser falsos; los otros 9 átomos son libres."]} solution="La cláusula $\neg\ell_1 \lor \neg\ell_2 \lor \neg\ell_3$ es falsa exactamente cuando $\ell_1, \ell_2, \ell_3$ son ciertos, y los otros 9 átomos pueden valer cualquier cosa: $2^9 = 512$ asignaciones. Si la teoría hubiera devuelto los 12 literales, la cláusula eliminaría $2^0 = 1$. En el diálogo con cuatro tareas, eso es la diferencia entre 38 y 729 vueltas." commonMistakes={{ "1": "Eso eliminaría una explicación con los 12 literales, la asignación completa.", "3584": "Esas son las asignaciones que satisfacen la cláusula ($4096 - 512$), no las que elimina.", "8": "$2^3$ son las combinaciones de los 3 literales; falta multiplicar por las $2^9$ de los demás átomos." }} />
+
+<NumericExercise id="dl-c-minimo" title="La constante crítica" difficulty={2} question="Sobre los enteros: $x - y \le 2$, $y - z \le -5$, $z - x \le c$, $z - w \le 1$ y $w - x \le 3$. ¿Cuál es el menor valor de $c$ con el que el sistema es satisfacible?" answer={3} hints={[String.raw`Dibuja el grafo: $x - y \le 2$ es la arista $y \to x$ de peso 2.`, String.raw`Busca los ciclos que pasan por la arista $x \to z$ y los que no; los que no pasan por ella no dependen de $c$, pero tienen que ser no negativos.`]} solution="Las aristas son $y \to x$ (2), $z \to y$ (−5), $x \to z$ ($c$), $w \to z$ (1) y $x \to w$ (3). Hay dos ciclos: $x \to z \to y \to x$, de peso $c - 5 + 2 = c - 3$, y $x \to w \to z \to y \to x$, de peso $3 + 1 - 5 + 2 = 1$, que no depende de $c$ y es no negativo. Satisfacible si y solo si $c - 3 \ge 0$: el menor es $c = 3$. Con $c = 3$, todo modelo cumple $z - x = 3$ exactamente: el ciclo de peso 0 fuerza la igualdad en sus tres restricciones." commonMistakes={{ "4": String.raw`Un ciclo de peso 0 no es un conflicto: sumando las restricciones queda $0 \le 0$, que se cumple. La condición es peso $\ge 0$, no $> 0$.`, "-3": "Has invertido el sentido de las aristas o el signo del peso. El ciclo pesa $c - 3$, no $-c - 3$.", "-1": "El ciclo que pasa por $w$ no contiene la arista de $c$; pesa 1 y no impone nada sobre $c$." }} />
+
+<Quiz id="explicacion-simplex" title="La explicación de una fila" difficulty={2} question="En el símplex general, la básica $s$ tiene la fila $s = 2x - y$, con $x$ e $y$ no básicas. Las cotas asertadas son b1: $s \ge 5$, b2: $x \le 2$, b3: $y \ge 0$, b4: $y \le 4$ y b5: $x \ge -10$, y la asignación es $x = 2$, $y = 0$, $s = 4$. ¿Qué devuelve Check?" options={[String.raw`Un conflicto con explicación $\{b_1, b_2, b_3\}$.`, String.raw`Un conflicto con explicación $\{b_1, b_2, b_4\}$.`, String.raw`Un conflicto con explicación $\{b_1, b_2, b_3, b_4, b_5\}$.`, "Un pivote entre $s$ e $y$, porque $y$ todavía puede moverse hasta 4."]} answer={0} optionNotes={[String.raw`Correcto: $s$ está por debajo de su cota inferior y necesita subir. $x$ (coeficiente positivo) está en su cota superior 2 e $y$ (coeficiente negativo) en su cota inferior 0, así que $s \le 2 \cdot 2 - 0 = 4 < 5$. La explicación es la cota violada y las que bloquean a cada no básica, y es mínima.`, "Con coeficiente $-1$, lo que impide subir $s$ es que $y$ no puede bajar: la cota relevante de $y$ es la inferior, b3, no la superior.", "Son todos los átomos asertados: el conjunto es inconsistente, pero b4 y b5 no intervienen. Check devuelve las cotas de la fila, no todo el estado.", "Subir $y$ hasta 4 bajaría $s$, porque su coeficiente es negativo: empeora la violación."]} explanation="La explicación es un certificado de Farkas leído de la fila: sumando b2 multiplicada por 2 y b3 multiplicada por −1 a la definición de $s$ se obtiene $s \le 4$, incompatible con b1." />
+
+<Quiz id="razon-propagacion" title="La razón de una propagación de teoría" difficulty={2} question="La teoría propaga el literal $\ell$ porque se sigue de los literales asertados $e_1$ y $e_2$. Para el análisis de conflictos, ¿con qué cláusula razón entra $\ell$ en el grafo de implicaciones?" options={[String.raw`$\ell \lor \neg e_1 \lor \neg e_2$.`, String.raw`$\neg\ell \lor e_1 \lor e_2$.`, String.raw`$\neg e_1 \lor \neg e_2$.`, "Con ninguna: las propagaciones de teoría son decisiones de nivel propio y no tienen razón."]} answer={0} optionNotes={[String.raw`Correcto: es $T$-válida (porque $e_1 \land e_2 \models_T \ell$) y, con $e_1$ y $e_2$ ciertos, es unitaria en $\ell$, exactamente como una cláusula que propaga.`, String.raw`Es la implicación al revés, $\ell \Rightarrow e_1 \lor e_2$, que en general no es $T$-válida y no justifica $\ell$.`, "Esa sería la cláusula de un conflicto entre $e_1$ y $e_2$; aquí no hay conflicto, hay una consecuencia.", "Si se trataran como decisiones, el análisis 1-UIP no podría resolver a través de ellas y el backjumping sería incorrecto. Necesitan razón, aunque se genere de forma perezosa."]} explanation="Las explicaciones convierten la teoría en cláusulas que el CDCL ya sabe manejar: un conflicto de teoría es una cláusula falsa, y una propagación de teoría es una cláusula unitaria." />
+
+## Resumen
+
+<KeyIdea>SMT divide el trabajo: un CDCL decide la estructura booleana y cada teoría decide conjunciones de átomos con su algoritmo natural (union-find, Bellman-Ford, el símplex). Lo que hace que la división funcione son las explicaciones: cada conflicto de teoría vuelve al CDCL como una cláusula corta que poda una región entera del espacio de búsqueda.</KeyIdea>
+
+- Una teoría fija el significado de algunos símbolos; SMT-LIB organiza los fragmentos útiles en lógicas (`QF_UF`, `QF_IDL`, `QF_LIA`, `QF_LRA`, `QF_BV`, `QF_AUFLIA`...). Elegir bien la lógica es elegir el procedimiento de decisión.
+- El enfoque ansioso traduce todo a SAT (bit-blasting, Ackermann); el perezoso abstrae los átomos en booleanos y consulta a la teoría. DPLL(T) integra la teoría en el CDCL: asertos incrementales, conflictos y propagaciones con explicaciones que entran en el análisis 1-UIP, y retroceso barato.
+- EUF se decide con cierre por congruencia en $\bigO(n \log n)$ y explica con un bosque de pruebas. La lógica de diferencias es un problema de caminos mínimos: inconsistente si y solo si hay un ciclo negativo, que es una explicación mínima; las distancias desde una fuente virtual son un modelo.
+- La aritmética lineal usa el símplex general de Dutertre y de Moura: tableau fijo, cotas que van y vienen, regla de Bland, explicaciones leídas de una fila, $\delta$ para las estrictas y ramificación y corte para los enteros. Retroceder no pivota.
+- Los bit-vectores se bit-blastean: la suma es lineal, la multiplicación cuadrática en tamaño y, sobre todo, difícil para el SAT.
+- Nelson-Oppen combina teorías con signaturas disjuntas y establemente infinitas propagando igualdades; sin convexidad hay que distinguir casos. Z3 lo hace guiado por modelos.
+- Lazy clause generation es el mismo patrón en programación con restricciones, y es el corazón de CP-SAT.
