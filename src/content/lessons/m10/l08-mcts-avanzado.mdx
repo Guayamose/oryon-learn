@@ -1,0 +1,1255 @@
+---
+lesson: m10-l08
+status: completa
+---
+
+import PriorDial from '@/widgets/m10/l08/PriorDial';
+import RaveSchedule from '@/widgets/m10/l08/RaveSchedule';
+import VirtualLossThreads from '@/widgets/m10/l08/VirtualLossThreads';
+import StrategyFusion from '@/widgets/m10/l08/StrategyFusion';
+
+## De UCT a un motor competitivo
+
+El <Ref to="m10.uct">UCT</Ref> de la lección anterior es un algoritmo completo: converge al valor minimax, no necesita función de evaluación y se programa en cien líneas. Pero el UCT de libro, con simulaciones uniformes y un árbol que se recorre en un solo hilo, juega mal en cuanto el juego tiene muchas jugadas por posición o líneas tácticas estrechas. Todos los programas que han hecho historia con MCTS le añaden piezas, y cada una arregla un defecto concreto:
+
+| Defecto del UCT de libro | Pieza que lo arregla | Dónde se hizo famosa |
+|---|---|---|
+| Explora todas las jugadas por igual, aunque sepas que la mayoría son malas | Selección **PUCT** con un prior $P(s, a)$ | AlphaGo (2016), AlphaZero (2018) |
+| Cada estadística se aprende desde cero en cada nodo | **RAVE**: compartir estadísticas entre jugadas parecidas | MoGo en Go 9×9 (2007 a 2011) |
+| Con miles de jugadas, o infinitas, el árbol no pasa del primer nivel | **Ampliación progresiva** | Crazy Stone; MCTS continuo (2011) |
+| Las victorias forzadas se diluyen en medias | **MCTS-solver** | Lines of Action (2008) |
+| Una simulación cada vez, en un hilo | **Paralelismo** con pérdida virtual y lotes en GPU | Mango (2008), AlphaGo (2016) |
+| Supone que ves todo el tablero | **ISMCTS**: árboles de conjuntos de información | Juegos de cartas (2012) |
+
+La escala de las mejoras es grande. Con 3000 simulaciones por jugada en Go 9×9, el UCT de MoGo ganaba el 24 % de las partidas a GnuGo 3.7.10; con RAVE y conocimiento previo, el 69 % (Gelly y Silver, 2011). AlphaZero examina 80 000 posiciones por segundo en ajedrez frente a los 70 millones de Stockfish, y aun así ganó su encuentro de 100 partidas sin perder ninguna (Silver et al., 2018): la diferencia la pone un prior y un valor que salen de una red, enchufados en la fórmula de selección que vas a estudiar primero.
+
+Esta lección recorre esas piezas en orden. En cada una verás qué cambia en las cuatro fases de <Ref to="m10.monte-carlo-tree-search">MCTS</Ref>, por qué funciona, cuándo perjudica y qué cifras publicaron quienes la propusieron. Los dos laboratorios la llevan al código: PUCT por lotes con pérdida virtual en Conecta 4, con exactamente la interfaz que rellenará la red de AlphaZero, y un torneo en Hex entre UCT, RAVE y MCTS-solver con su Elo y sus intervalos de confianza.
+
+## PUCT: explorar donde apunta el prior
+
+### De los bandits con contexto a AlphaGo
+
+UCT trata cada nodo como un bandit <Ref to="m22.ucb1">UCB1</Ref> que no sabe nada de sus brazos: hasta que no los prueba todos, no distingue el mejor del peor. En Go hay unas 250 jugadas legales por posición y la mayoría son absurdas; un jugador humano descarta casi todas de un vistazo. Christopher Rosin formalizó en 2011 ese vistazo como un **bandit con contexto de episodio**: al empezar el episodio (la búsqueda en un nodo) un predictor da a cada brazo $i$ un peso $M_i > 0$, con $\sum_i M_i = 1$, y el algoritmo PUCB lo combina con UCB así:
+
+$$
+i_t = \argmax_i \Big( \bar{x}_i + \sqrt{\tfrac{3\log t}{2 s_i}} - \frac{2}{M_i}\sqrt{\tfrac{\log t}{t}} \Big),
+$$
+
+con $s_i$ las veces que se ha tirado del brazo, $\bar{x}_i$ su media (1 si no se ha probado) y un bono de exploración nulo mientras $s_i = 0$. El prior entra como una **penalización aditiva** proporcional a $1/M_i$: los brazos con poco peso se castigan mucho al principio y el castigo se desvanece como $\sqrt{\log t / t}$. Rosin demuestra que el arrepentimiento esperado es como mucho $17\,\frac{1}{M^*}\sqrt{n\log n}$, donde $M^*$ es el peso del brazo óptimo: si el predictor acierta, el coste ya no depende del número de brazos $K$, como en el $\sqrt{Kn\log n}$ de UCB1.
+
+AlphaGo tomó la idea, pero no la fórmula. Su regla de selección, que AlphaZero mantiene, es una variante en la que el prior **multiplica** el bono de exploración:
+
+<Definition title="Selección PUCT">
+En un nodo $s$ con visitas $N(s) = \sum_b N(s, b)$, la <Concept id="m10.puct-selection">selección PUCT</Concept> elige
+
+$$
+a^* = \argmax_a \Big( Q(s, a) + c_{\text{puct}}\, P(s, a)\,\frac{\sqrt{N(s)}}{1 + N(s, a)} \Big),
+$$
+
+donde $Q(s, a)$ es el valor medio de las simulaciones que pasaron por $(s, a)$, desde el punto de vista del jugador que mueve en $s$, $P(s, a) \ge 0$ con $\sum_a P(s, a) = 1$ es el prior sobre las jugadas y $c_{\text{puct}} > 0$ fija cuánto pesa la exploración. Para los hijos sin visitar hay que elegir un valor inicial de $Q$ (*first-play urgency*, FPU).
+</Definition>
+
+Tres diferencias con UCT que conviene tener claras:
+
+- **El bono crece como $\sqrt{N}$, no como $\sqrt{\log N}$.** La exploración de PUCT es polinómica: un hijo con $N(s, a)$ fijo ve crecer su bono como $\sqrt{N(s)}$, mucho más deprisa que el $\sqrt{\log N}$ de UCB1. Es una regla de diseño, no una consecuencia de un teorema: la cota de Rosin vale para PUCB, no para esta variante.
+- **Un hijo sin visitas no tiene prioridad infinita.** Su puntuación es $Q_{\text{FPU}} + c_{\text{puct}} P \sqrt{N}$, finita. Si el prior de una jugada es $10^{-3}$, la búsqueda puede no visitarla nunca en un presupuesto realista. Es la fuente de la potencia de PUCT y también de su peligro.
+- **Con $N(s) = 0$ el bono es cero para todos.** En la primera iteración solo cuenta la FPU; los programas suelen expandir la raíz antes de empezar y elegir la primera vez por el prior.
+
+En AlphaGo, $c_{\text{puct}} = 5$ y el prior lo daba una red de política entrenada con partidas de humanos; en AlphaZero, una red entrenada solo con autojuego (lo estudiarás en <Ref to="m22.alphazero-algorithm">AlphaZero</Ref>). Para la búsqueda, de dónde salga $P$ da igual: es un parámetro más del bandit de cada nodo.
+
+### Lo que hace un prior
+
+La raíz de la figura tiene ocho hijos con probabilidades reales de ganar conocidas, de $0.30$ a $0.60$; el mejor es $a_4$. Cada simulación elige un hijo con PUCT y devuelve una victoria con la probabilidad real de ese hijo: es la raíz de un MCTS cuyos subárboles ya estuvieran resueltos, reducida a un bandit en el que todo se puede medir. El prior inicial es **engañoso**: pone $0.6$ en $a_7$, el peor hijo, y solo $0.02$ en $a_4$.
+
+<Figure title="El dial de los priors" interactive caption="Barras azules: fracción de visitas de cada hijo tras $N$ iteraciones de PUCT; barras naranjas: el prior $P$, que puedes arrastrar; raya magenta: la política regularizada $\bar\pi$ que se describe más abajo, calculada con los valores reales. Con el prior engañoso, $a_7$ se lleva las primeras visitas, otros hijos le quitan el mando y $a_4$ puede tardar miles de iteraciones en tomarlo (con la semilla inicial, a las 800 iteraciones aún manda $a_2$); la gráfica de abajo da, para cada $c_{\text{puct}}$, la mediana y los cuartiles sobre 31 semillas de la iteración a partir de la cual $a_4$ es siempre el más visitado. Prueba el prior acertado y el uniforme, baja $c_{\text{puct}}$ hasta 0.5 con el engañoso y cambia el valor de los hijos sin visitas a «derrota».">
+  <PriorDial client:visible />
+</Figure>
+
+Lo que muestra la figura tiene una explicación que se puede escribir. Fíjate en el hijo bueno, con prior $P_4 = 0.02$ y todavía sin visitas, cuando el hijo dominante $a_7$ ya ha recibido casi todas las $N$ visitas. Las puntuaciones son
+
+$$
+\underbrace{Q_{\text{FPU}} + c_{\text{puct}}\, P_4 \sqrt{N}}_{a_4\ \text{sin visitas}} \qquad\text{frente a}\qquad \underbrace{Q_7 + c_{\text{puct}}\, P_7 \frac{\sqrt{N}}{1 + n_7}}_{a_7,\ n_7 \approx N} \approx Q_7 + \frac{c_{\text{puct}}\,P_7}{\sqrt{N}}.
+$$
+
+Si la FPU vale la media de la raíz, que al principio ronda $Q_7 \approx 0.3$, el primer término gana en cuanto $P_4\sqrt{N} \gtrsim P_7/\sqrt{N}$, es decir, con $N \gtrsim P_7/P_4 = 30$ visitas: el hijo bueno se prueba pronto y, como su valor real dobla el del líder, empieza a acumular visitas. Si la FPU es $0$ (un hijo sin visitas cuenta como derrota, como en el pseudocódigo publicado de AlphaZero con valores en $[0, 1]$), un hijo sin visitas solo tiene su bono y hace falta $c_{\text{puct}} P_4 \sqrt{N} \gtrsim Q_L$, donde $Q_L$ es el valor del líder del momento: $N \gtrsim (Q_L / c_{\text{puct}} P_4)^2$. Con un líder hacia $Q_L \approx 0.5$ y $c_{\text{puct}} = 1.5$, unas 280 iteraciones; con $c_{\text{puct}} = 0.5$, unas 2500. Y si la primera simulación de $a_4$ pierde (probabilidad $0.4$), su $Q$ se queda en 0 y la visita número $n$ exige $c_{\text{puct}} P_4\sqrt{N}/n \gtrsim Q_L$, es decir, $N \gtrsim (n\,Q_L/c_{\text{puct}}P_4)^2$. **Con FPU pesimista, el coste de un prior equivocado crece como $1/P^2$ en el hijo infravalorado**, y por eso las implementaciones nunca dejan que un prior sea exactamente cero sin haberlo decidido.
+
+Encontrar el hijo bueno no basta: para que la jugada final, el hijo más visitado (<Ref to="m10.mcts-final-move-selection">selección de la jugada final</Ref>), sea la correcta, $a_4$ tiene que alcanzar las visitas que $a_7$ acumuló mientras mandaba. La celda siguiente reproduce el experimento de la figura en Python y mide esa iteración de relevo.
+
+```python run title="PUCT en la raíz: cuánto cuesta corregir un prior"
+import math, random
+
+q = [0.45, 0.52, 0.40, 0.60, 0.35, 0.50, 0.30, 0.42]   # probabilidad real de ganar de cada hijo
+MEJOR, K = 3, 8
+
+def prior(nombre):
+    if nombre == "uniforme":
+        return [1 / K] * K
+    if nombre == "acertado":                      # proporcional a exp(q / 0.05)
+        w = [math.exp(x / 0.05) for x in q]
+        return [x / sum(w) for x in w]
+    p = [0.38 / 6] * K                            # engañoso: 0.6 en el peor, 0.02 en el mejor
+    p[6], p[MEJOR] = 0.6, 0.02
+    return p
+
+def puct_raiz(P, c, T, rnd, fpu="media"):
+    """T iteraciones de PUCT en una raíz de bandits de Bernoulli. Devuelve las visitas y la
+    iteración a partir de la cual el mejor hijo es siempre el más visitado (None si no llega)."""
+    n, w = [0] * K, [0] * K
+    ultima_mal = 0
+    for t in range(1, T + 1):
+        N = t - 1
+        q0 = {"media": sum(w) / N if N else 0.5, "derrota": 0.0}[fpu]
+        r = math.sqrt(N)
+        punt = [(w[a] / n[a] if n[a] else q0) + c * P[a] * r / (1 + n[a]) for a in range(K)]
+        a = max(range(K), key=lambda b: (punt[b], P[b]))     # con N = 0, desempata el prior
+        n[a] += 1
+        w[a] += rnd.random() < q[a]
+        if any(n[b] >= n[MEJOR] for b in range(K) if b != MEJOR):
+            ultima_mal = t
+    return n, (ultima_mal + 1 if ultima_mal < T else None)
+
+T = 3000
+for nombre in ("uniforme", "acertado", "engañoso"):
+    P = prior(nombre)
+    fila = []
+    for c in (0.5, 1.5, 4.0):
+        ts = sorted(puct_raiz(P, c, T, random.Random(s))[1] or math.inf for s in range(15))
+        fila.append(f"c = {c}: {ts[7]:>5}")
+    print(f"{nombre:9s} mediana de la iteración de relevo   " + "   ".join(fila))
+
+n, _ = puct_raiz(prior("engañoso"), 1.5, T, random.Random(0), fpu="derrota")
+print("\nengañoso, c = 1.5, FPU = derrota: visitas tras", T, "iteraciones:", n)
+```
+
+Con el prior acertado, el mejor hijo es el más visitado desde la primera iteración, con cualquier $c_{\text{puct}}$. Con el uniforme, el relevo llega en unas decenas o un centenar de iteraciones (medianas de 43, 119 y 97 para $c_{\text{puct}} = 0.5$, $1.5$ y $4$). Con el engañoso, el coste se mide en miles: con $c_{\text{puct}} = 0.5$ el relevo no llega en 3000 iteraciones en la mayoría de las semillas (la mediana sale infinita), con $1.5$ llega hacia la iteración 1698 y con $4$, hacia la 1560: cuando el prior engaña, explorar más ayuda. La última línea muestra la trampa de la FPU pesimista: con $c_{\text{puct}} = 1.5$ y los hijos sin visitas contando como derrotas, $a_4$ recibe **3 visitas de 3000**, mientras $a_1$ y $a_2$, con prior $0.063$ y valores $0.45$ y $0.52$, se reparten casi todo; es la escalera $N \gtrsim (n Q_L/c_{\text{puct}} P_4)^2$ de antes, con las primeras simulaciones de $a_4$ perdidas. No hay un $c_{\text{puct}}$ bueno para todos los priors: cuanto mejor sea el prior, menos exploración conviene. Esa es la razón práctica de que AlphaZero añada ruido en la raíz (sección siguiente) y de que muchas implementaciones hagan crecer $c_{\text{puct}}$ con $N$.
+
+### Las visitas siguen una política regularizada
+
+Hay un resultado que explica la forma de las barras azules sin simular nada. Grill et al. (2020) mostraron que la regla PUCT aproxima la solución de un problema de optimización regularizada de la política,
+
+$$
+\bar\pi = \argmax_{\vb{y} \in \Delta} \Big( \vb{q}\T\vb{y} - \lambda_N\, \KL(P \,\|\, \vb{y}) \Big), \qquad \lambda_N = c_{\text{puct}}\frac{\sqrt{N}}{K + N},
+$$
+
+donde $\Delta$ es el símplex de las distribuciones sobre las $K$ jugadas y $\vb{q}$ el vector de valores. Maximizar el valor esperado de la política $\vb{y}$ sin alejarse demasiado del prior, con una correa $\lambda_N$ que se afloja como $1/\sqrt{N}$.
+
+<Theorem title="Forma cerrada de la política regularizada">
+Sean $P(a) > 0$ para todo $a$ y $\lambda > 0$. El problema $\max_{\vb{y}\in\Delta} \vb{q}\T\vb{y} - \lambda\KL(P\,\|\,\vb{y})$ tiene solución única
+
+$$
+\bar\pi(a) = \frac{\lambda P(a)}{\alpha - q(a)},
+$$
+
+donde $\alpha$ es el único número mayor que $\max_a (q(a) + \lambda P(a))$ que hace $\sum_a \bar\pi(a) = 1$.
+</Theorem>
+
+<Proof>
+El objetivo es $\sum_a q(a)y(a) + \lambda\sum_a P(a)\log y(a)$ más una constante, estrictamente cóncavo en el interior del símplex porque cada $\log y(a)$ lo es y $P(a) > 0$; y tiende a $-\infty$ si algún $y(a) \to 0$, así que el máximo es interior y único. Con un multiplicador $\alpha$ para $\sum_a y(a) = 1$, la condición de primer orden es $q(a) + \lambda P(a)/y(a) - \alpha = 0$, es decir, $y(a) = \lambda P(a)/(\alpha - q(a))$, que exige $\alpha > q(a)$ para que $y(a) > 0$. La función $g(\alpha) = \sum_a \lambda P(a)/(\alpha - q(a))$ es continua y estrictamente decreciente en $(\max_a q(a), \infty)$, tiende a $+\infty$ por la izquierda y a $0$ en el infinito, así que hay un único $\alpha$ con $g(\alpha) = 1$. Como cada sumando debe ser como mucho 1, $\alpha - q(a) \ge \lambda P(a)$ para todo $a$, lo que da la cota inferior del enunciado.
+</Proof>
+
+El teorema dice dos cosas cuantitativas. Para un hijo subóptimo, con hueco $\Delta_a = q^* - q(a) > 0$, cuando $N$ crece $\lambda_N \to 0$, $\alpha \to q^*$ y
+
+$$
+\frac{N(s, a)}{N} \approx \bar\pi(a) \approx \frac{\lambda_N P(a)}{\Delta_a} \approx \frac{c_{\text{puct}} P(a)}{\Delta_a\sqrt{N}}, \qquad\text{es decir,}\qquad N(s, a) \approx \frac{c_{\text{puct}}P(a)}{\Delta_a}\sqrt{N}.
+$$
+
+Las visitas a una jugada mala crecen como $\sqrt{N}$, con una constante proporcional a su prior y al inverso de lo mala que es. Y el prior nunca deja de importar del todo: fija las proporciones de la exploración residual. Grill et al. demuestran que la distribución de visitas empírica sigue el gradiente del objetivo regularizado (su Proposición 1) y que la jugada que PUCT elige es siempre una en la que las visitas van por detrás de $\bar\pi$ (Proposición 2); en la figura lo ves en que la raya magenta y la barra azul se acercan a medida que $N$ crece. Los mismos autores proponen usar $\bar\pi$, calculada de forma exacta, en lugar de las visitas, como política de actuación y como objetivo de entrenamiento de la red (<Ref to="m22.mcts-regularized-policy-optimization">MCTS como optimización regularizada de la política</Ref>).
+
+<Warning title="El prior no es una probabilidad de victoria">
+$P(s, a)$ dice **dónde mirar**, no **cuánto vale** mirar allí. Una jugada con $P = 0.9$ y $Q = 0.2$ es una jugada que la red esperaba buena y la búsqueda ha refutado; la que hay que jugar es la de mayor $Q$ entre las bien visitadas. Mezclar los dos papeles (usar $P$ como valor de los hijos sin visitas, o elegir la jugada final por $P$) es un error frecuente. Al revés, el valor $v$ de la red sí estima $\E[z \given s]$ y se promedia con los resultados de las simulaciones.
+</Warning>
+
+## La interfaz `evaluate` y el ruido de Dirichlet
+
+Un MCTS con priors necesita dos cosas de cada hoja nueva: el prior de sus jugadas y una estimación de su valor. AlphaGo obtenía el valor mezclando la red de valor y una simulación rápida con peso $\lambda = 0.5$; AlphaZero prescinde de las simulaciones y usa solo la red. Para el algoritmo de búsqueda las dos cosas caben en una función:
+
+$$
+\texttt{evaluate}(s_1, \dots, s_B) \;\longmapsto\; \big( (P_1, v_1), \dots, (P_B, v_B) \big),
+$$
+
+que recibe un **lote** de posiciones porque, con una red de tamaño moderado en una GPU, evaluar decenas de posiciones de una vez suele costar poco más que evaluar una: en lotes pequeños domina el coste fijo de lanzar el cálculo y mover los datos, no la aritmética (lo cuantificarás en <Ref to="m21.throughput-latency-tradeoff">latencia frente a throughput</Ref>). En este laboratorio `evaluate` la rellena una heurística: el prior sale de contar amenazas y el valor, de una simulación aleatoria. En el proyecto de AlphaZero la rellenará una red con la misma firma, y el resto del código no cambiará.
+
+### Ruido en la raíz
+
+Si el prior de la red es muy seguro, PUCT apenas mira las jugadas a las que da poca probabilidad, y el autojuego nunca descubre que alguna era buena. AlphaZero lo evita perturbando **solo el prior de la raíz** en cada búsqueda de entrenamiento:
+
+$$
+P'(s_0, a) = (1 - \eps)\,P(s_0, a) + \eps\,\eta_a, \qquad \boldsymbol{\eta} \sim \operatorname{Dir}(\alpha, \dots, \alpha),
+$$
+
+con $\eps = 0.25$ (el valor de AlphaGo Zero, que AlphaZero hereda) y $\alpha = 0.3$, $0.15$ y $0.03$ en ajedrez, shogi y Go, escalado, dice el artículo, en proporción inversa al número aproximado de jugadas legales de una posición típica. La <Ref to="m04.beta-dirichlet">distribución de Dirichlet</Ref> simétrica tiene media uniforme, $\E[\eta_a] = 1/L$ con $L$ jugadas legales, así que el ruido no sesga el prior en media: $\E[P'] = (1 - \eps)P + \eps/L$. Lo que controla $\alpha$ es la **forma**: con $\alpha L$ del orden de 10 (unas 35 jugadas en ajedrez por $0.3$ son unas 10; 361 casillas en Go por $0.03$, unas 11), el ruido concentra su masa en unas pocas jugadas al azar en cada búsqueda, en lugar de repartir $\eps$ uniformemente. Con $\alpha \to \infty$ el ruido sería el reparto uniforme $\eps/L$ siempre; con $\alpha \to 0$, casi todo el $\eps$ cae en una sola jugada.
+
+El ruido solo se usa en las búsquedas de autojuego. En las partidas de evaluación AlphaZero elige la jugada más visitada sin ruido; durante el entrenamiento la muestrea en proporción a las visitas.
+
+### Laboratorio 1: PUCT por lotes con pérdida virtual en Conecta 4
+
+Partimos del Conecta 4 en dos enteros de la <Ref to="m10-l05">lección de minimax</Ref>: `actual` lleva las fichas del jugador al turno y `mascara` todas. El prior de amenazas puntúa cada columna: 200 si gana ya, 60 si tapa una victoria inmediata del rival y, si no, la cercanía al centro más 3 por cada amenaza nueva que crea, dividido por 20 si deja al rival ganar jugando encima. Las puntuaciones se normalizan.
+
+```python run title="Conecta 4 y un prior de amenazas"
+import math, random
+import numpy as np
+
+W, H = 7, 6
+H1 = H + 1
+ABAJO = [1 << (c * H1) for c in range(W)]
+ARRIBA = [1 << (H - 1 + c * H1) for c in range(W)]
+COLUMNA = [((1 << H) - 1) << (c * H1) for c in range(W)]
+FONDO = sum(ABAJO)
+TABLERO = FONDO * ((1 << H) - 1)
+
+def alineado(p):
+    for s in (1, H1, H, H + 2):
+        m = p & (p >> s)
+        if m & (m >> (2 * s)):
+            return True
+    return False
+
+def amenazas(p, mascara):
+    """Casillas vacías donde p completaría cuatro en línea."""
+    r = (p << 1) & (p << 2) & (p << 3)
+    for s in (H1, H, H + 2):
+        q = (p << s) & (p << 2 * s)
+        r |= q & (p << 3 * s)
+        r |= q & (p >> s)
+        q = (p >> s) & (p >> 2 * s)
+        r |= q & (p << s)
+        r |= q & (p >> 3 * s)
+    return r & (TABLERO ^ mascara)
+
+def legales(mascara):
+    return [c for c in range(W) if not mascara & ARRIBA[c]]
+
+def jugar(actual, mascara, c):
+    return actual ^ mascara, mascara | (mascara + ABAJO[c])
+
+def desde_cadena(jugadas):
+    actual = mascara = 0
+    for ch in jugadas:
+        actual, mascara = jugar(actual, mascara, int(ch) - 1)
+    return actual, mascara
+
+CENTRO = [1, 2, 3, 4, 3, 2, 1]
+
+def prior_amenazas(actual, mascara):
+    """Prior sobre las 7 columnas para el jugador al turno (0 en las llenas)."""
+    rival = actual ^ mascara
+    mias, suyas = amenazas(actual, mascara), amenazas(rival, mascara)
+    s = [0.0] * W
+    for c in legales(mascara):
+        casilla = (mascara + ABAJO[c]) & COLUMNA[c]
+        encima = (casilla << 1) & COLUMNA[c]
+        if casilla & mias:
+            s[c] = 200.0                               # gana ya
+        elif casilla & suyas:
+            s[c] = 60.0                                # tapa una victoria inmediata del rival
+        else:
+            nuevas = (amenazas(actual | casilla, mascara | casilla) & ~mias).bit_count()
+            s[c] = CENTRO[c] + 3.0 * nuevas
+            if encima & suyas:
+                s[c] /= 20                             # el rival ganaría jugando encima
+    t = sum(s)
+    return [x / t for x in s]
+
+def simular(actual, mascara, rnd):
+    """Partida aleatoria: 1, 0.5 o 0 para el jugador AL TURNO en la posición de partida."""
+    yo = True
+    while True:
+        cols = legales(mascara)
+        if not cols:
+            return 0.5
+        actual, mascara = jugar(actual, mascara, rnd.choice(cols))
+        if alineado(actual ^ mascara):                 # ha ganado el que acaba de mover
+            return 1.0 if yo else 0.0
+        yo = not yo
+
+for cadena in ("", "4433", "41424"):
+    a, m = desde_cadena(cadena)
+    print(f"tras '{cadena}':", " ".join(f"{p:.3f}" for p in prior_amenazas(a, m)))
+```
+
+Desde el tablero vacío el prior es solo la preferencia por el centro. Tras `4433`, el jugador al turno tiene dos fichas abajo en las columnas 3 y 4, y jugar en la 2 o en la 5 le da un trío abierto por los dos lados, que gana: el prior les da 0.235 y 0.265, frente a menos de 0.15 para el resto. Tras `41424`, el rival tiene tres fichas apiladas en la columna 4 y el prior pone casi toda la masa en taparla.
+
+La búsqueda sigue la estructura de AlphaZero. Cada lote baja `lote` veces por el árbol con PUCT; cada descenso deja en su camino una **pérdida virtual**: `vl` visitas que no suman nada a $W$, de modo que el siguiente descenso del mismo lote ve ese camino como si hubiera perdido `vl` partidas más. Después se evalúan juntas todas las hojas distintas del lote, se expanden con sus priors y se retropropaga cada descenso **deshaciendo** su pérdida virtual. Con `vl = 0` y `lote > 1`, todos los descensos de un lote ven el mismo árbol, eligen el mismo camino y llegan a la misma hoja.
+
+```python run title="PUCT por lotes con pérdida virtual y ruido de Dirichlet"
+def evaluar_heuristica(estados, rnd):
+    """La interfaz de la red: lista de (actual, mascara) -> (priors, valores para el jugador al turno)."""
+    return [prior_amenazas(a, m) for a, m in estados], [simular(a, m, rnd) for a, m in estados]
+
+class Nodo:
+    __slots__ = ("actual", "mascara", "P", "hijos", "N", "W", "fin")
+    def __init__(self, actual, mascara, fin=None):
+        self.actual, self.mascara = actual, mascara
+        self.P = None            # priors de las 7 columnas; None mientras no se haya evaluado
+        self.hijos = {}          # columna -> Nodo
+        self.N = 0               # visitas, incluidas las pérdidas virtuales pendientes
+        self.W = 0.0             # valor acumulado para el jugador que movió hasta aquí
+        self.fin = fin           # None, o el valor para quien movió hasta aquí si es terminal
+
+def hijo(nodo, c):
+    h = nodo.hijos.get(c)
+    if h is None:
+        a, m = jugar(nodo.actual, nodo.mascara, c)
+        fin = 1.0 if alineado(a ^ m) else (0.5 if m == TABLERO else None)
+        h = nodo.hijos[c] = Nodo(a, m, fin)
+    return h
+
+class PUCT:
+    def __init__(self, evaluar, c_puct=1.5, lote=8, vl=1, alfa=None, eps=0.25, fpu=0.0, semilla=0):
+        self.evaluar, self.c, self.lote, self.vl = evaluar, c_puct, lote, vl
+        self.alfa, self.eps, self.fpu = alfa, eps, fpu
+        self.rnd = random.Random(semilla)
+        self.gen = np.random.default_rng(semilla)
+        self.unicas = []         # hojas distintas en cada lote
+
+    def elegir(self, nodo):
+        raiz = math.sqrt(nodo.N)
+        mejor, ms = None, -1.0
+        for c in legales(nodo.mascara):
+            h = nodo.hijos.get(c)
+            n = h.N if h else 0
+            s = (h.W / n if n else self.fpu) + self.c * nodo.P[c] * raiz / (1 + n)
+            if s > ms:
+                mejor, ms = c, s
+        return mejor
+
+    def buscar(self, actual, mascara, simulaciones):
+        raiz = Nodo(actual, mascara)
+        (P,), _ = self.evaluar([(actual, mascara)], self.rnd)
+        if self.alfa:                                   # ruido de Dirichlet, solo en la raíz
+            cols = legales(mascara)
+            eta = self.gen.dirichlet([self.alfa] * len(cols))
+            P = list(P)
+            for c, e in zip(cols, eta):
+                P[c] = (1 - self.eps) * P[c] + self.eps * e
+        raiz.P = P
+        hechas = 0
+        while hechas < simulaciones:
+            caminos = []
+            for _ in range(min(self.lote, simulaciones - hechas)):
+                camino, nodo = [raiz], raiz
+                while nodo.P is not None and nodo.fin is None:        # selección
+                    nodo = hijo(nodo, self.elegir(nodo))
+                    camino.append(nodo)
+                for x in camino:                                      # pérdida virtual
+                    x.N += self.vl
+                caminos.append(camino)
+            hechas += len(caminos)
+            hojas = [c[-1] for c in caminos]
+            self.unicas.append(len({id(h) for h in hojas}))
+            nuevas = list({id(h): h for h in hojas if h.fin is None}.values())
+            valor = {}
+            if nuevas:                                                # evaluación por lotes
+                priors, valores = self.evaluar([(h.actual, h.mascara) for h in nuevas], self.rnd)
+                for h, p, v in zip(nuevas, priors, valores):
+                    h.P, valor[id(h)] = p, v
+            for camino in caminos:                                    # retropropagación
+                hoja = camino[-1]
+                z = hoja.fin if hoja.fin is not None else 1.0 - valor[id(hoja)]
+                for x in reversed(camino):
+                    x.N += 1 - self.vl                                # deshace la pérdida virtual
+                    x.W += z
+                    z = 1.0 - z
+        return raiz
+
+a, m = desde_cadena("4433")
+for lote, vl in [(1, 0), (8, 0), (8, 1), (8, 3)]:
+    s = PUCT(evaluar_heuristica, lote=lote, vl=vl, semilla=2)
+    raiz = s.buscar(a, m, 800)
+    visitas = [raiz.hijos[c].N if c in raiz.hijos else 0 for c in range(W)]
+    print(f"lote {lote}, vl {vl}: hojas distintas por lote {sum(s.unicas) / len(s.unicas):.2f}   visitas {visitas}")
+```
+
+Los números cuentan la historia del compromiso. Con un lote de 1 (búsqueda secuencial), las visitas se reparten entre las columnas 2 y 5, las dos que ganan. Con un lote de 8 y sin pérdida virtual, cada lote contiene **una sola hoja distinta** evaluada ocho veces con el mismo valor: la búsqueda hace la octava parte del trabajo real, cuenta cada evaluación ocho veces y acaba con 632 de sus 800 visitas en la columna 4, que no es ninguna de las dos ganadoras. Con `vl = 1` el lote pasa a tener 5.5 hojas distintas de media y el reparto vuelve a parecerse al secuencial (388 y 359 visitas para las columnas 2 y 5); subir a `vl = 3`, el valor de AlphaGo, solo lleva la media a 5.74.
+
+Falta comprobar que el prior sirve para algo. La celda siguiente enfrenta la búsqueda con el prior de amenazas a la misma búsqueda con prior uniforme, con 100 simulaciones por jugada y alternando el color.
+
+```python run title="¿Ayuda el prior? Prior de amenazas contra prior uniforme"
+def evaluar_uniforme(estados, rnd):
+    priors = []
+    for a, m in estados:
+        cols = legales(m)
+        priors.append([1 / len(cols) if c in cols else 0.0 for c in range(W)])
+    return priors, [simular(a, m, rnd) for a, m in estados]
+
+def partida(jugadores, sims):
+    a, m, turno = 0, 0, 0
+    while True:
+        raiz = jugadores[turno].buscar(a, m, sims)
+        c = max(raiz.hijos, key=lambda k: raiz.hijos[k].N)      # jugada final: la más visitada
+        a, m = jugar(a, m, c)
+        if alineado(a ^ m):
+            return turno
+        if m == TABLERO:
+            return 0.5
+        turno ^= 1
+
+puntos, partidas = 0.0, 10
+for g in range(partidas):
+    con = PUCT(evaluar_heuristica, lote=1, vl=0, semilla=100 + g)
+    sin = PUCT(evaluar_uniforme, lote=1, vl=0, semilla=900 + g)
+    if g % 2 == 0:
+        r = partida((con, sin), 100)
+        puntos += 0.5 if r == 0.5 else 1.0 - r
+    else:
+        r = partida((sin, con), 100)
+        puntos += 0.5 if r == 0.5 else r
+print(f"prior de amenazas contra uniforme: {puntos} de {partidas} puntos")
+```
+
+El prior de amenazas suma 7.5 puntos de 10. Diez partidas son pocas: el intervalo de Wilson al 95 % para una puntuación de 0.75 en 10 partidas va de 0.44 a 0.92, compatible con una ventaja pequeña y con una aplastante. Al final de la lección convertirás marcadores así en un Elo con su intervalo y verás cuántas partidas hacen falta para afinarlo.
+
+Por último, el ruido de Dirichlet. La celda muestra tres extracciones del prior de la raíz perturbado, con el $\alpha$ de Go, el de ajedrez y el que da $\alpha L = 10$ para las 7 columnas de Conecta 4, y cuánto peso recibe, de media, la columna 1, a la que el prior de amenazas da poco.
+
+```python run title="Ruido de Dirichlet en la raíz"
+a, m = desde_cadena("")
+P = np.array(prior_amenazas(a, m))
+gen = np.random.default_rng(0)
+print("prior sin ruido:      ", np.round(P, 3))
+for alfa in (0.03, 0.3, 10 / 7):
+    eta = gen.dirichlet([alfa] * 7, size=20000)
+    Pn = 0.75 * P + 0.25 * eta
+    print(f"alfa = {alfa:.2f}: ejemplo", np.round(Pn[0], 3),
+          f"  masa media de la jugada mayor del ruido {eta.max(axis=1).mean():.2f}",
+          f"  P'(col 1): media {Pn[:, 0].mean():.3f}, P(P'(col 1) > 0.15) = {(Pn[:, 0] > 0.15).mean():.2f}")
+```
+
+Las tres filas tienen la misma media para la columna 1, $0.75 \cdot 0.0625 + 0.25/7 \approx 0.082$, pero muy distinta forma. Con $\alpha = 0.03$ la mayor componente del ruido se lleva de media el 89 % de su masa: en cada búsqueda una jugada al azar recibe un empujón enorme y las demás casi nada, y la columna 1 supera $0.15$ en el 14 % de las búsquedas. Con $\alpha = 10/7$ la mayor componente se queda de media en el 33 % y la columna 1 solo pasa de $0.15$ en el 2 %. Para un juego con 7 jugadas, el $0.03$ de Go sería demasiado concentrado; la regla de AlphaZero, $\alpha$ inversamente proporcional a $L$, da valores entre 1 y 2.
+
+## RAVE: compartir lo que aprenden las simulaciones
+
+### Todas las jugadas como si fueran la primera
+
+Una simulación desde el nodo $s$ termina con un resultado $z$ y contiene decenas de jugadas. UCT solo usa ese resultado para las aristas del camino del árbol. La heurística **AMAF** (*all moves as first*) lo usa para muchas más: si el jugador al turno en $s$ jugó la casilla $a$ en **cualquier** momento posterior de la simulación, la simulación cuenta como una muestra del valor de jugar $a$ ya.
+
+<Definition title="AMAF y RAVE">
+Para un nodo $s$ del árbol y una jugada $a$ del jugador al turno en $s$, el valor AMAF es
+
+$$
+\tilde{Q}(s, a) = \frac{1}{\tilde{N}(s, a)} \sum_{i=1}^{N(s)} \tilde{I}_i(s, a)\, z_i,
+$$
+
+donde $\tilde{I}_i(s, a) = 1$ si la simulación $i$ pasó por $s$ y el jugador al turno en $s$ jugó $a$ en $s$ o después, y $\tilde N(s, a) = \sum_i \tilde I_i(s, a)$. El algoritmo <Concept id="m10.rave-amaf">RAVE</Concept> (*rapid action value estimation*) guarda $\tilde{N}$ y $\tilde{Q}$ en cada nodo y, en la versión MC-RAVE de Gelly y Silver (2011), selecciona con la mezcla
+
+$$
+Q^\star(s, a) = \big(1 - \beta(s, a)\big)\, Q(s, a) + \beta(s, a)\, \tilde{Q}(s, a),
+$$
+
+más un bono de exploración UCT si se quiere (UCT-RAVE), con un programa $\beta \in [0, 1]$ que vale casi 1 cuando hay pocas simulaciones y tiende a 0.
+</Definition>
+
+Las jugadas blancas y negras en la misma casilla son jugadas distintas, y si una casilla se juega varias veces en una simulación (en Go, tras una captura) solo cuenta la primera. La ganancia es de órdenes de magnitud en información: tras una docena de simulaciones, cada jugada de $s$ tiene ya varias muestras AMAF aunque no se haya elegido nunca en $s$.
+
+El precio es un **sesgo**. $\tilde{Q}(s, a)$ estima el valor de $a$ en una mezcla de posiciones posteriores a $s$, no en $s$. Gelly y Silver lo dicen sin rodeos: RAVE aprende muy deprisa, pero a menudo se equivoca, porque su hipótesis (una jugada vale lo mismo en todo el subárbol) falla en las luchas tácticas, donde un cambio cercano puede hacer una jugada inútil o vital. Si el programa $\beta$ tiende a 0, el comportamiento asintótico de MC-RAVE es el de UCT y conserva su <Ref to="m10.mcts-consistency">consistencia</Ref>; el sesgo solo importa mientras $\beta$ pesa.
+
+### El programa $\beta(n)$
+
+El programa más usado, el «elegido a mano» de MoGo, tiene un **parámetro de equivalencia** $k$:
+
+$$
+\beta(s, a) = \sqrt{\frac{k}{3N(s) + k}}.
+$$
+
+Con $N(s) = k$ vale $\sqrt{k/4k} = 1/2$: $k$ es el número de simulaciones del nodo a partir del cual pesan igual la estimación AMAF y la de Monte Carlo. Para $N(s) \gg k$, $\beta \approx \sqrt{k/3N(s)}$, que tiende a 0 como $N^{-1/2}$.
+
+Gelly y Silver derivan además un programa con fundamento. Si las dos estimaciones son independientes, la de Monte Carlo es insesgada con varianza $\sigma^2$, la AMAF tiene varianza $\tilde\sigma^2$ y sesgo $\tilde b$, el error cuadrático de la mezcla es
+
+$$
+e^2(\beta) = (1 - \beta)^2\sigma^2 + \beta^2\big(\tilde\sigma^2 + \tilde b^2\big),
+$$
+
+que se minimiza en $\beta = \sigma^2/(\sigma^2 + \tilde\sigma^2 + \tilde b^2)$. Con varianzas binomiales $\sigma^2 \approx \mu(1-\mu)/n$ y $\tilde\sigma^2 \approx \mu(1 - \mu)/\tilde{n}$, y en posiciones igualadas ($\mu \approx 1/2$), queda
+
+$$
+\beta = \frac{\tilde{n}}{n + \tilde{n} + 4 n \tilde{n}\, \tilde{b}^2},
+$$
+
+con $n = N(s, a)$, $\tilde n = \tilde N(s, a)$ y un único parámetro, el sesgo $\tilde b$, que se ajusta con partidas. En MoGo este programa subió unos 80 Elo sobre el elegido a mano en 9×9.
+
+<Figure title="Cuándo fiarse de AMAF" interactive caption="Primer panel: el programa $\beta(N) = \sqrt{k/(3N + k)}$ para el $k$ elegido, con la marca en $\beta = 1/2$ (que ocurre en $N = k$). Segundo: una jugada perdedora de una posición de Hex 5×5 resuelta: su $Q$ de Monte Carlo (que empieza en 0 porque su primera simulación fue una derrota), su $\tilde{Q}$ de AMAF y la mezcla $Q^\star$ según avanza la búsqueda. Los dos últimos, del experimento grande del segundo laboratorio: acierto en 300 posiciones resueltas y victorias de RAVE contra UCT, según el presupuesto, con intervalos de Wilson al 95 %. Mueve $k$ y mira qué parte de cada curva cambia; prueba $k = \infty$, AMAF puro.">
+  <RaveSchedule client:visible />
+</Figure>
+
+Los datos de la figura salen del experimento grande del segundo laboratorio, ejecutado con el código de sus celdas. Lo que muestran se resume en dos frases. Con pocas simulaciones, AMAF es una fuente de información muchísimo mejor que la media de Monte Carlo: con 16 simulaciones por jugada, RAVE encuentra una jugada ganadora en más del doble de posiciones que UCT. Y la mezcla tiene que acabar en $Q$: la jugada perdedora del segundo panel tiene un $\tilde Q$ que sube hasta $0.75$ mientras su $Q$ se queda en $0.37$, y sin decaimiento ($k = \infty$) el acierto de RAVE se estanca por debajo del de UCT cuando el presupuesto crece.
+
+### Por qué AMAF encaja tan bien en Hex
+
+En Hex hay una razón estructural para que AMAF funcione, y conviene verla porque explica también cuándo deja de funcionar. Las simulaciones de nuestro laboratorio rellenan las casillas libres en orden aleatorio, alternando colores, y en Hex el ganador de un tablero lleno **solo depende del color de cada casilla, no del orden** en que se colorearon (en un tablero lleno siempre hay exactamente un ganador). Desde un nodo $s$ con $m$ casillas libres, la simulación da al jugador al turno un subconjunto uniforme de $\lceil m/2 \rceil$ de ellas. Condicionar a que la casilla $a$ sea suya deja el resto de su subconjunto uniforme entre los de $\lceil m/2 \rceil - 1$ casillas de las $m - 1$ restantes, que es exactamente lo que da jugar $a$ primero y rellenar después. Es decir: **en la parte de relleno aleatorio, jugar una casilla ahora o más tarde da igual, y el valor AMAF de $a$ es el valor de jugar $a$ ahora seguido de juego aleatorio.** Lo que AMAF no puede ver es que, con buen juego después, $a$ puede valer mucho menos (o mucho más) que con juego aleatorio. Ese es su sesgo, y es el que el programa $\beta$ va retirando a medida que el árbol bajo $s$ deja de jugar al azar.
+
+En juegos donde el orden importa (capturas, jugadas que solo valen en un momento, combinaciones tácticas), esta equivalencia se rompe y el sesgo de AMAF no tiene cota. Es el error típico de usar RAVE en juegos en los que el valor de una jugada depende mucho de cuándo se juega: en ajedrez, «dar jaque con la dama en g7» puede ganar ahora y perder la dama dentro de dos jugadas, y la estadística AMAF mezcla los dos momentos.
+
+### Las cifras de MoGo
+
+En Go 9×9, con 3000 simulaciones por jugada y 2300 partidas por punto contra GnuGo 3.7.10 (nivel 10), MC-RAVE ganó entre el 50 % y el 60 % según $k$, frente al 24 % de MCTS sin RAVE, con el máximo para $k \ge 1000$: el estimador AMAF era más fiable que el de Monte Carlo hasta varios miles de simulaciones por nodo. Con conocimiento previo (valores iniciales de $Q$ y $\tilde Q$ dados por una función de valor de formas locales aprendida por diferencias temporales, con un peso equivalente a 50 simulaciones), el 69 %: un prior, como el de PUCT, aunque inyectado en los valores y no en la exploración. Al subir el presupuesto la ventaja se mantuvo: 82 % con 10 000 simulaciones, 92 % con 10 minutos por partida y 97 % con el programa de error cuadrático mínimo.
+
+## Ampliación progresiva: cuando hay demasiadas jugadas
+
+UCT expande todos los hijos de un nodo antes de visitar ninguno dos veces. Con 250 jugadas en Go eso retrasa mucho la profundidad, y con acciones continuas (un ángulo, una fuerza, una cantidad que invertir) es imposible: no hay «todos los hijos». La <Concept id="m10.progressive-widening">ampliación progresiva</Concept> (*progressive widening*) limita el número de hijos de un nodo a una función creciente de sus visitas:
+
+$$
+\#\text{hijos}(s) \le \big\lceil k\, N(s)^{\alpha} \big\rceil, \qquad k > 0,\ \alpha \in (0, 1).
+$$
+
+Cuando $N(s)$ cruza el siguiente umbral se añade un hijo: en un juego, la siguiente jugada según una heurística (Coulom la usó así en Crazy Stone, y Chaslot et al. la llamaron *progressive unpruning*); con acciones continuas, una acción nueva muestreada. La selección UCT o PUCT se hace solo entre los hijos admitidos.
+
+Los dos parámetros tienen papeles distintos. $\alpha$ decide el **ritmo asintótico**: el número de acciones probadas crece como $N^\alpha$, así que cada una recibe del orden de $N^{1-\alpha}$ visitas. Con $\alpha$ cerca de 0 el nodo se queda con unas pocas acciones bien estimadas, quizá todas malas; con $\alpha$ cerca de 1 casi cada visita estrena una acción y ninguna se estima bien, que es justo el fallo del UCT ingenuo. $k$ es la constante: cuántas acciones hay al principio, cuando $N$ es pequeño.
+
+La **ampliación progresiva doble** de Couëtoux et al. (2011) aplica la misma regla a los **nodos de azar**. En un entorno estocástico con estados continuos, cada vez que se toma una acción el entorno devuelve un estado nuevo, distinto de todos los anteriores, y el árbol nunca pasa del primer nivel: cada nodo estado se visita una sola vez. Couëtoux et al. muestran que así el MCTS ingenuo falla en problemas con acciones continuas y variables aleatorias de soporte infinito. Con DPW, una acción $(s, a)$ solo genera un estado nuevo mientras $\#\text{sucesores}(s, a) \le \lceil k' N(s, a)^{\alpha'} \rceil$; a partir de ahí reutiliza uno de los ya generados, elegido en proporción a las veces que salió, y los nodos de abajo empiezan a acumular visitas.
+
+```python run title="Ampliación progresiva en un bandit continuo"
+import math, random
+
+def f(x):                                   # probabilidad de éxito de la acción x en [0, 1]
+    return 0.5 + 0.2 * math.exp(-((x - 0.73) / 0.05) ** 2)
+
+def pw(N, k, alfa, c, rnd):
+    """Raíz con acciones continuas: UCB entre las admitidas y una acción nueva al cruzar k n^alfa."""
+    xs, n, w = [], [], []
+    for t in range(1, N + 1):
+        if len(xs) < math.ceil(k * t ** alfa):
+            xs.append(rnd.random()); n.append(0); w.append(0)
+        lt = math.log(t)
+        i = max(range(len(xs)), key=lambda j: math.inf if n[j] == 0 else w[j] / n[j] + c * math.sqrt(lt / n[j]))
+        n[i] += 1
+        w[i] += rnd.random() < f(xs[i])
+    mejor = max(range(len(xs)), key=lambda j: n[j])
+    return 0.7 - f(xs[mejor]), len(xs)      # arrepentimiento simple: 0.7 es el máximo de f
+
+N, rep = 1000, 16
+for alfa in (0.1, 0.3, 0.5, 0.7, 0.9):
+    res = [pw(N, 1.0, alfa, 0.5, random.Random(s)) for s in range(rep)]
+    print(f"alfa = {alfa}: acciones probadas {sum(r[1] for r in res) / rep:6.1f}   "
+          f"arrepentimiento simple medio {sum(r[0] for r in res) / rep:.3f}")
+```
+
+La probabilidad de éxito vale $0.5$ casi en todas partes y sube hasta $0.7$ en un pico estrecho alrededor de $x = 0.73$: una acción al azar cae a menos de $0.05$ del pico con probabilidad $0.1$, y distinguir $0.7$ de $0.5$ con resultados de Bernoulli exige decenas de muestras por acción. Con $\alpha = 0.1$ el nodo prueba solo 2 acciones en 1000 visitas y el arrepentimiento simple medio es $0.167$: casi nunca encuentra el pico. Con $\alpha = 0.9$ prueba 502, unas dos visitas por acción, y el arrepentimiento vuelve a $0.165$: la acción más visitada es poco más que ruido. El mínimo, $0.050$, está en $\alpha = 0.5$, con 32 acciones de unas 30 visitas cada una. La curva en forma de U es el compromiso de la ampliación progresiva: probar acciones nuevas frente a estimar bien las que ya tienes.
+
+## MCTS-solver y transposiciones
+
+### Pruebas en lugar de medias
+
+En los juegos de muerte súbita (Lines of Action, Hex, el ajedrez) hay líneas en las que una jugada gana por fuerza y casi cualquier otra pierde. UCT estima su valor con medias de simulaciones, y la media de una jugada ganadora rodeada de respuestas que la refutan si se juega mal puede ser muy baja durante mucho tiempo. Winands, Björnsson y Saito (2008) dan un ejemplo de Lines of Action: tras 5 segundos, MCTS elige c7xc4, que gana el 67.2 % de las simulaciones y es una derrota forzada en 8 medias jugadas, en lugar de f8-f7, que puntúa un 48.2 % y es una victoria en 7. MCTS necesita 60 segundos para cambiar de opinión; alfa-beta lo resuelve en menos de uno.
+
+<Definition title="MCTS-solver">
+El <Concept id="m10.mcts-solver">MCTS-solver</Concept> añade a cada nodo un estado de prueba: sin probar, **victoria probada** o **derrota probada** (para el jugador que movió hasta el nodo, con la convención negamax de la lección anterior). Las posiciones terminales se marcan al crearlas y, en la retropropagación:
+
+1. Si un hijo de $s$ es una victoria probada para quien lo jugó (el jugador al turno en $s$), $s$ es una **derrota probada** para quien movió hasta $s$: basta una jugada ganadora.
+2. Si **todos** los hijos de $s$ son derrotas probadas para quien los jugaría, $s$ es una **victoria probada** para quien movió hasta $s$.
+3. En otro caso no se prueba nada y se retropropaga el resultado de la simulación como siempre.
+
+En la selección, un hijo probado como derrota no se vuelve a elegir y uno probado como victoria se elige directamente. Si la raíz queda probada, la búsqueda para.
+</Definition>
+
+Es minimax incrustado en MCTS: las pruebas suben como en negamax, pero solo por las ramas que la búsqueda ha decidido explorar. Dos detalles de Winands et al. importan. Cuando un hijo se prueba como derrota pero sus hermanos no, se retropropaga un $-1$ normal, no el valor probado: la media de $s$ no puede saltar a $-\infty$ porque su jugador aún puede escoger otro hijo. Y la jugada final cambia: las medias de los nodos pueden saltar de golpe cuando aparece una prueba, así que eligen el **hijo seguro** (*secure child*), el que maximiza $v + A/\sqrt{n}$ con $A = 1$, salvo que haya una victoria probada, que se juega sin más. En 1000 partidas con 5 segundos por jugada, el programa de Lines of Action con MCTS-solver venció al MCTS normal por 646.5 a 353.5, un 65 % de los puntos.
+
+### Transposiciones: el árbol como grafo
+
+En casi todos los juegos se llega a la misma posición por órdenes de jugadas distintos. Una <Ref to="m10.transposition-table">tabla de transposición</Ref> permite que esas posiciones compartan un solo nodo, y el árbol pasa a ser un grafo dirigido acíclico. La ventaja es clara: las simulaciones que llegan a una posición por cualquier camino suman en las mismas estadísticas. Pero la retropropagación de MCTS está pensada para árboles, y en un grafo aparecen inconsistencias:
+
+- **Medias que no cuadran.** Si las estadísticas viven en los nodos y un nodo $t$ tiene dos padres, las simulaciones que llegan a $t$ por el padre $s_1$ también cambian el $Q(t)$ que ve $s_2$, pero no el $N(s_2)$. La media de $s_2$ deja de ser la media ponderada de las de sus hijos y la fórmula $\sqrt{\log N(s_2)/N(t)}$ mezcla contadores de poblaciones distintas: $N(t)$ puede superar a $N(s_2)$.
+- **Valores que dependen del camino.** Con la regla de los 50 movimientos, la triple repetición o el ko del Go, la «misma» posición no tiene el mismo valor según cómo se llegó a ella; compartir el nodo mezcla valores distintos.
+- **Ciclos.** Si el juego admite repeticiones, el grafo puede tener ciclos y la retropropagación por «todos los padres» no termina.
+
+Las soluciones habituales guardan las estadísticas en las **aristas** $(s, a)$, que siguen siendo un árbol de caminos, y usan el nodo compartido solo para leer un valor agregado o para el prior; Childs, Brodeur y Kocsis (2008) estudiaron cómo tratar el árbol de UCT como un grafo que comparte información entre transposiciones. Con el MCTS-solver las transposiciones son más delicadas aún: una prueba hecha por un camino vale por todos, pero solo si el valor de la posición no depende del camino.
+
+## Paralelizar la búsqueda
+
+MCTS es secuencial por naturaleza: cada iteración usa las estadísticas que dejó la anterior. Chaslot, Winands y van den Herik (2008) compararon tres formas de romper esa dependencia en Mango, un programa de Go 13×13, con dos medidas: el aumento de simulaciones por segundo y el **aumento de fuerza** (*strength-speedup*), el factor de tiempo que necesitaría el programa de un hilo para jugar igual de bien.
+
+- **Paralelismo en hojas.** Un solo hilo recorre el árbol y, al llegar a la hoja, lanza $n$ simulaciones en paralelo. Es trivial de implementar, pero las $n$ simulaciones salen del mismo sitio y aportan menos información que $n$ iteraciones distintas, y el lote espera a la más lenta. Con 16 hilos: aumento de fuerza de 2.4.
+- **Paralelismo en la raíz.** Cada hilo construye su propio árbol, sin compartir nada, y al final se suman las visitas de los hijos de la raíz. Sin comunicación: escala incluso en un clúster. Con 16 hilos: 14.9; con 4, 6.5, más que el número de hilos, porque cuatro búsquedas independientes de un segundo escapaban mejor de los óptimos locales que una de cuatro segundos con el coeficiente UCT de Mango.
+- **Paralelismo en el árbol.** Todos los hilos comparten un árbol y lo protegen con cerrojos (uno global o uno por nodo). Sin más, los hilos se pisan: con 16 hilos y cerrojos locales, 3.3. Con **pérdida virtual**, 8.5, y el porcentaje de victorias contra GNU Go pasa del 39.9 % al 49.9 %.
+
+<Definition title="Pérdida virtual">
+En el <Concept id="m10.parallel-mcts-virtual-loss">paralelismo en el árbol con pérdida virtual</Concept>, cada hilo que atraviesa la arista $(s, a)$ en la selección la actualiza como si hubiera perdido $n_{\text{vl}}$ partidas, $N(s, a) \leftarrow N(s, a) + n_{\text{vl}}$ y $W(s, a) \leftarrow W(s, a) - n_{\text{vl}}$ (con resultados en $\{-1, +1\}$; con resultados en $[0, 1]$, se suma $0$ a $W$), y al retropropagar sustituye esa pérdida por el resultado real: $N(s, a) \leftarrow N(s, a) - n_{\text{vl}} + 1$ y $W(s, a) \leftarrow W(s, a) + n_{\text{vl}} + z$. Así los hilos que bajan a la vez ven caminos ya ocupados como peores y se reparten por el árbol.
+</Definition>
+
+Las fórmulas son las de AlphaGo, con $n_{\text{vl}} = 3$. Su versión de una máquina usaba 40 hilos de búsqueda, 48 CPU y 8 GPU, y la distribuida, 40 hilos, 1202 CPU y 176 GPU. La tabla de escalado del artículo da una idea de los rendimientos decrecientes: con 2 segundos por jugada, el Elo pasaba de 2203 con un hilo a 2890 con 40 hilos y 8 GPU; la versión distribuida con 40 hilos llegaba a 3140, y con 64 hilos y 280 GPU, a 3168: 28 Elo más por un 60 % más de hardware.
+
+En una búsqueda con red el paralelismo en el árbol se combina con la evaluación por lotes del primer laboratorio: varios descensos con pérdida virtual llenan un lote, la GPU lo evalúa de una vez y se retropropagan todos. Es el esquema de muchas implementaciones abiertas de AlphaZero (lo construirás en <Ref to="m22.batched-neural-mcts">MCTS neuronal por lotes</Ref>). La pérdida virtual ya no protege de una carrera entre hilos, sino que diversifica el lote.
+
+<Figure title="Hilos y pérdida virtual" interactive caption="Un árbol de profundidad 3 con 27 hojas cuyo valor real conoces; el mejor hijo de la raíz, en minimax, es el central. En cada lote, los hilos bajan uno tras otro con UCT sobre unas estadísticas que incluyen las pérdidas virtuales de los anteriores, y después se retropropagan todos. Con pérdida virtual 0, los cuatro hilos siguen el mismo camino. La figura empieza en el lote 30; retrocede para ver cómo se construye el árbol y sube la pérdida virtual para ver cómo se reparten los hilos. Las curvas de abajo, promediadas sobre 200 búsquedas de 240 evaluaciones, muestran la diversidad (hojas distintas por lote), la calidad (búsquedas que eligen el hijo central) y la fidelidad: la distancia entre el reparto medio de visitas de la raíz y el de UCT secuencial con las mismas evaluaciones.">
+  <VirtualLossThreads client:visible />
+</Figure>
+
+El modelo de la figura es pequeño a propósito: 27 hojas, un mejor hijo que solo supera a los otros en $0.04$ y $0.09$ de valor minimax, y 240 evaluaciones por búsqueda, con las que UCT secuencial elige el hijo correcto en el 78 % de las búsquedas. Con 4 hilos y evaluación por lotes, las curvas cuentan tres cosas:
+
+- **Sin pérdida virtual, el lote se desperdicia.** Cada lote contiene una sola hoja distinta (fracción $0.25$): una evaluación contada cuatro veces. La búsqueda hace en realidad 60 evaluaciones, no 240, y elige bien solo en el 53 % de los casos.
+- **Con $n_{\text{vl}}$ entre 1 y 4, el lote se diversifica y la búsqueda recupera la calidad secuencial**: con $n_{\text{vl}} = 2$, 0.83 de hojas distintas por lote y un 84 % de aciertos. La distancia al reparto medio de visitas de UCT secuencial cae de $0.12$ a un par de centésimas.
+- **Con una pérdida virtual excesiva, los hilos huyen de la línea buena.** A partir de 5 la distancia vuelve a subir (0.06 con $n_{\text{vl}} = 6$; con 8 hilos, de 0.02 a 0.12): los descensos de un mismo lote se reparten por ramas que UCT no visitaría, y el árbol se aleja del que construiría la búsqueda secuencial. Diversidad y fidelidad tiran en sentidos opuestos.
+
+Apaga la evaluación por lotes y verás que con simulaciones aleatorias independientes la pérdida virtual 0 apenas perjudica (77 % de aciertos): cuatro simulaciones de la misma hoja siguen aportando información, porque son cuatro muestras distintas. Con una red determinista, no: por eso la pérdida virtual es imprescindible en la búsqueda por lotes en GPU.
+
+<Warning title="Olvidar deshacer la pérdida virtual">
+Si al retropropagar se suma el resultado pero no se resta $n_{\text{vl}}$, cada visita deja $n_{\text{vl}}$ derrotas fantasma en su camino para siempre. Las ramas más visitadas, que son las mejores, acumulan más derrotas falsas, su $Q$ baja y la búsqueda acaba prefiriendo jugadas peores. El error no produce ninguna excepción: solo un motor más débil. Comprueba siempre, al final de la búsqueda, que no queda ninguna pérdida virtual pendiente: en el laboratorio, que $N$ de la raíz coincide con el número de simulaciones.
+</Warning>
+
+## Información imperfecta
+
+### Determinizar y por qué falla
+
+En el bridge, el póker o el mus no ves las cartas del rival. La salida más directa es la **determinización**, o *perfect information Monte Carlo* (PIMC): muestrea varias asignaciones de las cartas ocultas compatibles con lo que sabes, resuelve cada una como un juego de información perfecta (con alfa-beta o con MCTS) y elige la jugada con mejor valor medio. GIB, el programa de bridge de Ginsberg, se basaba en esa idea, y la determinización acumula éxitos experimentales en juegos de cartas. Pero Frank y Basin (1998) identificaron dos fallos de fondo:
+
+- **Fusión de estrategias** (*strategy fusion*). En cada determinización el buscador puede tomar una decisión distinta en estados que para ti son indistinguibles, porque están en el mismo conjunto de información. Elige como si supiera lo que no sabe.
+- **No localidad.** Algunas determinizaciones son casi imposibles en la práctica, porque el rival, que sí sabe dónde están las cartas, nunca llevaría el juego hacia ellas. Resolverlas por separado no lo ve.
+
+Long et al. (2010) caracterizaron cuándo PIMC funciona bien con tres propiedades del árbol de juego: la correlación entre hojas cercanas (cuánto puede cambiar el resultado al final de la partida), el sesgo hacia uno de los jugadores y la velocidad a la que se revela la información oculta.
+
+Un juego mínimo muestra la fusión de estrategias. El rival tiene una carta boca abajo, roja o negra con probabilidad $1/2$. Tú tienes tres opciones: **plantarte** y ganar con probabilidad $p_P$; **mirar pagando**, que te deja ver la carta y nombrarla, con premio $p_M < 1$; o **adivinar a ciegas**, nombrar un color sin verla y ganar 1 si aciertas. Es una variante del ejemplo de la figura 1 de Cowling, Powley y Whitehouse (2012).
+
+<Figure title="Fusión de estrategias" interactive caption="El árbol del juego de la carta. En modo «Determinización», la animación resuelve los dos mundos por separado: en cada uno, «adivinar» vale 1 porque el buscador nombra la carta que, en ese mundo, conoce; la media le da 1 y elige adivinar, que en el juego real vale 1/2. En modo «ISMCTS», el nodo tras «adivinar» es el mismo en los dos mundos, porque tú no ves la carta, y su valor converge a 1/2. Reproduce las iteraciones y mueve $p_P$ y $p_M$: ¿con qué valores coinciden los dos métodos?">
+  <StrategyFusion client:visible />
+</Figure>
+
+Con $p_P = 0.6$ y $p_M = 0.8$ la mejor jugada es mirar, con valor $0.8$. La determinización la puntúa igual, $0.8$ en los dos mundos, pero puntúa adivinar con un $1$ en cada uno: el árbol de cada mundo tiene un nodo propio tras «adivinar», y en cada nodo el buscador elige el color correcto. Dos estrategias distintas, una por mundo, fusionadas en una sola decisión. La media es $1 > 0.8$ y PIMC adivina, que vale $1/2$. La determinización nunca valora la información: en cada mundo ya la tiene.
+
+### ISMCTS: árboles de conjuntos de información
+
+<Definition title="ISMCTS de un solo observador">
+En <Concept id="m10.information-set-mcts">ISMCTS</Concept> (*information set MCTS*) los nodos del árbol representan **conjuntos de información** del jugador de la raíz, no estados. En SO-ISMCTS (*single observer*), cada iteración:
+
+1. Muestrea una determinización $d$ compatible con el conjunto de información de la raíz.
+2. Desciende por el árbol usando solo las acciones legales en $d$, con UCB.
+3. Expande una acción legal en $d$ que no esté en el árbol, simula hasta el final en $d$ y retropropaga.
+
+Como en cada iteración solo están disponibles las acciones legales en $d$, el bono de exploración usa, en lugar de las visitas del padre, el número de visitas al padre en las que el hijo estaba **disponible**.
+</Definition>
+
+La corrección de la disponibilidad no es un detalle: sin ella, una acción legal solo en pocas determinizaciones tiene una razón de visitas muy pequeña cada vez que aparece, recibe un bono enorme y la búsqueda se dedica a explorar. Y la diferencia esencial está en el paso 2: todas las determinizaciones comparten el árbol, así que en el juego de la carta el nodo tras «adivinar» acumula las simulaciones de los dos mundos y su valor converge a $1/2$. SO-ISMCTS no elimina toda la fusión: trata como observables las jugadas del rival, y Cowling et al. proponen variantes (SO-ISMCTS con jugadas parcialmente observables, y MO-ISMCTS, con un árbol por jugador) para los juegos en los que no lo son.
+
+Los resultados del artículo dependen del juego, y por eso son instructivos. En *Lord of the Rings: The Confrontation*, que exige búsqueda profunda, ISMCTS gana a la determinización porque no duplica el trabajo en árboles separados. En el *Phantom (4, 4, 4)*, un tres en raya generalizado en el que no ves las fichas del rival, la fusión de estrategias es especialmente dañina y también gana ISMCTS. En *Dou Di Zhu*, un juego de cartas chino, ninguno de los dos efectos pesa mucho, el árbol de conjuntos de información tiene un factor de ramificación órdenes de magnitud mayor que el de una determinización y los dos algoritmos quedan a la par.
+
+### Por qué el póker necesita otras técnicas
+
+ISMCTS supone creencias uniformes sobre los estados del conjunto de información y busca una buena respuesta, no un equilibrio. En el póker las dos cosas fallan: las creencias dependen de lo que el rival ha hecho (si apuesta fuerte, probablemente tiene buenas cartas, y él lo sabe y puede farolear), y toda estrategia pura es explotable, así que hay que jugar **mezclando** con probabilidades precisas. Cowling et al. lo reconocen: MCTS a menudo no encuentra políticas de Nash en juegos de información imperfecta, y para aproximar equilibrios en árboles de millones de nodos se usan métodos como la <Ref to="m22.cfr">minimización del arrepentimiento contrafactual</Ref>, que estudiarás en el módulo de aprendizaje por refuerzo.
+
+## Variantes de un jugador: SP-MCTS y NMCS
+
+En un puzle no hay rival, pero MCTS sigue siendo útil cuando el espacio es enorme y no hay una heurística admisible para A*. SameGame es el banco de pruebas clásico: un tablero de 15×15 con bloques de 5 colores en el que eliminar un grupo de $n$ bloques da $(n - 2)^2$ puntos; Schadd et al. estimaron con un millón de partidas aleatorias una longitud media de 64.4 jugadas y un factor de ramificación medio de 20.7. Dos cosas cambian respecto a los juegos de dos jugadores: los resultados no están en $[0, 1]$ y no hay un rival que castigue el optimismo, así que interesa la **mejor** partida encontrada, no la media.
+
+**SP-MCTS** (Schadd et al., 2008) modifica la selección con un tercer término que premia la varianza:
+
+$$
+\bar{X} + C\sqrt{\frac{\ln N(s)}{N(s')}} + \sqrt{\frac{\sum x^2 - N(s')\,\bar{X}^2 + D}{N(s')}},
+$$
+
+donde $\sum x^2$ es la suma de los cuadrados de los resultados del hijo $s'$ y la constante $D$ hace que los nodos poco explorados se consideren inciertos. Guarda además la mejor puntuación vista en cada nodo y reinicia la búsqueda con otra semilla de vez en cuando (una metabúsqueda sencilla). Con $(C, D) = (0.1, 32)$, en las 20 posiciones del conjunto de prueba estándar sumó 73 998 puntos, frente a los 72 816 del mejor programa anterior (Depth-Budgeted Search de Billings, con 2 a 3 horas por posición) y los 22 354 de IDA*.
+
+**Nested Monte Carlo Search** (Cazenave, 2009) no guarda árbol. Una búsqueda de nivel 0 es una partida aleatoria; una de nivel $\ell$, en cada paso, prueba todas las jugadas posibles, juega desde cada una una búsqueda de nivel $\ell - 1$, ejecuta la jugada que llevó a la mejor partida encontrada hasta ese momento y recuerda esa partida para no perderla nunca. El coste de un nivel es el del anterior multiplicado por (jugadas por paso) × (longitud de la partida), pero la calidad sube muy deprisa con el nivel.
+
+```python run title="Nested Monte Carlo Search en un viajante de 14 ciudades"
+import math, random
+
+rnd = random.Random(3)
+CIUD = [(rnd.random(), rnd.random()) for _ in range(14)]
+D = [[math.dist(a, b) for b in CIUD] for a in CIUD]
+
+def longitud(ruta):
+    return sum(D[ruta[i]][ruta[(i + 1) % len(ruta)]] for i in range(len(ruta)))
+
+def aleatoria(prefijo, rnd):
+    resto = [c for c in range(len(CIUD)) if c not in prefijo]
+    rnd.shuffle(resto)
+    return prefijo + resto
+
+def nmcs(prefijo, nivel, rnd):
+    """Devuelve la mejor ruta completa encontrada desde el prefijo (puntuación: menor longitud)."""
+    if nivel == 0 or len(prefijo) == len(CIUD):
+        return aleatoria(prefijo, rnd)
+    mejor = None
+    while len(prefijo) < len(CIUD):
+        for c in range(len(CIUD)):
+            if c not in prefijo:
+                r = nmcs(prefijo + [c], nivel - 1, rnd)
+                if mejor is None or longitud(r) < longitud(mejor):
+                    mejor = r
+        prefijo = mejor[:len(prefijo) + 1]           # sigue la mejor partida encontrada
+    return mejor
+
+contador = 0
+_aleatoria = aleatoria
+def aleatoria(prefijo, rnd):                         # la misma función, contando partidas de nivel 0
+    global contador
+    contador += 1
+    return _aleatoria(prefijo, rnd)
+
+for nivel in (1, 2):
+    lon = []
+    for s in range(3):
+        contador = 0
+        lon.append(longitud(nmcs([0], nivel, random.Random(s))))
+    r = random.Random(nivel)
+    azar = min(longitud(_aleatoria([0], r)) for _ in range(contador))
+    print(f"NMCS de nivel {nivel} ({contador} partidas aleatorias por búsqueda): "
+          + ", ".join(f"{x:.3f}" for x in lon) + f"   mejor de {contador} rutas al azar: {azar:.3f}")
+```
+
+La comparación justa es con el mismo número de partidas aleatorias. NMCS de nivel 1 juega 91 partidas por búsqueda y encuentra rutas de 4.52 a 5.47, frente a 5.75 de la mejor de 91 rutas al azar. El nivel 2 juega 3732 y baja a 3.84 a 3.97, mientras que la mejor de 3732 rutas al azar se queda en 4.85: con el mismo presupuesto, anidar es mucho mejor que muestrear, porque cada nivel fija las primeras decisiones según la mejor continuación encontrada y concentra las partidas aleatorias en lo que queda por decidir. NMCS y sus descendientes tienen récords en puzles: en la variante disjunta (5D) de Morpion Solitaire, NMCS encontró una solución de 80 líneas (Cazenave, 2009), y el *Nested Rollout Policy Adaptation* de Rosin (2011), el mismo de PUCB, que ajusta la política de simulación por ascenso de gradiente en cada nivel, la subió a 82.
+
+## Laboratorio 2: MCTS-solver y RAVE en Hex, y un torneo con Elo
+
+Hex es un buen banco de pruebas para las dos técnicas: no hay empates (en un tablero lleno siempre gana exactamente uno de los dos jugadores, como demostró David Gale en 1979 relacionándolo con el teorema del punto fijo de Brouwer), las partidas son cortas y las victorias forzadas abundan en los finales. En nuestro tablero de 5×5, la casilla $i$ es la de la fila $\lfloor i/5 \rfloor$ y la columna $i \bmod 5$; el jugador 0 (X) une arriba con abajo y el jugador 1 (O), izquierda con derecha. Cada casilla toca hasta seis vecinas.
+
+El MCTS crea todos los hijos al expandir y selecciona con $Q + c\sqrt{\ln(N + 1)/(n + 1)}$, con $c = 0.4$ y $Q = 1$ para los hijos sin visitas, así que UCT prueba todos los hijos antes de repetir. Con RAVE, un hijo sin visitas pero con estadística AMAF usa $\tilde Q$, y uno visitado usa la mezcla $Q^\star$ con el programa de MoGo; $k = \infty$ significa $\beta = 1$ siempre, AMAF puro. El solver sigue las tres reglas de la definición. Las simulaciones rellenan las casillas libres en orden aleatorio, y el ganador se decide una sola vez, con el tablero lleno.
+
+```python run title="Hex 5×5 con UCT, RAVE y MCTS-solver"
+import math, random, time
+
+L = 5
+NC = L * L
+VEC = []
+for i in range(NC):
+    f, c = divmod(i, L)
+    VEC.append([(f + df) * L + c + dc for df, dc in ((-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0))
+                if 0 <= f + df < L and 0 <= c + dc < L])
+INICIO = ([c for c in range(L)], [f * L for f in range(L)])          # X: fila de arriba; O: columna izquierda
+META = (frozenset(range(NC - L, NC)), frozenset(f * L + L - 1 for f in range(L)))
+
+def conecta(tab, j):
+    """¿Une el jugador j sus dos lados? Búsqueda en profundidad sobre sus fichas."""
+    pila = [i for i in INICIO[j] if tab[i] == j]
+    visto = set(pila)
+    while pila:
+        i = pila.pop()
+        if i in META[j]:
+            return True
+        for k in VEC[i]:
+            if tab[k] == j and k not in visto:
+                visto.add(k)
+                pila.append(k)
+    return False
+
+class NodoH:
+    __slots__ = ("jugada", "padre", "turno", "hijos", "N", "W", "aN", "aW", "probado")
+    def __init__(self, jugada, padre, turno):
+        self.jugada, self.padre, self.turno = jugada, padre, turno   # turno: quién mueve en este nodo
+        self.hijos = None                # se crean todos al expandir
+        self.N, self.W = 0, 0.0          # W: victorias del jugador que movió hasta aquí
+        self.aN, self.aW = {}, {}        # AMAF del jugador al turno: casilla -> simulaciones, victorias
+        self.probado = 0                 # +1 gana quien movió hasta aquí, -1 pierde, 0 sin probar
+
+class MCTSHex:
+    def __init__(self, c=0.4, rave_k=0, solver=False, semilla=0):
+        self.c, self.k, self.solver = c, rave_k, solver
+        self.amaf = bool(rave_k)         # registrar AMAF (se puede activar sin usarlo, para medirlo)
+        self.rnd = random.Random(semilla)
+
+    def elegir_hijo(self, nodo):
+        lnN = math.log(nodo.N + 1)
+        mejor, ms = None, -1e9
+        for h in nodo.hijos:
+            if self.solver:
+                if h.probado == 1:       # jugada ganadora probada
+                    return h
+                if h.probado == -1:      # jugada perdedora probada: no se vuelve a elegir
+                    continue
+            q = h.W / h.N if h.N else 1.0
+            if self.k:
+                an = nodo.aN.get(h.jugada, 0)
+                if an:
+                    qa = nodo.aW.get(h.jugada, 0) / an
+                    beta = 1.0 if self.k == math.inf else math.sqrt(self.k / (3 * nodo.N + self.k))
+                    q = qa if h.N == 0 else (1 - beta) * q + beta * qa
+            s = q + self.c * math.sqrt(lnN / (h.N + 1))
+            if s > ms:
+                mejor, ms = h, s
+        return mejor
+
+    def iteracion(self, raiz, tab):
+        tab = tab[:]
+        nodo, jugadas = raiz, []         # jugadas: (jugador, casilla) del árbol y de la simulación
+        while nodo.hijos is not None and nodo.probado == 0:      # 1. selección
+            h = self.elegir_hijo(nodo)
+            tab[h.jugada] = nodo.turno
+            jugadas.append((nodo.turno, h.jugada))
+            nodo = h
+        if nodo.probado == 0:                                     # 2. expansión
+            if nodo.padre is not None and conecta(tab, 1 - nodo.turno):
+                nodo.probado = 1         # terminal: acaba de ganar quien movió hasta aquí
+            else:
+                nodo.hijos = [NodoH(i, nodo, 1 - nodo.turno) for i in range(NC) if tab[i] < 0]
+        if nodo.probado != 0:            # valor conocido: no hace falta simular
+            ganador = 1 - nodo.turno if nodo.probado == 1 else nodo.turno
+        else:                                                     # 3. simulación
+            libres = [i for i in range(NC) if tab[i] < 0]
+            self.rnd.shuffle(libres)     # relleno aleatorio: el tablero lleno tiene un ganador
+            t = nodo.turno
+            for i in libres:
+                tab[i] = t
+                jugadas.append((t, i))
+                t = 1 - t
+            ganador = 0 if conecta(tab, 0) else 1
+        camino = []                                               # 4. retropropagación
+        y = nodo
+        while y is not None:
+            camino.append(y)
+            y = y.padre
+        camino.reverse()
+        for d, y in enumerate(camino):
+            y.N += 1
+            if ganador != y.turno:
+                y.W += 1.0
+            if self.amaf and y.hijos is not None:   # AMAF: jugadas posteriores del que mueve en y
+                gana = ganador == y.turno
+                for j, i in jugadas[d:]:
+                    if j == y.turno:
+                        y.aN[i] = y.aN.get(i, 0) + 1
+                        if gana:
+                            y.aW[i] = y.aW.get(i, 0) + 1
+        if self.solver:                                           # 5. las pruebas suben
+            y = nodo
+            while y.padre is not None and y.probado != 0:
+                p = y.padre
+                if y.probado == 1:
+                    p.probado = -1       # quien mueve en p tiene una jugada ganadora
+                elif all(h.probado == -1 for h in p.hijos):
+                    p.probado = 1        # todas las jugadas de p pierden
+                else:
+                    break
+                y = p
+
+    def buscar(self, tab, turno, sims):
+        raiz = NodoH(None, None, turno)
+        for _ in range(sims):
+            self.iteracion(raiz, tab)
+            if raiz.probado != 0:        # solo ocurre con el solver
+                break
+        return raiz
+
+    def jugada(self, raiz):
+        if self.solver:
+            for h in raiz.hijos:
+                if h.probado == 1:
+                    return h.jugada
+            vivos = [h for h in raiz.hijos if h.probado != -1] or raiz.hijos
+            return max(vivos, key=lambda h: h.N).jugada
+        return max(raiz.hijos, key=lambda h: h.N).jugada
+
+def partida(a, b, sims, rnd_apertura=None):
+    """a juega con X (mueve primero). Devuelve el ganador, 0 o 1."""
+    tab, turno, jug = [-1] * NC, 0, (a, b)
+    if rnd_apertura is not None:         # primera jugada al azar para variar las partidas
+        tab[rnd_apertura.randrange(NC)] = 0
+        turno = 1
+    while True:
+        i = jug[turno].jugada(jug[turno].buscar(tab, turno, sims))
+        tab[i] = turno
+        if conecta(tab, turno):
+            return turno
+        turno = 1 - turno
+
+t0 = time.perf_counter()
+for nombre, m in (("UCT", MCTSHex(semilla=1)), ("RAVE k=300", MCTSHex(rave_k=300, semilla=1))):
+    raiz = m.buscar([-1] * NC, 0, 1000)
+    mejores = sorted(raiz.hijos, key=lambda h: -h.N)[:3]
+    print(f"{nombre:11s} desde el tablero vacío, 1000 iteraciones: más visitadas",
+          [(h.jugada, h.N, round(h.W / h.N, 3)) for h in mejores])
+print(f"tiempo de las dos búsquedas: {time.perf_counter() - t0:.2f} s")
+```
+
+Las dos búsquedas de 1000 iteraciones tardan poco más de una décima de segundo en tu navegador: este MCTS es lo bastante rápido para jugar torneos dentro de la página. Fíjate en lo poco que se concentran las visitas desde el tablero vacío: con 25 jugadas posibles y 1000 iteraciones, la más visitada recibe 176 visitas con UCT y 98 con RAVE, y sus valores, todos entre $0.63$ y $0.67$, apenas se distinguen. Las aperturas de Hex son difíciles para una búsqueda tan corta; los finales son otra historia.
+
+### El solver en un final
+
+La posición siguiente sale de una partida entre dos búsquedas débiles. Juega X (une arriba con abajo) y tiene **una sola** jugada ganadora, la casilla 18; todas las demás pierden con juego perfecto. La celda lo comprueba con un negamax exacto con memoria y después compara UCT y el solver.
+
+```python run title="MCTS-solver frente a UCT en un final de Hex"
+POS = "XOXOXXX..X..O..O....OO..."
+tab0 = [{"X": 0, "O": 1, ".": -1}[ch] for ch in POS]
+
+def dibujar(tab):
+    for f in range(L):
+        print(" " * f + " ".join("X" if tab[f * L + c] == 0 else "O" if tab[f * L + c] == 1 else "." for c in range(L)))
+
+def gana(tab, turno, memo):
+    """Negamax exacto con memoria: ¿gana el jugador al turno con juego perfecto?"""
+    clave = (tuple(tab), turno)
+    if clave not in memo:
+        res = False
+        for i in range(NC):
+            if tab[i] < 0:
+                tab[i] = turno
+                res = conecta(tab, turno) or not gana(tab, 1 - turno, memo)
+                tab[i] = -1
+                if res:
+                    break
+        memo[clave] = res
+    return memo[clave]
+
+dibujar(tab0)
+memo, ganadoras = {}, []
+for i in range(NC):
+    if tab0[i] < 0:
+        tab0[i] = 0
+        if conecta(tab0, 0) or not gana(tab0, 1, memo):
+            ganadoras.append(i)
+        tab0[i] = -1
+print("jugadas ganadoras exactas:", ganadoras, f"({len(memo)} posiciones en memoria)")
+
+for s in range(4):
+    uct = MCTSHex(semilla=s)
+    r = uct.buscar(tab0, 0, 300)
+    nq = {h.jugada: f"{h.N} visitas, Q = {h.W / h.N:.2f}" for h in r.hijos if h.jugada in (14, 18)}
+    sol = MCTSHex(solver=True, semilla=s)
+    rs = sol.buscar(tab0, 0, 20000)
+    print(f"semilla {s}: UCT (300 iteraciones) juega {uct.jugada(r):2d}  [14: {nq[14]}; 18: {nq[18]}]   "
+          f"solver: raíz probada tras {rs.N} iteraciones, juega {sol.jugada(rs)}")
+```
+
+El negamax exacto necesita 116 630 posiciones en memoria para confirmar que solo la casilla 18 gana. UCT con 300 iteraciones juega la 14 en tres de las cuatro semillas, con $Q$ entre $0.67$ y $0.69$ y más visitas que la 18: es una jugada que gana la mayoría de las simulaciones aleatorias y pierde contra la defensa correcta, el mismo fenómeno que la c7xc4 de Lines of Action. El solver prueba la victoria de la raíz en todas las semillas, tras entre 2290 y 8251 iteraciones, y juega la 18 con certeza. Fíjate en la escala: con 300 iteraciones el solver todavía no ha probado la raíz y jugaría casi como UCT; lo que lo hace valioso es que, cuando la prueba llega, la jugada deja de depender del ruido de las medias.
+
+### Un torneo entre cuatro variantes y su Elo
+
+Para comparar motores se juegan partidas, y el resultado de un encuentro se resume en un **Elo**. El modelo de Bradley-Terry, que es el que hay detrás, supone que cada jugador $i$ tiene una fuerza $\gamma_i > 0$ y que $i$ gana a $j$ con probabilidad $\gamma_i/(\gamma_i + \gamma_j)$. Escrito con $\gamma_i = 10^{R_i/400}$,
+
+$$
+\Pr(i \text{ gana a } j) = \frac{1}{1 + 10^{-(R_i - R_j)/400}}, \qquad R_i - R_j = 400\log_{10}\frac{p}{1 - p}.
+$$
+
+Una puntuación del 64 % equivale a unos 100 Elo de diferencia; una del 76 %, a unos 200. Con dos jugadores, el intervalo de confianza de la diferencia sale de uno para la proporción $p$ (el de Wilson, de la lección de <Ref to="m05.binomial-proportion-intervals">intervalos para proporciones</Ref>), transformado con la fórmula anterior, que es monótona. Con varios, se estiman todas las fuerzas a la vez por máxima verosimilitud, con el algoritmo de minorización-maximización de Hunter (2004):
+
+$$
+\gamma_i \leftarrow \frac{w_i}{\sum_{j \ne i} n_{ij}/(\gamma_i + \gamma_j)},
+$$
+
+donde $w_i$ son las victorias de $i$ y $n_{ij}$ las partidas entre $i$ y $j$; y los intervalos, con un bootstrap que remuestrea las partidas de cada emparejamiento. Para que la estimación exista aunque alguien gane todas sus partidas se añade a cada emparejamiento una partida ficticia empatada, como hace BayesElo con su prior.
+
+```python run title="Torneo, primera mitad: tres emparejamientos"
+import itertools
+
+VARIANTES = {
+    "UCT": dict(),
+    "Solver": dict(solver=True),
+    "RAVE": dict(rave_k=300),
+    "RAVE+Solver": dict(rave_k=300, solver=True),
+}
+NOMBRES = list(VARIANTES)
+PARES = list(itertools.combinations(range(4), 2))
+
+def encuentro(i, j, sims, pares_apertura, semilla):
+    """Partidas con aperturas al azar, cada apertura dos veces con los colores cambiados.
+    Devuelve las victorias de i y el número de partidas."""
+    rnd = random.Random(semilla)
+    vi = 0
+    for _ in range(pares_apertura):
+        ap = rnd.randrange(1 << 30)
+        for i_es_x in (True, False):
+            A = MCTSHex(semilla=rnd.randrange(1 << 30), **VARIANTES[NOMBRES[i]])
+            B = MCTSHex(semilla=rnd.randrange(1 << 30), **VARIANTES[NOMBRES[j]])
+            w = partida(A, B, sims, random.Random(ap)) if i_es_x else partida(B, A, sims, random.Random(ap))
+            vi += (w == 0) == i_es_x
+    return vi, 2 * pares_apertura
+
+SIMS, APERTURAS = 64, 8
+resultados = {}
+t0 = time.perf_counter()
+for (i, j) in PARES[:3]:
+    resultados[(i, j)] = encuentro(i, j, SIMS, APERTURAS, 17 * i + j)
+    print(f"{NOMBRES[i]:11s} contra {NOMBRES[j]:11s}: {resultados[(i, j)][0]} de {resultados[(i, j)][1]}")
+print(f"{time.perf_counter() - t0:.1f} s")
+```
+
+```python run title="Torneo, segunda mitad, y Elo con intervalos"
+import numpy as np
+t0 = time.perf_counter()
+for (i, j) in PARES[3:]:
+    resultados[(i, j)] = encuentro(i, j, SIMS, APERTURAS, 17 * i + j)
+    print(f"{NOMBRES[i]:11s} contra {NOMBRES[j]:11s}: {resultados[(i, j)][0]} de {resultados[(i, j)][1]}")
+
+def bradley_terry(victorias, partidas, iters=300):
+    """victorias[i, j]: veces que i ganó a j. Devuelve el Elo de cada jugador, con el primero en 0."""
+    n = partidas + partidas.T
+    g = np.ones(len(n))
+    w = victorias.sum(axis=1)
+    for _ in range(iters):
+        g = w / np.array([sum(n[i, j] / (g[i] + g[j]) for j in range(len(g)) if j != i) for i in range(len(g))])
+        g /= g[0]
+    return 400 * np.log10(g)
+
+def tablas(res):
+    V = np.full((4, 4), 0.5)                       # la partida ficticia empatada de cada emparejamiento
+    P = np.zeros((4, 4))
+    np.fill_diagonal(V, 0)
+    for (i, j), (vi, n) in res.items():
+        V[i, j] += vi
+        V[j, i] += n - vi
+        P[i, j] = n + 1
+    return V, P
+
+elo = bradley_terry(*tablas(resultados))
+gen = np.random.default_rng(0)
+muestras = []
+for _ in range(200):                               # bootstrap paramétrico por emparejamiento,
+    res_b = {par: (gen.binomial(n, (vi + 0.5) / (n + 1)), n)   # con la misma partida ficticia empatada
+             for par, (vi, n) in resultados.items()}
+    muestras.append(bradley_terry(*tablas(res_b), iters=100))
+lo, hi = np.percentile(muestras, [2.5, 97.5], axis=0)
+for k in range(4):
+    print(f"{NOMBRES[k]:11s} Elo {elo[k]:7.1f}   intervalo al 95 %: [{lo[k]:7.1f}, {hi[k]:7.1f}]")
+print(f"{time.perf_counter() - t0:.1f} s")
+```
+
+El Elo de UCT es 0 por construcción: la escala solo fija diferencias, y anclamos en UCT, así que los demás intervalos son de diferencias respecto a él (por eso el suyo sale $[0, 0]$). Con 16 partidas por emparejamiento, el orden es el esperado (RAVE con solver por encima, después RAVE, después el solver solo, después UCT), pero cada intervalo mide unos 250 Elo de ancho: el del solver va de 27 a 275 y se solapa con el de RAVE. Para decidir si una mejora de 50 Elo es real harían falta cientos de partidas por emparejamiento. Ese es el trabajo del experimento grande.
+
+### El experimento grande
+
+Con 16 partidas por emparejamiento, los intervalos miden más de 200 Elo de ancho. Para afinar las cifras, y para obtener los datos de la figura de RAVE, ejecutamos el mismo código de las celdas de Hex, sin cambiar nada, en CPython con 4 procesos, durante unos 12 minutos. El experimento tiene tres partes:
+
+1. **Acierto en posiciones resueltas.** 300 posiciones de prueba, generadas dejando que dos búsquedas débiles (30 iteraciones) jueguen de 10 a 12 jugadas desde el tablero vacío, resueltas con `gana` y conservadas solo si el jugador al turno tiene alguna jugada ganadora pero no todas lo son. Les quedan de media 14.0 casillas libres y 4.15 jugadas ganadoras. Para cada variante y cada presupuesto, una búsqueda por posición; acierta si la jugada elegida es ganadora.
+2. **Partidas contra UCT.** Para cada $k$ y cada presupuesto, 100 partidas (50 aperturas al azar, cada una con los dos colores) entre UCT con RAVE y UCT.
+3. **El torneo de las cuatro variantes**, con 200 partidas por emparejamiento, con 64 y con 256 simulaciones por jugada.
+
+```python
+# Experimento grande: las funciones de Hex de las celdas anteriores, en un módulo hex_lab.py,
+# más gana() de la celda del solver. Tarda unos 12 minutos con 4 procesos.
+import math, random, itertools
+from multiprocessing import Pool
+from hex_lab import MCTSHex, conecta, gana, partida, NC
+
+def ganadoras(tab, turno):
+    memo, out = {}, []
+    for i in range(NC):
+        if tab[i] < 0:
+            tab[i] = turno
+            if conecta(tab, turno) or not gana(tab, 1 - turno, memo):
+                out.append(i)
+            tab[i] = -1
+    return out
+
+def una_posicion(semilla):
+    rnd = random.Random(semilla)
+    while True:
+        tab, turno, ok = [-1] * NC, 0, True
+        for _ in range(rnd.choice((10, 11, 12))):
+            m = MCTSHex(semilla=rnd.randrange(1 << 30))
+            i = m.jugada(m.buscar(tab, turno, 30))
+            tab[i] = turno
+            if conecta(tab, turno):
+                ok = False
+                break
+            turno = 1 - turno
+        if ok:
+            w = ganadoras(tab, turno)
+            if 0 < len(w) < tab.count(-1):
+                return tab, turno, w
+
+def acierto(args):
+    (tab, turno, w), cfg, sims, semilla = args
+    m = MCTSHex(semilla=semilla, **cfg)
+    return m.jugada(m.buscar(tab, turno, sims)) in w
+
+def par_de_partidas(args):                 # una apertura al azar, jugada con los dos colores
+    cfgA, cfgB, sims, semilla = args
+    rnd = random.Random(semilla)
+    ap, pts = rnd.randrange(1 << 30), 0
+    for a_es_x in (True, False):
+        A = MCTSHex(semilla=rnd.randrange(1 << 30), **cfgA)
+        B = MCTSHex(semilla=rnd.randrange(1 << 30), **cfgB)
+        w = partida(A, B, sims, random.Random(ap)) if a_es_x else partida(B, A, sims, random.Random(ap))
+        pts += (w == 0) == a_es_x
+    return pts
+
+if __name__ == "__main__":
+    cfg = lambda k: {} if k == 0 else dict(rave_k=k)
+    with Pool(4) as pool:
+        P = pool.map(una_posicion, range(300))
+        for k in (0, 30, 300, 3000, math.inf):
+            print("acierto", k, [sum(pool.map(acierto, [(p, cfg(k), b, 7919 * j + b) for j, p in enumerate(P)]))
+                                 for b in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)])
+        for k in (30, 300, 3000, math.inf):
+            print("contra UCT", k, [sum(pool.map(par_de_partidas, [(cfg(k), {}, b, 104729 * b + g) for g in range(50)]))
+                                    for b in (25, 50, 100, 200, 400, 800, 1600)])
+        V = [{}, dict(solver=True), dict(rave_k=300), dict(rave_k=300, solver=True)]
+        for sims in (64, 256):
+            print("torneo", sims, {(i, j): sum(pool.map(par_de_partidas, [(V[i], V[j], sims, 1000003 * sims + 101 * i + j + 7 * g)
+                                                                            for g in range(100)]))
+                                   for i, j in itertools.combinations(range(4), 2)})
+```
+
+La salida, copiada tal cual, está en la celda siguiente, que la analiza con las funciones de este laboratorio: intervalos de Wilson para los porcentajes y Bradley-Terry con bootstrap para el torneo.
+
+```python run title="Los datos del experimento grande"
+PRESUP = [16, 32, 64, 128, 256, 512, 1024, 2048, 4096]
+ACIERTOS = {                     # de 300 posiciones resueltas
+    "UCT":        [65, 109, 158, 196, 212, 221, 244, 255, 265],
+    "RAVE k=30":  [147, 171, 197, 221, 228, 238, 259, 268, 270],
+    "RAVE k=300": [157, 193, 218, 233, 244, 251, 261, 269, 275],
+    "RAVE k=3000": [164, 189, 219, 230, 250, 251, 254, 259, 267],
+    "AMAF puro":  [166, 182, 214, 240, 249, 248, 250, 252, 247],
+}
+PRESUP_P = [25, 50, 100, 200, 400, 800, 1600]
+CONTRA_UCT = {                   # victorias en 100 partidas
+    "RAVE k=30":  [89, 79, 66, 72, 55, 50, 52],
+    "RAVE k=300": [99, 95, 86, 78, 68, 56, 57],
+    "RAVE k=3000": [98, 93, 85, 83, 73, 61, 52],
+    "AMAF puro":  [100, 93, 91, 85, 66, 66, 51],
+}
+TORNEO = {64: {(0, 1): 77, (0, 2): 18, (0, 3): 29, (1, 2): 37, (1, 3): 26, (2, 3): 92},
+          256: {(0, 1): 98, (0, 2): 51, (0, 3): 41, (1, 2): 59, (1, 3): 62, (2, 3): 100}}
+
+def wilson(x, n, z=1.959964):
+    p, d = x / n, 1 + z * z / n
+    c, h = (p + z * z / (2 * n)) / d, z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return c - h, c + h
+
+print("acierto (%)      " + "".join(f"{b:>6}" for b in PRESUP))
+for v, fila in ACIERTOS.items():
+    print(f"{v:16s}" + "".join(f"{100 * x / 300:6.0f}" for x in fila))
+lo, hi = wilson(247, 300)
+print(f"AMAF puro con 4096: intervalo al 95 % [{100 * lo:.0f}, {100 * hi:.0f}] %;", end=" ")
+lo, hi = wilson(265, 300)
+print(f"UCT: [{100 * lo:.0f}, {100 * hi:.0f}] %")
+
+print("\nvictorias contra UCT (%)" + "".join(f"{b:>6}" for b in PRESUP_P))
+for v, fila in CONTRA_UCT.items():
+    print(f"{v:24s}" + "".join(f"{x:6d}" for x in fila))
+
+gen = np.random.default_rng(0)
+for sims, d in TORNEO.items():
+    res = {par: (v, 200) for par, v in d.items()}
+    elo = bradley_terry(*tablas(res))
+    muestras = [bradley_terry(*tablas({p: (gen.binomial(n, (vi + 0.5) / (n + 1)), n) for p, (vi, n) in res.items()}), iters=100)
+                for _ in range(200)]
+    lo, hi = np.percentile(muestras, [2.5, 97.5], axis=0)
+    print(f"\ntorneo con {sims} simulaciones, 200 partidas por emparejamiento (UCT = 0):")
+    for k in range(1, 4):
+        print(f"  {NOMBRES[k]:11s} {round(elo[k]):6d} Elo   [{round(lo[k]):5d}, {round(hi[k]):5d}]")
+```
+
+Tres lecturas, de menos a más sutil:
+
+- **RAVE compra fuerza con presupuestos pequeños.** Con 16 simulaciones, UCT elige una jugada ganadora en el 22 % de las posiciones y RAVE con $k = 300$ en el 52 %; contra UCT, RAVE gana el 99 % de las partidas con 25 simulaciones. En el torneo, RAVE vale 347 Elo más que UCT con 64 simulaciones y 188 con 256: la ventaja se reduce a la mitad al cuadruplicar el presupuesto, como predice un estimador que acelera el principio y deja de importar cuando hay datos.
+- **AMAF puro se estanca: es el sesgo.** Sin decaimiento ($k = \infty$) el acierto sube deprisa hasta el 83 % con 256 simulaciones y ahí se queda (82 % con 4096, con intervalo de Wilson al 95 % de 78 % a 86 %), mientras que UCT sigue subiendo hasta el 88 % (de 84 % a 91 %) y RAVE con $k = 300$ hasta el 92 %. Con $k = 3000$ el decaimiento llega tarde y con 4096 simulaciones RAVE apenas supera a UCT. El sesgo de AMAF existe en Hex, aunque las simulaciones de relleno lo hagan pequeño, y solo el decaimiento de $\beta$ lo retira.
+- **Las partidas no ven el sesgo que ven las posiciones resueltas.** Con 1600 simulaciones, todas las variantes de RAVE ganan entre el 51 % y el 57 % contra UCT, incluido AMAF puro. En un tablero de 5×5 con ese presupuesto los dos jugadores juegan casi perfecto y la apertura al azar decide la mayoría de las partidas; como cada apertura se juega con los dos colores, el marcador tiende al 50 % aunque un motor sea mejor que otro en las posiciones difíciles. Medir con posiciones resueltas es más fino que medir con partidas cuando los dos motores son fuertes.
+
+El MCTS-solver, en cambio, aporta poco aquí: 73 Elo con 64 simulaciones (de 35 a 119) y 32 con 256, con un intervalo que roza el cero; añadido a RAVE, las diferencias con RAVE solo están dentro del ruido (el enfrentamiento directo da 92 y 100 victorias de 200). Es coherente con lo que viste en el final de antes: el solver necesita miles de iteraciones para probar una posición de 13 casillas libres, así que con presupuestos de cientos solo prueba algo en las últimas jugadas, donde UCT también acierta. En Lines of Action, con 5 segundos por jugada y finales tácticos largos, la ganancia fue del 65 % de los puntos (en los ejercicios lo traducirás a Elo); la utilidad del solver crece con el presupuesto y con lo estrecho de las líneas ganadoras.
+
+La trayectoria de la figura de RAVE sale de una búsqueda UCT de 3000 iteraciones que registra AMAF sin usarlo, en una de las posiciones de prueba (juegan las O, con una sola jugada ganadora, la casilla 13). La jugada que se muestra, la casilla 17, es la perdedora con mayor diferencia entre $\tilde Q$ y $Q$ al final entre las 80 primeras posiciones: un caso extremo elegido para que el sesgo se vea. UCT deja de visitarla antes de la iteración 450, con $Q = 0.37$ en 70 visitas, mientras su $\tilde Q$ sube de $0.42$ a $0.75$. El mecanismo es el del sesgo: a medida que la búsqueda se concentra en la jugada ganadora, las O ganan la mayoría de las simulaciones, y cualquier casilla que acaben ocupando en ellas, como la 17, hereda en AMAF esa tasa de victorias aunque jugarla **ahora** pierda.
+
+## Errores típicos
+
+<Warning title="Olvidar deshacer la pérdida virtual">
+Ya lo has visto en su sección: el árbol queda sesgado para siempre contra las ramas más visitadas. Comprueba al final de cada búsqueda que la suma de pérdidas virtuales pendientes es cero.
+</Warning>
+
+<Warning title="Compartir estadísticas en transposiciones sin cuidado">
+Si dos caminos llevan al mismo nodo y las estadísticas viven en el nodo, la media del padre deja de ser coherente con la de sus hijos y el bono $\sqrt{\ln N(s)/N(s')}$ compara contadores de poblaciones distintas. Guarda las estadísticas en las aristas o actualiza de forma explícita lo que compartes, y no compartas nodos cuyo valor depende del camino (repeticiones, regla de los 50 movimientos).
+</Warning>
+
+<Warning title="Usar RAVE donde el momento de la jugada importa">
+AMAF supone que una jugada vale lo mismo ahora que dentro de diez jugadas. En la parte de relleno aleatorio de Hex el orden no importa, y aun así AMAF puro se estanca en el 83 % de acierto en el laboratorio; en juegos con capturas, tempos o combinaciones tácticas ni siquiera eso es cierto, y el sesgo se queda dentro de $Q^\star$ mientras $\beta$ pese. Si usas RAVE, mide con partidas el $k$ (o el sesgo $\tilde b$) y comprueba que la ventaja no desaparece al subir el presupuesto.
+</Warning>
+
+<Warning title="Confundir el prior con una probabilidad de victoria">
+$P$ guía la exploración y $Q$ mide el valor. La jugada final se elige por visitas o por $Q$, nunca por $P$, y un prior alto con $Q$ bajo es una jugada refutada, no una jugada dudosa.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="puct-dos-hijos" title="Dos hijos y un prior" difficulty={1} question="En un nodo con $N(s) = 400$ visitas y $c_{\text{puct}} = 1.5$ hay dos hijos con $(Q, P, n) = (0.55,\ 0.10,\ 30)$ y $(0.48,\ 0.40,\ 12)$. ¿Cuál es la puntuación PUCT del hijo que se selecciona?" answer={1.4030769} rtol={1e-3} hints={[String.raw`La puntuación es $Q + c_{\text{puct}} P \sqrt{N}/(1 + n)$, con $\sqrt{400} = 20$.`, "Calcula las dos y quédate con la mayor."]} solution="Primer hijo: $0.55 + 1.5 \cdot 0.10 \cdot 20/31 = 0.55 + 0.097 = 0.647$. Segundo: $0.48 + 1.5 \cdot 0.40 \cdot 20/13 = 0.48 + 0.923 = 1.403$. Se selecciona el segundo, con peor $Q$: su prior es cuatro veces mayor y tiene menos de la mitad de visitas, así que su bono es casi diez veces el del primero. Con este prior y este presupuesto, la exploración aún pesa mucho más que la diferencia de valores." commonMistakes={{ "0.6467741935": "Esa es la puntuación del primer hijo. Tiene mejor $Q$, pero el bono del segundo es mucho mayor.", "1.48": String.raw`Has dividido por $n = 12$ en lugar de por $1 + n = 13$.`, "0.48": "Ese es solo el valor $Q$ del segundo hijo; falta el bono de exploración." }} />
+
+<NumericExercise id="puct-relevo" title="¿Cuándo le toca al otro?" difficulty={3} question="Sigue con el nodo del ejercicio anterior. Supón que los valores $Q$ de los dos hijos no cambian y que, mientras el segundo hijo sea el elegido, cada iteración le suma una visita a él y otra a $N(s)$. ¿Cuántas visitas seguidas recibe el segundo hijo antes de que PUCT elija por primera vez el primero?" answer={62} rtol={0} hints={["Tras $m$ visitas al segundo, $N(s) = 400 + m$ y $n_2 = 12 + m$, mientras que $n_1 = 30$ no cambia.", String.raw`Busca el menor $m$ con $0.55 + 0.15\sqrt{400+m}/31 > 0.48 + 0.6\sqrt{400+m}/(13+m)$. Ojo: el bono del primer hijo también crece.`]} solution="Tras $m$ visitas al segundo hijo, sus puntuaciones son $0.55 + 0.15\sqrt{400+m}/31$ y $0.48 + 0.6\sqrt{400+m}/(13+m)$. Con $m = 61$ todavía gana el segundo; con $m = 62$, $N(s) = 462$, la primera vale $0.6540$ y la segunda $0.6520$, y se elige el primero. El segundo hijo recibe, por tanto, 62 visitas seguidas. Fíjate en que el $\sqrt{N}$ del numerador también empuja al primer hijo: un hijo que no se visita gana bono sin hacer nada, que es lo que garantiza que ninguno quede abandonado mientras su prior sea positivo." commonMistakes={{ "59": String.raw`Has dejado $N(s)$ fijo en 400. Cada visita al segundo hijo también aumenta $N(s)$ y con él el bono de los dos.`, "63": "Has contado también la iteración en la que ya se elige el primero." }} />
+
+<NumericExercise id="rave-mezcla" title="La mezcla de RAVE" difficulty={2} question="En un nodo con $N(s) = 100$ simulaciones, una jugada tiene $Q = 0.40$ (Monte Carlo) y $\tilde{Q} = 0.70$ (AMAF). Con el programa de MoGo y $k = 300$, ¿cuánto vale $Q^\star$?" answer={0.6121320} rtol={2e-3} hints={[String.raw`$\beta = \sqrt{k/(3N(s) + k)}$.`, String.raw`$Q^\star = (1 - \beta)Q + \beta\tilde{Q}$.`]} solution="$\beta = \sqrt{300/(300 + 300)} = \sqrt{1/2} = 0.7071$ y $Q^\star = 0.2929 \cdot 0.40 + 0.7071 \cdot 0.70 = 0.612$. Con 100 simulaciones, un tercio de $k$, la estimación AMAF todavía pesa más del 70 %. $\beta = 1/2$ llegará con $N(s) = k = 300$." commonMistakes={{ "0.6598076211": String.raw`Has usado $\beta = \sqrt{k/(N + k)}$, sin el factor 3.`, "0.55": String.raw`Has usado $\beta = k/(3N + k) = 1/2$, sin la raíz.`, "0.4878679656": String.raw`Has cambiado los pesos: $\beta$ multiplica a la estimación AMAF, no a la de Monte Carlo.` }} />
+
+<Quiz id="paralelismo-gpu" title="Paralelizar con una GPU" difficulty={2} question="Tu evaluador es una red en una GPU, que tarda casi lo mismo en evaluar 1 posición que 32. Quieres usar esa capacidad en una sola búsqueda de 800 simulaciones por jugada. ¿Qué esquema eliges?" options={["Paralelismo en hojas: un descenso por el árbol y 32 evaluaciones de la misma hoja.", "Paralelismo en la raíz: 32 árboles independientes de 25 simulaciones cada uno, sumando visitas al final.", "Paralelismo en el árbol sin pérdida virtual: 32 descensos por el mismo árbol, evaluados juntos.", "Paralelismo en el árbol con pérdida virtual: 32 descensos por el mismo árbol, cada uno penalizando su camino, evaluados juntos."]} answer={3} optionNotes={["La red es determinista: evaluar 32 veces la misma posición da 32 veces el mismo prior y el mismo valor. Gastas el lote entero en una sola evaluación útil.", "Cada árbol de 25 simulaciones apenas pasa de la raíz: con un prior de red, la fuerza viene de profundizar en las líneas buenas, y 32 búsquedas superficiales no lo consiguen. En Mango funcionó con simulaciones baratas y un segundo de búsqueda por árbol, no con 25 simulaciones.", "Sin pérdida virtual, los 32 descensos ven las mismas estadísticas, siguen el mismo camino y llegan a la misma hoja: es el paralelismo en hojas con otro nombre, como mostró la celda del laboratorio (una hoja distinta por lote).", "Correcto: la pérdida virtual hace que cada descenso vea los caminos de los anteriores como peores y se reparta; la GPU evalúa las hojas distintas de una vez y la retropropagación deshace las penalizaciones. Es el esquema de AlphaGo y de las implementaciones de AlphaZero."]} explanation="Con un evaluador por lotes, lo que importa es llenar el lote de posiciones **distintas** sin alejarse demasiado de lo que haría la búsqueda secuencial. La pérdida virtual es el mando que regula ese compromiso: demasiado poca, posiciones repetidas; demasiada, descensos que exploran ramas que UCT no visitaría." />
+
+<Quiz id="prior-o-valor" title="¿Qué jugada juegas?" difficulty={2} question="Al acabar una búsqueda PUCT de 800 simulaciones, tres hijos de la raíz tienen: A con $P = 0.70$, $N = 120$, $Q = 0.41$; B con $P = 0.08$, $N = 640$, $Q = 0.58$; C con $P = 0.02$, $N = 3$, $Q = 0.90$. ¿Cuál juegas sin ruido, en una partida de evaluación?" options={["A, porque la red le da un 70 % de probabilidad.", "B, la más visitada.", "C, la de mayor $Q$.", String.raw`La que maximiza $P \cdot Q$.`]} answer={1} optionNotes={[String.raw`El prior es lo que la red esperaba antes de buscar. La búsqueda ha refutado A: con 120 visitas su valor es 0.41, peor que el de B. $P$ guía la exploración; no es una probabilidad de victoria.`, "Correcto: B ha atraído la mayoría de las visitas a pesar de un prior bajo, lo que solo ocurre si su valor se ha mantenido alto con muchas simulaciones. Es la regla de AlphaZero en evaluación: la jugada más visitada.", String.raw`Tres simulaciones no estiman nada: el intervalo de una proporción con $n = 3$ cubre casi todo $[0, 1]$. Elegir por $Q$ sin exigir visitas es la forma clásica de jugar una jugada sin explorar.`, String.raw`El producto mezcla una cantidad que dice dónde mirar con otra que mide el valor; no estima nada. Daría $0.287$ para A, $0.046$ para B y $0.018$ para C, y elegiría la jugada refutada.`]} explanation="La jugada final sale de las visitas (o de $Q$ entre las bien visitadas), nunca del prior." />
+
+<Quiz id="ampliacion-parametros" title="Elegir k y α" difficulty={2} question="Controlas un brazo robótico con una acción continua (un ángulo) y un presupuesto de unas 2000 simulaciones en la raíz. Usas ampliación progresiva con a lo sumo $\lceil k N^\alpha \rceil$ hijos. ¿Qué afirmación es correcta?" options={[String.raw`Con $\alpha$ cerca de 0, el nodo prueba pocas acciones y las estima muy bien, así que es la opción segura.`, String.raw`Con $\alpha$ cerca de 1, casi cada visita estrena una acción, cada una recibe del orden de $N^{1-\alpha}$ visitas y ninguna se estima bien.`, String.raw`$k$ fija el ritmo asintótico de crecimiento del número de hijos y $\alpha$ solo el número inicial.`, String.raw`El valor de $\alpha$ da igual siempre que $k$ sea grande.`]} answer={1} optionNotes={[String.raw`Bien estimadas, sí, pero probablemente malas: con $\alpha = 0.1$ y $N = 1000$, el nodo solo llega a probar 2 acciones al azar. En la celda de la ampliación progresiva, $\alpha = 0.1$ dio el mayor arrepentimiento simple.`, String.raw`Correcto. Si hay unas $kN^\alpha$ acciones y $N$ visitas, cada una recibe del orden de $N^{1-\alpha}/k$: con $\alpha \to 1$, un número constante. Es el fallo del MCTS ingenuo con acciones continuas que corrige la ampliación progresiva.`, String.raw`Al revés: $\alpha$ es el exponente y fija el ritmo asintótico ($N^\alpha$); $k$ es una constante multiplicativa que pesa sobre todo cuando $N$ es pequeño.`, String.raw`Con $k$ grande y $\alpha$ pequeño, el nodo tiene muchas acciones al principio y deja de añadir; con $k$ grande y $\alpha$ cerca de 1, nunca estima nada. El exponente decide el compromiso.`]} explanation="Un $\alpha$ intermedio deja crecer la anchura lo bastante despacio como para que cada acción acumule visitas y lo bastante deprisa como para encontrar las buenas. En la celda de la lección, con $k = 1$ y 1000 visitas, el mínimo del arrepentimiento simple está en $\alpha = 0.5$; el valor óptimo depende de lo estrecho que sea el pico y del ruido de las recompensas, así que se ajusta por experimento." />
+
+<NumericExercise id="elo-solver" title="El Elo del MCTS-solver" difficulty={2} question="En el encuentro de Winands et al. (2008), MCTS-solver sumó 646.5 puntos de 1000 contra MCTS. ¿Qué diferencia de Elo corresponde a esa puntuación?" answer={104.87} rtol={5e-3} hints={[String.raw`$R_i - R_j = 400\log_{10}\big(p/(1 - p)\big)$.`]} solution="$p = 0.6465$ y $400\log_{10}(0.6465/0.3535) = 400 \cdot 0.2622 = 104.9$ Elo. El intervalo de Wilson al 95 % para $p$ con 1000 partidas va de 0.616 a 0.676, es decir, de unos 82 a unos 127 Elo: mil partidas fijan la diferencia con una precisión de unos ±20 Elo." commonMistakes={{ "107.5381249": "Has redondeado la puntuación a 0.65. Con 0.6465 sale 104.9.", "241.4758852": String.raw`Has usado el logaritmo natural; la escala Elo usa $\log_{10}$.`, "58.6": String.raw`Has usado una aproximación lineal, $400(p - 0.5)$, que solo vale para $p$ muy cerca de 0.5.` }} />
+
+<CodeExercise id="solver-retropropagacion" title="Retropropagar las pruebas" difficulty={2} prompt="Implementa `propagar(nodo)`, la parte del MCTS-solver que sube las pruebas por el árbol. Cada `Nodo` tiene `padre` (None en la raíz), `hijos` (lista) y `probado`: `+1` si gana quien movió hasta ese nodo, `-1` si pierde, `0` si no está probado. Se llama justo después de que `nodo.probado` pase a valer `+1` o `-1`. Reglas: si un hijo vale `+1`, su padre pasa a `-1`; si todos los hijos de un padre valen `-1`, el padre pasa a `+1`; en otro caso se para. Sigue subiendo mientras se pruebe algo nuevo." starter={`class Nodo:
+    def __init__(self, padre=None, probado=0):
+        self.padre, self.hijos, self.probado = padre, [], probado
+        if padre is not None:
+            padre.hijos.append(self)
+
+def propagar(nodo):
+    """Sube las pruebas desde nodo (cuyo probado acaba de pasar a +1 o -1)."""
+    # tu código
+    pass`} tests={`def _arbol():
+    r = Nodo()
+    a, b = Nodo(r), Nodo(r)
+    a1, a2 = Nodo(a), Nodo(a)
+    b1, b2 = Nodo(b), Nodo(b)
+    return r, a, b, a1, a2, b1, b2
+
+def test_una_victoria_basta():
+    "Un hijo +1 hace -1 al padre"
+    r, a, b, a1, a2, b1, b2 = _arbol()
+    a1.probado = 1
+    propagar(a1)
+    assert a.probado == -1, f"a debería ser -1 (quien mueve en a tiene una jugada ganadora), es {a.probado}"
+    assert r.probado == 0, f"la raíz no está probada: b sigue abierto, y es {r.probado}"
+
+def test_todas_pierden():
+    "Todos los hijos -1 hacen +1 al padre, y eso sube"
+    r, a, b, a1, a2, b1, b2 = _arbol()
+    b1.probado = -1
+    propagar(b1)
+    assert b.probado == 0, "con un solo hijo perdedor no se prueba nada"
+    b2.probado = -1
+    propagar(b2)
+    assert b.probado == 1, f"b debería ser +1, es {b.probado}"
+    assert r.probado == -1, f"la raíz tiene un hijo +1: debería ser -1, es {r.probado}"
+
+def test_no_prueba_de_mas():
+    "Una victoria en un nieto no prueba la raíz si el otro hijo sigue abierto"
+    r, a, b, a1, a2, b1, b2 = _arbol()
+    a2.probado = 1
+    propagar(a2)
+    assert (a.probado, b.probado, r.probado) == (-1, 0, 0), f"esperaba (-1, 0, 0), obtuve {(a.probado, b.probado, r.probado)}"
+    b1.probado = 1
+    propagar(b1)
+    assert b.probado == -1, "b tiene un hijo +1"
+    assert r.probado == 1, f"los dos hijos de la raíz son -1: la raíz debería ser +1, es {r.probado}"
+
+def test_cadena_larga():
+    "Las pruebas suben varios niveles"
+    nodos = [Nodo()]
+    for _ in range(5):
+        nodos.append(Nodo(nodos[-1]))
+    nodos[-1].probado = 1
+    propagar(nodos[-1])
+    esperado = [(-1) ** (5 - i) for i in range(6)]
+    obtenido = [n.probado for n in nodos]
+    assert obtenido == esperado, f"esperaba {esperado}, obtuve {obtenido}"
+`} solution={`class Nodo:
+    def __init__(self, padre=None, probado=0):
+        self.padre, self.hijos, self.probado = padre, [], probado
+        if padre is not None:
+            padre.hijos.append(self)
+
+def propagar(nodo):
+    while nodo.padre is not None and nodo.probado != 0:
+        p = nodo.padre
+        if nodo.probado == 1:
+            p.probado = -1
+        elif all(h.probado == -1 for h in p.hijos):
+            p.probado = 1
+        else:
+            break
+        nodo = p`} hints={["Recorre hacia arriba con un bucle: el nodo actual y su padre.", "Si el nodo vale +1, el padre vale -1 sin mirar a los hermanos; si vale -1, hay que mirar a todos los hermanos.", "Para en cuanto el padre no quede probado."]} />
+
+<ProofExercise id="fusion-estrategias" title="Una determinización que elige peor" difficulty={2} statement="Existe un juego de un jugador con información imperfecta y dos determinizaciones equiprobables en el que la determinización ingenua (resolver cada mundo con información perfecta y promediar) prefiere una jugada estrictamente peor que otra disponible." setup="Hay una carta oculta, roja o negra con probabilidad 1/2. Tú eliges entre Plantarte, que vale $p \in (1/2, 1)$ en los dos mundos, y Adivinar: nombras un color sin ver la carta y ganas 1 si aciertas y 0 si fallas." steps={[
+  { prompt: "¿Cuánto vale Adivinar en cada determinización, resuelta con información perfecta?", options: ["1 en los dos mundos: en el mundo rojo el buscador nombra roja, y en el negro, negra.", "1/2 en los dos mundos.", "1 en un mundo y 0 en el otro."], answer: 0, optionNotes: ["Correcto: en cada mundo la carta es conocida y el nodo de después de Adivinar tiene un hijo que gana.", "Eso es el valor real, no el de una determinización: dentro de un mundo no hay incertidumbre.", "Eso pasaría si el buscador estuviera obligado a nombrar el mismo color en los dos mundos; la determinización ingenua no lo está."] },
+  { prompt: "¿Qué jugada elige entonces la determinización ingenua?", options: ["Adivinar, con media 1 frente a $p < 1$.", "Plantarte, porque $p > 1/2$.", "Le da igual."], answer: 0, optionNotes: ["Correcto: $(1 + 1)/2 = 1 > p$.", "Eso es lo que debería elegir, pero la determinización no ve el $1/2$: en cada mundo Adivinar vale 1.", "Solo si $p = 1$, excluido por hipótesis."] },
+  { prompt: "¿Cuánto vale Adivinar en el juego real?", options: ["1/2: tras Adivinar estás en un único conjunto de información, cualquier estrategia nombra un color fijo (o lo sortea) y acierta con probabilidad 1/2.", "1, porque en cada mundo se puede acertar.", "$p$, igual que plantarse."], answer: 0, optionNotes: ["Correcto: los dos estados son indistinguibles para ti, así que tu decisión no puede depender de la carta.", "Esa es exactamente la fusión de estrategias: combinar dos decisiones distintas, una por mundo, que nadie que no vea la carta puede tomar.", "No hay relación entre los dos valores; $p$ es un parámetro de la otra jugada."] },
+  { prompt: "¿Cómo concluyes?", options: ["Como $p > 1/2$, Plantarte vale estrictamente más que Adivinar, pero la determinización elige Adivinar.", "Como la determinización promedia, su valor de Adivinar coincide con el real.", "Solo se puede concluir si hay más de dos mundos."], answer: 0, optionNotes: ["Correcto. La diferencia $p - 1/2 > 0$ es lo que pierdes por la fusión de estrategias.", "Promedia valores de información perfecta, que ya incluyen haber visto la carta: el promedio es 1, no 1/2.", "Dos mundos bastan, como acabas de ver."] }
+]} conclusion="La determinización ingenua puntúa cada jugada como si pudiera tomar decisiones distintas en estados que el jugador no distingue. Con $p \in (1/2, 1)$ prefiere Adivinar, que vale $1/2$, a Plantarte, que vale $p$. ISMCTS evita el error porque el nodo de después de Adivinar es el mismo en los dos mundos." />
+
+<Quiz id="ismcts-disponibilidad" title="La corrección por disponibilidad" difficulty={3} question="En SO-ISMCTS, la acción $a$ solo es legal en el 5 % de las determinizaciones. Con UCB1 normal, usando las visitas totales del padre en el bono $\sqrt{\ln N(s)/n(a)}$, ¿qué ocurre?" options={["Nada especial: UCB1 sigue siendo consistente porque cada iteración muestrea un mundo.", "La acción $a$ casi nunca se elige, porque aparece pocas veces.", "Cada vez que $a$ está disponible, su bono es enorme, porque $N(s)$ crece en todas las iteraciones y $n(a)$ solo cuando estuvo disponible; la búsqueda la sobreexplora.", "El árbol deja de compartirse entre determinizaciones."]} answer={2} optionNotes={["El bono deja de medir la incertidumbre correcta: compara $n(a)$ con un $N(s)$ que incluye iteraciones en las que $a$ no podía elegirse.", "Al revés: cuando aparece, su bono infla tanto su puntuación que se elige casi siempre.", "Correcto: es lo que Cowling et al. describen. Si muchas acciones son raras, la búsqueda apenas explota. La corrección sustituye $N(s)$ por el número de visitas al padre en las que $a$ estaba disponible.", "El árbol se sigue compartiendo; el problema está solo en el bono de exploración."]} explanation="Un bandit en el que el conjunto de brazos disponibles cambia en cada tirada necesita contar, para cada brazo, las oportunidades que tuvo de ser elegido." />
+
+## Resumen
+
+<KeyIdea>Un MCTS competitivo es UCT más información que no tiene que aprender desde cero: un prior que dice dónde mirar (PUCT), estadísticas compartidas entre jugadas (RAVE), un ritmo de ampliación para espacios enormes, pruebas exactas donde las medias engañan (solver), muchos descensos a la vez sin pisarse (pérdida virtual) y un árbol de lo que sabes, no de lo que no sabes (ISMCTS).</KeyIdea>
+
+- PUCT elige $\argmax_a Q + c_{\text{puct}} P \sqrt{N}/(1 + n)$. Las visitas siguen la política regularizada $\bar\pi = \lambda_N P/(\alpha - q)$ de Grill et al.; un hijo malo recibe del orden de $c_{\text{puct}} P \sqrt{N}/\Delta$ visitas, y un prior equivocado cuesta del orden de $1/P^2$ iteraciones con FPU pesimista.
+- La interfaz `evaluate(lote) → (priors, valores)` separa la búsqueda del evaluador. El ruido de Dirichlet en la raíz, con $\eps = 0.25$ y $\alpha$ inversamente proporcional al número de jugadas, garantiza exploración en el autojuego.
+- RAVE mezcla $Q$ y $\tilde Q$ con $\beta = \sqrt{k/(3N + k)}$: gana mucho con presupuestos pequeños y su sesgo se desvanece al crecer $N$. Funciona cuando el valor de una jugada no depende del momento.
+- La ampliación progresiva admite $\lceil k N^\alpha \rceil$ hijos; la doble hace lo mismo con los sucesores estocásticos. $\alpha$ fija el compromiso entre probar acciones y estimarlas.
+- MCTS-solver propaga victorias y derrotas probadas como negamax; las transposiciones exigen guardar estadísticas en las aristas y cuidado con los valores que dependen del camino.
+- El paralelismo en el árbol necesita pérdida virtual para que los descensos simultáneos se repartan; en GPU se combina con la evaluación por lotes. La raíz paraleliza sin comunicación.
+- La determinización sufre fusión de estrategias y no localidad; ISMCTS comparte un árbol de conjuntos de información entre determinizaciones, y los juegos que exigen estrategias mixtas, como el póker, necesitan CFR.
