@@ -1,0 +1,1069 @@
+---
+lesson: m11-l18
+status: completa
+---
+
+import LeafParabolas from '@/widgets/m11/l18/LeafParabolas';
+import GainScanner from '@/widgets/m11/l18/GainScanner';
+import WeightedQuantiles from '@/widgets/m11/l18/WeightedQuantiles';
+import DefaultDirection from '@/widgets/m11/l18/DefaultDirection';
+
+## Motivación: el mismo principio, otro objetivo
+
+En la lección anterior construiste la <Ref to="m11.gradient-boosting-machine">máquina de gradient boosting</Ref> de Friedman: en cada ronda calculas los <Ref to="m11.pseudo-residuals">pseudo-residuos</Ref> $r_i = -\partial \ell / \partial F(\vb{x}_i)$, ajustas un árbol de regresión a esos residuos por mínimos cuadrados, recalculas el valor de cada hoja con una búsqueda en línea y sumas el árbol multiplicado por una <Ref to="m11.shrinkage-learning-rate">tasa de aprendizaje</Ref>. Es descenso por gradiente en un espacio de funciones, y funciona con cualquier pérdida diferenciable.
+
+XGBoost (Chen y Guestrin, KDD 2016) parte del mismo esquema aditivo y cambia tres cosas:
+
+1. **Un objetivo explícito con regularización.** En lugar de ajustar residuos y después arreglar las hojas, escribe una sola función que el árbol nuevo debe minimizar: la pérdida más una penalización por el número de hojas y por el tamaño de sus pesos.
+2. **Segundo orden en todo.** Aproxima la pérdida con su desarrollo de Taylor hasta la segunda derivada. De ahí salen, en forma cerrada, el peso óptimo de cada hoja, $w^* = -G/(H + \lambda)$, y la ganancia exacta de cada corte, que es la que decide la forma del árbol.
+3. **Un sistema.** Búsqueda aproximada de cortes con cuantiles ponderados, un algoritmo que solo recorre los valores presentes en datos dispersos, bloques de columnas preordenadas, accesos a memoria pensados para la caché y bloques comprimidos en disco.
+
+El artículo justifica la tercera parte con números. Entre las 29 soluciones ganadoras de competiciones de Kaggle publicadas en su blog durante 2015, 17 usaban XGBoost (8 de ellas solo XGBoost); en la KDDCup 2015, todos los equipos del top 10 lo usaron. Y el sistema procesó los 1700 millones de ejemplos del conjunto de Criteo en una sola máquina con datos en disco, y en un clúster de solo cuatro máquinas.
+
+Esta lección deriva el algoritmo desde su objetivo, con todas las cuentas, y recorre después las decisiones de sistema. Al final tendrás un XGBoost de unas cien líneas que reproduce, árbol a árbol, los de `xgboost.train` con `tree_method="exact"` y con `"hist"`, y sabrás escribir tus propias pérdidas con su gradiente y su hessiana.
+
+## El objetivo regularizado
+
+<Definition title="Árbol de regresión como estructura y pesos">
+Un árbol con $T$ hojas es una función $f(\vb{x}) = w_{q(\vb{x})}$, donde $q: \R^d \to \{1, \dots, T\}$ es la **estructura** (las reglas de corte que mandan cada punto a una hoja) y $\vb{w} \in \R^T$ son los **pesos** de las hojas. Llamamos $I_j = \{i : q(\vb{x}_i) = j\}$ al conjunto de ejemplos de entrenamiento que caen en la hoja $j$.
+</Definition>
+
+Separar $q$ de $\vb{w}$ es la idea que ordena toda la derivación: para una estructura fija, elegir los pesos será un problema continuo y fácil; elegir la estructura es el problema combinatorio que se resuelve de forma voraz.
+
+<Definition title="Objetivo regularizado de XGBoost">
+Un modelo de $K$ árboles predice $\hat y_i = F(\vb{x}_i) = \sum_{k=1}^K f_k(\vb{x}_i)$ y se entrena minimizando
+
+$$
+\mathcal{L} = \sum_{i=1}^n \ell(y_i, \hat y_i) + \sum_{k=1}^K \Omega(f_k), \qquad \Omega(f) = \gamma T + \tfrac12 \lambda \norm{\vb{w}}_2^2 + \alpha \norm{\vb{w}}_1,
+$$
+
+con $\ell$ convexa y dos veces diferenciable en su segundo argumento y $\gamma, \lambda, \alpha \ge 0$. Este es el <Concept id="m11.regularized-tree-objective">objetivo regularizado de árboles</Concept>.
+</Definition>
+
+Cada término de $\Omega$ ataca una forma distinta de sobreajuste. $\gamma T$ cobra cada hoja: un corte solo compensa si reduce la pérdida más de lo que cuesta la hoja extra, lo que convierte la poda en parte del objetivo (es la misma idea que la <Ref to="m11.cost-complexity-pruning">poda por coste-complejidad</Ref> de CART, con $\gamma$ en el papel de $\alpha$ de allí). $\frac12\lambda\norm{\vb{w}}^2$ es una penalización ridge sobre los pesos que, como verás, encoge más las hojas con menos información. $\alpha\norm{\vb{w}}_1$ es la versión lasso; el artículo solo escribe $\gamma$ y $\lambda$, pero la librería ofrece también $\alpha$ (`reg_alpha`). Con $\gamma = \lambda = \alpha = 0$ se recupera el gradient boosting clásico.
+
+Como $\mathcal{L}$ depende de funciones y no de un vector de parámetros, no se minimiza de golpe: se entrena de forma aditiva, igual que en la lección anterior. Si $\hat y_i^{(t-1)}$ es la predicción tras $t - 1$ rondas, la ronda $t$ busca el árbol que minimiza
+
+$$
+\mathcal{L}^{(t)}(f_t) = \sum_{i=1}^n \ell\big(y_i,\ \hat y_i^{(t-1)} + f_t(\vb{x}_i)\big) + \Omega(f_t),
+$$
+
+y después actualiza $\hat y_i^{(t)} = \hat y_i^{(t-1)} + \eta f_t(\vb{x}_i)$. La tasa $\eta \in (0, 1]$ (`eta` o `learning_rate`) no forma parte del objetivo: se aplica después de construir el árbol, igual que el shrinkage de Friedman. El artículo la describe así, como un factor que escala los pesos recién añadidos tras cada paso del boosting.
+
+## Segundo orden: cada hoja es una parábola
+
+Minimizar $\mathcal{L}^{(t)}$ sobre todos los árboles posibles es inabordable, y además $\ell(y_i, \hat y_i + f)$ no tiene una forma cómoda para la mayoría de pérdidas. El truco es aproximar la pérdida por su <Ref to="m03.multivariable-taylor">desarrollo de Taylor</Ref> de segundo orden alrededor de la predicción actual. Con
+
+$$
+g_i = \pd{\ell(y_i, \hat y)}{\hat y}\bigg|_{\hat y = \hat y_i^{(t-1)}}, \qquad h_i = \frac{\partial^2 \ell(y_i, \hat y)}{\partial \hat y^2}\bigg|_{\hat y = \hat y_i^{(t-1)}},
+$$
+
+se tiene $\ell(y_i, \hat y_i^{(t-1)} + f) = \ell(y_i, \hat y_i^{(t-1)}) + g_i f + \frac12 h_i f^2 + o(f^2)$. Quitando el término constante, el objetivo de la ronda queda
+
+$$
+\tilde{\mathcal{L}}^{(t)}(f_t) = \sum_{i=1}^n \Big[g_i f_t(\vb{x}_i) + \tfrac12 h_i f_t(\vb{x}_i)^2\Big] + \Omega(f_t).
+$$
+
+Fíjate en el signo de $g_i$: es el gradiente, así que el pseudo-residuo de la lección anterior es $r_i = -g_i$. Toda la información de la pérdida que usa la ronda está en los $n$ pares $(g_i, h_i)$: XGBoost puede entrenar con cualquier pérdida si le das esas dos derivadas, y eso es exactamente lo que harás al final de la lección.
+
+| Pérdida | $\ell(y, F)$ | $g$ | $h$ |
+|---|---|---|---|
+| cuadrática (`reg:squarederror`) | $\frac12(y - F)^2$ | $F - y$ | $1$ |
+| logística (`binary:logistic`), $y \in \{0, 1\}$, $p = \sigmoid(F)$ | $\log(1 + e^F) - yF$ | $p - y$ | $p(1 - p)$ |
+| Poisson (`count:poisson`), $\mu = e^F$ | $\mu - yF$ | $\mu - y$ | $\mu$ |
+
+En la logística, $F$ es el margen (el log-odds) y no la probabilidad; la hessiana $p(1 - p)$ vale como mucho $1/4$, cuando el modelo duda ($p = 0.5$), y tiende a cero cuando está seguro, acierte o no. Esa asimetría entre muestras va a aparecer en todo lo que sigue.
+
+### El peso óptimo de una hoja
+
+Con la estructura $q$ fija, $f_t(\vb{x}_i) = w_j$ para todo $i \in I_j$, y la suma sobre ejemplos se reorganiza por hojas. Llamando $G_j = \sum_{i \in I_j} g_i$ y $H_j = \sum_{i \in I_j} h_i$:
+
+$$
+\tilde{\mathcal{L}}^{(t)}(q, \vb{w}) = \sum_{j=1}^T \Big[G_j w_j + \tfrac12 (H_j + \lambda) w_j^2\Big] + \gamma T \qquad (\alpha = 0).
+$$
+
+Ya no hay acoplamiento: es una suma de $T$ parábolas, una por hoja, cada una en su propia variable.
+
+<Theorem title="Peso óptimo y valor de una estructura">
+Sea $q$ una estructura fija con $H_j + \lambda > 0$ para todas las hojas. El objetivo de segundo orden se minimiza con
+
+$$
+w_j^* = -\frac{G_j}{H_j + \lambda}, \qquad \tilde{\mathcal{L}}^{(t)}(q) = -\frac12 \sum_{j=1}^T \frac{G_j^2}{H_j + \lambda} + \gamma T.
+$$
+
+Con la penalización $\alpha\abs{w_j}$, el óptimo es $w_j^* = -\operatorname{T}_\alpha(G_j)/(H_j + \lambda)$, donde $\operatorname{T}_\alpha(G) = \operatorname{sign}(G)\max(\abs{G} - \alpha, 0)$ es el umbral suave, y en el valor se sustituye $G_j^2$ por $\operatorname{T}_\alpha(G_j)^2$.
+</Theorem>
+
+Estas dos fórmulas son el <Concept id="m11.optimal-leaf-weight-and-gain">peso óptimo de hoja y la ganancia de un corte</Concept> que deduciremos de ellas: el valor $\tilde{\mathcal{L}}^{(t)}(q)$ es una puntuación de la estructura, como una impureza, pero derivada para cualquier pérdida.
+
+<Proof>
+Cada sumando $\phi_j(w) = G_j w + \frac12(H_j + \lambda)w^2$ es una parábola estrictamente convexa porque $H_j + \lambda > 0$, y $\phi_j'(w) = G_j + (H_j + \lambda)w$ se anula en $w_j^*$. Sustituyendo, $\phi_j(w_j^*) = -G_j^2/(H_j + \lambda) + \frac12 G_j^2/(H_j + \lambda) = -\frac12 G_j^2/(H_j + \lambda)$. Como las hojas no comparten variables, el mínimo de la suma es la suma de los mínimos. Con $\alpha > 0$, el sumando es $\phi_j(w) + \alpha\abs{w}$, convexo; su subdiferencial en $w$ contiene $0$ si y solo si $G_j + (H_j + \lambda)w + \alpha s = 0$ con $s \in \partial\abs{w}$. Si $\abs{G_j} \le \alpha$, sirve $w = 0$ con $s = -G_j/\alpha$; si no, $w$ tiene el signo de $-G_j$ y $w = -(G_j - \alpha\operatorname{sign}(G_j))/(H_j + \lambda)$. Es el mismo umbral suave que en el <Ref to="m11.lasso-coordinate-descent">descenso por coordenadas del lasso</Ref>, y el valor óptimo es $-\frac12\operatorname{T}_\alpha(G_j)^2/(H_j + \lambda)$.
+</Proof>
+
+La hipótesis $H_j + \lambda > 0$ no es decorativa. Con pérdidas convexas, $h_i \ge 0$ y basta con $\lambda > 0$ o con que la hoja tenga curvatura. Con una pérdida no convexa, una hoja con $H_j + \lambda < 0$ convierte la parábola en una que se abre hacia abajo: $w_j^*$ es entonces un máximo y la fórmula da un paso en la dirección equivocada. Volveremos a esto con las pérdidas personalizadas.
+
+<Figure title="Cada hoja es una parábola" interactive caption="Las barras de abajo son las muestras de una hoja. En modo logístico arrastras la probabilidad actual $p_i$ de cada una y pulsas su etiqueta para cambiar $y_i$; de ahí salen $g_i = p_i - y_i$ y $h_i = p_i(1 - p_i)$. Arriba, la parábola $Gw + \tfrac12(H + \lambda)w^2$ con su mínimo $w^*$, la misma con $\lambda = 0$ (discontinua), la pérdida logística exacta de la hoja (gris) y el paso de primer orden, la media de los pseudo-residuos (aguamarina). El ejemplo inicial es una hoja en la que el modelo está muy seguro ($p \approx 0.97$) y se equivoca dos veces: $H$ es diminuta y $\lambda = 1$ se come casi todo el paso de Newton. Pasa a la hoja incierta y compara el encogimiento; sube y baja $\lambda$; quita muestras hasta dejar una.">
+  <LeafParabolas client:visible />
+</Figure>
+
+Tres lecturas de la fórmula que la figura hace visibles:
+
+- **$\lambda$ encoge en proporción a la falta de información.** $w^* = (H/(H + \lambda)) \cdot (-G/H)$: es el paso de Newton sin regularizar multiplicado por $H/(H + \lambda) \in [0, 1)$. Una hoja con mucha curvatura acumulada (muchos ejemplos, o ejemplos inciertos en la logística) apenas se encoge; una con poca, mucho. En la hoja segura que falla del ejemplo inicial, $H = 0.174$ y $\lambda = 1$ dejan el peso en el $15\,\%$ del paso de Newton.
+- **Con pérdida cuadrática es ridge.** $h_i = 1$, $H_j = n_j$ y $w_j^* = \sum_{i \in I_j}(y_i - \hat y_i)/(n_j + \lambda)$: la media de los residuos de la hoja, encogida hacia cero como en la <Ref to="m11.ridge-regression">regresión ridge</Ref> de un solo parámetro. Con $\lambda = 0$ es exactamente el valor de hoja de un árbol de regresión ajustado a los residuos.
+- **Con logística, la hessiana pondera la confianza.** Dos hojas con el mismo número de ejemplos y el mismo $G$ reciben pesos muy distintos si en una el modelo duda ($h \approx 0.25$) y en otra está seguro ($h \approx 0.03$): en la segunda, el mismo error en probabilidad es una sorpresa mucho mayor en escala logit, y Newton quiere moverse más. $\lambda$ es lo que evita que ese paso se dispare cuando $H \to 0$.
+
+### Boosting de Newton
+
+La parábola de la hoja tiene una lectura que conecta con optimización. Fija la estructura y mira el problema unidimensional de la hoja $j$, $\min_w \sum_{i \in I_j}\ell(y_i, \hat y_i + w) + \frac12\lambda w^2$. Un paso del <Ref to="m06.newton-method">método de Newton</Ref> desde $w = 0$ es $-(\text{derivada})/(\text{segunda derivada}) = -G_j/(H_j + \lambda)$: **el peso de XGBoost es exactamente un paso de Newton** sobre la pérdida regularizada de la hoja. El término $\lambda$ en el denominador es el de <Ref to="m06.levenberg-marquardt">Levenberg-Marquardt</Ref>: añadir $\lambda$ a la curvatura acorta el paso cuando la curvatura es pequeña y lo deja casi intacto cuando es grande, y la tasa $\eta$ hace el papel del paso reducido del <Ref to="m06.damped-newton">Newton amortiguado</Ref>, aunque fijo y sin búsqueda en línea.
+
+La estructura también es de segundo orden. Completando el cuadrado,
+
+$$
+\sum_i \Big[g_i f(\vb{x}_i) + \tfrac12 h_i f(\vb{x}_i)^2\Big] = \sum_i \tfrac12 h_i \Big(f(\vb{x}_i) - \Big(-\frac{g_i}{h_i}\Big)\Big)^2 - \sum_i \frac{g_i^2}{2h_i},
+$$
+
+así que, cuando todos los $h_i > 0$, construir el árbol de la ronda equivale a ajustar un árbol de regresión por **mínimos cuadrados ponderados** a los objetivos $-g_i/h_i$ (los pasos de Newton por muestra) con pesos $h_i$. Ese es el <Concept id="m11.newton-boosting">boosting de Newton</Concept>: en lugar de seguir el gradiente funcional, cada ronda aproxima con un árbol el paso de Newton funcional. El artículo escribe esta identidad en su sección 3.3 como $\sum_i \frac12 h_i (f_t(\vb{x}_i) - g_i/h_i)^2$ y habla de «etiquetas $g_i/h_i$»; el signo correcto es el de arriba, como se comprueba desarrollando el cuadrado.
+
+La idea no es de XGBoost. Friedman, Hastie y Tibshirani (2000) ya derivaron LogitBoost como pasos de Newton sobre la verosimilitud logística, y el TreeBoost de Friedman (2001), que es lo que implementa `GradientBoostingClassifier` de scikit-learn, construye la estructura por mínimos cuadrados sobre los pseudo-residuos y después pone en cada hoja un paso de Newton, $\sum_{I_j} r_i / \sum_{I_j} h_i$. Hay, por tanto, tres variantes naturales:
+
+| Variante | Estructura del árbol | Valor de las hojas |
+|---|---|---|
+| gradiente | mínimos cuadrados sobre $r_i = -g_i$ | media de $r_i$ |
+| híbrida (TreeBoost) | mínimos cuadrados sobre $r_i$ | paso de Newton $-G_j/H_j$ |
+| Newton (XGBoost) | ganancia de segundo orden | $-G_j/(H_j + \lambda)$ |
+
+Sigrist (2021) compara las tres en un marco común con árboles y muchos conjuntos de datos: el boosting de Newton supera en precisión de predicción a los otros dos en la mayoría, y el artículo aporta indicios de que la ventaja no se debe a que converja más rápido. En el laboratorio de esta lección las mides en un problema logístico pequeño.
+
+## La ganancia de un corte
+
+Ahora que cada estructura tiene una puntuación, $-\frac12\sum_j G_j^2/(H_j + \lambda) + \gamma T$, ¿cómo se busca una buena? Enumerar todas las estructuras es imposible, así que se crece el árbol de forma voraz, como en CART: se parte de una hoja y se prueba a partir cada hoja en dos. Si una hoja con ejemplos $I$ se parte en $I_L$ e $I_R$, solo cambian los términos de esa hoja:
+
+<Derivation steps={[
+  { tex: String.raw`\text{antes:}\quad -\frac12\,\frac{G^2}{H + \lambda} + \gamma`, note: String.raw`Una hoja con $G = G_L + G_R$, $H = H_L + H_R$: su contribución al valor óptimo y su coste $\gamma$.` },
+  { tex: String.raw`\text{después:}\quad -\frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda}\Big] + 2\gamma`, note: "Dos hojas, cada una con su peso óptimo y su coste." },
+  { tex: String.raw`\text{Gain} = \text{antes} - \text{después} = \frac12\Big[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\Big] - \gamma`, note: String.raw`La reducción del objetivo. El corte compensa si $\text{Gain} > 0$, es decir, si la mejora de la pérdida supera el precio $\gamma$ de una hoja más.` }
+]} />
+
+Esta es la ecuación (7) del artículo, la fórmula que XGBoost evalúa miles de millones de veces. Tres consecuencias:
+
+- **Con pérdida cuadrática y $\lambda = 0$ es CART.** Con $h_i = 1$, $G^2/H = n\bar r^2$ es la parte de la suma de cuadrados de los residuos que explica una constante, y el corchete es la reducción de la suma de cuadrados al partir: la <Ref to="m11.impurity-measures">reducción de impureza</Ref> del árbol de regresión, multiplicada por $\frac12$. El criterio de XGBoost generaliza la reducción de varianza a cualquier pérdida.
+- **$\gamma$ es un listón de ganancia, no una tasa.** Un corte se acepta si el corchete supera $2\gamma$. El mismo $\gamma$ que cobra cada hoja en el objetivo poda el árbol. No lo confundas con $\eta$: $\gamma$ decide qué cortes existen; $\eta$ escala los pesos después.
+- **`min_child_weight` limita la hessiana, no el número de ejemplos.** XGBoost descarta cualquier corte que deje en un hijo $H_L$ o $H_R$ por debajo de `min_child_weight` (1 por defecto). Con pérdida cuadrática $H = n$ y equivale a un mínimo de ejemplos por hoja; con logística, $H = \sum p_i(1 - p_i)$, y mil ejemplos con $p = 0.999$ suman $H \approx 1$. Cuanto más seguro está el modelo, más ejemplos hacen falta para poder partir.
+
+<Warning title="La escala de gamma en la librería es el doble">
+La librería no evalúa la fórmula del artículo, sino la misma sin el $\frac12$: el `gain` que imprime `get_dump(with_stats=True)` es $G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)$, y el corte se poda si ese número es menor que el parámetro `gamma`. Así que el `gamma` de XGBoost corresponde a $2\gamma$ en la notación del artículo y de esta lección. Lo comprobarás en el laboratorio local: para reproducir los árboles de `xgboost.train` hay que pasarle `gamma = 2 * gamma`.
+</Warning>
+
+<Figure title="Barrido de ganancia de segundo orden" interactive caption="Un nodo con 40 ejemplos en $x = 0.125, 0.375, \dots, 9.875$ y pérdida logística: en $x < 4$ hay tres unos de dieciséis; entre 4 y 7, unos y ceros alternos; en $x \ge 7$, diez unos de doce. Arriba, los datos y la probabilidad del modelo actual; en medio, los pseudo-residuos $-g_i$ y las hessianas $h_i$; abajo, la ganancia de segundo orden de cada umbral (magenta) y la de primer orden, la reducción de la suma de cuadrados de los pseudo-residuos, reescalada a la misma altura (aguamarina). El cursor acumula $G_L$ y $H_L$ al avanzar. En el estado «confiado» el modelo anterior predice $p = 0.05$ en $x < 4$: la ganancia de Newton prefiere cortar en la frontera de esa zona y la de primer orden, en $x \approx 7.75$. Pasa al estado de inicio ($p = 0.5$ para todos): ¿siguen discrepando? Baja $\lambda$ a 0, sube min_child_weight por encima de 1 y sube $\gamma$ hasta que el nodo deje de partirse.">
+  <GainScanner client:visible />
+</Figure>
+
+El estado de inicio demuestra un hecho general: si todas las hessianas son iguales, $h_i = c$, y $\lambda = 0$, la ganancia de segundo orden es la de primer orden dividida por $2c$, y las dos eligen el mismo corte. La diferencia aparece cuando el modelo ya ha aprendido algo y las hessianas varían. En el estado confiado, la zona $x < 4$ tiene $H = 16 \cdot 0.0475 = 0.76$ y $G = 16 \cdot 0.05 - 3 = -2.2$: en probabilidad, tres unos donde se esperaban $0.8$ es un error modesto, pero el paso de Newton para corregirlo, $-G/H = 2.9$, es un cambio de log-odds comparable al de la zona derecha ($G = -4$, $H = 3$, $-G/H = 1.33$ con más ejemplos). Newton mide los errores en la escala del margen, que es en la que suma el modelo. Con $\lambda = 0$ va todavía más lejos y corta en $x < 3.5$, dentro de la zona segura. Ahora sube `min_child_weight`: la zona segura entera tiene $H = 0.76$, y los 17 ejemplos a la izquierda del corte de Newton, $H_L = 1.01$. En cuanto el mínimo supera ese valor, el corte queda vetado y el mejor pasa a $x < 7.75$, el mismo que elige el primer orden. La regla que parecía contar ejemplos impide, en clasificación, corregir justo las zonas en las que el modelo está más seguro.
+
+Fíjate también en que, con $\lambda = 1$, muchos umbrales tienen ganancia **negativa**: partir empeora el objetivo aunque no haya $\gamma$. No es un error de la figura. Cada hijo paga su propio $\lambda$ en el denominador, y un corte que deja a un lado pocos ejemplos sin una señal clara sale a pérdidas; el segundo ejercicio de demostración lo hace preciso.
+
+<Note title="Poda antes o después">
+Si el mejor corte de una hoja no supera $\gamma$, ¿se para ahí? Depende de la implementación. El método `exact` de XGBoost crece el árbol hasta `max_depth` con cualquier ganancia positiva y después poda de abajo arriba: deshace un corte cuyos dos hijos son hojas si su ganancia no llega a `gamma`, y repite. Un corte flojo que prepara dos cortes buenos sobrevive. Los métodos `hist` y `approx` exigen `gamma` al crecer, y ese mismo corte nunca se hace. Un XOR lo delata: en el laboratorio local, con `gamma = 5`, `exact` devuelve un árbol de 4 hojas cuya raíz tiene una ganancia inferior a 1, y `hist`, una sola hoja.
+</Note>
+
+## Búsqueda exacta y aproximada
+
+Para encontrar el mejor corte de una hoja hay que evaluar la ganancia en todos los umbrales de todas las variables. La <Ref to="m11.split-search">búsqueda de cortes</Ref> de CART ya lo hacía con una pasada ordenada, y el algoritmo 1 del artículo es la misma idea con estadísticos de segundo orden: para cada variable, ordena los ejemplos de la hoja por su valor, recórrelos acumulando $G_L \mathrel{+}= g_i$ y $H_L \mathrel{+}= h_i$, toma $G_R = G - G_L$ y $H_R = H - H_L$, y evalúa la ganancia en cada frontera entre valores distintos. Cada pasada es lineal; lo caro es ordenar. Es la **búsqueda exacta voraz**, la que hacen scikit-learn, el `gbm` de R y el `tree_method="exact"` de XGBoost.
+
+Cuando los datos no caben en memoria, o están repartidos entre máquinas, recorrer todos los valores ordenados en cada nodo no es viable. El algoritmo 2 del artículo propone para cada variable $k$ un conjunto pequeño de candidatos $S_k = \{s_{k1}, \dots, s_{kl}\}$, reparte los ejemplos en los cubos que definen, suma $g$ y $h$ por cubo y busca el mejor corte solo entre las fronteras de los cubos. Hay dos variantes:
+
+- **Propuesta global:** los candidatos se calculan una vez por árbol, al principio, y se usan en todos los niveles.
+- **Propuesta local:** se recalculan en cada nodo con sus ejemplos, así que se adaptan a la región.
+
+La global hace menos trabajo de propuesta, pero necesita más candidatos, porque no los refina. El artículo lo mide en el conjunto Higgs de 10 millones de ejemplos (su figura 3): la propuesta local necesita menos candidatos, y la global iguala su precisión si tiene suficientes; con una aproximación razonable, las dos alcanzan la AUC de prueba de la búsqueda exacta.
+
+### Cuantiles ponderados por la hessiana
+
+¿Dónde poner los candidatos? Lo natural es usar cuantiles de la variable, para que cada cubo tenga la misma cantidad de datos. Pero la identidad de mínimos cuadrados ponderados de antes dice que, para el árbol de la ronda, cada ejemplo **pesa $h_i$**, no 1. Así que los candidatos deben repartir la hessiana, no los ejemplos.
+
+<Definition title="Función de rango ponderada y boceto de cuantiles">
+Para la variable $k$, sea $\mathcal{D}_k = \{(x_{1k}, h_1), \dots, (x_{nk}, h_n)\}$. La función de rango es
+
+$$
+r_k(z) = \frac{1}{\sum_{(x, h) \in \mathcal{D}_k} h}\ \sum_{(x, h) \in \mathcal{D}_k,\ x < z} h,
+$$
+
+la fracción de hessiana por debajo de $z$. Se buscan candidatos $s_{k1} = \min_i x_{ik} < s_{k2} < \dots < s_{kl} = \max_i x_{ik}$ con
+
+$$
+\abs{r_k(s_{k,j}) - r_k(s_{k,j+1})} < \eps,
+$$
+
+lo que da unos $1/\eps$ candidatos. Un **boceto de cuantiles ponderados** (weighted quantile sketch) es una estructura de datos que produce esos candidatos sobre datos masivos o distribuidos, con operaciones de fusión y poda que conservan una cota de error demostrable. Juntos forman el <Concept id="m11.weighted-quantile-sketch">boceto de cuantiles ponderados</Concept>.
+</Definition>
+
+Con datos sin pesos, los bocetos de cuantiles clásicos (Greenwald-Khanna y sucesores) ya resolvían el problema. Con pesos no había ninguno con garantías, y el artículo lo presenta como contribución, con la construcción y las demostraciones en su apéndice. Para la intuición basta la definición: con pérdida logística, los candidatos se concentran donde el modelo duda.
+
+<Figure title="Candidatos por cuantiles ponderados" interactive caption="600 valores de una variable exponencial y un modelo actual con $p(x) = \sigmoid(2.5(x - 2))$: casi todos los datos están en $x < 1.5$, donde $p \approx 0$, y la hessiana se concentra entre $x = 1$ y $x = 2.5$ (barras violetas). Las etiquetas salen de un margen verdadero con un escalón extra de $+1.5$ en $x > 2.3$, así que hay algo que corregir justo donde el modelo duda. Los candidatos simples (aguamarina, arriba) reparten las muestras en $q$ trozos; los ponderados (magenta, abajo) reparten la hessiana. Abajo, las dos funciones de rango: cada candidato está donde una de ellas cruza un múltiplo de $1/q$. Las lecturas comparan la mejor ganancia ($\lambda = 1$) entre los candidatos de cada tipo con la de la búsqueda exacta. Baja $q$ hasta 4 y súbelo hasta 32.">
+  <WeightedQuantiles client:visible />
+</Figure>
+
+Con $q = 8$, los candidatos simples son los cuantiles $j/8$ de la exponencial, $-\log(1 - j/8)$: siete números entre $0.13$ y $2.08$ (los de la muestra de la figura salen parecidos), de los que solo los dos últimos caen donde $0.1 < p < 0.9$. Los ponderados se reparten entre $0.6$ y $2.3$, cinco de ellos en esa zona, y uno separa los datos igual que el mejor corte exacto, $x < 1.75$: recuperan el 100 % de su ganancia, frente al 88 % de los simples. Con $q = 4$ los dos se quedan lejos (18 % y 23 %). Al subir $q$, los ponderados llegan al 100 % y los simples se quedan en el 88 % incluso con $q = 32$: ninguno de sus cortes cae en el hueco bueno. Y la mejora no es monótona: con $q = 12$ bajan a 40 % y 54 %, porque los candidatos de $q = 12$ no contienen a los de $q = 8$. Si la pérdida es cuadrática, $h_i = 1$ y los dos tipos de cuantiles coinciden.
+
+La librería actual ofrece tres métodos de búsqueda, según su documentación: `exact` recorre todos los valores; `approx` ejecuta el boceto antes de cada árbol con todas las filas y usa la hessiana como peso (la propuesta global por árbol del artículo); `hist` calcula los candidatos una sola vez antes de entrenar, con los pesos de las muestras que le des y no con la hessiana, y por eso es el más rápido. La misma documentación recomienda `hist` cuando la hessiana es constante, como en la regresión cuadrática, porque ahí ponderar no aporta nada. Desde la versión 2.0, `tree_method="auto"` usa `hist` (con la 3.4.1 que usa el laboratorio, la configuración de un modelo entrenado sin indicar método muestra el actualizador `grow_quantile_histmaker`). El enfoque de histogramas con contenedores fijos es el que popularizó LightGBM, y lo estudiarás como <Ref to="m11.histogram-split-finding">búsqueda de cortes por histogramas</Ref> en la lección siguiente.
+
+## Dispersión y valores faltantes
+
+En los datos reales, muchos valores de $\mat{X}$ no están: faltan porque nadie los midió, son ceros que la matriz dispersa no guarda o son las columnas a cero de una codificación one-hot. CART resolvía los faltantes con <Ref to="m11.missing-values-trees">cortes sustitutos</Ref>, que exigen buscar cortes extra en cada nodo. XGBoost añade a cada nodo una **dirección por defecto**: un ejemplo al que le falta la variable del corte va por la rama izquierda o por la derecha, según diga el nodo, y esa dirección se aprende con los datos.
+
+<Definition title="Búsqueda de cortes consciente de la dispersión">
+Sea $I$ el conjunto de ejemplos del nodo, $I_k = \{i \in I : x_{ik} \text{ presente}\}$, y $G, H$ los totales del nodo, incluidos los faltantes. Para cada variable $k$ se recorre **solo** $I_k$, dos veces:
+
+1. En orden ascendente, acumulando $G_L, H_L$ con los presentes; los faltantes quedan en $G_R = G - G_L$, es decir, van a la derecha.
+2. En orden descendente, acumulando $G_R, H_R$; ahora $G_L = G - G_R$ incluye a los faltantes, que van a la izquierda.
+
+En cada umbral se evalúa la ganancia de los dos recorridos y se guarda el mejor par (umbral, dirección). Este es el algoritmo 3 del artículo, la <Concept id="m11.sparsity-aware-split-finding">búsqueda de cortes consciente de la dispersión</Concept>.
+</Definition>
+
+El coste de cada pasada es lineal en el número de entradas **presentes**, no en $n$: los faltantes entran solo a través de los totales $G$ y $H$, que ya se tienen. Con una matriz con un 1 % de entradas no nulas, eso divide el trabajo por cien. El artículo lo mide en una muestra de 10 000 filas del conjunto Allstate, disperso sobre todo por la codificación one-hot: el algoritmo consciente de la dispersión es más de 50 veces más rápido que la versión ingenua que recorre todas las filas (su figura 5).
+
+<Figure title="Dirección por defecto para faltantes" interactive caption="Un nodo raíz con 60 ejemplos, $x \sim \Unif(0, 10)$, $y \sim \Bern(\sigmoid(0.9(x - 5)))$, modelo actual con $p = 0.5$ y $\lambda = 1$. A cada ejemplo le falta $x$ con una probabilidad que depende del mecanismo: al azar ($\pi$), ligada a la etiqueta ($1.8\pi$ si $y = 1$ y $0.2\pi$ si $y = 0$) o ligada a $x$ ($2\pi x/10$). Arriba, los presentes sobre el eje y los faltantes en la caja NaN, con el borde del color de la dirección elegida. Abajo, la ganancia de cada umbral en los dos recorridos del algoritmo 3 y, en gris punteado, la mejor ganancia si se imputa la media de $x$. Empieza con la ausencia ligada a $y$ y compárala con la ausencia al azar.">
+  <DefaultDirection client:visible />
+</Figure>
+
+Cuando la ausencia es informativa, la dirección por defecto la aprovecha: los faltantes se agrupan con la rama cuya media de residuos se parece a la suya, sin que nadie haya creado una variable indicadora. Cuando es al azar, los faltantes se parecen a la media del nodo y las dos curvas casi coinciden; la dirección elegida importa poco para el entrenamiento, pero decide adónde van los faltantes nuevos al predecir. Si en un nodo no hay ningún faltante en la variable del corte, los dos recorridos empatan y la dirección la fija la regla de desempate de la implementación.
+
+<Warning title="En una matriz dispersa, un cero no guardado es un faltante">
+XGBoost trata como faltante toda entrada que una matriz CSR o CSC no almacena, no como un cero. Si construyes un `DMatrix` con `scipy.sparse.csr_matrix(X)` donde `X` tiene ceros, esos ceros dejan de ser valores y viajan por la dirección por defecto; con la matriz densa equivalente, son valores. Las dos matrices pueden dar modelos distintos. Si el cero significa cero, usa la densa o guarda los ceros explícitamente.
+</Warning>
+
+## El sistema: lo que lo hizo escalar
+
+Las ecuaciones anteriores caben en una pizarra. Lo que hizo de XGBoost una herramienta estándar fue el <Concept id="m11.xgboost-system-design">diseño de sistema de XGBoost</Concept>, que el artículo cuenta en su sección 4. Las piezas se entienden con lo que sabes de la <Ref to="m09.memory-hierarchy">jerarquía de memoria</Ref>.
+
+**Bloques de columnas preordenadas.** Lo más caro de la búsqueda exacta es ordenar. XGBoost guarda los datos en bloques en formato de columnas comprimidas (CSC, una de las <Ref to="m09.sparse-matrix-formats">representaciones dispersas</Ref> que ya conoces), con cada columna **ya ordenada** por su valor, una sola vez antes de entrenar. Buscar el mejor corte de una variable es entonces un recorrido lineal de su columna, y un solo recorrido sirve para todas las hojas del nivel a la vez, porque cada entrada sabe a qué hoja pertenece su fila. Con $\norm{\mat{X}}_0$ entradas presentes, $K$ árboles y profundidad máxima $D$, el artículo da para la búsqueda exacta un coste de $\bigO(K D \norm{\mat{X}}_0 \log n)$ ordenando en cada nodo y de $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log n)$ con bloques: el $\log n$ deja de multiplicar. Para la búsqueda aproximada con $q$ candidatos (entre 32 y 100 en la práctica, según el artículo), la búsqueda binaria del cubo de cada valor cuesta $\bigO(K D \norm{\mat{X}}_0 \log q)$ y los bloques ordenados lo bajan a $\bigO(K D \norm{\mat{X}}_0 + \norm{\mat{X}}_0 \log B)$, con $B$ el número máximo de filas por bloque.
+
+**Paralelismo por variable.** Cada columna se recorre de forma independiente, así que las variables se reparten entre hilos con <Ref to="m09.openmp-shared-memory">memoria compartida</Ref> y cada hilo acumula sus propios estadísticos. El mismo formato hace barato el submuestreo de columnas: basta con saltarse bloques.
+
+**Accesos conscientes de la caché.** Los bloques ordenados tienen un precio: recorres la columna en el orden de los valores, pero $g_i$ y $h_i$ están en el orden de las filas. Cada acumulación hace un acceso indirecto a un sitio de memoria impredecible, y la suma depende inmediatamente de ese acceso, así que cada fallo de caché detiene el bucle. En la búsqueda exacta, XGBoost da a cada hilo un búfer, copia primero en él los estadísticos de un lote de entradas y acumula después sobre el búfer: la dependencia inmediata entre lectura indirecta y suma se convierte en una más larga que el procesador puede solapar. Es un caso de manual de <Ref to="m09.cache-locality">localidad de caché</Ref>. Según la figura 7 del artículo, la versión consciente de la caché es el doble de rápida en los conjuntos grandes (10 millones de filas), que son en los que, según su pie de figura, pesan los fallos de caché; los de un millón se ven mucho menos afectados. En la búsqueda aproximada el remedio es elegir el tamaño de bloque: con bloques pequeños cada hilo trabaja poco y con grandes los estadísticos no caben en caché; el artículo se queda con $2^{16}$ ejemplos por bloque.
+
+**Bloques fuera de memoria.** Cuando los datos no caben en RAM, los bloques se guardan en disco y un hilo aparte los va trayendo mientras otro calcula. Como el disco es el cuello de botella, el artículo añade dos técnicas. La **compresión de bloques** comprime cada columna con un compresor de propósito general y guarda los índices de fila como desplazamientos de 16 bits respecto al inicio del bloque, lo que exige $2^{16}$ filas por bloque; el artículo da una razón de compresión de aproximadamente el 26 % al 29 % en la mayoría de sus conjuntos. El **reparto en varios discos** (sharding) alterna los bloques entre discos, con un hilo lector por disco. En Criteo, la compresión acelera tres veces y repartir en dos discos, otras dos.
+
+**Rendimiento en una máquina.** Con la búsqueda exacta, 500 árboles y el subconjunto Higgs-1M, el artículo mide (su tabla 3) 0.6841 s por árbol y AUC de prueba 0.8304 para XGBoost, 28.51 s y 0.8302 para scikit-learn y 1.032 s y 0.6224 para el `gbm` de R, que expande solo una rama de cada árbol. Esos números son de 2016, en una máquina con dos Xeon de ocho núcleos: lo que vale hoy es el orden de magnitud y su causa.
+
+Desde entonces el diseño ha cambiado de centro. El método por defecto es `hist`, que discretiza cada variable en contenedores fijos (256 por defecto, `max_bin`) y acumula histogramas de $g$ y $h$, y la librería lo ejecuta también en GPU con `device="cuda"`. La lógica de esta lección no cambia: la ganancia, los pesos, la dirección por defecto y `min_child_weight` son los mismos; cambia de dónde salen los candidatos. El paso a muchas GPU y a modelos de árboles distribuidos conecta con el <Ref to="m21.collective-primitives">entrenamiento distribuido</Ref> que verás más adelante.
+
+## Pérdidas personalizadas
+
+Como cada ronda solo usa $(g_i, h_i)$, cambiar de pérdida es escribir una función que los devuelva. Con la API nativa, `xgb.train(params, dtrain, num_boost_round, obj=mi_objetivo)` llama a `mi_objetivo(pred, dtrain)` en cada ronda con los márgenes actuales (sin transformar) y espera dos arrays, el gradiente y la hessiana respecto al margen. Tres cuidados:
+
+1. **La hessiana debe ser positiva.** El peso $-G/(H + \lambda)$ solo es un mínimo si $H + \lambda > 0$, y la ganancia solo mide una mejora si las parábolas de las hojas son convexas. Con una pérdida no convexa en el margen, una hoja llena de ejemplos con $h_i < 0$ puede tener $H + \lambda \le 0$: el «óptimo» es un máximo, o una división por cero. Lo habitual es acotar por abajo, $h_i \leftarrow \max(h_i, \eps)$, o usar una hessiana sustituta siempre positiva (la de Gauss-Newton o la esperada, como la información de Fisher). Si la hessiana es nula, como en la pérdida absoluta, el paso queda en manos de $\lambda$ y pierde su sentido de Newton.
+2. **`max_delta_step` acota los pasos.** Limita $\abs{w_j}$ en cada ronda; la documentación lo recomienda para la regresión logística con clases muy desequilibradas, donde $H \to 0$ en hojas puras.
+3. **`base_score` es el margen inicial.** Con un objetivo propio, XGBoost no sabe qué significa la predicción y usa `base_score = 0.5` como margen inicial (lo comprobarás en el laboratorio local). Para un logit eso equivale a empezar en $p = \sigmoid(0.5) = 0.62$. Fija `base_score` a mano: $0$, o el logit de la tasa base.
+
+El ejemplo canónico de pérdida no convexa es la pérdida focal (Lin et al., 2017), $\ell = -(1 - p_t)^{\gamma_f}\log p_t$ con $p_t = p$ si $y = 1$ y $1 - p$ si $y = 0$, que reduce el peso de los ejemplos fáciles. Para $\gamma_f = 0$ es la logística. Para $\gamma_f > 0$ deja de ser convexa en el margen: con $\gamma_f = 2$ e $y = 1$, la hessiana alcanza su mínimo, $-0.0472$, en $z \approx -3.85$, es decir, en ejemplos positivos muy mal clasificados. Sus derivadas, el acotado y su entrenamiento en CPU y en GPU están en el laboratorio local, junto con una cuadrática asimétrica que castiga más quedarse corto que pasarse. Ese es el uso que más verás en la práctica: cuando el coste de un error no es simétrico (un inventario que se agota, una posición cuyo P&L depende del signo del error), la pérdida que se entrena debe ser la que se paga. Volverás a ello al construir <Ref to="m28.ml-return-prediction">modelos de predicción de rendimientos</Ref>.
+
+## Implementación desde cero
+
+Empieza por las piezas: el gradiente y la hessiana de la logística, comprobados con diferencias finitas, y el peso de la hoja segura que falla de la primera figura, con y sin $\lambda$, frente al óptimo exacto de su pérdida.
+
+```python run title="Gradiente, hessiana y una hoja"
+import numpy as np
+
+def logistica_gh(y, F):
+    p = 1 / (1 + np.exp(-F))
+    return p - y, p * (1 - p)
+
+F = np.linspace(-4, 4, 9)
+y = (np.arange(9) % 2).astype(float)
+perdida = lambda F: np.logaddexp(0, F) - y * F          # log(1 + e^F) - y F, sin desbordamientos
+e = 1e-4
+g, h = logistica_gh(y, F)
+print("error máximo de g:", np.abs(g - (perdida(F + e) - perdida(F - e)) / (2 * e)).max())
+print("error máximo de h:", np.abs(h - (perdida(F + e) - 2 * perdida(F) + perdida(F - e)) / e**2).max())
+
+# la hoja «segura que falla» de la primera figura
+p = np.array([0.97, 0.95, 0.98, 0.96, 0.97, 0.99])
+yh = np.array([0, 1, 1, 0, 1, 1.0])
+z = np.log(p / (1 - p))
+g, h = p - yh, p * (1 - p)
+G, H = g.sum(), h.sum()
+print(f"\nG = {G:.3f}   H = {H:.4f}   n = {len(p)}")
+for lam in [0.0, 1.0]:
+    w = 0.0                                               # óptimo exacto: Newton con pasos acotados
+    for _ in range(200):                                  # (la pérdida es convexa; sin acotar, diverge)
+        q = 1 / (1 + np.exp(-(z + w)))
+        w -= np.clip(((q - yh).sum() + lam * w) / ((q * (1 - q)).sum() + lam), -1, 1)
+    print(f"lambda = {lam:.0f}:  w* = -G/(H+lambda) = {-G / (H + lam):7.3f}   "
+          f"óptimo exacto = {w:7.3f}   encogimiento H/(H+lambda) = {H / (H + lam):.3f}")
+print(f"primer orden (media de -g): {-G / len(p):.3f}")
+```
+
+Con $\lambda = 0$, el paso de Newton es $-10.484$: la parábola es tan plana ($H = 0.1736$) que su mínimo queda lejísimos, mientras que el óptimo exacto de la pérdida logística de la hoja está en $-2.849$. La aproximación de segundo orden solo es fiel cerca de $w = 0$, y este paso no está cerca. Fíjate en que el propio cálculo del óptimo exacto necesita pasos acotados: el Newton puro, empezando en 0, da ese mismo primer paso de $-10.5$ y diverge. Con $\lambda = 1$, $w^* = -1.551$ y el óptimo exacto de la pérdida regularizada es $-1.362$: los dos se acercan, porque $\lambda$ mantiene el paso en la zona donde la parábola se parece a la pérdida. Ese es el papel de Levenberg-Marquardt de $\lambda$, medido. La tasa $\eta$ que se aplica después acorta todavía más el paso, y el error que quede lo corrigen las rondas siguientes.
+
+Ahora el algoritmo completo: pérdidas con su gradiente y hessiana, el peso de hoja y la puntuación con $\lambda$ y $\alpha$, la búsqueda exacta del algoritmo 3 con dirección por defecto para `NaN`, la búsqueda aproximada con candidatos por cuantiles (simples o ponderados, globales o locales), `min_child_weight`, la poda de abajo arriba con $\gamma$ y el bucle de boosting. La ganancia se guarda en la escala del artículo, con el $\frac12$.
+
+```python run title="Un XGBoost mínimo desde cero"
+import numpy as np
+
+class Cuadratica:
+    def valor(self, y, F):
+        return 0.5 * np.mean((F - y) ** 2)
+    def grad_hess(self, y, F):
+        return F - y, np.ones_like(F)
+    def inicial(self, y):
+        return float(np.mean(y))
+
+class Logistica:
+    def valor(self, y, F):
+        return float(np.mean(np.logaddexp(0.0, F) - y * F))
+    def grad_hess(self, y, F):
+        p = 1.0 / (1.0 + np.exp(-F))
+        return p - y, p * (1.0 - p)
+    def inicial(self, y):
+        m = np.mean(y)
+        return float(np.log(m / (1 - m)))
+
+def umbral_l1(G, alfa):
+    return np.sign(G) * np.maximum(np.abs(G) - alfa, 0.0)
+
+def puntuacion(G, H, lam, alfa=0.0):
+    """T_alfa(G)^2 / (H + lambda): menos dos veces el valor óptimo de una hoja."""
+    T = umbral_l1(G, alfa)
+    return T * T / (H + lam)
+
+def peso_hoja(G, H, lam, alfa=0.0):
+    return -umbral_l1(G, alfa) / (H + lam)
+
+def candidatos_cuantiles(x, h, q, ponderar=True):
+    """Hasta q - 1 umbrales que reparten la masa (de h, o de 1) de los valores presentes en q trozos."""
+    presente = ~np.isnan(x)
+    x, h = x[presente], h[presente]
+    if len(x) == 0:
+        return np.empty(0)
+    orden = np.argsort(x, kind="stable")
+    xs = x[orden]
+    w = h[orden] if ponderar else np.ones_like(xs)
+    r = np.cumsum(w) / w.sum()                       # función de rango (con <=)
+    idx = np.searchsorted(r, np.arange(1, q) / q, side="left")
+    c = np.unique(xs[np.minimum(idx + 1, len(xs) - 1)])
+    return c[c > xs[0]]                              # «x < mínimo» no separa nada
+
+def mejor_corte(x, g, h, lam, alfa, mcw, cortes=None):
+    """Algoritmo 3: mejor (ganancia, umbral, faltantes_a_la_izquierda) de una variable, o None.
+    cortes=None: búsqueda exacta, umbral en el punto medio entre valores presentes consecutivos;
+    cortes=array: solo esos umbrales, con la regla x < c."""
+    presente = ~np.isnan(x)
+    G, H = g.sum(), h.sum()
+    xp, gp, hp = x[presente], g[presente], h[presente]
+    if len(xp) == 0:
+        return None
+    Gm, Hm = G - gp.sum(), H - hp.sum()              # estadísticos de los faltantes
+    if cortes is None:
+        o = np.argsort(xp, kind="stable")
+        xs = xp[o]
+        GL, HL = np.cumsum(gp[o]), np.cumsum(hp[o])
+        if (~presente).any():                        # incluye «presentes a un lado, faltantes al otro»
+            ok = np.r_[xs[1:] > xs[:-1], True]
+            umb = np.r_[(xs[:-1] + xs[1:]) / 2, np.inf]
+        else:
+            GL, HL = GL[:-1], HL[:-1]
+            ok = xs[1:] > xs[:-1]
+            umb = (xs[:-1] + xs[1:]) / 2
+    else:
+        b = np.searchsorted(cortes, xp, side="right")   # cubo de cada valor
+        Gb = np.bincount(b, gp, len(cortes) + 1)
+        Hb = np.bincount(b, hp, len(cortes) + 1)
+        GL, HL = np.cumsum(Gb)[:-1], np.cumsum(Hb)[:-1]
+        umb, ok = np.asarray(cortes, float), np.ones(len(cortes), bool)
+    base = puntuacion(G, H, lam, alfa)
+    mejor = None
+    for izq in (False, True):                        # faltantes a la derecha y a la izquierda
+        gl, hl = GL + (Gm if izq else 0.0), HL + (Hm if izq else 0.0)
+        gan = 0.5 * (puntuacion(gl, hl, lam, alfa) + puntuacion(G - gl, H - hl, lam, alfa) - base)
+        valido = ok & (hl >= mcw) & (H - hl >= mcw)
+        if not valido.any():
+            continue
+        gan = np.where(valido, gan, -np.inf)
+        k = int(np.argmax(gan))
+        if mejor is None or gan[k] > mejor[0] + 1e-12:
+            mejor = (float(gan[k]), float(umb[k]), izq)
+    return mejor
+
+class ArbolXGB:
+    def __init__(self, max_depth=3, lam=1.0, alfa=0.0, gamma=0.0, min_child_weight=1.0,
+                 metodo="exacto", q=32, ponderar=True, propuesta="local"):
+        self.max_depth, self.lam, self.alfa, self.gamma, self.mcw = max_depth, lam, alfa, gamma, min_child_weight
+        self.metodo, self.q, self.ponderar, self.propuesta = metodo, q, ponderar, propuesta
+
+    def ajustar(self, X, g, h):
+        self.nodos = []
+        if self.metodo != "exacto" and self.propuesta == "global":   # una propuesta por árbol
+            self.globales = [candidatos_cuantiles(X[:, k], h, self.q, self.ponderar) for k in range(X.shape[1])]
+        self._crecer(X, g, h, np.arange(len(g)), 0)
+        self._podar(0)
+        return self
+
+    def _cortes(self, X, h, idx, k):
+        if self.metodo == "exacto":
+            return None
+        if self.propuesta == "global":
+            return self.globales[k]
+        return candidatos_cuantiles(X[idx, k], h[idx], self.q, self.ponderar)   # una propuesta por nodo
+
+    def _crecer(self, X, g, h, idx, prof):
+        G, H = g[idx].sum(), h[idx].sum()
+        nodo = {"hoja": peso_hoja(G, H, self.lam, self.alfa)}
+        self.nodos.append(nodo)
+        yo = len(self.nodos) - 1
+        if prof >= self.max_depth:
+            return yo
+        mejor = None
+        for k in range(X.shape[1]):
+            r = mejor_corte(X[idx, k], g[idx], h[idx], self.lam, self.alfa, self.mcw, self._cortes(X, h, idx, k))
+            if r is not None and r[0] > 1e-12 and (mejor is None or r[0] > mejor[0] + 1e-12):
+                mejor = (r[0], k, r[1], r[2])
+        if mejor is None:
+            return yo
+        gan, k, u, izq = mejor
+        xk = X[idx, k]
+        a_izq = np.where(np.isnan(xk), izq, xk < u)
+        nodo.update(ganancia=gan, var=k, umbral=u, faltantes_izq=bool(izq))
+        nodo["izq"] = self._crecer(X, g, h, idx[a_izq], prof + 1)
+        nodo["der"] = self._crecer(X, g, h, idx[~a_izq], prof + 1)
+        return yo
+
+    def _podar(self, i):
+        """Poda de abajo arriba, como el método exact de XGBoost: se deshace un corte
+        cuyos dos hijos son hojas si su ganancia no llega a gamma."""
+        n = self.nodos[i]
+        if "var" not in n:
+            return True
+        hi, hd = self._podar(n["izq"]), self._podar(n["der"])
+        if hi and hd and n["ganancia"] < self.gamma:
+            for c in ("ganancia", "var", "umbral", "faltantes_izq", "izq", "der"):
+                n.pop(c)
+            return True
+        return False
+
+    def predecir(self, X):
+        out = np.empty(len(X))
+        pila = [(0, np.arange(len(X)))]
+        while pila:
+            i, idx = pila.pop()
+            n = self.nodos[i]
+            if "var" not in n:
+                out[idx] = n["hoja"]
+                continue
+            xk = X[idx, n["var"]]
+            a_izq = np.where(np.isnan(xk), n["faltantes_izq"], xk < n["umbral"])
+            pila += [(n["izq"], idx[a_izq]), (n["der"], idx[~a_izq])]
+        return out
+
+    def hojas(self, i=0):
+        n = self.nodos[i]
+        return 1 if "var" not in n else self.hojas(n["izq"]) + self.hojas(n["der"])
+
+class MiniXGB:
+    def __init__(self, perdida, n_arboles=50, eta=0.3, base=None, **kw_arbol):
+        self.perdida, self.n_arboles, self.eta, self.base, self.kw = perdida, n_arboles, eta, base, kw_arbol
+
+    def ajustar(self, X, y):
+        self.F0 = self.perdida.inicial(y) if self.base is None else self.base
+        F = np.full(len(y), self.F0)
+        self.arboles = []
+        for _ in range(self.n_arboles):
+            g, h = self.perdida.grad_hess(y, F)
+            arbol = ArbolXGB(**self.kw).ajustar(X, g, h)
+            F = F + self.eta * arbol.predecir(X)
+            self.arboles.append(arbol)
+        return self
+
+    def margen(self, X):
+        return self.F0 + self.eta * sum(a.predecir(X) for a in self.arboles)
+
+def mostrar(arbol, i=0, sangria=""):
+    n = arbol.nodos[i]
+    if "var" not in n:
+        print(f"{sangria}hoja: w = {n['hoja']:+.4f}")
+        return
+    lado = "izquierda" if n["faltantes_izq"] else "derecha"
+    print(f"{sangria}x{n['var']} < {n['umbral']:.3f}  (ganancia {n['ganancia']:.3f}, faltantes a la {lado})")
+    mostrar(arbol, n["izq"], sangria + "    ")
+    mostrar(arbol, n["der"], sangria + "    ")
+
+# un árbol de prueba: logística, dos variables, la segunda con faltantes informativos
+rng = np.random.default_rng(0)
+X = rng.normal(size=(400, 2))
+y = (rng.random(400) < 1 / (1 + np.exp(-2 * X[:, 0]))).astype(float)
+X[(y == 1) & (rng.random(400) < 0.5), 1] = np.nan
+L = Logistica()
+F = np.full(400, L.inicial(y))
+g, h = L.grad_hess(y, F)
+mostrar(ArbolXGB(max_depth=2, lam=1.0).ajustar(X, g, h))
+```
+
+El árbol de prueba muestra el algoritmo 3 en acción. La raíz no corta por $x_0$, la variable que genera las etiquetas, sino por $x_1$, que no tiene relación con ellas salvo por sus faltantes: a la mitad de los unos les falta $x_1$. El corte $x_1 < -2.683$ con los faltantes a la izquierda aísla, en la práctica, a los faltantes (más los pocos valores por debajo de $-2.68$), una hoja casi pura de unos con peso $+1.87$; y en la rama derecha aparece $x_0$. La ausencia era la señal más fuerte del nodo y el árbol la usa sin que nadie haya creado una variable indicadora. La comprobación seria es otra: comparar con una implementación de referencia. `HistGradientBoostingRegressor` de scikit-learn usa el mismo peso de hoja, $-G/(H + \lambda)$ con `l2_regularization` en el papel de $\lambda$, y la misma ganancia sin el $\frac12$. Si cada variable tiene menos de 255 valores distintos, su discretización no pierde nada y los cortes posibles son los mismos que los de la búsqueda exacta; con `min_samples_leaf=1`, sin límite de hojas y sin parada temprana, los dos algoritmos deben construir los mismos árboles.
+
+```python run title="Comparación con HistGradientBoostingRegressor"
+import numpy as np
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+rng = np.random.default_rng(0)
+n, d = 1500, 4
+X = rng.integers(0, 40, size=(n, d)).astype(float)       # 40 valores distintos por variable
+y = np.sin(X[:, 0] / 6) + 0.05 * X[:, 1] * (X[:, 2] > 20) + rng.normal(0, 0.3, n)
+Xp = rng.integers(0, 40, size=(500, d)).astype(float)
+
+mio = MiniXGB(Cuadratica(), n_arboles=30, eta=0.3, max_depth=3, lam=1.0, min_child_weight=1e-3).ajustar(X, y)
+ref = HistGradientBoostingRegressor(max_iter=30, learning_rate=0.3, max_depth=3, max_leaf_nodes=None,
+                                    min_samples_leaf=1, l2_regularization=1.0, early_stopping=False).fit(X, y)
+print("máx |diferencia| en entrenamiento:", np.abs(mio.margen(X) - ref.predict(X)).max())
+print("máx |diferencia| en puntos nuevos: ", np.abs(mio.margen(Xp) - ref.predict(Xp)).max())
+print("hojas de los primeros árboles:", [a.hojas() for a in mio.arboles[:8]])
+```
+
+En entrenamiento coinciden hasta el error de redondeo: los mismos cortes y los mismos pesos, ronda tras ronda. En puntos nuevos aparece una diferencia pequeña, y su causa es instructiva. Cuando en un nodo hay, por ejemplo, valores 3 y 7 pero ningún 4, 5 o 6, cualquier umbral entre 3 y 7 separa igual los datos de entrenamiento. La búsqueda exacta (la nuestra y la de XGBoost) pone el umbral en el punto medio de los valores del nodo, 5; scikit-learn usa los umbrales fijos de su discretización global, 3.5. Un punto nuevo con valor 4 cae a lados distintos.
+
+### Exacto frente a aproximado
+
+Ahora el experimento de la figura de los cuantiles, a escala: un problema logístico cuya primera variable es exponencial con la frontera del modelo en una zona con pocos datos, y ocho trozos como mucho por variable. Se compara la pérdida logística de prueba (20 000 puntos) de la búsqueda exacta con las cuatro variantes aproximadas, en dos repeticiones con datos distintos.
+
+```python run title="Búsqueda exacta, global y local, simple y ponderada"
+import numpy as np
+
+def datos(n, semilla):
+    r = np.random.default_rng(semilla)
+    X = np.column_stack([r.exponential(1.0, n), r.normal(size=n), r.uniform(-3, 3, n), r.lognormal(0, 1, n)])
+    F = 2.5 * (X[:, 0] - 2.0) + np.sin(2 * X[:, 2]) + 0.8 * np.log(X[:, 3])
+    y = (r.random(n) < 1 / (1 + np.exp(-F))).astype(float)
+    return X, y
+
+L = Logistica()
+variantes = {
+    "exacta": dict(metodo="exacto"),
+    "global, simple": dict(metodo="aprox", q=8, ponderar=False, propuesta="global"),
+    "global, ponderada": dict(metodo="aprox", q=8, ponderar=True, propuesta="global"),
+    "local, simple": dict(metodo="aprox", q=8, ponderar=False, propuesta="local"),
+    "local, ponderada": dict(metodo="aprox", q=8, ponderar=True, propuesta="local"),
+}
+res = {k: [] for k in variantes}
+for semilla in [10, 11]:
+    X, y = datos(3000, semilla)
+    Xp, yp = datos(20000, 100 + semilla)
+    for nombre, kw in variantes.items():
+        m = MiniXGB(L, n_arboles=40, eta=0.3, max_depth=2, lam=1.0, **kw).ajustar(X, y)
+        res[nombre].append((L.valor(y, m.margen(X)), L.valor(yp, m.margen(Xp))))
+print(f"{'':20s} {'entrenamiento':>22s} {'prueba':>22s}")
+for nombre, v in res.items():
+    v = np.array(v)
+    print(f"{nombre:20s} {np.array2string(v[:, 0], precision=4):>22s} {np.array2string(v[:, 1], precision=4):>22s}")
+```
+
+La variante que peor sale es la que el análisis predice: la propuesta **global y simple**, con una pérdida de prueba de $0.2619$ y $0.2715$ frente a $0.2486$ y $0.2572$ de la búsqueda exacta. Sus siete cortes por variable se calculan una vez por árbol y, en la variable exponencial, casi todos caen donde el modelo ya está seguro. Ponderar con la hessiana la arregla casi del todo ($0.2490$ y $0.2581$), y proponer en cada nodo también: las dos variantes locales quedan a la altura de la exacta. Es lo mismo que cuenta el artículo con Higgs: la propuesta local necesita menos candidatos, y la global, si está bien hecha, se acerca a la exacta. En entrenamiento la búsqueda exacta es siempre la mejor, como debe ser, porque es la única que prueba todos los cortes; en prueba, la local ponderada queda incluso un poco por delante ($0.2450$ y $0.2562$): con solo ocho cubos, la aproximación también regulariza, porque impide perseguir cortes muy finos. No lo tomes como una ley: con dos repeticiones, diferencias de $0.003$ están dentro del ruido.
+
+### Faltantes: dirección por defecto frente a imputar
+
+Por último, el valor práctico de la dirección por defecto. Tres variables gaussianas, etiquetas logísticas y faltantes en la primera, al azar (20 %) o ligados a la etiqueta (40 % de los unos, 2 % de los ceros). Se comparan tres formas de tratarlos: dejar los `NaN` y que decida el algoritmo 3, imputar la media de la variable y imputarla añadiendo una columna indicadora de ausencia.
+
+```python run title="Faltantes informativos: NaN, media o media más indicador"
+import numpy as np
+
+def datos_faltantes(n, semilla, informativa):
+    r = np.random.default_rng(semilla)
+    X = r.normal(size=(n, 3))
+    y = (r.random(n) < 1 / (1 + np.exp(-(1.5 * X[:, 0] - X[:, 1] + 0.5 * X[:, 2])))).astype(float)
+    pm = np.where(y == 1, 0.4, 0.02) if informativa else np.full(n, 0.2)
+    X[r.random(n) < pm, 0] = np.nan
+    return X, y
+
+def imputar(Z, mu, indicador):
+    Z = Z.copy()
+    falta = np.isnan(Z[:, 0])
+    Z[falta, 0] = mu
+    return np.column_stack([Z, falta.astype(float)]) if indicador else Z
+
+L = Logistica()
+for informativa in [False, True]:
+    res = {"NaN nativo": [], "media": [], "media + indicador": []}
+    for semilla in [0, 1]:
+        X, y = datos_faltantes(3000, semilla, informativa)
+        Xp, yp = datos_faltantes(20000, 50 + semilla, informativa)
+        mu = np.nanmean(X[:, 0])
+        for nombre, (A, B) in {"NaN nativo": (X, Xp),
+                               "media": (imputar(X, mu, False), imputar(Xp, mu, False)),
+                               "media + indicador": (imputar(X, mu, True), imputar(Xp, mu, True))}.items():
+            m = MiniXGB(L, n_arboles=40, eta=0.3, max_depth=2, lam=1.0).ajustar(A, y)
+            res[nombre].append(L.valor(yp, m.margen(B)))
+    print("ausencia", "ligada a y" if informativa else "al azar   ",
+          {k: np.round(v, 4).tolist() for k, v in res.items()})
+```
+
+Con ausencia al azar, las tres opciones dan la misma pérdida de prueba hasta la tercera cifra ($0.5217$, $0.5209$ y $0.5208$ en la primera repetición): los faltantes no dicen nada y da igual cómo se traten. Con ausencia ligada a la etiqueta, los `NaN` nativos ganan a la imputación por la media en las dos repeticiones ($0.4062$ frente a $0.4117$ y $0.4167$ frente a $0.4214$), y la imputación con indicador queda entre ambos. La ventaja es real pero pequeña, y tiene una explicación: con la media imputada, todos los faltantes comparten el valor $\bar x$, y un árbol puede aislarlos con dos cortes, $x < \bar x + \delta$ y $x \ge \bar x - \delta$, mezclados eso sí con los presentes que caen cerca de la media. La dirección por defecto lo consigue con un solo corte y sin mezclar, y la columna indicadora con uno sobre ella. Con árboles de profundidad 2, ese corte que se ahorra cuenta.
+
+### Gradiente, híbrido y Newton
+
+El último experimento vuelve a la tabla de las tres variantes del boosting. Con el mismo problema logístico de la búsqueda aproximada, se entrenan 100 árboles de profundidad 3: la variante de gradiente (estructura y hojas de primer orden, con $\eta = 1$ porque sus pasos son mucho más cortos; con $\eta = 0.3$ ni siquiera llega a su mejor prueba en 100 árboles), la híbrida de TreeBoost y la de Newton, todas con la búsqueda exacta. Para comparar en igualdad, la híbrida usa en sus hojas el mismo $\lambda = 1$ que la de Newton: $-G_j/(H_j + \lambda)$.
+
+```python run title="Boosting de gradiente, híbrido y de Newton"
+import numpy as np
+
+def hoja_de(arbol, X):
+    out = np.empty(len(X), int)
+    pila = [(0, np.arange(len(X)))]
+    while pila:
+        i, idx = pila.pop()
+        n = arbol.nodos[i]
+        if "var" not in n:
+            out[idx] = i
+            continue
+        xk = X[idx, n["var"]]
+        a_izq = np.where(np.isnan(xk), n["faltantes_izq"], xk < n["umbral"])
+        pila += [(n["izq"], idx[a_izq]), (n["der"], idx[~a_izq])]
+    return out
+
+def boosting(X, y, Xp, yp, modo, eta, K=100, lam=1.0):
+    L = Logistica()
+    F, Fp = np.full(len(y), L.inicial(y)), np.full(len(yp), L.inicial(y))
+    ent, pru = [], []
+    for _ in range(K):
+        g, h = L.grad_hess(y, F)
+        if modo == "Newton":
+            a = ArbolXGB(max_depth=3, lam=lam, min_child_weight=0).ajustar(X, g, h)
+        else:                                   # estructura por mínimos cuadrados sobre r = -g
+            a = ArbolXGB(max_depth=3, lam=0.0, min_child_weight=0).ajustar(X, g, np.ones_like(h))
+            if modo == "híbrido":               # TreeBoost: un paso de Newton en cada hoja
+                j = hoja_de(a, X)
+                for i in np.unique(j):
+                    a.nodos[i]["hoja"] = -g[j == i].sum() / (h[j == i].sum() + lam)
+        F, Fp = F + eta * a.predecir(X), Fp + eta * a.predecir(Xp)
+        ent.append(L.valor(y, F))
+        pru.append(L.valor(yp, Fp))
+    return np.array(ent), np.array(pru)
+
+X, y = datos(1500, 5)
+Xp, yp = datos(10000, 105)
+for modo, eta in [("gradiente", 1.0), ("híbrido", 0.3), ("Newton", 0.3)]:
+    ent, pru = boosting(X, y, Xp, yp, modo, eta)
+    print(f"{modo:9s} eta = {eta:.1f}: entrenamiento tras 20 árboles {ent[19]:.4f}, tras 100 {ent[-1]:.4f};"
+          f" mejor prueba {pru.min():.4f} con {pru.argmin() + 1} árboles")
+```
+
+En entrenamiento, el boosting de Newton baja mucho más deprisa: $0.1692$ tras 20 árboles, frente a $0.2087$ del gradiente aunque este use $\eta = 1$, y $0.0852$ tras 100 frente a $0.1215$. La razón es la de la primera figura: con $h_i \le 0.25$, el paso de Newton $-G/H$ es al menos cuatro veces el de primer orden $-G/n$, y en las hojas seguras mucho más. Pero lo que importa es la prueba. La mejor pérdida de prueba es $0.2537$ para Newton y para la híbrida, y $0.2602$ para el gradiente puro. Newton la alcanza con 18 árboles y después empieza a sobreajustar, así que necesita <Ref to="m11.boosting-early-stopping">parada temprana</Ref>. En este problema, la mayor parte de la ventaja viene de poner un paso de Newton en las hojas (la híbrida ya llega al mismo mínimo); la estructura de segundo orden acelera el descenso. Es un solo conjunto de datos y una sola repetición: las conclusiones generales son las del estudio de Sigrist.
+
+## XGBoost en local: equivalencia y pérdidas personalizadas
+
+Las celdas siguientes se ejecutan en tu máquina, con la librería `xgboost` (la 3.4.1 en el entorno de este curso) y, la segunda, con la GPU. La primera vuelve a definir una versión compacta del árbol, porque la sesión local no comparte memoria con la del navegador, y la compara con `xgboost.train` en datos logísticos con un 15 % de faltantes, usando a la vez $\lambda$, $\alpha$, $\gamma$ y `min_child_weight`. Después reproduce `hist` dándole a nuestro árbol los candidatos que calculó XGBoost, y por último pone a prueba la poda con el XOR.
+
+```python run runtime=local title="Tu árbol frente a xgboost.train: exact e hist"
+import json
+import numpy as np
+import xgboost as xgb
+
+# Versión compacta del árbol de la sección anterior, para tenerla en esta sesión local.
+def T(G, a):                                   # umbral L1: signo(G) max(|G| - a, 0)
+    return np.sign(G) * np.maximum(np.abs(G) - a, 0.0)
+
+def S(G, H, lam, a):
+    return T(G, a) ** 2 / (H + lam)
+
+def mejor_corte(x, g, h, P, cortes=None):
+    """Exacto (cortes=None, umbral en el punto medio) o con umbrales candidatos fijos (regla x < c)."""
+    pres = ~np.isnan(x)
+    G, H = g.sum(), h.sum()
+    if cortes is None:
+        o = np.argsort(x[pres], kind="stable")
+        xs, GL, HL = x[pres][o], np.cumsum(g[pres][o]), np.cumsum(h[pres][o])
+        Gm, Hm = G - GL[-1], H - HL[-1]
+        if (~pres).any():                      # incluye «todos los presentes a un lado»
+            ok, u = np.r_[xs[1:] > xs[:-1], True], np.r_[(xs[:-1] + xs[1:]) / 2, np.inf]
+        else:
+            GL, HL, ok, u = GL[:-1], HL[:-1], xs[1:] > xs[:-1], (xs[:-1] + xs[1:]) / 2
+    else:
+        b = np.searchsorted(cortes, x[pres], side="right")
+        Gb, Hb = np.bincount(b, g[pres], len(cortes) + 1), np.bincount(b, h[pres], len(cortes) + 1)
+        GL, HL, ok, u = np.cumsum(Gb)[:-1], np.cumsum(Hb)[:-1], np.ones(len(cortes), bool), cortes
+        Gm, Hm = G - Gb.sum(), H - Hb.sum()
+    mejor = None
+    for izq in (False, True):
+        gl, hl = GL + izq * Gm, HL + izq * Hm
+        gan = 0.5 * (S(gl, hl, P["lam"], P["alpha"]) + S(G - gl, H - hl, P["lam"], P["alpha"]) - S(G, H, P["lam"], P["alpha"]))
+        gan = np.where(ok & (hl >= P["mcw"]) & (H - hl >= P["mcw"]), gan, -np.inf)
+        k = int(np.argmax(gan))
+        if np.isfinite(gan[k]) and (mejor is None or gan[k] > mejor[0] + 1e-12):
+            mejor = (gan[k], u[k], izq)
+    return mejor
+
+def arbol(X, g, h, idx, prof, P, C=None, poda="post"):
+    G, H = g[idx].sum(), h[idx].sum()
+    nodo = {"hoja": -T(G, P["alpha"]) / (H + P["lam"])}
+    if prof < P["max_depth"]:
+        cands = [(mejor_corte(X[idx, k], g[idx], h[idx], P, None if C is None else C[k]), k) for k in range(X.shape[1])]
+        cands = [(r[0], k, r[1], r[2]) for r, k in cands if r is not None and r[0] > 1e-12]
+        if poda == "pre":                      # hist: gamma se exige al crecer
+            cands = [c for c in cands if c[0] >= P["gamma"]]
+        if cands:
+            gan, k, u, izq = max(cands, key=lambda c: c[0])
+            xk = X[idx, k]
+            a_izq = np.where(np.isnan(xk), izq, xk < u)
+            nodo.update(gan=gan, var=k, umbral=u, falt_izq=bool(izq),
+                        izq=arbol(X, g, h, idx[a_izq], prof + 1, P, C, poda),
+                        der=arbol(X, g, h, idx[~a_izq], prof + 1, P, C, poda))
+            hijos_hoja = "var" not in nodo["izq"] and "var" not in nodo["der"]
+            if poda == "post" and hijos_hoja and gan < P["gamma"]:   # exact: poda de abajo arriba
+                for c in ("gan", "var", "umbral", "falt_izq", "izq", "der"):
+                    nodo.pop(c)
+    return nodo
+
+def predecir(n, X):
+    if "var" not in n:
+        return np.full(len(X), n["hoja"])
+    xk = X[:, n["var"]]
+    a_izq = np.where(np.isnan(xk), n["falt_izq"], xk < n["umbral"])
+    out = np.empty(len(X))
+    out[a_izq], out[~a_izq] = predecir(n["izq"], X[a_izq]), predecir(n["der"], X[~a_izq])
+    return out
+
+def hojas(n):
+    return 1 if "var" not in n else hojas(n["izq"]) + hojas(n["der"])
+
+def mi_xgb_logistico(X, y, K, eta, P, C=None, poda="post"):
+    F0 = float(np.log(y.mean() / (1 - y.mean())))
+    F, arboles = np.full(len(y), F0), []
+    for _ in range(K):
+        p = 1 / (1 + np.exp(-F))
+        a = arbol(X, p - y, p * (1 - p), np.arange(len(y)), 0, P, C, poda)
+        F += eta * predecir(a, X)
+        arboles.append(a)
+    return lambda Z: F0 + eta * sum(predecir(a, Z) for a in arboles), arboles, F0
+
+# datos: cinco variables (float32, como las guarda XGBoost) con un 15 % de faltantes
+rng = np.random.default_rng(1)
+n, d = 4000, 5
+X = rng.normal(size=(n, d)).astype(np.float32).astype(float)
+y = (rng.random(n) < 1 / (1 + np.exp(-(1.5 * X[:, 0] - X[:, 1] ** 2 + np.sin(2 * X[:, 2]))))).astype(float)
+X[rng.random((n, d)) < 0.15] = np.nan
+Xt = rng.normal(size=(2000, d)).astype(np.float32).astype(float)
+Xt[rng.random((2000, d)) < 0.15] = np.nan
+dtr, dte = xgb.DMatrix(X, label=y, missing=np.nan), xgb.DMatrix(Xt, missing=np.nan)
+
+P = dict(max_depth=4, lam=2.0, alpha=0.5, gamma=1.0, mcw=5.0)      # gamma en la escala del artículo
+K, eta = 20, 0.3
+mio, arboles, F0 = mi_xgb_logistico(X, y, K, eta, P)
+param = dict(objective="binary:logistic", max_depth=P["max_depth"], eta=eta, reg_lambda=P["lam"],
+             reg_alpha=P["alpha"], gamma=2 * P["gamma"], min_child_weight=P["mcw"],
+             base_score=1 / (1 + np.exp(-F0)))                   # gamma de XGBoost = 2 x gamma del artículo
+bst = xgb.train({**param, "tree_method": "exact"}, dtr, K)
+for nombre, D, Z in [("entrenamiento", dtr, X), ("prueba", dte, Xt)]:
+    dif = np.abs(bst.predict(D, output_margin=True) - mio(Z)).max()
+    print(f"exact, {nombre:13s}: máx |margen XGBoost - margen propio| = {dif:.1e}")
+arbs = [json.loads(s) for s in bst.get_dump(with_stats=True, dump_format="json")]
+cuenta = lambda t: 1 if "leaf" in t else sum(cuenta(c) for c in t["children"])
+print("hojas por árbol, propio:  ", [hojas(a) for a in arboles[:10]])
+print("hojas por árbol, XGBoost: ", [cuenta(t) for t in arbs[:10]])
+r, a0 = arbs[0], arboles[0]
+print(f"raíz en XGBoost: {r['split']} < {r['split_condition']:.6f}, faltantes al nodo {r['missing']} (sí = {r['yes']}), gain = {r['gain']:.4f}")
+print(f"raíz propia:     f{a0['var']} < {a0['umbral']:.6f}, faltantes a la {'izquierda' if a0['falt_izq'] else 'derecha'}, 2 x ganancia = {2 * a0['gan']:.4f}")
+
+# hist: los mismos parámetros, con los umbrales candidatos que XGBoost calculó una vez y gamma al crecer
+bh = xgb.train({**param, "tree_method": "hist", "max_bin": 256}, dtr, K)
+ptr, cortes = dtr.get_quantile_cut()                      # por variable: -inf y luego los límites superiores
+C = [cortes[ptr[k] + 1:ptr[k + 1]] for k in range(d)]
+print("\ncandidatos por variable en hist:", [len(c) for c in C])
+mio_h, _, _ = mi_xgb_logistico(X, y, K, eta, P, C=C, poda="pre")
+print(f"hist, entrenamiento: máx |diferencia| = {np.abs(bh.predict(dtr, output_margin=True) - mio_h(X)).max():.1e}")
+dif_t = np.abs(bh.predict(dte, output_margin=True) - mio_h(Xt))
+print(f"hist, prueba: máx |diferencia| = {dif_t.max():.2f} en {np.sum(dif_t > 1e-4)} de {len(Xt)} filas")
+print(f"hist sin reproducir sus candidatos (búsqueda exacta): máx |diferencia| = {np.abs(bh.predict(dtr, output_margin=True) - mio(X)).max():.2f}")
+
+# la poda de gamma: exact poda al final, hist al crecer (un XOR lo delata)
+Xo = rng.integers(0, 2, size=(400, 2)).astype(float)
+yo = np.where(Xo[:, 0] == Xo[:, 1], 1.0, -1.0) + rng.normal(0, 0.1, 400)
+do = xgb.DMatrix(Xo, label=yo)
+for tm in ["exact", "hist"]:
+    b = xgb.train(dict(tree_method=tm, max_depth=2, eta=1.0, gamma=5.0, min_child_weight=0, base_score=0.0), do, 1)
+    t = json.loads(b.get_dump(with_stats=True, dump_format="json")[0])
+    print(f"XOR con gamma = 5, {tm:5s}: {cuenta(t)} hojas" + (f", gain de la raíz = {t['gain']:.2f}" if "gain" in t else ""))
+```
+
+Con `tree_method="exact"`, los márgenes coinciden hasta $10^{-6}$ (la precisión de float32 con la que trabaja XGBoost), en entrenamiento y en prueba, y los árboles tienen las mismas hojas: 14, 13, 14, 12, 15... La raíz es la misma, $x_0 < 0.390468$ con los faltantes a la izquierda, y el `gain` del volcado, $519.4291$, es exactamente el doble de nuestra ganancia. Para que coincidan los árboles hubo que pasar `gamma = 2 * gamma`: es la diferencia de escala del aviso de la sección de la ganancia, comprobada.
+
+Con `hist`, nuestra búsqueda exacta ya no sirve: la diferencia es de $1.14$ en el margen. Pero si le damos al árbol propio los 256 candidatos por variable que XGBoost calculó (`get_quantile_cut`) y exigimos $\gamma$ al crecer en lugar de podar al final, los márgenes de entrenamiento vuelven a coincidir hasta $10^{-6}$. En prueba difieren 2 de las 2000 filas. Como en entrenamiento cada nodo separa los mismos ejemplos, la diferencia solo puede estar en umbrales que separan igual los datos del nodo: cuando entre dos candidatos consecutivos no cae ningún ejemplo de entrenamiento del nodo, los dos dan la misma ganancia; nuestra versión se queda con el primero y XGBoost puede quedarse con otro. Un punto nuevo que cae en ese hueco va a lados distintos. Por último, el XOR: con `gamma = 5`, `exact` conserva el árbol completo de 4 hojas aunque la ganancia de su raíz sea $0.44$, porque sus dos hijos superan el listón y la poda va de abajo arriba; `hist` no llega a hacer el primer corte y devuelve una sola hoja.
+
+La segunda celda escribe dos objetivos propios y entrena con ellos en la CPU y en la GPU: la pérdida focal, cuyas derivadas respecto al margen se obtienen por la regla de la cadena con $\partial p_t/\partial z = s\,p_t(1 - p_t)$ y $s = \pm 1$ según la etiqueta, y una cuadrática asimétrica en la que quedarse corto cuesta $a = 3$ veces más que pasarse, $\ell = \frac12 a^{[y > F]}(y - F)^2$, con $g = -a^{[y > F]}(y - F)$ y $h = a^{[y > F]}$. Su minimizador poblacional no es la media sino el expectil de nivel $a/(1 + a) = 0.75$.
+
+```python run runtime=local title="Pérdidas personalizadas en CPU y GPU"
+import json
+import numpy as np
+import xgboost as xgb
+from sklearn.metrics import roc_auc_score
+
+def focal_gh(z, y, gam=2.0):
+    """Pérdida focal -(1 - p_t)^gam log p_t y sus dos derivadas respecto al margen z."""
+    s = np.where(y == 1, 1.0, -1.0)
+    q = 1 / (1 + np.exp(-s * z))                 # p_t = sigmoide(s z), dq/dz = s q (1 - q)
+    m = 1 - q
+    nlq = np.logaddexp(0, -s * z)                # -log p_t, estable
+    df = -gam * m ** (gam - 1) * nlq - m ** gam / q
+    d2f = gam * (gam - 1) * m ** (gam - 2) * nlq + 2 * gam * m ** (gam - 1) / q + m ** gam / q ** 2
+    dq, d2q = s * q * m, q * m * (1 - 2 * q)
+    return df * dq, d2f * dq ** 2 + df * d2q
+
+# comprobación con diferencias finitas
+z = np.linspace(-6, 6, 13)
+yz = (np.arange(13) % 2).astype(float)
+s = np.where(yz == 1, 1.0, -1.0)
+focal = lambda z: (1 - 1 / (1 + np.exp(-s * z))) ** 2 * np.logaddexp(0, -s * z)
+e = 1e-4
+g, h = focal_gh(z, yz)
+print("error de g:", np.abs(g - (focal(z + e) - focal(z - e)) / (2 * e)).max(),
+      "  error de h:", np.abs(h - (focal(z + e) - 2 * focal(z) + focal(z - e)) / e ** 2).max())
+zz = np.linspace(-10, 10, 20001)
+_, h1 = focal_gh(zz, np.ones_like(zz))
+print(f"con y = 1, la hessiana mínima es {h1.min():.4f}, en z = {zz[h1.argmin()]:.3f}")
+
+# clasificación con un 5 % de positivos
+rng = np.random.default_rng(0)
+n, d = 200_000, 20
+X = rng.normal(size=(n, d)).astype(np.float32)
+F = 1.2 * X[:, 0] - X[:, 1] * X[:, 2] + np.sin(2 * X[:, 3]) - 4.0
+y = (rng.random(n) < 1 / (1 + np.exp(-F))).astype(np.float32)
+Xtr, ytr, Xte, yte = X[:150_000], y[:150_000], X[150_000:], y[150_000:]
+dtr, dte = xgb.DMatrix(Xtr, label=ytr), xgb.DMatrix(Xte, label=yte)
+print("tasa de positivos:", round(float(y.mean()), 4))
+
+def objetivo_focal(cota):
+    def obj(pred, dtrain):
+        g, h = focal_gh(pred, dtrain.get_label())
+        return g, (h if cota is None else np.maximum(h, cota))
+    return obj
+
+def resumen(nombre, z):
+    p = 1 / (1 + np.exp(-z))
+    ll = float(np.mean(np.logaddexp(0, z) - yte * z))
+    print(f"{nombre:28s} log-loss {ll:.4f}   AUC {roc_auc_score(yte, z):.4f}   media de p {p.mean():.4f}")
+
+base = dict(tree_method="hist", max_depth=6, eta=0.1, base_score=0.0)
+z = {}
+for dev in ["cpu", "cuda"]:
+    b = xgb.train({**base, "device": dev}, dtr, 200, obj=objetivo_focal(1e-6))
+    z[dev] = b.predict(dte, output_margin=True)
+    resumen(f"focal, h >= 1e-6, {dev}", z[dev])
+    if dev == "cuda":
+        _, hf = focal_gh(b.predict(dtr, output_margin=True), ytr)
+        print(f"   hessianas negativas tras 200 rondas: {np.sum(hf < 0)} de {len(hf)}")
+print(f"CPU frente a GPU: media |diferencia de margen| = {np.abs(z['cpu'] - z['cuda']).mean():.3f},"
+      f" correlación = {np.corrcoef(z['cpu'], z['cuda'])[0, 1]:.4f}")
+z_sin = xgb.train({**base, "device": "cuda"}, dtr, 200, obj=objetivo_focal(None)).predict(dte, output_margin=True)
+resumen("focal sin acotar h, cuda", z_sin)
+z_log = xgb.train(dict(objective="binary:logistic", tree_method="hist", device="cuda", max_depth=6, eta=0.1), dtr, 200).predict(dte, output_margin=True)
+resumen("logística nativa, cuda", z_log)
+
+# regresión: quedarse corto cuesta a = 3 veces más que pasarse
+a = 3.0
+yr = (np.sin(X[:, 0]) + 0.5 * X[:, 1] + rng.standard_t(3, n)).astype(np.float32)
+dtr_r, dte_r = xgb.DMatrix(Xtr, label=yr[:150_000]), xgb.DMatrix(Xte, label=yr[150_000:])
+
+def objetivo_asimetrico(pred, dtrain):
+    r = dtrain.get_label() - pred
+    w = np.where(r > 0, a, 1.0)
+    return -w * r, w
+
+pred_sim = xgb.train(dict(objective="reg:squarederror", tree_method="hist", device="cuda", max_depth=6, eta=0.1), dtr_r, 300).predict(dte_r)
+pred_asi = xgb.train(dict(tree_method="hist", device="cuda", max_depth=6, eta=0.1, base_score=0.0), dtr_r, 300, obj=objetivo_asimetrico).predict(dte_r)
+for nombre, pr in [("cuadrática", pred_sim), ("asimétrica, a = 3", pred_asi)]:
+    print(f"{nombre:18s} fracción de casos con y > predicción: {np.mean(yr[150_000:] > pr):.3f}")
+
+# el margen inicial con un objetivo propio si no se fija base_score
+b = xgb.train(dict(tree_method="hist"), dtr_r, 1, obj=objetivo_asimetrico)
+print("base_score sin fijarlo, con objetivo propio:", json.loads(b.save_config())["learner"]["learner_model_param"]["base_score"])
+```
+
+Las derivadas de la focal coinciden con las diferencias finitas, y la hessiana con $y = 1$ baja hasta $-0.0472$ en $z = -3.847$. En este problema, con un 5.3 % de positivos, ninguna de las 150 000 hessianas de entrenamiento es negativa tras 200 rondas, y acotar o no da el mismo modelo: la focal mantiene los márgenes lejos de la zona peligrosa. Acotar sigue siendo obligatorio, porque una sola hoja con $H + \lambda \le 0$ basta para romper una ronda, y depende de los datos y de la inicialización.
+
+Dos resultados más merecen atención. El modelo focal tiene la misma capacidad de ordenar que el logístico (AUC $0.8599$ frente a $0.8586$), pero su media de $p$ es $0.195$ cuando la tasa de positivos es $0.0526$: sus márgenes no son log-odds calibrados, y su log-loss ($0.2617$ frente a $0.1557$) lo refleja. Si necesitas probabilidades, habrá que <Ref to="m11-l22">recalibrar</Ref>. Y CPU y GPU no dan el mismo modelo: la correlación entre sus márgenes es $0.979$ y la diferencia media, $0.093$, con la misma calidad. No son el mismo programa: la versión para GPU tiene su propia implementación del cálculo de candidatos y de los histogramas, y en el boosting las pequeñas diferencias de un árbol cambian los gradientes de todos los siguientes. Compara modelos por sus métricas, no margen a margen.
+
+La cuadrática asimétrica hace lo que promete: con la cuadrática simétrica, el 49.6 % de los casos de prueba queda por encima de la predicción; con la asimétrica, el 30.6 %. Por último, el `base_score` de un modelo con objetivo propio y sin fijarlo es 0.5, el margen inicial del que avisa la sección de pérdidas personalizadas.
+
+## Errores típicos
+
+<Warning title="Hessianas nulas o negativas en una pérdida propia">
+$w^* = -G/(H + \lambda)$ supone $H + \lambda > 0$. Con una pérdida no convexa (la focal, pérdidas robustas truncadas) o con hessiana nula (la absoluta), una hoja puede recibir un paso enorme, de signo cambiado o infinito. Acota la hessiana por abajo, $h_i \leftarrow \max(h_i, \eps)$, o usa una sustituta positiva, mantén $\lambda > 0$ y, si hace falta, `max_delta_step`. Comprueba siempre $g$ y $h$ con diferencias finitas antes de entrenar.
+</Warning>
+
+<Warning title="Confundir gamma con eta">
+`gamma` (alias `min_split_loss`) es el listón de ganancia que debe superar un corte; `eta` (alias `learning_rate`) es el factor que multiplica los pesos después. Subir `gamma` da árboles más pequeños; bajar `eta` da pasos más cortos y pide más árboles. Además, el `gamma` de la librería es el doble del $\gamma$ del artículo, y en `exact` poda al final mientras que en `hist` y `approx` corta al crecer.
+</Warning>
+
+<Warning title="Esperar que min_child_weight cuente muestras en clasificación">
+`min_child_weight` es una suma mínima de hessianas. En regresión cuadrática coincide con el número de ejemplos; en logística, cada ejemplo aporta $p(1 - p) \le 0.25$, y casi nada si el modelo está seguro. A medida que avanza el boosting, las hojas que el modelo ya clasifica con confianza dejan de poder partirse aunque tengan miles de ejemplos. Con clases desequilibradas, el valor por defecto (1) puede bloquear justo los cortes de la clase rara.
+</Warning>
+
+<Warning title="Comparar modelos con distinto base_score">
+El margen inicial cambia los $g_i$ y $h_i$ de la primera ronda y, con ellos, todos los árboles. Desde la versión 2.0, XGBoost estima `base_score` a partir de las etiquetas para algunos objetivos (con la 3.4.1, en `reg:squarederror` y `binary:logistic` sale la media de $y$), pero con un objetivo propio usa 0.5 como margen inicial. Si comparas un objetivo propio con uno nativo, o tu implementación con la librería, fija `base_score` igual en los dos; y recuerda que en `binary:logistic` se expresa como probabilidad, no como margen.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="peso-hoja" title="El peso de una hoja" difficulty={1} question="Una hoja tiene $G = -12$ y $H = 5$, con $\lambda = 1$ y $\alpha = 0$. ¿Cuál es su peso óptimo $w^*$ (antes de aplicar $\eta$)?" answer={2} hints={[String.raw`Minimiza la parábola $Gw + \tfrac12(H + \lambda)w^2$.`, "Cuidado con el signo: $G$ es la suma de gradientes, no de pseudo-residuos."]} solution="$w^* = -G/(H + \lambda) = 12/6 = 2$. La hoja contribuye al objetivo con $-\tfrac12 G^2/(H + \lambda) = -\tfrac12 \cdot 144/6 = -12$. El peso es positivo porque $G < 0$: los gradientes negativos dicen que la pérdida baja al subir la predicción." commonMistakes={{ "-2": "Has olvidado el signo menos de la fórmula: con $G < 0$ el paso va hacia arriba.", "2.4": String.raw`Eso es $-G/H$, el paso de Newton sin regularizar. Falta $\lambda$ en el denominador.`, "-12": String.raw`Ese es el valor de la hoja en el objetivo, $-\tfrac12 G^2/(H + \lambda)$, no su peso.` }} />
+
+<NumericExercise id="hessiana-logistica" title="La hessiana de una muestra segura y equivocada" difficulty={1} question="Con pérdida logística, una muestra tiene etiqueta $y = 0$ y el modelo le da probabilidad $p = 0.9$. ¿Cuánto vale su hessiana $h$ respecto al margen?" answer={0.09} rtol={1e-6} hints={["La hessiana de la logística respecto al margen no depende de la etiqueta."]} solution="$h = p(1 - p) = 0.9 \cdot 0.1 = 0.09$, y el gradiente es $g = p - y = 0.9$. El error es grande en probabilidad, pero la curvatura es pequeña, así que el paso de Newton de esta muestra sola, $-g/h = -10$, es enorme. Por eso $\lambda$ y `min_child_weight` importan tanto en clasificación." commonMistakes={{ "0.9": "Ese es el gradiente $g = p - y$, no la hessiana.", "0.81": "Has calculado $p^2$. La hessiana es $p(1 - p)$.", "-0.09": "La hessiana de una pérdida convexa no es negativa; el signo de la etiqueta no entra en $p(1-p)$.", "0.1": "Eso es $1 - p$; falta multiplicar por $p$." }} />
+
+<NumericExercise id="ganancia-neta" title="¿Compensa el corte?" difficulty={2} question="Un nodo con $G = -12$ y $H = 5$ se parte en un hijo izquierdo con $G_L = -10$, $H_L = 2$ y uno derecho con $G_R = -2$, $H_R = 3$. Con $\lambda = 1$ y $\gamma = 1$ (escala del artículo), ¿cuál es la ganancia neta del corte?" answer={4.1666666667} rtol={1e-4} hints={[String.raw`Calcula $G^2/(H + \lambda)$ para cada hijo y para el padre.`, String.raw`No olvides el $\tfrac12$ ni el $\gamma$.`]} solution="$\tfrac12\big[100/3 + 4/4 - 144/6\big] - 1 = \tfrac12(33.333 + 1 - 24) - 1 = 5.1667 - 1 = 4.1667 > 0$: el corte compensa. Fíjate en que el padre tenía peso $2$ y los hijos tienen $10/3 \approx 3.33$ y $2/4 = 0.5$: el corte separa una zona que pide subir mucho de otra que casi no pide nada." commonMistakes={{ "5.1666666667": String.raw`Falta restar $\gamma = 1$.`, "10.3333333333": String.raw`Ese es el corchete sin el $\tfrac12$ y sin $\gamma$: es justo lo que XGBoost imprime como gain en su volcado.`, "9.3333333333": String.raw`Has restado $\gamma$ pero has olvidado el $\tfrac12$.` }} />
+
+<NumericExercise id="gamma-libreria" title="Gamma en la librería" difficulty={2} question="En la notación del artículo, la ganancia de un corte sin restar $\gamma$ es $5.2$. Con `tree_method='exact'`, ¿a partir de qué valor del parámetro `gamma` de XGBoost se poda ese corte (suponiendo que sus dos hijos son hojas)?" answer={10.4} rtol={1e-6} hints={[String.raw`La librería compara gamma con el corchete de la ganancia, sin el $\tfrac12$.`]} solution="La librería calcula $G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda) = 2 \cdot 5.2 = 10.4$ y deshace el corte si ese número es menor que `gamma`. Se poda con `gamma` por encima de 10.4. En la notación del artículo, eso es $\gamma > 5.2$: el `gamma` de la librería es $2\gamma$." commonMistakes={{ "5.2": String.raw`Esa es la ganancia en la escala del artículo. La librería no usa el $\tfrac12$.`, "2.6": "Has dividido por dos en lugar de multiplicar." }} />
+
+<Quiz id="mcw-cuadratica" title="min_child_weight con pérdida cuadrática" difficulty={1} question="Con `objective='reg:squarederror'`, ¿qué controla `min_child_weight`?" options={["El número mínimo de muestras en cada hijo de un corte, porque cada muestra tiene $h_i = 1$.", "El valor mínimo del peso $w$ de una hoja.", "La profundidad mínima del árbol.", "La ganancia mínima de un corte."]} answer={0} optionNotes={[String.raw`Correcto: min_child_weight acota por abajo la suma de hessianas de cada hijo, y con la cuadrática $H = \sum_{I} 1 = $ número de ejemplos. En clasificación deja de contar ejemplos.`, String.raw`El peso es $-G/(H + \lambda)$ y nada lo acota por abajo; el parámetro que limita su tamaño es max_delta_step.`, "No hay profundidad mínima en XGBoost; `max_depth` es un máximo.", "Esa es `gamma` (`min_split_loss`). Las dos podan, pero miran cosas distintas: una la ganancia, otra la hessiana de los hijos."]} explanation="El nombre viene de la lectura de mínimos cuadrados ponderados: cada ejemplo pesa $h_i$, y `min_child_weight` es el peso total mínimo de un hijo." />
+
+<Quiz id="mcw-logistica" title="Mil ejemplos que no se pueden partir" difficulty={2} question="Una hoja tiene 1000 ejemplos y el modelo predice $p = 0.999$ en todos. Con `binary:logistic` y `min_child_weight = 1` (el valor por defecto), ¿qué ocurre al buscar un corte en esa hoja?" options={["Puede partirse: tiene 1000 ejemplos, muy por encima de 1.", String.raw`No puede partirse: su hessiana total es $1000 \cdot 0.999 \cdot 0.001 = 0.999 < 1$, y cada hijo tendría todavía menos.`, String.raw`Solo puede partirse si $\gamma = 0$.`, "Puede partirse, pero los dos hijos reciben peso 0."]} answer={1} optionNotes={["`min_child_weight` no cuenta ejemplos sino hessiana, y con $p = 0.999$ cada ejemplo aporta $0.000999$.", "Correcto. Aunque en esa hoja hubiera errores (ejemplos con $y = 0$), el árbol de esta ronda no puede aislarlos. Es una de las razones por las que, con clases desequilibradas, se baja `min_child_weight`.", "`gamma` no interviene: el corte se descarta antes, por la hessiana de los hijos.", String.raw`Los pesos serían $-G_L/(H_L + \lambda)$ y $-G_R/(H_R + \lambda)$, en general no nulos; el problema es que el corte no se permite.`]} explanation="Cuanto más seguro está el modelo, menos hessiana aporta cada ejemplo. `min_child_weight` actúa como un mínimo de información de segundo orden, no de tamaño." />
+
+<Quiz id="que-cambia-el-arbol" title="Qué cambia la estructura" difficulty={2} question="Con los $g_i$ y $h_i$ de una ronda ya calculados, ¿qué parámetros pueden cambiar la **estructura** del árbol que se construye en esa ronda (sus cortes, no solo sus pesos)?" options={[String.raw`$\lambda$ (reg_lambda)`, String.raw`$\gamma$ (gamma)`, String.raw`$\eta$ (eta)`, "`min_child_weight`", String.raw`$\alpha$ (reg_alpha)`]} answer={[0, 1, 3, 4]} optionNotes={["Sí: aparece en el denominador de cada término de la ganancia y cambia qué corte gana (lo viste en el barrido).", "Sí: decide qué cortes sobreviven a la poda.", String.raw`No: $\eta$ multiplica los pesos después de construir el árbol. Cambia los $g_i$ y $h_i$ de las rondas siguientes, pero no el árbol de esta.`, "Sí: veta los cortes que dejan poca hessiana en un hijo.", String.raw`Sí: la ganancia usa $\operatorname{T}_\alpha(G)^2$, así que un hijo con $\abs{G} \le \alpha$ no aporta nada.`]} explanation="Todo lo que entra en la ganancia o en sus restricciones cambia la estructura. $\\eta$ no entra: es un amortiguamiento del paso, como en el Newton amortiguado." />
+
+<Quiz id="cuantiles-cuadratica" title="Cuantiles ponderados con pérdida cuadrática" difficulty={2} question="Con `objective='reg:squarederror'`, ¿en qué se diferencian los candidatos de la búsqueda aproximada ponderados por la hessiana de los cuantiles simples de la variable?" options={["En nada: $h_i = 1$ para todos, así que la función de rango ponderada es la proporción de ejemplos por debajo de $z$.", String.raw`Se concentran donde los residuos $\abs{y_i - \hat y_i}$ son grandes.`, "Se concentran en los extremos de la variable.", String.raw`Dependen de $\lambda$: con $\lambda$ grande se reparten de forma uniforme en el rango.`]} answer={0} optionNotes={["Correcto. Por eso la documentación recomienda `hist` con hessiana constante: ponderar no aporta nada.", String.raw`Eso sería ponderar con $\abs{g_i}$, no con $h_i$. El boceto pondera por la curvatura, que en la cuadrática es constante.`, "Los cuantiles de cualquier tipo siguen a la masa (de ejemplos o de hessiana), no a los extremos.", String.raw`$\lambda$ no interviene en la función de rango; solo en la ganancia y en los pesos.`]} explanation="La ponderación por $h$ solo cambia algo cuando la hessiana varía entre ejemplos: en la logística, en Poisson o en una pérdida propia." />
+
+<ProofExercise id="peso-optimo" title="El peso óptimo y el valor de una estructura" difficulty={2} statement="Con la aproximación de segundo orden y $\Omega(f) = \gamma T + \tfrac12\lambda\norm{\vb{w}}^2$, si $H_j + \lambda > 0$ en todas las hojas, el peso óptimo es $w_j^* = -G_j/(H_j + \lambda)$ y el objetivo óptimo es $-\tfrac12\sum_j G_j^2/(H_j + \lambda) + \gamma T$." setup="Parte de $\sum_{i=1}^n \big[g_i f(\vb{x}_i) + \tfrac12 h_i f(\vb{x}_i)^2\big] + \gamma T + \tfrac12\lambda\sum_{j=1}^T w_j^2$, con $f(\vb{x}_i) = w_{q(\vb{x}_i)}$ y la estructura $q$ fija." steps={[
+  { prompt: "¿Cómo reorganizas la suma sobre los ejemplos?", options: [String.raw`Agrupo los ejemplos por hoja: en la hoja $j$, $f(\vb{x}_i) = w_j$, y queda $\sum_j \big[G_j w_j + \tfrac12(H_j + \lambda)w_j^2\big] + \gamma T$.`, String.raw`Derivo respecto a cada $f(\vb{x}_i)$ por separado y obtengo $f(\vb{x}_i) = -g_i/h_i$.`, String.raw`Sustituyo cada $g_i$ por la media de los $g$ de su hoja.`], answer: 0, optionNotes: [String.raw`Correcto: el término $\tfrac12\lambda w_j^2$ se junta con $\tfrac12 H_j w_j^2$ porque ambos son cuadráticos en el mismo $w_j$.`, String.raw`Los $f(\vb{x}_i)$ no son libres: todos los ejemplos de una hoja comparten el mismo $w_j$. Ese sería el paso de Newton por muestra, sin árbol.`, String.raw`No hace falta aproximar nada: la suma de $g_i w_j$ sobre la hoja es exactamente $G_j w_j$.`] },
+  { prompt: String.raw`Con $q$ fija, ¿qué problema queda?`, options: [String.raw`$T$ problemas de una variable independientes, cada uno una parábola estrictamente convexa porque $H_j + \lambda > 0$.`, String.raw`Un sistema lineal acoplado de $T$ ecuaciones, porque todas las hojas comparten $\lambda$.`, String.raw`Un problema no convexo, porque algunos $h_i$ pueden ser negativos.`], answer: 0, optionNotes: ["Correcto: cada $w_j$ aparece solo en su sumando, así que el mínimo de la suma es la suma de los mínimos.", String.raw`Compartir el valor de $\lambda$ no acopla las variables: ningún sumando contiene dos pesos distintos.`, String.raw`La hipótesis es $H_j + \lambda > 0$ para la suma de la hoja, que basta para la convexidad de cada parábola aunque algún $h_i$ suelto fuera negativo.`] },
+  { prompt: String.raw`¿Dónde está el mínimo de $\phi(w) = Gw + \tfrac12(H + \lambda)w^2$?`, options: [String.raw`$\phi'(w) = G + (H + \lambda)w = 0$, luego $w^* = -G/(H + \lambda)$.`, String.raw`$w^* = -G/H$, porque $\lambda$ solo penaliza y no cambia el punto crítico.`, String.raw`$w^* = G/(H + \lambda)$.`], answer: 0, optionNotes: [String.raw`Correcto, y es un mínimo porque $\phi'' = H + \lambda > 0$.`, String.raw`$\lambda$ sí cambia el punto crítico: suma $\lambda w$ a la derivada. $-G/H$ es el paso de Newton sin regularizar.`, String.raw`Signo cambiado: la derivada se anula en $-G/(H + \lambda)$.`] },
+  { prompt: String.raw`¿Cuánto vale $\phi(w^*)$?`, options: [String.raw`$G\big(-\tfrac{G}{H + \lambda}\big) + \tfrac12(H + \lambda)\tfrac{G^2}{(H + \lambda)^2} = -\tfrac{G^2}{H + \lambda} + \tfrac12\tfrac{G^2}{H + \lambda} = -\tfrac12\tfrac{G^2}{H + \lambda}$.`, String.raw`$-G^2/(H + \lambda)$, el término lineal evaluado en $w^*$.`, String.raw`$+\tfrac12 G^2/(H + \lambda)$, porque es una suma de cuadrados.`], answer: 0, optionNotes: [String.raw`Correcto. Sumando las hojas y el término $\gamma T$ se obtiene el valor de la estructura.`, "Falta el término cuadrático, que devuelve la mitad.", String.raw`El valor en el mínimo es negativo: $\phi(0) = 0$ y el mínimo está por debajo siempre que $G \neq 0$.`] }
+]} conclusion="Por tanto $w_j^* = -G_j/(H_j + \lambda)$ y $\tilde{\mathcal{L}}^{(t)}(q) = -\tfrac12\sum_j G_j^2/(H_j + \lambda) + \gamma T$. La ganancia de un corte es la diferencia de esta puntuación antes y después de partir una hoja." />
+
+<ProofExercise id="ganancia-signo" title="¿Puede un corte empeorar el objetivo?" difficulty={3} statement="Si $\lambda = 0$, $\gamma = 0$ y $H_L, H_R > 0$, la ganancia de cualquier corte es no negativa. Con $\lambda > 0$ puede ser negativa." setup="Con $\lambda = \gamma = 0$, la ganancia es $\tfrac12\big[G_L^2/H_L + G_R^2/H_R - (G_L + G_R)^2/(H_L + H_R)\big]$. Escribe $a = G_L$, $b = G_R$, $x = H_L$, $y = H_R$." steps={[
+  { prompt: String.raw`¿Qué desigualdad necesitas?`, options: [String.raw`$\dfrac{(a + b)^2}{x + y} \le \dfrac{a^2}{x} + \dfrac{b^2}{y}$ para $x, y > 0$.`, String.raw`$\abs{a + b} \le \abs{a} + \abs{b}$.`, String.raw`$\dfrac{(a + b)^2}{x + y} \ge \dfrac{a^2}{x} + \dfrac{b^2}{y}$, por convexidad de $t \mapsto t^2$.`], answer: 0, optionNotes: ["Correcto: es la forma de Engel (o de Sedrakyan) de la desigualdad de Cauchy-Schwarz.", String.raw`La desigualdad triangular da $(a + b)^2 \le (\abs{a} + \abs{b})^2$, pero no dice nada de los denominadores.`, String.raw`El sentido es el contrario; con $a = 1$, $b = -1$, $x = y = 1$: $0 \ge 2$ es falso.`] },
+  { prompt: "¿Cómo la demuestras?", options: [String.raw`Multiplico por $xy(x + y) > 0$: $(a^2 y + b^2 x)(x + y) - (a + b)^2 xy = a^2y^2 - 2abxy + b^2x^2 = (ay - bx)^2 \ge 0$.`, String.raw`Desarrollo $(a - b)^2 \ge 0$ y divido por $x + y$.`, String.raw`Aplico la desigualdad entre medias aritmética y geométrica a $a^2/x$ y $b^2/y$.`], answer: 0, optionNotes: ["Correcto: los términos $a^2xy$ y $b^2xy$ se cancelan y queda un cuadrado.", String.raw`$(a - b)^2 \ge 0$ no contiene los pesos $x, y$; con $x \ne y$ no lleva a la desigualdad.`, String.raw`AM-GM da una cota inferior de $a^2/x + b^2/y$ en función de $\abs{ab}/\sqrt{xy}$, que no es la que se necesita.`] },
+  { prompt: "¿Cuándo es la ganancia exactamente cero?", options: [String.raw`Cuando $ay = bx$, es decir, $G_L/H_L = G_R/H_R$: los dos hijos tendrían el mismo peso de Newton, y el corte no cambia nada.`, String.raw`Cuando $G_L = G_R$.`, String.raw`Nunca: con $\lambda = 0$ todo corte mejora estrictamente.`], answer: 0, optionNotes: ["Correcto: el corte solo mejora si separa ejemplos que piden pasos distintos.", String.raw`Con $H_L \ne H_R$, gradientes iguales dan pasos $-G/H$ distintos y la ganancia es positiva.`, "Si los dos hijos piden el mismo paso, partir no mejora nada: la ganancia es 0."] },
+  { prompt: String.raw`¿Qué ejemplo da ganancia negativa con $\lambda = 1$?`, options: [String.raw`$G_L = G_R = 1$, $H_L = H_R = 1$: $\tfrac12\big[\tfrac12 + \tfrac12 - \tfrac43\big] = -\tfrac16$.`, String.raw`$G_L = 1$, $G_R = -1$, $H_L = H_R = 1$.`, String.raw`$G_L = G_R = 0$, $H_L = H_R = 1$.`], answer: 0, optionNotes: [String.raw`Correcto. Los hijos piden el mismo paso, pero cada uno paga su propio $\lambda$ en el denominador: $1/(1 + 1)$ dos veces frente a $4/(2 + 1)$ una vez. Con $\lambda > 0$, partir encoge más los pesos, y si el corte no separa nada útil, sale a pérdidas.`, String.raw`Ahí la ganancia es $\tfrac12[\tfrac12 + \tfrac12 - 0] = \tfrac12 > 0$: los hijos piden pasos opuestos y el padre, ninguno.`, "Todo es cero: ganancia 0, no negativa."] }
+]} conclusion="Con $\lambda = \gamma = 0$, la ganancia es $\tfrac12(ay - bx)^2/(xy(x + y)) \ge 0$, nula solo si los dos hijos piden el mismo paso. Con $\lambda > 0$, cada hijo paga su propia regularización y un corte inútil puede empeorar el objetivo; XGBoost exige ganancia positiva, así que esos cortes nunca se hacen." />
+
+<CodeExercise id="corte-segundo-orden" title="El mejor corte de segundo orden con faltantes" difficulty={3} prompt="Implementa `split_gain(GL, HL, GR, HR, lam, gamma)`, que devuelva $\tfrac12\big[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - (G_L + G_R)^2/(H_L + H_R + \lambda)\big] - \gamma$, y `best_split_second_order(x, g, h, lam, gamma, min_child_weight)` para **una** variable `x` que puede contener `NaN`. Considera como umbrales los puntos medios entre valores presentes consecutivos distintos; los ejemplos con `x < umbral` van a la izquierda y los `NaN`, a la izquierda si `missing_left` es `True` y a la derecha si no. Un corte solo es válido si $H_L \ge$ `min_child_weight` y $H_R \ge$ `min_child_weight`. Devuelve `(gain, threshold, missing_left)` con la mayor ganancia (incluido el $-\gamma$) o `None` si no hay ningún corte válido con ganancia positiva. Recorre los valores presentes ordenados una sola vez por dirección (acumulados), sin evaluar cada partición desde cero. Los tests comparan con una búsqueda por fuerza bruta." starter={`import numpy as np
+
+def split_gain(GL, HL, GR, HR, lam, gamma):
+    # tu código
+    return 0.0
+
+def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
+    """Devuelve (gain, threshold, missing_left) o None."""
+    x, g, h = np.asarray(x, float), np.asarray(g, float), np.asarray(h, float)
+    presente = ~np.isnan(x)
+    # tu código: ordena los presentes, acumula G_L y H_L, y prueba las dos direcciones de los faltantes
+    return None`} tests={`import numpy as np
+
+def _bruta(x, g, h, lam, gamma, mcw):
+    pres = ~np.isnan(x)
+    vals = np.unique(x[pres])
+    best = None
+    for a, b in zip(vals[:-1], vals[1:]):
+        t = (a + b) / 2
+        for izq in (False, True):
+            L = np.where(np.isnan(x), izq, x < t)
+            HL, HR = h[L].sum(), h[~L].sum()
+            if HL < mcw or HR < mcw:
+                continue
+            GL, GR = g[L].sum(), g[~L].sum()
+            v = 0.5 * (GL**2 / (HL + lam) + GR**2 / (HR + lam) - (GL + GR)**2 / (HL + HR + lam)) - gamma
+            if best is None or v > best:
+                best = v
+    return best
+
+def _comprueba(x, g, h, lam, gamma, mcw, nombre):
+    r = best_split_second_order(x, g, h, lam, gamma, mcw)
+    ref = _bruta(x, g, h, lam, gamma, mcw)
+    if ref is None or ref <= 0:
+        assert r is None, f"{nombre}: no hay corte válido con ganancia positiva, pero devolviste {r}"
+        return
+    assert r is not None, f"{nombre}: devolviste None y la mejor ganancia es {ref:.6f}"
+    gain, t, izq = r
+    assert abs(gain - ref) < 1e-8 * max(1.0, abs(ref)), f"{nombre}: ganancia {gain:.8f}, la mejor es {ref:.8f}"
+    L = np.where(np.isnan(x), bool(izq), x < t)
+    HL, HR = h[L].sum(), h[~L].sum()
+    assert HL >= mcw - 1e-12 and HR >= mcw - 1e-12, f"{nombre}: el corte devuelto viola min_child_weight"
+    GL, GR = g[L].sum(), g[~L].sum()
+    v = 0.5 * (GL**2 / (HL + lam) + GR**2 / (HR + lam) - (GL + GR)**2 / (HL + HR + lam)) - gamma
+    assert abs(v - gain) < 1e-8 * max(1.0, abs(gain)), f"{nombre}: el umbral {t} y la dirección {izq} no producen la ganancia que devuelves"
+
+def test_split_gain():
+    "split_gain con valores conocidos"
+    assert abs(split_gain(3, 2, -1, 1, 1, 0.5) - 0.75) < 1e-12, f"esperaba 0.75, obtuve {split_gain(3, 2, -1, 1, 1, 0.5)}"
+    assert abs(split_gain(1, 1, 1, 1, 1, 0) + 1 / 6) < 1e-12, "con lambda > 0 la ganancia puede ser negativa: esperaba -1/6"
+
+def test_sin_faltantes():
+    "Sin NaN, en datos logísticos aleatorios"
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        n = rng.integers(5, 60)
+        x = np.round(rng.normal(size=n), 1)
+        p = rng.uniform(0.05, 0.95, n)
+        y = (rng.random(n) < 0.5).astype(float)
+        _comprueba(x, p - y, p * (1 - p), 1.0, 0.0, 0.0, "sin faltantes")
+
+def test_con_faltantes():
+    "Con NaN: hay que probar las dos direcciones"
+    rng = np.random.default_rng(1)
+    for _ in range(30):
+        n = rng.integers(6, 80)
+        x = np.round(rng.normal(size=n), 1)
+        y = (rng.random(n) < 0.5).astype(float)
+        x[(y == 1) & (rng.random(n) < 0.4)] = np.nan
+        p = rng.uniform(0.1, 0.9, n)
+        _comprueba(x, p - y, p * (1 - p), 0.5, 0.0, 0.0, "con faltantes")
+
+def test_min_child_weight_y_gamma():
+    "min_child_weight veta cortes y gamma puede dejar el nodo sin partir"
+    rng = np.random.default_rng(2)
+    for mcw, gamma in [(0.5, 0.0), (2.0, 0.0), (1.0, 0.3), (0.0, 50.0)]:
+        for _ in range(10):
+            n = 40
+            x = rng.normal(size=n)
+            x[rng.random(n) < 0.2] = np.nan
+            y = (rng.random(n) < 0.5).astype(float)
+            p = rng.uniform(0.05, 0.95, n)
+            _comprueba(x, p - y, p * (1 - p), 1.0, gamma, mcw, f"mcw={mcw}, gamma={gamma}")
+
+def test_sin_cortes():
+    "Todos los valores iguales o todos faltantes: None"
+    g, h = np.array([1.0, -1.0, 0.5]), np.ones(3)
+    assert best_split_second_order(np.array([2.0, 2.0, 2.0]), g, h) is None, "con un solo valor distinto no hay umbral"
+    assert best_split_second_order(np.array([np.nan, np.nan, np.nan]), g, h) is None, "sin valores presentes no hay umbral"
+`} solution={`import numpy as np
+
+def split_gain(GL, HL, GR, HR, lam, gamma):
+    return 0.5 * (GL**2 / (HL + lam) + GR**2 / (HR + lam) - (GL + GR)**2 / (HL + HR + lam)) - gamma
+
+def best_split_second_order(x, g, h, lam=1.0, gamma=0.0, min_child_weight=0.0):
+    x, g, h = np.asarray(x, float), np.asarray(g, float), np.asarray(h, float)
+    presente = ~np.isnan(x)
+    if presente.sum() < 2:
+        return None
+    G, H = g.sum(), h.sum()
+    o = np.argsort(x[presente], kind="stable")
+    xs = x[presente][o]
+    GL = np.cumsum(g[presente][o])[:-1]
+    HL = np.cumsum(h[presente][o])[:-1]
+    Gm, Hm = G - g[presente].sum(), H - h[presente].sum()   # faltantes
+    ok = xs[1:] > xs[:-1]
+    umbrales = (xs[:-1] + xs[1:]) / 2
+    mejor = None
+    for izq in (False, True):
+        gl = GL + (Gm if izq else 0.0)
+        hl = HL + (Hm if izq else 0.0)
+        gan = split_gain(gl, hl, G - gl, H - hl, lam, gamma)
+        valido = ok & (hl >= min_child_weight) & (H - hl >= min_child_weight)
+        if not valido.any():
+            continue
+        gan = np.where(valido, gan, -np.inf)
+        k = int(np.argmax(gan))
+        if mejor is None or gan[k] > mejor[0]:
+            mejor = (float(gan[k]), float(umbrales[k]), izq)
+    if mejor is None or mejor[0] <= 0:
+        return None
+    return mejor`} hints={[String.raw`Los faltantes solo intervienen a través de sus totales $G_m = G - \sum_{\text{presentes}} g_i$ y $H_m$: en la dirección izquierda se suman a $G_L$ y $H_L$ en todos los umbrales.`, "Tras ordenar los presentes, `np.cumsum(...)[:-1]` da $G_L$ y $H_L$ para el umbral entre la posición $i$ y la $i + 1$; descarta los umbrales entre valores repetidos.", "Aplica `min_child_weight` como máscara antes de tomar el máximo, y devuelve `None` si la mejor ganancia no es positiva."]} />
+
+<NumericExercise id="paso-newton-cuadratica" title="Newton con pérdida cuadrática" difficulty={1} question="Con pérdida cuadrática y $\lambda = 0$, una hoja tiene cuatro ejemplos con residuos $y_i - \hat y_i = 1, 3, -1, 5$. ¿Cuál es su peso óptimo?" answer={2} rtol={1e-9} hints={[String.raw`Con la cuadrática, $g_i = \hat y_i - y_i$ y $h_i = 1$.`]} solution="$G = -(1 + 3 - 1 + 5) = -8$ y $H = 4$, así que $w^* = 8/4 = 2$: la media de los residuos, como en un árbol de regresión. Con $\lambda = 1$ sería $8/5 = 1.6$, la media encogida hacia cero. Con la cuadrática, el paso de Newton y el de gradiente coinciden, porque la hessiana es constante." commonMistakes={{ "-2": String.raw`Signo: $g_i = \hat y_i - y_i$ es menos el residuo, y $w^* = -G/H$.`, "8": "Falta dividir por $H = 4$.", "1.6": String.raw`Esa sería la respuesta con $\lambda = 1$; aquí $\lambda = 0$.` }} />
+
+## Resumen
+
+<KeyIdea>XGBoost es boosting de Newton con un objetivo regularizado. Cada ronda aproxima la pérdida por su desarrollo de segundo orden, y entonces cada hoja es una parábola: su peso es $-G/(H + \lambda)$, un paso de Newton con amortiguamiento de Levenberg-Marquardt, y cada estructura tiene una puntuación cerrada, $-\tfrac12\sum G_j^2/(H_j + \lambda) + \gamma T$, de la que sale la ganancia de cada corte. Todo lo demás (cuantiles ponderados, dirección por defecto, bloques de columnas, caché, disco) es la ingeniería para evaluar esa ganancia sobre miles de millones de filas.</KeyIdea>
+
+- El objetivo es la pérdida más $\Omega(f) = \gamma T + \tfrac12\lambda\norm{\vb{w}}^2 + \alpha\norm{\vb{w}}_1$. Con la estructura fija, las hojas se desacoplan: $w_j^* = -G_j/(H_j + \lambda)$ (umbral suave en $G_j$ si $\alpha > 0$), siempre que $H_j + \lambda > 0$.
+- $\lambda$ encoge el paso de Newton por $H/(H + \lambda)$: mucho en hojas con poca hessiana (pocos datos o, en logística, predicciones extremas). En la hoja de ejemplo, $H = 0.1736$ y $\lambda = 1$ dejan el peso en $-1.551$ frente al paso sin regularizar de $-10.484$.
+- La ganancia de un corte es $\tfrac12[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)] - \gamma$. Con pérdida cuadrática y $\lambda = 0$ es la reducción de varianza de CART; con $\lambda = 0$ nunca es negativa, con $\lambda > 0$ puede serlo. La librería usa la escala sin $\tfrac12$: su `gamma` es $2\gamma$, y en `exact` poda al final mientras que en `hist` corta al crecer.
+- `min_child_weight` es una suma mínima de hessianas: cuenta ejemplos con la cuadrática y casi nada en las zonas en las que un clasificador está seguro.
+- La búsqueda aproximada propone unos $1/\eps$ candidatos por variable que reparten la hessiana, no los ejemplos, porque el árbol de la ronda es un ajuste por mínimos cuadrados ponderados con pesos $h_i$ (a los objetivos $-g_i/h_i$). Con la logística se concentran donde el modelo duda. Hoy, `approx` pondera con la hessiana en cada árbol y `hist`, el método por defecto, discretiza una vez.
+- La dirección por defecto se aprende recorriendo solo los valores presentes, dos veces, con los faltantes a cada lado: el coste es lineal en las entradas no nulas (más de 50 veces más rápido en Allstate-10K) y aprovecha la ausencia informativa. En una matriz dispersa, lo no guardado es faltante, no cero.
+- El sistema: columnas en bloques CSC preordenados (quita el $\log n$ de la búsqueda exacta), paralelismo por variable, búfer por hilo contra los fallos de caché (el doble de rápido en 10 millones de filas), bloques de $2^{16}$ filas, compresión (26 % a 29 %) y reparto en discos para trabajar fuera de memoria.
+- Una pérdida propia solo necesita $g$ y $h$ respecto al margen. Comprueba las dos con diferencias finitas, acota $h$ por abajo si la pérdida no es convexa (la focal con $\gamma_f = 2$ llega a $h = -0.0472$) y fija `base_score`, que con un objetivo propio vale 0.5 en el margen.

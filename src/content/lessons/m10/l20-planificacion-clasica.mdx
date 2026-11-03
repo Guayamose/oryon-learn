@@ -1,0 +1,1538 @@
+---
+lesson: m10-l20
+status: completa
+---
+
+import BlocksWorldPlanner from '@/widgets/m10/l20/BlocksWorldPlanner';
+import GroundingExplosion from '@/widgets/m10/l20/GroundingExplosion';
+import RelaxedPlanningGraph from '@/widgets/m10/l20/RelaxedPlanningGraph';
+import LandmarkGraph from '@/widgets/m10/l20/LandmarkGraph';
+
+## Motivación: un solucionador que no sabe nada del problema
+
+En las lecciones de búsqueda resolviste el 8-puzzle y el 15-puzzle con <Ref to="m10.a-star">A*</Ref> y heurísticas que tú mismo diseñaste: la distancia Manhattan, las <Ref to="m10.pattern-database">bases de patrones</Ref>. Cada problema nuevo pedía un modelo nuevo (qué es un estado, qué acciones hay) y una heurística nueva. La planificación automática da la vuelta a ese reparto del trabajo. Un **planificador independiente del dominio** recibe una descripción declarativa del mundo (qué hechos puede haber, qué acciones existen, qué exige y qué cambia cada una) y un problema concreto (dónde estás y qué quieres), y devuelve una secuencia de acciones. No sabe nada de bloques, camiones ni robots: todo lo que usa, heurística incluida, lo deriva **automáticamente** de la descripción.
+
+Es la misma apuesta que la de los solvers SAT y SMT de las lecciones anteriores: un motor general, muy optimizado, al que se le entrega un modelo. La diferencia es que aquí el modelo describe acciones que transforman estados, y la pregunta es cómo llegar. La idea central de la lección, y la que explica los planificadores que dominan el área desde finales de los noventa (HSP, FF, Fast Downward, LAMA), es que una buena heurística sale de **resolver una versión relajada del problema** que el propio planificador construye leyendo la descripción: la misma idea de los <Ref to="m10.relaxed-problem-heuristic">problemas relajados</Ref>, pero automatizada.
+
+Hoy estos planificadores son el componente simbólico de muchos sistemas: deciden la secuencia de tareas en robótica antes de que un planificador de movimiento la ejecute, validan o reparan planes propuestos por modelos de lenguaje (el esquema <Ref to="m10.llm-modulo-planning">LLM-Modulo</Ref>, en la última lección del tema) y sirven de referencia para medir si un agente planifica de verdad.
+
+### El modelo clásico y sus hipótesis
+
+<Definition title="Modelo de planificación clásica">
+Un **modelo de estados** es una tupla $\langle S, s_0, S_G, A, f, c \rangle$ con un conjunto finito de estados $S$, un estado inicial conocido $s_0 \in S$, un conjunto de estados meta $S_G \subseteq S$, acciones aplicables $A(s)$ en cada estado, una función de transición determinista $f(a, s) \in S$ para $a \in A(s)$ y costes $c(a) \ge 0$. Un **plan** es una secuencia $a_1, \dots, a_n$ con $a_i \in A(s_{i-1})$, $s_i = f(a_i, s_{i-1})$ y $s_n \in S_G$; su coste es $\sum_i c(a_i)$ y es **óptimo** si ningún plan cuesta menos.
+</Definition>
+
+Es exactamente el espacio de estados de la <Ref to="m10.state-space-problem">formulación de un problema de búsqueda</Ref>. Las hipótesis que lo hacen «clásico» son fuertes, y conviene tenerlas a la vista porque cada una que se rompe da lugar a otra rama de la disciplina:
+
+- **Conocimiento completo:** el estado inicial se conoce entero y no hace falta observar nada durante la ejecución.
+- **Acciones deterministas:** cada acción tiene un único resultado.
+- **Mundo estático:** nada cambia salvo por las acciones del agente.
+- **Metas de alcanzabilidad:** se trata de llegar a un estado de $S_G$, no de mantener una condición ni de maximizar una recompensa acumulada.
+- **Tiempo implícito:** las acciones son instantáneas y se ejecutan una detrás de otra.
+
+Si las acciones tienen resultados probabilísticos, el modelo pasa a ser un <Ref to="m22.markov-decision-process">proceso de decisión de Markov</Ref>; si además no ves el estado, un <Ref to="m22.pomdp">POMDP</Ref>. La lección siguiente repasa otras salidas del modelo clásico (planificación temporal, HTN, no determinismo). Aquí nos quedamos dentro, que es donde están las ideas que luego se reutilizan fuera.
+
+## Intuición: un planificador del mundo de bloques
+
+El mundo de bloques es el banco de pruebas histórico de la planificación: bloques sobre una mesa, un brazo que coge el bloque de arriba de una torre y lo deja en la mesa o sobre otra torre. Antes de formalizar nada, juega con un planificador completo. Está escrito con las mismas definiciones que vas a implementar en las celdas de la lección: estados como conjuntos de hechos, acciones con precondiciones y efectos, y cuatro heurísticas que el planificador calcula sin saber que trabaja con bloques.
+
+<Figure title="Planificador del mundo de bloques" interactive caption="Arriba defines el estado inicial y el objetivo arrastrando bloques (o tocando un bloque y después su destino). El planificador resuelve con A$^*$ o con búsqueda voraz y con las cuatro heurísticas a la vez: la tabla compara los nodos expandidos, la longitud del plan y el tiempo, y en rojo marca los planes más largos que el óptimo. El reproductor ejecuta el plan de la heurística elegida y, debajo, el grafo de búsqueda coloca cada nodo expandido según su profundidad, con el camino del plan en color. Empieza por «Dos torres en una»: compara cuántos nodos expande A$^*$ con la heurística ciega y con $h_{\text{FF}}$, y fíjate en qué heurística le hace devolver a A$^*$ un plan más largo que el óptimo. Después carga la anomalía de Sussman y prueba a desordenar tú los bloques.">
+  <BlocksWorldPlanner client:visible />
+</Figure>
+
+Tres cosas que la figura deja ver y que el resto de la lección explica:
+
+1. **Las heurísticas derivadas del dominio funcionan.** Con seis bloques la búsqueda ciega expande miles de estados; con $h_{\text{FF}}$, unas decenas. Nadie le ha dicho al planificador qué significa «estar bien colocado».
+2. **No todas son admisibles.** Con $h_{\text{add}}$, A* puede devolver un plan más largo que el óptimo. A* solo garantiza optimalidad con heurísticas que nunca sobrestiman, y veremos que $h_{\text{add}}$ y $h_{\text{FF}}$ sí sobrestiman.
+3. **Las submetas interfieren.** En la anomalía de Sussman la meta es «$a$ sobre $b$ y $b$ sobre $c$». Si colocas primero $a$ sobre $b$, para poner $b$ sobre $c$ tienes que deshacerlo; si colocas primero $b$ sobre $c$, el bloque $a$ queda enterrado bajo $c$. El plan óptimo intercala las dos submetas. Este ejemplo, conocido como anomalía de Sussman, enterró en los años setenta la idea de planificar resolviendo las submetas una a una.
+
+## STRIPS: estados como conjuntos de hechos
+
+STRIPS (*Stanford Research Institute Problem Solver*) lo presentaron Richard Fikes y Nils Nilsson en 1971 para el robot Shakey del SRI. Su aportación duradera no fue el algoritmo de búsqueda, sino la **representación**.
+
+<Definition title="Tarea STRIPS">
+Una <Concept id="m10.strips-representation">tarea STRIPS</Concept> es una tupla $\Pi = \langle F, O, I, G \rangle$ donde $F$ es un conjunto finito de **átomos** (hechos proposicionales), $I \subseteq F$ es el estado inicial, $G \subseteq F$ es la meta y $O$ es un conjunto de **operadores** $o = \langle \mathrm{pre}(o), \mathrm{add}(o), \mathrm{del}(o) \rangle$ con $\mathrm{pre}(o), \mathrm{add}(o), \mathrm{del}(o) \subseteq F$ y coste $c(o) \ge 0$ (1 si no se dice otra cosa).
+
+- Un **estado** es un conjunto $s \subseteq F$: los átomos ciertos. Los que no están son falsos (hipótesis del mundo cerrado).
+- $o$ es **aplicable** en $s$ si $\mathrm{pre}(o) \subseteq s$, y entonces el estado resultante es
+$$
+s[o] = (s \setminus \mathrm{del}(o)) \cup \mathrm{add}(o).
+$$
+- Un **plan** es una secuencia $\pi = o_1, \dots, o_n$ aplicable en orden desde $I$ con $G \subseteq I[o_1]\cdots[o_n]$. El coste de un plan óptimo desde $s$ es $h^*(s)$, con $h^*(s) = \infty$ si no hay plan.
+</Definition>
+
+El modelo de estados inducido tiene $S \subseteq 2^F$, $s_0 = I$, $S_G = \{s : G \subseteq s\}$ y $f(o, s) = s[o]$, así que hay a lo sumo $2^{\abs{F}}$ estados: un número de átomos razonable ya describe un espacio astronómico. La fórmula de $s[o]$ borra primero y añade después; si un átomo está a la vez en $\mathrm{add}(o)$ y en $\mathrm{del}(o)$, gana el añadido, que es la semántica de PDDL. En lo que sigue supondremos sin pérdida de generalidad que $\mathrm{add}(o) \cap \mathrm{del}(o) = \emptyset$ (basta quitar de $\mathrm{del}(o)$ lo que también se añade).
+
+<Example title="El mundo de bloques en STRIPS">
+Con los átomos $\mathit{on}(x, y)$, $\mathit{ontable}(x)$, $\mathit{clear}(x)$ (nada encima de $x$), $\mathit{holding}(x)$ y $\mathit{handempty}$, hay cuatro esquemas de operador. Por ejemplo, para cada par de bloques $x, y$:
+
+$$
+\begin{aligned}
+\mathit{unstack}(x, y):\quad & \mathrm{pre} = \{\mathit{on}(x, y), \mathit{clear}(x), \mathit{handempty}\},\\
+& \mathrm{add} = \{\mathit{holding}(x), \mathit{clear}(y)\},\quad \mathrm{del} = \{\mathit{on}(x, y), \mathit{clear}(x), \mathit{handempty}\}.
+\end{aligned}
+$$
+
+$\mathit{stack}(x, y)$ hace lo contrario y $\mathit{pick\text{-}up}(x)$, $\mathit{put\text{-}down}(x)$ hacen lo mismo con la mesa. La anomalía de Sussman es
+
+$$
+\begin{aligned}
+I &= \{\mathit{on}(c, a), \mathit{ontable}(a), \mathit{ontable}(b),\\
+&\qquad \mathit{clear}(c), \mathit{clear}(b), \mathit{handempty}\},\\
+G &= \{\mathit{on}(a, b), \mathit{on}(b, c)\}.
+\end{aligned}
+$$
+
+La meta es parcial: no dice nada de la mesa ni del brazo, y cualquier estado que contenga esos dos átomos vale.
+</Example>
+
+### Cómo esquiva STRIPS el problema del marco
+
+En el cálculo de situaciones, describir una acción obliga a decir también todo lo que **no** cambia: es el <Ref to="m10.situation-calculus-frame-problem">problema del marco</Ref>, que se resuelve con axiomas de estado sucesor. STRIPS lo evita por construcción. El estado es una base de datos de hechos y una acción es una actualización que solo toca lo que nombra: todo átomo que no está en $\mathrm{add}(o)$ ni en $\mathrm{del}(o)$ conserva su valor. Esta **hipótesis de STRIPS** es lo que hace que la fórmula $s[o]$ quepa en una línea.
+
+El precio es expresivo. No hay efectos indirectos (si mueves un maletín, lo que va dentro no se mueve salvo que la acción lo diga), no hay disyunciones ni desconocimiento en el estado (cada átomo es cierto o falso) y las precondiciones son conjunciones de átomos positivos. Las extensiones de PDDL que vienen a continuación relajan algunas de estas restricciones, y casi siempre se compilan de vuelta a algo muy parecido a STRIPS antes de buscar.
+
+## PDDL y grounding
+
+### El lenguaje
+
+PDDL (*Planning Domain Definition Language*) lo definieron Drew McDermott y colaboradores en 1998 para la primera competición internacional de planificación (AIPS-98), y desde entonces es el formato común de todas las competiciones (IPC). Separa dos ficheros:
+
+- El **dominio**: tipos, predicados y **esquemas de acción** con parámetros. Es reutilizable.
+- El **problema**: los objetos concretos, el estado inicial y la meta.
+
+Este es el mundo de bloques en PDDL, que reaparece en la primera celda:
+
+```lisp
+(:action unstack :parameters (?x ?y)
+  :precondition (and (on ?x ?y) (clear ?x) (handempty))
+  :effect (and (holding ?x) (clear ?y)
+               (not (clear ?x)) (not (handempty)) (not (on ?x ?y))))
+```
+
+Un átomo negado en `:effect` va a la lista de borrados y uno afirmado, a la de añadidos. Sobre ese núcleo STRIPS, PDDL añade, declarándolas en `:requirements`:
+
+- **Tipos** (`:typing`): `?t - truck` restringe un parámetro a los objetos de un tipo, con jerarquía (`truck airplane - vehicle`).
+- **Igualdad y precondiciones negativas** (`:equality`, `:negative-preconditions`): `(not (= ?x ?y))`.
+- **Efectos condicionales y universales** (`:conditional-effects`): `(forall (?o - objeto) (when (dentro ?o) (and (en ?o ?hasta) (not (en ?o ?desde)))))` mueve todo lo que hay en el maletín. Se pueden eliminar desdoblando la acción según qué condiciones se cumplen, pero con $k$ efectos condicionales independientes salen $2^k$ acciones; por eso los buenos planificadores los tratan directamente.
+- **Costes de acción** (`:action-costs`, usados desde la IPC de 2008): una función `total-cost` que la métrica minimiza.
+
+Versiones posteriores (PDDL2.1 de Fox y Long, 2003, y sucesoras) añadieron variables numéricas, acciones durativas y preferencias; quedan fuera del modelo clásico. Aquí, y en las celdas, usamos el fragmento que formaliza la definición de STRIPS con tipos e igualdad: <Concept id="m10.pddl">PDDL y su grounding</Concept>, que es lo que viene ahora.
+
+### Grounding: de esquemas a acciones
+
+Un planificador no busca con esquemas sino con acciones concretas. **Instanciar** (*grounding*) es sustituir cada parámetro por un objeto de su tipo. Si un esquema tiene parámetros $x_1, \dots, x_k$ de tipos $T_1, \dots, T_k$ y $D(T)$ son los objetos de tipo $T$, produce
+
+$$
+\prod_{i=1}^{k} \abs{D(T_i)}
+$$
+
+acciones instanciadas, y sin tipos, $\abs{\text{objetos}}^k$. Es polinómico en el número de objetos pero exponencial en la **aridad**, y en dominios reales eso son millones de acciones, casi todas imposibles: un camión que conduce entre dos ciudades sin carretera, un paquete cargado en un avión que nunca aterriza donde está el paquete.
+
+La poda estándar es la **alcanzabilidad relajada**: se parte del estado inicial y se van añadiendo los efectos positivos de toda acción cuyas precondiciones ya se han alcanzado, ignorando los borrados, hasta un punto fijo. Solo se instancian las acciones que se disparan en ese proceso. Las precondiciones sobre **predicados estáticos** (los que ninguna acción modifica, como `in-city` o `carretera`) se comprueban contra el estado inicial y desaparecen de la tarea.
+
+<Theorem title="La poda por alcanzabilidad relajada es segura">
+Sea $R \subseteq F$ el conjunto de átomos alcanzados por el punto fijo relajado desde $I$. Todo estado alcanzable desde $I$ está contenido en $R$, y toda acción aplicable en algún estado alcanzable tiene $\mathrm{pre}(o) \subseteq R$. En particular, ninguna acción de ningún plan se pierde al instanciar solo las que el punto fijo dispara.
+</Theorem>
+
+<Proof>
+Por inducción sobre la longitud del camino. $I \subseteq R$. Si $s \subseteq R$ y $o$ es aplicable en $s$, entonces $\mathrm{pre}(o) \subseteq s \subseteq R$, así que el punto fijo dispara $o$ y añade $\mathrm{add}(o)$ a $R$; por tanto $s[o] = (s \setminus \mathrm{del}(o)) \cup \mathrm{add}(o) \subseteq R$.
+</Proof>
+
+La implicación es en un solo sentido: $R$ es una sobreaproximación y sobreviven acciones inútiles. En el mundo de bloques sin igualdad, $\mathit{stack}(b, b)$ necesita $\mathit{holding}(b)$ y $\mathit{clear}(b)$, que nunca son ciertos a la vez pero sí son alcanzables por separado, así que el punto fijo la conserva. Fast Downward implementa esta exploración como un programa lógico: cada esquema es una regla cuyo cuerpo son sus precondiciones y el punto fijo es la evaluación de un programa Datalog (Helmert, 2009), con las técnicas de <Ref to="m10.datalog-seminaive">evaluación seminaive</Ref> que ya conoces.
+
+### Implementación: un lector de PDDL y un grounder
+
+La primera celda lee un subconjunto de PDDL (STRIPS con tipos y desigualdades) a listas anidadas y de ahí a esquemas.
+
+```python run title="Un lector de PDDL"
+import re
+
+def leer_sexpr(texto):
+    """Texto PDDL -> listas anidadas de símbolos (sin comentarios, en minúsculas)."""
+    texto = re.sub(r";[^\n]*", "", texto).lower()
+    pila = [[]]
+    for ficha in re.findall(r"[()]|[^\s()]+", texto):
+        if ficha == "(":
+            pila.append([])
+        elif ficha == ")":
+            hecho = pila.pop()
+            pila[-1].append(hecho)
+        else:
+            pila[-1].append(ficha)
+    assert len(pila) == 1, "paréntesis desequilibrados"
+    return pila[0][0]
+
+def lista_tipada(xs):
+    """['?x', '?y', '-', 'bloque', '?z'] -> [('?x', 'bloque'), ('?y', 'bloque'), ('?z', 'object')]"""
+    res, pendientes, i = [], [], 0
+    while i < len(xs):
+        if xs[i] == "-":
+            res += [(v, xs[i + 1]) for v in pendientes]
+            pendientes, i = [], i + 2
+        else:
+            pendientes.append(xs[i])
+            i += 1
+    return res + [(v, "object") for v in pendientes]
+
+def conjuncion(e):
+    """(and a (not b) ...) -> [(True, a), (False, b), ...]"""
+    if not e:
+        return []
+    if e[0] == "and":
+        return [x for sub in e[1:] for x in conjuncion(sub)]
+    if e[0] == "not":
+        return [(False, tuple(e[1]))]
+    return [(True, tuple(e))]
+
+class Esquema:
+    def __init__(self, nombre, params, pre, efecto):
+        self.nombre, self.params = nombre, params
+        self.pre = [a for pos, a in pre if pos]
+        self.distintos = [(a[1], a[2]) for pos, a in pre if not pos and a[0] == "="]
+        assert all(pos or a[0] == "=" for pos, a in pre), "este lector solo admite (not (= ?x ?y)) como negación"
+        self.add = [a for pos, a in efecto if pos]
+        self.dele = [a for pos, a in efecto if not pos]
+
+def leer_dominio(texto):
+    d = leer_sexpr(texto)
+    dom = {"nombre": d[1][1], "tipos": {}, "constantes": {}, "esquemas": []}
+    for sec in d[2:]:
+        if sec[0] == ":types":
+            dom["tipos"].update(dict(lista_tipada(sec[1:])))
+        elif sec[0] == ":constants":
+            dom["constantes"] = dict(lista_tipada(sec[1:]))
+        elif sec[0] == ":action":
+            campos = dict(zip(sec[2::2], sec[3::2]))
+            dom["esquemas"].append(Esquema(sec[1], lista_tipada(campos.get(":parameters", [])),
+                                           conjuncion(campos.get(":precondition", [])),
+                                           conjuncion(campos.get(":effect", []))))
+    return dom
+
+def leer_problema(texto):
+    p = leer_sexpr(texto)
+    prob = {"objetos": {}, "init": set(), "meta": []}
+    for sec in p[2:]:
+        if sec[0] == ":objects":
+            prob["objetos"] = dict(lista_tipada(sec[1:]))
+        elif sec[0] == ":init":
+            prob["init"] = {tuple(a) for a in sec[1:]}
+        elif sec[0] == ":goal":
+            prob["meta"] = [a for _, a in conjuncion(sec[1])]
+    return prob
+
+BLOQUES = """
+(define (domain blocksworld)
+  (:requirements :strips)
+  (:predicates (on ?x ?y) (ontable ?x) (clear ?x) (handempty) (holding ?x))
+  (:action pick-up :parameters (?x)
+    :precondition (and (clear ?x) (ontable ?x) (handempty))
+    :effect (and (not (ontable ?x)) (not (clear ?x)) (not (handempty)) (holding ?x)))
+  (:action put-down :parameters (?x)
+    :precondition (holding ?x)
+    :effect (and (not (holding ?x)) (clear ?x) (handempty) (ontable ?x)))
+  (:action stack :parameters (?x ?y)
+    :precondition (and (holding ?x) (clear ?y))
+    :effect (and (not (holding ?x)) (not (clear ?y)) (clear ?x) (handempty) (on ?x ?y)))
+  (:action unstack :parameters (?x ?y)
+    :precondition (and (on ?x ?y) (clear ?x) (handempty))
+    :effect (and (holding ?x) (clear ?y) (not (clear ?x)) (not (handempty)) (not (on ?x ?y)))))
+"""
+
+SUSSMAN = """
+(define (problem sussman) (:domain blocksworld)
+  (:objects a b c)
+  (:init (on c a) (ontable a) (ontable b) (clear c) (clear b) (handempty))
+  (:goal (and (on a b) (on b c))))
+"""
+
+dom_bw = leer_dominio(BLOQUES)
+for e in dom_bw["esquemas"]:
+    print(f"{e.nombre:9s} params={[v for v, _ in e.params]}  pre={e.pre}  add={e.add}  del={e.dele}")
+print(leer_problema(SUSSMAN))
+```
+
+La segunda instancia con poda por alcanzabilidad. La función `casar` es una unión al estilo Datalog: recorre las precondiciones del esquema, empezando por el predicado con menos hechos alcanzados, y va ligando variables contra los hechos ya alcanzados. Los parámetros que no aparecen en ninguna precondición se recorren por su tipo. La celda define también los dominios del resto de la lección (logística de la IPC-1998 con tipos, gripper) y comprueba un **modelo de conteo** cerrado contra el grounding real.
+
+```python run title="Grounding con poda por alcanzabilidad"
+import itertools, math, random, tracemalloc
+from collections import defaultdict
+
+def objetos_de_tipo(dom, prob):
+    def es_subtipo(t, s):
+        while t != s and t in dom["tipos"]:
+            t = dom["tipos"][t]
+        return t == s or s == "object"
+    objs = {**dom["constantes"], **prob["objetos"]}
+    tipos = set(dom["tipos"]) | set(dom["tipos"].values()) | set(objs.values()) | {"object"}
+    return {t: sorted(o for o, to in objs.items() if es_subtipo(to, t)) for t in tipos}
+
+def acciones_ingenuas(dom, prob):
+    """Instancias de cada esquema sin ninguna poda: el producto de los dominios de sus parámetros."""
+    por_tipo = objetos_de_tipo(dom, prob)
+    return {e.nombre: math.prod(len(por_tipo[t]) for _, t in e.params) for e in dom["esquemas"]}
+
+class Accion:
+    __slots__ = ("nombre", "pre", "add", "dele", "coste")
+    def __init__(self, nombre, pre, add, dele, coste=1):
+        self.nombre, self.pre, self.add, self.dele, self.coste = nombre, pre, add, dele, coste
+    def __repr__(self):
+        return self.nombre
+
+class Tarea:
+    """Tarea STRIPS instanciada: átomos, estado inicial, meta y acciones, con índices para las heurísticas."""
+    def __init__(self, atomos, init, meta, acciones):
+        self.atomos, self.init, self.meta, self.acciones = atomos, init, meta, acciones
+        self.consumidores = defaultdict(list)    # átomo -> acciones que lo piden
+        self.logradores = defaultdict(list)      # átomo -> acciones que lo añaden
+        for a in acciones:
+            for p in a.pre:
+                self.consumidores[p].append(a)
+            for p in a.add:
+                self.logradores[p].append(a)
+        self.sin_pre = [a for a in acciones if not a.pre]
+
+def sustituir(atomo, b):
+    return tuple(b.get(x, x) for x in atomo)
+
+def grounding(dom, prob):
+    """Instancia solo las acciones alcanzables en la relajación de borrados (punto fijo al estilo Datalog)."""
+    por_tipo = objetos_de_tipo(dom, prob)
+    dinamicos = {a[0] for e in dom["esquemas"] for a in e.add + e.dele}
+    alcanzado = set(prob["init"])
+    indice = defaultdict(list)                   # predicado -> hechos alcanzados, en orden de llegada
+    for a in sorted(alcanzado):
+        indice[a[0]].append(a)
+    instancias = {}
+    cambio = True
+    while cambio:
+        cambio = False
+        for e in dom["esquemas"]:
+            tipo = dict(e.params)
+            pre = sorted(e.pre, key=lambda a: len(indice[a[0]]))   # primero los predicados con menos hechos
+            def casar(i, b):
+                if i == len(pre):                                  # parámetros que no salen en la precondición
+                    libres = [v for v, _ in e.params if v not in b]
+                    for vals in itertools.product(*(por_tipo[tipo[v]] for v in libres)):
+                        yield {**b, **dict(zip(libres, vals))}
+                    return
+                patron = pre[i]
+                for hecho in indice[patron[0]]:
+                    nb = dict(b)
+                    if len(hecho) == len(patron) and all(
+                            (nb.setdefault(x, y) == y and y in por_tipo[tipo[x]]) if x.startswith("?") else x == y
+                            for x, y in zip(patron[1:], hecho[1:])):
+                        yield from casar(i + 1, nb)
+            for b in list(casar(0, {})):
+                if any(b[x] == b[y] for x, y in e.distintos):
+                    continue
+                clave = (e.nombre,) + tuple(b[v] for v, _ in e.params)
+                if clave in instancias:
+                    continue
+                instancias[clave] = (e, b)
+                for a in e.add:
+                    g = sustituir(a, b)
+                    if g not in alcanzado:
+                        alcanzado.add(g); indice[g[0]].append(g); cambio = True
+    acciones = []
+    for clave, (e, b) in instancias.items():
+        pre = frozenset(sustituir(a, b) for a in e.pre if a[0] in dinamicos)   # los estáticos ya se cumplen
+        add = frozenset(sustituir(a, b) for a in e.add)
+        dele = frozenset(sustituir(a, b) for a in e.dele) - add               # si se borra y se añade, gana el añadido
+        acciones.append(Accion("(" + " ".join(clave) + ")", pre, add, dele))
+    atomos = {a for a in alcanzado if a[0] in dinamicos}
+    init = frozenset(a for a in prob["init"] if a[0] in dinamicos)
+    return Tarea(atomos, init, frozenset(prob["meta"]), acciones)
+
+def tarea_de(dominio, problema):
+    dom, prob = leer_dominio(dominio), leer_problema(problema)
+    return dom, prob, grounding(dom, prob)
+
+# --- generadores de problemas ---
+def torres_aleatorias(bloques, rnd):
+    torres = []
+    for b in rnd.sample(bloques, len(bloques)):
+        i = rnd.randrange(len(torres) + 1)
+        if i == len(torres):
+            torres.append([b])
+        else:
+            torres[i].append(b)
+    return torres
+
+def hechos_torres(torres):
+    hs = []
+    for t in torres:
+        hs += [f"(ontable {t[0]})"] + [f"(on {x} {y})" for y, x in zip(t, t[1:])] + [f"(clear {t[-1]})"]
+    return hs
+
+def problema_bloques(n, semilla):
+    rnd = random.Random(semilla)
+    bs = [f"b{i}" for i in range(1, n + 1)]
+    ini, fin = torres_aleatorias(bs, rnd), torres_aleatorias(bs, rnd)
+    meta = [h for h in hechos_torres(fin) if h.startswith("(on")]
+    return f"""(define (problem bw-{n}-{semilla}) (:domain blocksworld) (:objects {' '.join(bs)})
+  (:init {' '.join(hechos_torres(ini))} (handempty)) (:goal (and {' '.join(meta)})))"""
+
+LOGISTICA = """
+(define (domain logistics)
+  (:requirements :strips :typing)
+  (:types truck airplane - vehicle  package vehicle - physobj
+          airport location - place  city place physobj - object)
+  (:predicates (in-city ?loc - place ?city - city) (at ?obj - physobj ?loc - place)
+               (in ?pkg - package ?veh - vehicle) (same-city ?a ?b - place))
+  (:action load-truck :parameters (?pkg - package ?truck - truck ?loc - place)
+    :precondition (and (at ?truck ?loc) (at ?pkg ?loc))
+    :effect (and (not (at ?pkg ?loc)) (in ?pkg ?truck)))
+  (:action load-airplane :parameters (?pkg - package ?airplane - airplane ?loc - place)
+    :precondition (and (at ?pkg ?loc) (at ?airplane ?loc))
+    :effect (and (not (at ?pkg ?loc)) (in ?pkg ?airplane)))
+  (:action unload-truck :parameters (?pkg - package ?truck - truck ?loc - place)
+    :precondition (and (at ?truck ?loc) (in ?pkg ?truck))
+    :effect (and (not (in ?pkg ?truck)) (at ?pkg ?loc)))
+  (:action unload-airplane :parameters (?pkg - package ?airplane - airplane ?loc - place)
+    :precondition (and (in ?pkg ?airplane) (at ?airplane ?loc))
+    :effect (and (not (in ?pkg ?airplane)) (at ?pkg ?loc)))
+  (:action drive-truck :parameters (?truck - truck ?loc-from - place ?loc-to - place ?city - city)
+    :precondition (and (at ?truck ?loc-from) (in-city ?loc-from ?city) (in-city ?loc-to ?city))
+    :effect (and (not (at ?truck ?loc-from)) (at ?truck ?loc-to)))
+  (:action fly-airplane :parameters (?airplane - airplane ?loc-from - airport ?loc-to - airport)
+    :precondition (at ?airplane ?loc-from)
+    :effect (and (not (at ?airplane ?loc-from)) (at ?airplane ?loc-to))))
+"""
+
+def problema_logistica(C, L, P, A, semilla):
+    """C ciudades con L lugares (el primero es su aeropuerto), un camión por ciudad, P paquetes y A aviones."""
+    rnd = random.Random(semilla)
+    objs, init, lugares = [], [], []
+    for c in range(1, C + 1):
+        locs = [f"ap{c}"] + [f"l{c}-{j}" for j in range(1, L)]
+        objs += [f"c{c} - city", f"t{c} - truck", f"ap{c} - airport"] + [f"{l} - location" for l in locs[1:]]
+        init += [f"(in-city {l} c{c})" for l in locs] + [f"(same-city {l} {m})" for l in locs for m in locs]
+        init.append(f"(at t{c} {rnd.choice(locs)})")
+        lugares += locs
+    for a in range(1, A + 1):
+        objs.append(f"a{a} - airplane")
+        init.append(f"(at a{a} ap{rnd.randint(1, C)})")
+    meta = []
+    for p in range(1, P + 1):
+        o, d = rnd.sample(lugares, 2)
+        objs.append(f"p{p} - package")
+        init.append(f"(at p{p} {o})")
+        meta.append(f"(at p{p} {d})")
+    return f"""(define (problem log-{C}-{L}-{P}-{A}-{semilla}) (:domain logistics) (:objects {' '.join(objs)})
+  (:init {' '.join(init)}) (:goal (and {' '.join(meta)})))"""
+
+# la misma logística con drive-truck de 3 parámetros: la relación estática same-city sustituye a ?city
+LOGISTICA3 = LOGISTICA.replace(
+    """(:action drive-truck :parameters (?truck - truck ?loc-from - place ?loc-to - place ?city - city)
+    :precondition (and (at ?truck ?loc-from) (in-city ?loc-from ?city) (in-city ?loc-to ?city))""",
+    """(:action drive-truck :parameters (?truck - truck ?loc-from - place ?loc-to - place)
+    :precondition (and (at ?truck ?loc-from) (same-city ?loc-from ?loc-to))""")
+
+GRIPPER = """
+(define (domain gripper)
+  (:requirements :strips :typing)
+  (:types room ball gripper)
+  (:predicates (at-robby ?r - room) (at ?b - ball ?r - room) (free ?g - gripper) (carry ?b - ball ?g - gripper))
+  (:action move :parameters (?from ?to - room)
+    :precondition (at-robby ?from)
+    :effect (and (at-robby ?to) (not (at-robby ?from))))
+  (:action pick :parameters (?b - ball ?r - room ?g - gripper)
+    :precondition (and (at ?b ?r) (at-robby ?r) (free ?g))
+    :effect (and (carry ?b ?g) (not (at ?b ?r)) (not (free ?g))))
+  (:action drop :parameters (?b - ball ?r - room ?g - gripper)
+    :precondition (and (carry ?b ?g) (at-robby ?r))
+    :effect (and (at ?b ?r) (free ?g) (not (carry ?b ?g)))))
+"""
+
+def problema_gripper(n):
+    bolas = [f"ball{i}" for i in range(1, n + 1)]
+    return f"""(define (problem gripper-{n}) (:domain gripper)
+  (:objects rooma roomb - room left right - gripper {' '.join(bolas)} - ball)
+  (:init (at-robby rooma) (free left) (free right) {' '.join(f'(at {b} rooma)' for b in bolas)})
+  (:goal (and {' '.join(f'(at {b} roomb)' for b in bolas)})))"""
+
+# el modelo de conteo del interactivo (C, L, P, A como en problema_logistica)
+def modelo(C, L, P, A, drive4=True):
+    Pl = C * L
+    con_tipos = 2 * P * C * Pl + 2 * P * A * Pl + (C * Pl * Pl * C if drive4 else C * Pl * Pl) + A * C * C
+    alcanzables = 2 * P * C * L + 2 * P * A * C + C * L * L + A * C * C
+    return con_tipos, alcanzables
+
+print(f"{'problema':24s}{'sin poda':>9s}{'alcanzables':>12s}{'átomos':>7s}   modelo")
+casos = [("bloques, 6", BLOQUES, problema_bloques(6, 2), None),
+         ("gripper, 6 bolas", GRIPPER, problema_gripper(6), None),
+         ("logística 2-3-3-1", LOGISTICA, problema_logistica(2, 3, 3, 1, 1), (2, 3, 3, 1, True)),
+         ("logística 2-3-3-1, d3", LOGISTICA3, problema_logistica(2, 3, 3, 1, 1), (2, 3, 3, 1, False)),
+         ("logística 3-4-6-2", LOGISTICA, problema_logistica(3, 4, 6, 2, 1), (3, 4, 6, 2, True)),
+         ("logística 3-4-6-2, d3", LOGISTICA3, problema_logistica(3, 4, 6, 2, 1), (3, 4, 6, 2, False))]
+for nombre, D, P, m in casos:
+    dom, prob, T = tarea_de(D, P)
+    medido = (sum(acciones_ingenuas(dom, prob).values()), len(T.acciones))
+    print(f"{nombre:24s}{medido[0]:>9d}{medido[1]:>12d}{len(T.atomos):>7d}   {'' if m is None else modelo(*m) == medido}")
+
+tracemalloc.start()
+_, _, T = tarea_de(LOGISTICA, problema_logistica(4, 3, 10, 2, 1))
+memoria = tracemalloc.get_traced_memory()[0]
+tracemalloc.stop()
+print(f"logística 4-3-10-2: {len(T.acciones)} acciones (modelo: {modelo(4, 3, 10, 2)[1]}), "
+      f"{memoria / len(T.acciones):.0f} bytes por acción según tracemalloc")
+```
+
+En el mundo de bloques con 6 bloques no se poda nada: las 84 acciones son alcanzables, incluidas las 12 absurdas del tipo $\mathit{stack}(b, b)$. En logística el panorama cambia: con 2 ciudades de 3 lugares, 3 paquetes y un avión, de 256 instancias tipadas sobreviven 70, y con 3 ciudades de 4 lugares, 6 paquetes y 2 aviones, de 2034 quedan 282. La razón está en el modelo. En el dominio, `drive-truck(?truck ?loc-from ?loc-to ?city)` admite cualquier camión, dos lugares cualesquiera y cualquier ciudad: con $C$ ciudades de $L$ lugares son $C \cdot (CL)^2 \cdot C$ instancias, pero un camión solo circula por su ciudad, así que alcanzables hay $C \cdot L^2$. Con $P$ paquetes y $A$ aviones, las cuentas completas son
+
+$$
+\begin{aligned}
+\text{con tipos:}\quad & 2PC\cdot CL + 2PA\cdot CL + C^2 (CL)^2 + AC^2,\\
+\text{alcanzables:}\quad & 2PCL + 2PAC + CL^2 + AC^2,
+\end{aligned}
+$$
+
+y la celda confirma que coinciden con el grounding real en las cuatro configuraciones (`True`). Si en lugar del parámetro `?city` el dominio usa una relación estática `same-city` de dos lugares (variante `d3`), drive-truck pasa a tener 3 parámetros y el conteo con tipos baja (2034 a 1170), pero el de alcanzables no cambia: la aridad infla el grounding ingenuo, no la tarea. La última línea mide la memoria de la tarea instanciada con `tracemalloc`: 605 bytes por acción con esta representación de tuplas y conjuntos de Python en Pyodide.
+
+<Figure title="La explosión del grounding" interactive caption="Acciones instanciadas del dominio de logística por esquema, en escala logarítmica: sin tipos (todo parámetro recorre todos los objetos), con tipos (el producto de los dominios de los parámetros) y tras la poda por alcanzabilidad relajada. Las cuentas son las del modelo de la celda anterior, comprobado contra el grounding real, y la memoria usa los bytes por acción medidos allí. Sube las ciudades: ¿qué esquema crece más deprisa sin poda y cuál con poda? Cambia drive-truck de 4 a 3 parámetros y mira qué columnas se mueven y cuál no.">
+  <GroundingExplosion client:visible />
+</Figure>
+
+Con 30 ciudades de 10 lugares, 200 paquetes y 10 aviones, la versión sin tipos supera las $10^{11}$ acciones y la tipada llega a $8.6 \times 10^{7}$, unos 48 GiB a 605 bytes por acción, mientras que las alcanzables son 252 000, unos 145 MiB. Ese es el primer error típico del planificador casero: instanciar ingenuamente y quedarse sin memoria antes de empezar a buscar.
+
+### Semántica, validador y la anomalía de Sussman
+
+Con la tarea instanciada, la semántica de STRIPS son dos líneas y un **validador** independiente del planificador comprueba cualquier plan. Es la primera herramienta que hay que escribir: todo plan que devuelva un planificador propio se valida antes de creérselo (la comunidad usa VAL, el validador oficial de las competiciones). La búsqueda es la de las primeras lecciones, con la tarea como espacio de estados: `buscar` es A* si `w_g = 1` y <Ref to="m10.greedy-best-first-search">búsqueda voraz</Ref> si `w_g = 0`.
+
+```python run title="Semántica, validador y búsqueda"
+import heapq
+
+def aplicar(a, s):
+    return (s - a.dele) | a.add
+
+def validar(tarea, plan):
+    """Comprueba un plan paso a paso: aplicabilidad de cada acción y meta al final."""
+    s = tarea.init
+    for i, a in enumerate(plan):
+        if not a.pre <= s:
+            return f"no válido: el paso {i + 1}, {a}, necesita {sorted(a.pre - s)}"
+        s = aplicar(a, s)
+    return "válido" if tarea.meta <= s else f"no válido: faltan {sorted(tarea.meta - s)}"
+
+def sucesores(tarea, s):
+    for a in tarea.acciones:
+        if a.pre <= s:
+            yield a, aplicar(a, s)
+
+INF = float("inf")
+
+def buscar(tarea, h, w_g=1, limite=100000):
+    """Mejor primero con f = w_g·g + h: A* si w_g = 1, voraz si w_g = 0. Desempate por h y por orden de llegada."""
+    h0 = h(tarea, tarea.init)
+    cola, n = [(h0, h0, 0, tarea.init)], 1
+    g, padre, cerrados = {tarea.init: 0}, {tarea.init: None}, set()
+    expandidos = 0
+    while cola:
+        _, _, _, s = heapq.heappop(cola)
+        if s in cerrados:
+            continue
+        if tarea.meta <= s:
+            plan = []
+            while padre[s] is not None:
+                s, a = padre[s]
+                plan.append(a)
+            return plan[::-1], expandidos
+        cerrados.add(s)
+        expandidos += 1
+        if expandidos > limite:
+            return None, expandidos
+        for a, t in sucesores(tarea, s):
+            gt = g[s] + a.coste
+            if gt < g.get(t, INF) and not (w_g == 0 and t in cerrados):
+                g[t], padre[t] = gt, (s, a)
+                cerrados.discard(t)                 # A* reabre si encuentra un camino mejor
+                ht = h(tarea, t)
+                if ht < INF:
+                    n += 1
+                    heapq.heappush(cola, (w_g * gt + ht, ht, n, t))
+    return None, expandidos
+
+def ciega(tarea, s):
+    return 0
+
+_, _, T_sus = tarea_de(BLOQUES, SUSSMAN)
+plan, exp = buscar(T_sus, ciega)
+print(f"Sussman: {len(T_sus.acciones)} acciones, plan óptimo de {len(plan)} pasos tras {exp} expansiones:")
+print("  ", plan, "->", validar(T_sus, plan))
+# el plan «por submetas»: primero on(a, b), después on(b, c)
+nombre = {a.nombre: a for a in T_sus.acciones}
+ingenuo = [nombre[x] for x in ["(unstack c a)", "(put-down c)", "(pick-up a)", "(stack a b)", "(pick-up b)", "(stack b c)"]]
+print("   plan por submetas ->", validar(T_sus, ingenuo))
+```
+
+El plan óptimo de la anomalía tiene 6 pasos y el validador lo acepta. El plan «por submetas» (primero $\mathit{on}(a, b)$ con sus cuatro acciones y después $\mathit{on}(b, c)$) falla en el quinto paso: para coger $b$ hace falta que esté libre, y $a$ está encima. El validador no dice solo que el plan es malo, dice **dónde** y **por qué**, que es lo que necesitas para depurar un dominio.
+
+## Complejidad: por qué no hay atajos
+
+Llama PLANSAT al problema de decidir si una tarea STRIPS proposicional (ya instanciada) tiene plan, y PLANMIN al de decidir si tiene uno de coste a lo sumo $k$.
+
+<Theorem title="Bylander, 1994">
+PLANSAT para STRIPS proposicional es <Ref to="m08.pspace-completeness">PSPACE-completo</Ref>. Sigue siéndolo aunque cada operador tenga como mucho dos precondiciones y dos efectos (literales). En cambio, es polinómico si los operadores solo tienen precondiciones positivas y un único efecto.
+</Theorem>
+
+<Proof>
+Probamos la primera afirmación; las otras dos son resultados del mismo artículo.
+
+**Pertenencia.** Un algoritmo no determinista adivina el plan acción a acción guardando solo el estado actual ($\abs{F}$ bits) y un contador de pasos que corta en $2^{\abs{F}}$, porque un plan más largo repite algún estado y se puede acortar. Eso usa espacio polinómico, así que PLANSAT está en NPSPACE, que es PSPACE por el teorema de Savitch (<Ref to="m08.space-classes">clases de espacio</Ref>).
+
+**Dificultad** (esbozo). Dada una máquina de Turing determinista que usa espacio $p(n)$ y una entrada $w$, se construye una tarea con un átomo por cada «la celda $i$ contiene el símbolo $\sigma$», «el cabezal está en $i$» y «la máquina está en el estado $q$», un operador por cada transición $(q, \sigma)$ y cada posición $i$ (precondiciones: cabezal en $i$, estado $q$, símbolo $\sigma$ en $i$; efectos: escribir, moverse y cambiar de estado, borrando lo anterior) y la meta «estado de aceptación». La tarea tiene tamaño polinómico en $n$ y tiene plan si y solo si la máquina acepta $w$.
+</Proof>
+
+Fíjate en lo que **no** dice la pertenencia: que el plan sea un certificado corto. No lo es, porque hay tareas cuyo plan más corto es exponencialmente largo. Las torres de Hanoi en STRIPS lo muestran: la siguiente celda las genera con $n$ discos y la búsqueda ciega encuentra planes óptimos de $2^n - 1$ pasos, mientras que los átomos crecen como $n^2$.
+
+```python run title="Planes exponencialmente largos"
+HANOI = """
+(define (domain hanoi)
+  (:requirements :strips)
+  (:predicates (clear ?x) (on ?x ?y) (smaller ?x ?y))
+  (:action move :parameters (?disc ?from ?to)
+    :precondition (and (smaller ?to ?disc) (on ?disc ?from) (clear ?disc) (clear ?to))
+    :effect (and (clear ?from) (on ?disc ?to) (not (on ?disc ?from)) (not (clear ?to)))))
+"""
+
+def problema_hanoi(n):
+    discos, postes = [f"d{i}" for i in range(1, n + 1)], ["p1", "p2", "p3"]   # d1 es el más pequeño
+    debajo = discos[1:] + ["p1"]
+    init = ["(clear p2)", "(clear p3)", "(clear d1)"] + [f"(on {d} {x})" for d, x in zip(discos, debajo)]
+    init += [f"(smaller {x} {d})" for i, d in enumerate(discos) for x in postes + discos[i + 1:]]
+    meta = [f"(on {d} {x})" for d, x in zip(discos, discos[1:] + ["p3"])]
+    return f"""(define (problem hanoi-{n}) (:domain hanoi) (:objects {' '.join(postes + discos)})
+  (:init {' '.join(init)}) (:goal (and {' '.join(meta)})))"""
+
+for n in range(1, 7):
+    _, _, T = tarea_de(HANOI, problema_hanoi(n))
+    plan, exp = buscar(T, ciega)
+    print(f"{n} discos: {len(T.atomos):3d} átomos, {len(T.acciones):3d} acciones, plan óptimo de {len(plan):2d} = 2^{n} - 1 pasos, {exp} expansiones")
+```
+
+Con 6 discos hay solo 42 átomos y 199 acciones, y el plan óptimo ya tiene 63 pasos; con 30 discos tendría más de mil millones. Un problema en NP tiene certificados de tamaño polinómico, así que PLANSAT no puede estar en NP por la vía obvia de «el plan es el certificado» (y si estuviera en NP de cualquier forma, sería NP = PSPACE, porque es PSPACE-completo).
+
+Otros resultados que delimitan lo tratable, y que reaparecen enseguida:
+
+- **Sin borrados, existir plan es fácil:** basta el punto fijo de la alcanzabilidad relajada, que es polinómico.
+- **Sin borrados, el plan óptimo es NP-difícil** (Bylander, 1994): lo demostramos en la sección de la relajación con una reducción desde el recubrimiento de conjuntos.
+- **En el mundo de bloques,** encontrar *algún* plan es trivial (bajar todo a la mesa y construir las torres de la meta), pero el plan *óptimo* es NP-difícil (Gupta y Nau, 1992). Es el patrón general de los dominios de las competiciones: la existencia suele ser fácil y la optimalidad, difícil.
+
+PSPACE-completo en el peor caso no significa imposible en la práctica. Los dominios reales tienen estructura, y el resto de la lección trata de cómo la explotan las heurísticas.
+
+## Progresión y regresión
+
+Hay dos formas de recorrer el espacio. La **progresión** es la búsqueda hacia delante de las primeras lecciones: desde $I$, los sucesores de $s$ son los $s[o]$ con $o$ aplicable, y la meta se comprueba con $G \subseteq s$. La **regresión** busca hacia atrás desde la meta, pero no en estados completos sino en **submetas**: conjuntos de átomos que deben ser ciertos.
+
+<Definition title="Regresión STRIPS">
+Sea $g \subseteq F$ una submeta. Un operador $o$ es **relevante** para $g$ si $\mathrm{add}(o) \cap g \neq \emptyset$ y **consistente** con $g$ si $\mathrm{del}(o) \cap g = \emptyset$. Para $o$ relevante y consistente, la regresión de $g$ por $o$ es
+$$
+\mathrm{regr}(g, o) = (g \setminus \mathrm{add}(o)) \cup \mathrm{pre}(o).
+$$
+</Definition>
+
+La <Concept id="m10.progression-regression-planning">planificación progresiva y regresiva</Concept> se apoya en un resultado que justifica la fórmula.
+
+<Theorem title="Corrección de la regresión">
+Sea $o$ consistente con $g$. Para todo estado $s$: $\mathrm{regr}(g, o) \subseteq s$ si y solo si $o$ es aplicable en $s$ y $g \subseteq s[o]$. Si $o$ no es consistente con $g$, ningún estado $s$ cumple $g \subseteq s[o]$.
+</Theorem>
+
+<Proof>
+($\Rightarrow$) $\mathrm{pre}(o) \subseteq \mathrm{regr}(g, o) \subseteq s$, así que $o$ es aplicable. Sea $p \in g$. Si $p \in \mathrm{add}(o)$, está en $s[o]$. Si no, $p \in g \setminus \mathrm{add}(o) \subseteq s$, y como $p \notin \mathrm{del}(o)$ por consistencia, sobrevive: $p \in s \setminus \mathrm{del}(o) \subseteq s[o]$.
+
+($\Leftarrow$) $\mathrm{pre}(o) \subseteq s$ por aplicabilidad. Si $p \in g \setminus \mathrm{add}(o)$ y $p \in s[o] = (s \setminus \mathrm{del}(o)) \cup \mathrm{add}(o)$, tiene que estar en $s \setminus \mathrm{del}(o) \subseteq s$.
+
+Si $p \in \mathrm{del}(o) \cap g$, como suponemos $\mathrm{add}(o) \cap \mathrm{del}(o) = \emptyset$, $p \notin s[o]$ para cualquier $s$.
+</Proof>
+
+La relevancia no hace falta para la corrección, sino para no perder el tiempo: si $o$ no aporta nada a $g$, $\mathrm{regr}(g, o) \supseteq g$ es una submeta más difícil que la de partida. La consistencia, en cambio, es imprescindible, y olvidarla produce planes que no funcionan (uno de los ejercicios te pide encontrar el fallo en un caso concreto).
+
+### Submetas imposibles
+
+El punto débil de la regresión es que muchas submetas no corresponden a ningún estado alcanzable. La celda regresa la meta de Sussman por $\mathit{stack}(a, b)$ y después por $\mathit{stack}(b, c)$, y comprueba un invariante del dominio: el brazo sostiene como mucho un bloque.
+
+```python run title="Regresión"
+def regresar(g, a):
+    """Submeta que debe cumplirse justo antes de a para que después se cumpla g (None si a no sirve)."""
+    if not (a.add & g):          # relevante: aporta algo a g
+        return None
+    if a.dele & g:               # consistente: no destruye nada de g
+        return None
+    return (g - a.add) | a.pre
+
+def mutex_brazo(g):
+    """Invariante del mundo de bloques: el brazo sostiene como mucho un bloque y, si sostiene, no está libre."""
+    sostenidos = [p for p in g if p[0] == "holding"]
+    return len(sostenidos) > 1 or (sostenidos and ("handempty",) in g)
+
+g = T_sus.meta
+print("meta:", sorted(g))
+for paso in ["(stack a b)", "(stack b c)"]:
+    g = regresar(g, nombre[paso])
+    print(f"  regresada por {paso}: {sorted(g)}   ¿viola el invariante? {bool(mutex_brazo(g))}")
+```
+
+La segunda submeta pide sostener $a$ y $b$ a la vez. La regresión es correcta (si existiera un estado así, el sufijo funcionaría), pero ningún estado alcanzable lo cumple, y una búsqueda hacia atrás puede pasar mucho tiempo explorando submetas así antes de darse cuenta. Detectarlas exige invariantes o **mutex** (pares de átomos que nunca son ciertos a la vez), que es lo que calcula el <Ref to="m10.planning-graph-graphplan">grafo de planificación de Graphplan</Ref> de la próxima lección.
+
+A cambio, la regresión tiene una ventaja con las heurísticas que estudiamos enseguida: todas las submetas se evalúan respecto al mismo estado inicial, así que el coste de cada átomo se calcula una sola vez y luego cada submeta se estima sumando o maximizando. Bonet y Geffner (2001) lo aprovechan en HSPr. La progresión paga una evaluación completa por estado, pero sus estados son reales; casi todos los planificadores modernos (FF, Fast Downward, LAMA) progresan.
+
+## Relajación de borrados
+
+Toda la potencia de las heurísticas de esta lección sale de una idea: **olvidar las listas de borrados**.
+
+<Definition title="Relajación de borrados">
+La relajación de borrados de $\Pi = \langle F, O, I, G \rangle$ es $\Pi^+ = \langle F, O^+, I, G \rangle$ con $o^+ = \langle \mathrm{pre}(o), \mathrm{add}(o), \emptyset \rangle$. Un **plan relajado** desde $s$ es un plan de $\Pi^+$ desde $s$, y la <Concept id="m10.delete-relaxation">heurística de la relajación de borrados</Concept> $h^+(s)$ es el coste de un plan relajado óptimo desde $s$ ($\infty$ si no existe).
+</Definition>
+
+En $\Pi^+$ los átomos solo se acumulan: una vez cierto, cierto para siempre. Es el análogo exacto de la distancia Manhattan, que relaja el 15-puzzle permitiendo que las fichas se atraviesen: aquí un camión que conduce de A a B sigue también en A, y una pinza que coge una bola sigue libre.
+
+<Theorem title="$h^+$ es admisible y consistente">
+Para todo estado $s$, $h^+(s) \le h^*(s)$, y para toda acción $o$ aplicable en $s$, $h^+(s) \le c(o) + h^+(s[o])$.
+</Theorem>
+
+<Proof>
+Primero, la **monotonía** de $\Pi^+$: si $s \subseteq t$ y $\pi$ es aplicable en $\Pi^+$ desde $s$, también lo es desde $t$, y el estado final desde $t$ contiene al estado final desde $s$. Se ve por inducción: las precondiciones de la primera acción están en $s \subseteq t$, y después de aplicarla los dos estados crecen con el mismo $\mathrm{add}$, así que la inclusión se mantiene.
+
+**Admisibilidad.** Sea $\pi = o_1, \dots, o_n$ un plan real desde $s$, con estados reales $s_i$ y relajados $s_i^+$. Por inducción, $s_i \subseteq s_i^+$: vale para $i = 0$, y si $s_{i-1} \subseteq s_{i-1}^+$, $o_i$ es aplicable en $s_{i-1}^+$ y $s_i = (s_{i-1} \setminus \mathrm{del}) \cup \mathrm{add} \subseteq s_{i-1}^+ \cup \mathrm{add} = s_i^+$. Así que $G \subseteq s_n \subseteq s_n^+$ y $\pi$ es un plan relajado: $h^+(s) \le \mathrm{coste}(\pi)$. Tomando $\pi$ óptimo, $h^+(s) \le h^*(s)$.
+
+**Consistencia.** Si $\pi'$ es un plan relajado óptimo desde $s[o]$, entonces $o, \pi'$ es un plan relajado desde $s$: tras aplicar $o^+$ en $s$ se llega a $s \cup \mathrm{add}(o) \supseteq s[o]$, y por monotonía $\pi'$ sigue funcionando. Por tanto $h^+(s) \le c(o) + h^+(s[o])$.
+</Proof>
+
+Por la consistencia, A* con $h^+$ encuentra planes óptimos sin reabrir nodos (lo viste con las <Ref to="m10.consistent-heuristic">heurísticas consistentes</Ref>). Dos propiedades más hacen de $\Pi^+$ algo manejable:
+
+- **Decidir si hay plan relajado es polinómico.** Es el punto fijo de la alcanzabilidad: $h^+(s) = \infty$ si y solo si la meta no se alcanza desde $s$ ignorando borrados. Y como $h^+ \le h^*$, en ese caso tampoco hay plan real: la relajación detecta **callejones sin salida** de forma segura (no todos, como veremos).
+- **Un plan relajado nunca necesita repetir una acción,** porque la segunda vez no añade nada: hay uno óptimo con como mucho $\abs{O}$ acciones.
+
+Pero calcular $h^+$ es caro.
+
+<Theorem title="Calcular $h^+$ es NP-difícil">
+Decidir si $h^+(I) \le k$ es NP-completo, incluso con costes unitarios y sin precondiciones.
+</Theorem>
+
+<Proof>
+**En NP:** un certificado es un conjunto de como mucho $k$ acciones; se comprueba en tiempo polinómico que, aplicadas en el orden del punto fijo de alcanzabilidad, alcanzan $G$.
+
+**NP-difícil**, por <Ref to="m08.polynomial-reduction">reducción</Ref> desde el recubrimiento de conjuntos (dados un universo $U$, subconjuntos $S_1, \dots, S_m$ y $k$, ¿hay $k$ subconjuntos cuya unión sea $U$?), que es <Ref to="m08.np-completeness">NP-completo</Ref>. Toma $F = U$, $I = \emptyset$, $G = U$ y, por cada $S_j$, un operador $o_j$ sin precondiciones, $\mathrm{add}(o_j) = S_j$ y coste 1. Un conjunto de operadores es un plan relajado si y solo si sus $S_j$ cubren $U$, así que $h^+(I) \le k$ si y solo si hay un recubrimiento de tamaño $k$. La construcción es lineal.
+</Proof>
+
+La tarea de la reducción no tiene borrados, así que el mismo argumento prueba que planificar de forma óptima sin borrados es NP-difícil. Las heurísticas prácticas son, por tanto, **aproximaciones de $h^+$** que se calculan en tiempo polinómico: por debajo ($h_{\max}$, LM-cut), por encima ($h_{\text{add}}$, $h_{\text{FF}}$) o con un plan relajado concreto ($h_{\text{FF}}$).
+
+## $h_{\max}$ y $h_{\text{add}}$: Bellman-Ford sobre átomos
+
+La forma más directa de aproximar $h^+$ es estimar el coste de cada **átomo** por separado y después combinar. Antes de las fórmulas, mira el grafo.
+
+<Figure title="El grafo de planificación relajado" interactive caption="Problema de reparto: un camión en A, una carretera que une A con B y B con C, el paquete p1 en A y p2 en B, los dos con destino C. Cada átomo (píldora) y cada acción (rectángulo) aparece en la primera capa en que es alcanzable ignorando borrados. Debajo de cada átomo, su valor $h_{\max}$ o $h_{\text{add}}$; en naranja, el plan relajado que extrae FF. Las lecturas comparan $h_{\max} \le h^+ \le h_{\text{FF}} \le h_{\text{add}}$ con el óptimo real $h^*$. Mueve las barridas desde 0 y mira cómo los valores bajan desde ∞ hasta el punto fijo. Activa «el camión debe volver a A»: ¿qué lectura cambia y cuál no? Toca acciones para encarecerlas: ¿puedes conseguir que $h_{\text{add}}$ no sobrestime?">
+  <RelaxedPlanningGraph client:visible />
+</Figure>
+
+Las <Concept id="m10.hmax-hadd">heurísticas $h_{\max}$ y $h_{\text{add}}$</Concept> asignan a cada átomo $p$ un coste estimado de alcanzarlo desde $s$, definido por las ecuaciones
+
+$$
+h(p; s) = \begin{cases} 0 & \text{si } p \in s,\\ \displaystyle\min_{o \,:\, p \in \mathrm{add}(o)} \big[c(o) + h(\mathrm{pre}(o); s)\big] & \text{si no,} \end{cases}
+$$
+
+donde el coste de un conjunto de átomos es su máximo o su suma:
+
+$$
+h_{\max}(C; s) = \max_{q \in C} h_{\max}(q; s), \qquad h_{\text{add}}(C; s) = \sum_{q \in C} h_{\text{add}}(q; s),
+$$
+
+con $h(\emptyset; s) = 0$ y $\min \emptyset = \infty$. La heurística del estado es el coste de la meta: $h_{\max}(s) = h_{\max}(G; s)$ y $h_{\text{add}}(s) = h_{\text{add}}(G; s)$.
+
+Son ecuaciones de camino mínimo, pero sobre un **hipergrafo**: una acción solo se puede «usar» cuando se han alcanzado *todas* sus precondiciones. Se resuelven igual que con <Ref to="m08.bellman-ford">Bellman-Ford</Ref>: se empieza con $0$ en los átomos de $s$ y $\infty$ en el resto, y en cada barrida se relajan todas las acciones con los valores de la barrida anterior, hasta que nada cambia. Los valores solo bajan y, con costes positivos, el mejor soporte de cada átomo tiene precondiciones de valor estrictamente menor, así que tras $k$ barridas son exactos todos los átomos cuya cadena de soportes tiene profundidad $\le k$: como mucho $\abs{F}$ barridas, cada una de coste $\bigO(\sum_o \abs{\mathrm{pre}(o)} + \abs{\mathrm{add}(o)})$. En la práctica se usa una generalización de <Ref to="m08.dijkstra">Dijkstra</Ref> (Knuth, 1977): una cola de prioridad de átomos y un contador de precondiciones pendientes por acción, de modo que cada acción se dispara una sola vez, cuando ya conoce todas sus precondiciones.
+
+```python run title="h_max y h_add, por punto fijo y por Dijkstra"
+REPARTO = """
+(define (domain reparto)
+  (:requirements :strips :typing)
+  (:types lugar camion paquete)
+  (:predicates (carretera ?a ?b - lugar) (en ?t - camion ?l - lugar)
+               (esta ?p - paquete ?l - lugar) (dentro ?p - paquete ?t - camion))
+  (:action conducir :parameters (?t - camion ?a ?b - lugar)
+    :precondition (and (en ?t ?a) (carretera ?a ?b))
+    :effect (and (en ?t ?b) (not (en ?t ?a))))
+  (:action cargar :parameters (?p - paquete ?t - camion ?l - lugar)
+    :precondition (and (en ?t ?l) (esta ?p ?l))
+    :effect (and (dentro ?p ?t) (not (esta ?p ?l))))
+  (:action descargar :parameters (?p - paquete ?t - camion ?l - lugar)
+    :precondition (and (en ?t ?l) (dentro ?p ?t))
+    :effect (and (esta ?p ?l) (not (dentro ?p ?t)))))
+"""
+
+def problema_reparto(volver=False):
+    meta = "(esta p1 c) (esta p2 c)" + (" (en t a)" if volver else "")
+    return f"""(define (problem reparto) (:domain reparto)
+  (:objects a b c - lugar t - camion p1 p2 - paquete)
+  (:init (en t a) (esta p1 a) (esta p2 b) (carretera a b) (carretera b a) (carretera b c) (carretera c b))
+  (:goal (and {meta})))"""
+
+def h_punto_fijo(tarea, s, combinar):
+    """Definición literal: barridas al estilo Bellman-Ford hasta que nada cambia."""
+    coste = {p: (0 if p in s else INF) for p in tarea.atomos}
+    barridas = 0
+    while True:
+        barridas += 1
+        nuevo = dict(coste)          # cada barrida lee solo los valores de la anterior
+        for a in tarea.acciones:
+            c = a.coste + combinar([coste[q] for q in a.pre] or [0])
+            for q in a.add:
+                nuevo[q] = min(nuevo[q], c)
+        cambio, coste = nuevo != coste, nuevo
+        if not cambio:
+            return combinar([coste[g] for g in tarea.meta]), coste, barridas
+
+def costes_relajados(tarea, s, combinar):
+    """Lo mismo con un Dijkstra generalizado: cada acción se dispara una vez, cuando ya conoce todas sus precondiciones."""
+    coste = {p: 0 for p in s}
+    cola = [(0, p) for p in s]
+    heapq.heapify(cola)
+    faltan = {a: len(a.pre) for a in tarea.acciones}
+    acum = defaultdict(int)          # máximo o suma de los costes de las precondiciones ya fijadas
+    mejor, fijados = {}, set()
+    def disparar(a):
+        c = a.coste + acum[a]
+        for q in a.add:
+            if c < coste.get(q, INF):
+                coste[q], mejor[q] = c, a
+                heapq.heappush(cola, (c, q))
+    for a in tarea.sin_pre:
+        disparar(a)
+    while cola:
+        c, p = heapq.heappop(cola)
+        if p in fijados:
+            continue
+        fijados.add(p)
+        for a in tarea.consumidores[p]:
+            acum[a] = combinar((acum[a], c))
+            faltan[a] -= 1
+            if faltan[a] == 0:
+                disparar(a)
+    h = combinar([coste.get(g, INF) for g in tarea.meta])
+    return h, coste, mejor
+
+def h_max(tarea, s):
+    return costes_relajados(tarea, s, max)[0]
+
+def h_add(tarea, s):
+    return costes_relajados(tarea, s, sum)[0]
+
+_, _, T_rep = tarea_de(REPARTO, problema_reparto())
+for nombre_h, comb in [("h_max", max), ("h_add", sum)]:
+    hf, cf, barridas = h_punto_fijo(T_rep, T_rep.init, comb)
+    hd, cd, _ = costes_relajados(T_rep, T_rep.init, comb)
+    assert all(cf[p] == cd.get(p, INF) for p in T_rep.atomos)
+    print(f"{nombre_h} = {hd}  (punto fijo en {barridas} barridas, la última sin cambios; Dijkstra da los mismos costes)")
+    print("   ", ", ".join(f"{' '.join(p)}: {cd[p]}" for p in sorted(cd)))
+
+# las dos implementaciones coinciden también en estados de otros dominios
+rnd, comprobados = random.Random(0), 0
+for D, P in [(BLOQUES, problema_bloques(6, 2)), (GRIPPER, problema_gripper(4)), (LOGISTICA, problema_logistica(2, 3, 3, 1, 2))]:
+    _, _, T = tarea_de(D, P)
+    s = T.init
+    for _ in range(30):
+        for comb in (max, sum):
+            assert h_punto_fijo(T, s, comb)[0] == costes_relajados(T, s, comb)[0]
+        comprobados += 1
+        s = rnd.choice([t for _, t in sucesores(T, s)])
+print(f"{comprobados} estados de paseos aleatorios: punto fijo y Dijkstra coinciden")
+```
+
+Con barridas que solo leen los valores anteriores, el reparto llega al punto fijo en la tercera y la cuarta lo confirma; el deslizador de la figura recorre exactamente esas barridas. Los dos métodos dan los mismos costes en el reparto y en 90 estados de paseos aleatorios por otros tres dominios. Fíjate en los valores: $h_{\text{add}}(\mathit{esta}(p_2, C)) = 5$ porque suma $\mathit{dentro}(p_2)$ (2: conducir a B y cargar) y $\mathit{en}(t, C)$ (2: conducir a B y a C), y conducir de A a B cuenta dos veces dentro de una misma submeta. Sumando $\mathit{esta}(p_1, C) = 4$, el tramo A→B aparece tres veces y el B→C dos, y el plan óptimo usa cada uno una vez: con cualquier coste positivo de las acciones, $h_{\text{add}} - h^* = 2c(A{\to}B) + c(B{\to}C)$ en este problema. Por eso, en la figura, ningún cambio de costes consigue que $h_{\text{add}}$ deje de sobrestimar.
+
+<Theorem title="Relaciones entre $h_{\max}$, $h^+$ y $h_{\text{add}}$">
+Para todo estado $s$: $h_{\max}(s) \le h^+(s) \le h^*(s)$ y $h_{\max}(s) \le h_{\text{add}}(s)$. En cambio, $h_{\text{add}}$ no es admisible: puede superar a $h^+$ y a $h^*$.
+</Theorem>
+
+La primera desigualdad la demuestras tú en el ejercicio guiado del final (la idea: cualquier plan relajado que logra un átomo cuesta al menos lo que dice $h_{\max}$ de ese átomo). La segunda es la admisibilidad de $h^+$. La tercera se ve por inducción sobre las barridas, porque el máximo de valores no negativos nunca supera a su suma. La interpretación es lo importante:
+
+- $h_{\max}$ supone que lograr la submeta más cara logra **todas** las demás gratis. Es admisible, pero muy poco informativa: en gripper vale 2 tenga el problema 4 bolas o 400.
+- $h_{\text{add}}$ supone que las submetas son **independientes** y suma sus costes. Es mucho más informativa, pero cuenta varias veces las acciones que comparten. En el reparto, $h_{\text{add}} = 9$ cuando el óptimo es 6.
+
+$h_{\max}$ es el miembro $m = 1$ de la familia $h^m$ de Haslum y Geffner (2000), que estima el coste de conjuntos de hasta $m$ átomos; $h^2$ ya capta interacciones entre pares, a cambio de un coste polinómico de mayor grado. Y $h_{\text{add}}$ es la heurística con la que HSP, de Bonet y Geffner (2001), mostró que la búsqueda heurística con heurísticas automáticas competía con los mejores planificadores de su época.
+
+## FF: planes relajados y enforced hill-climbing
+
+$h_{\text{add}}$ sobrestima porque no construye un plan, solo suma estimaciones. La heurística de FF (Hoffmann y Nebel, 2001) construye uno: un plan relajado concreto, en el que cada acción compartida cuenta una sola vez.
+
+### El grafo de planificación relajado y la extracción hacia atrás
+
+El **grafo de planificación relajado** desde $s$ alterna capas de átomos y de acciones: $F_0 = s$; $A_k$ son las acciones aplicables en $F_k$; $F_{k+1} = F_k \cup \bigcup_{o \in A_k} \mathrm{add}(o)$. Se para cuando $G \subseteq F_k$ o cuando dos capas coinciden (entonces $h = \infty$). La capa en la que aparece cada átomo por primera vez es justo su $h_{\max}$ con costes unitarios: es la estructura que dibuja la figura anterior.
+
+La extracción de FF recorre el grafo hacia atrás. Coloca cada átomo de la meta en su primera capa; desde la capa más alta, para cada submeta pendiente en la capa $k$ elige una acción de $A_{k-1}$ que la logre, prefiriendo la de precondiciones más fáciles, y añade esas precondiciones como submetas en sus propias capas; las submetas que ya logra alguna acción elegida se dan por cumplidas. El número de acciones elegidas es $h_{\text{FF}}(s)$. Con costes, Fast Downward hace lo mismo con el **mejor soporte** de cada átomo según $h_{\text{add}}$ (la acción que alcanza el mínimo en su ecuación): parte de las metas, toma el mejor soporte de cada átomo que falta y repite con sus precondiciones. Esa es la versión que implementamos.
+
+<Definition title="Heurística FF">
+Sea $\mathrm{bs}(p)$ el mejor soporte de cada átomo $p \notin s$ según $h_{\text{add}}$. El **plan relajado** $\pi^+(s)$ es el menor conjunto de acciones que contiene $\mathrm{bs}(g)$ para cada $g \in G \setminus s$ y $\mathrm{bs}(q)$ para cada precondición $q \notin s$ de una acción del conjunto. La <Concept id="m10.ff-heuristic-relaxed-plans">heurística FF</Concept> es $h_{\text{FF}}(s) = \sum_{o \in \pi^+(s)} c(o)$.
+</Definition>
+
+Con costes positivos, ordenando las acciones de $\pi^+(s)$ por el $h_{\text{add}}$ de lo que soportan se obtiene un plan relajado válido, de modo que $h^+ \le h_{\text{FF}}$. Y $h_{\text{FF}} \le h_{\text{add}}$: si despliegas las ecuaciones de $h_{\text{add}}$ desde la meta, cada átomo necesario aparece al menos una vez con el coste de su mejor soporte; $h_{\text{add}}$ suma cada aparición y $h_{\text{FF}}$ cuenta cada acción una sola vez. El resumen del artículo de FF lo dice así: a diferencia de la de HSP, su heurística no supone que los hechos sean independientes.
+
+$h_{\text{FF}}$ tampoco es admisible. Si cada una de tres metas $g_1, g_2, g_3$ se logra con una acción propia $b_i$ de coste 1, o todas a la vez con una acción $a$ de coste 1 que necesita un átomo $p$ que otra acción de coste 1 produce, $h_{\text{add}}(g_i) = 1$ por $b_i$ y el plan relajado es $\{b_1, b_2, b_3\}$: $h_{\text{FF}} = 3$, cuando el óptimo es 2.
+
+La celda calcula $h^+$ exactamente (con A* y $h_{\max}$ sobre $\Pi^+$, solo viable en tareas pequeñas) y compara toda la cadena.
+
+```python run title="h+, el plan relajado de FF y la cadena de desigualdades"
+def plan_relajado(tarea, s):
+    """Extracción hacia atrás con el mejor soporte de cada átomo según h_add (la variante de Fast Downward)."""
+    h, coste, mejor = costes_relajados(tarea, s, sum)
+    if h == INF:
+        return None
+    plan, vistos, pila = set(), set(), sorted(tarea.meta)
+    while pila:
+        p = pila.pop()
+        if p in s or p in vistos:
+            continue
+        vistos.add(p)
+        a = mejor[p]
+        if a not in plan:
+            plan.add(a)
+            pila.extend(sorted(a.pre))
+    return plan
+
+def h_ff(tarea, s):
+    rp = plan_relajado(tarea, s)
+    return INF if rp is None else sum(a.coste for a in rp)
+
+def h_mas(tarea, s):
+    """h+ exacta: A* con h_max sobre la tarea sin borrados (solo para tareas pequeñas: es NP-difícil)."""
+    relajada = Tarea(tarea.atomos, s, tarea.meta, [Accion(a.nombre, a.pre, a.add, frozenset(), a.coste) for a in tarea.acciones])
+    plan, _ = buscar(relajada, h_max)
+    return INF if plan is None else sum(a.coste for a in plan)
+
+def h_estrella(tarea):
+    plan, _ = buscar(tarea, ciega)
+    return INF if plan is None else sum(a.coste for a in plan)
+
+print(f"{'problema':22s}{'h_max':>6s}{'h+':>5s}{'h_FF':>6s}{'h_add':>7s}{'h*':>5s}")
+for nombre_p, D, P in [("reparto", REPARTO, problema_reparto()), ("reparto y volver", REPARTO, problema_reparto(True)),
+                       ("gripper, 4 bolas", GRIPPER, problema_gripper(4)), ("bloques, 5", BLOQUES, problema_bloques(5, 4)),
+                       ("logística 2-3-3-1", LOGISTICA, problema_logistica(2, 3, 3, 1, 2))]:
+    _, _, T = tarea_de(D, P)
+    s = T.init
+    print(f"{nombre_p:22s}{h_max(T, s):>6}{h_mas(T, s):>5}{h_ff(T, s):>6}{h_add(T, s):>7}{h_estrella(T):>5}")
+print("plan relajado del reparto:", sorted(plan_relajado(T_rep, T_rep.init), key=str))
+
+# A* con una heurística no admisible no garantiza el óptimo
+_, _, T_g4 = tarea_de(GRIPPER, problema_gripper(4))
+for nombre_h, h in [("h_max", h_max), ("h_add", h_add), ("h_FF", h_ff)]:
+    plan, exp = buscar(T_g4, h)
+    print(f"gripper, 4 bolas, A* con {nombre_h}: plan de {len(plan)} pasos ({exp} expansiones); el óptimo tiene {h_estrella(T_g4)}")
+```
+
+Las cinco filas cumplen $h_{\max} \le h^+ \le h_{\text{FF}} \le h_{\text{add}}$, y en estas tareas el plan relajado de FF es además óptimo ($h_{\text{FF}} = h^+$), lo que no está garantizado. Las comparaciones con $h^*$ son las interesantes:
+
+- En gripper con 4 bolas, $h^+ = 9 < h^* = 11$: en la relajación una pinza sigue libre después de coger una bola, así que el robot lleva las cuatro en un solo viaje y no vuelve. Y $h_{\text{add}} = 12 > h^* = 11$: sobrestima de verdad.
+- En «reparto y volver», $h^+ = 6$ y $h^* = 8$: la meta $\mathit{en}(t, A)$ es cierta al principio y la relajación nunca la borra, así que la vuelta le sale gratis. Lo puedes ver en la figura anterior con el interruptor.
+- Con A* en gripper con 4 bolas, $h_{\max}$ y $h_{\text{FF}}$ devuelven el plan óptimo de 11 pasos, pero $h_{\text{add}}$ devuelve uno de 13. A* con una heurística no admisible es un algoritmo correcto pero ya no óptimo.
+
+### Acciones útiles y enforced hill-climbing
+
+FF no usa el plan relajado solo para contar. Sus **acciones útiles** (*helpful actions*) son las aplicables en $s$ que logran una submeta de la primera capa del plan relajado: las que el plan relajado «empezaría» ejecutando. Fast Downward usa una variante muy parecida, los **operadores preferidos**: las acciones del plan relajado aplicables en $s$. Restringir la búsqueda a ellas poda la mayor parte de los sucesores.
+
+El algoritmo de búsqueda de FF es el **enforced hill-climbing** (EHC), una variante de la <Ref to="m10.hill-climbing">escalada</Ref>: desde el estado actual, búsqueda en anchura (solo por acciones útiles) hasta encontrar un estado con $h_{\text{FF}}$ **estrictamente menor**; se salta a él, se descarta todo lo demás y se repite. Las mesetas se cruzan con la búsqueda en anchura en lugar de con pasos aleatorios. EHC es incompleto por dos motivos: la poda por acciones útiles puede eliminar todas las soluciones, y al comprometerse con un estado mejor puede entrar en un callejón sin salida que la relajación no ve. Cuando EHC falla, FF empieza de cero una búsqueda voraz completa con $h_{\text{FF}}$.
+
+```python run title="Acciones útiles y enforced hill-climbing"
+from collections import deque
+
+def utiles(tarea, s):
+    """Acciones del plan relajado aplicables ya en s (los «operadores preferidos» de Fast Downward)."""
+    rp = plan_relajado(tarea, s)
+    return {a for a in rp if a.pre <= s} if rp else set()
+
+def ehc(tarea, h=h_ff, solo_utiles=True, limite=50000):
+    """Enforced hill-climbing de FF: desde el estado actual, anchura hasta encontrar uno con h estrictamente menor."""
+    s, hs, plan, evaluados = tarea.init, h(tarea, tarea.init), [], 1
+    while hs > 0:
+        frontera, vistos, salto = deque([(s, [])]), {s}, None
+        while frontera and salto is None:
+            u, camino = frontera.popleft()
+            permitidas = utiles(tarea, u) if solo_utiles else None
+            for a, t in sucesores(tarea, u):
+                if (permitidas is not None and a not in permitidas) or t in vistos:
+                    continue
+                vistos.add(t)
+                ht, evaluados = h(tarea, t), evaluados + 1
+                if ht < hs:
+                    salto = (t, camino + [a], ht)
+                    break
+                frontera.append((t, camino + [a]))
+            if evaluados > limite:
+                return None, evaluados
+        if salto is None:
+            return None, evaluados          # sin salida: FF recurre aquí a una búsqueda mejor primero completa
+        s, tramo, hs = salto
+        plan += tramo
+    return plan, evaluados
+
+for nombre_p, D, P in [("gripper, 6 bolas", GRIPPER, problema_gripper(6)), ("bloques, 7", BLOQUES, problema_bloques(7, 3)),
+                       ("logística 2-3-3-1", LOGISTICA, problema_logistica(2, 3, 3, 1, 2))]:
+    _, _, T = tarea_de(D, P)
+    print(f"{nombre_p}: {len(utiles(T, T.init))} acciones útiles de {sum(1 for _ in sucesores(T, T.init))} aplicables al principio")
+    for etiqueta, kw in [("solo útiles", {}), ("todas", {"solo_utiles": False})]:
+        plan, ev = ehc(T, **kw)
+        print(f"   EHC, {etiqueta:12s} plan de {len(plan)} pasos, {ev:4d} estados evaluados, {validar(T, plan)}")
+
+# en Hanoi, la poda por acciones útiles deja a EHC sin ningún estado mejor al alcance
+_, _, T = tarea_de(HANOI, problema_hanoi(5))
+for etiqueta, kw in [("solo útiles", {}), ("todas", {"solo_utiles": False})]:
+    plan, ev = ehc(T, **kw)
+    print(f"hanoi, 5 discos, EHC, {etiqueta:12s}", "sin plan" if plan is None else f"plan de {len(plan)} pasos", f"({ev} estados evaluados)")
+
+# un callejón sin salida que la relajación no ve: la llave se gasta y salir de casa es irreversible
+LLAVE = """
+(define (domain llave)
+  (:predicates (llave) (casa) (fuera) (abierta1) (abierta2))
+  (:action usar1 :parameters () :precondition (llave) :effect (and (abierta1) (not (llave))))
+  (:action usar2 :parameters () :precondition (llave) :effect (and (abierta2) (not (llave))))
+  (:action salir :parameters () :precondition (casa) :effect (and (fuera) (not (casa))))
+  (:action coger-llave :parameters () :precondition (casa) :effect (llave)))
+"""
+PUERTAS = "(define (problem puertas) (:domain llave) (:init (llave) (casa)) (:goal (and (abierta1) (abierta2) (fuera))))"
+_, _, T_ll = tarea_de(LLAVE, PUERTAS)
+salir = next(a for a in T_ll.acciones if a.nombre == "(salir)")
+s1 = aplicar(salir, T_ll.init)
+print()
+print(f"llave: h_FF(inicio) = {h_ff(T_ll, T_ll.init)}, h_FF(tras salir) = {h_ff(T_ll, s1)}, "
+      f"h* tras salir = {h_estrella(Tarea(T_ll.atomos, s1, T_ll.meta, T_ll.acciones))}")
+print("   EHC:", ehc(T_ll)[0], "   voraz con h_FF:", buscar(T_ll, h_ff, w_g=0)[0])
+```
+
+Con solo acciones útiles, EHC evalúa 38 estados en lugar de 62 en gripper, 25 en lugar de 221 en el mundo de bloques y 86 en lugar de 182 en logística, con los mismos planes. Pero la poda tiene un precio: en Hanoi con 5 discos, EHC con solo acciones útiles se queda sin estados mejores al alcance tras evaluar 22, mientras que con todas las acciones encuentra un plan de 31 pasos. El último ejemplo es un callejón sin salida diseñado: hay que abrir dos puertas con una llave que se gasta, y solo se puede coger otra llave en casa. Salir de casa baja $h_{\text{FF}}$ de 3 a 2 (en la relajación la llave no se gasta) pero deja la tarea sin solución ($h^* = \infty$). EHC salta a ese estado y no encuentra salida; la búsqueda voraz, que conserva la frontera, vuelve atrás y encuentra el plan de 4 pasos.
+
+## Landmarks, LAMA y Fast Downward
+
+### Lo que todo plan tiene que hacer
+
+Para entregar un paquete en C hay que cargarlo en algún momento, y antes el camión tiene que haber estado donde está el paquete. Son hechos que aparecen en **todos** los planes, y contarlos da otra heurística.
+
+<Definition title="Landmarks y sus órdenes">
+Un **landmark** de hecho de $\Pi$ es un átomo $p$ que es cierto en algún estado de todo plan (incluido el inicial); un **landmark de acción** es una acción que aparece en todo plan, y un **landmark disyuntivo** es un conjunto de acciones del que todo plan usa al menos una. Entre landmarks de hecho, $q$ está **ordenado de forma necesaria y voraz** antes de $p$ si en todo plan $q$ es cierto justo antes del primer momento en que $p$ se hace cierto.
+</Definition>
+
+Los <Concept id="m10.landmarks">landmarks</Concept> los introdujeron Porteous, Sebastia y Hoffmann en 2001, y su versión de revista (Hoffmann, Porteous y Sebastia, 2004) demuestra que decidir si un átomo es un landmark es PSPACE-completo: tan difícil como planificar. Pero hay una condición suficiente barata.
+
+<Theorem title="Prueba suficiente de landmark">
+Sea $p \notin I$. Si la relajación de borrados de $\Pi$ sin las acciones que añaden $p$ no alcanza la meta, entonces $p$ es un landmark de $\Pi$.
+</Theorem>
+
+<Proof>
+Supón un plan $\pi$ de $\Pi$ en el que $p$ nunca es cierto. Entonces $\pi$ no usa ninguna acción que añada $p$ (tras ella $p$ sería cierto), así que es un plan de $\Pi$ sin esas acciones y, por la admisibilidad de la relajación, un plan relajado de esa tarea reducida. Contradicción.
+</Proof>
+
+La extracción que implementamos es la de encadenamiento hacia atrás de Hoffmann, Porteous y Sebastia: las metas son landmarks; para cada landmark $p$ que no es cierto al principio, se calculan sus **primeros logradores** (las acciones que añaden $p$ y son aplicables en la relajación antes de que $p$ se haya logrado, es decir, sin usar ningún logrador de $p$), y toda precondición común a todos ellos es un landmark, ordenado de forma necesaria y voraz antes de $p$. Se repite con los nuevos hasta que no aparecen más.
+
+La heurística de **recuento de landmarks** de LAMA sigue el progreso a lo largo del camino recorrido: un landmark se **acepta** cuando se hace cierto y todos sus predecesores en el grafo ya estaban aceptados; un aceptado **hace falta otra vez** si ahora es falso y es una meta o es predecesor voraz de uno no aceptado. Con $n$ landmarks,
+
+$$
+h_{\text{LM}}(s, \pi) = n - \abs{\text{aceptados}(\pi)} + \abs{\text{otra vez}(s, \pi)}.
+$$
+
+Depende del camino $\pi$ por el que se llegó a $s$, no solo de $s$. Y no es admisible: si una sola acción logra dos landmarks a la vez (dos metas con una acción, como en el contraejemplo de $h_{\text{add}}$), la cuenta vale 2 y el plan cuesta 1.
+
+<Figure title="Landmarks de un problema" interactive caption="Arriba, la carretera con el camión t y los paquetes. Debajo, el grafo de landmarks que extrae el encadenamiento hacia atrás, con los órdenes «tiene que lograrse antes»; las metas tienen el borde grueso. Avanza el plan óptimo paso a paso: cada landmark se pone verde cuando se acepta y $h_{\text{LM}}$ baja. Con «el camión vuelve a su origen» activado, mira el segundo paso: el camión sale de A, que es meta y estaba aceptada, y la cuenta no baja aunque el plan avanza. Después elige tú las acciones: descarga un paquete donde no toca y mira qué pasa con los landmarks y con $h^*$.">
+  <LandmarkGraph client:visible />
+</Figure>
+
+```python run title="Landmarks y la heurística de recuento de LAMA"
+def alcanzables_sin(tarea, s, prohibidas):
+    """Átomos alcanzables en la relajación de borrados sin usar las acciones prohibidas."""
+    R, cambio = set(s), True
+    while cambio:
+        cambio = False
+        for a in tarea.acciones:
+            if a not in prohibidas and a.pre <= R and not a.add <= R:
+                R |= a.add
+                cambio = True
+    return R
+
+def es_landmark(tarea, p):
+    """Condición suficiente: sin las acciones que añaden p, la relajación ya no alcanza la meta."""
+    return p in tarea.init or not tarea.meta <= alcanzables_sin(tarea, tarea.init, set(tarea.logradores[p]))
+
+def landmarks(tarea):
+    """Hacia atrás desde la meta: las precondiciones comunes a todos los primeros logradores son landmarks."""
+    lms, ordenes, pendientes = set(tarea.meta), set(), sorted(tarea.meta)
+    while pendientes:
+        p = pendientes.pop()
+        if p in tarea.init:
+            continue
+        logr = tarea.logradores[p]
+        R = alcanzables_sin(tarea, tarea.init, set(logr))
+        primeros = [a for a in logr if a.pre <= R]       # pueden ser los que logran p por primera vez
+        if not primeros:
+            continue
+        for q in sorted(frozenset.intersection(*(a.pre for a in primeros))):
+            ordenes.add((q, p))                          # q es cierto justo antes de lograr p por primera vez
+            if q not in lms:
+                lms.add(q)
+                pendientes.append(q)
+    return lms, ordenes
+
+def aceptar(lms, ordenes, aceptados, s):
+    """Un landmark se acepta cuando es cierto y todos sus predecesores ya estaban aceptados."""
+    nuevos = set(aceptados)
+    for L in lms - aceptados:
+        if L in s and all(q in aceptados for q, p in ordenes if p == L):
+            nuevos.add(L)
+    return frozenset(nuevos)
+
+def h_lm(tarea, lms, ordenes, aceptados, s):
+    """Recuento de LAMA: los que faltan más los aceptados que hacen falta otra vez."""
+    otra_vez = {L for L in aceptados if L not in s and
+                (L in tarea.meta or any(q == L and p not in aceptados for q, p in ordenes))}
+    return len(lms) - len(aceptados) + len(otra_vez)
+
+_, _, T_rv = tarea_de(REPARTO, problema_reparto(volver=True))
+lms, ordenes = landmarks(T_rv)
+print(f"reparto y volver: {len(lms)} landmarks")
+print("   ", ", ".join(" ".join(p) for p in sorted(lms)))
+print("    órdenes:", ", ".join(f"{' '.join(q)} < {' '.join(p)}" for q, p in sorted(ordenes)))
+assert all(es_landmark(T_rv, p) for p in lms)
+plan, _ = buscar(T_rv, ciega)
+s, acc = T_rv.init, aceptar(lms, ordenes, frozenset(), T_rv.init)
+valores = [h_lm(T_rv, lms, ordenes, acc, s)]
+for a in plan:
+    s = aplicar(a, s)
+    acc = aceptar(lms, ordenes, acc, s)
+    valores.append(h_lm(T_rv, lms, ordenes, acc, s))
+print("    h_LM a lo largo del plan óptimo:", valores, " (h* restante:", list(range(len(plan), -1, -1)), ")")
+
+def voraz_lm(tarea, limite=100000):
+    """Búsqueda voraz con h_LM: la heurística depende del camino, así que cada nodo guarda sus aceptados."""
+    lms, ordenes = landmarks(tarea)
+    acc0 = aceptar(lms, ordenes, frozenset(), tarea.init)
+    cola = [(h_lm(tarea, lms, ordenes, acc0, tarea.init), 0, tarea.init, acc0)]
+    padre, cerrados, n = {tarea.init: None}, set(), 0
+    while cola:
+        _, _, s, acc = heapq.heappop(cola)
+        if s in cerrados:
+            continue
+        if tarea.meta <= s:
+            plan = []
+            while padre[s] is not None:
+                s, a = padre[s]
+                plan.append(a)
+            return plan[::-1], len(cerrados)
+        cerrados.add(s)
+        if len(cerrados) > limite:
+            return None, len(cerrados)
+        for a, t in sucesores(tarea, s):
+            if t not in padre:
+                padre[t] = (s, a)
+                acc_t = aceptar(lms, ordenes, acc, t)
+                n += 1
+                heapq.heappush(cola, (h_lm(tarea, lms, ordenes, acc_t, t), n, t, acc_t))
+    return None, len(cerrados)
+
+# SAS+: en el reparto, las 11 variables binarias de STRIPS son 3 variables multivaluadas
+vistos, pila = {T_rep.init}, [T_rep.init]
+while pila:
+    for _, t in sucesores(T_rep, pila.pop()):
+        if t not in vistos:
+            vistos.add(t); pila.append(t)
+print(f"reparto: {len(T_rep.atomos)} átomos, 2^{len(T_rep.atomos)} = {2 ** len(T_rep.atomos)} conjuntos posibles, "
+      f"{len(vistos)} estados alcanzables = 3 · 4 · 4 valores de (camión, p1, p2)")
+
+for nombre_p, D, P in [("gripper, 6 bolas", GRIPPER, problema_gripper(6)), ("bloques, 7", BLOQUES, problema_bloques(7, 3)),
+                       ("logística 2-3-3-1", LOGISTICA, problema_logistica(2, 3, 3, 1, 2))]:
+    _, _, T = tarea_de(D, P)
+    plan, exp = voraz_lm(T)
+    print(f"{nombre_p}: {len(landmarks(T)[0])} landmarks; voraz con h_LM: plan de {len(plan)} pasos, {exp} expansiones, {validar(T, plan)}")
+```
+
+En «reparto y volver» hay 9 landmarks (los 3 hechos iniciales, de los que $\mathit{en}(t, A)$ es también meta, las otras 2 metas, los dos «dentro del camión» y el paso por B y por C) y 10 órdenes, como en la figura. A lo largo del plan óptimo, $h_{\text{LM}}$ vale 6, 5, 5, 4, 3, 2, 1, 1, 0 mientras el coste restante real es 8, 7, ..., 0: nunca lo supera aquí, y se estanca dos veces, cuando el camión deja A (la meta $\mathit{en}(t, A)$ pasa a hacer falta otra vez) y al final, en la vuelta, que no logra ningún landmark nuevo. La búsqueda voraz con $h_{\text{LM}}$ resuelve los tres problemas de prueba con un número de expansiones del mismo orden que $h_{\text{FF}}$; sola es más débil, y por eso LAMA la combina con FF.
+
+Para planificación óptima, los landmarks dan heurísticas **admisibles** repartiendo el coste de cada acción entre los landmarks que logra (Karpas y Domshlak, 2009). La más usada es **LM-cut** (Helmert y Domshlak, 2009): calcula $h_{\max}$, toma la acción que justifica el $h_{\max}$ de cada átomo, busca un corte entre el estado y la meta en ese grafo de justificaciones, y las acciones que lo cruzan forman un landmark disyuntivo; suma el menor coste $m$ del corte, resta $m$ al coste de esas acciones y repite hasta que $h_{\max}$ de la meta es 0. El resultado cumple $h_{\max} \le h_{\text{LM-cut}} \le h^+$, y A* con LM-cut ha sido durante años la referencia de la planificación óptima.
+
+### Fast Downward y la representación SAS+
+
+Fast Downward (Helmert, 2006) ganó la categoría clásica de la IPC de 2004 y es hoy una de las plataformas más usadas para investigar en planificación clásica. Su arquitectura tiene tres fases:
+
+1. **Traducción.** Instancia el PDDL con la exploración Datalog que ya conoces y, sobre todo, encuentra **grupos mutex** por síntesis de invariantes: conjuntos de átomos de los que como mucho uno es cierto en cada estado alcanzable (el camión está en A, en B o en C). Cada grupo se convierte, añadiendo un valor «ninguno» si puede no haber ninguno cierto, en una **variable multivaluada**. El resultado es una tarea **SAS+**: variables $v$ con dominios finitos $D_v$, estados como asignaciones completas y acciones con precondiciones y efectos como asignaciones parciales.
+2. **Compilación de conocimiento.** Grafo causal entre variables, grafos de transición de cada variable y estructuras para generar sucesores deprisa.
+3. **Búsqueda.** Búsqueda voraz o A* con varias heurísticas y técnicas: varias colas abiertas que se turnan (una por heurística y, con operadores preferidos, otra por heurística solo con los sucesores que estos generan), y **evaluación diferida**, que calcula $h$ al expandir un nodo en lugar de al generarlo y deja a los hijos la $h$ del padre como prioridad provisional, lo que ahorra la mayoría de las evaluaciones cuando el factor de ramificación es grande.
+
+SAS+ no cambia el espacio de estados alcanzables, pero cambia su descripción. En el reparto de la figura del grafo relajado, STRIPS tiene 11 átomos (y por tanto $2^{11} = 2048$ conjuntos posibles), mientras que SAS+ tiene 3 variables: el camión con 3 valores y cada paquete con 4 (los tres lugares o el camión). Hay $3 \cdot 4 \cdot 4 = 48$ estados y la celda anterior comprueba que los 48 son alcanzables. La representación compacta hace explícitos los invariantes que la regresión necesitaba y es la base de heurísticas como la del grafo causal o las abstracciones.
+
+**LAMA** (Richter y Westphal, 2010) es Fast Downward con dos heurísticas, $h_{\text{FF}}$ y $h_{\text{LM}}$, alternadas en colas separadas, operadores preferidos de ambas y evaluación diferida. Es un planificador **anytime**: la configuración `seq-sat-lama-2011` de Fast Downward lanza primero una búsqueda voraz y, en cuanto tiene un plan, reinicia con <Ref to="m10.weighted-a-star">A* ponderado</Ref> con pesos 5, 3, 2 y 1, podando por el coste del mejor plan conocido, hasta agotar el tiempo. Según el resumen del artículo, LAMA fue el mejor de la categoría secuencial satisfaciente de la IPC de 2008, los landmarks mejoraron su rendimiento y tener en cuenta los costes de las acciones en las heurísticas no ayudó (ignorarlos resolvía bastantes más problemas en algunos dominios), mientras que la búsqueda iterada mejoró mucho la calidad de los planes.
+
+## Evaluar planificadores
+
+Un planificador se mide con tres números, siempre sobre el mismo conjunto de tareas y con los mismos límites de tiempo y memoria para todos:
+
+- **Cobertura:** cuántas tareas resuelve dentro de los límites. Es la métrica principal en planificación óptima.
+- **Calidad:** en la IPC de 2008, cada tarea resuelta puntuaba $c^{\text{mejor}} / c$, el coste del mejor plan conocido entre el coste del plan obtenido (0 si no lo resuelve), con 30 minutos y 2 GB por tarea y 30 tareas por dominio. La suma por dominio premia a la vez cobertura y calidad.
+- **Tiempo:** hasta el primer plan, en escala logarítmica, porque los tiempos de planificación abarcan muchos órdenes de magnitud.
+
+Tres advertencias metodológicas que vale la pena interiorizar. Los resultados cambian mucho de un dominio a otro, así que se informan por dominio y con muchos dominios distintos. La puntuación de calidad depende de la referencia (el mejor plan conocido), así que cambia si alguien encuentra un plan mejor. Y la cobertura depende de los límites: comparar un planificador al que dejaste una hora con otro que se cortó a los diez segundos no mide nada. Para experimentos serios con Fast Downward está Downward Lab, que ejecuta las configuraciones, recoge los resultados y genera las tablas.
+
+### Un banco de pruebas en el navegador
+
+Las dos celdas siguientes ejecutan todas las configuraciones de la lección sobre siete tareas de cuatro dominios, con el mismo límite de 1000 estados expandidos para todas (en EHC, 1000 estados evaluados). El límite es pequeño para que quepa en Pyodide; el patrón es el que importa.
+
+```python run title="Banco de pruebas, configuraciones óptimas"
+import time
+banco = [("bw-7", BLOQUES, problema_bloques(7, 3)), ("bw-9", BLOQUES, problema_bloques(9, 5)),
+         ("grip-6", GRIPPER, problema_gripper(6)), ("grip-8", GRIPPER, problema_gripper(8)),
+         ("log-2331", LOGISTICA, problema_logistica(2, 3, 3, 1, 2)), ("log-2341", LOGISTICA, problema_logistica(2, 3, 4, 1, 4)),
+         ("hanoi-5", HANOI, problema_hanoi(5))]
+tareas = [(n, tarea_de(D, P)[2]) for n, D, P in banco]
+LIM = 1000      # límite común: estados expandidos (en EHC, estados evaluados)
+res = {}
+
+def correr(nombre_c, f):
+    for tn, T in tareas:
+        t0 = time.perf_counter()
+        plan, trabajo = f(T)
+        ok = plan is not None and validar(T, plan) == "válido"
+        res[nombre_c, tn] = (len(plan) if ok else None, trabajo, time.perf_counter() - t0)
+
+def tabla(nombres):
+    print(f"{'':12s}" + "".join(f"{tn:>10s}" for tn, _ in tareas) + "  cobertura")
+    for cn in nombres:
+        celdas = [res[cn, tn] for tn, _ in tareas]
+        print(f"{cn:12s}" + "".join(f"{(str(r[0]) if r[0] else '-'):>4s}/{r[1]:<5d}" for r in celdas)
+              + f"{sum(r[0] is not None for r in celdas):>7d}/{len(tareas)}")
+
+optimas = [("A* ciega", lambda T: buscar(T, ciega, limite=LIM)), ("A* h_max", lambda T: buscar(T, h_max, limite=LIM))]
+for cn, f in optimas:
+    correr(cn, f)
+tabla([cn for cn, _ in optimas])
+print("casilla: longitud del plan / estados expandidos; '-' = sin plan dentro del límite")
+```
+
+```python run title="Banco de pruebas, configuraciones satisfacientes y puntuación"
+satisfacientes = [("A* h_FF", lambda T: buscar(T, h_ff, limite=LIM)),
+                  ("voraz h_add", lambda T: buscar(T, h_add, w_g=0, limite=LIM)),
+                  ("voraz h_FF", lambda T: buscar(T, h_ff, w_g=0, limite=LIM)),
+                  ("EHC h_FF", lambda T: ehc(T, limite=LIM)),
+                  ("voraz h_LM", lambda T: voraz_lm(T, limite=LIM))]
+for cn, f in satisfacientes:
+    correr(cn, f)
+nombres = [cn for cn, _ in optimas + satisfacientes]
+tabla(nombres)
+mejor = {tn: min(r[0] for (c, t), r in res.items() if t == tn and r[0] is not None) for tn, _ in tareas}
+print("mejor longitud de la tabla:", mejor)
+print("puntuación de calidad (suma de mejor / propia):",
+      {cn: round(sum(mejor[tn] / res[cn, tn][0] for tn, _ in tareas if res[cn, tn][0]), 2) for cn in nombres})
+```
+
+Lo que dice la tabla:
+
+- **Las configuraciones óptimas se quedan sin presupuesto.** A* ciega resuelve 1 de 7 y A* con $h_{\max}$, 2 de 7. $h_{\max}$ reduce las expansiones (400 en lugar de más de 1000 en bw-7), pero es demasiado débil para el resto.
+- **A* con $h_{\text{FF}}$ resuelve 5 de 7 con planes de la mejor longitud de la tabla,** pero no tiene garantía: es la combinación del segundo error típico. Aquí los planes coinciden con los mejores conocidos; en gripper con 4 bolas viste a A* con $h_{\text{add}}$ fallar.
+- **Las búsquedas voraces resuelven las 7 con pocas decenas o centenares de expansiones,** a cambio de planes más largos: 48 y 44 pasos en bw-9 frente a los 20 de A* con $h_{\text{FF}}$.
+- **EHC es el más frugal donde funciona y falla en Hanoi:** Hanoi no tiene callejones sin salida (todo movimiento se deshace), así que el culpable es la poda por acciones útiles: la celda de EHC muestra que, con todas las acciones, EHC sí lo resuelve (31 pasos, 153 estados evaluados). Es exactamente por lo que FF tiene una búsqueda completa de respaldo.
+- **La referencia de calidad es la de la tabla:** en gripper con 6 bolas el mejor plan encontrado tiene 21 pasos, pero el óptimo tiene 17: con $n$ bolas (par) son $n/2$ viajes de 5 acciones (coger dos, mover, soltar dos) y $n/2 - 1$ vueltas, $3n - 1$ en total, y A* con LM-cut lo confirma en la celda local. Con esa referencia, todas las puntuaciones de gripper bajarían. Es la advertencia del párrafo anterior en vivo.
+
+### Fast Downward mediante unified-planning
+
+La biblioteca unified-planning, del proyecto europeo AIPlan4EU, ofrece una interfaz común en Python a muchos motores de planificación. Con el paquete `up-fast-downward` incluye Fast Downward compilado: el motor `fast-downward` ejecuta por defecto el alias `lama-first` (la primera búsqueda voraz de LAMA, sin las iteraciones de mejora) y `fast-downward-opt` ejecuta A* con LM-cut. Esta celda se ejecuta en tu equipo (`pip install unified-planning up-fast-downward`); es otra sesión de Python, así que repite los generadores de problemas.
+
+```python run runtime=local title="Fast Downward: LAMA y A* con LM-cut"
+import os, random, tempfile, time
+from unified_planning.io import PDDLReader
+from unified_planning.shortcuts import OneshotPlanner, get_environment
+from unified_planning.engines import PlanGenerationResultStatus as Estado
+get_environment().credits_stream = None          # sin el aviso de créditos de cada motor
+
+# Los mismos dominios y generadores que las celdas del navegador (copiados: esta sesión es otra)
+BLOQUES = """(define (domain blocksworld) (:requirements :strips)
+  (:predicates (on ?x ?y) (ontable ?x) (clear ?x) (handempty) (holding ?x))
+  (:action pick-up :parameters (?x) :precondition (and (clear ?x) (ontable ?x) (handempty))
+    :effect (and (not (ontable ?x)) (not (clear ?x)) (not (handempty)) (holding ?x)))
+  (:action put-down :parameters (?x) :precondition (holding ?x)
+    :effect (and (not (holding ?x)) (clear ?x) (handempty) (ontable ?x)))
+  (:action stack :parameters (?x ?y) :precondition (and (holding ?x) (clear ?y))
+    :effect (and (not (holding ?x)) (not (clear ?y)) (clear ?x) (handempty) (on ?x ?y)))
+  (:action unstack :parameters (?x ?y) :precondition (and (on ?x ?y) (clear ?x) (handempty))
+    :effect (and (holding ?x) (clear ?y) (not (clear ?x)) (not (handempty)) (not (on ?x ?y)))))"""
+LOGISTICA = """(define (domain logistics) (:requirements :strips :typing)
+  (:types truck airplane - vehicle  package vehicle - physobj  airport location - place  city place physobj - object)
+  (:predicates (in-city ?loc - place ?city - city) (at ?obj - physobj ?loc - place) (in ?pkg - package ?veh - vehicle)
+               (same-city ?a ?b - place))
+  (:action load-truck :parameters (?pkg - package ?truck - truck ?loc - place)
+    :precondition (and (at ?truck ?loc) (at ?pkg ?loc)) :effect (and (not (at ?pkg ?loc)) (in ?pkg ?truck)))
+  (:action load-airplane :parameters (?pkg - package ?airplane - airplane ?loc - place)
+    :precondition (and (at ?pkg ?loc) (at ?airplane ?loc)) :effect (and (not (at ?pkg ?loc)) (in ?pkg ?airplane)))
+  (:action unload-truck :parameters (?pkg - package ?truck - truck ?loc - place)
+    :precondition (and (at ?truck ?loc) (in ?pkg ?truck)) :effect (and (not (in ?pkg ?truck)) (at ?pkg ?loc)))
+  (:action unload-airplane :parameters (?pkg - package ?airplane - airplane ?loc - place)
+    :precondition (and (in ?pkg ?airplane) (at ?airplane ?loc)) :effect (and (not (in ?pkg ?airplane)) (at ?pkg ?loc)))
+  (:action drive-truck :parameters (?truck - truck ?loc-from - place ?loc-to - place ?city - city)
+    :precondition (and (at ?truck ?loc-from) (in-city ?loc-from ?city) (in-city ?loc-to ?city))
+    :effect (and (not (at ?truck ?loc-from)) (at ?truck ?loc-to)))
+  (:action fly-airplane :parameters (?airplane - airplane ?loc-from - airport ?loc-to - airport)
+    :precondition (at ?airplane ?loc-from) :effect (and (not (at ?airplane ?loc-from)) (at ?airplane ?loc-to))))"""
+GRIPPER = """(define (domain gripper) (:requirements :strips :typing) (:types room ball gripper)
+  (:predicates (at-robby ?r - room) (at ?b - ball ?r - room) (free ?g - gripper) (carry ?b - ball ?g - gripper))
+  (:action move :parameters (?from ?to - room) :precondition (at-robby ?from)
+    :effect (and (at-robby ?to) (not (at-robby ?from))))
+  (:action pick :parameters (?b - ball ?r - room ?g - gripper) :precondition (and (at ?b ?r) (at-robby ?r) (free ?g))
+    :effect (and (carry ?b ?g) (not (at ?b ?r)) (not (free ?g))))
+  (:action drop :parameters (?b - ball ?r - room ?g - gripper) :precondition (and (carry ?b ?g) (at-robby ?r))
+    :effect (and (at ?b ?r) (free ?g) (not (carry ?b ?g)))))"""
+HANOI = """(define (domain hanoi) (:requirements :strips) (:predicates (clear ?x) (on ?x ?y) (smaller ?x ?y))
+  (:action move :parameters (?disc ?from ?to)
+    :precondition (and (smaller ?to ?disc) (on ?disc ?from) (clear ?disc) (clear ?to))
+    :effect (and (clear ?from) (on ?disc ?to) (not (on ?disc ?from)) (not (clear ?to)))))"""
+
+def torres_aleatorias(bloques, rnd):
+    torres = []
+    for b in rnd.sample(bloques, len(bloques)):
+        i = rnd.randrange(len(torres) + 1)
+        if i == len(torres):
+            torres.append([b])
+        else:
+            torres[i].append(b)
+    return torres
+
+def hechos_torres(torres):
+    hs = []
+    for t in torres:
+        hs += [f"(ontable {t[0]})"] + [f"(on {x} {y})" for y, x in zip(t, t[1:])] + [f"(clear {t[-1]})"]
+    return hs
+
+def problema_bloques(n, semilla):
+    rnd = random.Random(semilla)
+    bs = [f"b{i}" for i in range(1, n + 1)]
+    ini, fin = torres_aleatorias(bs, rnd), torres_aleatorias(bs, rnd)
+    meta = [h for h in hechos_torres(fin) if h.startswith("(on")]
+    return f"""(define (problem bw-{n}-{semilla}) (:domain blocksworld) (:objects {' '.join(bs)})
+  (:init {' '.join(hechos_torres(ini))} (handempty)) (:goal (and {' '.join(meta)})))"""
+
+def problema_logistica(C, L, P, A, semilla):
+    rnd = random.Random(semilla)
+    objs, init, lugares = [], [], []
+    for c in range(1, C + 1):
+        locs = [f"ap{c}"] + [f"l{c}-{j}" for j in range(1, L)]
+        objs += [f"c{c} - city", f"t{c} - truck", f"ap{c} - airport"] + [f"{l} - location" for l in locs[1:]]
+        init += [f"(in-city {l} c{c})" for l in locs] + [f"(same-city {l} {m})" for l in locs for m in locs]
+        init.append(f"(at t{c} {rnd.choice(locs)})")
+        lugares += locs
+    for a in range(1, A + 1):
+        objs.append(f"a{a} - airplane")
+        init.append(f"(at a{a} ap{rnd.randint(1, C)})")
+    meta = []
+    for p in range(1, P + 1):
+        o, d = rnd.sample(lugares, 2)
+        objs.append(f"p{p} - package")
+        init.append(f"(at p{p} {o})")
+        meta.append(f"(at p{p} {d})")
+    return f"""(define (problem log-{C}-{L}-{P}-{A}-{semilla}) (:domain logistics) (:objects {' '.join(objs)})
+  (:init {' '.join(init)}) (:goal (and {' '.join(meta)})))"""
+
+def problema_gripper(n):
+    bolas = [f"ball{i}" for i in range(1, n + 1)]
+    return f"""(define (problem gripper-{n}) (:domain gripper)
+  (:objects rooma roomb - room left right - gripper {' '.join(bolas)} - ball)
+  (:init (at-robby rooma) (free left) (free right) {' '.join(f'(at {b} rooma)' for b in bolas)})
+  (:goal (and {' '.join(f'(at {b} roomb)' for b in bolas)})))"""
+
+def problema_hanoi(n):
+    discos, postes = [f"d{i}" for i in range(1, n + 1)], ["p1", "p2", "p3"]
+    debajo = discos[1:] + ["p1"]
+    init = ["(clear p2)", "(clear p3)", "(clear d1)"] + [f"(on {d} {x})" for d, x in zip(discos, debajo)]
+    init += [f"(smaller {x} {d})" for i, d in enumerate(discos) for x in postes + discos[i + 1:]]
+    meta = [f"(on {d} {x})" for d, x in zip(discos, discos[1:] + ["p3"])]
+    return f"""(define (problem hanoi-{n}) (:domain hanoi) (:objects {' '.join(postes + discos)})
+  (:init {' '.join(init)}) (:goal (and {' '.join(meta)})))"""
+
+banco = [("bw-7", BLOQUES, problema_bloques(7, 3)), ("bw-9", BLOQUES, problema_bloques(9, 5)),
+         ("bw-20", BLOQUES, problema_bloques(20, 5)), ("bw-40", BLOQUES, problema_bloques(40, 6)),
+         ("grip-6", GRIPPER, problema_gripper(6)), ("grip-8", GRIPPER, problema_gripper(8)),
+         ("grip-12", GRIPPER, problema_gripper(12)), ("grip-30", GRIPPER, problema_gripper(30)),
+         ("log-2331", LOGISTICA, problema_logistica(2, 3, 3, 1, 2)), ("log-2341", LOGISTICA, problema_logistica(2, 3, 4, 1, 4)),
+         ("log-4482", LOGISTICA, problema_logistica(4, 4, 8, 2, 7)), ("log-85203", LOGISTICA, problema_logistica(8, 5, 20, 3, 8)),
+         ("hanoi-5", HANOI, problema_hanoi(5)), ("hanoi-8", HANOI, problema_hanoi(8))]
+carpeta = tempfile.mkdtemp()
+def leer(nombre, dominio, problema):
+    rutas = [os.path.join(carpeta, f"{nombre}-{x}.pddl") for x in ("dominio", "problema")]
+    for ruta, texto in zip(rutas, (dominio, problema)):
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write(texto)
+    return PDDLReader().parse_problem(*rutas)
+
+LIMITE = 20      # segundos por tarea, el mismo para todos
+configs = [("LAMA (lama-first)", "fast-downward"), ("A* + LM-cut", "fast-downward-opt")]
+res = {}
+for nombre, D, P in banco:
+    tarea = leer(nombre, D, P)
+    for etiqueta, motor in configs:
+        t0 = time.perf_counter()
+        with OneshotPlanner(name=motor) as planificador:
+            r = planificador.solve(tarea, timeout=LIMITE)
+        ok = r.status in (Estado.SOLVED_SATISFICING, Estado.SOLVED_OPTIMALLY)
+        res[etiqueta, nombre] = (len(r.plan.actions) if ok else None, time.perf_counter() - t0)
+
+mejor = {n: min(v[0] for (c, m), v in res.items() if m == n and v[0] is not None) for n, _, _ in banco}
+print(f"{'tarea':10s}" + "".join(f"{c:>26s}" for c, _ in configs))
+for n, _, _ in banco:
+    print(f"{n:10s}" + "".join(f"{(str(res[c, n][0]) if res[c, n][0] else '-'):>18s} {res[c, n][1]:6.1f} s" for c, _ in configs))
+for c, _ in configs:
+    resueltas = [n for n, _, _ in banco if res[c, n][0]]
+    calidad = sum(mejor[n] / res[c, n][0] for n in resueltas)
+    print(f"{c}: cobertura {len(resueltas)}/{len(banco)}, puntuación de calidad {calidad:.2f}")
+```
+
+En la ejecución de verificación de esta lección, con 20 segundos por tarea, LAMA resolvió las 14 tareas en menos de un segundo cada una (incluido el arranque de cada llamada), y A* con LM-cut resolvió 9 de 14: todas las pequeñas y gripper con 12 bolas, que ya le costó varios segundos, y se quedó sin tiempo en las grandes de bloques, gripper y logística. Las cifras de tiempo son de una máquina compartida y orientativas; los cocientes se mantienen. Lo que muestra la comparación:
+
+- **Cobertura frente a calidad.** LAMA resuelve todo, pero sus planes pueden ser mucho peores que los óptimos: 56 pasos en bw-9 frente a 20, 26 frente a 23 en la logística pequeña y 287 frente a 255 en Hanoi con 8 discos. Por eso LAMA completo no se detiene en el primer plan: las iteraciones de A* ponderado existen para cerrar esa brecha.
+- **Contra tu planificador.** En las 7 tareas comunes, LM-cut encuentra los mismos óptimos que tus A* cuando estos terminan (10, 31) y además los de bw-9 (20) y logística (23 y 18), que confirman que A* con $h_{\text{FF}}$ acertó en la tabla anterior. En gripper con 8 bolas, LAMA da el óptimo de 23 pasos; tus búsquedas voraces daban entre 29 y 31.
+- **Velocidad.** Tu planificador en Pyodide y Fast Downward en C++ no se comparan en segundos: además del lenguaje, Fast Downward genera sucesores con estructuras especializadas y evalúa las heurísticas de forma incremental. Compara expansiones y calidad, y para tiempos, compara siempre en las mismas condiciones.
+
+## Errores típicos
+
+<Warning title="Instanciar ingenuamente todos los esquemas">
+El producto de los dominios de los parámetros crece con la aridad y con el número de objetos, y en dominios reales produce millones de acciones que nunca son aplicables. Instancia con alcanzabilidad relajada, evalúa los predicados estáticos contra el estado inicial y elimínalos, y usa tipos. Si un esquema tiene muchos parámetros que solo sirven para comprobar relaciones estáticas, sustitúyelos por una relación precalculada (`same-city` en lugar de `?city`).
+</Warning>
+
+<Warning title="Usar $h_{\text{add}}$ o $h_{\text{FF}}$ con A* y esperar planes óptimos">
+A* solo garantiza optimalidad con heurísticas admisibles. $h_{\text{add}}$ y $h_{\text{FF}}$ sobrestiman (en gripper con 4 bolas, $h_{\text{add}} = 12 > h^* = 11$, y A* con ella devuelve un plan de 13 pasos). Para planes óptimos, $h_{\max}$, LM-cut, bases de patrones o abstracciones; para planes buenos y rápidos, búsqueda voraz o A* ponderado con $h_{\text{FF}}$, sabiendo que no hay cota de calidad.
+</Warning>
+
+<Warning title="Olvidar las hipótesis del modelo clásico">
+El plan es una secuencia abierta: se ejecuta sin mirar. Si las acciones pueden fallar, el estado inicial no se conoce del todo o el mundo cambia solo, el plan puede no servir, y el planificador no lo sabrá. En esos casos o se replanifica al detectar una desviación (<Ref to="m23.replanning">replanificación</Ref>) o se cambia de modelo (MDP, POMDP, planificación no determinista).
+</Warning>
+
+<Warning title="Evaluar con pocos dominios y sin límites comunes">
+Un planificador que gana en dos dominios puede perder en el tercero, y los resultados sin límites de tiempo y memoria iguales para todos no son comparables. Usa muchos dominios, los mismos límites, valida cada plan, informa por dominio de cobertura, calidad (con la referencia explícita) y tiempo, y no compares segundos entre implementaciones en lenguajes o máquinas distintas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="grounding-move" title="Instancias de move" difficulty={1} question="Un dominio de bloques usa un único esquema `move(?b - bloque ?desde ?hasta - lugar)`, donde `bloque` es un subtipo de `lugar` y la mesa es el único objeto de tipo `lugar` que no es un bloque. Con 6 bloques más la mesa y sin ninguna poda (ni desigualdades, ni alcanzabilidad), ¿cuántas acciones instanciadas produce el esquema?" answer={294} hints={["Cada parámetro recorre los objetos de su tipo, incluidos los de sus subtipos.", "¿Cuántos objetos son de tipo lugar?"]} solution="`?b` recorre los 6 bloques; `?desde` y `?hasta` recorren los lugares, que son los 6 bloques más la mesa: 7 cada uno. Total: $6 \cdot 7 \cdot 7 = 294$. Sin tipos serían $7^3 = 343$, y si además se exige que los tres objetos sean distintos quedan $6 \cdot 6 \cdot 5 = 180$. La poda por alcanzabilidad no siempre llega tan lejos: sin desigualdades en las precondiciones, instancias como `move(b1, b1, mesa)` pueden sobrevivir." commonMistakes={{ "343": "Has dejado que `?b` recorra también la mesa: con tipos, `?b` solo toma los 6 bloques.", "216": "Has olvidado la mesa en `?desde` y `?hasta`: son de tipo lugar, que incluye la mesa.", "180": "Esa cuenta ya aplica la poda de objetos distintos, y la pregunta es antes de cualquier poda.", "252": "Has quitado la mesa de uno solo de los dos lugares; los dos parámetros son de tipo lugar." }} />
+
+<Quiz id="regresion-consistencia" title="Regresar por una acción que borra" difficulty={2} question="Buscas hacia atrás. El sufijo del plan ya empieza por $\mathit{pick\text{-}up}(b)$, así que la submeta pendiente es su precondición, $g = \{\mathit{clear}(b), \mathit{ontable}(b), \mathit{handempty}\}$. Un compañero regresa $g$ por $\mathit{unstack}(a, b)$, que añade $\mathit{clear}(b)$, calcula $(g \setminus \mathrm{add}) \cup \mathrm{pre} = \{\mathit{ontable}(b), \mathit{handempty}, \mathit{on}(a, b), \mathit{clear}(a)\}$ y, como ese conjunto se cumple en el estado inicial ($a$ sobre $b$ y $b$ en la mesa), devuelve el plan $\mathit{unstack}(a, b), \mathit{pick\text{-}up}(b)$. ¿Qué ha fallado?" options={["Nada: la submeta regresada se cumple en un estado alcanzable, así que el plan es válido.", "La acción es relevante pero no consistente: borra handempty, que está en g, así que tras ejecutarla pick-up(b) ya no es aplicable. La regresión tenía que descartarla.", "La acción no era relevante: clear(b) no es la meta principal, solo una precondición.", "La submeta regresada es espuria, como sostener dos bloques a la vez: ningún estado alcanzable la cumple.", "Basta con insertar put-down(a) entre las dos acciones; la regresión por unstack(a, b) era correcta y solo faltaba un paso."]} answer={1} optionNotes={[String.raw`La submeta sí se cumple al principio, pero eso no basta: el teorema de corrección exige consistencia. Ejecuta el plan: tras $\mathit{unstack}(a, b)$ el brazo sostiene $a$ y $\mathit{handempty}$ es falso, así que $\mathit{pick\text{-}up}(b)$ no es aplicable.`, String.raw`Correcto. $\mathrm{del}(\mathit{unstack}(a, b)) \cap g = \{\mathit{handempty}\} \neq \emptyset$. Ningún estado cumple $g$ después de esa acción, y la fórmula $(g \setminus \mathrm{add}) \cup \mathrm{pre}$ aplicada sin comprobarlo devuelve una submeta que parece razonable pero conduce a un plan inválido.`, String.raw`La relevancia solo pide que la acción añada algún átomo de $g$, y $\mathit{clear}(b) \in g$. Que sea precondición de otra acción no cambia nada: en regresión todas las submetas pendientes son metas.`, String.raw`Esa es otra patología de la regresión, pero no esta: la submeta calculada describe una situación perfectamente alcanzable ($a$ sobre $b$, $b$ en la mesa, brazo libre). El fallo está en la acción, no en la submeta.`, String.raw`El plan correcto sí pasa por $\mathit{put\text{-}down}(a)$, pero se obtiene regresando primero $g$ por $\mathit{put\text{-}down}(a)$, que añade $\mathit{handempty}$, y después por $\mathit{unstack}(a, b)$. Regresar $g$ directamente por $\mathit{unstack}(a, b)$ afirma que esa acción va justo antes de $\mathit{pick\text{-}up}(b)$, y eso es imposible.`]} explanation="La consistencia, $\mathrm{del}(o) \cap g = \emptyset$, no es una optimización: sin ella la regresión deja de ser correcta. La relevancia, en cambio, solo evita trabajo inútil." />
+
+<ProofExercise id="hmax-admisible" title="h_max es admisible; h_add no" difficulty={3} statement="Para todo estado $s$ de una tarea STRIPS con costes no negativos, $h_{\max}(s) \le h^+(s) \le h^*(s)$. En cambio, existen tareas en las que $h_{\text{add}}(s) > h^*(s)$." setup="Sea $\pi = o_1, \dots, o_n$ un plan relajado cualquiera desde $s$, y escribe $s_k$ para el estado relajado tras sus $k$ primeras acciones." steps={[
+  { prompt: "¿Qué estrategia reduce el enunciado a algo demostrable?", options: [String.raw`Probar que todo plan relajado desde $s$ cuesta al menos $h_{\max}(s)$; como $h^+(s)$ es el coste de uno de ellos y $h^+ \le h^*$ ya está demostrado, se sigue todo.`, String.raw`Probar que $h_{\max}(s) \le h_{\text{add}}(s)$ y usar que $h_{\text{add}}$ es admisible.`, String.raw`Probar que $h_{\max}$ es consistente; la admisibilidad se sigue sin más.`], answer: 0, optionNotes: [String.raw`Correcto: basta una cota inferior para el coste de *cualquier* plan relajado.`, String.raw`La primera desigualdad es cierta, pero $h_{\text{add}}$ no es admisible: es justo lo que la segunda parte del enunciado niega.`, String.raw`La consistencia solo implica admisibilidad si además $h$ vale 0 en las metas, y demostrarla exige el mismo tipo de argumento sobre planes relajados; no ahorra nada.`] },
+  { prompt: String.raw`¿Qué afirmación intermedia demuestras, y cómo?`, options: [String.raw`Para todo átomo $p$ y todo $k$: si $p \in s_k$, entonces el coste de $o_1, \dots, o_k$ es al menos $h_{\max}(p; s)$. Por inducción en $k$: si $p$ aparece por primera vez con $o_k$, cada $q \in \mathrm{pre}(o_k)$ está en $s_{k-1}$, el prefijo $o_1, \dots, o_{k-1}$ cuesta al menos $h_{\max}(q; s)$ para todas ellas, y sumando $c(o_k)$ queda al menos $c(o_k) + h_{\max}(\mathrm{pre}(o_k); s) \ge h_{\max}(p; s)$.`, String.raw`Para todo átomo $p$, el coste de la acción que lo añade es al menos $h_{\max}(p; s)$, porque $h_{\max}(p; s)$ es un mínimo sobre las acciones que lo añaden.`, String.raw`Por inducción en el número de átomos de $F$: quitando un átomo, la tarea se simplifica y se aplica la hipótesis de inducción.`], answer: 0, optionNotes: [String.raw`Correcto. El caso $p \in s$ es inmediato ($h_{\max}(p; s) = 0$), los costes no negativos permiten pasar del prefijo de $k - 1$ acciones al de $k$, y la última desigualdad es la ecuación de $h_{\max}$, que toma el mínimo sobre los logradores. Si $p$ apareció antes de $o_k$, la hipótesis de inducción y $c \ge 0$ bastan.`, String.raw`El mínimo es de $c(o) + h_{\max}(\mathrm{pre}(o); s)$, no de $c(o)$ solo: $h_{\max}(p; s)$ puede ser mucho mayor que el coste de la última acción. La cota tiene que incluir lo que costó lograr sus precondiciones.`, String.raw`Quitar un átomo no da una tarea más simple relacionada con la original de forma útil, y la ecuación de $h_{\max}$ no se descompone así. La inducción natural es sobre la posición en el plan.`] },
+  { prompt: String.raw`Con esa afirmación, ¿cómo concluyes $h_{\max}(s) \le h^+(s)$?`, options: [String.raw`Al final del plan todas las metas $g \in G$ están en $s_n$, así que $\mathrm{coste}(\pi) \ge h_{\max}(g; s)$ para cada una, y por tanto $\mathrm{coste}(\pi) \ge \max_{g \in G} h_{\max}(g; s) = h_{\max}(s)$. Tomando $\pi$ óptimo, $h^+(s) \ge h_{\max}(s)$.`, String.raw`Sumando la desigualdad sobre todas las metas, $\mathrm{coste}(\pi) \ge \sum_{g \in G} h_{\max}(g; s) \ge h_{\max}(s)$.`, String.raw`Aplicando la afirmación a la última acción del plan, que es la que logra la meta.`], answer: 0, optionNotes: [String.raw`Correcto: cada meta da una cota del mismo coste total, y el máximo de cotas es una cota.`, String.raw`La primera desigualdad es falsa en general: las metas comparten prefijo, y el mismo coste no se puede «gastar» varias veces. Es exactamente el error que comete $h_{\text{add}}$.`, String.raw`La meta es un conjunto de átomos que pueden lograrse en momentos distintos; la última acción no tiene por qué lograrlos todos. Hay que acotar con cada meta.`] },
+  { prompt: String.raw`¿Qué tarea muestra que $h_{\text{add}}$ puede superar a $h^*$?`, options: [String.raw`$F = \{g_1, g_2\}$, $I = \emptyset$, $G = \{g_1, g_2\}$ y una sola acción $o$ sin precondiciones, $\mathrm{add}(o) = \{g_1, g_2\}$, coste 1: $h_{\text{add}}(I) = 1 + 1 = 2 > 1 = h^*(I)$.`, String.raw`Dos acciones independientes $o_1$, $o_2$ de coste 1 que logran $g_1$ y $g_2$: $h_{\text{add}}(I) = 2 > h^*(I)$.`, String.raw`Una cadena $o_1$ logra $p$, $o_2$ (con precondición $p$) logra $g$: $h_{\text{add}}(I) = 2 > h^*(I)$.`], answer: 0, optionNotes: [String.raw`Correcto: $h_{\text{add}}$ suma $h(g_1) = 1$ y $h(g_2) = 1$ como si hicieran falta dos acciones, pero una sola logra las dos. Es el mismo fenómeno que en el reparto, a escala mínima.`, String.raw`Aquí $h^*(I) = 2$ también: las metas son de verdad independientes y $h_{\text{add}}$ es exacta.`, String.raw`Con una sola meta, $h_{\text{add}}$ coincide con $h_{\max}$, y aquí ambas valen 2 $= h^*(I)$. Hace falta compartir acciones entre metas.`] }
+]} conclusion="Por tanto $h_{\max} \le h^+ \le h^*$: $h_{\max}$ es admisible. $h_{\text{add}}$ no lo es, porque supone que las submetas no comparten acciones." />
+
+<NumericExercise id="hadd-reparto" title="h_add con dos paquetes juntos" difficulty={2} question="Mismo dominio de reparto (carretera de A a B y de B a C, un camión, cargar, descargar y conducir con coste 1), pero ahora el camión y los dos paquetes empiezan en A, y la meta es que los dos paquetes estén en C. ¿Cuánto vale $h_{\text{add}}$ en el estado inicial?" answer={8} hints={["Calcula primero el coste de que el camión esté en C y de que cada paquete esté dentro del camión.", "Cada meta suma el coste de descargar más los de sus dos precondiciones, por separado."]} solution="Con $h_{\text{add}}$: $\mathit{en}(t, B) = 1$, $\mathit{en}(t, C) = 2$, $\mathit{dentro}(p_i) = 1 + \mathit{en}(t, A) + \mathit{esta}(p_i, A) = 1$. Cada meta $\mathit{esta}(p_i, C) = 1 + \mathit{dentro}(p_i) + \mathit{en}(t, C) = 1 + 1 + 2 = 4$, y la suma de las dos es 8. El óptimo real es 6 (cargar los dos, conducir a B y a C, descargar los dos), que coincide con $h^+$ y con $h_{\text{FF}}$; $h_{\max} = 3$. La diferencia de 2 es el viaje de A a C, que $h_{\text{add}}$ cuenta una vez por paquete." commonMistakes={{ "6": String.raw`Ese es el óptimo real (y también $h^+$ y $h_{\text{FF}}$): cuenta el viaje una sola vez. $h_{\text{add}}$ lo cuenta una vez por meta.`, "3": String.raw`Ese es $h_{\max}$: el máximo de las precondiciones en lugar de la suma.`, "4": String.raw`Ese es el coste de una sola de las dos metas; $h_{\text{add}}$ suma las dos.`, "10": String.raw`Has contado también el viaje dentro de $\mathit{dentro}(p_i)$: el camión ya está en A, así que cargar cuesta solo 1.` }} />
+
+<Quiz id="strips-sas" title="STRIPS frente a SAS+" difficulty={2} question="Un dominio de reparto tiene 4 lugares conectados en línea, 2 camiones y 3 paquetes. En STRIPS los átomos son «camión en lugar», «paquete en lugar» y «paquete dentro de camión». La traducción de Fast Downward encuentra una variable por camión y una por paquete. ¿Qué afirmación es correcta?" options={["STRIPS tiene 26 átomos, así que hasta 2^26 (unos 67 millones) conjuntos de átomos; SAS+ tiene 5 variables y 4² · 6³ = 3456 estados, que son todos alcanzables.", "STRIPS tiene 26 átomos; SAS+ tiene 5 variables de 4 valores, así que 4^5 = 1024 estados.", "SAS+ tiene los mismos 26 átomos agrupados de otra forma, así que el número de estados es el mismo, 2^26.", "STRIPS tiene 20 átomos (8 de camiones y 12 de paquetes) y 2^20 conjuntos; SAS+ tiene 3456 estados."]} answer={0} optionNotes={[String.raw`Correcto. Átomos: $2 \cdot 4 = 8$ de camiones, $3 \cdot 4 = 12$ de paquetes en lugares y $3 \cdot 2 = 6$ de paquetes dentro de camiones, 26 en total. En SAS+, cada camión toma 4 valores y cada paquete 6 (4 lugares y 2 camiones): $4^2 \cdot 6^3 = 3456$. Con la carretera conectada, una búsqueda exhaustiva confirma que los 3456 son alcanzables. La inmensa mayoría de los $2^{26}$ conjuntos violan invariantes (un camión en dos sitios).`, String.raw`Un paquete no solo puede estar en un lugar: también dentro de cualquiera de los dos camiones. Su variable tiene 6 valores, no 4.`, String.raw`SAS+ no agrupa átomos para sumar estados, los agrupa en variables de las que exactamente un valor es cierto. Eso elimina de la descripción todos los conjuntos que violan los invariantes.`, String.raw`Faltan los 6 átomos «paquete dentro de camión»; sin ellos no se podría describir un paquete en tránsito.`]} explanation="Una variable SAS+ es un grupo mutex en el que siempre hay exactamente un átomo cierto. La representación no cambia el espacio alcanzable, pero hace explícitos los invariantes que la regresión necesitaba y que STRIPS deja implícitos." />
+
+<Quiz id="complejidad-planificacion" title="Lo que se sabe de la complejidad" difficulty={2} question="¿Cuáles de estas afirmaciones sobre STRIPS proposicional son ciertas?" options={["Decidir si existe un plan es PSPACE-completo.", "Decidir si existe un plan está en NP, porque un plan es un certificado que se comprueba en tiempo polinómico.", "Sin listas de borrados, decidir si existe un plan es polinómico.", "Sin listas de borrados, encontrar un plan de coste mínimo es polinómico, porque basta el punto fijo de alcanzabilidad.", "Si cada operador tiene como mucho dos precondiciones y dos efectos, decidir si hay plan es polinómico."]} answer={[0, 2]} optionNotes={["Cierto (Bylander, 1994): está en NPSPACE = PSPACE adivinando el plan paso a paso, y simula máquinas de Turing de espacio polinómico.", String.raw`Falso: comprobar un plan es polinómico en su longitud, pero hay tareas cuyo plan más corto es exponencialmente largo (Hanoi: $2^n - 1$ pasos con $\bigO(n^2)$ átomos). El plan no es un certificado corto.`, "Cierto: sin borrados los átomos solo se acumulan, y el punto fijo de alcanzabilidad decide la existencia en tiempo polinómico.", String.raw`Falso: el punto fijo decide si hay plan, pero no da el más barato. Calcular $h^+$ es NP-difícil por reducción desde el recubrimiento de conjuntos.`, "Falso: Bylander demuestra que sigue siendo PSPACE-completo con dos precondiciones y dos efectos. Lo que da un caso polinómico es precondiciones positivas y un solo efecto."]} explanation="La frontera es fina: quitar los borrados hace fácil la existencia pero no la optimalidad, y limitar el tamaño de los operadores apenas ayuda." />
+
+<Quiz id="astar-inadmisible" title="A* con h_FF" difficulty={2} question="Ejecutas A$^*$ con $h_{\text{FF}}$ sobre una tarea con costes unitarios y obtienes un plan de 40 acciones. ¿Qué puedes afirmar?" options={["Que el plan es óptimo, porque A$^*$ siempre devuelve el óptimo.", "Que el plan es válido, pero no hay ninguna garantía sobre cuánto se aleja del óptimo.", "Que el óptimo está entre 40 / (1 + ε) y 40 para algún ε pequeño, porque h_FF sobrestima poco.", "Que el óptimo tiene al menos h_FF(I) acciones."]} answer={1} optionNotes={[String.raw`A$^*$ solo garantiza optimalidad con una heurística admisible, y $h_{\text{FF}}$ no lo es: en el contraejemplo de las tres metas vale 3 con un óptimo de 2.`, String.raw`Correcto. A$^*$ con cualquier heurística devuelve un plan válido si lo encuentra, pero con una heurística que sobrestima puede descartar el camino óptimo. En gripper con 4 bolas, A$^*$ con $h_{\text{add}}$ devolvió 13 acciones con un óptimo de 11.`, String.raw`Esa cota es la de A$^*$ ponderado con una heurística admisible multiplicada por $w = 1 + \varepsilon$. $h_{\text{FF}}$ no tiene ninguna cota de sobrestimación de ese tipo.`, String.raw`Eso exigiría $h_{\text{FF}} \le h^*$, es decir, admisibilidad. Lo que sí es cota inferior del óptimo es $h^+$ y, por debajo, $h_{\max}$.`]} explanation="Para planes óptimos, heurísticas admisibles como $h_{\max}$ o LM-cut; para planes rápidos, búsqueda voraz o A$^*$ ponderado con $h_{\text{FF}}$, sin cota de calidad." />
+
+<Quiz id="lm-estancado" title="Cuando h_LM no baja" difficulty={2} question="En el reparto con vuelta (el camión debe acabar en A), el plan óptimo empieza por cargar p1 en A y conducir de A a B. Tras cargar, $h_{\text{LM}} = 5$; tras conducir a B, sigue siendo 5, aunque se ha aceptado el landmark $\mathit{en}(t, B)$. ¿Por qué?" options={[String.raw`Porque $\mathit{en}(t, A)$ es una meta que estaba aceptada y ahora es falsa: pasa a hacer falta otra vez, y compensa el landmark nuevo.`, String.raw`Porque $\mathit{en}(t, B)$ no se acepta hasta que se acepta $\mathit{dentro}(p_2)$.`, String.raw`Porque $h_{\text{LM}}$ solo cuenta metas, y conducir no logra ninguna.`, "Porque la heurística es admisible y no puede bajar más deprisa que $h^*$."]} answer={0} optionNotes={["Correcto: aceptados pasa de 4 a 5 y «otra vez» de 0 a 1, así que $9 - 5 + 1 = 5$. La heurística sabe que habrá que volver.", String.raw`Al revés: $\mathit{en}(t, B)$ es predecesor de $\mathit{dentro}(p_2)$, no sucesor. Se acepta en cuanto es cierto, porque su único predecesor, $\mathit{en}(t, A)$, ya estaba aceptado.`, String.raw`Cuenta todos los landmarks, no solo las metas: $\mathit{en}(t, B)$ o $\mathit{dentro}(p_1)$ no son metas y cuentan.`, String.raw`$h_{\text{LM}}$ no es admisible en general, y además aquí $h^*$ sí baja (de 7 a 6). El estancamiento se debe a la regla de «hace falta otra vez».`]} explanation="La heurística de recuento depende del camino: recuerda qué landmarks se lograron y detecta los que se han perdido, algo que una heurística que solo mira el estado actual no puede hacer." />
+
+<CodeExercise id="hadd-ff" title="h_add por punto fijo y el plan relajado de FF" difficulty={3} prompt="Implementa `h_add_pf(tarea, s)`, que devuelva `(h, coste, mejor)`: el valor $h_{\text{add}}$ de la meta, un diccionario con el coste de cada átomo de `tarea.atomos` (`float('inf')` si es inalcanzable) y un diccionario `mejor` que asigne a cada átomo alcanzable que no está en `s` la acción que alcanza el mínimo de su ecuación. Calcúlalo por **punto fijo** (barridas sobre `tarea.acciones` hasta que nada cambie), sin usar `costes_relajados`. Después implementa `plan_relajado_ff(tarea, s)`, que devuelva el conjunto de acciones del plan relajado extraído hacia atrás con esos mejores soportes, o `None` si la meta es inalcanzable. Tienes disponibles las clases y funciones de las celdas (`Tarea`, `Accion`, `tarea_de`, `GRIPPER`, `problema_gripper`, `REPARTO`, `problema_reparto`)." starter={`INF = float("inf")
+
+def h_add_pf(tarea, s):
+    """(h_add de la meta, coste de cada átomo, mejor soporte de cada átomo) por punto fijo."""
+    coste = {p: (0 if p in s else INF) for p in tarea.atomos}
+    mejor = {}
+    # tu código: barridas sobre tarea.acciones hasta que nada cambie
+    h = 0
+    return h, coste, mejor
+
+def plan_relajado_ff(tarea, s):
+    """Conjunto de acciones del plan relajado, hacia atrás desde la meta con los mejores soportes."""
+    h, coste, mejor = h_add_pf(tarea, s)
+    plan = set()
+    # tu código
+    return plan`} tests={`INF = float("inf")
+
+def _es_plan_relajado(tarea, s, plan):
+    # alguna ordenación del conjunto alcanza la meta ignorando borrados
+    alcanzado, pendientes = set(s), set(plan)
+    cambio = True
+    while cambio:
+        cambio = False
+        for a in list(pendientes):
+            if a.pre <= alcanzado:
+                alcanzado |= a.add
+                pendientes.discard(a)
+                cambio = True
+    return not pendientes and tarea.meta <= alcanzado
+
+def test_reparto():
+    "Reparto: h_add = 9, costes de los átomos y plan relajado de 6 acciones"
+    _, _, T = tarea_de(REPARTO, problema_reparto())
+    h, coste, mejor = h_add_pf(T, T.init)
+    assert h == 9, f"h_add del reparto: esperaba 9, obtuve {h}"
+    assert coste[("esta", "p2", "c")] == 5, f"coste de esta p2 c: esperaba 5, obtuve {coste[('esta', 'p2', 'c')]}"
+    assert coste[("en", "t", "c")] == 2, "coste de en t c: esperaba 2"
+    rp = plan_relajado_ff(T, T.init)
+    assert rp is not None and len(rp) == 6, f"plan relajado del reparto: esperaba 6 acciones, obtuve {rp}"
+    assert _es_plan_relajado(T, T.init, rp), "el conjunto devuelto no alcanza la meta ignorando borrados"
+
+def test_gripper():
+    "Gripper con 4 y 6 bolas: h_add = 12 y 18, h_FF = 9 y 13"
+    for n, h_esperada, ff_esperada in [(4, 12, 9), (6, 18, 13)]:
+        _, _, T = tarea_de(GRIPPER, problema_gripper(n))
+        h, _, _ = h_add_pf(T, T.init)
+        assert h == h_esperada, f"gripper {n}: h_add esperado {h_esperada}, obtuve {h}"
+        rp = plan_relajado_ff(T, T.init)
+        assert rp is not None and len(rp) == ff_esperada, f"gripper {n}: h_FF esperado {ff_esperada}, obtuve {None if rp is None else len(rp)}"
+        assert _es_plan_relajado(T, T.init, rp), f"gripper {n}: el plan relajado no alcanza la meta"
+
+def test_soportes():
+    "Cada mejor soporte alcanza el mínimo de su ecuación"
+    _, _, T = tarea_de(GRIPPER, problema_gripper(4))
+    h, coste, mejor = h_add_pf(T, T.init)
+    for p, a in mejor.items():
+        assert p in a.add, f"{a} no añade {p}"
+        assert coste[p] == a.coste + sum(coste[q] for q in a.pre), f"el soporte de {p} no alcanza su coste"
+
+def test_inalcanzable():
+    "Meta inalcanzable: h = inf y plan None"
+    _, _, T = tarea_de(GRIPPER, problema_gripper(2))
+    sin_move = Tarea(T.atomos, T.init, T.meta, [a for a in T.acciones if not a.nombre.startswith("(move")])
+    h, _, _ = h_add_pf(sin_move, sin_move.init)
+    assert h == INF, f"sin move, la meta es inalcanzable y h_add debe ser inf, no {h}"
+    assert plan_relajado_ff(sin_move, sin_move.init) is None, "sin move, plan_relajado_ff debe devolver None"
+`} solution={`INF = float("inf")
+
+def h_add_pf(tarea, s):
+    coste = {p: (0 if p in s else INF) for p in tarea.atomos}
+    mejor = {}
+    cambio = True
+    while cambio:
+        cambio = False
+        for a in tarea.acciones:
+            c = a.coste + sum(coste[q] for q in a.pre)
+            if c == INF:
+                continue
+            for p in a.add:
+                if c < coste[p]:
+                    coste[p], mejor[p] = c, a
+                    cambio = True
+    h = sum(coste[g] for g in tarea.meta)
+    return h, coste, mejor
+
+def plan_relajado_ff(tarea, s):
+    h, coste, mejor = h_add_pf(tarea, s)
+    if h == INF:
+        return None
+    plan, vistos, pila = set(), set(), list(tarea.meta)
+    while pila:
+        p = pila.pop()
+        if p in s or p in vistos:
+            continue
+        vistos.add(p)
+        a = mejor[p]
+        if a not in plan:
+            plan.add(a)
+            pila.extend(a.pre)
+    return plan`} hints={["En cada barrida, para cada acción, su coste candidato es c(a) más la suma de los costes actuales de sus precondiciones; si es infinito, sáltala.", "Actualiza un átomo solo si el candidato es estrictamente menor, y guarda en ese momento la acción como su mejor soporte.", "Para extraer el plan, una pila de submetas: si la submeta no está en s y no la has visto, añade su mejor soporte al plan y apila sus precondiciones."]} />
+
+## Resumen
+
+<KeyIdea>Un planificador clásico no sabe nada del dominio: lee una descripción STRIPS o PDDL, instancia solo lo alcanzable y obtiene sus heurísticas resolviendo de forma aproximada la relajación de borrados, en la que los hechos solo se acumulan.</KeyIdea>
+
+- STRIPS describe estados como conjuntos de átomos y acciones como $\langle \mathrm{pre}, \mathrm{add}, \mathrm{del} \rangle$, con $s[o] = (s \setminus \mathrm{del}) \cup \mathrm{add}$: el problema del marco desaparece porque lo no mencionado no cambia. PDDL añade esquemas con parámetros, tipos y efectos condicionales.
+- El grounding ingenuo es exponencial en la aridad; la poda por alcanzabilidad relajada es segura y deja solo lo que puede ocurrir.
+- La existencia de plan es PSPACE-completa y hay planes exponencialmente largos. Sin borrados, existir plan es polinómico pero el óptimo $h^+$ es NP-difícil.
+- La regresión es correcta con relevancia y consistencia, pero genera submetas imposibles sin invariantes; la progresión domina en la práctica.
+- $h_{\max} \le h^+ \le h_{\text{FF}} \le h_{\text{add}}$: $h_{\max}$ es admisible y débil, $h_{\text{add}}$ cuenta dos veces lo compartido y $h_{\text{FF}}$ extrae un plan relajado concreto. Las dos últimas no son admisibles.
+- FF añade acciones útiles y enforced hill-climbing; Fast Downward, SAS+, varias colas y evaluación diferida; LAMA, landmarks y búsqueda anytime con A* ponderado. LM-cut convierte los landmarks en una heurística admisible.
+- Se evalúa por cobertura, calidad y tiempo, con muchos dominios y límites comunes.
+
+La lección siguiente, <Ref to="m10-l21">más allá de la búsqueda de estados</Ref>, cambia de estrategia: planificar como satisfacibilidad, el grafo de planificación con mutex de Graphplan, planes de orden parcial y redes jerárquicas de tareas.
