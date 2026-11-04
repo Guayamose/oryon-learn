@@ -1,0 +1,1050 @@
+---
+lesson: m20-l16
+status: completa
+---
+
+import FinetuneMemoryCalculator from '@/widgets/m20/l16/FinetuneMemoryCalculator';
+import LoraGeometry from '@/widgets/m20/l16/LoraGeometry';
+import LoraRankSpectrum from '@/widgets/m20/l16/LoraRankSpectrum';
+import IntrinsicDimensionCurve from '@/widgets/m20/l16/IntrinsicDimensionCurve';
+
+## Un modelo, muchas especializaciones
+
+Supón que necesitas adaptar un modelo para clasificar contratos, responder preguntas médicas supervisadas y seguir el formato de una API. Guardar tres copias completas multiplica el almacenamiento, y actualizar todos los pesos necesita memoria para mucho más que los propios parámetros. En la lección anterior ajustaste un modelo pequeño con <Ref to="m20.instruction-tuning">supervisión de respuestas</Ref>. Ahora separarás el coste de conservar una base del coste de aprender cada variante.
+
+El <Concept id="m20.finetuning-memory-accounting">presupuesto de memoria del ajuste</Concept> debe contar pesos, gradientes, estado del optimizador, activaciones y memoria de trabajo. Cambia el método y la secuencia en la figura: la barra usa una arquitectura explícita y muestra sus hipótesis. Quedar por debajo del límite no significa que el entrenamiento vaya a caber, porque una parte de la memoria real se ha omitido.
+
+<Figure title="¿Cabe en 8 GiB?" interactive caption="Compara un presupuesto ideal y observa qué partidas cambia cada método.">
+  <FinetuneMemoryCalculator client:visible />
+</Figure>
+
+Si una implementación concreta mantiene pesos en 16 bits, gradientes en 16 bits, una copia maestra en 32 bits y dos momentos de Adam en 32 bits, la memoria persistente suma $2+2+4+4+4=16$ bytes por parámetro entrenable. Para $P$ parámetros, son $16P$ bytes antes de activaciones, buffers y fragmentación. Esto es una receta, no una constante de AdamW: hay implementaciones con gradientes o pesos en otra precisión, sin copia maestra, estados cuantizados o estados repartidos entre dispositivos. El estado de Adam se crea para los parámetros que el optimizador actualiza; congelar una matriz elimina sus gradientes y sus momentos, pero no sus pesos ni necesariamente las activaciones que permiten propagar gradientes a módulos anteriores.
+
+Las activaciones dependen del microlote, de la longitud, de la arquitectura y del kernel de atención. Acumular gradientes puede aumentar el lote efectivo sin aumentar el microlote, pero no elimina los pesos ni los estados. La recomputación intercambia memoria de activaciones por cálculo; cuánto ahorra depende de qué se guarda. La figura solo contabiliza un estado oculto por bloque, o uno en su modelo ideal de recomputación. Tampoco incluye el coste de materializar una matriz de atención ni las reservas de CUDA. Usa <Ref to="m00.gpu-memory-budget">mediciones del pico</Ref> para decidir si una configuración concreta cabe.
+
+Hay una diferencia entre almacenamiento persistente y pico. Los momentos del optimizador sobreviven entre pasos; los tensores temporales de una multiplicación pueden coexistir solo durante una parte del pase. El pico no se obtiene sumando indiscriminadamente todos los tamaños que aparecen en un perfil si no están vivos al mismo tiempo. Mide tanto el máximo reservado por el framework como el usado por tensores y registra precisión, longitud, microlote y estrategia de atención. La memoria reservada puede superar a la asignada por el comportamiento del asignador.
+
+En el calculador, el ajuste completo en 32 bits usa cuatro bytes de pesos, cuatro de gradientes y ocho de momentos por parámetro con AdamW. En el supuesto mixto, usa dos de pesos, dos de gradientes, cuatro de copia maestra y ocho de momentos. Ambos suman dieciséis en este ejemplo, aunque el uso de precisión reducida pueda cambiar otras partidas. Para LoRA, los pesos de la base permanecen congelados y solo los factores tienen gradientes y estados; el cálculo sigue atravesando la base.
+
+## Las familias de PEFT
+
+El <Concept id="m20.peft-methods">ajuste eficiente en parámetros</Concept>, o PEFT, conserva la mayor parte de la base congelada y entrena una porción reducida. Contar parámetros es solo el comienzo: también importan la memoria de activaciones, el coste del pase hacia atrás y si el módulo adicional debe ejecutarse en cada inferencia.
+
+Los <Concept id="m20.adapter-layers">adapters</Concept> de [Houlsby y colaboradores](https://arxiv.org/abs/1902.00751) insertan módulos pequeños, habitualmente con un cuello de botella y una no linealidad, en los bloques. Cada tarea conserva sus parámetros y comparte la base. El camino adicional puede introducir latencia; una función no lineal general no se puede sumar sin más a una matriz lineal existente.
+
+En <Concept id="m20.prompt-prefix-tuning">prompt tuning y prefix tuning</Concept> se aprenden vectores continuos mientras la base permanece fija. En prompt tuning se añaden embeddings de entrada; en [prefix tuning](https://arxiv.org/abs/2101.00190) se proporcionan prefijos de atención por capa. El contexto adicional consume memoria y cálculo, y las variantes que usan una red para parametrizar el prefijo tienen parámetros y estados distintos de un prefijo directo de claves y valores. No confundas estos vectores con ejemplos discretos de aprendizaje en contexto.
+
+[BitFit](https://arxiv.org/abs/2106.10199) selecciona sesgos del modelo para actualizarlos. Su coste depende de que la arquitectura tenga esos sesgos; en modelos sin ellos la misma selección puede ser vacía. [(IA)³](https://arxiv.org/abs/2205.05638) aprende vectores que escalan activaciones internas. Ambas técnicas cambian conjuntos pequeños de parámetros, pero no son equivalentes entre sí ni garantizan idéntica calidad. Algunas escalas pueden fusionarse en proyecciones bajo condiciones concretas; otras elecciones de arquitectura y servicio mantienen operaciones adicionales.
+
+| Método | Qué aprende | Consecuencia para servir una variante |
+|---|---|---|
+| Adapter | Una transformación adicional por bloque | El camino adicional suele seguir evaluándose. |
+| Prompt o prefijo | Vectores de entrada o de atención | Añade posiciones o estados al contexto. |
+| BitFit | Sesgos seleccionados | Hay que conservar la selección y la revisión de la base. |
+| (IA)³ | Escalas de activaciones | La fusión depende de dónde se aplica cada escala. |
+| LoRA | Factores de actualizaciones lineales | Se pueden fusionar en una copia de los pesos. |
+
+El calculador representa el prefijo como claves y valores directamente entrenables, con el ancho de las cabezas KV. Ese es un caso concreto: una red que genere el prefijo añade sus propios parámetros y puede descartarse o mantenerse según la implementación. También modela QLoRA con medio byte ideal por peso congelado. Los bloques, las escalas y las capas que no se cuantizan hacen que un archivo o una reserva real sean mayores. Ajustar menos parámetros tampoco significa automáticamente procesar menos ejemplos o secuencias.
+
+## Una actualización como suma de direcciones
+
+Sea una proyección congelada $W_0\in\mathbb R^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$. <Concept id="m20.lora">LoRA</Concept> parametriza su actualización como
+
+$$W_{\mathrm{ef}}=W_0+sBA,\quad s=\frac{\alpha}{r},\quad A\in\mathbb R^{r\times d_{\mathrm{in}}},\quad B\in\mathbb R^{d_{\mathrm{out}}\times r}.$$
+
+Para una entrada columna $x$, la salida es $W_0x+sB(Ax)$. El producto $BA$ tiene rango como máximo $r$: primero proyecta a $r$ coordenadas y después las combina en el espacio de salida. En rango uno, $BA=ba^\top$ y la corrección es $s\,b(a^\top x)$. El vector $a$ decide qué componente de la entrada se lee y $b$ la dirección en que se añade a la salida. Mueve los vectores y comprueba qué ocurre si anulas $b$.
+
+<Figure title="LoRA como suma de rango uno" interactive caption="Explora la deformación que añade una corrección de rango uno a una transformación base.">
+  <LoraGeometry client:visible />
+</Figure>
+
+La parametrización entrena $r(d_{\mathrm{in}}+d_{\mathrm{out}})$ escalares, frente a $d_{\mathrm{in}}d_{\mathrm{out}}$ de la matriz completa. Una factorización no es única: para cualquier matriz invertible $C$ de tamaño $r$, $(BC)(C^{-1}A)=BA$. Por ello contar parámetros de los factores no equivale a contar grados de libertad distintos de una matriz de rango exactamente $r$.
+
+[Hu y colaboradores](https://arxiv.org/html/2106.09685) inicializaron $A$ aleatoriamente y $B=0$. Al comenzar, $BA=0$ y la capa coincide con la base, siempre que el sesgo y el resto del modelo se mantengan iguales. La escala $\alpha/r$ es una convención que controla la magnitud de la rama; al cambiar el rango conviene registrar también $\alpha$, la inicialización y la tasa. No existe una ley que asegure el mismo efecto o la misma dinámica para todos los rangos.
+
+Para una pérdida diferenciable y sin dropout, escribe $G=\partial\mathcal L/\partial W_{\mathrm{ef}}$. La regla de la cadena da
+
+$$
+\frac{\partial\mathcal L}{\partial B}=sGA^\top,\qquad
+\frac{\partial\mathcal L}{\partial A}=sB^\top G.
+$$
+
+Con $B=0$, el segundo gradiente es cero en la inicialización, mientras que el primero puede ser distinto de cero si $GA^\top\ne0$. Inicializar ambos factores a cero bloquearía ambos gradientes de datos. Un optimizador con decaimiento desacoplado puede modificar $A$ incluso cuando su gradiente de datos es cero: no confundas el gradiente con toda la actualización del optimizador.
+
+## Qué matrices y qué rango
+
+En atención, q y o suelen tener dimensión $d\times d$, pero con atención de consultas agrupadas k y v pueden tener menos filas. Para una matriz rectangular cuenta las dimensiones reales de cada proyección; multiplicar cuatro veces por $2dr$ sobrecuenta si k y v son más estrechas. También se pueden adaptar las proyecciones de la red de alimentación, embeddings u otras capas: el número y el efecto dependen de la arquitectura y de la tarea.
+
+La [tabla 6 del trabajo original](https://arxiv.org/html/2106.09685) informa, para GPT-3 en WikiSQL, de exactitud de validación 73,4 con rango 1 y 73,7 con rango 4 al adaptar q y v en su protocolo. Los autores advierten que un rango tan bajo no tiene por qué bastar en todas las tareas. Es una comparación bajo una selección de matrices, datos, optimizador y evaluación, no una regla de que rango 1 sea siempre suficiente.
+
+Para entender qué rango puede aproximar una actualización completa fija, descompón $\Delta W=U\Sigma V^\top$ y ordena $\sigma_1\ge\cdots\ge\sigma_m\ge0$. Si $\|\Delta W\|_F>0$, la energía acumulada de los primeros $r$ valores es $\sum_{i\le r}\sigma_i^2/\sum_i\sigma_i^2$. El teorema de <Ref to="m02.eckart-young-theorem">Eckart y Young</Ref> dice que la truncación SVD minimiza el error de Frobenius entre matrices de rango a lo sumo $r$, y el error cuadrado es la suma de las $\sigma_i^2$ descartadas.
+
+Eso es una propiedad de aproximar una matriz **ya observada**, no una garantía de rendimiento de LoRA. Entrenar factores bajo una pérdida no convexa, con datos finitos y varias capas, puede producir otra actualización. Una energía retenida alta tampoco asegura conservar las predicciones, porque las entradas y la sensibilidad de las capas no son uniformes. En la figura compara el espectro de un ajuste real con las actualizaciones LoRA registradas, sin confundir la mejor aproximación retrospectiva con el resultado entrenado.
+
+Si la actualización completa es exactamente cero, la fracción de energía es indeterminada: no dividas cero entre cero ni muestres una curva perfecta. Si una dirección singular pequeña actúa sobre entradas frecuentes o afecta a un logit decisivo, descartarla puede importar más que su contribución a la norma global. A la inversa, dos actualizaciones con espectros parecidos pueden apuntar a subespacios distintos. Para estudiar el comportamiento hacen falta salidas o una métrica retenida, no solo valores singulares.
+
+<Figure title="El espectro de una actualización" interactive caption="Compara espectros medidos y la energía acumulada, por capa y proyección.">
+  <LoraRankSpectrum client:visible />
+</Figure>
+
+## Dimensión intrínseca no es rango de una matriz
+
+La <Concept id="m20.intrinsic-dimension">dimensión intrínseca de una tarea</Concept> es una medida operativa: elige un procedimiento de entrenamiento, una inicialización, una distribución de subespacios aleatorios y un umbral de rendimiento. Restringe la actualización completa a $\theta=\theta_0+Pz$, con $z\in\mathbb R^d$ y proyección fija $P$, y busca la menor dimensión $d$ que alcance ese umbral. El resultado depende del conjunto, de la métrica, de las semillas, del presupuesto y de la familia de proyecciones. Una búsqueda finita produce una estimación con incertidumbre, no la dimensión matemática única del problema.
+
+[Aghajanyan y colaboradores](https://aclanthology.org/2021.acl-long.568/) informan de un experimento en MRPC donde optimizar 200 parámetros proyectados al espacio completo permitió a un modelo RoBERTa alcanzar el 90 % del rendimiento del ajuste completo. En sus experimentos, modelos mayores tendían a requerir dimensiones menores tras un número fijo de actualizaciones de preentrenamiento. Ninguna de estas observaciones obliga a que cualquier barrido pequeño reproduzca la tendencia.
+
+La dimensión $d$ de un subespacio de **todos los parámetros** y el rango $r$ de la actualización de **una matriz concreta** describen restricciones distintas. Una matriz puede tener rango bajo pero estar elegida en un espacio de muchos grados de libertad; un vector de parámetros restringido a un subespacio de baja dimensión puede inducir matrices de rango alto. La figura muestra resultados del laboratorio para los tamaños y las semillas realmente evaluados: si ninguna dimensión alcanza el umbral, no se inventa un cruce.
+
+Para seleccionar un cruce, primero define cómo se calcula el umbral. El laboratorio usa una fracción de la exactitud de un ajuste completo entrenado con su propio protocolo; reserva ejemplos para elegir la primera dimensión del barrido y otros para evaluar esa elección. Con muestras pequeñas, dos curvas pueden cambiar de orden por unos pocos aciertos. Repite semillas y estima incertidumbre antes de comparar métodos; si la referencia es muy baja, alcanzar una fracción de ella puede ser trivial. La proyección dispersa de la práctica es una familia particular de subespacios, distinta de las transformaciones estructuradas del artículo.
+
+<Figure title="Dimensión intrínseca" interactive caption="Compara la reserva de una tarea al variar la dimensión y el umbral respecto al ajuste completo.">
+  <IntrinsicDimensionCurve client:visible />
+</Figure>
+
+## Fusionar, cambiar y servir
+
+La <Concept id="m20.lora-merging">fusión LoRA</Concept> sustituye $W_0$ por $W_0+sBA$ en una copia de los pesos y elimina la rama separada durante inferencia. En aritmética exacta y modo de evaluación, ambas expresiones son iguales. En coma flotante se esperan diferencias de redondeo; con dropout activo durante entrenamiento no son la misma función. Verifica los logits con una tolerancia coherente con la precisión y vuelve a comparar tras guardar y cargar.
+
+Fusionar una variante en una copia evita el cálculo separado de la rama, pero mantener muchas copias fusionadas puede multiplicar la memoria de los pesos. Una base compartida con adaptadores separados permite cambiar o combinar variantes sin duplicar toda la base, a cambio del cálculo y la gestión de cada adaptador. El mejor diseño de servicio depende de concurrencia, hardware y kernels; mide <Ref to="m21.inference-latency-metrics">latencia y memoria</Ref> en tu caso.
+
+Para desfusionar, restaurar una copia íntegra de $W_0$ evita acumular errores por sumar y restar repetidamente. En una base cuantizada, sumar una actualización y volver a cuantizar puede perder información; la igualdad de ida y vuelta no está garantizada. Comprueba qué pesos siguen congelados antes y después de inyectar módulos, y guarda junto al adaptador la revisión exacta de la base, su escala, sus nombres y su configuración.
+
+## Laboratorio: LoRA desde cero y PEFT
+
+Este laboratorio ajusta el modelo postentrenado [Qwen2.5-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) en un subconjunto de [UltraChat](https://huggingface.co/datasets/HuggingFaceH4/ultrachat_200k). No es un modelo base. Conserva únicamente las respuestas del asistente y sus finales de turno en la pérdida, rechaza marcadores de control en texto ordinario y separa entrenamiento y validación por hashes de cada turno de usuario. Esta exclusión no detecta paráfrasis.
+
+`LoRALinear` congela la capa original, usa A aleatoria y B cero, añade dropout solo en entrenamiento y admite fusión en evaluación. La desfusión restaura una copia exacta del peso anterior. Se comprueban los logits del último token de un ejemplo antes y después de la fusión; con bf16 los redondeos pueden cambiar el resultado. También se guardan y vuelven a cargar los pesos de los adaptadores, se compara una proyección q con PEFT y se vuelven a instalar los mismos adaptadores en el modelo completo mediante PEFT para contrastar sus logits, reutilizando la base en memoria. No se presupone equivalencia bit a bit en baja precisión.
+
+Instala PyTorch, Transformers, Datasets, Hugging Face Hub, Safetensors y PEFT en versiones compatibles. El modo normal entrena sobre hasta 1024 conversaciones durante tres épocas; `ORYON_QUICK=1` reduce documentos y actualizaciones para verificar el flujo, sin prometer una mejora de calidad. `ORYON_LORA_RANK` y `ORYON_LORA_ALPHA` fijan rango y escala. `ORYON_ULTRACHAT_JSONL` permite emplear un archivo local real con `split` y `messages`; sin él se descarga el conjunto con revisión registrada. `ORYON_LORA_DIR` elige la carpeta de salida. Ejecuta en un equipo con suficiente memoria y libera la GPU al terminar.
+
+```python run runtime=local title="LoRA propio y comparación con PEFT"
+"""LoRA propio sobre Qwen2.5-0.5B-Instruct y contraste de capa con PEFT."""
+import copy, gc, hashlib, json, math, os, random
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from datasets import load_dataset
+from huggingface_hub import HfApi
+from safetensors.torch import save_file, load_file
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+QUICK = os.getenv('ORYON_QUICK') == '1'
+OFFLINE = os.getenv('ORYON_OFFLINE') == '1'
+OUT = Path(os.getenv('ORYON_LORA_DIR', './oryon-lora'))
+LOCAL = os.getenv('ORYON_ULTRACHAT_JSONL', '')
+MODEL = 'Qwen/Qwen2.5-0.5B-Instruct'
+REV = '7ae557604adf67be50417f59c2c2f167def9a775'
+DATASET = 'HuggingFaceH4/ultrachat_200k'
+SEED = 1610
+RANK = int(os.getenv('ORYON_LORA_RANK', '4' if QUICK else '16'))
+ALPHA = float(os.getenv('ORYON_LORA_ALPHA', str(RANK)))
+MAX_LEN = 256 if QUICK else 512
+TRAIN_DOCS = 6 if QUICK else int(os.getenv('ORYON_LORA_DOCS', '1024'))
+VAL_DOCS = 4 if QUICK else 128
+EPOCHS = 1 if QUICK else 3
+MAX_UPDATES = 2 if QUICK else 0
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+DTYPE = torch.bfloat16 if DEVICE.type == 'cuda' else torch.float32
+if RANK < 1 or not math.isfinite(ALPHA) or ALPHA <= 0 or TRAIN_DOCS < 1:
+    raise ValueError('El rango, la escala y el número de documentos deben ser positivos')
+torch.set_num_threads(1)
+
+def sha_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def sha_json(value):
+    return sha_bytes(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8'))
+
+def file_hash(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(1024 * 1024), b''): digest.update(block)
+    return digest.hexdigest()
+
+class LoRALinear(nn.Module):
+    def __init__(self, base, rank, alpha, dropout=0.0):
+        super().__init__()
+        if not isinstance(base, nn.Linear) or rank < 1 or not math.isfinite(alpha) or alpha <= 0 or not 0 <= dropout < 1:
+            raise ValueError('Capa, rango, escala o dropout inválidos')
+        self.base = base
+        self.base.requires_grad_(False)
+        self.rank, self.alpha, self.scale = rank, alpha, alpha / rank
+        self.dropout = nn.Dropout(dropout)
+        self.A = nn.Linear(base.in_features, rank, bias=False, device=base.weight.device, dtype=torch.float32)
+        self.B = nn.Linear(rank, base.out_features, bias=False, device=base.weight.device, dtype=torch.float32)
+        nn.init.kaiming_uniform_(self.A.weight, a=math.sqrt(5))
+        nn.init.zeros_(self.B.weight)
+        self.merged = False
+        self._original = None
+
+    def forward(self, x):
+        y = self.base(x)
+        if self.merged: return y
+        update = self.B(self.A(self.dropout(x.to(self.A.weight.dtype)))) * self.scale
+        return (y + update).to(y.dtype)
+
+    def train(self, mode=True):
+        if mode and self.merged: raise RuntimeError('Desfusiona antes de entrenar')
+        return super().train(mode)
+
+    @torch.no_grad()
+    def merge(self):
+        if self.training: raise RuntimeError('Fusiona solo en evaluación, sin dropout activo')
+        if self.merged: raise RuntimeError('El adaptador ya está fusionado')
+        self._original = self.base.weight.detach().clone()
+        delta = (self.B.weight @ self.A.weight) * self.scale
+        self.base.weight.copy_((self.base.weight.float() + delta).to(self.base.weight.dtype))
+        self.merged = True
+
+    @torch.no_grad()
+    def unmerge(self):
+        if not self.merged: raise RuntimeError('El adaptador no está fusionado')
+        self.base.weight.copy_(self._original)
+        self._original = None
+        self.merged = False
+
+def plain(tok, text):
+    markers = [x.content for x in tok.added_tokens_decoder.values() if x.special and x.content]
+    if any(marker in text for marker in markers): raise ValueError('Texto con marcador de control')
+    ids = tok.encode(text, add_special_tokens=False)
+    special = {i for i, item in tok.added_tokens_decoder.items() if item.special}
+    if any(i in special for i in ids) or tok.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False) != text:
+        raise ValueError('Texto no reversible o interpretado como control')
+    return ids
+
+def render(tok, messages):
+    start, end = tok.convert_tokens_to_ids('<|im_start|>'), tok.convert_tokens_to_ids('<|im_end|>')
+    if start == tok.unk_token_id or end == tok.unk_token_id: raise ValueError('Faltan controles de Qwen')
+    ids, labels = [], []
+    for m in messages:
+        role, content = m.get('role'), m.get('content')
+        if role not in ('system', 'user', 'assistant') or not isinstance(content, str) or not content.strip():
+            raise ValueError('Turno inválido')
+        header, body, newline = [start] + plain(tok, role + '\n'), plain(tok, content), plain(tok, '\n')
+        ids += header + body + [end] + newline
+        labels += [-100] * len(header) + (body + [end] if role == 'assistant' else [-100] * (len(body) + 1)) + [-100] * len(newline)
+    if not any(m['role'] == 'user' for m in messages) or not any(x != -100 for x in labels[1:]) or len(ids) > MAX_LEN:
+        raise ValueError('Sin usuario, sin objetivo o fuera de contexto')
+    return {'ids': ids, 'labels': labels}
+
+def source_rows():
+    if LOCAL:
+        path = Path(LOCAL)
+        digest = file_hash(path)
+        def rows(split):
+            with path.open(encoding='utf-8') as f:
+                for line in f:
+                    if line.strip():
+                        row = json.loads(line)
+                        if row.get('split') == split: yield row
+        return rows, {'kind': 'jsonl local', 'sha256': digest}
+    revision = os.getenv('ORYON_SFT_DATA_REVISION', '')
+    if OFFLINE and not revision: raise ValueError('Fija ORYON_SFT_DATA_REVISION o aporta ORYON_ULTRACHAT_JSONL')
+    revision = revision or HfApi().dataset_info(DATASET, revision='main').sha
+    if not revision: raise ValueError('No se pudo fijar la revisión de UltraChat')
+    return lambda split: iter(load_dataset(DATASET, split=split, revision=revision, streaming=True)), {'kind': 'Hugging Face', 'id': DATASET, 'revision': revision}
+
+def collect(tok, rows, split, count, forbidden):
+    accepted, seen, rejected = [], set(), 0
+    for item in rows(split):
+        try:
+            messages = item['messages']
+            if not isinstance(messages, list) or any(not isinstance(m, dict) or not isinstance(m.get('content'), str) for m in messages):
+                raise ValueError('Conversación inválida')
+            fingerprints = {sha_bytes(' '.join(m['content'].split()).casefold().encode('utf-8')) for m in messages if m.get('role') == 'user'}
+            if not fingerprints or fingerprints & (forbidden | seen): raise ValueError('Solapamiento exacto')
+            encoded = render(tok, messages)
+        except (KeyError, TypeError, ValueError):
+            rejected += 1
+            continue
+        seen.update(fingerprints)
+        encoded.update({'message_sha256': sha_json(messages), 'prompt_sha256': sorted(fingerprints)})
+        accepted.append(encoded)
+        if len(accepted) == count: break
+    if not accepted: raise ValueError('La partición no contiene ejemplos utilizables')
+    return accepted, seen, rejected
+
+def inject(model, rank, alpha, dropout):
+    names = []
+    targets = {'q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'}
+    for name, module in list(model.named_modules()):
+        if name.rsplit('.', 1)[-1] not in targets or not isinstance(module, nn.Linear): continue
+        parent_name, leaf = name.rsplit('.', 1)
+        parent = model.get_submodule(parent_name)
+        setattr(parent, leaf, LoRALinear(module, rank, alpha, dropout))
+        names.append(name)
+    if not names: raise ValueError('No se encontraron proyecciones previstas')
+    return names
+
+def token_loss(model, row):
+    ids = torch.tensor([row['ids']], dtype=torch.long, device=DEVICE)
+    labels = torch.tensor([row['labels']], dtype=torch.long, device=DEVICE)
+    logits = model(input_ids=ids, use_cache=False).logits[:, :-1].float()
+    target = labels[:, 1:]
+    n = int((target != -100).sum())
+    return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), target.reshape(-1), ignore_index=-100, reduction='sum'), n
+
+@torch.inference_mode()
+def validation(model, rows):
+    model.eval(); loss = count = 0
+    for row in rows:
+        value, n = token_loss(model, row); loss += float(value.item()); count += n
+    return {'nll_nats': loss, 'supervised_tokens': count, 'nats_per_token': loss / count}
+
+@torch.no_grad()
+def compare_peft(layer):
+    from peft import LoraConfig, __version__ as peft_version
+    from peft.tuners.lora.layer import Linear as PeftLinear
+    cfg = LoraConfig(r=layer.rank, lora_alpha=layer.alpha, lora_dropout=0.0, bias='none')
+    ref = PeftLinear(copy.deepcopy(layer.base), 'default', cfg, r=layer.rank, lora_alpha=layer.alpha).to(DEVICE).eval()
+    ref.lora_A['default'].to(dtype=torch.float32)
+    ref.lora_B['default'].to(dtype=torch.float32)
+    ref.lora_A['default'].weight.copy_(layer.A.weight)
+    ref.lora_B['default'].weight.copy_(layer.B.weight)
+    gen = torch.Generator(device=DEVICE).manual_seed(SEED + 1)
+    x = torch.randn((2, 3, layer.base.in_features), generator=gen, device=DEVICE, dtype=layer.base.weight.dtype)
+    actual, expected = layer(x).float(), ref(x).float()
+    error = float((actual - expected).abs().max().item())
+    if not torch.allclose(actual, expected, atol=0.02 if DTYPE == torch.bfloat16 else 1e-5, rtol=0.01 if DTYPE == torch.bfloat16 else 1e-5):
+        raise AssertionError('La capa propia y PEFT difieren más de la tolerancia declarada')
+    del ref, x, actual, expected
+    return {'peft_version': peft_version, 'max_abs': error, 'scope': 'Una proyección real q del modelo con los mismos pesos y entrada; no todo el modelo PEFT.'}
+
+def main():
+    random.seed(SEED); torch.manual_seed(SEED)
+    if DEVICE.type == 'cuda': torch.cuda.manual_seed_all(SEED)
+    OUT.mkdir(parents=True, exist_ok=True)
+    tok = AutoTokenizer.from_pretrained(MODEL, revision=REV, local_files_only=OFFLINE)
+    rows, origin = source_rows()
+    val, val_prompts, val_rejected = collect(tok, rows, 'test_sft', VAL_DOCS, set())
+    train, _, train_rejected = collect(tok, rows, 'train_sft', TRAIN_DOCS, val_prompts)
+    model = AutoModelForCausalLM.from_pretrained(MODEL, revision=REV, local_files_only=OFFLINE,
+               dtype=DTYPE, attn_implementation='sdpa').to(DEVICE)
+    model.config.use_cache = False
+    model.requires_grad_(False)
+    model.eval()
+    check_ids = torch.tensor([val[0]['ids']], device=DEVICE)
+    with torch.no_grad():
+        base_logits = model(input_ids=check_ids, use_cache=False).logits[:, -1].float().cpu()
+    names = inject(model, RANK, ALPHA, 0.05)
+    with torch.no_grad():
+        initial_logits = model(input_ids=check_ids, use_cache=False).logits[:, -1].float().cpu()
+    initial_error = float((base_logits - initial_logits).abs().max().item())
+    if initial_error != 0: raise AssertionError('B = 0 no conservó la salida inicial')
+    del base_logits, initial_logits, check_ids
+    layers = [model.get_submodule(n) for n in names]
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    expected = sum(RANK * (m.base.in_features + m.base.out_features) for m in layers)
+    if sum(p.numel() for p in trainable) != expected: raise AssertionError('Parámetros entrenables inesperados')
+    before = validation(model, val)
+    if DEVICE.type == 'cuda': model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={'use_reentrant': False})
+    opt = torch.optim.AdamW(trainable, lr=2e-4, weight_decay=0.0)
+    steps = 0; logs = []; first_gradients = None
+    for epoch in range(EPOCHS):
+        order = list(train); random.Random(SEED + epoch).shuffle(order)
+        for row in order:
+            model.train(); opt.zero_grad(set_to_none=True)
+            loss, n = token_loss(model, row); (loss / n).backward()
+            if steps == 0:
+                max_a = max(float(m.A.weight.grad.abs().max().item()) for m in layers)
+                max_b = max(float(m.B.weight.grad.abs().max().item()) for m in layers)
+                first_gradients = {'max_abs_A': max_a, 'max_abs_B': max_b}
+                if max_a != 0: raise AssertionError('Con B inicial cero el gradiente de A debe ser cero')
+            torch.nn.utils.clip_grad_norm_(trainable, 1.0); opt.step()
+            steps += 1; logs.append({'step': steps, 'supervised_tokens': n, 'nats_per_token': float(loss.item() / n)})
+            if MAX_UPDATES and steps >= MAX_UPDATES: break
+        if MAX_UPDATES and steps >= MAX_UPDATES: break
+    after = validation(model, val)
+    del opt; gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    first = model.get_submodule(names[0])
+    peft = compare_peft(first)
+    sample = val[0]
+    ids = torch.tensor([sample['ids']], device=DEVICE)
+    with torch.no_grad():
+        original = model(input_ids=ids, use_cache=False).logits[:, -1].float().cpu()
+        for layer in layers: layer.merge()
+        merged = model(input_ids=ids, use_cache=False).logits[:, -1].float().cpu()
+        for layer in layers: layer.unmerge()
+        restored = model(input_ids=ids, use_cache=False).logits[:, -1].float().cpu()
+    if not all(torch.isfinite(x).all().item() for x in (original, merged, restored)):
+        raise ValueError('La comparación de fusión produjo logits no finitos')
+    merge_atol, merge_rtol = ((0.02, 0.01) if DTYPE == torch.bfloat16 else (1e-5, 1e-5))
+    merge_error = float((original - merged).abs().max().item())
+    merge_close = bool(torch.allclose(original, merged, atol=merge_atol, rtol=merge_rtol))
+    if not merge_close:
+        print('La fusión supera la tolerancia declarada; no se considera equivalente en esta ejecución.', flush=True)
+    restore_error = float((original - restored).abs().max().item())
+    if restore_error != 0: raise AssertionError('La desfusión no restauró exactamente los pesos')
+    adapter = {name + '.' + side: getattr(model.get_submodule(name), side).weight.detach().cpu().contiguous()
+               for name in names for side in ('A', 'B')}
+    adapter_path = OUT / 'adapter.safetensors'
+    save_file(adapter, str(adapter_path))
+    loaded = load_file(str(adapter_path))
+    if any(not torch.equal(adapter[k], loaded[k]) for k in adapter): raise AssertionError('El adaptador no se recuperó exactamente')
+    with torch.no_grad():
+        for name in names:
+            for side in ('A', 'B'):
+                weight = getattr(model.get_submodule(name), side).weight
+                weight.zero_(); weight.copy_(loaded[name + '.' + side].to(weight.device))
+        reloaded = model(input_ids=ids, use_cache=False).logits[:, -1].float().cpu()
+    reload_error = float((original - reloaded).abs().max().item())
+    if reload_error != 0: raise AssertionError('La recarga del adaptador no recuperó los logits')
+    # Reutiliza los pesos base, sin mantener dos copias del modelo grande.
+    for name in names:
+        parent_name, leaf = name.rsplit('.', 1)
+        parent = model.get_submodule(parent_name)
+        setattr(parent, leaf, getattr(parent, leaf).base)
+    from peft import LoraConfig, get_peft_model
+    cfg = LoraConfig(r=RANK, lora_alpha=ALPHA, lora_dropout=0.05, bias='none',
+                     target_modules=['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'])
+    peft_model = get_peft_model(model, cfg).eval()
+    with torch.no_grad():
+        for name in names:
+            layer = peft_model.get_submodule('base_model.model.' + name)
+            layer.lora_A['default'].to(dtype=torch.float32)
+            layer.lora_B['default'].to(dtype=torch.float32)
+            layer.lora_A['default'].weight.copy_(loaded[name + '.A'].to(DEVICE))
+            layer.lora_B['default'].weight.copy_(loaded[name + '.B'].to(DEVICE))
+        peft_logits = peft_model(input_ids=ids, use_cache=False).logits[:, -1].float().cpu()
+    peft_model_error = float((original - peft_logits).abs().max().item())
+    if not torch.allclose(original, peft_logits, atol=0.02 if DTYPE == torch.bfloat16 else 1e-5,
+                          rtol=0.01 if DTYPE == torch.bfloat16 else 1e-5):
+        raise AssertionError('El modelo PEFT y el propio difieren más de la tolerancia declarada')
+    report = {'model': MODEL, 'revision': REV, 'model_kind': 'postentrenado Instruct', 'dtype': str(DTYPE), 'seed': SEED,
+              'data': origin, 'train_hashes': [r['message_sha256'] for r in train], 'validation_hashes': [r['message_sha256'] for r in val],
+              'rejected': {'train': train_rejected, 'validation': val_rejected}, 'overlap': 'Exclusión exacta de turnos de usuario normalizados; no detecta paráfrasis.',
+              'config': {'rank': RANK, 'alpha': ALPHA, 'dropout': 0.05, 'max_context': MAX_LEN, 'epochs': EPOCHS, 'max_updates': MAX_UPDATES, 'lr': 2e-4},
+              'targets': names, 'trainable_parameters': expected, 'total_parameters': sum(p.numel() for p in model.parameters()),
+              'training': logs, 'first_gradients': first_gradients, 'before': before, 'after': after, 'peft_layer_check': peft,
+              'peft_model_max_abs_logits_last_token': peft_model_error,
+              'initial_max_abs_logits_last_token': initial_error, 'merge_max_abs_logits_last_token': merge_error,
+              'merge_allclose': merge_close, 'merge_tolerance': {'atol': merge_atol, 'rtol': merge_rtol},
+              'unmerge_max_abs_logits_last_token': restore_error, 'reload_max_abs_logits_last_token': reload_error,
+              'adapter_sha256': file_hash(adapter_path),
+              'limitations': 'Instruct ya postentrenado; validación limitada y solapamiento semántico no excluido. La fusión en bf16 redondea y puede alterar logits.'}
+    (OUT / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('LoRA propio:', json.dumps(report, ensure_ascii=False), flush=True)
+    del peft_model, model, trainable, layers, first, original, merged, restored, reloaded, peft_logits, adapter, loaded; gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+
+if __name__ == '__main__':
+    main()
+```
+
+## Laboratorio: dimensión intrínseca
+
+El experimento ajusta Pythia-70M y SmolLM2-135M en las mismas filas SST-2 mediante los logits de dos verbalizadores de un token. Los tokenizadores y preentrenamientos difieren, así que la comparación no identifica el efecto causal del tamaño. Usa train para optimizar y divide validation en dos reservas disjuntas: una para escoger la menor dimensión ensayada que alcance el 90 % de la exactitud del ajuste completo, otra para evaluar esa elección. Descarta duplicados exactos entre particiones tras normalizar espacios y mayúsculas, pero no elimina paráfrasis. El prefijo, la reseña y el sufijo se tokenizan por separado; si exceden 128 tokens, solo se recorta la reseña y se cuenta cada truncamiento. La proyección dispersa fija contiene una sola entrada con signo por fila; el backward regenera las mismas entradas y calcula la transpuesta sin guardar la matriz. Es una alternativa didáctica, no la proyección Fastfood original. Dentro de cada modelo, los ensayos usan el mismo checkpoint inicial, orden de entrenamiento y número de pasos; la tasa de aprendizaje de las coordenadas y la del ajuste completo son diferentes. El punto de corte depende de la tarea, la semilla, el optimizador y el presupuesto, y una ejecución no demuestra una tendencia de escala.
+
+Instala PyTorch, transformers, datasets, huggingface_hub, pandas y pyarrow. Define `ORYON_QUICK=1` para verificar todo con dos actualizaciones y conjuntos muy pequeños; sin esa variable se usa el barrido completo de la celda. El control `ORYON_OFFLINE=1` exige tener los snapshots ya en caché; `ORYON_INTRINSIC_DIR` elige la carpeta de salida. La prueba de proyección compara explícitamente la ida, la transpuesta y diferencias finitas antes de cargar pesos. Mide el consumo de RAM y VRAM y, si es necesario, reduce la longitud de secuencia: el lote ya es de un ejemplo.
+
+```python run runtime=local title="Dimensión intrínseca con proyección dispersa"
+"""SST-2: ajuste completo y subespacio aleatorio disperso, sin matriz P×d."""
+import gc
+import hashlib
+import json
+import math
+import os
+import random
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from huggingface_hub import hf_hub_download
+from torch.func import functional_call
+from torch.nn import functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+QUICK = os.getenv('ORYON_QUICK') == '1'
+OFFLINE = os.getenv('ORYON_OFFLINE') == '1'
+OUT = Path(os.getenv('ORYON_INTRINSIC_DIR', './oryon-intrinsic'))
+MODELS = {
+    'pythia': ('EleutherAI/pythia-70m', 'a39f36b100fe8a5377810d56c3f4789b9c53ac42'),
+    'smol': ('HuggingFaceTB/SmolLM2-135M', '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'),
+}
+DATA = 'stanfordnlp/sst2'
+DATA_REV = '8a5c65785cdc5a2668e3dc7369986b0a4d50b5c5'
+SEED = 1616
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+torch.set_num_threads(1)
+CHUNK = 262144
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for part in iter(lambda: f.read(1024 * 1024), b''): h.update(part)
+    return h.hexdigest()
+
+def seed_for(name):
+    return int.from_bytes(hashlib.sha256((str(SEED) + ':' + name).encode()).digest()[:8], 'little') % (2**63 - 1)
+
+def codes(n, d, device, generator):
+    # Una columna y un signo por fila; se regenera de forma idéntica en backward.
+    raw = torch.randint(0, 2**31, (n,), generator=generator, device=device, dtype=torch.int64)
+    return raw.bitwise_and(2**30 - 1).remainder(d), ((raw // (2**30)).to(torch.float32) * 2 - 1)
+
+class Project(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, base, z, seed):
+        ctx.shape, ctx.seed, ctx.d = base.shape, seed, z.numel()
+        generator = torch.Generator(device=base.device).manual_seed(seed)
+        output = torch.empty_like(base).view(-1)
+        src = base.reshape(-1)
+        for start in range(0, src.numel(), CHUNK):
+            end = min(start + CHUNK, src.numel())
+            idx, sign = codes(end - start, ctx.d, base.device, generator)
+            output[start:end] = src[start:end] + z[idx] * sign / math.sqrt(ctx.d)
+        return output.view(ctx.shape)
+
+    @staticmethod
+    def backward(ctx, grad):
+        generator = torch.Generator(device=grad.device).manual_seed(ctx.seed)
+        flat = grad.reshape(-1)
+        result = torch.zeros(ctx.d, device=grad.device, dtype=grad.dtype)
+        for start in range(0, flat.numel(), CHUNK):
+            end = min(start + CHUNK, flat.numel())
+            idx, sign = codes(end - start, ctx.d, grad.device, generator)
+            result.scatter_add_(0, idx, flat[start:end] * sign / math.sqrt(ctx.d))
+        return None, result, None
+
+def projection_test():
+    # Contrasta el backward contra matriz explícita y diferencias finitas.
+    base = torch.zeros(7, dtype=torch.float64)
+    z = torch.tensor([.1, -.2, .3], dtype=torch.float64, requires_grad=True)
+    v = torch.arange(1, 8, dtype=torch.float64)
+    out = Project.apply(base, z, 12)
+    grad, = torch.autograd.grad((out * v).sum(), z)
+    gen = torch.Generator().manual_seed(12)
+    idx, sign = codes(7, 3, base.device, gen)
+    matrix = torch.zeros(7, 3, dtype=torch.float64)
+    matrix[torch.arange(7), idx] = sign.to(torch.float64) / math.sqrt(3)
+    assert torch.allclose(out, matrix @ z, atol=1e-12)
+    assert torch.allclose(grad, matrix.T @ v, atol=1e-12)
+    assert torch.autograd.gradcheck(lambda q: Project.apply(base, q, 12), (z,), atol=1e-6)
+    print('Proyección implícita: ida, transpuesta y diferencias finitas verificadas.', flush=True)
+
+def rows(tokenizer):
+    files = {name: hf_hub_download(DATA, f'default/sst2-{name}.parquet', repo_type='dataset',
+                                    revision=DATA_REV, local_files_only=OFFLINE)
+             for name in ('train', 'validation')}
+    tables = {name: pd.read_parquet(path) for name, path in files.items()}
+    rng = np.random.default_rng(SEED)
+    va = rng.permutation(len(tables['validation']))
+    count = 16 if QUICK else 400
+    def normalized(text): return ' '.join(text.split()).casefold()
+    seen = set()
+    reserved = []
+    for index in va:
+        key = normalized(tables['validation'].iloc[int(index)]['sentence'])
+        if key not in seen:
+            seen.add(key); reserved.append(index)
+        if len(reserved) == 2 * count: break
+    if len(reserved) != 2 * count: raise ValueError('No hay suficientes ejemplos retenidos distintos')
+    tr = []
+    for index in rng.permutation(len(tables['train'])):
+        key = normalized(tables['train'].iloc[int(index)]['sentence'])
+        if key not in seen:
+            seen.add(key); tr.append(index)
+        if len(tr) == (8 if QUICK else 2048): break
+    if len(tr) != (8 if QUICK else 2048): raise ValueError('No hay suficientes ejemplos train distintos')
+    splits = {'train': tr, 'validation': reserved[:count], 'test': reserved[count:]}
+    encoded, truncated = {}, {}
+    prefix = tokenizer.encode('Review:', add_special_tokens=False)
+    suffix = tokenizer.encode('\nSentiment:', add_special_tokens=False)
+    room = 128 - len(prefix) - len(suffix)
+    if room < 1: raise ValueError('La plantilla no cabe en el contexto')
+    for name, indices in splits.items():
+        table = tables['train' if name == 'train' else 'validation']
+        encoded[name] = []
+        truncated[name] = 0
+        for index in indices:
+            item = table.iloc[int(index)]
+            review = tokenizer.encode(' ' + item['sentence'].strip(), add_special_tokens=False)
+            truncated[name] += int(len(review) > room)
+            ids = prefix + review[:room] + suffix
+            assert len(ids) <= 128 and ids[-len(suffix):] == suffix
+            encoded[name].append((ids, int(item['label']), int(item['idx'])))
+    return encoded, {k: digest(v) for k, v in files.items()}, truncated
+
+def score(model, sample, label_ids, params=None):
+    ids, label, _ = sample
+    x = torch.tensor([ids], device=DEVICE)
+    kwargs = {'input_ids': x, 'use_cache': False}
+    output = model(**kwargs) if params is None else functional_call(model, params, (), kwargs, tie_weights=True)
+    logits = output.logits[0, -1, label_ids].float()
+    return F.cross_entropy(logits[None], torch.tensor([label], device=DEVICE)), int(logits.argmax().item() == label)
+
+def evaluate(model, samples, label_ids, z=None):
+    with torch.no_grad():
+        params = projected(model, z) if z is not None else None
+        values = [score(model, item, label_ids, params) for item in samples]
+    return {'accuracy': sum(v[1] for v in values) / len(values),
+            'correct': sum(v[1] for v in values), 'n': len(values),
+            'loss': sum(float(v[0]) for v in values) / len(values)}
+
+def projected(model, z):
+    return {name: Project.apply(param, z, seed_for(name)) for name, param in model.named_parameters()}
+
+def run_case(model, samples, label_ids, d):
+    random.seed(SEED); torch.manual_seed(SEED)
+    for p in model.parameters(): p.requires_grad_(d is None)
+    z = None if d is None else torch.nn.Parameter(torch.zeros(d, device=DEVICE))
+    optim = torch.optim.AdamW(model.parameters() if d is None else [z],
+                              lr=2e-5 if d is None else 1e-4, weight_decay=0.)
+    steps = 2 if QUICK else 256
+    model.train()
+    for i in range(steps):
+        optim.zero_grad(set_to_none=True)
+        params = projected(model, z) if z is not None else None
+        loss, _ = score(model, samples['train'][i % len(samples['train'])], label_ids, params)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters() if d is None else [z], 1.)
+        optim.step()
+        del params, loss
+    model.eval()
+    result = {'dimension': d, 'steps': steps,
+              'validation': evaluate(model, samples['validation'], label_ids, z),
+              'test': evaluate(model, samples['test'], label_ids, z)}
+    del optim, z
+    gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    return result
+
+def main():
+    projection_test()
+    if os.getenv('ORYON_INTRINSIC_TEST_ONLY') == '1': return
+    if DEVICE.type != 'cuda': raise RuntimeError('El barrido requiere GPU; usa ORYON_INTRINSIC_TEST_ONLY=1 para la prueba pequeña.')
+    OUT.mkdir(parents=True, exist_ok=True)
+    keys = os.getenv('ORYON_INTRINSIC_MODELS', 'pythia,smol').split(',')
+    if not keys or any(k not in MODELS for k in keys) or len(set(keys)) != len(keys):
+        raise ValueError('ORYON_INTRINSIC_MODELS admite pythia y smol sin duplicados')
+    results = []
+    hashes = None
+    for key in keys:
+        model_id, revision = MODELS[key]
+        tok = AutoTokenizer.from_pretrained(model_id, revision=revision, local_files_only=OFFLINE)
+        label_ids = [tok.encode(' negative', add_special_tokens=False), tok.encode(' positive', add_special_tokens=False)]
+        if any(len(x) != 1 for x in label_ids): raise ValueError('Los verbalizadores deben ser un solo token')
+        label_ids = [x[0] for x in label_ids]
+        samples, hashes, truncated = rows(tok)
+        cases = []
+        for d in ([4, 16, 64] if QUICK else [8, 32, 128, 512, 2048]) + [None]:
+            print('Modelo:', model_id, 'dimensión:', d if d else 'ajuste completo', flush=True)
+            torch.manual_seed(SEED)
+            model = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, local_files_only=OFFLINE,
+                                                          dtype=torch.float32, attn_implementation='sdpa').to(DEVICE)
+            model.config.use_cache = False
+            cases.append(run_case(model, samples, label_ids, d))
+            del model; gc.collect(); torch.cuda.empty_cache()
+        results.append({'model': model_id, 'model_revision': revision, 'label_ids': label_ids,
+                        'truncated_by_split': truncated,
+                        'split_ids': {name: [r[2] for r in val] for name, val in samples.items()}, 'cases': cases})
+    report = {'models': results, 'dataset': DATA, 'dataset_revision': DATA_REV,
+              'files_sha256': hashes, 'seed': SEED, 'quick': QUICK, 'torch': str(torch.__version__),
+              'device': str(DEVICE),
+              'projection': 'Una columna aleatoria y signo por parámetro, escala 1/sqrt(d); regeneración por bloques.',
+              'split_policy': 'Selección por semilla; se excluyen duplicados exactos tras normalizar espacios y mayúsculas, no paráfrasis.',
+              'limitations': 'Familias, tokenizadores y preentrenamiento distintos confunden la comparación de tamaño. Una semilla y un único presupuesto no garantizan monotonía ni una dimensión intrínseca universal.'}
+    (OUT / 'intrinsic-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('Informe:', OUT / 'intrinsic-report.json', flush=True)
+
+if __name__ == '__main__': main()
+```
+
+## Laboratorio: espectro y rango
+
+### Del espectro de ΔW al rango de LoRA
+
+Esta celda recupera el informe y el checkpoint completo que generaste en la lección anterior mediante `ORYON_SFT_DIR`, valida los hashes de sus paquetes y reconstruye exactamente la reserva de validación. Si el ajuste usó un JSONL local, configura `ORYON_ULTRACHAT_JSONL` con el mismo archivo; si usó UltraChat remoto, la celda utiliza la revisión fijada en el informe. Necesita PyTorch, Transformers, Datasets y Safetensors. La salida va a `ORYON_SPECTRUM_DIR`.
+
+Se calcula la SVD de las matrices q, k, v, o, up y down de la diferencia entre el checkpoint y su base de la misma revisión. Por separado, se ajustan adaptadores LoRA de rangos 1, 2, 4, 8, 16, 32 y 64 en esas matrices, con α igual al rango y por tanto α/r constante. Todos repiten los paquetes y actualizaciones registrados y se evalúan sobre la misma reserva. Se muestran las pérdidas en nats por token supervisado, no una precisión ni un resultado IFEval. El archivo resultante conserva hashes, presupuestos, valores singulares y configuraciones.
+
+Con `ORYON_QUICK=1` se usan como máximo tres actualizaciones y solo las capas inicial, central y final para comprobar el recorrido. Si el checkpoint completo tuvo más pasos, ese modo no iguala su presupuesto y debes señalarlo al comparar. La SVD truncada minimiza el error de reconstrucción de cada matriz en Frobenius, pero no demuestra que el rango correspondiente de LoRA alcance la misma pérdida: los adaptadores se entrenan por separado. El resultado de una tarea y una semilla no establece un rango universal. El ajuste completo se hizo en l15; esta celda no lo vuelve a entrenar.
+
+```python run runtime=local title="Espectros de SFT y barrido LoRA"
+"""Espectros del checkpoint SFT de l15 y barrido LoRA sobre los mismos paquetes.
+
+Dependencias: torch, transformers, safetensors, datasets, huggingface_hub.
+ORYON_SFT_DIR apunta a la salida de l15; ORYON_ULTRACHAT_JSONL debe ser el
+mismo archivo si se usaron datos locales. ORYON_SPECTRUM_DIR elige la salida.
+ORYON_QUICK=1 limita el barrido a tres actualizaciones y tres capas para QA.
+"""
+import gc, hashlib, json, math, os, platform
+from collections import OrderedDict
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+from safetensors import safe_open
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import load_dataset
+
+ROOT = Path(os.getenv('ORYON_SFT_DIR', './oryon-sft'))
+OUT = Path(os.getenv('ORYON_SPECTRUM_DIR', './oryon-lora-spectrum'))
+LOCAL = os.getenv('ORYON_ULTRACHAT_JSONL', '')
+QUICK = os.getenv('ORYON_QUICK') == '1'
+OFFLINE = os.getenv('ORYON_OFFLINE') == '1'
+RANKS = [1, 2, 4, 8, 16, 32, 64]
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+torch.set_num_threads(1)
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''): h.update(chunk)
+    return h.hexdigest()
+
+def json_hash(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')).encode('utf-8')).hexdigest()
+
+def read_packs(path, report):
+    if file_hash(path) != report['training_packs_sha256']:
+        raise ValueError('Los paquetes no corresponden al informe SFT')
+    grouped = OrderedDict()
+    with path.open(encoding='utf-8') as f:
+        for line in f:
+            row = json.loads(line)
+            grouped.setdefault(int(row['update']), []).append(row)
+    expected = report['training']
+    if list(grouped) != [x['step'] for x in expected]:
+        raise ValueError('Las actualizaciones no coinciden con el informe')
+    for info, group in zip(expected, grouped.values(), strict=True):
+        processed = sum(len(x['input_ids']) for x in group)
+        targets = sum(sum(y != -100 for y in x['labels'][1:]) for x in group)
+        if (processed != info['processed_tokens'] or targets != info['assistant_tokens']
+                or len(group) != info['microbatches']):
+            raise ValueError('Los contadores de un paquete no coinciden')
+    return list(grouped.values())
+
+def plain(tokenizer, text):
+    special = tokenizer.added_tokens_decoder
+    if any(t.special and t.content and t.content in text for t in special.values()):
+        raise ValueError('Texto con marcador especial')
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if any(i in {k for k, v in special.items() if v.special} for i in ids):
+        raise ValueError('El texto ordinario produjo un control')
+    if tokenizer.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False) != text:
+        raise ValueError('La tokenización no conserva el texto')
+    return ids
+
+def tokenize_messages(tokenizer, messages):
+    ids, labels = [], []
+    if tokenizer.convert_tokens_to_ids('<|im_start|>') != 1 or tokenizer.convert_tokens_to_ids('<|im_end|>') != 2:
+        raise ValueError('No coinciden los controles de SmolLM2')
+    for m in messages:
+        role, content = m['role'], m['content']
+        if role not in ('system', 'user', 'assistant'): raise ValueError('Rol desconocido')
+        header = [1] + plain(tokenizer, role + '\n')
+        body = plain(tokenizer, content)
+        suffix = plain(tokenizer, '\n')
+        ids.extend(header + body + [2] + suffix)
+        labels.extend([-100] * len(header) + (body + [2] if role == 'assistant' else [-100] * (len(body) + 1)) + [-100] * len(suffix))
+    return {'input_ids': ids, 'labels': labels, 'segment_lengths': [len(ids)]}
+
+def validation_rows(tokenizer, report):
+    expected = report['validation_messages_sha256']
+    if not expected or len(set(expected)) != len(expected): raise ValueError('Reserva inválida')
+    source = report['data']
+    if source['kind'] == 'jsonl local':
+        if not LOCAL or file_hash(LOCAL) != source['sha256']:
+            raise ValueError('Proporciona el mismo ORYON_ULTRACHAT_JSONL de l15')
+        def rows():
+            with open(LOCAL, encoding='utf-8') as f:
+                for line in f:
+                    row = json.loads(line)
+                    if row.get('split') == 'test_sft': yield row
+        iterable = rows()
+    elif source['kind'] == 'Hugging Face':
+        if OFFLINE: raise ValueError('La reserva de l15 procede de streaming remoto; desactiva ORYON_OFFLINE para recuperarla')
+        iterable = load_dataset(source['id'], split='test_sft', revision=source['revision'], streaming=True)
+    else: raise ValueError('Origen SFT no admitido')
+    wanted, found = set(expected), {}
+    for row in iterable:
+        try:
+            messages = [{'role': m['role'], 'content': m['content']} for m in row['messages']]
+            digest = json_hash(messages)
+            if digest in wanted and digest not in found: found[digest] = tokenize_messages(tokenizer, messages)
+            if len(found) == len(wanted): break
+        except (ValueError, KeyError, TypeError): continue
+    if len(found) != len(wanted): raise ValueError('No se recuperó exactamente la reserva de l15')
+    return [found[h] for h in expected]
+
+def batch(row):
+    lengths = row['segment_lengths']
+    if not lengths or sum(lengths) != len(row['input_ids']) or len(row['labels']) != len(row['input_ids']):
+        raise ValueError('Paquete mal formado')
+    groups = torch.tensor([i for i, n in enumerate(lengths) for _ in range(n)], device=DEVICE)
+    positions = torch.tensor([[i for n in lengths for i in range(n)]], device=DEVICE)
+    same = groups[:, None] == groups[None, :]
+    mask = (same & torch.ones_like(same, dtype=torch.bool).tril())[None, None]
+    return (torch.tensor([row['input_ids']], device=DEVICE), torch.tensor([row['labels']], device=DEVICE), positions, mask)
+
+def loss_sum(model, row):
+    ids, labels, pos, mask = batch(row)
+    logits = model(input_ids=ids, attention_mask=mask, position_ids=pos, use_cache=False).logits
+    target = labels[:, 1:]
+    count = int((target != -100).sum())
+    if not count: raise ValueError('Sin objetivos válidos')
+    loss = F.cross_entropy(logits[:, :-1].float().reshape(-1, logits.shape[-1]), target.reshape(-1), ignore_index=-100, reduction='sum')
+    return loss, count
+
+@torch.inference_mode()
+def validation(model, rows):
+    model.eval(); total = 0.; count = 0
+    for row in rows:
+        loss, n = loss_sum(model, row); total += float(loss); count += n
+    result = total / count
+    if not math.isfinite(result): raise ValueError('La pérdida de validación no es finita')
+    return {'nats_per_token': result, 'assistant_tokens': count}
+
+class LoRALinear(nn.Module):
+    def __init__(self, base, rank):
+        super().__init__()
+        self.base = base
+        self.a = nn.Parameter(torch.empty(rank, base.in_features, device=base.weight.device))
+        self.b = nn.Parameter(torch.zeros(base.out_features, rank, device=base.weight.device))
+        nn.init.kaiming_uniform_(self.a, a=math.sqrt(5))
+        self.scale = 1.0  # alpha = r, escala constante en todos los rangos.
+    def forward(self, x):
+        return self.base(x) + F.linear(F.linear(x, self.a), self.b) * self.scale
+    @torch.no_grad()
+    def singular_values(self):
+        # QR reduce BA a una matriz r×r con los mismos valores singulares no nulos.
+        _, rb = torch.linalg.qr(self.b.float(), mode='reduced')
+        _, ra = torch.linalg.qr(self.a.float().T, mode='reduced')
+        values = torch.linalg.svdvals(rb @ ra.T).cpu().tolist()
+        if not all(math.isfinite(x) for x in values): raise ValueError('SVD de LoRA no finita')
+        fro2 = float((self.b.float() @ self.a.float()).square().sum())
+        if not math.isclose(sum(x*x for x in values), fro2, rel_tol=2e-4, abs_tol=1e-12):
+            raise AssertionError('La SVD reducida no conserva la norma de BA')
+        return values
+
+def modules(model, layer):
+    block = model.model.layers[layer]
+    return {'q': (block.self_attn, 'q_proj'), 'k': (block.self_attn, 'k_proj'),
+            'v': (block.self_attn, 'v_proj'), 'o': (block.self_attn, 'o_proj'),
+            'up': (block.mlp, 'up_proj'), 'down': (block.mlp, 'down_proj')}
+
+def train_rank(model, rank, packs, rows, layers, seed, config):
+    torch.manual_seed(seed)
+    if DEVICE.type == 'cuda': torch.cuda.manual_seed_all(seed)
+    for parameter in model.parameters(): parameter.requires_grad_(False)
+    for i in range(len(model.model.layers)):
+        for owner, name in modules(model, i).values(): setattr(owner, name, LoRALinear(getattr(owner, name), rank))
+    adapters = [p for p in model.parameters() if p.requires_grad]
+    trainable = sum(p.numel() for p in adapters)
+    opt = torch.optim.AdamW(adapters, lr=config['lr'], weight_decay=config['weight_decay'])
+    if DEVICE.type == 'cuda':
+        model.enable_input_require_grads(); model.gradient_checkpointing_enable()
+    model.train(); counts = []
+    for group in packs:
+        opt.zero_grad(set_to_none=True); total = 0
+        for row in group:
+            loss, n = loss_sum(model, row); loss.backward(); total += n
+        for p in adapters:
+            if p.grad is not None: p.grad.div_(total)
+        nn.utils.clip_grad_norm_(adapters, config['clip']); opt.step()
+        counts.append(total)
+    metrics = validation(model, rows)
+    spectra = {}
+    for i in layers:
+        spectra[str(i)] = {name: getattr(owner, attr).singular_values() for name, (owner, attr) in modules(model, i).items()}
+    result = {'rank': rank, 'alpha': rank, 'scale': 1., 'trainable_parameters': trainable,
+              'updates': len(packs), 'supervised_tokens': sum(counts), 'validation': metrics,
+              'singular_values': spectra}
+    del opt, adapters
+    return result
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    report_path = ROOT / 'sft-report.json'
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    if report.get('checkpoint_saved') is False: raise ValueError('El ajuste de l15 no guardó checkpoint')
+    checkpoint = ROOT / 'final' / 'model.safetensors'
+    if not checkpoint.is_file(): raise FileNotFoundError(checkpoint)
+    packs = read_packs(ROOT / 'sft-training-packs.jsonl', report)
+    if QUICK: packs = packs[:3]
+    model_id, revision = report['model'], report['revision']
+    tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision, local_files_only=OFFLINE)
+    rows = validation_rows(tokenizer, report)
+    base = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, local_files_only=OFFLINE, dtype=torch.float32, attn_implementation='sdpa').to(DEVICE)
+    base.config.use_cache = False
+    layers = sorted(set([0, len(base.model.layers)//2, len(base.model.layers)-1])) if QUICK else list(range(len(base.model.layers)))
+    baseline = validation(base, rows)
+    expected = report['before']['validation']['nats_per_token']
+    if abs(baseline['nats_per_token'] - expected) > 2e-4:
+        raise ValueError('La reserva recuperada no reproduce la pérdida inicial de l15')
+    full = {}
+    with safe_open(str(checkpoint), framework='pt', device='cpu') as saved:
+        available = set(saved.keys())
+        for i in layers:
+            full[str(i)] = {}
+            for key, (owner, name) in modules(base, i).items():
+                prefix = 'self_attn' if key in ('q', 'k', 'v', 'o') else 'mlp'
+                tensor_name = f'model.layers.{i}.{prefix}.{name}.weight'
+                if tensor_name not in available: raise ValueError(f'Falta {tensor_name} en el checkpoint')
+                delta = saved.get_tensor(tensor_name).to(DEVICE).float() - getattr(owner, name).weight.detach().float()
+                values = torch.linalg.svdvals(delta).cpu().tolist()
+                if not all(math.isfinite(x) for x in values): raise ValueError('SVD no finita')
+                if not math.isclose(sum(x*x for x in values), float(delta.square().sum()), rel_tol=2e-4, abs_tol=1e-12):
+                    raise AssertionError('La SVD no conserva la norma de la actualización')
+                full[str(i)][key] = values
+                del delta
+    del base; gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    full_model = AutoModelForCausalLM.from_pretrained(ROOT / 'final', local_files_only=True,
+                 dtype=torch.float32, attn_implementation='sdpa').to(DEVICE)
+    full_model.config.use_cache = False
+    full_validation = validation(full_model, rows)
+    if abs(full_validation['nats_per_token'] - report['after']['validation']['nats_per_token']) > 2e-4:
+        raise ValueError('El checkpoint no reproduce la pérdida final del informe de l15')
+    del full_model; gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    results = []
+    for rank in RANKS:
+        torch.manual_seed(report['seed'])
+        model = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, local_files_only=OFFLINE, dtype=torch.float32, attn_implementation='sdpa').to(DEVICE)
+        model.config.use_cache = False
+        run = train_rank(model, rank, packs, rows, layers, report['seed'], report['config'])
+        results.append(run)
+        print('rango', rank, 'actualizaciones', run['updates'], 'NLL validación', run['validation']['nats_per_token'], flush=True)
+        del model; gc.collect()
+        if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+    value = {'model': model_id, 'revision': revision, 'quick': QUICK, 'seed': report['seed'], 'layers': layers,
+             'source_report_sha256': file_hash(report_path), 'checkpoint_sha256': file_hash(checkpoint),
+             'training_packs_sha256': report['training_packs_sha256'], 'validation_messages_sha256': report['validation_messages_sha256'],
+             'environment': {'python': platform.python_version(), 'torch': str(torch.__version__), 'device': str(DEVICE),
+                             'dtype': 'float32', 'full_svd': 'torch.linalg.svdvals', 'lora_svd': 'QR reducido de B y A.T, SVD de R_B R_A.T'},
+             'optimizer': {'kind': 'AdamW', 'lr': report['config']['lr'], 'weight_decay': report['config']['weight_decay'],
+                           'clip': report['config']['clip'], 'adapter_dropout': 0.0, 'scale': 'alpha/r=1'},
+             'full_sft_updates': len(report['training']), 'lora_updates': len(packs), 'baseline': baseline,
+             'full_validation': full_validation, 'full_singular_values': full, 'lora_runs': results,
+             'limitations': 'Un único ajuste, una semilla y una reserva. La SVD truncada optimiza error de pesos, no garantiza rendimiento. LoRA se entrena por separado y no es la SVD truncada. La prueba corta puede tener distinto presupuesto que un checkpoint completo.'}
+    target = OUT / 'spectrum-report.json'
+    target.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print('Informe:', target, flush=True)
+
+if __name__ == '__main__': main()
+
+```
+
+## Ejercicios
+
+La celda siguiente comprueba las cuentas de los dos primeros ejercicios. Usa GB decimales para capacidad expresada en bytes y GiB binarios para comparar con el presupuesto del interactivo.
+
+```python run
+capas, rango, d, kv = 24, 16, 2048, 256
+lora_qkvo = capas * rango * (2 * (d + d) + 2 * (d + kv))
+bytes_persistentes = 1_500_000_000 * 16
+print("Parámetros LoRA:", lora_qkvo)
+print("Bytes sin activaciones:", bytes_persistentes)
+print("GiB sin activaciones:", bytes_persistentes / 1024**3)
+```
+
+<NumericExercise id="parametros-lora-gqa" title="Contar sin olvidar GQA" difficulty={4} question="En 24 capas, aplica rango 16 a q, k, v y o. La entrada y las salidas de q y o tienen dimensión 2048; k y v proyectan de 2048 a 256. ¿Cuántos parámetros entrenables suman los factores, sin sesgos?" answer={4915200} rtol={0.000001} hints={["Cada matriz de salida m y entrada n aporta r(m+n).", "Las dos proyecciones de claves y valores no son cuadradas."]} solution="Cada capa aporta 16 · [2 · (2048 + 2048) + 2 · (2048 + 256)] = 204 800; en 24 capas son 4 915 200 parámetros." />
+
+<NumericExercise id="adam-mixto-gib" title="Solo la memoria persistente" difficulty={3} question="Un modelo tiene 1 500 millones de parámetros y una implementación usa exactamente 16 bytes persistentes por parámetro. ¿Cuántos GiB ocupa esta partida, sin activaciones ni otros gastos?" answer={22.351741790771484} rtol={0.00001} hints={["Calcula primero los bytes y divide entre 1024³.", "No dividas por mil millones si se pide GiB."]} solution="1 500 000 000 · 16 = 24 000 000 000 bytes, aproximadamente 22,3517 GiB. El pico real puede ser mayor." />
+
+<ProofExercise id="primer-gradiente-lora" title="La inicialización y el primer gradiente" difficulty={4} statement="Demuestra la igualdad inicial con la base y deriva los gradientes de ambos factores." setup="Sea Wef = W0 + sBA, s distinto de cero, B = 0 y una pérdida diferenciable. No hay dropout en esta cuenta." steps={[
+ {prompt:"¿Cuál es la salida inicial de la capa adaptada?",options:["Es W0x porque BA es cero.","Es cero porque B es cero.","Es W0x solo si A también es cero."],answer:0,optionNotes:["Correcto: B anula la rama adicional, no la base.","La base congelada sigue actuando sobre x.","A puede ser aleatoria; B = 0 basta."]},
+ {prompt:"Si G es el gradiente de la pérdida respecto de Wef, ¿cuáles son los gradientes de los factores?",options:["Respecto de B es sGAᵀ y respecto de A es sBᵀG.","Ambos son sG, sin productos adicionales.","Respecto de A es sGAᵀ y respecto de B es sBᵀG."],answer:0,optionNotes:["Correcto: las dimensiones son salida por rango y rango por entrada.","G tiene las dimensiones de Wef, no de los factores.","Los productos propuestos tienen las dimensiones intercambiadas."]},
+ {prompt:"¿Qué se deduce para el primer paso?",options:["El gradiente de datos de A es cero y el de B puede no serlo; otros términos del optimizador pueden actuar.","Los dos factores tienen gradiente de datos siempre cero.","A debe permanecer idéntica incluso con cualquier decaimiento desacoplado."],answer:0,optionNotes:["Correcto: B = 0 anula BᵀG, pero GAᵀ puede ser distinto de cero.","El gradiente de B no contiene B.","El decaimiento desacoplado puede modificar parámetros aunque su gradiente de datos sea cero."]}
+]} conclusion="La igualdad inicial es exacta en el modelo algebraico; al comparar implementaciones reales añade una tolerancia numérica y desactiva dropout." />
+
+<Quiz id="servir-variantes-lora" title="Doscientas variantes" difficulty={4} question="Quieres servir muchas variantes sobre la misma base con memoria limitada y algunas reciben mucho tráfico. ¿Qué estrategia permite estudiar el compromiso sin asumir una ganadora universal?" options={["Compartir la base con adaptadores separados y medir si conviene mantener fusionadas algunas variantes frecuentes.", "Duplicar siempre la base fusionada para cada variante: así se minimiza tanto memoria como latencia en cualquier hardware.", "Descartar la base en inferencia porque los factores LoRA la reconstruyen.", "Fusionar repetidamente sobre pesos cuantizados y suponer que restar exactamente deshace todos los redondeos."]} answer={0} optionNotes={["Correcto: compartir ahorra copias; fusionar selectivamente puede reducir operaciones, pero requiere memoria y medición.", "Cada copia fusionada ocupa memoria adicional y el efecto en latencia depende de la implementación.", "LoRA representa una actualización; necesita la base asociada.", "La cuantización y el redondeo hacen que la operación inversa no sea exacta en general."]} explanation="El equilibrio depende de frecuencia de uso, concurrencia, memoria, precisión y kernels." />
+
+<CodeExercise id="lora-lineal-fusion" title="Factorizar y fusionar una capa" difficulty={4} runtime="pyodide" prompt="Implementa LoRALinear con NumPy. Recibe W de forma salida por entrada, A de rango por entrada, B de salida por rango y alpha. Copia los arrays, valida que sean matrices compatibles y que el rango sea positivo. forward(x) acepta vectores o lotes con la última dimensión de entrada y calcula x Wᵀ + (alpha/r) (x Aᵀ) Bᵀ. merge() fusiona una vez, unmerge() restaura exactamente una copia anterior y ambas operaciones son idempotentes. trainable_parameters() devuelve el número de escalares de A y B." starter={String.raw`import numpy as np
+
+class LoRALinear:
+    def __init__(self, W, A, B, alpha):
+        pass
+
+    def forward(self, x):
+        pass
+
+    def merge(self):
+        pass
+
+    def unmerge(self):
+        pass
+
+    def trainable_parameters(self):
+        pass
+`} tests={String.raw`import numpy as np
+
+def test_salida_fusion_y_restauracion():
+    W=np.array([[1.,2.],[3.,4.],[5.,6.]])
+    A=np.array([[1.,0.],[0.,1.]])
+    B=np.array([[.1,.2],[.3,.4],[.5,.6]])
+    layer=LoRALinear(W,A,B,4.)
+    x=np.array([[1.,2.],[-1.,3.]])
+    expected=x @ W.T + 2 * (x @ A.T) @ B.T
+    assert np.allclose(layer.forward(x),expected)
+    assert layer.trainable_parameters()==10
+    layer.merge()
+    layer.merge()
+    assert np.allclose(layer.forward(x),expected)
+    layer.unmerge()
+    layer.unmerge()
+    assert np.array_equal(layer.W,W)
+    assert np.allclose(layer.forward(x),expected)
+
+def test_copias_y_formas_invalidas():
+    W=np.eye(2); A=np.ones((1,2)); B=np.ones((2,1))
+    layer=LoRALinear(W,A,B,1.)
+    W[0,0]=999.; A[0,0]=999.; B[0,0]=999.
+    assert layer.W[0,0]==1. and layer.A[0,0]==1. and layer.B[0,0]==1.
+    assert layer.forward(np.array([1.,2.])).shape==(2,)
+    for args in [(np.eye(2),np.ones((0,2)),np.ones((2,0)),1.),
+                 (np.eye(2),np.ones((1,3)),np.ones((2,1)),1.),
+                 (np.eye(2),np.ones((1,2)),np.ones((3,1)),1.)]:
+        try: LoRALinear(*args)
+        except ValueError: pass
+        else: assert False
+`} solution={String.raw`import numpy as np
+
+class LoRALinear:
+    def __init__(self, W, A, B, alpha):
+        W=np.array(W,dtype=float,copy=True)
+        A=np.array(A,dtype=float,copy=True)
+        B=np.array(B,dtype=float,copy=True)
+        if W.ndim!=2 or A.ndim!=2 or B.ndim!=2:
+            raise ValueError("Se necesitan matrices")
+        r=A.shape[0]
+        if r<1 or A.shape[1]!=W.shape[1] or B.shape!=(W.shape[0],r):
+            raise ValueError("Formas incompatibles")
+        self.W,self.A,self.B=W,A,B
+        self.scale=alpha/r
+        self._original=None
+
+    def forward(self, x):
+        x=np.asarray(x)
+        y=x @ self.W.T
+        if self._original is None:
+            y=y+self.scale*(x @ self.A.T) @ self.B.T
+        return y
+
+    def merge(self):
+        if self._original is None:
+            self._original=self.W.copy()
+            self.W=self.W+self.scale*(self.B @ self.A)
+
+    def unmerge(self):
+        if self._original is not None:
+            self.W=self._original
+            self._original=None
+
+    def trainable_parameters(self):
+        return self.A.size+self.B.size
+`} />
+
+<KeyIdea>
+
+PEFT reduce los parámetros que se actualizan. El ahorro real depende de qué permanece congelado, de las activaciones y del servicio; el rango, el espectro y la dimensión intrínseca responden a preguntas relacionadas pero diferentes.
+
+</KeyIdea>

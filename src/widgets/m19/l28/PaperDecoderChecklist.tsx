@@ -1,0 +1,37 @@
+import { useState } from 'react';
+import { Button, Segmented, Select, Widget } from '@/widgets/kit';
+
+type Paper='DDPM'|'EDM'|'SD3'|'MAR'|'VAR';
+type Key='objective'|'process'|'parameter'|'architecture'|'sampler'|'evaluation';
+const papers:Paper[]=['DDPM','EDM','SD3','MAR','VAR'];
+const rows:Record<Key,{title:string;choices:string[]}>= {
+ objective:{title:'Objetivo',choices:['MSE simplificada de ruido','Denoising ponderado por ruido','Regresión de velocidad de flujo','Pérdida de difusión por token','Entropía cruzada de siguiente escala']},
+ process:{title:'Proceso o trayectoria',choices:['Cadena gaussiana discreta','Familia VE de niveles σ','Interpolación recta ruido-dato','Orden enmascarado de latentes continuos','Secuencia de mapas de escala creciente']},
+ parameter:{title:'Parametrización',choices:['Predicción de ε y varianza inversa','Denoiser con precondicionamiento','Velocidad del flujo en latente','MLP difusiva condicionada por token','Distribución categórica de códigos']},
+ architecture:{title:'Arquitectura',choices:['U-Net con bloques residuales y atención','U-Net DDPM++ o NCSN++','MMDiT con pesos por modalidad','Transformer enmascarado y MLP por token','Transformer causal por escalas']},
+ sampler:{title:'Sampler',choices:['Cadena inversa ancestral','Heun sobre una malla de σ','Euler de la EDO con guía','Desenmascarado y difusión por token','Predicción sucesiva de escalas']},
+ evaluation:{title:'Evaluación de un caso',choices:['CIFAR-10 incondicional; FID frente a train','CIFAR-10 incondicional; FID y NFE','Texto a imagen; GenEval y preferencias','ImageNet 256 condicional; FID con guía','ImageNet 256 condicional; FID sin rechazo']},
+};
+const details:Record<Paper,{source:string;notes:Record<Key,string>}>= {
+ DDPM:{source:'https://arxiv.org/html/2006.11239',notes:{objective:'La pérdida simplificada entrena a predecir ruido gaussiano; el trabajo también analiza la cota variacional.',process:'Corrupción de Markov con 1000 niveles en la configuración principal.',parameter:'La red predice ε; la media inversa se obtiene de esa predicción y se estudian varianzas.',architecture:'U-Net con bloques residuales y atención, condicionada por el tiempo.',sampler:'El algoritmo ancestral recorre los niveles y añade ruido salvo en el último paso.',evaluation:'El FID 3,17 en CIFAR-10 incondicional usa el conjunto de entrenamiento como referencia; frente a test se informa 5,24.'}},
+ EDM:{source:'https://arxiv.org/abs/2206.00364',notes:{objective:'Denoising con ponderación dependiente de σ y distribución de ruido elegida.',process:'El diseño VE emplea datos perturbados por ruido de desviación σ.',parameter:'D(x,σ) combina entrada y salida de red mediante coeficientes de precondicionamiento.',architecture:'El estudio adapta arquitecturas U-Net como DDPM++ y NCSN++; EDM no fija una sola red.',sampler:'Un ejemplo usa Heun con último paso Euler; 18 intervalos suponen 35 evaluaciones.',evaluation:'En CIFAR-10 incondicional se informa FID 1,97 con 35 NFE; no es una comparación directa controlada con DDPM.'}},
+ SD3:{source:'https://arxiv.org/html/2403.03206',notes:{objective:'Flow matching por regresión de velocidad sobre trayectorias rectas.',process:'Interpolación entre datos y ruido; el artículo estudia varias distribuciones temporales.',parameter:'El modelo predice velocidad para mover los latentes a lo largo de la trayectoria.',architecture:'MMDiT usa pesos separados para las modalidades y atención conjunta bidireccional.',sampler:'El estudio utiliza discretización Euler y compara presupuestos y escalas de guía.',evaluation:'La evaluación incluye GenEval, T2I-CompBench y preferencias humanas; no se resume en FID CIFAR.'}},
+ MAR:{source:'https://arxiv.org/html/2406.11838',notes:{objective:'Diffusion Loss modela la distribución continua de cada token mediante una red de denoising.',process:'El orden de tokens es enmascarado; varios tokens pueden predecirse en una ronda.',parameter:'Una MLP de difusión condicionada por la representación del transformer predice ruido por token.',architecture:'Transformer enmascarado bidireccional y cabeza MLP de difusión.',sampler:'El transformer revela grupos; cada grupo usa además pasos de la MLP difusiva, por lo que sus costes no son intercambiables.',evaluation:'MAR-H informa FID 1,55 con guía en ImageNet 256 condicional, con protocolo y presupuesto propios.'}},
+ VAR:{source:'https://arxiv.org/html/2404.02905',notes:{objective:'La pérdida predice códigos discretos de la siguiente escala con entropía cruzada.',process:'Una imagen se representa como diez mapas residuales de resolución creciente.',parameter:'Cada posición de la escala siguiente se modela como una categoría del libro de códigos.',architecture:'Transformer con causalidad entre escalas y predicción paralela dentro de cada escala.',sampler:'Genera escalas sucesivamente; diez escalas no implican diez llamadas equivalentes a una U-Net.',evaluation:'VAR-d30 informa FID 1,92 en ImageNet 256 condicional sin rechazo; 1,73 usa rechazo.'}}
+};
+const keys:Key[]=['objective','process','parameter','architecture','sampler','evaluation'];
+const blank=()=>Object.fromEntries(keys.map(k=>[k,''])) as Record<Key,string>;
+export default function PaperDecoderChecklist(){
+ const [paper,setPaper]=useState<Paper>('DDPM'),[answers,setAnswers]=useState<Record<Key,string>>(blank),[checked,setChecked]=useState(false);
+ const index=papers.indexOf(paper),score=keys.filter(k=>answers[k]===String(index)).length;
+ const choose=(value:Paper)=>{setPaper(value);setAnswers(blank());setChecked(false);};
+ return <Widget layout="bottom" hint="Elige una opción para cada decisión y comprueba tu lectura contra el artículo." onReset={()=>choose('DDPM')} controls={<Segmented label="Artículo" value={paper} onChange={choose} options={papers.map(value=>({value,label:value}))}/>} readouts={<><div><span style={{color:'var(--ink-2)'}}>Decisiones completadas</span><br/><strong>{keys.filter(k=>answers[k]!=='').length} / 6</strong></div><div><span style={{color:'var(--ink-2)'}}>Coincidencias con la ficha</span><br/><strong>{checked?`${score} / 6`:'Pendiente'}</strong></div></>}>
+  <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)',margin:'0 0 .7rem'}}>Identifica las seis decisiones en {paper}. Las opciones son resúmenes de un experimento de cada artículo; una familia puede admitir otras variantes.</p>
+  <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,420px),1fr))',gap:'.7rem'}}>{keys.map(k=><div key={k} style={{border:'1px solid var(--line)',borderRadius:'.5rem',padding:'.65rem',minWidth:0}}>
+   <Select label={rows[k].title} value={answers[k]} onChange={v=>setAnswers(previous=>({...previous,[k]:v}))} options={[{value:'',label:'Elige una opción'},...[0,2,4,1,3].map(i=>(i+keys.indexOf(k))%5).map(i=>({value:String(i),label:rows[k].choices[i]}))]}/>
+   {checked&&<p style={{margin:'.55rem 0 0',fontSize:'var(--text-xs)',color:'var(--ink-2)'}}><strong>{answers[k]===''?'Sin respuesta':answers[k]===String(index)?'Coincide':'Revisar'}.</strong> {details[paper].notes[k]}</p>}
+  </div>)}</div>
+  <div style={{marginTop:'.8rem'}}><Button onClick={()=>setChecked(true)}>Comprobar respuestas</Button></div>
+  {checked&&<p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)',margin:'.7rem 0 0'}}>La ficha sintetiza un caso concreto. Consulta el <a href={details[paper].source}>artículo original de {paper}</a> y distingue métricas, datos y guía antes de comparar resultados de artículos distintos.</p>}
+ </Widget>;
+}

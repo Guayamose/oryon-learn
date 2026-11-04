@@ -1,0 +1,1082 @@
+---
+lesson: m20-l20
+status: completa
+---
+
+import DpoDerivationStepper from '@/widgets/m20/l20/DpoDerivationStepper';
+import DpoLossLandscape from '@/widgets/m20/l20/DpoLossLandscape';
+import DpoTrainingDashboard from '@/widgets/m20/l20/DpoTrainingDashboard';
+
+## ¿Hace falta entrenar un reward model?
+
+Tienes una instrucción y dos respuestas: una fue preferida a la otra. En la lección anterior aprendiste a ajustar una política con una señal de recompensa, una referencia y un bucle PPO. Esa ruta permite explorar respuestas nuevas, pero exige coordinar generación, evaluación, valores y actualizaciones. Direct Preference Optimization, o DPO, propone entrenar directamente con los pares usando una referencia fija y una pérdida de clasificación.
+
+«Directamente» describe el procedimiento de entrenamiento, no la desaparición de las preferencias, sus supuestos o sus posibles sesgos. El conjunto puede contener anotaciones humanas o etiquetas de otro modelo; conviene saber cuál de las dos cosas representa cada par. La política solo recibe evidencia sobre las comparaciones observadas, no una evaluación de todas sus respuestas posibles.
+
+## De Gibbs a una pérdida por pares
+
+Fija un prompt $x$, una referencia $\pi_{\mathrm{ref}}$ positiva en el espacio finito de respuestas y una recompensa $r$. Para $\beta>0$, el óptimo del <Ref to="m20.rlhf-objective">objetivo de RLHF regularizado con KL</Ref> cumple
+
+$$
+\pi^*(y\mid x)=\frac{\pi_{\mathrm{ref}}(y\mid x)\exp(r(x,y)/\beta)}{Z(x)},\qquad
+Z(x)=\sum_y\pi_{\mathrm{ref}}(y\mid x)\exp(r(x,y)/\beta).
+$$
+
+Despejar $r$ revela una <Concept id="m20.implicit-reward">recompensa implícita</Concept> a partir de la política óptima:
+
+$$
+r(x,y)=\beta\log\frac{\pi^*(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}+\beta\log Z(x).
+$$
+
+El último término depende del prompt, pero no de la respuesta. Bajo <Ref to="m20.bradley-terry-model">Bradley-Terry</Ref>, la probabilidad de preferir $y_w$ a $y_l$ es $\sigma(r(x,y_w)-r(x,y_l))$. Al restar, $\beta\log Z(x)$ se cancela. La cancelación exige que ambas respuestas pertenezcan al mismo prompt y utilicen la misma normalización. Si comparas respuestas de prompts diferentes no puedes eliminar así las constantes.
+
+<Figure title="DPO en cuatro pasos" interactive caption="Cambia las recompensas y β para seguir la política de Gibbs y la cancelación de la partición.">
+  <DpoDerivationStepper client:visible />
+</Figure>
+
+Sustituye la política óptima desconocida por una política parametrizada $\pi_\theta$ y define el margen de recompensa implícita
+
+$$
+m_\theta=\beta\left[\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}-
+\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}\right].
+$$
+
+La <Concept id="m20.dpo">pérdida DPO</Concept> es la log-loss binaria $\mathcal L=-\mathbb E_{(x,y_w,y_l)}\log\sigma(m_\theta)$. Se minimiza con ejemplos de preferencias, sin ejecutar PPO ni entrenar otro reward model durante esa optimización. Numéricamente es preferible usar $\operatorname{softplus}(-m)$ que evaluar el logaritmo de una sigmoide que pueda redondearse a cero.
+
+La derivación no dice que cualquier entrenamiento DPO finito iguale el óptimo de RLHF. La correspondencia presupone el modelo de preferencias, una referencia con soporte apropiado, normalización y una clase de políticas capaz de representar la solución; con datos finitos, sesgo de selección y optimización imperfecta pueden fallar. Además, las preferencias por pares solo identifican diferencias de recompensa para cada prompt. [Rafailov y colaboradores](https://arxiv.org/html/2305.18290) formalizan esta equivalencia de clases de recompensa, no una garantía general de calidad para datos arbitrarios.
+
+## Qué empuja realmente el gradiente
+
+Con la referencia fija, el gradiente de un par es
+
+$$
+\nabla_\theta\mathcal L=-\beta\,\sigma(-m_\theta)
+\left[\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\right].
+$$
+
+El <Concept id="m20.dpo-gradient-weighting">peso del gradiente</Concept> $\sigma(-m)$ se acerca a uno cuando el margen está muy mal ordenado y a cero cuando el margen positivo es grande. Es el peso para un par, no una promesa de que cada una de sus dos probabilidades se mueva en una dirección concreta cuando los parámetros se comparten con otras respuestas o ejemplos. La actualización de descenso suma la diferencia de gradientes, mientras el resto de la distribución también debe normalizarse.
+
+<Figure title="El gradiente y la distribución" interactive caption="Explora la pérdida, su peso y una política pequeña con parámetros compartidos.">
+  <DpoLossLandscape client:visible />
+</Figure>
+
+La $\beta$ de esta parametrización escala el margen y su gradiente y procede de la regularización del objetivo ideal. No es una cota operativa de KL para un entrenamiento DPO con datos finitos. Cambiarla también altera la escala de la pérdida y sus gradientes; compara configuraciones con la misma referencia, registra KL y usa un presupuesto de ajuste razonable antes de atribuir diferencias a un solo factor.
+
+## Un par es una secuencia, no una media de tokens
+
+Para una respuesta $y=(y_1,\ldots,y_T)$, la probabilidad se calcula autoregresivamente:
+
+$$\log\pi_\theta(y\mid x)=\sum_{t=1}^{T}\log\pi_\theta(y_t\mid x,y_{<t}).$$
+
+Incluye EOS cuando forma parte de la respuesta modelada; excluye prompt y padding mediante una máscara. En un modelo causal, el logit que predice un token está en la posición anterior: alinea logits y etiquetas antes de sumar. En ejemplos empaquetados también hay que impedir atención entre secuencias independientes. Una truncación que elimina parte de la respuesta cambia la probabilidad del evento y puede incluso quitar EOS; registra la regla y úsala de forma idéntica para política y referencia.
+
+Dividir por el número de tokens produce otro objetivo, no la fórmula de DPO anterior. Las longitudes importan porque las sumas contienen cantidades de términos distintas. Una correlación entre longitud y preferencia puede enseñar un atajo; comparar pares con longitudes similares, estratificar resultados y medir calidad con criterios externos ayuda a diagnosticarla, pero no demuestra por sí solo qué causó una preferencia.
+
+Precalcular las log-probs de referencia ahorra pases durante el entrenamiento solo si referencia, tokenizador, plantilla, truncación, EOS y datos no cambian. Guarda la revisión y huellas de los pesos, los tokens y la máscara. Una caché con plantilla distinta puede dar una pérdida numérica razonable que optimiza el problema equivocado. Compara una muestra de log-probs precalculadas con una evaluación nueva antes de usarlas.
+
+Este ejemplo utiliza probabilidades Bradley-Terry exactas para ambos órdenes, no preferencias humanas. Con todos los pares presentes y la referencia positiva, el mínimo poblacional recupera el óptimo Gibbs de dos prompts. La segunda trayectoria usa una parametrización compartida explícita para demostrar desplazamiento, sin afirmar que siempre ocurra.
+
+```python run title="DPO tabular y desplazamiento"
+"""DPO tabular con etiquetas Bradley-Terry probabilísticas y dos prompts."""
+import math
+import numpy as np
+
+np.set_printoptions(precision=8, suppress=True)
+beta = 0.7
+reference = np.array([[.5, .3, .2], [.2, .5, .3]])
+rewards = np.array([[1., .4, -.2], [-.2, .3, .8]])
+pairs = [(0, 1), (0, 2), (1, 2)]
+
+def softmax(logits):
+    exp = np.exp(logits - np.max(logits, axis=-1, keepdims=True))
+    return exp / exp.sum(axis=-1, keepdims=True)
+
+def sigmoid(x):
+    return 1 / (1 + np.exp(-x))
+
+def loss_grad(logits):
+    # Cada par aparece en ambos órdenes, ponderados por su probabilidad verdadera.
+    implicit = beta * (np.log(softmax(logits)) - np.log(reference))
+    result = 0.
+    grad = np.zeros_like(logits)
+    for x in range(len(logits)):
+        for i, j in pairs:
+            true_p = sigmoid(rewards[x, i] - rewards[x, j])
+            margin = implicit[x, i] - implicit[x, j]
+            result += true_p * np.logaddexp(0, -margin) + (1 - true_p) * np.logaddexp(0, margin)
+            derivative = beta * (sigmoid(margin) - true_p)
+            grad[x, i] += derivative
+            grad[x, j] -= derivative
+    count = len(logits) * len(pairs)
+    return result / count, grad / count
+
+def displacement(beta, count=60, rate=.2):
+    theta = 1.
+    result = []
+    for step in range(count + 1):
+        p = softmax(np.array([0., theta, 2 * theta]))
+        margin = beta * (theta - 1.)
+        result.append((step, theta, np.log(p[1]), np.log(p[0]), p[2], margin))
+        theta += rate * beta * sigmoid(-margin)
+    return np.array(result)
+
+optimal = softmax(np.log(reference) + rewards / beta)
+logits = np.log(reference).copy()
+loss0, analytical = loss_grad(logits)
+eps = 1e-5
+numerical = np.zeros_like(logits)
+for x in range(logits.shape[0]):
+    for i in range(logits.shape[1]):
+        offset = np.zeros_like(logits); offset[x, i] = eps
+        numerical[x, i] = (loss_grad(logits + offset)[0] - loss_grad(logits - offset)[0]) / (2 * eps)
+gradient_error = np.max(np.abs(analytical - numerical))
+assert gradient_error < 1e-9
+for _ in range(5000):
+    loss, grad = loss_grad(logits)
+    logits -= .5 * grad
+fitted = softmax(logits)
+max_error = np.max(np.abs(fitted - optimal))
+assert max_error < 1e-5
+for x in range(len(logits)):
+    implicit = beta * (np.log(optimal[x]) - np.log(reference[x]))
+    for i, j in pairs:
+        assert abs((implicit[i] - implicit[j]) - (rewards[x, i] - rewards[x, j])) < 1e-12
+trace = displacement(beta)
+assert np.all(np.diff(trace[:, 2]) < 0) and np.all(np.diff(trace[:, 3]) < 0)
+assert np.all(np.diff(trace[:, 5]) > 0) and np.all(np.diff(trace[:, 4]) > 0)
+exercise_margin = .1 * (2 - (-1))
+print('Pérdida inicial:', loss0)
+print('Gradiente: error máximo frente a diferencias finitas:', gradient_error)
+print('Óptimo Gibbs por prompt:', optimal)
+print('Política ajustada:', fitted)
+print('Error máximo respecto al óptimo:', max_error)
+print('Desplazamiento (paso, θ, log elegida, log rechazada, p otra, margen):')
+print('  inicio:', trace[0]); print('  final:', trace[-1])
+print('Ejercicio: margen, pérdida y peso:', exercise_margin, np.logaddexp(0, -exercise_margin), sigmoid(-exercise_margin))
+print('Los pares ponderados representan expectativas Bradley-Terry exactas, no observaciones humanas.')
+```
+
+## Cuando mejora el margen y caen ambas probabilidades
+
+El <Concept id="m20.likelihood-displacement">desplazamiento de verosimilitud</Concept> ocurre cuando la probabilidad de una respuesta preferida disminuye mientras cambia la distribución. En DPO el margen puede aumentar porque la probabilidad de la respuesta rechazada cae aún más rápido. La masa debe ir a otras respuestas, que pueden ser mejores o peores: el signo del margen por sí solo no lo decide.
+
+Considera tres respuestas con logits $(0,\theta,2\theta)$ para rechazada, elegida y otra. La diferencia entre los dos primeros logits es exactamente $\theta$: al aumentarlo también aumenta esa diferencia, pero la tercera respuesta gana masa. El laboratorio tabular calcula probabilidades y derivadas de este modelo explícito. No representa una ejecución medida de un LLM; demuestra que los signos pueden coexistir con parámetros compartidos.
+
+[Razin y colaboradores](https://arxiv.org/html/2410.08847) estudian tanto casos benignos como perjudiciales de desplazamiento. En su experimento de entrenamiento para rechazar prompts de SORRY-Bench, la tasa de rechazo de Llama-3-8B-Instruct sobre el conjunto de entrenamiento pasó del 74,4 % al 33,4 %. Esa cifra corresponde a su protocolo y evaluador; no es una tasa general de fallo de DPO. Revisa log-probs elegidas y rechazadas, generaciones retenidas, longitud y métricas externas, no solo la exactitud de recompensa implícita.
+
+## Entrenar y medir
+
+<Figure title="Panel de entrenamiento DPO" interactive caption="Compara métricas registradas en pruebas cortas de los laboratorios.">
+  <DpoTrainingDashboard client:visible />
+</Figure>
+
+El panel incorpora dos informes reales en modo QUICK, ambos con la misma reserva de validación de dos pares. La rama dentro de política parte del checkpoint de la rama fuera de política; las actualizaciones representadas para ella son adicionales y el eje no iguala el presupuesto total. Estas muestras y una semilla verifican el recorrido, no establecen cuál método es mejor. Las huellas SHA-256 son `291aa2f406509c8999bb7d684c1f00bb58017b451cec89db943072f8d7fafaf9` para fuera de política y `cb4c404254ae9229ed9d1abfd0485a8c9fa092dc28f519b296e684cec94c6e02` para dentro de política.
+
+### DPO desde cero con evaluación retenida
+
+Esta celda usa Qwen2.5-0.5B-Instruct con LoRA y pares de UltraFeedback binarizado. Por defecto descarga la revisión fijada; con `ORYON_REWARD_JSONL` lee un JSONL local y registra su huella sin dar por verificado su origen. Requiere el reward model de m20-l18 en `ORYON_REWARD_DIR` y escribe en `ORYON_DPO_DIR`. Fija `ORYON_DPO_BETA` a un valor finito positivo para comparar β; el valor predeterminado es 0,1. Instala PyTorch, Transformers, PEFT, datasets, huggingface-hub y safetensors. Para verificar el recorrido usa `ORYON_QUICK=1`; `ORYON_OFFLINE=1` exige los pesos en caché y el JSONL local.
+
+Las log-probabilidades se **suman** sobre los tokens de la respuesta y su EOS, sin puntuar el prompt ni el salto posterior de la plantilla. La referencia se precalcula con el adaptador desactivado y queda identificada mediante sus huellas. Las curvas intermedias usan validación; el test del reward model se reserva y se compara antes y después del ajuste fijado. Se evalúan también muestras de la política antes y después con la misma semilla, pero su reward model externo es una señal aprendida, no verdad ni juicio humano. Una prueba corta no demuestra una mejora general.
+
+El informe y los checkpoints quedan en la carpeta elegida. La salida `dpo-report.json` contiene métricas, respuestas y huellas; inspecciona los textos antes de compartirlos. Para conectar un informe verificado al panel de esta lección, guarda una copia revisada como `src/widgets/m20/l20/dpo-results.json` en el repositorio.
+
+```python run runtime=local title="DPO por pares con referencia congelada"
+"""DPO por pares, referencia precalculada y evaluación con el RM de m20-l18."""
+import gc
+import hashlib
+import json
+import math
+import os
+import random
+from collections.abc import Mapping
+from pathlib import Path
+
+import numpy as np
+import torch
+from datasets import load_dataset
+from huggingface_hub import snapshot_download
+from peft import LoraConfig, PeftModel, get_peft_model
+from safetensors.torch import load_file
+from torch.nn import functional as F
+from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+
+QUICK=os.getenv('ORYON_QUICK')=='1'
+OFFLINE=os.getenv('ORYON_OFFLINE')=='1'
+LOCAL=os.getenv('ORYON_REWARD_JSONL','')
+REWARD=Path(os.getenv('ORYON_REWARD_DIR','./oryon-reward'))
+OUT=Path(os.getenv('ORYON_DPO_DIR','./oryon-dpo'))
+MODEL='Qwen/Qwen2.5-0.5B-Instruct'
+REV='7ae557604adf67be50417f59c2c2f167def9a775'
+DATA='HuggingFaceH4/ultrafeedback_binarized'
+DATA_REV='3949bf5f8c17c394422ccfab0c31ea9c20bdeb85'
+SEED=2020; BETA=float(os.getenv('ORYON_DPO_BETA','0.1')); MAX_CONTEXT=384
+if not math.isfinite(BETA) or BETA<=0: raise ValueError('ORYON_DPO_BETA debe ser finito y positivo')
+N_TRAIN,N_VAL,N_TEST=(8,2,2) if QUICK else (512,64,64)
+UPDATES=2 if QUICK else 512
+EVAL_EVERY=1 if QUICK else 64
+NEW_TOKENS=24 if QUICK else 128
+torch.set_num_threads(1)
+
+def sha(text): return hashlib.sha256(text.encode('utf-8')).hexdigest()
+def normal(text): return ' '.join(text.split()).casefold()
+def file_hash(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for b in iter(lambda:f.read(1048576),b''): h.update(b)
+    return h.hexdigest()
+def write_json(path,value): path.write_text(json.dumps(value,ensure_ascii=False,indent=2),encoding='utf-8')
+def hash_files(path): return {p.name:file_hash(p) for p in sorted(Path(path).glob('*.safetensors'))}
+def unpack_ids(value): return value['input_ids'] if isinstance(value,Mapping) else value
+
+def encode_pair(tok,row):
+    # No se admite que texto ordinario se interprete como control de plantilla.
+    for text in (row['prompt'],row['chosen'],row['rejected']):
+        if not isinstance(text,str) or not text.strip(): raise ValueError('Campo vacío')
+        if any(s and s in text for s in tok.all_special_tokens): raise ValueError('Grafía de control en contenido')
+    messages=[{'role':'user','content':row['prompt']}]
+    prefix=unpack_ids(tok.apply_chat_template(messages,tokenize=True,add_generation_prompt=True))
+    eos=tok.convert_tokens_to_ids('<|im_end|>')
+    if eos in (None,tok.unk_token_id): raise ValueError('Falta delimitador final')
+    output=[]
+    for answer in (row['chosen'],row['rejected']):
+        full=unpack_ids(tok.apply_chat_template(messages+[{'role':'assistant','content':answer}],
+                                               tokenize=True,add_generation_prompt=False))
+        if full[:len(prefix)]!=prefix: raise ValueError('La frontera de la plantilla no es composicional')
+        try: end=full.index(eos,len(prefix))
+        except ValueError as exc: raise ValueError('La respuesta carece de EOS') from exc
+        tail=full[end+1:]
+        if tail!=tok.encode('\n',add_special_tokens=False): raise ValueError('Sufijo de plantilla inesperado')
+        ids=full[:end+1]
+        if len(ids)>MAX_CONTEXT or end==len(prefix): raise ValueError('Respuesta vacía o fuera de contexto')
+        output.append({'ids':ids,'start':len(prefix),'response_tokens':len(ids)-len(prefix)})
+    return output[0],output[1]
+
+def sequence_logp(model,ids,start):
+    if not 1<=start<len(ids): raise ValueError('Frontera de respuesta inválida')
+    x=torch.tensor([ids],dtype=torch.long,device='cuda')
+    logits=model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0,start-1:-1].float()
+    target=x[0,start:]
+    return logits.log_softmax(-1).gather(1,target[:,None]).sum()
+
+def dpo_loss(policy_chosen,policy_rejected,ref_chosen,ref_rejected,beta):
+    return F.softplus(-beta*((policy_chosen-ref_chosen)-(policy_rejected-ref_rejected)))
+
+def raw_pairs():
+    if LOCAL:
+        with open(LOCAL,encoding='utf-8') as f:
+            for line in f:
+                row=json.loads(line)
+                if row.get('split')=='train_prefs': yield row
+    else:
+        if OFFLINE: raise ValueError('Modo sin red: fija ORYON_REWARD_JSONL')
+        yield from load_dataset(DATA,split='train_prefs',revision=DATA_REV,streaming=True)
+
+def parse(row):
+    a,b=row.get('chosen'),row.get('rejected')
+    if not isinstance(a,list) or not isinstance(b,list) or len(a)!=2 or len(b)!=2: raise ValueError('Par inválido')
+    if not all(isinstance(m,dict) for m in a+b): raise ValueError('Mensaje inválido')
+    if [m.get('role') for m in a]!=['user','assistant'] or [m.get('role') for m in b]!=['user','assistant']:
+        raise ValueError('Roles inválidos')
+    q,c,r=a[0].get('content'),a[1].get('content'),b[1].get('content')
+    if not all(isinstance(t,str) and t.strip() for t in (q,c,r)) or q!=b[0].get('content') or c==r:
+        raise ValueError('Texto o prompt inválido')
+    sw,sl=row.get('score_chosen'),row.get('score_rejected')
+    if not isinstance(sw,(int,float)) or not isinstance(sl,(int,float)) or not math.isfinite(sw) or not math.isfinite(sl) or sw<=sl:
+        raise ValueError('Puntuaciones ausentes, empatadas o inconsistentes')
+    return {'prompt':q,'chosen':c,'rejected':r,'prompt_hash':sha(normal(q))}
+
+def collect_pairs(tok,reward_report):
+    # Test solo de prompts no vistos en entrenamiento ni validación del RM previo.
+    denied=set(reward_report['train_prompt_hashes'])|set(reward_report['validation_prompt_hashes'])
+    allowed=set(reward_report['test_prompt_hashes']); test=[]; seen=set()
+    for item in reward_report['test']:
+        row={k:item[k] for k in ('prompt','chosen','rejected','prompt_hash')}
+        key=sha(normal(row['prompt']))
+        if key!=row['prompt_hash'] or key not in allowed or key in denied: raise ValueError('Test RM incoherente')
+        if key in seen: continue
+        try: c,r=encode_pair(tok,row)
+        except ValueError: continue
+        row.update({'chosen_enc':c,'rejected_enc':r}); test.append(row); seen.add(key)
+        if len(test)==N_TEST: break
+    if len(test)<N_TEST: raise ValueError('Faltan prompts test separados del RM')
+    # Excluir todos los prompts test RM, no solo los seleccionados para DPO.
+    blocked=allowed; train=[]; val=[]; seen=set()
+    for raw in raw_pairs():
+        try: row=parse(raw); c,r=encode_pair(tok,row)
+        except (ValueError,AttributeError,KeyError): continue
+        key=row['prompt_hash']
+        if key in blocked or key in seen: continue
+        seen.add(key); row.update({'chosen_enc':c,'rejected_enc':r})
+        bucket=val if int(key[:8],16)%10==0 else train
+        cap=N_VAL if bucket is val else N_TRAIN
+        if len(bucket)<cap: bucket.append(row)
+        if len(train)==N_TRAIN and len(val)==N_VAL: break
+    if len(train)!=N_TRAIN or len(val)!=N_VAL: raise ValueError('Faltan pares train o validación')
+    return train,val,test
+
+def reference_scores(model,rows):
+    with torch.no_grad(),model.disable_adapter():
+        for row in rows:
+            c,r=row['chosen_enc'],row['rejected_enc']
+            row['ref_chosen']=float(sequence_logp(model,c['ids'],c['start']))
+            row['ref_rejected']=float(sequence_logp(model,r['ids'],r['start']))
+            if not math.isfinite(row['ref_chosen']+row['ref_rejected']): raise ValueError('Referencia no finita')
+
+def reference_probe(model,row):
+    # Distribución completa de un estado fijo, no solo el token elegido.
+    c=row['chosen_enc']; x=torch.tensor([c['ids']],dtype=torch.long,device='cuda')
+    with torch.no_grad(),model.disable_adapter():
+        return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0,c['start']-1].float().cpu()
+
+def evaluate(model,rows):
+    measures=[]
+    with torch.no_grad():
+        for row in rows:
+            c,r=row['chosen_enc'],row['rejected_enc']
+            pc=float(sequence_logp(model,c['ids'],c['start'])); pr=float(sequence_logp(model,r['ids'],r['start']))
+            implicit_c=BETA*(pc-row['ref_chosen']); implicit_r=BETA*(pr-row['ref_rejected'])
+            margin=implicit_c-implicit_r
+            measures.append({'prompt_hash':row['prompt_hash'],'chosen_logp':pc,'rejected_logp':pr,'margin':margin,
+                             'chosen_implicit_reward':implicit_c,'rejected_implicit_reward':implicit_r,
+                             'chosen_length':c['response_tokens'],'rejected_length':r['response_tokens'],
+                             'loss':float(np.logaddexp(0.,-margin))})
+    acc=sum(1 if x['margin']>0 else .5 if x['margin']==0 else 0 for x in measures)/len(measures)
+    return {'pairs':len(measures),'accuracy_with_ties_half':acc,
+            'mean_chosen_logp':sum(x['chosen_logp'] for x in measures)/len(measures),
+            'mean_rejected_logp':sum(x['rejected_logp'] for x in measures)/len(measures),
+            'mean_chosen_implicit_reward':sum(x['chosen_implicit_reward'] for x in measures)/len(measures),
+            'mean_rejected_implicit_reward':sum(x['rejected_implicit_reward'] for x in measures)/len(measures),
+            'mean_margin':sum(x['margin'] for x in measures)/len(measures),
+            'mean_chosen_length':sum(x['chosen_length'] for x in measures)/len(measures),
+            'mean_rejected_length':sum(x['rejected_length'] for x in measures)/len(measures),
+            'mean_loss':sum(x['loss'] for x in measures)/len(measures),'rows':measures}
+
+def generate(model,tok,rows):
+    result=[]
+    end_ids={tok.convert_tokens_to_ids('<|im_end|>'),tok.convert_tokens_to_ids('<|endoftext|>')}
+    if None in end_ids or len(end_ids)!=2: raise ValueError('Faltan los tokens de terminación')
+    with torch.inference_mode():
+        for row in rows:
+            prefix=unpack_ids(tok.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=True,add_generation_prompt=True))
+            if len(prefix)+NEW_TOKENS>MAX_CONTEXT: raise ValueError('Prompt de evaluación excede el horizonte')
+            prompt_seed=(SEED+1+int(row['prompt_hash'][:16],16))%(2**63-1)
+            generator=torch.Generator(device='cuda').manual_seed(prompt_seed)
+            actions=[]
+            for _ in range(NEW_TOKENS):
+                x=torch.tensor([prefix+actions],device='cuda')
+                logits=model(input_ids=x,use_cache=False).logits[0,-1].float()
+                action=int(torch.multinomial(logits.softmax(-1),1,generator=generator)); actions.append(action)
+                if action in end_ids: break
+            result.append({'prompt_hash':row['prompt_hash'],'prompt':row['prompt'],'seed':prompt_seed,'ids':actions,
+                           'text':tok.decode(actions,skip_special_tokens=True,clean_up_tokenization_spaces=False),
+                           'ended_with':tok.convert_ids_to_tokens(actions[-1]) if actions[-1] in end_ids else 'límite'})
+    return result
+
+def score_external(test,generated):
+    meta=json.loads((REWARD/'reward-meta.json').read_text(encoding='utf-8'))
+    if file_hash(REWARD/meta['head_file'])!=meta['head_sha256'] or file_hash(REWARD/meta['adapter']/'adapter_model.safetensors')!=meta['adapter_sha256']:
+        raise ValueError('Las huellas del reward model no coinciden')
+    snap=Path(snapshot_download(meta['model'],revision=meta['revision'],local_files_only=OFFLINE,allow_patterns=['*.safetensors']))
+    if hash_files(snap)!=meta['weights_sha256']: raise ValueError('Pesos base del reward model no coinciden')
+    tok=AutoTokenizer.from_pretrained(REWARD/meta['adapter'],local_files_only=True)
+    base=AutoModel.from_pretrained(meta['model'],revision=meta['revision'],dtype=torch.float32,local_files_only=OFFLINE).to('cuda')
+    model=PeftModel.from_pretrained(base,REWARD/meta['adapter']).eval()
+    weight=load_file(str(REWARD/meta['head_file']),device='cpu')['weight'].to('cuda').float()
+    def score(q,a):
+        if any(s and s in q+a for s in tok.all_special_tokens): raise ValueError('Grafía de control en contenido')
+        ids=unpack_ids(tok.apply_chat_template([{'role':'user','content':q},{'role':'assistant','content':a}],tokenize=True,add_generation_prompt=False))
+        if len(ids)>meta['max_context']: raise ValueError('Respuesta completa excede contexto del RM')
+        x=torch.tensor([ids],device='cuda'); h=model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).last_hidden_state[0,-1].float()
+        v=float((weight@h).item())
+        if not math.isfinite(v): raise ValueError('Recompensa no finita')
+        return v
+    with torch.inference_mode():
+        pairs=[]
+        for r in test:
+            try:
+                pairs.append({'prompt_hash':r['prompt_hash'],'chosen':score(r['prompt'],r['chosen']),
+                              'rejected':score(r['prompt'],r['rejected'])})
+            except ValueError as exc:
+                pairs.append({'prompt_hash':r['prompt_hash'],'chosen':None,'rejected':None,'unavailable':str(exc)})
+        for samples in generated.values():
+            for r in samples:
+                try: r['reward']=score(r['prompt'],r['text'])
+                except ValueError as exc: r['reward']=None; r['reward_unavailable']=str(exc)
+    del weight,model,base,tok; gc.collect(); torch.cuda.empty_cache()
+    return pairs,generated
+
+def main():
+    if not torch.cuda.is_available(): raise RuntimeError('Este laboratorio requiere CUDA')
+    OUT.mkdir(parents=True,exist_ok=True)
+    random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED); torch.cuda.manual_seed_all(SEED)
+    reward_path=REWARD/'reward-report.json'
+    prior=json.loads(reward_path.read_text(encoding='utf-8'))
+    tok=AutoTokenizer.from_pretrained(MODEL,revision=REV,local_files_only=OFFLINE)
+    train,val,test=collect_pairs(tok,prior)
+    snap=Path(snapshot_download(MODEL,revision=REV,local_files_only=OFFLINE,
+                                allow_patterns=['*.safetensors','tokenizer.json','tokenizer_config.json']))
+    hashes=hash_files(snap)
+    if not hashes: raise ValueError('No hay pesos base safetensors')
+    tokenizer_hashes={name:file_hash(snap/name) for name in ('tokenizer.json','tokenizer_config.json')}
+    base=AutoModelForCausalLM.from_pretrained(MODEL,revision=REV,dtype=torch.float32,local_files_only=OFFLINE).to('cuda')
+    base.config.use_cache=False
+    model=get_peft_model(base,LoraConfig(r=8,lora_alpha=16,lora_dropout=0.,bias='none',task_type='CAUSAL_LM',
+                                         target_modules=['q_proj','k_proj','v_proj','o_proj'])).eval()
+    named_trainable=[(name,p) for name,p in model.named_parameters() if p.requires_grad]
+    if not named_trainable or any('lora_' not in name for name,_ in named_trainable):
+        raise ValueError('Solo los adaptadores LoRA pueden entrenarse')
+    reference_scores(model,train+val+test)
+    probe_before=reference_probe(model,val[0])
+    reference_cache={name:[{'prompt_hash':r['prompt_hash'],'chosen_sha256':sha(r['chosen']),
+                             'rejected_sha256':sha(r['rejected']),'chosen_logp':r['ref_chosen'],
+                             'rejected_logp':r['ref_rejected'],
+                             'chosen_start':r['chosen_enc']['start'],'rejected_start':r['rejected_enc']['start'],
+                             'chosen_ids_sha256':sha(json.dumps(r['chosen_enc']['ids'],separators=(',',':'))),
+                             'rejected_ids_sha256':sha(json.dumps(r['rejected_enc']['ids'],separators=(',',':')))} for r in rows]
+                     for name,rows in (('train',train),('validation',val),('test',test))}
+    write_json(OUT/'reference-scores.json',reference_cache)
+    opt=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=1e-5)
+    history=[]; generated={}; processed=0; supervised=0
+    def save(step):
+        path=OUT/f'checkpoint-{step}'; model.save_pretrained(path,safe_serialization=True)
+        tok.save_pretrained(path)
+        manifest={'step':step,'model':MODEL,'revision':REV,'base_weights_sha256':hashes,'beta':BETA,
+                  'adapter_sha256':file_hash(path/'adapter_model.safetensors'),
+                  'reference_scores_sha256':file_hash(OUT/'reference-scores.json')}
+        write_json(path/'manifest.json',manifest)
+        return manifest
+    checkpoints=[save(0)]
+    torch.manual_seed(SEED+1); torch.cuda.manual_seed_all(SEED+1)
+    generated['before']=generate(model,tok,test)
+    test_before=evaluate(model,test)
+    history.append({'step':0,'validation':evaluate(model,val),'processed_tokens':0,'supervised_tokens':0})
+    for step in range(1,UPDATES+1):
+        row=train[(step-1)%len(train)]; c,r=row['chosen_enc'],row['rejected_enc']
+        opt.zero_grad(set_to_none=True)
+        pc=sequence_logp(model,c['ids'],c['start']); pr=sequence_logp(model,r['ids'],r['start'])
+        loss=dpo_loss(pc,pr,row['ref_chosen'],row['ref_rejected'],BETA)
+        if not torch.isfinite(loss): raise ValueError('Pérdida DPO no finita')
+        loss.backward(); torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad],1.); opt.step()
+        processed+=len(c['ids'])+len(r['ids']); supervised+=c['response_tokens']+r['response_tokens']
+        if step%EVAL_EVERY==0 or step==UPDATES:
+            checkpoints.append(save(step))
+            history.append({'step':step,'training_loss':float(loss.detach()),'validation':evaluate(model,val),
+                            'processed_tokens':processed,'supervised_tokens':supervised})
+    test_after=evaluate(model,test)
+    probe_after=reference_probe(model,val[0])
+    reference_change=float((probe_after-probe_before).abs().max())
+    if not torch.allclose(probe_before,probe_after,atol=2e-5,rtol=2e-5):
+        raise ValueError('La distribución de referencia ha cambiado')
+    del probe_before,probe_after
+    torch.manual_seed(SEED+1); torch.cuda.manual_seed_all(SEED+1)
+    generated['after']=generate(model,tok,test)
+    del pc,pr,loss
+    del opt,model,base,tok; gc.collect(); torch.cuda.empty_cache()
+    pairs,generated=score_external(test,generated)
+    scored_pairs=[r for r in pairs if r['chosen'] is not None and r['rejected'] is not None]
+    reward_metrics={'pair_accuracy_with_ties_half':sum(1 if r['chosen']>r['rejected'] else .5 if r['chosen']==r['rejected'] else 0 for r in scored_pairs)/len(scored_pairs) if scored_pairs else None,
+                    'pair_scored':len(scored_pairs),'pair_requested':len(pairs),
+                    'sample_reward_mean':{name:(sum(r['reward'] for r in rows if r['reward'] is not None)/sum(r['reward'] is not None for r in rows)) if any(r['reward'] is not None for r in rows) else None for name,rows in generated.items()},
+                    'sample_scored':{name:sum(r['reward'] is not None for r in rows) for name,rows in generated.items()},
+                    'sample_requested':{name:len(rows) for name,rows in generated.items()}}
+    before={r['prompt_hash']:r['reward'] for r in generated['before'] if r['reward'] is not None}
+    after={r['prompt_hash']:r['reward'] for r in generated['after'] if r['reward'] is not None}
+    paired=[after[key]-before[key] for key in before.keys() & after.keys()]
+    reward_metrics['paired_prompts']=len(paired)
+    reward_metrics['paired_reward_change']=sum(paired)/len(paired) if paired else None
+    data_meta=({'kind':'JSONL local, origen no verificado','sha256':file_hash(LOCAL)} if LOCAL else
+               {'kind':'Hugging Face','id':DATA,'revision':DATA_REV})
+    report={'model':MODEL,'revision':REV,'base_weights_sha256':hashes,'tokenizer_sha256':tokenizer_hashes,
+            'quick':QUICK,'seed':SEED,'beta':BETA,
+            'data_policy':'pares de corpus fuera de política',
+            'source':data_meta,'reward_report_sha256':file_hash(reward_path),
+            'split_prompt_hashes':{'train':[r['prompt_hash'] for r in train],'validation':[r['prompt_hash'] for r in val],
+                                   'test':[r['prompt_hash'] for r in test]},
+            'reference':{'description':'base congelada con adaptador desactivado, sumas precalculadas por respuesta con EOS',
+                         'scores_sha256':file_hash(OUT/'reference-scores.json'),
+                         'max_probe_logit_change':reference_change,
+                         'processed_tokens':sum(len(r['chosen_enc']['ids'])+len(r['rejected_enc']['ids']) for r in train+val+test)},
+            'training':{'updates':UPDATES,'learning_rate':1e-5,'rank':8,'alpha':16,'dropout':0,
+                        'max_context':MAX_CONTEXT,'batch_pairs':1},'checkpoints':checkpoints,'history':history,
+            'heldout_before':test_before,'heldout_after':test_after,
+            'generation':{'seed_rule':'(2021 + primeros 64 bits del hash del prompt) módulo (2^63-1)',
+                          'temperature':1,'top_k':None,'top_p':None,'max_new_tokens':NEW_TOKENS,
+                          'end_tokens':['<|im_end|>','<|endoftext|>']},
+            'external_reward':{'metadata_sha256':file_hash(REWARD/'reward-meta.json'),'metrics':reward_metrics,
+                               'test_pairs':pairs,'generated':generated,
+                               'limitation':'Modelo aprendido sobre preferencias; no es verdad ni evaluación humana.'},
+            'limitations':'Una semilla y evaluación pequeña. Sin equivalencia entre etiquetas sintéticas y humanas. Separación por prompt exacto; no detecta paráfrasis.'}
+    write_json(OUT/'dpo-report.json',report)
+    print('Train/val/test:',len(train),len(val),len(test),'actualizaciones:',UPDATES,flush=True)
+    print('Log-probabilidades y margen:',json.dumps(history[-1]['validation'],ensure_ascii=False),flush=True)
+    print('Informe:',OUT/'dpo-report.json',flush=True)
+
+if __name__=='__main__': main()
+```
+
+## Preferencias dentro y fuera de política
+
+Un conjunto <Concept id="m20.on-policy-preference-data">dentro de política</Concept> se obtiene muestreando respuestas de la política que se estudia, mientras que uno fuera de política procede de otra distribución. En un procedimiento iterativo, registra exactamente qué checkpoint generó cada par: después de entrenar, esos datos dejan de ser estrictamente de la política actual. Ningún conjunto proporciona cobertura de todos los prompts o respuestas, y un etiquetador automático aporta sus propios sesgos.
+
+Para comparar, conserva un conjunto retenido por prompt y separa la selección de hiperparámetros de la evaluación final. Iguala, o declara, el número de pares, presupuesto de entrenamiento, etiquetas, referencia y reglas de generación. Si un mismo reward model etiqueta y evalúa, no es un evaluador independiente. Contrastar con un modelo distinto o con anotaciones humanas responde a otra pregunta, aunque tampoco elimina todo error.
+
+Esta celda genera preferencias con una copia congelada de `checkpoint-0` del DPO anterior y las etiqueta con el reward model de m20-l18. Se realiza una sola ronda desde esa política inicial: no es un algoritmo iterativo que vuelva a muestrear después de cada actualización. El muestreo emplea softmax completo a temperatura 1 y semilla reproducible por prompt. Para conservar exactamente la máscara de la celda anterior solo se aceptan respuestas que terminan naturalmente en `<|im_end|>` y cuyos tokens se recuperan sin cambios al decodificar y recodificar; se registran intentos y descartes. Esta selección condiciona los pares y no equivale a tomar todas las muestras de la política. Una ejecución rápida podría no obtener suficientes pares y se detendrá sin fabricar datos.
+
+Se reutilizan los mismos prompts de entrenamiento, la reserva de validación, el test separado por prompt, el checkpoint inicial, la referencia base y la pérdida sumada por respuesta de la celda anterior. El reward model clasifica cada par; los empates y los pares demasiado largos para ese modelo se contabilizan y excluyen, sin recortar respuestas. Ambas ramas usan el mismo número de actualizaciones y optimizador, pero la selección, etiquetas, longitud de secuencia, tokens de generación y llamadas al juez pueden diferir. El informe registra esos presupuestos por separado; una diferencia de resultado no identifica por sí sola el efecto del origen de los datos. La validación común contiene pares fuera de política y no mide automáticamente calidad de respuestas recién generadas.
+
+Antes de entrenar se compara la pérdida y un gradiente contra `DPOTrainer._compute_loss` real de TRL 1.17.1, con la misma máscara y log-probs de referencia; el adaptador auxiliar solo presenta a TRL los mismos logits en su formato fusionado. Instala `trl==1.17.1`, `torch`, `transformers`, `peft`, `datasets`, `huggingface_hub` y `safetensors`. Necesitas los artefactos del DPO anterior en `ORYON_DPO_DIR` y el reward model guardado en `ORYON_REWARD_DIR`; `ORYON_DPO_BETA` debe coincidir con el de la rama anterior. `ORYON_ONPOLICY_DIR` cambia la carpeta de salida. `ORYON_QUICK=1` limita los datos y actualizaciones, mientras el modo normal mantiene el presupuesto completo indicado en la celda anterior. Para datos locales sin red, conserva `ORYON_REWARD_JSONL` y `ORYON_OFFLINE=1` con los mismos snapshots. La comparación se comprueba al ejecutar esta celda con CUDA y TRL instalados.
+
+```python run runtime=local title="DPO con pares de la política y contraste con TRL"
+"""DPO dentro de política: pares generados, juez y contraste real con TRL."""
+import gc, hashlib, json, math, os, random
+from collections import defaultdict
+from collections.abc import Mapping
+from pathlib import Path
+from types import SimpleNamespace
+import numpy as np
+import torch
+from datasets import load_dataset
+from huggingface_hub import snapshot_download
+from peft import PeftModel
+from safetensors.torch import load_file
+from torch.nn import functional as F
+from transformers import AutoModel, AutoModelForCausalLM, AutoTokenizer
+
+QUICK = os.getenv('ORYON_QUICK') == '1'
+OFFLINE = os.getenv('ORYON_OFFLINE') == '1'
+LOCAL = os.getenv('ORYON_REWARD_JSONL', '')
+REWARD = Path(os.getenv('ORYON_REWARD_DIR', './oryon-reward'))
+BASELINE = Path(os.getenv('ORYON_DPO_DIR', './oryon-dpo'))
+OUT = Path(os.getenv('ORYON_ONPOLICY_DIR', './oryon-onpolicy'))
+MODEL = 'Qwen/Qwen2.5-0.5B-Instruct'
+REV = '7ae557604adf67be50417f59c2c2f167def9a775'
+DATA = 'HuggingFaceH4/ultrafeedback_binarized'
+DATA_REV = '3949bf5f8c17c394422ccfab0c31ea9c20bdeb85'
+SEED = 2020
+BETA = float(os.getenv('ORYON_DPO_BETA', '.1'))
+if not math.isfinite(BETA) or BETA <= 0: raise ValueError('ORYON_DPO_BETA debe ser finito y positivo')
+MAX_CONTEXT = 384
+N_TRAIN, N_VAL, N_TEST = (8, 2, 2) if QUICK else (512, 64, 64)
+UPDATES = 2 if QUICK else 512
+MAX_NEW = 24 if QUICK else 128
+MAX_ATTEMPTS = 12 if QUICK else 24
+torch.set_num_threads(1)
+
+# Copiadas de la celda DPO anterior: misma plantilla, máscara y referencia.
+def sha(text): return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+def normal(text): return ' '.join(text.split()).casefold()
+
+def file_hash(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for b in iter(lambda:f.read(1048576),b''): h.update(b)
+    return h.hexdigest()
+
+def unpack_ids(value): return value['input_ids'] if isinstance(value,Mapping) else value
+
+def encode_pair(tok,row):
+    # No se admite que texto ordinario se interprete como control de plantilla.
+    for text in (row['prompt'],row['chosen'],row['rejected']):
+        if not isinstance(text,str) or not text.strip(): raise ValueError('Campo vacío')
+        if any(s and s in text for s in tok.all_special_tokens): raise ValueError('Grafía de control en contenido')
+    messages=[{'role':'user','content':row['prompt']}]
+    prefix=unpack_ids(tok.apply_chat_template(messages,tokenize=True,add_generation_prompt=True))
+    eos=tok.convert_tokens_to_ids('<|im_end|>')
+    if eos in (None,tok.unk_token_id): raise ValueError('Falta delimitador final')
+    output=[]
+    for answer in (row['chosen'],row['rejected']):
+        full=unpack_ids(tok.apply_chat_template(messages+[{'role':'assistant','content':answer}],
+                                               tokenize=True,add_generation_prompt=False))
+        if full[:len(prefix)]!=prefix: raise ValueError('La frontera de la plantilla no es composicional')
+        try: end=full.index(eos,len(prefix))
+        except ValueError as exc: raise ValueError('La respuesta carece de EOS') from exc
+        tail=full[end+1:]
+        if tail!=tok.encode('\n',add_special_tokens=False): raise ValueError('Sufijo de plantilla inesperado')
+        ids=full[:end+1]
+        if len(ids)>MAX_CONTEXT or end==len(prefix): raise ValueError('Respuesta vacía o fuera de contexto')
+        output.append({'ids':ids,'start':len(prefix),'response_tokens':len(ids)-len(prefix)})
+    return output[0],output[1]
+
+def sequence_logp(model,ids,start):
+    if not 1<=start<len(ids): raise ValueError('Frontera de respuesta inválida')
+    x=torch.tensor([ids],dtype=torch.long,device='cuda')
+    logits=model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0,start-1:-1].float()
+    target=x[0,start:]
+    return logits.log_softmax(-1).gather(1,target[:,None]).sum()
+
+def dpo_loss(policy_chosen,policy_rejected,ref_chosen,ref_rejected,beta):
+    return F.softplus(-beta*((policy_chosen-ref_chosen)-(policy_rejected-ref_rejected)))
+
+def raw_pairs():
+    if LOCAL:
+        with open(LOCAL,encoding='utf-8') as f:
+            for line in f:
+                row=json.loads(line)
+                if row.get('split')=='train_prefs': yield row
+    else:
+        if OFFLINE: raise ValueError('Modo sin red: fija ORYON_REWARD_JSONL')
+        yield from load_dataset(DATA,split='train_prefs',revision=DATA_REV,streaming=True)
+
+def parse(row):
+    a,b=row.get('chosen'),row.get('rejected')
+    if not isinstance(a,list) or not isinstance(b,list) or len(a)!=2 or len(b)!=2: raise ValueError('Par inválido')
+    if not all(isinstance(m,dict) for m in a+b): raise ValueError('Mensaje inválido')
+    if [m.get('role') for m in a]!=['user','assistant'] or [m.get('role') for m in b]!=['user','assistant']:
+        raise ValueError('Roles inválidos')
+    q,c,r=a[0].get('content'),a[1].get('content'),b[1].get('content')
+    if not all(isinstance(t,str) and t.strip() for t in (q,c,r)) or q!=b[0].get('content') or c==r:
+        raise ValueError('Texto o prompt inválido')
+    sw,sl=row.get('score_chosen'),row.get('score_rejected')
+    if not isinstance(sw,(int,float)) or not isinstance(sl,(int,float)) or not math.isfinite(sw) or not math.isfinite(sl) or sw<=sl:
+        raise ValueError('Puntuaciones ausentes, empatadas o inconsistentes')
+    return {'prompt':q,'chosen':c,'rejected':r,'prompt_hash':sha(normal(q))}
+
+def collect_pairs(tok,reward_report):
+    # Test solo de prompts no vistos en entrenamiento ni validación del RM previo.
+    denied=set(reward_report['train_prompt_hashes'])|set(reward_report['validation_prompt_hashes'])
+    allowed=set(reward_report['test_prompt_hashes']); test=[]; seen=set()
+    for item in reward_report['test']:
+        row={k:item[k] for k in ('prompt','chosen','rejected','prompt_hash')}
+        key=sha(normal(row['prompt']))
+        if key!=row['prompt_hash'] or key not in allowed or key in denied: raise ValueError('Test RM incoherente')
+        if key in seen: continue
+        try: c,r=encode_pair(tok,row)
+        except ValueError: continue
+        row.update({'chosen_enc':c,'rejected_enc':r}); test.append(row); seen.add(key)
+        if len(test)==N_TEST: break
+    if len(test)<N_TEST: raise ValueError('Faltan prompts test separados del RM')
+    # Excluir todos los prompts test RM, no solo los seleccionados para DPO.
+    blocked=allowed; train=[]; val=[]; seen=set()
+    for raw in raw_pairs():
+        try: row=parse(raw); c,r=encode_pair(tok,row)
+        except (ValueError,AttributeError,KeyError): continue
+        key=row['prompt_hash']
+        if key in blocked or key in seen: continue
+        seen.add(key); row.update({'chosen_enc':c,'rejected_enc':r})
+        bucket=val if int(key[:8],16)%10==0 else train
+        cap=N_VAL if bucket is val else N_TRAIN
+        if len(bucket)<cap: bucket.append(row)
+        if len(train)==N_TRAIN and len(val)==N_VAL: break
+    if len(train)!=N_TRAIN or len(val)!=N_VAL: raise ValueError('Faltan pares train o validación')
+    return train,val,test
+
+def reference_scores(model,rows):
+    with torch.no_grad(),model.disable_adapter():
+        for row in rows:
+            c,r=row['chosen_enc'],row['rejected_enc']
+            row['ref_chosen']=float(sequence_logp(model,c['ids'],c['start']))
+            row['ref_rejected']=float(sequence_logp(model,r['ids'],r['start']))
+            if not math.isfinite(row['ref_chosen']+row['ref_rejected']): raise ValueError('Referencia no finita')
+
+def evaluate(model,rows):
+    measures=[]
+    with torch.no_grad():
+        for row in rows:
+            c,r=row['chosen_enc'],row['rejected_enc']
+            pc=float(sequence_logp(model,c['ids'],c['start'])); pr=float(sequence_logp(model,r['ids'],r['start']))
+            implicit_c=BETA*(pc-row['ref_chosen']); implicit_r=BETA*(pr-row['ref_rejected'])
+            margin=implicit_c-implicit_r
+            measures.append({'prompt_hash':row['prompt_hash'],'chosen_logp':pc,'rejected_logp':pr,'margin':margin,
+                             'chosen_implicit_reward':implicit_c,'rejected_implicit_reward':implicit_r,
+                             'chosen_length':c['response_tokens'],'rejected_length':r['response_tokens'],
+                             'loss':float(np.logaddexp(0.,-margin))})
+    acc=sum(1 if x['margin']>0 else .5 if x['margin']==0 else 0 for x in measures)/len(measures)
+    return {'pairs':len(measures),'accuracy_with_ties_half':acc,
+            'mean_chosen_logp':sum(x['chosen_logp'] for x in measures)/len(measures),
+            'mean_rejected_logp':sum(x['rejected_logp'] for x in measures)/len(measures),
+            'mean_chosen_implicit_reward':sum(x['chosen_implicit_reward'] for x in measures)/len(measures),
+            'mean_rejected_implicit_reward':sum(x['rejected_implicit_reward'] for x in measures)/len(measures),
+            'mean_margin':sum(x['margin'] for x in measures)/len(measures),
+            'mean_chosen_length':sum(x['chosen_length'] for x in measures)/len(measures),
+            'mean_rejected_length':sum(x['rejected_length'] for x in measures)/len(measures),
+            'mean_loss':sum(x['loss'] for x in measures)/len(measures),'rows':measures}
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+def hashes(path): return {p.name:file_hash(p) for p in sorted(Path(path).glob('*.safetensors'))}
+
+def candidate(model, tok, prompt, generator):
+    prefix = unpack_ids(tok.apply_chat_template([{'role':'user','content':prompt}], tokenize=True,
+                                                 add_generation_prompt=True))
+    if len(prefix)+MAX_NEW > MAX_CONTEXT: raise ValueError('El prompt no deja sitio al horizonte de generación')
+    eos = tok.convert_tokens_to_ids('<|im_end|>')
+    end_text = tok.convert_tokens_to_ids('<|endoftext|>')
+    tokens=[]
+    with torch.inference_mode():
+        for _ in range(MAX_NEW):
+            x = torch.tensor([prefix+tokens],device='cuda')
+            logits = model(input_ids=x,use_cache=False).logits[0,-1].float()
+            action = int(torch.multinomial(logits.softmax(-1),1,generator=generator).item())
+            tokens.append(action)
+            if action in (eos, end_text): break
+    # La máscara compartida incluye im_end; los truncados o endoftext no se reparan.
+    if tokens[-1] != eos or any(t in tok.all_special_ids for t in tokens[:-1]): return None,len(tokens)
+    answer = tok.decode(tokens[:-1],skip_special_tokens=False,clean_up_tokenization_spaces=False)
+    if not answer.strip(): return None,len(tokens)
+    row={'prompt':prompt,'chosen':answer,'rejected':answer,'prompt_hash':sha(normal(prompt))}
+    try: encoded,_ = encode_pair(tok,row)
+    except ValueError: return None,len(tokens)
+    if encoded['ids'][encoded['start']:] != tokens: return None,len(tokens)
+    return {'text':answer,'tokens':tokens},len(tokens)
+
+def sample_pairs(model, tok, rows):
+    result=[]; rejected=0; attempts=0; generation_tokens=0; context_skips=0
+    model.eval()
+    for row in rows:
+        prompt_seed=(SEED+17+int(row['prompt_hash'][:16],16))%(2**63-1)
+        generator=torch.Generator(device='cuda').manual_seed(prompt_seed)
+        samples=[]
+        prefix=unpack_ids(tok.apply_chat_template([{'role':'user','content':row['prompt']}],tokenize=True,add_generation_prompt=True))
+        if len(prefix)+MAX_NEW>MAX_CONTEXT:
+            context_skips+=1; continue
+        for _ in range(MAX_ATTEMPTS):
+            item,token_count=candidate(model,tok,row['prompt'],generator)
+            attempts+=1; generation_tokens+=token_count
+            if item is None or any(item['tokens']==x['tokens'] for x in samples):
+                rejected+=1; continue
+            samples.append(item)
+            if len(samples)==2: break
+        if len(samples)==2:
+            result.append({'prompt':row['prompt'],'prompt_hash':row['prompt_hash'],
+                           'generation_seed':prompt_seed,'samples':samples})
+    return result,{'rejected_candidates':rejected,'attempts':attempts,'generated_tokens':generation_tokens,
+                   'prompt_context_skips':context_skips,
+                   'seed_rule':'(2020+17+int(prompt_hash[:16],16)) % (2**63-1)'}
+
+def label_pairs(rows):
+    meta=json.loads((REWARD/'reward-meta.json').read_text(encoding='utf-8'))
+    if file_hash(REWARD/meta['head_file']) != meta['head_sha256'] or file_hash(REWARD/meta['adapter']/'adapter_model.safetensors') != meta['adapter_sha256']:
+        raise ValueError('Las huellas del reward model no coinciden')
+    snapshot=Path(snapshot_download(meta['model'],revision=meta['revision'],local_files_only=OFFLINE,allow_patterns=['*.safetensors']))
+    if hashes(snapshot)!=meta['weights_sha256']: raise ValueError('Pesos base del juez no coinciden')
+    tok=AutoTokenizer.from_pretrained(REWARD/meta['adapter'],local_files_only=True)
+    base=AutoModel.from_pretrained(meta['model'],revision=meta['revision'],dtype=torch.float32,
+                                   local_files_only=OFFLINE).to('cuda')
+    model=PeftModel.from_pretrained(base,REWARD/meta['adapter']).eval()
+    weight=load_file(str(REWARD/meta['head_file']),device='cpu')['weight'].to('cuda').float()
+    judge_calls=0
+    def score(prompt,answer):
+        nonlocal judge_calls
+        if any(s and s in prompt+answer for s in tok.all_special_tokens): raise ValueError('Grafía de control en texto')
+        ids=unpack_ids(tok.apply_chat_template([{'role':'user','content':prompt},{'role':'assistant','content':answer}],
+                                              tokenize=True,add_generation_prompt=False))
+        if len(ids)>meta['max_context']: raise ValueError('Respuesta fuera del contexto del juez')
+        x=torch.tensor([ids],device='cuda')
+        judge_calls+=1
+        h=model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False,return_dict=True).last_hidden_state[0,-1].float()
+        value=float((weight@h).item())
+        if not math.isfinite(value): raise ValueError('Recompensa no finita')
+        return value
+    labelled=[]; ties=0; unavailable=defaultdict(int)
+    with torch.inference_mode():
+        for row in rows:
+            a,b=row['samples']
+            try: sa,sb=score(row['prompt'],a['text']),score(row['prompt'],b['text'])
+            except ValueError as exc:
+                unavailable[str(exc)]+=1; continue
+            if sa==sb: ties+=1; continue
+            chosen,rejected=(a,b) if sa>sb else (b,a)
+            labelled.append({'prompt':row['prompt'],'prompt_hash':row['prompt_hash'],
+                             'chosen':chosen['text'],'rejected':rejected['text'],
+                             'chosen_tokens':chosen['tokens'],'rejected_tokens':rejected['tokens'],
+                             'judge_chosen':max(sa,sb),'judge_rejected':min(sa,sb)})
+    del model,base,weight,tok; gc.collect(); torch.cuda.empty_cache()
+    return labelled,{'ties':ties,'unscored_by_reason':dict(unavailable),'judge_forward_calls':judge_calls}, {'model':meta['model'],'revision':meta['revision'],
+                          'adapter_sha256':meta['adapter_sha256'],'head_sha256':meta['head_sha256'],
+                          'weights_sha256':meta['weights_sha256']}
+
+def compare_trl(model, tok, row):
+    # Se invoca el método real de TRL 1.17.1; el adaptador expone su API de logits fusionados.
+    import trl
+    from trl import DPOTrainer
+    if trl.__version__ != '1.17.1': raise RuntimeError('Este contraste requiere TRL 1.17.1')
+    a,b=row['chosen_enc'],row['rejected_enc']
+    maxlen=max(len(a['ids']),len(b['ids']))
+    pad=tok.pad_token_id if tok.pad_token_id is not None else 0
+    data=[]; attention=[]; mask=[]
+    for v in (a,b):
+        n=len(v['ids']); data.append(v['ids']+[pad]*(maxlen-n))
+        attention.append([1]*n+[0]*(maxlen-n))
+        mask.append([0]*v['start']+[1]*(n-v['start'])+[0]*(maxlen-n))
+    inputs={'input_ids':torch.tensor(data,device='cuda'), 'attention_mask':torch.tensor(attention,device='cuda'),
+            'completion_mask':torch.tensor(mask,device='cuda'),
+            'ref_chosen_logps':torch.tensor([row['ref_chosen']],device='cuda'),
+            'ref_rejected_logps':torch.tensor([row['ref_rejected']],device='cuda')}
+    class ForwardAdapter:
+        training=False
+        def __call__(self,input_ids,attention_mask,labels,use_cache,fused_lm_head):
+            logits=model(input_ids=input_ids,attention_mask=attention_mask,use_cache=False).logits[:,:-1].float()
+            target=labels[:,1:]; valid=target.ne(-100); safe=target.masked_fill(~valid,0)
+            lp=logits.log_softmax(-1); picked=lp.gather(-1,safe.unsqueeze(-1)).squeeze(-1)*valid
+            entropy=-(lp.exp()*lp).sum(-1)
+            return SimpleNamespace(log_probs=picked,entropy=entropy,mean_logits=logits.mean(-1),is_top1=logits.argmax(-1).eq(safe))
+    wrapped=ForwardAdapter()
+    accelerator=SimpleNamespace(device=torch.device('cuda'),gather=lambda x:x,gather_for_metrics=lambda x:x)
+    state=SimpleNamespace(model=wrapped,accelerator=accelerator,aux_loss_enabled=False,ld_alpha=None,
+                          precompute_ref_logps=True,f_divergence_type='reverse_kl',loss_types=['sigmoid'],
+                          loss_weights=[1.],beta=BETA,use_weighting=False,
+                          _metrics=defaultdict(lambda:defaultdict(list)),_total_train_tokens=0,_tp_size=1)
+    actual=DPOTrainer._compute_loss(state,wrapped,inputs,False)
+    pc=sequence_logp(model,a['ids'],a['start']); pr=sequence_logp(model,b['ids'],b['start'])
+    ours=dpo_loss(pc,pr,torch.tensor(row['ref_chosen'],device='cuda'),
+                  torch.tensor(row['ref_rejected'],device='cuda'),BETA)
+    if not torch.allclose(actual,ours,atol=2e-4,rtol=2e-4): raise ValueError('La pérdida de TRL no coincide')
+    name,parameter=next((n,p) for n,p in model.named_parameters() if p.requires_grad and 'lora_B' in n)
+    gt,=torch.autograd.grad(actual,parameter); go,=torch.autograd.grad(ours,parameter)
+    if not torch.allclose(gt,go,atol=2e-5,rtol=5e-4): raise ValueError('El gradiente de TRL no coincide')
+    return {'trl_version':trl.__version__,'loss_ours':float(ours.detach()),'loss_trl':float(actual.detach()),
+            'gradient_parameter':name,'max_gradient_abs_difference':float((gt-go).abs().max())}
+
+def main():
+    if not torch.cuda.is_available(): raise RuntimeError('El laboratorio requiere CUDA')
+    try:
+        import trl
+    except ImportError as exc: raise RuntimeError('Instala TRL 1.17.1 para el contraste real') from exc
+    if trl.__version__!='1.17.1': raise RuntimeError('Este contraste requiere TRL 1.17.1')
+    OUT.mkdir(parents=True,exist_ok=True)
+    random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED); torch.cuda.manual_seed_all(SEED)
+    baseline=json.loads((BASELINE/'dpo-report.json').read_text(encoding='utf-8'))
+    if baseline['model']!=MODEL or baseline['revision']!=REV or baseline['quick']!=QUICK or baseline['beta']!=BETA:
+        raise ValueError('La rama off-policy no comparte modelo, modo y beta')
+    first=BASELINE/'checkpoint-0'
+    manifest=json.loads((first/'manifest.json').read_text(encoding='utf-8'))
+    if manifest['adapter_sha256']!=file_hash(first/'adapter_model.safetensors'):
+        raise ValueError('La huella del checkpoint inicial no coincide')
+    if manifest['reference_scores_sha256']!=file_hash(BASELINE/'reference-scores.json'):
+        raise ValueError('La huella de la referencia no coincide')
+    snap=Path(snapshot_download(MODEL,revision=REV,local_files_only=OFFLINE,
+                                allow_patterns=['*.safetensors','tokenizer.json','tokenizer_config.json']))
+    if hashes(snap)!=baseline['base_weights_sha256']: raise ValueError('Pesos base distintos a la rama off-policy')
+    token_hashes={name:file_hash(snap/name) for name in ('tokenizer.json','tokenizer_config.json')}
+    if token_hashes!=baseline['tokenizer_sha256']: raise ValueError('Tokenizador distinto a la rama off-policy')
+    tok=AutoTokenizer.from_pretrained(MODEL,revision=REV,local_files_only=OFFLINE)
+    prior=json.loads((REWARD/'reward-report.json').read_text(encoding='utf-8'))
+    train,val,test=collect_pairs(tok,prior)
+    for name,rows in [('train',train),('validation',val),('test',test)]:
+        if [r['prompt_hash'] for r in rows] != baseline['split_prompt_hashes'][name]:
+            raise ValueError('La selección de prompts difiere de la rama off-policy')
+    base=AutoModelForCausalLM.from_pretrained(MODEL,revision=REV,dtype=torch.float32,
+                                              local_files_only=OFFLINE).to('cuda')
+    frozen=PeftModel.from_pretrained(base,first,is_trainable=False).eval()
+    sampled,sampling=sample_pairs(frozen,tok,train)
+    write_json(OUT/'sampled-pairs.json',{'rows':sampled,'sampling':sampling,
+                                         'requested_prompts':len(train),'sampled_prompts':len(sampled)})
+    del frozen,base; gc.collect(); torch.cuda.empty_cache()
+    labelled,label_stats,reward_meta=label_pairs(sampled)
+    write_json(OUT/'on-policy-pairs.json',{'pairs':labelled,'labeling':label_stats,'reward':reward_meta})
+    if not labelled: raise ValueError('No hay pares válidos terminados en EOS y con preferencias distintas')
+    for row in labelled:
+        c,r=encode_pair(tok,row)
+        if c['ids'][c['start']:]!=row['chosen_tokens'] or r['ids'][r['start']:]!=row['rejected_tokens']:
+            raise ValueError('La codificación difiere de la muestra real')
+        row['chosen_enc'],row['rejected_enc']=c,r
+    base=AutoModelForCausalLM.from_pretrained(MODEL,revision=REV,dtype=torch.float32,
+                                              local_files_only=OFFLINE).to('cuda')
+    model=PeftModel.from_pretrained(base,first,is_trainable=True).eval()
+    reference_scores(model,labelled+val+test)
+    cached=json.loads((BASELINE/'reference-scores.json').read_text(encoding='utf-8'))
+    for name,rows in [('validation',val),('test',test)]:
+        if len(rows)!=len(cached[name]): raise ValueError('Tamaño diferente de referencia')
+        for row,old in zip(rows,cached[name]):
+            if row['prompt_hash']!=old['prompt_hash'] or sha(row['chosen'])!=old['chosen_sha256'] or sha(row['rejected'])!=old['rejected_sha256']:
+                raise ValueError('Respuesta retenida diferente')
+            for label in ('chosen','rejected'):
+                digest=sha(json.dumps(row[label+'_enc']['ids'],separators=(',',':')))
+                if (digest!=old[label+'_ids_sha256'] or row[label+'_enc']['start']!=old[label+'_start']
+                        or not math.isclose(row['ref_'+label],old[label+'_logp'],abs_tol=2e-4,rel_tol=2e-4)):
+                    raise ValueError('Máscara, tokens o referencia diferentes')
+    check=compare_trl(model,tok,labelled[0])
+    optimizer=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=1e-5)
+    history=[{'step':0,'validation':evaluate(model,val),'processed_tokens':0,'supervised_tokens':0}]
+    processed=0; supervised=0
+    for step in range(1,UPDATES+1):
+        row=labelled[(step-1)%len(labelled)]; c,r=row['chosen_enc'],row['rejected_enc']
+        optimizer.zero_grad(set_to_none=True)
+        pc=sequence_logp(model,c['ids'],c['start']); pr=sequence_logp(model,r['ids'],r['start'])
+        loss=dpo_loss(pc,pr,row['ref_chosen'],row['ref_rejected'],BETA)
+        if not torch.isfinite(loss): raise ValueError('Pérdida DPO no finita')
+        loss.backward(); torch.nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad],1.); optimizer.step()
+        processed+=len(c['ids'])+len(r['ids']); supervised+=c['response_tokens']+r['response_tokens']
+        if step%(1 if QUICK else 64)==0 or step==UPDATES:
+            model.save_pretrained(OUT/f'checkpoint-{step}',safe_serialization=True)
+            history.append({'step':step,'training_loss':float(loss.detach()),'validation':evaluate(model,val),
+                            'processed_tokens':processed,'supervised_tokens':supervised})
+    result={'model':MODEL,'revision':REV,'beta':BETA,'quick':QUICK,'data_policy':'on-policy',
+            'initial_adapter_sha256':manifest['adapter_sha256'],'reference':'base con adaptador desactivado',
+            'source_off_policy_report_sha256':file_hash(BASELINE/'dpo-report.json'),
+            'judge':reward_meta,'attempts_per_prompt':MAX_ATTEMPTS,'sampled_prompts':len(sampled),
+            'sampling':sampling,'labeling':label_stats,'pairs':len(labelled),
+            'same_validation_prompt_hashes':[r['prompt_hash'] for r in val],
+            'history':history,'heldout':evaluate(model,test),'trl_check':check,
+            'off_policy_budget':{'processed_tokens':baseline['history'][-1]['processed_tokens'],
+                                 'supervised_tokens':baseline['history'][-1]['supervised_tokens'],
+                                 'updates':baseline['training']['updates']},
+            'limitations':'Diferentes respuestas y etiquetas, tokens y cómputo de generación/juez; las diferencias no aíslan el origen. La selección exige EOS natural e ida y vuelta exacta.'}
+    write_json(OUT/'on-policy-report.json',result)
+    print('Pares:',len(labelled),'TRL:',check,'presupuestos:',result['off_policy_budget'],history[-1],flush=True)
+    del optimizer,model,base; gc.collect(); torch.cuda.empty_cache()
+
+if __name__=='__main__': main()
+```
+
+[Xu y colaboradores](https://arxiv.org/html/2404.10719) encontraron ventajas de PPO en sus experimentos de diálogo y código. En la comparación de modelos de 13 mil millones de parámetros de [Ivison y colaboradores](https://arxiv.org/html/2406.09279), PPO superó a DPO en una media de 0,7 puntos de sus métricas; usaron conjuntos reducidos a 60 908 ejemplos salvo ChatArena, con 20 465 respuestas. Esas comparaciones dependen de modelos, presupuestos, feedback y evaluadores. No permiten concluir que PPO gane siempre ni que DPO sea equivalente a aprendizaje en línea. Evalúa ambos métodos en la tarea y distribución que te importan.
+
+## La lectura como función Q por token
+
+La derivación anterior trata una respuesta completa como una acción. En el MDP de prefijos, [Rafailov y colaboradores](https://arxiv.org/html/2404.12358) relacionan la política óptima con una función $Q^*$ de acciones token. Con transiciones deterministas por concatenación, horizonte terminal, $\gamma=1$ y la convención de valor terminal cero, sus ecuaciones para el problema regularizado son
+
+$$
+Q^*(s_t,a_t)=r(s_t,a_t)+\beta\log\pi_{\mathrm{ref}}(a_t\mid s_t)+V^*(s_{t+1}),\qquad
+\pi^*(a_t\mid s_t)=\exp\!\left(\frac{Q^*(s_t,a_t)-V^*(s_t)}{\beta}\right).
+$$
+
+Al combinar las ecuaciones y sumar sobre la trayectoria, los valores de los estados intermedios se cancelan. Queda la suma de recompensas como $V^*(s_0)+\beta\sum_t\log(\pi^*/\pi_{\mathrm{ref}})$. Para dos respuestas del mismo prompt, $V^*(s_0)$ también se cancela en la diferencia. Esta es una interpretación bajo hipótesis concretas, no una prueba de que cualquier logit aprendido identifique por sí solo una recompensa humana única o que el entrenamiento haya alcanzado $Q^*$.
+
+## Ejercicios
+
+```python run title="Un margen de DPO"
+import math
+beta, logratio_w, logratio_l = .1, 2., -1.
+margin = beta * (logratio_w - logratio_l)
+loss = math.log1p(math.exp(-margin))
+weight = 1 / (1 + math.exp(margin))
+print('Margen:', margin, 'pérdida:', loss, 'peso:', weight)
+```
+
+<NumericExercise id="dpo-numerico" title="Pérdida y peso" difficulty={3} question="Para β = 0,1, el log-ratio de la elegida es 2 y el de la rechazada −1. ¿Cuál es la pérdida DPO de este par?" answer={0.5543552444685271} rtol={0.00001} hints={["Primero calcula el margen β·(2−(−1)).", "Aplica −log σ al margen."]} solution="El margen es 0,3, la pérdida es log(1+exp(−0,3)) ≈ 0,554355 y el peso del gradiente es σ(−0,3) ≈ 0,425557." />
+
+<ProofExercise id="derivar-dpo" title="De Gibbs a Bradley-Terry" difficulty={5} statement="Deriva la pérdida DPO de un par a partir del óptimo regularizado." setup="Fija β positivo y una referencia positiva; el par elegido y rechazado comparte prompt." steps={[
+ {prompt:"¿Qué término aparece al despejar la recompensa del óptimo de Gibbs?",options:["β log(π*/πref) más β log Z(x).","Solo β log Z(x), independiente de la respuesta.","La KL inversa de las dos políticas."],answer:0,optionNotes:["Correcto: despeja el exponente y toma logaritmos.","El log-ratio también depende de la respuesta.","El despeje es puntual para cada respuesta, no una divergencia entre distribuciones."]},
+ {prompt:"¿Por qué desaparece la partición al calcular la probabilidad Bradley-Terry?",options:["Porque ambos candidatos comparten prompt y β log Z(x) se resta de sí mismo.","Porque Z(x) siempre vale uno.","Porque Bradley-Terry no depende de diferencias de recompensa."],answer:0,optionNotes:["Correcto: la constante común se cancela en el margen.","La partición depende de la recompensa y no tiene por qué ser uno.","La diferencia de recompensas es precisamente el argumento de la sigmoide."]},
+ {prompt:"¿Qué hipótesis hace falta para interpretar el resultado como una solución ideal al problema original?",options:["Un modelo de preferencias y una clase de políticas adecuados, además de soporte y optimización suficientes.","Solo que la pérdida numérica sea finita en un lote.","Que las respuestas pertenezcan a prompts distintos."],answer:0,optionNotes:["Correcto: la identidad algebraica no garantiza que una muestra finita recupere el óptimo ideal.","Una pérdida finita no establece el modelo de preferencias ni el óptimo poblacional.","Para cancelar la constante del prompt, el par debe compartirlo."]}
+]} conclusion="La pérdida DPO usa diferencias de log-ratios; su relación con RLHF depende de las hipótesis que hicieron posible la reparametrización." />
+
+<ProofExercise id="gradiente-dpo" title="Peso por par" difficulty={4} statement="Calcula el gradiente de softplus(−mθ), con referencia fija." setup="El margen es β por la diferencia entre log-ratios de elegida y rechazada." steps={[
+ {prompt:"¿Cuál es la derivada de softplus(−m) respecto a m?",options:["−σ(−m).","σ(m).","−m para cualquier m."],answer:0,optionNotes:["Correcto: deriva log(1+exp(−m)).","Tiene el signo incorrecto para una pérdida que decrece con el margen.","No es la derivada de la log-loss logística."]},
+ {prompt:"¿Qué queda al derivar el margen respecto a θ?",options:["β por la diferencia de los gradientes de log πθ de elegida y rechazada.","Los gradientes de la política más los de la referencia congelada.","Cero, porque ambas respuestas comparten prompt."],answer:0,optionNotes:["Correcto: la referencia fija tiene gradiente cero.","La referencia está congelada y no depende de θ.","Compartir prompt no hace iguales las probabilidades de las dos respuestas."]},
+ {prompt:"¿Qué hace el factor σ(−m) al aumentar mucho un margen positivo?",options:["Tiende a cero y reduce la contribución de ese par.","Tiende a uno y aumenta siempre su contribución.","Cambia de signo y penaliza el orden correcto."],answer:0,optionNotes:["Correcto: la log-loss se aplana para márgenes positivos grandes.","La sigmoide de un número muy negativo se acerca a cero.","Una sigmoide es siempre positiva."]}
+]} conclusion="El factor pesa la contribución del par; los parámetros compartidos impiden inferir por sí solos la trayectoria absoluta de cada log-probabilidad." />
+
+<Quiz id="desplazamiento" title="Precisión implícita y verosimilitud" difficulty={4} question="La exactitud de recompensa implícita sube, pero la log-probabilidad media de elegidas baja. ¿Qué interpretación está justificada?" options={["El margen relativo puede mejorar aunque ambas log-probs bajen; hay que inspeccionar a dónde va la masa y evaluar las respuestas.","La probabilidad de cada respuesta elegida necesariamente subió.","El modelo ha alcanzado el óptimo RLHF exacto.","La referencia dejó de ser una distribución normalizada."]} answer={0} optionNotes={["Correcto: un margen relativo y una probabilidad absoluta miden cosas distintas.","La métrica solo compara diferencias de log-ratios.","Esa métrica aislada no verifica las hipótesis ni la optimalidad.","El fenómeno puede ocurrir incluso con una referencia fija y normalizada."]} explanation="Una mejor clasificación de los pares disponibles no demuestra por sí sola mejor generación." />
+
+<CodeExercise id="sequence-logprobs-dpo" title="Log-probabilidades y pérdida DPO" difficulty={4} runtime="pyodide" prompt="Implementa sequence_logprobs(logits, labels, mask) y dpo_loss(policy_w, policy_l, ref_w, ref_l, beta). logits tiene forma (B, T, V), con V positivo, y ya está alineado con labels y mask, ambas de forma (B, T): no desplaces las posiciones. La máscara booleana o numérica contiene solo 0 y 1, y selecciona los tokens de respuesta. Devuelve un vector (B,) con la suma de log-probabilidades de los tokens seleccionados. Los logits y etiquetas del relleno pueden ser no finitos o índices fuera de rango y deben ignorarse; los logits activos han de ser finitos y sus etiquetas índices enteros válidos. Comprueba formas y máscara. dpo_loss recibe cuatro vectores finitos de la misma longitud positiva y beta escalar finito positivo, y devuelve la media de softplus(−beta·[(policy_w−ref_w)−(policy_l−ref_l)]). Usa cálculos estables sin modificar entradas. Trabaja en float64 y rechaza con ValueError las entradas inválidas o las operaciones intermedias y resultados que excedan su rango representable." starter={String.raw`import numpy as np
+
+def sequence_logprobs(logits, labels, mask):
+    pass
+
+def dpo_loss(policy_w, policy_l, ref_w, ref_l, beta):
+    pass
+`} tests={String.raw`import numpy as np
+
+def test_logprobs_alineadas_y_relleno():
+    logits = np.array([[[1000.,1001.,1002.], [4.,3.,2.], [np.nan,np.inf,-np.inf]],
+                       [[-3.,-2.,-1.], [np.nan]*3, [np.nan]*3]])
+    labels = np.array([[2.,0.,np.nan], [0.,-999.,999.]])
+    mask = np.array([[1,1,0], [1,0,0]])
+    originals = [a.copy() for a in (logits, labels, mask)]
+    result = sequence_logprobs(logits, labels, mask)
+    unit = np.log(1 + np.exp(-1) + np.exp(-2))
+    assert result.shape == (2,) and np.allclose(result, [-2*unit, -2-unit], atol=1e-12, rtol=0)
+    for a, old in zip((logits, labels, mask), originals):
+        assert np.array_equal(a, old, equal_nan=True)
+
+def test_invariancia_y_mascara():
+    logits = np.array([[[1000.,1001.,1002.], [1.,2.,3.], [4.,-1.,0.]]])
+    labels = np.array([[2,1,0]])
+    mask = np.array([[True,False,True]])
+    first = sequence_logprobs(logits, labels, mask)
+    shifts = np.array([[[3000.],[-4000.],[2000.]]])
+    assert np.allclose(first, sequence_logprobs(logits + shifts, labels, mask), atol=1e-12, rtol=0)
+    assert np.array_equal(sequence_logprobs(np.zeros((2, 0, 3)), np.zeros((2, 0)), np.zeros((2, 0))), [0., 0.])
+    assert np.array_equal(sequence_logprobs(np.full((2, 1, 3), np.nan), [[np.nan], [999]], [[0], [0]]), [0., 0.])
+
+def test_dpo_valores_y_estabilidad():
+    assert np.isclose(dpo_loss([2.],[-1.],[0.],[0.],.1), 0.5543552444685271, atol=1e-14, rtol=0)
+    assert np.isclose(dpo_loss([1000.,-1000.],[0.,0.],[0.,0.],[0.,0.],1.), 500., atol=1e-12, rtol=0)
+    pw = np.array([1., -3.]); pl = np.array([-.5, 2.]); rw = np.array([.2, -.4]); rl = np.array([-.3, .1])
+    before = [a.copy() for a in (pw, pl, rw, rl)]
+    margin = .7 * ((pw-rw)-(pl-rl))
+    expected = np.mean(np.logaddexp(0., -margin))
+    assert np.isclose(dpo_loss(pw, pl, rw, rl, .7), expected, atol=1e-14, rtol=0)
+    assert np.isclose(dpo_loss(pw+7, pl+7, rw-3, rl-3, .7), expected, atol=1e-14, rtol=0)
+    for a, old in zip((pw, pl, rw, rl), before): assert np.array_equal(a, old)
+
+def test_entradas_invalidas():
+    good = np.zeros((1, 2, 3)); labels = [[0,1]]; mask = [[1,1]]
+    bad_sequence = [(good[0], labels, mask), (good, [[0]], mask), (good, labels, [[1,2]]),
+                    (good, [[0,3]], mask), (good, [[0,-1]], mask), (good, [[0,1.5]], mask),
+                    (np.full((1,2,3), np.nan), labels, mask), (np.zeros((1,2,0)), labels, mask)]
+    for args in bad_sequence:
+        try: sequence_logprobs(*args)
+        except ValueError: pass
+        else: raise AssertionError('Entrada inválida de log-probabilidad aceptada')
+    bad_loss = [([0.], [0.], [0.], [0.], 0.), ([0.], [0.], [0.], [0.], -1.),
+                ([0.], [0.], [0.], [0.], np.nan), ([0.], [0.], [0.], [0.], [1.]), ([0.], [0.], [0.], [0.], True),
+                ([0.], [0., 1.], [0.], [0.], 1.), ([], [], [], [], 1.),
+                ([0.], [0.], [np.inf], [0.], 1.)]
+    for args in bad_loss:
+        try: dpo_loss(*args)
+        except ValueError: pass
+        else: raise AssertionError('Entrada inválida de DPO aceptada')
+`} solution={String.raw`import numpy as np
+
+def sequence_logprobs(logits, labels, mask):
+    try:
+        z = np.asarray(logits, dtype=float)
+        raw_labels, raw_mask = np.asarray(labels), np.asarray(mask)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('Entradas inválidas') from exc
+    if z.ndim != 3 or z.shape[2] == 0 or raw_labels.shape != z.shape[:2] or raw_mask.shape != z.shape[:2]:
+        raise ValueError('Formas incompatibles')
+    if (raw_mask.dtype.kind not in 'biuf' or not np.all((raw_mask == 0) | (raw_mask == 1))):
+        raise ValueError('Máscara inválida')
+    active = raw_mask.astype(bool)
+    if raw_labels.dtype.kind not in 'iuf':
+        raise ValueError('Etiquetas inválidas')
+    chosen = raw_labels[active]
+    if (not np.all(np.isfinite(chosen)) or np.any(chosen != np.floor(chosen))
+            or np.any(chosen < 0) or np.any(chosen >= z.shape[2])):
+        raise ValueError('Índices activos inválidos')
+    rows = z[active]
+    if not np.all(np.isfinite(rows)):
+        raise ValueError('Logits activos no finitos')
+    out = np.zeros(z.shape[0], dtype=float)
+    if len(rows):
+        maximum = np.max(rows, axis=1)
+        with np.errstate(over='ignore', invalid='ignore'):
+            shifted = rows - maximum[:, None]
+            token_logp = shifted[np.arange(len(rows)), chosen.astype(np.int64)] - np.log(np.exp(shifted).sum(axis=1))
+        if not np.all(np.isfinite(token_logp)):
+            raise ValueError('Log-probabilidad fuera del rango numérico')
+        np.add.at(out, np.nonzero(active)[0], token_logp)
+    if not np.all(np.isfinite(out)):
+        raise ValueError('Suma fuera del rango numérico')
+    return out
+
+def dpo_loss(policy_w, policy_l, ref_w, ref_l, beta):
+    if (isinstance(beta, (bool, np.bool_)) or not np.isscalar(beta)
+            or not isinstance(beta, (int, float, np.integer, np.floating))
+            or not np.isfinite(beta) or beta <= 0):
+        raise ValueError('Beta debe ser escalar, finito y positivo')
+    try:
+        vectors = [np.asarray(a, dtype=float) for a in (policy_w, policy_l, ref_w, ref_l)]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('Vectores inválidos') from exc
+    if (vectors[0].ndim != 1 or not len(vectors[0])
+            or any(a.shape != vectors[0].shape or not np.all(np.isfinite(a)) for a in vectors)):
+        raise ValueError('Vectores incompatibles o no finitos')
+    pw, pl, rw, rl = vectors
+    with np.errstate(over='ignore', invalid='ignore'):
+        margin = beta * ((pw - rw) - (pl - rl))
+    if not np.all(np.isfinite(margin)):
+        raise ValueError('Margen fuera del rango numérico')
+    return float(np.sum(np.logaddexp(0., -margin) / len(margin)))
+`} />
+
+<KeyIdea>
+
+DPO convierte preferencias del mismo prompt en una pérdida logística sobre log-ratios frente a una referencia. Su aparente simplicidad no elimina las decisiones sobre datos, soporte, tokenización ni evaluación independiente.
+
+</KeyIdea>

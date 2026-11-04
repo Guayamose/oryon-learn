@@ -1,0 +1,779 @@
+---
+lesson: m20-l05
+status: completa
+---
+
+import ShiftedLabelsVisualizer from '@/widgets/m20/l05/ShiftedLabelsVisualizer';
+import GradAccumNormalizationBug from '@/widgets/m20/l05/GradAccumNormalizationBug';
+import LossByPositionFrequency from '@/widgets/m20/l05/LossByPositionFrequency';
+import PathStarTask from '@/widgets/m20/l05/PathStarTask';
+
+## Un texto se convierte en muchas predicciones
+
+Una historia no trae una etiqueta de clase, pero cada posición ofrece un problema: dado el prefijo, asigna probabilidad al siguiente token observado. La misma red puede procesar las posiciones en paralelo durante el entrenamiento si cada posición solo atiende a su pasado. Durante la generación, cada token nuevo amplía el prefijo y exige otra predicción. En la figura, cambia la frontera y el prompt antes de contar las etiquetas que realmente participan en la pérdida.
+
+<Figure title="Una secuencia, T problemas de clasificación" interactive caption="Separa la máscara de atención de la decisión de supervisar cada destino.">
+  <ShiftedLabelsVisualizer client:visible />
+</Figure>
+
+## Máxima verosimilitud y exceso de pérdida
+
+La <Concept id="m20.next-token-prediction">predicción del siguiente token</Concept> ajusta una distribución $q_\theta(x_t\mid x_{<t})$. En <Concept id="m20.causal-language-modeling">modelado causal de lenguaje</Concept>, la probabilidad de una secuencia con inicio y longitud definidos factoriza como $q_\theta(x_{1:T})=\prod_{t=1}^{T}q_\theta(x_t\mid x_{<t})$. El producto requiere una convención de longitud o de parada si queremos una distribución sobre secuencias de distintas longitudes.
+
+Para un conjunto de posiciones supervisadas $M$, maximizar la log-verosimilitud equivale a minimizar
+
+$$\mathcal{L}(\theta)=-\frac{1}{|M|}\sum_{(i,t)\in M}\log q_\theta(x_{i,t}\mid x_{i,<t}).$$
+
+Supón que $P$ describe los contextos y destinos evaluados, y que $q$ tiene soporte donde $P$ lo necesita. Para un contexto $c$ con $P(c)>0$, la definición de <Ref to="m07.cross-entropy-mle">entropía cruzada</Ref> da
+
+$$
+\mathbb E_{x\sim P(\cdot\mid c)}[-\log q(x\mid c)]
+=H(P(\cdot\mid c))+D_{\mathrm{KL}}(P(\cdot\mid c)\Vert q(\cdot\mid c)).
+$$
+
+Al promediar por contextos, el exceso sobre la entropía condicional es una media de divergencias KL no negativas. En una familia capaz de representar todas las condicionales necesarias, el mínimo coincide con $P(\cdot\mid c)$ para casi todo contexto con probabilidad positiva. La pérdida no identifica lo que hace el modelo en prefijos fuera de ese soporte; una arquitectura limitada o un optimizador imperfecto tampoco garantizan alcanzar el mínimo. Si $q$ asigna cero a un destino de probabilidad positiva, la pérdida es infinita.
+
+El objetivo puede recompensar regularidades sintácticas, hechos y patrones de resolución cuando ayudan a predecir texto. No obliga a una representación única ni garantiza que cada hecho sea verdadero. [GPT-2](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf) estudió la aparición de tareas mediante texto y ejemplos en contexto. También puedes interpretar la suma de pérdidas en bits como longitud ideal de código bajo un modelo probabilístico, sujeto a la convención de inicio y parada; consulta <Ref to="m07.cross-entropy-mle">verosimilitud y entropía cruzada</Ref>.
+
+## Desplazar una vez y decidir fronteras
+
+Si `tokens` tiene forma `(B,T)` y `logits` tiene forma `(B,T,V)`, la posición $t$ de `logits[:, :-1]` predice `tokens[:, 1:]` en la posición correspondiente. La <Ref to="m18.causal-mask">máscara causal</Ref> bloquea claves futuras; la máscara de pérdida decide qué destinos puntuar. Aplica `ignore_index` al destino no supervisado y comprueba el desplazamiento de la biblioteca: algunas implementaciones lo realizan dentro de su propia función de pérdida. Desplazar en el dataset y volver a desplazar en el modelo cambia el problema.
+
+Un EOS puede supervisarse como destino y el relleno suele excluirse. El primer token de un documento solo se puede puntuar desde un inicio declarado: un BOS propio, el EOS anterior si se permite flujo continuo, u otro contexto explícito. Excluir la etiqueta EOS→BOS evita cobrar esa transición, pero no impide que las posiciones del documento siguiente atiendan al anterior. Para aislamiento real hace falta además una máscara por segmentos o procesarlos por separado. Los tokens de prompt pueden estar presentes en el contexto y quedar excluidos de la pérdida.
+
+## Qué significa una media correcta
+
+La <Concept id="m20.token-loss-accounting">contabilidad de pérdida por token</Concept> divide la suma de log-probabilidades negativas por el número de destinos válidos, no por el número de micro-lotes. Si el micro-lote $j$ tiene suma $S_j$, número $n_j$ y gradiente $G_j=\nabla S_j$, el gradiente del lote concatenado es $\sum_jG_j/\sum_jn_j$. La media de $G_j/n_j$ da el mismo peso a cada micro-lote y, por tanto, más peso a cada token del micro-lote corto. La media por secuencia es otra decisión legítima, pero optimiza una ponderación distinta.
+
+<Figure title="El error de la acumulación de gradiente" interactive caption="Cambia las longitudes y compara el gradiente acumulado con el del lote completo.">
+  <GradAccumNormalizationBug client:visible />
+</Figure>
+
+En acumulación, calcula el denominador global de tokens válidos de la actualización y divide cada suma local por él antes de acumular. Un micro-lote sin destinos contribuye cero si el total global es positivo; si el total completo es cero, no hay media definida. En entrenamiento distribuido, ten en cuenta la reducción: si $W$ procesos promedian gradientes, escalar cada suma local por $W/N_{\mathrm{global}}$ compensa ese promedio. No confundas esta regla con una media simple de medias locales.
+
+## Dónde se concentra la sorpresa
+
+El <Concept id="m20.per-token-loss-analysis">análisis de pérdida por token</Concept> conserva, para cada destino, posición, ID, pérdida negativa logarítmica y contexto del experimento. Agrupa la suma y el número de tokens antes de calcular medias. Una pieza rara puede tener pérdida media alta pero contribuir poco a la suma total; una pieza muy frecuente y fácil puede dominar el total. La frecuencia medida en un corpus de referencia no es necesariamente su frecuencia durante el preentrenamiento.
+
+<Figure title="Dónde está la pérdida" interactive caption="Explora la pérdida media y el número de tokens por posición, frecuencia de referencia o corpus.">
+  <LossByPositionFrequency client:visible />
+</Figure>
+
+Las posiciones tardías incluyen solo documentos suficientemente largos y pueden pertenecer a una población distinta de las primeras. Una bajada de su pérdida puede ser compatible con el uso de contexto, pero la gráfica agregada por sí sola no identifica su causa. La ambigüedad inherente a los datos también produce pérdida irreducible. Para comparar corpus, comprueba formatos y particiones; un fragmento repetitivo puede bajar la media sin que el modelo haya mejorado en tareas de interés. Para comparar tokenizadores diferentes, usa las mismas cadenas y una unidad común como bits por byte, con las condiciones de inicio y reconstrucción declaradas.
+
+## Teacher forcing y planificación
+
+Durante <Ref to="m17.teacher-forcing">teacher forcing</Ref> se proporciona el prefijo verdadero; al generar, el modelo se condiciona a sus propias salidas. Esta diferencia, llamada <Concept id="m20.exposure-bias">exposure bias</Concept>, permite que un error cambie los contextos posteriores. No implica que toda secuencia se degrade necesariamente ni que todos los fallos se expliquen por acumulación de errores.
+
+<Figure title="El grafo estrella" interactive caption="En el régimen condicionado se muestra el vértice verdadero anterior; en autoregresión la siguiente decisión usa la propia trayectoria.">
+  <PathStarTask client:visible />
+</Figure>
+
+En la tarea de [Bachmann y Nagarajan](https://arxiv.org/html/2403.06963), el grafo tiene varios brazos dirigidos desde un centro y el objetivo está en una hoja. Para escoger el primer vecino hay que identificar el brazo que conduce al objetivo. Una vez revelado el vértice correcto anterior por teacher forcing, seguir su única arista exterior puede resolver los pasos posteriores sin haber aprendido a escoger ese brazo inicial. En las topologías estudiadas, la exactitud autoregresiva se aproxima a $1/d$, donde $d$ es el número de brazos. Es un resultado sobre esa familia y ese procedimiento de aprendizaje, no un teorema de incapacidad de cualquier LLM ni una demostración de que el objetivo probabilístico exacto no pueda representar la solución.
+
+## Predecir varios horizontes
+
+La <Concept id="m20.multi-token-prediction">predicción de varios tokens</Concept> añade objetivos para $x_{t+1},x_{t+2},\ldots$ desde el mismo prefijo. Con cabezas paralelas, una pérdida conjunta puede promediar las entropías cruzadas de los horizontes válidos. El último tramo de cada documento necesita máscara para no predecir más allá de su final; la elección de pesos entre cabezas afecta al objetivo. [Gloeckle y colaboradores](https://arxiv.org/abs/2404.19737) estudian esta estrategia; los módulos secuenciales de [DeepSeek-V3](https://arxiv.org/abs/2412.19437) son una arquitectura distinta.
+
+En autodraft, las cabezas adicionales proponen varios tokens y la cabeza principal verifica cada propuesta bajo el prefijo que va aceptando. Si aparece un desacuerdo en greedy, se usa el token de la cabeza principal y se descarta el resto de la propuesta. Comparar toda la salida con la generación greedy ordinaria comprueba equivalencia para ese procedimiento determinista. El laboratorio informa también la aceptación de las cabezas auxiliares por separado: la primera propuesta viene de la propia cabeza principal y coincide necesariamente. No demuestra por sí solo aceleración: una verificación ingenua puede hacer más trabajo. Para conservar una distribución de muestreo estocástico hace falta un algoritmo de aceptación y rechazo apropiado, no solo comparar `argmax`.
+
+## Laboratorio: pérdida causal desde cero
+
+La máscara de pérdida se aplica a las posiciones de destino tras desplazar las etiquetas. En el ejemplo, el ID 3 representa EOS y −100 representa relleno. El modo aislado excluye el primer token del segundo documento cuando no se proporciona una posición de comienzo propia; el modo de flujo sí lo puntúa desde el final del anterior. En ambos casos se supervisan los EOS y demás destinos válidos. Los logits aleatorios sirven para verificar contabilidad, no son salidas de un modelo entrenado.
+
+La segunda prueba calcula una atención causal explícita: bloquear el destino de frontera en la pérdida no basta para aislar documentos, por eso la máscara de atención se prueba por separado. La última prueba usa un Bernoulli compartido y comprueba por diferencias finitas el gradiente global, además de sumar los gradientes de los micro-lotes con el mismo denominador. Si no se proporciona un denominador global y no hay ningún destino válido se lanza `ValueError`; con un denominador positivo, un micro-lote vacío contribuye cero.
+
+```python run title="Pérdida causal y acumulación por token"
+"""Pérdida causal y gradientes, con máscaras y normalización explícitas."""
+import math
+import numpy as np
+
+
+def causal_loss(logits, tokens, loss_mask, doc_ids=None, isolate=False, n_global=None):
+    logits = np.asarray(logits, dtype=np.float64)
+    tokens = np.asarray(tokens)
+    loss_mask = np.asarray(loss_mask, dtype=bool)
+    if logits.ndim != 3 or tokens.shape != logits.shape[:2] or loss_mask.shape != tokens.shape:
+        raise ValueError('Formas incompatibles')
+    if isolate and doc_ids is None:
+        raise ValueError('El aislamiento requiere IDs de documento')
+    target = tokens[:, 1:]
+    valid = loss_mask[:, 1:] & (target != -100)
+    if doc_ids is not None:
+        doc_ids = np.asarray(doc_ids)
+        if doc_ids.shape != tokens.shape:
+            raise ValueError('Forma incorrecta de doc_ids')
+        valid &= (doc_ids[:, :-1] >= 0) & (doc_ids[:, 1:] >= 0)
+        if isolate:
+            valid &= doc_ids[:, :-1] == doc_ids[:, 1:]
+    count = int(valid.sum())
+    denominator = count if n_global is None else int(n_global)
+    if denominator <= 0 or denominator < count:
+        raise ValueError('El denominador global debe cubrir los tokens válidos')
+    vocab = logits.shape[-1]
+    if np.any((target[valid] < 0) | (target[valid] >= vocab)):
+        raise ValueError('Una etiqueta válida queda fuera del vocabulario')
+    shifted = logits[:, :-1, :]
+    maximum = shifted.max(axis=-1, keepdims=True)
+    logp = shifted - maximum - np.log(np.exp(shifted - maximum).sum(axis=-1, keepdims=True))
+    b, t = np.nonzero(valid)
+    labels = target[b, t].astype(int)
+    loss = -float(logp[b, t, labels].sum()) / denominator
+    gradient = np.zeros_like(logits)
+    probs = np.exp(logp[b, t])
+    probs[np.arange(len(labels)), labels] -= 1
+    gradient[b, t] = probs / denominator
+    return loss, gradient, count, valid
+
+
+def causal_attention(x, doc_ids, isolate):
+    """Atención causal de juguete; cada fila válida usa solo claves permitidas."""
+    x = np.asarray(x, dtype=float)
+    docs = np.asarray(doc_ids)
+    scores = x @ x.T / math.sqrt(x.shape[1])
+    output = np.zeros_like(x)
+    for i in range(len(x)):
+        if docs[i] < 0:
+            continue
+        mask = (np.arange(len(x)) <= i) & (docs >= 0)
+        if isolate:
+            mask &= docs == docs[i]
+        selected = scores[i, mask]
+        p = np.exp(selected - selected.max())
+        p /= p.sum()
+        output[i] = p @ x[mask]
+    return output
+
+
+rng = np.random.default_rng(2005)
+# ID 3 es EOS en ambos documentos; -100 marca la posición de relleno.
+tokens = np.array([[1, 2, 3, 1, 3, -100]])
+docs = np.array([[0, 0, 0, 1, 1, -1]])
+loss_mask = np.array([[1, 1, 1, 1, 1, 0]], dtype=bool)
+logits = rng.normal(size=(1, 6, 5))
+packed, grad, n_packed, selected = causal_loss(logits, tokens, loss_mask, docs, isolate=True)
+stream, _, n_stream, stream_mask = causal_loss(logits, tokens, loss_mask, docs, isolate=False)
+assert n_packed == 3 and selected.tolist() == [[True, True, False, True, False]]
+assert n_stream == 4 and stream_mask.tolist() == [[True, True, True, True, False]]
+assert np.all(grad[:, -1] == 0)
+prompt_mask = loss_mask.copy(); prompt_mask[0, 1] = False
+assert causal_loss(logits, tokens, prompt_mask, docs, isolate=True)[2] == 2
+empty_mask = np.zeros_like(loss_mask)
+empty_loss, empty_grad, empty_count, _ = causal_loss(logits, tokens, empty_mask, docs, n_global=4)
+assert empty_loss == 0 and empty_count == 0 and not np.any(empty_grad)
+try:
+    causal_loss(logits, tokens, empty_mask, docs)
+except ValueError:
+    pass
+else:
+    raise AssertionError('No existe una media con cero tokens')
+eps = 1e-5
+for index in np.ndindex(logits.shape):
+    delta = np.zeros_like(logits)
+    delta[index] = eps
+    plus = causal_loss(logits + delta, tokens, loss_mask, docs, isolate=True)[0]
+    minus = causal_loss(logits - delta, tokens, loss_mask, docs, isolate=True)[0]
+    assert abs((plus - minus) / (2 * eps) - grad[index]) < 1e-9
+print('Tokens puntuados: aislado', n_packed, '| flujo', n_stream,
+      '| máscara aislada', selected.astype(int).tolist())
+print('Pérdida aislada:', round(packed, 6), '| flujo:', round(stream, 6))
+
+x = rng.normal(size=(6, 4))
+original = causal_attention(x, docs[0], isolate=True)
+future_changed = x.copy(); future_changed[3:] += 20
+assert np.allclose(original[:3], causal_attention(future_changed, docs[0], True)[:3], atol=1e-12)
+other_doc_changed = x.copy(); other_doc_changed[:3] += 20
+isolated_delta = np.max(np.abs(original[3:5] - causal_attention(other_doc_changed, docs[0], True)[3:5]))
+stream_delta = np.max(np.abs(causal_attention(x, docs[0], False)[3:5] - causal_attention(other_doc_changed, docs[0], False)[3:5]))
+assert isolated_delta < 1e-12 and stream_delta > 1e-6
+print('Atención: diferencia tras cambiar documento previo, aislado', round(isolated_delta, 6),
+      '| flujo', round(stream_delta, 6))
+
+theta = math.log(4)
+def bernoulli(labels, theta):
+    p = 1 / (1 + math.exp(-theta))
+    losses = [-math.log(p if y else 1-p) for y in labels]
+    return sum(losses), sum(p-y for y in labels)
+
+left = bernoulli([1], theta)
+right = bernoulli([0, 0, 0], theta)
+wrong_loss = (left[0] + right[0] / 3) / 2
+wrong_grad = (left[1] + right[1] / 3) / 2
+correct_loss = (left[0] + right[0]) / 4
+correct_grad = (left[1] + right[1]) / 4
+joined = bernoulli([1, 0, 0, 0], theta)
+micro_a = np.tile(np.array([0., theta]), (1, 2, 1))
+micro_b = np.tile(np.array([0., theta]), (1, 4, 1))
+loss_a, grad_a, count_a, _ = causal_loss(micro_a, np.array([[0, 1]]), np.ones((1, 2), bool), n_global=4)
+loss_b, grad_b, count_b, _ = causal_loss(micro_b, np.array([[0, 0, 0, 0]]), np.ones((1, 4), bool), n_global=4)
+assert count_a == 1 and count_b == 3
+assert abs(loss_a + loss_b - correct_loss) < 1e-12
+assert abs(grad_a[..., 1].sum() + grad_b[..., 1].sum() - correct_grad) < 1e-12
+numeric = (bernoulli([1, 0, 0, 0], theta + eps)[0] - bernoulli([1, 0, 0, 0], theta - eps)[0]) / (8*eps)
+assert abs(joined[0] / 4 - correct_loss) < 1e-12
+assert abs(joined[1] / 4 - correct_grad) < 1e-12
+assert abs(numeric - correct_grad) < 1e-10
+print('Media de medias: pérdida', round(wrong_loss, 6), 'gradiente', round(wrong_grad, 6))
+print('Media por token: pérdida', round(correct_loss, 6), 'gradiente', round(correct_grad, 6))
+```
+
+## Laboratorio local: dónde está la pérdida
+
+La siguiente celda mide SmolLM2-135M base y Qwen2.5-0.5B Instruct de forma secuencial, con revisiones fijadas. Necesitas `torch`, `transformers`, `huggingface_hub` y `pyarrow`; si faltan los pesos o los parquet, se descargan a la caché de Hugging Face. En GPU se usa precisión de pesos `float16`; en CPU, `float32`. El resultado puede variar ligeramente con el dispositivo y la versión de las bibliotecas. `ORYON_OUTPUT_DIR` elige el destino y `ORYON_QUICK=1` reduce la muestra a 64 textos de validación y 500 textos de referencia por corpus. El modo normal usa hasta 200 y 3000, respectivamente; puedes ajustar `ORYON_EVAL_PER_DOMAIN`, `ORYON_REFERENCE_PER_DOMAIN`, `ORYON_MAX_CHARS` y `ORYON_MAX_TOKENS`.
+
+Los textos vienen de las particiones `validation` de [WikiText-2 raw](https://huggingface.co/datasets/Salesforce/wikitext), [HellaSwag](https://huggingface.co/datasets/Rowan/hellaswag) y [ARC Easy](https://huggingface.co/datasets/allenai/ai2_arc). Son ejemplos de prosa, contextos de actividades y preguntas de opción múltiple, no una comparación controlada de dominios. HellaSwag conserva marcas como `[header]` y WikiText contiene marcas como `@-@`; son parte del texto evaluado y afectan a la pérdida. Se eligen filas con semillas explícitas, se quitan espacios exteriores, se toma un prefijo común de caracteres y se aplica NFC antes de tokenizar. Se aceptan únicamente cadenas que ambos tokenizadores reconstruyen exactamente y cuyo tamaño cabe en ambos modelos. Se registran las revisiones, hashes de los parquet, índices de filas, rechazos y hashes de los textos; validación es independiente de las particiones publicadas de entrenamiento, pero no sabemos si los modelos vieron esos textos durante su preentrenamiento.
+
+Cada texto se puntúa por separado, sin atención a otros documentos y sin añadir el EOS final a las etiquetas. La primera predicción se condiciona a BOS si existe y, si no, a EOS; la variante instruct de Qwen recibe texto continuo sin plantilla de chat. Se suman las pérdidas para todos los tokens del texto y se divide por sus bytes UTF-8 comunes y por el logaritmo natural de dos. Los bits por byte comparan las mismas cadenas bajo esos inicios declarados; las pérdidas medias por token usan unidades de vocabularios distintos y no son directamente comparables. El modelo materializa sus logits de la secuencia y la celda calcula log-sum-exp en bloques para evitar otra copia completa en precisión simple.
+
+La frecuencia de cada ID se cuenta en una muestra separada de las tres particiones `train`, no en los datos de preentrenamiento de los modelos. Agrupa las pérdidas por posición, banda de frecuencia y corpus, e imprime la cantidad de tokens y documentos. Para cada grupo, los ejemplos son las piezas que más contribuyen a la suma, no necesariamente las de mayor pérdida media. Una posición tardía incluye solo los documentos suficientemente largos: diferencias entre barras no demuestran por sí solas mejora por contexto. Las piezas internas ByteLevel no se deben decodificar aisladas como si cada una fuera UTF-8 completo.
+
+```python run runtime=local title="Anatomía de la pérdida en dos modelos"
+"""Pérdida causal por posición, frecuencia de referencia y corpus."""
+import gc
+import hashlib
+import json
+import math
+import os
+import platform
+import random
+import unicodedata
+from collections import Counter, defaultdict
+from importlib.metadata import version
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import torch
+from huggingface_hub import hf_hub_download
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+SEED = 2005
+QUICK = os.environ.get('ORYON_QUICK') == '1'
+N_EVAL = int(os.environ.get('ORYON_EVAL_PER_DOMAIN', '64' if QUICK else '200'))
+N_REFERENCE = int(os.environ.get('ORYON_REFERENCE_PER_DOMAIN', '500' if QUICK else '3000'))
+MAX_CHARS = int(os.environ.get('ORYON_MAX_CHARS', '256' if QUICK else '512'))
+MAX_TOKENS = int(os.environ.get('ORYON_MAX_TOKENS', '256' if QUICK else '512'))
+OUT = Path(os.environ.get('ORYON_OUTPUT_DIR', './anatomia-perdida-output'))
+OUT.mkdir(parents=True, exist_ok=True)
+torch.manual_seed(SEED)
+torch.set_num_threads(1)
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+DTYPE = torch.float16 if DEVICE.type == 'cuda' else torch.float32
+MODELS = [
+    ('HuggingFaceTB/SmolLM2-135M', '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'),
+    ('Qwen/Qwen2.5-0.5B-Instruct', '7ae557604adf67be50417f59c2c2f167def9a775'),
+]
+CORPORA = [
+    {'label':'WikiText-2', 'repo':'Salesforce/wikitext',
+     'revision':'b08601e04326c79dfdd32d625aee71d232d685c3',
+     'folder':'wikitext-2-raw-v1', 'columns':['text'],
+     'url':'https://huggingface.co/datasets/Salesforce/wikitext'},
+    {'label':'HellaSwag', 'repo':'Rowan/hellaswag',
+     'revision':'218ec52e09a7e7462a5400043bb9a69a41d06b76',
+     'folder':'data', 'columns':['ctx'],
+     'url':'https://huggingface.co/datasets/Rowan/hellaswag'},
+    {'label':'ARC Easy', 'repo':'allenai/ai2_arc',
+     'revision':'210d026faf9955653af8916fad021475a3f00453',
+     'folder':'ARC-Easy', 'columns':['question','choices'],
+     'url':'https://huggingface.co/datasets/allenai/ai2_arc'},
+]
+
+def sha(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def text_of(row, label):
+    if label == 'WikiText-2':
+        text = row['text']
+    elif label == 'HellaSwag':
+        text = row['ctx']
+    else:
+        choices = row['choices']
+        text = row['question'] + '\n' + '\n'.join(
+            f'{tag}. {value}' for tag, value in zip(choices['label'], choices['text']))
+    # Corta la misma cadena por caracteres antes de tokenizar; no se añaden
+    # respuestas de referencia ni se separan documentos con atención compartida.
+    return unicodedata.normalize('NFC', text.strip()[:MAX_CHARS])
+
+def load_rows(spec, split):
+    filename = spec['folder'] + '/' + split + '-00000-of-00001.parquet'
+    path = hf_hub_download(spec['repo'], filename, revision=spec['revision'], repo_type='dataset')
+    rows = pq.read_table(path, columns=spec['columns']).to_pylist()
+    return rows, {'filename':filename, 'sha256':sha(path), 'rows':len(rows)}
+
+tokenizers = [AutoTokenizer.from_pretrained(name, revision=revision) for name, revision in MODELS]
+reference_docs, selected_docs, provenance = [], [], []
+for domain_index, spec in enumerate(CORPORA):
+    train_rows, train_meta = load_rows(spec, 'train')
+    eval_rows, eval_meta = load_rows(spec, 'validation')
+    train_order = list(range(len(train_rows)))
+    eval_order = list(range(len(eval_rows)))
+    random.Random(SEED + domain_index).shuffle(train_order)
+    random.Random(SEED + 100 + domain_index).shuffle(eval_order)
+    ref = []
+    for row_id in train_order:
+        text = text_of(train_rows[row_id], spec['label'])
+        if len(text) >= 5:
+            ref.append((domain_index, row_id, text))
+        if len(ref) >= N_REFERENCE:
+            break
+    chosen, rejected = [], Counter()
+    for row_id in eval_order:
+        text = text_of(eval_rows[row_id], spec['label'])
+        if len(text) < 5:
+            rejected['corta'] += 1
+            continue
+        all_ids = [t(text, add_special_tokens=False)['input_ids'] for t in tokenizers]
+        if any(not ids or len(ids) > MAX_TOKENS for ids in all_ids):
+            rejected['sin_tokens_o_excede_limite'] += 1
+            continue
+        if any(t.decode(ids, clean_up_tokenization_spaces=False) != text for t, ids in zip(tokenizers, all_ids)):
+            rejected['roundtrip_distinto'] += 1
+            continue
+        chosen.append({'domain':domain_index, 'row':row_id, 'text':text, 'ids':all_ids})
+        if len(chosen) >= N_EVAL:
+            break
+    if len(chosen) < N_EVAL:
+        raise ValueError(f'No hay suficientes cadenas válidas en {spec["label"]}')
+    reference_docs.extend(ref)
+    selected_docs.extend(chosen)
+    provenance.append({**spec, 'train':train_meta, 'validation':eval_meta,
+        'reference_rows':[i for _, i, _ in ref], 'evaluation_rows':[x['row'] for x in chosen],
+        'rejected':dict(rejected)})
+    print(spec['label'], 'referencia train:', len(ref), 'validación:', len(chosen),
+          'rechazos:', dict(rejected), flush=True)
+    del train_rows, eval_rows
+
+def frequency_group(n):
+    if n == 0: return '0'
+    if n == 1: return '1'
+    if n <= 5: return '2 a 5'
+    if n <= 20: return '6 a 20'
+    if n <= 100: return '21 a 100'
+    return 'más de 100'
+
+def summarize(records, tokenizer):
+    groups = {'position':defaultdict(list), 'frequency':defaultdict(list), 'domain':defaultdict(list)}
+    for record in records:
+        domain, row, position, token_id, loss, reference_count = record
+        groups['position'][str((position - 1) // 16)].append(record)
+        groups['frequency'][frequency_group(reference_count)].append(record)
+        groups['domain'][str(domain)].append(record)
+    output = {}
+    for mode, mapping in groups.items():
+        results = []
+        for key, items in mapping.items():
+            total = math.fsum(r[4] for r in items)
+            by_token = defaultdict(lambda:[0., 0])
+            for r in items:
+                by_token[r[3]][0] += r[4]
+                by_token[r[3]][1] += 1
+            top = sorted(by_token.items(), key=lambda x:(-x[1][0], x[0]))[:5]
+            results.append({'key':key, 'count':len(items), 'loss_sum':total, 'mean_loss':total/len(items),
+                'documents':len({(r[0],r[1]) for r in items}),
+                'top':[{'id':int(i), 'piece':tokenizer.convert_ids_to_tokens(int(i)),
+                        'loss_sum':v[0], 'count':v[1]} for i,v in top]})
+        if mode == 'position': results.sort(key=lambda x:int(x['key']))
+        if mode == 'domain': results.sort(key=lambda x:int(x['key']))
+        if mode == 'frequency':
+            order = ['0','1','2 a 5','6 a 20','21 a 100','más de 100']
+            results.sort(key=lambda x:order.index(x['key']))
+        output[mode] = results
+    return output
+
+reports = []
+for model_index, (name, revision) in enumerate(MODELS):
+    tokenizer = tokenizers[model_index]
+    frequencies = Counter()
+    for _, _, text in reference_docs:
+        frequencies.update(tokenizer(text, add_special_tokens=False)['input_ids'])
+    print('Modelo:', name, 'tokens de referencia:', sum(frequencies.values()), flush=True)
+    model = AutoModelForCausalLM.from_pretrained(name, revision=revision, dtype=DTYPE).to(DEVICE).eval()
+    start_id = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
+    if start_id is None: raise ValueError('Se necesita un token inicial declarado')
+    records, document_results = [], []
+    with torch.inference_mode():
+        for doc in selected_docs:
+            ids = doc['ids'][model_index]
+            x = torch.tensor([[start_id] + ids[:-1]], device=DEVICE)
+            target = torch.tensor(ids, device=DEVICE)
+            logits = model(x, use_cache=False).logits[0]
+            losses = []
+            for first in range(0, len(ids), 16):
+                last = min(first+16, len(ids))
+                chunk = logits[first:last].float()
+                true = chunk.gather(1, target[first:last,None]).squeeze(1)
+                losses.extend((torch.logsumexp(chunk,dim=1)-true).cpu().tolist())
+            assert len(losses) == len(ids) and all(math.isfinite(v) and v >= 0 for v in losses)
+            document_results.append({'domain':doc['domain'], 'row':doc['row'], 'bytes':len(doc['text'].encode('utf-8')),
+                'tokens':len(ids), 'nll_nats':math.fsum(losses),
+                'text_sha256':hashlib.sha256(doc['text'].encode('utf-8')).hexdigest()})
+            records.extend([[doc['domain'], doc['row'], i+1, token_id, float(loss), frequencies[token_id]]
+                            for i, (token_id,loss) in enumerate(zip(ids,losses))])
+            del x, target, logits, chunk, true
+    total_loss = math.fsum(x['nll_nats'] for x in document_results)
+    total_bytes = sum(x['bytes'] for x in document_results)
+    total_tokens = sum(x['tokens'] for x in document_results)
+    assert total_bytes > 0 and total_tokens == len(records)
+    summary = summarize(records, tokenizer)
+    for mode in summary.values():
+        assert sum(x['count'] for x in mode) == total_tokens
+        assert math.isclose(math.fsum(x['loss_sum'] for x in mode), total_loss, rel_tol=1e-10, abs_tol=1e-8)
+    result = {'name':name, 'revision':revision, 'tokenizer_revision':revision,
+        'start_id':start_id, 'start_kind':'BOS' if tokenizer.bos_token_id is not None else 'EOS',
+        'reference_tokens':sum(frequencies.values()), 'tokens':total_tokens,
+        'bytes':total_bytes, 'nll_nats':total_loss, 'mean_nll_nats_per_token':total_loss/total_tokens,
+        'bits_per_byte':total_loss/(math.log(2)*total_bytes), 'documents':document_results,
+        'record_columns':['domain','row','position_1_based','token_id','nll_nats','reference_frequency'],
+        'records':records, 'groups':summary}
+    print('  tokens:', total_tokens, 'bytes:', total_bytes, 'NLL/token:', total_loss/total_tokens,
+          'bits/byte:', result['bits_per_byte'], flush=True)
+    for mode, bins in summary.items():
+        for item in bins:
+            print(' ', mode, item['key'], 'n:', item['count'], 'documentos:', item['documents'],
+                  'NLL media:', item['mean_loss'], 'suma:', item['loss_sum'],
+                  'piezas que más suman:', [(t['id'], t['piece'], t['count'], t['loss_sum']) for t in item['top']], flush=True)
+    reports.append(result)
+    del model
+    gc.collect()
+    if DEVICE.type == 'cuda': torch.cuda.empty_cache()
+assert [[(d['domain'],d['row'],d['bytes'],d['text_sha256']) for d in m['documents']] for m in reports][0] == \
+       [[(d['domain'],d['row'],d['bytes'],d['text_sha256']) for d in m['documents']] for m in reports][1]
+report = {'seed':SEED, 'quick':QUICK, 'device':str(DEVICE), 'dtype':str(DTYPE),
+    'python':platform.python_version(), 'torch':version('torch'), 'transformers':version('transformers'),
+    'pyarrow':version('pyarrow'), 'selection':{'max_chars':MAX_CHARS, 'max_tokens_per_model':MAX_TOKENS,
+    'normalization':'NFC', 'context':'BOS si existe, si no EOS; sin plantilla, cada documento separado',
+    'cut':'prefijo común de caracteres antes de codificar; EOS final no puntuado',
+    'reference':'train, frecuencias observadas en muestra separada, no datos de preentrenamiento'},
+    'corpora':provenance, 'models':reports}
+(OUT / 'loss-data.json').write_text(json.dumps(report, ensure_ascii=False, separators=(',',':')), encoding='utf-8')
+print('Datos:', OUT / 'loss-data.json', flush=True)
+
+```
+
+## Laboratorio local: cabezas sobre un GPT pequeño
+
+El diseño original enlaza al GPT de m18; como su implementación aún no está disponible aquí, esta celda entrega un decoder causal autocontenido por bytes, con atención enmascarada, posiciones aprendidas y cabeza principal ligada a los embeddings. No pretende ser un checkpoint de esa lección. Los documentos se segmentan por separado, sin ventanas que crucen fronteras. Entrenamos una variante con una cabeza y otra con tres, verificando que el tronco inicial y las ventanas sean iguales. La pérdida conjunta promedia horizontes y la validación compara solo el siguiente byte. Las cabezas extra añaden parámetros, así que la comparación no mantiene constante el presupuesto exacto de parámetros.
+
+Necesitas `torch` y `pyarrow`. La celda descarga parquet de [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories) con revisión y SHA-256 fijados. El modo normal usa el primer fichero oficial de entrenamiento y la partición oficial de validación, eliminando duplicados exactos entre ellas. `ORYON_QUICK=1` divide el fichero de validación oficial en dos subconjuntos solo para una prueba de flujo: no los confundas con las particiones oficiales. `ORYON_DATA_DIR` y `ORYON_OUTPUT_DIR` controlan el almacenamiento; `ORYON_MTP_STEPS` ajusta el presupuesto. Cuatro pasos de prueba no permiten concluir que una variante sea mejor.
+
+```python run runtime=local title="Cabezas múltiples y autodraft greedy"
+"""GPT causal autocontenido, cabezas paralelas y autodraft greedy."""
+import gc
+import hashlib
+import json
+import math
+import os
+import random
+import urllib.request
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+REVISION = 'f54c09fd23315a6f9c86f9dc80f725de7d8f9c64'
+BASE = f'https://huggingface.co/datasets/roneneldan/TinyStories/resolve/{REVISION}/data/'
+FILES = {
+    'train': ('train-00000-of-00004-2d5a1467fff1081b.parquet', 248731111,
+              '77cf780cebe52b6e83e3a2ac84bc56d8059363113e41d17a023f1d8b2ed0fc0b'),
+    'validation': ('validation-00000-of-00001-869c898b519ad725.parquet', 9989127,
+                   '33406a6206554cfc279c29c11f4df51528af487aa1a602b075566fc83c49dcab'),
+}
+QUICK = os.environ.get('ORYON_QUICK') == '1'
+OUT = Path(os.environ.get('ORYON_OUTPUT_DIR', './mtp-output'))
+OUT.mkdir(parents=True, exist_ok=True)
+DATA = Path(os.environ.get('ORYON_DATA_DIR', str(OUT / 'data')))
+DATA.mkdir(parents=True, exist_ok=True)
+
+
+def file_hash(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def parquet_file(split):
+    filename, size, digest = FILES[split]
+    path = DATA / filename
+    if not path.exists() or path.stat().st_size != size or file_hash(path) != digest:
+        tmp = path.with_suffix(path.suffix + '.part')
+        print('Descargando', split, 'a', tmp, flush=True)
+        urllib.request.urlretrieve(BASE + filename, tmp)
+        if tmp.stat().st_size != size or file_hash(tmp) != digest:
+            tmp.unlink(missing_ok=True)
+            raise ValueError('Tamaño o SHA-256 del parquet incorrectos')
+        tmp.replace(path)
+    return path
+
+
+def documents(path, limit, seen):
+    """Recorre filas y descarta duplicados exactos entre particiones."""
+    result = []
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=512, columns=['text']):
+        for text in batch.column(0).to_pylist():
+            if not isinstance(text, str):
+                continue
+            raw = text.encode('utf-8')
+            digest = hashlib.sha256(raw).digest()
+            if digest in seen or len(raw) < 64:
+                continue
+            seen.add(digest)
+            result.append(raw)
+            if len(result) >= limit:
+                return result
+    return result
+
+
+def prepare():
+    seen = set()
+    if QUICK:
+        # El fichero oficial de validación se divide solo para la prueba de flujo.
+        # Ningún resultado de esa división debe llamarse validación oficial.
+        pool = documents(parquet_file('validation'), 96, seen)
+        train, val = pool[:64], pool[64:96]
+        provenance = 'validación oficial dividida en dos para la prueba corta'
+    else:
+        train = documents(parquet_file('train'), 20000, seen)
+        val = documents(parquet_file('validation'), 512, seen)
+        provenance = 'train y validation oficiales, deduplicación exacta'
+    if not train or not val:
+        raise ValueError('La preparación necesita documentos en ambas particiones')
+    return train, val, provenance
+
+
+class Block(nn.Module):
+    def __init__(self, width, heads):
+        super().__init__()
+        self.norm1 = nn.LayerNorm(width)
+        self.attn = nn.MultiheadAttention(width, heads, batch_first=True, dropout=0.0)
+        self.norm2 = nn.LayerNorm(width)
+        self.mlp = nn.Sequential(nn.Linear(width, 4 * width), nn.GELU(), nn.Linear(4 * width, width))
+
+    def forward(self, x):
+        n = x.shape[1]
+        mask = torch.ones(n, n, dtype=torch.bool, device=x.device).triu(1)
+        a = self.norm1(x)
+        x = x + self.attn(a, a, a, attn_mask=mask, need_weights=False)[0]
+        return x + self.mlp(self.norm2(x))
+
+
+class ByteGPT(nn.Module):
+    def __init__(self, context, width, layers, heads, horizons):
+        super().__init__()
+        self.context = context
+        self.tokens = nn.Embedding(256, width)
+        self.positions = nn.Embedding(context, width)
+        self.blocks = nn.ModuleList(Block(width, heads) for _ in range(layers))
+        self.norm = nn.LayerNorm(width)
+        self.apply(self.initialize)
+        self.aux = nn.ModuleList(nn.Linear(width, 256, bias=False) for _ in range(horizons - 1))
+        self.aux.apply(self.initialize)
+
+    @staticmethod
+    def initialize(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                nn.init.zeros_(module.bias)
+
+    def forward(self, tokens):
+        n = tokens.shape[1]
+        if not 0 < n <= self.context:
+            raise ValueError('Longitud fuera del contexto')
+        x = self.tokens(tokens) + self.positions(torch.arange(n, device=tokens.device))
+        for block in self.blocks:
+            x = block(x)
+        x = self.norm(x)
+        return [F.linear(x, self.tokens.weight)] + [head(x) for head in self.aux]
+
+
+def batches(docs, count, context, horizon, seed, device):
+    generator = random.Random(seed)
+    eligible = [doc for doc in docs if len(doc) >= context + horizon]
+    if not eligible:
+        raise ValueError('No hay documentos suficientes para la ventana elegida')
+    while True:
+        samples = []
+        for _ in range(count):
+            doc = generator.choice(eligible)
+            start = generator.randrange(len(doc) - context - horizon + 1)
+            samples.append(list(doc[start:start + context + horizon]))
+        yield torch.tensor(samples, dtype=torch.long, device=device)
+
+
+def loss_by_head(model, batch, horizon):
+    n = model.context
+    logits = model(batch[:, :n])
+    return [F.cross_entropy(logits[k - 1].reshape(-1, 256), batch[:, k:k + n].reshape(-1))
+            for k in range(1, horizon + 1)]
+
+
+@torch.inference_mode()
+def evaluate(model, docs, horizon, device, count):
+    model.eval()
+    # Compartimos los mismos comienzos de ventana para ambas variantes.
+    generator = batches(docs, 2, model.context, 3, 5005, device)
+    values = [float(loss_by_head(model, next(generator), horizon)[0]) for _ in range(count)]
+    return sum(values) / len(values)
+
+
+@torch.inference_mode()
+def greedy(model, prefix, length, device):
+    generated = list(prefix)
+    for _ in range(length):
+        x = torch.tensor([generated[-model.context:]], dtype=torch.long, device=device)
+        generated.append(int(model(x)[0][0, -1].argmax()))
+    return generated
+
+
+@torch.inference_mode()
+def autodraft(model, prefix, length, device):
+    """Verifica cada propuesta frente a la cabeza principal, sin suponer speedup."""
+    generated = list(prefix)
+    proposed = accepted = aux_proposed = aux_accepted = 0
+    while len(generated) < len(prefix) + length:
+        x = torch.tensor([generated[-model.context:]], dtype=torch.long, device=device)
+        guesses = [int(logits[0, -1].argmax()) for logits in model(x)]
+        for index, guess in enumerate(guesses):
+            if len(generated) >= len(prefix) + length:
+                break
+            x = torch.tensor([generated[-model.context:]], dtype=torch.long, device=device)
+            actual = int(model(x)[0][0, -1].argmax())
+            proposed += 1
+            if index > 0:
+                aux_proposed += 1
+            if guess != actual:
+                generated.append(actual)
+                break
+            accepted += 1
+            if index > 0:
+                aux_accepted += 1
+            generated.append(guess)
+    return generated, accepted, proposed, aux_accepted, aux_proposed
+
+
+torch.set_num_threads(1)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+train, validation, provenance = prepare()
+context, width, layers, attention_heads = (32, 48, 2, 4) if QUICK else (128, 192, 4, 6)
+steps = int(os.environ.get('ORYON_MTP_STEPS', '4' if QUICK else '1000'))
+if steps < 1:
+    raise ValueError('ORYON_MTP_STEPS debe ser positivo')
+batch_size = 2 if QUICK else 12
+evaluation_batches = 3 if QUICK else 64
+results = []
+initial_trunk_hash = None
+for horizon in (1, 3):
+    torch.manual_seed(2005)
+    if device.type == 'cuda':
+        torch.cuda.manual_seed_all(2005)
+    model = ByteGPT(context, width, layers, attention_heads, horizon).to(device)
+    initial = hashlib.sha256()
+    for name, value in model.state_dict().items():
+        if not name.startswith('aux.'):
+            initial.update(value.detach().cpu().contiguous().numpy().tobytes())
+    if initial_trunk_hash is None:
+        initial_trunk_hash = initial.hexdigest()
+    else:
+        assert initial.hexdigest() == initial_trunk_hash, 'Los troncos iniciales no coinciden'
+    # Las ventanas de las dos variantes proceden del mismo flujo y tienen la
+    # longitud de la variante de tres horizontes para mantenerlas idénticas.
+    generator = batches(train, batch_size, context, 3, 5004, device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    model.train()
+    for step in range(steps):
+        batch = next(generator)
+        optimizer.zero_grad(set_to_none=True)
+        losses = loss_by_head(model, batch, horizon)
+        loss = torch.stack(losses).mean()
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+    val_loss = evaluate(model, validation, horizon, device, evaluation_batches)
+    record = {'horizons': horizon, 'steps': steps, 'heldout_next_byte_nll': val_loss}
+    if horizon > 1:
+        prefix = list(validation[0][:min(16, context)])
+        expected = greedy(model, prefix, 12, device)
+        actual, accepted, proposed, aux_accepted, aux_proposed = autodraft(model, prefix, 12, device)
+        assert actual == expected
+        record.update({'accepted': accepted, 'proposed': proposed,
+                       'acceptance': accepted / proposed if proposed else None,
+                       'aux_accepted': aux_accepted, 'aux_proposed': aux_proposed,
+                       'aux_acceptance': aux_accepted / aux_proposed if aux_proposed else None,
+                       'greedy_equal': actual == expected})
+    print('Horizontes:', horizon, '| pasos:', steps, '| NLL retenida:', round(val_loss, 6),
+          '| autodraft:', {k: record[k] for k in ('accepted', 'proposed', 'aux_accepted', 'aux_proposed', 'greedy_equal') if k in record}, flush=True)
+    results.append(record)
+    del loss, losses, batch, optimizer, model
+    gc.collect()
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+
+report = {'revision': REVISION, 'quick': QUICK, 'provenance': provenance, 'seed': 2005,
+          'initial_trunk_sha256': initial_trunk_hash,
+          'train_documents': len(train), 'validation_documents': len(validation),
+          'context': context, 'width': width, 'layers': layers, 'attention_heads': attention_heads,
+          'batch_size': batch_size, 'results': results}
+(OUT / 'mtp-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+print('Informe:', OUT / 'mtp-report.json', flush=True)
+```
+
+## Ejercicios
+
+<ProofExercise id="optimo-condicional" title="El óptimo de la pérdida causal" difficulty={4} statement="Demuestra la descomposición de la pérdida esperada por token para contextos con probabilidad positiva." setup="Supón una familia capaz de expresar la condicional de los datos; si q es cero donde P es positiva, la pérdida es infinita." steps={[
+  { prompt: "¿Qué obtienes al sumar y restar el logaritmo de la condicional verdadera?", options: ["Entropía condicional más KL de P a q, promediadas por contexto.", "KL de q a P sin término de entropía.", "La misma entropía para cualquier q."], answer: 0, optionNotes: ["La definición de KL deja exactamente la entropía de P y el exceso.", "La esperanza está tomada bajo P, no bajo q.", "La KL cambia cuando cambia q."] },
+  { prompt: "¿Cuándo se alcanza el mínimo en esa familia?", options: ["Cuando q coincide con P para casi todo contexto de probabilidad positiva.", "Cuando q es uniforme en todos los contextos.", "Solo cuando cada destino es determinista."], answer: 0, optionNotes: ["La KL es no negativa y se anula cuando coinciden las distribuciones en el soporte pertinente.", "La distribución uniforme no tiene por qué coincidir con los datos.", "La condición también vale para distribuciones no deterministas."] },
+  { prompt: "¿Qué se puede concluir sobre un prefijo de probabilidad cero en los datos?", options: ["La pérdida esperada no determina allí la distribución de q.", "q debe ser uniforme en ese prefijo.", "La KL allí fuerza a q a ser determinista."], answer: 0, optionNotes: ["Ese prefijo no aporta peso a la esperanza considerada.", "El objetivo no impone esa elección fuera del soporte.", "La condición casi segura no establece ninguna distribución allí."] }
+]} conclusion="La identificación es casi segura y requiere capacidad suficiente y optimización hasta el mínimo." />
+
+<NumericExercise id="medias-de-micro-lotes" title="Un denominador para todos" difficulty={3} question="Dos micro-lotes tienen 100 y 900 tokens válidos, con pérdidas medias 3,0 y 2,0 respectivamente. ¿Cuál es la pérdida media correcta por token del lote conjunto?" answer={2.1} hints={["Suma primero las pérdidas de todos los tokens y divide después por el total."]} solution="La media por token es (100×3,0+900×2,0)/1000=2,1. La media no ponderada de las dos medias sería 2,5." />
+
+<Quiz id="frontera-eos" title="EOS, inicio y relleno" difficulty={4} question="Se empaquetan documentos con EOS. Quieres puntuarlos de forma independiente, conservando EOS como destino y excluyendo el relleno. ¿Qué opción expresa correctamente la decisión?" options={["Excluir relleno, supervisar EOS y dar a cada documento un inicio propio o excluir su primer destino sin contexto propio; aislar también la atención entre documentos.", "Puntuar relleno y excluir EOS; el separador basta para aislar atención.", "Puntuar el primer token siempre desde el EOS anterior aunque se exija independencia.", "Excluir EOS y conservar cualquier atención entre documentos porque la pérdida ya está enmascarada."]} answer={0} optionNotes={["Correcto: las máscaras de pérdida y atención cumplen funciones diferentes y el primer destino necesita un contexto definido.", "El relleno no es destino válido y EOS no impone una máscara de atención por sí solo.", "Esa transición usa el contexto del documento anterior y deja de ser independiente.", "Enmascarar destinos no bloquea que las posiciones posteriores atiendan al documento anterior."]} explanation="La convención de frontera determina tanto qué se predice como qué información ve cada predicción." />
+
+<CodeExercise id="causal-global" title="Suma local, denominador global" difficulty={4} runtime="pyodide" prompt="Implementa causal_lm_loss(logits, tokens, loss_mask, n_tokens_global). logits tiene forma (B,T,V), tokens y loss_mask forma (B,T); la máscara se refiere al destino. Compara logits[:, :-1] con tokens[:, 1:], excluye destinos con ID -100 o máscara falsa y devuelve la suma local de entropías cruzadas dividida por n_tokens_global. El denominador global es positivo aunque el micro-lote local no tenga destinos. Usa log-sum-exp estable." starter={`import numpy as np
+
+def causal_lm_loss(logits, tokens, loss_mask, n_tokens_global):
+    pass
+`} tests={`import numpy as np
+
+def test_uniforme_y_mascara():
+    logits=np.zeros((1,4,2))
+    tokens=np.array([[0,1,-100,0]])
+    mask=np.array([[1,1,1,0]],dtype=bool)
+    assert abs(causal_lm_loss(logits,tokens,mask,1)-np.log(2))<1e-10
+
+def test_acumulacion():
+    logits=np.array([[[3.,0.],[1.,2.],[0.,0.]],[[0.,1.],[2.,0.],[0.,0.]]])
+    tokens=np.array([[0,0,1],[0,1,0]])
+    mask=np.array([[1,1,1],[1,1,0]],dtype=bool)
+    full=causal_lm_loss(logits,tokens,mask,3)
+    pieces=sum(causal_lm_loss(logits[i:i+1],tokens[i:i+1],mask[i:i+1],3) for i in range(2))
+    assert abs(full-pieces)<1e-12
+
+def test_vacio_y_estabilidad():
+    logits=np.array([[[1000.,-1000.],[0.,0.]]])
+    tokens=np.array([[0,0]])
+    assert causal_lm_loss(logits,tokens,np.array([[0,0]]),3)==0.
+    assert abs(causal_lm_loss(logits,tokens,np.array([[0,1]]),1))<1e-12
+`} solution={`import numpy as np
+
+def causal_lm_loss(logits, tokens, loss_mask, n_tokens_global):
+    if n_tokens_global<=0:
+        raise ValueError('El denominador global debe ser positivo')
+    scores=np.asarray(logits,dtype=float)[:,:-1,:]
+    targets=np.asarray(tokens)[:,1:]
+    valid=np.asarray(loss_mask,dtype=bool)[:,1:] & (targets!=-100)
+    selected=scores[valid]
+    labels=targets[valid].astype(int)
+    if not len(labels):
+        return 0.0
+    maxima=selected.max(axis=1)
+    logz=maxima+np.log(np.exp(selected-maxima[:,None]).sum(axis=1))
+    return float((logz-selected[np.arange(len(labels)),labels]).sum()/n_tokens_global)
+`} />
+
+<KeyIdea>
+
+Predecir el siguiente token convierte texto en supervisión causal. La interpretación estadística depende del soporte y la calidad del entrenamiento; la implementación depende de desplazar, enmascarar y normalizar exactamente las posiciones previstas.
+
+</KeyIdea>

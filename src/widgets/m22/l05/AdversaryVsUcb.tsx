@@ -1,0 +1,50 @@
+import {useEffect,useMemo,useState} from 'react';
+import {Widget,num,rng,useNarrow} from '@/widgets/kit';
+
+const K=3,T=320,REPS=120,SEED=220502,ETA=Math.sqrt(2*Math.log(K)/(K*T));
+type Environment={losses:number[][];ucb:number[];best:number[];actions:number[]};
+function adversary():Environment{
+ const counts=Array(K).fill(0) as number[],rewards=Array(K).fill(0) as number[],expertLoss=Array(K).fill(0) as number[];
+ const losses:number[][]=[],ucb=[0],best=[0],actions:number[]=[];
+ for(let t=1;t<=T;t++){
+  let action=counts.indexOf(0);
+  if(action<0){const index=counts.map((n,i)=>rewards[i]/n+Math.sqrt(2*Math.log(t)/n));action=index.indexOf(Math.max(...index));}
+  // Esta secuencia se fija con UCB virtual antes de lanzar ninguna réplica de EXP3.
+  const loss=Array.from({length:K},(_,i)=>i===action?1:0);losses.push(loss);actions.push(action);
+  counts[action]++;rewards[action]+=1-loss[action];loss.forEach((v,i)=>{expertLoss[i]+=v;});
+  best.push(Math.min(...expertLoss));ucb.push(t-best[t]);
+ }
+ return {losses,ucb,best,actions};
+}
+function exp3(env:Environment,seed:number){
+ const random=rng(seed),logWeight=Array(K).fill(0) as number[],regret=[0];let total=0;
+ for(let t=0;t<T;t++){
+  const max=Math.max(...logWeight),weight=logWeight.map(v=>Math.exp(v-max)),sum=weight.reduce((a,b)=>a+b,0),p=weight.map(v=>v/sum);
+  if(p.some(v=>v===0))throw new Error('Precisión insuficiente para mantener soporte positivo');
+  const u=random.uniform();let cdf=0,action=K-1;for(let i=0;i<K;i++){cdf+=p[i];if(u<cdf){action=i;break;}}
+  const loss=env.losses[t][action];total+=loss;logWeight[action]-=ETA*loss/p[action];regret.push(total-env.best[t+1]);
+ }
+ return regret;
+}
+function collection(env:Environment){const runs=Array.from({length:REPS},(_,i)=>exp3(env,SEED+i));const average=Array.from({length:T+1},(_,t)=>runs.reduce((s,r)=>s+r[t],0)/REPS);return {runs,average};}
+function Ready(){
+ const [step,setStep]=useState(T),[rep,setRep]=useState(0),narrow=useNarrow();
+ const env=useMemo(adversary,[]),data=useMemo(()=>collection(env),[env]);
+ const sample=data.runs[rep],all=[...env.ucb,...sample,...data.average],min=Math.min(0,...all),max=Math.max(1,...all),span=max-min;
+ const px=(t:number)=>62+420*t/T,py=(value:number)=>240-195*(value-min)/span;
+ const path=(values:number[])=>values.map((v,i)=>`${i?'L':'M'}${px(i).toFixed(2)},${py(v).toFixed(2)}`).join(' ');
+ const bound=Math.log(K)/ETA+ETA*K*T/2;
+ return <Widget layout="bottom" hint="Compara una trayectoria con el promedio y recorre la misma secuencia de pérdidas." onReset={()=>{setStep(T);setRep(0);}} readouts={<><div>Regret de UCB<br/><strong>{num(env.ucb[step],1)}</strong></div><div>EXP3, una semilla<br/><strong>{num(sample[step],1)}</strong></div><div>EXP3, media de {REPS}<br/><strong>{num(data.average[step],1)}</strong></div></>}>
+  <label htmlFor="adversary-round">Rondas observadas: {step}</label><input id="adversary-round" type="range" min="0" max={T} value={step} onChange={e=>setStep(Number(e.target.value))} style={{width:'100%'}}/>
+  <label htmlFor="adversary-rep">Trayectoria EXP3: semilla {SEED+rep}</label><input id="adversary-rep" type="range" min="0" max={REPS-1} value={rep} onChange={e=>setRep(Number(e.target.value))} style={{width:'100%'}}/>
+  <svg viewBox="0 0 520 295" role="img" aria-label="Regret de UCB, de una trayectoria EXP3 y de la media de EXP3 sobre la misma secuencia" style={{display:'block',width:'100%',height:'auto'}}>
+   <line x1="62" x2="482" y1={py(0)} y2={py(0)} stroke="var(--line)"/>
+   <path d={path(env.ucb)} fill="none" stroke="var(--viz-1)" strokeWidth="3"/><path d={path(sample)} fill="none" stroke="var(--viz-2)" strokeWidth="2" strokeDasharray="5 4"/><path d={path(data.average)} fill="none" stroke="var(--viz-3)" strokeWidth="3"/>
+   <line x1={px(step)} x2={px(step)} y1="40" y2="240" stroke="var(--ink-2)" strokeDasharray="3 3"/>
+   <text x="54" y="45" textAnchor="end" fill="var(--ink-2)" fontSize={narrow?20:13}>{num(max,0)}</text><text x="54" y="240" textAnchor="end" fill="var(--ink-2)" fontSize={narrow?20:13}>{num(min,0)}</text><text x="62" y="263" fill="var(--ink-2)" fontSize={narrow?20:13}>0</text><text x="482" y="263" textAnchor="end" fill="var(--ink-2)" fontSize={narrow?20:13}>{T}</text><text x="272" y="287" textAnchor="middle" fill="var(--ink-2)" fontSize={narrow?20:13}>Rondas</text>
+  </svg>
+  <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}><span style={{color:'var(--viz-1)'}}>●</span> UCB determinista; <span style={{color:'var(--viz-2)'}}>●</span> una trayectoria EXP3; <span style={{color:'var(--viz-3)'}}>●</span> media de {REPS} semillas. En el prefijo mostrado, el mejor brazo fijo acumuló {env.best[step]} pérdidas.</p>
+  <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Primero se simula UCB virtual y se fija en cada ronda una pérdida 1 para su acción predecible y 0 para las demás. Después todas las réplicas de EXP3 reciben esa misma secuencia, sin que el adversario vea sus sorteos. UCB incurre en {step} pérdidas, y el mejor brazo fijo en como mucho t/3: su regret es al menos 2t/3. El regret de EXP3 se calcula frente al mejor fijo de cada prefijo y puede ser negativo. La cota teórica para su regret esperado al horizonte {T}, no para una trayectoria, es ln(3)/η + η·3·{T}/2 = {num(bound,2)}; η = {num(ETA,4)}. La media de semillas es un experimento finito, no una prueba asintótica. Véase <a href="https://homepages.math.uic.edu/~lreyzin/papers/auer02.pdf">Auer y colaboradores</a>.</p>
+ </Widget>;
+}
+export default function AdversaryVsUcb(){const [mounted,setMounted]=useState(false);useEffect(()=>setMounted(true),[]);return mounted?<Ready/>:<p>Preparando la secuencia precomprometida.</p>;}
