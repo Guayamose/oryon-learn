@@ -1,0 +1,933 @@
+---
+lesson: m11-l20
+status: completa
+---
+
+import LibraryMatrix from '@/widgets/m11/l20/LibraryMatrix';
+import TuningPhaseExplorer from '@/widgets/m11/l20/TuningPhaseExplorer';
+import MonotoneConstraint from '@/widgets/m11/l20/MonotoneConstraint';
+import DartProfile from '@/widgets/m11/l20/DartProfile';
+
+## Motivación: el ajuste pesa más que la librería
+
+Ya conoces por dentro las tres librerías que dominan los datos tabulares: el <Ref to="m11.regularized-tree-objective">objetivo regularizado</Ref> y la ganancia de Newton de XGBoost, los <Ref to="m11.histogram-split-finding">histogramas</Ref>, el <Ref to="m11.leaf-wise-growth">crecimiento por hojas</Ref> y <Ref to="m11.goss">GOSS</Ref> de LightGBM, y el <Ref to="m11.ordered-boosting">boosting ordenado</Ref> y los <Ref to="m11.oblivious-trees">árboles simétricos</Ref> de CatBoost. Esta lección convierte esa teoría en criterio de ingeniería: qué librería elegir y por qué, cómo ajustarla sin malgastar el presupuesto, cómo meter conocimiento del dominio en el modelo (monotonía, interacciones permitidas) y cómo comparar librerías sin engañarte.
+
+Empieza por una pregunta incómoda: ¿cuánto importa la librería? Menos de lo que parece si la comparas con lo que importa ajustarla. Probst, Boulesteix y Bischl (JMLR 2019) midieron la **tunability** de seis algoritmos en 38 conjuntos de OpenML: cuánto AUC se gana, de media, al pasar de unos valores de referencia al mejor ajuste de cada conjunto. Para XGBoost, frente a los valores por defecto del paquete, la ganancia media es de $0.043$ de AUC (tabla 2 del artículo); frente a unos «valores por defecto óptimos» aprendidos de los 38 conjuntos ($\eta = 0.018$, 4168 árboles, profundidad 13, `subsample` $= 0.839$, `colsample_bytree` $= 0.752$; tabla 3), baja a $0.014$. Dicho de otro modo: unos valores de partida mejor elegidos ya recuperan dos tercios de lo que da ajustar cada conjunto por separado, y lo que nunca debes hacer es quedarte con los valores por defecto del paquete. En el interactivo de ajuste de esta lección lo verás sobre Higgs con LightGBM, y en el laboratorio local medirás las cuatro librerías con el mismo protocolo.
+
+Al final de la lección sabrás leer las diferencias de diseño entre XGBoost, LightGBM, CatBoost y el `HistGradientBoosting` de scikit-learn; seguirás una receta de ajuste por fases y sabrás cuándo falla; habrás implementado restricciones monotónicas y de interacción en tu propio GBDT y demostrado por qué funcionan; sabrás cuándo probar DART; y tendrás un benchmark reproducible en tu máquina, con CV anidada, presupuesto igualado y varias semillas.
+
+## Cuatro librerías, una tabla razonada
+
+Las cuatro implementan el mismo algoritmo, el <Ref to="m11.newton-boosting">boosting de Newton</Ref> con árboles: en cada ronda, gradientes $g_i$ y hessianas $h_i$ de la pérdida, un árbol que maximiza la ganancia de segundo orden y hojas con peso $-G/(H + \lambda)$. Las diferencias están en cinco decisiones de diseño, y casi todas las viste en las dos lecciones anteriores.
+
+| Decisión | XGBoost 3.4 | LightGBM 4.7 | CatBoost 1.2 | HistGradientBoosting (scikit-learn 1.9) |
+|---|---|---|---|---|
+| Crecimiento | por niveles, `max_depth` 6; `grow_policy="lossguide"` opcional | por hojas, `num_leaves` 31, sin límite de profundidad | simétrico (un corte por nivel), `depth` 6 | por hojas, `max_leaf_nodes` 31 |
+| Cortes | `hist` por defecto, 256 contenedores; `exact` y `approx` opcionales | histograma de 255 contenedores; GOSS opcional y <Ref to="m11.exclusive-feature-bundling">EFB</Ref> para variables dispersas | 254 fronteras en CPU, 128 en GPU | histograma de 255 contenedores |
+| Categóricas | `enable_categorical`: partición por gradiente, one-hot con menos de 4 niveles | partición por gradiente con suavizado (`cat_smooth` 10) y mínimo por grupo | estadísticos de la etiqueta ordenados y combinaciones de categóricas | partición por gradiente, como mucho 255 niveles |
+| Faltantes | dirección por defecto aprendida en cada nodo | dirección aprendida | `nan_mode="Min"`: el faltante es menor que todo | dirección aprendida |
+| Regularización por defecto | $\eta = 0.3$, $\lambda = 1$, `min_child_weight` 1 | $\eta = 0.1$, $\lambda = 0$, `min_data_in_leaf` 20 | $\eta$ elegida según los datos, `l2_leaf_reg` 3, 1000 árboles | $\eta = 0.1$, $\lambda = 0$, `min_samples_leaf` 20; parada temprana automática si hay más de 10 000 filas |
+| GPU | `device="cuda"` | solo con un binario compilado para GPU o CUDA | `task_type="GPU"` | no |
+
+Los valores de la tabla se leyeron de las propias librerías (con `save_config`, el volcado de parámetros del modelo, `get_all_params` y `get_params`) en el entorno del curso. Cambian entre versiones (XGBoost pasó a usar `hist` por defecto en la versión 2.0), y por eso el laboratorio local empieza imprimiendo las versiones que usa. La tabla resume la <Concept id="m11.gbdt-library-comparison">comparativa razonada de librerías de GBDT</Concept>: no es una lista de ventajas, sino de **sesgos inductivos y valores por defecto distintos**. Con los mismos datos y sin tocar nada, las cuatro entrenan modelos diferentes, y por eso compararlas con sus valores por defecto no dice nada sobre cuál es mejor.
+
+<Figure title="Explorador de diferencias entre librerías" interactive caption="Cada fila es una decisión de diseño y cada columna, una librería. Al pulsar una celda aparece debajo una simulación de esa decisión con un modelo explícito que se calcula en tu navegador. Crecimiento: un árbol de regresión con $L$ hojas sobre 400 puntos de $[0, 1]^2$ con $y = x_1 + 3\cdot\ind[\text{bulto}] + \Normal(0, 0.3^2)$, crecido por niveles, por hojas o simétrico con el mismo criterio. Cortes: la ganancia de todos los umbrales exactos de una variable lognormal frente a la de un histograma de $B$ contenedores por cuantiles. Categóricas: una variable de $C$ niveles con efecto pequeño, codificada con estadísticos voraces u ordenados, o partida por gradiente. Faltantes: el mejor corte cuando los faltantes se concentran en los valores altos. Regularización: el factor $H/(H + \lambda)$ que encoge el peso de una hoja y los tamaños mínimos de hoja. GPU: tiempos medidos una vez en la ejecución corta del laboratorio local.">
+  <LibraryMatrix client:visible />
+</Figure>
+
+Merece la pena detenerse en tres filas, porque explican la mayoría de las diferencias que verás en los benchmarks.
+
+**Crecimiento.** Con el mismo número de hojas, el crecimiento por hojas reduce más la pérdida de entrenamiento que el de niveles, porque gasta los cortes donde más ganancia hay; el simétrico es el que menos se adapta, porque un mismo corte sirve a todo un nivel. En la simulación de crecimiento con 8 hojas, el $R^2$ de entrenamiento es mayor por hojas que por niveles, y menor con el árbol simétrico. Eso se paga en varianza: un árbol por hojas con `num_leaves` alto y sin `min_data_in_leaf` construye ramas profundas que aíslan unas pocas filas, mientras que el simétrico actúa como un regularizador estructural. Por eso CatBoost suele funcionar bien sin ajustar la complejidad, y LightGBM es el más sensible a `num_leaves`.
+
+**Categóricas.** Es la fila con más consecuencias prácticas. XGBoost, LightGBM y HistGB ordenan los niveles de una categórica por su gradiente medio en el nodo y buscan el mejor corte en ese orden, que es el truco exacto de Fisher para pérdidas cuadráticas que viste en los <Ref to="m11.categorical-splits">cortes categóricos de CART</Ref>. Con muchos niveles y pocas filas por nivel, ese orden se ajusta al ruido; LightGBM lo frena con `cat_smooth`, `cat_l2` y `min_data_per_group`. CatBoost sigue otro camino: sustituye cada nivel por <Ref to="m11.ordered-target-statistics">estadísticos de la etiqueta ordenados</Ref>, que no usan la etiqueta de la propia fila. En la simulación con 400 niveles y 2000 filas, el estadístico voraz (el que incluye la etiqueta de la propia fila) parece excelente en entrenamiento y es peor que no usar la variable en prueba; el ordenado no engaña.
+
+**Faltantes.** XGBoost, LightGBM e HistGB aprenden en cada corte a qué lado mandan los faltantes, con la <Ref to="m11.sparsity-aware-split-finding">búsqueda consciente de la dispersión</Ref>. CatBoost, por defecto, los trata como menores que cualquier valor (`nan_mode="Min"`): un solo corte puede aislarlos o mandarlos con los valores bajos, pero no juntarlos con los altos. Si los faltantes significan «alto» (quien gana mucho no lo declara), un árbol poco profundo de CatBoost necesita un corte más.
+
+## Una receta de ajuste por fases
+
+Un GBDT tiene una decena de hiperparámetros con efecto real, y el presupuesto de evaluaciones casi nunca da para explorarlos todos a la vez. La práctica ha convergido en un orden que agrupa los mandos por su papel. Esta es la <Concept id="m11.gbdt-tuning-recipe">receta de ajuste por fases de un GBDT</Concept>:
+
+1. **Protocolo antes que nada.** Separa tres conjuntos: entrenamiento, validación (para la parada temprana y para elegir hiperparámetros) y prueba (para informar), o usa <Ref to="m11.nested-cross-validation">CV anidada</Ref>. La parada temprana es una forma de ajuste: el número de árboles que elige está ajustado a la validación.
+2. **Tasa moderada y parada temprana.** Fija $\eta$ entre $0.05$ y $0.1$, un máximo de árboles holgado y <Ref to="m11.boosting-early-stopping">parada temprana</Ref> con una paciencia de 50 a 200 rondas. A partir de aquí, el número de árboles no se ajusta: lo decide la parada.
+3. **Complejidad del árbol.** `num_leaves` o `max_depth`, junto con el tamaño mínimo de hoja (`min_data_in_leaf`, `min_child_weight`, `min_samples_leaf`). Es la fase que más mueve el error.
+4. **Muestreo.** Fracción de filas (`subsample`, `bagging_fraction`) y de columnas (`colsample_bytree`, `feature_fraction`): el <Ref to="m11.stochastic-gradient-boosting">boosting estocástico</Ref> reduce la varianza y acelera.
+5. **Regularización.** $\lambda$ (L2 sobre los pesos de las hojas), $\alpha$ (L1) y $\gamma$ (ganancia mínima de un corte, `min_split_gain` en LightGBM).
+6. **Bajar la tasa al final.** Divide $\eta$ entre 2 a 10 y vuelve a entrenar con parada temprana: el número de árboles crece en proporción inversa y el error baja un poco.
+
+Los nombres cambian de librería a librería, pero los papeles no:
+
+| Papel | XGBoost | LightGBM | CatBoost | HistGB |
+|---|---|---|---|---|
+| tasa | `learning_rate` (`eta`) | `learning_rate` | `learning_rate` | `learning_rate` |
+| árboles | `n_estimators` + `early_stopping_rounds` | `num_iterations` + `early_stopping` | `iterations` + `od_wait` | `max_iter` + `n_iter_no_change` |
+| tamaño del árbol | `max_depth`, `max_leaves` | `num_leaves`, `max_depth` | `depth` | `max_leaf_nodes`, `max_depth` |
+| hoja mínima | `min_child_weight` (en hessiana) | `min_data_in_leaf`, `min_sum_hessian_in_leaf` | `min_data_in_leaf` (no simétricos) | `min_samples_leaf` |
+| filas | `subsample` | `bagging_fraction` + `bagging_freq` | `subsample` (con `bootstrap_type`) | no tiene |
+| columnas | `colsample_bytree`, `_bylevel`, `_bynode` | `feature_fraction`, `feature_fraction_bynode` | `rsm` (solo CPU) | `max_features` (por nodo) |
+| L2, L1, ganancia mínima | `lambda`, `alpha`, `gamma` | `lambda_l2`, `lambda_l1`, `min_gain_to_split` | `l2_leaf_reg` | `l2_regularization` |
+
+Fíjate en una trampa de unidades: `min_child_weight` de XGBoost es una suma de **hessianas**, no de filas. Con pérdida logística, cada fila aporta $h = p(1 - p) \le 0.25$, así que `min_child_weight` $= 1$ exige al menos 4 filas en una hoja con $p = 0.5$ y 12 con $p = 0.9$. `min_data_in_leaf` de LightGBM cuenta filas.
+
+### La tasa y el número de árboles van juntos
+
+¿Por qué no se ajustan a la vez $\eta$ y el número de árboles? Porque, con parada temprana, el segundo es casi una función del primero. Con <Ref to="m11.shrinkage-learning-rate">encogimiento</Ref>, cada ronda hace
+
+$$
+F_{t+1} = F_t + \eta\, f_t, \qquad f_t \approx \text{árbol ajustado a } -\grad_F \hat R(F_t),
+$$
+
+que es un paso de Euler de tamaño $\eta$ para la ecuación diferencial $\tfrac{\dd F}{\dd s} = f(F(s))$ en un «tiempo» continuo $s$. Si $\eta$ es pequeña, el modelo tras $t$ rondas depende de $t$ y $\eta$ casi solo a través del producto $s = \eta t$: la trayectoria es la misma, recorrida con pasos más cortos. La parada temprana detiene la trayectoria en un tiempo $s^*$ que depende de los datos, no de $\eta$, así que
+
+$$
+T^*(\eta) \approx \frac{s^*}{\eta}.
+$$
+
+Es una heurística, no un teorema: el árbol ajustado es una función discontinua de los gradientes, y para $\eta$ grandes los pasos dejan de seguir la trayectoria (cada árbol se pasa y el siguiente corrige). La primera celda del laboratorio lo comprueba: el error de entrenamiento con $\eta t$ fijo casi no cambia entre $\eta = 0.1$, $0.05$ y $0.025$, y se separa con $\eta = 0.4$. En la rejilla del interactivo, la configuración final de la receta con 2000 filas para en 78 árboles con $\eta = 0.1$ y en 390 con $\eta = 0.02$: exactamente el factor 5.
+
+La consecuencia práctica es doble. Ajustar $\eta$ y el número de árboles como dos ejes de una búsqueda desperdicia el presupuesto: casi toda la rejilla cae lejos de la diagonal $\eta T \approx s^*$. Y al bajar $\eta$ al final hay que subir el máximo de árboles en la misma proporción, o la parada nunca llegará a actuar.
+
+### Qué dice el experimento
+
+El interactivo siguiente no simula nada: es una tabla de **864 entrenamientos reales** de LightGBM sobre Higgs (OpenML 23512, 28 variables numéricas de física de partículas), hechos en local para esta lección. Cada casilla es la log-loss de validación de una configuración de la rejilla `num_leaves` $\in \{4, 8, 16, 31, 64, 128\}$, `min_data_in_leaf` $\in \{2, 10, 40, 160\}$, `feature_fraction` y `bagging_fraction` $\in \{0.5, 0.75, 1\}$ y `lambda_l2` $\in \{0, 1, 10, 100\}$, con $\eta = 0.1$, parada temprana de 50 rondas sobre 10 000 filas de validación y la prueba sobre otras 20 000. La rejilla se calculó dos veces, con 2000 y con 20 000 filas de entrenamiento. Una «evaluación» es leer una casilla, así que puedes comparar estrategias de búsqueda con el mismo presupuesto sin esperar a nadie.
+
+<Figure title="Ajuste por fases frente a búsqueda aleatoria" interactive caption="Arriba, las tres fases de la receta como mapas de calor: complejidad (num_leaves × min_data_in_leaf), muestreo (feature_fraction × bagging_fraction) y regularización (lambda_l2). Cada fase evalúa todas las casillas de su corte con el resto de mandos en los valores elegidos en las fases anteriores (al principio, los de LightGBM por defecto con min_data_in_leaf = 10) y se queda con la mejor (borde naranja); cuanto más intenso el azul, menor la log-loss de validación. Abajo, la mejor log-loss de validación encontrada frente al número de evaluaciones: la receta (azul) y 2000 búsquedas aleatorias sin reemplazo sobre las 864 configuraciones (mediana y banda del 10 % al 90 %). Todos los números son entrenamientos reales de LightGBM 4.7 sobre Higgs con la semilla 0. Al completar la receta aparecen la última fase, η = 0.02, y la variación entre semillas de la configuración final.">
+  <TuningPhaseExplorer client:visible />
+</Figure>
+
+Hay cuatro lecturas, y las cuatro contradicen alguna creencia habitual.
+
+**Los valores por defecto pierden, y con pocos datos pierden más.** Con 2000 filas, los valores por defecto de LightGBM dan $0.5968$ de validación y $0.5929$ de prueba; la receta completa, con la última fase a $\eta = 0.02$, da $0.5821$ de prueba. Con 20 000 filas la distancia se reduce a la mitad ($0.5438$ frente a $0.5385$). La razón se ve en el primer mapa: con 2000 filas, 31 hojas es demasiado y el óptimo de complejidad está en 8 hojas; con 20 000 filas, árboles de 31 a 128 hojas con hojas grandes (`min_data_in_leaf` 160) son lo mejor. La complejidad adecuada crece con los datos, y los valores por defecto están pensados para conjuntos medianos.
+
+**La receta empata con la búsqueda aleatoria, no la aplasta.** Con sus 35 evaluaciones, la receta llega a $0.5900$ con 2000 filas y a $0.5431$ con 20 000; la mediana de las búsquedas aleatorias con el mismo presupuesto, a $0.5902$ y $0.5430$. Es lo que predice el argumento de Bergstra y Bengio que viste en la <Ref to="m11.random-search">búsqueda aleatoria</Ref>: cuando unos pocos mandos importan mucho y el resto poco, muestrear al azar explora bien esos pocos. La ventaja de la receta no es el número final, sino que cada fase se puede leer (el primer mapa te dice cuánta complejidad admiten tus datos) y que no necesita un espacio de búsqueda conjunto bien elegido.
+
+**El orden de las fases cambia lo que se elige.** Cambia a «regularización primero». Con 20 000 filas, la receta invertida acaba en `num_leaves` 64, `min_data_in_leaf` 40, `feature_fraction` $0.75$ y $\lambda = 100$, que resulta ser el óptimo de las 864 configuraciones ($0.5414$); la receta normal, en 31 hojas, 160 filas por hoja, sin muestreo y $\lambda = 100$ ($0.5431$). La búsqueda por coordenadas no es invariante al orden porque los mandos interactúan: `num_leaves`, `min_data_in_leaf` y $\lambda$ regulan lo mismo, el tamaño efectivo de las hojas. Con $\lambda = 100$ y hessianas de unas $0.25$ por fila, una hoja de 400 filas ve su peso reducido a la mitad, y con ese encogimiento los árboles más grandes vuelven a ser buenos; si la complejidad se fija con $\lambda = 0$, se eligen árboles que solo son óptimos sin regularizar.
+
+**Pero la ventaja del orden invertido es, sobre todo, suerte.** La configuración que elige usa `feature_fraction` $= 0.75$, así que su resultado depende de la semilla. Con la semilla 0, la de la rejilla, da $0.5414$ de validación; con las semillas 1 a 5, entre $0.5420$ y $0.5439$, un intervalo que contiene el $0.5431$ de la receta normal, que es determinista. En prueba, la invertida da $0.5381$ con la semilla 0 y entre $0.5395$ y $0.5415$ con las otras cinco; la receta normal, $0.5389$. Con 2000 filas pasa lo mismo: la receta invertida gana en validación ($0.5887$ frente a $0.5900$, con `bagging_fraction` $0.75$), pierde con otras semillas ($0.5888$ a $0.5928$) y pierde en prueba ($0.5844$ frente a $0.5833$). Es el sesgo del ganador: elegir el mínimo de muchas evaluaciones con ruido favorece a las configuraciones que han tenido suerte, el <Ref to="m11.validation-overfitting">sobreajuste a la validación</Ref> en pequeño. Dos lecciones prácticas: diferencias de una milésima entre configuraciones con muestreo están dentro del ruido de semilla, y el error que informas tiene que salir de datos y semillas que no han intervenido en ninguna elección. Si el presupuesto lo permite, da una segunda pasada a las fases o ajusta complejidad y $\lambda$ juntos dentro de una misma fase.
+
+**La última fase cumple lo prometido.** Con la configuración final de la receta y $\eta = 0.02$, la parada temprana elige 390 árboles en lugar de 78 con 2000 filas, y 1037 en lugar de 221 con 20 000; la prueba mejora un poco en los dos casos ($0.5833 \to 0.5821$ y $0.5389 \to 0.5385$). Son mejoras pequeñas y baratas: la fase que menos mueve el error, pero la única que no necesita búsqueda.
+
+¿Y la búsqueda bayesiana? Con presupuestos de decenas de evaluaciones, los métodos basados en modelos (TPE en Optuna, procesos gaussianos) suelen mejorar a la aleatoria porque concentran los ensayos cerca de lo que ya funcionó, y el <Ref to="m11.successive-halving">successive halving</Ref> reparte mejor el presupuesto usando el número de árboles como recurso. La receta por fases sigue siendo útil como punto de partida y para entender qué mueve el error; para el número final, usa una búsqueda con modelo y el mismo presupuesto en todas las librerías, como en el laboratorio local.
+
+## Restricciones monotónicas
+
+En muchos problemas sabes de antemano el signo de un efecto. A igualdad de todo lo demás, un cliente con más ingresos no debería tener menos probabilidad de devolver un préstamo; una vivienda más grande no debería valer menos; un riesgo mayor no debería abaratar una prima. Un GBDT sin restricciones no sabe nada de eso: con datos ruidosos, sus curvas de dependencia parcial salen dentadas, y un cliente puede ver bajar su puntuación al declarar más ingresos. En crédito, eso es un modelo indefendible ante el cliente y ante quien lo supervisa, aunque su error de validación sea bueno.
+
+<Definition title="Restricción monotónica">
+Un modelo $F: \R^d \to \R$ es **monótono creciente en la variable $j$** si, para todo $\vb{x}$ y todo $\delta \ge 0$, $F(\vb{x} + \delta\vb{e}_j) \ge F(\vb{x})$; decreciente, si $F(\vb{x} + \delta\vb{e}_j) \le F(\vb{x})$. Una <Concept id="m11.monotonic-constraints">restricción monotónica en un GBDT</Concept> obliga a que el modelo entero lo sea en las variables elegidas, para **todos** los valores de las demás variables, no solo en promedio. Se declara con un signo por variable: `monotone_constraints=(1, 0, -1)` en XGBoost y LightGBM, `monotonic_cst=[1, 0, -1]` en scikit-learn.
+</Definition>
+
+Como el modelo es una suma de árboles con pesos positivos, $F = F_0 + \eta \sum_t f_t$, basta con que **cada árbol** sea monótono. La tentación es imponerlo localmente: al buscar el corte de un nodo en la variable $j$, vetar los cortes cuyo peso izquierdo supere al derecho. No basta. Si la raíz parte por los ingresos con $w_L < w_R$ y después cada hijo se parte por la edad, la hoja «ingresos bajos y edad alta» puede valer más que la hoja «ingresos altos y edad alta»: para una persona mayor, subir los ingresos baja la puntuación. El veto compara dos hijos, pero la monotonía compara hojas de subárboles distintos.
+
+La solución que usan XGBoost y scikit-learn es propagar **cotas** por el árbol. Cada nodo lleva un intervalo $[\ell, u]$ en el que deben caer todos los pesos de su subárbol (la raíz, $(-\infty, \infty)$), y los pesos de las hojas se recortan a ese intervalo: $w = \operatorname{clip}(-G/(H + \lambda), \ell, u)$, también al calcular la ganancia de los cortes candidatos.
+
+<Theorem title="Las cotas con el punto medio garantizan la monotonía">
+Sea un árbol construido así: cada nodo $v$ tiene un intervalo $[\ell_v, u_v]$ con la raíz en $(-\infty, \infty)$; los pesos de los nodos se recortan a su intervalo; un corte en una variable con restricción creciente solo se acepta si los pesos recortados de los hijos cumplen $w_L \le w_R$, y entonces, con $m = \tfrac12(w_L + w_R)$, el hijo izquierdo recibe $[\ell_v, m]$ y el derecho $[m, u_v]$; un corte en una variable sin restricción pasa $[\ell_v, u_v]$ a los dos hijos. Entonces la función del árbol es creciente en esa variable. Lo mismo vale para una restricción decreciente con los intervalos intercambiados, y para varias variables restringidas a la vez.
+</Theorem>
+
+<Proof>
+Primero, por inducción desde la raíz, el intervalo de cada nodo está contenido en el de su padre y no es vacío: $w_L, w_R \in [\ell_v, u_v]$ porque están recortados, así que $m \in [\ell_v, u_v]$ y los intervalos $[\ell_v, m]$ y $[m, u_v]$ son no vacíos y están dentro de $[\ell_v, u_v]$. Como el peso de cada hoja está recortado a su intervalo, **todas las hojas del subárbol de un nodo $v$ tienen peso en $[\ell_v, u_v]$**.
+
+Toma ahora dos puntos $\vb{x}$ y $\vb{x}' = \vb{x} + \delta\vb{e}_j$ con $\delta > 0$, donde $j$ tiene restricción creciente. Los dos recorren el árbol juntos mientras los cortes sean en variables distintas de $j$, porque en ellas coinciden. Si llegan juntos a una hoja, $F(\vb{x}) = F(\vb{x}')$. Si no, se separan en el primer nodo $v$ que los manda a lados distintos, que tiene que cortar en la variable $j$ con un umbral $\tau$ tal que $x_j < \tau \le x_j + \delta$: $\vb{x}$ va a la izquierda y $\vb{x}'$ a la derecha. La hoja de $\vb{x}$ está en el subárbol izquierdo y su peso es como mucho $m$; la de $\vb{x}'$ está en el derecho y su peso es como poco $m$. Luego $f(\vb{x}) \le m \le f(\vb{x}')$.
+
+Una suma de funciones crecientes con coeficientes positivos es creciente, así que el modelo $F_0 + \eta\sum_t f_t$ también lo es. Con varias variables restringidas, el argumento solo usa el primer nodo de separación, que corta en la única variable en que difieren los dos puntos.
+</Proof>
+
+Fíjate en lo que la demostración **no** usa: la condición $w_L \le w_R$ no hace falta para la monotonía (las cotas ya la garantizan); sirve para no aceptar cortes cuyos pesos sin recortar irían en contra, que se quedarían con dos hojas iguales a $m$ y no aportarían nada. Y fíjate en el precio: el punto medio es una elección conservadora. Un subárbol izquierdo cuyos pesos estén todos muy por debajo de $m$ no necesitaba esa cota tan baja para el derecho. LightGBM ofrece tres métodos (`monotone_constraints_method`): `basic`, el de las cotas fijas, que según su documentación no ralentiza el entrenamiento pero «sobrerrestringe» las predicciones; e `intermediate` y `advanced`, que según la misma documentación restringen mucho menos y deberían mejorar los resultados de forma notable, a cambio de algo de velocidad. La documentación de XGBoost avisa de otro efecto: con `hist` o `approx` hay pocos umbrales candidatos, y las restricciones pueden eliminarlos todos y dejar árboles innecesariamente poco profundos; su remedio es subir `max_bin`.
+
+<Figure title="Imponer monotonía" interactive caption="Un modelo explícito de crédito: ingresos lognormales (mediana de unos 27 000 euros), ratio de deuda uniforme en [0, 1] y edad uniforme entre 20 y 70 años, con $\operatorname{logit} \Pr(\text{devolver}) = 1.2\log(\text{ingresos}/27) - 2(\text{deuda} - 0.5) - ((\text{edad} - 45)/18)^2 + 0.8$: creciente en los ingresos y con forma de U invertida en la edad. En tu navegador se entrenan dos GBDT logísticos de Newton ($\eta = 0.1$, profundidad 3, $\lambda = 1$, 64 contenedores), sin restricción y con restricción creciente en la variable elegida, con el algoritmo de cotas del teorema. La gráfica muestra la dependencia parcial (línea gruesa) y 10 curvas ICE (finas) sobre 150 clientes de validación, la dependencia parcial verdadera (gris) y la tasa observada por deciles. Las lecturas dan la log-loss en 4000 clientes de validación.">
+  <MonotoneConstraint client:visible />
+</Figure>
+
+En el estado inicial, sin restricción, la dependencia parcial de los ingresos sube a escalones irregulares y baja en varios tramos, y muchas curvas ICE individuales también bajan. Al activar la restricción, ningún tramo baja: la curva pasa a ser una escalera creciente, y el error de validación casi no cambia o mejora un poco, porque la restricción coincide con la verdad y actúa como regularización. Ahora impón la monotonía en la edad. La verdad es una U invertida, y la restricción obliga al modelo a aplanarse después del máximo: el error de validación sube. Una restricción falsa es un sesgo que ninguna cantidad de datos corrige.
+
+## Restricciones de interacción
+
+Las restricciones monotónicas controlan la **forma** del efecto de una variable; las de interacción controlan **qué variables pueden actuar juntas**. En un árbol, dos variables interactúan cuando aparecen en el mismo camino de la raíz a una hoja: el efecto de una depende del valor de la otra.
+
+<Definition title="Restricción de interacción">
+Se da una familia $\mathcal{S} = \{S_1, \dots, S_m\}$ de subconjuntos de variables. En un nodo cuyo camino desde la raíz ha usado las variables $U$, solo se puede cortar en las variables de los conjuntos que contienen a todas las usadas:
+
+$$
+\operatorname{permitidas}(U) = \bigcup_{S \in \mathcal{S}:\ U \subseteq S} S .
+$$
+
+En la raíz, $U = \emptyset$ y se permite cualquier variable de algún conjunto. Esta es la regla de la <Concept id="m11.interaction-constraints">restricción de interacción</Concept> de XGBoost (`interaction_constraints=[[0, 1], [2, 3, 4]]`) y de scikit-learn (`interaction_cst`); LightGBM (`interaction_constraints`) documenta la misma idea: dos variables solo pueden aparecer en la misma rama si algún conjunto contiene a las dos.
+</Definition>
+
+La consecuencia es una descomposición del modelo, que demostrarás en los ejercicios: si cada camino usa variables de un único conjunto, el modelo es una suma $F(\vb{x}) = \sum_{S \in \mathcal{S}} F_S(\vb{x}_S)$ en la que cada sumando solo depende de las variables de un conjunto. Con $\mathcal{S} = \{\{1\}, \dots, \{d\}\}$, cada árbol usa una sola variable y el GBDT es un **modelo aditivo generalizado** (un GAM): el efecto de cada variable se puede dibujar entero en una curva, sin promedios, y eso es <Ref to="m30.glassbox-gam">interpretabilidad por diseño</Ref>. Con conjuntos de dos variables, un modelo con interacciones de orden dos, cada una dibujable como un mapa.
+
+Hay tres usos. **Interpretabilidad**: un modelo aditivo o con pares permitidos se explica sin aproximaciones. **Robustez**: si sabes que el efecto de una variable de calendario no debería depender de un identificador de tienda, prohibir la interacción evita que el modelo aprenda patrones espurios que no sobreviven a un cambio de distribución. **Regularización**: menos interacciones posibles es un espacio de hipótesis más pequeño. En el modelo de crédito del interactivo, el logit verdadero es aditivo, y la celda del laboratorio lo aprovecha: con la restricción aditiva, el error de validación baja frente al modelo libre, y la interacción entre ingresos y edad, que el modelo libre inventa, desaparece exactamente.
+
+## DART: dropout para árboles
+
+El boosting añade árboles que corrigen los errores de los anteriores. Rashmi y Gilad-Bachrach (AISTATS 2015) señalaron un efecto secundario que llamaron **sobreespecialización**: los primeros árboles capturan casi toda la señal y los últimos solo afectan a unas pocas filas, con aportaciones despreciables al resto. En su figura 1, sobre el conjunto de regresión CT slices, la contribución media del árbol 100 de MART sin encogimiento es unos 15 órdenes de magnitud menor que la del primero; con encogimiento $0.1$, «solo» 4. El modelo queda muy sensible a las decisiones de los primeros árboles. El encogimiento lo mitiga, pero no lo resuelve.
+
+<Definition title="DART">
+**DART** (Dropouts meet Multiple Additive Regression Trees) es la <Concept id="m11.dart-boosting">adaptación del dropout al boosting de árboles</Concept>. En cada ronda $t$:
+
+1. Se elige un conjunto $D$ de árboles anteriores a descartar: cada uno con probabilidad $p$, y si no sale ninguno, uno al azar (el artículo lo llama «binomial más uno»).
+2. El nuevo árbol $f_t$ se ajusta a los gradientes del modelo **sin** los descartados, $\hat F = F_0 + \sum_{s \notin D} w_s f_s$.
+3. Con $k = \abs{D}$, el nuevo árbol entra con peso $1/(k + 1)$ y cada árbol descartado se multiplica por $k/(k + 1)$.
+
+Con $p = 0$ (y sin el «más uno») es MART; si se descartaran todos los árboles, cada uno se ajustaría a los datos desde cero, como en un bosque aleatorio. DART interpola entre los dos extremos.
+</Definition>
+
+La normalización es la parte sutil. Sea $D(\vb{x}) = \sum_{s \in D} w_s f_s(\vb{x})$ la aportación de los descartados. Como el nuevo árbol se ajusta a lo que le falta a $\hat F$, aprende aproximadamente $D(\vb{x})$, que es $k$ veces mayor que la aportación típica de un descartado. Si se sumara sin más, el modelo pasaría a valer $\hat F + D + D$: se pasaría por exceso, contando dos veces lo mismo. Con la normalización, si $f_t \approx D$,
+
+$$
+\hat F + \frac{k}{k + 1} D + \frac{1}{k + 1} f_t \approx \hat F + D = F,
+$$
+
+la predicción se conserva en promedio, y el nuevo árbol queda con la misma escala que cada descartado tras encogerse ($D/(k + 1)$ frente a $\tfrac{D}{k}\cdot\tfrac{k}{k + 1}$). XGBoost implementa esta normalización (`normalize_type="tree"`, con la tasa de aprendizaje en el denominador: $1/(k + \eta)$) y otra alternativa (`"forest"`); LightGBM, con `boosting="dart"`, usa por defecto `drop_rate` 0.1, `skip_drop` 0.5 (probabilidad de saltarse el descarte en una ronda) y como mucho `max_drop` 50 árboles.
+
+Los resultados del artículo son buenos pero no universales. En ranking (MSLR-WEB10K), NDCG@3 de $46.70$ con DART frente a $46.31$ con MART; en regresión (CT slices, tabla 4), DART gana con todos los tamaños de conjunto, por ejemplo una pérdida L2 de $27.98$ frente a $29.28$ con 1000 árboles (el bosque aleatorio, $32.33$); en clasificación (detección de caras), MART gana en 3 de 5 tamaños, aunque el mejor modelo global es de DART ($0.9714$ de exactitud frente a $0.9707$). El coste está en el entrenamiento: cada ronda necesita la predicción del modelo sin los descartados, así que no sirve el truco de acumular predicciones (la documentación de XGBoost lo dice expresamente), y la parada temprana es inestable porque el modelo cambia de forma aleatoria; tampoco puedes cortar el modelo en un número de árboles anterior, porque los pesos de los primeros árboles se han reescalado después. La predicción, en cambio, cuesta lo mismo que la de MART con el mismo número de árboles: no se descarta nada al predecir.
+
+<Figure title="DART frente a MART" interactive caption="Un modelo explícito, el Friedman 1: $\vb{x} \sim \Unif[0, 1]^{10}$ e $y = 10\sin(\pi x_1 x_2) + 20(x_3 - 0.5)^2 + 10x_4 + 5x_5 + \Normal(0, 1)$, con 500 ejemplos de entrenamiento y 2000 de prueba. Árboles de Newton de profundidad 3 con $\lambda = 1$ y 32 contenedores, entrenados en tu navegador: MART sin encogimiento (gris discontinuo), MART con la tasa elegida (rojo) y DART con probabilidad de descarte $p$ (azul), 200 árboles. Arriba, la contribución media de cada árbol a la predicción en prueba, $\E_x\abs{w_t f_t(\vb{x})}$, en escala logarítmica (la variante con el valor absoluto dentro de la esperanza, que el artículo también menciona); abajo, el error cuadrático medio de prueba frente al número de árboles, con el suelo del ruido.">
+  <DartProfile client:visible />
+</Figure>
+
+El perfil de contribuciones es el fenómeno del artículo: la de MART sin encogimiento cae unos dos órdenes de magnitud en 100 árboles (183 veces en la celda del laboratorio, con otra muestra), la de MART con $\eta = 0.1$ cae más despacio y la de DART es casi plana, porque cada descarte reparte la señal entre árboles nuevos. En el error de prueba, DART mejora muchísimo a MART sin encogimiento, pero en este problema pequeño no supera a MART con $\eta = 0.1$: la celda del laboratorio da el mismo resultado. Es coherente con la mezcla de resultados del artículo y con la guía de LightGBM, que pone «prueba DART» en su lista de cosas para mejorar la precisión, no como opción por defecto. DART merece un intento cuando el modelo depende mucho de los primeros árboles o cuando la curva de validación de MART sube pronto incluso con $\eta$ pequeña; si lo usas, fija el número de árboles con validación cruzada en lugar de con parada temprana.
+
+## Pesos, ranking y pérdidas propias
+
+Las cuatro librerías aceptan **pesos de muestra** `sample_weight`. Con un peso $v_i$, la pérdida de la fila se multiplica por $v_i$, y con ella su gradiente y su hessiana: $g_i \to v_i g_i$, $h_i \to v_i h_i$. Un peso entero $v_i$ equivale a repetir la fila $v_i$ veces, y los pesos de clase (`scale_pos_weight` en XGBoost, `class_weight` en LightGBM y scikit-learn, `auto_class_weights` en CatBoost) son pesos iguales para todas las filas de una clase. Dos consecuencias: los mínimos en hessiana (`min_child_weight`, `min_sum_hessian_in_leaf`) pasan a medir peso total, no filas; y reponderar las clases cambia las probabilidades que da el modelo, que dejan de estar calibradas para la distribución original (si las necesitas, <Ref to="m11-l22">recalibra</Ref>).
+
+Para **ranking**, las tres librerías principales traen objetivos que optimizan métricas de lista como NDCG: `rank:ndcg` y `rank:pairwise` en XGBoost, `lambdarank` en LightGBM, `YetiRank` y otros en CatBoost. La mayoría descienden de **LambdaMART** (Burges, 2010): gradientes por pares de documentos de la misma consulta, multiplicados por cuánto cambiaría la métrica de la lista al intercambiarlos. Los datos llevan un identificador de consulta (`qid` o `group`) y el corte de entrenamiento y validación se hace por consultas, no por filas.
+
+Las **pérdidas propias** las viste en la lección de XGBoost: basta con dar el gradiente y la hessiana respecto al margen. Hay dos requisitos que conviene recordar: la hessiana tiene que ser positiva (o acotarse por abajo), porque el peso de hoja $-G/(H + \lambda)$ deja de ser un mínimo si $H + \lambda \le 0$; y el margen inicial no se ajusta solo (XGBoost lo deja en $0.5$ si no fijas `base_score`). Un ejemplo útil es la cuadrática asimétrica, que penaliza más quedarse corto que pasarse; su predicción constante óptima no es la media sino un <Ref to="m11.loss-elicited-functionals">expectil</Ref>, y lo programarás en los ejercicios.
+
+## Implementación desde cero
+
+Las celdas de esta sección se ejecutan en tu navegador. La primera construye un GBDT logístico de Newton mínimo, con histogramas por cuantiles (64 contenedores), árboles por niveles de profundidad 3 y $\lambda = 1$: el mismo algoritmo que corre dentro del interactivo de monotonía. La búsqueda de cortes recibe la función que decide las cotas de los hijos, para poder cambiarla. Empieza con la versión ingenua, que solo veta los cortes locales que van en contra y pasa a los hijos las cotas del padre.
+
+### Monotonía: el veto local no basta
+
+```python run title="Un GBDT de Newton con restricciones, y por qué el veto local no basta"
+import numpy as np
+
+def credito(n, semilla):
+    """El modelo explícito del interactivo: ingresos (miles de euros), ratio de deuda y edad; y = 1 si devuelve."""
+    r = np.random.default_rng(semilla)
+    X = np.column_stack([np.exp(3.3 + 0.5 * r.normal(size=n)), r.uniform(size=n), r.uniform(20, 70, n)])
+    z = 1.2 * np.log(X[:, 0] / 27) - 2 * (X[:, 1] - 0.5) - ((X[:, 2] - 45) / 18) ** 2 + 0.8
+    return X, (r.uniform(size=n) < 1 / (1 + np.exp(-z))).astype(float), z
+
+def cortes(X, B=64):
+    """Umbrales por cuantiles: como mucho B - 1 por variable."""
+    n = len(X)
+    return [np.unique(np.sort(X[:, k])[np.minimum(n - 1, np.arange(1, B) * n // B)]) for k in range(X.shape[1])]
+
+def discretizar(X, E):
+    return np.column_stack([np.searchsorted(E[k], X[:, k], side="right") for k in range(X.shape[1])])
+
+def obj(G, H, w, lam):
+    return G * w + 0.5 * (H + lam) * w * w           # objetivo de Newton de una hoja de peso w
+
+def cotas_heredadas(lo, hi, wl, wr, signo):
+    return (lo, hi), (lo, hi)                          # ingenuo: los hijos heredan las cotas del padre
+
+def arbol(Bn, E, g, h, prof, lam=1.0, min_h=1.0, mono=None, cotas=cotas_heredadas, inter=None):
+    d = Bn.shape[1]
+    mono = mono or [0] * d
+    nodos = []                                         # [peso, variable, umbral, izquierdo, derecho]
+    def crecer(ids, nivel, lo, hi, usadas):
+        G, H = g[ids].sum(), h[ids].sum()
+        w = float(np.clip(-G / (H + lam), lo, hi))     # el peso se recorta a las cotas del nodo
+        yo = len(nodos)
+        nodos.append([w, -1, 0.0, -1, -1])
+        if nivel == prof:
+            return yo
+        permitidas = range(d) if inter is None else sorted({v for S in inter if usadas <= set(S) for v in S})
+        mejor = None
+        for f in permitidas:
+            nb = len(E[f]) + 1
+            GL = np.cumsum(np.bincount(Bn[ids, f], g[ids], nb))[:-1]
+            HL = np.cumsum(np.bincount(Bn[ids, f], h[ids], nb))[:-1]
+            wl = np.clip(-GL / (HL + lam), lo, hi)
+            wr = np.clip(-(G - GL) / (H - HL + lam), lo, hi)
+            gan = obj(G, H, w, lam) - obj(GL, HL, wl, lam) - obj(G - GL, H - HL, wr, lam)
+            ok = (HL >= min_h) & (H - HL >= min_h) & (gan > 1e-12)
+            if mono[f] > 0:
+                ok &= wl <= wr                         # el veto local
+            elif mono[f] < 0:
+                ok &= wl >= wr
+            if ok.any():
+                j = int(np.argmax(np.where(ok, gan, -np.inf)))
+                if mejor is None or gan[j] > mejor[0]:
+                    mejor = (gan[j], f, j, wl[j], wr[j])
+        if mejor is None:
+            return yo
+        _, f, j, wl, wr = mejor
+        (a, b), (c, e) = cotas(lo, hi, wl, wr, mono[f])
+        izq = Bn[ids, f] <= j                          # contenedor <= j  <=>  x < umbral j
+        nodos[yo][1:3] = [f, E[f][j]]
+        nodos[yo][3] = crecer(ids[izq], nivel + 1, a, b, usadas | {f})
+        nodos[yo][4] = crecer(ids[~izq], nivel + 1, c, e, usadas | {f})
+        return yo
+    crecer(np.arange(len(g)), 0, -np.inf, np.inf, frozenset())
+    return nodos
+
+def evaluar(nodos, X):
+    out, pila = np.empty(len(X)), [(0, np.arange(len(X)))]
+    while pila:
+        k, ids = pila.pop()
+        w, f, t, l, r = nodos[k]
+        if f < 0:
+            out[ids] = w
+        else:
+            m = X[ids, f] < t
+            pila += [(l, ids[m]), (r, ids[~m])]
+    return out
+
+def gbdt(X, y, T=150, eta=0.1, prof=3, **kw):
+    """Boosting logístico de Newton; devuelve la función que da el margen F(x)."""
+    E = cortes(X)
+    Bn = discretizar(X, E)
+    F0 = np.log(y.mean() / (1 - y.mean()))
+    F, arboles = np.full(len(y), F0), []
+    for _ in range(T):
+        p = 1 / (1 + np.exp(-F))
+        arboles.append(arbol(Bn, E, p - y, p * (1 - p), prof, **kw))
+        F += eta * evaluar(arboles[-1], X)
+    return lambda Z: F0 + eta * sum(evaluar(a, Z) for a in arboles)
+
+def logloss(y, F):
+    return float(np.mean(np.logaddexp(0, F) - y * F))
+
+def tramos_que_bajan(modelo, filas, k, malla):
+    """Recorre la malla en la variable k para cada fila (curvas ICE) y cuenta los tramos en que el margen baja."""
+    Z = np.repeat(filas, len(malla), axis=0)
+    Z[:, k] = np.tile(malla, len(filas))
+    M = modelo(Z).reshape(len(filas), len(malla))
+    return int((np.diff(M, axis=1) < -1e-12).sum())
+
+Xtr, ytr, _ = credito(1000, 1)
+Xva, yva, zva = credito(4000, 2)
+malla = np.exp(np.linspace(np.log(9), np.log(85), 100))      # ingresos de 9 000 a 85 000 euros
+filas = Xva[:200]
+print(f"log-loss de validación del modelo verdadero: {logloss(yva, zva):.4f}")
+libre = gbdt(Xtr, ytr)
+veto = gbdt(Xtr, ytr, mono=[1, 0, 0])
+for nombre, m in [("sin restricción", libre), ("solo el veto local", veto)]:
+    print(f"{nombre:19s} validación {logloss(yva, m(Xva)):.4f}   tramos de ingresos que bajan: {tramos_que_bajan(m, filas, 0, malla)} de {200 * 99}")
+```
+
+El modelo sin restricción baja en 1852 de los 19 800 tramos de las 200 curvas ICE, casi uno de cada diez: con 1000 clientes, el ruido produce dientes en todas partes. El veto local los reduce a 205, pero no a cero; es el contraejemplo del texto, medido. Fíjate también en la escala de la log-loss: $0.6282$ y $0.6270$, frente a $0.5938$ del modelo verdadero, que es la cota inferior con estos datos. La distancia entre las dos es varianza: hay pocos datos para lo que el modelo puede aprender.
+
+### Cotas con el punto medio, y la comparación con scikit-learn
+
+La corrección es la del teorema: cuando el corte es en una variable restringida, el hijo izquierdo recibe $[\ell, m]$ y el derecho $[m, u]$ con $m$ el punto medio de los dos pesos. La celda la escribe solo para el caso creciente (el general es un ejercicio) y compara con `HistGradientBoostingClassifier(monotonic_cst=...)`, configurado lo más parecido posible: profundidad 3, 8 hojas, $\lambda = 1$ y 64 contenedores.
+
+```python run title="Cotas con el punto medio, monotonic_cst y restricciones de interacción"
+from sklearn.ensemble import HistGradientBoostingClassifier
+
+def cotas_creciente(lo, hi, wl, wr, signo):
+    assert signo >= 0, "esta versión solo cubre las restricciones crecientes"
+    if signo == 0:
+        return (lo, hi), (lo, hi)
+    m = 0.5 * (wl + wr)
+    return (lo, m), (m, hi)
+
+propio = gbdt(Xtr, ytr, mono=[1, 0, 0], cotas=cotas_creciente)
+P = dict(learning_rate=0.1, max_iter=150, max_depth=3, max_leaf_nodes=8, min_samples_leaf=1, l2_regularization=1.0,
+         max_bins=64, early_stopping=False, random_state=0)
+hgb_libre = HistGradientBoostingClassifier(**P).fit(Xtr, ytr)
+hgb_mono = HistGradientBoostingClassifier(monotonic_cst=[1, 0, 0], **P).fit(Xtr, ytr)
+margen = lambda m: m.decision_function
+for nombre, f in [("propio, punto medio", propio), ("HistGB sin restricción", margen(hgb_libre)), ("HistGB monotonic_cst", margen(hgb_mono))]:
+    print(f"{nombre:23s} validación {logloss(yva, f(Xva)):.4f}   tramos que bajan: {tramos_que_bajan(f, filas, 0, malla)}")
+
+def interaccion_max(f, filas, ing=(15, 60), edad=(30, 60)):
+    """max |F(i1,e1) - F(i1,e0) - F(i0,e1) + F(i0,e0)|: es 0 si F no tiene interacción entre ingresos y edad."""
+    Z = np.repeat(filas, 4, axis=0)
+    Z[:, 0] = np.tile([ing[0], ing[1], ing[0], ing[1]], len(filas))
+    Z[:, 2] = np.tile([edad[0], edad[0], edad[1], edad[1]], len(filas))
+    F = f(Z).reshape(-1, 4)
+    return float(np.abs(F[:, 3] - F[:, 2] - F[:, 1] + F[:, 0]).max())
+
+print()
+hgb_aditivo = HistGradientBoostingClassifier(interaction_cst=[[0], [1], [2]], **P).fit(Xtr, ytr)
+for nombre, f in [("libre", libre), ("[[0, 1], [2]]", gbdt(Xtr, ytr, inter=[[0, 1], [2]])),
+                  ("aditivo [[0], [1], [2]]", gbdt(Xtr, ytr, inter=[[0], [1], [2]])), ("HistGB aditivo", margen(hgb_aditivo))]:
+    print(f"{nombre:23s} validación {logloss(yva, f(Xva)):.4f}   interacción ingresos-edad: {interaccion_max(f, filas[:50]):.1e}")
+```
+
+Con las cotas del punto medio, ninguno de los 19 800 tramos baja, y la log-loss de validación mejora hasta $0.6258$: la restricción es cierta y quita varianza. `HistGradientBoostingClassifier` sin restricción baja en 2127 tramos y con `monotonic_cst` en ninguno, con la misma log-loss en los dos casos ($0.6330$ y $0.6337$); no coincide con la nuestra porque no es el mismo algoritmo (crece por hojas y usa su propia discretización), pero aplica la misma regla de cotas.
+
+La segunda parte mide la interacción entre ingresos y edad con la diferencia mixta $F(i_1, e_1) - F(i_1, e_0) - F(i_0, e_1) + F(i_0, e_0)$, que es cero si y solo si el efecto de los ingresos no depende de la edad entre esos valores. El modelo libre llega a $0.88$ en el margen para algún cliente: se ha inventado una interacción que el logit verdadero no tiene, porque es aditivo. Con la restricción $[[0, 1], [2]]$, que separa la edad de las otras dos, o con la aditiva, la diferencia mixta es del orden de $10^{-15}$, el error de redondeo, como predice el teorema de descomposición; y la validación mejora a $0.6172$ y $0.6227$. HistGB con `interaction_cst` aditiva da $0.6224$. Las dos restricciones son ciertas en este modelo y por eso ayudan; la diferencia entre ellas sale de una sola muestra y no conviene leer más en ella.
+
+### DART desde cero
+
+La tercera celda implementa el algoritmo 1 de Rashmi y Gilad-Bachrach con pérdida cuadrática sobre el Friedman 1 del interactivo, reutilizando los árboles de Newton de la primera celda (con hessiana 1, son árboles de mínimos cuadrados). Para no recalcular el modelo entero en cada ronda, guarda la predicción de cada árbol sin su peso y combina las filas con un producto matricial.
+
+```python run title="DART frente a MART"
+def friedman(n, semilla):
+    r = np.random.default_rng(semilla)
+    X = r.uniform(size=(n, 10))
+    y = 10 * np.sin(np.pi * X[:, 0] * X[:, 1]) + 20 * (X[:, 2] - 0.5) ** 2 + 10 * X[:, 3] + 5 * X[:, 4] + r.normal(size=n)
+    return X, y
+
+def boosting(X, y, Xp, yp, T=150, p=0.0, eta=1.0, semilla=0, prof=3):
+    """p = 0: MART con tasa eta. p > 0: DART (algoritmo 1 del artículo, sin tasa)."""
+    r = np.random.default_rng(semilla)
+    E = cortes(X, 32)
+    Bn = discretizar(X, E)
+    P, Pp = np.zeros((T, len(y))), np.zeros((T, len(yp)))   # predicción de cada árbol sin su peso
+    w, ecm = np.zeros(T), []
+    for t in range(T):
+        caidos = np.zeros(t, bool)
+        if p > 0 and t > 0:
+            caidos = r.uniform(size=t) < p
+            if not caidos.any():
+                caidos[r.integers(t)] = True               # «binomial más uno»: al menos un árbol fuera
+        F = y.mean() + w[:t][~caidos] @ P[:t][~caidos]     # el modelo sin los descartados
+        nodos = arbol(Bn, E, F - y, np.ones(len(y)), prof)
+        P[t], Pp[t] = evaluar(nodos, X), evaluar(nodos, Xp)
+        k = caidos.sum()
+        if p > 0:
+            w[:t][caidos] *= k / (k + 1)                   # los k descartados se encogen
+            w[t] = 1.0 if t == 0 else 1 / (k + 1)          # y el nuevo entra con el peso de cada uno
+        else:
+            w[t] = eta
+        ecm.append(np.mean((yp - y.mean() - w[:t + 1] @ Pp[:t + 1]) ** 2))
+    contrib = np.abs(w[:, None] * Pp).mean(axis=1)          # E_x |w_t f_t(x)| en los datos de prueba
+    return np.array(ecm), contrib
+
+def informe(nombre, e, c):
+    print(f"{nombre:16s} mejor ECM de prueba {e.min():.3f} ({e.argmin() + 1:3d} árboles), con 150: {e[-1]:.3f};"
+          f"  contribución del árbol 1 / la del 100: {c[0] / c[99]:.3g}")
+
+X, y = friedman(500, 11)
+Xp, yp = friedman(2000, 12)
+for nombre, kw in [("MART, eta = 1", dict(eta=1.0)), ("MART, eta = 0.1", dict(eta=0.1))]:
+    informe(nombre, *boosting(X, y, Xp, yp, **kw))
+```
+
+Y ahora DART, con la misma función y una probabilidad de descarte $p = 0.1$:
+
+```python run title="DART con p = 0.1"
+informe("DART, p = 0.1", *boosting(X, y, Xp, yp, p=0.1))
+```
+
+Los tres perfiles de contribución son los del artículo. En MART sin encogimiento, el primer árbol aporta 183 veces más que el árbol 100, y el mejor error de prueba ($5.441$) llega con solo 6 árboles: los siguientes se especializan en unas pocas filas y empeoran la prueba. Con $\eta = 0.1$, el cociente baja a $29.6$ y el error a $2.238$, todavía mejorando a los 146 árboles. Con DART el cociente es $0.783$: el primer árbol acaba aportando **menos** que el centésimo, porque cada vez que lo descartan su peso se multiplica por $k/(k + 1)$. El perfil es plano, como prometía el método.
+
+El error de prueba de DART, $2.679$ en su mejor punto, mejora mucho a MART sin encogimiento, pero no a MART con $\eta = 0.1$. Y su mejor punto llega a los 39 árboles; con 150 sube a $2.969$: DART también sobreajusta, y como el modelo cambia de forma aleatoria al añadir árboles, su curva de prueba no es tan útil para parar como la de MART. En este conjunto de 500 filas, el encogimiento es mejor remedio contra la sobreespecialización que el descarte; en el interactivo puedes mover $p$ y la tasa de MART para ver cuánto depende de ellas esa conclusión.
+
+### La tasa y el número de árboles
+
+La última celda del navegador comprueba la heurística $T^* \approx s^*/\eta$ con el `GradientBoostingRegressor` de scikit-learn (árboles de profundidad 3) sobre el Friedman 1: entrena con cuatro tasas hasta el mismo «tiempo» $\eta t = 8$ y compara el error de entrenamiento en los mismos tiempos, y el número de árboles que necesita cada tasa para bajar de un error de validación de $2.8$.
+
+```python run title="Con eta pequeña, el modelo depende de eta·t"
+from sklearn.datasets import make_friedman1
+from sklearn.ensemble import GradientBoostingRegressor
+
+X, y = make_friedman1(1600, noise=1.0, random_state=0)
+Xtr, ytr, Xva, yva = X[:600], y[:600], X[600:], y[600:]
+print("  eta  árboles   ECM de entrenamiento con eta·t = 1, 2, 4, 8    árboles hasta ECM de validación < 2.8   eta·t")
+for eta in (0.4, 0.1, 0.05, 0.025):
+    T = int(round(8 / eta))
+    m = GradientBoostingRegressor(learning_rate=eta, n_estimators=T, max_depth=3, random_state=0).fit(Xtr, ytr)
+    tr = np.array([np.mean((ytr - p) ** 2) for p in m.staged_predict(Xtr)])
+    va = np.array([np.mean((yva - p) ** 2) for p in m.staged_predict(Xva)])
+    t_u = int(np.argmax(va < 2.8)) + 1 if (va < 2.8).any() else None
+    print(f"{eta:5.3f} {T:6d}     " + "  ".join(f"{tr[int(round(s / eta)) - 1]:6.3f}" for s in (1, 2, 4, 8))
+          + (f"                {t_u:5d}                        {eta * t_u:5.2f}" if t_u else "                no llega"))
+```
+
+Con $\eta = 0.1$, $0.05$ y $0.025$, el error de entrenamiento en el mismo tiempo $\eta t$ es casi el mismo (en $\eta t = 8$: $0.824$, $0.832$ y $0.861$), aunque el número de árboles va de 80 a 320; con $\eta = 0.4$ la trayectoria es otra ($1.146$ en $\eta t = 8$), y en 20 árboles nunca baja del umbral de validación. El número de árboles para llegar a un error de validación de $2.8$ escala como $1/\eta$: 69, 133 y 267, con $\eta t$ entre $6.65$ y $6.90$. Dividir $\eta$ por dos multiplica los árboles por dos; es la regla que usa el ejercicio de la tasa.
+
+## Benchmark justo en tu máquina
+
+Comparar librerías es fácil de hacer mal. Un benchmark justo necesita cuatro cosas: el **mismo protocolo** para todas (mismas particiones, misma métrica, misma forma de elegir el número de árboles), el **mismo presupuesto de ajuste** (mismo número de ensayos y espacios de búsqueda equivalentes), **datos de evaluación que no intervengan en ninguna elección** (<Ref to="m11.nested-cross-validation">CV anidada</Ref>) y **varias semillas** con su intervalo, porque la diferencia entre dos librerías bien ajustadas suele ser del orden del ruido. Y es un experimento de software, así que también necesita versiones fijadas (<Ref to="m00.dependency-resolution-locking">un entorno con dependencias bloqueadas</Ref>) y una <Ref to="m00.seeding-strategy">estrategia de semillas</Ref> explícita.
+
+La celda siguiente se ejecuta en tu máquina con las librerías reales. Compara las cuatro librerías en tres conjuntos de OpenML elegidos para tirar de decisiones de diseño distintas: **credit-g** (1000 filas, 13 categóricas de pocos niveles: el pequeño), **Amazon Employee Access** (32 769 filas, 9 categóricas con hasta 7518 niveles: el de categóricas) y **Higgs** (98 050 filas, 28 numéricas: el grande). El protocolo:
+
+- **CV externa**: 3 pliegues estratificados, repetidos con 5 semillas. Cada pliegue de prueba solo se usa para medir.
+- **Ajuste interno**: dentro de cada pliegue de entrenamiento, una retención del 20 % para la parada temprana y para elegir el ensayo; 30 ensayos de Optuna (TPE) por librería y pliegue con espacios equivalentes (tasa, complejidad, hoja mínima, filas, columnas, $\lambda$). Si no tienes Optuna, la celda usa búsqueda aleatoria con el mismo presupuesto; instálalo con `python -m pip install optuna`.
+- **Reentrenamiento**: con los hiperparámetros elegidos y todo el pliegue de entrenamiento, con el número de árboles de la parada escalado por $1/0.8$ (hay un 25 % más de datos).
+- **Categóricas**: nativas en XGBoost (`enable_categorical`), LightGBM y CatBoost; en HistGB, que admite como mucho 255 niveles, las de más niveles pasan por `TargetEncoder` de scikit-learn, que usa cross-fitting para no filtrar la etiqueta.
+- **Informe**: log-loss y AUC de la prueba externa, con un intervalo $t$ al 95 % entre las medias de las 5 semillas, el optimismo de la validación interna, los valores por defecto de cada librería con los mismos pliegues y los tiempos en CPU y GPU con parámetros fijos.
+
+El benchmark completo tarda horas: déjalo corriendo. Para verificar la celda se ejecutó una versión corta (variable de entorno `ORYON_VERIFY_SHORT=1`: 4 ensayos, 2 pliegues, una semilla y Higgs reducido a 20 000 filas en la comparación; los tiempos usan Higgs entero), y los números que comenta el texto son de esa ejecución; con tan pocos ensayos son una prueba de que el código funciona, no un resultado.
+
+```python run runtime=local title="Benchmark de GBDT: cuatro librerías, tres conjuntos, CV anidada"
+import os, time, json, warnings, tempfile
+import numpy as np
+import pandas as pd
+import xgboost as xgb
+import lightgbm as lgb
+import catboost as cb
+from scipy import stats
+from sklearn.datasets import fetch_openml
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import log_loss, roc_auc_score
+from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.preprocessing import TargetEncoder
+warnings.filterwarnings("ignore")
+try:
+    import optuna
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
+except ImportError:                                  # python -m pip install optuna
+    optuna = None
+
+CORTO = os.environ.get("ORYON_VERIFY_SHORT") == "1"  # ejecución corta de verificación
+ENSAYOS, PLIEGUES, SEMILLAS, RONDAS = (4, 2, 1, 600) if CORTO else (30, 3, 5, 5000)
+HILOS = 4 if CORTO else os.cpu_count()
+print("versiones:", "xgboost", xgb.__version__, "| lightgbm", lgb.__version__, "| catboost", cb.__version__,
+      "| optuna", optuna.__version__ if optuna else "no instalado: búsqueda aleatoria con el mismo presupuesto")
+print(f"presupuesto: {ENSAYOS} ensayos por librería y pliegue, {PLIEGUES} pliegues externos x {SEMILLAS} semillas" + (" (CORTO)" if CORTO else ""))
+
+def cargar(data_id, n_max=None):
+    d = fetch_openml(data_id=data_id, as_frame=True, parser="liac-arff")
+    X, y = d.data.copy(), d.target.astype(str)
+    y = (y == sorted(y.unique())[-1]).astype(int).to_numpy()   # clase positiva: la última en orden alfabético
+    for c in X.columns:
+        if data_id == 4135 or not pd.api.types.is_numeric_dtype(X[c]):
+            X[c] = X[c].astype(str).astype("category")
+        else:
+            X[c] = X[c].astype(float)
+    if n_max and len(y) > n_max:
+        idx = np.random.default_rng(0).choice(len(y), n_max, replace=False)
+        X, y = X.iloc[idx].reset_index(drop=True), y[idx]
+    return X, y
+
+DATOS = {"credit-g (pequeño)": cargar(31), "Amazon (categóricas)": cargar(4135), "Higgs (grande)": cargar(23512, 20000 if CORTO else None)}
+for k, (X, y) in DATOS.items():
+    cats = [c for c in X if str(X[c].dtype) == "category"]
+    print(f"{k:22s} filas {len(y):6d}  variables {X.shape[1]:3d}  categóricas {len(cats):2d}"
+          f"  niveles máx {max([X[c].nunique() for c in cats], default=0):5d}  fracción y=1 {y.mean():.3f}")
+
+# --- espacios de búsqueda: el mismo tipo de mando en las cuatro librerías ------------------------------
+def espacio(lib, t):
+    p = {"lr": t.suggest_float("lr", 0.01, 0.3, log=True), "fil": t.suggest_float("fil", 0.5, 1.0),
+         "l2": t.suggest_float("l2", 1e-3, 100, log=True)}
+    if lib == "XGBoost":
+        p |= {"max_depth": t.suggest_int("max_depth", 2, 10), "min_child_weight": t.suggest_float("mcw", 0.1, 100, log=True),
+              "col": t.suggest_float("col", 0.5, 1.0)}
+    elif lib == "LightGBM":
+        p |= {"num_leaves": t.suggest_int("num_leaves", 4, 256, log=True), "min_data_in_leaf": t.suggest_int("mdl", 2, 200, log=True),
+              "col": t.suggest_float("col", 0.5, 1.0)}
+    elif lib == "CatBoost":
+        p |= {"depth": t.suggest_int("depth", 3, 10), "col": t.suggest_float("col", 0.5, 1.0)}
+    else:
+        p |= {"max_leaf_nodes": t.suggest_int("max_leaf_nodes", 4, 256, log=True), "min_samples_leaf": t.suggest_int("msl", 2, 200, log=True),
+              "col": t.suggest_float("col", 0.5, 1.0)}
+    return p
+
+class EnsayoAleatorio:                                # la misma interfaz que optuna.Trial, con muestreo uniforme
+    def __init__(self, rng):
+        self.r, self.user_attrs, self.valores = rng, {}, {}
+    def set_user_attr(self, k, v):
+        self.user_attrs[k] = v
+    def suggest_float(self, n, a, b, log=False):
+        v = float(np.exp(self.r.uniform(np.log(a), np.log(b)))) if log else float(self.r.uniform(a, b))
+        self.valores[n] = v
+        return v
+    def suggest_int(self, n, a, b, log=False):
+        v = int(round(float(np.exp(self.r.uniform(np.log(a), np.log(b)))) if log else float(self.r.uniform(a, b))))
+        self.valores[n] = v
+        return v
+
+class optuna_fijo:                                    # devuelve valores ya elegidos (como optuna.trial.FixedTrial)
+    def __init__(self, v): self.v = v
+    def suggest_float(self, n, *a, **k): return self.v[n]
+    def suggest_int(self, n, *a, **k): return self.v[n]
+
+def preparar_hgb(Xa, ya, otros, semilla):
+    """HistGB admite como mucho 255 niveles por categórica: las de más niveles van con TargetEncoder (cross-fitting)."""
+    altas = [c for c in Xa if str(Xa[c].dtype) == "category" and Xa[c].nunique() > 250]
+    if not altas:
+        return Xa, otros
+    te = TargetEncoder(target_type="binary", random_state=semilla)
+    A = Xa.copy()
+    A[altas] = te.fit_transform(Xa[altas].astype(str), ya)             # cross-fitting: sin fuga en entrenamiento
+    out = []
+    for O in otros:
+        B = O.copy()
+        B[altas] = te.transform(O[altas].astype(str))
+        out.append(B)
+    return A, out
+
+def entrenar(lib, p, Xf, yf, Xv, yv, semilla, rondas=RONDAS, dispositivo="cpu", parada=True):
+    """Entrena con parada temprana sobre (Xv, yv); devuelve el modelo, el número de árboles y una función de predicción."""
+    cats = [c for c in Xf if str(Xf[c].dtype) == "category"]
+    if lib == "XGBoost":
+        m = xgb.XGBClassifier(n_estimators=rondas, learning_rate=p["lr"], max_depth=p["max_depth"], min_child_weight=p["min_child_weight"],
+                              subsample=p["fil"], colsample_bytree=p["col"], reg_lambda=p["l2"], tree_method="hist",
+                              enable_categorical=True, max_cat_to_onehot=1, early_stopping_rounds=50 if parada else None,
+                              n_jobs=HILOS, random_state=semilla, device=dispositivo, eval_metric="logloss")
+        m.fit(Xf, yf, eval_set=[(Xv, yv)], verbose=False)
+        n = m.best_iteration + 1 if parada else rondas
+        return n, lambda Z: m.predict_proba(Z, iteration_range=(0, n))[:, 1]
+    if lib == "LightGBM":
+        m = lgb.LGBMClassifier(n_estimators=rondas, learning_rate=p["lr"], num_leaves=p["num_leaves"], min_child_samples=p["min_data_in_leaf"],
+                               subsample=p["fil"], subsample_freq=1, colsample_bytree=p["col"], reg_lambda=p["l2"],
+                               n_jobs=HILOS, random_state=semilla, verbose=-1, device_type=dispositivo)
+        m.fit(Xf, yf, eval_set=[(Xv, yv)], callbacks=[lgb.early_stopping(50, verbose=False)] if parada else [])
+        n = m.best_iteration_ if parada and m.best_iteration_ else rondas
+        return n, lambda Z: m.predict_proba(Z, num_iteration=n)[:, 1]
+    if lib == "CatBoost":
+        gpu = dispositivo != "cpu"
+        m = cb.CatBoostClassifier(iterations=rondas, learning_rate=p["lr"], depth=p["depth"], l2_leaf_reg=p["l2"],
+                                  bootstrap_type="Bernoulli", subsample=p["fil"], rsm=None if gpu else p["col"],
+                                  od_type="Iter" if parada else None, od_wait=50 if parada else None, use_best_model=parada,
+                                  random_seed=semilla, thread_count=HILOS, verbose=0, task_type="GPU" if gpu else "CPU",
+                                  allow_writing_files=False, train_dir=tempfile.gettempdir())
+        m.fit(Xf, yf, cat_features=cats, eval_set=(Xv, yv))
+        n = m.get_best_iteration() + 1 if parada else rondas
+        return n, lambda Z: m.predict_proba(Z)[:, 1]
+    Xf2, (Xv2,) = preparar_hgb(Xf, yf, [Xv], semilla)
+    m = HistGradientBoostingClassifier(learning_rate=p["lr"], max_iter=rondas, max_leaf_nodes=p["max_leaf_nodes"],
+                                       min_samples_leaf=p["min_samples_leaf"], l2_regularization=p["l2"], max_features=p["col"],
+                                       categorical_features="from_dtype", early_stopping=False, random_state=semilla)
+    m.fit(Xf2, yf)
+    perd = [log_loss(yv, q[:, 1]) for q in m.staged_predict_proba(Xv2)] if parada else None
+    n = int(np.argmin(perd)) + 1 if parada else rondas
+    # HistGB no tiene parada con un conjunto externo: se entrena hasta el máximo y se corta en la mejor iteración
+    def pred(Z):
+        _, (Z2,) = preparar_hgb(Xf, yf, [Z], semilla)
+        for i, q in enumerate(m.staged_predict_proba(Z2), 1):
+            if i == n:
+                return q[:, 1]
+    return n, pred
+
+def ajustar(lib, Xa, ya, semilla):
+    """Validación interna por retención: 80 % para entrenar, 20 % para la parada temprana y para elegir el ensayo."""
+    Xf, Xv, yf, yv = train_test_split(Xa, ya, test_size=0.2, random_state=semilla, stratify=ya)
+    def objetivo(t):
+        p = espacio(lib, t)
+        n, pred = entrenar(lib, p, Xf, yf, Xv, yv, semilla)
+        t.set_user_attr("n", n)
+        return log_loss(yv, pred(Xv))
+    if optuna:
+        est = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=semilla))
+        est.optimize(objetivo, n_trials=ENSAYOS)
+        mejor = est.best_trial
+        return espacio(lib, optuna.trial.FixedTrial(mejor.params)), mejor.user_attrs["n"], mejor.value
+    r, res = np.random.default_rng(semilla), []
+    for _ in range(ENSAYOS):
+        t = EnsayoAleatorio(r)
+        v = objetivo(t)
+        res.append((v, espacio(lib, optuna_fijo(t.valores)), t.user_attrs["n"]))
+    v, p, n = min(res, key=lambda z: z[0])
+    return p, n, v
+
+LIBS = ["XGBoost", "LightGBM", "CatBoost", "HistGB"]
+filas = []
+for nombre, (X, y) in DATOS.items():
+    for s in range(SEMILLAS):
+        for k, (itr, ite) in enumerate(StratifiedKFold(PLIEGUES, shuffle=True, random_state=s).split(X, y)):
+            Xa, Xt, ya, yt = X.iloc[itr], X.iloc[ite], y[itr], y[ite]
+            for lib in LIBS:
+                t0 = time.perf_counter()
+                p, n, vint = ajustar(lib, Xa, ya, s)
+                t_aj = time.perf_counter() - t0
+                # reentrenar con todo el pliegue de entrenamiento, con los árboles de la parada escalados por 1/0.8
+                nf = max(1, int(round(n / 0.8)))
+                t0 = time.perf_counter()
+                _, pred = entrenar(lib, p, Xa, ya, Xa.iloc[:1], ya[:1], s, rondas=nf, parada=False)
+                t_fin = time.perf_counter() - t0
+                q = np.clip(pred(Xt), 1e-7, 1 - 1e-7)
+                filas.append(dict(datos=nombre, lib=lib, semilla=s, pliegue=k, logloss=log_loss(yt, q), auc=roc_auc_score(yt, q),
+                                  interna=vint, arboles=nf, seg_ajuste=t_aj, seg_final=t_fin))
+            print(f"{nombre:22s} semilla {s} pliegue {k}: " + "  ".join(f"{f['lib']} {f['logloss']:.4f}" for f in filas[-4:]), flush=True)
+
+R = pd.DataFrame(filas)
+def intervalo(v):
+    v = np.asarray(v)
+    if len(v) < 2:
+        return f"{v.mean():.4f}"
+    h = stats.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
+    return f"{v.mean():.4f} ± {h:.4f}"
+print("\nlog-loss de prueba externa (media de cada semilla sobre sus pliegues; intervalo t al 95 % entre semillas)")
+por_semilla = R.groupby(["datos", "lib", "semilla"])[["logloss", "auc", "interna", "arboles", "seg_ajuste"]].mean().reset_index()
+for nombre in DATOS:
+    for lib in LIBS:
+        r = por_semilla[(por_semilla.datos == nombre) & (por_semilla.lib == lib)]
+        print(f"{nombre:22s} {lib:9s} log-loss {intervalo(r.logloss):18s} AUC {r.auc.mean():.4f}  interna {r.interna.mean():.4f}"
+              f"  árboles {r.arboles.mean():6.0f}  ajuste {r.seg_ajuste.mean():6.1f} s")
+print("\noptimismo de la validación interna (interna − externa, media):",
+      {lib: round(float((R[R.lib == lib].interna - R[R.lib == lib].logloss).mean()), 4) for lib in LIBS})
+
+# --- valores por defecto, sin ajuste ni parada temprana, con el mismo protocolo externo ------------------------
+print("\nvalores por defecto de cada librería (mismos pliegues externos, semilla 0)")
+for nombre, (X, y) in DATOS.items():
+    out = []
+    for itr, ite in StratifiedKFold(PLIEGUES, shuffle=True, random_state=0).split(X, y):
+        Xa, Xt, ya, yt = X.iloc[itr], X.iloc[ite], y[itr], y[ite]
+        cats = [c for c in Xa if str(Xa[c].dtype) == "category"]
+        mods = {"XGBoost": xgb.XGBClassifier(enable_categorical=True, n_jobs=HILOS, random_state=0).fit(Xa, ya),
+                "LightGBM": lgb.LGBMClassifier(n_jobs=HILOS, random_state=0, verbose=-1).fit(Xa, ya),
+                "CatBoost": cb.CatBoostClassifier(verbose=0, random_seed=0, thread_count=HILOS, allow_writing_files=False).fit(Xa, ya, cat_features=cats)}
+        Xa2, (Xt2,) = preparar_hgb(Xa, ya, [Xt], 0)
+        mods["HistGB"] = HistGradientBoostingClassifier(categorical_features="from_dtype", random_state=0).fit(Xa2, ya)
+        out.append({k: log_loss(yt, np.clip(m.predict_proba(Xt2 if k == "HistGB" else Xt)[:, 1], 1e-7, 1 - 1e-7)) for k, m in mods.items()})
+    print(f"{nombre:22s} " + "  ".join(f"{k} {np.mean([o[k] for o in out]):.4f}" for k in LIBS))
+
+# --- tiempos en CPU y en GPU con parámetros fijos: 300 árboles de unas 64 hojas en Higgs ----------------------
+X, y = cargar(23512)                                  # Higgs entero, también en la ejecución corta
+Xf, Xv, yf, yv = train_test_split(X, y, test_size=0.2, random_state=0, stratify=y)
+fijos = {"XGBoost": {"lr": 0.1, "fil": 1.0, "l2": 1.0, "max_depth": 6, "min_child_weight": 1.0, "col": 1.0},
+         "LightGBM": {"lr": 0.1, "fil": 1.0, "l2": 1.0, "num_leaves": 64, "min_data_in_leaf": 20, "col": 1.0},
+         "CatBoost": {"lr": 0.1, "fil": 1.0, "l2": 1.0, "depth": 6, "col": 1.0},
+         "HistGB": {"lr": 0.1, "fil": 1.0, "l2": 1.0, "max_leaf_nodes": 64, "min_samples_leaf": 20, "col": 1.0}}
+tiempos = []
+print(f"\ntiempo de entrenar 300 árboles con {len(yf)} filas de Higgs ({HILOS} hilos de CPU)")
+for lib in LIBS:
+    fila = {"lib": lib}
+    for disp in ["cpu", "cuda"]:
+        if lib == "HistGB" and disp == "cuda":
+            fila["gpu"] = None
+            continue
+        try:
+            entrenar(lib, fijos[lib], Xf.iloc[:2000], yf[:2000], Xv, yv, 0, rondas=10, dispositivo=disp, parada=False)   # calentamiento
+            t0 = time.perf_counter()
+            _, pred = entrenar(lib, fijos[lib], Xf, yf, Xv, yv, 0, rondas=300, dispositivo=disp, parada=False)
+            fila["gpu" if disp == "cuda" else "cpu"] = round(time.perf_counter() - t0, 2)
+            print(f"  {lib:9s} {disp:4s} {time.perf_counter() - t0:6.2f} s   log-loss de validación {log_loss(yv, pred(Xv)):.4f}")
+        except Exception as e:
+            fila["gpu"] = None
+            print(f"  {lib:9s} {disp:4s} no disponible: {str(e).splitlines()[0][:90]}")
+    tiempos.append(fila)
+print(json.dumps({"rows": len(yf), "trees": 300, "threads": HILOS, "times": tiempos}, ensure_ascii=False))
+```
+
+En la ejecución corta, el Python de verificación no tenía Optuna, así que el ajuste fue una búsqueda aleatoria de 4 ensayos, con 2 pliegues y una semilla: no hay intervalos, y ninguna diferencia pequeña significa nada. Aun así, salen cuatro cosas que el benchmark completo debería confirmar y que se explican con las lecciones anteriores.
+
+**Amazon separa a CatBoost.** Su log-loss de prueba es $0.1515$ (AUC $0.8655$), frente a entre $0.1678$ y $0.1735$ de las otras tres (AUC alrededor de $0.82$). Es el conjunto de categóricas de alta cardinalidad, donde los <Ref to="m11.ordered-target-statistics">estadísticos ordenados</Ref> y las combinaciones de categóricas de CatBoost aprovechan información que la partición por gradiente sobreajusta, como viste en la lección anterior. En Higgs, todo numérico, las cuatro quedan entre $0.5601$ y $0.5649$: sin categóricas, los diseños convergen.
+
+**Los valores por defecto pueden ser desastrosos o excelentes.** XGBoost por defecto da $0.6297$ en credit-g (ajustado, $0.4848$) y $0.3380$ en Amazon, el doble que ajustado ($0.1678$): $\eta = 0.3$ y profundidad 6 con 500 filas de entrenamiento, o con categóricas de miles de niveles partidas por gradiente, sobreajustan sin freno. CatBoost por defecto da $0.4881$ en credit-g, mejor que su versión «ajustada» ($0.5213$), y los mismos $0.1515$ en Amazon. Los valores por defecto de CatBoost (árboles simétricos, 1000 iteraciones con una tasa elegida según los datos) son famosos por funcionar bien sin tocar nada, y este resultado lo refleja.
+
+**Un ajuste con muy poco presupuesto puede ser peor que no ajustar.** En Higgs, LightGBM, CatBoost e HistGB por defecto ($0.5593$, $0.5564$ y $0.5589$) mejoran a sus versiones con 4 ensayos aleatorios. Con tan pocos ensayos, es fácil que ninguno caiga en una zona buena del espacio. Por eso el laboratorio completo usa 30 ensayos, y por eso conviene incluir los valores por defecto como primer ensayo de cualquier búsqueda (en Optuna, con `study.enqueue_trial`).
+
+**La GPU ayuda, pero no a esta escala.** Con las 78 440 filas de entrenamiento de Higgs y 300 árboles, la GPU acelera a XGBoost en un factor de $1.7$ y a CatBoost en un factor de $2$, y el LightGBM de pip no trae soporte de CUDA (hay que compilarlo). Son tiempos medidos una vez en una máquina compartida: tómalos como orden de magnitud. Con conjuntos de este tamaño, el coste del ajuste lo dominan el número de ensayos y la librería (CatBoost e HistGB son los más lentos por ensayo en la tabla), no el dispositivo.
+
+Cuando ejecutes la versión completa, fíjate en tres cosas: si los intervalos de las cuatro librerías se solapan en Higgs y en credit-g (es lo esperable), si la ventaja de CatBoost en Amazon se mantiene con 30 ensayos, y cuánto optimismo tiene la validación interna frente a la prueba externa.
+
+## Errores típicos
+
+<Warning title="Comparar librerías con sus valores por defecto">
+Los valores por defecto no son comparables: XGBoost usa $\eta = 0.3$ y árboles de profundidad 6 por niveles; LightGBM, $\eta = 0.1$ y 31 hojas por hojas sin límite de profundidad; CatBoost, 1000 árboles simétricos de profundidad 6 con una tasa que elige según los datos; HistGB activa la parada temprana solo si hay más de 10 000 filas. Una tabla de «librería por defecto contra librería por defecto» mide esas elecciones, no las librerías. Iguala el protocolo y el presupuesto de ajuste, y repite con varias semillas.
+</Warning>
+
+<Warning title="Ajustar la tasa y el número de árboles como dos ejes">
+Con parada temprana, el número de árboles es casi $s^*/\eta$: una rejilla de tasas por número de árboles gasta la mayoría de sus puntos en combinaciones que paran demasiado pronto o que nunca llegan al óptimo. Fija $\eta$, deja que la parada elija los árboles con un máximo holgado y, si bajas $\eta$ al final, sube el máximo en la misma proporción.
+</Warning>
+
+<Warning title="Usar el mismo conjunto para la parada temprana y para informar">
+La parada temprana elige el número de árboles que minimiza la pérdida de un conjunto, así que esa pérdida, en ese conjunto, es optimista; si además eliges los hiperparámetros con ella, más aún. En la rejilla de Higgs, el mínimo de 864 evaluaciones con ruido de semilla queda por debajo de lo que da la misma configuración con otras semillas. Informa con datos que no hayan intervenido en ninguna elección: un conjunto de prueba aparte o la CV externa de una CV anidada.
+</Warning>
+
+<Warning title="Imponer monotonía sin conocimiento del dominio">
+Una restricción monotónica es una hipótesis fuerte: vale para todos los valores de las demás variables. Si el efecto real no es monótono (la edad en el modelo de crédito, el precio frente a la demanda cuando hay efectos de señal, una dosis frente a la respuesta con toxicidad), la restricción introduce un sesgo que ningún volumen de datos corrige. Imponla cuando la exijan la lógica del problema o la regulación, y comprueba con datos de validación que no empeora el error de forma apreciable; si lo empeora mucho, la hipótesis es falsa o hay una variable de confusión.
+</Warning>
+
+<Warning title="Creer que el veto local garantiza la monotonía">
+Vetar los cortes locales con $w_L > w_R$ no basta: los cortes posteriores en otras variables pueden hacer que una hoja del subárbol izquierdo supere a una del derecho. En la primera celda, el veto deja curvas ICE que bajan; hace falta propagar cotas. Comprueba siempre la monotonía de un modelo en una malla densa por curvas ICE, no solo en la dependencia parcial, que promedia y puede esconder violaciones individuales.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="hojas-255" title="255 hojas con 5000 filas" difficulty={1} question="Tienes 5000 filas y 30 variables numéricas, y entrenas LightGBM con `num_leaves = 255` y `min_data_in_leaf = 1`, $\eta = 0.1$ y parada temprana. ¿Cuál es el riesgo principal?" options={[String.raw`Subajuste: con $\eta = 0.1$ los árboles aprenden despacio.`, "Sobreajuste severo: el crecimiento por hojas puede crear hojas de una o dos filas y ramas muy profundas, y cada árbol memoriza ruido.", "Que el entrenamiento sea extremadamente lento.", "Ninguno: la parada temprana lo compensa."]} answer={1} optionNotes={[String.raw`La tasa afecta a cuántos árboles hacen falta, no a la capacidad de cada uno: un árbol de 255 hojas tiene capacidad de sobra para 5000 filas (unas 20 filas por hoja de media, y muchas menos en las ramas profundas).`, "Correcto. Con 255 hojas por hojas y sin tamaño mínimo, el árbol puede aislar filas sueltas. La guía de LightGBM recomienda subir `min_data_in_leaf` (cientos o miles en conjuntos grandes) y acotar `max_depth` a la vez que `num_leaves`; en la rejilla de Higgs con 2000 filas, las peores configuraciones son las de 128 hojas con hojas pequeñas.", "Con 5000 filas y 255 contenedores por variable, construir los histogramas es barato; el coste no es el problema.", "La parada temprana limita el número de árboles, no lo que memoriza cada uno: si los árboles son demasiado complejos, el mejor punto de la curva de validación ya es malo, y parará con muy pocos árboles."]} explanation="La capacidad de un árbol por hojas la controlan juntos `num_leaves`, `min_data_in_leaf` (o `min_sum_hessian_in_leaf`) y `max_depth`. Con pocos datos, los tres tienen que ir en la dirección conservadora." />
+
+<Quiz id="categoricas-fuga" title="Categóricas de alta cardinalidad sin fuga" difficulty={1} question="Tienes una variable con 5000 identificadores de comercio y quieres pasarla tal cual, sin preprocesado, con una protección explícita frente a la fuga de la etiqueta. ¿Qué librería lo hace por diseño?" options={["XGBoost con `enable_categorical=True`.", "LightGBM con `categorical_feature`.", "CatBoost con `cat_features`.", "HistGradientBoosting con `categorical_features`."]} answer={2} optionNotes={["XGBoost acepta la variable y la parte ordenando los niveles por gradiente, pero ese orden se calcula con las etiquetas de las mismas filas: con pocas filas por nivel, se ajusta al ruido. No hay una protección explícita frente a la fuga.", "LightGBM la acepta y frena el sobreajuste con suavizado (`cat_smooth`, `cat_l2`) y un mínimo de filas por grupo, que regularizan pero no evitan que cada fila influya en el orden con el que se juzga a sí misma.", String.raw`Correcto. CatBoost sustituye cada nivel por estadísticos de la etiqueta **ordenados**: cada fila solo usa las etiquetas de las filas anteriores en una permutación, así que nunca la suya. Es la corrección del desplazamiento de predicción de la lección anterior.`, "HistGB admite como mucho 255 niveles por categórica (`max_bins`): con 5000 hay que codificarla antes, por ejemplo con `TargetEncoder`, que sí usa cross-fitting."]} explanation="Las tres primeras aceptan categóricas nativas, pero solo CatBoost construye su codificación con una garantía de que la etiqueta de una fila no entra en su propia representación." />
+
+<NumericExercise id="eta-arboles" title="Bajar la tasa" difficulty={2} question="Con $\eta = 0.1$, la parada temprana eligió 400 árboles. Bajas la tasa a $\eta = 0.02$ sin cambiar nada más. ¿Cuántos árboles esperas, aproximadamente, que elija ahora la parada temprana?" answer={2000} rtol={0.05} hints={["Piensa en el modelo como una trayectoria en un tiempo continuo: ¿qué cantidad determina en qué punto de esa trayectoria estás después de $t$ rondas?", String.raw`La parada se produce en un «tiempo» $s^* = \eta T^*$ que depende de los datos, no de $\eta$.`]} solution="Con $\eta$ pequeña, el modelo tras $t$ rondas depende casi solo de $s = \eta t$, y la parada temprana detiene la trayectoria en un $s^*$ fijo: $s^* \approx 0.1 \cdot 400 = 40$, así que $T^* \approx 40/0.02 = 2000$. Es una aproximación (con $\eta$ más pequeña el óptimo suele estar un poco más lejos y ser algo mejor), y la consecuencia práctica es que el máximo de árboles tiene que ser holgado: con un máximo de 1000, la parada nunca actuaría. En la rejilla de Higgs, al pasar de $\eta = 0.1$ a $0.02$, la configuración final de la receta con 2000 filas pasa de 78 a 390 árboles." commonMistakes={{ "80": String.raw`Has multiplicado por $0.02/0.1$ en lugar de dividir: con pasos más cortos hacen falta más árboles, no menos.`, "400": "La parada no elige el mismo número de árboles: con pasos cinco veces más cortos, la trayectoria tarda cinco veces más rondas en llegar al mismo punto.", "10000": String.raw`Has usado el cuadrado de la razón, $(0.1/0.02)^2 = 25$. La relación es inversamente proporcional a $\eta$, no a $\eta^2$.` }} />
+
+<NumericExercise id="min-child-weight" title="min_child_weight en filas" difficulty={2} question="XGBoost con pérdida logística y `min_child_weight = 1` (el valor por defecto). En una zona donde el modelo actual predice $p = 0.95$ para todas las filas, ¿cuántas filas necesita como mínimo una hoja para que el corte sea válido?" answer={22} rtol={1e-9} hints={["`min_child_weight` acota la suma de las hessianas de la hoja, no el número de filas.", String.raw`Con pérdida logística, la hessiana de una fila es $h = p(1 - p)$.`]} solution="Cada fila aporta $h = 0.95 \cdot 0.05 = 0.0475$, y la hoja necesita $\sum h \ge 1$: $n \ge 1/0.0475 = 21.05$, así que 22 filas. Con $p = 0.5$ bastan 4 ($h = 0.25$). El mínimo en hessiana es más exigente justo donde el modelo está más seguro, que es donde una hoja pequeña daría un peso $-G/(H + \lambda)$ más extremo." commonMistakes={{ "1": "`min_child_weight` no cuenta filas: es una suma de hessianas, y cada fila aporta mucho menos que 1.", "21": String.raw`$21 \cdot 0.0475 = 0.9975 < 1$: con 21 filas no llega. Hay que redondear hacia arriba.`, "4": String.raw`Ese es el mínimo con $p = 0.5$, donde $h = 0.25$. Con $p = 0.95$, $h$ es más de cinco veces menor.` }} />
+
+<Quiz id="veto-local" title="Por qué no basta con vetar el corte" difficulty={2} question="Un árbol de profundidad 2 con restricción creciente en los ingresos parte la raíz por ingresos con pesos $w_L = -0.2 < w_R = 0.1$, y después cada hijo se parte por la edad. Solo se vetan los cortes locales en los que $w_L > w_R$ en la variable restringida. ¿Qué puede salir mal?" options={["Nada: el corte de la raíz respeta la restricción, y los cortes por edad no afectan a los ingresos.", "Que el hijo izquierdo, al partirse por la edad, tenga una hoja de edad alta con peso $0.3$ mientras la hoja de edad alta del derecho vale $0.0$: para una persona mayor, subir los ingresos baja la predicción.", String.raw`Que los pesos de las hojas dejen de ser $-G/(H + \lambda)$.`, "Que el árbol no pueda volver a cortar por ingresos en el segundo nivel."]} answer={1} optionNotes={["Los cortes por edad no comparan los dos subárboles entre sí. La monotonía en los ingresos compara, para una edad fija, una hoja del subárbol izquierdo con una del derecho, y nada las relaciona.", String.raw`Correcto. El veto compara los pesos de dos hijos, pero las hojas finales salen de cortes posteriores que no ven el otro subárbol. Por eso hay que propagar cotas: con el punto medio $m = -0.05$, todas las hojas izquierdas quedan por debajo de $m$ y todas las derechas por encima.`, String.raw`Con el veto solo, los pesos siguen siendo los de Newton; con las cotas, se recortan. Ninguno de los dos cambia la fórmula, y eso no es lo que rompe la monotonía.`, "Podría cortar otra vez por ingresos; no es eso lo que causa el problema."]} explanation="La monotonía es una propiedad global de la función, y un criterio local en cada nodo no la garantiza. La primera celda del laboratorio lo mide: el veto local deja tramos que bajan en las curvas ICE; las cotas, ninguno." />
+
+<CodeExercise id="cotas-hijos" title="Cotas de los hijos para cualquier signo" difficulty={2} prompt="Escribe `cotas_hijos(lo, hi, wl, wr, signo)`, que recibe el intervalo $[\texttt{lo}, \texttt{hi}]$ del nodo, los pesos recortados de los dos hijos del corte elegido y el signo de la restricción de la variable del corte (`1` creciente, `-1` decreciente, `0` libre), y devuelve `((lo_izq, hi_izq), (lo_der, hi_der))`, los intervalos de los dos hijos (el izquierdo es el de los valores pequeños de la variable). Los tests la usan dentro de un GBDT de mínimos cuadrados con búsqueda exacta y comprueban la monotonía en una malla densa, en los dos sentidos." starter={`def cotas_hijos(lo, hi, wl, wr, signo):
+    # versión ingenua: los hijos heredan las cotas del padre
+    return (lo, hi), (lo, hi)`} tests={`import numpy as np
+
+def _arbol(X, g, h, prof, mono, lam=1.0):
+    nodos = []
+    def obj(Gs, Hs, ws):
+        return Gs * ws + 0.5 * (Hs + lam) * ws * ws
+    def crecer(ids, nivel, lo, hi):
+        G, H = g[ids].sum(), h[ids].sum()
+        w = float(np.clip(-G / (H + lam), lo, hi))
+        yo = len(nodos)
+        nodos.append([w, -1, 0.0, -1, -1])
+        if nivel == prof or len(ids) < 4:
+            return yo
+        mejor = None
+        for f in range(X.shape[1]):
+            o = ids[np.argsort(X[ids, f], kind="stable")]
+            xs = X[o, f]
+            GL, HL = np.cumsum(g[o])[:-1], np.cumsum(h[o])[:-1]
+            wl = np.clip(-GL / (HL + lam), lo, hi)
+            wr = np.clip(-(G - GL) / (H - HL + lam), lo, hi)
+            gan = obj(G, H, w) - obj(GL, HL, wl) - obj(G - GL, H - HL, wr)
+            ok = (xs[1:] > xs[:-1]) & (gan > 1e-12)
+            if mono[f] > 0:
+                ok &= wl <= wr
+            if mono[f] < 0:
+                ok &= wl >= wr
+            if ok.any():
+                j = int(np.argmax(np.where(ok, gan, -np.inf)))
+                if mejor is None or gan[j] > mejor[0]:
+                    mejor = (gan[j], f, 0.5 * (xs[j] + xs[j + 1]), wl[j], wr[j])
+        if mejor is None:
+            return yo
+        _, f, t, wl, wr = mejor
+        (a, b), (c, d) = cotas_hijos(lo, hi, float(wl), float(wr), mono[f])
+        izq = X[ids, f] < t
+        nodos[yo][1:3] = [f, t]
+        nodos[yo][3] = crecer(ids[izq], nivel + 1, a, b)
+        nodos[yo][4] = crecer(ids[~izq], nivel + 1, c, d)
+        return yo
+    crecer(np.arange(len(g)), 0, -np.inf, np.inf)
+    return nodos
+
+def _evaluar(nodos, Z):
+    out, pila = np.empty(len(Z)), [(0, np.arange(len(Z)))]
+    while pila:
+        k, ids = pila.pop()
+        w, f, t, l, r = nodos[k]
+        if f < 0:
+            out[ids] = w
+        else:
+            m = Z[ids, f] < t
+            pila += [(l, ids[m]), (r, ids[~m])]
+    return out
+
+def _gbdt(X, y, mono, T=25, eta=0.3):
+    F, arboles = np.full(len(y), y.mean()), []
+    for _ in range(T):
+        arboles.append(_arbol(X, F - y, np.ones(len(y)), 3, mono))
+        F += eta * _evaluar(arboles[-1], X)
+    return lambda Z: y.mean() + eta * sum(_evaluar(a, Z) for a in arboles)
+
+def _datos(signo, semilla):
+    r = np.random.default_rng(semilla)
+    X = r.uniform(0, 1, (300, 2))
+    y = signo * 1.5 * X[:, 0] + np.sin(6 * X[:, 1]) * (1 + 2 * X[:, 0]) + r.normal(0, 0.6, 300)
+    return X, y
+
+def _bajadas(modelo, signo):
+    malla = np.linspace(0, 1, 101)
+    filas = np.random.default_rng(5).uniform(0, 1, (60, 2))
+    Z = np.repeat(filas, len(malla), axis=0)
+    Z[:, 0] = np.tile(malla, len(filas))
+    M = modelo(Z).reshape(len(filas), len(malla))
+    return int((signo * np.diff(M, axis=1) < -1e-9).sum())
+
+def test_libre():
+    "Sin restricción, los dos hijos heredan las cotas del padre"
+    assert cotas_hijos(-1.0, 2.0, 0.3, 0.1, 0) == ((-1.0, 2.0), (-1.0, 2.0)), "con signo 0 no hay que tocar las cotas"
+
+def test_intervalos():
+    "Los intervalos de los hijos están dentro del del padre, no son vacíos y quedan ordenados"
+    r = np.random.default_rng(0)
+    for _ in range(200):
+        lo, hi = np.sort(r.normal(size=2) * 3)
+        wl, wr = r.uniform(lo, hi, 2)
+        for s in (1, -1):
+            (a, b), (c, d) = cotas_hijos(lo, hi, wl, wr, s)
+            assert lo <= a <= b <= hi and lo <= c <= d <= hi, f"intervalos fuera del padre o vacíos: {(a, b)}, {(c, d)}"
+            assert (b <= c) if s > 0 else (d <= a), "con signo 1 el intervalo izquierdo tiene que quedar por debajo del derecho, y con -1, por encima"
+
+def test_creciente():
+    "Con restricción creciente, el GBDT es monótono en una malla densa"
+    X, y = _datos(1, 0)
+    v = _bajadas(_gbdt(X, y, [1, 0]), 1)
+    assert v == 0, f"{v} tramos de la malla bajan: las cotas no se propagan bien"
+
+def test_decreciente():
+    "Con restricción decreciente, el GBDT es monótono en una malla densa"
+    X, y = _datos(-1, 1)
+    v = _bajadas(_gbdt(X, y, [-1, 0]), -1)
+    assert v == 0, f"{v} tramos de la malla suben con la restricción decreciente"`} solution={`def cotas_hijos(lo, hi, wl, wr, signo):
+    if signo == 0:
+        return (lo, hi), (lo, hi)
+    m = 0.5 * (wl + wr)
+    if signo > 0:
+        return (lo, m), (m, hi)       # izquierda (valores pequeños) por debajo de m
+    return (m, hi), (lo, m)           # decreciente: la izquierda por encima de m`} hints={["Repasa la demostración del teorema: ¿qué tiene que cumplir cualquier hoja del subárbol izquierdo frente a cualquiera del derecho?", String.raw`Elige un valor $m$ entre los dos pesos y reparte el intervalo del padre en dos trozos que se toquen en $m$. Con signo $-1$, el orden de los trozos se invierte.`]} />
+
+<Quiz id="interaccion-caminos" title="Qué caminos permite una restricción de interacción" difficulty={2} question="Con `interaction_constraints = [[0, 1], [1, 2]]`, la raíz de un árbol corta por $x_1$ y su hijo izquierdo corta por $x_0$. ¿En qué variables puede cortar el nieto que cuelga de ese hijo, y puede algún camino del árbol usar $x_0$ y $x_2$?" options={["En $x_0$ y $x_1$; ningún camino puede usar a la vez $x_0$ y $x_2$, aunque el árbol sí puede tener $x_0$ en una rama y $x_2$ en otra.", String.raw`En $x_0$, $x_1$ y $x_2$, porque $x_1$ está en los dos conjuntos.`, "Solo en $x_0$: cada variable se puede usar una vez por camino.", "En ninguna: tras usar dos variables, el camino está completo."]} answer={0} optionNotes={[String.raw`Correcto. Tras la raíz, $U = \{1\}$ está en los dos conjuntos y se permite $\{0, 1, 2\}$; tras cortar por $x_0$, $U = \{0, 1\}$ solo está en $\{0, 1\}$, y se permiten $x_0$ y $x_1$. La rama derecha de la raíz sí podría cortar por $x_2$: el árbol vale $\ind[x_1 < \tau]\,g(x_0, x_1) + \ind[x_1 \ge \tau]\,k(x_1, x_2)$, una suma de una función de $(x_0, x_1)$ y otra de $(x_1, x_2)$.`, String.raw`Eso vale en el hijo, donde $U = \{1\}$. En el nieto, $U = \{0, 1\}$, y $\{1, 2\}$ no lo contiene.`, "Las variables se pueden reutilizar en un camino; lo que limita la regla es qué variables pueden convivir en él.", "La regla no limita la profundidad: el camino puede seguir cortando en las variables de un conjunto que contenga a las usadas."]} explanation="La regla mira el conjunto de variables usadas en el camino y permite las de los conjuntos que lo contienen. Así, cada camino vive dentro de un único conjunto, y el modelo se descompone en una suma de funciones de cada conjunto." />
+
+<ProofExercise id="interacciones-suma" title="Un GBDT con restricciones de interacción es una suma por conjuntos" difficulty={3} statement="Sea $\mathcal{S}$ una familia de conjuntos de variables y un GBDT cuyos árboles respetan la regla de las restricciones de interacción: en un nodo cuyo camino ha usado $U$, solo se corta en variables de $\bigcup_{S \in \mathcal{S},\, U \subseteq S} S$. Entonces existen funciones $F_S$, cada una dependiente solo de $\vb{x}_S$, con $F(\vb{x}) = F_0 + \sum_{S \in \mathcal{S}} F_S(\vb{x}_S)$." setup="Demuéstralo para un árbol; el modelo es una suma de árboles. Escribe cada árbol como suma sobre sus hojas." steps={[
+  { prompt: String.raw`¿Qué propiedad tienen las variables $U_\ell$ que usa el camino de la raíz a una hoja $\ell$?`, options: [String.raw`$U_\ell \subseteq S$ para algún $S \in \mathcal{S}$. Por inducción: si $U \subseteq S$ y se corta en $f \in S'$ con $U \subseteq S'$, entonces $U \cup \{f\} \subseteq S'$.`, String.raw`$U_\ell \subseteq \bigcap_{S \in \mathcal{S}} S$: solo se pueden usar variables comunes a todos los conjuntos.`, String.raw`$U_\ell \in \mathcal{S}$: cada camino usa exactamente un conjunto entero.`], answer: 0, optionNotes: [String.raw`Correcto. La base es $U = \emptyset$, contenido en cualquier conjunto. El paso inductivo usa que la variable nueva viene de un conjunto $S'$ que ya contenía a $U$.`, "Eso sería mucho más restrictivo que la regla, que usa la unión de los conjuntos que contienen a $U$, no la intersección de todos.", "Un camino puede usar solo parte de un conjunto, o ninguna variable si el árbol es una hoja."] },
+  { prompt: String.raw`¿Cómo se escribe el árbol como suma sobre sus hojas?`, options: [String.raw`$f(\vb{x}) = \sum_\ell w_\ell\, \ind[\vb{x} \in R_\ell]$, y la indicadora de la región $R_\ell$ es un producto de indicadoras de los cortes de su camino, así que solo depende de $\vb{x}_{U_\ell}$.`, String.raw`$f(\vb{x}) = \sum_\ell w_\ell\, x_{U_\ell}$, una combinación lineal de las variables usadas.`, String.raw`$f(\vb{x}) = \max_\ell w_\ell\, \ind[\vb{x} \in R_\ell]$, porque cada punto cae en una sola hoja.`], answer: 0, optionNotes: [String.raw`Correcto. Cada región es una intersección de semiespacios del tipo $x_j < \tau$ o $x_j \ge \tau$ con $j \in U_\ell$.`, "Las hojas tienen pesos constantes; el árbol no es lineal en las variables.", String.raw`Con pesos negativos el máximo no da el valor de la hoja; y aunque cada punto cae en una sola región, la escritura útil es la suma, que es lineal en los términos.`] },
+  { prompt: String.raw`¿Cómo se construyen las $F_S$ a partir de eso?`, options: [String.raw`Se asigna cada hoja a un único conjunto $S(\ell) \supseteq U_\ell$ (por ejemplo, el primero en algún orden) y $f_S = \sum_{\ell:\, S(\ell) = S} w_\ell \ind[\vb{x} \in R_\ell]$, que solo depende de $\vb{x}_S$; se suman las $f_S$ de todos los árboles.`, String.raw`$F_S$ es la dependencia parcial del modelo en las variables de $S$.`, String.raw`Se asigna cada hoja a todos los conjuntos que contienen $U_\ell$, cada uno con su peso entero.`], answer: 0, optionNotes: [String.raw`Correcto. Cada término de $f_S$ depende de $\vb{x}_{U_\ell} \subseteq \vb{x}_S$, y como cada hoja va a un solo conjunto, la suma de las $f_S$ es exactamente el árbol. La descomposición no es única cuando los conjuntos se solapan, y no hace falta que lo sea.`, "La dependencia parcial promedia sobre las demás variables; la suma de dependencias parciales no reconstruye el modelo en general.", String.raw`Así cada hoja se contaría varias veces y la suma no sería el árbol; habría que repartir el peso, y es más sencillo asignar cada hoja a un solo conjunto.`] },
+  { prompt: String.raw`Si $x_j$ y $x_k$ no aparecen juntas en ningún $S \in \mathcal{S}$, ¿qué se sigue?`, options: [String.raw`La diferencia mixta $F(\ldots, x_j', \ldots, x_k', \ldots) - F(\ldots, x_j', \ldots, x_k, \ldots) - F(\ldots, x_j, \ldots, x_k', \ldots) + F(\ldots, x_j, \ldots, x_k, \ldots)$ es exactamente 0 para todos los valores: cada $F_S$ depende como mucho de una de las dos y se cancela.`, String.raw`Que $x_j$ y $x_k$ son independientes en los datos.`, String.raw`Que el modelo no usa ni $x_j$ ni $x_k$.`], answer: 0, optionNotes: ["Correcto. Es lo que mide la última parte de la segunda celda del laboratorio: la diferencia mixta entre ingresos y edad es del orden del error de redondeo con la restricción aditiva.", "La restricción habla del modelo, no de la distribución de los datos: las dos variables pueden estar muy correlacionadas.", "El modelo usa las dos, pero en términos distintos de la suma: no puede hacer que el efecto de una dependa del valor de la otra."] }
+]} conclusion="Cada árbol, y por tanto el modelo, es $F_0 + \sum_{S \in \mathcal{S}} F_S(\vb{x}_S)$. Con conjuntos unitarios, el GBDT es un modelo aditivo generalizado; con pares, un modelo con interacciones de orden dos, y en los dos casos cada sumando se puede dibujar entero." />
+
+<Quiz id="dart-normalizacion" title="Por qué se encogen los árboles descartados" difficulty={2} question="En una ronda de DART se descartan $k = 4$ árboles. El nuevo árbol se ajusta al modelo sin ellos. ¿Por qué entra con peso $1/5$ y los cuatro descartados se multiplican por $4/5$?" options={["Para que la suma de todos los pesos del modelo sea 1, como en una media.", String.raw`Porque el nuevo árbol aprende, aproximadamente, la aportación $D$ de los cuatro descartados; sumarlo sin más contaría $D$ dos veces, y con esos pesos la aportación total vuelve a ser $\tfrac45 D + \tfrac15 D = D$.`, "Para que el nuevo árbol pese menos que cada descartado y el modelo cambie despacio, como con una tasa de aprendizaje.", "Porque la probabilidad de descarte es $p = 1/5$."]} answer={1} optionNotes={[String.raw`Los pesos de un modelo de DART no suman 1: los árboles no descartados conservan el suyo. La normalización solo afecta a los $k$ descartados y al nuevo.`, String.raw`Correcto. Además, el nuevo árbol queda con la misma escala que cada descartado tras encogerse: $D/5$ frente a $\tfrac{D}{4}\cdot\tfrac45 = D/5$. Es lo que la documentación de XGBoost llama dar al árbol nuevo el mismo peso que a cada uno de los descartados.`, String.raw`El nuevo árbol queda con la **misma** escala que cada descartado, no menor; DART no necesita encogimiento para que el modelo cambie poco.`, String.raw`El factor depende del número de árboles descartados en esa ronda, $k$, no de $p$: con otra realización del sorteo, $k$ cambia y la normalización también.`]} explanation="Sin normalizar, cada ronda de DART se pasaría por exceso. La normalización conserva la predicción en promedio y reparte la señal entre árboles de escala parecida, que es lo que aplana el perfil de contribuciones." />
+
+<Quiz id="ganador-con-ruido" title="El ganador de la rejilla" difficulty={3} question="En el interactivo de ajuste, con 20 000 filas, la mejor de las 864 configuraciones da $0.5414$ de validación con la semilla 0. La misma configuración con las semillas 1 a 5 da entre $0.5420$ y $0.5439$. ¿Cuál es la explicación más precisa?" options={["Las semillas 1 a 5 son peores por azar; con más semillas, la media volvería a $0.5414$.", "La configuración usa `feature_fraction` $= 0.75$, así que su resultado es aleatorio; al elegir el mínimo entre 864 evaluaciones con ruido, se elige con más probabilidad una cuya semilla ha tenido suerte, y su valor sesga a la baja el error esperado de esa configuración.", "El modelo sobreajusta el entrenamiento cuando cambia la semilla.", "La parada temprana es distinta con otras semillas porque el conjunto de validación cambia."]} answer={1} optionNotes={["Al revés: la semilla 0 es la que está seleccionada. Las otras cinco son extracciones sin selección y estiman mejor el rendimiento de la configuración; la semilla 0 queda por debajo de todas ellas.", "Correcto. Es el sesgo del ganador: el mínimo de muchas estimaciones ruidosas es un estimador sesgado a la baja del mínimo de sus esperanzas. Por eso el error que se informa tiene que salir de datos y semillas que no intervinieron en la elección, y por eso diferencias de una milésima entre configuraciones estocásticas no significan nada.", "El entrenamiento es el mismo conjunto de filas; la semilla solo cambia qué columnas ve cada árbol. Y la pregunta es por el error de validación, no por el de entrenamiento.", "El conjunto de validación es el mismo en todas las ejecuciones (las mismas 10 000 filas); lo que cambia es el muestreo de columnas."]} explanation="Elegir sobre evaluaciones con ruido convierte el ruido en un sesgo optimista. Las configuraciones deterministas (sin muestreo) no tienen este problema con la semilla, pero sí con la partición de los datos." />
+
+<CodeExercise id="objetivo-expectil" title="Una pérdida que castiga quedarse corto" difficulty={2} prompt="Programa un objetivo propio para un GBDT: `asimetrica(y, F, a=3.0)` debe devolver el gradiente y la hessiana, respecto al margen `F`, de la pérdida cuadrática asimétrica $\ell(y, F) = \tfrac12 v\,(y - F)^2$ con $v = a$ si $y > F$ (el modelo se queda corto) y $v = 1$ en otro caso, fila a fila. Los tests comprueban las derivadas con diferencias finitas, que con $a = 1$ la predicción constante óptima es la media y que con $a = 3$ es el expectil $\tau = 0.75$ de los datos, el valor $m$ que cumple $\tau\sum_i (y_i - m)_+ = (1 - \tau)\sum_i (m - y_i)_+$. El óptimo constante lo calculan con iteraciones de Newton, como haría la primera hoja de un GBDT." starter={`import numpy as np
+
+def asimetrica(y, F, a=3.0):
+    # ahora mismo es la cuadrática simétrica
+    g = F - y
+    h = np.ones_like(F)
+    return g, h`} tests={`import numpy as np
+
+def _expectil(y, tau):
+    lo, hi = float(y.min()), float(y.max())
+    for _ in range(200):
+        m = 0.5 * (lo + hi)
+        if tau * np.clip(y - m, 0, None).sum() > (1 - tau) * np.clip(m - y, 0, None).sum():
+            lo = m
+        else:
+            hi = m
+    return m
+
+def _constante(y, a):
+    c = float(y.mean())
+    for _ in range(100):
+        g, h = asimetrica(y, np.full(len(y), c), a)
+        c -= g.sum() / h.sum()
+    return c
+
+def test_derivadas():
+    "g y h coinciden con las derivadas numéricas de la pérdida, a los dos lados"
+    r = np.random.default_rng(0)
+    y, F = r.normal(size=50), r.normal(size=50)
+    perdida = lambda Fv: 0.5 * np.where(y > Fv, 3.0, 1.0) * (y - Fv) ** 2
+    e = 1e-6
+    g, h = asimetrica(y, F, 3.0)
+    assert np.shape(g) == (50,) and np.shape(h) == (50,), "devuelve dos arrays con una entrada por fila"
+    gn = (perdida(F + e) - perdida(F - e)) / (2 * e)
+    assert np.allclose(g, gn, atol=1e-4), "el gradiente no coincide con la derivada de la pérdida respecto a F"
+    hn = (perdida(F + e) - 2 * perdida(F) + perdida(F - e)) / e ** 2
+    assert np.allclose(h, hn, rtol=1e-2, atol=1e-2), "la hessiana no coincide con la segunda derivada"
+
+def test_simetrica():
+    "Con a = 1 vuelve a la cuadrática: el óptimo constante es la media"
+    y = np.random.default_rng(2).exponential(1, 500)
+    assert abs(_constante(y, 1.0) - y.mean()) < 1e-9, "con a = 1 el óptimo constante debería ser la media"
+
+def test_expectil():
+    "Con a = 3, la predicción constante óptima es el expectil 0.75"
+    y = np.random.default_rng(1).lognormal(0, 1, 2000)
+    c, e = _constante(y, 3.0), _expectil(y, 0.75)
+    assert abs(c - e) < 1e-6, f"el óptimo constante es {c:.4f} y el expectil 0.75 es {e:.4f}"`} solution={`import numpy as np
+
+def asimetrica(y, F, a=3.0):
+    v = np.where(y > F, a, 1.0)       # quedarse corto (y > F) pesa a veces más
+    g = -v * (y - F)                  # derivada de v (y - F)^2 / 2 respecto a F
+    h = v                             # segunda derivada, positiva a los dos lados
+    return g, h`} hints={["Deriva respecto a $F$, no respecto a $y$: el signo del gradiente es el contrario del residuo.", String.raw`En cada lado del pliegue la pérdida es una parábola con curvatura $v$. ¿Por qué el óptimo es el expectil con $\tau/(1 - \tau) = a$?`]} />
+
+<Quiz id="benchmark-justo" title="Qué hace injusto un benchmark" difficulty={2} question="Un compañero compara XGBoost y LightGBM así: para cada librería, 50 ensayos de Optuna con parada temprana sobre un conjunto de validación, y publica la mejor log-loss de validación de cada una, con una semilla. ¿Qué es lo más grave?" options={["Que 50 ensayos son pocos.", "Que el número publicado es el mínimo de 50 valores medidos en el mismo conjunto que se usó para parar y para elegir: es optimista, y lo es de forma distinta para cada librería según cuánto varíe su resultado entre ensayos. Además, con una semilla no hay forma de saber si la diferencia supera el ruido.", "Que Optuna favorece a LightGBM.", "Que debería haber usado los valores por defecto para no sesgar la comparación."]} answer={1} optionNotes={["Con un presupuesto igual para las dos, 50 ensayos es razonable; el problema está en qué se publica, no en cuánto se busca.", String.raw`Correcto. Hay que medir en datos que no hayan intervenido en ninguna elección (CV externa o un conjunto de prueba aparte) y repetir con varias semillas o particiones, con un intervalo o un test adecuado para comparaciones con validación cruzada.`, "TPE no sabe qué librería está ajustando; puede favorecer a la que tenga un espacio de búsqueda mejor elegido, y por eso los espacios tienen que ser equivalentes, pero eso no es lo más grave aquí.", "Los valores por defecto comparan elecciones de los autores de cada librería, no las librerías: es el primer error de la lista de errores típicos."]} explanation="Un benchmark justo separa elegir de medir, iguala el presupuesto y cuantifica el ruido. Los tests para comparar modelos con validación cruzada (por ejemplo, el t corregido de Nadeau y Bengio) se tratan en la parte de metodología de investigación." />
+
+Los tests para decidir si una diferencia entre dos modelos evaluados con validación cruzada es real, como el <Ref to="m31.corrected-resampled-t-test">t de remuestreo corregido</Ref>, y las comparaciones entre muchos modelos y conjuntos se tratan en la parte de metodología de investigación.
+
+## Resumen
+
+<KeyIdea>Las cuatro librerías de GBDT implementan el mismo boosting de Newton y difieren en sesgos inductivos y valores por defecto: crecimiento por niveles, por hojas o simétrico; categóricas por gradiente o por estadísticos ordenados; faltantes con dirección aprendida o como mínimo. Esas diferencias pesan menos que ajustar bien cualquiera de ellas. El ajuste se hace por fases (tasa fija con parada temprana, complejidad, muestreo, regularización y, al final, una tasa menor), sabiendo que las fases interactúan y que el ganador de una búsqueda está elegido con ruido. Las restricciones monotónicas y de interacción meten conocimiento del dominio en el modelo con garantías demostrables, y DART es una alternativa al encogimiento contra la sobreespecialización de los últimos árboles.</KeyIdea>
+
+- **Comparativa.** XGBoost: por niveles, `hist` de 256 contenedores, $\eta = 0.3$ y $\lambda = 1$. LightGBM: por hojas con 31 hojas, $\lambda = 0$ y 20 filas por hoja. CatBoost: árboles simétricos de profundidad 6, estadísticos ordenados para las categóricas, faltantes como mínimo. HistGB: por hojas, sin GPU, como mucho 255 niveles por categórica. Compararlas por defecto mide esas elecciones, no las librerías.
+- **Tasa y árboles.** Con $\eta$ pequeña, el modelo depende de $\eta t$ y la parada temprana elige $T^* \approx s^*/\eta$: no se ajustan como dos ejes, y al bajar $\eta$ hay que subir el máximo de árboles en proporción.
+- **Receta por fases.** Complejidad (`num_leaves` o `max_depth` con la hoja mínima), muestreo, regularización y tasa menor al final. En la rejilla de Higgs, la receta empata con la búsqueda aleatoria del mismo presupuesto, el orden de las fases cambia el resultado porque complejidad y $\lambda$ regulan lo mismo, y el mejor valor de la rejilla es optimista por el ruido de semilla.
+- **Monotonía.** Vetar el corte local no basta. Propagar cotas con el punto medio, $[\ell, m]$ a un hijo y $[m, u]$ al otro, y recortar los pesos garantiza que cada árbol, y el modelo, sea monótono. Es lo que hacen XGBoost y scikit-learn; LightGBM tiene además métodos menos conservadores. Una restricción falsa es un sesgo que los datos no corrigen.
+- **Interacciones.** Permitir en cada nodo solo las variables de los conjuntos que contienen a las ya usadas hace que el modelo sea una suma de funciones de cada conjunto; con conjuntos unitarios, un GAM.
+- **DART.** Descartar árboles al azar en cada ronda, ajustar el nuevo al modelo sin ellos y normalizar con $1/(k + 1)$ y $k/(k + 1)$ aplana el perfil de contribuciones. Ayuda en algunos problemas, no en todos; encarece el entrenamiento y hace inestable la parada temprana.
+- **Benchmark justo.** Mismo protocolo, mismo presupuesto de ajuste, CV anidada para medir con datos que no eligieron nada, varias semillas con su intervalo, versiones fijadas y los valores por defecto como referencia, no como competidor.
