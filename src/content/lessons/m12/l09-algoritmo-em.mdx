@@ -1,0 +1,983 @@
+---
+lesson: m12-l09
+status: completa
+---
+
+import EmBoundClimb from '@/widgets/m12/l09/EmBoundClimb';
+import FreeEnergyAscent from '@/widgets/m12/l09/FreeEnergyAscent';
+import EmConvergenceRate from '@/widgets/m12/l09/EmConvergenceRate';
+import MissingDataEM from '@/widgets/m12/l09/MissingDataEM';
+
+## Motivación: variables latentes y datos faltantes por todas partes
+
+En la lección anterior ajustaste una <Ref to="m12.gaussian-mixture-model">mezcla de gaussianas</Ref> alternando dos pasos: calcular las <Ref to="m12.responsibilities">responsabilidades</Ref> y reestimar pesos, medias y covarianzas como si esas responsabilidades fueran etiquetas. Aquel procedimiento no es un truco propio de las mezclas. Es la instancia más conocida de una receta general que aparece en cuanto un modelo tiene algo que no se observa:
+
+- **Clustering probabilístico.** La etiqueta de componente de cada punto es una variable latente. Mezclas de gaussianas, de Bernoulli (para datos binarios) o de multinomiales (para recuentos de palabras) se ajustan igual.
+- **Secuencias.** En un modelo oculto de Markov el estado oculto en cada instante es latente; el algoritmo de <Ref to="m14.baum-welch">Baum-Welch</Ref> es EM con un paso E que hace avance y retroceso.
+- **Factores.** En el análisis factorial y en la PCA probabilística (lección 12 de este tema) cada observación es una combinación lineal de factores no observados más ruido.
+- **Datos faltantes.** Una encuesta con preguntas sin contestar, un sensor que se cae, un historial clínico incompleto: las entradas que faltan son variables latentes del modelo de los datos completos.
+- **Modelos profundos.** El autoencoder variacional maximiza la misma cota que vas a derivar aquí, con la posterior aproximada por una red.
+
+En todos estos casos la verosimilitud de los datos *completos* (observados más latentes) es fácil: se factoriza, es de la familia exponencial y su máximo tiene fórmula cerrada. La de los datos *observados* es difícil: hay que sumar o integrar sobre las latentes, y el logaritmo de una suma no se separa. EM cambia el problema difícil por una sucesión de problemas fáciles, con la garantía de que la verosimilitud nunca baja.
+
+Esta lección construye EM desde una sola identidad, la descomposición de la log-verosimilitud en una cota inferior más una divergencia KL, y saca de ella todo lo demás: los dos pasos, la monotonía, a qué puntos converge, por qué a veces es desesperadamente lento, las variantes que se usan en la práctica y las condiciones bajo las que EM con datos faltantes es válido.
+
+<MarginNote label="Historia">El nombre y la formulación general son de Dempster, Laird y Rubin (1977), que reconocieron muchos precedentes particulares, entre ellos el algoritmo de Baum-Welch para cadenas de Markov ocultas (Baum y colaboradores, 1970). Su demostración de convergencia tenía un error, que corrigió C. F. Jeff Wu en 1983.</MarginNote>
+
+## Recordatorio: Jensen y la no negatividad de la KL
+
+Dos desigualdades sostienen toda la lección. La primera es la <Ref to="m04.jensen-inequality">desigualdad de Jensen</Ref> para el logaritmo, que es estrictamente cóncavo: si $Y > 0$ es una variable aleatoria con esperanza finita,
+
+$$
+\log \E[Y] \ge \E[\log Y],
+$$
+
+con igualdad si y solo si $Y$ es constante casi seguro. La segunda es la <Ref to="m07.gibbs-inequality">desigualdad de Gibbs</Ref>: para dos distribuciones $q$ y $p$ sobre el mismo espacio,
+
+$$
+\KL(q \,\|\, p) = \E_{q}\!\left[\log \frac{q(Z)}{p(Z)}\right] \ge 0,
+$$
+
+con igualdad si y solo si $q = p$ (casi seguro). Son la misma desigualdad: aplica Jensen a $Y = p(Z)/q(Z)$ con $Z \sim q$ y obtienes $-\KL(q \,\|\, p) = \E_q[\log Y] \le \log \E_q[Y] = \log \sum_{z:\,q(z) > 0} p(z) \le 0$.
+
+## Verosimilitud completa frente a incompleta
+
+Fija la notación para el resto de la lección. Llamas $x$ a **todos** los datos observados (el conjunto de datos entero, no un punto) y $z$ a **todas** las variables no observadas. El modelo es una familia de densidades conjuntas $p(x, z \given \theta)$, $\theta \in \Omega \subseteq \R^p$. Las sumas sobre $z$ son integrales si $z$ es continua; todo lo que sigue vale igual.
+
+<Definition title="Verosimilitud completa e incompleta">
+La **log-verosimilitud de los datos completos** es $\ell_c(\theta) = \log p(x, z \given \theta)$; solo se puede evaluar si conoces $z$. La <Concept id="m12.incomplete-data-likelihood">log-verosimilitud de los datos incompletos</Concept> (o marginal, u observada) es
+
+$$
+\ell(\theta) = \log p(x \given \theta) = \log \sum_{z} p(x, z \given \theta),
+$$
+
+y es la que maximiza el <Ref to="m05.maximum-likelihood-estimator">estimador de máxima verosimilitud</Ref> cuando solo observas $x$.
+</Definition>
+
+Con datos iid $x = (x_1, \dots, x_n)$ y una latente por dato, $z = (z_1, \dots, z_n)$, las dos se escriben
+
+$$
+\ell_c(\theta) = \sum_{i=1}^n \log p(x_i, z_i \given \theta), \qquad \ell(\theta) = \sum_{i=1}^n \log \sum_{z_i} p(x_i, z_i \given \theta).
+$$
+
+La diferencia es la posición del logaritmo. En una mezcla de $K$ gaussianas con $z_{ik} = \ind[z_i = k]$,
+
+$$
+\ell_c = \sum_{i}\sum_{k} z_{ik}\big[\log \pi_k + \log \Normal(x_i; \mu_k, \Sigma_k)\big],
+$$
+
+que se separa por componentes: si conocieras las etiquetas, cada $\mu_k$ sería la media de sus puntos y cada $\pi_k$ su proporción. En cambio $\ell = \sum_i \log \sum_k \pi_k \Normal(x_i; \mu_k, \Sigma_k)$ acopla todos los parámetros dentro del logaritmo, no es cóncava, tiene al menos $K!$ máximos equivalentes por permutación de etiquetas y no tiene máximo en forma cerrada.
+
+Con datos faltantes la estructura es la misma. Si cada fila se parte en una parte observada y otra faltante, $x_i = (x_{i,\text{obs}}, x_{i,\text{mis}})$, las latentes son $z = x_{\text{mis}}$, la verosimilitud completa es la del modelo sobre las filas enteras y la incompleta se obtiene integrando lo que falta. EM convierte el problema difícil, maximizar $\ell$, en una sucesión de problemas como el fácil, maximizar $\ell_c$ con las latentes «rellenadas» de la forma correcta. Cuál es esa forma correcta es lo que dice la cota inferior.
+
+## La cota inferior
+
+<Theorem title="Descomposición de la log-verosimilitud">
+Sea $p(x \given \theta) > 0$ y sea $q$ cualquier distribución sobre $z$ que solo da probabilidad a valores con $p(z \given x, \theta) > 0$. Entonces
+
+$$
+\ell(\theta) = \mathcal{L}(q, \theta) + \KL\big(q \,\|\, p(z \given x, \theta)\big), \qquad \mathcal{L}(q, \theta) = \E_{q}\!\left[\log \frac{p(x, Z \given \theta)}{q(Z)}\right] = \E_q[\log p(x, Z \given \theta)] + \Ent(q).
+$$
+
+En consecuencia, $\mathcal{L}(q, \theta) \le \ell(\theta)$ para toda $q$, con igualdad si y solo si $q$ es la posterior $p(z \given x, \theta)$.
+</Theorem>
+
+<Proof>
+Para cada $z$ con $q(z) > 0$, la regla del producto da $p(x, z \given \theta) = p(z \given x, \theta)\,p(x \given \theta)$, con los dos factores positivos. Toma logaritmos y resta $\log q(z)$:
+
+$$
+\log \frac{p(x, z \given \theta)}{q(z)} = \log p(x \given \theta) + \log \frac{p(z \given x, \theta)}{q(z)}.
+$$
+
+Toma esperanzas con $Z \sim q$. El primer término de la derecha no depende de $z$ y sale tal cual; el segundo es $-\KL(q \,\|\, p(z \given x, \theta))$. Queda $\mathcal{L}(q, \theta) = \ell(\theta) - \KL(q \,\|\, p(z \given x, \theta))$. La desigualdad y el caso de igualdad son la desigualdad de Gibbs.
+</Proof>
+
+A $\mathcal{L}(q, \theta)$ se la llama <Concept id="m12.em-lower-bound">cota inferior de EM</Concept>, cota inferior de la evidencia (ELBO, *evidence lower bound*) o, cambiada de signo, energía libre variacional, por analogía con la física estadística: $\E_q[\log p(x, Z \given \theta)]$ hace de energía (con signo cambiado) y $\Ent(q)$ de entropía. La cota también sale directamente de Jensen, $\ell(\theta) = \log \E_q[p(x, Z \given \theta)/q(Z)] \ge \E_q[\log(p(x, Z \given \theta)/q(Z))]$, pero esa vía oculta lo importante: **el hueco es exactamente una KL**, y se cierra eligiendo $q$ igual a la posterior.
+
+Comprueba la identidad con números en el modelo del primer interactivo: una mezcla $\tfrac12\Normal(0, 1) + \tfrac12\Normal(\theta, 1)$ en la que solo $\theta$ es desconocido, con 36 datos en tres grupos.
+
+```python run title="La descomposición, con números"
+import numpy as np
+from scipy.stats import norm
+from scipy.special import logsumexp, expit
+
+def grupo(c, s, m):
+    # m cuantiles exactos de N(c, s^2): datos deterministas, sin muestreo
+    return c + s * norm.ppf((np.arange(m) + 0.5) / m)
+
+s = 3.0
+x = np.concatenate([grupo(-s, 0.6, 10), grupo(0, 0.6, 14), grupo(s, 0.6, 12)])
+
+def log_joint(theta):
+    # columna 0: componente fija N(0, 1); columna 1: componente móvil N(theta, 1)
+    return np.log(0.5) + np.stack([norm.logpdf(x), norm.logpdf(x - theta)], axis=1)
+
+def ell(theta):
+    return logsumexp(log_joint(theta), axis=1).sum()
+
+def cota(r, theta):
+    # L(q, theta) con q(z_i = 1) = r_i: E_q[log p(x, z)] + H(q)
+    A = log_joint(theta)
+    Rq = np.stack([1 - r, r], axis=1)
+    H = -np.sum(Rq * np.log(np.clip(Rq, 1e-300, None)))
+    return np.sum(Rq * A) + H
+
+def kl(r, theta):
+    p = expit(x * theta - theta**2 / 2)          # posterior de z_i = 1
+    Rq, P = np.stack([1 - r, r], 1), np.stack([1 - p, p], 1)
+    return np.sum(Rq * (np.log(np.clip(Rq, 1e-300, None)) - np.log(P)))
+
+rng = np.random.default_rng(0)
+theta = 1.3
+for _ in range(3):
+    r = rng.uniform(size=len(x))                  # una q cualquiera
+    print(f"l = {ell(theta):.6f}   L + KL = {cota(r, theta) + kl(r, theta):.6f}   KL = {kl(r, theta):.3f}")
+post = expit(x * theta - theta**2 / 2)
+print(f"con q = posterior: L = {cota(post, theta):.6f}, KL = {kl(post, theta):.1e}")
+
+# el paisaje de l(theta): máximos locales en una rejilla fina
+g = np.linspace(-6, 6, 4801)
+A = np.log(0.5) + np.logaddexp(norm.logpdf(x)[:, None], norm.logpdf(x[:, None] - g[None, :]))
+L = A.sum(axis=0)                                 # l(theta) en toda la rejilla de una vez
+loc = [i for i in range(1, len(g) - 1) if L[i] > L[i - 1] and L[i] > L[i + 1]]
+mins = [i for i in range(1, len(g) - 1) if L[i] < L[i - 1] and L[i] < L[i + 1]]
+print("máximos locales:", [(round(g[i], 3), round(L[i], 3)) for i in loc])
+print("mínimo local:  ", [(round(g[i], 3), round(L[i], 3)) for i in mins])
+```
+
+La primera línea de cada par coincide hasta el último decimal sea cual sea $q$, y con $q$ igual a la posterior la KL se anula. La rejilla muestra además que esta $\ell$ tiene dos máximos locales, cerca de $\theta = -2.9$ y de $\theta = 2.9$, separados por un mínimo cerca de $0$: el máximo de la derecha es el global porque el grupo de la derecha tiene 12 puntos y el de la izquierda 10.
+
+### La cota en un dibujo
+
+Fija $q$ en la posterior de un valor $t$, $q_t = p(z \given x, t)$. En este modelo $p(z_i = 1 \given x_i, t) = r_i(t) = \sigma(x_i t - t^2/2)$, y la parte de $\mathcal{L}(q_t, \theta)$ que depende de $\theta$ es $-\tfrac12\sum_i r_i(t)(x_i - \theta)^2$. Usando que la cota vale $\ell(t)$ en $\theta = t$:
+
+$$
+\mathcal{L}(q_t, \theta) = \ell(t) - \tfrac12 \sum_{i=1}^n r_i(t)\big[(x_i - \theta)^2 - (x_i - t)^2\big].
+$$
+
+Es una parábola en $\theta$ con curvatura $\sum_i r_i(t)$, que toca a $\ell$ en $\theta = t$ y queda por debajo en todo lo demás. Su máximo está en la media ponderada $\sum_i r_i(t) x_i / \sum_i r_i(t)$.
+
+<Figure title="La cota que toca y empuja" interactive caption="La curva azul es la log-verosimilitud $\ell(\theta)$ del modelo de arriba; la naranja, la cota $\mathcal{L}(q, \theta)$ con $q$ igual a la posterior en el punto marcado con un círculo hueco. Pulsa «Paso M» y luego «Paso E» varias veces. Observa el segmento magenta que aparece tras cada paso M: es la KL que se abre entre la cota y $\ell$. Prueba a partir de $\theta_0 = 0.5$ y compara el máximo al que llegas con el de partir de $-0.4$. Junta los grupos ($s \approx 1.5$) y mira cuánto se acorta cada salto.">
+  <EmBoundClimb client:visible />
+</Figure>
+
+Tres cosas que muestra la figura y que el resto de la lección formaliza:
+
+1. **La cota es tangente.** Como $\ell(\theta) - \mathcal{L}(q_t, \theta) = \KL(q_t \,\|\, p(z \given x, \theta))$ es no negativa y vale cero en $\theta = t$, tiene un mínimo en $t$, y si todo es derivable su derivada se anula allí. Por tanto $\grad\ell(t) = \grad_\theta \mathcal{L}(q_t, \theta)\big|_{\theta = t}$: la cota no solo toca, tiene la misma pendiente. Desarrollado, es la **identidad de Fisher**, $\grad\ell(\theta) = \E_{p(z \given x, \theta)}[\grad_\theta \log p(x, Z \given \theta)]$: el gradiente de la verosimilitud observada es la esperanza posterior del gradiente de la completa.
+2. **El paso M no puede pasarse de largo.** Saltar al máximo de la parábola sube la cota, y la cota está por debajo de $\ell$, así que $\ell$ sube al menos lo mismo. La lectura del interactivo descompone cada subida en «lo que sube la cota» más «la KL que se abre».
+3. **El destino depende del origen.** Desde $\theta_0 = -0.4$, EM sube al máximo local de la izquierda y se queda allí. La cota en ese punto es tangente a $\ell$ en un máximo de $\ell$, así que el paso M no la mueve: no hay nada en el algoritmo que lo saque.
+
+## El algoritmo EM
+
+La descomposición sugiere maximizar $\mathcal{L}$ en vez de $\ell$, alternando las dos variables.
+
+<Definition title="Algoritmo EM">
+Dado $\theta_0$, el <Concept id="m12.em-algorithm">algoritmo EM</Concept> repite para $k = 0, 1, 2, \dots$
+
+- **Paso E (esperanza).** $q_k = p(z \given x, \theta_k)$. Equivale a formar la función
+$$
+Q(\theta \given \theta_k) = \E_{p(z \given x, \theta_k)}\big[\log p(x, Z \given \theta)\big].
+$$
+- **Paso M (maximización).** $\theta_{k+1} \in \argmax_{\theta \in \Omega} Q(\theta \given \theta_k)$.
+
+Como $\mathcal{L}(q_k, \theta) = Q(\theta \given \theta_k) + \Ent(q_k)$ y la entropía no depende de $\theta$, maximizar $Q$ es maximizar la cota.
+</Definition>
+
+El paso E fija $q$ en el único punto que hace la cota exacta en $\theta_k$; el paso M maximiza la **verosimilitud completa esperada**. Es «rellenar» las latentes, pero no con un valor: con toda su distribución posterior.
+
+Cuando el modelo completo es de la familia exponencial, $\log p(x, z \given \theta) = \eta(\theta)\T T(x, z) - A(\theta) + \text{cte}$, la función $Q$ solo depende de los datos a través de $\E[T(x, Z) \given x, \theta_k]$. Entonces:
+
+- el paso E calcula los **estadísticos suficientes esperados** $\bar T_k = \E[T(x, Z) \given x, \theta_k]$;
+- el paso M resuelve las mismas ecuaciones que el estimador de máxima verosimilitud con datos completos, con $T$ sustituido por $\bar T_k$.
+
+En la mezcla de gaussianas, $T$ son los recuentos $\sum_i z_{ik}$, las sumas $\sum_i z_{ik} x_i$ y los productos $\sum_i z_{ik} x_i x_i\T$; sus esperanzas usan las responsabilidades $r_{ik} = \E[z_{ik} \given x_i, \theta_k]$, y el paso M da exactamente las fórmulas de <Ref to="m12.em-for-gmm">EM para mezclas gaussianas</Ref> de la lección anterior. Con datos faltantes gaussianos, $T$ son las sumas de $x_i$ y de $x_i x_i\T$, y el paso E necesita la media **y la covarianza** condicionales de lo que falta (lo verás en la sección de datos faltantes).
+
+Si además pones una distribución a priori $p(\theta)$, la misma derivación con $\log p(x, z \given \theta) + \log p(\theta)$ da **EM para el estimador MAP**: el paso M maximiza $Q(\theta \given \theta_k) + \log p(\theta)$ y lo que sube monótonamente es $\ell(\theta) + \log p(\theta)$. Es lo que se usa para evitar probabilidades exactamente 0 o 1 en las mezclas de Bernoulli.
+
+## Monotonía y convergencia
+
+<Theorem title="Monotonía de EM">
+Sea $\theta_{k+1}$ cualquier punto con $Q(\theta_{k+1} \given \theta_k) \ge Q(\theta_k \given \theta_k)$ (en particular, el paso M de EM). Entonces
+
+$$
+\ell(\theta_{k+1}) - \ell(\theta_k) = \underbrace{Q(\theta_{k+1} \given \theta_k) - Q(\theta_k \given \theta_k)}_{\ge 0 \text{ por el paso M}} + \underbrace{\KL\big(p(z \given x, \theta_k) \,\|\, p(z \given x, \theta_{k+1})\big)}_{\ge 0} \ge 0.
+$$
+</Theorem>
+
+<Proof>
+Con $q_k = p(z \given x, \theta_k)$, la descomposición en $\theta_{k+1}$ y en $\theta_k$ da
+
+$$
+\ell(\theta_{k+1}) = \mathcal{L}(q_k, \theta_{k+1}) + \KL(q_k \,\|\, p(z \given x, \theta_{k+1})), \qquad \ell(\theta_k) = \mathcal{L}(q_k, \theta_k),
+$$
+
+porque en $\theta_k$ la KL es cero. Resta y usa $\mathcal{L}(q_k, \theta) = Q(\theta \given \theta_k) + \Ent(q_k)$: las entropías se cancelan.
+</Proof>
+
+Este resultado es la parte robusta de la <Concept id="m12.em-monotonicity-convergence">monotonía y convergencia de EM</Concept>. Tiene una consecuencia práctica inmediata: **en EM exacto, la log-verosimilitud nunca baja**. Si la ves bajar, aunque sea en el quinto decimal, tienes un error de implementación (un paso E que no es la posterior exacta, un paso M que no maximiza, una $\ell$ calculada con otra fórmula) o un problema numérico que hay que localizar, no ruido. La sección de implementación convierte esta observación en una comprobación automática.
+
+Si $\ell$ está acotada superiormente, la sucesión $\ell(\theta_k)$ es monótona y acotada y por tanto converge. Pero eso no dice nada de **a dónde** va $\theta_k$, ni siquiera de si converge. Ese análisis es el de Wu.
+
+<Theorem title="Convergencia de EM (Wu, 1983)">
+Supón que $\Omega \subseteq \R^p$, que $\ell$ es continua en $\Omega$ y derivable en su interior, que los conjuntos de nivel $\{\theta \in \Omega : \ell(\theta) \ge \ell(\theta_0)\}$ son compactos, que los iterados están en el interior de $\Omega$ y que $Q(\phi \given \psi)$ es continua en $(\phi, \psi)$. Entonces:
+
+1. todo punto límite de $(\theta_k)$ es un **punto estacionario** de $\ell$, y $\ell(\theta_k)$ converge monótonamente a $\ell(\theta^\star)$ para algún punto estacionario $\theta^\star$;
+2. si además el conjunto de puntos estacionarios con ese valor de $\ell$ es discreto y $\norm{\theta_{k+1} - \theta_k} \to 0$, la sucesión $(\theta_k)$ converge a uno de ellos; en particular, si $\ell$ tiene un único punto estacionario, que es entonces su máximo, y $\grad_\phi Q(\phi \given \psi)$ es continua en $(\phi, \psi)$, $\theta_k$ converge a él.
+</Theorem>
+
+La demostración del primer punto aplica el teorema de convergencia global de Zangwill a la aplicación de EM; aquí basta la parte que explica por qué aparecen los puntos estacionarios.
+
+<Proof>
+Sea $\theta^\star$ un punto fijo de EM en el interior de $\Omega$, es decir, $\theta^\star \in \argmax_\theta Q(\theta \given \theta^\star)$, y supón $Q$ derivable en su primer argumento. Por ser un máximo interior, $\grad_\theta Q(\theta^\star \given \theta^\star) = 0$. Por la tangencia de la cota (identidad de Fisher), $\grad\ell(\theta^\star) = \grad_\theta Q(\theta^\star \given \theta^\star) = 0$. Los puntos fijos de EM son, por tanto, puntos estacionarios de $\ell$.
+</Proof>
+
+Un punto estacionario puede ser un máximo local que no es global, un punto de silla o, si empiezas exactamente en él, incluso un mínimo local. Lo garantizado es la estacionariedad, no la optimalidad. Wu da una condición adicional para excluir los puntos estacionarios que no son máximos locales (que en esos puntos el paso M pueda subir estrictamente $Q$), pero rara vez se puede comprobar. En la práctica, los puntos de silla y los mínimos son **inestables**: el ruido de redondeo o una inicialización genérica los evita. Los máximos locales, no. El ejemplo más claro de un punto de silla del que EM no sale es una simetría que el algoritmo conserva. Murray (1977), en la discusión del artículo de Dempster, Laird y Rubin, señaló que EM puede converger a un punto de silla; la celda reproduce el fenómeno con una normal bivariante de medias conocidas $(0, 0)$ y doce pares, cuatro completos y ocho con una coordenada perdida.
+
+```python run title="Un punto de silla del que EM no sale"
+import numpy as np
+
+completos = np.array([[1, 1], [1, -1], [-1, 1], [-1, -1]], float)
+solo_x1 = np.array([2, 2, -2, -2], float)       # x2 perdida
+solo_x2 = np.array([2, 2, -2, -2], float)       # x1 perdida
+n = len(completos) + len(solo_x1) + len(solo_x2)
+
+def loglik(S):
+    # log-verosimilitud observada, salvo constante, con medias conocidas iguales a 0
+    Si = np.linalg.inv(S)
+    l = -0.5 * len(completos) * np.log(np.linalg.det(S)) - 0.5 * np.sum((completos @ Si) * completos)
+    l += -0.5 * len(solo_x1) * np.log(S[0, 0]) - 0.5 * np.sum(solo_x1**2) / S[0, 0]
+    l += -0.5 * len(solo_x2) * np.log(S[1, 1]) - 0.5 * np.sum(solo_x2**2) / S[1, 1]
+    return l
+
+def paso_em(S):
+    T = completos.T @ completos
+    # filas con x2 perdida: E[x2 | x1] = b x1 y Var[x2 | x1] = v
+    b, v = S[0, 1] / S[0, 0], S[1, 1] - S[0, 1]**2 / S[0, 0]
+    a2 = np.sum(solo_x1**2)
+    T = T + np.array([[a2, b * a2], [b * a2, b * b * a2 + len(solo_x1) * v]])
+    b, v = S[0, 1] / S[1, 1], S[0, 0] - S[0, 1]**2 / S[1, 1]
+    a2 = np.sum(solo_x2**2)
+    T = T + np.array([[b * b * a2 + len(solo_x2) * v, b * a2], [b * a2, a2]])
+    return T / n
+
+for rho0 in [0.0, 0.01, -0.01]:
+    S = np.array([[1.0, rho0], [rho0, 1.0]])
+    for k in range(300):
+        S = paso_em(S)
+    rho = S[0, 1] / np.sqrt(S[0, 0] * S[1, 1])
+    print(f"rho0 = {rho0:+.2f}  ->  s11 = {S[0, 0]:.4f}, s22 = {S[1, 1]:.4f}, rho = {rho:+.4f}, l = {loglik(S):.4f}")
+
+# naturaleza del punto (s11, s22, rho) = (2.5, 2.5, 0): hessiano numérico de l
+def l_par(p):
+    s11, s22, r = p
+    c = r * np.sqrt(s11 * s22)
+    return loglik(np.array([[s11, c], [c, s22]]))
+p0, h = np.array([2.5, 2.5, 0.0]), 1e-4
+H = np.zeros((3, 3))
+for i in range(3):
+    for j in range(3):
+        ei, ej = np.eye(3)[i] * h, np.eye(3)[j] * h
+        H[i, j] = (l_par(p0 + ei + ej) - l_par(p0 + ei - ej) - l_par(p0 - ei + ej) + l_par(p0 - ei - ej)) / (4 * h * h)
+print("autovalores del hessiano en (2.5, 2.5, 0):", np.round(np.linalg.eigvalsh(H), 4))
+```
+
+Desde $\rho_0 = 0$, EM converge a $\sigma_{11} = \sigma_{22} = 2.5$ y $\rho = 0$, y no sale nunca: con covarianza cero el paso E imputa $\E[x_2 \given x_1] = 0$ y el paso M vuelve a dar covarianza cero. El hessiano tiene dos autovalores negativos y uno positivo (en la dirección de $\rho$): es un punto de silla. Basta $\rho_0 = \pm 0.01$ para que EM llegue a uno de los dos máximos globales, $\sigma_{11} = \sigma_{22} = 8/3 \approx 2.6667$ y $\rho = \pm 1/2$, con mayor log-verosimilitud. En las mezclas pasa lo mismo si inicializas dos componentes idénticas: el paso E les da las mismas responsabilidades y el paso M las deja idénticas para siempre.
+
+<MarginNote label="Por qué no basta la monotonía">Que $\ell(\theta_k)$ converja no implica que $\theta_k$ converja. Boyles (1983) construyó un ejemplo de EM generalizado cuyos iterados se acercan a un círculo de puntos estacionarios sin converger a ninguno; por eso la segunda parte del teorema exige puntos estacionarios aislados.</MarginNote>
+
+## Velocidad: tasa lineal e información faltante
+
+Cerca de un máximo $\theta^\star$, EM se comporta como una iteración de punto fijo $\theta_{k+1} = M(\theta_k)$ con $M(\theta^\star) = \theta^\star$. Si $M$ es derivable,
+
+$$
+\theta_{k+1} - \theta^\star \approx \mat{J}\,(\theta_k - \theta^\star), \qquad \mat{J} = DM(\theta^\star),
+$$
+
+y el error decrece como $\rho(\mat{J})^k$, donde $\rho$ es el radio espectral. Dempster, Laird y Rubin calcularon $\mat{J}$ y le dieron una interpretación estadística. Define, todo evaluado en $\theta^\star$:
+
+- la **información completa** $\mat{I}_c = -\grad^2_{\theta} Q(\theta \given \theta^\star)\big|_{\theta^\star}$, la <Ref to="m05.fisher-information">información de Fisher</Ref> que tendrías si observaras también $z$ (esperada sobre la posterior);
+- la **información faltante** $\mat{I}_m = -\grad^2_{\theta}\, \E_{p(z \given x, \theta^\star)}[\log p(Z \given x, \theta)]\big|_{\theta^\star}$, lo que te falta por no ver $z$;
+- la **información observada** $\mat{I}_{\text{obs}} = -\grad^2 \ell(\theta^\star)$.
+
+Como $\ell(\theta) = \log p(x, z \given \theta) - \log p(z \given x, \theta)$ para todo $z$, tomando la esperanza posterior en $\theta^\star$ y derivando dos veces sale el **principio de la información faltante** (Orchard y Woodbury, 1972): $\mat{I}_{\text{obs}} = \mat{I}_c - \mat{I}_m$. La información observada es la completa menos la que falta.
+
+<Derivation steps={[
+  { tex: String.raw`\grad_\theta Q\big(M(\psi) \given \psi\big) = 0`, note: String.raw`Para todo $\psi$ cerca de $\theta^\star$: el paso M es un máximo interior de $Q(\cdot \given \psi)$. Supón $Q$ dos veces derivable y $\mat{I}_c$ definida positiva; por el teorema de la función implícita, $M$ es derivable cerca de $\theta^\star$.` },
+  { tex: String.raw`\grad^2_{\theta\theta} Q\; DM + \grad^2_{\theta\psi} Q = 0`, note: String.raw`Deriva la identidad respecto de $\psi$ con la regla de la cadena y evalúa en $\psi = \theta^\star$, donde $M(\theta^\star) = \theta^\star$: todas las derivadas están en $(\theta^\star, \theta^\star)$.` },
+  { tex: String.raw`\begin{aligned} Q(\theta \given \psi) &= \ell(\theta) + H(\theta \given \psi), \ H(\theta \given \psi) &= \E_{p(z \given x, \psi)}[\log p(Z \given x, \theta)] \end{aligned}`, note: String.raw`Es la descomposición $\log p(x, z \given \theta) = \ell(\theta) + \log p(z \given x, \theta)$ promediada con la posterior en $\psi$. Como $\ell$ no depende de $\psi$, $\grad^2_{\theta\psi} Q = \grad^2_{\theta\psi} H$.` },
+  { tex: String.raw`\grad^2_{\theta\theta} H + \grad^2_{\theta\psi} H = 0`, note: String.raw`En $\theta = \psi$. Por Gibbs, $H(\cdot \given \psi)$ alcanza su máximo en $\theta = \psi$ (es menos una entropía cruzada), así que $\grad_\theta H(\theta \given \psi)|_{\theta = \psi} = 0$ para todo $\psi$. Derivar esa identidad respecto de $\psi$ da esta.` },
+  { tex: String.raw`\begin{aligned} DM(\theta^\star) &= \big(-\grad^2_{\theta\theta} Q\big)^{-1}\big(-\grad^2_{\theta\theta} H\big) \ &= \mat{I}_c^{-1}\mat{I}_m = \mat{I} - \mat{I}_c^{-1}\mat{I}_{\text{obs}} \end{aligned}`, note: String.raw`Sustituye $\grad^2_{\theta\psi} Q = -\grad^2_{\theta\theta} H$ en la segunda línea y usa $\mat{I}_m = \mat{I}_c - \mat{I}_{\text{obs}}$.` }
+]} />
+
+<Theorem title="Tasa de convergencia de EM (Dempster, Laird y Rubin, 1977)">
+En las condiciones de la derivación, si $\theta^\star$ es un máximo local con $\mat{I}_{\text{obs}}$ y $\mat{I}_c$ definidas positivas, la matriz $DM(\theta^\star) = \mat{I}_c^{-1}\mat{I}_m$ tiene autovalores reales en $[0, 1)$, y EM converge localmente de forma lineal con tasa igual a su mayor autovalor, la **mayor fracción de información faltante**. En el caso escalar, la tasa es $\lambda = I_m / I_c = 1 - I_{\text{obs}}/I_c$.
+</Theorem>
+
+<Proof>
+$\mat{I}_c^{-1}\mat{I}_m$ es semejante a la matriz simétrica $\mat{I}_c^{-1/2}\mat{I}_m\mat{I}_c^{-1/2}$, así que sus autovalores son reales. $\mat{I}_m$ es semidefinida positiva (es la covarianza posterior de la puntuación de $p(z \given x, \theta)$, o, sin ese paso, la hessiana cambiada de signo de una función con máximo en $\theta^\star$), de modo que son $\ge 0$. Y $\mat{I}_c^{-1/2}\mat{I}_m\mat{I}_c^{-1/2} = \mat{I} - \mat{I}_c^{-1/2}\mat{I}_{\text{obs}}\mat{I}_c^{-1/2}$ con el último término definido positivo, así que son $< 1$. Para la convergencia lineal, aplica el teorema del punto fijo a una norma adaptada a $DM(\theta^\star)$.
+</Proof>
+
+La lectura es directa: **EM es tan lento como grande sea la parte de la información que no ves**. Si las latentes apenas aportan (componentes bien separadas, pocas entradas faltantes), $\lambda \approx 0$ y EM converge en un puñado de iteraciones. Si casi toda la información está en lo que no ves (componentes solapadas, mucho dato faltante), $\lambda \to 1$ y EM se arrastra.
+
+Un ejemplo con todo explícito: $z_i \sim \Normal(\theta, 1)$ y $x_i \given z_i \sim \Normal(z_i, \sigma^2)$, observando solo $x$. Con datos completos, $\theta$ se estima con las $z_i$ y $I_c = n$. Con los observados, $x_i \sim \Normal(\theta, 1 + \sigma^2)$ e $I_{\text{obs}} = n/(1 + \sigma^2)$. La tasa es $\lambda = 1 - 1/(1 + \sigma^2) = \sigma^2/(1 + \sigma^2)$, y de hecho el paso EM es exactamente $\theta_{k+1} - \bar x = \lambda(\theta_k - \bar x)$. Con $\sigma^2 = 9$, $\lambda = 0.9$. El segundo interactivo, en la sección siguiente, usa este mismo modelo.
+
+<Figure title="Cuando EM se vuelve lento" interactive caption="Mezcla $\pi\,\Normal(-\Delta/2, 1) + (1 - \pi)\,\Normal(\Delta/2, 1)$ con 400 datos en la que solo se estima el peso $\pi$, partiendo de $\pi_0 = 0.9$. Arriba, el error en escala logarítmica: una recta, con la pendiente que predice la fracción de información faltante (línea discontinua). Abajo, esa fracción en función de la separación, con la tasa medida en los iterados encima. Baja $\Delta$ hasta 0.5 y observa las iteraciones; después pon $\tau = 4$ y compara el error real al parar con el último paso.">
+  <EmConvergenceRate client:visible />
+</Figure>
+
+La celda calcula la misma tabla que el interactivo, para que puedas comprobar sus cifras.
+
+```python run title="La tasa medida frente a la información faltante"
+import numpy as np
+from scipy.stats import norm
+from scipy.optimize import brentq
+
+def datos(delta, w, n=400):
+    n1 = round(n * w)
+    q = lambda c, m: c + norm.ppf((np.arange(m) + 0.5) / m)
+    x = np.concatenate([q(-delta / 2, n1), q(delta / 2, n - n1)])
+    return norm.pdf(x + delta / 2), norm.pdf(x - delta / 2)
+
+def paso_em(f1, f2, p):
+    return np.mean(p * f1 / (p * f1 + (1 - p) * f2))
+
+print(" Delta    pi*    1 - Iobs/Ic   tasa medida   iteraciones hasta 1e-8")
+for delta in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0]:
+    f1, f2 = datos(delta, 0.3)
+    d1 = lambda p: np.sum((f1 - f2) / (p * f1 + (1 - p) * f2))     # l'(pi), decreciente
+    ps = brentq(d1, 1e-9, 1 - 1e-9, xtol=1e-15)
+    Iobs = np.sum(((f1 - f2) / (ps * f1 + (1 - ps) * f2))**2)
+    Ic = len(f1) / (ps * (1 - ps))
+    p, err = 0.9, [0.4]
+    while err[-1] > 1e-12 and len(err) < 20000:
+        p = paso_em(f1, f2, p)
+        err.append(abs(p - ps))
+    err = np.array(err)
+    k8 = int(np.argmax(err < 1e-8))
+    cocientes = err[1:] / err[:-1]
+    medida = np.median(cocientes[(err[:-1] < 1e-3) & (err[1:] > 1e-10)])
+    print(f"{delta:5.1f}  {ps:.4f}     {1 - Iobs / Ic:.4f}        {medida:.4f}        {k8:6d}")
+```
+
+La fracción de información faltante y la tasa medida coinciden en las cuatro cifras en todas las filas. Al pasar de $\Delta = 4$ a $\Delta = 0.5$ la tasa sube de menos de 0.1 a casi 0.95 y las iteraciones se multiplican por más de cuarenta. Fíjate en que este parámetro es el más fácil de la mezcla: con todo desconocido (medias, varianzas y pesos), la misma separación $\Delta = 2.5$ da en la segunda práctica una tasa de 0.97 y casi 600 iteraciones.
+
+### El criterio de parada engaña
+
+La tasa lineal tiene una consecuencia práctica que se olvida a menudo. Si $\theta_{k+1} - \theta^\star \approx \lambda(\theta_k - \theta^\star)$ en el caso escalar, la serie geométrica da
+
+$$
+\abs{\theta_{k+1} - \theta^\star} \approx \frac{\lambda}{1 - \lambda}\,\abs{\theta_{k+1} - \theta_k}.
+$$
+
+Con $\lambda = 0.99$, el error que queda es unas 99 veces el último paso. Un criterio como «para cuando $\ell$ cambie menos de $10^{-6}$» es peor todavía: cerca del máximo $\ell(\theta^\star) - \ell(\theta_k) \approx \tfrac12 I_{\text{obs}}(\theta_k - \theta^\star)^2$, que es cuadrático en el error y además pequeño justo cuando $I_{\text{obs}}$ es pequeña, es decir, cuando EM es lento. Si necesitas los parámetros (y no solo la verosimilitud), estima $\lambda$ con el cociente de pasos sucesivos y corrige o acelera.
+
+## La visión de Neal y Hinton: ascenso por coordenadas
+
+[Neal y Hinton (1998)](https://doi.org/10.1007/978-94-011-5014-9_12) leyeron la descomposición de otra forma. Llama $F(q, \theta) = \mathcal{L}(q, \theta)$ a la cota, vista como función de **dos** argumentos: una distribución $q$ sobre las latentes y los parámetros $\theta$. Entonces:
+
+- el paso E es $q_k = \argmax_q F(q, \theta_k)$, porque $F(q, \theta_k) = \ell(\theta_k) - \KL(q \,\|\, p(z \given x, \theta_k))$ es máxima cuando la KL es cero;
+- el paso M es $\theta_{k+1} = \argmax_\theta F(q_k, \theta)$.
+
+EM es un <Ref to="m06.coordinate-descent">ascenso por coordenadas</Ref> (por bloques) de $F$. Además, Neal y Hinton demostraron que si $(q^\star, \theta^\star)$ es un máximo local (global) de $F$, entonces $\theta^\star$ es un máximo local (global) de $\ell$: maximizar $F$ en las dos variables es maximizar $\ell$. Esta lectura tiene tres consecuencias:
+
+1. **Cualquier paso que suba $F$ vale.** No hace falta el máximo exacto en ninguna de las dos coordenadas. Un paso E parcial que acerque $q$ a la posterior sin alcanzarla, o un paso M parcial que suba $Q$ sin maximizarla (EM generalizado), mantienen la monotonía de $F$.
+2. **EM incremental.** Con datos iid, $q(z) = \prod_i q_i(z_i)$ y $F = \sum_i F_i(q_i, \theta)$. Puedes actualizar la $q_i$ de **un solo** dato (o un minilote) y hacer enseguida el paso M con los estadísticos suficientes acumulados $s = \sum_i \bar s_i$, restando la contribución vieja del dato y sumando la nueva. Cada actualización sube $F$, y el paso M aprovecha la información nueva sin esperar a recorrer todos los datos, por lo que suele necesitar menos pasadas por los datos que EM estándar (Neal y Hinton lo ilustran con una mezcla de gaussianas).
+3. **EM disperso.** En una mezcla con muchas componentes, la mayoría de las responsabilidades de cada punto son casi cero. Puedes congelarlas y actualizar solo las de las pocas componentes plausibles, con un paso E completo de vez en cuando.
+
+Para ver la geometría hace falta que $q$ quepa en un eje. En el modelo $z_i \sim \Normal(\theta, 1)$, $x_i \given z_i \sim \Normal(z_i, \sigma^2)$, la familia $q_t = p(z \given x, t)$, indexada por un escalar $t$, contiene la posterior para cada $\theta$, y $F(t, \theta) = \mathcal{L}(q_t, \theta)$ es una función de dos variables reales. Haciendo las esperanzas gaussianas, por dato y salvo una constante,
+
+$$
+\frac{F(t, \theta)}{n} = -\tfrac12\big(\theta - c\,t - (1 - c)\,\bar x\big)^2 - \frac{c^2\,(\bar x - t)^2}{2\sigma^2}, \qquad c = \frac{\sigma^2}{1 + \sigma^2}.
+$$
+
+Maximizar en $t$ da $t = \theta$ (el paso E), y maximizar en $\theta$ da $\theta = c\,t + (1 - c)\,\bar x$ (el paso M). La hessiana de $-F/n$ en $(\theta, t)$ es $\begin{bmatrix} 1 & -c \\ -c & c \end{bmatrix}$: cuando $c \to 1$ es casi singular y las curvas de nivel son elipses muy alargadas a lo largo de la diagonal.
+
+<Figure title="EM como ascenso por coordenadas" interactive caption="Curvas de nivel de $F(q_t, \theta)$ con $\bar x = 2$. EM (azul) alterna un movimiento vertical hasta la diagonal (paso E: $q$ pasa a ser la posterior) y uno horizontal hasta la recta verde (paso M). Compáralo con el ascenso por gradiente conjunto (naranja) y prueba su mejor paso; después cambia a «Pasos parciales» y reduce $\alpha$ o sube $\beta$ por encima de 1. Sube $\sigma^2$: el valle se alarga, EM hace escalones cada vez más cortos y la tasa $c$ se acerca a 1.">
+  <FreeEnergyAscent client:visible />
+</Figure>
+
+La figura muestra la tasa lineal de la sección anterior desde otro ángulo. La escalera de EM entre la diagonal y la recta del paso M se acorta en un factor $c$ en cada iteración, porque las dos rectas se cortan con un ángulo cada vez más pequeño cuando $c \to 1$: es el zigzag del <Ref to="m06.block-coordinate-descent">descenso por bloques</Ref> en un valle estrecho. El gradiente conjunto con paso fijo tampoco escapa: con $\sigma^2 = 4$ su mejor tasa es 0.896 frente al 0.8 de EM, y si te pasas del paso $2/\lambda_{\max}$ diverge. EM no tiene tasa de aprendizaje: cada movimiento es una maximización exacta, y por eso es tan popular aunque sea lento.
+
+El paso a la versión **en línea** es natural. [Cappé y Moulines (2009)](https://arxiv.org/abs/0712.4273) proponen, para modelos completos de la familia exponencial, mantener una estimación de los estadísticos suficientes por dato y actualizarla con cada observación nueva como una <Ref to="m06.robbins-monro">aproximación estocástica de Robbins-Monro</Ref>:
+
+$$
+s_{n} = s_{n-1} + \gamma_{n}\big(\E[T(x_n, Z) \given x_n, \theta(s_{n-1})] - s_{n-1}\big), \qquad \theta_n = \bar\theta(s_n),
+$$
+
+donde $\bar\theta(s)$ es el paso M aplicado a $s$ y $\gamma_n$ son pasos decrecientes con $\sum_n \gamma_n = \infty$ y $\sum_n \gamma_n^2 < \infty$. Demuestran que converge a puntos estacionarios de la KL entre la distribución de los datos y el modelo y, con pasos $\gamma_n = n^{-\alpha}$, $\alpha \in (1/2, 1)$, y promediado de los iterados, a la misma velocidad óptima que el estimador de máxima verosimilitud. Es la versión que se usa con flujos de datos o conjuntos que no caben en memoria.
+
+## EM como algoritmo MM
+
+Hay una lectura aún más general, que no necesita variables latentes.
+
+<Definition title="Algoritmo MM">
+Una función $g(\theta \given \theta_k)$ **minoriza** a $f$ en $\theta_k$ si $g(\theta \given \theta_k) \le f(\theta)$ para todo $\theta$ y $g(\theta_k \given \theta_k) = f(\theta_k)$. Un <Concept id="m12.mm-algorithms">algoritmo MM</Concept> (minorize-maximize) para maximizar $f$ itera $\theta_{k+1} \in \argmax_\theta g(\theta \given \theta_k)$. Para minimizar se usa la versión simétrica, majorize-minimize, con una función que mayoriza.
+</Definition>
+
+La propiedad de ascenso se demuestra en una línea:
+
+$$
+f(\theta_{k+1}) \ge g(\theta_{k+1} \given \theta_k) \ge g(\theta_k \given \theta_k) = f(\theta_k).
+$$
+
+EM es el caso $f = \ell$ y $g(\theta \given \theta_k) = \mathcal{L}(q_k, \theta) = Q(\theta \given \theta_k) + \Ent(q_k)$: la descomposición es la prueba de que minoriza, y el paso E es su construcción. La parábola naranja del primer interactivo es exactamente una función minorizante. La idea MM es más amplia que EM porque la función minorizante puede salir de cualquier desigualdad, no solo de introducir latentes. El tutorial de [Hunter y Lange (2004)](https://doi.org/10.1198/0003130042836) reúne las herramientas habituales: Jensen (que da EM), la desigualdad entre medias aritmética y geométrica, la cota de una función convexa por su tangente, o una cota cuadrática con hessiana uniforme. Dos ejemplos que conviene conocer:
+
+- **Regresión logística con cota cuadrática.** La hessiana de la log-verosimilitud logística cumple $-\grad^2 \ell \preceq \tfrac14\mat{X}\T\mat{X}$. La cuadrática con esa curvatura que toca a $\ell$ en $\vb{w}_k$ la minoriza, y su máximo da $\vb{w}_{k+1} = \vb{w}_k + 4(\mat{X}\T\mat{X})^{-1}\grad\ell(\vb{w}_k)$: un paso de Newton con una hessiana fija que se factoriza una sola vez (Böhning y Lindsay, 1988).
+- **Mediana geométrica.** Minimizar $\sum_i \norm{\vb{x}_i - \vb{m}}$ con la mayorización $\norm{\vb{u}} \le \frac{\norm{\vb{u}}^2}{2\norm{\vb{u}_k}} + \frac{\norm{\vb{u}_k}}{2}$ da la iteración de Weiszfeld, una media ponderada con pesos $1/\norm{\vb{x}_i - \vb{m}_k}$.
+
+Lo que comparten MM y EM es la estructura de la garantía y el precio: monotonía sin tasa de aprendizaje, a cambio de una convergencia lineal tanto más lenta cuanto peor aproxime la función minorizante la curvatura de $f$. En EM, esa diferencia de curvaturas es justamente $\mat{I}_c$ frente a $\mat{I}_{\text{obs}}$.
+
+## Variantes de EM
+
+Cada parte de EM se puede relajar, y las relajaciones son las <Concept id="m12.em-variants">variantes de EM</Concept> que se usan en la práctica.
+
+- **EM generalizado (GEM).** Ya en Dempster, Laird y Rubin: basta un $\theta_{k+1}$ con $Q(\theta_{k+1} \given \theta_k) \ge Q(\theta_k \given \theta_k)$, por ejemplo unos pasos de gradiente o de Newton sobre $Q$. Conserva la monotonía (el teorema de arriba ya está escrito para él).
+- **ECM** (expectation conditional maximization, Meng y Rubin, 1993). Cuando el paso M no tiene forma cerrada pero sí la tiene por bloques de parámetros, se sustituye por una sucesión de maximizaciones condicionales: primero $\theta_1$ con $\theta_2$ fijo, luego $\theta_2$ con el nuevo $\theta_1$. Es un GEM y conserva las propiedades de convergencia de EM.
+- **EM duro** (o de clasificación). El paso E sustituye la posterior por su moda: $q_k$ pone toda la masa en $\hat z = \argmax_z p(z \given x, \theta_k)$. Entonces $F(q_k, \theta) = \log p(x, \hat z \given \theta)$ y el algoritmo es un ascenso por coordenadas de la verosimilitud **completa** sobre $(z, \theta)$, no de $\ell$. El <Ref to="m12.lloyd-algorithm">algoritmo de Lloyd</Ref> es EM duro para una mezcla de gaussianas isótropas de la misma varianza y el mismo peso. Es más rápido y termina en un número finito de pasos, pero estima otra cosa: con componentes solapadas, sus medias salen sesgadas hacia fuera.
+- **EM estocástico y de Monte Carlo.** Cuando la esperanza del paso E no es calculable, se aproxima con muestras de la posterior. El EM estocástico (SEM, Celeux y Diebolt, 1985) imputa una sola muestra por iteración: los iterados forman una cadena de Markov que no converge a un punto, sino que fluctúa alrededor del estimador, y se promedia. El EM de Monte Carlo (Wei y Tanner, 1990) usa $m$ muestras y aumenta $m$ con las iteraciones. SAEM (Delyon, Lavielle y Moulines, 1999) combina una muestra por iteración con un promediado de aproximación estocástica de $Q$, y converge.
+- **EM incremental y en línea.** Los de la sección anterior: actualizar $q$ dato a dato (Neal y Hinton) o los estadísticos suficientes con pasos decrecientes (Cappé y Moulines).
+
+| Variante | Qué cambia | Garantía | Cuándo usarla |
+|---|---|---|---|
+| EM | paso E y paso M exactos | $\ell$ no baja; puntos estacionarios | paso E y M en forma cerrada |
+| GEM, ECM | paso M solo sube $Q$ | $\ell$ no baja | paso M sin forma cerrada |
+| incremental | paso E en un dato o minilote | $F$ no baja | muchos datos que caben en memoria |
+| en línea | estadísticos con pasos decrecientes | puntos estacionarios en el límite | flujos, datos que no caben |
+| estocástico, MCEM, SAEM | paso E por muestreo | en distribución o con promediado | posterior no calculable |
+| duro | moda en vez de posterior | verosimilitud completa no baja | velocidad; sesga los parámetros |
+
+La celda compara EM, EM duro y EM en línea en una mezcla de dos gaussianas de varianza 1 y pesos iguales, con las medias en $\pm 1$ (separación 2, mucho solapamiento) y $n = 20\,000$.
+
+```python run title="EM, EM duro y EM en línea en la misma mezcla"
+import numpy as np
+
+rng = np.random.default_rng(1)
+n, Delta = 20000, 2.0
+z = rng.uniform(size=n) < 0.5
+x = np.where(z, -Delta / 2, Delta / 2) + rng.normal(size=n)
+
+def resp(x, mu):
+    a = -0.5 * (x[:, None] - mu)**2          # varianzas 1 y pesos 1/2 conocidos
+    a -= a.max(axis=1, keepdims=True)
+    r = np.exp(a)
+    return r / r.sum(axis=1, keepdims=True)
+
+mu = np.array([-0.3, 0.3])
+for k in range(500):
+    R = resp(x, mu)
+    nuevo = R.T @ x / R.sum(axis=0)
+    if np.max(np.abs(nuevo - mu)) < 1e-9:
+        break
+    mu = nuevo
+print(f"EM            ({k + 1:3d} iteraciones): medias {np.round(mu, 3)}")
+
+mu = np.array([-0.3, 0.3])
+for k in range(500):
+    R = resp(x, mu)
+    D = (R == R.max(axis=1, keepdims=True)).astype(float)   # paso E duro
+    nuevo = D.T @ x / D.sum(axis=0)
+    if np.max(np.abs(nuevo - mu)) < 1e-12:
+        break
+    mu = nuevo
+print(f"EM duro       ({k + 1:3d} iteraciones): medias {np.round(mu, 3)}")
+
+# EM en línea: s0 = E[r], s1 = E[r x] por componente; una sola pasada por los datos
+s0, s1 = np.array([0.5, 0.5]), np.array([-0.15, 0.15])
+mu, prom, inicio = s1 / s0, np.zeros(2), n // 10
+for i in range(n):
+    g = (i + 2) ** -0.6
+    r = resp(x[i:i + 1], mu)[0]
+    s0 = s0 + g * (r - s0)
+    s1 = s1 + g * (r * x[i] - s1)
+    mu = s1 / s0
+    if i >= inicio:
+        prom += (mu - prom) / (i - inicio + 1)
+print(f"EM en línea   (1 pasada):          último {np.round(mu, 3)}, promediado {np.round(prom, 3)}")
+```
+
+EM recupera medias muy cerca de $\pm 1$. EM duro converge en menos iteraciones, pero a medias desplazadas hacia fuera: cada punto que cae en el lado equivocado se asigna entero a la otra componente, así que cada componente se estima con una normal truncada, cuya media está más lejos del centro. El EM en línea hace una sola pasada; su último iterado todavía fluctúa con el paso $\gamma_n = n^{-0.6}$ y el promedio de los iterados queda mucho más cerca de las medias de EM.
+
+## Datos faltantes: cuándo EM es válido
+
+Con datos faltantes, la pregunta no es solo cómo calcular el estimador, sino si estima lo que quieres. Rubin (1976) la formalizó con un indicador $R$ de qué entradas faltan, de distribución $p(R \given x_{\text{obs}}, x_{\text{mis}}, \phi)$:
+
+- **MCAR** (*missing completely at random*): $p(R \given x, \phi) = p(R \given \phi)$. Lo que falta no depende de nada de los datos.
+- **MAR** (*missing at random*): $p(R \given x, \phi) = p(R \given x_{\text{obs}}, \phi)$. Puede depender de lo observado, no de lo que falta.
+- **MNAR** (*missing not at random*): depende también de los valores faltantes.
+
+<Theorem title="Ignorabilidad">
+Si los datos son MAR y los parámetros $\theta$ del modelo de los datos y $\phi$ del mecanismo son distintos (ninguno restringe al otro), la verosimilitud de lo realmente observado, $(x_{\text{obs}}, R)$, es proporcional en $\theta$ a $p(x_{\text{obs}} \given \theta)$. Maximizar la verosimilitud ignorando el mecanismo da el mismo estimador de $\theta$.
+</Theorem>
+
+<Proof>
+$$
+p(x_{\text{obs}}, R \given \theta, \phi) = \int p(x_{\text{obs}}, x_{\text{mis}} \given \theta)\, p(R \given x_{\text{obs}}, x_{\text{mis}}, \phi) \dd x_{\text{mis}} = p(R \given x_{\text{obs}}, \phi) \int p(x_{\text{obs}}, x_{\text{mis}} \given \theta) \dd x_{\text{mis}},
+$$
+
+donde la segunda igualdad es la hipótesis MAR, que permite sacar el factor de la integral. La integral es $p(x_{\text{obs}} \given \theta)$, y el factor $p(R \given x_{\text{obs}}, \phi)$ no depende de $\theta$.
+</Proof>
+
+Esto delimita el <Concept id="m12.em-missing-data">EM con datos faltantes</Concept>: aplicado a $p(x_{\text{obs}} \given \theta)$ con $z = x_{\text{mis}}$, calcula el estimador de máxima verosimilitud correcto bajo MCAR y bajo MAR. Bajo MNAR, el factor del mecanismo depende de $x_{\text{mis}}$, no sale de la integral, e ignorarlo sesga el estimador; hay que modelar $R$ explícitamente (modelos de selección o de mezcla de patrones) y, como los datos no permiten distinguir MAR de MNAR, acompañarlo de un análisis de sensibilidad.
+
+Para una normal multivariante $\Normal(\vb{\mu}, \mat{\Sigma})$ con entradas faltantes en posiciones arbitrarias, los estadísticos suficientes son $\sum_i \vb{x}_i$ y $\sum_i \vb{x}_i\vb{x}_i\T$. En la fila $i$, con índices observados $o$ y faltantes $m$, el paso E usa la normal condicional:
+
+$$
+\hat{\vb{x}}_{i,m} = \vb{\mu}_m + \mat{\Sigma}_{mo}\mat{\Sigma}_{oo}^{-1}(\vb{x}_{i,o} - \vb{\mu}_o), \qquad \mat{C}_{i,mm} = \mat{\Sigma}_{mm} - \mat{\Sigma}_{mo}\mat{\Sigma}_{oo}^{-1}\mat{\Sigma}_{om}.
+$$
+
+$\E[\vb{x}_i \given \vb{x}_{i,o}]$ es $\hat{\vb{x}}_i$ (lo observado y lo imputado) y $\E[\vb{x}_i\vb{x}_i\T \given \vb{x}_{i,o}] = \hat{\vb{x}}_i\hat{\vb{x}}_i\T + \mat{C}_i$, con $\mat{C}_i$ igual a $\mat{C}_{i,mm}$ en el bloque faltante y cero en el resto. El paso M es el de los datos completos:
+
+$$
+\vb{\mu} = \frac1n\sum_i \hat{\vb{x}}_i, \qquad \mat{\Sigma} = \frac1n\sum_i\big(\hat{\vb{x}}_i\hat{\vb{x}}_i\T + \mat{C}_i\big) - \vb{\mu}\vb{\mu}\T.
+$$
+
+El término $\mat{C}_i$ es lo que distingue a EM de imputar y olvidar: rellenar con la media condicional y estimar la covarianza de los datos rellenados subestima las varianzas, porque trata los valores imputados como si se hubieran observado sin incertidumbre.
+
+<Figure title="EM con datos faltantes" interactive caption="300 pares de una normal bivariante con correlación 0.7; falta $x_2$ en una proporción de filas según el mecanismo. Las elipses de $2\sigma$ comparan los casos completos (naranja), la imputación por la media (violeta) y EM (azul) con la de la muestra entera (gris), que es lo mejor a lo que puede aspirar cualquier método. Empieza en MAR: los casos completos se van hacia abajo y EM se queda con la gris. Pasa a MNAR y a MCAR, y sube la proporción hasta 70 %.">
+  <MissingDataEM client:visible />
+</Figure>
+
+En el estado inicial (MAR, 40 % de $x_2$ perdido, con más probabilidad cuanto mayor es $x_1$), los casos completos pierden sobre todo las filas de $x_1$ grande, y como $x_2$ está correlacionada con $x_1$, su media de $x_2$ sale demasiado baja. EM usa las filas incompletas a través de $x_1$: la regresión de $x_2$ sobre $x_1$ que estima en las filas completas es válida bajo MAR, porque la pérdida depende solo de $x_1$, y con ella reconstruye la distribución marginal de $x_2$. La imputación por la media deja $\hat\mu_2$ exactamente igual que los casos completos (rellena con su media) y además aplasta la varianza y la correlación, porque añade puntos sin dispersión en $x_2$. Bajo MNAR (la pérdida depende del propio $x_2$) EM reduce el sesgo de la media, porque $x_1$ arrastra parte de la información sobre lo perdido, pero no lo elimina, y el interactivo no puede ayudarte a detectarlo: con solo los datos observados, MAR y MNAR no se distinguen.
+
+## Implementación desde cero
+
+Lo que comparten todos los EM cabe en una clase base: un bucle que alterna `e_step` y `m_step`, evalúa la log-verosimilitud y **comprueba la monotonía** en cada iteración. Esa comprobación es la red de seguridad que separa una implementación correcta de una que lo parece.
+
+```python run title="Un EM genérico con comprobación de monotonía y una mezcla de Bernoulli"
+import numpy as np
+from scipy.special import logsumexp
+from sklearn.datasets import load_digits
+
+class EM:
+    """Bucle común. Las subclases definen e_step, m_step y objective (log-verosimilitud, más log p(theta) si es MAP)."""
+    def e_step(self, X): raise NotImplementedError
+    def m_step(self, X, stats): raise NotImplementedError
+    def objective(self, X): raise NotImplementedError
+
+    def fit(self, X, max_iter=200, rtol=1e-8, check=True):
+        self.history = [self.objective(X)]
+        for it in range(1, max_iter + 1):
+            self.m_step(X, self.e_step(X))
+            obj = self.objective(X)
+            prev = self.history[-1]
+            if check and obj < prev - 1e-10 * abs(prev):
+                raise RuntimeError(f"el objetivo bajó en la iteración {it}: {prev:.6f} -> {obj:.6f}")
+            self.history.append(obj)
+            if obj - prev < rtol * abs(obj):
+                break
+        return self
+
+class BernoulliMixture(EM):
+    """Mezcla de K productos de Bernoulli, con a priori Beta(1 + a, 1 + a) sobre cada mu_kj (EM para el MAP)."""
+    def __init__(self, K, seed, a=1e-3):
+        self.K, self.rng, self.a = K, np.random.default_rng(seed), a
+
+    def init(self, X):
+        self.pi = np.full(self.K, 1 / self.K)
+        self.mu = self.rng.uniform(0.25, 0.75, size=(self.K, X.shape[1]))
+        return self
+
+    def log_joint(self, X):                                   # n x K: log pi_k + log p(x_i | mu_k)
+        return np.log(self.pi) + X @ np.log(self.mu).T + (1 - X) @ np.log1p(-self.mu).T
+
+    def e_step(self, X):
+        A = self.log_joint(X)
+        return np.exp(A - logsumexp(A, axis=1, keepdims=True))   # responsabilidades r_ik
+
+    def m_step(self, X, R):
+        Nk = R.sum(axis=0)
+        self.pi = Nk / len(X)
+        self.mu = (R.T @ X + self.a) / (Nk[:, None] + 2 * self.a)
+
+    def objective(self, X):
+        log_prior = self.a * np.sum(np.log(self.mu) + np.log1p(-self.mu))
+        return logsumexp(self.log_joint(X), axis=1).sum() + log_prior
+
+digits = load_digits()
+X = (digits.data > 7).astype(float)        # 1797 dígitos de 8 x 8, binarizados
+y = digits.target
+mejor = None
+for seed in range(3):
+    m = BernoulliMixture(10, seed).init(X).fit(X)
+    print(f"semilla {seed}: {len(m.history) - 1:3d} iteraciones, objetivo final {m.history[-1]:.1f}, "
+          f"menor subida {np.min(np.diff(m.history)):.2e}")
+    if mejor is None or m.history[-1] > mejor.history[-1]:
+        mejor = m
+z = mejor.e_step(X).argmax(axis=1)
+pureza = sum(np.bincount(y[z == k]).max() for k in range(10) if np.any(z == k)) / len(y)
+print(f"pureza del mejor ajuste respecto a las etiquetas (que EM no ha visto): {pureza:.3f}")
+```
+
+Las tres semillas acaban en objetivos distintos: son máximos locales diferentes, y la diferencia entre el mejor y el peor es de cientos de unidades de log-verosimilitud. La menor subida por iteración es positiva en las tres, como exige el teorema. La pureza mide qué fracción de los dígitos cae en un grupo cuya etiqueta mayoritaria es la suya; sin haber visto ninguna etiqueta, la mezcla agrupa la mayoría por dígito. Mira los diez prototipos $\vb{\mu}_k$:
+
+```python run title="Los prototipos de la mezcla"
+import matplotlib.pyplot as plt
+
+orden = np.argsort(-mejor.pi)
+fig, ejes = plt.subplots(1, 10, figsize=(10, 1.4))
+for eje, k in zip(ejes, orden):
+    eje.imshow(mejor.mu[k].reshape(8, 8), cmap="gray_r", vmin=0, vmax=1)
+    eje.set_title(f"{mejor.pi[k]:.2f}", fontsize=8)
+    eje.axis("off")
+plt.show()
+```
+
+Ahora el uso de la comprobación. Esta subclase tiene un error frecuente: el paso E olvida el término $(1 - x_{ij})\log(1 - \mu_{kj})$. Las responsabilidades siguen sumando 1 y el resultado parece razonable, pero ya no son la posterior.
+
+```python run title="La comprobación de monotonía caza un paso E incorrecto"
+class BernoulliMixtureConError(BernoulliMixture):
+    def e_step(self, X):
+        A = np.log(self.pi) + X @ np.log(self.mu).T          # falta (1 - X) @ log(1 - mu).T
+        return np.exp(A - logsumexp(A, axis=1, keepdims=True))
+
+for seed in range(3):
+    try:
+        BernoulliMixtureConError(10, seed).init(X).fit(X)
+        print(f"semilla {seed}: no ha saltado la comprobación")
+    except RuntimeError as e:
+        print(f"semilla {seed}: {e}")
+```
+
+En al menos una semilla el objetivo baja al cabo de unas iteraciones y la comprobación lo detecta. En otra puede no saltar en las iteraciones que dura el ajuste: la monotonía es una condición necesaria de un EM correcto, no suficiente. Por eso conviene combinarla con la comprobación de que el gradiente de $\ell$ es casi cero en el punto final.
+
+La misma clase base sirve para la normal con datos faltantes. Aquí, una bivariante con $x_2$ perdida bajo MAR (más probable cuanto mayor es $x_1$); el ejercicio de código final te pide la versión general, con patrones arbitrarios en $d$ dimensiones.
+
+```python run title="Una normal bivariante con datos faltantes bajo MAR"
+from scipy.stats import multivariate_normal
+
+class Gauss2Faltante(EM):
+    """x2 puede faltar (NaN); x1 se observa siempre."""
+    def init(self, X):
+        obs = ~np.isnan(X[:, 1])
+        self.mu = np.array([X[:, 0].mean(), X[obs, 1].mean()])
+        self.S = np.diag([X[:, 0].var(), X[obs, 1].var()])
+        return self
+
+    def e_step(self, X):
+        falta = np.isnan(X[:, 1])
+        b = self.S[0, 1] / self.S[0, 0]
+        v = self.S[1, 1] - self.S[0, 1] * b
+        Xh = X.copy()
+        Xh[falta, 1] = self.mu[1] + b * (X[falta, 0] - self.mu[0])
+        extra = np.zeros(len(X))
+        extra[falta] = v                     # Var[x2 | x1]: el término que olvida la imputación simple
+        return Xh, extra
+
+    def m_step(self, X, stats):
+        Xh, extra = stats
+        self.mu = Xh.mean(axis=0)
+        S = Xh.T @ Xh / len(X) - np.outer(self.mu, self.mu)
+        S[1, 1] += extra.mean()
+        self.S = S
+
+    def objective(self, X):
+        falta = np.isnan(X[:, 1])
+        l = multivariate_normal(self.mu, self.S).logpdf(X[~falta]).sum()
+        return l + multivariate_normal(self.mu[0], self.S[0, 0]).logpdf(X[falta, 0]).sum()
+
+rng = np.random.default_rng(3)
+n, rho = 2000, 0.7
+Xc = rng.multivariate_normal([0, 0], [[1, rho], [rho, 1]], size=n)
+p_falta = 1 / (1 + np.exp(-(2.5 * Xc[:, 0] - 0.5)))       # MAR: depende solo de x1
+X = Xc.copy()
+X[rng.uniform(size=n) < p_falta, 1] = np.nan
+cc = X[~np.isnan(X[:, 1])]
+
+m = Gauss2Faltante().init(X).fit(X, max_iter=500, rtol=1e-12)
+print(f"falta x2 en {np.isnan(X[:, 1]).mean():.0%} de las filas; EM: {len(m.history) - 1} iteraciones")
+print(f"{'':18s}{'mu2':>8s}{'s22':>8s}{'rho':>8s}")
+def fila(nombre, mu2, S):
+    print(f"{nombre:18s}{mu2:8.3f}{S[1, 1]:8.3f}{S[0, 1] / np.sqrt(S[0, 0] * S[1, 1]):8.3f}")
+fila("muestra completa", Xc[:, 1].mean(), np.cov(Xc.T, bias=True))
+fila("casos completos", cc[:, 1].mean(), np.cov(cc.T, bias=True))
+fila("EM", m.mu[1], m.S)
+```
+
+Con un 42 % de $x_2$ perdido, los casos completos subestiman claramente $\mu_2$, la varianza y la correlación, porque han perdido sobre todo las filas de $x_1$ grande. EM recupera los tres valores de la muestra completa con un error del orden del error de muestreo. Con este patrón (solo falta una variable y la otra se observa siempre) el estimador de máxima verosimilitud tiene incluso forma cerrada, y EM converge a él.
+
+## EM frente a optimización directa
+
+EM no es la única forma de maximizar $\ell$. Con el gradiente que da la identidad de Fisher puedes usar cualquier optimizador, por ejemplo <Ref to="m06.l-bfgs">L-BFGS</Ref>, sobre una parametrización sin restricciones (logit del peso, logaritmo de las desviaciones). La celda compara, en una mezcla de dos gaussianas en una dimensión con los cinco parámetros desconocidos, $n = 1000$ datos y pesos reales $0.4$ y $0.6$:
+
+- EM, con su tasa lineal medida en los iterados;
+- L-BFGS-B de `scipy.optimize`, con el gradiente exacto;
+- SQUAREM ([Varadhan y Roland, 2008](https://doi.org/10.1111/j.1467-9469.2007.00585.x)), una extrapolación que usa dos pasos de EM para estimar la dirección del zigzag y dar un salto más largo en ella, con una salvaguarda que vuelve al paso EM si el salto baja $\ell$.
+
+```python run title="EM, L-BFGS y SQUAREM según el solapamiento"
+import numpy as np
+from scipy.optimize import minimize
+from scipy.special import logsumexp, expit
+
+def log_joint(x, th):
+    w, m1, m2, s1, s2 = th
+    return np.stack([np.log(w) - np.log(s1) - (x - m1)**2 / (2 * s1**2),
+                     np.log1p(-w) - np.log(s2) - (x - m2)**2 / (2 * s2**2)], 1) - 0.5 * np.log(2 * np.pi)
+
+def loglik(x, th):
+    return logsumexp(log_joint(x, th), axis=1).sum()
+
+def paso_em(x, th):
+    A = log_joint(x, th)
+    R = np.exp(A - logsumexp(A, axis=1, keepdims=True))
+    N = R.sum(axis=0)
+    m = R.T @ x / N
+    s = np.sqrt((R * (x[:, None] - m)**2).sum(axis=0) / N)
+    return np.array([N[0] / len(x), m[0], m[1], s[0], s[1]])
+
+def em(x, th, tol=1e-9, kmax=3000):
+    tray = [th]
+    for _ in range(kmax):
+        th = paso_em(x, th)
+        tray.append(th)
+        if np.max(np.abs(tray[-1] - tray[-2])) < tol:
+            break
+    return th, np.array(tray)
+
+def menos_ll_y_grad(u, x):
+    # u = (logit w, m1, m2, log s1, log s2); gradiente por la identidad de Fisher
+    w, m1, m2, s1, s2 = expit(u[0]), u[1], u[2], np.exp(u[3]), np.exp(u[4])
+    A = log_joint(x, (w, m1, m2, s1, s2))
+    L = logsumexp(A, axis=1)
+    R = np.exp(A - L[:, None])
+    g = np.array([np.sum(R[:, 0] - w),
+                  np.sum(R[:, 0] * (x - m1)) / s1**2, np.sum(R[:, 1] * (x - m2)) / s2**2,
+                  np.sum(R[:, 0] * ((x - m1)**2 / s1**2 - 1)), np.sum(R[:, 1] * ((x - m2)**2 / s2**2 - 1))])
+    return -L.sum(), -g
+
+def squarem(x, th, tol=1e-9, kmax=2000):
+    evals = 0
+    for k in range(1, kmax + 1):
+        t1 = paso_em(x, th); t2 = paso_em(x, t1); evals += 2
+        r, v = t1 - th, t2 - 2 * t1 + th
+        a = min(-np.linalg.norm(r) / max(np.linalg.norm(v), 1e-300), -1.0)
+        tp = th - 2 * a * r + a * a * v
+        if not (0 < tp[0] < 1 and tp[3] > 0 and tp[4] > 0) or loglik(x, tp) < loglik(x, th):
+            tp = t2                                   # salvaguarda: si el salto no sube l, nos quedamos con EM
+        nuevo = paso_em(x, tp); evals += 1
+        if np.max(np.abs(nuevo - th)) < tol:
+            return nuevo, k, evals
+        th = nuevo
+    return th, kmax, evals
+
+rng = np.random.default_rng(0)
+print(" Delta | EM: iter   tasa   | L-BFGS: iter  eval | SQUAREM: ciclos  pasos EM | max |Delta l|")
+resultados = {}
+for Delta in [4.0, 3.0, 2.5]:
+    z = rng.uniform(size=1000) < 0.4
+    x = np.where(z, -Delta / 2, Delta / 2) + rng.normal(size=1000)
+    th0 = np.array([0.5, np.quantile(x, 0.25), np.quantile(x, 0.75), x.std(), x.std()])
+    thE, tray = em(x, th0)
+    pasos = np.linalg.norm(np.diff(tray, axis=0), axis=1)
+    cola = pasos[len(pasos) // 2:-1]
+    tasa = np.median(cola[1:] / cola[:-1])
+    u0 = np.array([0.0, th0[1], th0[2], np.log(th0[3]), np.log(th0[4])])
+    res = minimize(menos_ll_y_grad, u0, args=(x,), jac=True, method="L-BFGS-B",
+                   options=dict(maxiter=5000, gtol=1e-8, ftol=1e-15))
+    thS, kS, eS = squarem(x, th0)
+    lls = [loglik(x, thE), -res.fun, loglik(x, thS)]
+    print(f"  {Delta:.1f} | {len(tray) - 1:8d}  {tasa:.4f} | {res.nit:12d}  {res.nfev:4d} | {kS:15d}  {eS:8d} | {max(lls) - min(lls):.1e}")
+    resultados[Delta] = (x, thE, tasa)
+```
+
+Los tres métodos llegan a la misma log-verosimilitud (la última columna es la diferencia máxima entre ellos). Lo que cambia es el coste. EM necesita decenas de iteraciones con $\Delta = 4$ y centenares con $\Delta = 2.5$, porque su tasa se acerca a 1; L-BFGS se mantiene por debajo de veinte iteraciones en los tres casos, y SQUAREM, con el mismo paso EM como única pieza, necesita 30, 42 y 60 pasos EM frente a 79, 221 y 580: su ventaja crece con la tasa. La ventaja de EM no es la velocidad: es que cada paso es sencillo, respeta las restricciones (pesos en el símplex, varianzas positivas) sin reparametrizar, no tiene tasa de aprendizaje y nunca baja $\ell$.
+
+La tasa medida debería ser el mayor autovalor de $DM(\theta^\star)$. Puedes calcular $DM$ derivando numéricamente la propia aplicación de EM, sin escribir ninguna información de Fisher; es la idea del algoritmo SEM (*supplemented EM*) de Meng y Rubin (1991) para obtener errores estándar a partir de EM.
+
+```python run title="La matriz de tasa, derivando la aplicación de EM"
+x, thE, tasa = resultados[3.0]
+thE, _ = em(x, thE, tol=1e-13)                      # afinar el punto fijo
+h = 1e-6
+DM = np.column_stack([(paso_em(x, thE + h * e) - paso_em(x, thE - h * e)) / (2 * h) for e in np.eye(5)])
+autovalores = np.sort(np.linalg.eigvals(DM).real)[::-1]
+print("autovalores de DM:", np.round(autovalores, 4))
+print(f"tasa medida en los iterados: {tasa:.4f}")
+```
+
+El mayor autovalor coincide con la tasa medida, y los demás son más pequeños: tras unas cuantas iteraciones el error se alinea con el autovector dominante, la dirección del parámetro peor determinado. La librería que usarás normalmente, `sklearn.mixture.GaussianMixture`, implementa EM con un criterio de parada sobre el aumento de la cota inferior media por dato (`tol=1e-3` por defecto). Con componentes solapadas, ese criterio para muy lejos del óptimo en parámetros, por lo que acabas de ver.
+
+## Puente: inferencia variacional y autoencoders variacionales
+
+El paso E de EM exige calcular la posterior $p(z \given x, \theta)$. En una mezcla es una suma de $K$ términos por dato; en un modelo con muchas latentes acopladas (un modelo de temas, una red profunda) es intratable. La descomposición dice qué hacer entonces: restringe $q$ a una familia tratable $\mathcal{Q}$ y maximiza $\mathcal{L}(q, \theta)$ en $q \in \mathcal{Q}$. Ahora el paso E ya no cierra la KL, la cota no es tangente y lo que sube monótonamente es $\mathcal{L}$, no $\ell$. Es el <Ref to="m14.variational-em">EM variacional</Ref>, y su parte de inferencia es la <Ref to="m14.variational-inference">inferencia variacional</Ref> del tema 14.
+
+El <Ref to="m19.variational-autoencoder">autoencoder variacional</Ref> da un paso más: en vez de optimizar una $q_i$ por dato, una red codificadora $q_\phi(z \given x)$ produce la aproximación de la posterior de cualquier $x$ (inferencia amortizada), y $\theta$ y $\phi$ se optimizan juntas por gradiente estocástico sobre la misma $\mathcal{L}$, el ELBO. La identidad $\log p(x \given \theta) = \mathcal{L}(q, \theta) + \KL(q \,\|\, p(z \given x, \theta))$ que has demostrado al principio es exactamente la que se usa allí.
+
+<Connection>Los modelos de espacio de estados lineales y gaussianos se estiman también con EM: el paso E es el suavizado de Kalman (avance y retroceso) y el paso M una regresión con estadísticos suficientes esperados. Lo verás con el <Ref to="m14.kalman-filter">filtro de Kalman</Ref> y en las series temporales del tema 26.</Connection>
+
+## Errores típicos
+
+<Warning title="Ver bajar la log-verosimilitud y atribuirlo a ruido">
+En EM exacto $\ell(\theta_k)$ no baja nunca: el teorema de monotonía no tiene excepciones. Si baja, hay un error: un paso E que no es la posterior (un término olvidado, una normalización mal hecha), un paso M que no maximiza o una $\ell$ que se calcula con una fórmula distinta de la del modelo. Con un a priori, lo que no baja es $\ell + \log p(\theta)$, no $\ell$. Comprueba la monotonía en cada iteración, con una tolerancia relativa del orden del redondeo.
+</Warning>
+
+<Warning title="Parar porque la verosimilitud apenas cambia">
+Con tasa $\lambda$, el error en los parámetros es unas $\lambda/(1 - \lambda)$ veces el último paso, y el cambio de $\ell$ es cuadrático en ese error. Con componentes solapadas o mucho dato faltante, $\lambda$ se acerca a 1 y un cambio de $10^{-6}$ en $\ell$ es compatible con parámetros lejos del óptimo. Si los parámetros importan, mira su cambio, estima $\lambda$ y usa una aceleración o un método de segundo orden para terminar.
+</Warning>
+
+<Warning title="Suponer que EM encuentra el máximo global">
+EM converge a un punto estacionario, normalmente un máximo local, que depende del punto de partida. Lanza varias inicializaciones (por ejemplo, con k-means++ en las mezclas) y quédate con la de mayor $\ell$; desconfía de las inicializaciones simétricas, que pueden dejarte en un punto de silla.
+</Warning>
+
+<Warning title="Aplicar EM a datos MNAR como si fueran MAR">
+EM sobre $p(x_{\text{obs}} \given \theta)$ es válido si la pérdida depende solo de lo observado. Si los valores altos de una variable son los que faltan (ingresos en una encuesta, mediciones que saturan un sensor), el estimador está sesgado aunque EM converja perfectamente, y nada en los datos observados lo avisa. Razona el mecanismo, modélalo si hace falta y haz un análisis de sensibilidad.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="descomposicion-monotonia" title="La descomposición y la monotonía" difficulty={2} statement="Para cualquier distribución $q$ sobre $z$ con soporte contenido en el de la posterior, $\ell(\theta) = \mathcal{L}(q, \theta) + \mathrm{KL}(q \,\|\, p(z \mid x, \theta))$; en consecuencia, EM no disminuye la log-verosimilitud." setup="Sea $\mathcal{L}(q, \theta) = \mathbb{E}_q[\log p(x, Z \mid \theta) - \log q(Z)]$ y $p(x \mid \theta) > 0$." steps={[
+  { prompt: String.raw`¿Con qué identidad empiezas, para cada $z$ con $q(z) > 0$?`, options: [String.raw`$p(x, z \given \theta) = p(z \given x, \theta)\,p(x \given \theta)$, la regla del producto.`, String.raw`$\log \sum_z p(x, z \given \theta) \ge \sum_z q(z) \log \frac{p(x, z \given \theta)}{q(z)}$, Jensen.`, String.raw`$p(x, z \given \theta) = p(x \given \theta)\,p(z \given \theta)$.`], answer: 0, optionNotes: [String.raw`Correcto: separa exactamente lo que depende de $z$ (la posterior) de lo que no (la marginal).`, String.raw`Jensen da la desigualdad $\ell \ge \mathcal{L}$, pero no dice cuánto vale el hueco. El enunciado pide una igualdad.`, String.raw`Eso supone $x$ y $z$ independientes, y entonces las latentes no informarían de nada. En general es falso.`] },
+  { prompt: String.raw`Tomas logaritmos, restas $\log q(z)$ y tomas esperanzas con $Z \sim q$. ¿Qué obtienes?`, options: [String.raw`$\mathcal{L}(q, \theta) = \ell(\theta) - \KL(q \,\|\, p(z \given x, \theta))$.`, String.raw`$\mathcal{L}(q, \theta) = \ell(\theta) + \KL(q \,\|\, p(z \given x, \theta))$.`, String.raw`$\mathcal{L}(q, \theta) = \E_q[\ell(\theta)] - \KL(p(z \given x, \theta) \,\|\, q)$, que depende de $q$ también en el primer término.`], answer: 0, optionNotes: [String.raw`Correcto: $\E_q[\log p(z \given x, \theta) - \log q(Z)] = -\KL(q \,\|\, p(z \given x, \theta))$, y $\ell(\theta)$ sale de la esperanza porque no depende de $z$.`, String.raw`Error de signo: $\E_q[\log(p/q)]$ es menos la KL de $q$ a $p$.`, String.raw`$\ell(\theta)$ es constante en $z$, así que su esperanza es ella misma. Y la KL que aparece es de $q$ a la posterior, en ese orden, porque la esperanza es con respecto a $q$.`] },
+  { prompt: String.raw`Con $q_k = p(z \given x, \theta_k)$, ¿qué cadena demuestra $\ell(\theta_{k+1}) \ge \ell(\theta_k)$?`, options: [String.raw`$\ell(\theta_{k+1}) \ge \mathcal{L}(q_k, \theta_{k+1}) \ge \mathcal{L}(q_k, \theta_k) = \ell(\theta_k)$: la primera por la KL $\ge 0$, la segunda por el paso M, la igualdad por el paso E.`, String.raw`$\ell(\theta_{k+1}) = \mathcal{L}(q_k, \theta_{k+1}) \ge \mathcal{L}(q_k, \theta_k) = \ell(\theta_k)$.`, String.raw`$\ell(\theta_{k+1}) \ge \mathcal{L}(q_{k+1}, \theta_{k+1}) \ge \mathcal{L}(q_k, \theta_{k+1})$, por el paso E en $\theta_{k+1}$.`], answer: 0, optionNotes: [String.raw`Correcto. Las tres herramientas aparecen una vez cada una.`, String.raw`La primera igualdad es falsa en general: $q_k$ es la posterior en $\theta_k$, no en $\theta_{k+1}$, y la KL entre las dos es justo el segmento magenta del primer interactivo.`, String.raw`Las dos desigualdades son ciertas, pero no llevan a $\ell(\theta_k)$: falta relacionar $\mathcal{L}(q_k, \theta_{k+1})$ con $\mathcal{L}(q_k, \theta_k)$, que es lo que hace el paso M.`] },
+  { prompt: String.raw`¿Qué basta exigir al paso M para que la demostración siga valiendo?`, options: [String.raw`$Q(\theta_{k+1} \given \theta_k) \ge Q(\theta_k \given \theta_k)$, porque $\mathcal{L}(q_k, \theta) = Q(\theta \given \theta_k) + \Ent(q_k)$ y la entropía no depende de $\theta$.`, String.raw`Que $\theta_{k+1}$ sea el máximo global de $Q(\cdot \given \theta_k)$.`, String.raw`Que $Q(\cdot \given \theta_k)$ sea cóncava.`], answer: 0, optionNotes: [String.raw`Correcto: es la definición de EM generalizado. Cualquier mejora de $Q$ es mejora de la cota.`, String.raw`Es suficiente pero no necesario: la cadena solo usa que la cota sube. Por eso los GEM y ECM conservan la monotonía.`, String.raw`La concavidad no aparece en la cadena; ayuda a calcular el paso M, no a demostrar que sube $\ell$.`] }
+]} conclusion="Por tanto $\ell(\theta_{k+1}) - \ell(\theta_k) = [Q(\theta_{k+1} \mid \theta_k) - Q(\theta_k \mid \theta_k)] + \mathrm{KL}(q_k \,\|\, p(z \mid x, \theta_{k+1})) \ge 0$ para EM y para cualquier EM generalizado." />
+
+<ProofExercise id="paso-m-bernoulli" title="El paso M de una mezcla de Bernoulli" difficulty={2} statement="En una mezcla $p(\mathbf{x} \mid \theta) = \sum_{k=1}^K \pi_k \prod_{j=1}^d \mu_{kj}^{x_j}(1 - \mu_{kj})^{1 - x_j}$ con $\mathbf{x} \in \{0, 1\}^d$, el paso M es $\pi_k = N_k/n$ y $\mu_{kj} = \sum_i r_{ik} x_{ij} / N_k$, con $N_k = \sum_i r_{ik}$." setup="Tienes las responsabilidades $r_{ik} = p(z_i = k \mid \mathbf{x}_i, \theta_{\text{viejo}})$ del paso E." steps={[
+  { prompt: String.raw`¿Cuál es $Q(\theta \given \theta_{\text{viejo}})$?`, options: [String.raw`$\sum_i\sum_k r_{ik}\big[\log\pi_k + \sum_j\big(x_{ij}\log\mu_{kj} + (1 - x_{ij})\log(1 - \mu_{kj})\big)\big]$.`, String.raw`$\sum_i \log\sum_k r_{ik}\,\pi_k\prod_j \mu_{kj}^{x_{ij}}(1 - \mu_{kj})^{1 - x_{ij}}$.`, String.raw`$\sum_i\sum_k r_{ik}\log\pi_k + \sum_i\sum_j\big(x_{ij}\log\mu_{kj} + (1 - x_{ij})\log(1 - \mu_{kj})\big)$.`], answer: 0, optionNotes: [String.raw`Correcto: $\log p(\vb{x}_i, z_i \given \theta) = \sum_k z_{ik}[\log\pi_k + \log p(\vb{x}_i \given \vb{\mu}_k)]$, y la esperanza de $z_{ik}$ es $r_{ik}$.`, String.raw`Eso mantiene el logaritmo de una suma: es parecido a $\ell$, no la verosimilitud completa esperada. La gracia de $Q$ es que el logaritmo actúa sobre cada término.`, String.raw`Las responsabilidades tienen que multiplicar también al término de las $\mu$: cada dato aporta a la componente $k$ en proporción $r_{ik}$. Además, el índice $k$ del segundo sumando queda libre.`] },
+  { prompt: String.raw`Derivas respecto de $\mu_{kj}$ e igualas a cero. ¿Qué sale?`, options: [String.raw`$\sum_i r_{ik}\big(\frac{x_{ij}}{\mu_{kj}} - \frac{1 - x_{ij}}{1 - \mu_{kj}}\big) = 0$, de donde $\mu_{kj} = \sum_i r_{ik}x_{ij} / \sum_i r_{ik}$.`, String.raw`$\mu_{kj} = \frac1n\sum_i x_{ij}$, la frecuencia del píxel $j$ en todos los datos.`, String.raw`$\mu_{kj} = \frac1n\sum_i r_{ik}x_{ij}$.`], answer: 0, optionNotes: [String.raw`Correcto: multiplica por $\mu_{kj}(1 - \mu_{kj})$ y queda $\sum_i r_{ik}x_{ij} - \mu_{kj}\sum_i r_{ik} = 0$. Es la frecuencia del píxel ponderada por la pertenencia.`, String.raw`Eso ignora las responsabilidades: todas las componentes tendrían el mismo prototipo.`, String.raw`Falta dividir por $N_k = \sum_i r_{ik}$, no por $n$: con $n$, los prototipos de las componentes pequeñas saldrían casi en blanco.`] },
+  { prompt: String.raw`¿Cómo obtienes $\pi_k$?`, options: [String.raw`Maximizo $\sum_k N_k\log\pi_k$ con la restricción $\sum_k\pi_k = 1$ por Lagrange: $N_k/\pi_k = \lambda$, y la restricción da $\lambda = n$, así que $\pi_k = N_k/n$.`, String.raw`Derivo $\sum_k N_k\log\pi_k$ respecto de $\pi_k$ e igualo a cero.`, String.raw`$\pi_k = 1/K$, porque la verosimilitud es simétrica en las componentes.`], answer: 0, optionNotes: [String.raw`Correcto. Como $\sum_k N_k = n$, los pesos son las proporciones esperadas de cada componente.`, String.raw`Sin la restricción, $N_k/\pi_k = 0$ no tiene solución: la función crece sin límite al aumentar los $\pi_k$. La restricción del símplex es imprescindible.`, String.raw`La simetría es de la función $\ell$ bajo permutaciones, no implica que el máximo tenga pesos iguales. Una componente que explica más datos recibe más peso.`] },
+  { prompt: String.raw`¿Es ese punto el máximo de $Q$, y qué puede ir mal en la práctica?`, options: [String.raw`$Q$ es cóncava en $(\pi, \mu)$ (suma de $\log$ de funciones afines con pesos no negativos), así que el punto estacionario es el máximo. Pero si en una componente un píxel nunca vale 1, $\mu_{kj} = 0$ y $\log\mu_{kj} = -\infty$ en el paso E siguiente: se suaviza con un a priori Beta (EM para el MAP).`, String.raw`Hay que comprobar el hessiano en cada iteración porque $Q$ puede tener puntos de silla.`, String.raw`Nada: las fórmulas siempre dan valores en $(0, 1)$.`], answer: 0, optionNotes: [String.raw`Correcto. Es lo que hace la mezcla de la implementación con $a = 10^{-3}$: el paso M pasa a $(\sum_i r_{ik}x_{ij} + a)/(N_k + 2a)$.`, String.raw`$Q$ es cóncava en estas variables, así que no tiene puntos de silla. Los de $\ell$ son otra historia.`, String.raw`Con datos binarios es frecuente que todos los puntos con peso en una componente tengan un píxel a 0, y entonces $\mu_{kj} = 0$ exactamente.`] }
+]} conclusion="Por tanto el paso M de una mezcla de Bernoulli es $\pi_k = N_k/n$ y $\mu_{kj} = \sum_i r_{ik}x_{ij}/N_k$: las fórmulas del caso con etiquetas conocidas, con cada etiqueta sustituida por su probabilidad posterior." />
+
+<NumericExercise id="iteraciones-tasa-09" title="Iteraciones con tasa 0.9" difficulty={1} question="EM converge linealmente con tasa $0.9$: el error se multiplica por $0.9$ en cada iteración. ¿Cuántas iteraciones hacen falta como mínimo para reducirlo en un factor $10^6$?" answer={132} hints={[String.raw`Busca el menor entero $k$ con $0.9^k \le 10^{-6}$.`, String.raw`Toma logaritmos y recuerda que $\log 0.9 < 0$ invierte la desigualdad.`]} solution="$k \ge \log(10^{-6})/\log(0.9) = 13.8155/0.10536 \approx 131.1$, así que $k = 132$. Con tasa $0.99$ harían falta 1375, y con $0.999$, 13 809: cada cifra más de información faltante multiplica el trabajo por diez." commonMistakes={{ "131": String.raw`$0.9^{131} \approx 1.0\times 10^{-6}$, pero todavía por encima de $10^{-6}$. Hay que redondear hacia arriba.`, "6": "El error no gana una cifra decimal por iteración: se multiplica por 0.9.", "60": String.raw`Has supuesto que cada iteración gana $0.1$ cifras decimales. Gana $-\log_{10}0.9 \approx 0.046$.` }} />
+
+<NumericExercise id="media-faltante" title="Rellenar la media" difficulty={2} question="Quieres estimar la media $\mu$ de una normal de varianza conocida con $n = 100$ datos, de los que faltan 30 (MCAR). EM imputa cada faltante con la media actual: $\mu_{k+1} = (S + 30\,\mu_k)/100$, con $S$ la suma de los 70 observados. ¿Cuántas iteraciones necesitas, como mínimo, para reducir el error inicial en un factor $10^6$?" answer={12} hints={[String.raw`Escribe $\mu_{k+1} - \hat\mu$ en función de $\mu_k - \hat\mu$, con $\hat\mu = S/70$ el punto fijo.`, String.raw`¿Qué fracción de la información sobre $\mu$ falta?`]} solution="El punto fijo es $\hat\mu = S/70$ y $\mu_{k+1} - \hat\mu = 0.3(\mu_k - \hat\mu)$: la tasa es la fracción de información faltante, $I_c = 100/\sigma^2$ e $I_{\text{obs}} = 70/\sigma^2$, así que $1 - 70/100 = 0.3$. El menor $k$ con $0.3^k \le 10^{-6}$ es $\lceil 13.8155/1.2040 \rceil = \lceil 11.47 \rceil = 12$." commonMistakes={{ "11": String.raw`$0.3^{11} \approx 1.8\times 10^{-6}$, todavía por encima de $10^{-6}$.`, "39": "Has usado la tasa $0.7$, la fracción observada. La tasa es la fracción que falta: lo que se arrastra de una iteración a la siguiente es la parte imputada.", "1": "Una sola iteración no basta: el primer paso todavía usa la media inicial para los 30 faltantes. EM no ve que podría ignorarlos." }} />
+
+<Quiz id="wu-convergencia" title="¿A dónde converge EM?" difficulty={2} question="¿Qué afirmaciones sobre la convergencia de EM son correctas en general (con $\ell$ continua, conjuntos de nivel compactos e iterados interiores)?" options={[String.raw`Si se itera lo suficiente, EM alcanza el máximo global de $\ell$.`, String.raw`Si $Q(\phi \given \psi)$ es continua en sus dos argumentos, todo punto límite de $(\theta_k)$ es un punto estacionario de $\ell$, que puede ser un máximo local, un punto de silla o, partiendo exactamente de él, un mínimo.`, String.raw`Como EM es un método de ascenso, sus iterados convergen siempre a un máximo local.`, String.raw`EM solo converge a un punto estacionario si $\ell$ es cóncava.`, String.raw`Si además los puntos estacionarios con el valor límite de $\ell$ están aislados y $\norm{\theta_{k+1} - \theta_k} \to 0$, la sucesión $(\theta_k)$ converge.`]} answer={[1, 4]} optionNotes={[String.raw`La monotonía solo garantiza que $\ell$ no baja. Los máximos locales son puntos fijos de los que EM no sale (la primera figura: desde $\theta_0 = -0.4$ acaba en el máximo de la izquierda).`, String.raw`Correcto: es el resultado central de Wu (1983). La continuidad de $Q$ es la condición que añade para que los puntos límite sean puntos fijos y, por la tangencia de la cota, estacionarios.`, String.raw`Ni siquiera la sucesión tiene por qué converger (ejemplo de Boyles), y cuando converge puede hacerlo a un punto de silla: la normal bivariante con $\rho_0 = 0$ de la lección.`, String.raw`La concavidad no es necesaria: casi todos los modelos con latentes tienen $\ell$ no cóncava y el resultado de Wu se aplica igual. Lo que sí da la concavidad estricta (o un único punto estacionario) es la convergencia al máximo global.`, String.raw`Correcto: es la condición de Wu para pasar de convergencia de los valores de $\ell$ a convergencia de los parámetros.`]} explanation="EM garantiza monotonía de $\ell$ y, con regularidad, estacionariedad de los puntos límite. Optimalidad global no, y local solo con condiciones adicionales difíciles de comprobar: por eso se reinicia desde varios puntos." />
+
+<NumericExercise id="parada-engano" title="¿Cuánto queda?" difficulty={2} question="EM sobre un parámetro escalar tiene tasa lineal $\lambda = 0.95$ cerca del óptimo, y el último paso fue $\abs{\theta_{k+1} - \theta_k} = 10^{-6}$. Estima el error que queda, $\abs{\theta_{k+1} - \theta^\star}$." answer={1.9e-5} rtol={0.02} hints={[String.raw`Los pasos siguientes serán $\lambda\,\delta$, $\lambda^2\delta$, ... con $\delta = 10^{-6}$.`, String.raw`La distancia al punto fijo es la suma de todos los pasos que faltan.`]} solution="Los pasos restantes forman una serie geométrica: $\abs{\theta_{k+1} - \theta^\star} \approx \sum_{j \ge 1}\lambda^j\delta = \frac{\lambda}{1 - \lambda}\delta = 19\times 10^{-6} = 1.9\times 10^{-5}$, diecinueve veces el último paso." commonMistakes={{ "0.000001": "El último paso no es el error: con convergencia lineal lenta, el error es mucho mayor que el paso.", "0.00002": String.raw`Has usado $\delta/(1-\lambda)$, que cuenta también el paso ya dado. Los que faltan empiezan en $\lambda\delta$.`, "0.00000095": String.raw`Has multiplicado por $\lambda$ en vez de sumar la serie: ese es solo el siguiente paso.` }} />
+
+<Quiz id="mecanismos-faltantes" title="¿Qué mecanismo es?" difficulty={2} question="En un estudio clínico se mide la presión arterial al inicio (siempre) y a los seis meses (a veces falta). ¿En qué casos puedes aplicar EM a la normal de las dos medidas ignorando el mecanismo?" options={["Faltan las medidas de seis meses de los pacientes cuyo laboratorio perdió las muestras por un fallo informático aleatorio.", "Los médicos dejan de citar a los pacientes con presión inicial muy alta, que derivan a otro servicio.", "Los pacientes cuya presión sube mucho a los seis meses se sienten mal y no acuden a la revisión.", "Los pacientes con presión inicial alta faltan más, y entre los que tienen la misma presión inicial, faltar no depende de la presión a los seis meses."]} answer={[0, 1, 3]} optionNotes={["Correcto: MCAR. EM es válido, y también los casos completos, aunque estos desperdician la medida inicial de esas filas.", "Correcto: la pérdida depende solo de la presión inicial, que se observa: MAR. Los casos completos estarían sesgados (pierden a los de presión alta) y EM no.", "Ahí la pérdida depende del valor que falta: MNAR. EM ignorando el mecanismo subestima la presión a seis meses, y los datos observados no permiten detectarlo.", "Correcto: es la definición de MAR. Que la pérdida dependa de una variable observada no la hace MNAR."]} explanation="La pregunta no es si la pérdida es aleatoria en sentido coloquial, sino si depende de lo que falta una vez que condicionas a lo observado." />
+
+<Quiz id="em-duro" title="Lo que maximiza EM duro" difficulty={3} question="En EM duro el paso E asigna cada dato a su componente más probable. ¿Qué afirmaciones son correctas?" options={[String.raw`Es un ascenso por coordenadas de $\log p(x, z \given \theta)$ sobre el par $(z, \theta)$, y esa cantidad no baja.`, String.raw`Es un ascenso por coordenadas de $\ell(\theta)$ y converge a su mismo máximo, solo que más deprisa.`, String.raw`Con componentes solapadas, sus estimaciones de las medias se separan más que las del estimador de máxima verosimilitud.`, String.raw`Con varianzas iguales y fijas, pesos iguales y fijos y componentes isótropas, coincide con el algoritmo de Lloyd de k-means.`]} answer={[0, 2, 3]} optionNotes={[String.raw`Correcto: con $q$ concentrada en $\hat z$, $F(q, \theta) = \log p(x, \hat z \given \theta)$ porque la entropía es cero, y los dos pasos maximizan esa función en $z$ y en $\theta$.`, String.raw`No: restringir $q$ a distribuciones degeneradas cambia el objetivo. $\ell$ puede bajar en EM duro y su límite no es el EMV (la celda de las variantes da medias sesgadas).`, String.raw`Correcto: cada componente se estima con los puntos de su lado de la frontera, una normal truncada, cuya media está más alejada del centro. Es lo que muestra la celda de las variantes.`, String.raw`Correcto: la componente más probable es la del centro más cercano y el paso M es la media de los puntos asignados.`]} explanation="EM duro cambia de objetivo: maximiza la verosimilitud de clasificación, no la marginal. Es rápido y termina en un número finito de pasos, pero sesga los parámetros cuando las componentes se solapan." />
+
+<CodeExercise id="em-normal-faltantes" title="EM para una normal con valores faltantes" difficulty={3} prompt="Implementa `em_normal_faltantes(X, max_iter=500, tol=1e-10)`, que reciba una matriz `X` de forma `(n, d)` con `np.nan` en las entradas faltantes (patrones arbitrarios; puede haber filas sin ningún dato observado) y devuelva `(mu, Sigma)`, la estimación de máxima verosimilitud de $\boldsymbol\mu$ y $\boldsymbol\Sigma$ (con divisor $n$) bajo MAR. Arranca con las medias y varianzas de cada columna (ignorando los NaN) y covarianzas cero, y para cuando el mayor cambio absoluto de `mu` y `Sigma` sea menor que `tol`. No olvides el término de covarianza condicional en el paso M." starter={`import numpy as np
+
+def em_normal_faltantes(X, max_iter=500, tol=1e-10):
+    X = np.asarray(X, dtype=float)
+    n, d = X.shape
+    # tu código: arranque, y repetir paso E (media y covarianza condicionales de cada fila) y paso M
+    mu = np.nanmean(X, axis=0)
+    Sigma = np.diag(np.nanvar(X, axis=0))
+    return mu, Sigma`} tests={`import numpy as np
+
+def _ref(X, iters=3000):
+    # referencia: EM fila a fila con matrices de selección
+    n, d = X.shape
+    mu = np.nanmean(X, axis=0)
+    S = np.diag(np.nanvar(X, axis=0))
+    for _ in range(iters):
+        T1 = np.zeros(d)
+        T2 = np.zeros((d, d))
+        for x in X:
+            o = ~np.isnan(x)
+            m = ~o
+            xh = np.where(o, x, 0.0)
+            C = np.zeros((d, d))
+            if m.any():
+                if o.any():
+                    K = S[np.ix_(m, o)] @ np.linalg.inv(S[np.ix_(o, o)])
+                    xh[m] = mu[m] + K @ (x[o] - mu[o])
+                    C[np.ix_(m, m)] = S[np.ix_(m, m)] - K @ S[np.ix_(o, m)]
+                else:
+                    xh = mu.copy()
+                    C = S.copy()
+            T1 += xh
+            T2 += np.outer(xh, xh) + C
+        mu_new = T1 / n
+        S_new = T2 / n - np.outer(mu_new, mu_new)
+        done = max(np.abs(mu_new - mu).max(), np.abs(S_new - S).max()) < 1e-12
+        mu, S = mu_new, S_new
+        if done:
+            break
+    return mu, S
+
+def _datos(seed, n, d, frac, mar=True):
+    rng = np.random.default_rng(seed)
+    A = rng.normal(size=(d, d))
+    X = rng.multivariate_normal(rng.normal(size=d), A @ A.T + 0.5 * np.eye(d), size=n)
+    Xm = X.copy()
+    for j in range(1, d):
+        p = 1 / (1 + np.exp(-(1.5 * X[:, 0] - 1))) if mar else np.full(n, frac)
+        Xm[rng.uniform(size=n) < p * frac * 2, j] = np.nan
+    return Xm
+
+def test_completos():
+    "Sin datos faltantes devuelve la media y la covarianza muestrales con divisor n"
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 3)) @ np.array([[1, 0.5, 0], [0, 1, 0.3], [0, 0, 1]])
+    mu, S = em_normal_faltantes(X)
+    assert np.allclose(mu, X.mean(0), atol=1e-8), "la media no coincide con la muestral"
+    assert np.allclose(S, np.cov(X.T, bias=True), atol=1e-8), "la covarianza no coincide con la muestral (divisor n)"
+
+def test_formas():
+    "Devuelve mu de forma (d,) y Sigma simétrica de forma (d, d)"
+    X = _datos(1, 80, 3, 0.3)
+    mu, S = em_normal_faltantes(X)
+    assert np.shape(mu) == (3,) and np.shape(S) == (3, 3), f"formas {np.shape(mu)} y {np.shape(S)}"
+    assert np.allclose(S, S.T, atol=1e-10), "Sigma no es simétrica"
+
+def test_mar_bivariante():
+    "Coincide con la referencia en una bivariante con x2 faltante bajo MAR"
+    X = _datos(2, 200, 2, 0.3)
+    mu, S = em_normal_faltantes(X)
+    mr, Sr = _ref(X)
+    assert np.allclose(mu, mr, atol=1e-6), f"mu = {mu}, esperaba {mr}"
+    assert np.allclose(S, Sr, atol=1e-6), f"Sigma = {S}, esperaba {Sr}"
+
+def test_patrones_arbitrarios():
+    "Coincide con la referencia en 4 dimensiones con patrones arbitrarios y una fila vacía"
+    X = _datos(3, 150, 4, 0.25)
+    X[5] = np.nan
+    X[7, 0] = np.nan
+    mu, S = em_normal_faltantes(X)
+    mr, Sr = _ref(X)
+    assert np.allclose(mu, mr, atol=1e-6), f"mu = {mu}, esperaba {mr}"
+    assert np.allclose(S, Sr, atol=1e-5), "Sigma no coincide con la referencia: ¿falta el término de covarianza condicional?"
+`} solution={`import numpy as np
+
+def em_normal_faltantes(X, max_iter=500, tol=1e-10):
+    X = np.asarray(X, dtype=float)
+    n, d = X.shape
+    obs = ~np.isnan(X)
+    mu = np.nanmean(X, axis=0)
+    S = np.diag(np.nanvar(X, axis=0))
+    patrones = {}
+    for i in range(n):
+        patrones.setdefault(tuple(obs[i]), []).append(i)
+    for _ in range(max_iter):
+        T1 = np.zeros(d)
+        T2 = np.zeros((d, d))
+        for pat, filas in patrones.items():
+            o = np.array(pat)
+            m = ~o
+            Xp = np.where(np.isnan(X[filas]), 0.0, X[filas])
+            C = np.zeros((d, d))
+            if m.any():
+                if o.any():
+                    K = np.linalg.solve(S[np.ix_(o, o)], S[np.ix_(o, m)]).T
+                    Xp[:, m] = mu[m] + (Xp[:, o] - mu[o]) @ K.T
+                    C[np.ix_(m, m)] = S[np.ix_(m, m)] - K @ S[np.ix_(o, m)]
+                else:
+                    Xp[:] = mu
+                    C = S.copy()
+            T1 += Xp.sum(axis=0)
+            T2 += Xp.T @ Xp + len(filas) * C
+        mu_new = T1 / n
+        S_new = T2 / n - np.outer(mu_new, mu_new)
+        S_new = (S_new + S_new.T) / 2
+        cambio = max(np.abs(mu_new - mu).max(), np.abs(S_new - S).max())
+        mu, S = mu_new, S_new
+        if cambio < tol:
+            break
+    return mu, S`} hints={[String.raw`Agrupa las filas por patrón de faltantes: todas las filas con el mismo patrón comparten la matriz $\mat{\Sigma}_{mo}\mat{\Sigma}_{oo}^{-1}$ y la covarianza condicional.`, String.raw`Una fila sin ningún dato observado se imputa con $\vb{\mu}$ y aporta $\mat{\Sigma}$ entera como covarianza condicional.`, String.raw`El paso M es $\vb{\mu} = \frac1n\sum_i\hat{\vb{x}}_i$ y $\mat{\Sigma} = \frac1n\sum_i(\hat{\vb{x}}_i\hat{\vb{x}}_i\T + \mat{C}_i) - \vb{\mu}\vb{\mu}\T$.`]} />
+
+## Resumen
+
+<KeyIdea>Para cualquier $q$, $\log p(x \given \theta) = \mathcal{L}(q, \theta) + \KL(q \,\|\, p(z \given x, \theta))$. EM alterna cerrar la KL (paso E: $q$ es la posterior) y subir la cota (paso M); por eso la verosimilitud nunca baja, y por eso es tan lento como grande sea la información que falta.</KeyIdea>
+
+- La verosimilitud incompleta tiene el logaritmo fuera de la suma sobre las latentes; la completa, dentro. El paso M maximiza la verosimilitud completa esperada $Q(\theta \given \theta_k)$, que en la familia exponencial es el EMV con los estadísticos suficientes sustituidos por sus esperanzas posteriores.
+- Monotonía: $\ell(\theta_{k+1}) - \ell(\theta_k) = [Q(\theta_{k+1} \given \theta_k) - Q(\theta_k \given \theta_k)] + \KL \ge 0$, también para EM generalizado y ECM. Si $\ell$ baja, hay un error.
+- Wu (1983): con regularidad, los puntos límite son estacionarios. Pueden ser máximos locales o puntos de silla (la normal bivariante con $\rho_0 = 0$); hay que reiniciar desde varios puntos.
+- Velocidad: convergencia lineal con tasa igual al mayor autovalor de $\mat{I}_c^{-1}\mat{I}_m = \mat{I} - \mat{I}_c^{-1}\mat{I}_{\text{obs}}$, la fracción de información faltante. El error que queda al parar es unas $\lambda/(1 - \lambda)$ veces el último paso.
+- EM es un ascenso por coordenadas de $F(q, \theta)$ (Neal y Hinton) y un algoritmo MM. De ahí salen los pasos parciales, EM incremental y en línea; EM duro, estocástico y de Monte Carlo cambian el paso E.
+- Con datos faltantes, EM es válido bajo MCAR y MAR (ignorabilidad), necesita la covarianza condicional además de la media, y está sesgado bajo MNAR.
+- Si $q$ se restringe a una familia tratable, la misma cota da la inferencia variacional y el ELBO de los VAE.
