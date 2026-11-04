@@ -2,10 +2,11 @@
 
     .venv\\Scripts\\python.exe scripts/qa/gpu_run.py [--who nombre] [--ram 5] [--timeout 45] -- comando args...
 
-Solo un proceso a la vez tiene el turno (.reports/gpu.lock); los demás esperan a que se libere. Si el comando
-(con todos sus procesos hijos) pasa de --ram GB, tarda más de --timeout minutos o la RAM libre del equipo baja
-de 1,5 GB, se corta entero. Sale con el código del comando, o 137 si se cortó. Los avisos van a stderr; la salida
-del comando pasa tal cual.
+Solo un proceso a la vez tiene el turno (.reports/gpu.lock); los demás esperan a que se libere. Con el turno, si la
+GPU está a 80 °C o más, espera a que se enfríe (como mucho 10 minutos) antes de empezar, para que los trabajos no
+se encadenen con la GPU caliente. Si el comando (con todos sus procesos hijos) pasa de --ram GB, tarda más de
+--timeout minutos o la RAM libre del equipo baja de 1,5 GB, se corta entero. Sale con el código del comando, o 137
+si se cortó. Los avisos van a stderr; la salida del comando pasa tal cual.
 """
 import argparse
 import json
@@ -22,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LOCK = ROOT / ".reports" / "gpu.lock"
 GB = 1024**3
 MIN_FREE = 1.5 * GB
+COOL_TEMP = 80  # °C: por encima, se espera antes de empezar
+COOL_MAX_WAIT = 10 * 60  # s
 
 
 def log(msg):
@@ -54,6 +57,31 @@ def acquire(who):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"who": who, "pid": os.getpid(), "since": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
         return
+
+
+def gpu_temp():
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+        return int(out.split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def cool_down():
+    t0, temp = time.time(), gpu_temp()
+    if temp is None or temp < COOL_TEMP:
+        return
+    log(f"la GPU está a {temp} °C: espero a que baje de {COOL_TEMP} °C antes de empezar")
+    while temp is not None and temp >= COOL_TEMP and time.time() - t0 < COOL_MAX_WAIT:
+        time.sleep(15)
+        temp = gpu_temp()
+    if temp is not None and temp >= COOL_TEMP:
+        log(f"sigue a {temp} °C tras {COOL_MAX_WAIT // 60} minutos: empiezo igualmente")
+    else:
+        log(f"GPU a {temp} °C tras {(time.time() - t0) / 60:.1f} min de espera")
 
 
 def release():
@@ -107,6 +135,7 @@ def main():
 
     acquire(a.who)
     try:
+        cool_down()
         t0 = time.time()
         proc = subprocess.Popen(cmd)
         p = psutil.Process(proc.pid)
