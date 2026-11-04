@@ -1,0 +1,851 @@
+---
+lesson: m12-l06
+status: completa
+---
+
+import SpectralEmbeddingExplorer from '@/widgets/m12/l06/SpectralEmbeddingExplorer';
+import GraphCutGame from '@/widgets/m12/l06/GraphCutGame';
+import RandomWalkLeak from '@/widgets/m12/l06/RandomWalkLeak';
+import BlockAffinityPerturbation from '@/widgets/m12/l06/BlockAffinityPerturbation';
+import EigengapSpectrum from '@/widgets/m12/l06/EigengapSpectrum';
+
+## Motivación: lo que k-means no puede separar
+
+<Ref to="m12.kmeans-objective">k-means</Ref> asigna cada punto al centroide más cercano, así que sus clusters son celdas de Voronoi: regiones convexas separadas por hiperplanos. Dos lunas entrelazadas o dos anillos concéntricos no caben en ese molde. No hay ninguna pareja de centroides cuya mediatriz separe una luna de la otra, y por mucho que reinicies <Ref to="m12.lloyd-algorithm">el algoritmo de Lloyd</Ref>, el mínimo de la inercia corta las lunas por la mitad. El problema no es de optimización: es que el criterio mide lo que no debe. Lo que distingue a esos grupos no es la distancia a un centro, sino la **conectividad**: puedes ir de un punto a otro de la misma luna dando pasos cortos, y para cruzar a la otra luna hace falta un salto largo.
+
+El clustering espectral convierte esa intuición en un algoritmo con tres pasos. Construye un grafo que une puntos cercanos; plantea el agrupamiento como el problema de cortar ese grafo cortando pocas aristas; y, como ese problema combinatorio es NP-difícil, lo relaja a un problema de autovalores del Laplaciano del grafo, cuya solución se calcula en tiempo polinómico y, para grafos dispersos, casi lineal. Los autovectores llevan los puntos a un espacio nuevo donde las lunas son dos nubes compactas, y ahí k-means funciona.
+
+```python run title="k-means frente al clustering espectral en lunas y anillos"
+import numpy as np, warnings
+from sklearn.datasets import make_moons, make_circles
+from sklearn.cluster import KMeans, SpectralClustering
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+datos = {
+    "lunas": make_moons(n_samples=400, noise=0.06, random_state=0),
+    "anillos": make_circles(n_samples=400, noise=0.05, factor=0.45, random_state=0),
+}
+for nombre, (X, y) in datos.items():
+    km = KMeans(2, n_init=10, random_state=0).fit_predict(X)
+    sc = SpectralClustering(2, affinity="nearest_neighbors", n_neighbors=10, random_state=0).fit_predict(X)
+    print(f"{nombre:8s} ARI de k-means = {ARI(y, km):6.3f}   ARI espectral = {ARI(y, sc):.3f}")
+```
+
+El índice de Rand ajustado (ARI, que estudiarás con detalle en la lección de <Ref to="m12.external-validity-indices">evaluación de clusterings</Ref>) vale 1 si la partición coincide con la verdad y alrededor de 0 si no tiene más relación con ella que una asignación al azar. k-means se queda en 0.274 en las lunas y en −0.002 en los anillos: en los anillos, su partición es literalmente aleatoria respecto a la verdad. El espectral acierta en los dos.
+
+Esta lección es también la puerta de un hilo que recorre el resto del módulo: los mismos autovectores del Laplaciano son la base de los <Ref to="m12.laplacian-eigenmaps">mapas propios del Laplaciano</Ref> y de los <Ref to="m12.diffusion-maps">diffusion maps</Ref>, y al final del módulo reaparecen en la <Ref to="m12.ssl-as-spectral-embedding">lectura espectral del aprendizaje contrastivo</Ref>.
+
+Antes de las definiciones, mira el resultado. En el interactivo, el panel izquierdo dibuja los datos con su grafo de vecinos y colorea cada punto con el valor de un autovector del Laplaciano; el derecho coloca cada punto en las coordenadas que le dan los autovectores segundo y tercero. No hace falta entender aún de dónde salen: fíjate en que $v_2$ es casi constante en cada luna (naranja en una, azul en la otra) y en que, a la derecha, las dos lunas se han convertido en dos nubes que separa una recta.
+
+<Figure title="De lunas a nubes separables" interactive caption="Datos (izquierda) con su grafo de similitud y la incrustación espectral (derecha). En el estado inicial, el grafo de 8 vecinos de las lunas es conexo, pero $\lambda_2$ es casi cero: $v_2$ toma un signo en cada luna y la incrustación separa las dos nubes, con ARI 1 frente al ARI bajo de k-means. Prueba tres cosas. Baja $k$ a 3: el grafo se rompe en muchas componentes, aparecen varios autovalores nulos y los autovectores marcan trozos en lugar de lunas. Cambia a «completo» y sube $\sigma$: todas las aristas pesan casi lo mismo, $v_2$ deja de seguir la forma y el agrupamiento falla. Con los anillos y el grafo de vecinos, el grafo tiene exactamente dos componentes: es el caso ideal.">
+  <SpectralEmbeddingExplorer client:visible />
+</Figure>
+
+## Grafos de similitud
+
+Todo el método depende de un objeto que tú construyes antes de calcular nada: el grafo.
+
+<Definition title="Grafo de similitud">
+Dados $n$ puntos $\vb{x}_1, \dots, \vb{x}_n$, un <Concept id="m12.similarity-graph">grafo de similitud</Concept> es un grafo no dirigido con un vértice por punto y pesos $w_{ij} = w_{ji} \ge 0$, con $w_{ij} > 0$ solo si $\vb{x}_i$ y $\vb{x}_j$ se consideran vecinos. Se resume en la matriz de afinidad $\mat{W} = (w_{ij})$, simétrica y con diagonal nula. Las cuatro construcciones habituales son:
+
+- **$\varepsilon$-vecindad:** $w_{ij} = 1$ si $\norm{\vb{x}_i - \vb{x}_j} \le \varepsilon$ (se suele dejar sin pesos, porque todas las distancias de las aristas son parecidas).
+- **$k$ vecinos (simétrico):** $i \sim j$ si $j$ está entre los $k$ vecinos más próximos de $i$ **o** $i$ entre los de $j$.
+- **$k$ vecinos mutuos:** $i \sim j$ si $j$ está entre los $k$ vecinos de $i$ **y** $i$ entre los de $j$.
+- **Completo con núcleo gaussiano:** $w_{ij} = \exp\!\big(-\norm{\vb{x}_i - \vb{x}_j}^2 / (2\sigma^2)\big)$ para todo $i \neq j$.
+
+En las dos de vecinos, las aristas se pesan habitualmente con el mismo núcleo gaussiano.
+</Definition>
+
+La relación «$j$ es uno de mis $k$ vecinos» **no es simétrica**: un punto aislado tiene $k$ vecinos lejanos, pero él no es vecino de ninguno de ellos. Por eso hay dos maneras de hacer el grafo no dirigido, la «o» y la «y». La versión «o» tiene más aristas y conecta regiones de densidades distintas; la mutua es más estricta, no une zonas de densidad distinta y por eso se rompe en más componentes (von Luxburg, 2007, §8.1, la recomienda precisamente cuando buscas grupos de densidades diferentes, con un $k$ mayor). Lo que nunca debes hacer es pasar la matriz dirigida, que no es simétrica, a un algoritmo que supone simetría: `eigsh` asume $\mat{W} = \mat{W}\T$ y devuelve un resultado sin avisar. scikit-learn simetriza con $\tfrac12(\mat{C} + \mat{C}\T)$, donde $\mat{C}$ es la matriz de conectividad dirigida: las aristas mutuas pesan 1 y las de un solo sentido, 0.5.
+
+**Conectividad.** Si el grafo tiene más componentes conexas que grupos buscas, el método encontrará componentes, no grupos (lo demostrarás enseguida). La teoría asintótica dice que, para puntos de una densidad en $\R^d$, los grafos de $k$ vecinos son conexos con probabilidad que tiende a 1 si $k$ crece como $\log n$, y von Luxburg propone ese orden de magnitud como primera aproximación para grafos grandes. Para el radio $\varepsilon$, el menor valor que deja el grafo conexo es la arista más larga del árbol de expansión mínimo (el mismo árbol del <Ref to="m12.single-linkage-mst">enlace simple</Ref>), aunque con atípicos o grupos muy separados ese valor resulta demasiado grande.
+
+**Escala $\sigma$.** El núcleo gaussiano convierte distancias en pesos, y $\sigma$ decide qué es «cerca». Con $\sigma$ mucho menor que la distancia típica entre vecinos, casi todos los pesos son cero y el grafo se rompe en trozos; con $\sigma$ mucho mayor que el diámetro de los datos, todos los pesos se acercan a 1, el grafo es casi completo y uniforme y no queda estructura que cortar. Las reglas prácticas ligan $\sigma$ a la escala local: del orden de la distancia media al $k$-ésimo vecino, con $k \approx \log n + 1$ (von Luxburg, 2007, §8.1). Zelnik-Manor y Perona (2004) proponen una **escala local** por punto, $w_{ij} = \exp\!\big(-\norm{\vb{x}_i - \vb{x}_j}^2 / (\sigma_i \sigma_j)\big)$ con $\sigma_i$ la distancia de $\vb{x}_i$ a su 7.º vecino, que adapta el grafo a regiones de densidad distinta.
+
+```python run title="Simetría, conectividad y escala del grafo en las lunas"
+import numpy as np
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial.distance import pdist, squareform
+from sklearn.neighbors import NearestNeighbors
+from sklearn.datasets import make_moons
+
+X, y = make_moons(n_samples=400, noise=0.06, random_state=0)
+n = len(X)
+
+def knn_dirigido(X, k):
+    ind = NearestNeighbors(n_neighbors=k + 1).fit(X).kneighbors(X, return_distance=False)[:, 1:]
+    return sp.csr_matrix((np.ones(n * k), (np.repeat(np.arange(n), k), ind.ravel())), shape=(n, n))
+
+print(" k   aristas dirigidas sin la inversa   componentes «o»   componentes «y»")
+for k in [2, 3, 5, 8, 12]:
+    C = knn_dirigido(X, k)
+    asim = (C != C.T).nnz // 2              # pares con arista en un solo sentido
+    print(f"{k:2d}   {asim / (n * k):31.1%}   {connected_components(C.maximum(C.T))[0]:15d}   {connected_components(C.minimum(C.T))[0]:15d}")
+print(f"log(n) = {np.log(n):.1f}")
+
+D = squareform(pdist(X))
+for eps in [0.05, 0.10, 0.15, 0.30]:
+    G = sp.csr_matrix((D <= eps) & (D > 0))
+    aislados = (np.asarray(G.sum(1)).ravel() == 0).sum()
+    print(f"eps = {eps:.2f}: componentes = {connected_components(G)[0]:3d}, vértices aislados = {aislados}")
+print(f"mediana de la distancia al 8.º vecino = {np.median(np.sort(D, axis=1)[:, 8]):.3f};"
+      f" mediana de todas las distancias = {np.median(pdist(X)):.3f}")
+for sigma in [0.02, 0.1, 1.0, 10.0]:
+    W = np.exp(-D**2 / (2 * sigma**2)); np.fill_diagonal(W, 0)
+    entre = W[y[:, None] != y[None, :]].mean() / W[(y[:, None] == y[None, :]) & ~np.eye(n, dtype=bool)].mean()
+    print(f"sigma = {sigma:5.2f}: grado mínimo = {W.sum(1).min():.1e}, peso medio entre lunas / dentro = {entre:.3f}")
+```
+
+Tres lecturas. Con $k = 8$, una de cada cinco aristas dirigidas (20.4 %) no tiene la inversa: la asimetría no es un detalle. El grafo «o» queda en 2 componentes desde $k = 5$ (y en 1 con $k = 12$, cuando ya se cuelan aristas entre lunas), mientras que el mutuo necesita $k = 12$ para bajar a 2: con $k = 3$ tiene 87. Y $\sigma$ tiene una ventana: con $\sigma = 0.02$, por debajo de la distancia típica entre vecinos (0.097 al 8.º vecino), hay puntos con grado del orden de $10^{-10}$, prácticamente aislados; con $\sigma = 10$, el peso medio entre lunas es el 99.2 % del peso medio dentro de una luna, y el grafo ya no distingue nada.
+
+## Recordatorio: los tres Laplacianos
+
+Los Laplacianos de grafos y su teoría espectral se estudian a fondo en el módulo de grafos (<Ref to="m25.combinatorial-laplacian">Laplaciano combinatorio</Ref>, <Ref to="m25.normalized-laplacians">Laplacianos normalizados</Ref>); aquí reúno lo que necesitas. Sea $d_i = \sum_j w_{ij}$ el grado del vértice $i$, $\mat{D} = \diag(d_1, \dots, d_n)$ y, para $A \subseteq V$, $\abs{A}$ su número de vértices y $\operatorname{vol}(A) = \sum_{i \in A} d_i$ su volumen. Supón todos los grados positivos (sin vértices aislados) cuando aparezca $\mat{D}^{-1/2}$.
+
+$$
+\mat{L} = \mat{D} - \mat{W}, \qquad \mat{L}_{\mathrm{sym}} = \mat{D}^{-1/2}\mat{L}\,\mat{D}^{-1/2} = \mat{I} - \mat{D}^{-1/2}\mat{W}\mat{D}^{-1/2}, \qquad \mat{L}_{\mathrm{rw}} = \mat{D}^{-1}\mat{L} = \mat{I} - \mat{D}^{-1}\mat{W}.
+$$
+
+<Theorem title="Propiedades básicas">
+Sea $\mat{W}$ simétrica con entradas no negativas y grados positivos. Entonces:
+
+1. Para todo $\vb{f} \in \R^n$, $\vb{f}\T\mat{L}\vb{f} = \tfrac12 \sum_{i,j} w_{ij}(f_i - f_j)^2$. En consecuencia, $\mat{L}$ es semidefinida positiva y $\mat{L}\vb{1} = \vb{0}$.
+2. $\lambda$ es autovalor de $\mat{L}_{\mathrm{rw}}$ con autovector $\vb{u}$ si y solo si $\mat{L}\vb{u} = \lambda \mat{D}\vb{u}$, si y solo si $\lambda$ es autovalor de $\mat{L}_{\mathrm{sym}}$ con autovector $\mat{D}^{1/2}\vb{u}$. Los dos normalizados tienen el mismo espectro, real y no negativo.
+3. La multiplicidad del autovalor 0 en $\mat{L}$, $\mat{L}_{\mathrm{rw}}$ y $\mat{L}_{\mathrm{sym}}$ es el número $c$ de componentes conexas $A_1, \dots, A_c$. Su autoespacio lo generan las indicadoras $\vb{1}_{A_1}, \dots, \vb{1}_{A_c}$ en $\mat{L}$ y $\mat{L}_{\mathrm{rw}}$, y los vectores $\mat{D}^{1/2}\vb{1}_{A_1}, \dots, \mat{D}^{1/2}\vb{1}_{A_c}$ en $\mat{L}_{\mathrm{sym}}$.
+4. Los autovalores de $\mat{L}_{\mathrm{sym}}$ y $\mat{L}_{\mathrm{rw}}$ están en $[0, 2]$.
+</Theorem>
+
+<Proof>
+(1) $\vb{f}\T\mat{L}\vb{f} = \sum_i d_i f_i^2 - \sum_{i,j} w_{ij} f_i f_j$. Como $\sum_i d_i f_i^2 = \sum_{i,j} w_{ij} f_i^2 = \sum_{i,j} w_{ij} f_j^2$ (por simetría), se escribe $\tfrac12 \sum_{i,j} w_{ij}(f_i^2 - 2 f_i f_j + f_j^2)$. Al ser $w_{ij} \ge 0$, la suma no es negativa.
+
+(2) $\mat{D}^{-1}\mat{L}\vb{u} = \lambda\vb{u} \iff \mat{L}\vb{u} = \lambda\mat{D}\vb{u}$; con $\vb{g} = \mat{D}^{1/2}\vb{u}$, esto equivale a $\mat{D}^{-1/2}\mat{L}\mat{D}^{-1/2}\vb{g} = \lambda\vb{g}$. $\mat{L}_{\mathrm{sym}}$ es simétrica y $\vb{g}\T\mat{L}_{\mathrm{sym}}\vb{g} = \vb{u}\T\mat{L}\vb{u} \ge 0$.
+
+(3) Si $\vb{f}\T\mat{L}\vb{f} = 0$, cada término $w_{ij}(f_i - f_j)^2$ es nulo: $f$ es constante a lo largo de cada arista y, por tanto, en cada componente conexa. Así, $\nullsp(\mat{L}) = \spn\{\vb{1}_{A_1}, \dots, \vb{1}_{A_c}\}$, que tiene dimensión $c$ porque las indicadoras tienen soportes disjuntos. Para $\mat{L}_{\mathrm{rw}}$ el núcleo es el mismo ($\mat{D}^{-1}$ es invertible) y para $\mat{L}_{\mathrm{sym}}$ es su imagen por $\mat{D}^{1/2}$, por (2). Como las tres matrices son diagonalizables (las dos simétricas lo son por el <Ref to="m02.spectral-theorem">teorema espectral</Ref> y $\mat{L}_{\mathrm{rw}}$ es semejante a $\mat{L}_{\mathrm{sym}}$), la multiplicidad algebraica coincide con la geométrica.
+
+(4) Por el mismo argumento que en (1), $2\vb{u}\T\mat{D}\vb{u} - \vb{u}\T\mat{L}\vb{u} = \vb{u}\T(\mat{D} + \mat{W})\vb{u} = \tfrac12\sum_{i,j} w_{ij}(u_i + u_j)^2 \ge 0$, así que el cociente generalizado $\vb{u}\T\mat{L}\vb{u} / \vb{u}\T\mat{D}\vb{u}$ está en $[0, 2]$, y los autovalores de $\mat{L}\vb{u} = \lambda\mat{D}\vb{u}$ son valores de ese cociente.
+</Proof>
+
+El punto (3) es el corazón del método: si el grafo tuviera exactamente una componente por grupo, bastaría calcular el núcleo del Laplaciano para leer los grupos. Fíjate en el matiz de $\mat{L}_{\mathrm{sym}}$: sus vectores del núcleo **no** son constantes por componente, sino proporcionales a $\sqrt{d_i}$. Eso tendrá consecuencias en el algoritmo de Ng, Jordan y Weiss.
+
+```python run title="Las propiedades del Laplaciano, comprobadas en un grafo con tres componentes"
+import numpy as np
+rng = np.random.default_rng(0)
+tam = [5, 7, 4]
+n = sum(tam)
+W = np.zeros((n, n)); ini = 0
+for t in tam:                                       # tres bloques conexos con pesos aleatorios
+    B = np.triu(rng.uniform(0.2, 1.0, (t, t)) * (rng.random((t, t)) < 0.7), 1)
+    for i in range(t - 1):
+        B[i, i + 1] = max(B[i, i + 1], 0.5)          # un camino garantiza que el bloque es conexo
+    W[ini:ini + t, ini:ini + t] = B + B.T; ini += t
+d = W.sum(1); L = np.diag(d) - W
+L_sym = np.eye(n) - W / np.sqrt(np.outer(d, d))
+L_rw = np.eye(n) - W / d[:, None]
+
+f = rng.normal(size=n)
+print(f"f'Lf = {f @ L @ f:.6f}   (1/2) sum w_ij (f_i - f_j)^2 = {0.5 * (W * (f[:, None] - f[None, :])**2).sum():.6f}")
+for nombre, M in [("L", L), ("L_sym", L_sym), ("L_rw", L_rw)]:
+    ev = np.sort(np.linalg.eigvals(M).real)
+    print(f"{nombre:6s} autovalores nulos: {(np.abs(ev) < 1e-10).sum()}   mayor: {ev[-1]:.3f}")
+uno_A = np.zeros(n); uno_A[:5] = 1                  # indicadora de la primera componente
+print(f"|L_rw 1_A| = {np.abs(L_rw @ uno_A).max():.1e}   |L_sym 1_A| = {np.abs(L_sym @ uno_A).max():.3f}"
+      f"   |L_sym D^(1/2) 1_A| = {np.abs(L_sym @ (np.sqrt(d) * uno_A)).max():.1e}")
+```
+
+Tres componentes, tres autovalores nulos en los tres Laplacianos; el mayor autovalor de los normalizados (1.818) cae en $[0, 2]$, y el de $\mat{L}$ no tiene esa cota. La indicadora de una componente es autovector nulo de $\mat{L}_{\mathrm{rw}}$, pero no de $\mat{L}_{\mathrm{sym}}$, cuyo vector nulo es $\mat{D}^{1/2}\vb{1}_A$.
+
+## Cortes de grafos: MinCut, RatioCut y Ncut
+
+Agrupar es partir los vértices en $A_1, \dots, A_k$ de modo que las aristas entre partes pesen poco. Para $A, B \subseteq V$ disjuntos, sea $W(A, B) = \sum_{i \in A, j \in B} w_{ij}$, y para una parte $A$, $\bar A = V \setminus A$ y $\mathrm{cut}(A, \bar A) = W(A, \bar A)$.
+
+<Definition title="Objetivos de corte">
+Para una partición $A_1, \dots, A_k$ de $V$, los <Concept id="m12.graph-cut-objectives">objetivos de corte</Concept> son
+
+$$
+\mathrm{MinCut} = \sum_{i=1}^{k} \mathrm{cut}(A_i, \bar A_i)\Big/2, \qquad
+\mathrm{RatioCut} = \sum_{i=1}^{k} \frac{\mathrm{cut}(A_i, \bar A_i)}{\abs{A_i}}, \qquad
+\mathrm{Ncut} = \sum_{i=1}^{k} \frac{\mathrm{cut}(A_i, \bar A_i)}{\operatorname{vol}(A_i)}.
+$$
+
+El factor $1/2$ de MinCut evita contar cada arista dos veces; con $k = 2$, MinCut es simplemente $\mathrm{cut}(A, \bar A)$. RatioCut se debe a Hagen y Kahng (1992) y Ncut, a Shi y Malik (2000).
+</Definition>
+
+**Por qué el corte mínimo aísla vértices.** Con $k = 2$, el corte mínimo se resuelve en tiempo polinómico (Stoer y Wagner, 1997), pero da particiones inútiles: separar un único vértice $i$ cuesta exactamente su grado $d_i$, y en un grafo de vecinos hay casi siempre algún vértice periférico de grado pequeño, mucho menor que el peso total de las aristas que cruzan cualquier frontera entre grupos de verdad. El corte mínimo no tiene ningún incentivo para que las partes sean grandes. RatioCut y Ncut lo añaden dividiendo por el tamaño de cada parte, medido en vértices ($\abs{A}$) o en peso de aristas ($\operatorname{vol}(A)$). Como $\frac1a + \frac1{n-a}$ es mínimo en $a = n/2$, los dos premian el equilibrio. El precio: con esa restricción el problema se vuelve NP-difícil (Wagner y Wagner, 1993; Shi y Malik, 2000, prueban la NP-completitud de minimizar Ncut exactamente).
+
+¿Cuál de los dos? RatioCut mide el tamaño en número de puntos y Ncut en volumen: un grupo denso, con muchas aristas internas, tiene mucho volumen aunque tenga pocos puntos. Ncut favorece grupos con mucho peso interno respecto al que sale, que es lo que entendemos por un grupo cohesionado; RatioCut solo mira el recuento. La diferencia importa cuando los grados son muy heterogéneos, y lo vas a ver en el juego.
+
+<Figure title="Juego del corte" interactive caption="Un grafo de 12 nodos: un octaedro (nodos 1 a 6, de grado 4), un triángulo (7, 8 y 9) unido a él por dos aristas de peso 0.3 y una cola 9-10-11-12 con pesos 0.6, 0.5 y 0.4. El estado inicial es el corte mínimo, 0.4: aísla el nodo 12, y RatioCut y Ncut lo castigan. Pulsa nodos para cambiarlos de lado y busca la mejor partición. Después revela el vector de Fiedler: el de $L$ (no normalizado) corta por su signo los nodos 9 a 12, con un RatioCut de 0.75, 3.75 veces el óptimo (0.2), porque los nodos 7 y 8 quedan casi en cero; el barrido de umbrales sobre el mismo vector sí encuentra el óptimo. El de $L_{\mathrm{rw}}$ da el óptimo de Ncut directamente por su signo.">
+  <GraphCutGame client:visible />
+</Figure>
+
+```python run title="Cortes por fuerza bruta y vectores de Fiedler en el grafo de 12 nodos"
+import numpy as np
+from scipy.linalg import eigh
+
+# nodos 0 a 11 en el código; en el texto y en la figura, 1 a 12
+aristas = [(0,1,1), (1,2,1), (2,3,1), (3,4,1), (4,5,1), (5,0,1), (0,2,1), (1,3,1), (2,4,1), (3,5,1), (4,0,1), (5,1,1),
+           (6,7,1), (7,8,1), (8,6,1), (8,9,.6), (9,10,.5), (10,11,.4), (2,6,.3), (3,7,.3)]
+n = 12
+W = np.zeros((n, n))
+for a, b, w in aristas:
+    W[a, b] = W[b, a] = w
+d = W.sum(1); L = np.diag(d) - W; vol = d.sum()
+
+# las 2^11 - 1 = 2047 biparticiones (el nodo 12 fijo en un lado para no repetir)
+M = ((np.arange(1, 2**(n - 1))[:, None] >> np.arange(n)) & 1).astype(bool)
+a, b, w = np.array(aristas).T
+a, b = a.astype(int), b.astype(int)
+corte = (M[:, a] != M[:, b]) @ w
+tam, vA = M.sum(1), M @ d
+objetivos = {"MinCut": corte, "RatioCut": corte / tam + corte / (n - tam), "Ncut": corte / vA + corte / (vol - vA)}
+lado = lambda m: (np.flatnonzero(m if m.sum() <= n / 2 else ~m) + 1).tolist()
+for nombre, c in objetivos.items():
+    i = c.argmin()
+    print(f"{nombre:8s} óptimo = {c[i]:.4f}   lado menor = {lado(M[i])}")
+
+def evalua(m):
+    c = W[m][:, ~m].sum()
+    return c / m.sum() + c / (~m).sum(), c / d[m].sum() + c / d[~m].sum()
+
+lam, U = eigh(L)                       # L u = lambda u
+lam_rw, V = eigh(L, np.diag(d))        # L u = lambda D u, es decir, L_rw
+for nombre, v, l2, j in [("L", U[:, 1], lam[1], 0), ("L_rw", V[:, 1], lam_rw[1], 1)]:
+    m = v > 0
+    orden = np.argsort(v)
+    barrido = min(evalua(np.isin(np.arange(n), orden[:t]))[j] for t in range(1, n))
+    rc, nc = evalua(m)
+    print(f"{nombre:5s} lambda_2 = {l2:.4f}   signo: lado {lado(m)}, RatioCut = {rc:.4f}, Ncut = {nc:.4f}"
+          f"   mejor umbral ({['RatioCut', 'Ncut'][j]}) = {barrido:.4f}")
+print("vector de Fiedler de L:", np.round(U[:, 1] * np.sign(U[11, 1]), 3))
+```
+
+El corte mínimo (0.4) aísla el nodo 12, el extremo de la cola. RatioCut y Ncut coinciden en el óptimo: el octaedro frente al resto, con 0.2 y 0.0869. La siguiente sección explica las otras dos líneas: los valores $\lambda_2$ son cotas inferiores de esos óptimos (0.0930 ≤ 0.2 y 0.0675 ≤ 0.0869), y el vector de Fiedler de $\mat{L}$ tiene valores $-0.006$ en los nodos 7 y 8, a un pelo del cero, así que su signo parte el triángulo: los nodos 7 y 8 van con el octaedro y el 9, con la cola.
+
+## La relajación espectral
+
+El truco consiste en escribir los objetivos de corte como formas cuadráticas del Laplaciano evaluadas en vectores muy particulares, y después olvidar que eran particulares.
+
+### Dos grupos y RatioCut
+
+Para $A \subset V$ no vacío y propio, define el vector indicador escalado
+
+$$
+f_i = \begin{cases} \sqrt{\abs{\bar A} / \abs{A}} & i \in A, \\ -\sqrt{\abs{A} / \abs{\bar A}} & i \in \bar A. \end{cases}
+$$
+
+Con la identidad del punto (1) del teorema, $\vb{f}\T\mat{L}\vb{f} = \tfrac12\sum_{i,j} w_{ij}(f_i - f_j)^2$, y solo las aristas que cruzan aportan. Para ellas $(f_i - f_j)^2 = \frac{\abs{\bar A}}{\abs{A}} + \frac{\abs{A}}{\abs{\bar A}} + 2 = n\left(\frac{1}{\abs{A}} + \frac{1}{\abs{\bar A}}\right)$, y cada arista aparece dos veces en la suma sobre pares ordenados, lo que cancela el $\tfrac12$:
+
+$$
+\vb{f}\T\mat{L}\vb{f} = n \cdot \mathrm{RatioCut}(A, \bar A), \qquad \sum_i f_i = 0, \qquad \norm{\vb{f}}^2 = n.
+$$
+
+(Lo demostrarás paso a paso en el primer ejercicio.) Minimizar RatioCut es, por tanto, minimizar $\vb{f}\T\mat{L}\vb{f}$ sobre los vectores de esa forma, que son ortogonales a $\vb{1}$ y de norma $\sqrt n$. Esos vectores son solo $2^{n-1} - 1$; si permites cualquier $\vb{f} \in \R^n$ con las dos restricciones, el problema pasa a ser
+
+$$
+\min_{\vb{f} \in \R^n} \vb{f}\T\mat{L}\vb{f} \quad \text{sujeto a} \quad \vb{f} \perp \vb{1},\ \norm{\vb{f}}^2 = n,
+$$
+
+que es un <Ref to="m02.rayleigh-quotient">cociente de Rayleigh</Ref> restringido al complemento ortogonal del primer autovector. Por el <Ref to="m02.courant-fischer">teorema de Courant-Fischer</Ref>, el mínimo vale $n\lambda_2(\mat{L})$ y se alcanza en el segundo autovector, el **vector de Fiedler** (en honor a Fiedler, 1973, que relacionó las biparticiones de un grafo con él). Como el conjunto factible de la relajación contiene al original,
+
+$$
+\lambda_2(\mat{L}) \le \min_A \mathrm{RatioCut}(A, \bar A),
+$$
+
+que es lo que viste en la celda: $0.0930 \le 0.2$.
+
+<Definition title="Relajación espectral">
+La <Concept id="m12.spectral-relaxation">relajación espectral</Concept> de un objetivo de corte sustituye los vectores indicadores (de valores discretos) por vectores reales con las mismas restricciones de ortogonalidad y norma. El problema relajado es de Rayleigh-Ritz: sus soluciones son autovectores del Laplaciano y su valor óptimo es una cota inferior del objetivo combinatorio. Para volver a una partición hace falta un paso de **redondeo** (el signo, un umbral o k-means sobre las filas de los autovectores).
+</Definition>
+
+### $k$ grupos
+
+Para $k$ partes, define $\mat{H} \in \R^{n \times k}$ con $h_{ij} = 1/\sqrt{\abs{A_j}}$ si $i \in A_j$ y 0 si no. Sus columnas son ortonormales, $\mat{H}\T\mat{H} = \mat{I}_k$, y cada columna $\vb{h}_j$ cumple $\vb{h}_j\T\mat{L}\vb{h}_j = \mathrm{cut}(A_j, \bar A_j)/\abs{A_j}$ (la misma cuenta de antes, con solo un lado no nulo). Sumando,
+
+$$
+\mathrm{RatioCut}(A_1, \dots, A_k) = \tr(\mat{H}\T\mat{L}\mat{H}).
+$$
+
+La relajación permite cualquier $\mat{H}$ con $\mat{H}\T\mat{H} = \mat{I}_k$, y el mínimo de $\tr(\mat{H}\T\mat{L}\mat{H})$ con esa restricción es $\lambda_1 + \dots + \lambda_k$, alcanzado por los $k$ primeros autovectores (el teorema de Ky Fan, consecuencia de Courant-Fischer). La solución solo está determinada salvo rotación: $\mat{U}\mat{Q}$, con $\mat{Q}$ ortogonal, es igual de buena. Por eso el redondeo no puede leer la partición columna a columna, y se hace con k-means sobre las **filas** de $\mat{U}$: en el caso ideal, todas las filas de un mismo grupo son iguales (la sección de perturbaciones lo precisa).
+
+### Ncut y el problema generalizado
+
+Para Ncut con dos grupos, el indicador escalado usa volúmenes:
+
+$$
+f_i = \sqrt{\operatorname{vol}(\bar A)/\operatorname{vol}(A)} \ \ (i \in A), \qquad f_i = -\sqrt{\operatorname{vol}(A)/\operatorname{vol}(\bar A)} \ \ (i \in \bar A),
+$$
+
+y con la misma cuenta salen $(\mat{D}\vb{f})\T\vb{1} = 0$, $\vb{f}\T\mat{D}\vb{f} = \operatorname{vol}(V)$ y $\vb{f}\T\mat{L}\vb{f} = \operatorname{vol}(V) \cdot \mathrm{Ncut}(A, \bar A)$. Relajar da
+
+$$
+\min_{\vb{f}} \vb{f}\T\mat{L}\vb{f} \quad \text{sujeto a} \quad \mat{D}\vb{f} \perp \vb{1},\ \vb{f}\T\mat{D}\vb{f} = \operatorname{vol}(V),
+$$
+
+cuya solución es el segundo vector del problema generalizado $\mat{L}\vb{u} = \lambda\mat{D}\vb{u}$, es decir, el segundo autovector de $\mat{L}_{\mathrm{rw}}$. Con el cambio $\vb{g} = \mat{D}^{1/2}\vb{f}$ se convierte en el cociente de Rayleigh de $\mat{L}_{\mathrm{sym}}$ restringido a $\vb{g} \perp \mat{D}^{1/2}\vb{1}$ (lo derivarás en el segundo ejercicio). La cota análoga es $\lambda_2(\mat{L}_{\mathrm{rw}}) \le \min \mathrm{Ncut}$: en la celda, $0.0675 \le 0.0869$. Para $k$ grupos, la versión con $\mat{H}$ lleva a los $k$ primeros autovectores generalizados.
+
+```python run title="Los indicadores escalados cumplen las identidades de la relajación"
+# continúa con el grafo de 12 nodos de la celda anterior
+m = np.zeros(n, bool); m[:6] = True                     # A = el octaedro (nodos 1 a 6)
+a_, c = m.sum(), W[m][:, ~m].sum()
+f = np.where(m, np.sqrt((n - a_) / a_), -np.sqrt(a_ / (n - a_)))
+print(f"RatioCut: f'Lf = {f @ L @ f:.4f}   n·RatioCut = {n * (c / a_ + c / (n - a_)):.4f}"
+      f"   suma de f = {f.sum():.1e}   |f|^2 = {f @ f:.1f}")
+vA, vB = d[m].sum(), d[~m].sum()
+g = np.where(m, np.sqrt(vB / vA), -np.sqrt(vA / vB))
+print(f"Ncut:     g'Lg = {g @ L @ g:.4f}   vol(V)·Ncut = {vol * (c / vA + c / vB):.4f}"
+      f"   (Dg)'1 = {g @ d:.1e}   g'Dg = {g @ (d * g):.1f} = vol(V) = {vol:.1f}")
+```
+
+**Lo que la relajación no garantiza.** La relajación da una cota inferior, pero ninguna garantía sobre la calidad de la partición redondeada. Guattery y Miller (1998) construyeron los grafos «cucaracha», escaleras de $4k$ vértices a las que les faltan unos peldaños, en los que el corte óptimo de RatioCut corta 2 aristas y vale $2/k$, mientras que el clustering espectral no normalizado corta siempre en horizontal, $k$ aristas, con RatioCut 1: un factor $k/2$ peor, del orden de $n$ (von Luxburg, 2007, §5.4). Aproximar cortes equilibrados hasta un factor constante es, además, NP-difícil en general. El juego de arriba es un ejemplo pequeño de lo mismo: el signo del vector de Fiedler de $\mat{L}$ da 3.75 veces el óptimo. La práctica lo compensa con un mejor redondeo (el barrido de umbrales lo encontró) y con el Laplaciano adecuado.
+
+## Los algoritmos de Shi-Malik y de Ng-Jordan-Weiss
+
+Con la relajación en la mano, el algoritmo es casi obligado: construir el grafo, calcular unos pocos autovectores y redondear.
+
+<Definition title="Clustering espectral">
+El <Concept id="m12.spectral-clustering">clustering espectral</Concept> agrupa $n$ puntos en $k$ clusters así: (i) construye un grafo de similitud $\mat{W}$; (ii) calcula los $k$ autovectores de menor autovalor de un Laplaciano y los apila en $\mat{U} \in \R^{n \times k}$; (iii) toma la fila $i$ de $\mat{U}$ como nueva representación $\vb{y}_i \in \R^k$ del punto $i$ (la **incrustación espectral**) y (iv) agrupa los $\vb{y}_i$ con k-means. Las variantes difieren en el Laplaciano y en un paso intermedio:
+
+- **No normalizado:** autovectores de $\mat{L}$ (relaja RatioCut).
+- **Shi y Malik (2000):** autovectores generalizados $\mat{L}\vb{u} = \lambda\mat{D}\vb{u}$, es decir, de $\mat{L}_{\mathrm{rw}}$ (relaja Ncut). El artículo original parte en dos con el segundo vector, probando varios umbrales y quedándose con el de menor Ncut, y repite recursivamente; la versión con k-means sobre $k$ vectores es la que usa casi todo el mundo hoy.
+- **Ng, Jordan y Weiss (2001):** autovectores de $\mat{L}_{\mathrm{sym}}$ (equivalentemente, los de mayor autovalor de $\mat{D}^{-1/2}\mat{W}\mat{D}^{-1/2}$) y, antes de k-means, **normalización por filas**: $\vb{y}_i = \vb{u}_i / \norm{\vb{u}_i}$.
+</Definition>
+
+**Por qué normalizar por filas.** En el caso ideal, los autovectores nulos de $\mat{L}_{\mathrm{sym}}$ son $\mat{D}^{1/2}\vb{1}_{A_j}$ (salvo rotación): la fila de un punto es proporcional a $\sqrt{d_i}$. Un punto de grado bajo, típicamente un punto periférico, queda cerca del origen, donde k-means lo asigna mal o donde distintos grupos se confunden. Dividir la fila por su norma elimina ese factor y lleva todas las filas de un grupo al mismo punto de la esfera unidad. Hay una consecuencia curiosa: como los autovectores de $\mat{L}_{\mathrm{rw}}$ son $\mat{D}^{-1/2}$ por los de $\mat{L}_{\mathrm{sym}}$, sus filas solo difieren en el factor $d_i^{-1/2}$, y **tras normalizar por filas las dos incrustaciones son idénticas**. La diferencia entre Shi-Malik y NJW está justo en ese paso.
+
+**Qué Laplaciano usar.** Si los grados son parecidos, los tres Laplacianos dan casi lo mismo. Si están muy repartidos, von Luxburg (2007, §8.5) defiende los normalizados por dos razones. La primera es el objetivo: Ncut pide a la vez poco peso entre grupos y mucho dentro (el volumen está en el denominador), mientras que RatioCut solo cuenta vértices. La segunda es estadística: von Luxburg, Belkin y Bousquet (2008) prueban que el clustering espectral normalizado es consistente cuando $n \to \infty$ bajo condiciones generales, y que el no normalizado puede no serlo. Entre los normalizados, ella prefiere $\mat{L}_{\mathrm{rw}}$, porque sus autovectores son indicadoras en el caso ideal y no dependen de $\sqrt{d_i}$; $\mat{L}_{\mathrm{sym}}$ es igual de bueno con el paso de normalización, que se vuelve delicado solo si hay vértices de grado casi nulo.
+
+**Qué hace scikit-learn.** En la versión 1.9, `SpectralClustering` construye el grafo (con `affinity="nearest_neighbors"`, la simetrización $\tfrac12(\mat{C} + \mat{C}\T)$ de antes; con `"rbf"`, el núcleo gaussiano completo con `gamma` $= 1/(2\sigma^2)$, y `gamma=1.0` por defecto), calcula los autovectores de $\mat{L}_{\mathrm{sym}}$ con ARPACK, los multiplica por $\mat{D}^{-1/2}$ (pasa a los de $\mat{L}_{\mathrm{rw}}$) y aplica k-means **sin** normalizar por filas. Es, por tanto, la variante de Shi y Malik con k-means. El valor por defecto `gamma=1.0` equivale a $\sigma \approx 0.71$ en las unidades de tus datos, sin mirar su escala: estandarizar o fijar `gamma` es responsabilidad tuya.
+
+### Laboratorio: Ng, Jordan y Weiss desde cero
+
+El laboratorio construye un grafo de $k = 10$ vecinos disperso con pesos gaussianos ($\sigma$ igual a la mediana de la distancia al décimo vecino), pasa a la matriz normalizada, calcula los $k$ autovectores con `scipy.sparse.linalg.eigsh` (Lanczos, que verás al final de la lección), normaliza las filas y agrupa con k-means. Se compara con scikit-learn y con k-means sobre los puntos en tres conjuntos: lunas, anillos y una mezcla de tres nubes gaussianas de desviaciones 1.5, 0.6 y 0.3 y tamaños 300, 200 y 100.
+
+```python run title="Ng, Jordan y Weiss desde cero, comparado con scikit-learn"
+import numpy as np, warnings
+import scipy.sparse as sp
+from scipy.sparse.linalg import eigsh
+from sklearn.neighbors import NearestNeighbors
+from sklearn.cluster import KMeans, SpectralClustering
+from sklearn.datasets import make_moons, make_circles, make_blobs
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+def grafo_knn(X, k=10):
+    """Grafo de k vecinos simétrico («o») con pesos gaussianos; sigma = mediana de la distancia al k-ésimo vecino."""
+    dist, ind = NearestNeighbors(n_neighbors=k + 1).fit(X).kneighbors(X)
+    dist, ind = dist[:, 1:], ind[:, 1:]                 # fuera el propio punto
+    sigma = np.median(dist[:, -1])
+    n = len(X)
+    W = sp.csr_matrix((np.exp(-dist.ravel()**2 / (2 * sigma**2)), (np.repeat(np.arange(n), k), ind.ravel())), shape=(n, n))
+    return W.maximum(W.T)                               # simétrico: max(w_ij, w_ji)
+
+def njw(W, k, seed=0):
+    """Ng, Jordan y Weiss: k autovectores de L_sym, filas a norma 1 y k-means. Devuelve etiquetas y lambda_1..k."""
+    d = np.asarray(W.sum(axis=1)).ravel()
+    Dh = sp.diags(1 / np.sqrt(d))
+    M = Dh @ W @ Dh                                     # M = I - L_sym
+    mu, U = eigsh(M, k=k, which="LA")                   # los k mayores de M son los k menores de L_sym
+    Y = U / np.linalg.norm(U, axis=1, keepdims=True)
+    return KMeans(k, n_init=10, random_state=seed).fit_predict(Y), np.sort(1 - mu)
+
+X1, y1 = make_moons(n_samples=600, noise=0.1, random_state=1)
+X2, y2 = make_circles(n_samples=600, noise=0.05, factor=0.45, random_state=1)
+X3, y3 = make_blobs(n_samples=[300, 200, 100], centers=[[0, 0], [5, 0], [2.5, 4]],
+                    cluster_std=[1.5, 0.6, 0.3], random_state=1)
+print(f"{'datos':8s} {'k':>2s} {'desde cero':>11s} {'sklearn':>8s} {'k-means':>8s}   lambda_1..k+1 de L_sym")
+for nombre, X, y in [("lunas", X1, y1), ("anillos", X2, y2), ("mezcla", X3, y3)]:
+    k = len(np.unique(y))
+    W = grafo_knn(X)
+    _, lam = njw(W, k + 1)
+    et, _ = njw(W, k)
+    sk = SpectralClustering(k, affinity="nearest_neighbors", n_neighbors=10, random_state=0).fit_predict(X)
+    km = KMeans(k, n_init=10, random_state=0).fit_predict(X)
+    print(f"{nombre:8s} {k:2d} {ARI(y, et):11.3f} {ARI(y, sk):8.3f} {ARI(y, km):8.3f}   {np.round(lam, 4)}")
+tabla = np.zeros((3, 3), int)
+np.add.at(tabla, (y, et), 1)                            # et es la partición de la mezcla, la última del bucle
+print("mezcla: grupo verdadero (filas, desviaciones 1.5, 0.6, 0.3) frente a cluster (columnas)")
+print(tabla)
+```
+
+La implementación desde cero coincide con scikit-learn en los tres conjuntos y gana de lejos a k-means en lunas y anillos. Mira la última columna: en los anillos, $\lambda_1 = \lambda_2 = 0$ (el grafo tiene dos componentes, el caso ideal), y en las lunas $\lambda_2$ es pequeño pero no nulo y hay un salto hasta $\lambda_3$. En la mezcla, k-means también funciona razonablemente (los grupos son convexos, ARI 0.801), y la tabla muestra dónde falla el espectral: sus cinco errores son puntos de la nube ancha (desviación 1.5), cuya cola llega a las otras dos; las nubes compactas salen enteras.
+
+## Paseos aleatorios y conductancia
+
+Hay una lectura de Ncut que no necesita relajaciones. Define el paseo aleatorio en el grafo: desde el vértice $i$, salta a $j$ con probabilidad $p_{ij} = w_{ij}/d_i$. Su matriz de transición es $\mat{P} = \mat{D}^{-1}\mat{W}$, de modo que $\mat{L}_{\mathrm{rw}} = \mat{I} - \mat{P}$: los autovectores de $\mat{L}_{\mathrm{rw}}$ con autovalor pequeño son los autovectores por la derecha de $\mat{P}$ con autovalor cercano a 1, las funciones que el paseo apenas cambia en un paso. Si el grafo es conexo, la cadena tiene una única distribución estacionaria, $\pi_i = d_i / \operatorname{vol}(V)$: se comprueba en una línea, porque $(\boldsymbol\pi\T\mat{P})_j = \sum_i \frac{d_i}{\operatorname{vol}(V)} \frac{w_{ij}}{d_i} = \frac{d_j}{\operatorname{vol}(V)}$ (el paseo es una <Ref to="m26.stationary-distribution">cadena de Markov</Ref>, y el módulo de procesos estocásticos estudia su convergencia).
+
+<Theorem title="Ncut como probabilidad de escapar (Meila y Shi, 2001)">
+Sea $X_0 \sim \boldsymbol\pi$ y $X_1$ el siguiente paso del paseo. Para $A \subset V$ con $A$ y $\bar A$ no vacíos,
+
+$$
+\mathrm{Ncut}(A, \bar A) = \Pr(X_1 \in \bar A \given X_0 \in A) + \Pr(X_1 \in A \given X_0 \in \bar A).
+$$
+</Theorem>
+
+<Proof>
+$\Pr(X_0 \in A, X_1 \in \bar A) = \sum_{i \in A, j \in \bar A} \pi_i p_{ij} = \sum_{i \in A, j \in \bar A} \frac{d_i}{\operatorname{vol}(V)} \frac{w_{ij}}{d_i} = \frac{\mathrm{cut}(A, \bar A)}{\operatorname{vol}(V)}$, y $\Pr(X_0 \in A) = \operatorname{vol}(A)/\operatorname{vol}(V)$. El cociente es $\mathrm{cut}(A, \bar A)/\operatorname{vol}(A)$; el otro término es simétrico, y la suma es Ncut.
+</Proof>
+
+Minimizar Ncut es buscar una partición de la que el paseo, en equilibrio, rara vez escapa en un paso. Cuanto más pequeña es esa probabilidad, más tiempo pasa el caminante dentro de su grupo antes de mezclarse con el resto, y los autovectores de $\mat{P}$ con autovalor cercano a 1 son, precisamente, las funciones que se mantienen casi constantes durante esa espera. La misma idea, con $\mat{P}^t$ para varios $t$, es la de los <Ref to="m12.diffusion-maps">diffusion maps</Ref>.
+
+<Figure title="Un paseo aleatorio que rara vez cruza" interactive caption="Las lunas del primer interactivo (grafo de 8 vecinos, $\sigma = 0.3$) y un caminante que parte del punto marcado. Cada punto se dibuja con un tamaño y una opacidad que crecen con la probabilidad de que el caminante esté ahí tras $t$ pasos. El punto de partida inicial es el de la luna superior más cercano a la otra luna: ya en el primer paso, algo de probabilidad cruza por una de las pocas aristas entre lunas. A la derecha, la masa que ha cruzado a la otra luna frente a $t$, en escala logarítmica, con la línea del equilibrio $\pi(\text{otra luna})$. Pulsa un punto del centro de una luna y verás que la curva tarda todavía más en subir. Las lecturas de $\Pr(\bar A \mid A)$ y $\Pr(A \mid \bar A)$ suman exactamente Ncut.">
+  <RandomWalkLeak client:visible />
+</Figure>
+
+```python run title="Ncut es la probabilidad de escapar en un paso"
+import numpy as np, warnings
+import scipy.sparse as sp
+from sklearn.neighbors import NearestNeighbors
+from sklearn.datasets import make_moons
+warnings.filterwarnings("ignore")
+
+X, y = make_moons(n_samples=600, noise=0.1, random_state=1)        # las lunas del laboratorio
+dist, ind = NearestNeighbors(n_neighbors=11).fit(X).kneighbors(X)
+dist, ind = dist[:, 1:], ind[:, 1:]
+s = np.median(dist[:, -1])
+W = sp.csr_matrix((np.exp(-dist.ravel()**2 / (2 * s**2)), (np.repeat(np.arange(600), 10), ind.ravel())), shape=(600, 600))
+W = W.maximum(W.T).toarray()
+d = W.sum(1); P = W / d[:, None]; pi = d / d.sum()
+print(f"pi es estacionaria: |pi P - pi| = {np.abs(pi @ P - pi).max():.1e}")
+A = y == 0
+corte = W[A][:, ~A].sum()
+ncut = corte / d[A].sum() + corte / d[~A].sum()
+p_AB = (pi[A, None] * P[A][:, ~A]).sum() / pi[A].sum()
+p_BA = (pi[~A, None] * P[~A][:, A]).sum() / pi[~A].sum()
+print(f"Ncut = {ncut:.5f}   P(sale de A) + P(sale de B) = {p_AB:.5f} + {p_BA:.5f} = {p_AB + p_BA:.5f}")
+```
+
+En las lunas del laboratorio, el caminante en equilibrio cruza de una luna a la otra en un paso con probabilidad 0.0001, una vez cada diez mil pasos, y Ncut es la suma de las dos probabilidades, 0.00021.
+
+**Conductancia.** La conductancia de un conjunto es $\phi(A) = \mathrm{cut}(A, \bar A) / \min\{\operatorname{vol}(A), \operatorname{vol}(\bar A)\}$, y la del grafo, $\phi_G = \min_A \phi(A)$. Como $\max\{x, y\} \le x + y \le 2\max\{x, y\}$, se cumple $\phi(A) \le \mathrm{Ncut}(A, \bar A) \le 2\phi(A)$: Ncut y conductancia miden lo mismo salvo un factor 2. La <Ref to="m25.cheeger-inequality">desigualdad de Cheeger</Ref> liga la conductancia con el segundo autovalor del Laplaciano normalizado de un grafo conexo, $\lambda_2/2 \le \phi_G \le \sqrt{2\lambda_2}$: un $\lambda_2$ pequeño garantiza que existe un corte de conductancia pequeña, y la demostración del lado derecho es constructiva, un barrido de umbrales sobre el vector de Fiedler como el del juego. Es la única garantía de peor caso que tiene el redondeo espectral, y para dos grupos.
+
+## Teoría de perturbaciones: por qué funciona y cuándo deja de funcionar
+
+La relajación no garantiza nada en general, pero hay un régimen en el que el clustering espectral es exacto, y otro alrededor de él en el que es robusto.
+
+### El caso ideal
+
+<Theorem title="El caso diagonal por bloques">
+Si el grafo tiene exactamente $k$ componentes conexas $A_1, \dots, A_k$ (todas con grados positivos), los $k$ primeros autovectores ortonormales de $\mat{L}_{\mathrm{sym}}$ se escriben $\mat{U} = \mat{D}^{1/2}\mat{H}_{\mathrm{vol}}\mat{Q}$, donde $\mat{H}_{\mathrm{vol}}$ tiene columnas $\vb{1}_{A_j}/\sqrt{\operatorname{vol}(A_j)}$ y $\mat{Q} \in \R^{k \times k}$ es ortogonal. Las filas normalizadas $\vb{y}_i = \vb{u}_i/\norm{\vb{u}_i}$ cumplen $\vb{y}_i = \vb{q}_{g(i)}$, la fila $g(i)$ de $\mat{Q}$, siendo $g(i)$ la componente de $i$: hay exactamente $k$ filas distintas y son ortonormales.
+</Theorem>
+
+<Proof>
+Por el punto (3) de las propiedades, el autoespacio de 0 lo generan los $\mat{D}^{1/2}\vb{1}_{A_j}$, que son ortogonales (soportes disjuntos) con norma $\sqrt{\operatorname{vol}(A_j)}$; las columnas de $\mat{D}^{1/2}\mat{H}_{\mathrm{vol}}$ son una base ortonormal de ese autoespacio, y cualquier otra es $\mat{D}^{1/2}\mat{H}_{\mathrm{vol}}\mat{Q}$. La fila $i$ es $\sqrt{d_i}\,\vb{q}_{g(i)}\T / \sqrt{\operatorname{vol}(A_{g(i)})}$, un múltiplo positivo de $\vb{q}_{g(i)}\T$; al normalizar queda $\vb{q}_{g(i)}\T$. Las filas de una matriz ortogonal son ortonormales.
+</Proof>
+
+En el caso ideal, pues, k-means sobre las filas normalizadas recibe $k$ puntos repetidos mutuamente ortogonales y los separa sin error. Observa que el teorema no depende de $\mat{Q}$: el solver puede devolver cualquier base del autoespacio (si el autovalor 0 es múltiple, cualquier rotación es igual de válida) y las filas siguen formando $k$ puntos ortogonales, solo que girados.
+
+### Perturbación: el teorema de Davis-Kahan
+
+Los datos reales no dan componentes desconectadas: dan una afinidad $\mat{W} = \mat{W}_0 + \text{ruido}$, con $\mat{W}_0$ diagonal por bloques. La pregunta es cuánto se mueven los autovectores. No tiene sentido comparar autovectores sueltos (en el caso ideal ni siquiera están definidos), así que se compara el **subespacio** que generan, mediante los ángulos principales $\Theta$ entre dos subespacios de dimensión $k$: si $\mat{U}$ y $\hat{\mat{U}}$ tienen columnas ortonormales y $\sigma_1, \dots, \sigma_k$ son los valores singulares de $\mat{U}\T\hat{\mat{U}}$, entonces $\cos\theta_j = \sigma_j$ y $\norm{\sin\Theta}_F^2 = k - \norm{\mat{U}\T\hat{\mat{U}}}_F^2$. Vale 0 si los subespacios coinciden y $\sqrt k$ si son ortogonales.
+
+<Theorem title="Davis-Kahan, variante de Yu, Wang y Samworth (2015)">
+Sean $\mat{\Sigma}, \hat{\mat{\Sigma}} \in \R^{p \times p}$ simétricas con autovalores $\lambda_1 \ge \dots \ge \lambda_p$ y $\hat\lambda_1 \ge \dots \ge \hat\lambda_p$. Fija $1 \le r \le s \le p$, $d = s - r + 1$, y sean $\mat{V}, \hat{\mat{V}} \in \R^{p \times d}$ autovectores ortonormales de los autovalores $r, \dots, s$ de cada matriz. Si $\delta = \min(\lambda_{r-1} - \lambda_r, \lambda_s - \lambda_{s+1}) > 0$ (con $\lambda_0 = +\infty$ y $\lambda_{p+1} = -\infty$), entonces
+
+$$
+\norm{\sin\Theta(\hat{\mat{V}}, \mat{V})}_F \le \frac{2\min\big(\sqrt d\,\norm{\hat{\mat{\Sigma}} - \mat{\Sigma}}_{\mathrm{op}},\ \norm{\hat{\mat{\Sigma}} - \mat{\Sigma}}_F\big)}{\delta},
+$$
+
+y existe una $\hat{\mat{O}}$ ortogonal con $\norm{\hat{\mat{V}}\hat{\mat{O}} - \mat{V}}_F \le 2^{3/2}\min\big(\sqrt d\,\norm{\hat{\mat{\Sigma}} - \mat{\Sigma}}_{\mathrm{op}},\ \norm{\hat{\mat{\Sigma}} - \mat{\Sigma}}_F\big)/\delta$.
+</Theorem>
+
+El teorema original de Davis y Kahan (1970) exige una separación entre los autovalores de una matriz y los de la otra; la variante de Yu, Wang y Samworth (Biometrika, 2015) solo pide el hueco $\delta$ de la matriz sin perturbar, lo que la hace aplicable directamente. Para el clustering espectral se aplica a $\mat{\Sigma} = \mat{L}_{\mathrm{sym}}(\mat{W}_0)$ y $\hat{\mat{\Sigma}} = \mat{L}_{\mathrm{sym}}(\mat{W})$ con los $k$ autovalores más pequeños, y el hueco es $\delta = \lambda_{k+1} - \lambda_k$ de la matriz ideal (con los autovalores en orden creciente, solo hay hueco por un lado). La segunda desigualdad es la que importa: existe una rotación que deja la matriz de autovectores perturbada a distancia $\bigO(\norm{\Delta}/\delta)$ de la ideal, así que **la mayoría** de sus filas están cerca de las $k$ filas ortogonales del caso ideal (si muchas filas se alejaran, la norma de Frobenius sería grande). Ng, Jordan y Weiss (2001) hacen un análisis de este tipo, con hipótesis sobre el peso de las aristas entre y dentro de los grupos, para dar condiciones bajo las cuales las filas normalizadas quedan agrupadas cerca de $k$ puntos ortogonales.
+
+El interactivo pone números a esa historia con un modelo explícito: $\mat{W}(t) = (1 - t)\mat{W}_0 + t\mat{E}$, con $\mat{W}_0$ diagonal por bloques (20, 15 y 10 nodos, pesos uniformes en $[0.5, 1]$ dentro de cada bloque) y $\mat{E}$ ruido simétrico uniforme en $[0, 1]$. Con $t = 0$ la afinidad es ideal y con $t = 1$ es puro ruido.
+
+<Figure title="Perturbar una matriz por bloques" interactive caption="Izquierda: la afinidad $W(t)$, con los nodos ordenados por bloque. Centro: las filas normalizadas de los tres primeros autovectores de $L_{\mathrm{sym}}$, rotadas por Procrustes para alinearlas con las direcciones ideales $e_1, e_2, e_3$ y proyectadas sobre el plano ortogonal a $(1, 1, 1)$, donde esas direcciones forman un triángulo. Abajo, frente a $t$: el giro real del subespacio $\|\sin\Theta\|_F$, la cota de Davis-Kahan y el ARI. Sube $t$ desde 0: las filas se dispersan alrededor de los vértices sin mezclarse durante mucho tiempo, y la partición solo se degrada cuando el hueco $\lambda_4 - \lambda_3$ de la matriz perturbada se cierra, cerca de $t = 0.75$. La cota supera 1 muy pronto, hacia $t = 0.16$: es una garantía de peor caso, válida pero muy pesimista para este ruido.">
+  <BlockAffinityPerturbation client:visible />
+</Figure>
+
+```python run title="Caso ideal y perturbación: Davis-Kahan en números"
+import numpy as np, warnings
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+rng = np.random.default_rng(0)
+grupo = np.repeat([0, 1, 2], [20, 15, 10]); n = len(grupo)
+W0 = np.triu(rng.uniform(0.5, 1.0, (n, n)) * (grupo[:, None] == grupo[None, :]), 1); W0 = W0 + W0.T
+E = np.triu(rng.uniform(0, 1, (n, n)), 1); E = E + E.T
+
+def lsym(W):
+    d = W.sum(1)
+    return np.eye(n) - W / np.sqrt(np.outer(d, d))
+
+L0 = lsym(W0)
+lam0, V0 = np.linalg.eigh(L0)
+U0 = V0[:, :3]
+delta = lam0[3] - lam0[2]
+Y0 = U0 / np.linalg.norm(U0, axis=1, keepdims=True)
+filas = np.unique(np.round(Y0, 8), axis=0)
+print("lambda_1..5 de L_sym(0):", np.round(lam0[:5], 4), "  hueco delta =", round(delta, 4))
+print("filas normalizadas distintas:", len(filas), "  Gram de esas filas:", np.round(filas @ filas.T, 6).ravel().tolist())
+print("   t   hueco(t)  ||Delta||_op   ||sin Theta||_F    cota    ARI")
+for t in [0.05, 0.1, 0.2, 0.4, 0.6, 0.7, 0.75, 0.8, 0.9]:
+    L = lsym((1 - t) * W0 + t * E)
+    lam, V = np.linalg.eigh(L)
+    U = V[:, :3]
+    Dl = L - L0
+    op, fro = np.linalg.norm(Dl, 2), np.linalg.norm(Dl)
+    s = np.sqrt(max(0.0, 3 - np.linalg.norm(U0.T @ U)**2))
+    cota = 2 * min(np.sqrt(3) * op, fro) / delta
+    Y = U / np.linalg.norm(U, axis=1, keepdims=True)
+    et = KMeans(3, n_init=10, random_state=0).fit_predict(Y)
+    print(f"{t:5.2f}   {lam[3] - lam[2]:7.4f}   {op:10.4f}   {s:15.4f}   {cota:6.3f}   {ARI(grupo, et):.3f}")
+```
+
+En el caso ideal hay tres autovalores nulos, un hueco de 0.9867 hasta $\lambda_4$, y las 45 filas normalizadas se reducen a 3 vectores ortonormales (su matriz de Gram es la identidad), como dice el teorema. Al perturbar, el giro real del subespacio crece despacio (0.0676 con $t = 0.2$) y el ARI sigue en 1 hasta $t = 0.6$, aunque la cota ya vale 1.191 con $t = 0.2$, unas 18 veces el giro real. La partición se degrada entre $t = 0.7$ y $0.9$, justo cuando el hueco de la matriz perturbada baja de 0.06 a 0.012. La cota de Davis-Kahan es de peor caso: vale para cualquier perturbación con esa norma, incluida la peor posible, alineada con el subespacio, mientras que el ruido aleatorio apenas lo empuja en esa dirección. Lo que el teorema sí explica es la forma del fenómeno: el giro está controlado por el cociente entre el tamaño de la perturbación y el hueco, y cuando el hueco desaparece no queda nada que proteja al subespacio.
+
+### La heurística del eigengap
+
+El caso ideal sugiere también cómo elegir $k$: si hay $k$ grupos claros, $\lambda_1, \dots, \lambda_k$ son casi nulos y después hay un salto.
+
+<Definition title="Heurística del eigengap">
+La <Concept id="m12.eigengap-heuristic">heurística del eigengap</Concept> elige el número de clusters como $\hat k = \argmax_{1 \le j \le K_{\max}} (\lambda_{j+1} - \lambda_j)$, con los autovalores de un Laplaciano en orden creciente y un rango de candidatos $K_{\max}$ fijado de antemano. Se justifica por el caso ideal (multiplicidad $k$ del autovalor 0 y hueco hasta $\lambda_{k+1}$) y por Davis-Kahan: un hueco grande es, a la vez, la señal de que hay $k$ grupos y la condición para que su subespacio sea estable.
+</Definition>
+
+von Luxburg (2007, §8.3) la ilustra con mezclas de varianza creciente y resume que funciona bien cuando los grupos están muy marcados y devuelve resultados ambiguos cuando no lo están, como casi cualquier método de elegir $k$. El rango $K_{\max}$ no es un detalle: más allá de los primeros autovalores, el espectro de un grafo de vecinos tiene saltos internos de cada grupo que pueden competir con el que buscas.
+
+<Figure title="El eigengap se cierra" interactive caption="Tres nubes gaussianas de desviación 1 con centros en un triángulo equilátero de lado $s$. A la derecha, los 10 primeros autovalores de $L_{\mathrm{sym}}$ y el mayor salto con $k \le 6$. En el estado inicial ($s = 6$, grafo completo con $\sigma = 1$) los tres primeros autovalores son casi nulos y el salto tras $\lambda_3$ domina: $\hat k = 3$. Acerca las nubes: el hueco tras $\lambda_3$ se encoge, $\lambda_2$ y $\lambda_3$ suben y el ARI con $k = 3$ baja a la vez. La heurística sigue diciendo $\hat k = 3$ cuando la partición ya es mediocre, y solo por debajo de $s \approx 2.5$ el mayor salto pasa a estar tras $\lambda_1$ y propone un único grupo. Cambia al grafo de 10 vecinos: con las nubes bien separadas también da $\hat k = 3$, pero hacia $s = 3.6$ el mayor salto pasa a estar tras $\lambda_5$, y con las nubes solapadas la heurística propone 5 grupos. En ese grafo, los saltos internos de cada nube, más allá de $\lambda_3$, compiten con el que separa los grupos.">
+  <EigengapSpectrum client:visible />
+</Figure>
+
+```python run title="El eigengap frente a la separación de tres nubes"
+import numpy as np, warnings
+from scipy.spatial.distance import pdist, squareform
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+z = np.random.default_rng(3).normal(size=(150, 2))
+g = np.repeat([0, 1, 2], 50)
+ang = np.pi / 2 + 2 * np.pi * np.arange(3) / 3
+print(" s   lambda_1..5 de L_sym                 k_hat (k <= 6)   ARI con k = 3")
+for s in [1, 2, 3, 4, 5, 6, 8]:
+    X = (s / np.sqrt(3)) * np.c_[np.cos(ang), np.sin(ang)][g] + z
+    W = np.exp(-squareform(pdist(X))**2 / 2); np.fill_diagonal(W, 0)      # completo, sigma = 1
+    d = W.sum(1)
+    lam, V = np.linalg.eigh(np.eye(150) - W / np.sqrt(np.outer(d, d)))
+    k_hat = 1 + np.argmax(np.diff(lam[:7]))
+    Y = V[:, :3] / np.linalg.norm(V[:, :3], axis=1, keepdims=True)
+    et = KMeans(3, n_init=10, random_state=0).fit_predict(Y)
+    print(f"{s:2d}   {np.round(lam[:5], 3)}   {k_hat:14d}   {ARI(g, et):.3f}")
+```
+
+Con $s \ge 3$ la heurística da $\hat k = 3$; con $s \le 2$ da 1. Pero que acierte el número no significa que la partición sea buena: con $s = 3$, $\hat k = 3$ y el ARI con tres grupos es solo 0.542, porque las nubes se solapan y ningún método recupera bien los puntos de la zona común. Elegir $k$ y agrupar bien son problemas distintos, y la lección de <Ref to="m12.gap-statistic">evaluación de clusterings</Ref> trata el primero con más herramientas.
+
+## Escala: autovectores dispersos y Nyström
+
+El paso caro es el de autovalores. Una autodescomposición densa de una matriz $n \times n$ cuesta $\bigO(n^3)$ en tiempo y $\bigO(n^2)$ en memoria, y calcula $n$ autovectores cuando necesitas $k$. Con un grafo de $k_{\mathrm{nn}}$ vecinos, la matriz tiene $\bigO(n k_{\mathrm{nn}})$ entradas no nulas, y los métodos de <Ref to="m09.krylov-subspaces">subespacios de Krylov</Ref> (Lanczos, con reinicio implícito en ARPACK, que es lo que hay detrás de `eigsh`) solo necesitan productos matriz-vector, cada uno de coste $\bigO(\mathrm{nnz})$. El número de iteraciones depende de la separación relativa de los autovalores buscados respecto al resto. Por eso se trabaja con los mayores de $\mat{D}^{-1/2}\mat{W}\mat{D}^{-1/2}$ (`which="LA"`) o con el modo *shift-invert* sobre $\mat{L}_{\mathrm{sym}}$, que factoriza una vez $\mat{L}_{\mathrm{sym}} - \sigma\mat{I}$ y convierte los autovalores cercanos a $\sigma$ en los mayores de la inversa. scikit-learn usa este segundo modo con $\sigma = -10^{-5}$ (un desplazamiento negativo evita factorizar una matriz singular, ya que 0 es autovalor exacto).
+
+```python run title="Dispersa frente a densa: memoria, tiempo y el mismo resultado"
+import numpy as np, time, warnings
+import scipy.sparse as sp
+from scipy.sparse.linalg import eigsh
+from sklearn.neighbors import NearestNeighbors
+from sklearn.datasets import make_moons
+warnings.filterwarnings("ignore")
+
+X, y = make_moons(n_samples=600, noise=0.1, random_state=2)
+n = len(X)
+dist, ind = NearestNeighbors(n_neighbors=11).fit(X).kneighbors(X)
+s = np.median(dist[:, -1])
+W = sp.csr_matrix((np.exp(-dist[:, 1:].ravel()**2 / (2 * s**2)), (np.repeat(np.arange(n), 10), ind[:, 1:].ravel())), shape=(n, n))
+W = W.maximum(W.T)
+d = np.asarray(W.sum(1)).ravel(); Dh = sp.diags(1 / np.sqrt(d))
+M = (Dh @ W @ Dh).tocsr()
+print(f"n = {n}: entradas no nulas = {W.nnz} ({W.nnz / n**2:.2%} de n^2), unas {W.nnz / n:.1f} por fila")
+
+t0 = time.perf_counter(); mu, U = eigsh(M, k=3, which="LA"); t_disp = time.perf_counter() - t0
+Md = M.toarray()
+t0 = time.perf_counter(); mu_d, U_d = np.linalg.eigh(Md); t_dens = time.perf_counter() - t0
+print(f"eigsh, 3 autovectores de la dispersa: {1e3 * t_disp:.0f} ms   eigh, los {n} de la densa: {1e3 * t_dens:.0f} ms")
+print("mismos autovalores:", np.allclose(np.sort(mu), mu_d[-3:]),
+      "  |coseno| entre los segundos autovectores:", round(abs(U[:, -2] @ U_d[:, -2]), 6))
+for N in [10**4, 10**5, 10**6]:
+    print(f"n = {N:>9,d}: densa {8 * N**2 / 1e9:8.1f} GB   dispersa (unos 12 bytes por entrada no nula) {12 * W.nnz / n * N / 1e6:6.1f} MB")
+```
+
+Los dos métodos dan los mismos autovalores y el mismo autovector (coseno 1), pero el disperso solo calcula 3 y, en la salida de esta celda, tarda una fracción del tiempo de la densa. La diferencia de memoria es la que decide: con $10^5$ puntos, la matriz densa ocupa 80 GB y la dispersa unos 15 MB.
+
+**Nyström.** Si quieres el grafo completo gaussiano (por ejemplo, porque no quieres fijar $k_{\mathrm{nn}}$), no puedes ni siquiera escribir $\mat{W}$. Fowlkes, Belongie, Chung y Malik (2004) aplican al clustering espectral la <Ref to="m11.nystrom-approximation">aproximación de Nyström</Ref>: eligen $m \ll n$ puntos de referencia, calculan solo las afinidades $\mat{A} \in \R^{m \times m}$ entre ellos y $\mat{B} \in \R^{m \times (n - m)}$ entre ellos y el resto, y aproximan el bloque que falta por $\mat{B}\T\mat{A}^{-1}\mat{B}$. Con esa aproximación estiman los grados, normalizan y obtienen autovectores ortonormales aproximados a partir de la autodescomposición de una matriz $m \times m$: coste $\bigO(nm^2)$ en tiempo y $\bigO(nm)$ en memoria.
+
+```python run title="Nyström: clustering espectral sin la matriz completa"
+import numpy as np, warnings
+from sklearn.datasets import make_circles
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+X, y = make_circles(n_samples=3000, noise=0.05, factor=0.45, random_state=3)
+n, m, sigma = len(X), 100, 0.1
+p = np.random.default_rng(0).permutation(n); X, y = X[p], y[p]       # los m primeros son las referencias
+
+def nucleo(P, Q):
+    return np.exp(-((P[:, None, :] - Q[None, :, :])**2).sum(-1) / (2 * sigma**2))
+
+def potencia_simetrica(S, e):
+    """S^e para S simétrica, descartando los autovalores casi nulos (pseudoinversa si e < 0)."""
+    l, V = np.linalg.eigh(S); ok = l > 1e-8 * l.max()
+    return (V[:, ok] * l[ok]**e) @ V[:, ok].T
+
+A, B = nucleo(X[:m], X[:m]), nucleo(X[:m], X[m:])
+br = B.sum(1)
+d = np.r_[A.sum(1) + br, B.sum(0) + B.T @ (potencia_simetrica(A, -1) @ br)]     # grados aproximados
+sA, sB = np.sqrt(d[:m]), np.sqrt(d[m:])
+A, B = A / np.outer(sA, sA), B / np.outer(sA, sB)                               # normalización D^-1/2 W D^-1/2
+Ais = potencia_simetrica(A, -0.5)
+S = A + Ais @ B @ B.T @ Ais                                                     # matriz m x m
+lS, US = np.linalg.eigh(S); lS, US = lS[::-1], US[:, ::-1]
+V = np.r_[A, B.T] @ Ais @ US[:, :2] / np.sqrt(lS[:2])                          # n x 2, columnas ortonormales
+Y = V / np.linalg.norm(V, axis=1, keepdims=True)
+et = KMeans(2, n_init=10, random_state=0).fit_predict(Y)
+print(f"m = {m} referencias para n = {n} puntos: autovalores aproximados {np.round(lS[:3], 4)}")
+print(f"ortonormalidad: |V'V - I| = {np.abs(V.T @ V - np.eye(2)).max():.1e}   ARI = {ARI(y, et):.3f}")
+print(f"memoria: A y B ocupan {(A.nbytes + B.nbytes) / 1e6:.1f} MB; la W completa ocuparía {8 * n * n / 1e6:.0f} MB")
+```
+
+Con 100 referencias para 3000 puntos, los dos autovalores aproximados de la matriz normalizada son prácticamente 1 (dos grupos casi desconectados), las columnas de $\mat{V}$ son ortonormales y el ARI es 1, con 2.4 MB en lugar de 72 MB. La precisión depende de que las referencias cubran todos los grupos: con muy pocas, un grupo pequeño puede quedarse sin representantes y desaparecer.
+
+## Laboratorio: sensibilidad a la escala y segmentación de imagen
+
+El clustering espectral tiene pocos parámetros, pero los que tiene deciden todo. La primera celda barre $\sigma$ del grafo completo gaussiano y la segunda, $k$ del grafo de vecinos, sobre lunas y anillos de 300 puntos, con NJW y autovectores densos (con $n = 300$ es rápido y evita los problemas de convergencia de los métodos iterativos cuando el grafo está casi desconectado y los autovalores buscados están amontonados cerca de 0). Junto al ARI se imprime el número de componentes efectivas, contando como arista solo los pesos mayores que $10^{-10}$.
+
+```python run title="Sensibilidad a sigma del grafo completo"
+import numpy as np, warnings
+from scipy.linalg import eigh
+from scipy.spatial.distance import pdist, squareform
+from scipy.sparse.csgraph import connected_components
+from sklearn.cluster import KMeans
+from sklearn.datasets import make_moons, make_circles
+from sklearn.metrics import adjusted_rand_score as ARI
+warnings.filterwarnings("ignore")
+
+def njw_denso(W, k=2):
+    d = np.maximum(W.sum(1), 1e-300)
+    M = W / np.sqrt(np.outer(d, d))
+    _, U = eigh(M, subset_by_index=[len(W) - k, len(W) - 1])     # solo los k mayores
+    Y = U / np.maximum(np.linalg.norm(U, axis=1, keepdims=True), 1e-300)
+    return KMeans(k, n_init=4, random_state=0).fit_predict(Y)
+
+datos = {"lunas": make_moons(n_samples=300, noise=0.08, random_state=4),
+         "anillos": make_circles(n_samples=300, noise=0.05, factor=0.45, random_state=4)}
+sigmas = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 3.0]
+print("sigma          " + "".join(f"{s:7.2f}" for s in sigmas))
+for nombre, (X, y) in datos.items():
+    D2 = squareform(pdist(X))**2
+    ari, comp = [], []
+    for s in sigmas:
+        W = np.exp(-D2 / (2 * s**2)); np.fill_diagonal(W, 0)
+        ari.append(ARI(y, njw_denso(W))); comp.append(connected_components(W > 1e-10)[0])
+    print(f"{nombre:8s} ARI   " + "".join(f"{a:7.3f}" for a in ari))
+    print(f"{'':8s} comp. " + "".join(f"{c:7d}" for c in comp))
+```
+
+```python run title="Sensibilidad al número de vecinos"
+from sklearn.neighbors import kneighbors_graph
+ks = [2, 3, 5, 10, 20, 40, 80]
+print("k              " + "".join(f"{k:7d}" for k in ks))
+for nombre, (X, y) in datos.items():
+    ari, comp = [], []
+    for k in ks:
+        C = kneighbors_graph(X, k, include_self=False)
+        W = C.maximum(C.T).toarray()
+        ari.append(ARI(y, njw_denso(W))); comp.append(connected_components(W)[0])
+    print(f"{nombre:8s} ARI   " + "".join(f"{a:7.3f}" for a in ari))
+    print(f"{'':8s} comp. " + "".join(f"{c:7d}" for c in comp))
+```
+
+Las dos tablas dibujan la misma ventana. Por abajo, $\sigma = 0.01$ o $k = 2$ rompen el grafo en decenas de componentes (93 y 76 con $\sigma = 0.01$, 21 y 30 con $k = 2$) y el método devuelve trozos: ARI de 0.152 o menos. Con $k = 3$ quedan todavía 8 y 11 componentes, y el ARI (0.693 y 0.366) depende de qué trozos caigan juntos. Por arriba, $\sigma \ge 0.5$ o $k \ge 40$ unen los grupos: en los anillos el ARI cae a 0 y en las lunas se degrada poco a poco. La ventana buena es estrecha en los dos parámetros: de 0.02 a 0.1 en $\sigma$ (estos datos tienen una distancia típica entre vecinos del orden de 0.1), y en $k$, de 5 a 10 en las lunas y de 10 a 20 en los anillos, con $k = 10$ como único valor bueno en los dos. El caso $\sigma = 0.02$ merece una nota: el grafo tiene varias componentes efectivas y aun así el ARI es 1, porque los pesos menores que $10^{-10}$ siguen existiendo y los dos primeros autovectores aún siguen a los dos grupos. Es un equilibrio frágil, no algo con lo que contar.
+
+### Segmentación de una imagen pequeña
+
+Shi y Malik (2000) presentaron Ncut como un método de segmentación de imágenes: cada píxel es un vértice, y dos píxeles a distancia menor que $r$ se unen con peso
+
+$$
+w_{ij} = \exp\!\left(-\frac{\abs{F_i - F_j}^2}{\sigma_I^2}\right)\exp\!\left(-\frac{\norm{\vb{X}_i - \vb{X}_j}^2}{\sigma_X^2}\right),
+$$
+
+donde $F$ es la intensidad (o un vector de color o de textura) y $\vb{X}$ la posición. El grafo es disperso por construcción y codifica una idea que ninguna agrupación de intensidades puede expresar: dos píxeles de intensidades parecidas pero lejanos no tienen por qué ir juntos, y dos píxeles cercanos con un cambio suave de intensidad sí. La imagen de prueba es sintética y explícita: $32 \times 32$ píxeles, un fondo con un degradado horizontal de 0.10 a 0.65, un disco de intensidad 0.95 arriba a la derecha y otro de 0.55 abajo a la izquierda, más ruido gaussiano de desviación 0.04. El degradado hace que el fondo de la derecha tenga la misma intensidad que el segundo disco.
+
+```python run title="Segmentación espectral de una imagen con un grafo de píxeles"
+import numpy as np, warnings
+import scipy.sparse as sp
+from scipy.sparse.linalg import eigsh
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score as ARI
+import matplotlib.pyplot as plt
+warnings.filterwarnings("ignore")
+
+lado = 32
+fil, col = np.mgrid[0:lado, 0:lado]
+verdad = np.zeros((lado, lado), int)
+verdad[(fil - 9)**2 + (col - 22)**2 <= 36] = 1
+verdad[(fil - 21)**2 + (col - 8)**2 <= 36] = 2
+img = np.where(verdad == 1, 0.95, np.where(verdad == 2, 0.55, 0.1 + 0.55 * col / (lado - 1)))
+img = img + np.random.default_rng(5).normal(0, 0.04, img.shape)
+
+def grafo_pixeles(img, r=3, sigma_I=0.08, sigma_X=3.0):
+    h, w = img.shape
+    F, fi, co = img.ravel(), fil.ravel(), col.ravel()
+    filas, cols, pesos = [], [], []
+    for di in range(-r, r + 1):
+        for dj in range(-r, r + 1):
+            if (di, dj) == (0, 0) or di * di + dj * dj > r * r:
+                continue
+            ok = (fi + di >= 0) & (fi + di < h) & (co + dj >= 0) & (co + dj < w)
+            i = np.flatnonzero(ok); j = i + di * w + dj
+            filas.append(i); cols.append(j)
+            pesos.append(np.exp(-(F[i] - F[j])**2 / sigma_I**2) * np.exp(-(di * di + dj * dj) / sigma_X**2))
+    n = h * w
+    return sp.csr_matrix((np.concatenate(pesos), (np.concatenate(filas), np.concatenate(cols))), shape=(n, n))
+
+def segmenta(W, k=3):
+    d = np.asarray(W.sum(1)).ravel(); Dh = sp.diags(1 / np.sqrt(d))
+    _, U = eigsh(Dh @ W @ Dh, k=k, which="LA")
+    Y = U / np.linalg.norm(U, axis=1, keepdims=True)
+    return KMeans(k, n_init=10, random_state=0).fit_predict(Y)
+
+for sI in [0.03, 0.05, 0.08, 0.1, 0.15]:
+    print(f"sigma_I = {sI:.2f}: ARI espectral = {ARI(verdad.ravel(), segmenta(grafo_pixeles(img, sigma_I=sI))):.3f}")
+W = grafo_pixeles(img)
+print(f"{W.shape[0]} píxeles, {W.nnz} aristas dirigidas en la matriz ({W.nnz / W.shape[0]:.0f} por píxel)")
+esp = segmenta(W).reshape(lado, lado)
+km = KMeans(3, n_init=10, random_state=0).fit_predict(img.reshape(-1, 1)).reshape(lado, lado)
+print(f"ARI de k-means sobre la intensidad = {ARI(verdad.ravel(), km.ravel()):.3f}")
+
+fig, ax = plt.subplots(1, 4, figsize=(10, 2.8))
+for a, im, t in zip(ax, [img, verdad, esp, km], ["imagen", "verdad", "espectral, sigma_I = 0.08", "k-means de intensidades"]):
+    a.imshow(im, cmap="gray" if t == "imagen" else "viridis"); a.set_title(t, fontsize=9); a.axis("off")
+plt.tight_layout(); plt.show()
+```
+
+Con $\sigma_I$ entre 0.03 y 0.08, el clustering espectral recupera los tres segmentos exactamente (ARI 1); k-means sobre la intensidad se queda en 0.255, porque el degradado reparte el fondo entre los tres grupos de intensidad. Y otra vez aparece la escala: con $\sigma_I \ge 0.1$, el borde derecho del segundo disco, donde el fondo ya tiene una intensidad parecida, deja de ser un corte barato, y la segmentación se rompe (ARI 0.25 con $\sigma_I = 0.1$). El valor de $\sigma_I$ tiene que estar por debajo del contraste local de los bordes que quieres respetar y por encima del ruido, que aquí es 0.04 por píxel.
+
+## Errores típicos
+
+<Warning title="Elegir σ sin mirar la escala de las distancias">
+$\sigma$ (o `gamma` en scikit-learn, con `gamma=1.0` por defecto, es decir, $\sigma \approx 0.71$) vive en las unidades de tus datos. Con $\sigma$ pequeño frente a la distancia entre vecinos, el grafo se desconecta y obtienes componentes en vez de grupos; con $\sigma$ grande frente al diámetro, todos los pesos tienden a 1 y desaparece la estructura. Antes de nada, mira la distribución de distancias al $k$-ésimo vecino, estandariza las variables si tienen escalas distintas y comprueba cuántas componentes efectivas tiene el grafo.
+</Warning>
+
+<Warning title="Tratar como simétrico un grafo de k vecinos que no lo es">
+`kneighbors_graph` devuelve una matriz dirigida. Con $k = 8$ en las lunas, el 20 % de las aristas no tiene la inversa. Simetriza explícitamente (máximo para el grafo «o», mínimo para el mutuo, o la media como hace scikit-learn) antes de construir el Laplaciano: `eigsh` y `eigh` suponen simetría y devuelven resultados sin sentido sin avisar.
+</Warning>
+
+<Warning title="Usar el Laplaciano no normalizado con grados muy heterogéneos">
+RatioCut mide los grupos por su número de vértices, no por su peso interno. Con grados muy repartidos (grupos de densidad distinta, colas periféricas), el vector de Fiedler de $L$ puede cortar mal incluso en grafos pequeños: en el juego, su signo da 3.75 veces el RatioCut óptimo mientras que el de $L_{\mathrm{rw}}$ da el óptimo. Usa $L_{\mathrm{rw}}$ (Shi y Malik) o $L_{\mathrm{sym}}$ con normalización por filas (NJW).
+</Warning>
+
+<Warning title="Calcular todos los autovectores densos cuando bastan unos pocos">
+`np.linalg.eigh` sobre la matriz densa cuesta $\bigO(n^3)$ y $8n^2$ bytes: con $10^5$ puntos, 80 GB solo para guardarla. Construye un grafo disperso de vecinos y pide los $k$ autovectores con `eigsh` (con `which="LA"` sobre $D^{-1/2}WD^{-1/2}$ o con *shift-invert* sobre $L_{\mathrm{sym}}$), o usa Nyström si necesitas el núcleo completo.
+</Warning>
+
+<Warning title="Leer los autovectores columna a columna">
+Con autovalores múltiples o casi múltiples, cada autovector suelto es arbitrario: solo el subespacio está bien definido. No asignes el cluster por el signo de $u_3$ ni compares el $u_2$ de dos ejecuciones; agrupa las filas con k-means, que es invariante a la rotación del subespacio.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="ratiocut-forma-cuadratica" title="La forma cuadrática del Laplaciano y RatioCut" difficulty={2} statement="Sea $W$ simétrica con entradas no negativas, $L = D - W$ y, para $A \subset V$ con $A$ y $\bar A$ no vacíos, $f_i = \sqrt{|\bar A|/|A|}$ si $i \in A$ y $f_i = -\sqrt{|A|/|\bar A|}$ si $i \in \bar A$. Demuestra que $f^{\mathsf T} L f = \tfrac12\sum_{i,j} w_{ij}(f_i - f_j)^2$ y que $f^{\mathsf T} L f = |V| \cdot \mathrm{RatioCut}(A, \bar A)$." setup="Escribe $f^{\mathsf T} L f = f^{\mathsf T} D f - f^{\mathsf T} W f$ y usa la simetría de $W$. Después distingue los pares $(i, j)$ según el lado de cada vértice." steps={[
+  { prompt: String.raw`¿Cómo se llega de $\vb{f}\T\mat{D}\vb{f} - \vb{f}\T\mat{W}\vb{f}$ a la suma de cuadrados?`, options: [String.raw`Se escribe $\sum_i d_i f_i^2 = \tfrac12\sum_{i,j} w_{ij}(f_i^2 + f_j^2)$, usando $d_i = \sum_j w_{ij}$ y la simetría, y se completa el cuadrado con $-\sum_{i,j} w_{ij} f_i f_j$.`, String.raw`Se usa que $\mat{L}$ es semidefinida positiva, así que $\vb{f}\T\mat{L}\vb{f}$ es una suma de cuadrados.`, String.raw`Se escribe $\sum_i d_i f_i^2 = \sum_{i,j} w_{ij} f_i f_j$, porque $d_i$ es la suma de la fila.`], answer: 0, optionNotes: [String.raw`Correcto: $\sum_{i,j} w_{ij} f_i^2 = \sum_{i,j} w_{ij} f_j^2$ por simetría, así que $\sum_i d_i f_i^2$ es la media de las dos, y $\tfrac12\sum w_{ij}(f_i^2 - 2f_if_j + f_j^2)$ es la expresión buscada.`, "Es circular: la semidefinición positiva de $L$ se demuestra precisamente con esta identidad.", String.raw`Confunde $\sum_j w_{ij} f_i^2 = d_i f_i^2$ con $\sum_j w_{ij} f_i f_j$; si fueran iguales, $\vb{f}\T\mat{L}\vb{f}$ sería siempre 0.`] },
+  { prompt: String.raw`¿Qué vale $(f_i - f_j)^2$ para un par con $i \in A$ y $j \in \bar A$?`, options: [String.raw`$\frac{|\bar A|}{|A|} + \frac{|A|}{|\bar A|}$, porque los dos términos tienen signos opuestos y se restan.`, String.raw`$\frac{|\bar A|}{|A|} + \frac{|A|}{|\bar A|} + 2 = |V|\left(\frac{1}{|A|} + \frac{1}{|\bar A|}\right)$.`, String.raw`$0$, porque $\vb{f}$ es ortogonal a $\vb{1}$.`], answer: 1, optionNotes: [String.raw`Olvida el doble producto: $(a + b)^2$ con $a = \sqrt{|\bar A|/|A|}$ y $b = \sqrt{|A|/|\bar A|}$ incluye $2ab = 2$.`, String.raw`Correcto: $f_i - f_j = a + b$ con $ab = 1$, y $\frac{|\bar A|}{|A|} + 1 = \frac{|V|}{|A|}$, $\frac{|A|}{|\bar A|} + 1 = \frac{|V|}{|\bar A|}$.`, String.raw`La ortogonalidad a $\vb{1}$ es una propiedad del vector entero, no dice nada de la diferencia entre dos componentes de lados distintos. Son nulas las diferencias entre vértices del mismo lado.`] },
+  { prompt: "¿Cómo se pasa a RatioCut?", options: [String.raw`Los pares del mismo lado aportan 0; los cruzados aportan $|V|(\frac{1}{|A|} + \frac{1}{|\bar A|})$ cada uno con peso $w_{ij}$, y como la suma sobre pares ordenados cuenta cada arista cruzada dos veces ($i \in A, j \in \bar A$ y al revés), el $\tfrac12$ se cancela: $\vb{f}\T\mat{L}\vb{f} = \mathrm{cut}(A, \bar A)\,|V|(\frac{1}{|A|} + \frac{1}{|\bar A|})$.`, String.raw`Se obtiene $\tfrac12\,\mathrm{cut}(A, \bar A)\,|V|(\frac{1}{|A|} + \frac{1}{|\bar A|})$, es decir, $\tfrac{|V|}{2}\mathrm{RatioCut}$, y por eso la identidad lleva un $\tfrac12$.`, String.raw`Se obtiene $2|V|\,\mathrm{RatioCut}$, porque cada arista aparece dos veces.`], answer: 0, optionNotes: [String.raw`Correcto, y $\mathrm{cut}(A, \bar A)(\frac{1}{|A|} + \frac{1}{|\bar A|}) = \mathrm{RatioCut}(A, \bar A)$ con $k = 2$.`, String.raw`Olvida que $\sum_{i,j}$ recorre pares ordenados: la arista $\{i, j\}$ aparece como $(i, j)$ y como $(j, i)$.`, String.raw`Cuenta dos veces la arista pero olvida el $\tfrac12$ de delante: los dos efectos se cancelan.`] },
+  { prompt: String.raw`¿Qué propiedades adicionales de $\vb{f}$ permiten plantear la relajación $\min \vb{f}\T\mat{L}\vb{f}$ con $\vb{f} \perp \vb{1}$, $\norm{\vb{f}}^2 = n$?`, options: [String.raw`$\sum_i f_i = |A|\sqrt{|\bar A|/|A|} - |\bar A|\sqrt{|A|/|\bar A|} = 0$ y $\norm{\vb{f}}^2 = |\bar A| + |A| = n$.`, String.raw`$\sum_i f_i = 0$ solo si $|A| = |\bar A|$, por eso RatioCut exige particiones equilibradas.`, String.raw`$\norm{\vb{f}}^2 = 2$, porque $\vb{f}$ toma dos valores.`], answer: 0, optionNotes: [String.raw`Correcto: los dos términos valen $\sqrt{|A||\bar A|}$, y $|A| \cdot \frac{|\bar A|}{|A|} + |\bar A| \cdot \frac{|A|}{|\bar A|} = n$. Así el conjunto discreto está dentro del factible relajado.`, "Los pesos del indicador escalado están elegidos para que la suma se anule con cualquier tamaño: el equilibrio lo premia el objetivo, no esta restricción.", String.raw`Suma los cuadrados de los dos valores, no los de las $n$ componentes.`] }
+]} conclusion="Con $\mathbf f$ en el conjunto factible de la relajación, $\lambda_2(L) \le \min_A \mathrm{RatioCut}(A, \bar A)$ por Courant-Fischer, y el vector de Fiedler resuelve el problema relajado." />
+
+<ProofExercise id="ncut-generalizado" title="De Ncut al problema de autovalores generalizado" difficulty={3} statement="Con $f_i = \sqrt{\mathrm{vol}(\bar A)/\mathrm{vol}(A)}$ en $A$ y $f_i = -\sqrt{\mathrm{vol}(A)/\mathrm{vol}(\bar A)}$ en $\bar A$, demuestra que $(Df)^{\mathsf T}\mathbf 1 = 0$, $f^{\mathsf T}Df = \mathrm{vol}(V)$ y $f^{\mathsf T}Lf = \mathrm{vol}(V)\,\mathrm{Ncut}(A, \bar A)$, y que la relajación lleva a $L u = \lambda D u$." setup="Repite la cuenta de RatioCut con volúmenes en lugar de cardinales. Para la relajación, usa multiplicadores de Lagrange o el cambio $g = D^{1/2} f$." steps={[
+  { prompt: String.raw`¿Cuánto vale $(\mat{D}\vb{f})\T\vb{1} = \sum_i d_i f_i$?`, options: [String.raw`$\operatorname{vol}(A)\sqrt{\operatorname{vol}(\bar A)/\operatorname{vol}(A)} - \operatorname{vol}(\bar A)\sqrt{\operatorname{vol}(A)/\operatorname{vol}(\bar A)} = 0$.`, String.raw`$\sum_i f_i = 0$, igual que en RatioCut.`, String.raw`$\operatorname{vol}(V)$, porque $\sum_i d_i = \operatorname{vol}(V)$.`], answer: 0, optionNotes: [String.raw`Correcto: los dos términos valen $\sqrt{\operatorname{vol}(A)\operatorname{vol}(\bar A)}$. La restricción natural es ahora $\mat{D}\vb{f} \perp \vb{1}$, no $\vb{f} \perp \vb{1}$.`, String.raw`Aquí $\sum_i f_i = |A|\sqrt{\cdot} - |\bar A|\sqrt{\cdot}$ no se anula en general: los pesos están ajustados a volúmenes, no a cardinales.`, String.raw`Eso sería con $f_i = 1$ para todo $i$; los signos opuestos de los dos lados hacen que se cancele.`] },
+  { prompt: String.raw`¿Qué vale $\vb{f}\T\mat{L}\vb{f}$?`, options: [String.raw`$\mathrm{cut}(A, \bar A)\left(\frac{\operatorname{vol}(\bar A)}{\operatorname{vol}(A)} + \frac{\operatorname{vol}(A)}{\operatorname{vol}(\bar A)}\right)$.`, String.raw`$\mathrm{cut}(A, \bar A)\left(\frac{\operatorname{vol}(\bar A)}{\operatorname{vol}(A)} + \frac{\operatorname{vol}(A)}{\operatorname{vol}(\bar A)} + 2\right) = \operatorname{vol}(V)\,\mathrm{Ncut}(A, \bar A)$.`, String.raw`$\operatorname{vol}(V)\,\mathrm{RatioCut}(A, \bar A)$, porque la forma cuadrática no depende de los grados.`], answer: 1, optionNotes: [String.raw`Falta el doble producto $2ab = 2$ del cuadrado $(a + b)^2$.`, String.raw`Correcto: $\frac{\operatorname{vol}(\bar A)}{\operatorname{vol}(A)} + 1 = \frac{\operatorname{vol}(V)}{\operatorname{vol}(A)}$ y lo mismo con el otro lado.`, String.raw`La forma cuadrática no depende de los grados, pero $\vb{f}$ sí: sus valores están escalados con volúmenes, y eso produce Ncut.`] },
+  { prompt: String.raw`Relajas a $\min \vb{f}\T\mat{L}\vb{f}$ con $(\mat{D}\vb{f})\T\vb{1} = 0$ y $\vb{f}\T\mat{D}\vb{f} = \operatorname{vol}(V)$. ¿Qué condición cumple el óptimo?`, options: [String.raw`$\mat{L}\vb{f} = \lambda\vb{f}$: es un autovector de $\mat{L}$.`, String.raw`$\mat{L}\vb{f} = \lambda\mat{D}\vb{f}$ (el multiplicador de la restricción $\vb{f}\T\mat{D}\vb{f}$ da el término $\lambda\mat{D}\vb{f}$; el de la restricción lineal resulta nulo), y el óptimo es el segundo vector generalizado, porque el primero, $\vb{1}$, viola $\mat{D}\vb{f} \perp \vb{1}$.`, String.raw`$\mat{D}\vb{f} = \lambda\vb{f}$: $\vb{f}$ es un vector de la base canónica.`], answer: 1, optionNotes: [String.raw`Esa sería la condición con la restricción $\norm{\vb{f}}^2$ constante, la de RatioCut.`, String.raw`Correcto. Con $\vb{g} = \mat{D}^{1/2}\vb{f}$, el problema es $\min \vb{g}\T\mat{L}_{\mathrm{sym}}\vb{g}$ con $\vb{g} \perp \mat{D}^{1/2}\vb{1}$ y $\norm{\vb{g}}^2 = \operatorname{vol}(V)$: el segundo autovector de $\mat{L}_{\mathrm{sym}}$, y $\vb{f} = \mat{D}^{-1/2}\vb{g}$ es el de $\mat{L}_{\mathrm{rw}}$.`, "No aparece ninguna condición de ese tipo: $D$ solo entra en las restricciones, y la estacionariedad de la lagrangiana involucra a $L$."] }
+]} conclusion="Por tanto, Ncut relajado se resuelve con el segundo autovector generalizado de $(L, D)$, que es el segundo de $L_{\mathrm{rw}}$ y, tras multiplicar por $D^{1/2}$, el de $L_{\mathrm{sym}}$; su autovalor es una cota inferior de $\min \mathrm{Ncut}$." />
+
+<NumericExercise id="autovalores-nulos-componentes" title="Componentes y autovalores nulos" difficulty={1} question="Un grafo de similitud de 30 vértices tiene tres componentes conexas: una de 20 vértices, otra de 9 y un vértice aislado, sin aristas. ¿Cuántos autovalores nulos tiene su Laplaciano no normalizado $L = D - W$?" answer={3} hints={[String.raw`Piensa en qué vectores $\vb{f}$ hacen nula la forma cuadrática $\tfrac12\sum w_{ij}(f_i - f_j)^2$.`, "El vértice aislado tiene una fila de $L$ entera de ceros."]} solution="$f^{\mathsf T}Lf = 0$ exige $f$ constante en cada componente, y un vértice sin aristas es una componente: la indicadora $\mathbf 1_{\{v\}}$ cumple $L\mathbf 1_{\{v\}} = 0$ porque su fila y su columna son nulas. El núcleo tiene dimensión 3 y, como $L$ es simétrica, hay 3 autovalores nulos. (Para $L_{\mathrm{sym}}$ y $L_{\mathrm{rw}}$ el vértice aislado es un problema: $D^{-1/2}$ no existe y hay que tratarlo aparte.)" commonMistakes={{ "2": "Has descartado el vértice aislado. Un vértice sin aristas es una componente conexa y su indicadora está en el núcleo.", "1": "Ese es el caso de un grafo conexo: solo el vector constante.", "0": "$L$ siempre tiene al menos un autovalor nulo, con el vector constante." }} />
+
+<NumericExercise id="ncut-dos-triangulos" title="Ncut de dos triángulos" difficulty={2} question="Dos triángulos con aristas de peso 1 se unen por una única arista de peso 0.5 entre un vértice de cada uno. Sea $A$ uno de los triángulos. ¿Cuánto vale $\mathrm{Ncut}(A, \bar A)$?" answer={0.153846} rtol={0.002} hints={["El volumen suma los grados, y los grados incluyen la arista que cruza.", "Por simetría, los dos volúmenes son iguales."]} solution="$\mathrm{cut}(A, \bar A) = 0.5$. Cada triángulo tiene tres aristas internas de peso 1, que aportan 6 a la suma de grados, y la arista puente añade 0.5 al grado de su extremo: $\mathrm{vol}(A) = \mathrm{vol}(\bar A) = 6.5$. $\mathrm{Ncut} = 0.5/6.5 + 0.5/6.5 = 1/6.5 = 0.1538$. (RatioCut vale $0.5/3 + 0.5/3 = 0.333$.)" commonMistakes={{ "0.166667": "Has calculado el volumen sin la arista puente: $0.5/6 + 0.5/6$.", "0.076923": String.raw`Te has quedado con un solo término: Ncut suma $\mathrm{cut}/\operatorname{vol}$ de las dos partes.`, "0.333333": "Eso es RatioCut, que divide por el número de vértices (3), no por el volumen.", "0.083333": "Un solo término y sin la arista puente: $0.5/6$." }} />
+
+<NumericExercise id="eigengap-elegir-k" title="Leer el eigengap" difficulty={2} question="Los diez primeros autovalores de $L_{\mathrm{sym}}$ de un grafo son $0,\ 0.004,\ 0.009,\ 0.013,\ 0.21,\ 0.25,\ 0.31,\ 0.34,\ 0.37,\ 0.52$. ¿Qué número de clusters $\hat k$ propone la heurística del eigengap con $K_{\max} = 8$?" answer={4} hints={[String.raw`Calcula las diferencias $\lambda_{j+1} - \lambda_j$ para $j = 1, \dots, 8$.`, String.raw`Fíjate en qué cuenta $\hat k$: los autovalores pequeños antes del salto.`]} solution="Las diferencias son $0.004, 0.005, 0.004, 0.197, 0.04, 0.06, 0.03, 0.03$ para $j = 1, \dots, 8$. La mayor es $\lambda_5 - \lambda_4 = 0.197$, así que $\hat k = 4$: cuatro autovalores casi nulos y un salto. El salto $\lambda_{10} - \lambda_9 = 0.15$ queda fuera del rango, y aunque entrara sería menor." commonMistakes={{ "5": "Es el índice del autovalor de después del salto: el número de clusters es el número de autovalores pequeños, $j$, no $j + 1$.", "9": String.raw`Has mirado el salto $\lambda_{10} - \lambda_9 = 0.15$, que está fuera del rango $K_{\max} = 8$ y además es menor que $0.197$.`, "1": "El primer autovalor es siempre 0; contar solo los exactamente nulos ignora que el grafo es conexo pero con grupos casi separados." }} />
+
+<NumericExercise id="ncut-escape" title="Ncut a partir de probabilidades de escape" difficulty={2} question="En un grafo con $\mathrm{vol}(A) = 300$ y $\mathrm{vol}(\bar A) = 200$, un paseo aleatorio en equilibrio que está en $A$ pasa a $\bar A$ en el siguiente paso con probabilidad 0.02. ¿Cuánto vale $\mathrm{Ncut}(A, \bar A)$?" answer={0.05} rtol={0.002} hints={[String.raw`Del dato y del volumen de $A$ puedes despejar $\mathrm{cut}(A, \bar A)$.`, String.raw`La probabilidad de escapar de $\bar A$ no es la misma: depende de su volumen.`]} solution="$\Pr(\bar A \mid A) = \mathrm{cut}/\mathrm{vol}(A) = 0.02$, así que $\mathrm{cut} = 6$. Entonces $\Pr(A \mid \bar A) = 6/200 = 0.03$ y $\mathrm{Ncut} = 0.02 + 0.03 = 0.05$." commonMistakes={{ "0.04": "Has supuesto que las dos probabilidades de escape son iguales. El corte es el mismo, pero se divide por volúmenes distintos.", "0.02": "Solo es uno de los dos términos de Ncut.", "6": "Ese es el corte, no Ncut." }} />
+
+<NumericExercise id="cota-davis-kahan" title="La cota de Davis-Kahan" difficulty={2} question="La afinidad ideal tiene $\lambda_3 = 0$ y $\lambda_4 = 0.4$ (autovalores de $L_{\mathrm{sym}}$ en orden creciente). La perturbación $\Delta$ del Laplaciano tiene $\|\Delta\|_{\mathrm{op}} = 0.05$ y $\|\Delta\|_F = 0.12$. ¿Qué cota da la variante de Yu, Wang y Samworth para $\|\sin\Theta\|_F$ del subespacio de los tres primeros autovectores?" answer={0.4330} rtol={0.003} hints={[String.raw`El numerador es $2\min(\sqrt{d}\,\norm{\Delta}_{\mathrm{op}}, \norm{\Delta}_F)$ con $d$ la dimensión del subespacio.`, "Con los autovalores más pequeños, el hueco solo tiene un lado."]} solution="$d = 3$, $\sqrt 3 \cdot 0.05 = 0.0866 < 0.12$, $\delta = \lambda_4 - \lambda_3 = 0.4$: la cota es $2 \cdot 0.0866/0.4 = 0.433$. Como $\|\sin\Theta\|_F \le \sqrt 3 \approx 1.73$ siempre, la cota es informativa: el subespacio gira poco." commonMistakes={{ "0.6": String.raw`Has usado la norma de Frobenius, 0.12, sin compararla con $\sqrt d\,\norm{\Delta}_{\mathrm{op}} = 0.0866$, que es menor.`, "0.25": String.raw`Has olvidado el factor $\sqrt d$: $2 \cdot 0.05/0.4$.`, "0.2165": "Has olvidado el factor 2 del numerador.", "0.125": String.raw`Has olvidado el 2 y el $\sqrt d$: $0.05/0.4$ es la forma de la cota para un solo autovector sin el factor 2.` }} />
+
+<Quiz id="laplaciano-grados-heterogeneos" title="Qué Laplaciano con grados heterogéneos" difficulty={2} question="Tu grafo de similitud tiene un grupo muy denso (grados alrededor de 40) y otro disperso (grados alrededor de 5), y hay vértices periféricos de grado 1. ¿Qué Laplaciano conviene y por qué?" options={["El no normalizado $L$: es el único cuyos autovectores nulos son indicadoras exactas, así que es el más fiable.", "Cualquiera: los tres tienen el mismo núcleo, así que el resultado será el mismo.", String.raw`Un normalizado ($\mat{L}_{\mathrm{rw}}$, o $\mat{L}_{\mathrm{sym}}$ con normalización por filas): relaja Ncut, que mide cada grupo por su volumen y pide a la vez poco peso hacia fuera y mucho dentro, y es consistente cuando $n$ crece.`, String.raw`$\mat{L}_{\mathrm{sym}}$ sin normalizar las filas, porque es simétrica y eigsh es más preciso con matrices simétricas.`]} answer={2} optionNotes={[String.raw`Las indicadoras también son autovectores nulos de $\mat{L}_{\mathrm{rw}}$. El problema de $\mat{L}$ es el objetivo que relaja: RatioCut cuenta vértices y, con grados muy repartidos, puede preferir cortes que separan zonas periféricas, como en el juego del corte.`, "Tienen el mismo núcleo en el caso ideal, pero con un grafo conexo y grados heterogéneos los autovectores de autovalor pequeño difieren mucho entre Laplacianos.", "Correcto: es la recomendación de von Luxburg (2007, §8.5), apoyada en el objetivo (Ncut) y en la consistencia del clustering normalizado.", String.raw`Los autovectores de $\mat{L}_{\mathrm{sym}}$ llevan el factor $\sqrt{d_i}$: los vértices de grado 1 quedan cerca del origen y k-means los asigna mal. Ese es el motivo de la normalización por filas.`]} explanation="Mira siempre la distribución de grados antes de elegir el Laplaciano: si es estrecha, da igual; si es ancha, usa uno normalizado." />
+
+<Quiz id="diagnostico-espectro" title="Diagnosticar un grafo por su espectro" difficulty={2} question="Buscas 3 grupos con un grafo completo gaussiano. Los ocho primeros autovalores de $L_{\mathrm{sym}}$ salen $0, 0, 0, 0, 0, 0, 2\cdot10^{-9}, 4\cdot10^{-9}$ y el ARI es bajo. ¿Qué ocurre?" options={[String.raw`$\sigma$ es demasiado grande: todos los puntos están conectados con pesos parecidos.`, String.raw`$\sigma$ es demasiado pequeño: el grafo está prácticamente roto en al menos ocho trozos, y los tres primeros autovectores son indicadoras de trozos, no de grupos.`, "Hay exactamente tres grupos: basta con mirar los tres primeros autovalores.", "eigsh no ha convergido: hay que subir el número de iteraciones."]} answer={1} optionNotes={[String.raw`Con $\sigma$ grande pasa lo contrario: el grafo es casi completo y uniforme, y solo $\lambda_1$ es 0, con un salto grande hasta $\lambda_2$.`, String.raw`Correcto: cada componente casi desconectada aporta un autovalor casi nulo. Mira la distancia típica al $k$-ésimo vecino y sube $\sigma$ hasta que el número de autovalores casi nulos baje a 3.`, "Tres grupos claros darían tres autovalores casi nulos y un salto después, no ocho valores casi nulos.", "Puede ocurrir con grafos casi desconectados, pero los autovalores casi nulos son reales: el problema es el grafo, no el solver."]} explanation="El número de autovalores casi nulos cuenta las componentes efectivas: es la primera comprobación que debes hacer." />
+
+<Quiz id="simetrizar-knn" title="Simetrizar el grafo de vecinos" difficulty={2} question="Tienes dos grupos de densidades muy distintas que se tocan en una zona: el denso tiene 500 puntos muy juntos y el disperso, 100. Con el grafo de 10 vecinos en versión «o», el método los mezcla. ¿Qué cambio tiene más sentido probar primero?" options={["El grafo de vecinos mutuos (con un $k$ algo mayor): solo une pares que se eligen mutuamente, y un punto disperso del borde rara vez está entre los vecinos de un punto denso.", "Usar la matriz dirigida sin simetrizar, que conserva más información.", "Bajar $k$ a 2 en el grafo «o» para cortar las aristas entre grupos.", String.raw`Cambiar a un grafo completo con $\sigma$ grande, para que todos los puntos participen.`]} answer={0} optionNotes={["Correcto: es la propiedad que von Luxburg destaca del grafo mutuo, que no une regiones de densidad distinta. Como tiene menos aristas, conviene un $k$ mayor para que cada grupo siga conexo.", "La matriz dirigida no es simétrica y los Laplacianos de la lección no están definidos para ella: eigsh y eigh la tratarían como si lo fuera.", "Con $k = 2$ el grafo se rompe en muchas componentes dentro de cada grupo, como viste en la celda de conectividad.", String.raw`Con $\sigma$ grande todas las aristas pesan casi lo mismo y desaparece justo la diferencia que quieres explotar.`]} explanation="La construcción del grafo es la decisión de modelado principal: la «o» une densidades distintas; la mutua, no." />
+
+<Quiz id="pipeline-grande" title="Un millón de puntos" difficulty={3} question="Tienes $10^6$ embeddings de dimensión 64 y quieres un clustering espectral con unos 20 grupos. ¿Qué haces?" options={["Calcular la matriz de afinidad gaussiana completa en float32 y usar np.linalg.eigh.", "Construir un grafo disperso de unos 15 vecinos con un índice aproximado, simetrizarlo y pedir 20 autovectores con eigsh (o LOBPCG con precondicionador); o, si necesitas el núcleo completo, Nyström con unos miles de referencias.", "Usar SpectralClustering(affinity='rbf') de scikit-learn, que ya es disperso internamente.", "Aplicar k-means directamente: con 20 grupos el espectral no aporta nada."]} answer={1} optionNotes={["La matriz completa en float32 ocupa 4 TB, y eigh calcularía un millón de autovectores con coste cúbico.", String.raw`Correcto: unos $1.5 \cdot 10^7$ pesos dispersos (del orden de 200 MB) y un método de Krylov que solo hace productos matriz-vector; Nyström cuesta $\bigO(nm^2)$.`, "Con affinity='rbf', scikit-learn construye la matriz densa completa de núcleos.", "Puede ser razonable si los grupos son compactos, pero no responde a la pregunta, y si los grupos tienen formas no convexas k-means fallará."]} explanation="La escala la decide la matriz: dispersa con eigsh, o de rango bajo con Nyström. Nunca densa." />
+
+<Quiz id="filas-njw" title="El papel de la normalización por filas" difficulty={2} question="En el algoritmo de Ng, Jordan y Weiss, ¿qué pasaría si quitaras la normalización por filas y aplicaras k-means directamente a las filas de los autovectores de $L_{\mathrm{sym}}$?" options={["Nada: la normalización solo cambia la escala global, y k-means es invariante a la escala.", String.raw`Las filas de cada grupo estarían en una semirrecta desde el origen, a una distancia proporcional a $\sqrt{d_i}$: los vértices de grado bajo quedarían cerca del origen y k-means podría asignarlos al grupo equivocado o crear un cluster con ellos.`, "Obtendrías exactamente el algoritmo de Shi y Malik.", "Los autovectores dejarían de ser ortogonales y el método no estaría definido."]} answer={1} optionNotes={["La normalización es por fila, con un factor distinto para cada punto, no una escala global.", String.raw`Correcto: es el caso ideal del teorema, con la fila $i$ igual a $\sqrt{d_i/\operatorname{vol}(A_g)}\,\vb{q}_g\T$. Normalizar las lleva todas a $\vb{q}_g\T$.`, String.raw`Shi y Malik usan los autovectores de $\mat{L}_{\mathrm{rw}}$, $\mat{D}^{-1/2}\vb{u}$: sus filas llevan el factor $d_i^{-1/2}$, no $d_i^{1/2}$. Con normalización por filas, en cambio, los dos dan lo mismo.`, "La normalización actúa sobre las filas de la matriz de autovectores, no sobre sus columnas: las columnas siguen siendo ortonormales sin ella."]} explanation="Normalizar por filas elimina el factor de grado: tras ella, $L_{\\mathrm{sym}}$ y $L_{\\mathrm{rw}}$ dan la misma incrustación." />
+
+<CodeExercise id="spectral-embedding-njw" title="Incrustación espectral de Ng, Jordan y Weiss" difficulty={3} prompt="Implementa `spectral_embedding(W, k)`: recibe una matriz de afinidad densa `W` de forma `(n, n)` (simétrica, no negativa, diagonal nula y sin vértices aislados) y devuelve un array `(n, k)` con las filas normalizadas a norma 1 de los `k` autovectores de $L_{\mathrm{sym}} = I - D^{-1/2} W D^{-1/2}$ de menor autovalor. Los tests comprueban la forma y las normas, que el resultado coincide (salvo una rotación) con el de $L_{\mathrm{sym}}$ y no con el de otro Laplaciano, y que separa unos datos que no ves." starter={`import numpy as np
+
+def spectral_embedding(W, k):
+    """Filas normalizadas de los k autovectores de L_sym con menor autovalor. Devuelve un array (n, k)."""
+    W = np.asarray(W, dtype=float)
+    n = W.shape[0]
+    # tu código: grados, L_sym, autovectores (np.linalg.eigh los da en orden creciente), normalización por filas
+    return np.zeros((n, k))`} tests={`import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.metrics import adjusted_rand_score
+
+def _afinidad(X, sigma):
+    D2 = ((X[:, None, :] - X[None, :, :])**2).sum(-1)
+    W = np.exp(-D2 / (2 * sigma**2))
+    np.fill_diagonal(W, 0)
+    return W
+
+def test_forma_y_normas():
+    "Devuelve (n, k) con filas de norma 1"
+    X = np.random.default_rng(0).normal(size=(40, 2))
+    Y = np.asarray(spectral_embedding(_afinidad(X, 1.0), 3))
+    assert Y.shape == (40, 3), f"forma {Y.shape}"
+    assert np.allclose(np.linalg.norm(Y, axis=1), 1.0), "las filas deben tener norma 1"
+
+def test_es_el_subespacio_de_L_sym():
+    "Coincide, salvo una rotación, con las filas normalizadas de los autovectores de L_sym"
+    X = np.random.default_rng(1).normal(size=(60, 2)) * [3, 1]
+    W = _afinidad(X, 1.5)
+    d = W.sum(1)
+    U = np.linalg.eigh(np.eye(60) - W / np.sqrt(np.outer(d, d)))[1][:, :3]
+    R = U / np.linalg.norm(U, axis=1, keepdims=True)
+    Y = np.asarray(spectral_embedding(W, 3))
+    A, _, Bt = np.linalg.svd(Y.T @ R)
+    Q = A @ Bt                       # rotación de Procrustes
+    assert np.abs(Y @ Q - R).max() < 1e-6, "no es el subespacio de los k menores autovalores de L_sym"
+
+def test_separa_datos_ocultos():
+    "Tres anillos concéntricos: k-means sobre la incrustación los separa"
+    rng = np.random.default_rng(7)
+    X, y = [], []
+    for g, (r, m) in enumerate([(1.0, 40), (2.5, 80), (4.0, 120)]):
+        t = np.linspace(0, 2 * np.pi, m, endpoint=False) + rng.normal(0, 0.02, m)
+        X.append(np.c_[r * np.cos(t), r * np.sin(t)] + rng.normal(0, 0.08, (m, 2)))
+        y += [g] * m
+    Y = np.asarray(spectral_embedding(_afinidad(np.vstack(X), 0.3), 3))
+    et = KMeans(3, n_init=10, random_state=0).fit_predict(Y)
+    assert adjusted_rand_score(y, et) > 0.99
+`} solution={`import numpy as np
+
+def spectral_embedding(W, k):
+    W = np.asarray(W, dtype=float)
+    d = W.sum(axis=1)
+    dh = 1 / np.sqrt(d)
+    L_sym = np.eye(len(W)) - dh[:, None] * W * dh[None, :]
+    _, V = np.linalg.eigh(L_sym)          # autovalores en orden creciente
+    U = V[:, :k]
+    return U / np.linalg.norm(U, axis=1, keepdims=True)`} hints={["Con `d = W.sum(1)`, la matriz $D^{-1/2} W D^{-1/2}$ es `W / np.sqrt(np.outer(d, d))`.", "`np.linalg.eigh` devuelve los autovalores en orden creciente: los `k` primeros son las columnas `V[:, :k]`.", "La normalización es por filas: `U / np.linalg.norm(U, axis=1, keepdims=True)`."]} />
+
+## Resumen
+
+<KeyIdea>El clustering espectral agrupa por conectividad, no por distancia a un centro. Plantea el agrupamiento como un corte equilibrado de un grafo de similitud (RatioCut o Ncut), lo relaja a un problema de Rayleigh-Ritz cuya solución son los primeros autovectores de un Laplaciano y redondea con k-means sobre sus filas. Funciona exactamente cuando el grafo tiene una componente por grupo y de forma robusta cuando el hueco espectral $\lambda_{k+1} - \lambda_k$ es grande frente a la perturbación.</KeyIdea>
+
+- El grafo es la decisión de modelado: $\varepsilon$-vecindad, $k$ vecinos («o» o mutuo) o completo gaussiano. La relación de $k$ vecinos no es simétrica y hay que simetrizarla; $k$ del orden de $\log n$ y $\sigma$ del orden de la distancia al $k$-ésimo vecino son puntos de partida, no reglas.
+- $\vb{f}\T\mat{L}\vb{f} = \tfrac12\sum w_{ij}(f_i - f_j)^2$: el número de autovalores nulos es el número de componentes, con indicadoras ($\mat{L}$, $\mat{L}_{\mathrm{rw}}$) o $\mat{D}^{1/2}$ por indicadoras ($\mat{L}_{\mathrm{sym}}$) como autovectores.
+- MinCut aísla vértices; RatioCut y Ncut piden equilibrio y son NP-difíciles. Con los indicadores escalados, $\vb{f}\T\mat{L}\vb{f} = n\,\mathrm{RatioCut}$ y $\vb{f}\T\mat{L}\vb{f} = \operatorname{vol}(V)\,\mathrm{Ncut}$; relajarlos da $\mat{L}\vb{u} = \lambda\vb{u}$ y $\mat{L}\vb{u} = \lambda\mat{D}\vb{u}$, con $\lambda_2$ como cota inferior del óptimo y sin garantía sobre el redondeo.
+- Shi-Malik usa $\mat{L}_{\mathrm{rw}}$; Ng-Jordan-Weiss, $\mat{L}_{\mathrm{sym}}$ con normalización por filas (tras la cual las dos incrustaciones coinciden); scikit-learn hace la primera con k-means. Con grados heterogéneos, usa un normalizado.
+- $\mathrm{Ncut}(A, \bar A) = \Pr(\bar A \mid A) + \Pr(A \mid \bar A)$ para el paseo aleatorio en equilibrio, y Ncut y conductancia difieren como mucho en un factor 2; Cheeger liga la conductancia con $\lambda_2$.
+- En el caso ideal, las filas normalizadas son $k$ vectores ortonormales; Davis-Kahan acota el giro del subespacio por $2\min(\sqrt k\norm{\Delta}_{\mathrm{op}}, \norm{\Delta}_F)/\delta$, una garantía de peor caso que en la práctica es muy pesimista. El eigengap elige $k$ cuando los grupos están claros y es ambiguo cuando no.
+- A escala: grafos dispersos y Lanczos (`eigsh`) para unos pocos autovectores, o Nyström con $m \ll n$ referencias. Nunca la matriz densa completa.
