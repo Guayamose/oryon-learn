@@ -1,0 +1,71 @@
+import { useMemo, useState } from 'react';
+import { Button, Legend, Plot, Readout, Slider, Widget, num, r2, rng, usePlot } from '@/widgets/kit';
+
+const N = 300, DEMAND_INTERCEPT = 10, SUPPLY_INTERCEPT = 2, DEMAND_SLOPE = -1, SUPPLY_SLOPE = .7;
+type Point = { price: number; quantity: number };
+
+export function equilibriumSample(seed: number, varianceDemand: number, varianceSupply: number) {
+  const random = rng(seed), points: Point[] = [];
+  for (let i = 0; i < N; i++) {
+    const demandShock = Math.sqrt(varianceDemand) * random.normal();
+    const supplyShock = Math.sqrt(varianceSupply) * random.normal();
+    const price = (DEMAND_INTERCEPT - SUPPLY_INTERCEPT + demandShock - supplyShock) / (SUPPLY_SLOPE - DEMAND_SLOPE);
+    const quantity = DEMAND_INTERCEPT + DEMAND_SLOPE * price + demandShock;
+    points.push({ price, quantity });
+  }
+  const meanPrice = points.reduce((s, p) => s + p.price, 0) / N;
+  const meanQuantity = points.reduce((s, p) => s + p.quantity, 0) / N;
+  const sxx = points.reduce((s, p) => s + (p.price - meanPrice) ** 2, 0);
+  const slope = sxx > 1e-18 ? points.reduce((s, p) => s + (p.price - meanPrice) * (p.quantity - meanQuantity), 0) / sxx : null;
+  const varianceTotal = varianceDemand + varianceSupply;
+  const theory = varianceTotal > 0 ? (SUPPLY_SLOPE * varianceDemand + DEMAND_SLOPE * varianceSupply) / varianceTotal : null;
+  return { points, meanPrice, meanQuantity, slope, theory };
+}
+type Data = ReturnType<typeof equilibriumSample>;
+
+function Graph({ data }: { data: Data }) {
+  const { sx, sy, xDomain, clipId } = usePlot();
+  const line = (f: (x: number) => number, color: string, dash?: string) => <line x1={r2(sx(xDomain[0]))} y1={r2(sy(f(xDomain[0])))} x2={r2(sx(xDomain[1]))} y2={r2(sy(f(xDomain[1])))} stroke={color} strokeWidth="2.2" strokeDasharray={dash} />;
+  return <g clipPath={`url(#${clipId})`}>
+    {line(price => DEMAND_INTERCEPT + DEMAND_SLOPE * price, 'var(--viz-2)', '6 4')}
+    {line(price => SUPPLY_INTERCEPT + SUPPLY_SLOPE * price, 'var(--viz-3)', '6 4')}
+    {data.points.map((p, i) => <circle key={i} cx={r2(sx(p.price))} cy={r2(sy(p.quantity))} r="2.7" fill="var(--viz-1)" opacity="0.58" />)}
+    {data.slope !== null && line(price => data.meanQuantity + data.slope! * (price - data.meanPrice), 'var(--viz-5)')}
+  </g>;
+}
+
+export default function SupplyDemandScatter() {
+  const [varianceDemand, setVarianceDemand] = useState(1);
+  const [varianceSupply, setVarianceSupply] = useState(2);
+  const [seed, setSeed] = useState(270404);
+  const data = useMemo(() => equilibriumSample(seed, varianceDemand, varianceSupply), [seed, varianceDemand, varianceSupply]);
+  const xmin = Math.min(0, ...data.points.map(p => p.price)) - .5;
+  const xmax = Math.max(9, ...data.points.map(p => p.price)) + .5;
+  const ymin = Math.min(0, ...data.points.map(p => p.quantity), DEMAND_INTERCEPT + DEMAND_SLOPE * xmax, SUPPLY_INTERCEPT + SUPPLY_SLOPE * xmin) - .5;
+  const ymax = Math.max(11, ...data.points.map(p => p.quantity), DEMAND_INTERCEPT + DEMAND_SLOPE * xmin, SUPPLY_INTERCEPT + SUPPLY_SLOPE * xmax) + .5;
+  const text = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', margin: '0.55rem 0' };
+  return <Widget layout="bottom" hint="Cambia las varianzas de ambos shocks y compara las pendientes."
+    onReset={() => { setVarianceDemand(1); setVarianceSupply(2); setSeed(270404); }}
+    controls={<>
+      <Slider label="Varianza del shock de demanda" value={varianceDemand} min={0} max={4} step={.1} onChange={setVarianceDemand} format={v => num(v, 1)} />
+      <Slider label="Varianza del shock de oferta" value={varianceSupply} min={0} max={4} step={.1} onChange={setVarianceSupply} format={v => num(v, 1)} />
+      <Button onClick={() => setSeed(s => s + 1)}>Nuevos shocks</Button>
+    </>}
+    readouts={<>
+      <Readout label="Pendiente OLS de la nube" value={data.slope === null ? 'No definida' : num(data.slope, 3)} emphasis />
+      <Readout label="Límite poblacional OLS" value={data.theory === null ? 'No definido' : num(data.theory, 3)} />
+      <Readout label="Pendiente de demanda" value={num(DEMAND_SLOPE, 2)} />
+      <Readout label="Pendiente de oferta" value={num(SUPPLY_SLOPE, 2)} />
+      <Readout label="Equilibrios" value={String(N)} />
+      <Readout label="Semilla" value={String(seed)} />
+    </>}>
+    <p style={text}>Cada punto es un equilibrio calculado igualando oferta y demanda tras dos shocks independientes. Las curvas discontinuas muestran las funciones estructurales sin shocks; la recta continua ajusta la nube de equilibrios.</p>
+    <Plot x={[xmin, xmax]} y={[ymin, ymax]} equal={false} height={300} xLabel="Precio P" yLabel="Cantidad Q" margin={{ left: 52, bottom: 42, right: 14, top: 12 }} ariaLabel="Equilibrios de oferta y demanda simulados, curvas estructurales y regresión OLS de cantidad sobre precio">
+      <Graph data={data} />
+    </Plot>
+    <Legend items={[{ label: 'Equilibrios', color: 'var(--viz-1)', kind: 'dot' }, { label: 'Demanda sin shock', color: 'var(--viz-2)' }, { label: 'Oferta sin shock', color: 'var(--viz-3)' }, { label: 'OLS en equilibrios', color: 'var(--viz-5)' }]} />
+    <p style={text}>Modelo sintético lineal: Qᵈ = 10 − P + uᵈ y Qˢ = 2 + 0,7P + uˢ, con shocks normales centrados e independientes. Cada punto satisface Qᵈ = Qˢ. El modelo es una aproximación sin restricciones de positividad, por lo que con shocks grandes puede producir precios o cantidades negativas.</p>
+    <p style={text}>Si solo varía la oferta, los puntos recorren la demanda; si solo varía la demanda, recorren la oferta. Cuando varían ambas, la pendiente poblacional de Q sobre P es [0,7 Var(uᵈ) − Var(uˢ)] / [Var(uᵈ) + Var(uˢ)]. La pendiente muestral oscila alrededor de ese límite y puede coincidir por azar con una curva. Si ambas varianzas son cero, todos los puntos coinciden y no existe pendiente OLS.</p>
+    <p style={text}>La variación es simulada con una semilla fija, no procede de un mercado observado. Las varianzas cambian la dispersión de los mismos shocks normalizados hasta que pulses «Nuevos shocks».</p>
+  </Widget>;
+}
