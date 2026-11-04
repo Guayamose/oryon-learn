@@ -1,0 +1,909 @@
+---
+lesson: m16-l17
+status: completa
+---
+
+import AnchorAssignmentViewer from '@/widgets/m16/l17/AnchorAssignmentViewer';
+import RoiAlignVsPool from '@/widgets/m16/l17/RoiAlignVsPool';
+import FpnTopDown from '@/widgets/m16/l17/FpnTopDown';
+
+## De todas las ventanas a unas pocas propuestas
+
+Una imagen puede contener objetos de tamaños, posiciones y proporciones muy distintos. Evaluar una CNN independiente en todas las ventanas posibles repetiría casi todo el trabajo. La <Concept id="m16.two-stage-detection">detección de dos etapas</Concept> separa la búsqueda de regiones candidatas de su clasificación y refinamiento. La primera etapa debe recuperar objetos con pocas propuestas; la segunda puede dedicar más cómputo a cada región. Una propuesta perdida no se recupera en la segunda etapa si ninguna otra la cubre adecuadamente.
+
+[R-CNN](https://arxiv.org/abs/1311.2524) usó propuestas externas de búsqueda selectiva, una CNN por región y clasificadores SVM y regresores entrenados por separado. [Fast R-CNN](https://arxiv.org/abs/1504.08083) compartió el mapa convolucional de toda la imagen, extrajo características de cada región con RoIPool y entrenó clasificación y regresión con una pérdida conjunta. Aún dependía de propuestas externas. La tabla 4 de Fast R-CNN, con VGG16 en una Nvidia K40 y VOC2007, informa 47,0 segundos por imagen para R-CNN y 0,32 para Fast R-CNN, sin incluir propuestas; sus mAP son 66,0 % y 66,9 %. El cociente de esos tiempos publicados no es una medición de este equipo, y un sistema completo debe contar también el coste de generar propuestas.
+
+[Faster R-CNN](https://arxiv.org/abs/1506.01497) sustituyó las propuestas externas por una red de propuestas que comparte características con el detector. El artículo estudia varias formas de compartir y describe un entrenamiento alternante en cuatro pasos; compartir parámetros no significa que las decisiones discretas de selección y NMS tengan gradientes ordinarios a través de toda la tubería.
+
+## Anchors: hipótesis geométricas
+
+Una rejilla de <Concept id="m16.anchor-boxes">anchors</Concept> sitúa cajas de referencia de varias escalas y proporciones alrededor de posiciones del mapa de características. La cabeza predice objetividad y desplazamientos relativos a cada caja, usando la codificación de <Ref to="m16.box-encoding">cajas de referencia</Ref>. La objetividad distingue objeto de fondo para proponer regiones; la clase semántica se decide después. Tres escalas y tres proporciones dan nueve anchors por posición, pero cobertura y número total dependen también del stride, tamaño de imagen y filtros de borde.
+
+Para entrenar, calcula IoU entre anchors y objetos anotados. Una regla habitual marca positivo si la mejor IoU supera 0,7 o si el anchor logra una IoU máxima para algún objeto; marca negativo si no es positivo y su mejor IoU es menor que 0,3; ignora el intervalo intermedio. Debes declarar los casos de igualdad, empates y ausencia de objetos. El artículo original descarta durante entrenamiento anchors que cruzan el borde de la imagen; otras implementaciones pueden adoptar reglas diferentes.
+
+Marcar los máximos por objeto no asegura una correspondencia uno a uno. Si dos objetos comparten un único anchor máximo, una etiqueta positiva no puede contener dos objetivos de regresión diferentes a la vez. Además, el submuestreo puede descartar positivos forzados. Para garantizar cobertura después del muestreo hacen falta hipótesis de capacidad y una asignación específica; una promesa incondicional sería falsa.
+
+<Figure title="Anchors, positivos y negativos" interactive caption="Explora una geometría explícita y observa cómo los umbrales y proporciones modifican la cobertura; los empates y colisiones se declaran en la figura.">
+  <AnchorAssignmentViewer client:visible />
+</Figure>
+
+## La red de propuestas
+
+La <Concept id="m16.region-proposal-network">RPN</Concept> aplica una convolución compartida $3\times3$ al mapa y dos cabezas $1\times1$: para $k$ anchors por posición, predice $2k$ logits de dos clases y $4k$ desplazamientos. Una formulación equivalente usa un logit binario por anchor con entropía cruzada binaria. Las predicciones se decodifican, recortan, filtran y ordenan; después NMS y límites top-K producen propuestas para la segunda etapa.
+
+La clasificación de objetividad usa positivos y negativos muestreados; la regresión Smooth L1 solo usa positivos. El trabajo original muestrea hasta 256 anchors por imagen, con proporción positiva como máximo de la mitad, y completa con negativos si faltan positivos. Su formulación normaliza clasificación y regresión de manera distinta y usa $\lambda=10$; una implementación que promedie ambas pérdidas por el número de muestras y elija otro peso es válida, pero no es numéricamente idéntica a esa receta. Si no hay positivos, define la pérdida de regresión como cero sin dividir entre cero.
+
+La calidad de propuestas debe medirse antes de clasificar: para cada objeto, comprueba si alguna propuesta alcanza un IoU dado y calcula recall a distintos presupuestos. Una mAP pequeña en objetos pequeños no identifica por sí sola si fallaron resolución, propuestas, clasificación o regresión.
+
+## RoIPool y RoIAlign
+
+Una RoI ocupa una región continua de la imagen; para extraer un tensor de tamaño fijo hay que convertirla al mapa usando su escala espacial. RoIPool cuantiza bordes y subdivisiones en celdas discretas, y suele aplicar un máximo por bin. Un pequeño movimiento de la región puede no cambiar ninguna celda hasta que se cruza una frontera, momento en el que cambia bruscamente la selección.
+
+<Concept id="m16.roi-align">RoIAlign</Concept> evita cuantizar los bordes y puntos de muestreo. En cada punto $(x,y)$ combina los cuatro vecinos con interpolación bilineal y agrega las muestras del bin. El desplazamiento en el mapa se traduce a unidades de imagen mediante el stride, pero cuantizar bordes y bins puede acumular efectos: no existe una cota universal de medio stride para el error final de la salida. Con `torchvision.ops.roi_align`, `aligned=True` resta medio píxel en coordenadas del mapa; el modo legado `aligned=False` sigue otra convención y fuerza tamaño mínimo de un píxel en el mapa. No apliques el desplazamiento dos veces.
+
+<Figure title="El desplazamiento oculto de RoIPool" interactive caption="Compara regiones fraccionarias, bins y muestras interpoladas bajo las convenciones indicadas.">
+  <RoiAlignVsPool client:visible />
+</Figure>
+
+[Mask R-CNN](https://arxiv.org/abs/1703.06870) estudió este desalineamiento para máscaras. En su sección 4.2, con ResNet-50-C4 y stride 16, RoIAlign mejora aproximadamente 3 puntos de AP de máscaras frente a RoIPool; con FPN, la mejora comunicada es 1,5 puntos de AP de máscaras y 0,5 de AP de cajas. Son resultados de sus configuraciones, no una garantía universal ni una comparación entre métricas intercambiables.
+
+## Una pirámide con semántica compartida
+
+Una pirámide de imágenes ejecuta el extractor a distintas resoluciones. [SSD](https://arxiv.org/abs/1512.02325) ya hacía predicciones desde varios mapas de distinta resolución; no construye por ello el mismo camino descendente con conexiones laterales que FPN. Una <Concept id="m16.feature-pyramid-network">feature pyramid network</Concept> construye mapas de varias escalas dentro de una misma red. La jerarquía ascendente reduce resolución y aumenta abstracción; el camino descendente amplía el mapa semántico y lo suma a una conexión lateral de la escala correspondiente. En la FPN original, convoluciones laterales $1\times1$ igualan canales, el sobremuestreo usa vecino más próximo y una $3\times3$ produce cada mapa P2 a P5. P6 se obtiene por submuestreo de P5 para la RPN. La relación con el <Ref to="m16.gaussian-scale-space">espacio de escalas</Ref> es conceptual: los mapas aprendidos no son simplemente imágenes gaussianas.
+
+<Figure title="La pirámide de características" interactive caption="Sigue las conexiones ascendentes, laterales y descendentes, y asigna regiones por tamaño a los niveles de la cabeza.">
+  <FpnTopDown client:visible />
+</Figure>
+
+El artículo [FPN](https://arxiv.org/abs/1612.03144) asigna una RoI de anchura $w$ y altura $h$ en la imagen transformada mediante $k=\lfloor4+\log_2(\sqrt{wh}/224)\rfloor$, limitado a los niveles disponibles P2 a P5. Esta regla asigna RoI a niveles de la segunda etapa; la asignación de etiquetas de anchors de la RPN se basa en IoU. En la comparación concreta publicada, FPN mejoró 8,0 puntos de recall medio de propuestas y 2,3 puntos de AP estilo COCO frente a su baseline; cambiar arquitectura, datos o presupuesto puede cambiar el resultado.
+
+## Entrenar con memoria limitada
+
+Un detector preentrenado es un punto de partida, no una evaluación desde cero. Documenta las clases de origen, las transformaciones de imagen y caja y las etapas congeladas. Con lotes pequeños, las estadísticas de BatchNorm pueden ser inestables; congelarlas es una opción que debe medirse. GroupNorm no depende del tamaño de lote, pero sustituir una BatchNorm preentrenada cambia la función y exige un protocolo de adaptación. La precisión mixta reduce ciertos costes de memoria, pero algunas operaciones mantienen precisión mayor y su beneficio depende del hardware y de la implementación.
+
+Separa entrenamiento y validación por identificador de imagen. Selecciona el checkpoint en validación y reserva un conjunto independiente si quieres una evaluación confirmatoria. Registra objetos por rango de tamaño y recall de propuestas, además de AP; evita atribuir a un único componente una diferencia observada sin un experimento que lo aísle.
+
+## Laboratorios
+
+### Anchors y pérdida de propuestas
+
+La primera celda construye una RPN mínima. Usa anchors `xyxy` continuos, proporción altura/anchura y centros desplazados medio stride. La asignación fuerza todos los máximos empatados por objeto, incluidos máximos cero; cada anchor recibe como objetivo un solo GT. Por tanto la etiqueta forzada no resuelve por sí sola las colisiones ni garantiza cobertura tras el muestreo. Este ejemplo no implementa el filtrado de borde, el top-K ni la NMS de propuestas.
+
+```python run runtime=local title="RPN y asignación desde cero"
+"""Anchors y RPN didáctica en CPU o GPU con PyTorch.
+
+Convenciones: xyxy continuo, proporciones h/w, centros en (índice+0,5)*stride.
+Se conservan anchors fuera de la imagen para asignación; no se realiza aquí
+el filtrado, la NMS ni el top-K de propuestas. Etiquetas: 1 positivo, 0
+negativo y -1 ignorado. Umbrales estrictos: IoU > pos y IoU < neg.
+Todos los máximos empatados de cada GT se fuerzan positivos, incluso si el
+máximo es 0. Cada anchor se asigna para regresión al GT de mayor IoU; si hay
+empate de GT, gana el de menor índice. La colisión no garantiza que cada GT
+tenga una regresión propia y el muestreo puede quitar positivos forzados.
+
+La pérdida didáctica es BCEWithLogits promediada sobre anchors muestreados
+más Smooth L1 con beta=1/9 para positivos, dividida por el mismo total de
+anchors muestreados. No reproduce la normalización original del artículo.
+"""
+import math
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+def check_boxes(boxes):
+    if boxes.ndim != 2 or boxes.shape[1] != 4 or not boxes.is_floating_point():
+        raise ValueError('Cajas flotantes de forma (N, 4)')
+    if not torch.isfinite(boxes).all() or (boxes[:, 2:] <= boxes[:, :2]).any():
+        raise ValueError('Cajas finitas con área positiva')
+    return boxes
+
+
+def make_anchors(height, width, stride, size, ratios, *, dtype=torch.float32, device='cpu'):
+    """Una escala y varias relaciones h/w; salida en orden y, x, ratio."""
+    if height < 0 or width < 0 or stride <= 0 or size <= 0 or not ratios or any(r <= 0 for r in ratios):
+        raise ValueError('Dimensiones, stride, escala o proporciones inválidas')
+    r = torch.as_tensor(ratios, dtype=dtype, device=device)
+    wh = torch.stack((size / torch.sqrt(r), size * torch.sqrt(r)), dim=1)
+    ys = (torch.arange(height, dtype=dtype, device=device) + .5) * stride
+    xs = (torch.arange(width, dtype=dtype, device=device) + .5) * stride
+    yy, xx = torch.meshgrid(ys, xs, indexing='ij')
+    centers = torch.stack((xx, yy), dim=-1)[:, :, None, :]
+    return torch.cat((centers - wh / 2, centers + wh / 2), dim=-1).reshape(-1, 4)
+
+
+def pairwise_iou(a, b):
+    check_boxes(a)
+    check_boxes(b)
+    low = torch.maximum(a[:, None, :2], b[None, :, :2])
+    high = torch.minimum(a[:, None, 2:], b[None, :, 2:])
+    intersection = (high - low).clamp(min=0).prod(dim=-1)
+    aa = (a[:, 2:] - a[:, :2]).prod(dim=-1)[:, None]
+    bb = (b[:, 2:] - b[:, :2]).prod(dim=-1)[None, :]
+    return intersection / (aa + bb - intersection)
+
+
+def assign_anchors(anchors, gt, pos_thr=.7, neg_thr=.3):
+    """Devuelve etiquetas, índice de GT por anchor y máximos por GT."""
+    check_boxes(anchors)
+    check_boxes(gt)
+    if not 0 <= neg_thr < pos_thr <= 1:
+        raise ValueError('Se exige 0 <= neg_thr < pos_thr <= 1')
+    n, g = len(anchors), len(gt)
+    labels = torch.full((n,), -1, dtype=torch.int64, device=anchors.device)
+    matched = torch.full((n,), -1, dtype=torch.int64, device=anchors.device)
+    if not g:
+        labels.fill_(0)
+        return labels, matched, torch.empty((0,), dtype=anchors.dtype, device=anchors.device)
+    if not n:
+        return labels, matched, torch.zeros((g,), dtype=anchors.dtype, device=anchors.device)
+    iou = pairwise_iou(anchors, gt)
+    best_per_anchor, matched = iou.max(dim=1)  # torch.max resuelve empate por el primer índice
+    best_per_gt = iou.max(dim=0).values
+    labels[best_per_anchor < neg_thr] = 0
+    labels[best_per_anchor > pos_thr] = 1
+    labels[(iou == best_per_gt[None, :]).any(dim=1)] = 1
+    return labels, matched, best_per_gt
+
+
+def sample_labels(labels, batch_size, positive_fraction, generator):
+    """Elige sin reemplazo índices de positivos y negativos; omite ignorados."""
+    if batch_size < 0 or not 0 <= positive_fraction <= 1:
+        raise ValueError('Tamaño o fracción de muestreo inválidos')
+    pos = torch.where(labels == 1)[0]
+    neg = torch.where(labels == 0)[0]
+    count_pos = min(len(pos), int(batch_size * positive_fraction))
+    count_neg = min(len(neg), batch_size - count_pos)
+    # El generador se crea en el mismo dispositivo que las etiquetas.
+    pos = pos[torch.randperm(len(pos), generator=generator, device=labels.device)[:count_pos]]
+    neg = neg[torch.randperm(len(neg), generator=generator, device=labels.device)[:count_neg]]
+    return torch.cat((pos, neg))
+
+
+def encode_boxes(anchors, gt):
+    check_boxes(anchors)
+    check_boxes(gt)
+    if anchors.shape != gt.shape:
+        raise ValueError('Una caja objetivo por anchor')
+    a_wh, g_wh = anchors[:, 2:] - anchors[:, :2], gt[:, 2:] - gt[:, :2]
+    a_center, g_center = anchors[:, :2] + a_wh / 2, gt[:, :2] + g_wh / 2
+    return torch.cat(((g_center - a_center) / a_wh, torch.log(g_wh / a_wh)), dim=1)
+
+
+def decode_boxes(anchors, deltas):
+    check_boxes(anchors)
+    if anchors.shape != deltas.shape or not torch.isfinite(deltas).all():
+        raise ValueError('Desplazamientos finitos de forma (N, 4)')
+    a_wh = anchors[:, 2:] - anchors[:, :2]
+    center = anchors[:, :2] + a_wh / 2 + deltas[:, :2] * a_wh
+    wh = a_wh * torch.exp(deltas[:, 2:])
+    decoded = torch.cat((center - wh / 2, center + wh / 2), dim=1)
+    return check_boxes(decoded)
+
+
+class RPNHead(nn.Module):
+    def __init__(self, channels, anchors_per_position):
+        super().__init__()
+        self.count = anchors_per_position
+        self.conv = nn.Conv2d(channels, channels, 3, padding=1)
+        self.objectness = nn.Conv2d(channels, anchors_per_position, 1)
+        self.box_deltas = nn.Conv2d(channels, 4 * anchors_per_position, 1)
+
+    def forward(self, features):
+        # Aplana primero y, x, anchor; las cuatro coordenadas permanecen juntas.
+        logits, deltas = [], []
+        for feature in features:
+            hidden = F.relu(self.conv(feature))
+            batch, _, height, width = hidden.shape
+            logits.append(self.objectness(hidden).permute(0, 2, 3, 1).reshape(batch, -1))
+            raw = self.box_deltas(hidden).reshape(batch, self.count, 4, height, width)
+            deltas.append(raw.permute(0, 3, 4, 1, 2).reshape(batch, -1, 4))
+        return torch.cat(logits, dim=1), torch.cat(deltas, dim=1)
+
+
+def rpn_loss(logits, deltas, anchors, targets, *, batch_size=256, positive_fraction=.5, seed=17):
+    if logits.ndim != 2 or deltas.shape != (*logits.shape, 4) or logits.shape[1] != len(anchors):
+        raise ValueError('Formas incompatibles entre RPN y anchors')
+    if len(targets) != len(logits):
+        raise ValueError('Se espera un conjunto de GT por imagen')
+    generator = torch.Generator(device=logits.device).manual_seed(seed)
+    cls_sum = logits.sum() * 0
+    box_sum = deltas.sum() * 0
+    total = positives = 0
+    per_image = []
+    for i, gt in enumerate(targets):
+        labels, matched, best = assign_anchors(anchors, gt)
+        chosen = sample_labels(labels, batch_size, positive_fraction, generator)
+        pos = chosen[labels[chosen] == 1]
+        if len(chosen):
+            cls_sum = cls_sum + F.binary_cross_entropy_with_logits(logits[i, chosen], labels[chosen].to(logits.dtype), reduction='sum')
+        if len(pos):
+            encoded = encode_boxes(anchors[pos], gt[matched[pos]])
+            box_sum = box_sum + F.smooth_l1_loss(deltas[i, pos], encoded, beta=1/9, reduction='sum')
+        positives += len(pos)
+        total += len(chosen)
+        coverage = [int(((labels == 1) & (matched == j)).sum()) for j in range(len(gt))]
+        per_image.append({'positive_before_sampling': int((labels == 1).sum()),
+                          'negative_before_sampling': int((labels == 0).sum()),
+                          'ignored': int((labels == -1).sum()),
+                          'sampled': len(chosen), 'sampled_positive': len(pos),
+                          'regression_anchors_per_gt_before_sampling': coverage,
+                          'best_iou_per_gt': best.tolist()})
+    divisor = max(total, 1)
+    return cls_sum / divisor, box_sum / divisor, per_image
+
+
+def main():
+    torch.manual_seed(1617)
+    generator = torch.Generator().manual_seed(1617)
+    features = [torch.randn(2, 8, 4, 5, generator=generator), torch.randn(2, 8, 2, 3, generator=generator)]
+    specs = [(4, 5, 8, 16), (2, 3, 16, 32)]
+    anchors = torch.cat([make_anchors(h, w, stride, size, [.5, 1., 2.]) for h, w, stride, size in specs])
+    targets = [torch.tensor([[8., 8., 24., 24.], [20., 4., 36., 20.]]), torch.empty((0, 4))]
+    head = RPNHead(8, 3)
+    logits, deltas = head(features)
+    cls, reg, info = rpn_loss(logits, deltas, anchors, targets, batch_size=64, positive_fraction=.5)
+    loss = cls + reg
+    loss.backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in head.parameters())
+    print('Anchors por nivel:', [h*w*3 for h,w,_,_ in specs], 'total:', len(anchors))
+    print('Formas logits y desplazamientos:', tuple(logits.shape), tuple(deltas.shape))
+    print('Pérdidas objectness y regresión:', round(cls.item(), 6), round(reg.item(), 6))
+    print('Asignación y muestreo por imagen:', info)
+    print('Todos los gradientes de la cabeza son finitos.')
+
+
+if __name__ == '__main__':
+    main()
+```
+
+### RoIAlign y FPN
+
+La segunda celda implementa RoIAlign alineado con cajas fijas y gradientes respecto al mapa, y una FPN conectada a ResNet-50. El operador con bucles es una referencia didáctica, no una sustitución rápida del kernel de TorchVision. Comprueba las mismas coordenadas y opciones antes de comparar resultados.
+
+```python run runtime=local title="RoIAlign y FPN desde cero"
+"""RoIAlign alineado y FPN didácticos, más un backbone ResNet-50.
+
+RoIAlign usa cajas (K,5): índice de imagen, x1, y1, x2, y2 en coordenadas
+de imagen. Las cajas se tratan como datos fijos: no hay gradiente respecto
+a sus coordenadas. Sí hay gradiente respecto al mapa de características.
+Se aplica escala y después el desplazamiento -0,5 de aligned=True. Los
+valores fuera de [-1,H] o [-1,W] son cero; los demás se limitan al borde.
+Es una referencia con bucles, no una alternativa rápida al operador nativo.
+"""
+from collections import OrderedDict
+import math
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torchvision.models import resnet50
+
+
+def roi_align_puro(feature, boxes, output_size, spatial_scale=1., sampling_ratio=-1):
+    if feature.ndim != 4 or not feature.is_floating_point():
+        raise ValueError('feature debe tener forma flotante (N,C,H,W)')
+    n, channels, height, width = feature.shape
+    if min(n, channels, height, width) <= 0 or boxes.ndim != 2 or boxes.shape[1] != 5:
+        raise ValueError('Dimensiones de feature o cajas inválidas')
+    if not torch.isfinite(boxes).all() or boxes.requires_grad:
+        raise ValueError('Las cajas deben ser finitas y fijas')
+    if isinstance(output_size, int):
+        out_h = out_w = output_size
+    else:
+        out_h, out_w = output_size
+    if out_h <= 0 or out_w <= 0 or not math.isfinite(spatial_scale) or spatial_scale <= 0:
+        raise ValueError('Tamaño de salida y escala deben ser positivos')
+    if not len(boxes):
+        return feature.new_zeros((0, channels, out_h, out_w)) + feature[..., :0].sum()
+
+    def sample(image, y, x):
+        # Convención del kernel nativo: fuera de este intervalo es cero.
+        if y < -1 or y > height or x < -1 or x > width:
+            return feature[image, :, 0, 0].nan_to_num(nan=0., posinf=0., neginf=0.) * 0
+        y, x = max(0., y), max(0., x)
+        y0, x0 = min(int(y), height-1), min(int(x), width-1)
+        y1, x1 = min(y0+1, height-1), min(x0+1, width-1)
+        if y0 == height-1:
+            y = float(y0)
+        if x0 == width-1:
+            x = float(x0)
+        ly, lx = y-y0, x-x0
+        return ((1-ly)*(1-lx)*feature[image,:,y0,x0] + (1-ly)*lx*feature[image,:,y0,x1]
+                + ly*(1-lx)*feature[image,:,y1,x0] + ly*lx*feature[image,:,y1,x1])
+
+    outputs = []
+    for box in boxes:
+        raw = box.detach().tolist()
+        image = int(raw[0])
+        if image != raw[0] or not 0 <= image < n or raw[3] <= raw[1] or raw[4] <= raw[2]:
+            raise ValueError('Índice o coordenadas xyxy inválidas')
+        x0, y0, x1, y1 = (v*spatial_scale-.5 for v in raw[1:])
+        roi_w, roi_h = x1-x0, y1-y0
+        step_w, step_h = roi_w/out_w, roi_h/out_h
+        grid_w = sampling_ratio if sampling_ratio > 0 else max(1, math.ceil(roi_w/out_w))
+        grid_h = sampling_ratio if sampling_ratio > 0 else max(1, math.ceil(roi_h/out_h))
+        bins = []
+        for ph in range(out_h):
+            row = []
+            for pw in range(out_w):
+                samples = [sample(image, y0+(ph+(iy+.5)/grid_h)*step_h,
+                                  x0+(pw+(ix+.5)/grid_w)*step_w)
+                           for iy in range(grid_h) for ix in range(grid_w)]
+                row.append(torch.stack(samples).mean(dim=0))
+            bins.append(torch.stack(row, dim=-1))
+        outputs.append(torch.stack(bins, dim=-2))
+    return torch.stack(outputs)
+
+
+class FPNDesdeCero(nn.Module):
+    """P2 a P5 y P6 por submuestreo; entrada C2 a C5 en ese orden."""
+    def __init__(self, in_channels=(256,512,1024,2048), out_channels=256):
+        super().__init__()
+        self.lateral = nn.ModuleList(nn.Conv2d(c, out_channels, 1) for c in in_channels)
+        self.output = nn.ModuleList(nn.Conv2d(out_channels, out_channels, 3, padding=1) for _ in in_channels)
+
+    def forward(self, features):
+        if len(features) != len(self.lateral):
+            raise ValueError('Un mapa por etapa de la FPN')
+        inner = self.lateral[-1](features[-1])
+        results = [self.output[-1](inner)]
+        for i in range(len(features)-2, -1, -1):
+            lateral = self.lateral[i](features[i])
+            inner = lateral + F.interpolate(inner, size=lateral.shape[-2:], mode='nearest')
+            results.insert(0, self.output[i](inner))
+        results.append(F.max_pool2d(results[-1], kernel_size=1, stride=2))
+        return OrderedDict((f'P{i+2}', value) for i, value in enumerate(results))
+
+
+def resnet50_stages(backbone, images):
+    x = backbone.maxpool(backbone.relu(backbone.bn1(backbone.conv1(images))))
+    c2 = backbone.layer1(x)
+    c3 = backbone.layer2(c2)
+    c4 = backbone.layer3(c3)
+    c5 = backbone.layer4(c4)
+    return [c2, c3, c4, c5]
+
+
+def main():
+    torch.manual_seed(1617)
+    # Sin pesos preentrenados ni afirmación de precisión: demostración de formas.
+    backbone = resnet50(weights=None).eval()
+    fpn = FPNDesdeCero().eval()
+    with torch.no_grad():
+        stages = resnet50_stages(backbone, torch.randn(1, 3, 65, 79))
+        pyramid = fpn(stages)
+    print('C2 a C5:', [tuple(c.shape) for c in stages])
+    print('P2 a P6:', {key:tuple(value.shape) for key,value in pyramid.items()})
+    feature = torch.arange(16, dtype=torch.float64).reshape(1,1,4,4).requires_grad_()
+    box = torch.tensor([[0., .5, .5, 3.5, 3.5]], dtype=torch.float64)
+    pooled = roi_align_puro(feature, box, (2,2), sampling_ratio=2)
+    pooled.sum().backward()
+    print('RoIAlign:', pooled.detach().flatten().tolist())
+    print('Gradiente finito:', bool(torch.isfinite(feature.grad).all()))
+    # Referencia nativa: dos imágenes, región fraccionaria y región que cruza el borde.
+    from torchvision.ops import roi_align as native_roi_align
+    feature = torch.arange(2*7*8, dtype=torch.float64).reshape(2,1,7,8).requires_grad_()
+    boxes = torch.tensor([[0., .2,.4,6.3,5.8], [1., -1.,-1.,7.,6.]], dtype=torch.float64)
+    ours = roi_align_puro(feature, boxes, (2,3), spatial_scale=1., sampling_ratio=2)
+    our_grad = torch.autograd.grad(ours.square().sum(), feature)[0]
+    ref_feature = feature.detach().clone().requires_grad_()
+    reference = native_roi_align(ref_feature, boxes, (2,3), spatial_scale=1., sampling_ratio=2, aligned=True)
+    ref_grad = torch.autograd.grad(reference.square().sum(), ref_feature)[0]
+    torch.testing.assert_close(ours, reference, rtol=1e-8, atol=1e-8)
+    torch.testing.assert_close(our_grad, ref_grad, rtol=1e-8, atol=1e-8)
+    print('RoIAlign frente a TorchVision: salida y gradiente coinciden')
+
+
+if __name__ == '__main__':
+    main()
+```
+
+### Ajuste sobre VOC
+
+La celda local parte de Faster R-CNN con pesos COCO y conserva las 91 salidas de su cabeza. Usa identificadores disjuntos de VOC2007 train y val, elimina imágenes con anotaciones `difficult`, comprueba hashes y mapea las 20 clases de VOC a los índices COCO por nombre. Como VOC no anota todas las clases de COCO, objetos de clases no etiquetadas pueden tratarse como fondo durante el ajuste. La validación compara los estados inicial y final; se guarda el final si se solicita, no se selecciona el mejor checkpoint. Esa validación exploratoria no sustituye un test independiente.
+
+Se entrenan layer4, FPN, RPN y la cabeza de regiones, con etapas anteriores congeladas y BatchNorm en evaluación. La evaluación propia procede de la celda actual de <Ref to="m16.mean-average-precision">mAP de detección</Ref> y se contrasta con TorchMetrics. Se desglosan tamaños y recall de objetos sin atribuir causalidad a una sola etapa. El lector puede guardar el checkpoint definiendo `ORYON_CHECKPOINT_DIR`; la celda se niega a sobrescribirlo. El modo completo ejecuta 2000 pasos, mientras que `ORYON_VERIFY_SHORT=1` limita imágenes y pasos para verificar el circuito.
+
+En una ejecución corta de la propia celda, con 12 imágenes de entrenamiento, 8 de validación y 4 pasos, la AP propia pasó de 0,61697 a 0,61849; TorchMetrics dio 0,61697 y 0,61849 al redondear a cinco decimales. La validación contenía 2 objetos medianos, 15 grandes y ninguno pequeño, según los rangos de tamaño de la celda. Son medidas exploratorias de una muestra diminuta, no evidencia de mejora general ni una evaluación de objetos pequeños; los pesos preentrenados en COCO pueden compartir imágenes con VOC.
+
+```python run runtime=local title="Ajustar y evaluar Faster R-CNN"
+"""Ajuste breve o completo de Faster R-CNN FPN en VOC2007.
+
+Requiere torch, torchvision, torchmetrics, pycocotools, numpy, Pillow y
+huggingface_hub. Usa el espejo y los pesos de m16-l16 en las cachés comunes.
+ORYON_VERIFY_SHORT=1 limita muestras y pasos; solo verifica el circuito.
+Los resultados de validación son exploratorios, no son el protocolo oficial
+VOC ni un test independiente. No se prueba ausencia de solapamiento con COCO.
+La cabeza conserva las clases COCO, pero VOC solo anota sus 20 clases: otros
+objetos COCO no anotados en las imágenes pueden tratarse como fondo al ajustar.
+Solo si se define ORYON_CHECKPOINT_DIR se guarda el estado final en ese
+directorio. No se sobrescribe un checkpoint existente.
+"""
+import hashlib
+import io
+import json
+import os
+import tarfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from huggingface_hub import hf_hub_download
+import torch
+from torch import nn
+from torchmetrics.detection.mean_ap import MeanAveragePrecision
+from torchvision.models.detection import fasterrcnn_resnet50_fpn, FasterRCNN_ResNet50_FPN_Weights
+
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+torch.set_num_threads(1)
+torch.backends.cudnn.benchmark = False
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+steps = 4 if short else 2000
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+seed = 16171
+repo = 'davin11/VOC2007'
+revision = 'fa6fc00e5e617859ce9b7aa7abd581c7bd8ffa15'
+filename = 'VOCtrainval_06-Nov-2007.tar'
+checksum = '7d8cd951101b0957ddfd7a530bdc8a94f06121cfc1e511bb5937e973020c7508'
+weights = FasterRCNN_ResNet50_FPN_Weights.COCO_V1
+names = weights.meta['categories']
+voc_names = ['aeroplane','bicycle','bird','boat','bottle','bus','car','cat','chair','cow',
+             'diningtable','dog','horse','motorbike','person','pottedplant','sheep','sofa','train','tvmonitor']
+aliases = {'aeroplane':'airplane', 'diningtable':'dining table', 'motorbike':'motorcycle',
+           'pottedplant':'potted plant', 'sofa':'couch', 'tvmonitor':'tv'}
+mapping = {name:names.index(aliases.get(name,name)) for name in voc_names}
+allowed = set(mapping.values())
+transform = weights.transforms()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path,'rb') as stream:
+        for part in iter(lambda:stream.read(1024*1024),b''):
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def iou_matrix(box, boxes):
+    if not len(boxes):
+        return np.empty(0, dtype=np.float64)
+    lo = np.maximum(box[:2], boxes[:, :2])
+    hi = np.minimum(box[2:], boxes[:, 2:])
+    intersection = np.maximum(hi-lo, 0).prod(axis=1)
+    area_a = np.maximum(box[2:]-box[:2], 0).prod()
+    area_b = np.maximum(boxes[:, 2:]-boxes[:, :2], 0).prod(axis=1)
+    return np.divide(intersection, area_a+area_b-intersection,
+                     out=np.zeros_like(intersection), where=(area_a+area_b-intersection)>0)
+def own_ap(predictions, targets, thresholds=np.linspace(.5,.95,10), max_det=100):
+    """Área all, sin ignore/crowd: matching por imagen y clase; 101 recalls."""
+    classes = sorted({int(c) for target in targets for c in target['labels'].tolist()})
+    table = []
+    for threshold in thresholds:
+        scores_by_class = []
+        for category in classes:
+            events, num_gt = [], 0
+            for prediction, target in zip(predictions, targets):
+                gt = target['boxes'][target['labels']==category].numpy().astype(np.float64)
+                num_gt += len(gt)
+                mask = prediction['labels']==category
+                boxes = prediction['boxes'][mask].numpy().astype(np.float64)
+                scores = prediction['scores'][mask].numpy().astype(np.float64)
+                order = np.argsort(-scores, kind='stable')[:max_det]
+                used = np.zeros(len(gt), dtype=bool)
+                for idx in order:
+                    overlaps = iou_matrix(boxes[idx], gt)
+                    best, current = -1, min(float(threshold), 1-1e-10)
+                    for j, overlap in enumerate(overlaps):
+                        if used[j] or overlap < current:
+                            continue
+                        best, current = j, overlap
+                    if best >= 0:
+                        used[best] = True
+                    events.append((float(scores[idx]), int(best >= 0)))
+            events.sort(key=lambda event: -event[0])  # estable entre imágenes y empates
+            if not events:
+                scores_by_class.append(0.)
+                continue
+            tp = np.cumsum([event[1] for event in events])
+            fp = np.cumsum([1-event[1] for event in events])
+            recall = tp/num_gt
+            precision = tp/np.maximum(tp+fp, 1)
+            precision = np.maximum.accumulate(precision[::-1])[::-1]
+            ix = np.searchsorted(recall, np.linspace(0,1,101), side='left')
+            interpolated = np.zeros(101)
+            valid = ix < len(precision)
+            interpolated[valid] = precision[ix[valid]]
+            scores_by_class.append(float(interpolated.mean()))
+        table.append(float(np.mean(scores_by_class)) if scores_by_class else None)
+    return {'map': float(np.mean(table)), 'map_50': table[0], 'map_75': table[5],
+            'per_iou': table, 'classes_with_ground_truth': classes}
+
+
+def read_voc(path):
+    """Conserva train/val, descarta difficult y copias exactas entre grupos."""
+    prefix='VOCdevkit/VOC2007/'
+    groups, seen = {'train':[], 'val':[]}, {}
+    excluded={'difficult':{'train':0,'val':0}, 'duplicate':{'train':0,'val':0}}
+    with tarfile.open(path,'r:') as archive:
+        ids={s:archive.extractfile(prefix+f'ImageSets/Main/{s}.txt').read().decode('ascii').split() for s in groups}
+        if not set(ids['train']).isdisjoint(ids['val']):
+            raise ValueError('IDs presentes en train y validación')
+        for split in ('train','val'):
+            cap = (12 if split == 'train' else 8) if short else None
+            for image_id in ids[split]:
+                root=ET.fromstring(archive.extractfile(prefix+'Annotations/'+image_id+'.xml').read())
+                objects=root.findall('object')
+                if any(int(o.findtext('difficult',default='0')) for o in objects):
+                    excluded['difficult'][split]+=1
+                    continue
+                if not objects:
+                    continue
+                boxes=[]
+                labels=[]
+                for obj in objects:
+                    box=obj.find('bndbox')
+                    xyxy=[int(box.findtext('xmin'))-1,int(box.findtext('ymin'))-1,
+                          int(box.findtext('xmax')),int(box.findtext('ymax'))]
+                    if xyxy[2]<=xyxy[0] or xyxy[3]<=xyxy[1]:
+                        raise ValueError('Caja degenerada en '+image_id)
+                    boxes.append(xyxy)
+                    labels.append(mapping[obj.findtext('name')])
+                raw=archive.extractfile(prefix+'JPEGImages/'+image_id+'.jpg').read()
+                digest=hashlib.sha256(raw).hexdigest()
+                if digest in seen:
+                    excluded['duplicate'][split]+=1
+                    continue
+                seen[digest]=split
+                groups[split].append({'id':image_id,'bytes':raw,'sha256':digest,'boxes':boxes,'labels':labels})
+                if cap is not None and len(groups[split])>=cap:
+                    break
+    if not groups['train'] or not groups['val']:
+        raise ValueError('Falta train o validación tras filtrar')
+    return groups, excluded
+
+
+def input_target(row, flip=False):
+    with Image.open(io.BytesIO(row['bytes'])) as image:
+        x=transform(image.convert('RGB'))
+    boxes=torch.tensor(row['boxes'],dtype=torch.float32).reshape(-1,4)
+    if flip:
+        x=x.flip(-1)
+        width=x.shape[-1]
+        boxes=boxes.clone()
+        boxes[:,0],boxes[:,2]=width-boxes[:,2].clone(),width-boxes[:,0].clone()
+    y={'boxes':boxes.to(device),'labels':torch.tensor(row['labels'],dtype=torch.int64,device=device)}
+    return x.to(device),y
+
+
+def freeze_bn(model):
+    for module in model.modules():
+        if isinstance(module,nn.modules.batchnorm._BatchNorm):
+            module.eval()
+
+
+def configure(model):
+    for param in model.parameters(): param.requires_grad_(False)
+    # Mantiene tallo y layer1-3 congelados. FPN, layer4, RPN y ROI se ajustan.
+    for module in (model.backbone.body.layer4,model.backbone.fpn,model.rpn,model.roi_heads):
+        for param in module.parameters(): param.requires_grad_(True)
+    trainable=[p for p in model.parameters() if p.requires_grad]
+    return torch.optim.SGD(trainable,lr=.001,momentum=.9,weight_decay=.0001)
+
+
+def size_recall(predictions,targets,score_threshold=.5):
+    """Recall diagnóstico IoU .5 por área GT; no es AP por tamaño."""
+    counts={k:{'matched':0,'total':0} for k in ('small','medium','large')}
+    for pred,target in zip(predictions,targets):
+        boxes=target['boxes'].numpy()
+        labels=target['labels'].numpy()
+        used=set()
+        for i in np.argsort(-pred['scores'].numpy(),kind='stable'):
+            if float(pred['scores'][i])<score_threshold: continue
+            ious=iou_matrix(pred['boxes'][i].numpy(),boxes)
+            valid=[j for j in range(len(boxes)) if j not in used and labels[j]==int(pred['labels'][i]) and ious[j]>=.5]
+            if valid: used.add(max(valid,key=lambda j:(ious[j],-j)))
+        for j,b in enumerate(boxes):
+            area=float((b[2]-b[0])*(b[3]-b[1]))
+            group='small' if area<32**2 else ('medium' if area<96**2 else 'large')
+            counts[group]['total']+=1
+            counts[group]['matched']+=int(j in used)
+    return counts
+
+
+def evaluate(model,rows):
+    model.eval()
+    predictions=[]
+    targets=[]
+    with torch.no_grad():
+        for row in rows:
+            x,target=input_target(row)
+            result=model([x])[0]
+            mask=torch.tensor([int(label) in allowed for label in result['labels']],device=device)
+            predictions.append({k:result[k][mask].float().cpu() if k!='labels' else result[k][mask].cpu() for k in ('boxes','scores','labels')})
+            targets.append({k:v.cpu() for k,v in target.items()})
+    own=own_ap(predictions,targets)
+    metric=MeanAveragePrecision(box_format='xyxy',iou_type='bbox',backend='pycocotools')
+    metric.update(predictions,targets)
+    ref=metric.compute()
+    for key in ('map','map_50','map_75'):
+        if not np.isclose(own[key],float(ref[key]),atol=1e-6,rtol=0):
+            raise AssertionError(f'{key}: propia {own[key]}, referencia {float(ref[key])}')
+    sizes={k:(None if float(ref[k])<0 else float(ref[k])) for k in ('map_small','map_medium','map_large')}
+    return {'own':own,'reference':{k:float(ref[k]) for k in ('map','map_50','map_75')},
+            'ap_by_size':sizes,'recall_by_size_at_iou50_score50':size_recall(predictions,targets)}
+
+
+def main():
+    if device.type!='cuda': raise RuntimeError('Se requiere CUDA para este laboratorio')
+    checkpoint_dir=os.environ.get('ORYON_CHECKPOINT_DIR')
+    checkpoint_path=Path(checkpoint_dir)/'voc-finetune-final.pt' if checkpoint_dir else None
+    if checkpoint_path is not None and checkpoint_path.exists():
+        raise FileExistsError(f'El checkpoint ya existe: {checkpoint_path}')
+    torch.manual_seed(seed)
+    np_rng=np.random.default_rng(seed+1)
+    flip_rng=torch.Generator().manual_seed(seed+2)
+    path=hf_hub_download(repo_id=repo,repo_type='dataset',revision=revision,filename=filename)
+    if sha256_file(path)!=checksum: raise ValueError('Tar VOC con hash inesperado')
+    groups,excluded=read_voc(path)
+    model=fasterrcnn_resnet50_fpn(weights=weights,box_score_thresh=0.,box_detections_per_img=100).to(device)
+    optimizer=configure(model)
+    bf16=torch.cuda.is_bf16_supported()
+    dtype=torch.bfloat16 if bf16 else torch.float16
+    scaler=torch.amp.GradScaler('cuda',enabled=not bf16)
+    before=evaluate(model,groups['val'])
+    history=[]
+    for step in range(1,steps+1):
+        model.train()
+        freeze_bn(model)
+        index=int(np_rng.integers(0,len(groups['train'])))
+        flip=bool(torch.rand((),generator=flip_rng)<.5)
+        x,target=input_target(groups['train'][index],flip)
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast('cuda',dtype=dtype):
+            pieces=model([x],[target])
+            loss=sum(pieces.values())
+        if not bool(torch.isfinite(loss)):
+            raise FloatingPointError(f'Pérdida no finita en paso {step}')
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        grads=[p.grad for group in optimizer.param_groups for p in group['params'] if p.grad is not None]
+        if not grads or any(not bool(torch.isfinite(g).all()) for g in grads):
+            raise FloatingPointError(f'Gradiente no finito en paso {step}')
+        scaler.step(optimizer)
+        scaler.update()
+        history.append({'step':step,'image_id':groups['train'][index]['id'],'flip':flip,
+                        'loss':float(loss.detach()),'losses':{k:float(v.detach()) for k,v in pieces.items()}})
+        if step in (1,steps): print('paso',step,'pérdida',history[-1]['loss'],flush=True)
+    after=evaluate(model,groups['val'])
+    output={'protocol':{'short':short,'steps':steps,'seed':seed,'dataset':repo,'revision':revision,
+        'split':'VOC2007 train y val; no se usa test', 'exclude':excluded,
+        'train_ids':[r['id'] for r in groups['train']],'validation_ids':[r['id'] for r in groups['val']],
+        'weights':'FasterRCNN_ResNet50_FPN_Weights.COCO_V1','labels':mapping,
+        'bn':'estadísticas congeladas','amp':str(dtype),'batch_size':1,
+        'optimization':'SGD lr=0,001 momentum=0,9 wd=0,0001; entrenables FPN, layer4, RPN y ROI',
+        'note':'AP propia de m16-l16: área all sin crowd; no es VOC oficial. AP por tamaño de TorchMetrics. La validación se consulta dos veces y es exploratoria; posible solapamiento con COCO no descartado. VOC no anota las demás clases COCO, que podrían tratarse como fondo al ajustar.'},
+        'baseline_validation':before,'final_validation':after,'training':history}
+    if checkpoint_path is not None:
+        checkpoint_path.parent.mkdir(parents=True,exist_ok=True)
+        with checkpoint_path.open('xb') as stream:
+            torch.save({'model':model.state_dict(),'optimizer':optimizer.state_dict(),
+                        'steps':steps,'class_mapping':mapping,'seed':seed},stream)
+        output['checkpoint']=str(checkpoint_path)
+    out=Path(os.environ.get('ORYON_FASTER_OUTPUT','voc-finetune.json'))
+    out.write_text(json.dumps(output,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+    print('validación antes:',before,'después:',after,'archivo:',out,flush=True)
+    del model,optimizer
+    torch.cuda.empty_cache()
+
+
+if __name__=='__main__':
+    main()
+```
+
+## Ejercicios
+
+<CodeExercise id="roi-align-puro" title="Interpolar una RoI" runtime="local" difficulty={5} prompt="Implementa roi_align(feature, boxes, output_size, spatial_scale, sampling_ratio) en PyTorch puro, sin llamar a torchvision.ops.roi_align. feature tiene forma N×C×H×W y boxes forma K×5 con índice de imagen y coordenadas xyxy en imagen. Usa aligned=True: escala y resta 0,5, interpola bilinealmente cada punto y promedia sampling_ratio×sampling_ratio muestras por bin. La escala debe ser positiva y finita. Las muestras completamente fuera del mapa valen cero aunque el mapa contenga valores no finitos; una salida vacía conserva la conexión de gradiente con el mapa. Los tests usan sampling_ratio positivo, cajas fijas y verifican gradientes respecto al mapa." starter={`import torch
+
+def roi_align(feature, boxes, output_size, spatial_scale, sampling_ratio):
+    pass`} tests={`import torch
+from torchvision.ops import roi_align as torchvision_roi_align
+
+def test_fraccional_y_lote():
+    feature = torch.arange(2*2*7*8, dtype=torch.float64).reshape(2,2,7,8)
+    boxes = torch.tensor([[0., .2,.4,6.3,5.8],[1.,1.1,.7,7.2,6.2]], dtype=torch.float64)
+    actual = roi_align(feature, boxes, (2,3), 1., 2)
+    expected = torchvision_roi_align(feature, boxes, (2,3), spatial_scale=1., sampling_ratio=2, aligned=True)
+    torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-8)
+
+def test_escala_y_borde():
+    feature = torch.arange(30, dtype=torch.float64).reshape(1,1,5,6)
+    boxes = torch.tensor([[0., -1.,-1.,10.,8.]], dtype=torch.float64)
+    actual = roi_align(feature, boxes, (3,2), .5, 3)
+    expected = torchvision_roi_align(feature, boxes, (3,2), spatial_scale=.5, sampling_ratio=3, aligned=True)
+    torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-8)
+
+def test_gradiente_mapa():
+    feature = torch.arange(42, dtype=torch.float64).reshape(1,1,6,7).requires_grad_()
+    boxes = torch.tensor([[0.,.2,.4,5.8,5.2]], dtype=torch.float64)
+    actual = roi_align(feature, boxes, (2,3), 1., 2)
+    grad = torch.autograd.grad(actual.square().sum(), feature)[0]
+    reference = feature.detach().clone().requires_grad_()
+    expected = torchvision_roi_align(reference, boxes, (2,3), spatial_scale=1., sampling_ratio=2, aligned=True)
+    ref_grad = torch.autograd.grad(expected.square().sum(), reference)[0]
+    torch.testing.assert_close(grad, ref_grad, rtol=1e-8, atol=1e-8)
+
+def test_rois_vacias():
+    feature = torch.ones(1,2,4,5, dtype=torch.float64)
+    assert roi_align(feature, torch.empty(0,5,dtype=torch.float64), (2,3), 1., 2).shape == (0,2,2,3)
+
+def test_fuera_del_mapa_y_vacio_con_no_finitos():
+    feature = torch.full((1,1,2,2), float('nan'), dtype=torch.float64, requires_grad=True)
+    outside = torch.tensor([[0.,10.,10.,12.,12.]], dtype=torch.float64)
+    out = roi_align(feature, outside, (2,2), 1., 2)
+    torch.testing.assert_close(out, torch.zeros_like(out))
+    grad = torch.autograd.grad(out.sum(), feature)[0]
+    torch.testing.assert_close(grad, torch.zeros_like(grad))
+    empty = roi_align(feature, torch.empty(0,5,dtype=torch.float64), (2,2), 1., 2)
+    grad = torch.autograd.grad(empty.sum(), feature)[0]
+    torch.testing.assert_close(grad, torch.zeros_like(grad))
+
+def test_escala_no_finita():
+    feature = torch.ones(1,1,2,2)
+    boxes = torch.tensor([[0.,0.,0.,1.,1.]])
+    for scale in (float('nan'), float('inf')):
+        try:
+            roi_align(feature, boxes, (2,2), scale, 2)
+        except ValueError:
+            continue
+        raise AssertionError('La escala debe ser finita')`} solution={`import math
+import torch
+
+def roi_align(feature, boxes, output_size, spatial_scale=1., sampling_ratio=-1):
+    if feature.ndim != 4 or not feature.is_floating_point():
+        raise ValueError('feature debe tener forma flotante (N,C,H,W)')
+    n, channels, height, width = feature.shape
+    if min(n, channels, height, width) <= 0 or boxes.ndim != 2 or boxes.shape[1] != 5:
+        raise ValueError('Dimensiones de feature o cajas inválidas')
+    if not torch.isfinite(boxes).all() or boxes.requires_grad:
+        raise ValueError('Las cajas deben ser finitas y fijas')
+    if isinstance(output_size, int):
+        out_h = out_w = output_size
+    else:
+        out_h, out_w = output_size
+    if out_h <= 0 or out_w <= 0 or not math.isfinite(spatial_scale) or spatial_scale <= 0:
+        raise ValueError('Tamaño de salida y escala deben ser positivos')
+    if not len(boxes):
+        return feature.new_zeros((0, channels, out_h, out_w)) + feature[..., :0].sum()
+
+    def sample(image, y, x):
+        # Convención del kernel nativo: fuera de este intervalo es cero.
+        if y < -1 or y > height or x < -1 or x > width:
+            return feature[image, :, 0, 0].nan_to_num(nan=0., posinf=0., neginf=0.) * 0
+        y, x = max(0., y), max(0., x)
+        y0, x0 = min(int(y), height-1), min(int(x), width-1)
+        y1, x1 = min(y0+1, height-1), min(x0+1, width-1)
+        if y0 == height-1:
+            y = float(y0)
+        if x0 == width-1:
+            x = float(x0)
+        ly, lx = y-y0, x-x0
+        return ((1-ly)*(1-lx)*feature[image,:,y0,x0] + (1-ly)*lx*feature[image,:,y0,x1]
+                + ly*(1-lx)*feature[image,:,y1,x0] + ly*lx*feature[image,:,y1,x1])
+
+    outputs = []
+    for box in boxes:
+        raw = box.detach().tolist()
+        image = int(raw[0])
+        if image != raw[0] or not 0 <= image < n or raw[3] <= raw[1] or raw[4] <= raw[2]:
+            raise ValueError('Índice o coordenadas xyxy inválidas')
+        x0, y0, x1, y1 = (v*spatial_scale-.5 for v in raw[1:])
+        roi_w, roi_h = x1-x0, y1-y0
+        step_w, step_h = roi_w/out_w, roi_h/out_h
+        grid_w = sampling_ratio if sampling_ratio > 0 else max(1, math.ceil(roi_w/out_w))
+        grid_h = sampling_ratio if sampling_ratio > 0 else max(1, math.ceil(roi_h/out_h))
+        bins = []
+        for ph in range(out_h):
+            row = []
+            for pw in range(out_w):
+                samples = [sample(image, y0+(ph+(iy+.5)/grid_h)*step_h,
+                                  x0+(pw+(ix+.5)/grid_w)*step_w)
+                           for iy in range(grid_h) for ix in range(grid_w)]
+                row.append(torch.stack(samples).mean(dim=0))
+            bins.append(torch.stack(row, dim=-1))
+        outputs.append(torch.stack(bins, dim=-2))
+    return torch.stack(outputs)
+`} />
+
+<NumericExercise id="anchors-fpn" title="Cuenta los anchors" difficulty={4} question="Una imagen de 800×1216 produce mapas P2 a P6 de stride 4, 8, 16, 32 y 64. Para cada dimensión usa techo de tamaño/stride; hay una escala y tres proporciones por posición. ¿Cuántos anchors hay antes de filtrar bordes?" answer={242991} rtol={0} hints={['Calcula alto y ancho de cada mapa con techo, no con truncamiento.', 'Multiplica cada número de posiciones por tres y suma los cinco niveles.']} solution="P2: 200×304×3=182400; P3: 100×152×3=45600; P4: 50×76×3=11400; P5: 25×38×3=2850; P6: 13×19×3=741. La suma es 242991. Otra regla de padding puede cambiar estos tamaños." />
+
+<NumericExercise id="roi-p2" title="Una región pequeña" difficulty={3} question="La regla FPN usa k=suelo(4+log₂(√(wh)/224)) y limita el resultado a P2-P5. ¿Qué número de nivel recibe una RoI de 32×32?" answer={2} rtol={0} hints={['Calcula primero el nivel sin recortar.', 'El nivel bruto puede no existir en la cabeza.']} solution="El nivel bruto es suelo(4+log₂(32/224))=1. Al limitarlo a P2-P5, se asigna P2." />
+
+<NumericExercise id="roi-p3" title="Una región mediana" difficulty={3} question="Con la misma regla y P2-P5, ¿qué número de nivel recibe una RoI de 112×112?" answer={3} rtol={0} hints={['112 es la mitad de 224.']} solution="log₂(112/224)=−1 y k=3, así que la región va a P3." />
+
+<NumericExercise id="roi-p5" title="Una región grande" difficulty={3} question="Con la misma regla y P2-P5, ¿qué número de nivel recibe una RoI de 448×448?" answer={5} rtol={0} hints={['448 es el doble de 224.']} solution="log₂(448/224)=1 y k=5, así que la región va a P5." />
+
+<CodeExercise id="asignacion-anchors" title="Forzar cobertura cuando es posible" runtime="pyodide" difficulty={5} prompt="Implementa assign_anchors(anchors, gt_boxes, pos_thr, neg_thr) con NumPy para cajas xyxy continuas de área positiva. Devuelve (labels, assigned): inicialmente labels es 1 si la mejor IoU del anchor es al menos pos_thr, 0 si es menor que neg_thr y −1 en otro caso; assigned contiene el GT de mayor IoU para positivos y −1 para los demás. Después, para cada GT fuerza como positivo su anchor de IoU máxima, rompiendo empates por índice menor, y asígnalo a ese GT aunque otro tuviera mayor IoU con el anchor. Si dos GT fuerzan el mismo anchor, lanza ValueError: esta política no puede cubrir ambos con un solo objetivo. Si no hay GT, todos son negativos y assigned vale −1; si hay GT y no hay anchors, lanza ValueError. La cobertura es previa al submuestreo." starter={`import numpy as np
+
+def assign_anchors(anchors, gt_boxes, pos_thr, neg_thr):
+    pass`} tests={`import numpy as np
+
+def test_cobertura_y_umbrales():
+    anchors = np.array([[0.,0.,2.,2.], [4.,0.,6.,2.], [0.,0.,1.,1.], [9.,9.,10.,10.]])
+    gt = np.array([[0.,0.,2.,2.], [4.,0.,6.,2.]])
+    labels, assigned = assign_anchors(anchors, gt, .7, .3)
+    assert list(labels) == [1,1,0,0]
+    assert list(assigned) == [0,1,-1,-1]
+
+def test_forzados_y_empate():
+    anchors = np.array([[0.,0.,1.,1.], [0.,0.,1.,1.], [4.,0.,5.,1.]])
+    gt = np.array([[0.,0.,2.,2.], [4.,0.,6.,2.]])
+    labels, assigned = assign_anchors(anchors, gt, .7, .3)
+    assert list(labels) == [1,0,1] and list(assigned) == [0,-1,1]
+
+def test_colision_y_sin_anchors():
+    try:
+        assign_anchors(np.array([[0.,0.,1.,1.]]), np.array([[0.,0.,1.,1.],[0.,0.,1.,1.]]), .7, .3)
+        assert False
+    except ValueError:
+        pass
+    try:
+        assign_anchors(np.empty((0,4)), np.array([[0.,0.,1.,1.]]), .7, .3)
+        assert False
+    except ValueError:
+        pass
+
+def test_sin_gt():
+    labels, assigned = assign_anchors(np.array([[0.,0.,1.,1.]]), np.empty((0,4)), .7, .3)
+    assert list(labels) == [0] and list(assigned) == [-1]
+
+def test_forzado_sobrescribe_mejor_gt():
+    anchors = np.array([[0.,0.,9.,9.], [0.,0.,10.,10.]])
+    gt = np.array([[0.,0.,10.,10.], [0.,0.,8.,8.]])
+    labels, assigned = assign_anchors(anchors, gt, .7, .3)
+    assert list(labels) == [1,1] and list(assigned) == [1,0]
+
+def test_fronteras():
+    anchors = np.array([[0.,0.,10.,10.],[0.,0.,7.,10.],[0.,0.,3.,10.]])
+    gt = np.array([[0.,0.,10.,10.]])
+    labels, _ = assign_anchors(anchors, gt, .7, .3)
+    assert list(labels) == [1,1,-1]`} solution={`import numpy as np
+
+def assign_anchors(anchors, gt_boxes, pos_thr, neg_thr):
+    anchors = np.asarray(anchors, dtype=float).reshape(-1,4)
+    gt = np.asarray(gt_boxes, dtype=float).reshape(-1,4)
+    n, m = len(anchors), len(gt)
+    labels = np.zeros(n, dtype=int)
+    assigned = np.full(n, -1, dtype=int)
+    if m == 0:
+        return labels, assigned
+    if n == 0:
+        raise ValueError('No hay anchors para los objetos')
+    lo = np.maximum(anchors[:,None,:2], gt[None,:,:2])
+    hi = np.minimum(anchors[:,None,2:], gt[None,:,2:])
+    inter = np.maximum(hi-lo, 0).prod(axis=2)
+    aa = (anchors[:,2:]-anchors[:,:2]).prod(axis=1)
+    ga = (gt[:,2:]-gt[:,:2]).prod(axis=1)
+    overlap = inter / (aa[:,None]+ga[None,:]-inter)
+    best_gt = overlap.argmax(axis=1)
+    best = overlap[np.arange(n), best_gt]
+    labels[:] = -1
+    labels[best < neg_thr] = 0
+    labels[best >= pos_thr] = 1
+    assigned[labels == 1] = best_gt[labels == 1]
+    forced = overlap.argmax(axis=0)
+    if len(np.unique(forced)) != m:
+        raise ValueError('Colisión: un anchor no puede asignarse a dos GT')
+    labels[forced] = 1
+    assigned[forced] = np.arange(m)
+    return labels, assigned`} />
+
+<Quiz id="fallo-propuestas" title="¿Dónde investigar?" difficulty={5} question="A IoU 0,5, el recall de propuestas para objetos pequeños es bajo incluso antes de clasificar; para los objetos cubiertos, la clasificación suele acertar. ¿Qué experimento es más directo?" options={['Modificar primero solo la cabeza de clasificación y dar por resuelto el recall.', 'Estudiar escalas y niveles de anchors, resolución y presupuesto de propuestas, manteniendo el resto controlado.', 'Subir el umbral de confianza final y esperar recuperar objetos ausentes.', 'Concluir que la mAP pequeña demuestra que el conjunto de validación está mal etiquetado.']} answer={1} optionNotes={['La segunda etapa no puede recuperar una región que nunca se propuso.', 'Estas decisiones afectan directamente a la cobertura inicial y pueden medirse antes de clasificar.', 'Filtrar con más exigencia no añade propuestas ausentes.', 'Una cifra agregada no demuestra por sí sola un error de anotación.']} explanation="Mide recall de propuestas por tamaño y compara cambios controlados antes de atribuir causalidad." />
+
+<Quiz id="fallo-clasificacion" title="Regiones buenas, clases erróneas" difficulty={4} question="Las propuestas cubren los objetos y las cajas finales se alinean bien, pero a menudo se les asigna una clase incorrecta. ¿Qué componente merece investigarse primero?" options={['La cabeza de clasificación y sus etiquetas.', 'Solo el stride del mapa de propuestas, sin mirar clases.', 'Solo la pérdida de regresión de cajas.', 'El tamaño del archivo de imagen.']} answer={0} optionNotes={['Es la hipótesis más directa dada la localización observada.', 'Las propuestas ya cubren los objetos en este diagnóstico.', 'La regresión no determina directamente la clase.', 'No explica por sí solo el patrón de confusiones.']} explanation="Comprueba las confusiones y la calidad de las etiquetas antes de elegir una intervención." />
+
+<Quiz id="fallo-regresion" title="Clase correcta, caja desplazada" difficulty={4} question="Las propuestas cubren los objetos y las clases son correctas, pero muchas cajas refinadas quedan desplazadas y no alcanzan el IoU requerido. ¿Dónde empezarías?" options={['Solo en el vocabulario de clases.', 'En el refinamiento de cajas y sus transformaciones de coordenadas.', 'Aumentando el número de clases sin medir.', 'En la codificación de texto del informe.']} answer={1} optionNotes={['El síntoma principal es geométrico.', 'Comprueba regresión, decodificación y transformaciones de imagen y caja.', 'No aborda directamente el desplazamiento.', 'El informe no cambia las predicciones.']} explanation="El patrón sugiere revisar regresión y coordenadas; una intervención controlada debe confirmarlo." />
+
+<Quiz id="fallo-nms" title="Objetos cubiertos que desaparecen" difficulty={4} question="Antes de NMS hay dos cajas correctas para dos objetos solapados de la misma clase; después solo queda una. ¿Qué componente investigarías?" options={['El preprocesado del texto de las etiquetas.', 'La normalización del clasificador de imágenes sin cajas.', 'La regla y el umbral de NMS, comparando recall y duplicados.', 'Únicamente el número de canales del primer bloque.']} answer={2} optionNotes={['Las cajas ya estaban presentes antes de NMS.', 'No aborda la operación que eliminó la segunda caja.', 'La supresión puede confundir objetos próximos con duplicados.', 'Ese cambio no prueba por qué desaparece una caja en NMS.']} explanation="Una regla menos agresiva puede conservar objetos próximos y también más duplicados: mide el compromiso." />
+
+<KeyIdea>Una buena segunda etapa no compensa propuestas ausentes. Anchors, alineamiento espacial y pirámides son decisiones acopladas que deben verificarse con las mismas coordenadas y el mismo protocolo de evaluación.</KeyIdea>

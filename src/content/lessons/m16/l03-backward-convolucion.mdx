@@ -1,0 +1,700 @@
+---
+lesson: m16-l03
+status: completa
+---
+
+import ConvGradientFlow from '../../../widgets/m16/l03/ConvGradientFlow';
+import TransposedConvOverlap from '../../../widgets/m16/l03/TransposedConvOverlap';
+import UpsamplingComparison from '../../../widgets/m16/l03/UpsamplingComparison';
+
+Una salida convolucional lee un pequeño parche de la entrada. En el recorrido inverso, su gradiente envía una contribución a cada peso y a cada elemento de ese parche. Dos salidas pueden haber leído el mismo píxel: sus contribuciones deben sumarse. Ese solapamiento es el centro del backward y también de los patrones que puede producir una convolución transpuesta.
+
+En la <Ref to="m16.multichannel-convolution-layer">capa multicanal</Ref> fijamos correlación sin invertir el núcleo. Conservaremos esa convención y, para poder construir una capa de nuestro <Ref to="m15.tensor-autograd-engine">motor tensorial</Ref>, derivaremos la operación adjunta antes de comparar con PyTorch.
+
+<Figure title="Sigue una contribución hacia atrás" interactive caption="Selecciona una posición de salida o entrada y rastrea todas las contribuciones que se acumulan.">
+  <ConvGradientFlow client:visible />
+</Figure>
+
+## Qué cambia al mover un peso
+
+La entrada $X$ tiene forma $(N,C_{\mathrm{in}},H,W)$, el kernel $W$ forma $(C_{\mathrm{out}},C_{\mathrm{in}},k_H,k_W)$ y $X_p$ incluye padding cero. Para una sola muestra, canal de salida y posición,
+
+$$
+Y_{n,o,i,j}=b_o+\sum_{c,u,v} W_{o,c,u,v}X_{p,n,c,is_H+ud_H,js_W+vd_W}.
+$$
+
+Supón una pérdida escalar real y denota $\delta=\partial L/\partial Y$. La regla de la cadena suma una contribución por cada uso del mismo parámetro. Así, el <Concept id="m16.conv-weight-gradient">gradiente del filtro</Concept> y el del sesgo son
+
+$$
+\frac{\partial L}{\partial W_{o,c,u,v}}=\sum_{n,i,j}\delta_{n,o,i,j}X_{p,n,c,is_H+ud_H,js_W+vd_W},\qquad
+\frac{\partial L}{\partial b_o}=\sum_{n,i,j}\delta_{n,o,i,j}.
+$$
+
+El filtro se comparte entre posiciones y ejemplos, por eso se suman todas. La fórmula de cada peso se puede leer como correlación entre entrada y gradiente de salida, con las separaciones y dilataciones indicadas por los índices: cambiar el paso no autoriza a omitir ventanas ni a imaginar pesos nuevos. Para grupos, cada filtro y sus sumas incluyen solo los canales de su grupo.
+
+## Hacia la entrada: dispersar y acumular
+
+El <Concept id="m16.conv-input-gradient">gradiente de entrada</Concept> recibe, por cada uso en el forward, la contribución
+
+$$
+\frac{\partial L}{\partial X_{p,n,c,is_H+ud_H,js_W+vd_W}}\mathrel{+}=\delta_{n,o,i,j}W_{o,c,u,v}.
+$$
+
+La suma se realiza sobre todas las salidas y filtros que coincidan en esa posición. El padding es una extensión constante, no un parámetro: al terminar, recorta el gradiente de $X_p$ a la región original. En particular, cuando padding es cero usa límites explícitos; la rebanada `0:-0` está vacía.
+
+Para ver el giro, toma una sola dimensión, un canal, paso uno, sin padding y longitud de kernel $k$:
+
+$$
+y_i=\sum_{r=0}^{k-1}w_r x_{i+r},\qquad
+\frac{\partial L}{\partial x_t}=\sum_r w_r\,\delta_{t-r},
+$$
+
+donde $\delta$ es cero fuera de su dominio. Esta es la correlación completa de $\delta$ con el núcleo invertido, bajo la convención de la lección anterior. Con canales, cada canal de entrada suma las contribuciones de todos los canales de salida. En una implementación que expresa esa correlación mediante otra capa se intercambian los roles de los canales; no hay que girar pesos de nuevo al pasar el mismo tensor directamente a `F.conv_transpose2d`, pues esa API ya implementa la adjunta de `conv2d` con sus convenciones.
+
+Si el stride es mayor que uno, entre muestras consecutivas de $\delta$ se introducen $s-1$ ceros en la representación equivalente, y después se aplica la expansión y el recorte adecuados. La dispersión de arriba obtiene el mismo resultado sin construir ese tensor intermedio. La dilatación del kernel sigue determinando las posiciones alcanzadas.
+
+## La adjunta de extraer parches
+
+Con pesos fijados y sin sesgo, el forward puede escribirse $y=Mx$. Si la pérdida cambia en dirección $\delta$, la identidad $\langle Mx,\delta\rangle=\langle x,M^\top\delta\rangle$ identifica el backward de entrada como $M^\top\delta$. La transpuesta aquí es una propiedad del operador lineal con sus formas y bordes fijados: el sesgo se trata aparte y no cambia $M$.
+
+En la representación de <Ref to="m16.im2col">im2col</Ref>, cada columna es un parche. Si $P=\operatorname{im2col}(X)$ y $Y_{\mathrm{mat}}=W_{\mathrm{mat}}P$, entonces $\partial L/\partial P=W_{\mathrm{mat}}^\top\delta_{\mathrm{mat}}$ y $\partial L/\partial W_{\mathrm{mat}}=\delta_{\mathrm{mat}}P^\top$. La operación <Concept id="m16.col2im">col2im</Concept> es la adjunta de extraer parches: coloca cada entrada de $\partial L/\partial P$ en su posición y **suma** en las coincidencias.
+
+No confundas adjunta e inversa. Aplicar `col2im(im2col(X))` devuelve la cuenta de visitas multiplicada elemento a elemento por $X$; si una posición no se visita, su cuenta es cero. La prueba del producto escalar detecta errores de forma y de acumulación sin requerir una pérdida concreta. La comprobación por diferencias centrales verifica por separado los gradientes de entrada, pesos y sesgo; usa float64 y una tolerancia apropiada, pues un paso diminuto en float32 puede quedar dominado por redondeo.
+
+## Laboratorio: backward y micro framework
+
+La primera celda define `im2col`, `col2im`, forward y VJP. El contrato usa padding simétrico, stride y dilatación por eje y una sola agrupación. La prueba de diferencias finitas usa una pérdida lineal en la salida con semilla fija; la segunda celda comprueba la identidad de adjunción en tres geometrías, incluida una con posiciones no visitadas.
+
+```python run title="Backward con columnas"
+import numpy as np
+
+def pair(v):
+    return (v, v) if isinstance(v, int) else tuple(v)
+
+def geometry(shape, kernel, stride=1, padding=0, dilation=1):
+    n, c, h, w = shape
+    kh, kw = pair(kernel); sh, sw = pair(stride)
+    ph, pw = pair(padding); dh, dw = pair(dilation)
+    if min(n, c, h, w, kh, kw, sh, sw, dh, dw) <= 0 or min(ph, pw) < 0:
+        raise ValueError('dimensiones inválidas')
+    oh = (h + 2*ph - dh*(kh-1) - 1)//sh + 1
+    ow = (w + 2*pw - dw*(kw-1) - 1)//sw + 1
+    if min(oh, ow) <= 0:
+        raise ValueError('el núcleo no cabe')
+    return n, c, h, w, kh, kw, sh, sw, ph, pw, dh, dw, oh, ow
+
+def im2col(x, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(x.shape, kernel, stride, padding, dilation)
+    xp = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    cols = np.empty((c*kh*kw, n*oh*ow), dtype=x.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw]
+            cols[:, i*ow+j::oh*ow] = patch.reshape(n, -1).T
+    return cols
+
+def col2im(cols, shape, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(shape, kernel, stride, padding, dilation)
+    if cols.shape != (c*kh*kw, n*oh*ow):
+        raise ValueError('forma de columnas incorrecta')
+    xp = np.zeros((n,c,h+2*ph,w+2*pw), dtype=cols.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = cols[:, i*ow+j::oh*ow].T.reshape(n,c,kh,kw)
+            xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw] += patch
+    return xp[:,:,ph:ph+h,pw:pw+w]
+
+def conv_forward(x, weight, bias, stride=1, padding=0, dilation=1):
+    out_channels, channels, kh, kw = weight.shape
+    if channels != x.shape[1] or bias.shape != (out_channels,):
+        raise ValueError('canales o sesgo incompatibles')
+    g = geometry(x.shape, (kh,kw), stride, padding, dilation)
+    n, oh, ow = g[0], g[-2], g[-1]
+    cols = im2col(x, (kh,kw), stride, padding, dilation)
+    out = (weight.reshape(out_channels,-1) @ cols + bias[:,None]).reshape(out_channels,n,oh,ow).transpose(1,0,2,3)
+    cache = (x.shape, weight.copy(), cols.copy(), pair(stride), pair(padding), pair(dilation))
+    return out, cache
+
+def conv_backward(grad, cache):
+    shape, weight, cols, stride, padding, dilation = cache
+    n, cout, oh, ow = grad.shape
+    expected = geometry(shape, weight.shape[2:], stride, padding, dilation)
+    if (n,cout,oh,ow) != (shape[0],weight.shape[0],expected[-2],expected[-1]):
+        raise ValueError('forma del gradiente incorrecta')
+    g = grad.transpose(1,0,2,3).reshape(cout,-1)
+    dw = (g @ cols.T).reshape(weight.shape)
+    db = g.sum(axis=1)
+    dx = col2im(weight.reshape(cout,-1).T @ g, shape, weight.shape[2:], stride, padding, dilation)
+    return dx, dw, db
+
+rng = np.random.default_rng(73)
+x = rng.normal(size=(2,2,4,5)); w = rng.normal(size=(2,2,2,3)); b = rng.normal(size=2)
+config = dict(stride=(2,1), padding=(1,0), dilation=(1,2))
+y, cache = conv_forward(x,w,b,**config)
+seed = rng.normal(size=y.shape)
+dx,dw,db = conv_backward(seed,cache)
+
+def finite_difference(array, evaluate, eps=1e-6):
+    result = np.empty_like(array)
+    for idx in np.ndindex(array.shape):
+        old = array[idx]
+        array[idx] = old+eps; plus = evaluate()
+        array[idx] = old-eps; minus = evaluate()
+        array[idx] = old
+        result[idx] = (plus-minus)/(2*eps)
+    return result
+
+loss = lambda: np.sum(conv_forward(x,w,b,**config)[0]*seed)
+errors = [float(np.max(np.abs(a-finite_difference(v,loss)))) for v,a in ((x,dx),(w,dw),(b,db))]
+print('forma salida:', y.shape, 'errores máximos x, W, b:', errors)
+assert max(errors) < 1e-7
+```
+
+```python run title="La prueba de la adjunta"
+rng = np.random.default_rng(91)
+for shape, kernel, stride, padding, dilation in [
+    ((1,1,3,4),(2,2),1,0,1),
+    ((2,2,4,5),(2,3),(2,1),(1,0),(1,2)),
+    ((1,2,3,3),(1,1),2,0,1),
+]:
+    x = rng.normal(size=shape)
+    patches = im2col(x,kernel,stride,padding,dilation)
+    z = rng.normal(size=patches.shape)
+    lhs = np.sum(patches*z)
+    rhs = np.sum(x*col2im(z,shape,kernel,stride,padding,dilation))
+    counts = col2im(np.ones_like(patches),shape,kernel,stride,padding,dilation)
+    assert np.allclose(lhs,rhs,rtol=1e-12,atol=1e-12)
+    assert np.allclose(col2im(patches,shape,kernel,stride,padding,dilation),counts*x)
+    print('forma',shape,'diferencia adjunta',abs(lhs-rhs),'cuentas mín./máx.',counts.min(),counts.max())
+```
+
+El siguiente bloque reproduce íntegramente la definición actual de `Tensor` de <Ref to="m15.tensor-autograd-engine">m15-l09</Ref>, para que esta lección sea autocontenida. Como allí, `backward` limpia gradientes intermedios y acumula en las hojas: pon a cero las hojas cuando empieces otra evaluación independiente.
+
+```python run title="Tensor y sus productos vector-jacobiano"
+import numpy as np
+from copy import deepcopy
+
+def unbroadcast(grad, shape):
+    grad = np.asarray(grad)
+    while grad.ndim > len(shape):
+        grad = grad.sum(axis=0)
+    for axis, size in enumerate(shape):
+        if size == 1 and grad.shape[axis] != 1:
+            grad = grad.sum(axis=axis, keepdims=True)
+    if grad.shape != tuple(shape):
+        raise ValueError('formas incompatibles')
+    return grad
+
+class Tensor:
+    def __init__(self, data, parents=(), backward=None):
+        self.data = np.array(data, dtype=np.float64, copy=True)
+        self.grad = np.zeros_like(self.data)
+        self.parents = tuple(parents)
+        self._backward = backward or (lambda: None)
+
+    @staticmethod
+    def wrap(x): return x if isinstance(x, Tensor) else Tensor(x)
+
+    def __add__(self, other):
+        other = Tensor.wrap(other)
+        a_shape, b_shape = self.data.shape, other.data.shape
+        out = Tensor(self.data + other.data, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad, a_shape)
+            other.grad += unbroadcast(out.grad, b_shape)
+        out._backward = backward
+        return out
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        out = Tensor(a*b, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad*b, a.shape)
+            other.grad += unbroadcast(out.grad*a, b.shape)
+        out._backward = backward
+        return out
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-Tensor.wrap(other))
+    def __rsub__(self, other): return Tensor.wrap(other) - self
+
+    def __matmul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError('matmul admite matrices 2D')
+        out = Tensor(a @ b, (self, other))
+        def backward():
+            self.grad += out.grad @ b.T
+            other.grad += a.T @ out.grad
+        out._backward = backward
+        return out
+
+    def tanh(self):
+        y = np.tanh(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*(1-y*y))
+        return out
+    def sigmoid(self):
+        x = self.data
+        y = np.exp(-np.logaddexp(0, -x))
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y*(1-y))
+        return out
+    def relu(self):
+        mask = self.data > 0
+        out = Tensor(np.maximum(self.data, 0), (self,))
+        out._backward = lambda: self._accumulate(out.grad*mask)
+        return out
+    def exp(self):
+        y = np.exp(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y)
+        return out
+    def log(self):
+        x = self.data.copy()
+        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        out = Tensor(np.log(x), (self,))
+        out._backward = lambda: self._accumulate(out.grad/x)
+        return out
+    def _accumulate(self, value): self.grad += value
+
+    def sum(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        out = Tensor(self.data.sum(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += np.broadcast_to(g, shape)
+        out._backward = backward
+        return out
+    def mean(self, axis=None, keepdims=False):
+        axes = tuple(range(self.data.ndim)) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        count = int(np.prod([self.data.shape[a] for a in axes]))
+        return self.sum(axis, keepdims) * (1.0/count)
+    def max(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        maxima = self.data.max(axis=axis, keepdims=True)
+        mask = self.data == maxima
+        counts = mask.sum(axis=axis, keepdims=True)
+        out = Tensor(self.data.max(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += mask * (g/counts)
+        out._backward = backward
+        return out
+    def reshape(self, *shape):
+        original = self.data.shape
+        out = Tensor(self.data.reshape(*shape), (self,))
+        out._backward = lambda: self._accumulate(out.grad.reshape(original))
+        return out
+    def transpose(self, *axes):
+        perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
+                else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
+        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
+        inverse = np.argsort(normalized)
+        out = Tensor(transposed, (self,))
+        out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
+        return out
+    def __getitem__(self, index):
+        # También pueden mutarse listas o estructuras anidadas de índices.
+        index = deepcopy(index)
+        out = Tensor(self.data[index], (self,))
+        def backward(): np.add.at(self.grad, index, out.grad)
+        out._backward = backward
+        return out
+    @staticmethod
+    def concat(tensors, axis=0):
+        tensors = tuple(tensors)
+        cuts = np.cumsum([t.data.shape[axis] for t in tensors])[:-1]
+        out = Tensor(np.concatenate([t.data for t in tensors], axis=axis), tensors)
+        def backward():
+            for tensor, g in zip(tensors, np.split(out.grad, cuts, axis=axis)):
+                tensor.grad += g
+        out._backward = backward
+        return out
+
+    def backward(self, seed=None):
+        if seed is None:
+            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            seed = np.ones_like(self.data)
+        seed = np.asarray(seed, dtype=float)
+        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        topo, seen, stack = [], set(), [(self, False)]
+        while stack:
+            node, done = stack.pop()
+            if done: topo.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((p, False) for p in reversed(node.parents))
+        for node in topo:
+            if node.parents: node.grad.fill(0)
+        self.grad += seed
+        for node in reversed(topo): node._backward()
+        return len(topo)
+
+def cross_entropy(logits, labels):
+    z = logits.data.copy()
+    labels = np.asarray(labels)
+    if (z.ndim != 2 or z.shape[0] == 0 or z.shape[1] == 0 or
+            labels.ndim != 1 or labels.shape[0] != z.shape[0] or
+            not np.issubdtype(labels.dtype, np.integer) or
+            np.any(labels < 0) or np.any(labels >= z.shape[1])):
+        raise ValueError('formas o etiquetas incorrectas')
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    probabilities = exp/exp.sum(axis=1, keepdims=True)
+    loss = np.mean(np.log(exp.sum(axis=1))-shifted[np.arange(len(labels)), labels])
+    delta = probabilities.copy()
+    delta[np.arange(len(labels)), labels] -= 1
+    delta /= len(labels)
+    out = Tensor(loss, (logits,))
+    out._backward = lambda: logits._accumulate(out.grad*delta)
+    return out
+```
+
+La capa guarda copias de pesos y columnas del forward, de modo que la VJP se refiere a ese cálculo incluso si se mutan después las hojas. La prueba compara cada derivada, dos llamadas a `backward` y dos ramas que comparten parámetros. En una aplicación real, una mutación entre forward y backward requiere una política explícita; no supongas que todos los frameworks guardan automáticamente copias completas.
+
+```python run title="Conectar Conv2d al motor"
+# La celda anterior define im2col, col2im, conv_forward y conv_backward.
+# Antes de esta celda ejecuta la definición íntegra de Tensor de m15-l09.
+def conv_tensor(x, weight, bias, stride=1, padding=0, dilation=1):
+    y, cache = conv_forward(x.data, weight.data, bias.data, stride, padding, dilation)
+    out = Tensor(y, (x,weight,bias))
+    def backward():
+        dx,dw,db = conv_backward(out.grad,cache)
+        x.grad += dx; weight.grad += dw; bias.grad += db
+    out._backward = backward
+    return out
+
+class Conv2d:
+    def __init__(self, weight, bias, stride=1, padding=0, dilation=1):
+        self.weight = Tensor(weight)
+        self.bias = Tensor(bias)
+        self.stride, self.padding, self.dilation = stride, padding, dilation
+
+    def forward(self, x):
+        return conv_tensor(x,self.weight,self.bias,self.stride,self.padding,self.dilation)
+
+    def parameters(self):
+        return [self.weight,self.bias]
+
+rng = np.random.default_rng(14)
+tx = Tensor(rng.normal(size=(1,2,4,5)))
+layer = Conv2d(rng.normal(size=(2,2,2,3)),rng.normal(size=2),stride=(2,1),padding=(1,0),dilation=(1,2))
+tw,tb = layer.parameters()
+ty = layer.forward(tx)
+seed = rng.normal(size=ty.data.shape)
+_, cache = conv_forward(tx.data,tw.data,tb.data,(2,1),(1,0),(1,2))
+expected = conv_backward(seed,cache)
+ty.backward(seed)
+for actual, target in zip((tx.grad,tw.grad,tb.grad),expected):
+    assert np.allclose(actual,target)
+ty.backward(seed)
+for actual, target in zip((tx.grad,tw.grad,tb.grad),expected):
+    assert np.allclose(actual,2*target)
+for leaf in (tx,tw,tb): leaf.grad.fill(0)
+left,right = layer.forward(tx),layer.forward(tx)
+(left+right).backward(seed)
+for actual,target in zip((tx.grad,tw.grad,tb.grad),expected):
+    assert np.allclose(actual,2*target)
+# El backward usa las copias del forward, incluso si se modifican las hojas.
+for leaf in (tx,tw,tb): leaf.grad.fill(0)
+old = layer.forward(tx)
+tw.data[...] += 3
+tx.data[...] -= 4
+old.backward(seed)
+for actual,target in zip((tx.grad,tw.grad,tb.grad),expected):
+    assert np.allclose(actual,target)
+print('VJP integrada, hojas compartidas y caché de forward: comprobadas')
+```
+
+## Transponer no significa invertir
+
+Una <Concept id="m16.transposed-convolution">convolución transpuesta</Concept> aplica la transpuesta de la matriz del forward para unas formas fijadas. Puede aumentar la resolución, pero $M^\top M$ no es en general la identidad. Si una correlación de kernel $[1]$ y stride 2 transforma $[a,b,c,d]$ en $[a,c]$, su adjunta devuelve $[a,0,c,0]$: las muestras eliminadas no reaparecen.
+
+Por eje, con padding simétrico $p$, dilatación $d$, kernel $k$, stride $s$ y `output_padding` $q$, la longitud transpuesta es
+
+$$
+L_{\mathrm{out}}=(L_{\mathrm{in}}-1)s-2p+d(k-1)+q+1.
+$$
+
+La misma salida del forward puede proceder de varias longitudes originales cuando $s>1$: con $k=3,s=2,p=1$, tanto 29 como 30 producen longitud 15. En el caso ordinario, elegir $q$ entre 0 y $s-1$ permite seleccionar una de las formas compatibles; no recupera las muestras perdidas. En PyTorch, `output_padding` resuelve la ambigüedad de forma y no añade físicamente un borde de ceros; algunas combinaciones con dilatación admiten valores adicionales a ese intervalo. La [documentación de ConvTranspose2d](https://docs.pytorch.org/docs/2.15/generated/torch.nn.ConvTranspose2d.html) describe la operación y sus formas.
+
+<Figure title="Las huellas de una transpuesta" interactive caption="Cuenta las contribuciones geométricas al variar el tamaño del núcleo y el stride; distingue interior y bordes.">
+  <TransposedConvOverlap client:visible />
+</Figure>
+
+## Solapamiento y tablero
+
+Con un kernel de unos y entrada constante, el valor de cada píxel refleja cuántas huellas llegan a él. Para $k=3,s=2$ aparecen en el interior coberturas 1, 2 y 4; para $k=4,s=2$ la cobertura interior es uniforme, aunque los bordes no tienen por qué serlo. La figura cuenta huellas, no predice por sí sola el valor de una capa con pesos arbitrarios.
+
+Los <Concept id="m16.checkerboard-artifacts">artefactos de tablero</Concept> pueden surgir por cobertura desigual, pero la cobertura uniforme tampoco obliga a pesos de fases distintas a producir la misma respuesta. [Odena, Dumoulin y Olah](https://distill.pub/2016/deconv-checkerboard/) analizan ambos mecanismos y muestran que los patrones también pueden aparecer antes de entrenar. Para detectarlos, compara las medias por fase en una región interior sobre una entrada constante; esa medida es un diagnóstico del ejemplo, no una evaluación completa de calidad visual.
+
+Un diseño alternativo interpola y después aplica una convolución. Otro calcula $r^2$ canales por cada canal final y usa <Concept id="m16.pixel-shuffle">pixel shuffle</Concept> para distribuirlos espacialmente:
+
+$$
+Y_{n,c,ri+a,rj+b}=X_{n,cr^2+ar+b,i,j},\quad 0\le a,b<r.
+$$
+
+La permutación no crea información ni tiene pesos propios; los filtros previos son los que aprenden. [Shi y colaboradores](https://arxiv.org/abs/1609.05158) aplican convolución subpíxel para superresolución y en el resumen de su trabajo informan de mejoras de 0,15 dB en imágenes y 0,39 dB en vídeo frente a métodos CNN anteriores, en sus evaluaciones publicadas. Esos resultados no describen nuestro experimento aleatorio. La interpolación bilineal necesita declarar su convenio de coordenadas y bordes. Ninguna de estas opciones elimina automáticamente todo patrón periódico: pesos diferentes y condiciones de borde pueden producir respuestas diferentes.
+
+<Figure title="Tres maneras de aumentar resolución" interactive caption="Compara métodos sobre la misma entrada y examina sus respuestas y el diagnóstico por fases; los pesos y la configuración de cada método están declarados.">
+  <UpsamplingComparison client:visible />
+</Figure>
+
+La figura usa un modelo propio con pesos uniformes reproducibles y una expansión 1×1 antes de pixel shuffle. El laboratorio siguiente usa otros pesos gaussianos y una convolución 3×3 antes de pixel shuffle: sus resultados son otro experimento. Para interpretar el diagnóstico de fases de la figura, empieza por la entrada constante; con un impulso, la dispersión también refleja la forma de la entrada y por sí sola no demuestra un artefacto.
+
+## Laboratorio local: adjunta y decodificadores
+
+Compara la dispersión propia con `autograd.grad` y `F.conv_transpose2d`, seleccionando la forma original mediante `output_padding`. El código evalúa además tres decodificadores sin entrenar con la misma entrada y pesos aleatorios distintos; para la señal constante mide la dispersión de las cuatro medias de fase en una región interior. La inicialización y las arquitecturas no tienen igual número de parámetros, por lo que el resultado no clasifica universalmente los métodos.
+
+```python run runtime=local title="Contraste con PyTorch y fases"
+import json
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+torch.manual_seed(43)
+torch.set_num_threads(1)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+def transpose_from_input_vjp(delta, weight, shape, stride, padding, dilation):
+    """Adjunta por dispersión; weight tiene forma (Cout, Cin, kh, kw)."""
+    n, cin, h, w = shape
+    cout, wc, kh, kw = weight.shape
+    assert wc == cin and delta.shape[:2] == (n,cout)
+    sh,sw = stride; ph,pw = padding; dh,dw = dilation
+    out = np.zeros(shape,dtype=delta.dtype)
+    for i in range(delta.shape[2]):
+        for j in range(delta.shape[3]):
+            for u in range(kh):
+                for v in range(kw):
+                    iy,ix = i*sh-ph+u*dh,j*sw-pw+v*dw
+                    if 0 <= iy < h and 0 <= ix < w:
+                        out[:,:,iy,ix] += delta[:,:,i,j] @ weight[:,:,u,v]
+    return out
+
+gen = np.random.default_rng(19)
+x = gen.normal(size=(2,2,6,7))
+weight = gen.normal(size=(3,2,3,2))
+stride,padding,dilation = (2,2),(1,0),(1,1)
+xt = torch.tensor(x,device=device,requires_grad=True)
+wt = torch.tensor(weight,device=device)
+y = F.conv2d(xt,wt,stride=stride,padding=padding,dilation=dilation)
+delta = gen.normal(size=tuple(y.shape))
+dt = torch.tensor(delta,device=device)
+dx_autograd, = torch.autograd.grad(y,xt,dt)
+# 6 y 7 son las dimensiones originales que selecciona este output_padding.
+base = tuple((y.shape[2+i]-1)*stride[i]-2*padding[i]+dilation[i]*(weight.shape[2+i]-1)+1 for i in range(2))
+output_padding = tuple(x.shape[2+i]-base[i] for i in range(2))
+dx_torch = F.conv_transpose2d(dt,wt,stride=stride,padding=padding,dilation=dilation,output_padding=output_padding)
+dx_own = transpose_from_input_vjp(delta,weight,x.shape,stride,padding,dilation)
+err_own = float(np.max(np.abs(dx_own-dx_autograd.cpu().numpy())))
+err_torch = float((dx_torch-dx_autograd).abs().max().item())
+assert err_own < 1e-11 and err_torch < 1e-11
+dot_error = abs(float(np.sum(y.detach().cpu().numpy()*delta)-np.sum(x*dx_own)))
+assert dot_error < 1e-10
+
+# Decodificadores distintos, aleatorios y sin entrenar: misma imagen y misma
+# desviación de inicialización, sin afirmar igualdad de parámetros ni calidad.
+torch.manual_seed(73)
+image = torch.ones((1,1,8,8),device=device)
+image[0,0,2:6,2:6] = 0.5
+constant = torch.ones_like(image)
+wt_trans = torch.randn((1,1,3,3),device=device)*0.2
+wt_resize = torch.randn((1,1,3,3),device=device)*0.2
+wt_shuffle = torch.randn((4,1,3,3),device=device)*0.2
+def decode(z):
+    return {
+        'transpuesta': F.conv_transpose2d(z,wt_trans,stride=2,padding=1,output_padding=1),
+        'bilineal_conv': F.conv2d(F.interpolate(z,scale_factor=2,mode='bilinear',align_corners=False),wt_resize,padding=1),
+        'pixel_shuffle': F.pixel_shuffle(F.conv2d(z,wt_shuffle,padding=1),2),
+    }
+def phase_score(z):
+    # El borde se excluye; puntuación absoluta, no dividida por una media casi cero.
+    core = z[0,0,2:-2,2:-2]
+    means = torch.stack([core[a::2,b::2].mean() for a in range(2) for b in range(2)])
+    return float(((means-means.mean())**2).mean().sqrt().item()), means.cpu().tolist()
+
+scores = {}
+for name, output in decode(constant).items():
+    score, means = phase_score(output)
+    scores[name] = {'contraste_fases_constante':score,'medias_fase':means}
+assert all(v.shape == (1,1,16,16) and torch.isfinite(v).all() for v in decode(image).values())
+# Mismo reordenamiento que el ejercicio; contraste con las clases de PyTorch.
+sample = np.arange(2*12*4*10, dtype=np.float64).reshape(2,12,4,10)[:,:,:,::2]
+n, ch, h, w = sample.shape
+r = 2
+shuffled = sample.reshape(n,ch//(r*r),r,r,h,w).transpose(0,1,4,2,5,3).reshape(n,ch//(r*r),h*r,w*r)
+torch_shuffled = torch.nn.PixelShuffle(r)(torch.from_numpy(sample)).numpy()
+assert np.array_equal(shuffled,torch_shuffled)
+view = np.asfortranarray(shuffled)
+n, ch, h, w = view.shape
+unshuffled = view.reshape(n,ch,h//r,r,w//r,r).transpose(0,1,3,5,2,4).reshape(n,ch*r*r,h//r,w//r)
+torch_unshuffled = torch.nn.PixelUnshuffle(r)(torch.from_numpy(view)).numpy()
+assert np.array_equal(unshuffled,torch_unshuffled) and np.array_equal(unshuffled,sample)
+print('PixelShuffle/PixelUnshuffle: paridad exacta y vistas no contiguas;', sample.shape, 'a', shuffled.shape)
+print(json.dumps({'device':str(device),'output_padding':output_padding,
+                  'error_own':err_own,'error_torch':err_torch,'error_adjunto':dot_error,
+                  'semilla_decoder':73,'scores':scores},ensure_ascii=False,indent=2,allow_nan=False))
+if device.type == 'cuda':
+    del xt,wt,y,dt,dx_autograd,dx_torch,image,constant,wt_trans,wt_resize,wt_shuffle
+    torch.cuda.empty_cache()
+```
+
+## Ejercicios
+
+<ProofExercise id="backward-1d" title="Derivar el gradiente de entrada" difficulty={4} statement="Demuestra que el gradiente de entrada de la correlación 1D válida y de stride uno es una correlación completa con el kernel invertido." setup="Toma x de longitud L, w de longitud k≤L, yᵢ=Σᵣwᵣxᵢ₊ᵣ y δᵢ=∂L/∂yᵢ; extiende δ con ceros fuera de sus índices." steps={[
+  { prompt: '¿Qué aporta yᵢ al gradiente de xₜ?', options: ['δᵢwₜ₋ᵢ si 0≤t−i<k, y cero en otro caso.', 'δₜwᵢ para todo i.', 'Solo la primera salida que contiene xₜ.'], answer: 0, optionNotes: ['Es la derivada del término que usa xₜ.', 'No respeta los índices de la ventana.', 'Las contribuciones de todas las salidas se suman.'] },
+  { prompt: 'Al sumar contribuciones y cambiar r=t−i, ¿qué resulta?', options: ['Σᵣ wᵣδₜ₋ᵣ, con δ extendida por ceros.', 'Σᵣ wᵣδₜ₊ᵣ sin cambiar el kernel.', 'Una copia de δ para cualquier kernel.'], answer: 0, optionNotes: ['La fórmula define la convolución completa, o correlación con el núcleo invertido.', 'Tiene el signo opuesto en el desplazamiento de δ.', 'Depende de w y de todos los usos de xₜ.'] }
+]} conclusion="La vuelta completa incluye todos los puntos de entrada. La inversión es necesaria bajo la convención de correlación; una API de transpuesta puede incorporar ya esa operación." />
+
+<CodeExercise id="col2im-adjunta" title="Suma los parches" difficulty={5} prompt="Implementa col2im(cols, input_shape, k, stride, padding), adjunta de la extracción de parches NCHW con padding cero simétrico, kernel cuadrado k×k, stride igual por eje y dilatación uno. input_shape=(N,C,H,W) tiene enteros positivos; k y stride son enteros positivos y padding entero no negativo, ninguno bool. La matriz cols tiene dtype entero o real y forma (C·k·k, N·Hout·Wout); dentro de cada columna el orden es canal, fila, columna y las columnas recorren lote, fila y columna de salida. Rechaza parámetros, dtype, forma o núcleo que no cabe con ValueError. Suma, no sobrescribas, contribuciones coincidentes y devuelve NCHW con el dtype de cols; los enteros pueden desbordarse según ese dtype." starter={`import numpy as np
+
+def col2im(cols, input_shape, k, stride, padding):
+    pass`} tests={`import numpy as np
+
+def _extrae(x,k,s,p):
+    n,c,h,w=x.shape
+    xp=np.pad(x,((0,0),(0,0),(p,p),(p,p)))
+    oh=(h+2*p-k)//s+1;ow=(w+2*p-k)//s+1
+    return np.stack([xp[b,:,i*s:i*s+k,j*s:j*s+k].reshape(-1)
+                     for b in range(n) for i in range(oh) for j in range(ow)],axis=1)
+
+def test_cuentas_y_solape():
+    z=np.ones((4,4),dtype=np.int16)
+    expected=np.array([[[[1,2,1],[2,4,2],[1,2,1]]]])
+    out=col2im(z,(1,1,3,3),2,1,0)
+    assert out.dtype==z.dtype and np.array_equal(out,expected)
+
+def test_adjunto():
+    rng=np.random.default_rng(73)
+    for shape,k,s,p in [((2,2,4,5),2,1,1),((1,1,5,6),3,2,0),((1,2,3,4),1,2,0)]:
+        x=rng.normal(size=shape);patches=_extrae(x,k,s,p);z=rng.normal(size=patches.shape)
+        assert np.allclose(np.sum(patches*z),np.sum(x*col2im(z,shape,k,s,p)),rtol=1e-12,atol=1e-12)
+
+def test_rechazo():
+    for cols,shape,k,s,p in [(np.ones((1,1)),(1,1,2,2),3,1,0),
+        (np.ones((1,1)),(1,1,2,2),1,0,0),(np.ones((1,1)),(1,1,2,2),1,1,-1),
+        (np.ones((1,1)),(1,1,2,2),True,1,0),(np.ones((2,1)),(1,1,1,1),1,1,0),
+        (np.ones((1,1),dtype=bool),(1,1,1,1),1,1,0)]:
+        try: col2im(cols,shape,k,s,p)
+        except ValueError: pass
+        else: assert False`} solution={`import numpy as np
+
+def col2im(cols, input_shape, k, stride, padding):
+    def integer(value, minimum):
+        return not isinstance(value,(bool,np.bool_)) and isinstance(value,(int,np.integer)) and value>=minimum
+    if not isinstance(input_shape,(tuple,list)) or len(input_shape)!=4 or not all(integer(v,1) for v in input_shape):
+        raise ValueError('Forma inválida')
+    if not integer(k,1) or not integer(stride,1) or not integer(padding,0):
+        raise ValueError('Parámetros inválidos')
+    n,c,h,w=input_shape
+    if h+2*padding<k or w+2*padding<k: raise ValueError('El kernel no cabe')
+    oh=(h+2*padding-k)//stride+1;ow=(w+2*padding-k)//stride+1
+    cols=np.asarray(cols)
+    if not (np.issubdtype(cols.dtype,np.integer) or np.issubdtype(cols.dtype,np.floating)):
+        raise ValueError('dtype inválido')
+    if cols.shape!=(c*k*k,n*oh*ow): raise ValueError('Forma de columnas inválida')
+    out=np.zeros((n,c,h+2*padding,w+2*padding),dtype=cols.dtype)
+    for b in range(n):
+        for i in range(oh):
+            for j in range(ow):
+                patch=cols[:,b*oh*ow+i*ow+j].reshape(c,k,k)
+                out[b,:,i*stride:i*stride+k,j*stride:j*stride+k]+=patch
+    return out[:,:,padding:padding+h,padding:padding+w]`} />
+
+<NumericExercise id="transpuesta-k4" title="Forma con kernel cuatro" difficulty={3} question="Por cada eje, ¿cuánto mide la salida de una transpuesta con entrada 16, kernel 4, stride 2, padding 1, dilatación 1 y output_padding 0?" answer={32} rtol={0} hints={['Aplica la fórmula de la transpuesta a un eje.']} solution="(16−1)×2−2×1+(4−1)+0+1=32. Con los mismos valores en ambos ejes la salida espacial es 32×32." />
+
+<NumericExercise id="transpuesta-k3" title="Una segunda forma compatible" difficulty={3} question="Por cada eje, ¿cuánto mide la salida si la entrada es 16, kernel 3, stride 2, padding 1, dilatación 1 y output_padding 1?" answer={32} rtol={0} hints={['Calcula primero el resultado para output_padding cero y suma uno.']} solution="(16−1)×2−2×1+(3−1)+1+1=32; con output_padding cero sería 31." />
+
+<Quiz id="cobertura-uniforme" title="¿Desaparece el tablero?" difficulty={4} question="Con entrada constante, kernel de unos, dilatación uno y stride 2 en ambos ejes, ¿qué puede afirmarse de la cobertura geométrica interior?" options={['Kernel 4×4 tiene cobertura uniforme; 3×3 no. Los bordes y los pesos generales requieren análisis aparte.', 'Kernel 3×3 y 4×4 tienen siempre cobertura uniforme en toda la imagen.', 'Kernel 4×4 garantiza ausencia de patrón periódico con cualquier conjunto de pesos.', 'La cobertura no depende del stride.']} answer={0} optionNotes={['La divisibilidad de 4 entre 2 iguala el número de huellas interiores, no necesariamente sus pesos.', 'La combinación 3 y 2 tiene cobertura interior desigual.', 'Las fases pueden tener sumas de pesos diferentes aunque el número de huellas sea el mismo.', 'El stride determina la separación entre huellas.']} explanation="La cobertura de unos es un control geométrico; una capa ponderada puede comportarse de otro modo." />
+
+<CodeExercise id="pixel-shuffle" title="Reordenar e invertir" difficulty={4} prompt="Implementa pixel_shuffle(x,r) y pixel_unshuffle(y,r) para arrays NCHW 4D no vacíos y r entero positivo, sin bool. Para shuffle exige que C sea divisible por r²; para unshuffle exige que H y W sean divisibles por r. Usa el orden Y[n,c,r·i+a,r·j+b]=X[n,c·r²+a·r+b,i,j]. Conserva dtype y rechaza entradas inválidas con ValueError. Debe funcionar también con vistas no contiguas." starter={`import numpy as np
+
+def pixel_shuffle(x, r):
+    pass
+
+def pixel_unshuffle(y, r):
+    pass`} tests={`import numpy as np
+
+def test_valores_pytorch():
+    x=np.arange(8).reshape(1,8,1,1)
+    expected=np.array([[[[0,1],[2,3]],[[4,5],[6,7]]]])
+    assert np.array_equal(pixel_shuffle(x,2),expected)
+    assert np.array_equal(pixel_unshuffle(expected,2),x)
+
+def test_inversas_y_vistas():
+    x=np.arange(96,dtype=np.int16).reshape(1,8,3,4)[:,:,:,::2]
+    y=pixel_shuffle(x,2)
+    assert y.shape==(1,2,6,4) and y.dtype==x.dtype
+    assert np.array_equal(pixel_unshuffle(y,2),x)
+    for a in range(2):
+        for b in range(2): assert np.array_equal(y[:,:,a::2,b::2],x[:,a*2+b::4])
+
+def test_rechazo():
+    for fn,x,r in [(pixel_shuffle,np.ones((1,3,2,2)),2),
+                   (pixel_unshuffle,np.ones((1,2,3,4)),2),
+                   (pixel_shuffle,np.ones((1,4,2,2)),True),
+                   (pixel_shuffle,np.ones((1,4,0,2)),2),
+                   (pixel_unshuffle,np.ones((1,2,4,4)),0)]:
+        try: fn(x,r)
+        except ValueError: pass
+        else: assert False`} solution={`import numpy as np
+
+def _validate_shuffle(x,r):
+    if isinstance(r,(bool,np.bool_)) or not isinstance(r,(int,np.integer)) or r<1:
+        raise ValueError('Factor inválido')
+    x=np.asarray(x)
+    if x.ndim!=4 or not x.size: raise ValueError('Se requiere NCHW no vacío')
+    return x
+
+def pixel_shuffle(x,r):
+    x=_validate_shuffle(x,r)
+    n,channels,h,w=x.shape
+    if channels%(r*r): raise ValueError('Canales no divisibles por r²')
+    c=channels//(r*r)
+    return x.reshape(n,c,r,r,h,w).transpose(0,1,4,2,5,3).reshape(n,c,h*r,w*r)
+
+def pixel_unshuffle(y,r):
+    y=_validate_shuffle(y,r)
+    n,c,h,w=y.shape
+    if h%r or w%r: raise ValueError('Tamaños espaciales no divisibles por r')
+    return y.reshape(n,c,h//r,r,w//r,r).transpose(0,1,3,5,2,4).reshape(n,c*r*r,h//r,w//r)`} />
+
+```python run title="Comprobar las cuentas del ejemplo"
+import numpy as np
+x=np.array([1.,2.,3.,4.]); w=np.array([2.,-1.,3.]); delta=np.array([4.,5.])
+y=np.array([x[i:i+3]@w for i in range(2)])
+dx=np.zeros_like(x)
+for i in range(2): dx[i:i+3]+=delta[i]*w
+dw=np.array([sum(delta[i]*x[i+r] for i in range(2)) for r in range(3)])
+print('y:',y,'dx:',dx,'dw:',dw,'db:',delta.sum())
+print('Producto escalar, error:',abs(y@delta-x@dx))
+print('Dos longitudes de entrada para la misma salida:', [(n,(n+2-3)//2+1) for n in (29,30)])
+print('Formas transpuestas:',(16-1)*2-2+4,(16-1)*2-2+3+1)
+for k in (3,4):
+    coverage=np.zeros(((4-1)*2+k,)*2,dtype=int)
+    for i in range(4):
+        for j in range(4): coverage[2*i:2*i+k,2*j:2*j+k]+=1
+    print('Coberturas interiores k=',k,':',np.unique(coverage[2:-2,2:-2]))
+```
+
+## Referencias
+
+- [Dumoulin y Visin, A guide to convolution arithmetic for deep learning](https://arxiv.org/abs/1603.07285).
+- [PyTorch, ConvTranspose2d](https://docs.pytorch.org/docs/2.15/generated/torch.nn.ConvTranspose2d.html).
+- [Odena, Dumoulin y Olah, Deconvolution and Checkerboard Artifacts](https://distill.pub/2016/deconv-checkerboard/).
+- [Shi y colaboradores, Real-Time Single Image and Video Super-Resolution](https://arxiv.org/abs/1609.05158).

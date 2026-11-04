@@ -1,0 +1,844 @@
+---
+lesson: m16-l11
+status: completa
+---
+
+import SpeedrunAblationLadder from '@/widgets/m16/l11/AblationLadder';
+import WhiteningFiltersView from '@/widgets/m16/l11/WhiteningFiltersView';
+import TTAVarianceReduction from '@/widgets/m16/l11/TTAVarianceReduction';
+
+## Una receta rápida es un instrumento de medida
+
+Entrenar una red más rápido permite repetir una comparación con más semillas y explorar errores de implementación antes de comprometer un presupuesto grande. Pero un cronómetro rápido no convierte automáticamente una diferencia en evidencia: hay que definir datos, arquitectura, precisión numérica, compilación, evaluación y lo que incluye el tiempo.
+
+El título de este proyecto parte de una ResNet para CIFAR. La referencia [airbench94 de Jordan](https://arxiv.org/abs/2404.00498) ofrece otra decisión: su arquitectura principal es una CNN compacta de estilo VGG, no una ResNet-9. El trabajo publica una exactitud media de 94.01 % en CIFAR-10 con una A100: 3.29 segundos para la versión compilada y 3.83 para la no compilada, bajo su protocolo. La primera compilación tiene un coste adicional. Es una cifra de referencia publicada, no una promesa para tu RTX 4060, otra partición o una implementación modificada.
+
+El reloj del artículo abarca desde el primer acceso a datos de entrenamiento hasta las predicciones de test; permite calentamiento previo con datos ficticios. Para comparar recetas mide también la preparación de datos y la compilación por separado. Una aceleración que solo aparece al omitir un coste de una de las filas no responde a la misma pregunta.
+
+<Figure title="Una escalera de decisiones" interactive caption="Compara configuraciones con sus semillas y presupuesto; las interacciones requieren experimentos que las midan.">
+  <SpeedrunAblationLadder client:visible />
+</Figure>
+
+## Línea base y presupuesto de cómputo
+
+La <Concept id="m16.fast-training-recipes">receta de entrenamiento rápido</Concept> empieza con una línea base verificable: por ejemplo, la ResNet-18 adaptada a 32×32 que construiste en <Ref to="m16.resnet-architecture">ResNet</Ref>. Mantén una partición de validación separada y usa el mismo orden de ejemplos y semillas para comparar variantes. La red compacta de airbench cambia también la arquitectura: menos operaciones o una precisión distinta son parte de la comparación, no una mejora atribuible automáticamente a una sola optimización.
+
+En la implementación del artículo, el paso acumulado de la línea base al blanqueado reduce de 45 a 21 épocas para alcanzar el objetivo medio; después se añaden inicialización identidad parcial, tasas distintas para sesgos, Lookahead y evaluación multicrop. Son pasos secuenciales del experimento publicado: restar dos filas no mide necesariamente el efecto aislado de una técnica cuando interactúa con las anteriores. Usa un diseño factorial o pares de configuraciones que difieran en una sola decisión para estimar una interacción concreta.
+
+Los datos residentes en GPU, las operaciones por lote y `channels_last` pueden reducir ciertos sobrecostes, mientras que precisión mixta y compilación cambian los kernels empleados. Su efecto depende del hardware y de la forma del lote. Sincroniza la GPU antes y después del intervalo cronometrado, separa preparación, calentamiento, compilación, entrenamiento y evaluación, y comunica qué etapas incluyes. Los tiempos medidos bajo carga compartida son variables; interpreta cocientes y tendencias con cautela, como en <Ref to="m16.convnet-gpu-performance">rendimiento de CNN</Ref>.
+
+## Blanquear parches sin ocultar las hipótesis
+
+El <Concept id="m16.patch-whitening-init">blanqueado de parches</Concept> usa estadísticas de entrenamiento para construir filtros iniciales. Extrae parches RGB $p_i\in\mathbb R^d$, donde $d=Ck^2$, calcula su media $\mu$ y la covarianza centrada $\Sigma=n^{-1}\sum_i(p_i-\mu)(p_i-\mu)^T$. Si $\Sigma=U\operatorname{diag}(s_1,\ldots,s_d)U^T$ y $\varepsilon>0$, define
+
+$$W_{\mathrm{PCA}}=\operatorname{diag}\!\left((s_i+\varepsilon)^{-1/2}\right)U^T,\qquad W_{\mathrm{ZCA}}=U W_{\mathrm{PCA}}.$$
+
+Con parches centrados, la covarianza transformada en coordenadas PCA es $\operatorname{diag}(s_i/(s_i+\varepsilon))$. Por tanto, con regularización positiva no es exactamente la identidad. ZCA rota el resultado de nuevo hacia las coordenadas originales. Un autovalor pequeño amplificaría mucho el ruido sin regularización; $\varepsilon$ limita esa amplificación. Si solo conservas algunos componentes pierdes información, y la reconstrucción de dimensión completa no es invertible salvo que conserves todos los componentes necesarios.
+
+La intuición de acondicionamiento se ve en regresión lineal de mínimos cuadrados: su Hessiano respecto a los coeficientes es proporcional a la matriz de segundo momento de las características. Si los parches están centrados y $s_i>0$, la razón entre el mayor y menor valor propio regularizado pasa de $s_{\max}/s_{\min}$ a
+
+$$\frac{s_{\max}/(s_{\max}+\varepsilon)}{s_{\min}/(s_{\min}+\varepsilon)}.$$
+
+Es menor o igual que la razón original para $\varepsilon>0$. Esta cuenta explica una posible ventaja local en un problema lineal; no demuestra que el Hessiano de toda la CNN quede bien condicionado ni que una inicialización concreta siempre mejore la exactitud. Si $s_{\min}=0$, ambas matrices conservan una dirección sin varianza y esa razón no está definida: añadir $\varepsilon$ evita dividir por cero al construir el filtro, pero no inventa información en esa dirección.
+
+<Figure title="Espectro y filtros de parches" interactive caption="Explora la regularización y distingue el cambio de base PCA de la reconstrucción ZCA.">
+  <WhiteningFiltersView client:visible />
+</Figure>
+
+La figura utiliza 16 imágenes reales de entrenamiento y sus parches 2×2 centrados. Esta celda reproduce la extracción, la covarianza, los autovectores y la imagen mostrada; calcula las estadísticas sobre esos 16 ejemplos, por lo que el espectro no pretende representar con exactitud todo CIFAR-10.
+
+```python run runtime=local title="Parches CIFAR y filtros centrados"
+"""Covarianza centrada de 16 imágenes de CIFAR-10 y blanqueado de parches.
+
+Ejecuta en Python local con numpy, pillow, pyarrow y huggingface_hub. El archivo
+de salida contiene estadísticas y una imagen, no depende de esta carpeta.
+"""
+import base64
+import io
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from PIL import Image
+
+revision = '0b27149'
+indices = [22234, 28381, 40466, 43131, 37392, 7584, 11326, 44297,
+           26470, 23097, 14184, 2020, 23409, 34534, 26055, 11114]
+path = hf_hub_download(repo_id='uoft-cs/cifar10', repo_type='dataset', revision=revision,
+                       filename='plain_text/train-00000-of-00001.parquet')
+found = {}
+offset = 0
+for batch in pq.ParquetFile(path).iter_batches(batch_size=128, columns=['img', 'label']):
+    for pos in range(batch.num_rows):
+        index = offset + pos
+        if index in indices:
+            raw = batch.column(0)[pos].as_py()['bytes']
+            with Image.open(io.BytesIO(raw)) as im:
+                pixels = np.asarray(im.convert('RGB'), dtype=np.uint8).copy()
+            if pixels.shape != (32, 32, 3):
+                raise ValueError('Forma inesperada')
+            found[index] = (pixels, int(batch.column(1)[pos].as_py()))
+    offset += batch.num_rows
+    if len(found) == len(indices):
+        break
+if len(found) != len(indices):
+    raise ValueError('No se han encontrado todas las imágenes')
+
+images = np.stack([found[i][0] for i in indices]).astype(np.float64) / 255
+# np mueve las dos dimensiones de ventana al final: RGB, fila y columna.
+patches = np.lib.stride_tricks.sliding_window_view(images, (2, 2), axis=(1, 2)).reshape(-1, 12)
+mean = patches.mean(axis=0)
+centered = patches - mean
+covariance = centered.T @ centered / len(centered)
+eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+order = np.argsort(eigenvalues)[::-1]
+eigenvalues, eigenvectors = eigenvalues[order], eigenvectors[:, order]
+if eigenvalues.min() < -1e-12:
+    raise ValueError('La covarianza no es semidefinida positiva')
+eps = .001
+scale = 1 / np.sqrt(eigenvalues + eps)
+pca = scale[:, None] * eigenvectors.T
+zca = eigenvectors @ pca
+predicted = eigenvalues / (eigenvalues + eps)
+np.testing.assert_allclose(pca @ covariance @ pca.T, np.diag(predicted), atol=1e-10)
+np.testing.assert_allclose(zca @ covariance @ zca.T, eigenvectors @ np.diag(predicted) @ eigenvectors.T, atol=1e-10)
+buffer = io.BytesIO()
+Image.fromarray(found[indices[0]][0]).save(buffer, format='PNG')
+result = {'dataset':'uoft-cs/cifar10', 'revision':revision, 'split':'train',
+          'indices':indices, 'labels':[found[i][1] for i in indices], 'num_patches':len(patches),
+          'patch_size':2, 'normalization':'RGB en [0,1], parches centrados por coordenada',
+          'coordinate_order':'canal RGB, fila del parche, columna del parche',
+          'mean':mean.tolist(), 'covariance':covariance.tolist(),
+          'eigenvalues':eigenvalues.tolist(), 'eigenvectors':eigenvectors.tolist(),
+          'sample_index':indices[0], 'sample_png_base64':base64.b64encode(buffer.getvalue()).decode('ascii'),
+          'sample_rgb':found[indices[0]][0].tolist()}
+target = Path(os.environ.get('ORYON_WHITEN_OUTPUT', 'm16-l11-whitening.json'))
+target.parent.mkdir(parents=True, exist_ok=True)
+target.write_text(json.dumps(result, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+print('Imágenes:', len(indices), 'parches 2×2:', len(patches), 'dimensión:', len(mean))
+print('Autovalores de la covarianza:', np.array2string(eigenvalues, precision=8))
+print('Error máximo PCA:', np.max(np.abs(pca @ covariance @ pca.T - np.diag(predicted))))
+print('Error máximo ZCA:', np.max(np.abs(zca @ covariance @ zca.T - eigenvectors @ np.diag(predicted) @ eigenvectors.T)))
+print('Resultado:', target)
+```
+
+La implementación legacy de airbench construye un segundo momento de parches 2×2 de entradas normalizadas sin restar explícitamente la media de los parches. Eso coincide con una covarianza centrada solo si esa media es cero. Usa 12 direcciones PCA y sus 12 negadas como filtros congelados, no un ZCA centrado. Los 24 canales apilados no pueden tener covarianza identidad de rango 24: los negativos dependen linealmente de los positivos. Sus sesgos sí se entrenan inicialmente. El ejercicio de esta lección implementa la variante centrada y regularizada para entenderla; no la presenta como copia exacta del código publicado.
+
+La celda siguiente comprueba la derivación sobre un conjunto pequeño construido de forma explícita. Los números son propiedades de este ejemplo, no estadísticas de CIFAR.
+
+```python run title="Covarianza después de blanquear"
+import numpy as np
+
+x = np.array([[-2., -1.], [-1., 1.], [1., -1.], [2., 1.]])
+x = x - x.mean(axis=0)
+cov = x.T @ x / len(x)
+values, vectors = np.linalg.eigh(cov)
+eps = .1
+w = np.diag(1 / np.sqrt(values + eps)) @ vectors.T
+print('autovalores originales:', values)
+print('covarianza PCA regularizada:', w @ cov @ w.T)
+print('diagonal esperada:', values / (values + eps))
+```
+
+Calcula la media y las estadísticas exclusivamente con entrenamiento. Usar test para ajustar filtros introduce información del conjunto de evaluación. En una implementación grande, acumula las sumas y productos por tandas para no materializar todos los parches simultáneamente; comprueba dimensiones y el orden de canales antes de copiar los vectores a una convolución.
+
+## Optimizador, vistas y pesos
+
+La receta concreta del artículo combina SGD con Nesterov, un schedule agresivo y decisiones de escala de gradiente y sesgos. La magnitud numérica del learning rate depende de si la pérdida se suma o promedia sobre el lote: no copies un número sin trasladar también esa convención. Label smoothing, decaimiento de pesos y actualización de estadísticas de BatchNorm forman parte de la receta. El `Lookahead` de la referencia actualiza pesos lentos y los copia de vuelta a la red durante entrenamiento; una EMA usada solo al evaluar es otra operación y debe identificarse como tal.
+
+La <Concept id="m16.derandomized-flipping">alternancia de volteo</Concept> requiere identificar cada imagen a través de las épocas. Puedes fijar una orientación inicial por imagen y alternarla en cada visita por época. Si cada imagen aparece una vez por época, tras dos épocas cada una se ha visto en ambas orientaciones. Muestrear lotes con reemplazo y alternar el lote no garantiza esa propiedad. Un reflejo simétrico puede coincidir con la imagen original, por lo que dos orientaciones no implican necesariamente dos imágenes distintas.
+
+En el experimento publicado con barajado por época, la media pasa de 93.92 % con volteo aleatorio a 94.01 % con alternancia; sin ese barajado las medias son 93.40 % y 93.48 %. Es una comparación bajo su protocolo, no una garantía para todos los dominios. Además, el volteo debe preservar la etiqueta de la tarea, como discutiste en <Ref to="m16.geometric-photometric-augmentation">augmentación</Ref>.
+
+La <Concept id="m16.test-time-augmentation">augmentación en test</Concept>, TTA, evalúa varias vistas del mismo ejemplo y agrega sus predicciones. El artículo usa seis vistas con pesos desiguales: original y espejo pesan 0.25 cada una; cuatro vistas trasladadas y reflejadas pesan 0.125 cada una. Promediar logits y promediar probabilidades son reglas distintas. Si un modelo es exactamente invariante al volteo, la vista reflejada da la misma salida y su promedio no añade información. En general TTA puede mejorar o empeorar una predicción y añade cómputo; mídela también en tiempo de evaluación.
+
+Para entender por qué las vistas correlacionadas tienen rendimientos decrecientes, considera un modelo escalar en el que $m$ estimaciones tienen varianza $\sigma^2$ y correlación común $\rho$. La varianza de su media es $\sigma^2[1+(m-1)\rho]/m$, siempre que esa matriz de correlaciones sea válida. Con correlación uno, promediar copias idénticas no reduce la varianza; con correlación cero, baja como $1/m$. Esto es un modelo de errores, no una promesa sobre exactitud de clasificación. Además, la media puede conservar un sesgo compartido por todas las vistas.
+
+<Figure title="Predicciones de varias vistas" interactive caption="Agrega vistas medidas y comprueba cuándo el promedio cambia la predicción.">
+  <TTAVarianceReduction client:visible />
+</Figure>
+
+## Medir una idea sin convertir el test en entrenamiento
+
+El laboratorio compara configuraciones con semillas emparejadas. En los pares de la misma arquitectura y tamaño de lote se conservan partición y orden de lotes, y los parámetros compartidos parten de la misma inicialización salvo el filtro que se modifica deliberadamente. ResNet-18 y la CNN compacta son arquitecturas distintas y en el modo completo usan tamaños de lote diferentes, así que compartir semilla no significa compartir pesos ni secuencia de lotes. Una evaluación final sobre un test ya consultado para diseñar o elegir alternativas es exploratoria. Conserva un conjunto independiente si necesitas una estimación final después de tomar decisiones. Repetir semillas no sustituye ejemplos de test adicionales, y remuestrear ejemplos de un modelo fijo no equivale a repetir el entrenamiento.
+
+Para calcular potencia debes especificar el diseño. Con objetivo de 0.1 puntos de mejora, desviación de las **diferencias emparejadas** de 0.15 puntos, contraste t bilateral al 5 % y normalidad del modelo de diferencias, el cálculo de potencia pide 20 parejas para superar el 80 %. La desviación individual de cada método no determina la de sus diferencias sin conocer su correlación. El número es una planificación bajo hipótesis, no una garantía de que una ejecución concreta detecte el efecto.
+
+```python run runtime=local title="Potencia de una comparación emparejada"
+from scipy.stats import nct, t
+from math import sqrt
+
+delta, sigma, alpha = 0.1, 0.15, 0.05
+def power(n):
+    critical = t.ppf(1-alpha/2, n-1)
+    noncentrality = sqrt(n) * delta / sigma
+    return nct.sf(critical, n-1, noncentrality) + nct.cdf(-critical, n-1, noncentrality)
+
+n = next(n for n in range(2, 1000) if power(n) >= .8)
+print('parejas necesarias:', n, 'potencia:', power(n))
+print('potencia con una pareja menos:', power(n-1))
+```
+
+## Laboratorio local
+
+El experimento entrega tanto una receta completa para ejecutar como una verificación breve. La verificación usa menos ejemplos y pasos, registra resultados reales y no certifica que se alcance el objetivo de 94 %. El entrenamiento completo y cualquier búsqueda de hiperparámetros los haces tú. Para probar una idea, conserva la línea base y registra por separado cada semilla, la partición, el presupuesto y el coste de TTA.
+
+La prueba corta compara ResNet-18 con cuatro combinaciones de PCA y volteo en la CNN compacta, con cinco semillas y 100 pasos por corrida. El control sin PCA mantiene la inicialización parcial de identidad en tres filtros y aleatoria en los demás; no es un control de filtros puramente aleatorios. La media de pesos es una EMA de evaluación, no el Lookahead del artículo. Incluye el último lote parcial para que cada época completa visite todos los ejemplos; esta es otra diferencia respecto al código legacy. Los tiempos del bucle incluyen augmentación, controles de gradiente y EMA, pero excluyen preparación, cálculo de filtros e inferencia. Las estadísticas del blanqueado solo usan entrenamiento.
+
+En esta comprobación corta, la exactitud de validación de la CNN con PCA y volteo alternante es 54.5 %, 55 %, 49.5 %, 56.5 % y 54 % para las cinco semillas. No representa el resultado del entrenamiento completo ni prueba que una técnica gane por sí sola. El subconjunto corto de test se usa para las vistas de la figura; es exploratorio.
+
+```python run runtime=local title="CIFAR: ablación de entrenamiento rápido"
+"""Ablación CIFAR-10 inspirada en airbench94 legacy, no reproducción del récord.
+
+Requiere torch, numpy, pillow, pyarrow y huggingface_hub, y CUDA.
+ORYON_VERIFY_SHORT=1 usa 1000/200/200 imágenes y 100 pasos por corrida.
+El modo normal usa 45000/5000 de train/valid y todo el test, 9.9 épocas y
+lote 1024. El 94 % publicado pertenece a otra partición y a otra receta.
+
+Cambios frente a legacy/airbench94.py: validación separada del entrenamiento;
+estadísticas calculadas solo sobre train y muestra de 5000 imágenes estratificada
+por clase; AMP bfloat16 si está disponible;
+EMA convencional de evaluación en lugar de Lookahead; se incluye el lote final
+incompleto; selección de variantes
+en validación; PCA opcional o filtros con identidad parcial y resto aleatorio,
+congelados en ambos casos, para aislar su inicialización. No se usa torch.compile.
+Se mide un tiempo de entrenamiento
+sin preparación y se mide la inferencia por separado, con sincronización CUDA.
+"""
+import base64
+import io
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import numpy as np
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from PIL import Image
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+torch.set_num_threads(1)
+torch.use_deterministic_algorithms(True)
+torch.backends.cudnn.benchmark = False
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if device.type != 'cuda':
+    raise RuntimeError('Este laboratorio requiere CUDA')
+amp = torch.cuda.is_bf16_supported()
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+train_n, valid_n, test_n = (100, 20, 20) if short else (4500, 500, 1000)
+batch_size = 64 if short else 1024
+seed_count = int(os.environ.get('ORYON_STUDY_SEEDS', '5'))
+if seed_count < 1 or seed_count > 1000:
+    raise ValueError('ORYON_STUDY_SEEDS debe estar entre 1 y 1000')
+seeds = [16111 + i for i in range(seed_count)]
+revision = '0b27149'
+outpath = Path(os.environ.get('ORYON_FAST_CIFAR_OUTPUT', 'm16-l11-fast-cifar.json'))
+
+
+def clock():
+    torch.cuda.synchronize()
+    return time.perf_counter()
+
+
+def groups(split, seed):
+    path = hf_hub_download(repo_id='uoft-cs/cifar10', repo_type='dataset',
+                           filename=f'plain_text/{split}-00000-of-00001.parquet', revision=revision)
+    parquet = pq.ParquetFile(path)
+    labels = np.concatenate([b.column(0).to_numpy() for b in parquet.iter_batches(batch_size=1024, columns=['label'])]).astype(np.int64)
+    rng = np.random.default_rng(seed)
+    return path, labels, [rng.permutation(np.flatnonzero(labels == k)) for k in range(10)]
+
+
+def read_selected(path, labels, indices):
+    positions = {int(idx): i for i, idx in enumerate(indices)}
+    images = np.empty((len(indices), 3, 32, 32), dtype=np.uint8)
+    seen = np.zeros(len(indices), dtype=bool)
+    offset = 0
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=256, columns=['img']):
+        for local in range(batch.num_rows):
+            pos = positions.get(offset + local)
+            if pos is not None:
+                with Image.open(io.BytesIO(batch.column(0)[local].as_py()['bytes'])) as im:
+                    images[pos] = np.asarray(im.convert('RGB'), dtype=np.uint8).transpose(2, 0, 1)
+                seen[pos] = True
+        offset += batch.num_rows
+    if not seen.all():
+        raise RuntimeError('Faltan imágenes')
+    return torch.from_numpy(images).to(device), torch.from_numpy(labels[indices].copy()).to(device)
+
+
+def dataset():
+    path, labels, g = groups('train', 16070)
+    train_ids = np.concatenate([x[:train_n] for x in g])
+    valid_ids = np.concatenate([x[train_n:train_n+valid_n] for x in g])
+    path_test, labels_test, tg = groups('test', 16074)
+    start = 60 if short else 0
+    test_ids = np.concatenate([x[start:start+test_n] for x in tg])
+    assert not set(train_ids) & set(valid_ids)
+    if short:
+        assert not set(test_ids) & set(np.concatenate([x[:60] for x in tg]))
+    return (read_selected(path, labels, train_ids), read_selected(path, labels, valid_ids),
+            read_selected(path_test, labels_test, test_ids), train_ids, valid_ids, test_ids)
+
+
+def image_stats(images):
+    total = torch.zeros(3, dtype=torch.float64, device=device)
+    squares = torch.zeros_like(total)
+    count = 0
+    for chunk in images.split(256):
+        x = chunk.to(torch.float64) / 255
+        total += x.sum((0, 2, 3))
+        squares += x.square().sum((0, 2, 3))
+        count += len(x) * 32 * 32
+    mu = total / count
+    sd = (squares/count - mu.square()).clamp_min(0).sqrt()
+    assert bool((sd > 0).all())
+    return mu.float()[None, :, None, None], sd.float()[None, :, None, None]
+
+
+def patch_moments(images, mean, std):
+    # Hasta 5000 imágenes de ajuste, muestreadas equitativamente por clase.
+    s = torch.zeros(12, device=device, dtype=torch.float64)
+    gram = torch.zeros((12, 12), device=device, dtype=torch.float64)
+    count = 0
+    # Las imágenes vienen agrupadas por clase; los primeros 5000 no serían representativos.
+    subset = torch.linspace(0, len(images)-1, min(5000, len(images)), device=device).long()
+    for selection in subset.split(64):
+        part = images[selection]
+        x = (part.float()/255 - mean) / std
+        patches = F.unfold(x, kernel_size=2).transpose(1, 2).reshape(-1, 12).double()
+        s += patches.sum(0)
+        gram += patches.T @ patches
+        count += len(patches)
+    mu = s / count
+    moment = gram / count
+    covariance = moment - mu[:, None]*mu[None, :]
+    values, vectors = torch.linalg.eigh(moment)
+    vals_c, vecs_c = torch.linalg.eigh(covariance)
+    values, vectors = values.flip(0), vectors.flip(1)
+    vals_c, vecs_c = vals_c.flip(0), vecs_c.flip(1)
+    assert bool((values >= -1e-8).all() and (vals_c >= -1e-8).all())
+    return {'patch_count': count, 'mean': mu, 'moment': moment, 'covariance': covariance,
+            'eigenvalues': values.clamp_min(0), 'eigenvectors': vectors,
+            'centered_eigenvalues': vals_c.clamp_min(0), 'centered_eigenvectors': vecs_c}
+
+
+def pca_filters(moments, eps=5e-4):
+    eigenvalues, vectors = moments['eigenvalues'], moments['eigenvectors']
+    pca = (vectors / (eigenvalues + eps).sqrt()[None, :]).T.reshape(12, 3, 2, 2)
+    return torch.cat((pca, -pca), dim=0).float()
+
+
+def crop_batch(x, generator):
+    padded = F.pad(x, (2, 2, 2, 2), mode='reflect')
+    n = len(x)
+    dy = torch.randint(0, 5, (n,), generator=generator, device=device)
+    dx = torch.randint(0, 5, (n,), generator=generator, device=device)
+    rows = dy[:, None] + torch.arange(32, device=device)[None, :]
+    cols = dx[:, None] + torch.arange(32, device=device)[None, :]
+    return padded[torch.arange(n, device=device)[:, None, None, None],
+                  torch.arange(3, device=device)[None, :, None, None],
+                  rows[:, None, :, None], cols[:, None, None, :]]
+
+
+class FastBN(nn.BatchNorm2d):
+    def __init__(self, channels):
+        super().__init__(channels, eps=1e-12, momentum=.4)
+        self.weight.requires_grad = False
+
+
+class FastConv(nn.Conv2d):
+    def __init__(self, cin, cout, kernel_size=3, padding='same', bias=False):
+        super().__init__(cin, cout, kernel_size, padding=padding, bias=bias)
+        with torch.no_grad():
+            if self.bias is not None:
+                self.bias.zero_()
+            nn.init.dirac_(self.weight[:cin])
+
+
+class ConvGroup(nn.Module):
+    def __init__(self, cin, cout):
+        super().__init__()
+        self.conv1, self.pool, self.norm1 = FastConv(cin, cout), nn.MaxPool2d(2), FastBN(cout)
+        self.conv2, self.norm2, self.activ = FastConv(cout, cout), FastBN(cout), nn.GELU()
+
+    def forward(self, x):
+        x = self.activ(self.norm1(self.pool(self.conv1(x))))
+        return self.activ(self.norm2(self.conv2(x)))
+
+
+class FastNet(nn.Module):
+    """Red convolucional tipo VGG, no residual, correspondiente a airbench94."""
+    def __init__(self, filters):
+        super().__init__()
+        self.whiten = FastConv(3, 24, 2, padding=0, bias=True)
+        if filters is not None:
+            with torch.no_grad():
+                self.whiten.weight.copy_(filters)
+        self.whiten.weight.requires_grad = False
+        self.activ = nn.GELU()
+        self.blocks = nn.Sequential(ConvGroup(24, 64), ConvGroup(64, 256), ConvGroup(256, 256))
+        self.pool = nn.MaxPool2d(3)
+        self.fc = nn.Linear(256, 10, bias=False)
+
+    def forward(self, x):
+        x = self.blocks(self.activ(self.whiten(x)))
+        return self.fc(self.pool(x).flatten(1)) / 9
+
+
+class Block18(nn.Module):
+    def __init__(self, cin, cout, stride):
+        super().__init__()
+        self.conv1 = nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False)
+        self.bn1 = nn.BatchNorm2d(cout)
+        self.conv2 = nn.Conv2d(cout, cout, 3, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(cout)
+        self.shortcut = nn.Sequential(nn.Conv2d(cin, cout, 1, stride=stride, bias=False), nn.BatchNorm2d(cout)) if stride != 1 or cin != cout else nn.Identity()
+
+    def forward(self, x):
+        return F.relu(self.bn2(self.conv2(F.relu(self.bn1(self.conv1(x))))) + self.shortcut(x))
+
+
+class ResNet18(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.stem = nn.Sequential(nn.Conv2d(3, 64, 3, padding=1, bias=False), nn.BatchNorm2d(64), nn.ReLU())
+        self.blocks = nn.ModuleList()
+        channels = 64
+        for stage, width in enumerate((64, 128, 256, 512)):
+            for i in range(2):
+                stride = 2 if stage and not i else 1
+                self.blocks.append(Block18(channels, width, stride))
+                channels = width
+        self.fc = nn.Linear(512, 10)
+        for mod in self.modules():
+            if isinstance(mod, nn.Conv2d):
+                nn.init.kaiming_normal_(mod.weight, mode='fan_out', nonlinearity='relu')
+            elif isinstance(mod, nn.BatchNorm2d):
+                nn.init.ones_(mod.weight)
+                nn.init.zeros_(mod.bias)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.fc(x.mean((2, 3)))
+
+
+class EMA:
+    """Media exponencial de evaluación; no modifica la trayectoria de entrenamiento."""
+    def __init__(self, model):
+        self.state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    def update(self, model, decay=.95):
+        with torch.no_grad():
+            for key, value in model.state_dict().items():
+                if value.is_floating_point():
+                    self.state[key].lerp_(value.detach(), 1-decay)
+                else:
+                    self.state[key].copy_(value)
+
+
+def six_views(model, images, mean, std):
+    model.eval()
+    outputs = []
+    with torch.no_grad():
+        for data in images.split(128):
+            x = (data.float()/255 - mean) / std
+            p = F.pad(x, (1, 1, 1, 1), mode='reflect')
+            inputs = [x, x.flip(-1), p[:, :, :32, :32], p[:, :, :32, :32].flip(-1),
+                      p[:, :, 2:34, 2:34], p[:, :, 2:34, 2:34].flip(-1)]
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=amp):
+                logits = torch.stack([model(v.contiguous(memory_format=torch.channels_last)).float() for v in inputs], 1)
+            outputs.append(logits.cpu())
+    return torch.cat(outputs)
+
+
+def summarize(logits, labels):
+    weights = torch.tensor([.25, .25, .125, .125, .125, .125])
+    all_logits = (logits * weights[None, :, None]).sum(1)
+    mirror = logits[:, :2].mean(1)
+    return {'one': float((logits[:, 0].argmax(1) == labels).float().mean()),
+            'flip': float((mirror.argmax(1) == labels).float().mean()),
+            'six_weighted': float((all_logits.argmax(1) == labels).float().mean()),
+            'loss_one': float(F.cross_entropy(logits[:, 0], labels))}
+
+
+def single_view(model, images, mean, std):
+    model.eval()
+    out = []
+    with torch.no_grad():
+        for data in images.split(128):
+            x = ((data.float()/255 - mean) / std).contiguous(memory_format=torch.channels_last)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=amp):
+                out.append(model(x).float().cpu())
+    return torch.cat(out)
+
+
+def train_one(arch, white, flip_mode, seed, train_x, train_y, valid_x, valid_y, moments, mean, std):
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    filters = pca_filters(moments) if white else None
+    model = (FastNet(filters) if arch == 'fast' else ResNet18()).to(device=device, memory_format=torch.channels_last)
+    ema = EMA(model)
+    bs = batch_size if arch == 'fast' else (64 if short else 128)
+    per_epoch = math.ceil(len(train_x) / bs)
+    steps = 100 if short else (math.ceil(per_epoch*9.9) if arch == 'fast' else 64000)
+    if arch == 'fast':
+        m = .85
+        kilostep = 1024*(1 + 1/(1-m))
+        lr = 11.5/kilostep
+        wd = .0153*bs/kilostep
+        norm_biases = [v for k, v in model.named_parameters() if 'norm' in k and v.requires_grad]
+        others = [v for k, v in model.named_parameters() if 'norm' not in k and v.requires_grad]
+        opt = torch.optim.SGD([{'params': norm_biases, 'lr': lr*64, 'weight_decay': wd/(lr*64)},
+                               {'params': others, 'lr': lr, 'weight_decay': wd/lr}], momentum=m, nesterov=True)
+        def schedule(step):
+            warm = max(1, int(steps*.23))
+            return .2 + .8*step/warm if step < warm else 1 - .93*(step-warm)/(steps-warm)
+        scheduler = torch.optim.lr_scheduler.LambdaLR(opt, schedule)
+    else:
+        opt = torch.optim.SGD(model.parameters(), lr=.1, momentum=.9, weight_decay=.0001)
+        scheduler = torch.optim.lr_scheduler.MultiStepLR(opt, milestones=[steps//2, 3*steps//4], gamma=.1)
+    order_g = torch.Generator(device=device).manual_seed(seed*100+1)
+    crop_g = torch.Generator(device=device).manual_seed(seed*100+2)
+    flip_g = torch.Generator(device=device).manual_seed(seed*100+3)
+    flip_init_g = torch.Generator(device=device).manual_seed(seed*100+4)
+    initial_flip = torch.rand(len(train_x), generator=flip_init_g, device=device) < .5
+    history, step, epoch, failure = [], 0, 0, None
+    start = clock()
+    while step < steps:
+        order = torch.randperm(len(train_x), generator=order_g, device=device)
+        for pos in range(0, len(order), bs):
+            idx = order[pos:pos+bs]
+            x = train_x[idx].float()/255
+            flip = (initial_flip[idx] ^ bool(epoch % 2)) if flip_mode == 'alternante' else (torch.rand(len(idx), generator=flip_g, device=device) < .5)
+            x = torch.where(flip[:, None, None, None], x.flip(-1), x)
+            x = crop_batch(x, crop_g)
+            x = ((x-mean)/std).contiguous(memory_format=torch.channels_last)
+            if arch == 'fast':
+                model.whiten.bias.requires_grad_(epoch < 3)
+            model.train()
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=amp):
+                logits = model(x)
+                # También el lote final se ajusta al lote de referencia de 1024.
+                loss = (F.cross_entropy(logits, train_y[idx], label_smoothing=.2, reduction='sum') * (1024/len(idx))
+                        if arch == 'fast' else F.cross_entropy(logits, train_y[idx]))
+            if not bool(torch.isfinite(loss)):
+                failure = {'step': step+1, 'reason': 'pérdida no finita'}
+                break
+            loss.backward()
+            if not all(p.grad is None or bool(torch.isfinite(p.grad).all()) for p in model.parameters()):
+                failure = {'step': step+1, 'reason': 'gradiente no finito'}
+                break
+            opt.step()
+            scheduler.step()
+            step += 1
+            if step % 5 == 0:
+                ema.update(model)
+            if step in {1, steps//4, steps//2, 3*steps//4, steps}:
+                history.append({'step': step, 'batch_loss': float(loss.detach())/(1024 if arch == 'fast' else 1)})
+            if step >= steps:
+                break
+        epoch += 1
+        if failure:
+            break
+    train_seconds = clock()-start
+    raw = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    pred_start = clock()
+    raw_logits = single_view(model, valid_x, mean, std)
+    one_seconds = clock()-pred_start
+    pred_start = clock()
+    raw_views = six_views(model, valid_x, mean, std)
+    six_seconds = clock()-pred_start
+    model.load_state_dict(ema.state)
+    ema_views = six_views(model, valid_x, mean, std)
+    model.load_state_dict(raw)
+    if not bool(torch.isfinite(raw_views).all() and torch.isfinite(ema_views).all()):
+        failure = {'step': step, 'reason': 'predicción no finita'}
+        raw_metric = ema_metric = None
+    else:
+        assert torch.allclose(raw_logits, raw_views[:, 0], atol=1e-5, rtol=1e-5)
+        raw_metric = summarize(raw_views, valid_y.cpu())
+        ema_metric = summarize(ema_views, valid_y.cpu())
+    result = {'arch': arch, 'whitening': white, 'flip': flip_mode, 'seed': seed,
+              'steps': step, 'epochs_started': epoch, 'history': history, 'failure': failure,
+              'valid_raw': raw_metric, 'valid_ema': ema_metric,
+              'time': {'train_seconds': train_seconds, 'one_view_seconds': one_seconds, 'six_views_seconds': six_seconds}}
+    return model, result
+
+
+def save_figure_data(moments, train_x, train_y, train_ids, test_x, test_y, test_ids, views):
+    sample = train_x[0].permute(1, 2, 0).cpu().numpy()
+    buffer = io.BytesIO()
+    Image.fromarray(sample, mode='RGB').save(buffer, format='PNG')
+    result = {'source': 'uoft-cs/cifar10 revision '+revision, 'train_image_source_index': int(train_ids[0]),
+              'train_image_label': int(train_y[0]), 'train_image_png': base64.b64encode(buffer.getvalue()).decode('ascii'),
+              'patch_count': moments['patch_count'], 'sample_images': min(5000, len(train_x)),
+              'pca_eigenvalues': moments['eigenvalues'].cpu().tolist(), 'pca_eigenvectors': moments['eigenvectors'].cpu().tolist(),
+              'centered_mean': moments['mean'].cpu().tolist(),
+              'centered_eigenvalues': moments['centered_eigenvalues'].cpu().tolist(),
+              'centered_eigenvectors': moments['centered_eigenvectors'].cpu().tolist(),
+              'tta': {'seed': seeds[0], 'white': True, 'flip': 'alternante',
+                      'view_order': ['original', 'espejo', 'abajo_derecha', 'espejo_abajo_derecha', 'arriba_izquierda', 'espejo_arriba_izquierda'],
+                      'weights': [.25, .25, .125, .125, .125, .125], 'items': []}}
+    for i in range(len(test_ids)):
+        image = test_x[i].permute(1, 2, 0).cpu().numpy()
+        buf = io.BytesIO()
+        Image.fromarray(image, mode='RGB').save(buf, format='PNG')
+        result['tta']['items'].append({'source_index': int(test_ids[i]), 'label': int(test_y[i]),
+                                       'png_base64': base64.b64encode(buf.getvalue()).decode('ascii'),
+                                       'logits': views[i].tolist()})
+    path = Path(os.environ.get('ORYON_FAST_FIGURES_OUTPUT', 'm16-l11-figures.json'))
+    path.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+
+
+def warmup(train_size, valid_size):
+    """Calienta kernels con datos ficticios; su coste no entra en los tiempos."""
+    for arch in ('resnet18', 'fast'):
+        model = (FastNet(None) if arch == 'fast' else ResNet18()).to(device=device, memory_format=torch.channels_last)
+        n = batch_size if arch == 'fast' else (64 if short else 128)
+        x = torch.zeros((n, 3, 32, 32), device=device).contiguous(memory_format=torch.channels_last)
+        y = torch.zeros(n, dtype=torch.long, device=device)
+        for _ in range(2):
+            model.zero_grad(set_to_none=True)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=amp):
+                loss = F.cross_entropy(model(x), y)
+            loss.backward()
+        remainder = train_size % n
+        if remainder:
+            model.zero_grad(set_to_none=True)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=amp):
+                partial_loss = F.cross_entropy(model(x[:remainder]), y[:remainder])
+            partial_loss.backward()
+        dummy = torch.zeros((min(valid_size, 256), 3, 32, 32), dtype=torch.uint8, device=device)
+        dummy_mean = torch.zeros((1, 3, 1, 1), device=device)
+        dummy_std = torch.ones_like(dummy_mean)
+        single_view(model, dummy, dummy_mean, dummy_std)
+        six_views(model, dummy, dummy_mean, dummy_std)
+        torch.cuda.synchronize()
+        del model, x, y, loss, dummy, dummy_mean, dummy_std
+        torch.cuda.empty_cache()
+
+
+def main():
+    (train_x, train_y), (valid_x, valid_y), (test_x, test_y), train_ids, valid_ids, test_ids = dataset()
+    mean, std = image_stats(train_x)
+    start = clock()
+    moments = patch_moments(train_x, mean, std)
+    whitening_seconds = clock()-start
+    filters = pca_filters(moments).double().reshape(24, 12)[:12]
+    whitened = filters @ moments['moment'] @ filters.T
+    theoretical = moments['eigenvalues']/(moments['eigenvalues']+5e-4)
+    assert torch.allclose(whitened.diagonal(), theoretical, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(whitened, torch.diag(whitened.diagonal()), atol=1e-5, rtol=1e-5)
+    print('PCA: segundo momento transformado coincide con lambda/(lambda+eps)', flush=True)
+    warmup_start = clock()
+    warmup(len(train_x), len(valid_x))
+    warmup_seconds = clock()-warmup_start
+    result = {'protocol': {'short': short, 'train_per_class': train_n, 'valid_per_class': valid_n,
+        'test_per_class': test_n, 'test_slice_per_class': [60, 80] if short else [0, 1000],
+        'test_note': 'exploratorio; el test completo comparte imágenes con lecciones previas',
+        'batch_size_fast': batch_size, 'seeds': seeds, 'mean': mean.flatten().cpu().tolist(),
+        'std': std.flatten().cpu().tolist(), 'amp_bfloat16': amp,
+        'whitening_seconds': whitening_seconds, 'warmup_seconds': warmup_seconds,
+        'warmup': 'dos forward y backward de lote completo, uno del lote parcial y evaluaciones de 1 y 6 vistas con datos ficticios',
+        'timing': 'sincronización CUDA; entrenamiento sin preparación; inferencia de validación por separado',
+        'source': 'https://github.com/KellerJordan/cifar10-airbench/blob/master/legacy/airbench94.py',
+        'differences': 'train/valid separados, normalización train y muestra de whitening estratificada, bfloat16, EMA de evaluación en vez de Lookahead, lote final incluido, sin compile; 100 pasos y lote 64 solo en corto'}, 'runs': []}
+    pair_only = os.environ.get('ORYON_ONLY_PAIR') == '1'
+    configs = ([('fast', True, f) for f in ('aleatorio', 'alternante')] if pair_only else
+               [('resnet18', False, 'aleatorio')] + [('fast', w, f) for w in (False, True) for f in ('aleatorio', 'alternante')])
+    for arch, white, flip in configs:
+        for seed in seeds:
+            model, run = train_one(arch, white, flip, seed, train_x, train_y, valid_x, valid_y, moments, mean, std)
+            if arch == 'fast' and white and flip == 'alternante' and seed == seeds[0] and run['failure'] is None:
+                views = six_views(model, test_x, mean, std)
+                run['test_raw_exploratory'] = summarize(views, test_y.cpu())
+                save_figure_data(moments, train_x, train_y, train_ids, test_x, test_y, test_ids, views)
+            result['runs'].append(run)
+            outpath.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+            print(json.dumps(run, ensure_ascii=False), flush=True)
+            del model
+            torch.cuda.empty_cache()
+
+
+if __name__ == '__main__':
+    main()
+```
+
+### Una idea y veinte semillas
+
+Como ejemplo de contraste, ejecuta la celda anterior con `ORYON_ONLY_PAIR=1` y `ORYON_STUDY_SEEDS=20`: compara dos políticas de volteo con PCA, emparejando las semillas. Para poner a prueba tu propia idea, formula antes la hipótesis y reemplaza de manera documentada la rama alternativa por tu modificación; conserva partición, presupuesto e inicialización, y adapta las etiquetas del análisis. No elijas la modificación consultando el test. La celda siguiente analiza el JSON indicado por `ORYON_FAST_CIFAR_OUTPUT`; por defecto usa los pares ya producidos por la celda anterior. La comparación de cinco semillas cortas sirve para verificar el análisis, no equivale al estudio completo de veinte.
+
+```python run runtime=local title="Diferencias emparejadas por semilla"
+"""Contraste emparejado de una hipótesis fijada antes de ver la validación.
+
+Primero ejecuta el laboratorio con ORYON_STUDY_SEEDS=20, ORYON_ONLY_PAIR=1 y
+ORYON_FAST_CIFAR_OUTPUT=m16-l11-study.json. Este programa lee ese JSON.
+"""
+import json
+import os
+from pathlib import Path
+import numpy as np
+from scipy import stats
+
+path = Path(os.environ.get('ORYON_FAST_CIFAR_OUTPUT', 'm16-l11-study.json'))
+result = json.loads(path.read_text(encoding='utf-8'))
+grouped = {'aleatorio': {}, 'alternante': {}}
+for run in result['runs']:
+    if run['arch'] == 'fast' and run['whitening'] and run['flip'] in grouped and run['failure'] is None:
+        grouped[run['flip']][run['seed']] = run['valid_raw']['one']
+left, right = grouped['aleatorio'], grouped['alternante']
+if set(left) != set(right) or len(left) < 2:
+    raise ValueError('Se requieren al menos dos semillas emparejadas completas')
+seeds = sorted(left)
+delta = np.array([right[s]-left[s] for s in seeds])
+n = len(delta)
+mean, sd = float(delta.mean()), float(delta.std(ddof=1))
+print('Semilla  alternante - aleatorio (exactitud de validación)')
+for seed, value in zip(seeds, delta):
+    print(seed, float(value))
+print('n =', n, 'media =', mean, 'desviación muestral =', sd)
+if sd > 0:
+    margin = stats.t.ppf(.975, n-1)*sd/np.sqrt(n)
+    test = stats.ttest_1samp(delta, 0.)
+    print('IC bilateral del 95 %:', (mean-margin, mean+margin), 'p bilateral:', float(test.pvalue))
+else:
+    print('Diferencias constantes: el contraste t habitual tiene error estándar cero.')
+print('Condicionado a esta partición de validación; no sustituye una evaluación final independiente.')
+```
+
+## Ejercicios
+
+<NumericExercise id="potencia-pareada" title="Cuántas parejas" difficulty={5} question="Con desviación de las diferencias emparejadas de 0.15 puntos, mejora de 0.1 puntos, prueba t bilateral al 5 % y potencia mínima 80 %, ¿cuántas parejas necesitas según la celda?" answer={20} rtol={0} hints={['Evalúa la potencia de la t no central para tamaños crecientes.', 'La desviación indicada pertenece a las diferencias, no a cada grupo por separado.']} solution="Con esas hipótesis, 20 parejas superan el 80 %; 19 no llegan. Una aproximación normal puede dar otro entero." />
+
+<Quiz id="tta-invariante" title="Una vista redundante" difficulty={4} question="Si un modelo es exactamente invariante a un volteo horizontal para una imagen y TTA promedia sus logits original y reflejado, ¿qué ocurre?" options={['El promedio coincide con cada uno de los dos logits.', 'El promedio necesariamente mejora la clasificación.', 'La varianza de cualquier modelo se hace cero en todas las imágenes.', 'El promedio cambia la etiqueta aunque los logits sean idénticos.']} answer={0} optionNotes={['Promediar dos vectores iguales devuelve ese mismo vector.', 'No cambia la predicción en este caso.', 'La hipótesis solo habla de este modelo, transformación e imagen.', 'Vectores iguales producen el mismo argmax.']} explanation="Una ganancia observada indica diferencias entre vistas bajo ese protocolo, pero no demuestra por sí sola una causa única." />
+
+<Quiz id="una-semilla" title="Una tabla que parece concluyente" difficulty={4} question="Una configuración supera a otra por 0.1 puntos en una sola semilla. ¿Qué conclusión está justificada?" options={['Es una observación que necesita más repeticiones y un protocolo de evaluación controlado.', 'La mejora media poblacional es exactamente 0.1 puntos.', 'La modificación mejora cualquier arquitectura.', 'No existe ninguna fuente de variación entre entrenamientos.']} answer={0} optionNotes={['La variación entre semillas y datos puede ser comparable con la diferencia observada.', 'Una observación no identifica la media con exactitud.', 'Cambiar arquitectura o receta puede alterar el efecto.', 'Inicialización, datos y operaciones aleatorias pueden introducir variación.']} explanation="Compara semillas emparejadas y presenta sus diferencias, sin usar el test repetidamente para ajustar decisiones." />
+
+<CodeExercise id="whitening-parches" title="Filtros PCA regularizados" difficulty={5} prompt="Implementa patch_whitening_weights(images, patch_size, eps). Recibe un array NumPy N×C×H×W y devuelve (filtros, media): filtros tiene forma (C·k²)×C×k×k y media forma C·k². Extrae todos los parches válidos de lado k, aplánalos en orden C,k,k, centra cada componente, calcula la covarianza con denominador número de parches y devuelve los filtros PCA W=diag((s+eps)^−1/2)Uᵀ. Exige eps positivo. El orden y signo de autovectores no están fijados." starter={`import numpy as np
+
+def patch_whitening_weights(images, patch_size, eps):
+    pass`} tests={`import numpy as np
+
+def patches(x,k):
+    n,c,h,w=x.shape
+    return np.array([x[i,:,r:r+k,col:col+k].reshape(-1)
+                     for i in range(n) for r in range(h-k+1) for col in range(w-k+1)])
+
+def test_covarianza():
+    x=np.random.default_rng(16).normal(size=(4,2,4,5))
+    k,eps=2,.03
+    filters,mean=patch_whitening_weights(x,k,eps)
+    p=patches(x,k)
+    assert filters.shape==(8,2,2,2) and mean.shape==(8,)
+    assert np.allclose(mean,p.mean(0))
+    cov=(p-mean).T@(p-mean)/len(p)
+    w=filters.reshape(8,8)
+    transformed=w@cov@w.T
+    assert np.allclose(transformed,np.diag(np.diag(transformed)),atol=1e-8)
+    eigen=np.linalg.eigvalsh(cov)
+    assert np.allclose(np.sort(np.diag(transformed)),np.sort(eigen/(eigen+eps)),atol=1e-8)
+    norms=np.sum(w*w,axis=1)
+    inferred=1/norms-eps
+    assert np.allclose(w@w.T,np.diag(norms),atol=1e-8)
+    assert np.allclose(w@cov,inferred[:,None]*w,atol=1e-8)
+
+def test_regularizacion():
+    x=np.ones((2,3,3,3))
+    weights,mean=patch_whitening_weights(x,2,.1)
+    assert np.isfinite(weights).all() and np.allclose(mean,1)
+    matrix=weights.reshape(12,12)
+    assert np.allclose(matrix@matrix.T,np.eye(12)/.1)
+    try:
+        patch_whitening_weights(x,2,0)
+        raise AssertionError('eps debe ser positivo')
+    except ValueError:
+        pass`} solution={`import numpy as np
+
+def patch_whitening_weights(images, patch_size, eps):
+    if eps <= 0:
+        raise ValueError('eps debe ser positivo')
+    n,c,h,w=images.shape
+    k=patch_size
+    windows=np.lib.stride_tricks.sliding_window_view(images,(k,k),axis=(2,3))
+    p=windows.transpose(0,2,3,1,4,5).reshape(-1,c*k*k)
+    mean=p.mean(axis=0)
+    centered=p-mean
+    cov=centered.T@centered/len(p)
+    values,vectors=np.linalg.eigh(cov)
+    values=np.maximum(values,0)
+    weights=(vectors.T/np.sqrt(values+eps)[:,None]).reshape(c*k*k,c,k,k)
+    return weights,mean`} />
+
+<CodeExercise id="tta-logits-probabilidades" title="Dos reglas para agregar vistas" runtime="local" difficulty={5} prompt="Implementa tta_predict(model, x, shifts, flip, average). Para cada par entero (dy,dx) en shifts, genera una vista con torch.roll en los dos últimos ejes y, si flip es True, añade su reflejo horizontal. Evalúa model en cada vista. Si average es 'logits', promedia logits; si es 'probabilidades', aplica softmax por clase antes de promediar. Rechaza shifts vacío o un valor average no admitido. La traslación circular es una convención explícita de este ejercicio." starter={`import torch
+
+def tta_predict(model, x, shifts, flip, average):
+    pass`} tests={`import torch
+
+class Toy(torch.nn.Module):
+    def forward(self,x):
+        s=x[:,0,0,0]
+        return torch.stack((s,-s),dim=1)
+
+def test_vistas():
+    x=torch.tensor([[[[0.,2.],[4.,6.]]]])
+    model=Toy()
+    shifts=[(0,0),(0,1)]
+    logits=tta_predict(model,x,shifts,False,'logits')
+    probs=tta_predict(model,x,shifts,False,'probabilidades')
+    raw=torch.stack((model(x),model(torch.roll(x,(0,1),(-2,-1)))))
+    assert torch.allclose(logits,raw.mean(0))
+    assert torch.allclose(probs,raw.softmax(-1).mean(0))
+    assert not torch.allclose(probs,logits.softmax(-1))
+
+def test_flip_y_errores():
+    x=torch.tensor([[[[0.,2.],[4.,6.]]]])
+    model=Toy()
+    expected=(model(x)+model(x.flip(-1)))/2
+    assert torch.allclose(tta_predict(model,x,[(0,0)],True,'logits'),expected)
+    batch=torch.cat((x,x+1),dim=0)
+    shifted=torch.roll(batch,(0,1),dims=(-2,-1))
+    raw=torch.stack([model(batch),model(batch.flip(-1)),model(shifted),model(shifted.flip(-1))])
+    assert torch.allclose(tta_predict(model,batch,[(0,0),(0,1)],True,'logits'),raw.mean(0))
+    assert torch.allclose(tta_predict(model,batch,[(0,0),(0,1)],True,'probabilidades'),raw.softmax(-1).mean(0))
+    for shifts,average in (([], 'logits'), ([(0,0)], 'otro')):
+        try:
+            tta_predict(model,x,shifts,False,average)
+            raise AssertionError('Se esperaba ValueError')
+        except ValueError:
+            pass`} solution={`import torch
+
+def tta_predict(model, x, shifts, flip, average):
+    if not shifts or average not in ('logits','probabilidades'):
+        raise ValueError('Vistas o modo inválidos')
+    outputs=[]
+    for dy,dx in shifts:
+        view=torch.roll(x,(dy,dx),dims=(-2,-1))
+        for image in (view,view.flip(-1)) if flip else (view,):
+            logits=model(image)
+            outputs.append(logits if average=='logits' else logits.softmax(dim=1))
+    return torch.stack(outputs).mean(0)`} />
+
+<KeyIdea>
+
+Un entrenamiento rápido es útil cuando sabes qué se ha medido. La arquitectura, la inicialización y la evaluación multicrop forman un protocolo completo; la evidencia sobre una mejora requiere comparaciones y semillas adecuadas.
+
+</KeyIdea>
+
+## Referencias
+
+- [Jordan, 94% on CIFAR-10 in 3.29 Seconds on a Single GPU](https://arxiv.org/abs/2404.00498).
+- [Implementación legacy de airbench94](https://github.com/KellerJordan/cifar10-airbench/blob/master/legacy/airbench94.py).
+- [He y colaboradores, Bag of Tricks for Image Classification](https://arxiv.org/abs/1812.01187).
+- [Wightman, Touvron y Jégou, ResNet Strikes Back](https://arxiv.org/abs/2110.00476).

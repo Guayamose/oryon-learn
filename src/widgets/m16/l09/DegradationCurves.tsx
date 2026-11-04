@@ -1,0 +1,25 @@
+import { useState } from 'react';
+import { Readout, Segmented, Widget, r2 } from '@/widgets/kit';
+
+type Family = 'ambas' | 'plana' | 'residual';
+const data = [
+  {depth:18,plana:27.94,residual:27.88},
+  {depth:34,plana:28.54,residual:25.03},
+];
+
+export default function DegradationCurves() {
+  const [family,setFamily]=useState<Family>('ambas');
+  const [depth,setDepth]=useState<18|34>(34);
+  const row=data.find(x=>x.depth===depth)!;
+  return <Widget layout="bottom" hint="Compara arquitecturas de 18 y 34 capas en la evaluación publicada." onReset={()=>{setFamily('ambas');setDepth(34);}}
+    controls={<><Segmented<Family> label="Familia" value={family} onChange={setFamily} options={[{value:'ambas',label:'Ambas'},{value:'plana',label:'Plana'},{value:'residual',label:'Residual'}]}/><Segmented<18|34> label="Capas seleccionadas" value={depth} onChange={setDepth} options={[{value:18,label:'18'},{value:34,label:'34'}]}/></>}
+    readouts={<><Readout label="Error top-1 plano" value={`${row.plana} %`} emphasis/><Readout label="Error top-1 residual" value={`${row.residual} %`}/><Readout label="Diferencia plana menos residual" value={`${r2(row.plana-row.residual)} puntos`}/></>}>
+    <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>ImageNet, validación de diez recortes y atajo A. Son errores de validación de la tabla 2, no curvas de entrenamiento ni una medición propia.</p>
+    <svg viewBox="0 0 500 220" role="img" aria-label="Error de validación para redes planas y residuales de 18 y 34 capas" style={{width:'100%',height:'auto',maxHeight:260}}>
+      {[20,25,30].map(v=><g key={v}><line x1="70" x2="455" y1={180-(v-20)*14} y2={180-(v-20)*14} stroke="var(--line)"/><text x="58" y={185-(v-20)*14} textAnchor="end" fill="var(--ink-2)" fontSize="17">{v}%</text></g>)}
+      {(['plana','residual'] as const).filter(k=>family==='ambas'||family===k).map((key,i)=><g key={key}><polyline points={data.map((v,j)=>`${145+j*240},${180-(v[key]-20)*14}`).join(' ')} fill="none" stroke={key==='plana'?'var(--viz-1)':'var(--viz-2)'} strokeWidth="4"/>{data.map((v,j)=><circle key={v.depth} cx={145+j*240} cy={180-(v[key]-20)*14} r={v.depth===depth?7:5} fill={key==='plana'?'var(--viz-1)':'var(--viz-2)'}/>)}<text x={190+i*100} y="216" fill={key==='plana'?'var(--viz-1)':'var(--viz-2)'} fontSize="17">{key==='plana'?'Plana':'Residual'}</text></g>)}
+      <text x="145" y="198" textAnchor="middle" fill="var(--ink-2)" fontSize="17">18</text><text x="385" y="198" textAnchor="middle" fill="var(--ink-2)" fontSize="17">34</text>
+    </svg>
+    <p style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Fuente: He y colaboradores, <a href="https://arxiv.org/abs/1512.03385">Deep Residual Learning</a>, tabla 2. La figura 1 del mismo artículo muestra en CIFAR que la red plana más profunda también tiene mayor error de entrenamiento; esta gráfica por sí sola no demuestra ese hecho.</p>
+  </Widget>;
+}

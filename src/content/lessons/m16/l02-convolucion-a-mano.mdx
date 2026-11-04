@@ -1,0 +1,631 @@
+---
+lesson: m16-l02
+status: completa
+---
+
+import ConvArithmeticPlayground from '../../../widgets/m16/l02/ConvArithmeticPlayground';
+import MultichannelConv3D from '../../../widgets/m16/l02/MultichannelConv3D';
+import Im2colUnroll from '../../../widgets/m16/l02/Im2colUnroll';
+import ToeplitzMatrixView from '../../../widgets/m16/l02/ToeplitzMatrixView';
+
+Una imagen de 224×224 con tres canales tiene 150 528 entradas. Una neurona densa que las mire todas aprende un peso por entrada; una capa local puede aprender la misma plantilla pequeña y aplicarla en cada posición. Esa reutilización cambia la estructura del problema: no significa que la capa ignore los canales, ni que todas las posiciones produzcan el mismo valor.
+
+En la <Ref to="m16.linear-image-filtering">lección anterior</Ref> aplicaste filtros elegidos a mano. Ahora sus coeficientes son parámetros aprendidos y cada filtro atraviesa todos los canales de entrada. Sigue una ventana desde el origen de la entrada hasta su salida y pregunta qué ocurre cuando no cabe otra ventana completa.
+
+<Figure title="Desliza y cuenta" interactive caption="Selecciona una salida y observa las muestras reales y las posiciones de padding que usa. El resto indica el espacio tras la última ventana completa, no una salida fraccionaria.">
+  <ConvArithmeticPlayground client:visible />
+</Figure>
+
+## La operación y sus canales
+
+Una <Concept id="m16.discrete-convolution-2d">convolución discreta</Concept> matemática invierte el núcleo respecto a la correlación. Las capas de aprendizaje llamadas convolucionales suelen implementar correlación cruzada sin esa inversión. Para pesos libres ambas parametrizaciones describen la misma familia de funciones al invertir los pesos espaciales, pero al portar un núcleo fijado el signo y la orientación sí importan.
+
+Con entrada real $X\in\mathbb R^{N\times C_{\mathrm{in}}\times H\times W}$, pesos $K\in\mathbb R^{C_{\mathrm{out}}\times C_{\mathrm{in}}\times k_H\times k_W}$ y padding cero, una <Concept id="m16.multichannel-convolution-layer">capa multicanal</Concept> sin grupos calcula
+
+$$
+Y_{n,o,i,j}=b_o+\sum_{c=0}^{C_{\mathrm{in}}-1}\sum_{a=0}^{k_H-1}\sum_{q=0}^{k_W-1}
+K_{o,c,a,q}\,\widetilde X_{n,c,\,is_H+ad_H,\,js_W+qd_W}.
+$$
+
+$\widetilde X$ incluye el padding y los índices se expresan en ese tensor extendido. El filtro $o$ tiene $C_{\mathrm{in}}k_Hk_W$ coeficientes; suma sus respuestas sobre canales y produce un solo mapa. Otro filtro aprende otros coeficientes y produce otro mapa. $b_o$ es único por canal de salida y se comparte entre posiciones. El lote no aumenta el número de parámetros.
+
+<Figure title="Un filtro atraviesa los canales" interactive caption="Descompón una salida en contribuciones por canal y observa el mapa que produce cada filtro.">
+  <MultichannelConv3D client:visible />
+</Figure>
+
+Con $G$ grupos, ambos números de canales deben ser divisibles por $G$; cada filtro solo ve los $C_{\mathrm{in}}/G$ canales de su grupo. Por tanto los pesos tienen forma $(C_{\mathrm{out}},C_{\mathrm{in}}/G,k_H,k_W)$ y hay $C_{\mathrm{out}}(C_{\mathrm{in}}/G)k_Hk_W$ pesos, más $C_{\mathrm{out}}$ sesgos si se usan. Agrupar restringe las conexiones; no crea un sesgo por píxel. La [documentación de PyTorch](https://docs.pytorch.org/docs/2.15/generated/torch.nn.functional.conv2d.html) declara estas formas y restricciones.
+
+## Geometría: padding, paso y dilatación
+
+En un eje de longitud $L$, con kernel de longitud $k$, paso $s\ge1$, dilatación $d\ge1$ y padding entero no negativo $p_{\mathrm{izq}},p_{\mathrm{der}}$, el núcleo efectivo ocupa
+
+$$
+k_{\mathrm{ef}}=d(k-1)+1,\qquad
+L_{\mathrm{out}}=\left\lfloor\frac{L+p_{\mathrm{izq}}+p_{\mathrm{der}}-k_{\mathrm{ef}}}{s}\right\rfloor+1.
+$$
+
+La <Concept id="m16.convolution-shape-arithmetic">aritmética de forma</Concept> se aplica por separado a altura y anchura. El primer origen es cero en el tensor extendido; el último debe satisfacer $js+k_{\mathrm{ef}}\le L+p_{\mathrm{izq}}+p_{\mathrm{der}}$. Si el núcleo efectivo no cabe, el caso se rechaza. El suelo descarta el resto: con $L=7$, $k=3$, $s=3$ y padding cero hay dos ventanas, con orígenes 0 y 3, y el índice 6 queda sin usar. La salida siempre tiene tamaño entero.
+
+La <Concept id="m16.dilated-convolution">dilatación</Concept> separa las muestras que toca el filtro: $k=3,d=2$ mira desplazamientos 0, 2 y 4. Alcanza cinco posiciones pero sigue teniendo tres pesos por canal, no cinco. El paso mueve el origen entre salidas y puede dejar entradas sin mirar. Padding *valid* significa no añadir elementos; *same* requiere declarar la convención. Una definición útil toma $L_{\mathrm{out}}=\lceil L/s\rceil$ y añade
+
+$$
+P=\max\!\left(0,(\lceil L/s\rceil-1)s+k_{\mathrm{ef}}-L\right)
+$$
+
+ceros en total. Si $P$ es impar, decide qué lado recibe el sobrante. En `torch.nn.functional.conv2d`, `padding='same'` admite únicamente `stride=1`; con otro paso hay que añadir el padding deseado explícitamente. La [guía de Dumoulin y Visin](https://arxiv.org/abs/1603.07285) desarrolla las distintas relaciones y diagramas.
+
+## Cálculo directo y cuentas
+
+Para cada muestra, canal de salida y posición, acumula productos sobre canales de entrada y las dos coordenadas del filtro. Son siete índices en la versión explícita: lote, canal de salida, fila y columna de salida, canal de entrada, fila y columna del kernel. Si se cuentan todas las posiciones, incluidos los ceros del padding, el número de multiplicaciones es
+
+$$N H_{\mathrm{out}}W_{\mathrm{out}} C_{\mathrm{out}}(C_{\mathrm{in}}/G)k_Hk_W.$$
+
+Usaremos la convención de dos FLOPs por multiplicación y acumulación: duplica esa cifra y cuenta los sesgos aparte. Una implementación puede omitir multiplicaciones por cero o usar otro algoritmo; la fórmula describe trabajo directo nominal, no tiempo medido. Por ejemplo, la entrada RGB 224×224 del principio tiene $3\cdot224^2=150\,528$ muestras. Una neurona densa sobre ella requiere otros tantos pesos, mientras que un filtro local sin grupos usa $3k_Hk_W$ y los comparte en el espacio.
+
+## Ventanas como columnas y GEMM
+
+En <Concept id="m16.im2col">im2col</Concept>, cada columna contiene la ventana completa de todos los canales en un orden fijo. Si $P=H_{\mathrm{out}}W_{\mathrm{out}}$ y $D=C_{\mathrm{in}}k_Hk_W$, para un ejemplo las columnas forman $A\in\mathbb R^{D\times P}$ y los filtros aplanados $B\in\mathbb R^{C_{\mathrm{out}}\times D}$. Entonces $BA$ da todas las salidas y después se suma el sesgo. Para un lote se apilan las columnas o se efectúa un producto por muestra. Con grupos, divide el producto por grupo y respeta el orden de canales.
+
+<Figure title="Ventanas que se convierten en columnas" interactive caption="Sigue una ventana a su columna y comprueba sus productos con los filtros.">
+  <Im2colUnroll client:visible />
+</Figure>
+
+Hay un precio: ventanas vecinas repiten valores. Materializar todas las columnas ocupa $NDP$ elementos adicionales, sin contar entrada, padding, pesos ni salida; multiplica por el tamaño del dtype. `sliding_window_view` de NumPy devuelve una vista de ventanas solapadas, pero una transposición seguida de `reshape` para GEMM puede necesitar una copia. Comprueba `np.shares_memory` para la forma concreta: no basta con que el primer paso sea una vista. La [documentación de NumPy](https://numpy.org/doc/stable/reference/generated/numpy.lib.stride_tricks.sliding_window_view.html) explica el solapamiento.
+
+La guía de [NVIDIA](https://docs.nvidia.com/deeplearning/performance/dl-performance-convolutional/index.html) describe GEMM implícito y algoritmos transformados, incluidos FFT y Winograd. La matriz del GEMM implícito puede ser virtual, sin materializar todas sus columnas. En el algoritmo $F(2\times2,3\times3)$, [Lavin y Gray](https://arxiv.org/abs/1509.09308) cuentan 16 multiplicaciones para cuatro salidas frente a 36 directas. Es una comparación de multiplicaciones del núcleo del algoritmo, no una garantía de que el tiempo total sea 2,25 veces menor: transformaciones, sumas, memoria y precisión también cuentan.
+
+## La misma operación como matriz estructurada
+
+Fija el tamaño de entrada y aplánala como vector $x$. Para un solo canal y sin sesgo existe una matriz $A$ tal que $y=Ax$: cada fila selecciona una ventana y coloca los coeficientes del núcleo donde corresponden. Las entradas no conectadas son ceros; los mismos pesos reaparecen en varias filas. El sesgo añade un vector y convierte la aplicación en afín, no lineal.
+
+<Figure title="Pesos compartidos dentro de una matriz" interactive caption="Cambia un coeficiente y observa todas sus copias; compara la extensión con ceros y la periódica.">
+  <ToeplitzMatrixView client:visible />
+</Figure>
+
+En una correlación 1D de paso uno con extensión cero, la matriz es Toeplitz: las diagonales repiten desplazamientos. En 2D y con orden espacial compatible se obtiene una matriz de bloques Toeplitz cuyos bloques son Toeplitz. La selección de filas para `stride>1` no conserva necesariamente esa forma simple. Con extensión circular, igual tamaño de entrada y salida y paso uno, el caso 1D es circulante; en 2D aparecen bloques circulantes de bloques circulantes. Si varios desplazamientos del núcleo coinciden módulo el tamaño, sus coeficientes se suman.
+
+La <Concept id="m16.convolution-as-structured-matrix">matriz estructurada</Concept> muestra exactamente dónde se comparten parámetros, aunque construirla para imágenes grandes suele ser impráctico. Una capa densa que produzca las mismas salidas permite conexiones distintas para cada posición y, para imágenes y mapas de varias posiciones, suele tener muchos más parámetros. No impone la estructura compartida y dispersa de una convolución; en casos particulares, como un único parche que cubre toda la entrada, esa diferencia puede desaparecer. La DFT diagonaliza el caso circular: la convención de correlación requiere invertir el índice de frecuencia, como demostrarás abajo.
+
+## Una dimensión, dos y tres
+
+La <Concept id="m16.convolution-dimensionality">dimensionalidad</Concept> cuenta los ejes que recorre el kernel, no los canales ni el lote. En 1D una secuencia tiene forma $(N,C,L)$ y pesos $(C_{\mathrm{out}},C_{\mathrm{in}}/G,k)$; en 2D se añade altura y anchura; en 3D se recorren tres ejes, por ejemplo tiempo, altura y anchura de un vídeo o tres ejes de un volumen. `Conv1d`, `Conv2d` y `Conv3d` mantienen por separado lote y canales. El campo efectivo y la cuenta de salidas se aplican independientemente por eje.
+
+## Laboratorio: tres implementaciones
+
+Implementa correlación con bucles, ventanas y una matriz explícita. Comprueba valores, formas y el sesgo con núcleos asimétricos, paso y dilatación, además de casos agrupados cuando el contrato lo admita. Los tamaños son pequeños para poder inspeccionar los resultados en el navegador. El orden de ejecución de estas celdas importa.
+
+```python run title="Definir la correlación"
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+def _pair(value, name, minimum):
+    values = (value, value) if isinstance(value, (int, np.integer)) else tuple(value)
+    if (len(values) != 2 or any(not isinstance(v, (int, np.integer)) or isinstance(v, (bool, np.bool_))
+                                or v < minimum for v in values)):
+        raise ValueError(name + ' debe contener dos enteros válidos')
+    return tuple(int(v) for v in values)
+
+def _validate(x, weights, bias, stride, padding, dilation, groups):
+    x, weights = np.asarray(x, dtype=float), np.asarray(weights, dtype=float)
+    if x.ndim != 4 or weights.ndim != 4 or not x.size or not weights.size:
+        raise ValueError('Se esperan X NCHW y pesos OIHW no vacíos')
+    if not np.isfinite(x).all() or not np.isfinite(weights).all():
+        raise ValueError('Datos y pesos deben ser finitos')
+    if not isinstance(groups, (int, np.integer)) or isinstance(groups, (bool, np.bool_)) or groups < 1:
+        raise ValueError('groups debe ser un entero positivo')
+    n, cin, h, w = x.shape
+    cout, cgroup, kh, kw = weights.shape
+    if cin % groups or cout % groups or cgroup != cin//groups:
+        raise ValueError('Canales incompatibles con los grupos')
+    if bias is None:
+        bias = np.zeros(cout)
+    bias = np.asarray(bias, dtype=float)
+    if bias.shape != (cout,) or not np.isfinite(bias).all():
+        raise ValueError('Sesgo inválido')
+    sh, sw = _pair(stride, 'stride', 1)
+    ph, pw = _pair(padding, 'padding', 0)
+    dh, dw = _pair(dilation, 'dilation', 1)
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    oh, ow = (h+2*ph-effh)//sh+1, (w+2*pw-effw)//sw+1
+    if oh <= 0 or ow <= 0:
+        raise ValueError('El núcleo efectivo no cabe en la entrada extendida')
+    return x, weights, bias, (sh,sw), (ph,pw), (dh,dw), (oh,ow), int(groups)
+
+def conv2d_naive(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, _, _ = x.shape
+    cout, cg, kh, kw = w.shape
+    padded = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    out = np.empty((n,cout,oh,ow))
+    for batch in range(n):
+        for oc in range(cout):
+            group = oc//(cout//groups)
+            for i in range(oh):
+                for j in range(ow):
+                    total = b[oc]
+                    for c in range(cg):
+                        for r in range(kh):
+                            for s in range(kw):
+                                total += w[oc,c,r,s]*padded[batch,group*cg+c,i*sh+r*dh,j*sw+s*dw]
+                    out[batch,oc,i,j] = total
+    return out
+
+def conv2d_im2col(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1, details=False):
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, _, _ = x.shape
+    cout, cg, kh, kw = w.shape
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    padded = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    view = sliding_window_view(padded, (effh,effw), axis=(2,3))
+    view = view[:,:,::sh,::sw,::dh,::dw][:,:,:oh,:ow,:kh,:kw]
+    patches = view.reshape(n,groups,cg,oh,ow,kh,kw).transpose(0,1,3,4,2,5,6)
+    columns = np.ascontiguousarray(patches).reshape(n,groups,oh*ow,cg*kh*kw)
+    filters = w.reshape(groups,cout//groups,cg*kh*kw)
+    out = np.einsum('ngpd,god->ngop', columns, filters, optimize=False).reshape(n,cout,oh,ow)
+    out += b[None,:,None,None]
+    if details:
+        return out, {'shape': columns.shape, 'bytes': columns.nbytes,
+                     'windows_share_padded': bool(np.shares_memory(view,padded)),
+                     'columns_share_padded': bool(np.shares_memory(columns,padded))}
+    return out
+
+print('Conv2D: correlación NCHW, padding cero, pesos OIHW, grupos y sesgo por canal.')
+```
+
+```python run title="Contrastar bucles y columnas"
+from time import perf_counter
+rng = np.random.default_rng(16002)
+configs = [
+    # N, Cin, H, W, Cout, kH, kW, stride, padding, dilation, groups
+    (1,2,5,6,3,3,2,(1,1),(0,0),(1,1),1),
+    (2,4,8,7,6,2,3,(2,1),(1,2),(2,1),2),
+    (1,3,7,9,3,3,2,(2,3),(2,1),(2,2),3),
+]
+for n,ci,h,w,co,kh,kw,stride,padding,dilation,groups in configs:
+    x = rng.normal(size=(n,ci,h,w))
+    weight = rng.normal(size=(co,ci//groups,kh,kw))
+    bias = rng.normal(size=co)
+    t0=perf_counter(); naive=conv2d_naive(x,weight,bias,stride,padding,dilation,groups); t1=perf_counter()
+    fast, info=conv2d_im2col(x,weight,bias,stride,padding,dilation,groups,details=True); t2=perf_counter()
+    err=np.max(np.abs(naive-fast))
+    assert np.allclose(naive,fast,atol=1e-11,rtol=1e-11)
+    print('Caso:',(n,ci,h,w,co,kh,kw,stride,padding,dilation,groups),'salida:',naive.shape,'error:',err)
+    print('Columnas:',info,'tiempos de esta ejecución, bucles y columnas:',t1-t0,t2-t1)
+
+x=np.arange(1,10,dtype=float).reshape(1,1,3,3)
+k=np.array([[1.,0.],[0.,-1.]]).reshape(1,1,2,2)
+assert np.array_equal(conv2d_naive(x,k),np.full((1,1,2,2),-4.))
+print('Núcleo antisimétrico sin invertir y ejemplo manual: correctos.')
+
+noncontig=rng.normal(size=(1,2,6,8))[:,:,::-1,::2]
+assert not noncontig.flags.c_contiguous
+w=rng.normal(size=(3,2,3,2))
+assert np.allclose(conv2d_naive(noncontig,w,padding=1),conv2d_im2col(noncontig,w,padding=1))
+for kwargs in ({'stride':0},{'dilation':(1,0)},{'padding':-1},{'groups':3}):
+    try:
+        conv2d_naive(noncontig,w,**kwargs)
+        raise AssertionError('Configuración inválida aceptada')
+    except ValueError:
+        pass
+try:
+    conv2d_naive(np.ones((1,1,1,1)),np.ones((1,1,3,3)))
+    raise AssertionError('Núcleo excesivo aceptado')
+except ValueError:
+    pass
+print('Entrada no contigua y configuraciones inválidas: correctas.')
+```
+
+```python run title="Construir la matriz explícita"
+def conv2d_matrix(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    """Construye matriz lineal explícita y suma aparte un sesgo por salida."""
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, height, width = x.shape
+    cout, cg, kh, kw = w.shape
+    rows, cols = cout*oh*ow, cin*height*width
+    if rows*cols > 2_000_000:
+        raise ValueError('Ejemplo demasiado grande para construir la matriz explícita')
+    A = np.zeros((rows,cols))
+    for oc in range(cout):
+        group=oc//(cout//groups)
+        for i in range(oh):
+            for j in range(ow):
+                row=(oc*oh+i)*ow+j
+                for c in range(cg):
+                    channel=group*cg+c
+                    for r in range(kh):
+                        y=i*sh+r*dh-ph
+                        for s in range(kw):
+                            z=j*sw+s*dw-pw
+                            if 0<=y<height and 0<=z<width:
+                                A[row,(channel*height+y)*width+z] += w[oc,c,r,s]
+    y=(x.reshape(n,-1)@A.T).reshape(n,cout,oh,ow)+b[None,:,None,None]
+    return y, A
+
+x=rng.normal(size=(2,4,4,5)); weight=rng.normal(size=(6,2,2,3)); bias=rng.normal(size=6)
+actual, matrix=conv2d_matrix(x,weight,bias,stride=(1,2),padding=(1,0),dilation=(2,1),groups=2)
+expected=conv2d_naive(x,weight,bias,stride=(1,2),padding=(1,0),dilation=(2,1),groups=2)
+assert np.allclose(actual,expected,atol=1e-11)
+print('Matriz:',matrix.shape,'elementos no nulos:',np.count_nonzero(matrix),
+      'error frente a bucles:',np.max(np.abs(actual-expected)))
+print('La matriz representa la parte lineal; el sesgo se añade después.')
+```
+
+```python run title="Extender a una y tres dimensiones"
+def conv_nd(x, weights, bias=None, stride=1, padding=0, dilation=1):
+    """Correlación directa N,C,*ejes; grupos=1, hasta 3 ejes espaciales."""
+    x,w=np.asarray(x,dtype=float),np.asarray(weights,dtype=float)
+    dims=x.ndim-2
+    if dims not in (1,2,3) or w.ndim != x.ndim or not x.size or not w.size or x.shape[1]!=w.shape[1]:
+        raise ValueError('Formas o dimensionalidad inválidas')
+    if not np.isfinite(x).all() or not np.isfinite(w).all():
+        raise ValueError('Valores no finitos')
+    def to_tuple(v,minimum):
+        result=(v,)*dims if isinstance(v,(int,np.integer)) else tuple(v)
+        if len(result)!=dims or any(not isinstance(k,(int,np.integer)) or isinstance(k,(bool,np.bool_)) or k<minimum for k in result):
+            raise ValueError('Parámetro espacial inválido')
+        return tuple(int(k) for k in result)
+    st=to_tuple(stride,1); pa=to_tuple(padding,0); di=to_tuple(dilation,1)
+    cout,cin=w.shape[:2]
+    b=np.zeros(cout) if bias is None else np.asarray(bias,dtype=float)
+    if b.shape != (cout,) or not np.isfinite(b).all(): raise ValueError('Sesgo inválido')
+    outshape=tuple((L+2*p-d*(k-1)-1)//s+1 for L,k,s,p,d in zip(x.shape[2:],w.shape[2:],st,pa,di))
+    if any(o<=0 for o in outshape): raise ValueError('Núcleo efectivo demasiado grande')
+    padded=np.pad(x,((0,0),(0,0),*((p,p) for p in pa)))
+    out=np.empty((x.shape[0],cout,*outshape))
+    for batch in range(x.shape[0]):
+        for oc in range(cout):
+            for pos in np.ndindex(*outshape):
+                total=b[oc]
+                for c in range(cin):
+                    for offset in np.ndindex(*w.shape[2:]):
+                        src=tuple(pos[i]*st[i]+offset[i]*di[i] for i in range(dims))
+                        total+=w[(oc,c,*offset)]*padded[(batch,c,*src)]
+                out[(batch,oc,*pos)]=total
+    return out
+
+seq=np.arange(8,dtype=float).reshape(1,1,8)
+kernel=np.array([1.,2.,3.]).reshape(1,1,3)
+print('Ejemplo 1D con stride 2, padding 1 y dilatación 2:',conv_nd(seq,kernel,stride=2,padding=1,dilation=2))
+volume=np.arange(27,dtype=float).reshape(1,1,3,3,3)
+out3=conv_nd(volume,np.ones((1,1,2,2,2)))
+assert out3.shape == (1,1,2,2,2) and out3[0,0,0,0,0] == 52
+print('Ejemplo 3D:',out3.shape,'primera salida:',out3[0,0,0,0,0])
+smallx=rng.normal(size=(1,2,4,5)); smallw=rng.normal(size=(3,2,2,3))
+assert np.allclose(conv_nd(smallx,smallw,padding=(1,0)),conv2d_naive(smallx,smallw,padding=(1,0)))
+print('La versión dimensional y la 2D coinciden en un ejemplo.')
+```
+
+## Laboratorio local: PyTorch y GPU
+
+Compara las mismas entradas y pesos con `F.conv2d` en CPU y GPU, incluyendo un caso con grupos, paso y dilatación. Primero comprueba igualdad con tolerancias apropiadas; después mide. Calienta antes de cronometrar y sincroniza CUDA alrededor de cada región medida. Compara configuraciones emparejadas con `cudnn.benchmark` activado y desactivado y con almacenamiento contiguo o `channels_last`; este último cambia los strides físicos, no la forma lógica NCHW. Registra dispositivo, versiones y precisión. Los resultados dependen de la forma, hardware, backend y carga compartida: no infieras el algoritmo elegido ni extrapoles un ganador universal.
+
+```python run runtime=local title="Paridad y mediciones locales"
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+def _pair(value, name, minimum):
+    values = (value, value) if isinstance(value, (int, np.integer)) else tuple(value)
+    if (len(values) != 2 or any(not isinstance(v, (int, np.integer)) or isinstance(v, (bool, np.bool_))
+                                or v < minimum for v in values)):
+        raise ValueError(name + ' debe contener dos enteros válidos')
+    return tuple(int(v) for v in values)
+
+def _validate(x, weights, bias, stride, padding, dilation, groups):
+    x, weights = np.asarray(x, dtype=float), np.asarray(weights, dtype=float)
+    if x.ndim != 4 or weights.ndim != 4 or not x.size or not weights.size:
+        raise ValueError('Se esperan X NCHW y pesos OIHW no vacíos')
+    if not np.isfinite(x).all() or not np.isfinite(weights).all():
+        raise ValueError('Datos y pesos deben ser finitos')
+    if not isinstance(groups, (int, np.integer)) or isinstance(groups, (bool, np.bool_)) or groups < 1:
+        raise ValueError('groups debe ser un entero positivo')
+    n, cin, h, w = x.shape
+    cout, cgroup, kh, kw = weights.shape
+    if cin % groups or cout % groups or cgroup != cin//groups:
+        raise ValueError('Canales incompatibles con los grupos')
+    if bias is None:
+        bias = np.zeros(cout)
+    bias = np.asarray(bias, dtype=float)
+    if bias.shape != (cout,) or not np.isfinite(bias).all():
+        raise ValueError('Sesgo inválido')
+    sh, sw = _pair(stride, 'stride', 1)
+    ph, pw = _pair(padding, 'padding', 0)
+    dh, dw = _pair(dilation, 'dilation', 1)
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    oh, ow = (h+2*ph-effh)//sh+1, (w+2*pw-effw)//sw+1
+    if oh <= 0 or ow <= 0:
+        raise ValueError('El núcleo efectivo no cabe en la entrada extendida')
+    return x, weights, bias, (sh,sw), (ph,pw), (dh,dw), (oh,ow), int(groups)
+
+def conv2d_naive(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1):
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, _, _ = x.shape
+    cout, cg, kh, kw = w.shape
+    padded = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    out = np.empty((n,cout,oh,ow))
+    for batch in range(n):
+        for oc in range(cout):
+            group = oc//(cout//groups)
+            for i in range(oh):
+                for j in range(ow):
+                    total = b[oc]
+                    for c in range(cg):
+                        for r in range(kh):
+                            for s in range(kw):
+                                total += w[oc,c,r,s]*padded[batch,group*cg+c,i*sh+r*dh,j*sw+s*dw]
+                    out[batch,oc,i,j] = total
+    return out
+
+def conv2d_im2col(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1, details=False):
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, _, _ = x.shape
+    cout, cg, kh, kw = w.shape
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    padded = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    view = sliding_window_view(padded, (effh,effw), axis=(2,3))
+    view = view[:,:,::sh,::sw,::dh,::dw][:,:,:oh,:ow,:kh,:kw]
+    patches = view.reshape(n,groups,cg,oh,ow,kh,kw).transpose(0,1,3,4,2,5,6)
+    columns = np.ascontiguousarray(patches).reshape(n,groups,oh*ow,cg*kh*kw)
+    filters = w.reshape(groups,cout//groups,cg*kh*kw)
+    out = np.einsum('ngpd,god->ngop', columns, filters, optimize=False).reshape(n,cout,oh,ow)
+    out += b[None,:,None,None]
+    if details:
+        return out, {'shape': columns.shape, 'bytes': columns.nbytes,
+                     'windows_share_padded': bool(np.shares_memory(view,padded)),
+                     'columns_share_padded': bool(np.shares_memory(columns,padded))}
+    return out
+
+print('Conv2D: correlación NCHW, padding cero, pesos OIHW, grupos y sesgo por canal.')
+
+def conv_nd(x, weights, bias=None, stride=1, padding=0, dilation=1):
+    """Correlación directa N,C,*ejes; grupos=1, hasta 3 ejes espaciales."""
+    x,w=np.asarray(x,dtype=float),np.asarray(weights,dtype=float)
+    dims=x.ndim-2
+    if dims not in (1,2,3) or w.ndim != x.ndim or not x.size or not w.size or x.shape[1]!=w.shape[1]:
+        raise ValueError('Formas o dimensionalidad inválidas')
+    if not np.isfinite(x).all() or not np.isfinite(w).all():
+        raise ValueError('Valores no finitos')
+    def to_tuple(v,minimum):
+        result=(v,)*dims if isinstance(v,(int,np.integer)) else tuple(v)
+        if len(result)!=dims or any(not isinstance(k,(int,np.integer)) or isinstance(k,(bool,np.bool_)) or k<minimum for k in result):
+            raise ValueError('Parámetro espacial inválido')
+        return tuple(int(k) for k in result)
+    st=to_tuple(stride,1); pa=to_tuple(padding,0); di=to_tuple(dilation,1)
+    cout,cin=w.shape[:2]
+    b=np.zeros(cout) if bias is None else np.asarray(bias,dtype=float)
+    if b.shape != (cout,) or not np.isfinite(b).all(): raise ValueError('Sesgo inválido')
+    outshape=tuple((L+2*p-d*(k-1)-1)//s+1 for L,k,s,p,d in zip(x.shape[2:],w.shape[2:],st,pa,di))
+    if any(o<=0 for o in outshape): raise ValueError('Núcleo efectivo demasiado grande')
+    padded=np.pad(x,((0,0),(0,0),*((p,p) for p in pa)))
+    out=np.empty((x.shape[0],cout,*outshape))
+    for batch in range(x.shape[0]):
+        for oc in range(cout):
+            for pos in np.ndindex(*outshape):
+                total=b[oc]
+                for c in range(cin):
+                    for offset in np.ndindex(*w.shape[2:]):
+                        src=tuple(pos[i]*st[i]+offset[i]*di[i] for i in range(dims))
+                        total+=w[(oc,c,*offset)]*padded[(batch,c,*src)]
+                out[(batch,oc,*pos)]=total
+    return out
+
+import json
+import os
+import statistics
+import time
+from pathlib import Path
+import torch
+from torch.nn import functional as F
+
+torch.set_num_threads(1)
+torch.manual_seed(16002)
+SHORT = os.getenv('ORYON_VERIFY_SHORT') == '1'
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+OUTPUT = Path(os.getenv('ORYON_CONV_OUTPUT', 'conv-comparison.json'))
+random = np.random.default_rng(16002)
+configs = [
+    (1,2,5,6,3,3,2,(1,1),(0,0),(1,1),1),
+    (2,4,8,7,6,2,3,(2,1),(1,2),(2,1),2),
+    (1,3,7,9,3,3,2,(2,3),(2,1),(2,2),3),
+]
+errors = []
+for n,ci,h,w,co,kh,kw,stride,padding,dilation,groups in configs:
+    x=random.normal(size=(n,ci,h,w))
+    weight=random.normal(size=(co,ci//groups,kh,kw))
+    bias=random.normal(size=co)
+    direct=conv2d_naive(x,weight,bias,stride,padding,dilation,groups)
+    cols=conv2d_im2col(x,weight,bias,stride,padding,dilation,groups)
+    cpu=F.conv2d(torch.from_numpy(x),torch.from_numpy(weight),torch.from_numpy(bias),
+                 stride,padding,dilation,groups).numpy()
+    result={'groups':groups,'shape':list(direct.shape),
+            'numpy_max_error':float(np.max(np.abs(cols-direct))),
+            'torch_cpu_max_error':float(np.max(np.abs(cpu-direct)))}
+    assert np.allclose(direct,cols,rtol=1e-10,atol=1e-10)
+    assert np.allclose(direct,cpu,rtol=1e-10,atol=1e-10)
+    if DEVICE.type=='cuda':
+        gpu=F.conv2d(torch.from_numpy(x).to(DEVICE),torch.from_numpy(weight).to(DEVICE),
+                      torch.from_numpy(bias).to(DEVICE),stride,padding,dilation,groups).cpu().numpy()
+        result['torch_gpu_max_error']=float(np.max(np.abs(gpu-direct)))
+        assert np.allclose(direct,gpu,rtol=1e-9,atol=1e-9)
+    errors.append(result)
+    print('Paridad:',result,flush=True)
+
+for dims in (1,3):
+    shape=(1,2,8) if dims==1 else (1,2,4,5,6)
+    kernel=(3,) if dims==1 else (2,3,2)
+    x=random.normal(size=shape)
+    weight=random.normal(size=(3,2,*kernel))
+    ours=conv_nd(x,weight,stride=2,padding=1,dilation=1)
+    fun=F.conv1d if dims==1 else F.conv3d
+    theirs=fun(torch.from_numpy(x),torch.from_numpy(weight),stride=2,padding=1).numpy()
+    err=float(np.max(np.abs(ours-theirs)))
+    assert np.allclose(ours,theirs,rtol=1e-10,atol=1e-10)
+    print('Paridad dimensional:',dims,'error máximo:',err,flush=True)
+    errors.append({'dimensions':dims,'torch_cpu_max_error':err})
+
+# Mismos pesos y datos en los caminos. Los ratios no implican una tendencia universal.
+bench_shape=(4,16,32,32) if SHORT else (16,64,56,56)
+bench_out=32 if SHORT else 128
+repeats=8 if SHORT else 40
+base_x=torch.randn(*bench_shape)
+base_w=torch.randn(bench_out,bench_shape[1],3,3)
+reference=F.conv2d(base_x,base_w,padding=1)
+measurements={}
+old_benchmark=torch.backends.cudnn.benchmark
+old_tf32=torch.backends.cudnn.allow_tf32
+torch.backends.cudnn.allow_tf32=False
+try:
+    for device in (['cpu','cuda'] if DEVICE.type=='cuda' else ['cpu']):
+        for layout in (['contiguous','channels_last'] if device=='cuda' else ['contiguous']):
+            for autotune in ([False,True] if device=='cuda' else [False]):
+                torch.backends.cudnn.benchmark=autotune
+                xx=base_x.to(device)
+                ww=base_w.to(device)
+                if layout=='channels_last':
+                    xx=xx.contiguous(memory_format=torch.channels_last)
+                    ww=ww.contiguous(memory_format=torch.channels_last)
+                    assert xx.is_contiguous(memory_format=torch.channels_last)
+                with torch.inference_mode():
+                    result=F.conv2d(xx,ww,padding=1)
+                    assert torch.allclose(result.cpu(),reference,rtol=2e-4,atol=5e-5)
+                    for _ in range(3):
+                        F.conv2d(xx,ww,padding=1)
+                    if device=='cuda':
+                        torch.cuda.synchronize()
+                    samples=[]
+                    for _ in range(repeats):
+                        if device=='cuda':
+                            torch.cuda.synchronize()
+                        start=time.perf_counter()
+                        F.conv2d(xx,ww,padding=1)
+                        if device=='cuda':
+                            torch.cuda.synchronize()
+                        samples.append(time.perf_counter()-start)
+                key=f'{device}_{layout}_autotune_{autotune}'
+                measurements[key]=statistics.median(samples)
+    baseline=measurements['cuda_contiguous_autotune_False'] if DEVICE.type=='cuda' else measurements['cpu_contiguous_autotune_False']
+    ratios={key:value/baseline for key,value in measurements.items()}
+    print('Medianas relativas a la referencia:',ratios,flush=True)
+    print('El layout físico cambia sin permutar la forma lógica NCHW. Los ratios dependen de forma y equipo.',flush=True)
+    payload={'short':SHORT,'device':str(DEVICE),'torch_version':torch.__version__,
+             'cudnn_version':torch.backends.cudnn.version() if DEVICE.type=='cuda' else None,
+             'tf32_cudnn':False,'benchmark_shape':list(bench_shape),'benchmark_output_channels':bench_out,
+             'repetitions':repeats,'baseline':'cuda_contiguous_autotune_False' if DEVICE.type=='cuda' else 'cpu_contiguous_autotune_False',
+             'median_time_ratios':ratios,'parity':errors}
+    OUTPUT.parent.mkdir(parents=True,exist_ok=True)
+    OUTPUT.write_text(json.dumps(payload,indent=2,ensure_ascii=False,allow_nan=False),encoding='utf-8')
+    print('Resultado:',OUTPUT,flush=True)
+finally:
+    torch.backends.cudnn.benchmark=old_benchmark
+    torch.backends.cudnn.allow_tf32=old_tf32
+    if DEVICE.type=='cuda':
+        torch.cuda.empty_cache()
+```
+
+## Ejercicios
+
+<NumericExercise id="conv-forma" title="Salida de una convolución" difficulty={3} question="Entrada 3×224×224, 64 filtros 7×7, padding simétrico 3, stride 2, dilatación 1 y un grupo. ¿Cuál es la altura de salida?" answer={112} rtol={0} hints={['Calcula primero el tamaño efectivo.', 'Aplica la fórmula con suelo por eje.']} solution="El numerador es 224+6−7=223; floor(223/2)+1=112. La salida por imagen tiene forma 64×112×112." />
+
+<NumericExercise id="conv-parametros" title="Pesos compartidos" difficulty={3} question="Para la capa anterior, ¿cuántos parámetros hay incluyendo un sesgo por canal de salida?" answer={9472} rtol={0} hints={['Cada filtro tiene 3×7×7 pesos.', 'Suma un sesgo por cada uno de los 64 filtros.']} solution="64×(3×7×7+1)=9472. La forma de salida no multiplica el número de parámetros." />
+
+<NumericExercise id="conv-flops" title="Trabajo nominal" difficulty={4} question="Para una imagen y esa misma capa, ¿cuántos FLOPs directos nominales hay si cada multiplicación y acumulación cuenta como dos FLOPs y no se cuentan sesgos?" answer={236027904} rtol={0} hints={['Cuenta primero las posiciones de salida de todos los filtros.', 'Cada posición acumula 3×7×7 productos.']} solution="2×112×112×64×3×7×7=236027904 FLOPs nominales. Sumar el sesgo añade 64×112×112 operaciones bajo ese convenio." />
+
+<NumericExercise id="im2col-memoria" title="El coste de duplicar ventanas" difficulty={4} question="Materializas las columnas de un lote 128×64×56×56 con kernel 3×3, padding 1, stride 1, dilatación 1 y float32. ¿Cuántos MiB ocupa solo esa matriz? Un MiB son 2²⁰ bytes." answer={882} rtol={0} hints={['Cada columna contiene 64×3×3 elementos.', 'Hay 128×56×56 columnas y cada elemento ocupa 4 bytes.']} solution="128×56×56×64×3×3×4=924844032 bytes, es decir 882 MiB o 924,844032 MB decimales. Padding, entrada, salida y otras copias se cuentan aparte." />
+
+<CodeExercise id="conv1d-manual" title="Correlación multicanal 1D" difficulty={5} prompt="Implementa conv1d(x,w,stride,padding,dilation). x y w son arrays reales finitos no vacíos, de formas (N,C,L) y (O,C,K). No hay sesgo ni grupos. Los parámetros son enteros, sin bool: stride y dilation positivos y padding no negativo, aplicado con ceros por ambos lados. Rechaza con ValueError las formas incompatibles, parámetros inválidos o un núcleo efectivo que no quepa. Devuelve float64 con la correlación sin invertir el núcleo y el suelo en el tamaño de salida." starter={`import numpy as np
+
+def conv1d(x, w, stride, padding, dilation):
+    pass`} tests={`import numpy as np
+
+def test_pytorch_referencia():
+    x=np.array([[[1.,2,3,4],[4,-1,2,0]]])
+    w=np.array([[[1.,-1,2],[0,1,-2]],[[2.,0,-1],[1,2,0]]])
+    assert np.allclose(conv1d(x,w,2,1,1), [[[9,9],[6,3]]])
+    assert np.allclose(conv1d(x,w,1,1,2), [[[5,0],[-6,10]]])
+
+def test_asimetrico_y_lotes():
+    x=np.array([[[1,2,3,4]],[[4,3,2,1]]])
+    w=np.array([[[1,2]]])
+    assert np.allclose(conv1d(x,w,1,0,1), [[[5,8,11]],[[10,7,4]]])
+
+def test_parametros_y_formas():
+    x=np.ones((1,2,4));w=np.ones((1,2,3))
+    for args in [(x,w,0,0,1),(x,w,1,-1,1),(x,w,True,0,1),
+                 (x,w,1,0,0),(x,np.ones((1,3,3)),1,0,1),
+                 (x,np.ones((1,2,9)),1,0,1),(np.ones((1,2,0)),w,1,0,1),
+                 (np.full((1,2,4),np.nan),w,1,0,1)]:
+        try: conv1d(*args)
+        except ValueError: pass
+        else: assert False
+
+def test_entrada_no_contigua():
+    x=np.arange(12.).reshape(1,2,6)[:,:,::2]
+    w=np.array([[[1.,-1],[2,3]]])
+    assert np.allclose(conv1d(x,w,1,0,1), [[[34.,44.]]])`} solution={`import numpy as np
+
+def conv1d(x, w, stride, padding, dilation):
+    if np.iscomplexobj(x) or np.iscomplexobj(w):
+        raise ValueError('Se esperan arrays reales')
+    try:
+        x=np.asarray(x,dtype=np.float64); w=np.asarray(w,dtype=np.float64)
+    except (TypeError,ValueError,OverflowError):
+        raise ValueError('Arrays inválidos')
+    if x.ndim!=3 or w.ndim!=3 or not x.size or not w.size or not np.isfinite(x).all() or not np.isfinite(w).all() or x.shape[1]!=w.shape[1]:
+        raise ValueError('Formas o valores inválidos')
+    for value, minimum in ((stride,1),(padding,0),(dilation,1)):
+        if isinstance(value,(bool,np.bool_)) or not isinstance(value,(int,np.integer)) or value<minimum:
+            raise ValueError('Parámetros inválidos')
+    effective=dilation*(w.shape[2]-1)+1
+    if x.shape[2]+2*padding<effective:
+        raise ValueError('El kernel efectivo no cabe')
+    out_len=(x.shape[2]+2*padding-effective)//stride+1
+    padded=np.pad(x,((0,0),(0,0),(padding,padding)))
+    out=np.zeros((x.shape[0],w.shape[0],out_len),dtype=np.float64)
+    for n in range(x.shape[0]):
+        for o in range(w.shape[0]):
+            for j in range(out_len):
+                for c in range(x.shape[1]):
+                    for r in range(w.shape[2]):
+                        out[n,o,j]+=w[o,c,r]*padded[n,c,j*stride+r*dilation]
+    return out`} />
+
+<ProofExercise id="circular-dft" title="Diagonalizar la correlación circular" difficulty={5} statement="Demuestra que la correlación circular es circulante y obtén sus autovalores en la base de Fourier." setup="Trabaja con longitud N, stride uno, sesgo cero y extensión periódica. Agrupa los coeficientes del kernel por desplazamientos módulo N." steps={[
+  { prompt: 'Sea y[j]=Σr k[r]x[(j+r) mod N], sin sesgo y con stride uno. ¿Por qué la matriz es circulante?', options: ['Cada fila se obtiene desplazando cíclicamente la anterior; se suman coeficientes con el mismo desplazamiento módulo N.', 'Cada fila tiene un sesgo distinto.', 'Las filas se vuelven idénticas para cualquier núcleo.'], answer: 0, optionNotes: ['El desplazamiento solo depende de la diferencia modular entre índices.', 'No hay sesgo y, en cualquier caso, no formaría parte de la matriz lineal.', 'Las filas son desplazamientos, no necesariamente iguales.'] },
+  { prompt: 'Con v_m[j]=exp(2πimj/N), ¿qué factor multiplica a v_m[j]?', options: ['Σr k[r] exp(2πimr/N).', 'Σr k[r] exp(−2πimr/N) sin invertir el núcleo.', 'Siempre la suma de los coeficientes, para todo m.'], answer: 0, optionNotes: ['Sustituye v_m[j+r] y extrae v_m[j].', 'Ese signo es el de la DFT convencional, pero la correlación usa desplazamiento positivo.', 'La suma aparece en la frecuencia cero; las demás tienen fases.'] },
+  { prompt: 'Si FFT(k) usa exponente negativo y k se agrupa por desplazamientos módulo N, ¿cómo se expresa el autovalor?', options: ['FFT(k)[−m mod N]; para k real es el conjugado de FFT(k)[m].', 'FFT(k)[m] para todo núcleo sin invertirlo.', 'El módulo de FFT(k)[m], que pierde siempre la fase.'], answer: 0, optionNotes: ['La inversión de índice concuerda con el exponente positivo anterior.', 'Es cierto para convolución con el mismo origen o para núcleos simétricos, no en general para correlación.', 'La fase forma parte del autovalor y es necesaria para recuperar la salida.'] }
+]} conclusion="La base de Fourier diagonaliza la matriz circulante. La convención de signo, el origen y el plegado de coeficientes importan; un sesgo haría la operación afín." />
+
+<Quiz id="uno-por-uno" title="¿Una capa densa en cada píxel?" difficulty={4} question="Una convolución 1×1, sin grupos, stride uno y sin padding transforma C canales de entrada en C de salida. ¿Cuál es la afirmación correcta?" options={['Aplica la misma transformación afín de canales a cada píxel; un 3×3 también mezcla vecinos.', 'Tiene una matriz de pesos independiente en cada posición.', 'Un 1×1 no puede mezclar canales diferentes.', 'Un 3×3 añade necesariamente parámetros con la dilatación, aunque el kernel no cambie.']} answer={0} optionNotes={['La matriz de canales y el sesgo se comparten espacialmente.', 'Eso sería una capa local sin compartir pesos.', 'Cada canal de salida puede sumar contribuciones de todos los canales de entrada.', 'La dilatación cambia qué muestras toca, no cuántos pesos tiene el mismo kernel.']} explanation="Con grupos, la matriz de canales queda restringida a bloques; con stride o padding cambian las posiciones evaluadas." />
+
+```python run title="Comprobar las cuentas y el signo de la DFT"
+import numpy as np
+
+h = (224 + 2*3 - 7)//2 + 1
+parameters = 64*(3*7*7 + 1)
+flops = 2*h*h*64*3*7*7
+elements = 128*56*56*64*3*3
+print('Muestras de entrada:', 3*224*224)
+print('Altura de salida:', h, '; parámetros con sesgo:', parameters)
+print('FLOPs nominales sin sesgo:', flops)
+print('im2col, bytes:', elements*4, '; MiB:', elements*4/2**20)
+
+x = np.arange(5, dtype=float)
+k = np.array([1., 2., 3., 0., 0.])
+direct = sum(k[r]*np.roll(x, -r) for r in range(len(k)))
+frequency = np.fft.fft(k)[(-np.arange(len(k))) % len(k)]
+spectral = np.fft.ifft(np.fft.fft(x)*frequency)
+print('Error máximo de correlación circular por DFT:', np.max(np.abs(direct-spectral)))
+```
+
+## Referencias
+
+- [Dumoulin y Visin, A guide to convolution arithmetic for deep learning](https://arxiv.org/abs/1603.07285).
+- [Goodfellow, Bengio y Courville, Deep Learning](https://www.deeplearningbook.org/), capítulo 9.
+- [Lavin y Gray, Fast Algorithms for Convolutional Neural Networks](https://arxiv.org/abs/1509.09308).
+- [PyTorch, torch.nn.functional.conv2d](https://docs.pytorch.org/docs/2.15/generated/torch.nn.functional.conv2d.html).
+- [NVIDIA, Convolutional Layers User's Guide](https://docs.nvidia.com/deeplearning/performance/dl-performance-convolutional/index.html).
+- [NumPy, sliding_window_view](https://numpy.org/doc/stable/reference/generated/numpy.lib.stride_tricks.sliding_window_view.html).

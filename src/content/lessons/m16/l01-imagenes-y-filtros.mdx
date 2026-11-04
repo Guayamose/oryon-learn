@@ -1,0 +1,513 @@
+---
+lesson: m16-l01
+status: completa
+---
+
+import KernelPainter from '@/widgets/m16/l01/KernelPainter';
+import GradientFieldExplorer from '@/widgets/m16/l01/GradientFieldExplorer';
+import ScaleSpaceSlider from '@/widgets/m16/l01/ScaleSpaceSlider';
+
+## Una imagen antes de una CNN
+
+Un promedio local difumina la frontera de un objeto. Una diferencia entre vecinos, en cambio, responde precisamente donde la intensidad cambia. Ambos procedimientos recorren la misma imagen con una pequeña plantilla de números. Antes de aprender esas plantillas con una red, conviene saber qué pueden medir y qué decisiones quedan ocultas en el tratamiento de los bordes.
+
+<Figure title="Pinta un núcleo" interactive caption="Cambia los pesos y compara la respuesta con signo, la imagen original y sus distribuciones.">
+  <KernelPainter client:visible />
+</Figure>
+
+En esta lección construirás filtros locales, gradientes, escalas y un descriptor clásico. La siguiente lección generalizará la operación a lotes, canales y filtros aprendidos. La pregunta es siempre la misma: ¿qué contiene realmente cada número que pasamos a la siguiente etapa?
+
+## Una imagen es una colección de muestras
+
+La <Concept id="m16.digital-image-representation">imagen digital</Concept> aproxima una señal espacial mediante muestras en una rejilla y cuantiza sus valores. Una imagen de color puede guardarse como tensor $H\times W\times C$, o como $C\times H\times W$; con lotes aparecen NHWC y NCHW. Cambiar el orden de los ejes con `transpose` no cambia los canales, pero puede devolver una vista no contigua. Cambiar RGB por BGR sí permuta su significado. Comprueba la forma y el orden antes de aplicar medias o desviaciones típicas por canal.
+
+Con `uint8`, un canal suele representar enteros entre 0 y 255. Para operar en una escala $[0,1]$ convierte primero a float y divide entre 255. Una derivada puede ser negativa o superar el rango de entrada: guárdala en float y decide después cómo visualizarla. Si restas o filtras directamente en un tipo entero sin signo, puedes truncar o desbordar la respuesta. La documentación de [SciPy Sobel](https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.sobel.html) advierte que, por defecto, la salida usa el dtype de entrada.
+
+En RGB, una combinación ponderada puede dar una representación de brillo útil; sus coeficientes y rango dependen de la convención de color. No confundas la luma calculada sobre RGB codificado con la luminancia física lineal sin deshacer la transferencia correspondiente. YUV y YCbCr no designan una única matriz y rango universal: declara qué transformación utilizas.
+
+Por ejemplo, [ITU-R BT.601](https://www.itu.int/rec/R-REC-BT.601-7-201103-I/en) usa los coeficientes 0,299, 0,587 y 0,114 para la luma $Y'$ de señales RGB no lineales. La celda siguiente define además dos diferencias de color en rango completo y las invierte; es una convención explícita para aprender, no la codificación digital de rango limitado completa de BT.601. Comprueba también ejes, BGR y normalización por canal sin perder la imagen original.
+
+```python run title="Ejes, canales y color"
+import numpy as np
+
+# Dos imágenes pequeñas en NHWC, con RGB codificado en uint8.
+rgb_u8=np.array([[[[255,0,0],[0,255,0]],[[0,0,255],[255,255,255]]],
+                 [[[0,0,0],[128,64,32]],[[32,128,64],[64,32,128]]]],dtype=np.uint8)
+rgb=rgb_u8.astype(np.float64)/255
+nchw=np.transpose(rgb,(0,3,1,2))
+assert np.array_equal(np.transpose(nchw,(0,2,3,1)),rgb)
+bgr=rgb[...,::-1]
+assert np.array_equal(bgr[...,::-1],rgb)
+mean=np.array([.5,.5,.5]);std=np.array([.25,.2,.4])
+standard=(rgb-mean)/std
+assert np.allclose(standard*std+mean,rgb)
+r,g,b=np.moveaxis(rgb,-1,0)
+y=.299*r+.587*g+.114*b
+cb=(b-y)/1.772+.5;cr=(r-y)/1.402+.5
+restored_r=y+1.402*(cr-.5);restored_b=y+1.772*(cb-.5)
+restored_g=(y-.299*restored_r-.114*restored_b)/.587
+restored=np.stack([restored_r,restored_g,restored_b],axis=-1)
+print('NHWC:',rgb.shape,'NCHW:',nchw.shape,'vista compartida:',np.shares_memory(rgb,nchw))
+print('Y, Cb, Cr de rojo:',y[0,0,0],cb[0,0,0],cr[0,0,0])
+print('Error máximo de ida y vuelta:',np.max(np.abs(restored-rgb)))
+assert np.allclose(restored,rgb)
+```
+
+## Una plantilla, dos operaciones
+
+En la <Concept id="m16.linear-image-filtering">filtración lineal de imágenes</Concept> combina un vecindario de $I$ con un núcleo $K$. Aquí usaremos **correlación** para un núcleo de tamaño impar, con $r$ y $s$ medidos desde su centro:
+
+$$
+(K\star I)[y,x]=\sum_{r,s}K[r,s]I[y+r,x+s].
+$$
+
+La convolución matemática cambia los signos de ambos desplazamientos, equivalente a invertir el núcleo antes de correlacionar. Las capas de muchas bibliotecas de aprendizaje profundo llaman convolución a la correlación sin inversión; en <Ref to="m16.discrete-convolution-2d">convolución discreta</Ref> veremos las dos convenciones en detalle. Con un núcleo simétrico dan lo mismo; con Sobel cambian el signo. El [capítulo de filtrado del libro de visión del MIT](https://visionbook.mit.edu/linear_image_filtering.html) distingue ambas operaciones y el papel de la extensión de la imagen.
+
+En los márgenes necesitas decidir qué hay fuera: ceros, repetición, reflejo o una imagen periódica. Esta decisión forma parte de la operación. Si $\sum K=1$, el filtro conserva una **entrada constante** donde su extensión también es constante. Con padding cero puede oscurecer sus márgenes y cambiar la media global. Una convolución circular con suma uno sí conserva la suma global. Si $\sum K=0$, una constante se anula bajo una extensión que la conserve; con ceros fuera pueden aparecer respuestas artificiales en la frontera. El histograma de la figura se calcula sobre las respuestas, no sobre colores recortados para mostrarlas.
+
+Un núcleo de caja promedia pesos iguales. Uno gaussiano da más peso a vecinos cercanos. Ambos suavizan, pero su respuesta frecuencial difiere. Un núcleo de realce suma una parte de alta frecuencia a la imagen original; un Laplaciano discreto detecta cambios de pendiente y tiene suma cero. La suma, la simetría y la distribución de signos son pistas, no una descripción completa de cualquier filtro arbitrario.
+
+## Separar dos dimensiones
+
+Un núcleo $K$ es separable si puede escribirse como producto exterior $K=uv^\top$. Puede aplicarse primero un filtro horizontal y después uno vertical. Un núcleo no nulo es separable si y solo si su matriz tiene rango uno; el núcleo cero también es separable, con rango cero. Para un núcleo $k\times k$, el cálculo directo usa $k^2$ productos por píxel y dos pasadas separables usan $2k$, sin contar bordes ni optimizaciones.
+
+La gaussiana isotrópica continua se factoriza porque
+
+$$
+\exp\!\left(-\frac{x^2+y^2}{2\sigma^2}\right)
+=\exp\!\left(-\frac{x^2}{2\sigma^2}\right)
+ \exp\!\left(-\frac{y^2}{2\sigma^2}\right).
+$$
+
+Si muestreas ambos factores en una ventana rectangular y normalizas de forma coherente, también obtienes un producto exterior discreto. Una ventana distinta, los límites y la precisión pueden modificar otros detalles. El laboratorio contrasta el cálculo directo con las dos pasadas, en vez de suponer que producen el mismo resultado para cualquier padding.
+
+## Gradiente: tamaño, orientación y signo
+
+El <Concept id="m16.image-gradients-edges">gradiente de imagen</Concept> reúne derivadas horizontales y verticales. Para una imagen discreta podemos estimarlas con Sobel: una diferencia central en una dirección y un promedio ponderado en la otra. Con la convención de correlación y filas que crecen hacia abajo, toma
+
+$$
+K_x=\frac18\begin{bmatrix}-1&0&1\\-2&0&2\\-1&0&1\end{bmatrix},
+\qquad K_y=K_x^\top.
+$$
+
+La normalización $1/8$ hace que una rampa interior que aumenta una unidad por columna tenga $g_x=1$. Otras implementaciones omiten esa constante; ajusta entonces el umbral al comparar. Calcula $M=\sqrt{g_x^2+g_y^2}$ y $\theta=\operatorname{atan2}(g_y,g_x)$. El gradiente apunta hacia el aumento de intensidad y es normal a un contorno de nivel; la dirección tangente del borde está girada 90°. En una región plana, $M=0$ y la orientación no está definida.
+
+<Figure title="El campo de gradientes" interactive caption="Ajusta el suavizado y el umbral; las flechas indican gradientes sobre la misma imagen.">
+  <GradientFieldExplorer client:visible />
+</Figure>
+
+Scharr modifica los pesos para mejorar la simetría rotacional de la aproximación discreta. Con la misma convención de correlación y normalización de una rampa unitaria, su núcleo horizontal es
+
+$$
+K_x^{\mathrm{Scharr}}=\frac1{32}\begin{bmatrix}-3&0&3\\-10&0&10\\-3&0&3\end{bmatrix}.
+$$
+
+Una segunda derivada, como el Laplaciano, responde a la curvatura local y puede cambiar de signo a ambos lados de un borde. En el dominio continuo, bajo hipótesis que permitan intercambiar derivación y convolución, $\Delta(G_\sigma*I)=(\Delta G_\sigma)*I$: el segundo miembro aplica un Laplaciano de gaussiana. Sus cruces por cero no son lo mismo que el módulo del gradiente y necesitan un criterio de contraste para no marcar ruido. En una imagen finita y con padding, comprueba por separado los efectos de discretización y bordes. Suavizar antes reduce parte del ruido, pero también puede borrar detalles y desplazar o fusionar respuestas: compara la figura con y sin suavizado antes de elegir una escala.
+
+Para pasar de respuestas a contornos finos, Canny combina suavizado, derivadas, supresión de no máximos en la dirección del gradiente y umbrales con histéresis. Un punto débil se conserva si pertenece a una cadena conectada a un punto fuerte; no basta con umbralizar $M$ una sola vez. [Canny](https://doi.org/10.1109/TPAMI.1986.4767851) formuló criterios de detección, localización y respuesta única y describe el compromiso entre ellos. El ejercicio de código implementará un detector Sobel con umbral, no el algoritmo Canny completo.
+
+## Escalas, calor y remuestreo
+
+El <Concept id="m16.gaussian-scale-space">espacio de escalas gaussiano</Concept> considera $L(x,y,\sigma)=G_\sigma*I$, con $G_\sigma$ normalizada. En $\mathbb R^2$, para una imagen inicial $I$ continua y acotada, la solución de $\partial_t u=\Delta u$ que permanece acotada en cada intervalo temporal finito es $u(\cdot,t)=G_{\sqrt{2t}}*I$ para $t>0$. Aumentar $\sigma$ se corresponde con dejar transcurrir más tiempo de difusión.
+
+En el dominio continuo infinito, dos suavizados gaussianos de desviaciones $\sigma_1$ y $\sigma_2$ equivalen a uno de desviación $\sqrt{\sigma_1^2+\sigma_2^2}$. En nuestra pirámide, cada prefiltrado usa $\sigma=1$ medido en píxeles de su nivel antes de reducirlo a la mitad. La varianza acumulada nominal en píxeles originales hasta el nivel $n$ es $\sigma^2\sum_{k=0}^{n-1}4^k$, porque cada píxel del nivel $k$ abarca $2^k$ píxeles originales. Esta referencia no es una escala exacta del resultado discreto: el truncamiento, los bordes y el posible alias impiden aplicar sin más el semigrupo continuo. El laboratorio registra tanto esta referencia como la forma de cada nivel. Una pirámide laplaciana guarda diferencias que permiten reconstruir junto con el nivel más grueso, siempre que se use la misma regla de expansión y se conserven las dimensiones.
+
+<Figure title="Subir por el espacio de escalas" interactive caption="Compara el submuestreo con y sin prefiltrado sobre una textura de frecuencia conocida.">
+  <ScaleSpaceSlider client:visible />
+</Figure>
+
+Al conservar una muestra de cada dos, la nueva frecuencia de Nyquist es la mitad de la anterior. Las componentes por encima de ese límite pueden confundirse con frecuencias menores y generar moiré. Un filtro previo debe atenuar suficientemente esas componentes para la señal y la tolerancia de error que te interesen. Una gaussiana finita reduce aliasing, pero no anula exactamente toda energía fuera de banda. Si exigimos conservar una banda pasante no trivial y anular exactamente un intervalo completo de frecuencias altas, un filtro FIR no nulo no puede hacerlo; el filtro ideal de corte estricto tiene soporte infinito. El filtro cero elimina toda señal, pero no conserva información útil. En <Ref to="m09.aliasing">muestreo y aliasing</Ref> puedes seguir las réplicas espectrales que explican esta observación.
+
+## De filtros diseñados a filtros aprendidos
+
+Una función de Gabor multiplica una envolvente gaussiana por una oscilación sinusoidal orientada. Por ejemplo, $g(x,y)=\exp[-(x^2+y^2)/(2s^2)]\cos[2\pi f(x\cos\theta+y\sin\theta)]$, con escala $s>0$, frecuencia $f$ y orientación de la oscilación $\theta$. Su respuesta depende de estos parámetros, de modo que un banco de filtros puede registrar textura y bordes en varias direcciones. [Hubel y Wiesel](https://www.gatsby.ucl.ac.uk/teaching/courses/tn1-2020/additional/systems/JPhysiol-1962-Hubel-106-54.pdf) observaron respuestas selectivas a la orientación en la corteza visual de gatos. Esa observación inspira analogías sobre campos locales y jerarquías, pero no demuestra que una CNN reproduzca el funcionamiento cerebral ni que cada neurona biológica sea exactamente un filtro de Gabor.
+
+En el pipeline de <Concept id="m16.handcrafted-features">características diseñadas</Concept>, primero eliges una representación y después ajustas un clasificador. HOG acumula orientaciones de gradiente en celdas, normaliza bloques de celdas y alimenta, por ejemplo, una SVM lineal. En el estudio de peatones de [Dalal y Triggs](https://sites.cc.gatech.edu/computing/classes/AY2016/cs4476_fall/proj5/papers/dalal_triggs_cvpr_2005.pdf), la configuración de referencia utiliza ventana de 64×128, celdas de 8×8, bloques de 2×2 celdas y 9 bins de orientación sin signo. Esas dimensiones corresponden a ese detector, no a los dígitos pequeños del laboratorio.
+
+SIFT busca puntos en el espacio de escalas, estima su localización y orientación y forma un descriptor local. [Lowe](https://www.cse.msu.edu/~cse803/Readings/S6_SIFT.pdf) usa en sus experimentos 4×4 histogramas de 8 orientaciones, es decir, 128 componentes por punto. La invariancia buscada tiene límites ante cambios de perspectiva, discretización, ruido y oclusiones. Una CNN aprende filtros y combinaciones a partir de datos, pero sigue incorporando elecciones de arquitectura, muestreo y entrenamiento.
+
+## Laboratorios
+
+Primero construirás una biblioteca de correlación y la contrastarás con SciPy, especificando la extensión de borde. Después calcularás un HOG simplificado y ajustarás una SVM a los dígitos de scikit-learn. Sus imágenes son 8×8, de 10 clases, con 1797 ejemplos y valores de 0 a 16, según la [documentación del conjunto](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_digits.html). Selecciona con validación y conserva test para el final; no confundas esa medición con la del artículo de peatones.
+
+Las celdas mantienen estado y deben ejecutarse en orden. Los tiempos impresos describen esa ejecución concreta de Pyodide; la vectorización y una vista de ventanas no garantizan por sí solas que una operación sea más rápida en cualquier entorno.
+
+El descriptor del laboratorio usa cuatro celdas de 4×4 píxeles, 9 bins sin signo y un solo bloque normalizado de 36 componentes; no interpola votos entre bins ni reproduce la ventana del detector de peatones. Una ejecución de las celdas, con 1078 imágenes de entrenamiento, 359 de validación y 360 de test, seleccionó $\alpha=0,0001$ con exactitud de validación 0,78273 y obtuvo 0,86667 en el test final. Es una medición de esa partición y protocolo, no un rendimiento garantizado. Cambiar el método mirando el test convertiría ese resultado en parte del ajuste.
+
+```python run title="Filtros desde cero"
+import numpy as np
+from scipy import ndimage
+from numpy.lib.stride_tricks import sliding_window_view
+from time import perf_counter
+
+def _filter_inputs(image, kernel, padding):
+    image = np.asarray(image, dtype=np.float64)
+    kernel = np.asarray(kernel, dtype=np.float64)
+    if image.ndim != 2 or not image.size or kernel.ndim != 2 or not kernel.size:
+        raise ValueError('Se esperan imagen y núcleo bidimensionales no vacíos')
+    if any(size % 2 == 0 for size in kernel.shape):
+        raise ValueError('El núcleo debe tener dimensiones impares')
+    if not np.isfinite(image).all() or not np.isfinite(kernel).all():
+        raise ValueError('Imagen y núcleo deben ser finitos')
+    modes = {'reflect': 'symmetric', 'nearest': 'edge', 'zero': 'constant', 'wrap': 'wrap'}
+    if padding not in modes:
+        raise ValueError('Extensión desconocida')
+    a, b = (size // 2 for size in kernel.shape)
+    padded = np.pad(image, ((a, a), (b, b)), mode=modes[padding])
+    return image, kernel, padded
+
+def correlate_loop(image, kernel, padding='reflect'):
+    image, kernel, padded = _filter_inputs(image, kernel, padding)
+    out = np.empty_like(image)
+    h, w = kernel.shape
+    for i in range(image.shape[0]):
+        for j in range(image.shape[1]):
+            out[i, j] = np.sum(padded[i:i+h, j:j+w] * kernel)
+    return out
+
+def correlate_window(image, kernel, padding='reflect'):
+    _, kernel, padded = _filter_inputs(image, kernel, padding)
+    windows = sliding_window_view(padded, kernel.shape)
+    return np.einsum('ijab,ab->ij', windows, kernel, optimize=False)
+
+def gaussian_1d(sigma, radius=None):
+    if not np.isfinite(sigma) or not 0 <= sigma <= 10:
+        raise ValueError('sigma debe ser finito y estar entre 0 y 10')
+    if sigma == 0:
+        return np.array([1.])
+    if radius is None:
+        radius = int(np.ceil(3*sigma))
+    if not isinstance(radius, (int, np.integer)) or isinstance(radius, (bool, np.bool_)) or not 0 <= radius <= 30:
+        raise ValueError('radio debe ser un entero entre 0 y 30')
+    coordinates = np.arange(-radius, radius+1, dtype=float)
+    with np.errstate(over='ignore', under='ignore'):
+        weights = np.exp(-.5*(coordinates/sigma)**2)
+    return weights / weights.sum()
+
+def gaussian_filter_separable(image, sigma, padding='reflect'):
+    g = gaussian_1d(sigma)
+    return correlate_window(correlate_window(image, g[None, :], padding), g[:, None], padding)
+
+SOBEL_X = np.array([[-1.,0.,1.],[-2.,0.,2.],[-1.,0.,1.]])/8
+SOBEL_Y = SOBEL_X.T
+
+def sobel(image, sigma=0, padding='reflect'):
+    smooth = gaussian_filter_separable(image, sigma, padding)
+    gx = correlate_window(smooth, SOBEL_X, padding)
+    gy = correlate_window(smooth, SOBEL_Y, padding)
+    return gx, gy, np.hypot(gx, gy), np.arctan2(gy, gx)
+
+def gaussian_pyramid(image, levels, sigma=1.):
+    if not isinstance(levels, int) or isinstance(levels, bool) or levels < 1:
+        raise ValueError('levels debe ser un entero positivo')
+    current = np.asarray(image, dtype=float)
+    pyramid = [current]
+    for _ in range(levels-1):
+        current = gaussian_filter_separable(current, sigma)[::2, ::2]
+        pyramid.append(current)
+    return pyramid
+
+def expand_level(coarse, target_shape, sigma=.5):
+    """Repetir vecinos, recortar al tamaño anterior y suavizar con reflect."""
+    coarse = np.asarray(coarse, dtype=float)
+    if coarse.ndim != 2 or not coarse.size or len(target_shape) != 2:
+        raise ValueError('Se esperan imagen 2D y forma objetivo 2D')
+    if any(t not in (2*c-1, 2*c) for t, c in zip(target_shape, coarse.shape)):
+        raise ValueError('La forma objetivo no corresponde a una decimación por dos')
+    expanded = np.repeat(np.repeat(coarse, 2, axis=0), 2, axis=1)
+    expanded = expanded[:target_shape[0], :target_shape[1]]
+    return gaussian_filter_separable(expanded, sigma)
+
+def laplacian_pyramid(gaussian_levels):
+    if not gaussian_levels:
+        raise ValueError('La pirámide debe tener al menos un nivel')
+    residuals = [fine - expand_level(coarse, fine.shape)
+                 for fine, coarse in zip(gaussian_levels[:-1], gaussian_levels[1:])]
+    return residuals, gaussian_levels[-1].copy()
+
+def reconstruct_pyramid(residuals, coarse):
+    image = np.asarray(coarse, dtype=float).copy()
+    for residual in reversed(residuals):
+        image = expand_level(image, residual.shape) + residual
+    return image
+
+print('Correlación: float64, padding reflect a media muestra y núcleos impares.')
+```
+
+```python run title="Contrastar filtros y tiempos"
+rng = np.random.default_rng(16001)
+image = rng.normal(size=(28, 31))
+kernel = rng.normal(size=(3, 5))
+scipy_modes = {'reflect':'reflect', 'nearest':'nearest', 'zero':'constant', 'wrap':'grid-wrap'}
+for mode, scipy_mode in scipy_modes.items():
+    a = correlate_loop(image, kernel, mode)
+    b = correlate_window(image, kernel, mode)
+    c = ndimage.correlate(image, kernel, mode=scipy_mode, cval=0.)
+    assert np.allclose(a, b, atol=1e-12)
+    assert np.allclose(b, c, atol=1e-12)
+    print(mode, 'error máximo frente a SciPy:', np.max(np.abs(b-c)))
+
+one = np.ones((3, 3))
+box = np.ones((3, 3))/9
+assert np.allclose(correlate_window(one, box, 'reflect'), 1)
+zero_mean = correlate_window(one, box, 'zero').mean()
+assert np.isclose(zero_mean, 49/81)
+print('Media de imagen constante con padding cero:', zero_mean)
+
+ramp = np.tile(np.arange(12), (8, 1))
+gx, gy, _, _ = sobel(ramp)
+assert np.allclose(gx[1:-1, 1:-1], 1)
+assert np.allclose(gy[1:-1, 1:-1], 0)
+print('Rampa horizontal: Sobel x interior =', gx[3, 3], '; Sobel y =', gy[3, 3])
+
+impulse = np.zeros((11, 11)); impulse[5, 5] = 1
+gauss = gaussian_1d(1.)
+assert np.allclose(gaussian_filter_separable(impulse, 1.), correlate_window(impulse, np.outer(gauss,gauss)))
+assert np.allclose(gaussian_filter_separable(image, 0), image)
+assert np.array_equal(gaussian_1d(1e-200), [0., 1., 0.])
+for bad_sigma in (11., float('inf'), float('nan')):
+    try:
+        gaussian_1d(bad_sigma)
+        raise AssertionError('Un sigma inválido fue aceptado')
+    except ValueError:
+        pass
+for bad in (np.array([]), np.full((2,2), np.nan)):
+    try:
+        correlate_window(bad, box)
+        raise AssertionError('Una entrada inválida fue aceptada')
+    except ValueError:
+        pass
+print('Impulso, separabilidad, identidad y entradas inválidas: comprobados')
+```
+
+```python run title="Pirámide gaussiana y laplaciana"
+test_image = np.random.default_rng(16002).normal(size=(64, 64))
+kernel = np.outer(gaussian_1d(1.), gaussian_1d(1.))
+times = {}
+for label, fn in [('bucles', correlate_loop), ('ventana', correlate_window)]:
+    start = perf_counter(); result = fn(test_image, kernel); times[label] = perf_counter()-start
+start = perf_counter(); reference = ndimage.correlate(test_image, kernel, mode='reflect'); times['SciPy'] = perf_counter()-start
+assert np.allclose(result, reference)
+print('Tiempos de esta ejecución, segundos:', times)
+print('Las temporizaciones dependen del entorno y no garantizan un ganador.')
+levels = gaussian_pyramid(test_image, 4, sigma=1.)
+print('Formas de la pirámide:', [a.shape for a in levels])
+sigma_local = 1.
+nominal_variances = [sigma_local**2 * sum(4**k for k in range(n)) for n in range(len(levels))]
+print('Varianza nominal acumulada en píxeles originales:', nominal_variances)
+print('Desviación nominal acumulada en píxeles originales:', np.sqrt(nominal_variances))
+assert nominal_variances == [0., 1., 5., 21.]
+for shape in ((64, 64), (63, 65)):
+    image = np.random.default_rng(16003).normal(size=shape)
+    levels = gaussian_pyramid(image, 4, sigma=1.)
+    residuals, coarse = laplacian_pyramid(levels)
+    reconstructed = reconstruct_pyramid(residuals, coarse)
+    error = np.max(np.abs(reconstructed-image))
+    assert np.allclose(reconstructed, image, atol=1e-12)
+    print('Pirámide laplaciana', shape, 'formas:', [a.shape for a in levels], 'error máximo de reconstrucción:', error)
+print('Expansión: repetir vecinos, recortar al tamaño anterior y suavizar; residual = fino − expansión.')
+
+frequency = .4
+n = np.arange(80)
+signal = np.cos(2*np.pi*frequency*n)
+decimated = signal[::2]
+aliased = np.cos(2*np.pi*.2*np.arange(len(decimated)))
+print('Error de alias sin filtrar:', np.max(np.abs(decimated-aliased)))
+print('Ganancia de media de dos muestras a 0,4 ciclos/píxel:', abs(np.cos(np.pi*frequency)))
+```
+
+```python run title="Datos y particiones"
+import numpy as np
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+from sklearn.linear_model import SGDClassifier
+from sklearn.metrics import accuracy_score, confusion_matrix
+
+digits = load_digits()
+images = digits.images.astype(np.float64)/16.
+labels = digits.target.astype(int)
+ids = np.arange(len(labels))
+train_ids, rest_ids = train_test_split(ids, test_size=.4, random_state=16001, stratify=labels)
+valid_ids, test_ids = train_test_split(rest_ids, test_size=.5, random_state=16002, stratify=labels[rest_ids])
+assert len(set(train_ids) & set(valid_ids)) == 0
+assert len(set(train_ids) & set(test_ids)) == 0
+assert len(set(valid_ids) & set(test_ids)) == 0
+print('Digits:', images.shape, 'rango original 0 a 16, 10 clases')
+print('Partición estratificada train/validación/test:', len(train_ids), len(valid_ids), len(test_ids))
+print('Semillas de partición: 16001 y 16002; test se consulta una sola vez al final.')
+```
+
+```python run title="HOG simplificado"
+def hog_digits(images):
+    """HOG simplificado: 2×2 celdas de 4×4, 9 bins sin signo, un bloque 2×2."""
+    images = np.asarray(images, dtype=np.float64)
+    if images.ndim != 3 or images.shape[1:] != (8, 8) or not np.isfinite(images).all():
+        raise ValueError('Se espera un lote finito de imágenes 8×8')
+    padded = np.pad(images, ((0,0),(1,1),(1,1)), mode='symmetric')
+    gx = (padded[:,1:-1,2:] - padded[:,1:-1,:-2]) / 2
+    gy = (padded[:,2:,1:-1] - padded[:,:-2,1:-1]) / 2
+    magnitude = np.hypot(gx, gy)
+    angle = np.mod(np.arctan2(gy, gx), np.pi)
+    bins = np.minimum((angle * (9/np.pi)).astype(int), 8)
+    masks = bins[..., None] == np.arange(9)
+    votes = magnitude[..., None] * masks
+    cells = votes.reshape(-1, 2, 4, 2, 4, 9).sum(axis=(2,4))
+    block = cells.reshape(-1, 36)
+    eps = 1e-6
+    block = block/np.sqrt(np.sum(block**2, axis=1, keepdims=True) + eps**2)
+    block = np.minimum(block, .2)
+    return block/np.sqrt(np.sum(block**2, axis=1, keepdims=True) + eps**2)
+
+X_hog = hog_digits(images)
+assert X_hog.shape == (len(images), 36)
+assert np.allclose(hog_digits(np.ones((1, 8, 8))), 0.)
+print('HOG simplificado:', X_hog.shape, '; sin interpolación de bins')
+print('Bloque 2×2, 9 bins sin signo, normalización L2, recorte 0,2 y nueva L2.')
+```
+
+```python run title="Entrenar candidatos HOG"
+classifier_a = SGDClassifier(loss='hinge', alpha=.001, random_state=16003, max_iter=1000, tol=1e-3)
+classifier_a.fit(X_hog[train_ids], labels[train_ids])
+valid_a = accuracy_score(labels[valid_ids], classifier_a.predict(X_hog[valid_ids]))
+print('SVM lineal con SGD, alpha 0,001: exactitud en validación =', valid_a)
+```
+
+```python run title="Seleccionar por validación"
+classifier_b = SGDClassifier(loss='hinge', alpha=.0001, random_state=16003, max_iter=1000, tol=1e-3)
+classifier_b.fit(X_hog[train_ids], labels[train_ids])
+valid_b = accuracy_score(labels[valid_ids], classifier_b.predict(X_hog[valid_ids]))
+print('SVM lineal con SGD, alpha 0,0001: exactitud en validación =', valid_b)
+```
+
+```python run title="Evaluación final"
+best_alpha = .001 if valid_a >= valid_b else .0001
+train_and_valid = np.concatenate([train_ids, valid_ids])
+final_classifier = SGDClassifier(loss='hinge', alpha=best_alpha, random_state=16003, max_iter=1000, tol=1e-3)
+final_classifier.fit(X_hog[train_and_valid], labels[train_and_valid])
+test_pred = final_classifier.predict(X_hog[test_ids])
+test_accuracy = accuracy_score(labels[test_ids], test_pred)
+print('Alpha seleccionado solo con validación:', best_alpha)
+print('Exactitud de test, evaluación única:', test_accuracy)
+print('Matriz de confusión; filas reales y columnas predichas:')
+print(confusion_matrix(labels[test_ids], test_pred, labels=np.arange(10)))
+```
+
+Conserva el protocolo y la partición declarados. Al construir <Ref to="m16.lenet-architecture">LeNet</Ref>, una comparación de precisión necesita los mismos ejemplos y criterio de evaluación; si cambia el preprocesado, dilo. Elegir repetidamente a partir del test invalida su papel como evaluación independiente.
+
+## Ejercicios
+
+<Quiz id="identificar-nucleos" title="Cuatro plantillas" difficulty={4} question="A es una caja 3×3 normalizada; B es Sobel x de esta lección; C tiene centro 5, vecinos axiales −1 y esquinas 0; D tiene centro −4, vecinos axiales 1 y esquinas 0. ¿Cuál es la identificación correcta?" options={['A suaviza, B detecta cambios horizontales, C realza y D es un Laplaciano.', 'A es un Laplaciano, B suaviza, C es un promedio y D es Sobel.', 'A y D conservan siempre la media global, C elimina constantes y B suaviza.', 'B y C son iguales porque sus coeficientes tienen signo.']} answer={0} optionNotes={['La suma uno de A y C y la suma cero de B y D son pistas; B responde a cambios en x y por tanto a bordes verticales.', 'El promedio tiene todos sus pesos positivos e iguales; los núcleos derivativos tienen signos opuestos.', 'D suma cero y C suma uno; el padding también influye en la media.', 'Los coeficientes de ambos núcleos y sus funciones son distintos.']} explanation="Para un núcleo antisimétrico, invierte el signo si cambias de correlación a convolución." />
+
+<NumericExercise id="filtro-directo" title="Coste directo" difficulty={3} question="¿Cuántas multiplicaciones por píxel requiere aplicar directamente un núcleo denso 15×15? No cuentes sumas ni optimizaciones." answer={225} rtol={0.00001} hints={['Cuenta los pesos del núcleo.', 'Multiplica las dos dimensiones.']} solution="15×15=225 productos por píxel. El tratamiento de borde añade decisiones que esta cuenta no incluye." />
+
+<NumericExercise id="filtro-separable" title="Dos pasadas" difficulty={3} question="Si ese núcleo 15×15 es separable, ¿cuántas multiplicaciones por píxel usan dos pasadas densas de 15 coeficientes?" answer={30} rtol={0.00001} hints={['Cuenta una pasada horizontal y otra vertical.', 'Suma 15 y 15.']} solution="15+15=30 productos por píxel, bajo el mismo convenio de conteo." />
+
+<ProofExercise id="rango-separable" title="Separabilidad y rango" difficulty={4} statement="Caracteriza exactamente cuándo un núcleo matricial es separable." setup="Un núcleo es separable si existen vectores u y v tales que K=uvᵀ; se permite que K sea la matriz cero." steps={[
+  { prompt: '¿Qué rango puede tener un producto exterior?', options: ['Como máximo uno; puede ser cero.', 'Exactamente uno, incluso si uno de los vectores es cero.', 'Como máximo dos porque hay dos vectores.'], answer: 0, optionNotes: ['Todas las columnas son múltiplos de u; si un factor es cero, el rango es cero.', 'Un factor cero produce la matriz cero.', 'Dos factores no implican dos columnas independientes.'] },
+  { prompt: 'Si K tiene rango uno, ¿cómo obtienes los factores?', options: ['Elige una columna no nula u y expresa cada columna como un múltiplo suyo; esos múltiplos forman v.', 'Elige cualquier fila y suponla independiente de todas las demás.', 'Multiplica las entradas de K por una constante sin usar sus columnas.'], answer: 0, optionNotes: ['La dimensión del espacio de columnas es uno.', 'Las filas de una matriz de rango uno son dependientes.', 'Eso no construye un producto exterior.'] },
+  { prompt: '¿Cómo incluyes el núcleo de rango cero?', options: ['Toma u=0 y cualquier v.', 'Lo excluyes porque no tiene inversa.', 'Afirmas que todo núcleo nulo tiene rango uno.'], answer: 0, optionNotes: ['El producto exterior es exactamente cero.', 'La inversa no es necesaria para definir separabilidad.', 'El rango de la matriz cero es cero.'] }
+]} conclusion="Separable equivale a rango a lo sumo uno. Para núcleos no nulos, equivale a rango exactamente uno; la gaussiana en una ventana rectangular es un ejemplo." />
+
+<CodeExercise id="sobel-edges" title="Sobel con orientación" difficulty={5} prompt="Implementa sobel_edges(img, sigma, threshold). Acepta un array real 2D no vacío y finito, sigma finito entre 0 y 3 y threshold finito no negativo; rechaza entradas inválidas o cálculos que resulten no finitos con ValueError. Convierte a float. Si sigma>0, filtra separablemente con la gaussiana discreta normalizada en [−r,r], r=ceil(3·sigma); si sigma=0 no suavices. Usa extensión simétrica que incluye el píxel del borde, correlación con Kx=[[-1,0,1],[-2,0,2],[-1,0,1]]/8 y Ky=Kxᵀ. Devuelve (edges, orientation): edges es M>threshold; orientation contiene 0, 45, 90 o 135 grados, redondeando atan2(gy,gx) al múltiplo más cercano de 45° módulo 180°, y −1 donde M=0. Las filas crecen hacia abajo. No implementes histéresis ni supresión de no máximos." starter={`import numpy as np
+
+def sobel_edges(img, sigma, threshold):
+    pass`} tests={`import numpy as np
+from scipy.ndimage import correlate, correlate1d
+
+def test_constante_y_dominio():
+    e,o=sobel_edges(np.full((5,7),9,dtype=np.uint8),0,0)
+    assert e.dtype==np.bool_ and not e.any() and (o==-1).all()
+    for image,sigma,threshold in [(np.empty((0,2)),0,0), (np.ones((2,2)),float('nan'),0),
+                                   (np.ones((2,2)),0,-1), (np.ones((2,2)),4,0),
+                                   (np.array([[float('inf')]]),0,0)]:
+        try: sobel_edges(image,sigma,threshold)
+        except ValueError: pass
+        else: assert False
+
+def test_rampas_uint8():
+    a=np.tile(np.arange(8,dtype=np.uint8),(7,1))
+    e,o=sobel_edges(a,0,.5)
+    assert e[2:-2,2:-2].all() and (o[2:-2,2:-2]==0).all()
+    e,o=sobel_edges(a[::-1].T.copy(),0,.5)
+    assert e[2:-2,2:-2].all() and (o[2:-2,2:-2]==90).all()
+
+def test_con_scipy():
+    rng=np.random.default_rng(16)
+    img=rng.integers(0,256,size=(9,11),dtype=np.uint8)
+    sigma=.8;threshold=12.
+    e,o=sobel_edges(img,sigma,threshold)
+    r=int(np.ceil(3*sigma));x=np.arange(-r,r+1)
+    g=np.exp(-x*x/(2*sigma*sigma));g/=g.sum()
+    sm=correlate1d(correlate1d(img.astype(float),g,axis=1,mode='reflect'),g,axis=0,mode='reflect')
+    k=np.array([[-1,0,1],[-2,0,2],[-1,0,1]])/8
+    gx=correlate(sm,k,mode='reflect');gy=correlate(sm,k.T,mode='reflect')
+    mag=np.hypot(gx,gy)
+    angle=(np.floor((np.arctan2(gy,gx)+np.pi/8)%(np.pi)/(np.pi/4)).astype(int)*45)
+    angle[mag==0]=-1
+    assert np.array_equal(e,mag>threshold) and np.array_equal(o,angle)
+
+def test_sigma_pequeno_y_desbordamiento():
+    image=np.arange(25,dtype=float).reshape(5,5)
+    e0,o0=sobel_edges(image,0,1)
+    et,ot=sobel_edges(image,1e-200,1)
+    assert np.array_equal(et,e0) and np.array_equal(ot,o0)
+    big=1.7e308
+    a=np.array([[-big,-big,-big],[-big,0,big],[-big,big,big]])
+    try: sobel_edges(a,0,0)
+    except ValueError: pass
+    else: assert False
+    try: sobel_edges(np.array([[1+1j]]),0,0)
+    except ValueError: pass
+    else: assert False`} solution={`import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+def sobel_edges(img,sigma,threshold):
+    try:
+        if np.iscomplexobj(img): raise ValueError('imagen compleja')
+        a=np.asarray(img,dtype=float)
+        sigma=float(sigma);threshold=float(threshold)
+    except (TypeError,ValueError,OverflowError): raise ValueError('entrada inválida')
+    if a.ndim!=2 or not a.size or not np.isfinite(a).all() or not np.isfinite(sigma) or not 0<=sigma<=3 or not np.isfinite(threshold) or threshold<0:
+        raise ValueError('entrada, sigma o umbral inválido')
+    def corr1(a,k,axis):
+        r=len(k)//2
+        pad=[(0,0),(0,0)];pad[axis]=(r,r)
+        windows=sliding_window_view(np.pad(a,pad,mode='symmetric'),len(k),axis=axis)
+        return np.einsum('ijk,k->ij',windows,k)
+    def corr2(a,k):
+        windows=sliding_window_view(np.pad(a,1,mode='symmetric'),(3,3))
+        return np.einsum('ijkl,kl->ij',windows,k)
+    with np.errstate(over='ignore',under='ignore',invalid='ignore',divide='ignore'):
+        if sigma>0:
+            r=int(np.ceil(3*sigma));x=np.arange(-r,r+1,dtype=float)
+            scaled=x/sigma
+            g=np.exp(-.5*scaled*scaled);g/=g.sum()
+            a=corr1(corr1(a,g,1),g,0)
+        k=np.array([[-1,0,1],[-2,0,2],[-1,0,1]],dtype=float)/8
+        gx=corr2(a,k);gy=corr2(a,k.T);mag=np.hypot(gx,gy)
+    if not np.isfinite(gx).all() or not np.isfinite(gy).all() or not np.isfinite(mag).all():
+        raise ValueError('resultado no finito')
+    angle=(np.floor((np.arctan2(gy,gx)+np.pi/8)%np.pi/(np.pi/4)).astype(int)*45)
+    angle[mag==0]=-1
+    return mag>threshold,angle`} />
+
+<Quiz id="alias-muestreo" title="El filtro antes del salto" difficulty={4} question="Vas a conservar una muestra de cada dos en una textura con frecuencias altas. ¿Qué medida evita el aliasing idealmente conservando una banda útil y qué ocurre en una implementación finita?" options={['Eliminar antes de decimar las componentes por encima de la nueva Nyquist; un filtro finito práctico suele atenuarlas, no anularlas todas.', 'Tomar las muestras alternas sin filtrar siempre conserva las frecuencias.', 'Cualquier gaussiana finita elimina exactamente todo alias para cualquier señal.', 'Duplicar el contraste después del muestreo recupera la información perdida.']} answer={0} optionNotes={['El corte ideal estricto es una referencia; los filtros finitos introducen una transición.', 'Las réplicas espectrales pueden solaparse.', 'La respuesta gaussiana no tiene corte frecuencial exacto.', 'El contraste no deshace un solapamiento de frecuencias.']} explanation="La elección concreta depende de la señal y del error admisible." />
+
+```python run title="Comprobar los cálculos de los ejercicios"
+import numpy as np
+
+print('Productos por píxel, directo:', 15**2, '; separable:', 2*15)
+print('Rango del núcleo nulo:', np.linalg.matrix_rank(np.zeros((3, 3))))
+scharr = np.array([[-3, 0, 3], [-10, 0, 10], [-3, 0, 3]]) / 32
+rampa = np.tile(np.arange(3), (3, 1))
+print('Respuesta de Scharr a la rampa unitaria:', np.sum(scharr * rampa))
+```
+
+## Referencias
+
+- [Torralba, Isola y Freeman, Foundations of Computer Vision](https://visionbook.mit.edu/), capítulos sobre filtros, derivadas, muestreo y pirámides.
+- [Szeliski, Computer Vision: Algorithms and Applications](https://szeliski.org/Book/), segunda edición.
+- [Canny, A Computational Approach to Edge Detection](https://doi.org/10.1109/TPAMI.1986.4767851), 1986.
+- [Dalal y Triggs, Histograms of Oriented Gradients for Human Detection](https://sites.cc.gatech.edu/computing/classes/AY2016/cs4476_fall/proj5/papers/dalal_triggs_cvpr_2005.pdf), 2005.
+- [Lowe, Distinctive Image Features from Scale-Invariant Keypoints](https://www.cse.msu.edu/~cse803/Readings/S6_SIFT.pdf), 2004.
+- [Hubel y Wiesel, Receptive fields in the cat's visual cortex](https://www.gatsby.ucl.ac.uk/teaching/courses/tn1-2020/additional/systems/JPhysiol-1962-Hubel-106-54.pdf), 1962.

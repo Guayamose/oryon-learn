@@ -1,0 +1,646 @@
+---
+lesson: m16-l07
+status: completa
+---
+
+import ConfusionMatrixExplorer from '@/widgets/m16/l07/ConfusionMatrixExplorer';
+import GpuTimelinePipeline from '@/widgets/m16/l07/GpuTimelinePipeline';
+import LrScheduleDesigner from '@/widgets/m16/l07/LrScheduleDesigner';
+
+## De los dígitos a las imágenes naturales
+
+La LeNet anterior te permitió seguir cada derivada en NumPy. Ahora cambia el problema: imágenes RGB pequeñas de objetos naturales y una CNN entrenada con PyTorch. El éxito exige dos preguntas distintas: ¿qué aprende el modelo en datos que no ha visto durante sus actualizaciones? y ¿qué parte del sistema limita el ritmo al que procesa ejemplos? Una mejora de imágenes por segundo no demuestra mejor generalización, y una exactitud alta no demuestra que la GPU esté bien alimentada.
+
+## La tarea y sus métricas
+
+Una <Concept id="m16.image-classification-task">tarea de clasificación de imágenes</Concept> asigna una etiqueta $y\in\{0,\ldots,K-1\}$ a cada imagen $x$. Una red produce logits $z(x)\in\R^K$. La exactitud top-1 cuenta las veces que el índice de mayor logit coincide con la etiqueta; top-$k$ cuenta si la etiqueta aparece entre los $k$ mayores. Softmax conserva el orden de los logits finitos, así que no es necesario calcularla para estas métricas. Fija una política de desempate si hay logits iguales: el resultado top-$k$ puede depender de ella.
+
+Para etiquetas verdaderas $i$ y predicciones $j$, define $M_{ij}$ como el número de ejemplos con esa pareja. La suma de la diagonal dividida por el total es la exactitud global; $M_{ii}/\sum_jM_{ij}$ es la exactitud para la clase $i$ si esa fila no está vacía. Para una clase ausente la razón no está definida: no la conviertas silenciosamente en cero. Una exactitud media puede ocultar un fallo concentrado en una clase o en un tipo de imagen.
+
+La relación entre ambas lecturas se deduce directamente: si $n_i=\sum_jM_{ij}$ y $a_i=M_{ii}/n_i$, entonces, sumando solo clases presentes, $\operatorname{acc}=\sum_i(n_i/N)a_i$. La exactitud global pondera cada clase por su frecuencia; la media no ponderada de $a_i$ da el mismo peso a cada clase presente. Coinciden cuando todas las frecuencias son iguales, pero en general responden a preguntas distintas. Un top-5 alto tampoco dice si la primera predicción es correcta: solo indica que la etiqueta verdadera está entre cinco candidatas.
+
+<Figure title="Errores y ejemplos" interactive caption="Selecciona una celda de la matriz y cambia k para inspeccionar los resultados de la misma sonda.">
+  <ConfusionMatrixExplorer client:visible />
+</Figure>
+
+La figura usa las 200 imágenes de test del ensayo corto, con 20 por clase, y los logits guardados de cada modelo. Es una sonda exploratoria: al inspeccionar sus ejemplos y comparar configuraciones, no debes volver a tratar esas mismas imágenes como un test ciego nuevo. La matriz cuenta siempre el top-1; el selector $k$ cambia la métrica de pertenencia entre los $k$ primeros. Selecciona una confusión y mira si sus ejemplos comparten una dificultad visual antes de proponer una causa.
+
+[CIFAR-10](https://cave.cs.toronto.edu/kriz/cifar.html) contiene 60000 imágenes RGB de 32×32, diez clases, 50000 imágenes oficiales de entrenamiento y 10000 de test. El test oficial tiene 1000 ejemplos por clase. Apartaremos validación del entrenamiento oficial y calcularemos las estadísticas de normalización únicamente con la porción de entrenamiento. No confundas esta tarea con los dígitos de la lección anterior: sus exactitudes no miden el mismo problema.
+
+En el estudio de [Ho-Phuoc](https://arxiv.org/pdf/1811.07270), tabla 1, se informa de una exactitud humana de 93.91 ± 1.52 %. Participaron 60 estudiantes, cada uno clasificó 1000 imágenes y cada imagen recibió seis anotaciones, sin límite temporal. Es una medición de ese protocolo, no un límite universal ni el error humano top-5 de ImageNet.
+
+## La ruta de los datos hasta la GPU
+
+El <Concept id="m16.image-input-pipeline">pipeline de entrada</Concept> lee ejemplos, aplica transformaciones, forma lotes y los entrega al dispositivo. Por canal, normalizar $x_c$ como $(x_c-\mu_c)/\sigma_c$ requiere fijar media y desviación a partir de entrenamiento y reutilizarlas en validación y test. Mezclar los datos de test al calcularlas ya permite que información de evaluación influya en el procedimiento. Conserva por separado los <Ref to="m00.dataset-protocols">protocolos de partición</Ref> y transforma las etiquetas junto con sus imágenes.
+
+Un dataset pequeño puede permanecer como enteros de 8 bits en la GPU y convertirse y normalizarse por lote. Esto reduce transferencias repetidas, pero no garantiza que quepan el modelo, los gradientes, el estado del optimizador y las activaciones: haz un <Ref to="m00.gpu-memory-budget">presupuesto de memoria</Ref>. Si los datos no caben, el <Ref to="m00.dataloader-workers">DataLoader y sus workers</Ref>, la memoria fijada y las transferencias asíncronas ofrecen otra ruta, que hay que medir. Un lote demasiado grande también puede agotar memoria o cambiar la optimización.
+
+Como referencia de almacenamiento bruto, las 50000 imágenes oficiales de entrenamiento ocupan $50000\cdot3\cdot32\cdot32$ bytes en `uint8`; en `float32` necesitan cuatro veces esa cantidad. La cuenta siguiente excluye etiquetas y toda la memoria del entrenamiento. La asignación reservada por el gestor CUDA puede superar la memoria ocupada por tensores vivos; ninguna de las dos medidas describe por sí sola toda la memoria usada por otros procesos.
+
+```python run title="Almacenamiento bruto de CIFAR-10"
+raw=50000*3*32*32
+print('Bytes de imágenes uint8:',raw,'; float32:',4*raw)
+```
+
+<Figure title="Datos y cómputo en el tiempo" interactive caption="Explora un modelo explícito de planificación entre preparación de datos y cómputo de la GPU.">
+  <GpuTimelinePipeline client:visible />
+</Figure>
+
+La figura es un modelo de planificación, no una traza de la RTX 4060. Sirve para distinguir una GPU esperando datos de una GPU ocupada. En un sistema real, aumentar workers puede ayudar o introducir contención; no supongas que más workers, un lote mayor o mover aumentos a GPU siempre mejoran el rendimiento. El <Ref to="m00.input-pipeline-bottleneck">cuello de botella de entrada</Ref> se confirma con una medición que separe carga, transferencia y cómputo.
+
+## Una receta reproducible
+
+La <Concept id="m16.cnn-training-recipe">receta de entrenamiento de una CNN</Concept> combina arquitectura, inicialización, optimizador, tasas, regularización y datos. Usaremos una red tipo VGG con bloques de convolución, BatchNorm, ReLU y reducción, seguida de <Ref to="m16.global-average-pooling">promedio global</Ref> y un clasificador. El promedio elimina la posición explícita del mapa final; eso puede convenir para clasificación global y perder información necesaria para localizar objetos.
+
+Con `track_running_stats=True`, la configuración habitual, <Ref to="m15.batch-normalization">BatchNorm</Ref> usa estadísticas del lote en entrenamiento y actualiza estadísticas móviles; en evaluación, `model.eval()` hace que use las estadísticas guardadas. Con `track_running_stats=False` usa las del lote también en evaluación. El cambio de modo es diferente de `torch.no_grad()` o `torch.inference_mode()`, que controlan el registro de gradientes. Olvidar el modo de evaluación puede hacer que las predicciones dependan del tamaño y composición del lote y actualizar las <Ref to="m15.batchnorm-running-statistics">estadísticas móviles</Ref> con la propia evaluación.
+
+Usaremos SGD con momentum y <Ref to="m06.nesterov-accelerated-gradient">Nesterov</Ref>, y separaremos parámetros con decay de sesgos y parámetros de normalización. La lista de grupos debe cubrir cada parámetro entrenable una sola vez, incluso si hay parámetros compartidos. Distingue <Ref to="m06.weight-decay-vs-l2">weight decay y penalización L2</Ref>: su equivalencia depende de la actualización concreta y no se traslada automáticamente a cualquier optimizador.
+
+Con la convención de SGD de PyTorch, momentum $\mu$, dampening cero y velocidad inicial nula, sea $g_t$ el gradiente del lote con el término de decay añadido solo al grupo que lo recibe. Para Nesterov, $v_t=\mu v_{t-1}+g_t$ y la actualización usa $g_t+\mu v_t$. Conviene escribir esa convención al comparar implementaciones: llamar «Nesterov» a dos bucles no garantiza que usen el mismo estado inicial ni el mismo orden de operaciones.
+
+El laboratorio aplica también *label smoothing*: en vez de un objetivo uno en la clase verdadera y cero en el resto, mezcla la etiqueta puntual con una distribución uniforme sobre las clases. Es una decisión de entrenamiento, no una transformación de las etiquetas de test. Para medir la pérdida de validación, el código usa la entropía cruzada ordinaria sin suavizar, y registra esa elección junto a la exactitud. El recorte y el volteo se usan solo en entrenamiento; su utilidad es una hipótesis sobre las transformaciones que deben conservar la etiqueta, no un teorema para cualquier conjunto de imágenes.
+
+Un schedule controla la tasa por paso. El <Ref to="m15.lr-warmup">warmup</Ref> aumenta gradualmente la tasa inicial; un coseno o un ciclo también pueden reducirla después. En PyTorch, `OneCycleLR` se actualiza tras cada lote y por defecto modifica también el momentum cuando está habilitado, como indica su [documentación](https://docs.pytorch.org/docs/stable/generated/torch.optim.lr_scheduler.OneCycleLR.html). Si comparas schedules, fija arquitectura, datos, inicialización, presupuesto y las opciones de momentum; si no, no podrás atribuir una diferencia solo a la forma de la tasa.
+
+<Figure title="Comparar schedules" interactive caption="Compara las tasas y las curvas registradas bajo el protocolo declarado.">
+  <LrScheduleDesigner client:visible />
+</Figure>
+
+La figura compara ejecuciones cortas de 100 pasos, con 1000 ejemplos de entrenamiento y 200 de validación, repartidos por clase. La partición, la secuencia de aumentos y la inicialización se emparejan por semilla; el ciclo se configura con `cycle_momentum=False` para mantener el momentum fijo entre schedules. Elige primero una pauta, observa su tasa, y después compara las curvas de validación con las otras y con otra semilla. Son once puntos de registro por ejecución, no curvas continuas medidas a cada paso ni una garantía de que la misma pauta gane en un entrenamiento largo.
+
+## Medir antes de optimizar
+
+El <Concept id="m16.convnet-gpu-performance">rendimiento de una CNN en GPU</Concept> depende del tamaño y forma de tensores, precisión, formato de memoria y de la implementación elegida. `channels_last` cambia los strides físicos de tensores de cuatro dimensiones, no su forma lógica NCHW. `cudnn.benchmark` puede probar algoritmos para formas repetidas; si las formas cambian, su coste de búsqueda y memoria pueden alterar la comparación. Autocast selecciona tipos según la operación: no equivale a convertir ciegamente todos los tensores a media precisión. Con float16, el escalado de pérdida puede proteger gradientes pequeños; consulta el flujo de <Ref to="m00.amp-autocast-usage">AMP</Ref> y comprueba la finitud.
+
+CUDA ejecuta muchas operaciones de forma asíncrona. Para un tiempo de pared fiable, calienta cada configuración y sincroniza antes de iniciar y al terminar la región medida. Cuenta ejemplos realmente procesados y divide por tiempo transcurrido; especifica si incluye transferencia, augmentación, forward, backward y actualización. Una sola medición en una GPU compartida puede variar mucho. Compara distribuciones o tendencias bajo condiciones iguales, no conviertas un cociente observado aquí en una promesa de velocidad para otra máquina.
+
+El barrido registra el valor de escala AMP antes y después de cada tramo. Una caída sugiere que el escalador detectó un gradiente no finito y omitió alguna actualización; que el valor final no sea menor no demuestra que nunca haya caído durante el tramo, pues también puede crecer después. Si buscas equivalencia de entrenamiento entre dos configuraciones, registra además los pasos efectivos y comprueba pérdidas y gradientes. El ritmo de imágenes por segundo por sí solo no establece esa equivalencia.
+
+Con <Ref to="m00.torch-profiler-traces">torch.profiler</Ref>, inspecciona operaciones de CPU y CUDA, memoria y el intervalo completo, no solo una tabla de kernels. Una fila con más tiempo propio de GPU no incluye necesariamente todos sus costes en CPU o kernels hijos. Para la <Ref to="m00.bottleneck-classification">clasificación de cuellos de botella</Ref>, contrasta hipótesis: si cargar lotes sintéticos elimina huecos, estudia la entrada; si la GPU sigue ocupada y el ritmo no cambia, estudia cómputo y memoria. El profiler añade sobrecarga y su traza es un diagnóstico, no el benchmark final.
+
+## Laboratorios locales
+
+La primera celda entrena cuatro schedules con tres semillas y evalúa una sonda separada. Con `ORYON_VERIFY_SHORT=1` usa 100 pasos y subconjuntos estratificados; la ejecución del lector usa un presupuesto mayor. Los datos se leen por tandas desde la caché de Hugging Face y las imágenes seleccionadas se mantienen como `uint8` en GPU. Guarda checkpoints y resultados en el directorio elegido por `ORYON_CIFAR_OUTPUT`; las figuras de esta lección usan la salida de la ejecución corta, no dependen de ese directorio.
+
+```python run runtime=local title="CIFAR-10, CNN y schedules"
+"""CNN pequeña en CIFAR-10: comparación reproducible de cuatro schedules.
+
+Requisitos: torch, numpy, pillow, pyarrow, huggingface_hub. El conjunto se lee
+de la caché compartida de Hugging Face, por lotes. ORYON_VERIFY_SHORT=1 usa
+un presupuesto corto para comprobar el bucle; el modo normal entrega al lector
+un entrenamiento mayor. ORYON_CIFAR_OUTPUT elige el directorio de salida.
+"""
+import base64
+import copy
+import io
+import json
+import os
+from pathlib import Path
+
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import numpy as np
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from PIL import Image
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+torch.set_num_threads(1)
+torch.use_deterministic_algorithms(True)
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if device.type != 'cuda':
+    raise RuntimeError('Esta receta requiere CUDA; para CPU reduce el presupuesto explícitamente.')
+revision = '0b27149'
+classes = ['airplane', 'automobile', 'bird', 'cat', 'deer', 'dog',
+           'frog', 'horse', 'ship', 'truck']
+seeds = [16071, 16072, 16073]
+schedules = ['constante', 'escalones', 'coseno', 'un_ciclo']
+batch_size = 64 if short else 128
+steps = 100 if short else 18000
+train_per_class = 100 if short else 4500
+valid_per_class = 20 if short else 500
+test_per_class = 20 if short else 1000
+out_dir = Path(os.environ.get('ORYON_CIFAR_OUTPUT', 'm16-l07-resultados'))
+out_dir.mkdir(parents=True, exist_ok=True)
+
+def choose_indices(split, n_each, seed):
+    """Selecciona por clase antes de leer imágenes; orden fijado por semilla."""
+    path = hf_hub_download(repo_id='uoft-cs/cifar10', repo_type='dataset',
+        filename=f'plain_text/{split}-00000-of-00001.parquet', revision=revision)
+    parquet = pq.ParquetFile(path)
+    label_parts = [part.column(0).to_numpy() for part in parquet.iter_batches(batch_size=1024, columns=['label'])]
+    labels = np.concatenate(label_parts).astype(np.int64)
+    generator = np.random.default_rng(seed)
+    by_class = [generator.permutation(np.flatnonzero(labels == k)) for k in range(10)]
+    if any(len(group) < n_each for group in by_class):
+        raise ValueError('No hay suficientes imágenes para la partición')
+    return path, labels, by_class
+
+def read_selected(path, labels, indices):
+    """Lee solo las imágenes elegidas; nunca construye una tabla del parquet entero."""
+    indices = np.asarray(indices, dtype=np.int64)
+    position = {int(source): i for i, source in enumerate(indices)}
+    images = np.empty((len(indices), 3, 32, 32), dtype=np.uint8)
+    seen = np.zeros(len(indices), dtype=bool)
+    offset = 0
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=256, columns=['img']):
+        for local in range(batch.num_rows):
+            index = position.get(offset + local)
+            if index is None:
+                continue
+            row = batch.column(0)[local].as_py()
+            with Image.open(io.BytesIO(row['bytes'])) as image:
+                array = np.asarray(image.convert('RGB'), dtype=np.uint8)
+            if array.shape != (32, 32, 3):
+                raise ValueError('Imagen CIFAR con forma inesperada')
+            images[index] = array.transpose(2, 0, 1)
+            seen[index] = True
+        offset += batch.num_rows
+    if not seen.all():
+        raise RuntimeError('Faltan imágenes seleccionadas')
+    return torch.from_numpy(images).to(device), torch.from_numpy(labels[indices].copy()).to(device)
+
+train_path, train_labels, groups = choose_indices('train', train_per_class + valid_per_class, 16070)
+train_ids = np.concatenate([g[:train_per_class] for g in groups])
+valid_ids = np.concatenate([g[train_per_class:train_per_class+valid_per_class] for g in groups])
+test_path, test_labels, test_groups = choose_indices('test', test_per_class, 16074)
+test_ids = np.concatenate([g[:test_per_class] for g in test_groups])
+assert len(set(train_ids) & set(valid_ids)) == 0
+train_x, train_y = read_selected(train_path, train_labels, train_ids)
+valid_x, valid_y = read_selected(train_path, train_labels, valid_ids)
+test_x, test_y = read_selected(test_path, test_labels, test_ids)
+
+# Estadísticas solo de entrenamiento, sin aumentar; acumulación por tandas.
+totals = torch.zeros(3, device=device, dtype=torch.float64)
+squares = torch.zeros_like(totals)
+pixels = 0
+for start in range(0, len(train_x), 256):
+    batch = train_x[start:start+256].to(torch.float64) / 255
+    totals += batch.sum(dim=(0, 2, 3))
+    squares += (batch * batch).sum(dim=(0, 2, 3))
+    pixels += batch.shape[0] * 32 * 32
+mean = totals / pixels
+std = (squares / pixels - mean**2).clamp_min(0).sqrt()
+assert torch.isfinite(std).all() and bool((std > 0).all())
+normal_mean = mean.float()[None, :, None, None]
+normal_std = std.float()[None, :, None, None]
+
+def preprocess(batch, generator=None):
+    batch = batch.float() / 255
+    if generator is not None:
+        # Recorte 32×32 de una imagen con padding reflectante de 4 y flip.
+        padded = F.pad(batch, (4, 4, 4, 4), mode='reflect')
+        n = len(batch)
+        dy = torch.randint(0, 9, (n,), generator=generator, device=device)
+        dx = torch.randint(0, 9, (n,), generator=generator, device=device)
+        row = dy[:, None] + torch.arange(32, device=device)[None, :]
+        col = dx[:, None] + torch.arange(32, device=device)[None, :]
+        batch = padded[torch.arange(n, device=device)[:, None, None, None],
+                       torch.arange(3, device=device)[None, :, None, None],
+                       row[:, None, :, None], col[:, None, None, :]]
+        flip = torch.rand(n, generator=generator, device=device) < .5
+        batch = torch.where(flip[:, None, None, None], batch.flip(-1), batch)
+    return ((batch - normal_mean) / normal_std).contiguous(memory_format=torch.channels_last)
+
+class SmallVGG(nn.Module):
+    def __init__(self):
+        super().__init__()
+        def block(cin, cout):
+            return nn.Sequential(nn.Conv2d(cin, cout, 3, padding=1, bias=False),
+                nn.BatchNorm2d(cout), nn.ReLU(),
+                nn.Conv2d(cout, cout, 3, padding=1, bias=False),
+                nn.BatchNorm2d(cout), nn.ReLU(), nn.MaxPool2d(2))
+        self.features = nn.Sequential(block(3, 32), block(32, 64), block(64, 128))
+        self.classifier = nn.Linear(128, 10)
+    def forward(self, x):
+        return self.classifier(self.features(x).mean(dim=(2, 3)))
+
+def parameter_groups(model, weight_decay):
+    no_decay, decay = [], []
+    norm_ids = {id(p) for m in model.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)
+                for p in m.parameters(recurse=False)}
+    for name, parameter in model.named_parameters():
+        if parameter.requires_grad:
+            (no_decay if name.endswith('.bias') or id(parameter) in norm_ids else decay).append(parameter)
+    assert not ({id(p) for p in decay} & {id(p) for p in no_decay})
+    assert len(decay) + len(no_decay) == sum(p.requires_grad for p in model.parameters())
+    return [{'params': decay, 'weight_decay': weight_decay},
+            {'params': no_decay, 'weight_decay': 0.0}]
+
+def scheduler_for(optimizer, name):
+    if name == 'constante':
+        return torch.optim.lr_scheduler.ConstantLR(optimizer, factor=1., total_iters=steps)
+    if name == 'escalones':
+        return torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=[steps//2, 3*steps//4], gamma=.2)
+    if name == 'coseno':
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps, eta_min=.0001)
+    return torch.optim.lr_scheduler.OneCycleLR(optimizer, max_lr=.05, total_steps=steps,
+        pct_start=.3, div_factor=5., final_div_factor=100., cycle_momentum=False)
+
+def evaluate(model, x, labels):
+    model.eval()
+    pieces = []
+    with torch.inference_mode():
+        for start in range(0, len(x), 128):
+            z = model(preprocess(x[start:start+128]))
+            pieces.append(z.float().cpu())
+    logits = torch.cat(pieces)
+    y = labels.cpu()
+    order = logits.argsort(dim=1, descending=True)
+    correct = order.eq(y[:, None])
+    confusion = torch.bincount(y * 10 + order[:, 0], minlength=100).reshape(10, 10)
+    counts = confusion.sum(1)
+    per_class = torch.where(counts > 0, confusion.diag() / counts, float('nan'))
+    return {'loss': float(F.cross_entropy(logits, y)), 'top1': float(correct[:, :1].any(1).float().mean()),
+            'top5': float(correct[:, :5].any(1).float().mean()), 'confusion': confusion.tolist(),
+            'per_class': per_class.tolist(), 'logits': logits.tolist()}
+
+all_runs = []
+torch.backends.cudnn.benchmark = False
+for seed in seeds:
+    for schedule in schedules:
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        generator = torch.Generator(device=device).manual_seed(seed + 1000)
+        model = SmallVGG().to(device=device, memory_format=torch.channels_last)
+        opt = torch.optim.SGD(parameter_groups(model, .0005), lr=.05, momentum=.9, nesterov=True)
+        scheduler = scheduler_for(opt, schedule)
+        history = []
+        best_accuracy, best_state, best_step = -1., None, 0
+        for step in range(steps):
+            model.train()
+            idx = torch.randint(0, len(train_x), (batch_size,), generator=generator, device=device)
+            x = preprocess(train_x[idx], generator)
+            y = train_y[idx]
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16):
+                logits = model(x)
+                loss = F.cross_entropy(logits, y, label_smoothing=.05)
+            if not bool(torch.isfinite(loss)):
+                raise FloatingPointError('Pérdida no finita')
+            loss.backward()
+            opt.step()
+            used_lr = float(opt.param_groups[0]['lr'])
+            scheduler.step()
+            if (step + 1) % max(1, steps // 10) == 0 or step == 0:
+                val = evaluate(model, valid_x, valid_y)
+                if val['top1'] > best_accuracy:
+                    best_accuracy, best_step = val['top1'], step + 1
+                    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                history.append({'step': step+1, 'lr': used_lr, 'train_loss_batch': float(loss.detach()),
+                    'valid_loss': val['loss'], 'valid_top1': val['top1'], 'valid_top5': val['top5']})
+        model.load_state_dict(best_state)
+        final = evaluate(model, test_x, test_y)
+        checkpoint = out_dir / f'{schedule}-{seed}.pt'
+        torch.save({'model': best_state, 'seed': seed, 'schedule': schedule, 'best_step': best_step,
+                    'mean': mean.cpu(), 'std': std.cpu()}, checkpoint)
+        all_runs.append({'seed': seed, 'schedule': schedule, 'best_step': best_step,
+                         'history': history, 'test': final, 'checkpoint': checkpoint.name})
+        print('semilla', seed, schedule, 'mejor paso', best_step,
+              'validación', best_accuracy, 'test top1', final['top1'], flush=True)
+        del opt, scheduler, model, best_state, final
+        torch.cuda.empty_cache()
+
+# Las imágenes son de test, no ejemplos inventados. El índice en la lista
+# enlaza cada imagen con su etiqueta y sus logits para todas las ejecuciones.
+examples = []
+for i in range(len(test_ids)):
+    data = test_x[i].cpu().permute(1, 2, 0).numpy()
+    buffer = io.BytesIO()
+    Image.fromarray(data).save(buffer, format='PNG')
+    examples.append({'source_index': int(test_ids[i]), 'target': int(test_labels[test_ids[i]]),
+                     'image_base64': base64.b64encode(buffer.getvalue()).decode('ascii')})
+result = {'dataset': 'uoft-cs/cifar10', 'dataset_revision': revision, 'short': short,
+          'seeds': seeds, 'schedules': schedules, 'steps': steps, 'batch_size': batch_size,
+          'train_indices': train_ids.tolist(), 'valid_indices': valid_ids.tolist(),
+          'test_indices': test_ids.tolist(), 'classes': classes,
+          'channel_mean_train': mean.cpu().tolist(), 'channel_std_train': std.cpu().tolist(),
+          'augmentation': 'padding reflect 4, recorte uniforme 32, flip horizontal 0.5',
+          'optimizer': 'SGD momentum 0.9 Nesterov, weight decay 0.0005 excepto BN y sesgos',
+          'amp': 'bfloat16', 'device': str(device), 'torch_version': torch.__version__,
+          'selection': 'primer máximo top1 en validación dentro de cada ejecución',
+          'runs': all_runs, 'examples': examples}
+output = out_dir / 'resultados.json'
+output.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+print('Resultados:', output, flush=True)
+del train_x, valid_x, test_x
+torch.cuda.empty_cache()
+```
+
+
+La segunda celda mide pasos completos de entrenamiento sobre entradas sintéticas ya residentes en GPU, con la misma arquitectura. Compara memoria y ritmo de configuraciones de lote, formato, autocast y selección de algoritmos; la traza corresponde a un paso de ese ensayo, no al pipeline real de CIFAR. El modo corto usa lotes pequeños y pocas repeticiones. `ORYON_BENCH_COMPILE=1` añade una prueba opcional de `torch.compile`: puede requerir memoria y compilación adicionales y no se incluyó en la comprobación corta de esta lección. Los valores de throughput varían con la carga compartida; vuelve a medir en tu propio entorno.
+
+```python run runtime=local title="Throughput y profiler"
+"""Barrido corto de throughput y traza de una CNN tipo VGG sobre datos sintéticos.
+
+Se miden pasos completos de entrenamiento con el lote ya residente en GPU;
+no mide carga ni augmentación ni representa un entrenamiento CIFAR real.
+ORYON_VERIFY_SHORT=1 reduce repeticiones. ORYON_BENCH_COMPILE=1 prueba
+torch.compile, cuya primera compilación puede consumir bastante RAM y tiempo.
+ORYON_THROUGHPUT_OUTPUT fija el JSON de salida. ORYON_PROFILE_TRACE fija la
+ruta opcional de la traza Chrome del paso perfilado.
+"""
+import itertools
+import json
+import os
+import platform
+import statistics
+import time
+from pathlib import Path
+
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import torch
+from torch import nn
+
+torch.set_num_threads(1)
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+do_compile = os.environ.get('ORYON_BENCH_COMPILE') == '1'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if device.type != 'cuda':
+    raise RuntimeError('Este barrido de throughput y el profiler requieren CUDA')
+
+
+class SmallVGG(nn.Module):
+    def __init__(self):
+        super().__init__()
+        def block(cin, cout):
+            return nn.Sequential(nn.Conv2d(cin, cout, 3, padding=1, bias=False),
+                nn.BatchNorm2d(cout), nn.ReLU(),
+                nn.Conv2d(cout, cout, 3, padding=1, bias=False),
+                nn.BatchNorm2d(cout), nn.ReLU(), nn.MaxPool2d(2))
+        self.features = nn.Sequential(block(3, 32), block(32, 64), block(64, 128))
+        self.classifier = nn.Linear(128, 10)
+    def forward(self, x):
+        return self.classifier(self.features(x).mean(dim=(2, 3)))
+
+
+def group_parameters(model):
+    """No regularizar sesgos ni parámetros de BatchNorm de este modelo."""
+    norms = {id(p) for layer in model.modules() if isinstance(layer, nn.modules.batchnorm._BatchNorm)
+             for p in layer.parameters(recurse=False)}
+    decay, clean = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        (clean if name.endswith('.bias') or id(p) in norms else decay).append(p)
+    assert len({id(p) for p in decay + clean}) == len(decay) + len(clean)
+    return [{'params': decay, 'weight_decay': 5e-4}, {'params': clean, 'weight_decay': 0.}]
+
+
+def make_case(batch, channels_last, amp, cudnn_benchmark, compiled=False):
+    torch.manual_seed(16070)
+    torch.backends.cudnn.benchmark = cudnn_benchmark
+    model = SmallVGG().to(device)
+    if channels_last:
+        model = model.to(memory_format=torch.channels_last)
+    torch.manual_seed(16071)
+    x = torch.randn(batch, 3, 32, 32, device=device)
+    y = torch.arange(batch, device=device) % 10
+    if channels_last:
+        x = x.contiguous(memory_format=torch.channels_last)
+    optimizer = torch.optim.SGD(group_parameters(model), lr=.05, momentum=.9, nesterov=True)
+    scaler = torch.amp.GradScaler('cuda', enabled=amp)
+    forward = torch.compile(model) if compiled else model
+
+    def step():
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=amp):
+            logits = forward(x)
+            loss = nn.functional.cross_entropy(logits, y, label_smoothing=.05)
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
+        return loss
+    return model, optimizer, scaler, x, y, step
+
+
+def measure(batch, channels_last, amp, cudnn_benchmark, compiled=False):
+    # Semilla, tensores, arquitectura y optimizador se reinician en cada configuración.
+    model, optimizer, scaler, x, y, step = make_case(batch, channels_last, amp, cudnn_benchmark, compiled)
+    warmup, steps, repeats = (3, 3, 2) if short else (10, 20, 5)
+    for _ in range(warmup):
+        loss = step()
+    torch.cuda.synchronize()
+    if not bool(torch.isfinite(loss)):
+        raise FloatingPointError('La pérdida del calentamiento no es finita')
+    torch.cuda.reset_peak_memory_stats()
+    durations, losses = [], []
+    scale_before = float(scaler.get_scale()) if amp else None
+    for _ in range(repeats):
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        for _ in range(steps):
+            loss = step()
+        torch.cuda.synchronize()
+        durations.append(time.perf_counter() - start)
+        losses.append(float(loss.detach().cpu()))
+    scale_after = float(scaler.get_scale()) if amp else None
+    if not all(torch.isfinite(torch.tensor(losses))):
+        raise FloatingPointError('La pérdida medida no es finita')
+    median_seconds = statistics.median(durations)
+    result = {'batch': batch, 'channels_last': channels_last, 'amp_float16': amp,
+              'cudnn_benchmark': cudnn_benchmark, 'compiled': compiled,
+              'warmup': warmup, 'steps_per_repeat': steps, 'repeats': repeats,
+              'images_per_second': batch * steps / median_seconds,
+              'seconds_per_repeat': durations, 'peak_allocated_bytes': torch.cuda.max_memory_allocated(),
+              'peak_reserved_bytes': torch.cuda.max_memory_reserved(),
+              'loss_scale_before': scale_before, 'loss_scale_after': scale_after,
+              'possible_skipped_steps': bool(amp and scale_after < scale_before),
+              'losses': losses}
+    del step, x, y, optimizer, scaler, model
+    torch.cuda.empty_cache()
+    return result
+
+
+def profile_case():
+    model, optimizer, scaler, x, y, step = make_case(32, False, False, False)
+    for _ in range(2):
+        step()
+    torch.cuda.synchronize()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+                                record_shapes=True) as prof:
+        with torch.profiler.record_function('paso_entrenamiento'):
+            step()
+        torch.cuda.synchronize()
+    trace = os.environ.get('ORYON_PROFILE_TRACE')
+    if trace:
+        prof.export_chrome_trace(trace)
+        print('Traza CPU y CUDA:', trace)
+    rows = prof.key_averages(group_by_input_shape=True)
+    # No mezclar anotaciones ni kernels en el mismo ranking que los operadores aten.
+    # Los operadores pueden abarcar varios kernels o estar anidados; no sumar sus tiempos.
+    operators = [item for item in rows if item.key.startswith('aten::')]
+    top = [{'key': item.key, 'input_shapes': str(item.input_shapes),
+            'self_device_time_us': float(item.self_device_time_total),
+            'self_cpu_time_us': float(item.self_cpu_time_total), 'calls': int(item.count)}
+           for item in sorted(operators, key=lambda item: item.self_device_time_total, reverse=True)[:12]]
+    print('Profiler: operadores aten ordenados por tiempo de dispositivo propio; no sumar tiempos anidados:')
+    for row in top:
+        print(row['key'], round(row['self_device_time_us'], 1), 'µs, llamadas', row['calls'], row['input_shapes'])
+    del step, x, y, optimizer, scaler, model, prof
+    torch.cuda.empty_cache()
+    return top
+
+
+def main():
+    before_free, total = torch.cuda.mem_get_info()
+    # Conservar margen para otros procesos, sin probar tamaños hasta agotar memoria.
+    if before_free < 1_500_000_000:
+        raise RuntimeError('Menos de 1,5 GB libres en GPU: no se ejecuta el barrido')
+    sizes = [16, 64] if short else [32, 64, 128, 256]
+    choices = list(itertools.product(sizes, (False, True), (False, True), (False, True)))
+    rows = []
+    for batch, channels_last, amp, bench in choices:
+        row = measure(batch, channels_last, amp, bench)
+        rows.append(row)
+        print('batch', batch, 'channels_last', channels_last, 'amp', amp, 'cudnn benchmark', bench,
+              'imágenes/s', round(row['images_per_second'], 1), flush=True)
+    compiled = {'requested': do_compile, 'result': None, 'error': None}
+    if do_compile:
+        try:
+            compiled['result'] = measure(sizes[0], True, False, False, compiled=True)
+        except Exception as exc:
+            compiled['error'] = f'{type(exc).__name__}: {exc}'[:500]
+            print('torch.compile no disponible en esta configuración:', compiled['error'])
+        finally:
+            torch.cuda.empty_cache()
+    try:
+        profile = {'rows': profile_case(), 'error': None}
+    except Exception as exc:
+        profile = {'rows': [], 'error': f'{type(exc).__name__}: {exc}'[:500]}
+        print('Profiler no disponible en esta configuración:', profile['error'])
+    result = {'device': torch.cuda.get_device_name(), 'torch_version': torch.__version__,
+              'cuda_version': torch.version.cuda, 'cudnn_version': torch.backends.cudnn.version(),
+              'platform': platform.platform(), 'short': short, 'torch_threads': torch.get_num_threads(),
+              'tf32_matmul': torch.backends.cuda.matmul.allow_tf32,
+              'tf32_cudnn': torch.backends.cudnn.allow_tf32,
+              'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
+              'parameter_count': sum(p.numel() for p in SmallVGG().parameters()),
+              'workload': 'SmallVGG: 3 bloques con dos conv-bn-relu y maxpool, GAP y lineal; forward, CE con smoothing 0.05, backward y SGD Nesterov',
+              'input': 'ruido sintético fijo 3x32x32 y etiquetas deterministas, ya residentes en GPU',
+              'timing': 'warmup, sincronización CUDA, mediana de imágenes por repetición / segundos',
+              'gpu_free_before_bytes': before_free, 'gpu_total_bytes': total,
+              'results': rows, 'compile': compiled, 'profiler': profile}
+    output = Path(os.environ.get('ORYON_THROUGHPUT_OUTPUT', 'm16-l07-throughput.json'))
+    output.write_text(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2), encoding='utf-8')
+    print('Resultado:', output)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    finally:
+        torch.cuda.empty_cache()
+```
+
+
+## Ejercicios
+
+<CodeExercise id="metricas-topk" title="Top-k y exactitud por clase" difficulty={5} prompt="Implementa metrics(logits, targets, ks): logits es una matriz NumPy flotante y finita (N,K) con N y K positivos, targets es un vector de N enteros entre 0 y K−1, y ks contiene enteros entre 1 y K. Devuelve (topk, per_class): topk es un vector con exactitudes en el orden de ks y per_class tiene K entradas. Ante empates, usa primero el índice de clase menor. Para clases sin ejemplos devuelve NaN. No uses bucles Python sobre ejemplos ni clases." starter={`def metrics(logits, targets, ks):
+    pass`} tests={`import numpy as np
+
+def test_topk_y_empates():
+    z=np.array([[2.,2.,0.],[0.,1.,3.],[1.,0.,2.],[0.,1.,2.]])
+    y=np.array([1,2,0,1])
+    top,per=metrics(z,y,[1,2,3])
+    assert np.allclose(top,[.25,1.,1.])
+    assert np.allclose(per,[0,0,1])
+
+def test_clase_ausente():
+    z=np.array([[5.,3.,0.],[3.,4.,2.]])
+    top,per=metrics(z,np.array([0,0]),[2,1])
+    assert np.allclose(top,[1,.5])
+    assert per[0]==.5 and np.isnan(per[1:]).all()
+
+def test_ks_repetidos():
+    z=np.array([[1.,3.],[4.,0.]])
+    a,b=metrics(z,np.array([1,0]),[2,1,2])
+    assert np.allclose(a,[1,1,1]) and np.allclose(b,[1,1])`} solution={`import numpy as np
+
+def metrics(logits, targets, ks):
+    logits=np.asarray(logits); targets=np.asarray(targets)
+    order=np.argsort(-logits,axis=1,kind='stable')
+    matches=order==targets[:,None]
+    ranks=np.argmax(matches,axis=1)
+    top=np.mean(ranks[:,None]<np.asarray(ks)[None,:],axis=0)
+    count=np.bincount(targets,minlength=logits.shape[1])
+    correct=np.bincount(targets,weights=(order[:,0]==targets),minlength=logits.shape[1])
+    per=np.divide(correct,count,out=np.full(logits.shape[1],np.nan),where=count>0)
+    return top,per`} />
+
+<CodeExercise id="grupos-decay" title="Una sola asignación por parámetro" runtime="local" difficulty={5} prompt="Implementa param_groups(model, wd) para PyTorch. Devuelve dos diccionarios con params y weight_decay: wd para los parámetros entrenables ordinarios y 0 para todo sesgo y todo parámetro de BatchNorm, InstanceNorm, LayerNorm o GroupNorm. Un parámetro compartido debe aparecer una sola vez y, si al menos uno de sus alias cae en una categoría excluida, prevalece la exclusión. No incluyas parámetros congelados." starter={`def param_groups(model, wd):
+    pass`} tests={`import torch
+from torch import nn
+
+def test_grupos_y_compartidos():
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a=nn.Linear(4,4); self.bn=nn.BatchNorm1d(4); self.ln=nn.LayerNorm(4)
+            self.shared=nn.Linear(4,4,bias=False); self.shared.weight=self.a.weight
+            self.frozen=nn.Parameter(torch.ones(3),requires_grad=False)
+    m=Net(); groups=param_groups(m,.1)
+    assert len(groups)==2 and {g['weight_decay'] for g in groups}=={0,.1}
+    decay=next(g['params'] for g in groups if g['weight_decay']==.1)
+    no=next(g['params'] for g in groups if g['weight_decay']==0)
+    ids=[id(p) for p in decay+no]
+    assert len(ids)==len(set(ids)) and set(ids)=={id(p) for p in m.parameters() if p.requires_grad}
+    assert id(m.a.weight) in {id(p) for p in decay}
+    assert {id(m.a.bias),id(m.bn.weight),id(m.bn.bias),id(m.ln.weight),id(m.ln.bias)} <= {id(p) for p in no}
+
+def test_alias_excluido_prevalece():
+    class Tied(nn.Module):
+        def __init__(self):
+            super().__init__(); self.a=nn.Linear(4,4,bias=False); self.n=nn.LayerNorm(4)
+            self.n.weight=self.a.weight
+    m=Tied(); groups=param_groups(m,.2)
+    no=next(g['params'] for g in groups if g['weight_decay']==0)
+    assert id(m.a.weight) in {id(p) for p in no}
+
+def test_alias_dentro_del_mismo_modulo():
+    m=nn.Module()
+    m.weight=nn.Parameter(torch.ones(3))
+    m.bias=m.weight
+    groups=param_groups(m,.2)
+    no=next(g['params'] for g in groups if g['weight_decay']==0)
+    assert len(no)==1 and no[0] is m.weight`} solution={`from torch import nn
+
+def param_groups(model, wd):
+    norms=(nn.modules.batchnorm._BatchNorm, nn.modules.instancenorm._InstanceNorm,
+           nn.LayerNorm, nn.GroupNorm)
+    excluded=set()
+    for module in model.modules():
+        for name,param in module.named_parameters(recurse=False,remove_duplicate=False):
+            if name=='bias' or isinstance(module,norms): excluded.add(id(param))
+    decay=[]; no_decay=[]
+    for param in model.parameters():
+        if param.requires_grad:
+            (no_decay if id(param) in excluded else decay).append(param)
+    return [{'params':decay,'weight_decay':wd},{'params':no_decay,'weight_decay':0.0}]`} />
+
+<NumericExercise id="memoria-activaciones" title="Un límite inferior de memoria" difficulty={4} question="Un lote de 512 conserva tres activaciones float16 de formas por imagen 64×32×32, 128×16×16 y 256×8×8. ¿Cuántos MiB suman esas tres activaciones? Usa 1 MiB = 2²⁰ bytes." answer={112} rtol={0} hints={['Cada valor float16 ocupa 2 bytes.', 'Suma los elementos de las tres formas antes de multiplicar por el lote.']} solution="Son 512×2×(64×32²+128×16²+256×8²) bytes, es decir 112 MiB. Es solo una parte de la memoria: faltan parámetros, gradientes, temporales y activaciones adicionales." />
+
+<Quiz id="profiler-datos" title="Interpretar una GPU ociosa" difficulty={4} question="Una traza muestra huecos entre kernels y la GPU está ociosa durante parte del entrenamiento. ¿Cuál es la intervención inicial mejor justificada?" options={['Comparar con lotes ya disponibles en el dispositivo y medir por separado preparación, transferencia y cómputo.', 'Aumentar siempre el número de workers al máximo.', 'Afirmar que la convolución más lenta es necesariamente la causa.', 'Medir solo el tiempo de CPU sin sincronizar CUDA.']} answer={0} optionNotes={['El control ayuda a aislar la ruta de entrada; después se puede cambiar una condición y medir.', 'Más workers también pueden generar contención o sobrecoste.', 'Una tabla de kernels no explica por sí sola los huecos entre ellos.', 'Las operaciones CUDA son asíncronas y el tiempo de CPU puede excluir trabajo pendiente.']} explanation="Una traza sugiere hipótesis; un control y una medición coherente las ponen a prueba." />
+
+<Quiz id="batchnorm-eval" title="Estadísticas en evaluación" difficulty={4} question="¿Qué cambia al llamar model.eval() antes de evaluar una red que contiene BatchNorm?" options={['BatchNorm usa sus estadísticas móviles guardadas en vez de las del lote, si track_running_stats está activado.', 'Se desactivan automáticamente todos los gradientes y se vacía el estado del optimizador.', 'BatchNorm vuelve a calcular sus estadísticas a partir del test completo.', 'La predicción deja de depender de los pesos entrenados.']} answer={0} optionNotes={['La condición sobre track_running_stats importa: puede configurarse para usar estadísticas del lote también en evaluación.', 'eval cambia el modo de los módulos; inference_mode o no_grad controlan el grafo.', 'Eso mezclaría información del test y no es el comportamiento estándar de eval.', 'Los pesos y parámetros aprendidos siguen participando en el forward.']} explanation="Con lotes pequeños en modo entrenamiento, las estadísticas del lote pueden hacer que una predicción dependa de los demás ejemplos presentes." />
+
+```python run title="Comprobar el presupuesto de activaciones"
+elements=512*(64*32*32+128*16*16+256*8*8)
+print('Bytes y MiB de las tres activaciones float16:',elements*2,elements*2/2**20)
+```
+
+<KeyIdea>
+
+El modelo, el protocolo de datos y la medición forman un experimento. Mantén test separado, cambia una condición cada vez y sincroniza la GPU cuando midas tiempo.
+
+</KeyIdea>
+
+## Referencias
+
+- [Krizhevsky, CIFAR-10](https://cave.cs.toronto.edu/kriz/cifar.html).
+- [Ho-Phuoc, CIFAR10 to Compare Visual Recognition Performance between Deep Neural Networks and Humans](https://arxiv.org/abs/1811.07270).
+- [PyTorch, Performance Tuning Guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html).
+- [PyTorch, CUDA semantics](https://docs.pytorch.org/docs/stable/notes/cuda.html).
+- [Smith y Topin, Super-Convergence](https://arxiv.org/abs/1708.07120).

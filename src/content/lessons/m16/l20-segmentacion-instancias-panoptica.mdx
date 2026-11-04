@@ -1,0 +1,951 @@
+---
+lesson: m16-l20
+status: completa
+---
+
+import ThreeSegmentations from '@/widgets/m16/l20/ThreeSegmentations';
+import PqCalculator from '@/widgets/m16/l20/PqCalculator';
+import MaskHeadResolution from '@/widgets/m16/l20/MaskHeadResolution';
+
+## De categorías a objetos individuales
+
+Una máscara semántica puede etiquetar dos personas contiguas como «persona» sin separarlas. Para contarlas o agarrar un objeto concreto, la <Concept id="m16.instance-segmentation">segmentación de instancias</Concept> necesita además una identidad para cada objeto. Sus máscaras pueden solaparse. La segmentación panóptica combina clases contables, o *things*, con regiones amorfas, o *stuff*, y produce una partición de los píxeles evaluados; puede haber píxeles sin etiqueta válida.
+
+<Figure title="Una escena, tres segmentaciones" interactive caption="Compara categorías, identidades y segmentos panópticos en la misma escena geométrica explícita.">
+  <ThreeSegmentations client:visible />
+</Figure>
+
+Una misma arquitectura puede generar salidas para las tres tareas, pero eso no implica que utilice el mismo posprocesado ni la misma métrica. En particular, resolver solapamientos es necesario para la partición panóptica final aunque las máscaras internas de las consultas se solapen.
+
+La taxonomía depende del conjunto de datos. En COCO panoptic se distinguen 80 categorías de objetos y 53 de regiones amorfas; [MaskFormer](https://arxiv.org/html/2107.06278) describe esta partición. [Panoptic FPN](https://arxiv.org/html/1901.02446) estudia también Cityscapes, con escenas urbanas y 19 categorías de evaluación, 8 de ellas con máscaras de instancia. Una clase o un píxel ignorado en un protocolo no se convierte automáticamente en fondo de otro: compara solo métricas calculadas con el mismo mapa de categorías y reglas de evaluación.
+
+## Una máscara para cada región
+
+<Concept id="m16.mask-rcnn">Mask R-CNN</Concept> añade a Faster R-CNN una rama totalmente convolucional que predice máscaras de tamaño fijo para cada RoI. La rama de clasificación determina la clase de la instancia; durante entrenamiento se usa una pérdida binaria por píxel sobre el canal de máscara de la clase real, con sigmoides independientes. No se exige que los canales de máscara compitan con softmax: el objetivo es delimitar el objeto de la clase seleccionada, mientras la clasificación se aprende en otra rama.
+
+Los objetivos se recortan y muestrean en la región con una convención geométrica coherente con <Ref to="m16.roi-align">RoIAlign</Ref>. Si la interpolación produce valores fraccionarios, la entropía cruzada binaria puede recibir objetivos entre cero y uno. La máscara predicha se reescala y coloca en la caja: una caja que recorta parte del objeto limita la región donde puede aparecer la máscara.
+
+Para una RoI positiva de clase real $k$, con logits $z_{k,u,v}$ y objetivo recortado $y_{u,v}\in[0,1]$, la pérdida de máscara promedia BCE sobre los $m^2$ píxeles del canal $k$:
+
+$$L_{\mathrm{mask}}=-\frac{1}{m^2}\sum_{u,v}\bigl[y_{u,v}\log\sigma(z_{k,u,v})+(1-y_{u,v})\log(1-\sigma(z_{k,u,v}))\bigr].$$
+
+Los demás canales no se supervisan como negativos en esa RoI. La rama de clase sí discrimina categorías; al separar ambas decisiones, la rama de máscara aprende la forma para la clase asignada sin exigir una competición por píxel entre sus canales. En código se utiliza la versión estable de BCE con logits para evitar calcular logaritmos de probabilidades redondeadas a cero o uno.
+
+En la tabla 2b de [Mask R-CNN](https://arxiv.org/abs/1703.06870), con ResNet-50-C4 y COCO minival, la variante con softmax multinomial obtuvo 24,8 AP de máscara frente a 30,3 de sigmoides desacopladas. Son 5,5 puntos para esas configuraciones, no una promesa de mejora en toda tarea.
+
+<Figure title="La máscara de 28×28" interactive caption="Explora el muestreo de una silueta geométrica y compara RoIPool con RoIAlign bajo las convenciones explícitas de la figura.">
+  <MaskHeadResolution client:visible />
+</Figure>
+
+La AP de máscaras usa IoU entre máscaras, puntuaciones y el protocolo de emparejamiento elegido. No es la AP de cajas y no tiene por qué ser siempre menor: una comparación debe identificar el tipo de IoU y el dataset. Para máscaras binarias, RLE almacena longitudes de carreras. En COCO el recorrido es por columnas y la lista no comprimida empieza por la carrera de ceros, que puede tener longitud cero. El formato comprimido de `pycocotools` aplica además una codificación de esas longitudes; una lista de enteros no es automáticamente su representación comprimida. Las regiones *crowd* de COCO requieren reglas adicionales.
+
+La máscara exige acertar la silueta, no solo el rectángulo que la contiene: dos predicciones con la misma caja pueden tener IoU de máscara diferentes. Esa exigencia geométrica no ordena numéricamente las dos AP, pues cambian las intersecciones y uniones con sus respectivos objetivos.
+
+## Panoptic quality y su denominador
+
+La <Concept id="m16.panoptic-segmentation">segmentación panóptica</Concept> evalúa segmentos de la misma categoría y exige IoU estrictamente mayor que 0,5 para emparejarlos. Si las máscaras son disjuntas dentro de cada partición, esta regla hace único el emparejamiento: para un segmento real $g$ y dos predicciones disjuntas $p_1,p_2$,
+
+$$\operatorname{IoU}(p_1,g)+\operatorname{IoU}(p_2,g)\le\frac{|p_1\cap g|+|p_2\cap g|}{|g|}\le1.$$
+
+Por tanto ambas IoU no pueden superar 0,5. Intercambiar los papeles prueba la unicidad en el otro sentido. La desigualdad estricta importa: dos mitades disjuntas de un objeto pueden tener IoU exactamente 0,5 cada una. Bajo estas hipótesis no hace falta resolver una asignación húngara para decidir las parejas.
+
+Acumula por categoría verdaderos positivos $TP$, falsos positivos $FP$, falsos negativos $FN$ y la suma de IoU de parejas. Entonces
+
+$$PQ=\frac{\sum_{(p,g)}\operatorname{IoU}(p,g)}{TP+\frac12FP+\frac12FN},\quad RQ=\frac{TP}{TP+\frac12FP+\frac12FN},\quad SQ=\frac{\sum\operatorname{IoU}}{TP}.$$
+
+Si $TP>0$, $PQ=SQ\cdot RQ$ para esa categoría. Si $TP=0$ con errores, PQ y RQ valen cero y SQ es indefinida matemáticamente; el evaluador oficial registra cero por convenio. Una categoría sin TP, FP ni FN se excluye de la media. El producto de las medias macro de SQ y RQ no tiene por qué ser la media macro de PQ.
+
+<Figure title="Calcula la panoptic quality" interactive caption="Mueve segmentos de una partición geométrica explícita y observa emparejamientos y componentes por categoría.">
+  <PqCalculator client:visible />
+</Figure>
+
+Los píxeles *void* y las multitudes requieren cuidado. El [evaluador panóptico oficial](https://github.com/cocodataset/panopticapi/blob/master/panopticapi/evaluation.py) descuenta de la unión la parte de una predicción que cae en void y no empareja GT crowd. Para una predicción no emparejada, suma las intersecciones con void y con crowd de la misma clase; la ignora si esa suma supera la mitad de su área. El umbral es estrictamente mayor de 0,5. Una implementación didáctica sin esos casos no reproduce el protocolo completo; declara sus límites. Informa también de PQ de things y de stuff por separado para que una media no oculte fallos de una familia.
+
+## Clasificar máscaras
+
+[Panoptic FPN](https://arxiv.org/abs/1901.02446) combina una rama semántica y otra de instancias sobre una pirámide compartida. En COCO test-dev, su tabla 4(a) informa 40,9 PQ total, 48,3 en things y 29,7 en stuff para la configuración con ResNet-101 indicada. No son resultados medidos por el laboratorio de esta lección.
+
+<Concept id="m16.mask-classification">MaskFormer</Concept> predice un conjunto de parejas de clase y máscara, con una clase sin objeto, y utiliza asignación bipartita durante entrenamiento. La salida semántica puede combinar probabilidades de clase y máscaras; la salida panóptica necesita además resolver conflictos y filtrar candidatos. La máscara aprendida y la clase no son necesariamente una etiqueta independiente para cada píxel.
+
+Por ejemplo, si la consulta $i$ asigna probabilidad $p_i(c)$ a la clase $c$ y valor de máscara $m_i(x)$ al píxel $x$, una regla semántica del artículo elige la clase que maximiza $\sum_i p_i(c)m_i(x)$. Esta suma es una puntuación para decidir la clase, no necesariamente una distribución normalizada sobre clases. En la salida panóptica se asigna cada píxel a una consulta elegible, se eliminan predicciones poco fiables y se fusionan las regiones amorfas de la misma clase según el posprocesado; así se obtiene una partición incluso si las máscaras de las consultas se solapan.
+
+[Mask2Former](https://arxiv.org/abs/2112.01527) restringe la <Ref to="m18.cross-attention">atención cruzada</Ref> de una consulta mediante su máscara, redimensionada al nivel de características: permite posiciones dentro y bloquea las de fuera con un sesgo aditivo. Si una fila bloqueara todas las posiciones, una softmax de todos los logits negativos infinitos sería indefinida; la implementación oficial abre esa fila. La máscara de atención interna no es la partición panóptica final.
+
+En la tabla 1 de Mask2Former, en COCO panoptic val2017 y con ResNet-50, MaskFormer obtuvo 46,5 PQ frente a 51,9 de Mask2Former en las configuraciones publicadas; también cambian entrenamiento y características, por lo que no es una intervención aislada de la atención. La <Ref to="m16.promptable-segmentation">segmentación promptable</Ref> cambia la interfaz: un punto o una frase especifica qué región se busca, y se estudiará más adelante.
+
+## Laboratorios
+
+### RLE, AP y PQ desde cero
+
+La celda implementa RLE no comprimido por columnas e IoU de máscaras. La AP adapta la lógica de la lección de detección a máscaras, con diez umbrales y 101 niveles, pero limita esa parte a área completa sin `iscrowd` ni ignorados. Conserva el orden de imágenes entregado al resolver empates de puntuación entre ellas; para reproducir el orden de la lección anterior usa identificadores ordenados. La implementación de PQ admite void y hasta una región crowd por categoría e imagen; sus pruebas contrastan reglas y bordes concretos. Estas restricciones deben mantenerse visibles al comparar con evaluadores oficiales.
+
+```python run title="RLE, AP de máscaras y PQ"
+"""IoU/RLE, AP de máscaras y PQ sobre ejemplos mínimos: solo NumPy.
+
+RLE no comprimido: recorrido por columnas, primer bloque de ceros. AP:
+101 niveles de recall, IoU .50:.05:.95, áreas all y maxDet por imagen y
+categoría; NO implementa ignore, crowd ni rangos de área para AP. PQ admite
+void=0 y como máximo un segmento crowd por categoría e imagen, coherente
+con la hipótesis del evaluador panopticapi; clases agregadas antes de media.
+"""
+import numpy as np
+
+
+def rle_encode(mask):
+    mask = np.asarray(mask)
+    if mask.ndim != 2 or not np.isin(mask, (0, 1)).all():
+        raise ValueError('Máscara binaria de dos dimensiones')
+    flat = mask.astype(np.uint8).ravel(order='F')
+    counts, bit, run = [], 0, 0
+    for value in flat:
+        if int(value) == bit:
+            run += 1
+        else:
+            counts.append(run)
+            run, bit = 1, int(value)
+    counts.append(run)
+    return {'size': tuple(mask.shape), 'counts': counts}
+
+
+def rle_decode(rle):
+    h, w = rle['size']
+    counts = rle['counts']
+    if h < 0 or w < 0 or any(not isinstance(n, (int, np.integer)) or n < 0 for n in counts) or sum(counts) != h*w:
+        raise ValueError('RLE inválido')
+    if not counts:
+        raise ValueError('El RLE requiere al menos un bloque')
+    flat = np.repeat(np.arange(len(counts)) % 2, counts).astype(np.uint8)
+    return flat.reshape((h, w), order='F')
+
+
+def rle_iou(a, b):
+    """Intersección y unión con bloques, sin descomprimir las máscaras."""
+    if tuple(a['size']) != tuple(b['size']):
+        raise ValueError('Tamaños diferentes')
+    # También comprueba bloques y longitud total sin reservar máscaras.
+    for rle in (a, b):
+        h, w = rle['size']
+        if h < 0 or w < 0 or not rle['counts'] or any(not isinstance(n, (int, np.integer)) or n < 0 for n in rle['counts']) or sum(rle['counts']) != h*w:
+            raise ValueError('RLE inválido')
+    ac, bc = a['counts'], b['counts']
+    ia = ib = 0
+    ra, rb = ac[0], bc[0]
+    inter = union = 0
+    while ia < len(ac) and ib < len(bc):
+        if ra == 0:
+            ia += 1
+            if ia < len(ac): ra = ac[ia]
+            continue
+        if rb == 0:
+            ib += 1
+            if ib < len(bc): rb = bc[ib]
+            continue
+        take = min(ra, rb)
+        if ia % 2 and ib % 2: inter += take
+        if ia % 2 or ib % 2: union += take
+        ra -= take
+        rb -= take
+    return inter / union if union else np.nan
+
+
+def mask_ap(predictions, targets, thresholds=None, max_dets=100):
+    """Adaptación de la AP all de m16-l16 a máscaras: sin crowd ni ignore.
+
+    Una imagen es una lista de detecciones {class, score, rle} y de GT
+    {class, rle}. Se ordena estable por confianza por imagen y categoría,
+    y después se agregan imágenes en el orden de entrada. Matching ávido
+    con GT de mayor IoU no usado, umbral inclusivo. Devuelve AP por umbral.
+    """
+    if len(predictions) != len(targets) or max_dets <= 0:
+        raise ValueError('Imágenes incompatibles o max_dets inválido')
+    if thresholds is None:
+        thresholds = np.linspace(.5, .95, 10)
+    thresholds = np.asarray(thresholds, dtype=float)
+    if thresholds.ndim != 1 or not len(thresholds) or np.any(~np.isfinite(thresholds)) or np.any((thresholds < 0) | (thresholds > 1)):
+        raise ValueError('Umbrales inválidos')
+    categories = sorted({item['class'] for image in targets for item in image})
+    result = []
+    for threshold in thresholds:
+        per_class = []
+        for category in categories:
+            events, count = [], 0
+            for detections, ground_truth in zip(predictions, targets):
+                gt = [g for g in ground_truth if g['class'] == category]
+                count += len(gt)
+                dt = [d for d in detections if d['class'] == category]
+                if any(not np.isfinite(d['score']) for d in dt):
+                    raise ValueError('Confianza no finita')
+                dt = sorted(dt, key=lambda d: -d['score'])[:max_dets]
+                used = set()
+                for d in dt:
+                    best, best_iou = None, float(threshold)
+                    for j, g in enumerate(gt):
+                        if j in used: continue
+                        overlap = rle_iou(d['rle'], g['rle'])
+                        if np.isfinite(overlap) and overlap >= best_iou:
+                            best, best_iou = j, overlap
+                    if best is not None: used.add(best)
+                    events.append((float(d['score']), int(best is not None)))
+            events.sort(key=lambda event: -event[0])
+            if not events:
+                per_class.append(0.)
+                continue
+            tp = np.cumsum([event[1] for event in events])
+            fp = np.cumsum([1-event[1] for event in events])
+            recall = tp / count
+            precision = tp / (tp + fp)
+            envelope = np.maximum.accumulate(precision[::-1])[::-1]
+            indices = np.searchsorted(recall, np.linspace(0, 1, 101), side='left')
+            values = np.zeros(101)
+            valid = indices < len(envelope)
+            values[valid] = envelope[indices[valid]]
+            per_class.append(float(values.mean()))
+        result.append(float(np.mean(per_class)) if per_class else np.nan)
+    return {'classes':categories, 'thresholds':thresholds, 'ap':np.asarray(result),
+            'map':float(np.mean(result)) if categories else np.nan}
+
+
+def panoptic_quality(images, categories):
+    """PQ por dataset con IDs 2D disjuntos, void y hasta un crowd por clase.
+
+    Cada imagen es (gt_map, pred_map, gt_info, pred_info). Cada info mapea
+    ID no nulo a {'class': categoría, 'crowd': bool}; pred_info no usa crowd.
+    El área se calcula del mapa, no se acepta área externa desactualizada.
+    Se devuelven detalles por clase y medias macro de clases activas.
+    """
+    cats = list(categories)
+    if len(set(cats)) != len(cats): raise ValueError('Categorías repetidas')
+    stats = {c:{'tp':0, 'fp':0, 'fn':0, 'iou':0.} for c in cats}
+    for gt_map, pred_map, gt_info, pred_info in images:
+        gt_map, pred_map = np.asarray(gt_map), np.asarray(pred_map)
+        if gt_map.ndim != 2 or gt_map.shape != pred_map.shape:
+            raise ValueError('Mapas 2D de igual tamaño')
+        if gt_map.dtype.kind not in 'iu' or pred_map.dtype.kind not in 'iu' or np.any(gt_map < 0) or np.any(pred_map < 0):
+            raise ValueError('IDs enteros no negativos')
+        for ids, info in ((gt_map,gt_info),(pred_map,pred_info)):
+            if set(np.unique(ids)) - {0} != set(info) or 0 in info:
+                raise ValueError('IDs del mapa y de las anotaciones no coinciden')
+            if any(segment['class'] not in stats for segment in info.values()):
+                raise ValueError('Categoría desconocida')
+        crowd = {}
+        for gid, g in gt_info.items():
+            if g.get('crowd',False):
+                if g['class'] in crowd: raise ValueError('Más de un crowd por clase')
+                crowd[g['class']] = gid
+        matched_gt, matched_pred = set(), set()
+        for gid, g in gt_info.items():
+            if g.get('crowd',False): continue
+            gm = gt_map == gid
+            ga = int(gm.sum())
+            for pid, p in pred_info.items():
+                if p['class'] != g['class']: continue
+                pm = pred_map == pid
+                inter = int((gm & pm).sum())
+                if not inter: continue
+                union = int(pm.sum()) + ga - inter - int((pm & (gt_map == 0)).sum())
+                value = inter / union
+                if value > .5:
+                    if gid in matched_gt or pid in matched_pred:
+                        raise AssertionError('La partición debería producir matching único')
+                    matched_gt.add(gid); matched_pred.add(pid)
+                    stats[g['class']]['tp'] += 1
+                    stats[g['class']]['iou'] += value
+        for gid, g in gt_info.items():
+            if not g.get('crowd',False) and gid not in matched_gt:
+                stats[g['class']]['fn'] += 1
+        for pid, p in pred_info.items():
+            if pid in matched_pred: continue
+            pm = pred_map == pid
+            ignored = int((pm & (gt_map == 0)).sum())
+            if p['class'] in crowd:
+                ignored += int((pm & (gt_map == crowd[p['class']])).sum())
+            if ignored / int(pm.sum()) <= .5:
+                stats[p['class']]['fp'] += 1
+    active = []
+    for s in stats.values():
+        tp, fp, fn = s['tp'], s['fp'], s['fn']
+        if tp + fp + fn == 0:
+            s.update(pq=None, sq=None, rq=None)
+            continue
+        denominator = tp + (fp + fn) / 2
+        s.update(pq=s['iou']/denominator, sq=s['iou']/tp if tp else 0., rq=tp/denominator)
+        active.append(s)
+    means = {metric:float(np.mean([s[metric] for s in active])) if active else None for metric in ('pq','sq','rq')}
+    return {'per_class':stats, 'macro':means, 'active_classes':len(active)}
+
+
+def main():
+    a = np.array([[1,0,0],[1,1,0]], dtype=np.uint8)
+    b = np.array([[1,0,1],[0,1,0]], dtype=np.uint8)
+    ra, rb = rle_encode(a), rle_encode(b)
+    assert ra['counts'] == [0,2,1,1,2] and np.array_equal(rle_decode(ra),a)
+    assert np.isclose(rle_iou(ra,rb),2/4)
+    zero = rle_encode(np.zeros((2,3),dtype=np.uint8))
+    assert np.isnan(rle_iou(zero,zero))
+    gt = [[{'class':1,'rle':ra}]]
+    duplicate = [[{'class':1,'score':.9,'rle':ra},{'class':1,'score':.8,'rle':ra}]]
+    false_first = [[{'class':1,'score':.9,'rle':zero},{'class':1,'score':.8,'rle':ra}]]
+    assert mask_ap(duplicate,gt)['map'] == 1.
+    assert mask_ap(false_first,gt)['map'] == .5
+    tied = [[{'class':1,'score':.5,'rle':zero},{'class':1,'score':.5,'rle':ra}]]
+    assert mask_ap(tied,gt)['map'] == .5
+    one_detection = [[{'class':1,'score':.9,'rle':rb}]]
+    np.testing.assert_allclose(mask_ap(one_detection,gt,thresholds=[.5,.5001])['ap'],[1.,0.])
+    two_gt = [[{'class':1,'rle':ra},{'class':1,'rle':rb}]]
+    assert np.isclose(mask_ap(duplicate[:1],two_gt,thresholds=[.5],max_dets=1)['map'],51/101)
+    assert np.isnan(mask_ap([[]],[[]])['map'])
+
+    # Un TP con IoU 2/3 y un FN. El segmento 2 predicho cubre solo void.
+    gm = np.array([[1,1,1,0],[2,2,0,0]])
+    pm = np.array([[1,1,0,2],[0,0,2,2]])
+    result = panoptic_quality([(gm,pm,{1:{'class':1},2:{'class':1}},{1:{'class':1},2:{'class':1}})],[1,2])
+    stats = result['per_class'][1]
+    assert (stats['tp'],stats['fp'],stats['fn']) == (1,0,1)
+    assert np.isclose(stats['sq'],2/3) and np.isclose(stats['rq'],2/3) and np.isclose(stats['pq'],4/9)
+    assert result['per_class'][2]['pq'] is None
+    # Coincidencia exacta .5 no es TP y exactamente mitad void no ignora FP.
+    gm2 = np.array([[1,1,0,0]])
+    pm2 = np.array([[1,0,1,0]])
+    stat2 = panoptic_quality([(gm2,pm2,{1:{'class':1}},{1:{'class':1}})],[1])['per_class'][1]
+    assert (stat2['tp'],stat2['fp'],stat2['fn']) == (0,1,1)
+    # Un crowd de la misma clase más void suma más de la mitad: se ignora.
+    gm3 = np.array([[1,2,0,0]])
+    pm3 = np.array([[0,1,1,0]])
+    stat3 = panoptic_quality([(gm3,pm3,{1:{'class':1},2:{'class':1,'crowd':True}},{1:{'class':1}})],[1])['per_class'][1]
+    assert (stat3['tp'],stat3['fp'],stat3['fn']) == (0,0,1)
+    print('RLE por columnas:',ra['counts'],'IoU:',rle_iou(ra,rb))
+    print('AP duplicado:',mask_ap(duplicate,gt)['map'],'AP FP primero:',mask_ap(false_first,gt)['map'])
+    print('PQ caso con void:',stats)
+    print('Bordes IoU=0,5 y void=0,5:',stat2)
+    print('Crowd y void:',stat3)
+
+
+if __name__ == '__main__':
+    main()
+```
+
+### Ajustar Mask R-CNN en Penn-Fudan
+
+Antes de ajustar un detector completo, construye una cabeza mínima para RoI positivas. Cuatro convoluciones $3\times3$, una convolución transpuesta y una proyección producen un canal por clase. Los objetivos se muestrean desde las máscaras correspondientes; la pérdida usa solo el canal de la clase real de cada RoI. Las entradas siguientes son un ejemplo sintético explícito, no resultados de imágenes reales.
+
+```python run runtime=local title="Una cabeza de máscara desacoplada"
+import torch
+from torch import nn
+from torch.nn import functional as F
+from torchvision.ops import roi_align
+
+torch.manual_seed(1620)
+head = nn.Sequential(
+    nn.Conv2d(4, 8, 3, padding=1), nn.ReLU(),
+    nn.Conv2d(8, 8, 3, padding=1), nn.ReLU(),
+    nn.Conv2d(8, 8, 3, padding=1), nn.ReLU(),
+    nn.Conv2d(8, 8, 3, padding=1), nn.ReLU(),
+    nn.ConvTranspose2d(8, 8, 2, stride=2), nn.ReLU(),
+    nn.Conv2d(8, 3, 1),
+)
+features = torch.randn(2, 4, 14, 14)
+gt_masks = torch.zeros(2, 1, 32, 32)
+gt_masks[0, 0, 4:24, 3:22] = 1
+gt_masks[1, 0, 8:28, 10:30] = 1
+rois = torch.tensor([[0., 3., 4., 22., 24.], [1., 10., 8., 30., 28.]])
+target = roi_align(gt_masks, rois, (28, 28), spatial_scale=1., sampling_ratio=2, aligned=True)[:, 0]
+classes = torch.tensor([1, 2])
+logits = head(features)
+chosen = logits[torch.arange(len(classes)), classes]
+loss = F.binary_cross_entropy_with_logits(chosen, target)
+loss.backward()
+assert logits.shape == (2, 3, 28, 28) and target.shape == (2, 28, 28)
+assert torch.isfinite(loss) and all(p.grad is not None and torch.isfinite(p.grad).all() for p in head.parameters())
+print('Forma de logits:', tuple(logits.shape), 'pérdida:', float(loss.detach()))
+print('Objetivos entre 0 y 1:', bool(((target >= 0) & (target <= 1)).all()))
+```
+
+La celda local separa imágenes de Penn-Fudan en entrenamiento, validación y test, comprueba hashes y ajusta una cabeza de caja y otra de máscara. Elige checkpoint por AP de máscara en validación y evalúa caja y máscara por separado en test. Las predicciones llegan a la métrica después del umbral y el límite de detecciones predeterminados de TorchVision: esa AP depende también de ese filtrado. Para visualizar la escena se conservan hasta 20 predicciones con confianza al menos 0,05, el umbral predeterminado del detector; se muestra la confianza de cada una y se binarizan las máscaras con umbral 0,5. Algunas personas pueden aparecer en varias imágenes, por lo que separar por imagen no garantiza separación por identidad. El modo breve reduce datos y pasos para verificar el circuito; no es un benchmark representativo.
+
+```python run runtime=local title="Ajustar Mask R-CNN en Penn-Fudan"
+"""Ajuste de Mask R-CNN en Penn-Fudan; requiere torch, torchvision y torchmetrics[detection].
+
+Fuente de datos y receta: https://docs.pytorch.org/tutorials/intermediate/torchvision_tutorial.html
+ORYON_VERIFY_SHORT=1 reduce imágenes y actualizaciones para verificar el recorrido. Los
+resultados breves no son un benchmark. ORYON_DATA_DIR y ORYON_OUTPUT_DIR permiten elegir
+la caché y los resultados; los pesos oficiales usan la caché de torch.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import urllib.request
+import zipfile
+
+import numpy as np
+from PIL import Image
+import torch
+import torchvision
+from torch.utils.data import DataLoader, Dataset
+from torchmetrics.detection.mean_ap import MeanAveragePrecision
+from torchvision.models.detection import maskrcnn_resnet50_fpn, MaskRCNN_ResNet50_FPN_Weights
+from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+from torchvision.models.detection.mask_rcnn import MaskRCNNPredictor
+from torchvision.transforms.functional import pil_to_tensor
+
+SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+ROOT = Path(os.environ.get('ORYON_DATA_DIR', Path.home() / '.cache' / 'oryon' / 'pennfudan'))
+OUT = Path(os.environ.get('ORYON_OUTPUT_DIR', 'oryon_maskrcnn'))
+URL = 'https://www.cis.upenn.edu/~jshi/ped_html/PennFudanPed.zip'
+SEED = 16200
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def data_dir():
+    folder = ROOT / 'PennFudanPed'
+    if (folder / 'PNGImages').is_dir() and (folder / 'PedMasks').is_dir():
+        return folder
+    ROOT.mkdir(parents=True, exist_ok=True)
+    archive = ROOT / 'PennFudanPed.zip'
+    if not archive.exists():
+        temporary = archive.with_suffix('.part')
+        try:
+            urllib.request.urlretrieve(URL, temporary)
+            temporary.replace(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+    # Evita extraer nombres absolutos o con .. de un archivo manipulado.
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            name = Path(info.filename)
+            if name.is_absolute() or '..' in name.parts or ':' in info.filename:
+                raise ValueError('Ruta insegura en el archivo ZIP')
+        z.extractall(ROOT)
+    if not (folder / 'PNGImages').is_dir() or not (folder / 'PedMasks').is_dir():
+        raise ValueError('El ZIP no contiene la estructura Penn-Fudan esperada')
+    print('SHA256 ZIP:', hashlib.sha256(archive.read_bytes()).hexdigest())
+    return folder
+
+
+def make_splits(folder):
+    images = sorted((folder / 'PNGImages').glob('*.png'))
+    if len(images) != 170:
+        raise ValueError(f'Se esperaban 170 imágenes, aparecen {len(images)}')
+    hashes = {}
+    for image in images:
+        if not (folder / 'PedMasks' / (image.stem + '_mask.png')).exists():
+            raise ValueError(f'Falta máscara: {image.name}')
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        if digest in hashes:
+            raise ValueError(f'Imágenes con bytes duplicados: {image.name} y {hashes[digest]}')
+        hashes[digest] = image.name
+    random.Random(SEED).shuffle(images)
+    return images[:120], images[120:145], images[145:]
+
+
+class Pedestrians(Dataset):
+    def __init__(self, folder, paths, augment=False):
+        self.folder, self.paths, self.augment = folder, paths, augment
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __getitem__(self, index):
+        path = self.paths[index]
+        image = pil_to_tensor(Image.open(path).convert('RGB')).float() / 255
+        mask_path = self.folder / 'PedMasks' / (path.stem + '_mask.png')
+        ids = np.asarray(Image.open(mask_path)).copy()
+        if ids.ndim != 2 or tuple(ids.shape) != tuple(image.shape[-2:]):
+            raise ValueError(f'Máscara incompatible: {mask_path}')
+        masks = torch.from_numpy(np.stack([ids == x for x in np.unique(ids) if x != 0]))
+        if self.augment and torch.rand(()) < 0.5:
+            image, masks = image.flip(-1), masks.flip(-1)
+        boxes = []
+        for mask in masks:
+            yy, xx = torch.where(mask)
+            boxes.append([int(xx.min()), int(yy.min()), int(xx.max()) + 1, int(yy.max()) + 1])
+        boxes = torch.tensor(boxes, dtype=torch.float32)
+        n = len(boxes)
+        target = {'boxes': boxes, 'labels': torch.ones(n, dtype=torch.int64),
+                  'masks': masks.to(torch.uint8), 'image_id': torch.tensor(index),
+                  'area': (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1]),
+                  'iscrowd': torch.zeros(n, dtype=torch.int64)}
+        return image, target
+
+
+def collate(batch):
+    return tuple(map(list, zip(*batch)))
+
+
+def model_for_person():
+    model = maskrcnn_resnet50_fpn(weights=MaskRCNN_ResNet50_FPN_Weights.DEFAULT,
+                                  min_size=256 if SHORT else 512,
+                                  max_size=384 if SHORT else 768)
+    box_features = model.roi_heads.box_predictor.cls_score.in_features
+    model.roi_heads.box_predictor = FastRCNNPredictor(box_features, 2)
+    mask_features = model.roi_heads.mask_predictor.conv5_mask.in_channels
+    model.roi_heads.mask_predictor = MaskRCNNPredictor(mask_features, 256, 2)
+    return model.to(DEVICE)
+
+
+@torch.no_grad()
+def evaluate(model, loader):
+    model.eval()
+    metric = MeanAveragePrecision(iou_type=('bbox', 'segm'))
+    for images, targets in loader:
+        outputs = model([x.to(DEVICE) for x in images])
+        preds = [{'boxes': p['boxes'].cpu(), 'scores': p['scores'].cpu(),
+                  'labels': p['labels'].cpu(), 'masks': (p['masks'][:, 0].cpu() >= .5)}
+                 for p in outputs]
+        truth = [{'boxes': t['boxes'], 'labels': t['labels'], 'masks': t['masks'].bool()}
+                 for t in targets]
+        metric.update(preds, truth)
+    result = metric.compute()
+    answer = {key: float(result[key]) for key in ('bbox_map', 'bbox_map_50', 'segm_map', 'segm_map_50')}
+    if not all(np.isfinite(x) and 0 <= x <= 1 for x in answer.values()):
+        raise ValueError(f'Métricas de evaluación inválidas: {answer}')
+    return answer
+
+
+def run():
+    folder = data_dir()
+    train, valid, test = make_splits(folder)
+    if SHORT:
+        train, valid, test = train[:4], valid[:2], test[:2]
+    random.seed(SEED); np.random.seed(SEED); torch.manual_seed(SEED)
+    if DEVICE.type == 'cuda':
+        torch.cuda.manual_seed_all(SEED)
+    train_set = Pedestrians(folder, train, augment=True)
+    train_loader = DataLoader(train_set, batch_size=1 if SHORT else 2, shuffle=True,
+                              num_workers=0, collate_fn=collate,
+                              generator=torch.Generator().manual_seed(SEED + 1))
+    val_loader = DataLoader(Pedestrians(folder, valid), batch_size=1, collate_fn=collate)
+    test_loader = DataLoader(Pedestrians(folder, test), batch_size=1, collate_fn=collate)
+    model = model_for_person()
+    optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad],
+                                lr=0.001, momentum=0.9, weight_decay=0.0005)
+    epochs = 1 if SHORT else 10
+    best, best_state, history = -1., None, []
+    for epoch in range(epochs):
+        model.train()
+        losses = []
+        for images, targets in train_loader:
+            targets = [{k: v.to(DEVICE) for k, v in t.items()} for t in targets]
+            loss_parts = model([x.to(DEVICE) for x in images], targets)
+            loss = sum(loss_parts.values())
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f'Pérdida no finita: {loss_parts}')
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            if any(p.grad is not None and not torch.isfinite(p.grad).all() for p in model.parameters()):
+                raise FloatingPointError('Gradiente no finito; no se aplica la actualización')
+            optimizer.step()
+            losses.append(float(loss.detach().cpu()))
+        val = evaluate(model, val_loader)
+        history.append({'epoch': epoch + 1, 'loss': float(np.mean(losses)), 'validation': val})
+        print('Época', epoch + 1, 'pérdida', round(history[-1]['loss'], 4), 'validación', val)
+        if val['segm_map'] > best:
+            best = val['segm_map']
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    model.load_state_dict(best_state)
+    test_metrics = evaluate(model, test_loader)
+    OUT.mkdir(parents=True, exist_ok=True)
+    torch.save(best_state, OUT / 'maskrcnn-person.pt')
+    # La primera escena del test con dos personas se elige por las etiquetas,
+    # antes de mirar las predicciones; si no existe se usa la primera.
+    scene = next((path for path in test if len(np.unique(np.asarray(Image.open(
+        folder / 'PedMasks' / (path.stem + '_mask.png'))))) - 1 >= 2), test[0])
+    shutil.copyfile(scene, OUT / 'scene.png')
+    image, target = Pedestrians(folder, [scene])[0]
+    ground_truth = []
+    for j, mask in enumerate(target['masks']):
+        name = f'truth-{j:02d}.png'
+        Image.fromarray(mask.numpy() * 255).save(OUT / name)
+        ground_truth.append({'file': name, 'box_xyxy': target['boxes'][j].tolist()})
+    model.eval()
+    with torch.no_grad():
+        prediction = model([image.to(DEVICE)])[0]
+    keep = torch.where(prediction['scores'] >= .05)[0][:20]
+    # PNG binarios sin solapamientos impuestos: corresponden a cada máscara real del modelo.
+    detections = []
+    for j, i in enumerate(keep.tolist()):
+        mask = (prediction['masks'][i, 0].cpu().numpy() >= .5).astype(np.uint8) * 255
+        name = f'maskrcnn-{j:02d}.png'
+        Image.fromarray(mask).save(OUT / name)
+        detections.append({'file': name, 'score': float(prediction['scores'][i]),
+                           'box_xyxy': prediction['boxes'][i].cpu().tolist()})
+    meta = {'short': SHORT, 'seed': SEED, 'split': {'train': [p.name for p in train],
+            'valid': [p.name for p in valid], 'test': [p.name for p in test]},
+            'history': history, 'test_exploratory': test_metrics, 'scene': scene.name,
+            'scene_sha256': hashlib.sha256(scene.read_bytes()).hexdigest(),
+            'scene_ground_truth_instances': ground_truth, 'mask_threshold': .5,
+            'score_threshold': .05, 'detections': detections,
+            'note': 'La partición por imagen no garantiza personas distintas entre conjuntos.'}
+    (OUT / 'maskrcnn-results.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('Test exploratorio:', test_metrics, 'salida:', OUT.resolve())
+    if DEVICE.type == 'cuda':
+        torch.cuda.empty_cache()
+
+
+if __name__ == '__main__':
+    run()
+```
+
+### Comparar una salida panóptica
+
+La segunda celda recibe una imagen exportada por la primera y ejecuta Mask2Former preentrenado con revisión fijada. Guarda salidas semántica, de instancias y panóptica con sus metadatos. Penn-Fudan no aporta GT panóptico de stuff: la comparación sobre esta escena es cualitativa y no es una comparación de PQ contra Mask R-CNN.
+
+```python run runtime=local title="Inspeccionar Mask2Former"
+"""Tres salidas reales sobre la escena exportada por maskrcnn_pennfudan.py.
+
+Requiere torch, transformers, Pillow y safetensors. Descarga los pesos en la caché
+normal de Hugging Face. La revisión usa el commit oficial de la variante safetensors.
+El punto de entrada ORYON_IMAGE acepta otra imagen; ORYON_OUTPUT_DIR elige salida.
+En COCO panoptic de este checkpoint los ID contiguos 0..79 son things y 80..132
+son stuff. Los posprocesados de una misma red no son ground truth independiente.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+import torch
+from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+
+MODEL = 'facebook/mask2former-swin-tiny-coco-panoptic'
+REVISION = 'df6b114'
+OUT = Path(os.environ.get('ORYON_OUTPUT_DIR', 'oryon_maskrcnn'))
+IMAGE = Path(os.environ.get('ORYON_IMAGE', OUT / 'scene.png'))
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def save_map(path, value):
+    arr = value.detach().cpu().numpy().astype(np.int64)
+    if arr.ndim != 2 or arr.max(initial=-1) >= 65535 or arr.min(initial=0) < -1:
+        raise ValueError('Mapa de IDs fuera del intervalo permitido')
+    Image.fromarray(np.where(arr < 0, 65535, arr).astype(np.uint16)).save(path)
+
+
+def format_segments(segments, labels):
+    rows = []
+    for item in segments:
+        cls = int(item['label_id'])
+        rows.append({'id': int(item['id']), 'label_id': cls,
+                     'name': labels[cls], 'kind': 'thing' if cls < 80 else 'stuff',
+                     'score': float(item['score']), 'was_fused': bool(item.get('was_fused', False))})
+    return rows
+
+
+def run():
+    if not IMAGE.is_file():
+        raise FileNotFoundError(f'No existe {IMAGE}; ejecuta primero la celda de Mask R-CNN o indica ORYON_IMAGE')
+    original = Image.open(IMAGE).convert('RGB')
+    size = (original.height, original.width)
+    processor = AutoImageProcessor.from_pretrained(MODEL, revision=REVISION)
+    model = Mask2FormerForUniversalSegmentation.from_pretrained(MODEL, revision=REVISION).to(DEVICE).eval()
+    labels = {int(k): v for k, v in model.config.id2label.items()}
+    if len(labels) != 133 or labels.get(0) != 'person' or labels.get(80) != 'banner':
+        raise ValueError('Las clases no coinciden con el orden COCO panoptic fijado')
+    inputs = {key: val.to(DEVICE) for key, val in processor(images=original, return_tensors='pt').items()}
+    with torch.no_grad():
+        output = model(**inputs)
+        # El posprocesador de instancias de Transformers 5.20.2 crea en CPU
+        # el mapa de salida; usar los mismos logits en CPU evita indexarlo
+        # con máscaras CUDA. No se alteran logits ni umbrales.
+        output = SimpleNamespace(class_queries_logits=output.class_queries_logits.cpu(),
+                                 masks_queries_logits=output.masks_queries_logits.cpu())
+        semantic = processor.post_process_semantic_segmentation(output, target_sizes=[size])[0]
+        instances = processor.post_process_instance_segmentation(output, threshold=.5, mask_threshold=.5,
+                                                                  target_sizes=[size])[0]
+        panoptic = processor.post_process_panoptic_segmentation(output, threshold=.5, mask_threshold=.5,
+                         label_ids_to_fuse=set(range(80, 133)), target_sizes=[size])[0]
+    OUT.mkdir(parents=True, exist_ok=True)
+    save_map(OUT / 'semantic.png', semantic)
+    data = {'image': str(IMAGE), 'image_sha256': hashlib.sha256(IMAGE.read_bytes()).hexdigest(),
+            'model': MODEL, 'revision': REVISION, 'image_size_hw': list(size),
+            'score_threshold': .5, 'mask_threshold': .5, 'void_id': 65535,
+            'semantic': {'file': 'semantic.png', 'labels': labels},
+            'note': 'Predicciones, no anotaciones. La salida por instancias omite stuff; '
+                    'la panóptica fusiona las clases stuff. Las máscaras de Mask R-CNN '
+                    'pueden solaparse y estas son particiones producidas por el posprocesado.'}
+    for name, result in [('instances', instances), ('panoptic', panoptic)]:
+        seg = result['segmentation']
+        if seg is None:
+            data[name] = {'file': None, 'segments': []}
+            continue
+        rows = format_segments(result['segments_info'], labels)
+        # Panóptica reserva 0 para vacío; en instancias, 0 es un ID válido
+        # y el fondo ya es -1 en la versión inspeccionada de Transformers.
+        seg = seg.clone()
+        if name == 'panoptic':
+            seg[seg == 0] = -1
+        if name == 'instances':
+            # Una tarea de instancias solo muestra things; los píxeles stuff pasan a vacío.
+            removed = [row['id'] for row in rows if row['kind'] == 'stuff']
+            for segment_id in removed:
+                seg[seg == segment_id] = -1
+            rows = [row for row in rows if row['kind'] == 'thing']
+        save_map(OUT / f'{name}.png', seg)
+        data[name] = {'file': f'{name}.png', 'segments': rows}
+    (OUT / 'mask2former-results.json').write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    print('Escena', IMAGE, 'salida', OUT.resolve())
+    print('Segmentos de instancias:', len(data['instances']['segments']),
+          'y panópticos:', len(data['panoptic']['segments']))
+    if DEVICE.type == 'cuda':
+        torch.cuda.empty_cache()
+
+
+if __name__ == '__main__':
+    run()
+```
+
+La siguiente celda reúne las salidas de ambas prácticas en una comparación visual con leyendas. Los colores representan segmentos, no incertidumbre, y la superposición de máscaras puede ocultar solapes. Mask R-CNN acaba de ajustarse con la receta elegida, mientras Mask2Former conserva sus pesos preentrenados: la figura ilustra sus salidas y no compara los métodos bajo condiciones equivalentes. En el modo breve, la primera red puede producir muchas detecciones falsas.
+
+```python run runtime=local title="Comparar las salidas de ambas redes"
+"""Visualiza las dos salidas reales de las celdas locales de la lección.
+
+Ejecuta antes ambas celdas y usa el mismo ORYON_OUTPUT_DIR. La figura compara
+predicciones cualitativamente: la primera muestra personas y puede solaparlas;
+la segunda es una partición panóptica con cosas y regiones amorfas.
+Requiere numpy, Pillow y matplotlib, no carga modelos ni usa GPU.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+from matplotlib.colors import hsv_to_rgb
+import numpy as np
+from PIL import Image
+
+OUT = Path(os.environ.get('ORYON_OUTPUT_DIR', 'oryon_maskrcnn'))
+
+
+def read_json(name):
+    path = OUT / name
+    if not path.is_file():
+        raise FileNotFoundError(f'Falta {path}. Ejecuta primero las dos celdas de modelos.')
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def rgb_color(index):
+    # Paleta determinista: el color identifica un segmento, no representa su score.
+    return hsv_to_rgb(((index * 0.618033988749895) % 1, 0.72, 0.95))
+
+
+def read_mask(name, shape):
+    path = OUT / name
+    if not path.is_file():
+        raise FileNotFoundError(f'Falta la máscara {path}.')
+    mask = np.asarray(Image.open(path))
+    if mask.shape != shape:
+        raise ValueError(f'Dimensiones incorrectas en {path}: {mask.shape}; esperadas {shape}')
+    return mask
+
+
+def print_legend(axis, entries, empty_message):
+    axis.axis('off')
+    if not entries:
+        axis.text(0, 1, empty_message, va='top', fontsize=9, transform=axis.transAxes)
+        return
+    for i, (color, label) in enumerate(entries):
+        y = 1 - (i + .5) / len(entries)
+        axis.scatter([.012], [y], c=[color], marker='s', s=55, transform=axis.transAxes)
+        axis.text(.04, y, label, va='center', fontsize=9, transform=axis.transAxes)
+
+
+def run():
+    detection = read_json('maskrcnn-results.json')
+    panoptic = read_json('mask2former-results.json')
+    scene_path = OUT / 'scene.png'
+    if not scene_path.is_file():
+        raise FileNotFoundError(f'Falta la imagen {scene_path}.')
+    digest = hashlib.sha256(scene_path.read_bytes()).hexdigest()
+    if digest != detection['scene_sha256'] or digest != panoptic['image_sha256']:
+        raise ValueError('Los resultados no corresponden a la misma imagen. Vuelve a ejecutar ambas celdas.')
+    image = np.asarray(Image.open(scene_path).convert('RGB'))
+    height, width = image.shape[:2]
+    if list((height, width)) != panoptic['image_size_hw']:
+        raise ValueError('La forma de la imagen no coincide con los metadatos panópticos.')
+
+    masks = []
+    for idx, item in enumerate(detection['detections']):
+        mask = read_mask(item['file'], (height, width)) > 0
+        masks.append((mask, rgb_color(idx), item))
+
+    segments = panoptic['panoptic']['segments']
+    map_name = panoptic['panoptic']['file']
+    ids = None if map_name is None else read_mask(map_name, (height, width))
+    by_id = {}
+    for segment in segments:
+        segment_id = int(segment['id'])
+        if segment_id in by_id:
+            previous = by_id[segment_id]
+            if (previous['label_id'], previous['kind']) != (segment['label_id'], segment['kind']):
+                raise ValueError(f'El segmento fusionado {segment_id} tiene etiquetas incompatibles.')
+        else:
+            by_id[segment_id] = segment
+    if ids is not None:
+        present = set(map(int, np.unique(ids))) - {int(panoptic['void_id'])}
+        if not present.issubset(by_id):
+            raise ValueError(f'Faltan etiquetas para los segmentos: {sorted(present - set(by_id))}')
+    else:
+        present = set()
+
+    left_entries = [(color, f"Predicción de persona {i + 1}: confianza {item['score']:.3f}")
+                    for i, (_, color, item) in enumerate(masks)]
+    right_entries = []
+    for i, segment_id in enumerate(sorted(present)):
+        item = by_id[segment_id]
+        kind = 'objeto' if item['kind'] == 'thing' else 'región amorfa'
+        right_entries.append((rgb_color(i), f"{segment_id}: {item['name']} ({kind})"))
+    count = max(len(left_entries), len(right_entries), 1)
+    legend_height = max(.7, .23 * count)
+    fig, axes = plt.subplots(2, 2, figsize=(13, 5.8 + legend_height),
+                             gridspec_kw={'height_ratios': [5, legend_height]})
+    left, right = axes[0]
+    left.imshow(image)
+    for mask, color, _ in masks:
+        rgba = np.zeros((height, width, 4), dtype=np.float32)
+        rgba[..., :3] = color
+        rgba[..., 3] = mask * .48
+        left.imshow(rgba)
+    right.imshow(image)
+    if ids is not None:
+        overlay = np.zeros((height, width, 4), dtype=np.float32)
+        for i, segment_id in enumerate(sorted(present)):
+            selected = ids == segment_id
+            overlay[selected, :3] = rgb_color(i)
+            overlay[selected, 3] = .48
+        right.imshow(overlay)
+    left.set_title(f"Mask R-CNN: predicciones de persona\nscore ≥ {detection['score_threshold']}; máscara ≥ {detection['mask_threshold']}")
+    right.set_title(f"Mask2Former: salida panóptica\nscore ≥ {panoptic['score_threshold']}; máscara ≥ {panoptic['mask_threshold']}")
+    for ax in (left, right):
+        ax.axis('off')
+    print_legend(axes[1, 0], left_entries, 'Ninguna persona superó el umbral.')
+    print_legend(axes[1, 1], right_entries, 'No se generaron segmentos panópticos.')
+    mode = 'prueba corta' if detection['short'] else 'receta completa'
+    fig.suptitle(f"Penn-Fudan: {detection['scene']} | Mask R-CNN ({mode}) | {panoptic['model']}@{panoptic['revision']}",
+                 fontsize=11)
+    fig.text(.5, .015, 'Colores = IDs de segmento. Mask R-CNN permite solapes; el mapa panóptico no. '
+             'La imagen no tiene anotación panóptica de referencia.', ha='center', fontsize=9)
+    fig.tight_layout(rect=(0, .04, 1, .96))
+    destination = OUT / 'comparacion-modelos.png'
+    fig.savefig(destination, dpi=150, bbox_inches='tight')
+    print('Imagen de test:', detection['scene'], '| SHA256:', digest)
+    print('Figura guardada en', destination.resolve())
+    print('Las máscaras son predicciones, no una comparación de PQ ni de AP entre modelos.')
+    plt.show()
+
+
+if __name__ == '__main__':
+    run()
+```
+
+
+## Ejercicios
+
+<ProofExercise id="unicidad-pq" title="El umbral estricto" difficulty={5} statement="Demuestra que, si cada partición contiene segmentos disjuntos y todos tienen área positiva, un segmento real no puede emparejarse con dos predicciones con IoU estrictamente mayor que 0,5." setup="Trabaja con segmentos de la misma clase y sin void para esta demostración; llama g al segmento real y p₁,p₂ a predicciones disjuntas." steps={[
+  { prompt: '¿Cómo se acota IoU(pᵢ,g)?', options: ['IoU(pᵢ,g) ≤ |pᵢ∩g|/|g|, porque la unión contiene g.', 'IoU(pᵢ,g) ≥ |pᵢ∩g|/|g|.', 'La unión es siempre igual a la intersección.'], answer: 0, optionNotes: ['El denominador de IoU no es menor que el área de g.', 'La desigualdad va en sentido contrario.', 'La unión puede contener píxeles exclusivos de ambos segmentos.'] },
+  { prompt: '¿Qué implica que p₁ y p₂ sean disjuntos?', options: ['Sus intersecciones con g son disjuntas y sus áreas suman como máximo |g|.', 'Cada intersección cubre necesariamente todo g.', 'Las dos IoU pueden superar 0,5 sin restricción.'], answer: 0, optionNotes: ['Ambas intersecciones están dentro de g y no comparten píxeles.', 'Eso contradiría su disjunción si g tiene área positiva.', 'La suma de ambas IoU no puede superar uno.'] },
+  { prompt: '¿Por qué no basta cambiar el umbral a IoU ≥ 0,5?', options: ['Dos mitades disjuntas de g pueden tener IoU exactamente 0,5 ambas.', 'Porque toda IoU es estrictamente mayor que uno.', 'Porque los segmentos reales tienen siempre igual tamaño.'], answer: 0, optionNotes: ['Ese contraejemplo produce dos emparejamientos para el mismo GT.', 'IoU está entre cero y uno para máscaras válidas.', 'La unicidad no exige esa condición.'] }
+]} conclusion="Intercambiar las particiones da unicidad en el otro sentido. Void y crowd requieren las reglas específicas del evaluador." />
+
+<NumericExercise id="pq-componentes" title="Separar calidad y reconocimiento" difficulty={4} question="Una categoría acumula 8 emparejamientos de IoU media 0,8, 2 falsos positivos y 3 falsos negativos. ¿Cuál es PQ?" answer={0.6095238095238096} atol={0.0001} hints={['Multiplica la IoU media por el número de emparejamientos.', 'El denominador es TP + FP/2 + FN/2.']} solution="La suma de IoU es 6,4 y el denominador 8+1+1,5=10,5. PQ=6,4/10,5=64/105≈0,609524." />
+
+<NumericExercise id="rq-componentes" title="Reconocimiento de segmentos" difficulty={3} question="Con 8 verdaderos positivos, 2 falsos positivos y 3 falsos negativos, ¿cuál es RQ?" answer={0.7619047619047619} atol={0.0001} hints={['Aplica TP/(TP+FP/2+FN/2).']} solution="RQ=8/10,5=16/21≈0,761905. Con IoU media 0,8, SQ=0,8 y PQ=SQ·RQ." />
+
+<NumericExercise id="sq-componentes" title="Calidad de parejas" difficulty={3} question="En las ocho parejas anteriores, la suma de IoU es 6,4. ¿Cuál es SQ?" answer={0.8} atol={0.0001} hints={['SQ promedia la IoU solo sobre parejas emparejadas.']} solution="SQ=6,4/8=0,8." />
+
+<CodeExercise id="mask-targets" title="Objetivos de máscara por región" runtime="pyodide" difficulty={5} prompt="Implementa mask_targets(gt_masks, rois, size) con NumPy. gt_masks tiene forma G×H×W y valores binarios; rois tiene K filas (índice GT, x1, y1, x2, y2) en coordenadas de imagen, con área positiva. Devuelve K×size×size en coma flotante. Para cada RoI aplica escala 1 y aligned=True: resta 0,5 a los extremos, divide en size×size bins y promedia 2×2 muestras por bin usando interpolación bilineal. Convención de borde: una muestra x<−1, x>W, y<−1 o y>H vale cero; dentro de ese intervalo limita las coordenadas al borde antes de interpolar. Acepta K=0. Los objetivos fraccionarios son válidos; no los umbralices." starter={`import numpy as np
+
+
+def mask_targets(gt_masks, rois, size):
+    pass`} tests={`import numpy as np
+
+
+def test_diagonal_sin_umbral():
+    masks = np.eye(3, dtype=np.uint8)[None]
+    rois = np.array([[0.,0.,0.,3.,3.]])
+    result = mask_targets(masks, rois, 1)
+    assert result.shape == (1,1,1)
+    # Muestras bilineales independientes: .625, .0625, .0625, .625.
+    np.testing.assert_allclose(result[0,0,0], 11/32, atol=1e-12)
+
+
+def test_bins_y_asignaciones():
+    masks = np.array([[[0,0,1,1],[0,0,1,1]], [[1,1,1,1],[1,1,1,1]]])
+    rois = np.array([[0.,0.,0.,2.,2.], [1.,0.,0.,2.,2.]])
+    result = mask_targets(masks, rois, 2)
+    np.testing.assert_allclose(result[0], [[0.,.125],[0.,.125]], atol=1e-12)
+    np.testing.assert_allclose(result[1], np.ones((2,2)), atol=1e-12)
+
+
+def test_borde_fuera_de_imagen():
+    masks = np.ones((1,2,2))
+    rois = np.array([[0.,-3.,0.,1.,2.]])
+    # Dos muestras caen fuera del soporte y dos se limitan al borde.
+    np.testing.assert_allclose(mask_targets(masks, rois, 1), [[[.5]]], atol=1e-12)
+
+
+def test_rois_vacias_y_contorno():
+    masks = np.ones((1,2,2))
+    assert mask_targets(masks, np.empty((0,5)), 3).shape == (0,3,3)
+    # Una máscara vacía produce objetivos nulos para cualquier RoI válida.
+    np.testing.assert_allclose(mask_targets(np.zeros((1,2,2)), np.array([[0,0,0,2,2]]), 2), 0)
+
+
+def test_entradas_invalidas():
+    masks = np.ones((1,2,2))
+    for rois in (np.array([[1.,0.,0.,2.,2.]]), np.array([[.5,0.,0.,2.,2.]]), np.array([[0.,1.,0.,1.,2.]])):
+        try:
+            mask_targets(masks, rois, 1)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Debe rechazar índice o caja inválidos')`} solution={`import numpy as np
+
+
+def mask_targets(gt_masks, rois, size):
+    masks = np.asarray(gt_masks, dtype=float)
+    boxes = np.asarray(rois, dtype=float)
+    if masks.ndim != 3 or min(masks.shape[1:]) <= 0 or not np.isin(masks, [0.,1.]).all():
+        raise ValueError('Máscaras binarias de forma G×H×W')
+    if boxes.ndim != 2 or boxes.shape[1] != 5 or not np.isfinite(boxes).all():
+        raise ValueError('RoIs finitas de forma K×5')
+    if not isinstance(size, (int, np.integer)) or size <= 0:
+        raise ValueError('size debe ser entero positivo')
+    n, height, width = masks.shape
+    output = np.zeros((len(boxes),size,size), dtype=float)
+
+    def sample(image, y, x):
+        if y < -1 or y > height or x < -1 or x > width:
+            return 0.
+        y = min(max(y,0.),height-1.)
+        x = min(max(x,0.),width-1.)
+        y0, x0 = int(y), int(x)
+        y1, x1 = min(y0+1,height-1), min(x0+1,width-1)
+        dy, dx = y-y0, x-x0
+        return ((1-dy)*(1-dx)*image[y0,x0] + (1-dy)*dx*image[y0,x1]
+                + dy*(1-dx)*image[y1,x0] + dy*dx*image[y1,x1])
+
+    for k, (raw_index, x1, y1, x2, y2) in enumerate(boxes):
+        index = int(raw_index)
+        if raw_index != index or not 0 <= index < n or x2 <= x1 or y2 <= y1:
+            raise ValueError('Índice o caja inválidos')
+        x0, y0 = x1-.5, y1-.5
+        bin_w, bin_h = (x2-x1)/size, (y2-y1)/size
+        for row in range(size):
+            for column in range(size):
+                samples = [sample(masks[index], y0+(row+(iy+.5)/2)*bin_h,
+                                  x0+(column+(ix+.5)/2)*bin_w)
+                           for iy in range(2) for ix in range(2)]
+                output[k,row,column] = sum(samples)/4
+    return output`} />
+
+<Quiz id="mascara-sigmoide" title="Máscara y clase" difficulty={5} question="¿Qué ventaja conceptual tiene usar sigmoides independientes para la rama de máscara de Mask R-CNN y supervisar el canal de la clase real?" options={['La clasificación de la instancia ya se aprende en otra rama y la máscara no necesita que sus canales compitan mediante softmax.', 'Garantiza que todas las clases puedan compartir una única máscara idéntica.', 'Impide que la caja de la RoI recorte parte del objeto.', 'Convierte la pérdida binaria en IoU exacta sin umbrales.']} answer={0} optionNotes={['La rama predice la forma condicionada al canal de clase supervisado.', 'Cada canal puede aprender una máscara distinta.', 'Una caja deficiente sigue limitando la zona de reproyección.', 'BCE e IoU son objetivos diferentes.']} explanation="El desacoplamiento organiza las tareas de clase y forma; su beneficio empírico depende del protocolo." />
+
+<Quiz id="eleccion-modelo" title="Un robot con recursos limitados" difficulty={5} question="Necesitas separar pocos objetos conocidos en una GPU limitada. ¿Qué comparación orienta la elección entre Mask R-CNN y Mask2Former?" options={['Medir máscaras, latencia y memoria en el dispositivo con datos y resolución relevantes, empezando por configuraciones que quepan.', 'Elegir siempre el nombre del modelo con mayor PQ publicado en un conjunto distinto.', 'Comparar AP de cajas de un modelo con PQ panóptica del otro.', 'Descartar toda prueba local porque ambos modelos producen máscaras.']} answer={0} optionNotes={['El compromiso depende de la tarea, hardware, modelo concreto y preprocesado.', 'Una cifra publicada en otro protocolo no determina el rendimiento local.', 'Son métricas y tareas diferentes.', 'Las salidas similares no implican coste ni calidad equivalentes.']} explanation="Una decisión de despliegue necesita métricas comparables y un presupuesto concreto." />
+
+<KeyIdea>Semántica, instancias y panóptica responden preguntas distintas. Una máscara debe evaluarse con su propio protocolo, y la unicidad de PQ depende de particiones disjuntas y de un umbral estricto.</KeyIdea>

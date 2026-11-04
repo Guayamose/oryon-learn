@@ -1,0 +1,909 @@
+---
+lesson: m16-l12
+status: completa
+---
+
+import ConnectivityPatterns from '@/widgets/m16/l12/ConnectivityPatterns';
+import GroupedConvWiring from '@/widgets/m16/l12/GroupedConvWiring';
+import SEChannelGates from '@/widgets/m16/l12/SEChannelGates';
+
+## Cuatro maneras de gastar un presupuesto
+
+Una red que aprende bien no tiene por qué ser la más profunda ni la que menos pesos tiene. Los pesos se almacenan una vez; las activaciones dependen también del tamaño del lote y de la resolución, y el tiempo depende de cómo se ejecutan las operaciones en el hardware. Después de <Ref to="m16.resnet-architecture">ResNet</Ref>, cambiaremos la conectividad, la cardinalidad, la anchura y el reescalado de canales. La pregunta es qué gana cada cambio y qué recurso consume.
+
+<Figure title="Sumar o concatenar" interactive caption="Compara cuatro capas con las hipótesis de tamaño y memoria indicadas. Las cifras son un modelo de tensores retenidos, no una medición del pico de CUDA.">
+  <ConnectivityPatterns client:visible />
+</Figure>
+
+## DenseNet: conservar y reutilizar
+
+En una red residual de formas compatibles, $x_\ell=x_{\ell-1}+F_\ell(x_{\ell-1})$: la suma mezcla dos tensores coordenada a coordenada. En una <Concept id="m16.densenet">DenseNet</Concept>, en cambio,
+
+$$x_\ell=H_\ell([x_0,x_1,\ldots,x_{\ell-1}]),$$
+
+donde los corchetes concatenan canales y cada $x_\ell$ aporta $k$ canales nuevos. Si $x_0$ tiene $c_0$ canales, la entrada de la capa $\ell$, numerada desde uno, tiene $c_0+(\ell-1)k$ y la salida acumulada tras $L$ capas tiene $c_0+Lk$. Los mapas anteriores siguen disponibles por separado; no se suman. El artículo original cuenta $L(L+1)/2$ conexiones directas de la entrada y capas anteriores hacia las $L$ transformaciones, bajo esa convención de índices ([Huang y colaboradores](https://arxiv.org/abs/1608.06993)).
+
+En DenseNet-BC, cada transformación usa un cuello de botella 1×1 antes de la convolución 3×3 que produce $k$ canales. Entre bloques una transición proyecta los $m$ canales a aproximadamente $\theta m$ y reduce la resolución con pooling; $0<\theta\leq1$. Unificar la resolución dentro de cada bloque hace posible concatenar. Reducir $k$ ahorra parámetros en cada transformación pero también reduce las características nuevas que puede añadir. La compresión limita la anchura acumulada, a costa de proyectar la representación.
+
+Por ejemplo, si el cuello produce $4k$ canales y se omiten sesgos y normalizaciones, la transformación que recibe $c$ canales tiene $4kc+36k^2$ pesos: $4kc$ en la proyección 1×1 y $9(4k)k$ en la 3×3. Sin cuello, una 3×3 directa de $c$ a $k$ tendría $9ck$. El cuello no es automáticamente más pequeño para todo $c$ y $k$: resulta más barato solo cuando $4kc+36k^2<9ck$, es decir, $c>36k/5$. Comparar también sus funciones importa, porque intercalar normalización y activación cambia la familia de transformaciones.
+
+Para ver por qué puede crecer la memoria, supone que cada concatenación de entrada se materializa y conserva hasta el backward. Hay $\sum_{\ell=1}^L[c_0+(\ell-1)k]=Lc_0+kL(L-1)/2$ canales espaciales en esas copias, además de las características originales, pesos, gradientes y memoria temporal. La suma contiene un término cuadrático en $L$ aunque los mapas nuevos sumen solo $Lk$ canales. Esto es una cuenta de un esquema de almacenamiento, no una ley sobre toda implementación. [Pleiss y colaboradores](https://arxiv.org/abs/1707.06990) describen reutilización de memoria y recomputación para reducir el almacenamiento de mapas de cuadrático a lineal; recalcular cuesta cómputo. La elección se conecta con <Ref to="m00.memory-profiling">medir memoria</Ref> y con el checkpointing que estudiarás después.
+
+Recomputar una parte del forward exige preservar su semántica: dropout debe usar la máscara apropiada y las capas con estado, como las estadísticas móviles de batch normalization, requieren especial atención para no actualizar el estado dos veces sin querer. Incluso una implementación eficiente necesita conservar las características nuevas mientras sus sucesoras las utilicen. El ahorro posible depende de cuáles intermedios vuelvas a calcular y de qué reserva el backend; comprueba el pico real durante forward y backward en vez de deducirlo solo de la suma de canales.
+
+## Convolución agrupada: qué canales pueden hablar
+
+Una <Concept id="m16.grouped-convolution">convolución agrupada</Concept> divide tanto los $C_{\rm in}$ canales de entrada como los $C_{\rm out}$ de salida en $G$ grupos iguales. Cada salida solo recibe entrada de su grupo, por lo que ambos números de canales deben ser divisibles por $G$. Los pesos de una correlación de kernel $k_h\times k_w$ tienen forma $(C_{\rm out},C_{\rm in}/G,k_h,k_w)$ y, sin sesgo, son
+
+$$P=\frac{C_{\rm in}C_{\rm out}k_hk_w}{G}.$$
+
+El trabajo directo nominal para un lote $N$ y salida espacial $H_o\times W_o$ es $NH_oW_oP$ multiplicaciones y acumulaciones, sin contar sesgos. La <Ref to="m16.multichannel-convolution-layer">convolución multicanal</Ref> con $G=1$ es el caso totalmente conectado entre canales. Si $G=C_{\rm in}$ y $C_{\rm out}=mC_{\rm in}$, cada entrada tiene $m$ filtros propios: es depthwise con multiplicador $m$.
+
+<Figure title="El cableado de los grupos" interactive caption="Cada bloque diagonal reúne los pares de canales que pueden conectarse. Cambia grupos, salidas y kernel para contrastar la cuenta.">
+  <GroupedConvWiring client:visible />
+</Figure>
+
+AlexNet repartía parte del cálculo entre dos GPU y restringía algunas conexiones entre sus canales; consulta la arquitectura de <Ref to="m16.alexnet">AlexNet</Ref> para el contexto. La agrupación actual es también una restricción arquitectónica controlable, no una obligación de usar varias GPU. Menos multiplicaciones nominales no garantizan menor latencia: operaciones más pequeñas pueden utilizar peor el dispositivo y pagar más por acceso a memoria o lanzamientos. Mide el caso concreto, como en <Ref to="m16.convnet-gpu-performance">rendimiento de CNN</Ref>.
+
+## ResNeXt: cardinalidad además de anchura
+
+Un bloque <Concept id="m16.resnext">ResNeXt</Concept> agrega $G$ transformaciones de igual topología. Si la rama $g$ es $B_g\circ K_g\circ A_g$, con $A_g$ y $B_g$ convoluciones 1×1 y $K_g$ una 3×3, su salida residual es $\sum_g B_g(K_g(A_g(x)))$. Apila las salidas de todas las $A_g$ por canales: la 3×3 agrupada aplica cada $K_g$ a su segmento. Una 1×1 final cuyos bloques de pesos son $B_g$ suma sus contribuciones y reproduce exactamente la agregación. El mismo argumento admite activaciones y normalizaciones independientes por canal entre operaciones, siempre que se copien sus parámetros y estado; no permite sustituir una operación que mezcle ramas por una independiente sin cambiar la función.
+
+La cardinalidad es el número de ramas, no el número de capas ni la anchura de cada rama. Para aumentar $G$ a presupuesto similar hay que ajustar también su anchura. En [Xie y colaboradores](https://arxiv.org/abs/1611.05431), tabla 3, ResNet-101 y ResNeXt-101 se comparan con complejidad aproximada de 7,8 mil millones de FLOPs: el error top-1 de una vista central en ImageNet es 22,0 % y 21,2 %, respectivamente. Es el resultado de esa receta y evaluación, no una promesa para cualquier $G$ o dispositivo.
+
+La cuenta ayuda a diseñar una comparación. Con entrada de $C_{\rm in}$, salida de $C_{\rm out}$, $G$ ramas de anchura interna $d$ y sin sesgos, la secuencia equivalente tiene $GC_{\rm in}d+9Gd^2+GdC_{\rm out}$ pesos. Si mantienes $d$ fijo, aumentar $G$ aumenta los tres términos; si mantienes $Gd$ fijo, las proyecciones conservan su tamaño, pero el término central disminuye al aumentar $G$. Por tanto, igualar solo la anchura total no iguala necesariamente el coste del bloque. Una búsqueda a presupuesto fijo debe contar también atajos y normalizaciones.
+
+## Anchura, profundidad y coste real
+
+Una <Concept id="m16.wide-resnet">Wide ResNet</Concept> aumenta los canales de los bloques y usa menos capas que algunas alternativas profundas. Si se multiplican por $a$ las anchuras de entrada y salida de una convolución interna, sus pesos crecen aproximadamente como $a^2$; las activaciones, a resolución y lote fijos, crecen como $a$. Para mantener parámetros parecidos al ensanchar hay que reducir otras dimensiones o profundidad. [Zagoruyko y Komodakis](https://arxiv.org/abs/1605.07146) estudian esta compensación y sitúan dropout entre las convoluciones de sus bloques. Más anchura puede mejorar el aprovechamiento de la GPU, pero el resultado depende de la forma, precisión, lote y kernels: cronometra con calentamiento y sincronización, sin confundir throughput por lote con latencia de una imagen.
+
+Esta comparación cambia algo más que el número de operaciones: una red profunda compone más transformaciones no lineales y una ancha dispone de más canales en cada etapa. Igualar pesos no iguala capacidad expresiva, memoria ni dificultad de optimización. Para medir latencia de una entrada usa lote uno; para throughput mide un lote representativo y divide el número de imágenes por el intervalo total. Si las operaciones CUDA son asíncronas, sincroniza en ambos extremos del intervalo. Declara si incluyes carga de datos, transferencia, preprocesado y compilación: son costes reales, aunque a veces convenga medirlos por separado.
+
+## Squeeze-and-Excitation: una compuerta condicionada
+
+En <Concept id="m16.squeeze-excitation">Squeeze-and-Excitation</Concept> una muestra $U\in\mathbb R^{C\times H\times W}$ produce primero $z_c=(HW)^{-1}\sum_{i,j}U_{cij}$. Una red pequeña calcula $s=\sigma(W_2\,\mathrm{ReLU}(W_1z+b_1)+b_2)$ y devuelve $\widetilde U_{cij}=s_c U_{cij}$. Con dimensión intermedia $d$, las dos matrices tienen $2Cd$ pesos y los sesgos añaden $d+C$. Si se toma $d=C/r$ entero, el término dominante es $2C^2/r$. El promedio pierde posición espacial; la compuerta es por canal y depende de toda la muestra. Se parece a la <Ref to="m17.multiplicative-gating">compuerta multiplicativa</Ref>, pero no calcula una matriz de atención entre posiciones como la autoatención.
+
+Aunque el reescalado final es diagonal por canal, las compuertas no tienen por qué ser independientes: las matrices densas permiten que $s_c$ dependa del promedio de otros canales. Para una muestra fija, el mismo $s_c$ multiplica todas sus posiciones; cambiar un píxel puede afectar a la compuerta de otras posiciones a través del promedio global. La sigmoide produce valores entre cero y uno para entradas finitas, sin obligar a que sumen uno. Si la segunda proyección y su sesgo son cero, todas las compuertas valen $1/2$: el bloque escala a la mitad y no es una identidad. La combinación residual puede seguir teniendo un camino identidad separado.
+
+<Figure title="Compuertas condicionadas por la imagen" interactive caption="Compara imágenes y capas de un modelo preentrenado. Una muestra pequeña ilustra respuestas individuales, no establece por sí sola una propiedad estadística de las clases.">
+  <SEChannelGates client:visible />
+</Figure>
+
+Esta celda local reproduce los datos de la figura: selecciona 16 imágenes de test de CIFAR-100, aplica el preprocesado oficial y ejecuta EfficientNet-B0 con pesos oficiales de ImageNet. Guarda las compuertas y comprueba que multiplicarlas por la entrada reproduce la salida SE. Necesita CUDA, PyTorch, torchvision, pyarrow, Pillow y huggingface_hub; la primera ejecución descarga los datos y los pesos.
+
+```python run runtime=local title="Extraer compuertas reales de EfficientNet-B0"
+"""Compuertas reales de EfficientNet-B0 oficial sobre imágenes CIFAR-100.
+
+La red está preentrenada en ImageNet-1K, no en CIFAR-100. Se usa el
+preprocesado incluido en torchvision. No se entrena ni se seleccionan imágenes
+por sus predicciones. El JSON se puede incorporar como datos al interactivo.
+"""
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import numpy as np
+from PIL import Image
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+import torch
+from torchvision.models import EfficientNet_B0_Weights, efficientnet_b0
+
+torch.set_num_threads(1)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if device.type != 'cuda':
+    raise RuntimeError('La extracción está configurada para CUDA')
+revision = 'aadb3af77e9048adbea6b47c21a81e47dd092ae5'
+path = hf_hub_download(repo_id='uoft-cs/cifar100', repo_type='dataset',
+                       filename='cifar100/test-00000-of-00001.parquet', revision=revision)
+parquet = pq.ParquetFile(path)
+labels = np.concatenate([b.column(0).to_numpy() for b in parquet.iter_batches(batch_size=1024, columns=['fine_label'])]).astype(np.int64)
+generator = np.random.default_rng(16124)
+groups = [generator.permutation(np.flatnonzero(labels == k)) for k in range(100)]
+classes = [0, 14, 28, 42, 56, 70, 84, 98]
+class_names = {0: 'apple', 14: 'butterfly', 28: 'cup', 42: 'leopard',
+               56: 'palm_tree', 70: 'rose', 84: 'table', 98: 'woman'}
+ids = np.concatenate([groups[k][:2] for k in classes])
+positions = {int(source): i for i, source in enumerate(ids)}
+image_array = np.empty((len(ids), 3, 32, 32), dtype=np.uint8)
+seen = np.zeros(len(ids), dtype=bool)
+offset = 0
+for batch in parquet.iter_batches(batch_size=256, columns=['img']):
+    for j in range(batch.num_rows):
+        pos = positions.get(offset+j)
+        if pos is not None:
+            with Image.open(io.BytesIO(batch.column(0)[j].as_py()['bytes'])) as im:
+                image_array[pos] = np.asarray(im.convert('RGB'), dtype=np.uint8).transpose(2, 0, 1)
+            seen[pos] = True
+    offset += batch.num_rows
+if not seen.all():
+    raise RuntimeError('Faltan imágenes')
+images = torch.from_numpy(image_array).to(device)
+targets = labels[ids]
+weights = EfficientNet_B0_Weights.IMAGENET1K_V1
+model = efficientnet_b0(weights=weights).to(device).eval()
+transform = weights.transforms()
+blocks = {'early': 'features.1.0.block.1', 'deep': 'features.7.0.block.2'}
+module_map = dict(model.named_modules())
+captures = {}
+handles = []
+
+
+def gate_hook(name):
+    def capture(module, inputs, output):
+        captures[name] = output.detach()
+    return capture
+
+
+def output_hook(name):
+    def check(module, inputs, output):
+        expected = inputs[0] * captures[name]
+        if not torch.allclose(output, expected, atol=1e-7, rtol=1e-6):
+            raise AssertionError('La compuerta guardada no reproduce la salida SE')
+    return check
+
+
+for key, module_name in blocks.items():
+    module = module_map[module_name]
+    handles.append(module.scale_activation.register_forward_hook(gate_hook(key)))
+    handles.append(module.register_forward_hook(output_hook(key)))
+
+result = {'model': 'torchvision.models.efficientnet_b0',
+          'weights': {'name': 'EfficientNet_B0_Weights.IMAGENET1K_V1', 'url': weights.url,
+                      'training_dataset': 'ImageNet-1K'},
+          'source': 'uoft-cs/cifar100 test', 'source_revision': revision,
+          'class_names_source': 'https://huggingface.co/datasets/uoft-cs/cifar100#dataset-structure',
+          'preprocess': {'description': 'EfficientNet_B0_Weights.IMAGENET1K_V1.transforms()',
+                         'resize': 256, 'center_crop': 224, 'interpolation': 'bilinear',
+                         'mean': [0.485, 0.456, 0.406], 'std': [0.229, 0.224, 0.225]},
+          'note': 'No seleccionado por predicción. Imágenes CIFAR-100 evaluadas fuera del dominio de entrenamiento ImageNet.',
+          'blocks': {key: {'name': name, 'channels': module_map[name].fc2.out_channels}
+                     for key, name in blocks.items()}, 'images': []}
+
+for start in range(0, len(ids), 4):
+    originals = [Image.fromarray(images[j].permute(1, 2, 0).cpu().numpy(), mode='RGB')
+                 for j in range(start, min(start+4, len(ids)))]
+    inputs = torch.stack([transform(image) for image in originals]).to(device)
+    with torch.no_grad():
+        logits = model(inputs).float().cpu()
+    probabilities = logits.softmax(1)
+    gates = {key: value.flatten(1).float().cpu() for key, value in captures.items()}
+    for j, original in enumerate(originals):
+        buf = io.BytesIO()
+        original.save(buf, format='PNG')
+        predicted = int(probabilities[j].argmax())
+        result['images'].append({'id': int(ids[start+j]), 'label': int(targets[start+j]),
+            'label_name': class_names[int(targets[start+j])],
+            'png_base64': base64.b64encode(buf.getvalue()).decode('ascii'),
+            'gates': {key: value[j].tolist() for key, value in gates.items()},
+            'imagenet_prediction': predicted, 'imagenet_label': weights.meta['categories'][predicted],
+            'imagenet_probability': float(probabilities[j, predicted])})
+
+for handle in handles:
+    handle.remove()
+assert len(result['images']) == 16
+for item in result['images']:
+    for key in blocks:
+        arr = item['gates'][key]
+        assert len(arr) == result['blocks'][key]['channels'] and all(0 <= v <= 1 for v in arr)
+destination = Path(os.environ.get('ORYON_PRETRAINED_SE_OUTPUT', 'm16-l12-pretrained-se.json'))
+destination.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+print('16 imágenes, compuertas sigmoid verificadas antes de multiplicar:', destination, flush=True)
+torch.cuda.empty_cache()
+```
+
+En el análisis de [Hu y colaboradores](https://arxiv.org/html/1709.01507), figura 6, las excitaciones de SE-ResNet-50 tienden a ser más específicas de clase en etapas profundas, con excepciones como `SE_5_2`. Las figuras resumen imágenes de ImageNet; no se deduce que cada canal o par de imágenes siga esa tendencia. La reducción espacial, dos proyecciones y el reescalado también tienen un coste real: añadir SE a cada bloque no garantiza una mejora de latencia.
+
+## Laboratorio: comprobar el cableado
+
+La lección de <Ref to="m16.im2col">im2col</Ref> ya implementó grupos. Aquí recuperamos esa idea con una prueba pequeña contra resultados guardados de PyTorch, y comprobamos el caso depthwise. La correlación de biblioteca usa la misma convención de orden de grupos.
+
+Esta celda recupera la implementación de la lección anterior. Los resultados esperados se calcularon con PyTorch CPU y se incluyen para que puedas comprobarlos en el navegador sin instalar PyTorch.
+
+```python run title="Convolución agrupada con im2col"
+"""Correlación NCHW agrupada: la implementación actual de m16-l02.
+
+Los arreglos de referencia se generaron con torch.nn.functional.conv2d,
+PyTorch 2.11.0 en CPU y float64, mediante la celda local siguiente. Las entradas
+usan enteros exactamente representables; esta celda solo requiere NumPy.
+"""
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
+
+def _pair(value, name, minimum):
+    values = (value, value) if isinstance(value, (int, np.integer)) else tuple(value)
+    if (len(values) != 2 or any(not isinstance(v, (int, np.integer)) or isinstance(v, (bool, np.bool_))
+                                or v < minimum for v in values)):
+        raise ValueError(name + ' debe contener dos enteros válidos')
+    return tuple(int(v) for v in values)
+
+
+def _validate(x, weights, bias, stride, padding, dilation, groups):
+    x, weights = np.asarray(x, dtype=float), np.asarray(weights, dtype=float)
+    if x.ndim != 4 or weights.ndim != 4 or not x.size or not weights.size:
+        raise ValueError('Se esperan X NCHW y pesos OIHW no vacíos')
+    if not np.isfinite(x).all() or not np.isfinite(weights).all():
+        raise ValueError('Datos y pesos deben ser finitos')
+    if not isinstance(groups, (int, np.integer)) or isinstance(groups, (bool, np.bool_)) or groups < 1:
+        raise ValueError('groups debe ser un entero positivo')
+    n, cin, h, w = x.shape
+    cout, cgroup, kh, kw = weights.shape
+    if cin % groups or cout % groups or cgroup != cin//groups:
+        raise ValueError('Canales incompatibles con los grupos')
+    if bias is None:
+        bias = np.zeros(cout)
+    bias = np.asarray(bias, dtype=float)
+    if bias.shape != (cout,) or not np.isfinite(bias).all():
+        raise ValueError('Sesgo inválido')
+    sh, sw = _pair(stride, 'stride', 1)
+    ph, pw = _pair(padding, 'padding', 0)
+    dh, dw = _pair(dilation, 'dilation', 1)
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    oh, ow = (h+2*ph-effh)//sh+1, (w+2*pw-effw)//sw+1
+    if oh <= 0 or ow <= 0:
+        raise ValueError('El núcleo efectivo no cabe en la entrada extendida')
+    return x, weights, bias, (sh,sw), (ph,pw), (dh,dw), (oh,ow), int(groups)
+
+
+def conv2d_im2col(x, weights, bias=None, stride=1, padding=0, dilation=1, groups=1, details=False):
+    x, w, b, (sh,sw), (ph,pw), (dh,dw), (oh,ow), groups = _validate(
+        x,weights,bias,stride,padding,dilation,groups)
+    n, cin, _, _ = x.shape
+    cout, cg, kh, kw = w.shape
+    effh, effw = dh*(kh-1)+1, dw*(kw-1)+1
+    padded = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    view = sliding_window_view(padded, (effh,effw), axis=(2,3))
+    view = view[:,:,::sh,::sw,::dh,::dw][:,:,:oh,:ow,:kh,:kw]
+    patches = view.reshape(n,groups,cg,oh,ow,kh,kw).transpose(0,1,3,4,2,5,6)
+    columns = np.ascontiguousarray(patches).reshape(n,groups,oh*ow,cg*kh*kw)
+    filters = w.reshape(groups,cout//groups,cg*kh*kw)
+    out = np.einsum('ngpd,god->ngop', columns, filters, optimize=False).reshape(n,cout,oh,ow)
+    out += b[None,:,None,None]
+    if details:
+        return out, {'shape': columns.shape, 'bytes': columns.nbytes,
+                     'windows_share_padded': bool(np.shares_memory(view,padded)),
+                     'columns_share_padded': bool(np.shares_memory(columns,padded))}
+    return out
+
+
+# Los valores esperados son salidas reales de PyTorch CPU, no de esta función.
+cases = [
+    ('dos grupos', (1,4,3,3), (4,2,2,2), (1,1), (0,0), (1,1), 2, (1,4,2,2),
+     [4,1,-5,6,-10,5,0,8,-10,4,11,4,-1,-9,-11,-5]),
+    ('paso y dilatación', (1,4,4,5), (6,2,2,2), (2,1), (1,0), (1,2), 2, (1,6,3,3),
+     [-5,2,2,-3,8,12,-1,-4,-7,17,0,-3,-7,-13,-12,-3,1,5,-6,-2,2,-1,6,-1,10,6,2,
+      -8,-5,-2,5,4,17,5,-6,-10,17,6,-5,-6,-3,-7,-4,-4,3,-3,-3,-3,-2,-5,-1,7,18,1]),
+    ('profundidad, multiplicador dos', (1,3,3,3), (6,1,2,2), (1,1), (0,0), (1,1), 3, (1,6,2,2),
+     [8,6,-5,-7,-2,-3,-5,1,-7,0,14,0,-3,12,0,-6,-8,-6,5,7,-5,-7,10,8]),
+]
+
+for name, xs, ws, stride, padding, dilation, groups, shape, reference in cases:
+    x=(np.arange(np.prod(xs)).reshape(xs)%7-3).astype(float)
+    w=(np.arange(np.prod(ws)).reshape(ws)%5-2).astype(float)
+    b=(np.arange(ws[0])%3-1).astype(float)
+    actual, info = conv2d_im2col(x,w,b,stride,padding,dilation,groups,details=True)
+    expected=np.asarray(reference,dtype=float).reshape(shape)
+    assert actual.shape == shape and np.array_equal(actual,expected)
+    print(name, 'forma', actual.shape, 'error máximo respecto a PyTorch:', np.max(np.abs(actual-expected)))
+    print('columnas N,G,posiciones,ventana:', info['shape'])
+    print('salida aplanada:', actual.ravel().astype(int).tolist())
+    if name == 'dos grupos':
+        changed=x.copy(); changed[:,0] += 17
+        shifted=conv2d_im2col(changed,w,b,stride,padding,dilation,groups)
+        assert np.array_equal(shifted[:,2:],actual[:,2:]) and not np.array_equal(shifted[:,:2],actual[:,:2])
+        print('Cambiar un canal del primer grupo no altera las salidas del segundo.')
+    if name == 'profundidad, multiplicador dos':
+        for c in range(3):
+            independent=conv2d_im2col(x[:,c:c+1],w[2*c:2*c+2],b[2*c:2*c+2])
+            assert np.array_equal(independent,actual[:,2*c:2*c+2])
+        print('Cada entrada produce dos salidas sin mezclar otros canales.')
+
+try:
+    conv2d_im2col(np.ones((1,4,3,3)),np.ones((4,2,2,2)),groups=3)
+    raise AssertionError('La división inválida de canales no se detectó')
+except ValueError:
+    print('División de canales incompatible: rechazada.')
+```
+
+La celda local siguiente regenera las referencias con PyTorch. Por defecto imprime los resultados; si defines `ORYON_GROUPED_REFERENCE_OUTPUT`, también los guarda en el archivo indicado.
+
+```python run runtime=local title="Regenerar referencias con PyTorch"
+"""Genera referencias CPU de torch.nn.functional.conv2d, con datos explícitos."""
+import json
+import os
+from pathlib import Path
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+torch.set_num_threads(1)
+cases = [
+    {'name':'dos_grupos', 'xshape':(1,4,3,3), 'wshape':(4,2,2,2),
+     'stride':(1,1), 'padding':(0,0), 'dilation':(1,1), 'groups':2},
+    {'name':'paso_y_dilatacion', 'xshape':(1,4,4,5), 'wshape':(6,2,2,2),
+     'stride':(2,1), 'padding':(1,0), 'dilation':(1,2), 'groups':2},
+    {'name':'profundidad_multiplicador_dos', 'xshape':(1,3,3,3), 'wshape':(6,1,2,2),
+     'stride':(1,1), 'padding':(0,0), 'dilation':(1,1), 'groups':3},
+]
+for case in cases:
+    x=(np.arange(np.prod(case['xshape'])).reshape(case['xshape'])%7-3).astype(np.float64)
+    w=(np.arange(np.prod(case['wshape'])).reshape(case['wshape'])%5-2).astype(np.float64)
+    b=(np.arange(case['wshape'][0])%3-1).astype(np.float64)
+    result=F.conv2d(torch.from_numpy(x),torch.from_numpy(w),torch.from_numpy(b),
+                    stride=case['stride'],padding=case['padding'],dilation=case['dilation'],groups=case['groups'])
+    case['output']=result.tolist()
+    print(case['name'], 'forma', list(result.shape), 'salida', result.flatten().tolist(), flush=True)
+payload={'torch_version':str(torch.__version__),'device':'cpu','dtype':'float64',
+         'construction':'x=(arange%7)-3, w=(arange%5)-2, b=(arange%3)-1', 'cases':cases}
+output=os.environ.get('ORYON_GROUPED_REFERENCE_OUTPUT')
+if output:
+    path=Path(output)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Referencias:',path,flush=True)
+else:
+    print('Referencias JSON:',json.dumps(payload,ensure_ascii=True),flush=True)
+```
+
+## Laboratorio: familias con presupuesto comparable
+
+El siguiente experimento construye las familias a escala CIFAR-100 y mantiene receta y particiones comparables. El número de parámetros es una restricción aproximada, no igualdad matemática: consulta las cifras que imprime el código. La precisión, memoria pico, throughput y latencia contestan preguntas distintas. Mantén el conjunto de test al margen de la elección de arquitectura e hiperparámetros, y repite con semillas para no tomar una ejecución como certeza. La ejecución corta verifica el recorrido de principio a fin; no constituye una clasificación convergida ni demuestra superioridad arquitectónica.
+
+Antes de interpretar una fila, identifica qué representa la precisión: se elige un checkpoint mediante pérdida de validación y se evalúa el test aparte. La comparación de varias familias sobre el mismo test hace que sus cifras sean exploratorias si después eliges mirando ese test; reserva otra evaluación si quieres estimar sin ese sesgo el modelo ya elegido. Todas las familias comparten la receta del experimento, lo que facilita una comparación controlada, pero una receta común puede favorecer a unas arquitecturas más que a otras. Una búsqueda específica con presupuestos iguales de ajuste responde a otra pregunta y debe describirse por separado.
+
+En la comprobación corta, ResNeXt llegó a una pérdida de validación de aproximadamente 41,83 en el paso 20 y el criterio eligió el paso 1; estas curvas breves no demuestran convergencia. La salida conserva esos resultados, en vez de presentar la tabla como una clasificación fiable. Observa las curvas y ajusta la receta con validación si la ejecución completa muestra inestabilidad; no selecciones ajustes mirando test.
+
+```python run runtime=local title="Arquitecturas CIFAR-100 con presupuesto comparable"
+"""DenseNet-BC, ResNeXt, Wide ResNet y ResNet-SE para CIFAR-100.
+
+Experimento autocontenido: requiere PyTorch, NumPy, pyarrow, Pillow,
+huggingface_hub y CUDA. ORYON_VERIFY_SHORT=1 reduce datos y pasos. Las
+arquitecturas se han redimensionado para aproximar, no igualar, parámetros.
+Las cifras de una prueba corta no reproducen los resultados de los artículos.
+"""
+import base64
+import copy
+import gc
+import io
+import json
+import os
+import statistics
+import time
+from pathlib import Path
+
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+import numpy as np
+import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from PIL import Image
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+torch.set_num_threads(1)
+torch.use_deterministic_algorithms(True)
+torch.backends.cudnn.benchmark = False
+SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+REVISION = 'aadb3af77e9048adbea6b47c21a81e47dd092ae5'
+SEEDS = [16121] if SHORT else [16121, 16122, 16123]
+BATCH = 64 if SHORT else 128
+STEPS = 40 if SHORT else 64000
+TRAIN_N, VALID_N, TEST_N = (20, 5, 5) if SHORT else (450, 50, 100)
+AMP = DEVICE.type == 'cuda' and torch.cuda.is_bf16_supported()
+
+
+class DenseLayer(nn.Module):
+    def __init__(self, cin, growth):
+        super().__init__()
+        self.block = nn.Sequential(nn.BatchNorm2d(cin), nn.ReLU(), nn.Conv2d(cin, 4*growth, 1, bias=False),
+                                   nn.BatchNorm2d(4*growth), nn.ReLU(), nn.Conv2d(4*growth, growth, 3, padding=1, bias=False))
+
+    def forward(self, x):
+        return torch.cat((x, self.block(x)), dim=1)
+
+
+class DenseNetBC(nn.Module):
+    def __init__(self, growth=24, layers=4):
+        super().__init__()
+        width = 2*growth
+        self.stem = nn.Conv2d(3, width, 3, padding=1, bias=False)
+        self.blocks = nn.ModuleList()
+        self.transitions = nn.ModuleList()
+        for stage in range(3):
+            block = []
+            for _ in range(layers):
+                block.append(DenseLayer(width, growth))
+                width += growth
+            self.blocks.append(nn.Sequential(*block))
+            if stage < 2:
+                target = width//2
+                self.transitions.append(nn.Sequential(nn.BatchNorm2d(width), nn.ReLU(),
+                    nn.Conv2d(width, target, 1, bias=False), nn.AvgPool2d(2)))
+                width = target
+        self.norm, self.fc = nn.BatchNorm2d(width), nn.Linear(width, 100)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for i, block in enumerate(self.blocks):
+            x = block(x)
+            if i < 2:
+                x = self.transitions[i](x)
+        return self.fc(F.relu(self.norm(x)).mean((2, 3)))
+
+
+class ResNeXtBlock(nn.Module):
+    def __init__(self, cin, cout, hidden, groups, stride):
+        super().__init__()
+        self.body = nn.Sequential(nn.Conv2d(cin, hidden, 1, bias=False), nn.BatchNorm2d(hidden), nn.ReLU(),
+            nn.Conv2d(hidden, hidden, 3, stride=stride, padding=1, groups=groups, bias=False),
+            nn.BatchNorm2d(hidden), nn.ReLU(), nn.Conv2d(hidden, cout, 1, bias=False), nn.BatchNorm2d(cout))
+        self.shortcut = nn.Sequential(nn.Conv2d(cin, cout, 1, stride=stride, bias=False), nn.BatchNorm2d(cout)) if stride != 1 or cin != cout else nn.Identity()
+
+    def forward(self, x):
+        return F.relu(self.body(x) + self.shortcut(x))
+
+
+class ResNeXt(nn.Module):
+    def __init__(self, base=32, groups=4, blocks=2):
+        super().__init__()
+        self.stem = nn.Conv2d(3, 16, 3, padding=1, bias=False)
+        self.blocks = nn.ModuleList()
+        cin = 16
+        for stage in range(3):
+            hidden = base * 2**stage
+            cout = 2*hidden
+            for i in range(blocks):
+                stride = 2 if stage and i == 0 else 1
+                self.blocks.append(ResNeXtBlock(cin, cout, hidden, groups, stride))
+                cin = cout
+        self.fc = nn.Linear(cin, 100)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.fc(x.mean((2, 3)))
+
+
+class SE(nn.Module):
+    def __init__(self, channels, reduction=16):
+        super().__init__()
+        hidden = max(1, channels//reduction)
+        self.fc1 = nn.Linear(channels, hidden)
+        self.fc2 = nn.Linear(hidden, channels)
+        self.last_gates = None
+
+    def forward(self, x):
+        gates = torch.sigmoid(self.fc2(F.relu(self.fc1(x.mean((2, 3))))))
+        self.last_gates = gates.detach()
+        return x * gates[:, :, None, None]
+
+
+class BasicBlock(nn.Module):
+    """Bloque preactivación de dos convoluciones; SE antes de la suma."""
+    def __init__(self, cin, cout, stride, se=False, dropout=0.):
+        super().__init__()
+        self.bn1 = nn.BatchNorm2d(cin)
+        self.conv1 = nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False)
+        self.bn2 = nn.BatchNorm2d(cout)
+        self.conv2 = nn.Conv2d(cout, cout, 3, padding=1, bias=False)
+        self.shortcut = nn.Conv2d(cin, cout, 1, stride=stride, bias=False) if stride != 1 or cin != cout else None
+        self.se = SE(cout) if se else nn.Identity()
+        self.dropout = nn.Dropout(dropout) if dropout else nn.Identity()
+
+    def forward(self, x):
+        activated = F.relu(self.bn1(x))
+        skip = x if self.shortcut is None else self.shortcut(activated)
+        residual = self.conv2(self.dropout(F.relu(self.bn2(self.conv1(activated)))))
+        return skip + self.se(residual)
+
+
+class ResidualNet(nn.Module):
+    def __init__(self, width=32, blocks=2, se=False, dropout=0.):
+        super().__init__()
+        self.stem = nn.Conv2d(3, 16, 3, padding=1, bias=False)
+        self.blocks = nn.ModuleList()
+        cin = 16
+        for stage in range(3):
+            cout = width*2**stage
+            for i in range(blocks):
+                stride = 2 if stage and i == 0 else 1
+                self.blocks.append(BasicBlock(cin, cout, stride, se=se, dropout=dropout))
+                cin = cout
+        self.norm, self.fc = nn.BatchNorm2d(cin), nn.Linear(cin, 100)
+
+    def forward(self, x):
+        x = self.stem(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.fc(F.relu(self.norm(x)).mean((2, 3)))
+
+
+def make_model(name):
+    if name == 'densenet_bc':
+        return DenseNetBC(growth=31, layers=4)
+    if name == 'resnext':
+        return ResNeXt(base=48, groups=4, blocks=2)
+    if name == 'wide_resnet':
+        return ResidualNet(width=32, blocks=2)
+    if name == 'resnet_se':
+        return ResidualNet(width=25, blocks=3, se=True)
+    if name == 'resnet_deep':
+        return ResidualNet(width=19, blocks=5)
+    raise ValueError(name)
+
+
+NAMES = ['densenet_bc', 'resnext', 'wide_resnet', 'resnet_se', 'resnet_deep']
+
+
+def dataset_groups(split, seed):
+    path = hf_hub_download(repo_id='uoft-cs/cifar100', repo_type='dataset',
+                           filename=f'cifar100/{split}-00000-of-00001.parquet', revision=REVISION)
+    parquet = pq.ParquetFile(path)
+    labels = np.concatenate([b.column(0).to_numpy() for b in parquet.iter_batches(batch_size=1024, columns=['fine_label'])]).astype(np.int64)
+    generator = np.random.default_rng(seed)
+    return path, labels, [generator.permutation(np.flatnonzero(labels == k)) for k in range(100)]
+
+
+def read_images(path, labels, indices):
+    indices = np.asarray(indices, dtype=np.int64)
+    positions = {int(idx): pos for pos, idx in enumerate(indices)}
+    images = np.empty((len(indices), 3, 32, 32), dtype=np.uint8)
+    seen = np.zeros(len(indices), dtype=bool)
+    offset = 0
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=256, columns=['img']):
+        for j in range(batch.num_rows):
+            pos = positions.get(offset+j)
+            if pos is not None:
+                with Image.open(io.BytesIO(batch.column(0)[j].as_py()['bytes'])) as im:
+                    images[pos] = np.asarray(im.convert('RGB'), dtype=np.uint8).transpose(2, 0, 1)
+                seen[pos] = True
+        offset += batch.num_rows
+    if not seen.all():
+        raise RuntimeError('Faltan imágenes seleccionadas')
+    return torch.from_numpy(images).to(DEVICE), torch.from_numpy(labels[indices].copy()).to(DEVICE)
+
+
+def dataset():
+    path, labels, groups = dataset_groups('train', 16120)
+    train_ids = np.concatenate([g[:TRAIN_N] for g in groups])
+    valid_ids = np.concatenate([g[TRAIN_N:TRAIN_N+VALID_N] for g in groups])
+    path_t, labels_t, groups_t = dataset_groups('test', 16124)
+    test_ids = np.concatenate([g[:TEST_N] for g in groups_t])
+    assert not set(train_ids) & set(valid_ids)
+    return (read_images(path, labels, train_ids), read_images(path, labels, valid_ids),
+            read_images(path_t, labels_t, test_ids), train_ids, valid_ids, test_ids)
+
+
+def stats(images):
+    total = torch.zeros(3, dtype=torch.float64, device=DEVICE)
+    square = torch.zeros_like(total)
+    count = 0
+    for part in images.split(256):
+        x = part.double()/255
+        total += x.sum((0, 2, 3))
+        square += x.square().sum((0, 2, 3))
+        count += len(x)*32*32
+    mu = total/count
+    std = (square/count-mu.square()).clamp_min(0).sqrt()
+    assert bool((std > 0).all())
+    return mu.float()[None, :, None, None], std.float()[None, :, None, None]
+
+
+def augment(images, mean, std, generator):
+    x = images.float()/255
+    padded = F.pad(x, (4, 4, 4, 4), mode='reflect')
+    n = len(x)
+    dy = torch.randint(0, 9, (n,), generator=generator, device=DEVICE)
+    dx = torch.randint(0, 9, (n,), generator=generator, device=DEVICE)
+    rows = dy[:, None]+torch.arange(32, device=DEVICE)[None, :]
+    cols = dx[:, None]+torch.arange(32, device=DEVICE)[None, :]
+    x = padded[torch.arange(n, device=DEVICE)[:, None, None, None],
+               torch.arange(3, device=DEVICE)[None, :, None, None],
+               rows[:, None, :, None], cols[:, None, None, :]]
+    flip = torch.rand(n, generator=generator, device=DEVICE) < .5
+    x = torch.where(flip[:, None, None, None], x.flip(-1), x)
+    return ((x-mean)/std).contiguous(memory_format=torch.channels_last)
+
+
+def inference(model, images, mean, std):
+    model.eval()
+    output = []
+    with torch.no_grad():
+        for batch in images.split(128):
+            x = ((batch.float()/255-mean)/std).contiguous(memory_format=torch.channels_last)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+                output.append(model(x).float().cpu())
+    return torch.cat(output)
+
+
+def bench(model, images, mean, std):
+    """Throughput en lote y latencia individual, sin incluir preprocesamiento."""
+    model.eval()
+    batch = ((images[:BATCH].float()/255-mean)/std).contiguous(memory_format=torch.channels_last)
+    single = batch[:1].contiguous(memory_format=torch.channels_last)
+    def measure(x, warmup, repeat):
+        with torch.no_grad(), torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+            for _ in range(warmup):
+                model(x)
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            for _ in range(repeat):
+                model(x)
+            torch.cuda.synchronize()
+            return (time.perf_counter()-start)/repeat
+    batch_time = measure(batch, 5, 20)
+    with torch.no_grad(), torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+        for _ in range(5):
+            model(single)
+        torch.cuda.synchronize()
+        samples = []
+        for _ in range(30):
+            start = time.perf_counter()
+            model(single)
+            torch.cuda.synchronize()
+            samples.append(time.perf_counter()-start)
+    latency = statistics.median(samples)
+    return {'batch_size': len(batch), 'batch_seconds': batch_time,
+            'images_per_second': len(batch)/batch_time, 'single_image_seconds': latency,
+            'single_image_samples': samples}
+
+
+def train_one(name, seed, train_x, train_y, valid_x, valid_y, test_x, test_y, mean, std):
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    model = make_model(name).to(device=DEVICE, memory_format=torch.channels_last)
+    params = sum(p.numel() for p in model.parameters())
+    opt = torch.optim.SGD(model.parameters(), lr=.1, momentum=.9, weight_decay=.0001)
+    scheduler = torch.optim.lr_scheduler.MultiStepLR(opt, milestones=[STEPS//2, 3*STEPS//4], gamma=.1)
+    batch_g = torch.Generator(device=DEVICE).manual_seed(seed*100+1)
+    aug_g = torch.Generator(device=DEVICE).manual_seed(seed*100+2)
+    checkpoints = {1, STEPS//4, STEPS//2, 3*STEPS//4, STEPS}
+    history, failure = [], None
+    best_state, best_loss, best_step = None, float('inf'), None
+    baseline_alloc = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    for step in range(1, STEPS+1):
+        model.train()
+        idx = torch.randint(len(train_x), (BATCH,), generator=batch_g, device=DEVICE)
+        x = augment(train_x[idx], mean, std, aug_g)
+        opt.zero_grad(set_to_none=True)
+        with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+            out = model(x)
+            loss = F.cross_entropy(out, train_y[idx])
+        if not bool(torch.isfinite(loss)):
+            failure = {'step': step, 'reason': 'pérdida no finita'}
+            break
+        loss.backward()
+        if not all(p.grad is None or bool(torch.isfinite(p.grad).all()) for p in model.parameters()):
+            failure = {'step': step, 'reason': 'gradiente no finito'}
+            break
+        opt.step()
+        scheduler.step()
+        if step in checkpoints:
+            logits = inference(model, valid_x, mean, std)
+            val_loss = float(F.cross_entropy(logits, valid_y.cpu()))
+            if not np.isfinite(val_loss):
+                failure = {'step': step, 'reason': 'validación no finita'}
+                break
+            row = {'step': step, 'batch_loss': float(loss.detach()), 'valid_loss': val_loss,
+                   'valid_accuracy': float((logits.argmax(1)==valid_y.cpu()).float().mean())}
+            history.append(row)
+            if val_loss < best_loss:
+                best_loss, best_step = val_loss, step
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    torch.cuda.synchronize()
+    train_seconds = time.perf_counter()-start
+    peak = torch.cuda.max_memory_allocated()
+    run = {'model': name, 'seed': seed, 'params': params, 'history': history, 'failure': failure,
+           'train_seconds_with_validation': train_seconds, 'cuda_peak_allocated_bytes': peak,
+           'cuda_baseline_allocated_bytes': baseline_alloc, 'best_step': best_step}
+    # Tras un fallo no se evalúa ni se presenta un checkpoint parcial.
+    if best_state is not None and failure is None:
+        model.load_state_dict(best_state)
+        logits = inference(model, test_x, mean, std)
+        if bool(torch.isfinite(logits).all()):
+            run['test_accuracy_exploratory'] = float((logits.argmax(1)==test_y.cpu()).float().mean())
+        else:
+            run['test_accuracy_exploratory'] = None
+        run['inference'] = bench(model, valid_x, mean, std)
+    # Evita que gradientes y momentum de una corrida contaminen la siguiente.
+    opt.zero_grad(set_to_none=True)
+    opt.state.clear()
+    return model, run
+
+
+def save_short_se(model, valid_x, valid_y, valid_ids, mean, std, seed, best_step):
+    indices = np.linspace(0, len(valid_x)-1, 16, dtype=int)
+    batch = valid_x[indices]
+    logits = inference(model, batch, mean, std)
+    gates = [model.blocks[0].se.last_gates.float().cpu(), model.blocks[-1].se.last_gates.float().cpu()]
+    output = {'model': 'resnet_se_cifar100', 'seed': seed, 'best_step': best_step,
+              'description': ('ejecución corta elegida por validación; no se ha comprobado convergencia' if SHORT
+                              else 'modelo entrenado desde cero y elegido por validación; convergencia no garantizada'),
+              'source': 'uoft-cs/cifar100 train, partición de validación', 'revision': REVISION,
+              'blocks': {'early': {'channels': gates[0].shape[1]}, 'deep': {'channels': gates[1].shape[1]}},
+              'images': []}
+    for i, pos in enumerate(indices):
+        buf = io.BytesIO()
+        Image.fromarray(valid_x[pos].permute(1, 2, 0).cpu().numpy(), mode='RGB').save(buf, format='PNG')
+        output['images'].append({'id': int(valid_ids[pos]), 'label': int(valid_y[pos]),
+                                 'png_base64': base64.b64encode(buf.getvalue()).decode('ascii'),
+                                 'logits': logits[i].tolist(),
+                                 'gates': {'early': gates[0][i].tolist(), 'deep': gates[1][i].tolist()}})
+    path = Path(os.environ.get('ORYON_CIFAR100_GATES_OUTPUT', 'm16-l12-cifar-se.json'))
+    path.write_text(json.dumps(output, ensure_ascii=False), encoding='utf-8')
+
+
+def print_table(runs):
+    print('\nMedianas por arquitectura (solo corridas completas y finitas):', flush=True)
+    print('modelo             n/fallos    parametros    val %   test %  pico MiB   imagenes/s   latencia ms', flush=True)
+    for name in NAMES:
+        selected = [r for r in runs if r['model'] == name]
+        valid = [r for r in selected if r['failure'] is None and r.get('inference') is not None
+                 and r.get('test_accuracy_exploratory') is not None]
+        failed = len(selected)-len(valid)
+        if not valid:
+            print(f'{name:18s} {len(valid):2d}/{failed:<2d}    sin resultados completos', flush=True)
+            continue
+        median = np.median
+        best_accuracy = [next(h['valid_accuracy'] for h in r['history'] if h['step'] == r['best_step']) for r in valid]
+        print(f"{name:18s} {len(valid):2d}/{failed:<2d} {valid[0]['params']:12d} "
+              f"{100*median(best_accuracy):8.2f} {100*median([r['test_accuracy_exploratory'] for r in valid]):8.2f} "
+              f"{median([r['cuda_peak_allocated_bytes'] for r in valid])/1024**2:9.1f} "
+              f"{median([r['inference']['images_per_second'] for r in valid]):11.1f} "
+              f"{1000*median([r['inference']['single_image_seconds'] for r in valid]):12.3f}", flush=True)
+    print('Pico CUDA allocated incluye datos residentes, parámetros, optimizador y activaciones; no es memoria exclusiva del modelo.', flush=True)
+    print(('La prueba corta verifica el circuito, no compara precisión ni demuestra convergencia; ' if SHORT else 'La convergencia no está garantizada; ')
+          + 'el test es exploratorio y el tiempo depende de la carga compartida.', flush=True)
+
+
+def warmup():
+    """Inicializa kernels de cada arquitectura con datos ficticios, antes de medir."""
+    for name in NAMES:
+        model = make_model(name).to(device=DEVICE, memory_format=torch.channels_last)
+        x = torch.zeros((BATCH, 3, 32, 32), device=DEVICE).contiguous(memory_format=torch.channels_last)
+        y = torch.zeros(BATCH, dtype=torch.long, device=DEVICE)
+        model.train()
+        for _ in range(2):
+            model.zero_grad(set_to_none=True)
+            with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+                loss = F.cross_entropy(model(x), y)
+            loss.backward()
+        model.eval()
+        with torch.no_grad(), torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=AMP):
+            model(x)
+            model(x[:1].contiguous(memory_format=torch.channels_last))
+        torch.cuda.synchronize()
+        del model, x, y, loss
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def main():
+    if DEVICE.type != 'cuda':
+        raise RuntimeError('Este laboratorio requiere CUDA')
+    (train_x, train_y), (valid_x, valid_y), (test_x, test_y), train_ids, valid_ids, test_ids = dataset()
+    mean, std = stats(train_x)
+    counts = {name: sum(p.numel() for p in make_model(name).parameters()) for name in NAMES}
+    print('Parámetros:', counts, flush=True)
+    assert max(counts.values())/min(counts.values()) < 1.07
+    warmup()
+    output = {'protocol': {'revision': REVISION, 'short': SHORT, 'steps': STEPS, 'batch_size': BATCH,
+        'seeds': SEEDS, 'train_split_seed': 16120, 'test_split_seed': 16124,
+        'train_per_class': TRAIN_N, 'valid_per_class': VALID_N, 'test_per_class': TEST_N,
+        'gpu': torch.cuda.get_device_name(DEVICE), 'torch_version': str(torch.__version__),
+        'cuda_version': str(torch.version.cuda), 'cudnn_version': torch.backends.cudnn.version(),
+        'normalization_mean': mean.flatten().cpu().tolist(), 'normalization_std': std.flatten().cpu().tolist(),
+        'training': 'SGD momentum 0.9, lr 0.1, decay 0.0001, hitos 50% y 75%, crop reflect y flip',
+        'selection': 'menor pérdida de validación entre cinco puntos',
+        'memory': 'pico CUDA allocated total: incluye datos residentes, parámetros, optimizador y activaciones',
+        'latency': 'eval sin preprocesamiento; throughput de lotes amortizado y latencia individual como mediana de 30 peticiones sincronizadas tras warmup; tiempos orientativos bajo carga compartida',
+        'test': 'test separado, exploratorio por la comparación de arquitecturas', 'amp_bfloat16': AMP,
+        'parameters': counts, 'dropout_wrn': 0}, 'runs': []}
+    outpath = Path(os.environ.get('ORYON_CIFAR100_OUTPUT', 'm16-l12-cifar100.json'))
+    for name in NAMES:
+        for seed in SEEDS:
+            model, run = train_one(name, seed, train_x, train_y, valid_x, valid_y, test_x, test_y, mean, std)
+            if name == 'resnet_se' and seed == SEEDS[0] and run['best_step'] is not None and run['failure'] is None:
+                save_short_se(model, valid_x, valid_y, valid_ids, mean, std, seed, run['best_step'])
+            output['runs'].append(run)
+            outpath.write_text(json.dumps(output, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+            print(json.dumps(run, ensure_ascii=False), flush=True)
+            del model
+            gc.collect()
+            torch.cuda.empty_cache()
+    print_table(output['runs'])
+
+
+if __name__ == '__main__':
+    main()
+```
+
+## Ejercicios
+
+<NumericExercise id="canales-capa" title="Entrada de un bloque denso" difficulty={3} question="Un bloque comienza con 64 canales y cada capa añade 32. Numerando la primera capa como 1, ¿cuántos canales recibe la capa 12?" answer={416} rtol={0} hints={['Antes de la capa 12 se han añadido las salidas de once capas.']} solution="La entrada tiene 64 + 11×32 = 416 canales." />
+
+<NumericExercise id="grupos-parametros" title="El precio de las conexiones" difficulty={3} question="¿Cuántos pesos tiene una convolución 3×3 de 128 a 128 canales con 32 grupos y sin sesgo?" answer={4608} rtol={0} hints={['Cada salida mira 128/32 canales de entrada.']} solution="Hay 128×4×9 = 4608 pesos." />
+
+<Quiz id="comparar-grupos" title="Cuatro cableados" difficulty={3} question="Para esa convolución 3×3 de 128 a 128 sin sesgo, ¿cuál es la secuencia de pesos para 1, 4, 32 y 128 grupos, en ese orden?" options={['147456, 36864, 4608, 1152', '147456, 36864, 4608, 128', '147456, 73728, 18432, 1152', '16384, 4096, 512, 128']} answer={0} optionNotes={['Cada grupo divide por G la cuenta de pesos de la convolución completa.', 'En depthwise hay nueve pesos por canal con un kernel 3×3.', 'Las cuentas intermedias no dividen por el número de grupos indicado.', 'Esas cuentas olvidan las nueve posiciones espaciales del kernel.']} explanation="La división por grupos afecta a las conexiones entre canales; cada conexión sigue teniendo nueve coeficientes espaciales." />
+
+<ProofExercise id="ramas-grupos" title="De ramas a grupos" difficulty={5} statement="Considera G ramas paralelas sin sesgo, cada una con 1×1, 3×3 y 1×1, y suma sus salidas. Las ramas tienen la misma anchura intermedia, geometría espacial, stride, padding y dilatación. La proyección final de cada rama es lineal y no tiene activación antes de la suma; no hay operaciones que mezclen ramas." setup="Construye una única secuencia 1×1, 3×3 agrupada y 1×1 con los mismos pesos." steps={[
+  {prompt:'¿Qué debe producir la primera 1×1?',options:['La concatenación ordenada de las salidas de las primeras proyecciones de todas las ramas.','La suma de esas salidas, perdiendo la identidad de la rama.','Una única proyección elegida al azar.'],answer:0,optionNotes:['Apilar las matrices de proyección conserva cada segmento.','La suma mezcla información antes de aplicar los kernels independientes.','Descartar ramas cambia en general la función.']},
+  {prompt:'¿Cómo debe actuar la 3×3 agrupada?',options:['El grupo g aplica exactamente el kernel de la rama g a su segmento.','Cada salida debe mirar todos los segmentos.','Todos los grupos deben compartir necesariamente el mismo kernel.'],answer:0,optionNotes:['La matriz es diagonal por bloques en el eje de canales.','Eso permite conexiones que no existen en las ramas originales.','Igual topología no exige igualdad de pesos.']},
+  {prompt:'¿Cómo se obtiene la suma final?',options:['Concatenando los bloques de pesos de las 1×1 finales en una sola proyección.','Eligiendo solo la salida del primer grupo.','Aplicando una no linealidad después de concatenar en lugar de sumar.'],answer:0,optionNotes:['La proyección distribuye sobre los segmentos y suma sus contribuciones.','Las demás ramas seguirían faltando.','Una activación no reproduce en general una suma lineal.']}
+]} conclusion="La igualdad es exacta al copiar pesos y mantener separadas las operaciones por rama. Una activación tras la suma puede aplicarse después de ambas formas equivalentes." />
+
+<CodeExercise id="se-bloque" title="Una compuerta SE" runtime="local" difficulty={4} prompt="Implementa SEBlock(channels, reduction) con dos capas nn.Linear llamadas fc1 y fc2, anchura oculta max(1, channels//reduction), ReLU, sigmoide y media sobre altura y anchura. Devuelve la entrada multiplicada por las compuertas de su propia muestra." starter={`import torch
+from torch import nn
+
+class SEBlock(nn.Module):
+    def __init__(self, channels, reduction):
+        super().__init__()
+
+    def forward(self, x):
+        pass`} tests={`import torch
+from torch.nn import functional as F
+
+def test_identidad_mitad():
+    block = SEBlock(8, 4)
+    with torch.no_grad():
+        block.fc2.weight.zero_()
+        block.fc2.bias.zero_()
+    x = torch.randn(3, 8, 4, 5)
+    assert block(x).shape == x.shape
+    assert torch.allclose(block(x), x * 0.5)
+
+def test_depende_de_la_muestra():
+    block = SEBlock(3, 2)
+    with torch.no_grad():
+        block.fc1.weight.fill_(0.2)
+        block.fc1.bias.fill_(0.1)
+        block.fc2.weight.copy_(torch.tensor([[0.3], [-0.4], [0.7]]))
+        block.fc2.bias.copy_(torch.tensor([0.0, 0.1, -0.2]))
+    x = (torch.arange(2*3*2*2, dtype=torch.float32).reshape(2, 3, 2, 2) + 1) / 10
+    expected = x * torch.sigmoid(block.fc2(F.relu(block.fc1(x.mean((2, 3))))))[:, :, None, None]
+    assert torch.allclose(block(x), expected)
+    assert not torch.allclose(block(x)[0] / x[0], block(x)[1] / x[1])
+
+def test_anchura_minima_y_gradiente():
+    block = SEBlock(3, 16)
+    x = torch.randn(2, 3, 2, 2, requires_grad=True)
+    block(x).sum().backward()
+    assert block.fc1.out_features == 1 and x.grad is not None
+    assert torch.isfinite(x.grad).all()`} solution={`import torch
+from torch import nn
+
+class SEBlock(nn.Module):
+    def __init__(self, channels, reduction):
+        super().__init__()
+        hidden = max(1, channels // reduction)
+        self.fc1 = nn.Linear(channels, hidden)
+        self.fc2 = nn.Linear(hidden, channels)
+
+    def forward(self, x):
+        z = x.mean(dim=(2, 3))
+        gates = torch.sigmoid(self.fc2(torch.relu(self.fc1(z))))
+        return x * gates[:, :, None, None]`} />
+
+<Quiz id="elegir-arquitectura" title="Elegir con restricciones" difficulty={4} question="Tienes activaciones muy limitadas y latencia estricta de una sola imagen. ¿Qué decisión es defendible antes de medir?" options={['Perfilar memoria pico y latencia de las candidatas con el lote y dispositivo previstos; considerar recomputación cuando compense.', 'Elegir siempre DenseNet porque sus pesos son escasos.', 'Elegir siempre la convolución con menos FLOPs, sin medir.', 'Insertar SE en todas las capas porque su coste es cero.']} answer={0} optionNotes={['La memoria de activación y la latencia dependen de la implementación y del escenario de uso.', 'La concatenación retenida puede aumentar activaciones aunque ahorre pesos.', 'Menos FLOPs nominales no implican necesariamente menor latencia.', 'La reducción y las proyecciones añaden trabajo y posibles costes de lanzamiento.']} explanation="Parámetros, memoria de activaciones, precisión y latencia son presupuestos diferentes. La elección por eficiencia de parámetros también requiere comparar precisión bajo recetas equivalentes." />
+
+<Quiz id="precision-por-parametro" title="Rendimiento por parámetro" difficulty={4} question="Tu objetivo es la mayor precisión con un límite de parámetros, sin un requisito previo de latencia. ¿Qué comparación sostiene mejor una elección?" options={['Entrenar candidatas por debajo del límite con particiones y recetas documentadas, varias semillas y selección por validación.', 'Elegir la red más pequeña sin entrenarla.', 'Usar la exactitud máxima de test como criterio de ajuste repetido.', 'Comparar la mejor cifra publicada de cada arquitectura aunque use conjuntos y recetas distintos.']} answer={0} optionNotes={['Esta comparación estima la precisión de las candidatas bajo un protocolo común y conserva test para una evaluación separada.', 'Menos parámetros no garantiza más precisión dentro del presupuesto.', 'Ajustar repetidamente sobre test filtra información hacia la selección.', 'Distintos datos o recetas confunden la diferencia arquitectónica.']} explanation="La familia más eficiente depende del presupuesto, datos y receta; una sola cifra no establece un ganador universal." />
+
+Comprueba tus resultados con estas cuentas reproducibles:
+
+```python run title="Comprobar las cuentas"
+initial, growth, layer = 64, 32, 12
+print('Entrada de la capa 12:', initial + (layer-1)*growth)
+for groups in (1, 4, 32, 128):
+    print('Grupos:', groups, 'pesos sin sesgo:', 128*(128//groups)*3*3)
+for c, k in ((32, 12), (96, 12)):
+    print('c, k, cuello, directo:', c, k, 4*k*c + 36*k*k, 9*c*k)
+```
+
+<KeyIdea>Las conexiones densas reutilizan características, los grupos restringen el cableado, la anchura cambia la geometría del cálculo y SE condiciona los canales a la muestra. Ninguna cuenta de parámetros reemplaza una medición de memoria, exactitud y latencia bajo un protocolo explícito.</KeyIdea>

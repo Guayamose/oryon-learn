@@ -1,0 +1,878 @@
+---
+lesson: m16-l16
+status: completa
+---
+
+import IouBoxDrag from '@/widgets/m16/l16/IouBoxDrag';
+import NmsStepByStep from '@/widgets/m16/l16/NmsStepByStep';
+import MapCalculator from '@/widgets/m16/l16/MapCalculator';
+
+## Qué hay y dónde está
+
+Un robot que debe agarrar una taza necesita localizarla, no solo saber que aparece en la imagen. La <Concept id="m16.object-detection-task">detección de objetos</Concept> devuelve un conjunto de predicciones $(b_i,c_i,s_i)$: caja, clase y puntuación. El número de objetos cambia entre imágenes y el orden del conjunto no es una propiedad del mundo. Una puntuación permite ordenar candidatos, pero no es necesariamente una probabilidad calibrada.
+
+Las anotaciones también son una decisión de modelado. [PASCAL VOC](https://www.robots.ox.ac.uk/~vgg/projects/pascal/VOC/voc2007/htmldoc/index.html) proporciona clases, cajas y marcas como `difficult`; [COCO](https://arxiv.org/abs/1405.0312) añade, entre otras, anotaciones de multitudes y áreas. Una caja delimita un rectángulo, no la silueta exacta. Un objeto parcialmente oculto puede dar lugar a decisiones de anotación distintas; evalúa con el protocolo del dataset y comprueba sus convenciones antes de comparar modelos.
+
+## Coordenadas y codificación
+
+La <Concept id="m16.box-encoding">representación de cajas</Concept> debe declarar unidades y bordes. En coordenadas continuas, `xyxy` es $(x_1,y_1,x_2,y_2)$ con $x_2>x_1$ e $y_2>y_1$; su área es $(x_2-x_1)(y_2-y_1)$. `xywh` usa esquina superior izquierda, anchura y altura; `cxcywh` usa centro, anchura y altura. En una imagen $W\times H$, normalizar divide las coordenadas horizontales por $W$ y las verticales por $H$. Limitar las esquinas al rectángulo de la imagen puede producir una caja degenerada, que debe tratarse de forma explícita.
+
+Para una referencia $(x_a,y_a,w_a,h_a)$ y objetivo $(x,y,w,h)$ en formato de centro, con anchuras y alturas positivas, una codificación frecuente es
+
+$$t_x=\frac{x-x_a}{w_a},\quad t_y=\frac{y-y_a}{h_a},\quad t_w=\log\frac{w}{w_a},\quad t_h=\log\frac{h}{h_a}.$$
+
+La inversa recupera $x=x_a+t_xw_a$ y $w=w_a e^{t_w}$, y análogamente en vertical. Algunas implementaciones escalan estas cuatro componentes: no mezcles sus pesos con una fórmula sin escalar. Los índices de píxel enteros y las cajas continuas no son intercambiables sin conversión: el laboratorio transforma el XML VOC de coordenadas inclusivas con origen uno a bordes continuos con origen cero, restando uno a los mínimos y manteniendo los máximos.
+
+## Una medida geométrica y sus pérdidas
+
+La <Concept id="m16.intersection-over-union">intersección sobre unión</Concept> es $\operatorname{IoU}(A,B)=|A\cap B|/|A\cup B|$ para cajas de área positiva. La intersección se obtiene con mínimos de esquinas superiores y máximos de inferiores, truncando en cero cada longitud. Entre $N$ predicciones y $M$ objetivos, broadcasting permite calcular la matriz $N\times M$; su coste y memoria crecen con $NM$. IoU no distingue la dirección del desplazamiento cuando las cajas son disjuntas: en un entorno sin contacto es cero y su gradiente respecto a coordenadas es nulo.
+
+Sea $C$ la menor caja envolvente, $\rho^2$ la distancia cuadrada entre centros y $c^2$ la diagonal cuadrada de $C$. [GIoU](https://arxiv.org/abs/1902.09630) y [DIoU](https://arxiv.org/abs/1911.08287) definen
+
+$$\operatorname{GIoU}=\operatorname{IoU}-\frac{|C|-|A\cup B|}{|C|},\qquad \operatorname{DIoU}=\operatorname{IoU}-\frac{\rho^2}{c^2}.$$
+
+Una pérdida posible es $1-\operatorname{GIoU}$ o $1-\operatorname{DIoU}$. GIoU puede aportar señal con cajas separadas, pero no garantiza gradiente distinto de cero en toda geometría: por ejemplo, ciertos movimientos infinitesimales de una caja centrada y contenida conservan áreas y envolvente. Para [CIoU](https://arxiv.org/abs/1911.08287), con anchuras y alturas positivas, define $v=\frac{4}{\pi^2}(\arctan(w_{gt}/h_{gt})-\arctan(w/h))^2$ y $\alpha=v/(1-\operatorname{IoU}+v)$. Entonces $L_{CIoU}=1-\operatorname{IoU}+\rho^2/c^2+\alpha v$. Para cajas idénticas la fracción presenta $0/0$; se define su contribución continua como cero. Algunas implementaciones detienen el gradiente de $\alpha$, por lo que hay que declarar esa convención al comparar derivadas. En contactos, empates entre extremos o áreas degeneradas pueden aparecer puntos no diferenciables.
+
+<Figure title="Arrastra dos cajas" interactive caption="Mueve o redimensiona las cajas y compara IoU, GIoU, DIoU y pendientes numéricas locales; las pendientes son aproximaciones, no una prueba de diferenciabilidad.">
+  <IouBoxDrag client:visible />
+</Figure>
+
+## Suprimir candidatos redundantes
+
+Un detector suele proponer varias cajas para un mismo objeto. La <Concept id="m16.non-maximum-suppression">supresión de no máximos</Concept> aplica una <Ref to="m08.greedy-paradigm">regla voraz</Ref>: ordena por puntuación, conserva la primera y elimina las restantes cuya IoU con ella supera un umbral; repite con la mejor restante. Aquí usamos $\operatorname{IoU}>\tau$, no $\ge\tau$, y desempate por índice original. Ordenar cuesta $O(N\log N)$ y una implementación directa puede comparar $O(N^2)$ pares. El resultado depende del umbral, de las puntuaciones y de la regla de empate.
+
+La NMS dura puede ordenar una vez y recorrer los candidatos en ese orden. Las implementaciones didácticas de esta lección reordenan los candidatos restantes en cada iteración y, por ello, su coste de ordenación acumulado puede llegar a $O(N^2\log N)$; para Soft-NMS, buscar linealmente el máximo tras actualizar puntuaciones permite mantener $O(N^2)$ operaciones en una implementación directa.
+
+En NMS por clase solo compiten candidatos de la misma categoría. También existe NMS independiente de clase, útil en otros diseños pero capaz de eliminar cajas de categorías distintas. El truco de desplazar coordenadas según la clase requiere una separación mayor que el rango completo de coordenadas, incluidos negativos, y precisión numérica suficiente; aplicarlo sin esas condiciones puede mezclar grupos.
+
+[Soft-NMS](https://arxiv.org/abs/1704.04503) reduce la puntuación de vecinos en vez de eliminarlos inmediatamente. En la variante lineal, si IoU supera el umbral, multiplica la puntuación por $1-\operatorname{IoU}$; la gaussiana usa un decaimiento continuo parametrizado. Tras cada reducción hay que volver a elegir la mayor puntuación: mantener el orden original cambia el algoritmo. Ninguna variante rescata una caja ya descartada antes de recibir los candidatos.
+
+<Figure title="NMS paso a paso" interactive caption="Recorre la selección y compara supresión dura y suave, clases y umbrales. Los candidatos y su procedencia se indican en la figura.">
+  <NmsStepByStep client:visible />
+</Figure>
+
+## Del emparejamiento a la curva
+
+Para una clase y un umbral de IoU, ordena detecciones de cada imagen por puntuación y empareja vorazmente con un objetivo elegible aún no asignado. Una segunda detección del mismo objeto es falso positivo si no alcanza el umbral con otro objetivo elegible libre, aunque su caja tenga buena IoU con el primero. Después combina las detecciones ordenadas de todas las imágenes y acumula verdaderos y falsos positivos. Para $TP_k$ y $FP_k$, la precisión es $TP_k/(TP_k+FP_k)$ y la exhaustividad $TP_k/N_{GT}$, con $N_{GT}$ objetivos válidos. La <Ref to="m11.precision-recall-curve">curva de precisión y exhaustividad</Ref> puede tener saltos y la precisión puede bajar al añadir falsos positivos.
+
+<Figure title="Construye la curva precisión y exhaustividad" interactive caption="Añade detecciones en orden, observa sus emparejamientos y la precisión interpolada de una clase sin multitudes.">
+  <MapCalculator client:visible />
+</Figure>
+
+La <Concept id="m16.mean-average-precision">precisión media de detección</Concept> resume la curva. Para cada nivel de exhaustividad $r$, usa la envolvente $p_{\mathrm{interp}}(r)=\max_{\tilde r\ge r}p(\tilde r)$, o cero si ningún punto alcanza $r$. VOC 2007 promediaba 11 niveles; el protocolo COCO promedia 101 niveles desde 0 hasta 1. La AP es por clase e IoU; mAP promedia clases elegibles y, en la métrica principal COCO, diez umbrales de IoU de 0,50 a 0,95 en pasos de 0,05. AP50 y AP75 fijan un único umbral. No compares una AP VOC con AP COCO como si fueran la misma cantidad.
+
+El evaluador oficial [COCOeval](https://github.com/cocodataset/cocoapi/blob/master/PythonAPI/pycocotools/cocoeval.py) limita por defecto las detecciones a 100 por imagen y categoría para AP, y comunica también recall con límites 1, 10 y 100. AP pequeña, mediana y grande filtra por área de anotación; los límites numéricos son $32^2$ y $96^2$ píxeles cuadrados y el código oficial incluye ambos extremos de cada rango. Las categorías sin objetivos válidos para una combinación se marcan como ausentes y se excluyen de la media, no se sustituyen por cero.
+
+Las multitudes `iscrowd` requieren un tratamiento especial: una anotación puede absorber varias detecciones, que se ignoran en vez de contarse como falsos positivos, y su solapamiento usa intersección dividida por el área de la detección. Las anotaciones fuera del rango de área se ignoran en ese desglose; también se ignoran detecciones no emparejadas cuya área cae fuera. El código oficial de cajas establece el indicador de ignorar a partir de `iscrowd`, sobrescribiendo un `ignore` aislado. Estos detalles afectan al denominador y al matching; una media de diez AP sencillas no reproduce todo COCO.
+
+## Diagnosticar antes de cambiar el modelo
+
+Un falso positivo puede ser duplicado de una detección correcta, una caja mal localizada, una clase equivocada o fondo. Un objeto sin detección correspondiente es un falso negativo. Estas categorías dependen de una regla de asignación y de umbrales: declara prioridades y no sumes sus conteos como si fueran directamente puntos de AP perdidos. [Hoiem y colaboradores](https://doi.org/10.1007/978-3-642-33712-3_26) proponen analizar tipos de error para orientar mejoras, no solo mirar una cifra agregada.
+
+Si predominan cajas que rodean el objeto correcto pero no alcanzan el IoU exigido, estudia regresión y resolución; si las cajas se alinean pero confunden clases, examina etiquetas y clasificación. En multitudes, una NMS agresiva puede eliminar objetos distintos solapados; una permisiva puede dejar duplicados. Cambia un componente, mide con el mismo protocolo y reserva test para la evaluación final.
+
+## Laboratorios
+
+Primero construye conversiones, codificación e IoU por broadcasting. Las cajas son continuas y de área estrictamente positiva; las matrices vacías se admiten. Las pérdidas y diferencias finitas permiten comprobar tanto un caso separado como uno contenido donde las pendientes pueden anularse.
+
+```python run title="Geometría de cajas desde cero"
+"""Cajas continuas xyxy, conversión, codificación e IoU por pares.
+
+Se exigen coordenadas finitas y área estrictamente positiva. Las coordenadas
+pueden ser negativas; no se añade +1 porque no contamos píxeles discretos.
+"""
+import numpy as np
+
+
+def boxes_xyxy(boxes):
+    boxes = np.asarray(boxes, dtype=np.float64)
+    if boxes.ndim != 2 or boxes.shape[1] != 4 or not np.isfinite(boxes).all():
+        raise ValueError('Se espera una matriz finita de forma (N, 4)')
+    if np.any(boxes[:, 2:] <= boxes[:, :2]):
+        raise ValueError('Cada caja debe tener anchura y altura positivas')
+    return boxes
+
+
+def xyxy_to_xywh(boxes):
+    b = boxes_xyxy(boxes)
+    return np.concatenate((b[:, :2], b[:, 2:] - b[:, :2]), axis=1)
+
+
+def xywh_to_xyxy(boxes):
+    b = np.asarray(boxes, dtype=np.float64)
+    if b.ndim != 2 or b.shape[1] != 4 or not np.isfinite(b).all() or np.any(b[:, 2:] <= 0):
+        raise ValueError('Se espera (N, 4) finito con tamaño positivo')
+    return np.concatenate((b[:, :2], b[:, :2] + b[:, 2:]), axis=1)
+
+
+def xyxy_to_cxcywh(boxes):
+    b = boxes_xyxy(boxes)
+    return np.concatenate(((b[:, :2] + b[:, 2:]) / 2, b[:, 2:] - b[:, :2]), axis=1)
+
+
+def cxcywh_to_xyxy(boxes):
+    b = np.asarray(boxes, dtype=np.float64)
+    if b.ndim != 2 or b.shape[1] != 4 or not np.isfinite(b).all() or np.any(b[:, 2:] <= 0):
+        raise ValueError('Se espera (N, 4) finito con tamaño positivo')
+    return np.concatenate((b[:, :2] - b[:, 2:] / 2, b[:, :2] + b[:, 2:] / 2), axis=1)
+
+
+def encode(reference, target):
+    r, t = xyxy_to_cxcywh(reference), xyxy_to_cxcywh(target)
+    if r.shape != t.shape:
+        raise ValueError('Cada caja de referencia necesita un objetivo')
+    return np.concatenate(((t[:, :2] - r[:, :2]) / r[:, 2:], np.log(t[:, 2:] / r[:, 2:])), axis=1)
+
+
+def decode(reference, deltas):
+    r = xyxy_to_cxcywh(reference)
+    d = np.asarray(deltas, dtype=np.float64)
+    if d.shape != r.shape or not np.isfinite(d).all():
+        raise ValueError('Desplazamientos finitos de forma (N, 4)')
+    with np.errstate(over='raise', under='raise', invalid='raise'):
+        try:
+            b = np.concatenate((r[:, :2] + d[:, :2] * r[:, 2:], r[:, 2:] * np.exp(d[:, 2:])), axis=1)
+        except FloatingPointError as exc:
+            raise ValueError('Escala fuera del rango numérico') from exc
+    return cxcywh_to_xyxy(b)
+
+
+def overlap_metrics(a, b):
+    """Tres matrices N×M: IoU, GIoU y DIoU entre cajas válidas."""
+    a, b = boxes_xyxy(a), boxes_xyxy(b)
+    lo = np.maximum(a[:, None, :2], b[None, :, :2])
+    hi = np.minimum(a[:, None, 2:], b[None, :, 2:])
+    inter = np.prod(np.maximum(hi - lo, 0), axis=-1)
+    area_a = np.prod(a[:, 2:] - a[:, :2], axis=-1)[:, None]
+    area_b = np.prod(b[:, 2:] - b[:, :2], axis=-1)[None, :]
+    union = area_a + area_b - inter
+    iou = inter / union
+    enclosing = np.maximum(a[:, None, 2:], b[None, :, 2:]) - np.minimum(a[:, None, :2], b[None, :, :2])
+    enclosing_area = np.prod(enclosing, axis=-1)
+    giou = iou - (enclosing_area - union) / enclosing_area
+    center_a = (a[:, :2] + a[:, 2:]) / 2
+    center_b = (b[:, :2] + b[:, 2:]) / 2
+    center_distance2 = np.sum((center_a[:, None, :] - center_b[None, :, :]) ** 2, axis=-1)
+    diou = iou - center_distance2 / np.sum(enclosing ** 2, axis=-1)
+    return iou, giou, diou
+
+
+reference = np.array([[0., 0., 2., 2.], [1., 1., 3., 3.]])
+target = np.array([[1., 0., 5., 4.], [0., 0., 1., 1.]])
+np.testing.assert_allclose(xywh_to_xyxy(xyxy_to_xywh(reference)), reference)
+np.testing.assert_allclose(cxcywh_to_xyxy(xyxy_to_cxcywh(reference)), reference)
+deltas = encode(reference, target)
+np.testing.assert_allclose(decode(reference, deltas), target, atol=1e-14)
+np.testing.assert_allclose(deltas[0], [1., .5, np.log(2.), np.log(2.)])
+iou, giou, diou = overlap_metrics(reference, target)
+np.testing.assert_allclose(iou, [[2/18, 1/4], [4/16, 0]], atol=1e-15)
+np.testing.assert_allclose(overlap_metrics(reference[:0], target)[0].shape, (0, 2))
+assert overlap_metrics(reference[:1], reference[:1])[0][0, 0] == 1
+
+
+def translation_derivative(fixed, moving, eps=1e-5):
+    delta = np.array([[eps, 0., eps, 0.]])
+    plus = np.array([x[0, 0] for x in overlap_metrics(fixed, moving + delta)])
+    minus = np.array([x[0, 0] for x in overlap_metrics(fixed, moving - delta)])
+    return (plus - minus) / (2 * eps)
+
+
+disjoint_grad = translation_derivative(np.array([[0., 0., 2., 2.]]), np.array([[3., 0., 5., 2.]]))
+centered_grad = translation_derivative(np.array([[0., 0., 4., 4.]]), np.array([[1., 1., 3., 3.]]))
+assert disjoint_grad[0] == 0 and disjoint_grad[1] < 0 and disjoint_grad[2] < 0
+np.testing.assert_allclose(centered_grad, 0, atol=1e-10)
+for invalid in (np.array([[0, 0, 0, 1]]), np.array([[0, 0, 1, np.nan]])):
+    try:
+        boxes_xyxy(invalid)
+        raise AssertionError('Se aceptó una caja inválida')
+    except ValueError:
+        pass
+print('Desplazamientos:\n', np.round(deltas, 6))
+print('IoU:\n', np.round(iou, 6))
+print('GIoU:\n', np.round(giou, 6))
+print('DIoU:\n', np.round(diou, 6))
+print('Derivada numérica al desplazar la segunda caja a la derecha:')
+print('  cajas separadas, IoU/GIoU/DIoU:', np.round(disjoint_grad, 6))
+print('  caja centrada contenida, IoU/GIoU/DIoU:', np.round(centered_grad, 6))
+print('Ida y vuelta, matriz vacía y cajas inválidas: correctas')
+```
+
+Después implementa NMS por clase y Soft-NMS gaussiana, con reordenación después de cada paso y desempate estable. La salida de este ejemplo procede de las cajas y puntuaciones definidas en la celda.
+
+```python run title="Supresión voraz y suave"
+"""NMS por clase y Soft-NMS gaussiana con reordenación tras cada paso.
+
+Formato continuo xyxy. Umbral NMS estricto: se descarta si IoU > umbral.
+Ante empate se elige el índice original menor. Las puntuaciones de Soft-NMS
+deben ser no negativas; se conservan solo si score >= score_min.
+"""
+import numpy as np
+
+
+def checked_inputs(boxes, scores, labels):
+    b = np.asarray(boxes, dtype=np.float64)
+    s = np.asarray(scores, dtype=np.float64)
+    c = np.asarray(labels)
+    if b.ndim != 2 or b.shape[1] != 4 or not np.isfinite(b).all():
+        raise ValueError('Cajas de forma (N, 4) y coordenadas finitas')
+    if np.any(b[:, 2:] <= b[:, :2]):
+        raise ValueError('Cajas con anchura y altura positivas')
+    if s.shape != (len(b),) or not np.isfinite(s).all() or c.shape != (len(b),):
+        raise ValueError('Puntuaciones y clases incompatibles')
+    if c.dtype.kind not in 'iu':
+        raise ValueError('Las clases deben ser índices enteros')
+    return b, s.copy(), c
+
+
+def iou_one_to_many(box, boxes):
+    lo = np.maximum(box[:2], boxes[:, :2])
+    hi = np.minimum(box[2:], boxes[:, 2:])
+    intersection = np.prod(np.maximum(hi-lo, 0), axis=1)
+    area1 = np.prod(box[2:]-box[:2])
+    area2 = np.prod(boxes[:, 2:]-boxes[:, :2], axis=1)
+    return intersection / (area1 + area2 - intersection)
+
+
+def nms_by_class(boxes, scores, labels, threshold):
+    b, s, c = checked_inputs(boxes, scores, labels)
+    if not np.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise ValueError('Umbral de IoU entre 0 y 1')
+    remaining = np.arange(len(b))
+    keep = []
+    while len(remaining):
+        order = np.lexsort((remaining, -s[remaining]))
+        remaining = remaining[order]
+        chosen, rest = remaining[0], remaining[1:]
+        keep.append(chosen)
+        overlaps = iou_one_to_many(b[chosen], b[rest])
+        remaining = rest[~((c[rest] == c[chosen]) & (overlaps > threshold))]
+    return np.asarray(keep, dtype=np.int64)
+
+
+def soft_nms_gaussian(boxes, scores, labels, sigma=.5, score_min=.001):
+    """Devuelve índices y puntuaciones finales en el orden de selección."""
+    b, s, c = checked_inputs(boxes, scores, labels)
+    if np.any(s < 0) or not np.isfinite(sigma) or sigma <= 0 or not np.isfinite(score_min) or score_min < 0:
+        raise ValueError('Se exigen scores no negativos, sigma > 0 y score_min >= 0')
+    remaining = np.flatnonzero(s >= score_min)
+    keep, selected_scores = [], []
+    while len(remaining):
+        # La puntuación de los candidatos cambia: hay que volver a ordenar.
+        remaining = remaining[np.lexsort((remaining, -s[remaining]))]
+        chosen, rest = remaining[0], remaining[1:]
+        keep.append(chosen)
+        selected_scores.append(s[chosen])
+        same = c[rest] == c[chosen]
+        overlap = iou_one_to_many(b[chosen], b[rest])
+        s[rest[same]] *= np.exp(-(overlap[same] ** 2) / sigma)
+        remaining = rest[s[rest] >= score_min]
+    return np.asarray(keep, dtype=np.int64), np.asarray(selected_scores, dtype=np.float64)
+
+
+boxes = np.array([[0., 0., 2., 2.], [.2, .2, 2.2, 2.2],
+                  [4., 4., 6., 6.], [.2, .2, 2.2, 2.2]])
+scores = np.array([.9, .85, .7, .8])
+classes = np.array([0, 0, 0, 1])
+hard = nms_by_class(boxes, scores, classes, .5)
+soft, softened_scores = soft_nms_gaussian(boxes, scores, classes, .5, .001)
+np.testing.assert_array_equal(hard, [0, 3, 2])
+np.testing.assert_array_equal(soft, [0, 3, 2, 1])
+expected_last = .85 * np.exp(-(1.8*1.8 / (8-1.8*1.8)) ** 2 / .5)
+np.testing.assert_allclose(softened_scores, [.9, .8, .7, expected_last], atol=1e-15)
+# IoU exactamente igual al umbral se conserva; empate por índice original.
+equal_boxes = np.array([[0., 0., 2., 2.], [0., 0., 1., 2.]])
+np.testing.assert_array_equal(nms_by_class(equal_boxes, [.5, .5], [0, 0], .5), [0, 1])
+np.testing.assert_array_equal(nms_by_class(equal_boxes, [.5, .5], [0, 0], .49), [0])
+np.testing.assert_array_equal(nms_by_class(np.empty((0, 4)), [], np.array([], dtype=int), .5), [])
+np.testing.assert_array_equal(soft_nms_gaussian(boxes, scores, classes, .5, .71)[0], [0, 3])
+print('NMS por clase, índices:', hard.tolist())
+print('Soft-NMS gaussiana, índices:', soft.tolist())
+print('Puntuaciones finales:', np.round(softened_scores, 6).tolist())
+print('Reordenación, clases, empate, umbral exacto y conjunto vacío: correctos')
+```
+
+La siguiente celda implementa la evaluación COCO para cajas por categoría, incluidos rangos, multitudes y `maxDets`. Sus tensores completos de precisión y recall se cotejaron con `pycocotools` en el ejemplo, casos límite y conjuntos reproducibles. No cubre máscaras, keypoints ni propuestas sin categoría; exige cajas de área positiva.
+
+```python run title="Evaluación COCO de cajas"
+"""Evaluación COCO de cajas: IoU, AP/AR, multitudes y rangos de área.
+
+Entradas: imágenes y categorías como listas de identificadores enteros;
+anotaciones con image_id, category_id, bbox=[x,y,w,h], area e iscrowd;
+detecciones con image_id, category_id, bbox y score. Cada lista conserva
+su orden original en empates. En bbox, COCOeval oficial sobrescribe el campo
+"ignore" de GT con iscrowd; se reproduce ese detalle, no un ignore general.
+El área de GT se toma de su anotación, que puede proceder de una máscara.
+No evalúa segmentación, keypoints, propuestas sin categoría ni COCO captions.
+"""
+import numpy as np
+
+IOU_LEVELS = np.linspace(.50, .95, 10)
+RECALL_LEVELS = np.linspace(0, 1, 101)
+AREA_RANGES = ((0., 1e10), (0., 32.**2), (32.**2, 96.**2), (96.**2, 1e10))
+MAX_DETS = (1, 10, 100)
+
+
+def validate_records(images, categories, ground_truth, detections):
+    images, categories = sorted(set(images)), sorted(set(categories))
+    image_set, category_set = set(images), set(categories)
+    for r in list(ground_truth) + list(detections):
+        if r['image_id'] not in image_set or r['category_id'] not in category_set:
+            raise ValueError('Imagen o categoría fuera de las listas de evaluación')
+        box = np.asarray(r['bbox'], dtype=float)
+        if box.shape != (4,) or not np.isfinite(box).all() or np.any(box[2:] <= 0):
+            raise ValueError('bbox xywh debe ser finita, con anchura y altura positivas')
+    for r in ground_truth:
+        if not np.isfinite(r['area']) or r['area'] < 0 or r.get('iscrowd', 0) not in (0, 1):
+            raise ValueError('area o iscrowd inválido')
+    for r in detections:
+        if not np.isfinite(r['score']):
+            raise ValueError('La puntuación debe ser finita')
+    return images, categories
+
+
+def bbox_overlaps(detections, ground_truth):
+    """IoU normal, o intersección/área detección para cada GT iscrowd."""
+    result = np.zeros((len(detections), len(ground_truth)))
+    for d, dt in enumerate(detections):
+        x, y, w, h = dt['bbox']
+        for g, gt in enumerate(ground_truth):
+            u, v, p, q = gt['bbox']
+            intersection = max(0., min(x+w, u+p)-max(x, u)) * max(0., min(y+h, v+q)-max(y, v))
+            denominator = w*h if gt.get('iscrowd', 0) else w*h+p*q-intersection
+            result[d, g] = intersection / denominator
+    return result
+
+
+def match_image(gt, dt, area_range, max_det):
+    """Emparejamiento voraz por imagen, categoría y rango de área."""
+    lo, hi = area_range
+    ignored = np.array([bool(g.get('iscrowd', 0)) or g['area'] < lo or g['area'] > hi for g in gt], dtype=bool)
+    gt_order = np.argsort(ignored, kind='stable')
+    gt = [gt[i] for i in gt_order]
+    ignored = ignored[gt_order]
+    # Orden estable y truncado por imagen, no sobre el conjunto completo.
+    dt = sorted(dt, key=lambda d: -d['score'])[:max_det]
+    overlaps = bbox_overlaps(dt, gt)
+    matched = np.zeros((len(IOU_LEVELS), len(dt)), dtype=bool)
+    dt_ignore = np.zeros_like(matched)
+    for t, threshold in enumerate(IOU_LEVELS):
+        gt_taken = np.zeros(len(gt), dtype=bool)
+        for d in range(len(dt)):
+            best, best_overlap = -1, min(float(threshold), 1 - 1e-10)
+            for g in range(len(gt)):
+                if gt_taken[g] and not gt[g].get('iscrowd', 0):
+                    continue
+                if best >= 0 and not ignored[best] and ignored[g]:
+                    break
+                if overlaps[d, g] < best_overlap:
+                    continue
+                best, best_overlap = g, overlaps[d, g]
+            if best >= 0:
+                matched[t, d] = True
+                dt_ignore[t, d] = ignored[best]
+                gt_taken[best] = True
+            elif dt[d]['bbox'][2] * dt[d]['bbox'][3] < lo or dt[d]['bbox'][2] * dt[d]['bbox'][3] > hi:
+                dt_ignore[t, d] = True
+    return np.array([d['score'] for d in dt]), matched, dt_ignore, int(np.count_nonzero(~ignored))
+
+
+def coco_bbox_eval(images, categories, ground_truth, detections):
+    """Tensor precisión (10,101,K,4,3), recall (10,K,4,3); -1 si sin GT válido."""
+    images, categories = validate_records(images, categories, ground_truth, detections)
+    shape = (len(IOU_LEVELS), len(categories), len(AREA_RANGES), len(MAX_DETS))
+    precision = np.full((shape[0], len(RECALL_LEVELS), *shape[1:]), -1., dtype=float)
+    recall = np.full(shape, -1., dtype=float)
+    for k, category in enumerate(categories):
+        for a, area_range in enumerate(AREA_RANGES):
+            # Solo hay que emparejar una vez a maxDets=100: los prefijos no cambian.
+            per_image = []
+            for image in images:
+                gt = [r for r in ground_truth if r['image_id'] == image and r['category_id'] == category]
+                dt = [r for r in detections if r['image_id'] == image and r['category_id'] == category]
+                if gt or dt:
+                    per_image.append(match_image(gt, dt, area_range, MAX_DETS[-1]))
+            if not per_image:
+                continue
+            positives = sum(entry[3] for entry in per_image)
+            if positives == 0:
+                continue
+            for m, limit in enumerate(MAX_DETS):
+                scores = np.concatenate([entry[0][:limit] for entry in per_image])
+                matched = np.concatenate([entry[1][:, :limit] for entry in per_image], axis=1)
+                ignored = np.concatenate([entry[2][:, :limit] for entry in per_image], axis=1)
+                order = np.argsort(-scores, kind='stable')
+                matched, ignored = matched[:, order], ignored[:, order]
+                tp = np.cumsum(matched & ~ignored, axis=1)
+                fp = np.cumsum(~matched & ~ignored, axis=1)
+                for t in range(len(IOU_LEVELS)):
+                    r = tp[t] / positives
+                    p = tp[t] / (tp[t] + fp[t] + np.spacing(1))
+                    recall[t, k, a, m] = r[-1] if len(r) else 0.
+                    if len(p):
+                        envelope = np.maximum.accumulate(p[::-1])[::-1]
+                        inds = np.searchsorted(r, RECALL_LEVELS, side='left')
+                        valid = inds < len(envelope)
+                        precision[t, :, k, a, m] = 0.
+                        precision[t, valid, k, a, m] = envelope[inds[valid]]
+                    else:
+                        precision[t, :, k, a, m] = 0.
+    return {'precision': precision, 'recall': recall, 'images': images, 'categories': categories}
+
+
+def valid_mean(values):
+    """Excluye combinaciones con -1; devuelve -1 si ninguna es válida."""
+    values = np.asarray(values)
+    values = values[values >= 0]
+    return float(values.mean()) if len(values) else -1.
+
+
+# Dos clases evaluables, otra solo con falsos positivos y otra solo crowd.
+# La primera predicción es un FP empatado con una verdadera de otra imagen.
+images, categories = [1, 2, 3], [1, 2, 3, 4]
+ground_truth = [
+    {'image_id': 1, 'category_id': 1, 'bbox': [0., 0., 20., 20.], 'area': 400., 'iscrowd': 0},
+    {'image_id': 1, 'category_id': 1, 'bbox': [40., 0., 80., 80.], 'area': 6400., 'iscrowd': 1},
+    {'image_id': 2, 'category_id': 1, 'bbox': [10., 10., 32., 32.], 'area': 1024., 'iscrowd': 0},
+    {'image_id': 2, 'category_id': 2, 'bbox': [0., 0., 100., 100.], 'area': 10000., 'iscrowd': 0, 'ignore': 1},
+    {'image_id': 3, 'category_id': 4, 'bbox': [0., 0., 20., 20.], 'area': 400., 'iscrowd': 1},
+]
+detections = [
+    {'image_id': 1, 'category_id': 1, 'bbox': [150., 150., 10., 10.], 'score': .99},
+    {'image_id': 2, 'category_id': 1, 'bbox': [10., 10., 32., 32.], 'score': .99},
+    {'image_id': 1, 'category_id': 1, 'bbox': [0., 0., 20., 20.], 'score': .95},
+    {'image_id': 1, 'category_id': 1, 'bbox': [0., 0., 20., 20.], 'score': .90},
+    {'image_id': 1, 'category_id': 1, 'bbox': [50., 10., 10., 10.], 'score': .89},
+    {'image_id': 1, 'category_id': 1, 'bbox': [60., 20., 10., 10.], 'score': .88},
+    {'image_id': 2, 'category_id': 2, 'bbox': [0., 0., 100., 100.], 'score': .75},
+    {'image_id': 3, 'category_id': 3, 'bbox': [0., 0., 5., 5.], 'score': .80},
+    {'image_id': 3, 'category_id': 4, 'bbox': [0., 0., 5., 5.], 'score': .75},
+]
+result = coco_bbox_eval(images, categories, ground_truth, detections)
+precision, recall = result['precision'], result['recall']
+assert precision.shape == (10, 101, 4, 4, 3) and recall.shape == (10, 4, 4, 3)
+assert np.all(precision[:, :, 2:, :, :] == -1)
+assert np.all(precision[:, :, 1, 0, 2] >= 0)  # ignore aislado no anula GT de bbox
+assert valid_mean(precision[:, :, :, 0, 2]) >= 0
+# Referencia: COCOeval bbox de pycocotools 2.0.11, para los datos anteriores.
+# Se contrastaron además los tensores completos fuera de esta celda.
+assert np.isclose(valid_mean(precision[:, :, :, 0, 2]), 5/6, atol=1e-12)
+assert np.isclose(valid_mean(precision[0, :, :, 0, 2]), 5/6, atol=1e-12)
+assert np.allclose([valid_mean(recall[:, :, 0, m]) for m in range(3)], [0.75, 1., 1.], atol=1e-12)
+assert np.allclose([valid_mean(precision[:, :, :, a, 2]) for a in (1, 2, 3)], [2/3, 1., 1.], atol=1e-12)
+print('AP COCO, área all, maxDets 100:', round(valid_mean(precision[:, :, :, 0, 2]), 6))
+print('AP50, área all, maxDets 100:', round(valid_mean(precision[0, :, :, 0, 2]), 6))
+print('AR, área all, maxDets 1/10/100:', [round(valid_mean(recall[:, :, 0, m]), 6) for m in range(3)])
+print('AP small/medium/large:', [round(valid_mean(precision[:, :, :, a, 2]), 6) for a in (1, 2, 3)])
+print('Clases sin GT válido: precisión y recall = -1, excluidas de la media')
+```
+
+### Un detector real sobre VOC
+
+La celda local descarga pesos oficiales COCO de Faster R-CNN y un espejo fijado de VOC2007. Lee el archivo comprimido sin extraerlo, verifica su hash, mapea las 20 categorías por nombre y excluye imágenes que contienen objetos `difficult`; por ello esta muestra no es el protocolo oficial VOC. La AP propia de esta celda cubre área completa sin multitudes y se compara con TorchMetrics; el evaluador de la celda anterior cubre el protocolo de cajas más general. Por defecto se procesan las imágenes válidas de validación; `ORYON_VERIFY_SHORT=1` limita a ocho. Si la muestra contiene la imagen 000009, la celda exporta también un JSON con su PNG y sus detecciones, con la estructura utilizada por el interactivo NMS.
+
+En una prueba breve de ocho imágenes y siete clases presentes, la AP propia fue 0,6169731259 y TorchMetrics dio 0,6169731021; AP50 fue 0,8333333333 y 0,8333333135, respectivamente. Con puntuación al menos 0,5, la regla de diagnóstico registró 16 verdaderos positivos, 0 duplicados, 1 error de clase, 4 de localización, 1 de fondo y 1 objeto perdido. Estas cifras son de esa muestra filtrada, no un benchmark VOC ni una estimación de ganancia causal al corregir cada error.
+
+```python run runtime=local title="Detector preentrenado y evaluación VOC"
+"""Detector COCO en VOC2007 val; AP propia frente a TorchMetrics.
+
+Requiere torch, torchvision, torchmetrics, pycocotools, numpy, Pillow y
+huggingface_hub. El lector necesita instalar los paquetes ausentes, por
+ejemplo torchmetrics[detection]. Descarga el tar a la caché de Hugging Face
+y los pesos oficiales a la caché de Torch. No extrae el tar. El protocolo
+excluye imágenes con algún objeto marcado difficult: no es la evaluación
+VOC oficial, y no trata difficult como iscrowd. Las clases comunes se mapean
+por nombre entre VOC y los índices COCO de los pesos.
+
+El cálculo propio cubre área all y maxDet 100 sin crowd, y se contrasta con
+TorchMetrics/pycocotools para AP@[.50:.95], AP50 y AP75. Los parámetros de
+área y crowd requieren el evaluador completo de la otra celda. ORYON_VERIFY_SHORT=1
+usa 8 imágenes: sirve para verificar el circuito, no para publicar mAP VOC.
+"""
+import base64
+import hashlib
+import io
+import json
+import os
+import tarfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from huggingface_hub import hf_hub_download
+import torch
+from torchmetrics.detection.mean_ap import MeanAveragePrecision
+from torchvision.models.detection import fasterrcnn_resnet50_fpn, FasterRCNN_ResNet50_FPN_Weights
+
+torch.set_num_threads(1)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+short = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+repo, revision = 'davin11/VOC2007', 'fa6fc00e5e617859ce9b7aa7abd581c7bd8ffa15'
+filename = 'VOCtrainval_06-Nov-2007.tar'
+expected_sha256 = '7d8cd951101b0957ddfd7a530bdc8a94f06121cfc1e511bb5937e973020c7508'
+weights = FasterRCNN_ResNet50_FPN_Weights.COCO_V1
+names = weights.meta['categories']
+voc_classes = ['aeroplane','bicycle','bird','boat','bottle','bus','car','cat','chair','cow',
+               'diningtable','dog','horse','motorbike','person','pottedplant','sheep','sofa','train','tvmonitor']
+aliases = {'aeroplane':'airplane', 'diningtable':'dining table', 'motorbike':'motorcycle',
+           'pottedplant':'potted plant', 'sofa':'couch', 'tvmonitor':'tv'}
+mapping = {name: names.index(aliases.get(name, name)) for name in voc_classes}
+allowed = set(mapping.values())
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for part in iter(lambda: stream.read(1024*1024), b''):
+            digest.update(part)
+    return digest.hexdigest()
+
+
+def iou_matrix(box, boxes):
+    if not len(boxes):
+        return np.empty(0, dtype=np.float64)
+    lo = np.maximum(box[:2], boxes[:, :2])
+    hi = np.minimum(box[2:], boxes[:, 2:])
+    intersection = np.maximum(hi-lo, 0).prod(axis=1)
+    area_a = np.maximum(box[2:]-box[:2], 0).prod()
+    area_b = np.maximum(boxes[:, 2:]-boxes[:, :2], 0).prod(axis=1)
+    return np.divide(intersection, area_a+area_b-intersection,
+                     out=np.zeros_like(intersection), where=(area_a+area_b-intersection)>0)
+
+
+def own_ap(predictions, targets, thresholds=np.linspace(.5,.95,10), max_det=100):
+    """Área all, sin ignore/crowd: matching por imagen y clase; 101 recalls."""
+    classes = sorted({int(c) for target in targets for c in target['labels'].tolist()})
+    table = []
+    for threshold in thresholds:
+        scores_by_class = []
+        for category in classes:
+            events, num_gt = [], 0
+            for prediction, target in zip(predictions, targets):
+                gt = target['boxes'][target['labels']==category].numpy().astype(np.float64)
+                num_gt += len(gt)
+                mask = prediction['labels']==category
+                boxes = prediction['boxes'][mask].numpy().astype(np.float64)
+                scores = prediction['scores'][mask].numpy().astype(np.float64)
+                order = np.argsort(-scores, kind='stable')[:max_det]
+                used = np.zeros(len(gt), dtype=bool)
+                for idx in order:
+                    overlaps = iou_matrix(boxes[idx], gt)
+                    best, current = -1, min(float(threshold), 1-1e-10)
+                    for j, overlap in enumerate(overlaps):
+                        if used[j] or overlap < current:
+                            continue
+                        best, current = j, overlap
+                    if best >= 0:
+                        used[best] = True
+                    events.append((float(scores[idx]), int(best >= 0)))
+            events.sort(key=lambda event: -event[0])  # estable entre imágenes y empates
+            if not events:
+                scores_by_class.append(0.)
+                continue
+            tp = np.cumsum([event[1] for event in events])
+            fp = np.cumsum([1-event[1] for event in events])
+            recall = tp/num_gt
+            precision = tp/np.maximum(tp+fp, 1)
+            precision = np.maximum.accumulate(precision[::-1])[::-1]
+            ix = np.searchsorted(recall, np.linspace(0,1,101), side='left')
+            interpolated = np.zeros(101)
+            valid = ix < len(precision)
+            interpolated[valid] = precision[ix[valid]]
+            scores_by_class.append(float(interpolated.mean()))
+        table.append(float(np.mean(scores_by_class)) if scores_by_class else None)
+    return {'map': float(np.mean(table)), 'map_50': table[0], 'map_75': table[5],
+            'per_iou': table, 'classes_with_ground_truth': classes}
+
+
+def diagnose(predictions, targets, score_threshold=.5):
+    """Conteos de diagnóstico local, no descomposición causal de AP."""
+    totals = {'true_positive':0, 'duplicate':0, 'classification':0, 'localization':0, 'background':0, 'missed':0}
+    for pred, target in zip(predictions, targets):
+        boxes, labels = target['boxes'].numpy(), target['labels'].numpy()
+        used = set()
+        ordered = np.argsort(-pred['scores'].numpy(), kind='stable')
+        for i in ordered:
+            if float(pred['scores'][i]) < score_threshold:
+                continue
+            overlaps = iou_matrix(pred['boxes'][i].numpy(), boxes)
+            label = int(pred['labels'][i])
+            same = [j for j in range(len(boxes)) if labels[j] == label and overlaps[j] >= .5]
+            available = [j for j in same if j not in used]
+            if available:
+                chosen = max(available, key=lambda j: (overlaps[j], -j))
+                used.add(chosen)
+                totals['true_positive'] += 1
+            elif same:
+                totals['duplicate'] += 1
+            elif any(labels[j] != label and overlaps[j] >= .5 for j in range(len(boxes))):
+                totals['classification'] += 1
+            elif any(labels[j] == label and .1 <= overlaps[j] < .5 for j in range(len(boxes))):
+                totals['localization'] += 1
+            else:
+                totals['background'] += 1
+        totals['missed'] += len(boxes)-len(used)
+    return totals
+
+
+def main():
+    if device.type != 'cuda':
+        raise RuntimeError('Para esta comprobación se requiere CUDA')
+    path = hf_hub_download(repo_id=repo, repo_type='dataset', revision=revision, filename=filename)
+    checksum = sha256_file(path)
+    if checksum != expected_sha256:
+        raise ValueError('El hash del tar no coincide con el espejo fijado')
+    model = fasterrcnn_resnet50_fpn(weights=weights, box_score_thresh=0., box_detections_per_img=100).to(device).eval()
+    transform = weights.transforms()
+    predictions, targets, ids, skipped = [], [], [], []
+    prefix = 'VOCdevkit/VOC2007/'
+    with tarfile.open(path, 'r:') as archive:
+        val_ids = archive.extractfile(prefix+'ImageSets/Main/val.txt').read().decode('ascii').split()
+        for image_id in val_ids:
+            xml = ET.fromstring(archive.extractfile(prefix+'Annotations/'+image_id+'.xml').read())
+            objects = xml.findall('object')
+            if any(int(o.findtext('difficult', default='0')) for o in objects):
+                skipped.append(image_id)
+                continue
+            bboxes, labels = [], []
+            for obj in objects:
+                box = obj.find('bndbox')
+                # VOC: 1-based inclusivo; xyxy medio abierto de píxeles.
+                coords = [int(box.findtext('xmin'))-1, int(box.findtext('ymin'))-1,
+                          int(box.findtext('xmax')), int(box.findtext('ymax'))]
+                if coords[2] <= coords[0] or coords[3] <= coords[1]:
+                    raise ValueError('Caja VOC degenerada: '+image_id)
+                bboxes.append(coords)
+                labels.append(mapping[obj.findtext('name')])
+            target = {'boxes': torch.tensor(bboxes, dtype=torch.float32).reshape(-1,4),
+                      'labels': torch.tensor(labels, dtype=torch.int64)}
+            with Image.open(io.BytesIO(archive.extractfile(prefix+'JPEGImages/'+image_id+'.jpg').read())) as image:
+                x = transform(image.convert('RGB')).to(device)
+            with torch.no_grad():
+                prediction = model([x])[0]
+            mask = torch.tensor([int(label) in allowed for label in prediction['labels']], device=device)
+            pred = {k: prediction[k][mask].cpu() for k in ('boxes','scores','labels')}
+            predictions.append(pred)
+            targets.append(target)
+            ids.append(image_id)
+            print('procesada', image_id, 'objetos', len(labels), 'predicciones VOC', len(pred['labels']), flush=True)
+            if short and len(ids) >= 8:
+                break
+    if not ids:
+        raise RuntimeError('No se encontró ninguna imagen válida')
+    own = own_ap(predictions, targets)
+    metric = MeanAveragePrecision(box_format='xyxy', iou_type='bbox', backend='pycocotools')
+    metric.update(predictions, targets)
+    reference_raw = metric.compute()
+    reference = {key: float(reference_raw[key]) for key in ('map','map_50','map_75')}
+    for key, value in reference.items():
+        if not np.isclose(own[key], value, rtol=0, atol=1e-6):
+            raise AssertionError(f'{key}: propio={own[key]} TorchMetrics={value}')
+    def serialize(row):
+        return {key: value.tolist() for key,value in row.items()}
+    output = {'protocol': {'repo': repo, 'revision': revision, 'tar_sha256': checksum,
+        'dataset': 'VOC2007 val del tar trainval', 'short': short, 'ids': ids,
+        'skipped_difficult_ids': skipped, 'weights': 'FasterRCNN_ResNet50_FPN_Weights.COCO_V1',
+        'class_mapping': mapping, 'boxes': 'VOC 1-based inclusivo a xyxy 0-based con extremos superiores abiertos',
+        'metric': 'área all, maxDet 100, IoU .50:.95, 101 recalls, sin crowd ni imágenes difficult',
+        'score_filter': 'el detector limita a 100 detecciones totales por imagen y se conservan después las 20 clases VOC',
+        'warning': 'muestra y filtrado no corresponden a evaluación VOC oficial; modelo preentrenado en COCO',
+        'gpu': torch.cuda.get_device_name(device), 'torch': str(torch.__version__), 'cuda': str(torch.version.cuda)},
+        'own': own, 'torchmetrics': reference, 'diagnostic_score_threshold': .5,
+        'diagnostic': diagnose(predictions, targets),
+        'predictions': [serialize(p) for p in predictions], 'targets': [serialize(t) for t in targets]}
+    out = Path(os.environ.get('ORYON_VOC_OUTPUT', 'voc-detection-results.json'))
+    out.write_text(json.dumps(output, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+    image_id = '000009'
+    if image_id in ids:
+        # Imagen y predicciones de la figura NMS. Se leen del mismo tar fijado
+        # y de la ejecución actual, no de archivos auxiliares de la lección.
+        index = ids.index(image_id)
+        with tarfile.open(path, 'r:') as archive:
+            raw = archive.extractfile(prefix+'JPEGImages/'+image_id+'.jpg').read()
+        with Image.open(io.BytesIO(raw)) as image:
+            image = image.convert('RGB')
+            width, height = image.size
+            image.thumbnail((500, 500))
+            buffer = io.BytesIO()
+            image.save(buffer, format='PNG')
+        pred = output['predictions'][index]
+        example = {'protocol': {'source': 'VOC2007 val, predicciones reales de Faster R-CNN COCO_V1',
+                   'note': 'Estas salidas ya pasaron NMS interna; la figura aplica una segunda supresión.',
+                   'repo': repo, 'revision': revision, 'id': image_id},
+                   'image': 'data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode('ascii'),
+                   'width': width, 'height': height,
+                   'classes': {str(value): key for key, value in mapping.items()},
+                   'predictions': [{'id': i, 'box': box, 'score': score, 'label': label}
+                       for i, (box, score, label) in enumerate(zip(pred['boxes'], pred['scores'], pred['labels']))]}
+        example_out = out.with_name(out.stem + '-nms-ejemplo.json')
+        example_out.write_text(json.dumps(example, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
+        print('Ejemplo NMS:', example_out, 'candidatas:', len(example['predictions']), flush=True)
+    else:
+        print('La muestra no incluye la imagen 000009 para el ejemplo NMS.', flush=True)
+    print('propio:', own, 'TorchMetrics:', reference, 'diagnóstico:', output['diagnostic'], 'archivo:', out, flush=True)
+    del model
+    torch.cuda.empty_cache()
+
+
+if __name__ == '__main__':
+    main()
+```
+
+## Ejercicios
+
+<NumericExercise id="iou-solapada" title="Dos cajas solapadas" difficulty={4} question="Para cajas continuas A=(0,0,4,4) y B=(2,2,6,6), calcula IoU. Da el resultado con cuatro decimales." answer={0.14285714285714285} atol={0.0001} hints={['La intersección mide 2 por 2.', 'Resta la intersección una sola vez al sumar las áreas.']} solution="Las áreas son 16 y 16; intersección 4 y unión 28. IoU=4/28=1/7." />
+
+<NumericExercise id="giou-solapada" title="El coste de la envolvente" difficulty={4} question="Con las cajas A=(0,0,4,4) y B=(2,2,6,6), calcula GIoU con su menor caja envolvente." answer={-0.07936507936507936} atol={0.0001} hints={['La caja envolvente mide 6 por 6.', 'Resta a IoU la fracción de envolvente que queda fuera de la unión.']} solution="La unión es 28, la envolvente tiene área 36 y GIoU=1/7−(36−28)/36=−5/63." />
+
+<NumericExercise id="giou-separada" title="Cajas separadas" difficulty={4} question="Para cajas A=(0,0,2,2) y B=(3,3,5,5), calcula GIoU." answer={-0.68} atol={0.0001} hints={['No hay intersección.', 'La envolvente mide 5 por 5.']} solution="IoU=0, la unión tiene área 8 y la envolvente 25. Por tanto GIoU=−(25−8)/25=−17/25." />
+
+<NumericExercise id="ap-coco-101" title="Diez detecciones y seis objetos" difficulty={5} question="Una clase tiene seis objetos reales y diez detecciones ordenadas por puntuación, con marcas TP, FP, TP, TP, FP, TP, TP, TP, FP, FP tras el emparejamiento. Con maxDets suficiente, calcula AP interpolada en los 101 niveles de exhaustividad de 0 a 1. Expresa el resultado entre 0 y 1." answer={0.7920792079207921} atol={0.0001} hints={['Calcula precisión y exhaustividad después de cada detección.', 'Para cada nivel usa la precisión máxima alcanzada con exhaustividad al menos ese nivel.']} solution="La envolvente vale 1 hasta recall 1/6 y 3/4 para los niveles posteriores hasta 1. Hay 17 niveles en el primer tramo y 84 en el segundo: AP=(17+84·3/4)/101=80/101≈0,792079." />
+
+<CodeExercise id="iou-vectorizada" title="IoU entre conjuntos" runtime="pyodide" difficulty={4} prompt="Implementa iou_pairwise(a, b) con NumPy y broadcasting, sin bucles sobre cajas. Entradas xyxy continuas de formas (N,4) y (M,4), con anchura y altura positivas. Devuelve la matriz de intersección sobre unión (N,M), admite N=0 o M=0 y no modifica entradas." starter={`import numpy as np
+
+def iou_pairwise(a, b):
+    pass`} tests={`import numpy as np
+
+
+def scalar_iou(a, b):
+    width = max(0., min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0., min(a[3], b[3]) - max(a[1], b[1]))
+    intersection = width * height
+    area_a = (a[2] - a[0]) * (a[3] - a[1])
+    area_b = (b[2] - b[0]) * (b[3] - b[1])
+    return intersection / (area_a + area_b - intersection)
+
+
+def test_expected_matrix():
+    a = np.array([[0.,0.,2.,2.], [4.,4.,8.,8.], [-1.,-1.,1.,1.]])
+    b = np.array([[0.,0.,1.,1.], [1.,1.,3.,3.], [4.,4.,8.,8.], [30.,30.,31.,31.]])
+    expected = np.array([[1/4, 1/7, 0, 0], [0, 0, 1, 0], [1/4, 0, 0, 0]])
+    np.testing.assert_allclose(iou_pairwise(a, b), expected, atol=1e-12)
+
+
+def test_empty_shape():
+    empty = np.empty((0, 4))
+    box = np.array([[0.,0.,3.,2.]])
+    assert iou_pairwise(empty, box).shape == (0, 1)
+    assert iou_pairwise(box, empty).shape == (1, 0)
+    assert iou_pairwise(empty, empty).shape == (0, 0)
+
+
+def test_containment_contact_identity_and_symmetry():
+    boxes = np.array([[0.,0.,4.,4.], [1.,1.,3.,3.], [4.,0.,5.,1.]])
+    matrix = iou_pairwise(boxes, boxes)
+    np.testing.assert_allclose(np.diag(matrix), 1.)
+    np.testing.assert_allclose(matrix, matrix.T)
+    assert abs(matrix[0, 1] - .25) < 1e-12 and matrix[0, 2] == 0.
+
+
+def test_random_scalar_oracle():
+    rng = np.random.default_rng(1616)
+    lo_a = rng.integers(-9, 10, size=(11, 2))
+    lo_b = rng.integers(-9, 10, size=(7, 2))
+    a = np.concatenate((lo_a, lo_a + rng.integers(1, 9, size=(11, 2))), axis=1)
+    b = np.concatenate((lo_b, lo_b + rng.integers(1, 9, size=(7, 2))), axis=1)
+    before_a, before_b = a.copy(), b.copy()
+    expected = np.array([[scalar_iou(x, y) for y in b] for x in a])
+    np.testing.assert_allclose(iou_pairwise(a, b), expected, atol=1e-12)
+    np.testing.assert_array_equal(a, before_a)
+    np.testing.assert_array_equal(b, before_b)`} solution={`import numpy as np
+
+
+def iou_pairwise(a, b):
+    a = np.asarray(a, dtype=float).reshape(-1, 4)
+    b = np.asarray(b, dtype=float).reshape(-1, 4)
+    corner_low = np.maximum(a[:, None, :2], b[None, :, :2])
+    corner_high = np.minimum(a[:, None, 2:], b[None, :, 2:])
+    intersection = np.prod(np.maximum(corner_high - corner_low, 0), axis=2)
+    area_a = np.prod(a[:, 2:] - a[:, :2], axis=1)[:, None]
+    area_b = np.prod(b[:, 2:] - b[:, :2], axis=1)[None, :]
+    return intersection / (area_a + area_b - intersection)`} />
+
+<CodeExercise id="nms-por-clase" title="NMS por clase" runtime="pyodide" difficulty={5} prompt="Implementa class_nms(boxes, scores, classes, threshold) para cajas xyxy continuas de área positiva. Procesa por puntuación decreciente, con empate por índice original menor. Conserva una caja salvo que una ya conservada de la misma clase tenga IoU estrictamente mayor que threshold. Devuelve índices originales en orden de procesamiento; admite entradas vacías y no modifica los arrays." starter={`import numpy as np
+
+def class_nms(boxes, scores, classes, threshold):
+    pass`} tests={`import numpy as np
+
+
+def nms_oracle(boxes, scores, classes, threshold):
+    # Referencia escalar que recorre por separado cada candidato; no vectoriza.
+    order = sorted(range(len(boxes)), key=lambda i: (-scores[i], i))
+    kept = []
+    for i in order:
+        suppress = False
+        for j in kept:
+            if classes[i] != classes[j]:
+                continue
+            left = max(boxes[i][0], boxes[j][0])
+            top = max(boxes[i][1], boxes[j][1])
+            right = min(boxes[i][2], boxes[j][2])
+            bottom = min(boxes[i][3], boxes[j][3])
+            inter = max(0., right-left) * max(0., bottom-top)
+            ai = (boxes[i][2]-boxes[i][0]) * (boxes[i][3]-boxes[i][1])
+            aj = (boxes[j][2]-boxes[j][0]) * (boxes[j][3]-boxes[j][1])
+            if inter / (ai+aj-inter) > threshold:
+                suppress = True
+                break
+        if not suppress:
+            kept.append(i)
+    return kept
+
+
+def test_threshold_equal_and_ties():
+    boxes = np.array([[0.,0.,2.,2.], [0.,0.,1.,2.], [0.,0.,2.,2.]])
+    scores = np.array([.8,.8,.8])
+    assert list(class_nms(boxes, scores, [0,0,1], .5)) == [0,1,2]
+    assert list(class_nms(boxes, scores, [0,0,1], .49)) == [0,2]
+
+
+def test_duplicate_classes_and_order():
+    boxes = np.array([[0.,0.,4.,4.], [0.,0.,4.,4.], [0.,0.,4.,4.], [7.,7.,9.,9.]])
+    assert list(class_nms(boxes, [.7,.9,.8,.6], [2,2,3,2], .3)) == [1,2,3]
+
+
+def test_empty_disjoint_and_containment():
+    assert list(class_nms(np.empty((0,4)), [], [], .5)) == []
+    boxes = np.array([[0.,0.,4.,4.], [1.,1.,3.,3.], [5.,0.,7.,2.]])
+    assert list(class_nms(boxes, [.9,.8,.7], [0,0,0], .25)) == [0,1,2]
+    assert list(class_nms(boxes, [.9,.8,.7], [0,0,0], .24)) == [0,2]
+
+
+def test_random_oracle_and_unchanged_input():
+    rng = np.random.default_rng(1617)
+    lo = rng.integers(-5, 10, (35,2))
+    boxes = np.concatenate((lo, lo+rng.integers(1, 9, (35,2))), axis=1)
+    scores = rng.choice([.2,.4,.6,.8], size=len(boxes))
+    classes = rng.integers(0, 3, size=len(boxes))
+    before = boxes.copy()
+    for threshold in (0., .2, .5, 1.):
+        actual = list(class_nms(boxes, scores, classes, threshold))
+        expected = nms_oracle(boxes, scores, classes, threshold)
+        assert actual == expected
+    np.testing.assert_array_equal(boxes, before)`} solution={`import numpy as np
+
+
+def class_nms(boxes, scores, classes, threshold):
+    boxes = np.asarray(boxes, dtype=float).reshape(-1, 4)
+    scores, classes = np.asarray(scores), np.asarray(classes)
+    remaining = np.arange(len(boxes))
+    kept = []
+    while len(remaining):
+        remaining = remaining[np.lexsort((remaining, -scores[remaining]))]
+        i, others = remaining[0], remaining[1:]
+        kept.append(int(i))
+        low = np.maximum(boxes[i, :2], boxes[others, :2])
+        high = np.minimum(boxes[i, 2:], boxes[others, 2:])
+        intersection = np.prod(np.maximum(high-low, 0), axis=1)
+        area_i = np.prod(boxes[i, 2:]-boxes[i, :2])
+        area_others = np.prod(boxes[others, 2:]-boxes[others, :2], axis=1)
+        iou = intersection / (area_i + area_others - intersection)
+        remaining = others[~((classes[others] == classes[i]) & (iou > threshold))]
+    return kept`} />
+
+<Quiz id="nms-multitud" title="Dos objetos cercanos" difficulty={4} question="¿Por qué aumentar el umbral de IoU de NMS puede ayudar en multitudes y perjudicar en escenas con objetos aislados?" options={['El umbral no afecta a ninguna caja si la clasificación es correcta.', 'Puede conservar objetos distintos muy solapados, pero también más duplicados de un mismo objeto.', 'Siempre elimina más cajas al subir.', 'Convierte automáticamente puntuaciones en probabilidades calibradas.']} answer={1} optionNotes={['La supresión depende del solapamiento y puede eliminar cajas correctas.', 'Un umbral mayor suprime menos parejas: el efecto sobre AP depende del conjunto.', 'Con la regla IoU > umbral, subirlo hace más difícil suprimir una pareja.', 'NMS no calibra las puntuaciones.']} explanation="El compromiso depende de la distribución de solapamientos y debe medirse en validación." />
+
+<Quiz id="diagnostico" title="Dónde invertir primero" difficulty={5} question="En un análisis con reglas declaradas, muchas detecciones de la clase correcta quedan justo por debajo del IoU requerido; hay pocas confusiones de clase. ¿Qué experimento es más informativo?" options={['Cambiar solo el clasificador y concluir que la localización es irrelevante.', 'Elevar el umbral de puntuación y asumir que aumenta el recall.', 'Investigar regresión y resolución, y comprobar el cambio en AP bajo el mismo protocolo.', 'Medir solo exactitud de imagen completa y abandonar el matching.']} answer={2} optionNotes={['El patrón sugiere un problema de localización que conviene probar.', 'Descartar más detecciones no garantiza recuperar objetivos.', 'Es una hipótesis coherente con los errores observados, sujeta a una comparación controlada.', 'La clasificación global no mide la calidad de las cajas.']} explanation="El desglose orienta hipótesis; los conteos no son ganancias causales automáticas." />
+
+<KeyIdea>Una detección es una predicción de clase y posición evaluada bajo un protocolo de emparejamiento. Geometría, supresión y métrica deben compartir convenciones para que la comparación tenga sentido.</KeyIdea>

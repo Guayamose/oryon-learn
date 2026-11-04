@@ -1,0 +1,1468 @@
+---
+lesson: m16-l06
+status: completa
+---
+
+import LenetLiveTrainer from '@/widgets/m16/l06/LenetLiveTrainer';
+import DrawDigitActivations from '@/widgets/m16/l06/DrawDigitActivations';
+import ShiftedDigitsRace from '@/widgets/m16/l06/ShiftedDigitsRace';
+
+## Aprender los filtros
+
+En la <Ref to="m16.handcrafted-features">línea base HOG y SVM</Ref> elegiste las características antes de ajustar el clasificador. Ahora la pérdida de clasificación también ajusta los filtros que extraen las características. Una predicción errónea produce un gradiente para el clasificador y, por la regla de la cadena, para cada filtro que participó en ella. La pregunta no es solo si una CNN acierta: es si puedes reconstruir cada forma, derivada y actualización que produce ese acierto.
+
+<Figure title="Un entrenamiento que puedes controlar" interactive caption="Pausa y cambia la tasa de aprendizaje; compara los filtros y las métricas calculadas durante el entrenamiento.">
+  <LenetLiveTrainer client:visible />
+</Figure>
+
+Para que puedas intervenir sin bloquear la página, esta figura entrena en un worker una CNN reducida sobre imágenes 8×8: una convolución, seis filtros, pooling y una capa lineal. La LeNet completa de esta lección aparece más abajo. Las curvas y la matriz de confusión de la figura son mediciones del estado actual, con validación separada; una consulta repetida de test es exploratoria y deja de ser una evaluación final independiente.
+
+## De LeNet a la red que construirás
+
+El [neocognitrón de Fukushima](https://www.rctn.org/bruno/public/papers/Fukushima1980.pdf) organizaba unidades en etapas jerárquicas con aprendizaje sin maestro. [LeCun y colaboradores](https://gwern.net/doc/ai/nn/cnn/1998-lecun.pdf) estudiaron redes convolucionales entrenadas mediante gradiente para reconocer documentos y describieron un sistema para leer cheques. La LeNet-5 original recibe imágenes de 32×32 y utiliza subsampling con parámetros aprendidos, conexiones parciales en una capa y una salida basada en distancias. La red de esta lección es una **modernización**, no una reproducción histórica: usa ReLU, max pooling, conexiones completas entre canales y logits con entropía cruzada.
+
+La <Concept id="m16.lenet-architecture">arquitectura LeNet modernizada</Concept> sigue esta ruta, con lote omitido y orden canales, altura y anchura:
+
+$$
+1\times28\times28 \to 6\times28\times28 \to 6\times14\times14
+\to 16\times10\times10 \to 16\times5\times5 \to 400 \to 120 \to 84 \to 10.
+$$
+
+Las convoluciones usan kernels 5×5; la primera tiene padding 2 y la segunda no añade padding. Ambas van seguidas de ReLU y de máximo 2×2 con stride 2. Los últimos diez valores son logits: aplica softmax para inspeccionar probabilidades, pero no antes de una entropía cruzada que ya recibe logits. Los pesos convolucionales tienen forma salida × entrada × altura × anchura y se comparten espacialmente, como en la <Ref to="m16.multichannel-convolution-layer">convolución multicanal</Ref>.
+
+El <Concept id="m16.conv-block-pattern">bloque convolución, activación y reducción</Concept> separa tres funciones: mezclar un vecindario con pesos aprendidos, introducir una no linealidad y reducir resolución. La localidad y la compartición son <Ref to="m16.locality-weight-sharing">restricciones diferentes</Ref>. Una regla habitual duplica canales cuando reduce cada dimensión espacial a la mitad: si se mantiene el kernel y se duplican los canales de entrada y salida, los productos por posición se cuadruplican y las posiciones se reducen a la cuarta parte. Es una aproximación útil, no una ley de coste ni una obligación arquitectónica; en los extremos de la red las dimensiones pueden ser distintas.
+
+Para una convolución sin grupos, $k^2C_{\mathrm{in}}C_{\mathrm{out}}+C_{\mathrm{out}}$ cuenta pesos y sesgos; una densa cuenta $(d_{\mathrm{in}}+1)d_{\mathrm{out}}$. Los parámetros se comparten entre posiciones, pero las multiplicaciones se repiten en cada posición de salida. La celda de comprobación al final cuenta por separado parámetros y operaciones: un MAC es una multiplicación acumulada y, si cuentas multiplicar y sumar por separado, se aproxima por dos FLOP. Esa convención excluye sesgos, ReLU, pooling y backward.
+
+Para contar el cómputo de una convolución, multiplica las posiciones espaciales de salida por $k^2C_{\mathrm{in}}C_{\mathrm{out}}$. En la primera capa hay seis filtros de un canal, cada uno con 25 coeficientes y un sesgo: $6(25+1)$ parámetros, aunque esos filtros se usan en las 28×28 posiciones. Una densa no comparte pesos entre posiciones de su entrada aplanada. Por eso dos arquitecturas con igual cantidad de parámetros pueden realizar cantidades distintas de operaciones y tener sesgos inductivos diferentes.
+
+## Datos y comprobaciones antes de entrenar
+
+Usaremos los mismos índices de `load_digits` que en la primera lección: imágenes 8×8 divididas por 16 y particiones estratificadas separadas. Para esta red las ampliamos a 28×28 por interpolación bilineal con la misma regla para entrenamiento, validación y test. Interpolar no crea observaciones nuevas. El clasificador HOG de la primera lección trabaja con las imágenes originales; una comparación debe declarar esa diferencia y la partición de cada método.
+
+Antes de confiar en una curva, prueba un lote fijo. Si ni siquiera puedes reducir su pérdida, revisa etiquetas, formas, gradientes, tasa y actualización; superar esa prueba no demuestra que el modelo generalice. Con diez logits **exactamente iguales**, softmax asigna $1/10$ a cada clase y la <Ref to="m07.softmax-cross-entropy">entropía cruzada</Ref> vale $\log 10$. Una inicialización ordinaria puede producir logits distintos, así que su pérdida inicial no tiene por qué ser exactamente ese número. Observa también normas finitas por capa: un gradiente nulo aislado puede ser legítimo, pero todos nulos durante entrenamiento merecen investigación. Son <Ref to="m00.training-sanity-checks">comprobaciones de cordura</Ref>, no pruebas completas de corrección.
+
+En una actualización de SGD con momentum, el estado $\vb{v}$ acumula gradientes y los parámetros siguen su dirección:
+
+$$
+\vb{v}_{t+1}=\mu\vb{v}_t+\grad_\theta \Loss_t,
+\qquad \theta_{t+1}=\theta_t-\eta\vb{v}_{t+1}.
+$$
+
+Aquí se inicia $\vb{v}_0=0$, sin amortiguación adicional ni corrección de Nesterov. Antes de cada backward limpia los gradientes de las hojas: el motor los acumula porque un mismo tensor puede participar en varios caminos del grafo. En max pooling, el gradiente de una ventana va a su máximo; si hay empate, esta implementación escoge la primera posición. En un punto de empate o un codo de ReLU, una diferencia finita central puede medir una combinación de pendientes distinta del subgradiente elegido. La comprobación numérica usa una entrada continua y sesgos perturbados para evitar esos casos, y compara una componente informativa de cada tensor: no sustituye una prueba exhaustiva de todas las componentes.
+
+Para diagnosticar, compara la pérdida del lote fijo con la del entrenamiento y la validación por separado. Si entrenamiento mejora y validación empeora, el patrón es compatible con sobreajuste, aunque una medición ruidosa no lo prueba. Si ambas pérdidas son altas, puede faltar capacidad, entrenamiento o una tasa adecuada. Pérdida no finita exige parar y revisar datos, escala y tasa. Un gráfico por sí solo no distingue con certeza un backward roto de una tasa demasiado pequeña: inspecciona gradientes y verifica que los parámetros cambian.
+
+## Seguir una predicción
+
+<Figure title="Dibuja y sigue las activaciones" interactive caption="Dibuja, desplaza o engrosa el trazo y compara ambos modelos entrenados con el mismo número de parámetros.">
+  <DrawDigitActivations client:visible />
+</Figure>
+
+Los mapas de la CNN se muestran tras ReLU. Su brillo se normaliza por canal para ver la forma, de modo que no permite comparar magnitudes entre canales. El dibujo libre no procede de la distribución del conjunto de dígitos: una predicción confiada tampoco garantiza que el modelo esté acertando. El desplazamiento usa ceros fuera de la imagen, sin envolver el contenido por el borde contrario.
+
+## CNN y MLP con el mismo presupuesto
+
+La <Concept id="m16.cnn-vs-mlp-sample-efficiency">eficiencia muestral comparada</Concept> pregunta cómo cambia la generalización al variar el número de ejemplos, bajo un protocolo de entrenamiento y evaluación explícito. Igualar parámetros no iguala cálculo, profundidad, optimización ni familia de funciones. La convolución comparte el detector en posiciones distintas, una hipótesis útil para algunos datos visuales; el padding, el submuestreo y el clasificador final hacen que una CNN concreta no sea automáticamente invariante a cualquier traslado.
+
+<Figure title="Ejemplos y desplazamientos" interactive caption="Compara las ejecuciones reales de CNN y MLP y observa también la variación entre semillas.">
+  <ShiftedDigitsRace client:visible />
+</Figure>
+
+La gráfica no identifica por sí sola una causa para cada diferencia: cambiar el tamaño también cambia el número de actualizaciones si mantienes fijo el número de épocas. Una <Ref to="m15.learning-curve-patterns">curva de aprendizaje</Ref> se interpreta junto a las particiones, el presupuesto y las semillas, no como una propiedad universal de una arquitectura.
+
+En esta ejecución corta cada semilla ordena el conjunto de entrenamiento y validación y toma prefijos anidados; el test queda separado. CNN y MLP reciben los mismos índices y desplazamientos por imagen, y ambos usan 15 épocas. Cada posición desplazada fuera del marco se descarta y el hueco se rellena con cero. Para interpretar la figura, compara primero ambas redes con cero desplazamiento, después cambia la amplitud y mira cada semilla además de la media. En particular, si con pocos datos una red recibe menos actualizaciones totales, la diferencia observada combina datos, optimización y arquitectura. Igualar épocas es una decisión experimental que hay que declarar, no una garantía de igualdad de presupuesto de cálculo.
+
+## Laboratorio: construir, entrenar y comprobar
+
+El motor de <Ref to="m15.tensor-autograd-engine">autograd</Ref>, las <Ref to="m15.module-parameters-api">capas y parámetros</Ref>, el <Ref to="m16.conv-weight-gradient">gradiente de pesos convolucionales</Ref>, el <Ref to="m16.conv-input-gradient">gradiente de entrada</Ref>, <Ref to="m16.col2im">col2im</Ref> y el <Ref to="m16.pooling">max pooling</Ref> ya se desarrollaron en las lecciones anteriores. Las celdas siguientes los reúnen en una implementación autocontenida. La <Ref to="m15.he-initialization">inicialización de He</Ref> controla la escala inicial, pero no garantiza por sí sola un entrenamiento correcto.
+
+Las dos primeras celdas cargan datos y reúnen el motor ya construido. Después instancias ambas redes, compruebas una componente de cada tensor de parámetros mediante diferencias finitas y entrenas una tanda breve. Mantén la sesión de Python: `train_steps(20)` continúa desde los pesos, el optimizador y el generador actuales. Cada llamada es una tanda, no una época ni un entrenamiento completo.
+
+```python run title="Datos y particiones"
+# Laboratorio autocontenido: cada sección marcada # %% es una celda Python independiente.
+# Ejecuta en orden, conserva la sesión y repite solo las funciones de tanda.
+
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+import numpy as np
+
+digits=load_digits()
+images=digits.images.astype(np.float64)/16.0
+labels=digits.target.astype(int)
+ids=np.arange(len(labels))
+train_ids,rest_ids=train_test_split(ids,test_size=.4,random_state=16001,stratify=labels)
+valid_ids,test_ids=train_test_split(rest_ids,test_size=.5,random_state=16002,stratify=labels[rest_ids])
+assert len(set(train_ids)&set(valid_ids))==len(set(train_ids)&set(test_ids))==len(set(valid_ids)&set(test_ids))==0
+
+def resize28(batch):
+    """Bilineal con centros de píxel, bordes extendidos; equivale a align_corners=False."""
+    x=np.asarray(batch,dtype=np.float64)
+    if x.ndim!=3 or x.shape[1:]!=(8,8): raise ValueError('Se espera N×8×8')
+    coord=np.clip((np.arange(28)+.5)*8/28-.5,0,7)
+    lo=np.floor(coord).astype(int);hi=np.minimum(lo+1,7); t=coord-lo
+    vertical=x[:,lo,:]*(1-t)[None,:,None]+x[:,hi,:]*t[None,:,None]
+    up=vertical[:,:,lo]*(1-t)[None,None,:]+vertical[:,:,hi]*t[None,None,:]
+    return up[:,None,:,:]
+
+X=resize28(images)
+print('Particiones de l01:',len(train_ids),len(valid_ids),len(test_ids),'y datos:',X.shape)
+assert X.shape==(1797,1,28,28) and np.isfinite(X).all()
+```
+
+La primera figura usa estas mismas imágenes 8×8, codificadas con un carácter por intensidad, y sus índices de partición. Esta celda regenera el contenido que recibe el worker: su huella permite comparar la exportación, sin descargar datos de un servicio externo. El dibujo libre del segundo interactivo utiliza los modelos 28×28 entrenados por el laboratorio local, no este modelo reducido.
+
+```python run title="Datos del entrenador interactivo"
+import hashlib
+import json
+alphabet='0123456789ABCDEFG'
+export={'images':''.join(alphabet[int(value)] for value in digits.images.ravel()),
+        'labels':''.join(str(value) for value in labels),
+        'train':train_ids.tolist(),'valid':valid_ids.tolist(),'test':test_ids.tolist()}
+payload=json.dumps(export,separators=(',',':')).encode('utf-8')
+print('Imágenes, etiquetas y particiones:',len(export['images'])//64,len(export['labels']),
+      len(export['train']),len(export['valid']),len(export['test']))
+print('SHA-256 del JSON:',hashlib.sha256(payload).hexdigest())
+```
+
+```python run title="Motor y capas desde cero"
+import numpy as np
+from copy import deepcopy
+
+def unbroadcast(grad, shape):
+    grad = np.asarray(grad)
+    while grad.ndim > len(shape):
+        grad = grad.sum(axis=0)
+    for axis, size in enumerate(shape):
+        if size == 1 and grad.shape[axis] != 1:
+            grad = grad.sum(axis=axis, keepdims=True)
+    if grad.shape != tuple(shape):
+        raise ValueError('formas incompatibles')
+    return grad
+
+class Tensor:
+    def __init__(self, data, parents=(), backward=None):
+        self.data = np.array(data, dtype=np.float64, copy=True)
+        self.grad = np.zeros_like(self.data)
+        self.parents = tuple(parents)
+        self._backward = backward or (lambda: None)
+
+    @staticmethod
+    def wrap(x): return x if isinstance(x, Tensor) else Tensor(x)
+
+    def __add__(self, other):
+        other = Tensor.wrap(other)
+        a_shape, b_shape = self.data.shape, other.data.shape
+        out = Tensor(self.data + other.data, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad, a_shape)
+            other.grad += unbroadcast(out.grad, b_shape)
+        out._backward = backward
+        return out
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        out = Tensor(a*b, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad*b, a.shape)
+            other.grad += unbroadcast(out.grad*a, b.shape)
+        out._backward = backward
+        return out
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-Tensor.wrap(other))
+    def __rsub__(self, other): return Tensor.wrap(other) - self
+
+    def __matmul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError('matmul admite matrices 2D')
+        out = Tensor(a @ b, (self, other))
+        def backward():
+            self.grad += out.grad @ b.T
+            other.grad += a.T @ out.grad
+        out._backward = backward
+        return out
+
+    def tanh(self):
+        y = np.tanh(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*(1-y*y))
+        return out
+    def sigmoid(self):
+        x = self.data
+        y = np.exp(-np.logaddexp(0, -x))
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y*(1-y))
+        return out
+    def relu(self):
+        mask = self.data > 0
+        out = Tensor(np.maximum(self.data, 0), (self,))
+        out._backward = lambda: self._accumulate(out.grad*mask)
+        return out
+    def exp(self):
+        y = np.exp(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y)
+        return out
+    def log(self):
+        x = self.data.copy()
+        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        out = Tensor(np.log(x), (self,))
+        out._backward = lambda: self._accumulate(out.grad/x)
+        return out
+    def _accumulate(self, value): self.grad += value
+
+    def sum(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        out = Tensor(self.data.sum(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += np.broadcast_to(g, shape)
+        out._backward = backward
+        return out
+    def mean(self, axis=None, keepdims=False):
+        axes = tuple(range(self.data.ndim)) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        count = int(np.prod([self.data.shape[a] for a in axes]))
+        return self.sum(axis, keepdims) * (1.0/count)
+    def max(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        maxima = self.data.max(axis=axis, keepdims=True)
+        mask = self.data == maxima
+        counts = mask.sum(axis=axis, keepdims=True)
+        out = Tensor(self.data.max(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += mask * (g/counts)
+        out._backward = backward
+        return out
+    def reshape(self, *shape):
+        original = self.data.shape
+        out = Tensor(self.data.reshape(*shape), (self,))
+        out._backward = lambda: self._accumulate(out.grad.reshape(original))
+        return out
+    def transpose(self, *axes):
+        perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
+                else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
+        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
+        inverse = np.argsort(normalized)
+        out = Tensor(transposed, (self,))
+        out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
+        return out
+    def __getitem__(self, index):
+        # También pueden mutarse listas o estructuras anidadas de índices.
+        index = deepcopy(index)
+        out = Tensor(self.data[index], (self,))
+        def backward(): np.add.at(self.grad, index, out.grad)
+        out._backward = backward
+        return out
+    @staticmethod
+    def concat(tensors, axis=0):
+        tensors = tuple(tensors)
+        cuts = np.cumsum([t.data.shape[axis] for t in tensors])[:-1]
+        out = Tensor(np.concatenate([t.data for t in tensors], axis=axis), tensors)
+        def backward():
+            for tensor, g in zip(tensors, np.split(out.grad, cuts, axis=axis)):
+                tensor.grad += g
+        out._backward = backward
+        return out
+
+    def backward(self, seed=None):
+        if seed is None:
+            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            seed = np.ones_like(self.data)
+        seed = np.asarray(seed, dtype=float)
+        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        topo, seen, stack = [], set(), [(self, False)]
+        while stack:
+            node, done = stack.pop()
+            if done: topo.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((p, False) for p in reversed(node.parents))
+        for node in topo:
+            if node.parents: node.grad.fill(0)
+        self.grad += seed
+        for node in reversed(topo): node._backward()
+        return len(topo)
+
+def cross_entropy(logits, labels):
+    z = logits.data.copy()
+    labels = np.asarray(labels)
+    if (z.ndim != 2 or z.shape[0] == 0 or z.shape[1] == 0 or
+            labels.ndim != 1 or labels.shape[0] != z.shape[0] or
+            not np.issubdtype(labels.dtype, np.integer) or
+            np.any(labels < 0) or np.any(labels >= z.shape[1])):
+        raise ValueError('formas o etiquetas incorrectas')
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    probabilities = exp/exp.sum(axis=1, keepdims=True)
+    loss = np.mean(np.log(exp.sum(axis=1))-shifted[np.arange(len(labels)), labels])
+    delta = probabilities.copy()
+    delta[np.arange(len(labels)), labels] -= 1
+    delta /= len(labels)
+    out = Tensor(loss, (logits,))
+    out._backward = lambda: logits._accumulate(out.grad*delta)
+    return out
+
+class Linear:
+    def __init__(self, nin, nout, generator):
+        self.weight = Tensor(generator.normal(0, np.sqrt(2/nin), (nin, nout)))
+        self.bias = Tensor(np.zeros(nout))
+    def __call__(self, x):
+        return x @ self.weight + self.bias
+    def parameters(self):
+        return [self.weight, self.bias]
+
+class MLP:
+    def __init__(self, generator):
+        self.hidden = Linear(64, 128, generator)
+        self.output = Linear(128, 10, generator)
+    def __call__(self, x):
+        return self.output(self.hidden(x).relu())
+    def parameters(self):
+        return self.hidden.parameters() + self.output.parameters()
+
+class SGD:
+    def __init__(self, parameters, learning_rate, momentum):
+        self.parameters = list(parameters)
+        self.learning_rate = learning_rate
+        self.momentum = momentum
+        self.velocity = [np.zeros_like(p.data) for p in self.parameters]
+    def zero_grad(self):
+        for p in self.parameters:
+            p.grad.fill(0)
+    def step(self):
+        for p, v in zip(self.parameters, self.velocity):
+            v *= self.momentum
+            v += p.grad
+            p.data -= self.learning_rate*v
+
+import numpy as np
+
+def pair(v):
+    return (v, v) if isinstance(v, int) else tuple(v)
+
+def geometry(shape, kernel, stride=1, padding=0, dilation=1):
+    n, c, h, w = shape
+    kh, kw = pair(kernel); sh, sw = pair(stride)
+    ph, pw = pair(padding); dh, dw = pair(dilation)
+    if min(n, c, h, w, kh, kw, sh, sw, dh, dw) <= 0 or min(ph, pw) < 0:
+        raise ValueError('dimensiones inválidas')
+    oh = (h + 2*ph - dh*(kh-1) - 1)//sh + 1
+    ow = (w + 2*pw - dw*(kw-1) - 1)//sw + 1
+    if min(oh, ow) <= 0:
+        raise ValueError('el núcleo no cabe')
+    return n, c, h, w, kh, kw, sh, sw, ph, pw, dh, dw, oh, ow
+
+def im2col(x, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(x.shape, kernel, stride, padding, dilation)
+    xp = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    cols = np.empty((c*kh*kw, n*oh*ow), dtype=x.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw]
+            cols[:, i*ow+j::oh*ow] = patch.reshape(n, -1).T
+    return cols
+
+def col2im(cols, shape, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(shape, kernel, stride, padding, dilation)
+    if cols.shape != (c*kh*kw, n*oh*ow):
+        raise ValueError('forma de columnas incorrecta')
+    xp = np.zeros((n,c,h+2*ph,w+2*pw), dtype=cols.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = cols[:, i*ow+j::oh*ow].T.reshape(n,c,kh,kw)
+            xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw] += patch
+    return xp[:,:,ph:ph+h,pw:pw+w]
+
+def conv_forward(x, weight, bias, stride=1, padding=0, dilation=1):
+    out_channels, channels, kh, kw = weight.shape
+    if channels != x.shape[1] or bias.shape != (out_channels,):
+        raise ValueError('canales o sesgo incompatibles')
+    g = geometry(x.shape, (kh,kw), stride, padding, dilation)
+    n, oh, ow = g[0], g[-2], g[-1]
+    cols = im2col(x, (kh,kw), stride, padding, dilation)
+    out = (weight.reshape(out_channels,-1) @ cols + bias[:,None]).reshape(out_channels,n,oh,ow).transpose(1,0,2,3)
+    cache = (x.shape, weight.copy(), cols.copy(), pair(stride), pair(padding), pair(dilation))
+    return out, cache
+
+def conv_backward(grad, cache):
+    shape, weight, cols, stride, padding, dilation = cache
+    n, cout, oh, ow = grad.shape
+    expected = geometry(shape, weight.shape[2:], stride, padding, dilation)
+    if (n,cout,oh,ow) != (shape[0],weight.shape[0],expected[-2],expected[-1]):
+        raise ValueError('forma del gradiente incorrecta')
+    g = grad.transpose(1,0,2,3).reshape(cout,-1)
+    dw = (g @ cols.T).reshape(weight.shape)
+    db = g.sum(axis=1)
+    dx = col2im(weight.reshape(cout,-1).T @ g, shape, weight.shape[2:], stride, padding, dilation)
+    return dx, dw, db
+
+
+# La celda anterior define im2col, col2im, conv_forward y conv_backward.
+# Antes de esta celda ejecuta la definición íntegra de Tensor de m15-l09.
+def conv_tensor(x, weight, bias, stride=1, padding=0, dilation=1):
+    y, cache = conv_forward(x.data, weight.data, bias.data, stride, padding, dilation)
+    out = Tensor(y, (x,weight,bias))
+    def backward():
+        dx,dw,db = conv_backward(out.grad,cache)
+        x.grad += dx; weight.grad += dw; bias.grad += db
+    out._backward = backward
+    return out
+
+class Conv2d:
+    def __init__(self, weight, bias, stride=1, padding=0, dilation=1):
+        self.weight = Tensor(weight)
+        self.bias = Tensor(bias)
+        self.stride, self.padding, self.dilation = stride, padding, dilation
+
+    def forward(self, x):
+        return conv_tensor(x,self.weight,self.bias,self.stride,self.padding,self.dilation)
+
+    def parameters(self):
+        return [self.weight,self.bias]
+
+
+import numpy as np
+
+def pool2d(x, kernel, stride, mode):
+    """NCHW sin padding; máximo toma el primer argmax de cada ventana."""
+    if mode not in ('max','avg') or not isinstance(kernel,int) or not isinstance(stride,int) or min(kernel,stride)<1:
+        raise ValueError('configuración inválida')
+    n,c,h,w = x.data.shape
+    oh=(h-kernel)//stride+1; ow=(w-kernel)//stride+1
+    if min(oh,ow)<1: raise ValueError('ventana no cabe')
+    source=x.data.copy()
+    values=np.empty((n,c,oh,ow))
+    indices=np.empty((n,c,oh,ow),dtype=int) if mode=='max' else None
+    for i in range(oh):
+        for j in range(ow):
+            patch=source[:,:,i*stride:i*stride+kernel,j*stride:j*stride+kernel].reshape(n,c,-1)
+            if mode=='max':
+                indices[:,:,i,j]=patch.argmax(axis=-1)
+                values[:,:,i,j]=patch.max(axis=-1)
+            else:
+                values[:,:,i,j]=patch.mean(axis=-1)
+    out=Tensor(values,(x,))
+    def backward():
+        dx=np.zeros_like(source)
+        for i in range(oh):
+            for j in range(ow):
+                if mode=='avg':
+                    dx[:,:,i*stride:i*stride+kernel,j*stride:j*stride+kernel] += out.grad[:,:,i,j,None,None]/(kernel*kernel)
+                else:
+                    for a in range(n):
+                        for b in range(c):
+                            u,v=divmod(indices[a,b,i,j],kernel)
+                            dx[a,b,i*stride+u,j*stride+v] += out.grad[a,b,i,j]
+        x.grad += dx
+    out._backward=backward
+    return out
+
+class MaxPool2d:
+    def __init__(self,kernel,stride): self.kernel,self.stride=kernel,stride
+    def forward(self,x): return pool2d(x,self.kernel,self.stride,'max')
+
+class AvgPool2d:
+    def __init__(self,kernel,stride): self.kernel,self.stride=kernel,stride
+    def forward(self,x): return pool2d(x,self.kernel,self.stride,'avg')
+
+class GlobalAvgPool:
+    def forward(self,x):
+        if x.data.ndim!=4 or x.data.shape[2]==0 or x.data.shape[3]==0:
+            raise ValueError('se requiere NCHW con espacio no vacío')
+        n,c,h,w=x.data.shape
+        out=Tensor(x.data.mean(axis=(2,3)),(x,))
+        def backward(): x.grad += np.broadcast_to(out.grad[:,:,None,None]/(h*w),(n,c,h,w))
+        out._backward=backward
+        return out
+```
+
+```python run title="Dos arquitecturas"
+class LeNet:
+    def __init__(self, generator):
+        self.conv1=Conv2d(generator.normal(0,np.sqrt(2/25),(6,1,5,5)),np.zeros(6),padding=2)
+        self.conv2=Conv2d(generator.normal(0,np.sqrt(2/150),(16,6,5,5)),np.zeros(16))
+        self.pool=MaxPool2d(2,2)
+        self.fc1=Linear(400,120,generator)
+        self.fc2=Linear(120,84,generator)
+        self.fc3=Linear(84,10,generator)
+    def __call__(self,x):
+        x=self.pool.forward(self.conv1.forward(x).relu())
+        x=self.pool.forward(self.conv2.forward(x).relu())
+        x=x.reshape(x.data.shape[0],400)
+        return self.fc3(self.fc2(self.fc1(x).relu()).relu())
+    def parameters(self):
+        return (self.conv1.parameters()+self.conv2.parameters()+self.fc1.parameters()
+                +self.fc2.parameters()+self.fc3.parameters())
+
+class MatchedMLP:
+    def __init__(self,generator):
+        self.layers=[Linear(a,b,generator) for a,b in [(784,65),(65,76),(76,65),(65,10)]]
+    def __call__(self,x):
+        x=x.reshape(x.data.shape[0],784)
+        for layer in self.layers[:-1]: x=layer(x).relu()
+        return self.layers[-1](x)
+    def parameters(self): return [p for layer in self.layers for p in layer.parameters()]
+
+model=LeNet(np.random.default_rng(16006))
+baseline=MatchedMLP(np.random.default_rng(16006))
+print('Parámetros LeNet, MLP:',sum(p.data.size for p in model.parameters()),sum(p.data.size for p in baseline.parameters()))
+assert sum(p.data.size for p in model.parameters())==sum(p.data.size for p in baseline.parameters())==61706
+uniform=Tensor(np.zeros((8,10)))
+print('CE de diez logits iguales:',cross_entropy(uniform,np.arange(8)%10).data)
+```
+
+```python run title="Comprobación numérica del backward"
+# Gradcheck de toda la red: una componente informativa por parámetro.
+# Las diferencias centrales se calculan fuera de posibles cambios de argmax.
+check_model=LeNet(np.random.default_rng(16008))
+check_rng=np.random.default_rng(16010)
+check_x=check_rng.normal(size=(2,1,28,28))
+check_y=np.array([2,7])
+# Rompe empates sistemáticos y evita los codos de ReLU en este control.
+for parameter in check_model.parameters()[1::2]:
+    parameter.data[:]=check_rng.normal(scale=.01,size=parameter.data.shape)
+check_loss=cross_entropy(check_model(Tensor(check_x)),check_y)
+check_loss.backward()
+errors=[]
+for parameter in check_model.parameters():
+    pos=np.unravel_index(np.argmax(np.abs(parameter.grad)),parameter.grad.shape)
+    analytic=float(parameter.grad[pos])
+    old=parameter.data[pos]
+    eps=1e-5
+    parameter.data[pos]=old+eps
+    plus=float(cross_entropy(check_model(Tensor(check_x)),check_y).data)
+    parameter.data[pos]=old-eps
+    minus=float(cross_entropy(check_model(Tensor(check_x)),check_y).data)
+    parameter.data[pos]=old
+    numerical=(plus-minus)/(2*eps)
+    errors.append(abs(analytic-numerical))
+print('Gradcheck por tensor: errores máximos',errors)
+assert max(errors)<1e-6
+```
+
+```python run title="Entrenamiento por tandas"
+# Estado de entrenamiento: se conserva al ejecutar más tandas.
+batch_rng=np.random.default_rng(16007)
+optimizer=SGD(model.parameters(),learning_rate=.02,momentum=.9)
+history=[]
+training_closed=False
+initial_filters=model.conv1.weight.data.copy()
+
+def train_steps(steps=4,batch_size=8):
+    if training_closed: raise RuntimeError('El ensayo terminó al evaluar test; reinicia para entrenar otra vez')
+    if steps<1 or batch_size<1: raise ValueError('pasos y lote deben ser positivos')
+    for _ in range(steps):
+        batch=batch_rng.choice(train_ids,size=batch_size,replace=False)
+        optimizer.zero_grad()
+        logits=model(Tensor(X[batch]))
+        loss=cross_entropy(logits,labels[batch])
+        if not np.isfinite(loss.data): raise FloatingPointError('pérdida no finita')
+        loss.backward()
+        norms=[float(np.linalg.norm(p.grad)) for p in model.parameters()]
+        if not all(np.isfinite(norms)): raise FloatingPointError('gradiente no finito')
+        acc=float(np.mean(logits.data.argmax(axis=1)==labels[batch]))
+        history.append({'step':len(history)+1,'loss':float(loss.data),'accuracy':acc,'gradient_norms':norms})
+        optimizer.step()
+    return history[-1]
+
+print('Primera tanda:',train_steps())
+print('Filtros iniciales:',initial_filters.shape,'filtros actuales:',model.conv1.weight.data.shape)
+```
+
+```python run title="Validación incremental"
+# Validación incremental para mantener cada llamada breve; no consultar test para ajustar.
+validation={'cursor':0,'step':len(history),'confusion':np.zeros((10,10),dtype=np.int64)}
+def validation_chunk(batch_size=16):
+    if validation['step']!=len(history):
+        raise RuntimeError('El modelo cambió: reinicia la validación antes de continuar')
+    start=validation['cursor']
+    ids=valid_ids[start:start+batch_size]
+    if len(ids):
+        pred=np.argmax(model(Tensor(X[ids])).data,axis=1)
+        np.add.at(validation['confusion'],(labels[ids],pred),1)
+        validation['cursor']+=len(ids)
+    cm=validation['confusion']
+    return {'contados':int(cm.sum()),'aciertos':int(np.trace(cm)),
+            'exactitud':float(np.trace(cm)/cm.sum()) if cm.sum() else None,
+            'completa':validation['cursor']==len(valid_ids)}
+print('Primer fragmento de validación:',validation_chunk())
+# Antes de medir otra versión del modelo:
+# validation={'cursor':0,'step':len(history),'confusion':np.zeros((10,10),dtype=np.int64)}
+# Repite validation_chunk() hasta completa. cm = validation['confusion'].
+```
+
+```python run title="Sobreajuste de un lote"
+# Test de cordura: red y optimizador independientes, lote fijo, sin alterar model.
+overfit_model=LeNet(np.random.default_rng(16009))
+overfit_optimizer=SGD(overfit_model.parameters(),learning_rate=.02,momentum=.9)
+overfit_ids=train_ids[:8]
+overfit_history=[]
+def overfit_steps(steps=4):
+    for _ in range(steps):
+        overfit_optimizer.zero_grad()
+        logits=overfit_model(Tensor(X[overfit_ids]))
+        loss=cross_entropy(logits,labels[overfit_ids])
+        loss.backward()
+        overfit_optimizer.step()
+        overfit_history.append(float(loss.data))
+    final_logits=overfit_model(Tensor(X[overfit_ids])).data
+    return {'pasos':len(overfit_history),'inicial':overfit_history[0],
+            'actual':float(cross_entropy(Tensor(final_logits),labels[overfit_ids]).data),
+            'exactitud':float(np.mean(final_logits.argmax(axis=1)==labels[overfit_ids]))}
+print('Primera tanda de sobreajuste:',overfit_steps())
+# Repite overfit_steps() y compara pérdida y exactitud en el mismo lote.
+```
+
+El siguiente control inyecta un fallo concreto: calcula el backward y después anula todos los gradientes antes de actualizar. Las dos redes parten de los mismos pesos y ven el mismo lote. El control roto mantiene sus parámetros; el otro debe mostrar progreso. Es un fallo deliberado y detectable, no una representación de todos los errores posibles de backward.
+
+```python run title="Detectar un backward roto"
+good=LeNet(np.random.default_rng(16009))
+broken=LeNet(np.random.default_rng(16009))
+good_opt=SGD(good.parameters(),learning_rate=.02,momentum=.9)
+broken_opt=SGD(broken.parameters(),learning_rate=.02,momentum=.9)
+fixed=train_ids[:8]
+def fixed_loss(net): return float(cross_entropy(net(Tensor(X[fixed])),labels[fixed]).data)
+before_good=fixed_loss(good);before_broken=fixed_loss(broken)
+for _ in range(4):
+    for net,opt,is_broken in ((good,good_opt,False),(broken,broken_opt,True)):
+        opt.zero_grad()
+        loss=cross_entropy(net(Tensor(X[fixed])),labels[fixed])
+        loss.backward()
+        if is_broken:
+            for p in net.parameters(): p.grad.fill(0)
+        opt.step()
+after_good=fixed_loss(good);after_broken=fixed_loss(broken)
+print('Pérdida correcta:',before_good,'→',after_good)
+print('Pérdida con gradientes anulados:',before_broken,'→',after_broken)
+assert after_good<before_good and after_broken==before_broken
+```
+
+### Completar el entrenamiento sin congelar la página
+
+La tanda inicial hizo cuatro actualizaciones. Para reproducir el ensayo registrado, ejecuta la siguiente celda diez veces, evalúa validación con la celda posterior y repite ese ciclo seis veces. Así medirás los pasos 204, 404, 604, 804, 1004 y 1204. La celda de validación guarda una copia del primer checkpoint con la mejor exactitud; no consultes test para elegirlo. Cada ejecución de la tanda mantiene su trabajo acotado. Puedes entrenar más, pero entonces vuelve a definir de antemano cómo seleccionar el modelo y reserva otro conjunto si ya consultaste test.
+
+```python run title="Una tanda de 20 actualizaciones"
+print('Último minilote:',train_steps(20))
+```
+
+```python run title="Validar y conservar el mejor checkpoint"
+if 'best' not in globals():
+    best={'score':-1.0,'step':0,'params':None}
+    evaluations=[]
+expected=[204,404,604,804,1004,1204]
+if len(evaluations)>=len(expected) or len(history)!=expected[len(evaluations)]:
+    print('La próxima validación corresponde al paso',expected[len(evaluations)] if len(evaluations)<len(expected) else 'ninguno')
+else:
+    predictions=[]
+    for start in range(0,len(valid_ids),16):
+        ids=valid_ids[start:start+16]
+        predictions.extend(np.argmax(model(Tensor(X[ids])).data,axis=1).tolist())
+    score=float(np.mean(np.asarray(predictions)==labels[valid_ids]))
+    evaluations.append((len(history),score))
+    if score>best['score']:
+        best={'score':score,'step':len(history),'params':[p.data.copy() for p in model.parameters()]}
+    print('Validación, paso y exactitud:',evaluations[-1],'; mejor paso:',best['step'])
+```
+
+Una vez completados los seis ciclos, ejecuta la celda de test una sola vez. La condición comprueba los seis checkpoints y evita que una ejecución automática de todas las celdas trate como final el modelo de una única tanda. Se restaura el checkpoint elegido en validación y se imprime una matriz con filas reales y columnas predichas. El ensayo se cierra entonces: si quieres entrenar otra vez, reinicia el experimento, porque el momentum anterior corresponde a otros pesos.
+
+```python run title="Evaluación final reservada"
+if training_closed:
+    print('Test ya consultado; reinicia el experimento para volver a entrenar.')
+elif len(history)!=1204 or [step for step,_ in evaluations]!=[204,404,604,804,1004,1204] or best['params'] is None:
+    print('Completa primero los seis ciclos de entrenamiento y validación.')
+else:
+    for parameter,saved in zip(model.parameters(),best['params']):
+        parameter.data[:]=saved
+    predicted=[]
+    for start in range(0,len(test_ids),16):
+        ids=test_ids[start:start+16]
+        predicted.extend(np.argmax(model(Tensor(X[ids])).data,axis=1).tolist())
+    confusion=np.zeros((10,10),dtype=int)
+    np.add.at(confusion,(labels[test_ids],predicted),1)
+    print('Checkpoint elegido:',best['step'],'validación:',best['score'])
+    print('Test, aciertos y total:',int(np.trace(confusion)),int(confusion.sum()))
+    print('Matriz de confusión:'); print(confusion)
+    training_closed=True
+```
+
+La celda siguiente contiene el **registro de una ejecución anterior**, no el resultado del estado actual: se obtuvo en Pyodide con las mismas semillas, tandas y regla de selección. Sirve para contrastar tu reproducción. En esa ejecución se eligió el primer máximo de validación, en el paso 804; obtuvo 343 aciertos de 360 en test. La celda HOG más SVM de la primera lección obtuvo 312 de 360 en los mismos índices, con una diferencia de protocolo: esa línea base se reentrenó con entrenamiento más validación y esta CNN solo usó entrenamiento. Esta comparación es exploratoria: el mismo test aparece también en la figura de carrera y puede consultarse en el entrenador. Una semilla y un conjunto de test no prueban superioridad universal.
+
+```python run title="Registro de la ejecución de referencia"
+# Salida de la ejecución de 1204 pasos descrita arriba; no se recalcula aquí.
+recorded_validation=[(204,314/359),(404,321/359),(604,323/359),
+                     (804,336/359),(1004,335/359),(1204,336/359)]
+selected=max(recorded_validation,key=lambda row:row[1])
+print('Validación registrada:',recorded_validation,'; primer máximo:',selected)
+print('Aciertos en test, CNN y HOG:',343,312,'de',360)
+```
+
+Para revisar curvas y filtros con tu estado actual, consulta `history` e `initial_filters`, y compáralos con `model.conv1.weight.data`. Después de ejecutar test, si necesitas seguir ajustando, no vuelvas a tratar ese mismo test como una evaluación independiente. La prueba de sobreajuste usa otra red y otro optimizador para no contaminar el experimento principal.
+
+```python run title="Curva y filtros de la red"
+import matplotlib.pyplot as plt
+
+fig,axes=plt.subplots(2,6,figsize=(9,3))
+limit=max(np.max(np.abs(initial_filters)),np.max(np.abs(model.conv1.weight.data)),1e-12)
+for i in range(6):
+    for row,weights in enumerate((initial_filters,model.conv1.weight.data)):
+        axes[row,i].imshow(weights[i,0],cmap='coolwarm',vmin=-limit,vmax=limit)
+        axes[row,i].set_axis_off()
+axes[0,0].set_title('Inicial'); axes[1,0].set_title('Actual')
+fig.tight_layout(); plt.show()
+fig,ax=plt.subplots(figsize=(6,2.5))
+ax.plot([r['step'] for r in history],[r['loss'] for r in history])
+ax.set(xlabel='Actualización',ylabel='Pérdida del minilote')
+fig.tight_layout(); plt.show()
+```
+
+La siguiente celda local compara logits y gradientes de ambas implementaciones con pesos copiados, entrena CNN y MLP con el mismo número de parámetros y registra las curvas usadas en la figura. En verificación usa tres semillas y 15 épocas; si no defines `ORYON_VERIFY_SHORT=1`, propone cinco semillas y 50 épocas para tu ejecución. La selección de tamaños, normalización, relleno y número de pasos está en el programa. El cociente de coste es una medición de esa máquina y protocolo, no una predicción para Pyodide.
+
+```python run runtime=local title="Paridad y comparación con PyTorch"
+from sklearn.datasets import load_digits
+from sklearn.model_selection import train_test_split
+import numpy as np
+
+digits=load_digits()
+images=digits.images.astype(np.float64)/16.0
+labels=digits.target.astype(int)
+ids=np.arange(len(labels))
+train_ids,rest_ids=train_test_split(ids,test_size=.4,random_state=16001,stratify=labels)
+valid_ids,test_ids=train_test_split(rest_ids,test_size=.5,random_state=16002,stratify=labels[rest_ids])
+assert len(set(train_ids)&set(valid_ids))==len(set(train_ids)&set(test_ids))==len(set(valid_ids)&set(test_ids))==0
+
+def resize28(batch):
+    """Bilineal con centros de píxel, bordes extendidos; equivale a align_corners=False."""
+    x=np.asarray(batch,dtype=np.float64)
+    if x.ndim!=3 or x.shape[1:]!=(8,8): raise ValueError('Se espera N×8×8')
+    coord=np.clip((np.arange(28)+.5)*8/28-.5,0,7)
+    lo=np.floor(coord).astype(int);hi=np.minimum(lo+1,7); t=coord-lo
+    vertical=x[:,lo,:]*(1-t)[None,:,None]+x[:,hi,:]*t[None,:,None]
+    up=vertical[:,:,lo]*(1-t)[None,None,:]+vertical[:,:,hi]*t[None,None,:]
+    return up[:,None,:,:]
+
+X=resize28(images)
+print('Particiones de l01:',len(train_ids),len(valid_ids),len(test_ids),'y datos:',X.shape)
+assert X.shape==(1797,1,28,28) and np.isfinite(X).all()
+
+
+import numpy as np
+from copy import deepcopy
+
+def unbroadcast(grad, shape):
+    grad = np.asarray(grad)
+    while grad.ndim > len(shape):
+        grad = grad.sum(axis=0)
+    for axis, size in enumerate(shape):
+        if size == 1 and grad.shape[axis] != 1:
+            grad = grad.sum(axis=axis, keepdims=True)
+    if grad.shape != tuple(shape):
+        raise ValueError('formas incompatibles')
+    return grad
+
+class Tensor:
+    def __init__(self, data, parents=(), backward=None):
+        self.data = np.array(data, dtype=np.float64, copy=True)
+        self.grad = np.zeros_like(self.data)
+        self.parents = tuple(parents)
+        self._backward = backward or (lambda: None)
+
+    @staticmethod
+    def wrap(x): return x if isinstance(x, Tensor) else Tensor(x)
+
+    def __add__(self, other):
+        other = Tensor.wrap(other)
+        a_shape, b_shape = self.data.shape, other.data.shape
+        out = Tensor(self.data + other.data, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad, a_shape)
+            other.grad += unbroadcast(out.grad, b_shape)
+        out._backward = backward
+        return out
+    __radd__ = __add__
+
+    def __mul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        out = Tensor(a*b, (self, other))
+        def backward():
+            self.grad += unbroadcast(out.grad*b, a.shape)
+            other.grad += unbroadcast(out.grad*a, b.shape)
+        out._backward = backward
+        return out
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1
+    def __sub__(self, other): return self + (-Tensor.wrap(other))
+    def __rsub__(self, other): return Tensor.wrap(other) - self
+
+    def __matmul__(self, other):
+        other = Tensor.wrap(other)
+        a, b = self.data.copy(), other.data.copy()
+        if a.ndim != 2 or b.ndim != 2:
+            raise ValueError('matmul admite matrices 2D')
+        out = Tensor(a @ b, (self, other))
+        def backward():
+            self.grad += out.grad @ b.T
+            other.grad += a.T @ out.grad
+        out._backward = backward
+        return out
+
+    def tanh(self):
+        y = np.tanh(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*(1-y*y))
+        return out
+    def sigmoid(self):
+        x = self.data
+        y = np.exp(-np.logaddexp(0, -x))
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y*(1-y))
+        return out
+    def relu(self):
+        mask = self.data > 0
+        out = Tensor(np.maximum(self.data, 0), (self,))
+        out._backward = lambda: self._accumulate(out.grad*mask)
+        return out
+    def exp(self):
+        y = np.exp(self.data)
+        out = Tensor(y, (self,))
+        out._backward = lambda: self._accumulate(out.grad*y)
+        return out
+    def log(self):
+        x = self.data.copy()
+        if np.any(x <= 0): raise ValueError('log exige entrada positiva')
+        out = Tensor(np.log(x), (self,))
+        out._backward = lambda: self._accumulate(out.grad/x)
+        return out
+    def _accumulate(self, value): self.grad += value
+
+    def sum(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        out = Tensor(self.data.sum(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += np.broadcast_to(g, shape)
+        out._backward = backward
+        return out
+    def mean(self, axis=None, keepdims=False):
+        axes = tuple(range(self.data.ndim)) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        count = int(np.prod([self.data.shape[a] for a in axes]))
+        return self.sum(axis, keepdims) * (1.0/count)
+    def max(self, axis=None, keepdims=False):
+        shape = self.data.shape
+        axes = tuple(range(len(shape))) if axis is None else ((axis,) if isinstance(axis, int) else tuple(axis))
+        axes = tuple(a % len(shape) for a in axes) if shape else ()
+        maxima = self.data.max(axis=axis, keepdims=True)
+        mask = self.data == maxima
+        counts = mask.sum(axis=axis, keepdims=True)
+        out = Tensor(self.data.max(axis=axis, keepdims=keepdims), (self,))
+        def backward():
+            g = out.grad
+            if not keepdims:
+                for a in sorted(axes): g = np.expand_dims(g, a)
+            self.grad += mask * (g/counts)
+        out._backward = backward
+        return out
+    def reshape(self, *shape):
+        original = self.data.shape
+        out = Tensor(self.data.reshape(*shape), (self,))
+        out._backward = lambda: self._accumulate(out.grad.reshape(original))
+        return out
+    def transpose(self, *axes):
+        perm = (tuple(axes[0]) if len(axes) == 1 and isinstance(axes[0], (tuple, list))
+                else tuple(axes) if axes else tuple(reversed(range(self.data.ndim))))
+        transposed = self.data.transpose(perm)  # NumPy valida la permutación.
+        normalized = tuple(a % self.data.ndim for a in perm) if self.data.ndim else ()
+        inverse = np.argsort(normalized)
+        out = Tensor(transposed, (self,))
+        out._backward = lambda: self._accumulate(out.grad.transpose(inverse))
+        return out
+    def __getitem__(self, index):
+        # También pueden mutarse listas o estructuras anidadas de índices.
+        index = deepcopy(index)
+        out = Tensor(self.data[index], (self,))
+        def backward(): np.add.at(self.grad, index, out.grad)
+        out._backward = backward
+        return out
+    @staticmethod
+    def concat(tensors, axis=0):
+        tensors = tuple(tensors)
+        cuts = np.cumsum([t.data.shape[axis] for t in tensors])[:-1]
+        out = Tensor(np.concatenate([t.data for t in tensors], axis=axis), tensors)
+        def backward():
+            for tensor, g in zip(tensors, np.split(out.grad, cuts, axis=axis)):
+                tensor.grad += g
+        out._backward = backward
+        return out
+
+    def backward(self, seed=None):
+        if seed is None:
+            if self.data.size != 1: raise ValueError('salida no escalar: proporciona semilla')
+            seed = np.ones_like(self.data)
+        seed = np.asarray(seed, dtype=float)
+        if seed.shape != self.data.shape: raise ValueError('forma de semilla incorrecta')
+        topo, seen, stack = [], set(), [(self, False)]
+        while stack:
+            node, done = stack.pop()
+            if done: topo.append(node)
+            elif node not in seen:
+                seen.add(node)
+                stack.append((node, True))
+                stack.extend((p, False) for p in reversed(node.parents))
+        for node in topo:
+            if node.parents: node.grad.fill(0)
+        self.grad += seed
+        for node in reversed(topo): node._backward()
+        return len(topo)
+
+def cross_entropy(logits, labels):
+    z = logits.data.copy()
+    labels = np.asarray(labels)
+    if (z.ndim != 2 or z.shape[0] == 0 or z.shape[1] == 0 or
+            labels.ndim != 1 or labels.shape[0] != z.shape[0] or
+            not np.issubdtype(labels.dtype, np.integer) or
+            np.any(labels < 0) or np.any(labels >= z.shape[1])):
+        raise ValueError('formas o etiquetas incorrectas')
+    shifted = z - np.max(z, axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    probabilities = exp/exp.sum(axis=1, keepdims=True)
+    loss = np.mean(np.log(exp.sum(axis=1))-shifted[np.arange(len(labels)), labels])
+    delta = probabilities.copy()
+    delta[np.arange(len(labels)), labels] -= 1
+    delta /= len(labels)
+    out = Tensor(loss, (logits,))
+    out._backward = lambda: logits._accumulate(out.grad*delta)
+    return out
+
+class Linear:
+    def __init__(self, nin, nout, generator):
+        self.weight = Tensor(generator.normal(0, np.sqrt(2/nin), (nin, nout)))
+        self.bias = Tensor(np.zeros(nout))
+    def __call__(self, x):
+        return x @ self.weight + self.bias
+    def parameters(self):
+        return [self.weight, self.bias]
+
+class MLP:
+    def __init__(self, generator):
+        self.hidden = Linear(64, 128, generator)
+        self.output = Linear(128, 10, generator)
+    def __call__(self, x):
+        return self.output(self.hidden(x).relu())
+    def parameters(self):
+        return self.hidden.parameters() + self.output.parameters()
+
+class SGD:
+    def __init__(self, parameters, learning_rate, momentum):
+        self.parameters = list(parameters)
+        self.learning_rate = learning_rate
+        self.momentum = momentum
+        self.velocity = [np.zeros_like(p.data) for p in self.parameters]
+    def zero_grad(self):
+        for p in self.parameters:
+            p.grad.fill(0)
+    def step(self):
+        for p, v in zip(self.parameters, self.velocity):
+            v *= self.momentum
+            v += p.grad
+            p.data -= self.learning_rate*v
+
+import numpy as np
+
+def pair(v):
+    return (v, v) if isinstance(v, int) else tuple(v)
+
+def geometry(shape, kernel, stride=1, padding=0, dilation=1):
+    n, c, h, w = shape
+    kh, kw = pair(kernel); sh, sw = pair(stride)
+    ph, pw = pair(padding); dh, dw = pair(dilation)
+    if min(n, c, h, w, kh, kw, sh, sw, dh, dw) <= 0 or min(ph, pw) < 0:
+        raise ValueError('dimensiones inválidas')
+    oh = (h + 2*ph - dh*(kh-1) - 1)//sh + 1
+    ow = (w + 2*pw - dw*(kw-1) - 1)//sw + 1
+    if min(oh, ow) <= 0:
+        raise ValueError('el núcleo no cabe')
+    return n, c, h, w, kh, kw, sh, sw, ph, pw, dh, dw, oh, ow
+
+def im2col(x, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(x.shape, kernel, stride, padding, dilation)
+    xp = np.pad(x, ((0,0),(0,0),(ph,ph),(pw,pw)))
+    cols = np.empty((c*kh*kw, n*oh*ow), dtype=x.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw]
+            cols[:, i*ow+j::oh*ow] = patch.reshape(n, -1).T
+    return cols
+
+def col2im(cols, shape, kernel, stride=1, padding=0, dilation=1):
+    n,c,h,w,kh,kw,sh,sw,ph,pw,dh,dw,oh,ow = geometry(shape, kernel, stride, padding, dilation)
+    if cols.shape != (c*kh*kw, n*oh*ow):
+        raise ValueError('forma de columnas incorrecta')
+    xp = np.zeros((n,c,h+2*ph,w+2*pw), dtype=cols.dtype)
+    for i in range(oh):
+        for j in range(ow):
+            patch = cols[:, i*ow+j::oh*ow].T.reshape(n,c,kh,kw)
+            xp[:,:,i*sh:i*sh+dh*(kh-1)+1:dh,j*sw:j*sw+dw*(kw-1)+1:dw] += patch
+    return xp[:,:,ph:ph+h,pw:pw+w]
+
+def conv_forward(x, weight, bias, stride=1, padding=0, dilation=1):
+    out_channels, channels, kh, kw = weight.shape
+    if channels != x.shape[1] or bias.shape != (out_channels,):
+        raise ValueError('canales o sesgo incompatibles')
+    g = geometry(x.shape, (kh,kw), stride, padding, dilation)
+    n, oh, ow = g[0], g[-2], g[-1]
+    cols = im2col(x, (kh,kw), stride, padding, dilation)
+    out = (weight.reshape(out_channels,-1) @ cols + bias[:,None]).reshape(out_channels,n,oh,ow).transpose(1,0,2,3)
+    cache = (x.shape, weight.copy(), cols.copy(), pair(stride), pair(padding), pair(dilation))
+    return out, cache
+
+def conv_backward(grad, cache):
+    shape, weight, cols, stride, padding, dilation = cache
+    n, cout, oh, ow = grad.shape
+    expected = geometry(shape, weight.shape[2:], stride, padding, dilation)
+    if (n,cout,oh,ow) != (shape[0],weight.shape[0],expected[-2],expected[-1]):
+        raise ValueError('forma del gradiente incorrecta')
+    g = grad.transpose(1,0,2,3).reshape(cout,-1)
+    dw = (g @ cols.T).reshape(weight.shape)
+    db = g.sum(axis=1)
+    dx = col2im(weight.reshape(cout,-1).T @ g, shape, weight.shape[2:], stride, padding, dilation)
+    return dx, dw, db
+
+
+# La celda anterior define im2col, col2im, conv_forward y conv_backward.
+# Antes de esta celda ejecuta la definición íntegra de Tensor de m15-l09.
+def conv_tensor(x, weight, bias, stride=1, padding=0, dilation=1):
+    y, cache = conv_forward(x.data, weight.data, bias.data, stride, padding, dilation)
+    out = Tensor(y, (x,weight,bias))
+    def backward():
+        dx,dw,db = conv_backward(out.grad,cache)
+        x.grad += dx; weight.grad += dw; bias.grad += db
+    out._backward = backward
+    return out
+
+class Conv2d:
+    def __init__(self, weight, bias, stride=1, padding=0, dilation=1):
+        self.weight = Tensor(weight)
+        self.bias = Tensor(bias)
+        self.stride, self.padding, self.dilation = stride, padding, dilation
+
+    def forward(self, x):
+        return conv_tensor(x,self.weight,self.bias,self.stride,self.padding,self.dilation)
+
+    def parameters(self):
+        return [self.weight,self.bias]
+
+
+import numpy as np
+
+def pool2d(x, kernel, stride, mode):
+    """NCHW sin padding; máximo toma el primer argmax de cada ventana."""
+    if mode not in ('max','avg') or not isinstance(kernel,int) or not isinstance(stride,int) or min(kernel,stride)<1:
+        raise ValueError('configuración inválida')
+    n,c,h,w = x.data.shape
+    oh=(h-kernel)//stride+1; ow=(w-kernel)//stride+1
+    if min(oh,ow)<1: raise ValueError('ventana no cabe')
+    source=x.data.copy()
+    values=np.empty((n,c,oh,ow))
+    indices=np.empty((n,c,oh,ow),dtype=int) if mode=='max' else None
+    for i in range(oh):
+        for j in range(ow):
+            patch=source[:,:,i*stride:i*stride+kernel,j*stride:j*stride+kernel].reshape(n,c,-1)
+            if mode=='max':
+                indices[:,:,i,j]=patch.argmax(axis=-1)
+                values[:,:,i,j]=patch.max(axis=-1)
+            else:
+                values[:,:,i,j]=patch.mean(axis=-1)
+    out=Tensor(values,(x,))
+    def backward():
+        dx=np.zeros_like(source)
+        for i in range(oh):
+            for j in range(ow):
+                if mode=='avg':
+                    dx[:,:,i*stride:i*stride+kernel,j*stride:j*stride+kernel] += out.grad[:,:,i,j,None,None]/(kernel*kernel)
+                else:
+                    for a in range(n):
+                        for b in range(c):
+                            u,v=divmod(indices[a,b,i,j],kernel)
+                            dx[a,b,i*stride+u,j*stride+v] += out.grad[a,b,i,j]
+        x.grad += dx
+    out._backward=backward
+    return out
+
+class MaxPool2d:
+    def __init__(self,kernel,stride): self.kernel,self.stride=kernel,stride
+    def forward(self,x): return pool2d(x,self.kernel,self.stride,'max')
+
+class AvgPool2d:
+    def __init__(self,kernel,stride): self.kernel,self.stride=kernel,stride
+    def forward(self,x): return pool2d(x,self.kernel,self.stride,'avg')
+
+class GlobalAvgPool:
+    def forward(self,x):
+        if x.data.ndim!=4 or x.data.shape[2]==0 or x.data.shape[3]==0:
+            raise ValueError('se requiere NCHW con espacio no vacío')
+        n,c,h,w=x.data.shape
+        out=Tensor(x.data.mean(axis=(2,3)),(x,))
+        def backward(): x.grad += np.broadcast_to(out.grad[:,:,None,None]/(h*w),(n,c,h,w))
+        out._backward=backward
+        return out
+
+
+class LeNet:
+    def __init__(self, generator):
+        self.conv1=Conv2d(generator.normal(0,np.sqrt(2/25),(6,1,5,5)),np.zeros(6),padding=2)
+        self.conv2=Conv2d(generator.normal(0,np.sqrt(2/150),(16,6,5,5)),np.zeros(16))
+        self.pool=MaxPool2d(2,2)
+        self.fc1=Linear(400,120,generator)
+        self.fc2=Linear(120,84,generator)
+        self.fc3=Linear(84,10,generator)
+    def __call__(self,x):
+        x=self.pool.forward(self.conv1.forward(x).relu())
+        x=self.pool.forward(self.conv2.forward(x).relu())
+        x=x.reshape(x.data.shape[0],400)
+        return self.fc3(self.fc2(self.fc1(x).relu()).relu())
+    def parameters(self):
+        return (self.conv1.parameters()+self.conv2.parameters()+self.fc1.parameters()
+                +self.fc2.parameters()+self.fc3.parameters())
+
+class MatchedMLP:
+    def __init__(self,generator):
+        self.layers=[Linear(a,b,generator) for a,b in [(784,65),(65,76),(76,65),(65,10)]]
+    def __call__(self,x):
+        x=x.reshape(x.data.shape[0],784)
+        for layer in self.layers[:-1]: x=layer(x).relu()
+        return self.layers[-1](x)
+    def parameters(self): return [p for layer in self.layers for p in layer.parameters()]
+
+model=LeNet(np.random.default_rng(16006))
+baseline=MatchedMLP(np.random.default_rng(16006))
+print('Parámetros LeNet, MLP:',sum(p.data.size for p in model.parameters()),sum(p.data.size for p in baseline.parameters()))
+assert sum(p.data.size for p in model.parameters())==sum(p.data.size for p in baseline.parameters())==61706
+uniform=Tensor(np.zeros((8,10)))
+print('CE de diez logits iguales:',cross_entropy(uniform,np.arange(8)%10).data)
+
+
+import json
+import os
+from pathlib import Path
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG',':4096:8')
+import torch
+from torch import nn
+
+torch.set_num_threads(1)
+torch.manual_seed(16006)
+torch.use_deterministic_algorithms(True)
+torch.backends.cudnn.benchmark=False
+device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+short=os.environ.get('ORYON_VERIFY_SHORT')=='1'
+seeds=[16011,16012,16013] if short else [16011,16012,16013,16014,16015]
+sizes=[128,512,1437] if short else [128,256,512,1024,1437]
+epochs=15 if short else 50
+batch_size=64
+
+class TorchLeNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv1=nn.Conv2d(1,6,5,padding=2); self.conv2=nn.Conv2d(6,16,5)
+        self.fc1=nn.Linear(400,120);self.fc2=nn.Linear(120,84);self.fc3=nn.Linear(84,10)
+    def forward(self,x):
+        x=torch.nn.functional.max_pool2d(torch.relu(self.conv1(x)),2)
+        x=torch.nn.functional.max_pool2d(torch.relu(self.conv2(x)),2)
+        x=x.reshape(x.shape[0],400)
+        return self.fc3(torch.relu(self.fc2(torch.relu(self.fc1(x)))))
+
+class TorchMLP(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layers=nn.ModuleList([nn.Linear(a,b) for a,b in [(784,65),(65,76),(76,65),(65,10)]])
+    def forward(self,x):
+        x=x.reshape(x.shape[0],784)
+        for layer in self.layers[:-1]: x=torch.relu(layer(x))
+        return self.layers[-1](x)
+
+def transfer(own,net):
+    """Conv OIHW igual; matrices densas de (entrada,salida) a (salida,entrada)."""
+    torch_layers=([net.conv1,net.conv2,net.fc1,net.fc2,net.fc3] if isinstance(net,TorchLeNet) else list(net.layers))
+    own_layers=([own.conv1,own.conv2,own.fc1,own.fc2,own.fc3] if isinstance(net,TorchLeNet) else own.layers)
+    with torch.no_grad():
+        for source,target in zip(own_layers,torch_layers):
+            weights=source.weight.data if isinstance(target,nn.Conv2d) else source.weight.data.T
+            target.weight.copy_(torch.from_numpy(weights));target.bias.copy_(torch.from_numpy(source.bias.data))
+
+def verify_parity(kind):
+    own=LeNet(np.random.default_rng(16006)) if kind=='cnn' else MatchedMLP(np.random.default_rng(16006))
+    net=(TorchLeNet() if kind=='cnn' else TorchMLP()).double().to(device)
+    transfer(own,net)
+    batch=train_ids[:4]
+    xx=Tensor(X[batch]);scores=own(xx);loss=cross_entropy(scores,labels[batch]);loss.backward()
+    tx=torch.tensor(X[batch],device=device,dtype=torch.float64,requires_grad=True)
+    ty=net(tx); tl=torch.nn.functional.cross_entropy(ty,torch.tensor(labels[batch],device=device));tl.backward()
+    err_logits=float(np.max(np.abs(scores.data-ty.detach().cpu().numpy())))
+    err_input=float(np.max(np.abs(xx.grad-tx.grad.cpu().numpy())))
+    errors=[]
+    torch_layers=([net.conv1,net.conv2,net.fc1,net.fc2,net.fc3] if kind=='cnn' else list(net.layers))
+    params=own.parameters()
+    for i,layer in enumerate(torch_layers):
+        wg=layer.weight.grad.cpu().numpy()
+        if not isinstance(layer,nn.Conv2d): wg=wg.T
+        errors.extend([float(np.max(np.abs(params[2*i].grad-wg))),
+                       float(np.max(np.abs(params[2*i+1].grad-layer.bias.grad.cpu().numpy())))])
+    print(kind,'logits:',err_logits,'input:',err_input,'máximo gradiente por parámetro:',max(errors))
+    assert max([err_logits,err_input]+errors)<1e-9
+    return {'logits':err_logits,'input_gradient':err_input,'parameter_gradients':errors}
+
+parity={kind:verify_parity(kind) for kind in ('cnn','mlp')}
+source=torch.tensor(X,dtype=torch.float32,device=device)
+target=torch.tensor(labels,dtype=torch.long,device=device)
+pool=np.concatenate([train_ids,valid_ids])
+assert len(pool)==1437 and not set(pool)&set(test_ids)
+
+def shift_batch(images,offsets):
+    out=torch.zeros_like(images)
+    for i,(dy,dx) in enumerate(offsets):
+        dy,dx=int(dy),int(dx)
+        ya,yb=max(0,dy),min(28,28+dy);xa,xb=max(0,dx),min(28,28+dx)
+        out[i,:,ya:yb,xa:xb]=images[i,:,ya-dy:yb-dy,xa-dx:xb-dx]
+    return out
+
+offsets={a:np.random.default_rng(17777+a).integers(-a,a+1,size=(len(test_ids),2)) for a in range(5)}
+test_images={a:shift_batch(source[test_ids],offsets[a]) for a in offsets}
+records=[];weights={}
+for seed in seeds:
+    order=np.random.default_rng(seed).permutation(pool)
+    for size in sizes:
+        subset=order[:size]
+        for kind in ('cnn','mlp'):
+            own=LeNet(np.random.default_rng(seed)) if kind=='cnn' else MatchedMLP(np.random.default_rng(seed))
+            net=(TorchLeNet() if kind=='cnn' else TorchMLP()).to(device)
+            transfer(own,net)
+            assert sum(p.numel() for p in net.parameters())==61706
+            opt=torch.optim.SGD(net.parameters(),lr=.02,momentum=.9)
+            shuffle=np.random.default_rng(seed+1000)
+            for epoch in range(epochs):
+                net.train()
+                permutation=shuffle.permutation(subset)
+                for i in range(0,size,batch_size):
+                    batch=permutation[i:i+batch_size]
+                    opt.zero_grad(set_to_none=True)
+                    scores=net(source[batch]);loss=torch.nn.functional.cross_entropy(scores,target[batch])
+                    if not torch.isfinite(loss): raise FloatingPointError('pérdida no finita')
+                    loss.backward();opt.step()
+            net.eval()
+            accuracies=[];confusion=None
+            with torch.inference_mode():
+                for a in range(5):
+                    predicted=torch.cat([net(test_images[a][i:i+64]).argmax(1) for i in range(0,len(test_ids),64)]).cpu().numpy()
+                    accuracies.append(float(np.mean(predicted==labels[test_ids])))
+                    if a==0:
+                        confusion=np.zeros((10,10),dtype=int)
+                        np.add.at(confusion,(labels[test_ids],predicted),1)
+            records.append({'seed':seed,'size':size,'model':kind,'accuracy_by_shift':accuracies,'confusion':confusion.tolist()})
+            if seed==seeds[0] and size==1437:
+                weights[kind]={name:value.detach().cpu().tolist() for name,value in net.state_dict().items()}
+            print('semilla',seed,'n',size,kind,'precisiones',accuracies)
+            del opt,net,own
+            if device.type=='cuda': torch.cuda.empty_cache()
+
+out=Path(os.environ.get('ORYON_LENET_OUTPUT','m16-l06-lenet.json'))
+result={'seed_protocol':seeds,'sizes':sizes,'epochs':epochs,'batch_size':batch_size,'device':str(device),
+        'initialization':'NumPy He, semillas indicadas; pesos copiados a PyTorch',
+        'train_pool':'indices train+valid de m16-l01; subconjuntos anidados por semilla',
+        'test':'360 índices de test de m16-l01; desplazamientos enteros 0..4, relleno cero',
+        'parity_float64':parity,'offsets':{str(k):v.tolist() for k,v in offsets.items()},
+        'records':records,'weights_seed':seeds[0],'weights':weights}
+out.write_text(json.dumps(result,ensure_ascii=False,allow_nan=False),encoding='utf-8')
+print('JSON:',out)
+
+from time import perf_counter
+def run(kind):
+    own = LeNet(np.random.default_rng(16006))
+    if kind == 'torch':
+        net = TorchLeNet().double().to(device)
+        transfer(own, net)
+        opt = torch.optim.SGD(net.parameters(), lr=.02, momentum=.9)
+    else:
+        net = own
+        opt = SGD(own.parameters(), learning_rate=.02, momentum=.9)
+    batches = np.array_split(train_ids[:32], 4)
+    if device.type == 'cuda':
+        torch.cuda.synchronize()
+    start = perf_counter()
+    for batch in batches:
+        if kind == 'torch':
+            opt.zero_grad(set_to_none=True)
+            tx = torch.tensor(X[batch], dtype=torch.float64, device=device)
+            ty = torch.tensor(labels[batch], dtype=torch.long, device=device)
+            loss = torch.nn.functional.cross_entropy(net(tx), ty)
+        else:
+            opt.zero_grad()
+            loss = cross_entropy(net(Tensor(X[batch])), labels[batch])
+        loss.backward()
+        opt.step()
+    if device.type == 'cuda':
+        torch.cuda.synchronize()
+    elapsed = perf_counter() - start
+    if kind == 'torch':
+        params = []
+        for layer in (net.conv1, net.conv2, net.fc1, net.fc2, net.fc3):
+            w = layer.weight.detach().cpu().numpy()
+            params.extend([w if w.ndim == 4 else w.T, layer.bias.detach().cpu().numpy()])
+    else:
+        params = [p.data for p in own.parameters()]
+    return elapsed, [p.copy() for p in params]
+
+
+# Ambos caminos reciben calentamiento completo fuera de la medición.
+run('numpy')
+run('torch')
+numpy_time, numpy_params = run('numpy')
+torch_time, torch_params = run('torch')
+error = max(float(np.max(np.abs(a - b))) for a, b in zip(numpy_params, torch_params))
+assert error < 1e-8, error
+print('Pasos comparados: 4; lote: 8; float64; CUDA sincronizado; incluye transferencia de cada lote.')
+print('Error máximo de parámetros tras cuatro pasos:', error)
+print('Cociente NumPy CPU / PyTorch', device, ':', numpy_time / torch_time)
+print('Un solo ensayo compartido no establece velocidad universal ni mide Pyodide.')
+```
+
+
+## Ejercicios
+
+```python run title="Contar parámetros y operaciones"
+conv1=6*(25+1)
+conv2=16*(6*25+1)
+dense=[(400+1)*120,(120+1)*84,(84+1)*10]
+mac=[28*28*6*25,10*10*16*6*25,400*120,120*84,84*10]
+print('Parámetros por capa:',[conv1,conv2,*dense],'total:',conv1+conv2+sum(dense))
+print('MAC por capa:',mac,'total:',sum(mac),'FLOP con dos por MAC:',2*sum(mac))
+```
+
+<NumericExercise id="parametros-lenet" title="Parámetros compartidos" difficulty={3} question="Para la arquitectura modernizada indicada arriba, con sesgo en cada convolución y cada capa densa, ¿cuántos parámetros entrenables hay en total?" answer={61706} rtol={0} hints={['Cuenta cada filtro una sola vez, aunque se aplique en todas las posiciones.', 'La primera capa densa recibe 16×5×5 valores.']} solution="Las cinco capas aportan 156, 2416, 48120, 10164 y 850 parámetros; suman 61706." />
+
+<NumericExercise id="entropia-inicial" title="Diez logits iguales" difficulty={3} question="Si los diez logits de cada ejemplo son exactamente iguales, ¿cuál es la entropía cruzada media, en nats?" answer={2.302585092994046} rtol={0.00001} hints={['La distribución de salida es uniforme.', 'Usa logaritmo natural.']} solution="Cada clase recibe probabilidad 1/10, por lo que la pérdida es −log(1/10) = log(10)." />
+
+<CodeExercise id="sobreajuste-lote" title="Comprobación de sobreajuste" difficulty={4} prompt="Implementa overfit_one_batch(model, batch, steps, threshold). model.loss(batch) devuelve la pérdida escalar actual y model.train_step(batch) realiza una actualización real. Devuelve True si, antes o después de como máximo steps actualizaciones, la pérdida es finita y menor o igual que threshold; devuelve False si una pérdida es no finita o se agota el presupuesto. Rechaza steps que no sea un entero de Python no negativo, incluidos bool, y threshold no finito o negativo con ValueError. Esta prueba detecta fallos evidentes, no demuestra que el gradiente completo sea correcto." starter={`def overfit_one_batch(model, batch, steps, threshold):
+    pass`} tests={`import math
+
+class Model:
+    def __init__(self, value, factor): self.value=value; self.factor=factor; self.calls=0
+    def loss(self, batch): return self.value
+    def train_step(self, batch): self.calls+=1; self.value*=self.factor
+
+def test_exito_y_presupuesto():
+    m=Model(1.,.5)
+    assert overfit_one_batch(m,None,3,.2) and m.calls==3
+    m=Model(1.,1.)
+    assert not overfit_one_batch(m,None,4,.2) and m.calls==4
+
+def test_inicial_y_no_finita():
+    m=Model(.1,.5)
+    assert overfit_one_batch(m,None,0,.1) and m.calls==0
+    assert not overfit_one_batch(Model(float('nan'),.5),None,2,.1)
+
+def test_errores():
+    for steps,threshold in [(True,.1),(-1,.1),(1,float('inf')),(1,-1)]:
+        try: overfit_one_batch(Model(1.,.5),None,steps,threshold)
+        except ValueError: pass
+        else: assert False`} solution={`import math
+
+def overfit_one_batch(model, batch, steps, threshold):
+    if isinstance(steps,bool) or not isinstance(steps,int) or steps<0:
+        raise ValueError('steps inválido')
+    if not math.isfinite(threshold) or threshold<0:
+        raise ValueError('threshold inválido')
+    for i in range(steps+1):
+        loss=float(model.loss(batch))
+        if not math.isfinite(loss): return False
+        if loss<=threshold: return True
+        if i<steps: model.train_step(batch)
+    return False`} />
+
+<Quiz id="diagnostico-curvas" title="¿Qué puedes concluir?" difficulty={4} question="Un lote fijo mantiene exactamente la misma pérdida tras muchas actualizaciones. ¿Cuál es la conclusión mejor justificada?" options={['Comprueba si llegan gradientes y si el optimizador modifica parámetros; la curva sola no identifica una causa única.', 'La red se ha sobreajustado: una pérdida constante siempre lo demuestra.', 'La tasa es necesariamente demasiado grande.', 'El modelo generaliza perfectamente porque la pérdida es estable.']} answer={0} optionNotes={['Un backward desconectado, tasa cero o una actualización omitida son hipótesis comprobables, entre otras.', 'El sobreajuste compara comportamiento de entrenamiento y validación; una pérdida constante no basta.', 'Una tasa excesiva puede producir inestabilidad, pero no se deduce de esta observación.', 'La generalización requiere datos no usados para ajustar el modelo.']} explanation="Instrumenta gradientes y parámetros, y después compara frente a un control con el backward deliberadamente roto." />
+
+<CodeExercise id="desplazar-imagen" title="Desplazamiento sin envolver" difficulty={4} prompt="Implementa shift_image(image, dy, dx): recibe una matriz NumPy 2D y desplazamientos enteros. Devuelve una matriz nueva de igual forma y dtype, rellenada con ceros: dy positivo mueve hacia abajo y dx positivo hacia la derecha. Si el desplazamiento saca la imagen entera, devuelve ceros. Usa esta operación para comparar el MLP y la CNN con las mismas imágenes y desplazamientos; no hagas circular los píxeles por el borde." starter={`def shift_image(image, dy, dx):
+    pass`} tests={`import numpy as np
+
+def test_movimiento():
+    a=np.arange(1,13).reshape(3,4)
+    out=shift_image(a,1,-2)
+    assert np.array_equal(out,np.array([[0,0,0,0],[3,4,0,0],[7,8,0,0]]))
+    assert not np.shares_memory(a,out)
+
+def test_fuera_y_cero():
+    a=np.arange(6,dtype=np.float32).reshape(2,3)
+    assert np.array_equal(shift_image(a,0,0),a)
+    assert not shift_image(a,-2,0).any()
+    assert shift_image(a,0,3).dtype==a.dtype`} solution={`import numpy as np
+
+def shift_image(image, dy, dx):
+    image=np.asarray(image)
+    h,w=image.shape
+    out=np.zeros_like(image)
+    y0,y1=max(0,dy),min(h,h+dy)
+    x0,x1=max(0,dx),min(w,w+dx)
+    if y0<y1 and x0<x1:
+        out[y0:y1,x0:x1]=image[y0-dy:y1-dy,x0-dx:x1-dx]
+    return out`} />
+
+<CodeExercise id="mlp-igual-presupuesto" title="Un comparador denso" difficulty={4} prompt="Implementa mlp_forward(x, weights, biases) para el comparador 784→65→76→65→10. x tiene forma (lote,784); cada matriz de weights tiene forma (entrada,salida) y cada sesgo forma (salida,). Aplica ReLU tras las tres primeras capas y devuelve los logits de la cuarta. Entrena después el MLP de las celdas con el mismo protocolo y compara ambas redes usando desplazamientos emparejados, sin interpretar un solo resultado como ley universal." starter={`def mlp_forward(x, weights, biases):
+    pass`} tests={`import numpy as np
+
+def test_presupuesto_y_forward():
+    rng=np.random.default_rng(9)
+    sizes=(784,65,76,65,10)
+    w=[rng.normal(size=(a,b))*.01 for a,b in zip(sizes,sizes[1:])]
+    b=[rng.normal(size=n)*.01 for n in sizes[1:]]
+    assert sum(v.size for v in w+b)==61706
+    x=rng.normal(size=(3,784))
+    expected=x
+    for i in range(4):
+        expected=expected@w[i]+b[i]
+        if i<3: expected=np.maximum(expected,0)
+    assert np.allclose(mlp_forward(x,w,b),expected)
+
+def test_no_relu_final():
+    sizes=(784,65,76,65,10)
+    w=[np.zeros((a,b)) for a,b in zip(sizes,sizes[1:])]
+    b=[np.zeros(n) for n in sizes[1:]]
+    b[-1][3]=-2
+    assert mlp_forward(np.zeros((2,784)),w,b)[0,3]==-2`} solution={`import numpy as np
+
+def mlp_forward(x, weights, biases):
+    h=np.asarray(x)
+    for i,(weight,bias) in enumerate(zip(weights,biases)):
+        h=h@weight+bias
+        if i<3: h=np.maximum(h,0)
+    return h`} />
+
+<KeyIdea>
+
+Una CNN no se valida solo porque su pérdida baje: hay que comprobar el backward, las formas y el preprocesamiento, separar validación de test y comparar alternativas con un protocolo explícito.
+
+</KeyIdea>
+
+## Referencias
+
+- [Fukushima, Neocognitron](https://www.rctn.org/bruno/public/papers/Fukushima1980.pdf), 1980.
+- [LeCun y colaboradores, Gradient-Based Learning Applied to Document Recognition](https://gwern.net/doc/ai/nn/cnn/1998-lecun.pdf), 1998.
+- [scikit-learn, load_digits](https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_digits.html).
