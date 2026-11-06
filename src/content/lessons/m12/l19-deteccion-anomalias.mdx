@@ -1,0 +1,989 @@
+---
+lesson: m12-l19
+status: completa
+---
+
+import IsolationPaths from '@/widgets/m12/l19/IsolationPaths';
+import DetectorZoo from '@/widgets/m12/l19/DetectorZoo';
+import MaskingSwamping from '@/widgets/m12/l19/MaskingSwamping';
+import ReconstructionSplit from '@/widgets/m12/l19/ReconstructionSplit';
+import BaseRateAlerts from '@/widgets/m12/l19/BaseRateAlerts';
+
+## Motivación: lo raro no viene con etiqueta
+
+Un firewall registra millones de conexiones al día y alguna es un ataque; un banco procesa pagos y unos pocos son fraude; una turbina emite vibraciones y de vez en cuando una de ellas anuncia una avería; un pipeline de datos recibe una columna con un sensor que lleva horas pegado en cero. En todos los casos buscas lo mismo: **observaciones que no se parecen a las demás**. Y en todos ocurre lo mismo: no tienes un conjunto grande de ejemplos etiquetados de lo raro, porque lo raro es poco frecuente, cambia con el tiempo y a veces no lo has visto nunca. No puedes entrenar un clasificador. Lo que tienes son datos sin etiquetas, casi todos normales, y un modelo de lo que significa «normal».
+
+Esa es la tarea de la **detección de anomalías no supervisada**, y es uno de los usos más valiosos del aprendizaje no supervisado y uno de los más difíciles de evaluar. Esta lección la organiza alrededor de una sola idea: todo detector es una **puntuación** $s(\vb{x})$ que dice cuánto se aparta $\vb{x}$ de lo normal, más un **umbral** que decide cuándo avisar. Lo que distingue a los detectores es *qué entienden por apartarse*: tener poca densidad, estar lejos de los vecinos, ser fácil de aislar, salirse de la región que cubre la mayoría de los datos o no poder reconstruirse con un modelo de rango bajo.
+
+La elección de la puntuación importa más de lo que parece. La celda siguiente construye una nube con correlación 0.9 y 10 anomalías puestas a la distancia del centro a la que viven muchos datos normales, pero en la dirección en la que los datos casi no varían. La distancia euclídea a la media es la puntuación más ingenua que se te ocurra; la de Mahalanobis tiene en cuenta la covarianza; y $-\log \hat{p}$ con una densidad por núcleos tiene en cuenta la forma local. Todas se evalúan con las mismas etiquetas (que solo se usan para medir, nunca para ajustar).
+
+```python run title="La misma nube, tres puntuaciones"
+import numpy as np
+from sklearn.neighbors import KernelDensity
+from sklearn.metrics import average_precision_score, roc_auc_score
+
+rng = np.random.default_rng(0)
+Sigma = np.array([[1.0, 0.9], [0.9, 1.0]])
+normales = rng.multivariate_normal([0, 0], Sigma, size=490)
+# 10 anomalías cerca del centro, sobre la dirección en la que los datos casi no varían (1, -1)/sqrt(2)
+t = rng.normal(0, 0.15, 10)
+anomalias = np.outer(np.full(10, 1.8) * rng.choice([-1, 1], 10) + t, [1, -1]) / np.sqrt(2)
+X = np.vstack([normales, anomalias])
+y = np.r_[np.zeros(490), np.ones(10)].astype(bool)
+
+mu = X.mean(0)
+S_inv = np.linalg.inv(np.cov(X.T))
+puntuaciones = {
+    "distancia euclídea a la media": np.linalg.norm(X - mu, axis=1),
+    "Mahalanobis": np.einsum("ij,jk,ik->i", X - mu, S_inv, X - mu),
+    "-log densidad (KDE, h=0.3)": -KernelDensity(bandwidth=0.3).fit(X).score_samples(X),
+}
+for nombre, s in puntuaciones.items():
+    print(f"{nombre:32s} ROC-AUC = {roc_auc_score(y, s):.3f}   PR-AUC = {average_precision_score(y, s):.3f}")
+print("distancia euclídea típica de una anomalía:", round(float(np.linalg.norm(anomalias - mu, axis=1).mean()), 2),
+      "| de un normal:", round(float(np.linalg.norm(normales - mu, axis=1).mean()), 2))
+```
+
+Con la distancia euclídea, las anomalías están en media a 1.78 del centro y los normales a 1.15 (los normales se extienden a lo largo de la diagonal y las anomalías no): la puntuación apenas las separa (ROC-AUC 0.812 y PR-AUC 0.053, poco más que el 0.02 que daría el azar con una prevalencia del 2 %). En la dirección menor la desviación típica es $\sqrt{0.1} \approx 0.32$, así que esas anomalías están a más de cinco desviaciones: la distancia de Mahalanobis, que mide en esa métrica, las coloca casi todas arriba (PR-AUC 0.991). La densidad por núcleos queda en medio (ROC-AUC 0.975 pero PR-AUC 0.295): ve que esas zonas son poco densas, pero también marca muchos normales de las colas. Fíjate en que **dos puntuaciones con ROC-AUC altas y parecidas (0.975 frente a 1.000) tienen PR-AUC muy distintas**. Volveremos a ello al hablar de evaluación.
+
+## Anomalías, puntuación y umbral
+
+Empecemos por fijar el vocabulario.
+
+<Definition title="Detector de anomalías">
+Sea $\mathcal{X} \subseteq \R^d$ el espacio de observaciones. Un <Concept id="m12.anomaly-detection-framing">detector de anomalías</Concept> es un par $(s, \tau)$ formado por una **función de puntuación** $s : \mathcal{X} \to \R$, con la convención de que **mayor es más anómalo**, y un **umbral** $\tau \in \R$: se avisa de $\vb{x}$ si $s(\vb{x}) \ge \tau$. La puntuación se construye con un **conjunto de entrenamiento** $\vb{x}_1, \dots, \vb{x}_n$ sin etiquetas. Se llama **contaminación** a la fracción (desconocida) de los $\vb{x}_i$ que son anomalías.
+</Definition>
+
+Separar puntuación y umbral es más que una comodidad. La puntuación es lo que aprende el modelo y lo que miden la PR-AUC o la ROC-AUC, que **no** dependen de $\tau$. El umbral es una **decisión operativa**: cuántas alertas puede atender el equipo, cuánto cuesta una falsa alarma frente a una anomalía perdida. El parámetro `contamination` de scikit-learn no estima la contaminación: fija $\tau$ como el cuantil de las puntuaciones de entrenamiento que deja esa fracción por encima. Elegir $\tau$ así es legítimo, pero es decir «quiero avisar del 5 % más raro», no «sé que el 5 % son anomalías».
+
+**Tipos de anomalías** (Chandola, Banerjee y Kumar, 2009):
+
+- **Puntuales**: un solo dato se aparta del resto. Es el caso que cubren casi todos los detectores de esta lección. Un pago de 90 000 € en una cuenta que mueve 200 € al mes.
+- **Contextuales**: el dato es normal en general y anómalo **en su contexto**. Una temperatura de 30 °C no es rara; en enero, sí. Para detectarlas necesitas separar atributos de contexto (fecha, usuario, sensor) de atributos de comportamiento y modelar el segundo condicionado al primero; es el terreno de las series temporales (<Ref to="m26-l21">detección de puntos de cambio</Ref>).
+- **Colectivas**: ningún dato es raro por separado, pero el **grupo** sí. Cien conexiones a puertos consecutivos, cada una inocente. Un microgrupo de 6 puntos pegados lejos del resto es un ejemplo geométrico, y desafía a todo detector que mida densidad con vecindarios más pequeños que el grupo.
+
+**Regímenes de supervisión.** Si el entrenamiento solo contiene datos normales, hablas de **detección de novedades** (*novelty detection*, o semisupervisada). Si está contaminado, **detección de atípicos** (*outlier detection*, no supervisada pura), y la tarea es más difícil porque el modelo puede aprender las anomalías como si fueran normales. La **supervisión débil** ocupa el espacio intermedio: unas pocas anomalías confirmadas, reglas heurísticas o la revisión de las primeras alertas sirven para calibrar el umbral, estimar la contaminación o evaluar; ADBench (Han y coautores, 2022) compara 30 algoritmos en 57 conjuntos de datos precisamente para estudiar el papel de la supervisión y del tipo de anomalía.
+
+### ¿Por qué la densidad es la puntuación natural?
+
+Hay un argumento de optimalidad que justifica medir «rareza» con la densidad de los datos normales.
+
+<Theorem title="La densidad es la puntuación óptima frente a anomalías uniformes">
+Sea $p$ la densidad de los datos normales y supón que una anomalía se distribuye uniformemente sobre un conjunto acotado $A \subset \R^d$ de volumen $V$ que contiene el soporte de $p$, con densidad $q(\vb{x}) = \ind[\vb{x} \in A]/V$. Entre todos los contrastes de $H_0: \vb{x} \sim p$ frente a $H_1: \vb{x} \sim q$ con probabilidad de falsa alarma $\le \alpha$, uno de potencia máxima rechaza $H_0$ cuando $p(\vb{x}) < c$ y acepta cuando $p(\vb{x}) > c$, para un $c$ que depende de $\alpha$ (en la frontera $\{p = c\}$, si tiene probabilidad positiva, puede hacer falta aleatorizar para agotar exactamente el nivel $\alpha$).
+</Theorem>
+
+<Proof>
+Por el lema de Neyman-Pearson, el contraste más potente de nivel $\alpha$ rechaza cuando el cociente de verosimilitudes $q(\vb{x})/p(\vb{x})$ supera una constante $k$, acepta cuando es menor y, en la igualdad, aleatoriza si hace falta. En $A$, $q/p = 1/(V\,p(\vb{x}))$ (que vale $+\infty$ donde $p = 0$), una función **estrictamente decreciente** de $p(\vb{x})$; fuera de $A$, $q = p = 0$ y ese conjunto tiene probabilidad nula bajo las dos hipótesis. Así que $q/p > k$ equivale a $p(\vb{x}) < 1/(kV) =: c$, y $q/p = k$ a $p(\vb{x}) = c$. $\blacksquare$
+</Proof>
+
+Dicho de otra forma: si no sabes cómo son las anomalías y solo asumes que pueden estar en cualquier sitio, **los conjuntos de nivel de la densidad normal** son las regiones de aceptación óptimas, y $-\log p(\vb{x})$ es la mejor puntuación. Es el principio detrás de la estimación de densidad y también, como verás, de One-Class SVM, que estima un conjunto de nivel sin estimar la densidad. Todo lo demás son formas de aproximar $p$ cuando $p$ no se puede estimar bien, sobre todo en dimensión alta y con contaminación. La revisión de Ruff y coautores (2021) conecta los detectores clásicos y profundos a través de tres familias (modelos generativos, clasificación de una clase y reconstrucción); esta lección añade las distancias locales y el aislamiento, que no estiman $p$ pero ordenan los puntos de forma parecida.
+
+## Puntuaciones por densidad: gaussiana, mezcla y núcleos
+
+Si estimas $\hat{p}$, la puntuación es $s(\vb{x}) = -\log\hat{p}(\vb{x})$. Tres familias que ya conoces:
+
+- **Una gaussiana** $\Normal(\hat{\vb{\mu}}, \hat{\mat{\Sigma}})$: la puntuación es, salvo constantes, la distancia de Mahalanobis, de la que hablamos enseguida.
+- Una <Ref to="m12.gaussian-mixture-model">mezcla gaussiana</Ref> $\hat{p}(\vb{x}) = \sum_{j=1}^K \pi_j\Normal(\vb{x}; \vb{\mu}_j, \mat{\Sigma}_j)$ ajustada por EM: modela varios grupos, a costa de elegir $K$.
+- Una <Ref to="m12.kernel-density-estimation">estimación de densidad por núcleos</Ref> $\hat{p}_h(\vb{x}) = \frac1n\sum_i K_h(\vb{x} - \vb{x}_i)$: no paramétrica, con el ancho de banda $h$ como único ajuste.
+
+Tienen dos problemas comunes. El primero es el **autocontagio**: si puntúas los propios datos de entrenamiento, cada punto contribuye a su densidad. Con KDE gaussiano en el plano, $\hat{p}_h(\vb{x}_i) \ge K_h(\vb{0})/n = 1/(2\pi n h^2)$, así que ningún punto de entrenamiento puede tener una puntuación mayor que $\log(2\pi n h^2)$: un ancho de banda pequeño **protege** a los atípicos aislados, porque cada uno se autoexplica. La solución es puntuar con la densidad *dejando uno fuera*, o evaluar con datos que el modelo no vio. El segundo es que una mezcla con demasiados componentes puede dedicar uno a las propias anomalías: lo verás en el zoo de detectores, donde con $K = 4$ un componente se queda con el microgrupo y lo trata como normal.
+
+Un tercer problema es la dimensión: los vecindarios de radio pequeño se vacían y $\hat{p}$ deja de distinguir zonas, de modo que las puntuaciones por densidad completa pierden resolución mucho antes que las que usan otra información (distancias a vecinos, aislamiento, reconstrucción).
+
+## Mahalanobis, clásica y robusta
+
+La distancia de Mahalanobis mide cuántas desviaciones típicas está $\vb{x}$ del centro **en la métrica de la covarianza**: $d^2(\vb{x}) = (\vb{x} - \vb{\mu})\T\mat{\Sigma}\inv(\vb{x} - \vb{\mu})$. Su gran virtud es que, bajo normalidad, se calibra exactamente.
+
+<Theorem title="Distribución de la distancia de Mahalanobis">
+Sea $X \sim \Normal(\vb{\mu}, \mat{\Sigma})$ en $\R^p$ con $\mat{\Sigma}$ definida positiva. Entonces $d^2(X) = (X - \vb{\mu})\T\mat{\Sigma}\inv(X - \vb{\mu}) \sim \chi^2_p$. En consecuencia, el detector «avisa si $d^2 > \chi^2_{p,1-\alpha}$» tiene una tasa de falsos positivos exactamente $\alpha$ sobre datos normales.
+</Theorem>
+
+<Proof>
+Como $\mat{\Sigma} = \mat{U}\mat{\Lambda}\mat{U}\T$ con $\mat{\Lambda}$ diagonal de entradas positivas, existe la raíz simétrica $\mat{\Sigma}^{-1/2} = \mat{U}\mat{\Lambda}^{-1/2}\mat{U}\T$. Sea $\vb{Z} = \mat{\Sigma}^{-1/2}(X - \vb{\mu})$: es una transformación lineal de un vector gaussiano, luego gaussiano, con media $\vb{0}$ y covarianza $\mat{\Sigma}^{-1/2}\mat{\Sigma}\mat{\Sigma}^{-1/2} = \mat{I}_p$. Las componentes son por tanto $\Normal(0,1)$ independientes y $d^2 = \vb{Z}\T\vb{Z} = \sum_{i=1}^p Z_i^2 \sim \chi^2_p$ por definición. La probabilidad de que $d^2 > \tau$ es $1 - F_{\chi^2_p}(\tau)$, que vale $\alpha$ exactamente cuando $\tau = \chi^2_{p,1-\alpha}$. $\blacksquare$
+</Proof>
+
+Esto conecta con la familia gamma: una $\chi^2_p$ es una $\mathrm{Gamma}(p/2, 2)$ (<Ref to="m04.exponential-gamma-family">familia exponencial y gamma</Ref>). Pero el teorema supone **parámetros conocidos**. En la práctica estimas $\hat{\vb{\mu}}$ y $\hat{\mat{\Sigma}}$ con los mismos datos, y el resultado solo es aproximado, peor cuanto menor es $n$ respecto a $p$:
+
+```python run title="La calibración chi² con parámetros conocidos y estimados"
+import numpy as np
+from scipy import stats
+
+rng = np.random.default_rng(1)
+p = 5
+A = rng.normal(size=(p, p))
+Sigma = A @ A.T + 0.5 * np.eye(p)
+mu = rng.normal(size=p)
+corte = stats.chi2.ppf(0.99, df=p)
+
+def d2(X, m, S):
+    D = X - m
+    return np.einsum("ij,jk,ik->i", D, np.linalg.inv(S), D)
+
+# parámetros verdaderos: d² ~ chi²_p y la tasa de falsos positivos es exactamente alfa
+X = rng.multivariate_normal(mu, Sigma, size=200_000)
+d = d2(X, mu, Sigma)
+print(f"parámetros conocidos: media d² = {d.mean():.3f} (p = {p}), fracción > chi2_(5, 0.99) = {(d > corte).mean():.4f}")
+
+# parámetros estimados con n puntos y evaluados en datos nuevos
+for n in (30, 100, 1000):
+    tasas = []
+    for _ in range(300):
+        Xn = rng.multivariate_normal(mu, Sigma, size=n)
+        Xt = rng.multivariate_normal(mu, Sigma, size=2000)
+        tasas.append((d2(Xt, Xn.mean(0), np.cov(Xn.T)) > corte).mean())
+    print(f"n = {n:4d}: tasa de falsos positivos media = {np.mean(tasas):.4f}")
+```
+
+Con parámetros conocidos, $\E[d^2] = p = 5$ (la celda da 4.985) y la tasa de falsos positivos es 0.0100, la nominal. Con parámetros estimados con $n = 30$ puntos, la tasa real es 0.0531, cinco veces la nominal; con $n = 100$, 0.0187; con $n = 1000$, 0.0107. El umbral $\chi^2$ es **optimista** con pocos datos: no lo uses como garantía sin comprobar $n/p$.
+
+### Enmascaramiento y anegamiento
+
+El problema más serio es otro: la media y la covarianza clásicas **no son robustas**. Un solo punto suficientemente lejos puede arrastrar la media y ensanchar la covarianza tanto como quiera. Cuando los atípicos son muchos y están juntos, el efecto es doble:
+
+- **Enmascaramiento** (*masking*): los atípicos hacen que la covarianza estimada sea tan grande que la elipse los incluye. No se detectan, **porque** hay otros atípicos.
+- **Anegamiento** (*swamping*): la misma distorsión (media desplazada, elipse inclinada) deja fuera puntos normales, que se marcan como atípicos.
+
+Compruébalo. La figura tiene 100 puntos normales con correlación 0.6 y un grupo de $m$ atípicos. A la izquierda, las elipses del 97.5 % de Mahalanobis con la media y covarianza clásicas (azul) y con MCD (naranja discontinuo), que ahora definimos; a la derecha, el gráfico distancia-distancia que proponen Rousseeuw y Van Driessen (1999): la distancia robusta frente a la clásica de cada punto.
+
+<Figure title="Enmascaramiento" interactive caption="100 puntos normales (gris) con covarianza $[[1, 0.6], [0.6, 1]]$ y un grupo de $m$ atípicos (rojo, desviación 0.35) a distancia $\delta$ del origen en la dirección $\varphi$. En el estado inicial hay $m = 25$ atípicos a distancia 6 en la dirección $-45°$, perpendicular a la mayor dispersión de los normales: la elipse clásica del 97.5 % los incluye a todos (0 de 25 detectados) porque su covarianza ha crecido hacia ellos, mientras que la elipse MCD, con soporte $h/n = 0.75$, los deja fuera (25 de 25). En el gráfico de diagnóstico, los atípicos quedan en la región sombreada: distancia clásica por debajo del umbral y robusta muy por encima. Sube $m$: con 35 o 40 atípicos la contaminación ya pasa de $1 - h/n = 25\,\%$ y el MCD todavía aguanta (la garantía es para contaminaciones menores; por encima, puede fallar o no), pero con $m = 45$ (el 31 %) el subconjunto de menor determinante se va con los atípicos: la elipse MCD los incluye y deja fuera 8 normales, que es el **anegamiento**. Pon $h/n = 0.5$ y vuelve a acertar, incluso con $m = 70$. Con $m = 0$, las dos elipses casi coinciden.">
+  <MaskingSwamping client:visible />
+</Figure>
+
+### El estimador MCD
+
+La idea de Rousseeuw (1984, 1985) es **no usar todos los datos** para estimar la forma de la nube.
+
+<Definition title="Determinante de covarianza mínimo (MCD)">
+Dados $\vb{x}_1, \dots, \vb{x}_n \in \R^p$ y un entero $h$ con $(n + p + 1)/2 \le h \le n$, el estimador <Concept id="m12.robust-covariance-mcd">MCD</Concept> toma el subconjunto $H^\star$ de $h$ observaciones cuya covarianza muestral $\mat{S}_H$ tiene **determinante mínimo**. La localización es la media $\vb{t}_H$ de $H^\star$ y la dispersión, $c_\alpha\mat{S}_{H^\star}$, con $\alpha = h/n$ y el factor de consistencia $c_\alpha = \alpha / P(\chi^2_{p+2} \le \chi^2_{p,\alpha})$, que corrige el sesgo de recortar una gaussiana. La **distancia de Mahalanobis robusta** es $d^2(\vb{x}) = (\vb{x} - \vb{t}_H)\T(c_\alpha\mat{S}_{H^\star})\inv(\vb{x} - \vb{t}_H)$.
+</Definition>
+
+El determinante de una covarianza es (salvo constantes) el cuadrado del volumen de su elipsoide: el MCD busca el subconjunto **más compacto** de tamaño $h$. Si hay como mucho $n - h$ atípicos, existe un subconjunto de $h$ puntos que los excluye a todos, y por eso la contaminación que tolera es del orden de $1 - h/n$: con datos en posición general, su punto de ruptura (la menor fracción de puntos que, movidos a voluntad, pueden llevar la estimación a cualquier sitio) es $\min(n - h + 1,\, h - p)/n$, máximo y cercano al 50 % con $h \approx (n + p + 1)/2$ (Rousseeuw y Van Driessen, 1999). El precio de la robustez: con $h$ pequeño usas menos datos y el estimador pierde eficiencia, y la solución exacta es combinatoria ($\binom{n}{h}$ subconjuntos).
+
+El algoritmo **FastMCD** de Rousseeuw y Van Driessen se apoya en un resultado elegante: un paso que mejora cualquier subconjunto.
+
+<Theorem title="Paso C (Rousseeuw y Van Driessen, 1999)">
+Sea $H_1$ un subconjunto de $h$ índices, $\vb{t}_1$ y $\mat{S}_1$ su media y su covarianza muestral (normalizada por $1/h$), con $\det\mat{S}_1 > 0$, y $d_1(i)^2 = (\vb{x}_i - \vb{t}_1)\T\mat{S}_1\inv(\vb{x}_i - \vb{t}_1)$. Sea $H_2$ el conjunto de los $h$ índices con menor $d_1(i)$ y $\mat{S}_2$ su covarianza muestral. Entonces $\det\mat{S}_2 \le \det\mat{S}_1$.
+</Theorem>
+
+<Proof>
+Suma la forma cuadrática sobre $H_1$ usando que la traza de un escalar es él mismo y que la traza es cíclica: $\sum_{i\in H_1} d_1(i)^2 = \tr\big(\mat{S}_1\inv \sum_{i\in H_1}(\vb{x}_i - \vb{t}_1)(\vb{x}_i - \vb{t}_1)\T\big) = h\,\tr(\mat{S}_1\inv\mat{S}_1) = hp$. Como $H_2$ recoge los $h$ valores menores de $d_1^2$, $\sum_{i\in H_2} d_1(i)^2 \le \sum_{i\in H_1} d_1(i)^2 = hp$.
+
+Sea $\mat{S}_3 = \frac1h\sum_{i\in H_2}(\vb{x}_i - \vb{t}_1)(\vb{x}_i - \vb{t}_1)\T$, la dispersión de $H_2$ **alrededor de $\vb{t}_1$**. Se descompone como $\mat{S}_3 = \mat{S}_2 + (\vb{t}_2 - \vb{t}_1)(\vb{t}_2 - \vb{t}_1)\T \succeq \mat{S}_2$, y $\tr(\mat{S}_1\inv\mat{S}_3) = \frac1h\sum_{H_2} d_1^2 \le p$. Los autovalores $\mu_1, \dots, \mu_p \ge 0$ de $\mat{S}_1^{-1/2}\mat{S}_3\mat{S}_1^{-1/2}$ suman a lo sumo $p$, y por la desigualdad entre la media aritmética y la geométrica,
+$$
+\frac{\det\mat{S}_3}{\det\mat{S}_1} = \prod_j \mu_j \le \Big(\frac{\sum_j\mu_j}{p}\Big)^p \le 1 .
+$$
+Como $\mat{S}_3 \succeq \mat{S}_2 \succeq 0$, $\det\mat{S}_2 \le \det\mat{S}_3 \le \det\mat{S}_1$. $\blacksquare$
+</Proof>
+
+Repetir pasos C desde un inicio cualquiera da una sucesión de determinantes que no crece y se detiene en un mínimo local. FastMCD lanza muchos inicios aleatorios (con $p + 1$ puntos), les aplica solo dos pasos C, descarta los peores y lleva los mejores a convergencia. Al final se reajusta con los puntos cuya distancia robusta no supera $\chi^2_{p,0.975}$. Lo implementas desde cero en la celda siguiente y lo compruebas contra scikit-learn:
+
+```python run title="MCD desde cero: pasos C, inicios y consistencia"
+import numpy as np
+from scipy import stats
+from sklearn.covariance import MinCovDet
+
+def distancias2(X, mu, S):
+    D = X - mu
+    return np.einsum("ij,jk,ik->i", D, np.linalg.inv(S), D)
+
+def paso_c(X, mu, S, h):
+    """Un paso C: los h puntos de menor distancia de Mahalanobis y su media y covarianza."""
+    idx = np.argsort(distancias2(X, mu, S))[:h]
+    return X[idx].mean(0), np.cov(X[idx].T, bias=True), np.sort(idx)
+
+def mcd(X, h_frac=0.75, n_inicios=100, n_mejores=10, seed=0):
+    """FastMCD simplificado: muchos inicios, dos pasos C cada uno y convergencia solo para los mejores."""
+    rng = np.random.default_rng(seed)
+    n, p = X.shape
+    h = int(h_frac * n)
+    candidatos = []
+    for s in range(n_inicios):
+        idx = rng.choice(n, p + 1, replace=False)
+        mu, S = X[idx].mean(0), np.cov(X[idx].T, bias=True)
+        while np.linalg.det(S) < 1e-12:                    # soporte degenerado: añade un punto
+            idx = np.append(idx, rng.integers(n))
+            mu, S = X[idx].mean(0), np.cov(X[idx].T, bias=True)
+        for _ in range(2):
+            mu, S, sop = paso_c(X, mu, S, h)
+        candidatos.append((np.linalg.det(S), mu, S))
+    candidatos.sort(key=lambda t: t[0])
+    mejor = (np.inf, None, None)
+    for det, mu, S in candidatos[:n_mejores]:
+        previo, dets = None, [det]
+        for _ in range(50):
+            mu, S, sop = paso_c(X, mu, S, h)
+            dets.append(np.linalg.det(S))
+            if previo is not None and np.array_equal(sop, previo):
+                break
+            previo = sop
+        if dets[-1] < mejor[0]:
+            mejor = (dets[-1], mu, S)
+    det, mu, S = mejor
+    alfa = h / n
+    c = alfa / stats.chi2.cdf(stats.chi2.ppf(alfa, p), p + 2)       # factor de consistencia
+    return mu, c * S, (det, mu, S)
+
+# datos: 100 normales correlacionados y un grupo de 25 atípicos en la dirección en que los normales casi no varían
+rng = np.random.default_rng(5)
+normales = rng.multivariate_normal([0, 0], [[1, 0.6], [0.6, 1]], size=100)
+atipicos = np.array([4.2, -4.2]) + 0.35 * rng.normal(size=(25, 2))
+X = np.vstack([normales, atipicos])
+corte = stats.chi2.ppf(0.975, 2)
+
+# el teorema de los pasos C: desde un inicio cualquiera, el determinante no crece
+h = int(0.75 * len(X))
+idx0 = np.random.default_rng(3).choice(len(X), 3, replace=False)
+mu0, S0 = X[idx0].mean(0), np.cov(X[idx0].T, bias=True)
+dets = []
+for _ in range(8):
+    mu0, S0, _ = paso_c(X, mu0, S0, h)
+    dets.append(np.linalg.det(S0))
+print("determinantes tras cada paso C:", np.round(dets, 4), "| no crecen:", all(a >= b - 1e-12 for a, b in zip(dets, dets[1:])))
+
+mu_c, S_c = X.mean(0), np.cov(X.T, bias=True)
+mu_r, S_r, (det_raw, mu_raw, S_raw) = mcd(X, 0.75)
+for nombre, m, S in [("clásica", mu_c, S_c), ("MCD", mu_r, S_r)]:
+    d = distancias2(X, m, S)
+    print(f"{nombre:8s}: atípicos detectados {(d[100:] > corte).sum():2d}/25, normales marcados {(d[:100] > corte).sum():2d}/100, media estimada {np.round(m, 2)}")
+
+sk = MinCovDet(support_fraction=0.75, random_state=0).fit(X)
+print("det MCD bruto (tuyo / scikit-learn):", round(float(det_raw), 5), "/", round(float(np.linalg.det(sk.raw_covariance_)), 5))
+```
+
+Desde un inicio aleatorio, el determinante vale 0.3982 tras el primer paso C y 0.3588 tras el segundo, y ahí se queda: la sucesión no crece, como dice el teorema. Con 25 atípicos sobre 125 puntos (el 20 %), la media clásica se desplaza a $(0.92, -0.83)$ y **no detecta ninguno** (0 de 25; marca 2 normales), mientras que el MCD con $h = 0.75n$ estima la media en $(0.14, 0.03)$ y los detecta **todos** (25 de 25, sin marcar ningún normal). Tu implementación y la de scikit-learn llegan al mismo determinante bruto, 0.35883, el mínimo que encuentran. La versión de scikit-learn reutiliza el mismo esquema (con `n_trials` inicios y un paso de reponderación), de modo que en la práctica basta `MinCovDet(...).fit(X).mahalanobis(X)`.
+
+Un límite que conviene recordar: MCD necesita $h > p$ y un $n$ bastante mayor que $p$ para que la covarianza del subconjunto sea invertible y estable. En dimensión alta hay que combinarlo con una reducción de dimensión o usar variantes regularizadas.
+
+## Distancia y densidad local: k vecinos y LOF
+
+Mahalanobis supone que hay **una** nube elíptica. Si los datos tienen varios grupos, o grupos de formas raras, necesitas una puntuación que mire solo el entorno de cada punto. La más simple: la **distancia al $k$-ésimo vecino** $r_k(\vb{x})$. Es, de hecho, la puntuación de la <Ref to="m12.knn-density-estimation">estimación de densidad por $k$ vecinos</Ref>: $\hat{p}(\vb{x}) = k/(n\,c_d\,r_k(\vb{x})^d)$ con $c_d$ el volumen de la bola unidad, y por tanto $-\log\hat{p} = d\log r_k + \mathrm{cte}$, una función creciente de $r_k$. Detectar con la distancia al $k$-ésimo vecino **es** detectar con la densidad por $k$ vecinos.
+
+Su límite lo vimos al principio: la densidad es **absoluta**, y si hay grupos de densidades muy distintas, lo que es raro en uno es normal en otro. Breunig, Kriegel, Ng y Sander (2000) lo resolvieron con el **factor de atipicidad local**. Para fijar ideas, la celda siguiente construye un grupo compacto (150 puntos, desviación 0.15), uno disperso (100 puntos, desviación 1.2), un atípico *local* a 0.9 del compacto y otro *global* lejos de todo, y los puntúa con ambas medidas.
+
+```python run title="Distancia al k-ésimo vecino frente a LOF"
+import numpy as np
+from sklearn.neighbors import NearestNeighbors, LocalOutlierFactor
+
+rng = np.random.default_rng(2)
+denso = rng.normal([0, 0], 0.15, size=(150, 2))          # grupo compacto
+disperso = rng.normal([6, 0], 1.2, size=(100, 2))        # grupo disperso
+o_local = np.array([[0.0, 0.9]])                          # junto al grupo denso: 6 sigmas del denso
+o_global = np.array([[3.0, 6.5]])                         # lejos de todo
+X = np.vstack([denso, disperso, o_local, o_global])
+i_local, i_global = len(X) - 2, len(X) - 1
+k = 10
+
+dist, _ = NearestNeighbors(n_neighbors=k + 1).fit(X).kneighbors(X)
+kdist = dist[:, k]                                        # distancia al k-ésimo vecino (sin contar el propio punto)
+lof = -LocalOutlierFactor(n_neighbors=k).fit(X).negative_outlier_factor_
+
+def puesto(s, i):
+    return int((s > s[i]).sum()) + 1                      # 1 = el más anómalo
+
+print(f"distancia al {k}-ésimo vecino: atípico local {kdist[i_local]:.2f} (puesto {puesto(kdist, i_local)}), "
+      f"global {kdist[i_global]:.2f} (puesto {puesto(kdist, i_global)}), mediana del grupo disperso {np.median(kdist[150:250]):.2f}")
+print(f"LOF:                      atípico local {lof[i_local]:.2f} (puesto {puesto(lof, i_local)}), "
+      f"global {lof[i_global]:.2f} (puesto {puesto(lof, i_global)}), mediana del grupo disperso {np.median(lof[150:250]):.2f}")
+
+# LOF es invariante a la escala; la distancia al k-ésimo vecino, no
+lof10 = -LocalOutlierFactor(n_neighbors=k).fit(10 * X).negative_outlier_factor_
+print("máxima diferencia de LOF al multiplicar los datos por 10:", float(np.abs(lof10 - lof).max()))
+```
+
+El atípico local está a 0.67 de su décimo vecino, **menos** que la mediana de los puntos del grupo disperso (0.79): con la distancia, ocupa el puesto 70 de 252 y no se puede marcar sin marcar medio grupo disperso. Con LOF es el **primero** (4.61), por delante del atípico global (3.49), y la mediana del grupo disperso es 1.03, es decir, normal. Veamos por qué.
+
+<Definition title="Local Outlier Factor">
+Sea $d$ una distancia y $k \ge 1$. Para un punto $a$:
+
+1. $\operatorname{kdist}_k(a)$ es la distancia de $a$ a su $k$-ésimo vecino más cercano y $N_k(a)$ el conjunto de sus $k$ vecinos más cercanos.
+2. La **distancia de alcanzabilidad** de $a$ respecto de $b$ es $\operatorname{reach}_k(a, b) = \max\{\operatorname{kdist}_k(b),\, d(a, b)\}$.
+3. La **densidad de alcanzabilidad local** es $\operatorname{lrd}_k(a) = \Big(\frac{1}{k}\sum_{b \in N_k(a)}\operatorname{reach}_k(a, b)\Big)^{-1}$.
+4. El <Concept id="m12.local-outlier-factor">LOF</Concept> es la razón entre la densidad de los vecinos y la del propio punto:
+$$
+\operatorname{LOF}_k(a) = \frac{1}{k}\sum_{b \in N_k(a)}\frac{\operatorname{lrd}_k(b)}{\operatorname{lrd}_k(a)} .
+$$
+</Definition>
+
+La lectura es directa. Si $a$ está en una zona tan densa como la de sus vecinos, las lrd son iguales y $\operatorname{LOF}_k(a) = 1$; si $a$ es mucho menos denso que sus vecinos, $\operatorname{LOF}_k(a) \gg 1$. La **distancia de alcanzabilidad** (con el $\max$) suaviza las fluctuaciones: dos puntos muy cercanos de un mismo vecino se tratan como si estuvieran a su $\operatorname{kdist}$, lo que evita que la densidad estimada se dispare en grumos casuales de datos.
+
+Dos propiedades que se comprueban en una línea. Primero, **LOF vale 1 si todos los vecinos tienen la misma lrd que el punto**, por definición. Segundo, **LOF es invariante a la escala**: al multiplicar los datos por $s > 0$, todas las distancias y por tanto todas las $\operatorname{reach}$ se multiplican por $s$, las $\operatorname{lrd}$ se dividen por $s$ y los cocientes no cambian. La celda lo confirma (la máxima diferencia al multiplicar por 10 es de $2.7\cdot 10^{-9}$, debida a la constante $10^{-10}$ que scikit-learn suma por estabilidad). La distancia al $k$-ésimo vecino, en cambio, se multiplica por $s$: es una escala absoluta.
+
+Lo que LOF mide, en esencia, es **cuántas veces menos denso** es un punto que su vecindario. Breunig y coautores proponen no fijar $k$: calcular el LOF para un rango de valores y quedarse con el máximo, de modo que ni un $k$ pequeño (que ve ruido) ni un $k$ mayor que el tamaño de un grupo oculten la anomalía. El microgrupo de 6 puntos del zoo de más abajo lo ilustra: con $k \le 5$ sus puntos solo se ven entre sí, son tan densos como sus vecinos y su LOF es cercano a 1. Y no basta con que $k$ supere el tamaño del grupo: con $k = 10$, la mitad de los vecinos siguen siendo compañeros de grupo y LOF no marca ninguno de los 6 (con el umbral del 8 %); con $k = 20$ marca 1, y con $k = 40$, los 6. Por eso Breunig y coautores fijan la cota superior del rango de $k$ en el tamaño máximo de los grupos que quieres seguir viendo como atípicos.
+
+DBSCAN (<Ref to="m12.dbscan">clustering por densidad</Ref>) también da una lectura de anomalías: los puntos de ruido, los que no tienen $\mathrm{minPts}$ vecinos a distancia $\varepsilon$, son atípicos. Es una puntuación binaria con un $\varepsilon$ global (la misma limitación de densidad absoluta), mientras que HDBSCAN con la puntuación GLOSH sí es local.
+
+## Isolation Forest: aislar cuesta menos a los raros
+
+Todo lo anterior estima algún tipo de **densidad** o **distancia**: es caro en dimensión alta y exige un perfil de lo normal. Liu, Ting y Zhou (2008) propusieron lo contrario: no perfilar lo normal, **aislar** lo raro. Tomas un punto, eliges al azar una variable y un valor de corte uniforme entre el mínimo y el máximo de esa variable (en el nodo actual), y repites con la región donde cae el punto. Un atípico está en una zona vacía y queda solo tras pocos cortes; un punto del centro de un grupo necesita muchos. El número de cortes es la **longitud de camino**.
+
+<Definition title="Árbol de aislamiento y Isolation Forest">
+Un **árbol de aislamiento** sobre un conjunto $S$ de $\psi$ puntos se construye recursivamente: si $\lvert S\rvert \le 1$ o se alcanza la profundidad máxima $\lceil\log_2\psi\rceil$, el nodo es una hoja; si no, se elige una variable $q$ al azar y un valor $v$ uniforme entre el mínimo y el máximo de $q$ en $S$, y se parte en $\{x_q < v\}$ y $\{x_q \ge v\}$. La **longitud de camino** $h(\vb{x})$ de un punto en un árbol es el número de aristas hasta su hoja más $c(\lvert\text{hoja}\rvert)$, donde
+$$
+c(n) = 2\big(\ln(n - 1) + \gamma\big) - \frac{2(n - 1)}{n}
+$$
+($c(1) = 0$, $c(2) = 1$, $\gamma \approx 0.5772$ la constante de Euler) corrige las hojas que no llegaron a aislar por el límite de profundidad. Un <Concept id="m12.isolation-forest">Isolation Forest</Concept> es un conjunto de $T$ árboles construidos cada uno con una submuestra aleatoria de $\psi$ puntos sin reemplazo. La **puntuación** de $\vb{x}$ es
+$$
+s(\vb{x}, \psi) = 2^{-\E[h(\vb{x})]/c(\psi)} ,
+$$
+con la esperanza estimada por la media de las longitudes de camino en los $T$ árboles.
+</Definition>
+
+**¿Por qué $c(n)$?** Un árbol de aislamiento completo tiene la misma estructura que un <Ref to="m11.decision-tree">árbol de decisión</Ref> con un punto en cada hoja: $n$ hojas y $n - 1$ nodos internos. Es la forma de un árbol binario de búsqueda con $n - 1$ claves insertadas en orden aleatorio, cuyas $n$ hojas (los huecos entre claves) están a una profundidad media de $2(H_n - 1)$, con $H_n$ el $n$-ésimo número armónico: es la longitud media de una búsqueda fallida. Como $2(H_n - 1) = 2H_{n-1} - 2(n-1)/n$ y $H_{n-1} \approx \ln(n-1) + \gamma$, sale la fórmula de $c(n)$ (para $n = 2$ la aproximación del armónico es mala, y por eso se fija el valor exacto $c(2) = 2(H_2 - 1) = 1$). Es la longitud de camino **típica** de un punto en un conjunto de $n$ puntos; dividir por ella da una puntuación comparable entre tamaños de submuestra distintos. Con ella:
+
+- $\E[h] \to c(\psi)$ da $s \to 2^{-1} = 0.5$: el punto se aísla tan rápido como uno típico.
+- $\E[h] \to 0$ da $s \to 1$: se aísla de inmediato, es muy anómalo.
+- $\E[h]$ grande da $s \to 0$: muy normal.
+
+Si todos los puntos tienen $s \approx 0.5$, **no hay anomalías claras**.
+
+Una advertencia que no suele decirse: $c(n)$ es **exacta** para un árbol binario de búsqueda (cortes uniformes por rango), pero el corte de un árbol de aislamiento es uniforme por **valor**, no por rango: cae en cada hueco entre puntos consecutivos con probabilidad proporcional a la anchura del hueco. Con datos uniformes en una dimensión los huecos son intercambiables y el hueco elegido es uniforme, así que ambos coinciden; con datos acampanados, los huecos anchos están en las colas y no. La celda mide la profundidad media de las hojas de árboles de aislamiento sin límite de altura:
+
+```python run title="¿Cuánto vale la longitud media de camino? c(n) frente a la simulación"
+import numpy as np
+
+def c_fn(n):
+    """c(n) = 2 (ln(n - 1) + gamma) - 2 (n - 1) / n, con gamma la constante de Euler."""
+    return 0.0 if n <= 1 else 2 * (np.log(n - 1) + np.euler_gamma) - 2 * (n - 1) / n
+
+def profundidades(X, rng):
+    """Profundidad media de las hojas de un árbol de aislamiento sin límite de altura (una hoja por punto)."""
+    out = []
+    def partir(idx, d):
+        if len(idx) == 1:
+            out.append(d)
+            return
+        P = X[idx]
+        lo, hi = P.min(0), P.max(0)
+        a = rng.choice(np.where(hi > lo)[0])
+        v = rng.uniform(lo[a], hi[a])
+        m = P[:, a] < v
+        partir(idx[m], d + 1)
+        partir(idx[~m], d + 1)
+    partir(np.arange(len(X)), 0)
+    return np.mean(out)
+
+rng = np.random.default_rng(0)
+print(" n     c(n)   uniforme 1D   normal 1D   normal 2D")
+for n in (16, 64, 256):
+    fila = []
+    for gen in (lambda n: rng.uniform(size=(n, 1)), lambda n: rng.normal(size=(n, 1)), lambda n: rng.normal(size=(n, 2))):
+        fila.append(np.mean([profundidades(gen(n), rng) for _ in range(30)]))
+    print(f"{n:3d}  {c_fn(n):7.3f}  {fila[0]:11.3f}  {fila[1]:10.3f}  {fila[2]:10.3f}")
+```
+
+Con datos uniformes en una dimensión, la simulación (10.219 para $n = 256$) reproduce $c(256) = 10.245$; con datos normales, la profundidad media es mayor (11.574 en 1D y 11.779 en 2D): los cortes uniformes por valor caen a menudo en los huecos anchos de las colas, separan uno o dos puntos y dejan casi intacto el bloque central, que necesita más cortes. Así que $c(n)$ es una **normalización razonable** y no una esperanza exacta, y hay que leer $s$ como una escala ordinal con el 0.5 como referencia aproximada: con datos acampanados, el punto típico tiene $s$ algo menor que 0.5.
+
+**Por qué submuestras pequeñas.** Con $\psi = 256$ (el valor por defecto de la propuesta original y de `max_samples='auto'` en scikit-learn, que usa $\min(256, n)$), el bosque no ve todos los datos en cada árbol. Eso reduce el coste (cada árbol es pequeño: entrenar cuesta $O(T\psi\log\psi)$, sin depender de $n$, y puntuar un punto, $O(T\log\psi)$) y, además, **combate el enmascaramiento y el anegamiento**: con pocos puntos, un grupo de anomalías no tiene masa suficiente para parecer un grupo normal ni para esconder a sus vecinos. Lo verás en el zoo (umbral del 8 %): con $\psi = 64$ el bosque marca los 6 puntos del microgrupo; con $\psi = 256$, solo 3.
+
+Mira cómo se construye un camino y qué le pasa a la puntuación.
+
+<Figure title="Aislar cuesta menos a los raros" interactive caption="126 puntos: 120 normales (gaussiana de desviación 0.8) y 6 atípicos. A la izquierda, el camino real que sigue el punto elegido (círculo naranja) por el árbol $t$ del bosque de 100 árboles: cada corte aleatorio es una recta, la región naranja es la que sobrevive, y los círculos llenos son los puntos de la submuestra de ese árbol. En el estado inicial, el árbol 8 aísla al atípico (3.1, 2.3) con 5 cortes. Pulsa reproducir para verlos uno a uno y cambia de árbol: unos lo aíslan con 1 o 2 cortes y otros con 6. En el centro, el histograma de las 100 longitudes de camino del atípico (naranja) y del punto más central (gris discontinuo): con $\psi = 64$ las medias son 4.03 y 10.29, y las puntuaciones $s$, 0.688 y 0.385. A la derecha, $s(\vb{x})$ en todo el plano: el mapa tiene las bandas rectas propias de los cortes paralelos a los ejes. Sube $\psi$ hasta 126 (todos los puntos): las medias pasan a 4.29 y 12.57. Pulsa un punto cualquiera para ver su camino y compara.">
+  <IsolationPaths client:visible />
+</Figure>
+
+**Límite geométrico.** Como cada corte es paralelo a un eje, el bosque ve mal las *correlaciones*: un punto que se sale de una nube diagonal sin salirse del rango de ninguna variable se aísla casi tan despacio como uno normal. Las bandas rectas del mapa de arriba son la huella de esos cortes. La celda lo mide con una nube de correlación 0.95:
+
+```python run title="Isolation Forest frente a una correlación rota"
+import numpy as np
+from sklearn.ensemble import IsolationForest
+
+rng = np.random.default_rng(0)
+X = rng.multivariate_normal([0, 0], [[1, 0.95], [0.95, 1]], size=1000)
+bosque = IsolationForest(random_state=0).fit(X)
+S_inv = np.linalg.inv(np.cov(X.T))
+puntos = {"(0, 0), el centro": [0, 0], "(2, 2), sobre la diagonal": [2, 2], "(1, -1), fuera de la diagonal": [1, -1]}
+s_datos = -bosque.score_samples(X)
+print("percentiles 90 y 99 de s en los datos:", np.round(np.quantile(s_datos, [0.9, 0.99]), 3))
+for nombre, x in puntos.items():
+    x = np.array(x, dtype=float)
+    print(f"{nombre:30s} s = {-bosque.score_samples(x[None])[0]:.3f}   d² de Mahalanobis = {x @ S_inv @ x:5.1f}")
+```
+
+El punto $(1, -1)$ está a $d^2 = 41.6$ (el umbral del 99.9 % de una $\chi^2_2$ es 13.8), pero el bosque le da $s = 0.592$, casi lo mismo que a $(2, 2)$, un punto normal de la diagonal ($d^2 = 3.9$, $s = 0.581$), y por debajo del percentil 99 de los propios datos (0.700): si avisas del 1 % más raro, no lo marcas. Cada variable por separado es perfectamente normal en ese punto, y los cortes miran variables por separado. El Isolation Forest extendido (Hariri, Carrasco Kind y Brunner, 2021) corta con hiperplanos de dirección aleatoria para reducir esos artefactos; en esta lección solo está la versión original. El escenario de subespacio del banco de pruebas lo confirma en ocho dimensiones.
+
+## Laboratorio: Isolation Forest y LOF desde cero
+
+Implementa los dos métodos con NumPy y compáralos con scikit-learn en un conjunto con dos grupos de densidad distinta, 12 atípicos globales y un microgrupo de 6 puntos (18 anomalías en 258). Isolation Forest es aleatorio, así que no esperes que las puntuaciones coincidan con las de scikit-learn: la comparación honesta es contra la **variación entre dos semillas** de scikit-learn. Para LOF sí debe haber igualdad.
+
+```python run title="Isolation Forest y LOF desde cero frente a scikit-learn"
+import numpy as np
+from scipy.stats import spearmanr
+from sklearn.ensemble import IsolationForest
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.metrics import average_precision_score
+
+# --- Isolation Forest desde cero ---------------------------------------------------------
+def c_fn(n):
+    return 0.0 if n <= 1 else 2 * (np.log(n - 1) + np.euler_gamma) - 2 * (n - 1) / n
+
+def construir(X, idx, prof, max_prof, rng):
+    """Árbol de aislamiento: corte uniforme en una variable al azar hasta aislar o llegar a max_prof."""
+    if prof >= max_prof or len(idx) <= 1:
+        return ("hoja", len(idx))
+    P = X[idx]
+    lo, hi = P.min(0), P.max(0)
+    cand = np.where(hi > lo)[0]
+    if len(cand) == 0:
+        return ("hoja", len(idx))
+    a = rng.choice(cand)
+    v = rng.uniform(lo[a], hi[a])
+    m = P[:, a] < v
+    return ("nodo", a, v, construir(X, idx[m], prof + 1, max_prof, rng), construir(X, idx[~m], prof + 1, max_prof, rng))
+
+def recorrer(nodo, X, filas, prof, h):
+    """Suma a h[filas] la longitud de camino h(x) = profundidad + c(tamaño de la hoja)."""
+    if len(filas) == 0:
+        return
+    if nodo[0] == "hoja":
+        h[filas] += prof + c_fn(nodo[1])
+        return
+    _, a, v, izq, der = nodo
+    m = X[filas, a] < v
+    recorrer(izq, X, filas[m], prof + 1, h)
+    recorrer(der, X, filas[~m], prof + 1, h)
+
+class BosqueAislamiento:
+    def __init__(self, n_arboles=100, psi=256, seed=0):
+        self.T, self.psi, self.seed = n_arboles, psi, seed
+
+    def fit(self, X):
+        rng = np.random.default_rng(self.seed)
+        self.psi_ = min(self.psi, len(X))
+        max_prof = int(np.ceil(np.log2(self.psi_)))
+        self.arboles = [construir(X, rng.choice(len(X), self.psi_, replace=False), 0, max_prof, rng) for _ in range(self.T)]
+        return self
+
+    def score_samples(self, X):
+        h = np.zeros(len(X))
+        for t in self.arboles:
+            recorrer(t, X, np.arange(len(X)), 0, h)
+        return 2 ** (-(h / self.T) / c_fn(self.psi_))        # s(x) = 2^(-E[h]/c(psi)), mayor = más anómalo
+
+# --- LOF desde cero ----------------------------------------------------------------------
+def lof_scores(X, k):
+    n = len(X)
+    D = np.sqrt(((X[:, None, :] - X[None, :, :]) ** 2).sum(-1))
+    np.fill_diagonal(D, np.inf)                                # un punto no es vecino de sí mismo
+    vec = np.argsort(D, axis=1)[:, :k]                         # N_k(a)
+    filas = np.arange(n)[:, None]
+    kdist = D[np.arange(n), vec[:, -1]]                        # distancia al k-ésimo vecino
+    alcance = np.maximum(kdist[vec], D[filas, vec])            # reach-dist_k(a, b) = max{kdist(b), d(a, b)}
+    lrd = 1.0 / (alcance.mean(axis=1) + 1e-10)                 # densidad de alcanzabilidad local
+    return lrd[vec].mean(axis=1) / lrd                         # media de lrd(b) / lrd(a)
+
+# --- datos: dos grupos de densidad distinta, 12 atípicos globales y un microgrupo de 6 ----
+rng = np.random.default_rng(7)
+X = np.vstack([
+    rng.normal([-1.7, 0.2], 0.28, size=(110, 2)),
+    rng.normal([1.8, 0.4], [1.0, 0.45], size=(130, 2)),
+    rng.uniform([-4.4, -3.2], [4.4, 3.2], size=(12, 2)),
+    rng.normal([0.2, -2.4], 0.07, size=(6, 2)),
+])
+y = np.r_[np.zeros(240), np.ones(18)].astype(bool)
+
+lof_mio = lof_scores(X, 20)
+lof_sk = -LocalOutlierFactor(n_neighbors=20).fit(X).negative_outlier_factor_
+print(f"LOF: máxima diferencia con scikit-learn = {np.abs(lof_mio - lof_sk).max():.1e}")
+
+s_mio = BosqueAislamiento(100, 256, seed=0).fit(X).score_samples(X)
+a = -IsolationForest(n_estimators=100, max_samples=256, random_state=0).fit(X).score_samples(X)
+b = -IsolationForest(n_estimators=100, max_samples=256, random_state=1).fit(X).score_samples(X)
+print(f"Isolation Forest: Spearman tuyo-scikit-learn = {spearmanr(s_mio, a)[0]:.3f}; entre dos semillas de scikit-learn = {spearmanr(a, b)[0]:.3f}")
+print(f"PR-AUC: tuyo {average_precision_score(y, s_mio):.3f}, scikit-learn {average_precision_score(y, a):.3f}; LOF(k=20) {average_precision_score(y, lof_mio):.3f}")
+print("rango de s(x):", round(float(s_mio.min()), 3), "a", round(float(s_mio.max()), 3), "| mediana", round(float(np.median(s_mio)), 3))
+```
+
+Tu LOF y el de scikit-learn coinciden hasta $1.8\cdot10^{-15}$. Tu Isolation Forest y el de scikit-learn tienen una correlación de rangos de Spearman de 0.978, **mayor** que la que hay entre dos semillas distintas de scikit-learn (0.965): tu bosque es indistinguible del de la librería dentro del ruido propio del método. Las PR-AUC son 0.848 (tuyo) y 0.853 (scikit-learn), y la de LOF con $k = 20$, 0.917. Las puntuaciones de Isolation Forest van de 0.373 a 0.785 con mediana 0.431: ninguna se acerca a 1, y más de la mitad de los datos queda por debajo de 0.5 porque, como viste en la celda de $c(n)$, con datos acampanados la longitud media real de camino supera a $c(\psi)$. Por eso el 0.5 no sirve como umbral universal y el umbral se fija por cuantil o por presupuesto.
+
+## Frontera del soporte: One-Class SVM y SVDD
+
+La densidad completa puede ser demasiado pedir. Si solo te interesa decidir **si un punto está dentro de la región donde vive casi todo**, basta estimar esa región, un conjunto de nivel de $p$. Es lo que hace el **One-Class SVM** de Schölkopf, Platt, Shawe-Taylor, Smola y Williamson (2001): separa los datos del **origen** en el espacio de características del núcleo con el hiperplano de mayor margen, dejando que una fracción $\nu$ de los puntos quede del otro lado.
+
+<Definition title="One-Class SVM">
+Sea $\phi$ la aplicación a un espacio de Hilbert con núcleo $k(\vb{x}, \vb{x}') = \inner{\phi(\vb{x})}{\phi(\vb{x}')}$ y $\nu \in (0, 1]$. El <Concept id="m12.one-class-svm">One-Class SVM</Concept> resuelve
+$$
+\min_{\vb{w}, \vb{\xi}, \rho}\ \tfrac12\norm{\vb{w}}^2 + \frac{1}{\nu n}\sum_{i=1}^n \xi_i - \rho
+\quad\text{sujeto a}\quad
+\inner{\vb{w}}{\phi(\vb{x}_i)} \ge \rho - \xi_i,\ \ \xi_i \ge 0 .
+$$
+Su dual es $\min_{\vb{\alpha}} \frac12\sum_{i,j}\alpha_i\alpha_j k(\vb{x}_i, \vb{x}_j)$ con $0 \le \alpha_i \le \frac{1}{\nu n}$ y $\sum_i\alpha_i = 1$ (<Ref to="m11.svm-dual">dualidad de las SVM</Ref>). La **función de decisión** es $f(\vb{x}) = \sum_i\alpha_i k(\vb{x}_i, \vb{x}) - \rho$ y la puntuación, $s = -f$.
+</Definition>
+
+Lo más útil de ese dual es lo que dicen las condiciones de optimalidad (KKT): $\alpha_i = 0$ implica $f(\vb{x}_i) \ge 0$ (dentro); $\alpha_i = \frac{1}{\nu n}$ implica $f(\vb{x}_i) \le 0$ (en la frontera o fuera) y $\xi_i \ge 0$; y $0 < \alpha_i < \frac{1}{\nu n}$ implica $f(\vb{x}_i) = 0$ (sobre la frontera). De ahí sale la propiedad que da sentido al parámetro.
+
+<Theorem title="Propiedad ν">
+Con la solución del One-Class SVM, (a) el número de puntos de entrenamiento con $f(\vb{x}_i) < 0$ es **a lo sumo** $\nu n$, y (b) el número de vectores soporte ($\alpha_i > 0$) es **al menos** $\nu n$.
+</Theorem>
+
+<Proof>
+(a) Si $f(\vb{x}_i) < 0$, la restricción $\inner{\vb{w}}{\phi(\vb{x}_i)} \ge \rho - \xi_i$ obliga a $\xi_i > 0$, y la condición de complementariedad $\alpha_i(\ldots)$ y la de la cota (el multiplicador de $\xi_i \ge 0$ es $\frac{1}{\nu n} - \alpha_i$) dan $\alpha_i = \frac{1}{\nu n}$. Como $\sum_i\alpha_i = 1$, a lo sumo $\nu n$ índices pueden valer $\frac{1}{\nu n}$.
+(b) Cada $\alpha_i$ vale como mucho $\frac{1}{\nu n}$ y suman 1, así que se necesitan al menos $\nu n$ índices con $\alpha_i > 0$. $\blacksquare$
+</Proof>
+
+Con el núcleo RBF, $k(\vb{x}, \vb{x}) = 1$ para todo $\vb{x}$ y el One-Class SVM es equivalente a la **esfera mínima** que encierra los datos en el espacio de características, con una holgura penalizada (SVDD, *support vector data description*, Tax y Duin, 2004). La razón cabe en una línea: como $\norm{\phi(\vb{x})} = 1$, $\norm{\phi(\vb{x}) - \vb{w}}^2 = 1 - 2\inner{\vb{w}}{\phi(\vb{x})} + \norm{\vb{w}}^2$, así que estar del lado bueno del hiperplano, $\inner{\vb{w}}{\phi(\vb{x})} \ge \rho$, equivale a estar dentro de la bola de centro $\vb{w}$ y radio al cuadrado $1 + \norm{\vb{w}}^2 - 2\rho$. Ese es el motivo por el que el detector estima un conjunto de nivel y no una densidad: la frontera depende de los vectores soporte, que son los puntos más extremos, y de $\gamma$ (anchura del núcleo, $k = e^{-\gamma\norm{\vb{x} - \vb{x}'}^2}$), que fija la escala. Comprobemos la propiedad $\nu$ con scikit-learn:
+
+```python run title="La propiedad ν: fuera ≤ ν ≤ vectores soporte"
+import numpy as np
+from sklearn.svm import OneClassSVM
+
+rng = np.random.default_rng(4)
+X = np.vstack([rng.normal(0, 1, size=(300, 2)), rng.normal([3, 3], 0.6, size=(200, 2))])
+n = len(X)
+print("  nu   fracción fuera (f<0)   nu   fracción de vectores soporte")
+for nu in (0.02, 0.05, 0.1, 0.2, 0.4):
+    m = OneClassSVM(kernel="rbf", gamma=0.3, nu=nu, tol=1e-8).fit(X)
+    fuera = (m.decision_function(X) < -1e-6).mean()
+    sv = len(m.support_) / n
+    print(f"{nu:5.2f}   {fuera:8.3f}   <= {nu:4.2f} <=   {sv:8.3f}")
+
+# dual en la normalización de scikit-learn: sum(alfa) = nu n, 0 <= alfa <= 1
+m = OneClassSVM(kernel="rbf", gamma=0.3, nu=0.1, tol=1e-8).fit(X)
+alfa = m.dual_coef_.ravel()
+print("suma de alfa:", round(float(alfa.sum()), 3), "= nu n =", 0.1 * n, "| máximo:", round(float(alfa.max()), 3))
+print("vectores soporte en la cota (alfa = 1):", int((alfa > 1 - 1e-8).sum()), "| libres:", int(((alfa > 1e-8) & (alfa < 1 - 1e-8)).sum()))
+```
+
+En las cinco filas, la fracción de puntos con $f < 0$ es menor o igual que $\nu$ y la de vectores soporte, mayor o igual (con $\nu = 0.1$: 0.082 y 0.114). scikit-learn normaliza el dual con $\sum\alpha_i = \nu n$ y $0 \le \alpha_i \le 1$, que es el mismo problema multiplicado por $\nu n$: la suma de los $\alpha$ da exactamente 50 $= \nu n$ y el máximo es 1. De los 57 vectores soporte, 41 están en la cota (son los que pagan holgura) y 16 son libres (están sobre la frontera).
+
+Dos matices importantes. Primero, **$\nu$ acota la fracción de entrenamiento fuera de la frontera, no la tasa de falsas alarmas futura**, aunque para $n$ grande y bajo condiciones sobre el núcleo y la distribución las fracciones convergen a $\nu$ (Schölkopf y coautores, 2001). Segundo, **el método no es invariante a la escala**: $\gamma$ está en las unidades de los datos. La figura del zoo muestra que con $\gamma$ grande la frontera se pega a cada punto, y con $\gamma$ pequeño se parece a una elipse.
+
+## Error de reconstrucción: PCA y más allá
+
+Hay otra forma de decir «normal»: lo que **se puede reconstruir** con un modelo de baja dimensión. Si los datos normales viven cerca de un subespacio, un punto cuya proyección sobre él pierde mucho está en un sitio que el modelo no explica. Es la <Ref to="m12.pca-reconstruction-view">vista de reconstrucción de PCA</Ref>: el subespacio de dimensión $k$ que minimiza el error cuadrático medio de reconstrucción.
+
+<Definition title="Puntuación por error de reconstrucción">
+Sea $\hat{\vb{\mu}}$ la media y $\hat{\mat{\Sigma}} = \mat{V}\mat{\Lambda}\mat{V}\T$ la covarianza de los datos, con $\mat{V}_k$ las $k$ primeras columnas de $\mat{V}$. La <Concept id="m12.reconstruction-anomaly-score">puntuación por error de reconstrucción</Concept> de $\vb{x}$ es
+$$
+Q_k(\vb{x}) = \norm{(\mat{I} - \mat{V}_k\mat{V}_k\T)(\vb{x} - \hat{\vb{\mu}})}^2 .
+$$
+(En control estadístico de procesos se la llama SPE o estadístico $Q$.) La misma idea vale con cualquier modelo de rango bajo o de reconstrucción: PCA robusta, factorización no negativa o un autoencoder, donde el error de reconstrucción $\norm{\vb{x} - g(f(\vb{x}))}^2$ hace el papel de $Q$.
+</Definition>
+
+¿Qué ve $Q$ que no vea Mahalanobis, y al revés? Hay una descomposición exacta. Con $\vb{y} = \mat{V}\T(\vb{x} - \hat{\vb{\mu}})$ las coordenadas en la base de componentes principales:
+
+$$
+d^2(\vb{x}) = \underbrace{\sum_{j \le k}\frac{y_j^2}{\lambda_j}}_{T^2_k\ \text{(dentro del subespacio)}} + \sum_{j > k}\frac{y_j^2}{\lambda_j},
+\qquad
+Q_k(\vb{x}) = \sum_{j > k} y_j^2 .
+$$
+
+La primera igualdad es la definición de $d^2$ en la base propia; la segunda, que la proyección sobre el complemento ortogonal tiene coordenadas $y_j$ con $j > k$ y la base es ortonormal. Dos lecturas inmediatas:
+
+- $T^2_k$ (el $T^2$ de Hotelling del subespacio) detecta anomalías **dentro** del subespacio: puntos muy lejos a lo largo de las direcciones principales, que $Q$ **no ve** porque su residuo es pequeño.
+- $Q_k$ pesa el residuo con peso uniforme y $d^2$ lo pesa con $1/\lambda_j$. Con $\lambda_j$ muy pequeño (direcciones casi sin varianza), Mahalanobis amplifica enormemente cualquier desviación; $Q$ no. Si los datos tienen mucho ruido isotrópico en esas direcciones, Mahalanobis **diluye** la señal en muchas componentes de ruido, mientras que $Q$ con $k$ bien elegido solo suma el residuo.
+
+Si $\vb{x}$ es gaussiano y la media y la covarianza son las verdaderas, $T^2_k \sim \chi^2_k$ y la parte de residuo de $d^2$ es $\chi^2_{p-k}$, independiente de ella; en cambio, $Q_k = \sum_{j>k}\lambda_j z_j^2$ es una combinación **ponderada** de $\chi^2_1$ y no una $\chi^2$, de modo que su umbral se aproxima (Jackson y Mudholkar, 1979, dan una aproximación clásica) o se calibra empíricamente. En la figura que sigue usamos el umbral de una dimensión, $\lambda_2\,\chi^2_{1,0.975}$, que es exacto para $k = p - 1$.
+
+<Figure title="Dos formas de salirse" interactive caption="140 puntos normales a lo largo de una recta a 30° (desviación 1.6 en ella y 0.25 en la perpendicular) y, si subes $m$, hasta 40 contaminantes (rojo) desplazados 3 unidades en la dirección perpendicular. Arrastra el punto magenta: la recta naranja es el primer componente, la banda rosa es $Q \le \lambda_2\chi^2_{1,0.975}$ y la elipse azul discontinua, $d^2 \le \chi^2_{2,0.975}$. Las lecturas descomponen la posición: $T^2$ (a lo largo), $Q$ (el segmento rosa) y $d^2$. En el estado inicial, el punto a 5.2 unidades sobre la recta tiene $Q \approx 0$ y es marcado solo por la elipse (extremo pero coherente). Con el botón «cerca del centro, fuera de la recta», el punto cae en el centro de la recta y es marcado por la banda pero no por la elipse. Sube $m$ a 10 con PCA clásica: los contaminantes giran el primer componente de 31° a 25° e inflan $\lambda_2$; con $m = 40$, el primer componente está a 2° y la reconstrucción no detecta ningún contaminante. Activa la estimación robusta (MCD) y el componente se queda a 31°: se detectan los 40.">
+  <ReconstructionSplit client:visible />
+</Figure>
+
+La celda siguiente repite la lección en 10 dimensiones, con datos normales en un subespacio de dimensión 3 más ruido de desviación 0.1. Hay dos tipos de anomalías (20 de cada tipo contra 580 normales): **A**, extremos *dentro* del subespacio (escala ×3) y **B**, desviaciones *fuera* del subespacio (ruido de desviación 0.8). Después se contamina el entrenamiento y se compara PCA clásica con PCA calculada con la covarianza MCD.
+
+```python run title="T², Q y Mahalanobis en 10 dimensiones, y la contaminación"
+import numpy as np
+from sklearn.covariance import MinCovDet
+from sklearn.metrics import average_precision_score
+
+rng = np.random.default_rng(3)
+p, k = 10, 3
+A = np.linalg.qr(rng.normal(size=(p, k)))[0] * np.array([3.0, 2.0, 1.5])     # base de un subespacio de dimensión 3
+def normales(n, escala=1.0):
+    return escala * rng.normal(size=(n, k)) @ A.T + 0.1 * rng.normal(size=(n, p))
+
+Xn = normales(600)
+# tipo A: extremos dentro del subespacio; tipo B: fuera del subespacio con amplitud moderada
+Xa = normales(20, escala=3.0)
+ruido = rng.normal(size=(20, p))
+Q0 = np.eye(p) - np.linalg.qr(A)[0] @ np.linalg.qr(A)[0].T                    # proyector sobre el complemento ortogonal
+Xb = normales(20) + 0.8 * ruido @ Q0
+
+def ajusta_pca(X, k):
+    mu = X.mean(0)
+    U, s, Vt = np.linalg.svd(X - mu, full_matrices=False)
+    return mu, Vt, (s ** 2) / len(X)
+
+def puntuaciones(X, mu, Vt, lam, k):
+    Y = (X - mu) @ Vt.T
+    T2 = (Y[:, :k] ** 2 / lam[:k]).sum(1)
+    Q = (Y[:, k:] ** 2).sum(1)
+    d2 = (Y ** 2 / lam).sum(1)
+    return {"T2 (dentro)": T2, "Q (reconstrucción)": Q, "Mahalanobis": d2}
+
+mu, Vt, lam = ajusta_pca(Xn, k)
+print("PR-AUC por tipo de anomalía (580 normales + 20 anomalías):")
+for nombre, Xa_ in (("A: extremo en el subespacio", Xa), ("B: fuera del subespacio", Xb)):
+    Z = np.vstack([normales(580), Xa_])
+    y = np.r_[np.zeros(580), np.ones(20)].astype(bool)
+    sc = puntuaciones(Z, mu, Vt, lam, k)
+    print(f"  {nombre:30s}", {n: round(float(average_precision_score(y, s)), 2) for n, s in sc.items()})
+
+# contaminación: 15 % de los datos de entrenamiento se salen del subespacio en una sola dirección
+u = Q0 @ rng.normal(size=p)
+u /= np.linalg.norm(u)
+Xc = np.vstack([normales(510), normales(90) + 4.0 * rng.normal(size=(90, 1)) * u])
+Z = np.vstack([normales(580), Xb])
+y = np.r_[np.zeros(580), np.ones(20)].astype(bool)
+mu1, Vt1, lam1 = ajusta_pca(Xc, k)
+mcd = MinCovDet(support_fraction=0.8, random_state=0).fit(Xc)
+w, V = np.linalg.eigh(mcd.covariance_)
+w, V = w[::-1], V[:, ::-1]
+for nombre, (m_, V_, l_) in {"PCA clásica": (mu1, Vt1, lam1), "PCA con covarianza MCD": (mcd.location_, V.T, w)}.items():
+    Q = puntuaciones(Z, m_, V_, l_, k)["Q (reconstrucción)"]
+    print(f"con 15 % de contaminación, {nombre:24s}: PR-AUC de Q = {average_precision_score(y, Q):.2f}")
+```
+
+Con anomalías **de tipo A** (extremos dentro del subespacio), $T^2$ obtiene PR-AUC 0.83 y Mahalanobis, 0.71, mientras que $Q$ obtiene **0.04**: no las ve, porque su residuo es el de un dato normal. Con las de **tipo B** (fuera del subespacio), $Q$ y Mahalanobis llegan a 1.00 y $T^2$ se queda en 0.03. Fíjate en que Mahalanobis (0.71) rinde peor que $T^2$ en el tipo A: suma al $T^2$ siete términos de ruido, que añaden varianza a la puntuación. Y la contaminación es letal si no se estima con cuidado: con el 15 % de los datos de entrenamiento desplazados en una dirección fuera del subespacio, PCA clásica **aprende esa dirección como si fuera normal** (PR-AUC de $Q$ = 0.17), mientras que usar la covarianza MCD para obtener la base resuelve el problema (1.00). Es el mismo enmascaramiento de antes, en el lenguaje de la reconstrucción.
+
+La <Ref to="m12.robust-pca">PCA robusta</Ref> de la lección anterior ataca el problema de otra forma: descompone $\mat{X} = \mat{L} + \mat{S}$ con $\mat{L}$ de rango bajo y $\mat{S}$ dispersa, y es $\mat{S}$ quien delata las celdas anómalas, no solo las filas. En el límite no lineal, un **autoencoder** sustituye el subespacio por una variedad aprendida: la puntuación sigue siendo el error de reconstrucción. Conviene saber que un autoencoder con demasiada capacidad aprende a reconstruir también las anomalías (Ruff y coautores, 2021 lo discuten), y que se entrena con los mismos datos contaminados; lo retomarás en el tema de representaciones latentes.
+
+## El zoo de detectores
+
+Ya tienes los ocho detectores. Esta figura los pone sobre una misma nube de 260 puntos con 20 anomalías de cuatro tipos: 12 globales, 2 locales junto al grupo denso, 6 en un microgrupo y, por supuesto, dos grupos normales de densidad distinta. Es el único sitio de la lección donde **ves** el punto ciego de cada uno.
+
+<Figure title="El zoo de detectores" interactive caption="260 puntos (110 en un grupo denso, 130 en uno disperso y alargado, 12 atípicos globales, 2 locales y un microgrupo de 6) y el mapa de puntuaciones del detector elegido: el color es el percentil de la puntuación entre los puntos de entrenamiento y la línea negra, el umbral que marca la fracción de «contaminación asumida». Los puntos marcados llevan anillo continuo; las anomalías que no se detectan, anillo discontinuo. Las lecturas dan la PR-AUC, la ROC-AUC, la precisión en $k = 20$ y cuántas anomalías de cada tipo se detectan. En el estado inicial (LOF con $k = 10$, umbral del 8 %): PR-AUC 0.784, detecta los 2 atípicos locales (que ni Mahalanobis ni la distancia al $k$-ésimo vecino ven) pero ninguno de los 6 del microgrupo. Sube $k$ a 40 y los detecta todos. Con la distancia al $k$-ésimo vecino ocurre al revés: con $k = 10$ detecta el microgrupo y no los locales. Prueba GMM con 4 componentes (uno se queda con el microgrupo), Isolation Forest con $\psi = 64$ frente a 256 y One-Class SVM con $\gamma = 4$.">
+  <DetectorZoo client:visible />
+</Figure>
+
+Lee el resultado como un mapa de riesgos, no como un ranking. **Ningún detector gana en todos los frentes**: LOF con $k$ pequeño ve lo local y no lo colectivo; la distancia a los $k$ vecinos lo contrario; Mahalanobis (clásica o robusta) ve bien lo global siempre que los normales formen **una** nube; Isolation Forest es bueno con pocas variables relevantes pero se confunde con correlaciones; One-Class SVM exige elegir $\gamma$ y $\nu$ con datos de la misma escala; las puntuaciones por densidad piden un único ancho de banda o un $K$ razonable. Es lo que mide el siguiente laboratorio.
+
+## Evaluar un detector de anomalías
+
+La <Concept id="m12.anomaly-evaluation">evaluación de un detector de anomalías</Concept> sin etiquetas es imposible; con etiquetas (las que tengas para validar, aunque no entrenes con ellas) hay que cuidar tres cosas.
+
+**1. La curva ROC puede mentir con prevalencias bajas.** La <Ref to="m11.roc-auc">curva ROC</Ref> representa la tasa de verdaderos positivos (sensibilidad) frente a la de falsos positivos para todos los umbrales; el área bajo ella es la probabilidad de que una anomalía puntúe más alto que un normal. Ambas tasas están **condicionadas a la clase**: no dependen de cuántos normales haya. Pero a ti no te importa la tasa de falsos positivos sino cuántas de las alertas son reales.
+
+<Definition title="Evaluación de detectores de anomalías">
+Con etiquetas $y_i \in \{0, 1\}$ ($1$ = anomalía), puntuación $s$ y prevalencia $\pi = \Pr(Y = 1)$:
+
+- La **precisión** y la **sensibilidad** (*recall*) en el umbral $\tau$ son $P(\tau) = \Pr(Y = 1 \given s \ge \tau)$ y $R(\tau) = \Pr(s \ge \tau \given Y = 1)$. La <Ref to="m11.precision-recall-curve">curva PR</Ref> las representa para todos los umbrales; su área se estima con la **precisión media** (*average precision*) $\mathrm{AP} = \sum_m (R_m - R_{m-1})P_m$ sobre los umbrales que dan un valor distinto.
+- La **precisión en $k$** es la fracción de anomalías entre las $k$ puntuaciones más altas; con $k$ igual al presupuesto de alertas que el equipo puede revisar, es la métrica operativa. Con $k$ igual al número de anomalías, coincide con la sensibilidad en $k$.
+- El **presupuesto de alertas** es el número $k$ de casos que el equipo puede investigar; evaluar con la precisión en $k$ responde a «de lo que me llega, ¿cuánto vale la pena?».
+</Definition>
+
+<Theorem title="Teorema de Bayes para alertas">
+Sea $\mathrm{TPR} = \Pr(A \given Y = 1)$ la sensibilidad y $\mathrm{FPR} = \Pr(A \given Y = 0)$ la tasa de falsos positivos del detector, con $A$ el suceso «hay alerta». La precisión es
+$$
+\Pr(Y = 1 \given A) = \frac{\pi\,\mathrm{TPR}}{\pi\,\mathrm{TPR} + (1 - \pi)\,\mathrm{FPR}} .
+$$
+</Theorem>
+
+Es el <Ref to="m04.bayes-theorem">teorema de Bayes</Ref> con una partición en dos casos. Dos consecuencias: la **ROC no depende de $\pi$** (porque TPR y FPR no) y la **precisión sí**. El área bajo la curva PR hereda esa dependencia. El caso típico es el de detectores «buenos» con prevalencias minúsculas. Con TPR = 0.99 y FPR = 0.01 (sensibilidad y especificidad del 99 %), una prevalencia $\pi = 10^{-4}$ da precisión $\frac{0.99\cdot10^{-4}}{0.99\cdot10^{-4} + 0.9999\cdot 0.01} \approx 0.0098$: **una alerta de cada cien es real**. La celda simula un detector binormal así (puntuaciones $\Normal(0,1)$ en normales y $\Normal(d, 1)$ en anomalías, con $d = 2\,z_{0.99}$) con 500 000 puntos:
+
+```python run title="La misma ROC con cuatro prevalencias"
+import numpy as np
+from scipy.stats import norm
+from sklearn.metrics import average_precision_score, roc_auc_score
+
+# detector binormal: puntuación N(0, 1) en normales y N(d, 1) en anomalías, con d tal que sensibilidad y
+# especificidad valen 0.99 en el umbral d / 2
+d = 2 * norm.ppf(0.99)
+tau = d / 2
+tpr, fpr = norm.sf(tau - d), norm.sf(tau)
+print(f"d = {d:.3f}; TPR = {tpr:.3f}; FPR = {fpr:.3f}; ROC-AUC teórica = {norm.cdf(d / np.sqrt(2)):.4f}")
+
+rng = np.random.default_rng(0)
+N = 500_000
+print("  prevalencia   anomalías   ROC-AUC    PR-AUC   precisión en tau (simulada / Bayes)   precisión en k")
+for pi in (0.1, 0.01, 0.001, 0.0001):
+    m = int(round(N * pi))
+    s = np.r_[rng.normal(0, 1, N - m), rng.normal(d, 1, m)]
+    y = np.r_[np.zeros(N - m), np.ones(m)].astype(bool)
+    alerta = s > tau
+    prec = (alerta & y).sum() / alerta.sum()
+    bayes = pi * tpr / (pi * tpr + (1 - pi) * fpr)
+    top = np.argsort(-s)[:m]
+    print(f"{pi:12.4f} {m:10d}   {roc_auc_score(y, s):.4f}   {average_precision_score(y, s):.4f}   {prec:.4f} / {bayes:.4f}"
+          f"                    {y[top].mean():.3f}")
+```
+
+La ROC-AUC no se mueve (0.9994 a 0.9998 en las cuatro prevalencias; la teórica es 0.9995), pero la precisión en el umbral de trabajo cae de 0.916 con $\pi = 0.1$ a 0.497, 0.0895 y **0.0098** con $\pi = 10^{-4}$, la fórmula de Bayes con tres cifras. La PR-AUC baja de 0.9965 a 0.8009 (con solo 50 anomalías en el último caso, es una estimación ruidosa: el valor teórico, que calcula la figura de más abajo, es 0.787) y la precisión en $k$ de 0.973 a 0.760. Un matiz que la figura siguiente deja ver: el detector no es malo, sino que **ese punto de trabajo** es inútil con esa prevalencia. Si subes el umbral, la curva PR muestra que hay puntos de operación con precisión mucho mayor y menor sensibilidad. La falacia de la tasa base no está en el detector sino en leer «99 % y 99 %» sin la prevalencia.
+
+<Figure title="La falacia de la tasa base" interactive caption="Un detector binormal: puntuación $\Normal(0, 1)$ en normales y $\Normal(d, 1)$ en anomalías. Con $d = 4.65$ y el punto de trabajo en sensibilidad 99 %, la especificidad es 99 %. Panel izquierdo: la curva ROC, que no depende de la prevalencia. Centro: la curva PR, que sí; la línea discontinua es el nivel del azar, $\pi$. Derecha: 400 alertas con las reales en rojo, en la proporción que da el teorema de Bayes. En el estado inicial, $\pi = 1\,\%$ y la mitad de las alertas son reales. Baja el deslizador de prevalencia hasta 0.01 % (o pulsa «Prevalencia 1 de 10 000»): la ROC no se mueve, el punto de trabajo se hunde hasta una precisión de 0.98 %, y por cada alerta real el analista recibe unas 100 falsas. La PR-AUC baja menos que la precisión del punto porque otros umbrales sí funcionan. Baja $d$ a 2: ahora el detector es mediocre y la PR-AUC también se hunde. El panel de lecturas da el número de alertas y de reales por cada 100 000 eventos y las falsas alarmas por cada alerta real.">
+  <BaseRateAlerts client:visible />
+</Figure>
+
+### Falacia de la tasa base y deriva de los datos
+
+Axelsson (2000) llevó este argumento a la detección de intrusiones: con las prevalencias realistas de ataques en el tráfico, **el factor que limita al sistema no es detectar los ataques sino suprimir las falsas alarmas**; para que una alerta valga la pena haría falta una tasa de falsos positivos de órdenes de magnitud menor que la que se consigue. Fíjate en lo que implica para el diseño: más sensibilidad no arregla nada (sube el numerador y casi no toca el denominador); lo que cambia el resultado es **bajar el FPR**, es decir, añadir contexto, agregar alertas por entidad o por incidente, o usar la puntuación para **priorizar** (precisión en $k$) en lugar de para decidir.
+
+Hay otras dos trampas. La primera es la **deriva**: el umbral que ajustaste con datos de enero deja de significar lo mismo en junio, porque cambia la distribución de lo normal (la temporada, el producto, el comportamiento de los usuarios). La consecuencia habitual es una avalancha de alertas, y la respuesta es vigilar la distribución de las puntuaciones (su mediana y sus cuantiles altos) y reentrenar con ventanas recientes, con cuidado de no incluir los incidentes. La segunda es el **atacante adaptativo**: un detector de anomalías caracteriza lo habitual, y quien ataca puede aprender lo habitual y parecerse a ello; en seguridad, anomalía estadística no es lo mismo que ataque (<Ref to="m30-l06">detección fuera de distribución</Ref> y <Ref to="m30-l27">envenenamiento de datos</Ref>).
+
+Por último, el problema de la **validación**. Campos, Zimek, Sander y coautores (2016) estudian cómo se evalúan los detectores no supervisados y por qué las conclusiones dependen de los conjuntos de datos y de cómo se convierten en problemas de anomalías (por ejemplo, submuestreando una clase de un problema de clasificación): una anomalía que se define como «una clase poco frecuente» no es necesariamente una anomalía en el sentido geométrico. Lo mismo ocurre en el siguiente laboratorio, que mide ocho detectores en datos sintéticos con los cuatro tipos de anomalía y en dígitos manuscritos con una clase en el papel de anomalía.
+
+## Laboratorio: un banco de pruebas de ocho detectores
+
+El banco usa los ocho detectores de la lección con hiperparámetros por defecto, **sin tunear** (con datos estandarizados): Mahalanobis, MCD, GMM de 3 componentes, KDE con la regla de Scott, distancia al décimo vecino, LOF con $k = 20$, Isolation Forest de 100 árboles y One-Class SVM con $\gamma$ `scale` y $\nu = 0.05$. Hay cuatro escenarios sintéticos de 300 puntos con un 5 % de anomalías (anomalías **globales** dispersas, **locales** junto a un grupo denso, **agrupadas** en un microgrupo de 15 puntos y en un **subespacio**: datos normales en un plano de $\R^8$ y anomalías que rompen la correlación) y un escenario de dígitos (`load_digits`, reducidos a 10 componentes con PCA sin etiquetas) donde una clase hace de anomalía (15 de 300), con tres clases distintas en ese papel. Cada escenario sintético se repite con tres semillas y cada clase de dígitos, con dos.
+
+```python run title="Banco de pruebas: definiciones"
+import time
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+from sklearn.covariance import EmpiricalCovariance, MinCovDet
+from sklearn.mixture import GaussianMixture
+from sklearn.neighbors import KernelDensity, NearestNeighbors, LocalOutlierFactor
+from sklearn.ensemble import IsolationForest
+from sklearn.svm import OneClassSVM
+from sklearn.metrics import average_precision_score
+
+def escenario(nombre, rng, n=300, contam=0.05):
+    """Devuelve (X, y) con y = True en las anomalías. Cuatro tipos de anomalía."""
+    m = max(2, int(round(contam * n)))
+    n0 = n - m
+    if nombre == "globales":              # dos grupos y atípicos dispersos por todo el recuadro
+        N = np.vstack([rng.normal([-2, 0], 0.7, size=(n0 // 2, 2)), rng.normal([2, 0], 0.7, size=(n0 - n0 // 2, 2))])
+        A = rng.uniform([-6, -5], [6, 5], size=(m, 2))
+    elif nombre == "locales":             # grupo denso y grupo disperso; anomalías en un anillo junto al denso
+        N = np.vstack([rng.normal([0, 0], 0.25, size=(n0 // 2, 2)), rng.normal([6, 0], 1.5, size=(n0 - n0 // 2, 2))])
+        ang = rng.uniform(0, 2 * np.pi, m)
+        A = np.c_[1.3 * np.cos(ang), 1.3 * np.sin(ang)] + rng.normal(0, 0.1, size=(m, 2))
+    elif nombre == "agrupadas":           # las anomalías forman un grupo pequeño y compacto
+        N = rng.normal(0, 1, size=(n0, 2))
+        A = rng.normal([3.5, 0], 0.15, size=(m, 2))
+    else:                                 # "subespacio": normales sobre un plano de R^8; anomalías con ruido fuera de él
+        B = np.linalg.qr(rng.normal(size=(8, 2)))[0]
+        N = rng.normal(size=(n0, 2)) @ (B * [2.0, 1.5]).T + 0.1 * rng.normal(size=(n0, 8))
+        A = rng.normal(size=(m, 2)) @ (B * [2.0, 1.5]).T + 0.1 * rng.normal(size=(m, 8)) + 0.7 * rng.normal(size=(m, 8))
+    return np.vstack([N, A]), np.r_[np.zeros(n0), np.ones(m)].astype(bool)
+
+def detectores(X, seed):
+    """Ocho puntuaciones (mayor = más anómalo) con hiperparámetros por defecto, sin tunear, sobre datos estandarizados."""
+    Z = StandardScaler().fit_transform(X)
+    n, d = Z.shape
+    out = {}
+    out["Mahalanobis"] = EmpiricalCovariance().fit(Z).mahalanobis(Z)
+    out["MCD"] = MinCovDet(random_state=seed).fit(Z).mahalanobis(Z)
+    out["GMM"] = -GaussianMixture(3, reg_covar=1e-3, random_state=seed).fit(Z).score_samples(Z)
+    out["KDE"] = -KernelDensity(bandwidth=n ** (-1 / (d + 4))).fit(Z).score_samples(Z)      # regla de Scott
+    out["k-NN"] = NearestNeighbors(n_neighbors=11).fit(Z).kneighbors(Z)[0][:, 10]
+    out["LOF"] = -LocalOutlierFactor(n_neighbors=20).fit(Z).negative_outlier_factor_
+    out["IForest"] = -IsolationForest(n_estimators=100, random_state=seed).fit(Z).score_samples(Z)
+    out["OCSVM"] = -OneClassSVM(gamma="scale", nu=0.05).fit(Z).decision_function(Z)
+    return out
+
+def evalua(X, y, seed):
+    k = int(y.sum())
+    r = {}
+    for nombre, s in detectores(X, seed).items():
+        top = np.argsort(-s)[:k]
+        r[nombre] = (average_precision_score(y, s), y[top].mean())      # PR-AUC y precisión en k
+    return r
+
+resultados = {}                     # (conjunto, repetición) -> {detector: (PR-AUC, precisión en k)}
+t0 = time.time()
+for nombre in ("globales", "locales"):
+    for rep in range(3):
+        X, y = escenario(nombre, np.random.default_rng(100 + rep))
+        resultados[(nombre, rep)] = evalua(X, y, rep)
+print(f"{len(resultados)} conjuntos evaluados en {time.time() - t0:.1f} s")
+```
+
+```python run title="Banco de pruebas: agrupadas"
+t0 = time.time()
+for rep in range(3):
+    X, y = escenario("agrupadas", np.random.default_rng(100 + rep))
+    resultados[("agrupadas", rep)] = evalua(X, y, rep)
+print(f"{len(resultados)} conjuntos evaluados en {time.time() - t0:.1f} s")
+```
+
+```python run title="Banco de pruebas: subespacio"
+t0 = time.time()
+for rep in range(3):
+    X, y = escenario("subespacio", np.random.default_rng(100 + rep))
+    resultados[("subespacio", rep)] = evalua(X, y, rep)
+print(f"{len(resultados)} conjuntos evaluados en {time.time() - t0:.1f} s")
+```
+
+```python run title="Banco de pruebas: dígitos con una clase como anomalía"
+from sklearn.datasets import load_digits
+from sklearn.decomposition import PCA
+
+dig = load_digits()
+t0 = time.time()
+for clase in (0, 4, 7):                         # cada clase hace de anomalía una vez (5 %); el resto son las normales
+    for rep in range(2):
+        rng = np.random.default_rng(200 + 10 * clase + rep)
+        i_a = rng.choice(np.where(dig.target == clase)[0], 15, replace=False)
+        i_n = rng.choice(np.where(dig.target != clase)[0], 285, replace=False)
+        X = PCA(10, random_state=0).fit_transform(dig.data[np.r_[i_n, i_a]])        # sin etiquetas
+        y = np.r_[np.zeros(285), np.ones(15)].astype(bool)
+        resultados[(f"dígito {clase}", rep)] = evalua(X, y, rep)
+print(f"{len(resultados)} conjuntos evaluados en {time.time() - t0:.1f} s")
+```
+
+```python run title="Banco de pruebas: resultados y comparación estadística"
+import pandas as pd
+from scipy import stats
+
+nombres = list(next(iter(resultados.values())).keys())
+conjuntos = sorted({c for c, _ in resultados})
+def media(i):
+    return pd.DataFrame({d: {c: np.mean([resultados[(c, r)][d][i] for (cc, r) in resultados if cc == c]) for c in conjuntos} for d in nombres})
+print("PR-AUC media:")
+print(media(0).round(2).to_string())
+print("\nprecisión en k (k = número de anomalías, 15 de 300):")
+print(media(1).round(2).to_string())
+
+# un bloque por (conjunto, repetición): 18 bloques, 8 detectores; rangos de PR-AUC (1 = el mejor)
+AP = np.array([[resultados[b][d][0] for d in nombres] for b in resultados])
+rangos = np.apply_along_axis(lambda f: stats.rankdata(-f), 1, AP)
+print("\nrango medio de PR-AUC (menor es mejor):", {d: round(float(r), 2) for d, r in zip(nombres, rangos.mean(0))})
+chi, p = stats.friedmanchisquare(*AP.T)
+print(f"Friedman: chi2 = {chi:.1f}, p = {p:.2g} sobre {len(AP)} bloques")
+mejor = nombres[int(np.argmin(rangos.mean(0)))]
+for d in nombres:
+    if d != mejor:
+        w = stats.wilcoxon(AP[:, nombres.index(mejor)], AP[:, nombres.index(d)])
+        print(f"  {mejor} frente a {d:12s}: diferencia media de PR-AUC {np.mean(AP[:, nombres.index(mejor)] - AP[:, nombres.index(d)]):+.3f}, Wilcoxon p = {w.pvalue:.3f}")
+```
+
+```python run title="Banco de pruebas: sensibilidad a la contaminación"
+# el mismo detector sobre datos con 2 %, 10 % y 20 % de anomalías
+t0 = time.time()
+sens = {}
+for contam in (0.02, 0.10, 0.20):
+    for nombre in ("globales", "agrupadas"):
+        X, y = escenario(nombre, np.random.default_rng(300), contam=contam)
+        sens[(contam, nombre)] = evalua(X, y, 0)
+print(f"{time.time() - t0:.1f} s")
+for nombre in ("globales", "agrupadas"):
+    print(f"\nPR-AUC en '{nombre}':")
+    print(pd.DataFrame({c: {d: v[0] for d, v in sens[(c, nombre)].items()} for c in (0.02, 0.10, 0.20)}).round(2).T.to_string())
+```
+
+La primera tabla da la PR-AUC media de cada detector en cada conjunto; la segunda, la precisión en $k$ con $k = 15$, el número de anomalías: de las 15 alertas que revisaría un analista, ¿cuántas son reales? Lo primero que se ve es que **cada escenario tiene un ganador distinto**:
+
+- En **globales**, siete de los ocho detectores quedan entre 0.80 y 0.88 (GMM e Isolation Forest, 0.88); One-Class SVM, con $\nu = 0.05$ y $\gamma$ por defecto, se queda en 0.67.
+- En **locales**, solo LOF (0.84) y, a distancia, GMM (0.50) ven las anomalías junto al grupo denso; Mahalanobis (0.06), MCD (0.05), KDE (0.08) y la distancia al décimo vecino (0.12) apenas superan el azar (la prevalencia es 0.05).
+- En **agrupadas**, el microgrupo de 15 puntos solo lo ve bien el MCD (0.94), y Mahalanobis clásica en parte (0.62); los otros seis se quedan entre 0.03 y 0.24: para los métodos de vecinos y de densidad el microgrupo es un vecindario normal, y la distancia al décimo vecino, con $k = 10$ menor que el microgrupo, es el peor (0.03).
+- En **subespacio**, Mahalanobis y MCD alcanzan 1.00; LOF, 0.86; KDE y GMM, alrededor de 0.80; la distancia a los vecinos, 0.61; One-Class SVM, 0.49; e Isolation Forest, **0.27**, la más baja: los cortes por variable no ven una correlación rota.
+- En los **dígitos**, ninguno pasa de 0.45: una clase de dígitos no es una anomalía geométrica (un 7 es una nube tan densa como las demás) y los detectores de esta lección ven poco. MCD es el mejor en dos de las tres clases (0.33 con la clase 0, 0.45 con la 7) y LOF en la clase 4 (0.20), pero con diferencias pequeñas.
+
+La precisión en $k$ cuenta la misma historia en el idioma del analista, y la hace más cruda. En *locales*, LOF entrega 0.87 (unas 13 de 15 alertas reales) y Mahalanobis y MCD, 0.00: todas sus 15 alertas son normales. En *agrupadas*, MCD entrega 0.93 y KDE, LOF y la distancia a los vecinos, 0.00. Una PR-AUC de 0.14 (LOF en *agrupadas*) suena a «algo ve»; una precisión en $k$ de 0 dice que el analista no recibiría ni una anomalía en su lista.
+
+Con 18 bloques (conjunto y repetición), el test de Friedman rechaza que los ocho detectores sean equivalentes ($\chi^2 = 30.4$, $p = 7.9\cdot10^{-5}$). Los rangos medios (menor es mejor) son 3.25 (Mahalanobis), 3.39 (LOF), 3.42 (MCD), 4.0 (GMM), 4.5 (Isolation Forest), 5.44 (KDE), 5.5 (distancia al décimo vecino) y 6.5 (One-Class SVM). Pero los cuatro primeros no se distinguen entre sí: frente a Mahalanobis, el test de Wilcoxon da $p = 0.121$ con MCD, 0.468 con LOF y 0.227 con GMM, e incluso con Isolation Forest la diferencia no es clara (0.090); solo KDE (0.002), la distancia a los vecinos (0.016) y One-Class SVM (0.001) quedan claramente por detrás (sin corregir por comparaciones múltiples, y con bloques que no son independientes porque cada conjunto se repite). Fíjate además en que el «mejor» depende del resumen: Mahalanobis tiene el mejor rango medio, pero MCD tiene una PR-AUC media 0.093 mayor, porque cuando gana (agrupadas, dígitos 0 y 7) gana por mucho. Léelo con prudencia: **el orden depende de la mezcla de escenarios** (aquí hay tres con estructura gaussiana por grupos, donde las elipses se defienden bien) y no es una clasificación universal.
+
+Es lo mismo que encuentran estudios mucho más amplios. ADBench (Han y coautores, 2022) compara 30 algoritmos en 57 conjuntos de datos y concluye que ninguno de los no supervisados es estadísticamente mejor que los demás, y que el rendimiento depende sobre todo de que los supuestos del detector encajen con el tipo de anomalía: en sus anomalías sintéticas, LOF es el mejor con las locales y la distancia a los $k$ vecinos con las globales y las de dependencia. Con las agrupadas su mejor método no supervisado es One-Class SVM, no MCD como aquí: la conclusión que se traslada de un banco a otro es la dependencia del tipo de anomalía y de los hiperparámetros, no un orden concreto.
+
+La última tabla cambia la contaminación (con el mismo conjunto de detectores). Ojo con comparar PR-AUC entre filas: la PR-AUC de un detector que puntúa al azar es la prevalencia, así que sube con la contaminación solo por eso. Lo que cuenta es el movimiento **relativo**:
+
+- En *globales*, casi todos mejoran al aumentar la contaminación (Mahalanobis, de 0.78 a 0.91): con más anomalías, la PR-AUC de referencia sube. One-Class SVM es la excepción: de 0.79 a 0.38, porque con $\nu = 0.05$ fijo la frontera puede dejar fuera como mucho el 5 % de los puntos y, con un 20 % de anomalías, tiene que encerrar a muchas de ellas junto con los normales.
+- En *agrupadas*, MCD se mantiene entre 0.86 y 0.99 incluso con el 20 % de anomalías (menos del 50 % que tolera), mientras que GMM cae de 0.30 a 0.06 y 0.11 (con tres componentes, uno puede ajustarse al microgrupo, como en el zoo), y la distancia al décimo vecino, de 0.50 a 0.05: al crecer la contaminación el microgrupo supera a $k$ y deja de ser raro para sus propios vecinos.
+
+El mensaje práctico para elegir un detector: define primero qué tipo de anomalía buscas (global, local, colectiva, en el subespacio de correlaciones), prueba dos o tres detectores de **familias distintas** sobre una muestra etiquetada, aunque sea pequeña, y mira la PR-AUC y la precisión en $k$ con distintos niveles de contaminación; y si las anomalías que te importan son de varios tipos, considera combinar puntuaciones de familias distintas por rangos (por ejemplo, la media de los rangos de LOF y de MCD): un punto que cualquiera de los dos pone muy arriba sube en la combinación, a cambio de heredar también parte de las falsas alarmas de cada uno. Valídalo con las mismas métricas antes de fiarte.
+
+
+## Errores típicos
+
+<Warning title="Tomar la contaminación como un umbral sabio">
+El parámetro `contamination` de `IsolationForest`, `LocalOutlierFactor` o `OneClassSVM` (en este último es $\nu$) fija **cuántos puntos se marcan**, no cuántos son anomalías. Si lo pones al 1 % y el 5 % son anomalías, se escapa como mínimo el 80 % de ellas, aunque la puntuación fuera perfecta; si lo pones al 10 % y solo el 1 % lo son, como mínimo el 90 % de las alertas son falsas. Trátalo como la decisión operativa que es (el presupuesto de alertas) y usa la puntuación, que no depende de él, para evaluar.
+</Warning>
+
+<Warning title="Evaluar con ROC-AUC con prevalencias minúsculas">
+Un ROC-AUC de 0.99 es compatible con una precisión de 1 % en el punto de trabajo. Con prevalencias de $10^{-3}$ o menores, mira la PR-AUC, la precisión en $k$ para el $k$ que puedas revisar y el número de alertas falsas por cada real; y recuerda que un detector con muy pocas anomalías de validación da PR-AUC con mucho ruido.
+</Warning>
+
+<Warning title="Entrenar con datos contaminados sin declararlo">
+El modelo aprende lo que ve. Un MCD con $h$ cerca de $n$, una PCA clásica o una mezcla con demasiados componentes absorben las anomalías como si fueran normales (en la celda de reconstrucción, la PR-AUC de $Q$ pasa de 1.00 a 0.17). Estima la contaminación con una muestra revisada, limpia el entrenamiento con un primer detector robusto y declara la fracción que supones.
+</Warning>
+
+<Warning title="No escalar las variables">
+Isolation Forest es invariante a reescalar cada variable por separado (cada corte es por variable y uniforme en el rango de esa variable, así que una transformación $x_q \mapsto a x_q + b$ con $a > 0$ solo traslada y estira los cortes), aunque no a rotaciones; LOF, la distancia al $k$-ésimo vecino y One-Class SVM mezclan las variables en una distancia euclídea y la variable de mayor escala domina. En el banco, todos reciben datos estandarizados. Mahalanobis y MCD dan las mismas distancias tras cualquier transformación afín invertible, así que no lo necesitan.
+</Warning>
+
+<Warning title="Confundir anomalía estadística con ataque">
+Un detector marca lo que se aparta del comportamiento habitual. Un cambio legítimo (una campaña, un nuevo cliente) se aparta; un atacante que ha estudiado lo habitual intenta no hacerlo. La puntuación alta es un motivo para investigar, no un veredicto; y con una prevalencia pequeña, casi todo lo que marca es normal (falacia de la tasa base).
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="mahalanobis-chi2" title="Un umbral con tasa de falsos positivos controlada" difficulty={2} statement="Sea $X \sim \Normal(\vb{\mu}, \mat{\Sigma})$ en $\R^p$ con $\mat{\Sigma}$ definida positiva. Entonces $d^2(X) = (X - \vb{\mu})\T\mat{\Sigma}\inv(X - \vb{\mu}) \sim \chi^2_p$, y el detector «avisa si $d^2 > \chi^2_{p,1-\alpha}$» tiene tasa de falsos positivos $\alpha$ sobre datos normales." setup="Suponemos $\vb{\mu}$ y $\mat{\Sigma}$ conocidos. Recuerda que $\chi^2_p$ es la distribución de la suma de los cuadrados de $p$ normales estándar independientes." steps={[
+  { prompt: "¿Qué transformación lleva $X$ a un vector estándar?", options: [String.raw`$\vb{Z} = \mat{\Sigma}\inv(X - \vb{\mu})$, porque así se cancela la covarianza.`, String.raw`$\vb{Z} = \mat{\Sigma}^{-1/2}(X - \vb{\mu})$, que existe porque $\mat{\Sigma} = \mat{U}\mat{\Lambda}\mat{U}\T$ con $\mat{\Lambda}$ de entradas positivas.`, String.raw`$\vb{Z} = (X - \vb{\mu})/\tr\mat{\Sigma}$, porque normaliza la escala global.`], answer: 1, optionNotes: [String.raw`$\Cov(\mat{\Sigma}\inv(X - \vb{\mu})) = \mat{\Sigma}\inv\mat{\Sigma}\mat{\Sigma}\inv = \mat{\Sigma}\inv$, que no es la identidad salvo que $\mat{\Sigma} = \mat{I}$: hay que aplicar solo la **raíz** de la inversa.`, String.raw`Correcto: la definición positiva garantiza $\mat{\Lambda}^{-1/2}$ y, con ella, la raíz simétrica $\mat{\Sigma}^{-1/2} = \mat{U}\mat{\Lambda}^{-1/2}\mat{U}\T$.`, String.raw`Dividir por un escalar no decorrelaciona las componentes: la covarianza resultante es $\mat{\Sigma}/(\tr\mat{\Sigma})^2$, que en general no es $\mat{I}$.`] },
+  { prompt: String.raw`¿Cuál es la distribución de $\vb{Z}$?`, options: [String.raw`$\Normal(\vb{0}, \mat{I}_p)$: es una transformación lineal de un gaussiano, y $\Cov(\vb{Z}) = \mat{\Sigma}^{-1/2}\mat{\Sigma}\mat{\Sigma}^{-1/2} = \mat{I}_p$.`, String.raw`$\Normal(\vb{0}, \mat{\Sigma}\inv)$, porque $\vb{Z}$ lleva una $\mat{\Sigma}\inv$.`, String.raw`Solo sabemos que sus componentes son incorreladas; para que sean independientes habría que añadir una hipótesis más.`], answer: 0, optionNotes: [String.raw`Correcto. Aquí usamos que **toda** transformación afín de un vector gaussiano es gaussiana; la media es $\mat{\Sigma}^{-1/2}\E[X - \vb{\mu}] = \vb{0}$.`, String.raw`La covarianza de $\mat{A}X$ es $\mat{A}\mat{\Sigma}\mat{A}\T$; con $\mat{A} = \mat{\Sigma}^{-1/2}$ da $\mat{I}$, no $\mat{\Sigma}\inv$.`, String.raw`En un vector gaussiano, **incorrelación sí implica independencia**: es una propiedad exclusiva de esta familia. No hace falta ninguna hipótesis más.`] },
+  { prompt: String.raw`¿Por qué $d^2 \sim \chi^2_p$?`, options: [String.raw`Porque $d^2 = \norm{\vb{Z}}_1^2$ y el cuadrado de una norma $1$ es $\chi^2$.`, String.raw`Porque $\E[d^2] = p$ y una variable positiva con esa media es $\chi^2_p$.`, String.raw`Porque $d^2 = \vb{Z}\T\vb{Z} = \sum_{i=1}^p Z_i^2$ con $Z_i$ normales estándar independientes, que es la definición de $\chi^2_p$.`], answer: 2, optionNotes: [String.raw`$d^2 = \vb{Z}\T\vb{Z}$ es el cuadrado de la norma **euclídea**, $\norm{\vb{Z}}_2^2 = \sum Z_i^2$, no el de la norma $\ell_1$.`, String.raw`Tener media $p$ no determina la distribución: hay infinitas variables positivas con $\E = p$.`, String.raw`Correcto: es literalmente la definición, y no hace falta integrar nada.`] },
+  { prompt: String.raw`¿Qué umbral da tasa de falsos positivos $\alpha$?`, options: [String.raw`$\tau = \chi^2_{p,\alpha}$, el cuantil de orden $\alpha$.`, String.raw`$\tau = \chi^2_{p,1-\alpha}$, el cuantil de orden $1 - \alpha$, porque $\Pr(d^2 > \tau) = 1 - F_{\chi^2_p}(\tau)$ y esto debe valer $\alpha$.`, String.raw`$\tau = p + \alpha$, porque la media de $d^2$ es $p$.`], answer: 1, optionNotes: [String.raw`El cuantil de orden $\alpha$ deja a su derecha una probabilidad $1 - \alpha$, no $\alpha$: para $\alpha = 0.01$ avisarías del 99 % de los datos.`, String.raw`Correcto. Con parámetros **estimados**, la tasa real es mayor que $\alpha$ con $n$ pequeño, como mostró la celda ($0.0531$ con $n = 30$ y $p = 5$).`, String.raw`Ese umbral no tiene relación con $\alpha$ ni con la cola de la distribución.`] }
+]} conclusion="Por tanto, $d^2 \sim \chi^2_p$ bajo normalidad con parámetros conocidos, y el umbral $\chi^2_{p,1-\alpha}$ controla exactamente la tasa de falsos positivos. Con parámetros estimados, el resultado es aproximado y optimista con $n$ pequeño." />
+
+<NumericExercise id="puntuacion-iforest" title="Puntuación de Isolation Forest" difficulty={1} question="Un Isolation Forest usa submuestras de $\psi = 256$ puntos, para las que $c(256) \approx 10.25$. Un punto tiene una longitud media de camino $\E[h(\vb{x})] = 5$ en los árboles. ¿Cuánto vale su puntuación $s = 2^{-\E[h]/c(\psi)}$?" answer={0.713} rtol={0.01} hints={[String.raw`El exponente es $-5/10.25$; calcula primero ese cociente.`, String.raw`La base es 2, no $e$.`]} solution="El exponente vale $-5/10.25 \approx -0.488$ y $2^{-0.488} \approx 0.713$. Como $s > 0.5$, el punto se aísla antes que uno típico, pero no por mucho: se necesita $\E[h]$ mucho menor que $c(\psi)$ para acercarse a 1. Con $\E[h] = 2$, $s = 0.87$; con $\E[h] = c(\psi)$, $s = 0.5$." commonMistakes={{ "0.4878": String.raw`Es el exponente $E[h]/c(\psi)$: falta aplicar $2^{-x}$.`, "0.287": String.raw`Es $1 - s$: la puntuación es $2^{-E[h]/c}$, no su complementario.`, "0.614": String.raw`Has usado la base $e$ en lugar de 2: $e^{-0.488} = 0.614$.`, "1.402": String.raw`Has puesto el exponente con signo positivo: $2^{+0.488}$. A más aislamiento (menor $E[h]$), mayor $s$, pero siempre acotado por 1.` }} />
+
+<Quiz id="lof-vs-kdist" title="Un atípico junto a un grupo denso" difficulty={2} question="Hay un grupo compacto, cuyos puntos distan entre sí unas décimas, y otro disperso, cuyos puntos distan entre sí unas unidades. Un punto está a poca distancia del compacto (a unas 6 veces su dispersión) pero esa distancia es menor que la de los puntos del disperso a sus vecinos. ¿Por qué LOF lo detecta y la distancia al $k$-ésimo vecino no?" options={[String.raw`Porque LOF usa más vecinos que la distancia al $k$-ésimo vecino, así que ve más contexto.`, String.raw`Porque LOF divide cada distancia por la desviación típica global de los datos.`, String.raw`Porque LOF es un cociente de densidades locales: la densidad del punto (inversa de su distancia de alcanzabilidad, de unas décimas) se compara con la de sus vecinos del grupo compacto, mucho mayor, y el cociente es grande aunque la distancia absoluta sea menor que las del grupo disperso.`, String.raw`Porque la distancia al $k$-ésimo vecino no es invariante a traslaciones y LOF sí.`]} answer={2} optionNotes={[String.raw`Los dos usan el mismo $k$: LOF no ve más vecinos, los ve de otra manera (relativos).`, String.raw`LOF no normaliza globalmente: es **local** y por eso funciona con densidades distintas. Una escala global es justo lo que no puede arreglar el caso.`, String.raw`Correcto. En la celda de la lección el atípico local está a 0.67 de su décimo vecino, menos que la mediana del grupo disperso (0.79): puesto 70 con la distancia y primero con LOF (4.61).`, String.raw`Ambas son invariantes a traslaciones. La diferencia relevante es la escala: LOF es invariante a ella y la distancia no, pero eso no explica este caso.`]} explanation="Es un problema de densidad relativa frente a absoluta. La distancia al $k$-ésimo vecino equivale a una estimación de densidad por $k$ vecinos y compara todos los puntos con la misma vara; LOF compara cada punto con su vecindario. Con grupos de densidades muy distintas, solo la comparación local separa lo raro de lo disperso." />
+
+<CodeExercise id="lof-scores" title="LOF desde cero, también para puntos nuevos" difficulty={3} prompt="Implementa `lof_scores(X, k, X_new=None)` sin usar `sklearn.neighbors`, con la distancia euclídea y $\mathrm{lrd}_k(a) = 1/(\bar{r}_a + 10^{-10})$, con $\bar{r}_a$ la media de las distancias de alcanzabilidad a los $k$ vecinos. Sin `X_new`, devuelve el LOF de cada fila de `X` (un punto no es vecino de sí mismo), como en el laboratorio. Con `X_new`, devuelve el LOF de cada fila de `X_new` **respecto de** `X`, que es lo que necesitas en producción para puntuar datos que llegan después del entrenamiento: decide tú qué vecinos, qué $\operatorname{kdist}$ y qué $\mathrm{lrd}$ intervienen. Los tests comparan con `LocalOutlierFactor` de scikit-learn, con y sin `novelty=True`." starter={`import numpy as np
+
+def lof_scores(X, k, X_new=None):
+    """LOF_k de las filas de X (X_new = None) o de las filas de X_new respecto de X."""
+    m = len(X) if X_new is None else len(X_new)
+    # tu código: kdist y lrd de los puntos de X; después, el caso X_new
+    return np.ones(m)`} solution={`import numpy as np
+
+def lof_scores(X, k, X_new=None):
+    """LOF_k de las filas de X (X_new = None) o de las filas de X_new respecto de X."""
+    n = len(X)
+    D = np.sqrt(((X[:, None, :] - X[None, :, :]) ** 2).sum(-1))
+    np.fill_diagonal(D, np.inf)
+    vec = np.argsort(D, axis=1)[:, :k]
+    kdist = D[np.arange(n), vec[:, -1]]
+    lrd = 1.0 / (np.maximum(kdist[vec], D[np.arange(n)[:, None], vec]).mean(axis=1) + 1e-10)
+    if X_new is None:
+        return lrd[vec].mean(axis=1) / lrd
+    # puntos nuevos: vecinos en X (sin excluir nada), con la kdist y la lrd de esos vecinos, que no cambian
+    E = np.sqrt(((X_new[:, None, :] - X[None, :, :]) ** 2).sum(-1))
+    vec_n = np.argsort(E, axis=1)[:, :k]
+    alcance = np.maximum(kdist[vec_n], E[np.arange(len(X_new))[:, None], vec_n])
+    lrd_n = 1.0 / (alcance.mean(axis=1) + 1e-10)
+    return lrd[vec_n].mean(axis=1) / lrd_n`} tests={`import numpy as np
+from sklearn.neighbors import LocalOutlierFactor
+
+_g = np.random.default_rng(11)
+_X = np.vstack([_g.normal(0, 0.2, (60, 2)), _g.normal([4, 0], 1.0, (60, 2)), [[0.0, 1.2], [8.0, 6.0]]])
+_N = np.array([[0.0, 0.0], [0.0, 1.0], [4.0, 0.5], [6.0, -3.0], [-3.0, 3.0]])
+
+def test_entrenamiento():
+    "sin X_new, coincide con negative_outlier_factor_ de scikit-learn (k = 5)"
+    ref = -LocalOutlierFactor(n_neighbors=5).fit(_X).negative_outlier_factor_
+    assert np.allclose(lof_scores(_X, 5), ref, rtol=1e-6, atol=1e-6)
+
+def test_nuevos():
+    "con X_new, coincide con LocalOutlierFactor(novelty=True).score_samples (k = 8)"
+    ref = -LocalOutlierFactor(n_neighbors=8, novelty=True).fit(_X).score_samples(_N)
+    s = np.asarray(lof_scores(_X, 8, _N))
+    assert s.shape == (len(_N),), f"forma {s.shape}"
+    assert np.allclose(s, ref, rtol=1e-6, atol=1e-6)
+
+def test_nuevos_dimension3():
+    "con X_new en dimensión 3 y k = 20"
+    Y = _g.normal(size=(80, 3))
+    Z = _g.normal(size=(10, 3)) * 2
+    ref = -LocalOutlierFactor(n_neighbors=20, novelty=True).fit(Y).score_samples(Z)
+    assert np.allclose(lof_scores(Y, 20, Z), ref, rtol=1e-6, atol=1e-6)
+
+def test_punto_de_entrenamiento_como_nuevo():
+    "un punto de X pasado como nuevo no se excluye a sí mismo: su LOF baja respecto al de entrenamiento"
+    a = lof_scores(_X, 5)[-1]
+    b = lof_scores(_X, 5, _X[-1:])[0]
+    assert b < a`} hints={[String.raw`El caso sin \`X_new\` es el del laboratorio: pon \`np.inf\` en la diagonal para que un punto no sea vecino de sí mismo.`, String.raw`Un punto nuevo no forma parte del modelo: sus vecinos se buscan en \`X\`, y la $\operatorname{kdist}$ y la $\mathrm{lrd}$ de esos vecinos son las de entrenamiento, que no cambian al llegar el punto.`, String.raw`Si pasas como nuevo un punto que ya está en \`X\`, su vecino más cercano es él mismo, a distancia 0. Por eso su LOF «de novedad» es menor que el de entrenamiento: el último test lo comprueba.`]} />
+
+<Quiz id="tasa-base-1-de-10000" title="99 % y 99 % con una prevalencia de 1 entre 10 000" difficulty={2} question="Un detector tiene 99 % de sensibilidad y 99 % de especificidad y se aplica a un flujo donde la prevalencia de anomalías es de 1 entre 10 000. ¿Qué fracción aproximada de sus alertas es real? Y si un rediseño llevara la sensibilidad al 100 % sin tocar la especificidad, ¿qué fracción sería?" options={[String.raw`Alrededor del 99 % en ambos casos, porque sensibilidad y especificidad son del 99 % o más.`, String.raw`Alrededor del 1 %; con sensibilidad del 100 % seguiría siendo alrededor del 1 %.`, String.raw`Alrededor del 1 %; con sensibilidad del 100 % subiría a alrededor del 50 %, porque ya no se escapa ninguna anomalía.`, String.raw`Alrededor del 50 %, porque el detector acierta una de cada dos alertas; con sensibilidad del 100 %, casi el 100 %.`]} answer={1} optionNotes={[String.raw`Es la falacia de la tasa base: sensibilidad y especificidad son probabilidades **condicionadas a la clase**; la precisión condiciona al revés y depende de la prevalencia.`, String.raw`Correcto: $\frac{0.99\cdot10^{-4}}{0.99\cdot10^{-4} + 0.9999\cdot0.01} \approx 0.0098$ y, con TPR = 1, $\frac{10^{-4}}{10^{-4} + 0.9999\cdot0.01} \approx 0.0099$. De cada 10 000 eventos hay 1 anomalía y unas 100 falsas alarmas; detectar esa anomalía un 1 % más a menudo no toca las 100 falsas.`, String.raw`Subir la sensibilidad cambia el numerador $\pi\,\mathrm{TPR}$ de $0.99\cdot10^{-4}$ a $10^{-4}$, un 1 %: el denominador sigue dominado por $(1 - \pi)\mathrm{FPR} \approx 0.01$. Lo que haría falta es bajar el FPR unas cien veces.`, String.raw`El 50 % saldría con $\pi = 1\,\%$ (con TPR = 0.99 y FPR = 0.01). Con $\pi = 10^{-4}$ la precisión es unas cincuenta veces menor.`]} explanation="En la figura de la tasa base lo ves: la ROC no se mueve, pero con $\pi = 0.01\,\%$ el punto de trabajo tiene una precisión del 0.98 %. La salida no es subir la sensibilidad sino bajar la tasa de falsos positivos, o usar el detector para priorizar en lugar de para decidir." />
+
+<NumericExercise id="fpr-necesaria" title="La tasa de falsos positivos que haría falta" difficulty={2} question="Con una prevalencia $\pi = 10^{-4}$ y una sensibilidad del 99 %, ¿qué tasa de falsos positivos máxima permite que **la mitad** de las alertas sean reales (precisión del 50 %)?" answer={0.000099} rtol={0.003} hints={[String.raw`La precisión es $\pi\,\mathrm{TPR}/(\pi\,\mathrm{TPR} + (1-\pi)\mathrm{FPR})$. Para que valga $1/2$, el denominador debe ser el doble del numerador.`, String.raw`Eso exige $(1 - \pi)\mathrm{FPR} = \pi\,\mathrm{TPR}$.`]} solution="Precisión $1/2$ equivale a $(1 - \pi)\mathrm{FPR} = \pi\,\mathrm{TPR}$, es decir, $\mathrm{FPR} = \pi\,\mathrm{TPR}/(1 - \pi) = 10^{-4}\cdot0.99/0.9999 \approx 9.9\cdot10^{-5}$: **casi una de cada $10^4$**, 100 veces menor que el 1 % de antes. Es el argumento de Axelsson: con prevalencias pequeñas, lo que limita al sistema es la tasa de falsas alarmas, no la sensibilidad." commonMistakes={{ "0.0001": String.raw`Esa es la prevalencia $\pi$: has omitido el factor $\mathrm{TPR}/(1-\pi) = 0.99/0.9999$ (diferencia del 1 %).`, "0.01": "Es el FPR de un detector con especificidad del 99 %, que da precisión del 1 % con esta prevalencia, no del 50 %.", "0.00005": String.raw`Esa sería la FPR para una precisión de aproximadamente el 66 %: $\mathrm{FPR} = \pi\,\mathrm{TPR}(1/P - 1)/(1 - \pi)$ con $P = 2/3$.` }} />
+
+<Quiz id="enmascaramiento-anegamiento" title="Enmascaramiento y anegamiento" difficulty={2} question="Entrenas Mahalanobis clásica con un 20 % de atípicos agrupados. ¿Cuál de estas descripciones es correcta?" options={[String.raw`Enmascaramiento: puntos normales marcados como atípicos por culpa de los atípicos. Anegamiento: atípicos que no se detectan.`, String.raw`Los dos son atípicos que no se detectan; solo se diferencian en si hay uno o varios.`, String.raw`El enmascaramiento solo ocurre con estimadores robustos y el anegamiento con la media y covarianza clásicas.`, String.raw`Enmascaramiento: atípicos que quedan ocultos porque otros atípicos arrastran la media y ensanchan la covarianza. Anegamiento: puntos normales marcados como atípicos por la misma distorsión de la media y la covarianza.`]} answer={3} optionNotes={[String.raw`Están intercambiados. Enmascarar es esconder (los atípicos); anegar, inundar de falsas alarmas (los normales).`, String.raw`Anegamiento no es un falso negativo: es un **falso positivo** producido por la distorsión de la estimación.`, String.raw`Es al revés: los estimadores clásicos son los vulnerables a ambos efectos, y los robustos (MCD) existen para evitarlos.`, String.raw`Correcto. En la figura de la lección, con $m = 25$ la elipse clásica detecta 0 de 25 atípicos (enmascaramiento) y la MCD los 25; los pocos normales marcados por ambas ($\approx 2.5\,\%$) son los esperados con un umbral del 97.5 %.`]} explanation="Los dos efectos nacen de lo mismo: la media y la covarianza clásicas tienen punto de ruptura 0, así que unos pocos puntos arbitrariamente lejanos las mueven tanto como quieran. El MCD resiste mientras la contaminación no supere $1 - h/n$." />
+
+<Quiz id="propiedad-nu" title="Qué garantiza ν" difficulty={2} question="Entrenas un One-Class SVM con $\nu = 0.05$ y $n = 1000$ puntos. ¿Qué es seguro, sea cual sea la solución?" options={[String.raw`Exactamente 50 puntos de entrenamiento quedan fuera de la frontera ($f < 0$).`, String.raw`Al menos 50 puntos de entrenamiento quedan fuera de la frontera.`, String.raw`A lo sumo 50 puntos de entrenamiento tienen $f(\vb{x}_i) < 0$ y al menos 50 son vectores soporte.`, String.raw`El número de vectores soporte es exactamente 50.`]} answer={2} optionNotes={[String.raw`Es una cota superior, no una igualdad: en la celda, con $\nu = 0.05$ había 0.032 de puntos fuera ($16$ de $500$ frente a las $25$ permitidas).`, String.raw`Es la cota al revés. Los puntos fuera de la frontera tienen $\alpha_i = 1/(\nu n)$, y como $\sum\alpha_i = 1$, no puede haber más de $\nu n$.`, String.raw`Correcto: es la propiedad $\nu$. Los puntos con $f < 0$ tienen $\alpha_i$ en la cota superior ($\le \nu n$ de ellos) y los vectores soporte son los de $\alpha_i > 0$ (al menos $\nu n$ para sumar 1).`, String.raw`El número de vectores soporte es **como mínimo** $\nu n$; en la celda con $\nu = 0.05$ eran 0.068 de los puntos.`]} explanation="Dicho con palabras: $\nu$ es una cota superior de la fracción de entrenamiento que queda fuera y una cota inferior de la que son vectores soporte. No es la contaminación ni una garantía sobre datos nuevos." />
+
+<Quiz id="elegir-detector" title="Elegir detector según la estructura" difficulty={3} question="Monitorizas 40 sensores correlacionados de un proceso industrial. Una avería rompe la relación entre varios de ellos sin llevar ninguno fuera de su rango habitual. Dispones de semanas de datos con algunas averías sin etiquetar. ¿Qué eliges como primera opción?" options={[String.raw`Isolation Forest, porque los cortes por variable aíslan los valores extremos de cada sensor.`, String.raw`Una PCA con covarianza robusta (MCD) o Mahalanobis robusta, y la puntuación de reconstrucción $Q$ de las componentes menores, porque la avería saca los datos del subespacio de correlaciones.`, String.raw`LOF con $k = 1$, porque es el que mejor detecta anomalías locales.`, String.raw`Un umbral de tres desviaciones típicas en cada sensor.`]} answer={1} optionNotes={[String.raw`Ningún sensor está fuera de rango por separado, y los cortes paralelos a los ejes no ven correlaciones. En el escenario de subespacio del banco de pruebas, Isolation Forest obtuvo la PR-AUC más baja de todas.`, String.raw`Correcto: la señal está en la estructura de correlación, y los detectores que la modelan (Mahalanobis, MCD, reconstrucción de PCA) son los que la ven. La covarianza robusta evita que las averías de entrenamiento se aprendan como normales.`, String.raw`Con $k = 1$ LOF mira solo el vecino más próximo y es muy ruidoso (en el zoo, con $k = 1$ la PR-AUC fue de las peores); además, en 40 dimensiones los vecindarios locales son poco informativos.`, String.raw`Es una regla marginal: no ve combinaciones que rompen la correlación sin salirse del rango de ninguna variable, que es justo el caso del enunciado.`]} explanation="La regla general: elige el detector cuya geometría coincida con la de la anomalía. Correlaciones rotas pide modelos de covarianza o reconstrucción; densidades distintas pide LOF; extremos globales, casi cualquiera; grupos pequeños, submuestras pequeñas o $k$ mayor que el grupo." />
+
+<Quiz id="roc-vs-pr" title="ROC, PR y presupuesto de alertas" difficulty={2} question="¿Cuáles de estas afirmaciones sobre la evaluación de detectores con prevalencia muy baja son ciertas?" options={[String.raw`Un detector puede tener ROC-AUC de 0.99 y una precisión de solo el 1 % en su punto de trabajo.`, String.raw`La PR-AUC no depende de la prevalencia: solo de la forma de las distribuciones de las puntuaciones.`, String.raw`La precisión en $k$, con $k$ igual al número de alertas que el equipo puede revisar al día, refleja directamente lo que el analista va a recibir.`, String.raw`Dos detectores con la misma ROC-AUC tienen siempre la misma PR-AUC.`]} answer={[0, 2]} optionNotes={[String.raw`Cierto: es el ejemplo de la lección (ROC-AUC 0.9995 con precisión de 0.0098 en el punto 99 % y 99 % con $\pi = 10^{-4}$).`, String.raw`Falso: la curva PR depende de $\pi$ por el teorema de Bayes ($P = \pi\mathrm{TPR}/(\pi\mathrm{TPR} + (1-\pi)\mathrm{FPR})$); la ROC es la que no.`, String.raw`Cierto: mide cuántas de las $k$ primeras alertas son reales, que es lo que se revisa.`, String.raw`Falso: el área de la ROC resume la curva entera y la PR pesa sobre todo la parte de baja tasa de falsos positivos. Dos detectores binormales con ROC-AUC 0.95, uno con anomalías $\Normal(2.33, 1)$ y otro con anomalías $\Normal(5.20, 3^2)$ (normales $\Normal(0, 1)$ en ambos), tienen con $\pi = 1\,\%$ PR-AUC de 0.40 y 0.83: el segundo pone sus mejores anomalías muy lejos y acierta de lleno en los umbrales altos.`]} explanation="Mide el detector con las métricas que se parecen al uso que le vas a dar: curva PR y precisión en $k$ si el recurso es la atención de un analista, y reporta la prevalencia del conjunto de evaluación junto a cualquier número." />
+
+<Quiz id="t2-frente-q" title="Un punto sobre la recta pero lejísimos" difficulty={2} question="Con una PCA de rango 1 sobre datos casi sobre una recta, un punto cae exactamente sobre la recta pero a 8 desviaciones típicas del centro (a lo largo de ella). ¿Qué dicen $T^2$, $Q$ y $d^2$?" options={[String.raw`$Q \approx 64$, $T^2 \approx 0$ y $d^2 \approx 64$: la reconstrucción lo marca porque está lejos del centro.`, String.raw`$Q \approx 0$, $T^2 \approx 8$ y $d^2 \approx 8$: Mahalanobis lo marca por poco, porque $8 > \chi^2_{2,0.975} = 7.378$.`, String.raw`$Q \approx 0$, $T^2 \approx 0$ y $d^2 \approx 0$: está sobre el subespacio y no hay nada que reconstruir mal.`, String.raw`$Q \approx 0$, $T^2 \approx 64$ y $d^2 \approx 64$: la reconstrucción no lo ve, pero Mahalanobis (y $T^2$) sí.`]} answer={3} optionNotes={[String.raw`El punto está **sobre** la recta: su componente ortogonal es nula y $Q = y_2^2 = 0$. La distancia al centro a lo largo del subespacio la mide $T^2$, no $Q$.`, String.raw`Has usado la distancia en desviaciones típicas sin elevarla al cuadrado: $T^2 = y_1^2/\lambda_1$ con $y_1 = 8\sqrt{\lambda_1}$ vale $64$, no $8$.`, String.raw`$T^2 = y_1^2/\lambda_1$ con $y_1 = 8\sqrt{\lambda_1}$ vale 64: no es pequeño. «Sobre el subespacio» no significa «normal».`, String.raw`Correcto: $T^2 = (8\sqrt{\lambda_1})^2/\lambda_1 = 64$ y $d^2 = T^2 + 0 = 64$, muy por encima de $\chi^2_{2,0.975} = 7.378$. Es el tipo A de la celda de reconstrucción: $Q$ obtuvo PR-AUC 0.04.`]} explanation="Q es ciega a lo que ocurre dentro del subespacio. Para cubrir ambos frentes se usa el par ($T^2$, $Q$) o directamente la distancia de Mahalanobis en el espacio completo, con la salvedad de que suma muchas componentes de ruido." />
+
+## Resumen
+
+<KeyIdea>Todo detector de anomalías no supervisado es una puntuación más un umbral. Las puntuaciones salen de cuatro ideas: poca densidad (KDE, GMM, Mahalanobis, distancia a los vecinos y LOF), fácil de aislar (Isolation Forest), fuera de la región que contiene casi todo (One-Class SVM) y mala reconstrucción (PCA y autoencoders). Ninguna gana en todos los casos: cada una tiene un punto ciego, y con prevalencias pequeñas la métrica decisiva es la precisión, no la ROC.</KeyIdea>
+
+- **Planteamiento.** Una puntuación $s$ y un umbral $\tau$; el umbral es una decisión operativa y `contamination` no estima nada. Hay anomalías puntuales, contextuales y colectivas, y el entrenamiento puede estar limpio (novedades) o contaminado (atípicos). Frente a anomalías uniformes, la puntuación óptima es la densidad normal (Neyman-Pearson).
+- **Mahalanobis y MCD.** Bajo normalidad con parámetros conocidos, $d^2 \sim \chi^2_p$ y el umbral $\chi^2_{p,1-\alpha}$ da un FPR exacto; con parámetros estimados y $n$ pequeño es optimista. La media y la covarianza clásicas sufren enmascaramiento y anegamiento; el MCD, con pasos C que no aumentan el determinante, resiste una contaminación menor que $1 - h/n$.
+- **LOF.** La densidad de cada punto frente a la de sus vecinos con distancias de alcanzabilidad; vale 1 en zonas homogéneas y es invariante a la escala. Distingue lo disperso de lo raro cuando hay densidades distintas; para ver un microgrupo como anómalo, su $k$ tiene que ser bastante mayor que el tamaño del grupo.
+- **Isolation Forest.** Longitud de camino de cortes aleatorios, normalizada por $c(\psi)$ ($c$ es exacta para árboles binarios de búsqueda y solo aproximada para datos no uniformes); la submuestra pequeña combate el enmascaramiento; los cortes paralelos a los ejes no ven correlaciones.
+- **One-Class SVM y reconstrucción.** $\nu$ acota por arriba la fracción de entrenamiento fuera de la frontera y por abajo la de vectores soporte. $d^2 = T^2 + $ residuo ponderado y $Q$ = residuo sin ponderar: $Q$ no ve extremos dentro del subespacio y la PCA clásica aprende las anomalías de un entrenamiento contaminado.
+- **Evaluación.** ROC no depende de la prevalencia y la precisión sí (Bayes): con 99 % y 99 % y $\pi = 10^{-4}$, solo 1 de cada 100 alertas es real. Usa PR-AUC, precisión en $k$ y el número de falsas alarmas por alerta real, y declara la prevalencia.
