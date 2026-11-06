@@ -1,0 +1,777 @@
+---
+lesson: m12-l21
+status: completa
+---
+
+import NceClassifier from '@/widgets/m12/l21/NceClassifier';
+import InfoNceSoftmax from '@/widgets/m12/l21/InfoNceSoftmax';
+import MiBoundSaturation from '@/widgets/m12/l21/MiBoundSaturation';
+import NeighborEmbeddingDial from '@/widgets/m12/l21/NeighborEmbeddingDial';
+
+## Motivación: el precio de normalizar
+
+Muchos modelos se escriben con facilidad salvo por una constante. Un <Ref to="m14.markov-random-field">campo aleatorio de Markov</Ref> o un <Ref to="m19.energy-based-model">modelo basado en energía</Ref> define una densidad a través de una energía $E_\theta$:
+
+$$
+p_\theta(\vb{x}) = \frac{\tilde p_\theta(\vb{x})}{Z(\theta)}, \qquad \tilde p_\theta(\vb{x}) = e^{-E_\theta(\vb{x})}, \qquad Z(\theta) = \int e^{-E_\theta(\vb{x})}\dd\vb{x}.
+$$
+
+Evaluar $\tilde p_\theta$ cuesta una pasada por la red; evaluar la <Ref to="m14.partition-function">función de partición</Ref> $Z(\theta)$ exige una integral en todo el espacio. Y la máxima verosimilitud la necesita: el gradiente de $\log p_\theta(\vb{x})$ es
+
+$$
+\grad_\theta \log p_\theta(\vb{x}) = \grad_\theta \log\tilde p_\theta(\vb{x}) - \E_{\vb{x}' \sim p_\theta}\big[\grad_\theta \log\tilde p_\theta(\vb{x}')\big],
+$$
+
+con una esperanza bajo el propio modelo que solo se estima muestreando de él (con cadenas de Markov, lentas y difíciles de diagnosticar). El mismo cuello de botella aparece en tres sitios que importan en esta plataforma:
+
+- **Modelos de lenguaje con vocabulario grande.** La softmax de la siguiente palabra normaliza sobre $V$ palabras: con $V$ del orden de $10^5$, cada ejemplo paga $V$ productos escalares solo para el denominador.
+- **Representaciones autosupervisadas.** El <Ref to="m12.self-supervised-learning">aprendizaje autosupervisado</Ref> quiere que dos vistas de la misma imagen sean «probables juntas»; normalizar esa probabilidad sobre todas las imágenes posibles no tiene sentido.
+- **Incrustaciones de vecinos.** En <Ref to="m12.tsne">t-SNE</Ref>, la normalización $Z = \sum_{k \neq l} w_{kl}$ suma sobre los $n^2$ pares: es la razón de que la repulsión sea la parte cara del algoritmo.
+
+Esta lección cuenta una sola idea que resuelve los tres: **aprender a distinguir datos de ruido**. Si un clasificador separa muestras reales de muestras de una distribución conocida, el clasificador óptimo contiene el cociente entre las dos densidades, y de ese cociente sale la densidad, con su constante incluida. El arco es este: la estimación contrastiva con ruido (NCE) y su consistencia; el muestreo negativo de word2vec como una NCE simplificada que pierde la normalización; InfoNCE, la versión categórica que usan CPC, SimCLR y CLIP, cuyo crítico óptimo es una razón de densidades y cuyo valor acota la información mutua; los límites de esa cota; y, al final, la sorpresa de que t-SNE y UMAP son dos puntos de la misma familia contrastiva.
+
+## NCE: distinguir datos de ruido
+
+### El clasificador ideal ya conoce la densidad
+
+Tienes $T_d$ muestras $\vb{x}_1, \dots, \vb{x}_{T_d}$ de una densidad desconocida $p_d$ y generas $T_n = \nu T_d$ muestras $\vb{y}_1, \dots, \vb{y}_{T_n}$ de una densidad de **ruido** $p_n$ que eliges tú: una que sepas muestrear y evaluar. Mezcla todo y etiqueta con $C = 1$ los datos y con $C = 0$ el ruido. Las probabilidades previas son $\Pr(C = 1) = 1/(1 + \nu)$ y $\Pr(C = 0) = \nu/(1 + \nu)$, así que por la regla de Bayes la probabilidad de que un punto $\vb{u}$ sea un dato es
+
+$$
+\Pr(C = 1 \given \vb{u}) = \frac{p_d(\vb{u})}{p_d(\vb{u}) + \nu\, p_n(\vb{u})} = \sigmoid\big(\log p_d(\vb{u}) - \log \nu p_n(\vb{u})\big).
+$$
+
+El logit del clasificador de Bayes es $\log p_d - \log(\nu p_n)$. Como $p_n$ y $\nu$ los conoces, **si aprendes el clasificador, aprendes $\log p_d$**. Eso sugiere parametrizar el logit con un modelo de la densidad y ajustar ese modelo como una <Ref to="m11.logistic-regression">regresión logística</Ref>. Lo interesante es que el modelo no tiene por qué estar normalizado.
+
+### El estimador
+
+<Definition title="Estimación contrastiva con ruido (Gutmann y Hyvärinen, 2010)">
+Sea $\tilde p_\alpha$ un modelo sin normalizar. La <Concept id="m12.noise-contrastive-estimation">estimación contrastiva con ruido</Concept> (NCE, *noise-contrastive estimation*) añade un parámetro escalar $c$ y define $\log p_m(\vb{u}; \theta) = \log\tilde p_\alpha(\vb{u}) + c$, con $\theta = (\alpha, c)$. Con
+
+$$
+G(\vb{u}; \theta) = \log p_m(\vb{u}; \theta) - \log\big(\nu p_n(\vb{u})\big), \qquad h(\vb{u}; \theta) = \sigmoid\big(G(\vb{u}; \theta)\big),
+$$
+
+el estimador $\hat\theta$ maximiza la log-verosimilitud de la regresión logística de datos frente a ruido,
+
+$$
+J_T(\theta) = \frac{1}{T_d}\left[\sum_{t=1}^{T_d}\log h(\vb{x}_t; \theta) + \sum_{t=1}^{T_n}\log\big(1 - h(\vb{y}_t; \theta)\big)\right].
+$$
+
+Tras el ajuste, $-\hat c$ estima $\log Z(\hat\alpha)$.
+</Definition>
+
+Tres observaciones antes de los teoremas. **Es una regresión logística con un desplazamiento fijo**: el término $-\log(\nu p_n(\vb{u}))$ entra en el logit sin coeficiente que aprender. **El parámetro $c$ no está atado a $\alpha$**: nada en $J_T$ obliga a que $e^{c}\int\tilde p_\alpha = 1$; el teorema siguiente dice que el óptimo lo cumple solo. Y **no hay ninguna integral**: el coste por paso es el de evaluar $\tilde p_\alpha$ en $T_d + T_n$ puntos.
+
+### Por qué funciona
+
+Cuando $T_d \to \infty$ con $\nu$ fijo, $J_T$ converge a su versión poblacional
+
+$$
+J(\theta) = \E_{\vb{x} \sim p_d}\big[\log h(\vb{x}; \theta)\big] + \nu\,\E_{\vb{y} \sim p_n}\big[\log(1 - h(\vb{y}; \theta))\big].
+$$
+
+Piensa primero en un modelo sin ninguna restricción: el logaritmo de la densidad es una función arbitraria $f = \log p_m$.
+
+<Theorem title="El óptimo no paramétrico es la densidad de los datos (Gutmann y Hyvärinen, 2012, teorema 1)">
+Visto como funcional de $f = \log p_m$, $J$ alcanza su máximo en $f = \log p_d$. Si $p_n(\vb{u}) > 0$ allí donde $p_d(\vb{u}) > 0$, no tiene otros extremos.
+</Theorem>
+
+<Proof>
+Escribe las dos esperanzas como una sola integral. Con $s(\vb{u}) = \sigmoid(f(\vb{u}) - \log \nu p_n(\vb{u}))$,
+
+$$
+J(f) = \int \Big[p_d(\vb{u})\log s(\vb{u}) + \nu p_n(\vb{u})\log\big(1 - s(\vb{u})\big)\Big]\dd\vb{u}.
+$$
+
+La integral se maximiza punto a punto. Para $a = p_d(\vb{u}) \ge 0$ y $b = \nu p_n(\vb{u}) > 0$, la función $g(s) = a\log s + b\log(1 - s)$ en $(0, 1)$ tiene derivada $a/s - b/(1 - s)$ y segunda derivada $-a/s^2 - b/(1 - s)^2 < 0$: es estrictamente cóncava, con máximo único en $s^* = a/(a + b)$. Como $s \mapsto f$ es biyectiva ($f = \log \nu p_n + \operatorname{logit} s$), el máximo en $f$ es
+
+$$
+\sigmoid\big(f - \log\nu p_n\big) = \frac{p_d}{p_d + \nu p_n} \iff \frac{e^{f}}{\nu p_n} = \frac{p_d}{\nu p_n} \iff f = \log p_d,
+$$
+
+donde $p_d > 0$ (donde $p_d = 0 < p_n$, $g(s) = b\log(1 - s)$ es decreciente y su supremo se alcanza en el límite $s \to 0$, es decir, $e^f \to 0 = p_d$). Si $p_n$ se anulara en un punto con $p_d > 0$, allí $g(s) = a\log s$ crece sin cota hacia $s = 1$: $f$ no está determinada, y por eso hace falta la hipótesis.
+</Proof>
+
+Fíjate en lo que **no** se ha impuesto: ninguna restricción de normalización. El máximo es una densidad de integral 1 porque coincide con $p_d$, no porque se lo hayamos pedido. Para un modelo paramétrico, Gutmann y Hyvärinen (2012) suponen que la familia contiene la verdad, $p_d = p_m(\cdot\,; \theta^*)$, y demuestran (su teorema 2) que $\hat\theta_T \to \theta^*$ en probabilidad si se cumplen tres condiciones: (a) $p_n$ es positiva donde lo es $p_d$; (b) $J_T$ converge a $J$ uniformemente en $\theta$, en probabilidad; y (c) la matriz $\mat{I}_\nu = \int \vb{g}\vb{g}\T P_\nu\, p_d$, con $\vb{g} = \grad_\theta \log p_m(\cdot\,; \theta)\vert_{\theta^*}$ y $P_\nu = \nu p_n/(p_d + \nu p_n)$, tiene rango completo. Son las mismas que pide la máxima verosimilitud, más la de soporte. En particular, $\hat c$ converge a $-\log Z(\alpha^*)$: **la constante de normalización se aprende como un parámetro más**. La demostración de la parte poblacional la reconstruirás paso a paso en los ejercicios.
+
+### Elegir el ruido
+
+La consistencia vale para casi cualquier $p_n$; la **eficiencia**, no. El teorema 3 de Gutmann y Hyvärinen (2012) da la covarianza asintótica $\mat{\Sigma}$ de $\sqrt{T_d}(\hat\theta_T - \theta^*)$, y de ella salen tres corolarios que conviene recordar con sus cifras:
+
+- **Más ruido, menos dependencia del ruido.** Cuando $\nu \to \infty$, $\mat{\Sigma}$ deja de depender de $p_n$ (corolario 5) y, para modelos ya normalizados, coincide con la inversa de la información de Fisher: NCE es asintóticamente eficiente como la máxima verosimilitud (corolario 6).
+- **Ruido igual a los datos.** Si $p_n = p_d$, $\mat{\Sigma}$ es $(1 + 1/\nu)$ veces la covarianza del límite $\nu \to \infty$ (corolario 7): para modelos normalizados, con $\nu = 1$ la covarianza es el doble de la inversa de la información de Fisher, y con $\nu = 10$, solo 1.1 veces.
+- **La receta práctica** que proponen: un ruido con $\log p_n$ analítico, fácil de muestrear, parecido a los datos en algún aspecto (por ejemplo, la covarianza) y tan abundante como permita el cálculo.
+
+La intuición del tercer punto es la que importa: **si el ruido es muy distinto de los datos, el clasificador acierta sin aprender nada sobre la forma de los datos**. Separar una nube de una gaussiana lejana se consigue con una frontera cualquiera, y el modelo solo recibe información en la región donde las dos poblaciones se mezclan. El interactivo lo hace visible.
+
+<Figure title="Distinguir datos de ruido" interactive caption="Datos con $\log\tilde p(x) = 0.6x + 4x^2 - 2x^4$ (1000 muestras, histograma azul) frente a ruido gaussiano $\mathcal{N}(\mu_n, \sigma_n^2)$ con $\nu \cdot 1000$ muestras. El modelo $\log p_m(x) = \theta_1 x + \theta_2 x^2 + \theta_3 x^3 + \theta_4 x^4 + c$ contiene a los datos y se ajusta por NCE con el método de Newton. Arriba, la densidad verdadera, la estimada y el ruido escalado; abajo, el clasificador aprendido frente al de Bayes. Las lecturas comparan $\hat c$ con $-\log Z$ y, al repetir el experimento con 20 semillas, resumen el error. Prueba los cuatro ruidos del selector y después sube $\nu$.">
+  <NceClassifier client:visible />
+</Figure>
+
+Las lecturas, con los cuatro ruidos del selector y $\nu = 1$:
+
+- **Ruido parecido** ($\mathcal{N}(0, 1.2^2)$). La curva naranja se superpone a la verdadera, $\hat c = -2.451$ frente a $-\log Z = -2.492$, la masa de $\hat p$ es 0.988 y la KL, 0.0018. El clasificador solo acierta el 72.8 %: las dos poblaciones se mezclan mucho, y precisamente por eso cada muestra informa. En 20 repeticiones, la KL mediana es 0.0036 y la raíz del error cuadrático medio de $\hat c$, 0.080. Con $\nu = 10$ bajan a 0.0015 y 0.065; con $\nu = 0.25$ suben a 0.0097 y 0.117.
+- **Demasiado estrecho** ($\sigma_n = 0.3$). El clasificador acierta el 89.3 % y $\hat c = -2.469$ sigue cerca, pero la forma falla en las colas, donde casi no hay ruido: masa 0.684 y KL 0.29, más de cien veces la del ruido parecido. Tres de las 20 repeticiones dan un modelo no normalizable.
+- **Demasiado ancho** ($\sigma_n = 5$). La mayoría del ruido cae lejos de los datos y se clasifica con facilidad (88.8 %). El ajuste se mantiene, pero con una KL mediana de 0.0105, tres veces la del ruido parecido: solo informan sobre la forma las muestras que caen en $[-2, 2]$, menos de un tercio.
+- **Desplazado** ($\mathcal{N}(2.5, 0.5^2)$). El clasificador acierta el 98.5 % y el ajuste diverge: 14 de 20 repeticiones dan $\hat\theta_4 \ge 0$. En $x < 1$ casi no hay ruido, y el modelo puede crecer allí sin que la pérdida lo note. Es la condición (a) del teorema incumplida en la práctica, aunque no en la teoría: $p_n$ es positiva en todas partes, pero tan pequeña que con 1000 muestras no aparece.
+
+Una lección que se repetirá: **un clasificador que acierta mucho no es señal de buen modelo, sino de una tarea demasiado fácil**.
+
+### Laboratorio: la constante de normalización de un anillo
+
+Un modelo de energía en el plano con forma de anillo de radio $R$:
+
+$$
+E(\vb{x}) = a\big(\norm{\vb{x}}^2 - R^2\big)^2, \qquad Z = \int_{\R^2} e^{-E(\vb{x})}\dd\vb{x} = \pi\int_0^\infty e^{-a(u - R^2)^2}\dd u = \frac{\pi}{2}\sqrt{\frac{\pi}{a}}\Big(1 + \operatorname{erf}\big(R^2\sqrt a\big)\Big),
+$$
+
+donde se ha pasado a polares y se ha cambiado $u = r^2$ (así $r\dd r = \dd u/2$). La forma cerrada permite comprobar el resultado; NCE no la usa. El muestreo exacto es fácil por el mismo cambio: $u = \norm{\vb{x}}^2$ sigue una normal de media $R^2$ y desviación $1/\sqrt{2a}$ truncada a $u > 0$, y el ángulo es uniforme. Primero, el problema más limpio: la forma de la energía es conocida y el único parámetro es $c$. NCE es entonces una regresión logística con una sola variable (la constante) y un desplazamiento.
+
+```python run title="NCE desde cero: la constante de un anillo"
+import numpy as np
+from math import erf, pi, sqrt, log
+
+a, R = 1.0, 1.5
+
+def energia(X):
+    """E(x) = a (|x|^2 - R^2)^2: un anillo de radio R. El modelo sin normalizar es exp(-E)."""
+    q = (X ** 2).sum(1)
+    return a * (q - R ** 2) ** 2
+
+# Z en forma cerrada (coordenadas polares y u = r^2): pi * (1/2) sqrt(pi/a) (1 + erf(R^2 sqrt(a)))
+logZ = log(pi ** 1.5 / (2 * sqrt(a)) * (1 + erf(R ** 2 * sqrt(a))))
+
+def muestra_anillo(rng, n):
+    """Muestreo exacto: u = |x|^2 es una normal truncada a [0, inf) y el ángulo es uniforme."""
+    u = np.empty(0)
+    while u.size < n:
+        v = rng.normal(R ** 2, 1 / sqrt(2 * a), 2 * n)
+        u = np.concatenate([u, v[v > 0]])
+    ang = rng.uniform(0, 2 * pi, n)
+    r = np.sqrt(u[:n])
+    return np.column_stack([r * np.cos(ang), r * np.sin(ang)])
+
+def log_ruido(X, s):
+    """log de la densidad de N(0, s^2 I) en 2D."""
+    return -(X ** 2).sum(1) / (2 * s * s) - np.log(2 * pi * s * s)
+
+def nce(F, off, y, iters=60):
+    """Regresión logística con desplazamiento fijo `off`: maximiza sum_t y_t G_t - log(1 + e^{G_t}),
+    con G = F theta + off. Newton con búsqueda lineal hacia atrás."""
+    th = np.zeros(F.shape[1])
+    J = lambda t: (y * (F @ t + off) - np.logaddexp(0, F @ t + off)).sum()
+    j = J(th)
+    for _ in range(iters):
+        h = 0.5 * (1 + np.tanh((F @ th + off) / 2))         # sigma(G), sin desbordes
+        H = (F * (h * (1 - h))[:, None]).T @ F + 1e-9 * np.eye(F.shape[1])
+        paso = np.linalg.solve(H, F.T @ (y - h))
+        t = 1.0
+        while not (J(th + t * paso) >= j) and t > 1e-6:
+            t /= 2
+        th = th + t * paso
+        jn = J(th)
+        if jn - j < 1e-10:
+            break
+        j = jn
+    return th
+
+def solo_c(Xd, Xn, s, nu):
+    """NCE con la forma de la energía conocida: el único parámetro es c = -log Z."""
+    X = np.vstack([Xd, Xn])
+    y = np.r_[np.ones(len(Xd)), np.zeros(len(Xn))]
+    off = -energia(X) - log_ruido(X, s) - np.log(nu)      # G = log p~ + c - log(nu p_n)
+    return nce(np.ones((len(X), 1)), off, y)[0]
+
+rng = np.random.default_rng(0)
+Xd = muestra_anillo(rng, 2000)
+Xn = rng.normal(0, 1.5, (2000, 2))
+c = solo_c(Xd, Xn, 1.5, 1)
+print(f"log Z exacto = {logZ:.4f}")
+print(f"NCE con 2000 datos y 2000 de ruido N(0, 1.5^2 I): -c = {-c:.4f}  (error {-c - logZ:+.4f})")
+```
+
+Con 2000 datos y 2000 muestras de ruido, $-\hat c = 1.7574$ frente a $\log Z = 1.7164$: un error de 0.041 en el logaritmo, un 4 % en $Z$. Ahora el problema completo: la familia $\log p_m = \theta_1\norm{\vb{x}}^4 + \theta_2\norm{\vb{x}}^2 + \theta_3 x_1 + \theta_4 x_2 + c$, que contiene la verdad con $\theta^* = (-a, 2aR^2, 0, 0)$ y $c^* = -aR^4 - \log Z$. Como estamos en dos dimensiones, se puede comprobar la normalización del resultado con una cuadratura en rejilla, algo imposible en dimensión alta.
+
+```python run title="El modelo completo y su normalización"
+def T(X):
+    """Características de la familia: |x|^4, |x|^2, x1, x2 y la constante (para c)."""
+    q = (X ** 2).sum(1)
+    return np.column_stack([q ** 2, q, X[:, 0], X[:, 1], np.ones(len(X))])
+
+verdad = np.array([-a, 2 * a * R ** 2, 0, 0, -a * R ** 4 - logZ])
+g = np.linspace(-4, 4, 401)
+dx = g[1] - g[0]
+P = np.column_stack([v.ravel() for v in np.meshgrid(g, g)])
+
+print("verdad:          ", np.round(verdad, 3))
+for s in (0.3, 1.5, 6.0):
+    rng = np.random.default_rng(7)
+    Xd = muestra_anillo(rng, 2000)
+    Xn = rng.normal(0, s, (2000, 2))
+    X = np.vstack([Xd, Xn])
+    y = np.r_[np.ones(2000), np.zeros(2000)]
+    th = nce(T(X), -log_ruido(X, s), y)
+    with np.errstate(over="ignore"):
+        masa = np.exp(T(P) @ th).sum() * dx * dx            # cuadratura: solo posible en dimensión baja
+    print(f"ruido s = {s}: ", np.round(th, 3), f"  integral de exp(modelo) = {masa:.3f}")
+```
+
+Con el ruido de anchura 1.5, parecida a la del anillo, los parámetros quedan cerca de la verdad ($-1.039$ y $4.681$ frente a $-1$ y $4.5$) y la integral del modelo es 1.027, sin haber impuesto nunca que fuera 1. Con un ruido estrecho ($s = 0.3$) que apenas llega al anillo, la integral cae a 0.431: el modelo se ha ajustado bien donde había ruido y mal fuera. Con uno muy ancho ($s = 6$), 0.829: ahora casi todo el ruido se clasifica trivialmente. La última celda mide el efecto con 25 repeticiones, comparando NCE con el estimador ingenuo de $Z$ por **muestreo de importancia**, $\hat Z = \frac{1}{T_n}\sum_t \tilde p(\vb{y}_t)/p_n(\vb{y}_t)$, con las mismas muestras de ruido.
+
+```python run title="El ruido importa: 25 repeticiones"
+print("                    NCE                       muestreo de importancia")
+for s in (0.3, 1.5, 6.0):
+    for nu in (1, 10):
+        e_nce, e_is = [], []
+        for r in range(25):
+            rng = np.random.default_rng(100 + r)
+            Xd = muestra_anillo(rng, 1000)
+            Xn = rng.normal(0, s, (nu * 1000, 2))
+            e_nce.append(-solo_c(Xd, Xn, s, nu) - logZ)
+            w = -energia(Xn) - log_ruido(Xn, s)                # log de los pesos p~/p_n
+            e_is.append(np.log(np.mean(np.exp(w - w.max()))) + w.max() - logZ)
+        e_nce, e_is = np.array(e_nce), np.array(e_is)
+        print(f"s = {s:3.1f}, nu = {nu:2d}:  sesgo {e_nce.mean():+.3f}  rmse {np.sqrt((e_nce ** 2).mean()):.3f}"
+              f"     sesgo {e_is.mean():+.3f}  rmse {np.sqrt((e_is ** 2).mean()):.3f}")
+```
+
+La tabla confirma los corolarios con números. Con el ruido parecido ($s = 1.5$), la raíz del error cuadrático medio de $\log\hat Z$ es 0.034 con $\nu = 1$ y 0.018 con $\nu = 10$; con el estrecho, 0.253 y 0.116; con el ancho, 0.137 y 0.045. Subir $\nu$ siempre ayuda, y ayuda más cuanto peor es el ruido, como predice el corolario 5. La comparación con el muestreo de importancia es la otra lección: con ruido estrecho, el estimador ingenuo tiene un sesgo de $-1.788$ (subestima $Z$ por un factor de casi 6), porque las muestras de ruido casi nunca llegan al anillo y los pesos que importan no aparecen. NCE, con las mismas muestras de ruido, sigue sin sesgo apreciable ($+0.052$): también usa los datos, que sí están en el anillo. Con ruido bueno, los dos se parecen.
+
+## Muestreo negativo: NCE sin la normalización
+
+El <Ref to="m17.skip-gram">skip-gram</Ref> de word2vec aprende un vector $\vb{v}_w$ por palabra y otro $\vb{v}'_c$ por contexto, con puntuación $s_{wc} = \vb{v}'^{\T}_c\vb{v}_w$. Modelar $p(c \given w)$ con una softmax exige normalizar sobre todo el vocabulario. Mikolov et al. (2013) la sustituyeron por el <Ref to="m17.negative-sampling">muestreo negativo</Ref> (NEG): para cada par observado $(w, c)$ se sacan $k$ contextos $c_1, \dots, c_k$ de una distribución de ruido $P_n$ y se maximiza
+
+$$
+\log\sigmoid(s_{wc}) + \sum_{i=1}^{k}\E_{c_i \sim P_n}\big[\log\sigmoid(-s_{wc_i})\big].
+$$
+
+Los detalles del artículo: $k$ entre 5 y 20 es útil con conjuntos pequeños, y con conjuntos grandes basta $k$ entre 2 y 5; el mejor ruido que encontraron es el unigrama elevado a $3/4$, $P_n(w) \propto U(w)^{3/4}$. Y los propios autores marcan la diferencia con NCE: NCE necesita las muestras **y** las probabilidades numéricas del ruido, mientras que NEG solo necesita muestras; a cambio, NCE maximiza aproximadamente la log-probabilidad de la softmax, «una propiedad que no es importante para nuestra aplicación».
+
+La diferencia está en un término. Con $k$ negativos por positivo, el logit de NCE es $s_{wc} - \log(k P_n(c))$; el de NEG es $s_{wc}$ a secas. **NEG es NCE con $k P_n(c) = 1$ para todo $c$**, una igualdad que no se cumple. Aplica el argumento punto a punto de la demostración anterior a una celda $(w, c)$, con $a = p(w, c)$ y $b = k\,p(w) P_n(c)$: el óptimo cumple $\sigmoid(\text{logit}) = a/(a + b)$, es decir, $\text{logit} = \log(a/b)$. Para NCE con $P_n = p(c)$ eso da
+
+$$
+s^{\mathrm{NCE}}_{wc} - \log\big(k\,p(c)\big) = \log\frac{p(w, c)}{k\,p(w)p(c)} \;\Longrightarrow\; s^{\mathrm{NCE}}_{wc} = \log p(c \given w),
+$$
+
+la log-probabilidad condicional, normalizada sin haberla normalizado. Para NEG, en cambio,
+
+$$
+s^{\mathrm{NEG}}_{wc} = \log\frac{p(w, c)}{p(w)p(c)} - \log k = \operatorname{PMI}(w, c) - \log k,
+$$
+
+la información mutua puntual desplazada por $\log k$. Levy y Goldberg (2014) llegaron a esta misma igualdad y la leyeron como una factorización implícita: con dimensión suficiente, skip-gram con muestreo negativo factoriza la matriz de PMI desplazada. La celda lo comprueba en una tabla de coocurrencias aleatoria de 6 palabras y 8 contextos, optimizando la pérdida esperada de cada celda.
+
+```python run title="NCE y muestreo negativo en una tabla de coocurrencias"
+rng = np.random.default_rng(3)
+Pwc = rng.dirichlet(np.ones(48)).reshape(6, 8)          # p(w, c): 6 palabras, 8 contextos
+pw, pc = Pwc.sum(1), Pwc.sum(0)
+k = 5
+pn = pc                                                  # ruido: la distribución de los contextos
+
+def ajustar(desplazamiento, pasos=100):
+    """Maximiza, celda a celda, la pérdida esperada con k negativos por positivo:
+    p(w,c) log s(G) + k p(w) p_n(c) log s(-G), G = s_wc - desplazamiento.
+    Newton por celda, con el paso recortado a 2 para que no se dispare lejos del óptimo."""
+    S = np.zeros_like(Pwc)
+    A, B = Pwc, k * pw[:, None] * pn[None, :]
+    for _ in range(pasos):
+        sg = 1 / (1 + np.exp(-(S - desplazamiento)))
+        S = S + np.clip((A * (1 - sg) - B * sg) / ((A + B) * sg * (1 - sg)), -2, 2)
+    return S
+
+S_nce = ajustar(np.log(k * pn)[None, :])                 # NCE: el logit resta log(k p_n(c))
+S_neg = ajustar(0.0)                                     # NEG (word2vec): el logit es s_wc sin más
+pmi = np.log(Pwc / (pw[:, None] * pc[None, :]))
+print("NCE: max |s - log p(c|w)|        =", f"{np.abs(S_nce - np.log(Pwc / pw[:, None])).max():.1e}")
+print("NCE: sum_c exp(s_wc) por palabra =", np.exp(S_nce).sum(1).round(4))
+print("NEG: max |s - (PMI - log k)|     =", f"{np.abs(S_neg - (pmi - np.log(k))).max():.1e}")
+print("NEG: sum_c exp(s_wc) por palabra =", np.exp(S_neg).sum(1).round(3))
+```
+
+Las dos predicciones se cumplen a precisión de máquina. Con NCE, $\sum_c e^{s_{wc}} = 1$ para cada palabra: el modelo se ha normalizado solo. Con NEG, esas sumas salen entre 1.42 y 2.03: las puntuaciones son útiles para comparar contextos de una misma palabra, pero no son probabilidades. Por eso NEG sirve para aprender representaciones y no para estimar un modelo de lenguaje. Ma y Collins (2018) estudiaron estas variantes para modelos condicionales y separaron dos versiones de NCE: la binaria de esta sección y una **por ranking**, que trata de identificar cuál de los candidatos es el dato; demostraron que la versión por ranking da estimaciones consistentes con hipótesis más débiles que la binaria. La versión por ranking es, en esencia, la de la sección siguiente.
+
+## De binario a categórico: InfoNCE
+
+### Encontrar el positivo entre $N$ candidatos
+
+En vez de clasificar cada punto por separado como dato o ruido, presenta a la vez **un** dato y $N - 1$ muestras de ruido y pide que señale cuál es el dato. Para aprendizaje de representaciones, el dato es un par: un ancla $x$ y su positivo $y \sim p(y \given x)$ (otra vista de la misma imagen, la palabra siguiente, el texto que acompaña a una foto); los negativos son $y_j \sim p(y)$, independientes de $x$. Un **crítico** $f(x, y)$ puntúa cada combinación, y una <Ref to="m11.softmax-regression">regresión softmax</Ref> sobre los $N$ candidatos estima la posición del positivo.
+
+<Definition title="InfoNCE (van den Oord, Li y Vinyals, 2018)">
+Sea $Y = \{y_1, \dots, y_N\}$ un conjunto de candidatos con un positivo $y_c \sim p(y \given x)$ en una posición $c$ uniforme y $N - 1$ negativos $y_j \sim p(y)$ independientes. La pérdida <Concept id="m12.infonce">InfoNCE</Concept> de un crítico $f$ es la entropía cruzada de identificar el positivo:
+
+$$
+\mathcal{L}_N(f) = -\E\left[\log\frac{e^{f(x, y_c)}}{\sum_{j=1}^N e^{f(x, y_j)}}\right].
+$$
+
+En un lote de $B$ pares $(x_i, y_i)$, cada ancla $x_i$ usa como negativos los $y_j$ de los demás pares ($N = B$): con $\mat{S}_{ij} = f(x_i, y_j)$, la pérdida es la entropía cruzada media de las filas de $\mat{S}$ con etiqueta la diagonal.
+</Definition>
+
+Es la pérdida de la **codificación predictiva contrastiva** (CPC). Allí un codificador produce $z_t$ en cada paso de una señal (audio, parches de imagen), un modelo autorregresivo resume el pasado en un contexto $c_t$, y para cada desplazamiento $k$ un crítico log-bilineal $f_k(z_{t+k}, c_t) = z_{t+k}\T\mat{W}_k c_t$ debe encontrar el $z_{t+k}$ verdadero entre negativos sacados de otros instantes y otras secuencias. Las cifras del artículo dan una idea del alcance: en LibriSpeech, un clasificador lineal sobre las representaciones de CPC llega al 64.6 % en clasificación de fonemas, frente al 39.7 % con coeficientes MFCC, el 27.6 % con un codificador aleatorio y el 74.6 % con entrenamiento supervisado; en ImageNet, el 48.7 % de acierto lineal. La misma pérdida, con dos vistas aumentadas de una imagen como par positivo, es la de SimCLR (lo verás en el <Ref to="m12.nt-xent-temperature">NT-Xent con temperatura</Ref> de la lección siguiente) y, simetrizada entre imágenes y textos, la de <Ref to="m24.clip-contrastive-pretraining">CLIP</Ref>.
+
+### El crítico de la práctica: coseno y temperatura
+
+En casi todos los métodos actuales, el crítico es el coseno entre dos incrustaciones dividido por una temperatura,
+
+$$
+f(x, y) = \frac{\inner{\vb{z}_x}{\vb{z}_y}}{\tau}, \qquad \norm{\vb{z}_x} = \norm{\vb{z}_y} = 1.
+$$
+
+La temperatura controla cómo se reparte la fuerza. Escribe $s_j = \inner{\vb{z}_a}{\vb{z}_j}$ para el ancla $\vb{z}_a$ y los candidatos (el positivo es $j = +$), y $w_j = e^{s_j/\tau}/\sum_k e^{s_k/\tau}$ los pesos de la softmax. Derivando $\mathcal{L} = -s_+/\tau + \log\sum_j e^{s_j/\tau}$,
+
+$$
+\pd{\mathcal{L}}{\vb{z}_a} = \frac{1}{\tau}\Big(\sum_j w_j \vb{z}_j - \vb{z}_+\Big), \qquad \pd{\mathcal{L}}{\vb{z}_+} = -\frac{1 - w_+}{\tau}\vb{z}_a, \qquad \pd{\mathcal{L}}{\vb{z}_j} = \frac{w_j}{\tau}\vb{z}_a \;\;(j \neq +).
+$$
+
+El descenso por gradiente acerca el positivo al ancla con fuerza $(1 - w_+)/\tau$ y aleja cada negativo con fuerza $w_j/\tau$: **cada negativo empuja en proporción a su peso en la softmax**, es decir, a lo que se parece al ancla. Los negativos lejanos casi no reciben gradiente. Con los vectores normalizados, solo cuenta la componente tangente a la esfera, porque la radial se pierde al renormalizar.
+
+<Figure title="InfoNCE como clasificación" interactive caption="Un ancla, un positivo y seis negativos sobre la circunferencia unidad ($N = 7$). Las barras son los pesos $w_j$ de la softmax; las flechas, la dirección de descenso $-\nabla\mathcal{L}$ de cada punto proyectada sobre la tangente, con longitud relativa a la mayor. En el estado inicial hay un negativo difícil (el 1) más cerca del ancla que el positivo. Baja la temperatura hasta $0.03$: ¿qué negativos siguen recibiendo fuerza? Súbela hasta $3$: ¿cómo cambian las barras y la fuerza total sobre el ancla? Desactiva la normalización y alarga el ancla.">
+  <InfoNceSoftmax client:visible />
+</Figure>
+
+Con $\tau = 0.2$ y la configuración inicial, el positivo solo recibe $w_+ = 0.315$ y el negativo 1, que está más cerca del ancla que el positivo, se lleva 0.662: el 96.7 % de todo el peso de los negativos. La lectura de negativos efectivos, $(\sum_j w_j)^2/\sum_j w_j^2$ sobre los seis, es 1.07: a efectos prácticos, la pérdida solo ve un negativo. Al subir $\tau$ los pesos se igualan (3.89 negativos efectivos con $\tau = 1$, 5.69 con $\tau = 3$) y la fuerza sobre el ancla cae de 2.77 a 0.64 y a 0.28: la pérdida deja de distinguir negativos difíciles de fáciles. Al bajar $\tau$, todo el peso se va al candidato más parecido al ancla. Si ese candidato es un negativo, $\tau\mathcal{L} \to \max_j s_j - s_+$, una pérdida de tripletes con el negativo más difícil y margen nulo; si es el positivo, la pérdida y el gradiente se anulan. La temperatura es, por tanto, un dial entre «todos los negativos por igual» y «solo el peor». Wang y Liu (2021) estudiaron esta propiedad de la temperatura (la llaman sensibilidad a la dificultad) y su compromiso con la tolerancia a los negativos que en realidad son parecidos; la lección siguiente vuelve sobre ello.
+
+## El crítico óptimo es una razón de densidades
+
+¿Qué función aprende el crítico si se le deja libre? La respuesta es el puente entre InfoNCE y todo lo anterior.
+
+<Theorem title="Crítico óptimo de InfoNCE">
+Sea $r(x, y) = p(y \given x)/p(y) = p(x, y)/(p(x)p(y))$. Para $N \ge 2$ fijo, $\mathcal{L}_N(f)$ alcanza su mínimo exactamente en los críticos de la forma
+
+$$
+f^*(x, y) = \log r(x, y) + b(x)
+$$
+
+con $b$ una función arbitraria de $x$ (igualdad casi seguro). Equivalentemente, $e^{f^*(x, y)} \propto p(y \given x)/p(y)$, con una constante de proporcionalidad que puede depender de $x$ pero no de $y$.
+</Theorem>
+
+<Proof>
+Fija $x$ y llama $D = (x, y_1, \dots, y_N)$. La densidad de los candidatos cuando el positivo está en la posición $i$ es
+
+$$
+p(y_i \given x)\prod_{j \neq i} p(y_j) = r(x, y_i)\prod_{j=1}^N p(y_j),
+$$
+
+y el producto final no depende de $i$. Como la posición es uniforme, la regla de Bayes da la posterior
+
+$$
+p(c = i \given D) = \frac{r(x, y_i)}{\sum_{j=1}^N r(x, y_j)}.
+$$
+
+El cociente de la softmax, $q_f(c = i \given D) = e^{f(x, y_i)}/\sum_j e^{f(x, y_j)}$, es una distribución sobre las posiciones, y $\mathcal{L}_N(f) = \E_D\big[-\sum_i p(c = i \given D)\log q_f(c = i \given D)\big]$ es una entropía cruzada esperada. Por la desigualdad de Gibbs, para cada $D$ la entropía cruzada es al menos la entropía de $p(c \given D)$, con igualdad si y solo si $q_f(\cdot \given D) = p(\cdot \given D)$. Así que el mínimo es $\E_D[H(c \given D)]$ y se alcanza si y solo si $q_f = p(c \given D)$ para casi todo $D$.
+
+Queda caracterizar esos $f$. Si $f = \log r + b(x)$, el factor $e^{b(x)}$ sale de numerador y denominador y $q_f$ es la posterior. Recíprocamente, si $q_f = p(c \given D)$, el cociente entre las posiciones 1 y 2 da $e^{f(x, y_1) - f(x, y_2)} = r(x, y_1)/r(x, y_2)$ para casi todo $(y_1, y_2)$, luego $f(x, y) - \log r(x, y)$ no depende de $y$: es una función $b(x)$.
+</Proof>
+
+Este <Concept id="m12.density-ratio-critic">crítico óptimo como razón de densidades</Concept> explica las piezas de la lección de un golpe. En NCE el logit óptimo era $\log(p_d/\nu p_n)$: un cociente entre los datos y el ruido. En InfoNCE el «ruido» es el producto de marginales $p(x)p(y)$ y los «datos», la conjunta, así que el crítico aprende la **información mutua puntual** $\log\frac{p(x, y)}{p(x)p(y)}$, salvo una función de $x$. Es la misma PMI que encontraste en word2vec, ahora sin desplazamiento. Y explica la elección de van den Oord et al. de un crítico log-bilineal: no hace falta que $e^{f}$ sea una densidad; basta con que sea proporcional a un cociente.
+
+Dos consecuencias prácticas. Primera: **lo que no depende de $y$ no se aprende**. Un término $b(x)$ en el crítico es invisible para la pérdida; si un modelo necesita $p(y \given x)$ normalizada, InfoNCE no se la da. Segunda: **la familia del crítico limita lo que puede representar**. Con el crítico coseno, $\abs{f} \le 1/\tau$, así que el cociente aprendido vive en $[e^{-2/\tau}, e^{2/\tau}]$ salvo un factor común: con $\tau = 1$, un positivo nunca puede ser más de $e^2 \approx 7.4$ veces más «probable» que un negativo. En los ejercicios calcularás cuánta información puede certificar un crítico así.
+
+## InfoNCE acota la información mutua
+
+### La cota
+
+Del crítico óptimo sale la propiedad que da nombre a la pérdida.
+
+<Theorem title="InfoNCE es una cota inferior de la información mutua">
+Para todo crítico $f$ y todo $N \ge 1$,
+
+$$
+I(X; Y) \;\ge\; \log N - \mathcal{L}_N(f) \qquad\text{y}\qquad \log N - \mathcal{L}_N(f) \le \log N.
+$$
+</Theorem>
+
+Esta <Concept id="m12.infonce-mi-bound">cota de información mutua de InfoNCE</Concept> es la $I_{\mathrm{NCE}}$ que ya viste como <Ref to="m07.infonce-bound">cota InfoNCE</Ref> en el módulo de teoría de la información, donde se demostró con una descomposición de la información entre el índice del positivo y el lote. Aquí va otra demostración, la de Poole et al. (2019), porque sitúa InfoNCE dentro de la familia de <Ref to="m07.mi-variational-bounds">cotas variacionales</Ref>: InfoNCE es la cota NWJ aplicada con un crítico multimuestra.
+
+<Proof>
+Recuerda la cota de Nguyen, Wainwright y Jordan: para cualquier par de variables $(U, V)$ y cualquier crítico $g$, $I(U; V) \ge \E_{p(u, v)}[g(U, V)] - e^{-1}\E_{p(u)p(v)}\big[e^{g(U, V)}\big]$.
+
+Toma $y_1 \sim p(y \given x)$ e $y_2, \dots, y_N \sim p(y)$ independientes de todo lo demás, y llama $U = x$, $V = (y_1, \dots, y_N)$. Como $y_{2:N}$ es independiente de $(x, y_1)$, la regla de la cadena da $I(X; Y_1, \dots, Y_N) = I(X; Y_1) + I(X; Y_{2:N} \given Y_1) = I(X; Y)$. Aplica NWJ a $(U, V)$ con el crítico
+
+$$
+g(x, y_{1:N}) = 1 + \log\frac{e^{f(x, y_1)}}{m(x)}, \qquad m(x) = \frac1N\sum_{j=1}^N e^{f(x, y_j)}.
+$$
+
+El primer término de NWJ es $1 + \E\big[\log\big(e^{f(x, y_1)}/m(x)\big)\big] = 1 + \log N - \mathcal{L}_N(f)$. En el segundo, bajo el producto $p(x)\,p(y_{1:N})$ los $N$ candidatos son intercambiables (todos vienen de $p(y)$, independientes de $x$), así que
+
+$$
+e^{-1}\E\big[e^{g}\big] = \E\left[\frac{e^{f(x, y_1)}}{m(x)}\right] = \frac1N\sum_{i=1}^N \E\left[\frac{e^{f(x, y_i)}}{m(x)}\right] = \E\left[\frac{\frac1N\sum_i e^{f(x, y_i)}}{m(x)}\right] = 1.
+$$
+
+Restando, $I(X; Y) \ge 1 + \log N - \mathcal{L}_N(f) - 1 = \log N - \mathcal{L}_N(f)$. La segunda desigualdad es inmediata: el positivo es uno de los sumandos del denominador, así que cada cociente de la softmax es como mucho 1 y $\mathcal{L}_N(f) \ge 0$.
+</Proof>
+
+Un detalle histórico que la demostración aclara: la derivación original de van den Oord et al. pasaba por una aproximación (sustituir la suma de los negativos por $N - 1$ veces su esperanza, un paso que mejora al crecer $N$). Poole et al. señalan en una nota que esa aproximación es innecesaria y presentan la demostración anterior como la primera prueba de que la pérdida contrastiva es una cota inferior.
+
+### La cota satura en $\log N$
+
+La segunda desigualdad es la que muerde. Por bueno que sea el crítico, $\log N - \mathcal{L}_N \le \log N$: **InfoNCE no puede certificar más de $\log N$ nats**. Cuando la información real es mucho mayor, el positivo es tan evidente que la pérdida ya es casi cero y no queda nada que estimar. El interactivo lo mide con el crítico óptimo, $f = \log r$ exacto, de modo que todo lo que falte hasta $I$ es culpa de la cota y no del entrenamiento.
+
+<Figure title="La cota que satura en log N" interactive caption="$X \sim \mathcal{N}(0, 1)$ e $Y = \rho X + \sqrt{1 - \rho^2}\,\varepsilon$, con $I(X; Y) = -\tfrac12\log(1 - \rho^2)$, evaluadas con el crítico óptimo. A la izquierda, la estimación de InfoNCE (azul) y la de NWJ con su crítico óptimo $1 + \log r$ (naranja) frente a la información real, con bandas de una desviación típica entre lotes; la recta violeta discontinua es $\log N$ y la gris, la información real. A la derecha, InfoNCE frente a $N$ para la $\rho$ actual. Sube $\rho$ con $N = 128$ hasta que $I$ pase de $\log 128 = 4.85$; después busca el $N$ que hace falta para recuperar el 90 % de una información de 8 nats.">
+  <MiBoundSaturation client:visible />
+</Figure>
+
+Las lecturas con $N = 128$ ($\log N = 4.852$) cuentan la historia completa. Hasta $I \approx 2$ InfoNCE sigue a la diagonal (1.960 con $I = 2$). Con $I = 4$ ya se queda en 3.681, y con $I = 6$, en 4.605. De ahí en adelante se pega al techo: 4.814 con $I = 8$ y 4.847 con $I = 10$, con desviaciones típicas que **bajan** (de 0.10 a 0.007) porque el positivo gana casi siempre por goleada. Una estimación muy estable y muy sesgada: lo peor de los dos mundos si la quieres como medida. NWJ, con el mismo crítico perfecto, es insesgada (8.03 con $I = 8$, 10.17 con $I = 10$), pero su desviación entre lotes crece de 0.07 con $I = 1$ a 1.32 con $I = 10$. En el panel derecho, para recuperar el 90 % de 4 nats bastan $N = 128$ candidatos (3.68 nats), para 6 nats hacen falta 512 (5.47) y para 8 nats no bastan 1024 (6.67): el $N$ necesario crece exponencialmente con $I$, y el coste de la matriz de puntuaciones, como $N^2$.
+
+### Laboratorio: InfoNCE como estimador de información mutua
+
+Ahora sin trampas: el crítico se entrena. Gaussianas en $\R^5$ con $d = 5$ coordenadas independientes, cada una con correlación $\rho$, de modo que $I = -\frac{d}{2}\log(1 - \rho^2)$, y el crítico bilineal de CPC, $f(x, y) = \vb{x}\T\mat{W}\vb{y}$. El gradiente se escribe a mano: con $\mat{S} = \mat{X}\mat{W}\mat{Y}\T$ y la softmax por filas $\mat{P}$, $\partial\mathcal{L}/\partial\mat{S} = (\mat{P} - \mat{I})/N$ y, por la regla de la cadena, $\partial\mathcal{L}/\partial\mat{W} = \mat{X}\T(\partial\mathcal{L}/\partial\mat{S})\mat{Y}$.
+
+```python run title="InfoNCE con un crítico bilineal, gradientes a mano"
+def lote(rng, N, d, rho):
+    """N pares (x_i, y_i): d coordenadas independientes con correlación rho."""
+    X = rng.normal(size=(N, d))
+    Y = rho * X + np.sqrt(1 - rho ** 2) * rng.normal(size=(N, d))
+    return X, Y
+
+def lse(S):
+    """log-sum-exp por filas, estable."""
+    m = S.max(1, keepdims=True)
+    return (m + np.log(np.exp(S - m).sum(1, keepdims=True))).ravel()
+
+def infonce(W, v, X, Y):
+    """Valor log N - L y gradientes del crítico f(x, y) = x^T W y + v |y|^2 (v = 0: bilineal puro)."""
+    N = len(X)
+    q = (Y ** 2).sum(1)
+    S = X @ W @ Y.T + v * q[None, :]                       # S_ij = f(x_i, y_j)
+    L = np.mean(lse(S) - np.diag(S))
+    G = (np.exp(S - lse(S)[:, None]) - np.eye(N)) / N      # dL/dS = (softmax - I)/N
+    return np.log(N) - L, X.T @ G @ Y, G.sum(0) @ q        # valor, dL/dW, dL/dv
+
+class Adam:
+    def __init__(self, lr=0.1):
+        self.lr, self.t, self.m, self.v = lr, 0, {}, {}
+    def paso(self, params, grads):                         # descenso sobre la pérdida
+        self.t += 1
+        for k_, g in grads.items():
+            self.m[k_] = 0.9 * self.m.get(k_, 0) + 0.1 * g
+            self.v[k_] = 0.999 * self.v.get(k_, 0) + 0.001 * g * g
+            mh = self.m[k_] / (1 - 0.9 ** self.t)
+            vh = self.v[k_] / (1 - 0.999 ** self.t)
+            params[k_] = params[k_] - self.lr * mh / (np.sqrt(vh) + 1e-8)
+
+def entrenar(I, d=5, N=128, pasos=300, con_norma=False, seed=0):
+    rng = np.random.default_rng(seed)
+    rho = np.sqrt(1 - np.exp(-2 * I / d))                  # I = -(d/2) log(1 - rho^2)
+    p = {"W": np.zeros((d, d)), "v": 0.0}
+    opt = Adam()
+    for _ in range(pasos):
+        _, gW, gv = infonce(p["W"], p["v"], *lote(rng, N, d, rho))
+        opt.paso(p, {"W": gW, "v": gv if con_norma else 0.0})
+    vals = [infonce(p["W"], p["v"], *lote(rng, N, d, rho))[0] for _ in range(30)]
+    return np.mean(vals), np.std(vals), p
+
+m, sd, p = entrenar(4.0)
+print(f"I verdadera = 4.00 nats, log N = {np.log(128):.2f}")
+print(f"InfoNCE con crítico bilineal entrenado: {m:.3f} ± {sd:.3f}")
+print("diagonal de W:", np.round(np.diag(p['W']), 2), " fuera de la diagonal, max |W_ij| =", np.abs(p['W'] - np.diag(np.diag(p['W']))).max().round(3))
+```
+
+El crítico entrenado se queda en $1.915 \pm 0.095$ nats cuando la información real es 4 y el techo, $\log 128 = 4.85$. No es la cota: es el crítico. El teorema del crítico óptimo dice qué falta. Para estas gaussianas,
+
+$$
+\log r(\vb{x}, \vb{y}) = A\,\vb{x}\T\vb{y} - B\norm{\vb{y}}^2 + g(\vb{x}), \qquad A = \frac{\rho}{1 - \rho^2}, \quad B = \frac{\rho^2}{2(1 - \rho^2)},
+$$
+
+y con $I = 4$ y $d = 5$ es $\rho = 0.893$, $A = 4.42$ y $B = 1.98$. El término $g(\vb{x})$ es invisible para InfoNCE, pero $-B\norm{\vb{y}}^2$ **no**: depende del candidato y no se cancela en la softmax. Un crítico bilineal no puede penalizar los candidatos largos, así que subir $\mat{W}$ favorece tanto al positivo como a cualquier negativo largo que apunte en la dirección de $\vb{x}$, y el entrenamiento se detiene en $\mat{W} \approx \mat{I}$ (la diagonal sale entre 0.95 y 1.08), lejos de $A\,\mat{I}$. Añadir un solo parámetro, $v\norm{\vb{y}}^2$, mete el crítico óptimo en la familia.
+
+```python run title="Saturación: cinco niveles de información"
+def optimo(I, d=5, N=128, lotes=30, seed=1):
+    """InfoNCE con el crítico óptimo log r = a x^T y - b |y|^2 + (términos de x)."""
+    rng = np.random.default_rng(seed)
+    rho = np.sqrt(1 - np.exp(-2 * I / d))
+    A, B = rho / (1 - rho ** 2), rho ** 2 / (2 * (1 - rho ** 2))
+    v = [infonce(A * np.eye(d), -B, *lote(rng, N, d, rho))[0] for _ in range(lotes)]
+    return np.mean(v)
+
+print(f"log N = {np.log(128):.2f}")
+print("I real   bilineal   bilineal + |y|^2   crítico óptimo")
+for I in (1, 2, 4, 6, 8):
+    b = entrenar(I)[0]
+    bq = entrenar(I, con_norma=True)[0]
+    print(f"{I:5.1f}   {b:8.3f}   {bq:12.3f}       {optimo(I):10.3f}")
+```
+
+La tabla separa las dos fuentes de error. Con el término $v\norm{\vb{y}}^2$, el crítico entrenado queda a menos de 0.02 nats del óptimo hasta $I = 4$ (3.446 frente a 3.454) y a 0.17 con $I = 8$ (4.586 frente a 4.755): eso es lo que se pierde por entrenar. El propio crítico óptimo, en cambio, se aleja de $I$ en cuanto la información se acerca a $\log N$: 3.454 con $I = 4$, 4.398 con $I = 6$ y 4.755 con $I = 8$, siempre por debajo de 4.85. Eso es lo que se pierde por la cota, y no hay entrenamiento que lo arregle. El bilineal puro sufre las dos cosas y no pasa de 2.297.
+
+```python run title="NWJ: la misma familia, otra cota"
+def nwj(W, u, v, b, X, Y):
+    """Valor de NWJ en el lote y su gradiente; f = x^T W y + u|x|^2 + v|y|^2 + b.
+    Los pares cruzados (i != j) hacen de muestras del producto de marginales."""
+    N = len(X)
+    qx, qy = (X ** 2).sum(1), (Y ** 2).sum(1)
+    F = X @ W @ Y.T + u * qx[:, None] + v * qy[None, :] + b
+    fuera = ~np.eye(N, dtype=bool)
+    E = np.where(fuera, np.exp(np.minimum(F - 1, 50)), 0.0) / (N * (N - 1))
+    val = np.mean(np.diag(F)) - E.sum()
+    G = np.eye(N) / N - E                                   # d(valor)/dF
+    return val, {"W": -(X.T @ G @ Y), "u": -(G.sum(1) @ qx), "v": -(G.sum(0) @ qy), "b": -G.sum()}
+
+def entrenar_nwj(I, d=5, N=128, pasos=300, seed=0):
+    rng = np.random.default_rng(seed)
+    rho = np.sqrt(1 - np.exp(-2 * I / d))
+    p = {"W": np.zeros((d, d)), "u": 0.0, "v": 0.0, "b": 0.0}
+    opt = Adam()
+    for _ in range(pasos):
+        _, g = nwj(p["W"], p["u"], p["v"], p["b"], *lote(rng, N, d, rho))
+        opt.paso(p, g)                                      # descenso sobre -NWJ
+    vals = [nwj(p["W"], p["u"], p["v"], p["b"], *lote(rng, N, d, rho))[0] for _ in range(30)]
+    return np.mean(vals), np.std(vals)
+
+def nwj_optimo(I, d=5, N=128, lotes=100, seed=2):
+    """NWJ con su crítico óptimo 1 + log r, que está en la familia."""
+    rng = np.random.default_rng(seed)
+    rho = np.sqrt(1 - np.exp(-2 * I / d))
+    A, B = rho / (1 - rho ** 2), rho ** 2 / (2 * (1 - rho ** 2))
+    c0 = 1 - 0.5 * d * np.log(1 - rho ** 2)
+    v = [nwj(A * np.eye(d), -B, -B, c0, *lote(rng, N, d, rho))[0] for _ in range(lotes)]
+    return np.mean(v), np.std(v)
+
+print("I real   NWJ entrenada       NWJ con el crítico óptimo   (media ± desv. entre lotes)")
+for I in (1, 2, 4, 6, 8):
+    m, sd = entrenar_nwj(I)
+    mo, so = nwj_optimo(I)
+    print(f"{I:5.1f}   {m:6.2f} ± {sd:.2f}       {mo:6.2f} ± {so:.2f}")
+```
+
+La cota NWJ no tiene techo en $\log N$, y con su crítico óptimo (que está en esta familia cuadrática) lo demuestra: 4.01, 6.04 y 8.01 con $I = 4$, 6 y 8. El precio es la dispersión entre lotes, que pasa de 0.10 con $I = 1$ a 0.91 con $I = 8$: la varianza que crece con $I$ que estudiaste en el módulo de teoría de la información. Pero el crítico **entrenado** en 300 pasos no se acerca: 3.37, 4.41 y 4.57, por debajo incluso de $\log N$. ¿Es cuestión de entrenar más?
+
+```python run title="Entrenar más no arregla NWJ"
+rng = np.random.default_rng(0)
+I, d, N = 8.0, 5, 128
+rho = np.sqrt(1 - np.exp(-2 * I / d))
+p = {"W": np.zeros((d, d)), "u": 0.0, "v": 0.0, "b": 0.0}
+opt = Adam()
+for t in range(1, 1501):
+    _, g = nwj(p["W"], p["u"], p["v"], p["b"], *lote(rng, N, d, rho))
+    opt.paso(p, g)
+    if t % 250 == 0:
+        ev = [nwj(p["W"], p["u"], p["v"], p["b"], *lote(rng, N, d, rho))[0] for _ in range(10)]
+        print(f"paso {t:4d}: NWJ = {np.mean(ev):7.2f} ± {np.std(ev):.2f}   (I real = 8, diag(W) media = {np.diag(p['W']).mean():.2f})")
+```
+
+Solo en parte. A los 1000 pasos NWJ ya da 6.35 y a los 1500, 6.54: atraviesa el techo de InfoNCE, como debe. Pero lo hace despacio (la diagonal de $\mat{W}$ va por 6.62 cuando el óptimo es $A = 24.0$) y con retrocesos: en el paso 1250 había caído a 2.65. El gradiente de NWJ contiene $e^{f}$ evaluado en pares del producto de marginales, los mismos términos cuya varianza explota con $I$, y el optimizador lo nota. Es el diagnóstico de Poole et al. (2019): las cotas existentes se degradan cuando la información es grande, con sesgo alto (InfoNCE) o con varianza alta (NWJ).
+
+## InfoNCE en la familia de cotas variacionales
+
+Con las dos cotas a la vista, el mapa completo cabe en una tabla. Todas usan un crítico $f$ y muestras de la conjunta y del producto de marginales; difieren en cómo tratan la normalización $\E_{p(x)p(y)}[e^{f}]$.
+
+| Cota | Expresión | Sesgo y varianza en la práctica |
+|---|---|---|
+| DV (Donsker-Varadhan; MINE) | $\E_p[f] - \log\E_{p(x)p(y)}[e^f]$ | La más ajustada para un $f$ dado, pero el logaritmo de una media en el lote está sesgado: estimada así no es ni cota inferior ni superior |
+| NWJ | $\E_p[f] - e^{-1}\E_{p(x)p(y)}[e^f]$ | Insesgada en el lote; varianza alta cuando $I$ es grande y el lote pequeño |
+| InfoNCE | $\E\big[\log\frac{e^{f(x, y_1)}}{\frac1N\sum_j e^{f(x, y_j)}}\big]$ | Varianza baja; sesgo $\ge I - \log N$ por el techo |
+| $I_\alpha$ (Poole et al.) | interpola entre las dos anteriores | $\alpha = 0$ es NWJ, $\alpha = 1$ es InfoNCE; el techo pasa a ser $\log(N/\alpha)$ |
+
+La última fila es la aportación de Poole et al. (2019): una familia continua que cambia sesgo por varianza; en sus experimentos el mejor $\alpha$ está cerca de 1 con lotes e información pequeños y se acerca a 0 cuando ambos crecen. Song y Ermon (2020) demostraron, además, que en estimadores del tipo de MINE la varianza puede crecer exponencialmente con la información verdadera. ¿Hay alguna cota que escape a todo esto? No. McAllester y Stratos (2020) demostraron que **cualquier cota inferior de la información mutua libre de distribución y de alta confianza estimada con $N$ muestras no puede superar $\bigO(\log N)$**: el techo de InfoNCE no es un defecto de diseño, es la forma que toma en esta cota un límite que afecta a todas. El módulo de teoría de la información discute el enunciado y su intuición; la consecuencia práctica aquí es una regla de lectura:
+
+<Warning title="El valor de InfoNCE no es la información mutua">
+Si $\log N - \mathcal{L}_N$ se acerca a $\log N$, la cota está saturada: solo dice que $I(X; Y) \gtrsim \log N$, y la información real puede ser mucho mayor. Comparar dos modelos por su pérdida contrastiva saturada, o presentar «la información mutua aprendida» cuando supera $\log N$, no tiene base. Para medir hace falta $N \gtrsim e^{I}$ o un estimador sin el techo, con su varianza.
+</Warning>
+
+## ¿Explica la información mutua el éxito empírico?
+
+Si InfoNCE es una cota de la información mutua y las representaciones que produce son buenas, es tentador concluir que **maximizar la información** es lo que las hace buenas. Tschannen, Djolonga, Rubenstein, Gelly y Lucic (2020) pusieron a prueba esa explicación con un montaje sencillo: dos vistas de cada dígito de MNIST, la mitad superior y la inferior de la imagen, dos codificadores y un crítico; la calidad de la representación de la mitad superior se mide con un clasificador lineal (sobre los píxeles crudos, ese clasificador acierta alrededor del 85 %). Sus tres observaciones:
+
+1. **La información puede ser máxima y constante mientras la representación mejora.** Con codificadores biyectivos (flujos normalizadores invertibles), $I(g_1(X); g_2(Y)) = I(X; Y)$ para cualquier valor de los parámetros, porque la información mutua no cambia por transformaciones invertibles. Aun así, al entrenar con InfoNCE o NWJ el valor estimado sube y la precisión lineal también: los gradientes de los estimadores empujan hacia representaciones linealmente útiles, y eso no lo explica la información. Y entrenando adversarialmente encontraron codificadores invertibles, con información igual de máxima, que clasifican peor.
+2. **Un crítico más ajustado puede dar peores representaciones.** Con un crítico MLP la cota NWJ en test es más alta (más ajustada) que con críticos separables o bilineales, pero sus representaciones apenas superan a los píxeles; el crítico bilineal, con el valor de NWJ más bajo de los tres, da la mejor precisión. (InfoNCE estaba cerca de su máximo teórico con todos los críticos.)
+3. **InfoNCE es aprendizaje de métricas.** Con un crítico separable y simétrico, la pérdida coincide, salvo constantes y signo, con la pérdida de $K$ pares de Sohn (2016), una pérdida de tripletes generalizada. Señalan también que, si los negativos no se muestrean independientes, InfoNCE deja de ser una cota válida.
+
+La conclusión de los autores es que el éxito no puede atribuirse solo a las propiedades de la información mutua: depende del sesgo inductivo de la arquitectura del codificador y de la parametrización del estimador. La lectura sana es la de esta lección: **InfoNCE es una buena pérdida de clasificación contrastiva cuyo óptimo es un cociente de densidades**, y su relación con la información mutua es una cota con techo, no la explicación de por qué funciona. Las explicaciones que sí predicen lo que se observa (alineamiento y uniformidad, la vista espectral del grafo de aumentos) llegan en las próximas lecciones del tema.
+
+## Incrustaciones de vecinos como estimación contrastiva
+
+### t-SNE es NCE; UMAP es muestreo negativo
+
+Vuelve al <Ref to="m12.umap-objective">objetivo de UMAP</Ref> y a t-SNE con los ojos de esta lección. Damrich, Böhm, Hamprecht y Kobak (2023) los escriben a los dos como estimación contrastiva sobre las aristas del grafo de vecinos:
+
+- **Datos.** La distribución $p$ sobre pares $ij$ es uniforme sobre las aristas del grafo simétrico de $k$ vecinos (usan siempre $k = 15$): $p(ij) = \ind[ij \in \text{kNN}]/\abs{\text{kNN}}$.
+- **Ruido.** $\xi$ es (aproximadamente) uniforme sobre los $\abs{X} = \binom{n}{2}$ pares, con $m$ muestras de ruido por cada arista (por defecto $m = 5$).
+- **Modelo.** $q_{\theta, Z}(ij) = \varphi(ij)/Z$, con el núcleo de Cauchy $\varphi(ij) = 1/(1 + \norm{\vb{y}_i - \vb{y}_j}^2)$ de t-SNE y $Z$ un parámetro.
+
+Con $Z$ aprendida, la pérdida de NCE es
+
+$$
+\mathcal{L}(\mat{Y}, Z) = -\E_{ij \sim p}\left[\log\frac{q(ij)}{q(ij) + m\,\xi(ij)}\right] - m\,\E_{ij \sim \xi}\left[\log\frac{m\,\xi(ij)}{q(ij) + m\,\xi(ij)}\right],
+$$
+
+y los autores la llaman NC-t-SNE: su $Z$ aprendida converge aproximadamente a la función de partición de t-SNE, y la incrustación se parece a la de t-SNE. Si en vez de aprender $Z$ se fija en un valor $\bar Z$, se obtiene el **muestreo negativo** con normalización fija (Neg-t-SNE). El muestreo negativo original de word2vec, cuyo clasificador es $q/(q + 1)$ sin ninguna constante, corresponde a $\bar Z = \abs{X}/m$: con ese valor, $m\xi\bar Z = 1$. Y aquí aparece UMAP: su lema 3 demuestra que la pérdida de UMAP (con $a = b = 1$) es exactamente ese muestreo negativo con el modelo $q(ij) = 1/d_{ij}^2$, porque entonces el clasificador $q/(q + 1)$ vale $1/(1 + d_{ij}^2)$, la similitud de UMAP. El núcleo no es el de Cauchy, pero empíricamente las incrustaciones de UMAP se parecen mucho a las de Neg-t-SNE con $\bar Z_{\mathrm{UMAP}} = \abs{X}/m = \binom{n}{2}/m$. Esta <Concept id="m12.neighbor-embeddings-as-contrastive">lectura de las incrustaciones de vecinos como aprendizaje contrastivo</Concept> convierte la diferencia entre t-SNE y UMAP en una sola cifra: la constante de normalización.
+
+### Lo que hace una $\bar Z$ fija
+
+La cuenta cabe en una línea. Con $c = \bar Z m\xi = \bar Z m/\abs{X}$, el clasificador es $h_{ij} = \varphi_{ij}/(\varphi_{ij} + c)$ y la pérdida esperada es $\mathcal{L} = -\sum_{ij} p_{ij}\log h_{ij} - m\sum_{ij}\xi_{ij}\log(1 - h_{ij})$. Derivando respecto a $\varphi_{ij}$,
+
+$$
+\pd{\mathcal{L}}{\varphi_{ij}} = -p_{ij}\frac{c}{\varphi_{ij}(\varphi_{ij} + c)} + \frac{m\xi_{ij}}{\varphi_{ij} + c} = \frac{c}{\varphi_{ij} + c}\left(-\frac{p_{ij}}{\varphi_{ij}} + \frac{1}{\bar Z}\right).
+$$
+
+Compáralo con la KL de t-SNE, $\sum_{ij} p_{ij}\log(p_{ij}Z/\varphi_{ij})$ con $Z = \sum_{ij}\varphi_{ij}$, cuya derivada es $-p_{ij}/\varphi_{ij} + 1/Z$, y con la de t-SNE con <Ref to="m12.attraction-repulsion-spectrum">exageración</Ref> $\rho$, que es proporcional a $-p_{ij}/\varphi_{ij} + 1/(\rho Z)$. Salvo el factor $c/(\varphi_{ij} + c) \in (0, 1)$, que amortigua los pares cercanos, **el muestreo negativo con $\bar Z$ fija es t-SNE con la normalización sustituida por una constante**, y en una incrustación estacionaria se comporta como una exageración
+
+$$
+\rho_{\mathrm{eq}} = \frac{\bar Z}{Z(\mat{Y})}, \qquad Z(\mat{Y}) = \sum_{ij}\varphi_{ij}.
+$$
+
+$\bar Z$ grande es repulsión débil: grupos compactos que acaban fundiéndose; $\bar Z$ pequeña es repulsión fuerte: escala grande y grupos separados que, en el extremo, pierden su separación y se solapan. Son las dos direcciones que Damrich et al. describen al mover $\bar Z$, y su espectro está estrechamente relacionado con el de exageración de Böhm et al. que viste en <Ref to="m12-l18">UMAP</Ref>. ¿Por qué UMAP cae tan del lado de la atracción? Porque su constante es enorme comparada con la de t-SNE: según Böhm et al., que citan Damrich et al., la función de partición de t-SNE suele estar entre $50n$ y $100n$, mientras que $\bar Z_{\mathrm{UMAP}} = \binom{n}{2}/m$ crece como $n^2$. Con $n = 70\,000$ y $m = 5$, el cociente $(n - 1)/(2m \cdot [50, 100])$ está entre 70 y 140.
+
+<Figure title="De UMAP a t-SNE con un dial" interactive caption="410 puntos en $\R^{20}$: tres supergrupos (colores) de tres subgrupos cada uno (formas) y un puente de 50 puntos entre dos supergrupos. Grafo de 15 vecinos, $m = 5$, núcleo de Cauchy, y la pérdida esperada exacta (sin muestrear) optimizada 600 iteraciones desde la misma inicialización PCA. Primero se ejecuta NCE con $Z$ aprendida, que fija el extremo $s = 0$; el extremo $s = 1$ es la constante de UMAP, $\abs{X}/m$. El dial interpola en escala logarítmica, $\bar Z = Z_{\mathrm{NCE}}^{1-s}\,Z_{\mathrm{UMAP}}^{s}$, y extrapola por los dos lados. A la derecha, las referencias: t-SNE exacto y UMAP como muestreo negativo con $q = 1/d^2$. Mueve el dial (o pulsa «Recorrer el dial») y mira en qué tramo se pierden los vecinos y se funden los subgrupos.">
+  <NeighborEmbeddingDial client:visible />
+</Figure>
+
+Las cifras de una ejecución de referencia (la optimización amplifica las diferencias de redondeo entre motores de JavaScript, así que tu navegador puede dar la segunda o tercera cifra algo distinta):
+
+- **NCE aprende la función de partición de t-SNE.** La $Z$ aprendida es unas 3350, y la de t-SNE exacto sobre los mismos datos, 3241 (sumando sobre pares no ordenados; sobre pares ordenados, el doble). Son unas $8n$, lejos del intervalo de $50n$ a $100n$ citado arriba: el cociente $Z/n$ depende del tamaño y de la estructura de los datos, y aquí son solo 410 puntos. Las dos incrustaciones conservan una fracción parecida de los 15 vecinos (0.657 y 0.667). La de muestreo negativo con $s = 0$ es algo más compacta que la de t-SNE (coordenada máxima 29.5 frente a 35.7): con $m = 5$ el factor $c/(\varphi + c)$ no es despreciable, y Damrich et al. observan que con $m = 500$ las versiones contrastivas se acercan mucho más a t-SNE.
+- **Hacia UMAP, la repulsión se apaga.** En $s = 1$, $\bar Z$ es 5 veces $Z_{\mathrm{NCE}}$, pero la exageración equivalente es solo 2.05: al contraerse la incrustación, $Z(\mat{Y})$ sube de 3198 a 8164, y parte del aumento de $\bar Z$ lo absorbe la propia geometría. Los vecinos conservados bajan de 0.656 a 0.541 y la escala, de 29.5 a 16.7. La referencia de UMAP con $q = 1/d^2$ conserva 0.435, entre lo que da el dial con $s = 1.25$ (0.475) y con $s = 1.5$ (0.416): el núcleo $1/d^2$ no es exactamente $\varphi/\bar Z$ y la optimización recorta los pasos como umap-learn, pero el parecido cualitativo (grupos compactos, subgrupos pegados) es el que describe el artículo.
+- **Más allá de UMAP, los subgrupos se funden.** Con $s = 2$ la exageración equivalente es 7.6 y solo se conserva el 0.327 de los vecinos. Los subgrupos del supergrupo unido al puente se juntan en una sola mancha alargada que continúa el puente, y los de los otros dos quedan pegados, con puntos sueltos alrededor: la estructura fina se sacrifica a favor de la continuidad.
+- **Más allá de t-SNE no se gana localidad.** Con $s = -1$ la incrustación es más grande (escala 48.4) y los grupos se separan más, pero los vecinos conservados no suben (0.652): t-SNE ya estaba en el máximo de este indicador. La correlación global de distancias se mueve poco en todo el dial (entre 0.68 y 0.77): como viste en la lección de UMAP, la disposición global depende sobre todo de la inicialización, y aquí es la misma PCA para todo el dial.
+
+La conclusión de Damrich et al. coincide con la de este experimento: t-SNE y UMAP no son algoritmos distintos con filosofías distintas, sino **la misma estimación contrastiva con distintas constantes de normalización**, y moverla recorre el compromiso entre estructura local discreta y estructura continua. La diferencia que se atribuía a la teoría topológica de UMAP (lo viste en la <Ref to="m12-l18">lección de UMAP</Ref>) es, en buena parte, el sesgo del muestreo negativo.
+
+## La versión con librerías
+
+En la práctica, InfoNCE se escribe como una entropía cruzada sobre la matriz de similitudes del lote, y la librería se encarga del log-sum-exp estable y del gradiente. En PyTorch:
+
+```python
+import torch
+import torch.nn.functional as F
+
+def info_nce(z1, z2, tau=0.1):
+    """z1[i] y z2[i] son las dos vistas del ejemplo i; los demás z2[j] del lote hacen de negativos."""
+    z1 = F.normalize(z1, dim=1)                  # primero normalizar, después la temperatura
+    z2 = F.normalize(z2, dim=1)
+    logits = z1 @ z2.T / tau                     # (B, B): fila i = ancla i, columnas = candidatos
+    etiquetas = torch.arange(len(z1), device=z1.device)
+    return F.cross_entropy(logits, etiquetas)    # media de -log softmax en la diagonal
+
+def info_nce_simetrica(z1, z2, tau=0.1):
+    """La versión de CLIP: identificar el texto de cada imagen y la imagen de cada texto."""
+    return 0.5 * (info_nce(z1, z2, tau) + info_nce(z2, z1, tau))
+```
+
+Con vectores ya normalizados, `info_nce` calcula exactamente la pérdida del ejercicio de código del final, y `loss.backward()` da el gradiente que allí se escribe a mano: es una buena forma de comprobar tu solución. Para NCE no hace falta una librería especial: es una regresión logística con un desplazamiento fijo en el logit, y cualquier implementación que admita *offsets* (los modelos lineales generalizados de statsmodels, por ejemplo) sirve. Para las incrustaciones de vecinos, Damrich et al. publican una implementación en PyTorch con NCE, InfoNCE y muestreo negativo de $\bar Z$ configurable.
+
+## Errores típicos
+
+<Warning title="Leer InfoNCE como estimación de la información mutua">
+Con $N$ candidatos, $\log N - \mathcal{L}_N \le \log N$. Si la información real supera $\log N$, el valor de la pérdida no la estima: con $N = 128$ y el crítico perfecto, una información de 10 nats aparece como 4.85. Antes de citar «la información mutua» de un modelo contrastivo, compara con $\log N$.
+</Warning>
+
+<Warning title="Elegir un ruido muy distinto de los datos">
+En NCE, un ruido lejano o demasiado estrecho hace la clasificación trivial: el clasificador acierta casi siempre y el modelo no recibe información fuera de la zona donde datos y ruido se mezclan. En el interactivo, el ruido desplazado acierta el 98.5 % y produce modelos no normalizables en 14 de 20 repeticiones. Un acierto alto es un síntoma, no un éxito.
+</Warning>
+
+<Warning title="Ignorar los falsos negativos">
+La cota supone negativos independientes del ancla, $y_j \sim p(y)$. Cuando los negativos son los demás ejemplos del lote, algunos comparten la clase o el contenido del ancla, y la pérdida los empuja lejos igualmente: con $C$ clases equilibradas, alrededor de una fracción $1/C$ de los negativos son de la misma clase, y esa fracción no baja al aumentar $N$. Con temperaturas bajas, que concentran la fuerza en los negativos más parecidos, el daño es mayor. La lección siguiente trata los <Ref to="m12.hard-false-negatives">negativos difíciles y los falsos negativos</Ref>.
+</Warning>
+
+<Warning title="Olvidar normalizar antes de la temperatura">
+Sin normalizar, el producto escalar $\inner{\vb{z}_a}{\vb{z}_j}/\tau$ tiene una temperatura efectiva $\tau/(\norm{\vb{z}_a}\norm{\vb{z}_j})$ que el codificador controla: puede bajar la pérdida inflando normas en vez de ordenando direcciones, y el valor de $\tau$ deja de significar nada. Normaliza primero y divide después, como en el código de arriba. Pruébalo en el segundo interactivo desactivando la normalización.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="techo-256" title="El techo con 256 candidatos" difficulty={1} question="Entrenas con InfoNCE usando lotes de $N = 256$ candidatos (un positivo y 255 negativos por ancla). ¿Cuál es la mayor información mutua, en nats, que puede certificar la cota $\log N - \mathcal{L}_N$, sea cual sea el crítico?" answer={5.545177444479562} rtol={1e-3} hints={["Cada término de la pérdida es menos el logaritmo de una probabilidad de la softmax.", String.raw`¿Cuál es el menor valor posible de $\mathcal{L}_N$?`]} solution="$\mathcal{L}_N \ge 0$ porque cada cociente de la softmax es como mucho 1, así que $\log N - \mathcal{L}_N \le \log 256 = 8\log 2 \approx 5.545$ nats (exactamente 8 bits). Si la información real es mayor, la cota no la ve." commonMistakes={{ "8": String.raw`Eso es $\log_2 256$: el techo en bits. En nats es $\log 256 = 5.545$.`, "5.541263545158426": String.raw`Has usado $\log 255$, el número de negativos. El techo es el logaritmo del número de candidatos, positivo incluido.`, "2.408239965311849": "Has usado el logaritmo decimal. La información mutua en nats usa el logaritmo natural." }} />
+
+<NumericExercise id="techo-coseno" title="El techo del crítico coseno" difficulty={3} question="Con el crítico $f = \inner{\vb{z}_x}{\vb{z}_y}/\tau$ y vectores unitarios, ¿cuál es el mayor valor que puede tomar $\log N - \mathcal{L}_N$ con $N = 256$ y $\tau = 1$, aunque la información real sea infinita?" answer={1.9753490952194377} rtol={2e-3} hints={[String.raw`Cada logit está en $[-1/\tau, 1/\tau]$. ¿Qué configuración hace máximo el cociente de la softmax del positivo?`, String.raw`El mejor caso es $s_+ = 1/\tau$ y todos los negativos en $-1/\tau$ (no hace falta que sea alcanzable a la vez; da la cota).`]} solution="El término de cada ancla es $\log\frac{e^{s_+}}{\frac1N\sum_j e^{s_j}}$, creciente en $s_+$ y decreciente en cada $s_j$ de los negativos. Su máximo, con $s_+ = 1/\tau$ y $s_j = -1/\tau$, es $\log N - \log\big(1 + (N - 1)e^{-2/\tau}\big)$. Con $N = 256$ y $\tau = 1$: $5.545 - \log(1 + 255e^{-2}) = 5.545 - \log 35.51 = 1.975$ nats. Con $\tau = 0.5$ el techo sube a 3.81 y con $\tau = 0.1$ ya es prácticamente $\log N$. Una temperatura alta limita la cota por debajo de $\log N$, porque el cociente de densidades que el crítico puede representar está acotado por $e^{2/\tau}$." commonMistakes={{ "5.545177444479562": String.raw`Ese es el techo de un crítico sin restricciones. El coseno está acotado, y con $\tau = 1$ los negativos no pueden quedar lo bastante lejos.`, "2": String.raw`Es $2/\tau$, el rango de los logits, no el valor de la cota.`, "3.809902278126984": String.raw`Ese es el techo con $\tau = 0.5$.` }} />
+
+<NumericExercise id="pmi-desplazada" title="Lo que aprende word2vec" difficulty={2} question="En un corpus, la palabra $w$ y el contexto $c$ aparecen juntos con probabilidad $p(w, c) = 0.01$, y sus marginales son $p(w) = 0.05$ y $p(c) = 0.02$. Entrenas skip-gram con muestreo negativo, $k = 5$ negativos por positivo sacados de $p(c)$. Si el modelo tiene capacidad de sobra, ¿a qué valor converge la puntuación $s_{wc} = \vb{v}'^{\T}_c\vb{v}_w$?" answer={0.6931471805599456} rtol={2e-3} hints={[String.raw`El óptimo de la pérdida esperada se calcula celda a celda: maximiza $a\log\sigma(s) + b\log\sigma(-s)$.`, "Identifica $a$ y $b$ con las frecuencias de positivos y negativos de la celda $(w, c)$."]} solution="Con $a = p(w, c)$ y $b = k\,p(w)p(c)$, el óptimo cumple $\sigma(s) = a/(a + b)$, es decir, $s = \log(a/b) = \log\frac{p(w,c)}{p(w)p(c)} - \log k$. Aquí la PMI es $\log(0.01/0.001) = \log 10 = 2.303$ y $s = 2.303 - \log 5 = \log 2 \approx 0.693$." commonMistakes={{ "2.302585092994046": String.raw`Esa es la PMI sin desplazar: falta restar $\log k$, porque cada positivo compite con $k$ negativos.`, "-1.6094379124341003": String.raw`Has restado $\log k$ de cero: la PMI de esta celda no es nula, vale $\log 10$.`, "2": String.raw`Ese es el cociente $p(w,c)/(k\,p(w)p(c))$. La puntuación es su logaritmo: $\log 2$.` }} />
+
+<Quiz id="temperatura-pesos" title="Temperatura y pesos de los negativos" difficulty={2} question="En InfoNCE con crítico $\inner{\vb{z}_a}{\vb{z}_j}/\tau$, el gradiente empuja cada negativo $j$ con fuerza $w_j/\tau$, donde $w_j$ es su peso en la softmax. ¿Qué ocurre con esos pesos cuando $\tau \to 0$ y cuando $\tau$ es grande?" options={[String.raw`Con $\tau \to 0$ los pesos se igualan a $1/N$; con $\tau$ grande se concentran en el negativo más parecido al ancla.`, String.raw`Con $\tau \to 0$ los pesos no cambian, porque la softmax es invariante a escalar los logits; solo cambia la magnitud del gradiente.`, String.raw`Con $\tau \to 0$ todo el peso va al candidato más parecido al ancla (si es un negativo, la pérdida se comporta como un triplete con el negativo más difícil); con $\tau$ grande los pesos tienden a $1/N$ y la fuerza total decae como $1/\tau$.`, String.raw`Con $\tau \to 0$ todos los negativos reciben la misma fuerza, que diverge como $1/\tau$; con $\tau$ grande solo el positivo recibe gradiente.`]} answer={2} optionNotes={[String.raw`Es justo al revés. Dividir por $\tau$ pequeña amplifica las diferencias entre logits y la softmax se vuelve un máximo; con $\tau$ grande las diferencias se aplastan.`, String.raw`La softmax es invariante a **sumar** una constante a los logits, no a multiplicarlos. Dividir por $\tau$ cambia la forma de la distribución.`, String.raw`Correcto. $w_j \propto e^{s_j/\tau}$ tiende a una delta en el máximo de $s_j$ cuando $\tau \to 0$, y $\tau\mathcal{L} \to \max(0, \max_j s_j - s_+)$. Con $\tau \to \infty$, $e^{s_j/\tau} \to 1$: pesos uniformes y gradientes de tamaño $\bigO(1/\tau)$. Es lo que muestra el interactivo de la softmax.`, String.raw`Los pesos multiplican la fuerza: con $\tau \to 0$ casi todos los $w_j$ se anulan salvo el del candidato más parecido, así que la fuerza no es la misma para todos. Y con $\tau$ grande todos los negativos reciben fuerza parecida, aunque pequeña.`]} explanation="La temperatura es el dial entre tratar todos los negativos por igual y fijarse solo en el peor; por eso es el hiperparámetro más sensible de los métodos contrastivos." />
+
+<Quiz id="neg-frente-nce" title="Muestreo negativo frente a NCE" difficulty={2} question="En word2vec con muestreo negativo, la puntuación $s_{wc}$ entra directamente en $\sigma(s_{wc})$, mientras que en NCE el logit es $s_{wc} - \log(k P_n(c))$. Con capacidad suficiente y datos infinitos, ¿qué afirmación es correcta?" options={[String.raw`Las dos aprenden lo mismo, porque $\log(kP_n(c))$ es una constante que se absorbe en el sesgo de cada palabra.`, String.raw`NCE aprende $\log p(c \given w)$ ya normalizado; NEG aprende $\operatorname{PMI}(w, c) - \log k$, que no define una distribución sobre los contextos.`, String.raw`NEG es consistente para $p(c \given w)$ siempre que el ruido sea el unigrama elevado a 3/4.`, String.raw`NCE solo es consistente si $k \to \infty$; con $k$ finito ninguna de las dos recupera $p(c \given w)$.`]} answer={1} optionNotes={[String.raw`$\log(kP_n(c))$ depende del contexto $c$, no de la palabra $w$; no se puede absorber en un sesgo por palabra, y cambia el óptimo celda a celda.`, String.raw`Correcto. En el óptimo, el logit es $\log\frac{p(w,c)}{k\,p(w)P_n(c)}$; en NCE, con $P_n = p(c)$, eso da $s = \log p(c \given w)$, y en NEG, $s = \operatorname{PMI} - \log k$. La celda de la tabla de coocurrencias lo comprueba: las sumas $\sum_c e^{s_{wc}}$ son 1 con NCE y entre 1.42 y 2.03 con NEG.`, "El exponente 3/4 es la elección empírica de Mikolov et al. para mejorar las representaciones; no hace que NEG estime probabilidades.", String.raw`La consistencia de NCE vale para cualquier $\nu$ (o $k$) fijo; aumentar $k$ mejora la eficiencia, no la consistencia.`]} explanation="NEG sacrifica la normalización a cambio de no necesitar las probabilidades del ruido: sirve para aprender representaciones, no para estimar un modelo de lenguaje." />
+
+<Quiz id="infonce-saturada" title="Una pérdida que ya no baja" difficulty={2} question="Un artículo entrena con lotes de $N = 1024$ y reporta que $\log N - \mathcal{L}_N$ llega a 6.90 nats en validación. ¿Qué puedes concluir sobre la información mutua entre las dos vistas?" options={[String.raw`Que es al menos 6.90 nats, y probablemente bastante mayor: la cota está a 0.03 de su techo $\log 1024 = 6.93$ y ya no distingue informaciones mayores.`, "Que es aproximadamente 6.90 nats, porque InfoNCE tiene muy poca varianza.", "Nada: InfoNCE no es una cota inferior cuando el crítico es una red neuronal.", String.raw`Que es como mucho 6.93 nats, porque la información entre dos vistas de un lote de 1024 no puede superar $\log 1024$.`]} answer={0} optionNotes={[String.raw`Correcto. La desigualdad $I \ge \log N - \mathcal{L}_N$ vale para todo crítico, así que 6.90 es una cota inferior válida; pero estar a 0.03 del techo significa que la cota está saturada.`, "Poca varianza no es poco sesgo. Con el crítico perfecto e $I = 10$, InfoNCE con $N = 128$ da 4.85 con desviación 0.007: muy precisa y muy lejos de la verdad.", "La cota vale para cualquier crítico $f$, sea cual sea su forma; lo que puede fallar es que los negativos no sean independientes del ancla.", "El techo es de la cota, no de la información: $I(X; Y)$ es una propiedad de la distribución de las vistas y no depende del tamaño del lote."]} explanation="Cerca de $\log N$, la única lectura honesta es una desigualdad. Para estimar la información haría falta $N \gtrsim e^{I}$ o un estimador sin techo, con su varianza." />
+
+<Quiz id="falsos-negativos" title="Negativos del propio conjunto" difficulty={2} question="Entrenas con InfoNCE sobre un conjunto de 10 clases equilibradas, usando como negativos de cada ancla los demás ejemplos del lote ($N = 4096$). ¿Qué afirmación es correcta?" options={["Alrededor de $1/N$ de los negativos comparten clase con el ancla, así que con $N = 4096$ el efecto es despreciable.", "Ninguno: los negativos son imágenes distintas, y la pérdida solo aleja ejemplos distintos.", "Alrededor del 10 % comparten clase y la fracción no baja al subir $N$, pero bajar la temperatura lo mitiga, porque reparte la fuerza entre más negativos.", "Alrededor del 10 % de los negativos son de la misma clase que el ancla, la pérdida los aleja igualmente, esa fracción no baja al aumentar $N$, y con temperatura baja los más parecidos (a menudo, los de la misma clase) reciben la mayor parte de la fuerza."]} answer={3} optionNotes={["La fracción depende del número de clases, no de $N$: cada negativo es de la clase del ancla con probabilidad $1/10$.", "La pérdida no sabe nada de clases: aleja cualquier candidato que no sea el positivo, aunque sea otra foto del mismo objeto.", "Las dos primeras partes son ciertas, pero la temperatura funciona al revés: bajarla concentra la fuerza en los negativos más parecidos al ancla, que a menudo son de su misma clase, y **agrava** el problema.", String.raw`Correcto. Son falsos negativos: la cota supone $y_j \sim p(y)$ independientes del ancla, y la pérdida empuja lejos a ejemplos semánticamente iguales. La temperatura baja, que enfoca la fuerza en los negativos difíciles, los castiga aún más.`]} explanation="Los falsos negativos son la otra cara de la sensibilidad a la dificultad: la lección siguiente estudia cómo detectarlos y corregirlos." />
+
+<Quiz id="tschannen" title="Lo que no explica la información mutua" difficulty={3} question="¿Cuáles de estas afirmaciones se siguen de los experimentos de Tschannen et al. (2020) y del análisis de esta lección? (Puede haber varias.)" options={["Maximizar una cota de la información mutua garantiza buenas representaciones, porque una información mayor implica más contenido útil.", "Con codificadores invertibles la información mutua entre las vistas es máxima y constante, y aun así la precisión lineal mejora al entrenar: lo que mejora no es la información.", "Un crítico más expresivo, con una cota más ajustada, siempre da mejores representaciones.", "InfoNCE con crítico separable y simétrico coincide, salvo constantes, con una pérdida de aprendizaje de métricas (la de $K$ pares de Sohn).", String.raw`Como InfoNCE está acotada por $\log N$, aumentar $N$ siempre mejora las representaciones en la misma proporción.`]} answer={[1, 3]} optionNotes={["Es la hipótesis que el artículo refuta: hay codificadores invertibles con información máxima que clasifican mucho peor.", "Correcto. La información mutua no cambia por transformaciones invertibles; si la representación mejora con ella constante, la mejora la explica otra cosa (el sesgo inductivo de la arquitectura y del crítico).", "Al revés en su experimento: el crítico MLP da la cota NWJ más ajustada y representaciones que apenas superan a los píxeles; el bilineal, con la cota más baja, da las mejores.", "Correcto. Es su conexión con el aprendizaje de métricas, que encaja con la lectura de InfoNCE como clasificación contrastiva.", String.raw`El techo $\log N$ limita la cota, no la calidad de la representación, y no hay ninguna proporcionalidad. En la práctica, más negativos ayudan hasta cierto punto: Damrich et al. midieron en SimCLR sobre CIFAR-10 una precisión kNN de 86.9 % con $m = 2$ negativos y 92.2 % con $m = 512$.`]} explanation="InfoNCE funciona como pérdida; la información mutua es una cota con techo, no la explicación." />
+
+<Quiz id="dial-z" title="Fijar la normalización" difficulty={2} question="Ajustas una incrustación de vecinos por muestreo negativo con $\bar Z$ fija y obtienes una incrustación cuya suma de similitudes es $Z(\mat{Y}) = \sum_{i<j}\varphi_{ij} = 5000$. Si fijas $\bar Z = 50\,000$, ¿qué se parece más a lo que obtienes, según el análisis del gradiente de la lección?" options={["Exactamente t-SNE, porque NCE aprende la constante de normalización sola.", String.raw`Una incrustación más grande y con grupos más separados que la de t-SNE: $\bar Z$ grande significa más repulsión.`, String.raw`Algo parecido a t-SNE con una exageración del orden de 10 o algo menos (la propia contracción sube $Z(\mat{Y})$): grupos más compactos, subgrupos que se funden y menos vecinos conservados.`, String.raw`Lo mismo que con cualquier otra $\bar Z$: la constante solo reescala la incrustación sin cambiar su forma.`]} answer={2} optionNotes={[String.raw`Con $\bar Z$ fija no se aprende nada: eso es muestreo negativo, no NCE.`, String.raw`Al revés: la repulsión por par es proporcional a $1/\bar Z$, así que $\bar Z$ grande la debilita.`, String.raw`Correcto. El gradiente es el de t-SNE con $Z$ sustituida por $\bar Z$, salvo el factor $c/(\varphi + c)$, así que la exageración equivalente es $\bar Z/Z(\mat{Y})$. Con $Z(\mat{Y}) = 5000$ sería 10, pero al contraerse la incrustación $Z(\mat{Y})$ crece y la exageración efectiva queda por debajo (en el dial, $\bar Z = 5Z_{\mathrm{NCE}}$ dio 2.05).`, "Si solo reescalara, los vecinos conservados no cambiarían; en el dial pasan de 0.656 a 0.327. La constante cambia el equilibrio entre atracción y repulsión, no solo la escala."]} explanation="UMAP se comporta como t-SNE con exageración porque su $\bar Z = \binom{n}{2}/m$ es enorme comparada con la función de partición de t-SNE." />
+
+<Quiz id="sin-normalizar" title="Sin normalizar" difficulty={1} question="Implementas InfoNCE con logits $\inner{\vb{z}_a}{\vb{z}_j}/\tau$ pero olvidas normalizar las incrustaciones. ¿Qué puede pasar?" options={["Nada importante: la softmax es invariante a la escala de los logits.", String.raw`La pérdida no puede bajar de $\log N$, porque los productos escalares no están acotados.`, "Que el gradiente respecto a las normas sea siempre nulo y no cambien.", String.raw`El codificador puede bajar la pérdida inflando las normas, que actúan como una temperatura que él mismo controla, y $\tau$ pierde su significado.`]} answer={3} optionNotes={["La softmax es invariante a sumar una constante, no a multiplicar: escalar los logits cambia la distribución.", "Al revés: sin cota, los logits pueden crecer y la pérdida puede acercarse a 0 más fácilmente, no quedarse atascada.", "El gradiente tiene componente radial (en el interactivo, con la normalización desactivada, las flechas ya no son tangentes), así que las normas sí cambian.", String.raw`Correcto. Con $\vb{z}$ sin normalizar, el logit es $\cos\theta\,\norm{\vb{z}_a}\norm{\vb{z}_j}/\tau$: la temperatura efectiva es $\tau/(\norm{\vb{z}_a}\norm{\vb{z}_j})$.`]} explanation="Normalizar primero fija la escala de los logits en $[-1/\tau, 1/\tau]$ y deja la temperatura como único control de la dureza." />
+
+<ProofExercise id="critico-optimo-cota" title="El crítico óptimo y la cota, por Bayes" difficulty={3} statement="Para todo crítico $f$, $\mathcal{L}_N(f) \ge \E_D[H(c \given D)]$ con igualdad si y solo si $f = \log r + b(x)$, donde $r = p(y \given x)/p(y)$; y $I(X; Y) \ge \log N - \mathcal{L}_N(f)$." setup="Fija un ancla $x$, una posición $c$ uniforme en $\{1, \dots, N\}$ para el positivo $y_c \sim p(y \given x)$ y negativos $y_j \sim p(y)$ independientes. Llama $D = (x, y_1, \dots, y_N)$ y $q_f(c = i \given D) = e^{f(x, y_i)}/\sum_j e^{f(x, y_j)}$." steps={[
+  { prompt: String.raw`¿Cuál es la posterior $p(c = i \given D)$?`, options: [String.raw`$p(y_i \given x)/\sum_j p(y_j \given x)$.`, String.raw`$r(x, y_i)/\sum_j r(x, y_j)$, porque la verosimilitud con el positivo en $i$ es $r(x, y_i)\prod_j p(y_j)$ y el producto no depende de $i$.`, String.raw`$1/N$, porque la posición del positivo es uniforme.`], answer: 1, optionNotes: [String.raw`Olvida que los demás candidatos también tienen densidad: con el positivo en $i$, el candidato $j \neq i$ aporta $p(y_j)$, no $p(y_j \given x)$. El cociente correcto divide cada $p(y_i \given x)$ por $p(y_i)$.`, String.raw`Correcto: $p(y_i \given x)\prod_{j \neq i}p(y_j) = \frac{p(y_i \given x)}{p(y_i)}\prod_j p(y_j)$, y al normalizar en $i$ el producto se cancela.`, "Esa es la previa. Ver los candidatos y el ancla informa sobre cuál es el positivo."] },
+  { prompt: String.raw`¿Qué relación hay entre $\mathcal{L}_N(f)$ y esa posterior?`, options: [String.raw`$\mathcal{L}_N(f) = \E_D[H(c \given D)]$ para todo $f$, porque la softmax siempre es una distribución.`, String.raw`$\mathcal{L}_N(f) \le \E_D[H(c \given D)]$, porque la softmax concentra más la masa que la posterior.`, String.raw`$\mathcal{L}_N(f)$ es la entropía cruzada esperada entre $p(c \given D)$ y $q_f(c \given D)$, que por la desigualdad de Gibbs es al menos $\E_D[H(c \given D)]$, con igualdad si y solo si $q_f = p(c \given D)$ casi seguro.`], answer: 2, optionNotes: ["Ser una distribución no basta: la entropía cruzada solo iguala a la entropía cuando las dos distribuciones coinciden.", "La desigualdad va al revés: la entropía cruzada nunca es menor que la entropía.", "Correcto. Es la descomposición entropía cruzada = entropía + KL, con la KL no negativa."] },
+  { prompt: String.raw`¿Para qué críticos se da la igualdad $q_f = p(c \given D)$?`, options: [String.raw`Para $f = \log r + b(x)$ con cualquier $b$: el factor $e^{b(x)}$ se cancela en la softmax, y recíprocamente el cociente de dos posiciones fuerza $f(x, y_1) - f(x, y_2) = \log r(x, y_1) - \log r(x, y_2)$.`, String.raw`Solo para $f = \log r$ exactamente.`, String.raw`Para $f = \log p(y \given x)$, la log-verosimilitud condicional.`], answer: 0, optionNotes: ["Correcto. Todo lo que dependa solo de $x$ es invisible para la softmax sobre candidatos.", "Demasiado estricto: sumar cualquier función del ancla no cambia la softmax.", String.raw`Le falta dividir por $p(y)$: los candidatos tienen marginales distintas y $\log p(y \given x)$ favorecería a los candidatos frecuentes aunque no estén relacionados con $x$.`] },
+  { prompt: String.raw`¿Cómo se llega a $I(X; Y) \ge \log N - \mathcal{L}_N(f)$?`, options: [String.raw`Por procesamiento de datos: $c$ es una función de $D$, así que $I(c; D) \le I(X; Y)$.`, String.raw`De $\mathcal{L}_N \ge \E[H(c \given D)]$ sale $\log N - \mathcal{L}_N \le H(c) - H(c \given D) = I(c; D)$, y $I(c; D) = I(X; Y) - \KL(P_D \,\|\, Q_D) \le I(X; Y)$, con $Q_D$ la distribución de un lote sin ningún par.`, String.raw`Como $H(c) = \log N$ y la información no puede superar la entropía, $I(X; Y) \ge \log N$.`], answer: 1, optionNotes: ["$c$ no es una función de $D$: el mismo lote es compatible con el positivo en varias posiciones. Y el procesamiento de datos no relaciona $I(c; D)$ con $I(X; Y)$ directamente.", String.raw`Correcto. La identidad sale de $\log\frac{p(c \given D)}{p(c)} = \log r(x, y_c) - \log\frac1N\sum_j r(x, y_j)$ y de que el cociente $P_D/Q_D$ es precisamente $\frac1N\sum_j r(x, y_j)$.`, String.raw`Mezcla dos cantidades: $\log N$ acota $I(c; D)$ por arriba, no $I(X; Y)$ por abajo.`] }
+]} conclusion="Por tanto $\log N - \mathcal{L}_N(f) \le I(c; D) \le I(X; Y)$, con la primera desigualdad estricta salvo para $f = \log r + b(x)$. La demostración del texto llega a la misma cota por otro camino, como un caso de NWJ con un crítico multimuestra." />
+
+<ProofExercise id="nce-consistencia" title="NCE recupera la densidad" difficulty={3} statement="Si $p_n > 0$ donde $p_d > 0$ y existe $\theta^*$ con $p_m(\cdot\,; \theta^*) = p_d$, entonces $\theta^*$ maximiza el objetivo poblacional de NCE con $c$ libre, y todo maximizador $\theta'$ cumple $p_m(\cdot\,; \theta') = p_d$ casi en todas partes. En particular, $c$ queda en $-\log Z$." setup="El objetivo poblacional es $J(\theta) = \E_{p_d}[\log h] + \nu\,\E_{p_n}[\log(1 - h)]$ con $h = \sigma(\log p_m(\cdot\,; \theta) - \log \nu p_n)$." steps={[
+  { prompt: "¿Cómo reescribes $J$ para poder optimizarlo?", options: [String.raw`Como una sola integral, $J = \int \big[p_d \log h + \nu p_n \log(1 - h)\big]$, que depende de $\theta$ solo a través de $h(\vb{u})$ en cada punto.`, String.raw`Como $\E_{p_d}[\log p_m] - \log Z$, la log-verosimilitud.`, String.raw`Como $\int p_d \log h$, porque el término del ruido no depende de $\theta$.`], answer: 0, optionNotes: ["Correcto. Así el problema se puede maximizar punto a punto.", "Esa es la máxima verosimilitud, que exige $Z$; NCE la evita.", String.raw`El término del ruido sí depende de $\theta$ a través de $h$; ignorarlo deja que $h \to 1$ en todas partes.`] },
+  { prompt: String.raw`Fija $\vb{u}$, con $a = p_d(\vb{u})$ y $b = \nu p_n(\vb{u}) > 0$. ¿Dónde está el máximo de $g(s) = a\log s + b\log(1 - s)$ en $(0, 1)$?`, options: [String.raw`En $s = 1/2$, por simetría.`, String.raw`En $s = a$, porque $a$ es la densidad de los datos.`, String.raw`En $s^* = a/(a + b)$, único porque $g$ es estrictamente cóncava.`], answer: 2, optionNotes: ["Solo si $a = b$. En general la simetría no existe.", "No tiene en cuenta el ruido: si $b$ es grande, el máximo baja aunque $a$ no cambie.", "Correcto: $g'(s) = a/s - b/(1 - s) = 0$ da $s^* = a/(a+b)$, y $g'' < 0$."] },
+  { prompt: String.raw`¿Qué significa $h = s^*$ para el modelo?`, options: [String.raw`$p_m = p_d/p_n$: el modelo aprende el cociente.`, String.raw`$e^{\log p_m}/(\nu p_n) = p_d/(\nu p_n)$, es decir, $p_m = p_d$ (donde $p_d = 0$ el óptimo es $h = 0$, que también es $p_m = p_d$).`, String.raw`$p_m = p_d$ salvo una constante multiplicativa que hay que fijar aparte.`], answer: 1, optionNotes: [String.raw`El cociente lo aprende el **logit** $G = \log p_m - \log\nu p_n$; el modelo, que es lo que está dentro, es $p_m$.`, String.raw`Correcto. El sigmoide es biyectivo, así que el óptimo de $h$ fija el de $\log p_m$ punto a punto, con la constante incluida.`, "No queda ninguna constante libre: la igualdad es punto a punto y fija también la escala. Por eso $c$ se aprende."] },
+  { prompt: "¿Cómo concluyes para un modelo paramétrico?", options: [String.raw`$\theta^*$ alcanza el máximo punto a punto en todos los $\vb{u}$, así que maximiza $J$; si $\theta'$ también lo maximiza pero difiriera de $p_d$ en un conjunto de medida positiva bajo $p_d + p_n$, la integral sería estrictamente menor. Luego $p_m(\cdot\,; \theta') = p_d$ allí donde $p_n > 0$, que incluye el soporte de $p_d$.`, String.raw`Hay que añadir la restricción $\int p_m = 1$ para que el máximo sea único.`, String.raw`El maximizador es único aunque $p_n$ se anule en parte del soporte de $p_d$, porque la familia contiene la verdad.`], answer: 0, optionNotes: [String.raw`Correcto. La normalización sale gratis: $p_m(\cdot\,; \theta') = p_d$ integra 1, así que $c' = -\log Z(\alpha')$.`, "No hace falta, y esa es la gracia de NCE: el óptimo ya es una densidad normalizada.", String.raw`Donde $p_n = 0$ y $p_d > 0$, $g(s) = a\log s$ no tiene máximo en $(0, 1)$: el modelo puede crecer allí sin penalización. Sin la hipótesis de soporte, ni siquiera el óptimo no paramétrico existe.`] }
+]} conclusion="Por tanto el óptimo poblacional de NCE es $p_m = p_d$, sin restricción de normalización, y con ella $\hat c \to -\log Z$. La versión muestral (consistencia de $\hat\theta_T$) añade las condiciones de convergencia uniforme y de rango del teorema 2 de Gutmann y Hyvärinen." />
+
+<CodeExercise id="info-nce-grad" title="InfoNCE estable y su gradiente" difficulty={3} prompt="Implementa `info_nce(z1, z2, tau)`, que reciba dos matrices `(B, d)` (las filas `z1[i]` y `z2[i]` son el par positivo; normalmente vendrán normalizadas, pero la función no debe suponerlo) y devuelva `(L, G)`: la pérdida media $\mathcal{L} = \frac1B\sum_i\big[\log\sum_j e^{S_{ij}} - S_{ii}\big]$ con $S = z_1 z_2^{\mathsf{T}}/\tau$, y su gradiente `G` respecto a `z1`, de forma `(B, d)`. Usa log-sum-exp estable (con vectores unitarios y $\tau = 0.01$ los logits ya llegan a 100, donde `np.exp` desborda en float32; con vectores de norma 30 llegan a 90 000 y desborda también en float64) y no llames a librerías de autodiferenciación." starter={`import numpy as np
+
+def info_nce(z1, z2, tau):
+    """Pérdida InfoNCE media y su gradiente respecto a z1."""
+    S = z1 @ z2.T / tau
+    L = np.mean(np.log(np.exp(S).sum(1)) - np.diag(S))
+    G = np.zeros_like(z1)   # tu código: el gradiente
+    return L, G`} tests={`import numpy as np
+
+def _datos(B=6, d=4, seed=0, escala=1.0):
+    rng = np.random.default_rng(seed)
+    z1 = rng.normal(size=(B, d)); z1 /= np.linalg.norm(z1, axis=1, keepdims=True)
+    z2 = z1 + 0.3 * rng.normal(size=(B, d)); z2 /= np.linalg.norm(z2, axis=1, keepdims=True)
+    return escala * z1, escala * z2
+
+def _ref(z1, z2, tau):
+    S = z1 @ z2.T / tau
+    m = S.max(1, keepdims=True)
+    return float(np.mean(m.ravel() + np.log(np.exp(S - m).sum(1)) - np.diag(S)))
+
+def test_valor():
+    "La pérdida coincide con la definición"
+    z1, z2 = _datos()
+    L, G = info_nce(z1, z2, 0.5)
+    assert np.isclose(L, _ref(z1, z2, 0.5)), f"esperaba {_ref(z1, z2, 0.5):.6f}, obtuve {L}"
+    assert np.shape(G) == z1.shape, f"G debe tener forma {z1.shape}, tiene {np.shape(G)}"
+
+def test_estable():
+    "Sin desbordes con logits enormes"
+    z1, z2 = _datos(escala=30.0)
+    L, G = info_nce(z1, z2, 0.01)
+    assert np.isfinite(L) and np.all(np.isfinite(G)), "la pérdida o el gradiente no son finitos: usa log-sum-exp estable"
+    assert np.isclose(L, _ref(z1, z2, 0.01), rtol=1e-9), f"esperaba {_ref(z1, z2, 0.01):.6f}, obtuve {L}"
+
+def test_gradiente():
+    "El gradiente coincide con diferencias finitas centradas"
+    for tau in (0.1, 1.0):
+        z1, z2 = _datos(seed=3)
+        _, G = info_nce(z1, z2, tau)
+        h = 1e-6
+        num = np.zeros_like(z1)
+        for i in range(z1.shape[0]):
+            for k in range(z1.shape[1]):
+                zp, zm = z1.copy(), z1.copy()
+                zp[i, k] += h
+                zm[i, k] -= h
+                num[i, k] = (_ref(zp, z2, tau) - _ref(zm, z2, tau)) / (2 * h)
+        err = np.abs(G - num).max()
+        assert err < 1e-6, f"tau = {tau}: diferencia máxima con diferencias finitas {err:.2e}"
+`} solution={`import numpy as np
+
+def info_nce(z1, z2, tau):
+    B = z1.shape[0]
+    S = z1 @ z2.T / tau
+    m = S.max(1, keepdims=True)
+    lse = m.ravel() + np.log(np.exp(S - m).sum(1))
+    L = np.mean(lse - np.diag(S))
+    P = np.exp(S - lse[:, None])            # softmax por filas
+    dS = (P - np.eye(B)) / B                # dL/dS
+    G = dS @ z2 / tau                       # dS_ij/dz1_i = z2_j / tau
+    return L, G`} hints={["Resta el máximo de cada fila antes de exponenciar y súmalo de vuelta fuera del logaritmo.", String.raw`La derivada de la entropía cruzada media respecto a los logits es $(\mat{P} - \mat{I})/B$, con $\mat{P}$ la softmax por filas.`, String.raw`Como $S_{ij} = \inner{z_{1,i}}{z_{2,j}}/\tau$, la regla de la cadena da $\partial\mathcal{L}/\partial z_1 = (\partial\mathcal{L}/\partial S)\, z_2/\tau$.`]} />
+
+## Resumen
+
+<KeyIdea>Distinguir datos de ruido es estimar un cociente de densidades. NCE lo usa para aprender modelos sin normalizar, con la constante como un parámetro más; InfoNCE lo convierte en identificar el positivo entre $N$ candidatos, con crítico óptimo $\log\frac{p(y \given x)}{p(y)}$ y una cota de la información mutua que nunca pasa de $\log N$.</KeyIdea>
+
+- **NCE** es una regresión logística de datos frente a ruido con logit $\log p_m - \log(\nu p_n)$. Su óptimo es $p_m = p_d$ sin imponer normalización, si el ruido cubre el soporte de los datos. Ruido parecido a los datos y $\nu$ grande la hacen eficiente; ruido lejano la vuelve una tarea trivial que no enseña nada.
+- **El muestreo negativo** quita $\log(kP_n)$ del logit: ya no necesita las probabilidades del ruido, pero aprende $\operatorname{PMI} - \log k$ en vez de una probabilidad normalizada.
+- **InfoNCE** es entropía cruzada sobre $N$ candidatos. Su gradiente aleja cada negativo en proporción a su peso en la softmax; la temperatura va de «todos por igual» a «solo el más difícil». Normaliza antes de dividir por $\tau$.
+- **Crítico óptimo y cota.** El mínimo se alcanza con $f = \log r + b(x)$, y $I(X; Y) \ge \log N - \mathcal{L}_N$ para todo $f$ (una NWJ con crítico multimuestra). La cota satura en $\log N$; NWJ no satura pero paga en varianza, y McAllester y Stratos demostraron que ninguna cota inferior libre de distribución supera $\bigO(\log N)$.
+- **La información no lo explica todo.** Tschannen et al. muestran mejoras con la información constante y críticos más ajustados que dan peores representaciones.
+- **t-SNE y UMAP son estimación contrastiva** sobre el grafo de vecinos: NCE con $Z$ aprendida se parece a t-SNE, y UMAP es muestreo negativo con una $\bar Z = \binom{n}{2}/m$ enorme, que equivale a t-SNE con exageración.
+

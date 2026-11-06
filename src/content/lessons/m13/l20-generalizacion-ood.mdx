@@ -1,0 +1,859 @@
+---
+lesson: m13-l20
+status: completa
+---
+
+import SpuriousSandbox from '@/widgets/m13/l20/SpuriousSandbox';
+import DroBall from '@/widgets/m13/l20/DroBall';
+import IrmPenaltyLandscape from '@/widgets/m13/l20/IrmPenaltyLandscape';
+import AccuracyOnTheLine from '@/widgets/m13/l20/AccuracyOnTheLine';
+
+## Motivación: el modelo que aprende el fondo
+
+Arjovsky, Bottou, Gulrajani y Lopez-Paz abren su artículo sobre IRM con un experimento mental: etiquetas fotos de vacas y camellos, pero por un sesgo de selección casi todas las vacas están en prados verdes y casi todos los camellos en el desierto. La red que entrenas acierta en el test, y falla en cuanto le enseñas una vaca en una playa: ha aprendido a clasificar paisajes verdes y paisajes beige. Geirhos et al. (2020) reúnen muchos casos reales del mismo patrón bajo el nombre de **aprendizaje por atajos**. El más citado: un clasificador de neumonía entrenado con radiografías de varios hospitales rendía mucho peor en hospitales nuevos, porque había aprendido a reconocer el hospital (por ejemplo, por una marca metálica propia de cada uno en la placa) y, con la prevalencia de neumonía de cada hospital, conseguía buenas predicciones sin aprender casi nada de neumonía.
+
+El problema no es exclusivo de la visión. Un detector de vulnerabilidades entrenado con el código de unos pocos proyectos puede apoyarse en convenciones de nombres o en el estilo de un equipo en lugar de en el flujo de datos que hace explotable una función; un modelo de riesgo de crédito puede apoyarse en una variable que solo es predictiva en un régimen de tipos de interés. En los tres casos el rasgo es predictivo en los datos de entrenamiento y deja de serlo al desplegar, y nada en el error de validación lo delata, porque la validación sale de la misma distribución.
+
+El benchmark WILDS (Koh et al. 2021) cuantifica cuánto cuesta esto en problemas reales. En su tabla 1, un modelo entrenado por ERM en Camelyon17 (parches de tejido de ganglios de cinco hospitales) acierta un $93.2\,\%$ en hospitales vistos y un $70.3\,\%$ en un hospital nuevo; en iWildCam (fotos de cámaras trampa) el F1 macro cae de $47.0$ a $31.0$ en cámaras no vistas; en CivilComments, la exactitud del peor grupo demográfico es del $56.0\,\%$ cuando la media es del $92.2\,\%$.
+
+La lección anterior trató el <Ref to="m13.dataset-shift-taxonomy">cambio de distribución</Ref> cuando conoces algo de la distribución de destino: con muestras de ella puedes estimar <Ref to="m13.importance-weighting">pesos de importancia</Ref> o el <Ref to="m13.label-shift-estimation">cambio de etiquetas</Ref>, y la <Ref to="m13.domain-adaptation-bound">cota de adaptación de dominio</Ref> dice cuánto cuesta el desajuste. Aquí no tienes nada del destino. Solo puedes aprender predictores que funcionen bien en toda una familia de distribuciones posibles, y la pregunta es qué familia tiene sentido y qué cuesta protegerse frente a ella.
+
+<Figure title="La trampa de la correlación espuria" interactive caption="Modelo explícito: $y = \pm 1$, un atributo espurio $a$ que coincide con $y$ con probabilidad $p_e$ en el entorno $e$, rasgo causal $x_c = y + \varepsilon_1$ y rasgo espurio $x_s = a + 0.4\,\varepsilon_2$. Dos entornos de entrenamiento con $p_1 = \rho + \Delta$ y $p_2 = \rho - \Delta$; en el de test, $p = 1 - \rho$. Los tres modelos son regresiones logísticas sin intercepto entrenadas por descenso por gradiente sobre la distribución exacta (las integrales gaussianas se calculan por cuadratura), así que no hay ruido de muestreo; las exactitudes por grupo son exactas. Las flechas son las direcciones de los vectores de pesos y las rectas, sus fronteras de decisión. A la derecha, la exactitud del peor grupo $(y, a)$, la del entorno de test y la media en entrenamiento.">
+  <SpuriousSandbox client:visible />
+</Figure>
+
+Tres cosas que muestra la figura y que el resto de la lección formaliza:
+
+1. **ERM no se equivoca: hace exactamente lo que le pides.** Con $\rho = 0.9$, el rasgo espurio predice la etiqueta mejor que el causal (el signo de $x_s$ acierta un $89.5\,\%$ de las veces, $0.9\,\Phi(2.5) + 0.1\,(1 - \Phi(2.5))$, frente al $84.1\,\%$ del signo de $x_c$, que es $\Phi(1)$), así que el minimizador del riesgo medio lo usa a fondo: su peso sobre $x_s$ es comparable al de $x_c$. En el grupo minoritario, donde $a = -y$, el rasgo espurio empuja en la dirección equivocada, y en el entorno de test, donde la correlación se invierte, el modelo cae por debajo del $60\,\%$.
+2. **Hace falta información extra para no usarlo.** Group DRO la recibe en forma de etiquetas de grupo $(y, a)$ y minimiza el peor grupo; IRMv1 la recibe en forma de entornos y busca lo que no cambia entre ellos. Con datos de un solo entorno y sin grupos no hay forma de distinguir $x_c$ de $x_s$: los dos son predictivos.
+3. **Esa información tiene que ser informativa.** Lleva $\Delta$ a cero: los dos entornos son iguales, la penalización de IRMv1 se anula en la solución de ERM y IRMv1 devuelve ERM. Y aun con $\Delta > 0$, si es pequeño, IRMv1 deja un peso espurio apreciable: verás por qué cuando estudiemos el paisaje de su penalización.
+
+## Formalización: entornos, conjuntos de incertidumbre y riesgo en el peor caso
+
+Fija una pérdida $\ell$ y una clase de predictores $f_\theta$. Cada **entorno** $e$ es una distribución $P^e$ sobre $(X, Y)$ y su riesgo es $R^e(\theta) = \E_{(X, Y) \sim P^e}[\ell(f_\theta(X), Y)]$. Los entornos de entrenamiento $\mathcal{E}_{\text{tr}}$ son los que ves; los de despliegue forman un conjunto $\mathcal{E}_{\text{all}} \supseteq \mathcal{E}_{\text{tr}}$ que no ves.
+
+<Definition title="Generalización fuera de distribución">
+La <Concept id="m13.ood-generalization">generalización fuera de distribución</Concept> es el objetivo de encontrar un predictor con riesgo pequeño en todos los entornos de despliegue, formalizado como el riesgo en el peor caso
+$$
+R^{\text{OOD}}(\theta) = \sup_{e \in \mathcal{E}_{\text{all}}} R^e(\theta),
+$$
+o, si se describen las distribuciones posibles con un **conjunto de incertidumbre** $\mathcal{U}$ de distribuciones, $\sup_{Q \in \mathcal{U}} \E_Q[\ell(f_\theta(X), Y)]$. Aprender consiste en minimizar esa cantidad usando solo datos de $\mathcal{E}_{\text{tr}}$.
+</Definition>
+
+Sin hipótesis sobre $\mathcal{E}_{\text{all}}$ el problema no tiene solución, y el argumento es tan corto como el del <Ref to="m13.no-free-lunch-theorem">teorema No Free Lunch</Ref>.
+
+<Theorem title="Imposibilidad sin hipótesis">
+Sea $S$ el soporte de $X$ en entrenamiento y sean $Q_1, Q_2$ dos distribuciones con la misma marginal $Q_X$ y etiquetas deterministas $y = h_1(x)$ e $y = h_2(x)$ que coinciden con las de entrenamiento en $S$ y son opuestas fuera de $S$ (clasificación binaria, pérdida 0-1). Entonces, para cualquier predictor $f$,
+$$
+\max\big(R_{Q_1}(f), R_{Q_2}(f)\big) \ge \tfrac12\,Q_X(X \notin S).
+$$
+</Theorem>
+
+<Proof>
+En cada $x \notin S$, $h_1(x) \neq h_2(x)$, así que $f(x)$ se equivoca exactamente en una de las dos distribuciones: $\ind[f(x) \neq h_1(x)] + \ind[f(x) \neq h_2(x)] = 1$. Integrando con $Q_X$ sobre $S^c$, $R_{Q_1}(f) + R_{Q_2}(f) \ge Q_X(S^c)$, y el máximo de dos números es al menos su media. Los datos de entrenamiento no distinguen $Q_1$ de $Q_2$: cualquier algoritmo produce el mismo $f$ con ambas.
+</Proof>
+
+Si el despliegue pone la mitad de su masa fuera del soporte de entrenamiento, ningún método baja del $25\,\%$ de error en el peor caso. Y no hace falta salir del soporte: si $\mathcal{E}_{\text{all}}$ permite cambiar $P(Y \given X)$ libremente dentro de $S$, el mismo argumento funciona con $S$ entero. Toda la teoría de esta lección consiste en elegir una restricción sobre $\mathcal{E}_{\text{all}}$ que sea a la vez creíble y suficiente:
+
+| Hipótesis sobre el despliegue | Método | Qué necesita |
+|---|---|---|
+| Está cerca de la distribución de entrenamiento (en $f$-divergencia o Wasserstein) | DRO | un radio |
+| Es una mezcla de grupos conocidos en proporciones arbitrarias | Group DRO | etiquetas de grupo en entrenamiento |
+| Comparte un mecanismo $P(Y \given \Phi(X))$ con todos los entornos | ICP, IRM | varios entornos de entrenamiento |
+| Se comporta como los cambios ya observados | Accuracy on the line | una población de modelos y un conjunto OOD |
+
+La <Ref to="m13.importance-weighting">reponderación</Ref> de la lección anterior es el caso degenerado en que el conjunto de incertidumbre tiene un solo elemento, el destino, que además puedes muestrear; ninguna de las cuatro filas necesita ver el destino.
+
+## Optimización distribucionalmente robusta con $f$-divergencias
+
+<Definition title="Optimización distribucionalmente robusta (DRO)">
+Dada una muestra con distribución empírica $\hat P_n$, una <Ref to="m07.f-divergence">$f$-divergencia</Ref> $D_f$ (con $f$ convexa y $f(1) = 0$) y un radio $\rho > 0$, la <Concept id="m13.distributionally-robust-optimization">optimización distribucionalmente robusta</Concept> resuelve
+$$
+\min_\theta\; \mathcal{R}_f(\theta) = \min_\theta \sup_{Q:\, D_f(Q \,\|\, \hat P_n) \le \rho} \E_Q[\ell(\theta; Z)].
+$$
+Más en general, el conjunto de incertidumbre puede ser una bola de Wasserstein o una familia de mezclas.
+</Definition>
+
+Para la muestra, $Q$ asigna una probabilidad $q_i$ a cada punto y conviene escribirla con la razón de verosimilitud $w_i = n q_i$, de modo que $\hat P_n$ es $w \equiv 1$, $\E_Q[\ell] = \frac1n\sum_i w_i \ell_i$ y $D_f(Q \,\|\, \hat P_n) = \frac1n \sum_i f(w_i)$. El adversario elige los pesos y tú eliges $\theta$: es un <Ref to="m06.minimax-problem">problema min-max</Ref>.
+
+**La bola solo repondera lo que ya has visto.** Para la KL, la $\chi^2$ o el CVaR, $D_f(Q \,\|\, P) = \infty$ si $Q$ pone masa donde $P$ no la pone (en los tres, $f(t)/t \to \infty$ cuando $t \to \infty$, que es lo que penaliza la masa singular), y la formulación habitual (Duchi y Namkoong, ecuación 3) optimiza directamente sobre $L = \dd Q/\dd P$. Con la empírica, $Q$ vive en los $n$ puntos de la muestra. Un DRO de $f$-divergencia te protege frente a subpoblaciones que ya estaban, aunque infrarrepresentadas; frente a imágenes nocturnas que no aparecen en tus datos no puede hacer nada.
+
+### Dualidad: del adversario a un problema de minimización
+
+El supremo sobre $Q$ es un problema lineal en $L$ con restricciones convexas, y su dual es un problema en dos escalares.
+
+<Theorem title="Dual de un DRO de $f$-divergencia (Shapiro; Duchi y Namkoong, proposición 1)">
+Sea $P$ una probabilidad, $\rho > 0$, $f$ convexa con $f(1) = 0$ y $f^*(s) = \sup_{t \ge 0}\,(st - f(t))$ su conjugada sobre $t \ge 0$. Entonces
+$$
+\sup\big\{\E_P[L\ell] : L \ge 0,\ \E_P[L] = 1,\ \E_P[f(L)] \le \rho\big\} = \inf_{\lambda \ge 0,\ \eta \in \R}\Big\{\lambda\rho + \eta + \lambda\,\E_P\big[f^*\big(\tfrac{\ell - \eta}{\lambda}\big)\big]\Big\},
+$$
+con $\lambda f^*(s/\lambda)$ en $\lambda = 0$ definido como su límite. Si el supremo es finito, el ínfimo se alcanza.
+</Theorem>
+
+<Proof>
+La desigualdad $\le$ es la <Ref to="m06.weak-duality">dualidad débil</Ref> y se demuestra en una línea. Para $L$ admisible, $\lambda \ge 0$ y $\eta \in \R$,
+$$
+\E[L\ell] \le \E[L\ell] - \lambda\big(\E[f(L)] - \rho\big) - \eta\big(\E[L] - 1\big) = \lambda\rho + \eta + \E\big[L(\ell - \eta) - \lambda f(L)\big],
+$$
+porque los dos términos que se restan son $\le 0$ y $= 0$. Dentro de la esperanza, para cada punto, $L(\ell - \eta) - \lambda f(L) \le \sup_{t \ge 0}\big(t(\ell - \eta) - \lambda f(t)\big) = \lambda f^*\big((\ell - \eta)/\lambda\big)$ si $\lambda > 0$. Tomando supremo en $L$ e ínfimo en $(\lambda, \eta)$ queda $\le$. La igualdad es <Ref to="m06.strong-duality">dualidad fuerte</Ref>: $L \equiv 1$ cumple $\E[f(L)] = 0 < \rho$ estrictamente (es la condición de Slater de este problema) y el resultado de Shapiro la extiende a este problema en dimensión infinita.
+</Proof>
+
+El dual convierte el problema min-max en una minimización conjunta en $(\theta, \lambda, \eta)$, convexa si $\ell$ lo es en $\theta$: es el camino práctico para entrenar con DRO. Dos casos particulares tienen formas cerradas que explican qué hace el adversario.
+
+### CVaR: la peor subpoblación de tamaño $\alpha$
+
+Toma $f(t) = 0$ si $0 \le t \le 1/\alpha$ y $f(t) = +\infty$ si no. La restricción $\E[f(L)] \le \rho$ dice solo que $L \le 1/\alpha$: el adversario puede multiplicar la probabilidad de cualquier punto como mucho por $1/\alpha$. La conjugada es $f^*(s) = \sup_{0 \le t \le 1/\alpha} ts = s_+/\alpha$, que es positivamente homogénea, así que $\lambda f^*((\ell - \eta)/\lambda) = (\ell - \eta)_+/\alpha$ para todo $\lambda > 0$ y el término $\lambda\rho$ se lleva a cero. Queda la fórmula de Rockafellar y Uryasev:
+$$
+\text{CVaR}_\alpha(\ell) = \inf_{\eta \in \R}\Big\{\eta + \tfrac{1}{\alpha}\,\E\big[(\ell - \eta)_+\big]\Big\} = \sup\Big\{\E_Q[\ell] : \tfrac{\dd Q}{\dd P} \le \tfrac{1}{\alpha}\Big\}.
+$$
+El ínfimo se alcanza en el cuantil $1 - \alpha$ de $\ell$ (el VaR) y el supremo en la $Q$ que pone densidad $1/\alpha$ en la cola. Duchi y Namkoong lo leen así: si $P = \alpha Q + (1 - \alpha)Q'$, entonces $\dd Q/\dd P \le 1/\alpha$, y recíprocamente; el conjunto de incertidumbre son todas las subpoblaciones de masa al menos $\alpha$, y el CVaR es la pérdida media de la peor de ellas. Es la misma medida de riesgo que el <Ref to="m28.expected-shortfall">expected shortfall</Ref> de las finanzas cuantitativas, y minimizarla sobre carteras es la <Ref to="m28.cvar-optimization">optimización por CVaR</Ref>. Los ejercicios te piden demostrar la igualdad entre las dos expresiones y calcular un caso a mano.
+
+### La bola $\chi^2$: la media más la desviación típica
+
+Con $f(t) = \frac12(t - 1)^2$ la bola es $\{w \ge 0 : \bar w = 1,\ \frac1n\sum_i \frac12(w_i - 1)^2 \le r\}$, y el adversario tiene una solución explícita.
+
+<Theorem title="El DRO $\chi^2$ es una penalización por varianza">
+Sean $\ell_1, \dots, \ell_n$ las pérdidas, $\bar\ell$ su media y $s^2 = \frac1n\sum_i(\ell_i - \bar\ell)^2$ su varianza empírica (dividiendo por $n$). Para todo $r \ge 0$,
+$$
+\sup_{w \in \text{bola}} \frac1n\sum_i w_i\ell_i \le \bar\ell + \sqrt{2r}\,s,
+$$
+con igualdad si y solo si $\bar\ell - s/\sqrt{2r} \le \min_i \ell_i$, es decir, si $r \le r^* = s^2 / \big(2(\bar\ell - \min_i\ell_i)^2\big)$.
+</Theorem>
+
+<Proof>
+Escribe $\frac1n\sum_i w_i\ell_i = \bar\ell + \frac1n\sum_i (w_i - 1)(\ell_i - \bar\ell)$, que vale porque $\bar w = 1$. Por la <Ref to="m02.cauchy-schwarz">desigualdad de Cauchy-Schwarz</Ref> con el producto $\frac1n\sum_i a_ib_i$,
+$$
+\tfrac1n\textstyle\sum_i (w_i - 1)(\ell_i - \bar\ell) \le \Big(\tfrac1n\sum_i(w_i - 1)^2\Big)^{1/2} s \le \sqrt{2r}\,s.
+$$
+La igualdad en Cauchy-Schwarz exige $w - 1$ proporcional a $\ell - \bar\ell$ con constante positiva, y la de la restricción, que esté activa: $w_i = 1 + \sqrt{2r}\,(\ell_i - \bar\ell)/s$. Esos pesos tienen media 1 y divergencia exactamente $r$, y son admisibles si y solo si todos son $\ge 0$, que es la condición sobre $\min_i \ell_i$. Si no lo es, el máximo es estrictamente menor: los pesos óptimos (por las condiciones de <Ref to="m06.kkt-conditions">KKT</Ref>) son $w_i \propto (\ell_i - \eta)_+$ y anulan las pérdidas más pequeñas.
+</Proof>
+
+Con el radio que escala como $r = \rho/n$, la igualdad dice $\mathcal{R}_f(\theta) = \bar\ell + \sqrt{2\rho\,s^2/n}$: el DRO $\chi^2$ es la pérdida empírica más una penalización proporcional a la desviación típica de las pérdidas. Namkoong y Duchi (2017) demuestran que esta expansión vale con alta probabilidad cuando la pérdida tiene varianza suficiente, y que, a diferencia de penalizar la varianza directamente (no convexo en $\theta$), el objetivo robusto es convexo si $\ell$ lo es: es una forma convexa de regularizar por varianza. Penalizar la varianza castiga precisamente lo que hace un modelo que acierta mucho a la mayoría y falla a una minoría: pérdidas muy dispersas.
+
+<Figure title="El adversario dentro de la bola" interactive caption="Veinte pérdidas logísticas $\log(1 + e^{-m_i})$ con márgenes $m_i \sim \Normal(1.5, 1.5^2)$, ordenadas. Arriba, las pérdidas (la opacidad de cada barra es el peso del adversario); abajo, la razón de verosimilitud $w_i = nQ_i$ del peor caso exacto, calculado con las condiciones KKT. A la derecha, el valor del peor caso al variar el radio (o $\alpha$) frente a $\bar\ell + \sqrt{2r}\,s$. Mueve el radio por encima de $r^*$ y mira cómo los pesos de las pérdidas pequeñas llegan a cero y la fórmula de la varianza se convierte en una cota. En modo CVaR, los pesos solo pueden valer $0$ o $1/\alpha$ (salvo uno en el borde).">
+  <DroBall client:visible />
+</Figure>
+
+Fíjate en tres cosas. Por debajo de $r^*$ la curva exacta y la de la varianza coinciden. Por encima, el adversario pone a cero las pérdidas pequeñas y sigue moviendo masa hacia la cola, pero nunca supera el máximo de la muestra: puede reponderar, no inventar. Y el CVaR es el caso extremo de la misma idea, con pesos acotados en lugar de una penalización cuadrática.
+
+La robustez tiene un precio estadístico. Duchi y Namkoong demuestran cotas minimax superiores e inferiores para la familia de Cressie-Read y concluyen que la robustez distribucional a veces se paga en la velocidad de convergencia: protegerse frente a desplazamientos grandes exige más datos para el mismo error de estimación del objetivo robusto.
+
+### Implementación desde cero: tres caminos al mismo número
+
+La celda calcula el CVaR por tres caminos (ordenando, con la fórmula de Rockafellar y Uryasev y como programa lineal con `scipy.optimize.linprog`) y el peor caso $\chi^2$ por otros tres (la forma cerrada, el primal resuelto con SLSQP y el dual del teorema con Nelder-Mead), con radios a ambos lados de $r^*$.
+
+```python run title="CVaR y bola χ²: forma cerrada, primal y dual"
+import numpy as np
+from scipy.optimize import linprog, minimize
+
+rng = np.random.default_rng(7)
+l = np.logaddexp(0, -rng.normal(1.5, 1.5, 30))           # 30 pérdidas logísticas
+n = len(l)
+
+# ---- CVaR: tres caminos que deben coincidir
+def cvar_top(l, alpha):
+    """Media de la peor masa α: los pesos 1/α van a las pérdidas mayores (con un peso fraccionario en el borde)."""
+    s = np.sort(l)[::-1]
+    k = alpha * len(l)
+    full = int(np.floor(k))
+    return (s[:full].sum() + (k - full) * (s[full] if full < len(s) else 0)) / k
+
+def cvar_ru(l, alpha):
+    """Rockafellar-Uryasev: inf_η η + E(ℓ - η)₊/α. La función es convexa y lineal a trozos: basta probar η = ℓ_i."""
+    return min(eta + np.mean(np.maximum(l - eta, 0)) / alpha for eta in l)
+
+def cvar_lp(l, alpha):
+    """Primal como programa lineal: max Σ q_i ℓ_i con Σ q_i = 1 y 0 ≤ q_i ≤ 1/(α n)."""
+    res = linprog(-l, A_eq=np.ones((1, n)), b_eq=[1.0], bounds=[(0, 1 / (alpha * n))] * n)
+    return -res.fun
+
+for alpha in (0.1, 0.25, 0.5):
+    print(f'CVaR_{alpha}: ordenando {cvar_top(l, alpha):.6f}   Rockafellar-Uryasev {cvar_ru(l, alpha):.6f}   LP {cvar_lp(l, alpha):.6f}')
+
+# ---- bola χ²: forma cerrada, primal numérico y dual
+def chi2_closed(l, r):
+    return l.mean() + np.sqrt(2 * r) * l.std()
+
+def chi2_primal(l, r):
+    """max (1/n) Σ w_i ℓ_i con w ≥ 0, media(w) = 1 y media(½ (w - 1)²) ≤ r, resuelto con SLSQP."""
+    cons = [{'type': 'eq', 'fun': lambda w: w.mean() - 1},
+            {'type': 'ineq', 'fun': lambda w: r - np.mean(0.5 * (w - 1) ** 2)}]
+    res = minimize(lambda w: -np.mean(w * l), np.ones(n), bounds=[(0, None)] * n, constraints=cons, method='SLSQP')
+    return -res.fun
+
+def f_star(s):
+    """Conjugada de f(t) = ½(t - 1)² restringida a t ≥ 0."""
+    return np.where(s >= -1, s + 0.5 * s ** 2, -0.5)
+
+def chi2_dual(l, r):
+    obj = lambda v: np.exp(v[0]) * r + v[1] + np.exp(v[0]) * np.mean(f_star((l - v[1]) / np.exp(v[0])))
+    return minimize(obj, [0.0, l.mean()], method='Nelder-Mead', options={'xatol': 1e-10, 'fatol': 1e-12, 'maxiter': 4000}).fun
+
+r_star = l.var() / (2 * (l.mean() - l.min()) ** 2)
+print(f'media {l.mean():.4f}, desviación típica {l.std():.4f}, radio a partir del que se anulan pesos r* = {r_star:.4f}')
+for r in (0.5 * r_star, r_star, 3 * r_star):
+    print(f'r = {r:.4f}: media + √(2r)·s = {chi2_closed(l, r):.5f}   primal = {chi2_primal(l, r):.5f}   dual = {chi2_dual(l, r):.5f}')
+```
+
+Los tres caminos del CVaR coinciden en seis decimales para los tres niveles. En la bola $\chi^2$, el primal y el dual coinciden siempre (dualidad fuerte), y la fórmula $\bar\ell + \sqrt{2r}\,s$ coincide con ellos para $r = r^*/2$ y $r = r^*$, mientras que con $r = 3r^*$ la sobrestima ($1.51094$ frente a $1.49507$): exactamente lo que predice el teorema.
+
+## DRO de Wasserstein como noción
+
+Las bolas de $f$-divergencia no mueven masa a sitios nuevos; las de <Ref to="m04.wasserstein-distance">Wasserstein</Ref> sí. Con un coste de transporte $c(z, z')$, la bola $\{Q : W_c(Q, \hat P_n) \le \varepsilon\}$ contiene distribuciones que desplazan cada punto un poco, y su peor caso responde a la pregunta: ¿cuánto empeora la pérdida si cada ejemplo puede moverse una distancia media $\varepsilon$?
+
+Para $W_1$ con $c(z, z') = \norm{z - z'}$ y una pérdida $L$-<Ref to="m03.lipschitz-continuity">lipschitziana</Ref> en $z$, la <Ref to="m04.kantorovich-rubinstein-duality">dualidad de Kantorovich-Rubinstein</Ref> da inmediatamente $\E_Q[\ell] - \E_{\hat P_n}[\ell] \le L\,W_1(Q, \hat P_n)$, luego
+$$
+\sup_{W_1(Q, \hat P_n) \le \varepsilon} \E_Q[\ell] \le \E_{\hat P_n}[\ell] + \varepsilon\,L.
+$$
+En la regresión logística con $\ell = \log(1 + e^{-y\vb{w}\T\vb{x}})$ y transporte solo sobre $\vb{x}$ (las etiquetas no se mueven), la constante de Lipschitz en $\vb{x}$ es $\norm{\vb{w}}_*$, la norma dual de la que usa el coste. Shafieezadeh-Abadeh, Mohajerin Esfahani y Kuhn (2015, observación 1) demuestran que en ese caso el DRO de Wasserstein se reduce exactamente a la regresión logística regularizada $\E_{\hat P_n}[\ell] + \varepsilon\norm{\vb{w}}_*$: la regularización por norma es robustez frente a desplazamientos de las entradas.
+
+Si en lugar de la restricción se usa su relajación lagrangiana con multiplicador $\gamma$, el problema interior es un ataque por ejemplo:
+$$
+\sup_Q\big\{\E_Q[\ell(\theta; Z)] - \gamma W_c(Q, P)\big\} = \E_P\Big[\sup_{z}\big\{\ell(\theta; z) - \gamma\, c(z, Z)\big\}\Big],
+$$
+que es la formulación de Sinha, Namkoong y Duchi (2018): entrenar con el peor caso de Wasserstein es entrenar con <Ref to="m30.adversarial-example">ejemplos adversarios</Ref> penalizados por la distancia, con garantías cuando $\gamma$ es lo bastante grande para que el problema interior sea fuertemente cóncavo. La robustez adversarial, que verás con <Ref to="m30.pgd-attack">PGD</Ref>, es así un caso de DRO con un conjunto de incertidumbre muy local; la generalización OOD de esta lección busca robustez frente a cambios grandes pero estructurados.
+
+## Group DRO: el peor grupo
+
+Muchas veces sabes qué subpoblaciones te preocupan: el fondo de la imagen combinado con la clase, el hospital, el grupo demográfico. Si cada ejemplo trae una etiqueta de grupo $g \in \{1, \dots, m\}$ con distribuciones $P_g$, el conjunto de incertidumbre natural son las mezclas $\{\sum_g q_g P_g : q \in \Delta_m\}$.
+
+<Definition title="Group DRO">
+<Concept id="m13.group-dro">Group DRO</Concept> (Sagawa, Koh, Hashimoto y Liang 2020) minimiza el riesgo del peor grupo predefinido:
+$$
+\min_\theta\; \max_{q \in \Delta_m}\sum_{g=1}^m q_g\,\hat R_g(\theta) = \min_\theta\; \max_{g}\,\hat R_g(\theta), \qquad \hat R_g(\theta) = \E_{\hat P_g}[\ell(\theta; Z)].
+$$
+La igualdad se debe a que el máximo de una función lineal en el símplex se alcanza en un vértice. Las etiquetas de grupo se usan en entrenamiento, no en test.
+</Definition>
+
+Optimizar $\max_g \hat R_g$ con gradientes estocásticos es incómodo (el máximo cambia de grupo de un paso a otro y su estimación en un minilote está sesgada), así que Sagawa et al. proponen un algoritmo en línea que alterna un paso de <Ref to="m06.exponentiated-gradient">gradiente exponenciado</Ref> sobre $q$ y uno de descenso sobre $\theta$, una instancia del <Ref to="m06.gradient-descent-ascent">descenso-ascenso por gradiente</Ref>:
+$$
+q_g \leftarrow \frac{q_g\, e^{\eta_q \hat R_g(\theta)}}{\sum_{g'} q_{g'}\, e^{\eta_q \hat R_{g'}(\theta)}}, \qquad \theta \leftarrow \theta - \eta\sum_g q_g \grad\hat R_g(\theta).
+$$
+El grupo que más pierde gana peso de forma multiplicativa. Su proposición 2 da, para pérdidas no negativas, convexas, acotadas por $B_\ell$ y $B_\nabla$-lipschitzianas sobre un conjunto de parámetros de radio $B_\Theta$, y con un grupo elegido al azar en cada paso, un error esperado del iterado promedio en el problema min-max de a lo sumo $2m\sqrt{10\,(B_\Theta^2B_\nabla^2 + B_\ell^2\log m)/T}$: el orden $\bigO(1/\sqrt{T})$ habitual.
+
+**No es lo mismo que reponderar.** Dar a cada grupo un peso fijo inversamente proporcional a su tamaño (reponderación por importancia hacia la mezcla uniforme de grupos) minimiza el riesgo medio sobre grupos, no el máximo. Sagawa et al. construyen un ejemplo de juguete (su figura 4) con dos pérdidas en el que el óptimo de group DRO no se alcanza con ningún vector de pesos fijo. En la práctica la diferencia aparece cuando unos grupos son más fáciles de ajustar que otros.
+
+### El hallazgo central: sin regularización fuerte no sirve
+
+El resultado que da título al artículo es negativo. Con una ResNet50 en Waterbirds (pájaros de CUB pegados sobre fondos de Places; $n = 4795$ imágenes de entrenamiento, de las que solo 56 son pájaros acuáticos sobre tierra), los modelos entrenados con la regularización estándar interpolan: tanto ERM como group DRO llegan a un $100\,\%$ de exactitud en el peor grupo de entrenamiento. Si el modelo ya ajusta perfectamente todos los grupos, el objetivo del peor grupo y el medio tienen los mismos minimizadores, y group DRO no tiene nada que corregir. En test, el peor grupo de ERM se queda en un $60.0\,\%$ y el de group DRO en un $76.9\,\%$; en CelebA, los dos en el $41.1\,\%$ (tabla 1).
+
+La causa no es el entrenamiento sino la generalización: el hueco entre entrenamiento y test es mucho mayor en los grupos pequeños. Por eso la solución es controlar ese hueco:
+
+| Régimen (tabla 1 de Sagawa et al.) | Peor grupo en test, ERM | Peor grupo en test, group DRO |
+|---|---|---|
+| Waterbirds, regularización estándar | 60.0 % | 76.9 % |
+| Waterbirds, $\ell_2$ fuerte ($\lambda = 1$) | 21.3 % | 84.6 % |
+| Waterbirds, parada temprana | 6.7 % | 86.0 % |
+| CelebA, $\ell_2$ fuerte ($\lambda = 0.1$) | 37.8 % | 86.7 % |
+| CelebA, parada temprana | 25.0 % | 88.3 % |
+
+Con una penalización $\ell_2$ cuatro órdenes de magnitud mayor que la habitual ($\lambda = 1$ frente a $10^{-4}$), ningún modelo interpola, ERM sacrifica el grupo minoritario (un $35.7\,\%$ de exactitud en el peor grupo de entrenamiento en Waterbirds) y group DRO lo protege ($97.5\,\%$), y como el hueco de generalización es pequeño, eso se traslada al test. La regularización no ayuda al riesgo medio, pero es imprescindible para el del peor grupo. Con una búsqueda más amplia de hiperparámetros (tabla 3), el peor grupo en Waterbirds queda en $63.7\,\%$ para ERM, $88.0\,\%$ para la reponderación y $91.4\,\%$ para group DRO. Un ajuste más, sumar $C/\sqrt{n_g}$ a la pérdida de cada grupo para compensar que los grupos pequeños generalizan peor, sube el peor grupo de Waterbirds de $84.6$ a $90.5\,\%$ (tabla 2).
+
+Sagawa, Raghunathan, Koh y Liang (2020) explican el mecanismo con un modelo sintético como el del laboratorio. En el régimen sobreparametrizado hay muchas soluciones con error de entrenamiento cero, y la implícitamente elegida (recuerda el <Ref to="m13.max-margin-implicit-bias">sesgo hacia el margen máximo</Ref>) es la que «memoriza» menos ejemplos. Usar el rasgo espurio obliga a memorizar solo la minoría; usar el causal y ruidoso obliga a memorizar muchos más puntos. Con su modelo ($n = 3000$, mayoría del $90\,\%$, rasgos centrales cien veces más ruidosos que los espurios), el mejor error del peor grupo en test, un $28.5\,\%$, lo consigue un modelo infraparametrizado, mientras que los muy sobreparametrizados se estancan en torno al $55\,\%$.
+
+**Reentrenar la última capa.** Kirichenko, Izmailov y Wilson (2023) observan que una red entrenada por ERM en Waterbirds suele haber aprendido también los rasgos centrales; lo que falla es cómo los pondera la última capa. Reentrenar solo la capa lineal final con un conjunto pequeño equilibrado por grupos (tomado de la validación) lleva el peor grupo de Waterbirds del $74.9\,\%$ de su ERM de partida al $92.9\,\%$, y el de CelebA del $46.9$ al $88.3\,\%$ (tabla 2), comparable a group DRO por una fracción del coste. La lección práctica: la información de grupos se aprovecha mejor donde el modelo no puede interpolar.
+
+### Laboratorio: group DRO desde cero
+
+El modelo del laboratorio es el de Sagawa et al. reducido a lo esencial: $y, a \in \{-1, +1\}$, el atributo espurio coincide con la etiqueta en un $90\,\%$ de los ejemplos, el rasgo central es $x_{\text{core}} \sim \Normal(y, 1)$ y el espurio $x_{\text{spu}} \sim \Normal(a, 0.1^2)$, mucho más limpio. Hay cuatro grupos $(y, a)$, dos mayoritarios y dos minoritarios. Implementas regresión logística por descenso por gradiente con tres objetivos: ERM, reponderación de grupos (cada grupo pesa $1/4$) y group DRO en línea con el paso exponenciado de arriba. Para evaluar el peor grupo se usa un conjunto de test con los cuatro grupos equilibrados.
+
+```python run title="Group DRO, reponderación y ERM con correlación espuria"
+import numpy as np
+
+def make_groups(n, p_maj, d_noise, rng, balanced=False):
+    """y y a en {-1, +1}; a = y con probabilidad p_maj (o grupos equilibrados para evaluar).
+    x = [x_core ~ N(y, 1), x_spu ~ N(a, 0.1²), d_noise rasgos de ruido N(0, 9/d_noise)]."""
+    if balanced:
+        g = np.repeat(np.arange(4), n // 4)                 # 0: (y=-1, a=-1)  1: (-1, +1)  2: (+1, -1)  3: (+1, +1)
+    else:
+        y = rng.choice([-1, 1], n)
+        a = np.where(rng.random(n) < p_maj, y, -y)
+        g = 2 * (y > 0) + (a > 0)
+    y = np.where(g >= 2, 1.0, -1.0)
+    a = np.where(g % 2 == 1, 1.0, -1.0)
+    X = np.column_stack([y + rng.standard_normal(len(g)), a + 0.1 * rng.standard_normal(len(g)), np.ones(len(g))])
+    if d_noise:
+        X = np.hstack([X, rng.standard_normal((len(g), d_noise)) * np.sqrt(9.0 / d_noise)])
+    return X, y, g
+
+def sigmoid(z):
+    return 0.5 * (1 + np.tanh(0.5 * z))
+
+def train(X, y, g, method, lam=0.0, steps=1000, lr=1.0, eta_q=0.05):
+    """Regresión logística por descenso por gradiente con tres objetivos:
+    'erm' (media), 'rw' (cada grupo pesa 1/4: reponderación por importancia) y 'dro' (group DRO en línea)."""
+    n, d = X.shape
+    w = np.zeros(d)
+    cnt = np.bincount(g, minlength=4).astype(float)
+    q = np.full(4, 0.25)
+    for _ in range(steps):
+        m = y * (X @ w)
+        loss = np.logaddexp(0.0, -m)
+        dz = -y * sigmoid(-m)                           # derivada de la pérdida respecto a f(x)
+        if method == 'erm':
+            c = np.full(n, 1.0 / n)
+        elif method == 'rw':
+            c = (0.25 / cnt)[g]
+        else:
+            L_g = np.bincount(g, weights=loss, minlength=4) / cnt
+            q = q * np.exp(eta_q * L_g)                 # ascenso por gradiente exponenciado sobre q
+            q = q / q.sum()
+            c = (q / cnt)[g]                            # descenso sobre w con la mezcla de grupos q
+        w -= lr * (X.T @ (c * dz) + lam * w)
+    return w, q
+
+def group_acc(w, X, y, g):
+    pred = np.where(X @ w >= 0, 1.0, -1.0)
+    return np.array([np.mean(pred[g == k] == y[g == k]) for k in range(4)])
+
+rng = np.random.default_rng(0)
+X, y, g = make_groups(1000, 0.9, 0, rng)
+Xte, yte, gte = make_groups(4000, 0.9, 0, rng, balanced=True)
+print('ejemplos por grupo (y, a) = (-1,-1) (-1,+1) (+1,-1) (+1,+1):', np.bincount(g))
+p_train = np.bincount(g) / len(g)
+print(f"{'método':>6} {'w_core':>7} {'w_spu':>6} {'peor grupo (ent.)':>18} {'peor grupo (test)':>18} {'media (dist. de ent.)':>22}")
+for method in ('erm', 'rw', 'dro'):
+    w, q = train(X, y, g, method)
+    acc_tr, acc_te = group_acc(w, X, y, g), group_acc(w, Xte, yte, gte)
+    print(f'{method:>6} {w[0]:7.2f} {w[1]:6.2f} {acc_tr.min():18.3f} {acc_te.min():18.3f} {acc_te @ p_train:22.3f}')
+print('pesos finales de group DRO por grupo:', np.round(q, 3))
+```
+
+En dimensión baja el modelo no puede interpolar (el rasgo central es ruidoso) y el resultado es nítido. ERM reparte el peso entre los dos rasgos ($w_{\text{core}} = 1.99$, $w_{\text{spu}} = 2.29$) y su peor grupo se queda en un $39.6\,\%$ en test; la reponderación y group DRO anulan casi el peso espurio ($-0.02$ y $0.01$) y llevan el peor grupo al $81.6$ y $83.2\,\%$, cerca del $84.1\,\%$ del clasificador que solo usa el rasgo central. El precio está en la media sobre la distribución de entrenamiento: $93.3\,\%$ con ERM frente a $83.5\,\%$ con group DRO, porque ERM explota una correlación que en entrenamiento es real.
+
+Ahora añade 600 rasgos de ruido puro con solo 200 ejemplos: el modelo tiene 603 parámetros y puede interpolar cualquier etiquetado. Es el régimen de Waterbirds.
+
+```python run title="El régimen que interpola: sin regularización, group DRO no ayuda"
+rng = np.random.default_rng(1)
+Xh, yh, gh = make_groups(200, 0.9, 600, rng)            # 603 parámetros y 200 ejemplos: el modelo puede interpolar
+Xhte, yhte, ghte = make_groups(4000, 0.9, 600, rng, balanced=True)
+print('ejemplos por grupo:', np.bincount(gh))
+print(f"{'λ':>5} {'método':>6} {'w_core':>7} {'w_spu':>6} {'peor grupo (ent.)':>18} {'peor grupo (test)':>18}")
+for lam in (0.0, 0.1):
+    for method in ('erm', 'rw', 'dro'):
+        w, q = train(Xh, yh, gh, method, lam=lam)
+        print(f'{lam:5.1f} {method:>6} {w[0]:7.2f} {w[1]:6.2f} {group_acc(w, Xh, yh, gh).min():18.3f} '
+              f'{group_acc(w, Xhte, yhte, ghte).min():18.3f}')
+```
+
+Sin regularización ($\lambda = 0$) los tres métodos ajustan el $100\,\%$ de cada grupo de entrenamiento, y en test el peor grupo queda en $52.8\,\%$ (ERM), $61.5\,\%$ (reponderación) y $61.1\,\%$ (group DRO): una mejora pequeña, porque una vez que todo grupo está ajustado el objetivo del peor grupo ya no distingue entre soluciones, y el peso espurio sigue siendo grande ($2.44$ en group DRO). La minoría se ha memorizado con los rasgos de ruido, que no generalizan. Con $\lambda = 0.1$ ningún método interpola; ERM sacrifica la minoría (un $27.3\,\%$ en el peor grupo de entrenamiento y un $48.1\,\%$ en test), mientras que la reponderación y group DRO bajan el peso espurio a $0.07$ y $0.14$ y llegan al $79.2$ y $78.0\,\%$ en test. Es la tabla 1 de Sagawa et al. en miniatura. Que la reponderación iguale aquí a group DRO tampoco sorprende: los dos grupos minoritarios son igual de difíciles, así que el peso fijo $1/4$ ya es casi el óptimo del adversario.
+
+## Correlaciones espurias y aprendizaje por atajos
+
+<Definition title="Correlaciones espurias y aprendizaje por atajos">
+Una <Concept id="m13.spurious-correlations">correlación espuria</Concept> es una relación entre un rasgo de la entrada y la etiqueta que es predictiva en la distribución de entrenamiento pero no se debe al mecanismo que genera la etiqueta (el fondo de la imagen, un artefacto de anotación, una marca del hospital), y que por tanto puede cambiar o invertirse al desplegar. Geirhos et al. (2020) llaman **atajos** a las reglas de decisión que rinden bien en test independiente e idénticamente distribuido pero fallan en pruebas fuera de distribución, y **aprendizaje por atajos** a la tendencia de las redes a encontrarlas.
+</Definition>
+
+¿Por qué las aprende el modelo, si también tiene a su alcance el rasgo correcto? Hay tres razones que se refuerzan.
+
+1. **Son predictivas.** Si el rasgo espurio es más limpio que el causal, el minimizador del riesgo medio lo usa: es lo que viste en la primera figura y en el laboratorio. Nada en el principio de ERM penaliza usar información correlacionada.
+2. **Son fáciles.** Geirhos et al. distinguen entre la *oportunidad* de atajo que ofrece el conjunto de datos y la preferencia del modelo por soluciones simples. El texto de una imagen o el color de fondo son funciones mucho más simples de los píxeles que la forma del animal, y el descenso por gradiente encuentra antes las direcciones simples (el <Ref to="m13.spectral-bias">sesgo espectral</Ref> de la lección 18 es una versión de esta preferencia).
+3. **Son baratas de interpolar.** En el régimen sobreparametrizado, la regularización implícita elige entre muchas soluciones de error cero, y la que usa el atajo necesita memorizar menos excepciones (Sagawa, Raghunathan, Koh y Liang 2020, arriba).
+
+La consecuencia práctica es que el diagnóstico tiene que venir de fuera de la distribución de entrenamiento: evaluar por grupos, construir conjuntos de test donde la correlación se rompe (como el entorno de test de la primera figura o el grupo de pájaros acuáticos sobre tierra) y medir el peor grupo, no la media.
+
+## Invariancia: predicción causal invariante, IRM y sus límites
+
+Group DRO necesita que alguien nombre el atributo espurio. La idea alternativa es aprovechar que los datos vienen de varios entornos y buscar lo que no cambia entre ellos.
+
+### Predicción causal invariante
+
+Si los datos salen de un <Ref to="m27.structural-causal-model">modelo causal estructural</Ref> y los entornos son <Ref to="m27.do-operator">intervenciones</Ref> sobre variables distintas de $Y$, la ecuación estructural de $Y$ dados sus padres causales no cambia. Peters, Bühlmann y Meinshausen (2016) convierten esa observación en un método de inferencia. Su **hipótesis 1** (predicción invariante) es que existe un conjunto $S^*$ y coeficientes $\gamma^*$ con soporte $S^*$ tales que, en todo entorno $e$,
+$$
+Y^e = \mu + X^e\gamma^* + \varepsilon^e, \qquad \varepsilon^e \sim F,\quad \varepsilon^e \indep X^e_{S^*},
+$$
+con la misma distribución de ruido $F$ en todos los entornos y $X^e$ con distribución arbitraria. Si $S^*$ son los padres de $Y$ en el modelo estructural, la hipótesis se cumple.
+
+La <Ref to="m27.invariant-causal-prediction">predicción causal invariante</Ref> (ICP) contrasta, para cada subconjunto $S$ de variables, la hipótesis nula de que $S$ cumple la invariancia, y devuelve la intersección de los conjuntos no rechazados, $\hat S = \bigcap_{S:\, H_{0,S}\ \text{no rechazada}} S$. Su teorema 1 da una garantía de cobertura: si cada test tiene nivel $\alpha$, entonces $\Pr(\hat S \subseteq S^*) \ge 1 - \alpha$. La prueba es una línea: $S^*$ cumple la hipótesis nula, así que solo se rechaza con probabilidad $\le \alpha$, y si no se rechaza la intersección está contenida en él. ICP es conservador por construcción (con pocos entornos o intervenciones débiles devuelve un conjunto pequeño o vacío) y recorre $2^p$ subconjuntos, así que solo funciona con pocas variables observadas. Para imágenes, donde los factores causales son latentes, hace falta aprender la representación.
+
+### IRM: un clasificador óptimo en todos los entornos
+
+<Definition title="Minimización del riesgo invariante (IRM)">
+Una representación $\Phi: \mathcal{X} \to \mathcal{H}$ **induce un predictor invariante** $w \circ \Phi$ en los entornos $\mathcal{E}$ si existe un clasificador $w$ que es óptimo a la vez en todos: $w \in \argmin_{\bar w} R^e(\bar w \circ \Phi)$ para todo $e \in \mathcal{E}$. La <Concept id="m13.invariant-risk-minimization">minimización del riesgo invariante</Concept> (Arjovsky, Bottou, Gulrajani y Lopez-Paz 2019) busca la mejor de esas representaciones:
+$$
+\min_{\Phi,\, w}\; \sum_{e \in \mathcal{E}_{\text{tr}}} R^e(w \circ \Phi) \quad \text{sujeto a} \quad w \in \argmin_{\bar w} R^e(\bar w \circ \Phi)\ \ \text{para todo } e \in \mathcal{E}_{\text{tr}}.
+$$
+</Definition>
+
+Con la pérdida cuadrática o la entropía cruzada, el clasificador óptimo es la esperanza condicionada, y la condición equivale a que $\E[Y^e \given \Phi(X^e) = h]$ no dependa de $e$. Arjovsky et al. lo ilustran con su ejemplo 1, que es el modelo del interactivo de abajo:
+$$
+X_1 \sim \Normal(0, \sigma^2), \qquad Y = X_1 + \Normal(0, \sigma^2), \qquad X_2 = Y + \Normal(0, 1),
+$$
+con dos entornos de entrenamiento, $\sigma^2 = 10$ y $\sigma^2 = 20$. $X_1$ es la causa de $Y$ y $X_2$, un efecto. Regresar $Y$ sobre $X_1$ da el coeficiente 1 en los dos entornos: es invariante. Regresar sobre $(X_1, X_2)$ da $\big(1/(\sigma^2 + 1),\ \sigma^2/(\sigma^2 + 1)\big)$, que depende del entorno: $X_2$ predice mejor, pero su relación con $Y$ no es estable. El predictor invariante $Y = X_1$ es el único con riesgo acotado en todos los entornos que intervienen sobre $X_2$.
+
+La restricción de IRM es un problema binivel. La relajación práctica tiene dos pasos. Primero, como $w \circ \Phi = (w \circ \Psi^{-1}) \circ (\Psi \circ \Phi)$ para cualquier biyección $\Psi$, el clasificador puede fijarse: Arjovsky et al. demuestran (teorema 4) que para predictores lineales basta un clasificador escalar fijo $w = 1.0$ y que un vector $v$ puede escribirse como predictor invariante si y solo si $v\T\grad R^e(v) = 0$ en todos los entornos. Segundo, la optimalidad de $w = 1.0$ en cada entorno se mide con el cuadrado de la derivada:
+
+$$
+\textbf{IRMv1:}\qquad \min_\Phi\; \sum_{e \in \mathcal{E}_{\text{tr}}} R^e(\Phi) + \lambda\,\big\|\grad_{w \,|\, w = 1.0} R^e(w \cdot \Phi)\big\|^2.
+$$
+
+En el ejemplo 1 todo se calcula a mano. Con $\Phi(\vb{x}) = \alpha_1x_1 + \alpha_2x_2$, $\mat{\Sigma}_e = \E_e[\vb{X}\vb{X}\T]$ y $\vb{c}_e = \E_e[\vb{X}Y]$, el riesgo es $R^e(\alpha) = 2\sigma_e^2 - 2\alpha\T\vb{c}_e + \alpha\T\mat{\Sigma}_e\alpha$ y la derivada respecto a la escala es
+$$
+G_e(\alpha) = \frac{\dd}{\dd w} R^e(w\,\alpha)\Big|_{w = 1} = 2\big(\alpha\T\mat{\Sigma}_e\alpha - \alpha\T\vb{c}_e\big), \qquad \mat{\Sigma}_e = \begin{bmatrix}\sigma_e^2 & \sigma_e^2 \\ \sigma_e^2 & 2\sigma_e^2 + 1\end{bmatrix},\quad \vb{c}_e = \begin{bmatrix}\sigma_e^2 \\ 2\sigma_e^2\end{bmatrix}.
+$$
+Cada condición $G_e(\alpha) = 0$ es una elipse que pasa por el origen y por la regresión de mínimos cuadrados de ese entorno. El conjunto de ceros de la penalización $\sum_e G_e^2$ es la intersección de las elipses.
+
+<Figure title="El paisaje de la penalización IRMv1" interactive caption="Ejemplo 1 de Arjovsky et al. con dos entornos ($\sigma_1^2 = 1$ y $\sigma_2^2 = 4$ al empezar; el artículo usa 10 y 20). El mapa de calor es $\log_{10}$ de la penalización $\sum_e G_e(\alpha)^2$ o del objetivo completo de IRMv1; las curvas naranja y aguamarina son las elipses $G_1 = 0$ y $G_2 = 0$. Puntos: el invariante $(1, 0)$, el degenerado $(0, 0)$ (hueco), el óptimo de ERM y el mínimo global de IRMv1 para el $\lambda$ elegido, con su camino al variar $\lambda$ de $10^{-2}$ a $10^5$ (discontinuo). El punto azul arrastrable es la salida de un descenso por gradiente de 2000 pasos sobre el objetivo de IRMv1. A la derecha, la penalización a lo largo de un corte.">
+  <IrmPenaltyLandscape client:visible />
+</Figure>
+
+Con los valores del artículo, $\sigma^2 = 10$ y $20$, las dos elipses casi coinciden (para $\sigma^2$ grande, la ecuación $G_e = 0$ apenas depende de $\sigma^2$); el interactivo empieza con $\sigma_1^2 = 1$ y $\sigma_2^2 = 4$, que las separa, y las cifras que siguen son para esos valores. Restar las dos ecuaciones muestra que, si $\sigma_1^2 \neq \sigma_2^2$, solo se cortan donde $\alpha_2 = 0$ y $\alpha_1 \in \{0, 1\}$. El paisaje enseña los tres defectos de la relajación.
+
+- **Soluciones degeneradas y no convexidad.** $\alpha = 0$ anula la penalización en cualquier problema: el predictor constante es trivialmente invariante. En el corte $\alpha_2 = 0$ la penalización vale $\sum_e 4\sigma_e^4\,\alpha_1^2(\alpha_1 - 1)^2$, con ceros en $0$ y en $1$ y una joroba entre ellos (de altura $4.25$ con $\sigma^2 = 1$ y $4$): no es convexa, como advierten los propios autores. El objetivo completo tiene, además del mínimo global, otro mínimo local que no es invariante: con $\lambda = 10^2$ está en $(-0.24, 0.14)$ y con $\lambda = 10^3$ en $(0.12, -0.06)$, cada vez más cerca del origen. Arrastra la salida del descenso por gradiente al cuadrante superior izquierdo y verás que acaba allí en lugar de en el invariante.
+- **Una penalización plana justo donde importa.** En este ejemplo, $\grad G_e(1, 0) = 2(2\mat{\Sigma}_e\alpha - \vb{c}_e) = (2\sigma_e^2, 0)$ para todos los entornos: las elipses son tangentes entre sí, y a la recta $\alpha_1 = 1$, en el invariante. Por eso, a lo largo de $\alpha_1 = 1$, $G_e(1, \alpha_2) = 2(2\sigma_e^2 + 1)\alpha_2^2$ y la penalización crece como $\alpha_2^4$, mientras que el riesgo crece linealmente al alejarse del óptimo de ERM. El mínimo de IRMv1 se acerca al invariante muy despacio: su peso espurio es $\alpha_2 \approx 0.099$, $0.047$ y $0.022$ con $\lambda = 10^3$, $10^4$ y $10^5$, un factor cercano a $10^{1/3} \approx 2.15$ por década, que es la escala $\lambda^{-1/3}$ que sale de equilibrar en la condición de primer orden un término de orden 1 con uno de orden $\lambda\alpha_2^3$. Es lo mismo que viste en la primera figura con $\Delta$ pequeño.
+- **Sin variación entre entornos no hay señal.** Pon $\sigma_1^2 = \sigma_2^2$: las elipses coinciden, la penalización se anula en una curva entera que contiene el óptimo de ERM, e IRMv1 devuelve ERM.
+
+En Colored MNIST, el experimento de Arjovsky et al., la etiqueta binaria (dígito menor que 5 o no) se invierte con probabilidad 0.25 y el color coincide con la etiqueta salvo con probabilidad $0.2$ y $0.1$ en los dos entornos de entrenamiento y $0.9$ en el de test. ERM acierta un $87.4\,\%$ en entrenamiento y un $17.1\,\%$ en test, porque clasifica por color; IRM, un $70.8\,\%$ y un $66.9\,\%$; el modelo invariante óptimo hipotético, un $75\,\%$ en ambos (tabla 1). Es el resultado que hizo popular a IRM, y la sección siguiente explica por qué no se ha trasladado a benchmarks reales.
+
+### Los riesgos de IRM
+
+Rosenfeld, Ravikumar y Risteski (2021) analizan IRM en un modelo de variables latentes: $y = \pm 1$, rasgos invariantes $z_c \sim \Normal(y\mu_c, \sigma_c^2\mat{I})$ en $\R^{d_c}$ con parámetros fijos, rasgos de entorno $z_e \sim \Normal(y\mu_e, \sigma_e^2\mat{I})$ en $\R^{d_e}$ con media y varianza que cambian con el entorno, y observación $x = f(z_c, z_e)$ con $f$ inyectiva. Sus resultados, para clasificación con pérdida logística:
+
+- **Caso lineal: un umbral en el número de entornos** (teorema 5.1). Si $E > d_e$, cualquier representación lineal factible para IRM descarta los rasgos de entorno (bajo condiciones de no degeneración) y el predictor es el invariante óptimo. Si $E \le d_e$ y las medias de entorno son linealmente independientes, existe una representación factible que usa rasgos de entorno (con rango $d_e + 1 - E$ en esa parte) y que tiene menor riesgo logístico y 0-1 que el invariante en los entornos de entrenamiento: IRM la prefiere. Necesitas más entornos que dimensiones espurias, y en imágenes $d_e$ es enorme.
+- **Caso no lineal: falla aunque tengas muchos entornos** (teorema 6.1). Construyen una representación que, con el clasificador de ERM encima, tiene una penalización de IRMv1 exponencialmente pequeña en $d_e$, coincide con el predictor invariante óptimo en casi todo el conjunto de entrenamiento y en el resto coincide con ERM. En un entorno de test cuya media de rasgos espurios esté suficientemente lejos de las de entrenamiento, se comporta como ERM en casi todos los puntos, y si la correlación espuria se invierte su exactitud es casi 0. El problema no es el número de entornos ni de datos: es que la penalización solo controla lo que ocurre cerca de los datos de entrenamiento. Concluyen que IRM y sus alternativas fundamentalmente no mejoran a ERM salvo que los entornos de entrenamiento «cubran» los de test, y en ese caso ERM o DRO también funcionarían.
+
+ICP tiene garantías porque contrasta hipótesis sobre variables observadas; IRM las pierde al aprender la representación con una penalización suave. Esa es la distancia entre la idea causal, que es correcta, y su relajación práctica.
+
+## La evidencia empírica: DomainBed, WILDS y accuracy on the line
+
+### DomainBed: la selección de modelos decide
+
+Gulrajani y Lopez-Paz (2021) reimplementan nueve algoritmos de generalización de dominio (ERM, IRM, group DRO, Mixup, MLDG, CORAL, MMD, DANN y C-DANN) en siete conjuntos de datos con las mismas arquitecturas (ResNet-50, salvo una CNN pequeña en las dos variantes de MNIST), el mismo aumento de datos y el mismo presupuesto de búsqueda aleatoria de hiperparámetros (20 configuraciones por algoritmo y dominio de test), y obligan a declarar cómo se eligen los hiperparámetros. Comparan tres criterios:
+
+1. **Validación en los dominios de entrenamiento**: se reserva una parte de cada dominio de entrenamiento y se elige el modelo con mejor exactitud en esa validación conjunta.
+2. **Validación cruzada dejando un dominio fuera**: se entrena dejando fuera cada dominio de entrenamiento por turnos y se elige lo que mejor funciona en el dominio dejado fuera.
+3. **Validación en el dominio de test (oráculo)**: se elige con datos del dominio de test, limitado a 20 consultas por algoritmo y sin parada temprana. Los autores lo declaran un protocolo no válido para comparar métodos, porque usa el destino.
+
+Con el primer criterio (su tabla 4, en la versión de arXiv), la exactitud fuera de dominio media es $67.0\,\%$ para ERM, $66.0\,\%$ para IRM, $65.5\,\%$ para group DRO y $67.2\,\%$ para CORAL, el mejor: ningún método mejora la media de ERM en más de un punto. El detalle decisivo se ve en Colored MNIST. Con validación en los dominios de entrenamiento, en el dominio de test ERM acierta un $10.0\,\%$ e IRM un $10.1\,\%$; con selección oráculo, ERM un $30.0\,\%$ e IRM un $65.2\,\%$. La ventaja de IRM de la tabla de Arjovsky et al. solo aparece si eliges hiperparámetros mirando el dominio de test, porque los datos de entrenamiento no contienen ninguna señal que prefiera la solución invariante a la que usa el color. Los autores atribuyen la fuerza de su ERM a cuatro factores: una red mayor, aumento de datos fuerte, ajuste cuidadoso de hiperparámetros y, en Rotated MNIST, usar todos los datos de entrenamiento en lugar de un subconjunto de 1000 imágenes.
+
+### WILDS: cambios reales, poca ayuda de los métodos
+
+WILDS (Koh et al. 2021) reúne diez conjuntos con cambios de distribución reales y compara ERM con CORAL, IRM y group DRO (tabla 2). En Camelyon17, ERM obtiene $70.3\,\%$ fuera de distribución, CORAL $59.5$, IRM $64.2$ y group DRO $68.4$; en iWildCam (F1 macro), ERM $31.0$, CORAL $32.8$, IRM $15.1$ y group DRO $23.9$. La excepción es CivilComments, un cambio de subpoblación con grupos conocidos, donde el peor grupo pasa de $56.0\,\%$ con ERM a $70.0\,\%$ con group DRO, que sigue lejos del $92.2\,\%$ medio. Es coherente con todo lo anterior: los métodos que usan información de grupos ayudan cuando el despliegue es una remezcla de grupos conocidos; ninguno ha demostrado ayudar de forma general frente a dominios nuevos.
+
+### Accuracy on the line
+
+Si los métodos específicos apenas mejoran a ERM, ¿qué predice la exactitud fuera de distribución? Miller et al. (2021) entrenan más de 3000 modelos (de vecinos más próximos y máquinas de kernel a redes convolucionales de alto rendimiento), los evalúan en pares de distribuciones $(D, D')$ y encuentran una regularidad sorprendente.
+
+<Definition title="Accuracy on the line">
+**<Concept id="m13.accuracy-on-the-line">Accuracy on the line</Concept>** es la regularidad empírica de que, para muchos cambios de distribución naturales, la exactitud fuera de distribución de una población de modelos entrenados en $D$ es una función casi lineal de su exactitud en distribución después de aplicar la transformación probit $\Phi^{-1}$ a ambos ejes:
+$$
+\Phi^{-1}(\text{acc}_{D'}) \approx a + b\,\Phi^{-1}(\text{acc}_D).
+$$
+La **robustez efectiva** de un modelo (Taori et al. 2020) es su exactitud en $D'$ menos la que predice la recta; una intervención aporta robustez efectiva si sus modelos quedan por encima de la línea.
+</Definition>
+
+La escala probit importa: una exactitud está en $[0, 1]$ y solo puede seguir una recta en un rango acotado, mientras que $\Phi^{-1}$ lleva $[0, 1]$ a todo $\R$; Miller et al. observan que las tendencias son mucho más precisas con probit (o logit) que con ejes lineales. En CIFAR-10 frente a CIFAR-10.1 (la reproducción del conjunto de test de Recht et al. 2018, 2000 imágenes nuevas recogidas con el mismo procedimiento, en la que los modelos pierden entre 4 y 10 puntos), el ajuste con 1060 modelos tiene $R^2 = 0.995$; con CIFAR-10.2, $0.997$ (su tabla 1). La recta se mantiene al variar arquitectura, hiperparámetros, tamaño del conjunto de entrenamiento y duración del entrenamiento.
+
+Las excepciones son igual de instructivas. En varias corrupciones sintéticas de CIFAR-10-C la correlación es débil, sobre todo con ruido gaussiano isotrópico. En Camelyon17, los modelos con un $95\,\%$ en distribución tienen entre un $50\,\%$ (azar) y un $95\,\%$ fuera: no hay línea. Y el preentrenamiento cambia la relación en unos casos y no en otros: ajustar finamente modelos preentrenados en ImageNet deja los puntos sobre la misma línea en CIFAR-10.2 y en FMoW, pero cambia la tendencia en iWildCam, y los modelos de cero disparos (CLIP) se separan de la línea de CIFAR-10.2. Miller et al. proponen además un modelo gaussiano en el que el cambio de distribución altera la covarianza de los datos: para clasificadores lineales que no dependen de la dirección aleatoria del cambio, las exactitudes en probit tienen una relación casi lineal, con una desviación de orden $d^{-1/2}$ en la dimensión.
+
+### Laboratorio: accuracy on the line en la GPU
+
+El laboratorio reproduce el experimento a pequeña escala. Entrena una población de clasificadores en CIFAR-10 (lineales, perceptrones de una capa oculta y CNN de tres etapas con anchuras de 8 a 64), variando el tamaño del entrenamiento y las épocas, y cuatro intervenciones: aumento de datos con recorte y volteo, aumento con ruido gaussiano, group DRO con las diez clases como grupos y una ResNet18 preentrenada en ImageNet ajustada sobre las imágenes ampliadas a $64\times 64$. Cada modelo se evalúa en el test de CIFAR-10, en CIFAR-10.1 v6 (descargado del repositorio de Recht et al. en una versión fijada) y en tres corrupciones que la celda genera sobre el test: ruido gaussiano de desviación $0.08$, desenfoque gaussiano de $\sigma = 1$ píxel y contraste reducido al $30\,\%$. Después ajusta la recta probit con los modelos de base y mide la robustez efectiva de cada uno. Usa el <Ref to="m00.training-loop">bucle de entrenamiento</Ref>, <Ref to="m00.nn-module">nn.Module</Ref> y la <Ref to="m00.optimizer-api">API de optimizadores</Ref> de PyTorch, con los datos enteros en la GPU y precisión mixta.
+
+La configuración completa (28 configuraciones de base con dos semillas cada una, 20 con intervenciones, hasta 50 000 imágenes y 30 épocas) es la que debes ejecutar tú; con `ORYON_VERIFY_SHORT=1` corre una versión corta que comprueba el flujo de principio a fin. La celda no se ejecuta en las comprobaciones automáticas por su duración.
+
+```python run runtime=local norun-test title="Accuracy on the line con una población de modelos en CIFAR-10"
+"""Accuracy on the line con una población de modelos entrenados en CIFAR-10.
+
+Se entrena una población de clasificadores (lineal, MLP y CNN de anchura k) con distintos tamaños de entrenamiento,
+épocas y semillas, y cuatro intervenciones: aumento de datos (recorte y volteo), aumento con ruido gaussiano,
+preentrenamiento en ImageNet (ResNet18 ajustada) y group DRO con las clases como grupos. Cada modelo se evalúa en el
+test de CIFAR-10 (en distribución), en CIFAR-10.1 v6 (cambio natural, Recht et al. 2018) y en tres corrupciones
+sintéticas generadas aquí sobre el test de CIFAR-10. Después se ajusta, para cada conjunto fuera de distribución,
+la recta probit(OOD) = a + b * probit(ID) con los modelos de base (sin intervención) y se mide la robustez efectiva
+de cada modelo: su exactitud OOD menos la que predice la recta.
+
+ORYON_VERIFY_SHORT=1 ejecuta una versión corta (menos modelos, datos y épocas) que comprueba el flujo.
+"""
+import io as _io
+import json
+import math
+import os
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import torch
+import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
+from PIL import Image
+from scipy.stats import norm
+from torch import nn
+from torchvision.models import resnet18, ResNet18_Weights
+
+SHORT = os.environ.get('ORYON_VERIFY_SHORT') == '1'
+OUT = Path(os.environ.get('ORYON_AOTL_OUTPUT', 'accuracy-on-the-line.json'))
+CACHE = Path.home() / '.cache' / 'oryon-learn' / 'cifar10.1'
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+torch.backends.cudnn.benchmark = True
+
+# ---------------------------------------------------------------- datos
+def load_cifar(split):
+    """CIFAR-10 desde la caché de Hugging Face (uoft-cs/cifar10, versión fijada), como uint8 N x 3 x 32 x 32."""
+    path = hf_hub_download('uoft-cs/cifar10', f'plain_text/{split}-00000-of-00001.parquet', repo_type='dataset',
+                           revision='0b2714987fa478483af9968de7c934580d0bb9a2')
+    t = pq.read_table(path)
+    X = np.stack([np.array(Image.open(_io.BytesIO(d['bytes'])).convert('RGB')) for d in t.column('img').to_pylist()])
+    return torch.tensor(X).permute(0, 3, 1, 2).contiguous(), torch.tensor(t.column('label').to_numpy())
+
+
+def load_cifar101():
+    """CIFAR-10.1 v6 (2000 imágenes), del repositorio de Recht et al. en una versión fijada; se guarda en caché."""
+    base = 'https://raw.githubusercontent.com/modestyachts/CIFAR-10.1/d9982abb0bfc4846b8d13a11e66b887d946205d0/datasets/'
+    CACHE.mkdir(parents=True, exist_ok=True)
+    arrs = []
+    for name in ('cifar10.1_v6_data.npy', 'cifar10.1_v6_labels.npy'):
+        f = CACHE / name
+        if not f.exists():
+            urllib.request.urlretrieve(base + name, f)
+        arrs.append(np.load(f))
+    X, y = arrs
+    return torch.tensor(X).permute(0, 3, 1, 2).contiguous(), torch.tensor(y.astype(np.int64))
+
+
+Xtr_all, ytr_all = load_cifar('train')
+Xte, yte = load_cifar('test')
+X101, y101 = load_cifar101()
+print(f'CIFAR-10: {len(Xtr_all)} de entrenamiento, {len(Xte)} de test; CIFAR-10.1 v6: {len(X101)} imágenes')
+
+MEAN = torch.tensor([0.4914, 0.4822, 0.4465]).view(1, 3, 1, 1)
+STD = torch.tensor([0.2470, 0.2435, 0.2616]).view(1, 3, 1, 1)
+
+
+def corrupt(X, kind, gen):
+    """Corrupciones sintéticas sobre imágenes en [0, 1] (versiones propias, en el espíritu de CIFAR-10-C)."""
+    if kind == 'ruido':
+        return (X + 0.08 * torch.randn(X.shape, generator=gen)).clamp(0, 1)
+    if kind == 'desenfoque':
+        r = torch.arange(-2, 3, dtype=torch.float32)
+        k = torch.exp(-r ** 2 / (2 * 1.0 ** 2))
+        k = (k / k.sum()).view(1, 1, 1, 5)
+        Y = F.conv2d(F.pad(X, (2, 2, 0, 0), mode='reflect'), k.repeat(3, 1, 1, 1), groups=3)
+        return F.conv2d(F.pad(Y, (0, 0, 2, 2), mode='reflect'), k.transpose(2, 3).repeat(3, 1, 1, 1), groups=3)
+    if kind == 'contraste':
+        m = X.mean(dim=(1, 2, 3), keepdim=True)
+        return (m + 0.3 * (X - m)).clamp(0, 1)
+    raise ValueError(kind)
+
+
+gen = torch.Generator().manual_seed(0)
+Xte_f = Xte.float() / 255
+EVAL = {'id': (Xte_f, yte), 'cifar10.1': (X101.float() / 255, y101)}
+for kind in ('ruido', 'desenfoque', 'contraste'):
+    EVAL[kind] = (corrupt(Xte_f, kind, gen), yte)
+EVAL = {k: (((v[0] - MEAN) / STD).half().to(device), v[1].to(device)) for k, v in EVAL.items()}
+del Xte_f
+
+# ---------------------------------------------------------------- modelos
+class CNN(nn.Module):
+    """Tres etapas conv-BN-ReLU (anchuras k, 2k, 4k) con max-pooling y una lineal tras el promedio global."""
+    def __init__(self, k):
+        super().__init__()
+        def block(ci, co):
+            return [nn.Conv2d(ci, co, 3, padding=1, bias=False), nn.BatchNorm2d(co), nn.ReLU(inplace=True)]
+        self.f = nn.Sequential(*block(3, k), *block(k, k), nn.MaxPool2d(2), *block(k, 2 * k), nn.MaxPool2d(2),
+                               *block(2 * k, 4 * k), nn.MaxPool2d(2), nn.AdaptiveAvgPool2d(1), nn.Flatten())
+        self.head = nn.Linear(4 * k, 10)
+
+    def forward(self, x):
+        return self.head(self.f(x))
+
+
+class Pretrained(nn.Module):
+    """ResNet18 preentrenada en ImageNet; las imágenes se amplían a 64 x 64 y se cambia la capa final."""
+    def __init__(self):
+        super().__init__()
+        self.net = resnet18(weights=ResNet18_Weights.IMAGENET1K_V1)
+        self.net.fc = nn.Linear(512, 10)
+
+    def forward(self, x):
+        return self.net(F.interpolate(x, size=64, mode='bilinear', align_corners=False))
+
+
+def make(arch):
+    if arch == 'lineal':
+        return nn.Sequential(nn.Flatten(), nn.Linear(3 * 32 * 32, 10))
+    if arch == 'mlp':
+        return nn.Sequential(nn.Flatten(), nn.Linear(3 * 32 * 32, 512), nn.ReLU(), nn.Linear(512, 10))
+    if arch == 'resnet18-in':
+        return Pretrained()
+    return CNN(int(arch[3:]))
+
+
+def augment(x, kind, g):
+    """Aumento en la GPU: recorte aleatorio con relleno de 4 píxeles y volteo horizontal; o ruido gaussiano."""
+    n = x.shape[0]
+    if kind == 'ruido':   # ruido gaussiano de la misma intensidad que la corrupción, en la mitad de cada lote
+        sd = (0.08 / STD).to(x.device)
+        half = (torch.rand(n, device=x.device, generator=g) < 0.5).view(n, 1, 1, 1)
+        return x + half * sd * torch.randn(x.shape, device=x.device, generator=g)
+    flip = torch.rand(n, device=x.device, generator=g) < 0.5
+    x = torch.where(flip.view(n, 1, 1, 1), x.flip(3), x)
+    xp = F.pad(x, (4, 4, 4, 4))
+    dx = torch.randint(0, 9, (n,), device=x.device, generator=g)
+    dy = torch.randint(0, 9, (n,), device=x.device, generator=g)
+    ar = torch.arange(32, device=x.device)
+    rows = (dy.view(n, 1) + ar).view(n, 1, 32, 1)
+    cols = (dx.view(n, 1) + ar).view(n, 1, 1, 32)
+    return xp[torch.arange(n, device=x.device).view(n, 1, 1, 1), torch.arange(3, device=x.device).view(1, 3, 1, 1), rows, cols]
+
+
+@torch.no_grad()
+def accuracy(model, X, y):
+    model.eval()
+    hits = 0
+    for i in range(0, len(X), 1000):
+        with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device.type == 'cuda'):
+            hits += (model(X[i:i + 1000].float()).argmax(1) == y[i:i + 1000]).sum().item()
+    model.train()
+    return hits / len(X)
+
+
+def train(cfg):
+    """Entrena un modelo con SGD con momento y tasa en coseno; cfg fija arquitectura, n, épocas, semilla e intervención."""
+    torch.manual_seed(cfg['seed'])
+    g = torch.Generator(device=device).manual_seed(cfg['seed'])
+    idx = torch.randperm(len(Xtr_all), generator=torch.Generator().manual_seed(cfg['seed']))[:cfg['n']]
+    X = ((Xtr_all[idx].float() / 255 - MEAN) / STD).half().to(device)
+    y = ytr_all[idx].to(device)
+    model = make(cfg['arch']).to(device).to(memory_format=torch.channels_last)
+    lr = 0.01 if cfg['arch'] == 'resnet18-in' else (0.02 if cfg['arch'] in ('lineal', 'mlp') else 0.05)
+    opt = torch.optim.SGD(model.parameters(), lr=lr, momentum=0.9, nesterov=True, weight_decay=5e-4)
+    B = 256
+    steps = cfg['epochs'] * math.ceil(cfg['n'] / B)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.15)
+    q = torch.full((10,), 0.1, device=device)       # pesos de grupo de group DRO (grupos = clases)
+    for ep in range(cfg['epochs']):
+        perm = torch.randperm(cfg['n'], device=device, generator=g)
+        for i in range(0, cfg['n'], B):
+            b = perm[i:i + B]
+            xb = X[b].float()
+            if cfg['interv'] in ('aumento', 'ruido'):
+                xb = augment(xb, 'ruido' if cfg['interv'] == 'ruido' else 'crop', g)
+            with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device.type == 'cuda'):
+                losses = F.cross_entropy(model(xb), y[b], reduction='none').float()
+            if cfg['interv'] == 'groupdro':
+                # pérdida media de cada clase en el lote; gradiente exponenciado sobre q (Sagawa et al., algoritmo 1)
+                cnt = torch.bincount(y[b], minlength=10).float()
+                lg = torch.zeros(10, device=device).index_add_(0, y[b], losses.detach()) / cnt.clamp(min=1)
+                q = q * torch.exp(0.01 * lg * (cnt > 0))
+                q = q / q.sum()
+                loss = (q[y[b]] * losses / cnt[y[b]]).sum()
+            else:
+                loss = losses.mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            sched.step()
+    res = {k: accuracy(model, *v) for k, v in EVAL.items()}
+    del model, opt, X
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
+    return res
+
+
+# ---------------------------------------------------------------- población
+def grid():
+    rng = np.random.default_rng(1)
+    if SHORT:
+        base = [('lineal', 10000, 10), ('mlp', 10000, 10), ('mlp', 25000, 15)]
+        base += [(f'cnn{k}', n, e) for k in (8, 16, 32, 64) for n, e in ((5000, 6), (20000, 10))]
+        base += [('cnn64', 50000, 10), ('cnn32', 5000, 2), ('cnn16', 2000, 4), ('cnn8', 20000, 3)]
+        interv = [(f'cnn{k}', 20000, e, 'aumento') for k, e in ((16, 10), (32, 10), (32, 20))]
+        interv += [(f'cnn{k}', 20000, 10, t) for k in (16, 32) for t in ('ruido', 'groupdro')]
+        interv += [('resnet18-in', n, 3, 'preentrenada') for n in (5000, 20000)]
+        seeds = [0]
+    else:
+        base = [('lineal', n, 20) for n in (10000, 50000)] + [('mlp', n, e) for n, e in ((10000, 20), (50000, 30))]
+        base += [(f'cnn{k}', n, e) for k in (8, 16, 32, 64) for n, e in ((2500, 10), (5000, 15), (10000, 20), (25000, 25), (50000, 30))]
+        base += [(f'cnn{k}', 50000, e) for k in (16, 64) for e in (2, 5)]
+        interv = [(f'cnn{k}', n, 30, t) for k in (16, 32, 64) for n in (10000, 50000) for t in ('aumento', 'ruido', 'groupdro')]
+        interv += [('resnet18-in', n, e, 'preentrenada') for n, e in ((10000, 5), (50000, 5))]
+        seeds = [0, 1]
+    cfgs = [dict(arch=a, n=n, epochs=e, interv='ninguna', seed=s) for a, n, e in base for s in seeds]
+    cfgs += [dict(arch=a, n=n, epochs=e, interv=t, seed=0) for a, n, e, t in interv]
+    return cfgs
+
+
+runs = []
+t0 = time.time()
+for cfg in grid():
+    acc = train(cfg)
+    runs.append({**cfg, 'acc': acc})
+    print(f"{cfg['arch']:>11} n={cfg['n']:5d} ép={cfg['epochs']:2d} {cfg['interv']:>12}  "
+          + '  '.join(f'{k} {v:.3f}' for k, v in acc.items()) + f'  [{time.time() - t0:.0f} s]', flush=True)
+
+# ---------------------------------------------------------------- rectas en escala probit
+def probit(p, n):
+    """Φ⁻¹ de una exactitud, recortada a [0.5/n, 1 - 0.5/n] para que sea finita."""
+    return norm.ppf(np.clip(p, 0.5 / n, 1 - 0.5 / n))
+
+n_id = len(EVAL['id'][1])
+POPS = {'todos': lambda r: True, 'cnn': lambda r: r['arch'].startswith('cnn')}   # población de referencia
+fits = {}
+for pop, keep in POPS.items():
+    base_runs = [r for r in runs if r['interv'] == 'ninguna' and keep(r)]
+    x = np.array([probit(r['acc']['id'], n_id) for r in base_runs])
+    for k in EVAL:
+        if k == 'id':
+            continue
+        nk = len(EVAL[k][1])
+        yk = np.array([probit(r['acc'][k], nk) for r in base_runs])
+        b, a = np.polyfit(x, yk, 1)
+        r2 = 1 - ((yk - (a + b * x)) ** 2).sum() / ((yk - yk.mean()) ** 2).sum()
+        fits.setdefault(pop, {})[k] = {'a': float(a), 'b': float(b), 'r2': float(r2)}
+        print(f'[{pop:>5}, {len(base_runs):2d} modelos] recta probit para {k:>10}: OOD = {a:+.3f} {b:+.3f}·ID   R² = {r2:.3f}')
+        for r in runs:   # robustez efectiva: exactitud OOD menos la que predice la recta
+            pred = norm.cdf(a + b * probit(r['acc']['id'], n_id))
+            r.setdefault('eff', {}).setdefault(pop, {})[k] = float(r['acc'][k] - pred)
+
+print('robustez efectiva media por intervención frente a la recta de las CNN (puntos de exactitud OOD):')
+for t in ('ninguna', 'aumento', 'ruido', 'groupdro', 'preentrenada'):
+    rs = [r for r in runs if r['interv'] == t and (t != 'ninguna' or r['arch'].startswith('cnn'))]
+    if rs:
+        print(f'  {t:>12} ({len(rs):2d} modelos): ' + '  '.join(
+            f"{k} {100 * np.mean([r['eff']['cnn'][k] for r in rs]):+.1f}" for k in fits['cnn']))
+OUT.write_text(json.dumps({'short': SHORT, 'fits': fits, 'runs': runs}), encoding='utf-8')
+print('guardado en', OUT)
+```
+
+La figura muestra la salida real de la ejecución corta: 15 modelos de base con una semilla (hasta 50 000 imágenes y 10 épocas) y 9 con intervenciones. Es una ejecución pequeña, con un solo modelo por configuración, y conviene leerla como tal.
+
+<Figure title="¿Está tu modelo sobre la línea?" interactive caption="Salida real de la ejecución corta del laboratorio (ORYON_VERIFY_SHORT=1). Cada punto es un modelo: exactitud en el test de CIFAR-10 (horizontal) frente a la exactitud en el conjunto fuera de distribución elegido (vertical), en escala probit con las marcas en porcentaje. Gris: modelos de base (cuadrados: lineal y MLP); colores: intervenciones, con anillos en la resaltada. La recta es la que ajustó la celda con los modelos de base (las 12 CNN o los 15 modelos). Quita la escala probit para ver por qué hace falta.">
+  <AccuracyOnTheLine client:visible />
+</Figure>
+
+Lo que salió. **En CIFAR-10.1 la línea es casi perfecta**: con las 12 CNN de base, $\Phi^{-1}(\text{acc}_{10.1}) = -0.280 + 0.832\,\Phi^{-1}(\text{acc}_{10})$ con $R^2 = 0.994$, y con los 15 modelos (lineales y MLP incluidos), $R^2 = 0.993$, del orden del $0.995$ de Miller et al. con mil modelos. Los modelos pierden de 6 a 14 puntos (por ejemplo, la CNN más ancha con 50 000 imágenes pasa de $82.8$ a $71.3\,\%$). Ninguna intervención se separa de la recta más allá del ruido estadístico (con 2000 imágenes, el error típico de una exactitud del $70\,\%$ es de un punto): el aumento de datos queda en $-0.2$, $0.2$ y $0.0$ puntos de robustez efectiva, el aumento con ruido en $-0.5$ y $0.1$, group DRO sobre las clases en $-1.9$ y $-0.7$, y la ResNet18 preentrenada, que es con mucho el mejor modelo ($86.0\,\%$ en distribución), en $1.7$ y $1.3$: su ventaja fuera de distribución es casi entera la que predice su ventaja dentro, como encontraron Miller et al. al ajustar modelos preentrenados en CIFAR-10.2.
+
+**En las corrupciones sintéticas no hay una sola línea.** Con los 15 modelos de base, $R^2 = 0.17$ (ruido), $0.21$ (desenfoque) y $0.36$ (contraste). La causa son los modelos lineales y MLP: son peores en distribución pero casi insensibles al ruido y al desenfoque (el MLP con 25 000 imágenes pasa de $52.2\,\%$ a $51.2\,\%$ con ruido y a $53.3\,\%$ con desenfoque), mientras que las CNN pierden muchísimo (la CNN más ancha con 50 000 imágenes cae a $44.2\,\%$ con ruido). Restringiendo la recta a las CNN, el desenfoque sí sigue una línea ($R^2 = 0.965$) y el contraste aproximadamente ($0.875$), pero el ruido no ($0.48$), como la excepción del ruido gaussiano de Miller et al. Y aquí sí aparece robustez efectiva: entrenar con ruido gaussiano en la mitad de cada lote da $23.3$ y $27.9$ puntos por encima de la recta en el conjunto con ruido, a cambio de $2.4$ puntos en distribución en la CNN de anchura 16 ($65.3$ frente a $67.7\,\%$), y no mejora nada en CIFAR-10.1. La ResNet18 preentrenada también queda por encima de la recta de las CNN en las tres corrupciones (entre $3.4$ y $14.2$ puntos según el modelo y la corrupción), aunque con esta ejecución no se puede separar el efecto del preentrenamiento del de una arquitectura distinta que ve las imágenes ampliadas a $64\times 64$; recuerda que Miller et al. también encuentran que el preentrenamiento cambia la relación en algunos cambios (iWildCam) y no en otros (CIFAR-10.2). Una intervención dirigida a una corrupción concreta compra robustez frente a esa corrupción; ninguna de las nueve compra robustez efectiva frente al cambio natural, CIFAR-10.1, que no conoces.
+
+### Cuándo basta un ERM bien ajustado
+
+Juntando las piezas tienes una guía para decidir:
+
+- **Si no sabes cómo será el despliegue**, la mejor apuesta documentada es mejorar la exactitud en distribución con las técnicas estándar (más datos, modelos mayores, preentrenamiento, aumento de datos, ajuste de hiperparámetros con validación de los dominios de entrenamiento). Para cambios que siguen la línea, cada punto dentro se traduce en una fracción predecible fuera, y DomainBed y WILDS no encuentran métodos que lo superen de forma consistente.
+- **Si conoces los grupos que importan** y el despliegue es una remezcla de ellos, mide el peor grupo y usa group DRO (o reentrena la última capa con un conjunto equilibrado), siempre con regularización fuerte o parada temprana elegidas con validación por grupos.
+- **Si conoces la transformación** (ruido de un sensor, compresión, desenfoque), aumenta los datos con ella: es la intervención que sí sale de la línea, y solo para esa transformación.
+- **Si tienes entornos con mecanismos realmente distintos y pocas variables observadas**, ICP da garantías; IRM y sus variantes no las dan en el régimen no lineal, y su ventaja empírica depende de la selección de modelos.
+- **Comprueba siempre si tu cambio sigue la línea** con una población de modelos y un conjunto fuera de distribución etiquetado: si sigue, la robustez efectiva es el número que debes mirar, no la exactitud OOD bruta; si no sigue (Camelyon17 es el ejemplo), ninguna exactitud en distribución te protege.
+
+Las mismas ideas reaparecen en otros temas: la <Ref to="m24.domain-randomization">aleatorización de dominio</Ref> para cerrar la <Ref to="m24.sim2real-gap">brecha simulación-realidad</Ref> en robótica es aumentar los entornos de entrenamiento hasta cubrir el de despliegue; la <Ref to="m28.cvar-optimization">optimización de carteras por CVaR</Ref> es el DRO de esta lección aplicado a rentabilidades; y la <Ref to="m30.ood-detection-problem">detección fuera de distribución</Ref> y la <Ref to="m30.corruption-robustness">robustez a corrupciones</Ref> completan el cuadro desde el lado de la fiabilidad.
+
+## Errores típicos
+
+<Warning title="Esperar que un DRO de $f$-divergencia proteja fuera del soporte">
+Una bola de KL, $\chi^2$ o CVaR solo repondera los puntos de entrenamiento: $\dd Q/\dd \hat P_n$ tiene que existir. Puede dar más peso a una subpoblación rara que ya está en los datos, pero frente a dominios nuevos (otro hospital, imágenes nocturnas) no ofrece ninguna garantía. Para mover masa hace falta una bola de Wasserstein, que protege solo frente a desplazamientos pequeños en la métrica elegida.
+</Warning>
+
+<Warning title="Usar group DRO sin regularización fuerte en modelos que interpolan">
+Si el modelo ajusta todos los grupos de entrenamiento al $100\,\%$, el peor grupo de entrenamiento y la media tienen los mismos minimizadores y group DRO no hace nada (en Waterbirds, $76.9\,\%$ en el peor grupo frente a $84.6$ con $\ell_2$ fuerte y $86.0$ con parada temprana). Regulariza hasta que el modelo deje de interpolar, o reentrena solo la última capa.
+</Warning>
+
+<Warning title="Elegir hiperparámetros con datos del dominio de test">
+Elegir el modelo por su exactitud en el dominio de despliegue y presentar esa exactitud como generalización fuera de distribución es usar el destino para entrenar. En DomainBed, eso es lo que separa el $65.2\,\%$ de IRM en Colored MNIST (selección oráculo) del $10.1\,\%$ (validación en los dominios de entrenamiento). Declara el criterio de selección, y si usas el destino, dilo.
+</Warning>
+
+<Warning title="Confundir generalizar fuera de distribución con detectar que estás fuera">
+Generalizar fuera de distribución es rendir bien en el destino; la <Ref to="m30.ood-detection-problem">detección fuera de distribución</Ref> es avisar de que una entrada no se parece a las de entrenamiento para abstenerse o pedir ayuda. Son objetivos distintos con métodos y métricas distintos: un detector perfecto no hace que el modelo acierte, y un modelo robusto no avisa.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="cvar-dro" title="El CVaR es un DRO con razón de verosimilitud acotada" difficulty={3} statement="Sea $\ell$ una variable aleatoria integrable con distribución $P$ y $\alpha \in (0, 1]$. Entonces $\inf_{\eta \in \R}\{\eta + \E_P[(\ell - \eta)_+]/\alpha\} = \sup\{\E_Q[\ell] : Q \ll P,\ \dd Q/\dd P \le 1/\alpha\}$, y los dos se alcanzan." setup="Escribe $L = \dd Q/\dd P$, de modo que el lado derecho es el supremo de $\E_P[L\ell]$ sobre las funciones medibles con $0 \le L \le 1/\alpha$ y $\E_P[L] = 1$. Llama $I$ al ínfimo y $S$ al supremo." steps={[
+  { prompt: String.raw`¿Cómo pruebas $S \le I$?`, options: [String.raw`Como $L \le 1/\alpha$, $\E[L\ell] \le \E[\ell]/\alpha$, y eso acota $S$ por $I$.`, String.raw`Para cualquier $L$ admisible y cualquier $\eta$: $\E[L\ell] = \eta + \E[L(\ell - \eta)] \le \eta + \E[L(\ell - \eta)_+] \le \eta + \E[(\ell - \eta)_+]/\alpha$. Tomo supremo en $L$ e ínfimo en $\eta$.`, String.raw`Por la desigualdad de Jensen aplicada a la función convexa $t \mapsto t_+$.`], answer: 1, optionNotes: [String.raw`La desigualdad es falsa si $\ell$ toma valores negativos (con $L \le 1/\alpha$ no puedes acotar $L\ell$ por $\ell/\alpha$ donde $\ell < 0$), y aun cuando vale, $\E[\ell]/\alpha$ es en general mayor que $I$: es la cota con $\eta = 0$, no el ínfimo.`, String.raw`Correcto. La igualdad usa $\E[L] = 1$; la primera desigualdad, $L \ge 0$; la segunda, $L \le 1/\alpha$. Es la dualidad débil del caso particular.`, String.raw`Jensen da $\E[(\ell - \eta)_+] \ge (\E\ell - \eta)_+$, una cota inferior que no relaciona $\E[L\ell]$ con nada.`] },
+  { prompt: String.raw`Para la otra desigualdad necesitas un $L^*$ admisible que alcance $I$. Sea $\eta^*$ el cuantil $1 - \alpha$ de $\ell$ (cualquier $\eta^*$ con $P(\ell > \eta^*) \le \alpha \le P(\ell \ge \eta^*)$). ¿Qué $L^*$ eliges?`, options: [String.raw`$L^* = 1/\alpha$ en $\{\ell \ge \eta^*\}$ y $0$ fuera.`, String.raw`$L^* \propto \ell$, normalizado para que $\E[L^*] = 1$.`, String.raw`$L^* = 1/\alpha$ en $\{\ell > \eta^*\}$, $L^* = 0$ en $\{\ell < \eta^*\}$ y en $\{\ell = \eta^*\}$ la constante $c \in [0, 1/\alpha]$ que hace $\E[L^*] = 1$.`], answer: 2, optionNotes: [String.raw`Si $\ell$ tiene un átomo en $\eta^*$, $P(\ell \ge \eta^*)$ puede superar $\alpha$ y entonces $\E[L^*] > 1$: no es una densidad.`, String.raw`Puede violar $L^* \le 1/\alpha$ y no tiene ninguna relación con el cuantil. Además falla si $\ell$ toma valores negativos.`, String.raw`Correcto. La masa que falta, $1 - P(\ell > \eta^*)/\alpha$, está entre $0$ y $P(\ell = \eta^*)/\alpha$ por la definición de cuantil, así que $c$ existe y está en $[0, 1/\alpha]$.`] },
+  { prompt: String.raw`¿Cuánto vale $\E[L^*\ell]$?`, options: [String.raw`$\E[L^*\ell] = \E[\ell \given \ell \ge \eta^*]$, que en general es distinto de $I$.`, String.raw`$\E[L^*\ell] = \eta^* + \E[L^*(\ell - \eta^*)] = \eta^* + \E[(\ell - \eta^*)_+]/\alpha$, porque $L^*(\ell - \eta^*)$ vale $(\ell - \eta^*)/\alpha$ donde $\ell > \eta^*$ y $0$ en el resto.`, String.raw`Solo puede calcularse si $\ell$ tiene densidad continua.`], answer: 1, optionNotes: [String.raw`Esa expresión sobrestima la cola cuando hay un átomo en $\eta^*$ con más masa de la necesaria: es justo el error de la opción descartada en el paso anterior.`, String.raw`Correcto. En $\{\ell = \eta^*\}$ el factor $\ell - \eta^*$ se anula, sea cual sea $c$; donde $\ell < \eta^*$, $L^* = 0$.`, String.raw`El argumento no usa densidades: el átomo en el cuantil se resuelve con la constante $c$.`] },
+  { prompt: "¿Cómo concluyes?", options: [String.raw`$S \ge \E[L^*\ell] = \eta^* + \E[(\ell - \eta^*)_+]/\alpha \ge I$; con el primer paso, $S = I$, el supremo se alcanza en $L^*$ y el ínfimo en $\eta^*$.`, String.raw`$S \ge I$ solo para distribuciones continuas; en las discretas hay un hueco de dualidad.`, String.raw`Falta demostrar que $\eta^*$ minimiza la función de $\eta$, lo que exige derivarla.`], answer: 0, optionNotes: [String.raw`Correcto: el cuantil $1 - \alpha$ es un minimizador porque la cadena de desigualdades se cierra en él.`, String.raw`No hay hueco: el $L^*$ del segundo paso cubre los átomos.`, String.raw`No hace falta: $S \le I \le \eta^* + \E[(\ell - \eta^*)_+]/\alpha = \E[L^*\ell] \le S$ obliga a que todo sea igual, y eso ya prueba que $\eta^*$ minimiza.`] }
+]} conclusion="Por tanto el CVaR es el valor de un DRO cuyo conjunto de incertidumbre son las distribuciones con razón de verosimilitud acotada por $1/\alpha$, es decir, las subpoblaciones de masa al menos $\alpha$. El adversario óptimo pone densidad $1/\alpha$ en la cola por encima del VaR." />
+
+<NumericExercise id="cvar-diez-puntos" title="Un CVaR a mano" difficulty={1} question="Diez puntos equiprobables tienen pérdidas $0, 0, 0, 0, 0, 0, 0, 0, 1, 3$. Calcula $\text{CVaR}_{0.2}$." answer={2} hints={[String.raw`El adversario puede multiplicar la probabilidad de cada punto como mucho por $1/\alpha = 5$, y su distribución tiene que sumar 1.`, String.raw`O usa la fórmula de Rockafellar y Uryasev y prueba $\eta$ en los valores de la muestra.`]} solution="Cada punto pesa $0.1$ y el adversario puede llevarlo a $0.5$: concentra toda la masa en los dos puntos de mayor pérdida, $0.5 \cdot 1 + 0.5 \cdot 3 = 2$. Con la fórmula dual, $\eta = 1$ da $1 + (0 + 2 \cdot 0.1)/0.2 = 1 + 1 = 2$, mientras que $\eta = 0$ da $0 + 0.4/0.2 = 2$ también (el ínfimo se alcanza en todo $[0, 1]$, porque el cuantil $0.8$ no es único) y $\eta = 3$ da $3$. La media es $0.4$." commonMistakes={{ "3": String.raw`Esa es la peor pérdida, el límite cuando $\alpha \to 0$. Con $\alpha = 0.2$ la peor subpoblación tiene dos puntos, no uno.`, "0.4": String.raw`Esa es la media, el CVaR con $\alpha = 1$.`, "1": "Ese es el VaR (el cuantil donde empieza la cola), no la media de la cola." }} />
+
+<NumericExercise id="chi2-cuatro-puntos" title="La bola χ² con cuatro pérdidas" difficulty={2} question="Cuatro puntos equiprobables tienen pérdidas $1, 2, 3, 6$. Calcula el peor caso $\sup \frac14\sum_i w_i\ell_i$ sobre la bola $\{w \ge 0 : \bar w = 1,\ \frac14\sum_i \frac12(w_i - 1)^2 \le 1/8\}$." answer={3.9354143466934854} rtol={1e-4} hints={["Comprueba primero si la fórmula de la varianza es exacta: ¿algún peso óptimo sería negativo?", "La desviación típica va con $1/n$, no con $1/(n - 1)$."]} solution="$\bar\ell = 3$ y $s^2 = \frac14(4 + 1 + 0 + 9) = 3.5$, así que $s = 1.8708$. El umbral es $r^* = s^2/(2(\bar\ell - \ell_{\min})^2) = 3.5/8 = 0.4375 > 1/8$: ningún peso se anula y la fórmula es exacta. El peor caso vale $3 + \sqrt{2 \cdot 1/8}\cdot 1.8708 = 3 + 0.5 \cdot 1.8708 = 3.9354$, con pesos $w = 1 + 0.5(\ell - 3)/1.8708 = (0.47, 0.73, 1, 1.80)$." commonMistakes={{ "4.0801234497": String.raw`Has usado la desviación típica con $n - 1$ ($\sqrt{14/3} = 2.160$). En la bola, la divergencia y el producto escalar se promedian con $1/n$.`, "3.6614378278": String.raw`Has usado $\sqrt{r}$ en lugar de $\sqrt{2r}$: la divergencia lleva el factor $\tfrac12$.`, "6": "Ese es el máximo de la muestra, el límite con un radio enorme. Con $r = 1/8$ el adversario solo inclina un poco los pesos." }} />
+
+<Quiz id="dro-soporte" title="Lo que la bola no ve" difficulty={2} question="Entrenas un clasificador de lesiones de piel con DRO sobre una bola KL de radio grande alrededor de la distribución empírica. Todas tus imágenes son de dermatoscopios de dos fabricantes. En despliegue aparecen fotos de móvil, que no estaban en los datos. ¿Qué garantiza tu entrenamiento sobre ellas?" options={["Nada: la bola KL solo contiene distribuciones absolutamente continuas respecto a la empírica, que solo repondera las imágenes de entrenamiento.", "Una cota en función del radio: si la KL entre las fotos de móvil y los datos de entrenamiento es menor que el radio, el riesgo está controlado.", "Lo mismo que frente a cualquier subpoblación: el DRO protege frente a todas las de masa suficiente.", String.raw`Basta con cambiar la KL por la $\chi^2$, que es más grande y por tanto cubre más distribuciones.`]} answer={0} optionNotes={["Correcto. La KL entre la distribución de las fotos de móvil y la empírica es infinita, así que ninguna bola, de ningún radio, la contiene. El DRO te protege frente a reponderaciones de lo que ya viste.", "La KL de una distribución continua nueva respecto a una empírica de $n$ puntos es infinita: la condición no se cumple nunca.", "Solo frente a subpoblaciones de los datos de entrenamiento. Las fotos de móvil no son una subpoblación de tus datos.", String.raw`La $\chi^2$ tiene el mismo problema: $D_{\chi^2}(Q \,\|\, P) = \infty$ si $Q$ no es absolutamente continua respecto a $P$. Para mover masa hace falta un coste de transporte (Wasserstein).`]} explanation="Las bolas de $f$-divergencia con $f(t)/t \to \infty$ (KL, $\chi^2$, CVaR) son reponderaciones. Es una protección útil frente a subpoblaciones infrarrepresentadas y frente a colas pesadas de la pérdida, no frente a dominios nuevos." />
+
+<Quiz id="group-dro-interpola" title="Group DRO que no hace nada" difficulty={2} question="Entrenas una ResNet50 en Waterbirds con group DRO y la regularización estándar, 300 épocas. El peor grupo en test es casi igual que con ERM. ¿Cuál es la explicación correcta y qué cambias?" options={[String.raw`La tasa $\eta_q$ del gradiente exponenciado es demasiado pequeña: súbela para que $q$ se concentre en el grupo minoritario.`, String.raw`El modelo interpola: con error de entrenamiento cero en todos los grupos, el peor grupo de entrenamiento y la media tienen los mismos minimizadores y el fallo está en la generalización. Aumenta la regularización ($\ell_2$ mucho mayor o parada temprana) hasta que el modelo deje de interpolar.`, "Group DRO solo funciona con modelos lineales; para redes profundas hay que usar IRM.", "Faltan datos del grupo minoritario en el test: el peor grupo es una estimación ruidosa y la diferencia no es significativa."]} answer={1} optionNotes={[String.raw`Con pérdidas de entrenamiento casi nulas en todos los grupos, $q$ apenas cambia sea cual sea $\eta_q$, y aunque se concentrara, el gradiente de un grupo ya ajustado es casi cero.`, String.raw`Correcto. Es el hallazgo central de Sagawa et al.: con $\ell_2$ fuerte el peor grupo en test pasa de $21.3\,\%$ (ERM) a $84.6\,\%$ (group DRO), y con parada temprana de $6.7$ a $86.0\,\%$.`, "Sagawa et al. lo aplican a una ResNet50 y a BERT con éxito cuando hay regularización suficiente; e IRM no mejora a ERM en DomainBed ni en WILDS.", "El grupo más pequeño de Waterbirds tiene 56 ejemplos en entrenamiento, pero el efecto es grande y sistemático, no ruido: el modelo interpola en todos los grupos."]} explanation="La regularización no hace falta para el riesgo medio, pero sí para el del peor grupo: es lo que hace que lo que group DRO consigue en entrenamiento se traslade al test." />
+
+<NumericExercise id="irmv1-penalizacion" title="La penalización de IRMv1 en un punto" difficulty={2} question="En el ejemplo 1 de Arjovsky et al. con $\sigma^2 = 10$, calcula la penalización de IRMv1 del entorno, $G(\alpha)^2$ con $G(\alpha) = \frac{\dd}{\dd w}R(w\alpha)\big|_{w = 1}$, en $\alpha = (0.5, 0.5)$." answer={20.25} rtol={1e-6} hints={[String.raw`$R(w\alpha) = 2\sigma^2 - 2w\,\alpha\T\vb{c} + w^2\alpha\T\mat{\Sigma}\alpha$.`, String.raw`$\mat{\Sigma} = \begin{bmatrix}10 & 10 \\ 10 & 21\end{bmatrix}$ y $\vb{c} = (10, 20)$.`]} solution="$G(\alpha) = 2(\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c})$. Con $\alpha = (0.5, 0.5)$: $\alpha\T\mat{\Sigma}\alpha = 0.25(10 + 2\cdot 10 + 21) = 12.75$ y $\alpha\T\vb{c} = 5 + 10 = 15$, luego $G = 2(12.75 - 15) = -4.5$ y la penalización vale $20.25$. El signo negativo dice que aumentar la escala de $\alpha$ reduciría el riesgo de este entorno: el clasificador fijo $w = 1$ no es óptimo." commonMistakes={{ "-4.5": "Ese es $G$; la penalización es su cuadrado.", "5.0625": String.raw`Has olvidado el factor 2 de la derivada: $G = 2(\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c}) = -4.5$, no $\alpha\T\mat{\Sigma}\alpha - \alpha\T\vb{c} = -2.25$.`, "25": String.raw`Has usado $\Sigma_{22} = 2\sigma^2 = 20$ y has olvidado el $+1$: $X_2 = Y + \Normal(0, 1)$ tiene varianza $2\sigma^2 + 1 = 21$.` }} />
+
+<Quiz id="rosenfeld-no-lineal" title="Cuándo falla IRM en el régimen no lineal" difficulty={3} question="Según Rosenfeld, Ravikumar y Risteski (2021), ¿en qué situación puede fallar IRM en el régimen no lineal?" options={[String.raw`Solo cuando hay pocos entornos de entrenamiento ($E \le d_e$); con más entornos que dimensiones espurias recupera el predictor invariante, igual que en el caso lineal.`, "Solo con pocos datos por entorno: con datos infinitos, la penalización de IRMv1 se anula únicamente en el predictor invariante.", "Cuando el entorno de test está lo bastante lejos de los de entrenamiento, aunque haya muchos entornos y la penalización sea casi nula: existe una solución casi óptima para el objetivo que coincide con el predictor invariante en casi todo el entrenamiento y con ERM en casi todo el test.", "Solo cuando los entornos de entrenamiento son idénticos, porque entonces la penalización no aporta información."]} answer={2} optionNotes={["Ese umbral es el resultado lineal (teorema 5.1). En el no lineal construyen el contraejemplo para cualquier número de entornos.", "El análisis es poblacional: el fallo no se debe a la estimación sino a que la penalización solo restringe el comportamiento cerca de los datos de entrenamiento.", "Correcto (teorema 6.1). La penalización de esa solución es exponencialmente pequeña en $d_e$, y si la correlación espuria se invierte en el test su exactitud es casi 0. La única salida es que los entornos de entrenamiento cubran los de test, y entonces ERM o DRO también funcionarían.", "Con entornos idénticos IRM se reduce trivialmente a ERM, pero el resultado de Rosenfeld et al. es mucho más fuerte: falla con entornos distintos y numerosos."]} explanation="La invariancia en los entornos de entrenamiento no implica invariancia fuera de ellos cuando la representación es arbitraria: una red puede ser invariante justo donde hay datos y usar el atajo en todas partes." />
+
+<Quiz id="domainbed-seleccion" title="El detalle que decide DomainBed" difficulty={2} question="Gulrajani y Lopez-Paz encuentran que un ERM bien ajustado iguala a casi todos los métodos de generalización de dominio. ¿Qué detalle del protocolo es decisivo para esa conclusión?" options={["Que todos los métodos usan la misma arquitectura y por eso las diferencias entre algoritmos desaparecen.", String.raw`Que cada algoritmo debe incluir su propio criterio de selección de modelos sin acceso al dominio de test; con validación en los dominios de entrenamiento IRM obtiene un $10.1\,\%$ en el entorno de test de Colored MNIST, y solo con la selección oráculo llega al $65.2\,\%$.`, "Que se promedian siete conjuntos de datos, de modo que las mejoras en uno se diluyen en la media.", "Que usan aumento de datos fuerte, que por sí solo resuelve los cambios de dominio."]} answer={1} optionNotes={["La arquitectura común es necesaria para comparar, pero no explica el resultado: con la misma red y selección oráculo, IRM sí supera claramente a ERM en Colored MNIST.", "Correcto. Los datos de entrenamiento no contienen señal que prefiera la solución invariante, así que un criterio que solo los mira elige el modelo que usa el color. Los autores consideran que un algoritmo sin estrategia de selección de modelos está incompleto.", "La conclusión se mantiene conjunto a conjunto: ningún método mejora a ERM en más de un punto de media, y en la tabla por conjuntos tampoco hay ganadores consistentes.", "El aumento fuerte es una de las razones de que su ERM supere lo publicado, pero se aplica a todos los métodos por igual y no explica por qué los demás no lo mejoran."]} explanation="Elegir hiperparámetros mirando el destino es entrenar con el destino. Cualquier resultado de generalización fuera de distribución tiene que declarar cómo se eligió el modelo." />
+
+<Quiz id="robustez-efectiva" title="¿Robusto o solo mejor?" difficulty={2} question="Un método nuevo sube la exactitud de un modelo de $70\,\%$ a $80\,\%$ en el test de CIFAR-10 y de $56\,\%$ a $66\,\%$ en CIFAR-10.1 (2000 imágenes). Las CNN de base siguen la recta probit $\Phi^{-1}(\text{acc}_{10.1}) = -0.28 + 0.83\,\Phi^{-1}(\text{acc}_{10})$. Otro método sube el mismo modelo a $72\,\%$ en CIFAR-10 y a $63\,\%$ en CIFAR-10.1. ¿Qué concluyes?" options={["El primero aporta más robustez: gana 10 puntos fuera de distribución y el segundo solo 7.", "Ninguno aporta robustez efectiva: los dos quedan sobre la línea a menos de un punto.", "No se puede comparar sin evaluar los dos métodos en CIFAR-10-C.", "El primero queda sobre la recta (predice un 66.2 %) y su mejora fuera se explica por la de dentro; el segundo queda unos 5 puntos por encima (predice un 58.2 %), y es el único con robustez efectiva."]} answer={3} optionNotes={["La mejora bruta fuera de distribución no mide robustez: cualquier modelo mejor en distribución mejora fuera en la proporción que marca la recta. El primero gana 10 puntos dentro y 10 fuera, justo lo que predice la recta.", String.raw`Para el segundo, $\Phi^{-1}(0.72) = 0.583$, $-0.28 + 0.83 \cdot 0.583 = 0.204$ y $\Phi(0.204) = 0.581$: la recta predice un $58\,\%$ y obtiene un $63\,\%$. Cinco puntos son unas cuatro o cinco veces el error típico de una exactitud del $60\,\%$ con 2000 imágenes, que es de $1.1$ puntos.`, "La robustez efectiva se mide frente al cambio que te interesa; para CIFAR-10.1 basta su recta.", String.raw`Correcto. $\Phi(-0.28 + 0.83\,\Phi^{-1}(0.8)) = \Phi(0.419) = 0.662$ y $\Phi(-0.28 + 0.83\,\Phi^{-1}(0.72)) = \Phi(0.204) = 0.581$. El primero es un modelo mejor; el segundo, uno más robusto.`]} explanation="Comparar exactitudes OOD brutas premia cualquier mejora en distribución. La pregunta útil es si el modelo queda por encima de la recta de su población: eso es la robustez efectiva de Taori et al." />
+
+<CodeExercise id="group-dro-step" title="Un paso estable de group DRO" difficulty={2} prompt="Implementa `group_dro_step(losses_by_group, q, eta_q)`, que reciba las pérdidas medias de cada grupo en el lote actual (un array de longitud $m$, con `np.nan` en los grupos que no aparecen en el lote), los pesos actuales `q` (positivos, suman 1) y la tasa `eta_q`, y devuelva `(q_nuevo, perdida)`: los pesos tras un paso de gradiente exponenciado, $q_g \leftarrow q_g e^{\eta_q L_g}/\sum_{g'}q_{g'}e^{\eta_q L_{g'}}$, y la pérdida ponderada $\sum_g q^{\text{nuevo}}_g L_g$ sobre los grupos presentes, que es la que se retropropaga. Los grupos ausentes no se actualizan (su $L_g$ cuenta como 0 en el exponente). Haz el cálculo de forma estable: con pérdidas de varios miles y $\eta_q = 1$ no puede salir `nan` ni `inf`." starter={`import numpy as np
+
+def group_dro_step(losses_by_group, q, eta_q):
+    """Un paso de gradiente exponenciado sobre q. Devuelve (q_nuevo, pérdida ponderada)."""
+    L = np.asarray(losses_by_group, dtype=float)
+    q = np.asarray(q, dtype=float)
+    # tu código: actualiza q en espacio logarítmico, normaliza y pondera las pérdidas presentes
+    return q, float(np.nanmean(L))`} tests={`import numpy as np
+
+def test_normaliza():
+    "q_nuevo es una distribución de probabilidad de la misma forma"
+    q, _ = group_dro_step([0.3, 1.2, 0.7, 0.1], [0.25, 0.25, 0.25, 0.25], 0.5)
+    q = np.asarray(q)
+    assert q.shape == (4,), f"forma {q.shape}"
+    assert np.all(q >= 0) and abs(q.sum() - 1) < 1e-12, f"q = {q}"
+
+def test_crece_el_peor():
+    "El grupo con mayor pérdida gana peso y el de menor pérdida lo pierde"
+    q0 = np.array([0.1, 0.2, 0.3, 0.4])
+    q, _ = group_dro_step([0.3, 1.2, 0.7, 0.1], q0, 0.5)
+    assert q[1] > q0[1], f"el grupo 1 tiene la mayor pérdida y su peso no crece: {q}"
+    assert q[3] < q0[3], f"el grupo 3 tiene la menor pérdida y su peso no baja: {q}"
+
+def test_formula():
+    "Coincide con la actualización multiplicativa"
+    L = np.array([0.3, 1.2, 0.7, 0.1]); q0 = np.array([0.1, 0.2, 0.3, 0.4])
+    q, _ = group_dro_step(L, q0, 0.5)
+    ref = q0 * np.exp(0.5 * L); ref /= ref.sum()
+    assert np.allclose(q, ref, atol=1e-12), f"{q} frente a {ref}"
+
+def test_perdida_ponderada():
+    "La pérdida devuelta es la suma de q_nuevo por las pérdidas presentes"
+    L = np.array([0.3, 1.2, 0.7, 0.1])
+    q, loss = group_dro_step(L, [0.25] * 4, 0.5)
+    assert abs(loss - float(np.dot(q, L))) < 1e-12, f"{loss} frente a {np.dot(q, L)}"
+
+def test_estable():
+    "Sin desbordamientos con pérdidas enormes"
+    q, loss = group_dro_step([1000.0, 999.0, 0.0], [1 / 3] * 3, 1.0)
+    q = np.asarray(q)
+    assert np.all(np.isfinite(q)) and np.isfinite(loss), f"q = {q}, pérdida = {loss}"
+    e = np.e
+    assert np.allclose(q, [e / (e + 1), 1 / (e + 1), 0.0], atol=1e-12), f"q = {q}"
+
+def test_grupo_ausente():
+    "Un grupo sin ejemplos en el lote no se actualiza y no entra en la pérdida"
+    q0 = np.array([0.2, 0.3, 0.5])
+    q, loss = group_dro_step([1.0, np.nan, 2.0], q0, 0.4)
+    q = np.asarray(q)
+    assert np.all(np.isfinite(q)), f"q = {q}"
+    assert abs(q[1] / q[0] - (0.3 / 0.2) * np.exp(-0.4)) < 1e-12, "el cociente entre el ausente y el grupo 0 no es el esperado"
+    assert abs(loss - (q[0] * 1.0 + q[2] * 2.0)) < 1e-12, f"pérdida {loss}"`} solution={`import numpy as np
+
+def group_dro_step(losses_by_group, q, eta_q):
+    L = np.asarray(losses_by_group, dtype=float)
+    q = np.asarray(q, dtype=float)
+    present = ~np.isnan(L)
+    logq = np.log(q) + eta_q * np.where(present, L, 0.0)
+    logq -= logq.max()                      # estabilidad: el mayor exponente pasa a ser 0
+    q_new = np.exp(logq)
+    q_new /= q_new.sum()
+    loss = float(np.sum(q_new[present] * L[present]))
+    return q_new, loss`} hints={[String.raw`Trabaja con $\log q_g + \eta_q L_g$ y resta el máximo antes de exponenciar: el cociente no cambia y el mayor término vale $e^0 = 1$.`, "Con `np.where(np.isnan(L), 0, L)` los grupos ausentes no se mueven en el espacio logarítmico; solo cambian por la renormalización."]} />
+
+## Resumen
+
+<KeyIdea>Generalizar fuera de distribución es minimizar el riesgo en el peor caso sobre un conjunto de entornos, y es imposible sin una hipótesis sobre ese conjunto. Cada método es una hipótesis distinta: el DRO supone que el despliegue es una reponderación cercana de los datos, group DRO que es una remezcla de grupos conocidos, IRM que un mecanismo es invariante entre entornos, y accuracy on the line que el cambio se parece a los ya observados.</KeyIdea>
+
+- El DRO con $f$-divergencias tiene un dual en dos escalares. El CVaR es el DRO con razón de verosimilitud acotada por $1/\alpha$, la pérdida media de la peor subpoblación de masa $\alpha$; la bola $\chi^2$ equivale exactamente a la media más $\sqrt{2r}$ desviaciones típicas mientras ningún peso se anula. Estas bolas solo reponderan los datos: no protegen fuera del soporte. Las de Wasserstein sí mueven masa y conectan con la regularización por norma y el entrenamiento adversario.
+- Group DRO minimiza el peor grupo con un algoritmo de gradiente exponenciado sobre los pesos de grupo. En modelos que interpolan no hace nada sin regularización fuerte o parada temprana; con ella, el peor grupo de Waterbirds pasa del $21.3\,\%$ al $84.6\,\%$. Reentrenar solo la última capa con un conjunto equilibrado consigue resultados comparables.
+- Las correlaciones espurias se aprenden porque son predictivas, simples y baratas de interpolar. Se diagnostican fuera de la distribución de entrenamiento: con grupos o entornos donde la correlación se rompe.
+- ICP tiene garantías de cobertura con variables observadas. IRMv1 relaja IRM con una penalización sobre la derivada respecto a un clasificador fijo, que se anula en soluciones degeneradas, no es convexa, puede ser plana cerca del invariante y no informa si los entornos se parecen. Rosenfeld et al. demuestran que en el caso lineal necesita más entornos que dimensiones espurias y que en el no lineal puede fallar frente a cualquier test alejado.
+- En DomainBed y WILDS, un ERM bien ajustado iguala a los métodos específicos cuando los hiperparámetros se eligen sin mirar el destino. Para muchos cambios naturales la exactitud fuera de distribución sigue una recta en escala probit frente a la de dentro; la robustez efectiva, la distancia a esa recta, es lo que mide si una intervención aporta algo. En tu laboratorio, CIFAR-10.1 sigue la recta con $R^2 = 0.994$ y ninguna intervención se separa de ella; el aumento con ruido sí queda muy por encima, pero solo frente al ruido.
