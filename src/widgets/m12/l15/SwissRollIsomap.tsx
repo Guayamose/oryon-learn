@@ -140,14 +140,24 @@ export default function SwissRollIsomap() {
 
   const nb = stats.bridges.length;
   const ratioErr = stats.geo / dSheet;
+  // ¿atraviesa la recta de A a B sobre la hoja el rectángulo quitado (30 < s < 60, 5 < h < 16)?
+  const crosses =
+    hole &&
+    Array.from({ length: 61 }, (_, i) => i / 60).some((u) => {
+      const s = roll.S[A][0] + u * (roll.S[B][0] - roll.S[A][0]);
+      const h = roll.S[A][1] + u * (roll.S[B][1] - roll.S[A][1]);
+      return s > 30 && s < 60 && h > 5 && h < 16;
+    });
   const msg =
     stats.ncomp > 1
       ? `Con $k = ${kk}$ el grafo se parte en ${stats.ncomp} componentes y Isomap solo puede incrustar la mayor (descarta ${f.dropped} puntos).`
       : nb > 0
         ? `Hay ${nb} aristas puente (rojo) que atraviesan el hueco entre capas. Los caminos mínimos las usan como atajos, la geodésica estimada se acorta y el desenrollado se destroza (correlación ${num(stats.corrTruth, 3)} con la hoja real).`
-        : hole
-          ? `El grafo no tiene atajos, pero el dominio no es convexo: el camino mínimo rodea el agujero y la geodésica es ${num(ratioErr, 2)} veces la distancia real sobre la hoja. Isomap no puede ser isométrico aquí.`
-          : `Sin atajos, el camino mínimo del grafo (magenta) sigue la hoja y su longitud, ${num(stats.geo, 1)}, se acerca a la distancia real sobre ella, ${num(dSheet, 1)}. La recta del espacio, ${num(dEuc, 1)}, atraviesa varias capas.`;
+        : crosses
+          ? `El grafo no tiene atajos, pero el dominio no es convexo: la recta de la hoja entre $A$ y $B$ cruza el agujero, el camino mínimo tiene que rodearlo y la geodésica es ${num(ratioErr, 2)} veces esa recta. En general, ninguna configuración plana conserva a la vez estas distancias y las demás, e Isomap deforma el mapa alrededor del hueco.`
+          : hole
+            ? 'El grafo no tiene atajos y la recta de la hoja entre $A$ y $B$ no cruza el hueco, así que el camino mínimo la sigue. Lleva $B$ al otro lado del agujero ($s$ mayor que 60) y compara.'
+          : `Sin atajos, el camino mínimo del grafo (aguamarina) sigue la hoja y su longitud, ${num(stats.geo, 1)}, se acerca a la distancia real sobre ella, ${num(dSheet, 1)}. La recta del espacio, ${num(dEuc, 1)}, atraviesa varias capas.`;
 
   return (
     <Widget
@@ -162,7 +172,7 @@ export default function SwissRollIsomap() {
       controls={
         <>
           <Slider label="Vecinos $k$ del grafo" value={k} min={4} max={30} step={1} onChange={setK} color="var(--viz-1)" format={(v) => String(v)} />
-          <Slider label="Posición de $B$ sobre la hoja (longitud de arco $s$)" value={sB} min={8} max={86} step={1} onChange={setSB} color="var(--viz-5)" format={(v) => String(v)} />
+          <Slider label="Posición de $B$ sobre la hoja (longitud de arco $s$)" value={sB} min={8} max={86} step={1} onChange={setSB} color="var(--viz-3)" format={(v) => String(v)} />
           <Toggle label="Agujero en la hoja (dominio no convexo)" checked={hole} onChange={setHole} />
           <Toggle label="Dibujar el grafo de vecinos" checked={edges} onChange={setEdges} />
           <Toggle label="Superponer la hoja real desenrollada" checked={truth} onChange={setTruth} />
@@ -170,12 +180,12 @@ export default function SwissRollIsomap() {
       }
       readouts={
         <>
-          <Readout label="Recta $\lVert A - B\rVert$ en $\R^3$" value={num(dEuc, 1)} tex />
-          <Readout label="Geodésica del grafo" value={num(stats.geo, 1)} tex emphasis />
+          <Readout label="Recta $\lVert A - B\rVert$ en $\R^3$" value={num(dEuc, 1)} />
+          <Readout label="Geodésica del grafo" value={num(stats.geo, 1)} emphasis />
           <Readout label="Distancia real sobre la hoja" value={num(dSheet, 1)} />
           <Readout label="Aristas puente · componentes" value={`${nb} · ${stats.ncomp}`} color={nb > 0 ? 'var(--viz-8)' : undefined} />
           <Readout label="Correlación de distancias con la hoja" value={num(stats.corrTruth, 4)} />
-          <Readout label="Varianza residual $1 - R^2$ frente a la geodésica" value={num(1 - stats.corrGraph ** 2, 4)} tex />
+          <Readout label="Varianza residual $1 - R^2$ frente a la geodésica" value={num(1 - stats.corrGraph ** 2, 4)} />
           <Callout tone={nb > 0 || stats.ncomp > 1 ? 'warn' : 'good'}>
             <RichText text={msg} />
           </Callout>
@@ -195,18 +205,18 @@ export default function SwissRollIsomap() {
             return <Line key={ei} points={[P3[a], P3[b]]} color={tok.viz[7]} lineWidth={2.6} />;
           })}
           <Line points={[P3[A], P3[B]]} color={tok.ink2} lineWidth={2} dashed dashSize={0.18} gapSize={0.12} />
-          {pathPts.length > 1 && <Line points={pathPts} color={tok.viz[4]} lineWidth={3.4} />}
+          {pathPts.length > 1 && <Line points={pathPts} color={tok.viz[2]} lineWidth={3.4} />}
           {[A, B].map((i) => (
             <mesh key={i} position={P3[i]}>
               <sphereGeometry args={[0.17, 16, 16]} />
-              <meshStandardMaterial color={tok.viz[4]} />
+              <meshStandardMaterial color={tok.viz[2]} />
             </mesh>
           ))}
         </Scene3D>
         <Legend
           items={[
             { label: 'recta entre $A$ y $B$ (a través del aire)', color: 'var(--ink-2)', kind: 'dash' },
-            { label: 'camino mínimo del grafo', color: 'var(--viz-5)', kind: 'line' },
+            { label: 'camino mínimo del grafo', color: 'var(--viz-3)', kind: 'line' },
             { label: 'arista puente entre capas', color: 'var(--viz-8)', kind: 'line' },
           ]}
         />
@@ -229,12 +239,12 @@ export default function SwissRollIsomap() {
               <polyline
                 points={stats.path.filter((v) => pos2.has(v)).map((v) => `${fb.sx((pos2.get(v) as Pt)[0])},${fb.sy((pos2.get(v) as Pt)[1])}`).join(' ')}
                 fill="none"
-                stroke="var(--viz-5)"
+                stroke="var(--viz-3)"
                 strokeWidth={2}
               />
             )}
             {[A, B].map((i) =>
-              pos2.has(i) ? <circle key={`ab${i}`} cx={fb.sx((pos2.get(i) as Pt)[0])} cy={fb.sy((pos2.get(i) as Pt)[1])} r={6} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.5} /> : null,
+              pos2.has(i) ? <circle key={`ab${i}`} cx={fb.sx((pos2.get(i) as Pt)[0])} cy={fb.sy((pos2.get(i) as Pt)[1])} r={6} fill="var(--viz-3)" stroke="var(--viz-surface)" strokeWidth={1.5} /> : null,
             )}
           </svg>
         </div>

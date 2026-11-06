@@ -7,8 +7,9 @@ import { WORLD, greatCircle, doubleCenter, descEig, mdsCoords, centerRows, guttm
   Interactivo 3 de m12-l15: SMACOF, mayorización del stress.
   Datos: las 14 distancias de círculo máximo entre las ciudades del mundo (lib.ts), en unidades de 1000 km. No son euclídeas
   (la esfera no se aplana sin deformar), así que el stress mínimo en 2D es positivo.
-  Cuatro arranques: el MDS clásico y tres configuraciones normales N(0, 1) con semillas 1, 2 y 3. 150 iteraciones de la
-  transformada de Guttman Z+ = (1/n) B(Z) Z con pesos unitarios. El mayorante es tau(Z, Y) = sum delta^2 + n ||Z||^2 - 2 tr(Z' B(Y) Y).
+  Cuatro arranques: el MDS clásico y tres configuraciones normales N(0, s^2) con semillas 1, 2 y 3, con s la escala del MDS clásico. 150 iteraciones de la
+  transformada de Guttman Z+ = (1/n) B(Z) Z con pesos unitarios, y se sigue iterando sin dibujar hasta 3000 para saber
+  si un arranque que va por detrás está en una meseta o en otro punto estacionario. El mayorante es tau(Z, Y) = sum delta^2 + n ||Z||^2 - 2 tr(Z' B(Y) Y).
 */
 
 type Init = 'classic' | 's1' | 's2' | 's3';
@@ -25,18 +26,23 @@ const SEED: Record<Exclude<Init, 'classic'>, number> = { s1: 1, s2: 2, s3: 3 };
 interface Trace {
   Z: number[][][];
   sigma: number[];
+  /** stress tras TLONG iteraciones (sin guardar las configuraciones intermedias) */
+  long: number;
 }
+const TLONG = 3000;
 const CACHE: Partial<Record<Init, Trace>> = {};
 function trace(init: Init): Trace {
   const hit = CACHE[init];
   if (hit) return hit;
   let Z: number[][];
-  if (init === 'classic') {
-    const e = descEig(doubleCenter(D.map((v) => v * v), n), n);
-    Z = mdsCoords(e.values, e.vecs, 2);
-  } else {
+  const e = descEig(doubleCenter(D.map((v) => v * v), n), n);
+  const C = centerRows(mdsCoords(e.values, e.vecs, 2));
+  if (init === 'classic') Z = C;
+  else {
+    // normal aleatoria con la escala del MDS clásico (raíz del cuadrado medio de sus coordenadas), para que el mapa inicial sea legible
+    const sc = Math.sqrt(C.reduce((s, r) => s + r[0] * r[0] + r[1] * r[1], 0) / (2 * n));
     const g = rng(SEED[init]);
-    Z = Array.from({ length: n }, () => [g.normal(), g.normal()]);
+    Z = Array.from({ length: n }, () => [sc * g.normal(), sc * g.normal()]);
   }
   Z = centerRows(Z);
   const Zs = [Z];
@@ -46,7 +52,9 @@ function trace(init: Init): Trace {
     Zs.push(Z);
     sigma.push(rawStress(D, Z));
   }
-  return (CACHE[init] = { Z: Zs, sigma });
+  let Zl = Z;
+  for (let t = T; t < TLONG; t++) Zl = guttman(D, Zl);
+  return (CACHE[init] = { Z: Zs, sigma, long: rawStress(D, Zl) });
 }
 
 const INIT_NAME: Record<Init, string> = { classic: 'MDS clásico', s1: 'aleatoria (semilla 1)', s2: 'aleatoria (semilla 2)', s3: 'aleatoria (semilla 3)' };
@@ -61,6 +69,8 @@ export default function SmacofIterations() {
   const tr = trace(init);
   const allMin = useMemo(() => Math.min(...(['classic', 's1', 's2', 's3'] as Init[]).map((k) => trace(k).sigma[T])), []);
   const classic0 = trace('classic').sigma[0];
+  const bestLong = useMemo(() => Math.min(...(['classic', 's1', 's2', 's3'] as Init[]).map((k) => trace(k).long)), []);
+  const plateau = tr.long <= bestLong * 1.001;
 
   const view = useMemo(() => {
     const fin = tr.Z[T].map((p) => [p[0], p[1]] as Pt);
@@ -92,7 +102,11 @@ export default function SmacofIterations() {
 
   const stuck = t === T && tr.sigma[T] > allMin * 1.02;
   const msg = stuck
-    ? `Tras ${T} iteraciones el stress, ${num(sCur, 1)}, sigue por encima del mejor de los cuatro arranques (${num(allMin, 1)}): es una meseta. La convergencia de SMACOF es solo lineal y en una meseta avanza muy despacio; con 1000 iteraciones este arranque también llega a ${num(allMin, 1)}.`
+    ? `Tras ${T} iteraciones el stress, ${num(sCur, 1)}, sigue por encima del mejor de los cuatro arranques (${num(allMin, 1)}). ${
+        plateau
+          ? `No es un mínimo distinto sino una meseta: si se sigue iterando, este arranque llega a ${num(tr.long, 1)} tras ${TLONG} iteraciones, como los demás.`
+          : `Tras ${TLONG} iteraciones sigue en ${num(tr.long, 1)}: es otro punto estacionario.`
+      } SMACOF solo garantiza que el stress no sube, no que llegue pronto ni al mínimo global: por eso se prueban varios arranques y se parte del MDS clásico.`
     : t === 0
       ? `Punto de partida: stress ${num(sCur, 1)}. Pulsa ▶ y observa cómo el mayorante (curva magenta de la derecha) toca a $\\sigma$ en $\\alpha = 0$ y se minimiza en $\\alpha = 1$.`
       : `El stress baja de ${num(tr.sigma[t - 1], 2)} a ${num(sCur, 2)}. El nuevo punto minimiza el mayorante, que está siempre por encima de $\\sigma$.`;
@@ -127,9 +141,11 @@ export default function SmacofIterations() {
       }
       readouts={
         <>
-          <Readout label="Stress bruto $\sigma(\mat{Z}_t)$ (10⁶ km²)" value={num(sCur, 2)} tex emphasis />
-          <Readout label="Stress normalizado $\sqrt{\sigma/\sum\delta^2}$" value={num(Math.sqrt(sCur / SUM2), 4)} tex />
-          <Readout label="$\sigma(\mat{Z}_{t+1}) \le \tau(\mat{Z}_{t+1}, \mat{Z}_t) \le \sigma(\mat{Z}_t)$" value={`${num(sNext, 2)} ≤ ${num(tauNext, 2)} ≤ ${num(sCur, 2)}`} tex />
+          <Readout label="Stress bruto $\sigma(\mat{Z}_t)$ (10⁶ km²)" value={num(sCur, 2)} emphasis />
+          <Readout label="Stress normalizado $\sqrt{\sigma/\sum\delta^2}$" value={num(Math.sqrt(sCur / SUM2), 4)} />
+          <Readout label="Mayorante en el paso siguiente, $\tau(\mat{Z}_{t+1}, \mat{Z}_t)$" value={num(tauNext, 2)} />
+          <Readout label="Stress en el paso siguiente, $\sigma(\mat{Z}_{t+1})$" value={num(sNext, 2)} />
+          <Readout label={`Tras ${TLONG} iteraciones: este arranque · el mejor`} value={`${num(tr.long, 2)} · ${num(bestLong, 2)}`} />
           <Callout tone={stuck ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>

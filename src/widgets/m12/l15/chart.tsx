@@ -101,7 +101,7 @@ export function ChartFrame({
             </text>
           ))}
           {xLabel && (
-            <text x={x1} y={H - 3} textAnchor="end" style={{ ...txt, fill: 'var(--ink-2)', fontSize: 11.5 }}>
+            <text x={x1 - 4} y={y1 - 6} textAnchor="end" style={{ ...txt, fill: 'var(--ink-2)', fontSize: 11.5, paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}>
               {xLabel}
             </text>
           )}
@@ -113,6 +113,25 @@ export function ChartFrame({
         </g>
         <g clipPath={`url(#${id})`}>{children}</g>
       </svg>
+    </div>
+  );
+}
+
+/**
+ * Lectura con varios valores que pueden partirse en líneas (el Readout del kit no envuelve su valor).
+ * Cada valor puede resaltarse con un color.
+ */
+export function ValueList({ label, values }: { label: ReactNode; values: { text: string; color?: string; strong?: boolean }[] }) {
+  return (
+    <div style={{ display: 'grid', gap: '0.2rem', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', color: 'var(--ink-2)', lineHeight: 1.35, minWidth: 0 }}>
+      <div>{label}</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem 0.6rem', fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums', color: 'var(--ink)' }}>
+        {values.map((v, i) => (
+          <span key={i} style={{ color: v.color ?? 'var(--ink)', fontWeight: v.strong ? 700 : 400, whiteSpace: 'nowrap' }}>
+            {v.text}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }

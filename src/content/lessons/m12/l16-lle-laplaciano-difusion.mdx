@@ -1,0 +1,757 @@
+---
+lesson: m12-l16
+status: completa
+---
+
+import LleWeights from '@/widgets/m12/l16/LleWeights';
+import StripHarmonics from '@/widgets/m12/l16/StripHarmonics';
+import DiffusionTime from '@/widgets/m12/l16/DiffusionTime';
+import AlphaDensity from '@/widgets/m12/l16/AlphaDensity';
+import EmbeddingBench from '@/widgets/m12/l16/EmbeddingBench';
+import NystromExtension from '@/widgets/m12/l16/NystromExtension';
+
+## Motivación: confiar solo en los vecinos
+
+<Ref to="m12.isomap">Isomap</Ref> hace una apuesta global: estima la distancia geodésica entre **todos** los pares de puntos con caminos mínimos en el grafo de vecinos y después pide a <Ref to="m12.classical-mds">MDS clásico</Ref> que la respete. Si el grafo es fiel, el resultado es espectacular. Pero un camino mínimo usa la mejor ruta disponible, y basta una arista que salte entre dos capas de la variedad (un **atajo**, por ruido o por muestreo escaso) para que miles de distancias geodésicas pasen a usarla. Balasubramanian y Schwartz (2002) señalaron esta inestabilidad topológica en un comentario en *Science* poco después de publicarse Isomap.
+
+Mira el efecto en un Swiss roll con algo de ruido. La celda cuenta las aristas del grafo de 10 vecinos que unen puntos separados más de 8 unidades a lo largo de la variedad (en un rollo de unas 89 de largo y 21 de alto) y mide, con la correlación de Spearman, si la primera coordenada de cada método recorre el rollo de un extremo a otro.
+
+```python run title="Dos atajos bastan para romper Isomap"
+import numpy as np, warnings
+from sklearn.datasets import make_swiss_roll
+from sklearn.manifold import Isomap, LocallyLinearEmbedding, SpectralEmbedding
+from sklearn.neighbors import kneighbors_graph
+from scipy.stats import spearmanr
+warnings.filterwarnings("ignore")
+
+def abscisa(t):
+    """Longitud de arco de la espiral (t cos t, t sin t) desde t = 0."""
+    return 0.5 * (t * np.sqrt(1 + t**2) + np.arcsinh(t))
+
+X, t = make_swiss_roll(800, noise=0.5, random_state=0)
+s = abscisa(t)                                   # coordenada intrínseca a lo largo del rollo
+A = kneighbors_graph(X, 10).tocoo()
+salto = np.hypot(s[A.row] - s[A.col], X[A.row, 1] - X[A.col, 1])
+print(f"aristas del grafo de 10 vecinos: {A.nnz}; atajos (más de 8 de distancia intrínseca): {(salto > 8).sum()}")
+for nombre, m in [("Isomap", Isomap(n_neighbors=10, n_components=2)),
+                  ("LLE", LocallyLinearEmbedding(n_neighbors=10, n_components=2, random_state=0)),
+                  ("Mapas propios", SpectralEmbedding(n_components=2, n_neighbors=10, random_state=0))]:
+    Y = m.fit_transform(X)
+    print(f"{nombre:14s} |Spearman(y1, abscisa)| = {abs(spearmanr(Y[:, 0], s)[0]):.2f}")
+```
+
+Dos aristas malas entre 8000 bastan: la primera coordenada de Isomap ya no sigue el rollo (Spearman 0.32), mientras que LLE y los mapas propios del Laplaciano lo siguen casi perfectamente (0.99). No es que estos métodos ignoren el atajo: es que un atajo solo entra en **un término** de su objetivo, el de su arista o su vecindario, y no se propaga a las distancias entre todos los pares. Es una muestra concreta; con más ruido aparecen más atajos y todos los métodos acaban sufriendo, pero el contraste ilustra la diferencia de diseño.
+
+Esta lección estudia la familia de métodos espectrales **locales**, que solo usan información de vecindario y la convierten en un problema de autovalores:
+
+- **LLE** describe cada punto por **cómo lo reconstruyen sus vecinos** y busca coordenadas de baja dimensión con las mismas reconstrucciones.
+- **Los mapas propios del Laplaciano** solo usan **qué puntos están conectados** y buscan las funciones más suaves sobre el grafo.
+- **Los diffusion maps** lanzan un **paseo aleatorio** por el grafo y miden distancias por cómo se difunde la probabilidad, con un tiempo $t$ que actúa como escala.
+
+Después verás que los tres (e Isomap) son <Ref to="m12.kernel-pca">kernel PCA</Ref> con un núcleo construido a partir de los datos, y esa lectura resuelve un problema práctico que los métodos espectrales tienen de serie: cómo incrustar un punto que no estaba en la muestra.
+
+## LLE: reconstruir cada punto con sus vecinos
+
+La idea de Roweis y Saul (2000) parte de la <Ref to="m12.manifold-hypothesis">hipótesis de la variedad</Ref>: si los datos viven cerca de una variedad suave de dimensión $d$, cada punto y sus vecinos próximos están casi en un trozo de plano de dimensión $d$ (el espacio tangente). En ese trozo, cada punto es una combinación de sus vecinos con unos pesos que describen la **geometría local intrínseca**. Si una aplicación suave desenrolla la variedad sobre $\R^d$, localmente es casi un movimiento rígido (como mucho, con un cambio de escala), y esos mismos pesos deberían reconstruir la imagen de cada punto a partir de las imágenes de sus vecinos.
+
+<Definition title="Locally linear embedding (LLE)">
+Dados $\vb{x}_1, \dots, \vb{x}_n \in \R^D$, un número de vecinos $k$ y una dimensión $d$, <Concept id="m12.locally-linear-embedding">LLE</Concept> hace tres pasos:
+
+1. **Vecinos.** Para cada $i$, el conjunto $\mathcal{N}(i)$ de sus $k$ vecinos más cercanos.
+2. **Pesos.** La matriz $\mat{W} \in \R^{n \times n}$ que minimiza el error de reconstrucción
+$$
+\mathcal{E}(\mat{W}) = \sum_{i=1}^n \Big\| \vb{x}_i - \sum_{j} W_{ij}\vb{x}_j \Big\|^2
+\quad\text{con}\quad W_{ij} = 0 \text{ si } j \notin \mathcal{N}(i), \qquad \sum_j W_{ij} = 1 .
+$$
+3. **Incrustación.** Las coordenadas $\vb{y}_1, \dots, \vb{y}_n \in \R^d$ que minimizan, con $\mat{W}$ fija,
+$$
+\Phi(\mat{Y}) = \sum_{i=1}^n \Big\| \vb{y}_i - \sum_j W_{ij}\vb{y}_j \Big\|^2
+\quad\text{con}\quad \sum_i \vb{y}_i = \vb{0}, \qquad \tfrac{1}{n}\mat{Y}\T\mat{Y} = \mat{I}_d .
+$$
+</Definition>
+
+Los dos problemas de optimización son el mismo funcional, pero con papeles cambiados: en el paso 2 se fijan los puntos y se buscan los pesos; en el 3 se fijan los pesos y se buscan los puntos.
+
+### Los pesos: un problema cuadrático pequeño por punto
+
+El error se separa por filas: cada $i$ resuelve su propio problema con $k$ incógnitas. Fija $i$, llama $\vb{w} \in \R^k$ a sus pesos sobre los vecinos $\vb{x}_{j_1}, \dots, \vb{x}_{j_k}$ y $\vb{\eta}_a = \vb{x}_i - \vb{x}_{j_a}$. Como $\sum_a w_a = 1$,
+
+$$
+\vb{x}_i - \sum_a w_a\vb{x}_{j_a} = \sum_a w_a(\vb{x}_i - \vb{x}_{j_a}) = \sum_a w_a\vb{\eta}_a,
+\qquad
+\Big\|\sum_a w_a\vb{\eta}_a\Big\|^2 = \vb{w}\T\mat{C}\vb{w},\quad C_{ab} = \vb{\eta}_a\T\vb{\eta}_b .
+$$
+
+$\mat{C} \in \R^{k\times k}$ es la **matriz de Gram local**, semidefinida positiva. Fíjate en el primer paso: la restricción de suma uno es la que permite escribir el residuo solo con **diferencias** $\vb{x}_i - \vb{x}_j$.
+
+<Theorem title="Pesos de reconstrucción">
+Si $\mat{C}$ es invertible, el problema $\min_{\vb{w}} \vb{w}\T\mat{C}\vb{w}$ con $\vb{1}\T\vb{w} = 1$ tiene solución única
+$$
+\vb{w}^\star = \frac{\mat{C}\inv\vb{1}}{\vb{1}\T\mat{C}\inv\vb{1}},
+\qquad
+\mathcal{E}_i = \vb{w}^{\star\top}\mat{C}\vb{w}^\star = \frac{1}{\vb{1}\T\mat{C}\inv\vb{1}} .
+$$
+</Theorem>
+
+<Proof>
+$\mat{C}$ semidefinida e invertible es definida positiva, así que el objetivo es estrictamente convexo y la restricción es afín: hay un único mínimo y lo caracterizan las condiciones de Lagrange. Con $\mathcal{L} = \vb{w}\T\mat{C}\vb{w} - 2\mu(\vb{1}\T\vb{w} - 1)$, el gradiente se anula si $\mat{C}\vb{w} = \mu\vb{1}$, es decir, $\vb{w} = \mu\mat{C}\inv\vb{1}$, y la restricción fija $\mu = 1/(\vb{1}\T\mat{C}\inv\vb{1})$. El error es $\mu^2\,\vb{1}\T\mat{C}\inv\mat{C}\mat{C}\inv\vb{1} = \mu^2\,\vb{1}\T\mat{C}\inv\vb{1} = \mu$.
+</Proof>
+
+En la práctica no se invierte nada: se resuelve $\mat{C}\vb{w} = \vb{1}$ y se divide $\vb{w}$ por la suma de sus componentes. Los pesos pueden ser negativos: si $\vb{x}_i$ queda fuera de la envolvente convexa de sus vecinos, la mejor combinación afín extrapola.
+
+### Invariancias: lo que los pesos no ven
+
+<Theorem title="Invariancia de los pesos (Roweis y Saul, 2000)">
+Sea $T(\vb{x}) = s\mat{Q}\vb{x} + \vb{b}$ con $\mat{Q}$ ortogonal, $s \neq 0$ y $\vb{b} \in \R^D$. Los pesos de reconstrucción óptimos de $T(\vb{x}_i)$ sobre $T(\vb{x}_{j_1}), \dots, T(\vb{x}_{j_k})$ son los mismos que los de $\vb{x}_i$ sobre $\vb{x}_{j_1}, \dots, \vb{x}_{j_k}$. Lo mismo vale con la regularización $\mat{C} + r\mat{I}$ si $r$ es proporcional a $\tr\mat{C}$.
+</Theorem>
+
+Es decir, los pesos no ven giros, reflexiones, escalados uniformes ni traslaciones del vecindario. La demostración tiene cuatro líneas y la harás paso a paso en los ejercicios; lo esencial es que la traslación desaparece de las diferencias $\vb{\eta}_a$ **solo** gracias a $\sum_a w_a = 1$, y que $\mat{C}$ se multiplica por $s^2$, que se cancela en el cociente de $\vb{w}^\star$. Compruébalo con la figura: transforma la nube, compara los pesos antes y después y quita la restricción.
+
+<Figure title="Los pesos de LLE no ven rotaciones" interactive caption="Una nube de 14 puntos; el naranja se reconstruye con sus $k$ vecinos más cercanos (azules, con grosor proporcional a $|w_j|$ y en rojo discontinuo si el peso es negativo). La cruz magenta es la reconstrucción $\sum_j w_j\vb{x}_j$. Los deslizadores aplican $\vb{x} \mapsto s\mat{R}_\theta\vb{x} + \vb{b}$ a toda la nube (en gris, la original) y la tabla compara los pesos calculados desde cero antes y después. En el estado inicial ($k = 4$, giro de 40°, escala 1.3 y traslación) coinciden hasta el redondeo. Desactiva la restricción $\sum_j w_j = 1$: con la traslación, los pesos cambian; sin ella, no. Prueba también $k = 2$ (proyección sobre una recta), $k = 3$ (coordenadas baricéntricas, error nulo) y sube la regularización con $k = 5$. Pulsa otro punto para reconstruirlo o arrastra cualquiera.">
+  <LleWeights client:visible />
+</Figure>
+
+Dos matices que la figura deja ver. Primero, la invariancia es la de las **semejanzas** (giro, escala uniforme, traslación), no la de cualquier aplicación afín: una aplicación lineal general $\mat{A}$ cambia $\mat{C}$ por la matriz de entradas $\vb{\eta}_a\T\mat{A}\T\mat{A}\vb{\eta}_b$, que en general no es proporcional a $\mat{C}$. La excepción es la reconstrucción **exacta y única** ($k = D + 1$ en posición general): entonces los pesos son coordenadas baricéntricas, y las coordenadas baricéntricas se conservan por cualquier aplicación afín invertible. Segundo, sin la restricción, girar y escalar sigue sin cambiar los pesos (el problema de mínimos cuadrados $\min\norm{\vb{x} - \mat{N}\vb{w}}$ con $\mat{N} = [\vb{x}_{j_1} \cdots \vb{x}_{j_k}]$ es invariante a $\vb{x} \mapsto s\mat{Q}\vb{x}$), pero la traslación sí, porque el residuo pasa a ser $s\mat{Q}(\vb{x}_i - \sum_a w_a\vb{x}_{j_a}) + (1 - \sum_a w_a)\vb{b}$.
+
+### Cuando $k$ supera la dimensión: regularizar
+
+$\mat{C} = \mat{N}_\eta\T\mat{N}_\eta$ con $\mat{N}_\eta = [\vb{\eta}_1 \cdots \vb{\eta}_k] \in \R^{D\times k}$, así que $\rank\mat{C} \le \min(D, k)$. Con $k > D$, **$\mat{C}$ es singular** y el teorema no se aplica. Hay que distinguir dos casos:
+
+- Con $k = D + 1$ vecinos en posición general, $\mat{C}$ es singular pero la solución con suma uno es única: son las coordenadas baricéntricas de $\vb{x}_i$ y el error es cero.
+- Con $k > D + 1$, las combinaciones exactas forman un subespacio afín de dimensión $k - D - 1$: hay infinitas soluciones.
+
+El caso que importa en la práctica es el segundo, y no solo cuando $k > D$: si los datos están en $\R^{784}$ cerca de una variedad de dimensión 5, la Gram local tiene unos pocos autovalores grandes (el espacio tangente) y muchos casi nulos (ruido y curvatura), y está mal condicionada en cuanto $k$ supera la **dimensión intrínseca**. La solución estándar, ya en Saul y Roweis (2003), es una regularización de Tikhonov proporcional a la traza:
+
+$$
+\mat{C} \;\leftarrow\; \mat{C} + r\,\mat{I}_k, \qquad r = \texttt{reg}\cdot\tr\mat{C}, \qquad \texttt{reg} \approx 10^{-3},
+$$
+
+que es la de scikit-learn. Equivale a minimizar $\vb{w}\T\mat{C}\vb{w} + r\norm{\vb{w}}^2$: entre las reconstrucciones casi exactas prefiere la de pesos repartidos, y cuando $r \to \infty$ los pesos tienden a $1/k$. Que $r$ sea proporcional a la traza mantiene la invariancia a escala.
+
+Lo sorprendente es qué ocurre si **no** regularizas lo suficiente con datos sin ruido. En un Swiss roll de $\R^3$, los 12 vecinos de un punto no son coplanares (la superficie se curva), su envolvente afín es todo $\R^3$ y la reconstrucción exacta siempre existe. Entonces $(\mat{I} - \mat{W})\mat{X} = \mat{0}$: cada coordenada **ambiente** $x$, $y$, $z$ tiene $\Phi = 0$ y cae en el núcleo de la matriz del paso 3. LLE devuelve una proyección lineal de los datos, como PCA, sin desenrollar nada. La regularización evita la reconstrucción exacta a costa de las direcciones de varianza pequeña (la normal a la superficie), y con eso las coordenadas ambiente dejan el núcleo. Lo verás en el laboratorio.
+
+### La incrustación: un problema de autovalores
+
+Con $\mat{W}$ fija, $\vb{y}_i - \sum_j W_{ij}\vb{y}_j$ es la fila $i$ de $(\mat{I} - \mat{W})\mat{Y}$, así que
+
+$$
+\Phi(\mat{Y}) = \norm{(\mat{I} - \mat{W})\mat{Y}}_F^2 = \tr\big(\mat{Y}\T\mat{M}\mat{Y}\big),
+\qquad
+\mat{M} = (\mat{I} - \mat{W})\T(\mat{I} - \mat{W}) \succeq 0 .
+$$
+
+Como cada fila de $\mat{W}$ suma uno, $(\mat{I} - \mat{W})\vb{1} = \vb{0}$ y $\mat{M}\vb{1} = \vb{0}$: el vector constante es autovector de autovalor 0. Las restricciones quitan las dos libertades triviales de $\Phi$: $\sum_i\vb{y}_i = \vb{0}$ fija la traslación (que no cambia $\Phi$) y $\frac1n\mat{Y}\T\mat{Y} = \mat{I}$ impide la solución $\mat{Y} = \mat{0}$ y fija la escala.
+
+<Theorem title="Incrustación de LLE">
+Sean $0 = \mu_1 \le \mu_2 \le \cdots \le \mu_n$ los autovalores de $\mat{M}$ con autovectores ortonormales $\vb{v}_1 = \vb{1}/\sqrt n, \vb{v}_2, \dots, \vb{v}_n$. El mínimo de $\tr(\mat{Y}\T\mat{M}\mat{Y})$ con $\mat{Y}\T\vb{1} = \vb{0}$ y $\mat{Y}\T\mat{Y} = n\mat{I}_d$ vale $n\sum_{l=2}^{d+1}\mu_l$ y se alcanza en $\mat{Y} = \sqrt n\,[\vb{v}_2 \cdots \vb{v}_{d+1}]$, único salvo una transformación ortogonal de $\R^d$ si $\mu_{d+1} < \mu_{d+2}$.
+</Theorem>
+
+<Proof>
+Como $\mat{M}$ es simétrica y $\vb{1}$ es autovector, el complemento ortogonal $\vb{1}^\perp$ es invariante por $\mat{M}$ y tiene la base ortonormal de autovectores $\vb{v}_2, \dots, \vb{v}_n$. Con $\mat{U} = \mat{Y}/\sqrt n$, el problema es minimizar $n\tr(\mat{U}\T\mat{M}\mat{U})$ sobre matrices con columnas ortonormales dentro de $\vb{1}^\perp$. Por el <Ref to="m02.courant-fischer">principio de Ky Fan</Ref> (la versión para sumas del teorema de Courant-Fischer) aplicado a la restricción de $\mat{M}$ a $\vb{1}^\perp$, el mínimo es la suma de sus $d$ menores autovalores, $\mu_2 + \cdots + \mu_{d+1}$, y se alcanza en cualquier base ortonormal del subespacio que generan sus autovectores, que es único si $\mu_{d+1} < \mu_{d+2}$.
+</Proof>
+
+Así que LLE se reduce a calcular los $d + 1$ autovectores de **menor** autovalor de una matriz $n \times n$ dispersa (cada fila de $\mat{W}$ tiene $k$ entradas no nulas, y $\mat{M}$ tiene del orden de $nk^2$) y descartar el constante. Para los autovalores pequeños de una matriz dispersa, el método eficiente es Lanczos con desplazamiento e inversión: `eigsh(M, sigma=σ)` factoriza $\mat{M} - \sigma\mat{I}$ una vez y busca los autovalores dominantes de $(\mat{M} - \sigma\mat{I})\inv$, que corresponden a los de $\mat{M}$ más cercanos a $\sigma$. Con $\sigma$ ligeramente negativo, $\mat{M} - \sigma\mat{I}$ es definida positiva (no hay que factorizar una matriz singular) y los más cercanos son los menores.
+
+La restricción $\frac1n\mat{Y}\T\mat{Y} = \mat{I}$ tiene un precio: obliga a que cada coordenada tenga varianza 1 y a que estén incorreladas, así que **LLE no puede recuperar proporciones**: aunque encontrara las dos direcciones de un rectángulo de $4 \times 1$, las devolvería con la misma varianza, como si fuera un cuadrado. Goldberg, Zakai, Kushnir y Ritov (2008) muestran que esta normalización hace fallar a LLE, a los mapas propios del Laplaciano y a otros métodos de la familia incluso con datos perfectos en dominios sencillos. Las variantes que mejoran la estimación local (LLE modificado de Zhang y Wang, Hessian LLE de Donoho y Grimes, LTSA de Zhang y Zha) están en `sklearn.manifold.LocallyLinearEmbedding(method=...)`.
+
+### Laboratorio: LLE desde cero
+
+La implementación sigue los tres pasos con matrices dispersas de SciPy. Al final se compara con `LocallyLinearEmbedding` de scikit-learn y se comprueba numéricamente la invariancia de los pesos.
+
+```python run title="LLE desde cero frente a scikit-learn"
+import numpy as np, scipy.sparse as sp, time
+from scipy.sparse.linalg import eigsh
+from sklearn.neighbors import NearestNeighbors
+
+def lle_pesos(X, k, reg=1e-3):
+    """Matriz dispersa W (n x n) con los pesos de reconstrucción de cada punto sobre sus k vecinos."""
+    n = len(X)
+    ind = NearestNeighbors(n_neighbors=k + 1).fit(X).kneighbors(X, return_distance=False)[:, 1:]
+    W = np.empty((n, k))
+    for i in range(n):
+        Z = X[ind[i]] - X[i]                      # vecinos centrados en x_i (k x D)
+        C = Z @ Z.T                               # Gram local (k x k), rango <= D
+        tr = np.trace(C)
+        C[np.diag_indices(k)] += reg * tr if tr > 0 else reg
+        w = np.linalg.solve(C, np.ones(k))        # C w = 1 ...
+        W[i] = w / w.sum()                        # ... y se normaliza: sum_j w_j = 1
+    return sp.csr_matrix((W.ravel(), (np.repeat(np.arange(n), k), ind.ravel())), shape=(n, n))
+
+def lle(X, k, d=2, reg=1e-3):
+    n = len(X)
+    A = sp.identity(n, format="csr") - lle_pesos(X, k, reg)
+    M = (A.T @ A).tocsc()                         # M = (I - W)^T (I - W), dispersa y semidefinida
+    vals, vecs = eigsh(M, k=d + 1, sigma=-1e-3, which="LM")   # los más cercanos a -0.001: los menores
+    o = np.argsort(vals)
+    return np.sqrt(n) * vecs[:, o[1:]], vals[o]
+
+X, t = make_swiss_roll(1000, random_state=0)
+s = abscisa(t)
+Y, vals = lle(X, k=12)
+print("tres menores autovalores de M:", np.array2string(vals, precision=2))
+Ysk = LocallyLinearEmbedding(n_neighbors=12, n_components=2, reg=1e-3, eigen_solver="arpack", random_state=0).fit_transform(X)
+print("|correlación| con sklearn por coordenada:", np.round(np.abs([np.corrcoef(Y[:, c], Ysk[:, c])[0, 1] for c in range(2)]), 4))
+print(f"|Spearman(y1, abscisa)| = {abs(spearmanr(Y[:, 0], s)[0]):.3f}")
+# invariancia: la misma nube (300 puntos) girada, escalada y trasladada
+Q, _ = np.linalg.qr(np.random.default_rng(0).standard_normal((3, 3)))
+W1 = lle_pesos(X[:300], 12)
+W2 = lle_pesos(2.5 * X[:300] @ Q.T + np.array([10.0, -4.0, 7.0]), 12)
+print(f"máx |W(X) - W(2.5 QX + b)| = {abs(W1 - W2).max():.1e}")
+```
+
+La implementación coincide con scikit-learn (correlación 1 en las dos coordenadas; las diferencias son de signo y de escala, porque scikit-learn devuelve autovectores unitarios en lugar de $\sqrt n\,\vb{v}$), la primera coordenada recorre el rollo sin ruido (Spearman 1.000) y los pesos de la nube transformada coinciden hasta el redondeo. Ahora, el efecto de la regularización con datos sin ruido y $k = 12 > D = 3$. La celda mide, para cada `reg`, los cinco menores autovalores de $\mat{M}$ y qué fracción de la varianza de la incrustación explica una regresión **lineal** sobre las coordenadas ambiente: un $R^2$ de 1 significa que LLE ha devuelto una proyección lineal.
+
+```python run title="Sin regularización, LLE devuelve una proyección lineal"
+from sklearn.linear_model import LinearRegression
+X5, t5 = make_swiss_roll(500, random_state=0)
+ind = NearestNeighbors(n_neighbors=13).fit(X5).kneighbors(X5[[0]], return_distance=False)[0, 1:]
+Z = X5[ind] - X5[0]
+print("autovalores de la Gram local de x_0 (k = 12):", np.array2string(np.linalg.eigvalsh(Z @ Z.T)[::-1][:5], precision=2), "...")
+for reg in [1e-9, 1e-3]:
+    A = sp.identity(500, format="csr") - lle_pesos(X5, 12, reg)
+    mu, V = np.linalg.eigh((A.T @ A).toarray())
+    Yr = V[:, 1:3]
+    r2 = LinearRegression().fit(X5, Yr).score(X5, Yr)
+    print(f"reg = {reg:.0e}: cinco menores autovalores de M {np.array2string(mu[:5], precision=1)};  R2 lineal = {r2:.3f}")
+```
+
+La Gram local tiene tres autovalores no nulos y nueve nulos hasta la precisión de la máquina: rango 3, singular. Con `reg` $= 10^{-9}$, $\mat{M}$ tiene **cuatro** autovalores nulos (el constante y las tres coordenadas ambiente) y la incrustación es exactamente lineal en $\vb{x}$ ($R^2 = 1.000$). Con `reg` $= 10^{-3}$ el núcleo vuelve a ser solo el vector constante y la incrustación deja de ser lineal. Un grupo de autovalores casi degenerados es además lo que atasca a los métodos iterativos: con los 1000 puntos de la celda anterior, `lle(X, 12, reg=1e-9)` hace que `eigsh` no converja.
+
+## Mapas propios del Laplaciano: las funciones más suaves del grafo
+
+Belkin y Niyogi (2003) se quedan con aún menos información: no les importa cómo se reconstruye cada punto, solo **qué puntos están cerca**. Construyen un <Ref to="m12.similarity-graph">grafo de similitud</Ref> con pesos $w_{ij} = w_{ji} \ge 0$ (grafo de $k$ vecinos o de radio $\varepsilon$, con pesos binarios o con el **núcleo de calor** $w_{ij} = e^{-\norm{\vb{x}_i - \vb{x}_j}^2/\tau}$) y piden una incrustación en la que los puntos conectados queden cerca.
+
+<Definition title="Mapas propios del Laplaciano">
+Con el grafo $\mat{W}$, los grados $d_i = \sum_j w_{ij}$, $\mat{D} = \diag(d_i)$ y el <Ref to="m25.combinatorial-laplacian">Laplaciano</Ref> $\mat{L} = \mat{D} - \mat{W}$, los <Concept id="m12.laplacian-eigenmaps">mapas propios del Laplaciano</Concept> son las coordenadas $\mat{Y} \in \R^{n\times d}$ que resuelven
+$$
+\min_{\mat{Y}} \; \frac12\sum_{i,j} w_{ij}\norm{\vb{y}_i - \vb{y}_j}^2
+\quad\text{con}\quad \mat{Y}\T\mat{D}\mat{Y} = \mat{I}_d, \qquad \mat{Y}\T\mat{D}\vb{1} = \vb{0}.
+$$
+La solución son los autovectores generalizados $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$ de autovalores $\lambda_2 \le \cdots \le \lambda_{d+1}$, descartando el de $\lambda_1 = 0$.
+</Definition>
+
+El objetivo penaliza separar puntos conectados, con más fuerza cuanto mayor es su peso. Por la identidad $\sum_{i,j}w_{ij}(f_i - f_j)^2 = 2\vb{f}\T\mat{L}\vb{f}$, aplicada a cada columna, vale $\tr(\mat{Y}\T\mat{L}\mat{Y})$. Sin restricciones, el mínimo sería $\mat{Y} = \mat{0}$; la restricción $\mat{Y}\T\mat{D}\mat{Y} = \mat{I}$ fija la escala, y lo hace ponderando cada punto por su grado, de modo que los vértices con muchas conexiones (las zonas densas) cuentan más. Con una sola coordenada, el lagrangiano $\vb{y}\T\mat{L}\vb{y} - \lambda(\vb{y}\T\mat{D}\vb{y} - 1)$ da $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$ y el valor del objetivo en una solución es $\vb{y}\T\mat{L}\vb{y} = \lambda$. La derivación completa para $d$ coordenadas, con el cambio $\mat{U} = \mat{D}^{1/2}\mat{Y}$ que lo convierte en un problema de Ky Fan para el <Ref to="m25.normalized-laplacians">Laplaciano normalizado</Ref> $\mat{L}_{\mathrm{sym}} = \mat{D}^{-1/2}\mat{L}\mat{D}^{-1/2}$, es uno de los ejercicios.
+
+¿Por qué hay que descartar el primer autovector? $\mat{L}\vb{1} = \vb{0}$, así que $\vb{y} = \vb{1}/\sqrt{\operatorname{vol}V}$ (con $\operatorname{vol}V = \sum_i d_i$) cumple $\vb{y}\T\mat{D}\vb{y} = 1$ y da objetivo 0: manda todos los puntos al mismo sitio. Es el mínimo, pero no aporta ninguna información; la restricción $\mat{Y}\T\mat{D}\vb{1} = \vb{0}$ lo excluye. Si el grafo tiene $c$ componentes conexas, hay $c$ autovalores nulos con las indicadoras de las componentes como autovectores, y las primeras coordenadas solo dicen **en qué componente** está cada punto.
+
+Es exactamente la matemática del <Ref to="m12.spectral-clustering">clustering espectral</Ref>: la <Ref to="m12.spectral-relaxation">relajación de Ncut</Ref> lleva al mismo problema generalizado (equivalente a $\mat{L}_{\mathrm{rw}}\vb{y} = \lambda\vb{y}$ con $\mat{L}_{\mathrm{rw}} = \mat{D}\inv\mat{L}$). El clustering espectral de Shi y Malik **es** un mapa propio del Laplaciano seguido de k-means; la diferencia es de propósito, no de cálculo: allí se buscan $k$ grupos y se espera que las coordenadas sean casi constantes por grupo; aquí se busca una parametrización continua de una variedad. Y los mismos autovectores, vistos como una base de funciones sobre el grafo, son la <Ref to="m25.graph-fourier-transform">transformada de Fourier en grafos</Ref> sobre la que se construyen las convoluciones espectrales del módulo de grafos.
+
+### El límite continuo: el operador de Laplace-Beltrami
+
+¿Por qué esto aplana variedades? Piensa en una función $f$ sobre la variedad $\mathcal{M}$. Si dos puntos están cerca, $\abs{f(\vb{x}) - f(\vb{z})} \lesssim \norm{\grad f(\vb{x})}\,\norm{\vb{x} - \vb{z}}$, así que una función que lleve puntos cercanos a valores cercanos **en media** sobre la variedad es una función de energía de Dirichlet pequeña, $\int_{\mathcal{M}}\norm{\grad f}^2$. Por la fórmula de Green, $\int\norm{\grad f}^2 = \int f\,\Delta f$, con $\Delta = -\operatorname{div}\grad$ el operador de **Laplace-Beltrami** (con este signo, semidefinido positivo). Las funciones de energía mínima con norma 1 y ortogonales a las constantes son sus autofunciones de menor autovalor. Belkin y Niyogi justifican el algoritmo así: el Laplaciano del grafo con núcleo de calor aproxima a $\Delta$ cuando $n \to \infty$ y $\tau \to 0$ a la velocidad adecuada, y los autovectores del grafo aproximan sus autofunciones (la convergencia la demostraron después, entre otros, Belkin y Niyogi y Hein, Audibert y von Luxburg). En una variedad con borde, el límite lleva **condiciones de Neumann**: derivada normal nula en el borde.
+
+Eso permite predecir qué calculan los mapas propios en una variedad sencilla. En un rectángulo $[0, L] \times [0, H]$ plano, las autofunciones de Neumann son productos de cosenos:
+
+$$
+f_{k,l}(x, y) = \cos\frac{\pi k x}{L}\cos\frac{\pi l y}{H},
+\qquad
+\Delta f_{k,l} = \pi^2\Big(\frac{k^2}{L^2} + \frac{l^2}{H^2}\Big) f_{k,l},
+\qquad k, l \in \{0, 1, 2, \dots\}.
+$$
+
+La primera no trivial es $\cos(\pi x/L)$ si $L > H$: recorre el lado largo, bien. Pero la segunda es $\cos(2\pi x/L)$ **en cuanto $L > 2H$**, porque $4/L^2 < 1/H^2$. Y $\cos(2\pi x/L) = 2\cos^2(\pi x/L) - 1$ es una **función de la primera**: la incrustación $(f_{1,0}, f_{2,0})$ es una parábola, una herradura, y la altura no aparece hasta el modo $(0, 1)$, que puede llegar mucho más tarde. El Swiss roll mide unas 89 unidades de largo y 21 de alto, una proporción de 4.26: los modos $(1,0)$, $(2,0)$, $(3,0)$ y $(4,0)$ ($16/4.26^2 \approx 0.88 < 1$) van antes que la altura.
+
+<Figure title="Armónicos de una tira" interactive caption="Unos 220 puntos en un rectángulo de proporción $L/H$ y los tres primeros autovectores no triviales (rojo positivo, azul negativo), calculados con el núcleo gaussiano y la normalización que se acerca al operador de Laplace-Beltrami (la verás en los diffusion maps). Los rótulos dicen a qué modo de Neumann $(k, l)$ se parece cada uno y con qué correlación. Abajo, la incrustación con las dos primeras coordenadas, coloreada de $x = 0$ (violeta) a $x = L$ (amarillo). En el estado inicial, $L/H = 3$: $\psi_2$ es $\cos(2\pi x/L)$ y la incrustación es una herradura. Baja $L/H$ por debajo de 2 y el rectángulo se despliega; cerca de $L/H = 2$ (o del cuadrado, $L/H = 1$) hay dos modos con autovalores casi iguales y los autovectores calculados pueden salir mezclados: míralo en las correlaciones.">
+  <StripHarmonics client:visible />
+</Figure>
+
+Esto no es un defecto de una implementación: es lo que el método promete. Las coordenadas son las autofunciones más suaves, y en una variedad alargada las más suaves son armónicos de su lado largo. La consecuencia práctica es que **la coordenada útil no siempre es la segunda**: hay que mirar varias y elegir las que no sean funciones de las anteriores (Dsilva y coautores propusieron en 2018 un criterio automático de autofunciones «no armónicas» para diffusion maps).
+
+### Laboratorio: mapas propios desde cero
+
+```python run title="Mapas propios del Laplaciano desde cero y sus armónicos"
+from sklearn.neighbors import kneighbors_graph
+
+def mapas_propios(X, k, d=2):
+    """Grafo de k vecinos simetrizado, W = (A + A^T)/2, y problema generalizado L y = lambda D y."""
+    A = kneighbors_graph(X, k, mode="connectivity", include_self=True)   # como sklearn: el punto cuenta como vecino
+    W = 0.5 * (A + A.T)
+    W.setdiag(0); W.eliminate_zeros()                                   # ... y el lazo se descarta
+    deg = np.asarray(W.sum(axis=1)).ravel()
+    D = sp.diags(deg).tocsc()
+    L = (D - W).tocsc()
+    vals, vecs = eigsh(L, k=d + 1, M=D, sigma=-1e-3, which="LM")   # y^T D y = 1 en la salida
+    o = np.argsort(vals)
+    return vecs[:, o[1:]], vals[o]
+
+Y, vals = mapas_propios(X, k=10, d=5)
+Ysk = SpectralEmbedding(n_components=5, n_neighbors=10, random_state=0).fit_transform(X)
+dif = max(min(np.abs(Y[:, c] - Ysk[:, c]).max(), np.abs(Y[:, c] + Ysk[:, c]).max()) for c in range(5))
+print("autovalores:", np.array2string(vals, precision=5))
+print(f"máx diferencia con SpectralEmbedding (salvo signo): {dif:.1e}")
+L_largo = abscisa(4.5 * np.pi) - abscisa(1.5 * np.pi)
+print(f"largo del rollo {L_largo:.1f}, alto 21, proporción {L_largo / 21:.2f}")
+h = X[:, 1]
+for c in range(5):
+    r = [abs(np.corrcoef(Y[:, c], np.cos(np.pi * m * (s - s.min()) / L_largo))[0, 1]) for m in range(1, 6)]
+    ra = abs(np.corrcoef(Y[:, c], np.cos(np.pi * h / 21))[0, 1])
+    print(f"y{c + 1}: mejor cos(pi m s / L) con m = {np.argmax(r) + 1} (|r| = {max(r):.2f});  |r| con cos(pi h / H) = {ra:.2f}")
+```
+
+La implementación coincide con `SpectralEmbedding` hasta el redondeo ($8.3\times 10^{-15}$). Para eso hay que copiar un detalle de scikit-learn: cuenta el propio punto como uno de los $k$ vecinos y después descarta el lazo, así que en realidad usa $k - 1$ vecinos. Los autovalores $7.35\times 10^{-4}$, $3.26\times 10^{-3}$ y $6.86\times 10^{-3}$ crecen casi como $1 : 4 : 9$, la ley $m^2$ de los armónicos, y la tabla confirma la predicción de la tira: $y_1$, $y_2$ e $y_3$ son $\cos(\pi m s/L)$ con $m = 1, 2, 3$ (correlaciones 1.00, 0.95 y 0.89) y ninguno ve la altura. Esta aparece en $y_4$ (0.72), y el cuarto armónico del largo en $y_5$ (0.73). La teoría con muestreo uniforme pondría el modo $(4, 0)$ antes que $(0, 1)$, pero sus autovalores teóricos solo se diferencian en un 12 % ($16/4.26^2 \approx 0.88$), y con 1000 puntos, un grafo de vecinos y un muestreo uniforme en $t$ (no en la abscisa de arco) el orden de dos autovalores tan próximos no es fiable. Lo robusto es lo que importa: las dos primeras coordenadas forman una herradura y la altura no está en ellas.
+
+## Recordatorio: paseos aleatorios en un grafo
+
+Los diffusion maps leen el mismo grafo como una <Ref to="m26.transition-matrix">cadena de Markov</Ref>. Desde el vértice $i$, el caminante salta a $j$ con probabilidad $p_{ij} = w_{ij}/d_i$:
+
+$$
+\mat{P} = \mat{D}\inv\mat{W}, \qquad \sum_j p_{ij} = 1, \qquad \pi_i = \frac{d_i}{\operatorname{vol}V}, \qquad \vb{\pi}\T\mat{P} = \vb{\pi}\T .
+$$
+
+La <Ref to="m26.stationary-distribution">distribución estacionaria</Ref> $\vb{\pi}$ es proporcional al grado, y la cadena es **reversible**: $\pi_i p_{ij} = w_{ij}/\operatorname{vol}V = \pi_j p_{ji}$. La reversibilidad es lo que hace que $\mat{P}$, que no es simétrica, sea **semejante** a una simétrica:
+
+$$
+\mat{P} = \mat{D}^{-1/2}\,\mat{S}\,\mat{D}^{1/2},
+\qquad
+\mat{S} = \mat{D}^{-1/2}\mat{W}\mat{D}^{-1/2} = \sum_{l=0}^{n-1}\lambda_l\vb{v}_l\vb{v}_l\T .
+$$
+
+Así que $\mat{P}$ tiene autovalores reales $1 = \lambda_0 \ge \lambda_1 \ge \cdots \ge \lambda_{n-1} \ge -1$ (los mismos que $\mat{S}$, y $\mat{S} = \mat{I} - \mat{L}_{\mathrm{sym}}$: los autovalores grandes de $\mat{P}$ son los pequeños del Laplaciano). Normaliza los autovectores así:
+
+$$
+\psi_l = \sqrt{\operatorname{vol}V}\,\mat{D}^{-1/2}\vb{v}_l \;\;(\text{derechos: } \mat{P}\psi_l = \lambda_l\psi_l),
+\qquad
+\phi_l = \vb{\pi}\odot\psi_l \;\;(\text{izquierdos: } \phi_l\T\mat{P} = \lambda_l\phi_l\T).
+$$
+
+Con esta elección, $\psi_0 = \vb{1}$, $\phi_0 = \vb{\pi}$, los $\psi_l$ son ortonormales con el producto ponderado $\inner{\vb{f}}{\vb{g}}_\pi = \sum_i\pi_i f_i g_i$, y la potencia $t$ de la cadena tiene la descomposición espectral
+
+$$
+p_t(i, j) = (\mat{P}^t)_{ij} = \sum_{l=0}^{n-1}\lambda_l^t\,\psi_l(i)\,\phi_l(j) = \pi_j\sum_{l=0}^{n-1}\lambda_l^t\,\psi_l(i)\,\psi_l(j) .
+$$
+
+El término $l = 0$ es $\pi_j$, el equilibrio; los demás son las desviaciones respecto al equilibrio, que se apagan como $\lambda_l^t$. Si el grafo es conexo y no bipartito, $\abs{\lambda_l} < 1$ para $l \ge 1$ y la cadena converge a $\vb{\pi}$ a una velocidad que fija $\lambda_1$.
+
+## Diffusion maps: distancias medidas por un paseo aleatorio
+
+Coifman y Lafon (2006) proponen medir la distancia entre dos puntos por **lo distinto que es el futuro de un paseo que sale de cada uno**. Si desde $\vb{x}$ y desde $\vb{y}$ el caminante tiende a llegar a los mismos sitios en $t$ pasos, los dos puntos están bien conectados por muchos caminos, aunque ninguno sea corto; si uno solo puede escapar al otro por un cuello de botella, sus futuros difieren.
+
+<Definition title="Diffusion maps">
+Dados un núcleo $k_\varepsilon(\vb{x}, \vb{y}) = \exp(-\norm{\vb{x} - \vb{y}}^2/\varepsilon)$, un parámetro $\alpha \in [0, 1]$ y un tiempo $t > 0$, los <Concept id="m12.diffusion-maps">diffusion maps</Concept> construyen:
+
+1. La **densidad** $q(\vb{x}_i) = \sum_j k_\varepsilon(\vb{x}_i, \vb{x}_j)$ y el núcleo **normalizado** $k^{(\alpha)}(\vb{x}_i, \vb{x}_j) = k_\varepsilon(\vb{x}_i, \vb{x}_j)/\big(q(\vb{x}_i)^\alpha q(\vb{x}_j)^\alpha\big)$.
+2. La cadena $p(\vb{x}_i, \vb{x}_j) = k^{(\alpha)}(\vb{x}_i, \vb{x}_j)/d^{(\alpha)}(\vb{x}_i)$ con $d^{(\alpha)}(\vb{x}_i) = \sum_j k^{(\alpha)}(\vb{x}_i, \vb{x}_j)$, con autovalores $1 = \lambda_0 > \lambda_1 \ge \lambda_2 \ge \cdots$ y autovectores derechos $\psi_l$ normalizados como en el recordatorio.
+3. El **mapa de difusión** $\Psi_t(\vb{x}_i) = \big(\lambda_1^t\psi_1(i),\; \lambda_2^t\psi_2(i),\; \dots,\; \lambda_d^t\psi_d(i)\big)$.
+</Definition>
+
+Con el núcleo gaussiano, la matriz de núcleo es semidefinida positiva (es la matriz de Gram de un núcleo de Mercer), y también lo son $\mat{K}^{(\alpha)} = \mat{Q}^{-\alpha}\mat{K}\mat{Q}^{-\alpha}$ y $\mat{S}$: todos los $\lambda_l$ están en $[0, 1]$ y $\lambda_l^t$ tiene sentido para cualquier $t > 0$, no solo entero.
+
+### La distancia de difusión
+
+<Theorem title="Distancia de difusión (Coifman y Lafon, 2006)">
+Define la distancia de difusión a tiempo $t$ como la distancia entre las filas $p_t(i, \cdot)$ y $p_t(j, \cdot)$ en $L^2(1/\pi)$:
+$$
+D_t(i, j)^2 = \sum_z \frac{\big(p_t(i, z) - p_t(j, z)\big)^2}{\pi_z} .
+$$
+Entonces
+$$
+D_t(i, j)^2 = \sum_{l \ge 1}\lambda_l^{2t}\big(\psi_l(i) - \psi_l(j)\big)^2 = \norm{\Psi_t(\vb{x}_i) - \Psi_t(\vb{x}_j)}^2 \quad\text{(con todas las coordenadas).}
+$$
+</Theorem>
+
+<Proof>
+Por la descomposición espectral, $p_t(i, z) - p_t(j, z) = \sum_{l}\lambda_l^t\big(\psi_l(i) - \psi_l(j)\big)\phi_l(z)$, y el término $l = 0$ se anula porque $\psi_0 = \vb{1}$. Llama $a_l = \lambda_l^t(\psi_l(i) - \psi_l(j))$. Entonces
+$$
+D_t(i, j)^2 = \sum_{l, m \ge 1} a_l a_m \sum_z \frac{\phi_l(z)\phi_m(z)}{\pi_z} = \sum_{l, m \ge 1} a_l a_m \sum_z \pi_z\psi_l(z)\psi_m(z) = \sum_{l \ge 1}a_l^2,
+$$
+usando $\phi_l = \vb{\pi}\odot\psi_l$ y la ortonormalidad de los $\psi_l$ en $L^2(\pi)$.
+</Proof>
+
+El teorema es el corazón del método: una distancia definida por **todos los caminos de longitud $t$** entre dos puntos (las filas de $\mat{P}^t$ suman las probabilidades de todos ellos) es una distancia **euclídea** en las coordenadas del mapa de difusión. Y como los $\lambda_l^{2t}$ decaen, basta con unas pocas coordenadas. Si truncas en $d$, el error en $D_t^2$ es $\sum_{l > d}\lambda_l^{2t}(\psi_l(i) - \psi_l(j))^2 \le \lambda_{d+1}^{2t}\big(1/\pi_i + 1/\pi_j\big)$, porque la completitud de la base da $\sum_{l \ge 0}\psi_l(i)\psi_l(j) = \delta_{ij}/\pi_i$. Siguiendo a Coifman y Lafon, la **dimensión de difusión** a precisión $\delta$ es el número de coordenadas que sobreviven:
+
+$$
+q(t) = \#\{\,l \ge 1 : \lambda_l^t > \delta\,\lambda_1^t\,\}.
+$$
+
+### El tiempo como escala
+
+$t$ no es un detalle: decide **qué estructura** ve la distancia. Con $t$ pequeño, muchos $\lambda_l^t$ siguen cerca de 1 y la distancia distingue detalles finos; al crecer $t$, solo sobreviven los autovalores más próximos a 1, que corresponden a las estructuras de las que el paseo tarda más en escapar: los grupos grandes. Es una lupa que se aleja.
+
+<Figure title="El tiempo de difusión como lupa" interactive caption="Tres grupos, cada uno con tres subgrupos de 10 puntos (núcleo gaussiano con $\varepsilon = 1$, $\alpha = 1$). Arriba a la izquierda, el calor $p_t(x_0, \cdot)$ de un paseo que sale del punto marcado (pulsa otro para cambiarlo); a la derecha, la distancia de difusión media entre puntos del mismo subgrupo (discontinua) y entre subgrupos distintos de un mismo grupo (violeta), divididas por la media entre grupos distintos, para todos los $t$. Abajo, la matriz $D_t$ (las distancias euclídeas en la incrustación de difusión completa) con los puntos ordenados por grupo y subgrupo, y los pesos $\lambda_l^t$ de las primeras coordenadas con el umbral $\delta\lambda_1^t$, $\delta = 0.1$. En el estado inicial, $t = 5$: la matriz tiene nueve bloques y sobreviven ocho coordenadas. Lleva $t$ a 300: tres bloques, dos coordenadas, la curva violeta ha caído y el calor se ha repartido por el grupo. A $10^4$ queda una sola coordenada.">
+  <DiffusionTime client:visible />
+</Figure>
+
+La figura cuenta la historia con números: el cociente entre la distancia media de dos subgrupos del mismo grupo y la de dos grupos distintos baja con $t$, y la dimensión de difusión pasa de 8 (los $9 - 1$ contrastes entre subgrupos) a 2 (los $3 - 1$ contrastes entre grupos) y después a 1. Es la misma lógica que el <Ref to="m12.eigengap-heuristic">eigengap</Ref> del clustering espectral, pero sin elegir un número de grupos: cada escala de tiempo da su propia geometría.
+
+Otra ventaja de sumar sobre caminos es la **robustez frente a atajos**. Una distancia geodésica usa el único camino más corto, así que un puente de unos pocos puntos entre dos capas la cambia por completo; la distancia de difusión pondera todos los caminos por su probabilidad, y un puente estrecho transporta muy poca. Lo medirás en el laboratorio.
+
+### La normalización α: separar geometría y densidad
+
+En los métodos de grafo hay dos cosas mezcladas: la **forma** de la variedad y **cómo de densamente** está muestreada. Un caminante en una zona densa tiene más vecinos hacia el lado denso y deriva hacia él. Coifman y Lafon calculan el límite del generador de la cadena cuando $n \to \infty$ y $\varepsilon \to 0$ para datos con densidad $q$ sobre una variedad compacta: $(\mat{P}_{\varepsilon, \alpha} - \mat{I})/\varepsilon$ tiende, salvo un factor constante positivo, al operador
+
+$$
+\mathcal{L}_\alpha f = \frac{\Delta(f q^{1-\alpha})}{q^{1-\alpha}} - \frac{\Delta(q^{1-\alpha})}{q^{1-\alpha}}\,f
+\;=\; \Delta f + 2(1 - \alpha)\,\inner{\grad\log q}{\grad f},
+$$
+
+donde la segunda forma sale de expandir $\Delta(fg) = g\Delta f + 2\inner{\grad f}{\grad g} + f\Delta g$ con $g = q^{1-\alpha}$. Atención al signo: en esta fórmula, $\Delta = \operatorname{div}\grad$ es el Laplaciano del análisis, semidefinido negativo, el opuesto del que usamos en los mapas propios; con él, $\mathcal{L}_\alpha$ es el generador de una difusión con deriva $2(1 - \alpha)\grad\log q$. Los tres valores clásicos:
+
+- $\alpha = 0$: el paseo del Laplaciano normalizado de siempre, con una deriva de intensidad 2 hacia las zonas densas. Las autofunciones mezclan geometría y densidad: bueno para agrupar.
+- $\alpha = 1/2$: deriva de intensidad 1, el operador de Fokker-Planck de una difusión de Langevin cuya distribución de equilibrio es la propia densidad $q$ de los datos.
+- $\alpha = 1$: sin deriva. $\mathcal{L}_1 = \Delta$ es el operador de Laplace-Beltrami: las autofunciones solo dependen de la geometría, **sea cual sea la densidad de muestreo**.
+
+<Figure title="La densidad engaña" interactive caption="150 puntos sobre un arco de 200° con la abscisa de arco $s$ muestreada con densidad proporcional a $e^{-\beta s}$ (la zona de $s = 0$ es hasta $e^{4.5} \approx 90$ veces más densa que la de $s = 1$). A la izquierda, los puntos coloreados por la primera coordenada de difusión; a la derecha, esa coordenada (escalada por mínimos cuadrados) frente a $s$, con la autofunción de Laplace-Beltrami $\cos(\pi s)$ en discontinuo. En el estado inicial, $\alpha = 0$ y $\beta = 3$: la coordenada casi no varía en la zona densa y concentra su variación en la escasa. Sube $\alpha$ a 1 y se pega al coseno; pon $\beta = 0$ y todas las $\alpha$ coinciden. Arriba a la derecha, el operador límite con el coeficiente de la deriva.">
+  <AlphaDensity client:visible />
+</Figure>
+
+Si quieres una parametrización de la variedad (una coordenada que mida posición, no densidad), usa $\alpha = 1$. Si lo que buscas son agrupaciones, la densidad es información útil y $\alpha = 0$ la aprovecha.
+
+### Ponte a prueba antes del laboratorio
+
+<CodeExercise id="diffusion-map" title="Diffusion maps en una función" difficulty={3} prompt="Implementa `diffusion_map(X, eps, alpha, t, d)` con el núcleo $\exp(-\|x - y\|^2/\varepsilon)$, la normalización $\alpha$ y el tiempo $t$, que devuelva un array `(n, d)` con las coordenadas $\lambda_l^t\psi_l$, $l = 1, \dots, d$, con $\psi_l$ normalizados en $L^2(\pi)$ (es decir, $\psi_0 = 1$). Diagonaliza una matriz **simétrica** semejante a $P$ con `np.linalg.eigh`, no $P$ con `eig`. Los tests comparan con una implementación de referencia salvo el signo de cada columna." starter={`import numpy as np
+from scipy.spatial.distance import cdist
+
+def diffusion_map(X, eps, alpha=1.0, t=1, d=2):
+    """Coordenadas de difusión lambda_l^t psi_l, l = 1..d, de forma (n, d)."""
+    K = np.exp(-cdist(X, X, "sqeuclidean") / eps)
+    # tu código: densidad q, núcleo normalizado con alpha, grados, matriz simétrica S,
+    # autovectores de S de mayor a menor, psi_l = v_l / v_0 y escala lambda_l^t
+    return np.zeros((len(X), d))`} solution={`import numpy as np
+from scipy.spatial.distance import cdist
+
+def diffusion_map(X, eps, alpha=1.0, t=1, d=2):
+    """Coordenadas de difusión lambda_l^t psi_l, l = 1..d, de forma (n, d)."""
+    K = np.exp(-cdist(X, X, "sqeuclidean") / eps)
+    q = K.sum(axis=1)
+    Ka = K / np.outer(q**alpha, q**alpha)
+    dd = Ka.sum(axis=1)
+    S = Ka / np.sqrt(np.outer(dd, dd))
+    lam, V = np.linalg.eigh(S)
+    lam, V = lam[::-1], V[:, ::-1]
+    psi = V / V[:, [0]]
+    return lam[1:d + 1]**t * psi[:, 1:d + 1]`} tests={`import numpy as np
+from scipy.spatial.distance import cdist
+
+def _ref(X, eps, alpha, t, d):
+    K = np.exp(-cdist(X, X, "sqeuclidean") / eps)
+    q = K.sum(1)
+    Ka = K / np.outer(q**alpha, q**alpha)
+    P = Ka / Ka.sum(1, keepdims=True)
+    lam, R = np.linalg.eig(P)
+    lam, R = lam.real, R.real
+    o = np.argsort(-lam)
+    lam, R = lam[o], R[:, o]
+    pi = Ka.sum(1) / Ka.sum()
+    R = R / np.sqrt((pi[:, None] * R**2).sum(0))
+    return lam[1:d + 1]**t * R[:, 1:d + 1]
+
+def _cmp(Y, Z, nombre):
+    Y = np.asarray(Y)
+    assert Y.shape == Z.shape, f"{nombre}: forma {Y.shape}, se esperaba {Z.shape}"
+    for c in range(Z.shape[1]):
+        e = min(np.abs(Y[:, c] - Z[:, c]).max(), np.abs(Y[:, c] + Z[:, c]).max())
+        assert e < 1e-6 * max(1.0, np.abs(Z[:, c]).max()), f"{nombre}: la columna {c} difiere en {e:.2e}"
+
+_g = np.random.default_rng(3)
+_X = np.vstack([_g.normal(0, 0.4, (30, 2)), _g.normal([2.5, 0], 0.4, (30, 2)), _g.normal([1.2, 2], 0.4, (30, 2))])
+
+def test_alpha_uno():
+    "alpha = 1, t = 1, d = 2"
+    _cmp(diffusion_map(_X, 1.0, 1.0, 1, 2), _ref(_X, 1.0, 1.0, 1, 2), "alpha=1")
+
+def test_alpha_cero_tiempo():
+    "alpha = 0, t = 4, d = 3"
+    _cmp(diffusion_map(_X, 0.5, 0.0, 4, 3), _ref(_X, 0.5, 0.0, 4, 3), "alpha=0, t=4")
+
+def test_tiempo_fraccionario():
+    "alpha = 0.5, t = 2.5, d = 2"
+    _cmp(diffusion_map(_X, 2.0, 0.5, 2.5, 2), _ref(_X, 2.0, 0.5, 2.5, 2), "alpha=0.5, t=2.5")`} hints={[String.raw`$\mat{P} = \mat{D}_\alpha\inv\mat{K}_\alpha$ es semejante a $\mat{S} = \mat{D}_\alpha^{-1/2}\mat{K}_\alpha\mat{D}_\alpha^{-1/2}$, que es simétrica.`, String.raw`Si $\mat{S}\vb{v} = \lambda\vb{v}$, entonces $\psi = \mat{D}_\alpha^{-1/2}\vb{v}$ es autovector derecho de $\mat{P}$. El autovector de $\lambda_0 = 1$ es $\vb{v}_0 \propto \mat{D}_\alpha^{1/2}\vb{1}$, así que dividir cada $\vb{v}_l$ por $\vb{v}_0$ entrada a entrada da a la vez $\psi_0 = \vb{1}$ y la normalización correcta.`, "`eigh` devuelve los autovalores de menor a mayor: dale la vuelta."]} />
+
+### Laboratorio: diffusion maps desde cero
+
+La primera celda implementa el método, comprueba las propiedades del recordatorio (filas que suman 1, $\vb{\pi}$ estacionaria, ortonormalidad en $L^2(\pi)$) y verifica el teorema de la distancia de difusión comparando la definición con la fórmula espectral.
+
+```python run title="Diffusion maps y la distancia de difusión"
+from scipy.spatial.distance import cdist
+
+def diffusion_map(X, eps, alpha=1.0, t=1, d=2, devolver_todo=False):
+    """Coordenadas de difusión (lambda_l^t psi_l, l = 1..d) con núcleo gaussiano exp(-|x - y|^2 / eps)."""
+    K = np.exp(-cdist(X, X, "sqeuclidean") / eps)
+    q = K.sum(axis=1)                              # estimación de densidad (sin normalizar)
+    Ka = K / np.outer(q**alpha, q**alpha)          # normalización alfa
+    dd = Ka.sum(axis=1)                            # grados del nuevo núcleo
+    S = Ka / np.sqrt(np.outer(dd, dd))             # simétrica y semejante a P = D^-1 Ka
+    lam, V = np.linalg.eigh(S)
+    lam, V = lam[::-1], V[:, ::-1]                 # de mayor a menor; lam[0] = 1
+    psi = V / V[:, [0]]                            # autovectores derechos de P con psi_0 = 1
+    Y = lam[1:d + 1]**t * psi[:, 1:d + 1]
+    if devolver_todo:
+        return Y, lam, psi, Ka / dd[:, None], dd / dd.sum()
+    return Y
+
+X, t = make_swiss_roll(500, random_state=0)
+Y, lam, psi, P, pi = diffusion_map(X, eps=4.0, d=2, devolver_todo=True)
+print(f"filas de P suman 1: {np.allclose(P.sum(1), 1)};  pi P = pi: {np.allclose(pi @ P, pi)}")
+G = psi.T @ (pi[:, None] * psi)                   # <psi_l, psi_m>_pi
+print(f"psi ortonormales en L2(pi): máx |G - I| = {np.abs(G - np.eye(len(G))).max():.1e}")
+print("lambda_0..5:", np.round(lam[:6], 4), f"  tiempo de relajación 1/(1 - lambda_1) = {1 / (1 - lam[1]):.0f}")
+tt = 3
+Pt = np.linalg.matrix_power(P, tt)
+i, j = 0, 1
+D_def = np.sqrt(np.sum((Pt[i] - Pt[j])**2 / pi))
+D_esp = np.sqrt(np.sum(lam[1:]**(2 * tt) * (psi[i, 1:] - psi[j, 1:])**2))
+print(f"D_3(x0, x1): definición {D_def:.6f}, espectral {D_esp:.6f}")
+```
+
+Todo cuadra: las filas de $\mat{P}$ suman 1, $\vb{\pi}$ es estacionaria, los $\psi_l$ son ortonormales en $L^2(\pi)$ hasta $2.5\times 10^{-13}$, y la distancia de difusión a $t = 3$ entre los dos primeros puntos vale 9.277819 tanto por la definición (que suma sobre los 500 destinos de $\mat{P}^3$) como por la fórmula espectral. Fíjate en los autovalores: 0.9993, 0.9975, 0.9936 y siguientes están muy cerca de 1. Con $\varepsilon = 4$, el núcleo apenas conecta puntos a más de 3 o 4 unidades ($e^{-16/4} \approx 0.02$), y un paseo así necesita del orden de $1/(1 - \lambda_1) \approx 1370$ pasos para recorrer un rollo de 89 de largo: en esta muestra hacen falta tiempos grandes para que la difusión olvide de dónde salió.
+
+```python run title="La normalización α en un segmento con densidad desigual"
+rng = np.random.default_rng(0)
+x = np.sort(rng.beta(1, 3, 400))                  # densidad 3(1 - x)^2 en [0, 1]: muy desigual
+P1 = np.c_[x, np.zeros_like(x)]
+ref = np.cos(np.pi * (x - x.min()) / (x.max() - x.min()))
+for a in [0.0, 0.5, 1.0]:
+    y1 = diffusion_map(P1, eps=0.002, alpha=a, d=1)[:, 0]
+    print(f"alpha = {a}: |corr(psi_1, cos(pi x))| = {abs(np.corrcoef(y1, ref)[0, 1]):.3f}")
+```
+
+La densidad $\mathrm{Beta}(1, 3)$ es $3(1 - x)^2$: el triple de la uniforme en $x = 0$ y casi nula cerca de $x = 1$. Con $\alpha = 0$, la primera coordenada se parece a la autofunción de Laplace-Beltrami, $\cos(\pi x)$, con correlación 0.898; con $\alpha = 1/2$, 0.968; con $\alpha = 1$, 0.999. Es lo que predice el operador límite: la deriva $2(1 - \alpha)\grad\log q$ desaparece en $\alpha = 1$.
+
+```python run title="Un puente entre capas: distancia geodésica frente a distancia de difusión"
+from scipy.sparse.csgraph import shortest_path
+X, t = make_swiss_roll(400, random_state=0)
+s = abscisa(t)
+lejos = np.abs(s[:, None] - s[None, :]) > 30                   # pares de capas distintas del rollo
+Dx = cdist(X, X)
+a, b = np.unravel_index(np.argmin(np.where(lejos, Dx, np.inf)), Dx.shape)
+puente = X[a] + np.outer([0.25, 0.5, 0.75], X[b] - X[a])       # tres puntos en el segmento entre capas
+print(f"capas a distancia euclídea {Dx[a, b]:.2f} y {abs(s[a] - s[b]):.1f} a lo largo del rollo")
+
+def geodesica(Z):
+    A = kneighbors_graph(Z, 10, mode="distance")
+    return shortest_path(A.maximum(A.T), directed=False)
+
+def difusion(Z):
+    Y = diffusion_map(Z, eps=4.0, t=20, d=len(Z) - 1)
+    return cdist(Y, Y)
+
+n = len(X)
+iu = np.triu_indices(n, 1)
+for nombre, f in [("geodésica", geodesica), ("difusión t = 20", difusion)]:
+    D0 = f(X)[iu]
+    D1 = f(np.vstack([X, puente]))[:n, :n][iu]
+    cambio = np.abs(D1 - D0) / D0
+    print(f"{nombre:16s}: pares que cambian más de un 20 %: {np.mean(cambio > 0.2):.2%}; cambio mediano {np.median(cambio):.2%}")
+```
+
+Tres puntos (menos del 1 % de la muestra) entre dos capas que están a 6.23 en línea recta pero a 49.2 a lo largo del rollo cambian más de un 20 % la distancia geodésica del 7.48 % de los pares: todos los que ahora atajan por el puente; la mayoría no lo usa, y por eso el cambio mediano es nulo. La distancia de difusión a $t = 20$ solo cambia tanto en el 0.22 % de los pares, con un cambio mediano del 0.22 %. Un camino mínimo usa el puente entero en cuanto es más corto; un paseo aleatorio lo cruza con una probabilidad pequeña, porque el puente aporta muy pocas aristas frente a todas las que hay dentro de cada capa.
+
+## Visión unificada: kernel PCA con núcleos hechos de datos
+
+Ham, Lee, Mika y Schölkopf (2004) observaron que Isomap, LLE y los mapas propios del Laplaciano pueden escribirse como el mismo algoritmo. <Ref to="m12.kernel-pca">Kernel PCA</Ref> toma una matriz de núcleo $\mat{K}$ semidefinida positiva, la centra ($\tilde{\mat{K}} = \mat{H}\mat{K}\mat{H}$ con $\mat{H} = \mat{I} - \frac1n\vb{1}\vb{1}\T$) y usa como coordenadas sus autovectores de **mayor** autovalor, escalados por la raíz del autovalor. Isomap ya lo era con $\mat{K} = -\frac12\mat{H}\mat{D}_G^{(2)}\mat{H}$, las geodésicas al cuadrado doblemente centradas. Los métodos de esta lección usan autovectores de **menor** autovalor de una matriz semidefinida que anula al vector constante; basta invertir el orden del espectro.
+
+<Theorem title="Los métodos espectrales locales son kernel PCA (Ham, Lee, Mika y Schölkopf, 2004)">
+Sea $\mat{M} \succeq 0$ simétrica con $\mat{M}\vb{1} = \vb{0}$, autovalores $0 = \mu_1 < \mu_2 \le \cdots \le \mu_n$ (núcleo de dimensión 1) y autovectores ortonormales $\vb{v}_1 = \vb{1}/\sqrt n, \dots, \vb{v}_n$. Para $c \ge \mu_n$, los núcleos
+$$
+\mat{K}_c = c\,\mat{I} - \mat{M} \qquad\text{y}\qquad \mat{K}_+ = \mat{M}\pinv
+$$
+son semidefinidos positivos, y los $d$ autovectores principales de sus versiones centradas son $\vb{v}_2, \dots, \vb{v}_{d+1}$ (únicos salvo rotación si $\mu_{d+1} < \mu_{d+2}$). Kernel PCA con cualquiera de ellos da, coordenada a coordenada, las mismas direcciones que minimizar $\tr(\mat{Y}\T\mat{M}\mat{Y})$ con $\mat{Y}\T\vb{1} = \vb{0}$, con escalas $\sqrt{c - \mu_l}$ o $\mu_l^{-1/2}$ en lugar de una escala común.
+</Theorem>
+
+<Proof>
+Los dos núcleos tienen los mismos autovectores que $\mat{M}$, con autovalores $c - \mu_l \ge 0$ y $1/\mu_l$ (y $0$ en $\vb{v}_1$ para $\mat{M}\pinv$): son semidefinidos. Como $\vb{v}_1 \propto \vb{1}$ es autovector, $\mat{H}$ actúa como la identidad en $\vb{1}^\perp$ y anula $\vb{1}$, así que el núcleo centrado conserva los autovectores $\vb{v}_2, \dots, \vb{v}_n$ con sus autovalores y lleva el de $\vb{v}_1$ a 0. Las funciones $\mu \mapsto c - \mu$ y $\mu \mapsto 1/\mu$ son decrecientes en $(0, \infty)$: los $d$ autovalores mayores del núcleo centrado corresponden a $\mu_2, \dots, \mu_{d+1}$, los menores no nulos de $\mat{M}$.
+</Proof>
+
+La tabla de la <Concept id="m12.spectral-methods-unification">visión unificada</Concept> queda así:
+
+| Método | Núcleo sobre la muestra | Qué preserva |
+|---|---|---|
+| Isomap | $-\frac12\mat{H}\mat{D}_G^{(2)}\mat{H}$ (geodésicas al cuadrado) | distancias geodésicas, globales |
+| LLE | $\lambda_{\max}\mat{I} - (\mat{I} - \mat{W})\T(\mat{I} - \mat{W})$ | reconstrucciones lineales locales |
+| Mapas propios | $\mat{L}\pinv$ (o $\mat{L}_{\mathrm{sym}}\pinv$ en las variables $\mat{D}^{1/2}\mat{Y}$) | proximidad en el grafo |
+| Diffusion maps (posterior a Ham y coautores) | $a_{2t}(i, j) = p_{2t}(i, j)/\pi_j$, con PCA ponderado por $\vb{\pi}$ | conectividad por caminos de longitud $t$ |
+
+Dos de las filas tienen una lectura probabilística bonita. $\mat{L}\pinv$ es el núcleo del **tiempo de ida y vuelta**: el número esperado de pasos que tarda un paseo en ir de $i$ a $j$ y volver es $\operatorname{vol}V\,(\vb{e}_i - \vb{e}_j)\T\mat{L}\pinv(\vb{e}_i - \vb{e}_j)$, así que los mapas propios con el núcleo $\mat{L}\pinv$ son el MDS de la distancia de ida y vuelta (es un resultado clásico que relaciona paseos aleatorios y redes eléctricas: el tiempo de ida y vuelta es $\operatorname{vol}V$ por la resistencia efectiva entre $i$ y $j$). Y en los diffusion maps, la reversibilidad hace simétrico $a_s(i, j) = p_s(i, j)/\pi_j = \sum_l\lambda_l^s\psi_l(i)\psi_l(j)$, y la demostración del teorema de la distancia de difusión dice exactamente que $D_t(i, j)^2 = a_{2t}(i, i) + a_{2t}(j, j) - 2a_{2t}(i, j)$: la distancia de difusión es la distancia inducida por el núcleo $a_{2t}$.
+
+Hay un matiz importante. Estos núcleos **solo están definidos sobre la muestra**: $\mat{W}$ de LLE, el grafo de vecinos y las geodésicas dependen de todos los puntos, y no hay una fórmula $k(\vb{x}, \vb{z})$ evaluable en un $\vb{x}$ nuevo. Por eso los métodos espectrales locales, tal como se publicaron, no tienen `transform`. La visión unificada es lo que permite dárselo.
+
+## Incrustar puntos nuevos: la extensión de Nyström
+
+Reajustar con cada punto nuevo cuesta una autodescomposición $n\times n$. Bengio, Paiement, Vincent, Delalleau, Le Roux y Ouimet (2004) aplican a todos estos métodos la idea de la <Ref to="m11.nystrom-approximation">aproximación de Nyström</Ref>, que ya usaste para escalar el clustering espectral: si los autovectores salen de una matriz de la forma $(\mat{K})_{ij} = k_n(\vb{x}_i, \vb{x}_j)$ con una función $k_n$ que sí se puede evaluar en cualquier punto, la propia ecuación de autovalores dice cómo extenderlos.
+
+<Definition title="Extensión fuera de muestra de Nyström">
+Si $\mat{K}\vb{v}_l = \ell_l\vb{v}_l$ con $K_{ij} = k_n(\vb{x}_i, \vb{x}_j)$, cada componente cumple $v_l(i) = \frac{1}{\ell_l}\sum_j k_n(\vb{x}_i, \vb{x}_j)\,v_l(j)$. La <Concept id="m12.out-of-sample-extension">extensión fuera de muestra</Concept> de Nyström define, para un $\vb{x}$ cualquiera,
+$$
+v_l(\vb{x}) = \frac{1}{\ell_l}\sum_{j=1}^n k_n(\vb{x}, \vb{x}_j)\,v_l(j),
+$$
+que coincide con $v_l(i)$ en los puntos de entrenamiento.
+</Definition>
+
+Bengio y coautores construyen la función $k_n$ adecuada para cada método. Para los métodos de esta lección, las fórmulas quedan muy naturales:
+
+- **Diffusion maps.** La ecuación es $\mat{P}\psi_l = \lambda_l\psi_l$ y la fila de transición de un punto nuevo se calcula igual que las de entrenamiento: $k^{(\alpha)}(\vb{x}, \vb{x}_j) = k_\varepsilon(\vb{x}, \vb{x}_j)/(q(\vb{x})^\alpha q(\vb{x}_j)^\alpha)$ con $q(\vb{x}) = \sum_j k_\varepsilon(\vb{x}, \vb{x}_j)$, normalizada para sumar 1 (el factor $q(\vb{x})^\alpha$ se cancela). Entonces
+$$
+\lambda_l^t\,\psi_l(\vb{x}) = \lambda_l^{t-1}\sum_{j} p(\vb{x}, \vb{x}_j)\,\psi_l(\vb{x}_j).
+$$
+- **Mapas propios del Laplaciano.** $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$ equivale a $\mat{P}\vb{y} = (1 - \lambda)\vb{y}$, así que $y_l(\vb{x}) = \frac{1}{1 - \lambda_l}\sum_j p(\vb{x}, \vb{x}_j)\,y_l(j)$, con la fila de transición que dan los pesos del punto nuevo a sus vecinos.
+- **LLE.** Con el núcleo que construyen Bengio y coautores, la fórmula se reduce a calcular los pesos de reconstrucción de $\vb{x}$ sobre sus $k$ vecinos del entrenamiento y aplicarlos a sus imágenes: $\vb{y}(\vb{x}) = \sum_j w_j(\vb{x})\,\vb{y}_j$. Es la regla que ya habían propuesto Saul y Roweis (2003), y la que usa `LocallyLinearEmbedding.transform`.
+
+En los tres casos, la extensión de un punto nuevo cuesta $\bigO(nD)$ (las distancias a la muestra) en lugar de una autodescomposición, y es **una combinación de las imágenes de los puntos de entrenamiento cercanos**: convexa en diffusion maps y en los mapas propios (multiplicada por $1/\lambda_l$ o $1/(1 - \lambda_l)$, factores mayores que 1), afín en LLE. Eso tiene una consecuencia importante: **Nyström no extrapola**. Lejos de los datos, la fila de transición se concentra en el dato más cercano, y el punto nuevo cae prácticamente sobre su imagen (dividida por $\lambda_l$).
+
+<Figure title="Incrustar puntos nuevos" interactive caption="200 puntos de entrenamiento en un sector de corona (color: ángulo) y su incrustación con diffusion maps ($\varepsilon = 0.3$, $\alpha = 1$) o LLE ($k = 10$). Arrastra el punto magenta por el plano de la izquierda: su imagen de Nyström se mueve en vivo a la derecha. Al soltarlo, el método se reajusta con el punto incluido, el resultado se alinea con la incrustación original por Procrustes y el anillo marca dónde lo habría puesto el reajuste. Las lecturas comparan la discrepancia entre los dos con cuánto se mueven los propios puntos de entrenamiento al reajustar, en porcentaje del diámetro de la incrustación. Las coordenadas de difusión son, aproximadamente, cosenos del ángulo y del radio (modos de Neumann del sector), y por eso los puntos se acumulan cerca de los bordes de la incrustación. Activa el lote de 20 puntos nuevos para ver la media, y lleva el punto lejos del sector: Nyström lo pega al dato más próximo.">
+  <NystromExtension client:visible />
+</Figure>
+
+### Laboratorio: Nyström frente a reajustar
+
+La celda define un `DiffusionMap` con `fit` y `transform`, comprueba que `transform` reproduce el entrenamiento, compara la extensión de 20 puntos nuevos con un reajuste que los incluye (después de alinear con Procrustes, porque los autovectores solo están definidos salvo signo) y hace lo mismo con LLE de scikit-learn. Para evaluar, usa la <Ref to="m12.embedding-quality-metrics">trustworthiness</Ref> de la lección anterior sobre los 220 puntos.
+
+```python run title="Extensión de Nyström para diffusion maps y LLE"
+import time
+from scipy.linalg import orthogonal_procrustes
+from sklearn.manifold import trustworthiness
+
+def sector(n, seed):
+    g = np.random.default_rng(seed)
+    r, th = np.sqrt(g.uniform(1, 9, n)), g.uniform(0, np.pi / 2, n)
+    return np.c_[r * np.cos(th), r * np.sin(th)]
+
+class DiffusionMap:
+    def __init__(self, eps, alpha=1.0, t=1, d=2):
+        self.eps, self.alpha, self.t, self.d = eps, alpha, t, d
+    def fit(self, X):
+        self.X = X
+        K = np.exp(-cdist(X, X, "sqeuclidean") / self.eps)
+        self.q = K.sum(1)
+        Ka = K / np.outer(self.q**self.alpha, self.q**self.alpha)
+        dd = Ka.sum(1)
+        lam, V = np.linalg.eigh(Ka / np.sqrt(np.outer(dd, dd)))
+        lam, V = lam[::-1], V[:, ::-1]
+        self.lam, self.psi = lam[1:self.d + 1], (V / V[:, [0]])[:, 1:self.d + 1]
+        self.embedding_ = self.lam**self.t * self.psi
+        return self
+    def transform(self, Z):
+        """Nyström: lambda^t psi(z) = lambda^(t-1) sum_j p(z, x_j) psi(x_j)."""
+        K = np.exp(-cdist(Z, self.X, "sqeuclidean") / self.eps)
+        Ka = K / self.q**self.alpha                     # q(z)^alpha se cancela al normalizar la fila
+        Pz = Ka / Ka.sum(1, keepdims=True)
+        return self.lam**(self.t - 1) * (Pz @ self.psi)
+
+def comparar(Y, Ynew, Yrefit, n=200):
+    R, _ = orthogonal_procrustes(Yrefit[:n], Y)       # alinea signos y giros
+    Yr = Yrefit @ R
+    diam = np.ptp(Y, axis=0).max()
+    err = np.linalg.norm(Ynew - Yr[n:], axis=1).mean() / diam
+    mov = np.linalg.norm(Yr[:n] - Y, axis=1).mean() / diam
+    return err, mov
+
+Xtr, Xnew = sector(200, 0), sector(20, 1)
+Xall = np.vstack([Xtr, Xnew])
+dm = DiffusionMap(eps=0.3).fit(Xtr)
+print(f"coherencia en el entrenamiento: máx |Nyström(X) - Y| = {np.abs(dm.transform(Xtr) - dm.embedding_).max():.1e}")
+t0 = time.perf_counter(); Ynys = dm.transform(Xnew); t_nys = time.perf_counter() - t0
+t0 = time.perf_counter(); dm2 = DiffusionMap(eps=0.3).fit(Xall); t_fit = time.perf_counter() - t0
+err, mov = comparar(dm.embedding_, Ynys, dm2.embedding_)
+print(f"diffusion maps: Nyström frente a reajuste {err:.2%} del diámetro; el entrenamiento se mueve {mov:.2%}")
+print(f"reajustar tarda {t_fit / t_nys:.0f} veces más que extender los 20 puntos")
+lle1 = LocallyLinearEmbedding(n_neighbors=10, n_components=2, eigen_solver="dense").fit(Xtr)
+lle2 = LocallyLinearEmbedding(n_neighbors=10, n_components=2, eigen_solver="dense").fit(Xall)
+err, mov = comparar(lle1.embedding_, lle1.transform(Xnew), lle2.embedding_)
+print(f"LLE: Nyström (pesos) frente a reajuste {err:.2%} del diámetro; el entrenamiento se mueve {mov:.2%}")
+T_ext = trustworthiness(Xall, np.vstack([dm.embedding_, Ynys]), n_neighbors=10)
+T_fit = trustworthiness(Xall, dm2.embedding_, n_neighbors=10)
+print(f"T(10) de los 220 puntos: extensión {T_ext:.4f}, reajuste {T_fit:.4f}")
+lejano = np.array([[-3.0, 0.0]])
+j = np.argmin(cdist(lejano, Xtr))
+print(f"punto lejano: Nyström {np.round(dm.transform(lejano)[0], 3)}; imagen del dato más cercano / lambda {np.round(dm.embedding_[j] / dm.lam, 3)}")
+```
+
+La extensión reproduce el entrenamiento hasta $6.0\times 10^{-15}$, como exige la fórmula. Para los 20 puntos nuevos, la posición de Nyström está a un 1.56 % del diámetro de la incrustación de la que daría el reajuste, y el reajuste mueve los propios 200 puntos de entrenamiento un 1.63 %: la extensión se aparta del reajuste lo mismo que el reajuste se aparta del ajuste original. Con LLE pasa igual (1.55 % frente a 1.59 %). La trustworthiness de los 220 puntos es 0.9911 con la extensión y 0.9923 con el reajuste. Y reajustar cuesta del orden de cien veces más que extender (el cociente exacto cambia de una ejecución a otra y de una máquina a otra, y crece con $n$, porque el reajuste es cúbico en $n$ y la extensión, lineal). Por último, el punto lejano $(-3, 0)$ cae en $(0.646, -1.918)$, casi sobre la imagen de su dato más cercano dividida por $\lambda$, $(0.658, -1.911)$: Nyström no extrapola.
+
+## Comparativa y criterios de elección
+
+Las figuras y los laboratorios dan suficiente material para comparar. El banco de abajo pone a los cinco métodos frente a cinco conjuntos con el mismo grafo de $k$ vecinos y mide trustworthiness $T(10)$ y continuidad $C(10)$: $T$ penaliza los vecinos falsos en la incrustación (puntos que aparecen juntos sin serlo) y $C$ los vecinos perdidos.
+
+<Figure title="Banco de incrustaciones" interactive caption="Cinco conjuntos (un Swiss roll de una vuelta, más corto y bajo que el de scikit-learn para que 260 puntos lo muestreen sin atajos, la S, las lunas y la esfera, con 260 puntos; y 250 dígitos de 8×8) y cinco métodos a dos dimensiones, todos calculados en tu navegador con el mismo grafo de $k$ vecinos: PCA, Isomap, LLE ($\texttt{reg} = 10^{-3}$), mapas propios del Laplaciano y diffusion maps ($\alpha = 1$, $t = 1$, $\varepsilon$ igual a la mediana de la distancia al cuadrado al $k$-ésimo vecino). Encima de cada panel, $T(10)$ y $C(10)$ frente a los datos originales o, si lo activas, frente a las coordenadas verdaderas del Swiss roll y la S; en verde, el mejor de cada columna. Los colores siguen el parámetro intrínseco o la clase. PCA e Isomap se dibujan con la misma escala en los dos ejes, porque sus coordenadas son distancias; los otros tres, con escala libre, porque sus coordenadas están normalizadas.">
+  <EmbeddingBench client:visible />
+</Figure>
+
+Con lo que has visto, estas son las diferencias que importan:
+
+| | Isomap | LLE | Mapas propios | Diffusion maps |
+|---|---|---|---|---|
+| Información que usa | geodésicas entre todos los pares | reconstrucciones locales | aristas del grafo | caminos de longitud $t$ |
+| Matriz | densa $n \times n$ | dispersa ($\approx nk^2$) | dispersa ($\approx nk$) | densa con núcleo gaussiano (dispersa si se trunca) |
+| Autovectores | mayores | menores no triviales | menores no triviales | mayores no triviales |
+| Escala de las coordenadas | métrica (distancias) | varianza 1 forzada | $\mat{Y}\T\mat{D}\mat{Y} = \mat{I}$ forzada | $\lambda_l^t$: refleja la escala temporal |
+| Parámetros | $k$ | $k$, `reg` | $k$ o $\varepsilon$, pesos | $\varepsilon$, $\alpha$, $t$ |
+| Puntos nuevos | Nyström (fórmula de MDS) | pesos de reconstrucción | Nyström | Nyström |
+| Falla con | atajos, geodésicas mal estimadas | ruido, `reg` mal elegido, proporciones | grafos desconexos, armónicos | $\varepsilon$ mal elegido, armónicos |
+
+Y como criterios de elección:
+
+- **Si la variedad está bien muestreada, no tiene atajos y te importan las distancias** (por ejemplo, para interpretar la escala), Isomap. Si tiene ruido o el grafo puede tener atajos, un método local.
+- **Si quieres una parametrización** de la variedad, diffusion maps con $\alpha = 1$, y mira más de dos coordenadas: descarta las que sean funciones de las anteriores (armónicos).
+- **Si quieres agrupar**, los mapas propios o diffusion maps con $\alpha = 0$ seguidos de k-means: es clustering espectral.
+- **Si te interesa la estructura a varias escalas**, diffusion maps con varios $t$.
+- **Si vas a incrustar datos nuevos** continuamente, cualquiera con Nyström mientras los nuevos se parezcan a la muestra; si la distribución cambia, reajusta o pasa a una <Ref to="m12.parametric-embeddings">incrustación paramétrica</Ref>.
+- **Si solo quieres ver grupos** en dos dimensiones, ninguno de estos es la mejor opción: <Ref to="m12.tsne">t-SNE</Ref> y UMAP, en las dos próximas lecciones, optimizan directamente la preservación de vecindarios.
+
+Mide siempre con $T$ y $C$, pero recuerda qué miden: vecindarios. En el banco, la herradura de los mapas propios y de diffusion maps en el Swiss roll tiene una $T$ no muy lejos de la de Isomap, aunque una de sus dos coordenadas sea función de la otra y la altura haya desaparecido: al aplastar una tira alargada, la mayoría de los vecinos de cada punto siguen siendo vecinos a lo largo del largo. $T$ y $C$ no detectan armónicos; para eso hay que mirar las coordenadas o comprobar si cada una se predice a partir de las anteriores, como proponen Dsilva y coautores.
+
+## Errores típicos
+
+<Warning title="No regularizar la Gram local de LLE">
+Con $k$ mayor que la dimensión de los datos (o que la dimensión intrínseca, si hay ruido), $\mat{C}$ es singular o está mal condicionada. Sin regularizar, `np.linalg.solve` falla o devuelve pesos enormes; con una regularización ínfima y datos limpios, las reconstrucciones son exactas, las coordenadas ambiente entran en el núcleo de $\mat{M}$ y LLE devuelve una proyección lineal (en el laboratorio, $R^2 = 1.000$ con `reg` $= 10^{-9}$). Usa $r = 10^{-3}\tr\mat{C}$ como punto de partida y comprueba que el núcleo de $\mat{M}$ tiene dimensión 1.
+</Warning>
+
+<Warning title="Grafos desconectados">
+Si el grafo de vecinos tiene $c$ componentes, $\mat{L}$ tiene $c$ autovalores nulos y sus autovectores son indicadoras de componentes: las primeras coordenadas de los mapas propios o de diffusion maps (con $\lambda_l = 1$) son constantes por componente y la incrustación «dentro» de cada una se pierde. Isomap ni siquiera está definido (geodésicas infinitas). Comprueba el número de componentes con `scipy.sparse.csgraph.connected_components` antes de nada y sube $k$ o $\varepsilon$, o incrusta cada componente por separado. En el banco, las lunas con $k$ pequeño lo muestran.
+</Warning>
+
+<Warning title="Ignorar la densidad de muestreo">
+Con $\alpha = 0$ (el Laplaciano normalizado de siempre), las coordenadas mezclan la forma de la variedad con su densidad: en el segmento del laboratorio, la correlación con la autofunción de Laplace-Beltrami baja de 0.999 a 0.898. Si quieres una parametrización geométrica, usa $\alpha = 1$; si la densidad es lo que te interesa (grupos), $\alpha = 0$ es una elección, no un descuido.
+</Warning>
+
+<Warning title="Comparar autovectores sin alinearlos">
+Un autovector está definido salvo el signo, y si un autovalor es múltiple o casi múltiple, solo está definido su **subespacio**: dos ejecuciones (otra semilla de ARPACK, un punto más, otra librería) pueden devolver cualquier base ortonormal de él. En el cuadrado de la tira o en la esfera del banco, las dos primeras coordenadas son una rotación arbitraria dentro del autoespacio. Antes de comparar incrustaciones, alinea con Procrustes ortogonal (como en el laboratorio de Nyström) y mira los huecos espectrales: si $\lambda_{d+1} \approx \lambda_d$, las coordenadas $d$ y $d + 1$ no son individualmente estables.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="lle-invariancia" title="Los pesos de LLE no ven semejanzas" difficulty={2} statement="Sean $\vb{x}_i$ y sus vecinos $\vb{x}_{j_1}, \dots, \vb{x}_{j_k}$ con Gram local $\mat{C}$ invertible, y $T(\vb{x}) = s\mat{Q}\vb{x} + \vb{b}$ con $\mat{Q}$ ortogonal y $s \neq 0$. Los pesos óptimos de reconstrucción con $\sum_a w_a = 1$ son los mismos para los puntos transformados." setup="Escribe $\vb{\eta}_a = \vb{x}_i - \vb{x}_{j_a}$ y recuerda que $\vb{w}^\star = \mat{C}\inv\vb{1}/(\vb{1}\T\mat{C}\inv\vb{1})$ con $C_{ab} = \vb{\eta}_a\T\vb{\eta}_b$." steps={[
+  { prompt: String.raw`¿Qué papel juega la restricción $\sum_a w_a = 1$ en la forma del residuo?`, options: [String.raw`Hace que el residuo sea ortogonal a $\vb{b}$, así que la traslación no influye.`, String.raw`Permite escribir $\vb{x}_i - \sum_a w_a\vb{x}_{j_a} = \sum_a w_a(\vb{x}_i - \vb{x}_{j_a}) = \sum_a w_a\vb{\eta}_a$: el residuo solo depende de diferencias.`, String.raw`Garantiza que todos los pesos son positivos, así que el residuo está dentro de la envolvente convexa.`], answer: 1, optionNotes: [String.raw`No hay ninguna ortogonalidad en juego: el residuo es un vector cualquiera de $\R^D$. Lo que hace la restricción es eliminar $\vb{x}_i$ suelto de la expresión.`, String.raw`Correcto: se usa $\vb{x}_i = \sum_a w_a\vb{x}_i$. Toda la demostración descansa en este paso.`, String.raw`Los pesos de LLE pueden ser negativos (cuando $\vb{x}_i$ queda fuera de la envolvente de sus vecinos); la restricción es de suma, no de signo.`] },
+  { prompt: String.raw`¿Cómo se transforman las diferencias $\vb{\eta}_a$?`, options: [String.raw`$T(\vb{x}_i) - T(\vb{x}_{j_a}) = s\mat{Q}\vb{\eta}_a + \vb{b}$.`, String.raw`$T(\vb{x}_i) - T(\vb{x}_{j_a}) = \mat{Q}\vb{\eta}_a$: la escala se cancela en la diferencia.`, String.raw`$T(\vb{x}_i) - T(\vb{x}_{j_a}) = s\mat{Q}\vb{\eta}_a$: la traslación se cancela.`], answer: 2, optionNotes: [String.raw`El término $\vb{b}$ aparece en los dos sumandos con el mismo signo y se cancela al restar.`, String.raw`La escala multiplica a los dos puntos y sobrevive a la resta: $s\mat{Q}\vb{x}_i - s\mat{Q}\vb{x}_{j_a} = s\mat{Q}\vb{\eta}_a$.`, String.raw`Correcto: $s\mat{Q}\vb{x}_i + \vb{b} - s\mat{Q}\vb{x}_{j_a} - \vb{b} = s\mat{Q}\vb{\eta}_a$.`] },
+  { prompt: "¿Y la Gram local?", options: [String.raw`$\tilde C_{ab} = (s\mat{Q}\vb{\eta}_a)\T(s\mat{Q}\vb{\eta}_b) = s^2\vb{\eta}_a\T\mat{Q}\T\mat{Q}\vb{\eta}_b = s^2 C_{ab}$.`, String.raw`$\tilde{\mat{C}} = \mat{Q}\mat{C}\mat{Q}\T$, porque la Gram se transforma como una covarianza.`, String.raw`$\tilde{\mat{C}} = s\,\mat{C}$, porque cada $\vb{\eta}_a$ se multiplica por $s$.`], answer: 0, optionNotes: [String.raw`Correcto: la ortogonalidad $\mat{Q}\T\mat{Q} = \mat{I}$ es la que hace desaparecer el giro.`, String.raw`Eso sería la covarianza $D \times D$ de los $\vb{\eta}_a$, $\sum_a\vb{\eta}_a\vb{\eta}_a\T$. $\mat{C}$ es la matriz $k \times k$ de productos escalares, y los productos escalares no cambian con un giro. Además $\mat{Q}$ es $D \times D$ y $\mat{C}$, $k \times k$: las dimensiones ni siquiera encajan.`, String.raw`Cada entrada es un producto de dos diferencias, cada una escalada por $s$: el factor es $s^2$, no $s$.`] },
+  { prompt: "¿Por qué los pesos óptimos no cambian?", options: [String.raw`Porque $s^2 = 1$ cuando $\mat{Q}$ es ortogonal.`, String.raw`Porque los pesos óptimos con suma uno son siempre $1/k$.`, String.raw`Porque $\vb{w}^\star = \mat{C}\inv\vb{1}/(\vb{1}\T\mat{C}\inv\vb{1})$ es homogénea de grado 0 en $\mat{C}$: con $s^2\mat{C}$, numerador y denominador se dividen por $s^2$. Con la regularización $r = \texttt{reg}\tr\mat{C}$ pasa lo mismo, porque $r$ también se multiplica por $s^2$.`], answer: 2, optionNotes: [String.raw`$s$ es la escala, independiente de $\mat{Q}$: $s = 2.5$ con $\mat{Q} = \mat{I}$ es un escalado puro, y los pesos tampoco cambian.`, String.raw`Solo con una regularización infinita. En general dependen de la geometría del vecindario, que es justo lo que queremos que codifiquen.`, String.raw`Correcto. Fíjate en que con una regularización absoluta (un $r$ fijo, no proporcional a la traza) la invariancia a escala se perdería.`] },
+  { prompt: String.raw`Sin la restricción de suma uno, ¿qué transformación rompe la invariancia?`, options: [String.raw`El giro: los mínimos cuadrados no son invariantes por rotación.`, String.raw`La traslación: el residuo pasa a ser $s\mat{Q}\big(\vb{x}_i - \sum_a w_a\vb{x}_{j_a}\big) + (1 - \sum_a w_a)\vb{b}$, y el último término depende de $\vb{w}$.`, String.raw`Ninguna: la restricción solo sirve para fijar la escala de los pesos.`], answer: 1, optionNotes: [String.raw`El problema $\min_{\vb{w}}\norm{\vb{x} - \mat{N}\vb{w}}$ con $\vb{x} \mapsto s\mat{Q}\vb{x}$ y $\mat{N} \mapsto s\mat{Q}\mat{N}$ tiene la misma solución: $\norm{s\mat{Q}\vb{v}} = \abs{s}\norm{\vb{v}}$.`, String.raw`Correcto. Es lo que muestra la figura al desactivar la restricción: con traslación nula vuelven a coincidir.`, String.raw`Sin la restricción, los pesos de mínimos cuadrados dependen del origen de coordenadas: trasladar la nube cambia el problema, como ves en la figura.`] }
+]} conclusion="Por tanto, los pesos de LLE son invariantes a giros, reflexiones, escalados uniformes y traslaciones del vecindario, y la invariancia a traslaciones se debe exactamente a la restricción de suma uno." />
+
+<ProofExercise id="laplaciano-generalizado" title="De la suavidad al problema generalizado" difficulty={3} statement="Minimizar $\frac12\sum_{i,j}w_{ij}\|\vb{y}_i - \vb{y}_j\|^2$ sobre $\mat{Y} \in \R^{n \times d}$ con $\mat{Y}\T\mat{D}\mat{Y} = \mat{I}_d$ y $\mat{Y}\T\mat{D}\vb{1} = \vb{0}$ lleva al problema generalizado $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$, y el mínimo vale $\lambda_2 + \cdots + \lambda_{d+1}$ (grafo conexo, $d_i > 0$)." setup="Sea $\mat{L} = \mat{D} - \mat{W}$ con $\mat{W}$ simétrica de pesos no negativos." steps={[
+  { prompt: String.raw`¿Cuánto vale $\sum_{i,j}w_{ij}(f_i - f_j)^2$ para un vector $\vb{f}$?`, options: [String.raw`$\vb{f}\T\mat{L}\vb{f}$: es la definición de la forma cuadrática del Laplaciano.`, String.raw`$2\vb{f}\T(\mat{D} + \mat{W})\vb{f}$.`, String.raw`$2\vb{f}\T\mat{L}\vb{f}$: al desarrollar, $\sum_{ij}w_{ij}f_i^2 + \sum_{ij}w_{ij}f_j^2 - 2\sum_{ij}w_{ij}f_if_j = 2\vb{f}\T\mat{D}\vb{f} - 2\vb{f}\T\mat{W}\vb{f}$.`], answer: 2, optionNotes: [String.raw`Falta un factor 2: la suma recorre cada arista dos veces, como $(i, j)$ y como $(j, i)$.`, String.raw`El término cruzado entra con signo menos: $(f_i - f_j)^2 = f_i^2 + f_j^2 - 2f_if_j$.`, String.raw`Correcto. Por eso el objetivo, con el $\frac12$ delante, es $\sum_c \vb{y}^{(c)\top}\mat{L}\vb{y}^{(c)} = \tr(\mat{Y}\T\mat{L}\mat{Y})$.`] },
+  { prompt: String.raw`Con una sola coordenada ($d = 1$), ¿qué dicen las condiciones de Lagrange de $\min \vb{y}\T\mat{L}\vb{y}$ con $\vb{y}\T\mat{D}\vb{y} = 1$?`, options: [String.raw`$\grad(\vb{y}\T\mat{L}\vb{y} - \lambda(\vb{y}\T\mat{D}\vb{y} - 1)) = 2\mat{L}\vb{y} - 2\lambda\mat{D}\vb{y} = \vb{0}$, es decir, $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$.`, String.raw`$\mat{L}\vb{y} = \lambda\vb{y}$: el multiplicador acompaña a $\vb{y}$.`, String.raw`$(\mat{L} - \mat{D})\vb{y} = \vb{0}$, porque el multiplicador vale 1 por la restricción.`], answer: 0, optionNotes: [String.raw`Correcto: el gradiente de la restricción $\vb{y}\T\mat{D}\vb{y}$ es $2\mat{D}\vb{y}$, y de ahí sale la $\mat{D}$ del problema generalizado.`, String.raw`Eso correspondería a la restricción $\vb{y}\T\vb{y} = 1$ (y daría los autovectores de $\mat{L}$ sin normalizar, el corte RatioCut). Con $\vb{y}\T\mat{D}\vb{y} = 1$ el gradiente lleva $\mat{D}$.`, String.raw`El valor del multiplicador no está fijado por la restricción: es el autovalor, y hay que elegirlo.`] },
+  { prompt: "¿Cuál de los autovectores generalizados minimiza el objetivo?", options: [String.raw`El de mayor $\lambda$, porque maximiza la separación de los puntos.`, String.raw`En una solución, $\vb{y}\T\mat{L}\vb{y} = \lambda\,\vb{y}\T\mat{D}\vb{y} = \lambda$; el menor es $\lambda_1 = 0$ con $\vb{y} \propto \vb{1}$, que excluye $\vb{y}\T\mat{D}\vb{1} = 0$, así que el mínimo es $\lambda_2$.`, String.raw`El de $\lambda_1 = 0$, porque es el mínimo absoluto.`], answer: 1, optionNotes: [String.raw`El objetivo penaliza separar vecinos: el mayor $\lambda$ da la función menos suave del grafo, la peor.`, String.raw`Correcto. La restricción $\vb{y}\T\mat{D}\vb{1} = 0$ es exactamente la $\mat{D}$-ortogonalidad al primer autovector, y obliga a pasar al siguiente.`, String.raw`Es el mínimo sin la restricción de ortogonalidad, pero manda todos los puntos al mismo valor: queda excluido por $\vb{y}\T\mat{D}\vb{1} = 0$.`] },
+  { prompt: String.raw`Para $d > 1$, ¿cómo se obtiene el mínimo conjunto?`, options: [String.raw`Se resuelve cada coordenada por separado y se toma $\lambda_2$ para todas.`, String.raw`Se maximiza $\tr(\mat{Y}\T\mat{W}\mat{Y})$, que es lo mismo y no necesita restricciones.`, String.raw`Con $\mat{U} = \mat{D}^{1/2}\mat{Y}$, el problema es $\min\tr(\mat{U}\T\mat{L}_{\mathrm{sym}}\mat{U})$ con $\mat{U}\T\mat{U} = \mat{I}$ y $\mat{U} \perp \mat{D}^{1/2}\vb{1}$: por Ky Fan, el mínimo es la suma de los $d$ menores autovalores de $\mat{L}_{\mathrm{sym}}$ en ese complemento, $\lambda_2 + \cdots + \lambda_{d+1}$.`], answer: 2, optionNotes: [String.raw`$\mat{Y}\T\mat{D}\mat{Y} = \mat{I}$ obliga a que las columnas sean $\mat{D}$-ortogonales entre sí: no puedes repetir el mismo autovector.`, String.raw`$\tr(\mat{Y}\T\mat{L}\mat{Y}) = \tr(\mat{Y}\T\mat{D}\mat{Y}) - \tr(\mat{Y}\T\mat{W}\mat{Y}) = d - \tr(\mat{Y}\T\mat{W}\mat{Y})$ solo bajo la restricción; sin ella, maximizar $\tr(\mat{Y}\T\mat{W}\mat{Y})$ no está acotado.`, String.raw`Correcto: $\mat{L}_{\mathrm{sym}} = \mat{D}^{-1/2}\mat{L}\mat{D}^{-1/2}$ tiene los mismos autovalores que el problema generalizado, y $\mat{Y} = \mat{D}^{-1/2}\mat{U}$ deshace el cambio.`] }
+]} conclusion="Por tanto, los mapas propios del Laplaciano son los autovectores generalizados $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$ de autovalores $\lambda_2, \dots, \lambda_{d+1}$, y el valor del objetivo es su suma." />
+
+<Quiz id="descartar-constante" title="El autovector que se tira" difficulty={1} question="En los mapas propios del Laplaciano se calculan los autovectores generalizados $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$ de menor autovalor y se descarta el primero. ¿Por qué?" options={[String.raw`Porque es el de mayor autovalor y concentra el ruido.`, String.raw`Porque es inestable numéricamente: $\lambda_1 = 0$ está en el borde del espectro y ARPACK lo calcula mal.`, String.raw`Porque es constante: $\mat{L}\vb{1} = \vb{0}$, así que $\vb{y} \propto \vb{1}$ cumple la restricción de escala con objetivo 0, pero manda todos los puntos al mismo valor y no aporta información.`, String.raw`Porque es el autovector $\mat{D}^{1/2}\vb{1}$ de $\mat{L}_{\mathrm{sym}}$ y codifica la densidad, que no interesa al incrustar.`]} answer={2} optionNotes={[String.raw`Es al revés: es el de **menor** autovalor, $\lambda_1 = 0$, y es exactamente constante, sin ruido.`, String.raw`Con un desplazamiento negativo, Lanczos lo calcula sin problema; además, aunque se calculara perfecto, seguiría sin servir.`, String.raw`Correcto. Es la solución trivial del objetivo, y la restricción $\mat{Y}\T\mat{D}\vb{1} = \vb{0}$ está para excluirla. Si el grafo tiene $c$ componentes, hay $c$ soluciones de este tipo.`, String.raw`Ese es el mismo autovector en las variables $\mat{U} = \mat{D}^{1/2}\mat{Y}$; al deshacer el cambio vuelve a ser constante. Se descarta por trivial, no por la densidad.`]} explanation="Lo mismo ocurre en LLE ($\mat{M}\vb{1} = \vb{0}$ porque cada fila de $\mat{W}$ suma uno) y en diffusion maps ($\psi_0 = \vb{1}$ con $\lambda_0 = 1$): en los tres, el primer autovector es el constante y la información empieza en el segundo." />
+
+<NumericExercise id="factor-difusion" title="Cuánto pesa la primera coordenada" difficulty={1} question="El operador de difusión de unos datos tiene autovalores $\lambda_0 = 1$, $\lambda_1 = 0.9$ y $\lambda_2 = 0.5$ (el resto, menores). Con $t = 10$, ¿qué factor multiplica a $\psi_1$ en el mapa de difusión $\Psi_{10}$?" answer={0.3486784401} rtol={1e-4} hints={[String.raw`La coordenada $l$ del mapa es $\lambda_l^t\psi_l$.`, String.raw`El autovalor $\lambda_0 = 1$ es el de la coordenada constante, que se descarta.`]} solution="La primera coordenada no trivial es $\lambda_1^{10}\psi_1 = 0.9^{10}\psi_1 \approx 0.3487\,\psi_1$. La segunda se multiplica por $0.5^{10} \approx 0.00098$: a $t = 10$, la segunda coordenada pesa unas 357 veces menos que la primera, y la distancia de difusión está dominada por $\psi_1$." commonMistakes={{ "0.9": String.raw`Falta elevar a $t$: el factor es $\lambda_1^t$.`, "0.0009765625": String.raw`Ese es $\lambda_2^{10}$, el factor de la segunda coordenada no trivial.`, "0.1215766546": String.raw`$0.9^{20}$ es el factor de $(\psi_1(i) - \psi_1(j))^2$ en $D_{10}^2$, no el de la coordenada.`, "1": String.raw`$\lambda_0 = 1$ corresponde a $\psi_0 = \vb{1}$, que se descarta.` }} />
+
+<NumericExercise id="peso-lle-dos-vecinos" title="Reconstruir con dos vecinos" difficulty={2} question="En el plano, $\vb{x}_i = (0, 1)$ tiene dos vecinos, $\vb{a} = (-1, 0)$ y $\vb{b} = (2, 0)$. ¿Cuánto vale el peso de LLE de $\vb{a}$ (sin regularización)?" answer={0.6666666667} rtol={1e-4} hints={[String.raw`Con suma uno, $w_a\vb{a} + w_b\vb{b}$ recorre la recta que pasa por $\vb{a}$ y $\vb{b}$.`, String.raw`El error mínimo se alcanza en la proyección ortogonal de $\vb{x}_i$ sobre esa recta.`]} solution="Con $w_a + w_b = 1$, la reconstrucción es $w_a(-1, 0) + (1 - w_a)(2, 0) = (2 - 3w_a, 0)$, y el error, $(2 - 3w_a)^2 + 1$, es mínimo en $w_a = 2/3$: la reconstrucción es el pie de la perpendicular, $(0, 0)$, y el error no puede bajar de 1. Con la fórmula: $\vb{\eta}_a = (1, 1)$, $\vb{\eta}_b = (-2, 1)$, $\mat{C} = \begin{bmatrix} 2 & -1 \\ -1 & 5 \end{bmatrix}$, $\mat{C}\inv\vb{1} \propto (6, 3)$ y $\vb{w} = (2/3, 1/3)$. El vecino más cercano a la proyección recibe más peso." commonMistakes={{ "0.5": String.raw`Pesos iguales solo si la proyección cae en el punto medio de $\vb{a}$ y $\vb{b}$, que es $(0.5, 0)$, no $(0, 0)$.`, "0.3333333333": String.raw`Ese es el peso de $\vb{b}$: has intercambiado los papeles. El vecino más cercano a la proyección, $\vb{a}$, pesa más.`, "0.7071067812": "No hay que normalizar en norma 2: la restricción es $w_a + w_b = 1$." }} />
+
+<NumericExercise id="distancia-difusion-dos-estados" title="Distancia de difusión en un grafo de dos nodos" difficulty={3} question="Un grafo de dos nodos tiene pesos $w_{11} = 3$, $w_{12} = w_{21} = 1$ y $w_{22} = 1$ (con lazos). Calcula la distancia de difusión $D_2(1, 2)$ a tiempo $t = 2$." answer={0.1325825215} rtol={1e-4} hints={[String.raw`$\mat{P} = \mat{D}\inv\mat{W}$ con $d = (4, 2)$; la traza da el segundo autovalor.`, String.raw`Normaliza $\psi_1$ con $\pi_1\psi_1(1)^2 + \pi_2\psi_1(2)^2 = 1$, $\vb{\pi} = (2/3, 1/3)$, y usa $D_t^2 = \lambda_1^{2t}(\psi_1(1) - \psi_1(2))^2$. O calcula $\mat{P}^2$ y aplica la definición.`]} solution="$\mat{P} = \begin{bmatrix} 3/4 & 1/4 \\ 1/2 & 1/2 \end{bmatrix}$, con autovalores 1 y $\lambda_1 = \tr\mat{P} - 1 = 1/4$. El autovector derecho cumple $\tfrac34 a + \tfrac14 b = \tfrac14 a$, así que $b = -2a$, y la normalización $\tfrac23 a^2 + \tfrac13 4a^2 = 2a^2 = 1$ da $\psi_1 = (1/\sqrt2, -\sqrt2)$. Entonces $D_2^2 = (1/4)^4(3/\sqrt2)^2 = 4.5/256 \approx 0.017578$ y $D_2 \approx 0.1326$. Por la definición: $\mat{P}^2$ tiene filas $(0.6875, 0.3125)$ y $(0.625, 0.375)$; la diferencia es $(0.0625, -0.0625)$ y $0.0625^2(3/2 + 3) = 0.017578$." commonMistakes={{ "0.5303300859": String.raw`Esa es $D_1$: el factor es $\lambda_1^{2t} = (1/4)^4$, no $(1/4)^2$.`, "0.017578125": "Ese es $D_2^2$; falta la raíz.", "0.0883883476": String.raw`Has medido la diferencia de filas de $\mat{P}^2$ en norma euclídea, sin dividir por $\pi_z$.`, "0.0625": String.raw`Esa es la diferencia de cada componente de las filas de $\mat{P}^2$, no la distancia.` }} />
+
+<NumericExercise id="armonicos-tira" title="¿Cuándo aparece la altura?" difficulty={2} question="Los mapas propios de una tira plana de $10 \times 3$ muestreada uniformemente y densamente aproximan las autofunciones de Neumann $\cos(\pi k x/10)\cos(\pi l y/3)$. Numerando las coordenadas no triviales por orden de autovalor ($1, 2, 3, \dots$), ¿cuál es la primera que depende de la altura $y$?" answer={4} hints={["El autovalor de $(k, l)$ es proporcional a $k^2/100 + l^2/9$.", "La altura aparece con el modo $(0, 1)$. ¿Cuántos modos $(k, 0)$ tienen menor autovalor?"]} solution="El modo $(0, 1)$ tiene autovalor proporcional a $1/9 \approx 0.111$. Los modos $(k, 0)$ tienen $k^2/100$: $0.01$, $0.04$ y $0.09$ para $k = 1, 2, 3$, todos por debajo, y $0.16$ para $k = 4$, por encima. Así que las tres primeras coordenadas son armónicos del largo y la cuarta es la primera que ve la altura. Las dos primeras dan una herradura." commonMistakes={{ "2": "Solo sería así con $L < 2H$. Aquí $L/H = 3.33$: los modos $(2, 0)$ y $(3, 0)$ van antes que $(0, 1)$.", "3": "El modo $(3, 0)$ tiene $9/100 = 0.09 < 1/9$: también va antes que la altura.", "1": String.raw`La primera coordenada es siempre el armónico más lento del lado largo, $\cos(\pi x/10)$.` }} />
+
+<NumericExercise id="dimension-difusion" title="Dimensión de difusión" difficulty={2} question="Un operador de difusión tiene autovalores $1, 0.99, 0.95, 0.8, 0.5$ y el resto menores que $0.5$. Con $t = 20$ y precisión $\delta = 0.1$, ¿cuántas coordenadas tiene el mapa de difusión, $q(t) = \#\{l \ge 1 : \lambda_l^t > \delta\lambda_1^t\}$?" answer={2} hints={[String.raw`Calcula $\lambda_1^{20} = 0.99^{20}$ y el umbral $0.1\cdot\lambda_1^{20}$.`]} solution="$0.99^{20} \approx 0.818$, así que el umbral es $0.0818$. $0.95^{20} \approx 0.358$ lo supera; $0.8^{20} \approx 0.0115$ y $0.5^{20} \approx 10^{-6}$, no. Sobreviven $l = 1$ y $l = 2$: $q(20) = 2$. Con $t = 2$ sobrevivirían las cuatro ($0.5^2 = 0.25 > 0.098$): el tiempo decide la dimensión." commonMistakes={{ "3": String.raw`$0.8^{20} \approx 0.0115$ queda por debajo de $0.1 \cdot 0.818$: el umbral es relativo a $\lambda_1^t$.`, "4": "Esa sería la dimensión con $t$ pequeño; a $t = 20$ las potencias de $0.8$ y $0.5$ ya son despreciables.", "1": String.raw`$0.95^{20} \approx 0.358$ supera el umbral $0.0818$: la segunda coordenada sigue viva.` }} />
+
+<Quiz id="alpha-uno" title="Qué corrige α = 1" difficulty={2} question="Muestreas una variedad con densidad muy desigual. ¿Qué consigues con la normalización $\alpha = 1$ de los diffusion maps?" options={[String.raw`Que la distribución estacionaria del paseo sea uniforme sobre los puntos de la muestra, $\pi_i = 1/n$.`, String.raw`Que el operador límite sea el de Laplace-Beltrami: las coordenadas dependen de la geometría de la variedad y no de la densidad de muestreo.`, String.raw`Que la incrustación preserve la densidad, de modo que las zonas densas ocupen más área.`, String.raw`Nada en el límite: $\alpha$ solo mejora el condicionamiento de la matriz.`]} answer={1} optionNotes={[String.raw`No: $\pi_i \propto d^{(\alpha)}_i$, que sigue dependiendo de la muestra. Lo que se elimina es la deriva del operador límite, no la no uniformidad de $\pi$ sobre los puntos.`, String.raw`Correcto: $\mathcal{L}_\alpha f = \Delta f + 2(1 - \alpha)\inner{\grad\log q}{\grad f}$ y con $\alpha = 1$ la deriva desaparece. En el segmento del laboratorio, la correlación con $\cos(\pi x)$ pasa de 0.898 a 0.999.`, String.raw`Es casi lo contrario: con $\alpha = 1$ la densidad deja de influir en las coordenadas.`, String.raw`$\alpha$ cambia el operador límite (la deriva $2(1 - \alpha)\grad\log q$), no solo el condicionamiento.`]} explanation="Con $\alpha = 0$ tienes el Laplaciano normalizado de siempre, útil para agrupar porque la densidad separa grupos; con $\alpha = 1/2$, la difusión de Langevin cuyo equilibrio es la densidad de los datos; con $\alpha = 1$, la geometría pura." />
+
+<Quiz id="nystrom-lejos" title="Un punto lejos de todo" difficulty={2} question="Ajustas diffusion maps con un núcleo gaussiano y aplicas la extensión de Nyström a un punto $\vb{x}$ muy alejado de toda la muestra. ¿Dónde cae?" options={[String.raw`En el origen de la incrustación, porque todos los valores del núcleo $k(\vb{x}, \vb{x}_j)$ son casi cero.`, String.raw`Lejos de todos los puntos de la incrustación, a una distancia proporcional a su distancia a los datos.`, String.raw`En una posición aleatoria, porque la fila de transición está mal definida.`, String.raw`Prácticamente sobre la imagen del dato más cercano (dividida por $\lambda_l$ en cada coordenada), porque la fila de transición normalizada se concentra en él.`]} answer={3} optionNotes={[String.raw`Eso le pasa a kernel PCA con núcleo gaussiano sin normalizar, donde la extensión es $\sum_j k(\vb{x}, \vb{x}_j)v(j)$ y tiende a 0. Aquí la fila se normaliza para sumar 1 y el cociente no se anula.`, String.raw`Nyström es una media ponderada de imágenes de entrenamiento (por $\lambda_l^{t-1}$): nunca sale del entorno de la incrustación, no extrapola.`, String.raw`Numéricamente puede desbordar si calculas $e^{-d^2/\varepsilon}$ sin restar el mínimo, pero matemáticamente el límite está bien definido.`, String.raw`Correcto. Lo comprobaste en el laboratorio: el punto $(-3, 0)$ cae en $(0.646, -1.918)$ frente a $(0.658, -1.911)$ del dato más cercano dividido por $\lambda$. Es una garantía de estabilidad y, a la vez, una advertencia: un dato raro no se distingue de uno normal.`]} explanation="La extensión de Nyström hereda la forma de la ecuación de autovalores: $\psi(\vb{x}) = \frac1\lambda\sum_j p(\vb{x}, \vb{x}_j)\psi(\vb{x}_j)$ es una combinación convexa escalada. Sirve para datos nuevos de la misma distribución, no para detectar datos fuera de ella." />
+
+<Quiz id="subespacio-degenerado" title="Dos ejecuciones que no coinciden" difficulty={2} question="Ajustas mapas propios del Laplaciano a 2D sobre puntos uniformes en una esfera, dos veces con distinta semilla de ARPACK. Las dos incrustaciones parecen distintas. ¿Qué es lo más probable?" options={[String.raw`El primer autoespacio no trivial de la esfera tiene dimensión 3 (las funciones $x$, $y$, $z$); cada ejecución devuelve una base distinta de ese subespacio y, por tanto, una proyección distinta. Hay que comparar subespacios (o alinear con Procrustes en 3D), no coordenadas.`, String.raw`ARPACK no ha convergido en una de las dos ejecuciones.`, String.raw`Los autovectores solo están definidos salvo signo: basta cambiar el signo de las columnas para que coincidan.`, String.raw`El grafo es distinto en cada ejecución porque los vecinos se eligen al azar.`]} answer={0} optionNotes={[String.raw`Correcto: con $\lambda_2 = \lambda_3 = \lambda_4$ (en el límite), cualquier base ortonormal del autoespacio es igual de válida, y una rotación dentro de él no es un cambio de signo.`, String.raw`Puede pasar, pero no es necesario para explicarlo: con un autovalor triple, dos ejecuciones convergidas pueden diferir.`, String.raw`El signo explica diferencias de reflexión de cada eje, no rotaciones. En un subespacio degenerado la ambigüedad es todo el grupo ortogonal.`, String.raw`El grafo de $k$ vecinos es determinista; la aleatoriedad está en el vector inicial del método iterativo.`]} explanation="Antes de comparar incrustaciones espectrales mira los huecos entre autovalores: si $\lambda_{d+1} \approx \lambda_d$, las coordenadas $d$ y $d + 1$ no son estables por separado. Pasa en la esfera, en el cuadrado (modos $(1, 0)$ y $(0, 1)$) y cerca de $L/H = 2$ en la tira." />
+
+<Quiz id="vision-unificada" title="Lo que dice la visión unificada" difficulty={3} question="¿Cuáles de estas afirmaciones son ciertas?" options={[String.raw`LLE es kernel PCA con un núcleo de Mercer $k(\vb{x}, \vb{z})$ que se puede evaluar en cualquier par de puntos de $\R^D$.`, String.raw`Si $\mat{M} \succeq 0$ con $\mat{M}\vb{1} = \vb{0}$, los autovectores de menor autovalor no nulo de $\mat{M}$ son los de mayor autovalor de $\lambda_{\max}\mat{I} - \mat{M}$ tras centrar.`, String.raw`Kernel PCA con $\lambda_{\max}\mat{I} - \mat{M}$ da exactamente las mismas coordenadas que LLE, con la misma escala.`, String.raw`La distancia de difusión $D_t$ es la distancia inducida por el núcleo simétrico $a_{2t}(i, j) = p_{2t}(i, j)/\pi_j$.`]} answer={[1, 3]} optionNotes={[String.raw`Falso: el núcleo de LLE depende de toda la muestra (los pesos $\mat{W}$) y solo está definido sobre ella. Precisamente por eso hace falta la construcción de Bengio y coautores para extenderlo.`, String.raw`Cierto: $\mat{H}$ deja intactos los autovectores ortogonales a $\vb{1}$, y $\mu \mapsto \lambda_{\max} - \mu$ invierte el orden.`, String.raw`Falso: kernel PCA escala la coordenada $l$ por $\sqrt{\lambda_{\max} - \mu_l}$, mientras que LLE fuerza varianza 1 en todas. Las direcciones coinciden, las escalas no.`, String.raw`Cierto: $D_t(i, j)^2 = a_{2t}(i, i) + a_{2t}(j, j) - 2a_{2t}(i, j)$, y $a_{2t}$ es simétrico por la reversibilidad.`]} explanation="La unificación es sobre la muestra: los núcleos son matrices, no funciones. Su utilidad práctica es que, al escribir cada método como una ecuación de autovalores de un núcleo, la fórmula de Nyström da la extensión a puntos nuevos." />
+
+<Quiz id="metodo-adecuado" title="Elegir método" difficulty={2} question="Tienes 5000 registros de un sensor que recorre una trayectoria lenta en un espacio de dimensión 50, muestreados mucho más a menudo en unas fases que en otras, con ruido moderado. Quieres una coordenada que mida en qué punto de la trayectoria está cada registro y poder asignarla a registros nuevos cada día. ¿Qué eliges?" options={[String.raw`Isomap con $k$ grande, para que el grafo sea conexo, y su extensión a puntos nuevos.`, "LLE con una regularización muy pequeña, para que las reconstrucciones sean exactas.", String.raw`Mapas propios del Laplaciano con $\alpha = 0$ y la primera coordenada, sin extensión: se reajusta cada día.`, String.raw`Diffusion maps con $\alpha = 1$, comprobando que la coordenada elegida no sea un armónico de otra, y Nyström para los registros nuevos.`]} answer={3} optionNotes={[String.raw`Con ruido, un $k$ grande es justo lo que crea atajos, y un atajo estropea las geodésicas globalmente.`, String.raw`Con ruido y $k$ mayor que la dimensión intrínseca, una regularización ínfima da pesos que reconstruyen el ruido; es el error típico de LLE.`, String.raw`Con $\alpha = 0$ la coordenada se deforma con el muestreo (apenas varía en las fases muy muestreadas), y reajustar cada día cambia las coordenadas (signos, rotaciones) de un día a otro.`, String.raw`Correcto: $\alpha = 1$ quita el efecto del muestreo desigual, la difusión es robusta al ruido y a atajos, y Nyström da una coordenada coherente para los nuevos mientras sigan la misma trayectoria.`]} explanation="Una trayectoria es una variedad de dimensión 1, alargada por definición: la primera coordenada de difusión la parametriza y las siguientes suelen ser sus armónicos. La densidad desigual es la razón de $\alpha = 1$." />
+
+## Resumen
+
+<KeyIdea>Los métodos espectrales locales convierten información de vecindario (cómo se reconstruye cada punto, qué puntos están conectados, adónde lleva un paseo aleatorio) en un problema de autovalores cuyos autovectores son las funciones más suaves sobre los datos. Todos son kernel PCA con un núcleo hecho de la muestra, y esa misma ecuación de autovalores permite incrustar puntos nuevos con Nyström.</KeyIdea>
+
+- **LLE** calcula pesos de reconstrucción con suma uno, invariantes a giros, escalas y traslaciones del vecindario, y busca coordenadas con las mismas reconstrucciones: los autovectores de menor autovalor no trivial de $(\mat{I} - \mat{W})\T(\mat{I} - \mat{W})$. Con $k$ mayor que la dimensión hay que regularizar.
+- **Los mapas propios del Laplaciano** minimizan $\sum w_{ij}\norm{\vb{y}_i - \vb{y}_j}^2$ con $\mat{Y}\T\mat{D}\mat{Y} = \mat{I}$: el problema generalizado $\mat{L}\vb{y} = \lambda\mat{D}\vb{y}$, el mismo del clustering espectral. El autovector constante es la solución trivial y se descarta. En el límite son autofunciones de Laplace-Beltrami, y en variedades alargadas eso produce armónicos.
+- **Los diffusion maps** usan los autovectores de un paseo aleatorio escalados por $\lambda_l^t$: la distancia euclídea entre sus coordenadas es la distancia de difusión, que suma sobre todos los caminos y es robusta a atajos. $t$ fija la escala y $\alpha = 1$ elimina el efecto de la densidad.
+- **Visión unificada**: con $\mat{M}\vb{1} = \vb{0}$, los autovectores menores de $\mat{M}$ son los mayores de $c\mat{I} - \mat{M}$ o de $\mat{M}\pinv$; Isomap, LLE, los mapas propios y diffusion maps son kernel PCA con núcleos definidos sobre la muestra.
+- **Nyström** extiende los autovectores a puntos nuevos con la ecuación de autovalores, reproduce exactamente el entrenamiento y, en el laboratorio, se aparta del reajuste tanto como el reajuste mueve la propia muestra. No extrapola.

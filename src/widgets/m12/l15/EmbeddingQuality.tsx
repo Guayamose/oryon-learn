@@ -19,7 +19,7 @@ const METHODS: { id: Method; name: string; short: string; color: string }[] = [
   { id: 'kpca', name: 'Kernel PCA gaussiano', short: 'kPCA', color: 'var(--viz-7)' },
   { id: 'iso10', name: 'Isomap, k = 10', short: 'Isomap 10', color: 'var(--viz-1)' },
   { id: 'iso14', name: 'Isomap, k = 14', short: 'Isomap 14', color: 'var(--viz-5)' },
-  { id: 'iso20', name: 'Isomap, k = 20', short: 'Isomap 20', color: 'var(--viz-8)' },
+  { id: 'iso20', name: 'Isomap, k = 20', short: 'Isomap 20', color: 'var(--viz-3)' },
 ];
 const KMAX = 60;
 
@@ -175,8 +175,8 @@ export default function EmbeddingQuality() {
       }
       readouts={
         <>
-          <Readout label={`Trustworthiness $T(${K})$`} value={cur ? num(cur.q.trust[k0], 3) : '...'} tex emphasis />
-          <Readout label={`Continuidad $C(${K})$`} value={cur ? num(cur.q.cont[k0], 3) : '...'} tex />
+          <Readout label={`Trustworthiness $T(${K})$`} value={cur ? num(cur.q.trust[k0], 3) : '...'} emphasis />
+          <Readout label={`Continuidad $C(${K})$`} value={cur ? num(cur.q.cont[k0], 3) : '...'} />
           <Readout label={`Fracción de ${K} vecinos conservados`} value={cur ? num(cur.q.keep[k0], 3) : '...'} />
           <Readout label="Correlación de distancias con la hoja real" value={cur ? num(cur.corrS, 3) : '...'} />
           <Readout label={`Vecinos falsos del punto ${pt}`} value={cur ? `${intr} de ${K}` : '...'} />
@@ -239,6 +239,13 @@ export default function EmbeddingQuality() {
                         <circle key={`z${v}`} cx={fb.sx(cur.Z[v][0])} cy={fb.sy(cur.Z[v][1])} r={3.6} fill="var(--viz-8)" stroke="var(--viz-surface)" strokeWidth={1} />
                       ))}
                     <circle cx={fb.sx(cur.Z[pt][0])} cy={fb.sy(cur.Z[pt][1])} r={6} fill="var(--viz-5)" stroke="var(--viz-surface)" strokeWidth={1.6} />
+                    {/* los vecinos falsos, otra vez encima: en un aplastamiento caen justo sobre el punto elegido */}
+                    {[...sets.nz]
+                      .filter((v) => !sets.nx.has(v))
+                      .map((v) => (
+                        <circle key={`zz${v}`} cx={fb.sx(cur.Z[v][0])} cy={fb.sy(cur.Z[v][1])} r={2.6} fill="var(--viz-8)" />
+                      ))}
+                    <circle cx={fb.sx(cur.Z[pt][0])} cy={fb.sy(cur.Z[pt][1])} r={8.5} fill="none" stroke="var(--viz-5)" strokeWidth={2} />
                   </>
                 )}
               </svg>

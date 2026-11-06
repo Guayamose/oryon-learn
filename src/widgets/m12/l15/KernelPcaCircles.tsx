@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Widget, Plot, Draggable, usePlot, HeatmapImage, Slider, Toggle, Segmented, Readout, Legend, Callout, RichText, num, useNarrow, useThemeTokens } from '@/widgets/kit';
-import { ChartFrame, useChart, niceTicks } from './chart';
+import { ChartFrame, useChart, niceTicks, ValueList } from './chart';
 import { circles, kernelPca, thresholdAccuracy, type Pt } from './lib';
 
 /*
@@ -108,9 +108,15 @@ export default function KernelPcaCircles() {
       }
       readouts={
         <>
-          <Readout label={`Autovalores $\\lambda_1, \\dots, \\lambda_4$ de $\\tilde{\\mat{K}}$`} value={fit.values.map((v) => num(v, 2)).join(' · ')} tex />
-          <Readout label="Precisión del mejor umbral por componente" value={acc.map((v) => num(v, 2)).join(' · ')} emphasis />
-          <Readout label="Proyección del punto nuevo $(z_a, z_b)$" value={`(${num(proj[A], 2)}, ${num(proj[Bc], 2)})`} tex />
+          <ValueList
+            label={<RichText text={center ? 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\tilde{\\mat{K}} = \\mat{J}\\mat{K}\\mat{J}$' : 'Autovalores $\\mu_1, \\dots, \\mu_4$ de $\\mat{K}$ (sin centrar)'} />}
+            values={fit.values.map((v, j) => ({ text: `${j + 1}: ${num(v, 2)}` }))}
+          />
+          <ValueList
+            label="Precisión del mejor umbral, componente por componente (en verde, las que separan)"
+            values={acc.map((v, j) => ({ text: `${j + 1}: ${num(v, 2)}`, color: v > 0.99 ? 'var(--viz-6)' : undefined, strong: v > 0.99 }))}
+          />
+          <Readout label="Proyección del punto nuevo $(z_a, z_b)$" value={`(${num(proj[A], 2)}, ${num(proj[Bc], 2)})`} />
           <Callout tone={sep ? 'good' : !center ? 'warn' : 'info'}>
             <RichText text={msg} />
           </Callout>

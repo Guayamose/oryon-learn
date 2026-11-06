@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Widget, Segmented, Readout, Callout, RichText, LiveTex, Legend, Player, useStepper, num, useNarrow, useWidth, r2 } from '@/widgets/kit';
-import { ChartFrame, useChart } from './chart';
+import { ChartFrame, useChart, ValueList } from './chart';
 import { descEig, fitBox, procrustes2, type Pt } from './lib';
 
 /*
@@ -47,10 +47,10 @@ const PRESETS: Record<Preset, { name: string; X: Pt[] | null; D?: number[][] }> 
 const STEPS = [
   { title: 'La tabla de distancias', tex: String.raw`\mat{D} = (\delta_{ij})`, note: 'Es lo único que conoce el método: ni coordenadas ni ejes.' },
   { title: 'Elevar al cuadrado', tex: String.raw`\mat{D}^{(2)} = (\delta_{ij}^2)`, note: 'El cuadrado convierte las distancias en sumas de cuadrados de coordenadas: $\delta_{ij}^2 = \lVert\vb{x}_i\rVert^2 + \lVert\vb{x}_j\rVert^2 - 2\,\vb{x}_i\T\vb{x}_j$.' },
-  { title: 'Restar la media de cada columna', tex: String.raw`\mat{J}\mat{D}^{(2)} = \mat{D}^{(2)} - \tfrac1n\vb{1}\vb{1}\T\mat{D}^{(2)}`, note: 'Anula la media de cada columna: desaparece el término $\lVert\vb{x}_j\rVert^2$ de la columna y queda $\lVert\vb{x}_i\rVert^2$ menos su media, que solo depende de la fila.' },
+  { title: 'Restar la media de cada columna', tex: String.raw`\mat{J}\mat{D}^{(2)} = \mat{D}^{(2)} - \tfrac1n\vb{1}\vb{1}\T\mat{D}^{(2)}`, note: 'Anula la media de cada columna: desaparece el término $\lVert\vb{x}_j\rVert^2$, constante en la columna, y quedan $\lVert\vb{x}_i\rVert^2$ menos su media, que solo depende de la fila, y $-2(\vb{x}_i - \bar{\vb{x}})\T\vb{x}_j$.' },
   { title: 'Restar la media de cada fila', tex: String.raw`\mat{J}\mat{D}^{(2)}\mat{J}`, note: 'Ahora se anulan los dos términos de normas: solo queda $-2\,\vb{x}_i\T\vb{x}_j$ de las coordenadas centradas.' },
   { title: 'Multiplicar por −1/2', tex: String.raw`\mat{B} = -\tfrac12\mat{J}\mat{D}^{(2)}\mat{J}`, note: '$\mat{B}$ es la matriz de productos escalares de las coordenadas centradas, $\mat{B} = \mat{X}_c\mat{X}_c\T$, si las distancias eran euclídeas.' },
-  { title: 'Descomposición espectral', tex: String.raw`\mat{B} = \mat{V}\mat{\Lambda}\mat{V}\T`, note: 'Los autovalores positivos son las varianzas (multiplicadas por $n$) de los ejes; uno negativo es una señal de alarma.' },
+  { title: 'Descomposición espectral', tex: String.raw`\mat{B} = \mat{V}\mat{\Lambda}\mat{V}\T`, note: 'Con distancias euclídeas, cada autovalor positivo es la suma de cuadrados de las coordenadas centradas sobre un eje principal ($n$ veces su varianza con divisor $n$); uno negativo es una señal de alarma.' },
   { title: 'Coordenadas', tex: String.raw`\mat{Y} = \mat{V}_{1:2}\,\mat{\Lambda}_{1:2}^{1/2}`, note: 'Las columnas $\vb{v}_k\sqrt{\lambda_k}$, con los autovalores negativos sustituidos por 0, son las coordenadas del mapa.' },
 ];
 
@@ -131,8 +131,8 @@ export default function DoubleCenteringSteps() {
       }
       readouts={
         <>
-          <Readout label="Traza de $\mat{B}$ · $\frac1n\sum_{i<j}\delta_{ij}^2$" value={`${num(m.trace, 3)} · ${num(m.D2.flat().reduce((s, v) => s + v, 0) / (2 * m.n), 3)}`} tex />
-          <Readout label="Autovalores de $\mat{B}$" value={m.lam.map((v) => num(v, 3)).join(' · ')} tex />
+          <Readout label="Traza de $\mat{B}$ · $\frac1n\sum_{i<j}\delta_{ij}^2$" value={`${num(m.trace, 3)} · ${num(m.D2.flat().reduce((s, v) => s + v, 0) / (2 * m.n), 3)}`} />
+          <ValueList label={<RichText text="Autovalores de $\mat{B}$" />} values={m.lam.map((v) => ({ text: Math.abs(v) < 1e-9 ? '0' : num(v, 2), color: v < -1e-9 ? 'var(--viz-8)' : undefined, strong: v < -1e-9 }))} />
           <Callout tone={negMass > 1e-9 ? 'warn' : 'info'}>
             <RichText text={step >= 5 && negMass > 1e-9 ? `Hay un autovalor negativo (suma ${num(negMass, 3)}): no existe ninguna configuración euclídea con estas distancias, y el mapa solo las aproxima.` : STEPS[step].note} />
           </Callout>
@@ -143,7 +143,9 @@ export default function DoubleCenteringSteps() {
         <LiveTex tex={String.raw`\text{Paso ${step + 1}.}\quad ${STEPS[step].tex}`} />
         <div style={{ display: 'grid', gridTemplateColumns: narrow ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.8rem', alignItems: 'start', marginTop: '0.4rem' }}>
           <div style={{ minWidth: 0, overflowX: 'auto' }}>
-            <div style={panel}>{step < 5 ? STEPS[step].title : 'Matriz $\\mat{B}$ del paso 5'}</div>
+            <div style={panel}>
+              <RichText text={step < 5 ? STEPS[step].title : 'Matriz $\\mat{B}$ del paso 5'} />
+            </div>
             <table style={{ borderCollapse: 'collapse', fontFamily: 'var(--font-sans)', fontSize: '0.8rem', fontVariantNumeric: 'tabular-nums' }} aria-label="Matriz del paso actual">
               <tbody>
                 {mat.map((row, i) => (

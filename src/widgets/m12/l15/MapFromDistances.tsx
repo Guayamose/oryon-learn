@@ -66,9 +66,13 @@ export default function MapFromDistances() {
   const bw = Math.max(3, Math.min(18, (cS.W - cS.m.l - cS.m.r) / (n + 1) - 3));
 
   const msg =
-    m.negMass < 0.003
-      ? 'Las distancias caben (casi exactamente) en un plano: todos los autovalores, salvo ruido numérico, son no negativos, y los dos primeros recogen casi toda la masa.'
-      : m.negMass < 0.05
+    m.negMass < 1e-9
+      ? m.expl > 0.995
+        ? 'No hay autovalores negativos (salvo redondeo): las distancias son euclídeas, y los dos primeros ejes recogen casi toda la masa, así que el mapa plano es casi exacto.'
+        : `No hay autovalores negativos (salvo redondeo): las distancias son euclídeas, pero de puntos de $\\R^3$. Los dos ejes del mapa recogen solo el ${pct(m.expl, 0)} de la masa y el tercero se pierde.`
+      : m.negMass < 0.003
+        ? `Hay autovalores negativos diminutos (${pct(m.negMass, 2)} de la masa): a esta escala la superficie de la Tierra es casi plana y las distancias sobre ella son casi euclídeas.`
+        : m.negMass < 0.05
         ? `Hay autovalores negativos que suman un ${pct(m.negMass, 1)} de la masa espectral: las distancias no son exactamente euclídeas y el mapa es una aproximación.`
         : `Los autovalores negativos suman un ${pct(m.negMass, 0)} de la masa espectral: estas distancias no son de ningún conjunto de puntos del espacio euclídeo, y el MDS clásico no tiene un mapa fiel que dar.`;
 
@@ -150,7 +154,7 @@ export default function MapFromDistances() {
                     y={r2(fb.sy(p[1]) - 6)}
                     style={{ fontFamily: 'var(--font-sans)', fontSize: 11, fill: 'var(--viz-text)', paintOrder: 'stroke', stroke: 'var(--viz-surface)', strokeWidth: 3 }}
                   >
-                    {narrow && set === 'world' ? cs[i].short : cs[i].short}
+                    {cs[i].short}
                   </text>
                 </g>
               ))}
