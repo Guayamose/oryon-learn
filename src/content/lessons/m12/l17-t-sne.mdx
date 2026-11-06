@@ -1,0 +1,658 @@
+---
+lesson: m12-l17
+status: completa
+---
+
+import PerplexityCalibration from '@/widgets/m12/l17/PerplexityCalibration';
+import CrowdingKernels from '@/widgets/m12/l17/CrowdingKernels';
+import CrowdingEmbedding from '@/widgets/m12/l17/CrowdingEmbedding';
+import TsneForces from '@/widgets/m12/l17/TsneForces';
+import BarnesHut from '@/widgets/m12/l17/BarnesHut';
+import PerplexityExplorer from '@/widgets/m12/l17/PerplexityExplorer';
+import Misreadings from '@/widgets/m12/l17/Misreadings';
+
+## Motivación: un dibujo de lo que no cabe en un dibujo
+
+Tienes $n$ puntos en $\R^D$ con $D$ de 64 (los dígitos de este tema) a miles (la expresión de miles de genes en cada célula, los embeddings de un modelo de lenguaje, las activaciones de una capa, las características de miles de muestras de malware que quieres ver agrupadas por familia) y quieres **mirarlos**. El <Ref to="m12.pca">PCA</Ref> da la mejor proyección lineal en el sentido de la varianza, pero la estructura que interesa suele ser de **vecindad**: qué se parece a qué. Dos dígitos «3» pueden estar lejos en la dirección de mayor varianza y ser, aun así, vecinos entre sí frente a cualquier «8».
+
+t-SNE (van der Maaten y Hinton, 2008, a partir del *Stochastic Neighbor Embedding* de Hinton y Roweis, 2002) es la herramienta más usada para ese fin, por ejemplo para visualizar poblaciones de células (Kobak y Berens, 2019), y una de las peor interpretadas. Aparece igual en interpretabilidad (mapas de activaciones) y en los mapas de embeddings de tokens o de frases, con las mismas trampas de lectura. Antes de la teoría, mira una medida. La celda compara PCA y t-SNE sobre los 250 primeros dígitos de `load_digits` con dos números: la **confiabilidad** (*trustworthiness*, <Ref to="m12.embedding-quality-metrics">la medida de calidad de la lección de Isomap</Ref>) con 10 vecinos, que baja cuando en el dibujo aparecen vecinos que no lo eran en los datos, y la **pureza**, la fracción de los 5 puntos más próximos en el dibujo que tienen la misma clase (la clase no la usa ningún método).
+
+```python run title="PCA frente a t-SNE en 250 dígitos"
+import numpy as np
+from sklearn.datasets import load_digits
+from sklearn.decomposition import PCA
+from sklearn.manifold import TSNE, trustworthiness
+
+digits = load_digits()
+X, y = digits.data[:250].astype(float), digits.target[:250]
+
+def purity(Y, y, k=5):
+    """Fracción de los k vecinos más próximos en Y que comparten la clase."""
+    D = ((Y[:, None, :] - Y[None, :, :]) ** 2).sum(-1)
+    np.fill_diagonal(D, np.inf)
+    return (y[np.argsort(D, axis=1)[:, :k]] == y[:, None]).mean()
+
+Y_pca = PCA(2).fit_transform(X)
+Y_tsne = TSNE(2, perplexity=30, init="pca", random_state=0).fit_transform(X)
+for nombre, Y in [("PCA", Y_pca), ("t-SNE", Y_tsne)]:
+    print(f"{nombre:6s} confiabilidad(10) = {trustworthiness(X, Y, n_neighbors=10):.3f}   pureza de los 5 vecinos = {purity(Y, y):.3f}")
+```
+
+La diferencia es grande en vecindad local: en la proyección de PCA, el 64 % de los 5 vecinos más próximos de un dígito comparten su clase (confiabilidad 0.846), y en t-SNE el 98 % (0.994). El precio es que t-SNE **tira** la información que PCA conserva: las escalas y las posiciones relativas de los grupos. Esa es la mitad de la lección. La otra mitad es construirlo: probabilidades de vecindad calibradas por perplejidad, un objetivo KL, un núcleo de colas pesadas para resolver el problema de aglomeración, un gradiente que se lee como fuerzas y los trucos de optimización que lo hacen funcionar. Con todo eso en la mano, la lectura correcta de un gráfico de t-SNE se deduce en lugar de memorizarse.
+
+## SNE: probabilidades de vecindad y perplejidad
+
+La idea de Hinton y Roweis (2002) es convertir la geometría de los datos en **probabilidades** y buscar un dibujo con las mismas.
+
+<Definition title="Stochastic Neighbor Embedding">
+Dados $\vb{x}_1, \dots, \vb{x}_n \in \R^D$, la probabilidad de que $\vb{x}_i$ elija a $\vb{x}_j$ como vecino es
+$$
+p_{j\mid i} = \frac{\exp\!\big(-\norm{\vb{x}_i - \vb{x}_j}^2 / 2\sigma_i^2\big)}{\sum_{k \neq i}\exp\!\big(-\norm{\vb{x}_i - \vb{x}_k}^2 / 2\sigma_i^2\big)},
+\qquad p_{i\mid i} = 0 .
+$$
+Con $\vb{y}_1, \dots, \vb{y}_n \in \R^d$ ($d = 2$ para dibujar), <Concept id="m12.stochastic-neighbor-embedding">SNE</Concept> define $q_{j\mid i}$ con la misma fórmula sobre los $\vb{y}$ (con $\sigma^2 = 1/2$) y minimiza la suma de <Ref to="m07.kl-divergence">divergencias KL</Ref> $\sum_i \KL(P_i \,\|\, Q_i)$, donde $P_i = (p_{j\mid i})_j$.
+</Definition>
+
+Cada fila es una distribución sobre los demás puntos: una gaussiana centrada en $\vb{x}_i$ cuyo ancho $\sigma_i$ decide cuántos puntos «cuentan». Y aquí aparece el primer problema práctico. Un mismo $\sigma$ para todos no sirve: en una región densa todos los puntos están muy cerca y la gaussiana los abarca a todos; en una región dispersa, la misma gaussiana no alcanza a ningún vecino y casi toda la probabilidad cae en uno solo. Hace falta un $\sigma_i$ **por punto**, y un criterio para fijarlo.
+
+<Definition title="Perplejidad">
+La <Concept id="m12.perplexity">perplejidad</Concept> de $P_i$ es $\mathrm{Perp}(P_i) = 2^{H(P_i)}$, con $H(P_i) = -\sum_j p_{j\mid i}\log_2 p_{j\mid i}$ la <Ref to="m07.shannon-entropy">entropía de Shannon</Ref> en bits. Es el número de vecinos **efectivo** de $\vb{x}_i$: una distribución uniforme sobre $m$ puntos tiene perplejidad $m$ (<Ref to="m07.perplexity">la misma perplejidad de los modelos de lenguaje</Ref>, aplicada a vecinos). Tú eliges una perplejidad objetivo $u$ (la misma para todos los puntos) y cada $\sigma_i$ se ajusta para que $\mathrm{Perp}(P_i) = u$.
+</Definition>
+
+Que ese ajuste siempre se pueda hacer, y de una única manera, es un resultado sencillo que justifica el algoritmo.
+
+<Theorem title="La perplejidad es monótona en el ancho">
+Fija $i$, sea $d_j = \norm{\vb{x}_i - \vb{x}_j}^2$ para $j \neq i$ y $\beta = 1/2\sigma_i^2$, de modo que $p_j(\beta) \propto e^{-\beta d_j}$. Si no todas las $d_j$ son iguales, la entropía $H(\beta)$ es continua y estrictamente decreciente en $\beta \in (0, \infty)$, con $H \to \log_2(n-1)$ cuando $\beta \to 0$ y $H \to \log_2 m$ cuando $\beta \to \infty$, donde $m$ es el número de puntos a distancia mínima (1 si el vecino más próximo es único). Por tanto, para cada objetivo $u \in (m, n-1)$ existe un único $\beta$ con $\mathrm{Perp} = u$.
+</Theorem>
+
+<Proof>
+Con $Z(\beta) = \sum_j e^{-\beta d_j}$ y $\E_\beta[\cdot]$ la esperanza bajo $p(\beta)$, la entropía en nats es $H = \log Z + \beta\,\E_\beta[d]$. Como $\frac{\dd}{\dd\beta}\log Z = -\E_\beta[d]$ y $\frac{\dd}{\dd\beta}\E_\beta[d] = -\Var_\beta(d)$ (derivada de una familia exponencial),
+$$
+\frac{\dd H}{\dd\beta} = -\E_\beta[d] + \E_\beta[d] + \beta\,\frac{\dd\,\E_\beta[d]}{\dd\beta} = -\beta\,\Var_\beta(d) < 0
+$$
+mientras $d$ no sea constante. Los límites son los de la distribución uniforme ($\beta \to 0$) y la que se concentra en los puntos más cercanos ($\beta \to \infty$). El teorema del valor intermedio da la existencia y la monotonía la unicidad.
+</Proof>
+
+Por eso se resuelve con **búsqueda binaria**: se parte de un $\beta$ cualquiera, se duplica o se parte por la mitad el intervalo según la perplejidad quede por encima o por debajo del objetivo y se para cuando el error es menor que una tolerancia. Cada paso cuesta $\bigO(n)$ por punto, y unos 10 a 30 pasos bastan. Pruébalo en la figura: elige un punto del grupo disperso y otro del denso, y cambia la perplejidad. Después desactiva la calibración y fija un $\sigma$ común: la perplejidad de unos puntos se dispara y la de otros se hunde.
+
+<Figure title="Un ancho por punto" interactive caption="110 puntos del plano: un grupo denso (55 puntos), uno disperso (40) y 15 de fondo. El punto naranja es el elegido (pulsa cualquier otro): su gaussiana de ancho $\sigma_i$ (círculo, y $2\sigma_i$ en discontinuo) y el tamaño de cada vecino, proporcional a $p_{j\mid i}$. Arriba a la derecha, la perplejidad de $p_{\cdot\mid i}$ como función de $\sigma$ (monótona, como dice el teorema) y los pasos de la búsqueda binaria que ejecuta el laboratorio, numerados desde la semilla. Abajo, las probabilidades de los 36 vecinos más cercanos. En el estado inicial, perplejidad 15 en un punto del grupo disperso: $\sigma_i = 0.515$. Pulsa un punto del grupo denso y verás que $\sigma_i$ baja a unos 0.13 (de 0.09 a 0.27 según el punto): el ancho se adapta a la densidad local (con perplejidad 15, los 110 $\sigma_i$ van de 0.09 a 1.24). Con la calibración apagada y $\sigma = 0.5$ para todos, la perplejidad de los 110 puntos va de 1.1 a 53.2.">
+  <PerplexityCalibration client:visible />
+</Figure>
+
+Los valores típicos son de 5 a 50 (van der Maaten y Hinton, 2008), y Kobak y Berens (2019) proponen, para conservar más estructura global, combinar el valor 30 con otro del orden de $n/100$ (una perplejidad **multiescala**, que mezcla dos núcleos). Un valor de 30 significa «mira a unos 30 vecinos efectivos», no «30 vecinos»: la gaussiana pondera, no corta. Un modelo de lenguaje con perplejidad 30 duda entre unas 30 palabras; aquí, el punto duda entre unos 30 vecinos.
+
+Antes de ver la implementación del laboratorio, escríbela tú: es el corazón de la calibración y cabe en una docena de líneas.
+
+<CodeExercise id="binary-search-sigma" title="Calibrar un ancho de banda" difficulty={2} prompt="Implementa `binary_search_sigma(d2, perplexity, tol=1e-5, max_iter=100)`, que recibe las distancias **al cuadrado** `d2` de un punto a todos los demás (sin él mismo) y devuelve el $\sigma$ para el que $p_j \propto \exp(-d_j/2\sigma^2)$ tiene la perplejidad $2^{H}$ pedida. Usa la monotonía de la entropía en $\beta = 1/2\sigma^2$ (búsqueda binaria, duplicando $\beta$ mientras no tengas cota superior). Los tests comprueban la perplejidad alcanzada en varias filas, el cambio de escala de las distancias y la monotonía en la perplejidad objetivo." starter={`import numpy as np
+
+def binary_search_sigma(d2, perplexity, tol=1e-5, max_iter=100):
+    """sigma con perplejidad 2^H(p) = perplexity, p_j ∝ exp(-d2_j / (2 sigma^2))."""
+    d2 = np.asarray(d2, float)
+    # tu código: beta = 1/(2 sigma^2), cotas lo y hi, entropía H en nats, comparar con log(perplexity)
+    return 1.0`} solution={`import numpy as np
+
+def binary_search_sigma(d2, perplexity, tol=1e-5, max_iter=100):
+    """sigma con perplejidad 2^H(p) = perplexity, p_j ∝ exp(-d2_j / (2 sigma^2))."""
+    d2 = np.asarray(d2, float) - np.min(d2)
+    objetivo = np.log(perplexity)
+    lo, hi, beta = 0.0, np.inf, 1.0 / np.mean(d2 + 1e-12)
+    for _ in range(max_iter):
+        w = np.exp(-beta * d2)
+        s = w.sum()
+        p = w / s
+        H = np.log(s) + beta * (p * d2).sum()
+        if abs(H - objetivo) < tol:
+            break
+        if H > objetivo:
+            lo = beta
+            beta = beta * 2 if np.isinf(hi) else (beta + hi) / 2
+        else:
+            hi = beta
+            beta = (beta + lo) / 2
+    return np.sqrt(1.0 / (2.0 * beta))`} tests={`import numpy as np
+
+def _perp(d2, sigma):
+    d2 = np.asarray(d2, float)
+    w = np.exp(-(d2 - d2.min()) / (2 * sigma ** 2))
+    p = w / w.sum()
+    return 2 ** (-(p * np.log2(p + 1e-300)).sum())
+
+_g = np.random.default_rng(0)
+_filas = [_g.chisquare(5, 99) * s for s in (0.3, 1.0, 4.0)] + [(_g.normal(0, 1, (99, 8)) ** 2).sum(1)]
+
+def test_perplejidad_alcanzada():
+    "la perplejidad de cada fila coincide con el objetivo (error relativo < 1e-3)"
+    for d2 in _filas:
+        for u in (5, 15, 30):
+            s = binary_search_sigma(d2, u)
+            assert abs(_perp(d2, s) - u) / u < 1e-3, f"objetivo {u}, alcanzado {_perp(d2, s):.4f}"
+
+def test_escala():
+    "si multiplicas las distancias (no al cuadrado) por 10, sigma se multiplica por 10"
+    d2 = _filas[1]
+    s1 = binary_search_sigma(d2, 20)
+    s2 = binary_search_sigma(100 * d2, 20)
+    assert abs(s2 / s1 - 10) < 1e-2, f"cociente {s2 / s1:.4f}"
+
+def test_monotonia():
+    "más perplejidad exige más ancho"
+    d2 = _filas[3]
+    ss = [binary_search_sigma(d2, u) for u in (3, 10, 30, 60)]
+    assert all(a < b for a, b in zip(ss, ss[1:])), f"sigmas {ss}"`} hints={[String.raw`Con $\beta = 1/2\sigma^2$, $H = \log Z + \beta\,\E[d]$ en nats, y $H$ decrece al subir $\beta$: si $H$ es mayor que $\log u$, hay que aumentar $\beta$.`, String.raw`Mientras no tengas una cota superior de $\beta$, duplícalo; cuando la tengas, usa el punto medio. Resta el mínimo de $d_j$ antes de exponenciar: no cambia las probabilidades y evita que todo salga cero.`]} />
+
+### Laboratorio: las probabilidades desde cero
+
+La celda implementa justo lo anterior: distancias al cuadrado, la búsqueda binaria de $\sigma_i$ (una solución del ejercicio), las probabilidades condicionales y la simetrización que verás en la sección siguiente. Comprueba que las 250 filas alcanzan la perplejidad pedida y mira cuánto varían los $\sigma_i$.
+
+```python run title="Búsqueda binaria de sigma y matriz P"
+import numpy as np
+
+def sq_dists(X):
+    s = (X ** 2).sum(1)
+    D = s[:, None] + s[None, :] - 2 * X @ X.T
+    np.fill_diagonal(D, 0.0)
+    return np.maximum(D, 0.0)
+
+def row_probs(d2, sigma):
+    """p_{j|i} para las distancias al cuadrado d2 (sin el propio punto)."""
+    w = np.exp(-(d2 - d2.min()) / (2 * sigma ** 2))     # restar el mínimo no cambia p y evita el desbordamiento
+    return w / w.sum()
+
+def binary_search_sigma(d2, perplexity, tol=1e-5, max_iter=100):
+    """sigma tal que la perplejidad de p_{j|i} sea `perplexity`; d2: distancias al cuadrado a los demás puntos."""
+    d2 = np.asarray(d2, float) - np.min(d2)
+    objetivo = np.log(perplexity)                       # entropía objetivo en nats
+    lo, hi, beta = 0.0, np.inf, 1.0 / np.mean(d2 + 1e-12)
+    for _ in range(max_iter):
+        w = np.exp(-beta * d2)
+        s = w.sum()
+        p = w / s
+        H = np.log(s) + beta * (p * d2).sum()           # H = log Z + beta E[d]
+        if abs(H - objetivo) < tol:
+            break
+        if H > objetivo:                                # demasiado difusa: más precisión
+            lo = beta
+            beta = beta * 2 if np.isinf(hi) else (beta + hi) / 2
+        else:
+            hi = beta
+            beta = (beta + lo) / 2
+    return np.sqrt(1.0 / (2.0 * beta))
+
+def joint_probabilities(X, perplexity):
+    """P simétrica con suma 1: p_ij = (p_{j|i} + p_{i|j}) / 2n."""
+    n = len(X)
+    D = sq_dists(X)
+    P = np.zeros((n, n))
+    sigmas = np.zeros(n)
+    for i in range(n):
+        d = np.delete(D[i], i)
+        sigmas[i] = binary_search_sigma(d, perplexity)
+        P[i, np.arange(n) != i] = row_probs(d, sigmas[i])
+    P = (P + P.T) / (2 * n)
+    return np.maximum(P, 1e-12) * (1 - np.eye(n)), sigmas
+
+P, sigmas = joint_probabilities(X, 30)
+DX = sq_dists(X)
+perps = []
+for i in range(len(X)):
+    p = row_probs(np.delete(DX[i], i), sigmas[i])
+    perps.append(2 ** (-(p * np.log2(p)).sum()))
+print(f"perplejidad de las {len(X)} filas: de {min(perps):.4f} a {max(perps):.4f} (objetivo 30)")
+print(f"sigma_i: mínimo {sigmas.min():.2f}, mediana {np.median(sigmas):.2f}, máximo {sigmas.max():.2f}")
+print(f"suma de P = {P.sum():.6f}; simétrica: {np.allclose(P, P.T)}")
+```
+
+Los $\sigma_i$ van de 8.96 a 15.86: cada punto se adapta a la densidad que encuentra a su alrededor (casi un factor 2 entre el más denso y el más disperso en estos dígitos; en la figura de arriba, con una nube mucho más heterogénea, el factor es de más de 10), y la perplejidad queda clavada en 30.
+
+## Simetrización y el objetivo KL
+
+SNE minimiza una suma de $n$ divergencias, una por fila, y su gradiente es más complicado que el de una sola distribución conjunta sobre los pares. La solución ingenua, definir $p_{ij}$ como una gaussiana normalizada sobre todos los pares, tiene un defecto serio con los **atípicos**: si $\vb{x}_i$ está lejos de todos, todas sus $p_{ij}$ son minúsculas y la posición de $\vb{y}_i$ apenas influye en el coste. t-SNE evita ese defecto simetrizando las condicionales, que ya vienen calibradas, y trabaja con **una** distribución conjunta:
+
+$$
+p_{ij} = \frac{p_{j\mid i} + p_{i\mid j}}{2n},
+\qquad
+q_{ij} = \frac{(1 + \norm{\vb{y}_i - \vb{y}_j}^2)^{-1}}{\sum_{k \neq l}(1 + \norm{\vb{y}_k - \vb{y}_l}^2)^{-1}},
+\qquad
+C = \KL(P \,\|\, Q) = \sum_{i \neq j} p_{ij}\log\frac{p_{ij}}{q_{ij}} .
+$$
+
+Fíjate en lo que cambia. Como $\sum_j p_{j\mid i} = 1$, la simetrización da $\sum_j p_{ij} = \tfrac{1}{2n}\big(1 + \sum_j p_{i\mid j}\big) \ge \tfrac{1}{2n}$: **todo punto**, atípico o no, aporta al menos $\tfrac{1}{2n}$ al total, así que siempre hay fuerza sobre él. Y $P$ suma 1, de modo que es una sola distribución sobre los $n(n-1)$ pares ordenados (o $n(n-1)/2$ pares) y no $n$ distribuciones separadas.
+
+### Qué penaliza la KL y qué deja pasar
+
+La divergencia $\KL(P \,\|\, Q)$ no es simétrica y su asimetría decide qué errores se pagan caros. El término de un par es $p_{ij}\log(p_{ij}/q_{ij})$. Si $p_{ij}$ es grande (son vecinos) y el dibujo los separa ($q_{ij}$ pequeña), el logaritmo es enorme y se multiplica por una $p_{ij}$ grande. Si $p_{ij}$ es casi cero (no son vecinos) y el dibujo los acerca, el término vale casi cero: el peso $p_{ij}$ lo anula, y solo se paga indirectamente, porque $Q$ suma 1 y la masa que se lleva ese par se resta a los demás. La celda lo mide con 100 pares: 10 vecinos fuertes y 90 pares débiles.
+
+```python run title="Dos errores de tamaño parecido que no cuestan lo mismo"
+import numpy as np
+
+def kl(p, q):
+    return float((p * np.log(p / q)).sum())
+
+# afinidades de 100 pares: 10 vecinos fuertes (0.06 cada uno) y 90 pares débiles (0.4 repartido)
+p = np.concatenate([np.full(10, 0.06), np.full(90, 0.4 / 90)])
+
+q_sep = p.copy()
+q_sep[0] = 0.003             # error A: un par de vecinos (p = 0.06) queda separado
+q_sep /= q_sep.sum()
+q_cer = p.copy()
+q_cer[10] = 0.06             # error B: un par débil (p = 0.0044) queda tan cerca como un vecino
+q_cer /= q_cer.sum()
+
+print(f"KL(P||Q) con error A (separar vecinos):  {kl(p, q_sep):.3f}")
+print(f"KL(P||Q) con error B (acercar lejanos):  {kl(p, q_cer):.3f}")
+print(f"KL(Q||P) con error A (separar vecinos):  {kl(q_sep, p):.3f}")
+print(f"KL(Q||P) con error B (acercar lejanos):  {kl(q_cer, p):.3f}")
+```
+
+Con $\KL(P\,\|\,Q)$, separar a dos vecinos cuesta 0.121, casi tres veces más que los 0.042 de acercar a dos puntos lejanos; con la divergencia invertida, $\KL(Q\,\|\,P)$, el orden se invierte (0.049 frente a 0.094). Venna y coautores (2010) lo formularon en términos de recuperación de información: minimizar $\KL(P\,\|\,Q)$ favorece la **cobertura** (que los vecinos reales aparezcan cerca) a costa de la **precisión** (pueden aparecer cerca puntos que no eran vecinos). Es la primera razón por la que t-SNE es excelente para ver agrupaciones locales y mediocre como medida global: las pequeñas «falsas vecindades» sobran, y no hay ninguna fuerza que mantenga proporcionales las distancias entre grupos lejanos, porque entre ellos $p_{ij} \approx 0$ y el coste casi no los ve.
+
+## El problema de aglomeración y el núcleo t
+
+Con SNE simétrico y núcleo gaussiano en el dibujo, $q_{ij} \propto \exp(-\norm{\vb{y}_i - \vb{y}_j}^2)$, los grupos tienden a aplastarse unos contra otros en el centro del dibujo, con menos separación de la que tienen los datos (van der Maaten y Hinton lo muestran con MNIST; en el conjunto pequeño de abajo el efecto es más suave, pero se mide). A este fallo se le llama **problema de aglomeración** (*crowding problem*), y tiene una causa geométrica que ya conoces: la <Ref to="m04.high-dimensional-volume">geometría del volumen en dimensión alta</Ref>.
+
+En una bola de radio $R$ en dimensión $D$, la fracción del volumen que queda a menos de $(1-\varepsilon)R$ del centro es $(1-\varepsilon)^D$. Con $D = 10$ y $\varepsilon = 0.1$, es $0.9^{10} = 0.349$: el 65 % del volumen está en la capa del 10 % más externo. Algo parecido ocurre con las distancias: en la <Ref to="m04.norm-concentration">concentración de la norma</Ref> las distancias entre pares se acumulan alrededor de un valor típico. Mira cómo se acumulan en la figura de la izquierda: para $D = 10$, la mediana de la distancia entre dos puntos uniformes es 1.28 veces el radio de la bola, y en el plano (un disco), unas 0.89 veces. Hay un número enorme de puntos a distancia «moderada» unos de otros, y el plano no tiene sitio para tantos: en $\R^D$ caben $D + 1$ puntos equidistantes (los vértices de un símplex regular) y en $\R^2$, solo 3.
+
+Qué ocurre entonces en el optimizador: para respetar a los vecinos cercanos, los puntos a distancia moderada se ven empujados a una región demasiado pequeña. Cada uno de ellos ejerce una atracción minúscula (su $p_{ij}$ es pequeña), pero son tantos que **la suma** aplasta el centro y no deja hueco entre grupos.
+
+van der Maaten y Hinton (2008) lo resuelven cambiando el núcleo del **dibujo**, no el de los datos.
+
+<Definition title="t-SNE">
+Con las probabilidades conjuntas $P$ de arriba, <Concept id="m12.tsne">t-SNE</Concept> usa en el dibujo el núcleo de una distribución t de Student con un grado de libertad (de Cauchy):
+$$
+w_{ij} = \big(1 + \norm{\vb{y}_i - \vb{y}_j}^2\big)^{-1}, \qquad q_{ij} = \frac{w_{ij}}{\sum_{k \neq l} w_{kl}},
+$$
+y minimiza $C(\mat{Y}) = \KL(P\,\|\,Q)$ sobre $\mat{Y} \in \R^{n \times 2}$. En general, un núcleo $w_{ij} = (1 + d_{ij}^2/\nu)^{-(\nu+1)/2}$ con $\nu$ grados de libertad: $\nu = 1$ es t-SNE y $\nu \to \infty$ es el gaussiano de SNE.
+</Definition>
+
+¿Por qué ayuda? Tres propiedades:
+
+1. **Colas pesadas.** Para $d$ grande, $w \approx d^{-2}$ frente a $e^{-d^2/2}$ del gaussiano. En la figura central, a $d = 4$ la similitud es $1/17 = 0.059$ con $\nu = 1$ y $3.4 \cdot 10^{-4}$ con el gaussiano: unas 175 veces más.
+2. **Distancias moderadas, alejadas con poco coste.** Si $p_{ij}$ es pequeña y se exige $q_{ij} \propto p_{ij}$ (lectura par a par), un núcleo gaussiano pide una distancia en el dibujo igual a la de los datos (en unidades de $\sigma$), mientras que el de Cauchy pide $d \approx \sqrt{2\,e^{(d_h^2 - 1)/2} - 1}$, con la constante fijada para que $d_h = \sigma$ caiga en $d = 1$: un par a $3\sigma$ se coloca a 10.4 unidades y uno a $4\sigma$ a 60.1. Las distancias moderadas se **estiran** mucho, y eso libera el centro. (Es una lectura par a par: la solución de verdad depende de todos los pares a la vez. La figura de la derecha la dibuja.)
+3. **Una mezcla de gaussianas.** $\frac{1}{1+d^2} = \int_0^\infty e^{-t}\,e^{-t d^2}\dd t$: el núcleo de Cauchy es una mezcla continua de gaussianas de todos los anchos. Mira un grupo de puntos lejano como un solo punto con una gaussiana ancha, y el dibujo se comporta de forma parecida a todas las escalas a la vez; además, no hay exponenciales que calcular.
+
+<Figure title="Por qué un núcleo de colas pesadas" interactive caption="A la izquierda, la distribución de la distancia entre dos puntos uniformes de la bola unidad en dimensión $D$ (histograma azul, 20 000 pares) y en el plano (discontinuo): al subir $D$ se concentra alrededor de un valor mayor que el del disco, y las medianas son las líneas verticales. En el centro, la similitud de salida del núcleo gaussiano, del de Student con los $\nu$ que elijas y del de Cauchy ($\nu = 1$) frente a la distancia $d$ en 2D (escala vertical logarítmica por defecto: a $d = 6$ hay más de cuatro órdenes de magnitud). A la derecha, la distancia en 2D que pide un par a distancia $d_h$ (en unidades de $\sigma$) si se exige $q \propto p$, normalizada para que $d_h = \sigma$ caiga en $d = 1$ (punto naranja): con el gaussiano es la identidad; con $\nu = 1$ sube de forma explosiva. En el estado inicial, $D = 10$ y $\nu = 1$. Baja $\nu$ a 0.5 y las colas se hacen aún más pesadas; sube $\nu$ a 30 y te acercas al gaussiano.">
+  <CrowdingKernels client:visible />
+</Figure>
+
+Ahora hazlo con una incrustación de verdad. Los dos paneles usan exactamente las mismas $P$ (ocho grupos de 50 puntos en dimensión 10, con las vecindades de los grupos vecinos tocándose), la misma inicialización y las mismas iteraciones: solo cambia el núcleo del dibujo.
+
+<Figure title="Aglomeración en una incrustación real" interactive caption="Ocho grupos gaussianos de 50 puntos en dimensión 10 (centros a unas 6 unidades, $\sigma = 1$ por coordenada), perplejidad 30, inicialización aleatoria idéntica, exageración 12 durante 100 iteraciones y 600 iteraciones en total (tasa 200; 100 con el núcleo gaussiano y con $\nu = 20$). Izquierda: núcleo gaussiano (SNE simétrico). Derecha: núcleo de Student con los $\nu$ que elijas (por defecto, 1: t-SNE). Bajo cada panel: la KL final, la fracción de los 10 vecinos de cada punto en 10D que siguen siendo sus 10 vecinos en 2D y la separación (distancia del centro de cada grupo al del grupo más cercano, entre su radio RMS, promediada). En el estado inicial, el gaussiano da KL 0.65, 0.43 de vecinos conservados y separación 3.3; t-SNE, KL 0.54, 0.54 y una separación de unas 4.6 (la última cifra puede variar en una décima según el navegador). Con $\nu = 0.5$ la separación sube a unas 6.">
+  <CrowdingEmbedding client:visible />
+</Figure>
+
+El resultado se lee en las tres cifras: frente al núcleo gaussiano, el de Cauchy da una KL **final** menor (0.54 frente a 0.65: con colas pesadas hay una $Q$ que se parece más a $P$), conserva más vecinos (0.54 frente a 0.43) y separa más los grupos (4.6 frente a 3.3). Recorre los $\nu$ y verás que no todo es monótono: con $\nu = 2$ la KL es incluso algo menor (0.53) y con $\nu = 0.5$ algo mayor (0.55), mientras que la separación sigue creciendo al bajar $\nu$ (3.4 con $\nu = 5$, 3.8 con 2, 6 con 0.5). Separar más no es ajustar mejor $P$: es una elección de qué deformación aceptar. Kobak y coautores (2019) usan justamente $\nu < 1$ para revelar subestructura que $\nu = 1$ deja pegada.
+
+## El gradiente como un sistema de fuerzas
+
+La razón de que t-SNE se optimice bien es que su <Concept id="m12.tsne-gradient">gradiente</Concept> tiene una forma limpia.
+
+<Theorem title="Gradiente de t-SNE">
+Con $w_{ij} = (1 + \norm{\vb{y}_i - \vb{y}_j}^2)^{-1}$, $q_{ij} = w_{ij}/Z$ y $Z = \sum_{k\neq l} w_{kl}$, la derivada del coste $C = \KL(P\,\|\,Q)$ respecto del punto $\vb{y}_i$ es
+$$
+\pd{C}{\vb{y}_i} = 4\sum_{j \neq i}\,(p_{ij} - q_{ij})\,w_{ij}\,(\vb{y}_i - \vb{y}_j) .
+$$
+</Theorem>
+
+<Proof>
+Como $\sum_{kl}p_{kl} = 1$ y $\log q_{kl} = \log w_{kl} - \log Z$, $C = \sum p_{kl}\log p_{kl} - \sum_{kl}p_{kl}\log w_{kl} + \log Z$. Solo los términos que dependen de $\vb{y}_i$ aportan. Sea $d_{kl}^2 = \norm{\vb{y}_k - \vb{y}_l}^2$: $\pd{d_{kl}^2}{\vb{y}_i} = 2(\vb{y}_k - \vb{y}_l)(\delta_{ki} - \delta_{li})$, es decir, solo los pares con $i$ contribuyen, con signo opuesto según $i$ sea el primero o el segundo índice. Como $w = (1 + d^2)^{-1}$, $\pd{\log w}{d^2} = -w$ y $\pd{w}{d^2} = -w^2$.
+
+*Término de los datos.* $-\sum_{kl}p_{kl}\,\pd{\log w_{kl}}{\vb{y}_i} = \sum_{kl}p_{kl}w_{kl}\,2(\vb{y}_k - \vb{y}_l)(\delta_{ki} - \delta_{li})$. Los pares $(i, j)$ y $(j, i)$ dan el mismo valor por simetría de $P$ y de $w$, así que el término es $4\sum_j p_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)$.
+
+*Término de la normalización.* $\pd{\log Z}{\vb{y}_i} = \frac{1}{Z}\sum_{kl}\pd{w_{kl}}{d^2}\,\pd{d_{kl}^2}{\vb{y}_i} = -\frac{4}{Z}\sum_j w_{ij}^2(\vb{y}_i - \vb{y}_j) = -4\sum_j q_{ij}\,w_{ij}(\vb{y}_i - \vb{y}_j)$, porque $w_{ij}^2/Z = q_{ij}w_{ij}$.
+
+Al sumar los dos términos sale la fórmula. $\square$
+</Proof>
+
+La derivación del ejercicio de demostración guiada de abajo es esta misma, paso a paso. Hay una lectura mecánica inmediata:
+
+$$
+\pd{C}{\vb{y}_i} = \underbrace{4\sum_j p_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)}_{\text{atracción hacia los vecinos de los datos}}
+\;-\;
+\underbrace{4\sum_j q_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)}_{\text{repulsión de todos los puntos}} .
+$$
+
+El descenso de gradiente mueve $\vb{y}_i$ en la dirección $-\pd{C}{\vb{y}_i}$: **hacia** $\vb{y}_j$ con un muelle de rigidez $4p_{ij}w_{ij}$ (atracción: solo los vecinos de los datos, que son pocos) y **lejos** de $\vb{y}_j$ con una fuerza $4q_{ij}w_{ij}$ (repulsión: todos los pares). El factor $w_{ij}$ (el $(1 + d^2)^{-1}$) hace que ambas fuerzas se apaguen con la distancia, y el equilibrio es $p_{ij} = q_{ij}$ pareja a pareja (cuando se puede). Dos propiedades se leen a la vista de la fórmula: la atracción es tan débil como pequeña es $p_{ij}$, y la repulsión de un par muy lejano decae como $d^{-3}$ (porque $q \propto d^{-2}$ y $w \propto d^{-2}$, y el vector $\vb{y}_i - \vb{y}_j$ lleva un $d$), así que los grupos lejanos se ven como una masa puntual, la idea que explota Barnes-Hut más adelante.
+
+La figura te deja ver las dos fuerzas sobre cada uno de 250 dígitos mientras se optimiza.
+
+<Figure title="Atracción y repulsión en directo" interactive caption="250 dígitos de 8×8 (25 por clase), perplejidad 30, inicialización aleatoria con desviación típica $10^{-4}$. Las flechas azules son la fuerza de atracción sobre cada punto y las rojas la de repulsión (el opuesto de cada término del gradiente, a la misma escala: el percentil 90 de las normas mide 20 píxeles). Ejecuta, da pasos de uno en uno o repite desde la iteración 0 con «Desde la iteración 0»: durante la exageración temprana la atracción domina y la nube se contrae muy por debajo de su escala inicial (el dibujo se reescala solo, así que la verás del mismo tamaño); al terminar (iteración 250), los grupos se expanden y la repulsión recupera su peso. Pulsa un punto para ver su dígito y sus 8 vecinos con mayor $p_{ij}$. Prueba a subir $\eta$ a 200 con la exageración activa, y también a quitarla. Las lecturas son medidas sobre la geometría actual: KL sin exageración, pureza de clase de los 5 vecinos más próximos en 2D y fuerzas medias.">
+  <TsneForces client:visible />
+</Figure>
+
+Dos cosas que verás: (1) en el equilibrio las fuerzas medias de atracción y repulsión **casi se cancelan** (la fuerza neta es mucho menor que cada una), no porque valgan cero, sino porque se equilibran punto a punto; (2) los dígitos del mismo grupo se atraen entre sí a través de muchos vecinos y se repelen de los demás, y eso produce las islas.
+
+## Optimización: lo que hay que saber para que funcione
+
+El coste $C$ no es convexo, y t-SNE se minimiza con descenso de gradiente con **momento** y ganancias por coordenada. Es la receta de van der Maaten y Hinton, que reproducen sus implementaciones y la de scikit-learn:
+
+<Concept id="m12.tsne-optimization">Optimización de t-SNE</Concept>: dado $\mat{Y}^{(0)}$, repite
+$$
+\mat{V}^{(t+1)} = \mu_t\,\mat{V}^{(t)} - \eta\,\mat{G}^{(t)} \odot \nabla C\big(\mat{Y}^{(t)}\big),
+\qquad
+\mat{Y}^{(t+1)} = \mat{Y}^{(t)} + \mat{V}^{(t+1)},
+$$
+con $\mat{V}^{(0)} = \mat{0}$ y $\mat{G}$ una ganancia por coordenada que sube en $0.2$ si el gradiente y la velocidad tienen distinto signo (la velocidad ya apunta cuesta abajo y la dirección se mantiene: conviene acelerar) y se multiplica por $0.8$ si coinciden (el último paso cruzó el fondo del valle y ahora el gradiente empuja hacia atrás: conviene frenar), sin bajar de $0.01$ (el esquema *delta-bar-delta* de Jacobs, 1988). El <Ref to="m06.heavy-ball-momentum">momento</Ref> es $\mu = 0.5$ en las primeras 250 iteraciones y $0.8$ después, y se suele iterar 1000 veces.
+
+Los ingredientes que cambian el resultado:
+
+- **Inicialización.** Se parte de puntos muy juntos para que la fase inicial sea suave. El artículo original muestrea $\mat{Y}^{(0)} \sim \mathcal{N}(0, 10^{-4}\mat{I})$ (desviación típica $10^{-2}$); scikit-learn y esta lección usan desviación típica $10^{-4}$: aleatoria, $\mathcal{N}(0, 10^{-8}\mat{I})$, o con las dos primeras componentes del PCA reescaladas a esa escala (la opción por defecto de scikit-learn). El efecto de esta elección sobre la estructura global es grande y está medido: Kobak y Linderman (2021) muestran que buena parte de la ventaja de UMAP sobre t-SNE en conservar la estructura global se debe a que sus experimentos comparaban UMAP con inicialización informativa y t-SNE con aleatoria, y que t-SNE con inicialización por PCA se comporta de forma comparable. Lo medirás en el laboratorio 2.
+- **Exageración temprana.** Durante las primeras iteraciones se multiplican todas las $p_{ij}$ **del gradiente** por un factor $\alpha$ (12 en la práctica actual, durante 250 iteraciones; el artículo original usaba 4 durante 50): el término de atracción pasa a $4\alpha\sum_j p_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)$ y el de repulsión no cambia. Ojo: no es lo mismo que sustituir $P$ por $\alpha P$ dentro de la KL, porque entonces el coeficiente de $\log Z$ sería $\alpha$ y la repulsión también se multiplicaría por $\alpha$ (el gradiente entero se escalaría y no cambiaría nada salvo el tamaño del paso). La atracción domina la dinámica y los puntos de un mismo grupo colapsan juntos antes de que la repulsión los separe, así que los grupos tienen espacio libre para moverse unos respecto de otros. Linderman y Steinerberger (2019) analizan de forma rigurosa esta fase y obtienen, bajo hipótesis de datos bien agrupados, criterios para elegir $\alpha$ y el paso.
+- **Tasa de aprendizaje.** Una $\eta$ demasiado pequeña deja la optimización a medias; una demasiado grande, la desestabiliza. Kobak y Berens (2019) recomiendan $\eta = n/\alpha$ (es decir, $n/12$) para que el producto $\alpha\eta$ no se desborde, y scikit-learn usa por defecto $\max(n/(4\alpha), 50)$.
+
+La relación entre $\eta$ y $\alpha$ no es un detalle: la exageración multiplica el gradiente de atracción por $\alpha$, y el paso efectivo con $\alpha\eta$ demasiado grande **sobrepasa** el equilibrio de los muelles. Puedes ver el efecto en la figura de arriba (pulsa «Desde la iteración 0», sube $\eta$ a 200 con $\alpha = 12$ y ejecuta: durante las 250 iteraciones de exageración los 250 dígitos no se agrupan) y medirlo con el laboratorio.
+
+### Laboratorio: t-SNE exacto desde cero
+
+La celda completa el algoritmo: gradiente vectorizado (una sola matriz $\mat{M}$ con $M_{ij} = (\alpha p_{ij} - q_{ij})w_{ij}$ y $\nabla_i = 4\sum_j M_{ij}(\vb{y}_i - \vb{y}_j) = 4\big(\sum_j M_{ij}\big)\vb{y}_i - 4\sum_j M_{ij}\vb{y}_j$), momento, ganancias, exageración temprana e inicialización por PCA. Antes de usarlo comprueba el gradiente contra diferencias finitas: es la prueba más barata de que la derivación es correcta.
+
+```python run title="t-SNE exacto desde cero y comprobación del gradiente"
+import time
+from sklearn.manifold import trustworthiness
+
+def tsne_grad(P, Y, exag=1.0):
+    """Gradiente de t-SNE (núcleo de Cauchy) con la atracción multiplicada por exag, y la matriz Q.
+    Con exag = 1 es el gradiente de KL(P || Q); con exag > 1 solo cambia el término de P."""
+    W = 1.0 / (1.0 + sq_dists(Y))
+    np.fill_diagonal(W, 0.0)
+    Q = W / W.sum()
+    M = (exag * P - Q) * W                          # (e p_ij - q_ij) (1 + d²)⁻¹
+    grad = 4.0 * (M.sum(1)[:, None] * Y - M @ Y)    # 4 Σ_j M_ij (y_i - y_j)
+    return grad, Q
+
+def kl_divergence(P, Q):
+    m = P > 0
+    return float((P[m] * np.log(P[m] / Q[m])).sum())
+
+def pca_init(X, scale=1e-4):
+    Xc = X - X.mean(0)
+    _, _, Vt = np.linalg.svd(Xc, full_matrices=False)
+    Y = Xc @ Vt[:2].T
+    return Y / Y[:, 0].std() * scale                # PC1 con desviación típica 1e-4
+
+def tsne(X, perplexity=30.0, n_iter=500, lr=200.0, exag=12.0, exag_iter=250, init="pca", seed=0, P=None, record=()):
+    n = len(X)
+    if P is None:
+        P, _ = joint_probabilities(X, perplexity)
+    rs = np.random.RandomState(seed)
+    Y = pca_init(X) if init == "pca" else 1e-4 * rs.randn(n, 2)
+    V, ganancia, fotos = np.zeros_like(Y), np.ones_like(Y), {}
+    for t in range(n_iter):
+        temprano = t < exag_iter
+        grad, Q = tsne_grad(P, Y, exag if temprano else 1.0)
+        ganancia = np.where(np.sign(grad) != np.sign(V), ganancia + 0.2, ganancia * 0.8).clip(0.01)
+        V = (0.5 if temprano else 0.8) * V - lr * ganancia * grad
+        Y = Y + V
+        Y -= Y.mean(0)
+        if t + 1 in record:
+            fotos[t + 1] = Y.copy()
+    _, Q = tsne_grad(P, Y)
+    return Y, kl_divergence(P, Q), fotos
+
+# 1. el gradiente analítico frente a diferencias finitas centradas
+rs = np.random.RandomState(1)
+Yc = rs.randn(len(X), 2)
+g, _ = tsne_grad(P, Yc)
+coste = lambda Y: kl_divergence(P, tsne_grad(P, Y)[1])
+i, k, h = 7, 1, 1e-5
+Yp, Ym = Yc.copy(), Yc.copy()
+Yp[i, k] += h
+Ym[i, k] -= h
+print(f"gradiente analítico {g[i, k]:.9f}, diferencias finitas {(coste(Yp) - coste(Ym)) / (2 * h):.9f}")
+
+# 2. t-SNE completo: tasa n/12, 500 iteraciones, 250 con exageración 12
+t0 = time.time()
+Y_mio, kl_mio, _ = tsne(X, P=P, n_iter=500, lr=21, exag_iter=250)
+print(f"KL(P||Q) final = {kl_mio:.4f} en {time.time() - t0:.1f} s")
+print(f"confiabilidad(10) = {trustworthiness(X, Y_mio, n_neighbors=10):.3f}   pureza de los 5 vecinos = {purity(Y_mio, y):.3f}")
+```
+
+El gradiente analítico coincide con las diferencias finitas en todas las cifras mostradas, y el t-SNE de 20 líneas separa los dígitos tan bien como el de scikit-learn (lo comprobarás en el laboratorio 2). Falta lo que cuesta ver con la geometría final: **cómo llega ahí**. Las dos celdas siguientes repiten la optimización con $\eta = 200$ (el valor clásico de las implementaciones antiguas) y con $\eta = n/12 \approx 21$, con la exageración 12 de siempre, y mide la pureza de los 5 vecinos tras 100, 250 y 500 iteraciones. Después, con la misma configuración sin exageración.
+
+```python run title="La tasa de aprendizaje y la exageración no son independientes (con exageración)"
+P, _ = joint_probabilities(X, 30)
+
+def tasas(exag):
+    for lr in (200, 21):
+        _, kl_final, fotos = tsne(X, P=P, n_iter=500, lr=lr, exag=exag, exag_iter=250, init="random", seed=0, record=(100, 250, 500))
+        pur = ", ".join(f"{t}: {purity(Y, y):.2f}" for t, Y in fotos.items())
+        print(f"exageración {exag:4.1f}, tasa {lr:3d} -> pureza a las {pur}; escala a las 250: {fotos[250].std():.1e}; KL final {kl_final:.3f}")
+
+tasas(12.0)
+```
+
+```python run title="La tasa de aprendizaje y la exageración no son independientes (sin exageración)"
+tasas(1.0)
+```
+
+Es una medida honesta de lo que pasa en un conjunto pequeño y fácil como este: sin exageración todo converge (pureza 0.97 o 0.98 ya a las 100 iteraciones), así que aquí la exageración **no es necesaria**; con $\eta = 21$ solo rebaja un poco la KL final (0.233 frente a 0.242). Su efecto beneficioso se documenta en conjuntos grandes (Linderman y Steinerberger, 2019; Kobak y Berens, 2019), no en 250 dígitos. Lo que sí muestra la celda es el riesgo: con $\alpha = 12$ y $\eta = 200$, a las 100 y a las 250 iteraciones la pureza está en el nivel del azar (0.10 y 0.11; con 10 clases, un vecino al azar comparte clase el 10 % de las veces), y a las 500 ha recuperado la pureza (0.96) pero con una KL final casi el doble (0.427 frente a 0.233). Con $\eta = n/12$ la agrupación ya es visible a las 100 iteraciones (0.70). Mira también la columna de escala: con $\alpha = 12$ y $\eta = 21$ la nube, que empezó con desviación típica $10^{-4}$, se **contrae** durante la exageración hasta unas $10^{-7}$ mientras sus grupos se ordenan (la atracción exagerada domina sobre la repulsión), y solo se despliega cuando la exageración termina; con $\eta = 200$, en cambio, salta a una desviación típica de unas 2 unidades y se queda ahí agitándose sin agruparse: cada paso mueve los puntos una distancia comparable al tamaño de la nube entera. Y a perplejidades bajas, donde el paisaje tiene más mínimos locales, la exageración sí ayuda: las dos celdas siguientes comparan la KL final con y sin exageración con perplejidad 5 y tres semillas de inicialización.
+
+```python run title="Exageración y perplejidad baja (con exageración)"
+P5, _ = joint_probabilities(X, 5)
+
+def kl_semillas(exag):
+    kls = [tsne(X, P=P5, n_iter=600, lr=21, exag=exag, init="random", seed=s)[1] for s in range(3)]
+    print(f"perplejidad 5, exageración {exag:4.1f}: KL final por semilla = {', '.join(f'{k:.3f}' for k in kls)}  (media {np.mean(kls):.3f})")
+
+kl_semillas(12.0)
+```
+
+```python run title="Exageración y perplejidad baja (sin exageración)"
+kl_semillas(1.0)
+```
+
+Con exageración la KL final es menor en las tres semillas (media 0.375 frente a 0.394). La diferencia es pequeña pero consistente (no te la tomes como una ley: son tres ejecuciones sobre 250 puntos). Es coherente con la idea de que la exageración ayuda a esquivar mínimos pobres, pero no es una demostración.
+
+## Escala: Barnes-Hut, interpolación y FFT
+
+El t-SNE exacto cuesta $\bigO(n^2)$ por iteración: $Q$ es densa y cada par entra en el gradiente. A $n = 10^4$ son $10^8$ pares por iteración. Para llegar a cientos de miles de puntos se aprovecha la estructura del gradiente:
+
+- **La atracción es dispersa.** $p_{ij}$ es prácticamente cero salvo para unos $3u$ vecinos de cada punto ($u$ la perplejidad); las implementaciones por árboles (van der Maaten, 2014, y scikit-learn) calculan $P$ solo con los $\lfloor 3u \rfloor$ vecinos más próximos, con cota de coste $\bigO(un)$.
+- **La repulsión es densa, pero suave.** $q_{ij}w_{ij}$ varía poco para puntos lejanos, y se puede **agrupar**. Barnes-Hut (1986, de la simulación de cuerpos) mete los puntos en un cuadrárbol; para $\vb{y}_i$, una celda de tamaño $r$ cuyo centro de masa está a distancia $d$ se sustituye por un solo punto con el peso de todos los puntos de la celda si $r/d < \theta$ (como tamaño, scikit-learn y la figura de abajo usan el lado de la celda; otras implementaciones, la mitad del lado o la diagonal, lo que solo cambia la escala de $\theta$). Con $\theta = 0$ es exacto y con $\theta$ mayor hay menos interacciones y más error. van der Maaten (2014) obtiene así un coste $\bigO(n\log n)$ y llega a conjuntos de millones de objetos; scikit-learn usa $\theta = 0.5$ por omisión.
+- **FIt-SNE** (Linderman, Rachh, Hoskins, Steinerberger y Kluger, 2017; publicado en 2019) cambia el árbol por una **interpolación polinómica a trozos** de la función del núcleo sobre una malla equiespaciada y calcula la convolución resultante con la **transformada rápida de Fourier**. El cuello de botella del gradiente es justamente esa convolución del núcleo $(1 + d^2)^{-1}$ con la densidad de puntos. El mismo trabajo introduce la *late exaggeration* (una exageración suave al final) para aclarar los grupos, e incorpora una búsqueda de vecinos aproximados multihilo para $P$ y un PCA aleatorizado fuera de memoria.
+
+Pruébalo con la incrustación real de los 250 dígitos: elige un punto, mueve $\theta$ y mira las cajas que se usan.
+
+<Figure title="Barnes-Hut en acción" interactive caption="La incrustación de t-SNE de los 250 dígitos (colores = clase), calculada con el mismo algoritmo y la misma configuración que el laboratorio (perplejidad 30, inicialización por PCA, $\eta = 21$, 1000 iteraciones) por el motor de los interactivos. Para el punto elegido (naranja; pulsa otro), las cajas rosas son celdas del cuadrárbol que se sustituyen por su centro de masa (punto rosa) y los círculos naranjas son puntos que se suman uno a uno. Al subir $\theta$ se usan celdas más grandes. A la derecha, las interacciones medias por punto y el error relativo medio de la fuerza repulsiva $F_i = \sum_j w_{ij}^2(\vb{y}_i - \vb{y}_j)$ frente a $\theta$ (sobre los 250 puntos). En el estado inicial, $\theta = 0.5$: unas 41 interacciones en lugar de 249 con un error medio del 1.2 %. Con $\theta = 1$ son 20 y el 7.7 %; con $\theta = 1.5$, 14 y el 19.6 %.">
+  <BarnesHut client:visible />
+</Figure>
+
+El ahorro crece con $n$ porque el número de celdas necesarias crece como $\log n$, no como $n$. Con 250 puntos el ahorro es ya de 6 veces a $\theta = 0.5$; con $10^5$ puntos es de órdenes de magnitud.
+
+## Qué se puede leer en un gráfico de t-SNE
+
+Con todo lo anterior, lo que dice un gráfico se deduce. Recuerda lo que **optimiza** el algoritmo: respetar las probabilidades de vecindad $p_{ij}$, que dependen de cada $\sigma_i$ calibrado con la perplejidad. Cada $\sigma_i$ se adapta a la densidad local, de modo que **la densidad y el tamaño de un grupo no se transmiten**: un grupo muy disperso y otro muy compacto reciben el mismo número de vecinos efectivos y ocupan áreas parecidas. Y entre grupos lejanos $p_{ij} \approx 0$, así que nada fija las distancias entre ellos.
+
+La figura siguiente es un banco de pruebas: tres grupos de tamaños y densidades muy distintos en el plano, con la perplejidad que elijas. Compara el dibujo con los datos y mira las lecturas.
+
+<Figure title="Qué conserva t-SNE" interactive caption="Tres grupos gaussianos en el plano (170, 150 y 110 puntos con $\sigma = 1.3, 0.22$ y $0.55$), a la izquierda, y el resultado de t-SNE ejecutado en tu navegador (500 iteraciones, inicialización aleatoria, tasa 100, exageración 12 durante 100 iteraciones) a la derecha. La tabla da los radios RMS de cada grupo y las distancias entre pares de centros, divididos por su media para que sean comparables aunque t-SNE no conserve la escala. En el estado inicial (perplejidad 30), el grupo denso B, que en los datos es unas 5 veces más estrecho que el difuso A, ocupa una superficie parecida, y las distancias entre grupos son casi iguales aunque en los datos no lo son. Cambia la perplejidad: con valores muy bajos los grupos se fragmentan. Entre 2 y 100 (con dos semillas), el radio relativo de B no baja de 0.82, frente al 0.35 de los datos. Prueba otra semilla: la posición de cada grupo cambia, el tamaño relativo casi no.">
+  <PerplexityExplorer client:visible />
+</Figure>
+
+Ahora el ejercicio más útil de toda la lección: predecir antes de ver. Tres casos que se han publicado muchas veces como «errores de lectura» (Wattenberg, Viégas y Johnson, 2016): ruido, tamaños y distancias. Elige tu predicción antes de que se ejecute.
+
+<Figure title="Antes de ver, predice" interactive caption="Tres casos sintéticos en dimensión 10 o 20. Elige una opción y se ejecuta t-SNE (500 iteraciones, inicialización aleatoria idéntica en todos). A la izquierda, dos de las coordenadas de los datos (las otras son ruido isótropo de la misma escala, así que se ve la geometría real); a la derecha, el resultado. Debajo, lecturas medidas sobre la ejecución: grupos con al menos 5 puntos en el ruido (por conectividad), cociente de radios de dos grupos de tamaños 5 a 1, y las distancias entre tres grupos dispuestos en una recta (a 0, 8 y 24). Después puedes cambiar la perplejidad. Los resultados están comentados después de la figura: predice antes de leerlos.">
+  <Misreadings client:visible />
+</Figure>
+
+Lo que deberías haber visto. En el caso del ruido, con perplejidad 2 el dibujo muestra unos 20 grupos de al menos 5 puntos que no existen (de 18 a 21 según la semilla de inicialización), con perplejidad 5 unos 14, y con 30, uno. En el de los tamaños, el cociente 4.92 de los datos pasa a 1.00 con perplejidad 30. En el de las distancias, con perplejidad 30 los tres centros quedan casi equidistantes (cocientes entre 0.9 y 1.1, frente a 0.50 : 1.00 : 1.50 en los datos; las centésimas pueden variar según el navegador); con 100 pasan a 0.41 : 1.25 : 1.33 y la geometría global empieza a reaparecer, porque cada punto ya tiene vecinos efectivos en los otros grupos.
+
+De esos casos y de lo que ya sabes se deduce una guía de lectura:
+
+- **Las vecindades locales sí son informativas**, con matices: los puntos pegados en el dibujo suelen ser vecinos en los datos, pero hay falsos vecinos (la asimetría de la KL los tolera) y vecinos reales que quedan lejos.
+- **Los tamaños de los grupos no significan nada**: la calibración por perplejidad iguala la densidad aparente.
+- **Las distancias entre grupos tampoco**: entre ellos casi no hay fuerzas que las mantengan, y los grupos pueden aparecer más cerca o más lejos, o en otra disposición, según la inicialización y la perplejidad.
+- **Un solo valor de perplejidad no basta.** Un grupo que solo aparece a perplejidad baja puede ser ruido; uno que persiste al variar la perplejidad, la semilla y la inicialización merece investigación. Con perplejidades pequeñas, el ruido forma grupos que no existen.
+- **La inicialización importa para la estructura global.** Con inicialización por PCA, el dibujo conserva mejor la disposición global y no depende de la semilla (Kobak y Berens, 2019; Kobak y Linderman, 2021).
+- **No agrupes sobre la salida y valides con la misma imagen.** Cualquier partición del plano parece razonable vista sobre el plano, y a perplejidad baja el algoritmo además fabrica separación; la celda de abajo lo mide con ruido.
+- **Reduce antes con PCA** si $D$ es de miles: es más rápido (las distancias dominan el coste de $P$) y reduce el ruido; lo habitual es proyectar a 30 a 50 componentes.
+
+### Laboratorio: t-SNE de referencia y medidas de preservación
+
+Primero, la comparación con la implementación de referencia. La KL de scikit-learn se calcula con **sus** $P$ (aproximadas con vecinos), así que para comparar de forma justa evaluamos las dos incrustaciones con la **misma** $P$ de arriba.
+
+```python run title="Mi t-SNE frente a scikit-learn con la misma P (1 de 2: scikit-learn)"
+kl_en = lambda Y: kl_divergence(P, tsne_grad(P, Y)[1])
+
+def compara(nombre, Y):
+    print(f"{nombre:24s} KL con mi P = {kl_en(Y):.4f}   confiabilidad(10) = {trustworthiness(X, Y, n_neighbors=10):.3f}   pureza(5) = {purity(Y, y):.3f}")
+
+Y_sk = TSNE(2, perplexity=30, init="pca", random_state=0).fit_transform(X)
+compara("scikit-learn", Y_sk)
+```
+
+```python run title="Mi t-SNE frente a scikit-learn con la misma P (2 de 2: el tuyo)"
+Y_mio, kl_mio, _ = tsne(X, P=P, n_iter=1000, lr=21)
+compara("mío (1000 iteraciones)", Y_mio)
+```
+
+Las dos incrustaciones tienen una KL casi idéntica (0.216 y 0.218) y la misma calidad de vecindad: el algoritmo de 20 líneas llega al mismo sitio que la implementación de referencia con aproximaciones. Ahora las medidas de preservación frente a la perplejidad, la inicialización y la semilla. Medimos cuatro cosas: la confiabilidad con 10 vecinos (local: castiga los falsos vecinos del dibujo), la preservación de los 10 vecinos (la fracción de los 10 vecinos de cada punto en los datos que siguen entre sus 10 vecinos en el dibujo: castiga los vecinos perdidos), la correlación de Spearman entre las **distancias entre los centros de las 10 clases** en los datos y en el dibujo (estructura global entre grupos) y la misma correlación sobre **todos** los pares de puntos.
+
+```python run title="Efecto de la perplejidad"
+from scipy.stats import spearmanr
+from scipy.spatial.distance import pdist
+
+centros = lambda Z: np.array([Z[y == c].mean(0) for c in range(10)])
+d_cent = pdist(centros(X))
+d_todos = pdist(X)
+
+def knn(Z, k=10):
+    D = sq_dists(Z)
+    np.fill_diagonal(D, np.inf)
+    return np.argsort(D, axis=1)[:, :k]
+
+knn_X = knn(X)
+
+def vecinos_conservados(Y, k=10):
+    """Fracción media de los k vecinos de cada punto en los datos que siguen entre sus k vecinos en el dibujo."""
+    kY = knn(Y, k)
+    return np.mean([len(set(a) & set(b)) / k for a, b in zip(knn_X, kY)])
+
+def medidas(Y):
+    return (trustworthiness(X, Y, n_neighbors=10), vecinos_conservados(Y),
+            spearmanr(d_cent, pdist(centros(Y)))[0], spearmanr(d_todos, pdist(Y))[0])
+
+cab = "confiab.(10)  vecinos(10)  rho(centros)  rho(pares)"
+
+def fila_perplejidad(u):
+    Y = TSNE(2, perplexity=u, init="pca", random_state=0).fit_transform(X)
+    print(f"{u:11d}  " + "  ".join(f"{v:10.3f}" for v in medidas(Y)))
+
+print(f"perplejidad  {cab}")
+fila_perplejidad(5)
+```
+
+```python run title="Efecto de la perplejidad (30)"
+fila_perplejidad(30)
+```
+
+```python run title="Efecto de la perplejidad (80)"
+fila_perplejidad(80)
+```
+
+```python run title="Efecto de la inicialización y de la semilla"
+def fila_semilla(s):
+    Y = TSNE(2, perplexity=30, init="random", random_state=s).fit_transform(X)
+    print(f"{'random':14s}  {s:7d}  " + "  ".join(f"{v:10.3f}" for v in medidas(Y)))
+
+print(f"inicialización  semilla  {cab}")
+m = medidas(Y_sk)                 # el t-SNE de perplejidad 30 con inicialización por PCA de más arriba
+print(f"{'pca':14s}  {'0':>7s}  " + "  ".join(f"{v:10.3f}" for v in m))
+fila_semilla(0)
+```
+
+```python run title="Efecto de la semilla (1)"
+fila_semilla(1)
+```
+
+```python run title="Efecto de la semilla (2)"
+fila_semilla(2)
+```
+
+La confiabilidad local casi no cambia con la configuración (0.990 a 0.994 en todas las filas): t-SNE hace bien lo que optimiza. La preservación de los 10 vecinos es más exigente (un 80 % con perplejidad 30) y sí distingue algo: con perplejidad 5 baja al 74 %, porque cada punto solo se compromete con unos 5 vecinos efectivos y los demás de sus 10 vecinos reales pueden quedar en otra isla; la inicialización y la semilla apenas la mueven (0.800 a 0.806). Lo que cambia es la estructura global. Con perplejidad 5, la correlación entre las distancias de los centros de clase baja a 0.368, frente a 0.755 con 30 y 0.703 con 80. Con inicialización por PCA la correlación de centros es 0.755 y, al ser la inicialización determinista, no depende de la semilla; con inicialización aleatoria es 0.542, 0.697 y 0.642 según la semilla: peor en media y variable. Es una medida pequeña (250 puntos, 10 clases) y apunta en la misma dirección que lo que mostraron Kobak y Linderman (2021) a una escala mayor.
+
+Y la última celda, el error de método más tentador: agrupar sobre la salida y validar con la misma imagen. Con 300 puntos de ruido gaussiano en dimensión 30 (no hay ningún grupo), la celda hace un k-means con 6 grupos sobre cada dibujo y mide la silueta de esa partición en el dibujo y en los datos. Como control, el mismo procedimiento sobre la proyección de PCA de la nube.
+
+```python run title="Agrupar sobre t-SNE: ruido que parece estructura"
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+ruido = np.random.RandomState(0).randn(300, 30)
+
+def silueta(nombre, Z):
+    g = KMeans(6, n_init=5, random_state=0).fit_predict(Z)
+    print(f"{nombre:22s} silueta de k-means(6): en el dibujo {silhouette_score(Z, g):.3f}, en los datos {silhouette_score(ruido, g):.3f}")
+
+silueta("PCA (control)", PCA(2).fit_transform(ruido))
+silueta("t-SNE, perplejidad 2", TSNE(2, perplexity=2, init="pca", random_state=0).fit_transform(ruido))
+```
+
+```python run title="Agrupar sobre t-SNE: ruido que parece estructura (perplejidad 30)"
+silueta("t-SNE, perplejidad 30", TSNE(2, perplexity=30, init="pca", random_state=0).fit_transform(ruido))
+```
+
+En los datos la silueta es cero en todos los casos: la partición no separa nada. En el dibujo sale positiva siempre, y la fila de control explica por qué no significa nada: k-means corta cualquier mancha 2D en trozos compactos, y la silueta de esos trozos ya vale 0.32 en la proyección de PCA, sin ningún hueco (en la escala clásica de Kaufman y Rousseeuw, de 0.26 a 0.50 es una estructura «débil que puede ser artificial»). t-SNE añade lo suyo al bajar la perplejidad: 0.33 con 30 y 0.41 con 2, porque fabrica las islas de ruido que viste en la galería. Validar un agrupamiento con la misma imagen sobre la que se ha hecho es circular. Para afirmar que hay grupos, valida en el espacio original (o con otra técnica y con datos separados).
+
+## Variantes y lo que viene
+
+Hay tres líneas de trabajo que debes tener localizadas:
+
+- **Colas más pesadas.** Con $\nu < 1$ el efecto de aglomeración se reduce aún más y se revelan subgrupos que $\nu = 1$ deja pegados (Kobak y coautores, 2019); la figura de aglomeración te deja probarlo con $\nu = 0.5$.
+- **Exageración.** Una exageración sostenida o tardía (*late exaggeration*, Linderman y coautores, 2017) condensa los grupos. Tratar el factor de exageración como un mando continuo que pesa la atracción frente a la repulsión es lo que estudian Böhm, Behrens y Kobak (2022) bajo el nombre de **espectro atracción-repulsión**, donde caben t-SNE y otros métodos de incrustación de vecinos.
+- **UMAP.** La lección siguiente, <Ref to="m12-l18">UMAP y el espectro atracción-repulsión</Ref>, construye el algoritmo y lo sitúa en ese mismo espectro, para separar lo que dicen sus fundamentos de lo que realmente optimiza el código.
+
+## Errores típicos
+
+<Warning title="Interpretar tamaños y distancias entre grupos">
+La calibración por perplejidad iguala la densidad aparente y no hay fuerzas que fijen las distancias entre grupos lejanos. Un grupo grande en el dibujo no es más disperso, y dos grupos separados por un hueco enorme no son «más distintos» que dos separados por uno pequeño. Compáralo en el espacio original, con las distancias que importen.
+</Warning>
+
+<Warning title="Concluir que hay grupos a partir de una sola perplejidad">
+Con perplejidades bajas, el ruido gaussiano forma islas, y con valores muy altos se funden grupos reales. Repite con varias perplejidades (por ejemplo 5, 30 y 100), varias semillas y las dos inicializaciones, y quédate con lo que persiste.
+</Warning>
+
+<Warning title="Inicializar al azar y leer la estructura global">
+La disposición relativa de los grupos con inicialización aleatoria depende de la semilla. Si te importa la estructura global, usa la inicialización por PCA (reescalada a desviación típica $10^{-4}$) o de otro método informativo, y no leas distancias entre grupos aunque la uses.
+</Warning>
+
+<Warning title="Agrupar sobre la salida y validar con la misma imagen">
+Un k-means o un DBSCAN sobre el plano de t-SNE encuentra los grupos que el algoritmo ha dibujado, y su silueta en el plano sale positiva incluso en ruido puro (lo has medido arriba: de 0.33 a 0.41, frente a 0 en los datos). Agrupa en el espacio original o en una representación intermedia (PCA, un embedding) y usa t-SNE solo para mirar.
+</Warning>
+
+<Warning title="Aplicarlo a miles de dimensiones sin reducir antes">
+El coste de calcular $P$ crece con $D$ y las distancias se concentran. Reduce antes con PCA a unas decenas de componentes (por ejemplo 50): es mucho más rápido y apenas cambia las vecindades relevantes, porque descarta la parte de ruido de baja varianza.
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="gradiente-tsne" title="Derivar el gradiente de t-SNE" difficulty={3} statement="Sean $P$ simétrica con $\sum_{k\neq l}p_{kl} = 1$, $w_{kl} = (1 + \norm{\vb{y}_k - \vb{y}_l}^2)^{-1}$, $Z = \sum_{a\neq b}w_{ab}$, $q_{kl} = w_{kl}/Z$ y $C = \sum_{k\neq l}p_{kl}\log(p_{kl}/q_{kl})$. Entonces $\pd{C}{\vb{y}_i} = 4\sum_{j\neq i}(p_{ij} - q_{ij})\,w_{ij}\,(\vb{y}_i - \vb{y}_j)$." setup="Usa $d_{kl}^2 = \norm{\vb{y}_k - \vb{y}_l}^2$ y deriva por separado el término de los datos y el de la normalización." steps={[
+  { prompt: String.raw`¿Cómo reescribes $C$ para derivarla?`, options: [String.raw`$C = \sum p\log p - \sum p_{kl}\log w_{kl} - \log Z$, porque $\log q = \log w - \log Z$ y se resta una vez.`, String.raw`$C = \sum p\log p - \sum p_{kl}\log w_{kl} + \log Z$: como $\sum p_{kl} = 1$, el término $\sum_{kl}p_{kl}\log Z$ vale $\log Z$, y el primer sumando es constante respecto de $\mat{Y}$.`, String.raw`$C = -\sum p_{kl}\log w_{kl} + \sum_{kl}q_{kl}\log Z$: hay que derivar el coeficiente $q_{kl}$ de $\log Z$ por separado.`], answer: 1, optionNotes: [String.raw`Signo equivocado: $-\log q = -\log w + \log Z$, y con $\sum p = 1$ el término es $+\log Z$.`, String.raw`Correcto. Es el paso donde se usa que $P$ suma 1: sin eso, $\log Z$ llevaría el coeficiente $\sum p$.`, String.raw`Los pesos de $\log Z$ son $p_{kl}$ (no dependen de $\mat{Y}$), no $q_{kl}$.`] },
+  { prompt: String.raw`¿Cuánto vale $\pd{d_{kl}^2}{\vb{y}_i}$?`, options: [String.raw`$2(\vb{y}_k - \vb{y}_l)(\delta_{ki} - \delta_{li})$: solo contribuyen los pares que contienen a $i$, con signo opuesto según $i$ sea $k$ o $l$.`, String.raw`$2(\vb{y}_k - \vb{y}_l)$ para todos los pares, porque $d^2$ depende de todos los puntos.`, String.raw`$\norm{\vb{y}_i - \vb{y}_j}$ para el par $(i, j)$.`], answer: 0, optionNotes: [String.raw`Correcto: $\pd{}{\vb{y}_k}\norm{\vb{y}_k - \vb{y}_l}^2 = 2(\vb{y}_k - \vb{y}_l)$ y $\pd{}{\vb{y}_l} = -2(\vb{y}_k - \vb{y}_l)$.`, String.raw`Un par $(k, l)$ que no incluye a $i$ no depende de $\vb{y}_i$ y su derivada es cero.`, String.raw`Eso es una distancia, no un gradiente, y además sin el cuadrado.`] },
+  { prompt: String.raw`¿A qué es igual $-\sum_{kl}p_{kl}\,\pd{\log w_{kl}}{\vb{y}_i}$?`, options: [String.raw`$2\sum_j p_{ij}(\vb{y}_i - \vb{y}_j)$, porque $\log w$ es el logaritmo de un núcleo.`, String.raw`$4\sum_j p_{ij}w_{ij}^2(\vb{y}_i - \vb{y}_j)$.`, String.raw`$4\sum_j p_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)$: $\pd{\log w}{d^2} = -w$, y los pares $(i, j)$ y $(j, i)$ aportan lo mismo.`], answer: 2, optionNotes: [String.raw`Eso sería el gradiente con el núcleo gaussiano (para el que $\pd{\log w}{d^2}$ es constante). Con el núcleo de Cauchy sale un factor $w_{ij}$ extra.`, String.raw`Un $w$ de más: $\pd{\log w}{d^2} = -w$ (no $-w^2$; el cuadrado aparece al derivar $w$, no $\log w$).`, String.raw`Correcto: es la atracción, con la rigidez $4p_{ij}w_{ij}$.`] },
+  { prompt: String.raw`¿A qué es igual $\pd{\log Z}{\vb{y}_i}$?`, options: [String.raw`$+4\sum_j q_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)$.`, String.raw`$-4\sum_j q_{ij}w_{ij}(\vb{y}_i - \vb{y}_j)$: $\pd{w}{d^2} = -w^2$ y $w_{ij}^2/Z = q_{ij}w_{ij}$.`, String.raw`$-4\sum_j q_{ij}(\vb{y}_i - \vb{y}_j)$, igual que en SNE.`], answer: 1, optionNotes: [String.raw`El signo es el opuesto: $w$ decrece con la distancia, así que $Z$ también decrece al alejar $\vb{y}_i$ de los demás.`, String.raw`Correcto: es la repulsión (el signo menos hace que, en $-\nabla C$, empuje lejos).`, String.raw`El factor $w_{ij}$ es la huella del núcleo de Cauchy; el gaussiano de SNE no lo tiene.`] },
+  { prompt: String.raw`Al sumar los dos términos, ¿qué papel jugó $\sum_{kl}p_{kl} = 1$?`, options: [String.raw`Que el coeficiente del término $\log Z$ es exactamente 1, de modo que la repulsión sale con el mismo factor 4 que la atracción y el resultado se escribe como $(p_{ij} - q_{ij})$.`, String.raw`Que el gradiente sea cero en el óptimo.`, String.raw`Que $q_{ij} \le p_{ij}$ para todo par.`], answer: 0, optionNotes: [String.raw`Correcto. Con $P$ sin normalizar, la repulsión llevaría un factor $\sum p_{kl}$. Por eso la exageración no se define como «sustituir $P$ por $\alpha P$ en la KL» (eso multiplicaría también la repulsión por $\alpha$), sino multiplicando por $\alpha$ solo el término de atracción del gradiente.`, String.raw`El gradiente se anula en un mínimo local por la propia definición de mínimo, no por la normalización de $P$.`, String.raw`Las dos distribuciones suman 1, así que no pueden cumplir $q_{ij} \le p_{ij}$ para todos los pares salvo que sean iguales.`] }
+]} conclusion="Por tanto, $\pd{C}{\vb{y}_i} = 4\sum_j p_{ij}w_{ij}(\vb{y}_i - \vb{y}_j) - 4\sum_j q_{ij}w_{ij}(\vb{y}_i - \vb{y}_j) = 4\sum_j (p_{ij} - q_{ij})w_{ij}(\vb{y}_i - \vb{y}_j)$: atracción por los vecinos de los datos y repulsión de todos los puntos." />
+
+<NumericExercise id="entropia-uniforme" title="Entropía de una distribución uniforme sobre 30 vecinos" difficulty={1} question="La distribución $p_{j\mid i}$ de un punto es uniforme sobre 30 vecinos y cero sobre el resto. ¿Cuánto vale su entropía $H$ **en bits**? (Y entonces, ¿cuál es su perplejidad?)" answer={4.906890595608519} rtol={1e-4} hints={[String.raw`Para una uniforme sobre $m$ puntos, $H = -\sum_j \tfrac1m\log_2\tfrac1m = \log_2 m$.`, String.raw`La perplejidad es $2^{H}$, así que debe valer 30.`]} solution="$H = \log_2 30 \approx 4.907$ bits, y la perplejidad es $2^{4.907} = 30$: una uniforme sobre $m$ vecinos tiene perplejidad exactamente $m$, y por eso la perplejidad se interpreta como un número efectivo de vecinos." commonMistakes={{ "30": "Esa es la perplejidad, $2^H$, no la entropía.", "3.4011973817": String.raw`$\ln 30$ da la entropía en **nats**; la pregunta es en bits.`, "5": String.raw`$\lceil\log_2 30\rceil = 5$ son los bits de un código de longitud fija; la entropía no se redondea.` }} />
+
+<Quiz id="lectura-valida" title="Qué se puede leer en un gráfico de t-SNE" difficulty={2} question="Tienes un gráfico de t-SNE de unos datos (perplejidad 30, inicialización por PCA). ¿Cuáles de estas lecturas son válidas?" options={[String.raw`Un grupo mucho más ancho en el dibujo que otro es más disperso en los datos.`, String.raw`Dos puntos pegados dentro de una misma isla suelen ser vecinos en los datos, aunque pueda haber falsos vecinos.`, String.raw`Dos islas separadas por un gran hueco son más diferentes entre sí que dos islas separadas por uno pequeño.`, String.raw`Una zona del dibujo con los puntos más apretados es una región más densa de los datos.`, String.raw`Una isla pequeña que persiste al cambiar la perplejidad, la semilla y la inicialización merece investigación como un posible subgrupo; una que solo aparece con perplejidad baja puede ser ruido.`]} answer={[1, 4]} optionNotes={[String.raw`No: la perplejidad fija el número de vecinos efectivos de cada punto y cada $\sigma_i$ se adapta a la densidad local, así que el dibujo iguala los tamaños (viste un cociente 5 a 1 convertido en 1 a 1).`, String.raw`Correcto: la KL premia que los vecinos reales estén cerca. «Suelen» y «puede haber falsos vecinos» importan: la asimetría de la KL tolera acercar puntos que no eran vecinos.`, String.raw`No: entre grupos lejanos $p_{ij} \approx 0$ y casi ninguna fuerza fija esa distancia; viste tres grupos a distancias 8, 16 y 24 entre sí convertidos en un triángulo casi equilátero.`, String.raw`No: es el efecto de los $\sigma_i$ adaptativos. Una zona dispersa de los datos se despliega hasta una densidad parecida a la de una densa.`, String.raw`Correcto: es el criterio de robustez (varias perplejidades, semillas e inicializaciones). Una sola ejecución a perplejidad baja ya puede fabricar islas, como en el ruido.`]} explanation="Resumen: lo que se transmite es la vecindad local; el tamaño, la densidad y las distancias entre grupos no. Y para cualquier afirmación sobre grupos, comprueba que es estable bajo la configuración del algoritmo." />
+
+<NumericExercise id="perplejidad-distribucion" title="Perplejidad de una distribución concreta" difficulty={1} question="Un punto tiene probabilidades de vecindad $p_{j\mid i} = (0.5,\ 0.25,\ 0.125,\ 0.125)$ sobre cuatro vecinos. ¿Cuál es su perplejidad $2^{H}$?" answer={3.363585661014858} rtol={1e-4} hints={[String.raw`$H = 0.5\cdot 1 + 0.25\cdot 2 + 2\cdot 0.125\cdot 3$ bits.`]} solution="$H = 0.5 + 0.5 + 0.75 = 1.75$ bits, así que la perplejidad es $2^{1.75} \approx 3.36$: el punto «ve» unos 3.4 vecinos efectivos aunque tenga 4, porque el primero concentra la mitad de la probabilidad." commonMistakes={{ "4": "Eso sería la perplejidad de una distribución uniforme sobre los cuatro vecinos, $H = 2$ bits.", "1.75": "Esa es la entropía en bits; la perplejidad es $2^{H}$.", "5.7546": String.raw`$e^{1.75}$ mezcla nats con bits: la entropía de 1.75 está en bits, así que la base de la potencia es 2.` }} />
+
+<Quiz id="kl-asimetria" title="Qué error castiga la KL" difficulty={2} question="La KL en t-SNE es $\KL(P\,\|\,Q)$, no $\KL(Q\,\|\,P)$. ¿Qué error de la incrustación se penaliza más?" options={[String.raw`Acercar puntos lejanos y dejarlos tan cerca como vecinos.`, String.raw`Los dos por igual: la KL es una divergencia y mide la diferencia entre $P$ y $Q$ sin sesgo.`, String.raw`Separar a dos puntos que son vecinos cercanos en los datos (con $p_{ij}$ grande y $q_{ij}$ pequeña).`, String.raw`Acercar o alejar puntos que no tienen ningún vecino en común: el término $p_{ij}\log(p_{ij}/q_{ij})$ crece con la distancia.`]} answer={2} optionNotes={[String.raw`Es el error que más tolera: con $p_{ij}\approx 0$ el término vale casi cero aunque $q_{ij}$ sea grande. Solo cuesta de forma indirecta, porque $Q$ suma 1. Lo mediste en la celda: error B, el más barato.`, String.raw`La KL no es simétrica, y el orden de los argumentos decide qué se castiga: $\KL(P\,\|\,Q)$ pondera cada pareja por $p_{ij}$.`, String.raw`Correcto: el término es $p_{ij}\log(p_{ij}/q_{ij})$, que crece sin límite cuando $q_{ij} \to 0$ con $p_{ij}$ fija. Por eso t-SNE conserva bien las vecindades locales (cobertura) y tolera falsos vecinos (precisión baja).`, String.raw`Para $p_{ij} \approx 0$ el término es casi cero: no hay penalización directa por la distancia entre puntos no vecinos, que es justo lo que deja libres las distancias entre grupos.`]} explanation="La invertida, $\KL(Q\,\|\,P)$, hace lo contrario: castiga los falsos vecinos y tolera los vecinos separados (favorece la precisión sobre la cobertura). Es una de las razones por las que otros métodos de incrustación dan imágenes distintas." />
+
+<NumericExercise id="colas-pesadas" title="Cuánto más pesa la cola de Cauchy" difficulty={2} question="A una distancia $d = 4$ en el dibujo, ¿cuántas veces mayor es la similitud sin normalizar del núcleo de Cauchy $(1 + d^2)^{-1}$ que la del núcleo gaussiano $e^{-d^2/2}$? (Ambos valen 1 en $d = 0$.)" answer={175.350469825984} rtol={1e-3} hints={[String.raw`Calcula $1/17$ y $e^{-8}$ y divide.`]} solution="$(1/17)/e^{-8} = 0.05882/3.3546\cdot10^{-4} \approx 175.4$. A $d = 6$ el cociente ya es $(1/37)/e^{-18} \approx 1.8\cdot 10^{6}$: las colas pesadas permiten que puntos moderadamente distantes se sigan notando entre sí a un coste pequeño." commonMistakes={{ "17": "Es solo el denominador del núcleo de Cauchy; falta dividir por la similitud gaussiana.", "0.0057": "Has hecho el cociente al revés.", "3.2117": String.raw`Eso sale de usar $e^{-d}$ en lugar de $e^{-d^2/2}$ para el gaussiano.` }} />
+
+<Quiz id="exageracion-tasa" title="Exageración y tasa de aprendizaje" difficulty={2} question="Con 250 puntos, exageración $\alpha = 12$ y $\eta = 200$, la pureza de los vecinos sigue al nivel del azar al final de la exageración, mientras que con $\eta = 21$ llega a 0.7. ¿Cuál es la explicación más plausible?" options={[String.raw`El producto $\alpha\eta$ es demasiado grande para $n = 250$: el paso de la atracción exagerada sobrepasa el equilibrio y los puntos oscilan en lugar de agruparse. La regla $\eta \approx n/\alpha$ lo evita.`, String.raw`Con $\eta = 200$ la repulsión domina: el paso grande expande la nube antes de que la atracción exagerada pueda agrupar los puntos.`, String.raw`La exageración solo funciona con inicialización aleatoria; con $\eta = 200$ el optimizador usa una inicialización peor.`, String.raw`La perplejidad 30 es demasiado grande para $n = 250$ y por eso la exageración no puede agrupar.`]} answer={0} optionNotes={[String.raw`Correcto: es la lectura de Kobak y Berens (2019): $\eta$ del orden de $n/\alpha$. Es una explicación plausible, apoyada en el experimento de arriba (mismos datos y semillas, solo cambia $\eta$), no una demostración.`, String.raw`$\eta$ multiplica el gradiente entero, atracción y repulsión por igual, así que por sí sola no cambia cuál de las dos domina en la dirección del paso. Lo que cambia es la longitud del paso: con $\alpha\eta$ demasiado grande, los muelles de la atracción exagerada se pasan de su equilibrio en cada iteración (la nube sí se expande, pero como síntoma de esa oscilación).`, String.raw`La inicialización es la misma en los dos casos; lo único que cambia es $\eta$. No es una cuestión de la inicialización.`, String.raw`Con la misma perplejidad y $\eta = 21$ todo va bien, así que no es la perplejidad. $P$ es idéntica en las dos ejecuciones.`]} explanation="La exageración multiplica por $\alpha$ el gradiente de atracción; para que un paso de tamaño $\eta\alpha$ no sobrepase el equilibrio de los muelles hace falta $\eta\alpha$ del orden de $n$. De ahí la regla $\eta = n/12$ para $\alpha = 12$." />
+
+<Quiz id="barnes-hut-solo-repulsion" title="Qué acelera Barnes-Hut" difficulty={2} question="Barnes-Hut y sus variantes aceleran el cálculo del gradiente de t-SNE. ¿Qué parte aproximan y por qué esa?" options={[String.raw`La atracción, porque es la que tiene más términos.`, String.raw`Las dos por igual, con un cuadrárbol para cada una.`, String.raw`La normalización $Z$ solamente, que es lo único costoso.`, String.raw`La repulsión: $Q$ es densa (cada par entra), pero varía suavemente con la distancia y se puede resumir por celdas; la atracción es dispersa (solo unos $3u$ vecinos por punto tienen $p_{ij}$ apreciable) y se calcula exacta.`]} answer={3} optionNotes={[String.raw`Al revés: la atracción solo recorre los vecinos de $P$, que son unos $3u$ por punto; es barata.`, String.raw`La atracción no necesita aproximación porque $P$ es dispersa.`, String.raw`$Z$ se aproxima con las mismas celdas que la repulsión (en la figura, $Z_i \approx \sum_{\text{celdas}} N u$), no es la única ni la principal fuente del coste.`, String.raw`Correcto: la estructura del gradiente (atracción con $P$ dispersa, repulsión con $Q$ densa y suave) es lo que hace funcionar el árbol.`]} explanation="Con la repulsión por Barnes-Hut y la atracción sobre los vecinos, el coste por iteración pasa de $\bigO(n^2)$ a $\bigO(n\log n)$ (más $\bigO(un)$ de la atracción). FIt-SNE sustituye el árbol por interpolación y FFT para acercarse a un coste lineal." />
+
+## Resumen
+
+<KeyIdea>t-SNE convierte las distancias en probabilidades de vecindad calibradas por perplejidad y busca un dibujo con las mismas probabilidades minimizando $\KL(P\,\|\,Q)$, con un núcleo de Cauchy en el dibujo que resuelve el problema de aglomeración. Su gradiente es un sistema de fuerzas (atracción por los vecinos de los datos, repulsión de todos) y por eso conserva bien las vecindades locales y descarta los tamaños y las distancias entre grupos.</KeyIdea>
+
+- **SNE** define $p_{j\mid i}$ gaussianas con un $\sigma_i$ por punto fijado por la **perplejidad** $2^{H}$ (número de vecinos efectivo). La entropía es estrictamente decreciente en la precisión $\beta = 1/2\sigma^2$: la búsqueda binaria converge a un único $\sigma_i$.
+- **t-SNE** simetriza ($p_{ij} = (p_{j\mid i} + p_{i\mid j})/2n$, de modo que todo punto pesa al menos $1/2n$), usa el núcleo $(1 + d^2)^{-1}$ en el dibujo y minimiza $\KL(P\,\|\,Q)$. La asimetría de la KL castiga separar vecinos y tolera acercar lejanos.
+- **Aglomeración.** En dimensión alta hay muchos más puntos a distancia moderada que sitio en el plano. Las colas pesadas (mezcla de gaussianas, decaimiento $d^{-2}$) estiran esas distancias a bajo coste y separan los grupos; con $\nu < 1$ más aún.
+- **Gradiente** $\pd{C}{\vb{y}_i} = 4\sum_j(p_{ij} - q_{ij})w_{ij}(\vb{y}_i - \vb{y}_j)$: atracción con $P$ (dispersa), repulsión con $Q$ (densa). Equilibrio punto a punto.
+- **Optimización**: descenso con momento (0.5, luego 0.8) y ganancias, inicialización a escala $10^{-4}$ (PCA mejor que aleatoria para la estructura global), exageración temprana y $\eta$ del orden de $n/\alpha$. Barnes-Hut aproxima solo la repulsión ($\bigO(n\log n)$); FIt-SNE usa interpolación y FFT.
+- **Lectura**: las vecindades locales, sí; los tamaños, las densidades y las distancias entre grupos, no. Repite con varias perplejidades, semillas e inicializaciones, no agrupes sobre la salida y reduce antes con PCA si $D$ es grande.
