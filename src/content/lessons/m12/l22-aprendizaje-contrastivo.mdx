@@ -1,0 +1,1042 @@
+---
+lesson: m12-l22
+status: revision
+---
+
+import HypersphereTraining from '@/widgets/m12/l22/HypersphereTraining';
+import ToyViews from '@/widgets/m12/l22/ToyViews';
+import TemperatureWeights from '@/widgets/m12/l22/TemperatureWeights';
+import MocoQueue from '@/widgets/m12/l22/MocoQueue';
+
+## Motivación: de la teoría de InfoNCE a un codificador útil
+
+La lección anterior terminó con dos hechos incómodos. El primero: <Ref to="m12.infonce">InfoNCE</Ref> es una cota inferior de la información mutua que satura en $\log N$, y aun así los métodos que la usan funcionan con $N$ de cientos o miles. El segundo: según los experimentos de Tschannen et al., la información mutua no explica por sí sola por qué las representaciones salen buenas. Falta una teoría de **qué** se aprende; esta lección empieza por la ingeniería de **cómo** se consigue, porque cada pieza de un método contrastivo (qué es un positivo, de dónde salen los negativos, dónde se aplica la pérdida, a qué temperatura) cambia lo que el codificador aprende, y se puede medir.
+
+El punto de partida es el problema de la lección <Ref to="m12.self-supervised-learning">de aprendizaje autosupervisado</Ref>: etiquetas caras, datos sin etiquetar de sobra, y una representación que se evalúa con una <Ref to="m12.linear-probe-evaluation">sonda lineal</Ref> sobre pesos congelados. Las tareas pretexto históricas (predecir la rotación, ordenar parches) obligaban al codificador a resolver un juego diseñado a mano. El enfoque contrastivo cambia el juego: dado un lote de imágenes, **reconoce cuáles de las vistas que te doy son la misma imagen**. SimCLR, con un ResNet-50 de ancho cuatro y una sonda lineal, llegó a un 76.5 % de acierto top-1 en ImageNet, a la par de un ResNet-50 supervisado, y con el 1 % de las etiquetas, a un 85.8 % de acierto top-5 (Chen et al., 2020, resumen del artículo). Esta lección construye ese método, con un equivalente en miniatura que entrenas en tu GPU, y lo desmonta pieza a pieza:
+
+1. Los **aumentos** definen qué es «lo mismo». Cambiar de aumentos cambia lo que la representación conserva, y se puede ver en un modelo de juguete.
+2. **NT-Xent** es InfoNCE sobre una matriz de $2N \times 2N$ similitudes, y una **cabeza de proyección** protege la representación de la invarianza que la pérdida impone.
+3. La **temperatura** reparte el gradiente entre los negativos: lo concentra en los más difíciles.
+4. En la hiperesfera, la pérdida se descompone asintóticamente en **alineamiento** y **uniformidad** (Wang e Isola), y eso da métricas para medir sin entrenar la sonda.
+5. Los **negativos** pueden venir del lote (SimCLR, memoria proporcional al lote) o de una **cola** con un codificador de **momento** (MoCo).
+6. Los negativos **difíciles** y los **falsos negativos** son las dos caras del mismo defecto, y hay correcciones de sesgo.
+7. **Qué vistas son buenas** (principio InfoMin) y los atajos que las tareas contrastivas explotan.
+8. Con etiquetas, la pérdida **contrastiva supervisada** generaliza NT-Xent.
+9. Los detalles que arruinan una comparación: **BatchNorm** que filtra información entre ejemplos y presupuestos de cómputo que no coinciden.
+
+## El marco de vistas: los aumentos definen qué es lo mismo
+
+Un método contrastivo no usa etiquetas, pero sí **conocimiento sobre qué transformaciones no cambian lo importante**: recortar y escalar una foto de un gato no la convierte en un perro; cambiar el brillo tampoco. Ese conocimiento entra por una familia de aumentos.
+
+<Definition title="Aprendizaje contrastivo multivista">
+Sea $\{x_i\}_{i=1}^n$ un conjunto de datos sin etiquetas y $\mathcal{T}$ una distribución de **aumentos** aleatorios $t: \mathcal{X} \to \mathcal{X}'$ (recortes, giros, cambios de color...). Una **vista** de $x_i$ es $v = t(x_i)$ con $t \sim \mathcal{T}$. En <Concept id="m12.multi-view-contrastive">aprendizaje contrastivo multivista</Concept>, los **positivos** son dos vistas $(t(x_i), t'(x_i))$ del mismo ejemplo, con $t, t' \sim \mathcal{T}$ independientes, y los **negativos** de una vista son las vistas de los demás ejemplos. Un codificador $f_\theta$ con salida normalizada se entrena para minimizar una pérdida InfoNCE: dado $v$, identificar su positivo entre los candidatos. La «clase» de cada ejemplo es su propio índice $i$, así que el problema es una clasificación con $n$ clases de una muestra cada una (**discriminación de instancias**).
+</Definition>
+
+La consecuencia importante es de lógica, no de optimización. La pérdida solo puede premiar rasgos que **sobreviven al aumento** (si $t$ cambia un rasgo, ese rasgo no ayuda a encontrar el positivo y la pérdida enseña a ignorarlo) y que **distinguen un ejemplo de otro** (un rasgo constante en todo el conjunto no ayuda a descartar negativos). Así, los aumentos eligen la invarianza que se aprende, y el resto de factores de variación, si son estables y distintivos, **se conservan**, sin que nada en la pérdida pida eliminarlos.
+
+El modelo de juguete siguiente hace visible esa lógica. Hay 600 ejemplos con un factor de **contenido** $c \in [-1, 1]^2$ y uno de **estilo** $s \in [-1, 1]^2$, independientes. Lo que se observa es $\vb{x} = \mat{Q}\,[c;\, s] \in \R^4$ con $\mat{Q}$ una rotación fija, así que ningún eje de $\vb{x}$ «es» el contenido. Un aumento suma ruido normal de desviación $\sigma_c$ al contenido y $\sigma_s$ al estilo; un codificador de una capa oculta (4 → 32 → 3 con salida unitaria) se entrena con NT-Xent en tu navegador. La figura mide cuánto de cada factor se puede leer de la incrustación con una regresión de los 5 vecinos más próximos, ajustada con 400 ejemplos y evaluada en los otros 200.
+
+<Figure title="Qué conserva la representación" interactive caption="Cada color es un ejemplo, con sus dos vistas (lleno y vacío) en el plano del contenido y en el del estilo. Abajo, cuánto de cada factor se puede leer de la incrustación ($R^2$ de una regresión de vecinos; por debajo de 0 es peor que predecir la media). Estado inicial: los aumentos cambian el estilo ($\sigma_s = 1$) y casi no tocan el contenido ($\sigma_c = 0.1$). Pulsa «Perturbar el contenido»: ¿qué línea sube ahora? Pulsa «Perturbar los dos» y «Sin aumentos». Con el entrenamiento en marcha, mueve $\sigma_s$ de 1 a 0: ¿cuándo empieza el estilo a retenerse?">
+  <ToyViews client:visible />
+</Figure>
+
+Tras 3000 pasos, con la semilla de la figura: si los aumentos cambian el estilo ($\sigma_c = 0.1$, $\sigma_s = 1$), la representación conserva el contenido ($R^2 = 0.99$) y tira el estilo ($R^2 = -0.16$); al revés ($\sigma_c = 1$, $\sigma_s = 0.1$), conserva el estilo (0.99) y tira el contenido ($-0.19$). Si perturban los dos factores por igual ($0.6$, $0.6$), queda poco de cada uno (0.60 y 0.38). Y sin aumentos, el codificador no elige: puede identificar cada ejemplo con cualquier rasgo estable (0.65 de contenido y 0.63 de estilo). El reparto no es siempre simétrico: con $\sigma_c = \sigma_s = 0.1$, es decir, aumentos casi inofensivos, queda un 0.46 del contenido y un 0.87 del estilo, porque nada obliga al codificador a elegir y lo que retiene depende de lo fácil que le resulte.
+
+Hay una lectura cuantitativa sencilla. Un factor uniforme en $[-1, 1]$ tiene varianza $1/3$ por coordenada entre ejemplos; el aumento le suma ruido de varianza $\sigma^2$. La **relación señal-ruido** $\frac{1/3}{\sigma^2}$ es 33 para $\sigma = 0.1$ y 0.33 para $\sigma = 1$: el primero identifica ejemplos con casi total fiabilidad, el segundo apenas. El codificador se queda con los factores de relación señal-ruido alta, que son los que sirven para encontrar el positivo. Este modelo adelanta la pregunta de la lección 24, **qué factores latentes se identifican** al entrenar con una pérdida contrastiva: aquí se ve en pequeño que dependen de los aumentos.
+
+En imágenes reales, los aumentos de SimCLR son el recorte aleatorio con cambio de tamaño, el giro horizontal, la distorsión de color (brillo, contraste, saturación, tono) y el desenfoque gaussiano, es decir, los <Ref to="m16.geometric-photometric-augmentation">aumentos geométricos y fotométricos</Ref> que conoces del módulo de visión. Chen et al. concluyen que **componer** recorte y distorsión de color es crítico: dos recortes de la misma imagen comparten casi la misma distribución de colores, y un codificador puede resolver la tarea con el histograma de color sin aprender nada de forma. La sección sobre atajos vuelve a esto.
+
+## SimCLR: codificador, cabeza de proyección y NT-Xent
+
+### La pérdida NT-Xent
+
+Tomas un lote de $N$ ejemplos y generas dos vistas de cada uno: $2N$ vistas. Un codificador $f$ (aquí una red convolucional) las lleva a representaciones $\vb{h} = f(\cdot)$, y una **cabeza de proyección** $g$ las lleva a $\vb{z} = g(\vb{h})$, que se normaliza a longitud 1. Para cada vista $i$, su pareja es $p(i)$ (con la numeración $1, \dots, 2N$ en la que $i$ e $i + N$ son vistas del mismo ejemplo, $p(i) = i \pm N$). Con $s_{ik} = \inner{\vb{z}_i}{\vb{z}_k}$:
+
+<Definition title="NT-Xent (SimCLR)">
+La pérdida <Concept id="m12.nt-xent-temperature">NT-Xent</Concept> (entropía cruzada normalizada con escala de temperatura) de un lote de $2N$ vistas es
+
+$$
+\ell_i = -\log\frac{e^{s_{i,p(i)}/\tau}}{\sum_{k \neq i} e^{s_{ik}/\tau}}, \qquad \mathcal{L} = \frac{1}{2N}\sum_{i=1}^{2N}\ell_i,
+$$
+
+con $\tau > 0$ la **temperatura**. Cada ancla $i$ tiene **un** positivo y $2(N - 1)$ negativos: las dos vistas de cada uno de los otros $N - 1$ ejemplos. Con $N = 512$ imágenes por lote, son 1022 negativos por ancla.
+</Definition>
+
+Es la pérdida InfoNCE de la lección anterior con una matriz de $2N \times 2N$ similitudes, **sin la diagonal**, con el positivo dentro del denominador y con **todas** las vistas como anclas. Su gradiente se obtiene como el de InfoNCE y es el que usan los interactivos de esta lección. Con $\mat{P}$ la softmax por filas de $\mat{S} = \mat{Z}\mat{Z}\T/\tau$ con la diagonal enmascarada, y $M = 2N$,
+
+$$
+\pd{\mathcal{L}}{\vb{z}_a} = \frac{1}{M\tau}\Big[\sum_{k}\big(P_{ak} + P_{ka}\big)\vb{z}_k - 2\vb{z}_{p(a)}\Big].
+$$
+
+Cada vector recibe fuerza de dos maneras, como ancla (pesos $P_{ak}$) y como negativo de las demás anclas (pesos $P_{ka}$), y es atraído hacia su pareja con fuerza constante 2. Antes de derivar a través de la normalización $\vb{z} = \vb{u}/\norm{\vb{u}}$ hay que proyectar el gradiente sobre el plano tangente a la esfera, $(\mat{I} - \vb{z}\vb{z}\T)/\norm{\vb{u}}$: la componente radial se pierde al normalizar.
+
+<Warning title="La autosimilitud no puede estar en el denominador">
+$s_{ii} = 1$ siempre. Si la dejas, el denominador lleva un término constante $e^{1/\tau}$ que ninguna posición de los vectores puede cambiar: $\ell_i \ge \log 2$ aunque el positivo coincida con el ancla, y los negativos solo reciben gradiente cuando se parecen al ancla tanto como ella misma. Enmascara la diagonal con $-\infty$ antes de la softmax, no la multipliques por cero después de exponenciar.
+</Warning>
+
+### La cabeza de proyección
+
+La pérdida se aplica sobre $\vb{z}$, pero lo que se usa después es $\vb{h}$.
+
+<Definition title="Cabeza de proyección">
+Una <Concept id="m12.projection-head">cabeza de proyección</Concept> es una función $g$ (en SimCLR, un perceptrón multicapa con una capa oculta y ReLU) que se coloca tras el codificador, $\vb{z} = g(\vb{h})$, solo durante el preentrenamiento contrastivo. La representación que se evalúa y se transfiere es $\vb{h} = f(\vb{x})$, **antes** de la cabeza.
+</Definition>
+
+Chen et al. encuentran que una proyección no lineal es mejor que una lineal (+3 %) y mucho mejor que ninguna (más de un 10 %) cuando se evalúa con sonda lineal la capa **anterior** a la cabeza. Su explicación: $\vb{z}$ se entrena para ser invariante a los aumentos y puede descartar información que a una tarea posterior sí le sirve, como el color o la orientación de los objetos; $\vb{h}$, una capa antes, no tiene la presión directa de la pérdida. Lo comprueban entrenando clasificadores que predicen qué transformación se aplicó: en su tabla 3, a partir de $\vb{h}$ se acierta la rotación el 67.6 % de las veces, y a partir de $\vb{z}$, el 25.6 %. La cabeza hace de **amortiguador**: absorbe la invarianza que exige la pérdida y deja a $\vb{h}$ más completa.
+
+### Laboratorio: un SimCLR en miniatura en tu GPU
+
+El laboratorio implementa todo lo anterior sobre Fashion-MNIST: aumentos por imagen en la GPU (recorte con cambio de tamaño y volteo, más contraste, gamma y brillo), un codificador convolucional pequeño (<Ref to="m16.multichannel-convolution-layer">convolución multicanal</Ref>, <Ref to="m15.batch-normalization">normalización por lotes</Ref>), la cabeza y NT-Xent escrita a mano. El bucle es el de siempre (<Ref to="m00.training-loop">bucle de entrenamiento</Ref> con <Ref to="m15.epochs-and-shuffling">barajado por época</Ref>), con <Ref to="m06.adam">Adam</Ref> y planificación de ritmo de aprendizaje en lugar del <Ref to="m06.stochastic-momentum">momento</Ref> de SGD. La primera celda comprueba la pérdida contra la definición con dos bucles en `float64`; la segunda entrena 30 épocas con lotes de 512 imágenes y evalúa con sonda lineal y $k$-NN antes y después de la cabeza, y con las métricas de alineamiento y uniformidad que se definen más abajo.
+
+```python run runtime=local title="Aumentos, codificador, cabeza de proyección y NT-Xent desde cero"
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import nn
+from torchvision.datasets import FashionMNIST
+
+torch.set_num_threads(1)
+torch.backends.cudnn.deterministic = True
+torch.backends.cudnn.benchmark = False
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+FashionMNIST.mirrors = ["https://raw.githubusercontent.com/zalandoresearch/fashion-mnist/master/data/fashion/"]
+root = Path.home() / ".cache" / "atlas-data"
+tr, te = FashionMNIST(root, train=True, download=True), FashionMNIST(root, train=False, download=True)
+Xtr, ytr = tr.data.float().div(255).unsqueeze(1).to(dev), tr.targets.to(dev)   # 60000 x 1 x 28 x 28
+Xte, yte = te.data.float().div(255).unsqueeze(1).to(dev), te.targets.to(dev)   # 10000 x 1 x 28 x 28
+
+
+def make_encoder(seed):
+    """Codificador convolucional pequeño: 28x28 -> 512 características."""
+    torch.manual_seed(seed)
+    def block(i, o):
+        return nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU())
+    return nn.Sequential(block(1, 32), nn.MaxPool2d(2), block(32, 64), nn.MaxPool2d(2),
+                         block(64, 128), nn.AdaptiveAvgPool2d(2), nn.Flatten()).to(dev)
+
+
+def make_head(d_out=128):
+    """Cabeza de proyección: MLP de una capa oculta, 512 -> 512 -> d_out."""
+    return nn.Sequential(nn.Linear(512, 512), nn.ReLU(), nn.Linear(512, d_out)).to(dev)
+
+
+def augment(x, crop=True, flip=True, jitter=True, scale=(0.3, 1.0)):
+    """Una vista aleatoria de cada imagen del lote: recorte con cambio de tamaño y volteo (geométricos) y
+    contraste, gamma y brillo (fotométricos). Todo en la GPU y con parámetros distintos por imagen."""
+    n = len(x)
+    u = lambda lo, hi: torch.empty(n, device=x.device).uniform_(lo, hi)
+    if crop or flip:
+        area = u(*scale) if crop else torch.ones(n, device=x.device)
+        ratio = torch.exp(u(math.log(3 / 4), math.log(4 / 3))) if crop else torch.ones(n, device=x.device)
+        sx, sy = (area * ratio).sqrt().clamp(max=1), (area / ratio).sqrt().clamp(max=1)
+        sign = torch.where(torch.rand(n, device=x.device) < 0.5, -1.0, 1.0) if flip else torch.ones(n, device=x.device)
+        theta = torch.zeros(n, 2, 3, device=x.device)
+        theta[:, 0, 0], theta[:, 1, 1] = sx * sign, sy
+        theta[:, 0, 2], theta[:, 1, 2] = (2 * torch.rand(n, device=x.device) - 1) * (1 - sx), (2 * torch.rand(n, device=x.device) - 1) * (1 - sy)
+        x = F.grid_sample(x, F.affine_grid(theta, list(x.shape), align_corners=False), mode="bilinear", padding_mode="zeros", align_corners=False)
+    if jitter:
+        a, g, b = u(0.5, 1.5), torch.exp(u(math.log(0.6), math.log(1.6))), u(-0.15, 0.15)
+        x = (a.view(-1, 1, 1, 1) * x.clamp(min=0) ** g.view(-1, 1, 1, 1) + b.view(-1, 1, 1, 1)).clamp(0, 1)
+    return x
+
+
+def nt_xent(z, tau):
+    """NT-Xent de SimCLR. z: (2N, d); z[i] y z[i + N] son las dos vistas del ejemplo i."""
+    z = F.normalize(z, dim=1)
+    n2 = z.shape[0]
+    sim = z @ z.T / tau
+    sim = sim.masked_fill(torch.eye(n2, dtype=torch.bool, device=z.device), float("-inf"))   # fuera la autosimilitud
+    target = torch.cat([torch.arange(n2 // 2, n2), torch.arange(0, n2 // 2)]).to(z.device)   # el positivo de i es i +- N
+    return F.cross_entropy(sim, target)
+
+
+def nt_xent_naive(z, tau):
+    """La definición con dos bucles, en float64, para comprobar la versión vectorizada."""
+    z = F.normalize(z.double(), dim=1)
+    n2, total = len(z), 0.0
+    for i in range(n2):
+        j = (i + n2 // 2) % n2
+        den = sum(math.exp(float(z[i] @ z[k]) / tau) for k in range(n2) if k != i)
+        total += -math.log(math.exp(float(z[i] @ z[j]) / tau) / den)
+    return total / n2
+
+
+zt = torch.randn(12, 16, device=dev)
+print(f"vectorizada {nt_xent(zt, 0.3).item():.6f}   bucles {nt_xent_naive(zt, 0.3):.6f}")
+
+
+@torch.no_grad()
+def features(enc, X, bs=5000):
+    enc.eval()
+    return torch.cat([enc(X[i:i + bs]) for i in range(0, len(X), bs)])
+
+
+def train_simclr(seed=0, epochs=30, bs=512, tau=0.2, lr=2e-3, proj=True, aug=None, loss_fn=nt_xent, log_every=0):
+    """Preentrena un SimCLR en miniatura. Devuelve el codificador, la cabeza (o None) y la pérdida media por época."""
+    aug = aug or {}
+    enc, head = make_encoder(seed), (make_head() if proj else nn.Identity().to(dev))
+    params = [*enc.parameters(), *head.parameters()]
+    opt = torch.optim.Adam(params, lr=lr, weight_decay=1e-6)
+    steps = epochs * (len(Xtr) // bs)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.1)
+    g = torch.Generator(device=dev).manual_seed(seed)
+    hist = []
+    for ep in range(1, epochs + 1):
+        enc.train(); head.train()
+        tot = 0.0
+        for idx in torch.randperm(len(Xtr), device=dev, generator=g).split(bs)[: len(Xtr) // bs]:
+            x = Xtr[idx]
+            z = head(enc(torch.cat([augment(x, **aug), augment(x, **aug)])))
+            loss = loss_fn(z, tau)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step(); sched.step()
+            tot += loss.item()
+        hist.append(tot / (len(Xtr) // bs))
+        if log_every and ep % log_every == 0:
+            print(f"  época {ep:3d}  pérdida {hist[-1]:.4f}")
+    return enc, head, hist
+```
+
+```python run runtime=local title="SimCLR en miniatura: sonda lineal antes y después de la cabeza"
+def standardize(Ztr, Zte):
+    mu, sd = Ztr.mean(0), Ztr.std(0) + 1e-6
+    return (Ztr - mu) / sd, (Zte - mu) / sd
+
+
+def fit_logreg(Z, y, wd, iters=100):
+    """Regresión softmax con decaimiento de pesos, ajustada con L-BFGS."""
+    W = torch.zeros(Z.shape[1], 10, device=dev, requires_grad=True)
+    b = torch.zeros(10, device=dev, requires_grad=True)
+    opt = torch.optim.LBFGS([W, b], lr=1.0, max_iter=iters, line_search_fn="strong_wolfe")
+    def closure():
+        opt.zero_grad()
+        loss = F.cross_entropy(Z @ W + b, y) + wd * (W ** 2).sum()
+        loss.backward()
+        return loss
+    opt.step(closure)
+    return W.detach(), b.detach()
+
+
+def accuracy(Z, y, W, b):
+    return ((Z @ W + b).argmax(1) == y).float().mean().item()
+
+
+def linear_probe(Ztr, ytr_, Zte, yte_, wds=(1e-4, 1e-3, 1e-2, 1e-1), seed=0):
+    """Sonda lineal: el decaimiento se elige con una validación sacada del entrenamiento; el test se mira al final."""
+    Ztr, Zte = standardize(Ztr, Zte)
+    perm = torch.randperm(len(Ztr), generator=torch.Generator().manual_seed(seed)).to(dev)
+    nv = max(len(Ztr) // 5, 1)
+    va, fi = perm[:nv], perm[nv:]
+    val = {wd: accuracy(Ztr[va], ytr_[va], *fit_logreg(Ztr[fi], ytr_[fi], wd)) for wd in wds}
+    best = max(val, key=val.get)
+    return accuracy(Zte, yte_, *fit_logreg(Ztr, ytr_, best))
+
+
+def knn_eval(train_z, train_y, test_z, k=20, tau=0.07):
+    """k-NN coseno con votos ponderados por exp(s / tau), como en la lección anterior."""
+    mu = train_z.mean(0)
+    A, B = F.normalize(train_z - mu, dim=1), F.normalize(test_z - mu, dim=1)
+    preds = []
+    for i in range(0, len(B), 2000):
+        s, idx = (B[i:i + 2000] @ A.T).topk(k, dim=1)
+        votes = torch.zeros(len(s), 10, device=dev).scatter_add_(1, train_y[idx], (s / tau).exp())
+        preds.append(votes.argmax(1))
+    return (torch.cat(preds) == yte).float().mean().item()
+
+
+@torch.no_grad()
+def align_uniform(f, n=5000, t=2.0, seed=0):
+    """Alineamiento y uniformidad de Wang e Isola. f lleva un lote de imágenes a vectores (se normalizan aquí)."""
+    torch.manual_seed(seed)
+    x = Xte[:n]
+    a, b = F.normalize(f(augment(x)), dim=1), F.normalize(f(augment(x)), dim=1)
+    align = (a - b).pow(2).sum(1).mean().item()                               # E ||f(x) - f(y)||^2 sobre pares positivos
+    uniform = torch.log(torch.exp(-t * torch.pdist(a).pow(2)).mean()).item()  # log E exp(-t ||f(x) - f(y)||^2) sobre pares distintos
+    return align, uniform
+
+
+def evaluate(enc, head=None, full=True, wds=(1e-4, 1e-3, 1e-2, 1e-1)):
+    """Sonda y k-NN sobre h (salida del codificador) y, con cabeza, sobre z = g(h); alineamiento y uniformidad de h y de z."""
+    out = {}
+    Htr, Hte = features(enc, Xtr), features(enc, Xte)
+    out["probe_h"] = linear_probe(Htr, ytr, Hte, yte, wds=wds)
+    out["knn_h"] = knn_eval(Htr, ytr, Hte)
+    enc.eval()
+    out["au_h"] = align_uniform(lambda x: enc(x))
+    if head is not None and not isinstance(head, nn.Identity):
+        head.eval()
+        with torch.no_grad():
+            Ztr, Zte = head(Htr), head(Hte)
+        if full:
+            out["probe_z"] = linear_probe(Ztr, ytr, Zte, yte, wds=wds)
+        out["knn_z"] = knn_eval(Ztr, ytr, Zte)
+        out["au_z"] = align_uniform(lambda x: head(enc(x)))
+    return out
+
+
+t0 = time.time()
+enc_rand = make_encoder(1)                                    # la misma arquitectura sin entrenar, otra semilla
+pix_tr, pix_te = Xtr.flatten(1), Xte.flatten(1)
+res = {"píxeles (784)": {"probe_h": linear_probe(pix_tr, ytr, pix_te, yte), "knn_h": knn_eval(pix_tr, ytr, pix_te)},
+       "codificador aleatorio (512)": evaluate(enc_rand)}
+enc_sc, head_sc, hist_sc = train_simclr(seed=0, epochs=30, bs=512, tau=0.2, log_every=5)
+print(f"SimCLR: 30 épocas de 117 pasos con lotes de 512 imágenes (1024 vistas) en {time.time() - t0:.0f} s")
+res["SimCLR, h (antes de la cabeza)"] = ev = evaluate(enc_sc, head_sc)
+
+print(f"\n{'representación':32s} {'sonda lineal':>12s} {'k-NN (k=20)':>12s}")
+for name, r in res.items():
+    print(f"{name:32s} {r['probe_h']:12.4f} {r['knn_h']:12.4f}")
+print(f"{'SimCLR, z (después de la cabeza)':32s} {ev['probe_z']:12.4f} {ev['knn_z']:12.4f}")
+print("\nAlineamiento y uniformidad (t = 2) medidos sobre vistas aumentadas del test:")
+au = res["codificador aleatorio (512)"]["au_h"]
+print(f"  codificador aleatorio, h : alineamiento {au[0]:.3f}  uniformidad {au[1]:.3f}")
+print(f"  SimCLR, h                : alineamiento {ev['au_h'][0]:.3f}  uniformidad {ev['au_h'][1]:.3f}")
+print(f"  SimCLR, z                : alineamiento {ev['au_z'][0]:.3f}  uniformidad {ev['au_z'][1]:.3f}")
+```
+
+@@R2@@
+
+## Temperatura: sensibilidad a la dificultad de los negativos
+
+La temperatura es el hiperparámetro que más cambia el comportamiento de la pérdida. En la lección anterior viste el gradiente para un ancla; para un lote entero y con las dos vistas como anclas, el resultado es el mismo: cada negativo $k$ de un ancla $a$ recibe una fuerza proporcional a su peso en la softmax,
+
+$$
+w_{ak} = \frac{e^{s_{ak}/\tau}}{\sum_{j \neq a} e^{s_{aj}/\tau}}.
+$$
+
+Wang y Liu (2021) lo llaman **penalización relativa** y observan que, para una ancla, los pesos de los negativos forman una distribución de Boltzmann con temperatura $\tau$. Dos límites:
+
+- Con $\tau \to 0$, todo el peso va al candidato más parecido al ancla. Si es un negativo, la pérdida se comporta como una pérdida de tripletes con margen cero y solo con el negativo más difícil. Wang y Liu advierten de que temperaturas extremadamente bajas hacen que la pérdida atienda solo a uno o dos vecinos.
+- Con $\tau \to \infty$, los pesos tienden a $1/(2N - 2)$: todos los negativos empujan igual y la pérdida deja de distinguir los difíciles de los fáciles.
+
+Para ver el efecto en la escala real de un lote hace falta mirar muchos negativos a la vez. El interactivo siguiente toma una ancla y los 1022 negativos de un lote de 512 imágenes y pesa cada negativo con $e^{s/\tau}$. En el modo **modelo** los negativos son uniformes en una esfera de dimensión $d$ (la similitud tiene una densidad conocida, $\propto (1 - s^2)^{(d-3)/2}$); en el modo **medido** usa las similitudes reales de SimCLR entrenados en el laboratorio de esta lección, separadas en negativos de otra clase y de la misma clase (los falsos negativos, que la pérdida desconoce).
+
+<Figure title="La temperatura reparte el gradiente" interactive caption="Arriba, dónde están los 1022 negativos de un ancla según su similitud con ella; abajo, qué parte de la masa de pesos $w_j$ cae en cada similitud. En el modo modelo ($d = 32$, $\tau = 0.2$, positivo a $s_+ = 0.8$): baja $\tau$ a 0.05 y mira cómo se desplaza el reparto hacia la derecha y cuántos negativos efectivos quedan. Sube $d$ a 512: ¿qué le pasa al peso del positivo y a los negativos efectivos? Cambia al modo medido: ¿qué parte de la fuerza recibe la misma clase, y cuánta le correspondería por su número?">
+  <TemperatureWeights client:visible />
+</Figure>
+
+En el modelo de la esfera con $d = 32$, un positivo a $s_+ = 0.8$ y los 1022 negativos de un lote de 512 imágenes: con $\tau = 0.2$ los negativos efectivos, $(\sum_j w_j)^2/\sum_j w_j^2$, son 494.8 de 1022 y los 10 más difíciles reciben el 6.7 % del peso; con $\tau = 0.05$ quedan **1.5** negativos efectivos y los 10 más difíciles se llevan el 75.3 %; con $\tau = 1$ son 990.7 y el 1.5 %. Con $d = 128$ las similitudes de dos vectores uniformes se concentran en torno a 0 (desviación $\approx 1/\sqrt{d}$), y para la misma $\tau$ los pesos se reparten más: con $\tau = 0.1$ hay 475.4 negativos efectivos, frente a 89.0 con $d = 32$. La temperatura adecuada depende, por tanto, de **cómo se distribuyen las similitudes**, es decir, de la dimensión y de la estructura que ya tiene la representación, no solo del valor del número.
+
+La dificultad tiene un doble filo. La repulsión de los negativos más parecidos mejora la **uniformidad** (los puntos cercanos se separan), pero los más parecidos a un ancla son también los que con mayor probabilidad comparten su clase semántica. Wang y Liu lo llaman el **dilema uniformidad-tolerancia**: una $\tau$ baja da incrustaciones más uniformes pero menos tolerantes con ejemplos semánticamente parecidos; una $\tau$ alta es más tolerante, pero la incrustación puede no ser lo bastante uniforme. En sus experimentos con CIFAR-10, la precisión lineal con la pérdida contrastiva ordinaria es 79.75 con $\tau = 0.07$, 83.27 con 0.3, 82.69 con 0.7 y 82.21 con 1.0, mientras que su medida de tolerancia (la similitud media entre pares de la misma clase) crece de 0.04 a 0.372. SimCLR, en ImageNet con un ResNet-50, encuentra su óptimo en $\tau = 0.1$ con normalización $\ell_2$ (64.4 % de acierto top-1, frente a 59.7 % con 0.05, 60.7 % con 0.5 y 58.0 % con 1), y sin normalización (con $\tau = 10$ y $100$) cae a 57.2 % y 57.0 %. Ambos resultados coinciden en una cosa: hay un valor intermedio, y depende del conjunto de datos y del modelo.
+
+## Alineamiento y uniformidad en la hiperesfera
+
+¿Qué propiedad de la representación premia la pérdida contrastiva? Wang e Isola (2020) dan una respuesta geométrica con dos medidas sobre la hiperesfera.
+
+<Definition title="Alineamiento y uniformidad">
+Sea $f: \mathcal{X} \to S^{d-1}$ un codificador con salida unitaria, $p_{\mathrm{pos}}$ la distribución de los pares positivos y $p_{\mathrm{data}}$ la de los datos. El <Concept id="m12.alignment-uniformity">alineamiento</Concept> y la **uniformidad** son
+
+$$
+\mathcal{L}_{\mathrm{align}}(f; \alpha) = \E_{(x, y) \sim p_{\mathrm{pos}}}\norm{f(x) - f(y)}_2^\alpha, \qquad \mathcal{L}_{\mathrm{uniform}}(f; t) = \log \E_{x, y \,\iid\, p_{\mathrm{data}}}\, e^{-t\norm{f(x) - f(y)}_2^2},
+$$
+
+con $\alpha, t > 0$. El alineamiento mide lo cerca que están los positivos; la uniformidad es el logaritmo de la energía de Gauss media entre pares de datos: es más negativa cuanto más repartidos están los puntos. En sus experimentos usan $\alpha = 2$ y valores de $t$ entre 2 y 5 según el conjunto de datos.
+</Definition>
+
+El alineamiento alcanza su mínimo ($\mathcal{L}_{\mathrm{align}} = 0$) con cualquier codificador que dé la misma salida a las dos vistas, por ejemplo con el codificador constante, que tiene la **peor** uniformidad posible ($\mathcal{L}_{\mathrm{uniform}} = 0$). El mínimo de la uniformidad lo alcanza la distribución uniforme sobre la esfera (Wang e Isola, proposición 1: es la única medida de probabilidad que minimiza la energía de Gauss media). Para la esfera $S^2$, donde la similitud $s$ de dos puntos uniformes es uniforme en $[-1, 1]$ (Arquímedes) y $\norm{f(x) - f(y)}^2 = 2 - 2s$, queda $\E\, e^{-t(2 - 2s)} = \frac{1 - e^{-4t}}{4t}$. Con $t = 2$, el mínimo es $\log\frac{1 - e^{-8}}{8} = -2.080$. Para otras dimensiones la similitud tiene densidad $\propto (1 - s^2)^{(d-3)/2}$ y el mínimo sale de una integral unidimensional.
+
+La conexión con la pérdida contrastiva es asintótica en el número de negativos.
+
+<Theorem title="Límite de la pérdida con muchos negativos (Wang e Isola, 2020, teorema 1)">
+Sea $f$ con salida unitaria, $\tau > 0$ y
+
+$$
+\mathcal{L}_M(f) = \E\left[-\log\frac{e^{f(x)\T f(y)/\tau}}{e^{f(x)\T f(y)/\tau} + \sum_{i=1}^{M} e^{f(x_i^-)\T f(x)/\tau}}\right], \qquad (x, y) \sim p_{\mathrm{pos}},\; x_i^- \,\iid\, p_{\mathrm{data}}.
+$$
+
+Entonces
+
+$$
+\lim_{M \to \infty}\big(\mathcal{L}_M(f) - \log M\big) = -\frac{1}{\tau}\E\big[f(x)\T f(y)\big] + \E_{x}\Big[\log\E_{x^-}e^{f(x^-)\T f(x)/\tau}\Big] =: \mathcal{L}_\infty(f),
+$$
+
+y, con $t = \frac{1}{2\tau}$,
+
+$$
+\mathcal{L}_\infty(f) = \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2} \;\le\; \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \mathcal{L}_{\mathrm{uniform}}(f; t),
+$$
+
+con igualdad si $\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$ no depende de $x$ (por ejemplo, para un codificador perfectamente uniforme).
+</Theorem>
+
+<Proof>
+Resta $\log M$ dentro de la esperanza: $\mathcal{L}_M - \log M = \E\big[-s^+/\tau + \log\frac1M\big(e^{s^+/\tau} + \sum_i e^{s_i^-/\tau}\big)\big]$, con $s^+ = f(x)\T f(y)$ y $s_i^- = f(x_i^-)\T f(x)$. Los exponentes están en $[-1/\tau, 1/\tau]$, así que el argumento del logaritmo, $\frac1M\sum_i e^{s_i^-/\tau} + \frac1M e^{s^+/\tau}$, queda entre $e^{-1/\tau}$ y $2e^{1/\tau}$: acotado y lejos de 0. Condicionada al ancla, $\frac1M\sum_i e^{s_i^-/\tau}$ es un promedio de variables independientes y acotadas; por la ley fuerte de los grandes números converge a $\E_{x^-}e^{f(x^-)\T f(x)/\tau}$. La función $\log$ es continua y las cantidades están acotadas lejos de 0, así que la convergencia dominada permite pasar el límite dentro de la esperanza: queda $\mathcal{L}_\infty$.
+
+Para vectores unitarios, $\norm{f(x) - f(y)}^2 = 2 - 2f(x)\T f(y)$. Entonces $-\frac1\tau\E[f(x)\T f(y)] = \frac{1}{2\tau}\E\norm{f(x) - f(y)}^2 - \frac1\tau$, y $e^{f(x)\T f(x^-)/\tau} = e^{1/\tau}e^{-t\norm{f(x) - f(x^-)}^2}$ con $t = \frac{1}{2\tau}$, de modo que el segundo término vale $\frac1\tau + \E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$. Las dos constantes $\mp\frac1\tau$ se cancelan y sale la igualdad.
+
+Por último, $\log$ es cóncava, y la desigualdad de Jensen da $\E_x\log Y(x) \le \log\E_x Y(x)$ con $Y(x) = \E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$; el lado derecho es $\mathcal{L}_{\mathrm{uniform}}(f; t)$. Como $\log$ es estrictamente cóncava, hay igualdad si y solo si $Y(x)$ es constante casi seguro; en un codificador uniforme sobre la esfera, la simetría rotacional lo garantiza.
+</Proof>
+
+Wang e Isola enuncian el límite con el segundo término en forma de $\E_x\log\E_{x^-}$ (el logaritmo de la esperanza **condicionada** al ancla) y prueban dos cosas sobre él: el primer término se minimiza si y solo si los positivos coinciden ($f(x) = f(y)$ casi seguro) y, si existen codificadores perfectamente uniformes, estos son los minimizadores del segundo. La uniformidad $\mathcal{L}_{\mathrm{uniform}}$ de la definición es la versión con el logaritmo fuera de la esperanza, más fácil de estimar, que acota por encima al segundo término. La desigualdad de la tesis es una consecuencia directa que aquí hacemos explícita. También prueban que la desviación respecto del límite decae como $\bigO(M^{-1/2})$.
+
+La celda siguiente comprueba el teorema con un codificador explícito sobre la circunferencia ($d = 2$), donde todas las esperanzas del límite se calculan por cuadratura. Los datos tienen ángulos von Mises (con concentración $\kappa$; $\kappa = 0$ es uniforme) y los positivos son el ancla más un ruido normal de desviación 0.3 radianes.
+
+```python run title="Comprobar el teorema de Wang e Isola en la circunferencia"
+import numpy as np
+
+rng = np.random.default_rng(0)
+tau, sigma = 0.5, 0.3                                   # temperatura y desajuste de los positivos (radianes)
+G = 720
+phi = np.linspace(-np.pi, np.pi, G, endpoint=False)    # rejilla para las esperanzas exactas sobre la circunferencia
+
+
+def density(kappa):
+    p = np.exp(kappa * np.cos(phi))                     # von Mises: kappa = 0 es la uniforme
+    return p / p.sum()
+
+
+def exact_terms(kappa):
+    """Alineamiento, uniformidad (t = 1/(2 tau)) y límite de la pérdida (menos log M), todo por cuadratura."""
+    p, t = density(kappa), 1 / (2 * tau)
+    dphi = np.cos(phi[:, None] - phi[None, :])           # coseno entre dos puntos de la rejilla
+    align = 2 - 2 * np.exp(-sigma**2 / 2)                # E ||z(x) - z(y)||^2 con y = x + N(0, sigma^2): 2 - 2 E cos(delta)
+    unif = np.log(p @ np.exp(-t * (2 - 2 * dphi)) @ p)   # log E exp(-t ||z - z'||^2) sobre pares independientes
+    inner = np.exp(dphi / tau) @ p                       # E_{x-} exp(z(x)^T z(x-) / tau) para cada ancla x
+    limit = -np.exp(-sigma**2 / 2) / tau + p @ np.log(inner)
+    return align, unif, limit
+
+
+def finite_M(kappa, M, n=1500):
+    """Pérdida contrastiva de M negativos (con el positivo en el denominador) menos log M, por Monte Carlo."""
+    x = rng.vonmises(0.0, kappa, n)
+    y = x + sigma * rng.normal(size=n)
+    neg = rng.vonmises(0.0, kappa, (n, M))
+    s_pos = np.cos(y - x) / tau
+    s_neg = np.cos(neg - x[:, None]) / tau
+    loss = -s_pos + np.log(np.exp(s_pos) + np.exp(s_neg).sum(1))
+    return loss.mean() - np.log(M)
+
+
+Ms = (2, 8, 32, 128, 512)
+print(f"tau = {tau}, desajuste sigma = {sigma}: cota = align/(2 tau) + L_unif frente al límite L_inf de la pérdida")
+print(f"{'kappa':>5} {'align':>7} {'L_unif':>8} {'L_inf':>8} {'cota':>8} {'hueco':>7}   " + " ".join(f"M={M:<5d}" for M in Ms))
+for kappa in (0.0, 1.0, 3.0):
+    a, u, lim = exact_terms(kappa)
+    bound = a / (2 * tau) + u
+    print(f"{kappa:5.1f} {a:7.4f} {u:8.4f} {lim:8.4f} {bound:8.4f} {bound - lim:7.4f}   " + " ".join(f"{finite_M(kappa, M):7.3f}" for M in Ms))
+```
+
+Con $\kappa = 0$ (datos uniformes en la circunferencia), el límite $\mathcal{L}_\infty$ y la cota $\frac{1}{2\tau}\mathcal{L}_{\mathrm{align}} + \mathcal{L}_{\mathrm{uniform}}$ coinciden (−1.0880), y la pérdida con $M$ negativos, menos $\log M$, se acerca a ese valor al crecer $M$ (de $-0.228$ con $M = 2$ a $-1.087$ con $M = 512$). Con $\kappa = 1$ y 3 la cota queda por encima del límite en 0.064 y 0.043: el hueco de Jensen, que aparece cuando la distribución no es uniforme.
+
+### Interactivo: entrenar sobre la esfera
+
+El interactivo siguiente entrena en tu navegador un codificador pequeño (2 → 32 → 3 con salida unitaria) que lleva 120 puntos del plano, en 6 grupos gaussianos de 20, a la esfera $S^2$. Cada aumento suma ruido normal de desviación $\sigma$ y las vistas son pares positivos. La pérdida es NT-Xent con un parámetro $\beta$ que pesa el término de los negativos: $\ell_a = -s_{a,p(a)}/\tau + \beta\log\sum_{k \notin \{a, p(a)\}}e^{s_{ak}/\tau}$. Con $\beta = 0$ solo hay alineamiento; con $\beta = 1$ es NT-Xent sin el positivo en el denominador. Mide alineamiento y uniformidad con $t = 2$ sobre los 120 puntos.
+
+<Figure title="Entrenar sobre la esfera" interactive caption="Las 120 incrustaciones sobre la esfera unidad, coloreadas por su grupo; cada segmento va de la incrustación del punto a la de una vista aumentada. Abajo, la trayectoria del entrenamiento en el plano (uniformidad, alineamiento). Pon el peso de los negativos $\beta$ en 0: ¿qué pasa con la norma de la media $\|\bar z\|$ y con los 5 vecinos? Vuelve a 1 y baja $\tau$ a 0.05 y súbela a 1: ¿cómo cambia la uniformidad alcanzada? Aumenta $\sigma$ a 0.5: ¿qué le pasa al alineamiento?">
+  <HypersphereTraining client:visible />
+</Figure>
+
+Con la semilla de la figura y 3000 pasos, los valores iniciales ($\tau = 0.3$, $\beta = 1$, $\sigma = 0.25$) dan un alineamiento de 0.124, una uniformidad de $-1.991$ (el mínimo teórico en $S^2$ es $-2.080$; con solo 120 puntos no se llega a él) y un 85 % de acierto de los 5 vecinos recuperando el grupo. Con $\beta = 0$, **todos los puntos colapsan**: alineamiento 0.000, uniformidad $-0.000$, la norma de la media es 1.00 y los vecinos aciertan el 57 %, que es lo que queda de la información cuando el codificador devuelve (casi) lo mismo para todo. Los negativos son lo que impide el colapso. Con $\tau = 0.05$, la uniformidad se queda en $-1.700$ y con $\tau = 1$ en $-1.873$, frente a $-1.991$ con $\tau = 0.3$: en este modelo hay una temperatura intermedia, y con $\sigma = 0.5$ el alineamiento sube de 0.124 a 0.307, porque pares más ruidosos son más difíciles de juntar.
+
+Wang e Isola comprueban que ambas métricas acompañan al rendimiento posterior: los mejores codificadores tienen el alineamiento y la uniformidad bajos a la vez, y optimizar directamente $\mathcal{L}_{\mathrm{align}}$ y $\mathcal{L}_{\mathrm{uniform}}$ da resultados comparables o mejores que la pérdida contrastiva en sus experimentos. Úsalas como **diagnóstico**: son baratas (sin sonda) y detectan colapso (uniformidad cerca de 0) y vistas demasiado difíciles (alineamiento alto). Con una sola de las dos no basta, como acabas de ver.
+
+## Número de negativos: lotes grandes frente a una cola con momento
+
+SimCLR necesita muchos negativos, y los saca del lote: $2(N - 1)$. Eso ata el número de negativos a la memoria de la GPU, porque cada vista del lote debe retropropagarse. Chen et al. entrenan con lotes de 256 a 8192 y por defecto 4096 (con 100 épocas); con pocas épocas los lotes grandes tienen una ventaja clara, y con entrenamientos más largos las diferencias entre tamaños disminuyen o desaparecen. MoCo (He et al., 2020) propone desatar ambos números.
+
+### MoCo: una cola de claves con un codificador de momento
+
+Piensa en la pérdida como una consulta que busca su par en un **diccionario** de claves. Las claves no necesitan gradiente, así que pueden venir de lotes anteriores y almacenarse. Eso solo funciona si todas se han codificado de forma **consistente**: si cada clave viene de un codificador distinto, comparar la consulta con ellas no tiene sentido.
+
+<Definition title="Cola de negativos con codificador de momento (MoCo)">
+Hay dos codificadores con la misma arquitectura: el de **consultas** $f_q$ (parámetros $\theta_q$, entrenados por gradiente) y el de **claves** $f_k$ (parámetros $\theta_k$, sin gradiente). En cada paso, con un lote de $B$ ejemplos y dos vistas por ejemplo, la vista 1 da las consultas $\vb{q} = f_q(\cdot)$ y la vista 2 las claves positivas $\vb{k}^+ = f_k(\cdot)$. Los negativos son las $K$ claves de una **cola** FIFO. La pérdida es InfoNCE con un positivo y $K$ negativos,
+
+$$
+\ell = -\log\frac{e^{\vb{q}\T\vb{k}^+/\tau}}{e^{\vb{q}\T\vb{k}^+/\tau} + \sum_{j=1}^{K}e^{\vb{q}\T\vb{k}_j/\tau}},
+$$
+
+y después del paso se encolan las $B$ claves nuevas y se desencolan las $B$ más antiguas. El <Concept id="m12.momentum-encoder-queue">codificador de momento</Concept> es una media móvil exponencial del de consultas,
+
+$$
+\theta_k \leftarrow m\,\theta_k + (1 - m)\,\theta_q, \qquad m \in [0, 1),
+$$
+
+que se actualiza en cada paso, y solo $\theta_q$ recibe gradiente.
+</Definition>
+
+Una cola es barata: $K = 65536$ claves de 128 números en `float32` ocupan 32 MiB, y no se retropropagan. Las claves más antiguas de la cola tienen $K/B$ pasos de edad (256 pasos para $K = 65536$ y $B = 256$). El codificador de claves se mueve más despacio que el de consultas: de un paso al siguiente, $\theta_k$ avanza la fracción $1 - m$ de su distancia a $\theta_q$, es decir, es un promedio de los $\theta_q$ recientes con constante de tiempo $1/(1 - m)$ pasos. Con $m = 0.999$ son 1000 pasos, más que los 256 de la cola, y las claves guardadas vienen de codificadores casi idénticos. El promedio tiene además un efecto sobre el ruido: si el ruido del minibatch en $\theta_q$ es independiente en cada paso, con desviación $\nu$, el ruido en $\theta_k$ tiene varianza $\nu^2\sum_j(1-m)^2m^{2j} = \nu^2\frac{1-m}{1+m}$. Con $m = 0.999$ la desviación se divide por $\sqrt{1.999/0.001} \approx 44.7$. El precio es el retraso: la clave va unos $1/(1 - m)$ pasos por detrás de la tendencia de $\theta_q$.
+
+El interactivo siguiente aísla ese compromiso. **No entrena nada**: prescribe la trayectoria de los parámetros de un codificador pequeño (el MLP 2 → 32 → 3 de las otras figuras) como $\theta_q(t) = \theta_0 + v\,t\,\vb{u} + \nu\,\xi_t$, con una tendencia sistemática de velocidad $v$ a lo largo de una dirección fija $\vb{u}$ y un ruido de minibatch $\nu\,\xi_t$ independiente en cada paso y parámetro, y aplica la actualización de momento. Las claves son las salidas normalizadas del codificador sobre 200 puntos fijos. Mide dos cosas: la **consistencia de la cola** (coseno medio entre una clave guardada hace $a$ pasos y la que daría hoy $f_k$ para el mismo punto) y la **fidelidad a la tendencia** (coseno medio entre la clave que da $f_k$ y la que daría el codificador de la tendencia sin ruido, $\theta_0 + v\,t\,\vb{u}$, que es lo que la consulta intenta igualar). La primera mide la **varianza** de la clave, y la segunda mezcla esa varianza con el **retraso**. Es un modelo estilizado, no una medida: el ruido independiente y la tendencia lineal son hipótesis, que puedes cambiar con los deslizadores.
+
+<Figure title="Cola y momento en MoCo" interactive caption="Arriba, un parámetro del codificador (su coordenada a lo largo de la tendencia): consultas en azul y claves en rojo; la banda verde es la ventana de edad de la cola. Abajo, la consistencia de las claves guardadas según su edad. Con $K = 65536$, lote $B = 256$, ruido $\nu = 0.15$ y velocidad $v = 1$: empieza con $m = 0$ y sube hasta 0.999. ¿Cómo cambian la consistencia de la cola y la fidelidad a la tendencia? Sube a 0.9999: ¿qué se rompe? Baja el ruido a 0: ¿qué papel tiene el momento entonces?">
+  <MocoQueue client:visible />
+</Figure>
+
+Con los valores iniciales ($K = 65536$, $B = 256$, $\nu = 0.15$, $v = 1$, trayectoria de 2500 pasos) salen estas lecturas:
+
+| $m$ | 0 | 0.9 | 0.99 | 0.999 | 0.9999 |
+|---|---|---|---|---|---|
+| consistencia de la cola | 0.591 | 0.944 | 0.997 | 0.999 | 1.000 |
+| fidelidad a la tendencia | 0.767 | 0.970 | 0.998 | 0.966 | 0.800 |
+
+Con $m = 0$, las claves de la cola se codificaron con parámetros que difieren entre sí por el ruido de cada paso: la clave más antigua coincide con la que daría hoy $f_k$ con un coseno de apenas 0.2, y negativos así no definen un diccionario consistente. Subir $m$ promedia ese ruido y la consistencia llega casi a 1. Pero a partir de 0.999 aparece el retraso: la fidelidad vuelve a bajar (0.966 con 0.999, 0.800 con 0.9999), porque el codificador de claves aún no ha recorrido la tendencia. El máximo de fidelidad cae aquí en torno a $m = 0.99$, y el precio del retraso depende de la velocidad: con $v = 0.3$ la fidelidad con $m = 0.999$ es 0.994, y con $v = 3$ es 0.936. Con $\nu = 0$ las claves son igual de consistentes con cualquier $m$ (0.999: la tendencia desplaza todas por igual), y el momento solo cuesta retraso. La lectura de la figura es cualitativa: **el momento compra consistencia con retraso**, y el valor correcto depende del ruido del optimizador y de lo rápido que cambia el codificador.
+
+La ablación de MoCo con $K = 4096$ y un ResNet-50 mide el resultado real de ese compromiso: con $m = 0$ **el entrenamiento falla** («la pérdida oscila y no converge»), y con $m = 0.9, 0.99, 0.999, 0.9999$ el acierto lineal es 55.2, 57.8, 59.0 y 58.9 % (He et al., tabla de ablación). Los valores por defecto del artículo son $K = 65536$, $m = 0.999$, $\tau = 0.07$ y lote de 256 en 8 GPU. Frente a un banco de memoria con la misma pérdida y $K = 65536$ (58.0 %), MoCo logra 60.6 %. En MoCo v2 (Chen et al., 2020), añadir a MoCo la cabeza MLP de SimCLR, el desenfoque y un ritmo de aprendizaje coseno da 67.5 % de acierto top-1 con 200 épocas y 71.1 % con 800, con lotes de 256; en la misma tabla, SimCLR con 200 épocas tiene un 61.9 % con lote 256 y 66.6 % con lote 8192. Es el argumento de la cola: casi el rendimiento de un lote enorme sin su memoria.
+
+## Negativos difíciles, falsos negativos y corrección de sesgo
+
+En el aprendizaje contrastivo sin etiquetas, los negativos son «cualquier otro ejemplo del lote». Si hay $C$ clases equilibradas, una fracción $1/C$ de esos negativos comparte clase con el ancla. Esa fracción **no baja** al aumentar el lote: con $C = 10$ y 4096 imágenes, de las 4095 ajenas una de cada diez, unas 409, son de la misma clase, y cada una aporta dos vistas negativas.
+
+<Definition title="Negativos difíciles y falsos negativos">
+Los <Concept id="m12.hard-false-negatives">negativos difíciles</Concept> son los negativos más cercanos al ancla en el espacio de incrustación: los que más pesan en el gradiente. Los **falsos negativos** son negativos que comparten con el ancla la propiedad semántica que importa (la clase). Como los ejemplos de la misma clase suelen estar más cerca en el espacio de incrustación, **los falsos negativos tienden a ser negativos difíciles**, y la temperatura baja, que concentra el gradiente en los difíciles, los castiga más.
+</Definition>
+
+La celda siguiente construye un modelo explícito con 10 clases equilibradas sobre la esfera de $\R^{32}$, y mide dos cosas: la parte de la repulsión que reciben los falsos negativos, y el sesgo que introducen en el término de los negativos.
+
+```python run title="Falsos negativos y estimador con corrección de sesgo"
+import numpy as np
+
+rng = np.random.default_rng(0)
+C, d, N, tau = 10, 32, 4096, 0.5                        # 10 clases equilibradas, lotes de 4096, temperatura 0.5
+means = rng.normal(size=(C, d))
+means /= np.linalg.norm(means, axis=1, keepdims=True)
+
+
+def sample(cls, spread=0.12):
+    """Incrustaciones unitarias de la clase cls: su centro más ruido normal, normalizadas."""
+    z = means[cls] + spread * rng.normal(size=(len(cls), d))
+    return z / np.linalg.norm(z, axis=1, keepdims=True)
+
+
+anchor = sample(np.zeros(1, dtype=int))[0]               # un ancla de la clase 0
+batch_cls = rng.integers(0, C, N)                        # clases de los N negativos candidatos: cada uno es de la clase 0 con prob. 1/C
+batch = sample(batch_cls)
+e = np.exp(batch @ anchor / tau)
+same = batch_cls == 0
+print(f"negativos de la misma clase: {same.sum()} de {N} ({same.mean():.3f}); esperado {N / C:.1f} +- {np.sqrt(N * 0.1 * 0.9):.1f}")
+print(f"parte de la masa de los pesos exp(s/tau) que reciben los falsos negativos: {e[same].sum() / e.sum():.3f} (su fracción numérica: {same.mean():.3f})")
+for t in (0.1, 0.2, 1.0):
+    w = np.exp((batch @ anchor - 1) / t)
+    print(f"   con tau = {t:<4}: {w[same].sum() / w.sum():.3f}")
+
+# Estimadores del término de los negativos verdaderos E_{x- ~ p-} exp(s/tau) (con n = 256 negativos por ancla)
+true_neg = np.exp(sample(rng.integers(1, C, 200000)) @ anchor / tau).mean()
+n_batch, reps, tp = 256, 400, 1 / C
+naive, debiased = [], []
+for _ in range(reps):
+    cls = rng.integers(0, C, n_batch)
+    u = np.exp(sample(cls) @ anchor / tau).mean()                         # promedio ingenuo sobre el lote (con falsos negativos)
+    v = np.exp(sample(np.zeros(n_batch, dtype=int)) @ anchor / tau).mean()   # positivos de la clase del ancla (aquí, de verdad)
+    naive.append(u)
+    debiased.append(max((u - tp * v) / (1 - tp), np.exp(-1 / tau)))      # estimador de Chuang et al. con el suelo exp(-1/tau)
+for name, est in (("ingenuo", naive), ("con corrección de sesgo", debiased)):
+    est = np.array(est)
+    print(f"{name:26s} media {est.mean():7.3f}   desv. típica {est.std():6.3f}   sesgo relativo {(est.mean() / true_neg - 1) * 100:+6.1f} %")
+print(f"valor verdadero E_(p-) exp(s/tau) = {true_neg:.3f}")
+```
+
+En ese modelo, 431 de los 4096 candidatos (10.5 %) son de la misma clase que el ancla, pero reciben el 30.9 % de la masa de pesos con $\tau = 0.5$, el 71.8 % con 0.2 y el 96.0 % con 0.1. Por el modelo (clases muy compactas) el número es mayor que el de un conjunto real; el laboratorio de más abajo lo mide en Fashion-MNIST.
+
+### La corrección de sesgo
+
+Chuang et al. (2020) corrigen el término de los negativos. Si $\tau^+$ es la probabilidad de que dos ejemplos tengan la misma clase, la distribución marginal se descompone en $p(x') = \tau^+p_x^+(x') + \tau^-p_x^-(x')$, con $\tau^- = 1 - \tau^+$, $p_x^+$ la de los ejemplos de la clase de $x$ y $p_x^-$ la de los demás. Despejando,
+
+$$
+\E_{x^- \sim p_x^-}\big[e^{f(x)\T f(x^-)}\big] = \frac{1}{\tau^-}\Big(\E_{x' \sim p}\big[e^{f(x)\T f(x')}\big] - \tau^+\E_{v \sim p_x^+}\big[e^{f(x)\T f(v)}\big]\Big).
+$$
+
+El promedio ingenuo sobre el lote estima el primer término del paréntesis, y **sobreestima** el de los negativos verdaderos en $\tau^+\big(\E_{p^+} - \E_{p^-}\big)$, que es positivo si los ejemplos de la misma clase se parecen más al ancla. Su estimador, con $N$ negativos $u_i \sim p$ y $M$ positivos $v_i \sim p_x^+$, es
+
+$$
+g(x, \{u_i\}, \{v_i\}) = \max\Big\{\frac{1}{\tau^-}\Big(\frac1N\sum_{i=1}^{N}e^{f(x)\T f(u_i)} - \tau^+\frac1M\sum_{i=1}^{M}e^{f(x)\T f(v_i)}\Big),\; e^{-1/t}\Big\},
+$$
+
+donde $e^{-1/t}$ es el mínimo teórico del término (el producto escalar de vectores unitarios es al menos $-1$, con $t$ la temperatura), y la pérdida es $-\log\frac{e^{f(x)\T f(x^+)}}{e^{f(x)\T f(x^+)} + N g}$. En la práctica $\tau^+$ es un hiperparámetro (su artículo usa $\tau^+ = 0.01$ en ImageNet-100) y la muestra de positivos son las propias vistas del ancla ($M = 1$). La celda anterior comprueba el álgebra con positivos verdaderos de la clase del ancla: el promedio ingenuo sobre 256 negativos sobreestima el término verdadero (1.043) un 28.7 %, y el estimador corregido, un 0.7 %, con una desviación típica parecida (0.067 frente a 0.061).
+
+Los resultados publicados son modestos y heterogéneos: Chuang et al. informan de una mejora de SimCLR en STL10 de 4.26 puntos, y de 73.58 a 74.6 % de acierto top-1 con CMC en ImageNet-100 (con $\tau^+ = 0.01$). Robinson et al. (2021) van un paso más: en vez de quitar los falsos negativos, **ponderan** los negativos por su dificultad, con una propuesta $q_\beta(x^-) \propto e^{\beta f(x)\T f(x^-)}p(x^-)$ que da más peso a los cercanos al ancla, y con $\beta = 0$ recuperan la pérdida de Chuang et al. Su reponderación se implementa con unas pocas líneas sobre la pérdida del lote y no añade coste computacional según los autores, y reportan mejoras frente a SimCLR del 3 % en CIFAR100 y del 7.3 % en STL10. Es la tensión de toda la sección: **más peso a los difíciles ayuda a aprender distinciones finas y perjudica cuando los difíciles son falsos**. Sin etiquetas no se puede separar con certeza los dos casos; las correcciones usan una prior de clase o una dificultad intermedia.
+
+## Qué vistas son buenas: el principio InfoMin y los atajos
+
+Si los aumentos fijan qué se aprende, ¿cuáles elegir? Tian et al. (2020) responden con el **principio InfoMin**: un buen conjunto de vistas comparte **la mínima información necesaria** para la tarea posterior. Con demasiada información mutua entre vistas, la representación arrastra factores irrelevantes para la tarea; con demasiado poca, se pierde lo que la tarea necesita. Esto da una curva de acierto frente a información mutua con forma de **U invertida**, y hay un punto óptimo para muchas familias de vistas. Formalmente (su proposición 3.1), con codificadores suficientes y mínimos, las vistas óptimas minimizan $I(v_1; v_2)$ manteniendo $I(v_1; y) = I(v_2; y) = I(x; y)$. Para aplicarlo hay que conocer la tarea posterior, que normalmente no se conoce, y de ahí la dificultad práctica. Con sus aumentos InfoMin y una sonda lineal en ImageNet, Tian et al. llegan a un 73 % de acierto top-1 con un ResNet-50 (resumen del artículo, tras 800 épocas).
+
+Lo que sí puedes comprobar sin ese conocimiento es la presencia de **atajos**: rasgos que identifican el positivo sin ser lo que quieres aprender. El de SimCLR es el color: dos recortes de la misma imagen comparten el histograma de color, y las vistas distintas no. El modelo de juguete de más arriba tiene la misma estructura: un factor estable (el estilo, cuando $\sigma_s$ es pequeño) basta para identificar el ejemplo, y el codificador lo usa aunque el contenido sea lo que querías. En imágenes la defensa es **romper el atajo con un aumento más fuerte** (la distorsión de color elimina el histograma como pista) y comprobar con la sonda y con las métricas de alineamiento y uniformidad que la representación no se quedó en lo fácil.
+
+## Laboratorio: ablaciones del SimCLR en miniatura
+
+Las ablaciones siguientes repiten el entrenamiento con **8 épocas** y un solo factor cambiado cada vez: la temperatura, el tamaño del lote, el tipo de aumentos, la cabeza de proyección y la corrección de sesgo de Chuang et al. con $\tau^+ = 0.1$ (la prior real de Fashion-MNIST, con 10 clases equilibradas). Todas se evalúan con sonda lineal y $k$-NN sobre $\vb{h}$ y con alineamiento y uniformidad. Dos advertencias de diseño: las pérdidas de entrenamiento **no son comparables entre sí** (dependen de $\tau$ y del lote), y con épocas fijas un lote pequeño da **más pasos** de optimización, así que la comparación mezcla dos efectos. La segunda celda mide las similitudes de los modelos entrenados y calcula cuánta repulsión reciben los falsos negativos.
+
+```python run runtime=local title="Ablaciones: temperatura, lote, aumentos, cabeza y sesgo"
+EPOCHS_ABL = 8
+runs = {}
+
+
+def nt_xent_debiased(z, tau, tau_plus=0.1):
+    """NT-Xent con la corrección de sesgo de Chuang et al. (2020): al término de los negativos se le resta la parte que
+    corresponde a ejemplos de la misma clase (de prior tau_plus) y se acota por su mínimo teórico n_neg * exp(-1 / tau)."""
+    z = F.normalize(z, dim=1)
+    n2 = z.shape[0]
+    S = z @ z.T / tau
+    eye = torch.eye(n2, dtype=torch.bool, device=z.device)
+    partner = (torch.arange(n2, device=z.device) + n2 // 2) % n2
+    pos = S[torch.arange(n2), partner].exp()
+    neg = S.masked_fill(eye, float("-inf")).exp().sum(1) - pos      # suma de los 2N - 2 negativos
+    n_neg = n2 - 2
+    ng = ((neg - n_neg * tau_plus * pos) / (1 - tau_plus)).clamp(min=n_neg * math.exp(-1 / tau))
+    return -(pos / (pos + ng)).log().mean()
+
+
+
+
+def run(name, **kw):
+    t = time.time()
+    enc, head, hist = train_simclr(seed=0, epochs=EPOCHS_ABL, **kw)
+    ev = evaluate(enc, head, full=False, wds=(1e-3, 1e-2, 1e-1))
+    runs[name] = (enc, head, ev, hist[-1])
+    au = ev.get("au_z", ev["au_h"])
+    print(f"{name:34s} {ev['probe_h']:8.4f} {ev['knn_h']:8.4f} {hist[-1]:8.3f} {au[0]:8.3f} {au[1]:9.3f} {time.time() - t:6.0f} s")
+
+
+print(f"{'ablación (8 épocas)':34s} {'sonda h':>8s} {'k-NN h':>8s} {'pérdida':>8s} {'alineam.':>8s} {'uniform.':>9s}")
+run("referencia: tau 0.2, lote 512")
+for tau in (0.05, 0.1, 0.5, 1.0):
+    run(f"temperatura tau = {tau}", tau=tau)
+for bs in (64, 256, 1024):
+    run(f"lote de {bs} imágenes", bs=bs)
+run("solo recorte y volteo", aug=dict(jitter=False))
+run("solo contraste, gamma y brillo", aug=dict(crop=False, flip=False))
+run("sin cabeza de proyección", proj=False)
+run("sesgo corregido (tau+ = 0.1)", loss_fn=nt_xent_debiased)
+```
+
+```python run runtime=local title="Similitudes de los negativos y repulsión de los falsos negativos"
+def uniform_floor(d, t=2.0):
+    """Mínimo de L_uniform (uniformidad) sobre la esfera S^(d-1): la similitud s de dos puntos uniformes tiene densidad ~ (1 - s^2)^((d - 3) / 2)."""
+    s = np.linspace(-1, 1, 20001)[1:-1]
+    p = (1 - s**2) ** ((d - 3) / 2)
+    return float(np.log((p * np.exp(-t * (2 - 2 * s))).sum() / p.sum()))
+
+
+print(f"Mínimo teórico de la uniformidad con t = 2: {uniform_floor(128):.3f} en la esfera de R^128 (salida z), {uniform_floor(512):.3f} en la de R^512 (salida h); "
+      f"en S^2 es {uniform_floor(3):.3f}")
+
+
+@torch.no_grad()
+def similarity_hists(enc, head, n=5000, bins=40):
+    """Histogramas de la similitud coseno de un ancla con su positivo, con negativos de su misma clase y con negativos de otra clase."""
+    torch.manual_seed(0)
+    enc.eval(); head.eval()
+    x, y = Xte[:n], yte[:n]
+    a, b = F.normalize(head(enc(augment(x))), dim=1), F.normalize(head(enc(augment(x))), dim=1)
+    S = a @ b.T                                                   # S[i, j]: ancla i frente a la vista del ejemplo j
+    eye = torch.eye(n, dtype=torch.bool, device=dev)
+    same = (y[:, None] == y[None, :]) & ~eye                      # negativos de la misma clase que el ancla
+    diff = y[:, None] != y[None, :]                               # negativos de otra clase
+    hist = lambda v: torch.histc(v, bins=bins, min=-1, max=1) / v.numel()
+    return {"pos": hist(S[eye]).cpu().numpy(), "same": hist(S[same]).cpu().numpy(), "diff": hist(S[diff]).cpu().numpy(),
+            "frac_same": same.sum().item() / (same.sum().item() + diff.sum().item())}
+
+
+def repulsion_share(h, tau, N=512):
+    """Parte del peso de los negativos (la fuerza de repulsión) que reciben los de la misma clase, con N - 1 negativos por ancla."""
+    s = np.linspace(-1, 1, len(h["same"]) + 1)
+    s = (s[:-1] + s[1:]) / 2                                      # centros de los intervalos
+    w = np.exp((s - 1) / tau)
+    same = h["frac_same"] * (N - 1) * (h["same"] * w).sum()
+    diff = (1 - h["frac_same"]) * (N - 1) * (h["diff"] * w).sum()
+    return same / (same + diff)
+
+
+names_tau = ["temperatura tau = 0.05", "temperatura tau = 0.1", "referencia: tau 0.2, lote 512", "temperatura tau = 0.5", "temperatura tau = 1.0"]
+hists = {name: similarity_hists(runs[name][0], runs[name][1]) for name in names_tau}
+h = hists["referencia: tau 0.2, lote 512"]
+s_mid = np.linspace(-1, 1, 41)
+s_mid = (s_mid[:-1] + s_mid[1:]) / 2
+mean = lambda p: float((p * s_mid).sum() / p.sum())
+print(f"Fracción de negativos de la misma clase: {h['frac_same']:.3f}")
+print(f"Similitud media (modelo de referencia): positivos {mean(h['pos']):.3f}, negativos de la misma clase {mean(h['same']):.3f}, de otra clase {mean(h['diff']):.3f}")
+print("\nParte de la repulsión que recibe la misma clase (lote de 512), según la temperatura de la pérdida:")
+print(f"{'modelo entrenado con':32s}" + "".join(f"{f'tau = {t}':>10s}" for t in (0.05, 0.1, 0.2, 0.5, 1.0)))
+for name, hh in hists.items():
+    print(f"{name:32s}" + "".join(f"{repulsion_share(hh, t):10.3f}" for t in (0.05, 0.1, 0.2, 0.5, 1.0)))
+```
+
+@@R3@@
+
+## Aprendizaje contrastivo supervisado
+
+Cuando hay etiquetas, la discriminación de instancias desaprovecha información: dos imágenes distintas de la misma clase son negativas una de otra. Khosla et al. (2020) generalizan NT-Xent con **varios positivos** por ancla.
+
+<Definition title="Pérdida contrastiva supervisada (SupCon)">
+Sea $I = \{1, \dots, 2N\}$ el conjunto de vistas de un lote (dos por ejemplo), $A(i) = I \setminus \{i\}$ y $P(i) = \{p \in A(i) : \tilde y_p = \tilde y_i\}$ los **positivos** de $i$: todas las demás vistas con su misma etiqueta. La <Concept id="m12.supervised-contrastive">pérdida contrastiva supervisada</Concept> es
+
+$$
+\mathcal{L}^{\mathrm{sup}}_{\mathrm{out}} = \sum_{i \in I}\frac{-1}{\abs{P(i)}}\sum_{p \in P(i)}\log\frac{e^{\inner{\vb{z}_i}{\vb{z}_p}/\tau}}{\sum_{a \in A(i)}e^{\inner{\vb{z}_i}{\vb{z}_a}/\tau}}.
+$$
+
+(Los autores la usan con $\tau = 0.1$.) Su variante $\mathcal{L}^{\mathrm{sup}}_{\mathrm{in}}$ coloca el promedio **dentro** del logaritmo.
+</Definition>
+
+Con una etiqueta distinta por ejemplo, $P(i)$ es solo la otra vista y $\mathcal{L}^{\mathrm{sup}}_{\mathrm{out}}$ es NT-Xent: SupCon es un caso general, y la celda del laboratorio lo comprueba. Por la desigualdad de Jensen, $\mathcal{L}_{\mathrm{in}} \le \mathcal{L}_{\mathrm{out}}$, y aun así la segunda funciona mucho mejor: en su tabla 1 (ResNet-50, ImageNet, lote 6144) $\mathcal{L}_{\mathrm{out}}$ da un 78.7 % de acierto top-1 y $\mathcal{L}_{\mathrm{in}}$ un 67.4 %. Los autores conjeturan que el factor $1/\abs{P(i)}$ dentro del logaritmo solo añade una constante al gradiente de $\mathcal{L}_{\mathrm{in}}$, mientras que $\mathcal{L}_{\mathrm{out}}$ pondera cada positivo por separado. Con un ResNet-200 llegan al 81.4 % de acierto top-1, 0.8 puntos por encima del mejor resultado publicado para esa arquitectura. Observan también que con lotes de 2048 basta para casi todo y que, con un banco de memoria de 8192 claves y lote de 256, el ResNet-50 alcanza un 79.1 %.
+
+## Laboratorio: MoCo mínimo y contrastivo supervisado
+
+La primera celda implementa MoCo sobre el mismo codificador y la compara con SimCLR con el mismo **lote pequeño de 64** imágenes (126 negativos), a igual número de épocas, con $K = 4096$ y tres valores de momento (0, 0.99 y 0.999). La segunda implementa SupCon, y compara, con las mismas etiquetas y los mismos pasos, la entropía cruzada de extremo a extremo, SupCon seguida de sonda lineal y el codificador de SimCLR sin etiquetas con sonda lineal, con 1000 y 6000 etiquetas.
+
+```python run runtime=local title="MoCo mínimo frente a SimCLR con lotes pequeños"
+def train_moco(bs=64, K=4096, m=0.99, tau=0.2, epochs=EPOCHS_ABL, seed=0, lr=2e-3):
+    """MoCo mínimo: consultas con gradiente, claves del codificador de momento (sin gradiente) y cola FIFO de K claves."""
+    enc_q, g_q = make_encoder(seed), make_head()
+    enc_k, g_k = make_encoder(seed), make_head()
+    enc_k.load_state_dict(enc_q.state_dict()); g_k.load_state_dict(g_q.state_dict())      # empiezan iguales
+    params_q = [*enc_q.parameters(), *g_q.parameters()]
+    params_k = [*enc_k.parameters(), *g_k.parameters()]
+    for p in params_k:
+        p.requires_grad_(False)
+    opt = torch.optim.AdamW(params_q, lr=lr, weight_decay=1e-5)
+    nb = len(Xtr) // bs
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * nb, pct_start=0.1)
+    gen = torch.Generator(device=dev).manual_seed(seed)
+    zero = torch.zeros(bs, dtype=torch.long, device=dev)               # el positivo es la columna 0
+    with torch.no_grad():                                              # cola inicial: claves de imágenes al azar
+        enc_k.train(); g_k.train()
+        queue = F.normalize(g_k(enc_k(augment(Xtr[torch.randint(len(Xtr), (K,), device=dev, generator=gen)]))), dim=1)
+    ptr = 0
+    for ep in range(epochs):
+        enc_q.train(); g_q.train(); enc_k.train(); g_k.train()
+        for idx in torch.randperm(len(Xtr), device=dev, generator=gen)[: nb * bs].split(bs):
+            x = Xtr[idx]
+            q = F.normalize(g_q(enc_q(augment(x))), dim=1)
+            with torch.no_grad():
+                for pk, pq in zip(params_k, params_q):                 # theta_k <- m theta_k + (1 - m) theta_q
+                    pk.mul_(m).add_(pq.detach(), alpha=1 - m)
+                k = F.normalize(g_k(enc_k(augment(x))), dim=1)
+            logits = torch.cat([(q * k).sum(1, keepdim=True), q @ queue.T], dim=1) / tau   # (bs, 1 + K)
+            loss = F.cross_entropy(logits, zero)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step(); sched.step()
+            queue[ptr:ptr + bs] = k                                    # encolar las claves nuevas y sacar las más antiguas
+            ptr = (ptr + bs) % K
+    return enc_q, g_q, loss.item()
+
+
+print(f"{'MoCo, ' + str(EPOCHS_ABL) + ' épocas, lote de 64':34s} {'sonda h':>8s} {'k-NN h':>8s} {'pérdida':>8s} {'alineam.':>8s} {'uniform.':>9s}")
+ev = runs["lote de 64 imágenes"][2]
+print(f"{'SimCLR, 126 negativos':34s} {ev['probe_h']:8.4f} {ev['knn_h']:8.4f} {runs['lote de 64 imágenes'][3]:8.3f} {ev['au_z'][0]:8.3f} {ev['au_z'][1]:9.3f}")
+moco = {}
+for m in (0.0, 0.99, 0.999):
+    t = time.time()
+    enc_m, head_m, last = train_moco(m=m)
+    ev = evaluate(enc_m, head_m, full=False, wds=(1e-3, 1e-2, 1e-1))
+    moco[m] = (enc_m, head_m, ev)
+    print(f"{f'MoCo, K = 4096, m = {m}':34s} {ev['probe_h']:8.4f} {ev['knn_h']:8.4f} {last:8.3f} {ev['au_z'][0]:8.3f} {ev['au_z'][1]:9.3f} {time.time() - t:6.0f} s")
+```
+
+```python run runtime=local title="SupCon frente a la entropía cruzada con pocas etiquetas"
+def supcon(z, y, tau=0.1):
+    """Pérdida contrastiva supervisada L_out. z: (2N, d), filas i e i + N = dos vistas del ejemplo i; y: (2N,) etiquetas."""
+    z = F.normalize(z, dim=1)
+    n2 = len(z)
+    eye = torch.eye(n2, dtype=torch.bool, device=z.device)
+    S = (z @ z.T / tau).masked_fill(eye, float("-inf"))               # A(i): todo salvo la propia vista
+    logp = S - torch.logsumexp(S, dim=1, keepdim=True)                # log softmax por filas
+    pos = (y[:, None] == y[None, :]) & ~eye                           # P(i): las vistas con la misma etiqueta
+    return -(logp.masked_fill(~pos, 0.0).sum(1) / pos.sum(1)).mean()
+
+
+# con una etiqueta distinta por ejemplo, SupCon coincide con NT-Xent
+zt = torch.randn(12, 16, device=dev)
+print(f"SupCon con etiquetas únicas {supcon(zt, torch.arange(12, device=dev) % 6).item():.6f}   NT-Xent {nt_xent(zt, 0.1).item():.6f}")
+
+
+def labeled_subset(n_per_class, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    ytr_cpu = ytr.cpu()
+    return torch.cat([(ytr_cpu == c).nonzero().squeeze(1)[torch.randperm(int((ytr_cpu == c).sum()), generator=g)[:n_per_class]] for c in range(10)]).to(dev)
+
+
+def train_labeled(idx, kind, steps=1500, bs=200, tau=0.1, lr=2e-3, seed=0):
+    """Entrena con las etiquetas de idx: entropía cruzada de extremo a extremo o SupCon (y después sonda lineal sobre h)."""
+    enc = make_encoder(seed)
+    head = nn.Linear(512, 10).to(dev) if kind == "ce" else make_head()
+    opt = torch.optim.AdamW([*enc.parameters(), *head.parameters()], lr=lr, weight_decay=1e-5)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=steps, pct_start=0.1)
+    gen = torch.Generator(device=dev).manual_seed(seed)
+    enc.train(); head.train()
+    for _ in range(steps):
+        b = idx[torch.randint(len(idx), (bs,), device=dev, generator=gen)]
+        x, y = Xtr[b], ytr[b]
+        if kind == "ce":
+            loss = F.cross_entropy(head(enc(augment(x))), y)
+        else:
+            loss = supcon(head(enc(torch.cat([augment(x), augment(x)]))), torch.cat([y, y]), tau)
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        opt.step(); sched.step()
+    return enc, head
+
+
+print(f"\n{'método (mismas etiquetas, mismos pasos)':42s} {'1000 etiquetas':>15s} {'6000 etiquetas':>15s}")
+rows = {"entropía cruzada de extremo a extremo": [], "SupCon + sonda lineal": [], "SimCLR sin etiquetas + sonda lineal": []}
+Hte_simclr, Htr_simclr = features(enc_sc, Xte), features(enc_sc, Xtr)
+for n_per in (100, 600):
+    idx = labeled_subset(n_per)
+    enc_ce, head_ce = train_labeled(idx, "ce")
+    enc_ce.eval(); head_ce.eval()
+    with torch.no_grad():
+        rows["entropía cruzada de extremo a extremo"].append((head_ce(features(enc_ce, Xte)).argmax(1) == yte).float().mean().item())
+    enc_sup, _ = train_labeled(idx, "supcon")
+    rows["SupCon + sonda lineal"].append(linear_probe(features(enc_sup, Xtr[idx]), ytr[idx], features(enc_sup, Xte), yte))
+    rows["SimCLR sin etiquetas + sonda lineal"].append(linear_probe(Htr_simclr[idx], ytr[idx], Hte_simclr, yte))
+for name, (a, b) in rows.items():
+    print(f"{name:42s} {a:15.4f} {b:15.4f}")
+```
+
+@@R4@@
+
+## Detalles que importan
+
+### BatchNorm filtra información entre ejemplos
+
+Una <Ref to="m15.batch-normalization">capa de normalización por lotes</Ref> calcula la media y la varianza del lote: **cada muestra depende de las demás**. En una tarea contrastiva eso abre una vía de trampa. Chen et al. lo describen para SimCLR: como los dos miembros de un par positivo se calculan en el mismo dispositivo, el modelo puede explotar «la fuga local de información» para mejorar la tarea sin mejorar la representación, y lo arreglan agregando la media y la varianza de BN sobre **todos** los dispositivos. He et al. lo observan en MoCo: sin remedio, «el modelo parece hacer trampa en la tarea pretexto y encuentra fácilmente una solución con pérdida baja», que atribuyen a la comunicación entre muestras causada por BN, y lo resuelven con una **BN con barajado** (las claves se calculan en un reparto distinto del lote que las consultas). El principio es general: el positivo y los negativos de una ancla deben haber visto las **mismas** estadísticas de normalización. Con una sola GPU y una sola BN sobre las $2N$ vistas de un lote, las estadísticas se comparten con todos los negativos del lote, que es el caso de nuestro laboratorio de SimCLR; en MoCo, las claves de la cola vienen de lotes anteriores con estadísticas anteriores, y es donde hay que preocuparse.
+
+### Épocas y presupuesto de cómputo
+
+Un número de «aciertos» no es comparable sin su presupuesto. Los factores que cambian entre artículos son las épocas, el tamaño de lote (y por tanto los pasos), el ritmo de aprendizaje y su planificación, la cabeza, los aumentos, el tamaño del codificador y el protocolo de evaluación. La tabla de MoCo v2 lo ilustra: con 200 épocas, SimCLR sube de 61.9 % (lote 256) a 66.6 % (lote 8192), y MoCo v2 con lote 256 da 67.5 %; con 800 épocas, MoCo v2 da 71.1 % y SimCLR, con 1000 épocas y lote 4096, 69.3 %. Una comparación justa fija el presupuesto (épocas **y** pasos **y** pase por GPU) o muestra la curva completa, y usa la misma sonda en todos los métodos.
+
+## La versión con librerías
+
+Las pérdidas contrastivas están en bibliotecas de uso común: Lightly (con `NTXentLoss` y variantes de MoCo y SimCLR) y PyTorch Metric Learning (con `NTXentLoss` y `SupConLoss`) las implementan, y el trabajo de aumentos lo hace `torchvision.transforms.v2`. La pérdida es la entropía cruzada de la celda del laboratorio, y lo que más se rompe en la práctica son los aumentos. En `torchvision.transforms.v2`, **un transform aplicado a un tensor batched sorteó los parámetros una sola vez para todo el lote**: las vistas de un lote son entonces las mismas transformaciones de imágenes distintas, y no hay aumentos independientes por ejemplo. La celda lo comprueba con ocho copias de la misma imagen.
+
+```python run runtime=local title="Un aumento por tensor o uno por imagen"
+from torchvision.transforms import v2
+
+batch = Xtr[:1].cpu().repeat(8, 1, 1, 1)                      # ocho copias de la misma imagen: 8 x 1 x 28 x 28
+pipeline = v2.Compose([v2.RandomResizedCrop(28, scale=(0.25, 1.0), antialias=True), v2.RandomHorizontalFlip(),
+                       v2.ColorJitter(brightness=0.4, contrast=0.5)])
+distintas = lambda vistas: len({tuple(v.flatten().tolist()) for v in vistas})
+torch.manual_seed(0)
+print("un solo aumento sobre el tensor del lote:  vistas distintas =", distintas(pipeline(batch)))
+print("un aumento por imagen:                     vistas distintas =", distintas(torch.stack([pipeline(c) for c in batch])))
+```
+
+Con un solo aumento para todo el tensor, las ocho copias dan **una** vista; con un aumento por imagen, ocho. La solución es aplicar el transform por imagen (más lento, como en un `DataLoader` con varios procesos), o aumentar en GPU con parámetros por imagen, como hace `augment` en el laboratorio.
+
+## Errores típicos
+
+<Warning title="Olvidar excluir la autosimilitud del denominador">
+Con la diagonal dentro, el denominador incluye $e^{1/\tau}$ y la pérdida no baja de $\log 2$. Los resultados parecen «entrenar» pero los negativos solo importan cuando son casi idénticos al ancla. La comprobación es barata: con dos vistas por ejemplo y $N = 1$, la pérdida debe ser exactamente 0 (hay un solo candidato).
+</Warning>
+
+<Warning title="Evaluar con la salida de la cabeza de proyección">
+Si la sonda lineal se ajusta sobre $\vb{z} = g(\vb{h})$ en vez de sobre $\vb{h}$, subestimas el codificador (en SimCLR, más de 10 puntos de acierto top-1). Pon en el informe qué capa evalúas y descarta la cabeza al terminar el preentrenamiento.
+</Warning>
+
+<Warning title="BatchNorm que deja trampa">
+Positivo y negativos deben normalizarse con las mismas estadísticas. Si el positivo comparte lote (y estadísticas) con la consulta y los negativos no, la pérdida baja con una red que reconoce **de qué lote** viene cada vector, no qué contiene. Agrega las estadísticas entre dispositivos (SimCLR), baraja para las claves (MoCo) o usa normalización por grupos o por capas.
+</Warning>
+
+<Warning title="Aumentos débiles que dejan un atajo">
+Si dos vistas de un ejemplo comparten un rasgo trivial (el histograma de color, la posición de un borde, la marca de un sensor), la red lo aprende y la pérdida baja sin que la representación sirva. La sonda lineal lo delata; el alineamiento bajo con uniformidad aceptable no. Aumenta la severidad de los aumentos o rompe la pista (por ejemplo, con distorsión de color).
+</Warning>
+
+<Warning title="Comparar métodos con distinto presupuesto">
+Épocas, lote, pasos, cabeza, aumentos y protocolo de evaluación cambian el resultado más que muchos «trucos» publicados. Un método con 800 épocas no se compara con otro con 200, ni uno con lote 8192 con otro con lote 256 sin decirlo. Fija el presupuesto o presenta la curva completa.
+</Warning>
+
+<Warning title="Aplicar un aumento a todo el lote a la vez">
+Muchas transformaciones de las bibliotecas sortean sus parámetros una vez por llamada. Con un tensor de lote, todas las imágenes reciben el mismo recorte y el mismo brillo: las dos vistas de un ejemplo difieren, pero las vistas de ejemplos distintos se parecen en cómo han sido transformadas. Aplica el aumento por imagen y comprueba que dos copias de la misma imagen dan vistas distintas.
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="negativos-simclr" title="Negativos por ancla en SimCLR" difficulty={1} question="En SimCLR con un lote de $N = 512$ imágenes (y por tanto $2N$ vistas), ¿cuántos negativos tiene cada ancla?" answer={1022} rtol={1e-6} hints={["Cuenta primero cuántos ejemplos distintos del ancla hay en el lote.", "Cada ejemplo del lote aporta dos vistas, y el ancla tiene un positivo, que no es negativo."]} solution="Hay $N - 1 = 511$ ejemplos distintos del ancla y cada uno aporta dos vistas, así que $2(N - 1) = 1022$ negativos. Con el positivo, el denominador de NT-Xent suma $2N - 1 = 1023$ candidatos (la diagonal está enmascarada)." commonMistakes={{ "511": "Esos son los ejemplos distintos; cada uno aporta **dos** vistas negativas.", "1023": "Es el número de candidatos del denominador, que incluye el positivo.", "1024": "Son todas las vistas del lote, incluida la propia ancla y su pareja." }} />
+
+<NumericExercise id="peso-relativo" title="La temperatura y el peso de un negativo" difficulty={2} question="Con $\tau = 0.1$, un ancla tiene dos negativos, uno con similitud coseno $0.6$ y otro con $0.4$. ¿Cuántas veces más gradiente recibe el primero que el segundo? (Las fuerzas son $w_j/\tau$, y $w_j$ es el peso de la softmax.)" answer={7.38905609893065} rtol={1e-3} hints={["El peso de cada negativo en la softmax es proporcional a $e^{s_j/\tau}$, con el mismo denominador para los dos.", "Divide los dos pesos: el denominador se cancela."]} solution="El cociente es $e^{(0.6 - 0.4)/0.1} = e^{2} \approx 7.389$. Con $\tau = 1$ sería $e^{0.2} \approx 1.221$: la misma diferencia de similitud apenas separa a los dos." commonMistakes={{ "1.5": String.raw`Eso es el cociente de las similitudes $0.6/0.4$: las fuerzas dependen de $e^{s/\tau}$, no de $s$.`, "1.2214027581601699": String.raw`Ese es el cociente con $\tau = 1$.` }} />
+
+<NumericExercise id="edad-cola" title="Edad de la cola frente a la constante de tiempo" difficulty={2} question="MoCo con una cola de $K = 65536$ claves, lotes de $B = 256$ y momento $m = 0.999$. ¿Qué fracción de la constante de tiempo $1/(1 - m)$ del codificador de claves es la edad (en pasos) de la clave más antigua de la cola?" answer={0.256} rtol={1e-3} hints={["Cada paso encola $B$ claves nuevas y desencola $B$ antiguas: una clave permanece en la cola $K/B$ pasos.", String.raw`La constante de tiempo de $\theta_k \leftarrow m\theta_k + (1 - m)\theta_q$ es $1/(1 - m)$ pasos.`]} solution="La clave más antigua tiene $K/B = 256$ pasos. La constante de tiempo es $1/(1 - 0.999) = 1000$ pasos. El cociente es $0.256$: durante toda su vida en la cola, el codificador de claves ha recorrido solo la cuarta parte de su escala de tiempo. Con $m = 0.99$ el cociente sería $2.56$, y las claves más antiguas vendrían de un codificador que ya se ha movido varias veces su constante de tiempo." commonMistakes={{ "256": "Esa es la edad $K/B$ en pasos; falta dividir por la constante de tiempo.", "3.906": "Está invertido: es la constante de tiempo dividida por la edad." }} />
+
+<NumericExercise id="uniformidad-minima" title="El mínimo de la uniformidad en $S^2$" difficulty={3} question="Para la esfera $S^2 \subset \R^3$, ¿cuál es el valor mínimo de $\mathcal{L}_{\mathrm{uniform}}(f; t)$ con $t = 1$? (Dos puntos independientes y uniformes de $S^2$ tienen una similitud coseno $s$ uniforme en $[-1, 1]$, y $\norm{f(x) - f(y)}^2 = 2 - 2s$.)" answer={-1.4047798079457772} rtol={1e-3} hints={[String.raw`Calcula $\E\,e^{-t(2 - 2s)}$ con $s \sim \Unif[-1, 1]$: es una integral de una exponencial.`, String.raw`El resultado de la lección para $t$ general es $\frac{1 - e^{-4t}}{4t}$; falta el logaritmo.`]} solution="$\E\, e^{-t(2 - 2s)} = e^{-2t}\cdot\frac12\int_{-1}^{1}e^{2ts}\dd s = e^{-2t}\frac{e^{2t} - e^{-2t}}{4t} = \frac{1 - e^{-4t}}{4t}$. Con $t = 1$: $\log\frac{1 - e^{-4}}{4} = \log 0.24542 = -1.4048$. Con $t = 2$ salía $-2.080$: a mayor $t$, más sensible a las distancias pequeñas." commonMistakes={{ "0.24542": "Es el valor de la esperanza, sin el logaritmo.", "-2.0797770605879": "Es el mínimo con $t = 2$, el de la lección." }} />
+
+<Quiz id="cabeza-proyeccion" title="Por qué se evalúa antes de la cabeza" difficulty={2} question="SimCLR descarta la cabeza de proyección $g$ tras el preentrenamiento y evalúa con la sonda lineal la representación $\vb{h}$ anterior a ella. ¿Por qué suele funcionar mejor que $\vb{z} = g(\vb{h})$ en tareas posteriores?" options={[
+  String.raw`Porque $\vb{h}$ tiene más dimensiones y una sonda lineal siempre mejora con más dimensiones.`,
+  "Porque la cabeza se entrena con una pérdida distinta a la del codificador, y esa pérdida es peor para clasificación.",
+  String.raw`Porque la pérdida contrastiva hace que $\vb{z}$ sea invariante a los aumentos (color, orientación...) y puede descartar información que a la tarea posterior sí le sirve; $\vb{h}$, una capa antes, conserva más (en SimCLR, $\vb{h}$ predice la rotación aplicada con un 67.6 % y $\vb{z}$ con un 25.6 %).`,
+  String.raw`Porque $\vb{z}$ está normalizada a longitud 1 y la normalización destruye la información lineal.`,
+]} answer={2} optionNotes={[
+  String.raw`Si fuera cuestión de dimensiones, $\vb{z}$ de 128 no sería competitiva con un $\vb{h}$ de 512 solo por eso; lo que se mide es otra cosa: la información que cada capa conserva sobre los factores que el aumento cambia.`,
+  "Codificador y cabeza se entrenan **juntos** con la misma pérdida NT-Xent: no hay una pérdida distinta.",
+  String.raw`Correcto. La invarianza se impone sobre $\vb{z}$; la cabeza la absorbe y deja a $\vb{h}$ con información que la pérdida habría eliminado.`,
+  "Normalizar solo elimina la norma de cada vector. No es la causa: el efecto aparece con la cabeza lineal o no lineal, y con o sin normalización en la capa evaluada.",
+]} />
+
+<Quiz id="falsos-negativos-4096" title="Falsos negativos con lotes grandes" difficulty={2} question="Entrenas con NT-Xent sobre un conjunto de 10 clases equilibradas, con lotes de 4096 imágenes. ¿Qué afirmación sobre los falsos negativos es correcta?" options={[
+  "Alrededor de $1/4096$ de los negativos comparte clase con el ancla: con lotes grandes el efecto es despreciable.",
+  "Alrededor del 10 % de los negativos son de la misma clase que el ancla; esa fracción no baja al aumentar el lote; la pérdida los aleja igual que a los demás, y con temperatura baja con más peso, porque se parecen más al ancla.",
+  "Ninguno: cada ejemplo tiene vistas distintas y la pérdida solo compara imágenes distintas.",
+  "Alrededor del 10 %, pero subir el lote a 8192 lo reduce al 5 %, porque hay más negativos de otras clases.",
+]} answer={1} optionNotes={[
+  "$1/N$ sería la probabilidad de coincidir con un ejemplo concreto; lo que importa es la probabilidad de coincidir en **clase**, que es $1/C = 0.1$ aunque el lote sea enorme.",
+  String.raw`Correcto. De las 4095 imágenes ajenas, unas 409 son de la misma clase y aportan dos vistas negativas cada una. Subir el lote no cambia la proporción, y bajar $\tau$ concentra el gradiente en los negativos más parecidos, entre ellos los de su clase.`,
+  "Que sean imágenes distintas no significa que sean de clases distintas: la pérdida no ve las clases y trata a todas las demás imágenes como negativas.",
+  "Con más negativos, la proporción de los de la misma clase sigue siendo $1/C$: aumentan los de las dos clases en la misma proporción.",
+]} />
+
+<Quiz id="temperatura-baja" title="Bajar la temperatura" difficulty={2} question="En NT-Xent con $N = 512$ (1022 negativos por ancla) reduces $\tau$ de 0.5 a 0.05 sin cambiar nada más. ¿Qué esperas del reparto del gradiente entre los negativos y de los falsos negativos?" options={[
+  "Los pesos se reparten más, tendiendo a $1/1022$ cada uno, así que los falsos negativos pierden importancia.",
+  "No cambia el reparto, solo la escala del gradiente, porque la softmax es invariante a escalar los logits.",
+  "Los pesos se concentran en los más difíciles, así que los falsos negativos dejan de molestar: la pérdida solo atiende al positivo.",
+  String.raw`Los pesos se concentran en los negativos más parecidos al ancla, entre los que están los falsos negativos de su clase: se les aleja con más fuerza, la incrustación gana en uniformidad y pierde tolerancia a ejemplos semánticamente parecidos.`,
+]} answer={3} optionNotes={[
+  String.raw`Es lo que pasa al **subir** $\tau$, no al bajarla: los pesos tienden a la uniformidad cuando $\tau \to \infty$.`,
+  String.raw`La softmax es invariante a **sumar** una constante a los logits, no a multiplicarlos: dividir por $\tau$ cambia la forma de la distribución.`,
+  String.raw`Es al revés: los más difíciles incluyen a los falsos negativos, que reciben más peso con $\tau$ baja (el dilema uniformidad-tolerancia de Wang y Liu).`,
+  "Correcto: es la lectura del interactivo en el modo medido y lo que resumen Wang y Liu.",
+]} />
+
+<Quiz id="batchnorm-trampa" title="BatchNorm y la tarea contrastiva" difficulty={3} question="¿Cuáles de estas afirmaciones sobre BatchNorm en el preentrenamiento contrastivo son correctas? (Puede haber varias.)" options={[
+  "En entrenamiento, la salida de cada muestra depende de las demás del lote; si el positivo comparte lote (y estadísticas) con la consulta y los negativos no, la red puede explotar la diferencia y bajar la pérdida sin aprender una buena representación.",
+  "El problema solo aparece con lotes de tamaño 1; con lotes grandes desaparece.",
+  "Agregar la media y la varianza sobre todos los dispositivos (SimCLR) o barajar el reparto de las claves entre dispositivos (MoCo) evita que el positivo tenga estadísticas distintas a las de los negativos.",
+  "Se evita poniendo la red en modo evaluación durante el preentrenamiento, para que use las estadísticas acumuladas.",
+]} answer={[0, 2]} optionNotes={[
+  "Correcto: es la «fuga local de información» de SimCLR y el «hacer trampa» de MoCo.",
+  "No depende del tamaño del lote: SimCLR usa lotes de 4096 y también necesita BN global. Con lotes de tamaño 1, BN de entrenamiento ni siquiera es posible.",
+  "Correcto: las dos soluciones buscan que positivo y negativos hayan visto las mismas estadísticas de normalización.",
+  "En modo evaluación BN usa estadísticas acumuladas que se calculan durante el entrenamiento: sin entrenar en modo de entrenamiento, no hay estadísticas útiles, y el codificador no aprende lo mismo.",
+]} />
+
+<Quiz id="supcon-unica" title="SupCon con etiquetas únicas" difficulty={2} question="Aplicas la pérdida contrastiva supervisada $\mathcal{L}^{\mathrm{sup}}_{\mathrm{out}}$ a un lote de $N$ ejemplos con dos vistas cada uno, pero etiquetas **todas distintas** (cada ejemplo es su propia clase). ¿Qué obtienes?" options={[
+  "NT-Xent: $P(i)$ contiene solo la otra vista del mismo ejemplo y el promedio sobre un único positivo es el propio término.",
+  "Cero siempre, porque no hay vistas de otros ejemplos con la misma etiqueta.",
+  String.raw`Una pérdida indefinida, porque $\abs{P(i)}$ sería cero.`,
+  "La entropía cruzada de un clasificador softmax con $N$ clases.",
+]} answer={0} optionNotes={[
+  String.raw`Correcto: la otra vista del mismo ejemplo tiene la misma etiqueta, así que $\abs{P(i)} = 1$. SupCon contiene a NT-Xent como caso particular.`,
+  "Las dos vistas del mismo ejemplo sí comparten etiqueta: ese es el positivo, y la pérdida no es cero.",
+  String.raw`$\abs{P(i)} = 1$ gracias a la otra vista; solo valdría 0 con un único aumento por ejemplo y etiquetas únicas.`,
+  "SupCon actúa sobre incrustaciones normalizadas con una softmax sobre vistas, no sobre un clasificador con una cabeza lineal de $N$ clases.",
+]} />
+
+<Quiz id="comparacion-justa" title="¿Qué puedes concluir de esta tabla?" difficulty={3} question="En la tabla de MoCo v2, MoCo v2 con 800 épocas y lote 256 llega al 71.1 % de acierto top-1, y SimCLR con 200 épocas y lote 8192 al 66.6 %. Un lector concluye que MoCo v2 es 4.5 puntos mejor que SimCLR. ¿Qué respuesta es la correcta?" options={[
+  "Es correcto: la cifra más alta es el método mejor.",
+  "El lote 8192 de SimCLR es demasiado grande y por eso rinde menos, así que la diferencia refleja el efecto del lote.",
+  String.raw`No se puede concluir nada del método: las épocas difieren en un factor 4. Con **las mismas** 200 épocas, la tabla da 67.5 % para MoCo v2 (lote 256) y 66.6 % para SimCLR (lote 8192), y 61.9 % para SimCLR con lote 256.`,
+  "SimCLR con 800 épocas daría el mismo 71.1 %, por lo que no hay diferencia entre los dos.",
+]} answer={2} optionNotes={[
+  "Las dos cifras salen de presupuestos distintos: cuatro veces más épocas favorecen a MoCo v2 sin que eso diga nada de su diseño.",
+  "El lote 8192 es el que mejor rinde de los dos lotes de SimCLR de la tabla (66.6 % frente a 61.9 % con lote 256), y el problema de la comparación es el número de épocas, no el lote.",
+  "Correcto: a igual número de épocas, MoCo v2 con lote 256 (67.5 %) supera por 5.6 puntos a SimCLR con el mismo lote, y por 0.9 a SimCLR con lote 8192, que usa 32 veces más lote.",
+  "Es una conjetura sin respaldo: la tabla tiene SimCLR con 1000 épocas y lote 4096 al 69.3 %, no el 71.1 %.",
+]} />
+
+<ProofExercise id="alineamiento-uniformidad" title="De la pérdida a alineamiento y uniformidad" difficulty={3} statement="Con $f$ de salida unitaria, $\tau > 0$ y $\mathcal{L}_M$ la pérdida contrastiva con $M$ negativos (el positivo en el denominador): $\lim_{M \to \infty}(\mathcal{L}_M - \log M) = \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$ con $t = \frac{1}{2\tau}$, y esto es como mucho $\frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \mathcal{L}_{\mathrm{uniform}}(f; t)$." setup="Sea $s^+ = f(x)\T f(y)$ con $(x, y) \sim p_{\mathrm{pos}}$ y $s_i^- = f(x_i^-)\T f(x)$ con $x_i^- \iid p_{\mathrm{data}}$ independientes del par. Entonces $\mathcal{L}_M = \E\big[-s^+/\tau + \log\big(e^{s^+/\tau} + \sum_{i=1}^{M}e^{s_i^-/\tau}\big)\big]$." steps={[
+  { prompt: String.raw`Resta $\log M$ y escribe $\mathcal{L}_M - \log M = \E\big[-s^+/\tau + \log\big(\frac1M\sum_{i=1}^{M}e^{s_i^-/\tau} + \frac1Me^{s^+/\tau}\big)\big]$. ¿Por qué converge a $-\frac1\tau\E[s^+] + \E_x\log\E_{x^-}e^{f(x^-)\T f(x)/\tau}$?`, options: [
+    String.raw`Por el teorema central del límite: la suma normalizada es asintóticamente normal y su media es el límite.`,
+    String.raw`Por la ley fuerte de los grandes números (dado el ancla, el promedio de los $e^{s_i^-/\tau}$ converge a su esperanza) y la continuidad del logaritmo. Todo está acotado entre $e^{-1/\tau}$ y $2e^{1/\tau}$, así que la convergencia dominada permite pasar el límite dentro de la esperanza, y el término del positivo, dividido por $M$, tiende a 0.`,
+    String.raw`Por la desigualdad de Jensen, que permite intercambiar la esperanza y el logaritmo en el límite.`,
+  ], answer: 1, optionNotes: [
+    String.raw`El teorema central del límite da la velocidad de la convergencia (de orden $M^{-1/2}$), no el valor del límite; para eso hace falta antes la ley de los grandes números.`,
+    String.raw`Correcto. Los exponentes están en $[-1/\tau, 1/\tau]$, así que el argumento del logaritmo queda lejos de 0 y de infinito.`,
+    String.raw`Jensen da una desigualdad, no una igualdad entre límites; aparece más adelante, en el último paso.`,
+  ] },
+  { prompt: String.raw`Con vectores unitarios, ¿cómo reescribes el primer término $-\frac1\tau\E[f(x)\T f(y)]$ en función del alineamiento?`, options: [
+    String.raw`$\frac{1}{2\tau}\E\norm{f(x) - f(y)}^2 - \frac1\tau$, porque $\norm{f(x) - f(y)}^2 = 2 - 2f(x)\T f(y)$.`,
+    String.raw`$\frac{1}{\tau}\E\norm{f(x) - f(y)}^2$, sin constante.`,
+    String.raw`$-\frac{1}{2\tau}\E\norm{f(x) - f(y)}^2 + \frac1\tau$.`,
+  ], answer: 0, optionNotes: [
+    String.raw`Correcto: $f(x)\T f(y) = 1 - \frac12\norm{f(x) - f(y)}^2$.`,
+    String.raw`Faltan el factor $\frac12$ y la constante: de $\norm{a - b}^2 = 2 - 2a\T b$ sale $a\T b = 1 - \frac12\norm{a - b}^2$.`,
+    String.raw`Tiene el signo cambiado: maximizar el producto escalar es **minimizar** la distancia, así que el alineamiento entra con signo positivo.`,
+  ] },
+  { prompt: String.raw`¿Y el segundo término, $\E_x\log\E_{x^-}e^{f(x)\T f(x^-)/\tau}$?`, options: [
+    String.raw`$\E_x\log\E_{x^-}e^{-\norm{f(x) - f(x^-)}^2/\tau}$, sin más.`,
+    String.raw`$\E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$ con $t = \frac{1}{2\tau}$, sin constante, y la $-\frac1\tau$ del primer término queda sin compensar.`,
+    String.raw`$\frac1\tau + \E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$ con $t = \frac{1}{2\tau}$: la constante $\frac1\tau$ cancela la del primer término.`,
+  ], answer: 2, optionNotes: [
+    String.raw`El exponente es $-\norm{\cdot}^2/(2\tau)$, no $/\tau$, y además sobra el factor $e^{1/\tau}$ que sale al desarrollar $f\T f' = 1 - \frac12\norm{f - f'}^2$.`,
+    String.raw`Al desarrollar, $e^{f\T f'/\tau} = e^{1/\tau}e^{-t\norm{f - f'}^2}$; el factor $e^{1/\tau}$ sale del logaritmo como $+\frac1\tau$.`,
+    String.raw`Correcto: $\log e^{1/\tau}e^{-t\norm{\cdot}^2} = \frac1\tau - t\norm{\cdot}^2$ dentro del logaritmo, y las constantes $\mp\frac1\tau$ se cancelan.`,
+  ] },
+  { prompt: String.raw`¿Cómo se relaciona el límite con $\frac{1}{2\tau}\mathcal{L}_{\mathrm{align}} + \mathcal{L}_{\mathrm{uniform}}(f; t)$?`, options: [
+    String.raw`Son iguales para todo $f$.`,
+    String.raw`Es menor o igual: $\E_x\log Y(x) \le \log\E_x Y(x)$ por la concavidad del logaritmo (Jensen), con $Y(x) = \E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2}$ y con igualdad si $Y$ es constante casi seguro, por ejemplo con un codificador uniforme sobre la esfera.`,
+    String.raw`Es mayor o igual, por la desigualdad de Jensen.`,
+  ], answer: 1, optionNotes: [
+    String.raw`Solo hay igualdad si $Y(x)$ no depende de $x$; en general, el logaritmo de la esperanza condicionada y el de la esperanza conjunta difieren (ver la celda con $\kappa = 1, 3$: la cota queda 0.064 y 0.043 por encima).`,
+    String.raw`Correcto. Jensen para una función cóncava: la media del logaritmo es como mucho el logaritmo de la media.`,
+    String.raw`La concavidad del logaritmo da la desigualdad en el sentido contrario.`,
+  ] },
+]} conclusion="Por tanto $\lim_{M\to\infty}(\mathcal{L}_M - \log M) = \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \E_x\log\E_{x^-}e^{-t\norm{f(x) - f(x^-)}^2} \le \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}}(f; 2) + \mathcal{L}_{\mathrm{uniform}}(f; \tfrac{1}{2\tau})$. Los dos términos del miembro derecho son lo que Wang e Isola proponen medir: lo cerca que están los positivos y lo repartidas que están las incrustaciones." />
+
+<CodeExercise id="nt-xent-numpy" title="NT-Xent estable con diagonal enmascarada" difficulty={3} prompt="Implementa `nt_xent(z, tau)`, que reciba una matriz `z` de forma `(2N, d)` (las filas `i` e `i + N` son las dos vistas de un mismo ejemplo; no tienen por qué venir normalizadas) y devuelva la pérdida NT-Xent media $\mathcal{L} = \frac{1}{2N}\sum_i\big[\log\sum_{k \neq i}e^{S_{ik}} - S_{i,p(i)}\big]$ con $S = \hat z\hat z^{\mathsf{T}}/\tau$ y $\hat z$ las filas normalizadas. Excluye la diagonal del denominador y usa log-sum-exp estable (con $\tau = 0.001$ los logits llegan a 1000, y `np.exp(1000)` desborda)." starter={`import numpy as np
+
+def nt_xent(z, tau):
+    """Pérdida NT-Xent media de un lote de 2N vistas (filas i e i + N = dos vistas del mismo ejemplo)."""
+    z = z / np.linalg.norm(z, axis=1, keepdims=True)
+    S = z @ z.T / tau
+    n2 = len(z)
+    pareja = (np.arange(n2) + n2 // 2) % n2
+    return np.mean(np.log(np.exp(S).sum(1)) - S[np.arange(n2), pareja])`} tests={`import numpy as np
+
+def _datos(N=5, d=4, seed=0):
+    rng = np.random.default_rng(seed)
+    a = rng.normal(size=(N, d))
+    b = a + 0.5 * rng.normal(size=(N, d))
+    return np.concatenate([a, b])
+
+def _ref(z, tau):
+    z = z / np.linalg.norm(z, axis=1, keepdims=True)
+    S = z @ z.T / tau
+    n2 = len(z)
+    total = 0.0
+    for i in range(n2):
+        j = (i + n2 // 2) % n2
+        otros = [k for k in range(n2) if k != i]
+        m = max(S[i, k] for k in otros)
+        total += m + np.log(sum(np.exp(S[i, k] - m) for k in otros)) - S[i, j]
+    return total / n2
+
+def test_valor():
+    "La pérdida coincide con la definición, sin la diagonal en el denominador"
+    z = _datos()
+    esperado = _ref(z, 0.5)
+    obtenido = nt_xent(z, 0.5)
+    assert np.isclose(obtenido, esperado), f"esperaba {esperado:.6f}, obtuve {obtenido:.6f}: ¿está la diagonal fuera del denominador?"
+
+def test_estable():
+    "Sin desbordes con tau muy pequeña"
+    z = _datos(N=8, d=6, seed=1)
+    obtenido = nt_xent(z, 0.001)
+    assert np.isfinite(obtenido), "la pérdida no es finita: usa log-sum-exp estable (resta el máximo de cada fila)"
+    assert np.isclose(obtenido, _ref(z, 0.001), rtol=1e-9), f"esperaba {_ref(z, 0.001):.6f}, obtuve {obtenido:.6f}"
+
+def test_un_ejemplo():
+    "Con N = 1 hay un único candidato: la pérdida es 0"
+    z = np.array([[1.0, 0.2, -0.3], [0.9, 0.1, 0.4]])
+    assert abs(nt_xent(z, 0.3)) < 1e-10, f"con un solo candidato la pérdida debe ser 0 y salió {nt_xent(z, 0.3)}"
+
+def test_invariante_a_la_escala():
+    "Normaliza dentro: escalar las filas no cambia la pérdida"
+    z = _datos(seed=2)
+    assert np.isclose(nt_xent(z, 0.2), nt_xent(7.0 * z, 0.2)), "la pérdida cambia al escalar z: normaliza las filas antes de calcular las similitudes"
+`} solution={`import numpy as np
+
+def nt_xent(z, tau):
+    z = z / np.linalg.norm(z, axis=1, keepdims=True)
+    S = z @ z.T / tau
+    n2 = len(z)
+    np.fill_diagonal(S, -np.inf)                         # fuera la autosimilitud
+    pareja = (np.arange(n2) + n2 // 2) % n2
+    m = S.max(1, keepdims=True)                          # log-sum-exp estable
+    lse = m.ravel() + np.log(np.exp(S - m).sum(1))
+    return np.mean(lse - S[np.arange(n2), pareja])`} hints={[String.raw`Pon la diagonal de la matriz S a $-\infty$ antes de exponenciar: así la autosimilitud no suma nada al denominador.`, "Resta el máximo de cada fila antes de `np.exp` y súmalo de vuelta fuera del logaritmo.", "La pareja de la fila `i` es la fila `(i + N) mod 2N`."]} />
+
+## Resumen
+
+<KeyIdea>El aprendizaje contrastivo de representaciones es InfoNCE con **vistas** como positivos y el resto del lote o de una cola como negativos. Los aumentos eligen qué se conserva, la cabeza de proyección protege $\vb{h}$ de la invarianza que impone la pérdida, la temperatura reparte el gradiente entre los negativos, y en la hiperesfera la pérdida es, en el límite de muchos negativos, alineamiento más uniformidad.</KeyIdea>
+
+- **Vistas.** Los positivos son dos aumentos del mismo ejemplo. La representación retiene lo estable y distintivo (señal-ruido alta frente a los aumentos) y tira lo que el aumento cambia; sin aumentos, no elige. Componer recorte y distorsión de color rompe el atajo del histograma.
+- **NT-Xent.** $2N$ vistas, un positivo y $2(N-1)$ negativos por ancla, diagonal enmascarada. El gradiente de cada vector suma su papel de ancla y de negativo.
+- **Cabeza de proyección.** La pérdida se aplica a $\vb{z} = g(\vb{h})$ y se evalúa $\vb{h}$. SimCLR: +3 % frente a una cabeza lineal y más de +10 % frente a ninguna, con $\vb{h}$ prediciendo mejor la transformación aplicada.
+- **Temperatura.** El peso de cada negativo es $e^{s/\tau}$ normalizado: $\tau$ baja concentra el gradiente en los difíciles (que tienden a ser falsos negativos), $\tau$ alta lo reparte. Hay un valor intermedio, que depende de la dimensión y del modelo.
+- **Alineamiento y uniformidad.** Con $M \to \infty$, $\mathcal{L}_M - \log M \to \frac{1}{2\tau}\mathcal{L}_{\mathrm{align}} + \E_x\log\E_{x^-}e^{-t\norm{\cdot}^2}$, acotado por la suma con la uniformidad de Wang e Isola. Sin negativos todo colapsa: el alineamiento perfecto es la constante.
+- **Negativos.** SimCLR los saca del lote; MoCo, de una cola de claves de un codificador de momento $\theta_k \leftarrow m\theta_k + (1 - m)\theta_q$. El momento da consistencia (menos ruido) a cambio de retraso; MoCo con $m = 0$ no converge y con 0.999 funciona.
+- **Falsos negativos.** Una fracción $1/C$ del lote comparte clase con el ancla y recibe más peso del que le corresponde. La corrección de sesgo resta su contribución con una prior de clase.
+- **Vistas buenas y SupCon.** InfoMin: compartir lo mínimo necesario. Con etiquetas, SupCon usa todas las vistas de la misma clase como positivos y contiene NT-Xent como caso particular.
+- **Reglas de oro.** Evalúa $\vb{h}$, no $\vb{z}$; normaliza con las mismas estadísticas positivo y negativos; compara con el mismo presupuesto.

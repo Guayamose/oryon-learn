@@ -1,0 +1,747 @@
+---
+lesson: m12-l23
+status: revision
+---
+
+import CollapseLab from '@/widgets/m12/l23/CollapseLab';
+import BarlowCorrelation from '@/widgets/m12/l23/BarlowCorrelation';
+import VicregTerms from '@/widgets/m12/l23/VicregTerms';
+import SinkhornBalance from '@/widgets/m12/l23/SinkhornBalance';
+import EffectiveRankDial from '@/widgets/m12/l23/EffectiveRankDial';
+
+## Motivación: los negativos son caros y están sesgados
+
+En la lección anterior aprendiste el <Ref to="m12.multi-view-contrastive">aprendizaje contrastivo multivista</Ref>: dos vistas aumentadas de la misma imagen deben acabar cerca, y las vistas de imágenes distintas, lejos. La descomposición en <Ref to="m12.alignment-uniformity">alineamiento y uniformidad</Ref> dejó claro qué hace cada mitad de la pérdida: el alineamiento junta los pares positivos y la uniformidad, alimentada por los negativos, impide que todo se junte en un punto. Los negativos tienen tres costes:
+
+- **Cómputo y memoria.** La cota de <Ref to="m12.infonce-mi-bound">InfoNCE sobre la información mutua</Ref> satura en $\log N$, así que hacen falta muchos candidatos por ancla: lotes enormes o una <Ref to="m12.momentum-encoder-queue">cola con codificador de momento</Ref>.
+- **Sesgo.** Los negativos se sacan del propio conjunto sin etiquetas, y algunos son de la misma clase que el ancla: son <Ref to="m12.hard-false-negatives">falsos negativos</Ref> que la pérdida aleja aunque deberían estar cerca. Con 10 clases equilibradas, alrededor de un 10 % de los negativos lo son, y esa fracción no baja al subir $N$.
+- **Ajuste fino de la temperatura y del tamaño de lote**, que interactúan con los dos puntos anteriores.
+
+La pregunta de esta lección es si se puede prescindir de la mitad repulsiva y quedarse solo con el alineamiento. Planteada así, la respuesta es no: la pérdida de alineamiento se minimiza con una representación constante. Pero entre 2020 y 2021 aparecieron cuatro familias de métodos que aprenden sin negativos y sin colapsar, cada una con un mecanismo distinto:
+
+| Familia | Ejemplos | Qué impide el colapso |
+|---|---|---|
+| Asimétricos | BYOL, SimSiam | un predictor en una sola rama y el stop-gradient en la otra |
+| Reducción de redundancia | Barlow Twins, VICReg | un término explícito sobre la covarianza de la representación |
+| Por clustering | DeepCluster, SwAV | asignaciones a prototipos obligadas a repartirse por igual |
+| Autodestilación | DINO | centrado y afilado de las salidas de un profesor con media móvil |
+
+El precio de los negativos se ve en el tamaño de lote. SimSiam, sin negativos, da una precisión lineal en ImageNet de 66.1 % con lotes de 64, 68.1 % con 256 y 64.0 % con 4096 (100 épocas; [Chen y He, 2021](https://arxiv.org/abs/2011.10566), tabla 2): funciona igual de bien con lotes pequeños. BYOL describe la misma robustez: su rendimiento se mantiene estable entre 256 y 4096, mientras el de SimCLR se degrada rápido al reducir el lote ([Grill et al., 2020](https://arxiv.org/abs/2006.07733), figura 3a). La autodestilación se desarrolla en el módulo de visión (<Ref to="m16.dino-self-distillation">DINO</Ref>); aquí estudiamos las tres primeras familias y una herramienta común a todas: medir el colapso sin etiquetas.
+
+## Colapso completo y colapso dimensional
+
+Sea $f_\theta: \mathcal{X} \to \R^d$ un codificador y $\vb{z} = f_\theta(\vb{x})$ la representación de un dato $\vb{x}$ sacado de la distribución de los datos. Todo lo que sigue gira alrededor de su matriz de covarianza
+
+$$
+\mat{\Sigma}_z = \Cov\big(f_\theta(\vb{x})\big) \in \R^{d \times d}, \qquad \lambda_1 \ge \lambda_2 \ge \dots \ge \lambda_d \ge 0 \text{ sus autovalores}.
+$$
+
+<Definition title="Colapso de representaciones">
+Hay <Concept id="m12.representation-collapse">colapso de representaciones</Concept> cuando el codificador desperdicia la capacidad de su espacio de salida. Se distinguen dos grados:
+
+- **Colapso completo:** $f_\theta(\vb{x}) = \vb{c}$ para casi todo $\vb{x}$, con $\vb{c}$ constante. Equivale a $\mat{\Sigma}_z = \mat{0}$.
+- **Colapso dimensional:** las representaciones viven en un subespacio afín de dimensión $r < d$, es decir, $\rank \mat{\Sigma}_z = r < d$. En la práctica, con ruido numérico, se dice que hay colapso dimensional cuando el espectro tiene un escalón: $\lambda_{r+1}/\lambda_1$ es varios órdenes de magnitud menor que $\lambda_r/\lambda_1$.
+</Definition>
+
+El colapso completo es el fallo que motiva los negativos. Si solo pides que las dos vistas coincidan,
+
+$$
+\Loss_{\text{inv}}(\theta) = \E_{\vb{x},\, t_1,\, t_2}\big\|f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x}))\big\|^2 \;\ge\; 0,
+$$
+
+y cualquier $f_\theta$ constante alcanza el mínimo global $0$. No es un mínimo raro que haya que buscar: en una red con sesgos basta con llevar a cero los pesos de la última capa, y el descenso por gradiente lo encuentra. Con la similitud coseno pasa lo mismo: la pérdida $-\cos(\vb{z}_1, \vb{z}_2) \ge -1$ alcanza $-1$ en cuanto todas las salidas apuntan en la misma dirección.
+
+El colapso dimensional es más sutil y mucho más frecuente. La representación no es constante, la pérdida puede ser razonable y la sonda lineal no da el azar, pero parte del espacio está muerto: varias componentes repiten la misma característica, o unas cuantas direcciones concentran toda la varianza. Es el fallo típico de los métodos que sí evitan el colapso completo.
+
+### Diagnóstico espectral
+
+Ambos fallos se leen en el espectro de $\mat{\Sigma}_z$, estimado con unas miles de representaciones sin etiquetas:
+
+1. Calcula $\mat{Z} \in \R^{n \times d}$ con las representaciones de $n$ datos, céntrala por columnas y halla sus valores singulares $\sigma_k$ (o los autovalores $\lambda_k = \sigma_k^2/(n-1)$ de la covarianza).
+2. Dibuja $\log \lambda_k$ frente a $k$, ordenados de mayor a menor. Un colapso completo da todos los $\lambda_k$ cerca de cero en escala absoluta; un colapso dimensional, un escalón tras el que la curva cae varios órdenes de magnitud.
+
+Es la misma lectura que la <Ref to="m12.explained-variance">varianza explicada</Ref> de PCA, aplicada a la salida de una red. [Jing et al. (2022)](https://arxiv.org/abs/2110.09348) la usaron para mostrar que el colapso dimensional no es exclusivo de los métodos sin negativos: en SimCLR con proyector de dos capas y salida de 128 dimensiones, entrenado 100 épocas en ImageNet, varios valores singulares de la covarianza de los embeddings caen a cero. Identifican dos mecanismos en modelos lineales. Uno es el **aumento fuerte**: en las direcciones donde la varianza que introduce el aumento supera a la de los datos, los valores singulares de la matriz de pesos se anulan. El otro es la **regularización implícita** de las redes lineales profundas: las capas se alinean y los valores singulares pequeños crecen más despacio que los grandes, incluso con aumentos suaves. Su propuesta, DirectCLR, quita el proyector y aplica InfoNCE directamente a las primeras $d_0$ componentes de la representación: en ImageNet (ResNet-50, 100 épocas) obtiene 62.7 % de precisión lineal, frente a 61.1 % de SimCLR con proyector lineal, 51.5 % sin proyector y 66.5 % con el proyector de dos capas habitual.
+
+SimSiam propone un diagnóstico aún más barato para el colapso completo: la desviación típica de cada componente de $\vb{z}/\norm{\vb{z}}$. Si las componentes fueran gaussianas independientes de media cero, cada una tendría desviación típica cercana a $1/\sqrt{d}$; si todas las salidas apuntan igual, cae a cero. Ese diagnóstico no ve el colapso dimensional; el espectro sí.
+
+<Warning title="La pérdida no avisa">
+En todos los métodos de esta lección, el colapso **reduce** la pérdida de invariancia. Una curva de pérdida que baja suavemente hasta casi cero puede ser la de un entrenamiento que ha destruido la representación: en SimSiam sin stop-gradient, la pérdida llega a su mínimo de $-1$ casi de inmediato y la precisión lineal queda en 0.1 %. Vigila el espectro (o su resumen, el rango efectivo del final de la lección) y la desviación típica de las salidas normalizadas, no solo la pérdida.
+</Warning>
+
+## Métodos asimétricos: BYOL y SimSiam
+
+### BYOL: perseguir un objetivo que se mueve despacio
+
+<Definition title="BYOL (Grill et al., 2020)">
+BYOL (*Bootstrap Your Own Latent*) usa dos redes. La **red en línea**, con parámetros $\theta$, es un codificador $f_\theta$, un proyector $g_\theta$ y un **predictor** $q_\theta$. La **red objetivo**, con parámetros $\xi$, tiene la misma arquitectura sin predictor. Para dos vistas $\vb{v}, \vb{v}'$ de la misma imagen, con $\vb{z}_\theta = g_\theta(f_\theta(\vb{v}))$ y $\vb{z}'_\xi = g_\xi(f_\xi(\vb{v}'))$, la pérdida es el error cuadrático entre vectores normalizados:
+
+$$
+\Loss_{\theta, \xi} = \Big\|\frac{q_\theta(\vb{z}_\theta)}{\norm{q_\theta(\vb{z}_\theta)}} - \frac{\vb{z}'_\xi}{\norm{\vb{z}'_\xi}}\Big\|^2 = 2 - 2\cos\big(q_\theta(\vb{z}_\theta), \vb{z}'_\xi\big),
+$$
+
+simetrizada intercambiando las vistas. Solo $\theta$ recibe gradiente; tras cada paso, la red objetivo se actualiza con una media móvil exponencial
+
+$$
+\xi \leftarrow \tau\,\xi + (1 - \tau)\,\theta,
+$$
+
+con $\tau$ que sube de $\tau_{\text{base}} = 0.996$ a $1$ con un coseno a lo largo del entrenamiento.
+</Definition>
+
+La actualización de $\xi$ es la de los <Ref to="m19.ema-weights">pesos con media móvil exponencial</Ref> que se usan para estabilizar modelos generativos, y la idea de promediar iterados viene de la <Ref to="m06.iterate-averaging">promediación de iterados</Ref> en optimización. En BYOL, sin embargo, el promedio no se usa para evaluar: es el **objetivo** que persigue la red en línea. Con un ResNet-50, BYOL llega a 74.3 % de precisión lineal en ImageNet, y a 79.6 % con un ResNet más ancho.
+
+Las ablaciones del artículo (tabla 5a, 300 épocas, $\tau_{\text{base}} = 0.99$ como referencia) aíslan el papel del objetivo:
+
+| Red objetivo | Precisión lineal |
+|---|---|
+| Fija y aleatoria ($\tau = 1$) | 18.8 % |
+| Media móvil, $\tau_{\text{base}} = 0.999$ | 69.8 % |
+| Media móvil, $\tau_{\text{base}} = 0.99$ | 72.5 % |
+| Media móvil, $\tau_{\text{base}} = 0.9$ | 68.4 % |
+| Copia instantánea de la red en línea ($\tau = 0$) | 0.3 % |
+
+Dos lecturas. Perseguir una red aleatoria fija ya enseña algo (18.8 %, cuando un codificador aleatorio da 1.4 % según el propio artículo): las representaciones de una red aleatoria contienen información, y predecirlas desde otra vista obliga a extraerla. Y si el objetivo se mueve demasiado deprisa ($\tau = 0$), el entrenamiento colapsa en esa configuración.
+
+### SimSiam: sin media móvil
+
+<Definition title="Redes siamesas asimétricas y SimSiam (Chen y He, 2021)">
+Una <Concept id="m12.asymmetric-siamese">red siamesa asimétrica</Concept> procesa las dos vistas con el mismo codificador, pero trata las dos ramas de forma distinta: una tiene un predictor y recibe gradiente, la otra no tiene predictor y se usa como objetivo fijo (stop-gradient), o es una copia con media móvil. SimSiam es el caso mínimo: un único codificador $f$ (con proyector incluido), un predictor $h$, sin media móvil. Con $\vb{p}_i = h(f(\vb{x}_i))$, $\vb{z}_i = f(\vb{x}_i)$ y $\mathcal{D}(\vb{p}, \vb{z}) = -\frac{\vb{p}}{\norm{\vb{p}}} \cdot \frac{\vb{z}}{\norm{\vb{z}}}$,
+
+$$
+\Loss = \tfrac12\,\mathcal{D}\big(\vb{p}_1, \operatorname{sg}(\vb{z}_2)\big) + \tfrac12\,\mathcal{D}\big(\vb{p}_2, \operatorname{sg}(\vb{z}_1)\big),
+$$
+
+donde $\operatorname{sg}$ (stop-gradient) trata su argumento como una constante en la retropropagación.
+</Definition>
+
+Las ablaciones de SimSiam (ImageNet, 100 épocas, precisión lineal; referencia 67.7 %) son el experimento central de esta familia:
+
+- **Sin stop-gradient:** 0.1 %, el azar en ImageNet. La pérdida alcanza su mínimo $-1$ enseguida y la desviación típica de las salidas normalizadas cae a cero: colapso completo.
+- **Sin predictor:** 0.1 %. Colapso completo otra vez.
+- **Predictor fijo aleatorio:** 1.5 %. Aquí no hay colapso: la pérdida se queda alta y el entrenamiento no converge.
+- **Predictor con tasa de aprendizaje constante** (sin el decaimiento del resto): 68.1 %, algo **mejor** que la referencia.
+
+Con 800 épocas y lotes de 256, SimSiam llega a 71.3 %; la reimplementación de BYOL de la misma tabla, con lotes de 4096 y media móvil, a 74.3 %. Los autores concluyen que el codificador de momento puede mejorar la precisión, pero no es necesario para evitar el colapso. La nota de su artículo sobre la versión 3 de BYOL lo confirma desde el otro lado: BYOL sin media móvil llega a 66.9 % en 300 épocas si se multiplica por 10 la tasa de aprendizaje del predictor. Que esa tasa importe tanto tiene una explicación precisa en el modelo de la sección siguiente.
+
+¿Por qué funciona el stop-gradient? Chen y He proponen leer SimSiam como un algoritmo de tipo EM. Considera la pérdida con una variable auxiliar $\eta_{\vb{x}}$ por imagen,
+
+$$
+\Loss(\theta, \eta) = \E_{\vb{x}, t}\big\|f_\theta(t(\vb{x})) - \eta_{\vb{x}}\big\|^2,
+$$
+
+y minimízala por bloques: con $\eta$ fijo se da un paso en $\theta$ (por eso no fluye gradiente hacia el objetivo); con $\theta$ fijo, el óptimo es $\eta_{\vb{x}} = \E_t[f_\theta(t(\vb{x}))]$, la representación media sobre los aumentos. SimSiam aproxima esa esperanza con un único aumento, $\eta_{\vb{x}} \approx f_\theta(t'(\vb{x}))$, y el predictor $h$ compensa en parte esa aproximación: aprende a predecir la esperanza a partir de una sola vista. La hipótesis explica el papel de las dos piezas, aunque no demuestra por qué la iteración no cae en la solución constante. Para eso hace falta analizar la dinámica.
+
+## Dinámica sin pares negativos en un modelo lineal
+
+[Tian, Chen y Ganguli (2021)](https://arxiv.org/abs/2102.06810) estudian la versión más simple posible y obtienen la dinámica de forma cerrada. Datos $\vb{x} \in \R^n$ con $\E[\vb{x}\vb{x}\T] = \mat{X}$; dos vistas $\vb{x}_1 = \vb{x} + \vb{e}_1$, $\vb{x}_2 = \vb{x} + \vb{e}_2$ con ruido de aumento independiente, $\E[\vb{e}\vb{e}\T] = \mat{X}'$. Red en línea lineal $\mat{W} \in \R^{d \times n}$, predictor lineal $\mat{W}_p \in \R^{d \times d}$ y red objetivo $\mat{W}_a$. La pérdida, con stop-gradient sobre la rama objetivo, es
+
+$$
+J(\mat{W}, \mat{W}_p) = \tfrac12\,\E\big\|\mat{W}_p \mat{W}\vb{x}_1 - \operatorname{sg}(\mat{W}_a \vb{x}_2)\big\|^2.
+$$
+
+Sus gradientes esperados salen en unas líneas:
+
+<Derivation steps={[
+  { tex: String.raw`\vb{r} = \mat{W}_p\mat{W}\vb{x}_1 - \mat{W}_a\vb{x}_2, \qquad J = \tfrac12\E\|\vb{r}\|^2`, note: "Residuo de la predicción." },
+  { tex: String.raw`\pd{J}{\mat{W}_p} = \E[\vb{r}\,(\mat{W}\vb{x}_1)\T], \qquad \pd{J}{\mat{W}} = \mat{W}_p\T\,\E[\vb{r}\,\vb{x}_1\T]`, note: String.raw`Regla de la cadena para $\tfrac12\|\mat{A}\vb{u} - \vb{b}\|^2$; $\mat{W}_a\vb{x}_2$ es constante por el stop-gradient.` },
+  { tex: String.raw`\E[\vb{x}_1\vb{x}_1\T] = \mat{X} + \mat{X}', \qquad \E[\vb{x}_2\vb{x}_1\T] = \mat{X}`, note: "Los ruidos de las dos vistas son independientes entre sí y de los datos." },
+  { tex: String.raw`\E[\vb{r}\,\vb{x}_1\T] = \mat{W}_p\mat{W}(\mat{X} + \mat{X}') - \mat{W}_a\mat{X}`, note: "Sustituye las dos esperanzas." },
+  { tex: String.raw`\dot{\mat{W}}_p = -\alpha_p\big[\mat{W}_p\mat{W}(\mat{X} + \mat{X}') - \mat{W}_a\mat{X}\big]\mat{W}\T - \eta\,\mat{W}_p, \qquad \dot{\mat{W}} = -\mat{W}_p\T\big[\mat{W}_p\mat{W}(\mat{X} + \mat{X}') - \mat{W}_a\mat{X}\big] - \eta\,\mat{W}`, note: String.raw`Flujo de gradiente con weight decay $\eta$; $\alpha_p$ es la tasa de aprendizaje del predictor relativa a la del codificador.` },
+  { tex: String.raw`\dot{\mat{W}}_a = \beta\,(\mat{W} - \mat{W}_a)`, note: String.raw`La media móvil en tiempo continuo; sin ella (SimSiam), $\mat{W}_a = \mat{W}$.` },
+]} />
+
+Es el lema 1 de Tian et al. Con estas ecuaciones, las dos ablaciones que colapsan se demuestran en pocas líneas.
+
+<Theorem title="Sin stop-gradient o sin predictor, la representación se anula">
+Sea $\mat{X}' = \sigma^2\mat{I}$ con $\sigma^2 > 0$, $\mat{X} \succeq 0$ y $\eta \ge 0$.
+
+1. **Sin stop-gradient**, con $\mat{W}_a = \mat{W}$ y un predictor escalar $\mat{W}_p = p\,\mat{I}$ (con cualquier $p$, fijo o variable), el flujo de gradiente cumple $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$, así que $\mat{W}(t) \to \mat{0}$ exponencialmente.
+2. **Sin predictor** ($\mat{W}_p = \mat{I}$), con stop-gradient y objetivo proporcional a la red, $\mat{W}_a = \tau\mat{W}$ con $\tau \le 1$, también $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$.
+</Theorem>
+
+<Proof>
+(1) Sin stop-gradient la pérdida es una función de $\mat{W}$ por las dos ramas: $J = \tfrac12\E\|p\mat{W}\vb{x}_1 - \mat{W}\vb{x}_2\|^2$. Escribe $p\mat{W}\vb{x}_1 - \mat{W}\vb{x}_2 = (p-1)\mat{W}\vb{x} + p\mat{W}\vb{e}_1 - \mat{W}\vb{e}_2$; los tres términos son incorrelados, así que
+
+$$
+J = \tfrac12\Big[(p-1)^2\tr(\mat{W}\mat{X}\mat{W}\T) + \sigma^2(1 + p^2)\tr(\mat{W}\mat{W}\T)\Big], \qquad \grad_{\mat{W}} J = \mat{W}\big[(p-1)^2\mat{X} + \sigma^2(1+p^2)\mat{I}\big].
+$$
+
+Con $\dot{\mat{W}} = -\grad_{\mat{W}}J - \eta\mat{W}$, $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 = 2\tr(\mat{W}\T\dot{\mat{W}}) = -2(p-1)^2\tr(\mat{W}\mat{X}\mat{W}\T) - 2[\sigma^2(1+p^2) + \eta]\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$, porque $\tr(\mat{W}\mat{X}\mat{W}\T) \ge 0$ y $1 + p^2 \ge 1$. Por Grönwall, $\norm{\mat{W}(t)}_F \le e^{-\sigma^2 t}\norm{\mat{W}(0)}_F$.
+
+(2) Con $\mat{W}_p = \mat{I}$ y $\mat{W}_a = \tau\mat{W}$, la ecuación de $\dot{\mat{W}}$ de la derivación da $\dot{\mat{W}} = -\mat{W}\big[(1 - \tau)\mat{X} + (\sigma^2 + \eta)\mat{I}\big]$, y el mismo cálculo da $\frac{\dd}{\dd t}\norm{\mat{W}}_F^2 = -2(1-\tau)\tr(\mat{W}\mat{X}\mat{W}\T) - 2(\sigma^2 + \eta)\norm{\mat{W}}_F^2 \le -2\sigma^2\norm{\mat{W}}_F^2$.
+</Proof>
+
+La primera parte es el caso más simple del teorema 2 de Tian et al., que lo extiende a predictores generales con una condición sobre sus autovalores. La lección es nítida: sin stop-gradient, el gradiente que fluye por la rama objetivo es exactamente el que empuja hacia la solución trivial; sin predictor, la red en línea persigue una copia de sí misma con ruido añadido, y la mejor forma de acertar es no decir nada.
+
+### El predictor salva la representación, dirección a dirección
+
+Con predictor, el análisis exige más estructura. Tian et al. suponen $\mat{X} = \mat{I}$, $\mat{X}' = \sigma^2\mat{I}$, $\mat{W}_a = \tau\mat{W}$ y $\mat{W}_p$ simétrica que conmuta con $\mat{F} = \mat{W}\mat{W}\T$. Entonces las dos matrices se diagonalizan en la misma base y el sistema se separa en ecuaciones escalares para los autovalores $p_j$ de $\mat{W}_p$ y $s_j$ de $\mat{F}$:
+
+$$
+\dot p_j = \alpha_p\,s_j\big[\tau - (1+\sigma^2)p_j\big] - \eta\,p_j, \qquad \dot s_j = 2p_j\,s_j\big[\tau - (1+\sigma^2)p_j\big] - 2\eta\,s_j.
+$$
+
+Para ver el colapso dimensional conviene permitir que cada dirección tenga su propia varianza. Si $\mat{X} = \diag(x_1, \dots, x_n)$ y $\mat{W}$, $\mat{W}_p$ son diagonales en esa base (con $d = n$), la derivación anterior da, para cada dirección con varianza $x$, peso $w$ y autovalor del predictor $p$:
+
+$$
+\dot p = \alpha_p\,w^2\big[\tau x - (x + \sigma^2)p\big] - \eta\,p, \qquad \dot w = w\Big(p\big[\tau x - (x + \sigma^2)p\big] - \eta\Big).
+$$
+
+Con $x = 1$ y $s = w^2$ son las ecuaciones de Tian et al. Tres consecuencias, que la celda de abajo comprueba sobre el modelo completo, sin suponer nada diagonal:
+
+**Una ley de conservación.** Combinando las dos ecuaciones, $\frac{\dd}{\dd t}\big(p^2 - \alpha_p w^2\big) = -2\eta\big(p^2 - \alpha_p w^2\big)$. Con weight decay, la diferencia se olvida exponencialmente y la dinámica acaba sobre la curva $w^2 = p^2/\alpha_p$; sin weight decay, la condición inicial no se olvida nunca. Sobre esa curva, $\dot p = p\big(p[\tau x - (x+\sigma^2)p] - \eta\big)$.
+
+**Un umbral de weight decay.** La función $p\,[\tau x - (x+\sigma^2)p]$ alcanza su máximo $\tau^2x^2/(4(x+\sigma^2))$ en $p = \tau x/(2(x+\sigma^2))$. Si
+
+$$
+\eta > \eta^*(x) = \frac{\tau^2 x^2}{4(x + \sigma^2)},
+$$
+
+entonces $\dot p < 0$ para todo $p > 0$ y la dirección se apaga. Si $\eta < \eta^*$, hay dos puntos fijos no nulos, las raíces $p_- < p_+$ de $(x+\sigma^2)p^2 - \tau x\,p + \eta = 0$: $p_+$ es estable, $p_-$ es inestable y separa la **cuenca de colapso** ($p < p_-$, que acaba en $p = 0$) de la de la solución útil. Con $x = 1$ es la condición $\eta \le \tau^2/(4(1+\sigma^2))$ de Tian et al. Las direcciones con poca señal frente al aumento (cociente $x/(x+\sigma^2)$ pequeño) tienen umbrales bajos y cuencas de colapso grandes: son las primeras en morir. Así aparece el colapso dimensional.
+
+**La amplitud la fija el predictor.** En el punto fijo, la desviación típica de la representación en esa dirección es $\sqrt{x}\,\abs{w} = \sqrt{x}\,p_+/\sqrt{\alpha_p}$. Un predictor más rápido (mayor $\alpha_p$) achica la cuenca de colapso, pero también la amplitud. Y cuando $\eta \to 0$ y $\tau = 1$, $p_+ \to x/(x+\sigma^2)$: el predictor aprende a atenuar cada dirección según su cociente señal/ruido, como un filtro de Wiener.
+
+¿Y la media móvil? En el estado estacionario $\mat{W}_a = \mat{W}$ y $\tau = 1$, así que no cambia los puntos fijos. Tian et al. la describen como un currículo automático: al principio $\tau$ es pequeño y el objetivo $p_j$ también, y $\tau$ crece a medida que la red aprende; sin ella, con un predictor simétrico, solo encontraron entrenamientos estables con $\alpha_p > 1$. En SimSiam real, el predictor no es simétrico ni lineal y el ajuste de su tasa hace de ese currículo.
+
+<Figure title="Laboratorio de colapso" interactive caption="Red siamesa lineal con seis direcciones de varianzas 2, 1.5, 1, 0.7, 0.45 y 0.3 y aumento isótropo de varianza σ², entrenada 4000 pasos de descenso por gradiente con los gradientes esperados exactos. Empieza sin predictor: la pérdida baja casi a cero mientras las seis desviaciones típicas se hunden. Activa el predictor (receta SimSiam o BYOL) y mira cuántas direcciones sobreviven. Después sube el weight decay hasta 0.1 y hasta 0.2, y prueba α_p = 10. Es el mismo modelo, con la misma inicialización, que la celda siguiente.">
+  <CollapseLab client:visible />
+</Figure>
+
+### Laboratorio: la dinámica en NumPy
+
+La primera celda implementa el modelo completo, sin suponer nada diagonal: matrices $6 \times 6$, gradientes esperados exactos, paso $0.05$, 4000 pasos, media móvil $\mat{W}_a \leftarrow 0.99\,\mat{W}_a + 0.01\,\mat{W}$ y una inicialización pseudoaleatoria determinista (la misma que la del interactivo). Prueba las cinco recetas: BYOL, SimSiam y las tres ablaciones.
+
+```python run title="Dinámica de colapso en el modelo lineal"
+import numpy as np
+
+XV = np.array([2.0, 1.5, 1.0, 0.7, 0.45, 0.3])   # varianzas de los datos en su base propia: X = diag(XV)
+n = d = len(XV)
+
+def hash_init(r, c, off, amp=0.25):
+    """Inicialización pseudoaleatoria determinista (la misma que usa el interactivo)."""
+    i, j = np.meshgrid(np.arange(1, r + 1), np.arange(1, c + 1), indexing="ij")
+    v = np.sin(12.9898 * i + 78.233 * j + off) * 43758.5453
+    return amp * (v - np.floor(v) - 0.5)
+
+def run(pred=True, sg=True, ema=True, eta=0.01, ap=1.0, s2=0.5, steps=4000, lr=0.05, m=0.99):
+    """Descenso por gradiente sobre J = 1/2 E||Wp W x1 - Wa x2||^2 con los gradientes esperados exactos.
+    Devuelve las desviaciones típicas de la representación en sus direcciones principales, la pérdida y W."""
+    X, XX = np.diag(XV), np.diag(XV + s2)          # E[x2 x1^T] = X,  E[x1 x1^T] = X + sigma^2 I
+    W = hash_init(d, n, 0.0)
+    Wp = hash_init(d, d, 3.7) if pred else np.eye(d)
+    Wa = W.copy()
+    for t in range(steps):
+        tgt = Wa if ema else W
+        R = Wp @ W @ XX - tgt @ X                  # E[r x1^T]
+        gW = Wp.T @ R
+        if not sg and not ema:                     # el gradiente también fluye por la rama objetivo
+            gW -= Wp @ W @ X - W @ XX
+        gWp = R @ W.T
+        W = W - lr * (gW + eta * W)
+        if pred:
+            Wp = Wp - lr * (ap * gWp + eta * Wp)
+        if ema:
+            Wa = m * Wa + (1 - m) * W
+    tgt = Wa if ema else W
+    WpW = Wp @ W
+    loss = 0.5 * np.trace(WpW @ XX @ WpW.T - 2 * tgt @ X @ WpW.T + tgt @ XX @ tgt.T)
+    sd = np.sqrt(np.clip(np.linalg.eigvalsh(W @ X @ W.T)[::-1], 0, None))
+    return sd, loss, W
+
+recetas = {
+    "BYOL (predictor y EMA)":      dict(),
+    "SimSiam (predictor sin EMA)": dict(ema=False),
+    "BYOL sin predictor":          dict(pred=False),
+    "SimSiam sin predictor":       dict(pred=False, ema=False),
+    "SimSiam sin stop-gradient":   dict(ema=False, sg=False),
+}
+print("desviaciones típicas finales de la representación y pérdida final")
+for nombre, kw in recetas.items():
+    sd, loss, _ = run(**kw)
+    print(f"{nombre:28s} {np.array2string(sd, precision=4, suppress_small=True)}  pérdida {loss:.4f}")
+```
+
+Las dos recetas con predictor terminan prácticamente en el mismo sitio (desviaciones típicas 1.1244 y 1.1245 en la primera dirección): en este modelo, la media móvil no cambia el destino. Las tres ablaciones colapsan del todo, y las tres con pérdida $0.0000$, mientras que las recetas que funcionan terminan con pérdida cercana a 0.9: la pérdida más baja corresponde a la peor representación. Fíjate también en la sexta dirección, la de varianza 0.3: muere incluso con predictor. La segunda celda explica por qué, comparando la simulación con los puntos fijos de la teoría.
+
+```python run title="Umbral de weight decay y tasa del predictor"
+s2 = 0.5
+umbral = XV**2 / (4 * (XV + s2))                   # eta* de cada dirección, con tau = 1
+print("umbral de weight decay eta* por dirección:", np.array2string(umbral, precision=4))
+
+def teoria(eta, ap):
+    """Desviación típica en el punto fijo estable, sqrt(x) p+ / sqrt(alpha_p), o 0 si eta > eta*."""
+    disc = XV**2 - 4 * eta * (XV + s2)
+    p = np.where(disc >= 0, (XV + np.sqrt(np.clip(disc, 0, None))) / (2 * (XV + s2)), 0.0)
+    return np.sqrt(XV) * p / np.sqrt(ap)
+
+print("\nweight decay (alpha_p = 1): direcciones vivas, simulación y punto fijo teórico")
+for eta in [0.0, 0.01, 0.05, 0.1, 0.2]:
+    sd = run(eta=eta)[0]
+    print(f"  eta = {eta:4.2f}: {int((sd > 1e-2).sum())} vivas  sim {np.array2string(sd, precision=3, suppress_small=True)}"
+          f"  teoría {np.array2string(teoria(eta, 1.0), precision=3)}")
+
+print("\ntasa relativa del predictor (eta = 0.01)")
+for ap in [0.3, 3.0, 10.0]:
+    sd = run(ap=ap)[0]
+    print(f"  alpha_p = {ap:4.1f}: {int((sd > 1e-2).sum())} vivas  sim {np.array2string(sd, precision=3, suppress_small=True)}"
+          f"  teoría {np.array2string(teoria(0.01, ap), precision=3)}")
+```
+
+La teoría acierta, a una milésima, en cada dirección que sobrevive: con $\eta = 0.01$ predice 1.124, 0.91, 0.657 y 0.476 para las cuatro primeras, y la simulación da 1.124, 0.911, 0.656 y 0.476, aunque la matriz $\mat{W}$ empezó sin ninguna estructura diagonal. Lo que la teoría del punto fijo no decide es **cuál** de los dos destinos alcanza cada dirección, y ahí manda la cuenca de colapso:
+
+- La sexta dirección ($x = 0.3$, $\eta^* = 0.0281$) tiene un punto fijo estable con $\eta = 0.01$, pero la inicialización la deja en la cuenca de colapso y muere. Con $\alpha_p = 10$ la cuenca se encoge y sobrevive, con la amplitud de 0.061 que predice la teoría (0.059). A cambio, todas las amplitudes se dividen por $\sqrt{10}$.
+- Con $\eta = 0.05$ muere la quinta dirección, que tiene $\eta^* = 0.0533$: está por debajo del umbral, pero tan cerca que su cuenca de colapso es enorme. Con $\eta = 0.1$ muere también la cuarta, cuyo umbral (0.1021) apenas supera $\eta$.
+- Con $\eta = 0.2$ la teoría aún tiene dos direcciones con punto fijo estable ($\eta^* = 0.4$ y $0.2812$), pero la simulación colapsa del todo: el weight decay agranda las cuencas de colapso y las dos quedan dentro. El umbral es una condición necesaria, no suficiente.
+
+Es la ablación del predictor de SimSiam y la nota de BYOL v3 en miniatura: la tasa del predictor y el weight decay deciden juntos cuántas dimensiones sobreviven.
+
+## Reducción de redundancia: Barlow Twins
+
+Los métodos asimétricos evitan el colapso por la dinámica del entrenamiento; ninguna pérdida lo prohíbe. La segunda familia lo prohíbe en la propia función objetivo. La idea es del neurocientífico Horace Barlow (1961): un buen código sensorial debería **reducir la redundancia**, transformando señales muy correlacionadas en componentes independientes.
+
+<Definition title="Barlow Twins (Zbontar et al., 2021)">
+Sean $\mat{Z}^A, \mat{Z}^B \in \R^{B \times d}$ las representaciones de las dos vistas de un lote de $B$ imágenes, centradas por columnas (a lo largo del lote). La matriz de **correlación cruzada** entre vistas es
+
+$$
+C_{ij} = \frac{\sum_b z^A_{b,i}\, z^B_{b,j}}{\sqrt{\sum_b (z^A_{b,i})^2}\,\sqrt{\sum_b (z^B_{b,j})^2}} \in [-1, 1],
+$$
+
+y la pérdida de <Concept id="m12.redundancy-reduction">reducción de redundancia</Concept> de Barlow Twins es
+
+$$
+\Loss_{\text{BT}} = \underbrace{\sum_i (1 - C_{ii})^2}_{\text{invarianza}} + \lambda \underbrace{\sum_i \sum_{j \neq i} C_{ij}^2}_{\text{redundancia}}.
+$$
+</Definition>
+
+El término de invarianza pide que cada componente valga lo mismo en las dos vistas, una vez estandarizada; el de redundancia, que componentes distintas no estén correlacionadas. El óptimo es $\mat{C} = \mat{I}$: las dos vistas dan la misma representación estandarizada y sus componentes están decorrelacionadas, es decir, la representación está **blanqueada** en el sentido del <Ref to="m04.gaussian-whitening">blanqueado gaussiano</Ref>. Uno de los ejercicios te pide demostrarlo.
+
+¿Por qué esto evita el colapso? El colapso completo queda fuera porque $C_{ij}$ divide por las desviaciones típicas: una componente constante no tiene correlación definida, y en la práctica (con un $\varepsilon$ en el denominador) da $C_{ii} \approx 0$ y paga la invarianza entera. El colapso dimensional, en cambio, sí es compatible con el término de invarianza: si todas las componentes copian la misma característica invariante, todos los $C_{ii}$ valen casi 1. Lo que lo impide es el término de redundancia, porque esas copias tienen $C_{ij} \approx \pm 1$.
+
+Las cifras del artículo: proyector de tres capas de 8192 unidades, $\lambda = 5 \cdot 10^{-3}$, lotes de 2048 y 1000 épocas dan 73.2 % de precisión lineal en ImageNet (91.0 % top-5). Las ablaciones (tabla 5, referencia de 300 épocas con 71.4 %) separan los dos términos:
+
+| Variante | Precisión lineal |
+|---|---|
+| Barlow Twins completo | 71.4 % |
+| Solo invarianza (diagonal) | 57.3 % |
+| Solo redundancia (fuera de la diagonal) | 0.1 % |
+| Normalizar a lo largo de las características en vez del lote | 69.8 % |
+
+Sin el término de redundancia la representación no colapsa del todo (57.3 %): es el colapso dimensional del párrafo anterior. Sin el de invarianza no hay nada que aprender y el resultado es el azar. El artículo también destaca que funciona con lotes de solo 256, sin predictor, sin stop-gradient ni media móvil, y que, a diferencia de SimCLR y BYOL, sigue mejorando al aumentar la dimensión del proyector.
+
+<Figure title="La matriz de correlación cruzada" interactive caption="Codificador lineal de R^10 a R^d entrenado con Barlow Twins sobre datos de juguete con exactamente 4 direcciones invariantes entre vistas (contenido), 4 direcciones propias de cada vista (estilo) y ruido isótropo. Con λ = 0.05 y d = 4, la diagonal sube casi hasta 1 y el resto se apaga. Pon λ = 0: la diagonal sigue alta, pero todas las componentes se correlacionan entre sí y el espectro de una vista se concentra en un solo autovalor. Luego elige d = 6: no hay seis direcciones invariantes, y con λ grande dos componentes acaban con la diagonal baja.">
+  <BarlowCorrelation client:visible />
+</Figure>
+
+El interactivo enseña algo que el resumen «la diagonal tiende a 1» oculta: la diagonal solo puede acercarse a 1 en tantas componentes como direcciones invariantes tengan los datos. Con $d = 6$ y cuatro direcciones invariantes, la pérdida tiene que elegir entre repetir contenido (paga redundancia) o usar el estilo de cada vista (paga invarianza), y $\lambda$ decide el reparto. El techo de la diagonal tampoco es exactamente 1: el ruido isótropo de los datos hace que ni siquiera las direcciones de contenido coincidan del todo entre vistas.
+
+## VICReg: varianza, invarianza y covarianza
+
+Barlow Twins mezcla en una sola matriz la invarianza y la decorrelación, y las acopla con la normalización. [Bardes, Ponce y LeCun (2022)](https://arxiv.org/abs/2105.04906) separan los tres requisitos en tres términos.
+
+<Definition title="VICReg (Bardes, Ponce y LeCun, 2022)">
+Sean $\mat{Z}, \mat{Z}' \in \R^{n \times d}$ las representaciones de las dos vistas de un lote de $n$ imágenes, con columnas $\vb{z}^j \in \R^n$ (la componente $j$ a lo largo del lote). <Concept id="m12.vicreg">VICReg</Concept> minimiza
+
+$$
+\ell(\mat{Z}, \mat{Z}') = \lambda\, s(\mat{Z}, \mat{Z}') + \mu\,\big[v(\mat{Z}) + v(\mat{Z}')\big] + \nu\,\big[c(\mat{Z}) + c(\mat{Z}')\big],
+$$
+
+con
+
+$$
+s(\mat{Z}, \mat{Z}') = \frac1n\sum_{i=1}^n \norm{\vb{z}_i - \vb{z}'_i}^2, \qquad v(\mat{Z}) = \frac1d\sum_{j=1}^d \max\Big(0,\; \gamma - \sqrt{\Var(\vb{z}^j) + \varepsilon}\Big), \qquad c(\mat{Z}) = \frac1d\sum_{i \neq j} \big[\mat{C}(\mat{Z})\big]_{ij}^2,
+$$
+
+donde $\Var(\vb{z}^j)$ es la varianza muestral de la componente $j$ **a lo largo del lote** y $\mat{C}(\mat{Z}) = \frac{1}{n-1}\sum_i (\vb{z}_i - \bar{\vb{z}})(\vb{z}_i - \bar{\vb{z}})\T$ es la covarianza. En el artículo, $\gamma = 1$, $\varepsilon = 10^{-4}$, $\lambda = \mu = 25$ y $\nu = 1$.
+</Definition>
+
+Cada término tiene un papel único:
+
+- **Invarianza** $s$: las dos vistas deben dar la misma representación. Sola, colapsa.
+- **Varianza** $v$: una bisagra que exige desviación típica al menos $\gamma$ en cada componente. Excluye el colapso completo, pero permite que todas las componentes sean la misma.
+- **Covarianza** $c$: lleva a cero las covarianzas entre componentes distintas. Excluye el colapso dimensional por repetición.
+
+La bisagra va sobre la **desviación típica**, no sobre la varianza, por una razón de gradientes. Para la columna $\vb{z}^j \in \R^n$, $\grad \Var(\vb{z}^j) = 2(\vb{z}^j - \bar z^j\vb{1})/(n-1)$, cuya norma, $2\operatorname{sd}(\vb{z}^j)/\sqrt{n-1}$, se anula justo cuando la componente colapsa; en cambio $\grad \operatorname{sd}(\vb{z}^j) = (\vb{z}^j - \bar z^j\vb{1})/\big((n-1)\operatorname{sd}(\vb{z}^j)\big)$ tiene norma $1/\sqrt{n-1}$ a cualquier escala. Como señalan los autores, con la varianza en la bisagra el gradiente se apaga justo cuando la componente se acerca a su media, y las representaciones colapsan; con la desviación típica, la bisagra sigue empujando con la misma fuerza aunque la componente esté casi muerta. El $\varepsilon$ evita dividir por cero en el colapso exacto, a cambio de que el empuje se debilite cuando la desviación típica baja de $\sqrt\varepsilon = 0.01$.
+
+VICReg llega a 73.2 % de precisión lineal en ImageNet (91.1 % top-5), a la par de Barlow Twins, y sin normalizar las representaciones ni compartir arquitectura entre ramas. Sin el término de varianza colapsa. Su tabla 4 añade el término de varianza a métodos asimétricos: BYOL pasa de 69.3 % a 70.2 % y SimSiam de 67.9 % a 68.1 %. Y sin batch norm, stop-gradient ni predictor, una versión sin regularizar se queda en 35.1 %.
+
+<Figure title="Cada término de VICReg evita un fallo" interactive caption="Codificador lineal de R^10 a R^4 entrenado 600 pasos de Adam con VICReg sobre los datos de juguete (cinco grupos en las 4 direcciones de contenido, más estilo propio de cada vista). En este juguete de 4 dimensiones, la covarianza necesita un peso mayor que el ν = 1 del artículo: empieza con λ = μ = ν = 25. Desactiva la varianza: colapso completo. Reactívala y desactiva la covarianza: cada componente tiene desviación típica 1, pero todas repiten la misma dirección. Desactiva la invarianza: el rango es completo, pero los pares de vistas quedan lejos y los grupos se mezclan. Por último, vuelve a ν = 1 con todo activado.">
+  <VicregTerms client:visible />
+</Figure>
+
+El último paso del pie de figura merece una frase. Los pesos del artículo están ajustados para salidas de 8192 dimensiones y codificadores profundos. En un juguete de 4 dimensiones, con $\nu = 1$ la invarianza pesa tanto que a la pérdida le compensa repetir direcciones y pagar algo de covarianza, y el rango efectivo cae por debajo de 4: un colapso dimensional **parcial** con todos los términos activados. Los pesos de VICReg no son universales; su relación con la dimensión y con la fuerza de los aumentos se ajusta, y el rango efectivo del final de la lección es la forma de hacerlo sin etiquetas.
+
+## Métodos por clustering: DeepCluster y SwAV
+
+La tercera familia cambia la pregunta. En lugar de comparar representaciones de dos vistas directamente, asigna cada representación a un grupo y pide que las dos vistas caigan en el mismo grupo.
+
+<Definition title="Aprendizaje autosupervisado por clustering">
+En el <Concept id="m12.clustering-based-ssl">aprendizaje autosupervisado por clustering</Concept>, la supervisión son asignaciones de las representaciones a $K$ grupos o prototipos, calculadas por el propio algoritmo, y la red aprende a predecirlas. La solución trivial (todas las imágenes en un grupo, o una red constante) se evita imponiendo que las asignaciones se repartan entre los grupos.
+</Definition>
+
+**DeepCluster** ([Caron et al., 2018](https://arxiv.org/abs/1807.05520)) alterna dos pasos en cada época: agrupa las características de todo el conjunto con el <Ref to="m12.kmeans-objective">objetivo de k-means</Ref> (tras reducirlas a 256 dimensiones con PCA, blanquearlas y normalizarlas) y entrena la red a clasificar las imágenes según esas pseudoetiquetas. El mejor número de grupos para ImageNet resultó ser $k = 10\,000$, no las 1000 clases. El artículo identifica dos soluciones triviales y les pone remedio:
+
+- **Grupos vacíos.** Si un grupo se queda sin puntos, se reemplaza su centroide por el de un grupo no vacío con una pequeña perturbación y se reparten los puntos de ese grupo entre los dos.
+- **Parametrización trivial.** Si casi todas las imágenes caen en pocos grupos, la red puede predecir siempre lo mismo. El remedio es muestrear las imágenes de manera uniforme sobre las pseudoetiquetas, lo que equivale a pesar la pérdida de cada imagen por la inversa del tamaño de su grupo.
+
+Con AlexNet, DeepCluster dio 36.1 % de precisión lineal sobre la capa conv5 en ImageNet, frente a 32.8 % del mejor método anterior. Su limitación es que necesita pasadas completas por el conjunto para el k-means.
+
+**SwAV** ([Caron et al., 2020](https://arxiv.org/abs/2006.09882)) hace el clustering en línea, dentro de cada lote. Mantiene $K$ **prototipos** aprendibles $\vb{c}_1, \dots, \vb{c}_K$ (vectores unitarios, columnas de $\mat{C}$) y, para cada vista con representación normalizada $\vb{z}$, calcula un **código** $\vb{q}$, una distribución sobre los prototipos. La pérdida es una **predicción intercambiada**: la vista $t$ predice el código de la vista $s$ y viceversa,
+
+$$
+L(\vb{z}_t, \vb{z}_s) = \ell(\vb{z}_t, \vb{q}_s) + \ell(\vb{z}_s, \vb{q}_t), \qquad \ell(\vb{z}_t, \vb{q}_s) = -\sum_k q_s^{(k)} \log \frac{\exp(\vb{z}_t\T\vb{c}_k/\tau)}{\sum_{k'}\exp(\vb{z}_t\T\vb{c}_{k'}/\tau)}.
+$$
+
+Los códigos no reciben gradiente (otro stop-gradient). Si se calcularan con una softmax por imagen, la solución trivial sería mandar todo a un prototipo. SwAV los calcula para el lote entero resolviendo un problema de transporte óptimo con la restricción de **equipartición**: con $\mat{Z} \in \R^{d \times B}$ las representaciones del lote en columnas,
+
+$$
+\max_{\mat{Q} \in \mathcal{Q}}\; \tr\big(\mat{Q}\T\mat{C}\T\mat{Z}\big) + \varepsilon\,H(\mat{Q}), \qquad \mathcal{Q} = \Big\{\mat{Q} \in \R_+^{K \times B} : \mat{Q}\vb{1}_B = \tfrac1K\vb{1}_K,\; \mat{Q}\T\vb{1}_K = \tfrac1B\vb{1}_B\Big\},
+$$
+
+con $H(\mat{Q}) = -\sum_{kb} Q_{kb}\log Q_{kb}$. Cada prototipo recibe exactamente la masa $1/K$ del lote. Los valores del artículo son $K = 3000$, $\tau = 0.1$, $\varepsilon = 0.05$ y tres iteraciones de Sinkhorn; los códigos se usan continuos (redondearlos al prototipo dominante funcionó peor) y, con lotes pequeños, se añade una cola de unas 3840 representaciones recientes para que haya suficientes muestras por prototipo. Con *multi-crop* (dos vistas de 224 píxeles y seis de 96) llega a 75.3 % de precisión lineal en ImageNet con un ResNet-50. En la configuración de ablación de 400 épocas, multi-crop sube SwAV de 70.1 % a 74.1 %, y una versión de DeepCluster con las mismas mejoras (DeepCluster-v2) rinde igual: 70.2 % y 74.3 %.
+
+### Equipartición con Sinkhorn-Knopp
+
+El problema de los códigos tiene solución cerrada salvo dos vectores. Con multiplicadores $\alpha_k$ para las filas y $\beta_b$ para las columnas, la condición de estacionariedad del lagrangiano en $Q_{kb} > 0$ es
+
+$$
+S_{kb} - \varepsilon\,(\log Q_{kb} + 1) - \alpha_k - \beta_b = 0 \quad\Longrightarrow\quad Q_{kb} = u_k\, e^{S_{kb}/\varepsilon}\, v_b,
+$$
+
+con $\mat{S} = \mat{C}\T\mat{Z}$, $u_k = e^{-\alpha_k/\varepsilon - 1/2}$ y $v_b = e^{-\beta_b/\varepsilon - 1/2}$. El objetivo es estrictamente cóncavo (por la entropía) sobre un conjunto convexo y compacto, así que el óptimo es único, y es positivo porque la derivada de $-Q\log Q$ diverge en $0$. Encontrar $\vb{u}$ y $\vb{v}$ es reescalar las filas y las columnas de la matriz positiva $e^{\mat{S}/\varepsilon}$ hasta que tenga las marginales pedidas. El **algoritmo de Sinkhorn-Knopp** alterna los dos reescalados:
+
+$$
+\mat{Q} \leftarrow \diag\big(\tfrac{1}{K}\,/\,\mat{Q}\vb{1}_B\big)\,\mat{Q}, \qquad \mat{Q} \leftarrow \mat{Q}\,\diag\big(\tfrac1B\,/\,\mat{Q}\T\vb{1}_K\big).
+$$
+
+Sinkhorn demostró (1964 para matrices doblemente estocásticas, 1967 para marginales cualesquiera) que toda matriz de entradas positivas admite un escalado diagonal con las marginales pedidas, único salvo un factor, y que la alternancia converge a él; [Cuturi (2013)](https://arxiv.org/abs/1306.0895) lo convirtió en la herramienta estándar del transporte óptimo regularizado, porque cada iteración son dos productos matriz-vector. La convergencia se ralentiza al bajar $\varepsilon$, y en precisión doble $e^{S/\varepsilon}$ desborda si $S/\varepsilon$ pasa de unos 709; por eso las implementaciones robustas trabajan con $\log\mat{Q}$ y log-sum-exp.
+
+¿Por qué la equipartición impide el colapso? Si todas las representaciones del lote fueran iguales, todas las columnas de $\mat{S}$ serían iguales y la única matriz de $\mathcal{Q}$ que no distingue columnas es la uniforme: todos los códigos serían $\vb{q} = \frac1K\vb{1}$, y la entropía cruzada $\ell$ sería al menos $\log K$. Una representación que reparte el lote en grupos con códigos casi deterministas puede bajar la pérdida muy por debajo de $\log K$. El colapso deja de ser un mínimo.
+
+<Figure title="Sinkhorn reparte los prototipos" interactive caption="Veinticuatro representaciones unitarias concentradas alrededor del prototipo c1, y cuatro prototipos. En el paso 0 (softmax por muestra, sin equipartición) casi toda la masa cae en c1; el contorno discontinuo de las barras guarda ese estado. Reproduce las iteraciones: los pasos impares reescalan las filas (cada prototipo a masa 1/K) y los pares, las columnas (cada muestra a 1/B). Observa qué muestras pasan a c3, el prototipo opuesto. Después baja ε a 0.01 y súbelo a 1: compara la nitidez de los códigos y el número de pasos que tarda el error en caer.">
+  <SinkhornBalance client:visible />
+</Figure>
+
+Fíjate en el reparto final con el lote concentrado: Sinkhorn manda a c3 (a 180°) las muestras que le quedan más cerca, aunque estén a menos de 60° de c1. La asignación no respeta la geometría local; respeta la restricción. Esa tensión es la señal de entrenamiento: para bajar la pérdida, la red tiene que separar las representaciones de manera que el reparto equilibrado sea también natural.
+
+### Laboratorio: Sinkhorn en NumPy
+
+La celda implementa Sinkhorn-Knopp en el dominio logarítmico sobre un lote casi colapsado (256 representaciones unitarias en $\R^{16}$ alrededor de una misma dirección, 10 prototipos aleatorios), comprueba las marginales, la forma $\diag(\vb{u})\,e^{\mat{S}/\varepsilon}\diag(\vb{v})$ de la solución y el efecto de $\varepsilon$, y muestra por qué la versión directa falla con $\varepsilon$ pequeño.
+
+```python run title="Sinkhorn-Knopp, equipartición y estabilidad"
+import numpy as np
+
+def logsumexp(A, axis):
+    m = A.max(axis=axis, keepdims=True)
+    return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+
+def sinkhorn_log(S, eps, n_iter):
+    """S: puntuaciones K x B. Devuelve Q (K x B) con filas que suman 1/K y columnas 1/B, en el dominio logarítmico."""
+    K, B = S.shape
+    L = S / eps
+    for _ in range(n_iter):
+        L = L - logsumexp(L, axis=1) - np.log(K)    # cada prototipo recibe masa 1/K
+        L = L - logsumexp(L, axis=0) - np.log(B)    # cada muestra reparte masa 1/B
+    return np.exp(L)
+
+def sinkhorn_directo(S, eps, n_iter):
+    """La versión directa: exp(S/eps) y reescalados. Desborda si S/eps es grande."""
+    K, B = S.shape
+    Q = np.exp(S / eps)
+    Q /= Q.sum()
+    for _ in range(n_iter):
+        Q /= Q.sum(axis=1, keepdims=True) * K
+        Q /= Q.sum(axis=0, keepdims=True) * B
+    return Q
+
+# un lote casi colapsado: 256 representaciones unitarias alrededor de una misma dirección, 10 prototipos
+rng = np.random.default_rng(0)
+B, K, dim = 256, 10, 16
+mu = rng.normal(size=dim)
+Z = mu / np.linalg.norm(mu) + 0.1 * rng.normal(size=(B, dim))
+Z /= np.linalg.norm(Z, axis=1, keepdims=True)
+C = rng.normal(size=(dim, K))
+C /= np.linalg.norm(C, axis=0, keepdims=True)
+S = C.T @ Z.T                                       # K x B, cosenos
+
+eps = 0.05
+P = np.exp(S / eps - logsumexp(S / eps, axis=0))     # softmax por muestra: sin equipartición
+print("sin Sinkhorn, muestras por prototipo (máximo del código):", np.bincount(P.argmax(0), minlength=K))
+for it in [1, 3, 10, 100]:
+    Q = sinkhorn_log(S, eps, it)
+    err_f = np.abs(Q.sum(1) * K - 1).max()
+    err_c = np.abs(Q.sum(0) * B - 1).max()
+    print(f"{it:3d} iteraciones: {np.bincount(Q.argmax(0), minlength=K)}  error filas {err_f:.1e}  columnas {err_c:.1e}")
+
+# la solución tiene la forma diag(u) exp(S/eps) diag(v): log Q - S/eps = a_k + b_b, de rango <= 2 una vez centrada
+R = np.log(sinkhorn_log(S, eps, 100)) - S / eps
+print("valores singulares de log Q - S/eps (centrado):", np.array2string(np.linalg.svd(R - R.mean(), compute_uv=False)[:3], precision=3))
+
+for e in [0.02, 0.05, 0.2, 1.0]:
+    Q = sinkhorn_log(S, e, 3) * B                      # columnas: códigos que suman 1
+    H = -(Q * np.log(Q + 1e-300)).sum(0).mean()
+    print(f"eps = {e:4.2f}: entropía media del código {H:.3f} nats (máx {np.log(K):.3f}),"
+          f" error de filas tras 3 iteraciones {np.abs(Q.sum(1) / B * K - 1).max():.1e}")
+
+with np.errstate(over="ignore", invalid="ignore"):
+    Qd = sinkhorn_directo(S, 1e-4, 3)
+print("eps = 1e-4: ¿NaN en la versión directa?", bool(np.isnan(Qd).any()),
+      "| ¿en el dominio logarítmico?", bool(np.isnan(sinkhorn_log(S, 1e-4, 3)).any()))
+```
+
+Sin equipartición, cuatro prototipos se llevan 255 de las 256 muestras (88, 115, 24 y 28) y los otros seis, una entre todos. Una iteración ya redistribuye; tras tres, el error de las filas es $1.4 \cdot 10^{-2}$, y tras 100 está en el redondeo. El residuo $\log\mat{Q} - \mat{S}/\varepsilon$ tiene exactamente dos valores singulares no nulos, como exige la forma $u_k e^{S_{kb}/\varepsilon} v_b$. La tabla de $\varepsilon$ muestra el compromiso: con $\varepsilon = 0.02$ los códigos son nítidos (0.670 nats) pero tres iteraciones dejan un error de 0.27; con $\varepsilon = 1$ el reparto es exacto enseguida, pero los códigos son casi uniformes (2.299 de 2.303 nats) y no enseñan nada. El $\varepsilon = 0.05$ de SwAV está en la zona útil. Con $\varepsilon = 10^{-4}$, la versión directa da NaN y la logarítmica no.
+
+La autodestilación de DINO resuelve el mismo problema sin transporte óptimo: el profesor (una media móvil del estudiante, como en BYOL) **centra** sus salidas restando una media móvil, lo que impide que una dimensión domine, y las **afila** con una temperatura baja, lo que impide la salida uniforme. Los dos efectos se compensan; los detalles están en <Ref to="m16.dino-self-distillation">la lección de DINO</Ref>.
+
+## Rango efectivo y RankMe
+
+Hasta aquí has diagnosticado el colapso mirando espectros enteros. Para comparar decenas de entrenamientos conviene un solo número, y el rango algebraico no sirve: con ruido numérico, una matriz de representaciones casi siempre tiene rango completo.
+
+<Definition title="Rango efectivo (Roy y Vetterli, 2007)">
+Sea $\mat{Z} \in \R^{n \times d}$ con valores singulares $\sigma_1 \ge \dots \ge \sigma_{\min(n,d)} \ge 0$, no todos nulos. Con $p_k = \sigma_k / \sum_j \sigma_j$, el <Concept id="m12.effective-rank">rango efectivo</Concept> es
+
+$$
+\operatorname{erank}(\mat{Z}) = \exp\Big(-\sum_k p_k \log p_k\Big) = e^{H(p)},
+$$
+
+la exponencial de la <Ref to="m07.shannon-entropy">entropía de Shannon</Ref> de la distribución $p$ (con $0\log 0 = 0$).
+</Definition>
+
+Sus propiedades se siguen de las de la entropía:
+
+- $1 \le \operatorname{erank}(\mat{Z}) \le \rank(\mat{Z})$: la entropía de una distribución sobre $r$ átomos está entre $0$ y $\log r$. La cota superior se alcanza si y solo si los $r$ valores singulares no nulos son iguales; la inferior, si y solo si $\rank \mat{Z} = 1$.
+- Es invariante a la escala: $\operatorname{erank}(c\mat{Z}) = \operatorname{erank}(\mat{Z})$ para $c \neq 0$.
+- Es continuo en $\mat{Z}$, a diferencia del rango: un valor singular de $10^{-9}$ apenas cambia $p$ y apenas cambia el rango efectivo, mientras que el rango numérico lo cuenta entero o no según un umbral arbitrario.
+
+<Figure title="Rango efectivo" interactive caption="Seis valores singulares que puedes arrastrar. Empieza con dos dominantes y una cola pequeña: el rango numérico es 4 y el rango efectivo, algo más de 2. Activa el ruido de redondeo (ningún valor por debajo de 10⁻⁴): el rango numérico salta a 6 y el efectivo apenas se mueve. Iguala varias barras y comprueba cuándo coincide con el rango; baja todas menos una.">
+  <EffectiveRankDial client:visible />
+</Figure>
+
+[Garrido et al. (2023)](https://arxiv.org/abs/2210.02885) proponen usar el rango efectivo de los embeddings como criterio de selección de modelos sin etiquetas, con el nombre de **RankMe**: $\operatorname{RankMe}(\mat{Z}) = \exp(-\sum_k p_k \log p_k)$ con $p_k = \sigma_k(\mat{Z})/\norm{\sigma(\mat{Z})}_1 + \varepsilon$. Sus resultados principales:
+
+- En cientos de entrenamientos (VICReg y sus variantes, SimCLR, DINO), un rango alto es **condición necesaria** para un buen rendimiento: los entrenamientos con rango bajo rinden mal en todas las tareas. No es suficiente: un rango alto no garantiza nada.
+- Elegir hiperparámetros (temperatura de SimCLR, pesos de VICReg, tasa de aprendizaje, weight decay) por el mayor RankMe queda, en promedio, a menos de medio punto del oráculo que elige con las etiquetas de ImageNet.
+- Calculan RankMe sobre los embeddings (la salida del proyector) del conjunto de origen, con 25 600 muestras; con 10 000 ya tienen más del 95 % del rango final en VICReg y SimCLR. Y predicen con él la calidad de la representación (la salida del codificador) en otras tareas.
+- Advierten que solo debe compararse entre entrenamientos del **mismo método**: el rango no es el único factor, y entre métodos distintos no es comparable. Hay excepciones dentro de un método (en StanfordCars, el mejor VICReg no es el de mayor rango).
+
+La celda siguiente aplica RankMe a las representaciones del modelo lineal y muestra dos sutilezas. RankMe usa los valores singulares de $\mat{Z}$ **sin centrar**: si todas las representaciones son una misma constante $\vb{c}$, $\mat{Z} = \vb{1}\vb{c}\T$ más ruido tiene un valor singular dominante y RankMe vale 1; si centraras primero, solo quedaría el ruido, que es isótropo y da el rango máximo. Y por ser invariante a la escala, RankMe no ve un colapso **hacia cero**: hay que mirar también la norma.
+
+```python run title="RankMe sobre el modelo lineal"
+def rankme(Z, eps=1e-7):
+    """RankMe: exp de la entropía de p_k = sigma_k / sum_j sigma_j (+ eps), con los valores singulares de Z sin centrar."""
+    s = np.linalg.svd(Z, compute_uv=False)
+    p = s / s.sum() + eps
+    return float(np.exp(-(p * np.log(p)).sum()))
+
+rng = np.random.default_rng(1)
+x = rng.normal(size=(2000, n)) * np.sqrt(XV)        # 2000 datos con covarianza diag(XV)
+for nombre, kw in [("alpha_p = 10 (6 vivas)", dict(ap=10.0)), ("BYOL, eta = 0.01 (5 vivas)", dict()),
+                   ("BYOL, eta = 0.1 (3 vivas)", dict(eta=0.1)), ("sin predictor (colapso)", dict(pred=False))]:
+    Z = x @ run(**kw)[2].T                          # representaciones z = W x
+    print(f"{nombre:28s} RankMe {rankme(Z):.3f}   norma media de z {np.linalg.norm(Z, axis=1).mean():.2e}")
+
+c = rng.normal(size=d)
+Zc = c + 1e-6 * rng.normal(size=(2000, d))           # colapso a una constante, con ruido de redondeo
+print(f"\nconstante + ruido 1e-6: RankMe sin centrar {rankme(Zc):.3f}, centrando {rankme(Zc - Zc.mean(0)):.3f}")
+```
+
+RankMe ordena las tres representaciones vivas como sus direcciones supervivientes: 5.172, 4.517 y 2.889 para 6, 5 y 3 direcciones. No llega al número de direcciones porque las amplitudes son desiguales, y eso es lo que debe medir. La representación colapsada sin predictor da 1.490, un valor bajo pero no 1: su norma media es $5.85 \cdot 10^{-5}$ y lo que queda de ella aún tiene forma. Un panel de diagnóstico serio muestra RankMe junto a la escala de las representaciones (o la desviación típica de las salidas normalizadas). Y la constante con ruido da 1.000 sin centrar y 5.997 centrando, el máximo posible con $d = 6$: centrar habría convertido el peor colapso en la mejor puntuación.
+
+## Laboratorio: BYOL, SimSiam y VICReg en miniatura
+
+LAB_PLACEHOLDER
+
+## Comparativa y recetas prácticas
+
+| Método | Qué evita el colapso completo | Qué evita el colapso dimensional | Hiperparámetros delicados | ImageNet, ResNet-50, lineal |
+|---|---|---|---|---|
+| SimCLR (con negativos) | la uniformidad de InfoNCE | la uniformidad, en parte | temperatura, tamaño de lote | (referencia de la lección 22) |
+| BYOL | predictor + stop-gradient (dinámica) | nada explícito: tasa del predictor, weight decay | $\tau_{\text{base}}$, tasa del predictor | 74.3 % |
+| SimSiam | predictor + stop-gradient (dinámica) | nada explícito | tasa del predictor (sin decaimiento) | 71.3 % (800 épocas) |
+| Barlow Twins | normalización por el lote + invarianza | término de redundancia | $\lambda$, dimensión del proyector | 73.2 % |
+| VICReg | término de varianza | término de covarianza | $\lambda, \mu, \nu$ | 73.2 % |
+| SwAV | equipartición de Sinkhorn | equipartición sobre $K$ prototipos | $\varepsilon$, $K$, cola con lotes pequeños | 75.3 % (multi-crop) |
+
+Las cifras de la última columna vienen de los artículos citados, con presupuestos distintos (épocas, tamaño de lote, multi-crop), así que no ordenan los métodos: dicen que, bien ajustados, todos rondan el mismo nivel. Las recetas que se desprenden de la lección:
+
+1. **Monitoriza el colapso sin etiquetas desde el primer experimento:** RankMe de los embeddings, la desviación típica de $\vb{z}/\norm{\vb{z}}$ y la norma media, en cada época. Una pérdida que baja no prueba nada.
+2. **En los métodos asimétricos, el predictor manda.** Si colapsa, prueba a subir su tasa de aprendizaje o a no decaerla, y a bajar el weight decay; el modelo lineal muestra que los dos fijan cuántas dimensiones sobreviven.
+3. **En los métodos con regularizador explícito, ajusta los pesos con RankMe** dentro del mismo método. Los pesos publicados presuponen una dimensión y una arquitectura concretas.
+4. **El proyector es parte del método.** Barlow Twins mejora con proyectores muy anchos y DirectCLR muestra que el proyector protege la representación del colapso dimensional; evalúa siempre la representación de antes del proyector.
+5. **Añadir el término de varianza de VICReg** a otro método es una red de seguridad barata contra el colapso completo.
+
+## Errores típicos
+
+<Warning title="Vigilar solo la pérdida">
+El colapso reduce la pérdida de invariancia: SimSiam sin stop-gradient llega a su mínimo de $-1$ casi de inmediato, y en el laboratorio de colapso la pérdida de las tres ablaciones termina en $0.0000$, por debajo de la de las recetas que funcionan. Registra RankMe, la escala de las representaciones y la desviación típica de las salidas normalizadas.
+</Warning>
+
+<Warning title="La desviación típica de VICReg sobre el eje equivocado">
+La varianza de VICReg es la de **cada componente a lo largo del lote**: `z.var(dim=0)` con `z` de forma `(n, d)`. Calcularla a lo largo de las componentes de cada muestra (`dim=1`) mide otra cosa: una representación completamente colapsada en un vector constante con componentes distintas, como $(1, -1, 1, -1, \dots)$, tiene desviación típica 1 entre componentes y satisface la bisagra. Comprueba el eje con un colapso artificial: la pérdida de varianza debe valer $\gamma$ por componente.
+</Warning>
+
+<Warning title="BatchNorm que oculta el colapso">
+Una <Ref to="m15.batch-normalization">normalización por lotes</Ref> al final del proyector estandariza cada componente a lo largo del lote, así que la desviación típica por componente vale 1 por construcción y no puede revelar un colapso. Además, introduce dependencia entre las muestras del lote, una vía indirecta de comparación entre ejemplos. Hubo un debate sobre si BYOL funcionaba gracias a eso; [Richemond et al. (2020)](https://arxiv.org/abs/2010.10241) lo zanjaron sustituyendo las estadísticas del lote por normalización de grupo y estandarización de pesos: 73.9 % frente a 74.3 %. En experimentos pequeños, mide el espectro antes de la última normalización y entrena también una variante sin ella.
+</Warning>
+
+<Warning title="Ignorar la interacción entre weight decay, tasa del predictor y colapso">
+En el modelo lineal, con $\eta = 0.01$ sobreviven cinco direcciones, con $\eta = 0.1$ tres y con $\eta = 0.2$ ninguna; con $\alpha_p = 10$ sobreviven las seis, pero con amplitudes divididas por $\sqrt{10}$. En redes reales pasa lo mismo: SimSiam mejora sin decaer la tasa del predictor y BYOL sin media móvil solo funciona multiplicando esa tasa por 10. Si cambias el weight decay o el programa de tasas, vuelve a comprobar el rango.
+</Warning>
+
+## Ejercicios
+
+<Quiz id="ema-objetivo" title="El objetivo con media móvil" difficulty={2} question="¿Qué papel cumple la red objetivo con media móvil en BYOL, y qué ocurre en SimSiam, que no la tiene?" options={[
+  "Hace de negativos implícitos: al ser distinta de la red en línea, la pérdida aleja las representaciones de imágenes distintas. SimSiam, sin ella, necesita lotes grandes para compensar.",
+  "Es lo que evita el colapso en BYOL; SimSiam lo sustituye por la normalización de las salidas antes del coseno.",
+  "Da un objetivo que cambia despacio y no recibe gradiente, lo que estabiliza el entrenamiento y mejora algo la precisión. SimSiam muestra que no es necesaria para evitar el colapso: basta el stop-gradient con un predictor.",
+  "Es la red que se evalúa al final, como los pesos con media móvil de los modelos generativos; SimSiam evalúa la red en línea y por eso rinde menos.",
+]} answer={2} optionNotes={[
+  "En BYOL ningún término aleja representaciones de imágenes distintas: la pérdida solo compara dos vistas de la misma imagen. Y SimSiam funciona con lotes de 64 (66.1 %).",
+  "La normalización está también en BYOL y no impide el colapso: SimSiam sin stop-gradient normaliza igual y colapsa al 0.1 %. Lo que evita el colapso son el predictor y el stop-gradient.",
+  "Correcto. Sin media móvil, SimSiam llega a 71.3 % en 800 épocas, y BYOL v3 sin ella llega a 66.9 % en 300 subiendo la tasa del predictor. En el modelo lineal, BYOL y SimSiam acaban en el mismo punto fijo: la media móvil cambia el camino, no el destino.",
+  "BYOL se queda al final con el codificador en línea $f_\\theta$, no con el objetivo. La media móvil es el blanco que se persigue durante el entrenamiento, no la red que se evalúa.",
+]} />
+
+<Quiz id="eje-varianza" title="El eje de la varianza" difficulty={2} question="Implementas la bisagra de VICReg como `F.relu(1 - torch.sqrt(z.var(dim=1) + 1e-4)).mean()`, con `z` de forma `(n, d)` (una fila por imagen). ¿Qué ocurre?" options={[
+  "La bisagra mide la dispersión entre las componentes de cada imagen. Una red que devuelve siempre el mismo vector, si sus componentes son dispares, la satisface: el colapso completo deja de penalizarse.",
+  "Nada: la varianza total de una matriz es la misma por filas que por columnas.",
+  "El entrenamiento diverge, porque la varianza de cada fila no tiene gradiente respecto a los pesos.",
+  "Pasa a penalizarse el colapso dimensional en lugar del completo, porque ahora la varianza se mide entre dimensiones.",
+]} answer={0} optionNotes={[
+  "Correcto. La varianza debe medirse por componente a lo largo del lote (`dim=0`): es la que se anula cuando todas las imágenes dan lo mismo. Prueba tu implementación con una salida constante: la pérdida de varianza debe valer $\\gamma - \\sqrt{\\varepsilon}$ por componente.",
+  "La bisagra no usa la varianza total sino una por componente, y las varianzas por filas y por columnas son cantidades distintas: con una salida constante, las de las columnas son 0 y las de las filas no.",
+  "Tiene gradiente: es una función diferenciable de `z`. El problema no es numérico sino de significado.",
+  "La dispersión entre las componentes de una muestra no dice nada de si varias componentes están correlacionadas a lo largo del lote; de eso se encarga el término de covarianza.",
+]} />
+
+<Quiz id="batchnorm-oculta" title="Una varianza perfecta" difficulty={2} question="En un experimento pequeño, el proyector termina en una `BatchNorm1d` sin parámetros afines. La desviación típica de cada componente de los embeddings vale 1 en todas las épocas y la pérdida baja. ¿Qué puedes concluir?" options={[
+  "Que no hay colapso: todas las componentes tienen varianza.",
+  "Que hay colapso completo, porque la BatchNorm fuerza varianza 1 aunque la entrada sea constante.",
+  "Que la representación está blanqueada, porque la BatchNorm decorrela las componentes.",
+  "Nada sobre el colapso dimensional: la BatchNorm fija la varianza de cada componente por construcción, pero todas pueden estar correlacionadas. Hay que mirar el espectro o RankMe, antes y después de esa capa.",
+]} answer={3} optionNotes={[
+  "La varianza unidad la impone la capa, no el aprendizaje. Las componentes pueden ser todas copias de la misma característica.",
+  "Con una entrada constante, la BatchNorm da $0/\\sqrt{\\varepsilon} = 0$ en cada componente, no varianza 1. Que la varianza valga 1 no prueba colapso, pero tampoco lo descarta.",
+  "La BatchNorm estandariza cada componente por separado: no toca las correlaciones entre componentes. Blanquear exige actuar sobre toda la covarianza.",
+  "Correcto. Es el error típico de la lección: en experimentos pequeños, la normalización final hace inútil el diagnóstico por la varianza.",
+]} />
+
+<Quiz id="alfa-predictor" title="Un predictor más rápido" difficulty={3} question="En el modelo lineal con predictor, media móvil y $\eta = 0.01$, subes la tasa relativa del predictor de $\alpha_p = 1$ a $\alpha_p = 10$. Según el análisis de la lección, ¿qué esperas?" options={[
+  "Más direcciones vivas y todas con más amplitud, porque el predictor alcanza antes su punto fijo.",
+  "Menos direcciones vivas, porque un predictor rápido aprende antes a ser cero.",
+  "Puede sobrevivir alguna dirección más, porque la cuenca de colapso se encoge, pero cada amplitud se divide por $\\sqrt{10}$, porque en el punto fijo $w^2 = p_+^2/\\alpha_p$.",
+  "Las mismas direcciones con las mismas amplitudes, porque $\\alpha_p$ no aparece en la ecuación de los puntos fijos $p_\\pm$.",
+]} answer={2} optionNotes={[
+  "La primera mitad es cierta; la segunda, no: sobre la curva $w^2 = p^2/\\alpha_p$, con $p$ fijo, la amplitud baja al subir $\\alpha_p$.",
+  "Al contrario: la simulación salva la sexta dirección con $\\alpha_p = 10$. Un predictor rápido llega a la ventana $p_- < p < p_+$ antes de que la dirección muera.",
+  "Correcto. La celda lo muestra: 6 direcciones vivas con amplitudes 0.357, 0.289, ... frente a 5 con 1.124, 0.911, ... para $\\alpha_p = 1$.",
+  "Los valores $p_\\pm$ no dependen de $\\alpha_p$, pero la amplitud de la representación, $\\sqrt{x}\\,p_+/\\sqrt{\\alpha_p}$, sí, y también el tamaño de la cuenca de colapso.",
+]} />
+
+<Quiz id="sinkhorn-eps" title="Bajar la regularización" difficulty={2} question="En SwAV bajas $\varepsilon$ de 0.05 a 0.005 y mantienes tres iteraciones de Sinkhorn. ¿Qué ocurre?" options={[
+  "Los códigos se vuelven casi uniformes y dejan de enseñar.",
+  "Los códigos se vuelven más nítidos, pero Sinkhorn converge más despacio: con tres iteraciones las marginales quedan lejos del equilibrio, y la versión directa con $e^{S/\\varepsilon}$ puede desbordar.",
+  "Nada: el óptimo del transporte no depende de $\\varepsilon$.",
+  "Los códigos se vuelven más nítidos y la equipartición es exacta, porque $\\varepsilon \\to 0$ es el problema de transporte sin regularizar.",
+]} answer={1} optionNotes={[
+  "Eso pasa al **subir** $\\varepsilon$: con $\\varepsilon = 1$ la celda da 2.299 nats de 2.303 posibles.",
+  "Correcto. En la celda, con $\\varepsilon = 0.02$ el error de las filas tras tres iteraciones es 0.27, frente a 0.014 con 0.05; con $\\varepsilon = 10^{-4}$ la versión directa da NaN.",
+  "El término $\\varepsilon H(\\mat{Q})$ es parte del objetivo: el óptimo cambia con $\\varepsilon$, de la asignación dura ($\\varepsilon \\to 0$) a la uniforme ($\\varepsilon \\to \\infty$).",
+  "El límite es el transporte sin regularizar, sí, pero Sinkhorn se acerca a él cada vez más despacio. Con un número fijo de iteraciones las marginales no se cumplen.",
+]} />
+
+<Quiz id="rankme-uso" title="Lo que dice y lo que no dice RankMe" difficulty={2} question="¿Cuáles de estas afirmaciones sobre RankMe son correctas? (Puede haber varias.)" options={[
+  "Un RankMe alto garantiza una buena sonda lineal.",
+  "Sirve para elegir, sin etiquetas, entre entrenamientos del mismo método con distintos hiperparámetros.",
+  "Conviene centrar los embeddings antes de calcularlo, porque la media no aporta información.",
+  "Al ser invariante a la escala, no detecta por sí solo una representación que se encoge hacia cero; hay que acompañarlo de la norma.",
+]} answer={[1, 3]} optionNotes={[
+  "Garrido et al. muestran que un rango alto es necesario, no suficiente.",
+  "Correcto. Es su uso principal: en sus experimentos, elegir por RankMe queda a menos de medio punto del oráculo con etiquetas, en promedio.",
+  "Al revés: sin centrar, un colapso a una constante da RankMe 1; centrando, solo queda el ruido de redondeo y da el máximo (5.997 de 6 en la celda).",
+  "Correcto. En la celda, la representación sin predictor tiene norma media $5.85 \\cdot 10^{-5}$ y aun así RankMe 1.490.",
+]} />
+
+<NumericExercise id="rango-efectivo-3100" title="Rango efectivo de un espectro truncado" difficulty={1} question="Una matriz de representaciones tiene valores singulares $(3, 1, 0, 0)$. ¿Cuál es su rango efectivo $\exp(H(p))$, con $p_k = \sigma_k / \sum_j \sigma_j$ y logaritmo natural?" answer={1.7547653506033232} rtol={1e-3} hints={[String.raw`Los valores nulos no aportan a la entropía: $0 \log 0 = 0$.`, String.raw`$p = (3/4, 1/4)$.`]} solution="Con $p = (0.75, 0.25)$, $H = -0.75\ln 0.75 - 0.25\ln 0.25 = 0.2158 + 0.3466 = 0.5623$ nats y $e^{H} = 1.755$. Está entre 1 y el rango (2), y lejos de 2 porque los dos valores no nulos son muy desiguales." />
+
+<NumericExercise id="umbral-direccion" title="El umbral de una dirección" difficulty={2} question="En el modelo lineal con predictor, $\tau = 1$ y aumento de varianza $\sigma^2 = 0.3$, una dirección de los datos tiene varianza $x = 0.8$. ¿Cuál es el mayor weight decay $\eta$ para el que esa dirección todavía tiene un punto fijo estable no nulo?" answer={0.14545454545454548} rtol={1e-3} hints={[String.raw`Sobre la curva $w^2 = p^2/\alpha_p$, la dirección crece si y solo si $p\,[\tau x - (x+\sigma^2)p] > \eta$.`, String.raw`Maximiza $p\,[\tau x - (x + \sigma^2)p]$ en $p$.`]} solution="El máximo de $p\,[x - (x+\sigma^2)p]$ se alcanza en $p = x/(2(x+\sigma^2))$ y vale $x^2/(4(x+\sigma^2)) = 0.64/4.4 = 0.1455$. Por encima de ese $\eta$ no hay raíces reales de $(x+\sigma^2)p^2 - xp + \eta = 0$ y la dirección muere. Que el punto fijo exista no garantiza llegar a él: la cuenca de colapso crece al acercarse al umbral." />
+
+<NumericExercise id="amplitud-punto-fijo" title="La amplitud que deja el predictor" difficulty={3} question="Misma situación con $x = 2$, $\sigma^2 = 0.5$, $\tau = 1$, $\eta = 0.04$ y $\alpha_p = 4$. Si la dirección alcanza el punto fijo estable, ¿cuál es la desviación típica de la representación en ella, $\sqrt{x}\,\abs{w}$?" answer={0.5511708697745937} rtol={2e-3} hints={[String.raw`El punto fijo estable es la raíz mayor $p_+$ de $(x+\sigma^2)p^2 - \tau x p + \eta = 0$.`, String.raw`En el punto fijo, $w^2 = p_+^2/\alpha_p$.`]} solution="$p_+ = \big(2 + \sqrt{4 - 4 \cdot 0.04 \cdot 2.5}\big)/5 = (2 + \sqrt{3.6})/5 = 0.7795$. Con $w^2 = p_+^2/4$, $\abs{w} = 0.3897$ y la desviación típica es $\sqrt 2 \cdot 0.3897 = 0.5512$." />
+
+<ProofExercise id="invarianza-trivial" title="La invariancia sola colapsa; la varianza lo impide" difficulty={2} statement="(a) Todo codificador constante minimiza globalmente $\Loss_{\text{inv}}(\theta) = \E\|f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x}))\|^2$. (b) En VICReg con $\mu > 0$ y $\gamma > \sqrt{\varepsilon}$, un codificador constante tiene pérdida $2\mu(\gamma - \sqrt\varepsilon) > 0$ en cualquier lote, mientras que un codificador invariante con desviación típica al menos $\gamma$ en cada componente y covarianzas nulas tiene pérdida 0. Si este existe, ningún codificador constante es un mínimo global." setup="Sea $f_\theta \equiv \vb{c}$ en (a) y (b). En (b), $\mat{Z}$ y $\mat{Z}'$ son las representaciones de las dos vistas de un lote de $n \ge 2$ imágenes." steps={[
+  { prompt: String.raw`¿Cuánto vale $\Loss_{\text{inv}}$ para $f_\theta \equiv \vb{c}$, y por qué es un mínimo global?`, options: [String.raw`Depende de la distribución de los aumentos: si son fuertes, la pérdida es positiva.`, String.raw`Vale $\norm{\vb{c}}^2$, mínimo solo si $\vb{c} = \vb{0}$.`, String.raw`Vale 0, porque $f_\theta(t_1(\vb{x})) - f_\theta(t_2(\vb{x})) = \vb{c} - \vb{c} = \vb{0}$ para todo $\vb{x}, t_1, t_2$; y $\Loss_{\text{inv}} \ge 0$ por ser la esperanza de una norma al cuadrado.`], answer: 2, optionNotes: ["Un codificador constante ignora su entrada, aumentos incluidos: la diferencia es cero sea cual sea el aumento.", String.raw`Confunde la pérdida con la norma de la salida: lo que se resta son dos salidas iguales, no la salida y cero.`, "Correcto."] },
+  { prompt: "¿Son los codificadores constantes los únicos minimizadores?", options: ["Sí: cualquier codificador no constante tiene alguna variación entre vistas.", String.raw`No: cualquier $f_\theta$ con $f_\theta(t_1(\vb{x})) = f_\theta(t_2(\vb{x}))$ casi seguro también da 0. La pérdida no distingue un codificador invariante útil de uno constante, y el constante es el más fácil de alcanzar.`, "No, pero los demás minimizadores son puntos de silla y el descenso por gradiente los evita."], answer: 1, optionNotes: ["Un codificador puede variar mucho entre imágenes y no variar entre vistas de la misma imagen: es justo lo que se busca.", "Correcto. Por eso hace falta un término más.", "No hay ningún resultado así: todos los minimizadores tienen pérdida 0 y son mínimos globales."] },
+  { prompt: String.raw`Para $f_\theta \equiv \vb{c}$, ¿cuánto vale $v(\mat{Z})$ en un lote?`, options: [String.raw`$\gamma - \sqrt{\varepsilon}$: cada componente tiene varianza 0, así que $\max(0, \gamma - \sqrt{0 + \varepsilon}) = \gamma - \sqrt\varepsilon$ en cada una, y la media sobre las $d$ componentes es lo mismo.`, String.raw`0, porque la bisagra solo actúa cuando la varianza es negativa.`, String.raw`$\gamma^2$, porque la bisagra compara con la varianza objetivo.`], answer: 0, optionNotes: ["Correcto. Lo mismo vale $v(\mat{Z}')$.", String.raw`La bisagra actúa cuando la desviación típica está por debajo de $\gamma$, y aquí está en $\sqrt\varepsilon$.`, "La bisagra compara desviaciones típicas, no varianzas, y la penalización es lineal, no cuadrática."] },
+  { prompt: "¿Cómo se concluye (b)?", options: ["El término de covarianza ya excluye los constantes, así que el de varianza es redundante.", String.raw`$s = 0$ y $c = 0$ también para el constante, así que su pérdida es 0 y empata con el invariante.`, String.raw`Para el constante, $s = 0$, $c = 0$ y $v + v' = 2(\gamma - \sqrt\varepsilon)$, así que $\ell = 2\mu(\gamma - \sqrt\varepsilon) > 0$. El invariante con desviaciones $\ge \gamma$ y covarianzas nulas tiene $s = v = c = 0$, y $\ell = 0 < 2\mu(\gamma - \sqrt\varepsilon)$.`], answer: 2, optionNotes: ["La covarianza de un codificador constante es la matriz nula, así que $c = 0$: el término de covarianza no lo penaliza.", "Olvida el término de varianza, que es justo el que no se anula.", "Correcto."] },
+]} conclusion="Por tanto, la invariancia sola admite el colapso completo como mínimo global, y el término de varianza lo convierte en una solución estrictamente peor que cualquier codificador invariante con suficiente dispersión. El término de varianza no excluye el colapso dimensional: eso es trabajo de la covarianza." />
+
+<ProofExercise id="barlow-cero" title="Cuándo se anula la pérdida de Barlow Twins" difficulty={3} statement="Sean $\mat{Z}^A, \mat{Z}^B \in \R^{B \times d}$ centradas por columnas, con todas las columnas no nulas, y $\lambda > 0$. Entonces $\Loss_{\text{BT}} = 0$ si y solo si $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$ y $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$, donde $\hat{\mat{Z}}$ es $\mat{Z}$ con cada columna dividida por su desviación típica." setup="Escribe $\hat{\vb{z}}^A_i, \hat{\vb{z}}^B_j \in \R^B$ para las columnas estandarizadas, de norma $\sqrt B$. Entonces $C_{ij} = \tfrac1B\inner{\hat{\vb{z}}^A_i}{\hat{\vb{z}}^B_j}$." steps={[
+  { prompt: String.raw`Si $\Loss_{\text{BT}} = 0$, ¿qué se deduce de $\mat{C}$?`, options: [String.raw`Que $\tr \mat{C} = d$, y nada más.`, String.raw`Que $\mat{C} = \mat{I}$: los dos términos son sumas de cuadrados con pesos $1$ y $\lambda > 0$, así que todos sus sumandos son 0.`, String.raw`Que $\mat{C}$ es ortogonal.`], answer: 1, optionNotes: [String.raw`La traza solo usa la diagonal. El término de redundancia, con $\lambda > 0$, también se anula y obliga a $C_{ij} = 0$ fuera de la diagonal.`, "Correcto.", String.raw`Una matriz ortogonal puede tener diagonal distinta de 1; aquí cada sumando se anula por separado.`] },
+  { prompt: String.raw`¿Qué implica $C_{ii} = 1$?`, options: [String.raw`Que las columnas $i$ de las dos vistas tienen la misma varianza.`, String.raw`Que son proporcionales, con cualquier constante, también negativa.`, String.raw`$C_{ii}$ es el coseno entre $\hat{\vb{z}}^A_i$ y $\hat{\vb{z}}^B_i$, dos vectores de la misma norma $\sqrt B$; por Cauchy-Schwarz vale 1 si y solo si son iguales.`], answer: 2, optionNotes: [String.raw`La correlación no depende de las escalas: dos columnas con la misma varianza pueden tener correlación nula.`, String.raw`Una constante negativa da $C_{ii} = -1$, y $(1 - (-1))^2 = 4$.`, String.raw`Correcto. Así $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$, columna a columna.`] },
+  { prompt: String.raw`Con $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$, ¿qué dice $C_{ij} = 0$ para $i \neq j$?`, options: [String.raw`$C_{ij} = \tfrac1B\inner{\hat{\vb{z}}^A_i}{\hat{\vb{z}}^A_j}$ es la correlación muestral entre las componentes $i$ y $j$ de una misma vista. Es 0 fuera de la diagonal y 1 en ella, así que $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$.`, "Nada sobre una vista sola: solo relaciona vistas distintas.", "Que las componentes son independientes."], answer: 0, optionNotes: [String.raw`Correcto: una vez iguales las dos vistas, la correlación cruzada es la correlación dentro de una vista.`, String.raw`Al ser $\hat{\mat{Z}}^B = \hat{\mat{Z}}^A$, la correlación cruzada **es** la de una vista consigo misma.`, "Correlación nula no es independencia: solo se anulan los momentos de segundo orden."] },
+  { prompt: "¿Y el recíproco?", options: [String.raw`Hace falta además que $\lambda$ sea pequeño.`, String.raw`Si $\hat{\mat{Z}}^A = \hat{\mat{Z}}^B$ y $\tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^A = \mat{I}$, entonces $\mat{C} = \tfrac1B(\hat{\mat{Z}}^A)\T\hat{\mat{Z}}^B = \mat{I}$ y los dos términos valen 0.`, String.raw`No se cumple: con $\lambda > 0$ el mínimo de $\Loss_{\text{BT}}$ es positivo.`], answer: 1, optionNotes: [String.raw`Si $\mat{C} = \mat{I}$, el término de redundancia vale 0 para cualquier $\lambda$.`, "Correcto.", String.raw`Ambos términos son no negativos y se anulan con $\mat{C} = \mat{I}$, así que el mínimo es 0.`] },
+]} conclusion="Por tanto, Barlow Twins alcanza su mínimo exactamente cuando las dos vistas dan la misma representación estandarizada y esta está blanqueada. Que exista una representación así con $d$ componentes no triviales depende de que los datos tengan al menos $d$ direcciones invariantes a los aumentos: si no las hay, como en el interactivo con $d = 6$, el mínimo alcanzable es positivo." />
+
+<CodeExercise id="sinkhorn-swav" title="Sinkhorn estable para SwAV" difficulty={3} prompt="Implementa `sinkhorn(scores, eps, n_iter)`. `scores` es una matriz `(B, K)` de puntuaciones (una fila por muestra, una columna por prototipo). Devuelve `P` de forma `(B, K)`, proporcional a $\exp(\text{scores}/\varepsilon)$ salvo reescalados de filas y columnas, tal que cada fila suma 1 (el código de cada muestra) y, tras suficientes iteraciones, cada columna suma $B/K$ (todos los prototipos reciben la misma masa). Cada iteración reescala primero las columnas a $B/K$ y después las filas a 1, de modo que las filas salen exactas. Trabaja en el dominio logarítmico: los tests usan puntuaciones del orden de 1000 con $\varepsilon = 0.01$." starter={`import numpy as np
+
+def sinkhorn(scores, eps, n_iter):
+    """Asignaciones (B, K): filas que suman 1 y columnas que suman B/K."""
+    P = np.exp(scores / eps)
+    return P / P.sum(axis=1, keepdims=True)   # solo normaliza las filas`} tests={`import numpy as np
+
+def _ref(scores, eps, n_iter):
+    L = scores / eps
+    B, K = L.shape
+    def lse(A, axis):
+        m = A.max(axis=axis, keepdims=True)
+        return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+    for _ in range(n_iter):
+        L = L - lse(L, 0) + np.log(B / K)
+        L = L - lse(L, 1)
+    return np.exp(L)
+
+def test_marginales():
+    "Filas que suman 1 y columnas que suman B/K"
+    rng = np.random.default_rng(0)
+    S = rng.normal(size=(32, 4)) + np.array([3.0, 0.0, 0.0, 0.0])
+    P = sinkhorn(S, 0.1, 300)
+    assert P.shape == (32, 4), f"forma {P.shape}, esperaba (32, 4)"
+    assert np.allclose(P.sum(1), 1, atol=1e-9), f"las filas suman {P.sum(1)[:4]}..."
+    assert np.allclose(P.sum(0), 8, atol=1e-6), f"las columnas suman {P.sum(0)}, esperaba 8 cada una"
+
+def test_estable():
+    "Sin desbordes con puntuaciones grandes y eps pequeño"
+    rng = np.random.default_rng(1)
+    S = 1000 * rng.normal(size=(16, 5))
+    P = sinkhorn(S, 0.01, 50)
+    assert np.all(np.isfinite(P)), "hay NaN o infinitos: trabaja con logaritmos y log-sum-exp"
+    assert np.allclose(P.sum(1), 1, atol=1e-9), "las filas no suman 1"
+
+def test_iteraciones():
+    "Coincide con el orden pedido tras pocas iteraciones"
+    rng = np.random.default_rng(2)
+    S = rng.normal(size=(12, 3))
+    for it in (1, 3):
+        P = sinkhorn(S, 0.2, it)
+        assert np.allclose(P, _ref(S, 0.2, it), atol=1e-10), f"con n_iter = {it} el resultado no coincide: columnas primero, filas después"
+`} solution={`import numpy as np
+
+def sinkhorn(scores, eps, n_iter):
+    B, K = scores.shape
+    def lse(A, axis):
+        m = A.max(axis=axis, keepdims=True)
+        return m + np.log(np.exp(A - m).sum(axis=axis, keepdims=True))
+    L = scores / eps
+    for _ in range(n_iter):
+        L = L - lse(L, 0) + np.log(B / K)   # columnas a B/K
+        L = L - lse(L, 1)                   # filas a 1
+    return np.exp(L)`} hints={["Guarda $L = \\log P$ y reescala restando: dividir una fila por su suma es restar a $L$ el log-sum-exp de esa fila.", "Para que una columna sume $B/K$, resta su log-sum-exp y suma $\\log(B/K)$.", "Resta el máximo antes de exponenciar dentro del log-sum-exp."]} />
+
+## Resumen
+
+<KeyIdea>Sin negativos, la invariancia sola se minimiza con una representación constante. Los métodos sin negativos lo evitan de tres maneras: con una asimetría (predictor y stop-gradient) cuya dinámica deja vivas las direcciones con suficiente señal, con un término explícito sobre la covarianza de la representación (Barlow Twins, VICReg) o con asignaciones a prototipos obligadas a repartirse (SwAV). Ninguno impide del todo el colapso dimensional, y la pérdida no lo ve: el rango efectivo, sí.</KeyIdea>
+
+- **Colapso completo y dimensional.** El primero da $\mat{\Sigma}_z = \mat{0}$; el segundo, un espectro con escalón. Ambos se diagnostican con el espectro de las representaciones, y la pérdida baja en los dos.
+- **BYOL y SimSiam.** Sin stop-gradient o sin predictor, la representación se anula; lo demuestra el modelo lineal de Tian, Chen y Ganguli. Con predictor, cada dirección tiene un umbral de weight decay $\tau^2x^2/(4(x+\sigma^2))$ y una cuenca de colapso que la tasa del predictor encoge. La media móvil ayuda a la precisión, pero no es necesaria.
+- **Barlow Twins** lleva la correlación cruzada entre vistas a la identidad: invarianza en la diagonal y decorrelación fuera. **VICReg** separa varianza (bisagra sobre la desviación típica a lo largo del lote), invarianza y covarianza; cada término evita un fallo.
+- **DeepCluster y SwAV** aprenden a predecir asignaciones a grupos. La equipartición, resuelta con Sinkhorn-Knopp en el dominio logarítmico, convierte el colapso en una solución de pérdida alta.
+- **RankMe**, el rango efectivo $e^{H(p)}$ de los embeddings sin centrar, selecciona hiperparámetros sin etiquetas dentro de un mismo método; es invariante a la escala, así que se acompaña de la norma de las representaciones.
