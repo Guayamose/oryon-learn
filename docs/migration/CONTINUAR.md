@@ -4,7 +4,7 @@ Instantánea preparada para el traslado solicitado por Rafa. Referencia: auditor
 
 ## Intención del usuario
 
-Subir el proyecto a un repositorio privado y continuar en el sobremesa, con 64 GB de RAM. Conservar el trabajo existente, completar el temario y atender la calidad. El usuario conoce los contenidos pendientes y prefiere respuestas claras y breves.
+El proyecto se ha trasladado a un repositorio privado para trabajar en el sobremesa, con 64 GB de RAM. La instrucción vigente para la primera sesión es leer el proyecto, explicar brevemente su situación y esperar a que el usuario decida qué encargar. No se debe iniciar producción, correcciones, instalaciones ni comprobaciones pesadas por leer este documento. El usuario conoce los contenidos pendientes y prefiere respuestas claras y breves.
 
 Esta entrega no declara que todo esté terminado ni validado. El traslado no cambia estados de lecciones, diseños, reparto ni límites de recursos. No hay una petición de desplegar la web.
 
@@ -19,6 +19,8 @@ Esta entrega no declara que todo esté terminado ni validado. El traslado no cam
 Lee `AGENTS.md`, `docs/AUTHOR_BRIEF.md`, `docs/NOTATION.md`, `docs/ROADMAP.md` y `scripts/production/claims.json`. El registro reciente de ROADMAP tiene decisiones útiles; sus tablas iniciales están desactualizadas. Respeta el reparto y comprueba qué hilos están activos antes de tocar sus áreas.
 
 ## Preparar el entorno sin copiar el del portátil
+
+Esta sección es una referencia para un encargo posterior de preparación. No se ejecuta durante el diagnóstico inicial.
 
 Antes de instalar, inspecciona lo que ya esté configurado en el sobremesa y reutiliza lo compatible. No sobrescribas otros proyectos ni entornos.
 
@@ -58,7 +60,7 @@ La auditoría está resumida en `evidence/audit-results.json`:
 - La comprobación global de tipos se interrumpió por ese mismo límite. No se hizo una nueva compilación de producción.
 - Los últimos informes de m11-l20, m12-l20 y m13-l18 registran comprobaciones locales interrumpidas por recursos o espera de turno. Hay que repetirlas; no son prueba de un fallo matemático.
 
-En el sobremesa, repite primero las comprobaciones pendientes y cierra las dos lecciones en revisión. Haz comprobación de tipos, compilación de producción y suite de navegador cuando haya recursos libres, conservando el guardián. El hardware más potente no autoriza aumentar los límites de `gpu_run.py` ni ejecutar entrenamientos completos de autor.
+Quedan pendientes las comprobaciones locales, el cierre de las dos lecciones en revisión, la comprobación de tipos, la compilación de producción y la suite completa de navegador. Se abordarán cuando el usuario lo encargue, conservando el guardián. El hardware más potente no autoriza aumentar los límites de `gpu_run.py` ni ejecutar entrenamientos completos de autor.
 
 ## Calidad conocida
 
@@ -79,12 +81,10 @@ Otros hallazgos para revisar después:
 
 La auditoría editorial fue por muestras. Las cifras de longitud y el control estático no sustituyen la revisión matemática, pedagógica y visual de AGENTS.
 
-## Orden de continuación
+## Primera sesión en el sobremesa
 
-1. Confirmar raíz, rama, entorno, GPU y recursos del sobremesa. Leer las evidencias y recalcular el estado.
-2. Repetir las tres comprobaciones locales pendientes y terminar m12-l22 y m12-l23 desde sus archivos actuales.
-3. Completar las comprobaciones técnicas globales con recursos suficientes. Registrar resultados nuevos en `.reports/codex/` y no sobrescribir estas evidencias históricas.
-4. Continuar las lecciones por el orden y el reparto de AGENTS y claims. Mantener una lista explícita de la revisión editorial pendiente; revisar todo antes de considerarlo publicable.
-5. No inventar resultados, no sustituir un experimento fallido con datos elegidos para ilustrar la conclusión, y entregar al lector el laboratorio completo verificándolo con una ejecución corta.
+1. Leer el proyecto y las evidencias e inspeccionar el estado actual con operaciones ligeras de solo lectura.
+2. Dar al usuario un resumen breve de lo terminado, lo que está en revisión, los problemas de calidad documentados y las comprobaciones pendientes.
+3. Esperar sus instrucciones. La lista de pendientes de este documento es contexto, no una orden de ejecución. No activar el bucle autónomo de producción de AGENTS durante esta sesión de diagnóstico.
 
 Los hilos de autoría conservan la norma de AGENTS sobre Git. La autorización expresa de este traslado permitió publicar esta instantánea privada; no cambia por sí sola el reparto de responsabilidades de los hilos de lecciones.
