@@ -1,0 +1,11 @@
+import {useMemo,useState} from 'react';
+import {Widget,Slider,Readout,num,r2} from '@/widgets/kit';
+import {normal,maxZ} from './math';
+export default function Maximo(){
+ const [logN,setLogN]=useState(2);const n=Math.round(10**logN);
+ const data=useMemo(()=>{const z=normal(2727),paths:number[][]=[];let best=-Infinity,bestPath:number[]=[];for(let j=0;j<n;j++){let v=0,ss=0;const p=[0];for(let t=0;t<126;t++){const x=z();v+=x;ss+=x*x;p.push(v)}const s=v/Math.sqrt(Math.max(ss-v*v/126,1e-12))*Math.sqrt(125/126);if(s>best){best=s;bestPath=p}if(j<30)paths.push(p)}return {paths,best,bestPath}},[n]);const lim=Math.max(30,...data.bestPath.map(Math.abs),...data.paths.flatMap(p=>p.map(Math.abs))),X=(i:number)=>r2(45+420*i/126),Y=(v:number)=>r2(140-100*v/lim);
+ return <Widget layout="bottom" hint="Aumenta N: el generador se reinicia con la misma semilla." onReset={()=>setLogN(2)} controls={<Slider label="log10 del número de ensayos" min={0} max={4} step={.25} value={logN} onChange={setLogN} format={v=>num(v,2)}/>} readouts={<><Readout label="Ensayos simulados" value={String(n)}/><Readout label="Mejor Sharpe × √126" value={num(data.best,2)}/><Readout label="Máximo normal esperado aprox." value={num(maxZ(n),2)}/></>}>
+ <p>126 retornos normales independientes y media verdadera cero por ensayo. Se muestran las primeras 30 trayectorias acumuladas y la ganadora; su Sharpe multiplicado por √126 se compara con el máximo de normales estándar, una aproximación asintótica.</p>
+ <svg viewBox="0 0 500 280" style={{width:'100%',maxWidth:600}} role="img" aria-label="Trayectoria seleccionada entre estrategias sin habilidad"><line x1="45" x2="465" y1={Y(0)} y2={Y(0)} stroke="var(--ink-2)" strokeDasharray="4 4"/>{data.paths.map((p,i)=><polyline key={i} points={p.map((v,j)=>X(j)+','+Y(v)).join(' ')} fill="none" stroke="var(--ink-2)" opacity=".25"/>)}<polyline points={data.bestPath.map((v,j)=>X(j)+','+Y(v)).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="3"/><text x="250" y="270" textAnchor="middle" fill="var(--ink-2)" fontSize="14">126 retornos acumulados</text><text x="10" y="20" fill="var(--ink-2)" fontSize="13">Rango ±{num(lim,1)} unidades</text></svg>
+ <p>Una realización no es el máximo esperado. Las curvas representan suma de retornos estandarizados, no capital invertible; no hay costes ni habilidad.</p></Widget>
+}

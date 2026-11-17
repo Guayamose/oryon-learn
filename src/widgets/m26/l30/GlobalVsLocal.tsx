@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Legend, Plot, Readout, Select, Widget, num, r2, usePlot } from '@/widgets/kit';
+import { Legend, Plot, Readout, Select, Toggle, Widget, num, r2, usePlot } from '@/widgets/kit';
 import results from './global-local-resultados.json';
 
 type Metric = 'mase' | 'crps_escalado' | 'mse_escalado';
@@ -38,6 +38,7 @@ export default function GlobalVsLocal() {
   const [series, setSeries] = useState('todas');
   const [origin, setOrigin] = useState('ambos');
   const [metric, setMetric] = useState<Metric>('mase');
+  const [showDeep, setShowDeep] = useState(true);
   const chosen = useMemo(() => rows.filter((r) => (series === 'todas' || r.serie === series) && (origin === 'ambos' || r.origen === Number(origin))), [series, origin]);
   const data = MODELS.map(({ key, label }) => {
     const average = (history: number) => {
@@ -48,29 +49,32 @@ export default function GlobalVsLocal() {
   });
   const pairs = chosen.filter((r) => r.modelo === 'ETS_aditivo' && r.historia === 24).length;
   const nseries = new Set(chosen.map((r) => r.serie)).size;
-  const ymax = Math.max(0.01, ...data.flatMap((v) => [v.short, v.long])) * 1.12;
+  const visible = data.filter((item) => showDeep || item.name !== 'DeepAR');
+  const ymax = Math.max(0.01, ...visible.flatMap((v) => [v.short, v.long])) * 1.12;
   const labels: Record<Metric, string> = { mase: 'MASE', crps_escalado: 'CRPS escalado', mse_escalado: 'MSE escalado' };
   return <Widget layout="bottom" hint="Cambia la métrica, el origen o la serie y compara las dos historias sobre las mismas evaluaciones."
-    onReset={() => { setSeries('todas'); setOrigin('ambos'); setMetric('mase'); }}
+    onReset={() => { setSeries('todas'); setOrigin('ambos'); setMetric('mase'); setShowDeep(true); }}
     controls={<>
       <Select label="Métrica" value={metric} onChange={setMetric} options={[
         { value: 'mase', label: 'MASE' }, { value: 'crps_escalado', label: 'CRPS escalado' }, { value: 'mse_escalado', label: 'MSE escalado' },
       ]} />
       <Select label="Serie" value={series} onChange={setSeries} options={[{ value: 'todas', label: 'Todas las series' }, ...SERIES.map((s) => ({ value: s, label: s }))]} />
       <Select label="Origen de predicción" value={origin} onChange={setOrigin} options={[{ value: 'ambos', label: 'Ambos orígenes' }, { value: '1', label: 'Primer origen' }, { value: '2', label: 'Segundo origen' }]} />
+      <Toggle label="Mostrar DeepAR" checked={showDeep} onChange={setShowDeep} />
     </>}
     readouts={<>
       <Readout label="Series seleccionadas" value={String(nseries)} />
       <Readout label="Pares serie y origen" value={String(pairs)} />
       <Readout label="Horizonte por evaluación" value="18 meses" />
-      {data.map((item) => <Readout key={item.name} label={`${item.name}: 24 / 96`} value={`${num(item.short, 3)} / ${num(item.long, 3)}`} />)}
+      {visible.map((item) => <Readout key={item.name} label={`${item.name}: 24 / 96`} value={`${num(item.short, 3)} / ${num(item.long, 3)}`} />)}
     </>}>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}><strong>Verificación breve, no clasificación general:</strong> son 12 series mensuales M4, dos orígenes por serie y 250 actualizaciones de cada red. DeepAR tipo Student-t y N-BEATS con bases reciben 24 o 96 observaciones; ETS e ingenuo estacional se ajustan a la misma historia. Los modelos se evalúan sobre las mismas parejas serie-origen, sin asumir que uno debe ganar.</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>{labels[metric]}: menor es mejor. Cada barra es la media aritmética de las evaluaciones seleccionadas; la escala vertical cambia con la selección. Las dos barras de cada método usan exactamente las mismas series y orígenes.</p>
     <Legend items={[{ label: 'Historia de 24 meses', color: 'var(--viz-1)', kind: 'area' }, { label: 'Historia de 96 meses', color: 'var(--viz-2)', kind: 'area' }]} />
     <Plot x={[-1.05, 3.6]} y={[-ymax * 0.22, ymax * 1.08]} equal={false} height={260} axes={false} grid={false} margin={{ left: 12, right: 12, top: 10, bottom: 12 }} ariaLabel={`Comparación de ${labels[metric]} por método y longitud de historia`}>
-      <Bars data={data} ymax={ymax} />
+      <Bars data={visible} ymax={ymax} />
     </Plot>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Desactiva DeepAR para examinar las diferencias entre los demás métodos con una escala más detallada. Al ocultarlo cambia la escala, pero no las puntuaciones.</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>El denominador de MASE es el error absoluto medio del ingenuo estacional calculado con todo el pasado disponible antes de cada origen. Es común a ambas longitudes y no entra en los modelos. CRPS se divide por ese denominador y MSE por su cuadrado; cada serie aporta una evaluación por origen. Para ETS, N-BEATS e ingenuo, el CRPS es el de un pronóstico puntual y coincide con su error absoluto: no mide una distribución calibrada.</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>La primera evaluación reserva los últimos 18 meses del entrenamiento oficial M4 y la segunda utiliza los 18 meses del test oficial. Las redes solo se entrenaron antes del primer origen; los ajustes locales usan únicamente la historia del origen. Se emplearon semilla 2630 y 48 muestras probabilísticas por pronóstico; no hubo fallos de ETS ni denominadores nulos. Los orígenes de una misma serie están relacionados y la muestra pequeña no permite concluir qué arquitectura es mejor en general.</p>
     <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Datos y protocolo proceden de la ejecución corta del laboratorio de esta lección, con los archivos oficiales <a href="https://github.com/Mcompetitions/M4-methods/tree/master/Dataset" target="_blank" rel="noopener noreferrer">M4 Dataset</a>. Los resultados numéricos están guardados por serie y origen junto al interactivo; no son cifras de un paper.</p>

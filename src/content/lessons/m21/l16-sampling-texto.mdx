@@ -1,0 +1,316 @@
+---
+lesson: m21-l16
+status: completa
+---
+
+import Distribution from '@/widgets/m21/l16/Distribution';
+import Degeneration from '@/widgets/m21/l16/Degeneration';
+import Gumbel from '@/widgets/m21/l16/Gumbel';
+
+## Un modelo, muchas continuaciones
+
+El <Concept id="m21.autoregressive-decoding-loop">bucle de decodificación autorregresiva</Concept> recibe un prefijo, calcula logits para el siguiente token, aplica procesadores, elige un token y lo añade al prefijo. Termina con EOS, un límite de longitud o una secuencia de parada. Una secuencia de parada puede atravesar límites de tokens: el servidor debe decidir si la incluye en el texto devuelto y comprobar coincidencias sobre el flujo adecuado. La caché KV evita recalcular todo el prefijo, pero no cambia la distribución definida por los logits.
+
+<Figure title="La distribución del siguiente token" interactive caption="Logits completos precomputados de SmolLM2-135M para tres prompts. La masa conservada se mide después de temperatura y antes de truncar; solo se muestran los 15 primeros tokens por legibilidad."><Distribution client:only="react" /></Figure>
+
+El orden de procesadores forma parte del algoritmo. Esta figura usa temperatura, top-k, top-p y min-p; la penalización de repetición se aplica antes en el laboratorio NumPy. [Transformers](https://huggingface.co/docs/transformers/main_classes/text_generation) construye procesadores según configuración y versión. En el código de [vLLM](https://github.com/vllm-project/vllm/blob/main/vllm/v1/worker/gpu/sample/sampler.py), la ruta GPU consultada aplica temperatura y min-p antes de top-k/top-p. No se debe asumir que dos bibliotecas o versiones componen filtros igual solo porque aceptan los mismos nombres.
+
+## Temperatura y entropía
+
+Con logits $z_i$ y $T>0$, el <Concept id="m21.temperature-sampling">muestreo por temperatura</Concept> usa $p_i(T)=e^{z_i/T}/\sum_j e^{z_j/T}$. Una temperatura menor concentra masa en los máximos; una mayor aplana la distribución. Si el máximo es único, $T\to0^+$ concentra toda la masa en él; con máximos empatados el límite reparte masa entre ellos. Una API que acepta $T=0$ suele definir por separado un `argmax` determinista, evitando dividir por cero. Para $T\to\infty$ la distribución sobre logits finitos se aproxima a uniforme.
+
+La entropía en nats satisface $H(T)=\log Z-\mathbb E[z]/T$ y
+
+$$
+\frac{dH}{dT}=\frac{\operatorname{Var}_{p(T)}(z)}{T^3}\geq0.
+$$
+
+La derivada puede ser cero si todos los logits son iguales. Esta propiedad se refiere a la distribución antes de truncar: si cambias también el conjunto de tokens permitidos, la entropía final puede comportarse de otra forma. La temperatura modifica la forma de una distribución, no corrige una afirmación falsa ni garantiza diversidad útil.
+
+Para obtener la derivada, escribe $\beta=1/T$ y $Z=\sum_i e^{\beta z_i}$. Entonces $H=\log Z-\beta\mathbb E[z]$, $d\log Z/d\beta=\mathbb E[z]$ y $d\mathbb E[z]/d\beta=\operatorname{Var}(z)$. Así $dH/d\beta=-\beta\operatorname{Var}(z)$; multiplicar por $d\beta/dT=-1/T^2$ da la fórmula anterior. Esta derivación supone un vocabulario finito de logits finitos fijos mientras cambia $T$.
+
+## Recortar la cola
+
+El <Concept id="m21.top-k-sampling">top-k</Concept> conserva los $k$ logits mayores y renormaliza. Con empates en la frontera, una implementación puede conservar todos los empatados y superar $k$, o desempatar de modo determinista. Un $k$ fijo puede ser restrictivo en una distribución plana y dejar muchas opciones en una distribución muy concentrada.
+
+El <Concept id="m21.nucleus-sampling">top-p o núcleo</Concept> ordena de mayor a menor probabilidad y conserva el prefijo más pequeño cuya masa alcanza $p$, **incluyendo** el token que cruza el umbral. Si el primero ya supera $p$, se conserva al menos ese token. Para $(0.5,0.2,0.15,0.1,0.05)$ y $p=0.8$, se conservan los tres primeros: su masa es 0.85 y el primero pasa a $0.5/0.85\approx0.5882$. Con $p=1$ se conserva todo el soporte finito.
+
+<Figure title="Temperatura y repetición" interactive caption="Rejilla de continuaciones reales pregrabadas para un mismo prompt con SmolLM2-135M; cada celda promedia tres semillas. Las muestras son cortas y las métricas no prueban calidad factual."><Degeneration client:visible /></Figure>
+
+[Holtzman et al.](https://arxiv.org/abs/1904.09751) estudian degeneración en generación abierta: maximizar probabilidad puede producir texto repetitivo, mientras muestrear toda la cola puede introducir continuaciones poco plausibles. Son observaciones de sus tareas y modelos, no una clasificación universal de cualquier temperatura. Una rejilla de unas pocas muestras permite investigar ejemplos, no descubrir un ajuste óptimo para todas las tareas.
+
+La familia de <Concept id="m21.adaptive-truncation-sampling">truncados adaptativos</Concept> usa propiedades de la distribución de ese paso:
+
+- **Min-p:** conserva $p_i\geq\alpha\max_j p_j$. Si el máximo es 0.6 y $\alpha=0.1$, el umbral es 0.06. Si se aplica a la distribución anterior, su máximo real es 0.5, así que el umbral es 0.05 y sus cinco tokens sobreviven al incluir igualdad.
+- **Típico local:** ordena por $|{-\log p_i}-H|$ y acumula la masa deseada en ese orden. Un token muy probable puede quedar fuera si su sorpresa está lejos de la entropía. [Meister et al.](https://arxiv.org/abs/2202.00666) distinguen tipicidad local y de secuencias completas.
+- **Eta:** usa $\eta=\min(\epsilon,\sqrt{\epsilon}e^{-H})$ y conserva probabilidades por encima del umbral, con una salvaguarda de al menos un token. [Hewitt et al.](https://arxiv.org/abs/2210.15191) interpretan el truncado como una forma de deshacer suavizado; es un modelo del problema, no una prueba de que cada token descartado sea incorrecto.
+
+Top-p depende de las probabilidades, así que temperatura antes o después puede cambiar el núcleo. Por ejemplo, una distribución $(0.6,0.25,0.15)$ tiene un núcleo de dos tokens para $p=0.8$; al bajar mucho la temperatura, el primero puede superar por sí solo el umbral. En cambio, para $T>0$ la temperatura conserva el orden de logits y por sí sola no cambia qué índices pertenecen a top-k sin empates.
+
+## Repetición y sesgos
+
+Las <Concept id="m21.repetition-penalties">penalizaciones de repetición</Concept> alteran logits según el historial. Una penalización de presencia resta una constante si el token ya apareció; una de frecuencia resta una cantidad proporcional a sus apariciones. La variante multiplicativa usada en [CTRL](https://arxiv.org/abs/1909.05858) divide un logit positivo por un factor mayor que uno y multiplica uno negativo por él. Dividir un logit negativo lo acercaría a cero y podría favorecerlo. Penalizar puede romper bucles, pero también perjudicar nombres, código, citas y palabras funcionales que deberían repetirse.
+
+## La carrera de Gumbel
+
+El <Concept id="m21.gumbel-max-sampling">truco de Gumbel-max</Concept> genera $G_i=-\log(-\log U_i)$ con $U_i$ independientes uniformes y elige $\arg\max_i(z_i+G_i)$. La probabilidad de ganar es $e^{z_i}/\sum_j e^{z_j}$. Para demostrarlo, $E_i=-\log U_i$ son exponenciales independientes de tasa uno. Maximizar $z_i-\log E_i$ equivale a minimizar $E_i e^{-z_i}$, que es exponencial de tasa $e^{z_i}$. En una carrera de exponenciales independientes, la probabilidad de que gane $i$ es su tasa dividida por la suma de tasas: integrar $e^{z_i}e^{-t\sum_j e^{z_j}}$ desde cero hasta infinito da esa razón. Sumar $T G_i$ a $z_i$ equivale, para $T>0$, a sumar Gumbel estándar a $z_i/T$.
+
+<Figure title="La carrera de Gumbel" interactive caption="Barras de ganadores y marcas de la softmax teórica; la última carrera muestra los valores perturbados. Una semilla fija hace reproducible esta simulación."><Gumbel client:visible /></Figure>
+
+Una semilla por petición permite que la trayectoria aleatoria no dependa de qué otras peticiones comparten lote, siempre que cada petición mantenga su propio generador y número de extracciones. No asegura igualdad bit a bit entre versiones, dispositivos o algoritmos de muestreo diferentes. En el laboratorio, las operaciones de filtrado son vectorizadas; generar números aleatorios con generadores independientes recorre las filas. Se compara además una generación de una fila con `transformers.generate` usando la misma semilla y `multinomial`, sin afirmar que Gumbel y multinomial produzcan la misma secuencia.
+
+## Evaluar distribuciones y textos
+
+`distinct-n` divide el número de n-gramas distintos entre el número total de n-gramas; la repetición puede definirse de varias formas y debe acompañarse de su definición. Un texto aleatorio puede tener alta diversidad y ser inútil. EOS tempranos, longitud variable, tokenización, prompts y tamaño de muestra afectan ambas cifras. Usa varias semillas, los mismos prompts y suficientes ejemplos, y complementa métricas con revisión de calidad y exactitud apropiada a la tarea.
+
+[MAUVE](https://arxiv.org/abs/2102.01454) compara distribuciones de representaciones de textos generados y de referencia mediante cuantización y una frontera de divergencias. Depende del extractor, número de muestras, agrupación y dominios. Un valor alto no prueba que cada afirmación sea cierta; una muestra minúscula puede ser inestable. La rejilla mostrada usa solo tres semillas por celda y no calcula MAUVE; el experimento adicional de esta lección declara su configuración y límites en vez de atribuir un resultado de calidad general al modelo.
+
+En una prueba exploratoria real se tomaron 32 pasajes del conjunto `test` de WikiText-2: ocho tokens de prefijo y 16 de referencia, con SmolLM2-135M en una RTX 3060. Para cada ajuste y semilla se generaron hasta 16 tokens por prefijo; se compararon las representaciones medias de la última capa del mismo modelo con cuatro grupos, usando `mauve-text` 0.4.0. Con temperatura 0.7 y top-p 0.9, las semillas 11, 29 y 47 dieron MAUVE 0.948, 0.984 y 0.993; con temperatura 1.2 y top-p 1.0 dieron 0.877, 0.825 y 0.997. La biblioteca advirtió que 64 vectores combinados son pocos para cuatro centroides. Estas cifras son una comprobación del procedimiento, **no** una comparación fiable de calidad ni una evaluación estándar con GPT-2 grande. La variación entre semillas y la escasez de datos impiden escoger un ajuste a partir de esta prueba.
+
+La figura de continuaciones se generó con el mismo modelo y el prompt inglés mostrado, tres semillas y un máximo de 20 tokens; su `distinct-2` y repetición se calculan sobre tokens, no palabras. Las distribuciones son logits float32 reales de tres prompts, almacenados completos para que al cambiar temperatura se recalculen la masa y la entropía sin aproximar la cola. No se actualizan al modificar la versión del modelo: volver a generar el recurso exige registrar de nuevo modelo, prompt, versión y parámetros.
+
+El siguiente ejemplo reproduce el protocolo exploratorio si se instalan `mauve-text`, `faiss-cpu`, `datasets`, `transformers` y PyTorch con CUDA y están disponibles en caché el modelo y WikiText-2. Se muestra como código local opcional por sus dependencias y coste; la ejecución de referencia usó una instalación aislada de `mauve-text`, no modifica la instalación compartida del proyecto.
+
+```python
+import os,sys,json
+from pathlib import Path
+os.environ['HF_HUB_OFFLINE']='1';os.environ['HF_DATASETS_OFFLINE']='1';os.environ['OMP_NUM_THREADS']='1'
+import numpy as np
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+import mauve
+import faiss
+faiss.omp_set_num_threads(1)
+
+torch.set_num_threads(1);assert torch.cuda.is_available()
+model_id='HuggingFaceTB/SmolLM2-135M';tok=AutoTokenizer.from_pretrained(model_id,local_files_only=True)
+tok.pad_token=tok.eos_token
+model=AutoModelForCausalLM.from_pretrained(model_id,local_files_only=True,dtype=torch.float32).eval().cuda()
+ds=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='test')
+sequences=[]
+for row in ds:
+    ids=tok(row['text'],add_special_tokens=False)['input_ids']
+    if len(ids)>=24: sequences.append(ids[:24])
+    if len(sequences)==32:break
+assert len(sequences)==32
+contexts=torch.tensor([x[:8] for x in sequences],device='cuda')
+references=[tok.decode(x[8:],skip_special_tokens=True) for x in sequences]
+def features(texts):
+    out=[]
+    for start in range(0,len(texts),8):
+        batch=tok([x if x else tok.eos_token for x in texts[start:start+8]],padding=True,truncation=True,max_length=32,return_tensors='pt').to('cuda')
+        with torch.no_grad(): hidden=model(**batch,output_hidden_states=True).hidden_states[-1]
+        mask=batch['attention_mask'].unsqueeze(-1); pooled=(hidden*mask).sum(1)/mask.sum(1)
+        out.append(pooled.float().cpu().numpy())
+    return np.concatenate(out)
+p=features(references);results=[]
+for temp,top_p in ((.7,.9),(1.2,1.0)):
+ for seed in (11,29,47):
+    torch.manual_seed(seed);torch.cuda.manual_seed_all(seed);generated=[]
+    with torch.no_grad():
+        for start in range(0,len(contexts),8):
+            inp=contexts[start:start+8]
+            output=model.generate(input_ids=inp,attention_mask=torch.ones_like(inp),do_sample=True,temperature=temp,top_p=top_p,top_k=0,max_new_tokens=16,pad_token_id=tok.eos_token_id)
+            generated.extend(output[:,8:].cpu().tolist())
+    generated=[ids[:ids.index(tok.eos_token_id)] if tok.eos_token_id in ids else ids for ids in generated]
+    texts=[tok.decode(x,skip_special_tokens=True) for x in generated]
+    bigrams=[(a,b) for ids in generated for a,b in zip(ids,ids[1:])]
+    distinct=len(set(bigrams))/len(bigrams) if bigrams else 0.
+    repetition=np.mean([1-len(set(ids))/len(ids) if ids else 0. for ids in generated])
+    q=features(texts)
+    score=mauve.compute_mauve(p_features=p,q_features=q,num_buckets=4,seed=7,kmeans_num_redo=2,kmeans_max_iter=50,verbose=False).mauve
+    result={'temperature':temp,'top_p':top_p,'seed':seed,'distinct2':float(distinct),'repeat':float(repetition),'mauve':float(score),'n':len(texts)}
+    print(json.dumps(result),flush=True);results.append(result)
+print('GPU',torch.cuda.get_device_name(),'32 pasajes; MAUVE exploratorio con medias de hidden-state y 4 grupos, no comparable con evaluación estándar.',flush=True)
+
+```
+
+## Laboratorio: procesadores en NumPy
+
+La celda aplica penalización, temperatura y filtros en el orden indicado; Gumbel-max se contrasta con la categórica resultante mediante una estadística $\chi^2$ para cada configuración. El límite 30 es una comprobación reproducible para estos casos, no una prueba matemática de igualdad. El modelo de caracteres se entrena sobre una frase de juguete. Los cinco logits reales provienen del prompt factual de la figura; sus probabilidades se renormalizan solo sobre esos cinco, no sobre el vocabulario entero.
+
+```python run title="Procesadores y muestreo desde cero"
+import numpy as np
+
+def probabilities(z):
+    z=np.asarray(z,dtype=float);e=np.exp(z-np.max(z));return e/e.sum()
+def truncate(z,order,mass):
+    p=probabilities(z); cumulative=np.cumsum(p[order]);keep=np.zeros(len(z),bool)
+    # Incluye el primer token que alcanza o cruza el umbral.
+    count=min(len(z),np.searchsorted(cumulative,mass,side='left')+1)
+    keep[order[:count]]=True;return np.where(keep,z,-np.inf)
+def process(logits,history=(),temperature=1.,k=None,top_p=1.,min_p=0.,typical=1.,eta=None,repetition=1.,frequency=0.,presence=0.):
+    z=np.asarray(logits,dtype=float).copy();counts=np.bincount(list(history),minlength=len(z))
+    seen=counts>0;z[seen]=np.where(z[seen]<0,z[seen]*repetition,z[seen]/repetition)
+    z-=frequency*counts+presence*seen
+    if temperature==0:
+        out=np.full_like(z,-np.inf);out[np.argmax(z)]=0;return out
+    z/=temperature
+    if k is not None and k<len(z):
+        cutoff=np.sort(z)[-k];z=np.where(z>=cutoff,z,-np.inf)
+    if top_p<1: z=truncate(z,np.argsort(-z,kind='stable'),top_p)
+    if min_p>0:
+        p=probabilities(z);z=np.where(p>=min_p*p.max(),z,-np.inf)
+    if typical<1:
+        p=probabilities(z);positive=p>0;entropy=-np.sum(p[positive]*np.log(p[positive]));surprise=np.full_like(p,np.inf);surprise[positive]=np.abs(-np.log(p[positive])-entropy)
+        z=truncate(z,np.argsort(surprise,kind='stable'),typical)
+    if eta is not None:
+        p=probabilities(z);positive=p>0;entropy=-np.sum(p[positive]*np.log(p[positive]));threshold=min(eta,np.sqrt(eta)*np.exp(-entropy));keep=p>threshold;keep[np.argmax(p)]=True;z=np.where(keep,z,-np.inf)
+    return z
+def gumbel(z,rng):
+    u=np.clip(rng.random(len(z)),1e-12,1-1e-12);return int(np.argmax(z-np.log(-np.log(u))))
+
+z=np.log([.5,.2,.15,.1,.05]);rng=np.random.default_rng(123)
+cases={'base':{},'top-k':{'k':3},'top-p':{'top_p':.8},'min-p':{'min_p':.3},'típico':{'typical':.8},'eta':{'eta':.08},'penalización':{'history':[0,0,3],'frequency':.2,'presence':.1},'temperatura':{'temperature':.6}}
+for name,kwargs in cases.items():
+    filtered=process(z,**kwargs);p=probabilities(filtered)
+    draws=np.array([gumbel(filtered,rng) for _ in range(30000)]);counts=np.bincount(draws,minlength=len(p));mask=p>0
+    chi=float(np.sum((counts[mask]-30000*p[mask])**2/(30000*p[mask])))
+    assert np.all(counts[~mask]==0) and chi<30
+    entropy=-sum(p[mask]*np.log(p[mask]));print(name,'probabilidades',np.round(p,4),'chi²',round(chi,3),'entropía',round(entropy,3))
+assert np.flatnonzero(np.isfinite(process(z,top_p=.8))).tolist()==[0,1,2]
+assert probabilities(process(z,temperature=0)).argmax()==0
+assert process(np.array([-2.,2.]),history=[0,1],repetition=2).tolist()==[-4.,1.]
+
+# Modelo de caracteres de juguete con cuentas de transición suavizadas.
+text='la luna ilumina la laguna y la luna ilumina la ladera '
+chars=sorted(set(text));lookup={c:i for i,c in enumerate(chars)};counts=np.ones((len(chars),len(chars)))
+for a,b in zip(text,text[1:]):counts[lookup[a],lookup[b]]+=1
+current=lookup['l'];generated='l'
+for _ in range(60):
+    logits=np.log(counts[current]);current=gumbel(process(logits,temperature=.8,top_p=.9),rng);generated+=chars[current]
+print('Modelo de caracteres de juguete:',generated)
+real=np.array([14.022818565368652,12.99731159210205,12.747232437133789,12.236936569213867,12.124651908874512])
+print('Cinco logits de SmolLM2-135M; probabilidades condicionadas a estos cinco:',np.round(probabilities(real),4))
+
+```
+
+## Laboratorio: sampler por lote en CUDA
+
+En una GPU CUDA se usan logits reales de SmolLM2-135M y controles diferentes por fila. El filtrado se compara con los procesadores de Transformers y la generación multinomial de una fila con `generate` usando la misma semilla. Los generadores Gumbel independientes se comprueban dentro y fuera del lote. La comparación de `topk` y `sort` usa tensores sintéticos, eventos CUDA y varios tamaños de vocabulario; mide esas primitivas, no latencia de generación completa, y los tiempos varían con la carga de la GPU.
+
+```python run runtime=local title="Sampler vectorizado en CUDA"
+import time
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers.generation.logits_process import TemperatureLogitsWarper, TopKLogitsWarper, TopPLogitsWarper, MinPLogitsWarper
+
+assert torch.cuda.is_available()
+device=torch.device('cuda');torch.set_num_threads(1)
+model_id='HuggingFaceTB/SmolLM2-135M'
+tokenizer=AutoTokenizer.from_pretrained(model_id,local_files_only=True)
+model=AutoModelForCausalLM.from_pretrained(model_id,local_files_only=True,dtype=torch.float32).eval().to(device)
+
+def filter_logits(logits,temps,ks,ps,mins):
+    # Cada control tiene un valor por fila. Temperatura cero es voraz.
+    B,V=logits.shape; temps=temps.to(device);ks=ks.to(device).clamp(1,V);ps=ps.to(device);mins=mins.to(device)
+    greedy=temps==0; safe=torch.where(greedy,torch.ones_like(temps),temps)
+    scores=logits/safe[:,None]
+    threshold=torch.topk(scores,int(ks.max().item()),dim=-1).values.gather(1,(ks-1)[:,None])
+    scores=scores.masked_fill(scores<threshold,-torch.inf)
+    sorted_scores,order=torch.sort(scores,descending=True,dim=-1,stable=True)
+    probs=torch.softmax(sorted_scores,dim=-1); cumulative=torch.cumsum(probs,dim=-1)
+    remove=(cumulative-probs>=ps[:,None]) & (ps[:,None]<1)
+    sorted_scores=sorted_scores.masked_fill(remove,-torch.inf)
+    scores=torch.full_like(scores,-torch.inf).scatter(1,order,sorted_scores)
+    probs=torch.softmax(scores,dim=-1);scores=scores.masked_fill(probs<mins[:,None]*probs.max(dim=-1,keepdim=True).values,-torch.inf)
+    if greedy.any():
+        winner=logits.argmax(dim=-1); allowed=torch.arange(V,device=device)[None,:]==winner[:,None]
+        scores=torch.where(greedy[:,None]&~allowed,torch.full_like(scores,-torch.inf),scores)
+    return scores
+
+def gumbel_sample(scores,generators):
+    # Generadores persistentes por petición; solo el RNG se recorre por fila.
+    u=torch.stack([torch.rand(scores.shape[1],device=device,generator=g) for g in generators]).clamp_(1e-7,1-1e-7)
+    return (scores-torch.log(-torch.log(u))).argmax(dim=-1)
+
+def vec(values,dtype): return torch.tensor(values,device=device,dtype=dtype)
+
+prompt='Once upon a time, in a forest'
+inputs=tokenizer(prompt,return_tensors='pt').to(device)
+with torch.no_grad(): raw=model(**inputs).logits[:,-1,:].float()
+batch=raw.repeat(3,1);temps=vec([.7,1.,1.3],torch.float32);ks=vec([20,40,80],torch.long);ps=vec([.8,.9,1.],torch.float32);mins=vec([.05,.02,0.],torch.float32)
+ours=filter_logits(batch,temps,ks,ps,mins)
+for i in range(3):
+    expected=batch[i:i+1]
+    for processor in (TemperatureLogitsWarper(float(temps[i])),TopKLogitsWarper(int(ks[i])),TopPLogitsWarper(float(ps[i])),MinPLogitsWarper(float(mins[i]))):
+        expected=processor(None,expected)
+    torch.testing.assert_close(ours[i:i+1],expected,rtol=1e-5,atol=1e-5)
+print('Filtros por fila coinciden con procesadores de Transformers')
+gens=[torch.Generator(device=device).manual_seed(s) for s in (11,29,47)]
+batch_choice=gumbel_sample(ours,gens)
+for i,seed in enumerate((11,29,47)):
+    single=gumbel_sample(ours[i:i+1],[torch.Generator(device=device).manual_seed(seed)])
+    assert batch_choice[i]==single[0]
+print('Gumbel por petición conserva su semilla al cambiar de lote')
+
+# Paridad de generación con la misma semilla y el mismo sampler multinomial.
+torch.manual_seed(314);torch.cuda.manual_seed_all(314)
+with torch.no_grad():
+    hf=model.generate(**inputs,do_sample=True,temperature=.8,top_k=20,top_p=.9,min_p=.05,max_new_tokens=8,pad_token_id=tokenizer.eos_token_id)
+torch.manual_seed(314);torch.cuda.manual_seed_all(314)
+ids=inputs['input_ids'].clone()
+with torch.no_grad():
+ for _ in range(8):
+    logits=model(input_ids=ids).logits[:,-1,:].float()
+    scores=filter_logits(logits,vec([.8],torch.float32),vec([20],torch.long),vec([.9],torch.float32),vec([.05],torch.float32))
+    chosen=torch.multinomial(torch.softmax(scores,dim=-1),1)
+    ids=torch.cat([ids,chosen],dim=-1)
+    if int(chosen.item())==tokenizer.eos_token_id: break
+assert torch.equal(ids,hf)
+print('Generación multinomial con misma semilla coincide con generate:',tokenizer.decode(ids[0],skip_special_tokens=True))
+for V in (1024,8192,32768,131072):
+    x=torch.randn((4,V),device=device)
+    def bench(fn):
+        for _ in range(5): fn()
+        torch.cuda.synchronize();a=torch.cuda.Event(enable_timing=True);b=torch.cuda.Event(enable_timing=True);a.record()
+        for _ in range(30): fn()
+        b.record();torch.cuda.synchronize();return a.elapsed_time(b)/30
+    print('V=',V,'topk20 ms=',round(bench(lambda:torch.topk(x,20,dim=-1)),4),'sort ms=',round(bench(lambda:torch.sort(x,dim=-1,descending=True)),4))
+print('GPU:',torch.cuda.get_device_name(),'; tiempos ilustrativos de primitivas, no de generación completa')
+
+```
+
+## Ejercicios
+
+<NumericExercise id="nucleo" question="Para (0.5, 0.2, 0.15, 0.1, 0.05) y top-p=0.8, ¿cuál es la probabilidad renormalizada del primer token?" answer={0.5882353} atol={0.001} solution="Se conservan 0.5, 0.2 y 0.15: el tercero cruza 0.8. La primera probabilidad es 0.5/0.85≈0.5882." />
+
+<NumericExercise id="minp-umbral" question="Si el máximo es 0.6 y min-p=0.1, ¿cuál es el umbral?" answer={0.06} solution="0.6·0.1=0.06. El máximo de la distribución del ejercicio anterior es 0.5, por lo que allí el umbral sería 0.05." />
+
+<NumericExercise id="minp-cuenta" question="Para la distribución anterior (máximo 0.5), ¿cuántos tokens conserva min-p=0.1 si se incluye igualdad?" answer={5} solution="El umbral es 0.05; todos los valores son al menos 0.05." />
+
+<ProofExercise id="gumbel" statement="Relaciona Gumbel-max y la temperatura." steps={[
+ {prompt:"Si U es uniforme en (0,1), ¿qué transformación genera una Gumbel estándar?",options:[String.raw`$-\log(-\log U)$`,String.raw`$\log U$`,String.raw`$U^2$`],answer:0,optionNotes:["Su función de distribución es exp(−exp(−x)).","No tiene esa distribución.","No tiene esa distribución."]},
+ {prompt:"Para T>0, ¿qué argmax equivale a argmax(z/T+G)?",options:[String.raw`$\arg\max(z+TG)$`,String.raw`$\arg\max(Tz+G)$`,String.raw`$\arg\min(z+TG)$`],answer:0,optionNotes:["Multiplicar todos los candidatos por T positivo conserva el máximo.","La escala relativa es distinta.","Cambiar a mínimo invierte la elección."]}
+]} conclusion="Integrar la probabilidad de que cada Gumbel perturbado sea máximo da la softmax de los logits escalados." />
+
+<ProofExercise id="entropia" statement="Justifica que la entropía de softmax(z/T) no disminuye con T>0." steps={[
+ {prompt:"¿Qué expresión resulta para la derivada?",options:[String.raw`$\operatorname{Var}_{p(T)}(z)/T^3$`,String.raw`$-\operatorname{Var}_{p(T)}(z)/T$`,String.raw`$-H/T$`],answer:0,optionNotes:["La varianza es no negativa y T positivo.","Tiene signo incorrecto.","No es la derivada."]}
+]} conclusion="La derivada es no negativa y se anula si los logits finitos son iguales." />
+
+<CodeExercise id="top-p-lote" prompt="Implementa top_p_filter(logits, p): logits tiene forma (B,V), p forma (B,). Devuelve una copia con los descartados a −inf; conserva el token que cruza el umbral, usa orden estable para empates y conserva todo si p=1." starter={`import numpy as np
+def top_p_filter(logits,p):
+    ...`} tests={`import numpy as np
+def test_borde():
+    z=np.log(np.array([[.5,.2,.15,.1,.05],[.4,.4,.2,1e-9,1e-9]]))
+    out=top_p_filter(z,np.array([.8,.39]))
+    assert np.isfinite(out[0]).tolist()==[True,True,True,False,False]
+    assert np.isfinite(out[1]).tolist()==[True,False,False,False,False]
+def test_todo():
+    z=np.array([[0.,-1.,-2.],[1.,1.,1.]])
+    assert np.all(np.isfinite(top_p_filter(z,np.ones(2))))`} solution={`import numpy as np
+def top_p_filter(logits,p):
+    z=np.asarray(logits,dtype=float)
+    order=np.argsort(-z,axis=1,kind='stable')
+    sorted_z=np.take_along_axis(z,order,axis=1)
+    e=np.exp(sorted_z-sorted_z.max(axis=1,keepdims=True));prob=e/e.sum(axis=1,keepdims=True)
+    before=np.cumsum(prob,axis=1)-prob
+    keep=(before<p[:,None]) | (p[:,None]>=1)
+    sorted_out=np.where(keep,sorted_z,-np.inf)
+    out=np.empty_like(z);np.put_along_axis(out,order,sorted_out,axis=1)
+    return out`} />
+
+<Quiz id="orden" question="¿Cambiar temperatura antes de top-p puede cambiar los tokens conservados?" options={["Sí: cambia las probabilidades acumuladas y puede cambiar la frontera.","No, porque la temperatura nunca cambia probabilidades.","No, porque top-p siempre conserva exactamente k tokens."]} answer={0} optionNotes={["Correcto; además el orden concreto depende de la biblioteca y versión.","La temperatura modifica la distribución.","Top-p fija masa, no un número k."]} explanation="Comprueba el orden real de procesadores antes de comparar implementaciones." />
+
+<KeyIdea>La decodificación transforma una distribución condicional: el orden, el soporte y la semilla importan. Diversidad y MAUVE describen aspectos de un conjunto de textos, no sustituyen evaluación de calidad y exactitud.</KeyIdea>

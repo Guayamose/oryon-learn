@@ -19,7 +19,7 @@ export default function ICPInvariantEnvironments() {
   const rows = useMemo(() => icpSample(n, strength, rng(seed).normal), [n, seed, strength]);
   const tests = useMemo(() => Array.from({ length: 8 }, (_, mask) => icpTest(rows, mask)), [rows]);
   const valid = tests.every(test => test !== null);
-  const accepted = tests.filter(test => test !== null && test.pCombined > alpha);
+  const accepted = tests.filter(test => test !== null).filter(test => test.pCombined > alpha);
   const intersection = accepted.length ? accepted.reduce((mask, test) => mask & test.mask, 7) : 0;
   const chosen = tests[selected];
   const textStyle = { color: 'var(--ink-2)', fontSize: 'var(--text-sm)', lineHeight: 1.5 };
@@ -27,8 +27,8 @@ export default function ICPInvariantEnvironments() {
     hint="Cambia los entornos y examina qué subconjuntos mantienen una relación compatible con invariancia."
     controls={<>
       <Slider label="Intensidad de las intervenciones" min={0} max={1} step={.1} value={strength} onChange={setStrength} />
-      <Segmented label="Observaciones por entorno" value={n} onChange={setN} options={[60, 150, 300].map(value => ({ value, label: String(value) }))} />
-      <Segmented label="Nivel α" value={alpha} onChange={setAlpha} options={[.01, .05, .1].map(value => ({ value, label: num(value, 2) }))} />
+      <Segmented label="Observaciones por entorno" value={String(n)} onChange={value => setN(Number(value))} options={[60, 150, 300].map(value => ({ value: String(value), label: String(value) }))} />
+      <Segmented label="Nivel α" value={String(alpha)} onChange={value => setAlpha(Number(value))} options={[.01, .05, .1].map(value => ({ value: String(value), label: num(value, 2) }))} />
       <Button onClick={() => setSeed(value => value + 1)}>Nueva muestra</Button>
     </>}
     readouts={<>

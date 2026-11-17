@@ -1,0 +1,340 @@
+---
+lesson: m21-l17
+status: completa
+---
+
+import Beam from '@/widgets/m21/l17/Beam';
+import SearchError from '@/widgets/m21/l17/SearchError';
+import Grammar from '@/widgets/m21/l17/Grammar';
+
+## Buscar una secuencia o cumplir una regla
+
+Un modelo autoregresivo asigna probabilidad a una secuencia mediante el producto de probabilidades condicionales. El decodificador puede buscar una salida de alta probabilidad, seleccionar una muestra o exigir un formato. Estas decisiones responden a objetivos distintos: una cadena JSON válida puede contener un dato falso, y una búsqueda más precisa del modo puede encontrar una salida poco útil.
+
+La <Concept id="m21.greedy-decoding">decodificación voraz</Concept> elige el token más probable en cada paso. No maximiza necesariamente la probabilidad de la secuencia completa: una primera elección ligeramente más probable puede llevar después a continuaciones mucho menos probables. El árbol siguiente guarda hipótesis terminadas por separado de las vivas; EOS se fuerza en el tercer paso para que el ejemplo sea finito.
+
+<Figure title="El árbol del haz" interactive caption="Los prefijos revelan las ramas; cada fila expande las hipótesis que siguen vivas. Cambia el ancho y la normalización; gris indica poda y verde terminación conservada."><Beam client:visible /></Figure>
+
+## Mantener alternativas
+
+La <Concept id="m21.beam-search">búsqueda en haz</Concept> conserva hasta $B$ hipótesis vivas por petición. Para cada una calcula un vector de $V$ log-probabilidades, suma la puntuación acumulada y elige candidatos entre una matriz $B\times V$. Los hijos que emiten EOS pasan a una colección de terminadas y no se expanden otra vez. Distintas implementaciones pueden reservar las terminadas de formas diferentes, por lo que incluso haz uno no siempre es exactamente el mismo algoritmo que voraz.
+
+Una petición con $B=4$ y $V=50000$ puntúa hasta 200000 extensiones por paso antes de poda. Esa cuenta no incluye la búsqueda top-k, la evaluación del modelo ni hipótesis ya terminadas. En lote se mantienen puntuaciones y estados por petición; mezclar terminadas de dos peticiones o reordenar mal su caché KV cambia el resultado. Compartir físicamente un prefijo ahorra memoria, pero las continuaciones deben tener sus propios bloques o un mecanismo de copia al escribir.
+
+Para ilustrar el coste de la caché, supón que cada token ocupa 0.5 MiB de claves y valores en todas las capas. Cuatro haces de 150 tokens ocuparían 300 MiB si cada uno duplicase los 100 tokens del prefijo y añadiese 50 propios. Si el prefijo se comparte físicamente, la cuenta ideal es $(100+4\cdot50)\cdot0.5=150$ MiB. Una implementación con bloques puede reservar más por redondeo y metadatos. El ahorro tampoco elimina la necesidad de actualizar el índice de caché al seleccionar los nuevos padres del haz.
+
+Una implementación por lotes suele aplanar el producto haz por vocabulario, seleccionar los índices mayores y recuperar para cada uno el índice de hipótesis padre y el token. Esos índices deben aplicarse también a los estados de atención, máscaras y longitudes. Si dos hijos proceden del mismo padre, ambos comienzan con el mismo prefijo lógico; después deben poder divergir sin sobrescribir el estado del otro. El laboratorio forma explícitamente la matriz de puntuaciones y conserva las terminadas de cada petición por separado.
+
+Sin normalización, el logaritmo de la probabilidad de un prefijo es la suma de términos $\log p_i\leq0$. Extenderlo no aumenta esa puntuación. En búsqueda exacta de coste uniforme se puede usar $-\log p$ como coste no negativo y extraer primero el final de menor coste. Eso no significa que la secuencia más corta gane siempre: sus probabilidades condicionales pueden ser mucho menores. Sí explica por qué una probabilidad de EOS excesiva puede favorecer respuestas cortas.
+
+## Longitud y parada
+
+La <Concept id="m21.length-normalization">normalización por longitud</Concept> cambia la comparación entre secuencias de distintos tamaños. [GNMT](https://arxiv.org/abs/1609.08144) usa una penalización de longitud del tipo $\operatorname{lp}(L)=((5+L)/6)^\alpha$. Aquí $L$ cuenta tokens generados incluyendo EOS y la puntuación es $\log P(y)/\operatorname{lp}(L)$. Con $\alpha=0$ recuperamos log-probabilidad sin normalizar. La normalización es una regla de decisión, no una nueva probabilidad normalizada de todas las secuencias.
+
+Detenerse al ver el primer EOS puede perder una hipótesis viva mejor. Para puntuación sin normalizar, su log-probabilidad actual es una cota superior de sus extensiones. Con $\alpha\geq0$ y una longitud máxima $L_{max}$, una cota optimista sencilla para log-probabilidades no positivas es $\log P(\text{prefijo})/\operatorname{lp}(L_{max})$. Una terminada puede ganar pronto solo si su puntuación supera todas esas cotas. La poda del haz ya puede haber descartado el óptimo; una parada segura respecto a las vivas no recupera lo podado.
+
+La cota depende de la regla de puntuación. Si se añaden recompensas positivas por cobertura o longitud, el log-probabilidad del prefijo ya no basta sin acotar también esas recompensas. Una normalización que divide un número negativo por un denominador creciente puede hacer que la puntuación sea menos negativa aunque se añadan términos no positivos. Por eso detenerse al superar la puntuación actual de las vivas, sin considerar su mejor puntuación futura posible, no es una demostración de optimalidad.
+
+## ¿Falló la búsqueda o el modelo?
+
+Un error de búsqueda ocurre cuando el decodificador no encuentra la secuencia de mayor puntuación que el modelo asigna. Un error de modelo ocurre cuando esa secuencia tiene mala calidad para el objetivo. La <Concept id="m21.beam-search-curse">maldición del haz</Concept> describe casos en los que un haz mayor mejora la puntuación del modelo y empeora una métrica de tarea. [Stahlberg y Byrne](https://arxiv.org/abs/1908.10090) encuentran, en su experimento de traducción, errores de búsqueda incluso con haces grandes y modos vacíos para muchos ejemplos; no se deduce que todo modelo tenga un modo vacío.
+
+<Figure title="Buscar mejor puede cambiar la calidad" interactive caption="Modelo finito de juguete con calidad definida por coincidencia con A B. Aumentar el haz puede encontrar EOS, el modo más probable, aunque su calidad impuesta sea menor."><SearchError client:visible /></Figure>
+
+La figura define explícitamente su utilidad y su distribución, por lo que su paradoja se puede comprobar por enumeración. En una tarea real, BLEU, una evaluación humana o la corrección de un programa responden a preguntas diferentes. [Eikema y Aziz](https://arxiv.org/abs/2005.10283) estudian la inadecuación del modo y proponen evaluar decisiones basadas en utilidad esperada, no solo puntuación máxima.
+
+## Diversidad y aleatoriedad
+
+El <Concept id="m21.stochastic-diverse-beam-search">haz diverso o estocástico</Concept> modifica el objetivo de exploración. El haz diverso separa grupos y penaliza similitud entre elecciones para obtener alternativas; el resultado depende de la penalización y no es necesariamente el modo original. [Diverse Beam Search](https://arxiv.org/abs/1610.02424) desarrolla esta idea.
+
+Gumbel-top-k sobre las log-probabilidades de todas las secuencias terminadas produce una muestra ordenada sin reemplazo. Enumerar todas las hojas funciona para un vocabulario minúsculo pero crece exponencialmente. [Kool et al.](https://arxiv.org/abs/1903.06059) construyen perturbaciones condicionadas sobre prefijos para buscar sin enumerar todo el árbol. Añadir Gumbels independientes a cada prefijo y podar como si fueran hojas no implementa automáticamente ese algoritmo. El laboratorio usa enumeración exacta en un árbol pequeño y declara ese límite.
+
+## Restricciones sobre tokens reales
+
+La <Concept id="m21.constrained-decoding">decodificación restringida</Concept> mantiene un estado de autómata o parser. En cada paso enmascara tokens que no pueden extender el prefijo hacia una salida aceptada. La gramática siguiente permite exactamente un objeto con `ok` booleano y `n` entre 0 y 9, sin espacios y con orden fijo. El índice de la figura se calculó para el vocabulario real de SmolLM2-135M: cada token se interpreta como secuencia de bytes y puede avanzar varios estados.
+
+<Figure title="Máscara de gramática" interactive caption="El índice fue construido sobre el tokenizador real para un lenguaje JSON finito. Escribe un prefijo válido o elige un token; EOS solo aparece en un estado final."><Grammar client:visible /></Figure>
+
+El laboratorio compila un subconjunto finito de expresiones regulares, con literales, escapes, concatenación, alternativas, grupos y rangos, a un trie determinista. No admite repeticiones arbitrarias ni implementa un compilador general de gramáticas. Recorre los bytes de cada token, excluye especiales salvo EOS, y comprueba los 66 estados del ejemplo contra XGrammar cuando la biblioteca está disponible. [Willard y Louf](https://arxiv.org/abs/2307.09702) describen índices de vocabulario sobre autómatas; [XGrammar](https://arxiv.org/abs/2411.15100) aborda gramáticas más amplias y optimizaciones de máscaras.
+
+Un token BPE no es necesariamente un carácter ni un fragmento Unicode completo. En el tokenizador usado aquí, un token puede representar los bytes de varios caracteres y atravesar varias aristas antes de llegar al estado siguiente. Para construir la máscara hay que aceptar el token completo solo si todas sus transiciones son válidas. Decodificar aisladamente bytes incompletos a un carácter de reemplazo puede perder información; el ejemplo usa la tabla reversible de ByteLevel y limita la gramática a ASCII. Otros tokenizadores requieren su propia representación y reglas de decodificación.
+
+Una gramática también necesita una política de finalización. Si el prefijo está en un estado aceptante, EOS puede ser legal; antes no lo es. Si no queda ningún token permitido y el estado no es final, el sistema debe tratarlo como error o definir una recuperación, no elegir un token inválido silenciosamente. El ejemplo acepta solo 20 cadenas y comprueba que cada estado tiene al menos una transición o EOS. El índice precomputado acelera la consulta, pero su construcción y almacenamiento tienen un coste que depende del vocabulario y del número de estados.
+
+Enmascarar cada paso no suele muestrear la distribución original condicionada a que **la secuencia final** sea válida. Supón que al inicio A y B tienen probabilidad 0.5 y ambos pueden comenzar una salida válida. Desde A solo un 10 % de la masa futura termina válidamente; desde B lo hace un 90 %. La máscara local conserva A y B con 0.5 cada uno, mientras que condicionar globalmente a validez da 0.1 y 0.9. La diferencia importa si se necesita una muestra de la distribución condicional, no solo una salida sintácticamente válida.
+
+## Mínimo riesgo de Bayes
+
+La <Concept id="m21.mbr-decoding">decodificación de mínimo riesgo de Bayes</Concept> elige el candidato con mayor utilidad esperada frente a la distribución de posibles referencias. Una aproximación usa $N$ muestras como referencias y promedia $u(y,y_j)$ para cada candidato $y$. Si hay 32 candidatos y 32 referencias, calcula 1024 utilidades; con 128 referencias calcula 4096. La utilidad, las muestras y el conjunto de candidatos determinan la respuesta. La autoconsistencia también agrega varias salidas, pero un voto por respuesta exacta es solo una utilidad particular.
+
+La estimación Monte Carlo tiene ruido. Si varios candidatos están muy cerca, otra semilla puede cambiar el ganador. Además, un candidato fuera del conjunto considerado no puede ganar aunque tenga utilidad esperada mayor; ampliar solo las referencias reduce incertidumbre de la media, mientras ampliar candidatos cambia el espacio de decisiones. Jaccard de conjuntos, empleado en el laboratorio, ignora orden y multiplicidad: sirve para verificar el cálculo, no para establecer calidad de traducción.
+
+## Laboratorio: buscar en un modelo pequeño
+
+El modelo de bigramas se estima con suavizado sobre un corpus de juguete. Se comparan voraz, haz con terminadas separadas y búsqueda exacta por coste uniforme; en el último paso se fuerza EOS con probabilidad uno, por lo que el modo es exacto para ese árbol acotado modificado. Las puntuaciones no son las de un modelo lingüístico real. La muestra Gumbel-top-k enumera las hojas y MBR usa similitud Jaccard entre conjuntos de tokens y 128 referencias muestreadas.
+
+```python run title="Haz, búsqueda exacta y MBR"
+import heapq, math
+import numpy as np
+
+BOS,EOS='<s>','</s>'
+corpus=['a b c','a b c','a b','a c','b c','b c','b a','c']
+vocab=['a','b','c',EOS];counts={}
+for line in corpus:
+    seq=[BOS]+line.split()+[EOS]
+    for a,b in zip(seq,seq[1:]):counts[a,b]=counts.get((a,b),0)+1
+def step(prefix):
+    last=prefix[-1] if prefix else BOS
+    values=np.array([counts.get((last,x),0)+.2 for x in vocab]);return values/values.sum()
+def lp(length,alpha):return ((5+length)/6)**alpha
+def greedy(step_fn,eos,max_len):
+    seq=();score=0.
+    for t in range(max_len):
+        p=step_fn(seq)
+        if t==max_len-1:p=np.array([1. if v==eos else 0. for v in vocab])
+        i=int(np.argmax(p));seq+=(vocab[i],);score+=math.log(p[i])
+        if seq[-1]==eos:break
+    return seq,score
+def beam_search(step_fn,eos,width,max_len,alpha=0):
+    # raw = suma de log-probabilidades; no extender terminadas.
+    if alpha<0:raise ValueError('La cota implementada requiere alpha >= 0')
+    live=[((),0.)];finished=[]
+    for t in range(max_len):
+        expanded=[]
+        probabilities=np.stack([step_fn(seq) for seq,_ in live])
+        if t==max_len-1:probabilities[:]=np.array([1. if v==eos else 0. for v in vocab])
+        logprob=np.full_like(probabilities,-np.inf);np.log(probabilities,out=logprob,where=probabilities>0)
+        scores=logprob+np.array([score for _,score in live])[:,None]
+        for i,j in np.ndindex(scores.shape):
+            if not np.isfinite(scores[i,j]):continue
+            seq=live[i][0];token=vocab[j];item=(seq+(token,),float(scores[i,j]))
+            if token==eos:finished.append(item)
+            else:expanded.append(item)
+        finished=sorted(finished,key=lambda x:x[1]/lp(len(x[0]),alpha),reverse=True)[:width]
+        live=sorted(expanded,key=lambda x:x[1]/lp(len(x[0]),alpha),reverse=True)[:width]
+        # Cota optimista con α>=0: ninguna extensión añade log-prob positiva,
+        # y el denominador más grande posible es lp(max_len).
+        if finished and (not live or finished[0][1]/lp(len(finished[0][0]),alpha)>=max(x[1]/lp(max_len,alpha) for x in live)):
+            break
+    return finished[0]
+def exhaustive(max_len):
+    # Coste uniforme exacto en el árbol finito; EOS forzado en el último paso.
+    heap=[(0.,())];done=[]
+    while heap:
+        cost,seq=heapq.heappop(heap)
+        if seq and seq[-1]==EOS:done.append((seq,-cost));continue
+        p=step(seq)
+        if len(seq)==max_len-1:p=np.array([1. if x==EOS else 0. for x in vocab])
+        for token,prob in zip(vocab,p):
+            if prob>0:heapq.heappush(heap,(cost-math.log(prob),seq+(token,)))
+    return done
+def beam_batch(step_functions,eos,width,max_len,alpha=0):
+    # Cada petición conserva sus terminadas; el eje B×V se forma dentro de ella.
+    return [beam_search(fn,eos,width,max_len,alpha) for fn in step_functions]
+all_sequences=exhaustive(5)
+assert abs(sum(math.exp(score) for _,score in all_sequences)-1)<1e-12
+mode=all_sequences[0]
+assert beam_search(step,EOS,100,5)==mode
+print('voraz',greedy(step,EOS,5))
+for width in (1,2,4,100):
+    result=beam_search(step,EOS,width,5)
+    print('haz',width,'resultado',result[0],'logp',round(result[1],4))
+print('modo exacto',mode[0],'logp',round(mode[1],4))
+print('dos peticiones en lote:',[s for s,_ in beam_batch([step,step],EOS,4,5,.6)])
+
+# Gumbel-top-k exacto sobre hojas enumeradas: muestra sin reemplazo.
+# No es el algoritmo eficiente de perturbación condicional sobre el árbol.
+rng=np.random.default_rng(7);scores=np.array([x[1] for x in all_sequences]);u=np.clip(rng.random(len(scores)),1e-12,1-1e-12)
+selected=np.argsort(-(scores-np.log(-np.log(u))))[:4]
+assert len(set(selected))==4
+print('cuatro secuencias Gumbel-top-k:',[all_sequences[i][0] for i in selected])
+
+def utility(a,b):
+    a=set(a)-{EOS};b=set(b)-{EOS};return len(a&b)/len(a|b) if a|b else 1.
+probs=np.exp(scores);indices=rng.choice(len(scores),size=128,p=probs/probs.sum());refs=[all_sequences[i][0] for i in indices]
+candidates=[x[0] for x in all_sequences[:8]]
+utilities=np.array([np.mean([utility(c,r) for r in refs]) for c in candidates]);best=candidates[int(np.argmax(utilities))]
+print('MBR con 8 candidatos y 128 muestras:',best,'utilidad media',round(float(utilities.max()),4),'evaluaciones',len(candidates)*len(refs))
+
+```
+
+## Laboratorio: gramática y modelo local
+
+Se usa SmolLM2-135M en CUDA, con el tokenizador de bytes del modelo. El compilador explícito enumera el lenguaje finito y construye su DFA; después indexa los tokens que llevan de un estado a otro. Tres semillas generan objetos que pasan `json.loads` y comprueban los campos y tipos. La medición de máscara incluye construir el tensor y sincronizar CUDA; es una observación local, no una comparación de sistemas en producción. El modelo y tokenizador deben estar en caché. Si se instala opcionalmente XGrammar, la celda compara sus máscaras CPU para todos los estados; una prueba local aislada con XGrammar 0.2.9 encontró cero diferencias en 66 estados. Su coste no es directamente comparable al de la máscara GPU que incluye sincronización.
+
+```python run runtime=local title="DFA y tokenizador real"
+import os,sys,time,json
+import numpy as np
+import torch
+from transformers import AutoModelForCausalLM,AutoTokenizer
+
+def finite_regex(pattern):
+    # Subconjunto finito: literales/escapes, concatenación, |, grupos y [a-z].
+    # No admite *, +, ?, cuantificadores, negación ni clases Unicode.
+    position=0
+    def expr():
+        nonlocal position
+        choices=sequence()
+        while position<len(pattern) and pattern[position]=='|':
+            position+=1;choices+=sequence()
+        return choices
+    def sequence():
+        nonlocal position
+        result=['']
+        while position<len(pattern) and pattern[position] not in ')|':
+            char=pattern[position];position+=1
+            if char=='(':
+                options=expr()
+                if position>=len(pattern) or pattern[position]!=')':raise ValueError('grupo sin cerrar')
+                position+=1
+            elif char=='[':
+                if position+3>=len(pattern) or pattern[position+1]!='-' or pattern[position+3]!=']':raise ValueError('solo [a-z]')
+                lo,hi=ord(pattern[position]),ord(pattern[position+2]);options=[chr(i) for i in range(lo,hi+1)];position+=4
+            elif char=='\\':
+                if position>=len(pattern):raise ValueError('escape incompleto')
+                options=[pattern[position]];position+=1
+            elif char in '*+?{}':raise ValueError('operador no admitido; escapa literales')
+            else: options=[char]
+            result=[a+b for a in result for b in options]
+            if len(result)>10000:raise ValueError('lenguaje demasiado grande')
+        return result
+    result=expr()
+    if position!=len(pattern):raise ValueError('paréntesis inesperado')
+    return result
+
+def trie(strings):
+    edges=[{}];final=set()
+    for text in strings:
+        state=0
+        for b in text.encode('ascii'):
+            if b not in edges[state]: edges[state][b]=len(edges);edges.append({})
+            state=edges[state][b]
+        final.add(state)
+    return edges,final
+
+def byte_decoder():
+    # Correspondencia reversible byte→Unicode de GPT-2 ByteLevel BPE.
+    bs=list(range(ord('!'),ord('~')+1))+list(range(ord('¡'),ord('¬')+1))+list(range(ord('®'),ord('ÿ')+1))
+    cs=bs[:];n=0
+    for b in range(256):
+        if b not in bs:bs.append(b);cs.append(256+n);n+=1
+    return {chr(c):b for b,c in zip(bs,cs)}
+
+pattern=r'\{"ok":(true|false),"n":[0-9]\}'
+strings=finite_regex(pattern);edges,final=trie(strings)
+assert len(strings)==20 and all(json.loads(x)['n'] in range(10) for x in strings)
+model_id='HuggingFaceTB/SmolLM2-135M';tok=AutoTokenizer.from_pretrained(model_id,local_files_only=True)
+decoder=byte_decoder();special=set(tok.all_special_ids);vocab=tok.get_vocab();tokens=[None]*len(tok)
+for symbol,index in vocab.items():
+    if index in special:continue
+    try: tokens[index]=bytes(decoder[c] for c in symbol)
+    except KeyError: pass
+def advance(state,payload):
+    for b in payload:
+        if b not in edges[state]:return None
+        state=edges[state][b]
+    return state
+start=time.perf_counter();allowed=[]
+for state in range(len(edges)):
+    row={i:dest for i,payload in enumerate(tokens) if payload and (dest:=advance(state,payload)) is not None}
+    if state in final:row[tok.eos_token_id]=state
+    allowed.append(row)
+print('DFA estados',len(edges),'cadenas',len(strings),'índice segundos',round(time.perf_counter()-start,3))
+assert all(allowed[s] for s in range(len(edges)))
+assert any(len(tokens[i] or b'')>1 for row in allowed for i in row if i!=tok.eos_token_id)
+
+if __name__=='__main__':
+    assert torch.cuda.is_available();device='cuda';torch.set_num_threads(1)
+    model=AutoModelForCausalLM.from_pretrained(model_id,local_files_only=True,dtype=torch.float32).eval().to(device)
+    prompt='Return only a JSON object with keys ok and n: '
+    initial=tok(prompt,return_tensors='pt').to(device)['input_ids']
+    for seed in (11,29,47):
+        torch.manual_seed(seed);torch.cuda.manual_seed_all(seed);ids=initial.clone();state=0;output=[];mask_seconds=0.
+        with torch.no_grad():
+            for _ in range(32):
+                logits=model(input_ids=ids).logits[:,-1,:].float()
+                torch.cuda.synchronize()  # no atribuir el forward pendiente a la máscara
+                begin=time.perf_counter();allowed_ids=torch.tensor(list(allowed[state]),device=device);mask=torch.full_like(logits,-torch.inf);mask[0,allowed_ids]=logits[0,allowed_ids];torch.cuda.synchronize();mask_seconds+=time.perf_counter()-begin
+                token=int(torch.multinomial(torch.softmax(mask,dim=-1),1).item())
+                if token==tok.eos_token_id:assert state in final;break
+                output.append(token);state=allowed[state][token];ids=torch.cat([ids,torch.tensor([[token]],device=device)],dim=1)
+            else:raise RuntimeError('No terminó dentro del límite')
+        raw=b''.join(tokens[t] for t in output);text=raw.decode('ascii');decoded=tok.decode(output,skip_special_tokens=True,clean_up_tokenization_spaces=False)
+        assert text==decoded and text in strings and state in final
+        data=json.loads(text);assert isinstance(data['ok'],bool) and type(data['n']) is int and 0<=data['n']<=9
+        print('semilla',seed,'JSON',text,'tokens',len(output),'ms máscara/paso',round(1000*mask_seconds/(len(output)+1),3))
+    print('GPU',torch.cuda.get_device_name(),'coste aislado incluye crear máscara y sincronizar; no es un benchmark de producción')
+    try:
+        import xgrammar as xgr
+    except ImportError:
+        print('XGrammar no instalado: se omite la comparación opcional')
+    else:
+        start=time.perf_counter()
+        info=xgr.TokenizerInfo.from_huggingface(tok,vocab_size=len(tok),stop_token_ids=[tok.eos_token_id])
+        compiled=xgr.GrammarCompiler(info).compile_regex(pattern)
+        print('XGrammar compilación segundos',round(time.perf_counter()-start,3))
+        prefixes={0:b''};queue=[0]
+        while queue:
+            state=queue.pop()
+            for b,nxt in edges[state].items():prefixes[nxt]=prefixes[state]+bytes([b]);queue.append(nxt)
+        differences=[];elapsed=0.
+        for state,prefix in sorted(prefixes.items()):
+            matcher=xgr.GrammarMatcher(compiled)
+            if prefix:assert matcher.accept_string(prefix)
+            bits=xgr.allocate_token_bitmask(1,len(tok));start=time.perf_counter();matcher.fill_next_token_bitmask(bits);elapsed+=time.perf_counter()-start
+            words=bits.numpy().view(np.uint32)[0]
+            actual={i for i in range(len(tok)) if (int(words[i//32])>>(i%32))&1}
+            if actual!=set(allowed[state]):differences.append(state)
+        print('XGrammar estados comparados',len(prefixes),'diferencias',differences,'ms máscara CPU',round(elapsed/len(prefixes)*1000,3))
+        assert not differences
+
+```
+
+## Ejercicios
+
+<ProofExercise id="score" statement="Explica por qué extender un prefijo no mejora su log-probabilidad sin normalizar." steps={[
+ {prompt:"¿Qué signo tiene log p para 0 < p ≤ 1?",options:["No positivo.","Siempre positivo.","Siempre igual a cero."],answer:0,optionNotes:["log p ≤ 0.","La probabilidad no supera uno.","Solo vale cero cuando p=1."]},
+ {prompt:"¿Qué ocurre al añadir ese término a la suma?",options:["La puntuación no aumenta.","Aumenta siempre.","Se vuelve una probabilidad normalizada."],answer:0,optionNotes:["Por eso el prefijo es una cota superior sin normalizar.","Se suma un término no positivo.","Sigue siendo un logaritmo acumulado."]}
+]} conclusion="Esto favorece secuencias cortas cuando EOS recibe suficiente probabilidad, aunque no garantiza que siempre ganen." />
+
+<NumericExercise id="candidatos" question="¿Cuántas extensiones se puntúan por paso para B=4 y V=50000, si las cuatro hipótesis están vivas?" answer={200000} solution="Cada una de las cuatro hipótesis puntúa 50000 tokens: 4·50000=200000." />
+
+<NumericExercise id="cache-sin" question="Con 0.5 MiB de caché KV por token, cuatro haces, prefijo de 100 tokens y 50 tokens nuevos por haz, ¿cuántos MiB se ocupan sin compartir el prefijo?" answer={300} solution="4·(100+50)·0.5=300 MiB. Supone longitudes iguales y omite fragmentación y metadatos." />
+
+<NumericExercise id="cache-con" question="Con las mismas cifras, ¿cuántos MiB se ocupan si se comparte físicamente una sola copia del prefijo y cada continuación tiene sus propios bloques?" answer={150} solution="(100+4·50)·0.5=150 MiB; el ahorro depende de la implementación y de los bloques disponibles." />
+
+<NumericExercise id="mbr" question="¿Cuántas evaluaciones de utilidad usa MBR con 32 candidatos y 128 referencias?" answer={4096} solution="32·128=4096; con 32 referencias serían 1024." />
+
+<CodeExercise id="haz" prompt="Implementa beam_search(step_fn, bos, eos, beam, max_len, alpha). step_fn recibe una tupla con BOS y devuelve un diccionario token→probabilidad. Devuelve la mejor tupla incluyendo BOS y EOS. Conserva hasta beam hipótesis vivas y terminadas por separado, expande hasta max_len tokens generados y usa logp/(((5+L)/6)**alpha), con L sin BOS e incluyendo EOS. Si no termina ninguna, devuelve la mejor viva." starter={`import math
+def beam_search(step_fn,bos,eos,beam,max_len,alpha):
+    ...`} tests={`def toy(seq):
+    if seq==('BOS',): return {'a':.6,'b':.4}
+    if seq[-1]=='a': return {'EOS':.45,'x':.55}
+    if seq[-1]=='b': return {'EOS':.9,'x':.1}
+    return {'EOS':1.}
+def test_exhaustivo():
+    assert beam_search(toy,'BOS','EOS',10,3,0)==('BOS','b','EOS')
+def test_longitud():
+    assert beam_search(toy,'BOS','EOS',10,3,.6)[0]=='BOS'
+    assert beam_search(toy,'BOS','EOS',1,3,0)[-1]=='EOS'`} solution={`import math
+def beam_search(step_fn,bos,eos,beam,max_len,alpha):
+    live=[((bos,),0.)];done=[]
+    def score(item):
+        seq,raw=item;return raw/(((5+len(seq)-1)/6)**alpha)
+    for _ in range(max_len):
+        new=[]
+        for seq,raw in live:
+            for token,p in step_fn(seq).items():
+                if p<=0: continue
+                item=(seq+(token,),raw+math.log(p))
+                if token==eos: done.append(item)
+                else: new.append(item)
+        done=sorted(done,key=score,reverse=True)[:beam]
+        live=sorted(new,key=score,reverse=True)[:beam]
+        if not live: break
+    choices=done or live
+    return max(choices,key=score)[0]`} />
+
+<Quiz id="condicional" question="¿Por qué enmascarar tokens inválidos en cada paso no suele muestrear P(secuencia | secuencia válida)?" options={["La máscara local no pondera cada prefijo por su probabilidad futura de terminar válidamente.","Porque la máscara añade probabilidad a todos los tokens inválidos.","Porque un autómata no puede reconocer ningún lenguaje finito."]} answer={0} optionNotes={["Correcto: el condicionamiento global depende de masa futura.","Los tokens inválidos reciben probabilidad cero.","Un trie reconoce un lenguaje finito."]} explanation="Validez sintáctica y distribución condicional exacta son propiedades distintas." />
+
+<KeyIdea>El haz aproxima una regla de puntuación, la gramática restringe el soporte y MBR optimiza una utilidad. Una mejor búsqueda o una salida válida no garantizan por sí solas mejor contenido.</KeyIdea>

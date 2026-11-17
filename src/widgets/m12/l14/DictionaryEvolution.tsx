@@ -124,11 +124,11 @@ export default function DictionaryEvolution() {
 
   const userStepper = {
     ...stepper,
-    setStep: (s: number) => {
+    setStep: (s: Parameters<typeof stepper.setStep>[0]) => {
       touched.current = true;
       stepper.setStep(s);
     },
-    setPlaying: (p: boolean) => {
+    setPlaying: (p: Parameters<typeof stepper.setPlaying>[0]) => {
       touched.current = true;
       stepper.setPlaying(p);
     },

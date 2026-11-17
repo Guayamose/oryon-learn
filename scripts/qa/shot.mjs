@@ -37,6 +37,22 @@ const report = [];
 for (const path of paths.length ? paths : ['/']) {
   for (const theme of themes) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: theme });
+    // Conserva la versión que se abre para QA aunque otros autores guarden contenido.
+    // Solo filtra invalidaciones HMR del socket raíz de Vite en este contexto:
+    // mantiene conexión, errores y el resto de sockets de la aplicación.
+    let hmrUpdatesIgnored = 0;
+    await ctx.routeWebSocket((url) => url.host === new URL(base).host && url.pathname === '/', (socket) => {
+      const server = socket.connectToServer();
+      server.onMessage((message) => {
+        let type;
+        try { type = JSON.parse(String(message)).type; } catch {}
+        if (['update', 'full-reload', 'prune'].includes(type)) {
+          hmrUpdatesIgnored++;
+          return;
+        }
+        socket.send(message);
+      });
+    });
     await ctx.addInitScript((t) => {
       try {
         localStorage.setItem('atlas-theme', t);
@@ -155,7 +171,7 @@ for (const path of paths.length ? paths : ['/']) {
         await load();
       }
     }
-    report.push({ url, theme, status, file, ...checks, consoleErrors, pageErrors, failedRequests: failed, cellErrors });
+    report.push({ url, theme, status, file, ...checks, consoleErrors, pageErrors, failedRequests: failed, cellErrors, hmrUpdatesIgnored });
     await ctx.close();
   }
 }

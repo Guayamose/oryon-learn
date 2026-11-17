@@ -38,37 +38,110 @@ export default function CodeExercise(props: CodeExerciseProps) {
   const [attempts, setAttempts] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [legacyDraft, setLegacyDraft] = useState<string | null>(null);
+  const [conflictDrafts, setConflictDrafts] = useState<{ key: string; text: string }[]>([]);
+  const [hasDraft, setHasDraft] = useState(false);
+  const storageKey = useRef('');
+  const persistDraft = useRef<(doc: string) => void>(() => {});
   const record = useExerciseRecord(id);
   const py = useRuntime((st) => st.pyodide);
-  const storageKey = `atlas-code:${id}`;
 
   useEffect(() => {
     if (!host.current) return;
+    const lessonId = host.current.closest<HTMLElement>('[data-lesson]')?.dataset.lesson;
+    const scope = lessonId || `pagina:${window.location.pathname}`;
+    const key = `atlas-code-v2:${encodeURIComponent(scope)}:${encodeURIComponent(id)}`;
+    storageKey.current = key;
     let initial = starter;
+    let lastSaved: string | null = null;
+    const copyId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (value) => value.toString(16).padStart(8, '0')).join('');
+    const conflictKey = `${key}:conflicto:${copyId}`;
+    let conflicted = false;
     try {
-      initial = localStorage.getItem(storageKey) ?? starter;
+      const draft = localStorage.getItem(key);
+      lastSaved = draft;
+      initial = draft ?? starter;
+      setHasDraft(draft !== null);
+      // Las claves antiguas no identifican la lección y pueden ser ambiguas.
+      setLegacyDraft(localStorage.getItem(`atlas-code:${id}`));
+      const prefix = `${key}:conflicto:`;
+      setConflictDrafts(Object.keys(localStorage).filter((savedKey) => savedKey.startsWith(prefix)).map((savedKey) => ({ key: savedKey, text: localStorage.getItem(savedKey) ?? '' })));
     } catch {
       /* sin almacenamiento */
     }
     code.current = initial;
+    const save = (doc: string, backupBeforeWrite = false) => {
+      try {
+        const changedElsewhere = localStorage.getItem(key) !== lastSaved;
+        if (backupBeforeWrite || conflicted || changedElsewhere) {
+          localStorage.setItem(conflictKey, doc);
+          setConflictDrafts((previous) => [...previous.filter((draft) => draft.key !== conflictKey), { key: conflictKey, text: doc }]);
+        }
+        if (conflicted || changedElsewhere) {
+          conflicted = true;
+          setNotice('Otra pestaña ha cambiado este ejercicio. Tu texto se ha guardado como copia de seguridad.');
+          return;
+        }
+        localStorage.setItem(key, doc);
+        lastSaved = doc;
+        setNotice((previous) => previous === 'No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.' ? null : previous);
+      } catch {
+        setNotice('No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.');
+      }
+    };
+    persistDraft.current = (doc) => {
+      if (navigator.locks) {
+        void navigator.locks.request(`oryon-code:${key}`, () => save(doc)).catch(() => save(doc, true));
+      } else save(doc, true);
+    };
+    const onExternalChange = (event: StorageEvent) => {
+      if (event.key !== key || event.newValue === lastSaved || lastSaved === null) return;
+      try {
+        localStorage.setItem(conflictKey, code.current);
+        setConflictDrafts((previous) => [...previous.filter((draft) => draft.key !== conflictKey), { key: conflictKey, text: code.current }]);
+        conflicted = true;
+        setNotice('Otra pestaña ha cambiado este ejercicio. Tu texto se ha guardado como copia de seguridad.');
+      } catch {
+        conflicted = true;
+        setNotice('No se ha podido guardar el borrador. Copia el texto antes de cerrar la página.');
+      }
+    };
+    window.addEventListener('storage', onExternalChange);
     const v = createEditor({
       parent: host.current,
       doc: initial,
       onRun: () => submitRef.current(),
       onChange: (doc) => {
         code.current = doc;
-        try {
-          localStorage.setItem(storageKey, doc);
-        } catch {
-          /* sin almacenamiento */
-        }
+        setHasDraft(true);
+        persistDraft.current(doc);
       },
     });
     view.current = v;
     setMounted(true);
     if (runtime === 'pyodide') warmupPyodide(`${starter}\n${tests}`);
-    return () => v.destroy();
-  }, [starter, storageKey, runtime]);
+    return () => {
+      window.removeEventListener('storage', onExternalChange);
+      v.destroy();
+    };
+  }, [id, starter, runtime]);
+
+  const recoverLegacy = () => {
+    if (!view.current || legacyDraft === null || hasDraft) return;
+    try {
+      if (localStorage.getItem(storageKey.current) !== null) {
+        setHasDraft(true);
+        setNotice('Este ejercicio ya tiene un borrador guardado. Recarga la página para verlo.');
+        return;
+      }
+    } catch {
+      /* sin almacenamiento: el borrador anterior no se elimina */
+    }
+    setDoc(view.current, legacyDraft);
+    code.current = legacyDraft;
+    setHasDraft(true);
+    persistDraft.current(legacyDraft);
+  };
 
   const submit = async () => {
     if (running) return;
@@ -84,7 +157,13 @@ export default function CodeExercise(props: CodeExerciseProps) {
     setEvents([]);
     setResults(null);
     // las celdas de la lección anteriores al ejercicio preparan el contexto (datos, imports)
-    await runCellsBefore(host.current, runtime);
+    try {
+      if (!await runCellsBefore(host.current, runtime)) {
+        setRunning(false); setNotice('Una celda anterior ha fallado. Revísala antes de ejecutar el ejercicio.'); return;
+      }
+    } catch (error) {
+      setRunning(false); setNotice(error instanceof Error ? error.message : 'No se han podido preparar las celdas anteriores.'); return;
+    }
     const outcome = await session.run({ code: code.current, tests, onEvent: (e) => setEvents((p) => [...p, e]) });
     setRunning(false);
     if (outcome.cancelled) return;
@@ -107,6 +186,24 @@ export default function CodeExercise(props: CodeExerciseProps) {
         <div ref={host}>{!mounted && <pre className={s.fallback}>{starter}</pre>}</div>
         <OutputView events={events} />
       </div>
+      {legacyDraft !== null && (
+        <details className={s.hints}>
+          <summary>Ver borrador guardado anteriormente</summary>
+          <p>Este borrador se guardó sin identificar la lección y podría pertenecer a otro ejercicio. Comprueba su contenido antes de recuperarlo.</p>
+          <pre style={{ maxHeight: '16rem', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{legacyDraft}</pre>
+          <button type="button" className={s.secondary} onClick={recoverLegacy} disabled={!mounted || hasDraft}>
+            Recuperar en este ejercicio
+          </button>
+          {hasDraft && <p>Este ejercicio ya tiene un borrador propio. El anterior sigue disponible arriba para consultarlo.</p>}
+        </details>
+      )}
+      {conflictDrafts.length > 0 && (
+        <details className={s.hints}>
+          <summary>Ver copias de seguridad</summary>
+          <p>Estas copias conservan versiones guardadas del ejercicio. Si otra pestaña lo modificó, recarga para retomar el borrador principal y copia el contenido que necesites.</p>
+          {conflictDrafts.map((draft) => <pre key={draft.key} style={{ maxHeight: '16rem', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{draft.text}</pre>)}
+        </details>
+      )}
       <div className={s.actions}>
         <button type="button" className={s.check} onClick={submit} disabled={running}>
           {running ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}

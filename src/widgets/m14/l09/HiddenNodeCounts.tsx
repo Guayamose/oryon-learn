@@ -141,7 +141,7 @@ export default function HiddenNodeCounts() {
   ]);
 
   return (
-    <Widget
+    <Widget layout="bottom"
       onReset={reset}
       hint="Recorre un paso E y un paso M a mano y mira la tabla de conteos. Luego cambia a «D observada»: es el mismo cálculo, pero con conteos enteros."
       controls={
@@ -174,7 +174,7 @@ export default function HiddenNodeCounts() {
           )}
           {!complete && ctr && (
             <Callout tone="info">
-              <RichText text="Cada patrón se reparte en fracciones. La suma de cada fila de conteos sigue siendo el número de filas observadas." />
+              <RichText text="Cada patrón se reparte en fracciones entre los valores de D. En cada familia, al contar todos los estados, la suma es el número de filas observadas." />
             </Callout>
           )}
         </>

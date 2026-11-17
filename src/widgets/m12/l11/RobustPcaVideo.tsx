@@ -131,7 +131,7 @@ export default function RobustPcaVideo() {
     const id = ++job.current;
     let S = new Float64Array(P * T);
     let Y = new Float64Array(P * T);
-    let L = new Float64Array(P * T);
+    let L: Float64Array = new Float64Array(P * T);
     let it = 0;
     let rank = 0;
     let res = Infinity;

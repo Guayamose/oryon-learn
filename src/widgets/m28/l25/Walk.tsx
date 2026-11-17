@@ -1,0 +1,17 @@
+import {useMemo,useState} from 'react';
+import {Widget,Slider,Segmented,Readout,num,r2} from '@/widgets/kit';
+import {random} from './random';
+export default function Walk(){
+ const [mode,setMode]=useState<'anchored'|'rolling'>('rolling'),[look,setLook]=useState(40),[test,setTest]=useState(20),[fold,setFold]=useState(0);
+ const data=useMemo(()=>{const rng=random(282503),signal=Array.from({length:180},()=>rng.n()),returns=Array(181).fill(0);for(let t=0;t<180;t++)returns[t+1]=(t<90?.002:-.002)*signal[t]+.01*rng.n();return {signal,returns}},[]);
+ const blocks:{a:number;b:number;c:number;d:number}[]=[],pnl=Array(180).fill(0);let position=0;
+ for(let start=look;start<180;start+=test){const end=Math.min(180,start+test),a=mode==='anchored'?0:start-look;blocks.push({a,b:start,c:start,d:end});let xy=0,xx=0;for(let t=a;t<start;t++){xy+=data.signal[t]*data.returns[t+1];xx+=data.signal[t]**2}const beta=xy/xx;
+  for(let t=start;t<end;t++){const target=beta*data.signal[t]>=0?1:-1;pnl[t]=target*data.returns[t+1]-.0004*Math.abs(target-position);position=target}}
+ let wealth=1;const series=pnl.map(v=>(wealth*=1+v));const f=blocks[Math.min(fold,blocks.length-1)],lo=Math.min(1,...series),hi=Math.max(1,...series),span=Math.max(hi-lo,.001);
+ const x=(t:number)=>r2(50+400*t/180),y=(v:number)=>r2(190-110*(v-lo)/span);
+ return <Widget layout="bottom" hint="Selecciona un bloque y cambia el tamaño de las ventanas. Los parámetros se ajustan antes de cada bloque de prueba." onReset={()=>{setMode('rolling');setLook(40);setTest(20);setFold(0)}} controls={<><Segmented label="Ventana" value={mode} onChange={setMode} options={[{value:'rolling',label:'Móvil'},{value:'anchored',label:'Anclada'}]}/><Slider label="Entrenamiento inicial" value={look} min={20} max={80} step={10} onChange={setLook}/><Slider label="Longitud de test" value={test} min={10} max={40} step={10} onChange={setTest}/><Slider label="Bloque mostrado" value={Math.min(fold,blocks.length-1)} min={0} max={Math.max(1,blocks.length-1)} step={1} onChange={setFold}/></>} readouts={<><Readout label="Bloques OOS" value={String(blocks.length)}/><Readout label="Capital OOS / inicial" value={num(wealth,3)}/></>}>
+ <p>180 señales sintéticas y un cambio impuesto de relación en el paso 90. El modelo ajusta una pendiente en cada ventana y toma el signo de su pronóstico; cada cambio de posición cuesta 4 pb por unidad de cambio. Es un ejemplo de metodología, no de rendimiento de mercado.</p>
+ <svg viewBox="0 0 500 230" style={{width:'100%',maxWidth:600}} role="img" aria-label={`Bloque: entrenamiento ${f.a} a ${f.b}, prueba ${f.c} a ${f.d}; capital ${num(wealth,3)}`}><rect x={x(f.a)} y="25" width={r2(x(f.b)-x(f.a))} height="14" fill="var(--viz-1)"/><rect x={x(f.c)} y="25" width={r2(x(f.d)-x(f.c))} height="14" fill="var(--viz-2)"/><polyline points={series.map((v,i)=>`${x(i+1)},${y(v)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><text x="48" y="14" fill="var(--ink-2)" fontSize="13">Entrenamiento azul · prueba naranja</text><text x="45" y="65" textAnchor="end" fill="var(--ink-2)" fontSize="13">{num(hi,2)}</text><text x="45" y="192" textAnchor="end" fill="var(--ink-2)" fontSize="13">{num(lo,2)}</text><text x="250" y="225" textAnchor="middle" fill="var(--ink-2)" fontSize="15">Decisiones 0 a 180</text></svg>
+ <p>Entrenamiento [{f.a}, {f.b}) y test [{f.c}, {f.d}); la etiqueta del último dato de entrenamiento ya está disponible al inicio del test. La curva une solo resultados OOS y conserva el capital inicial durante la ventana inicial.</p>
+ </Widget>;
+}

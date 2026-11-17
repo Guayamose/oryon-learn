@@ -1,0 +1,14 @@
+import {useState} from 'react';
+import {Widget,Slider,Readout} from '@/widgets/kit';
+import data from './horizonData.json';
+
+export default function HorizonMeasurements(){
+ const [to,setTo]=useState(2),[tp,setTp]=useState(16),[ta,setTa]=useState(4),[event,setEvent]=useState(13);
+ const execute=Math.min(tp,ta),next=Math.ceil(event/execute)*execute;
+ const measured=(tp===8||tp===16) ? data.records.find(r=>r.effective_observations===to&&r.execution===ta) : undefined;
+ const changed=(to===2&&(tp===8||tp===16))?data.event41.find(r=>r.execution===ta):undefined;
+ return <Widget layout="bottom" hint="Las medidas cubren To efectivo 1, 2 y 4, Ta 1, 4 y 8 y una semilla. Tp 8 o 16 recorta la misma predicción de 16: si Ta ≤ 8, las acciones ejecutadas son las mismas." onReset={()=>{setTo(2);setTp(16);setTa(4);setEvent(13)}}
+ controls={<><Slider label="Observaciones To" value={to} min={1} max={4} step={1} onChange={setTo}/><Slider label="Predicción Tp" value={tp} min={2} max={16} step={1} onChange={setTp}/><Slider label="Ejecución Ta" value={ta} min={1} max={16} step={1} onChange={setTa}/><Slider label="Paso del cambio en el diagrama" value={event} min={1} max={25} step={1} onChange={setEvent}/></>}
+ readouts={<><Readout label="Ta aplicado" value={String(execute)}/><Readout label="Próxima consulta" value={String(next)}/><Readout label="Espera en pasos" value={String(next-event)}/><Readout label="Checkpoint: éxito" value={measured?`${measured.success}/1`:'No medido'}/><Readout label="Checkpoint: recompensa máxima" value={measured?measured.max_reward.toFixed(3):'No medido'}/><Readout label="Checkpoint: variación de acción" value={measured?measured.action_variation.toFixed(2):'No medido'}/><Readout label="Cambio en paso 41: espera a observar" value={changed?`${changed.first_query_after_event-changed.event_step} pasos`:'No medido'}/></>}>
+ <div style={{padding:16}}><p>Las barras muestran consultas y ejecución ideales para 32 pasos. Azul: consulta; verde: cambio. El modelo predice 16 posiciones desde la primera observación; de ellas quedan hasta 15 acciones desde la observación actual. Tp limita las posiciones conservadas.</p><div style={{display:'grid',gridTemplateColumns:'repeat(32,minmax(4px,1fr))',gap:2}}>{Array.from({length:32},(_,i)=><div key={i} title={`paso ${i}`} style={{height:42,borderRadius:3,background:i===event?'var(--viz-3)':i%execute===0?'var(--viz-1)':'var(--surface-2)',border:'1px solid var(--border)'}} />)}</div><p>Ensayo en CPU: una semilla y 80 pasos, con cambio del objeto en el paso 40; otra ejecución con To=2 cambia el objeto en el paso 41. La espera indica cuándo llega la siguiente observación, no que la política reaccione correctamente. La ventana To aporta la imagen más antigua y la actual; si To es 1 se duplica. El deslizador del cambio solo afecta al diagrama.</p></div></Widget>
+}

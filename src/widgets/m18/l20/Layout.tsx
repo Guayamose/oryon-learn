@@ -1,0 +1,16 @@
+import {useState} from 'react';
+import {Widget,Slider,Segmented,Readout,num} from '@/widgets/kit';
+import results from './hybrid-results.json';
+type Kind='full'|'local'|'ssm'|'mlp';const labels:Record<Kind,string>={full:'Atención completa',local:'Atención local',ssm:'SSM',mlp:'MLP / MoE'};
+const initial:Kind[]=Array.from({length:24},(_,i)=>i%4===3?'full':'ssm');
+export default function Layout(){
+ const [stack,setStack]=useState<Kind[]>(initial),[selected,setSelected]=useState(0),[T,setT]=useState(4096),[kind,setKind]=useState<Kind>('ssm'),[reference,setReference]=useState<'mamba'|'hybrid'|'llama'>('hybrid');
+ const full=stack.filter(x=>x==='full').length,local=stack.filter(x=>x==='local').length,ssm=stack.filter(x=>x==='ssm').length;
+ const kv=2*8*128*2*(full*T+local*Math.min(T,512)),state=ssm*1536*(16+3)*4;
+ const observed=results[reference];
+ function setType(v:string){const k=v as Kind;setKind(k);setStack(prev=>prev.map((old,i)=>i===selected?k:old));}
+ return <Widget hint="Presupuesto de la pila: lote 1; KV BF16, 8 cabezas de 128; local conserva 512 tokens; SSM FP32 con 1536 canales, 16 modos y tres entradas de convolución. La referencia medida es otra pila pequeña de cuatro capas y no cambia al editar las 24 capas." onReset={()=>{setStack(initial);setSelected(0);setT(4096);setKind('ssm');setReference('hybrid');}} controls={<><Slider label="Capa seleccionada" min={1} max={24} step={1} value={selected+1} onChange={v=>{setSelected(v-1);setKind(stack[v-1]);}}/><Segmented label="Tipo de capa" value={kind} options={[{value:'full',label:'Completa'},{value:'local',label:'Local'},{value:'ssm',label:'SSM'},{value:'mlp',label:'MLP/MoE'}]} onChange={setType}/><Slider label="Contexto T" min={512} max={32768} step={512} value={T} onChange={setT}/><Segmented label="Referencia medida: 4 capas" value={reference} options={[{value:'mamba',label:'SSM'},{value:'hybrid',label:'Híbrido'},{value:'llama',label:'Atención'}]} onChange={v=>setReference(v as 'mamba'|'hybrid'|'llama')}/></>} readouts={<><Readout label="Capas completas / locales / SSM" value={`${full} / ${local} / ${ssm}`}/><Readout label="Caché KV estimada de 24 capas" value={`${num(kv/2**20,2)} MiB`} emphasis/><Readout label="KV por token, promedio" value={`${num(kv/T,0)} bytes`}/><Readout label="Estado SSM y convolución" value={`${num(state/2**20,2)} MiB`}/><Readout label="Claves exploradas por token" value={num(full*T+local*Math.min(T,512),0)}/><Readout label="Elementos SSM actualizados" value={num(ssm*1536*16,0)}/><Readout label="Referencia: pérdida de lenguaje" value={num(observed.lm_val_loss,3)}/><Readout label="Referencia: aciertos con 4 pares" value={`${num(100*observed.recall[0].accuracy,1)} %`}/><Readout label="Referencia: aciertos con 8 pares" value={`${num(100*observed.recall[1].accuracy,1)} %`}/></>}><div style={{display:'grid',gridTemplateColumns:'repeat(6,1fr)',gap:4,padding:12}}>{stack.map((v,i)=><button key={i} type="button" onClick={()=>{setSelected(i);setKind(v);}} aria-label={`Capa ${i+1}: ${labels[v]}`} aria-pressed={i===selected} style={{padding:'8px 1px',border:`1px solid ${i===selected?'var(--viz-1)':'var(--line-strong)'}`,borderRadius:5,background:i===selected?'var(--accent-soft)':'transparent',color:'var(--ink)',fontSize:11}}>{i+1}<br/>{v==='full'?'A':v==='local'?'L':v==='ssm'?'S':'M'}</button>)}</div></Widget>;
+}
+
+
+

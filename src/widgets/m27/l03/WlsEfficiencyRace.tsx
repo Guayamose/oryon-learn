@@ -14,7 +14,7 @@ export default function WlsEfficiencyRace() {
   const [seed,setSeed]=useState(1);
   const result=useMemo(()=>simulateWLS({n:Number(n),gamma,assumed,repetitions:REPEATS,seed:270300+seed,rng}),[n,gamma,assumed,seed]);
   const targets=useMemo(()=>[quadraticTarget(0),quadraticTarget(gamma),quadraticTarget(assumed)],[gamma,assumed]);
-  const series=result.rows.map((row: {points: [number,number][]},i: number)=>({name:labels[i],points:row.points,color:colors[i]}));
+  const series=result.rows.map((row,i)=>({name:labels[i],points:row.points.map(([x,y]): [number,number]=>[x,y]),color:colors[i]}));
   return <Widget layout="bottom" hint="Compara el estimador con pesos correctos, pesos supuestos y pesos estimados sobre las mismas muestras."
     onReset={()=>{setN('80');setGamma(1.5);setAssumed(-1.5);setSeed(1);}}
     controls={<>
@@ -29,7 +29,7 @@ export default function WlsEfficiencyRace() {
       <Readout label="Ajustes FGLS truncados" value={`${result.clipped} de ${REPEATS}`} />
     </>}>
     <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Se simulan {REPEATS} muestras emparejadas: X uniforme en [−1,1], Y=1+X+u y u=exp(γX/2)ε, con ε normal independiente. La pendiente poblacional verdadera es 1. Las curvas unen los centros de los intervalos del histograma y usan la misma escala.</p>
-    <LineChart series={series} x={{label:'Pendiente estimada',domain:result.limits}} y={{label:'Densidad empírica'}} marker={1} height={230} hover={false} endDots={false} />
+    <LineChart series={series} x={{label:'Pendiente estimada',domain:[result.limits[0],result.limits[1]]}} y={{label:'Densidad empírica'}} marker={1} height={230} hover={false} endDots={false} />
     <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Estimaciones fuera del intervalo dibujado [−0,5; 2,5], en el orden de la leyenda: {result.rows.map((r: {outside:number})=>r.outside).join(', ')}. La densidad conserva el denominador de las {REPEATS} muestras.</p>
     <div style={{display:'grid',gap:'0.7rem'}} aria-label="Resultados de las simulaciones por método">
       {result.rows.map((row: {mean:number;mse:number;classic:number;robust:number},i: number)=><div key={labels[i]} style={{borderLeft:`3px solid ${colors[i]}`,paddingLeft:'0.65rem',fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>

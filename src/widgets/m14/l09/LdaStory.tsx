@@ -67,7 +67,7 @@ export default function LdaStory() {
   const preset = Math.abs(la + 1.2) < 0.05 ? 'small' : Math.abs(la) < 0.05 ? 'one' : Math.abs(la - 1.1) < 0.05 ? 'big' : '';
 
   return (
-    <Widget
+    <Widget layout="bottom"
       onReset={() => {
         setLa(-0.7);
         setLb(-0.5);
@@ -154,7 +154,7 @@ export default function LdaStory() {
                   {tp.map((p, v) => (
                     <g key={v}>
                       <rect x={52 + v * cellW} y={4 + k * 24} width={cellW - 2} height={20} rx={2} fill="var(--surface-3)" />
-                      <rect x={52 + v * cellW} y={4 + k * 24} width={cellW - 2} height={20} rx={2} fill={TOPIC_COL[k]} opacity={Math.min(1, 0.12 + 0.88 * (p / Math.max(mx, 0.25)))} />
+                      <rect x={52 + v * cellW} y={4 + k * 24} width={cellW - 2} height={20} rx={2} fill={TOPIC_COL[k]} opacity={r2(Math.min(1, 0.12 + 0.88 * (p / Math.max(mx, 0.25))))} />
                       {p >= 0.1 && (
                         <text x={r2(52 + v * cellW + (cellW - 2) / 2)} y={18 + k * 24} textAnchor="middle" fontSize={8.5} style={{ fill: 'var(--ink-inverse)', fontFamily: 'var(--font-sans)', fontWeight: 650 }}>
                           {Math.round(p * 100)}

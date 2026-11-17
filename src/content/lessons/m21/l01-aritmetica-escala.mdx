@@ -1,0 +1,379 @@
+---
+lesson: m21-l01
+status: completa
+---
+
+import Budget from '@/widgets/m21/l01/Budget';
+import Memory from '@/widgets/m21/l01/Memory';
+import TraceEvidence from '@/widgets/m21/l01/TraceEvidence';
+import TraceClassifier from '@/widgets/m21/l01/TraceClassifier';
+
+## Antes de entrenar, haz las cuentas
+
+Si duplicas el número de aceleradores, el tiempo ideal se reduce a la mitad solo si la eficiencia se mantiene. Esa condición no es gratis: la comunicación, la alimentación de datos y las operaciones que no son productos matriciales también ocupan tiempo. Una estimación útil hace explícitos el trabajo, el pico elegido y la eficiencia supuesta. Además, que el trabajo quepa en el presupuesto de tiempo no significa que el estado del entrenamiento quepa en memoria.
+
+<Figure title="Trabajo y presupuesto ideal" interactive caption="El cálculo usa 6ND, 989 TFLOP/s densos por GPU y MFU constante. Modifica GPUs y MFU. Las barras son únicamente los estados por parámetro, sin activaciones ni temporales; GB es decimal.">
+  <Budget client:visible />
+</Figure>
+
+Con $N=7\times10^9$ parámetros y $D=2\times10^{12}$ tokens, la regla de esta lección da $8.4\times10^{22}$ FLOPs. A 1024 GPUs de 989 TFLOP/s densos y MFU supuesta de 40 %, el tiempo ideal es aproximadamente 2.40 días. No es una previsión de ejecución real: excluye fallos, evaluación, guardado y cambios de eficiencia. El coste de cómputo, si cada GPU cuesta $p$ por hora, sería $24p$ por el número de GPU-días; no incluye almacenamiento, red ni otros cargos.
+
+## Del producto matricial a 6ND
+
+Cuenta una multiplicación y una suma como dos FLOPs. Para $\mat{Y}=\mat{X}\mat{W}$ con $\mat{X}\in\R^{B\times d_{\text{in}}}$ y $\mat{W}\in\R^{d_{\text{in}}\times d_{\text{out}}}$, el forward cuesta aproximadamente $2Bd_{\text{in}}d_{\text{out}}$. El backward calcula $\partial L/\partial\mat{X}=(\partial L/\partial\mat{Y})\mat{W}\T$ y $\partial L/\partial\mat{W}=\mat{X}\T(\partial L/\partial\mat{Y})$. Cada producto cuesta aproximadamente lo mismo que el forward, así que los tres suman $6B$ FLOPs por peso de esa matriz. El conteo exacto depende de sumas, sesgos, uso del peso y si se calculan ambos gradientes.
+
+La <Concept id="m21.training-flops-6nd">regla 6ND</Concept> extiende ese razonamiento a $N$ pesos densos activos por token y $D$ tokens procesados. Es una aproximación, no una identidad para cualquier arquitectura. Las búsquedas de embeddings no cuestan una multiplicación por cada peso, un embedding de salida puede estar atado y aun así usarse en una proyección, y los productos $QK\T$ y $PV$ dependen de la longitud de contexto. Ignora además normalizaciones, softmax, optimizador y recomputación. En un modelo disperso, el número total de parámetros no coincide con los activos por token.
+
+Para atención densa completa con $L$ capas, $a$ cabezas, dimensión por cabeza $q$ y longitud $T$, los dos productos de atención aportan aproximadamente $4LaqT$ FLOPs por token en forward y $12LaqT$ en forward más backward, bajo las mismas hipótesis de productos densos. Atención causal eficiente puede evitar parte del triángulo superior; una implementación que calcula la matriz completa puede no hacerlo. La expresión y el alcance utilizados en PaLM están en su [apéndice B](https://arxiv.org/html/2204.02311).
+
+La [tabla D.1 de GPT-3](https://arxiv.org/html/2005.14165) da 174.6 mil millones de parámetros, 300 mil millones de tokens y $3.14\times10^{23}$ FLOPs para su modelo mayor. Al aplicar $6ND$ a esos números se obtiene $3.1428\times10^{23}$: coincide con el redondeo de la tabla porque el propio cálculo publicado usa esa aproximación sin atención. No es un conteo medido por profiler.
+
+```python run title="Presupuesto y contraste con GPT-3"
+def budget(n, tokens, gpus, peak_flops, mfu):
+    work = 6*n*tokens
+    seconds = work/(gpus*peak_flops*mfu)
+    return work, seconds/86400
+
+print('Ejemplo:', budget(7e9, 2e12, 1024, 989e12, 0.4))
+print('GPT-3, 6ND:', 6*174.6e9*300e9)
+print('Memoria AdamW, GB decimales:', 16*7e9/1e9)
+```
+
+Para entender qué oculta $N$, cuenta ahora una arquitectura concreta: decoder con anchura $d$, $L$ bloques, MLP de ancho $4d$, proyecciones Q, K, V y salida de tamaño $d\times d$, LayerNorm afín antes de cada subcapa, sesgos en las proyecciones, embeddings de token y posición aprendidos y cabeza de salida atada al embedding. Por bloque hay $12d^2$ pesos de matrices y $13d$ sesgos y parámetros de normalización. El código suma los embeddings y la normalización final sin duplicar el peso atado. El coste de la cabeza de salida sí se cuenta, porque usar un peso compartido sigue requiriendo la matmul.
+
+En FLOPs aproximamos los productos densos completos, contando dos FLOPs por multiplicación-suma y ambas derivadas en backward. La atención causal puede ahorrar el triángulo superior con un kernel que lo omita; aquí el contador calcula la matriz completa y omite operaciones elemento a elemento, máscara, embeddings de entrada y optimizador. La fórmula de activaciones corresponde al modelo de Korthikanti de más abajo, que no necesariamente coincide con cada detalle de este bloque.
+
+```python run title="Contador de un decoder concreto"
+import numpy as np
+def decoder_budget(vocab, context, width, layers, batch=1, heads=4):
+    d, T, L = width, context, layers
+    if min(vocab,T,d,L,batch,heads) <= 0 or d % heads:
+        raise ValueError('dimensiones positivas y anchura divisible por cabezas')
+    parameters = vocab*d + T*d + L*(12*d*d+13*d) + 2*d
+    # Por token: matrices del bloque, dos productos de atención y cabeza atada.
+    forward = L*(24*d*d + 4*T*d) + 2*d*vocab
+    backward = 2*forward
+    states = {'peso_16': 2*parameters, 'grad_16': 2*parameters,
+              'maestro_32': 4*parameters, 'momentos_32': 8*parameters}
+    activations = T*batch*L*(34*d + 5*heads*T)
+    return parameters, forward, backward, states, activations
+
+params, fw, bw, state, act = decoder_budget(100, 16, 32, 2)
+print('parámetros:',params,'FLOPs forward/token:',fw,'backward/token:',bw)
+print('estados, bytes:',state)
+print('activaciones del modelo citado, bytes:',act)
+print('aproximación 6N/token:',6*params,'frente a cuenta:',fw+bw)
+assert sum(state.values()) == 16*params
+shapes = [(100,32),(16,32)] + 2*[(32,96),(96,),(32,32),(32,),
+          (32,128),(128,),(128,32),(32,), (32,),(32,),(32,),(32,)] + [(32,),(32,)]
+assert sum(np.prod(s) for s in shapes) == params
+print('contraste contando formas: correcto')
+```
+
+El resultado difiere de $6N$: el peso de entrada atado se cuenta una sola vez en $N$, pero la cabeza lo usa para todos los tokens; los embeddings de posición no son matmuls, mientras que los productos $QK\T$ y $PV$ no contienen pesos aprendidos. Esta comparación solo es significativa tras declarar qué incluye cada numerador.
+
+## Pico, roofline y utilización
+
+Una GPU contiene multiprocesadores que ejecutan muchos hilos y unidades especializadas para productos matriciales. La <Ref to="m09.gpu-memory-hierarchy">jerarquía de memoria</Ref> separa registros y memoria compartida cercanos al cómputo de memoria externa. GDDR y HBM son tecnologías de memoria diferentes; capacidad y ancho de banda son cifras distintas. Por ejemplo, la [ficha de la RTX 4060 de escritorio](https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4060-4060ti/) indica 8 GB GDDR6, mientras que la [H100 SXM](https://www.nvidia.com/en-us/data-center/h100/) indica 80 GB y 3.35 TB/s. Son productos y condiciones distintos, no tiempos de un programa concreto.
+
+El <Ref to="m09.roofline-model">modelo roofline</Ref> acota el rendimiento por $\min(P, I\beta)$, donde $P$ es el pico de cálculo aplicable, $\beta$ el ancho de banda y $I$ los FLOPs por byte transferido. Una matmul grande puede reutilizar datos en memoria cercana y alcanzar intensidad alta; una normalización o una operación elemento a elemento tiene poco cálculo por dato y suele beneficiarse de reducir tráfico. El techo es una cota ideal, no un diagnóstico suficiente: tamaños pequeños, lanzamientos, ocupación y dependencias pueden reducir el rendimiento.
+
+La <Concept id="m21.model-flops-utilization">utilización de FLOPs del modelo</Concept> (MFU) divide el rendimiento útil de modelo, tokens por segundo multiplicados por FLOPs necesarios por token, entre la suma de picos de las GPUs. MFU excluye FLOPs adicionales por recomputación. La utilización de hardware (HFU) intenta contar también el trabajo efectivamente ejecutado, incluida la recomputación; puede subir porque se hizo trabajo extra, incluso si los tokens por segundo no mejoraron. Hay que comparar la misma precisión, definición del modelo y convención de FLOPs. La tabla 3 de [PaLM](https://arxiv.org/html/2204.02311) informa para su modelo de 540B una MFU de 46.2 % con atención y una HFU de 57.8 %, bajo sus convenciones.
+
+El pico BF16 de H100 SXM listado por NVIDIA es 1979 TFLOP/s **con dispersidad**; el [documento de arquitectura de H100](https://resources.nvidia.com/en-us-hopper-architecture) da 989.4 TFLOP/s densos, redondeados a 989 en el ejemplo. No compares trabajo denso con el pico disperso. La tasa de FLOP/s mide velocidad; FLOPs mide cantidad de trabajo. Una matmul aislada medida también puede servir de referencia práctica, pero no es necesariamente el pico teórico ni es comparable sin anotar forma, dtype y condiciones.
+
+## Los bytes que permanecen y los que crecen con el lote
+
+La <Concept id="m21.training-memory-anatomy">anatomía de memoria de entrenamiento</Concept> depende de la receta. En una implementación concreta de precisión mixta con pesos y gradientes de 16 bits, copia maestra de 32 bits y dos momentos de AdamW de 32 bits, cada parámetro ocupa $2+2+4+4+4=16$ bytes. Para 7 mil millones son 112 GB decimales: 14 de pesos, 14 de gradientes, 28 de maestros y 56 de momentos. No incluye activaciones, buffers ni fragmentación, y otras implementaciones pueden almacenar gradientes en FP32, prescindir de una copia maestra o fragmentar estados.
+
+La <Concept id="m21.transformer-activation-memory">memoria de activaciones</Concept> guarda lo que necesita backward y depende de secuencia, micro-lote, arquitectura y kernel. En el modelo de [Korthikanti et al.](https://arxiv.org/html/2205.05198), para su bloque transformer, sin paralelismo y con las precisiones y operaciones asumidas por los autores, la estimación por capa es
+
+$$
+sbh\left(34+5\frac{as}{h}\right)\quad\text{bytes},
+$$
+
+donde $s$ es longitud, $b$ micro-lote, $h$ anchura y $a$ número de cabezas. El término cuadrático proviene de guardar intermediarios de atención. La tabla 2 del artículo da $34sbh$ para recomputación selectiva y $2sbh$ para recomputación completa por capa. Estos coeficientes no son una ley universal para cada variante, FlashAttention o versión de PyTorch: un kernel fusionado cambia qué intermediarios materializa, así que mide su memoria real. El total de la figura multiplica por $L$ y omite embeddings, pérdida, buffers y paralelismo.
+
+<Figure title="Activaciones frente a estados" interactive caption="Explora el modelo de la tabla 2, con h = 12288, a = 96 y L = 96. La recomputación selectiva usa la fórmula publicada. Flash idealizado solo elimina el término cuadrático manteniendo el resto por hipótesis; no predice el pico de una implementación concreta.">
+  <Memory client:visible />
+</Figure>
+
+```python run title="Activaciones y estados"
+def activation_memory(s, b, h, a, layers, selective=False, full=False):
+    if full:
+        return 2*s*b*h*layers
+    return s*b*h*layers*(34 if selective else 34+5*a*s/h)
+
+print('Término de atención GPT-3:', 5*96*2048/12288)
+print('Activaciones, GB, 96 capas:', activation_memory(2048,1,12288,96,96)/1e9)
+print('Recomputación selectiva, GB:', activation_memory(2048,1,12288,96,96,selective=True)/1e9)
+```
+
+## Diagnosticar antes de elegir una técnica
+
+La <Concept id="m21.scaling-bottleneck-taxonomy">taxonomía de cuellos de botella</Concept> distingue cinco límites. Cómputo: productos grandes ocupan la mayor parte del paso y el rendimiento se aproxima al techo aplicable. Ancho de banda: operaciones de baja intensidad leen y escriben muchos bytes; fusionar puede reducir tráfico. Capacidad: falla una reserva o el pico asignado excede memoria; fragmentación y temporales también importan. Comunicación: colectivas o transferencias quedan en el camino crítico; hay que inspeccionar solapamiento y topología. Sobrecarga: huecos entre kernels y trabajo de CPU o de entrada pueden dejar la GPU ociosa.
+
+Una traza muestra correlación temporal, no explica por sí sola toda la causa. Compara eventos de CPU y GPU, sincronizaciones, copias, nombres de kernels y memoria; usa contadores de hardware si necesitas distinguir ancho de banda de baja ocupación. Acumulación y recomputación atacan capacidad con compromisos de tiempo; kernels fusionados atacan tráfico y lanzamientos; paralelismo reparte memoria y cómputo a cambio de comunicación; serving y compresión cambian el presupuesto en inferencia. El <Ref to="m00-l17">profiler</Ref> da el procedimiento de captura.
+
+Las siguientes tres trazas proceden de un paso real de entrenamiento de una capa lineal sintética con SGD, capturado en RTX 3060 y PyTorch 2.11.0+cu128 bajo carga compartida. En A la capa es de 1024 por 1024; en B y C es de 128 por 128. B intercala 25 operaciones seno en el forward y C añade una espera artificial de 25 ms antes del entrenamiento. Las marcas de CPU corresponden a regiones explícitas; la pista GPU incluye eventos individuales y distingue los nombres que contienen `gemm`. La figura conserva los tiempos relativos y ensancha a un píxel los eventos demasiado breves para verse. Son ejemplos didácticos, no perfiles del GPT ni pruebas de saturación de hardware.
+
+<Figure title="Diagnostica tres trazas" interactive caption="Elige una primera hipótesis para cada cronología. La respuesta explica qué se observó y qué necesitarías medir para atribuir una causa. En C la espera de entrada se introdujo deliberadamente.">
+  <TraceClassifier client:visible />
+</Figure>
+
+La celda siguiente reproduce la captura con las mismas tres cargas y guarda archivos de traza en el directorio actual. Los tiempos, huecos y nombres de kernel variarán con la versión, dispositivo y carga. Exportar una traza permite estudiar el orden y la concurrencia, pero la anotación de CPU de un paso puede acabar antes de los kernels asíncronos que lanzó; por eso se muestran por separado.
+
+```python run runtime=local title="Capturar tres pasos de entrenamiento"
+import time, torch
+from torch.profiler import profile, ProfilerActivity, record_function
+assert torch.cuda.is_available(), 'se necesita CUDA'
+torch.manual_seed(21)
+for kind in ('matmul','kernels','entrada'):
+    n = 1024 if kind == 'matmul' else 128
+    model = torch.nn.Linear(n,n,device='cuda')
+    opt = torch.optim.SGD(model.parameters(),lr=1e-4)
+    x = torch.randn(n,n,device='cuda')
+    def step():
+        if kind == 'entrada':
+            with record_function('espera_de_datos_del_ejemplo'):
+                time.sleep(.025)  # demora didáctica, no una medición de disco
+        opt.zero_grad(set_to_none=True)
+        with record_function('entrenamiento'):
+            y = model(x)
+            if kind == 'kernels':
+                for _ in range(25): y = torch.sin(y)
+            y.square().mean().backward()
+            opt.step()
+    step(); torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA]) as prof:
+        step(); torch.cuda.synchronize()
+    prof.export_chrome_trace(f'traza-{kind}.json')
+    events = [e for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA
+              and not e.is_user_annotation]
+    print(kind,'eventos GPU:',len(events),'suma de duraciones µs:',
+          round(sum(e.time_range.elapsed_us() for e in events),1))
+```
+
+La figura usa cinco pares de eventos reales de una [traza publicada por HolisticTraceAnalysis](https://github.com/facebookresearch/HolisticTraceAnalysis/blob/eb0b6d6ee288641abe06174216db920909a196b3/tests/data/mixed_files/rank-0.json.gz), no de la GPU local. El archivo declara backend NCCL, rango 0 y 64 rangos; cada operación CPU `nccl:all_reduce` y kernel GPU `ncclKernel_AllReduce_TREE_LL_Sum_float` se empareja por su identificador externo. En el formato de eventos de traza, `ts` y `dur` se expresan en microsegundos; se resta el inicio CPU para dibujar intervalos relativos. Las barras tienen una anchura visible mínima de 2 píxeles, así que las lecturas dan las duraciones exactas.
+
+<Figure title="Un all-reduce observado en una traza publicada" interactive caption="Cambia entre cinco pares de eventos con identificador compartido. Compara duración y desfase entre inicio CPU e inicio GPU. La traza es de rango 0 y no identifica por sí sola la causa de cada demora ni la topología de la ejecución.">
+  <TraceEvidence client:visible />
+</Figure>
+
+En el quinto par, el evento CPU dura 94 µs; el kernel empieza 2844 µs después del inicio CPU y dura 12424 µs. Al examinar esa ventana no hay otro evento de categoría `Kernel` del dispositivo 0 que se solape, pero eso no demuestra por sí solo que la red sea el cuello de botella: faltan los otros rangos, dependencias y contadores. En el cuarto par el kernel empieza antes de que termine el evento CPU. Son hechos distintos de una misma traza, no una regla sobre toda colectiva.
+
+Este control local perfila dos patrones aislados, no el GPT de la lección previa: una matmul y una cadena de operaciones elementales. La salida enumera operaciones observadas y su tiempo de dispositivo en esa ejecución. Los eventos anidados pueden atribuir el mismo trabajo a varios nombres, así que no sumes esa columna como si fueran intervalos disjuntos. No presupone que la operación más lenta sea siempre el cuello de botella del entrenamiento completo. Para investigar comunicación hace falta una ejecución distribuida y una traza de sus colectivas.
+
+```python run runtime=local title="Perfil de dos patrones en CUDA"
+import torch
+from torch.profiler import profile, record_function, ProfilerActivity
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+print('GPU:', torch.cuda.get_device_name(), 'PyTorch:', torch.__version__)
+torch.manual_seed(4)
+x = torch.randn(512,1024,device='cuda',dtype=torch.float32)
+w = torch.randn(1024,1024,device='cuda',dtype=torch.float32)
+for _ in range(3):
+    warm = x @ w
+torch.cuda.synchronize()
+with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA],record_shapes=True) as prof:
+    with record_function('matmul_grande'):
+        y = x @ w
+    with record_function('elementales_encadenadas'):
+        z = x
+        for _ in range(20):
+            z = torch.sin(z)
+    torch.cuda.synchronize()
+for event in sorted(prof.key_averages(),key=lambda e:e.device_time_total,reverse=True)[:8]:
+    print(event.key, 'llamadas:', event.count, 'tiempo dispositivo total µs:', round(event.device_time_total,1))
+```
+
+Ahora perfila un paso del GPT PyTorch pequeño generado en la lección 12. Guarda su celda «GPT PyTorch y cargadores» en `gpt_pytorch.py` y genera `gpt-pytorch-small.pt` con la celda de paridad; también puedes indicar sus rutas con variables de entorno. El lote es una secuencia de IDs construida para medir formas y no mide aprendizaje de lenguaje. La cuenta $6N$ incluye aquí todos los parámetros, incluso embeddings y posiciones, de modo que es una aproximación especialmente imperfecta para este modelo pequeño. `FlopCounterMode` cuenta las operaciones para las que tiene fórmulas, no necesariamente todo el trabajo de kernels ni tráfico: compara ambas cifras, no esperes identidad. El perfil es de una GPU y no contiene colectivas NCCL.
+
+```python run runtime=local title="Paso real del GPT: tiempo y perfil"
+import os, time
+from pathlib import Path
+import torch
+from torch.profiler import profile, ProfilerActivity, record_function
+from torch.utils.flop_counter import FlopCounterMode
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+scope = {}
+torch.backends.cuda.matmul.allow_tf32 = False
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'), scope)
+path = Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt'))
+model, chars = scope['load_checkpoint'](path, map_location='cpu')
+model = model.float().cuda().train()
+opt = torch.optim.AdamW(model.parameters(),lr=1e-4)
+batch, length = 4, min(32,model.config['context'])
+gen = torch.Generator(device='cuda').manual_seed(13)
+x = torch.randint(len(chars),(batch,length),generator=gen,device='cuda')
+y = torch.randint(len(chars),(batch,length),generator=gen,device='cuda')
+N = sum(p.numel() for p in model.parameters())
+def step():
+    opt.zero_grad(set_to_none=True)
+    _,loss,_ = model(x,y)
+    loss.backward()
+    opt.step()
+    return loss
+for _ in range(2): step()
+torch.cuda.synchronize()
+torch.cuda.reset_peak_memory_stats()
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+start.record()
+for _ in range(5): step()
+end.record(); end.synchronize()
+elapsed = start.elapsed_time(end)/1000
+rate = 5*batch*length/elapsed
+print('GPU:',torch.cuda.get_device_name(),'PyTorch:',torch.__version__,
+      'TF32 permitido:',torch.backends.cuda.matmul.allow_tf32)
+print('parámetros:',N,'tokens/s:',round(rate,1),'estimación 6N en TFLOP/s:',6*N*rate/1e12,
+      'pico asignado MiB:',round(torch.cuda.max_memory_allocated()/2**20,2))
+opt.zero_grad(set_to_none=True)
+with FlopCounterMode(display=False) as counter:
+    _,loss,_ = model(x,y)
+    loss.backward()
+print('FLOPs registrados forward+backward:',counter.get_total_flops(),
+      'aproximación 6N por lote:',6*N*batch*length)
+with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA],record_shapes=True) as prof:
+    with record_function('paso_gpt'):
+        step()
+    torch.cuda.synchronize()
+for event in sorted(prof.key_averages(),key=lambda e:e.device_time_total,reverse=True)[:12]:
+    print(event.key,'llamadas:',event.count,'tiempo dispositivo µs:',round(event.device_time_total,1))
+gpu = [e for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA
+       and not e.is_user_annotation]
+total = sum(e.time_range.elapsed_us() for e in gpu)
+matmul = sum(e.time_range.elapsed_us() for e in gpu if 'gemm' in e.name.lower())
+print('suma de duraciones de eventos GPU µs:',round(total,1),
+      'fracción fuera de nombres GEMM:',round(1-matmul/total,3) if total else 'sin eventos')
+```
+
+La fracción impresa clasifica por nombre de kernel que contiene «gemm»: puede dejar fuera otras implementaciones matriciales e incluye copias entre los demás eventos. Suma duraciones de eventos de GPU, no tiempo de reloj; si los eventos se solapan esa suma cuenta ambos intervalos. Sirve para orientar la inspección de esta traza, no como una descomposición exacta del tiempo del paso ni como demostración de un cuello de botella.
+
+Para obtener MFU, divide la tasa útil estimada por el pico pertinente de la GPU y el tipo de operación, expresado en las mismas unidades. Anota si se permite TF32 o se usa autocast, la ocupación de otras tareas y el método de conteo. La siguiente medición añade una referencia experimental: una matmul cuadrada FP32 con TF32 desactivado. Su tasa es un rendimiento observado para esa forma, no el pico teórico del dispositivo; el cociente frente a ella es un indicador relativo, no la MFU formal. La matmul y el paso GPT son secuenciales, de modo que una carga compartida cambiante puede afectarles de forma diferente.
+
+```python run runtime=local title="Referencia experimental de matmul FP32"
+import time, torch
+assert torch.cuda.is_available(), 'se necesita CUDA'
+torch.backends.cuda.matmul.allow_tf32 = False
+torch.manual_seed(13)
+a = torch.randn(2048,2048,device='cuda',dtype=torch.float32)
+b = torch.randn_like(a)
+for _ in range(3): c = a @ b
+torch.cuda.synchronize()
+start = torch.cuda.Event(enable_timing=True)
+end = torch.cuda.Event(enable_timing=True)
+start.record()
+for _ in range(10): c = a @ b
+end.record(); end.synchronize()
+ms = start.elapsed_time(end)/10
+reference = 2*2048**3/(ms/1000)/1e12
+print('GPU:',torch.cuda.get_device_name(),'TF32 permitido:',torch.backends.cuda.matmul.allow_tf32)
+print('matmul 2048 FP32, ms:',round(ms,3),'TFLOP/s observados:',round(reference,3))
+print('Compara con el 6N TFLOP/s de la celda anterior, bajo las mismas condiciones.')
+```
+
+Con un solo intervalo corto y GPU compartida no hay base para inferir un valor estable ni comparar hardware. La tasa del GPT anterior incluye el optimizador y usa $6N$ como estimación; este producto aislado solo mide una forma. Una referencia más sólida repite ambos intervalos bajo carga controlada y usa el pico denso publicado correspondiente a la precisión del paso para calcular MFU.
+
+En una ejecución en RTX 3060, PyTorch 2.11.0+cu128 y TF32 desactivado, una versión anterior del paso, cronometrada con reloj de CPU y sincronización, produjo aproximadamente 0.0080 TFLOP/s estimados con $6N$ y la matmul aislada alcanzó 4.48 TFLOP/s con eventos CUDA. Su cociente es aproximadamente 0.18 %, bajo carga compartida y para estas formas; no es una MFU frente al pico nominal ni caracteriza un modelo grande. El contador registró 85 688 320 FLOPs para forward y backward frente a 81 297 408 por $6N$ en ese lote, lo que ayuda a cuantificar el error de la aproximación en este ejemplo. Las celdas actuales usan eventos CUDA en ambos intervalos y producirán sus propios valores.
+
+El siguiente control mide el pico asignado durante forward y backward del mismo GPT usando SDPA math y Flash forzados por separado. Usa autocast BF16 y desactiva dropout para comparar gradientes; no incluye el optimizador ni mide tráfico. Si el binario o la forma no admiten Flash, muestra la excepción y deja esa comparación pendiente. El resultado incluye activaciones de todo el modelo y temporales, por lo que no equivale al término aislado de la fórmula de Korthikanti. El checkpoint y el archivo de código son los mismos indicados arriba.
+
+```python run runtime=local title="Pico del GPT con dos backends de atención"
+import os
+from pathlib import Path
+import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+scope = {}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'), scope)
+model, chars = scope['load_checkpoint'](Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt')))
+model = model.float().cuda().eval()  # dropout apagado; las derivadas siguen activas
+torch.manual_seed(13)
+x = torch.randint(len(chars),(4,min(32,model.config['context'])),device='cuda')
+baseline = None
+for backend in (SDPBackend.MATH,SDPBackend.FLASH_ATTENTION):
+    model.zero_grad(set_to_none=True)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    try:
+        with sdpa_kernel(backend), torch.autocast('cuda',dtype=torch.bfloat16):
+            logits,loss,_ = model(x,x)
+            loss.backward()
+        torch.cuda.synchronize()
+        peak = torch.cuda.max_memory_allocated()-before
+        grads = [p.grad.detach().float().cpu().clone() for p in model.parameters() if p.grad is not None]
+        out = logits.detach().float().cpu()
+        print(backend, 'pico adicional MiB:',round(peak/2**20,3),'pérdida:',float(loss))
+        if baseline is None:
+            baseline = (out,grads)
+        else:
+            err_out=float((out-baseline[0]).abs().max())
+            err_grad=max(float((a-b).abs().max()) for a,b in zip(grads,baseline[1]))
+            print('error máximo logits:',err_out,'gradientes:',err_grad)
+            assert err_out < .05 and err_grad < .05, 'diferencia superior a la tolerancia de este control BF16'
+    except RuntimeError as exc:
+        print(backend,'no disponible:',str(exc).splitlines()[0])
+```
+
+En una ejecución WSL con el GPT pequeño y BF16, math registró 1.252 MiB de pico adicional y Flash 1.174 MiB; el máximo error absoluto fue 0.015625 en logits y 0.0078125 en gradientes. La aserción usa 0.05 como tolerancia absoluta para este control concreto, no como garantía general. Las cifras son de RTX 3060 y un lote pequeño, no se extrapolan a modelos grandes; en el binario Windows disponible Flash no estaba compilado y el control informó esa ausencia.
+
+<Warning>Sincroniza antes y después de medir GPU y descarta iteraciones de calentamiento. Una tasa de matmul aislada no incluye todas las operaciones del paso. No interpretes memoria reservada por el asignador como memoria viva sin consultar ambas métricas.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="dias" question="Con 7 mil millones de parámetros, 2 billones de tokens, 1024 GPUs de 989 TFLOP/s densos y MFU 40 %, ¿cuántos días estima 6ND?" answer={2.3999892919334904} rtol={0.001} hints={["Divide el trabajo por la tasa efectiva agregada y convierte segundos en días."]} solution="6ND = 8.4e22 FLOPs; al dividir por 1024 × 989e12 × 0.4 y por 86400 se obtienen aproximadamente 2.40 días." />
+
+<NumericExercise id="memoria" question="Con 16 bytes por parámetro, ¿cuántos GB decimales requieren los estados de un modelo de 7 mil millones de parámetros?" answer={112} hints={["Un GB decimal equivale a 10^9 bytes."]} solution="16 × 7e9 = 112e9 bytes, es decir, 112 GB decimales." />
+
+<ProofExercise id="seis" statement="Los dos productos matriciales del backward cuestan aproximadamente el doble del forward de Y = XW." setup="X tiene forma B por d de entrada y W tiene d de entrada por d de salida. Cada multiplicación-suma cuenta como dos FLOPs." steps={[
+  {prompt:"¿Cuánto cuesta el forward?",options:["Aproximadamente 2B por el número de entradas de W", "Una operación por matriz", "Solo depende de B"],answer:0,optionNotes:["Cada salida acumula sobre la dimensión de entrada.","Hay una reducción por cada elemento de salida.","Las dos dimensiones de W también cuentan."]},
+  {prompt:"¿Qué productos calcula backward?",options:["Gradiente de salida por W transpuesta y X transpuesta por gradiente de salida", "Solo el gradiente de W", "Solo una suma"],answer:0,optionNotes:["Ambos son productos con el mismo número de multiplicaciones dominantes.","También se requiere el gradiente de entrada cuando se propaga a capas anteriores.","La regla de la cadena necesita productos matriciales."]},
+  {prompt:"¿Qué resulta para forward más backward?",options:["Aproximadamente 6B por peso", "2B por peso", "4B por peso"],answer:0,optionNotes:["Son tres productos de coste aproximado 2B por peso.","Eso cuenta solo forward.","Eso cuenta solo backward."]}
+]} conclusion="Al sumar los pesos densos activos y los tokens se obtiene aproximadamente 6ND; las operaciones de atención y otras partidas quedan fuera." />
+
+<Quiz id="sintoma" question="Una traza muestra all-reduce sin solapamiento que retrasa el siguiente paso. ¿Qué límite investigas primero?" options={["Comunicación", "Capacidad de memoria", "Solo la función de activación", "Errores de redondeo"]} answer={0} optionNotes={["La colectiva está en el camino crítico.","Una espera de colectiva no demuestra que falte capacidad.","La activación no explica por sí misma la espera de comunicación.","Una traza temporal no muestra directamente un error numérico."]} explanation="Examina tamaño de mensajes, topología y solapamiento antes de cambiar la arquitectura." />
+
+<Quiz id="sintoma-ocio" question="La GPU queda ociosa entre muchos kernels pequeños y la CPU tarda en lanzar el siguiente. ¿Qué investigar primero?" options={["Sobrecarga de lanzamiento o alimentación", "Capacidad de memoria", "Dispersidad de pesos"]} answer={0} explanation="Correlaciona los huecos con la CPU y la entrada; fusionar operaciones o preparar datos en paralelo puede ayudar si esa es la causa." />
+
+<Quiz id="sintoma-elemental" question="Operaciones elementales largas dominan el paso y los contadores muestran alto tráfico relativo al cómputo. ¿Qué límite investigas?" options={["Ancho de banda de memoria", "Capacidad de memoria", "Comunicación entre nodos"]} answer={0} explanation="El tráfico y la intensidad orientan hacia ancho de banda; compara con contadores y condiciones del dispositivo antes de concluir." />
+
+<Quiz id="sintoma-capacidad" question="Una reserva de activaciones falla por falta de memoria durante el paso. ¿Qué límite investigas?" options={["Capacidad de memoria", "Solo cómputo", "Solo ancho de banda de red"]} answer={0} explanation="Mide memoria viva y reservada, fragmentación y temporales; reducir micro-lote o recomputar son opciones con compromisos distintos." />
+
+<Quiz id="sintoma-computo" question="Las matmuls dominan el paso y alcanzan cerca del 70 % del pico denso aplicable. ¿Qué límite investigas primero?" options={["Cómputo", "Capacidad de memoria", "Lectura de datos desde disco"]} answer={0} explanation="La alta ocupación del techo de cómputo en operaciones dominantes apunta a cómputo, siempre bajo la misma precisión y convención de FLOPs." />
+
+<Quiz id="traza-publicada" question="En el quinto par de la figura publicada aparece un kernel NCCL de 12424 µs sin otro evento Kernel del dispositivo 0 solapado. ¿Qué conclusión está justificada?" options={["Hay una colectiva larga en ese rango; para afirmar que limita el paso hacen falta dependencias y otros rangos", "La red es necesariamente el cuello de botella global", "El kernel demuestra que todas las GPU estuvieron ociosas", "La diferencia de comienzos es exactamente la latencia de red"]} answer={0} optionNotes={["El evento y su intervalo están en la traza; el camino crítico global necesita más evidencia.","La duración no identifica por sí sola la causa ni el efecto global.","La ventana examinada es del dispositivo 0 de un solo rango.","La diferencia entre comienzos incluye más que una posible latencia de red."]} explanation="Un nombre de kernel y una duración orientan la investigación, pero el diagnóstico causal exige contexto y correlación entre rangos." />
+
+<CodeExercise id="activaciones" prompt="Implementa activation_bytes(s, b, h, a, L, mode) sin paralelismo. Los modos 'base', 'selectiva' y 'completa' siguen la tabla citada; 'flash_idealizado' elimina el término cuadrático de base y conserva el lineal por hipótesis. Devuelve bytes para L capas." starter={`def activation_bytes(s, b, h, a, L, mode):
+    pass`} tests={`def test_base():
+    "Sin recomputación incluye el término cuadrático"
+    got = activation_bytes(2048, 1, 12288, 96, 96, 'base')
+    assert got == 275414777856, f"resultado {got}"
+def test_selectiva():
+    "La selectiva conserva el término lineal"
+    assert activation_bytes(2048, 1, 12288, 96, 96, 'selectiva') == 82141249536
+def test_completa():
+    "La recomputación completa guarda dos bytes por elemento de entrada"
+    assert activation_bytes(8, 2, 16, 4, 3, 'completa') == 1536
+def test_flash_idealizado():
+    "Sin término cuadrático en este escenario, no una garantía del kernel"
+    assert activation_bytes(2048, 1, 12288, 96, 96, 'flash_idealizado') == 82141249536
+def test_longitud():
+    "Sin recomputación el término cuadrático crece al duplicar la secuencia"
+    short = activation_bytes(8, 1, 16, 4, 1, 'base')
+    long = activation_bytes(16, 1, 16, 4, 1, 'base')
+    assert long > 2*short
+`} solution={`def activation_bytes(s, b, h, a, L, mode):
+    if mode == 'base':
+        return s*b*L*(34*h + 5*a*s)
+    if mode in ('selectiva', 'flash_idealizado'):
+        return 34*s*b*h*L
+    if mode == 'completa':
+        return 2*s*b*h*L
+    raise ValueError('modo desconocido')`} hints={["Distribuye h en la fórmula para mantener el resultado entero.", "Los coeficientes 34 y 2 para recomputación están en la tabla 2; el escenario Flash solo supone que desaparece el término cuadrático."]} />
+
+<KeyIdea>Separa trabajo útil, velocidad, eficiencia y capacidad. Una cifra de MFU o de memoria solo se interpreta junto con las hipótesis y la implementación que la produjeron.</KeyIdea>

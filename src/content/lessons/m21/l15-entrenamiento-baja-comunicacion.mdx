@@ -1,0 +1,341 @@
+---
+lesson: m21-l15
+status: completa
+---
+
+import Drift from '@/widgets/m21/l15/Drift';
+import Bandwidth from '@/widgets/m21/l15/Bandwidth';
+import Feedback from '@/widgets/m21/l15/Feedback';
+
+## ¿Qué ocurre si la red no sigue el ritmo?
+
+El paralelismo de datos síncrono combina gradientes en cada paso. Cuando las GPU están en centros distintos, esa sincronización frecuente puede ocupar una fracción grande del tiempo. La investigación en comunicación reducida cambia cuándo o qué se transmite. La comparación debe fijar los tokens procesados, el trabajo total y las reglas de contabilidad de bytes: la misma cantidad de pasos locales con más réplicas consume más datos.
+
+<Figure title="Réplicas que se separan" interactive caption="Cuatro cuadráticas con ruido determinista ilustran deriva entre sincronizaciones. Cambia H, heterogeneidad y regla externa; la pérdida mostrada es la media de objetivos locales."><Drift client:visible /></Figure>
+
+## Local SGD
+
+En <Concept id="m21.local-sgd">Local SGD</Concept>, $K$ trabajadores parten del mismo $w_t$, realizan $H$ actualizaciones con sus propios mini-lotes y promedian sus parámetros. Si $H=1$ y todos usan SGD sin momento ni diferencias de escala, el promedio es
+
+$$
+\frac1K\sum_{r=1}^{K}(w-\eta g_r)=w-\eta\frac1K\sum_{r=1}^{K}g_r.
+$$
+
+Para mini-lotes del mismo tamaño y pérdida media, es el mismo paso que SGD sobre su unión de tamaño $Kb$. Si los tamaños difieren hay que ponderar por el número de ejemplos. Esta equivalencia no se extiende automáticamente a AdamW: promediar actualizaciones adaptativas locales no equivale en general a aplicar AdamW al gradiente medio.
+
+Con $H>1$, los gradientes posteriores se evalúan en pesos diferentes y las réplicas pueden alejarse. La heterogeneidad de datos, tasa y número de pasos cambian la deriva; la reducción de comunicación no es gratuita. Los análisis de [Stich](https://arxiv.org/abs/1805.09767) requieren hipótesis concretas sobre la función y el ruido. Un resultado de convergencia en ese marco no garantiza la misma calidad para cualquier transformer o reparto de datos.
+
+Imagina dos centros con textos de dominios distintos. Después del primer paso ambos parten del mismo peso, pero cada uno avanza hacia un objetivo local. En el segundo paso ya calculan gradientes en puntos distintos. Aunque la media de sus gradientes en el primer punto coincidiera con el gradiente del conjunto, eso no obliga a que el promedio de las dos trayectorias coincida con dos pasos del modelo global. Al reducir $H$ se reúnen antes; al aumentarlo pueden trabajar más tiempo sin red y también divergir más.
+
+Una comparación justa debe especificar si los ejemplos se repiten, cuántas muestras procesa cada réplica y si el coste de cómputo agregado incluye todas las GPU. A igualdad de tokens, un método puede gastar menos comunicación y aun así necesitar más operaciones por token; a igualdad de bytes, puede procesar una cantidad distinta de datos. Las dos curvas responden a preguntas diferentes. La pérdida de validación debe medirse en los mismos datos y con el mismo protocolo para cada método.
+
+## DiLoCo y un optimizador externo
+
+<Concept id="m21.diloco">DiLoCo</Concept> mantiene un modelo global $w$ y una réplica por trabajador. Cada réplica ejecuta AdamW local durante $H$ pasos y devuelve el pseudo-gradiente $d_r=w-w_r$. Se promedian esos desplazamientos y se usa un optimizador externo; si se aplica SGD externo con tasa uno y sin momento, el nuevo $w$ es simplemente el promedio de modelos locales. El signo importa: $w-w_r$ apunta en dirección opuesta al desplazamiento local y se resta en el paso externo.
+
+Con una convención habitual de Nesterov, $v_t=\mu v_{t-1}+\bar d_t$ y $w_{t+1}=w_t-\eta_o(\bar d_t+\mu v_t)$. Las convenciones de inicialización y de momento pueden variar entre bibliotecas. Este momento resume desplazamientos de rondas anteriores, no es el mismo estado que los momentos de AdamW internos. Las réplicas reciben los parámetros globales al sincronizar, pero conservan sus estados internos individuales: deben guardarse si se quiere reanudar el mismo algoritmo.
+
+El artículo [DiLoCo](https://arxiv.org/abs/2311.08105) estudia $H=500$ y un optimizador externo Nesterov en sus experimentos. Una comparación concreta del artículo usa ocho trabajadores y contabiliza 500 veces menos comunicaciones que DP por frecuencia, con las condiciones y presupuestos de su tabla. Esa razón de frecuencia no implica automáticamente 500 veces menos bytes si los tipos, metadatos o colectivas cambian. La prueba del GPT de esta lección usa dos réplicas pequeñas y no reproduce esos resultados.
+
+El paso externo introduce sus propios hiperparámetros. Una tasa externa de uno sin momento realiza un promedio, pero una tasa distinta interpola o extrapola el desplazamiento medio; con Nesterov también interviene la historia del momento. Una tasa agresiva puede avanzar más rápido en un problema pequeño y ser inestable en otro. Para aislar su efecto, mantén fijos los datos, los pasos internos y el optimizador local mientras cambias solo la tasa externa. La ablación del laboratorio conserva la misma inicialización y secuencia de lotes para cada combinación.
+
+Guardar únicamente los pesos globales no reproduce una continuación con AdamW local: los momentos de cada trabajador se han formado con datos y trayectorias propias. También hay que guardar el momento externo, el número de ronda y las posiciones de datos. Si un trabajador sale y entra otro, la política de inicialización de esos estados pasa a ser parte del algoritmo; no basta con copiar el peso y afirmar que se reanudó exactamente la misma trayectoria.
+
+<Figure title="Ancho de banda medio" interactive caption="Modelo ideal de bytes enviados por rango con cuatro participantes. DP usa BF16 en cada paso, DiLoCo FP32 cada H y streaming el número de bits elegido; el eje vertical es logarítmico."><Bandwidth client:visible /></Figure>
+
+Para un anillo ideal con $K$ rangos y un tensor de $P$ elementos de $b$ bytes, cada rango envía $2(K-1)Pb/K$ bytes por all-reduce. Divide por el tiempo entre sincronizaciones para obtener ancho de banda medio, no el máximo instantáneo ni el tiempo real de una colectiva. Por ejemplo, con dos rangos, 1 B de parámetros BF16 y dos pasos por segundo, DP envía 14.4 TB decimales por rango en una hora; sincronizar un tensor BF16 cada 500 pasos reduce esa cuenta ideal a 28.8 GB. Aquí se supone una colectiva completa por paso o ronda, sin metadatos ni latencia.
+
+## Transmitir por fragmentos
+
+<Concept id="m21.streaming-diloco">Streaming DiLoCo</Concept> sincroniza fragmentos en momentos escalonados en lugar de esperar a transmitir todo el modelo de una vez. [El artículo](https://arxiv.org/abs/2501.18512) estudia fragmentos secuenciales y rayados, solapamiento y pseudo-gradientes de baja precisión. Si cada fragmento recorre una ronda cada $H$ pasos, fragmentar distribuye el volumen en el tiempo; por sí solo no reduce los bytes totales del tensor. La cuantización puede reducirlos, pero añade escalas, metadatos y error. Solapar exige recursos de red y cómputo disponibles a la vez, y los parámetros usados durante el solapamiento pueden tener diferentes edades.
+
+## Comprimir y recordar
+
+La <Concept id="m21.gradient-compression">compresión de gradientes</Concept> reduce la información transmitida. Top-k conserva las coordenadas de mayor magnitud y necesita enviar también sus índices; signSGD transmite signos bajo una regla de actualización específica; [PowerSGD](https://arxiv.org/abs/1905.13727) aproxima matrices mediante factores de bajo rango. Un tensor pequeño o un formato con índices caros puede no ahorrar bytes frente a un tensor denso. La eficiencia de una suma dispersa y la precisión de acumulación también importan.
+
+<Figure title="Comprimir sin olvidar" interactive caption="Una cuadrática de dos coordenadas comprime a top-1 con y sin residuo. Las trayectorias son un ejemplo determinista, no una garantía general de mejora."><Feedback client:visible /></Figure>
+
+Con realimentación de error, define $u_t=g_t+e_{t-1}$, $q_t=C(u_t)$ y $e_t=u_t-q_t$, con $e_0=0$. Sumando sobre $T$ pasos,
+
+$$
+\sum_{t=1}^{T}q_t=\sum_{t=1}^{T}g_t-e_T.
+$$
+
+La identidad es exacta para cualquier compresor: la información no enviada permanece en el residuo. Si este está acotado, la diferencia media entre las sumas desaparece al crecer $T$. No demuestra por sí sola que cualquier optimización converja: los gradientes dependen de trayectorias distintas, una tasa variable requiere ajustar la contabilidad y el residuo puede no estar acotado. [Karimireddy et al.](https://arxiv.org/abs/1901.09847) demuestran resultados de convergencia bajo sus hipótesis; no es correcto prometer que toda compresión con memoria funcionará para cualquier problema.
+
+Por ejemplo, si una coordenada pequeña queda fuera del top-k durante varios pasos, su residuo se acumula y puede acabar entrando en la selección. Sin memoria, esa contribución se descarta en cada paso. La compensación puede provocar una actualización posterior mayor, de modo que la trayectoria con residuo no es idéntica a la trayectoria densa ni necesariamente más suave. El experimento de la figura deja cambiar la tasa para observar este compromiso en una sola cuadrática.
+
+El presupuesto de comunicación depende de cómo se agrega. En un coordinador lógico, cada trabajador envía su representación comprimida y recibe el resultado global; en un anillo denso se cuentan los fragmentos que cada rango envía en reduce-scatter y all-gather. No se pueden mezclar directamente ambas cifras sin convertirlas a la misma unidad. Los ejemplos imprimen la convención usada y excluyen el protocolo, el intercambio de escalas y las retransmisiones.
+
+## Momento y participantes cambiantes
+
+[DeMo](https://arxiv.org/abs/2411.19870) mantiene momento local, lo transforma por bloques, selecciona coeficientes y comunica una representación dispersa. El momento no transmitido se conserva al sustraer la parte reconstruida: funciona como memoria de error. La transformada discreta del coseno es una de las bases estudiadas; no significa que solo se transmitan necesariamente frecuencias altas, porque se seleccionan coeficientes por magnitud. El coste de índices, proyecciones y `all-gather` sigue contando.
+
+El <Concept id="m21.decentralized-training">entrenamiento descentralizado</Concept> añade heterogeneidad de velocidad, fallos y llegada o salida de participantes. [INTELLECT-1](https://arxiv.org/abs/2412.01152) informa un modelo de 10 B entrenado sobre 1 T de tokens con contribuciones distribuidas y describe grupos dinámicos, comunicación cuantizada y recuperación. Su informe es evidencia para su configuración, no una garantía de calidad o seguridad para participantes arbitrarios. Una implementación real debe definir cómo valida contribuciones, cambia grupos, protege datos y preserva estados al reanudar.
+
+La palabra descentralizado puede describir muchas topologías: varios centros bajo una administración común, participantes independientes o grupos coordinados por un servicio central. Cada una plantea fallos y confianza distintos. Un nodo lento puede retrasar una ronda síncrona; excluirlo reduce espera pero cambia qué datos y qué estados contribuyen. Una actualización asíncrona puede usar pesos antiguos, así que conviene registrar su antigüedad y comparar el mismo presupuesto de tokens al evaluar el efecto.
+
+## Laboratorio: clasificación y bytes
+
+Cuatro trabajadores recorren fragmentos heterogéneos de datos sintéticos, con los mismos 1920 ejemplos por método. La referencia DP y Local SGD usan SGD; DiLoCo usa AdamW interno y Nesterov externo, por lo que sus curvas también reflejan el optimizador. Top-k usa dos coordenadas de seis con índices de 4 bytes y valores de 4 bytes; sign usa un bit por coordenada redondeado a bytes. Se cuenta un coordinador lógico: subida de cada trabajador y difusión densa de la actualización, sin protocolos ni latencia. NumPy usa float64 para el cálculo, mientras los bytes son una hipótesis FP32. Ninguna curva mide una red real.
+
+```python run title="Clasificación y comunicación"
+import numpy as np
+import matplotlib.pyplot as plt
+
+K,D,B,STEPS,H=4,6,8,60,5
+rng=np.random.default_rng(41)
+X=rng.normal(size=(K,128,D)) + np.linspace(-0.7,0.7,K)[:,None,None]
+truth=np.array([1.,-0.8,0.5,-0.3,0.2,-0.4])
+labels=(np.einsum('knd,d->kn',X,truth)>0).astype(float)
+def sigmoid(x): return 1/(1+np.exp(-np.clip(x,-40,40)))
+def gradient(w,rank,t):
+    idx=(np.arange(B)+t*B)%128; x=X[rank,idx]; y=labels[rank,idx]
+    return x.T@(sigmoid(x@w)-y)/B
+def loss(w):
+    z=np.einsum('knd,d->kn',X,w)
+    return float(np.mean(np.logaddexp(0,z)-labels*z))
+def topk(v,k):
+    indices=np.argpartition(np.abs(v),-k)[-k:]; out=np.zeros_like(v);out[indices]=v[indices];return out
+
+def run(mode):
+    w=np.zeros(D); records=[(0,loss(w))]; sent=0; memory=np.zeros((K,D)); inner_m=np.zeros((K,D));inner_v=np.zeros((K,D)); velocity=np.zeros(D); local=np.tile(w,(K,1))
+    for t in range(STEPS):
+        if mode in ('dp','topk','topk-ef','sign'):
+            grads=np.stack([gradient(w,r,t) for r in range(K)])
+            if mode in ('topk','topk-ef'):
+                payload=grads+(memory if mode=='topk-ef' else 0)
+                packed=np.stack([topk(x,2) for x in payload])
+                if mode=='topk-ef': memory=payload-packed
+                g=packed.mean(axis=0); sent+=K*(2*(4+4)+D*4)
+            elif mode=='sign':
+                g=np.sign(grads).mean(axis=0);sent+=K*((D+7)//8+D*4)
+            else: g=grads.mean(axis=0);sent+=2*K*D*4
+            w-=0.08*g
+        else:
+            for r in range(K):
+                g=gradient(local[r],r,t)
+                if mode=='local': local[r]-=0.08*g
+                else:
+                    inner_m[r]=.9*inner_m[r]+.1*g;inner_v[r]=.999*inner_v[r]+.001*g*g
+                    mh=inner_m[r]/(1-.9**(t+1));vh=inner_v[r]/(1-.999**(t+1))
+                    local[r]*=(1-.03*.01);local[r]-=.03*mh/(np.sqrt(vh)+1e-8)
+            if (t+1)%H==0:
+                average=local.mean(axis=0)
+                if mode=='local': w=average
+                else:
+                    pseudo=w-average;velocity=.9*velocity+pseudo;w-=.7*(pseudo+.9*velocity)
+                local[:]=w;sent+=2*K*D*4
+        if (t+1)%H==0: records.append((sent,loss(w)))
+    return np.array(records)
+
+fig,ax=plt.subplots()
+for mode in ('dp','local','diloco','topk','topk-ef','sign'):
+    curve=run(mode);ax.plot(curve[:,0],curve[:,1],marker='.',label=mode)
+    print(mode,'pérdida',round(curve[-1,1],5),'bytes modelo centralizado',int(curve[-1,0]),'ejemplos',K*B*STEPS)
+ax.set(xlabel='Bytes totales modelados (subida y bajada)',ylabel='Pérdida logística',title='Mismos ejemplos; métodos y bytes distintos')
+ax.legend();fig.tight_layout();plt.show()
+
+```
+
+## Laboratorio: GPT y presupuesto de tokens
+
+Se usan las clases del GPT de p06-l03, con dos bloques y dimensiones pequeñas, sobre secuencias sintéticas de tokens consecutivos. Dos réplicas se emulan secuencialmente en la GPU CUDA; cada método procesa 384 tokens, con los mismos datos en cada paso. DP usa AdamW sobre el gradiente medio; DiLoCo conserva AdamW por réplica y aplica Nesterov externo. Se prueban $H=1,3,6$ y dos tasas externas. La evaluación es sobre las 16 posiciones iniciales del mismo patrón sintético: es una comprobación del flujo, no una evaluación de lenguaje natural ni una comparación de escalado. Los bytes FP32 corresponden a un anillo ideal por rango, no a una red ejecutada.
+
+```python run runtime=local title="GPT con DiLoCo en CUDA"
+"""GPT-2 desde cero con carga de pesos Hugging Face y controles reproducibles."""
+import math
+import os
+from pathlib import Path
+import torch
+from torch import nn
+import torch.nn.functional as F
+
+torch.set_num_threads(4)
+
+class GPTLinear(nn.Linear):
+    def forward(self, x):
+        weight = self.weight.t().contiguous()
+        return torch.addmm(self.bias, x.reshape(-1, x.size(-1)), weight).view(*x.shape[:-1], self.out_features)
+
+class CausalSelfAttention(nn.Module):
+    def __init__(self, d, heads, dropout):
+        super().__init__()
+        assert d % heads == 0
+        self.heads, self.d = heads, d
+        self.p = dropout
+        self.resid_drop = nn.Dropout(dropout)
+        self.c_attn = GPTLinear(d, 3*d)
+        self.c_proj = GPTLinear(d, d)
+    def forward(self, x):
+        b, t, d = x.shape
+        q, k, v = self.c_attn(x).split(d, dim=-1)
+        def split(z):
+            return z.view(b, t, self.heads, d//self.heads).transpose(1, 2)
+        out = F.scaled_dot_product_attention(split(q), split(k), split(v),
+                                               is_causal=True, dropout_p=self.p if self.training else 0.0)
+        out = out.transpose(1, 2).contiguous().view(b, t, d)
+        return self.resid_drop(self.c_proj(out))
+
+class MLP(nn.Module):
+    def __init__(self, d, dropout):
+        super().__init__()
+        self.c_fc = GPTLinear(d, 4*d)
+        self.c_proj = GPTLinear(4*d, d)
+        self.dropout = nn.Dropout(dropout)
+    def forward(self, x):
+        x = self.c_fc(x)
+        x = 0.5*x*(1.0 + torch.tanh(math.sqrt(2.0/math.pi)*(x + 0.044715*torch.pow(x, 3.0))))
+        return self.dropout(self.c_proj(x))
+
+class Block(nn.Module):
+    def __init__(self, d, heads, dropout):
+        super().__init__()
+        self.ln_1 = nn.LayerNorm(d, eps=1e-5)
+        self.attn = CausalSelfAttention(d, heads, dropout)
+        self.ln_2 = nn.LayerNorm(d, eps=1e-5)
+        self.mlp = MLP(d, dropout)
+    def forward(self, x):
+        x = x + self.attn(self.ln_1(x))
+        return x + self.mlp(self.ln_2(x))
+
+class Transformer(nn.Module):
+    def __init__(self, vocab, context, layers, heads, d, dropout):
+        super().__init__()
+        self.wte = nn.Embedding(vocab, d)
+        self.wpe = nn.Embedding(context, d)
+        self.drop = nn.Dropout(dropout)
+        self.h = nn.ModuleList([Block(d, heads, dropout) for _ in range(layers)])
+        self.ln_f = nn.LayerNorm(d, eps=1e-5)
+
+class GPT(nn.Module):
+    def __init__(self, vocab=50257, context=1024, layers=12, heads=12, d=768, scaled=True, dropout=0.1):
+        super().__init__()
+        self.context, self.layers, self.d = context, layers, d
+        self.transformer = Transformer(vocab, context, layers, heads, d, dropout)
+        self.transformer.apply(self._init)
+        self.lm_head = nn.Linear(d, vocab, bias=False)
+        self.lm_head.weight = self.transformer.wte.weight
+        if scaled:
+            for block in self.transformer.h:
+                nn.init.normal_(block.attn.c_proj.weight, std=0.02/math.sqrt(2*layers))
+                nn.init.normal_(block.mlp.c_proj.weight, std=0.02/math.sqrt(2*layers))
+    @staticmethod
+    def _init(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0, std=0.02)
+            if isinstance(module, nn.Linear) and module.bias is not None:
+                nn.init.zeros_(module.bias)
+    def forward(self, ids, return_residual=False):
+        b, t = ids.shape
+        if t > self.context:
+            raise ValueError('El contexto supera el límite del modelo')
+        z = self.transformer.drop(self.transformer.wte(ids) + self.transformer.wpe(torch.arange(t, device=ids.device)))
+        residuals = [z]
+        for block in self.transformer.h:
+            z = block(z)
+            residuals.append(z)
+        logits = self.lm_head(self.transformer.ln_f(z))
+        return (logits, residuals) if return_residual else logits
+
+import copy
+assert torch.cuda.is_available(), 'Se necesita una GPU CUDA para este laboratorio'
+device=torch.device('cuda')
+torch.set_num_threads(1)
+K,B,T,STEPS=2,2,8,12
+torch.manual_seed(17)
+base=GPT(vocab=16,context=T,layers=2,heads=2,d=16,dropout=0.0).to(device)
+initial=copy.deepcopy(base.state_dict())
+params=sum(p.numel() for p in base.parameters())
+def batch(worker,step):
+    starts=torch.tensor([(worker*8+(step*2+j)%8) for j in range(B)],device=device)
+    seq=(starts[:,None]+torch.arange(T+1,device=device)[None,:])%16
+    return seq[:,:-1],seq[:,1:]
+def objective(model,x,y):
+    return F.cross_entropy(model(x).reshape(-1,16),y.reshape(-1))
+@torch.no_grad()
+def evaluate(model):
+    starts=torch.arange(16,device=device)
+    seq=(starts[:,None]+torch.arange(T+1,device=device)[None,:])%16
+    return float(objective(model,seq[:,:-1],seq[:,1:]))
+def new_model():
+    model=GPT(vocab=16,context=T,layers=2,heads=2,d=16,dropout=0.0).to(device)
+    model.load_state_dict(initial);return model
+
+def baseline():
+    model=new_model(); opt=torch.optim.AdamW(model.parameters(),lr=0.002,weight_decay=0.01)
+    for s in range(STEPS):
+        opt.zero_grad(set_to_none=True)
+        for worker in range(K):
+            x,y=batch(worker,s); (objective(model,x,y)/K).backward()
+        opt.step()
+    return evaluate(model)
+
+def diloco(H,outer_lr):
+    global_model=new_model(); workers=[new_model() for _ in range(K)]
+    inner=[torch.optim.AdamW(w.parameters(),lr=0.002,weight_decay=0.01) for w in workers]
+    outer=torch.optim.SGD(global_model.parameters(),lr=outer_lr,momentum=0.9,nesterov=True)
+    for start in range(0,STEPS,H):
+        for w in workers: w.load_state_dict(global_model.state_dict())
+        for local in range(H):
+            for rank,w in enumerate(workers):
+                inner[rank].zero_grad(set_to_none=True)
+                x,y=batch(rank,start+local); objective(w,x,y).backward(); inner[rank].step()
+        outer.zero_grad(set_to_none=True)
+        with torch.no_grad():
+            for params_group in zip(global_model.parameters(),*(w.parameters() for w in workers)):
+                global_param,*local_params=params_group
+                global_param.grad=sum(global_param.detach()-p.detach() for p in local_params)/K
+        outer.step()
+    return evaluate(global_model)
+
+if __name__=='__main__':
+    print('GPU:',torch.cuda.get_device_name(),'parámetros:',params,'tokens por método:',K*B*T*STEPS)
+    print('Pérdida inicial:',round(evaluate(base),5))
+    print('DP AdamW pérdida:',round(baseline(),5),'bytes/rango estimados:',STEPS*2*(K-1)//K*params*4)
+    for H in (1,3,6):
+        for eta in (0.5,1.0):
+            loss=diloco(H,eta);vol=(STEPS//H)*2*(K-1)//K*params*4
+            print(f'DiLoCo H={H}, lr externo={eta}: pérdida={loss:.5f}, bytes/rango estimados={vol}')
+    print('Bytes enviados ideales por rango para ring all-reduce FP32; sin red real.')
+
+```
+
+## Ejercicios
+
+<NumericExercise id="dp-bytes" question="Con dos rangos, un tensor BF16 de 1 B de parámetros y dos pasos por segundo, ¿cuántos TB decimales envía cada rango en una hora con un all-reduce de anillo ideal por paso?" answer={14.4} solution="Cada all-reduce envía 2 GB por rango con K=2. Hay 7200 pasos: 14400 GB = 14.4 TB decimales." />
+
+<NumericExercise id="diloco-bytes" question="Con la misma cuenta y precisión, ¿cuántos GB decimales por rango y hora se envían al sincronizar cada H=500 pasos?" answer={28.8} solution="7200/500=14.4 rondas en promedio; 14.4·2 GB=28.8 GB. Una hora concreta puede terminar a mitad de ronda." />
+
+<ProofExercise id="h-uno" statement="Justifica la equivalencia de Local SGD con H=1 para SGD sin momento y mini-lotes iguales." steps={[
+ {prompt:"¿Qué desplazamiento local genera el trabajador r?",options:[String.raw`$-\eta g_r$`,String.raw`$+\eta g_r$`,String.raw`$-\eta\sum_jg_j$`],answer:0,optionNotes:["Cada réplica evalúa su propio gradiente desde el mismo peso.","SGD resta el gradiente.","El rango no usa todos los gradientes locales antes del promedio."]},
+ {prompt:"¿Qué actualización resulta al promediar?",options:[String.raw`$w-\eta K^{-1}\sum_r g_r$`,String.raw`$w-\eta\sum_r g_r$`,String.raw`$K w$`],answer:0,optionNotes:["El promedio de gradientes es el del lote unido si los tamaños son iguales.","Falta dividir por K.","El promedio conserva w, no lo multiplica."]}
+]} conclusion="La equivalencia presupone el mismo punto inicial, pérdida media y SGD sin estado adaptativo." />
+
+<ProofExercise id="conservacion" statement="Demuestra la conservación acumulada con realimentación de error." steps={[
+ {prompt:"Si uₜ=gₜ+eₜ₋₁ y eₜ=uₜ−qₜ, ¿cuál es qₜ?",options:[String.raw`$g_t+e_{t-1}-e_t$`,String.raw`$g_t+e_t$`,String.raw`$g_t-e_{t-1}$`],answer:0,optionNotes:["Despeja qₜ.","Falta el residuo anterior y cambia el signo.","Falta el residuo nuevo."]},
+ {prompt:"¿Qué ocurre al sumar desde 1 hasta T con e₀=0?",options:[String.raw`$\sum q_t=\sum g_t-e_T$`,String.raw`$\sum q_t=\sum g_t+e_T$`,"El residuo desaparece siempre exactamente."],answer:0,optionNotes:["Los residuos intermedios telescopan.","El signo del residuo final es negativo.","Solo desaparece si e_T=0."]}
+]} conclusion="Si el residuo final está acotado, su contribución media tiende a cero; la convergencia requiere hipótesis adicionales." />
+
+<CodeExercise id="topk-residuo" prompt="Implementa topk_error_feedback(grad, memory, k), devolviendo la actualización dispersa y el residuo, con NumPy. Selecciona k valores de mayor magnitud; k está entre 1 y el tamaño del vector." starter={`import numpy as np
+def topk_error_feedback(grad,memory,k):
+    ...`} tests={`import numpy as np
+def test_conservacion():
+    g=np.array([1.,-4.,2.,3.]); e=np.array([.1,.2,.3,.4])
+    q,next_e=topk_error_feedback(g,e,2)
+    assert np.count_nonzero(q)==2
+    assert np.allclose(q+next_e,g+e)
+def test_pasos():
+    e=np.zeros(3); total=np.zeros(3); gs=[np.array([1.,2.,3.]),np.array([4.,1.,0.])]
+    for g in gs:
+        q,e=topk_error_feedback(g,e,1);total+=q
+    assert np.allclose(total,sum(gs)-e)`} solution={`import numpy as np
+def topk_error_feedback(grad,memory,k):
+    u=grad+memory
+    idx=np.argpartition(np.abs(u),-k)[-k:]
+    q=np.zeros_like(u);q[idx]=u[idx]
+    return q,u-q`} />
+
+<Quiz id="deriva" question="¿Qué puede empeorar cuando se aumenta mucho H con datos muy distintos entre réplicas?" options={["La deriva entre modelos antes de sincronizar; el momento externo no elimina toda heterogeneidad.","Los pasos dejan de consumir tokens.","El ancho de banda de la red se vuelve automáticamente infinito."]} answer={0} optionNotes={["Correcto: la frecuencia, distribución y optimizadores interactúan.","Cada réplica sigue procesando datos.","Solo cambia el volumen y calendario de comunicación."]} explanation="Hay que medir calidad con igual presupuesto de tokens y comunicación." />
+
+<KeyIdea>Menos sincronizaciones y menos bits son dos palancas distintas. Compara pérdida, tokens y bytes bajo una contabilidad explícita; conserva los estados y no extrapoles una prueba pequeña a escala de LLM.</KeyIdea>

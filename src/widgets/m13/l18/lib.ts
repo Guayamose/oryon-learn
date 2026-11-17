@@ -106,7 +106,7 @@ export interface AroraEngine {
 
 /** Menor autovalor de una matriz simétrica por iteración inversa con su Cholesky. */
 function minEigFromChol(L: Float64Array, n: number): number {
-  let v = new Float64Array(n).fill(1 / Math.sqrt(n));
+  let v: Float64Array = new Float64Array(n).fill(1 / Math.sqrt(n));
   let mu = 0;
   for (let it = 0; it < 60; it++) {
     const w = cholSolve(L, n, v);
@@ -185,8 +185,8 @@ export function evalArora(E: AroraEngine, p: number, labelSeed = 0): AroraPoint 
   let quad = 0;
   let eN = 0;
   let eC = 0;
-  let alpha0 = new Float64Array(n);
-  let y0 = new Float64Array(n);
+  let alpha0: Float64Array = new Float64Array(n);
+  let y0: Float64Array = new Float64Array(n);
   for (let s = 0; s < LABEL_SEEDS; s++) {
     const ss = (s + labelSeed) % LABEL_SEEDS;
     const y = noisyLabels(E.ytr, E.uTr[ss], E.sTr[ss], p);

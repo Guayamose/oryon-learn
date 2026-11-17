@@ -1,0 +1,646 @@
+---
+lesson: m18-l11
+status: completa
+---
+
+import GptXray from '@/widgets/m18/l11/GptXray';
+import GradientBoard from '@/widgets/m18/l11/GradientBoard';
+import TrainingDashboard from '@/widgets/m18/l11/TrainingDashboard';
+
+## Un GPT que puedes inspeccionar
+
+Un modelo de lenguaje predice el siguiente carácter a partir de un prefijo. Esta lección construye un <Concept id="m18.gpt-architecture">GPT</Concept> pequeño con embeddings, posiciones aprendidas, bloques causales pre-normalizados y una cabeza que comparte pesos con el embedding. El propósito es observar cada tensor y su gradiente antes de pasar a una biblioteca automática.
+
+El <Concept id="m18.modular-transformer-backward">backward modular</Concept> devuelve el gradiente de la entrada y el de los parámetros de cada módulo, utilizando la caché de la pasada directa. La cabeza y el embedding aportan ambos al mismo gradiente de la tabla compartida.
+
+El <Concept id="m18.autoregressive-generation-loop">bucle autoregresivo de generación</Concept> toma la última ventana, calcula una distribución para el siguiente carácter, muestrea un símbolo y lo añade al prefijo.
+
+<Figure title="Rayos X del modelo" interactive caption="Después de ejecutar las celdas hasta instrumentos, escribe un prompt y consulta una capa y una cabeza. La matriz muestra atención causal y las lecturas muestran las contribuciones y la distribución calculadas por el modelo actual.">
+  <GptXray client:visible />
+</Figure>
+
+## La arquitectura, con formas
+
+Representa un lote de $B$ ventanas de longitud $T$ como una matriz de índices. Una tabla $\mat{E}\in\R^{V\times d}$ asigna un vector a cada carácter y otra $\mat{P}\in\R^{T_{\max}\times d}$ da la posición. En el paso $t$ la entrada es $\vb{x}^{(0)}_t=\mat{E}[i_t]+\mat{P}[t]$. En código, los ejemplos y posiciones son las primeras dimensiones: $\mat{X}^{(0)}$ tiene forma $B\times T\times d$. El <Ref to="m18.token-embedding-layer">embedding</Ref> se consulta por índices; no se multiplica por una matriz one-hot materializada.
+
+Cada bloque pre-normalizado suma dos escrituras al <Ref to="m18.residual-stream">flujo residual</Ref>:
+
+$$
+\mat{U}=\mat{X}+\operatorname{Attn}(\operatorname{LN}_1(\mat{X})),\qquad
+\mat{X}'=\mat{U}+\operatorname{MLP}(\operatorname{LN}_2(\mat{U})).
+$$
+
+Para cada una de las $h$ cabezas, las proyecciones $\mat{Q},\mat{K},\mat{V}$ tienen anchura $d_k=d/h$. Se calcula $\softmax(\mat{Q}\mat{K}\T/\sqrt{d_k}+\mat{M})\mat{V}$, con $M_{ij}=0$ si $j\le i$ y $-\infty$ si $j>i$. La <Ref to="m18.causal-mask">máscara causal</Ref> se aplica antes de la softmax, y las cabezas se concatenan y proyectan a $d$. Cada fila de atención suma uno sobre las posiciones permitidas. La MLP expande a $4d$, aplica GELU y vuelve a $d$; opera en cada posición por separado.
+
+Tras los $L$ bloques, una última normalización produce $\mat{H}$. Con <Ref to="m18.weight-tying">pesos atados</Ref>, los logits son $\mat{Z}=\mat{H}\mat{E}\T$: no hay una segunda matriz de vocabulario ni sesgo de salida en esta implementación. Las posiciones y la tabla de tokens siguen siendo distintas. El objetivo de cada posición es el carácter inmediatamente siguiente, de modo que se pueden entrenar todas las posiciones en paralelo sin mostrarles el futuro.
+
+<Example title="Ventanas desplazadas">
+
+Si el fragmento es `ABCDE` y el contexto tiene longitud cuatro, la entrada es `ABCD` y el objetivo `BCDE`. En la posición de `B` se predice `C` usando únicamente `A` y `B`; si se permite atender a `C`, la pérdida puede bajar por una fuga de información, sin aprender a generar. El test de causalidad cambia el último carácter y verifica que los logits anteriores no se alteran.
+
+</Example>
+
+## La ruta del gradiente
+
+La entropía cruzada por token, para logits $\vb{z}$ y objetivo $y$, es $-z_y+\log\sum_j e^{z_j}$. Se evalúa restando el máximo antes de exponenciar para evitar desbordamientos. Su derivada respecto a los logits es $\softmax(\vb{z})-\vb{e}_y$, dividida por el número total de tokens del lote. El backward de la softmax por filas usa el producto vector-jacobiano $\vb{p}\odot(\vb{u}-\langle\vb{p},\vb{u}\rangle)$, sin construir una matriz jacobiana.
+
+El gradiente de $\mat{E}$ llega por dos caminos. Como cabeza, la suma sobre lote y tiempo es $\mat{G}_{\rm salida}=\sum_{b,t}\vb{g}_{bt}\vb{h}_{bt}\T$, con $\vb{g}_{bt}$ el gradiente de logits. Como entrada, cada aparición de un índice añade el gradiente de su embedding a la fila correspondiente. Hay que sumar, incluso si el mismo carácter aparece muchas veces:
+
+$$
+\grad_{\mat{E}}\Loss=\mat{G}_{\rm salida}+\mat{G}_{\rm entrada}.
+$$
+
+En cada suma residual, el gradiente se divide en dos rutas y se vuelve a sumar al encontrarse. La normalización por capa resta la media y un término proporcional al vector normalizado, además de multiplicar por la desviación inversa; el $\eps$ usado en la directa también debe aparecer en su derivada. Con $\eps>0$ esa resta no elimina exactamente toda la componente paralela. Las cachés registran exactamente los valores necesarios para esas operaciones. No se recalcula una activación con pesos ya actualizados.
+
+Para una cabeza, escribe $\mat{A}=\softmax(\mat{S})$ y $\mat{O}=\mat{A}\mat{V}$, con $\mat{S}=\mat{Q}\mat{K}\T/\sqrt{d_k}+\mat{M}$. Si $\mat{G}=\partial\Loss/\partial\mat{O}$, los dos productos matriciales de la última operación dan
+
+$$
+\frac{\partial\Loss}{\partial\mat{V}}=\mat{A}\T\mat{G},\qquad
+\frac{\partial\Loss}{\partial\mat{A}}=\mat{G}\mat{V}\T.
+$$
+
+Se aplica el producto vector-jacobiano de la softmax a cada fila de ese segundo resultado para obtener $\partial\Loss/\partial\mat{S}$. Las entradas enmascaradas tienen probabilidad cero y reciben derivada cero. Finalmente, si llamas $\mat{D}$ a esa matriz de gradientes, $\partial\Loss/\partial\mat{Q}=\mat{D}\mat{K}/\sqrt{d_k}$ y $\partial\Loss/\partial\mat{K}=\mat{D}\T\mat{Q}/\sqrt{d_k}$. Omitir el factor en cualquiera de las dos rutas da dimensiones correctas y un gradiente incorrecto: precisamente lo que deja ver el tablero.
+
+Para la normalización, en una posición define $\vb{z}=(\vb{x}-\mu)/\sqrt{\sigma^2+\eps}$ y $\vb{u}=\partial\Loss/\partial\vb{y}\odot\vb{g}$. Con medias sobre las $d$ características, el gradiente es
+
+$$
+\frac{\partial\Loss}{\partial\vb{x}}
+=\frac{\vb{u}-\operatorname{mean}(\vb{u})-\vb{z}\,\operatorname{mean}(\vb{u}\odot\vb{z})}{\sqrt{\sigma^2+\eps}}.
+$$
+
+Las derivadas de escala y sesgo son sumas sobre lote y tiempo de $\partial\Loss/\partial\vb{y}\odot\vb{z}$ y $\partial\Loss/\partial\vb{y}$, respectivamente. En `norm_back` verás las mismas operaciones, con `keepdims=True` para que las formas coincidan con cada fila.
+
+La activación de la MLP usa la aproximación hiperbólica de GELU. Para $u=\sqrt{2/\pi}(x+0.044715x^3)$, se calcula $f(x)=\tfrac12x(1+\tanh u)$. Su derivada combina la regla del producto y la de la cadena:
+
+$$
+f'(x)=\tfrac12(1+\tanh u)+\tfrac12x(1-\tanh^2u)\sqrt{2/\pi}(1+3\cdot0.044715x^2).
+$$
+
+La caché guarda $x$ y $\tanh u$; `gelu_back` aplica esta expresión componente a componente. Al comparar con PyTorch hay que seleccionar la misma aproximación: usar la GELU exacta basada en la función error cambia los logits aunque los pesos coincidan. La igualdad entre implementaciones se prueba con dropout desactivado y la misma precisión numérica.
+
+La implementación siguiente usa matrices por la derecha, `x @ w`, con ejemplos en filas. Q, K y V son matrices separadas; `block.0.q.w`, por ejemplo, tiene forma `(d, d)`. La función de atención separa cabezas, aplica la máscara y conserva las probabilidades para el backward. Las diferencias finitas de la siguiente celda contrastan una coordenada por tensor en un modelo diminuto; el control local de revisión amplía esa muestra. Una diferencia pequeña es evidencia para ese caso, no una demostración para todas las entradas.
+
+```python run title="GPT NumPy: forward, backward y exportación"
+import io, json
+import numpy as np
+
+def linear(x, w, b):
+    return x @ w + b, (x, w)
+
+def linear_back(dy, cache):
+    x, w = cache
+    return dy @ w.T, x.reshape(-1, x.shape[-1]).T @ dy.reshape(-1, dy.shape[-1]), dy.sum(axis=(0, 1))
+
+def norm(x, g, b, eps=1e-5):
+    centered = x - x.mean(axis=-1, keepdims=True)
+    inv = 1 / np.sqrt((centered * centered).mean(axis=-1, keepdims=True) + eps)
+    z = centered * inv
+    return z * g + b, (z, inv, g)
+
+def norm_back(dy, cache):
+    z, inv, g = cache
+    dz = dy * g
+    dx = inv * (dz - dz.mean(axis=-1, keepdims=True) - z * (dz*z).mean(axis=-1, keepdims=True))
+    return dx, (dy*z).sum(axis=(0, 1)), dy.sum(axis=(0, 1))
+
+def gelu(x):
+    a = np.sqrt(2/np.pi)
+    u = a * (x + .044715*x**3)
+    t = np.tanh(u)
+    return .5*x*(1+t), (x, t)
+
+def gelu_back(dy, cache):
+    x, t = cache
+    return dy * (.5*(1+t) + .5*x*(1-t*t)*np.sqrt(2/np.pi)*(1+3*.044715*x*x))
+
+def attention(x, p, prefix, heads):
+    b, t, d = x.shape
+    dh = d // heads
+    qs, cs = [], []
+    for name in ('q', 'k', 'v'):
+        z, c = linear(x, p[prefix+name+'.w'], p[prefix+name+'.b'])
+        qs.append(z.reshape(b, t, heads, dh).transpose(0, 2, 1, 3)); cs.append(c)
+    q, k, v = qs
+    scores = (q @ k.transpose(0, 1, 3, 2)) / np.sqrt(dh)
+    scores = np.where(np.tril(np.ones((t, t), dtype=bool)), scores, -np.inf)
+    exp = np.exp(scores - np.max(scores, axis=-1, keepdims=True))
+    prob = exp / exp.sum(axis=-1, keepdims=True)
+    joined = (prob @ v).transpose(0, 2, 1, 3).reshape(b, t, d)
+    out, co = linear(joined, p[prefix+'o.w'], p[prefix+'o.b'])
+    return out, (q, k, v, prob, cs, co, heads)
+
+def attention_back(dy, cache, prefix):
+    q, k, v, prob, cs, co, heads = cache
+    djoined, dwo, dbo = linear_back(dy, co)
+    b, t, d = djoined.shape; dh = d // heads
+    da = djoined.reshape(b, t, heads, dh).transpose(0, 2, 1, 3)
+    dp = da @ v.transpose(0, 1, 3, 2)
+    dv = prob.transpose(0, 1, 3, 2) @ da
+    ds = prob * (dp - (dp*prob).sum(axis=-1, keepdims=True))
+    dq = ds @ k / np.sqrt(dh)
+    dk = ds.transpose(0, 1, 3, 2) @ q / np.sqrt(dh)
+    grads = {prefix+'o.w': dwo, prefix+'o.b': dbo}
+    dx = np.zeros((b, t, d))
+    for name, dz, c in zip(('q', 'k', 'v'), (dq, dk, dv), cs):
+        dz = dz.transpose(0, 2, 1, 3).reshape(b, t, d)
+        part, dw, db = linear_back(dz, c)
+        dx += part; grads[prefix+name+'.w'] = dw; grads[prefix+name+'.b'] = db
+    return dx, grads
+
+class GPT:
+    def __init__(self, vocab, context, width, layers, heads, seed=17):
+        assert width % heads == 0 and min(vocab, context, width, layers, heads) > 0
+        self.config = dict(vocab=vocab, context=context, width=width, layers=layers, heads=heads)
+        rng = np.random.default_rng(seed)
+        self.p = {'token': rng.normal(0, .02, (vocab, width)),
+                  'position': rng.normal(0, .02, (context, width)),
+                  'final.g': np.ones(width), 'final.b': np.zeros(width)}
+        for i in range(layers):
+            pre = f'block.{i}.'
+            for n in ('n1', 'n2'):
+                self.p[pre+n+'.g'] = np.ones(width); self.p[pre+n+'.b'] = np.zeros(width)
+            for n in ('q', 'k', 'v', 'o'):
+                self.p[pre+n+'.w'] = rng.normal(0, .02, (width, width)); self.p[pre+n+'.b'] = np.zeros(width)
+            self.p[pre+'fc.w'] = rng.normal(0, .02, (width, 4*width)); self.p[pre+'fc.b'] = np.zeros(4*width)
+            self.p[pre+'proj.w'] = rng.normal(0, .02, (4*width, width)); self.p[pre+'proj.b'] = np.zeros(width)
+
+    def forward(self, ids):
+        p, c = self.p, self.config
+        b, t = ids.shape
+        if t > c['context'] or t < 1: raise ValueError('contexto fuera de rango')
+        x = p['token'][ids] + p['position'][None, :t, :]
+        blocks = []
+        for i in range(c['layers']):
+            pre = f'block.{i}.'
+            n1, cn1 = norm(x, p[pre+'n1.g'], p[pre+'n1.b'])
+            a, ca = attention(n1, p, pre, c['heads'])
+            residual = x + a
+            n2, cn2 = norm(residual, p[pre+'n2.g'], p[pre+'n2.b'])
+            z, cf = linear(n2, p[pre+'fc.w'], p[pre+'fc.b'])
+            z, cg = gelu(z)
+            z, cp = linear(z, p[pre+'proj.w'], p[pre+'proj.b'])
+            x = residual + z
+            blocks.append((cn1, ca, cn2, cf, cg, cp))
+        last, final_cache = norm(x, p['final.g'], p['final.b'])
+        return last @ p['token'].T, (ids, last, final_cache, blocks)
+
+    def loss_and_grads(self, ids, targets):
+        p = self.p
+        logits, (tokens, last, final_cache, blocks) = self.forward(ids)
+        shifted = logits - logits.max(axis=-1, keepdims=True)
+        prob = np.exp(shifted); prob /= prob.sum(axis=-1, keepdims=True)
+        b, t = ids.shape
+        selected = shifted[np.arange(b)[:, None], np.arange(t)[None, :], targets]
+        loss = np.mean(np.log(np.exp(shifted).sum(axis=-1)) - selected)
+        dz = prob.copy(); dz[np.arange(b)[:, None], np.arange(t)[None, :], targets] -= 1
+        dz /= b*t
+        grads = {k: np.zeros_like(v) for k, v in p.items()}
+        grads['token'] += dz.reshape(-1, p['token'].shape[0]).T @ last.reshape(-1, last.shape[-1])
+        dx, grads['final.g'], grads['final.b'] = norm_back(dz @ p['token'], final_cache)
+        for i in range(len(blocks)-1, -1, -1):
+            pre = f'block.{i}.'; cn1, ca, cn2, cf, cg, cp = blocks[i]
+            dz, grads[pre+'proj.w'], grads[pre+'proj.b'] = linear_back(dx, cp)
+            dz = gelu_back(dz, cg)
+            dz, grads[pre+'fc.w'], grads[pre+'fc.b'] = linear_back(dz, cf)
+            dn2, grads[pre+'n2.g'], grads[pre+'n2.b'] = norm_back(dz, cn2)
+            dr = dx + dn2
+            dn1, ga = attention_back(dr, ca, pre); grads.update(ga)
+            dn1, grads[pre+'n1.g'], grads[pre+'n1.b'] = norm_back(dn1, cn1)
+            dx = dr + dn1
+        np.add.at(grads['token'], tokens, dx)
+        grads['position'][:t] += dx.sum(axis=0)
+        return float(loss), grads
+
+def generate(model, prompt, count, seed=17):
+    rng = np.random.default_rng(seed)
+    ids = list(prompt)
+    if not ids: raise ValueError('el prompt no puede estar vacío')
+    for _ in range(count):
+        x = np.array([ids[-model.config['context']:]], dtype=int)
+        logits, _ = model.forward(x)
+        z = logits[0, -1]; p = np.exp(z-z.max()); p /= p.sum()
+        ids.append(int(rng.choice(len(p), p=p)))
+    return ids
+
+class AdamW:
+    def __init__(self, model, beta1=.9, beta2=.95, eps=1e-8, decay=.1):
+        self.m = {k: np.zeros_like(v) for k,v in model.p.items()}
+        self.v = {k: np.zeros_like(v) for k,v in model.p.items()}
+        self.t = 0; self.b1=beta1; self.b2=beta2; self.eps=eps; self.decay=decay
+    def step(self, model, grads, lr, clip=1.):
+        self.t += 1
+        norm = np.sqrt(sum(float(np.sum(g*g)) for g in grads.values()))
+        scale = min(1., clip/max(norm, 1e-30))
+        for k, p in model.p.items():
+            g = grads[k]*scale
+            self.m[k] = self.b1*self.m[k] + (1-self.b1)*g
+            self.v[k] = self.b2*self.v[k] + (1-self.b2)*g*g
+            mh = self.m[k]/(1-self.b1**self.t); vh = self.v[k]/(1-self.b2**self.t)
+            if k.endswith('.w'): p *= 1-lr*self.decay
+            p -= lr*mh/(np.sqrt(vh)+self.eps)
+        return norm
+
+def windows(data, context, batch, rng):
+    data = np.asarray(data, dtype=int)
+    if len(data) <= context: raise ValueError('corpus demasiado corto')
+    starts = rng.integers(0, len(data)-context, size=batch)
+    return np.stack([data[i:i+context] for i in starts]), np.stack([data[i+1:i+context+1] for i in starts])
+
+def learning_rate(step, total, warmup, peak, floor=.1):
+    if step < warmup: return peak*(step+1)/warmup
+    phase = min(1., (step-warmup)/max(1, total-warmup))
+    return peak*(floor+(1-floor)*.5*(1+np.cos(np.pi*phase)))
+
+def train_steps(model, opt, data, rng, count, batch=4, total=1000, warmup=50, peak=.001, fixed=None):
+    history = []
+    for _ in range(count):
+        x, y = fixed if fixed is not None else windows(data, model.config['context'], batch, rng)
+        loss, grad = model.loss_and_grads(x, y)
+        lr = learning_rate(opt.t, total, warmup, peak)
+        magnitude = opt.step(model, grad, lr)
+        history.append((opt.t, loss, lr, magnitude))
+    return history
+
+def export_npz(model, characters):
+    if len(characters) != model.config['vocab'] or len(set(characters)) != len(characters):
+        raise ValueError('vocabulario inconsistente')
+    output = io.BytesIO()
+    np.savez_compressed(output, config=np.asarray(json.dumps(model.config, sort_keys=True)),
+                        characters=np.asarray(characters), **model.p)
+    return output.getvalue()
+
+def load_npz(content):
+    with np.load(io.BytesIO(content), allow_pickle=False) as archive:
+        config = json.loads(str(archive['config']))
+        chars = archive['characters'].tolist()
+        model = GPT(**config)
+        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inconsistente')
+        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('faltan o sobran tensores')
+        for key, value in model.p.items():
+            tensor = archive[key]
+            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('tensor inválido: ' + key)
+            value[:] = tensor
+    return model, chars
+```
+
+## Verificar antes de entrenar
+
+La comprobación usa aritmética de doble precisión y una diferencia central: $(\Loss(\theta+\eps)-\Loss(\theta-\eps))/(2\eps)$. Se compara con el backward sin actualizar ningún peso entre las dos evaluaciones. Escoge $\eps$ suficientemente pequeño para aproximar la derivada, pero no tanto que la resta quede dominada por redondeo. Además de cada tensor, prueba que cambiar el futuro no modifica predicciones anteriores: una pérdida baja no detecta por sí sola una máscara defectuosa.
+
+```python run title="Comprobación de gradientes y causalidad"
+small = GPT(vocab=7, context=4, width=4, layers=2, heads=2, seed=3)
+x = np.array([[0, 1, 2, 3], [3, 2, 1, 0]])
+y = np.array([[1, 2, 3, 4], [2, 1, 0, 5]])
+loss, gradients = small.loss_and_grads(x, y)
+errors = {}
+for name, param in small.p.items():
+    ix = (0,) * param.ndim
+    old = param[ix]; eps = 1e-5
+    param[ix] = old + eps; plus = small.loss_and_grads(x, y)[0]
+    param[ix] = old - eps; minus = small.loss_and_grads(x, y)[0]
+    param[ix] = old
+    errors[name] = abs((plus-minus)/(2*eps) - gradients[name][ix])
+assert max(errors.values()) < 1e-6
+changed = x.copy(); changed[:, -1] = 6
+a, _ = small.forward(x); b, _ = small.forward(changed)
+assert np.allclose(a[:, :-1], b[:, :-1])
+print('Máximo error absoluto:', max(errors.values()))
+print('Pérdida inicial:', loss, 'log V:', np.log(7))
+print('La máscara conserva los logits anteriores:', np.allclose(a[:, :-1], b[:, :-1]))
+```
+
+La comprobación modular siguiente contrasta también gradientes de entrada y parámetros de una proyección, una normalización, GELU y atención. Es un problema pequeño para poder perturbar todas sus coordenadas; el modelo completo se contrasta por muestras de parámetros en la celda anterior.
+
+```python run title="Gradientes de cada módulo"
+def module_checks():
+    rng = np.random.default_rng(81)
+    values = rng.normal(size=(1, 3, 4)); upstream = rng.normal(size=values.shape)
+    def check(objective, array, expected):
+        worst = 0.
+        for ix in np.ndindex(array.shape):
+            old = array[ix]; eps = 1e-5
+            array[ix] = old+eps; plus = objective()
+            array[ix] = old-eps; minus = objective()
+            array[ix] = old
+            worst = max(worst, abs((plus-minus)/(2*eps)-expected[ix]))
+        return worst
+    w = rng.normal(size=(4,4)); b = rng.normal(size=4)
+    output, cache = linear(values, w, b)
+    dx, dw, db = linear_back(upstream, cache)
+    obj = lambda: float(np.sum(linear(values,w,b)[0]*upstream))
+    errors = [check(obj, values, dx), check(obj, w, dw), check(obj, b, db)]
+    g = rng.normal(size=4); bias = rng.normal(size=4)
+    output, cache = norm(values, g, bias)
+    dx, dg, db = norm_back(upstream, cache)
+    obj = lambda: float(np.sum(norm(values,g,bias)[0]*upstream))
+    errors += [check(obj, values, dx), check(obj, g, dg), check(obj, bias, db)]
+    output, cache = gelu(values)
+    obj = lambda: float(np.sum(gelu(values)[0]*upstream))
+    errors.append(check(obj, values, gelu_back(upstream, cache)))
+    model = GPT(7, 3, 4, 1, 2, seed=3); pre='block.0.'
+    output, cache = attention(values, model.p, pre, 2)
+    dx, grads = attention_back(upstream, cache, pre)
+    obj = lambda: float(np.sum(attention(values,model.p,pre,2)[0]*upstream))
+    errors.append(check(obj, values, dx))
+    for key, grad in grads.items(): errors.append(check(obj, model.p[key], grad))
+    return max(errors)
+
+module_error = module_checks()
+print('Error absoluto máximo modular:', module_error)
+assert module_error < 1e-6
+```
+
+<Figure title="Tablero de gradientes" interactive caption="Tras ejecutar instrumentos, compara una coordenada de cada tensor con diferencias finitas. Activa el fallo de atado o el de escala y localiza dónde aparece el error relativo.">
+  <GradientBoard client:visible />
+</Figure>
+
+El tablero introduce dos fallos solo en el backward, conservando la misma pasada directa. En uno elimina la contribución de la cabeza a la tabla atada; en el otro omite el factor $1/\sqrt{d_k}$ en las derivadas de consultas y claves. La normalización del error usa un denominador mínimo para no dividir por cero. El color permite localizar una discrepancia; una sola coordenada no basta para certificar el tensor completo.
+
+```python run title="Una actualización con la configuración de la lección"
+demo = GPT(vocab=65, context=32, width=64, layers=2, heads=4, seed=17)
+sample_rng = np.random.default_rng(17)
+sample = sample_rng.integers(0, 65, size=300)
+inputs, targets = windows(sample, 32, 1, sample_rng)
+demo_opt = AdamW(demo)
+history = train_steps(demo, demo_opt, sample, sample_rng, 1, batch=1, fixed=(inputs, targets))
+print('Parámetros únicos:', sum(v.size for v in demo.p.values()))
+print('Pérdida y norma:', history[-1][1], history[-1][3])
+```
+
+El recuento incluye tablas, sesgos y escalas. Cada bloque tiene $4d^2$ pesos de atención y $8d^2$ de la MLP. Sus dos normalizaciones aportan $4d$ parámetros y los sesgos de las proyecciones, $9d$: $12d^2+13d$ por bloque. Sumando $Vd$ de tokens, $T_{\max}d$ de posiciones y $2d$ de la norma final se obtienen 106 304 parámetros únicos para $V=65$, $d=64$, $L=2$, $T_{\max}=32$. Las cuatro cabezas dividen $d$, pero no multiplican el tamaño total de las proyecciones.
+
+La cuenta supone los sesgos que aparecen en este código y una cabeza sin sesgo. Cambiar cualquiera de esas decisiones cambia el resultado. Al contar parámetros atados, contar tanto el embedding como la cabeza duplicaría $Vd$ aunque ambas referencias apunten al mismo objeto. Tampoco hay que confundir el número de parámetros con la memoria total de entrenamiento: AdamW guarda dos momentos por parámetro, además de los gradientes y las activaciones.
+
+## Datos y prueba de un lote
+
+El fragmento incluido contiene los primeros 12 000 caracteres de [Tiny Shakespeare](https://github.com/karpathy/char-rnn/blob/master/data/tinyshakespeare/input.txt), comprimidos para que la celda no necesite red. El vocabulario de este fragmento tiene 58 caracteres, y la partición contigua reserva los últimos 2 400 para validación. El vocabulario se construye antes de partir para que todas las letras de validación tengan índice; eso revela qué caracteres existen, pero no sus secuencias. Es un conjunto diminuto y puede contener pasajes repetidos: su validación mide solo este reparto, no generalización amplia.
+
+La celda pequeña de abajo sobreajusta un solo lote artificial con la configuración de 64 dimensiones. Eso no prueba competencia lingüística: comprueba que pérdida, backward y actualización pueden reducir una tarea que el modelo ve repetidamente. Después se crea un modelo nuevo para el fragmento real, sin heredar los pesos de esa prueba.
+
+```python run hidden title="Preparar el fragmento y el modelo"
+import base64, zlib
+corpus = zlib.decompress(base64.b64decode('eNqFWsty3LiS3fMr4FVtKH1AaaGQfdvXNdG2J1rqdvQSRYJFXJEEByCrLufr55xMsB6SZibCIUtVJIB8nTyZia8+psl88ZP/bzdsi8+uCdGZkzNjDJVztbHDYpo5Tq2LpWmdjaZ3Jo3Ovt4XxVPXbYtn/lGeP/t6u+LfYTYWS9quM9Gl0B2xaLRcz0zB1N6ZqbUDf29s71P7mJf9Iz98f37t/eLyZ2kW7PE6hJP5Yv2czHcbK/7vk6la7xrjBtcv3AG7mtGFsXPr4X85eXODVU7rr+/3+d1NBgu+egjR+r6EVmo8v+Gf9uhMFeJg7GTCHE04DVCer7DFLm0mY83RxdpX0yrYj2B6Knmy3asfDiYMm+nBdNjCT2bvTB0GtzX2ZJdSfn4qimdXBex4Ps/PATYKsS7NIYTaVPp5en9wiCfKr6owDxM0P4YQz8+XqhA74bjeDklWuy9+tRDFzlMbop8Wk+bYOD8lHBSbzh3M5zrvIPactsY3XGQp9JvFO/yEqvbzJIuneXSx6WYsBA23vnOU8uSiK05t6GDZ3onqe39oJ3OYXUqy4LqJrNbOvR1ctzwUeV1Ys/XDK1+kfFOAJ8E3t7Jn5+ww6Dp2KmzTdNB+wjoqb9j/y1WwVSPmgsu5iLPBWSz+DYUfjm6YQhSHGW2cfDV3NuIxvu2jsft5qO1QuQcuUKS5aVzk37KGOVg/ZF/rTXacCEGGAxfAIyc/tQW3Hv2rw5mcBtweNkZoRYsPtwZhKIc9hDqpb+8KiTBdA1u0M1aM8uA+OgtfGMLEL/AAfYBf5H3v33vQLzUXAmcNdIfl4QVdtxhLGehG1+G0uu9T/hJxYBrutAUsbJL6+QLvPayRBnn6MNhuWj44wJcwJF9DAJ7hRI+DHY4IG1jbIaqSxIFIQYHFf+Py+M7D/+KmJ9d1DxKUlci15+bw92HiWQ4evsrj0r2L6MYQRT2IeXUnbC5xsCQ+llzXiJGwDOMTCprrDyT4wQDlAmoXar+3cDUf5tQt72NxZ5JdDMQIlLlUoUVWbKXC2l7eJdACGevCT6pLPOiGmt4d5kNrUmimOxwmVd7B72pA8mAqgOjeFVdyczsGG3T5Ro15fSPrF4BDm5x83wcBZmoSC+ydBAA8QnTwwACuWrxcePotfMtMhEQaG2b201w7xhVXOvo4zR96XhYb56XKWteN4s54Z7DTHJ3ieYYsYws6hT7R3xumk35O4uhDgGyLiNlK8FXh6CZo8APdN2an72HPEr8PdHnuDxn3NkaIgoNj0znZyUO1D8VqmsbO3QR5xSUAhmMnSAK7+CgHg0c5CI+3MnYmmAmAI8jUuuQezQtxR1RLpzdhowECVIQqDcFl2EK7EGayi6ZfHAPOh1fweg6oL3b0U+g+5Uj8IthJ1Hgv8DNc5BNWDPJ90nU+ggFk9sV8R4YcGOtPh+jH0QLZBpcDgyqw3YnB0UG/dXGTRN9s+41IwHdb/Ej0WjrsNucNm30l8ivmAHgyhPn+24/ffuz+fM6+gcT2uoGGkbKzu8K9S/EA+OUjhOKbB4mi4pfEqaW2Gf3dvE+q7d5Ok4uPGpy0ODS68JX3h/4JLN7PyUvOoBvCLeaBoLsCObAJvgnAl9TDlF+0FuEzvHY0kkAyAWWQJCaBfaJrIBIlkOpQFho7RHIlDnCSk9kgR0CwGt6Y7nludWdmaSQWGDsmZRhpigE7EemnNm31IKmlRl91zeL6ORv7xKx4f6tdIEtvE/Si6hXy0ESASM0P/MVug4MkeySpVELF2IQhibQnSo9AyKNLjx+xDY1qsEEfyzU7872BCME0tdwcaWcmp6uXVwcJWLRqkXMnu++4JtjCN0r3hq4gYmlQ8zVIGomAgwGRSs6JQJO8TPNoTkzCEKZW4aWHloGLTBzFMxZ8deRvXB8cl8Am0S6LIiQhLZ/ufCPP9OckyBf+CCAnfGoik2lDYvKhkrAGZAtDQX88KRhPVnJ+FW0l5G8ihgIukrjvHPep+NkoP8ym7MhzbIISyZhJlYn0AN9YPI0jCTnkk4P6fnS1R7BMqhIeLsssRyCXUJZwq0c6xSt5mfBa1d4rADKtNEZfok+VCqIE7Xvz1EGI8szwJ5CgxNwKZN0jdm0HPg+Ae2m9IJ/GrYjG2ISp1e6UnCZJnaWMclRsAAfOMHlRrbiCJDO+0NFqjZQSdNPWiR6oReVqPW1G7u/dBynhy7rUnD6Zlzg7QgwD8ZPG4eA2ODQ3rPNjxeJAdtSvyOrOJYvKoOwwIWbdHS3qUgEz9z3eF2c6RPjMg+ra1UJJdd2Z/BN5GFxZqAk/gUgPklhsZ2rrScpQiJ0pMzLVVCBQER/Yn2XalUPCrPlISNtH5hsqvRi9A5GDR1Gf8wTzysKSyhBt8KJ5lLcIzzyrIj2g6N7shOXDiYFHQCBKLyg5lopE9HQhYHwnCh3MWM+coc/s6auSnC/x/5u6xpKzOllhQxS+oAzSwVCDfaQLuSqLn5F5W7I1ZAcMNAG8FcfMkLiCSvEEFbgJRQyKLRRVfpLAx7vcUQCTJS2J0EPxeRbcEiKvbBS7AyVHpHwENXOIBDTLAxioeAnUJPBJirzOT1Onmv6oDOs6vC/1okSsIuTWwKPOwufIZLjDGZqwh2Bao9Q+wXkqp35kszD7WQKW2yuDKyScatRNAIcbNb9I6JEI4mUgBGNxOJtoH+oFFutdv4fbofDe47ibW5/iR3SVFoZY9e4nrsyyd4B/SjSi/JnBnqE/0svoerrRTsO49zUWyzHNPRFwNVRGl5sHODSOXQKMqeNqHvcBhtHs6sAm8RRgiLAnjoQvit+5Y2f3gvzUzMotyow105l1UY44ExpT8Q+cLDndl9agyo4+SfzzqYrvozZHRnKuK4sn7tzP0yy1kVaEfhRIopBIm54ptfhzyGTBjsIHdQeUn6g2wQ1zOUR4l1BiKIsaJO+rgvFGAi/a1Hd3/4sPaV6VAl0ehT/X7mKhx2urP/PZtyFxb36pEyH9SOikHkU54VPoSQY9uEgTQ68RjEIzaaWjlB8+gPMhw5SI7vCqKL6TyBJwO59G1y6eNM8SjYWN3d1JIgS1gxU7VvojSv2aASUpy6dcxEhlI06plTuM4AdCAY2Q1PfccMS7Uj5EVzk/Tg96zBSUSDQeBQzPoGm/84dBgkooHfmVltp2KgT2mRUYiGmGOmz6mDFKihQRiXRiiEdD8vpJsteryHVXRTBIJ05Wl9mNDx5ZDqdenOZkMlwAXcf6jKlan0Oq1TOGrgZql0JR4WSuzg2Ogz43gSDMTh6le8PtGPhiYPX7fh6EECg9HgUKmbxTscukiO82do+cUWovR2nQQg98Q8zx8fBYbL4yg7PyUNrLw5/UsEiklwfVS/Wdd9VJq2X6kvsEEbBJtajX7N05BW1qemYgKxcmQHC8RpA3p5QQ+T/2pcZh7p4l7oFqKdf+lYQyInTssGup8movYXoTnI+3/FVSwjnf7ISREuf3kAB6sYgBhN/dHSJNDnZOPJowIMB/otJjGW+s9MfKdQXJFOfdz472gTe6TWSiJe8HGLKPeIP+P8JEg4m9ymvS/6COLGGCBHNcBWWiYBpB5BHmuICJNrWK8bS6pgDGpTKfOZ2ha1tsyKZoMqY5JFCk1IAUyrXOJH9j/muGi0LIEs9TMTuN38zyYR1s3sFaOK2dtNO0ohR1iFKEeQ4UJAza+kGgM/FAxuKzqyzOhzVtnynkmZWtXI0F2PgejXNe9c26C5KYYFDJBg7rOYJXG6URo2wLOWmtRYAKgEQ47W+ClGsfbF4De43xtaq0l4Qo7FCTzfXyoJDDq4Yv6ID0x7AVKg7FDy0StGQTwsIHxeWgdtY/AJajQ2IrvhLP2WA8axmbS8cFaqbnAzyGaiGPjk4jcxEVb7PG8pGYegjmTPuVE/r/vpjc3N0JOiS2Da74Q2/jK7Hjg/z2tEh2e5BcUcrPGy+Gl8gJrjbP1Wbx7JwG144GywTIMBKgaGfBhhEj/JaVk6QonNfOtV8ZrMp0VhEW2aO0uXHIppPmfsMHhROwzXyUuFp73TDhcL9RCEzabMABNtN7HNppVw6n0ajZGjYDwBu6/BZ09/iGwF0SFg7xh9QAMXeURfWqYTmZLnGVL3MWfZBc5/5tWepzTdQrOQGlqxKGNU8iuRG/IiM9sEd1aJlIXwIS40rLTixP1maW0ButrpVyNGAYnHaMM6qUCgccHGP0dI7hrF8yb0ZV7kRDwJi7VisH6Y02TUW63PaT7y51wr3qXTsUSqOzbwqcsG+CRaQ9KTqzKUEp3Qcd5d3tG5+kL3fz0Y1pvmb6UOZ2MVsdWSVIjMJG9yDn/J+1FH9R1JF2KxthHC1EId2eCmSkwaQb7eE7PkMHoL5sQlW9OmyUVpm2QgV1qKQ4Axh+B+GQ10UwfHry5ENwmSOyrOVAgCqXSFA72HpZmx0eRcdtQ21bqLsJX44c3mlvMzdMxuAHGafgLWS0B3FWakFandovkNxi2TH8hpqT/QQ2dvJkgS3Apz++ZEcn3KkxNwod2slTxwI3RBhMrAJNDJwWlUIDSwi+369uKUMuP8HLVlQOI1g6lFt8zzKv1SUUuv+4kyVnlnpDVpAY48zt/uq03zKMCgmQMcP5sbV5krtATSdSIDMNTjqq+zZEVjHZb0/neQz3Lc+NDBVPE+8AqUCzKv0NtfijVjjsrTWNBKi2VIpLu5k2TuucZ67vzXpk8MU0pRxXpaK+0azIkzB2c5MlsEPEv1M+H3z4Ib/QhH8TKg7OJeSJJXeCEKHSwqCdRYBhJXBVIGA09ExN3fKpZx5BTd/CN5CpB6ctO04PB2n5xzxOwDKsEsRxOdA5aftam25Ij0Kj0ryvZyejHMGLtR8Eof8FmTlN0NnHvVDL2uVSX8KbPeDiH+tHYvlWOr+5SxUvBZ0EQfEEN0eqQEImQ8uVnzarsDLEzFEuFYbSF7U1WFE8z11QgHYX29RuZBYt/qSCFmXoR/qsSSff6wSRFpFUgDRUi5ytO3FodkJ5AyquD8HILbHxm0VoLE4aXTjM34AwqRKczOyQDubJrYSngr0OLOXxca0JpbI6+M5xqz5vk3Szzzoqi2944uivH9DQsZGtvY+CWr1brZ2Y4o7C+sDCM9E5j0nYZazictOU0NNob15UXqII1zbp2u18dW4UwbCHPclTNAESnssz0IZVFfQsYTRI1DxenZQtPedY0b1D/XXqr09R8aS46UG7D6HJvTFQgVzrcZruczEsjPQWTGijjes/necAUk0uMizg1QDNQgydtbvn0kxeH2QGUORDS7Pdb64nRjwSEorCCLME2x3i/aCafqWN6rNVx0HIg6J3Y9XVC34vAAdWxS4dR+jCHMHookdKSdLZlHkpOySEVqGm4j/Q8V4mJWtVnSY71JeBNfWHs7Gp89mxnMxEJOxh4JqY5K7HI7nHWEhHNc+YPmVzZr/wHZXdSZff1+voPs7shSt5m0jdWA+ACya9TCENOgEXi/IEgi0aJWuDfvVIvMSvJ5Y7bFsfiYGWiHNo2WnY5dJxFGTgMQZeB7kuyaw007iSXo7JGBGE+LPNBLo229qhRlOCodxXrx5wIqv0nCyV/ZLoJklvpLl57MhWVUpUehWQK2r2R6XFuWNt6pxysFzqnnm6Zg1YLoyPN2k5t0aYgOUyzpbTOPXXIhvG17kZzMxghzveUIgLPenQbqSJDl2yJe3ifk1s+RbDPoZXqdJ4sQVgkzLJqQOop1AIYHN+pXcZXKT1RUbbwynb9ZXzrQkSBboY3BVxul6oYHNc5uVsWm7PfUOCT4uATCrMUbtPqxtqW4A8eJ2BK9dba171KWvWOTCr6XUB3hZiLAioQj6UPkhhHOS9XkpCOpaUvCHxpowsJ464D/SjwE6f9NpGy55BvgET3TlS7Jjoeap/cT4xj3DnnGXhXMN5ptIHugv7MFNmTVjF9XNndY79tvfDKuNKpmvf+ColUvTwTR0Z1a5x52LiOHfAf5LcOvQpU98VL6s2IB1vqRag03/MMoP+jChlk//ZV14++Mt18omA1E7nnbDr3d3muSaZ0qZbtHvJBm2W/ugy/50HeHOzqc+5BNW5jJ4JoEdQjk0e0PQ6IRC+RljyPXKEjEWgQbWBFkkRB1BvFs6gCQf1ioQqstMco1IEUoJ4mEnzbqs5L4Pm7BXXSeCfgWwqt4lkvs/fmmgP0sYjVXakwAiarXIw7PH2ns4VP41uK6XxTdp9vFmFyhvIHdgdkv4yn/wrdIk52OodBw7/rs8pnZVDZyV1biYZSA8c+Grp19oN43QQf2AwSQeTgbxcXwm7NyjdS6PdVAZ5h+x9mdU9a8W7LbJoJXYikWR7abptpsEKBMUgt8+0BPl/JHhZR/kc3oBDCRuZu463IObG135eEUUcYpynXNAb3hDcsRdpJPscF7moIRcHNO9o/AoM7mRuJzW09Alym8L2bCdpoCI06Hs6RWnpDV9+ft+pp/y9CtgQ/1nLwTlane6sgvwS5m67hmfT/1u5HnjpsDrO7bR+u1dW2eskY5Gkx0nNMXRSKhJ1ip88Sr/ovE9iA+Rvm2/ZWKkJipdVEq0sZPN5mN4bD4pGVZup+mrJ4klGwBpbX0Kvka4lU9JB440idgJByoW1gYtdeXfvWhMy8JAWoDTS9HS8JwW2MYE/eKCI+Z30RG0bZiCg7SYZB4kFKneevecrAeoSGzIhp9d7Sim9pUqXavlR2QwLbqApYutl96Jt1/I2Mh8KIRi8nqhyM9tVQDtyImlgyu0RyUgbScQZqSaZWbZewMen82WVG1D5WUpg3CGz1J/eGUGKKCYyccfwlhy6KPNNQqsOGxTY2EPQjl4e2ev8Ngt4ZZ4fb+r5N7tfTCTEh+RLMhPHtuG0vQlXcfeePJH8+kFuTGSvkM7DpNcJmEQPg10TIHLMQOgwv0JMrR+budP2l9wN0BLSSgtv5NUsoeAC4Vu5GFTmo/C+2u5LFuoXrw8cpYgeNF3Qz23SYtZfI+7nP/58yQ2BVuoi48AQu9vlMkIKLlQsWYdL2lzpiV6skv7ouiZ2ed3k3oAnh9cpvVvkCs5lfaj2XjCGT8l4jbZaV/kshKXnDS65XiigJoOuUW/Qgt7H+syebk7+2d31oXrNxKGmW5A/XK1OA7IcIeUS0KjdUerCC2wcOA2D1cIFL/aShWEXbwU4Ljs+S52wXggsXkCku/M9CrZYUEjAWaRLmWpWhLmlb2sphPSaItT7P/xrOxw=')).decode('utf-8')
+chars = sorted(set(corpus))
+stoi = {c:i for i,c in enumerate(chars)}
+encoded = np.array([stoi[c] for c in corpus], dtype=int)
+cut = int(len(encoded)*.8)
+train_data, val_data = encoded[:cut], encoded[cut:]
+gpt = GPT(len(chars), 32, 64, 2, 4, seed=17)
+gpt_opt = AdamW(gpt)
+gpt_rng = np.random.default_rng(17)
+gpt_history = []
+print('Caracteres:', len(corpus), 'vocabulario:', len(chars), 'entrenamiento:', len(train_data), 'validación:', len(val_data))
+```
+
+```python run title="Sobreajustar un lote fijo"
+initial = demo.loss_and_grads(inputs, targets)[0]
+trace_fixed = train_steps(demo, demo_opt, sample, sample_rng, 40, batch=1, total=100, warmup=10, peak=.003, fixed=(inputs, targets))
+final = demo.loss_and_grads(inputs, targets)[0]
+print('Pérdida antes y después:', round(initial, 4), round(final, 4))
+assert final < initial
+```
+
+En la ejecución de comprobación, el lote fijo pasó de 4.159 a 0.066 en 40 actualizaciones. Esa medición se refiere únicamente a ese lote y semilla; la pérdida inicial cercana a $\log V$ es una referencia, no una igualdad exacta para logits aleatorios. Si no baja en el lote fijo, conviene revisar los objetivos desplazados, la conexión del gradiente y la tasa antes de entrenar más tiempo.
+
+## Optimizar y observar
+
+AdamW mantiene una media y una media cuadrática para cada parámetro, corrige su sesgo inicial y actualiza usando el cociente de ambas. Aquí el decaimiento de pesos se aplica de forma desacoplada a las matrices de proyección y de la MLP, no a las tablas de tokens o posiciones, escalas de normalización ni sesgos. Esa elección es explícita, no una propiedad matemática de AdamW. Antes de actualizar, la norma conjunta de todos los gradientes se recorta a 1 si la supera; la lectura muestra la norma anterior al recorte.
+
+La tasa sube linealmente durante 50 pasos y después sigue un coseno hasta el 10% de su máximo en el paso 2 000. El panel permite cambiar la tasa máxima, la anchura y el número de capas al crear un modelo nuevo. La pérdida de entrenamiento de cada punto procede del lote muestreado en ese paso; la validación usa siempre cuatro ventanas reservadas y, por tanto, también es ruidosa. Cambiar la arquitectura reinicia parámetros y momentos. Detener el panel espera a que termine el bloque de cinco pasos en curso.
+
+En una ejecución de comprobación en Pyodide con la configuración inicial, la pérdida de esas cuatro ventanas de validación pasó de 4.0875 al inicio a 2.5531 en el paso 1 000 y a 2.3404 en el 2 000. En los pasos 3 000 y 4 000 fue 2.3092 y 2.3155, respectivamente: no disminuyó de forma monótona. Las muestras contenían algunas palabras y muchos fragmentos incorrectos, no prosa coherente. Es una sola ejecución, con una muestra de validación muy pequeña: sirve para comprobar que el entrenamiento progresa, no para estimar el rendimiento de un GPT general. El panel calcula sus propias curvas y muestras en la sesión actual.
+
+La exponencial de la pérdida media en nats da la perplejidad: con la cifra redondeada 2.3404, es aproximadamente 10.39. Dividir esa misma pérdida por $\ln 2$ da unos 3.38 bits por carácter bajo el código ideal asociado a las probabilidades del modelo. Son dos escalas de la misma medición, no dos experimentos independientes. Ambas siguen sujetas al reparto, las ventanas y el vocabulario usados para calcular la pérdida.
+
+Si la pérdida se queda cerca de $\log V$, empieza por un lote fijo y compara la norma del gradiente con la diferencia finita. Una norma nula puede señalar una ruta desconectada; una norma no nula con parámetros que no cambian apunta a la actualización, la tasa o el estado del optimizador. Una tasa excesiva puede hacer oscilar o divergir la pérdida incluso con un backward correcto. Comprueba también que el objetivo esté desplazado: si coincide con la entrada y el modelo ve el carácter actual, la tarea deja de ser predicción del siguiente carácter.
+
+El síntoma opuesto también exige una prueba. Una pérdida extraordinariamente baja desde el principio puede deberse a una máscara que permite mirar posiciones futuras o a ventanas de validación tomadas del entrenamiento. El test de perturbación causal y la partición anterior a la construcción de ventanas atacan esas dos causas por separado. Ninguna prueba aislada garantiza ausencia de todos los errores: conviene combinar formas, diferencias finitas, sobreajuste controlado y evaluación reservada.
+
+Para generar, el modelo recibe los últimos $T_{\max}$ caracteres disponibles, produce logits en la última posición y muestrea de la distribución normalizada con una semilla fija. Se añade el carácter al historial completo y se repite. El recorte evita desbordar la tabla posicional; en esta implementación las posiciones de cada ventana vuelven a empezar en cero. La semilla reproduce la secuencia para los mismos pesos y el mismo prompt, pero no convierte una muestra en una medición de calidad.
+
+El botón de exportación guarda `gpt-numpy.npz`: contiene la configuración, la lista ordenada de caracteres y cada tensor por nombre, sin serializar objetos de Python. El cargador comprueba nombres, formas y valores finitos antes de copiar los pesos. El archivo lo descarga tu navegador, y la siguiente lección lo carga desde una ruta que tú eliges. La tabla `token` es una sola matriz compartida; el cargador de PyTorch debe conservar ese atado y trasponer las matrices que `nn.Linear` almacena como `(salida, entrada)`. El archivo no incluye los momentos de AdamW ni el generador aleatorio: sirve para transferir pesos, pero no para reanudar exactamente la misma trayectoria de entrenamiento.
+
+```python run title="Instrumentos de entrenamiento y diagnóstico"
+def reset_gpt(width=64, layers=2):
+    global gpt, gpt_opt, gpt_rng, gpt_history, gpt_sample, val_batch
+    gpt = GPT(len(chars), 32, width, layers, 4, seed=17)
+    gpt_opt = AdamW(gpt); gpt_rng = np.random.default_rng(17); gpt_history = []; gpt_sample = ''
+    val_batch = windows(val_data, 32, 4, np.random.default_rng(99))
+
+def evaluation(model, pair):
+    x, y = pair
+    logits, _ = model.forward(x)
+    z = logits - logits.max(axis=-1, keepdims=True)
+    logsum = np.log(np.exp(z).sum(axis=-1))
+    return float(np.mean(logsum - z[np.arange(len(x))[:,None], np.arange(x.shape[1])[None,:], y]))
+
+def train_batch(count=5, peak=.001):
+    global gpt_sample
+    if not 1 <= count <= 20: raise ValueError('usa entre 1 y 20 pasos')
+    for _ in range(count):
+        xb, yb = windows(train_data, gpt.config['context'], 4, gpt_rng)
+        loss, grads = gpt.loss_and_grads(xb, yb)
+        groups = {}
+        for key, value in grads.items():
+            group = '.'.join(key.split('.')[:2]) if key.startswith('block.') else key.split('.')[0]
+            groups[group] = groups.get(group, 0.) + float(np.sum(value*value))
+        groups = {k: np.sqrt(v) for k,v in groups.items()}
+        rate = learning_rate(gpt_opt.t, 2000, 50, peak)
+        magnitude = gpt_opt.step(gpt, grads, rate)
+        gpt_history.append({'step': gpt_opt.t, 'train': loss, 'grad': magnitude, 'groups': groups})
+    validation = evaluation(gpt, val_batch)
+    if gpt_opt.t % 25 == 0:
+        gpt_sample = ''.join(chars[k] for k in generate(gpt, [stoi['F']], 32, seed=17))
+    return {'history': gpt_history[-100:], 'validation': validation,
+            'sample': gpt_sample}
+
+def xray(prompt, layer=0, head=0):
+    ids = [stoi[c] for c in prompt if c in stoi][-gpt.config['context']:]
+    if not ids: raise ValueError('el prompt necesita un carácter del vocabulario')
+    logits, (tokens, last, final_cache, blocks) = gpt.forward(np.array([ids]))
+    if not 0 <= layer < len(blocks) or not 0 <= head < gpt.config['heads']:
+        raise ValueError('capa o cabeza fuera de la configuración actual')
+    attention_map = blocks[layer][1][3][0, head]
+    cp = blocks[layer][5]
+    mlp = cp[0] @ cp[1] + gpt.p[f'block.{layer}.proj.b']
+    z = logits[0, -1]; prob = np.exp(z-z.max()); prob /= prob.sum()
+    top = np.argsort(prob)[-5:][::-1]
+    return {'tokens': [chars[i] for i in ids], 'attention': attention_map.tolist(),
+            'mlp_norm': np.linalg.norm(mlp[0], axis=-1).tolist(),
+            'embedding_norm': np.linalg.norm(gpt.p['token'][ids] + gpt.p['position'][:len(ids)], axis=-1).tolist(),
+            'top': [{'token': chars[i], 'prob': float(prob[i])} for i in top]}
+
+def gradient_board(mode='correcto'):
+    loss, analytic = small.loss_and_grads(x, y)
+    if mode == 'atado':
+        logits, (_, last, _, _) = small.forward(x)
+        z = logits-logits.max(axis=-1, keepdims=True); p = np.exp(z); p /= p.sum(axis=-1, keepdims=True)
+        p[np.arange(len(x))[:,None], np.arange(x.shape[1])[None,:], y] -= 1
+        p /= x.size
+        analytic['token'] -= p.reshape(-1, len(small.p['token'])).T @ last.reshape(-1, last.shape[-1])
+    elif mode == 'escala':
+        factor = np.sqrt(small.config['width']/small.config['heads'])
+        for key in analytic:
+            if '.q.' in key or '.k.' in key: analytic[key] *= factor
+    rows = []
+    for name, param in small.p.items():
+        ix = (0,)*param.ndim; old=param[ix]; eps=1e-5
+        param[ix] = old+eps; plus = small.loss_and_grads(x,y)[0]
+        param[ix] = old-eps; minus = small.loss_and_grads(x,y)[0]
+        param[ix] = old
+        numeric = (plus-minus)/(2*eps); predicted = analytic[name][ix]
+        err = abs(numeric-predicted)/max(1e-8, abs(numeric)+abs(predicted))
+        rows.append({'name': name, 'error': float(err)})
+    return rows
+
+reset_gpt()
+print('Validación inicial:', round(evaluation(gpt, val_batch), 4))
+```
+
+```python run title="Cinco pasos y viaje de ida y vuelta del checkpoint"
+report = train_batch(5)
+checkpoint = export_npz(gpt, chars)
+copy, recovered_chars = load_npz(checkpoint)
+probe = np.array([[stoi[c] for c in 'First']])
+assert recovered_chars == chars
+assert np.array_equal(gpt.forward(probe)[0], copy.forward(probe)[0])
+print('Paso:', gpt_opt.t, 'validación:', round(report['validation'], 4), 'bytes:', len(checkpoint))
+print('Logits idénticos tras exportar:', True)
+reset_gpt()
+```
+
+## Medir coste y memoria
+
+El perfil siguiente mide atención y MLP aisladas con la misma entrada y los pesos de `demo`, no toda la ejecución de entrenamiento. Las llamadas comparten un entorno y el reloj de Pyodide puede tener resolución gruesa: si el tiempo registrado es cero, aumenta el número de repeticiones; no interpretes cifras exactas como un benchmark de GPU. La tabla de parámetros está en `float64`, mientras que cada cabeza conserva una matriz $T\times T$ de probabilidades por ejemplo. Sus $B h T^2$ elementos muestran por qué la memoria de atención crece cuadráticamente con la longitud; las cachés, gradientes y momentos del optimizador añaden memoria y el número impreso no es el pico total.
+
+```python run title="Perfil sencillo y memoria de atención"
+import time
+probe_x = np.zeros((1, 32, 64))
+pre = 'block.0.'
+def measure(fn, repeat=20):
+    start = time.perf_counter()
+    for _ in range(repeat): fn()
+    return (time.perf_counter()-start)/repeat
+attn_time = measure(lambda: attention(probe_x, demo.p, pre, 4))
+def mlp_only():
+    z, _ = linear(probe_x, demo.p[pre+'fc.w'], demo.p[pre+'fc.b'])
+    z, _ = gelu(z)
+    return linear(z, demo.p[pre+'proj.w'], demo.p[pre+'proj.b'])
+mlp_time = measure(mlp_only)
+print('Segundos por llamada, atención y MLP:', attn_time, mlp_time)
+print('Bytes de parámetros float64:', sum(v.nbytes for v in demo.p.values()))
+print('Bytes de una matriz de probabilidades (B=1, H=4, T=32):', 1*4*32*32*8)
+```
+
+<Figure title="Entrenar el GPT en directo" interactive caption="Ejecuta las celdas anteriores, crea un modelo y entrena en bloques. Observa pérdidas, normas y muestras reales de la sesión; exporta el checkpoint para utilizarlo en PyTorch.">
+  <TrainingDashboard client:visible />
+</Figure>
+
+<Warning>
+
+Una validación demasiado buena puede señalar fuga de futuro o ventanas superpuestas entre particiones, no una capacidad extraordinaria. Comprueba la máscara con cambios en posiciones futuras y separa el texto antes de construir ventanas. Una muestra reconocible no sustituye a un conjunto de validación, y un único fragmento de Shakespeare no mide capacidades de un modelo general. En el panel, volver a crear el modelo descarta sus momentos y su historial; descarga los pesos antes si quieres llevar ese estado a la siguiente lección.
+
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="perdida-uniforme" question="Una distribución inicial exactamente uniforme cubre 65 caracteres. ¿Cuál es la entropía cruzada por carácter en nats?" answer={4.174387269895637} rtol={0.0001} hints={["La probabilidad de cualquier objetivo es 1/65.", "La pérdida es el logaritmo natural negativo de esa probabilidad."]} solution="La pérdida es -ln(1/65) = ln(65), aproximadamente 4.174387 nats. La perplejidad correspondiente es exp(ln(65)) = 65." />
+
+<NumericExercise id="perplejidad-uniforme" question="Con la misma distribución uniforme sobre 65 caracteres, ¿cuál es la perplejidad por carácter?" answer={65} hints={["La perplejidad es el exponencial de la pérdida media en nats."]} solution="exp(ln(65)) = 65: con una distribución uniforme equivale al número de alternativas." />
+
+<NumericExercise id="parametros-gpt" question="Cuenta los parámetros únicos del modelo de la lección con V=65, T=32, d=64, L=2, cuatro cabezas, sesgos como en el código y cabeza atada sin sesgo." answer={106304} hints={["Cuenta una sola tabla de tokens para entrada y salida.", "Cada bloque tiene 12 d² + 13 d parámetros; añade posiciones y norma final."]} solution="La tabla de tokens tiene Vd, las posiciones Td y la norma final 2d. Cada bloque tiene 12d² + 13d. En total 65·64 + 32·64 + 2(12·64² + 13·64) + 2·64 = 106304. El número de cabezas no altera el número de parámetros cuando d permanece fijo." />
+
+<Quiz id="estancada-logv" question="La pérdida sigue cerca de ln(V), incluso al intentar sobreajustar un único lote. ¿Qué fallo puede explicar de forma directa que los pesos no aprendan?" options={["El backward devuelve gradientes nulos para todos los parámetros.", "La máscara deja ver el siguiente token: por sí sola obliga a la pérdida a permanecer en ln(V).", "La perplejidad es el exponencial de la pérdida.", "La cabeza y el embedding comparten una tabla entrenable."]} answer={0} explanation="Una prueba de lote fijo ayuda a localizar fallos del cálculo o de la actualización antes de interpretar la generalización." optionNotes={["Si todos los gradientes son cero, AdamW sin decaimiento no obtiene una señal para aprender.", "La fuga del futuro puede hacer bajar la pérdida de forma engañosa; no implica ese estancamiento.", "Es una relación entre métricas, no una causa de estancamiento.", "El atado es una decisión válida si se acumulan ambas contribuciones al gradiente."]} />
+
+<CodeExercise id="gradiente-atado" prompt="Implementa tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab). ids tiene forma (B,T), input_grad y hidden (B,T,d), logits_grad (B,T,V). Devuelve el gradiente (V,d) de una tabla usada tanto para buscar embeddings como para logits = hidden @ E.T. Suma las contribuciones de identificadores repetidos." starter={`import numpy as np
+def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
+    pass`} tests={`import numpy as np
+def test_repeticiones_y_salida():
+    "Suma las dos rutas y acumula tokens repetidos"
+    ids = np.array([[0, 1, 0]])
+    dx = np.array([[[1., 2.], [3., 4.], [5., 6.]]])
+    hidden = np.array([[[1., 0.], [0., 2.], [1., 1.]]])
+    dz = np.array([[[1., 0.], [0., 1.], [1., -1.]]])
+    got = tied_embedding_grad(ids, dx, hidden, dz, 2)
+    expected = np.array([[8., 9.], [2., 5.]])
+    assert got is not None and np.allclose(got, expected), f'esperaba {expected}, obtuve {got}'
+def test_sin_entrada():
+    "La cabeza contribuye incluso con gradiente de entrada nulo"
+    ids = np.array([[1]])
+    got = tied_embedding_grad(ids, np.zeros((1,1,2)), np.array([[[2.,3.]]]), np.array([[[1.,-2.,.5]]]), 3)
+    assert got is not None and np.allclose(got, [[2.,3.],[-4.,-6.],[1.,1.5]])
+`} solution={`import numpy as np
+def tied_embedding_grad(ids, input_grad, hidden, logits_grad, vocab):
+    d = hidden.shape[-1]
+    grad = np.zeros((vocab, d), dtype=np.result_type(input_grad, hidden, logits_grad))
+    np.add.at(grad, ids, input_grad)
+    grad += logits_grad.reshape(-1, vocab).T @ hidden.reshape(-1, d)
+    return grad`} hints={["La ruta de búsqueda usa suma dispersa: un identificador puede repetirse.", "La ruta de salida aporta logits_grad.T @ hidden con las dimensiones de lote y tiempo aplanadas."]} />
+
+<CodeExercise id="muestreo-ancestral" prompt="Implementa generate(model, prompt, max_new_tokens, seed). model.context es la longitud máxima y model.next_logits(ids) recibe un array de enteros 1D y devuelve logits 1D. Devuelve una lista con el prompt y los nuevos tokens, muestreando con default_rng(seed). El prompt no está vacío; recorta solo la ventana que entregas al modelo." starter={`import numpy as np
+def generate(model, prompt, max_new_tokens, seed):
+    pass`} tests={`import numpy as np
+class Toy:
+    context = 3
+    def __init__(self): self.lengths = []
+    def next_logits(self, ids):
+        self.lengths.append(len(ids))
+        return np.array([0., 1., 2.])
+def test_reproducible_y_contexto():
+    "Misma semilla y recorte de contexto"
+    a, b = Toy(), Toy()
+    first = generate(a, [0,1,2,0], 8, 31)
+    second = generate(b, [0,1,2,0], 8, 31)
+    assert first == second and len(first) == 12
+    assert all(n <= 3 for n in a.lengths)
+    assert all(0 <= k < 3 for k in first)
+def test_cero():
+    "Cero tokens conserva el prompt sin consultar el modelo"
+    m = Toy(); result = generate(m, [1,2], 0, 2)
+    assert result == [1,2] and not m.lengths
+`} solution={`import numpy as np
+def generate(model, prompt, max_new_tokens, seed):
+    rng = np.random.default_rng(seed)
+    ids = list(prompt)
+    for _ in range(max_new_tokens):
+        logits = np.asarray(model.next_logits(np.asarray(ids[-model.context:], dtype=int)))
+        weights = np.exp(logits - logits.max())
+        weights /= weights.sum()
+        ids.append(int(rng.choice(len(weights), p=weights)))
+    return ids`} hints={["Conserva el historial completo para devolverlo, pero pasa solo la última ventana al modelo.", "Resta el máximo antes de exponenciar y normaliza las probabilidades."]} />
+
+## Ensayo opcional con más texto
+
+La primera celda opcional reinicia el GPT sobre los primeros 100 000 caracteres del mismo corpus, con partición contigua 80/20. El fragmento UTF-8 tiene SHA-256 `caad989adf87f2482e346c9a77d1fb03c6c033aa8689e2e97aee2de90b0f8839` y se incluye comprimido para que Pyodide no dependa de una descarga. Después ejecuta la segunda celda repetidamente: cada llamada añade diez pasos sin reiniciar el optimizador; 600 llamadas completan los 6 000 pasos. Cada 500 pasos evalúa y muestra tres prompts y semillas fijados. Al terminar, usa «Descargar pesos» en el panel sin volver a crear el modelo: crear uno nuevo descartaría los pesos. La gráfica del panel refleja sus consultas anteriores, no se actualiza automáticamente al ejecutar estas celdas. No conserva un optimizador anterior: es un entrenamiento nuevo.
+
+En una ejecución Pyodide con la misma configuración, en bloques de 20 pasos, la validación pasó de 4.1340 a 1.9492 en el paso 5 500 y 1.9771 en el 6 000. Una muestra del último paso incluía `BRUTUS:` y palabras reconocibles entre fragmentos incorrectos; no prueba prosa coherente. Una sola partición y cuatro ventanas de validación limitan la conclusión. El reparto actual en bloques de diez conserva la secuencia de actualizaciones y evita ejecutar los 6 000 pasos de una vez.
+
+```python run norun-test title="Entrenar con un fragmento mayor"
+import base64, zlib
+corpus = zlib.decompress(base64.b64decode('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')).decode('utf-8')
+chars = sorted(set(corpus)); stoi = {c:i for i,c in enumerate(chars)}
+encoded = np.array([stoi[c] for c in corpus], dtype=int)
+cut = int(.8*len(encoded)); train_data, val_data = encoded[:cut], encoded[cut:]
+reset_gpt()
+print('Caracteres:', len(corpus), 'vocabulario:', len(chars), 'validación inicial:', evaluation(gpt, val_batch))
+```
+
+```python run norun-test title="Añadir diez pasos al entrenamiento"
+report = train_batch(10)
+print('Paso:', gpt_opt.t, 'validación:', report['validation'])
+if gpt_opt.t % 500 == 0:
+    samples = []
+    for prompt, seed in [('F',17), ('KING:',18), ('The ',19)]:
+        generated = generate(gpt, [stoi[c] for c in prompt], 80, seed=seed)
+        samples.append(''.join(chars[k] for k in generated))
+    print('Muestras:', samples)
+```
+
+## Resumen
+
+<KeyIdea>Un GPT es una composición de módulos cuyas formas y derivadas puedes comprobar por separado. La máscara causal y el desplazamiento del objetivo definen qué información está disponible, mientras que el atado de pesos exige sumar dos rutas de gradiente en la misma tabla.</KeyIdea>
+
+- Las ventanas se forman después de separar entrenamiento y validación. Una prueba de cambio en el futuro comprueba que los logits anteriores permanecen iguales.
+- Las diferencias finitas y el sobreajuste de un lote detectan errores distintos. Ninguna de las dos pruebas sustituye a la otra ni demuestra generalización.
+- AdamW mantiene momentos, el recorte controla la norma global y el calendario regula la tasa. Las muestras son diagnósticos cualitativos; la pérdida reservada depende del conjunto y del tamaño de la muestra.
+- La exportación conserva configuración, caracteres y tensores, con un solo embedding compartido. La próxima lección comprobará la correspondencia con PyTorch antes de entrenar un modelo mayor.

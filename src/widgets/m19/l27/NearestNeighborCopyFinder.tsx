@@ -5,7 +5,7 @@ import data from './memorization-results.json';
 type Size='16'|'64'|'256';
 type Space='pixel'|'inception';
 const assets=import.meta.glob('./memorization-images/**/*.png',{eager:true,query:'?url',import:'default'});
-function imageUrl(path:string){const value=assets[`./${path}`];if(typeof value==='string')return value;if(value&&typeof value==='object'&&'src' in value)return String(value.src);return '';}
+function imageUrl(path:string){const value=assets[`./${path}`];return typeof value==='string'?value:'';}
 function getCase(size:Size){return data.cases.find(c=>c.train_count===Number(size))!;}
 function threshold(size:Size,space:Space){const value=getCase(size).neighbors[space].test_ratio_p05;return value===null ? .9 : Math.round(value*1000)/1000;}
 function valid(values:(number|null)[]):number[]{return values.filter((x):x is number=>x!==null&&Number.isFinite(x));}

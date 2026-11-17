@@ -15,8 +15,9 @@ const { loadPyodide } = await import(pathToFileURL(join(indexURL, 'pyodide.mjs')
 const plan = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const py = await loadPyodide({ indexURL, stdout: () => {}, stderr: () => {} });
 
-// paquetes que importa cualquier elemento del plan
-const allCode = plan.map((it) => [it.code, it.starter, it.tests, it.solution].filter(Boolean).join('\n')).join('\n');
+// Solo precargar los elementos que se ejecutarán en este runtime. Los omitidos
+// pueden importar módulos locales incompatibles con WASM o tener efectos laterales.
+const allCode = plan.filter((it) => !it.skip).map((it) => [it.code, it.starter, it.tests, it.solution].filter(Boolean).join('\n')).join('\n');
 await py.loadPackagesFromImports(allCode, { messageCallback: () => {} });
 
 // la primera importación de matplotlib tarda unos 6 s en Pyodide (fuentes, caché) y la de sympy unos 5 s: se hacen antes

@@ -71,7 +71,7 @@ export default function LabelSwitching() {
   const nPerm = new Set(perms.map((p) => p.join(''))).size;
 
   return (
-    <Widget
+    <Widget layout="bottom"
       onReset={() => {
         setR(8);
         setSep(1);
@@ -79,7 +79,7 @@ export default function LabelSwitching() {
         setMode('none');
         setOnlyBest(false);
       }}
-      hint="Cada punto de color es la media de una componente en una ejecución; su color es su índice $k$. Sin alinear, cada cúmulo recibe puntos de los tres colores y el promedio (rombos) cae entre cúmulos. Cambia a «Húngaro»."
+      hint="Cada punto de color es la media de una componente en una ejecución; su color es su índice $k$. Sin alinear, un cúmulo puede recibir varios colores y el promedio (rombos) puede caer entre cúmulos. Cambia a «Húngaro»."
       controls={
         <>
           <Segmented label="Cómo se alinean las etiquetas antes de promediar" value={mode} onChange={setMode} options={[{ value: 'none', label: 'Sin alinear' }, { value: 'sort', label: 'Ordenar por $x$' }, { value: 'hungarian', label: 'Húngaro' }]} />
@@ -94,11 +94,11 @@ export default function LabelSwitching() {
           <Readout label="Error medio de las 3 medias promediadas (modo actual)" value={num(errNow, 3)} emphasis color={ROLE.w} />
           <Readout label="Error si se promedia sin alinear" value={num(errNaive, 3)} />
           <Readout label="Etiquetados distintos entre las ejecuciones" value={`${nPerm} de ${perms.length}`} />
-          <Readout label="Ejecuciones en el óptimo (misma log-verosimilitud)" value={`${nGood} de ${Math.min(R, MAXR)}`} />
+          <Readout label="Ejecuciones cercanas a la mejor observada" value={`${nGood} de ${Math.min(R, MAXR)}`} />
           <Readout label="Rango de log-verosimilitud media" value={`${num(Math.min(...fits.map((f) => f.ll)), 3)} a ${num(best, 3)}`} />
           {mode === 'none' && nPerm > 1 && (
             <Callout tone="warn">
-              <RichText text="La verosimilitud es la misma en todas las permutaciones: las ejecuciones coinciden salvo el nombre de las componentes, y promediar por índice mezcla cúmulos distintos." />
+              <RichText text="La verosimilitud no cambia al permutar etiquetas. Promediar por índice puede mezclar cúmulos distintos, aunque algunas ejecuciones también difieran por óptimos locales." />
             </Callout>
           )}
           {mode === 'hungarian' && nGood < Math.min(R, MAXR) && !onlyBest && (

@@ -1,0 +1,281 @@
+---
+lesson: p11-l02
+status: completa
+---
+
+import TrainingEvolution from '@/widgets/m30/l16/TrainingEvolution';
+
+## Buscar una capacidad, no solo un patrón
+
+Una cabeza de inducción implementa parte de una regla de copia contextual: si antes aparecieron $A,B$ y vuelve a aparecer $A$, el contexto anterior puede ayudar a predecir $B$. Una cabeza previa puede escribir información de $A$ en la posición de $B$; otra consulta esa escritura para localizar el sucesor. El esquema de [Olsson y colaboradores](https://arxiv.org/abs/2209.11895) ofrece hipótesis observables, no una etiqueta automática para cualquier mapa de atención.
+
+La <Concept id="p11.induction-head-detection">detección de cabezas de inducción</Concept> usa una secuencia de tokens distintos repetida dos veces. Para las consultas de la segunda copia, la puntuación de prefijo promedia la atención al sucesor de la coincidencia anterior. Hay que comprobar también si OV copia el token y si una ablación perjudica la predicción; atención alta por sí sola no establece que la cabeza sea necesaria ni suficiente.
+
+## Un experimento con resultado negativo
+
+Reutilizamos los modelos y el informe medido en <Ref to="m30-l16">m30-l16</Ref>: modelos de atención de una y dos capas, cuatro cabezas por capa y 64 dimensiones, entrenados sobre 2000 documentos de TinyStories por partición. Cada uno procesó 40 960 000 bytes en 10 000 pasos; 12 checkpoints incluyen pérdida natural, puntuaciones, copia y ablaciones. Ocho secuencias de 32 bytes distintos se muestrean uniformemente entre 71 bytes observados al menos 20 veces y se repiten. Es un sondeo artificial, no una muestra representativa de texto natural.
+
+<Figure title="Evolución medida, una y dos capas" interactive caption="Recorre los checkpoints y cambia la cabeza. Las líneas conectan mediciones discretas; el mapa muestra atención de la segunda copia a la primera.">
+  <TrainingEvolution client:visible />
+</Figure>
+
+La validación natural de dos capas baja de 5.838 a 1.616 nats en un lote fijo. Al final, las puntuaciones de prefijo de la segunda capa son 0.0158, 0.0038, 0.0008 y 0.0039, frente a 0.0216 de atención uniforme causal. La diferencia de pérdida natural en posiciones 50 y 500 es −0.515 nats. Las ocho ablaciones individuales reducen la pérdida media de la segunda mitad repetida entre 0.057 y 1.637 nats. Por tanto, **esta ejecución no demuestra una cabeza de inducción ni el salto previsto**. El informe íntegro tiene SHA-256 `ea9dc389eb86377fdbdfa1b6496c3c641344d58ed837d4e725f81d4732d7ea44`.
+
+El <Concept id="p11.phase-change-analysis">análisis de cambio de fase</Concept> necesita checkpoints, varias semillas, métricas de copia y controles causales. Un salto simultáneo de curvas es correlación temporal; una ablación puede alterar múltiples rutas y requiere comparación con alternativas. El resultado negativo de esta ejecución no contradice por sí solo el artículo: arquitectura, vocabulario, corpus, presupuesto y protocolo difieren. No se dispone aquí de un checkpoint entrenado de p06 y no se le atribuyen cabezas concretas.
+
+En un bloque de una capa solo con atención, para una consulta fija y dos posiciones anteriores con el mismo token, sus puntuaciones relativas dependen de sus embeddings posicionales y no del token que precede a cada posición. Esto limita ese mecanismo de coincidencia de prefijo en una cabeza; no es una demostración de imposibilidad de toda capacidad de copia para cualquier arquitectura de una capa.
+
+## Laboratorio: entrenar y guardar checkpoints
+
+La celda siguiente reproduce el experimento de la lección relacionada desde cero. Instala `torch`, `numpy` y `datasets`; descarga la revisión fijada de TinyStories. Por defecto realiza 2000 pasos; usa `ORYON_STEPS=10000` para el presupuesto de las curvas y `ORYON_M30_16_DIR` para elegir el directorio. `ORYON_QUICK=1` comprueba el flujo con un modelo y datos reducidos, y no reproduce las cifras de la figura. Los checkpoints pueden ocupar espacio y el tiempo depende del dispositivo.
+
+```python run runtime=local title="Entrenar y registrar diagnósticos"
+import os, json, hashlib
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+from datasets import load_dataset
+
+REV = 'f54c09fd23315a6f9c86f9dc80f725de7d8f9c64'
+QUICK = os.environ.get('ORYON_QUICK') == '1'
+ROOT = Path(os.environ.get('ORYON_M30_16_DIR', './oryon-m30-l16'))
+ROOT.mkdir(parents=True, exist_ok=True)
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+T, D, H, B = (64, 16, 2, 4) if QUICK else (512, 64, 4, 8)
+docs = 16 if QUICK else 2000
+steps = 4 if QUICK else int(os.environ.get('ORYON_STEPS', '2000'))
+if steps < 1:
+    raise ValueError('ORYON_STEPS debe ser positivo')
+schedule = [0, 2, 4] if QUICK else [0, 100, 200, 400, 800, 1200, 1600, 2000, 3000, 5000, 8000, 10000]
+save_steps = sorted({s for s in schedule if s <= steps} | {steps})
+def data(split):
+    rows = load_dataset('roneneldan/TinyStories', split=split, streaming=True, revision=REV)
+    text = [row['text'] for _, row in zip(range(docs), rows)]
+    stream = b'\n'.join(t.encode('utf-8') for t in text)
+    return torch.tensor(list(stream), dtype=torch.long), hashlib.sha256(stream).hexdigest()
+train, train_hash = data('train')
+validation, validation_hash = data('validation')
+minimum_count = 1 if QUICK else 20
+observed = torch.nonzero(torch.bincount(train, minlength=256) >= minimum_count).flatten()
+assert len(observed) >= (16 if QUICK else 32)
+
+class Head(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.q = nn.Linear(D, D // H, bias=False)
+        self.k = nn.Linear(D, D // H, bias=False)
+        self.v = nn.Linear(D, D // H, bias=False)
+        self.o = nn.Linear(D // H, D, bias=False)
+    def forward(self, r):
+        score = self.q(r) @ self.k(r).transpose(-1, -2) / (D // H) ** 0.5
+        causal = torch.ones(r.shape[1], r.shape[1], device=r.device, dtype=torch.bool).tril()
+        A = score.masked_fill(~causal, float('-inf')).softmax(-1)
+        return self.o(A @ self.v(r)), A
+
+class Net(nn.Module):
+    def __init__(self, depth):
+        super().__init__()
+        self.embed = nn.Embedding(256, D)
+        self.pos = nn.Embedding(T, D)
+        self.blocks = nn.ModuleList([nn.ModuleList([Head() for _ in range(H)]) for _ in range(depth)])
+        self.unembed = nn.Linear(D, 256, bias=False)
+    def forward(self, x, ablate=None):
+        r = self.embed(x) + self.pos(torch.arange(x.shape[1], device=x.device))
+        patterns = []
+        for layer, heads in enumerate(self.blocks):
+            outputs, attention = [], []
+            for h, head in enumerate(heads):
+                out, A = head(r)
+                outputs.append(torch.zeros_like(out) if ablate == (layer, h) else out)
+                attention.append(A)
+            r = r + sum(outputs)
+            patterns.append(torch.stack(attention, dim=1))
+        return self.unembed(r), patterns
+
+def batch(stream, gen):
+    start = torch.randint(len(stream)-T, (B,), generator=gen)
+    chunk = stream[start[:, None] + torch.arange(T+1)].to(device)
+    return chunk[:, :-1], chunk[:, 1:]
+
+def diagnostic(model):
+    model.eval()
+    g = torch.Generator().manual_seed(300)
+    x, y = batch(validation, g)
+    # Las posiciones que siguen son de los tokens destino, contadas desde 1.
+    with torch.no_grad():
+        logits, _ = model(x)
+        losses = F.cross_entropy(logits.reshape(-1,256), y.reshape(-1), reduction='none').reshape(B,T)
+        early, late = ((5, 50) if QUICK else (50, 500))
+        icl = (losses[:,early-2] - losses[:,late-2]).mean().item()
+        repeat_gen = torch.Generator().manual_seed(301)
+        n = 16 if QUICK else 32
+        base = torch.stack([observed[torch.randperm(len(observed), generator=repeat_gen)[:n]] for _ in range(B)]).to(device)
+        seq = torch.cat([base, base], dim=1)
+        pred, pats = model(seq)
+        q = torch.arange(n, 2*n-1, device=device)
+        prefix = [p[:, :, q, q-n+1].mean(dim=(0, 2)).tolist() for p in pats]
+        uniform = (1.0 / (q + 1)).float().mean().item()
+        loss = F.cross_entropy(pred[:, :-1].reshape(-1,256), seq[:, 1:].reshape(-1), reduction='none').reshape(B,-1)
+        ablations = []
+        for layer in range(len(model.blocks)):
+            row = []
+            for h in range(H):
+                ablated, _ = model(seq, ablate=(layer, h))
+                l = F.cross_entropy(ablated[:, :-1].reshape(-1,256), seq[:, 1:].reshape(-1), reduction='none').reshape(B,-1)
+                row.append(l.mean(dim=0).tolist())
+            ablations.append(row)
+        copying = []
+        for heads in model.blocks:
+            row = []
+            for head in heads:
+                ov = model.unembed.weight @ head.o.weight @ head.v.weight @ model.embed.weight.T
+                row.append((ov.argmax(dim=0) == torch.arange(256, device=device)).float().mean().item())
+            copying.append(row)
+        composition = []
+        if len(model.blocks) == 2:
+            for early_head in model.blocks[0]:
+                ov0 = early_head.o.weight @ early_head.v.weight
+                row = []
+                for late_head in model.blocks[1]:
+                    qk = late_head.q.weight.T @ late_head.k.weight
+                    ov1 = late_head.o.weight @ late_head.v.weight
+                    def ratio(a, b):
+                        den = torch.linalg.norm(a) * torch.linalg.norm(b)
+                        return (torch.linalg.norm(a @ b) / den).item()
+                    row.append({'q':ratio(ov0.T, qk), 'k':ratio(qk, ov0), 'v':ratio(ov1, ov0)})
+                composition.append(row)
+        return {'early': early, 'late': late, 'icl': icl, 'validation_loss':losses.mean().item(), 'prefix': prefix, 'uniform_prefix':uniform,
+                'probe_support':len(observed), 'probe_minimum_count':minimum_count,
+                'first_loss': loss[:, :n-1].mean().item(), 'second_loss': loss[:, n-1:2*n-1].mean().item(),
+                'loss_position': loss.mean(dim=0).tolist(), 'ablations': ablations,
+                'copying': copying, 'composition': composition,
+                'patterns': [p[0].tolist() for p in pats]}
+
+records = []
+for depth in (1, 2):
+    torch.manual_seed(19)
+    model = Net(depth).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=0.001)
+    gen = torch.Generator().manual_seed(900 + depth)
+    for step in range(steps + 1):
+        if step in save_steps:
+            metrics = diagnostic(model)
+            records.append({'depth':depth, 'step':step, **metrics})
+            torch.save({'config':{'depth':depth,'width':D,'heads':H,'context':T,'step':step,
+                                   'revision':REV,'train_sha256':train_hash,'validation_sha256':validation_hash},
+                        'state_dict':model.state_dict()}, ROOT / f'depth-{depth}-step-{step}.pt')
+            print(json.dumps({'depth':depth, 'step':step, 'icl':metrics['icl'], 'prefix':metrics['prefix']}, ensure_ascii=False), flush=True)
+            model.train()
+        if step == steps:
+            break
+        x, y = batch(train, gen)
+        logits, _ = model(x)
+        loss = F.cross_entropy(logits.reshape(-1,256), y.reshape(-1))
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+ROOT.joinpath('metrics.json').write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding='utf-8')
+```
+
+## Buscar en tu GPT y en una referencia pública
+
+El siguiente sondeo acepta un snapshot del GPT de p06 mediante `P11_CKPT`, archivo o carpeta de snapshots, y carga su configuración y pesos. Si no encuentra uno, usa GPT-2 small publicado en la revisión fijada e imprime claramente esa identidad; es una arquitectura y entrenamiento diferentes, no un sustituto presentado como tu modelo. Para ambos construye ocho secuencias de 32 IDs distintos repetidos, mide por cabeza atención al sucesor previo y al token anterior, y ablaciona las tres cabezas con mayor puntuación de prefijo. La fracción de copia OV compara únicamente los 32 IDs del primer ejemplo y omite efectos contextuales y de LayerNorm. La composición K de pesos es una afinidad normalizada entre la cabeza previa más puntuada y cada candidata posterior; no prueba que esa vía se use.
+
+Con GPT-2 publicado, semilla 1102 y los ocho ejemplos, la cabeza 5.5 obtiene prefijo 0.913 frente a 0.0216 de atención uniforme, y su ablación aumenta la pérdida de la segunda mitad 0.244 nats. La cabeza 5.1 obtiene 0.896 y +0.544, mientras que 7.10 obtiene 0.892 y −0.037. Esta última ilustra que un patrón alto no basta para demostrar necesidad individual. La cabeza de token previo más puntuada es 4.11 (0.988); la composición K con 5.5 es 0.098. Las cifras dependen de la muestra y son distintas del entrenamiento natural de TinyStories; los índices de capa y cabeza comienzan en cero. El ensayo no localiza un cambio de fase en GPT-2, porque usa un solo checkpoint.
+
+```python run runtime=local title="Sondear un checkpoint propio o GPT-2 publicado"
+import os, json, torch
+from pathlib import Path
+from transformers import AutoModelForCausalLM, GPT2Config, GPT2LMHeadModel
+torch.set_num_threads(2)
+device='cuda' if torch.cuda.is_available() else 'cpu'
+path=Path(os.environ.get('P11_CKPT','p06_pretrain/runs/full/snapshots'))
+files=[path] if path.is_file() else sorted(path.rglob('model-*.pt')) if path.is_dir() else []
+rev='607a30d783dfa663caf39e06633721c8d4cfcd7e'
+if files:
+ ck=torch.load(files[-1],map_location='cpu',weights_only=True)
+ sd={k.removeprefix('_orig_mod.'):v for k,v in ck.get('model',ck).items() if torch.is_tensor(v)}
+ v,d=sd['transformer.wte.weight'].shape;t=sd['transformer.wpe.weight'].shape[0]
+ layers=1+max(int(k.split('.')[2]) for k in sd if k.startswith('transformer.h.'))
+ heads=int((ck.get('config') or {}).get('heads',12))
+ cfg=GPT2Config(vocab_size=v,n_positions=t,n_embd=d,n_layer=layers,n_head=heads,attn_implementation='eager')
+ model=GPT2LMHeadModel(cfg)
+ trans=('attn.c_attn.weight','attn.c_proj.weight','mlp.c_fc.weight','mlp.c_proj.weight')
+ sd={k:(v.T.contiguous() if k.endswith(trans) else v) for k,v in sd.items()}
+ sd['lm_head.weight']=sd['transformer.wte.weight'];model.load_state_dict(sd,strict=True)
+ identity=f'p06 {files[-1]} paso {ck.get("step")}'
+else:
+ model=AutoModelForCausalLM.from_pretrained('openai-community/gpt2',revision=rev,attn_implementation='eager')
+ identity='GPT-2 small publicado '+rev
+model.eval().to(device);cfg=model.config;v=cfg.vocab_size;heads=cfg.n_head;layers=cfg.n_layer;d=cfg.n_embd;dh=d//heads
+gen=torch.Generator().manual_seed(1102);n=32;batch=2 if os.environ.get('ORYON_QUICK')=='1' else 8
+base=torch.stack([torch.randperm(v-1,generator=gen)[:n] for _ in range(batch)]).to(device)
+x=torch.cat([base,base],dim=1);inp=x[:,:-1];target=x[:,1:]
+with torch.no_grad():
+ out=model(inp,use_cache=False,output_attentions=True);pats=out.attentions
+ q=torch.arange(n,2*n-1,device=device);pref=torch.stack([p[:,:,q,q-n+1].mean((0,2)) for p in pats])
+ prev=torch.stack([p[:,:,1:,torch.arange(inp.shape[1]-1,device=device)].diagonal(dim1=-2,dim2=-1).mean((0,2)) for p in pats])
+ base_loss=torch.nn.functional.cross_entropy(out.logits[:,n-1:].reshape(-1,v),target[:,n-1:].reshape(-1))
+top=torch.topk(pref.flatten(),min(3,pref.numel())).indices.tolist();abl=[]
+prev_index=int(prev.flatten().argmax());pl,ph=divmod(prev_index,heads)
+def matrices(layer,head):
+ block=model.transformer.h[layer].attn
+ q,k,value=block.c_attn.weight.split(d,dim=1);s=slice(head*dh,(head+1)*dh)
+ return q[:,s]@k[:,s].T,block.c_proj.weight[s,:].T@value[:,s].T
+_,early_ov=matrices(pl,ph)
+embedding=model.transformer.wte.weight.detach();subset=base[0]
+for idx in top:
+ l,h=divmod(idx,heads)
+ with torch.no_grad():
+  qk,ov=matrices(l,h);den=torch.linalg.norm(qk)*torch.linalg.norm(early_ov)
+  kscore=float(torch.linalg.norm(qk@early_ov)/den) if pl<l else None
+  copy=embedding[subset]@ov@embedding[subset].T
+  copy_score=float((copy.argmax(0)==torch.arange(n,device=device)).float().mean())
+ def hook(mod,args):
+  z=args[0].clone();z[:,:,h*dh:(h+1)*dh]=0;return (z,)+args[1:]
+ hand=model.transformer.h[l].attn.c_proj.register_forward_pre_hook(hook)
+ try:
+  with torch.no_grad():
+   z=model(inp,use_cache=False).logits[:,n-1:]
+   loss=torch.nn.functional.cross_entropy(z.reshape(-1,v),target[:,n-1:].reshape(-1))
+   abl.append({'layer':l,'head':h,'prefix':float(pref[l,h]),'loss_change':float(loss-base_loss),'copy_subset':copy_score,'k_composition':kscore})
+ finally:hand.remove()
+print(json.dumps({'identity':identity,'prefix_max':abl,'previous_head':[pl,ph],'previous_max':float(prev.max()),'uniform':float((1/(q+1).float()).mean()),'repeat_loss':float(base_loss)},ensure_ascii=False))
+```
+
+La prueba breve `ORYON_QUICK=1` usa dos secuencias y solo valida el flujo. Para medir tu checkpoint, ejecuta el tamaño completo con su ruta y registra el identificador que imprime; la ausencia de un checkpoint en este ensayo no equivale a un resultado sobre ese modelo.
+
+## Ejercicios
+
+<NumericExercise id="icl-difference" question="La pérdida del token 50 es 3.8 y la del token 500 es 3.1. Calcula pérdida(50)−pérdida(500)." answer={0.7} solution="3.8−3.1=0.7 nats; la convención y las posiciones deben quedar explícitas." />
+
+<Quiz id="high-score" question="Una cabeza tiene puntuación de prefijo alta, pero su ablación apenas cambia la pérdida. ¿Qué conclusión es prudente?" options={["Puede existir redundancia o la atención no traducirse en copia útil; hacen falta más controles.","La cabeza es necesariamente indispensable.","La puntuación de prefijo prueba por sí sola causalidad." ]} answer={0} explanation="Un patrón de atención y su efecto causal son preguntas distintas." optionNotes={["La falta de efecto puede tener varias explicaciones.","La ablación no muestra necesidad individual en ese contexto.","La atención no mide por sí sola el efecto en la salida."]} />
+
+<Quiz id="one-layer" question="¿Qué limita la comparación de dos apariciones idénticas de un token en una cabeza de una capa solo con atención?" options={["Su orden relativo para una consulta fija no puede depender de cuál fue precedida por otro token.","La cabeza no puede atender a ninguna posición anterior.","No puede existir ningún patrón de copia en ninguna arquitectura de una capa." ]} answer={0} explanation="En esa configuración las claves se calculan antes de una capa anterior que pudiera escribir el contexto previo." optionNotes={["Las posiciones y el token fijan las claves de esa capa.","La atención causal sí puede mirar atrás.","La afirmación más amplia no se sigue de este argumento."]} />
+
+<CodeExercise id="prefix-score" prompt="Implementa induction_score(model, seq_len, n): genera n secuencias de seq_len IDs distintos entre 0 y model.vocab−1 con default_rng(0), repite cada secuencia y llama a model(tokens). El resultado tiene forma lote × cabezas × 2seq_len × 2seq_len. Promedia A[q,q−seq_len+1] para q=seq_len,…,2seq_len−2 y sobre lote; devuelve una puntuación por cabeza." starter={`def induction_score(model, seq_len, n):
+    pass`} tests={`import numpy as np
+def test_score():
+    class Modelo:
+        vocab=10
+        def __call__(self, x):
+            assert x.shape == (3, 6)
+            assert np.array_equal(x[:,:3],x[:,3:])
+            assert all(len(set(row[:3])) == 3 for row in x)
+            a=np.zeros((3,2,6,6)); a[:,0,3,1]=.8; a[:,0,4,2]=.6
+            a[:,1,3,1]=.2; a[:,1,4,2]=.4
+            return a
+    assert np.allclose(induction_score(Modelo(),3,3), [.7,.3])
+`} solution={`def induction_score(model, seq_len, n):
+    import numpy as np
+    rng=np.random.default_rng(0)
+    base=np.stack([rng.choice(model.vocab,seq_len,replace=False) for _ in range(n)])
+    tokens=np.concatenate([base,base],axis=1)
+    a=np.asarray(model(tokens))
+    q=np.arange(seq_len,2*seq_len-1)
+    return a[:,:,q,q-seq_len+1].mean(axis=(0,2))`} hints={['Repite cada secuencia completa, no cada token.', 'Excluye la última consulta, que no tiene sucesor dentro de la primera copia.']} />
+
+<KeyIdea>Una cabeza de inducción se establece con patrones, copia y efectos de intervención; el resultado de un entrenamiento debe mostrarse incluso cuando no aparece el fenómeno esperado.</KeyIdea>

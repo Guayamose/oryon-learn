@@ -44,7 +44,8 @@ export default function LabConnector() {
     };
   }, [setLab]);
 
-  if (!slot || !lab.config) return null;
+  // Astro reconoce el fragmento como React y evita probar este componente con MDX durante SSR.
+  if (!slot || !lab.config) return <></>;
   const connected = lab.state === 'connected';
   const label = connected ? (lab.kernel === 'busy' ? 'GPU ocupada' : 'GPU local') : 'Lab desconectado';
   return createPortal(

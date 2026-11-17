@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Widget, Toggle, Segmented, Readout, Callout, RichText, Legend } from '@/widgets/kit';
 import { makeToy, trainVicreg, covSpectrum, centroidAcc, effRank, num, pct, panelTitle, SvgText, GROUP_COLORS, useWidth, useNarrow, p2, TOY } from './lib';
 
@@ -18,6 +18,8 @@ const LAM = ['5', '25', '100'] as const;
 const AX = 5;
 
 export default function VicregTerms() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const narrow = useNarrow();
   const [useV, setV] = useState(true);
   const [useI, setI] = useState(true);
@@ -99,6 +101,7 @@ export default function VicregTerms() {
     </svg>
   );
 
+  if (!mounted) return <div aria-label="Preparando el experimento de VICReg" />;
   return (
     <Widget
       onReset={reset}
@@ -120,7 +123,7 @@ export default function VicregTerms() {
           <Readout label="Invarianza $s(\mat{Z}, \mat{Z}')$" value={num(last.s, 3)} />
           <Readout label="Varianza $v + v'$ (0 si toda desv. típica ≥ 1)" value={num(last.v, 3)} />
           <Readout label="Covarianza $c + c'$" value={num(last.c, 3)} />
-          <Readout label="Desviaciones típicas principales" value={sds.map((v) => num(v, v < 0.01 ? 3 : 2)).join('  ')} />
+          <Readout label="Desviación principal mínima / máxima" value={`${num(Math.min(...sds), 2)} / ${num(Math.max(...sds), 2)}`} />
           <Readout label="Rango efectivo" value={maxSd < 0.05 ? 'sin sentido: todo ≈ 0' : `${num(er, 2)} de 4`} emphasis />
           <Readout label="Acierto del centroide más cercano" value={pct(acc, 1)} />
         </>

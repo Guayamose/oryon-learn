@@ -1,0 +1,295 @@
+---
+lesson: m21-l13
+status: completa
+---
+
+import Ring from '@/widgets/m21/l13/Ring';
+import Compare from '@/widgets/m21/l13/Compare';
+import Dispatch from '@/widgets/m21/l13/Dispatch';
+
+## Dos dimensiones distintas
+
+Una secuencia larga puede agotar la memoria de activaciones aun cuando los pesos del modelo caben. El <Concept id="m21.context-parallelism">paralelismo de contexto</Concept> reparte las posiciones de una misma secuencia entre rangos durante todas las capas. Las operaciones que actúan por posición, como un MLP o una normalización sobre características, trabajan localmente; la atención necesita información de posiciones que pueden residir en otros rangos. El reparto debe conservar los índices globales para la máscara causal y para <Ref to="m18.rope">RoPE</Ref>.
+
+Un MoE presenta otro problema: tiene muchos parámetros, aunque cada token use pocos expertos. El informe [DeepSeek-V3](https://arxiv.org/abs/2412.19437) describe 671 mil millones de parámetros totales y 37 mil millones activados por token. La activación dispersa reduce trabajo por token, pero no hace desaparecer los pesos que deben alojarse. El paralelismo de expertos reparte esos pesos y mueve las activaciones a quienes los poseen. Contexto y expertos son ejes diferentes que pueden combinarse.
+
+## Atención en anillo
+
+En <Concept id="m21.ring-attention">ring attention</Concept>, cada rango conserva sus consultas Q locales. Los bloques K y V se desplazan alrededor de un anillo; en cada vuelta se calcula la contribución del bloque recibido y se fusiona con las anteriores. Tras $p$ bloques cada consulta ha visto todas las claves permitidas. El algoritmo de [Ring Attention](https://arxiv.org/abs/2310.01889) permite solapar transferencia y cómputo cuando el hardware y el tamaño de bloque lo permiten; el ejemplo siguiente solo muestra dependencias, no mide ese solapamiento.
+
+<Figure title="Una vuelta del anillo" interactive caption="Avanza las vueltas y compara particiones. El LSE mostrado usa puntuaciones de juguete para la primera consulta de cada rango; los pares causales cuentan posiciones globales."><Ring client:visible /></Figure>
+
+No basta con promediar salidas de softmax de bloques: cada bloque puede tener una masa de probabilidad distinta. Para una consulta, mantén máximo $m$, suma $\ell$ y acumulador no normalizado $a$. Si el nuevo bloque tiene puntuaciones $s_j$, valor $v_j$ y máximo $m_b$, escribe $m'=\max(m,m_b)$ y calcula
+
+$$
+\ell'=e^{m-m'}\ell+\sum_j e^{s_j-m'},\qquad
+a'=e^{m-m'}a+\sum_j e^{s_j-m'}v_j.
+$$
+
+Al terminar, $a/\ell$ es la salida completa. Si un bloque está totalmente enmascarado para una consulta, no contribuye y se evita evaluar $-\infty-(-\infty)$. El orden de suma puede cambiar el último bit: igualdad matemática no implica igualdad bit a bit en coma flotante. El laboratorio compara con tolerancia y comprueba explícitamente una máscara causal con posiciones globales.
+
+Para entender la fusión, considera dos bloques con máximos muy diferentes. Si el primero tiene puntuaciones cercanas a 1000 y el segundo a 0, exponenciar directamente puede desbordar. Al desplazar ambos por el mayor máximo, el bloque pequeño contribuye con exponentes diminutos y el grande sigue siendo representable. Si más tarde llega un máximo todavía mayor, se reescala tanto la suma antigua como el acumulador de valores: ambos necesitan el mismo factor para conservar su razón. Guardar únicamente la salida normalizada del primer bloque sin su masa $\ell$ perdería información necesaria para combinarla.
+
+La consulta local conserva su posición original aunque los bloques K/V lleguen en otro orden. Una comparación de índices locales del tipo `k <= q` sería incorrecta si cada bloque empieza en cero: una clave de una posición futura podría aparecer como índice local pequeño y pasar la máscara. Las posiciones también determinan el ángulo de RoPE; rotar una clave con su posición local en vez de la global cambia los productos de atención incluso cuando la máscara está bien.
+
+La primera vuelta usa K/V locales y cada una de las $p-1$ siguientes recibe otro bloque. Para atención multicabeza ordinaria con $h$ características totales, secuencia $T$ divisible por $p$ y BF16, cada rango envía $2(T/p)h\cdot 2(p-1)$ bytes de K/V en forward. Esto cuenta los datos de los mensajes punto a punto, no tráfico agregado por enlace físico ni backward. Con GQA, sustituye $h$ por el ancho total de K o V, que puede ser menor que el de Q.
+
+## Causal y equilibrio
+
+La <Concept id="m21.causal-load-balancing">carga causal</Concept> aumenta con la posición: la consulta $i$ puede atender a $i+1$ claves si se cuenta la diagonal. Con bloques contiguos, el último rango tiene más pares útiles que el primero. Divide $T$ en $2p$ trozos iguales y da al rango $r$ los trozos $r$ y $2p-1-r$. Por cada posición $i$ del primer trozo hay una posición $T-1-i$ en el segundo. Sus cargas suman $(i+1)+(T-i)=T+1$; cada rango tiene el mismo número de parejas y por tanto el mismo número de pares causales útiles.
+
+Este argumento supone un triángulo causal completo y que el coste sigue el número de pares. Bloques parcialmente enmascarados, granularidad de kernels, documentos con máscaras adicionales y tráfico pueden producir tiempos diferentes. [Striped Attention](https://arxiv.org/abs/2311.09431) usa una distribución rayada para mejorar equilibrio; no es idéntica a la partición en dos trozos. [Llama 3](https://arxiv.org/abs/2407.21783) usa la asignación simétrica de dos trozos y reúne K/V mediante all-gather antes de atender Q locales. Eso simplifica máscaras, pero materializa más K/V y expone comunicación en el camino crítico.
+
+En el ejemplo de 16 posiciones y cuatro rangos, el reparto contiguo tiene 10, 26, 42 y 58 pares útiles; el total es 136, la suma de 1 a 16. El zigzag conserva el mismo total y da 34 a cada rango. Es una redistribución del trabajo, no una reducción del número de pares. Si una secuencia contiene documentos independientes, las claves de documentos anteriores pueden estar prohibidas y la simetría de esta demostración ya no garantiza igualdad exacta de trabajo.
+
+All-gather y anillo también difieren en memoria temporal. Un all-gather puede dar a cada rango todos los K/V antes del cálculo; el anillo puede trabajar bloque a bloque y mantener solo los buffers requeridos por el calendario. La elección no es universal: reunir puede simplificar una máscara compleja, mientras el anillo puede aprovechar solapamiento. En GQA, K/V más estrechos reducen los bytes en ambos casos, pero no cambian la necesidad de atender todas las claves permitidas para cada cabeza de consulta.
+
+## Cambiar secuencia por cabezas
+
+<Concept id="m21.ulysses-all-to-all">Ulysses</Concept> parte inicialmente la secuencia. Un all-to-all redistribuye Q, K y V de forma que cada rango recibe todas las posiciones de un subconjunto de cabezas; calcula la atención de esas cabezas y otro all-to-all devuelve la salida a la partición de secuencia. La idea y el análisis aparecen en [DeepSpeed-Ulysses](https://arxiv.org/abs/2309.14509). Para el reparto simple sin réplica, tanto el número de cabezas Q como el de cabezas KV deben ser divisibles por $p$; con GQA el número de cabezas KV puede ser el límite más restrictivo. Otras variantes pueden replicar o redistribuir KV, pero cambian el coste.
+
+<Figure title="Ulysses frente a ring" interactive caption="Modelo de forward causal con comunicación sin solapamiento y throughput fijo; cambia ancho de banda, latencia y cabezas KV. Los valores no son mediciones ni incluyen backward."><Compare client:visible /></Figure>
+
+Si hay $H$ cabezas Q, $H_{KV}$ cabezas K/V, dimensión $d$ y dos bytes por elemento, el volumen enviado fuera del rango por los dos all-to-all ideales de forward es $(2H+2H_{KV})(T/p)d\cdot2(p-1)/p$. Cuenta Q, K, V y salida; excluye el fragmento que permanece local. La comparación con ring depende de $H_{KV}$, latencia, topología, granularidad y posibilidad de solapar. El gráfico suma un modelo de tiempo de cómputo y comunicación; no demuestra qué sistema ganará en una máquina real.
+
+La transformación de Ulysses es una permutación de datos, no una aproximación de la atención. Antes del primer intercambio, cada rango posee un fragmento de posiciones de todas las cabezas; después posee todas las posiciones de algunas cabezas. La máscara causal sigue usando el orden de la secuencia completa. El intercambio inverso reúne las cabezas de cada posición en el rango que poseía esa posición. El segundo all-to-all es necesario para que las operaciones siguientes reciban el layout esperado.
+
+En atención convencional con 32 cabezas de dimensión 128, $T=128\cdot1024$ y $p=8$, los supuestos de las fórmulas dan 1792 MiB por rango en ring y 448 MiB en Ulysses durante forward. Aquí K y V tienen el mismo ancho que Q. En GQA con ocho cabezas KV, los dos valores cambian de manera distinta porque Q y salida siguen teniendo 32 cabezas mientras K/V tienen ocho. Ninguna de estas cifras incluye latencia, backward, memoria temporal ni el tráfico del resto del transformer.
+
+## Expertos y all-to-all
+
+El <Concept id="m21.expert-parallelism">paralelismo de expertos</Concept> sitúa subconjuntos de expertos en rangos distintos. Un router asigna cada token a $k$ expertos; el primer all-to-all envía activaciones y metadatos a sus dueños, estos calculan sus funciones y un segundo intercambio devuelve las contribuciones. El origen multiplica por los pesos de puerta y suma. Si una misma activación va a varios expertos, una implementación puede enviar copias separadas o agrupar destinos y replicar después: la contabilidad debe declarar cuál hace.
+
+<Figure title="Despacho a expertos" interactive caption="La matriz cuenta asignaciones aceptadas por origen y destino; la diagonal permanece local. Limitar a un nodo cambia la selección de expertos del ejemplo."><Dispatch client:visible /></Figure>
+
+La capacidad por experto suele expresarse como $\lceil cNk/E\rceil$ para $N$ tokens globales, $E$ expertos y factor $c$. Una política debe especificar qué asignaciones rechaza si hay más solicitudes; el laboratorio usa orden global por token y posición de top-k, y no renormaliza las puertas tras descartar. Otras implementaciones pueden ordenar por puntuación, reenviar o evitar el descarte. Hay que medir carga real por experto y rango: una pérdida auxiliar baja no garantiza ausencia de picos en cada lote.
+
+La suma de capacidades puede alcanzar el número total de asignaciones y aun así producir descartes. Si todos los tokens eligen los mismos dos expertos, esos expertos pueden llenarse mientras otros quedan vacíos. El factor de capacidad controla un compromiso entre espacio reservado y riesgo de descartar; no corrige automáticamente el sesgo del router. En el laboratorio, cada experto acepta primero las asignaciones de menor índice global y las demás regresan como contribución cero. Conservar esa regla en la referencia es esencial para comparar el mismo problema.
+
+Un all-to-all variable necesita que cada receptor sepa cuántas filas esperar de cada origen. Primero se intercambia un vector de cuentas; después se reserva el buffer de recepción y se transmiten filas y metadatos con esos tamaños. Al devolver resultados se invierten los tamaños de entrada y salida. El orden debe conservar la correspondencia entre contribución, token y experto, incluso si un destino no recibe ninguna fila. El ejemplo incluye pares origen-destino con cero elementos y compara la suma final de cada token.
+
+Con 16 Ki tokens por rango, top-8, ancho 7168 y BF16, enviar una copia por asignación supone $16384\cdot8\cdot7168\cdot2=1792$ MiB de entrada por rango al despacho. Si los destinos están perfectamente repartidos entre 64 rangos y se excluye la fracción local, son $1792\cdot63/64=1764$ MiB enviados fuera del rango. Es un cálculo antes de descartes, metadatos, agrupación y retorno; no predice el tráfico de un router concreto.
+
+La <Concept id="m21.moe-communication-optimization">optimización de comunicación de MoE</Concept> puede limitar los nodos que visita cada token, agrupar transferencias y solapar despacho con trabajo de expertos. Cambiar el conjunto de destinos también cambia el problema de enrutamiento, no solo la red. [DeepEP](https://github.com/deepseek-ai/DeepEP) proporciona kernels de comunicación especializados; su comportamiento y rendimiento dependen de topología, precisión y configuración. Al combinar EP con DP y TP hay que definir grupos: expertos distintos están repartidos en EP, las réplicas de un mismo experto sincronizan sus gradientes por su grupo de datos y TP puede repartir cada experto. No se debe reducir el gradiente de expertos distintos como si fueran réplicas.
+
+## Laboratorio: dos layouts de atención
+
+El siguiente código simula rangos en NumPy: Q permanece local para el anillo; Ulysses intercambia secuencia por cabezas y después recompone la salida. Compara ambas salidas con atención causal completa en float64. Los FLOPs son pares causales útiles multiplicados por $4Hd$ para QK y PV; NumPy no necesariamente evita las operaciones enmascaradas. Los bytes son un modelo BF16 de forward, no una medición del dtype usado en el cálculo.
+
+```python run title="Anillo y Ulysses en NumPy"
+import numpy as np
+
+def zigzag_partition(T, p):
+    assert T % (2*p) == 0
+    chunks = np.split(np.arange(T),2*p)
+    return [np.concatenate((chunks[r],chunks[2*p-1-r])) for r in range(p)]
+
+def step(q,k,v,qi,ki,m,l,acc):
+    # q/k/v: (tokens, heads, head_dim); m,l: (tokens, heads).
+    scores=np.einsum('qhd,khd->qhk',q,k)/np.sqrt(q.shape[-1])
+    scores=np.where(ki[None,None,:] <= qi[:,None,None],scores,-np.inf)
+    blockmax=scores.max(axis=-1)
+    newmax=np.maximum(m,blockmax)
+    valid=np.isfinite(newmax)
+    safe=np.where(valid,newmax,0.)
+    oldscale=np.where(np.isfinite(m),np.exp(m-safe),0.)
+    weights=np.exp(scores-safe[:,:,None])
+    new_l=l*oldscale+weights.sum(axis=-1)
+    acc=acc*oldscale[:,:,None]+np.einsum('qhk,khd->qhd',weights,v)
+    return newmax,new_l,acc
+
+def full(q,k,v):
+    T=q.shape[0]; scores=np.einsum('qhd,khd->qhk',q,k)/np.sqrt(q.shape[-1])
+    scores=np.where(np.arange(T)[None,None,:]<=np.arange(T)[:,None,None],scores,-np.inf)
+    weights=np.exp(scores-scores.max(axis=-1,keepdims=True)); weights/=weights.sum(axis=-1,keepdims=True)
+    return np.einsum('qhk,khd->qhd',weights,v)
+
+def ring(q,k,v,parts):
+    p=len(parts); out=np.zeros_like(q); pairs=[]
+    for rank,qi in enumerate(parts):
+        m=np.full((len(qi),q.shape[1]),-np.inf); l=np.zeros_like(m); acc=np.zeros_like(q[qi]); work=0
+        for turn in range(p):
+            ki=parts[(rank-turn)%p]
+            m,l,acc=step(q[qi],k[ki],v[ki],qi,ki,m,l,acc)
+            work+=int((ki[None,:]<=qi[:,None]).sum())
+        assert np.all(l>0)
+        out[qi]=acc/l[:,:,None]; pairs.append(work)
+    return out,pairs
+
+def ulysses(q,k,v,parts):
+    # Primer all-to-all: secuencia local/cabezas completas a secuencia
+    # completa/subconjunto de cabezas. El segundo devuelve el layout inicial.
+    p=len(parts); heads=q.shape[1]; assert heads%p==0
+    received=[]
+    for dst in range(p):
+        sl=slice(dst*heads//p,(dst+1)*heads//p)
+        order=np.concatenate(parts); inverse=np.argsort(order)
+        Q=np.concatenate([q[ids,sl] for ids in parts])[inverse]
+        K=np.concatenate([k[ids,sl] for ids in parts])[inverse]
+        V=np.concatenate([v[ids,sl] for ids in parts])[inverse]
+        received.append(full(Q,K,V))
+    result=np.empty_like(q)
+    for rank,ids in enumerate(parts):
+        result[ids]=np.concatenate([x[ids] for x in received],axis=1)
+    return result
+
+rng=np.random.default_rng(42); T,H,D,p=16,4,4,4
+q=rng.normal(size=(T,H,D)); k=rng.normal(size=q.shape); v=rng.normal(size=q.shape)
+ref=full(q,k,v)
+for name,parts in [('contiguo',list(np.split(np.arange(T),p))),('zigzag',zigzag_partition(T,p))]:
+    out,pairs=ring(q,k,v,parts); np.testing.assert_allclose(out,ref,rtol=1e-12,atol=1e-12)
+    np.testing.assert_allclose(ulysses(q,k,v,parts),ref,rtol=1e-12,atol=1e-12)
+    print(name,'pares causales por rango',pairs,'FLOPs útiles QK+PV', [4*H*D*x for x in pairs])
+bytes_per=2  # BF16 hipotético, no dtype de la simulación float64
+print('bytes BF16 enviados por rango en forward: ring',2*(T//p)*H*D*bytes_per*(p-1),
+      'Ulysses',4*(T//p)*H*D*bytes_per*(p-1)//p)
+print('Salidas equivalentes con tolerancia numérica, para ambas particiones')
+
+```
+
+## Laboratorio: expertos entre cuatro procesos
+
+La capa de ejemplo usa ocho expertos deterministas, top-2 y 16 tokens repartidos entre cuatro procesos Gloo. Para simplificar la referencia, cada proceso genera los mismos datos y puertas globales, aunque despacha solo sus tokens; una implementación real también debe enviar las puertas necesarias o aplicarlas en el origen. Se intercambian primero las cuentas y luego metadatos y activaciones con `all_to_all_single` y tamaños variables. El dueño aplica capacidad por experto y el intercambio inverso devuelve contribuciones, incluidas las rechazadas como cero. Se contrastan salidas y carga con la misma política en una referencia monolítica. Esta prueba es de forward en CPU; no mide rendimiento ni verifica backward distribuido.
+
+```python run runtime=local title="Despacho y combinación con Gloo"
+import subprocess, sys, tempfile
+from pathlib import Path
+script = '''
+import os, socket, math
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+
+P, E, N, D, K = 4, 8, 4, 3, 2
+CAPACITY_FACTOR = 0.75
+
+def data():
+    generator=torch.Generator().manual_seed(123)
+    x=torch.randn(P*N,D,generator=generator)
+    logits=torch.randn(P*N,E,generator=generator)
+    scores, ids=torch.topk(logits,K,dim=-1)
+    gates=scores.softmax(dim=-1)
+    return x, ids, gates
+
+def expert(x, e):
+    return torch.tanh(x*(e+1)/E + (e-3)/10)
+
+def reference(x, ids, gates, cap):
+    out=torch.zeros_like(x); used=[0]*E
+    # El orden total (token, posición top-k) define qué asignaciones caben.
+    for token in range(P*N):
+        for slot in range(K):
+            e=int(ids[token,slot])
+            if used[e]<cap:
+                out[token]+=gates[token,slot]*expert(x[token],e)
+                used[e]+=1
+    return out, used
+
+def worker(rank, port):
+    os.environ['MASTER_ADDR'],os.environ['MASTER_PORT']='127.0.0.1',str(port)
+    torch.set_num_threads(1)
+    dist.init_process_group('gloo',rank=rank,world_size=P)
+    x, ids, gates=data(); cap=math.ceil(CAPACITY_FACTOR*(P*N*K)/E)
+    expected,used=reference(x,ids,gates,cap)
+    routes=[]
+    for token in range(rank*N,(rank+1)*N):
+        for slot in range(K):
+            e=int(ids[token,slot]); routes.append((e//(E//P),token,slot,e))
+    routes.sort(key=lambda z:z[0])
+    send_counts=torch.tensor([sum(route[0]==r for route in routes) for r in range(P)],dtype=torch.int64)
+    recv_counts=torch.empty_like(send_counts)
+    dist.all_to_all_single(recv_counts,send_counts)
+    ins=send_counts.tolist(); outs=recv_counts.tolist()
+    meta=torch.tensor([[token,slot,e] for _,token,slot,e in routes],dtype=torch.int64)
+    payload=torch.stack([x[token] for _,token,_,_ in routes])
+    recv_meta=torch.empty((sum(outs),3),dtype=torch.int64)
+    recv_x=torch.empty((sum(outs),D))
+    dist.all_to_all_single(recv_meta,meta,output_split_sizes=outs,input_split_sizes=ins)
+    dist.all_to_all_single(recv_x,payload,output_split_sizes=outs,input_split_sizes=ins)
+    # Los recibidos están agrupados por origen; el límite usa orden global.
+    result=torch.zeros_like(recv_x); counts={e:0 for e in range(rank*(E//P),(rank+1)*(E//P))}
+    order=sorted(range(len(recv_meta)),key=lambda j:(int(recv_meta[j,0]),int(recv_meta[j,1])))
+    for j in order:
+        token,slot,e=map(int,recv_meta[j]); assert e in counts
+        if counts[e] < cap:
+            result[j]=gates[token,slot]*expert(recv_x[j],e); counts[e]+=1
+    returned=torch.empty((sum(ins),D))
+    dist.all_to_all_single(returned,result,output_split_sizes=ins,input_split_sizes=outs)
+    local=torch.zeros((N,D))
+    for j,(_,token,slot,e) in enumerate(routes): local[token-rank*N]+=returned[j]
+    torch.testing.assert_close(local,expected[rank*N:(rank+1)*N],rtol=1e-6,atol=1e-7)
+    local_count=torch.tensor([sum(counts.values())]); all_counts=[torch.zeros_like(local_count) for _ in range(P)]
+    dist.all_gather(all_counts,local_count)
+    if rank==0: print('Capacidad por experto:',cap,'carga aceptada por rango:',[int(a) for a in all_counts], 'descartadas:',P*N*K-sum(used),flush=True)
+    print('Rango',rank,'envios',ins,'recepciones',outs,'coincide con referencia',flush=True)
+    dist.destroy_process_group()
+
+if __name__=='__main__':
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+    mp.spawn(worker,args=(port,),nprocs=P,join=True)
+
+'''
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "experts.py"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    print(result.stdout)
+    if result.returncode: raise RuntimeError(result.stderr)
+```
+
+## Ejercicios
+
+<ProofExercise id="zigzag" statement="Demuestra que la partición simétrica iguala los pares causales útiles." steps={[
+ {prompt:"¿Cuántas claves ve la consulta i, incluyendo diagonal?",options:[String.raw`$i+1$`,String.raw`$T-i$`,String.raw`$T$`],answer:0,optionNotes:["Todas las posiciones hasta i.","Esa es la cuenta de la posición simétrica.","No con máscara causal."]},
+ {prompt:"¿Cuánto suman las cargas de i y T−1−i?",options:[String.raw`$T+1$`,String.raw`$2i+1$`,String.raw`$T-1$`],answer:0,optionNotes:["(i+1)+(T−i)=T+1.","La segunda posición no tiene carga i.","Se incluye la diagonal."]}
+]} conclusion="Cada rango contiene el mismo número de parejas simétricas, así que las sumas coinciden." />
+
+<NumericExercise id="moe-volume" question="Para 16 Ki tokens por rango, top-8, h=7168 y BF16, ¿cuántos MiB entran al despacho por rango antes de excluir destinos locales y descartes?" answer={1792} solution="16384·8·7168·2 bytes son 1792 MiB. Si 1/64 de asignaciones queda local, el volumen externo esperado con reparto uniforme es 1764 MiB." />
+
+<NumericExercise id="ring-volume" question="Para T=128 Ki, 32 cabezas de dimensión 128, p=8 y BF16, ¿cuántos MiB envía cada rango en forward en ring, contando K y V?" answer={1792} solution="2·(131072/8)·4096·2·7 bytes = 1792 MiB. El retorno y backward no están incluidos." />
+
+<NumericExercise id="ulysses-volume" question="En el mismo ejemplo de atención multicabeza, ¿cuántos MiB envía cada rango fuera de sí en los dos all-to-all de forward de Ulysses?" answer={448} solution="4·(131072/8)·4096·2·7/8 bytes = 448 MiB; se excluye el fragmento local." />
+
+<CodeExercise id="partir-zigzag" prompt="Implementa zigzag_partition(T, p), devolviendo p listas de posiciones globales; T es divisible por 2p y cada rango recibe los trozos r y 2p−1−r." starter={`def zigzag_partition(T,p):
+    ...`} tests={`def test_reparto():
+    x=zigzag_partition(16,4)
+    assert x==[[0,1,14,15],[2,3,12,13],[4,5,10,11],[6,7,8,9]]
+    assert sorted(sum(x,[]))==list(range(16))
+    assert len({sum(i+1 for i in row) for row in x})==1
+def test_un_rango():
+    assert zigzag_partition(8,1)==[list(range(8))]`} solution={`def zigzag_partition(T,p):
+    width=T//(2*p)
+    rows=[]
+    for r in range(p):
+        a=list(range(r*width,(r+1)*width))
+        j=2*p-1-r
+        b=list(range(j*width,(j+1)*width))
+        rows.append(a+b)
+    return rows`} />
+
+<CodeExercise id="fusion-ring" prompt="Implementa merge(m, l, a, scores, values) para una consulta. scores tiene forma (n,), values (n,d), con scores enmascarados en −inf. Devuelve máximo, suma de exponenciales y acumulador sin normalizar. Para un bloque totalmente enmascarado conserva el estado." starter={`import numpy as np
+def merge(m,l,a,scores,values):
+    ...`} tests={`import numpy as np
+def test_dos_bloques():
+    scores=np.array([1000.,999.,998.]); values=np.array([[1.,0.],[0.,2.],[3.,4.]])
+    m,l,a=-np.inf,0.,np.zeros(2)
+    m,l,a=merge(m,l,a,scores[:2],values[:2])
+    m,l,a=merge(m,l,a,scores[2:],values[2:])
+    w=np.exp(scores-scores.max()); expected=w@values/w.sum()
+    assert np.allclose(a/l,expected)
+def test_vacio():
+    m,l,a=merge(-np.inf,0.,np.zeros(2),np.array([-np.inf]),np.ones((1,2)))
+    assert np.isneginf(m) and l==0 and np.all(a==0)`} solution={`import numpy as np
+def merge(m,l,a,scores,values):
+    keep=np.isfinite(scores)
+    if not np.any(keep): return m,l,a
+    scores=scores[keep]; values=values[keep]
+    new=max(m,float(scores.max()))
+    scale=np.exp(m-new) if np.isfinite(m) else 0.
+    weights=np.exp(scores-new)
+    return new,l*scale+weights.sum(),a*scale+weights@values`} />
+
+<Quiz id="elegir" question="Con pocas cabezas KV y más rangos de contexto que cabezas KV, ¿qué implica Ulysses simple sin réplica?" options={["No puede repartir cabezas KV enteras de forma uniforme; ring u otra estrategia de redistribución pueden ser alternativas.","La máscara causal deja de ser necesaria.","El paralelismo de secuencia de Megatron reparte automáticamente toda la atención sin comunicación."]} answer={0} optionNotes={["Correcto: hay que cambiar el reparto o replicar y volver a estimar el coste.","Las dependencias causales siguen existiendo.","Las operaciones y colectivas tienen layouts concretos."]} explanation="La elección depende también de la longitud y de la topología de red." />
+
+<KeyIdea>Contexto reparte posiciones y expertos reparte parámetros condicionales. El movimiento de K/V o de tokens, la máscara y la carga efectiva determinan la comunicación y el equilibrio.</KeyIdea>

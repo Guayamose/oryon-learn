@@ -1,0 +1,259 @@
+---
+lesson: m21-l18
+status: completa
+---
+
+import Roofline from '@/widgets/m21/l18/Roofline';
+import Queue from '@/widgets/m21/l18/Queue';
+import Cost from '@/widgets/m21/l18/Cost';
+
+## El primer token y los siguientes
+
+Una respuesta que empieza pronto y luego se detiene puede resultar peor que otra con la misma duración total y un flujo regular. El operador también debe decidir cuántas respuestas simultáneas caben y cuánto cuesta atenderlas. Estas preguntas requieren varias métricas sobre la misma carga, no una única cifra de tokens por segundo.
+
+El <Concept id="m21.inference-latency-metrics">tiempo hasta el primer token</Concept> (TTFT) comienza cuando el cliente envía la petición y termina al recibir el primer token. Incluye red, cola, tokenización, prefill y transmisión según dónde estén los relojes. El tiempo entre tokens (ITL) mide cada intervalo observado en streaming. Para una respuesta con $N>1$ tokens, TPOT es $(t_N-t_1)/(N-1)$: un promedio por petición. No revela pausas aisladas; la distribución de ITL sí. La latencia total mide desde petición hasta fin, y throughput cuenta tokens útiles en una ventana de tiempo.
+
+Un percentil 95 de TTFT de dos segundos dice que al menos el 95 % de las observaciones queda en ese umbral, según la convención de percentil y la muestra. No asegura nada sobre una petición futura. Se deben indicar tamaño y composición de la muestra, concurrencia, ventanas y tratamiento de respuestas fallidas. Un bootstrap de peticiones independientes ayuda a estimar incertidumbre, aunque dependencias temporales o muestras pequeñas exigen más cuidado.
+
+El goodput cuenta solicitudes que cumplen simultáneamente los objetivos de servicio, dividido entre tiempo. Por ejemplo, con TTFT ≤ 2 s y TPOT ≤ 0.5 s, una petición lenta incumple aunque el servidor produzca muchos tokens agregados. El SLO es una meta elegida, no una propiedad del modelo. Decidir cómo tratar respuestas de un token, errores y cancelaciones forma parte de la definición.
+
+La ventana de observación debe incluir el tiempo ocioso si se pretende estimar capacidad entregada durante ese periodo. Si se mide solo mientras la GPU está ocupada, el resultado describe otro denominador. Para throughput de entrada suma los tokens reales de prompt, no los de relleno; para salida cuenta tokens efectivamente enviados. Una respuesta cancelada antes de terminar puede consumir cómputo sin contar como solicitud útil. Registrar los tres números permite descubrir el coste de ese trabajo.
+
+TTFT y TPOT tampoco son intercambiables. Una petición que espera en cola aumenta su TTFT aunque los pasos posteriores sean rápidos; una pausa intermedia aumenta uno de sus ITL sin cambiar el instante del primer token. En respuestas largas, la media de TPOT puede ocultar esa pausa. Al combinar peticiones, un percentil de TPOT por petición pondera cada petición igual; un percentil de todos los intervalos ITL pondera más las respuestas largas. Ambas distribuciones son válidas si se explica qué se cuenta.
+
+## Cotas físicas y lote
+
+En el <Concept id="m21.throughput-latency-tradeoff">compromiso entre throughput y latencia</Concept>, el lote comparte la lectura de pesos entre varias secuencias. En una capa densa con $N$ pesos, BF16 ocupa aproximadamente $2N$ bytes y una multiplicación por $B$ vectores hace unos $2NB$ FLOPs. Ignorando activaciones y caché, la intensidad es $B$ FLOPs/byte. Con ancho de banda $W$ y cómputo $F$, el equilibrio ideal ocurre cerca de $B=F/W$. En la práctica kernels, tamaño de matrices, comunicación y capacidad efectiva cambian el codo.
+
+Para un paso decode con contexto $S$, caché por token $K$ y pesos $P$, un límite inferior simplificado es $t_{paso}\geq\max((P+BSK)/W,2NB/F)$. Cada petición activa recibe un token por paso: TPOT ideal es $t_{paso}$, mientras throughput agregado es $B/t_{paso}$. No se divide TPOT entre $B$. En prefill se procesan los tokens del prompt juntos; una aproximación de cómputo es $2NBS/F$, pero la atención, las lecturas, las activaciones y el trabajo en CPU también importan. [Pope y colaboradores](https://arxiv.org/abs/2211.05102) analizan el coste de inferencia a escala y la [guía de escalado de JAX](https://jax-ml.github.io/scaling-book/inference/) desarrolla esta aritmética.
+
+<Figure title="El lote en el roofline" interactive caption="Un modelo ideal: modifica lote, contexto y recursos supuestos. El presupuesto incluye 1 GB reservado; la gráfica continúa incluso cuando el lote no cabe."><Roofline client:visible /></Figure>
+
+La figura usa 1.5 B parámetros, pesos BF16 de 3 GB y 28 KB de KV por token, con unidades decimales. En lote uno, sin leer KV y con 230 GB/s medidos, solo los pesos exigen $3/230$ segundos: 13.04 ms y como máximo 76.67 tokens/s. Es una cota, no una garantía. Aumentar contexto añade lecturas KV en cada paso. El lote puede mejorar throughput y empeorar TPOT; la forma depende de ambos términos del máximo y de si los datos caben.
+
+## Presupuesto de memoria
+
+La <Concept id="m21.inference-memory-budget">memoria de inferencia</Concept> comprende pesos, caché KV, activaciones, buffers, fragmentación y reserva del sistema. Para $L$ capas, $H_{kv}$ cabezas KV, dimensión $d$ y $b$ bytes por elemento, cada token de una secuencia usa $K=2LH_{kv}db$ bytes para claves y valores. GQA reduce $H_{kv}$ frente al número de cabezas de consulta. La caché de $B$ secuencias de longitud $S$ ocupa aproximadamente $BSK$, antes de redondeos por bloques y metadatos.
+
+Si quedan 8 GB totales, 3 GB de pesos y 1 GB reservado, para 4096 tokens y 28 KB por token el máximo es $\lfloor4\cdot10^9/(4096\cdot28000)\rfloor=34$ secuencias. Esa cuenta presupone longitudes iguales y que la reserva cubre todo lo demás. Con entradas variables hay que presupuestar crecimiento durante la generación, no solo la longitud inicial. Cuantizar pesos reduce su lectura y capacidad, pero escalas, descompresión y caché pueden limitar el ahorro o cambiar la velocidad real.
+
+Los sistemas prácticos reservan y liberan bloques de caché a medida que llegan tokens. Un bloque parcialmente lleno desperdicia espacio y exige una tabla que asocia posiciones lógicas a bloques físicos. Ese coste puede ser menor que reservar por adelantado el máximo para todas las peticiones, pero una estimación precisa requiere el tamaño de bloque, la distribución de longitudes y la política de admisión. Prefijos compartidos pueden ahorrar memoria solo si se mantiene una copia física compartida y se preserva la independencia de las continuaciones.
+
+## La cola también tiene coste
+
+El <Concept id="m21.static-dynamic-batching">batching estático</Concept> agrupa peticiones y mantiene el lote hasta que termina la más larga. El relleno del prompt ocupa trabajo para posiciones vacías; al terminar una secuencia, sus huecos de decode pueden seguir calculándose. En batching continuo el planificador puede retirar terminadas e introducir nuevas entre pasos, con más complejidad en caché y planificación. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) estudia planificación a nivel de iteración para modelos generativos.
+
+<Figure title="Llegadas y espera" interactive caption="La simulación usa longitudes variables y llegadas exponenciales con semilla fija. Observa la dispersión de TTFT, el trabajo vacío y la utilización al cambiar tasa y ventana."><Queue client:visible /></Figure>
+
+La ley de Little $L=\lambda W$ relaciona número medio en el sistema, tasa de salida y tiempo medio en régimen estable. No justifica aplicarla a una cola que crece sin límite ni permite deducir percentiles. Una ventana mayor puede llenar el lote, pero añade espera a peticiones que ya llegaron. Al saturarse el ejecutor la cola puede dominar TTFT, aunque el cálculo por token no cambie. El simulador es deliberadamente finito y sus tiempos sintéticos no predicen un servicio concreto.
+
+Las llegadas de Poisson suponen intervalos exponenciales independientes con una tasa constante. Son útiles para reproducir una carga sencilla, pero tráfico real puede contener ráfagas, correlación entre usuarios, reintentos y variación horaria. Una tasa media idéntica no implica igual p95. Si el cliente espera a terminar una respuesta antes de enviar otra, la propia latencia regula el ritmo; eso es una carga cerrada, distinta del generador abierto del laboratorio. Conviene registrar el instante programado y el instante efectivo de envío, pues un generador saturado puede ocultar la congestión.
+
+## Dinero por token
+
+El <Concept id="m21.inference-cost-model">coste por millón</Concept> es precio por hora dividido por 3600 y multiplicado por el tiempo de GPU necesario para un millón de tokens. A 2 €/h y 2000 tokens de salida/s sostenidos, son $2\cdot10^6/(3600\cdot2000)=0.278$ € por millón de tokens de salida. Para una mezcla, suma el coste de entrada y el de salida ponderados por sus proporciones. Los throughputs deben corresponder a una carga comparable; una medición saturada no incluye necesariamente horas ociosas, fallos, red, CPU ni margen comercial.
+
+<Figure title="Precio de una mezcla" interactive caption="Introduce throughput de entrada y salida medido para cada configuración. El coste eléctrico solo incluye la potencia elegida."><Cost client:visible /></Figure>
+
+Doblar el lote o cuantizar no implica automáticamente doblar throughput. Repite la medición con longitudes, SLO y carga semejantes, e introduce los resultados en la calculadora. El coste eléctrico local tampoco incluye amortización ni el resto del sistema; el alquiler puede facturar capacidad ociosa. Conviene comparar coste por solicitud que cumple SLO además de coste por token.
+
+## Las piezas del motor
+
+La <Concept id="m21.serving-engine-architecture">arquitectura de un motor</Concept> conecta API y streaming, tokenización, planificador de cola y memoria, ejecutor del modelo y detokenización. El prefill produce la primera distribución; cada paso posterior consume el token elegido y la caché KV. El planificador controla admisión, cancelaciones y reclamación de bloques. La API necesita transmitir errores y aplicar límites, autenticación y presión de retorno si un cliente no lee. Un servidor didáctico puede omitir estas piezas sin convertirse en una implementación segura para producción.
+
+CUDA graphs y `torch.compile(mode="reduce-overhead")` pueden reducir lanzamientos y sobrecarga de CPU cuando los patrones y formas permiten reutilización. Compilación, calentamiento, reservas y formas variables tienen coste; no se supone que una ejecución compilada siempre sea más rápida. La [documentación de PyTorch](https://docs.pytorch.org/docs/stable/generated/torch.compile.html) describe ese modo y sus restricciones. El laboratorio comprueba disponibilidad en el entorno real antes de atribuirle resultados.
+
+Para comparar versiones, fija el modelo, precisión, longitudes de entrada y salida, semilla y reglas de parada. Calienta ambas versiones, sincroniza CUDA cuando midas eventos de dispositivo y separa compilación del tiempo estable. Un cambio de forma de lote o longitud puede forzar una nueva especialización, por lo que el coste inicial importa si hay pocas solicitudes. Una diferencia observada en un equipo compartido también puede deberse a procesos ajenos; repeticiones y una distribución de tiempos ayudan a no confundir ruido con mejora.
+
+## Laboratorio: modelo analítico
+
+El modelo siguiente usa pesos, KV, ancho de banda y FLOPs ideales. Prefill incluye lectura de pesos y cómputo denso, pero no atención ni movimiento de activaciones; decode suma lectura de pesos y KV. El resultado es una cota simplificada, no un simulador de kernel ni TTFT completo con cola.
+
+```python run title="Roofline y memoria"
+import math
+def latency_model(cfg,gpu,batch,ctx):
+    weights=cfg['params']*cfg['weight_bytes']
+    kv=cfg['kv_bytes']
+    prefill=max(weights/gpu['bw'],2*cfg['params']*batch*ctx/gpu['flops'])
+    decode=max((weights+batch*ctx*kv)/gpu['bw'],2*cfg['params']*batch/gpu['flops'])
+    memory=weights+batch*ctx*kv+gpu['reserve']
+    capacity=max(0,math.floor((gpu['memory']-weights-gpu['reserve'])/(ctx*kv)))
+    return prefill,decode,batch/decode,memory,capacity
+cfg={'params':1.5e9,'weight_bytes':2,'kv_bytes':28000}
+gpu={'bw':230e9,'flops':30e12,'memory':8e9,'reserve':1e9}
+for b in (1,8,32):
+    pre,dec,rate,mem,cap=latency_model(cfg,gpu,b,4096)
+    print('lote',b,'prefill ms',round(pre*1000,2),'TPOT ms',round(dec*1000,2),'salida/s',round(rate,2),'GB',round(mem/1e9,2),'máximo',cap)
+assert cap==34 and abs(3e9/230e9*1000-13.043478)<1e-5
+```
+
+## Laboratorio local: servidor y carga
+
+El siguiente servidor mínimo usa SmolLM2-135M en FP32, padding a la izquierda, caché KV y lotes estáticos de hasta cuatro peticiones. Cada respuesta se transmite como JSON por línea; el cliente registra los instantes de recepción. Ocho llegadas exponenciales de tasa nominal 8/s con longitudes distintas son una prueba de funcionamiento, no una estimación estable de p95 ni un benchmark de producción. La carga del modelo y el calentamiento se excluyen de los tiempos; el pico CUDA incluye los pesos ya cargados. El contraste voraz individual se ejecuta después de medir.
+
+Requiere Python con PyTorch compatible con CUDA, Transformers y NumPy, además de los archivos del modelo en la caché de Hugging Face. Si todavía no están en caché, una primera carga con `local_files_only=False` necesita conexión y descarga; después puede restaurarse la opción local. El servidor solo escucha en localhost y es una demostración sin autenticación ni límites de producción.
+
+En una ejecución en una RTX 3060 compartida se contaron 134515008 parámetros, 538060032 bytes de pesos FP32 y 46080 bytes KV por token. Los lotes fueron 1, 1, 4 y 2, con dos tokens de relleno de entrada. Se observaron TTFT p50/p95 0.645/1.309 s, TPOT 0.084/0.092 s y 20.67 tokens de salida/s; las ocho peticiones cumplieron el SLO ilustrativo. El programa muestra el pico CUDA durante la carga de solicitudes, antes del contraste individual. Los resultados fluctúan con la carga y no son medidas de una RTX 4060. Como comparación de escala, si se supusiesen 230 GB/s efectivos y solo se leyesen esos pesos, el límite ideal sería 2.34 ms por paso con lote uno; no es un ancho de banda medido aquí y omite KV, kernels y CPU. La diferencia respecto al TPOT observado no identifica por sí sola una causa.
+
+```python run runtime=local title="Servidor estático y medición"
+import concurrent.futures, json, queue, random, threading, time, urllib.request
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+import numpy as np
+import torch
+from transformers import AutoModelForCausalLM,AutoTokenizer
+
+assert torch.cuda.is_available();torch.set_num_threads(1)
+model_id='HuggingFaceTB/SmolLM2-135M';tok=AutoTokenizer.from_pretrained(model_id,local_files_only=True)
+tok.padding_side='left';tok.pad_token=tok.eos_token
+model=AutoModelForCausalLM.from_pretrained(model_id,local_files_only=True,dtype=torch.float32).eval().cuda()
+incoming=queue.Queue();batches=[];MAX_BATCH=4;WINDOW=.06
+
+def worker():
+    while True:
+        first=incoming.get()
+        if first is None:break
+        batch=[first];deadline=time.perf_counter()+WINDOW
+        while len(batch)<MAX_BATCH:
+            timeout=deadline-time.perf_counter()
+            if timeout<=0:break
+            try:batch.append(incoming.get(timeout=timeout))
+            except queue.Empty:break
+        texts=[x['prompt'] for x in batch]
+        encoded=tok(texts,padding=True,return_tensors='pt').to('cuda')
+        mask=encoded['attention_mask'];lengths=mask.sum(-1).cpu().tolist();B=len(batch);max_input=mask.shape[1]
+        generated=[[] for _ in batch];active=[True]*B;past=None;elapsed=[]
+        with torch.inference_mode():
+            pos=(mask.cumsum(-1)-1).clamp_min(0)
+            a=torch.cuda.Event(enable_timing=True);b=torch.cuda.Event(enable_timing=True);a.record()
+            output=model(input_ids=encoded['input_ids'],attention_mask=mask,position_ids=pos,use_cache=True)
+            b.record();torch.cuda.synchronize();prefill_ms=a.elapsed_time(b);past=output.past_key_values
+            while any(active):
+                chosen=output.logits[:,-1,:].argmax(-1)
+                for i,req in enumerate(batch):
+                    if not active[i]:continue
+                    token=int(chosen[i]);generated[i].append(token)
+                    req['stream'].put({'token_id':token,'text':tok.decode(generated[i],skip_special_tokens=True),'input_tokens':int(lengths[i])})
+                    if token==tok.eos_token_id or len(generated[i])>=req['max_tokens']:
+                        active[i]=False;req['stream'].put({'done':True})
+                if not any(active):break
+                next_ids=torch.tensor([[int(chosen[i]) if active[i] else tok.pad_token_id] for i in range(B)],device='cuda')
+                extra=torch.tensor([[1 if x else 0] for x in active],device='cuda');mask=torch.cat([mask,extra],dim=1)
+                pos=(mask.sum(-1)-1).clamp_min(0)[:,None]
+                a=torch.cuda.Event(enable_timing=True);b=torch.cuda.Event(enable_timing=True);a.record()
+                output=model(input_ids=next_ids,attention_mask=mask,position_ids=pos,past_key_values=past,use_cache=True)
+                b.record();torch.cuda.synchronize();elapsed.append(a.elapsed_time(b));past=output.past_key_values
+        batches.append({'size':B,'prompt_lengths':lengths,'pad_tokens':B*max_input-sum(lengths),'prefill_ms':prefill_ms,'decode_ms':elapsed,'output_lengths':[len(x) for x in generated]})
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_POST(self):
+        data=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        stream=queue.Queue();data['stream']=stream;incoming.put(data)
+        self.send_response(200);self.send_header('Content-Type','application/x-ndjson; charset=utf-8');self.end_headers()
+        while True:
+            message=stream.get();self.wfile.write((json.dumps(message,ensure_ascii=False)+'\n').encode('utf8'));self.wfile.flush()
+            if message.get('done'):break
+
+def client(url,prompt,max_tokens):
+    start=time.perf_counter();body=json.dumps({'prompt':prompt,'max_tokens':max_tokens}).encode()
+    req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json'})
+    stamps=[];ids=[];input_tokens=0
+    with urllib.request.urlopen(req,timeout=180) as response:
+        for line in response:
+            event=json.loads(line);now=time.perf_counter()
+            if event.get('done'):end=now;break
+            stamps.append(now);ids.append(event['token_id']);input_tokens=event['input_tokens']
+    return {'ttft':stamps[0]-start,'latency':end-start,'tpot':(stamps[-1]-stamps[0])/(len(stamps)-1) if len(stamps)>1 else None,'itl':np.diff(stamps).tolist(),'output_tokens':len(stamps),'input_tokens':input_tokens,'ids':ids}
+
+if __name__=='__main__':
+    # Warmup antes de iniciar carga; no incluye carga de modelo en la medición.
+    with torch.inference_mode():model(**tok('Warmup',return_tensors='pt').to('cuda'),use_cache=True)
+    torch.cuda.synchronize();torch.cuda.reset_peak_memory_stats()
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.daemon_threads=True
+    thread=threading.Thread(target=worker,daemon=True);thread.start()
+    threading.Thread(target=server.serve_forever,daemon=True).start()
+    url=f'http://127.0.0.1:{server.server_port}/generate';rng=random.Random(27)
+    prompts=['The capital of France is', 'A short story about a quiet town', 'Explain why the sky appears blue', 'The following list contains', 'One day, a scientist discovered', 'The river flows through a valley', 'A Python function that adds numbers', 'At the end of the meeting']
+    limits=[4,8,6,10,5,9,7,11];arrival=0.;begin=time.perf_counter();futures=[]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(prompts)) as pool:
+        for prompt,limit in zip(prompts,limits):
+            arrival+=rng.expovariate(8.0);time.sleep(max(0,begin+arrival-time.perf_counter()))
+            futures.append(pool.submit(client,url,prompt,limit))
+        results=[f.result() for f in futures]
+    wall=time.perf_counter()-begin;server.shutdown();incoming.put(None);thread.join(timeout=30)
+    peak=torch.cuda.max_memory_allocated()  # antes del contraste individual
+    # Contraste fuera de la medición: mismo greedy, cada petición por separado.
+    for i in (0,1):
+        encoded=tok(prompts[i],return_tensors='pt').to('cuda')
+        with torch.inference_mode():
+            ref=model.generate(**encoded,max_new_tokens=limits[i],do_sample=False,pad_token_id=tok.pad_token_id)[0,encoded['input_ids'].shape[1]:].tolist()
+        assert results[i]['ids']==ref,(i,results[i]['ids'],ref)
+    print('Greedy individual coincide con servidor en dos solicitudes')
+    pct=lambda x:np.percentile(x,[50,95]).round(4).tolist()
+    ttft=[r['ttft'] for r in results];tpot=[r['tpot'] for r in results if r['tpot'] is not None];itl=[x for r in results for x in r['itl']]
+    output=sum(r['output_tokens'] for r in results);inputs=sum(r['input_tokens'] for r in results)
+    good=sum(r['ttft']<=2 and r['tpot'] is not None and r['tpot']<=.5 for r in results)
+    params=sum(p.numel() for p in model.parameters());weight_bytes=sum(p.numel()*p.element_size() for p in model.parameters())
+    cfg=model.config;kv_bytes=2*cfg.num_hidden_layers*cfg.num_key_value_heads*(cfg.hidden_size//cfg.num_attention_heads)*4
+    print('GPU',torch.cuda.get_device_name(),'modelo',model_id,'parámetros',params,'pesos bytes',weight_bytes,'KV bytes/token FP32',kv_bytes)
+    print('llegadas Poisson: 8 solicitudes, tasa nominal 8/s; ventanas',WINDOW,'s; lotes',json.dumps(batches))
+    print('TTFT p50/p95 s',pct(ttft),'TPOT p50/p95 s',pct(tpot),'ITL p50/p95 s',pct(itl),'latencia p50/p95 s',pct([r['latency'] for r in results]))
+    print('tokens entrada/s',round(inputs/wall,3),'salida/s',round(output/wall,3),'duración s',round(wall,3),'goodput solicitudes/s',round(good/wall,3),'SLO TTFT≤2s y TPOT≤0.5s')
+    print('pico asignado CUDA GiB',round(peak/2**30,3),'sin carga de modelo, warmup ni torch.compile en tiempos')
+
+```
+
+Para probar opcionalmente la compilación del paso de decode, ejecuta el siguiente bloque por separado. En la RTX 3060 de esta prueba el modo reduce-overhead produjo logits finitos con forma 1 × 1 × 49152; frente a eager, la diferencia absoluta máxima fue 0.0000144 y el token voraz coincidió. Esta comprobación de un paso no mide mejora de velocidad. La primera compilación puede tardar varios minutos y requiere herramientas compatibles con el backend.
+
+```python
+import torch
+from transformers import AutoModelForCausalLM,AutoTokenizer
+torch.set_num_threads(1)
+name='HuggingFaceTB/SmolLM2-135M'
+tok=AutoTokenizer.from_pretrained(name,local_files_only=True)
+model=AutoModelForCausalLM.from_pretrained(name,local_files_only=True,dtype=torch.float32).eval().cuda()
+ids=tok('The capital of France is',return_tensors='pt').input_ids.cuda()
+with torch.inference_mode():
+    first=model(input_ids=ids,use_cache=True)
+    token=first.logits[:,-1:].argmax(-1)
+    compiled=torch.compile(model.forward,mode='reduce-overhead')
+    out=compiled(input_ids=token,past_key_values=first.past_key_values,use_cache=True)
+    torch.cuda.synchronize()
+    print('decode compilado: logits finitos',bool(torch.isfinite(out.logits).all()),'forma',tuple(out.logits.shape))
+    fresh=model(input_ids=ids,use_cache=True)
+    eager=model(input_ids=token,past_key_values=fresh.past_key_values,use_cache=True)
+    delta=float((out.logits-eager.logits).abs().max())
+    print('diferencia máxima respecto a eager',delta,'mismo token',bool(out.logits.argmax()==eager.logits.argmax()))
+    assert torch.allclose(out.logits,eager.logits,atol=1e-3,rtol=1e-3)
+
+```
+
+## Ejercicios
+
+<NumericExercise id="peso-tiempo" question="Pesos BF16 de 1.5 B parámetros y ancho de banda 230 GB/s: sin KV ni cómputo, ¿cuántos milisegundos tarda como mínimo una lectura?" answer={13.043478} atol={0.01} solution="3 GB / 230 GB/s = 0.0130435 s = 13.0435 ms." />
+
+<NumericExercise id="peso-throughput" question="Con las mismas hipótesis y lote uno, ¿cuántos tokens de salida por segundo corresponden a esa cota?" answer={76.666667} atol={0.01} solution="230 GB/s dividido entre 3 GB por paso es 76.667 pasos y tokens por segundo." />
+
+<NumericExercise id="concurrencia" question="En 8 GB, con 3 GB de pesos y 1 GB reservado, ¿cuántas secuencias de 4096 tokens caben si KV ocupa 28 KB decimales por token?" answer={34} solution="floor(4e9 / (4096·28000)) = 34." />
+
+<NumericExercise id="precio" question="A 2 €/h y 2000 tokens/s sostenidos, ¿cuántos euros cuesta un millón de tokens de salida?" answer={0.277778} atol={0.001} solution="2·1000000/(3600·2000)=0.277778 €." />
+
+<ProofExercise id="intensidad" statement="Deduce la intensidad de una capa lineal BF16 con N pesos y lote B." steps={[
+ {prompt:"¿Cuántos bytes de pesos se leen idealmente?",options:["2N", "BN", "4N"],answer:0,optionNotes:["BF16 ocupa dos bytes.","El lote comparte la lectura ideal.","Eso corresponde a cuatro bytes por peso."]},
+ {prompt:"Con 2NB FLOPs, ¿cuál es la intensidad?",options:["B FLOPs/byte", "2N FLOPs/byte", "1/B FLOPs/byte"],answer:0,optionNotes:["2NB/(2N)=B.","Falta dividir por los bytes.","La intensidad ideal aumenta con el lote."]}
+]} conclusion="El equilibrio ideal de cómputo y ancho de banda es B=F/W; ignorar caché y activaciones simplifica la cuenta." />
+
+<CodeExercise id="modelo" prompt="Implementa latency_model(cfg,gpu,batch,ctx): devuelve (prefill, decode) en segundos con max(pesos/bw, 2*N*B*ctx/flops) y max((pesos+B*ctx*kv)/bw, 2*N*B/flops). cfg contiene params, weight_bytes y kv_bytes; gpu contiene bw y flops." starter={`def latency_model(cfg,gpu,batch,ctx):
+    ...`} tests={`def test_memoria():
+    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':100,'flops':100000}
+    assert latency_model(c,g,2,10)==(2.,2.8)
+def test_compute():
+    c={'params':100,'weight_bytes':2,'kv_bytes':4};g={'bw':10000,'flops':100}
+    assert latency_model(c,g,2,10)==(40.,4.)`} solution={`def latency_model(cfg,gpu,batch,ctx):
+    n=cfg['params'];w=n*cfg['weight_bytes']
+    return (max(w/gpu['bw'],2*n*batch*ctx/gpu['flops']),
+            max((w+batch*ctx*cfg['kv_bytes'])/gpu['bw'],2*n*batch/gpu['flops']))`} />
+
+<Quiz id="cambios" question="¿Qué afirmación es correcta sobre lote, prompt y cuantización?" options={["Doblar lote puede mejorar throughput y aumentar TPOT; un prompt más largo aumenta trabajo y KV; cuantizar puede reducir lectura de pesos, con efecto real dependiente del kernel.","Doblar lote siempre reduce TPOT a la mitad y alargar el prompt no cuesta memoria.","Cuantizar siempre duplica throughput independientemente del hardware."]} answer={0} optionNotes={["Correcto: mide la configuración completa.","El lote no divide por sí mismo el tiempo de cada paso.","Escalas, kernels y otros cuellos de botella importan."]} explanation="Las tendencias ideales dependen de si domina ancho de banda, cómputo, memoria o cola." />
+
+<KeyIdea>TTFT, ritmo, throughput y goodput responden a preguntas distintas. Un modelo de bytes y FLOPs orienta el diseño; la carga real y sus percentiles deciden si se cumple el objetivo.</KeyIdea>

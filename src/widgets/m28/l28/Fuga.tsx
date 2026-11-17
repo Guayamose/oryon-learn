@@ -1,0 +1,15 @@
+import {useMemo,useState} from 'react';
+import {Widget,Slider,Readout,num,r2} from '@/widgets/kit';
+import {normal} from './util';
+export default function Fuga(){
+ const [start,setStart]=useState(10),[purge,setPurge]=useState(0),[embargo,setEmbargo]=useState(0);const N=30,H=5,end=start+5;
+ const labels=useMemo(()=>{const z=normal(2828),r=Array.from({length:N+H},z);return Array.from({length:N},(_,i)=>r.slice(i,i+H).reduce((a,b)=>a+b,0)>0?1:-1)},[]);
+ const test=Array.from({length:5},(_,i)=>start+i);const overlap=(i:number)=>test.some(j=>i<j+H&&j<i+H);
+ const train=Array.from({length:N},(_,i)=>i).filter(i=>(i<start||i>=end)&&!(purge&&overlap(i))&&!(purge&&i>=end&&i<end+embargo));
+ const mayor=Math.sign(train.reduce((s,i)=>s+labels[i],0))||1;let ok=0;for(const j of test){const candidates=train.filter(i=>i<j+H&&j<i+H).sort((a,b)=>Math.abs(a-j)-Math.abs(b-j));const pred=candidates.length?labels[candidates[0]]:mayor;if(pred===labels[j])ok++}
+ const removed=Array.from({length:N},(_,i)=>i).filter(i=>(i<start||i>=end)&&!train.includes(i)).length;
+ const X=(t:number)=>r2(35+420*t/(N+H));return <Widget layout="bottom" hint="La exactitud corresponde solo al clasificador de juguete mostrado; cambia por azar al mover el bloque." onReset={()=>{setStart(10);setPurge(0);setEmbargo(0)}} controls={<><Slider label="Inicio del bloque de prueba" min={5} max={20} step={1} value={start} onChange={setStart}/><Slider label="Purga: 0 no, 1 sí" min={0} max={1} step={1} value={purge} onChange={setPurge}/><Slider label="Embargo posterior (pasos)" min={0} max={5} step={1} value={embargo} onChange={setEmbargo}/></>} readouts={<><Readout label="Entrenamiento conservado" value={String(train.length)}/><Readout label="Eliminados" value={String(removed)}/><Readout label="Exactitud de juguete" value={num(ok/5,2)}/></>}>
+ <p>Cada etiqueta es el signo de la suma de cinco incrementos futuros independientes, con intervalos semiabiertos. El clasificador ficticio copia la etiqueta de entrenamiento solapada más cercana si existe; si no, usa la clase mayoritaria del entrenamiento. La copia ilustra una fuga deliberada, no un modelo de mercado.</p>
+ <svg viewBox="0 0 500 290" style={{width:'100%',maxWidth:600}} role="img" aria-label="Intervalos de etiquetas de entrenamiento y prueba"><rect x={X(start)} y="25" width={r2(X(end+H-1)-X(start))} height="230" fill="var(--viz-2)" opacity=".12"/>{Array.from({length:N},(_,i)=>{const y=30+i*7.2,inTest=i>=start&&i<end,kept=train.includes(i);return <line key={i} x1={X(i)} x2={X(i+H)} y1={r2(y)} y2={r2(y)} stroke={inTest?'var(--viz-1)':kept&&overlap(i)?'var(--viz-2)':'var(--ink-2)'} opacity={!inTest&&!kept?.15:.9} strokeWidth={inTest?3:2}/>})}<text x="250" y="280" textAnchor="middle" fill="var(--ink-2)" fontSize="13">Intervalos de etiqueta: entrenamiento y prueba</text></svg>
+ <p>Rojo marca intervalos de entrenamiento que se solapan. La purga los elimina y el embargo descarta comienzos posteriores al bloque de prueba. La exactitud no tiene que ser exactamente 50 % en cinco observaciones y la purga no elimina todas las fugas posibles.</p></Widget>
+}

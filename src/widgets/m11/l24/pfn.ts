@@ -199,7 +199,7 @@ export function gpPredict(ctx: [number, number][], ys: number[], q: Float64Array
   let f = new Float64Array(n);
   const p = new Float64Array(n);
   const sW = new Float64Array(n);
-  let L = new Float64Array(n * n);
+  let L: Float64Array = new Float64Array(n * n);
   const factor = () => {
     for (let i = 0; i < n; i++) {
       p[i] = 1 / (1 + Math.exp(-f[i]));

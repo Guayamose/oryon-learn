@@ -102,11 +102,10 @@ export default function EffectiveRankDial() {
       }
       readouts={
         <>
-          <Readout label="Rango efectivo $e^{H(p)}$" value={num(er, 3)} emphasis />
-          <Readout label="Entropía $H(p)$" value={`${num(H, 3)} nats`} />
+          <Readout label="Rango efectivo $e^{H(p)}$" value={tot > 0 ? num(er, 3) : 'indefinido'} emphasis />
+          <Readout label="Entropía $H(p)$" value={tot > 0 ? `${num(H, 3)} nats` : 'indefinida'} />
           <Readout label="Rango numérico ($\sigma_k > 10^{-6}\sigma_{\max}$)" value={String(numRank)} />
           <Readout label="Componentes para el 90 % de $\sum\sigma_k^2$" value={String(k90)} />
-          <Readout label="$p_k = \sigma_k / \sum_j \sigma_j$" value={p.map((q) => num(q, 3)).join('  ')} />
         </>
       }
     >
@@ -158,7 +157,7 @@ export default function EffectiveRankDial() {
                 </SvgText>
                 <SvgText x={x + bw / 2} y={Hh - bottom + 16} anchor="middle" size={11}>{`σ${i + 1}`}</SvgText>
                 <SvgText x={x + bw / 2} y={Hh - bottom + 32} anchor="middle" size={10} color="var(--ink-3)">
-                  {`p = ${num(p[i], 2)}`}
+                  {tot > 0 ? `p = ${num(p[i], 2)}` : 'p = n/d'}
                 </SvgText>
               </g>
             );

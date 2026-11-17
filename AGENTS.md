@@ -1,10 +1,22 @@
 # Cómo se trabaja en Oryon Learn
 
-Repositorio: `C:\Users\Rafa Pradillo\Desktop\proyecto_web`. Oryon Learn es una plataforma web personal de aprendizaje (Astro + React + MDX + KaTeX + Pyodide) con un temario de 969 lecciones en 7 áreas: matemáticas, ML, deep learning, LLMs, RL, finanzas cuantitativas, simulación, seguridad, investigación y 14 proyectos finales. El lector es un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas reales (su propio GPT, AlphaZero, un motor de backtesting). El listón de calidad es el de Distill.pub y Brilliant: rigor total, intuición visual primero, interactivos que enseñan de verdad y ejercicios exigentes.
+## Producción detenida tras terminar las 41 revisiones
+
+2026-11-17: las 41 revisiones del alcance de cierre están completas, sus autores han terminado y las comprobaciones globales finales han pasado. Producción detenida: no iniciar más lecciones, campañas ni auditorías. Conservar el servidor compartido 4321 activo. Una nueva tarea requiere una nueva instrucción del usuario; no reanudar el encargo anterior de 394 IDs por iniciativa propia. El cierre confirmado está versionado en `docs/production/cierre-2026-11-17.md` y su detalle en el JSON contiguo. Las evidencias completas de esta máquina están en `.reports/codex/production20/closure41/final-review.json`.
+
+## Encargo de cierre de las 41 (histórico)
+
+2026-11-17: el usuario ha aclarado que hay que TERMINAR las 41 lecciones que permanecen en revisión y solo después parar. La parada anterior fue una interpretación equivocada del coordinador. Se reanuda únicamente ese alcance, incluidas implementaciones, experimentos y verificaciones necesarias; no abrir los 111 IDs sin empezar ni el borrador ajeno a ese conjunto. El reparto exclusivo de cierre y las instrucciones vigentes están en `.reports/codex/production20/closure41/`. Las asignaciones anteriores se conservan como historial; los responsables actuales de esos 41 IDs figuran en el nuevo manifiesto. No ejecutar Git, detener el servidor compartido ni restaurar guardianes. Los resultados negativos válidos no son por sí solos un motivo para impedir el cierre; el diseño mínimo y la honestidad de las afirmaciones sí son obligatorios.
+
+Repositorio: `C:\Users\Rafa Pradillo\Desktop\oryon-learn`. Oryon Learn es una plataforma web personal de aprendizaje (Astro + React + MDX + KaTeX + Pyodide) con un temario de 969 lecciones en 7 áreas: matemáticas, ML, deep learning, LLMs, RL, finanzas cuantitativas, simulación, seguridad, investigación y 14 proyectos finales. El lector es un único usuario técnico con base universitaria sólida en matemáticas que quiere llegar a nivel especialista y construir cosas reales (su propio GPT, AlphaZero, un motor de backtesting). El listón de calidad es el de Distill.pub y Brilliant: rigor total, intuición visual primero, interactivos que enseñan de verdad y ejercicios exigentes.
 
 El trabajo de cada hilo: escribir lecciones completas (MDX + interactivos en React) del área que le han encargado y revisarlas con ojo independiente hasta dejarlas publicables, una tras otra, sin parar ni preguntar entre lecciones hasta terminar el área.
 
-## Quién hace qué
+## Reparto original de producción (histórico)
+
+Por encargo explícito del usuario, el reparto anterior de tres hilos queda sustituido para los 394 IDs de `.reports/codex/production20/assignments.json`. Sus responsables exclusivos son `autor01` a `autor20`, coordinados en el chat `01a1e711-6480-7323-913d-e4e5efc2a0e0`. Consulta el mapa por lección en `scripts/production/claims.json` (`_production20.lessonOwners`) y las instrucciones en `.reports/codex/production20/INSTRUCTIONS.md`. Los autores siguen su lista explícita, no reservan módulos automáticamente ni crean subagentes. Las lecciones ya completas se conservan. El coordinador puede actualizar reservas e instrucciones y coordinar los cambios de infraestructura necesarios; las mejoras opcionales quedan fuera del encargo.
+
+## Reparto anterior (histórico)
 
 Trabajan a la vez tres hilos de Codex y Claude, cada uno en su área:
 
@@ -32,20 +44,13 @@ El reparto está en `scripts/production/claims.json`. Nunca crees ni modifiques 
 - El servidor de desarrollo es compartido: `http://localhost:4321`. Antes de usarlo, comprueba que responde. Si no responde, arráncalo una sola vez en segundo plano (`npm run dev`, con la salida en `.reports/dev-codex.log`) y espera a que esté listo. Nunca lo pares.
 - Si una captura falla con «Execution context was destroyed» o `ERR_ABORTED`, es una recarga del servidor por cambios de otro hilo: repítela.
 
-## La GPU, de uno en uno; la RAM y el disco, con cuidado
+## Uso de recursos
 
-El equipo tiene 32 GB de RAM y una RTX 4060 de 8 GB para todos. El 29/10 varios entrenamientos a la vez llenaron la RAM, el fichero de paginación llenó el disco y el ordenador se colgó. Por eso:
+El usuario ha eliminado los límites de RAM, tiempo y concurrencia que se usaban en el equipo anterior. Ejecuta las comprobaciones y experimentos adecuados para el trabajo, sin obligación de pasar por un guardián ni turno de GPU. `check-lesson.mjs --local` mantiene compatibilidad con su ejecutor habitual.
 
-- **Todo lo que use la GPU o mucha RAM pasa por `scripts/qa/gpu_run.py`**, que da el turno de la GPU a un solo proceso a la vez entre todos los hilos (los demás esperan) y corta el proceso entero si pasa de 5 GB de RAM, de 45 minutos o si al equipo le queda menos de 1,5 GB libre:
-  ```
-  .venv\Scripts\python.exe scripts/qa/gpu_run.py --who "<tu área> <id>" -- .venv\Scripts\python.exe mi_script.py
-  ```
-  `check-lesson.mjs --local` ya lo usa solo para las celdas locales. No subas los límites: si algo no cabe, verifica con un modelo más pequeño, menos datos o menos pasos.
-- Si el turno tarda, sigue con otra parte del trabajo (texto, widgets, capturas) y vuelve después.
 - No dejes procesos de Python vivos. Nunca mates procesos que no hayas lanzado tú.
-- Usa la memoria de CUDA justa (libera tensores, `torch.cuda.empty_cache()` al acabar). Si CUDA da «out of memory», espera uno o dos minutos y repite. No recortes por eso el laboratorio que se entrega al lector: él tendrá la GPU para él solo.
-- La GPU y la CPU se comparten: los tiempos que midas varían mucho. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas.
-- **Disco justo** (unos 30 GB libres para todos). Ficheros temporales en `.reports/codex/<id-de-la-lección>/`; al marcar una lección `completa`, borra de ahí lo grande (checkpoints, datos intermedios, copias de modelos) y deja menos de 1 GB. Los modelos van a la caché común de Hugging Face, nunca copiados por lección; usa antes los que ya están descargados (GPT-2, Pythia, SmolLM2, Qwen2.5 0.5B y 3B, Phi-3 mini, multilingual-e5-small, bge-reranker-base, nli-deberta-v3-small, sd-vae-ft-mse). La lección nunca puede depender de ficheros de `.reports/`: lo que necesite el lector lo generan sus celdas o va dentro de su carpeta de widgets.
+- La GPU y la CPU pueden compartirse: los tiempos que midas varían. No cites como hechos tiempos exactos medidos aquí; cita cocientes o tendencias robustas.
+- Guarda los ficheros temporales en `.reports/codex/<id-de-la-lección>/` y los modelos en la caché común de Hugging Face. La lección nunca puede depender de ficheros de `.reports/`: lo que necesite el lector lo generan sus celdas o va dentro de su carpeta de widgets.
 
 ## Listón: lo que falló en el piloto
 
@@ -65,13 +70,13 @@ La revisión independiente de las dos primeras lecciones de Codex (p14-l01 y l02
 - Antes de poner `completa`, comprueba que cada cifra del texto y de los widgets aparece en la salida de una celda o en una fuente citada.
 - Si una lección usa datos, código o resultados de otra lección, léelos de la versión actual de esa lección (su MDX y sus celdas), nunca de ficheros sueltos en `.reports/` ni de lo que recuerdes.
 
-**Los entrenamientos completos los hace el lector, no tú.** La lección entrega el laboratorio completo, a tamaño real, para que el lector lo ejecute en su GPU cuando estudie. Tú no ejecutas ese entrenamiento entero:
+**Comprueba los laboratorios con el alcance adecuado.** La lección entrega el laboratorio completo, a tamaño real, para que el lector pueda ejecutarlo cuando estudie:
 
-- Verifica el laboratorio con una ejecución corta (menos pasos, menos datos o un modelo más pequeño) que demuestre que funciona de principio a fin: unos 30 minutos de GPU como máximo por lección.
-- Los datos de los interactivos salen de esa ejecución corta (y el texto dice que lo es), de un modelo explícito y comprobable o de resultados publicados citados con su fuente. Nunca de números inventados.
+- Verifica el laboratorio de principio a fin. Puedes usar una ejecución corta para comprobar el flujo o una completa cuando sea necesaria; identifica el alcance de cada resultado.
+- Los datos de los interactivos salen de una ejecución documentada, de un modelo explícito y comprobable o de resultados publicados citados con su fuente. Nunca de números inventados.
 - Lo que el lector debería obtener con el entrenamiento completo se indica con las cifras de los papers o implementaciones de referencia, citadas, nunca como si lo hubieras medido tú.
-- Si la lección necesita el resultado de otra (un checkpoint, un modelo entrenado), el laboratorio lo carga del paso anterior; para verificar, usa el de tu ejecución corta.
-- No dejes una lección bloqueada porque falte el entrenamiento completo, un benchmark grande o una revisión humana: eso es trabajo del lector. Termínala y ponla `completa`.
+- Si la lección necesita el resultado de otra (un checkpoint, un modelo entrenado), el laboratorio lo carga del paso anterior; para verificar, utiliza un resultado adecuado y documenta su alcance.
+- No des por comprobado un entrenamiento completo o un benchmark que no se haya ejecutado: explica el alcance de la validación y cualquier pendiente real.
 
 Antes de poner `completa`, compárala con la lección de referencia: si no encajaría a su lado, no está terminada.
 

@@ -26,7 +26,7 @@ ids.sort();
 const extra = [args.includes('--shots') ? null : '--no-shots', args.includes('--local') ? '--local' : null].filter(Boolean);
 let failed = 0;
 for (const id of ids) {
-  const r = spawnSync(process.execPath, ['scripts/qa/check-lesson.mjs', id, ...extra], { cwd: ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const r = spawnSync(process.execPath, ['scripts/qa/check-lesson.mjs', id, ...extra], { cwd: ROOT, encoding: 'utf8', maxBuffer: Infinity });
   const last = (r.stdout.trim().split('\n').pop() ?? '').trim();
   if (r.status !== 0) {
     failed++;

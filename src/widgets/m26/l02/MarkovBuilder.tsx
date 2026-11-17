@@ -37,7 +37,7 @@ export default function MarkovBuilder() {
   }), [weights]);
   const groups = useMemo(() => p ? classes(p) : [], [p]);
   const mu = useMemo(() => {
-    let v = NAMES.map((_, i) => i === Number(start) ? 1 : 0);
+    let v: number[] = NAMES.map((_, i) => i === Number(start) ? 1 : 0);
     if (!p) return v;
     for (let n = 0; n < stepper.step; n++) v = NAMES.map((_, j) => v.reduce((sum, mass, i) => sum + mass * p[i][j], 0));
     return v;

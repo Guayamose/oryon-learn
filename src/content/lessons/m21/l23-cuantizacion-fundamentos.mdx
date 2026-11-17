@@ -1,0 +1,454 @@
+---
+lesson: m21-l23
+status: completa
+---
+
+import Quantizer from '@/widgets/m21/l23/Quantizer';
+import Granularity from '@/widgets/m21/l23/Granularity';
+import Sqnr from '@/widgets/m21/l23/Sqnr';
+
+## Una rejilla para reducir memoria
+
+Un parámetro BF16 ocupa dos bytes. Idealmente, siete mil millones de parámetros ocuparían 14 GB decimales solo en pesos; a cuatro bits serían 3.5 GB antes de escalas, metadatos, caché KV y demás memoria. Reducir bytes puede acelerar la decodificación limitada por memoria, pero no basta guardar menos bits: el kernel debe leerlos y usarlos eficientemente. La <Ref to="m21.inference-memory-budget">contabilidad de memoria</Ref> y el <Ref to="m21.throughput-latency-tradeoff">compromiso entre latencia y throughput</Ref> deciden la ganancia real.
+
+Una cuenta de techo ayuda a decidir qué medir. Una multiplicación densa que reutiliza $P$ pesos para un lote de $B$ vectores hace aproximadamente $2PB$ operaciones aritméticas. Si cada peso ocupa $b$ bits y se lee una sola vez, el tráfico de pesos es $Pb/8$ bytes y la intensidad correspondiente es aproximadamente $16B/b$ operaciones por byte. Esta cuenta omite activaciones, escalas, lectura repetida y descuantización. Al crecer $B$ mejora la reutilización de pesos y el cuello de botella puede dejar de ser memoria. Compara la intensidad efectiva con la relación entre cómputo y ancho de banda de la máquina, y mide el kernel para verificar cuál de los costes domina.
+
+Las figuras de esta lección utilizan las primeras cuatro filas y 128 columnas de `model.layers.0.self_attn.q_proj.weight` de [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), revisión `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`. Son 512 pesos, no una muestra representativa de todas las capas. La escala y el error se recalculan sobre ellos en el navegador. El histograma agrupa en los extremos los pesos fuera del intervalo mostrado.
+
+<Figure title="Una rejilla y sus errores" interactive caption="Cambia bits, esquema y rango. Compara las barras originales y reconstruidas y el error de recorte y redondeo.">
+  <Quantizer client:visible />
+</Figure>
+
+## Escala y punto cero
+
+La <Concept id="m21.uniform-affine-quantization">cuantización uniforme afín</Concept> asigna a un real $x$ un entero $q$ en $[q_{\min},q_{\max}]$ mediante
+
+$$
+q=\operatorname{clip}\left(\operatorname{round}(x/s)+z,q_{\min},q_{\max}\right),\qquad \hat{x}=s(q-z).
+$$
+
+Aquí $s>0$ es la escala y $z$ es un entero representable, el punto cero. Así $q=z$ representa exactamente $x=0$. Para un rango deseado $[a,b]$ que incluye cero, una receta común es $s=(b-a)/(q_{\max}-q_{\min})$ y $z=\operatorname{clip}(\operatorname{round}(q_{\min}-a/s),q_{\min},q_{\max})$. Redondear $z$ desplaza ligeramente los extremos reales representables. El caso degenerado $a=b$ necesita una convención explícita para evitar división por cero.
+
+Una variante simétrica usa $z=0$ y un rango entero simétrico $[-Q,Q]$, con $Q=2^{b-1}-1$ y $s=\max|x|/Q$. Esto deja sin utilizar el entero más negativo de una representación de $b$ bits con signo. La regla de desempate de redondeo también importa: NumPy usa empate al par, mientras que otros runtimes pueden elegir otra convención. [Jacob et al.](https://arxiv.org/abs/1712.05877) detallan una implementación de inferencia entera afín.
+
+Por ejemplo, con cuatro bits y rango simétrico $[-1,1]$, $Q=7$ y el paso es $1/7$. El valor $0.5$ cae a mitad entre $3/7$ y $4/7$; la regla de empate decide cuál escoger. En una implementación afín que solicita $[-1,0.5]$, la escala es $1.5/15=0.1$ y el cero entero es 10. Sus enteros de 0 a 15 representan de $-1$ a $0.5$. Si los extremos solicitados no coinciden exactamente con la rejilla tras redondear $z$, puede perderse una fracción de paso en un extremo.
+
+## Redondeo, recorte y calibración
+
+El <Concept id="m21.quantization-error-analysis">error de cuantización</Concept> tiene dos fuentes. Dentro del rango el redondeo al nivel más cercano introduce error de magnitud hasta $s/2$; fuera aparece además el recorte. Si el error de redondeo se modela como uniforme en $[-s/2,s/2]$, tiene media cero y varianza $s^2/12$, calculada integrando $e^2/s$. Esa hipótesis no es una identidad para datos arbitrarios ni para valores recortados.
+
+Para hacer visible la hipótesis, escribe $e=\hat x-x$. Si $e$ fuera independiente de la señal y uniforme en ese intervalo, $\E[e]=0$ y
+
+$$
+\Var(e)=\frac1s\int_{-s/2}^{s/2}e^2\,\dd e=\frac{s^2}{12}.
+$$
+
+En una rejilla fija sin ruido añadido, el error está determinado por $x$: no es independiente por definición. Puede correlacionarse con una señal estructurada y concentrarse en ciertas fases de la rejilla. La aproximación suele ser más útil cuando hay muchos niveles ocupados y el rango está bien adaptado. Si separas algebraicamente $x-\hat x=(x-\operatorname{clip}(x))+(\operatorname{clip}(x)-\hat x)$, al elevar al cuadrado aparece un término cruzado; no puedes sumar dos varianzas sin justificarlo. En el cuantizador de la figura, los extremos del recorte son niveles representables. Fuera del rango, el redondeo del valor recortado es cero; dentro, el recorte es cero. El producto cruzado se anula y los dos errores cuadráticos se suman, salvo redondeo numérico.
+
+Con rango fijo, duplicar niveles aproximadamente divide $s$ por dos y la potencia de error por cuatro. La relación señal-ruido aumenta $10\log_{10}(4)\approx6.02$ dB por bit adicional bajo esas hipótesis. Las colas recortadas y los pocos niveles rompen la aproximación. La figura calcula directamente el error de la muestra y no presupone la regla de 6 dB.
+
+<Figure title="La señal-ruido y los bits" interactive caption="Compara la calibración por máximo con la búsqueda de MSE para los datos simulados y los pesos reales. Observa los saltos entre bits.">
+  <Sqnr client:visible />
+</Figure>
+
+La <Concept id="m21.range-calibration">calibración de rango</Concept> estima la rejilla usando datos: mínimo y máximo evitan recortar la muestra observada, pero un atípico puede hacer demasiado gruesos los pasos interiores. Los percentiles sacrifican extremos; minimizar el error cuadrático busca un compromiso para la muestra; un criterio de entropía compara distribuciones reconstruidas. El conjunto de calibración debe parecerse a las entradas de despliegue, en particular para activaciones. Un rango óptimo para error cuadrático no garantiza precisión óptima de la tarea.
+
+La búsqueda de MSE debe definir el espacio de rangos, el cuantizador, el tratamiento del punto cero y la muestra de calibración. El criterio KL también requiere especificar cómo se construyen los histogramas y cómo se evita dividir por una masa nula. Al aplicar escalas estáticas a activaciones, la distribución puede cambiar entre tareas o posiciones; con escalas dinámicas el cálculo del rango se repite en inferencia y también tiene coste. Un valor que no apareció en calibración puede quedar fuera del rango al desplegar el modelo.
+
+## Granularidad y coste de metadatos
+
+La <Concept id="m21.quantization-granularity">granularidad</Concept> decide qué valores comparten escala. Por tensor hay poca sobrecarga, pero un canal con valores pequeños puede perder resolución si otro contiene atípicos. Por canal de salida una escala sigue cada fila de la matriz de pesos. Por grupos se divide cada fila en bloques más pequeños y aumenta el número de escalas. Con grupos de $g$ pesos, escala FP16 y punto cero FP16, el coste ideal es $b+32/g$ bits por peso, sin contar relleno ni cabeceras.
+
+Si los grupos finales no están completos, cuenta una escala por cada grupo real: para $N$ valores y $G$ grupos son $b+16G/N$ bits por peso si solo guardas una escala FP16 y el punto cero está implícito. Un formato empaquetado puede exigir espacio extra para alineación. En la figura se presupone la escala de 16 bits en la cuenta, pero la reconstrucción se calcula en precisión JavaScript para mostrar el efecto de la rejilla de pesos: cuantizar también la escala introduciría otro error.
+
+<Figure title="Escalas locales" interactive caption="Compara escala por tensor, canal y grupo; alterna el mapa de pesos y el error absoluto. La cuenta añade una escala FP16 por grupo.">
+  <Granularity client:visible />
+</Figure>
+
+## Matmul y recuantización
+
+En la <Concept id="m21.integer-matmul-requantization">matmul entera con recuantización</Concept>, representa entrada y pesos como $x_i\approx s_x(q_{x,i}-z_x)$ y $w_{ji}\approx s_{w,j}(q_{w,ji}-z_{w,j})$. Entonces
+
+$$
+\hat y_j=s_xs_{w,j}\sum_i(q_{x,i}-z_x)(q_{w,ji}-z_{w,j}).
+$$
+
+La suma se acumula típicamente en INT32, y una salida cuantizada usa otra escala y punto cero con redondeo y saturación. El producto de escalas por canal de salida se puede aplicar después de la suma porque no depende de $i$. Una escala distinta por canal de entrada sí depende de $i$ y no puede extraerse como un único factor. El acumulador puede desbordar: hay que acotar dimensión y magnitudes o usar otra estrategia.
+
+Al expandir la suma centrada aparecen cuatro términos: $\sum_iq_{x,i}q_{w,ji}$, $-z_{w,j}\sum_iq_{x,i}$, $-z_x\sum_iq_{w,ji}$ y $d z_xz_{w,j}$. El tercero puede precomputarse mientras los pesos sean fijos; el segundo depende de la entrada. Si el peso es simétrico, $z_{w,j}=0$ elimina dos términos. Para recuantizar una salida con escala $s_y$ y punto cero $z_y$, multiplica el acumulador por $s_xs_{w,j}/s_y$, redondea, suma $z_y$ y satura al rango de salida. En una ruta enteramente entera, esa multiplicación real se aproxima mediante un multiplicador de punto fijo y un desplazamiento, con su propio error de redondeo.
+
+## Taxonomía y diccionarios
+
+La <Concept id="m21.ptq-vs-qat-taxonomy">cuantización posterior y consciente del entrenamiento</Concept> distingue PTQ, que cuantiza después de entrenar, de QAT, que simula la rejilla durante el entrenamiento. W4A16 indica pesos de cuatro bits y activaciones de 16; W8A8 cuantiza ambos. Las etiquetas no especifican por sí solas la granularidad, los metadatos ni el kernel.
+
+En QAT la pasada hacia delante suele aplicar una operación de cuantización simulada y reconstrucción, mientras el optimizador mantiene parámetros de mayor precisión. Como redondear tiene derivada nula casi en todas partes y discontinuidades, se suele usar un estimador de gradiente sustituto. Es una aproximación para entrenar, no la derivada exacta del redondeo. PTQ evita ese ajuste, pero necesita una calibración compatible con el despliegue; QAT añade coste de entrenamiento y puede adaptarse mejor al error del formato elegido. El estudio de [Nagel et al.](https://arxiv.org/abs/2106.08295) presenta ambos enfoques y sus compromisos.
+
+La <Concept id="m21.codebook-quantization">cuantización por diccionario</Concept> asigna cada valor al centro de una tabla, que puede ser no uniforme. El <Ref to="m12.lloyd-algorithm">algoritmo de Lloyd</Ref> alterna asignación y actualización de centros para minimizar error cuadrático en la muestra. Los índices consumen bits y el diccionario también ocupa memoria. La <Ref to="m07.rate-distortion-theorem">teoría tasa-distorsión</Ref> estudia límites de compresión con pérdida bajo una fuente y distorsión especificadas, no garantiza que una tabla concreta los alcance.
+
+Con un diccionario de $K$ centros, un índice de longitud fija cuesta $\lceil\log_2 K\rceil$ bits, más el coste compartido de la tabla. Los cuantiles pueden reservar más niveles a regiones densas, mientras que k-means adapta centros al error cuadrático. El diccionario puede reducir error a igual número de índices, pero requiere búsquedas o descodificación que un kernel debe soportar. El mejor error numérico no equivale automáticamente al menor tiempo ni a la mejor precisión de la tarea.
+
+## Un cuantizador afín desde cero
+
+```python run title="Cuantización y reconstrucción"
+import numpy as np
+
+def affine(x, low, high, bits=8):
+    if not low < high or low > 0 or high < 0:
+        raise ValueError('el rango debe ser no degenerado e incluir cero')
+    qmax = 2**bits - 1
+    scale = (high-low)/qmax
+    zero = int(np.clip(np.rint(-low/scale), 0, qmax))
+    q = np.clip(np.rint(np.asarray(x)/scale)+zero, 0, qmax).astype(np.int32)
+    return q, scale, zero, scale*(q-zero)
+
+q, s, z, xhat = affine([-0.4, 0.5, 1.2], -0.4, 1.2)
+print('escala', s, 'punto cero', z, 'enteros', q, 'reconstrucción', xhat)
+```
+
+El punto cero redondeado desplaza ligeramente los extremos: en este ejemplo $-0.4$ se reconstruye como aproximadamente $-0.40157$. Para el valor $0.5$, el entero es 144 y su reconstrucción es aproximadamente $0.50196$. El redondeo de los extremos no es un error de implementación: corresponde a exigir que cero sea exactamente representable con un punto cero entero.
+
+## Laboratorio: escoger el rango
+
+Compara dos muestras generadas con semilla: una normal y otra con colas laplacianas. No son pesos reales ni resultados de un modelo entrenado. Para aislar el compromiso usamos un cuantizador simétrico con extremos representables. La función calcula por separado el error cuadrático debido a recortar y el de redondear la señal recortada. Como fuera del rango el extremo recortado ya es un nivel de la rejilla, uno de los dos errores es cero en cada muestra y su suma coincide con el error total salvo precisión numérica.
+
+```python run title="Calibrar por error cuadrático y percentil"
+import numpy as np
+
+def symmetric(x, bits, bound):
+    if bound <= 0 or bits < 2:
+        raise ValueError('rango positivo y al menos dos bits')
+    Q = 2**(bits-1)-1
+    scale = bound/Q
+    codes = np.clip(np.rint(np.asarray(x)/scale), -Q, Q).astype(np.int32)
+    return codes, scale, codes*scale
+
+def error_parts(x, reconstruction, bound):
+    clipped = np.clip(x, -bound, bound)
+    clip_error = np.mean((x-clipped)**2)
+    round_error = np.mean((clipped-reconstruction)**2)
+    assert np.isclose(clip_error+round_error, np.mean((x-reconstruction)**2))
+    return clip_error, round_error
+
+gen = np.random.default_rng(31)
+normal = gen.normal(size=4096)
+laplace = gen.laplace(scale=1/np.sqrt(2), size=4096)
+for label, x in [('normal', normal), ('laplace', laplace)]:
+    candidates = np.linspace(np.max(np.abs(x))*.1, np.max(np.abs(x)), 100)
+    errors = np.array([np.mean((x-symmetric(x, 4, bound)[2])**2) for bound in candidates])
+    best = candidates[np.argmin(errors)]
+    for name, bound in [('máximo', np.max(np.abs(x))), ('percentil 99', np.quantile(np.abs(x), .99)), ('MSE', best)]:
+        _, _, rec = symmetric(x, 4, bound)
+        clipping, rounding = error_parts(x, rec, bound)
+        print(label, name, 'rango', round(bound, 3), 'MSE', round(clipping+rounding, 5),
+              'recorte', round(clipping, 5), 'redondeo', round(rounding, 5))
+```
+
+El rango que minimiza MSE en esta muestra se eligió entre 100 candidatos, no por una optimización continua. El criterio de percentil ignora cuánto cuestan los errores de las muestras descartadas; por eso no tiene por qué coincidir con el mínimo MSE. Si calibras activaciones, separa datos de calibración de evaluación y preserva el dominio de uso.
+
+Un criterio basado en divergencia KL necesita definir histogramas y tratamiento de celdas vacías. El siguiente usa intervalos fijos, una pequeña masa de suavizado y los mismos bordes para originales y reconstruidos. Es una implementación pedagógica específica, no una equivalencia con todas las calibraciones de entropía usadas en bibliotecas.
+
+```python run title="Una búsqueda con divergencia KL"
+def histogram_kl(original, reconstructed, edges, epsilon=1e-8):
+    p = np.histogram(original, bins=edges)[0].astype(float) + epsilon
+    q = np.histogram(reconstructed, bins=edges)[0].astype(float) + epsilon
+    p /= p.sum()
+    q /= q.sum()
+    return np.sum(p*np.log(p/q))
+
+x = laplace
+extent = np.max(np.abs(x)) + 1e-6
+edges = np.linspace(-extent, extent, 33)
+candidates = np.linspace(extent*.2, extent, 50)
+scores = [histogram_kl(x, symmetric(x, 4, bound)[2], edges) for bound in candidates]
+best_kl = candidates[np.argmin(scores)]
+print('rango KL aproximado:', round(best_kl, 3), 'KL:', round(min(scores), 4))
+```
+
+Cambiar número de intervalos o suavizado cambia el criterio y puede cambiar el rango elegido. La KL de histogramas no es directamente la pérdida del modelo ni necesariamente la mejor métrica para una tarea.
+
+En la granularidad, el coste depende de la forma y de si los grupos se alinean con las filas. Este ejemplo construye cuatro canales con magnitudes distintas, cuantiza cada grupo independientemente y cuenta una escala de 16 bits por grupo. Incluye grupos finales incompletos: un formato real también puede añadir relleno para que los kernels lean bloques alineados.
+
+```python run title="Comparar granularidades por canal y grupo"
+rng = np.random.default_rng(22)
+matrix = rng.normal(size=(4, 64))*np.array([.1, .4, 1., 2.])[:, None]
+def reconstruct_groups(matrix, bits, group):
+    result = np.empty_like(matrix)
+    scales = []
+    for i, row in enumerate(matrix):
+        for start in range(0, row.size, group):
+            part = row[start:start+group]
+            bound = np.max(np.abs(part))
+            if bound == 0:
+                result[i, start:start+group] = 0
+                scales.append(1.)
+            else:
+                _, scale, rec = symmetric(part, bits, bound)
+                result[i, start:start+group] = rec
+                scales.append(scale)
+    return result, np.array(scales)
+
+_, scale_tensor, rec_tensor = symmetric(matrix, 4, np.max(np.abs(matrix)))
+print('tensor MSE:', round(np.mean((matrix-rec_tensor)**2), 6), 'bits/peso:', 4+16/matrix.size)
+for group in (64, 16):
+    rec, scales = reconstruct_groups(matrix, 4, group)
+    print('grupo', group, 'MSE:', round(np.mean((matrix-rec)**2), 6),
+          'bits/peso:', 4+16*len(scales)/matrix.size)
+```
+
+Con una escala por fila el grupo tiene 64 valores en esta matriz. En esta ejecución, las cuatro magnitudes se ajustan mejor por separado que con una escala global; el resultado es propiedad de esta muestra. Reducir el tamaño de grupo no garantiza mejorar una métrica posterior, aunque dé más libertad para ajustar la rejilla al rango local.
+
+## Matmul entera y acumulación
+
+Con una escala de activación por tensor y una por fila de pesos, el producto entero centrado se calcula antes de aplicar las escalas. Expandir $(q_x-z_x)(q_w-z_w)$ permite precomputar términos de suma para reducir trabajo, siempre respetando dimensiones y signo. La siguiente celda usa INT64 para comprobar que la suma cabe en INT32 antes de convertirla. El producto reconstruido se compara con la multiplicación de los tensores **ya cuantizados**, no con la de los valores originales.
+
+```python run title="Producto entero y recuantización"
+X = np.array([[0.1, -0.4, 0.8], [-0.2, 0.3, 0.5]])
+W = np.array([[0.2, -0.1, 0.6], [-0.7, 0.2, 0.1]])
+qx, sx, zx, xr = affine(X, -1, 1)
+weight_codes, scales, weight_rec = [], [], []
+for row in W:
+    q, s, rec = symmetric(row, 8, np.max(np.abs(row)))
+    weight_codes.append(q)
+    scales.append(s)
+    weight_rec.append(rec)
+qw = np.asarray(weight_codes, dtype=np.int32)
+wide = (qx.astype(np.int64)-zx) @ qw.astype(np.int64).T
+assert np.max(np.abs(wide)) <= np.iinfo(np.int32).max
+acc = wide.astype(np.int32)
+y = acc.astype(float)*sx*np.asarray(scales)[None,:]
+reference = xr @ np.asarray(weight_rec).T
+assert np.allclose(y, reference)
+qy, sy, zy, yr = affine(y, -2, 2)
+print('acumulador INT32:', acc.tolist())
+print('producto descuantizado:', np.round(y, 5))
+print('salida recuantizada:', qy.tolist(), 'reconstrucción:', np.round(yr, 5))
+```
+
+Una implementación rápida no convierte cada operación individualmente en Python: emplea instrucciones y kernels que fusionan lectura, producto y escalado. El entero centrado puede necesitar más bits que el entero original; una cota conservadora es $d\max|q_x-z_x|\max|q_w-z_w|$. Si supera el máximo del acumulador no hay garantía de ausencia de desbordamiento.
+
+## Laboratorio: un MLP pequeño y separación de datos
+
+Entrena un clasificador de dos capas sobre una distribución sintética conocida y compara la precisión antes y después de cuantizar sus pesos. La semilla, la división y la regla se muestran completas. La evaluación mide precisión en ejemplos no vistos del mismo generador, no perplejidad ni calidad de un LLM. No se extrapola este resultado a otro modelo.
+
+```python run title="Entrena un MLP y cuantiza sus pesos"
+rng = np.random.default_rng(43)
+features = rng.normal(size=(800, 2))
+labels = ((features[:,0]**2 + features[:,1]**2) > 1.2).astype(float)[:,None]
+train_x, test_x = features[:600], features[600:]
+train_y, test_y = labels[:600], labels[600:]
+W1 = rng.normal(0, .5, size=(2, 16)); b1 = np.zeros((1,16))
+W2 = rng.normal(0, .5, size=(16, 1)); b2 = np.zeros((1,1))
+def forward(x, w1, b1, w2, b2):
+    hidden = np.tanh(x@w1+b1)
+    logits = np.clip(hidden@w2+b2, -30, 30)
+    return hidden, 1/(1+np.exp(-logits))
+for _ in range(400):
+    h, p = forward(train_x, W1, b1, W2, b2)
+    dz = (p-train_y)/len(train_x)
+    gW2 = h.T@dz; gb2 = dz.sum(axis=0, keepdims=True)
+    dh = (dz@W2.T)*(1-h*h)
+    gW1 = train_x.T@dh; gb1 = dh.sum(axis=0, keepdims=True)
+    W1 -= .2*gW1; b1 -= .2*gb1; W2 -= .2*gW2; b2 -= .2*gb2
+def accuracy(w1, w2):
+    return np.mean((forward(test_x,w1,b1,w2,b2)[1] >= .5) == test_y)
+print('sin cuantizar:', round(accuracy(W1,W2), 3))
+for bits in (2, 3, 4, 8):
+    w1 = symmetric(W1, bits, np.max(np.abs(W1)))[2]
+    w2 = symmetric(W2, bits, np.max(np.abs(W2)))[2]
+    print(bits, 'bits:', round(accuracy(w1,w2), 3))
+```
+
+Esta prueba mantiene sesgos y activaciones en precisión flotante. Las diferencias entre precisiones pueden variar con la semilla y la distribución. Para seleccionar una configuración, reserva un conjunto de validación distinto del test y no elijas la mejor variante mirando repetidamente el test.
+
+## Laboratorio local: pesos empaquetados de un modelo real
+
+Este laboratorio usa [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) y la partición de test de [WikiText-2 raw](https://huggingface.co/datasets/Salesforce/wikitext). Requiere PyTorch, Transformers y Datasets, y descarga el modelo y el conjunto si no están en caché. Las revisiones de ambos quedan fijadas. Para una comprobación corta se puntúan 1016 tokens, en ocho ventanas independientes de 128 tokens; el primer token de cada ventana no se puntúa. Esto no es una perplejidad de benchmark de todo el test ni usa contexto deslizante. Ajusta `MAX_TOKENS` a `None` para recorrer ventanas completas de toda la partición, y especifica el protocolo antes de comparar con otros trabajos.
+
+Se sustituyen las capas lineales internas por una implementación didáctica con grupos de 128, escala FP16 y pesos INT8 o dos códigos de cuatro bits por byte. La cabeza y los embeddings mantienen su precisión original. Cada llamada descomprime los pesos a precisión flotante: no es un kernel INT4 fusionado y puede ser más lenta que el modelo original. La memoria persistente cuenta tensores y buffers sin contar dos veces almacenamiento compartido; el pico CUDA incluye temporales durante la medición. El tiempo incluye generación con caché, con calentamiento previo y sincronización CUDA. Como el hardware puede estar compartido, repite varias veces y presenta la distribución de tiempos; no trates la cifra de una pasada como una propiedad de la GPU.
+
+```python run runtime=local title="Cuantizar, evaluar y medir"
+import time, math, gc
+import torch
+from torch import nn
+from torch.nn import functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import load_dataset
+
+torch.set_num_threads(4)
+MODEL = 'HuggingFaceTB/SmolLM2-135M'
+REV = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+MAX_TOKENS = 1024  # None: todas las ventanas completas del test
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+dtype = torch.bfloat16 if device == 'cuda' and torch.cuda.is_bf16_supported() else torch.float32
+tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REV)
+test = load_dataset('Salesforce/wikitext', 'wikitext-2-raw-v1', split='test', revision='b08601e04326c79dfdd32d625aee71d232d685c3')
+text = chr(10).join(row['text'] for row in test if row['text'].strip())
+tokens = tokenizer(text, return_tensors='pt', truncation=MAX_TOKENS is not None, max_length=MAX_TOKENS).input_ids[0]
+prompt = tokenizer('Explain how quantization changes neural network inference:', return_tensors='pt').input_ids.to(device)
+
+class PackedLinear(nn.Module):
+    def __init__(self, layer, bits=4, group=128):
+        super().__init__()
+        assert bits in (4, 8) and group % 2 == 0
+        self.bits, self.group = bits, group
+        self.rows, self.cols = layer.weight.shape
+        groups = math.ceil(self.cols/group)
+        w = F.pad(layer.weight.detach().float(), (0, groups*group-self.cols)).reshape(self.rows, groups, group)
+        Q = 2**(bits-1)-1
+        scale = w.abs().amax(dim=-1).clamp_min(1e-8)/Q
+        q = (w/scale[...,None]).round().clamp(-Q,Q).to(torch.int8)
+        self.register_buffer('scale', scale.to(torch.float16))
+        if bits == 4:
+            u = (q.to(torch.int16)+7).to(torch.uint8)
+            packed = u[...,0::2] | (u[...,1::2] << 4)
+        else:
+            packed = q
+        self.register_buffer('packed', packed)
+        self.register_buffer('bias', layer.bias.detach().clone() if layer.bias is not None else None)
+
+    def forward(self, x):
+        if self.bits == 4:
+            u = self.packed
+            q = torch.stack(((u & 15).to(torch.int16)-7, (u >> 4).to(torch.int16)-7), dim=-1).flatten(-2)
+        else:
+            q = self.packed
+        w = (q.to(x.dtype)*self.scale.to(x.dtype)[...,None]).reshape(self.rows,-1)[:,:self.cols]
+        return F.linear(x, w, self.bias)
+
+def replace_linears(module, bits):
+    for name, child in list(module.named_children()):
+        if isinstance(child, nn.Linear):
+            setattr(module, name, PackedLinear(child, bits))
+        else:
+            replace_linears(child, bits)
+
+def test_packing():
+    torch.manual_seed(31)
+    layer = nn.Linear(131, 3)
+    for bits in (4, 8):
+        packed = PackedLinear(layer, bits)
+        w = F.pad(layer.weight.detach().float(), (0, 125)).reshape(3, 2, 128)
+        Q = 2**(bits-1)-1
+        scales = w.abs().amax(dim=-1).clamp_min(1e-8)/Q
+        expected = (w/scales[...,None]).round().clamp(-Q,Q).to(torch.int16)
+        if bits == 4:
+            u = packed.packed
+            actual = torch.stack(((u & 15).to(torch.int16)-7, (u >> 4).to(torch.int16)-7), dim=-1).flatten(-2)
+        else:
+            actual = packed.packed.to(torch.int16)
+        assert torch.equal(expected, actual)
+    print('empaquetado verificado, incluido grupo final incompleto')
+
+def persistent_bytes(model):
+    seen, total = set(), 0
+    for tensor in list(model.parameters()) + list(model.buffers()):
+        storage = tensor.untyped_storage()
+        ptr = storage.data_ptr()
+        if ptr not in seen:
+            seen.add(ptr)
+            total += storage.nbytes()
+    return total
+
+@torch.inference_mode()
+def perplexity(model):
+    loss, count = 0., 0
+    for start in range(0, len(tokens)-128+1, 128):
+        ids = tokens[start:start+128].unsqueeze(0).to(device)
+        logits = model(ids, use_cache=False).logits[:, :-1].float()
+        loss += F.cross_entropy(logits.reshape(-1, logits.shape[-1]), ids[:,1:].reshape(-1), reduction='sum').item()
+        count += 127
+    return math.exp(loss/count), count
+
+@torch.inference_mode()
+def speed(model):
+    model.generate(prompt, max_new_tokens=3, do_sample=False, pad_token_id=tokenizer.eos_token_id)
+    if device == 'cuda': torch.cuda.synchronize()
+    start = time.perf_counter()
+    output = model.generate(prompt, max_new_tokens=32, do_sample=False, pad_token_id=tokenizer.eos_token_id)
+    if device == 'cuda': torch.cuda.synchronize()
+    return (output.shape[1]-prompt.shape[1])/(time.perf_counter()-start)
+
+test_packing()
+for bits in (None, 8, 4):
+    model = AutoModelForCausalLM.from_pretrained(MODEL, revision=REV, dtype=dtype).eval()
+    if bits is not None:
+        replace_linears(model.model.layers, bits)
+    model.to(device)
+    if device == 'cuda': torch.cuda.reset_peak_memory_stats()
+    ppl, scored = perplexity(model)
+    rate = speed(model)
+    peak = torch.cuda.max_memory_allocated() if device == 'cuda' else 0
+    print('bits', bits, 'device', device, 'dtype', dtype, 'persistent_bytes', persistent_bytes(model),
+          'peak_allocated', peak, 'scored_tokens', scored, 'ppl', round(ppl,4), 'tokens_per_s', round(rate,3))
+    del model
+    gc.collect()
+    if device == 'cuda': torch.cuda.empty_cache()
+```
+
+El experimento conserva activaciones flotantes y cuantiza pesos por grupos. No mide W8A8. La siguiente prueba opcional verifica una matmul INT8 nativa, si la versión de PyTorch y el hardware la exponen. Es un ejemplo de enteros centrados sin escalas, no el kernel de la clase anterior. El nombre con guion bajo indica una interfaz interna que puede cambiar: si falla se informa y se continúa. Compara los códigos de entrada, escalas y resultados antes de medir una biblioteca optimizada. Una operación entera rápida y una representación compacta son propiedades distintas.
+
+```python run runtime=local title="Comprobar una matmul INT8 nativa"
+if device == 'cuda' and hasattr(torch, '_int_mm'):
+    a = torch.randint(-128, 128, (64, 128), dtype=torch.int8, device=device)
+    b = torch.randint(-128, 128, (128, 64), dtype=torch.int8, device=device)
+    try:
+        c = torch._int_mm(a, b)
+        expected = a.cpu().to(torch.int32) @ b.cpu().to(torch.int32)
+        assert torch.equal(c.cpu(), expected)
+        print('INT8 nativa: igual al producto INT32 de referencia; forma', tuple(c.shape))
+    except RuntimeError as exc:
+        print('INT8 nativa no disponible para esta configuración:', str(exc)[:200])
+else:
+    print('INT8 nativa no disponible en este dispositivo o versión')
+```
+
+En una ejecución corta con RTX 3060 y BF16, con este modelo y protocolo, la memoria persistente registrada fue de 269030272 bytes sin cuantizar, 173506432 con 8 bits y 115998592 con 4 bits. La perplejidad sobre los 1016 tokens puntuados fue respectivamente 36.0877, 36.2329 y 58.9927. Es una muestra pequeña y un cuantizador simple, no una comparación completa de métodos ni una estimación precisa de calidad general. La descompresión didáctica fue más lenta que BF16 en esa ejecución; el tiempo depende del estado compartido de la GPU y no se presenta como un benchmark estable. Los embeddings y la cabeza sin comprimir explican parte de la diferencia entre el factor de reducción de la memoria total y el factor de reducción de los pesos internos.
+
+<Warning>El punto cero debe ser entero. No compares tamaños sin escalas ni resultados calibrados en una distribución ajena al despliegue. La velocidad de una representación comprimida depende del kernel, no solo de su tamaño.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="afin" question="Con rango [-0.4, 1.2], uint8 y redondeo al par, ¿cuál es la reconstrucción de 0.5 usando la receta de esta lección?" answer={0.5019607843137255} rtol={0.00001} solution="La escala es 1.6/255, el punto cero es 64 y el entero para 0.5 es 144. La reconstrucción es 80 × 1.6/255 = 0.50196078." hints={["Primero redondea el punto cero."]} />
+
+<NumericExercise id="metadatos" question="Con 4 bits por peso y grupos de 128, cada uno con escala FP16 y punto cero FP16, ¿cuántos bits por peso se ocupan sin relleno?" answer={4.25} solution="Los metadatos cuestan 32/128 = 0.25 bits por peso. Total: 4.25." />
+
+<ProofExercise id="ruido-uniforme" statement="Deduce la varianza del error uniforme y la ganancia ideal por bit." setup="Supón error E uniforme en [-Δ/2, Δ/2], sin recorte." steps={[
+  {prompt:"¿Cuál es la media?",options:["Cero por simetría.","Δ/2.","Δ²/12."],answer:0,optionNotes:["La densidad es simétrica.","Es el límite superior, no la media.","Es la varianza bajo este modelo."]},
+  {prompt:"¿Cuál es la varianza?",options:[String.raw`$\Delta^2/12$`,String.raw`$\Delta^2/4$`,String.raw`$\Delta/12$`],answer:0,optionNotes:["Integra e²/Δ entre los extremos.","Es el cuadrado del máximo error.","Las unidades deben ser cuadrado de las unidades de E."]},
+  {prompt:"Si el paso se divide por dos, ¿qué ocurre con la SQNR en dB?",options:["Sube aproximadamente 6.02 dB si la potencia de señal permanece fija.","Sube 3 dB.","No cambia."],answer:0,optionNotes:["La potencia de ruido cae por un factor de cuatro.","Eso corresponde a un factor dos en potencia.","El ruido cambia bajo las hipótesis dadas."]}
+]} conclusion="La regla de 6 dB es una aproximación condicionada al modelo de error y a la ausencia de recorte." />
+
+<Quiz id="escalas" question="¿Por qué una escala por canal de salida puede aplicarse después de la suma de una capa lineal?" options={["Porque es constante respecto al índice de entrada.","Porque todos los canales de entrada tienen la misma distribución.","Porque INT32 no se puede desbordar.","Porque cualquier escala dependiente de la entrada también se puede sacar de la suma."]} answer={0} optionNotes={["El factor no depende del índice que se suma.","No es una hipótesis necesaria.","El acumulador sí tiene límites finitos.","Un factor que depende del índice de suma no se puede extraer en general."]} explanation="La factorización depende de los índices, no de la distribución de datos." />
+
+<CodeExercise id="grupos" prompt="Implementa `quantize_per_group(w, bits, group)` y `dequantize(q, scales, group)`. Usa grupos contiguos, rango simétrico [-Q,Q], Q = 2^(bits-1)-1, escala máxima absoluta por grupo y 1 para grupos nulos." starter={`import numpy as np
+def quantize_per_group(w, bits, group):
+    pass
+def dequantize(q, scales, group):
+    pass`} tests={`import numpy as np
+def test_error():
+    "Cada error no supera medio paso por grupo"
+    w = np.array([-1., -.42, .7, .2, 0., 0., 0.])
+    q, scales = quantize_per_group(w, 4, 3)
+    rec = dequantize(q, scales, 3)
+    assert len(rec) == len(w)
+    for i in range(len(w)):
+        assert abs(rec[i]-w[i]) <= scales[i//3]/2 + 1e-8
+def test_ceros():
+    "Un grupo nulo se reconstruye sin división por cero"
+    q, scales = quantize_per_group(np.zeros(4), 4, 2)
+    assert np.all(np.isfinite(scales)) and np.allclose(dequantize(q, scales, 2), 0)
+`} solution={`import numpy as np
+def quantize_per_group(w, bits, group):
+    w = np.asarray(w, dtype=float)
+    Q = 2**(bits-1)-1
+    q, scales = [], []
+    for start in range(0, len(w), group):
+        chunk = w[start:start+group]
+        scale = np.max(np.abs(chunk))/Q or 1.0
+        scales.append(scale)
+        q.extend(np.clip(np.rint(chunk/scale), -Q, Q).astype(int))
+    return np.array(q), np.array(scales)
+def dequantize(q, scales, group):
+    return np.array([value*scales[i//group] for i, value in enumerate(q)])`} hints={["La última agrupación puede estar incompleta."]} />
+
+<KeyIdea>La cuantización cambia precisión por memoria y cálculo: la rejilla, el recorte, la granularidad y el kernel deben elegirse y medirse juntos.</KeyIdea>

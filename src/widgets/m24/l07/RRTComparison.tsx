@@ -1,0 +1,27 @@
+import {useMemo,useState} from 'react';
+import {Widget,Slider,Readout,LineChart,num} from '@/widgets/kit';
+type P=[number,number];type Node={p:P,parent:number,cost:number};
+const start:P=[.08,.15],goal:P=[.92,.85],boxes=[[.43,0,.57,.38],[.43,.62,.57,1]];
+const distance=(a:P,b:P)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+function blocked(a:P,b:P){return boxes.some(([xmin,ymin,xmax,ymax])=>{let lo=0,hi=1;for(const [v,d,min,max] of [[a[0],b[0]-a[0],xmin,xmax],[a[1],b[1]-a[1],ymin,ymax]]){if(Math.abs(d)<1e-12){if(v<min||v>max)return false}else{let t0=(min-v)/d,t1=(max-v)/d;if(t0>t1)[t0,t1]=[t1,t0];lo=Math.max(lo,t0);hi=Math.min(hi,t1);if(lo>hi)return false}}return true})}
+function random(seed:number){return ()=>{seed=(1664525*seed+1013904223)>>>0;return seed/4294967296}}
+function run(samples:P[],step:number,gamma:number,star:boolean){
+ const nodes:Node[]=[{p:start,parent:-1,cost:0}],history:[number,number][]=[];let best=-1,bestCost=Infinity,rewires=0;
+ function ancestor(a:number,b:number){while(b>=0){if(a===b)return true;b=nodes[b].parent}return false}
+ function propagate(root:number,delta:number){const stack=[root];while(stack.length){const k=stack.pop()!;nodes[k].cost+=delta;nodes.forEach((n,i)=>{if(n.parent===k)stack.push(i)})}}
+ samples.forEach((sample,index)=>{let nearest=0;for(let i=1;i<nodes.length;i++)if(distance(nodes[i].p,sample)<distance(nodes[nearest].p,sample))nearest=i;const p=nodes[nearest].p,dist=distance(p,sample),f=Math.min(1,step/Math.max(dist,1e-12));const q:P=[p[0]+f*(sample[0]-p[0]),p[1]+f*(sample[1]-p[1])];if(dist<1e-10||blocked(p,q))return;
+  const r=Math.min(.4,gamma*Math.sqrt(Math.log(nodes.length+1)/(nodes.length+1)));const near=nodes.map((_,i)=>i).filter(i=>distance(nodes[i].p,q)<=r);let parent=nearest,cost=nodes[nearest].cost+distance(p,q);
+  if(star)for(const i of near){const c=nodes[i].cost+distance(nodes[i].p,q);if(c<cost&&!blocked(nodes[i].p,q)){parent=i;cost=c}}
+  const at=nodes.length;nodes.push({p:q,parent,cost});if(star)for(const i of near){const c=cost+distance(nodes[i].p,q);if(i!==parent&&!ancestor(i,at)&&c+1e-12<nodes[i].cost&&!blocked(nodes[i].p,q)){const delta=c-nodes[i].cost;nodes[i].parent=at;propagate(i,delta);rewires++}}
+  best=-1;bestCost=Infinity;nodes.forEach((n,i)=>{const total=n.cost+distance(n.p,goal);if(distance(n.p,goal)<=step&&!blocked(n.p,goal)&&total<bestCost){best=i;bestCost=total}});if(best>=0)history.push([index+1,bestCost]);
+ });
+ const path:P[]=best<0?[]:[goal];let i=best;while(i>=0){path.push(nodes[i].p);i=nodes[i].parent}return {nodes,path,history,bestCost,rewires};
+}
+const xy=(p:P)=>`${p[0]*300},${(1-p[1])*300}`;
+function Map({label,result,color}:{label:string;result:ReturnType<typeof run>;color:string}){return <div style={{flex:'1 1 240px',maxWidth:340}}><div>{label}</div><svg viewBox="0 0 300 300" role="img" aria-label={`Árbol de ${label}`} style={{width:'100%',background:'var(--surface-2)'}}>{boxes.map(([x,y,x2,y2],i)=><rect key={i} x={x*300} y={(1-y2)*300} width={(x2-x)*300} height={(y2-y)*300} fill="var(--ink-muted)"/>)}{result.nodes.slice(1).map((n,i)=><line key={i} x1={n.p[0]*300} y1={(1-n.p[1])*300} x2={result.nodes[n.parent].p[0]*300} y2={(1-result.nodes[n.parent].p[1])*300} stroke={color} opacity=".6"/>)}{result.path.length>0&&<polyline points={result.path.map(xy).join(' ')} fill="none" stroke={color} strokeWidth="4"/>}<circle cx={start[0]*300} cy={(1-start[1])*300} r="5" fill="var(--viz-2)"/><circle cx={goal[0]*300} cy={(1-goal[1])*300} r="5" fill="var(--viz-5)"/></svg></div>}
+export default function RRTComparison(){
+ const [n,setN]=useState(250),[step,setStep]=useState(.08),[bias,setBias]=useState(.1),[gamma,setGamma]=useState(1);
+ const result=useMemo(()=>{const rng=random(914),samples:P[]=[];for(let i=0;i<n;i++){const choose=rng(),x=rng(),y=rng();samples.push(choose<bias?goal:[x,y])}return {plain:run(samples,step,gamma,false),star:run(samples,step,gamma,true)}},[n,step,bias,gamma]);
+ const series=[{name:'RRT',points:result.plain.history,color:'var(--viz-1)'},{name:'RRT*',points:result.star.history,color:'var(--viz-5)'}].filter(s=>s.points.length>0);
+ return <Widget layout="bottom" hint="Ambos usan las mismas muestras y semilla. El radio de RRT* es min(0.4, γ√(log(n+1)/(n+1))); el vecino más cercano también se considera. La meta debe estar a un paso y un segmento libre." onReset={()=>{setN(250);setStep(.08);setBias(.1);setGamma(1)}} controls={<><Slider label="Muestras" value={n} min={50} max={600} step={10} onChange={setN}/><Slider label="Paso máximo" value={step} min={.03} max={.2} step={.01} onChange={setStep}/><Slider label="Sesgo a la meta" value={bias} min={0} max={.4} step={.05} onChange={setBias}/><Slider label="Factor de radio γ" value={gamma} min={.5} max={2} step={.1} onChange={setGamma}/></>} readouts={<><Readout label="Coste RRT" value={Number.isFinite(result.plain.bestCost)?num(result.plain.bestCost,3):'Sin camino'}/><Readout label="Coste RRT*" value={Number.isFinite(result.star.bestCost)?num(result.star.bestCost,3):'Sin camino'}/><Readout label="Reconexiones" value={String(result.star.rewires)}/></>}><div style={{display:'flex',gap:16,flexWrap:'wrap',justifyContent:'center',padding:12}}><Map label="RRT" result={result.plain} color="var(--viz-1)"/><Map label="RRT*" result={result.star} color="var(--viz-5)"/></div>{series.length?<LineChart series={series} x={{label:'muestras'}} y={{label:'coste del mejor camino'}} height={200}/>:<p>Aún no hay un camino que mostrar.</p>}</Widget>
+}

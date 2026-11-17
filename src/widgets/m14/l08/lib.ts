@@ -502,7 +502,7 @@ export function createsCycle(parents: number[][], a: number, b: number): boolean
   return false;
 }
 
-/** Estado de cada par de una clase de equivalencia: 0 sin arista, 1 a → b, 2 b → a, 3 a – b (matriz [a][b] con a < b). */
+/** Estado de cada par de una clase de equivalencia: 0 sin arista, 1 a → b, 2 b → a, 3 arista no orientada (matriz [a][b] con a < b). */
 export function cpdag(parents: number[][]): number[][] {
   const d = parents.length;
   const adjM = Array.from({ length: d }, () => new Array(d).fill(false));
@@ -537,7 +537,7 @@ export function cpdag(parents: number[][]): number[][] {
           if (dir[u][w] && dir[w][v]) ok = true; // R2
         }
         if (!ok) {
-          // R3: u – w1 → v, u – w2 → v con w1, w2 no adyacentes
+          // R3: u no orientado a w1 → v y w2 → v, con w1, w2 no adyacentes
           const ws: number[] = [];
           for (let w = 0; w < d; w++) if (w !== u && w !== v && adjM[u][w] && !dir[u][w] && !dir[w][u] && dir[w][v]) ws.push(w);
           for (let i = 0; i < ws.length && !ok; i++) for (let j = i + 1; j < ws.length; j++) if (!adjM[ws[i]][ws[j]]) ok = true;
@@ -622,7 +622,7 @@ export function hillClimb(d: number, score: (child: number, parents: number[]) =
   let cur = total(parents);
   let move: Move | null = null;
   let lastDelta = 0;
-  for (let guard = 0; guard < 60; guard++) {
+  while (true) {
     const cands: Candidate[] = [];
     for (const a of order)
       for (const b of order) {

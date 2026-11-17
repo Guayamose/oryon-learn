@@ -1,0 +1,380 @@
+---
+lesson: p10-l07
+status: completa
+---
+
+import Frontier from '@/widgets/p10/l07/Frontier';
+
+## Menos bytes, otro cálculo
+
+En decodificación con lote pequeño, una gran parte del trabajo puede consistir en leer pesos para multiplicarlos por un vector. La <Concept id="p10.weight-only-quantization">cuantización solo de pesos</Concept> guarda una representación compacta y descuantiza al calcular. Reducir bytes puede ayudar si la lectura limita el paso y el kernel aprovecha el formato; no garantiza una aceleración proporcional. Desempaquetado, escalas, caché KV, lanzamientos y cómputo también consumen tiempo. En prefill, un lote de muchos tokens reutiliza más los pesos y el cuello de botella puede ser diferente.
+
+Para un grupo simétrico de pesos $w$, una escala posible es $s=\max|w|/7$ y el código int4 es $z=\operatorname{clip}(\operatorname{round}(w/s),-8,7)$. Se reconstruye $\hat w=sz$. En un grupo todo cero hay que evitar dividir por cero. Las escalas se calculan por fila y grupo de columnas en el laboratorio; otros formatos usan ceros afines, escalas de otras precisiones o agrupaciones distintas.
+
+Dos códigos de cuatro bits caben en un byte. Para guardar códigos con signo en el ejemplo se suma ocho, el primero ocupa el nibble bajo y el segundo el alto. Al leer se separan los nibbles y se resta ocho. El orden debe coincidir entre empaquetador y kernel. Si el número de columnas no completa un grupo, se añade padding y se declara; esos bytes también ocupan memoria aunque no participen en el producto.
+
+Con grupos de 128 y escala y cero de 16 bits por grupo, el coste ideal es $4+(16+16)/128=4.25$ bits por peso. El laboratorio utiliza cuantización simétrica y almacena solo escala FP16: su cuenta ideal sería 4.125 bits por peso antes de padding y metadatos. No se deben comparar ambas cifras como si tuvieran el mismo formato. Un peso aislado puede tener error pequeño y aun así producir una salida distinta si la activación que lo multiplica es importante.
+
+<Figure title="Una frontera que puedes medir" interactive caption="Los puntos iniciales proceden de la prueba de una sola proyección descrita abajo. Puedes introducir otras mediciones con el mismo modelo y protocolo; el control calcula el coste ideal de un formato afín."><Frontier client:visible /></Figure>
+
+Una variante está dominada si otra tiene perplejidad igual o menor y throughput igual o mayor, con al menos una mejora estricta. Esa frontera depende de las mediciones introducidas. También hay que comprobar exactitud en tareas, memoria real, latencia y configuración: una perplejidad próxima no garantiza conservar una capacidad de recuperación o razonamiento. No conviertas una medición de una sola capa en una conclusión sobre el modelo entero.
+
+## Calibrar con activaciones
+
+El redondeo directo minimiza aproximadamente el error individual de peso, no necesariamente el error de la salida de una capa. Para activaciones $X$ y matriz de pesos $W$, el objetivo de reconstrucción puede escribirse $\|X(W-\hat W)^\top\|_F^2$. Su matriz de curvatura es proporcional a $X^\top X$. [GPTQ](https://arxiv.org/abs/2210.17323) utiliza información aproximada de segundo orden para compensar errores de cuantización; [AWQ](https://arxiv.org/abs/2306.00978) estudia otra estrategia sensible a activaciones.
+
+Para una fila y un error fijado $e=\hat w_i-w_i$ en la columna $i$, minimiza $\delta^\top H\delta$ sujeto a $\delta_i=e$. Con $H$ definida positiva, el multiplicador de Lagrange da $\delta=e H^{-1}e_i/(H^{-1})_{ii}$. Es decir, la corrección de las demás columnas depende de la columna correspondiente de la inversa. Una implementación práctica usa factorizaciones y actualizaciones ordenadas para no invertir de nuevo en cada paso. La amortiguación de la diagonal ayuda cuando las activaciones no cubren todas las direcciones; no hace que los datos de calibración sean representativos por sí solos.
+
+El código implementa una versión didáctica por columnas con Cholesky de la inversa y recalcula escalas al empezar cada grupo. En una prueba sintética CPU, con activaciones correlacionadas, el error cuadrático de reconstrucción fue 0.1821 para redondeo directo y 0.1040 para esta corrección. Esa muestra solo verifica el comportamiento del ejemplo: no demuestra que GPTQ siempre mejore una métrica de tarea ni reproduce toda la ingeniería de una biblioteca optimizada.
+
+La calibración y la evaluación deben usar datos separados. Si se eligen escalas o correcciones con los mismos textos que se usan para evaluar, la comparación favorece ese conjunto. Incluso con separación, pocas muestras pueden no representar la distribución de producción. Informa del número de tokens, ventanas, conjunto y precisión; para comparar variantes conserva todo salvo el método de cuantización y sus parámetros.
+
+Una prueba en RTX 3060 con SmolLM2-135M BF16 sustituyó únicamente `q_proj` de la primera capa. Calibró con 256 tokens de entrenamiento de WikiText-2 y evaluó 512 tokens de test en ventanas de 128, más 16 ejemplos de validación de SST-2. El throughput es una observación corta de ocho tokens en una GPU compartida, no un benchmark estable:
+
+| Variante de esa proyección | Perplejidad | SST-2 aciertos | Tokens/s | Error de reconstrucción en calibración |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 | 29.28637 | 11/16 | 5.302 | 0 |
+| INT8 reconstruido | 29.32810 | 11/16 | 5.131 | 0.0000085 |
+| INT4 redondeo | 29.28278 | 11/16 | 4.140 | 0.0027699 |
+| INT4 GPTQ didáctico | 29.28604 | 11/16 | 4.305 | 0.0001224 |
+
+La corrección redujo el error de esa capa en los datos de calibración, pero aquí no mejoró la perplejidad frente al redondeo ni aceleró la generación respecto de BF16. La muestra de tarea es pequeña. Las demás capas siguieron en BF16, y para prefill el código reconstruyó la matriz; estas cifras no establecen la calidad o velocidad de un modelo completamente cuantizado.
+
+## Descuantizar dentro del producto
+
+El <Concept id="p10.triton-dequant-matmul">producto matriz-vector int4 en Triton</Concept> carga los bytes empaquetados, extrae cada nibble, reconstruye el código con signo y aplica la escala del grupo. El kernel acumula en FP32 y no materializa toda la matriz descuantizada en memoria global. El laboratorio compara el resultado con una referencia PyTorch que sí reconstruye la matriz; usa la misma escala FP16 y tolerancias explícitas. La acumulación en FP16 puede perder precisión en sumas largas.
+
+En una ejecución local se probaron formas 192×576, 576×576, 1536×576, 576×1536 y 49152×576, correspondientes a tamaños de proyecciones y cabeza de SmolLM2-135M. El error absoluto máximo observado frente a la matriz reconstruida fue 3.06e-5. El kernel usa tres configuraciones de autotuning y una reducción por trozos de 128 columnas. Esa igualdad comprueba productos de prueba, no toda la generación de un transformer ni una aceleración de extremo a extremo.
+
+## Laboratorios locales
+
+El primer bloque necesita PyTorch CUDA y Triton. Comprueba empaquetado y productos para las cinco formas anteriores. Si hay menos de 1 GiB libre no ejecuta esas matrices y lo indica; esa comprobación solo afecta a este experimento. La GPU compartida puede variar entre ejecuciones.
+
+```python run runtime=local title="Empaquetado y GEMV int4"
+import os
+# El ejecutor puede asignar un nombre de celda con acentos; ptxas en Windows
+# no acepta esos caracteres en información de líneas. El kernel es el mismo.
+os.environ.setdefault('TRITON_DISABLE_LINE_INFO', '1')
+import math, torch, triton, triton.language as tl
+
+def quantize(w,bits=4,group=128):
+    rows,cols=w.shape;padded=triton.cdiv(cols,group)*group;z=torch.nn.functional.pad(w.float(),(0,padded-cols));groups=z.reshape(rows,-1,group)
+    limit=7 if bits==4 else 127;scales=groups.abs().amax(-1).clamp_min(1e-8)/limit;codes=(groups/scales[...,None]).round().clamp(-limit-1,limit).to(torch.int8)
+    return codes.reshape(rows,padded),scales.to(torch.float16),cols
+def pack_int4(q):
+    assert q.dtype==torch.int8 and q.shape[-1]%2==0 and bool(((q>=-8)&(q<=7)).all())
+    x=(q.to(torch.int16)+8).to(torch.uint8);return x[...,0::2]|(x[...,1::2]<<4)
+def unpack_int4(p):
+    low=(p&15).to(torch.int16)-8;high=((p>>4)&15).to(torch.int16)-8
+    return torch.stack((low,high),dim=-1).reshape(*p.shape[:-1],p.shape[-1]*2).to(torch.int8)
+
+def gptq(w,X,group=128):
+    m,k=w.shape;padded=math.ceil(k/group)*group;H=(X.T@X)/X.shape[0];H.diagonal().add_(H.diagonal().mean()*0.01+1e-6)
+    chol=torch.linalg.cholesky(H);inv=torch.cholesky_inverse(chol);U=torch.linalg.cholesky(inv,upper=True);work=w.clone();codes=torch.zeros((m,padded),device=w.device,dtype=torch.int8);scales=torch.empty((m,padded//group),device=w.device,dtype=torch.float16)
+    for start in range(0,k,group):
+        end=min(start+group,k);scale=(work[:,start:end].abs().amax(-1).clamp_min(1e-8)/7).to(torch.float16);scales[:,start//group]=scale
+        for col in range(start,end):
+            q=(work[:,col]/scale.float()).round().clamp(-8,7);codes[:,col]=q.to(torch.int8);quant=q*scale.float();error=(work[:,col]-quant)/U[col,col]
+            work[:,col:]-=error[:,None]*U[col,col:][None,:]
+    return codes,scales
+
+@triton.autotune(configs=[triton.Config({'BM':1},num_warps=4),triton.Config({'BM':4},num_warps=4),triton.Config({'BM':8},num_warps=8)],key=['M','K'])
+@triton.jit
+def int4_gemv(P,S,X,Y,M:tl.constexpr,K:tl.constexpr,PK:tl.constexpr,G:tl.constexpr,BM:tl.constexpr,BK:tl.constexpr=128):
+    row=tl.program_id(0)*BM+tl.arange(0,BM);k=tl.arange(0,BK);acc=tl.full((BM,),0.,tl.float32)
+    for start in range(tl.cdiv(K,BK)):
+        col=start*BK+k;byte=tl.load(P+row[:,None]*(PK//2)+col[None,:]//2,mask=(row<M)[:,None]&(col<K)[None,:],other=0).to(tl.int32)
+        q=tl.where((col%2)[None,:]==0,byte&15,(byte>>4)&15)-8
+        scale=tl.load(S+row[:,None]*(PK//G)+(col//G)[None,:],mask=(row<M)[:,None]&(col<K)[None,:],other=0).to(tl.float32)
+        x=tl.load(X+col,mask=col<K,other=0).to(tl.float32);acc+=tl.sum(q.to(tl.float32)*scale*x[None,:],1)
+    tl.store(Y+row,acc,mask=row<M)
+
+def gemv(packed,scales,x,cols,group=128):
+    rows=packed.shape[0];out=torch.empty(rows,device=x.device,dtype=torch.float32);pk=packed.shape[1]*2
+    int4_gemv[lambda meta:(triton.cdiv(rows,meta['BM']),)](packed,scales,x,out,M=rows,K=cols,PK=pk,G=group)
+    return out
+
+def demo():
+    torch.manual_seed(97);assert torch.cuda.is_available();torch.set_num_threads(1)
+    free,_=torch.cuda.mem_get_info()
+    if free<1*2**30:print('Kernel: no ejecutado; se recomienda 1 GiB libre para las matrices de prueba');return
+    for m,k in [(192,576),(576,576),(1536,576),(576,1536),(49152,576)]:
+        w=torch.randn(m,k,device='cuda');q,s,_=quantize(w);packed=pack_int4(q);assert torch.equal(unpack_int4(packed),q)
+        x=torch.randn(k,device='cuda');dequant=(q.reshape(m,-1,128).float()*s.float()[...,None]).reshape(m,-1)[:,:k]
+        got=gemv(packed,s,x,k);ref=dequant@x;torch.cuda.synchronize();err=float((got-ref).abs().max())
+        print('forma',m,k,'error máx',err,'int4 bytes',packed.numel(),'escalas bytes',s.numel()*s.element_size(),flush=True)
+        assert torch.allclose(got,ref,atol=.01,rtol=.002)
+if __name__=='__main__':demo()
+
+```
+
+El segundo bloque está preparado para calibrar la proyección de consultas de la primera capa con 256 tokens de WikiText-2 train y evaluar ventanas de WikiText-2 test y 16 ejemplos de SST-2 validation. Cuantiza **una sola proyección**, no el modelo completo. INT8 se reconstruye en BF16; INT4 usa el kernel en decode y una matriz reconstruida para prefill. Se requiere PyTorch, Transformers, Datasets y los archivos en caché; el bloque exige 1.5 GiB libres para esta prueba corta. Si no hay memoria suficiente no ejecuta la evaluación y no produce cifras.
+
+```python run runtime=local title="Calibración y calidad de una proyección"
+import torch
+if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 1.5*2**30:
+    print('Calidad no ejecutada: se requiere CUDA y al menos 1.5 GiB libres para este ensayo')
+else:
+    import json, math, os, tempfile, time, numpy as np, torch
+    import torch.nn as nn, torch.nn.functional as F
+    from datasets import load_dataset
+    from transformers import AutoModelForCausalLM,AutoTokenizer
+    torch.set_num_threads(1);torch.manual_seed(71);assert torch.cuda.is_available();dev='cuda'
+    free_bytes,total_bytes=torch.cuda.mem_get_info();print('GPU libre GiB',round(free_bytes/2**30,2),'total GiB',round(total_bytes/2**30,2),flush=True)
+    if free_bytes<1.5*2**30:raise RuntimeError('Se requieren al menos 1.5 GiB libres para esta prueba corta; reintenta cuando haya memoria disponible')
+    name='HuggingFaceTB/SmolLM2-135M';revision='93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+    tok=AutoTokenizer.from_pretrained(name,revision=revision,local_files_only=True)
+    model=AutoModelForCausalLM.from_pretrained(name,revision=revision,local_files_only=True,dtype=torch.bfloat16).eval().cuda()
+    train=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='train');test=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='test');sst=load_dataset('stanfordnlp/sst2',split='validation')
+    def text_tokens(dataset,n):
+        text='\n'.join(x['text'] for x in dataset if x['text'].strip());return tok(text,return_tensors='pt').input_ids[:,:n].to(dev)
+    cal=text_tokens(train,256);evaluation=text_tokens(test,512);assert cal.shape[1]==256 and evaluation.shape[1]==512
+    original=model.model.layers[0].self_attn.q_proj;w=original.weight.detach().float().clone();observed=[]
+    def capture(module,args):observed.append(args[0].detach().reshape(-1,args[0].shape[-1]).float())
+    handle=original.register_forward_pre_hook(capture)
+    with torch.inference_mode():
+        for i in range(0,256,64):model(input_ids=cal[:,i:i+64],use_cache=False)
+    handle.remove();X=torch.cat(observed);assert X.shape==(256,w.shape[1])
+    
+    def reconstruct(q,s,k):return (q.reshape(q.shape[0],-1,128).float()*s.float()[...,None]).reshape(q.shape[0],-1)[:,:k]
+    class QuantLinear(nn.Module):
+        def __init__(self,q,s,k,bits):
+            super().__init__();self.k=k;self.bits=bits;self.register_buffer('dense',reconstruct(q,s,k).to(torch.bfloat16));self.register_buffer('scales',s)
+            if bits==4:self.register_buffer('packed',pack_int4(q))
+        def forward(self,x):
+            if self.bits==4 and x.numel()==self.k:
+                return gemv(self.packed,self.scales,x.reshape(-1).contiguous(),self.k).to(x.dtype).reshape(*x.shape[:-1],-1)
+            return F.linear(x,self.dense)
+    
+    def perplexity():
+        total=0.;count=0
+        with torch.inference_mode():
+            for i in range(0,evaluation.shape[1],128):
+                ids=evaluation[:,i:i+128];logits=model(input_ids=ids,use_cache=False).logits[:,:-1].float();targets=ids[:,1:]
+                total+=float(F.cross_entropy(logits.reshape(-1,logits.shape[-1]),targets.reshape(-1),reduction='sum'));count+=targets.numel()
+        return math.exp(total/count),count
+    pos=tok.encode(' positive',add_special_tokens=False);neg=tok.encode(' negative',add_special_tokens=False);assert len(pos)==len(neg)==1
+    def accuracy():
+        good=0;n=16
+        with torch.inference_mode():
+            for row in sst.select(range(n)):
+                ids=tok('Review: '+row['sentence']+'\nSentiment:',return_tensors='pt',truncation=True,max_length=160).input_ids.to(dev)
+                logits=model(input_ids=ids,use_cache=False).logits[0,-1].float();pred=int(logits[pos[0]]>logits[neg[0]]);good+=int(pred==row['label'])
+        return good,n
+    def throughput():
+        ids=evaluation[:,:32]
+        with torch.inference_mode():
+            cache=model(input_ids=ids,use_cache=True).past_key_values;token=torch.tensor([[42]],device=dev)
+            for _ in range(2):model(input_ids=token,past_key_values=cache,use_cache=True);cache.crop(-1)
+            torch.cuda.synchronize();start=time.perf_counter()
+            for _ in range(8):model(input_ids=token,past_key_values=cache,use_cache=True);cache.crop(-1)
+            torch.cuda.synchronize();return 8/(time.perf_counter()-start)
+    
+    @torch.inference_mode()
+    def main():
+        print('GPU',torch.cuda.get_device_name(),'modelo',name,'calibración train 256 tokens, evaluación test 512 tokens, SST-2 validación 16',flush=True)
+        q4,s4,k=quantize(w,bits=4);q8,s8,_=quantize(w,bits=8);qg,sg=gptq(w,X)
+        variants=[('bf16',None),('int8 reconstruido',QuantLinear(q8,s8,k,8)),('int4 redondeo',QuantLinear(q4,s4,k,4)),('int4 GPTQ capa 0',QuantLinear(qg,sg,k,4))]
+        rows=[]
+        for label,replacement in variants:
+            model.model.layers[0].self_attn.q_proj=original if replacement is None else replacement
+            ppl,count=perplexity();good,n=accuracy();rate=throughput();rec=0. if replacement is None else float(((replacement.dense.float()-w)@X.T).square().mean())
+            row={'variant':label,'ppl':ppl,'tokens':count,'correct':good,'task_n':n,'tokens_per_s':rate,'calibration_mse':rec};rows.append(row)
+            print(label,'ppl',round(ppl,5),'tarea',good,'/',n,'decode tokens/s',round(rate,3),'MSE calibración',round(rec,7),flush=True)
+        model.model.layers[0].self_attn.q_proj=original
+        out=os.environ.get('P10_L07_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l07-'),'evidence.json')
+        with open(out,'w',encoding='utf8') as f:json.dump({'gpu':torch.cuda.get_device_name(),'model':name,'rows':rows},f)
+        print('resultados guardados en',out)
+    if __name__=='__main__':main()
+    
+```
+
+La prueba siguiente extiende la comparación a todas las proyecciones lineales del transformer y a la cabeza de salida. Conserva la tabla de embeddings de entrada en BF16 y cuantiza una copia de la cabeza, que originalmente comparte esos pesos. Captura activaciones del modelo BF16 antes de cuantizar cada proyección; no propaga activaciones de capas ya cuantizadas durante la calibración. Las matrices reconstruidas se usan para prefill y el kernel empaquetado para decode de un token. Mantiene ambos formatos en memoria durante la evaluación, así que el consumo de esta demostración no equivale al de un servidor INT4 optimizado.
+
+La calibración utiliza 256 tokens de WikiText-2 train, la perplejidad 512 de test en ventanas de 128 y la tarea 16 ejemplos de SST-2 validation. Son pruebas pequeñas, no una evaluación exhaustiva. El experimento puede tardar bastante; `P10_L07_CHECKPOINT_DIR` permite guardar por proyección y reanudar solo si coinciden modelo, forma, versión de PyTorch y huella de las activaciones. `P10_L07_FULL_OUT` cambia el archivo de resultados. Con `P10_L07_SKIP_TIMING=1` puedes omitir temporalmente el cronómetro y reanudar después desde los checkpoints para medir. Ejecuta primero la celda de kernel para definir el cuantizador y el producto.
+
+Para comparar velocidad, el código ejecuta seis rondas con los seis órdenes posibles de las tres variantes, mezclados con semilla fija. Entre mediciones traslada la variante inactiva a CPU, fuera del cronómetro; el tiempo de carga de pesos no forma parte de la tasa. Cada medición prepara el mismo prefijo de 32 tokens, calienta dos pasos y cronometra ocho, sincronizando CUDA. Informa las muestras, mediana y rango, y cocientes pareados frente a BF16. Estos intervalos son variabilidad observada en seis rondas, no intervalos de confianza ni medidas de un servidor; si la GPU está compartida, registra también esa condición y evita extrapolar.
+
+En una ejecución de la comparación ampliada, las perplejidades en 508 predicciones fueron 29.2864 para BF16, 58.5306 para INT4 por redondeo y 49.5603 para INT4 GPTQ. En los mismos 16 ejemplos de SST-2 acertaron 11, 15 y 12, respectivamente. GPTQ mejoró la perplejidad respecto al redondeo en esta muestra, mientras que el resultado de la tarea no sigue ese orden; 16 ejemplos no permiten concluir cuál generaliza mejor. Las activaciones de calibración proceden de la ruta BF16, no de una propagación secuencial del modelo ya cuantizado.
+
+En seis rondas con la RTX 3060 compartida con otros trabajos, las medianas de decode fueron 2.654 tokens/s para BF16, 2.378 para redondeo y 2.396 para GPTQ. Los rangos observados fueron 2.594 a 2.862, 2.100 a 2.586 y 2.298 a 2.502, respectivamente. La mediana de los cocientes pareados frente a BF16 fue 0.888 para redondeo y 0.886 para GPTQ; sus rangos fueron 0.777 a 0.978 y 0.848 a 0.964. No hubo aceleración en estas seis rondas. La contención, la salida BF16 y el kernel didáctico impiden atribuir el cociente a una propiedad universal de INT4.
+
+```python run runtime=local title="Cuantización de todas las capas del transformer"
+import os
+os.environ.setdefault('TRITON_DISABLE_LINE_INFO','1')
+import hashlib, itertools, json, math, random, statistics, tempfile, time, torch
+import torch.nn as nn, torch.nn.functional as F
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+torch.manual_seed(71); torch.set_num_threads(1)
+assert torch.cuda.is_available()
+name='HuggingFaceTB/SmolLM2-135M'; revision='93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+tok=AutoTokenizer.from_pretrained(name,revision=revision,local_files_only=True)
+model=AutoModelForCausalLM.from_pretrained(name,revision=revision,local_files_only=True,dtype=torch.bfloat16).eval().cuda()
+train=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='train')
+test=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='test')
+sst=load_dataset('stanfordnlp/sst2',split='validation')
+def text_tokens(data,n):
+    rows=[]; chars=0
+    for item in data:
+        if item['text'].strip():
+            rows.append(item['text']);chars+=len(item['text'])+1
+            if chars>=16384:break
+    return tok('\n'.join(rows),return_tensors='pt',truncation=True,max_length=n).input_ids.cuda()
+cal=text_tokens(train,256); evaluation=text_tokens(test,512)
+assert cal.shape[1]==256 and evaluation.shape[1]==512
+data_hashes={
+    'cal_tokens':hashlib.sha256(cal.cpu().numpy().tobytes()).hexdigest(),
+    'test_tokens':hashlib.sha256(evaluation.cpu().numpy().tobytes()).hexdigest(),
+    'sst16':hashlib.sha256(json.dumps([sst[i] for i in range(16)],ensure_ascii=False,sort_keys=True).encode('utf-8')).hexdigest()
+}
+print('huellas de datos',data_hashes,flush=True)
+modules=[('model.layers.'+path,mod) for path,mod in model.model.layers.named_modules() if isinstance(mod,nn.Linear)]
+modules.append(('lm_head',model.lm_head))
+assert len(modules)==7*model.config.num_hidden_layers+1 and all(mod.bias is None for _,mod in modules)
+print('GPU',torch.cuda.get_device_name(),'proyecciones',len(modules),flush=True)
+captures={name:[] for name,_ in modules}
+def hook(name):
+    def save(module,args): captures[name].append(args[0].detach().reshape(-1,args[0].shape[-1]).float().cpu())
+    return save
+handles=[mod.register_forward_pre_hook(hook(name)) for name,mod in modules]
+with torch.inference_mode():
+    for i in range(0,256,64): model(input_ids=cal[:,i:i+64],use_cache=False)
+for h in handles: h.remove()
+captures={name:torch.cat(xs) for name,xs in captures.items()}
+assert all(x.shape[0]==256 for x in captures.values())
+
+def reconstruct(q,s,k):
+    return (q.reshape(q.shape[0],-1,128).float()*s.float()[...,None]).reshape(q.shape[0],-1)[:,:k]
+class QuantLinear(nn.Module):
+    def __init__(self,q,s,k):
+        super().__init__();self.k=k
+        self.register_buffer('dense',reconstruct(q,s,k).to(torch.bfloat16))
+        self.register_buffer('scales',s);self.register_buffer('packed',pack_int4(q))
+    def forward(self,x):
+        if x.numel()==self.k:
+            return gemv(self.packed,self.scales,x.reshape(-1).contiguous(),self.k).to(x.dtype).reshape(*x.shape[:-1],-1)
+        return F.linear(x,self.dense)
+def set_projection(name,module):
+    parent,_,leaf=name.rpartition('.')
+    setattr(model.get_submodule(parent) if parent else model,leaf,module)
+def evaluate():
+    total=0.;count=0
+    with torch.inference_mode():
+        for i in range(0,512,128):
+            ids=evaluation[:,i:i+128]; logits=model(input_ids=ids,use_cache=False).logits[:,:-1].float(); targets=ids[:,1:]
+            total+=float(F.cross_entropy(logits.reshape(-1,logits.shape[-1]),targets.reshape(-1),reduction='sum'));count+=targets.numel()
+        pos=tok.encode(' positive',add_special_tokens=False);neg=tok.encode(' negative',add_special_tokens=False)
+        assert len(pos)==len(neg)==1
+        good=0
+        for row in sst.select(range(16)):
+            ids=tok('Review: '+row['sentence']+'\nSentiment:',return_tensors='pt',truncation=True,max_length=160).input_ids.cuda()
+            logits=model(input_ids=ids,use_cache=False).logits[0,-1].float()
+            good+=int(int(logits[pos[0]]>logits[neg[0]])==row['label'])
+    return {'ppl':math.exp(total/count),'tokens':count,'correct':good,'task_n':16}
+
+def decode_rate():
+    cache=model(input_ids=evaluation[:,:32],use_cache=True).past_key_values
+    token=torch.tensor([[42]],device='cuda')
+    for _ in range(2): model(input_ids=token,past_key_values=cache,use_cache=True);cache.crop(-1)
+    torch.cuda.synchronize();start=time.perf_counter()
+    for _ in range(8): model(input_ids=token,past_key_values=cache,use_cache=True);cache.crop(-1)
+    torch.cuda.synchronize()
+    return 8/(time.perf_counter()-start)
+
+results={}; built={}; timings=None
+do_timing=os.environ.get('P10_L07_SKIP_TIMING')!='1'
+checkpoint_dir=os.environ.get('P10_L07_CHECKPOINT_DIR')
+protocol='gptq-v1-group128-bf16'
+if checkpoint_dir: os.makedirs(checkpoint_dir,exist_ok=True)
+with torch.inference_mode():
+    results['bf16']=evaluate();print('bf16',results['bf16'],flush=True)
+    for mode in ['redondeo','gptq']:
+        replacements=[]
+        for i,(path,original) in enumerate(modules):
+            w=original.weight.detach()
+            xhash=hashlib.sha256(captures[path].numpy().tobytes()).hexdigest()
+            checkpoint=os.path.join(checkpoint_dir,f'{mode}-{i:03d}.pt') if checkpoint_dir else None
+            if checkpoint and os.path.exists(checkpoint):
+                saved=torch.load(checkpoint,map_location='cpu',weights_only=True)
+                assert saved['path']==path and saved['revision']==revision and saved['shape']==list(w.shape) and saved['xhash']==xhash and saved['torch']==str(torch.__version__) and saved['protocol']==protocol
+                q,s,k=saved['q'].cuda(),saved['s'].cuda(),saved['k']
+            else:
+                w=w.float();X=captures[path].cuda()
+                if mode=='redondeo': q,s,k=quantize(w,bits=4)
+                else: q,s=gptq(w,X);k=w.shape[1]
+                if checkpoint:
+                    tmp=checkpoint+'.tmp'
+                    torch.save({'path':path,'revision':revision,'shape':list(w.shape),'xhash':xhash,'torch':str(torch.__version__),'protocol':protocol,'q':q.cpu(),'s':s.cpu(),'k':k},tmp)
+                    os.replace(tmp,checkpoint)
+            replacement=QuantLinear(q,s,k);set_projection(path,replacement)
+            if do_timing: replacements.append((path,replacement))
+            if i%20==0: print(mode,i,'/',len(modules),path,flush=True)
+        results[mode]=evaluate();print(mode,results[mode],flush=True)
+        print('pico CUDA asignado bytes',torch.cuda.max_memory_allocated(),flush=True)
+        for path,original in modules:set_projection(path,original)
+        if do_timing: built[mode]=[(path,replacement.cpu()) for path,replacement in replacements]
+        torch.cuda.empty_cache()
+    if do_timing:
+        names=['bf16','redondeo','gptq']
+        orders=list(itertools.permutations(names));random.Random(71).shuffle(orders)
+        samples={name:[] for name in names};paired=[];active='bf16'
+        for order in orders:
+            row={}
+            for mode in order:
+                if active!='bf16':
+                    for path,original in modules:set_projection(path,original)
+                    for _,module in built[active]:module.cpu()
+                if mode!='bf16':
+                    for path,module in built[mode]:set_projection(path,module.cuda())
+                active=mode
+                row[mode]=decode_rate();samples[mode].append(row[mode])
+            paired.append(row);print('orden',order,'tokens/s',row,flush=True)
+        timings={name:{'samples':values,'median':statistics.median(values),'min':min(values),'max':max(values)} for name,values in samples.items()}
+        for mode in ('redondeo','gptq'):
+            ratios=[row[mode]/row['bf16'] for row in paired]
+            timings[mode]['paired_ratio']={'samples':ratios,'median':statistics.median(ratios),'min':min(ratios),'max':max(ratios)}
+        print('resumen tiempos pareados',timings,flush=True)
+out=os.environ.get('P10_L07_FULL_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l07-full-'),'evidence.json')
+with open(out,'w',encoding='utf-8') as f:
+    json.dump({'model':name,'revision':revision,'gpu':torch.cuda.get_device_name(),'calibration':'256 WikiText-2 train','data_hashes':data_hashes,'projections':len(modules),'results':results,'timings':timings},f,indent=2)
+print('resultados guardados en',out,flush=True)
+```
+
+## Ejercicios
+
+<NumericExercise id="bits" question="¿Cuántos bits por peso usa idealmente INT4 con grupos de 128 y una escala y un cero FP16 por grupo?" answer={4.25} atol={0.001} solution="4+(16+16)/128=4.25 bits por peso, sin padding ni metadatos." />
+
+<CodeExercise id="pack" prompt="Implementa pack_int4(q) y unpack_int4(p). q es un array NumPy int8 de longitud par con valores entre −8 y 7. Suma 8 para formar códigos de 0 a 15; guarda el primer código en el nibble bajo y el segundo en el alto. unpack devuelve int8 y recupera exactamente q. Rechaza longitud impar o valores fuera de rango." starter={`import numpy as np
+def pack_int4(q):
+    ...
+def unpack_int4(p):
+    ...`} tests={`import numpy as np
+def test_extremos():
+    q=np.array([-8,7,-1,0,3,-4],dtype=np.int8)
+    p=pack_int4(q);assert p.dtype==np.uint8 and np.array_equal(unpack_int4(p),q)
+    assert int(p[0])==240
+def test_rechazos():
+    for q in (np.array([1],dtype=np.int8),np.array([8,0],dtype=np.int8)):
+        try: pack_int4(q)
+        except ValueError: pass
+        else: assert False`} solution={`import numpy as np
+def pack_int4(q):
+    q=np.asarray(q)
+    if q.ndim!=1 or len(q)%2 or np.any(q < -8) or np.any(q > 7): raise ValueError('entrada inválida')
+    code=(q.astype(np.int16)+8).astype(np.uint8)
+    return code[0::2] | (code[1::2] << 4)
+def unpack_int4(p):
+    p=np.asarray(p,dtype=np.uint8)
+    low=(p & 15).astype(np.int16)-8;high=((p >> 4) & 15).astype(np.int16)-8
+    return np.stack((low,high),axis=-1).reshape(-1).astype(np.int8)`} />
+
+<ProofExercise id="correccion" statement="Deriva la corrección de mínimos cuadrados al fijar el error de la columna i." steps={[
+ {prompt:"¿Qué condición impone el multiplicador de Lagrange a 2Hδ+λeᵢ?",options:["Debe ser cero.","Debe ser igual a H.","Debe ser una distribución de probabilidad."],answer:0,optionNotes:["Es la condición de estacionariedad.","El gradiente se anula con el término de restricción.","Aquí se optimiza una forma cuadrática."]},
+ {prompt:"Imponiendo δᵢ=e, ¿qué forma tiene δ?",options:["e H⁻¹eᵢ/(H⁻¹)ᵢᵢ", "e H eᵢ", "e eᵢ siempre"],answer:0,optionNotes:["La restricción fija el factor de la columna de H inversa.","La solución usa la inversa para resolver el sistema.","Solo sería general si no hubiera correlación relevante."]}
+]} conclusion="La compensación sigue la correlación de activaciones representada por H; la amortiguación ayuda a invertir una matriz mal condicionada." />
+
+<Quiz id="prefill" question="¿Por qué reducir bytes de pesos puede ayudar más a decode de lote pequeño que a prefill?" options={["En decode los pesos se reutilizan menos por lectura; prefill puede desplazar el límite hacia cómputo.","Porque el prefill no usa pesos.","Porque todos los kernels int4 son siempre más rápidos en cualquier forma."]} answer={0} optionNotes={["Correcto: el resultado real depende del kernel y del dispositivo.","Ambas fases usan los pesos.","Desempaquetado y formas pueden anular el ahorro."]} explanation="El roofline es un modelo de límites; comprueba tiempos y calidad con la misma carga." />
+
+<KeyIdea>Menos bits no bastan: hay que preservar un formato exacto, verificar el kernel y medir calidad y velocidad sobre la misma carga. GPTQ usa activaciones para decidir dónde compensa el error.</KeyIdea>

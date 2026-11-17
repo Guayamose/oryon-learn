@@ -122,6 +122,7 @@ export default function BmaVsSelection() {
       }
       readouts={
         <>
+          <Readout label="Semilla del conjunto" value={String(seed)} />
           <Readout label="Modelo de mayor evidencia" value={`grado ${DEGREES[an.best]}: ${pct(maxW, 0)}`} color={C_BEST} emphasis />
           <Readout label="Log densidad predictiva (prueba): mejor" value={num(an.lpd.best, 3)} color={C_BEST} />
           <Readout label="Log densidad predictiva: BMA" value={num(an.lpd.bma, 3)} color={C_BMA} emphasis />
@@ -131,17 +132,17 @@ export default function BmaVsSelection() {
             <RichText
               text={
                 outside && maxW > 0.9
-                  ? `La función verdadera no está en ningún grado y el BMA ya apuesta el ${pct(maxW, 0)} a uno solo: la banda se estrecha alrededor de un modelo equivocado y la cobertura cae por debajo del 95 %. Más datos no lo arreglan.`
+                  ? `La función verdadera no está en ningún grado y el BMA ya asigna el ${pct(maxW, 0)} a uno solo. La cobertura medida para esta muestra es ${pct(an.cover.bma, 0)}; concentrarse en un modelo no demuestra que sea correcto.`
                   : maxW < 0.6
                     ? `La evidencia está repartida (el mejor tiene el ${pct(maxW, 0)}): elegir uno tira la incertidumbre entre modelos, el promedio la conserva.`
-                    : 'La evidencia ya favorece con claridad a un modelo: promediar y elegir dan casi lo mismo.'
+                    : 'La evidencia favorece a un modelo, pero los demás aún pueden afectar a la predictiva promediada.'
               }
             />
           </Callout>
           {rep && rep.key === key ? (
             <Callout tone="good">
               <RichText
-                text={`Media de 100 conjuntos con estos ajustes: log densidad predictiva mejor ${num(rep.best, 3)}, BMA ${num(rep.bma, 3)}, stacking ${num(rep.stack, 3)}. El BMA supera al mejor en el ${pct(rep.winBma, 0)} de los conjuntos; la cobertura media es ${pct(rep.coverBest, 0)} (mejor) y ${pct(rep.coverBma, 0)} (BMA); el modelo dominante pesa de media ${pct(rep.maxW, 0)}.`}
+                text={`Media de 100 conjuntos con estos ajustes y 150 observaciones de prueba por conjunto: log densidad predictiva mejor ${num(rep.best, 3)}, BMA ${num(rep.bma, 3)}, stacking ${num(rep.stack, 3)}. El BMA supera al mejor en el ${pct(rep.winBma, 0)} de los conjuntos; la cobertura media es ${pct(rep.coverBest, 0)} (mejor) y ${pct(rep.coverBma, 0)} (BMA); el modelo dominante pesa de media ${pct(rep.maxW, 0)}.`}
               />
             </Callout>
           ) : (

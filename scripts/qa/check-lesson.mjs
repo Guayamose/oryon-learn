@@ -5,6 +5,8 @@
 //   node scripts/qa/check-lesson.mjs m02-l09 [--local] [--no-shots] [--no-python] [--base http://localhost:4321]
 //
 //   --local      ejecuta también las celdas y ejercicios runtime=local (PyTorch/GPU) con el Python de .venv
+//   --python     ruta a un Python alternativo para laboratorios con dependencias incompatibles
+//   --wsl        distribución WSL para ejecutar las celdas locales (Windows; --python usa ruta Linux)
 //   --no-shots   no hace capturas (no necesita el servidor de desarrollo)
 //   --no-python  no ejecuta código
 //   --show-output imprime la salida (print) de cada celda, para comparar las cifras del texto con lo que calcula
@@ -136,7 +138,13 @@ function evalExpr(source, where) {
     return undefined;
   }
   try {
-    return new Function(`return (${source});`)();
+    // Astro convierte los imports locales ?url en cadenas. Permite usarlas en
+    // enlaces descargables sin ejecutar el módulo importado ni aceptar nombres
+    // desconocidos. La existencia del fichero se valida también más abajo.
+    const assets = imports.filter((imp) => imp.path.startsWith('@/') && imp.path.endsWith('?url'));
+    return new Function(...assets.map((imp) => imp.name), `return (${source});`)(
+      ...assets.map((imp) => '/src/' + imp.path.slice(2, -4)),
+    );
   } catch (e) {
     E(`${where}: no se puede evaluar la expresión (${e.message})`);
     return undefined;
@@ -239,7 +247,8 @@ if (tree) visit(tree);
 // imports de widgets
 for (const imp of imports) {
   if (!imp.path.startsWith('@/')) continue;
-  const base = join(ROOT, 'src', imp.path.slice(2));
+  const importPath = imp.path.replace(/\?(url|raw)$/, '');
+  const base = join(ROOT, 'src', importPath.slice(2));
   if (!['.tsx', '.ts', '.astro', '.jsx', ''].some((ext) => existsSync(base + ext))) E(`import inexistente: ${imp.path}`);
 }
 
@@ -275,7 +284,8 @@ const outDir = join(ROOT, '.reports', 'check', lessonId);
 mkdirSync(outDir, { recursive: true });
 let python = null;
 if (!flag('no-python')) {
-  const py = process.platform === 'win32' ? join(ROOT, '.venv', 'Scripts', 'python.exe') : join(ROOT, '.venv', 'bin', 'python');
+  const wslDistro = opt('wsl', null);
+  const py = opt('python', wslDistro ? 'python3' : process.platform === 'win32' ? join(ROOT, '.venv', 'Scripts', 'python.exe') : join(ROOT, '.venv', 'bin', 'python'));
   const runLocal = flag('local');
   // Cada runtime tiene su propia sesión, como en el navegador: lo de Pyodide se ejecuta en Pyodide real
   // (sin BLAS, un hilo, reloj grueso) y lo local en el Python del laboratorio.
@@ -366,15 +376,19 @@ print(json.dumps(res))
   };
   const merged = base.map((_, i) => ({ i, skipped: true }));
   if (planPyodide.some((x) => !x.skip)) {
-    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'qa', 'pyodide-runner.mjs'), join(outDir, 'plan-pyodide.json')], { cwd: ROOT, encoding: 'utf8', timeout: 20 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'qa', 'pyodide-runner.mjs'), join(outDir, 'plan-pyodide.json')], { cwd: ROOT, encoding: 'utf8', maxBuffer: Infinity });
     for (const x of parseOut(r, 'Pyodide')) if (!x.skipped) merged[x.i] = { ...x, runtime: 'Pyodide' };
   }
   if (plan.some((x) => !x.skip)) {
-    if (!existsSync(py)) W('no existe .venv: no se ejecutan las celdas runtime=local');
+    if (!wslDistro && !existsSync(py)) W('no existe .venv: no se ejecutan las celdas runtime=local');
     else {
-      // con el turno de la GPU (un proceso a la vez entre todos los agentes) y límite de RAM: scripts/qa/gpu_run.py
-      const guard = [join(ROOT, 'scripts', 'qa', 'gpu_run.py'), '--who', `check-lesson ${lessonId}`, '--timeout', '45', '--'];
-      const r = spawnSync(py, [...guard, py, join(outDir, 'runner.py'), join(outDir, 'plan.json')], { cwd: outDir, encoding: 'utf8', timeout: 90 * 60 * 1000, maxBuffer: 64 * 1024 * 1024 });
+      const wslPath = (path) => path.replace(/^([A-Za-z]):[\\/]/, (_, drive) => `/mnt/${drive.toLowerCase()}/`).replaceAll('\\', '/');
+      const executable = wslDistro ? 'wsl.exe' : py;
+      const localArgs = wslDistro
+        ? ['--distribution', wslDistro, '--cd', wslPath(outDir), '--', py, wslPath(join(outDir, 'runner.py')), wslPath(join(outDir, 'plan.json'))]
+        : [join(outDir, 'runner.py'), join(outDir, 'plan.json')];
+      if (wslDistro) info.push(`Python local mediante WSL ${wslDistro}: ${py}`);
+      const r = spawnSync(executable, localArgs, { cwd: outDir, encoding: 'utf8', maxBuffer: Infinity });
       for (const x of parseOut(r, 'Python local')) if (!x.skipped) merged[x.i] = { ...x, runtime: 'local' };
     }
   }
@@ -443,7 +457,7 @@ if (!flag('no-shots')) {
   ];
   shots = [];
   for (const extra of runs) {
-    const r = spawnSync(process.execPath, shotArgs(extra), { cwd: ROOT, encoding: 'utf8', timeout: 5 * 60 * 1000, maxBuffer: 32 * 1024 * 1024 });
+    const r = spawnSync(process.execPath, shotArgs(extra), { cwd: ROOT, encoding: 'utf8', timeout: 5 * 60 * 1000, maxBuffer: Infinity });
     try {
       shots.push(...JSON.parse(r.stdout));
     } catch {

@@ -1,0 +1,439 @@
+---
+lesson: m18-l17
+status: completa
+---
+
+import Router from '@/widgets/m18/l17/Router';
+import Budget from '@/widgets/m18/l17/Budget';
+import Collapse from '@/widgets/m18/l17/Collapse';
+import Specialization from '@/widgets/m18/l17/Specialization';
+
+## Muchos parámetros, pocos expertos por token
+
+Una capa <Concept id="m18.mixture-of-experts-layer">mixture of experts</Concept> sustituye una FFN por varias funciones expertas y un router. El router calcula puntuaciones para cada token; solo un subconjunto de expertos procesa ese token y sus salidas se combinan. Así pueden almacenarse muchos parámetros sin ejecutar todos en cada posición. No desaparece el coste de mantener los pesos ni el de mover tokens a los dispositivos que alojan expertos. Las mezclas clásicas preceden a las variantes dispersas a gran escala; [Shazeer et al.](https://arxiv.org/abs/1701.06538) estudian una capa condicional de este tipo.
+
+Si $\vb x_t\in\R^d$, el router lineal da $\vb a_t=\mat W_r\vb x_t$ y $p_{ti}=\softmax(\vb a_t)_i$. El <Concept id="m18.top-k-routing">enrutamiento top-k</Concept> selecciona $k$ índices con mayor puntuación. Una convención común renormaliza las probabilidades seleccionadas y calcula $\sum_{i\in\operatorname{topk}(t)}g_{ti}E_i(\vb x_t)$. Si $k=1$, esa renormalización produce peso uno: la pérdida principal no obtiene gradiente por la magnitud de ese único peso dentro de una región con selección fija. Otras implementaciones conservan la probabilidad sin renormalizar; debes comprobar la convención antes de razonar sobre gradientes.
+
+La selección discreta no tiene derivada ordinaria al cambiar el orden de los expertos. Lejos de empates, autograd trata el conjunto elegido como fijo y deriva los pesos seleccionados; si se renormalizan solo entre elegidos, los logits no elegidos no influyen en esos pesos. Con softmax completo sin esa renormalización, sus denominadores sí pueden proporcionar gradiente a logits no seleccionados. Ambas afirmaciones dependen de la fórmula concreta, no solo del nombre «top-k».
+
+Por ejemplo, con probabilidades completas $[0.5,0.3,0.2]$ y $k=2$, renormalizar las dos seleccionadas produce $[0.625,0.375]$. Si después se descarta la primera por capacidad y no se renormaliza de nuevo, la segunda contribuye con peso 0.375, no con uno. El bloque residual se suma fuera de esa combinación. En una variante que sí renormalice después del descarte, la escala cambia y también cambia el comportamiento cuando todas las rutas se pierden; hay que definir explícitamente ese caso.
+
+El despacho práctico agrupa las asignaciones por experto para procesar lotes, y después reúne sus salidas en las posiciones originales. Ordenar y agrupar cuesta trabajo adicional, y los lotes de expertos desiguales pueden desaprovechar la GPU incluso cuando el número medio de rutas parece pequeño. Una implementación educativa que procesa cada token con un bucle de Python no permite medir ese coste de forma representativa. El control NumPy usa operaciones vectorizadas para asignar y acumular; el bucle de referencia que añade después solo verifica el resultado.
+
+<Figure title="El router reparte tokens" interactive caption="Las puntuaciones de la frase son deterministas. El despacho visita los tokens en orden y descarta una asignación cuando su experto está lleno; una ruta restante puede seguir activa.">
+  <Router client:visible />
+</Figure>
+
+## Capacidad y descarte
+
+Para $T$ tokens, $E$ expertos enrutados, $k$ asignaciones por token y factor $c$, una convención de <Concept id="m18.expert-capacity">capacidad por experto</Concept> es $C=\lceil cTk/E\rceil$. El promedio no garantiza que cada experto reciba como máximo $C$: un router concentrado puede desbordar unos expertos y dejar otros vacíos. También existen convenciones que definen el factor respecto a $T/E$ o imponen un mínimo; anota cuál usa tu implementación.
+
+En esta lección se calcula primero el top-k y sus pesos, se aceptan las primeras $C$ asignaciones de cada experto en orden de token y se anulan las restantes sin renormalizar las supervivientes. Si todas las rutas de un token se descartan, la salida MoE es cero; la conexión residual del bloque puede conservar su entrada. Cambiar el orden, la política de descarte o renormalizar después modifica el resultado. Durante inferencia también puede elegirse capacidad suficiente para no descartar, con otro coste de memoria.
+
+En el ejemplo de 12 tokens, ocho expertos, top-2 y $c=1$, la capacidad es $\lceil 12\cdot2/8\rceil=3$ por experto. Hay 24 ranuras en total, pero pueden producirse descartes si algunas quedan vacías mientras otras reciben más de tres peticiones. Una mayor capacidad reduce la probabilidad de ese efecto para un reparto dado, pero puede aumentar padding y trabajo desperdiciado. La tasa de asignaciones descartadas y la tasa de tokens que pierden todas sus rutas son métricas distintas: con top-2, perder una ruta no implica necesariamente perder la otra.
+
+## La pérdida de equilibrio
+
+La <Concept id="m18.load-balancing-loss">pérdida auxiliar de Switch</Concept> para top-1 usa $f_i$ como fracción de elecciones duras del experto $i$ y $P_i$ como media de sus probabilidades completas:
+
+$$
+L_{\mathrm{bal}}=\alpha E\sum_{i=1}^{E} f_iP_i.
+$$
+
+La expresión y sus convenciones están en [Switch Transformer](https://arxiv.org/html/2101.03961). Si supones $f=P$, Cauchy-Schwarz da $E\sum_iP_i^2\ge1$, con igualdad cuando $P_i=1/E$. Esa demostración necesita la hipótesis $f=P$; no demuestra que todo reparto duro o toda variante top-k minimice siempre el mismo objetivo. En el cálculo habitual se trata $f$ como constante sin gradiente y se deriva a través de $P$. Si usas solo asignaciones duras en ambos factores, el objetivo no proporciona ese gradiente al router.
+
+Para un lote de $T$ tokens y $\alpha=1$, manteniendo $f$ fijo, la derivada respecto a un logit es $E p_{tj}(f_j-\sum_i f_i p_{ti})/T$. El término compara la carga del experto con la carga media ponderada por las probabilidades del token. La celda siguiente contrasta esa derivada con diferencias centrales y comprueba despacho y capacidad; el bucle de referencia recorre asignaciones solo para contrastar la versión vectorizada.
+
+La pérdida auxiliar agrega una señal de reparto al objetivo principal, pero su coeficiente debe elegirse con cuidado. Una señal demasiado débil puede no corregir una concentración persistente; una señal demasiado fuerte puede favorecer un reparto uniforme aunque perjudique la tarea. El experimento de regresión fija un coeficiente para poder inspeccionar sus efectos, no para recomendarlo a otros modelos. Observa también las cargas por experto y los descartes: una media de probabilidades casi uniforme puede coexistir con decisiones duras concentradas.
+
+```python run title="Top-k, despacho y gradiente de equilibrio"
+import numpy as np
+
+def softmax(x):
+    e=np.exp(x-x.max(axis=-1,keepdims=True))
+    return e/e.sum(axis=-1,keepdims=True)
+
+def route(logits,k,capacity):
+    T,E=logits.shape
+    if not 1<=k<=E or capacity<0: raise ValueError('k o capacidad inválidos')
+    p=softmax(logits)
+    chosen=np.argsort(-logits,axis=1,kind='stable')[:,:k]
+    weights=np.take_along_axis(p,chosen,axis=1)
+    weights/=weights.sum(axis=1,keepdims=True)
+    token=np.repeat(np.arange(T),k); expert=chosen.reshape(-1)
+    order=np.argsort(expert,kind='stable'); sorted_expert=expert[order]
+    positions=np.arange(len(order))
+    start=np.maximum.accumulate(np.where(np.r_[True,sorted_expert[1:]!=sorted_expert[:-1]],positions,0))
+    accepted=np.empty(len(order),dtype=bool); accepted[order]=(positions-start)<capacity
+    return token,expert,weights.reshape(-1)*accepted,accepted
+
+def dispatch(x,W,token,expert,weight):
+    # W[e] actúa sobre la derecha; cada asignación se procesa en paralelo.
+    part=np.einsum('bi,bij->bj',x[token],W[expert])*weight[:,None]
+    out=np.zeros((len(x),W.shape[2])); np.add.at(out,token,part)
+    return out
+
+rng=np.random.default_rng(17)
+logits=rng.normal(size=(12,8)); x=rng.normal(size=(12,4)); W=rng.normal(size=(8,4,4))
+token,expert,weight,accepted=route(logits,2,3)
+load=np.bincount(expert[accepted],minlength=8)
+assert (load<=3).all() and np.isfinite(dispatch(x,W,token,expert,weight)).all()
+reference=np.zeros((len(x),W.shape[2]))
+for t,e,g in zip(token,expert,weight):
+    reference[t]+=g*(x[t] @ W[e])
+assert np.allclose(dispatch(x,W,token,expert,weight),reference)
+print('carga por experto:',load,'asignaciones descartadas:',np.sum(~accepted))
+_,_,full_weights,full=route(logits,2,12)
+assert full.all() and np.allclose(full_weights.reshape(12,2).sum(axis=1),1)
+_,_,empty,accepted_empty=route(logits,2,0)
+assert not accepted_empty.any() and np.all(empty==0)
+
+p=softmax(logits); f=np.bincount(logits.argmax(axis=1),minlength=8)/len(logits)
+def auxiliary(a): return 8*np.dot(f,softmax(a).mean(axis=0))
+analytic=8/len(logits)*p*(f[None,:]-(p*f).sum(axis=1,keepdims=True))
+h=1e-6; errors=[]
+for i,j in ((0,0),(1,4),(8,7)):
+    plus=logits.copy();minus=logits.copy();plus[i,j]+=h;minus[i,j]-=h
+    errors.append(abs((auxiliary(plus)-auxiliary(minus))/(2*h)-analytic[i,j]))
+print('pérdida auxiliar:',auxiliary(logits),'máximo error de gradiente:',max(errors))
+assert max(errors)<1e-8
+```
+
+## Colapso en una regresión controlada
+
+La figura presenta ocho entrenamientos reales de una regresión sintética, calculados por la siguiente celda. Hay 200 puntos entre -2 y 2 y el objetivo es $2x$ en la mitad negativa y $-x$ en la positiva. Dos expertos lineales reciben top-1 con capacidad 100 cada uno; el primer experto comienza favorecido. Para que la pérdida principal pueda actualizar el router, la salida usa la probabilidad completa del experto elegido sin renormalizarla a uno. Las asignaciones que exceden capacidad se anulan en orden de entrada. Este orden correlacionado con $x$ afecta al ensayo y no representa un despacho de producción.
+
+La pérdida auxiliar usa $\alpha=0.5$, la z-loss usa $\beta=0.01$ y la alternativa de sesgos actualiza a ritmo 0.02 después de cada paso. En una ejecución sin ninguno de los tres mecanismos, al paso 500 el experto 0 seguía recibiendo todas las elecciones y se descartaba el 50 % de los tokens. Con equilibrio auxiliar solamente, la carga del experto 0 fue 52.5 % y los descartes 2.5 %. Con solo z-loss la carga permaneció concentrada: bajar z-loss no equivale a equilibrar. Son resultados del ejemplo y un conjunto fijo, no garantías de convergencia ni una evaluación de lenguaje.
+
+Con equilibrio auxiliar solamente, las pendientes finales de los expertos son aproximadamente 1.88 y -0.84. El router elige el primero para $x$ negativo y el segundo para valores suficientemente positivos en este conjunto; las pendientes de los objetivos son 2 y -1. Es una señal de reparto por regiones, no una igualdad exacta entre experto y objetivo: la salida también está multiplicada por la probabilidad del router y algunos puntos se descartan. La figura muestra las pendientes finales aunque desplaces el control a un paso anterior.
+
+<Figure title="Colapso y señales de equilibrio" interactive caption="Activa mecanismos y examina los recorridos registrados cada diez pasos. La pérdida mostrada es solo error de regresión; entropía y descartes se calculan con decisiones duras antes y después de capacidad, respectivamente.">
+  <Collapse client:visible />
+</Figure>
+
+La celda comprueba el gradiente de la pérdida principal con selección fija mediante diferencias centrales y reproduce las ocho combinaciones. La pérdida de equilibrio deriva solo por las probabilidades; el sesgo de selección se actualiza fuera del gradiente. Los valores se guardan en `router-training.json` en el entorno de ejecución.
+
+```python run title="Entrenar un router con capacidad"
+import json
+from pathlib import Path
+import numpy as np
+
+def train(aux,z_loss,balance,steps=500):
+    n=200; E=2; x=np.linspace(-2,2,n)
+    y=np.where(x<0,2*x,-x)
+    slope=np.array([.1,-.1]); intercept=np.zeros(E)
+    rw=np.array([0.,0.]); rb=np.array([2.,0.]); selection_bias=np.zeros(E)
+    lr=.04; alpha=.5 if aux else 0.; beta=.01 if z_loss else 0.
+    records=[]
+    for step in range(steps+1):
+        logits=x[:,None]*rw+rb
+        shifted=logits-logits.max(axis=1,keepdims=True)
+        ex=np.exp(shifted); p=ex/ex.sum(axis=1,keepdims=True)
+        selected=np.argmax(logits+selection_bias,axis=1)
+        f=np.bincount(selected,minlength=E)/n
+        allowed=np.zeros(n,dtype=bool); capacity=int(np.ceil(n/E))
+        for e in range(E):
+            positions=np.flatnonzero(selected==e)
+            allowed[positions[:capacity]]=True
+        ps=p[np.arange(n),selected]
+        predictions=x[:,None]*slope+intercept
+        v=predictions[np.arange(n),selected]
+        out=allowed*ps*v
+        residual=out-y; mse=np.mean(residual**2)
+        lse=np.log(ex.sum(axis=1))+logits.max(axis=1)
+        z=np.mean(lse**2)
+        if step%10==0 or step==steps:
+            entropy=-np.sum(np.where(f>0,f*np.log(np.maximum(f,1e-30)),0))
+            records.append({'step':step,'loss':float(mse),'load0':float(f[0]),
+                            'entropy':float(entropy),'drop':float(1-allowed.mean()),'z':float(z)})
+        if step==steps: break
+        one=np.eye(E)[selected]
+        common=2*residual*allowed/n
+        grad_slope=np.sum((common*ps*x)[:,None]*one,axis=0)
+        grad_intercept=np.sum((common*ps)[:,None]*one,axis=0)
+        grad_logits=(common*v*ps)[:,None]*(one-p)
+        grad_logits+=alpha*E/n*p*(f[None,:]-(p*f).sum(axis=1,keepdims=True))
+        grad_logits+=beta*(2/n)*lse[:,None]*p
+        slope-=lr*grad_slope;intercept-=lr*grad_intercept
+        rw-=lr*(grad_logits*x[:,None]).sum(axis=0); rb-=lr*grad_logits.sum(axis=0)
+        if balance: selection_bias+=.02*np.sign(1/E-f)
+    assert np.isfinite(slope).all() and np.isfinite(intercept).all()
+    return {'aux':aux,'z_loss':z_loss,'balance':balance,'records':records,
+            'slopes':slope.tolist(),'intercepts':intercept.tolist(),
+            'router_w':rw.tolist(),'router_b':rb.tolist(),'selection_bias':selection_bias.tolist()}
+
+# Comprueba la derivada del peso top-1 sin renormalizar, con selección fija.
+rng=np.random.default_rng(7)
+a=rng.normal(size=(5,2)); p=np.exp(a-a.max(axis=1,keepdims=True));p/=p.sum(axis=1,keepdims=True)
+chosen=np.argmax(a,axis=1); one=np.eye(2)[chosen]
+v=rng.normal(size=5); target=rng.normal(size=5); accepted=np.array([1,1,0,1,1])
+def objective(logits):
+    e=np.exp(logits-logits.max(axis=1,keepdims=True));probs=e/e.sum(axis=1,keepdims=True)
+    out=accepted*probs[np.arange(5),chosen]*v
+    return np.mean((out-target)**2)
+selected_p=p[np.arange(5),chosen];residual=accepted*selected_p*v-target
+analytic=(2*residual*accepted*v*selected_p/5)[:,None]*(one-p)
+errors=[]
+for i in range(5):
+    for j in range(2):
+        plus=a.copy();minus=a.copy();plus[i,j]+=1e-6;minus[i,j]-=1e-6
+        errors.append(abs((objective(plus)-objective(minus))/2e-6-analytic[i,j]))
+print('error máximo gradiente top-1 con selección fija:',max(errors))
+assert max(errors)<1e-8
+
+results=[train(a,z,b) for a in (False,True) for z in (False,True) for b in (False,True)]
+Path('router-training.json').write_text(json.dumps(results,separators=(',',':')),encoding='utf8')
+for row in results:
+    print(row['aux'],row['z_loss'],row['balance'],row['records'][0],row['records'][-1])
+
+```
+
+## Parámetros y cómputo
+
+Un experto SwiGLU sin sesgos con anchura $d$ y dimensión intermedia $h$ tiene $3dh$ pesos. Con $E$ expertos enrutados, $s$ compartidos que se ejecutan siempre y router lineal sin sesgo, esta capa tiene $(E+s)3dh+dE$ parámetros totales. Si cada token llega a $k$ expertos más los $s$ compartidos, los pesos activos son $(k+s)3dh+dE$. Aproximar el forward por dos FLOPs por peso activo omite funciones de activación, softmax, selección, descartes y comunicación.
+
+<Figure title="Parámetros totales y activos" interactive caption="El ejemplo cuenta 64 expertos enrutados, 2 compartidos y top-6, con d = 2048 y h = 1408. Los perfiles usan dimensiones publicadas de una capa MoE; la fórmula simplifica otros detalles. Los GB suponen solo pesos BF16, sin estados ni activaciones.">
+  <Budget client:visible />
+</Figure>
+
+Para esos valores cada experto tiene 8650752 pesos; los 66 expertos y el router suman 571080704, mientras que ocho expertos activos y el router suman 69337088 pesos por token. No confundas esa cifra con la memoria total que debe alojar todos los expertos. [DeepSeekMoE](https://arxiv.org/abs/2401.06066) explora expertos más finos y compartidos; [Mixtral](https://arxiv.org/abs/2401.04088) y [OLMoE](https://arxiv.org/abs/2409.02060) ilustran otras configuraciones. Sus recuentos de modelo completo incluyen más que esta sola capa.
+
+Los perfiles de la figura toman las dimensiones de las configuraciones publicadas de [Mixtral 8x7B](https://huggingface.co/mistralai/Mixtral-8x7B-v0.1/blob/main/config.json), [DeepSeek-V3](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/main/config.json) y [OLMoE 1B-7B](https://huggingface.co/allenai/OLMoE-1B-7B-0924/blob/main/config.json). Por ejemplo, Mixtral usa ocho expertos y top-2; V3 declara 256 enrutados, top-8 y uno compartido; OLMoE declara 64 y top-8. La calculadora aplica a todos la misma fórmula de tres matrices y router lineal sin sesgo: es una comparación de una capa bajo esa convención, no el número completo de parámetros de cada modelo. En particular, las puntuaciones y restricciones de selección de V3 y OLMoE difieren del router softmax simplificado de esta lección.
+
+En el ejemplo, dos bytes por peso dan aproximadamente 1.142 GB decimales para alojar los pesos de la capa completa. Multiplicar únicamente los pesos activos por dos subestimaría esa capacidad si los demás expertos también deben residir en el dispositivo. Durante entrenamiento se añaden gradientes, estados del optimizador, activaciones y buffers de despacho; sus tipos y política de fragmentación dependen de la implementación. Los FLOPs activos son una cuenta de productos ideal: las operaciones elementales y el router tienen costes, y un descarte reduce el número de expertos realmente ejecutados para ese token.
+
+La comparación con una FFN densa debe declarar qué presupuesto iguala. Si se iguala la suma de anchuras intermedias de los expertos activos, la cuenta dominante de matrices por token puede ser comparable antes de descartes. Eso no iguala parámetros totales, tráfico, latencia ni comunicación. Con expertos repartidos entre dispositivos, las representaciones deben enviarse a los expertos y las salidas volver al orden original. Un reparto desequilibrado puede hacer que el dispositivo más cargado determine el tiempo del paso, incluso si el número global de operaciones es razonable. El paralelismo de expertos se estudia con más detalle en el módulo de escala.
+
+## Estabilidad y alternativas
+
+La <Concept id="m18.router-z-loss">z-loss del router</Concept> de [ST-MoE](https://arxiv.org/html/2202.08906) promedia $\left(\log\sum_i e^{a_{ti}}\right)^2$ sobre tokens. Controla el logsumexp, no acota por separado cada logit ni sustituye la pérdida de equilibrio. Calcular la normalización del router en FP32 puede reducir errores numéricos, pero no garantiza estabilidad de todo el entrenamiento.
+
+La distinción se aprecia con un desplazamiento común: sumar la misma constante a todos los logits conserva softmax y el orden top-k, pero cambia su logsumexp y, por tanto, la z-loss. A la inversa, un logsumexp cercano a cero no garantiza por sí solo que las diferencias entre logits estén acotadas. Para diagnosticar un pico de pérdida compara el máximo y la distribución de logits, la z-loss, la fracción de valores no finitos y la carga. Si el síntoma principal es que algunos expertos nunca reciben tokens, empieza por distribución y equilibrio; si faltan ranuras, examina capacidad y política de descarte.
+
+Los <Concept id="m18.fine-grained-shared-experts">expertos finos y compartidos</Concept> reparten trabajo entre rutas especializadas y una ruta común. El <Concept id="m18.auxiliary-loss-free-balancing">equilibrio sin pérdida auxiliar</Concept> puede ajustar sesgos por experto según la carga: se suma un sesgo para seleccionar y se actualiza entre pasos, sin confundir esa señal con la probabilidad que pondera la salida. [Wang et al.](https://arxiv.org/abs/2408.15664) estudian esta estrategia. En expert choice, los expertos eligen tokens en lugar de que cada token elija un número fijo de expertos; las garantías de carga y cobertura cambian.
+
+En una división de grano fino se reduce la anchura individual y se activan más expertos, de forma que el trabajo activo pueda permanecer parecido mientras aumenta la cantidad de combinaciones posibles. No es una equivalencia matemática entre las funciones: seleccionar varias FFN pequeñas y sumar sus salidas no reproduce necesariamente una FFN grande. Los expertos compartidos se ejecutan para todos los tokens y deben incluirse siempre en la cuenta activa. [DeepSeek-V3](https://arxiv.org/abs/2412.19437) describe una arquitectura MoE con expertos compartidos y una estrategia de equilibrio basada en sesgos; sus detalles no se deducen del juguete de esta lección.
+
+Para una actualización sencilla de sesgos, compara la carga observada $f_i$ con el objetivo $1/E$: aumenta el sesgo de un experto infrautilizado y reduce el de uno sobrecargado. El ritmo de actualización afecta a oscilaciones y adaptación; ni esta regla ni la pérdida auxiliar aseguran especialización útil. En [expert choice](https://arxiv.org/abs/2202.09368), fijar cuántos tokens elige cada experto hace explícita la capacidad por experto, pero puede dar a distintos tokens números diferentes de expertos y requiere una política para tokens sin selección.
+
+## Mini Llama con expertos
+
+El siguiente laboratorio reconstruye el mini Llama de la lección 13 a partir del checkpoint que has generado allí y sustituye sus FFN por ocho expertos top-2. El bloque denso original tiene anchura intermedia 176. Sin experto compartido, cada experto tiene anchura 88 y se eligen dos; con un experto compartido, los dos elegidos tienen anchura 59 y el compartido 58. Antes de descartes, ambas rutas usan 176 unidades intermedias por token, como el denso, además del router. Los pesos iniciales de los expertos copian fragmentos del FFN entrenado; las rutas y su combinación no preservan exactamente la función original.
+
+Para incluir código y dígitos que el vocabulario anterior no contiene, el laboratorio añade los caracteres nuevos al final y conserva los índices existentes. Las filas nuevas del embedding se inicializan de nuevo; la cabeza sigue atada a ese embedding. Alterna lotes de texto del corpus anterior y un fragmento de código sintético repetido. Las dos ventanas de validación se muestrean con otra semilla de esos mismos flujos y pueden solaparse con datos de entrenamiento; no son una evaluación independiente de calidad de lenguaje. Todos los modelos reciben los mismos lotes, pero tienen cantidades totales de parámetros diferentes.
+
+En una ejecución de 20 pasos en RTX 3060, las pérdidas medias de esas dos ventanas fueron 3.0795 para denso, 3.0398 para MoE y 3.0369 para MoE con compartido. Son muestras breves con datos repetidos y una semilla, insuficientes para concluir que una arquitectura sea mejor. La carga y descartes que imprime cada bloque corresponden al último lote de validación, no al promedio del entrenamiento. El factor de capacidad 1.25 se aplica a asignaciones top-2 y los pesos se calculan antes de descartar, como en el control anterior.
+
+Una ejecución adicional de 100 pasos, con los mismos primeros 20 lotes y las mismas ventanas, obtuvo pérdidas medias 2.1670, 2.1320 y 2.1017, respectivamente. El mapa conserva la ejecución de 20 pasos; no combina sus rutas con las del entrenamiento más largo. El código repetido y el posible solapamiento de ventanas limitan la interpretación de ambas comparaciones.
+
+El objetivo MoE suma a la pérdida de lenguaje 0.01 veces una adaptación de la pérdida de equilibrio y 0.001 veces la z-loss media de los bloques. Aquí $f_i$ cuenta elecciones top-2 y se divide entre $2T$, de modo que sus componentes suman uno; no es exactamente la definición top-1 de Switch. El cálculo de carga y la selección son discretos, mientras que la parte de probabilidades sí recibe gradiente. El código procesa las asignaciones agrupadas por experto; el pequeño bucle sobre expertos y los bucles de la sonda son educativos, no un kernel de producción optimizado.
+
+La celda NumPy fija el desempate por índice con una ordenación estable; el laboratorio PyTorch utiliza `topk` y no promete ese mismo orden para empates. Si necesitas comparar implementaciones bit a bit, define la política de desempate y comprueba tanto las rutas como la salida combinada. El orden de las asignaciones también importa cuando se agota la capacidad, incluso si los logits y los pesos coinciden.
+
+El mapa siguiente cuenta elecciones top-2 **antes** de capacidad en dos secuencias fijas de 32 caracteres: una de texto y otra de código sintético. Las filas suman 100 % de asignaciones dentro de cada categoría; no son porcentajes de tokens que solo puedan elegir un experto. Hay 25 letras y dos signos de puntuación en la secuencia de texto, y tres dígitos y 24 caracteres de código no blancos y no numéricos en la otra. Son muy pocos ejemplos, especialmente para puntuación y dígitos; el mapa muestra rutas observadas y no demuestra especialización estable o una relación causal.
+
+Una fila del mapa con 50 % no significa necesariamente que la mitad de todos los tokens del corpus usen ese experto. Su denominador incluye solo las dos elecciones de los caracteres de esa categoría en la secuencia de prueba. Si hay dos signos de puntuación, bastan cuatro asignaciones para construir toda la fila: cambiar una elección mueve el porcentaje 25 puntos. Para estudiar especialización de verdad harían falta muchas secuencias, categorías definidas antes del análisis, separación de entrenamiento y evaluación, varias semillas y un control que compare con la carga global de cada experto. Las rutas pueden reflejar posición o frecuencia además del tipo de carácter.
+
+El laboratorio mide también dos formas de desbalance. La carga previa a capacidad indica lo que pide el router; el descarte indica qué parte no cabe bajo la regla de aceptación. Si una capa registra muchos descartes, inspecciona ambos junto con $C$ y el tamaño del lote. Los cambios de pérdida de validación se leen con cautela porque el modelo de vocabulario ampliado, la mezcla de datos y las ventanas son deliberadamente pequeñas. Una ejecución más larga se puede pedir con `ORYON_STEPS`, pero la mejora observada en un ensayo aún requiere repetición y evaluación apropiada.
+
+<Figure title="Rutas observadas en dos secuencias" interactive caption="Elige variante, capa, categoría y experto. Los valores proceden del entrenamiento corto descrito y cuentan elecciones antes de capacidad; el experto compartido no aparece porque se aplica a todos los tokens.">
+  <Specialization client:visible />
+</Figure>
+
+Para ejecutar la celda, guarda las definiciones de `class RMS` a `class MiniLlama` de la lección 13 en `mini_llama_classes.py` con sus imports y conserva el checkpoint `mini-llama.pt`; guarda también `gpt_pytorch.py` de la lección 12 y el corpus del curso. Puedes pasar las rutas mediante `ORYON_MINI_CODE`, `ORYON_MINI`, `ORYON_GPT_TORCH_CODE` y `ORYON_CORPUS`. El lector genera sus propios archivos. La celda guarda resultados en `mini-moe-results.json` y permite cambiar los pasos con `ORYON_STEPS`.
+
+```python run runtime=local title="Mini Llama y expertos en CUDA"
+import json, math, os, string, time
+from pathlib import Path
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+assert torch.cuda.is_available(), 'se necesita CUDA'
+mini_scope={}
+exec(Path(os.environ.get('ORYON_MINI_CODE','mini_llama_classes.py')).read_text(encoding='utf8'),mini_scope)
+gpt_scope={}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf8'),gpt_scope)
+state=torch.load(Path(os.environ.get('ORYON_MINI','mini-llama.pt')),map_location='cpu',weights_only=True)
+assert not state['qknorm']
+config=state['config']; chars=list(state['characters'])
+prose=Path(os.environ.get('ORYON_CORPUS','corpus.txt')).read_text(encoding='utf8')
+assert all(c in chars for c in prose)
+code=('def add(x,y):\n    return x+y+12\nx=add(1,2)\nfor i in range(3):\n    print(add(i,2))\n')*500
+for c in sorted(set(code)-set(chars)): chars.append(c)
+stoi={c:i for i,c in enumerate(chars)}
+streams=[torch.tensor([stoi[c] for c in prose],dtype=torch.long),
+         torch.tensor([stoi[c] for c in code],dtype=torch.long)]
+length=min(32,config['context']); steps=int(os.environ.get('ORYON_STEPS','20'))
+assert steps>0 and all(len(s)>length+1 for s in streams)
+
+class Expert(nn.Module):
+    def __init__(self,block,start,hidden):
+        super().__init__(); d=block.gate.in_features
+        self.gate=nn.Linear(d,hidden,bias=False); self.up=nn.Linear(d,hidden,bias=False)
+        self.down=nn.Linear(hidden,d,bias=False)
+        with torch.no_grad():
+            self.gate.weight.copy_(block.gate.weight[start:start+hidden])
+            self.up.weight.copy_(block.up.weight[start:start+hidden])
+            self.down.weight.copy_(block.down.weight[:,start:start+hidden])
+    def forward(self,x): return self.down(F.silu(self.gate(x))*self.up(x))
+
+class Moe(nn.Module):
+    def __init__(self,block,shared):
+        super().__init__(); d=block.gate.in_features; h=block.gate.out_features
+        assert h%2==0 and h>=4
+        width=math.ceil(h/3) if shared else h//2
+        self.router=nn.Linear(d,8,bias=False)
+        self.experts=nn.ModuleList([Expert(block,(i%(h//width))*width,width) for i in range(8)])
+        self.shared=Expert(block,2*width,h-2*width) if shared else None
+        self.last_choices=None
+    def forward(self,x):
+        shape=x.shape; flat=x.reshape(-1,shape[-1]); T=len(flat)
+        logits=self.router(flat).float(); p=logits.softmax(-1)
+        top=logits.topk(2,dim=-1).indices
+        w=p.gather(1,top); w=w/w.sum(dim=1,keepdim=True)
+        f=F.one_hot(top,num_classes=8).float().sum((0,1))/(2*T)
+        self.aux=8*(f.detach()*p.mean(0)).sum()
+        self.z=logits.logsumexp(-1).square().mean()
+        self.last_choices=top.detach()
+        capacity=math.ceil(1.25*T*2/8)
+        output=torch.zeros_like(flat); accepted=0
+        for i,expert in enumerate(self.experts):
+            positions=(top==i).nonzero(as_tuple=False)[:capacity]
+            if len(positions):
+                tok,slot=positions[:,0],positions[:,1]
+                value=expert(flat[tok])*w[tok,slot,None]
+                output=output.index_add(0,tok,value); accepted+=len(tok)
+        self.drop=1-accepted/(T*2); self.load=f.detach()
+        if self.shared is not None: output=output+self.shared(flat)
+        return output.reshape(shape)
+
+class MoeBlock(nn.Module):
+    def __init__(self,block,shared):
+        super().__init__(); self.n1=block.n1; self.n2=block.n2; self.attn=block.attn
+        self.moe=Moe(block,shared)
+    def forward(self,x):
+        x=x+self.attn(self.n1(x))
+        return x+self.moe(self.n2(x))
+
+def build(kind):
+    torch.manual_seed(43)
+    original=gpt_scope['TorchGPT'](**config)
+    model=mini_scope['MiniLlama'](original,False)
+    model.load_state_dict(state['state_dict'],strict=True)
+    old=model.token.weight.detach().clone()
+    model.token=nn.Embedding(len(chars),config['width'])
+    with torch.no_grad():
+        model.token.weight[:len(old)].copy_(old)
+        nn.init.normal_(model.token.weight[len(old):],std=.02)
+    if kind!='dense':
+        model.blocks=nn.ModuleList([MoeBlock(b,kind=='shared') for b in model.blocks])
+    return model.cuda()
+
+def make_batches(seed,steps):
+    gen=torch.Generator().manual_seed(seed); result=[]
+    for step in range(steps):
+        stream=streams[step%2]; top=len(stream)-length-1
+        ix=torch.randint(top,(4,),generator=gen)
+        xx=torch.stack([stream[int(i):int(i)+length] for i in ix]).cuda()
+        yy=torch.stack([stream[int(i)+1:int(i)+length+1] for i in ix]).cuda()
+        result.append((xx,yy))
+    return result
+
+train=make_batches(19,steps); val=make_batches(20,2)
+results={}; maps={}
+for kind in ('dense','moe','shared'):
+    model=build(kind); opt=torch.optim.AdamW(model.parameters(),lr=.001)
+    print('tipo:',kind,'parámetros totales:',sum(p.numel() for p in model.parameters()),flush=True)
+    torch.cuda.synchronize(); start=time.perf_counter()
+    for xx,yy in train:
+        opt.zero_grad(set_to_none=True); loss=model(xx,yy)
+        if kind!='dense':
+            aux=torch.stack([b.moe.aux for b in model.blocks]).mean()
+            z=torch.stack([b.moe.z for b in model.blocks]).mean()
+            objective=loss+.01*aux+.001*z
+        else: objective=loss
+        assert torch.isfinite(objective).item()
+        objective.backward(); opt.step()
+    torch.cuda.synchronize(); elapsed=time.perf_counter()-start
+    with torch.no_grad():
+        validation=sum(model(xx,yy).item() for xx,yy in val)/len(val)
+    row={'steps':steps,'train_loss':float(loss.detach()),'validation_loss':validation,'seconds':elapsed,
+         'parameters':sum(p.numel() for p in model.parameters())}
+    if kind!='dense':
+        row['load']=[b.moe.load.cpu().tolist() for b in model.blocks]
+        row['drop']=[b.moe.drop for b in model.blocks]
+        row['z']=[float(b.moe.z) for b in model.blocks]
+        counts=torch.zeros((2,4,8),dtype=torch.float64)
+        probes=[('prose',('Friends: the time is here. Speak!\n'*3)[:length]),
+                ('code',('def f(x): return x+12\nx=f(3)\n'*3)[:length])]
+        with torch.no_grad():
+            for source,text in probes:
+                ids=torch.tensor([[stoi[c] for c in text]],device='cuda')
+                model.logits(ids)
+                for layer,b in enumerate(model.blocks):
+                    choice=b.moe.last_choices.cpu()
+                    for j,c in enumerate(text):
+                        category=(0 if c.isalpha() else 1 if not c.isspace() else None) if source=='prose' else (2 if c.isdigit() else 3 if not c.isspace() else None)
+                        if category is not None:
+                            for e in choice[j]: counts[layer,category,int(e)]+=1
+        totals=counts.sum(-1,keepdim=True); assert (totals>0).all()
+        maps[kind]=(counts/totals).tolist()
+    results[kind]=row; print(kind,row,flush=True)
+Path('mini-moe-results.json').write_text(json.dumps({'results':results,'maps':maps},indent=2),encoding='utf8')
+
+```
+
+## Ejercicios
+
+<NumericExercise id="parametros" question="Con 64 expertos enrutados y 2 compartidos, top-6, d = 2048 y h = 1408, ¿cuántos pesos totales tiene esta capa, incluido el router sin sesgo?" answer={571080704} hints={["Cada experto SwiGLU tiene tres matrices d por h.","Cuenta 66 expertos en total y una matriz d por 64 para el router."]} solution="66 × 3 × 2048 × 1408 + 2048 × 64 = 571080704." />
+
+<NumericExercise id="activos" question="Para la misma capa, ¿cuántos pesos intervienen por token antes de descartes, incluido el router?" answer={69337088} hints={["Activa seis expertos enrutados y dos compartidos."]} solution="8 × 3 × 2048 × 1408 + 2048 × 64 = 69337088." />
+
+<ProofExercise id="uniforme" statement="Bajo la hipótesis f = P, demuestra que EΣfᵢPᵢ alcanza el valor mínimo 1 en el reparto uniforme." setup="P es una distribución de E componentes no negativas cuya suma es uno." steps={[
+  {prompt:'¿Qué desigualdad relaciona la suma de cuadrados y la suma de componentes?',options:['EΣPᵢ² ≥ (ΣPᵢ)²','EΣPᵢ² ≤ 0','ΣPᵢ² siempre vale uno'],answer:0,optionNotes:['Es Cauchy-Schwarz aplicada a P y al vector de unos.','La suma de cuadrados es no negativa.','Solo vale uno para una distribución concentrada en una componente.']},
+  {prompt:'¿Cuándo hay igualdad?',options:['Cuando todas las componentes valen 1/E','Cuando solo un experto recibe probabilidad','Para cualquier distribución'],answer:0,optionNotes:['P es proporcional al vector de unos y suma uno.','En ese caso la expresión vale E.','La igualdad de Cauchy-Schwarz exige proporcionalidad.']},
+  {prompt:'¿Por dónde deriva la pérdida práctica?',options:['Por las probabilidades P, tratando f como constante','Por el argmax duro en f','No deriva por ningún factor'],answer:0,optionNotes:['P es diferenciable y la decisión dura se desconecta.','El argmax no proporciona una derivada ordinaria útil.','El factor P sí aporta gradiente.']}
+]} conclusion="Con f = P la cota es uno; en entrenamiento real f y P son cantidades distintas y la conclusión requiere esa hipótesis." />
+
+<CodeExercise id="rutas" prompt="Implementa topk_route(logits, k, capacity). Devuelve (índices, pesos, aceptadas) con forma T por k. Ordena por logit descendente con desempate por índice menor, renormaliza las probabilidades top-k antes de descartar y acepta como máximo capacity asignaciones por experto en orden de token y posición top-k." starter={`import numpy as np
+def topk_route(logits, k, capacity):
+    pass`} tests={`import numpy as np
+def test_capacidad():
+    a=np.array([[3.,1.],[2.,1.],[4.,0.]])
+    indices,weights,accepted=topk_route(a,1,2)
+    assert indices.tolist()==[[0],[0],[0]]
+    assert accepted.tolist()==[[True],[True],[False]]
+    assert np.allclose(weights[:,0],[1.,1.,0.])
+def test_top2():
+    a=np.array([[1.,1.,0.]])
+    indices,weights,accepted=topk_route(a,2,1)
+    assert indices.tolist()==[[0,1]] and accepted.all()
+    assert np.allclose(weights,[[.5,.5]])
+def test_cero():
+    indices,weights,accepted=topk_route(np.array([[0.,1.]]),2,0)
+    assert not accepted.any() and np.allclose(weights,0)
+`} solution={`import numpy as np
+def topk_route(logits, k, capacity):
+    T,E=logits.shape
+    if not 1<=k<=E or capacity<0: raise ValueError('k o capacidad inválidos')
+    e=np.exp(logits-logits.max(axis=1,keepdims=True))
+    p=e/e.sum(axis=1,keepdims=True)
+    indices=np.argsort(-logits,axis=1,kind='stable')[:,:k]
+    weights=np.take_along_axis(p,indices,axis=1)
+    weights/=weights.sum(axis=1,keepdims=True)
+    flat=indices.reshape(-1); order=np.argsort(flat,kind='stable')
+    sorted_expert=flat[order]; positions=np.arange(len(order))
+    starts=np.maximum.accumulate(np.where(np.r_[True,sorted_expert[1:]!=sorted_expert[:-1]],positions,0))
+    accepted=np.empty(len(order),dtype=bool)
+    accepted[order]=(positions-starts)<capacity
+    accepted=accepted.reshape(T,k)
+    return indices,weights*accepted,accepted`} hints={["Ordena establemente las asignaciones aplanadas por experto para obtener sus rangos.","Anula las rutas descartadas después de renormalizar las elegidas."]} />
+
+<Quiz id="capacidad" question="El router está bastante equilibrado, pero aún hay muchos descartes porque la capacidad por experto es baja. ¿Qué parámetro investigas primero?" options={['Factor de capacidad','Solo z-loss','Reducir siempre k a cero']} answer={0} explanation="Aumentar capacidad reduce descartes potencialmente, a cambio de reservar y procesar más espacio; la z-loss persigue otra clase de problema." />
+
+<Quiz id="expertos-ociosos" question="Varios expertos reciben casi ninguna asignación antes de aplicar capacidad, mientras otros concentran la mayoría. ¿Qué investigas primero?" options={['La distribución de rutas y el peso de la pérdida de equilibrio','Solo aumentar la capacidad de todos los expertos','Eliminar el cálculo de la carga por experto']} answer={0} explanation="La carga previa a capacidad revela si el router concentra las elecciones. La pérdida de equilibrio puede ayudar, pero necesita ajustar su peso y comprobar el efecto en la tarea; aumentar capacidad por sí solo no obliga al router a usar expertos ociosos." />
+
+<Quiz id="logits-router" question="El router presenta valores de log-sum-exp muy grandes y aparecen problemas numéricos, aunque la carga no parece muy desequilibrada. ¿Qué medida es pertinente investigar?" options={['La estabilidad de los logits y el coeficiente de z-loss','Solo subir el factor de capacidad','Desactivar el registro de valores no finitos']} answer={0} explanation="La z-loss penaliza el cuadrado del log-sum-exp de los logits y puede ayudar a estabilizar su escala. No garantiza por sí sola equilibrio de rutas ni corrige toda fuente de valores no finitos; hay que revisar también precisión, optimizador y activaciones." />
+
+<KeyIdea>Cuenta por separado todos los pesos alojados, los pesos activos, los tokens descartados y la comunicación: cada cifra responde a una pregunta distinta.</KeyIdea>

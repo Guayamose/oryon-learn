@@ -1,0 +1,15 @@
+import {useState} from 'react';
+import {Widget,Readout} from '@/widgets/kit';
+
+const entries:Record<string,{title:string,text:string}>={
+  'encoder-1':{title:'Encoder 1: dos sentidos',text:'La primera capa recorre la frase en ambos sentidos con 1 024 unidades por recorrido. Al concatenarlas produce 2 048 componentes por posición para la capa siguiente.'},
+  'encoder':{title:'Encoder superior',text:'Siete capas superiores son unidireccionales, con 1 024 unidades cada una. Las residuales comienzan en la tercera y requieren formas compatibles; partirlas por profundidad permite solapar trabajo entre GPUs.'},
+  'attention':{title:'Atención',text:'La salida de la capa inferior del decoder consulta la capa superior del encoder; el contexto llega a las capas superiores del decoder. La red de puntuación publicada tiene una capa oculta de 1 024 unidades.'},
+  'decoder':{title:'Decoder recurrente',text:'Ocho capas LSTM de 1 024 unidades. La salida y el contexto permiten calcular la distribución de la siguiente unidad de traducción.'},
+  'parallel':{title:'Distribución',text:'La red se parte por profundidad entre GPUs, de modo que capas consecutivas puedan solaparse. La softmax puede repartirse también; varias réplicas procesan lotes distintos y comparten parámetros. El número exacto de dispositivos depende del despliegue.'},
+};
+export default function GnmtExplorer(){
+ const [key,setKey]=useState('encoder-1');const style=(active:boolean)=>({padding:'.6rem',border:'1px solid var(--border)',background:active?'var(--viz-1)':'var(--surface-2)',color:active?'var(--surface)':'var(--ink)',borderRadius:5});return <Widget layout="bottom" hint="Esquema de la arquitectura publicada, no una medición de este equipo." onReset={()=>setKey('encoder-1')} readouts={<Readout label="Bloque" value={entries[key].title}/> }>
+  <div style={{padding:'1rem',display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(230px,1fr))',gap:'1rem'}}><div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'.5rem'}}><strong>Encoder</strong><strong>Decoder</strong>{Array.from({length:8},(_,i)=>{const n=8-i,selected=n===1?key==='encoder-1':key==='encoder';return <div key={n} style={{display:'contents'}}><button aria-pressed={selected} onClick={()=>setKey(n===1?'encoder-1':'encoder')} style={style(selected)}>E{n} {n===1?'↔':'↑'}{n>2?' +':''}</button><button aria-pressed={key==='decoder'} onClick={()=>setKey('decoder')} style={style(key==='decoder')}>D{n} {n>2?'+':''}</button></div>})}<button aria-pressed={key==='attention'} onClick={()=>setKey('attention')} style={{...style(key==='attention'),gridColumn:'span 2'}}>Atención E8 ↔ D1</button><button aria-pressed={key==='parallel'} onClick={()=>setKey('parallel')} style={{...style(key==='parallel'),gridColumn:'span 2'}}>Paralelismo entre GPUs</button></div><div><h4>{entries[key].title}</h4><p>{entries[key].text}</p><p>En el dibujo, + indica conexiones residuales esquemáticas en la pila; consulta el artículo para las conexiones y dimensiones exactas.</p></div></div>
+ </Widget>;
+}

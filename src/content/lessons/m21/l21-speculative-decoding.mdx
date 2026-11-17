@@ -1,0 +1,428 @@
+---
+lesson: m21-l21
+status: completa
+---
+
+import Acceptance from '@/widgets/m21/l21/Acceptance';
+import Speedup from '@/widgets/m21/l21/Speedup';
+import Timeline from '@/widgets/m21/l21/Timeline';
+
+## Una propuesta barata, una verificación cara
+
+La <Ref to="m21.autoregressive-decoding-loop">decodificación autoregresiva</Ref> produce un token cada vez. Para un único flujo, cada paso vuelve a leer los pesos del modelo y puede estar limitado por el ancho de banda de memoria. En esas condiciones, evaluar varias posiciones conocidas en una sola pasada puede costar bastante menos que evaluarlas en llamadas separadas. Esa oportunidad depende del hardware, de la longitud de contexto y del lote: no es una propiedad universal de los transformers.
+
+En el <Concept id="m21.draft-verify-paradigm">paradigma de borrador y verificación</Concept>, un mecanismo barato propone $k$ tokens consecutivos y el modelo objetivo calcula en paralelo sus distribuciones condicionadas a los prefijos propuestos. En cada posición la máscara causal impide mirar el futuro. La salida aceptada sigue siendo autoregresiva: el paralelismo solo anticipa trabajo que quizás habrá que descartar. En el caso voraz, basta comparar cada propuesta con el argmáximo del objetivo, conservar el prefijo coincidente y sustituir el primer desacuerdo por el argmáximo objetivo. Si coinciden todos, se puede emitir además el argmáximo de la posición siguiente. [Stern et al.](https://arxiv.org/abs/1811.03115) estudiaron la decodificación paralela por bloques.
+
+Pero si quieres una muestra, aceptar únicamente coincidencias no reproduce en general la distribución objetivo. Necesitas una regla que corrija el sesgo del borrador. La siguiente figura muestra tres distribuciones para un vocabulario de tres símbolos: cambia $q$ y observa el solapamiento. Las 1000 salidas se generan con una semilla reproducible; no son mediciones de un modelo de lenguaje.
+
+<Figure title="Aceptar y corregir" interactive caption="Mueve la masa de q para cambiar su solapamiento con p. Compara la muestra corregida con p y repítela con otra semilla.">
+  <Acceptance client:visible />
+</Figure>
+
+## La corrección exacta
+
+Fija un prefijo y un vocabulario finito. Sean $p$ y $q$ las distribuciones normalizadas del objetivo y del borrador **después** de aplicar las transformaciones de muestreo que se hayan elegido, como <Ref to="m21.temperature-sampling">temperatura</Ref> o truncado. Para un token $x$ extraído de $q$, el <Concept id="m21.speculative-sampling">muestreo especulativo</Concept> acepta con probabilidad $\min(1,p(x)/q(x))$. La razón solo se evalúa en $q(x)>0$, ya que el borrador no puede proponer un símbolo de masa cero.
+
+Si se rechaza, se extrae de la residual $r(x)=(p(x)-q(x))_+/Z$, donde $Z=\sum_x(p(x)-q(x))_+$. Si $Z=0$, las distribuciones son iguales y no hay rechazo, así que no hace falta definir la residual. Esta construcción está relacionada con el <Ref to="m09.rejection-sampling">muestreo por rechazo</Ref>, pero aquí se recupera la masa faltante con otra distribución en lugar de volver a proponer de $q$.
+
+En el estado inicial de la figura, $p=(0.6,0.3,0.1)$ y $q=(0.7,0.225,0.075)$. Las masas aceptadas son $(0.6,0.225,0.075)$ y suman $0.9$. La residual sin normalizar es $(0,0.075,0.025)$, de masa $0.1$, así que al rechazar se extrae de $(0,0.75,0.25)$. El segundo símbolo recibe $0.225$ de aceptación y $0.1\cdot0.75=0.075$ de corrección: en total $0.3$, justo su masa objetivo. Lo mismo sucede con los demás símbolos. El histograma finito fluctúa alrededor de esas probabilidades, no tiene por qué coincidir exactamente en cada ejecución.
+
+La demostración es una identidad de probabilidad para las distribuciones que se calculan. En una máquina real, evaluar el mismo prefijo en bloques de distinta forma o con distintas cachés puede cambiar ligeramente los logits por el orden y la precisión de las operaciones. En una comprobación con SmolLM2-1.7B, BF16 y RTX 3060, la TV entre softmax de una verificación en bloque y su recálculo completo fue aproximadamente 0.003, 0.003 y 0.037 para tres posiciones de un ejemplo. En una prueba separada en CPU FP32, con el mismo prompt pero otras dos propuestas fijadas, la TV fue del orden de $10^{-6}$. Son pruebas acotadas, no una cota general ni una demostración de la causa. La igualdad matemática no promete salidas idénticas bit a bit frente a otra ruta numérica.
+
+<Theorem title="La salida tiene distribución p">
+
+Para cualquier par de distribuciones discretas $p,q$, el procedimiento anterior devuelve cada símbolo $x$ con probabilidad $p(x)$.
+
+</Theorem>
+
+<Proof>
+
+La masa aceptada de $x$ es $q(x)\min(1,p(x)/q(x))=\min(p(x),q(x))$, también cuando $q(x)=0$ por continuidad de la expresión final. La probabilidad total de rechazo es $1-\sum_x\min(p(x),q(x))=Z$. Por tanto la masa aportada por la corrección es $Zr(x)=(p(x)-q(x))_+$, y la suma es $\min(p(x),q(x))+(p(x)-q(x))_+=p(x)$. Si $Z=0$, la primera masa ya es $p(x)$.
+
+</Proof>
+
+La prueba no exige que el soporte de $p$ esté contenido en el de $q$. Si $q(x)=0$ y $p(x)>0$, el borrador nunca propone $x$, pero la residual sí puede emitirlo. En el extremo $q=(1,0)$ y $p=(0,1)$ se rechaza siempre la primera propuesta y se devuelve siempre el segundo símbolo. En el extremo opuesto $p=q$ se acepta siempre y cada bloque devuelve $k+1$ tokens. Ambos casos también prueban que una alta aceptación es una propiedad del acoplamiento, no una garantía de rapidez: todavía hay que pagar el borrador y la verificación.
+
+Se aplica la misma prueba a cada posición condicionada al prefijo realmente aceptado. Ante el primer rechazo se ignoran los tokens posteriores, porque sus distribuciones estaban condicionadas a un token que ya no pertenece al prefijo. Si se aceptan todos los $k$, se extrae un token adicional de la distribución objetivo calculada tras el bloque. La inducción sobre los prefijos demuestra la exactitud de la secuencia, salvo diferencias numéricas de implementación. Las formulaciones de [Leviathan et al.](https://arxiv.org/abs/2211.17192) y [Chen et al.](https://arxiv.org/abs/2302.01318) justifican este procedimiento.
+
+<Warning>
+
+La $q$ usada en la razón debe ser exactamente la distribución de la que salió la propuesta. Por ejemplo, aplicar top-p para proponer y usar softmax sin truncar en la razón rompe la prueba. Un borrador con otro tokenizador necesita una alineación explícita de espacios de resultados; compartir nombres de familia no demuestra que los IDs coincidan.
+
+</Warning>
+
+La distribución objetivo $p$ también debe incorporar las restricciones que quieres preservar. Si aplicas una penalización de repetición o un vocabulario permitido, aplícala al prefijo correcto antes de calcular cada $p_i$. No uses la distribución de un prefijo que contiene una propuesta rechazada para el token corregido. En voraz, con desempate determinista, la distribución objetivo es una masa puntual: una propuesta se acepta exactamente si coincide con el argmáximo elegido. En implementación finita, comprueba que la residual tenga masa positiva tras un rechazo y evita dividir por una suma que se haya redondeado a cero.
+
+## Aceptación y coste
+
+La <Concept id="m21.acceptance-rate-speedup">tasa de aceptación y aceleración</Concept> se relacionan con la <Ref to="m07.total-variation-distance">distancia de variación total</Ref>. En un prefijo fijo,
+
+$$
+\alpha=\sum_x\min(p(x),q(x))=1-\tfrac12\sum_x|p(x)-q(x)|=1-\operatorname{TV}(p,q).
+$$
+
+La identidad sigue de $\min(a,b)=(a+b-|a-b|)/2$ y de que ambas masas suman uno. Si todas las posiciones tienen probabilidad condicional de aceptación constante $\alpha$, entonces la probabilidad de llegar a emitir el token $j+1$ es $\alpha^j$. Por la fórmula de cola de la esperanza, los tokens emitidos por verificación son
+
+$$
+\E[N]=1+\alpha+\cdots+\alpha^k.
+$$
+
+El uno inicial es el token de corrección o el adicional. Esta suma es $(1-\alpha^{k+1})/(1-\alpha)$ para $\alpha\ne1$, y $k+1$ para $\alpha=1$. Si una pasada del objetivo cuesta una unidad y cada token del borrador cuesta $c$ unidades, sin sobrecostes ni variación del coste de verificación con $k$, la aceleración ideal es $S(k)=\E[N]/(1+kc)$. Se elige el máximo entre los tamaños permitidos, no un $k$ universal. En la práctica la aceptación varía con posición y contexto: la expresión correcta es $\E[N]=1+\sum_{j=1}^k\Pr(A_1\cap\cdots\cap A_j)$.
+
+La condición para que añadir otra propuesta mejore este modelo se obtiene comparando $S(k+1)$ y $S(k)$. Al multiplicar por los denominadores positivos y cancelar términos, resulta
+
+$$
+\alpha^{k+1}(1+kc)>c\sum_{j=0}^{k}\alpha^j.
+$$
+
+El lado izquierdo mide la ganancia marginal de llegar al nuevo token, ponderada por el coste previo; el derecho es el coste adicional del borrador. La igualdad deja indiferentes ambos tamaños. En un sistema real evalúa $k=0$ como opción sin especulación: si todos los candidatos producen menos de una vez la velocidad base, no actives el mecanismo. El gráfico busca entre $k=1$ y 16 para mostrar la forma, así que su máximo no decide por sí solo si conviene especular.
+
+<Figure title="El tamaño de bloque es una decisión económica" interactive caption="Compara el máximo de la curva al modificar la aceptación y el coste relativo. La curva es un modelo explícito, no una medición de GPU.">
+  <Speedup client:visible />
+</Figure>
+
+Los puntos del mapa proceden de una ejecución corta en RTX 3060 con SmolLM2-1.7B como objetivo y SmolLM2-135M como borrador, semilla 17 y el prompt de la celda local. En aquella ejecución el calentamiento especulativo pidió dos tokens; el código de abajo pide ocho para verificar más pasos, por lo que consume otra parte de la secuencia aleatoria. En temperatura 0.7 se aceptaron 17 de 25 tokens verificados con $k=2$ y 21 de 31 con $k=4$; en temperatura 1.0 fueron 19 de 25 y 19 de 31. Son tasas de una sola ejecución, no estimaciones precisas ni aceleraciones medidas. Agrupan posiciones y contextos distintos y no prueban una aceptación constante: el mapa las sitúa en la fila más cercana solo como orientación y calcula el color con el modelo idealizado. Las propuestas que siguen a un rechazo no cuentan como verificadas.
+
+Con $\alpha=0.8$, $k=4$ y $c=0.05$, la suma es $3.3616$ y la aceleración ideal es $3.3616/1.2\approx2.8013$. El resultado no incluye caché, sincronización, kernels, ni tiempo de prefill. [Leviathan et al.](https://arxiv.org/abs/2211.17192) comunicaron 2 a 3 veces de aceleración en su configuración T5-XXL; [Chen et al.](https://arxiv.org/abs/2302.01318) comunicaron 2 a 2.5 veces para Chinchilla 70B en su montaje distribuido. Son mediciones de esos sistemas, no predicciones para tu GPU.
+
+## Caché y fuentes de propuestas
+
+La <Ref to="m18.kv-cache">caché KV</Ref> guarda claves y valores para el prefijo. El objetivo verifica de una vez las posiciones propuestas, pero si se rechaza la posición $j$, las entradas KV desde esa posición en adelante representan una continuación descartada. Hay que recortar la caché a la longitud del prefijo original más los $j-1$ tokens aceptados. El token corregido se procesa después para construir su KV. Las posiciones absolutas y la máscara deben corresponder al prefijo conservado; la caché del borrador también debe volver a un estado coherente. En la figura, $k=4$ es un ejemplo deliberadamente construido, no una ejecución de modelos.
+
+Haz la cuenta de índices antes de implementar. Si el prefijo tiene longitud $n$, guarda en la caché las primeras $n-1$ posiciones y pasa al objetivo el último token del prefijo seguido de $d_1,\dots,d_k$. La primera fila de logits predice $d_1$; la fila posterior a $d_i$ predice $d_{i+1}$, y la última predice el token extra. La caché resultante tiene $n+k$ posiciones. Si se rechaza $d_j$, conserva $n+j-1$ posiciones y deja la corrección fuera de la caché para procesarla en la siguiente llamada. Si se aceptan todos, conserva $n+k$ y deja pendiente el token extra. Una máscara o posición desplazada puede producir logits plausibles pero condicionados a otra secuencia, por eso el laboratorio compara con el recálculo completo y comprueba longitudes tras cada recorte.
+
+<Figure title="Qué queda tras el primer rechazo" interactive caption="Mueve el número de aceptaciones consecutivas. Observa la corrección, el descarte y el token adicional cuando no hay rechazo.">
+  <Timeline client:visible />
+</Figure>
+
+La <Concept id="m21.draft-model-selection">elección del borrador</Concept> equilibra coste y cercanía a $p$. Un modelo pequeño de la misma familia puede compartir tokenizador y generar secuencialmente; uno destilado puede aprender a imitar mejor al objetivo en los contextos de interés. [DistillSpec](https://arxiv.org/abs/2310.08461) estudia datos generados por el borrador y divergencias adaptadas a la tarea para alinear ambos modelos. La búsqueda de n-gramas en el prompt propone una continuación que ya apareció, útil cuando hay repetición, sin ejecutar otro modelo. Si no encuentra coincidencia, hay que volver al objetivo o usar otra propuesta. La autoespeculación usa una salida temprana del propio modelo; [LayerSkip](https://arxiv.org/abs/2404.16710) entrena explícitamente esa capacidad y comparte trabajo entre borrador y verificador. Ninguna de estas fuentes garantiza aceptación alta en todas las tareas.
+
+La <Concept id="m21.speculation-batching-tradeoff">relación con el lote</Concept> cambia la decisión. Si el lote aumenta, se amortiza la lectura de pesos y el objetivo puede pasar de estar limitado por memoria a estar limitado por cómputo. Verificar más posiciones entonces cuesta más y el borrador compite por recursos. Mide tanto latencia por solicitud como throughput agregado, con la misma distribución de longitudes y las mismas opciones de generación. Desactiva la especulación si el coste total por token útil sube o si incumple la latencia deseada. La <Ref to="m21.inference-latency-metrics">medición de latencia</Ref> debe excluir o declarar prefill, calentamiento y sincronizaciones; el <Ref to="m21.throughput-latency-tradeoff">compromiso entre throughput y latencia</Ref> importa más que un único cociente.
+
+El coste del borrador no es solo su número de parámetros: también incluye la caché que mantiene, sus llamadas secuenciales y la comunicación con el verificador. Un borrador muy preciso pero casi tan caro como el objetivo puede perder frente a uno menos preciso. Un servidor puede observar aceptación y tiempo por token en ventanas recientes y cambiar $k$, pero debe tener en cuenta el ruido y las fases de prefill y decode. Si compara configuraciones con distinta longitud de salida, debe contar todos los tokens realmente emitidos y separar el primer token de la latencia por token posterior.
+
+La temperatura cambia ambas distribuciones y puede cambiar su TV en cualquier sentido: no hay una ley general de monotonía. Mide aceptación y tiempo para cada temperatura, con el mismo procesamiento de logits en la propuesta y en la razón.
+
+```python run title="Temperatura y solapamiento"
+import numpy as np
+def softmax_at(logits, temperature):
+    z = np.asarray(logits)/temperature
+    e = np.exp(z-z.max())
+    return e/e.sum()
+def acceptance_at(a, b, temperature):
+    return np.minimum(softmax_at(a, temperature), softmax_at(b, temperature)).sum()
+for a, b in [([2.06, -.51, -.29], [.46, -.95, -.37]), ([0,1,2], [0,2,1])]:
+    print('aceptación a T = 0.5, 1, 2:', [round(acceptance_at(a,b,t), 4) for t in (.5,1,2)])
+```
+
+En el primer par la aceptación baja al pasar de 0.5 a 1 y luego sube; en el segundo sube en ambos pasos. Son logits de ejemplo, no mediciones de un modelo. El límite de temperatura muy alta tiende a uniformizar las distribuciones si todos los logits son finitos y se aplica el mismo vocabulario, pero eso no implica monotonía en todo el recorrido.
+
+## Laboratorio: una posición con modelos de caracteres
+
+El siguiente corpus pequeño define un modelo de bigramas para $q$ y uno de trigramas para $p$, con suavizado aditivo. El experimento condiciona en un prefijo fijo, repite la corrección y compara frecuencia, aceptación y prueba chi cuadrado. Una prueba no demuestra igualdad de distribuciones: la demostración anterior sí, bajo sus hipótesis.
+
+```python run title="Bigramas, trigramas y corrección"
+import numpy as np
+from scipy.stats import chisquare
+
+corpus = 'abracadabra abracadabra banana bandana ' * 30
+alphabet = sorted(set(corpus))
+index = {c: i for i, c in enumerate(alphabet)}
+def probs(prefix, order):
+    counts = np.ones(len(alphabet), dtype=float)
+    for i in range(order - 1, len(corpus)):
+        if corpus[i-order+1:i] == prefix[-(order-1):]:
+            counts[index[corpus[i]]] += 1
+    return counts / counts.sum()
+
+p, q = probs('ab', 3), probs('ab', 2)
+alpha = np.minimum(p, q).sum()
+r = np.maximum(p-q, 0)
+if r.sum():
+    r /= r.sum()
+generator = np.random.default_rng(2026)
+n = 20000
+draft = generator.choice(len(p), size=n, p=q)
+accepted = generator.random(n) < np.minimum(1, p[draft]/q[draft])
+output = draft.copy()
+if (~accepted).sum():
+    output[~accepted] = generator.choice(len(p), size=(~accepted).sum(), p=r)
+counts = np.bincount(output, minlength=len(p))
+stat, pvalue = chisquare(counts, n*p)
+print('alfabeto:', ''.join(alphabet))
+print('aceptación medida y 1-TV:', round(accepted.mean(), 4), round(alpha, 4))
+print('frecuencia:', np.round(counts/n, 4))
+print('objetivo:', np.round(p, 4))
+print('chi cuadrado y valor p:', round(stat, 3), round(pvalue, 4))
+```
+
+Ahora proponemos bloques completos. La tabla de recuentos se reutiliza por contexto, pero cada distribución cambia con el prefijo propuesto. En el primer rechazo se descartan las propuestas siguientes. Se comprueba la distribución del **primer** carácter con chi cuadrado y se comparan la aceptación observada y el promedio de $1-\operatorname{TV}$ sobre los contextos realmente verificados. La comprobación de una posición no prueba estadísticamente la distribución de secuencias completas: la garantía conjunta procede de la inducción anterior.
+
+```python run title="Bloques con bigramas y trigramas"
+from functools import lru_cache
+
+@lru_cache(maxsize=None)
+def cached_probs(context, order):
+    return probs(context, order)
+
+def block(prefix, k, random):
+    draft_prefix = prefix
+    proposal, draft_probs = [], []
+    for _ in range(k):
+        q = cached_probs(draft_prefix[-1:], 2)
+        x = random.choice(len(alphabet), p=q)
+        proposal.append(x); draft_probs.append(q)
+        draft_prefix += alphabet[x]
+    output, probabilities, flags = [], [], []
+    for x, q in zip(proposal, draft_probs):
+        p = cached_probs(prefix[-2:], 3)
+        probabilities.append(np.minimum(p,q).sum())
+        accepted = random.random() < min(1, p[x]/q[x])
+        flags.append(accepted)
+        if not accepted:
+            residual = np.maximum(p-q, 0)
+            residual /= residual.sum()
+            output.append(int(random.choice(len(alphabet), p=residual)))
+            return output, probabilities, flags
+        output.append(int(x))
+        prefix += alphabet[x]
+    p = cached_probs(prefix[-2:], 3)
+    output.append(int(random.choice(len(alphabet), p=p)))
+    return output, probabilities, flags
+
+random = np.random.default_rng(17)
+first, tested, predicted, lengths = [], [], [], []
+for _ in range(1200):
+    result, expected, flags = block('ab', 3, random)
+    first.append(result[0]); tested.extend(flags); predicted.extend(expected); lengths.append(len(result))
+counts = np.bincount(first, minlength=len(alphabet))
+stat, pvalue = chisquare(counts, 1200*cached_probs('ab', 3))
+print('primer carácter, chi cuadrado y valor p:', round(stat, 3), round(pvalue, 4))
+print('aceptación observada y solapamiento medio:', round(np.mean(tested), 4), round(np.mean(predicted), 4))
+print('tokens emitidos por bloque:', round(np.mean(lengths), 4))
+```
+
+La prueba anterior observa solo un carácter. Para comprobar también un evento de dos caracteres, continúa la generación si el primer bloque ha emitido uno solo. La probabilidad teórica de `ra` es el producto de la probabilidad de `r` tras `ab` por la de `a` tras `abr`. Agrupar en «ra» y «otro» conserva suficientes casos esperados para esta muestra, pero tampoco convierte una prueba estadística en demostración de igualdad para todos los eventos.
+
+```python run title="Un evento de dos caracteres"
+from scipy.stats import binomtest
+random = np.random.default_rng(19)
+hits = 0
+for _ in range(1200):
+    prefix, generated = 'ab', ''
+    while len(generated) < 2:
+        result, _, _ = block(prefix, 3, random)
+        chars = ''.join(alphabet[i] for i in result)
+        generated += chars
+        prefix += chars
+    hits += generated[:2] == 'ra'
+p_event = cached_probs('ab', 3)[index['r']]*cached_probs('br', 3)[index['a']]
+print('frecuencia de ra:', round(hits/1200, 4), 'objetivo:', round(p_event, 4))
+print('valor p binomial:', round(binomtest(hits, 1200, p_event).pvalue, 4))
+```
+
+## Laboratorio local: dos modelos y dos cachés
+
+Usa [SmolLM2-1.7B](https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B) como objetivo y [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) como borrador. Requiere PyTorch, Transformers y espacio para ambos modelos; la primera ejecución puede descargarlos. El código se verificó con Transformers 5.23.0, cuya caché dinámica acepta `crop(-n)` para retirar $n$ posiciones. Otras versiones pueden usar otra interfaz. Se comprueba que los vocabularios son iguales, se fija la revisión de cada modelo y se conservan cachés separadas.
+
+Al inicio de cada bloque ambas cachés contienen todo el prefijo salvo su último token, que queda pendiente de procesar. Tras proponer $k$ tokens, el objetivo procesa ese último token más el bloque en una pasada. Después se recortan ambas cachés al prefijo original más el prefijo aceptado; la corrección queda pendiente. Cuando se aceptan todos, el borrador debe procesar también su último token para que su caché alcance la longitud correcta. Las comprobaciones de longitud buscan errores de retroceso. La comparación de TV frente al recálculo completo durante el calentamiento muestra diferencias numéricas de esta ruta, no demuestra una cota.
+
+Para hacer visible la mecánica, este código genera una longitud mínima fija e ignora EOS. Un bloque final puede superar el número solicitado. El tiempo incluye la precarga del prompt, el coste del borrador y la verificación; las llamadas de calentamiento quedan fuera. El resultado varía con la carga de la GPU, el prompt y la temperatura. La comparación de Transformers usa su propia implementación y puede parar en EOS, por lo que imprime el número real de tokens. La búsqueda en el prompt se prueba con un fragmento de código repetido, no constituye un benchmark de edición.
+
+```python run runtime=local title="Especulación con caché y modelos reales"
+import time
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+torch.manual_seed(17)
+torch.set_num_threads(4)
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+target_id = 'HuggingFaceTB/SmolLM2-1.7B'
+draft_id = 'HuggingFaceTB/SmolLM2-135M'
+target_rev = 'effd688a12921b4cc83e3312b6feb579f70f9c71'
+draft_rev = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+tokenizer = AutoTokenizer.from_pretrained(target_id, revision=target_rev)
+draft_tokenizer = AutoTokenizer.from_pretrained(draft_id, revision=draft_rev)
+assert tokenizer.get_vocab() == draft_tokenizer.get_vocab()
+dtype = torch.bfloat16 if device == 'cuda' and torch.cuda.is_bf16_supported() else torch.float32
+target = AutoModelForCausalLM.from_pretrained(target_id, revision=target_rev, dtype=dtype).to(device).eval()
+draft = AutoModelForCausalLM.from_pretrained(draft_id, revision=draft_rev, dtype=dtype).to(device).eval()
+
+def distribution(logits, temperature):
+    return torch.softmax(logits.float() / temperature, dim=-1)
+
+def crop_to(cache, length):
+    remove = cache.get_seq_length() - length
+    if remove < 0:
+        raise ValueError('la caché no alcanza el prefijo que se quiere conservar')
+    if remove:
+        cache.crop(-remove)
+
+@torch.inference_mode()
+def speculative(prompt, count=32, k=4, temperature=0.8, verify_cache=False):
+    ids = prompt.clone()
+    cache = target(ids[:, :-1], use_cache=True).past_key_values
+    draft_cache = draft(ids[:, :-1], use_cache=True).past_key_values
+    accepted_total = tested_total = calls = 0
+    while ids.shape[1] < prompt.shape[1] + count:
+        assert cache.get_seq_length() == ids.shape[1] - 1
+        assert draft_cache.get_seq_length() == ids.shape[1] - 1
+        proposals, qs = [], []
+        draft_input = ids[:, -1:]
+        full_draft = ids.clone()
+        for _ in range(k):
+            draft_out = draft(draft_input, past_key_values=draft_cache, use_cache=True)
+            draft_cache = draft_out.past_key_values
+            if verify_cache:
+                reference = draft(full_draft, use_cache=False).logits[0, -1]
+                tv = (distribution(draft_out.logits[0, -1], temperature)-distribution(reference, temperature)).abs().sum()/2
+                print('TV borrador caché frente a recálculo:', tv.item())
+            q = distribution(draft_out.logits[0, -1], temperature)
+            x = int(torch.multinomial(q, 1).item())
+            proposals.append(x); qs.append(q)
+            draft_input = torch.tensor([[x]], device=device)
+            full_draft = torch.cat((full_draft, draft_input), dim=1)
+        block = torch.tensor([[int(ids[0, -1]), *proposals]], device=device)
+        out = target(block, past_key_values=cache, use_cache=True)
+        cache = out.past_key_values
+        ps = distribution(out.logits[0], temperature)
+        if verify_cache:
+            full = torch.cat((ids, torch.tensor([proposals], device=device)), dim=1)
+            full_logits = target(full, use_cache=False).logits[0, -k-1:]
+            tv = (ps-distribution(full_logits, temperature)).abs().sum(dim=-1)/2
+            print('TV objetivo caché frente a recálculo:', tv.tolist())
+        emitted = []
+        for i, x in enumerate(proposals):
+            tested_total += 1
+            if torch.rand((), device=device) < torch.minimum(torch.ones((), device=device), ps[i, x]/qs[i][x]):
+                emitted.append(x); accepted_total += 1
+            else:
+                residual = torch.clamp(ps[i]-qs[i], min=0)
+                if residual.sum().item() <= 0:
+                    raise FloatingPointError('residual nula tras un rechazo: revisa la precisión')
+                residual /= residual.sum()
+                emitted.append(int(torch.multinomial(residual, 1).item()))
+                break
+        else:
+            emitted.append(int(torch.multinomial(ps[k], 1).item()))
+        accepted_here = len(emitted)-1
+        crop_to(cache, ids.shape[1]+accepted_here)
+        if accepted_here == k:
+            draft_cache = draft(draft_input, past_key_values=draft_cache, use_cache=True).past_key_values
+        crop_to(draft_cache, ids.shape[1]+accepted_here)
+        ids = torch.cat((ids, torch.tensor([emitted], device=device)), dim=1)
+        calls += 1
+    return ids, accepted_total, tested_total, calls
+
+@torch.inference_mode()
+def baseline(prompt, count=32, temperature=0.8):
+    ids = prompt.clone()
+    cache = target(ids[:, :-1], use_cache=True).past_key_values
+    for _ in range(count):
+        out = target(ids[:, -1:], past_key_values=cache, use_cache=True)
+        cache = out.past_key_values
+        p = distribution(out.logits[0, -1], temperature)
+        ids = torch.cat((ids, torch.multinomial(p, 1).reshape(1, 1)), dim=1)
+    return ids
+
+def measure(fn):
+    if device == 'cuda': torch.cuda.synchronize()
+    start = time.perf_counter()
+    result = fn()
+    if device == 'cuda': torch.cuda.synchronize()
+    return result, time.perf_counter()-start
+
+prompt = tokenizer('Explain why a cache helps autoregressive generation:', return_tensors='pt').input_ids.to(device)
+baseline(prompt, count=2)
+speculative(prompt, count=8, k=2, verify_cache=True)
+for temperature in (0.7, 1.0):
+    _, elapsed_base = measure(lambda: baseline(prompt, temperature=temperature))
+    print('temperatura', temperature, 'base tokens/s', 32/elapsed_base)
+    for k in (2, 4):
+        (ids, accepted, tested, calls), elapsed = measure(lambda: speculative(prompt, k=k, temperature=temperature))
+        generated = ids.shape[1]-prompt.shape[1]
+        print('k', k, 'tokens', generated, 'aceptados/verificados', accepted, tested,
+              'tokens por llamada', generated/calls, 'tokens/s', generated/elapsed,
+              'velocidad relativa', (generated/elapsed)/(32/elapsed_base))
+
+draft.generation_config.num_assistant_tokens = 4
+draft.generation_config.num_assistant_tokens_schedule = 'constant'
+draft.generation_config.assistant_confidence_threshold = 0.0
+@torch.inference_mode()
+def builtin(ids, **kwargs):
+    output = target.generate(ids, max_new_tokens=32, do_sample=True, temperature=0.8,
+                             pad_token_id=tokenizer.eos_token_id, **kwargs)
+    return output.shape[1]-ids.shape[1]
+
+_, _ = measure(lambda: builtin(prompt))
+n, elapsed = measure(lambda: builtin(prompt))
+library_base = n/elapsed
+print('Transformers base:', n, 'tokens, tokens/s', library_base)
+_, _ = measure(lambda: builtin(prompt, assistant_model=draft))
+n, elapsed = measure(lambda: builtin(prompt, assistant_model=draft))
+print('Transformers con borrador:', n, 'tokens, tokens/s', n/elapsed, 'velocidad relativa', (n/elapsed)/library_base)
+editing = tokenizer('def square(x):' + chr(10) + '    return x*x' + chr(10)*2 + 'def square(x):' + chr(10) + '    return', return_tensors='pt').input_ids.to(device)
+for name, options in [('base', {}), ('prompt lookup', {'prompt_lookup_num_tokens':4, 'max_matching_ngram_size':2})]:
+    _, _ = measure(lambda: builtin(editing, **options))
+    n, elapsed = measure(lambda: builtin(editing, **options))
+    print(name, 'tokens', n, 'tokens/s', n/elapsed)
+```
+
+Los conteos de aceptación incluyen solo los tokens examinados hasta el primer rechazo de cada bloque. Para una comparación útil repite mediciones con varios prompts y longitudes, separa prefill de decodificación, informa del lote y mide también throughput agregado. La implementación de la biblioteca puede cambiar sus políticas entre versiones; no atribuyas una diferencia de tiempo únicamente a la calidad del borrador.
+
+En tres ejecuciones cortas de la implementación propia sobre la RTX 3060 compartida, las velocidades relativas observadas para las cuatro combinaciones de temperatura y $k$ quedaron entre aproximadamente 0.13 y 0.94: fueron más lentas que sus respectivas líneas base. Esas cifras no establecen un rendimiento estable, y el coste de Python, sincronizaciones y cambios de carga es parte de la medición. En una de las pruebas del prompt de código, la búsqueda de prompt de Transformers produjo aproximadamente 1.52 veces la velocidad de su línea base; es una observación de ese ejemplo repetitivo, no una ganancia general. La biblioteca se compara con su propia línea base a temperatura 0.8 y mantiene sus opciones de generación por defecto, que pueden incluir truncado y diferir de la implementación propia. La autoespeculación necesita un modelo preparado para salida temprana y aquí se explica, pero no se midió.
+
+## Ejercicios
+
+<ProofExercise id="masa-salida" statement="Demuestra que la salida corregida sigue p." setup="p y q son distribuciones discretas y se propone X de q." steps={[
+  {prompt:"¿Qué masa de un símbolo x se acepta?", options:[String.raw`$\min(p(x),q(x))$`, String.raw`$p(x)q(x)$`, String.raw`$p(x)$`], answer:0, optionNotes:["La propuesta aporta q y la aceptación recorta la masa al mínimo.","La regla no multiplica simplemente ambas probabilidades.","Solo ocurre cuando p no supera q en ese símbolo."]},
+  {prompt:"¿Qué masa aporta la corrección?", options:[String.raw`$(q(x)-p(x))_+$`, String.raw`$(p(x)-q(x))_+$`, String.raw`$1-p(x)$`], answer:1, optionNotes:["Es el exceso de propuesta, no la masa que falta.","La probabilidad de rechazo cancela la normalización de la residual.","La residual depende de la diferencia entre distribuciones."]}
+]} conclusion="La suma de ambas masas es p(x) para cada símbolo." />
+
+<ProofExercise id="aceptacion-tv" statement="Relaciona aceptación y variación total." setup="p y q suman uno." steps={[
+  {prompt:"¿Cómo se expresa el mínimo?", options:[String.raw`$\min(a,b)=(a+b-|a-b|)/2$`, String.raw`$\min(a,b)=|a-b|$`, String.raw`$\min(a,b)=(a+b+|a-b|)/2$`], answer:0, optionNotes:["Correcto en ambos órdenes de a y b.","La diferencia no es el mínimo.","Esa expresión es el máximo."]},
+  {prompt:"¿Qué resulta al sumar sobre el vocabulario?", options:[String.raw`$1-\tfrac12\sum_x|p(x)-q(x)|$`, String.raw`$\tfrac12\sum_x|p(x)-q(x)|$`, "Siempre uno"], answer:0, optionNotes:["Las dos sumas de masas dan dos.","Eso es la distancia, no la aceptación.","Solo si las distribuciones coinciden."]}
+]} conclusion="La aceptación es uno menos la distancia de variación total." />
+
+<NumericExercise id="esperanza" question="Con aceptación constante 0.8 y k = 4, ¿cuántos tokens se emiten por verificación en esperanza?" answer={3.3616} rtol={0.00001} solution="Suma 1 + 0.8 + 0.8² + 0.8³ + 0.8⁴ = 3.3616." hints={["Incluye el token de corrección o adicional."]} />
+
+<NumericExercise id="aceleracion" question="Con la misma aceptación 0.8 y k = 4, ¿cuál es la aceleración ideal si cada token del borrador cuesta el 5 % de una pasada del objetivo?" answer={2.8013333333333335} rtol={0.00001} solution="Se esperan 3.3616 tokens por bloque y el coste es 1 + 4 × 0.05 = 1.2 pasadas equivalentes. La razón es 3.3616/1.2 ≈ 2.8013." hints={["Cuenta los cuatro pasos de borrador y una verificación."]} />
+
+<CodeExercise id="paso-especulativo" prompt="Implementa `speculative_step(p_probs, q_probs, draft_tokens, rng)`. Cada fila i de p y q es la distribución correspondiente al prefijo propuesto hasta i; p tiene una fila adicional para el caso de aceptar todos. Devuelve el prefijo aceptado seguido de una muestra residual, o de la muestra adicional. Recibes tokens ya propuestos de q y un generador de NumPy." starter={`import numpy as np
+def speculative_step(p_probs, q_probs, draft_tokens, rng):
+    pass`} tests={`import numpy as np
+def test_rechazo_seguro():
+    "Una propuesta imposible para p se corrige con la residual"
+    p = np.array([[1., 0.], [1., 0.]])
+    q = np.array([[0., 1.]])
+    assert speculative_step(p, q, [1], np.random.default_rng(2)) == [0]
+def test_todos_aceptados():
+    "Con p igual a q se añade una muestra del objetivo"
+    p = np.array([[0., 1.], [1., 0.]])
+    q = np.array([[0., 1.]])
+    assert speculative_step(p, q, [1], np.random.default_rng(2)) == [1, 0]
+def test_distribucion():
+    "La corrección recupera p en un caso solapado"
+    p = np.array([[0.7, 0.3], [0.5, 0.5]])
+    q = np.array([[0.2, 0.8]])
+    rng = np.random.default_rng(7)
+    out = [speculative_step(p, q, [rng.choice(2, p=q[0])], rng)[0] for _ in range(6000)]
+    assert abs(np.mean(np.array(out) == 0) - 0.7) < 0.035
+`} solution={`import numpy as np
+def speculative_step(p_probs, q_probs, draft_tokens, rng):
+    result = []
+    for i, x in enumerate(draft_tokens):
+        p, q = p_probs[i], q_probs[i]
+        if rng.random() < min(1., p[x] / q[x]):
+            result.append(x)
+        else:
+            residual = np.maximum(p - q, 0.)
+            residual /= residual.sum()
+            result.append(int(rng.choice(len(p), p=residual)))
+            return result
+    result.append(int(rng.choice(len(p_probs[-1]), p=p_probs[-1])))
+    return result`} hints={["En el primer rechazo ignora todo el resto del borrador.", "La residual normalizada usa la parte positiva de p menos q."]} />
+
+<Quiz id="temperatura" question="¿Qué se puede asegurar al cambiar la temperatura?" options={["La aceptación siempre sube.", "La aceptación siempre baja.", "Puede subir o bajar; hay que calcular las distribuciones transformadas.", "La aceptación voraz equivale a que p y q tengan las mismas probabilidades completas."]} answer={2} optionNotes={["No existe una monotonía general de la distancia TV.","Tampoco existe una monotonía inversa general.","La aceptación depende del solapamiento de las distribuciones efectivamente utilizadas.","En voraz importa la coincidencia de los argmáximos, no todas las probabilidades."]} explanation="La temperatura modifica el solapamiento según los logits de ambos modelos." />
+
+<KeyIdea>La especulación separa quién propone de quién decide: la aceptación y la residual reproducen exactamente el objetivo, mientras que la velocidad depende de la aceptación y de los costes reales de la máquina.</KeyIdea>

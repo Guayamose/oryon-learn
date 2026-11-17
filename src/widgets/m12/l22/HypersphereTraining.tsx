@@ -266,7 +266,7 @@ export default function HypersphereTraining() {
         <>
           <Readout label="Pasos de entrenamiento" value={`${stepRef.current}`} />
           <Readout label="Alineamiento $\mathbb{E}\|z - z'\|^2$" value={num(cur.align, 3)} emphasis />
-          <Readout label="Uniformidad (mínimo teórico $-2.080$)" value={minus(num(cur.unif, 3))} emphasis />
+          <Readout label="Uniformidad (referencia poblacional $-2.080$)" value={minus(num(cur.unif, 3))} emphasis />
           <Readout label="Norma de la media $\|\bar z\|$ (1 = colapso)" value={num(cur.meanNorm, 3)} />
           <Readout label="Grupo recuperado por 5 vecinos" value={`${num(100 * cur.knn, 1)} %`} />
           {collapsed && (

@@ -67,7 +67,7 @@ export default function DroBall() {
   }, [mode, l, m, s, n]);
 
   let status: { tone: 'info' | 'warn' | 'good'; text: string };
-  if (mode === 'chi2') {
+  if (mode === 'chi2' && 'clipped' in res) {
     if (res.value >= l[n - 1] - 1e-9) status = { tone: 'warn', text: `Con $r \\ge ${num(0.5 * (n - 1), 1)}$ el adversario pone toda la masa en la pérdida mayor: el DRO vale el máximo de la muestra y no puede ir más allá. Una bola de $f$-divergencia nunca crea pérdidas que no estén en los datos.` };
     else if (r <= rStar) status = { tone: 'good', text: `Igualdad exacta: el peor caso es $\\bar\\ell + \\sqrt{2r}\\,s = ${num(approx, 4)}$ porque ningún peso llega a cero (eso ocurre hasta $r^* = ${num(rStar, 3)}$). El DRO es la media más una penalización por la desviación típica.` };
     else status = { tone: 'info', text: `Por encima de $r^* = ${num(rStar, 3)}$ el adversario querría pesos negativos en las pérdidas pequeñas: anula ${res.clipped.toString()} de ellos y la fórmula de la varianza pasa a ser solo una cota superior (${num(approx, 3)} frente al valor exacto ${num(res.value, 3)}).` };

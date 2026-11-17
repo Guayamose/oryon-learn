@@ -1,0 +1,14 @@
+import { useMemo } from 'react';
+import { Widget, Plot, Curve, Player, useStepper, Readout, Legend, num, type Vec2 } from '@/widgets/kit';
+import { solveFD } from './fd';
+function treeBoundary(n:number){const r=.05,sigma=.2,dt=1/n,u=Math.exp(sigma*Math.sqrt(dt)),d=1/u,p=(Math.exp(r*dt)-d)/(u-d),disc=Math.exp(-r*dt);let values=Array.from({length:n+1},(_,j)=>Math.max(100-100*u**(2*j-n),0));const out:Vec2[]=[];for(let i=n-1;i>=0;i--){let edge:number|null=null;values=Array.from({length:i+1},(_,j)=>{const S=100*u**(2*j-i),intrinsic=Math.max(100-S,0),cont=disc*((1-p)*values[j]+p*values[j+1]);if(intrinsic>0&&intrinsic>cont+1e-9)edge=S;return Math.max(intrinsic,cont);});if(edge!==null)out.push([(n-i)*dt,edge]);}return out.reverse();}
+export default function FreeBoundary(){
+ const d=useMemo(()=>{const x=solveFD('put',true,100,40,1,0),tree=treeBoundary(40);return {...x,tree};},[]),player=useStepper(d.slices.length,{interval:250,startAtEnd:true}),slice=d.slices[player.step];
+ const value:Vec2[]=d.S.map((s,i)=>[s,slice.values[i]]).filter(p=>p[0]<=150) as Vec2[],payoff:Vec2[]=d.S.map(s=>[s,Math.max(100-s,0)]).filter(p=>p[0]<=150) as Vec2[],boundary:Vec2[]=d.slices.slice(1,player.step+1).filter(x=>x.boundary!==null).map(x=>[x.tau,x.boundary!] as Vec2);
+ return <Widget layout="bottom" hint="La frontera EDP es el mayor nodo con ejercicio hasta K; árbol y malla tienen discretizaciones distintas. La igualdad en la frontera es tolerancia numérica, no un ejercicio estrictamente superior." onReset={()=>{player.setPlaying(false);player.setStep(d.slices.length-1);}}
+  controls={<Player stepper={player} label={i=>`Tiempo restante τ = ${num(d.slices[i].tau,2)}`}/>} readouts={<><Readout label="Tiempo restante τ" value={num(slice.tau,3)}/><Readout label="Frontera de malla" value={slice.boundary===null?'Sin nodo':num(slice.boundary,2)}/><Readout label="Residuo máximo PSOR" value={d.maxResidual.toExponential(2)}/></>}>
+  <Legend items={[{label:'Put americana EDP',color:'var(--viz-1)',kind:'line'},{label:'Ejercicio inmediato',color:'var(--viz-2)',kind:'line'},{label:'Frontera EDP',color:'var(--viz-1)',kind:'line'},{label:'Frontera árbol',color:'var(--viz-5)',kind:'line'}]}/>
+  <Plot x={[0,155]} y={[-5,85]} margin={{left:42,right:12,bottom:25,top:10}} equal={false} height={200} xLabel="Precio S" yLabel="Valor" ariaLabel="Valor y ejercicio de put americana"><Curve points={value} color="var(--viz-1)"/><Curve points={payoff} color="var(--viz-2)" dashed/></Plot>
+  <Plot x={[-.08,1.05]} y={[40,105]} margin={{left:38,right:12,bottom:25,top:10}} equal={false} height={180} xLabel="Tiempo restante" yLabel="Frontera S" ariaLabel="Frontera de ejercicio frente a tiempo restante"><Curve points={boundary} color="var(--viz-1)"/><Curve points={d.tree.filter(p=>p[0]<=slice.tau)} color="var(--viz-5)" dashed/></Plot>
+ </Widget>;
+}

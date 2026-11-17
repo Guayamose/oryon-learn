@@ -1,0 +1,23 @@
+import { useState } from 'react';
+import { Widget, Segmented, Readout } from '@/widgets/kit';
+
+type Gate='or'|'and';
+type Direction='restore'|'corrupt';
+/** Compara restauración y corrupción en dos vías booleanas AND/OR. */
+export default function RedundantPaths() {
+  const [gate,setGate]=useState<Gate>('or');
+  const [direction,setDirection]=useState<Direction>('restore');
+  const [path,setPath]=useState('0');
+  const clean=[1,1], corrupt=[0,0];
+  const x=direction==='restore'?[...corrupt]:[...clean];
+  x[Number(path)] = direction==='restore'?1:0;
+  const output=gate==='or'?Math.max(...x):Math.min(...x);
+  return <Widget layout="bottom" hint="Cambia la puerta, la dirección del parche y la vía intervenida." onReset={()=>{setGate('or');setDirection('restore');setPath('0');}}
+    controls={<><Segmented label="Puerta" value={gate} onChange={setGate} options={[{value:'or',label:'OR'},{value:'and',label:'AND'}]}/><Segmented label="Intervención" value={direction} onChange={setDirection} options={[{value:'restore',label:'Restaurar'},{value:'corrupt',label:'Corromper'}]}/><Segmented label="Vía intervenida" value={path} onChange={setPath} options={[{value:'0',label:'A'},{value:'1',label:'B'}]}/></>}
+    readouts={<Readout label="Salida tras intervención" value={String(output)} emphasis/>}>
+    <div style={{display:'grid',gridTemplateColumns:'minmax(0,1fr) minmax(0,1fr)',gap:'0.6rem',padding:'1rem'}}>
+      {x.map((v,i)=><div key={i} style={{border:'1px solid var(--line)',borderRadius:'var(--r-xs)',padding:'0.75rem',minWidth:0}}><div>Vía {i===0?'A':'B'}</div><strong>{v}</strong><div style={{color:'var(--ink-2)',fontSize:'0.85rem'}}>{Number(path)===i?'intervenida':'sin intervenir'}</div></div>)}
+      <div style={{gridColumn:'1 / -1',textAlign:'center',padding:'0.6rem',background:'var(--surface-2)',borderRadius:'var(--r-xs)'}}>Puerta {gate.toUpperCase()} → {output}</div>
+    </div>
+  </Widget>;
+}

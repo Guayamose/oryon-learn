@@ -42,10 +42,11 @@ export default function CollapseLab() {
   const series = SIAM_X.map((xv, j) => ({
     name: `dir. ${j + 1} (var. ${num(xv, xv < 1 ? 2 : 1)})`,
     color: DIR_COLORS[j],
-    points: runs.map((r) => [r.t, Math.max(FLOOR, r.sv[j])] as [number, number]),
+    points: runs.map((r) => [r.t, Math.max(FLOOR, Number(r.sv[j].toFixed(8)))] as [number, number]),
   }));
-  const lossSeries = [{ name: 'pérdida', color: 'var(--ink-2)', points: runs.map((r) => [r.t, r.loss] as [number, number]) }];
+  const lossSeries = [{ name: 'pérdida', color: 'var(--ink-2)', points: runs.map((r) => [r.t, Number(r.loss.toFixed(8))] as [number, number]) }];
   const lossMax = Math.max(...runs.map((r) => r.loss), 1e-3);
+  const lossDomainMax = Math.max(0.05, Math.ceil(lossMax * 1080) / 1000);
 
   const verdict =
     diag.kind === 'completo'
@@ -87,11 +88,11 @@ export default function CollapseLab() {
           <Callout tone={tone}>
             <RichText text={verdict} />
           </Callout>
-          <Readout label="Desviaciones típicas finales" value={last.sv.map((v) => (v < FLOOR ? '0' : num(v, v < 0.01 ? 4 : 2))).join('  ')} />
+          <Readout label="Desviación final mínima / máxima" value={`${num(Math.min(...last.sv), 3)} / ${num(Math.max(...last.sv), 3)}`} />
           <Readout label="Mayor desviación típica" value={num(Math.max(...last.sv), 4)} emphasis />
-          <Readout label="Rango efectivo (sobre esas desviaciones)" value={diag.kind === 'completo' ? 'sin sentido: todo es ≈ 0' : num(er, 2)} />
+          <Readout label="Rango efectivo (sobre esas desviaciones)" value={diag.kind === 'completo' ? 'no fiable' : num(er, 2)} />
           <Readout label="Pérdida final / máxima" value={`${num(last.loss, 4)} / ${num(lossMax, 3)}`} />
-          {cfg.ema && <Readout label="El objetivo no recibe gradiente" value="la media móvil actúa como stop-gradient" />}
+          {cfg.ema && <Readout label="Objetivo sin gradiente" value="media móvil" />}
           {diag.kind === 'completo' && dropped > 0.9 && (
             <Callout tone="warn">
               <RichText text="La pérdida ha bajado hasta casi cero: si solo miraras la pérdida, este entrenamiento parecería perfecto." />
@@ -114,7 +115,7 @@ export default function CollapseLab() {
         <div style={{ ...panelTitle, marginTop: '0.5rem' }}>
           <RichText text="Pérdida $\tfrac12\,\E\|\mat{W}_p\mat{W}\vb{x}_1 - \mat{W}_a\vb{x}_2\|^2$" />
         </div>
-        <LineChart series={lossSeries} height={150} x={{ label: 'paso de descenso', domain: [0, runs[runs.length - 1].t] }} y={{ label: 'pérdida', domain: [0, Math.max(0.05, lossMax * 1.08)] }} />
+        <LineChart series={lossSeries} height={150} x={{ label: 'paso de descenso', domain: [0, runs[runs.length - 1].t] }} y={{ label: 'pérdida', domain: [0, lossDomainMax] }} />
       </div>
     </Widget>
   );

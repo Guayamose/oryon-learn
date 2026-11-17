@@ -1,0 +1,276 @@
+---
+lesson: m21-l14
+status: completa
+---
+
+import Planner from '@/widgets/m21/l14/Planner';
+import Mesh from '@/widgets/m21/l14/Mesh';
+import Failures from '@/widgets/m21/l14/Failures';
+
+## Una configuración es una distribución y un calendario
+
+Un modelo grande puede necesitar repartir parámetros, activaciones y trabajo a la vez. La <Concept id="m21.parallelism-composition">composición de paralelismos</Concept> combina datos (DP), tensores (TP), etapas (PP), contexto (CP) y expertos (EP). Cada eje crea grupos con colectivas distintas y cada grupo ocupa enlaces físicos concretos. Una configuración que cabe en memoria puede seguir siendo lenta si la comunicación frecuente atraviesa una red compartida.
+
+<Figure title="Planifica una configuración" interactive caption="Los grados, la memoria y los tiempos usan hipótesis simplificadas descritas en la figura. La búsqueda enumera configuraciones y escoge la menor estimación entre las que caben; no mide rendimiento real."><Planner client:visible /></Figure>
+
+Para el ejemplo del planificador, $N=DP\cdot TP\cdot PP\cdot CP$. EP es un subgrupo de DP: debe dividir DP y reparte expertos entre esos rangos; las réplicas de cada experto son $DP/EP$. Esto es una convención de esta malla, no una identidad universal: otras implementaciones organizan EP con grupos solapados de otra forma. No multipliques EP otra vez por $N$ si sus rangos ya están contados dentro de DP. Las capas densas y los expertos pueden tener grupos distintos para sincronizar gradientes.
+
+<Figure title="La malla sobre dos nodos" interactive caption="Mueve las dimensiones de más rápida a más lenta y observa qué grupos tocan ambos nodos. La cuadrícula asigna coordenadas a las 16 GPU de un clúster hipotético."><Mesh client:visible /></Figure>
+
+TP comunica dentro de cada capa y suele preferir enlaces de alta velocidad dentro del nodo. PP envía activaciones y gradientes entre etapas, CP mueve información de atención y DP sincroniza réplicas. [Megatron-LM](https://arxiv.org/abs/2104.04473) observa en sus experimentos que TP dentro de un nodo y PP entre nodos pueden ser una combinación útil; no es una ley para toda topología. Una dimensión interna cuyo tamaño divide el número de GPU por nodo forma grupos locales en la colocación lineal de la figura. Cambiar el orden puede hacer que esos mismos grupos crucen nodos.
+
+La asignación de coordenadas debe formar parte del plan. Con dos nodos de ocho GPU, si TP=4 es el índice más rápido, cada grupo de cuatro ocupa GPU contiguas y queda dentro de un nodo. Si se cambia el orden de ejes, las mismas cuatro coordenadas TP pueden distribuirse entre nodos. El número total de GPU y los grados no cambian, pero sí la ruta de las colectivas. En una red real también importan la afinidad de tarjetas de red, los enlaces compartidos y la colocación de procesos; una enumeración lineal es solo una aproximación.
+
+DP no siempre significa que cada GPU almacene una copia completa de los estados. FSDP puede fragmentar parámetros, gradientes y optimizador entre las réplicas de datos y reunir lo necesario para cada capa. Con CP se reparten posiciones, pero los parámetros de la capa pueden seguir replicados a lo largo de ese eje y sus contribuciones a gradientes deben combinarse. La malla describe quién colabora en cada operación; no sustituye una especificación de qué tensor se replica o fragmenta.
+
+## Buscar con un modelo explícito
+
+La <Concept id="m21.parallel-configuration-search">búsqueda de configuración</Concept> enumera factores válidos y descarta los que no caben. Entre las restricciones están divisibilidad de cabezas por TP, capas por PP, secuencia por CP y lote local por micro-lote. Las reglas de divisibilidad describen el reparto sencillo; padding, réplica o capas desiguales pueden permitir otras configuraciones con costes adicionales. La regla de situar TP dentro del nodo también puede relajarse, pero obliga a modelar su red más lenta.
+
+Para un modelo denso con $P$ parámetros y una división equilibrada TP×PP, hay $P/(TP\cdot PP)$ parámetros lógicos por rango antes de ZeRO. Con parámetros y gradientes BF16, maestro y dos momentos FP32, ZeRO-1 conserva cuatro bytes por parámetro para peso y gradiente y reparte doce bytes de estado de optimizador sobre DP. Su estimación es
+
+$$
+\frac{P}{TP\cdot PP}\left(4+\frac{12}{DP}\right)\quad\text{bytes por GPU}.
+$$
+
+Para 70 mil millones de parámetros, TP=8, PP=4 y DP=32, esto da 9.5703125 GB decimales por GPU, antes de activaciones y buffers. En MoE, la herramienta cuenta por separado parámetros densos y expertos: divide los segundos por EP y reparte sus estados del optimizador entre $DP/EP$ réplicas. No presupone que un experto diferente sea una réplica del primero.
+
+El modelo de la figura estima activaciones a partir de micro-lote, secuencia, ancho, número de capas y activaciones en vuelo. Usa una aproximación a los términos de memoria de TP y secuencia, sin el término cuadrático de atención ni buffers. Estima cómputo como $6P_{activo}Bs$ FLOPs útiles, añade recómputo si se activa, y separa cómputo, burbuja y comunicación. TP usa all-reduce ideal tipo anillo; CP mueve K/V, PP envía activaciones y EP hace despacho y retorno ilustrativos. Un término alfa-beta suma latencia por ronda y tamaño sobre ancho de banda. No se solapa comunicación ni se representa congestión, variación de kernels, embedding desbalanceado o fallos de memoria por fragmentación.
+
+Al comparar candidatos, primero comprueba factibilidad y después tiempo. Si un candidato estima 79 GiB en una GPU de 80 GiB, el modelo todavía no garantiza que el trabajo arranque: activaciones no contabilizadas, buffers de comunicación y fragmentación pueden agotar el margen. Una estimación holgada también puede fallar si la última etapa contiene una cabeza mucho más grande que la media. La búsqueda selecciona el mínimo de sus candidatos, no demuestra que exista un óptimo global ni que el ganador sea el más rápido en hardware.
+
+El término alfa-beta distingue mensajes pequeños y grandes. Una colectiva con muchos mensajes pequeños paga repetidamente la latencia; una de tensores grandes puede quedar limitada por ancho de banda. Reducir bytes no implica necesariamente reducir tiempo si aumenta el número de rondas. Además, sumar los tiempos supone que todo queda expuesto: si comunicación y cómputo se solapan, esa suma puede sobreestimar el paso. A la inversa, congestión y colas pueden hacerlo mayor que el modelo.
+
+La MFU estimada divide FLOPs útiles por tiempo total y pico agregado. No es utilización instantánea, ni incluye en el numerador trabajo extra de recomputación. Reducir micro-lote puede bajar memoria, pero cambia el número de micro-lotes $m=B/(DP\cdot b)$ y la eficiencia real de las multiplicaciones. En el modelo equilibrado de GPipe la sobrecarga frente al ideal es $(PP-1)/m$; por eso un pipeline profundo con pocos micro-lotes puede pagar mucha espera.
+
+El laboratorio explora una malla de 64 GPU y contrasta un caso TP8/PP8 con el experimento de 91 B de [Narayanan et al.](https://arxiv.org/abs/2104.04473), que estudiaron ese grado y varios micro-lotes. Los demás tamaños internos y anchos de banda del ejemplo son sustitutos declarados; no se presentan sus segundos como una medición del artículo. En el informe [Llama 3](https://arxiv.org/abs/2407.21783), el orden de dimensiones tiene en cuenta la red y FSDP; [DeepSeek-V3](https://arxiv.org/abs/2412.19437) informa PP16 y EP64 con ZeRO-1, y evita TP en su entrenamiento mediante otras optimizaciones. Son diseños con hipótesis distintas. [Alpa](https://arxiv.org/abs/2201.12023) automatiza decisiones de partición con un modelo de costes más amplio que esta búsqueda por rejilla.
+
+## Guardar y cambiar la malla
+
+Un <Concept id="m21.distributed-checkpointing">checkpoint distribuido</Concept> guarda fragmentos de un estado lógico y metadatos para reconstruirlos. Al reanudar con otra malla, cada rango puede leer las partes que necesita para su nueva partición. [PyTorch Distributed Checkpoint](https://docs.pytorch.org/docs/stable/distributed.checkpoint.html) admite este patrón para estructuras compatibles. Un guardado asíncrono puede esconder parte de la escritura, pero debe aislar una instantánea coherente de las actualizaciones y esperar su confirmación antes de tratarla como recuperable.
+
+La continuidad exacta requiere más que los pesos: estados del optimizador, paso, planificador de tasa, aleatoriedad, posición y orden de datos, y cualquier estado específico del modelo. Cambiar el número de procesos puede cambiar el orden de reducciones y el consumo de números aleatorios; por tanto re-fragmentar no garantiza coincidencia bit a bit para cualquier entrenamiento. El laboratorio verifica una actualización determinista elemento a elemento en CPU: guarda peso, momento y paso con cuatro rangos, simula una caída después del guardado y recarga con dos. Su señal de datos depende del paso global, no de un generador mutable; no demuestra continuidad estocástica general.
+
+Un reanudador debe saber si el último guardado terminó. Una secuencia robusta escribe fragmentos y metadatos en una ubicación temporal, comprueba las finalizaciones y publica un indicador de compromiso solo después. El mecanismo exacto depende de las garantías del almacenamiento; un renombrado atómico local no implica que un almacén remoto tenga la misma semántica. Si falla el proceso durante la escritura, se conserva el checkpoint anterior y se descarta el incompleto. Probar la lectura es tan importante como observar una operación de escritura exitosa.
+
+## Cada cuánto guardar
+
+La <Concept id="m21.checkpoint-interval-optimization">optimización del intervalo de checkpoint</Concept> equilibra dos pérdidas. Si guardar cuesta $C$, guardar cada $\tau$ unidades de trabajo desperdicia aproximadamente $C/\tau$. Con fallos de media $M$ y fallo uniforme dentro del intervalo, se pierde en promedio $\tau/2$ por fallo, o $\tau/(2M)$ por unidad de tiempo. La aproximación de Young minimiza
+
+$$
+W(\tau)=\frac{C}{\tau}+\frac{\tau}{2M},\qquad
+\tau^*=\sqrt{2CM}.
+$$
+
+La derivada es $-C/\tau^2+1/(2M)$ y la segunda derivada $2C/\tau^3$ es positiva para $\tau>0$. Con $M=180$ min y $C=5$ min, $\tau^*=\sqrt{1800}\approx42.43$ min de trabajo y la aproximación $1-W$ da 76.43 % de goodput. El modelo es de primer orden: aquí la pérdida no es muy pequeña y conviene considerar el guardado finito y el reinicio. [Daly](https://citeseerx.ist.psu.edu/document?doi=6e1ceacdaa0c979cf52af5f478cc2a9891e2b6a0&repid=rep1&type=pdf) estudia una corrección de orden superior incluyendo fallos durante el guardado y tiempo de recuperación; las fórmulas varían según si el intervalo cuenta solo trabajo útil o también escritura.
+
+<Figure title="Fallos y guardados" interactive caption="Una trayectoria reproducible con fallos independientes por GPU y reinicio instantáneo. Young es una aproximación; el goodput observado depende de la trayectoria finita y de su último checkpoint confirmado."><Failures client:visible /></Figure>
+
+Si cada GPU tiene fallos exponenciales independientes de media $M_g$, la tasa del clúster es la suma de tasas y el tiempo medio hasta el primer fallo es $M_g/N$. El supuesto falla si una interrupción de red afecta a muchos nodos a la vez. La figura cuenta trabajo solo al confirmar el checkpoint, incluso si hay trabajo útil aún en vuelo al terminar el horizonte. El reinicio instantáneo es una simplificación; con lectura lenta, reparación y colas, el coste de caída es mayor.
+
+El intervalo óptimo aumenta con la raíz del coste de guardar y con la raíz del tiempo entre fallos. Cuadruplicar el coste de escritura duplica el intervalo, no lo cuadruplica. Cuadruplicar el número de GPU independientes reduce el MTBF del clúster a la cuarta parte y divide el intervalo sugerido por dos. Esto no predice por sí solo un servicio fiable: un fallo correlacionado, una pérdida de checkpoint o una reparación larga cambia las tasas y los costes efectivos.
+
+## Fallos, nodos lentos y bloqueos
+
+La <Concept id="m21.large-scale-fault-tolerance">tolerancia a fallos a escala</Concept> combina detección, un checkpoint íntegro, reinicio y reanudación. Un checkpoint escrito a medias no debe sustituir al último confirmado; un manifiesto o renombrado atómico puede marcar la finalización según el sistema de almacenamiento. Una captura incoherente de pesos y momento puede cargar sin error de formato y aun así cambiar el entrenamiento.
+
+La <Concept id="m21.distributed-debugging">depuración distribuida</Concept> empieza por localizar el primer rango que dejó de avanzar. Si los rangos ejecutan colectivas en distinto orden, esperan operaciones incompatibles; si uno se queda sin memoria, los demás pueden quedar esperando una colectiva que nunca inicia. Una rama condicional dependiente del rango puede producir el mismo síntoma. Un nodo lento puede llegar tarde sin haber divergido. Compara trazas por rango con nombres y secuencias de colectivas, errores anteriores, memoria y tiempos; un timeout es una señal, no una prueba de que la biblioteca de red sea la causa.
+
+El laboratorio inyecta un paso replicado distinto en un rango y compara hashes; detecta esa divergencia concreta, pero no detecta todo bloqueo ni demuestra corrupción de parámetros fragmentados. Las sumas de comprobación solo son comparables para datos que deberían ser iguales. Hashes de fragmentos distintos no tienen por qué coincidir; para ellos hay que reconstruir o verificar cada fragmento contra su referencia.
+
+## Laboratorio: búsqueda por rejilla
+
+El siguiente planificador denso cuenta ZeRO, activaciones, cuatro términos de comunicación y burbuja. El conjunto de candidatos, velocidad de enlace, eficiencia y formas son supuestos explícitos; no se calibra contra una ejecución real ni busca sobre todas las mallas posibles.
+
+```python run title="Buscar configuraciones"
+from itertools import product
+
+# Modelo deliberadamente sencillo; todos los tiempos son estimaciones, no mediciones.
+model=dict(params=91e9, active=91e9, layers=72, heads=80, hidden=10240, seq=2048, batch=512)
+cluster=dict(world=64, node=8, memory=80*2**30, peak=312e12, efficiency=0.45,
+             local_bw=200e9, network_bw=25e9, latency=10e-6)
+
+def valid(world,model,node,micro=2):
+    for tp,pp,cp in product((1,2,4,8,16,32,64),repeat=3):
+        denom=tp*pp*cp
+        if world%denom: continue
+        dp=world//denom
+        if tp>node or node%tp or model['heads']%tp or model['layers']%pp or model['seq']%cp: continue
+        if model['batch']%(dp*micro): continue
+        yield dict(dp=dp,tp=tp,pp=pp,cp=cp,micro=micro)
+
+def estimate(c, model, cluster, zero=1, sp=True, recompute=False):
+    dp,tp,pp,cp,micro=(c[k] for k in ('dp','tp','pp','cp','micro'))
+    m=model['batch']//(dp*micro); P=model['params']/(tp*pp)
+    # Parámetros y gradientes BF16; maestro + dos momentos FP32.
+    coefficients=[16,4+12/dp,2+14/dp,16/dp]
+    states=P*coefficients[zero]
+    activation=micro*model['seq']/cp*model['hidden']*(34/tp if sp else 10+24/tp)*model['layers']/pp*min(m,pp)
+    if recompute: activation*=0.5
+    memory=states+activation
+    ideal=6*model['active']*model['batch']*model['seq']/(cluster['world']*cluster['peak'])
+    compute=ideal/cluster['efficiency']*(4/3 if recompute else 1)
+    bubble=compute*(pp-1)/m
+    # Un modelo alpha-beta explícito, sin solapamiento: cuatro all-reduce TP
+    # por capa y micro-lote; DP reduce gradientes una vez; CP mueve K/V y PP
+    # activaciones en ambos sentidos. No incluye EP ni todos los buffers.
+    alpha=cluster['latency']; local=cluster['local_bw']; net=cluster['network_bw']
+    tensor=micro*model['seq']/cp*model['hidden']*2
+    tp_time=4*(model['layers']/pp)*m*(2*(tp-1)*alpha+2*(tp-1)/tp*tensor/local)
+    dp_time=2*(dp-1)*alpha+2*(dp-1)/dp*(2*P)/net
+    cp_time=(model['layers']/pp)*m*((cp-1)*alpha+2*tensor*(cp-1)/net)
+    pp_time=2*m*(pp-1)/pp*(alpha+tensor/net)
+    communication=tp_time+dp_time+cp_time+pp_time
+    total=compute+bubble+communication
+    return dict(memory=memory,states=states,activation=activation,compute=compute,bubble=bubble,comm=communication,total=total,mfu=ideal/total)
+
+candidates=[]
+for c in valid(cluster['world'],model,cluster['node']):
+    result=estimate(c,model,cluster)
+    if result['memory']<=cluster['memory']: candidates.append((result['total'],c,result))
+candidates.sort(key=lambda item:item[0])
+print('Configuraciones válidas que caben:',len(candidates))
+for _,c,r in candidates[:3]: print(c,'memoria GiB',round(r['memory']/2**30,2),'segundos',round(r['total'],3),'MFU',round(r['mfu'],3))
+published=dict(dp=1,tp=8,pp=8,cp=1,micro=2)
+r=estimate(published,model,cluster)
+print('Caso TP8 PP8 de Narayanan, dimensiones sustitutas explícitas:',round(r['memory']/2**30,2),'GiB;',round(r['total'],3),'s; MFU',round(r['mfu'],3))
+assert published in list(valid(64,model,8))
+assert abs((4+12/32)*70e9/32/1e9-9.5703125)<1e-9
+
+```
+
+## Laboratorio: checkpoint y re-fragmentación
+
+Se guardan un vector, su momento y el paso usando DTensor y `torch.distributed.checkpoint`. Cuatro procesos escriben y el rango cero sale con código de error después de la barrera de guardado; dos procesos reanudan, re-fragmentan y comparan el siguiente paso bit a bit con una referencia determinista. Una divergencia artificial en el paso se detecta con hashes intercambiados. El ejemplo no pretende reproducir RNG, cargadores de datos, kernels de GPU ni todos los estados de un entrenamiento real.
+
+```python run runtime=local title="Checkpoint re-fragmentado"
+import os, subprocess, sys, tempfile
+from pathlib import Path
+script = r'''
+import os, socket, subprocess, sys, tempfile, hashlib
+from pathlib import Path
+import torch
+import torch.distributed as dist
+import torch.distributed.checkpoint as dcp
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.tensor import distribute_tensor, Shard
+
+SIZE=32
+
+def initial():
+    return torch.linspace(-1,1,SIZE),torch.zeros(SIZE)
+
+def step(w,m,step_number):
+    # Ejemplo determinista elemento a elemento; la señal de entrenamiento
+    # depende del paso global y no del número de rangos.
+    target=torch.arange(SIZE,dtype=torch.float32)/SIZE + step_number/16
+    grad=w-target
+    m=0.9*m+grad
+    return w-0.05*m,m
+
+def rank_job(mode,rank,world,port,directory):
+    os.environ['MASTER_ADDR'],os.environ['MASTER_PORT']='127.0.0.1',str(port)
+    torch.set_num_threads(1)
+    dist.init_process_group('gloo',rank=rank,world_size=world)
+    mesh=init_device_mesh('cpu',(world,))
+    def sharded(t): return distribute_tensor(t,mesh,[Shard(0)])
+    w,m=initial()
+    if mode=='save':
+        w,m=step(w,m,0)
+        state={'weight':sharded(w),'momentum':sharded(m),'step':torch.tensor(1,dtype=torch.int64)}
+        dcp.save(state,checkpoint_id=directory)
+        dist.barrier()
+        print('Guardado rango',rank,'fragmento',state['weight'].to_local().numel(),flush=True)
+        dist.destroy_process_group()
+        # Una caída después de confirmar el checkpoint no invalida su contenido.
+        if rank==0: os._exit(17)
+    else:
+        state={'weight':sharded(torch.zeros(SIZE)),'momentum':sharded(torch.zeros(SIZE)),'step':torch.tensor(0,dtype=torch.int64)}
+        dcp.load(state,checkpoint_id=directory)
+        assert int(state['step'])==1
+        start=rank*(SIZE//world); end=(rank+1)*(SIZE//world)
+        w1,m1=step(*initial(),0); refw,refm=step(w1,m1,1)
+        localw=state['weight'].to_local(); localm=state['momentum'].to_local()
+        target=torch.arange(SIZE,dtype=torch.float32)[start:end]/SIZE+1/16
+        grad=localw-target; localm=0.9*localm+grad; localw=localw-0.05*localm
+        assert torch.equal(localw,refw[start:end]) and torch.equal(localm,refm[start:end])
+        # Inyecta una divergencia en el paso replicado; todos contrastan hashes.
+        probe=state['step'].clone();
+        if rank==1: probe+=1
+        digest=hashlib.sha256(probe.numpy().tobytes()).digest()[:8]
+        checksum=torch.tensor(int.from_bytes(digest,'little',signed=True),dtype=torch.int64)
+        checks=[torch.empty_like(checksum) for _ in range(world)]
+        dist.all_gather(checks,checksum)
+        assert len({int(x) for x in checks})==2
+        print('Rango',rank,'fragmento',len(localw),'continuación bit a bit: sí; divergencia detectada',flush=True)
+        dist.destroy_process_group()
+
+def run(mode,world,directory):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=str(sock.getsockname()[1])
+    env=os.environ.copy();env['PYTHONIOENCODING']='utf-8'
+    procs=[subprocess.Popen([sys.executable,__file__,mode,str(rank),str(world),port,directory],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',errors='replace',env=env) for rank in range(world)]
+    for rank,proc in enumerate(procs):
+        out,err=proc.communicate(timeout=600)
+        wanted=17 if mode=='save' and rank==0 else 0
+        if proc.returncode!=wanted: raise RuntimeError(f'{mode} rango {rank}: {proc.returncode}\n{err}')
+        print(out,end='')
+
+if __name__=='__main__':
+    if len(sys.argv)>1:
+        rank_job(sys.argv[1],int(sys.argv[2]),int(sys.argv[3]),sys.argv[4],sys.argv[5])
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            run('save',4,directory)
+            print('Caída simulada tras el guardado; reinicio con dos rangos')
+            run('load',2,directory)
+
+'''
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "checkpoint.py"
+    path.write_text(script, encoding="utf-8")
+    env = os.environ.copy(); env["PYTHONIOENCODING"] = "utf-8"
+    result = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, env=env)
+    print(result.stdout)
+    if result.returncode: raise RuntimeError(result.stderr)
+```
+
+## Ejercicios
+
+<ProofExercise id="young" statement="Deriva el intervalo de Young para W(τ)=C/τ+τ/(2M)." steps={[
+ {prompt:"¿Cuál es la derivada?",options:[String.raw`$-C/\tau^2+1/(2M)$`,String.raw`$C/\tau+1/M$`,String.raw`$C/\tau^2-1/(2M)$`],answer:0,optionNotes:["Deriva cada término.","No es la derivada.","Los signos están invertidos."]},
+ {prompt:"¿Qué punto estacionario positivo resulta?",options:[String.raw`$\sqrt{2CM}$`,String.raw`$2CM$`,String.raw`$C/M$`],answer:0,optionNotes:["La segunda derivada positiva confirma mínimo.","Falta la raíz.","Las unidades no son tiempo."]}
+]} conclusion="El mínimo equilibra la pérdida por guardado y el trabajo perdido." />
+
+<NumericExercise id="intervalo" question="Con M=180 min y C=5 min, ¿cuántos minutos de trabajo sugiere Young?" answer={42.4264} atol={0.05} solution="√(2·5·180)=√1800≈42.43 minutos." />
+
+<NumericExercise id="goodput" question="Con esos valores, ¿qué porcentaje de goodput aproxima 1−C/τ−τ/(2M) en el óptimo?" answer={76.4298} atol={0.05} solution="Ambos términos de pérdida valen aproximadamente 0.11785; 1−2·0.11785≈0.7643." />
+
+<NumericExercise id="estados" question="Con P=70 mil millones, TP=8, PP=4, DP=32 y ZeRO-1, ¿cuántos GB decimales por GPU ocupan peso, gradiente y estados FP32 bajo la contabilidad de la lección?" answer={9.5703125} atol={0.01} solution="70·10⁹/(8·4)·(4+12/32)=9.5703125·10⁹ bytes, sin activaciones ni buffers." />
+
+<CodeExercise id="configuraciones" prompt="Implementa valid_configs(world, model): devuelve una lista de tuplas (dp,tp,pp,cp) de enteros positivos cuyo producto sea world, con tp ≤ model['node'], node divisible por tp, heads divisible por tp y layers por pp, seq por cp." starter={`def valid_configs(world,model):
+    ...`} tests={`def test_config():
+    model={'node':4,'heads':8,'layers':4,'seq':8}
+    result=valid_configs(8,model)
+    assert (1,4,2,1) in result and (8,1,1,1) in result
+    assert (1,8,1,1) not in result
+    assert len(result)==len(set(result))
+    for dp,tp,pp,cp in result:
+        assert dp*tp*pp*cp==8 and 4%tp==0 and 8%tp==0 and 4%pp==0 and 8%cp==0
+def test_primo():
+    model={'node':2,'heads':3,'layers':2,'seq':2}
+    assert valid_configs(3,model)==[(3,1,1,1)]`} solution={`def valid_configs(world,model):
+    result=[]
+    for tp in range(1,world+1):
+        for pp in range(1,world+1):
+            for cp in range(1,world+1):
+                d=tp*pp*cp
+                if world%d: continue
+                if tp>model['node'] or model['node']%tp or model['heads']%tp: continue
+                if model['layers']%pp or model['seq']%cp: continue
+                result.append((world//d,tp,pp,cp))
+    return result`} />
+
+<Quiz id="bloqueo" question="Tres rangos esperan una colectiva y el cuarto registró un error de memoria antes de ella. ¿Cuál es el primer indicio que debes investigar?" options={["El error previo del cuarto rango y el orden de colectivas de todos los procesos.","Suponer que la red es defectuosa solo por el timeout.","Ignorar el rango que falló y aumentar siempre el timeout."]} answer={0} optionNotes={["Un rango que no llega puede dejar esperando a los demás.","El timeout no identifica por sí mismo la causa.","Eso no corrige una salida por falta de memoria."]} explanation="Recoge el primer error y las trazas de todos los rangos." />
+
+<KeyIdea>La malla se elige para memoria y comunicación en una topología concreta; un modelo de costes orienta, pero se calibra con mediciones. Un checkpoint coherente y verificable hace posible recuperarse, con límites explícitos para la reproducción exacta.</KeyIdea>

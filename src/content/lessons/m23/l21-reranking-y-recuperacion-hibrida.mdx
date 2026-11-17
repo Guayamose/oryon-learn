@@ -1,0 +1,593 @@
+---
+lesson: m23-l21
+status: completa
+---
+
+import Encoders from '@/widgets/m23/l21/Encoders';
+import MaxSim from '@/widgets/m23/l21/MaxSim';
+import Fusion from '@/widgets/m23/l21/Fusion';
+import Cascade from '@/widgets/m23/l21/Cascade';
+
+## Candidatos antes de ordenarlos
+
+Un recuperador de primera etapa busca en toda la colección y entrega un conjunto de candidatos. Un reranker dedica más cálculo a ordenarlos. Ningún reranker que solo ve esos candidatos puede colocar en los primeros puestos un documento relevante que no recibió. El recall de entrada marca un techo, pero no determina por sí solo el nDCG: la posición y la relevancia de lo que sí llegó también importan.
+
+Un <Concept id="m23.cross-encoder-reranker">cross-encoder</Concept> concatena consulta y pasaje, permite atención entre ambos y produce una puntuación para cada par. Un bi-encoder codifica documentos por adelantado y consulta una sola vez; el cross-encoder vuelve a procesar cada par. El segundo puede captar interacciones más finas, pero su coste crece con los candidatos y la longitud. Que sea más expresivo no implica que siempre ordene mejor: datos de entrenamiento, distribución y truncado importan.
+
+<Figure title="Leer por separado o juntos" interactive caption="Cambia el pasaje y compara el coseno y el logit medidos. La atención mostrada no es una explicación causal de la decisión.">
+  <Encoders client:visible />
+</Figure>
+
+Los valores se calcularon con [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) y el [cross-encoder público ms-marco-MiniLM-L6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2) sobre tres pasajes ilustrativos. El mapa promedia las cabezas de la última capa, solo de tokens de consulta a tokens de pasaje. El logit no es una probabilidad calibrada y no se compara numéricamente con el coseno. En este ejemplo el modelo asigna incluso un logit algo mayor a la variante con negación: la figura ilustra una limitación observada, no una garantía semántica.
+
+## Aprender a ordenar
+
+Con ejemplos consulta, pasaje y etiqueta, una pérdida puntual aplica entropía cruzada binaria a cada par. Una pérdida por pares compara un positivo y un negativo; una pérdida por listas aplica softmax a las puntuaciones de los candidatos para la misma consulta y asigna masa al positivo conocido. Una lista puede tener varios relevantes, así que la distribución objetivo debe reflejar los juicios disponibles.
+
+Para un logit $s$ y etiqueta binaria $y$, la pérdida puntual y una pérdida de lista con un único positivo se pueden escribir como
+
+$$
+\mathcal L_{\text{puntual}}=-y\log\sigma(s)-(1-y)\log(1-\sigma(s)),
+\qquad
+\mathcal L_{\text{lista}}=-\log\frac{\exp(s_+)}{\sum_j\exp(s_j)}.
+$$
+
+La primera trata cada par como una clasificación; la segunda compara explícitamente candidatos de una misma consulta. Una pérdida por pares puede usar $-\log\sigma(s_+-s_-)$, que premia separar positivo y negativo. Estas fórmulas no garantizan que un negativo no anotado sea irrelevante.
+
+Los negativos difíciles procedentes de BM25 se parecen léxicamente a la consulta y obligan a discriminar; algunos pueden ser relevantes no anotados. No conviene tratarlos como verdad absoluta. Evalúa el reranker sobre candidatos producidos por el recuperador que se usará y mantén separadas las consultas de entrenamiento, validación y test. La metodología de [monoBERT](https://arxiv.org/abs/1901.04085) muestra la idea de evaluar pares.
+
+## Interacción tardía y recuperación dispersa
+
+En <Concept id="m23.late-interaction">interacción tardía</Concept>, consulta y documento se codifican por separado en vectores de tokens. ColBERT suma, para cada token de consulta, la mayor similitud con un token del documento:
+
+$$
+\operatorname{MaxSim}(Q,D)=\sum_i \max_j \vb{q}_i\T\vb{d}_j.
+$$
+
+Una máscara excluye padding antes del máximo; una consulta vacía o un documento sin tokens válidos necesita una convención explícita. Guardar un vector por token cuesta más memoria que uno por documento. [ColBERT](https://arxiv.org/abs/2004.12832) combina representaciones precomputadas con interacción fina; [ColBERTv2](https://arxiv.org/abs/2112.01488) usa compresión residual, entre otras mejoras.
+
+<Figure title="MaxSim token a token" interactive caption="Compara cada token de consulta con el documento y suma los máximos resaltados.">
+  <MaxSim client:visible />
+</Figure>
+
+La matriz usa vectores de tokens reales de E5 como ilustración de la operación, incluidos sus prefijos; E5 no es un checkpoint ColBERT. El máximo por fila no significa que un token del pasaje explique causalmente la relevancia.
+
+La <Concept id="m23.learned-sparse-retrieval">recuperación dispersa aprendida</Concept> de [SPLADE](https://arxiv.org/abs/2107.05720) proyecta estados de tokens con una cabeza de lenguaje enmascarado al vocabulario, aplica una activación no negativa y agrupa pesos por término. Puede asignar peso a términos que no aparecen literalmente, de modo que expande consulta y documento. La regularización favorece dispersión; los pesos se sirven con un índice invertido y su producto escalar produce la puntuación. Un modelo y su función exacta de agregación deben identificarse: no todas las variantes usan la misma.
+
+En la variante usada abajo, si $z_{t,v}$ es el logit para el término de vocabulario $v$ en la posición válida $t$, el peso del término es $w_v=\max_t \log(1+\operatorname{ReLU}(z_{t,v}))$. El máximo se toma solo sobre posiciones válidas; la regularización durante el entrenamiento influye en cuántos pesos son no nulos. El índice invertido evita recorrer términos que no contribuyen, pero su coste depende de la longitud de las listas y de la distribución de pesos.
+
+## Fusionar sin confundir escalas
+
+La <Concept id="m23.rank-fusion">fusión por rango recíproco</Concept> suma contribuciones según el puesto de cada documento:
+
+$$
+\operatorname{RRF}(d)=\sum_s \frac{w_s}{k+\operatorname{rank}_s(d)}.
+$$
+
+Los rangos empiezan en uno y un documento ausente de una lista truncada aporta cero en esa lista. La fórmula con pesos extiende la suma uniforme del [trabajo original de RRF](https://cormack.uwaterloo.ca/cormack/cormacksigir09-rrf.pdf). Si se transforma estrictamente de forma creciente la puntuación de un sistema, su orden permanece y también su contribución RRF, con empates y desempates fijados. La suma de puntuaciones necesita escalas comparables. Min-max cambia si aparece un extremo; z-score también depende de la distribución. RRF evita depender de la magnitud, pero descarta diferencias entre puntuaciones y elige sus propios pesos y constante.
+
+<Figure title="Fusionar dos rankings" interactive caption="Cambia método, pesos y puntuación extrema. Los cinco documentos y relevancias son un ejemplo explícito.">
+  <Fusion client:visible />
+</Figure>
+
+Una <Concept id="m23.retrieval-cascade">cascada de recuperación</Concept> puede combinar búsqueda léxica y densa, fusionar candidatos, aplicar un cross-encoder y reservar un LLM para una lista aún menor. Mide recall de candidatos y nDCG tras cada etapa, además de coste de construcción, latencia por lote, memoria y transferencia. Los valores medidos para cada etapa deben corresponder a las mismas consultas y juicios; comparar rerankers con distintos candidatos confunde la evaluación.
+
+<Figure title="Presupuesto de una cascada" interactive caption="Cambia el número de candidatos, la profundidad y el orden de entrada del LLM. Los rankings se midieron y los costes son supuestos editables.">
+  <Cascade client:visible />
+</Figure>
+
+## Ordenar listas con un modelo generativo
+
+El <Concept id="m23.llm-listwise-reranking">reranking por listas con LLM</Concept> presenta una consulta y varios pasajes, solicita una permutación y la valida antes de usarla. Una ventana deslizante permite manejar listas mayores que el contexto, pero el resultado depende de tamaño de ventana, solapamiento y orden. El modelo puede omitir o repetir identificadores: una implementación debe conservar cada candidato exactamente una vez, completar los omitidos y registrar las respuestas inválidas.
+
+Repite el mismo conjunto con permutaciones de entrada para medir sensibilidad a posición. Cuenta tokens de entrada y salida y compara sobre los mismos candidatos, no solo sobre entradas distintas. El trabajo [RankGPT](https://arxiv.org/abs/2304.09542) estudia modelos generativos para esta tarea; sus resultados dependen del modelo y conjunto evaluados.
+
+## Reproducir las dos primeras figuras
+
+Esta celda carga E5 y el cross-encoder publicado para calcular los cosenos, logits y atención de la primera figura y los vectores de tokens de la segunda. Los textos son ejemplos construidos para la explicación; las puntuaciones proceden de una ejecución real. La atención usa la última capa y promedia cabezas. La celda necesita descargar modelos y se omite del test automático.
+
+```python run runtime=local norun-test title="Atención y similitud de tokens"
+import json, numpy as np, torch
+from transformers import AutoTokenizer,AutoModel,AutoModelForSequenceClassification
+from sentence_transformers import SentenceTransformer
+bi=SentenceTransformer('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3',device='cpu')
+cross_name='cross-encoder/ms-marco-MiniLM-L6-v2'
+cross_revision='233902d25c440f23af6f7d6e94d2946bac0bee0a'
+tok=AutoTokenizer.from_pretrained(cross_name,revision=cross_revision)
+cross=AutoModelForSequenceClassification.from_pretrained(cross_name,revision=cross_revision,attn_implementation='eager').eval()
+query='Does aspirin reduce heart attack risk?'
+passages=['Aspirin reduces the risk of heart attack in some patients.',
+          'Aspirin does not reduce the risk of heart attack in some patients.',
+          'Ibuprofen reduces the risk of heart attack in some patients.']
+qvec=bi.encode(['query: '+query],normalize_embeddings=True)[0]
+pvec=bi.encode(['passage: '+x for x in passages],normalize_embeddings=True)
+print('ocho componentes de consulta y pasajes:',qvec[:8].tolist(),pvec[:,:8].tolist())
+out=[]
+with torch.no_grad():
+    for passage,cos in zip(passages,pvec@qvec):
+        batch=tok(query,passage,return_tensors='pt',truncation=True,max_length=128)
+        result=cross(**batch,output_attentions=True)
+        qidx=[i for i,(t,s) in enumerate(zip(batch['input_ids'][0],batch['token_type_ids'][0])) if s.item()==0 and t.item() not in tok.all_special_ids]
+        didx=[i for i,(t,s) in enumerate(zip(batch['input_ids'][0],batch['token_type_ids'][0])) if s.item()==1 and t.item() not in tok.all_special_ids]
+        att=result.attentions[-1][0].mean(0)
+        out.append({'passage':passage,'cosine':float(cos),'logit':float(result.logits[0,0]),'queryTokens':tok.convert_ids_to_tokens(batch['input_ids'][0,qidx]),'docTokens':tok.convert_ids_to_tokens(batch['input_ids'][0,didx]),'attention':att[qidx][:,didx].tolist()})
+print([(x['cosine'],x['logit']) for x in out],flush=True)
+print(json.dumps(out,ensure_ascii=False))
+
+# E5 token vectors illustrate MaxSim; E5 is not a ColBERT checkpoint.
+etok=AutoTokenizer.from_pretrained('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3')
+emodel=AutoModel.from_pretrained('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3').eval()
+queries=['query: aspirin heart risk','query: ibuprofen heart risk']
+document='passage: Aspirin reduces the risk of heart attack.'
+def encode(text):
+    t=etok(text,return_tensors='pt',return_special_tokens_mask=True)
+    mask=t.pop('special_tokens_mask')[0].bool()
+    with torch.no_grad(): h=emodel(**t).last_hidden_state[0]
+    h=torch.nn.functional.normalize(h[~mask],dim=1)
+    return etok.convert_ids_to_tokens(t['input_ids'][0,~mask]),h
+dt,dh=encode(document); rows=[]
+for q in queries:
+    qt,qh=encode(q);rows.append({'query':q,'queryTokens':qt,'docTokens':dt,'similarity':(qh@dh.T).tolist()})
+print(json.dumps(rows,ensure_ascii=False))
+```
+
+
+## Laboratorio local: ajustar un cross-encoder
+
+Se necesitan NumPy, PyTorch, transformers, datasets y requests, conexión y espacio para los modelos y datos. Se leen 64 tripletas del subconjunto [MS MARCO con negativos BM25](https://huggingface.co/datasets/sentence-transformers/msmarco-bm25), que puede contener falsos negativos. La ficha del conjunto indica que se filtraron negativos con el cross-encoder que aquí también sirve como comparación publicada. La cabeza de puntuación de MiniLM se inicializa desde cero; dos ajustes independientes comienzan con los mismos pesos y usan ocho pasos, uno con pérdida puntual y otro con softmax sobre una lista de tres pasajes. Después ambos y un cross-encoder publicado reordenan los mismos 100 candidatos BM25 para las primeras 10 consultas de test de SciFact.
+
+En esta ejecución pequeña, nDCG@10 fue 0.72475 para BM25, 0.01815 para el ajuste puntual, 0.00000 para el de listas y 0.75294 para el modelo publicado. La muestra y el ajuste son demasiado pequeños para sacar conclusiones generales; las pérdidas inicial y final son diagnósticos de entrenamiento, no evaluación de generalización. Se omite la celda del test automático por descarga y coste, pero fue ejecutada con ese alcance.
+
+```python run runtime=local norun-test title="Puntual y por listas, y evaluación pareada"
+import json,zipfile,csv,io,re,time,requests
+from itertools import islice
+from collections import Counter
+import numpy as np, torch
+from datasets import load_dataset
+from transformers import AutoTokenizer,AutoModelForSequenceClassification
+torch.manual_seed(21);np.random.seed(21)
+device='cuda' if torch.cuda.is_available() else 'cpu'
+stream=iter(load_dataset('sentence-transformers/msmarco-bm25','triplet-50',revision='ce8a493a65af5e872c3c92f72a89e2e99e175f02',split='train',streaming=True))
+rows=list(islice(stream,64))
+if hasattr(stream,'close'): stream.close()
+print('train rows',len(rows),'fields',list(rows[0])[:5],flush=True)
+base='sentence-transformers/all-MiniLM-L6-v2'
+base_rev='1110a243fdf4706b3f48f1d95db1a4f5529b4d41'
+tok=AutoTokenizer.from_pretrained(base,revision=base_rev)
+model=AutoModelForSequenceClassification.from_pretrained(base,revision=base_rev,num_labels=1).to(device)
+initial={k:v.detach().clone() for k,v in model.state_dict().items()}
+def pairs(qs,ds):
+    return tok(qs,ds,padding=True,truncation=True,max_length=192,return_tensors='pt').to(device)
+def train(mode):
+    model.load_state_dict(initial);model.train();opt=torch.optim.AdamW(model.parameters(),lr=2e-5)
+    losses=[]
+    for start in range(0,len(rows),8):
+        b=rows[start:start+8]
+        qs=[r['query'] for r in b for _ in range(3)]
+        ds=[d for r in b for d in (r['positive'],r['negative_1'],r['negative_2'])]
+        logits=model(**pairs(qs,ds)).logits.reshape(-1,3)
+        if mode=='pointwise':
+            y=torch.zeros_like(logits);y[:,0]=1
+            loss=torch.nn.functional.binary_cross_entropy_with_logits(logits,y)
+        else:
+            loss=torch.nn.functional.cross_entropy(logits,torch.zeros(len(b),dtype=torch.long,device=device))
+        opt.zero_grad();loss.backward();opt.step();losses.append(loss.item())
+    print(mode,'steps',len(losses),'first/last',losses[0],losses[-1],flush=True)
+    return {k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
+states={mode:train(mode) for mode in ('pointwise','listwise')}
+
+response=requests.get('https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip',timeout=90)
+response.raise_for_status()
+with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+    corpus=[json.loads(x) for x in z.read('scifact/corpus.jsonl').decode().splitlines()]
+    queries={x['_id']:x['text'] for x in map(json.loads,z.read('scifact/queries.jsonl').decode().splitlines())}
+    qrows=list(csv.DictReader(io.StringIO(z.read('scifact/qrels/test.tsv').decode()),delimiter='\t'))
+qrels={}
+for r in qrows:
+    if int(r['score'])>0:qrels.setdefault(r['query-id'],set()).add(r['corpus-id'])
+qids=sorted(qrels)[:10]
+ids=[x['_id'] for x in corpus];texts=[x.get('title','')+' '+x['text'] for x in corpus]
+tokens=lambda t:re.findall(r'\w+',t.lower())
+docs=[tokens(t) for t in texts];counts=[Counter(t) for t in docs]
+df=Counter(word for doc in counts for word in doc)
+N=len(docs);avg=np.mean([len(d) for d in docs])
+def bm(q):
+    score=np.zeros(N)
+    for word in tokens(q):
+        if word not in df:continue
+        idf=np.log(1+(N-df[word]+.5)/(df[word]+.5))
+        for i,c in enumerate(counts):
+            f=c[word]
+            score[i]+=idf*f*2.2/(f+1.2*(.25+.75*len(docs[i])/avg)) if f else 0
+    return np.argsort(-score,kind='stable')[:100]
+candidates=[bm(queries[q]) for q in qids]
+def metric(ranks):
+    values=[]
+    for qid,rank in zip(qids,ranks):
+        rel=qrels[qid]
+        dcg=sum((ids[j] in rel)/np.log2(i+2) for i,j in enumerate(rank[:10]))
+        ideal=sum(1/np.log2(i+2) for i in range(min(10,len(rel))))
+        values.append(float(dcg/ideal))
+    return np.mean(values),values
+def rerank(net,tokenizer):
+    net.eval();out=[]
+    with torch.no_grad():
+        for qid,cand in zip(qids,candidates):
+            scores=[]
+            for start in range(0,len(cand),16):
+                sub=cand[start:start+16]
+                b=tokenizer([queries[qid]]*len(sub),[texts[i] for i in sub],padding=True,truncation=True,max_length=192,return_tensors='pt').to(device)
+                scores.extend(net(**b).logits[:,0].cpu().tolist())
+            out.append(cand[np.argsort(-np.array(scores),kind='stable')])
+    return out
+results={'BM25':metric(candidates)}
+for mode in states:
+    model.load_state_dict(states[mode]);results[mode]=metric(rerank(model,tok));print(mode,results[mode][0],flush=True)
+pub='cross-encoder/ms-marco-MiniLM-L6-v2';pub_rev='233902d25c440f23af6f7d6e94d2946bac0bee0a'
+ptok=AutoTokenizer.from_pretrained(pub,revision=pub_rev)
+pretrained=AutoModelForSequenceClassification.from_pretrained(pub,revision=pub_rev).to(device)
+results['publicado']=metric(rerank(pretrained,ptok))
+print('SciFact first 10 nDCG@10',[(k,v[0]) for k,v in results.items()],flush=True)
+print(json.dumps(results,indent=2))
+```
+
+Ahora aplica esos mismos dos modelos ajustados y el modelo publicado a los 100 candidatos densos de E5 para las mismas diez consultas y los mismos juicios SciFact. Ejecuta primero la celda anterior: esta reutiliza sus modelos, estados, textos y función de evaluación. Se usa el prefijo apropiado para cada lado y se normalizan los vectores antes del producto escalar. Así comparas cada etapa con su propia entrada y evitas confundir un cambio de candidatos con un cambio de reranker.
+
+En una ejecución CPU de las diez consultas, E5 obtuvo nDCG@10 0.81437. Reordenando sus 100 candidatos, el ajuste puntual obtuvo 0.02021, el de listas 0 y el cross-encoder publicado 0.76604. Para el publicado, la diferencia media pareada frente a E5 fue −0.04834; un bootstrap de 10000 remuestras de consultas, semilla 21, dio el intervalo percentil [−0.12648, 0]. Es una muestra muy pequeña y seleccionada por orden de identificador: no demuestra que el modelo publicado empeore en general. Los documentos sin juicio positivo se cuentan como no relevantes para esta métrica, lo que puede ocultar relevancia no anotada.
+
+```python run runtime=local norun-test title="Reordenar candidatos densos con los mismos juicios"
+from sentence_transformers import SentenceTransformer
+e5=SentenceTransformer('intfloat/multilingual-e5-small',
+    revision='614241f622f53c4eeff9890bdc4f31cfecc418b3',device=device)
+D=e5.encode(['passage: '+t for t in texts],batch_size=16,
+            normalize_embeddings=True,convert_to_numpy=True,show_progress_bar=True)
+Q=e5.encode(['query: '+queries[q] for q in qids],batch_size=16,
+            normalize_embeddings=True,convert_to_numpy=True)
+candidates=[np.argsort(-(D@q),kind='stable')[:100] for q in Q]
+dense_results={'E5':metric(candidates)}
+for mode in states:
+    model.load_state_dict(states[mode])
+    dense_results[mode]=metric(rerank(model,tok))
+dense_results['publicado']=metric(rerank(pretrained,ptok))
+print('SciFact primeras diez consultas, nDCG@10:',
+      [(name,value[0]) for name,value in dense_results.items()])
+delta=np.array(dense_results['publicado'][1])-np.array(dense_results['E5'][1])
+rng=np.random.default_rng(21)
+boot=np.mean(delta[rng.integers(0,len(delta),(10000,len(delta)))],axis=1)
+print('diferencia pareada e intervalo bootstrap:',float(delta.mean()),np.quantile(boot,[.025,.975]))
+print(json.dumps(dense_results,indent=2))
+```
+
+
+## Laboratorio local: recuperación híbrida y SPLADE
+
+Con NumPy, SciPy, PyTorch, sentence-transformers, transformers y requests, el código descarga dos colecciones BEIR y aplica BM25, E5 y [SPLADE cocondenser ensembledistil](https://huggingface.co/naver/splade-cocondenser-ensembledistil). Construye listas invertidas dispersas con CSC y comprueba las puntuaciones contra el producto disperso. La agregación de SPLADE usa máximo de log1p de ReLU sobre tokens válidos. RRF fusiona listas de hasta 100 resultados; un ausente aporta cero. Las primeras 20 consultas test ordenadas por identificador se usan solo como demostración: no sustituyen la evaluación de todos los juicios.
+
+En SciFact, con 5183 documentos, nDCG@10 medido fue 0.6689 BM25, 0.6873 E5, 0.6436 SPLADE y 0.6811 para BM25+E5. En NFCorpus, con 3633 documentos, fue 0.2645, 0.2978, 0.2692 y 0.2956 respectivamente; E5+SPLADE dio 0.3203. El código calcula intervalos bootstrap pareados de las diferencias frente a BM25 para cada corpus. Estos son análisis exploratorios con solo 20 consultas y varias comparaciones, no una garantía de mejora. Los corpus completos y las dos listas de 20 consultas son reales; las representaciones se calcularon para esta ejecución.
+
+```python run runtime=local norun-test title="BM25, E5, SPLADE y bootstrap pareado"
+import io,zipfile,json,csv,re,collections,time,requests
+import numpy as np,torch
+from sentence_transformers import SentenceTransformer
+from transformers import AutoTokenizer,AutoModelForMaskedLM
+from scipy.sparse import csr_matrix
+torch.set_num_threads(4)
+device='cuda' if torch.cuda.is_available() else 'cpu'
+e5=SentenceTransformer('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3',device=device)
+name='naver/splade-cocondenser-ensembledistil'
+revision='49cf4c7b0db5b870a401ddf5e2669993ef3699c7'
+tokenizer=AutoTokenizer.from_pretrained(name,revision=revision)
+mlm=AutoModelForMaskedLM.from_pretrained(name,revision=revision).to(device).eval()
+def load(name,path):
+    response=requests.get(path,timeout=90);response.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+        corpus=[json.loads(x) for x in z.read(name+'/corpus.jsonl').decode().splitlines()]
+        queries={x['_id']:x['text'] for x in map(json.loads,z.read(name+'/queries.jsonl').decode().splitlines())}
+        rows=list(csv.DictReader(io.StringIO(z.read(name+'/qrels/test.tsv').decode()),delimiter='\t'))
+    qrels={}
+    for r in rows:
+        if int(r['score'])>0:qrels.setdefault(r['query-id'],{})[r['corpus-id']]=int(r['score'])
+    qids=sorted(qrels)[:20]
+    return corpus,queries,qrels,qids
+def sparse_encode(texts):
+    vals=[];cols=[];ptr=[0]
+    with torch.no_grad():
+        for start in range(0,len(texts),8):
+            b=tokenizer(texts[start:start+8],padding=True,truncation=True,max_length=128,return_tensors='pt').to(device)
+            logits=mlm(**b).logits
+            weights=(torch.log1p(torch.relu(logits))*b['attention_mask'].unsqueeze(-1)).amax(dim=1).cpu().numpy()
+            for row in weights:
+                nz=np.flatnonzero(row>0);cols.extend(nz.tolist());vals.extend(row[nz].tolist());ptr.append(len(cols))
+    return csr_matrix((np.array(vals,dtype=np.float32),np.array(cols),np.array(ptr)),shape=(len(texts),tokenizer.vocab_size))
+def tokenize(x):return re.findall(r'\w+',x.lower())
+def bm_scores(q,docs,counts,df):
+    n=len(docs);avg=np.mean([len(d) for d in docs]);score=np.zeros(n)
+    for w in tokenize(q):
+        if w not in df:continue
+        idf=np.log(1+(n-df[w]+.5)/(df[w]+.5))
+        for i,c in enumerate(counts):
+            f=c[w]
+            if f:score[i]+=idf*f*2.2/(f+1.2*(.25+.75*len(docs[i])/avg))
+    return score
+def top(scores,k=100):
+    return np.argsort(-scores,kind='stable')[:k]
+def rrf(rankings,k=60):
+    score=collections.defaultdict(float)
+    for ranking in rankings:
+        for r,i in enumerate(ranking,1):score[int(i)]+=1/(k+r)
+    return sorted(score,key=lambda i:(-score[i],i))
+def metric(qid,rank,ids,qrels):
+    rel=qrels[qid]
+    gains=lambda grade:2**grade-1
+    dcg=sum(gains(rel.get(ids[j],0))/np.log2(i+2) for i,j in enumerate(rank[:10]))
+    ideal=sum(gains(g)/np.log2(i+2) for i,g in enumerate(sorted(rel.values(),reverse=True)[:10]))
+    return dcg/ideal
+outputs={}
+for name,path in [('scifact','https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip'),('nfcorpus','https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/nfcorpus.zip')]:
+    corpus,queries,qrels,qids=load(name,path);ids=[x['_id'] for x in corpus]
+    texts=[(x.get('title','')+' '+x['text']).strip() for x in corpus]
+    qs=[queries[q] for q in qids]
+    docs=[tokenize(t) for t in texts];counts=[collections.Counter(d) for d in docs];df=collections.Counter(w for d in counts for w in d)
+    dense=e5.encode(['passage: '+t for t in texts],batch_size=16,normalize_embeddings=True,convert_to_numpy=True,show_progress_bar=False)
+    dq=e5.encode(['query: '+q for q in qs],batch_size=16,normalize_embeddings=True,convert_to_numpy=True)
+    sparse=sparse_encode(texts);sq=sparse_encode(qs)
+    postings=sparse.tocsc() # una columna por término y sus documentos/ponderaciones
+    rows={k:[] for k in ('BM25','E5','SPLADE','BM25+E5','BM25+SPLADE','E5+SPLADE','todos')}
+    for i,qid in enumerate(qids):
+        b=top(bm_scores(qs[i],docs,counts,df));e=top(dense@dq[i])
+        scores=np.zeros(len(ids),dtype=np.float32)
+        for term,weight in zip(sq[i].indices,sq[i].data):
+            begin,end=postings.indptr[term:term+2]
+            scores[postings.indices[begin:end]]+=weight*postings.data[begin:end]
+        assert np.allclose(scores,(sparse@sq[i].T).toarray().reshape(-1),rtol=1e-5,atol=1e-5)
+        s=top(scores)
+        for label,rank in [('BM25',b),('E5',e),('SPLADE',s),('BM25+E5',rrf([b,e])),('BM25+SPLADE',rrf([b,s])),('E5+SPLADE',rrf([e,s])),('todos',rrf([b,e,s]))]:
+            rows[label].append(metric(qid,rank,ids,qrels))
+    rng=np.random.default_rng(21);base=np.array(rows['BM25'])
+    result={}
+    for label,values in rows.items():
+        arr=np.array(values);delta=arr-base
+        boot=np.mean(delta[rng.integers(0,len(delta),(2000,len(delta)))],axis=1)
+        result[label]={'ndcg':float(arr.mean()),'delta_vs_bm25':float(delta.mean()),'paired_ci':np.quantile(boot,[.025,.975]).tolist(),'per_query':values}
+    outputs[name]={'N':len(ids),'Q':len(qids),'results':result}
+    print(name,'N',len(ids),'Q',len(qids),[(k,v['ndcg']) for k,v in result.items()],flush=True)
+print(json.dumps(outputs,indent=2))
+```
+
+```python run title="MaxSim vectorizado"
+import numpy as np
+def maxsim(Q,D,mask):
+    sims=np.einsum('qd,bld->bql',Q,D)
+    return np.where(mask[:,None,:],sims,-np.inf).max(axis=2).sum(axis=1)
+Q=np.array([[1.,0.],[0.,1.]])
+D=np.array([[[1.,0.],[0.,1.],[99.,99.]],[[.5,.5],[.2,.3],[9.,9.]]])
+mask=np.array([[1,1,0],[1,1,0]],dtype=bool)
+print(maxsim(Q,D,mask))
+```
+
+El padding se enmascara antes del máximo; el ejemplo supone al menos un token válido en cada documento. La segunda parte del ejercicio de código implementa RRF de forma independiente.
+
+
+## Laboratorio local: ventanas y orden de entrada
+
+La primera celda construye BM25 y calcula las puntuaciones del cross-encoder publicado para 100 candidatos de la consulta 1132 de SciFact. Se ha escogido deliberadamente este ejemplo porque sus dos documentos juzgados relevantes están en posiciones BM25 5 y 36. La celda guarda `rerank-lab/cascade.json` para la siguiente; no presenta esta consulta seleccionada como una estimación de rendimiento medio.
+
+```python run runtime=local norun-test title="Preparar candidatos de una consulta"
+import json,zipfile,csv,io,re,requests
+from pathlib import Path
+from collections import Counter
+import numpy as np,torch
+from transformers import AutoTokenizer,AutoModelForSequenceClassification
+torch.set_num_threads(4)
+response=requests.get('https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip',timeout=90)
+response.raise_for_status()
+with zipfile.ZipFile(io.BytesIO(response.content)) as z:
+    corpus=[json.loads(x) for x in z.read('scifact/corpus.jsonl').decode().splitlines()]
+    queries={x['_id']:x['text'] for x in map(json.loads,z.read('scifact/queries.jsonl').decode().splitlines())}
+    rows=list(csv.DictReader(io.StringIO(z.read('scifact/qrels/test.tsv').decode()),delimiter='\t'))
+qrels={}
+for r in rows:
+    if int(r['score'])>0:qrels.setdefault(r['query-id'],set()).add(r['corpus-id'])
+qid='1132';q=queries[qid]  # ejemplo escogido: relevantes a distintas profundidades BM25
+ids=[x['_id'] for x in corpus];texts=[x.get('title','')+' '+x['text'] for x in corpus]
+tokenize=lambda t:re.findall(r'\w+',t.lower())
+docs=[tokenize(t) for t in texts];counts=[Counter(d) for d in docs]
+df=Counter(w for d in counts for w in d);N=len(docs);avg=np.mean([len(d) for d in docs])
+score=np.zeros(N)
+for w in tokenize(q):
+    if w not in df:continue
+    idf=np.log(1+(N-df[w]+.5)/(df[w]+.5))
+    for i,c in enumerate(counts):
+        f=c[w]
+        if f:score[i]+=idf*f*2.2/(f+1.2*(.25+.75*len(docs[i])/avg))
+candidates=np.argsort(-score,kind='stable')[:100]
+name='cross-encoder/ms-marco-MiniLM-L6-v2';revision='233902d25c440f23af6f7d6e94d2946bac0bee0a';tok=AutoTokenizer.from_pretrained(name,revision=revision)
+model=AutoModelForSequenceClassification.from_pretrained(name,revision=revision).eval()
+values=[]
+with torch.no_grad():
+    for start in range(0,100,8):
+        batch=candidates[start:start+8]
+        inp=tok([q]*len(batch),[texts[i] for i in batch],padding=True,truncation=True,max_length=192,return_tensors='pt')
+        values.extend(model(**inp).logits[:,0].tolist())
+data={'qid':qid,'query':q,'totalRelevant':len(qrels[qid]),
+      'candidates':[{'id':ids[j],'text':texts[j],'relevant':ids[j] in qrels[qid],'bm25':float(score[j]),'cross':float(v)} for j,v in zip(candidates,values)]}
+Path('rerank-lab').mkdir(exist_ok=True)
+with open('rerank-lab/cascade.json','w',encoding='utf-8') as f:json.dump(data,f,ensure_ascii=False)
+print('query',qid,'candidates',len(candidates),'relevant',len(qrels[qid]),'relevant candidates',sum(x['relevant'] for x in data['candidates']),flush=True)
+```
+
+La segunda celda necesita llama-cpp-python y huggingface_hub, y descarga los dos archivos de [Qwen2.5-7B-Instruct cuantizado Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) de la revisión indicada. Ocupan varios gigabytes y el modelo puede tardar en CPU. Sobre los ocho primeros del cross-encoder aplica ventanas de cuatro con paso dos desde el final, repara identificadores ausentes o repetidos y repite con el orden de entrada invertido. Registra respuestas, tokens y duración por ventana, y nDCG@10 contra los mismos juicios. Cada corrida es una muestra de una sola consulta; variaciones no prueban un efecto general.
+
+En la ejecución con llama-cpp-python 0.3.36 en CPU y ocho hilos, el cross-encoder y las dos permutaciones del 7B dieron nDCG@10 0.6131 para esta consulta, aunque los órdenes finales de ocho documentos fueron distintos. Las tres ventanas consumieron 1218 tokens con el orden del cross-encoder y 1264 con el inverso; faltaron respectivamente cinco y cuatro identificadores en las respuestas, que se completaron conservando su orden de entrada. La suma de tiempos de llamada fue aproximadamente 222 y 404 segundos, sin carga inicial del modelo y con máquina compartida. Son resultados GGUF; la figura utiliza las mediciones NF4 que siguen, con costes supuestos editables.
+
+```python run runtime=local norun-test title="Reranking por listas con un modelo 7B"
+import os,json,re,time,random,math
+from llama_cpp import Llama
+from huggingface_hub import hf_hub_download
+with open('rerank-lab/cascade.json',encoding='utf-8') as f:data=json.load(f)
+repo='Qwen/Qwen2.5-7B-Instruct-GGUF'
+revision='bb5d59e06d9551d752d08b292a50eb208b07ab1f'
+files=['qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf','qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf']
+paths=[hf_hub_download(repo,f,revision=revision) for f in files]
+model_path=paths[0]
+llm=Llama(model_path=model_path,n_ctx=2048,n_threads=8,verbose=False)
+docs=sorted(data['candidates'],key=lambda d:-d['cross'])
+base=docs[:8]
+def ndcg(ranking):
+    dcg=sum((1 if d['relevant'] else 0)/math.log2(i+2) for i,d in enumerate(ranking[:10]))
+    ideal=sum(1/math.log2(i+2) for i in range(min(10,data['totalRelevant'])))
+    return dcg/ideal if ideal else 0
+def order_window(window):
+    text='\n'.join('['+str(i+1)+'] '+d['text'][:350] for i,d in enumerate(window))
+    prompt=('Rank the passages by relevance to the query. Return ONLY their numbers in order, '
+            'using each number once, such as [2] > [1].\nQuery: '+data['query']+'\n'+text)
+    start=time.perf_counter()
+    ans=llm.create_chat_completion(messages=[{'role':'user','content':prompt}],temperature=0,max_tokens=40)
+    elapsed=time.perf_counter()-start
+    raw=ans['choices'][0]['message']['content']
+    found=[]
+    for v in re.findall(r'\d+',raw):
+        i=int(v)-1
+        if 0<=i<len(window) and i not in found:found.append(i)
+    missing=[i for i in range(len(window)) if i not in found]
+    return [window[i] for i in found+missing],{'raw':raw,'missing':len(missing),'seconds':elapsed,'usage':ans['usage']}
+def sliding(items):
+    items=list(items);log=[]
+    for end in range(len(items),0,-2):
+        start=max(0,end-4)
+        items[start:end],rec=order_window(items[start:end]);log.append(rec)
+        if start==0:break
+    return items,log
+records=[]
+for label,front in [('orden_cross',base),('orden_inverso',list(reversed(base)))]:
+    result,log=sliding(front)
+    result=result+docs[8:]
+    record={'order':label,'ndcg':ndcg(result),'top8':[d['id'] for d in result[:8]],'calls':log}
+    records.append(record)
+    print(label,'ndcg@10',record['ndcg'],'top8',record['top8'],'tokens',sum(x['usage']['total_tokens'] for x in log),flush=True)
+print('cross nDCG@10',ndcg(docs),flush=True)
+with open('rerank-lab/listwise-results.json','w',encoding='utf-8') as f:json.dump(records,f,ensure_ascii=False,indent=2)
+```
+
+La siguiente variante barre las profundidades 4, 8 y 12 y ambos órdenes sobre los mismos candidatos y juicios. Usa el checkpoint original en NF4 con `transformers` y `bitsandbytes`, no el archivo GGUF anterior; por eso sus resultados no son intercambiables con los de la celda anterior. Guarda cada caso terminado para poder reanudarlo. Necesita GPU CUDA con memoria suficiente, además de `accelerate` y `bitsandbytes`. El entorno de prueba usa transformers 5.23.0, bitsandbytes 0.50.2 y accelerate 1.16.0. La misma reparación conserva todos los identificadores, y cada ventana registra su respuesta y tokens.
+
+```python run runtime=local norun-test title="Profundidad y orden con 7B NF4"
+import hashlib, json, math, re, time
+from pathlib import Path
+import torch
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+data=json.loads(Path('rerank-lab/cascade.json').read_text(encoding='utf-8'))
+repo='Qwen/Qwen2.5-7B-Instruct'
+revision='a09a35458c702b33eeacc393d103063234e8bc28'
+tok=AutoTokenizer.from_pretrained(repo,revision=revision)
+quant=BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',
+                         bnb_4bit_compute_dtype=torch.float16)
+model=AutoModelForCausalLM.from_pretrained(repo,revision=revision,
+    quantization_config=quant,device_map={'':0},dtype=torch.float16).eval()
+path=Path('rerank-lab/listwise-nf4.json')
+records=json.loads(path.read_text(encoding='utf-8')) if path.exists() else []
+fingerprint=hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True).encode('utf-8')).hexdigest()
+if any(r.get('fingerprint')!=fingerprint or r.get('revision')!=revision for r in records):
+    raise ValueError('El checkpoint pertenece a otros candidatos o a otro modelo')
+completed={(r['depth'],r['order']) for r in records}
+docs=sorted(data['candidates'],key=lambda d:-d['cross'])
+def ndcg(ranking):
+    dcg=sum(int(d['relevant'])/math.log2(i+2) for i,d in enumerate(ranking[:10]))
+    ideal=sum(1/math.log2(i+2) for i in range(min(10,data['totalRelevant'])))
+    return dcg/ideal if ideal else 0.
+def order_window(window):
+    text='\n'.join(f'[{i+1}] {d["text"][:350]}' for i,d in enumerate(window))
+    prompt=('Rank the passages by relevance to the query. Return ONLY their numbers in order, '
+            'using each number once, such as [2] > [1].\nQuery: '+data['query']+'\n'+text)
+    tokens=tok.apply_chat_template([{'role':'user','content':prompt}],
+            add_generation_prompt=True,return_tensors='pt').to(model.device)
+    start=time.perf_counter()
+    with torch.inference_mode():
+        output=model.generate(**tokens,do_sample=False,max_new_tokens=40,pad_token_id=tok.eos_token_id)
+    input_ids=tokens['input_ids']
+    if input_ids.device.type=='cuda': torch.cuda.synchronize(input_ids.device)
+    raw=tok.decode(output[0,input_ids.shape[1]:],skip_special_tokens=True)
+    found=[]
+    for v in re.findall(r'\d+',raw):
+        i=int(v)-1
+        if 0<=i<len(window) and i not in found: found.append(i)
+    missing=[i for i in range(len(window)) if i not in found]
+    return [window[i] for i in found+missing],{'raw':raw,'missing':len(missing),
+        'seconds':time.perf_counter()-start,'input_tokens':input_ids.shape[1],
+        'output_tokens':output.shape[1]-input_ids.shape[1]}
+for depth in (4,8,12):
+    for order in ('cross','inverso'):
+        if (depth,order) in completed: continue
+        items=list(docs[:depth])
+        if order=='inverso': items.reverse()
+        calls=[]
+        for end in range(len(items),0,-2):
+            start=max(0,end-4)
+            items[start:end],call=order_window(items[start:end]);calls.append(call)
+            if start==0: break
+        record={'fingerprint':fingerprint,'revision':revision,'depth':depth,'order':order,'ndcg':ndcg(items+docs[depth:]),
+                'cross_ndcg':ndcg(docs),'top':[d['id'] for d in items],'calls':calls}
+        records.append(record)
+        tmp=path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(records,ensure_ascii=False,indent=2),encoding='utf-8')
+        tmp.replace(path)
+        print(depth,order,'nDCG@10',record['ndcg'],flush=True)
+```
+
+En la ejecución NF4, el nDCG@10 con orden cross e inverso fue respectivamente 0.6131 y 0.3869 para profundidad 4; 0.6131 y 0.6131 para profundidad 8; y 0.3869 y 0.6131 para profundidad 12. El cross-encoder sin LLM obtuvo 0.6131. Las profundidades usaron 1, 3 y 5 ventanas, respectivamente; los seis recorridos consumieron entre 447 y 2088 tokens entre entrada y salida, y en tres de ellos hubo un identificador omitido que se reparó. Son seis ejecuciones de una sola consulta seleccionada: no prueban una tendencia general de calidad ni atribuyen causalidad al orden. La figura muestra estos rankings reales y calcula una frontera solo para los costes que tú elijas.
+
+
+## Ejercicios
+
+<ProofExercise id="invariancia-rrf" title="¿Qué cambia con la escala?" difficulty={2} statement="Demuestra que RRF no cambia bajo transformaciones estrictamente crecientes de puntuaciones individuales y construye un contraejemplo para min-max." setup="Considera listas sin empates y rangos fijos." steps={[
+  {prompt:"¿Qué preserva una transformación estrictamente creciente?",options:["El orden y, por tanto, el rango de cada documento.","Todas las diferencias numéricas.","La media y la varianza."],answer:0,optionNotes:["Cada comparación conserva su sentido.","Una transformación no lineal puede alterar las distancias.","Pueden cambiar ambas."]},
+  {prompt:"En puntuaciones 0, 1, 2, ¿qué ocurre con el valor central normalizado min-max al elevar al cuadrado?",options:["Cambia de 0,5 a 0,25, aunque los rangos siguen iguales.","Sigue siendo 0,5.","Cambia el orden de los tres valores."],answer:0,optionNotes:["Las puntuaciones pasan a 0, 1, 4 y la normalización central es 1/4.","El cuadrado no es afín en estos valores.","El cuadrado es estrictamente creciente en este intervalo."]},
+  {prompt:"¿Por qué puede cambiar la fusión con otro sistema?",options:["La contribución normalizada cambia y puede invertir diferencias pequeñas.","RRF también cambia necesariamente.","Min-max solo depende del rango."],answer:0,optionNotes:["Otro sistema puede aportar una diferencia entre 0,25 y 0,5.","RRF depende de puestos, que se preservan.","Min-max depende de magnitudes."]}
+]} conclusion="RRF es invariante a transformaciones crecientes por sistema. Para un contraejemplo completo, en el primer sistema asigna a A, B y C las puntuaciones 1, 0 y 2; en el segundo, 0, 0,4 y 1. Antes de elevar al cuadrado el primer sistema, las sumas min-max de A y B son 0,5 y 0,4; después son 0,25 y 0,4. Su orden se invierte." />
+
+<NumericExercise id="rrf-1-5" title="Puestos 1 y 5" question="Con k = 60 y pesos unitarios, ¿cuál es la puntuación RRF de un documento en puesto 1 de una lista y 5 de otra?" answer={0.03177805800756621} rtol={0.00001} hints={["Suma 1/61 y 1/65."]} solution="1/61 + 1/65 ≈ 0,03177806." />
+<NumericExercise id="rrf-2-2" title="Puesto 2 en ambas" question="Con k = 60 y pesos unitarios, ¿cuál es la puntuación de otro documento en puesto 2 de ambas listas?" answer={0.03225806451612903} rtol={0.00001} hints={["Suma 1/62 dos veces."]} solution="2/62 ≈ 0,03225806, algo mayor que el caso 1 y 5." />
+<NumericExercise id="latencia" title="Coste de candidatos" difficulty={2} question="El coste amortizado es 4 ms por par, también en lotes de hasta 32, sin sobrecarga ni relleno. ¿Cuántos milisegundos tardan 200 pares?" answer={800} hints={["El coste dado es por par, no por lote."]} solution="200 × 4 = 800 ms. Son siete lotes, pero el coste especificado ya es amortizado por par." />
+<NumericExercise id="presupuesto" title="Candidatos bajo presupuesto" question="Con el mismo coste amortizado de 4 ms por par y presupuesto de 300 ms, ¿cuántos pares completos caben?" answer={75} solution="⌊300/4⌋ = 75. En un sistema real hay que añadir otros costes y medir el rendimiento de lotes." />
+
+<Quiz id="techo-candidatos" question="El recall@100 de la primera etapa es 60 %. ¿Por qué un reranker excelente puede mejorar poco el nDCG@10?" options={["Solo puede ordenar los documentos que llegaron; parte de la relevancia puede faltar y el orden inicial ya puede ser bueno.","Puede recuperar automáticamente todos los documentos ausentes.","El recall de candidatos y el nDCG final son exactamente la misma métrica.","Un reranker siempre reduce nDCG." ]} answer={0} optionNotes={["La cobertura limita las opciones, aunque el impacto en nDCG depende de los juicios y posiciones.","El reranker descrito no consulta de nuevo el corpus.","Miden propiedades diferentes.","Puede mejorar o empeorar."]} explanation="Mide cobertura de candidatos y calidad de orden por separado." />
+
+<CodeExercise id="maxsim-rrf" title="MaxSim y fusión por rangos" difficulty={3} prompt="Implementa maxsim(Q, D, mask) y rrf(rankings, k). Q tiene forma (tokens_consulta, dimensión), D forma (lote, longitud, dimensión) y mask forma (lote, longitud); cada documento tiene al menos un token válido. Devuelve una puntuación por documento. rrf devuelve un diccionario de puntuaciones con rangos desde uno y cero para documentos ausentes." starter={`import numpy as np
+def maxsim(Q, D, mask):
+    pass
+def rrf(rankings, k):
+    pass`} tests={`import numpy as np
+def test_maxsim_mascara():
+    "Excluye padding incluso si su producto es alto"
+    q=np.array([[1.,0.],[0.,1.]])
+    d=np.array([[[1.,0.],[0.,1.],[99.,99.]],[[.5,.5],[.2,.3],[9.,9.]]])
+    mask=np.array([[1,1,0],[1,1,0]],dtype=bool)
+    assert np.allclose(maxsim(q,d,mask),[2.,1.])
+def test_maxsim_lento():
+    "Coincide con bucles en un lote irregular"
+    rng=np.random.default_rng(9);q=rng.normal(size=(3,4));d=rng.normal(size=(2,5,4))
+    mask=np.array([[1,1,1,0,0],[1,1,1,1,1]],bool)
+    ref=[sum(max(qi@v for v,ok in zip(doc,m) if ok) for qi in q) for doc,m in zip(d,mask)]
+    assert np.allclose(maxsim(q,d,mask),ref)
+def test_rrf():
+    "Suma rangos y trata ausencias como cero"
+    s=rrf([['a','b'],['b','c']],60)
+    assert np.isclose(s['a'],1/61)
+    assert np.isclose(s['b'],1/62+1/61)
+    assert np.isclose(s['c'],1/62)`} solution={`import numpy as np
+def maxsim(Q, D, mask):
+    Q,D,mask=np.asarray(Q),np.asarray(D),np.asarray(mask,dtype=bool)
+    if not mask.any(axis=1).all():
+        raise ValueError("cada documento necesita un token válido")
+    sims=np.einsum('qd,bld->bql',Q,D)
+    sims=np.where(mask[:,None,:],sims,-np.inf)
+    return sims.max(axis=2).sum(axis=1)
+def rrf(rankings, k):
+    scores={}
+    for ranking in rankings:
+        for rank,doc in enumerate(ranking,1):
+            scores[doc]=scores.get(doc,0.0)+1/(k+rank)
+    return scores`} hints={["Calcula todas las similitudes con einsum y sustituye el padding por menos infinito antes de max.","Enumera cada ranking desde 1 y acumula su contribución en un diccionario."]} />
+
+<KeyIdea>La calidad de una cascada depende de qué documentos llegan y de cómo se ordenan. Evalúa cada etapa sobre los mismos candidatos y juicios, y acompaña la calidad con su coste medido.</KeyIdea>
+

@@ -59,9 +59,6 @@ export default function BarlowCorrelation() {
       <line x1={0} x2={p2(specBoxW)} y1={specH - 20} y2={specH - 20} stroke="var(--viz-axis)" />
       {/* nivel 1: espectro de una representación blanqueada */}
       <line x1={0} x2={p2(specBoxW)} y1={p2(specH - 20 - (1 / maxSpec) * (specH - 40))} y2={p2(specH - 20 - (1 / maxSpec) * (specH - 40))} stroke="var(--ink-3)" strokeDasharray="4 3" />
-      <SvgText x={specBoxW - 2} y={specH - 20 - (1 / maxSpec) * (specH - 40) - 4} anchor="end" size={10} color="var(--ink-3)">
-        blanqueada: todos 1
-      </SvgText>
       {S.spec.map((v, i) => {
         const bw = specBoxW / d;
         const hh = p2((v / maxSpec) * (specH - 40));
@@ -103,7 +100,7 @@ export default function BarlowCorrelation() {
         <>
           <Readout label="Invarianza $\sum_i (1 - C_{ii})^2$" value={num(S.inv, 3)} />
           <Readout label="Redundancia $\sum_{i \neq j} C_{ij}^2$" value={num(S.red, 3)} />
-          <Readout label="Diagonal $C_{ii}$" value={diag.map((v) => num(v, 2)).join('  ')} />
+          <Readout label="Diagonal $C_{ii}$: mínimo / máximo" value={`${num(Math.min(...diag), 2)} / ${num(Math.max(...diag), 2)}`} />
           <Readout label="Mayor $|C_{ij}|$ fuera de la diagonal" value={num(maxOff, 2)} emphasis />
           <Readout label="Rango efectivo de una vista" value={`${num(er, 2)} de ${d}`} />
           {maxOff > 0.6 && (
@@ -146,7 +143,7 @@ export default function BarlowCorrelation() {
           </div>
           <div style={{ minWidth: 0, flex: showSpecRight ? '1 1 0' : '1 1 100%' }}>
             <div style={panelTitle}>
-              <RichText text="Espectro de la correlación de la vista A, $\tfrac1B\hat{\mat{Z}}_A^\top\hat{\mat{Z}}_A$" />
+              <RichText text="Espectro de la correlación de la vista A, $\tfrac1B\hat{\mat{Z}}_A^\top\hat{\mat{Z}}_A$. Línea discontinua: 1." />
             </div>
             {spectrum}
           </div>

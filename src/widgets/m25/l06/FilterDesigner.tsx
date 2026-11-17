@@ -1,0 +1,19 @@
+import { useState } from 'react';
+import { Widget, Slider, Readout, Legend, num, r2 } from '@/widgets/kit';
+import { edges,positions,spectral,coefficients,cheb,polyEval,distances,lmax,spectrum } from './lib';
+
+export default function FilterDesigner(){
+ const [low,setLow]=useState(1),[middle,setMiddle]=useState(.4),[high,setHigh]=useState(0),[degree,setDegree]=useState(4),[source,setSource]=useState(1);
+ const g=(lambda:number)=>{const x=lambda/lmax;return x<=.5?low+(middle-low)*2*x:middle+(high-middle)*(2*x-1);};
+ const coeff=coefficients(g,degree,lmax),x=Array.from({length:8},(_,i)=>Math.sin(i*.55)+.24*Math.cos(i*2.1));const exact=spectral(x,g),approx=cheb(x,coeff,lmax),err=Math.hypot(...exact.map((v,i)=>v-approx[i]));
+ const impulse=Array.from({length:8},(_,i)=>i===source-1?1:0),response=cheb(impulse,coeff,lmax),dist=distances(source-1),radius=Math.max(0,...response.map((v,i)=>Math.abs(v)>1e-8?dist[i]:0));
+ const specErr=Math.max(...spectrum.values.map(v=>Math.abs(g(v)-polyEval(coeff,2*v/lmax-1)))),scale=Math.max(...exact.map(Math.abs),1e-9);
+ const target=Array.from({length:81},(_,i)=>{const lambda=lmax*i/80;return `${r2(30+i*3.3)},${r2(130-100*g(lambda))}`;}).join(' ');
+ const approxLine=Array.from({length:81},(_,i)=>{const z=2*i/80-1;return `${r2(30+i*3.3)},${r2(130-100*polyEval(coeff,z))}`;}).join(' ');
+ return <Widget layout="bottom" hint="Los tres deslizadores definen una curva lineal por tramos; la aproximación usa Chebyshev. El radio corresponde a un impulso, no a la señal mostrada." onReset={()=>{setLow(1);setMiddle(.4);setHigh(0);setDegree(4);setSource(1);}} controls={<><Slider label="g(0)" value={low} min={0} max={1} step={.1} onChange={setLow}/><Slider label="g(λmáx/2)" value={middle} min={0} max={1} step={.1} onChange={setMiddle}/><Slider label="g(λmáx)" value={high} min={0} max={1} step={.1} onChange={setHigh}/><Slider label="Grado K" value={degree} min={0} max={8} step={1} onChange={setDegree}/><Slider label="Nodo del impulso" value={source} min={1} max={8} step={1} onChange={setSource}/></>} readouts={<><Readout label="Error de señal L2" value={num(err,5)}/><Readout label="Error máximo en el espectro" value={num(specErr,5)}/><Readout label="Radio del impulso" value={String(radius)}/></>}>
+ <svg viewBox="0 0 330 165" width="100%" height="165" role="img" aria-label="Respuesta objetivo y aproximación de Chebyshev"><line x1="30" y1="130" x2="294" y2="130" stroke="var(--ink-2)"/><line x1="30" y1="20" x2="30" y2="130" stroke="var(--ink-2)"/><polyline points={target} fill="none" stroke="var(--viz-1)" strokeWidth="2"/><polyline points={approxLine} fill="none" stroke="var(--viz-5)" strokeWidth="2" strokeDasharray="4 3"/>{spectrum.values.map((v,i)=><circle key={i} cx={r2(30+264*v/lmax)} cy="130" r="3" fill="var(--ink-2)"/>)}<text x="30" y="150" fill="var(--ink)" fontSize="10">0</text><text x="260" y="150" fill="var(--ink)" fontSize="10">λmáx</text><text x="6" y="32" fill="var(--ink)" fontSize="10">1</text></svg>
+ <Legend items={[{label:'Respuesta objetivo',color:'var(--viz-1)',kind:'line'},{label:'Chebyshev',color:'var(--viz-5)',kind:'line'}]}/>
+ <svg viewBox="0 0 400 230" width="100%" height="230" role="img" aria-label="Señal filtrada exacta sobre el grafo">{edges.map(([u,v],i)=><line key={i} x1={r2(positions[u][0]*400)} y1={r2(positions[u][1]*400)} x2={r2(positions[v][0]*400)} y2={r2(positions[v][1]*400)} stroke="var(--line-strong)"/>)}{positions.map(([a,b],i)=><g key={i}><circle cx={r2(a*400)} cy={r2(b*400)} r={r2(8+14*Math.abs(exact[i])/scale)} fill={exact[i]>=0?'var(--viz-1)':'var(--viz-5)'} stroke="var(--surface)"/><text x={r2(a*400)} y={r2(b*400+3)} textAnchor="middle" fontSize="10" fill="var(--ink)">{i+1}</text></g>)}</svg>
+ <p style={{fontSize:'.85rem',color:'var(--ink-2)'}}>Azul y rosa son signos de la señal exacta. La cota de error en norma es el error máximo espectral multiplicado por la norma de la entrada; el soporte de un impulso no rebasa K saltos.</p>
+ </Widget>;
+}

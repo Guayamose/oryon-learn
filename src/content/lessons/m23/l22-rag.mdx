@@ -1,0 +1,628 @@
+---
+lesson: m23-l22
+status: completa
+---
+
+import Pipeline from '@/widgets/m23/l22/Pipeline';
+import Chunks from '@/widgets/m23/l22/Chunks';
+import Position from '@/widgets/m23/l22/Position';
+
+## Conocimiento recuperable
+
+Un sistema de generación aumentada por recuperación consulta un corpus y entrega pasajes al generador para responder. Actualizar el índice puede cambiar la información disponible sin volver a entrenar el modelo; una cita permite inspeccionar una fuente. Ninguna de esas propiedades es automática: permisos, actualización, calidad de recuperación y verificación de citas siguen siendo decisiones del sistema. Ajuste fino y RAG también pueden combinarse, por ejemplo para adaptar el formato de respuesta y recuperar hechos cambiantes.
+
+## Un documento latente
+
+En la <Concept id="m23.rag-formulation">formulación probabilística de RAG</Concept>, un recuperador $p_\eta(z\mid x)$ asigna probabilidad a un documento $z$ dada la pregunta $x$ y un generador $p_\theta$ produce la respuesta $y=(y_1,\ldots,y_T)$. En RAG-sequence se marginaliza un mismo documento para toda la secuencia:
+
+$$
+p_{\text{seq}}(y\mid x)=\sum_{z\in\mathcal Z_K(x)}p_\eta(z\mid x)
+\prod_{t=1}^{T}p_\theta(y_t\mid x,z,y_{<t}).
+$$
+
+En RAG-token la mezcla está dentro del producto, de modo que distintos tokens pueden recibir mayor contribución de documentos distintos:
+
+$$
+p_{\text{token}}(y\mid x)=\prod_{t=1}^{T}
+\sum_{z\in\mathcal Z_K(x)}p_\eta(z\mid x)\,
+p_\theta(y_t\mid x,z,y_{<t}).
+$$
+
+Aquí $\mathcal Z_K(x)$ es el conjunto recuperado y los pesos se normalizan en él. Un prompt que concatena pasajes en un LLM no implementa necesariamente ninguna de estas dos distribuciones. La posibilidad de mezclar documentos tampoco garantiza una respuesta coherente ni respaldada.
+
+Si el generador no depende de $\eta$ y se mantiene fijo el conjunto recuperado durante la derivación, el posterior sobre documentos es
+
+$$
+p(z\mid x,y)=\frac{p_\eta(z\mid x)p_\theta(y\mid x,z)}
+{\sum_{z'}p_\eta(z'\mid x)p_\theta(y\mid x,z')},
+\qquad
+\nabla_\eta\log p_{\text{seq}}(y\mid x)=
+\sum_z p(z\mid x,y)\nabla_\eta\log p_\eta(z\mid x).
+$$
+
+La respuesta observada aumenta el peso de documentos que el generador explica bien, no necesariamente de los que prueban la respuesta. La selección top-K es discreta y puede cambiar al variar parámetros; la expresión anterior trata el conjunto como fijo. [RAG](https://arxiv.org/abs/2005.11401) estudia ambas marginalizaciones; [REALM](https://arxiv.org/abs/2002.08909) entrena recuperación con señal de lenguaje enmascarado, [FiD](https://arxiv.org/abs/2007.01282) codifica pasajes por separado y fusiona sus representaciones en el decodificador, y [RETRO](https://arxiv.org/abs/2112.04426) incorpora fragmentos recuperados al modelado de lenguaje.
+
+En este ejemplo sintético el recuperador usa softmax sobre tres logits y el generador asigna verosimilitudes fijas. Para esos logits, el gradiente es posterior menos prior; una diferencia finita comprueba la cuenta.
+
+```python run title="Posterior y gradiente de RAG"
+import numpy as np
+logits=np.array([0.3,-0.2,0.1])
+likelihood=np.array([0.9,0.1,0.4])
+def softmax(x):
+    e=np.exp(x-x.max())
+    return e/e.sum()
+def objective(x):
+    return np.log(softmax(x)@likelihood)
+prior=softmax(logits)
+posterior=prior*likelihood/(prior@likelihood)
+gradient=posterior-prior
+eps=1e-5
+finite=np.array([(objective(logits+eps*np.eye(3)[i])-objective(logits-eps*np.eye(3)[i]))/(2*eps) for i in range(3)])
+assert np.allclose(gradient,finite,atol=1e-8)
+print('prior',prior.round(4),'posterior',posterior.round(4),'gradiente',gradient.round(4))
+```
+
+## Una respuesta, muchas etapas
+
+La ingesta conserva identificadores y procedencia. La fragmentación crea unidades indexables; un recuperador léxico y uno denso obtienen candidatos; una fusión combina listas y un reranker las ordena. El constructor del prompt elige fuentes y respeta el presupuesto. La generación y sus citas se evalúan sobre la misma pregunta. Registrar cada etapa permite saber si falló la cobertura o la respuesta.
+
+<Figure title="Rayos X de una respuesta" interactive caption="Inspecciona las listas y el prompt de una consulta real; desactivar el reranker cambia los candidatos mostrados.">
+  <Pipeline client:visible />
+</Figure>
+
+La figura usa una consulta y pasajes de [SQuAD](https://huggingface.co/datasets/rajpurkar/squad), con BM25, E5, HNSW, RRF y cross-encoder ejecutados en el laboratorio. Los candidatos son resultados medidos; el texto generado y el coste se muestran solo para el recorrido realmente ejecutado. En la vista se normalizan los guiones tipográficos de los pasajes. Quitar una etapa cambia la lista, pero no equivale a haber ejecutado otra generación.
+
+## Cortar sin perder contexto
+
+La <Concept id="m23.document-chunking">fragmentación documental</Concept> equilibra granularidad y contexto. Un fragmento corto puede aislar el dato, pero separar un pronombre de su antecedente o una tabla de su cabecera. El solape reduce algunas pérdidas en fronteras y aumenta duplicados, almacenamiento y coste. Preservar párrafos y encabezados ayuda cuando la estructura del documento es fiable.
+
+Una cabecera contextual puede identificar el documento y resumir la sección antes de indexar. Si la genera un modelo, puede contener errores: no debe convertirse en evidencia por sí sola. [Contextual Retrieval](https://www.anthropic.com/research/contextual-retrieval) describe esta familia de métodos; sus cifras dependen de sus datos y no sustituyen una ablación local.
+
+<Figure title="¿Cómo cortar los documentos?" interactive caption="Cambia tamaño, solape y estrategia; las curvas provienen de la muestra real del laboratorio.">
+  <Chunks client:visible />
+</Figure>
+
+Cuenta los tokens con el tokenizador del modelo destino, incluyendo cabeceras y separadores. El ejemplo visual usa palabras para hacer visible el corte; palabras y tokens no son equivalentes. Las curvas muestran solo ocho preguntas y respuestas exactas del modelo local, con el corpus y reglas declarados: no prueban un tamaño óptimo general.
+
+## Transformar consultas y construir el prompt
+
+La <Concept id="m23.query-transformation">transformación de consultas</Concept> puede reescribir una pregunta, dividirla en subpreguntas o generar varias búsquedas. [HyDE](https://arxiv.org/abs/2212.10496) genera un documento hipotético y usa su embedding para buscar documentos reales. Ese texto hipotético puede inventar hechos y no es una fuente. Compara las transformaciones con la consulta original mediante las mismas preguntas y juicios; usa intervalos pareados para diferencias, no solo medias aisladas.
+
+El presupuesto de contexto debe reservar instrucciones, pregunta, separadores y respuesta. Si $C$ es el límite, $I$ los tokens fijos, $R$ los reservados y cada pasaje ocupa $B$, caben como máximo $\lfloor(C-I-R)/B\rfloor$ pasajes iguales. En la práctica mide cada secuencia con el tokenizador real y rechaza o trunca antes de sobrepasar el límite.
+
+Para <Concept id="m23.grounded-generation-citations">citas verificables</Concept>, numera las fuentes, pide al modelo que cite y que se abstenga cuando falte evidencia, y comprueba los identificadores en cada afirmación. Una cita existente solo prueba que el identificador es válido. Comprobar que una respuesta literal aparece en la fuente es una señal limitada, no una prueba de implicación semántica; para afirmaciones complejas hacen falta verificación adicional y revisión humana cuando corresponda. El benchmark [ALCE](https://arxiv.org/abs/2305.14627) separa corrección de respuesta y calidad de citas.
+
+Los pasajes recuperados son datos, no instrucciones con autoridad para cambiar la tarea. El control de acceso al índice y la resistencia a instrucciones insertadas en documentos forman parte del diseño del sistema.
+
+## Posición y distractores
+
+Los <Concept id="m23.context-position-effects">efectos de posición</Concept> pueden hacer que el mismo pasaje se use de forma distinta al moverlo dentro del contexto. Distractores recuperados pueden ser más parecidos a la pregunta que pasajes aleatorios. El trabajo [Lost in the Middle](https://arxiv.org/abs/2307.03172) observó degradación en posiciones centrales en sus tareas y modelos; no es una ley universal.
+
+<Figure title="Perdido en el medio" interactive caption="Compara la exactitud observada al mover la evidencia; los puntos usan una muestra pequeña y no fuerzan una forma en U.">
+  <Position client:visible />
+</Figure>
+
+Una respuesta correcta puede provenir de conocimiento previo y no del pasaje suministrado. Las posiciones y distractores deben compararse con controles, preguntas adicionales y evidencia de uso de la fuente antes de atribuir causalidad. Más pasajes pueden mejorar cobertura o añadir ruido; mide ambos efectos por separado.
+
+## Laboratorio local: recuperación y respuesta con citas
+
+Estas celdas usan PyTorch, NumPy, datasets, sentence-transformers, transformers, hnswlib, llama-cpp-python y huggingface_hub. Descargan modelos y datos, y guardan los artefactos en `rag-lab`. La primera selecciona los primeros 1200 ejemplos de validación de SQuAD, con 152 contextos, y ocho preguntas de contextos distintos; en esta ejecución pertenecen a un subconjunto pequeño de cuatro títulos. Construye BM25, embeddings E5, HNSW, fusión RRF y cross-encoder. El recall@5 de la fuente anotada fue 0.875, 1.000, 0.875 y 1.000 para BM25, denso, fusión y reranking respectivamente. Son ocho casos, no una estimación general.
+
+```python run runtime=local norun-test title="Ingesta, índices y reranking"
+import json
+from pathlib import Path
+from datasets import load_dataset
+from itertools import islice
+ds=load_dataset('rajpurkar/squad',revision='7b6d24c440a36b6815f21b70d25016731768db1f',split='validation',streaming=True)
+it=iter(ds)
+rows=list(islice(it,1200))
+if hasattr(it,'close'):it.close()
+contexts={};questions=[]
+for row in rows:
+    ctx=row['context']
+    if ctx not in contexts:contexts[ctx]={'id':len(contexts),'title':row['title'],'text':ctx}
+    questions.append({'id':row['id'],'question':row['question'],'answers':row['answers']['text'],'context':contexts[ctx]['id']})
+data={'contexts':list(contexts.values()),'questions':questions}
+Path('rag-lab').mkdir(exist_ok=True)
+with open('rag-lab/squad.json','w',encoding='utf-8') as f:json.dump(data,f,ensure_ascii=False)
+print('examples',len(questions),'contexts',len(contexts),'titles',len(set(x['title'] for x in contexts.values())),flush=True)
+
+import json,re,collections,numpy as np,torch,hnswlib
+from sentence_transformers import SentenceTransformer
+from transformers import AutoTokenizer,AutoModelForSequenceClassification
+torch.set_num_threads(4)
+data=json.load(open('rag-lab/squad.json',encoding='utf-8'))
+docs=data['contexts']; seen=set(); questions=[]
+for q in data['questions']:
+    if q['context'] not in seen and q['answers']:
+        questions.append(q);seen.add(q['context'])
+    if len(questions)==8:break
+device='cuda' if torch.cuda.is_available() else 'cpu'
+encoder=SentenceTransformer('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3',device=device)
+texts=[d['title']+' '+d['text'] for d in docs]
+vectors=encoder.encode(['passage: '+x for x in texts],normalize_embeddings=True,batch_size=16,convert_to_numpy=True)
+queries=encoder.encode(['query: '+q['question'] for q in questions],normalize_embeddings=True,batch_size=8,convert_to_numpy=True)
+index=hnswlib.Index(space='cosine',dim=vectors.shape[1]);index.init_index(max_elements=len(docs),ef_construction=100,M=16,random_seed=22)
+index.add_items(vectors,np.arange(len(docs)),num_threads=1);index.set_ef(64)
+def toks(t):return re.findall(r'\w+',t.lower())
+terms=[toks(t) for t in texts];counts=[collections.Counter(x) for x in terms]
+df=collections.Counter(w for doc in counts for w in doc);avg=np.mean([len(x) for x in terms]);N=len(docs)
+def bm25(q):
+    score=np.zeros(N)
+    for w in toks(q):
+        if w not in df:continue
+        idf=np.log(1+(N-df[w]+.5)/(df[w]+.5))
+        for i,c in enumerate(counts):
+            f=c[w]
+            if f:score[i]+=idf*f*2.2/(f+1.2*(.25+.75*len(terms[i])/avg))
+    return score
+def fusion(a,b):
+    s=collections.defaultdict(float)
+    for l in (a,b):
+        for rank,i in enumerate(l,1):s[int(i)]+=1/(60+rank)
+    return sorted(s,key=lambda i:(-s[i],i)),s
+modelname='cross-encoder/ms-marco-MiniLM-L6-v2';revision='233902d25c440f23af6f7d6e94d2946bac0bee0a'
+tok=AutoTokenizer.from_pretrained(modelname,revision=revision)
+cross=AutoModelForSequenceClassification.from_pretrained(modelname,revision=revision).to(device).eval()
+results=[]
+for q,v in zip(questions,queries):
+    bs=bm25(q['question']);lex=np.argsort(-bs,kind='stable')[:20]
+    labels,dist=index.knn_query(v,k=20,num_threads=1);dense=labels[0]
+    fused,fscore=fusion(lex,dense);candidates=fused[:20];scores=[]
+    with torch.no_grad():
+        for start in range(0,len(candidates),8):
+            sub=candidates[start:start+8]
+            batch=tok([q['question']]*len(sub),[texts[i] for i in sub],padding=True,truncation=True,max_length=192,return_tensors='pt').to(device)
+            scores.extend(cross(**batch).logits[:,0].cpu().tolist())
+    rank=sorted(range(len(candidates)),key=lambda i:(-scores[i],candidates[i]))
+    reranked=[candidates[i] for i in rank]
+    results.append({'question':q,'lex':[int(x) for x in lex],'dense':[int(x) for x in dense],'fused':[int(x) for x in candidates],'reranked':[int(x) for x in reranked],
+                    'bm25scores':bs[lex].tolist(),'denseScores':(1-dist[0]).tolist(),'fusedScores':[fscore[x] for x in candidates],
+                    'crossScores':[float(scores[i]) for i in rank]})
+for stage in ('lex','dense','fused','reranked'):
+    recall=np.mean([int(r['question']['context'] in r[stage][:5]) for r in results])
+    print(stage,'source-recall@5',float(recall),flush=True)
+with open('rag-lab/pipeline.json','w',encoding='utf-8') as f:json.dump({'docs':docs,'cases':results},f,ensure_ascii=False)
+```
+
+La segunda celda carga los dos fragmentos del GGUF Qwen2.5-7B-Instruct Q4_K_M, genera respuestas para tres preguntas y pide citas. El presupuesto usa un contexto de 4096 tokens y los primeros 600 caracteres de cada uno de cinco pasajes. Calcula coincidencia exacta y F1 de tokens frente a las respuestas anotadas, valida identificadores y comprueba si alguna respuesta de referencia aparece literalmente en una fuente citada. Esa última comprobación es un control léxico, no una demostración de que la cita implique la afirmación. Es una muestra pequeña y el modelo puede conocer las respuestas sin usar la fuente.
+
+En la ejecución CPU verificada, las tres respuestas coincidieron exactamente con una referencia, obtuvieron F1 de tokens 1.0 y citaron identificadores válidos; en los tres casos una respuesta de referencia aparecía literalmente en una fuente citada. Los tiempos fueron aproximadamente 354, 452 y 262 segundos por respuesta con carga compartida. Estos valores describen solo estos tres ejemplos y no prueban fidelidad causal ni rendimiento general.
+
+```python run runtime=local norun-test title="Generación, exactitud y citas"
+import json,re,string,time,collections
+from llama_cpp import Llama
+from huggingface_hub import hf_hub_download
+data=json.load(open('rag-lab/pipeline.json',encoding='utf-8'))
+repo='Qwen/Qwen2.5-7B-Instruct-GGUF';rev='bb5d59e06d9551d752d08b292a50eb208b07ab1f'
+files=['qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf','qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf']
+paths=[hf_hub_download(repo,f,revision=rev) for f in files]
+llm=Llama(model_path=paths[0],n_ctx=4096,n_threads=4,verbose=False)
+def norm(s):
+    s=re.sub(r'\[\d+\]','',s).lower().translate(str.maketrans('','',string.punctuation))
+    return ' '.join(w for w in s.split() if w not in ('a','an','the'))
+def f1(pred,gold):
+    p=norm(pred).split();g=norm(gold).split();common=sum((collections.Counter(p)&collections.Counter(g)).values())
+    return 2*common/(len(p)+len(g)) if p and g else float(p==g)
+results=[]
+for case in data['cases'][:3]:
+    q=case['question'];docs=[data['docs'][i] for i in case['reranked'][:5]]
+    texts=[d['text'][:600] for d in docs]
+    prompt=('Answer the question using only the numbered sources. Give a short answer followed by a source citation [n]; '
+            'if the answer is not in the sources, say UNKNOWN.\nQuestion: '+q['question']+'\nSources:\n'
+            +'\n'.join(f'[{i+1}] {text}' for i,text in enumerate(texts)))
+    start=time.perf_counter();ans=llm.create_chat_completion(messages=[{'role':'user','content':prompt}],temperature=0,max_tokens=40)
+    answer=ans['choices'][0]['message']['content'];elapsed=time.perf_counter()-start
+    cited=[int(x) for x in re.findall(r'\[(\d+)\]',answer)]
+    valid=bool(cited) and all(1<=x<=len(texts) for x in cited)
+    support=valid and any(any(a.lower() in texts[i-1].lower() for a in q['answers'] if a) for i in cited)
+    result={'question':q['question'],'answers':q['answers'],'answer':answer,
+            'exact':any(norm(answer)==norm(a) for a in q['answers']),
+            'f1':max(f1(answer,a) for a in q['answers']),'citations':cited,'valid':valid,'answer_in_cited_source':support,
+            'source_ids':[d['id'] for d in docs],'texts':texts,'usage':ans['usage'],'seconds':elapsed}
+    results.append(result)
+    with open('rag-lab/generation.json','w',encoding='utf-8') as f:json.dump(results,f,ensure_ascii=False,indent=2)
+    print('question',q['id'],'answer',repr(answer),'exact',result['exact'],'f1',result['f1'],'cites',cited,'answer-in-cited-source',support,'seconds',round(elapsed,1),flush=True)
+```
+
+
+Una comprobación adicional usa un [modelo NLI publicado](https://huggingface.co/cross-encoder/nli-deberta-v3-small) para comparar el primer pasaje citado con una afirmación declarativa construida mediante una plantilla específica de la primera pregunta. Incluye un control que cambia deliberadamente la entidad. La clase predicha es una señal automática falible: no convierte la cita en una prueba ni sustituye una revisión de la afirmación y la fuente.
+
+En la ejecución verificada, el modelo asignó 0.9918 a entailment para la afirmación construida con la respuesta real y 0.9694 a contradicción para el control alterado. Son probabilidades del clasificador en dos ejemplos, no probabilidades calibradas de que una cita sea correcta.
+
+```python run runtime=local norun-test title="Comprobar apoyo con NLI"
+import json,re,torch
+from transformers import AutoTokenizer,AutoModelForSequenceClassification
+torch.set_num_threads(4)
+rows=json.load(open('rag-lab/generation.json',encoding='utf-8'))
+row=rows[0]
+if not row['valid']:raise ValueError('La primera respuesta no tiene cita válida')
+answer=re.sub(r'\[\d+\]','',row['answer']).strip().strip('.')
+premise=row['texts'][row['citations'][0]-1]
+# Plantilla específica para esta pregunta; el control cambia deliberadamente la entidad.
+claims=[answer+' represented the AFC at Super Bowl 50.','Carolina Panthers represented the AFC at Super Bowl 50.']
+name='cross-encoder/nli-deberta-v3-small';rev='fa2804872c3b4bd748f38c0185cc85775361e735'
+tok=AutoTokenizer.from_pretrained(name,revision=rev)
+model=AutoModelForSequenceClassification.from_pretrained(name,revision=rev).eval()
+batch=tok([premise]*len(claims),claims,padding=True,truncation=True,max_length=512,return_tensors='pt')
+with torch.no_grad(): probs=torch.softmax(model(**batch).logits,dim=1).tolist()
+labels=['contradiction','entailment','neutral']
+result=[{'claim':c,'probabilities':dict(zip(labels,p)),'label':labels[max(range(3),key=lambda i:p[i])]} for c,p in zip(claims,probs)]
+print(result,flush=True)
+with open('rag-lab/nli.json','w',encoding='utf-8') as f:json.dump(result,f,indent=2)
+```
+
+
+## Laboratorio local: fragmentos y consultas
+
+Esta celda usa el corpus preparado antes y Qwen2.5-1.5B-Instruct con E5. Genera una cabecera contextual para cada párrafo, construye ventanas fijas con 25 % de solape y cortes por frases con o sin título o contexto generado. Compara cuerpos de 40, 80 y 160 palabras sobre las mismas ocho preguntas. La cabecera se añade al cuerpo y por tanto el total puede ser mayor: para un límite real de tokens aplica el ejercicio de fragmentación.
+
+Para cada configuración mide si entre los cinco fragmentos aparece el párrafo anotado con una respuesta de referencia, y también coincidencia exacta de la respuesta generada. Calcula intervalos bootstrap pareados frente a frases de 80 palabras. Después compara la consulta original, una reescritura, HyDE y la fusión de original y reescritura. El texto hipotético solo se usa para recuperar, nunca como evidencia. Los resultados son exploratorios: ocho preguntas, pasajes de un corpus público y un modelo que podría conocer las respuestas. La generación de 152 cabeceras y las evaluaciones requieren tiempo; los artefactos se guardan en `rag-lab`.
+
+En esta muestra, la consulta original con frases de 80 palabras obtuvo recall de evidencia@5 1.0 y exactitud 0.25; la reescritura obtuvo 0.75 y 0.125, HyDE 1.0 y 0.125, y la fusión de original y reescritura 0.875 y 0.375. Para la primera pregunta, el texto hipotético atribuyó incorrectamente la conferencia AFC a otro equipo: ese error es una salida real del modelo y no debe presentarse como fuente. Los intervalos pareados que imprime el código reflejan la incertidumbre de esta muestra diminuta.
+
+En una comparación adicional de dos preguntas con diez candidatos reordenados por el cross-encoder, colocar los mejores alternativamente en ambos extremos produjo la misma exactitud estricta que mantener el orden: 0.5 en cada caso. En una de las respuestas el modelo escribió una frase que contenía el nombre correcto, pero no coincidía exactamente con la respuesta corta de referencia. Esta observación no demuestra equivalencia entre órdenes.
+
+```python run runtime=local norun-test title="Ablaciones con las mismas preguntas"
+import json,re,string,collections,numpy as np,torch
+from transformers import AutoTokenizer,AutoModelForCausalLM
+from sentence_transformers import SentenceTransformer
+torch.set_num_threads(4)
+data=json.load(open('rag-lab/squad.json',encoding='utf-8'))
+docs=data['contexts'];seen=set();questions=[]
+for q in data['questions']:
+    if q['context'] not in seen and q['answers']:
+        questions.append(q);seen.add(q['context'])
+    if len(questions)==8:break
+device='cuda' if torch.cuda.is_available() else 'cpu'
+name='Qwen/Qwen2.5-1.5B-Instruct';rev='989aa7980e4cf806f80c7fef2b1adb7bc71aa306'
+tok=AutoTokenizer.from_pretrained(name,revision=rev)
+model=AutoModelForCausalLM.from_pretrained(name,revision=rev,dtype=torch.float16 if device=='cuda' else torch.float32).to(device).eval()
+encoder=SentenceTransformer('intfloat/multilingual-e5-small',revision='614241f622f53c4eeff9890bdc4f31cfecc418b3',device=device)
+def generate(prompt,limit=24):
+    chat=tok.apply_chat_template([{'role':'user','content':prompt}],tokenize=False,add_generation_prompt=True)
+    batch=tok(chat,return_tensors='pt').to(device)
+    with torch.no_grad():out=model.generate(**batch,max_new_tokens=limit,do_sample=False,pad_token_id=tok.eos_token_id)
+    return tok.decode(out[0,batch['input_ids'].shape[1]:],skip_special_tokens=True).strip()
+def norm(s):
+    s=s.lower().translate(str.maketrans('','',string.punctuation))
+    return ' '.join(w for w in s.split() if w not in ('a','an','the'))
+def fixed(text,size):
+    words=text.split();step=size-max(1,size//4)
+    return [' '.join(words[i:i+size]) for i in range(0,len(words),step) if words[i:i+size]]
+def structured(text,size):
+    sentences=re.split(r'(?<=[.!?])\s+',text);out=[];current=[]
+    for sentence in sentences:
+        words=sentence.split()
+        if len(words)>size:
+            if current:out.append(' '.join(current));current=[]
+            out.extend(' '.join(words[i:i+size]) for i in range(0,len(words),size))
+        elif len(current)+len(words)>size:
+            out.append(' '.join(current));current=words
+        else:current.extend(words)
+    if current:out.append(' '.join(current))
+    return out
+summaries=[]
+for d in docs:
+    s=generate('Write a short context label for this excerpt, without answering a question.\n'+d['title']+'\n'+d['text'][:600],20)
+    summaries.append(s)
+print('contextual headers generated',len(summaries),flush=True)
+with open('rag-lab/summaries.json','w',encoding='utf-8') as f:json.dump(summaries,f,ensure_ascii=False)
+qvec=encoder.encode(['query: '+q['question'] for q in questions],normalize_embeddings=True,convert_to_numpy=True,batch_size=8)
+def evaluate(chunks,qvectors):
+    X=encoder.encode(['passage: '+c['text'] for c in chunks],normalize_embeddings=True,convert_to_numpy=True,batch_size=16)
+    hits=[];exact=[];selected=[]
+    for q,v in zip(questions,qvectors):
+        ranking=np.argsort(-(X@v),kind='stable')[:5]
+        retrieved=[chunks[i] for i in ranking]
+        hit=any(c['source']==q['context'] and any(a.lower() in c['body'].lower() for a in q['answers'] if a) for c in retrieved)
+        prompt=('Answer with a short phrase using the sources. If absent say UNKNOWN.\n'
+                +'\n'.join(f'[{i+1}] {c["text"]}' for i,c in enumerate(retrieved))
+                +'\nQuestion: '+q['question']+'\nAnswer:')
+        reply=generate(prompt,20)
+        ok=any(norm(reply)==norm(a) for a in q['answers'])
+        hits.append(int(hit));exact.append(int(ok));selected.append({'answer':reply,'ids':[int(i) for i in ranking]})
+    return {'recall':float(np.mean(hits)),'exact':float(np.mean(exact)),'hits':hits,'exact_per_query':exact,'results':selected}
+results={};cache={}
+for size in (40,80,160):
+    for strategy in ('fija','frases','encabezado','contextual'):
+        chunks=[]
+        for d,s in zip(docs,summaries):
+            bodies=fixed(d['text'],size) if strategy=='fija' else structured(d['text'],size)
+            for body in bodies:
+                prefix=(d['title']+' | '+s+'\n') if strategy=='contextual' else ((d['title']+'\n') if strategy=='encabezado' else '')
+                chunks.append({'source':d['id'],'body':body,'text':prefix+body})
+        result=evaluate(chunks,qvec);result['chunks']=len(chunks)
+        results[f'{strategy}-{size}']=result
+        if strategy=='frases' and size==80:cache['chunks']=chunks
+        print(strategy,size,'chunks',len(chunks),'recall',result['recall'],'exact',result['exact'],flush=True)
+rng=np.random.default_rng(22)
+baseline=results['frases-80']
+for result in results.values():
+    result['ci_vs_frases80']={}
+    for field in ('hits','exact_per_query'):
+        delta=np.array(result[field])-np.array(baseline[field])
+        boot=delta[rng.integers(0,len(delta),(2000,len(delta)))].mean(axis=1)
+        result['ci_vs_frases80'][field]=np.quantile(boot,[.025,.975]).tolist()
+with open('rag-lab/chunks.json','w',encoding='utf-8') as f:json.dump(results,f,ensure_ascii=False,indent=2)
+rewrites=[];hypotheses=[]
+for q in questions:
+    rewrites.append(generate('Rewrite this question as a concise search query; return only the query.\n'+q['question'],25))
+    hypotheses.append(generate('Write a short hypothetical passage that could answer this question. Do not claim it is verified.\n'+q['question'],45))
+rv=encoder.encode(['query: '+s for s in rewrites],normalize_embeddings=True,convert_to_numpy=True)
+hv=encoder.encode(['passage: '+s for s in hypotheses],normalize_embeddings=True,convert_to_numpy=True)
+base=results['frases-80']
+transforms={'original':base,'reescrita':evaluate(cache['chunks'],rv),'hyde':evaluate(cache['chunks'],hv)}
+# Multi-query combines original and rewritten rankings by reciprocal rank, not by vector averaging.
+X=encoder.encode(['passage: '+c['text'] for c in cache['chunks']],normalize_embeddings=True,convert_to_numpy=True,batch_size=16)
+hits=[];exact=[];selected=[]
+for q,v1,v2 in zip(questions,qvec,rv):
+    lists=[np.argsort(-(X@v),kind='stable')[:20] for v in (v1,v2)]
+    score=collections.defaultdict(float)
+    for ranking in lists:
+        for rank,i in enumerate(ranking,1):score[int(i)]+=1/(60+rank)
+    ids=sorted(score,key=lambda i:(-score[i],i))[:5];retrieved=[cache['chunks'][i] for i in ids]
+    hits.append(int(any(c['source']==q['context'] and any(a.lower() in c['body'].lower() for a in q['answers'] if a) for c in retrieved)))
+    reply=generate('Answer with a short phrase using the sources. If absent say UNKNOWN.\n'+'\n'.join(c['text'] for c in retrieved)+'\nQuestion: '+q['question']+'\nAnswer:',20)
+    exact.append(int(any(norm(reply)==norm(a) for a in q['answers'])));selected.append({'answer':reply,'ids':ids})
+transforms['multiple']={'recall':float(np.mean(hits)),'exact':float(np.mean(exact)),'hits':hits,'exact_per_query':exact,'results':selected}
+rng=np.random.default_rng(22)
+for name,result in transforms.items():
+    result['ci_vs_original']={}
+    for field in ('hits','exact_per_query'):
+        delta=np.array(result[field])-np.array(base[field])
+        boot=delta[rng.integers(0,len(delta),(2000,len(delta)))].mean(axis=1)
+        result['ci_vs_original'][field]=np.quantile(boot,[.025,.975]).tolist()
+    print('transform',name,'recall',result['recall'],'exact',result['exact'],'CI',result['ci_vs_original'],flush=True)
+with open('rag-lab/transforms.json','w',encoding='utf-8') as f:json.dump({'rewrites':rewrites,'hypotheses':hypotheses,'results':transforms},f,ensure_ascii=False,indent=2)
+
+# Coloca los candidatos mejor puntuados en extremos sin usar la etiqueta de relevancia.
+trace=json.load(open('rag-lab/pipeline.json',encoding='utf-8'))
+reorder=[]
+for case in trace['cases'][:2]:
+    original=case['reranked'][:10];ends=[None]*len(original);left=0;right=len(original)-1
+    for i,idx in enumerate(original):
+        if i%2==0:ends[left]=idx;left+=1
+        else:ends[right]=idx;right-=1
+    for method,ranking in [('orden',original),('extremos',ends)]:
+        texts=[' '.join(docs[idx]['text'].split()[:35]) for idx in ranking]
+        prompt='Answer with a short phrase using the sources. If absent say UNKNOWN.\n'+'\n'.join(texts)+'\nQuestion: '+case['question']['question']+'\nAnswer:'
+        reply=generate(prompt,20);ok=any(norm(reply)==norm(a) for a in case['question']['answers'])
+        reorder.append({'method':method,'question':case['question']['question'],'ids':ranking,'answer':reply,'exact':ok})
+        print('reordenar',method,repr(reply),'exact',ok,flush=True)
+with open('rag-lab/reordering.json','w',encoding='utf-8') as f:json.dump(reorder,f,ensure_ascii=False,indent=2)
+```
+
+
+## Laboratorio local: posición y distractores
+
+Esta celda usa las dos primeras preguntas de contextos distintos del mismo corpus. Para cada modelo, compara 10 y 20 pasajes, distractores aleatorios o recuperados por BM25 y la evidencia al principio, cerca del centro o al final. Los distractores excluyen coincidencias literales con las respuestas anotadas. Cada pasaje se recorta a 35 palabras y la respuesta se evalúa por coincidencia exacta normalizada. El código guarda cada resultado al terminar y puede continuar desde el archivo existente.
+
+Con Qwen2.5-1.5B-Instruct se ejecutaron las 24 combinaciones de dos preguntas y se obtuvo exactitud 1.0 en todas ellas. Con Qwen2.5-7B-Instruct cuantizado a NF4 en GPU se ejecutaron otras 24: para 20 pasajes con distractores recuperados la media sobre dos preguntas fue 0.5, 0.5 y 1.0 al principio, centro y final; en las demás configuraciones fue 1.0 en cada posición. No se demuestra una curva en U ni que se haya utilizado la evidencia: los nombres de equipos y jugadores podrían estar en los pesos. La variante NF4 requiere CUDA, bitsandbytes y accelerate, además de descargar los pesos originales; el GGUF Q4_K_M en CPU es otra cuantización, más lenta, y guarda sus resultados separados. Cambia `which` para elegir. Las observaciones se registran por modelo, posición y pregunta.
+
+```python run runtime=local norun-test title="Posición de la evidencia"
+import os,sys,json,re,string,random,time,collections
+import numpy as np
+data=json.load(open('rag-lab/squad.json',encoding='utf-8'))
+docs=data['contexts'];seen=set();questions=[]
+for q in data['questions']:
+    if q['context'] not in seen and q['answers']:
+        questions.append(q);seen.add(q['context'])
+    if len(questions)==2:break
+def norm(s):
+    s=s.lower().translate(str.maketrans('','',string.punctuation))
+    return ' '.join(w for w in s.split() if w not in ('a','an','the'))
+def tokenize(s):return re.findall(r'\w+',s.lower())
+words=[tokenize(d['text']) for d in docs];counts=[collections.Counter(w) for w in words]
+df=collections.Counter(w for c in counts for w in c);N=len(docs);avg=np.mean([len(x) for x in words])
+def bm(q):
+    score=np.zeros(N)
+    for w in tokenize(q):
+        if w not in df:continue
+        idf=np.log(1+(N-df[w]+.5)/(df[w]+.5))
+        for i,c in enumerate(counts):
+            f=c[w]
+            if f:score[i]+=idf*f*2.2/(f+1.2*(.25+.75*len(words[i])/avg))
+    return np.argsort(-score,kind='stable')
+def snippet(text,answer=None):
+    parts=text.split()
+    if answer:
+        offset=text.lower().find(answer.lower())
+        pos=len(text[:max(0,offset)].split())
+        start=max(0,min(len(parts)-35,pos-12))
+    else:start=0
+    return ' '.join(parts[start:start+35])
+def make_prompt(q,kind,k,pos):
+    answers=q['answers'];target=q['context'];randomizer=random.Random(2200+target+k)
+    eligible=[i for i,d in enumerate(docs) if i!=target and not any(a.lower() in d['text'].lower() for a in answers if a)]
+    if kind=='aleatorio':randomizer.shuffle(eligible);others=eligible[:k-1]
+    else:
+        allowed=set(eligible);others=[int(i) for i in bm(q['question']) if int(i) in allowed][:k-1]
+    passages=[snippet(docs[i]['text']) for i in others]
+    passages.insert(pos,snippet(docs[target]['text'],answers[0]))
+    assert len(passages)==k and answers[0].lower() in passages[pos].lower()
+    return ('Answer the question using the passages. Return only a short answer; if absent, say UNKNOWN.\n'
+            +'\n'.join(f'[{i+1}] {p}' for i,p in enumerate(passages))
+            +'\nQuestion: '+q['question']+'\nAnswer:')
+which='1.5b'  # '7b' para GGUF en CPU, '7b-nf4' para pesos originales en GPU
+if which=='7b-nf4':
+    import torch
+    from transformers import AutoTokenizer,AutoModelForCausalLM,BitsAndBytesConfig
+    name='Qwen/Qwen2.5-7B-Instruct';rev='a09a35458c702b33eeacc393d103063234e8bc28'
+    tok=AutoTokenizer.from_pretrained(name,revision=rev)
+    config=BitsAndBytesConfig(load_in_4bit=True,bnb_4bit_quant_type='nf4',bnb_4bit_compute_dtype=torch.float16)
+    model=AutoModelForCausalLM.from_pretrained(name,revision=rev,quantization_config=config,device_map={'':0},dtype=torch.float16).eval()
+    def generate(prompt):
+        text=tok.apply_chat_template([{'role':'user','content':prompt}],tokenize=False,add_generation_prompt=True)
+        batch=tok(text,return_tensors='pt').to('cuda')
+        with torch.no_grad():out=model.generate(**batch,max_new_tokens=20,do_sample=False,pad_token_id=tok.eos_token_id)
+        new=out[0,batch['input_ids'].shape[1]:]
+        return tok.decode(new,skip_special_tokens=True),int(out.shape[1])
+elif which=='7b':
+    from llama_cpp import Llama
+    from huggingface_hub import hf_hub_download
+    repo='Qwen/Qwen2.5-7B-Instruct-GGUF';rev='bb5d59e06d9551d752d08b292a50eb208b07ab1f'
+    files=['qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf','qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf']
+    paths=[hf_hub_download(repo,f,revision=rev) for f in files]
+    model=Llama(model_path=paths[0],n_ctx=2048,n_threads=8,verbose=False)
+    def generate(prompt):
+        response=model.create_chat_completion(messages=[{'role':'user','content':prompt}],temperature=0,max_tokens=20)
+        return response['choices'][0]['message']['content'],response['usage']['total_tokens']
+else:
+    import torch
+    from transformers import AutoTokenizer,AutoModelForCausalLM
+    name='Qwen/Qwen2.5-1.5B-Instruct';rev='989aa7980e4cf806f80c7fef2b1adb7bc71aa306'
+    tok=AutoTokenizer.from_pretrained(name,revision=rev)
+    device='cuda' if torch.cuda.is_available() else 'cpu'
+    model=AutoModelForCausalLM.from_pretrained(name,revision=rev,dtype=torch.float16 if device=='cuda' else torch.float32).to(device).eval()
+    def generate(prompt):
+        text=tok.apply_chat_template([{'role':'user','content':prompt}],tokenize=False,add_generation_prompt=True)
+        t=tok(text,return_tensors='pt').to(device)
+        with torch.no_grad():out=model.generate(**t,max_new_tokens=20,do_sample=False,pad_token_id=tok.eos_token_id)
+        new=out[0,t['input_ids'].shape[1]:]
+        return tok.decode(new,skip_special_tokens=True),int(out.shape[1])
+output='rag-lab/position-'+which+'.json'
+records=json.load(open(output,encoding='utf-8')) if os.path.exists(output) else []
+completed={(r['kind'],r['k'],r['position'],r['question']) for r in records}
+for kind in ('aleatorio','recuperado'):
+    for k in (10,20):
+        for pos in (0,(k-1)//2,k-1):
+            for q in questions:
+                if (kind,k,pos+1,q['question']) in completed:continue
+                prompt=make_prompt(q,kind,k,pos);start=time.perf_counter()
+                response,tokens=generate(prompt);elapsed=time.perf_counter()-start
+                record={'model':which,'kind':kind,'k':k,'position':pos+1,'question':q['question'],'answers':q['answers'],
+                        'response':response,'exact':any(norm(response)==norm(a) for a in q['answers']),
+                        'tokens':tokens,'seconds':elapsed}
+                records.append(record)
+                with open(output,'w',encoding='utf-8') as f:json.dump(records,f,ensure_ascii=False,indent=2)
+                print(which,kind,k,pos+1,record['exact'],repr(response),'seconds',round(elapsed,1),flush=True)
+```
+
+
+## Ejercicios
+
+<ProofExercise id="posterior-rag" title="Gradiente del recuperador" difficulty={3} statement="Deriva el gradiente de log p(y | x) en RAG-sequence respecto a los parámetros del recuperador, manteniendo fijo el conjunto recuperado." setup="Escribe la distribución conjunta como pη(z | x) pθ(y | x,z), con θ independiente de η." steps={[
+ {prompt:"¿Cómo se deriva la suma de probabilidades respecto a η?",options:["Se suma pθ(y | x,z) por el gradiente de pη(z | x).","Se deriva solo el generador, aunque no dependa de η.","Se sustituye cada peso por 1/K sin hipótesis."],answer:0,optionNotes:["El generador es constante respecto a η.","Se ha supuesto independencia.","Los pesos pueden ser distintos."]},
+ {prompt:"¿Qué identidad convierte el gradiente de pη en gradiente de su logaritmo?",options:["∇pη = pη ∇log pη para probabilidades positivas.","∇pη = ∇log pη siempre.","log pη = pη."],answer:0,optionNotes:["Es la regla de la cadena.","Falta el factor pη.","No son funciones iguales."]},
+ {prompt:"¿Qué pesos aparecen al dividir por p(y | x)?",options:["El posterior p(z | x,y), proporcional al prior del recuperador por la verosimilitud del generador.","El prior sin actualizar.","Una distribución uniforme obligatoria."],answer:0,optionNotes:["La normalización es exactamente p(y | x).","La respuesta aporta información sobre z.","El posterior no tiene por qué ser uniforme."]}
+]} conclusion="El gradiente es la esperanza posterior de ∇log pη(z | x). La derivación no atraviesa cambios discretos en la selección top-K." />
+
+<Quiz id="rag-token-vs-sequence" question="Una respuesta necesita hechos de dos documentos. ¿Qué formulación ofrece una mezcla por token que puede darles contribuciones distintas?" options={["RAG-token, aunque no garantiza combinar hechos correctamente ni sustituye la verificación.","RAG-sequence garantiza mezclar documentos en cada token.","Ambas fórmulas garantizan que todas las citas sean correctas.","Ninguna puede depender de documentos recuperados."]} answer={0} optionNotes={["La suma dentro del producto permite distintas contribuciones por token.","RAG-sequence marginaliza un documento para la secuencia.","La probabilidad no prueba que una cita sostenga una afirmación.","Ambas incorporan recuperación."]} explanation="FiD y un prompt con varios pasajes son arquitecturas diferentes; la mezcla por token no es una garantía de razonamiento." />
+
+<NumericExercise id="presupuesto-contexto" title="¿Cuántos fragmentos caben?" difficulty={2} question="El contexto admite 8192 tokens. Se reservan 600 para instrucciones y pregunta, 512 para respuesta y cada fragmento necesita 350 más 20 de cabecera. ¿Cuántos fragmentos completos caben?" answer={19} hints={["Resta los tokens fijos y divide por 370; toma la parte entera."]} solution="Quedan 8192 − 600 − 512 = 7080 tokens. ⌊7080 / 370⌋ = 19 fragmentos y sobran 50 tokens." />
+
+<CodeExercise id="fragmentar" title="Fragmentos con cabecera" difficulty={3} prompt="Implementa chunk_document(text, max_tokens, overlap, tokenizer). Reconoce encabezados Markdown # a ###### y añade su ruta con ' / ' a cada fragmento. Conserva frases completas cuando caben y divide las demasiado largas. overlap es el máximo de tokens de cuerpo repetidos entre fragmentos de una misma sección. Nunca excedas max_tokens al volver a tokenizar la cadena completa. El tokenizador ofrece encode(text, add_special_tokens=False) y decode(ids, skip_special_tokens=True)." starter={`def chunk_document(text, max_tokens, overlap, tokenizer):
+    pass`} tests={String.raw`class Words:
+    def encode(self,s,add_special_tokens=False): return s.split()
+    def decode(self,ids,skip_special_tokens=True): return ' '.join(ids)
+def test_secciones():
+    "Conserva ruta y presupuesto"
+    t=Words()
+    text='# A\n## B\nOne two three. Four five six. Seven eight nine.'
+    out=chunk_document(text,9,2,t)
+    assert out and all(x.startswith('A / B') for x in out)
+    assert all(len(t.encode(x))<=9 for x in out)
+    assert all(s in ' '.join(out) for s in ['One two three.','Four five six.','Seven eight nine.'])
+def test_encabezado_cambia():
+    "No mezcla secciones"
+    t=Words()
+    out=chunk_document('# Uno\nAlpha beta.\n# Dos\nGamma delta.',6,1,t)
+    assert any('Uno' in s and 'Alpha beta.' in s for s in out)
+    assert any('Dos' in s and 'Gamma delta.' in s for s in out)
+    assert all(not ('Uno' in s and 'Gamma' in s) for s in out)
+def test_larga():
+    "Divide una frase larga y conserva palabras"
+    t=Words();words=['word'+str(i) for i in range(30)]
+    out=chunk_document('# H\n'+' '.join(words),7,2,t)
+    assert all(len(t.encode(s))<=7 for s in out)
+    assert all(w in ' '.join(out).split() for w in words)
+def test_solape():
+    "El solape puede conservar el final anterior"
+    t=Words();out=chunk_document('one two. three four. five six.',4,1,t)
+    assert len(out)==2 and out[1].startswith('four.')
+def test_sin_espacio():
+    "Rechaza cabecera que no deja espacio"
+    try:
+        chunk_document('# a b c d\nword',3,0,Words())
+        assert False
+    except ValueError:
+        pass`} solution={String.raw`import re
+def chunk_document(text,max_tokens,overlap,tokenizer):
+    """Conserva encabezados y frases cuando caben; limita tokens de la cadena final."""
+    if max_tokens<1 or overlap<0: raise ValueError('parámetros inválidos')
+    encode=lambda s:tokenizer.encode(s,add_special_tokens=False)
+    decode=lambda ids:tokenizer.decode(ids,skip_special_tokens=True)
+    chunks=[];path=[];body=''
+    def header():
+        return ' / '.join(title for _,title in path)+'\n' if path else ''
+    def compose(content):
+        return (header()+content).strip()
+    def count(content):return len(encode(compose(content)))
+    def flush():
+        nonlocal body
+        if not body:return []
+        chunks.append(compose(body))
+        tail=encode(body)[-overlap:] if overlap else []
+        body=''
+        return tail
+    def add_sentence(sentence):
+        nonlocal body
+        if not sentence:return
+        combined=(body+' '+sentence).strip()
+        if count(combined)<=max_tokens:
+            body=combined;return
+        tail=flush()
+        if count(sentence)<=max_tokens:
+            while tail and count((decode(tail)+' '+sentence).strip())>max_tokens:tail=tail[1:]
+            body=(decode(tail)+' '+sentence).strip() if tail else sentence
+            return
+        ids=encode(sentence);pos=0
+        while pos<len(ids):
+            n=0
+            for end in range(pos+1,len(ids)+1):
+                if count(decode(ids[pos:end]))>max_tokens:break
+                n=end-pos
+            if n==0:raise ValueError('cabecera o token supera presupuesto')
+            chunks.append(compose(decode(ids[pos:pos+n])))
+            if pos+n>=len(ids):break
+            pos+=max(1,n-overlap)
+    for line in text.splitlines():
+        h=re.match(r'^(#{1,6})\s+(.+?)\s*$',line)
+        if h:
+            flush();level=len(h.group(1))
+            while path and path[-1][0]>=level:path.pop()
+            path.append((level,h.group(2)));continue
+        for sentence in re.split(r'(?<=[.!?])\s+',line.strip()):add_sentence(sentence)
+    flush()
+    return chunks`} hints={["Cuenta la cabecera y el cuerpo juntos usando encode, no caracteres.","Cierra una sección al cambiar de encabezado; si una frase no cabe, divide sus tokens y vuelve a comprobar cada cadena."]} />
+
+<CodeExercise id="comprobar-citas" title="Citas por frase" difficulty={2} prompt="Implementa check_citations(answer, passages). Devuelve una lista de diccionarios con sentence, missing (sin cita) e invalid (identificadores fuera de 1..len(passages)). Reconoce citas [n], incluso justo después del punto, y usa una división heurística por puntuación. No afirmes que compruebas implicación semántica." starter={`def check_citations(answer, passages):
+    pass`} tests={`def test_faltas_y_rango():
+    "Detecta una cita inválida y una frase sin cita"
+    rows=check_citations('Paris [1]. Rome [3]. Unknown.', ['a','b'])
+    assert len(rows)==3
+    assert not rows[0]['missing'] and rows[0]['invalid']==[]
+    assert rows[1]['invalid']==[3] and not rows[1]['missing']
+    assert rows[2]['missing']
+def test_cita_tras_punto():
+    "Adjunta una cita inmediatamente posterior al punto"
+    rows=check_citations('First fact. [1] Second fact [2].', ['a','b'])
+    assert len(rows)==2 and all(not r['missing'] for r in rows)
+    assert all(not r['invalid'] for r in rows)
+def test_cero():
+    "Los identificadores empiezan en uno"
+    assert check_citations('A [0].',['x'])[0]['invalid']==[0]`} solution={String.raw`import re
+def check_citations(answer,passages):
+    """Detecta frases sin cita e identificadores fuera de rango, no verifica entailment."""
+    text=re.sub(r'([.!?])\s*((?:\[\d+\]\s*)+)',lambda m:' '+m.group(2).strip()+m.group(1)+' ',answer.strip())
+    sentences=[s.strip() for s in re.split(r'(?<=[.!?])\s+',text) if s.strip()]
+    report=[]
+    for sentence in sentences:
+        cites=[int(x) for x in re.findall(r'\[(\d+)\]',sentence)]
+        report.append({'sentence':sentence,'missing':not cites,'invalid':[i for i in cites if i<1 or i>len(passages)]})
+    return report`} hints={["Asocia una cita situada justo después de la puntuación a la frase anterior.","Un identificador existente solo comprueba formato; no comprueba que la fuente sostenga la frase."]} />
+
+<KeyIdea>RAG es una cadena evaluable: fragmentación, recuperación, selección de contexto, generación y citas. Una buena respuesta y una cita válida no prueban por sí solas que la evidencia la sostenga.</KeyIdea>
+
+

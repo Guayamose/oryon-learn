@@ -131,7 +131,7 @@ export default function TemperatureWeights() {
             </g>
           ))}
           <line x1={sx(sp)} x2={sx(sp)} y1={m.t} y2={PH - m.b} stroke="var(--viz-5)" strokeWidth={2} strokeDasharray="5 3" />
-          <SvgText x={sx(sp) - 4} y={m.t + 10} anchor="end" size={10} color="var(--viz-5)">
+          <SvgText x={sx(sp) - 4} y={m.t + 10} anchor="end" size={10} color="var(--ink-2)">
             positivo
           </SvgText>
         </svg>
@@ -150,7 +150,7 @@ export default function TemperatureWeights() {
   return (
     <Widget
       onReset={reset}
-      hint="Baja $\tau$ y mira cómo el reparto de abajo se desplaza hacia la derecha: la fuerza se concentra en los negativos más parecidos al ancla. En el modo medido, esos son los de la misma clase."
+      hint="Baja $\tau$ y mira cómo el reparto de abajo se desplaza hacia la derecha. El modo medido aproxima los pesos a partir de histogramas agregados."
       controls={
         <>
           <Segmented<Mode>
@@ -179,7 +179,7 @@ export default function TemperatureWeights() {
       readouts={
         <>
           <Readout label="Peso del positivo $w_+$" value={num(pPos, 3)} emphasis />
-          <Readout label="Negativos efectivos $(\sum w)^2/\sum w^2$ de 1022" value={num(nEff, 1)} emphasis />
+          <Readout label="Equivalente por momentos (aprox.) de 1022" value={num(nEff, 1)} emphasis />
           <Readout label="Masa en los 10 negativos más difíciles" value={pct(topShare, 1)} />
           <Readout label="Similitud media bajo los pesos" value={minus(num(meanS, 3))} />
           {mode === 'measured' && <Readout label="Masa en falsos negativos (frente a su fracción)" value={`${pct(falseShare, 1)} (de ${pct(falseCount, 1)})`} emphasis color="var(--viz-8)" />}
@@ -189,7 +189,7 @@ export default function TemperatureWeights() {
       <div ref={ref} style={{ minWidth: 0 }}>
         {panel('Dónde están los 1022 negativos: % de negativos por unidad de similitud', countCurves, maxTop, false, false)}
         {panel('Dónde cae la fuerza de repulsión: % de la masa de pesos $w_j$ por unidad de similitud', massCurves, maxBot, true, true)}
-        <div style={{ ...panelTitle, textAlign: 'center' }}>similitud coseno con el ancla $s_j$</div>
+        <div style={{ ...panelTitle, textAlign: 'center' }}>similitud coseno con el ancla</div>
         <Legend
           items={[
             ...dist.groups.map((g) => ({ label: g.name, color: g.color, kind: 'line' as const })),

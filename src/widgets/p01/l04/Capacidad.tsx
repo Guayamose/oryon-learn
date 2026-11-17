@@ -1,0 +1,16 @@
+import {useState} from 'react';
+import {Widget,Slider,Readout,num,r2} from '@/widgets/kit';
+const series=[{name:'Momentum hipotético',mu:.10,vol:.12,turn:15,color:'var(--viz-1)'},{name:'Reversión hipotética',mu:.18,vol:.16,turn:100,color:'var(--viz-2)'}];
+export default function Capacidad(){
+ const [logCap,setLogCap]=useState(1),[spread,setSpread]=useState(10),[fee,setFee]=useState(2),[impact,setImpact]=useState(.5),[scale,setScale]=useState(1);
+ const capital=10**logCap*1e6,adv=50e6,sigma=.02;
+ const calc=(s:typeof series[number],c:number)=>{const turn=s.turn*scale,cost=(spread/2+fee)/10000+impact*sigma*Math.sqrt(c*turn/(252*adv));return (s.mu-turn*cost)/s.vol};
+ const cutoff=(s:typeof series[number])=>{const turn=s.turn*scale,b=s.mu/turn-(spread/2+fee)/10000;if(b<=0)return '0';if(impact===0)return 'Sin cruce finito';return num((b/(impact*sigma))**2*252*adv/turn/1e6,2)+' M'};
+ const X=(x:number)=>r2(45+(x+1)*420/4),Y=(y:number)=>r2(140-Math.max(-4,Math.min(3,y))*25);
+ return <Widget layout="bottom" hint="El coste y el cruce son hipótesis agregadas, no capacidad observada." onReset={()=>{setLogCap(1);setSpread(10);setFee(2);setImpact(.5);setScale(1)}} controls={<><Slider label="Capital: log10 de millones" min={-1} max={3} step={.1} value={logCap} onChange={setLogCap} format={()=>num(capital/1e6,2)+' M'}/><Slider label="Spread completo (pb)" min={0} max={30} step={1} value={spread} onChange={setSpread}/><Slider label="Comisión + slippage (pb)" min={0} max={10} step={1} value={fee} onChange={setFee}/><Slider label="Coeficiente de impacto Y" min={0} max={1.5} step={.1} value={impact} onChange={setImpact}/><Slider label="Multiplicador de rotación" min={.5} max={2} step={.1} value={scale} onChange={setScale}/></>} readouts={<><Readout label="Sharpe momentum" value={num(calc(series[0],capital),2)}/><Readout label="Equilibrio momentum" value={cutoff(series[0])}/><Readout label="Sharpe reversión" value={num(calc(series[1],capital),2)}/><Readout label="Equilibrio reversión" value={cutoff(series[1])}/></>}>
+ <p>Ejemplo agregado hipotético: ADV 50 millones, volatilidad diaria del activo 2 %, retornos brutos anuales 10 % y 18 %, volatilidades de cartera 12 % y 16 %, rotaciones anuales 15 y 100. Volatilidad de cartera fija, tasa libre de riesgo cero; la operación típica es capital × rotación / 252.</p>
+ <p><span style={{color:'var(--viz-1)'}}>■ Momentum</span> · <span style={{color:'var(--viz-2)'}}>■ Reversión</span> · escala horizontal logarítmica: 0,1 a 1000 millones; curva vertical limitada a Sharpe entre −4 y 3.</p>
+ <svg viewBox="0 0 500 260" style={{width:'100%',maxWidth:600}} role="img" aria-label="Sharpe anual neto frente a capital en millones"><line x1="45" x2="465" y1={Y(0)} y2={Y(0)} stroke="var(--ink-2)" strokeDasharray="4 4"/>{series.map(s=><polyline key={s.name} points={Array.from({length:81},(_,i)=>{const x=-1+4*i/80;return X(x)+','+Y(calc(s,10**x*1e6))}).join(' ')} fill="none" stroke={s.color} strokeWidth="3"/>)}<line x1={X(logCap)} x2={X(logCap)} y1="40" y2="240" stroke="var(--ink-2)" strokeDasharray="3 3"/></svg>
+ <p>El equilibrio es donde el retorno medio neto pasa por cero; la capacidad depende de estas hipótesis y no incluye restricciones de ejecución, impuestos ni financiación.</p>
+ </Widget>
+}

@@ -1,0 +1,8 @@
+import {useState} from 'react';
+import {Widget,Segmented,Slider,Readout} from '@/widgets/kit';
+
+export default function EpisodeTimeline(){
+ const [ending,setEnding]=useState<'success'|'time'>('time'),[mode,setMode]=useState<'next'|'same'>('next'),[step,setStep]=useState(3);
+ const terminal=step===3,reset=step===4;const returned=terminal?(mode==='same'?'observación de reinicio; final_obs = s₃':'observación final s₃'):reset?(mode==='next'?'reinicio; acción ignorada':'siguiente transición del nuevo episodio'):`s${step}`;
+ return <Widget layout="bottom" hint="El episodio termina en el paso 3. En same-step hay que recuperar final_obs; en next-step el paso siguiente reinicia y se enmascara." onReset={()=>{setEnding('time');setMode('next');setStep(3)}} controls={<><Segmented label="Fin" value={ending} onChange={setEnding} options={[{value:'success',label:'Éxito'},{value:'time',label:'Tiempo'}]}/><Segmented label="Autoreset" value={mode} onChange={setMode} options={[{value:'next',label:'Paso siguiente'},{value:'same',label:'Mismo paso'}]}/><Slider label="Llamada" value={step} min={0} max={4} step={1} onChange={setStep}/></>} readouts={<><Readout label="terminated" value={terminal&&ending==='success'?'true':'false'}/><Readout label="truncated" value={terminal&&ending==='time'?'true':'false'}/><Readout label="Observación devuelta" value={returned}/></>}><div style={{display:'flex',justifyContent:'space-around',gap:8,flexWrap:'wrap',padding:'3rem 1rem',fontSize:'1rem'}}>{['reset: s₀','step: s₁','step: s₂','fin: s₃','siguiente llamada'].map((s,i)=><span key={s} style={{padding:10,border:'1px solid var(--border)',borderRadius:8,fontWeight:i===step?700:400,color:i===step?'var(--viz-1)':'inherit'}}>{s}</span>)}</div></Widget>
+}

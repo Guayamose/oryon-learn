@@ -62,7 +62,7 @@ export default function AlignmentEm() {
   const idx = (e: string, f: string) => run[it].t[IBM_E.indexOf(e)][IBM_F.indexOf(f)];
 
   return (
-    <Widget
+    <Widget layout="bottom"
       onReset={() => {
         setPair(3);
         stepper.setStep(2);
@@ -97,8 +97,8 @@ export default function AlignmentEm() {
                 const v = t[i][j];
                 return (
                   <g key={f}>
-                    <rect x={r2(rowLab + j * cw)} y={28 + i * ch} width={cw - 2} height={ch - 2} rx={3} fill="var(--surface-3)" />
-                    <rect x={r2(rowLab + j * cw)} y={28 + i * ch} width={cw - 2} height={ch - 2} rx={3} fill={VIZ(1)} opacity={v} />
+                    <rect x={r2(rowLab + j * cw)} y={28 + i * ch} width={r2(cw - 2)} height={ch - 2} rx={3} fill="var(--surface-3)" />
+                    <rect x={r2(rowLab + j * cw)} y={28 + i * ch} width={r2(cw - 2)} height={ch - 2} rx={3} fill={VIZ(1)} opacity={r2(v)} />
                     {v >= 0.01 && (
                       <text x={r2(rowLab + j * cw + (cw - 2) / 2)} y={r2(28 + i * ch + ch / 2 + 3)} textAnchor="middle" fontSize={10.5} style={{ fill: v > 0.5 ? 'var(--ink-inverse)' : 'var(--ink)', fontFamily: 'var(--font-sans)', fontWeight: 600 }}>
                         {num(v, 2)}
@@ -114,7 +114,7 @@ export default function AlignmentEm() {
         <svg width={AW} height={132} viewBox={`0 0 ${AW} 132`} style={{ display: 'block', width: '100%', height: 'auto' }} role="img" aria-label="Posterior del alineamiento de la pareja elegida">
           {p.f.map((_, j) =>
             es.map((_e, i) => (
-              <line key={`${j}-${i}`} x1={xe(i)} y1={topY + 8} x2={xf(j)} y2={botY - 12} stroke={ROLE.w} strokeWidth={r2(0.5 + 6 * post[j][i])} opacity={0.25 + 0.7 * post[j][i]} strokeLinecap="round" />
+              <line key={`${j}-${i}`} x1={xe(i)} y1={topY + 8} x2={xf(j)} y2={botY - 12} stroke={ROLE.w} strokeWidth={r2(0.5 + 6 * post[j][i])} opacity={r2(0.25 + 0.7 * post[j][i])} strokeLinecap="round" />
             )),
           )}
           {es.map((w, i) => (

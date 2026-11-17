@@ -40,7 +40,7 @@ function preset(kind: string): Grid {
     g.goal = 3 * W + 31;
   } else if (kind === 'forest') {
     const r = rng(7);
-    for (let i = 0; i < W * H; i++) if (r() < 0.24) g.wall[i] = true;
+    for (let i = 0; i < W * H; i++) if (r.uniform() < 0.24) g.wall[i] = true;
     g.start = 10 * W + 1;
     g.goal = 9 * W + 34;
     g.wall[g.start] = g.wall[g.goal] = false;

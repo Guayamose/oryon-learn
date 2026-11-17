@@ -1,0 +1,769 @@
+---
+lesson: m22-l29
+status: completa
+---
+
+import UnrollAlignment from '@/widgets/m22/l29/UnrollAlignment';
+import LatentTree from '@/widgets/m22/l29/LatentTree';
+import ValueTransform from '@/widgets/m22/l29/ValueTransform';
+
+## Buscar sin un simulador conocido
+
+AlphaZero busca usando las reglas para generar cada sucesor. En otros problemas se puede interactuar con el entorno, pero no se dispone de una función exacta que permita simular arbitrariamente sus consecuencias. [MuZero](https://arxiv.org/abs/1911.08265) aprende un modelo interno y busca dentro de él. Su representación no necesita reconstruir cada píxel: se entrena para predecir señales de recompensa, política y valor útiles para decidir.
+
+Esa elección no hace que cualquier representación compacta sea suficiente. Si dos situaciones visualmente parecidas requieren acciones distintas y el modelo las confunde, la planificación puede fallar. Tampoco garantiza que el modelo siga siendo fiable en secuencias de acciones que nunca aparecieron en los datos. La comparación relevante es el comportamiento en el entorno, no solo la coherencia interna de una trayectoria imaginada.
+
+El principio de <Ref to="m22.value-equivalence">equivalencia de valor</Ref> precisa una versión de esta idea: dos modelos pueden inducir el mismo efecto de Bellman sobre una familia de políticas y funciones de valor aunque sus transiciones difieran. La familia importa. Coincidir solo en las políticas observadas no asegura que el modelo sea correcto para una nueva política que explote regiones no cubiertas.
+
+Por ejemplo, dos modelos podrían distinguir colores de fondo de forma diferente y, aun así, producir las mismas recompensas y valores para las decisiones de interés. Ese detalle visual no tiene que estar representado explícitamente. En cambio, si una diferencia visual indica que una puerta está cerrada y cambia la acción que evita una penalización, descartarla puede alterar el valor. La propiedad relevante no es una medida genérica de similitud de imágenes; depende de las políticas, funciones de valor y estados incluidos en la comparación.
+
+La equivalencia exacta para una familia suficientemente amplia permite razonar sobre decisiones óptimas, como se hace en el ejercicio. En la práctica se ajustan pérdidas finitas con datos limitados y aproximadores imperfectos. Observar baja pérdida sobre el replay no demuestra igualdad de operadores en todos los estados ni en todas las políticas. Separar esa afirmación teórica del comportamiento medido evita convertir un objetivo de diseño en una garantía experimental.
+
+## Representación, dinámica y predicción
+
+El <Concept id="m22.muzero-model">modelo de MuZero</Concept> se organiza en tres funciones. Con observación o historia $o_t$, acciones $a$ y estado latente $s$,
+
+$$
+s_t^0=h_\theta(o_t),\qquad
+(\hat r_t^k,s_t^k)=g_\theta(s_t^{k-1},a_{t+k-1}),\qquad
+(\hat p_t^k,\hat v_t^k)=f_\theta(s_t^k).
+$$
+
+La representación $h$ inicia la búsqueda a partir de datos reales. La dinámica $g$ produce un estado interno siguiente y una recompensa predicha para la transición; la predicción $f$ aporta prior y valor. El superíndice $k$ cuenta pasos imaginados desde $t$, no episodios distintos. No se exige que $s_t^k$ sea una observación verdadera ni que sus coordenadas tengan interpretación física.
+
+El <Concept id="m22.unrolled-training">desenrollado de entrenamiento</Concept> usa las acciones realmente registradas. En $k=0$ se supervisan política y valor de $s_t^0$; tras aplicar $a_t$, la recompensa predicha se compara con $r_{t+1}$ y la política y valor siguientes con sus objetivos en $t+1$. El mismo patrón se repite hasta $K$. La pérdida de recompensa inicial no existe porque todavía no se ha aplicado una acción.
+
+<Figure title="El modelo desenrollado" interactive caption="Cambia K y n para inspeccionar qué datos reales supervisan cada paso.">
+  <UnrollAlignment client:visible />
+</Figure>
+
+La tabla procede de una trayectoria propia de CartPole-v1, semilla 0. Las recompensas y acciones son reales; las visitas y valores de búsqueda son objetivos almacenados tras Reanalyse con un modelo reducido. La fila final muestra política y valor pero no añade una transición adicional al desenrollado. El objetivo $z$ suma recompensas observadas y, si hay suficientes pasos, usa el valor guardado en el instante de bootstrap. Los valores no son resultados de un modelo entrenado a escala Atari.
+
+Para una tarea de un solo agente, un objetivo de $n$ pasos es
+
+$$
+z_t=\sum_{j=0}^{n-1}\gamma^j r_{t+j+1}+\gamma^n\hat v_{t+n},
+$$
+
+si se dispone de los $n$ pasos y no se ha llegado a un terminal real. Al terminar antes se detiene la suma y no se añade bootstrap. Un límite de tiempo externo es distinto: puede usarse el valor de la observación final si la tarea subyacente continúa. En un juego de suma cero con recompensa desde el jugador que actúa, cada paso cambia la perspectiva y el factor entre pasos es $-\gamma$.
+
+El código enmascara las posiciones inexistentes más allá del final. Para ilustrar la estabilidad, normaliza cada latente entre su mínimo y máximo por ejemplo, promedia las pérdidas del desenrollado y multiplica por 1/2 el gradiente que entra en cada dinámica. La operación deja intacto el valor en la pasada directa; modifica solo la retropropagación hacia pasos anteriores. El artículo original describe escalas de pérdida y gradiente como una elección de optimización, no como una demostración de que sin ellas el aprendizaje siempre diverja.
+
+Es útil construir una pequeña tabla antes de escribir el bucle. La representación inicial corresponde a la observación en $t$ y recibe los objetivos de política y valor en $t$. La primera llamada a la dinámica consume la acción en $t$, predice la recompensa recibida al llegar a $t+1$ y crea el estado desde el que se predicen política y valor de $t+1$. Si se usa por error la recompensa anterior, la pérdida sigue siendo un número válido y el programa puede entrenar sin lanzar ninguna excepción, pero aprende una relación temporal equivocada.
+
+La terminación también afecta a más de un lugar. Si una acción gana una partida, esa recompensa debe supervisar la dinámica incluso si no existe un siguiente estado de entrenamiento. No debe inventarse una política objetivo para un estado posterior al terminal. Para un truncamiento por tiempo se detiene el registro disponible, pero la tarea puede continuar conceptualmente y el objetivo de valor puede arrancar desde la observación final. El laboratorio distingue ambas señales y corta el desenrollado cuando termina la secuencia registrada.
+
+## MCTS sobre el estado aprendido
+
+La <Concept id="m22.latent-mcts">búsqueda latente</Concept> selecciona una acción con PUCT, aplica $g$ en vez de llamar al entorno y usa $f$ para expandir la nueva hoja. Al retroceder, incorpora la recompensa predicha de cada arista. En un solo agente, un respaldo de una transición puede escribirse
+
+$$
+G=\hat r+\gamma \hat c\,v_{\mathrm{hijo}}.
+$$
+
+Aquí $\hat c$ es una continuación predicha que añade el laboratorio reducido; no se presenta como una reproducción literal de todas las cabezas del MuZero publicado. Para suma cero el término del hijo cambia de signo. Un error de recompensa o continuación afecta a todos los respaldos que pasan por esa rama.
+
+Cuando las recompensas pueden cambiar de escala, el valor $Q$ puede dominar o quedar eclipsado por el bonus del prior. La búsqueda puede normalizar los valores observados como $(Q-Q_{\min})/(Q_{\max}-Q_{\min})$ si el rango es positivo. Si todavía no hay rango, hay que definir una convención finita. La normalización no corrige un modelo equivocado y sus extremos pueden cambiar durante la búsqueda.
+
+Supón que las únicas evaluaciones observadas son 20 y 40. La normalización las sitúa en 0 y 1 antes de sumar el bonus de exploración; así, la comparación no depende de que esos números estén expresados en decenas. Si solo se ha visto un valor, dividir por una diferencia cero produciría un resultado no finito. El programa usa cero para ese caso inicial y para aristas sin visitar. Es una convención concreta: otras implementaciones pueden usar valores iniciales o rangos conocidos distintos, por lo que sus primeras visitas no tienen por qué coincidir.
+
+La búsqueda alterna dos tipos de información. En la raíz, $h$ recibe una observación real; más abajo, $g$ genera latentes sin consultar de nuevo el entorno. El prior y el valor de una hoja imaginada provienen de $f$, mientras sus recompensas intermedias provienen de $g$. Una trayectoria más profunda puede revelar un plan que una evaluación inmediata omite, pero también acumula más oportunidades de error. Comparar varios horizontes y contrastar las acciones elegidas con el entorno ayuda a distinguir cálculo adicional de confianza injustificada.
+
+<Figure title="Un árbol en el espacio latente" interactive caption="Recorre ocho simulaciones reales del modelo reducido.">
+  <LatentTree client:visible />
+</Figure>
+
+Los puntos son las dos primeras coordenadas de estados generados por la red entrenada, no una proyección de posiciones físicas. Las ramas son las dos acciones de CartPole. Cada paso muestra los recuentos y $Q$ normalizado después de la simulación, así como las recompensas, continuaciones y valores efectivamente respaldados en esa simulación. Los extremos usados por la búsqueda incluyen aristas de todo el árbol visitado, no solo los dos hijos de la raíz. La figura reproduce una traza guardada; no inventa un árbol ideal.
+
+En Conecta 4 el código aplica la máscara de columnas legales en la raíz, donde dispone del tablero real. Dentro del árbol latente reducido permite las siete acciones, porque no aprende una cabeza de legalidad; puede imaginar acciones imposibles. Es una limitación importante de esta implementación. Las acciones ejecutadas en el entorno vuelven a pasar por la máscara real. Añadir una predicción de legalidad o restringir acciones con reglas conocidas sería una extensión distinta.
+
+## Escalar valores y reanalizar datos
+
+La <Concept id="m22.value-transform-categorical">transformación de valor</Concept> comprime magnitudes positivas y negativas mediante
+
+$$
+h(x)=\operatorname{sgn}(x)\bigl(\sqrt{|x|+1}-1\bigr)+\epsilon x,\qquad \epsilon=0{,}001.
+$$
+
+Es monótona e invertible. Para representar un objetivo escalar se transforma, se sitúa entre dos átomos vecinos del soporte y se asignan pesos lineales que suman uno. La red predice logits y se entrena con entropía cruzada. Para leerlos se calcula el promedio de átomos en escala transformada y se aplica $h^{-1}$. Transformar el promedio no equivale en general a promediar valores ya invertidos, por la no linealidad.
+
+<Figure title="La transformación del valor" interactive caption="Compara magnitud, inversa, gradientes y objetivo de dos átomos.">
+  <ValueTransform client:visible />
+</Figure>
+
+La figura y el laboratorio usan soporte entero de −10 a 10 y recortan objetivos transformados fuera de él. Dentro del soporte, los dos pesos recuperan exactamente el valor transformado; después de recortar no se recupera el valor original. Los gradientes de la figura corresponden a pérdidas cuadráticas respecto de salidas escalares en sus respectivas escalas, no a gradientes de los logits categóricos. El trabajo original utilizó un soporte mayor para Atari; los límites pequeños aquí son una elección de coste.
+
+Si el objetivo transformado es 2,3, la codificación asigna 0,7 al átomo 2 y 0,3 al átomo 3. Su media es 2,3 y solo entonces se aplica la inversa para volver a las unidades originales. La entropía cruzada ajusta una distribución, de modo que su gradiente por logit depende de la probabilidad predicha menos el peso objetivo. La curva de la figura compara otro mecanismo: cómo cambia un gradiente cuadrático cuando el objetivo escalar se comprime. Ambos ejemplos ilustran escala, pero sus derivadas corresponden a parámetros diferentes.
+
+<Concept id="m22.reanalyse">Reanalyse</Concept> vuelve a buscar desde observaciones almacenadas con el modelo actual y sustituye objetivos de búsqueda antiguos. No cambia las recompensas observadas ni crea transiciones reales nuevas. El trabajo de [MuZero Unplugged](https://arxiv.org/abs/2104.06294) estudia tanto el uso online para eficiencia de datos como el aprendizaje offline desde un conjunto fijo. En offline, buscar fuera de las acciones cubiertas por los datos puede explotar errores del modelo; repetir la búsqueda no elimina ese problema por sí solo.
+
+Los resultados publicados se obtuvieron en Go, ajedrez, shogi y Atari con presupuestos y arquitecturas muy superiores al ejemplo. El número de simulaciones cambia cálculo y calidad de búsqueda, pero una sola curva de rendimiento no demuestra que más búsqueda compense cualquier error de modelo. Para evaluar una ablación hay que fijar observaciones, entrenamiento, tiempo o presupuesto de muestras y especificar qué variable se cambia.
+
+## Laboratorio: dos dominios reales
+
+El experimento usa dos entornos distintos: observaciones de estado de CartPole-v1 y tablero de Conecta 4. Implementa $h$, $g$, $f$, objetivos categóricos, PUCT latente, recompensa y continuación aprendidas, gradiente escalado, replay por episodios y Reanalyse opcional. No reconstruye píxeles. Es una versión pequeña con una cabeza adicional de continuación y sin la arquitectura, recursos ni todas las reglas de entrenamiento del artículo.
+
+Con `ORYON_QUICK=1`, se recogen dos episodios por dominio, se usan ocho simulaciones y 14 actualizaciones por modelo, y se evalúan dos episodios o dos partidas. `ORYON_QUICK=0` propone 30 episodios, 50 simulaciones y 600 actualizaciones por dominio; ese presupuesto no se ha ejecutado aquí. `ORYON_REANALYSE=0` desactiva la actualización de objetivos y `ORYON_MZ_SEED` fija la semilla. Los límites de CartPole son de 64 pasos en ambas configuraciones de este ejemplo.
+
+La recolección de este prototipo muestrea de las visitas sin añadir ruido Dirichlet en la raíz. Se actualiza un modelo por dominio y la búsqueda utiliza una continuación continua predicha, por lo que no hay un detector exacto de terminales dentro del sueño. La interacción real sí usa las señales de terminación y truncamiento del entorno. En Conecta 4, la perspectiva alternante se aplica tanto al objetivo de valor como al respaldo; confundirla haría que el agente valorara como buena una victoria del rival.
+
+Para comparar Conecta 4, la primera celda prepara el código de AlphaZero de la lección anterior. Si `ORYON_C4_BASELINE` apunta a un checkpoint existente, lo reutiliza; si no, entrena una referencia en la carpeta de salida. Los presupuestos de ambas implementaciones no son idénticos, de modo que el enfrentamiento es una prueba de integración, no una comparación justa de eficiencia. `ORYON_MZ_OUT` controla la carpeta de modelos e informes. Instala PyTorch, NumPy y Gymnasium classic-control en un entorno local.
+
+
+```python run runtime=local title="Preparar referencia AlphaZero"
+from pathlib import Path
+import os, subprocess, sys
+script_dir=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()/'scripts'
+script_dir.mkdir(parents=True,exist_ok=True)
+script=script_dir/'az_connect4.py'
+script.write_text(r'''import json, math, os, queue, random, sys, time, traceback
+from collections import deque
+from pathlib import Path
+import multiprocessing as mp
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+WIDTH,HEIGHT=7,6
+BOTTOM=[1<<(7*c) for c in range(WIDTH)]
+TOP=[1<<(7*c+5) for c in range(WIDTH)]
+FULL=sum(((1<<HEIGHT)-1)<<(7*c) for c in range(WIDTH))
+
+def four(bits):
+    for shift in (1,7,6,8):
+        x=bits&(bits>>shift)
+        if x&(x>>(2*shift)):return True
+    return False
+
+def legal(mask):return [c for c in range(WIDTH) if not mask&TOP[c]]
+def move(player,mask,c):
+    if c not in legal(mask):raise ValueError('Columna llena')
+    player ^= mask
+    mask |= mask+BOTTOM[c]
+    return player,mask
+
+def end(player,mask):
+    if four(player^mask):return -1.
+    return 0. if mask==FULL else None
+
+def planes(player,mask):
+    other=player^mask
+    return np.array([[(player>>(7*c+r))&1 for r in range(HEIGHT) for c in range(WIDTH)],
+                     [(other>>(7*c+r))&1 for r in range(HEIGHT) for c in range(WIDTH)]],np.float32).reshape(2,HEIGHT,WIDTH)
+
+def mirror(bits):
+    return sum(((bits>>(7*c))&127)<<(7*(WIDTH-1-c)) for c in range(WIDTH))
+
+class Residual(nn.Module):
+    def __init__(self,width):
+        super().__init__();self.a=nn.Linear(width,width);self.b=nn.Linear(width,width)
+    def forward(self,x):return F.relu(x+self.b(F.relu(self.a(x))))
+
+class Network(nn.Module):
+    def __init__(self,width=64,blocks=2):
+        super().__init__();self.entry=nn.Linear(84,width)
+        self.blocks=nn.ModuleList([Residual(width) for _ in range(blocks)])
+        self.policy=nn.Linear(width,7);self.value=nn.Linear(width,1)
+    def forward(self,x):
+        x=F.relu(self.entry(x.flatten(1)))
+        for block in self.blocks:x=block(x)
+        return self.policy(x),torch.tanh(self.value(x)).squeeze(-1)
+
+class Node:
+    def __init__(self,player,mask):
+        self.player=player;self.mask=mask;self.n=np.zeros(7,np.int32);self.w=np.zeros(7,np.float64)
+        self.prior=None;self.children={};self.result=end(player,mask)
+
+def expand(node,infer):
+    if node.result is not None:return node.result
+    node.prior,value=infer(node.player,node.mask)
+    return value
+
+def search(root,sims,infer,rng=None,noise=.0,c=1.5):
+    if root.result is not None:raise ValueError('Posición terminal')
+    if root.prior is None:expand(root,infer)
+    priors=root.prior.copy();actions=legal(root.mask)
+    if noise:
+        priors[actions]=(1-noise)*priors[actions]+noise*rng.dirichlet(np.full(len(actions),.3))
+    for _ in range(sims):
+        node=root;path=[]
+        while True:
+            if node.result is not None:v=node.result;break
+            if node.prior is None:v=expand(node,infer);break
+            prior=priors if node is root else node.prior
+            q=np.divide(node.w,node.n,out=np.zeros(7),where=node.n>0)
+            score=q+c*prior*np.sqrt(1+node.n.sum())/(1+node.n)
+            valid=np.zeros(7,bool);valid[legal(node.mask)]=True
+            a=int(np.argmax(np.where(valid,score,-np.inf)));path.append((node,a))
+            if a not in node.children:
+                p,m=move(node.player,node.mask,a);node.children[a]=Node(p,m)
+            node=node.children[a]
+        for parent,a in reversed(path):
+            v=-v;parent.n[a]+=1;parent.w[a]+=v
+    return root.n.copy()
+
+def actor(worker,games,sims,out,inbox,seed):
+    try:
+        rng=np.random.default_rng(seed)
+        def infer(p,m):
+            out.put(('eval',worker,p,m));prior,value=inbox.get()
+            return np.asarray(prior),float(value)
+        for game in range(games):
+            root=Node(0,0);trajectory=[];turn=0;opening=None
+            while root.result is None:
+                counts=search(root,sims,infer,rng,.25)
+                pi=counts/counts.sum();trajectory.append((root.player,root.mask,pi,turn))
+                a=int(rng.choice(7,p=pi)) if turn<8 else int(np.argmax(counts))
+                if turn==0:opening=a
+                if a not in root.children:
+                    p,m=move(root.player,root.mask,a);root.children[a]=Node(p,m)
+                root=root.children[a];turn+=1
+            examples=[]
+            for p,m,pi,t in trajectory:
+                z=root.result*((-1)**(turn-t))
+                examples.append((p,m,pi.tolist(),z))
+            out.put(('game',worker,examples,turn,opening))
+        out.put(('done',worker))
+    except BaseException:
+        out.put(('error',worker,traceback.format_exc()))
+
+def selfplay(model,device,workers,games,sims,seed,batch_limit=16):
+    ctx=mp.get_context('spawn');out=ctx.Queue();inboxes=[ctx.Queue() for _ in range(workers)]
+    procs=[ctx.Process(target=actor,args=(i,games,sims,out,inboxes[i],seed+10007*i)) for i in range(workers)]
+    for p in procs:p.start()
+    started=time.perf_counter();done=0;records=[];batches=[];openings=[];inference_seconds=0.
+    try:
+        while done<workers:
+            try:item=out.get(timeout=2.)
+            except queue.Empty:
+                if any(p.exitcode not in (None,0) for p in procs):raise RuntimeError('Falló un actor')
+                continue
+            pending=[item]
+            if item[0]=='eval':
+                deadline=time.perf_counter()+.005
+                while len(pending)<batch_limit:
+                    try:pending.append(out.get(timeout=max(0.,deadline-time.perf_counter())))
+                    except queue.Empty:break
+            evals=[]
+            for item in pending:
+                if item[0]=='eval':evals.append(item)
+                elif item[0]=='game':records.extend(item[2]);openings.append(item[4])
+                elif item[0]=='done':done+=1
+                elif item[0]=='error':raise RuntimeError(item[2])
+            if evals:
+                x=np.stack([planes(e[2],e[3]) for e in evals]);mask=np.zeros((len(evals),7),bool)
+                for i,e in enumerate(evals):mask[i,legal(e[3])]=True
+                t=time.perf_counter()
+                with torch.no_grad():
+                    logits,value=model(torch.as_tensor(x,device=device))
+                    prob=F.softmax(logits.masked_fill(~torch.as_tensor(mask,device=device),-1e9),-1)
+                    probs=prob.cpu().numpy();values=value.cpu().numpy()
+                inference_seconds+=time.perf_counter()-t;batches.append(len(evals))
+                for i,e in enumerate(evals):inboxes[e[1]].put((probs[i].tolist(),float(values[i])))
+        for p in procs:p.join(timeout=10)
+        if any(p.exitcode!=0 for p in procs):raise RuntimeError('Actor no terminó correctamente')
+    finally:
+        for p in procs:
+            if p.is_alive():p.terminate()
+        for p in procs:p.join()
+    elapsed=time.perf_counter()-started
+    counts=np.bincount(openings,minlength=7);prob=counts/counts.sum()
+    entropy=float(-sum(x*math.log(x) for x in prob if x))
+    target_entropy=float(np.mean([-sum(x*math.log(x) for x in row[2] if x) for row in records]))
+    return records,{'games':workers*games,'positions':len(records),'seconds':elapsed,
+        'games_per_hour':workers*games*3600/elapsed,'inference_seconds':inference_seconds,
+        'mean_batch':float(np.mean(batches)),'max_batch':max(batches),'batches':len(batches),
+        'opening_counts':counts.tolist(),'opening_entropy':entropy,'target_entropy':target_entropy}
+
+def train(model,device,replay,steps,rng,batch_size=64):
+    optimizer=torch.optim.Adam(model.parameters(),lr=1e-3,weight_decay=1e-4)
+    losses=[]
+    for _ in range(steps):
+        idx=rng.integers(len(replay),size=min(batch_size,len(replay)));batch=[replay[int(i)] for i in idx]
+        states=[];targets=[];values=[];masks=[]
+        for p,m,pi,z in batch:
+            if rng.random()<.5:p,m,pi=mirror(p),mirror(m),pi[::-1]
+            states.append(planes(p,m));targets.append(pi);values.append(z)
+            ok=np.zeros(7,bool);ok[legal(m)]=True;masks.append(ok)
+        x=torch.tensor(np.stack(states),device=device);pi=torch.tensor(np.asarray(targets),device=device,dtype=torch.float32)
+        z=torch.tensor(values,device=device,dtype=torch.float32);valid=torch.tensor(np.array(masks),device=device)
+        logits,v=model(x);logp=F.log_softmax(logits.masked_fill(~valid,-1e9),-1)
+        policy=-(pi*logp).sum(-1).mean();value=F.mse_loss(v,z);loss=policy+value
+        optimizer.zero_grad();loss.backward();optimizer.step()
+        losses.append((float(policy.detach()),float(value.detach())))
+    return {'policy_loss':losses[-1][0],'value_loss':losses[-1][1],'updates':steps}
+
+def save(model,path,metadata):
+    torch.save({'state_dict':model.state_dict(),'width':64,'blocks':2,'metadata':metadata},path)
+
+def main():
+    quick=os.getenv('ORYON_QUICK','1')=='1';root=Path(os.getenv('ORYON_C4_OUT','oryon-c4'));root.mkdir(parents=True,exist_ok=True)
+    seed=int(os.getenv('ORYON_C4_SEED','0'));random.seed(seed);np.random.seed(seed);torch.manual_seed(seed);rng=np.random.default_rng(seed)
+    torch.set_num_threads(1);device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    if device.type=='cuda':
+        torch.cuda.manual_seed_all(seed);total=torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.,7*1024**3/total));torch.cuda.reset_peak_memory_stats()
+    model=Network().to(device);save(model,root/'c4-initial.pt',{'round':0,'seed':seed})
+    workers=2;games=1 if quick else 16;sims=8 if quick else 100;rounds=2 if quick else 20;steps=10 if quick else 100
+    replay=deque(maxlen=20000);history=[];start=time.perf_counter()
+    for i in range(1,rounds+1):
+        model.eval();records,timing=selfplay(model,device,workers,games,sims,seed+100000*i);replay.extend(records)
+        model.train();losses=train(model,device,replay,steps,rng)
+        row={'round':i,**timing,**losses,'replay_size':len(replay),'total_seconds':time.perf_counter()-start}
+        history.append(row);save(model,root/f'c4-round{i}.pt',{'round':i,'seed':seed,'quick':quick})
+        print('ronda',row,flush=True)
+    report={'seed':seed,'quick':quick,'device':str(device),'torch':torch.__version__,'numpy':np.__version__,
+        'workers':workers,'games_per_actor':games,'simulations':sims,'rounds':rounds,
+        'peak_cuda_gib':torch.cuda.max_memory_allocated()/1024**3 if device.type=='cuda' else None,'history':history}
+    (root/'training.json').write_text(json.dumps(report,indent=2,allow_nan=False),encoding='utf-8')
+    print('Guardado',root,report)
+
+if __name__=='__main__':
+    mp.freeze_support();main()''',encoding='utf-8')
+root=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()
+quick=os.getenv('ORYON_QUICK','1')=='1'
+baseline=Path(os.getenv('ORYON_C4_BASELINE',str(root/'az-baseline'/('c4-round2.pt' if quick else 'c4-round20.pt')))).resolve()
+if not baseline.exists():
+    env={**os.environ,'PYTHONIOENCODING':'utf-8','ORYON_C4_OUT':str(baseline.parent)}
+    result=subprocess.run([sys.executable,str(script)],capture_output=True,text=True,encoding='utf-8',errors='replace',env=env)
+    print(result.stdout)
+    if result.returncode:raise RuntimeError(result.stderr[-3000:])
+print('Checkpoint de referencia:',baseline)
+```
+
+La celda siguiente recopila transiciones reales antes de ajustar el modelo. El objetivo de valor usa hasta cinco recompensas y un valor de búsqueda de bootstrap. Reanalyse actualiza la primera trayectoria, conserva acciones y recompensas, y se ejecutan actualizaciones adicionales. El informe registra pérdidas, objetivos antes y después, duración, memoria CUDA y evaluación. En truncamientos de CartPole el bootstrap de la observación final procede de la cabeza de valor, no de una búsqueda nueva.
+
+
+```python run runtime=local title="Modelo, búsqueda y Reanalyse"
+from pathlib import Path
+import os, subprocess, sys
+script_dir=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()/'scripts'
+script_dir.mkdir(parents=True,exist_ok=True)
+script=script_dir/'muzero_lab.py'
+script.write_text(r'''import json, math, os, random, time
+from pathlib import Path
+import gymnasium as gym
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+import az_connect4 as az
+
+EPS=.001;SUPPORT=10;ATOMS=2*SUPPORT+1
+
+def transform(x):return torch.sign(x)*(torch.sqrt(torch.abs(x)+1)-1)+EPS*x
+
+def inverse(y):
+    return torch.sign(y)*(((torch.sqrt(1+4*EPS*(torch.abs(y)+1+EPS))-1)/(2*EPS))**2-1)
+
+def twohot(x):
+    y=transform(x).clamp(-SUPPORT,SUPPORT).reshape(-1)+SUPPORT
+    lo=y.floor().long();hi=(lo+1).clamp_max(ATOMS-1);frac=y-lo
+    out=torch.zeros((len(y),ATOMS),device=x.device)
+    out.scatter_(1,lo[:,None],(1-frac)[:,None]);out.scatter_add_(1,hi[:,None],frac[:,None])
+    return out
+
+def ce(logits,target):return -(twohot(target)*F.log_softmax(logits,-1)).sum(-1).mean()
+def read(logits):
+    atoms=torch.arange(-SUPPORT,SUPPORT+1,device=logits.device,dtype=logits.dtype)
+    return inverse((logits.softmax(-1)*atoms).sum(-1))
+def scale_gradient(x,scale):return x.detach()+(x-x.detach())*scale
+def normalize(x):
+    low=x.min(-1,keepdim=True).values;high=x.max(-1,keepdim=True).values
+    return (x-low)/(high-low).clamp_min(1e-5)
+
+class Model(nn.Module):
+    def __init__(self,obs,actions,width=64):
+        super().__init__();self.actions=actions;self.width=width
+        self.rep=nn.Linear(obs,width);self.dyn=nn.Linear(width+actions,width)
+        self.reward=nn.Linear(width,ATOMS);self.cont=nn.Linear(width,1)
+        self.policy=nn.Linear(width,actions);self.value=nn.Linear(width,ATOMS)
+    def h(self,obs):return normalize(F.relu(self.rep(obs)))
+    def g(self,state,action,scale=1.):
+        state=scale_gradient(state,scale)
+        one=F.one_hot(action,self.actions).float()
+        nxt=normalize(F.relu(self.dyn(torch.cat((state,one),-1))))
+        return nxt,self.reward(nxt),self.cont(nxt).squeeze(-1)
+    def f(self,state):return self.policy(state),self.value(state)
+
+class Node:
+    def __init__(self,state,prior,value,reward=0.,continuation=1.):
+        self.state=state;self.prior=prior;self.value=value;self.reward=reward;self.continuation=continuation
+        self.n=np.zeros(len(prior),int);self.w=np.zeros(len(prior));self.children={}
+
+def evaluate_state(model,state,legal):
+    with torch.no_grad():
+        logits,value=model.f(state);mask=torch.as_tensor(legal,device=state.device,dtype=torch.bool)[None]
+        prior=F.softmax(logits.masked_fill(~mask,-1e9),-1)[0].cpu().numpy()
+        v=float(read(value)[0].cpu())
+    return prior,v
+
+def search(model,observation,legal,sims,gamma,sign,device,capture=False):
+    with torch.no_grad():state=model.h(torch.as_tensor(observation,dtype=torch.float32,device=device)[None])
+    prior,initial=evaluate_state(model,state,legal);root=Node(state,prior,initial);root.snapshots=[];qmin=math.inf;qmax=-math.inf
+    for simulation in range(sims):
+        node=root;path=[]
+        while True:
+            q=np.divide(node.w,node.n,out=np.zeros_like(node.w),where=node.n>0)
+            if qmax>qmin:qnorm=np.where(node.n>0,(q-qmin)/(qmax-qmin),0.)
+            else:qnorm=np.zeros_like(q)
+            score=qnorm+1.5*node.prior*math.sqrt(1+node.n.sum())/(1+node.n)
+            allowed=legal if node is root else np.ones(model.actions,bool)
+            a=int(np.argmax(np.where(allowed,score,-np.inf)));path.append((node,a))
+            if a not in node.children:
+                with torch.no_grad():
+                    nxt,r,c=model.g(node.state,torch.tensor([a],device=device))
+                    reward=float(read(r)[0].cpu());cont=float(torch.sigmoid(c)[0].cpu())
+                childprior,childvalue=evaluate_state(model,nxt,np.ones(model.actions,bool))
+                child=Node(nxt,childprior,childvalue,reward,cont);node.children[a]=child;v=child.value;break
+            node=node.children[a]
+        backup=[]
+        for parent,a in reversed(path):
+            child=parent.children[a];child_value=v;v=child.reward+gamma*sign*child.continuation*v
+            parent.n[a]+=1;parent.w[a]+=v;q=parent.w[a]/parent.n[a];qmin=min(qmin,q);qmax=max(qmax,q)
+            if capture:backup.append({'action':a,'reward':child.reward,'continuation':child.continuation,'child_value':child_value,'backed':v})
+        if capture:
+            nodes=[]
+            for a,child in root.children.items():
+                q=float(root.w[a]/root.n[a])
+                nodes.append({'action':a,'latent':child.state[0,:2].cpu().tolist(),'prior':float(root.prior[a]),
+                              'visits':int(root.n[a]),'q':q,'qnorm':(q-qmin)/(qmax-qmin) if qmax>qmin else 0.,
+                              'reward':child.reward,'continuation':child.continuation})
+            root.snapshots.append({'simulation':simulation+1,'selected':path[0][1],'nodes':nodes,'backup':backup,
+                                   'qmin':qmin,'qmax':qmax})
+    visits=root.n.astype(float);pi=visits/visits.sum()
+    root_value=float(root.w.sum()/root.n.sum())
+    return pi,root_value,root
+
+def c4_observation(p,m):return az.planes(p,m).reshape(-1)
+def c4_legal(m):
+    mask=np.zeros(7,bool);mask[az.legal(m)]=True;return mask
+
+def collect(model,domain,sims,seed,device):
+    rng=np.random.default_rng(seed);trajectory=[];gamma=.99;sign=-1 if domain=='connect4' else 1
+    if domain=='cartpole':
+        env=gym.make('CartPole-v1',max_episode_steps=64);obs,_=env.reset(seed=seed);p=m=0
+    else:env=None;p=m=0;obs=c4_observation(p,m)
+    try:
+        while True:
+            mask=np.ones(2,bool) if domain=='cartpole' else c4_legal(m)
+            pi,v,root=search(model,obs,mask,sims,gamma,sign,device)
+            action=int(rng.choice(len(pi),p=pi))
+            if env is not None:
+                nxt,r,term,trunc,_=env.step(action);reward=float(r)
+            else:
+                p,m=az.move(p,m,action);result=az.end(p,m);term=result is not None;trunc=False
+                reward=1. if result==-1 else 0.;nxt=c4_observation(p,m)
+            trajectory.append({'obs':np.asarray(obs,np.float32),'legal':mask,'action':action,'reward':reward,
+                'terminated':bool(term),'truncated':bool(trunc),'pi':pi,'search_value':v})
+            obs=nxt
+            if term or trunc:break
+        return trajectory,np.asarray(obs,np.float32)
+    finally:
+        if env is not None:env.close()
+
+def value_target(trajectory,final_obs,index,n,gamma,sign,model,device):
+    result=0.;factor=1.;T=len(trajectory)
+    for j in range(index,min(index+n,T)):
+        step=trajectory[j];result+=factor*step['reward'];factor*=gamma*sign
+        if step['terminated']:return result
+        if step['truncated']:
+            with torch.no_grad():
+                s=model.h(torch.as_tensor(final_obs,device=device,dtype=torch.float32)[None]);_,v=model.f(s)
+                return result+factor*float(read(v)[0].cpu())
+    if index+n<T:return result+factor*trajectory[index+n]['search_value']
+    return result
+
+def train(model,episodes,optimizer,device,rng,domain,updates,K=3,n=5):
+    gamma=.99;sign=-1 if domain=='connect4' else 1;history=[]
+    for update in range(updates):
+        trajectory,final=episodes[int(rng.integers(len(episodes)))];start=int(rng.integers(len(trajectory)))
+        state=model.h(torch.as_tensor(trajectory[start]['obs'],device=device)[None]);loss=torch.tensor(0.,device=device)
+        for k in range(K+1):
+            i=start+k
+            if i>=len(trajectory):break
+            item=trajectory[i];logits,value=model.f(state)
+            legal=torch.as_tensor(item['legal'],device=device)[None];target=torch.as_tensor(item['pi'],device=device,dtype=torch.float32)[None]
+            policy=-(target*F.log_softmax(logits.masked_fill(~legal,-1e9),-1)).sum(-1).mean()
+            z=value_target(trajectory,final,i,n,gamma,sign,model,device)
+            vl=ce(value,torch.tensor([z],device=device));loss=loss+(policy+vl)/(K+1)
+            if k==K:break
+            action=torch.tensor([item['action']],device=device)
+            state,reward,continuation=model.g(state,action,scale=.5)
+            rl=ce(reward,torch.tensor([item['reward']],device=device))
+            cl=F.binary_cross_entropy_with_logits(continuation,torch.tensor([1.-float(item['terminated'])],device=device))
+            loss=loss+(rl+cl)/(K+1)
+            if item['terminated'] or item['truncated']:break
+        optimizer.zero_grad();loss.backward();nn.utils.clip_grad_norm_(model.parameters(),10.);optimizer.step()
+        if not torch.isfinite(loss):raise FloatingPointError('Pérdida no finita')
+        history.append(float(loss.detach()))
+    return history
+
+def reanalyse(model,episode,device,domain,sims):
+    trajectory,_=episode;sign=-1 if domain=='connect4' else 1
+    before=[(row['reward'],row['action'],row['terminated'],row['truncated']) for row in trajectory]
+    for row in trajectory:
+        pi,v,_=search(model,row['obs'],row['legal'],sims,.99,sign,device)
+        row['pi']=pi;row['search_value']=v
+    assert before==[(row['reward'],row['action'],row['terminated'],row['truncated']) for row in trajectory]
+
+def evaluate_cartpole(model,device,sims,seed):
+    env=gym.make('CartPole-v1',max_episode_steps=64);results=[]
+    try:
+        for i in range(2):
+            obs,_=env.reset(seed=100000+seed*100+i);total=0.;length=0
+            while True:
+                pi,_,_=search(model,obs,np.ones(2,bool),sims,.99,1,device)
+                obs,r,term,trunc,_=env.step(int(np.argmax(pi)));total+=float(r);length+=1
+                if term or trunc:break
+            results.append({'return':total,'length':length,'terminated':bool(term),'truncated':bool(trunc)})
+    finally:env.close()
+    return results
+
+def compare_c4(model,device,sims,baseline):
+    ck=torch.load(baseline,map_location=device,weights_only=True);other=az.Network(ck['width'],ck['blocks']).to(device)
+    other.load_state_dict(ck['state_dict']);other.eval()
+    def infer(p,m):
+        with torch.no_grad():
+            logits,v=other(torch.tensor(az.planes(p,m)[None],device=device));mask=torch.tensor(c4_legal(m),device=device)[None]
+            prior=F.softmax(logits.masked_fill(~mask,-1e9),-1)[0].cpu().numpy()
+        return prior,float(v.item())
+    results=[]
+    for mz_first in (True,False):
+        p=m=0;turn=0
+        while az.end(p,m) is None:
+            is_mz=(turn%2==0)==mz_first
+            if is_mz:
+                pi,_,_=search(model,c4_observation(p,m),c4_legal(m),sims,.99,-1,device);a=int(np.argmax(pi))
+            else:a=int(np.argmax(az.search(az.Node(p,m),sims,infer)))
+            p,m=az.move(p,m,a);turn+=1
+        result=az.end(p,m);winner_mz=None if result==0 else ((turn-1)%2==0)==mz_first
+        results.append({'muzero_first':mz_first,'moves':turn,'result':0 if winner_mz is None else 1 if winner_mz else -1})
+    return results
+
+def main():
+    quick=os.getenv('ORYON_QUICK','1')=='1';use_reanalyse=os.getenv('ORYON_REANALYSE','1')=='1';seed=int(os.getenv('ORYON_MZ_SEED','0'))
+    root=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero'));root.mkdir(parents=True,exist_ok=True)
+    baseline=Path(os.environ['ORYON_C4_BASELINE'])
+    np.random.seed(seed);random.seed(seed);torch.manual_seed(seed);torch.set_num_threads(1)
+    device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    if device.type=='cuda':
+        torch.cuda.manual_seed_all(seed);total=torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.,7*1024**3/total));torch.cuda.reset_peak_memory_stats()
+    rng=np.random.default_rng(seed);sims=8 if quick else 50;games=2 if quick else 30;updates=12 if quick else 500
+    reports={}
+    for domain,obsdim,actions in (('cartpole',4,2),('connect4',84,7)):
+        model=Model(obsdim,actions).to(device);optimizer=torch.optim.Adam(model.parameters(),lr=1e-3)
+        start=time.perf_counter();episodes=[collect(model,domain,sims,seed+100*i,device) for i in range(games)]
+        losses=train(model,episodes,optimizer,device,rng,domain,updates)
+        before=episodes[0][0][0]['pi'].copy()
+        if use_reanalyse:reanalyse(model,episodes[0],device,domain,sims)
+        after=episodes[0][0][0]['pi'].copy()
+        final_loss=train(model,episodes,optimizer,device,rng,domain,2 if quick else 100)
+        test=evaluate_cartpole(model,device,sims,seed) if domain=='cartpole' else compare_c4(model,device,sims,baseline)
+        data={'episodes':games,'sims':sims,'updates':updates+len(final_loss),'reanalyse':use_reanalyse,'loss_first':losses[0],'loss_last':final_loss[-1],
+              'reanalyse_before':before.tolist(),'reanalyse_after':after.tolist(),'evaluation':test,
+              'seconds':time.perf_counter()-start}
+        reports[domain]=data
+        torch.save({'state_dict':model.state_dict(),'obs':obsdim,'actions':actions,'width':64,'domain':domain,
+                    'seed':seed,'quick':quick},root/f'muzero-{domain}.pt')
+        trace=episodes[0][0]
+        with torch.no_grad():
+            s=model.h(torch.as_tensor(trace[0]['obs'],device=device)[None]);pi,_,node=search(model,trace[0]['obs'],trace[0]['legal'],sims,.99,-1 if domain=='connect4' else 1,device,capture=True)
+            states=[]; rewards=[]
+            for row in trace[:4]:
+                nxt,r,c=model.g(s,torch.tensor([row['action']],device=device));states.append(s[0,:2].cpu().tolist());rewards.append(float(read(r)[0].cpu()));s=nxt
+        serial=[{'obs':row['obs'].tolist(),'action':row['action'],'reward':row['reward'],'terminated':row['terminated'],
+                 'truncated':row['truncated'],'pi':row['pi'].tolist(),'search_value':row['search_value']} for row in trace]
+        (root/f'trace-{domain}.json').write_text(json.dumps({'steps':serial,'latent_first2':states,'predicted_rewards':rewards,
+            'gamma':.99,'n':5,'domain':domain,'tree_root':node.state[0,:2].cpu().tolist(),
+            'tree_snapshots':node.snapshots},indent=2,allow_nan=False),encoding='utf-8')
+        print(domain,data,flush=True)
+    result={'seed':seed,'quick':quick,'device':str(device),'torch':torch.__version__,'gymnasium':gym.__version__,
+            'numpy':np.__version__,'peak_cuda_gib':torch.cuda.max_memory_allocated()/1024**3 if device.type=='cuda' else None,
+            'domains':reports}
+    (root/'muzero-report.json').write_text(json.dumps(result,indent=2,allow_nan=False),encoding='utf-8')
+    print('Reporte',result)
+if __name__=='__main__':main()''',encoding='utf-8')
+root=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()
+quick=os.getenv('ORYON_QUICK','1')=='1'
+baseline=Path(os.getenv('ORYON_C4_BASELINE',str(root/'az-baseline'/('c4-round2.pt' if quick else 'c4-round20.pt')))).resolve()
+env={**os.environ,'PYTHONIOENCODING':'utf-8','ORYON_C4_BASELINE':str(baseline),'ORYON_MZ_OUT':str(root)}
+result=subprocess.run([sys.executable,str(script)],capture_output=True,text=True,encoding='utf-8',errors='replace',env=env)
+print(result.stdout)
+if result.returncode:raise RuntimeError(result.stderr[-3000:])
+```
+
+En una ejecución corta real, CartPole obtuvo retornos 31 y 15 en dos episodios. En Conecta 4, MuZero perdió una partida y ganó la otra frente a un checkpoint de AlphaZero también reducido. No se infiere superioridad a partir de dos episodios o dos partidas. Los cambios de pérdida dependen de los lotes muestreados y no demuestran que el modelo sea fiel fuera del replay.
+
+## Laboratorio: dos búsquedas de mctx
+
+La celda copia el checkpoint de CartPole a JAX y ejecuta `muzero_policy` y `gumbel_muzero_policy` de [mctx](https://github.com/google-deepmind/mctx), además de la búsqueda propia. Usa el mismo modelo y semillas de evaluación, ocho simulaciones en modo corto y JAX en CPU. Compara primero las salidas y transiciones de JAX con PyTorch; las implementaciones emplean reglas de selección y transformaciones de $Q$ distintas. Se informa por separado el tiempo inicial de compilación y el tiempo de los episodios. Los episodios pueden tener distinta duración, por lo que el tiempo total tampoco es una comparación por paso.
+
+Instala en un entorno aislado `mctx==0.0.71`, `jax==0.12.0.1`, `jaxlib==0.12.0.1` y dependencias compatibles, junto con PyTorch, NumPy y Gymnasium. La configuración probada usa JAX en CPU; la primera implementación puede usar CUDA si está disponible. La comparación completa de 50 simulaciones no se ha ejecutado aquí.
+
+
+```python run runtime=local title="Comparar búsquedas con mctx"
+from pathlib import Path
+import os, subprocess, sys
+script_dir=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()/'scripts'
+script_dir.mkdir(parents=True,exist_ok=True)
+script=script_dir/'mctx_muzero.py'
+script.write_text(r'''import json, os, time
+from pathlib import Path
+import numpy as np
+import gymnasium as gym
+import torch
+import jax
+import jax.numpy as jnp
+import mctx
+jax.config.update('jax_platform_name','cpu')
+from muzero_lab import Model,search
+
+rootdir=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero'));checkpoint=torch.load(rootdir/'muzero-cartpole.pt',map_location='cpu',weights_only=True)
+model=Model(checkpoint['obs'],checkpoint['actions'],checkpoint['width']);model.load_state_dict(checkpoint['state_dict']);model.eval();torch.set_num_threads(1)
+params={k:jnp.asarray(v.detach().numpy()) for k,v in model.state_dict().items()}
+def dense(x,key):return x@params[key+'.weight'].T+params[key+'.bias']
+def norm(x):return (x-jnp.min(x,axis=-1,keepdims=True))/jnp.maximum(jnp.max(x,axis=-1,keepdims=True)-jnp.min(x,axis=-1,keepdims=True),1e-5)
+def h(obs):return norm(jax.nn.relu(dense(obs,'rep')))
+def scalar(logits):
+    y=jnp.sum(jax.nn.softmax(logits)*jnp.arange(-10,11,dtype=jnp.float32),axis=-1);e=.001
+    return jnp.sign(y)*(((jnp.sqrt(1+4*e*(jnp.abs(y)+1+e))-1)/(2*e))**2-1)
+def prediction(state):return dense(state,'policy'),scalar(dense(state,'value'))
+def dynamics(state,action):
+    x=jnp.concatenate((state,jax.nn.one_hot(action,2)),axis=-1)
+    nxt=norm(jax.nn.relu(dense(x,'dyn')));reward=scalar(dense(nxt,'reward'));cont=jax.nn.sigmoid(dense(nxt,'cont')[:,0])
+    return nxt,reward,cont
+def recurrent(unused,key,action,state):
+    nxt,reward,cont=dynamics(state,action);logits,value=prediction(nxt)
+    return mctx.RecurrentFnOutput(reward=reward,discount=.99*cont,prior_logits=logits,value=value),nxt
+
+def root(obs):
+    state=h(obs);logits,value=prediction(state)
+    return mctx.RootFnOutput(prior_logits=logits,value=value,embedding=state)
+quick=os.getenv('ORYON_QUICK','1')=='1';sims=8 if quick else 50
+@jax.jit
+def ordinary(obs,key):return mctx.muzero_policy(None,key,root(obs),recurrent,num_simulations=sims,dirichlet_fraction=0.,temperature=0.)
+@jax.jit
+def gumbel(obs,key):return mctx.gumbel_muzero_policy(None,key,root(obs),recurrent,num_simulations=sims,gumbel_scale=0.)
+# Compara funciones y transiciones con el modelo cargado de PyTorch.
+trace=json.loads((rootdir/'trace-cartpole.json').read_text(encoding='utf8'))
+obs=np.array([row['obs'] for row in trace['steps'][:4]],np.float32);actions=np.array([row['action'] for row in trace['steps'][:4]],np.int32)
+with torch.no_grad():
+    tstate=model.h(torch.tensor(obs));tlogits,tvalue=model.f(tstate);tnext,treward,tcont=model.g(tstate,torch.tensor(actions,dtype=torch.long))
+jstate=h(jnp.asarray(obs));jlogits,jvalue=prediction(jstate);jnext,jreward,jcont=dynamics(jstate,jnp.asarray(actions))
+np.testing.assert_allclose(np.asarray(jstate),tstate.numpy(),atol=2e-6,rtol=2e-5)
+np.testing.assert_allclose(np.asarray(jlogits),tlogits.numpy(),atol=2e-6,rtol=2e-5)
+np.testing.assert_allclose(np.asarray(jnext),tnext.numpy(),atol=2e-6,rtol=2e-5)
+from muzero_lab import read
+np.testing.assert_allclose(np.asarray(jvalue),read(tvalue).numpy(),atol=2e-3,rtol=2e-3)
+np.testing.assert_allclose(np.asarray(jreward),read(treward).numpy(),atol=2e-3,rtol=2e-3)
+np.testing.assert_allclose(np.asarray(jcont),torch.sigmoid(tcont).numpy(),atol=2e-6,rtol=2e-5)
+start=time.perf_counter();ordinary(jnp.asarray(obs[:1]),jax.random.PRNGKey(0)).action.block_until_ready();compile_ordinary=time.perf_counter()-start
+start=time.perf_counter();gumbel(jnp.asarray(obs[:1]),jax.random.PRNGKey(0)).action.block_until_ready();compile_gumbel=time.perf_counter()-start
+results={}
+for name in ('propio','muzero_policy','gumbel_muzero_policy'):
+    env=gym.make('CartPole-v1',max_episode_steps=64);returns=[];started=time.perf_counter()
+    try:
+        for ep in range(2):
+            state,_=env.reset(seed=200000+ep);total=0.;steps=0
+            while True:
+                if name=='propio':action=int(np.argmax(search(model,state,np.ones(2,bool),sims,.99,1,torch.device('cpu'))[0]))
+                else:
+                    fn=ordinary if name=='muzero_policy' else gumbel
+                    action=int(np.asarray(fn(jnp.asarray(state[None]),jax.random.PRNGKey(1000*ep+steps)).action)[0])
+                state,r,term,trunc,_=env.step(action);total+=float(r);steps+=1
+                if term or trunc:break
+            returns.append({'return':total,'length':steps,'terminated':bool(term),'truncated':bool(trunc)})
+    finally:env.close()
+    results[name]={'episodes':returns,'seconds':time.perf_counter()-started}
+report={'device':str(jax.devices()[0]),'mctx':mctx.__version__,'jax':jax.__version__,'sims':sims,
+        'compile_ordinary_seconds':compile_ordinary,'compile_gumbel_seconds':compile_gumbel,'results':results,
+        'caution':'Mismo modelo, entornos y semillas; selección/Q distinta y solo dos episodios por método.'}
+(rootdir/'mctx-muzero.json').write_text(json.dumps(report,indent=2,allow_nan=False),encoding='utf8')
+print('Comparación',report)''',encoding='utf-8')
+root=Path(os.getenv('ORYON_MZ_OUT','oryon-muzero')).resolve()
+quick=os.getenv('ORYON_QUICK','1')=='1'
+baseline=Path(os.getenv('ORYON_C4_BASELINE',str(root/'az-baseline'/('c4-round2.pt' if quick else 'c4-round20.pt')))).resolve()
+env={**os.environ,'PYTHONIOENCODING':'utf-8','ORYON_C4_BASELINE':str(baseline),'ORYON_MZ_OUT':str(root)}
+result=subprocess.run([sys.executable,str(script)],capture_output=True,text=True,encoding='utf-8',errors='replace',env=env)
+print(result.stdout)
+if result.returncode:raise RuntimeError(result.stderr[-3000:])
+```
+
+La búsqueda propia usa el promedio de visitas y normalización min-max del ejemplo; las políticas de mctx tienen sus propios detalles de selección. Gumbel se ejecuta con escala de ruido cero en evaluación para hacer reproducible esta prueba. Las tres políticas usan el mismo checkpoint, pero dos episodios por método y un solo dispositivo no bastan para establecer una diferencia de fuerza o velocidad general.
+
+## Ejercicios
+
+<NumericExercise id="retorno-cinco" title="Objetivo de cinco pasos" difficulty={3} question="Con recompensas (1, 0, 2, −1, 3), γ = 0,9, sin terminal y valor de bootstrap 4 después del quinto paso, calcula el objetivo de valor." answer={6.22126} rtol={1e-6} hints={["La primera recompensa lleva factor 1 y el bootstrap factor γ⁵.","Suma 1 + γ²·2 − γ³ + γ⁴·3 + γ⁵·4."]} solution="El objetivo es 1 + 0,9²·2 − 0,9³ + 0,9⁴·3 + 0,9⁵·4 = 6,22126." commonMistakes={{"4":"El bootstrap no sustituye las recompensas intermedias.","6.561":"Revisa los exponentes y el signo de la cuarta recompensa."}} />
+
+<ProofExercise id="equivalencia-optima" title="Equivalencia y política óptima" difficulty={4} statement="En un MDP descontado finito con γ < 1, supón que el modelo real y el aprendido tienen el mismo operador de Bellman para cada acción y toda función de valor relevante, incluido V*. Demuestra que admiten las mismas acciones óptimas." setup="Usa que el operador óptimo es el máximo de los operadores por acción y tiene un único punto fijo." steps={[
+ {prompt:"¿Qué igualdad se cumple para cada acción al aplicar los operadores a V*?",options:["TₐV* = T̃ₐV*.","Las probabilidades de transición deben ser idénticas en todos los estados.","Las recompensas observadas siempre son cero."],answer:0,optionNotes:["Correcto: es la hipótesis de equivalencia aplicada a V*.","La equivalencia de valor puede darse con modelos diferentes.","No se requiere ese supuesto."]},
+ {prompt:"¿Qué ocurre al tomar el máximo sobre las mismas acciones legales?",options:["Los operadores óptimos coinciden al actuar sobre V*.","El máximo elimina la necesidad de comparar valores.","Se invierte la desigualdad."],answer:0,optionNotes:["Correcto: los valores por acción coinciden.","El máximo compara precisamente esos valores.","Son iguales, no una desigualdad."]},
+ {prompt:"¿Qué implica el punto fijo único del operador aprendido?",options:["V* también es su valor óptimo.","Cualquier función se vuelve óptima.","El modelo aprendido debe reconstruir las observaciones."],answer:0,optionNotes:["Correcto: V* es punto fijo y la contracción lo hace único.","La unicidad descarta esa conclusión.","No se exigió reconstrucción."]},
+ {prompt:"¿Por qué coinciden las acciones óptimas?",options:["Los valores por acción coinciden al evaluar V*, de modo que sus conjuntos argmax coinciden.","Porque todas las acciones tienen el mismo valor.","Porque cualquier familia restringida de políticas basta."],answer:0,optionNotes:["Correcto bajo las hipótesis de acciones y funciones relevantes.","Puede haber acciones subóptimas.","Una familia que excluya acciones relevantes no da esta garantía."]}
+]} conclusion="La igualdad de operadores en las acciones y funciones relevantes preserva valor y acciones óptimas. Una equivalencia aproximada o restringida no aporta automáticamente esa conclusión." />
+
+<Quiz id="gradiente-mitad" title="Escala del gradiente" difficulty={2} question="¿Qué efecto tiene multiplicar por 1/2 el gradiente que entra en la dinámica durante el desenrollado?" options={["Reduce la contribución retropropagada hacia estados anteriores sin cambiar la pasada directa; ayuda a controlar la escala del entrenamiento.","Divide la recompensa real observada por dos.","Garantiza convergencia para cualquier tasa de aprendizaje.","Evita que la red tenga parámetros." ]} answer={0} optionNotes={["Correcto: cambia el gradiente, no el valor de la transición directa.","La recompensa objetivo permanece intacta.","No hay tal garantía general.","La dinámica conserva parámetros entrenables."]} explanation="El efecto depende de dónde se coloca la operación y de las demás pérdidas del desenrollado." />
+
+<Quiz id="reglas-lentas" title="Reglas conocidas, simulación lenta" difficulty={2} question="En un juego con reglas conocidas pero simulación muy lenta, ¿qué comparación conviene hacer?" options={["Medir AlphaZero con simulador y MuZero con modelo aprendido bajo presupuestos comunes; el modelo puede acelerar, pero introduce error.","Suponer que MuZero siempre gana sin medir.","Ignorar el coste de inferencia del modelo.","Permitir acciones ilegales porque el modelo es latente."]} answer={0} optionNotes={["Correcto: importa el intercambio entre coste y fidelidad.","No existe garantía universal.","La inferencia puede ser el cuello de botella.","Las acciones ejecutadas deben seguir siendo legales."]} explanation="La disponibilidad de reglas reduce el sesgo del simulador, mientras un modelo aprendido puede reducir coste a cambio de errores." />
+
+<CodeExercise id="transformacion-categorica" title="Transformación y dos átomos" difficulty={4} runtime="pyodide" prompt="Implementa h(x), h_inv(y) y encode(x, low, high) con NumPy y ε = 0,001. h y h_inv aceptan escalares o arrays. encode recibe un escalar y extremos enteros low < high, calcula h(x) y devuelve un vector de pesos para cada átomo entero de low a high; usa dos átomos vecinos y rechaza objetivos fuera del soporte con ValueError. Aplicar h_inv al promedio de átomos debe recuperar x." starter={`import numpy as np
+def h(x):
+    pass
+def h_inv(y):
+    pass
+def encode(x, low, high):
+    pass`} tests={`import numpy as np
+
+def test_inversas():
+    "La transformación es invertible a ambas escalas"
+    x=np.array([-1000.,-5.,-.001,0.,.001,5.,1000.])
+    assert np.allclose(h_inv(h(x)),x,atol=1e-9,rtol=1e-9)
+
+def test_codificacion():
+    "Dos pesos interpolan en escala transformada"
+    atoms=np.arange(-10,11)
+    for x in (-50.,-2.,0.,.12,25.,80.):
+        p=encode(x,-10,10)
+        assert p.shape==(21,) and np.all(p>=0) and np.isclose(p.sum(),1)
+        assert (p>1e-12).sum()<=2
+        assert np.isclose(h_inv(p@atoms),x,rtol=1e-9,atol=1e-9)
+
+def test_extremos():
+    "Los extremos exactos son representables"
+    atoms=np.arange(-10,11)
+    for y in (-10.,10.):
+        p=encode(float(h_inv(y)),-10,10)
+        assert np.isclose(p@atoms,y,atol=1e-9)
+
+def test_fuera():
+    "Se rechaza una transformación fuera del soporte"
+    try:encode(10000.,-10,10)
+    except ValueError:return
+    assert False
+`} solution={`import numpy as np
+EPS=.001
+def h(x):
+    x=np.asarray(x,dtype=float)
+    return np.sign(x)*(np.sqrt(np.abs(x)+1)-1)+EPS*x
+def h_inv(y):
+    y=np.asarray(y,dtype=float)
+    a=2*(np.abs(y)+1+EPS)/(np.sqrt(1+4*EPS*(np.abs(y)+1+EPS))+1)
+    return np.sign(y)*(a*a-1)
+def encode(x,low,high):
+    if not isinstance(low,int) or not isinstance(high,int) or low>=high:
+        raise ValueError('Soporte inválido')
+    y=float(h(x))
+    if not np.isfinite(y) or y<low-1e-12 or y>high+1e-12:
+        raise ValueError('Objetivo fuera del soporte')
+    y=np.clip(y,low,high)
+    lo=int(np.floor(y));hi=min(high,lo+1);frac=y-lo
+    p=np.zeros(high-low+1)
+    p[lo-low]+=1-frac
+    p[hi-low]+=frac
+    return p`} hints={["Racionaliza la expresión de la raíz para evitar cancelación cerca de cero.", "Interpola después de transformar y comprueba los extremos antes de indexar."]} />
+
+<KeyIdea>MuZero busca dentro de un modelo que aprende señales para planificar; la alineación temporal, la perspectiva y la evaluación en el entorno son esenciales para interpretar sus resultados.</KeyIdea>
+

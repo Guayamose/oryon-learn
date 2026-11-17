@@ -1,0 +1,201 @@
+---
+lesson: p10-l05
+status: completa
+---
+
+import Load from '@/widgets/p10/l05/Load';
+
+## Una iteración cambia el lote
+
+Si ocho peticiones estáticas generan 50, 80, 120, 400, 60, 90, 300 y 70 tokens, el lote ocupa $8\cdot400=3200$ huecos y produce 1170 tokens. La utilización de esos huecos es 36.56 %. No es una medida directa de utilización de GPU: los kernels, el prefill y la planificación también consumen tiempo. El ejemplo muestra por qué las longitudes variables pueden dejar capacidad sin usar.
+
+El <Concept id="p10.continuous-batching-scheduler">planificador continuo</Concept> mantiene peticiones en espera y en ejecución. En cada iteración selecciona trabajo, libera caché de las terminadas y puede admitir nuevas peticiones. [Orca](https://www.usenix.org/conference/osdi22/presentation/yu) describe planificación a nivel de iteración. La composición del lote cambia, así que cada fila debe conservar su identidad, estado, posiciones y tabla de bloques aunque otras filas entren o salgan.
+
+Una admisión segura mira el presupuesto de bloques. Si las longitudes futuras se conocen, se puede reservar el máximo; en producción suelen ser inciertas y se necesita margen, límite de salida o una política para quedarse sin memoria. Admitir solo porque cabe el primer token puede provocar una cadena de expulsiones cuando todas las cachés crecen a la vez. Reservar demasiado deja capacidad libre aunque otras peticiones esperen. La política debe indicar qué garantiza y qué ocurre cuando falla una reserva.
+
+La cola de espera y el conjunto en ejecución no son intercambiables. Una petición en espera todavía no debe escribir en una tabla de bloques; una activa posee sus referencias y puede ocupar memoria aunque no reciba presupuesto en la siguiente iteración. Una terminada libera su tabla solo después de que los kernels que la leen hayan terminado. En este ejemplo todo se sincroniza antes de liberar; un motor concurrente necesita eventos o una política equivalente de vida útil de la memoria.
+
+## Prefill, decode y memoria
+
+El <Concept id="p10.chunked-prefill-preemption">prefill troceado y la expulsión</Concept> son decisiones del mismo planificador. Primero puede reservar un token de presupuesto para cada decode activo y después usar el resto para avanzar prefills. Un prompt grande se reparte en varios pasos y deja oportunidades de emitir tokens de las conversaciones ya activas. [SARATHI](https://arxiv.org/abs/2308.16369) estudia esta combinación. Un trozo pequeño reduce el trabajo máximo por iteración, pero añade pasos y puede retrasar el primer token del prompt nuevo.
+
+Al expulsar para recomputar, se libera la caché, se conserva el prompt y la salida ya enviada y se reconstruye el contexto antes de seguir. Los tokens reproducidos para reconstruir no se envían otra vez. El último token emitido queda pendiente como entrada del siguiente decode; procesarlo dos veces alteraría la caché. Intercambiar a RAM preserva el estado, pero exige memoria, transferencia y sincronización. Un portátil con 32 GB de RAM no determina por sí solo cuál es mejor: mide tamaños, latencia del enlace, memoria disponible y SLO.
+
+El laboratorio usa reservas máximas para evitar sobrecompromiso. En una prueba controlada, una petición urgente llega tras dos tokens y expulsa otra, la segunda vuelve a calcular su contexto y ambas terminan con las mismas secuencias que sin expulsión; se comprueban también las páginas liberadas. Es una prueba pequeña de corrección, no un argumento de que expulsar mejore el throughput. Una política de prioridades necesita evitar que una petición de baja prioridad quede permanentemente relegada.
+
+La prueba de expulsión fuerza una reserva insuficiente para que se ejecute esa rama del código. Si solo se prueba con abundante memoria, el resultado puede ser correcto sin haber comprobado nunca la recomputación. También conviene expulsar después de emitir tokens, comprobar que el cliente no recibe duplicados y verificar que el orden lógico del contexto es el mismo al reanudar. Un test con una secuencia y una semilla es una primera defensa, no una prueba de todos los entrelazados posibles.
+
+## Carga y percentiles
+
+Una <Concept id="p10.load-testing">prueba de carga</Concept> debe definir cómo llegan las peticiones, cuánto duran y desde dónde se miden los tiempos. En un proceso de Poisson con tasa constante $\lambda$, los intervalos son exponenciales con media $1/\lambda$. La tasa es una media, no una garantía de separación regular. Fijar la semilla permite repetir una traza; usar varias semillas revela variación entre trazas.
+
+La cola inicial se mide desde la llegada programada hasta la primera admisión. TTFT llega hasta el primer token; la latencia total hasta el último. Si una petición es expulsada más tarde, su espera de reanudación afecta al ritmo y a la latencia, pero no se añade otra vez a la cola inicial. Throughput es solicitudes o tokens terminados por tiempo; conviene informar ambos junto a percentiles y a la fracción que cumple el SLO. Una media sola puede ocultar una cola larga.
+
+<Figure title="Carga, cola y throughput" interactive caption="Los controles cambian una simulación de 36 llegadas. Las curvas inferiores son datos fijos de dos ensayos reales por tasa en una RTX 3060 compartida, con 64 peticiones por ensayo y un modelo sintético."><Load client:visible /></Figure>
+
+Los ensayos reales usan los mismos prompts y tiempos programados para cada pareja de modos, pero se ejecutan en momentos distintos. Los tiempos incluyen espera de llegadas y trabajo del proceso; el modelo de una capa no está entrenado y las mediciones no incluyen red ni un cliente remoto. En el primer ensayo a tasa nominal 15/s, la cola p99 fue 0.527 s en estático y 0.205 s en continuo; a 30/s fue 2.047 y 2.671 s. En el segundo ensayo a 30/s fue 3.404 y 3.194 s. Estos resultados muestran variación y no demuestran que el continuo sostenga más carga al mismo p99 en esta implementación.
+
+El p99 de 64 peticiones depende de muy pocas observaciones extremas. Con una cola que sigue creciendo, el throughput aparente y los percentiles dependen de la duración y de si se espera a que termine el drenaje. Para estimar capacidad sostenida hacen falta calentamiento, periodos más largos, varias réplicas y una carga estable; también hay que documentar errores, cancelaciones, memoria y concurrencia. El barrido de esta lección sirve para probar el arnés y explorar la incertidumbre, no para publicar una cifra de capacidad de producción.
+
+Una carga abierta programa llegadas sin esperar la respuesta anterior. Si el generador no puede emitir a tiempo, medir desde el instante real de envío en lugar del programado puede ocultar la espera que él mismo introduce. En este laboratorio el reloj comienza antes de las llegadas y la cola usa el instante programado; cliente y motor comparten proceso, de modo que no se mide contención de red ni un generador remoto. Una carga cerrada, donde cada cliente espera una respuesta para enviar la siguiente, se autorregula al subir la latencia y responde a otra pregunta.
+
+La tasa nominal y el throughput completado tampoco son iguales cuando el sistema se satura. Si llegan 60 peticiones por segundo pero termina menos de esa cantidad, una prueba finita puede terminar drenando la cola mucho después de la última llegada. Dividir por todo el intervalo hasta terminar incluye ese drenaje; medir solo el periodo de llegada produce otro denominador. Ambas medidas pueden ser útiles, pero deben nombrarse para no atribuir a un servidor una capacidad sostenida que la cola no confirma.
+
+## Laboratorio local
+
+El mini motor usa PyTorch CUDA, un modelo sintético de una capa y una caché paginada pequeña. Concatena tokens de distintos segmentos, proyecta el lote y calcula la atención por secuencia a través de su tabla. La prueba de corrección compara gather con un historial contiguo en cada token y contrasta dos modos sobre ocho peticiones. Los eventos de streaming se almacenan en proceso; no hay HTTP ni tokenizador real. Para una prueba de servicio completa habría que conectar el modelo del proyecto, una API y un generador de carga independiente.
+
+El barrido ejecuta dos semillas por tasa y 64 peticiones por celda. Las longitudes, presupuesto y reserva se mantienen fijos entre modos; la GPU es compartida y los experimentos se ejecutan secuencialmente. La medición del ejemplo se guarda en un archivo temporal salvo que se establezca `P10_L05_OUT`. La ejecución puede tardar varios minutos y requiere PyTorch compatible con CUDA.
+
+Para una comprobación rápida se pueden fijar `P10_L05_COUNT=8` y `P10_L05_REPEATS=1`. Esa ejecución reducida verifica el flujo y los tests, pero sus percentiles no sustituyen al barrido completo ni ofrecen evidencia de capacidad sostenida. El gráfico usa las mediciones registradas con 64 peticiones y dos ensayos, no los resultados de una ejecución posterior.
+
+```python run runtime=local title="Carga y planificador CUDA"
+import json, math, os, random, tempfile, time, torch
+torch.set_num_threads(1);torch.manual_seed(733);assert torch.cuda.is_available();dev='cuda'
+D=32;V=64;BS=8;N_BLOCKS=32
+emb=torch.randn(V,D,device=dev);wq=torch.randn(D,D,device=dev)/math.sqrt(D);wk=torch.randn_like(wq)/math.sqrt(D);wv=torch.randn_like(wq)/math.sqrt(D);wo=torch.randn(D,V,device=dev)/math.sqrt(D)
+
+class Cache:
+    def __init__(self):
+        self.k=torch.empty(N_BLOCKS,BS,D,device=dev);self.v=torch.empty_like(self.k);self.free=list(reversed(range(N_BLOCKS)));self.tables={};self.n={};self.peak=0
+    def create(self,i):self.tables[i]=[];self.n[i]=0
+    def append(self,i,k,v):
+        n=self.n[i]
+        if n%BS==0:
+            if not self.free:raise MemoryError('sin páginas')
+            self.tables[i].append(self.free.pop());self.peak=max(self.peak,N_BLOCKS-len(self.free))
+        p=self.tables[i][n//BS];self.k[p,n%BS]=k;self.v[p,n%BS]=v;self.n[i]+=1
+    def gather(self,i):
+        pos=torch.arange(self.n[i],device=dev);table=torch.tensor(self.tables[i],device=dev);return self.k[table[pos//BS],pos%BS],self.v[table[pos//BS],pos%BS]
+    def release(self,i):self.free.extend(self.tables.pop(i));del self.n[i]
+
+def trace(rate,count=48,seed=227):
+    rng=random.Random(seed);arrival=0.;rows=[]
+    for i in range(count):
+        arrival+=rng.expovariate(rate);n=rng.choice([8,12,16,24]);output=rng.choice([4,5,8,24]);prompt=[rng.randrange(V) for _ in range(n)]
+        rows.append({'id':i,'arrival':arrival,'prompt':prompt,'limit':output,'priority':rng.randrange(3),'pages':math.ceil((n+output-1)/BS)})
+    return rows
+
+def serve(items,mode='continuous',chunk=8,budget=16,reserve_limit=24,priority=False,preempt=False,verify=False,inject_after=None):
+    jobs=[dict(j,offset=0,generated=[],stamps=[],first_admit=None,refk=[],refv=[]) for j in items];cache=Cache();active=[];waiting=[];used=0;cursor=0;start=time.perf_counter();evictions=0;steps=0;maxerr=0.
+    order=lambda j:(j['priority'],j['id']) if priority else (j['id'],)
+    while cursor<len(jobs) or waiting or active:
+        now=time.perf_counter()-start
+        if inject_after is not None and cursor==1 and len(jobs[0]['generated'])>=inject_after:jobs[1]['arrival']=now
+        while cursor<len(jobs) and jobs[cursor]['arrival']<=now:waiting.append(jobs[cursor]);cursor+=1
+        waiting.sort(key=order)
+        if mode=='continuous' and preempt and waiting and active and used+waiting[0]['pages']>reserve_limit:
+            victim=max(active,key=order)
+            if order(waiting[0])<order(victim):
+                active.remove(victim);cache.release(victim['id']);used-=victim['pages'];victim['offset']=0;victim['refk']=[];victim['refv']=[];waiting.append(victim);waiting.sort(key=order);evictions+=1
+        if mode=='continuous' or not active:
+            while len(active)<4 and waiting and used+waiting[0]['pages']<=reserve_limit:
+                j=waiting.pop(0);cache.create(j['id']);used+=j['pages'];active.append(j)
+                if j['first_admit'] is None:j['first_admit']=time.perf_counter()-start
+        if not active:
+            if waiting:raise ValueError('reserva menor que una petición')
+            time.sleep(max(0,items[cursor]['arrival']-(time.perf_counter()-start)));continue
+        left=budget;pieces=[]
+        for j in active:
+            context=j['prompt']+j['generated'][:-1]
+            if j['generated'] and j['offset']==len(context) and left:
+                pieces.append((j,[j['generated'][-1]],'decode'));left-=1
+        for j in active:
+            context=j['prompt']+j['generated'][:-1] if j['generated'] else j['prompt']
+            if j['offset']<len(context) and left:
+                n=min(chunk,left,len(context)-j['offset']);pieces.append((j,context[j['offset']:j['offset']+n],'prefill'));left-=n
+        flat=[t for _,part,_ in pieces for t in part];offsets=[0]
+        for _,part,_ in pieces:offsets.append(offsets[-1]+len(part))
+        x=emb[torch.tensor(flat,device=dev)];q=x@wq;k=x@wk;v=x@wv;emits=[]
+        for index,(j,part,phase) in enumerate(pieces):
+            final=None
+            for z in range(offsets[index],offsets[index+1]):
+                cache.append(j['id'],k[z],v[z]);keys,values=cache.gather(j['id']);final=torch.softmax(keys@q[z]/math.sqrt(D),0)@values@wo
+                if verify:
+                    j['refk'].append(k[z]);j['refv'].append(v[z]);ref=torch.softmax(torch.stack(j['refk'])@q[z]/math.sqrt(D),0)@torch.stack(j['refv'])@wo;maxerr=max(maxerr,float((final-ref).abs().max()))
+            j['offset']+=len(part)
+            if phase=='decode' or (not j['generated'] and j['offset']==len(j['prompt'])):emits.append((j,final.argmax()))
+        tokens=torch.stack([x for _,x in emits]).cpu().tolist() if emits else []
+        torch.cuda.synchronize();stamp=time.perf_counter()-start;steps+=1
+        for (j,_),token in zip(emits,tokens):j['generated'].append(token);j['stamps'].append(stamp)
+        for j in list(active):
+            if len(j['generated'])==j['limit']:
+                cache.release(j['id']);used-=j['pages'];active.remove(j)
+    wall=time.perf_counter()-start;assert len(cache.free)==N_BLOCKS and used==0 and maxerr<1e-5
+    def pct(values,q):return sorted(values)[math.floor((len(values)-1)*q)]
+    queue=[j['first_admit']-j['arrival'] for j in jobs];ttft=[j['stamps'][0]-j['arrival'] for j in jobs];latency=[j['stamps'][-1]-j['arrival'] for j in jobs];tokens=sum(len(j['generated']) for j in jobs)
+    return {'mode':mode,'wall':wall,'requests_per_s':len(jobs)/wall,'tokens_per_s':tokens/wall,'queue50':pct(queue,.5),'queue99':pct(queue,.99),'ttft50':pct(ttft,.5),'ttft99':pct(ttft,.99),'latency99':pct(latency,.99),'evictions':evictions,'steps':steps,'peak_blocks':cache.peak,'max_error':maxerr,'outputs':[j['generated'] for j in jobs]}
+
+def main():
+    print('GPU',torch.cuda.get_device_name(),'modelo sintético una capa D=32; eventos de streaming en proceso, no HTTP',flush=True)
+    torch.cuda.synchronize();_=emb[:2]@wq;torch.cuda.synchronize()
+    small=trace(40,8);a=serve(small,'static',verify=True);b=serve(small,'continuous',verify=True)
+    print('verificación gather',a['max_error'],b['max_error'],'salidas iguales',sum(x==y for x,y in zip(a['outputs'],b['outputs'])),'de',len(small),flush=True)
+    assert a['max_error']<1e-5 and b['max_error']<1e-5
+    # Fuerza una expulsión: la petición urgente llega durante un prefill largo.
+    forced=[{'id':0,'arrival':0.,'prompt':list(range(24)),'limit':24,'priority':2,'pages':6},
+            {'id':1,'arrival':.001,'prompt':list(range(24,48)),'limit':24,'priority':0,'pages':6}]
+    reference=serve(forced,'continuous',reserve_limit=6,verify=True)
+    delayed=[dict(forced[0]),dict(forced[1],arrival=999.)]
+    pressure=serve(delayed,'continuous',reserve_limit=6,priority=True,preempt=True,verify=True,inject_after=2)
+    assert pressure['evictions']>=1 and pressure['outputs']==reference['outputs']
+    print('presión tras dos tokens: expulsiones',pressure['evictions'],'salidas iguales a referencia',pressure['outputs']==reference['outputs'],'error gather',pressure['max_error'],'todos los bloques liberados',flush=True)
+    results=[]
+    count=int(os.environ.get('P10_L05_COUNT','64'));repeats=int(os.environ.get('P10_L05_REPEATS','2'))
+    assert count>=2 and repeats>=1
+    for rate in (15,30,45,60):
+        for trial in range(repeats):
+            items=trace(rate,count,227+trial)
+            for mode in ('static','continuous'):
+                result=serve(items,mode);result.pop('outputs');result['rate']=rate;result['trial']=trial;results.append(result)
+                print('tasa',rate,'ensayo',trial,mode,'pet/s',round(result['requests_per_s'],2),'tokens/s',round(result['tokens_per_s'],2),'cola p50/p99',round(result['queue50'],3),round(result['queue99'],3),'TTFT p50/p99',round(result['ttft50'],3),round(result['ttft99'],3),'fin p99',round(result['latency99'],3),flush=True)
+    out=os.environ.get('P10_L05_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l05-'),'load_data.json')
+    with open(out,'w',encoding='utf8') as f:json.dump({'gpu':torch.cuda.get_device_name(),'results':results},f)
+    print('datos guardados en',out)
+if __name__=='__main__':main()
+
+```
+
+## Ejercicios
+
+<NumericExercise id="utilizacion" question="¿Qué porcentaje de los 3200 huecos se usa cuando ocho salidas suman 1170 tokens y el lote espera 400 pasos?" answer={36.5625} atol={0.01} solution="100·1170/3200=36.5625 %. No incluye prefill ni otros costes." />
+
+<CodeExercise id="scheduler" prompt="Implementa Scheduler.step(). El constructor recibe waiting y running, free_blocks, token_budget y chunk. Cada running tiene id, phase ('decode' o 'prefill') y remaining; cada waiting tiene id, blocks y remaining. Devuelve una lista de (fase,id,tokens), con decodes activos primero (un token), luego prefills activos y después admisiones FIFO. Cada prefill usa como máximo chunk y presupuesto restante; admitir reserva blocks. Si la primera petición en espera no cabe, detén la admisión. Actualiza free_blocks y no modifiques las listas de entrada. El llamador aplica las acciones y actualiza las listas antes del siguiente paso; este ejercicio solo construye un plan." starter={`class Scheduler:
+    def __init__(self,waiting,running,free_blocks,token_budget,chunk):
+        ...
+    def step(self):
+        ...`} tests={`def test_prioridad_y_admision():
+    waiting=[{'id':'w','blocks':2,'remaining':8}]
+    running=[{'id':'p','phase':'prefill','remaining':9},{'id':'d','phase':'decode','remaining':1}]
+    s=Scheduler(waiting,running,3,7,4)
+    assert s.step()==[('decode','d',1),('prefill','p',4),('prefill','w',2)]
+    assert s.free_blocks==1 and waiting[0]['remaining']==8
+def test_no_cabe():
+    s=Scheduler([{'id':'a','blocks':4,'remaining':5},{'id':'b','blocks':1,'remaining':3}],[],3,8,4)
+    assert s.step()==[] and s.free_blocks==3
+def test_presupuesto():
+    s=Scheduler([], [{'id':'a','phase':'decode','remaining':1},{'id':'b','phase':'prefill','remaining':8}],1,2,4)
+    assert s.step()==[('decode','a',1),('prefill','b',1)]`} solution={`class Scheduler:
+    def __init__(self,waiting,running,free_blocks,token_budget,chunk):
+        self.waiting=waiting;self.running=running;self.free_blocks=free_blocks;self.token_budget=token_budget;self.chunk=chunk
+    def step(self):
+        actions=[];left=self.token_budget
+        for j in self.running:
+            if j['phase']=='decode' and left>0:
+                actions.append(('decode',j['id'],1));left-=1
+        for j in self.running:
+            if j['phase']=='prefill' and left>0:
+                n=min(self.chunk,left,j['remaining'])
+                if n>0: actions.append(('prefill',j['id'],n));left-=n
+        for j in self.waiting:
+            if left<=0 or j['blocks']>self.free_blocks: break
+            n=min(self.chunk,left,j['remaining'])
+            if n>0:
+                self.free_blocks-=j['blocks'];actions.append(('prefill',j['id'],n));left-=n
+        return actions`} />
+
+<Quiz id="trozos" question="¿Por qué trocear un prefill puede reducir pausas entre tokens de otras peticiones?" options={["Limita el trabajo de prefill en una iteración y permite intercalar pasos de decode.","Elimina por completo el coste del prompt.","Garantiza que cualquier GPU responda antes de 10 ms."]} answer={0} optionNotes={["Correcto, si el planificador reserva presupuesto para los decodes.","El prompt todavía debe procesarse.","La duración depende de hardware, carga y política."]} explanation="El tamaño del trozo y el coste fijo por iteración también afectan al primer token." />
+
+<Quiz id="expulsion" question="En un portátil con 32 GB de RAM, ¿cómo elegir entre intercambio y recomputación de KV?" options={["Medir transferencia, memoria libre y recomputación bajo el SLO y la carga reales.","Suponer que intercambiar siempre gana porque hay RAM.","Suponer que recomputar siempre es gratis."]} answer={0} optionNotes={["Correcto: el enlace y la carga importan tanto como la capacidad.","La transferencia y la presión de memoria tienen coste.","La recomputación consume operaciones y tiempo."]} explanation="Una sola cifra de RAM no determina la política óptima." />
+
+<KeyIdea>Un planificador correcto preserva identidad y caché al cambiar el lote. La capacidad bajo un SLO se establece con una carga reproducible y suficientes observaciones, no solo con throughput máximo.</KeyIdea>

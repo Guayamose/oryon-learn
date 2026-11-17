@@ -1,14 +1,37 @@
 # Continuación en el sobremesa
 
+## Estado posterior al cierre y entrega a GitHub
+
+El 17 de noviembre de 2026 se terminaron las 41 revisiones del alcance de cierre. En el lote original de 394 lecciones hay 282 completas, cero en revisión, un borrador y 111 pendientes; las 41 están incluidas en las 282. La producción está detenida. Las pruebas finales, tipos, Astro check, compilación, índice de búsqueda y comprobación en navegador pasaron. El informe vigente y su detalle por lección están en `docs/production/cierre-2026-11-17.md` y el JSON contiguo. Las secciones siguientes conservan instantáneas anteriores y no sustituyen este estado. El usuario autorizó después subir el proyecto a GitHub; esa entrega no reanuda la producción ni publica un sitio web.
+
 Instantánea preparada para el traslado solicitado por Rafa. Referencia: auditoría del 16 de noviembre de 2026. La carpeta del clon es la raíz de trabajo; las rutas absolutas del portátil que aparecen en notas antiguas son referencias históricas.
 
-## Intención del usuario
+## Actualización del 17 de noviembre de 2026
+
+Por encargo posterior del usuario se retiraron los límites de RAM, tiempo y concurrencia del guardián y de los ejecutores de celdas. Los comandos `npm run build` y `npm run check` usan un techo de memoria de V8 muy superior a la RAM de este equipo, ya que Node no ofrece memoria de montón ilimitada. La primera comprobación global encontró 310 errores; después se corrigieron y `npm run check` terminó con 0 errores, 0 avisos y 343 sugerencias en 2834 archivos. Se probaron 22 páginas afectadas en navegador y varios controles modificados. Tras las correcciones, `npm run build` terminó correctamente y Pagefind indexó 1024 páginas; hubo avisos de resaltado de lenguajes y de idioma en la consola de Pyodide.
+
+El usuario encargó después preparar el entorno, corregir los avisos de hooks y atender los puntos de calidad 1, 2, 4 y 5. También pidió preparar el reparto para retomar la producción en varias sesiones. Las secciones de la instantánea original que siguen se conservan como historia: sus instrucciones para la primera sesión y sus pendientes no describen necesariamente el estado actual. No se ha encargado publicar la web ni se ha iniciado contenido nuevo como parte de estas revisiones.
+
+El recuento actual de `node scripts/production/next-batch.mjs --status` sigue siendo 575 completas, dos en revisión y 392 pendientes de 969; m12-l22 y m12-l23 permanecen en revisión. Para retomar autoría, revisa `AGENTS.md`, `scripts/production/claims.json` y los hilos activos: las reservas del script son el reparto existente, no autorizan solapar trabajo. Los informes editoriales originales en `evidence/` son históricos y no se han sobrescrito.
+
+- **m15-l22 — completa:** se revisaron derivaciones, cobertura, ejercicios y figuras; los controles de lección, Pyodide y ejecución local corta con `mup` instalado pasaron sin errores ni avisos. La vista NTK es un modelo lineal teórico verificable, no una medición de Fashion-MNIST. Se conservan los resultados experimentales anterior y actual: difieren en algunas tasas altas y no se ha establecido la causa. Las pruebas breves no sustituyen el entrenamiento completo.
+- **m19-l11 — completa:** se revisaron métricas, interpretación, ejercicios y cuatro figuras; la comprobación de lección pasó sin errores ni avisos y se inspeccionaron las figuras en escritorio, móvil y ambos temas. Se reprodujo la simulación FID y se comprobó que la repetición OOD conserva la conclusión indicada. El clasificador del laboratorio rápido obtuvo 7,8 % de acierto: esa ejecución verifica el flujo, no la validez científica del resultado.
+- **m26-l30 — completa:** se revisaron el diagnóstico de DeepAR, la cobertura y los límites de la comparación, el ranking, el mapa de parches y los ejercicios. La ejecución corta actual da MASE 1,661 para DeepAR tipo, 0,595 para ETS y 0,963 para el ingenuo estacional con 24 meses; los errores y sesgos por horizonte se contrastaron con las predicciones. No se ha establecido la causa de la diferencia con el resultado histórico de 4,80 ni se ha demostrado una ventaja global con poca historia en esta muestra. Los números de Zeng y PatchTST se contrastaron con sus artículos; los experimentos propios son limitados y no reproducen sus presupuestos. La comprobación local corta terminó con cero errores y avisos; el mapa corregido se verificó matemáticamente para todas sus combinaciones de controles.
+- **Quiz:** el componente presenta las opciones en un orden determinista y conserva los índices originales para respuestas y explicaciones. Una detección heurística mantiene el orden en casos con referencias posicionales o respuestas agregadas: en el inventario se analizaron 1707 Quiz, 153 quedaron protegidos y ninguno de esos tenía una única respuesta correcta originalmente en la primera posición. En la muestra histórica de 261 las posiciones visibles quedan 69/76/69/47. No se ha revisado a mano el significado de cada pregunta; la heurística no garantiza cubrir cualquier formulación futura.
+- **Borradores de código:** `CodeExercise` usa claves independientes por lección y ejercicio, con la ruta de página como alternativa fuera de una lección. Las claves antiguas se conservan y se muestran para recuperación manual porque no identifican la lección; no se asignan automáticamente. La recuperación comprueba que no exista ya un borrador nuevo. Si falla el almacenamiento, se advierte que el texto no se ha guardado. Los conflictos entre pestañas conservan copias; se usan Web Locks cuando están disponibles y copias preventivas en su ausencia. Esas copias no tienen limpieza automática y ocupan almacenamiento.
+- **Avisos `Invalid hook call`:** se reprodujo la causa en `SearchPalette` y `LabConnector`: al devolver `null` inicialmente, el detector SSR de Astro no reconocía el componente como React y MDX acababa invocándolo sin el contexto de hooks. Ahora devuelven un fragmento React vacío en ese estado. Las dos pruebas SSR pasaron y, en la comprobación posterior, no aparecieron nuevos avisos de hooks; también funcionaron la página del laboratorio y una celda local. Esto verifica los casos reproducidos y no garantiza la ausencia de otros avisos en todos los recorridos posibles.
+
+Comprobaciones anteriores del 17 de noviembre: 18 pruebas unitarias pasaron; la suite de navegador terminó con 58 pruebas aprobadas y dos omitidas en móvil, cuyos equivalentes de escritorio pasaron. La comprobación de tipos de los archivos modificados pasó, pero `astro check` global agotó la memoria de V8. El primer intento de compilación fue detenido por el antiguo `gpu_run.py` al superar el límite de 5 GB de RAM (pico registrado de 5,6 GB). Las repeticiones posteriores y sus resultados se detallan al principio de esta actualización.
+
+Las comprobaciones y capturas temporales de esta sesión están bajo `.reports/codex/`; esa carpeta no se incluyó en la instantánea del traslado y no debe asumirse disponible en otro ordenador. Para el estado de pruebas globales, compilación y producción consulta los registros más recientes, pues pueden haber cambiado después de esta actualización. Por petición posterior del usuario se han eliminado los límites del antiguo guardián y la obligación de usarlo; los resultados anteriores son históricos.
+
+## Intención del usuario en la instantánea original
 
 El proyecto se ha trasladado a un repositorio privado para trabajar en el sobremesa, con 64 GB de RAM. La instrucción vigente para la primera sesión es leer el proyecto, explicar brevemente su situación y esperar a que el usuario decida qué encargar. No se debe iniciar producción, correcciones, instalaciones ni comprobaciones pesadas por leer este documento. El usuario conoce los contenidos pendientes y prefiere respuestas claras y breves.
 
 Esta entrega no declara que todo esté terminado ni validado. El traslado no cambia estados de lecciones, diseños, reparto ni límites de recursos. No hay una petición de desplegar la web.
 
-## Estado que se debe recuperar
+## Estado de la instantánea original
 
 - 46 módulos y proyectos, 969 lecciones diseñadas, 5162 conceptos.
 - 575 lecciones con `status: completa`.
@@ -49,7 +72,7 @@ No se trasladan `node_modules`, `.venv`, `public/pyodide`, `.lab`, modelos, chec
 
 El progreso personal y los borradores de ejercicios viven en el almacenamiento del navegador. El progreso se puede exportar e importar desde la aplicación; no forma parte de este clon.
 
-## Comprobaciones realizadas y pendientes
+## Comprobaciones y pendientes de la auditoría original
 
 La auditoría está resumida en `evidence/audit-results.json`:
 
@@ -60,9 +83,9 @@ La auditoría está resumida en `evidence/audit-results.json`:
 - La comprobación global de tipos se interrumpió por ese mismo límite. No se hizo una nueva compilación de producción.
 - Los últimos informes de m11-l20, m12-l20 y m13-l18 registran comprobaciones locales interrumpidas por recursos o espera de turno. Hay que repetirlas; no son prueba de un fallo matemático.
 
-Quedan pendientes las comprobaciones locales, el cierre de las dos lecciones en revisión, la comprobación de tipos, la compilación de producción y la suite completa de navegador. Se abordarán cuando el usuario lo encargue, conservando el guardián. El hardware más potente no autoriza aumentar los límites de `gpu_run.py` ni ejecutar entrenamientos completos de autor.
+En el momento de aquella auditoría quedaban pendientes comprobaciones locales, el cierre de las dos lecciones en revisión, la comprobación de tipos, la compilación de producción y la suite completa de navegador. Su estado posterior figura en la actualización inicial; la política antigua del guardián ya no está vigente.
 
-## Calidad conocida
+## Calidad conocida en la auditoría original
 
 Los informes `evidence/revision-m15-l22.md`, `revision-m19-l11.md` y `revision-m26-l30.md` son del 2 de noviembre. Documentaron 37 problemas, uno grave. Algunos detalles pueden haber cambiado: contrasta cada punto con el MDX y los widgets actuales antes de corregir o darlo por cerrado. ROADMAP registra la decisión de aplazar estos arreglos y hacer revisión global al terminar el temario. No hay una decisión nueva de rehacer todas las lecciones antes de continuar.
 
@@ -81,7 +104,7 @@ Otros hallazgos para revisar después:
 
 La auditoría editorial fue por muestras. Las cifras de longitud y el control estático no sustituyen la revisión matemática, pedagógica y visual de AGENTS.
 
-## Primera sesión en el sobremesa
+## Primera sesión en el sobremesa (instrucción histórica)
 
 1. Leer el proyecto y las evidencias e inspeccionar el estado actual con operaciones ligeras de solo lectura.
 2. Dar al usuario un resumen breve de lo terminado, lo que está en revisión, los problemas de calidad documentados y las comprobaciones pendientes.

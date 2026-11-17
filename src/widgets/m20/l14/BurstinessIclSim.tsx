@@ -26,10 +26,10 @@ function Measured({data}:{data:Report}){
  const maxStep=checkpoints.length?Math.max(1,checkpoints[checkpoints.length-1].step):1;
  const chart=(metric:'icl'|'iwl')=>{
   const baseline=metric==='icl'?data.icl_chance:data.iwl_uniform_chance;
-  const band=checkpoints.map(c=>[c.step,...c[metric+'_wilson_95']] as [number,number,number]);
+  const band=checkpoints.map(c=>[c.step,...c[`${metric}_wilson_95`]] as [number,number,number]);
   const series:Series[] = [
    {name:metric==='icl'?'ICL en clases retenidas':'IWL sin apoyo',color:metric==='icl'?'var(--viz-1)':'var(--viz-2)',
-    points:checkpoints.map(c=>[c.step,c[metric+'_accuracy']] as [number,number]),band},
+    points:checkpoints.map(c=>[c.step,c[`${metric}_accuracy`]] as [number,number]),band},
    {name:'Azar del protocolo',color:'var(--ink-2)',dashed:true,points:[[0,baseline],[maxStep,baseline]] as [number,number][]}
   ];
   if(metric==='iwl')series.push({name:'Azar descartando apoyo',color:'var(--viz-3)',dashed:true,

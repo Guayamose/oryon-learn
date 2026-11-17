@@ -1,0 +1,962 @@
+---
+lesson: m25-l17
+status: completa
+---
+
+import ParesSimetricos from '@/widgets/m25/l17/ParesSimetricos';
+import FugaAristas from '@/widgets/m25/l17/FugaAristas';
+import RankingNegativos from '@/widgets/m25/l17/RankingNegativos';
+
+## ¿Qué significa que falte una arista?
+
+Recomendar una dependencia, anticipar una colaboración o buscar una interacción molecular exige puntuar pares, no nodos aislados. Pero «no hay arista en el archivo» puede significar que no existe, que aún no se observó o que aparecerá después. La elección cambia la tarea y también qué se puede llamar negativo.
+
+En un grafo temporal de colaboraciones, por ejemplo, el grafo de mensajes debe contener solo información disponible antes del corte. Si se usa una arista futura para construir características o vecindades, el modelo puede acertar porque ya vio el hecho que debía predecir. En un grafo estático reconstruido parcialmente, en cambio, se trata de inferir aristas ocultadas de un grafo conocido: no es necesariamente una evaluación de acontecimientos futuros.
+
+<Definition title="Planteamiento de predicción de enlaces">
+
+El <Concept id="m25.link-prediction-setup">planteamiento de predicción de enlaces</Concept> especifica el grafo observable $G_{\mathrm{msg}}$, un conjunto de pares candidatos y el evento que constituye un positivo. Un modelo asigna una puntuación $s(u,v)$ a cada par. Las aristas de validación y test que se predicen no deben estar en $G_{\mathrm{msg}}$ cuando la tarea exige que estén ocultas; para un grafo no dirigido hay que retirar ambas orientaciones.
+
+</Definition>
+
+Durante el entrenamiento también distingue las aristas por las que pasan mensajes de las usadas para supervisar el objetivo. Si el encoder ve una arista positiva que el decodificador debe reconstruir, puede aprender un atajo que no estará presente para una arista de test. Una opción es dividir las aristas de entrenamiento en dos conjuntos disjuntos; otra es retirar la arista objetivo de su subgrafo en cada consulta. Declara la convención, ya que no todos los benchmarks usan la misma.
+
+<Figure title="Aristas que ven y aristas que enseñan" interactive caption="Cambia el destino de cada par positivo y decide si está en el grafo de mensajes. El detector ilustrativo suma diez a un par presente y también cuenta vecinos comunes; la AUC se calcula con las etiquetas de test y seis negativos fijados. Es una construcción explícita, no una medición de un modelo entrenado.">
+  <FugaAristas client:visible />
+</Figure>
+
+Un negativo muestreado de los pares no observados es un **negativo supuesto**. En datos incompletos puede ser una arista no registrada; en predicción temporal incluso puede aparecer más tarde. Evitar positivos conocidos de entrenamiento, validación y test cuando el protocolo permite identificar el grafo completo impide contaminarlos como negativos, pero usar conocimiento futuro para filtrar candidatos no es necesariamente admisible en despliegue. Declara qué información usa el muestreador y qué incertidumbre queda.
+
+
+### Una partición aleatoria en PyG
+
+`RandomLinkSplit` puede construir ejemplos positivos y negativos y reservar una fracción disjunta de aristas de entrenamiento para supervisión. El ejemplo comprueba la ausencia de cada positivo objetivo de su propio grafo de mensajes. También muestra una decisión que hay que conocer: con esta transformación el grafo usado en test incorpora las aristas positivas de validación. Esa convención es apropiada solo si esas observaciones se han revelado antes de la decisión de test; si necesitas un grafo congelado, constrúyelo explícitamente y vuelve a comprobar las exclusiones. La partición aleatoria no sustituye una partición temporal para eventos futuros.
+
+```python run runtime=local title="Inspeccionar RandomLinkSplit"
+import random
+import torch
+from torch_geometric.data import Data
+from torch_geometric.transforms import RandomLinkSplit
+
+random.seed(8); torch.manual_seed(8)
+undirected = torch.tensor([(i, (i + 1) % 12) for i in range(12)] + [(i, (i + 3) % 12) for i in range(12)], dtype=torch.long).T
+edge_index = torch.cat([undirected, undirected.flip(0)], dim=1)
+data = Data(edge_index=edge_index, num_nodes=12)
+splitter = RandomLinkSplit(num_val=.2, num_test=.2, is_undirected=True,
+                           split_labels=True, add_negative_train_samples=True,
+                           disjoint_train_ratio=.25)
+train, valid, test = splitter(data)
+for name, part in [('train', train), ('valid', valid), ('test', test)]:
+    visible = {tuple(sorted(e)) for e in part.edge_index.T.tolist()}
+    positives = {tuple(sorted(e)) for e in part.pos_edge_label_index.T.tolist()}
+    negatives = {tuple(sorted(e)) for e in part.neg_edge_label_index.T.tolist()}
+    assert not positives & visible
+    assert not negatives & visible
+    print(name, 'mensajes', len(visible), 'positivos', len(positives), 'negativos', len(negatives))
+print('El grafo de test incluye positivas de validación:',
+      len({tuple(sorted(e)) for e in valid.pos_edge_label_index.T.tolist()} &
+          {tuple(sorted(e)) for e in test.edge_index.T.tolist()}))
+```
+
+
+## Heurísticas antes de redes
+
+Las <Concept id="m25.link-heuristics">heurísticas de enlaces</Concept> resumen patrones estructurales sin entrenar un encoder. Para un grafo simple no dirigido, $\Gamma(u)$ es la vecindad y $d(w)=\abs{\Gamma(w)}$. Tres puntuaciones usan los vecinos comunes:
+
+$$
+\begin{aligned}
+s_{\mathrm{CN}}(u,v)&=\abs{\Gamma(u)\cap\Gamma(v)},\\
+s_{\mathrm{AA}}(u,v)&=\sum_{w\in\Gamma(u)\cap\Gamma(v)}\frac1{\log d(w)},\\
+s_{\mathrm{RA}}(u,v)&=\sum_{w\in\Gamma(u)\cap\Gamma(v)}\frac1{d(w)}.
+\end{aligned}
+$$
+
+Para dos extremos distintos, un vecino común tiene grado al menos dos, así que el denominador logarítmico no es cero. Adamic-Adar (AA) y asignación de recursos (resource allocation, RA) reducen el peso de un intermediario muy popular, con distintas velocidades. Ninguna regla es universal: una red bipartita o heterófila puede tener un mecanismo distinto de formación de enlaces.
+
+La unidad de medida también importa. Si los nodos son autores y dos autores que compartieron varios artículos aparecen una sola vez como vecinos, las fórmulas anteriores usan una adyacencia binaria. Si el número de colaboraciones es una intensidad, hay que definir una extensión ponderada y no presentar su salida como la misma puntuación binaria. Una arista de una interacción observada tampoco tiene por qué ser recíproca: en una dependencia de paquetes, el orden de los extremos es parte de la pregunta.
+
+Katz suma paseos de todas las longitudes, no solo de dos saltos. Si $\mat{A}$ es la adyacencia de un grafo finito y $0\leq\beta<1/\rho(\mat{A})$ cuando $\rho(\mat{A})>0$,
+
+$$
+\mat{K}=\sum_{k=1}^{\infty}\beta^k\mat{A}^k=(\mat{I}-\beta\mat{A})^{-1}-\mat{I}.
+$$
+
+La entrada $(u,v)$ de $\mat{A}^k$ cuenta paseos de longitud $k$, incluidos los que repiten nodos. El criterio espectral garantiza convergencia de la serie matricial de Neumann; si $\rho(\mat{A})=0$, la matriz es nilpotente y la suma es finita para todo $\beta$. Para grafos grandes no conviene formar la inversa densa. El <Ref to="m25.personalized-pagerank">PageRank personalizado</Ref> (PPR) también acumula caminos con reinicio, pero usa una matriz de transición normalizada y por ello responde a otra pregunta.
+
+```python run title="Vecinos comunes y Katz en un grafo pequeño"
+import numpy as np
+
+adj = np.array([[0,1,1,0], [1,0,1,1], [1,1,0,1], [0,1,1,0]], dtype=float)
+def scores(A, u, v):
+    common = (A[u] > 0) & (A[v] > 0)
+    degree = A.sum(axis=1)[common]
+    return int(common.sum()), np.sum(1 / np.log(degree)), np.sum(1 / degree)
+
+print('CN, AA, RA para 0 y 3:', scores(adj, 0, 3))
+beta = .1
+assert beta * max(abs(np.linalg.eigvals(adj))) < 1
+katz = np.linalg.solve(np.eye(len(adj)) - beta * adj, np.eye(len(adj))) - np.eye(len(adj))
+series = np.zeros_like(adj)
+power = np.eye(len(adj))
+for k in range(1, 60):
+    power = power @ adj
+    series += beta**k * power
+print('serie y sistema coinciden:', np.allclose(series, katz))
+print('Katz(0, 3):', round(katz[0, 3], 6))
+```
+
+## Codificar nodos y decodificar pares
+
+Un <Concept id="m25.graph-autoencoders">autoencoder de grafos</Concept> (GAE) calcula $\mat{Z}=f_\theta(\mat{X},\mat{A}_{\mathrm{msg}})$ y entrena un decodificador con pares positivos y negativos. Con producto escalar, $p_{uv}=\sigmoid(\vb{z}_u\T\vb{z}_v)$; la pérdida binaria se calcula solo sobre los pares de supervisión elegidos. El grafo de mensajes y el conjunto de pares de pérdida son objetos diferentes.
+
+El producto escalar es simétrico y su matriz completa de logits $\mat{Z}\mat{Z}\T$ es semidefinida positiva. No representa sin modificación toda relación dirigida ni toda matriz simétrica arbitraria. Un MLP sobre $\vb{z}_u\odot\vb{z}_v$ sigue siendo simétrico, pero elimina la restricción de factorizar los logits como Gram. Para dirección se puede usar un decodificador bilineal asimétrico $\vb{z}_u\T\mat{R}\vb{z}_v$ o concatenar en orden los extremos.
+
+Esta diferencia afecta también al servicio del modelo. El producto escalar permite precalcular vectores y buscar candidatos mediante un índice de similitud. Una cabeza que recibe un par puede necesitar evaluar cada pareja propuesta, aunque primero se recuperen candidatos con un método más barato. En ambos casos, la recuperación y el filtro de candidatos deben respetar lo que se conocía cuando se hizo la predicción: un sistema de dos etapas no puede compensar con un buen decodificador una fuga introducida en la primera.
+
+El VGAE de [Kipf y Welling](https://arxiv.org/abs/1611.07308) aprende una distribución aproximada $q_\theta(\mat{Z}\given\mat{X},\mat{A}_{\mathrm{msg}})$, habitualmente gaussiana diagonal por nodo, y optimiza una cota variacional con reconstrucción y divergencia frente al prior, como en la <Ref to="m19.vae-objective-decomposition">descomposición del objetivo VAE</Ref>. Para $q(\vb{z}_i)=\Normal(\vb{\mu}_i,\diag(\vb{\sigma}_i^2))$ y $p(\vb{z}_i)=\Normal(\vb{0},\mat{I})$,
+
+$$
+\KL(q_i\,\|\,p_i)=\frac12\sum_j(\mu_{ij}^2+\sigma_{ij}^2-1-\log\sigma_{ij}^2).
+$$
+
+El reparametrizado $\vb{z}_i=\vb{\mu}_i+\vb{\sigma}_i\odot\vb{\eps}_i$, con $\vb{\eps}_i\sim\Normal(\vb{0},\mat{I})$, permite derivar respecto a los parámetros del encoder. Una pérdida calculada con negativos muestreados no coincide automáticamente con la verosimilitud de todos los pares: su ponderación define el objetivo y afecta a la calibración de probabilidades.
+
+La comparación entre GAE y VGAE debe fijar la partición, los candidatos y el presupuesto de entrenamiento. El término KL se puede sumar por coordenadas y promediar por nodo, pero su coeficiente relativo a la reconstrucción dependerá de cómo se promedien los pares. Escribir ese coeficiente y la reducción concreta permite reproducir el objetivo; cambiar el número de negativos sin ajustar la ponderación cambia el problema optimizado. En evaluación se puede usar la media posterior como representación determinista o promediar varias muestras, siempre que se declare la decisión.
+
+## Métricas y candidatos
+
+Las <Concept id="m25.link-prediction-metrics">métricas de predicción de enlaces</Concept> dependen de la distribución de candidatos. El AUC es la probabilidad de que un positivo tenga puntuación mayor que un negativo, más la mitad de la probabilidad de empate. Con negativos aleatorios de un grafo disperso puede ser fácil descartar pares muy lejanos; elegir negativos estructuralmente próximos puede cambiar tanto la cifra como la comparación entre métodos. [HeaRT](https://arxiv.org/abs/2306.10453) propone negativos relacionados con heurísticas para estudiar esa dificultad; no convierte automáticamente todos esos pares en negativos verdaderos.
+
+Para una consulta con un positivo y negativos asociados, una convención de empate como la del evaluador OGB usa
+
+$$
+r=1+\#\{s^- > s^+\}+\tfrac12\#\{s^- = s^+\},\qquad \mathrm{MRR}=\frac1Q\sum_{q=1}^{Q}\frac1{r_q}.
+$$
+
+Hits@K es la fracción de consultas con rango al menos tan bueno como $K$, si ese es el protocolo definido. OGB también tiene tareas con una lista global de negativos y un umbral global para Hits@K: no mezcles esa definición con negativos por consulta. El número de negativos, su selección y el tratamiento de empates forman parte de la métrica. Una MRR con cien candidatos no es directamente comparable a otra con mil.
+
+<Figure title="El ranking depende de los negativos" interactive caption="Una ejecución del grafo social Karate, con trece consultas de test y cuatro negativos por consulta. El grafo de mensajes es un árbol generador; los negativos a dos saltos son próximos en ese árbol. SEAL y NBF son implementaciones simplificadas. La selección retrospectiva excluye las aristas conocidas de todo el grafo y no representa un despliegue temporal.">
+  <RankingNegativos client:visible />
+</Figure>
+
+Aquí cambian tanto la dificultad como el orden de los métodos. La muestra es pequeña y la comparación usa una semilla: no demuestra que uno gane en otros grafos. Se reservaron diez aristas de validación sin emplearlas para seleccionar parámetros y se entrenó durante 80 épocas con parámetros fijados de antemano. Los negativos aleatorios y difíciles pueden solaparse. Para cada positivo, un empate recibe rango medio; la AUC, en cambio, compara los positivos con el conjunto de negativos de la variante elegida. En esta ejecución concreta los rangos de NBF reducido son todos tres bajo ambas selecciones; no interpretamos ese comportamiento como propiedad general de NBFNet.
+
+Cuando se usa una lista global de negativos, el Hits@K de OGB compara cada positivo con la puntuación del K-ésimo negativo más alto y cuenta el positivo solo si la supera estrictamente. Esta regla de empate difiere del rango medio por consulta anterior. La cifra también depende de cuántos negativos entraron en la lista global. Una ejecución con una muestra de esa lista es útil para depurar, pero no produce la puntuación oficial del conjunto completo. Al publicar una tabla conviene informar el protocolo junto con la métrica y el tiempo: sin esos datos una diferencia entre modelos puede deberse a la construcción de candidatos.
+
+## El par no es solo dos nodos
+
+Supón un encoder equivarante $f$ y un automorfismo $\pi$ del grafo de entrada que preserva atributos. Entonces $\vb{h}_{\pi(u)}=\vb{h}_u$. Si además $\pi(v)=v$, cualquier decodificador determinista $g(\vb{h}_u,\vb{h}_v)$ da la misma puntuación a $(u,v)$ y $(\pi(u),v)$. La demostración es simplemente sustituir las dos igualdades en $g$; no depende de que $g$ sea producto escalar.
+
+Hay una sutileza: en un grafo sin modificar, un automorfismo que fija $v$ conserva también la adyacencia a $v$. No puede convertir una arista visible en una no arista visible. La limitación para predecir enlaces aparece cuando las etiquetas de los pares se ocultan o cuando los extremos son individualmente indistinguibles aunque los **pares** no pertenezcan a la misma órbita conjunta. En un ciclo, por ejemplo, todos los nodos son equivalentes por separado, pero un par a distancia dos y otro a distancia tres tienen relaciones distintas.
+
+<Figure title="Dos pares de un ciclo" interactive caption="Compara los candidatos desde la fuente 0. El par con 1 es una arista visible y sirve para ilustrar la simetría, no para evaluar predicción. Los pares con 2 y 3 son no aristas; la marca de fuente distingue sus relaciones de dos pasos. La puntuación es un modelo explícito, no un resultado entrenado.">
+  <ParesSimetricos client:visible />
+</Figure>
+
+El <Concept id="m25.labeling-trick">truco del etiquetado</Concept> (labeling trick) añade a la entrada marcas que dependen de la consulta antes de ejecutar la GNN. Así una representación puede expresar relaciones del par, en lugar de combinar solo embeddings calculados una vez para cada nodo. No toda GNN etiquetada distingue todos los pares: el resultado teórico de [Zhang et al.](https://arxiv.org/abs/2010.16103) requiere capacidad expresiva y condiciones concretas sobre el etiquetado.
+
+[SEAL](https://arxiv.org/abs/1802.09691) extrae un subgrafo envolvente de cada par, elimina la arista candidata si está presente y etiqueta nodos por su distancia a los extremos. En DRNL, ambos extremos reciben etiqueta 1; un nodo inalcanzable desde cualquiera de los extremos bajo las distancias definidas recibe 0. Para los demás, sean $d_u,d_v$ las distancias calculadas eliminando el otro extremo y $d=d_u+d_v$. La etiqueta es
+
+$$
+1+\min(d_u,d_v)+\left\lfloor\frac d2\right\rfloor\left(\left\lfloor\frac d2\right\rfloor+(d\bmod 2)-1\right).
+$$
+
+Extraer un subgrafo por candidato es costoso y puede repetir trabajo. [BUDDY](https://arxiv.org/abs/2209.15486) usa bocetos y precálculo para aproximar características estructurales de pares sin materializar cada subgrafo. Ese ahorro no implica que una aproximación sea idéntica a SEAL ni que elimine los compromisos de evaluación.
+
+La eliminación de la arista se aplica antes de calcular las distancias y las etiquetas. De otro modo, los propios atributos del subgrafo pueden señalar directamente el objetivo, aunque la GNN no reciba esa arista. El radio elegido controla qué información llega a cada ejemplo y también su coste. Un radio pequeño omite caminos largos; uno grande puede producir vecindades inmanejables alrededor de nodos de grado alto. Limitar o muestrear vecinos ayuda a ejecutar el experimento, pero cambia la entrada y debe declararse al comparar con un método sin límite.
+
+## Caminos condicionados a la fuente
+
+Los <Concept id="m25.path-based-link-models">modelos basados en caminos</Concept> pueden propagar un estado iniciado en la fuente. NBFNet combina una condición inicial (INDICATOR), una función de mensaje (MESSAGE) y una agregación (AGGREGATE), inspiradas en Bellman-Ford generalizado. Con $L$ iteraciones y un estado fuente específico, el resultado para cada destino puede depender de caminos de hasta esa longitud; los operadores aprendidos no son necesariamente suma y producto ordinarios ni aseguran ser un camino más corto.
+
+El condicionamiento separa las consultas que un embedding de nodo independiente trata igual, pero cuesta ejecutar propagaciones para fuentes o consultas. En grafos con relaciones múltiples, las representaciones de relación entran en los mensajes. Debes retirar la arista objetivo según el protocolo y comparar memoria, tiempo, partición y candidatos, además de la métrica; la arquitectura no corrige una fuga.
+
+Piensa en una propagación inicializada solo en la fuente: tras una iteración, un estado puede alcanzar sus vecinos; tras dos, puede llegar a nodos a dos aristas, y así sucesivamente. Si la función de mensaje y la agregación son aprendibles, el modelo puede ponderar rutas diferentes según sus parámetros. Eso no significa que recupere automáticamente las rutas simples: puede combinar estados procedentes de paseos que repiten nodos. El vínculo con <Ref to="m08.bellman-ford">Bellman-Ford</Ref> es la forma iterativa de combinar información de caminos, no una garantía de distancias mínimas para cualquier parametrización.
+
+
+## Laboratorio: construir y evaluar pares
+
+La siguiente preparación incorpora el <Ref to="m25.message-passing-framework">framework de paso de mensajes</Ref> de la lección anterior. Su copia corresponde al SHA-256 `722eb1df61bde98ee9a7770777bd4ab4646c8094144f4165d9e979f468252587`. Después construimos una partición retrospectiva de una muestra de colaboraciones de `ogbl-collab`: los 34 identificadores proceden de la partición de entrenamiento oficial y los índices locales de la celda corresponden a ese orden. Se escogió el primer nodo de mayor grado, entre los examinados, cuyos primeros 33 vecinos por identificador proporcionaban al menos 45 aristas adicionales; se conservó un árbol BFS y las primeras 45 aristas restantes ordenadas. Las 78 aristas resultantes son una selección deliberadamente sesgada, no una muestra representativa del benchmark.
+
+Un árbol generado por BFS proporciona los mensajes; las 45 aristas restantes se dividen en supervisión, validación y test. Para no convertir en negativos las aristas omitidas de esa selección se excluyen las 147 aristas conocidas dentro de esos 34 nodos en la partición de entrenamiento original. Aun así, una pareja sin registrar puede ser positiva o aparecer en el futuro. Este filtrado retrospectivo usa más información que el grafo de mensajes y no simula una decisión temporal real. Validación se reserva sin selección de hiperparámetros. Las características aleatorias por nodo hacen que este GAE sea transductivo y dependa de la semilla. El archivo oficial `train.pt` usado para extraer los datos tiene SHA-256 `eb1a1deb3a40fa870fcef21c1f19809ab1806c6395061ef4fbc899fc320e16a1`.
+
+La implementación dispersa calcula CN, AA, RA y Katz. El GAE entrena su producto escalar con gradientes manuales del framework. La variante SEAL extrae dos saltos, retira la arista objetivo, calcula DRNL y entrena una capa de mensajes seguida de media por subgrafo y una cabeza lineal; es una versión pedagógica, no una reproducción completa del artículo. Las cifras se calculan al ejecutar la celda y solo se refieren a esta partición. Para Hits@50 se comparan los 15 positivos de test con un umbral global de 100 negativos supuestos; no son las cifras oficiales de OGB.
+
+```python run hidden title="Framework de paso de mensajes"
+"""Paso de mensajes reproducible para Oryon Learn.
+
+edge_index[0] contiene orígenes y edge_index[1] destinos. Cada columna es
+una arista. Las operaciones conservan multiaristas y admiten nodos aislados.
+"""
+import numpy as np
+
+
+def gather(x, index):
+    return np.asarray(x)[np.asarray(index, dtype=np.int64)]
+
+
+def gather_backward(grad, index, n):
+    out = np.zeros((n, grad.shape[1]), dtype=grad.dtype)
+    np.add.at(out, np.asarray(index, dtype=np.int64), grad)
+    return out
+
+
+def scatter_sum(messages, dst, n):
+    out = np.zeros((n, messages.shape[1]), dtype=messages.dtype)
+    np.add.at(out, np.asarray(dst, dtype=np.int64), messages)
+    return out
+
+
+def scatter_mean(messages, dst, n):
+    counts = np.bincount(np.asarray(dst, dtype=np.int64), minlength=n)
+    out = scatter_sum(messages, dst, n)
+    return out / np.maximum(counts[:, None], 1), counts
+
+
+def scatter_max(messages, dst, n):
+    """Máximo por destino y canal; sin mensajes devuelve cero.
+
+    En empates la VJP elegida reparte por igual entre todos los ganadores.
+    """
+    dst = np.asarray(dst, dtype=np.int64)
+    out = np.full((n, messages.shape[1]), -np.inf, dtype=messages.dtype)
+    np.maximum.at(out, dst, messages)
+    counts = np.bincount(dst, minlength=n)
+    out[counts == 0] = 0
+    winners = messages == out[dst]
+    ties = np.zeros_like(out, dtype=np.int64)
+    np.add.at(ties, dst, winners.astype(np.int64))
+    return out, (dst, winners, ties)
+
+
+def scatter_max_backward(grad_out, argmax, num_edges):
+    dst, winners, ties = argmax
+    if len(dst) != num_edges:
+        raise ValueError('num_edges no coincide con el registro de máximos')
+    return grad_out[dst] * winners / np.maximum(ties[dst], 1)
+
+
+def aggregate(messages, dst, n, mode='sum'):
+    if mode == 'sum':
+        return scatter_sum(messages, dst, n), (mode, np.asarray(dst, dtype=np.int64), None)
+    if mode == 'mean':
+        out, counts = scatter_mean(messages, dst, n)
+        return out, (mode, np.asarray(dst, dtype=np.int64), counts)
+    if mode == 'max':
+        out, cache = scatter_max(messages, dst, n)
+        return out, (mode, np.asarray(dst, dtype=np.int64), cache)
+    raise ValueError('agregador desconocido')
+
+
+def aggregate_backward(grad, cache):
+    mode, dst, aux = cache
+    if mode == 'sum':
+        return grad[dst]
+    if mode == 'mean':
+        return grad[dst] / np.maximum(aux[dst, None], 1)
+    return scatter_max_backward(grad, aux, len(dst))
+
+
+def collate(graphs):
+    """Concatena pares (x, edge_index), desplazando índices por grafo."""
+    xs, es, batches = [], [], []
+    offset = 0
+    for graph_id, (x, edge_index) in enumerate(graphs):
+        x = np.asarray(x)
+        e = np.asarray(edge_index, dtype=np.int64)
+        if e.ndim != 2 or e.shape[0] != 2:
+            raise ValueError('edge_index debe tener forma (2, E)')
+        if e.size and (e.min() < 0 or e.max() >= len(x)):
+            raise ValueError('índice fuera del grafo local')
+        xs.append(x); es.append(e + offset)
+        batches.append(np.full(len(x), graph_id, dtype=np.int64))
+        offset += len(x)
+    if not xs:
+        raise ValueError('el lote no puede estar vacío')
+    return np.concatenate(xs), np.concatenate(es, axis=1), np.concatenate(batches)
+
+
+def readout(x, batch, num_graphs, mode='sum'):
+    return aggregate(np.asarray(x), np.asarray(batch), num_graphs, mode)[0]
+
+
+class MPLayer:
+    """Mensaje MLP y actualización residual; d de entrada y salida coinciden.
+
+    forward puede devolver una caché explícita para diferenciar varias ramas
+    (por ejemplo, entradas original y corrupta en DGI) antes de un paso SGD.
+    """
+    def __init__(self, d, hidden, edge_dim=0, aggregation='sum', seed=0):
+        if aggregation not in ('sum', 'mean', 'max'):
+            raise ValueError('agregador desconocido')
+        self.d, self.hidden, self.edge_dim, self.aggregation = d, hidden, edge_dim, aggregation
+        r = np.random.default_rng(seed)
+        self.params = {
+            'W1': r.normal(0, 1/np.sqrt(2*d+edge_dim), (2*d+edge_dim, hidden)),
+            'b1': np.zeros(hidden),
+            'W2': r.normal(0, 1/np.sqrt(hidden), (hidden, hidden)),
+            'b2': np.zeros(hidden),
+            'Wu': r.normal(0, 1/np.sqrt(hidden), (hidden, d)),
+            'bu': np.zeros(d),
+        }
+        self.cache = None
+
+    def forward(self, x, edge_index, edge_attr=None, return_cache=False):
+        x = np.asarray(x, dtype=float)
+        e = np.asarray(edge_index, dtype=np.int64)
+        if x.ndim != 2 or x.shape[1] != self.d or e.ndim != 2 or e.shape[0] != 2:
+            raise ValueError('formas incompatibles de x o edge_index')
+        src, dst = e
+        if e.size and (e.min() < 0 or e.max() >= len(x)):
+            raise ValueError('índice de nodo fuera de rango')
+        if edge_attr is None:
+            edge_attr = np.zeros((e.shape[1], self.edge_dim), dtype=x.dtype)
+        edge_attr = np.asarray(edge_attr, dtype=float)
+        if edge_attr.shape != (e.shape[1], self.edge_dim):
+            raise ValueError('forma incompatible de edge_attr')
+        z = np.concatenate([gather(x, src), gather(x, dst), edge_attr], axis=1)
+        p = self.params
+        pre = z @ p['W1'] + p['b1']
+        hidden = np.maximum(pre, 0)
+        messages = hidden @ p['W2'] + p['b2']
+        agg, agg_cache = aggregate(messages, dst, len(x), self.aggregation)
+        out = x + agg @ p['Wu'] + p['bu']
+        cache = (x, src, dst, z, pre, hidden, agg, agg_cache)
+        self.cache = cache
+        return (out, cache) if return_cache else out
+
+    def backward(self, grad_out, cache=None):
+        if cache is None:
+            cache = self.cache
+        if cache is None:
+            raise ValueError('llama a forward antes de backward')
+        x, src, dst, z, pre, hidden, agg, agg_cache = cache
+        g = np.asarray(grad_out, dtype=float)
+        if g.shape != x.shape:
+            raise ValueError('gradiente de salida de forma incompatible')
+        p = self.params
+        grads = {'Wu': agg.T @ g, 'bu': g.sum(axis=0)}
+        gmsg = aggregate_backward(g @ p['Wu'].T, agg_cache)
+        grads['W2'] = hidden.T @ gmsg; grads['b2'] = gmsg.sum(axis=0)
+        gpre = (gmsg @ p['W2'].T) * (pre > 0)
+        grads['W1'] = z.T @ gpre; grads['b1'] = gpre.sum(axis=0)
+        gz = gpre @ p['W1'].T
+        grads['x'] = g + gather_backward(gz[:, :self.d], src, len(x)) + gather_backward(gz[:, self.d:2*self.d], dst, len(x))
+        grads['edge_attr'] = gz[:, 2*self.d:]
+        return grads
+
+    def step(self, grads, lr):
+        for name in self.params:
+            self.params[name] -= lr * grads[name]
+
+
+def torch_layer_from_numpy(layer):
+    """Crea el equivalente PyTorch solo cuando el runtime local lo tiene."""
+    import torch
+    from torch import nn
+
+    class TorchMPLayer(nn.Module):
+        def __init__(self, source):
+            super().__init__()
+            self.d, self.edge_dim, self.aggregation = source.d, source.edge_dim, source.aggregation
+            for name, value in source.params.items():
+                self.register_parameter(name, nn.Parameter(torch.as_tensor(value.copy(), dtype=torch.float64)))
+
+        def forward(self, x, edge_index, edge_attr=None):
+            src, dst = edge_index
+            if edge_attr is None:
+                edge_attr = x.new_zeros((src.numel(), self.edge_dim))
+            z = torch.cat((x[src], x[dst], edge_attr), dim=1)
+            msg = torch.relu(z @ self.W1 + self.b1) @ self.W2 + self.b2
+            n = x.shape[0]
+            if self.aggregation == 'max':
+                index = dst[:, None].expand_as(msg)
+                initial = x.new_full((n, msg.shape[1]), -torch.inf)
+                agg = initial.scatter_reduce(0, index, msg, reduce='amax', include_self=False)
+                counts = torch.bincount(dst, minlength=n)
+                agg = torch.where(counts[:, None] > 0, agg, torch.zeros_like(agg))
+            else:
+                agg = x.new_zeros((n, msg.shape[1])).index_add(0, dst, msg)
+                if self.aggregation == 'mean':
+                    counts = torch.bincount(dst, minlength=n).clamp_min(1)
+                    agg = agg / counts[:, None]
+            return x + agg @ self.Wu + self.bu
+
+    return TorchMPLayer(layer)
+```
+
+```python run title="Heurísticas, GAE y subgrafos etiquetados"
+import numpy as np
+import networkx as nx
+from scipy.sparse import csr_matrix, eye
+from scipy.sparse.linalg import spsolve
+
+rng = np.random.default_rng(5)
+ogb_nodes = [132972,63,910,3236,4201,5055,5234,5528,5767,6821,6834,7069,8061,8950,9531,9631,10859,11184,11675,11834,11866,12696,13110,13749,15265,17514,17744,18050,18365,18462,19306,21418,21631,21822]
+selected_edges = [
+    [0,1], [0,2], [0,3], [0,4], [0,5], [0,6], [0,7], [0,8], [0,9], [0,10], 
+    [0,11], [0,12], [0,13], [0,14], [0,15], [0,16], [0,17], [0,18], [0,19], [0,20], 
+    [0,21], [0,22], [0,23], [0,24], [0,25], [0,26], [0,27], [0,28], [0,29], [0,30], 
+    [0,31], [0,32], [0,33], [3,5], [3,8], [3,9], [3,10], [3,15], [3,16], [3,17], 
+    [3,18], [3,20], [3,25], [3,26], [3,27], [3,31], [4,6], [4,10], [4,27], [5,8], 
+    [5,9], [5,10], [5,11], [5,14], [5,15], [5,16], [5,17], [5,18], [5,20], [5,21], 
+    [5,25], [5,26], [5,27], [5,29], [5,31], [5,33], [6,12], [6,22], [6,24], [7,9], 
+    [8,9], [8,15], [8,16], [8,17], [8,20], [8,26], [8,27], [9,10] 
+]
+observed_edges = [
+    [0,1], [0,2], [0,3], [0,4], [0,5], [0,6], [0,7], [0,8], [0,9], [0,10], 
+    [0,11], [0,12], [0,13], [0,14], [0,15], [0,16], [0,17], [0,18], [0,19], [0,20], 
+    [0,21], [0,22], [0,23], [0,24], [0,25], [0,26], [0,27], [0,28], [0,29], [0,30], 
+    [0,31], [0,32], [0,33], [3,5], [3,8], [3,9], [3,10], [3,15], [3,16], [3,17], 
+    [3,18], [3,20], [3,25], [3,26], [3,27], [3,31], [4,6], [4,10], [4,27], [5,8], 
+    [5,9], [5,10], [5,11], [5,14], [5,15], [5,16], [5,17], [5,18], [5,20], [5,21], 
+    [5,25], [5,26], [5,27], [5,29], [5,31], [5,33], [6,12], [6,22], [6,24], [7,9], 
+    [8,9], [8,15], [8,16], [8,17], [8,20], [8,26], [8,27], [9,10], [9,12], [9,15], 
+    [9,16], [9,17], [9,18], [9,20], [9,24], [9,25], [9,26], [9,27], [9,31], [10,15], 
+    [10,16], [10,17], [10,18], [10,20], [10,25], [10,27], [10,31], [11,14], [11,15], [11,21], 
+    [11,29], [11,33], [12,22], [14,15], [14,21], [14,29], [14,33], [15,16], [15,17], [15,18], 
+    [15,20], [15,21], [15,25], [15,26], [15,27], [15,29], [15,31], [15,33], [16,17], [16,18], 
+    [16,20], [16,25], [16,26], [16,27], [16,31], [17,18], [17,20], [17,25], [17,26], [17,27], 
+    [17,31], [18,20], [18,25], [18,27], [18,31], [20,25], [20,26], [20,27], [20,31], [21,29], 
+    [21,33], [25,27], [25,31], [26,27], [27,31], [28,32], [29,33] 
+]
+graph = nx.Graph(); graph.add_nodes_from(range(len(ogb_nodes))); graph.add_edges_from(selected_edges)
+observed = {tuple(sorted(e)) for e in observed_edges}
+message = nx.Graph(nx.bfs_edges(graph, 0))
+known = {tuple(sorted(e)) for e in graph.edges}
+others = sorted(known - {tuple(sorted(e)) for e in message.edges})
+rng.shuffle(others)
+train_pos, valid_pos, test_pos = others[:20], others[20:30], others[30:]
+nonedges = sorted(tuple(sorted(e)) for e in nx.non_edges(graph) if tuple(sorted(e)) not in observed)
+rng.shuffle(nonedges)
+train_neg, valid_neg, test_neg = nonedges[:20], nonedges[20:30], nonedges[30:130]
+assert not (set(train_neg + valid_neg + test_neg) & observed)
+assert len(set(train_pos + valid_pos + test_pos)) == len(others)
+assert not (set(train_pos + valid_pos + test_pos) & {tuple(sorted(e)) for e in message.edges})
+
+n = len(graph)
+A = csr_matrix(nx.to_scipy_sparse_array(message, nodelist=range(n), dtype=float, format='csr'))
+degree = np.asarray(A.sum(axis=1)).ravel()
+invlog = np.zeros(n); invlog[degree > 1] = 1 / np.log(degree[degree > 1])
+invdeg = np.divide(1., degree, out=np.zeros(n), where=degree > 0)
+def heuristics(u, v, beta=.05):
+    common = A[u, :].multiply(A[v, :])
+    cn = float(common.sum())
+    aa = float((common @ invlog).item())
+    ra = float((common @ invdeg).item())
+    rhs = np.zeros(n); rhs[v] = 1
+    katz = float(spsolve(eye(n, format='csr') - beta * A, rhs)[u] - (u == v))
+    return cn, aa, ra, katz
+assert .05 * max(abs(np.linalg.eigvalsh(A.toarray()))) < 1
+
+edges = np.array([(u, v) for a, b in message.edges for u, v in ((a, b), (b, a))], dtype=int).T
+features = np.column_stack([np.ones(n), degree / max(degree), [nx.clustering(message, i) for i in range(n)], rng.normal(0, .1, n)])
+train = np.asarray(train_pos + train_neg)
+labels = np.r_[np.ones(len(train_pos)), np.zeros(len(train_neg))]
+test = np.asarray(test_pos + test_neg)
+test_y = np.r_[np.ones(len(test_pos)), np.zeros(len(test_neg))]
+def sigmoid(x): return 1 / (1 + np.exp(-np.clip(x, -30, 30)))
+
+gae = MPLayer(4, 8, aggregation='mean', seed=2)
+for epoch in range(200):
+    z, cache = gae.forward(features, edges, return_cache=True)
+    u, v = train.T
+    logits = (z[u] * z[v]).sum(axis=1)
+    delta = (sigmoid(logits) - labels) / len(labels)
+    grad = np.zeros_like(z)
+    np.add.at(grad, u, delta[:, None] * z[v]); np.add.at(grad, v, delta[:, None] * z[u])
+    gae.step(gae.backward(grad, cache), .03)
+z = gae.forward(features, edges)
+gae_scores = (z[test[:, 0]] * z[test[:, 1]]).sum(axis=1)
+
+def subgraph(u, v):
+    nodes = sorted(set(nx.single_source_shortest_path_length(message, u, cutoff=2)) | set(nx.single_source_shortest_path_length(message, v, cutoff=2)))
+    sub = message.subgraph(nodes).copy()
+    if sub.has_edge(u, v): sub.remove_edge(u, v)
+    a, b = sub.copy(), sub.copy(); a.remove_node(v); b.remove_node(u)
+    du = nx.single_source_shortest_path_length(a, u)
+    dv = nx.single_source_shortest_path_length(b, v)
+    x = []
+    for w in nodes:
+        if w in (u, v): label = 1
+        elif w not in du or w not in dv: label = 0
+        else:
+            d = du[w] + dv[w]
+            label = 1 + min(du[w], dv[w]) + (d // 2) * (d // 2 + d % 2 - 1)
+        x.append([float(w in (u, v)), np.log1p(label), sub.degree[w] / n, 1.])
+    index = {w: i for i, w in enumerate(nodes)}
+    e = np.array([(index[a], index[b]) for p, q in sub.edges for a, b in ((p, q), (q, p))], dtype=int).reshape(-1, 2).T
+    return np.asarray(x), e
+
+def batch(pairs): return collate([subgraph(*pair) for pair in pairs])
+sx, se, batch_ids = batch(train)
+seal = MPLayer(4, 8, aggregation='mean', seed=3)
+w = rng.normal(0, .1, 4); b = 0.
+for epoch in range(200):
+    h, cache = seal.forward(sx, se, return_cache=True)
+    pooled = readout(h, batch_ids, len(train), mode='mean')
+    delta = (sigmoid(pooled @ w + b) - labels) / len(labels)
+    counts = np.bincount(batch_ids)
+    gh = delta[batch_ids, None] * w[None, :] / counts[batch_ids, None]
+    grads = seal.backward(gh, cache)
+    gw = pooled.T @ delta; gb = delta.sum()
+    seal.step(grads, .03); w -= .03 * gw; b -= .03 * gb
+tx, te, tb = batch(test)
+seal_scores = readout(seal.forward(tx, te), tb, len(test), mode='mean') @ w + b
+cn_scores = np.array([heuristics(u, v)[0] for u, v in test])
+for name, scores in [('CN', cn_scores), ('GAE', gae_scores), ('SEAL reducido', seal_scores)]:
+    pos, neg = scores[test_y == 1], scores[test_y == 0]
+    auc = np.mean((pos[:, None] > neg) + .5 * (pos[:, None] == neg))
+    threshold = np.partition(neg, -50)[-50]
+    hits50 = np.mean(pos > threshold)  # convención global y estricta de OGB
+    print(name, 'AUC', round(float(auc), 4), 'Hits@50', round(float(hits50), 4))
+print('Partición:', len(message.edges), len(train_pos), len(valid_pos), len(test_pos))
+```
+
+
+
+
+
+El siguiente programa local reproduce la selección fija de identificadores y aristas del laboratorio anterior a partir de `train.pt`, después de descargar ogbl-collab con la celda que sigue. La salida incluye todas las aristas conocidas entre esos nodos para comprobar el filtro de negativos.
+
+```python run runtime=local norun-test title="Extraer la muestra pequeña de colaboraciones"
+import hashlib, json, os
+from pathlib import Path
+import numpy as np
+import networkx as nx
+import torch
+
+path = Path(os.environ.get('OGB_ROOT', 'dataset')) / 'ogbl_collab' / 'split' / 'time' / 'train.pt'
+assert hashlib.sha256(path.read_bytes()).hexdigest() == 'eb1a1deb3a40fa870fcef21c1f19809ab1806c6395061ef4fbc899fc320e16a1'
+data = torch.load(path, weights_only=False)
+g = nx.Graph()
+g.add_edges_from(np.asarray(data['edge'], dtype=np.int64).tolist())
+for center, degree in sorted(g.degree, key=lambda x: (-x[1], x[0]))[:100]:
+    nodes = [center] + sorted(g.neighbors(center))[:33]
+    # Conserva el orden centro + vecinos, independientemente del orden interno de NetworkX.
+    sub = nx.relabel_nodes(g.subgraph(nodes), {old: i for i, old in enumerate(nodes)}, copy=True)
+    tree = nx.Graph(nx.bfs_edges(sub, 0))
+    rest = sorted({tuple(sorted(e)) for e in sub.edges} - {tuple(sorted(e)) for e in tree.edges})
+    if len(rest) >= 45:
+        selected = sorted({tuple(sorted(e)) for e in tree.edges}) + rest[:45]
+        print(json.dumps({'center': center, 'degree': degree, 'node_ids': nodes, 'edges': selected, 'known_edges': sorted(tuple(sorted(e)) for e in sub.edges)}, separators=(',',':')))
+        break
+else:
+    raise RuntimeError('No se encontró muestra con suficientes aristas')
+```
+
+
+### Una muestra temporal de ogbl-collab
+
+[ogbl-collab](https://ogb.stanford.edu/docs/linkprop/) registra colaboraciones entre autores y proporciona una partición temporal y un evaluador con negativos globales. La celda siguiente descarga los datos oficiales si faltan y ejecuta una **prueba acotada**, no el benchmark completo: usa 128 aristas positivas de supervisión, 64 positivas de test y los primeros 128 negativos oficiales de test. Las aristas de supervisión se quitan del grafo de mensajes junto con todas sus repeticiones. Las aristas positivas de test pueden representar nuevas colaboraciones de pares ya observados anteriormente; la celda cuenta cuántas ya aparecían en el grafo de mensajes. En la ejecución de esta muestra fueron 26 de 64. Eso es distinto de la tarea de descubrir un par nunca observado.
+
+El conjunto alternativo reúne hasta dos negativos de dos saltos por fuente. Para filtrar negativos se consulta también la lista de aristas de validación y test: este control retrospectivo evita etiquetar como negativo un positivo conocido, pero usa conocimiento futuro. Es una comparación de candidatos, no una evaluación de despliegue temporal puro. Se dejan intactas las particiones oficiales; validación no se usa para elegir parámetros. Cada Hits@50 usa el umbral global del evaluador de OGB con la lista indicada, por lo que las cifras obtenidas con esta muestra no son comparables con la tabla oficial completa.
+
+CN corre en CPU. Los modelos GAE y VGAE prueban producto escalar y Hadamard con MLP, cinco épocas y una KL promediada por nodo con coeficiente 0.01. Las versiones reducidas de SEAL y NBF usan subgrafos de un salto con hasta doce vecinos por extremo y quince épocas. La truncación, el tratamiento binario de aristas y la falta de atributos temporales de arista son decisiones de esta prueba, no la implementación original de esos métodos. Las características de nodo suministradas por OGB se usan tal cual; antes de un despliegue histórico habría que comprobar cuándo estaban disponibles. Los tiempos incluyen entrenamiento e inferencia, además de extracción para los modelos de pares, pero no la descarga ni la construcción de la adyacencia; la transferencia inicial del grafo GAE a GPU también queda fuera. El pico es memoria asignada por PyTorch en este proceso, no memoria total de la GPU. Cada método de pares construye su propia caché, de modo que no hereda la extracción del anterior.
+
+Por compatibilidad con PyTorch reciente, los tres archivos de partición se cargan con `weights_only=False` únicamente después de verificar sus hashes SHA-256 de los archivos oficiales. Si una versión futura cambia esos archivos, el programa se detiene y exige volver a verificar origen y contenido. El experimento requiere `ogb`, `torch`, `torch-geometric`, `scipy` y `scikit-learn`; si no hay CUDA usa CPU e informa cero MiB de memoria CUDA.
+
+Si ejecutas el programa como archivo independiente con la variable de entorno `COLLAB_FULL=1`, se evalúan todos los positivos y negativos oficiales de test mediante lotes acotados. Esta opción puede tardar mucho, sobre todo al extraer subgrafos por par; conserva las 128 supervisiones y los demás límites del ejemplo. No se ha ejecutado aquí el test completo, de modo que el resultado completo debe medirse en tu máquina y no se deduce de la muestra.
+
+```python run runtime=local norun-test title="Prueba acotada en ogbl-collab"
+"""Comparación acotada, no puntuación oficial completa de ogbl-collab."""
+import hashlib, os, time
+from pathlib import Path
+import numpy as np
+import torch
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import shortest_path
+from sklearn.metrics import roc_auc_score
+from torch import nn
+import torch.nn.functional as F
+from torch_geometric.data import Data, Batch
+from torch_geometric.data.data import DataEdgeAttr, DataTensorAttr
+from torch_geometric.data.storage import GlobalStorage
+from torch_geometric.nn import GCNConv, global_mean_pool
+from ogb.linkproppred import PygLinkPropPredDataset, Evaluator
+
+torch.set_num_threads(2)
+torch.manual_seed(13)
+rng = np.random.default_rng(13)
+root = Path(os.environ.get('OGB_ROOT', 'dataset'))  # descarga desde OGB si no existe
+with torch.serialization.safe_globals([Data, DataEdgeAttr, DataTensorAttr, GlobalStorage]):
+    dataset = PygLinkPropPredDataset(name='ogbl-collab', root=str(root))
+    data = dataset[0]
+splitdir = root / 'ogbl_collab' / 'split' / 'time'
+# El pickle solo se abre después de comprobar el hash de cada archivo oficial.
+hashes = {'train':'eb1a1deb3a40fa870fcef21c1f19809ab1806c6395061ef4fbc899fc320e16a1',
+          'valid':'aaf6fdbd3a3783c4a0e2b337de8f0cff8e42351a9216fecff2a6b8b056cc01ac',
+          'test':'75315d4e3f3d73fe5cc1079758adecf1a87d17bd4dc4466701b5cbdfcbcac006'}
+split = {}
+for name, expected in hashes.items():
+    path = splitdir / f'{name}.pt'
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == expected, f'hash inesperado: {path}'
+    split[name] = torch.load(path, map_location='cpu', weights_only=False)
+    split[name] = {k: torch.as_tensor(v) for k, v in split[name].items()}
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+n = data.num_nodes
+known_pairs = np.concatenate([split[p]['edge'].numpy() for p in ('train', 'valid', 'test')])
+def key(u, v): return min(int(u), int(v)) * n + max(int(u), int(v))
+known = {key(u, v) for u, v in known_pairs}
+train_edges = split['train']['edge'].numpy()
+chosen = rng.choice(len(train_edges), size=128, replace=False)
+supervision = train_edges[chosen]
+all_keys = np.minimum(train_edges[:,0], train_edges[:,1]) * n + np.maximum(train_edges[:,0], train_edges[:,1])
+supervision_keys = np.minimum(supervision[:,0], supervision[:,1]) * n + np.maximum(supervision[:,0], supervision[:,1])
+mask = ~np.isin(all_keys, supervision_keys)  # retira todas las repeticiones del par
+msg = train_edges[mask]
+A = coo_matrix((np.ones(len(msg)*2), (np.r_[msg[:,0],msg[:,1]], np.r_[msg[:,1],msg[:,0]])), shape=(n,n)).tocsr()
+A.data[:] = 1.; A.eliminate_zeros()
+full = os.environ.get('COLLAB_FULL') == '1'
+positive = split['test']['edge'].numpy() if full else split['test']['edge'].numpy()[:64]
+official_negative = split['test']['edge_neg'].numpy() if full else split['test']['edge_neg'].numpy()[:128]
+print('Test positivo ya observado en mensajes:', sum(bool(A[int(u),int(v)]) for u,v in positive), 'de', len(positive), flush=True)
+reserved = {key(u,v) for u,v in official_negative}
+negative = []
+while len(negative) < len(supervision):
+    u, v = rng.integers(n, size=2)
+    k = key(u,v)
+    if u != v and k not in known and k not in reserved:
+        negative.append((u,v)); reserved.add(k)
+train_pairs = np.concatenate([supervision, np.array(negative)])
+train_y = torch.tensor([1.] * len(supervision) + [0.] * len(negative), device=device)
+
+# Dos saltos desde fuentes de test; filtra con todas las aristas conocidas.
+hard = []
+for u, _ in positive:
+    before = len(hard)
+    nbr = A.indices[A.indptr[u]:A.indptr[u+1]].copy(); rng.shuffle(nbr)
+    for mid in nbr:
+        second = A.indices[A.indptr[mid]:A.indptr[mid+1]].copy(); rng.shuffle(second)
+        for v in second:
+            if u != v and key(u,v) not in known and key(u,v) not in reserved:
+                hard.append((u,v)); reserved.add(key(u,v))
+                if len(hard) - before == 2: break
+        if len(hard) - before == 2: break
+if len(hard) < 50: raise RuntimeError('No hay suficientes negativos difíciles para Hits@50')
+hard = np.array(hard)
+evaluator = Evaluator(name='ogbl-collab')
+def metrics(pos, neg):
+    p, q = np.asarray(pos), np.asarray(neg)
+    auc = roc_auc_score(np.r_[np.ones(len(p)),np.zeros(len(q))], np.r_[p,q])
+    hits = evaluator.eval({'y_pred_pos':torch.tensor(p), 'y_pred_neg':torch.tensor(q)})['hits@50']
+    return {'auc':round(float(auc), 4), 'hits@50':round(float(hits), 4)}
+def report(name, predict, start):
+    pos = predict(positive); off = predict(official_negative); diff = predict(hard)
+    if device.type == 'cuda': torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() / 2**20 if device.type == 'cuda' else 0
+    print(name, 'oficial parcial', metrics(pos, off), 'difícil', metrics(pos, diff),
+          'segundos', round(time.perf_counter()-start, 2), 'pico CUDA MiB', round(peak, 1), flush=True)
+def tic():
+    if device.type == 'cuda': torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats()
+    return time.perf_counter()
+
+start = tic()
+def cn(pairs): return np.array([A[u].multiply(A[v]).sum() for u,v in pairs]).ravel()
+report('CN CPU', cn, start)
+
+edge_index = torch.tensor(np.vstack([np.r_[msg[:,0],msg[:,1]], np.r_[msg[:,1],msg[:,0]]]), dtype=torch.long, device=device)
+x = data.x.to(device)
+class GAE(nn.Module):
+    def __init__(self, variational=False, hadamard=False):
+        super().__init__(); self.g1 = GCNConv(x.shape[1], 16); self.g2 = GCNConv(16, 16)
+        self.variational = variational
+        self.logstd = GCNConv(16, 16) if variational else None
+        self.decoder = nn.Sequential(nn.Linear(16,16), nn.ReLU(), nn.Linear(16,1)) if hadamard else None
+    def embed(self):
+        h=F.relu(self.g1(x, edge_index)); mu=self.g2(h, edge_index)
+        if self.logstd is None: return mu, mu.new_zeros(())
+        logstd=self.logstd(h, edge_index).clamp(-5, 3)
+        kl=.5 * (mu.square()+torch.exp(2*logstd)-1-2*logstd).sum(dim=1).mean()
+        return (mu + torch.randn_like(mu)*logstd.exp() if self.training else mu), kl
+    def score(self, z, pairs):
+        pairs = torch.as_tensor(pairs, dtype=torch.long, device=device)
+        product = z[pairs[:,0]] * z[pairs[:,1]]
+        return self.decoder(product).view(-1) if self.decoder is not None else product.sum(-1)
+for name, variational, hadamard in [('GAE producto',False,False), ('GAE Hadamard-MLP',False,True), ('VGAE producto',True,False), ('VGAE Hadamard-MLP',True,True)]:
+    start = tic(); model = GAE(variational,hadamard).to(device); optimizer = torch.optim.Adam(model.parameters(), lr=.01)
+    for _ in range(5):
+        optimizer.zero_grad(); z, kl = model.embed()
+        loss = F.binary_cross_entropy_with_logits(model.score(z, train_pairs), train_y) + .01 * kl
+        loss.backward(); optimizer.step()
+    model.eval()
+    with torch.no_grad(): z, _ = model.embed()
+    def gae_predict(pairs):
+        with torch.no_grad(): return model.score(z, pairs).cpu().numpy()
+    report(name, gae_predict, start)
+    del model, z, optimizer
+del x, edge_index
+if device.type == 'cuda': torch.cuda.empty_cache()
+
+def local_graph(u, v):
+    # Se limita cada vecindad a 12 nodos por coste; no es SEAL/NBFNet completo.
+    nodes = {int(u),int(v)}
+    for endpoint, opposite in ((u,v),(v,u)):
+        neighbors = A.indices[A.indptr[endpoint]:A.indptr[endpoint+1]]
+        nodes.update(int(w) for w in neighbors[neighbors != opposite][:12])
+    nodes = sorted(nodes); idx = {node:i for i,node in enumerate(nodes)}
+    sub = A[nodes][:,nodes].toarray(); i, j = idx[int(u)], idx[int(v)]
+    sub[i,j] = sub[j,i] = 0
+    # DRNL excluye el otro extremo de cada cálculo de distancias.
+    left, right = sub.copy(), sub.copy(); left[j,:]=left[:,j]=0; right[i,:]=right[:,i]=0
+    du = shortest_path(left, directed=False, indices=i, unweighted=True)
+    dv = shortest_path(right, directed=False, indices=j, unweighted=True)
+    label = np.zeros(len(nodes))
+    for k in range(len(nodes)):
+        if k in (i,j): label[k] = 1
+        elif np.isfinite(du[k]) and np.isfinite(dv[k]):
+            a, b = int(du[k]), int(dv[k]); d=a+b
+            label[k] = 1 + min(a,b) + (d//2)*(d//2+d%2-1)
+    row, col = np.nonzero(sub)
+    features = np.column_stack([np.log1p(label), np.arange(len(nodes)) == i, np.arange(len(nodes)) == j, np.ones(len(nodes))])
+    return Data(x=torch.tensor(features, dtype=torch.float), edge_index=torch.tensor(np.vstack([row,col]), dtype=torch.long), target=torch.tensor([j]))
+cache = {}
+def batches(pairs):
+    graphs=[]
+    for u,v in pairs:
+        pair=(int(u),int(v))
+        if pair not in cache: cache[pair] = local_graph(*pair)
+        graphs.append(cache[pair])
+    return Batch.from_data_list(graphs).to(device)
+
+class PairModel(nn.Module):
+    def __init__(self, mode):
+        super().__init__(); self.mode=mode
+        self.conv1=GCNConv(4, 16); self.conv2=GCNConv(16, 16); self.head=nn.Linear(16,1)
+    def forward(self, batch):
+        if self.mode == 'SEAL reducido':
+            h = F.relu(self.conv1(batch.x, batch.edge_index)); h = F.relu(self.conv2(h,batch.edge_index))
+            return self.head(global_mean_pool(h,batch.batch)).view(-1)
+        # Tres pasos condicionados a la fuente y lectura en el destino local.
+        initial = torch.zeros_like(batch.x); initial[:,1] = batch.x[:,1]
+        h = F.relu(self.conv1(initial,batch.edge_index))
+        h = F.relu(self.conv2(h,batch.edge_index)); h = F.relu(self.conv2(h,batch.edge_index))
+        return self.head(h[batch.ptr[:-1] + batch.target]).view(-1)
+
+for name in ('SEAL reducido', 'NBF reducido'):
+    cache.clear()  # cada método paga su propia extracción de subgrafos
+    start=tic(); model=PairModel(name).to(device); optimizer=torch.optim.Adam(model.parameters(),lr=.01)
+    batch=batches(train_pairs)
+    for _ in range(15):
+        optimizer.zero_grad(); loss=F.binary_cross_entropy_with_logits(model(batch),train_y); loss.backward(); optimizer.step()
+    model.eval()
+    def predict(pairs):
+        values = []
+        with torch.no_grad():
+            for begin in range(0, len(pairs), 128):
+                values.append(model(batches(pairs[begin:begin+128])).cpu().numpy())
+                cache.clear()  # memoria acotada también al recorrer todo el test
+        return np.concatenate(values)
+    report(name,predict,start)
+    del model,optimizer,batch
+    if device.type == 'cuda': torch.cuda.empty_cache()
+print('Alcance: 128 supervisiones positivas,',len(positive),'positivas de test,',len(official_negative),'negativos oficiales,',len(hard),'difíciles; 5 o 15 épocas. Validación no utilizada.')
+```
+
+
+### Reproducir la comparación de candidatos
+
+La figura anterior se obtuvo con el siguiente programa local usando `numpy`, `networkx`, `scikit-learn` y `torch`. Descarga `mini_mp.py` desde la lección de [paso de mensajes desde cero](/m25-grafos/09-message-passing-desde-cero/) y colócalo junto al programa. El encoder GAE y la GNN del clasificador de subgrafos usan su adaptador PyTorch. NBF reducido propaga una marca fuente durante tres pasos; omite las relaciones múltiples y los operadores generalizados del método original. Todos los métodos usan las mismas consultas y los mismos dos conjuntos de negativos.
+
+```python run runtime=local norun-test title="Comparación reproducible en Karate"
+import json
+import networkx as nx
+import numpy as np
+import torch
+from torch import nn
+import torch.nn.functional as F
+from sklearn.metrics import roc_auc_score
+from mini_mp import MPLayer, torch_layer_from_numpy
+
+torch.set_num_threads(2)
+torch.manual_seed(7)
+rng = np.random.default_rng(5)
+graph = nx.karate_club_graph()
+message = nx.Graph(nx.bfs_edges(graph, 0))
+all_edges = {tuple(sorted(e)) for e in graph.edges}
+remaining = sorted(all_edges - {tuple(sorted(e)) for e in message.edges})
+rng.shuffle(remaining)
+train_pos, valid_pos, test_pos = remaining[:20], remaining[20:30], remaining[30:]
+queries = []
+for u, v in test_pos:
+    distances = nx.single_source_shortest_path_length(message, u)
+    pool = [w for w in graph if w != u and tuple(sorted((u, w))) not in all_edges]
+    hard = sorted(w for w in pool if distances[w] == 2)
+    if len(hard) < 4: continue
+    random_neg = rng.choice(sorted(pool), size=4, replace=False).tolist()
+    hard_neg = rng.choice(hard, size=4, replace=False).tolist()
+    queries.append({'pos': [u, v], 'random': [[u, w] for w in random_neg], 'hard': [[u, w] for w in hard_neg]})
+reserved = {tuple(sorted(e)) for q in queries for group in ['random', 'hard'] for e in q[group]}
+nonedges = sorted(tuple(sorted(e)) for e in nx.non_edges(graph) if tuple(sorted(e)) not in reserved)
+train_neg = [nonedges[j] for j in rng.choice(len(nonedges), size=len(train_pos), replace=False)]
+train_pairs = [list(e) for e in train_pos] + [list(e) for e in train_neg]
+targets = torch.tensor([1.] * len(train_pos) + [0.] * len(train_neg))
+directed = [(u, v) for u, v in message.edges for u, v in [(u, v), (v, u)]]
+edge_index = torch.tensor(directed, dtype=torch.long).T
+n = graph.number_of_nodes()
+A = torch.zeros(n, n)
+for u, v in message.edges: A[u, v] = A[v, u] = 1
+
+class GAE(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Parameter(torch.randn(n, 8) * .1)
+        self.encoder = torch_layer_from_numpy(MPLayer(8, 12, aggregation='mean', seed=2)).float()
+    def forward(self, pairs):
+        z = self.encoder(self.emb, edge_index)
+        p = torch.as_tensor(pairs, dtype=torch.long)
+        return (z[p[:, 0]] * z[p[:, 1]]).sum(-1)
+
+def subgraph_pair(u, v):
+    nodes = set(nx.single_source_shortest_path_length(message, u, cutoff=2)) | set(nx.single_source_shortest_path_length(message, v, cutoff=2))
+    nodes = sorted(nodes)
+    sub = message.subgraph(nodes).copy()
+    if sub.has_edge(u, v): sub.remove_edge(u, v)
+    without_v, without_u = sub.copy(), sub.copy()
+    without_v.remove_node(v); without_u.remove_node(u)
+    du = nx.single_source_shortest_path_length(without_v, u)
+    dv = nx.single_source_shortest_path_length(without_u, v)
+    features = []
+    for node in nodes:
+        if node in (u, v): label = 1
+        elif node not in du or node not in dv: label = 0
+        else:
+            a, b = du[node], dv[node]
+            total = a + b
+            label = 1 + min(a, b) + (total // 2) * (total // 2 + total % 2 - 1)
+        features.append([float(node in (u, v)), np.log1p(label), sub.degree[node] / n, 1.])
+    idx = {node: i for i, node in enumerate(nodes)}
+    edges = [(idx[a], idx[b]) for a, b in sub.edges for a, b in [(a, b), (b, a)]]
+    return np.array(features), np.asarray(edges, dtype=np.int64).reshape(-1, 2).T
+
+cache = {}
+def seal_batch(pairs):
+    xs, edges, group = [], [], []
+    offset = 0
+    for i, pair in enumerate(pairs):
+        key = tuple(sorted(pair))
+        if key not in cache: cache[key] = subgraph_pair(*key)
+        x, e = cache[key]
+        xs.append(x); edges.append(e + offset); group.extend([i] * len(x)); offset += len(x)
+    return torch.tensor(np.concatenate(xs), dtype=torch.float32), torch.tensor(np.concatenate(edges, axis=1)), torch.tensor(group)
+
+class SEALSmall(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = torch_layer_from_numpy(MPLayer(4, 8, aggregation='mean', seed=3)).float()
+        self.head = nn.Linear(4, 1)
+    def forward(self, pairs):
+        x, e, group = seal_batch(pairs)
+        h = torch.relu(self.encoder(x, e))
+        pooled = torch.zeros(len(pairs), 4).index_add(0, group, h)
+        return self.head(pooled).view(-1)
+
+class PathNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.start = nn.Parameter(torch.randn(8) * .1)
+        self.encoder = torch_layer_from_numpy(MPLayer(8, 12, aggregation='mean', seed=4)).float()
+        self.head = nn.Linear(8, 1)
+    def forward(self, pairs):
+        p = torch.as_tensor(pairs, dtype=torch.long)
+        indicator = F.one_hot(p[:, 0], n).float().unsqueeze(-1) * self.start
+        batched_edges = (edge_index.unsqueeze(0) + torch.arange(len(p))[:, None, None] * n).permute(1, 0, 2).reshape(2, -1)
+        initial = indicator.reshape(-1, 8)
+        h = initial
+        for _ in range(3):
+            h = torch.relu(self.encoder(h, batched_edges) + initial)
+        h = h.reshape(len(p), n, 8)
+        return self.head(h[torch.arange(len(p)), p[:, 1]]).view(-1)
+
+def train(model):
+    optimizer = torch.optim.Adam(model.parameters(), lr=.01)
+    for _ in range(80):
+        model.train(); optimizer.zero_grad()
+        loss = F.binary_cross_entropy_with_logits(model(train_pairs), targets)
+        loss.backward(); optimizer.step()
+    model.eval()
+    return model
+
+def cn(pairs):
+    return np.array([len(set(message.neighbors(u)) & set(message.neighbors(v))) for u, v in pairs], dtype=float)
+
+models = {'CN': None, 'GAE': train(GAE()), 'SEAL simplificado': train(SEALSmall()), 'NBF simplificado': train(PathNet())}
+results = {}
+for kind, model in models.items():
+    def predict(pairs):
+        if model is None: return cn(pairs)
+        with torch.no_grad(): return model(pairs).numpy()
+    pos = predict([q['pos'] for q in queries])
+    per = {}
+    for group in ['random', 'hard']:
+        neg = predict([edge for q in queries for edge in q[group]]).reshape(len(queries), 4)
+        ranks = 1 + (neg > pos[:, None]).sum(1) + .5 * (neg == pos[:, None]).sum(1)
+        auc = roc_auc_score(np.r_[np.ones(len(pos)), np.zeros(neg.size)], np.r_[pos, neg.ravel()])
+        per[group] = {'auc': float(auc), 'hits': [float(np.mean(ranks <= k)) for k in [1, 2, 3, 4]], 'mrr': float(np.mean(1 / ranks))}
+    results[kind] = per
+print('consultas', len(queries), 'train', len(train_pos), 'validación reservada', len(valid_pos), 'test total', len(test_pos))
+print(json.dumps(results, ensure_ascii=False), flush=True)
+```
+
+
+<Warning>
+
+No incluyas aristas de test en el grafo de mensajes, no llames negativo demostrado a todo par no observado y no compares métricas obtenidas con candidatos o reglas de empate distintos. En un problema futuro, no uses aristas o estadísticas posteriores al corte para predecir el pasado.
+
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="adamic-adar" question="Dos nodos tienen tres vecinos comunes, de grados 2, 3 y 10. Calcula Adamic-Adar usando logaritmos naturales." answer={2.7872287494190524} rtol={1e-4} hints={["Suma el inverso del logaritmo de cada grado."]} solution="La puntuación es 1/log(2) + 1/log(3) + 1/log(10), aproximadamente 2.78723. Vecinos comunes vale 3 y asignación de recursos es 1/2 + 1/3 + 1/10 = 14/15." />
+
+<NumericExercise id="vecinos-comunes" question="Para esos mismos tres intermediarios de grados 2, 3 y 10, calcula la puntuación de vecinos comunes." answer={3} solution="La puntuación cuenta intermediarios, sin ponderar sus grados: hay tres." />
+
+<NumericExercise id="asignacion-recursos" question="Para los tres intermediarios de grados 2, 3 y 10, calcula la puntuación de asignación de recursos." answer={0.9333333333333333} rtol={1e-4} solution="Sumamos 1/2 + 1/3 + 1/10 = 14/15, aproximadamente 0.93333." />
+
+<Quiz id="split-futuro" question="Quieres predecir dependencias que un proyecto añadirá el mes próximo. ¿Qué partición corresponde a esa pregunta?" options={["Entrenar con datos disponibles antes de un corte, validar en un periodo posterior y reservar otro aún posterior para test.", "Mezclar todas las aristas de todos los meses al azar y calcular el grafo de mensajes con todas ellas.", "Elegir los hiperparámetros en el mes de test y usar ese mismo mes para informar rendimiento."]} answer={0} explanation="La evaluación reproduce la dirección temporal de la decisión y mantiene test fuera de la selección." optionNotes={["Correcto, siempre que también se construyan atributos y candidatos con información disponible en cada corte.", "El grafo de mensajes puede revelar dependencias futuras e incluso la arista objetivo.", "Seleccionar con test adapta el modelo al periodo que pretendías reservar."]} />
+
+<ProofExercise id="pares-automorfos" statement="Si una MPNN equivariante ve un grafo con atributos preservados por un automorfismo π que lleva u a u' y fija v, cualquier decodificador determinista de los dos embeddings asigna igual puntuación a (u,v) y (u',v)." setup="Sea H la salida de la MPNN y P la matriz de la permutación π." steps={[
+  { prompt: "¿Qué hace el automorfismo a la entrada?", options: ["La permutación deja la adyacencia y los atributos iguales.", "Cambia necesariamente la etiqueta de v.", "Convierte siempre una arista visible en una no arista."], answer: 0, optionNotes: ["Es la hipótesis: preserva tanto estructura como atributos.", "π fija v y preserva atributos.", "Una permutación que preserva la adyacencia no puede hacerlo."] },
+  { prompt: "¿Qué implica equivariancia para H?", options: ["PH = H, así que las filas correspondientes a u y u' coinciden.", "Las filas de H deben ser todas distintas.", "La salida tiene que ser una matriz diagonal."], answer: 0, optionNotes: ["La entrada permutada es la misma, pero la salida debe permutarse: por tanto PH = H.", "Los nodos de una misma órbita reciben la misma representación.", "No hay ninguna exigencia de diagonalidad."] },
+  { prompt: "¿Qué concluyes para el decodificador?", options: ["Recibe los mismos dos argumentos en ambos pares y devuelve la misma puntuación.", "Puede recuperar la diferencia si es lo bastante profundo.", "Necesariamente predice una probabilidad igual a uno."], answer: 0, optionNotes: ["Correcto: una función determinista no distingue entradas idénticas.", "La profundidad no recupera información ausente de los argumentos.", "El valor concreto depende del modelo; solo hemos probado igualdad."] }
+]} conclusion="La limitación se refiere al grafo y atributos realmente entregados al encoder. El etiquetado de la consulta cambia esa entrada y puede romper la simetría pertinente." />
+
+<ProofExercise id="katz-neumann" statement="Si βρ(A) < 1, la serie de Katz converge a (I − βA)⁻¹ − I." setup="Sea B = βA una matriz cuadrada finita con radio espectral menor que uno." steps={[
+  { prompt: "¿Qué sucede con las potencias de B?", options: ["Bⁿ tiende a cero y la serie de Neumann converge.", "B es necesariamente simétrica.", "Bⁿ es exactamente cero para todo n grande."], answer: 0, optionNotes: ["La condición sobre el radio espectral basta en dimensión finita.", "No se ha supuesto simetría.", "Eso solo ocurre si B es nilpotente."] },
+  { prompt: "Multiplica la suma parcial Sₙ = I + B + ... + Bⁿ por I − B.", options: ["(I − B)Sₙ = I − Bⁿ⁺¹.", "(I − B)Sₙ = I + Bⁿ⁺¹.", "(I − B)Sₙ = I − B."], answer: 0, optionNotes: ["Los términos interiores se cancelan.", "El último término tiene signo negativo.", "La cancelación deja la potencia final, no solo B."] },
+  { prompt: "¿Cómo recuperas Katz?", options: ["Al tomar el límite, S = (I − B)⁻¹; resta I para empezar en k = 1.", "La suma ya empieza en k = 1, sin restar nada.", "Sustituye la inversa por la traspuesta sin hipótesis adicionales."], answer: 0, optionNotes: ["Correcto: Bⁿ⁺¹ tiende a cero y S incluye el término identidad.", "S incluye I, que corresponde a k = 0.", "Una inversa no es en general una traspuesta."] }
+]} conclusion="Por tanto la serie de paseos ponderados tiene la forma cerrada indicada bajo la condición espectral." />
+
+<CodeExercise id="mrr-empates" prompt="Implementa mrr(pos_scores, neg_scores). pos_scores tiene forma (Q,) y neg_scores (Q, M), con M igual para cada consulta. Usa el rango medio de OGB en empates: 1 + número de negativos estrictamente mayores + la mitad de los empatados. Devuelve la media de los recíprocos. Rechaza formas incompatibles o entradas no finitas con ValueError." starter={`import numpy as np
+def mrr(pos_scores, neg_scores):
+    pass`} tests={`import numpy as np
+def test_empates():
+    "Empates y rangos distintos"
+    p = np.array([.5, .2])
+    n = np.array([[.8, .5, .1], [.1, .2, .2]])
+    assert np.isclose(mrr(p, n), (1/2.5 + 1/2) / 2)
+def test_candidatos():
+    "Una consulta sin negativos tiene rango uno"
+    assert np.isclose(mrr(np.array([.2]), np.empty((1, 0))), 1)
+def test_invalidos():
+    "Rechaza formas y valores inválidos"
+    for p, n in [(np.array([1., 2.]), np.zeros((1, 2))), (np.array([np.nan]), np.zeros((1, 1)))]:
+        try:
+            mrr(p, n)
+        except ValueError:
+            continue
+        assert False, 'Debe lanzar ValueError'
+`} solution={`import numpy as np
+def mrr(pos_scores, neg_scores):
+    p = np.asarray(pos_scores, dtype=float)
+    n = np.asarray(neg_scores, dtype=float)
+    if p.ndim != 1 or n.ndim != 2 or len(p) == 0 or n.shape[0] != len(p):
+        raise ValueError('Formas incompatibles')
+    if not np.isfinite(p).all() or not np.isfinite(n).all():
+        raise ValueError('Las puntuaciones deben ser finitas')
+    rank = 1 + (n > p[:, None]).sum(axis=1) + .5 * (n == p[:, None]).sum(axis=1)
+    return float(np.mean(1 / rank))`} hints={["Compara cada fila de negativos con su positivo mediante broadcasting."]} />
+
+En el ejemplo de empates de la prueba, el evaluador `Evaluator('ogbl-citation2')` de OGB 1.3.6 recibe tensores de PyTorch y devuelve recíprocos `[0.4, 0.5]`; su media es 0.45. La comprobación de formas de este ejercicio también acepta cero negativos por consulta, un caso límite definido aquí y no una afirmación sobre los tamaños de candidatos del benchmark.
+
+<KeyIdea>La unidad de aprendizaje es el par bajo una información observable y una distribución de candidatos concretas. El grafo de mensajes, el etiquetado de la consulta y la métrica determinan qué puede demostrar una puntuación.</KeyIdea>

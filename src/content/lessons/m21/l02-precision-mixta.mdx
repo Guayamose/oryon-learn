@@ -1,0 +1,490 @@
+---
+lesson: m21-l02
+status: completa
+---
+
+import Scaler from '@/widgets/m21/l02/Scaler';
+import Updates from '@/widgets/m21/l02/Updates';
+import GradientHistogram from '@/widgets/m21/l02/GradientHistogram';
+
+## Menos bits cambian dos cosas distintas
+
+La <Concept id="m21.mixed-precision-training">precisión mixta</Concept> asigna formatos distintos a operaciones y estados: no equivale a convertir indiscriminadamente toda la red a 16 bits. La finalidad es reducir tráfico y aprovechar unidades matriciales rápidas sin perder las actualizaciones pequeñas o desbordar operaciones sensibles. El rendimiento depende de la GPU, las formas y la implementación; hay que medirlo en el paso completo.
+
+Recuerda los <Ref to="m09.ieee-754-formats">formatos flotantes</Ref>. FP16 tiene un bit de signo, cinco de exponente y diez de fracción; BF16 tiene uno, ocho y siete. Contando el bit implícito, sus precisiones normales son 11 y 8 bits, respectivamente. FP16 alcanza como máximo 65504, tiene menor normal positivo $2^{-14}$ y menor subnormal positivo $2^{-24}$. BF16 comparte el campo de exponente de FP32: su menor normal es $2^{-126}$, aunque su precisión es mucho menor. El tratamiento de subnormales depende del dispositivo y la operación.
+
+FP32 tiene ocho bits de exponente y 23 de fracción. TF32 es una vía de cómputo de Tensor Cores con el rango de FP32 y diez bits de fracción para los operandos, no un tensor de almacenamiento de 16 bits. En los productos FP32 elegibles puede redondear entradas y acumular en FP32; permitirlo no garantiza que cada operación lo use. La [documentación CUDA de PyTorch](https://docs.pytorch.org/docs/stable/notes/cuda.html) explica sus controles y la dependencia de versión y operación. Por eso, al comparar con FP32 hay que registrar también la política de matmul.
+
+Tres fallos tienen mecanismos diferentes. Un gradiente pequeño puede redondearse a cero, una activación grande puede desbordar y una actualización puede ser demasiado pequeña para cambiar el peso ya representado. BF16 reduce el problema de rango respecto de FP16, pero no elimina errores de precisión ni garantiza que todo entrenamiento sea estable. [Micikevicius et al.](https://arxiv.org/html/1710.03740) estudian copia maestra, escalado y acumulación de productos en FP32 para entrenamiento FP16; [Kalamkar et al.](https://arxiv.org/abs/1905.12322) estudian BF16.
+
+Rango y precisión no son intercambiables. El rango indica las magnitudes extremas que puede representar un formato; la precisión determina la separación entre valores vecinos dentro de una región. En FP16, $2^{-24}$ es el menor subnormal positivo, pero eso no significa que toda magnitud menor se convierta necesariamente a cero: el resultado depende del redondeo y de si la operación conserva subnormales. Para llevar $10^{-8}$ al rango normal hay que alcanzar $2^{-14}$, una exigencia más fuerte que simplemente producir un subnormal distinto de cero.
+
+En torno a uno, los vecinos BF16 son $1-2^{-8}$ y $1+2^{-7}$: el espaciado cambia al cruzar la potencia de dos. Una actualización positiva estrictamente menor que $2^{-8}$ vuelve a uno al redondear al más cercano; una negativa de magnitud estrictamente menor que $2^{-9}$ también vuelve a uno. En los puntos medios debe consultarse el desempate. Esta asimetría explica por qué una regla informal de «medio ulp» necesita especificar el vecino y la dirección del paso.
+
+Este control escalar fuerza por separado los tres efectos en NumPy. No demuestra que todos los gradientes o activaciones de un modelo real tengan esas magnitudes.
+
+```python run title="Tres fallos distintos"
+import numpy as np
+with np.errstate(over='ignore', under='ignore'):
+    small = np.float16(1e-8)
+    large = np.float16(1e5)
+    unchanged = np.float16(np.float16(1) + np.float16(1e-4))
+print('gradiente pequeño:', small)
+print('activación grande:', large)
+print('peso tras actualizar:', unchanged)
+assert small == 0 and np.isinf(large) and unchanged == np.float16(1)
+```
+
+## Pérdida escalada y paso omitido
+
+Multiplicar $L$ por una escala positiva $S$ multiplica todos sus gradientes por $S$ por la regla de la cadena. El <Concept id="m21.loss-scaling">escalado de la pérdida</Concept> desplaza así gradientes pequeños hacia el rango representable de FP16. Antes del optimizador se divide por $S$, y se comprueba si son finitos. Si hay inf o NaN, se omite el paso y se reduce la escala. Los valores ya perdidos por redondeo no se pueden recuperar dividiendo; el escalado previene ciertas pérdidas durante backward, no reconstruye información.
+
+El escalador dinámico incrementa $S$ tras una racha de pasos finitos y retrocede cuando detecta un fallo. Esta figura simula esa regla con gradientes explícitos: 1 en cada paso salvo un pico de 100, con desbordamiento si el producto supera 65504. No es un entrenamiento ni un historial de gradientes reales.
+
+<Figure title="Escala dinámica" interactive caption="Mueve el paso del pico, el intervalo y el factor de crecimiento. Observa cuándo el producto supera el máximo FP16 y se salta un paso; el retroceso divide la escala por dos.">
+  <Scaler client:visible />
+</Figure>
+
+El orden importa: desescala antes de recortar la norma. Si recortas gradientes escalados con umbral $c$, el umbral efectivo sobre el gradiente original es $c/S$. También debe comprobarse la finitud después de acumular todos los micro-lotes que contribuyen al paso, usando una escala coherente durante la acumulación.
+
+Con varios micro-lotes, si cada pérdida usa la misma escala $S$, la suma acumulada es $S\sum_i g_i$ y una sola división al final recupera la suma de los gradientes representados. Si cambias $S$ entre micro-lotes, dividir el total por una sola escala ya no reconstruye esa suma. Del mismo modo, el recorte de norma debe usar el gradiente desescalado y el umbral elegido para la actualización, no una versión cuya magnitud depende de la política de escalado.
+
+El salto de paso también afecta al estado del optimizador. Cuando se detecta un gradiente no finito, avanzar pesos o momentos con ese gradiente contaminaría los pasos siguientes. Por eso el escalador debe comunicar al entrenamiento si el optimizador realmente se ejecutó; un calendario que se avance por actualización puede necesitar esa misma información. La reducción de la escala intenta hacer finito el siguiente backward, pero no arregla una división por cero o un dato inválido que ya haya producido NaN en el forward.
+
+Considera una escala $S=8192$. El gradiente $10^{-8}$ pasa a $8.192\times10^{-5}$, por encima del menor normal FP16; después de convertirlo se divide por 8192, con el error de redondeo de esa conversión. En cambio, un gradiente de magnitud 10 escalado por el mismo factor daría 81920, por encima del máximo finito 65504. Una única escala debe servir a todo el paso: proteger la cola pequeña sin desbordar la grande es precisamente el compromiso que el escalador dinámico intenta adaptar.
+
+```python run title="Un escalador dinámico mínimo"
+import numpy as np
+
+class DynamicLossScaler:
+    def __init__(self, scale=128.0, interval=4, growth=2.0, backoff=0.5):
+        self.scale = scale
+        self.interval = interval
+        self.growth = growth
+        self.backoff = backoff
+        self.good = 0
+
+    def unscale(self, grads):
+        return [g/self.scale for g in grads]
+
+    def update(self, found_inf):
+        if found_inf:
+            self.scale *= self.backoff
+            self.good = 0
+            return False
+        self.good += 1
+        if self.good == self.interval:
+            self.scale *= self.growth
+            self.good = 0
+        return True
+
+scaler = DynamicLossScaler(interval=2)
+print('desescalado:', scaler.unscale([np.array([128., 256.])])[0])
+for bad in [False, False, True, False, False]:
+    applied = scaler.update(bad)
+    print('paso aplicado:', applied, 'escala siguiente:', scaler.scale)
+assert 8192*1e-8 >= 2**-14 and 4096*1e-8 < 2**-14
+print('factor mínimo potencia de dos:', 8192)
+```
+
+La simulación detecta el fallo ya producido; PyTorch implementa su propia política y puede reducir la escala por debajo de uno. Un exceso de escala puede provocar desbordamiento en alguna operación intermedia antes de que el gradiente final se examine. Hay que localizar la operación y no asumir que el escalador cura cualquier NaN.
+
+La figura siguiente usa un gradiente real del GPT NumPy de la lección 11: un checkpoint descargado tras 100 pasos, evaluado con entrada `First` y objetivo `irst `. Cada tensor de la proyección Q tiene 4096 componentes. La escala se aplica después de calcular el gradiente en NumPy y se convierte para contar ceros e infinitos; BF16 se emula redondeando desde FP32 al vecino más cercano con desempate par. No simula las operaciones de backward en FP16 ni predice su estabilidad, y un único ejemplo no caracteriza una distribución de entrenamiento. El archivo de referencia tiene SHA-256 `6b18675dc6f98c9e412920ffa5accaab7da039d6ac88134a7911a52189414d8f`; su pérdida para este ejemplo es aproximadamente 2.40672.
+
+El desplazamiento horizontal en logaritmos sigue directamente de $\log_2|Sg|=\log_2|g|+\log_2 S$ para $g\ne0$. Aumentar el exponente puede rescatar magnitudes pequeñas, pero también empujar otras por encima del rango finito. Los ceros exactos originales no se cuentan como subdesbordamientos, y la conversión de un valor cercano a una frontera depende del redondeo, no solo del intervalo en que cae. En backward real, además, cada operación intermedia puede redondear antes de que exista el gradiente final observado aquí.
+
+<Figure title="Gradientes de dos bloques de un GPT pequeño" interactive caption="Escala dos tensores observados y compara las conversiones. Las barras agrupan magnitudes previas al redondeo; los contadores dependen del formato, no solo del intervalo.">
+  <GradientHistogram client:visible />
+</Figure>
+
+Para repetir el cálculo con tu propio modelo, descarga `gpt-numpy.npz` desde la lección 11 y guarda la primera celda de código de esa lección como `gpt_numpy.py`. En el entorno local, coloca ambos archivos junto a la ejecución o configura las variables `ORYON_GPT_NUMPY` y `ORYON_GPT_CODE` con sus rutas. Tu checkpoint y tus conteos pueden diferir; necesita contener los caracteres de la muestra.
+
+```python run runtime=local title="Gradientes del checkpoint propio"
+import os
+from pathlib import Path
+import numpy as np
+
+scope = {}
+code_path = Path(os.environ.get('ORYON_GPT_CODE', 'gpt_numpy.py'))
+exec(code_path.read_text(encoding='utf-8'), scope)
+weights = Path(os.environ.get('ORYON_GPT_NUMPY', 'gpt-numpy.npz'))
+model, chars = scope['load_npz'](weights.read_bytes())
+stoi = {c: i for i, c in enumerate(chars)}
+assert all(c in stoi for c in 'First '), 'La muestra necesita estos caracteres en el vocabulario.'
+ids = np.array([[stoi[c] for c in 'First']])
+targets = np.array([[stoi[c] for c in 'irst ']])
+loss, grads = model.loss_and_grads(ids, targets)
+edges = [-np.inf, -24, -16, -12, -8, -4, 0, 8, 16, np.inf]
+print('pérdida:', loss)
+for layer in range(model.config['layers']):
+    grad = grads[f'block.{layer}.q.w'].ravel()
+    for exponent in (0, 30):
+        scaled = grad * 2**exponent
+        with np.errstate(over='ignore', under='ignore'):
+            fp16 = scaled.astype(np.float16)
+        nonzero = np.abs(scaled[scaled != 0])
+        bins = np.histogram(np.log2(nonzero), bins=edges)[0]
+        print(layer, exponent, 'intervalos:', bins, 'ceros FP16:',
+              np.count_nonzero((scaled != 0) & (fp16 == 0)),
+              'infinitos FP16:', np.count_nonzero(np.isinf(fp16)))
+```
+
+## Pesos, acumulación y actualizaciones pequeñas
+
+La <Concept id="m21.fp32-master-weights">copia maestra en FP32</Concept> conserva el estado del peso para el optimizador. La red puede usar una copia de menor precisión en operaciones elegidas; el optimizador acumula la actualización sobre la copia maestra. PyTorch autocast habitual mantiene los parámetros originales en FP32 y crea conversiones para operaciones elegibles: no es necesariamente una implementación con dos copias permanentes. Los gradientes de parámetros FP32 y los estados de Adam suelen permanecer en FP32. La contabilidad de memoria depende del código concreto.
+
+En una región de formato donde $w$ tiene vecinos representables $w_-$ y $w_+$, redondear al más cercano devuelve $w$ si $w+\Delta$ cae estrictamente entre los puntos medios $(w_-+w)/2$ y $(w+w_+)/2$. Los espaciados a izquierda y derecha pueden diferir en una potencia de dos. Para un paso positivo, la condición es $0<\Delta<(w_+-w)/2$; en el punto medio importa la regla de desempate. Aplicar repetidamente esa misma actualización al peso redondeado puede congelarlo.
+
+Una copia maestra conserva pasos que por separado no cambiarían la copia de trabajo: el optimizador acumula sobre el valor FP32 y la red vuelve a ver una copia redondeada cuando esta cruza un punto medio. No garantiza que la trayectoria sea idéntica a FP32, porque activaciones y gradientes pueden haberse redondeado antes. Además, mantener simultáneamente una copia BF16 y otra FP32 añade memoria de pesos; el ahorro potencial de activaciones o tráfico hay que calcularlo sobre el paso completo, no suponiendo una reducción a la mitad de cada componente.
+
+Por ejemplo, para mil millones de parámetros, una copia de trabajo BF16 ocupa aproximadamente 2 GB decimales, la maestra FP32 4 GB y dos momentos FP32 otros 8 GB: 14 GB en total para esos cuatro tensores. Un esquema con peso FP32 y dos momentos FP32 ocupa 12 GB para esos tres tensores. En ambos casos faltan gradientes, activaciones, temporales y metadatos; algunas bibliotecas mantienen o crean copias con otra vida útil. Estos números explican por qué contar solo la precisión de la matmul puede predecir mal el pico de memoria.
+
+El <Concept id="m21.stochastic-rounding">redondeo estocástico</Concept> elige entre dos vecinos $a\le x\le b$: devuelve $b$ con probabilidad $(x-a)/(b-a)$ y $a$ con la complementaria. Entonces $\E[\operatorname{SR}(x)]=a(b-x)/(b-a)+b(x-a)/(b-a)=x$. Es una propiedad condicionada a $x$ y a vecinos finitos, no una garantía de que una trayectoria no lineal completa sea insesgada. Una suma compensada de Kahan guarda parte del error de redondeo para pasos posteriores; su precisión y el formato del compensador son decisiones de implementación. [Zamirai et al.](https://arxiv.org/abs/2010.06192) estudian ambos remedios en entrenamiento BF16.
+
+Las dos técnicas conservan información de forma diferente. El redondeo estocástico puede mover el peso una distancia de un vecino aunque el paso concreto sea menor; a largo plazo su esperanza local respeta la contribución antes de redondear. Kahan mantiene un residuo que modifica la siguiente suma para compensar parte del error anterior. Si ese residuo se almacena también con pocos bits, la compensación tiene sus propias pérdidas; si se guarda en FP32, hay que contar sus cuatro bytes por parámetro y no llamarlo estado exclusivamente BF16.
+
+Para una sola conversión con vecinos $a$ y $b$ y probabilidad $p$ de elegir $b$, la varianza es $p(1-p)(b-a)^2$. Por tanto, ser insesgado no significa tener error nulo en cada conversión. La dispersión depende de dónde cae el valor entre los vecinos y del espaciado local; en una secuencia de actualizaciones, los valores futuros dependen de redondeos anteriores. La prueba de esperanza condicionada no permite reemplazar una evaluación de varias semillas por una única trayectoria.
+
+En una forma de Kahan, si $c$ es el error guardado y $\delta$ la nueva actualización, calcula $y=\delta-c$, redondea $w'=\operatorname{round}(w+y)$ y guarda $c'=(w'-w)-y$. En el paso siguiente se resta ese error estimado antes de sumar. Esta convención de signo coincide con el código inferior; otras presentaciones guardan el residuo con signo contrario y cambian la fórmula. No conviene mezclar líneas de ambas convenciones.
+
+<Figure title="Actualizaciones absorbidas" interactive caption="Cada curva aplica mil veces la misma actualización negativa. Se redondea cada paso a BF16, salvo la referencia. El compensador se guarda en FP32 y el redondeo estocástico usa una semilla fija.">
+  <Updates client:visible />
+</Figure>
+
+La siguiente prueba aislada redondea a BF16 simulado los bits de un número FP32 positivo. Compara mil sumas pequeñas, no una curva de entrenamiento. El compensador se guarda en FP32, así que no es una implementación BF16 pura. El generador tiene semilla para que puedas repetir la trayectoria estocástica.
+
+```python run title="Una actualización pequeña y redondeo BF16"
+import numpy as np
+
+def bf16_nearest(x):
+    x = np.asarray(x, dtype=np.float32)
+    bits = x.view(np.uint32)
+    rounded = bits + np.uint32(0x7fff) + ((bits >> np.uint32(16)) & np.uint32(1))
+    return (rounded & np.uint32(0xffff0000)).view(np.float32)
+
+def bf16_stochastic(x, rng):
+    x = np.asarray(x, dtype=np.float32)
+    bits = x.view(np.uint32)
+    noise = rng.integers(0, 65536, size=x.shape, dtype=np.uint32)
+    return ((bits + noise) & np.uint32(0xffff0000)).view(np.float32)
+
+rng = np.random.default_rng(17)
+nearest = np.float32(1)
+stochastic = np.float32(1)
+compensated = np.float32(1)
+carry = np.float32(0)
+delta = np.float32(-0.0001)
+for _ in range(1000):
+    nearest = bf16_nearest(nearest + delta)
+    stochastic = bf16_stochastic(stochastic + delta, rng)
+    y = delta - carry
+    new = bf16_nearest(compensated + y)
+    carry = (new - compensated) - y
+    compensated = new
+print('FP32 ideal:', 1 + 1000*float(delta))
+print('BF16 cercano:', nearest)
+print('BF16 estocástico, una semilla:', stochastic)
+print('BF16 con compensador FP32:', compensated)
+```
+
+El siguiente laboratorio entrena un MLP diminuto sobre datos sintéticos reproducibles. Emula formatos al guardar resultados de cada operación, con productos y reducciones calculados en FP32 y redondeados después: no emula todos los detalles de Tensor Cores ni mide rendimiento de GPU. En los modos puros los pesos almacenados se redondean en cada paso; en el modo mixto la copia maestra queda en FP32. Se usa SGD para aislar el efecto del redondeo, sin atribuir estos resultados a AdamW ni a un transformer.
+
+```python run title="MLP con formatos emulados"
+import numpy as np
+
+data_rng = np.random.default_rng(123)
+X = data_rng.normal(size=(32, 2)).astype(np.float32)
+Y = (0.6*X[:, :1] - 0.3*X[:, 1:]).astype(np.float32)
+init_rng = np.random.default_rng(45)
+initial = [init_rng.normal(0, 0.2, (2, 8)).astype(np.float32),
+           init_rng.normal(0, 0.2, (8, 1)).astype(np.float32)]
+
+def quant(x, mode, rng):
+    x = np.asarray(x, dtype=np.float32)
+    if mode == 'fp32':
+        return x
+    if mode in ('fp16', 'mixto', 'mixto-dinamico'):
+        return x.astype(np.float16).astype(np.float32)
+    return bf16_stochastic(x, rng) if mode == 'bf16-sr' else bf16_nearest(x)
+
+def train(mode, steps=160):
+    rng = np.random.default_rng(7)
+    pure = mode not in ('fp32', 'mixto', 'mixto-dinamico')
+    weights = [quant(w.copy(), mode, rng) if pure else w.copy() for w in initial]
+    residual = [np.zeros_like(w) for w in weights]
+    history = []
+    scales = []
+    skipped = 0
+    scaler = DynamicLossScaler(scale=128., interval=16)
+    for step in range(steps):
+        q = lambda x: quant(x, mode, rng)
+        W1, W2 = [q(w) for w in weights]
+        H = q(np.tanh(q(q(X) @ W1)))
+        prediction = q(H @ W2)
+        error = q(prediction - q(Y))
+        loss = float(np.mean((prediction-Y)**2))
+        history.append(loss)
+        # Los dos modos mixtos desescalan antes del paso.
+        scale = scaler.scale if mode == 'mixto-dinamico' else (128 if mode == 'mixto' else 1)
+        scales.append(scale)
+        upstream = q(error * np.float32(2*scale/len(X)))
+        scaled_grad2 = q(H.T @ upstream)
+        scaled_grad1 = q(q(X).T @ q(q(upstream @ W2.T) * q(1-H*H)))
+        if mode == 'mixto-dinamico':
+            bad = not all(np.isfinite(g).all() for g in (scaled_grad1, scaled_grad2))
+            if not scaler.update(bad):
+                skipped += 1
+                continue
+        grad1, grad2 = scaled_grad1 / scale, scaled_grad2 / scale
+        for i, grad in enumerate((grad1, grad2)):
+            update = -np.float32(0.03)*grad
+            if mode == 'bf16-kahan':
+                y = update - residual[i]
+                new = q(weights[i] + y)
+                residual[i] = (new - weights[i]) - y
+                weights[i] = new
+            elif mode == 'bf16-kahan16':
+                y = q(q(update) - residual[i])
+                new = q(weights[i] + y)
+                residual[i] = q(q(new - weights[i]) - y)
+                weights[i] = new
+            elif pure:
+                weights[i] = q(weights[i] + update)
+            else:
+                weights[i] = weights[i] + update
+    assert np.isfinite(history).all()
+    return history, scales, skipped
+
+histories = {mode: train(mode) for mode in ('fp32', 'fp16', 'mixto', 'mixto-dinamico', 'bf16', 'bf16-sr', 'bf16-kahan', 'bf16-kahan16')}
+for mode, (loss, scales, skipped) in histories.items():
+    print(mode, 'pérdida en pasos 0, 40, 80, 120, 159:',
+          [round(loss[i], 6) for i in (0, 40, 80, 120, 159)])
+    if mode == 'mixto-dinamico':
+        print('escalas en los mismos pasos:', [scales[i] for i in (0, 40, 80, 120, 159)],
+              'pasos omitidos:', skipped)
+```
+
+Los resultados son de esta ejecución y esta única semilla. El modo `bf16-kahan16` redondea también el compensador y cada operación de esa actualización a BF16 emulado; aun así los productos matriciales y reducciones de este experimento acumulan en FP32. Para evaluar diferencias de calidad hay que repetir con semillas, datos de validación separados y una configuración real; la cercanía o separación en este juguete no prueba que una receta domine en general.
+
+Para localizar los tres fallos dentro de una red, considera este MLP escalar de dos capas lineales, $h=xw_1$, $\hat y=hw_2$, $L=(\hat y-y)^2/2$. No se eligen los valores como muestra de un entrenamiento típico: son entradas construidas para hacer visible cada mecanismo. Al escalar la pérdida, el gradiente pequeño se redondea después de multiplicar por la escala y se desescala después; el resultado es una aproximación, no una recuperación exacta. En el segundo caso, mantener el producto en FP32 evita el infinito, pero una conversión posterior a FP16 volvería a desbordarlo.
+
+```python run title="Tres mecanismos en un MLP escalar"
+import numpy as np
+
+# x=10⁻⁴, w1=w2=1, y=0: dL/dw1 es aproximadamente 10⁻⁸.
+x = np.float32(1e-4)
+grad = x*x
+plain = np.float16(grad)
+scaled = np.float16(grad*8192).astype(np.float32)/8192
+print('gradiente FP32, FP16, escalado y desescalado:', grad, plain, scaled)
+assert plain == 0 and scaled > 0
+
+# La activación oculta es 256*256: queda fuera del rango finito FP16.
+with np.errstate(over='ignore'):
+    h16 = np.float16(np.float16(256)*np.float16(256))
+h32 = np.float32(256)*np.float32(256)
+print('activación FP16 y FP32:', h16, h32)
+assert np.isinf(h16) and np.isfinite(h32)
+
+# Una actualización sobre un parámetro almacenado en FP16 puede desaparecer.
+w16 = np.float16(1)
+w16_next = np.float16(w16 + np.float16(-1e-4))
+w32_next = np.float32(1) + np.float32(-1e-4)
+print('peso actualizado FP16 y maestro FP32:', w16_next, w32_next)
+assert w16_next == w16 and w32_next != np.float32(1)
+```
+
+## Autocast no significa «todo a 16 bits»
+
+La <Concept id="m21.autocast-op-policy">política de autocast por operación</Concept> decide el tipo según operación y dispositivo. En la [referencia CUDA de PyTorch](https://docs.pytorch.org/docs/2.15/amp.html), `matmul` figura entre las operaciones que pueden pasar a FP16; `softmax`, `layer_norm`, `exp` y `sum` figuran entre las que pueden ejecutarse en FP32. Esto se aplica a operaciones elegibles, no a toda función de nombre parecido: formas in-place, argumentos `out`, dtype explícito y operaciones no listadas requieren atención. Las listas cambian con versión y dispositivo.
+
+Las reducciones largas merecen especial atención porque muchos términos pequeños pueden perderse al acumularse en un valor grande. Una matmul puede recibir operandos de 16 bits y acumular internamente con mayor precisión, pero los detalles dependen del backend y de sus opciones; inspeccionar solo el tipo del tensor devuelto no demuestra qué sucedió dentro del kernel. El tipo de almacenamiento del peso, el de entrada a una operación, el del acumulador interno y el del resultado son cuatro decisiones que conviene registrar por separado.
+
+<Warning>BF16 normalmente no necesita escalado para evitar el subdesbordamiento habitual de FP16 por su rango amplio, pero puede perder precisión o desbordar. La precisión mixta no promete que todos los gradientes sean representables ni que la memoria total se reduzca exactamente a la mitad.</Warning>
+
+## Medir el GPT del curso
+
+Este laboratorio continúa el checkpoint pequeño de la lección 12 en cuatro modos. Guarda la celda «GPT PyTorch y cargadores» de esa lección como `gpt_pytorch.py`, genera `gpt-pytorch-small.pt` con su celda de paridad y guarda el texto de la lección 11 en `corpus.txt` con `Path('corpus.txt').write_text(corpus, encoding='utf-8')`. Las variables de entorno permiten elegir otras rutas. Las ventanas de entrenamiento y validación se separan antes de muestrear. Cada modo parte del mismo checkpoint y recibe los mismos lotes; solo se usa una semilla y un número pequeño de pasos. Las cifras se imprimen desde tu ejecución, no son resultados pregrabados.
+
+Igualar lotes ayuda a comparar recetas porque elimina una fuente de variación, pero no iguala todas las operaciones: autocast decide los tipos por operación y el optimizador BF16 de ejemplo tiene estados redondeados. Tampoco separamos aquí varias semillas, longitudes o configuraciones de tasa. La pérdida de validación procede de un lote fijo de un corpus pequeño; una diferencia en esa cifra puede motivar una prueba más amplia, pero no basta para concluir que un formato conserve la calidad en otra tarea o escala.
+
+En BF16 puro el optimizador de ejemplo guarda pesos y momentos en BF16, realiza la aritmética de actualización en FP32 y redondea estocásticamente el nuevo peso a BF16. Por tanto «puro» describe los estados almacenados, no todas las operaciones. Los otros modos mantienen parámetros y estados de AdamW en FP32; autocast decide los tipos de operación. Los hooks muestran tipos de entrada y salida de módulos, no revelan necesariamente la precisión interna de un kernel fusionado. El rendimiento depende del entorno y de la carga concurrente, y esta prueba pequeña no caracteriza un entrenamiento a escala.
+
+El cronómetro incluye la construcción y transferencia de lotes y la extracción de cada pérdida a CPU, que sincroniza la GPU. El pico es memoria asignada del proceso, no capacidad total ni tráfico de memoria; las operaciones de calentamiento no actualizan pesos. Si aparece una pérdida no finita, se interrumpe esa receta y la tasa cuenta los tokens intentados hasta entonces.
+
+```python run runtime=local title="Cuatro recetas en el GPT pequeño"
+import os, time
+from pathlib import Path
+import torch
+from torch import nn
+
+assert torch.cuda.is_available(), 'este experimento requiere CUDA'
+scope = {}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE', 'gpt_pytorch.py')).read_text(encoding='utf-8'), scope)
+checkpoint = Path(os.environ.get('ORYON_GPT_TORCH', 'gpt-pytorch-small.pt'))
+text = Path(os.environ.get('ORYON_CORPUS', 'corpus.txt')).read_text(encoding='utf-8')
+base, chars = scope['load_checkpoint'](checkpoint, map_location='cpu')
+stoi = {c:i for i,c in enumerate(chars)}
+assert len(text) > 4000 and all(c in stoi for c in text), 'El texto debe usar el vocabulario del checkpoint.'
+tokens = torch.tensor([stoi[c] for c in text], dtype=torch.long)
+split = int(len(tokens)*0.8)
+train, valid = tokens[:split], tokens[split:]
+context = base.config['context']
+assert len(valid) > context+1
+steps = int(os.environ.get('ORYON_STEPS', '20'))
+assert steps > 0
+device = 'cuda'
+print('GPU:', torch.cuda.get_device_name(), 'PyTorch:', torch.__version__, 'pasos:', steps)
+print('TF32 permitido para matmul:', torch.backends.cuda.matmul.allow_tf32)
+
+def stochastic_bf16(x):
+    # Redondeo probabilístico de FP32 finito hacia vecinos BF16, sin copia maestra.
+    bits = x.contiguous().view(torch.int32)
+    noise = torch.randint(0,65536,bits.shape,device=bits.device,dtype=torch.int32)
+    return ((bits + noise) & -65536).view(torch.float32).to(torch.bfloat16)
+
+class BF16AdamW:
+    def __init__(self, parameters, lr=3e-4):
+        self.params = list(parameters); self.lr = lr; self.t = 0
+        self.m = [torch.zeros_like(p) for p in self.params]
+        self.v = [torch.zeros_like(p) for p in self.params]
+    @torch.no_grad()
+    def step(self):
+        self.t += 1
+        for p,m,v in zip(self.params,self.m,self.v):
+            g = p.grad.float()
+            m.copy_((0.9*m.float()+0.1*g).to(torch.bfloat16))
+            v.copy_((0.95*v.float()+0.05*g*g).to(torch.bfloat16))
+            mh = m.float()/(1-0.9**self.t); vh = v.float()/(1-0.95**self.t)
+            update = mh/(vh.sqrt()+1e-8)
+            # Misma política explícita para todos los parámetros en los cuatro modos.
+            new = p.float()*(1-self.lr*0.01)-self.lr*update
+            p.copy_(stochastic_bf16(new))
+
+def batch(data, generator, batch_size=4):
+    starts = torch.randint(len(data)-context, (batch_size,), generator=generator)
+    xx = torch.stack([data[i:i+context] for i in starts.tolist()])
+    yy = torch.stack([data[i+1:i+context+1] for i in starts.tolist()])
+    return xx.to(device), yy.to(device)
+
+for mode in ('fp32','fp16','bf16-autocast','bf16-estados'):
+    torch.manual_seed(41)
+    net, _ = scope['load_checkpoint'](checkpoint, map_location='cpu')
+    net = net.float().to(device)
+    pure = mode == 'bf16-estados'
+    if pure: net = net.to(torch.bfloat16)
+    opt = BF16AdamW(net.parameters()) if pure else torch.optim.AdamW(net.parameters(),lr=3e-4,weight_decay=0.01,betas=(0.9,0.95))
+    scaler = torch.amp.GradScaler('cuda', enabled=(mode == 'fp16'))
+    gen = torch.Generator().manual_seed(123)
+    seen = {}
+    def hook(name):
+        def record(module, inputs, output):
+            seen[name] = (str(inputs[0].dtype), str(output.dtype))
+        return record
+    handles = [module.register_forward_hook(hook(name)) for name,module in net.named_modules()
+               if name in ('blocks.0.n1','blocks.0.attn.q','blocks.0.mlp.fc')]
+    amp = mode in ('fp16','bf16-autocast')
+    dtype = torch.float16 if mode == 'fp16' else torch.bfloat16
+    losses, scales = [], []
+    # Calentamiento sin actualizar pesos ni consumir el generador de entrenamiento.
+    wx,wy = batch(train,torch.Generator().manual_seed(999))
+    for _ in range(2):
+        net.zero_grad(set_to_none=True)
+        with torch.autocast('cuda',dtype=dtype,enabled=amp):
+            _,warm_loss,_ = net(wx,wy)
+        warm_loss.backward()
+    net.zero_grad(set_to_none=True)
+    torch.cuda.synchronize(); torch.cuda.reset_peak_memory_stats(); start = time.perf_counter()
+    net.train()
+    for _ in range(steps):
+        xx,yy = batch(train,gen)
+        net.zero_grad(set_to_none=True)
+        with torch.autocast('cuda',dtype=dtype,enabled=amp):
+            _,loss,_ = net(xx,yy)
+        losses.append(float(loss.detach())); scales.append(scaler.get_scale())
+        if not torch.isfinite(loss): break
+        if mode == 'fp16':
+            scaler.scale(loss).backward(); scaler.step(opt); scaler.update()
+        else:
+            loss.backward(); opt.step()
+    torch.cuda.synchronize(); elapsed = time.perf_counter()-start
+    peak = torch.cuda.max_memory_allocated()/2**20
+    net.eval()
+    vx,vy = batch(valid,torch.Generator().manual_seed(321))
+    with torch.no_grad(), torch.autocast('cuda',dtype=dtype,enabled=amp):
+        _,vloss,_ = net(vx,vy)
+    print(mode, 'tokens/s:', round(len(losses)*4*context/elapsed), 'pico MiB:', round(peak,2),
+          'pérdidas inicial/final/validación:', round(losses[0],4),round(losses[-1],4),round(float(vloss),4),
+          'escala inicial/final:', scales[0],scales[-1], 'hooks:', seen)
+    points = sorted(set(round(i*(len(losses)-1)/4) for i in range(5)))
+    print('paso, pérdida, escala:', [(i,round(losses[i],4),scales[i]) for i in points])
+    for handle in handles: handle.remove()
+    del net,opt,scaler
+```
+
+## Ejercicios
+
+<NumericExercise id="escala-minima" question="¿Cuál es la menor potencia de dos que lleva un gradiente de 10⁻⁸ al menos al menor normal FP16, 2⁻¹⁴?" answer={8192} hints={["Divide 2⁻¹⁴ entre 10⁻⁸ y toma la siguiente potencia de dos."]} solution="El cociente es aproximadamente 6103.52. La potencia de dos siguiente es 8192; 4096 no basta." />
+
+<Quiz id="orden" question="Tras backward con pérdida escalada, ¿cuál es el orden correcto antes del paso?" options={["Desescalar, comprobar finitud y recortar; omitir si no es finito", "Recortar el gradiente escalado y después desescalar", "Actualizar con el gradiente escalado sin dividir"]} answer={0} optionNotes={["Así el umbral se aplica al gradiente original y se evita actualizar con valores no finitos.","El umbral efectivo sobre el gradiente original quedaría dividido por la escala.","La actualización cambiaría de magnitud por la escala."]} explanation="El escalado es una herramienta numérica para backward, no un cambio de tasa de aprendizaje." />
+
+<Quiz id="politica-cuda" question="Según la tabla de autocast CUDA enlazada, ¿qué grupo está en la lista de operaciones elegibles para FP32?" options={["softmax, layer_norm, exp y sum", "matmul y linear", "Todas las operaciones, incluso las in-place", "Ninguna: autocast cambia el dtype de todos los parámetros"]} answer={0} optionNotes={["Las cuatro figuran en la lista FP32 de la versión citada.","Estas operaciones figuran en la lista que puede pasar a FP16.","Las operaciones in-place no pasan por el mismo mecanismo de autocast.","Autocast elige tipos para operaciones elegibles y no convierte permanentemente todos los parámetros."]} explanation="Consulta la tabla de la versión y dispositivo concretos, y comprueba la ejecución real si intervienen operaciones fusionadas." />
+
+<NumericExercise id="contar-estados" question="Considera tres recetas de Adam: (A) peso y dos momentos FP32; (B) peso de trabajo BF16, maestro y dos momentos FP32; (C) peso, dos momentos y compensador, todos BF16. Sin contar gradientes ni temporales, calcula los bytes por parámetro de cada receta y escribe la suma de los tres valores." answer={34} hints={["FP32 ocupa 4 bytes y BF16 2. Cuenta cada tensor enumerado."]} solution="A: 4 + 8 = 12; B: 2 + 4 + 8 = 14; C: 2 + 4 + 2 = 8. La suma pedida es 34 bytes. Son recetas hipotéticas explícitas: otra implementación puede usar otros tipos." />
+
+<ProofExercise id="absorcion" statement="Una actualización positiva suficientemente pequeña desaparece al redondear al vecino más cercano." setup="Sean w y w+ números finitos representables consecutivos, con w+ mayor que w. Toma 0 < Δ < (w+ − w)/2." steps={[
+  {prompt:"¿Dónde queda w + Δ?",options:["Entre w y el punto medio de w y w+", "Por encima de w+", "Exactamente en el punto medio"],answer:0,optionNotes:["La hipótesis limita Δ estrictamente a menos de la mitad del espaciado.","Δ es menor que el espaciado completo.","La desigualdad es estricta."]},
+  {prompt:"¿Cuál de los dos vecinos está más cerca?",options:["w", "w+", "Están a igual distancia"],answer:0,optionNotes:["La distancia a w es menor que la distancia a w+.","w+ queda más lejos que el punto medio.","La igualdad ocurre en el punto medio, excluido aquí."]},
+  {prompt:"¿Qué ocurre si cada suma se redondea antes de la siguiente?",options:["Cada actualización devuelve w", "Las actualizaciones se acumulan exactamente", "El peso pasa de inmediato a w+"],answer:0,optionNotes:["Cada paso comienza de nuevo desde el mismo valor representado.","Esa acumulación necesita un estado adicional o mayor precisión.","La actualización no alcanza el punto medio."]}
+]} conclusion="La actualización se absorbe con redondeo al más cercano. Para una actualización negativa usa la distancia al vecino inferior, que puede diferir de la distancia al superior." />
+
+<ProofExercise id="sr" statement="El redondeo estocástico entre dos vecinos es insesgado." setup="Sean a y b vecinos finitos con a ≤ x ≤ b, y p = (x-a)/(b-a). Se devuelve b con probabilidad p y a con probabilidad 1-p." steps={[
+  {prompt:"¿Cuál es la esperanza?",options:["a(1-p) + bp", "a+b", "p"],answer:0,optionNotes:["Es la media ponderada de los dos resultados.","Faltan las probabilidades.","p es una probabilidad, no el valor redondeado."]},
+  {prompt:"¿Qué ocurre al sustituir p?",options:["La esperanza es x", "Siempre es el punto medio", "Es siempre b"],answer:0,optionNotes:["Los términos se simplifican a x.","Solo en el punto medio las dos probabilidades son iguales.","Solo si x coincide con b." ]}
+]} conclusion="La esperanza condicionada al valor de entrada es x, aunque cada realización individual se redondea a un vecino." />
+
+<CodeExercise id="escalador" prompt="Implementa DynamicLossScaler con escala inicial 8 e intervalo 2. update(found_inf) devuelve False al saltar el paso, reduce la escala a la mitad y reinicia el contador; tras dos pasos finitos duplica la escala. unscale(grads) devuelve una lista de gradientes divididos por la escala actual." starter={`class DynamicLossScaler:
+    def __init__(self):
+        pass
+    def unscale(self, grads):
+        pass
+    def update(self, found_inf):
+        pass`} tests={`import numpy as np
+def test_desescala():
+    "Divide todos los gradientes por la escala vigente"
+    s = DynamicLossScaler()
+    got = s.unscale([np.array([8., -16.]), np.array([4.])])
+    assert got is not None and np.allclose(got[0], [1., -2.]) and np.allclose(got[1], [.5])
+def test_crece_y_retrocede():
+    "Dos pasos finitos crecen; un fallo omite y reduce"
+    s = DynamicLossScaler()
+    assert s.update(False) is True and s.scale == 8
+    assert s.update(False) is True and s.scale == 16
+    assert s.update(True) is False and s.scale == 8
+def test_reinicia_racha():
+    "El fallo reinicia la racha de pasos finitos"
+    s = DynamicLossScaler()
+    s.update(False)
+    s.update(True)
+    s.update(False)
+    assert s.scale == 4
+    s.update(False)
+    assert s.scale == 8
+`} solution={`class DynamicLossScaler:
+    def __init__(self):
+        self.scale = 8
+        self.good = 0
+    def unscale(self, grads):
+        return [g/self.scale for g in grads]
+    def update(self, found_inf):
+        if found_inf:
+            self.scale *= 0.5
+            self.good = 0
+            return False
+        self.good += 1
+        if self.good == 2:
+            self.scale *= 2
+            self.good = 0
+        return True`} hints={["La racha se reinicia tanto cuando hay un fallo como cuando se aumenta la escala."]} />
+
+<KeyIdea>Rango, precisión y acumulación son problemas distintos: el escalado protege gradientes pequeños en FP16, mientras los pesos maestros o una estrategia de redondeo protegen actualizaciones pequeñas.</KeyIdea>

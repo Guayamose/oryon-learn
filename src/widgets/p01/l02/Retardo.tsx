@@ -1,0 +1,11 @@
+import {useState} from 'react';
+import {Widget,Toggle,Readout,num,r2} from '@/widgets/kit';
+function normal(seed:number){let s=seed>>>0;const u=()=>{s=(1664525*s+1013904223)>>>0;return (s+.5)/4294967296};return ()=>Math.sqrt(-2*Math.log(u()))*Math.cos(2*Math.PI*u())}
+export default function Retardo(){
+ const [leak,setLeak]=useState(false);const z=normal(102),r:number[]=[];for(let i=0;i<350;i++)r.push(-.25*(r[i-1]??0)+.012*z());let prev=0,wealth=1;const curve=[wealth],net:number[]=[];for(let t=0;t<r.length;t++){const signal=-Math.sign(r[leak?t:t-1]??0),turn=Math.abs(signal-prev),v=signal*r[t]-.0005*turn;wealth*=1+v;curve.push(wealth);net.push(v);prev=signal}const m=net.reduce((a,b)=>a+b,0)/net.length,sd=Math.sqrt(net.reduce((a,v)=>a+(v-m)**2,0)/(net.length-1)),sharpe=m/sd*Math.sqrt(252),lo=Math.min(...curve),hi=Math.max(...curve),span=Math.max(hi-lo,.01),X=(i:number)=>r2(50+400*i/r.length),Y=(v:number)=>r2(220-175*(v-lo)/span);
+ return <Widget layout="bottom" hint="Sin retardo, la señal usa el mismo retorno que intenta negociar; la pérdida aparente también es una fuga." onReset={()=>setLeak(false)} controls={<Toggle label="Quitar el retardo" checked={leak} onChange={setLeak}/>} readouts={<><Readout label="Sharpe convencional" value={num(sharpe,2)}/><Readout label="Capital final" value={num(wealth,3)}/><Readout label="Estado" value={leak?'Anticipación deliberada':'Señal anterior'}/></>}>
+ <p>Retornos sintéticos AR(1) con reversión y coste de 5 pb por unidad de cambio de posición. La señal es el signo contrario al último retorno observado; se representa una posición de una unidad larga o corta.</p>
+ <p>Capital: {num(lo,2)} a {num(hi,2)} · 350 periodos sintéticos</p>
+ <svg viewBox="0 0 500 240" style={{width:'100%',maxWidth:600}} role="img" aria-label="Curva de capital de una reversión sintética"><polyline points={curve.map((v,i)=>X(i)+','+Y(v)).join(' ')} fill="none" stroke={leak?'var(--viz-2)':'var(--viz-1)'} strokeWidth="3"/></svg>
+ <p>Sharpe: media dividida por desviación típica, anualizado con √252 y tasa libre de riesgo cero. El caso filtrado aplica la posición contraria al signo del mismo retorno y pierde por construcción antes de costes. La anticipación no siempre infla el rendimiento: su dirección depende de la regla y del reloj.</p></Widget>
+}

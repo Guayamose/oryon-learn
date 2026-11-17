@@ -1,0 +1,194 @@
+---
+lesson: p10-l06
+status: completa
+---
+
+import Accept from '@/widgets/p10/l06/Accept';
+import Speed from '@/widgets/p10/l06/Speed';
+
+## Proponer sin cambiar la distribución
+
+Un borrador pequeño puede proponer varios tokens de forma autoregresiva. El modelo objetivo verifica todos los candidatos en una pasada causal, de modo que su coste puede ser menor que ejecutarlo una vez por token. Esa observación depende de modelo, contexto, hardware y lote: verificar $k$ tokens no cuesta necesariamente lo mismo que verificar uno. El objetivo es acelerar el muestreo manteniendo su distribución, no asegurar que dos ejecuciones con la misma semilla produzcan la misma secuencia.
+
+La <Concept id="p10.speculative-sampling-implementation">implementación de muestreo especulativo</Concept> usa $p$ para el borrador y $q$ para el objetivo. El borrador propone $x\sim p$ y se acepta con probabilidad $\min(1,q(x)/p(x))$. Si se rechaza, se muestrea de $r(x)\propto\max(q(x)-p(x),0)$. Si se aceptan los $k$ candidatos, se obtiene un token adicional de la distribución objetivo después del último. [Leviathan, Kalman y Matias](https://arxiv.org/abs/2211.17192) y [Chen y colaboradores](https://arxiv.org/abs/2302.01318) describen esta corrección.
+
+<Figure title="Aceptar o usar el residuo" interactive caption="Distribuciones finitas de juguete; el control fija el token propuesto y el valor uniforme. El residuo muestra una distribución, no un token inventado."><Accept client:visible /></Figure>
+
+Para un token $x$, la masa de propuestas aceptadas es $p(x)\min(1,q(x)/p(x))=\min(p(x),q(x))$. La probabilidad total de rechazo es $Z=\sum_y(q(y)-p(y))_+$, igual a $\sum_y(p(y)-q(y))_+$ porque ambas distribuciones suman uno. El residuo aporta $(q(x)-p(x))_+$ tras multiplicar su distribución normalizada por $Z$. Por tanto, la masa emitida es $\min(p(x),q(x))+(q(x)-p(x))_+=q(x)$. Si $Z=0$, no ocurre rechazo y no hay que dividir por cero.
+
+La prueba se aplica en cada prefijo realmente aceptado. Tras un rechazo se descartan los candidatos posteriores: sus distribuciones estaban condicionadas a un prefijo que no se emitió. Si se cambian temperatura, top-k o top-p, hay que calcular aceptación y residuo con las distribuciones efectivas que se usan para muestrear. El borrador y el objetivo pueden tener distribuciones distintas, incluso soportes distintos; una propuesta con $p(x)=0$ no puede haberse muestreado de $p$.
+
+La distribución de residuo no es simplemente el objetivo renormalizado sobre tokens distintos de la propuesta rechazada. Se calcula sobre todo el vocabulario, restando la masa del borrador y truncando los valores negativos. Un token puede estar en el soporte del objetivo y no en el del borrador: allí toda su masa objetivo pertenece al residuo. Si el borrador y el objetivo coinciden exactamente, la aceptación es uno para toda propuesta posible y la rama de rechazo es inalcanzable.
+
+## Dos cachés y una verificación
+
+El borrador genera $k$ candidatos actualizando su caché. El objetivo recibe los $k$ de una vez y produce logits en cada posición; los logits del prefijo previo evalúan el primer candidato y la salida tras cada candidato evalúa el siguiente. Esa alineación evita desplazar las probabilidades una posición. En la prueba local se usa el tokenizador compartido de SmolLM2-135M y SmolLM2-360M, con temperatura 0.8 y top-k 32 para ambos; EOS se excluye deliberadamente para fijar el número de pasos.
+
+Cuando se rechaza el candidato $i$, las dos cachés deben conservar únicamente el prefijo y los candidatos anteriores aceptados. Después se procesa el token del residuo en ambos modelos para continuar desde el mismo prefijo. Si todos se aceptan, se procesa el token adicional del objetivo. En Transformers 5.23, `crop(-n)` elimina los últimos $n$ tokens; otras versiones pueden usar otro contrato. Comprobar la longitud tras cada retroceso evita un error silencioso que solo aparece después de varias rondas.
+
+La verificación paralela necesita una máscara causal: la predicción para el candidato $i$ puede depender de los anteriores, pero no de los posteriores. El objetivo puede calcularlas en una misma llamada porque el borrador ya propuso el bloque completo; eso no significa que todos los candidatos vayan a aceptarse. La distribución del token adicional corresponde a la posición posterior al último candidato y solo se usa cuando todos los anteriores fueron aceptados. En una implementación con EOS hay que detenerse y recortar tanto salida como cachés en el punto de parada; el experimento excluye EOS para no ocultar ese caso.
+
+## Prueba estadística y su alcance
+
+La <Concept id="p10.distribution-preservation-test">prueba de conservación de distribución</Concept> compara 100000 muestras directas del siguiente token con 100000 salidas del procedimiento especulativo, sobre un prefijo fijo. Para que las cuentas esperadas sean interpretables se fijan antes de muestrear 16 categorías de tokens probables y una categoría para el resto. El test chi cuadrado de homogeneidad compara las dos tablas y muestra el mínimo esperado. La agrupación puede ocultar diferencias dentro del grupo restante.
+
+Un valor $p$ mayor que 0.05 significa que el test no encuentra evidencia suficiente contra la hipótesis de igualdad al nivel elegido. No demuestra que todas las distribuciones, prefijos o implementaciones sean idénticos. La demostración algebraica establece la propiedad ideal; la prueba estadística busca errores en una configuración y muestra concretas. La prueba de un solo token tampoco valida por sí sola la alineación de cachés en generaciones largas. El laboratorio fuerza además un rechazo fuera del benchmark y compara ambos logits recuperados con una recomputación completa del prefijo, con tolerancia BF16 explícita.
+
+En la ejecución registrada, el test dio $\chi^2=15.6707$, 16 grados de libertad y $p=0.476172$, con mínimo esperado 593.5. No se encontró evidencia de diferencia en esa agrupación y prefijo. La tasa de aceptación del primer candidato fue 0.7529 en la prueba vectorizada. La muestra usa las distribuciones reales de ambos modelos en ese prefijo, pero no realiza 100000 pasadas del transformer: reutiliza esos logits para muestrear.
+
+## Aceptación y coste
+
+El <Concept id="p10.acceptance-speedup-model">modelo de aceleración</Concept> cuenta cuántos tokens se emiten por verificación. Con aceptación independiente constante $\alpha$, se emite siempre al menos un token y la probabilidad de emitir más de $i$ tokens es $\alpha^i$. Así, $E[N]=1+\alpha+\cdots+\alpha^k$. Para $\alpha=0.8$ y $k=4$, el resultado es 3.3616 tokens por ronda. La independencia y la tasa constante son simplificaciones; las aceptaciones observadas pueden depender de la posición y del prefijo.
+
+<Figure title="Modelo y medición de aceleración" interactive caption="La curva hipotética usa una tasa constante y un coste relativo elegido. Los puntos medidos y su predicción se registraron con los dos modelos y el alcance descrito en el laboratorio."><Speed client:visible /></Figure>
+
+Un modelo de coste simple divide $E[N]$ entre el coste de verificación y borrador en unidades de un paso objetivo. Si la verificación crece con $k$, el borrador no es suficientemente pequeño o el lote ya aprovecha bien la GPU, la aceleración puede desaparecer. También cuentan el remuestreo, el retroceso y el trabajo de Python. Un cálculo que ignora esas piezas puede predecir una ganancia que no se observa. [EAGLE](https://arxiv.org/abs/2401.15077) y [Medusa](https://arxiv.org/abs/2401.10774) estudian otras formas de generar candidatos; no se implementan en este laboratorio.
+
+En el barrido registrado, el objetivo solo produjo 5.933 tokens/s. Para $k=1$ se observaron 2.857 tokens/s, una razón de 0.482 frente a la predicción 0.424, diferencia relativa 13.6 %. Para $k=2$ y $k=4$ las diferencias fueron 23.1 % y 33.9 %, respectivamente. Ninguna de las tres configuraciones aceleró esta ejecución. Las tasas por posición proceden de pocas rondas y los costes se miden en condiciones compartidas; no hay evidencia de que el modelo prediga todos los valores dentro del 20 % ni de que esta pareja de modelos mejore una carga distinta.
+
+La predicción de los puntos usa la aceptación condicional observada en cada posición y multiplica sus probabilidades de supervivencia para estimar tokens por ronda. El denominador suma una verificación de $k$, un paso objetivo y $k+1$ pasos del borrador, medidos por separado en un prefijo fijo. Los dos últimos términos incluyen la actualización del token final. Se omiten la selección, el remuestreo y parte de la sobrecarga de Python; además, aceptación y coste se estiman con pocas muestras. Es un modelo explicativo ajustado a esta implementación, no una evaluación independiente de su precisión.
+
+En el barrido, el contador de intentos de una posición incluye solo rondas que llegaron hasta ella. Dividir aceptaciones entre todas las rondas subestimaría esa tasa condicional, porque un rechazo anterior impide intentar las posiciones siguientes. Multiplicar tasas condicionales recupera la fracción de rondas que llega a cada profundidad en esa muestra. Si la última posición se intentó una sola vez, su estimación tiene mucha incertidumbre y no justifica extrapolar a otra carga.
+
+## Laboratorio local
+
+Se necesitan PyTorch CUDA, NumPy, SciPy, Transformers y las revisiones fijadas de SmolLM2-135M y SmolLM2-360M. Si no están en caché, se pueden descargar antes con conexión. La comparación usa BF16 en la GPU local, un único prompt y una salida corta; se sincroniza CUDA para medir tiempo de pared. El barrido y sus predicciones no caracterizan todas las longitudes ni un servidor con concurrencia.
+
+El número de muestras predeterminado es 100000 por grupo y la salida del barrido tiene al menos 24 tokens. Para una prueba rápida del flujo se puede usar `P10_L06_TOKENS=8`; también se puede cambiar `P10_L06_SAMPLES`, pero menos muestras debilitan el test. `P10_L06_OUT` elige el archivo de resultados; si no se define, se crea en un directorio temporal. El gráfico conserva los resultados ya registrados, no cambia al ejecutar de nuevo la celda.
+
+```python run runtime=local title="Dos modelos y muestreo especulativo"
+import json, math, os, tempfile, time, numpy as np, torch
+from scipy.stats import chi2_contingency
+from transformers import AutoModelForCausalLM,AutoTokenizer
+torch.set_num_threads(1);torch.manual_seed(823);rng=np.random.default_rng(823)
+assert torch.cuda.is_available();device='cuda';draft_name='HuggingFaceTB/SmolLM2-135M';target_name='HuggingFaceTB/SmolLM2-360M'
+draft_rev='93efa2f097d58c2a74874c7e644dbc9b0cee75a2';target_rev='f8027fd0eaeea54caa13c31d31b9fdc459c38b49'
+tokenizer=AutoTokenizer.from_pretrained(target_name,revision=target_rev,local_files_only=True);draft_tokenizer=AutoTokenizer.from_pretrained(draft_name,revision=draft_rev,local_files_only=True)
+assert tokenizer.get_vocab()==draft_tokenizer.get_vocab() and tokenizer.eos_token_id==draft_tokenizer.eos_token_id
+draft=AutoModelForCausalLM.from_pretrained(draft_name,revision=draft_rev,local_files_only=True,dtype=torch.bfloat16).eval().cuda();target=AutoModelForCausalLM.from_pretrained(target_name,revision=target_rev,local_files_only=True,dtype=torch.bfloat16).eval().cuda()
+prompt=tokenizer('A curious scientist opens a small wooden box and finds',return_tensors='pt').input_ids.to(device);TOPK=32;TEMPERATURE=.8;EOS=tokenizer.eos_token_id
+
+def distribution(logits):
+    logits=logits.float().clone()/TEMPERATURE;logits[EOS]=-torch.inf
+    values,ids=torch.topk(logits,TOPK);probs=torch.softmax(values,dim=0);out=torch.zeros_like(logits);out.scatter_(0,ids,probs);return out
+def draw(probs):return int(torch.multinomial(probs,1).item())
+def init(model):
+    out=model(input_ids=prompt,use_cache=True);return out.past_key_values,out.logits[0,-1]
+def feed(model,cache,token):
+    out=model(input_ids=torch.tensor([[token]],device=device),past_key_values=cache,use_cache=True);return out.past_key_values,out.logits[0,-1]
+def statistical(target_logits,draft_logits):
+    p=distribution(target_logits).cpu().numpy().astype(np.float64);q=distribution(draft_logits).cpu().numpy().astype(np.float64);p/=p.sum();q/=q.sum();n=int(os.environ.get('P10_L06_SAMPLES','100000'));assert n>=1000
+    direct=rng.choice(len(p),size=n,p=p);proposed=rng.choice(len(q),size=n,p=q);accept=rng.random(n)<np.minimum(1,p[proposed]/q[proposed]);residual=np.maximum(p-q,0);residual/=residual.sum()
+    speculative=proposed.copy();speculative[~accept]=rng.choice(len(p),size=(~accept).sum(),p=residual)
+    # Agrupar 16 tokens probables y el resto antes de observar los resultados.
+    top=np.argsort(p)[-16:];category=np.full(len(p),16);category[top]=np.arange(16)
+    table=np.stack([np.bincount(category[direct],minlength=17),np.bincount(category[speculative],minlength=17)])
+    chi,pvalue,dof,expected=chi2_contingency(table,correction=False);print('chi² homogeneidad',round(chi,4),'gl',dof,'p',round(pvalue,6),'mínimo esperado',round(expected.min(),1),'muestras por grupo',n,'aceptación',round(accept.mean(),4),flush=True)
+    return {'chi2':chi,'df':dof,'pvalue':pvalue,'min_expected':float(expected.min()),'n':n,'p':p.tolist(),'q':q.tolist()}
+
+def speculative(k,max_new=24,verify=False,force_reject=False):
+    tc,tlog=init(target);dc,dlog=init(draft);prefix=prompt.shape[1];out=[];attempt=[0]*k;accepted=[0]*k;rounds=0
+    torch.cuda.synchronize();start=time.perf_counter()
+    while len(out)<max_new:
+        rounds+=1;tokens=[];qs=[]
+        for i in range(k):
+            q=distribution(dlog);token=draw(q);tokens.append(token);qs.append(q);dc,dlog=feed(draft,dc,token)
+        checked=target(input_ids=torch.tensor([tokens],device=device),past_key_values=tc,use_cache=True);tc=checked.past_key_values
+        ps=[distribution(tlog)]+[distribution(checked.logits[0,i-1]) for i in range(1,k)];bonus=distribution(checked.logits[0,k-1]);chosen=None;accepted_count=0
+        for i,token in enumerate(tokens):
+            attempt[i]+=1;ratio=min(1.,float(ps[i][token]/qs[i][token]))
+            if not(force_reject and rounds==1 and i==0) and rng.random()<ratio:out.append(token);accepted[i]+=1;accepted_count+=1
+            else:
+                residual=(ps[i]-qs[i]).clamp_min(0);residual=residual/residual.sum();chosen=draw(residual);break
+        if chosen is None:chosen=draw(bonus)
+        out.append(chosen)
+        # Transformers 5.23: un entero negativo indica cuántos tokens se eliminan.
+        remove=k-accepted_count
+        if remove:tc.crop(-remove);dc.crop(-remove)
+        assert tc.get_seq_length()==prefix+accepted_count and dc.get_seq_length()==prefix+accepted_count
+        tc,tlog=feed(target,tc,chosen);dc,dlog=feed(draft,dc,chosen);prefix+=accepted_count+1
+        assert tc.get_seq_length()==prefix and dc.get_seq_length()==prefix
+        if verify:
+            full=torch.cat([prompt,torch.tensor([out],device=device)],dim=1)
+            target_full=target(input_ids=full,use_cache=False).logits[0,-1];draft_full=draft(input_ids=full,use_cache=False).logits[0,-1]
+            target_error=float((tlog-target_full).abs().max());draft_error=float((dlog-draft_full).abs().max())
+            assert torch.allclose(tlog,target_full,atol=.5,rtol=.05) and torch.allclose(dlog,draft_full,atol=.5,rtol=.05)
+            print('rollback contra recomputación completa: longitud',prefix,'error objetivo',target_error,'borrador',draft_error,flush=True)
+    torch.cuda.synchronize();elapsed=time.perf_counter()-start
+    return {'k':k,'tokens':len(out),'rounds':rounds,'seconds':elapsed,'tokens_per_s':len(out)/elapsed,'attempt':attempt,'accepted':accepted,'text':tokenizer.decode(out[:max_new])}
+
+def baseline(max_new=24):
+    cache,logits=init(target);torch.cuda.synchronize();start=time.perf_counter();tokens=[]
+    for _ in range(max_new):
+        token=draw(distribution(logits));tokens.append(token);cache,logits=feed(target,cache,token)
+    torch.cuda.synchronize();return len(tokens)/(time.perf_counter()-start)
+
+def timed_calls(model,count):
+    cache,_=init(model);ids=torch.full((1,count),42,device=device,dtype=torch.long);times=[]
+    for _ in range(3):
+        torch.cuda.synchronize();start=time.perf_counter();model(input_ids=ids,past_key_values=cache,use_cache=True);torch.cuda.synchronize();times.append(time.perf_counter()-start);cache.crop(-count)
+    return sorted(times)[1]
+
+@torch.inference_mode()
+def main():
+    print('GPU',torch.cuda.get_device_name(),'objetivo',target_name,'borrador',draft_name,'BF16 top-k',TOPK,'temperatura',TEMPERATURE,'EOS excluido',flush=True)
+    tc,tlog=init(target);dc,dlog=init(draft);stats=statistical(tlog,dlog);del tc,dc
+    max_new=int(os.environ.get('P10_L06_TOKENS','24'));assert max_new>=4
+    base=baseline(max_new);draft_time=timed_calls(draft,1);target_time=timed_calls(target,1);results=[]
+    print('baseline objetivo tokens/s',round(base,3),'paso borrador s',round(draft_time,4),'paso objetivo s',round(target_time,4),flush=True)
+    for k in (1,2,4):
+        verify_time=timed_calls(target,k);row=speculative(k,max_new);alpha=[a/n if n else 0 for a,n in zip(row['accepted'],row['attempt'])];survival=1.;expected=1.
+        for x in alpha:survival*=x;expected+=survival
+        predicted=expected*target_time/(verify_time+target_time+(k+1)*draft_time);observed=row['tokens_per_s']/base
+        row.update({'alpha':alpha,'expected':expected,'verify_seconds':verify_time,'predicted':predicted,'observed':observed,'relative_error':abs(predicted-observed)/predicted if predicted else None});results.append(row)
+        print('k',k,'intentados',row['attempt'],'aceptados',row['accepted'],'tokens/s',round(row['tokens_per_s'],3),'aceleración real',round(observed,3),'predicha',round(predicted,3),'error relativo',round(row['relative_error'],3),flush=True)
+    # El rechazo forzado comprueba el rollback, no forma parte de la prueba de distribución ni del cronómetro de rendimiento.
+    checked=speculative(2,4,verify=True,force_reject=True);print('rechazo forzado: intentos',checked['attempt'],'aceptaciones',checked['accepted'],flush=True)
+    top=np.argsort(stats['p'])[-8:][::-1];summary={'target':target_name,'draft':draft_name,'gpu':torch.cuda.get_device_name(),'test':{k:stats[k] for k in ('chi2','df','pvalue','min_expected','n')},'tokens':[tokenizer.decode([int(i)]) for i in top],'p':[stats['p'][i] for i in top],'q':[stats['q'][i] for i in top],'results':results,'baseline':base}
+    out=os.environ.get('P10_L06_OUT') or os.path.join(tempfile.mkdtemp(prefix='p10-l06-'),'evidence.json')
+    with open(out,'w',encoding='utf8') as f:json.dump(summary,f,ensure_ascii=False)
+    print('resultados guardados en',out)
+if __name__=='__main__':main()
+
+```
+
+## Ejercicios
+
+<NumericExercise id="esperanza" question="Con aceptación independiente 0.8 y k=4, ¿cuántos tokens se emiten en promedio por ronda, incluyendo el token final?" answer={3.3616} atol={0.0001} solution="1+0.8+0.64+0.512+0.4096=3.3616." />
+
+<ProofExercise id="garantia" statement="Demuestra la masa emitida para un token x." steps={[
+ {prompt:"¿Qué masa de x se acepta desde el borrador?",options:["min(p(x),q(x))", "p(x)+q(x)", "Siempre q(x)"],answer:0,optionNotes:["p(x)·min(1,q(x)/p(x))=min(p(x),q(x)).","La suma puede superar uno.","Falta el residuo si p(x)<q(x)."]},
+ {prompt:"¿Qué aporta el remuestreo del residuo?",options:["(q(x)−p(x)) positivo", "(p(x)−q(x)) positivo", "Siempre cero"],answer:0,optionNotes:["La masa de rechazo cancela la normalización del residuo.","Esa es la masa excedente del borrador.","No cuando el objetivo asigna más masa."]}
+]} conclusion="min(p,q)+(q−p) positivo = q para cada token." />
+
+<CodeExercise id="spec-step" prompt="Implementa speculative_step(p_draft,q_target,draft_tokens,rng). p_draft contiene una distribución por candidato, q_target una por candidato más la distribución adicional, y rng tiene random() y choice(n,p=...). Devuelve una lista: acepta cada candidato con min(1,q/p); en el primer rechazo muestrea max(q−p,0) normalizado y termina; si todos se aceptan, muestrea de q_target[-1]. Las distribuciones son arrays NumPy normalizados y los candidatos tienen probabilidad positiva en p." starter={`import numpy as np
+def speculative_step(p_draft,q_target,draft_tokens,rng):
+    ...`} tests={`import numpy as np
+def test_rechazo():
+    rng=np.random.default_rng(5)
+    result=speculative_step([np.array([1.,0.])],[np.array([0.,1.]),np.array([1.,0.])],[0],rng)
+    assert result==[1]
+def test_todo_aceptado():
+    rng=np.random.default_rng(7)
+    result=speculative_step([np.array([1.,0.]),np.array([0.,1.])],[np.array([1.,0.]),np.array([0.,1.]),np.array([1.,0.])],[0,1],rng)
+    assert result==[0,1,0]
+def test_probabilidad_positiva():
+    rng=np.random.default_rng(2)
+    try: speculative_step([np.array([0.,1.])],[np.array([1.,0.]),np.array([1.,0.])],[0],rng)
+    except ValueError: pass
+    else: assert False`} solution={`import numpy as np
+def speculative_step(p_draft,q_target,draft_tokens,rng):
+    emitted=[]
+    for i,token in enumerate(draft_tokens):
+        p=np.asarray(p_draft[i],dtype=float);q=np.asarray(q_target[i],dtype=float)
+        if p[token]<=0: raise ValueError('propuesta imposible')
+        if rng.random()<min(1.,q[token]/p[token]): emitted.append(token)
+        else:
+            residual=np.maximum(q-p,0);residual/=residual.sum()
+            emitted.append(int(rng.choice(len(q),p=residual)));return emitted
+    q=np.asarray(q_target[-1],dtype=float)
+    emitted.append(int(rng.choice(len(q),p=q)));return emitted`} />
+
+<Quiz id="lotes" question="¿Por qué puede desaparecer la aceleración especulativa con lotes grandes?" options={["La verificación adicional, el borrador y el tráfico pueden costar más cuando el objetivo ya usa bien la GPU.","Porque la aceptación por rechazo deja de definir una distribución.","Porque cada verificación debe usar necesariamente CPU y no GPU."]} answer={0} optionNotes={["Correcto: mide costes y latencia en la carga concreta.","La garantía de distribución sigue siendo válida si se aplica correctamente.","La implementación puede ejecutar cómputo en GPU."]} explanation="Mayor ocupación del objetivo reduce la holgura que la especulación puede aprovechar." />
+
+<KeyIdea>La corrección por rechazo y residuo conserva la distribución objetivo bajo sus supuestos. La aceptación ayuda a modelar el beneficio, pero solo una medición completa revela si la especulación acelera la carga concreta.</KeyIdea>

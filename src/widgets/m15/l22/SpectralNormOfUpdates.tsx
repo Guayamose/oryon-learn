@@ -1,26 +1,63 @@
-import { useState } from 'react';
-import { Readout, Segmented, Select, Widget, num } from '@/widgets/kit';
+import { useEffect, useState } from 'react';
+import { LineChart, Readout, Segmented, Select, Widget, num, type Series } from '@/widgets/kit';
 import experiment from './fashion-spectral-short.json';
 
-type Method='adamw'|'mup'|'muon'|'sgd';
-type Metric='weight'|'update';
-const names={input:'Entrada',hidden:'Oculta',output:'Salida'} as const;
-const layerNames=['input','hidden','output'] as const;
-export default function SpectralNormOfUpdates(){
- const [method,setMethod]=useState<Method>('adamw'); const [width,setWidth]=useState('64'); const [step,setStep]=useState('1');
- const [metric,setMetric]=useState<Metric>('update');
- const run=experiment.records.find(r=>r.method===method&&r.width===Number(width));
- const reading=run?.readings.find(r=>r.step===Number(step));
- const rows=layerNames.map(layer=>{const item=reading?.layers[layer]; const actual=item?.[metric].norm??null; const target=item?(metric==='update'?experiment.protocol.nominal_rate:1)*item.shape_reference:null;return {layer,actual,target,residual:item?.[metric].relative_residual??null};});
- const max=Math.max(...rows.flatMap(r=>[r.actual??0,r.target??0]),1e-15);
- return <Widget layout="bottom" hint="Compara el peso o la actualización medidos con la escala por forma, capa a capa." onReset={()=>{setMethod('adamw');setWidth('64');setStep('1');setMetric('update');}}
- controls={<><Segmented<Method> label="Método" value={method} onChange={setMethod} options={[{value:'adamw',label:'AdamW estándar'},{value:'mup',label:'μP AdamW'},{value:'muon',label:'Muon híbrido'},{value:'sgd',label:'SGD'}]}/><Segmented<Metric> label="Magnitud" value={metric} onChange={setMetric} options={[{value:'weight',label:'Peso'},{value:'update',label:'Actualización'}]}/><Select label="Anchura" value={width} onChange={setWidth} options={experiment.protocol.widths.map(v=>({value:String(v),label:String(v)}))}/><Select label="Paso" value={step} onChange={setStep} options={experiment.protocol.snapshots.map(v=>({value:String(v),label:String(v)}))}/></>}
- readouts={<><Readout label="Tasa nominal η" value={String(experiment.protocol.nominal_rate)}/><Readout label="Estado" value={run?.status==='complete'?'Completa':run?.status??'No disponible'}/></>}>
- <p style={{color:'var(--ink-2)',fontSize:'var(--text-sm)'}}>Norma espectral {metric==='update'?'de la actualización efectiva':'del peso efectivo'} de cada matriz, estimada por iteración de potencia. La barra azul es la medida; la naranja representa {metric==='update'?'η√(fan_out/fan_in)':'√(fan_out/fan_in)'}, una escala de comparación y no una igualdad exigida.</p>
- <div style={{display:'grid',gap:'1rem',margin:'1rem 0'}}>{rows.map(r=><div key={r.layer}>
-  <div style={{fontSize:'var(--text-sm)',fontWeight:600}}>{names[r.layer]}</div>
-  {r.actual===null||r.target===null?<div>No disponible</div>:<><div style={{display:'flex',alignItems:'center',gap:8}}><div aria-hidden="true" style={{width:'70%'}}><div style={{width:`${100*r.actual/max}%`,height:12,background:'var(--viz-1)'}}/></div><span style={{fontSize:'var(--text-xs)'}}>Medida: {num(r.actual,5)}</span></div><div style={{display:'flex',alignItems:'center',gap:8}}><div aria-hidden="true" style={{width:'70%'}}><div style={{width:`${100*r.target/max}%`,height:12,background:'var(--viz-2)'}}/></div><span style={{fontSize:'var(--text-xs)'}}>Referencia: {num(r.target,5)}</span></div><div style={{fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Medida / referencia: {num(r.actual/r.target,2)}; residuo relativo de potencia: {r.residual===null?'no disponible':r.residual.toExponential(2)}</div></>}
- </div>)}</div>
- <p style={{color:'var(--ink-2)',fontSize:'var(--text-xs)'}}>Fashion-MNIST, ejecución corta de {experiment.protocol.steps} pasos, una semilla y anchuras {experiment.protocol.widths.join(' y ')}. La norma incluye el multiplicador en la matriz de salida efectiva. Muon actúa en la matriz oculta y AdamW en el resto; por tanto, no es Muon puro. Un residuo pequeño no certifica que la iteración haya encontrado el valor singular mayor. Weight decay es cero en esta comparación.</p>
- </Widget>;
+type Method = 'adamw' | 'mup' | 'muon' | 'sgd';
+type Metric = 'weight' | 'update';
+const names = { input: 'Entrada', hidden: 'Oculta', output: 'Salida' } as const;
+const layerNames = ['input', 'hidden', 'output'] as const;
+const initialWidth = String(experiment.protocol.widths[0]);
+const initialStep = String(experiment.protocol.snapshots[0]);
+
+export default function SpectralNormOfUpdates() {
+  const [method, setMethod] = useState<Method>('adamw');
+  const [width, setWidth] = useState(initialWidth);
+  const [step, setStep] = useState(initialStep);
+  const [metric, setMetric] = useState<Metric>('update');
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+
+  const rowFor = (w: number, layer: (typeof layerNames)[number]) => {
+    const run = experiment.records.find((r) => r.method === method && r.width === w);
+    const item = run?.readings.find((r) => r.step === Number(step))?.layers[layer];
+    const actual = item?.[metric].norm ?? null;
+    const target = item ? (metric === 'update' ? experiment.protocol.nominal_rate : 1) * item.shape_reference : null;
+    return { layer, actual, target, residual: item?.[metric].relative_residual ?? null, status: run?.status };
+  };
+  const rows = layerNames.map((layer) => rowFor(Number(width), layer));
+  const positives = rows.flatMap((r) => [r.actual, r.target]).filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+  const low = positives.length ? Math.min(...positives) / 2 : 1e-12;
+  const high = positives.length ? Math.max(...positives) * 2 : 1;
+  const barWidth = (v: number) => Math.max(0, Math.min(100, 100 * (Math.log10(v) - Math.log10(low)) / (Math.log10(high) - Math.log10(low))));
+  const series: Series[] = layerNames.map((layer, i) => ({
+    name: names[layer],
+    color: 'var(--viz-' + (i + 1) + ')',
+    points: experiment.protocol.widths.map((w) => {
+      const r = rowFor(w, layer);
+      return [w, r.actual !== null && r.target !== null && r.actual > 0 && r.target > 0 ? r.actual / r.target : NaN] as [number, number];
+    }),
+  }));
+
+  return <Widget layout="bottom" hint="Compara los cocientes en ambas anchuras y observa las escalas de cada capa."
+    onReset={() => { setMethod('adamw'); setWidth(initialWidth); setStep(initialStep); setMetric('update'); }}
+    controls={<>
+      <Segmented<Method> label="Método" value={method} onChange={setMethod} options={[{ value: 'adamw', label: 'AdamW estándar' }, { value: 'mup', label: 'μP AdamW' }, { value: 'muon', label: 'Muon híbrido' }, { value: 'sgd', label: 'SGD' }]} />
+      <Segmented<Metric> label="Magnitud" value={metric} onChange={setMetric} options={[{ value: 'weight', label: 'Peso' }, { value: 'update', label: 'Actualización' }]} />
+      <Select label="Anchura para las barras" value={width} onChange={setWidth} options={experiment.protocol.widths.map((v) => ({ value: String(v), label: String(v) }))} />
+      <Select label="Paso" value={step} onChange={setStep} options={experiment.protocol.snapshots.map((v) => ({ value: String(v), label: String(v) }))} />
+    </>}
+    readouts={<><Readout label="Tasa nominal η" value={String(experiment.protocol.nominal_rate)} /><Readout label="Estado" value={rows[0]?.status === 'complete' ? 'Completa' : rows[0]?.status ?? 'No disponible'} /></>}>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Las barras usan escala logarítmica para que tanto la medida como la referencia sean visibles. Azul: norma espectral efectiva. Naranja: {metric === 'update' ? 'η√(fan_out/fan_in)' : '√(fan_out/fan_in)'}. La referencia expresa una escala, no una igualdad exigida.</p>
+    <div style={{ display: 'grid', gap: '1rem', margin: '1rem 0' }}>{rows.map((r) => <div key={r.layer}>
+      <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}>{names[r.layer]}</div>
+      {r.actual === null || r.target === null || r.actual <= 0 || r.target <= 0 ? <div>No hay valores positivos disponibles para la escala logarítmica.</div> : <>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.actual) + '%', height: 12, background: 'var(--viz-1)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Medida: {num(r.actual, 5)}</span></div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', gap: 8 }}><div aria-hidden="true" style={{ width: '100%' }}><div style={{ width: barWidth(r.target) + '%', height: 12, background: 'var(--viz-2)' }} /></div><span style={{ fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>Referencia: {num(r.target, 5)}</span></div>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-2)' }}>Medida / referencia: {num(r.actual / r.target, 2)}; residuo relativo de potencia: {r.residual === null ? 'no disponible' : r.residual.toExponential(2)}</div>
+      </>}
+    </div>)}</div>
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-sm)' }}>Cociente medida / referencia frente a anchura, por capa. La escala vertical es logarítmica: una línea aproximadamente horizontal sugiere estabilidad del cociente en estas dos medidas.</p>
+    {ready ? <LineChart series={series} x={{ label: 'Anchura', domain: [experiment.protocol.widths[0], experiment.protocol.widths.at(-1)!] }} y={{ label: 'Medida / referencia', log: true }} height={240} /> : <div role="status" style={{ height: 240 }}>Preparando la gráfica…</div>}
+    <p style={{ color: 'var(--ink-2)', fontSize: 'var(--text-xs)' }}>Fashion-MNIST, ejecución corta de {experiment.protocol.steps} pasos, una semilla y anchuras {experiment.protocol.widths.join(' y ')}. La norma incluye el multiplicador en la matriz de salida efectiva. Muon actúa en la matriz oculta y AdamW en el resto; no es Muon puro. Un residuo pequeño no certifica que se haya encontrado el valor singular mayor. Weight decay es cero.</p>
+  </Widget>;
 }

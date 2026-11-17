@@ -484,7 +484,7 @@ export function deliveryTask(spec: DeliverySpec, costs?: Record<string, number>)
 
 /** Capas del grafo de planificación relajado: primera capa de cada átomo y de cada acción (hasta lograr la meta). */
 export function rpgLayers(task: Task, s: State): { atomLayer: number[]; actionLayer: number[]; depth: number } {
-  const atomLayer = task.atoms.map((_, i) => (s[i] ? 0 : -1));
+  const atomLayer: number[] = task.atoms.map((_, i) => (s[i] ? 0 : -1));
   const actionLayer = task.actions.map(() => -1);
   let k = 0;
   const goalDone = () => task.goal.every((g) => atomLayer[g] >= 0);

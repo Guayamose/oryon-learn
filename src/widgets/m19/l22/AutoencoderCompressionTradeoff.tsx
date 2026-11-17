@@ -9,7 +9,6 @@ const assets = import.meta.glob(['./compression-images/*.png', '!./compression-i
 function url(name: string) {
   const value = assets[`./compression-images/${name}`];
   if (typeof value === 'string') return value;
-  if (value && typeof value === 'object' && 'src' in value) return String(value.src);
   return '';
 }
 const choices = (values: Size[]) => values.map(value => ({ value, label: value }));

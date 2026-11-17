@@ -18,7 +18,7 @@ export default function FpnTopDown() {
   return <Widget layout="bottom" ariaLabel="Camino descendente de una FPN" hint="Avanza el flujo, cambia de nivel y compara las asignaciones por tamaño." onReset={reset}
     controls={<>
       <Slider label="Etapa del recorrido" min={0} max={3} step={1} value={stage} onChange={setStage}/>
-      <Segmented<Level> label="Nivel de salida" value={level} onChange={setLevel} options={levels.map(v=>({value:v,label:`P${v}`}))}/>
+      <Segmented label="Nivel de salida" value={String(level)} onChange={v=>setLevel(Number(v) as Level)} options={levels.map(v=>({value:String(v),label:`P${v}`}))}/>
       <Slider label="Lado de una RoI cuadrada en píxeles" min={16} max={512} step={8} value={size} onChange={setSize}/>
     </>}
     readouts={<><Readout label="Nivel seleccionado" value={`P${level}`}/><Readout label="Stride del nivel" value={String(stride)}/><Readout label="RoI elegida" value={`${size} × ${size}`}/><Readout label="Asignación de la RoI" value={`P${selected}`} emphasis/></>}>

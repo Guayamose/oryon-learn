@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {Segmented, Slider, Widget, num, useNarrow} from '@/widgets/kit';
 import data from './wsd-published.json';
 
-type Point = [number, number];
+type Point = number[];
 const runs = ['Cosine (baseline)', 'WSD, decay 10%', 'WSD, decay 20%'] as const;
 const names = ['Coseno', 'WSD, descenso 10 %', 'WSD, descenso 20 %'];
 const loss = data.loss as Record<string, Point[]>;

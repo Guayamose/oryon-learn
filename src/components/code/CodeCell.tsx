@@ -4,7 +4,7 @@ import { Play, Square, RotateCcw, Copy, Check, Cpu, Globe, Undo2, Loader2, Chevr
 import { createEditor, setDoc } from './editor';
 import { OutputView } from './OutputView';
 import { getSession, LabUnavailableError, warmupPyodide } from '@/lib/runtime/sessions';
-import { registerCell, runPrerequisites, pendingBefore } from '@/lib/runtime/cell-registry';
+import { registerCell, runPrerequisites } from '@/lib/runtime/cell-registry';
 import { useRuntime } from '@/lib/runtime/store';
 import type { RunEvent, Runtime } from '@/lib/runtime/types';
 import styles from './CodeCell.module.css';
@@ -34,6 +34,8 @@ export default function CodeCell(props: CodeCellProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [running, setRunning] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
   const [execCount, setExecCount] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
@@ -69,15 +71,16 @@ export default function CodeCell(props: CodeCellProps) {
   }, [runtime]);
 
   const runWithPrereqs = useCallback(async () => {
-    if (running) return;
-    const pending = pendingBefore(index, runtime);
-    if (pending > 0) setNotice(`Ejecutando antes ${pending} celda${pending > 1 ? 's' : ''} anterior${pending > 1 ? 'es' : ''}…`);
-    const ok = await runPrerequisites(index, runtime);
-    if (!ok) {
-      setNotice('Una celda anterior ha fallado. Revísala antes de ejecutar esta.');
-      return;
-    }
-    await execute();
+    if (running || preparingRef.current) return;
+    preparingRef.current = true; setPreparing(true);
+    setNotice('Preparando las celdas anteriores…');
+    try {
+      const ok = await runPrerequisites(index, runtime);
+      if (!ok) { setNotice('Una celda anterior ha fallado. Revísala antes de ejecutar esta.'); return; }
+      await execute();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'No se han podido preparar las celdas anteriores.');
+    } finally { preparingRef.current = false; setPreparing(false); }
   }, [execute, index, runtime, running]);
 
   useEffect(() => {
@@ -206,6 +209,8 @@ export default function CodeCell(props: CodeCellProps) {
             <Square size={13} fill="currentColor" aria-hidden="true" />
             Detener
           </button>
+        ) : preparing ? (
+          <button type="button" className={styles.run} disabled><Loader2 size={13} className={styles.spin} aria-hidden="true" /> Preparando…</button>
         ) : (
           <button type="button" className={styles.run} onClick={runWithPrereqs} disabled={labMissing} title="Ejecutar (Mayús+Intro)">
             <Play size={13} fill="currentColor" aria-hidden="true" />

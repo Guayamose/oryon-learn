@@ -1,0 +1,9 @@
+import {Widget,Readout,Player,useStepper,useNarrow} from '@/widgets/kit';
+export default function DiagnosisSteps(){
+ const stepper=useStepper(4,{interval:1500}),step=stepper.step,narrow=useNarrow(),showFactors=!narrow||step<2;
+ const rows=[['D=0',0,.9,.9,.2],['D=0',1,.9,.1,.2],['D=1',0,.1,.2,.7],['D=1',1,.1,.8,.7]] as const;
+ return <Widget layout="bottom" hint="Avanza desde las tablas hasta el posterior; la evidencia reduce S y después se suma la enfermedad D." onReset={stepper.reset} controls={<Player stepper={stepper} label={()=>['Tablas','Evidencia','Producto','Sumar y normalizar'][step]}/>} readouts={<><Readout label="Fase" value={['tablas','reducir S=1','multiplicar','sumar D y normalizar'][step]}/><Readout label="P(T=1 | S=1)" value={step>=3?(.074/.25).toFixed(3):'pendiente'}/><Readout label="Multiplicaciones del producto reducido" value={step>=2?'8':'0'}/><Readout label="Enumeración ingenua" value="16 multiplicaciones"/></>}>
+ <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'center'}}><thead><tr><th>D</th><th>T</th>{showFactors&&<><th>P(D)</th><th>P(T|D)</th><th>P(S=1|D)</th></>}{step>=2&&<th>Producto</th>}{step>=3&&<th>Aporte al posterior</th>}</tr></thead><tbody>{rows.map(([label,t,p,pt,s])=><tr key={label+t}><td>{label}</td><td>{t}</td>{showFactors&&<><td>{p.toFixed(2)}</td><td>{pt.toFixed(2)}</td><td>{s.toFixed(2)}</td></>}{step>=2&&<td>{(p*pt*s).toFixed(3)}</td>}{step>=3&&<td>{(p*pt*s/.25).toFixed(3)}</td>}</tr>)}</tbody></table></div>
+ <p style={{color:'var(--ink-2)',fontSize:'.85rem'}}>Modelo sintético: D es enfermedad, T prueba y S síntoma; T y S son independientes condicionados a D. La enumeración calcula dos productos por cada una de las ocho configuraciones antes de filtrar; al fijar S se multiplican cuatro filas. Se suman los aportes de D para cada valor de T. No son tiempos medidos.</p>
+ </Widget>;
+}

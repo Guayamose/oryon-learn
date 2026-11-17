@@ -106,7 +106,7 @@ export default function RestartArithmetic() {
       controls={
         <>
           <Slider label="Intentos en la tanda" value={count} min={100} max={3000} step={100} onChange={setCount} format={(v) => String(v)} />
-          <Toggle label="Movimientos laterales (hasta 100 seguidos)" value={side} onChange={setSide} />
+          <Toggle label="Movimientos laterales (hasta 100 seguidos)" checked={side} onChange={setSide} />
           <Slider label="Reinicios $k$" value={k} min={1} max={KMAX} step={1} onChange={setK} format={(v) => String(v)} />
           <Button onClick={() => setSeed((s) => s + 1)}>Otra tanda (semilla {seed + 1})</Button>
         </>

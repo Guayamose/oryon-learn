@@ -1,0 +1,9 @@
+import {useState} from 'react';
+import {Widget,Slider,Readout,num} from '@/widgets/kit';
+import {maxZ,psr} from './math';
+export default function DSR(){
+ const [sr,setSr]=useState(1.5),[T,setT]=useState(756),[n,setN]=useState(100),[sd,setSd]=useState(.6),[skew,setSkew]=useState(-1),[kurt,setKurt]=useState(5);
+ const threshold=maxZ(n)*sd,score=psr(sr/Math.sqrt(252),T,skew,kurt,threshold/Math.sqrt(252));
+ return <Widget layout="bottom" hint="El umbral es el máximo esperado aproximado bajo ensayos independientes; no equivale a un percentil del máximo." onReset={()=>{setSr(1.5);setT(756);setN(100);setSd(.6);setSkew(-1);setKurt(5)}} controls={<><Slider label="Sharpe anual observado" min={0} max={4} step={.1} value={sr} onChange={setSr} format={v=>num(v,1)}/><Slider label="Días" min={126} max={2520} step={126} value={T} onChange={setT}/><Slider label="Ensayos independientes supuestos" min={1} max={500} step={1} value={n} onChange={setN}/><Slider label="Desviación anual entre ensayos" min={.1} max={1.5} step={.1} value={sd} onChange={setSd} format={v=>num(v,1)}/><Slider label="Asimetría" min={-2} max={1} step={.1} value={skew} onChange={setSkew} format={v=>num(v,1)}/><Slider label="Curtosis ordinaria" min={5} max={15} step={1} value={kurt} onChange={setKurt}/></>} readouts={<><Readout label="Umbral anual SR₀" value={num(threshold,3)}/><Readout label="DSR aproximado" value={num(score,3)}/></>}>
+ <p>Se transforma el Sharpe y la desviación anual a unidades diarias antes de aplicar la fórmula con T días. El umbral supone media nula entre ensayos y una varianza representativa; para N=1 se toma cero.</p><p>El DSR es un PSR frente al máximo esperado estimado, no una probabilidad de habilidad ni un control automático del error familiar al 5 %. Dependencia y estimación de varianza alteran su calibración.</p></Widget>
+}

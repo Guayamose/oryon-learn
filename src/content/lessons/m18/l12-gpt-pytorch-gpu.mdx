@@ -1,0 +1,782 @@
+---
+lesson: m18-l12
+status: completa
+---
+
+import VramPlanner from '@/widgets/m18/l12/VramPlanner';
+import InitScale from '@/widgets/m18/l12/InitScale';
+import RunComparator from '@/widgets/m18/l12/RunComparator';
+
+## Del modelo manual a PyTorch
+
+La implementación de <Ref to="m18.gpt-architecture">GPT en NumPy</Ref> proporciona una referencia para verificar una versión con autograd. Primero importamos los pesos y contrastamos logits y gradientes; después escalamos el tamaño y medimos un entrenamiento local.
+
+La <Concept id="m18.residual-scaled-initialization">inicialización residual escalada</Concept> reduce la desviación de las proyecciones que escriben en el flujo residual por un factor que depende de la profundidad. La <Concept id="m18.transformer-training-recipe">receta de entrenamiento</Concept> combina AdamW, un calendario, recorte y acumulación. El <Concept id="m18.transformer-dropout-placement">dropout en transformers</Concept> puede aplicarse a embeddings, atención y salidas residuales, y debe desactivarse al comparar o generar.
+
+<Figure title="Planificar memoria" interactive caption="Cambia el contexto, el microbatch y la acumulación. El cálculo es un modelo explícito, no una medición ni una garantía del pico de memoria.">
+  <VramPlanner client:visible />
+</Figure>
+
+## La misma función, dos convenciones
+
+En NumPy cada proyección usa `x @ w + b`, con `w` de forma `(entrada, salida)`. Una `nn.Linear` de PyTorch guarda `weight` con forma `(salida, entrada)` y aplica su traspuesta al lote. Por eso el cargador copia la traspuesta de Q, K, V, la proyección de salida y las dos matrices de la MLP. Embeddings, posiciones, escalas y sesgos se copian sin trasponer. La cabeza se calcula con `F.linear` y la misma tabla de tokens: el gradiente de salida y el de entrada se acumulan en un único parámetro.
+
+La prueba usa la GELU con aproximación `tanh` y la misma $\eps=10^{-5}$ en LayerNorm, porque cambiar una de estas decisiones impide esperar igualdad exacta. Se usa `float64` en CPU, dropout cero y modo de evaluación. Después se comparan tanto los logits como el gradiente de cada uno de los 36 tensores del modelo exportado; las matrices de gradiente se trasponen de vuelta antes de compararlas. El test de igualdad no demuestra que los dos códigos sean correctos de forma independiente, pero sí detecta muchas discrepancias de forma, orden y acumulación.
+
+La atención llama a [scaled dot product attention](https://docs.pytorch.org/docs/2.11/generated/torch.nn.functional.scaled_dot_product_attention.html) con `is_causal=True`, sin otra máscara. En esta API una máscara booleana `True` indica que la posición participa; no tiene el mismo significado que la máscara de relleno de `MultiheadAttention`. El argumento `dropout_p` se debe poner explícitamente a cero en evaluación: la función aplica la probabilidad que recibe, independientemente del modo del módulo. El backend y la precisión pueden alterar los últimos decimales, por lo que la comparación estricta se hace en CPU y doble precisión.
+
+Para interpretar la prueba sigue un tensor de forma `(B, T, d)`. Cada proyección Q, K o V conserva los tres ejes y reorganiza `d` en `H` cabezas de tamaño `d/H`; la atención devuelve una salida por posición y cabeza. Tras reunir las cabezas, `attn.o` vuelve a escribir en el flujo de anchura `d`. La MLP expande a `4d`, aplica GELU y proyecta de nuevo a `d`. Las dos sumas residuales exigen que las dimensiones de entrada y salida coincidan. Una trasposición equivocada de los pesos puede producir formas válidas si las matrices son cuadradas: por eso también se comparan sus valores y gradientes.
+
+La prueba de paridad utiliza un checkpoint concreto que el alumno exporta en la lección anterior. Una discrepancia debe investigarse primero con las mismas entradas, `eval()`, tipos y parámetros; no se resuelve aumentando la tolerancia sin explicación. Después conviene comprobar causalidad y sobreajuste de un lote fijo, pues dos implementaciones pueden compartir el mismo error. El entrenamiento grande empieza con pesos nuevos: la prueba pequeña valida la traducción de funciones, no implica que se transfieran al modelo grande.
+
+## Por qué escalar el residual
+
+Supón, como aproximación, que cada bloque escribe dos incrementos con media cero, varianza comparable e incorrelacionados entre sí y con el estado anterior. Sin escala, la varianza de la suma de $2L$ incrementos crece proporcionalmente a $2L$. Multiplicar cada incremento por $1/\sqrt{2L}$ mantiene constante la contribución total de esas varianzas. Es una intuición bajo hipótesis, no una garantía: las ramas reales pueden estar correlacionadas y la normalización cambia la dinámica.
+
+GPT-2 describe una inicialización que escala por la raíz del número de capas residuales ([Radford y colaboradores, sección 2.3](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)). En este bloque hay dos proyecciones que escriben en el residual por capa, `attn.o` y `mlp.proj`; el código usa desviación base 0.02 y $0.02/\sqrt{2L}$ en esas dos matrices. No escala indiscriminadamente Q, K, V o el embedding. La figura mide el efecto de esa intervención en una inicialización y unas entradas concretas, sin prometer que el escalado mejore toda ejecución.
+
+La primera celda repite la referencia NumPy para que la comparación local sea autónoma. No entrena ni necesita archivos de informes.
+
+```python run runtime=local hidden title="Referencia NumPy de la lección anterior"
+import io, json
+import numpy as np
+
+def linear(x, w, b):
+    return x @ w + b, (x, w)
+
+def linear_back(dy, cache):
+    x, w = cache
+    return dy @ w.T, x.reshape(-1, x.shape[-1]).T @ dy.reshape(-1, dy.shape[-1]), dy.sum(axis=(0, 1))
+
+def norm(x, g, b, eps=1e-5):
+    centered = x - x.mean(axis=-1, keepdims=True)
+    inv = 1 / np.sqrt((centered * centered).mean(axis=-1, keepdims=True) + eps)
+    z = centered * inv
+    return z * g + b, (z, inv, g)
+
+def norm_back(dy, cache):
+    z, inv, g = cache
+    dz = dy * g
+    dx = inv * (dz - dz.mean(axis=-1, keepdims=True) - z * (dz*z).mean(axis=-1, keepdims=True))
+    return dx, (dy*z).sum(axis=(0, 1)), dy.sum(axis=(0, 1))
+
+def gelu(x):
+    a = np.sqrt(2/np.pi)
+    u = a * (x + .044715*x**3)
+    t = np.tanh(u)
+    return .5*x*(1+t), (x, t)
+
+def gelu_back(dy, cache):
+    x, t = cache
+    return dy * (.5*(1+t) + .5*x*(1-t*t)*np.sqrt(2/np.pi)*(1+3*.044715*x*x))
+
+def attention(x, p, prefix, heads):
+    b, t, d = x.shape
+    dh = d // heads
+    qs, cs = [], []
+    for name in ('q', 'k', 'v'):
+        z, c = linear(x, p[prefix+name+'.w'], p[prefix+name+'.b'])
+        qs.append(z.reshape(b, t, heads, dh).transpose(0, 2, 1, 3)); cs.append(c)
+    q, k, v = qs
+    scores = (q @ k.transpose(0, 1, 3, 2)) / np.sqrt(dh)
+    scores = np.where(np.tril(np.ones((t, t), dtype=bool)), scores, -np.inf)
+    exp = np.exp(scores - np.max(scores, axis=-1, keepdims=True))
+    prob = exp / exp.sum(axis=-1, keepdims=True)
+    joined = (prob @ v).transpose(0, 2, 1, 3).reshape(b, t, d)
+    out, co = linear(joined, p[prefix+'o.w'], p[prefix+'o.b'])
+    return out, (q, k, v, prob, cs, co, heads)
+
+def attention_back(dy, cache, prefix):
+    q, k, v, prob, cs, co, heads = cache
+    djoined, dwo, dbo = linear_back(dy, co)
+    b, t, d = djoined.shape; dh = d // heads
+    da = djoined.reshape(b, t, heads, dh).transpose(0, 2, 1, 3)
+    dp = da @ v.transpose(0, 1, 3, 2)
+    dv = prob.transpose(0, 1, 3, 2) @ da
+    ds = prob * (dp - (dp*prob).sum(axis=-1, keepdims=True))
+    dq = ds @ k / np.sqrt(dh)
+    dk = ds.transpose(0, 1, 3, 2) @ q / np.sqrt(dh)
+    grads = {prefix+'o.w': dwo, prefix+'o.b': dbo}
+    dx = np.zeros((b, t, d))
+    for name, dz, c in zip(('q', 'k', 'v'), (dq, dk, dv), cs):
+        dz = dz.transpose(0, 2, 1, 3).reshape(b, t, d)
+        part, dw, db = linear_back(dz, c)
+        dx += part; grads[prefix+name+'.w'] = dw; grads[prefix+name+'.b'] = db
+    return dx, grads
+
+class GPT:
+    def __init__(self, vocab, context, width, layers, heads, seed=17):
+        assert width % heads == 0 and min(vocab, context, width, layers, heads) > 0
+        self.config = dict(vocab=vocab, context=context, width=width, layers=layers, heads=heads)
+        rng = np.random.default_rng(seed)
+        self.p = {'token': rng.normal(0, .02, (vocab, width)),
+                  'position': rng.normal(0, .02, (context, width)),
+                  'final.g': np.ones(width), 'final.b': np.zeros(width)}
+        for i in range(layers):
+            pre = f'block.{i}.'
+            for n in ('n1', 'n2'):
+                self.p[pre+n+'.g'] = np.ones(width); self.p[pre+n+'.b'] = np.zeros(width)
+            for n in ('q', 'k', 'v', 'o'):
+                self.p[pre+n+'.w'] = rng.normal(0, .02, (width, width)); self.p[pre+n+'.b'] = np.zeros(width)
+            self.p[pre+'fc.w'] = rng.normal(0, .02, (width, 4*width)); self.p[pre+'fc.b'] = np.zeros(4*width)
+            self.p[pre+'proj.w'] = rng.normal(0, .02, (4*width, width)); self.p[pre+'proj.b'] = np.zeros(width)
+
+    def forward(self, ids):
+        p, c = self.p, self.config
+        b, t = ids.shape
+        if t > c['context'] or t < 1: raise ValueError('contexto fuera de rango')
+        x = p['token'][ids] + p['position'][None, :t, :]
+        blocks = []
+        for i in range(c['layers']):
+            pre = f'block.{i}.'
+            n1, cn1 = norm(x, p[pre+'n1.g'], p[pre+'n1.b'])
+            a, ca = attention(n1, p, pre, c['heads'])
+            residual = x + a
+            n2, cn2 = norm(residual, p[pre+'n2.g'], p[pre+'n2.b'])
+            z, cf = linear(n2, p[pre+'fc.w'], p[pre+'fc.b'])
+            z, cg = gelu(z)
+            z, cp = linear(z, p[pre+'proj.w'], p[pre+'proj.b'])
+            x = residual + z
+            blocks.append((cn1, ca, cn2, cf, cg, cp))
+        last, final_cache = norm(x, p['final.g'], p['final.b'])
+        return last @ p['token'].T, (ids, last, final_cache, blocks)
+
+    def loss_and_grads(self, ids, targets):
+        p = self.p
+        logits, (tokens, last, final_cache, blocks) = self.forward(ids)
+        shifted = logits - logits.max(axis=-1, keepdims=True)
+        prob = np.exp(shifted); prob /= prob.sum(axis=-1, keepdims=True)
+        b, t = ids.shape
+        selected = shifted[np.arange(b)[:, None], np.arange(t)[None, :], targets]
+        loss = np.mean(np.log(np.exp(shifted).sum(axis=-1)) - selected)
+        dz = prob.copy(); dz[np.arange(b)[:, None], np.arange(t)[None, :], targets] -= 1
+        dz /= b*t
+        grads = {k: np.zeros_like(v) for k, v in p.items()}
+        grads['token'] += dz.reshape(-1, p['token'].shape[0]).T @ last.reshape(-1, last.shape[-1])
+        dx, grads['final.g'], grads['final.b'] = norm_back(dz @ p['token'], final_cache)
+        for i in range(len(blocks)-1, -1, -1):
+            pre = f'block.{i}.'; cn1, ca, cn2, cf, cg, cp = blocks[i]
+            dz, grads[pre+'proj.w'], grads[pre+'proj.b'] = linear_back(dx, cp)
+            dz = gelu_back(dz, cg)
+            dz, grads[pre+'fc.w'], grads[pre+'fc.b'] = linear_back(dz, cf)
+            dn2, grads[pre+'n2.g'], grads[pre+'n2.b'] = norm_back(dz, cn2)
+            dr = dx + dn2
+            dn1, ga = attention_back(dr, ca, pre); grads.update(ga)
+            dn1, grads[pre+'n1.g'], grads[pre+'n1.b'] = norm_back(dn1, cn1)
+            dx = dr + dn1
+        np.add.at(grads['token'], tokens, dx)
+        grads['position'][:t] += dx.sum(axis=0)
+        return float(loss), grads
+
+def generate(model, prompt, count, seed=17):
+    rng = np.random.default_rng(seed)
+    ids = list(prompt)
+    if not ids: raise ValueError('el prompt no puede estar vacío')
+    for _ in range(count):
+        x = np.array([ids[-model.config['context']:]], dtype=int)
+        logits, _ = model.forward(x)
+        z = logits[0, -1]; p = np.exp(z-z.max()); p /= p.sum()
+        ids.append(int(rng.choice(len(p), p=p)))
+    return ids
+
+class AdamW:
+    def __init__(self, model, beta1=.9, beta2=.95, eps=1e-8, decay=.1):
+        self.m = {k: np.zeros_like(v) for k,v in model.p.items()}
+        self.v = {k: np.zeros_like(v) for k,v in model.p.items()}
+        self.t = 0; self.b1=beta1; self.b2=beta2; self.eps=eps; self.decay=decay
+    def step(self, model, grads, lr, clip=1.):
+        self.t += 1
+        norm = np.sqrt(sum(float(np.sum(g*g)) for g in grads.values()))
+        scale = min(1., clip/max(norm, 1e-30))
+        for k, p in model.p.items():
+            g = grads[k]*scale
+            self.m[k] = self.b1*self.m[k] + (1-self.b1)*g
+            self.v[k] = self.b2*self.v[k] + (1-self.b2)*g*g
+            mh = self.m[k]/(1-self.b1**self.t); vh = self.v[k]/(1-self.b2**self.t)
+            if k.endswith('.w'): p *= 1-lr*self.decay
+            p -= lr*mh/(np.sqrt(vh)+self.eps)
+        return norm
+
+def windows(data, context, batch, rng):
+    data = np.asarray(data, dtype=int)
+    if len(data) <= context: raise ValueError('corpus demasiado corto')
+    starts = rng.integers(0, len(data)-context, size=batch)
+    return np.stack([data[i:i+context] for i in starts]), np.stack([data[i+1:i+context+1] for i in starts])
+
+def learning_rate(step, total, warmup, peak, floor=.1):
+    if step < warmup: return peak*(step+1)/warmup
+    phase = min(1., (step-warmup)/max(1, total-warmup))
+    return peak*(floor+(1-floor)*.5*(1+np.cos(np.pi*phase)))
+
+def train_steps(model, opt, data, rng, count, batch=4, total=1000, warmup=50, peak=.001, fixed=None):
+    history = []
+    for _ in range(count):
+        x, y = fixed if fixed is not None else windows(data, model.config['context'], batch, rng)
+        loss, grad = model.loss_and_grads(x, y)
+        lr = learning_rate(opt.t, total, warmup, peak)
+        magnitude = opt.step(model, grad, lr)
+        history.append((opt.t, loss, lr, magnitude))
+    return history
+
+def export_npz(model, characters):
+    if len(characters) != model.config['vocab'] or len(set(characters)) != len(characters):
+        raise ValueError('vocabulario inconsistente')
+    output = io.BytesIO()
+    np.savez_compressed(output, config=np.asarray(json.dumps(model.config, sort_keys=True)),
+                        characters=np.asarray(characters), **model.p)
+    return output.getvalue()
+
+def load_npz(content):
+    with np.load(io.BytesIO(content), allow_pickle=False) as archive:
+        config = json.loads(str(archive['config']))
+        chars = archive['characters'].tolist()
+        model = GPT(**config)
+        if len(chars) != config['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inconsistente')
+        if set(archive.files) != set(model.p) | {'config', 'characters'}: raise ValueError('faltan o sobran tensores')
+        for key, value in model.p.items():
+            tensor = archive[key]
+            if tensor.shape != value.shape or not np.all(np.isfinite(tensor)): raise ValueError('tensor inválido: ' + key)
+            value[:] = tensor
+    return model, chars
+```
+
+La implementación siguiente conserva la misma convención matemática y utiliza matrices de PyTorch almacenadas como (salida, entrada).
+
+```python run runtime=local title="GPT PyTorch y cargadores"
+import io, json, math
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+class Attention(nn.Module):
+    def __init__(self, width, heads, dropout):
+        super().__init__()
+        assert width % heads == 0
+        self.heads = heads; self.dropout_p = dropout
+        self.q = nn.Linear(width, width); self.k = nn.Linear(width, width)
+        self.v = nn.Linear(width, width); self.o = nn.Linear(width, width)
+        self.residual_dropout = nn.Dropout(dropout)
+    def forward(self, x, diagnostics=False):
+        b, t, d = x.shape; dh = d // self.heads
+        def split(linear): return linear(x).view(b, t, self.heads, dh).transpose(1, 2)
+        q, k, v = split(self.q), split(self.k), split(self.v)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=self.dropout_p if self.training else 0.)
+        entropy = None
+        if diagnostics:
+            scores = (q @ k.transpose(-2, -1)) / math.sqrt(dh)
+            mask = torch.ones((t,t), dtype=torch.bool, device=x.device).tril()
+            probs = scores.masked_fill(~mask, float('-inf')).softmax(-1)
+            entropy = -(probs * probs.clamp_min(1e-30).log()).sum(-1).mean().detach()
+        out = out.transpose(1,2).contiguous().view(b,t,d)
+        return self.residual_dropout(self.o(out)), entropy
+
+class MLP(nn.Module):
+    def __init__(self, width, dropout):
+        super().__init__()
+        self.fc = nn.Linear(width, 4*width); self.proj = nn.Linear(4*width, width)
+        self.dropout = nn.Dropout(dropout)
+    def forward(self, x):
+        return self.dropout(self.proj(F.gelu(self.fc(x), approximate='tanh')))
+
+class Block(nn.Module):
+    def __init__(self, width, heads, dropout):
+        super().__init__()
+        self.n1 = nn.LayerNorm(width, eps=1e-5); self.n2 = nn.LayerNorm(width, eps=1e-5)
+        self.attn = Attention(width, heads, dropout); self.mlp = MLP(width, dropout)
+    def forward(self, x, diagnostics=False):
+        a, entropy = self.attn(self.n1(x), diagnostics)
+        x = x + a
+        return x + self.mlp(self.n2(x)), entropy
+
+class TorchGPT(nn.Module):
+    def __init__(self, vocab, context, width, layers, heads, dropout=0.):
+        super().__init__()
+        if width % heads: raise ValueError('width debe ser divisible por heads')
+        self.config = dict(vocab=vocab, context=context, width=width, layers=layers, heads=heads, dropout=dropout)
+        self.token = nn.Embedding(vocab, width); self.position = nn.Embedding(context, width)
+        self.embedding_dropout = nn.Dropout(dropout)
+        self.blocks = nn.ModuleList([Block(width, heads, dropout) for _ in range(layers)])
+        self.final = nn.LayerNorm(width, eps=1e-5)
+        self.apply(self._init)
+        for block in self.blocks:
+            nn.init.normal_(block.attn.o.weight, mean=0, std=.02/math.sqrt(2*layers))
+            nn.init.normal_(block.mlp.proj.weight, mean=0, std=.02/math.sqrt(2*layers))
+    @staticmethod
+    def _init(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0, std=.02)
+            if isinstance(module, nn.Linear) and module.bias is not None: nn.init.zeros_(module.bias)
+    def forward(self, ids, targets=None, diagnostics=False):
+        b, t = ids.shape
+        if t < 1 or t > self.config['context']: raise ValueError('contexto fuera de rango')
+        pos = torch.arange(t, device=ids.device)
+        x = self.embedding_dropout(self.token(ids) + self.position(pos)[None,:,:])
+        entropies = []
+        for block in self.blocks:
+            x, entropy = block(x, diagnostics)
+            if diagnostics: entropies.append(entropy)
+        logits = F.linear(self.final(x), self.token.weight)
+        loss = None if targets is None else F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1))
+        return logits, loss, entropies
+    @torch.no_grad()
+    def generate(self, ids, count, generator):
+        self.eval()
+        for _ in range(count):
+            logits, _, _ = self(ids[:, -self.config['context']:])
+            probs = logits[:, -1].softmax(-1)
+            token = torch.multinomial(probs, 1, generator=generator)
+            ids = torch.cat((ids, token), dim=1)
+        return ids
+
+def load_numpy_checkpoint(path, dtype=torch.float64):
+    with np.load(path, allow_pickle=False) as z:
+        cfg = json.loads(str(z['config'])); chars = z['characters'].tolist()
+        model = TorchGPT(**cfg, dropout=0.).to(dtype=dtype)
+        if len(chars) != cfg['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inválido')
+        expected = {'config', 'characters', 'token', 'position', 'final.g', 'final.b'}
+        for i in range(cfg['layers']):
+            for n in ('n1', 'n2'):
+                expected.update({f'block.{i}.{n}.g', f'block.{i}.{n}.b'})
+            for n in ('q', 'k', 'v', 'o', 'fc', 'proj'):
+                expected.update({f'block.{i}.{n}.w', f'block.{i}.{n}.b'})
+        if set(z.files) != expected: raise ValueError('nombres de tensores incompatibles')
+        with torch.no_grad():
+            def copy(parameter, name, transpose=False):
+                a = z[name]
+                if transpose: a = a.T
+                if tuple(a.shape) != tuple(parameter.shape) or not np.isfinite(a).all(): raise ValueError('tensor inválido: '+name)
+                parameter.copy_(torch.as_tensor(a.copy(), dtype=dtype))
+            copy(model.token.weight, 'token'); copy(model.position.weight, 'position')
+            copy(model.final.weight, 'final.g'); copy(model.final.bias, 'final.b')
+            for i, block in enumerate(model.blocks):
+                pre = f'block.{i}.'
+                for name in ('n1','n2'):
+                    layer = getattr(block, name)
+                    copy(layer.weight, pre+name+'.g'); copy(layer.bias, pre+name+'.b')
+                for name in ('q','k','v','o'):
+                    layer = getattr(block.attn, name)
+                    copy(layer.weight, pre+name+'.w', True); copy(layer.bias, pre+name+'.b')
+                for name in ('fc','proj'):
+                    layer = getattr(block.mlp, name)
+                    copy(layer.weight, pre+name+'.w', True); copy(layer.bias, pre+name+'.b')
+    return model, chars
+
+def configure_optimizers(model, weight_decay, lr=.0003):
+    decay, no_decay = [], []
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad: continue
+        if parameter.ndim >= 2 and name not in ('token.weight','position.weight'): decay.append(parameter)
+        else: no_decay.append(parameter)
+    return torch.optim.AdamW([{'params': decay, 'weight_decay': weight_decay},
+                              {'params': no_decay, 'weight_decay': 0.}], lr=lr, betas=(.9,.95))
+
+def save_checkpoint(path, model, characters):
+    if len(characters) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    torch.save({'config': model.config, 'characters': list(characters), 'state_dict': model.state_dict()}, path)
+
+def load_checkpoint(path, map_location='cpu'):
+    state = torch.load(path, map_location=map_location, weights_only=True)
+    model = TorchGPT(**state['config']).to(device=map_location, dtype=state['state_dict']['token.weight'].dtype)
+    model.load_state_dict(state['state_dict'], strict=True)
+    if len(state['characters']) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    return model, state['characters']
+```
+
+Descarga `gpt-numpy.npz` con el panel de la lección anterior y colócalo en el directorio del laboratorio, o edita `numpy_path` en esta celda. Para comparar, usamos CPU, `float64`, `dropout=0` y el mismo lote; no es una medición de velocidad. El archivo pequeño de PyTorch que se guarda contiene los mismos pesos y vocabulario, no un entrenamiento nuevo.
+
+```python run runtime=local title="Igualdad de logits y gradientes"
+import os
+torch.set_num_threads(1)
+numpy_path = Path(os.environ.get('GPT_NUMPY_FILE', 'gpt-numpy.npz'))
+manual, chars_numpy = load_npz(numpy_path.read_bytes())
+converted, chars_torch = load_numpy_checkpoint(numpy_path)
+converted.eval()
+assert chars_numpy == chars_torch
+ids = np.array([[0,1,2,3,4], [4,3,2,1,0]], dtype=np.int64)
+targets = np.array([[1,2,3,4,5], [3,2,1,0,6]], dtype=np.int64)
+numpy_logits, _ = manual.forward(ids)
+numpy_loss, numpy_grads = manual.loss_and_grads(ids, targets)
+torch_logits, torch_loss, _ = converted(torch.tensor(ids), torch.tensor(targets))
+torch_loss.backward()
+errors = {}
+for name, parameter in converted.named_parameters():
+    if name == 'token.weight': source, transpose = 'token', False
+    elif name == 'position.weight': source, transpose = 'position', False
+    elif name == 'final.weight': source, transpose = 'final.g', False
+    elif name == 'final.bias': source, transpose = 'final.b', False
+    else:
+        parts = name.split('.'); index = parts[1]
+        if parts[2] in ('n1','n2'):
+            source = f'block.{index}.{parts[2]}.{ "g" if parts[3] == "weight" else "b" }'; transpose = False
+        else:
+            group, layer, kind = parts[2:]
+            source = f'block.{index}.{layer}.{ "w" if kind == "weight" else "b" }'; transpose = kind == 'weight'
+    expected = numpy_grads[source].T if transpose else numpy_grads[source]
+    errors[name] = float(np.max(np.abs(parameter.grad.detach().numpy() - expected)))
+logit_error = float(np.max(np.abs(numpy_logits-torch_logits.detach().numpy())))
+loss_error = abs(numpy_loss-torch_loss.item())
+print('Máximo error logits:', logit_error, 'pérdida:', loss_error)
+print('Máximo error de gradiente:', max(errors.values()), 'tensores:', len(errors))
+assert logit_error < 1e-10 and loss_error < 1e-10 and max(errors.values()) < 1e-9
+small_out = Path(os.environ.get('GPT_SMALL_OUT', 'gpt-pytorch-small.pt'))
+save_checkpoint(small_out, converted, chars_torch)
+reloaded, reloaded_chars = load_checkpoint(small_out)
+reloaded.eval()
+again, _, _ = reloaded(torch.tensor(ids))
+assert reloaded_chars == chars_torch and torch.allclose(again, torch_logits, atol=1e-10, rtol=1e-10)
+print('Checkpoint pequeño recargado, dtype:', next(reloaded.parameters()).dtype)
+```
+
+## Un modelo mayor en la GPU
+
+Descarga el [corpus Tiny Shakespeare](https://github.com/karpathy/char-rnn/blob/master/data/tinyshakespeare/input.txt) como `input.txt` en el directorio del laboratorio o ajusta `GPT_CORPUS_FILE`. Esta celda usa por defecto cinco actualizaciones para comprobar el flujo. Con `GPT_FULL=1` usa 1 000; `GPT_STEPS` permite fijar otro presupuesto. El archivo `gpt-pytorch.pt` guarda configuración, vocabulario y `state_dict` del modelo grande; el optimizador y el generador aleatorio no se guardan, así que no es una reanudación exacta.
+
+La versión comprobada del corpus tiene 1 115 394 caracteres y 65 símbolos. Se divide el texto antes de construir ventanas: 1 003 854 caracteres para entrenamiento y 111 540 para validación. Como el vocabulario se obtiene del corpus entero, se conocen los símbolos de validación, pero no sus secuencias. El modelo de seis bloques, anchura 384 y contexto 128 tiene 10 721 664 parámetros únicos; su tabla de salida sigue atada a la entrada. El archivo descargado puede cambiar, así que la celda imprime su SHA-256 en lugar de asumir que todas las copias son idénticas.
+
+Un paso del optimizador acumula cuatro microbatches de ocho ventanas: el lote efectivo es 32 ventanas, o 4 096 tokens. Cada pérdida media se divide por cuatro antes de `backward`, y se actualiza una sola vez tras acumular. Con lotes del mismo tamaño esto equivale al gradiente medio del lote concatenado salvo diferencias numéricas y de las máscaras aleatorias de dropout. El recorte se aplica a la norma conjunta después de acumular, no por separado en cada microbatch. AdamW usa $\beta_2=0.95$; se excluyen explícitamente embeddings, posiciones, normas y sesgos del decaimiento.
+
+El calendario sube linealmente durante 50 actualizaciones y después desciende por coseno hasta una décima parte del máximo. El warmup evita comenzar directamente con el paso máximo mientras los momentos de AdamW todavía se están estimando; no elimina la necesidad de revisar la tasa. El recorte limita la norma del gradiente que recibe el optimizador cuando supera uno, pero no garantiza que la actualización efectiva de AdamW tenga esa misma norma. La norma registrada es la anterior al recorte: un pico aislado no demuestra por sí solo un fallo, pero picos repetidos junto con pérdida creciente merecen inspección.
+
+El dropout se aplica a la suma de embeddings, a las probabilidades de atención y a las salidas de las dos ramas residuales. En entrenamiento introduce máscaras aleatorias; en evaluación y generación `model.eval()` las desactiva. Comparar una pérdida de entrenamiento con dropout contra una de validación sin él puede producir curvas con distinta escala incluso sin fuga de datos. Conviene observar ambas curvas junto con muestras y con la norma de gradiente, no seleccionar una receta por un único número.
+
+El valor no es universal. [nanoGPT](https://github.com/karpathy/nanoGPT/blob/master/train.py) propone cero para su configuración de preentrenamiento, mientras que su [configuración de Shakespeare por caracteres](https://github.com/karpathy/nanoGPT/blob/master/config/train_shakespeare_char.py) usa 0.2. En un corpus pequeño, muchas ventanas se solapan y el modelo puede memorizar; el dropout puede reducir ese ajuste a costa de hacer más difícil la optimización. Con grandes cantidades de datos y menos reutilización, esa regularización puede aportar menos. La ablación mide lo que ocurre en este corpus y presupuesto, no demuestra una regla para todos los tamaños.
+
+## Presupuesto antes de ejecutar
+
+Para $P$ parámetros en FP32, pesos y gradientes ocupan cada uno aproximadamente $4P$ bytes. AdamW guarda dos momentos del mismo tamaño: otros $8P$ bytes. Así, solo esas cuatro copias suman $16P$ bytes, sin contar activaciones, buffers, fragmentación ni otros procesos. BF16 bajo autocast no convierte necesariamente esos cuatro grupos: aquí los parámetros y momentos permanecen en FP32. La figura separa estos componentes y añade un modelo explícito de activaciones; su término cuadrático para atención puede sobreestimar implementaciones fusionadas y aun así omitir otros costes.
+
+Al reducir el microbatch disminuyen las activaciones simultáneas, y la acumulación permite recuperar el número de tokens por actualización. Sin embargo, más acumulación no amplía el contexto de cada ejemplo ni equivale a ejecutar más secuencias en paralelo: puede cambiar el rendimiento y el ruido del gradiente. Aumentar $T$ encarece las activaciones y, para una atención materializada, el término de puntuaciones crece como $T^2$. Si aparece un error de memoria, prueba un microbatch o contexto menor, mide el pico de nuevo y revisa también memoria reservada y otros procesos. El estimador no sustituye esa medición.
+
+El entrenamiento activa autocast a BF16 si la GPU lo admite; los parámetros y los estados de AdamW siguen en FP32. Si no lo admite, usa FP32. El resultado depende del dispositivo y de los kernels elegidos. La medición sincroniza CUDA antes y después del tramo cronometrado, cuenta todos los tokens procesados y registra el pico de memoria asignada por PyTorch en ese proceso. Ese pico no incluye necesariamente toda la memoria reservada, fragmentación u otros procesos, de modo que no garantiza que otra ejecución quepa en un dispositivo de 8 GiB.
+
+Cada cien pasos y al final se evalúa el mismo lote de validación y se genera una muestra con la misma semilla. Se devuelve después el modelo a modo de entrenamiento. La velocidad registrada incluye esas pausas de diagnóstico y la preparación de lotes, por lo que describe este bucle completo y no solo los kernels de entrenamiento. Guardar los registros permite relacionar un cambio de pérdida con la tasa, la norma y las muestras. Un único lote de validación es rápido para detectar problemas, pero una evaluación de calidad debería agregar muchos lotes independientes.
+
+```python run runtime=local title="Entrenar y registrar un GPT de más de 10 M"
+import hashlib, time
+corpus_path = Path(os.environ.get('GPT_CORPUS_FILE', 'input.txt'))
+raw = corpus_path.read_bytes()
+text = raw.decode('utf-8')
+print('Corpus SHA-256:', hashlib.sha256(raw).hexdigest())
+characters = sorted(set(text)); mapping = {c:i for i,c in enumerate(characters)}
+data = np.array([mapping[c] for c in text], dtype=np.int64)
+cut = int(.9*len(data)); train_data, val_data = data[:cut], data[cut:]
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+if device.type != 'cuda': raise RuntimeError('Este entrenamiento requiere una GPU CUDA; la comparación pequeña anterior funciona en CPU.')
+torch.manual_seed(1712); np_rng = np.random.default_rng(1712)
+cfg = dict(vocab=len(characters), context=128, width=384, layers=6, heads=6, dropout=.1)
+model = TorchGPT(**cfg).to(device)
+opt = configure_optimizers(model, weight_decay=.1, lr=.0003)
+batch_size, accumulation = 8, 4
+full = os.environ.get('GPT_FULL') == '1'
+steps = int(os.environ.get('GPT_STEPS', '1000' if full else '5'))
+assert steps > 0
+def make_batch(data, generator):
+    starts = generator.integers(0, len(data)-cfg['context'], size=batch_size)
+    x = np.stack([data[i:i+cfg['context']] for i in starts])
+    y = np.stack([data[i+1:i+cfg['context']+1] for i in starts])
+    return torch.from_numpy(x).to(device), torch.from_numpy(y).to(device)
+def rate(step, total, warmup=50, peak=.0003, floor=.1):
+    if step < warmup: return peak*(step+1)/warmup
+    phase = min(1., (step-warmup)/max(1,total-warmup))
+    return peak*(floor+(1-floor)*.5*(1+math.cos(math.pi*phase)))
+use_bf16 = torch.cuda.is_bf16_supported()
+torch.cuda.reset_peak_memory_stats(device)
+torch.cuda.synchronize(device); begin = time.perf_counter()
+val_rng = np.random.default_rng(1812)
+vx, vy = make_batch(val_data, val_rng)
+model.train(); records, diagnostics = [], []
+for step_index in range(steps):
+    for group in opt.param_groups: group['lr'] = rate(step_index, max(1000, steps))
+    opt.zero_grad(set_to_none=True)
+    accumulated = 0.
+    for _ in range(accumulation):
+        x_batch, y_batch = make_batch(train_data, np_rng)
+        with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=use_bf16):
+            _, loss, _ = model(x_batch, y_batch)
+            scaled_loss = loss / accumulation
+        scaled_loss.backward(); accumulated += float(scaled_loss.detach())
+    grad_norm = nn.utils.clip_grad_norm_(model.parameters(), 1.)
+    opt.step()
+    records.append({'step': step_index+1, 'train': accumulated, 'grad': float(grad_norm), 'lr': opt.param_groups[0]['lr']})
+    if (step_index+1) % 100 == 0 or step_index+1 == steps:
+        model.eval()
+        with torch.no_grad():
+            _, val_loss, entropies = model(vx, vy, diagnostics=True)
+            prompt = torch.tensor([[mapping['F']]], dtype=torch.long, device=device)
+            generated = model.generate(prompt, 40, torch.Generator(device=device).manual_seed(1712))[0].tolist()
+        sample = ''.join(characters[k] for k in generated)
+        diagnostics.append({'step': step_index+1, 'val': float(val_loss),
+                            'entropy': [float(e) for e in entropies], 'sample': sample})
+        print('Diagnóstico paso', step_index+1, 'validación:', float(val_loss), 'muestra:', repr(sample), flush=True)
+        model.train()
+torch.cuda.synchronize(device); elapsed = time.perf_counter()-begin
+peak = torch.cuda.max_memory_allocated(device)
+model.eval()
+print('Parámetros únicos:', sum(p.numel() for p in model.parameters()))
+print('Pasos:', steps, 'pérdida final:', records[-1]['train'], 'validación:', float(val_loss))
+print('Norma de gradiente antes del recorte:', records[-1]['grad'])
+print('Entropía por capa:', [float(e) for e in entropies])
+print('Tokens/s sincronizados:', steps*batch_size*accumulation*cfg['context']/elapsed)
+print('Pico de memoria asignada en bytes:', peak, 'BF16:', use_bf16)
+print('Muestra:', repr(sample))
+torch_out = Path(os.environ.get('GPT_TORCH_OUT', 'gpt-pytorch.pt'))
+save_checkpoint(torch_out, model, characters)
+print('Checkpoint guardado:', torch_out)
+```
+
+En una comprobación local de cinco pasos sobre una RTX 3060, el modelo produjo un pico asignado de 332 101 632 bytes (aproximadamente 316.7 MiB) y una pérdida de validación de 3.4541 en el lote de diagnóstico. Son cifras de esa ejecución breve, no una medida del modelo entrenado ni una promesa de memoria para otras configuraciones. La muestra generada en esa prueba era mayormente ruido. La velocidad de la GPU compartida varía; ejecuta la celda de nuevo para medir tu propio entorno.
+
+Con `GPT_FULL=1` se ejecutaron además 1 000 pasos en esa GPU: la pérdida del mismo lote fijo pasó de 2.3759 en el paso 100 a 1.8513 en el 1 000. La pérdida de entrenamiento del último paso fue 1.7390; el pico asignado fue 332 105 728 bytes y el bucle completo procesó aproximadamente 10 682 tokens por segundo, incluyendo diagnósticos. Las muestras presentaron palabras y estructura de diálogo, pero aún contienen fragmentos y errores: esta ejecución no demuestra texto coherente. La comparación usa una única semilla y un solo lote de validación; la velocidad depende de la carga y del entorno.
+
+La siguiente celda usa `matplotlib` para mostrar lo que registró tu propia ejecución. La curva de entrenamiento contiene todos los pasos, mientras que la validación y la entropía solo se miden en los puntos de diagnóstico; en el modo corto verás un único punto de validación. La línea de la norma es anterior al recorte y puede superar uno sin contradecir el límite aplicado después.
+
+```python run runtime=local title="Revisar las curvas del entrenamiento"
+import matplotlib.pyplot as plt
+fig, axes = plt.subplots(1, 2, figsize=(10, 3.5), constrained_layout=True)
+axes[0].plot([r['step'] for r in records], [r['train'] for r in records], label='entrenamiento')
+axes[0].plot([r['step'] for r in diagnostics], [r['val'] for r in diagnostics], 'o-', label='validación fija')
+axes[0].set(xlabel='paso', ylabel='pérdida'); axes[0].legend()
+axes[1].plot([r['step'] for r in records], [r['grad'] for r in records], label='norma antes del recorte')
+axes[1].set(xlabel='paso', ylabel='norma'); axes[1].legend()
+plt.show()
+print('Entropía por capa en cada diagnóstico:', [(r['step'], r['entropy']) for r in diagnostics])
+```
+
+## Continuar con un optimizador nuevo
+
+El checkpoint contiene pesos, configuración y vocabulario, pero no momentos ni estado aleatorio. La siguiente celda opcional carga `gpt-pytorch.pt` o la ruta `GPT_TORCH_FILE`, crea AdamW de nuevo y añade 2 000 pasos; `GPT_CONTINUE_STEPS` permite una prueba más corta. Para reproducir el ensayo descrito, genera antes un checkpoint de 3 000 pasos con `GPT_STEPS=3000`, usa el mismo corpus y conserva su hash. El calendario de esta continuación comienza de nuevo y las semillas de lotes son nuevas: es una continuación desde pesos, no una reanudación exacta.
+
+Se evalúa siempre el mismo lote de validación y se generan seis muestras fijadas: tres prompts, cada uno con temperaturas 0.7 y 1.0 y semillas concretas. En una ejecución sobre la RTX 3060 la pérdida de ese lote pasó de 1.6278 a 1.6029 tras los 2 000 pasos adicionales. La muestra con `KING:`, temperatura 0.7 y semilla 1812 continuó con `To my master and my father kingly justice` y `To be answer'd and that I may be my lord.` Las muestras contienen frases reconocibles, junto con errores gramaticales y fragmentos; no establecen coherencia sostenida. El código guarda un checkpoint y los diagnósticos con rutas configurables. No se ejecuta automáticamente en la comprobación corta por su duración.
+
+```python run runtime=local norun-test title="Continuar desde pesos y comparar seis muestras"
+import os, json, math, time, hashlib
+torch.set_num_threads(1)
+raw=Path(os.environ.get('GPT_CORPUS_FILE','input.txt')).read_bytes();text=raw.decode('utf-8')
+model,chars=load_checkpoint(os.environ.get('GPT_TORCH_FILE','gpt-pytorch.pt'),map_location='cuda');mapping={c:i for i,c in enumerate(chars)}
+assert sorted(set(text))==chars and hashlib.sha256(raw).hexdigest()=='86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed'
+data=np.array([mapping[c] for c in text],dtype=np.int64);cut=int(.9*len(data));train,val=data[:cut],data[cut:]
+rng=np.random.default_rng(2718); val_rng=np.random.default_rng(1812);B=8;T=model.config['context'];acc=4;device=torch.device('cuda')
+def batch(part,generator):
+ starts=generator.integers(0,len(part)-T,size=B);x=np.stack([part[i:i+T] for i in starts]);y=np.stack([part[i+1:i+T+1] for i in starts]);return torch.from_numpy(x).to(device),torch.from_numpy(y).to(device)
+vx,vy=batch(val,val_rng)
+@torch.no_grad()
+def samples():
+ model.eval(); results=[]
+ for prompt,seed,temp in [('F',1712,.7),('F',1713,1.),('KING:',1812,.7),('KING:',1813,1.),('The ',1912,.7),('The ',1913,1.)]:
+  ids=torch.tensor([[mapping[c] for c in prompt]],device=device);gen=torch.Generator(device='cuda').manual_seed(seed)
+  for _ in range(100):
+   logits,_,_=model(ids[:,-T:]);probs=(logits[:,-1]/temp).softmax(-1);ids=torch.cat((ids,torch.multinomial(probs,1,generator=gen)),1)
+  results.append({'prompt':prompt,'seed':seed,'temperature':temp,'sample':''.join(chars[i] for i in ids[0].tolist())})
+ return results
+@torch.no_grad()
+def evaluate():
+ model.eval();_,loss,_=model(vx,vy);return float(loss)
+optimizer=configure_optimizers(model,.1,lr=.0001);steps=int(os.environ.get('GPT_CONTINUE_STEPS','2000'));assert steps>0
+bf16=torch.cuda.is_bf16_supported();torch.manual_seed(2718)
+records=[]; start=time.perf_counter(); print('antes:',evaluate(),samples(),flush=True)
+for step in range(steps):
+ model.train();optimizer.zero_grad(set_to_none=True);total=0.
+ lr=.0001*(.1+.9*.5*(1+math.cos(math.pi*min(step,2000)/2000)))
+ for group in optimizer.param_groups:group['lr']=lr
+ for _ in range(acc):
+  x,y=batch(train,rng)
+  with torch.autocast('cuda',dtype=torch.bfloat16,enabled=bf16):_,loss,_=model(x,y);scaled=loss/acc
+  scaled.backward();total+=float(scaled.detach())
+ norm=nn.utils.clip_grad_norm_(model.parameters(),1.);optimizer.step()
+ if (step+1)%500==0 or step+1==steps:
+  record={'step_extra':step+1,'train':total,'validation':evaluate(),'grad':float(norm),'samples':samples()};records.append(record);print(json.dumps(record,ensure_ascii=False),flush=True)
+save_checkpoint(os.environ.get('GPT_CONTINUE_OUT','gpt-pytorch-continued.pt'),model,chars)
+Path(os.environ.get('GPT_CONTINUE_REPORT','gpt-continuation.json')).write_text(json.dumps({'optimizer':'nuevo AdamW','extra_steps':steps,'records':records},ensure_ascii=False),encoding='utf-8')
+print('Checkpoint guardado. Segundos:',time.perf_counter()-start,flush=True)
+```
+
+## Ablaciones controladas
+
+La celda siguiente compara una receta de referencia con seis cambios, usando tres semillas y los mismos lotes para las condiciones de cada semilla. El modo corto hace diez actualizaciones por ejecución: verifica el experimento, no establece cuál es mejor. Con `GPT_ABLATION_FULL=1` hace 300. Todos estos modelos son pequeños para que la comparación sea practicable; se evalúan en el mismo lote reservado y con dropout desactivado.
+
+Las siete condiciones son base, sin warmup, $\beta_2=0.999$, sin recorte, decay en todos los parámetros, sin escala residual y dropout. Cada una cambia una decisión respecto de la base. Para el ensayo sin escala se multiplican las mismas dos proyecciones residuales por $\sqrt{2L}$, recuperando desviación 0.02; las demás matrices y los lotes parten de la misma semilla. La comparación usa un modelo de dos capas y anchura 64, no el de 10.7 millones de parámetros. Comparar medias de tres semillas reduce la dependencia de una sola inicialización, pero no da una conclusión universal, especialmente con una única muestra de validación.
+
+```python run runtime=local title="Ablaciones con tres semillas"
+conditions = ['base', 'sin warmup', 'beta2 0.999', 'sin recorte', 'decay total', 'sin escala', 'dropout']
+abl_steps = 300 if os.environ.get('GPT_ABLATION_FULL') == '1' else 10
+def small_batch(part, rng, size=4, context=32):
+    starts = rng.integers(0, len(part)-context, size=size)
+    a = np.stack([part[i:i+context] for i in starts]); b = np.stack([part[i+1:i+context+1] for i in starts])
+    return torch.from_numpy(a).to(device), torch.from_numpy(b).to(device)
+fixed_val = small_batch(val_data, np.random.default_rng(1912))
+ablation_records = []
+for seed in (1,2,3):
+    for condition in conditions:
+        torch.manual_seed(seed)
+        candidate = TorchGPT(len(characters), 32, 64, 2, 4, dropout=.1 if condition == 'dropout' else 0.).to(device)
+        if condition == 'sin escala':
+            with torch.no_grad():
+                for block in candidate.blocks:
+                    block.attn.o.weight.mul_(math.sqrt(2*candidate.config['layers']))
+                    block.mlp.proj.weight.mul_(math.sqrt(2*candidate.config['layers']))
+        if condition == 'decay total':
+            optimizer = torch.optim.AdamW(candidate.parameters(), lr=.0003, betas=(.9,.95), weight_decay=.1)
+        else:
+            optimizer = configure_optimizers(candidate, .1)
+        if condition == 'beta2 0.999':
+            for group in optimizer.param_groups: group['betas'] = (.9,.999)
+        batch_rng = np.random.default_rng(seed+5000)
+        trace = []
+        for step_index in range(abl_steps):
+            lr = rate(step_index, 300, warmup=0 if condition == 'sin warmup' else 10)
+            for group in optimizer.param_groups: group['lr'] = lr
+            candidate.train(); xb, yb = small_batch(train_data, batch_rng)
+            _, loss, _ = candidate(xb, yb)
+            optimizer.zero_grad(set_to_none=True); loss.backward()
+            norm = nn.utils.clip_grad_norm_(candidate.parameters(), 1.) if condition != 'sin recorte' else torch.sqrt(sum((p.grad.detach()**2).sum() for p in candidate.parameters() if p.grad is not None))
+            optimizer.step()
+            if (step_index+1) % 5 == 0 or step_index == 0:
+                candidate.eval()
+                with torch.no_grad(): _, val_loss, _ = candidate(*fixed_val)
+                trace.append({'step': step_index+1, 'train': float(loss.detach()), 'val': float(val_loss), 'grad': float(norm)})
+        ablation_records.append({'condition': condition, 'seed': seed, 'trace': trace})
+for condition in conditions:
+    vals = [r['trace'][-1]['val'] for r in ablation_records if r['condition'] == condition]
+    print(condition, 'pasos:', abl_steps, 'validación media:', float(np.mean(vals)), 'por semilla:', vals)
+ablation_path = Path(os.environ.get('GPT_ABLATION_OUT', 'gpt-ablation.json'))
+ablation_path.write_text(json.dumps({'steps': abl_steps, 'seeds': [1,2,3],
+    'corpus_sha256': hashlib.sha256(raw).hexdigest(), 'records': ablation_records}, ensure_ascii=False), encoding='utf-8')
+print('Registros guardados:', ablation_path)
+```
+
+```python run runtime=local title="Instrumentos para las figuras"
+def residual_probe(depth):
+    if not 1 <= depth <= 12: raise ValueError('profundidad fuera de rango')
+    outputs = []
+    with torch.random.fork_rng(devices=[device.index or 0]):
+      for scaled in (True, False):
+        torch.manual_seed(1912)
+        candidate = TorchGPT(len(characters), 32, 64, depth, 4, dropout=0.).to(device).eval()
+        if not scaled:
+            with torch.no_grad():
+                for block in candidate.blocks:
+                    block.attn.o.weight.mul_(math.sqrt(2*depth))
+                    block.mlp.proj.weight.mul_(math.sqrt(2*depth))
+        inputs = fixed_val[0]
+        with torch.no_grad():
+            state = candidate.token(inputs) + candidate.position(torch.arange(inputs.shape[1], device=device))[None,:,:]
+            variances = [float(state.var(unbiased=False))]
+            for block in candidate.blocks:
+                state, _ = block(state)
+                variances.append(float(state.var(unbiased=False)))
+        outputs.append(variances)
+    comparison = [r for r in ablation_records if r['seed'] == 1 and r['condition'] in ('base','sin escala')]
+    return {'scaled': outputs[0], 'unscaled': outputs[1], 'losses': comparison}
+print('Instrumentos listos; registros de ablación:', len(ablation_records))
+```
+
+La entropía de atención se calcula como $-\sum_j p_j\log p_j$ para cada consulta, y luego se promedia. En una máscara causal la primera posición solo puede atenderse a sí misma y tiene entropía cero; el máximo de la posición $t$ es $\log t$. Una media sin normalizar por el número de posiciones disponibles depende también de la longitud y no es un diagnóstico suficiente de colapso. En la celda grande se calculan explícitamente las probabilidades para diagnosticar, aunque la atención de producción pueda utilizar un kernel fusionado que no las materializa.
+
+Si aparece un pico de pérdida, conserva el registro y examina primero el lote: formas, rango de índices y desplazamiento entre entradas y objetivos. Compara después la norma previa al recorte con pasos vecinos y revisa la tasa del calendario; un cambio de escala o una tasa excesiva son hipótesis que se pueden contrastar con una repetición. Observa la entropía por capa y la magnitud de los logits para buscar saturación o valores no finitos. No ajustes todas las variables a la vez: guarda la condición de referencia y cambia una sola decisión en cada comparación.
+
+Las muestras son un diagnóstico cualitativo complementario. Con la misma entrada y semilla se puede observar la evolución, pero una muestra afortunada no estima la pérdida ni la generalización. Una validación que empeora mientras baja el entrenamiento sugiere revisar sobreajuste, partición y ruido estadístico; un solo lote no basta para decidir. Como el checkpoint solo contiene modelo y vocabulario, volver a entrenar desde él sin restaurar optimizador, calendario y estados aleatorios produce otra trayectoria. Para una reanudación exacta habría que guardar y recuperar también esos estados y el número de paso.
+
+La figura de inicialización conserva la misma semilla y los mismos datos al comparar dos modelos; multiplica las proyecciones residuales del modelo escalado por $\sqrt{2L}$ para obtener la variante sin escala. Esto aísla esa modificación en la sonda. Las curvas de pérdida de abajo provienen de las ablaciones de dos capas, no del barrido de profundidad de la figura superior.
+
+Los datos grabados de las figuras se obtuvieron con el código de esta lección, el Tiny Shakespeare identificado por SHA-256 `86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed` y 300 actualizaciones por condición. Las tres semillas son 1, 2 y 3; la sonda de varianza usa la 1912. En esa ejecución la validación final media fue 3.055 para la base y 3.056 sin warmup. Esa diferencia pequeña, sobre un solo lote fijo, no permite concluir que el warmup carezca de valor en modelos más grandes o con otra tasa. El selector permite contrastar las otras condiciones y los valores individuales, y el botón sustituye la curva elegida por datos de tu sesión local.
+
+La prueba siguiente usa `torch.compile` con el backend `eager` para comprobar captura y correspondencia, no para afirmar una aceleración. Si activas `GPT_COMPILE=1`, intenta también el backend por defecto; puede no estar disponible en tu combinación de sistema y paquetes. La compilación y el primer uso pueden tardar: no los mezcles con la medición del régimen estable.
+
+La configuración `high` de [precisión de multiplicaciones FP32](https://docs.pytorch.org/docs/2.11/generated/torch.set_float32_matmul_precision.html) puede permitir cálculos internos más rápidos, como TF32 en hardware compatible, sin cambiar el tipo externo de los tensores. Es distinta de autocast BF16. El código guarda la configuración previa y la restaura; compara también los logits antes de interpretar los tiempos. `torch.compile` puede generar rupturas de grafo o elegir un backend que no funcione en un sistema concreto: captura satisfactoria no implica necesariamente mayor rendimiento.
+
+```python run runtime=local title="Captura de grafo y precisión de multiplicaciones"
+candidate.eval()
+old_precision = torch.get_float32_matmul_precision()
+try:
+    torch.set_float32_matmul_precision('high')
+    with torch.no_grad(): expected, _, _ = candidate(fixed_val[0])
+    try:
+        captured = torch.compile(candidate, backend='eager')
+        with torch.no_grad(): actual, _, _ = captured(fixed_val[0])
+        torch.cuda.synchronize(device)
+        print('Captura eager: diferencia máxima:', float((actual-expected).abs().max()))
+    except Exception as exc:
+        print('Captura eager no disponible:', type(exc).__name__, str(exc)[:200])
+    else:
+        assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+        def bench(fn, repeat=10):
+            with torch.no_grad():
+                fn(fixed_val[0]); torch.cuda.synchronize(device)
+                start = time.perf_counter()
+                for _ in range(repeat): fn(fixed_val[0])
+                torch.cuda.synchronize(device)
+            return (time.perf_counter()-start)/repeat
+        print('Segundos por forward, eager y captura eager:', bench(candidate), bench(captured))
+    if os.environ.get('GPT_COMPILE') == '1':
+        try:
+            compiled = torch.compile(candidate)
+            with torch.no_grad(): actual, _, _ = compiled(fixed_val[0])
+            torch.cuda.synchronize(device)
+            print('Backend por defecto: diferencia máxima:', float((actual-expected).abs().max()))
+        except Exception as exc:
+            print('Backend por defecto no disponible:', type(exc).__name__, str(exc)[:200])
+        else:
+            assert torch.allclose(actual, expected, atol=1e-4, rtol=1e-4)
+finally:
+    torch.set_float32_matmul_precision(old_precision)
+```
+
+<Figure title="Escalar las escrituras residuales" interactive caption="Sondas grabadas con la misma inicialización y entrada; inicialmente las pérdidas son de la ablación de dos capas, semilla 1 y 300 pasos. Al medir en el laboratorio se muestran las de tu ejecución local.">
+  <InitScale client:visible />
+</Figure>
+
+<Figure title="Comparar ablaciones" interactive caption="Datos grabados de 300 pasos por condición y tres semillas. Tras ejecutar las celdas locales puedes consultar tu propia ejecución; el lote de validación es único en ambos casos.">
+  <RunComparator client:visible />
+</Figure>
+
+## Ejercicios
+
+<NumericExercise id="sigma-residual" question="Con 12 bloques y desviación base 0.02, calcula la desviación de inicialización de cada proyección residual usando el factor de GPT-2." answer={0.004082482904638631} rtol={0.001} hints={["Hay dos escrituras residuales por bloque.", "Divide 0.02 por la raíz cuadrada de 2 por el número de bloques."]} solution="La desviación es 0.02 / sqrt(2·12) = 0.00408248 aproximadamente." />
+
+<NumericExercise id="flops-entrenamiento" question="Estima los FLOPs de entrenar un modelo de 20 millones de parámetros con 300 millones de tokens usando 6 FLOPs por parámetro y token." answer={3.6e16} rtol={0.001} hints={["Multiplica 6 × 20 × 300 y después incorpora los dos factores de un millón."]} solution="6 × 20·10⁶ × 300·10⁶ = 3.6·10¹⁶ FLOPs. Es una aproximación, no una medición que incluya necesariamente todos los costes de atención o del sistema." />
+
+<NumericExercise id="tiempo-flops" question="Con el cálculo anterior de 3.6·10¹⁶ FLOPs y un rendimiento sostenido de 15 TFLOP/s efectivos, ¿cuántos segundos hacen falta?" answer={2400} hints={["Un TFLOP/s son 10¹² FLOP/s."]} solution="3.6·10¹⁶ / (15·10¹²) = 2400 segundos, o 40 minutos. Es un tiempo ideal condicionado a ese rendimiento efectivo." />
+
+<Quiz id="diagnostico-pico" question="Aparece un pico de pérdida a mitad del entrenamiento. ¿Cuál es la primera secuencia de diagnóstico más informativa?" options={["Revisar el lote y sus etiquetas, la norma antes del recorte y la tasa; después mirar entropía de atención y magnitud de logits.", "Aumentar de inmediato todas las capas y borrar los registros.", "Suponer que el modelo ha aprendido y seguir sin inspección."]} answer={0} explanation="Contrastar datos, gradientes y tasa permite acotar el fallo antes de cambiar la arquitectura." optionNotes={["Correcto: cada observación puede distinguir una entrada anómala, inestabilidad del gradiente o saturación.", "Cambiar muchas variables a la vez destruye la comparación y no identifica el origen.", "Un pico no demuestra aprendizaje; puede indicar un problema numérico o de datos."]} />
+
+<CodeExercise id="grupos-adamw" runtime="local" prompt="Implementa configure_optimizers(model, weight_decay). Aplica decay a parámetros entrenables con dimensión al menos 2, excepto token.weight y position.weight; excluye normas y sesgos. Devuelve un torch.optim.AdamW con lr=0.001 y betas=(0.9,0.95). Cada parámetro debe aparecer exactamente una vez." starter={`import torch
+def configure_optimizers(model, weight_decay):
+    pass`} tests={`import torch
+from torch import nn
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.token = nn.Embedding(5,4)
+        self.position = nn.Embedding(3,4)
+        self.proj = nn.Linear(4,4)
+        self.norm = nn.LayerNorm(4)
+def test_grupos():
+    "Embeddings, sesgos y normas quedan sin decay"
+    model = Net(); opt = configure_optimizers(model, .2)
+    assert isinstance(opt, torch.optim.AdamW)
+    groups = {id(p): group['weight_decay'] for group in opt.param_groups for p in group['params']}
+    assert len(groups) == len(list(model.parameters()))
+    for name, param in model.named_parameters():
+        expected = .2 if name == 'proj.weight' else 0.
+        assert groups[id(param)] == expected, name
+    assert all(g['betas'] == (.9,.95) and g['lr'] == .001 for g in opt.param_groups)
+def test_parametro_congelado():
+    "Un parámetro congelado no entra en el optimizador"
+    model = Net(); model.proj.weight.requires_grad_(False)
+    opt = configure_optimizers(model, .1)
+    ids = [id(p) for group in opt.param_groups for p in group['params']]
+    assert id(model.proj.weight) not in ids and len(ids) == len(set(ids))
+`} solution={`import torch
+def configure_optimizers(model, weight_decay):
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim >= 2 and name not in ('token.weight', 'position.weight'):
+            decay.append(p)
+        else:
+            no_decay.append(p)
+    return torch.optim.AdamW([{'params': decay, 'weight_decay': weight_decay},
+                              {'params': no_decay, 'weight_decay': 0.}], lr=.001, betas=(.9,.95))`} hints={["Usa named_parameters para distinguir las dos tablas de embeddings.", "Los parámetros congelados no deben incluirse en ningún grupo."]} />

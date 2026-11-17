@@ -1,7 +1,8 @@
-"""Experimento independiente: pares gaussianos y bootstrap de sus medias.
+"""Pares gaussianos: repetición independiente y bootstrap de una muestra.
 
 Ejecutar: python src/widgets/m19/l11/generate-fid-bias.py
-Los percentiles bootstrap remuestrean experimentos, no ejemplos individuales.
+Se guardan ambos intervalos por separado: uno remuestrea experimentos y el otro,
+las observaciones dentro de un par independiente adicional de muestras.
 """
 import json
 from pathlib import Path
@@ -10,9 +11,11 @@ import numpy as np
 
 NS = (32, 64, 128, 256)
 DS = (2, 8, 16, 32)
-REPEATS = 64
+REPEATS = 1024
 BOOTSTRAPS = 2000
+SAMPLE_BOOTSTRAPS = 200
 rng = np.random.default_rng(191101)
+sample_rng = np.random.default_rng(191102)
 
 
 def fid(x, y):
@@ -43,4 +46,21 @@ for d in DS:
                 ((rng.normal(size=(n, d)), rng.normal(size=(n, d))) for _ in range(REPEATS))]
         result.append({'dimension': d, 'n': n, 'fid': summary([r[0] for r in rows]), 'kid': summary([r[1] for r in rows])})
         print(d, n, result[-1]['fid'], result[-1]['kid'], flush=True)
+
+# Una pareja adicional por tamaño: el bootstrap remuestrea sus observaciones,
+# no las repeticiones independientes usadas para estimar la media anterior.
+for row in result:
+    d, n = row['dimension'], row['n']
+    x, y = sample_rng.normal(size=(n, d)), sample_rng.normal(size=(n, d))
+    draws = []
+    for _ in range(SAMPLE_BOOTSTRAPS):
+        xb = x[sample_rng.integers(0, n, size=n)]
+        yb = y[sample_rng.integers(0, n, size=n)]
+        draws.append((fid(xb, yb), kid(xb, yb)))
+    for metric, column, estimate in [('fid', 0, fid(x, y)), ('kid', 1, kid(x, y))]:
+        values = np.asarray(draws)[:, column]
+        row[metric]['sample'] = float(estimate)
+        row[metric]['sampleLo'] = float(np.quantile(values, .025))
+        row[metric]['sampleHi'] = float(np.quantile(values, .975))
+    print('bootstrap de observaciones', d, n, flush=True)
 Path(__file__).with_name('fid-bias-data.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

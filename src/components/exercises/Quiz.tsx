@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { RichText } from '@/components/math/Tex';
 import { ExerciseShell, Feedback, Hints, useExerciseRecord, exerciseStyles as s } from './shared';
+import { quizOptionOrder } from './quizOrder';
 
 export interface QuizProps {
   id: string;
@@ -22,6 +23,7 @@ const LETTERS = 'ABCDEFGH';
 
 export default function Quiz({ id, question, options, answer, explanation, optionNotes, hints, title, difficulty }: QuizProps) {
   const correctSet = new Set(Array.isArray(answer) ? answer : [answer]);
+  const order = quizOptionOrder(id, question, options, [...(optionNotes ?? []), explanation ?? '', ...(hints ?? [])]);
   const multi = correctSet.size > 1;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [checked, setChecked] = useState<null | boolean>(null);
@@ -59,7 +61,8 @@ export default function Quiz({ id, question, options, answer, explanation, optio
       <RichText text={question} as="div" className={s.prompt} />
       {multi && <p className={s.stepPrompt}>Puede haber varias respuestas correctas.</p>}
       <ul className={`${s.options} ${multi ? s.multi : ''}`} role={multi ? 'group' : 'radiogroup'}>
-        {options.map((opt, i) => {
+        {order.map((i, displayIndex) => {
+          const opt = options[i];
           const isSel = selected.has(i);
           const result = checked !== null && isSel ? (correctSet.has(i) ? 'correct' : 'wrong') : checked === true && correctSet.has(i) ? 'correct' : undefined;
           return (
@@ -74,7 +77,7 @@ export default function Quiz({ id, question, options, answer, explanation, optio
                 role={multi ? 'checkbox' : 'radio'}
                 aria-checked={isSel}
               >
-                <span className={s.marker}>{LETTERS[i]}</span>
+                <span className={s.marker}>{LETTERS[displayIndex]}</span>
                 <span>
                   <RichText text={opt} />
                   {optionNotes?.[i] && checked !== null && (isSel || revealAll) && (

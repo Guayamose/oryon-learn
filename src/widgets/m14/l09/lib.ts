@@ -521,6 +521,12 @@ export function gmmFit(X: P2[], K: number, seed: number, iters = 80): GmmFit {
     sig2 = Array.from({ length: K }, (_, k) => Math.max(R.reduce((s, row, i) => s + row[k] * ((X[i][0] - mu[k][0]) ** 2 + (X[i][1] - mu[k][1]) ** 2), 0) / (2 * Nk[k]), 1e-3));
     pi = Nk.map((q) => q / n);
   }
+  // La última actualización M cambió los parámetros: evalúa la verosimilitud
+  // de los parámetros que realmente devolvemos, no la anterior a ese paso.
+  ll = X.reduce((sum, point) => sum + logsumexp(Array.from({ length: K }, (_, k) => {
+    const d2 = (point[0] - mu[k][0]) ** 2 + (point[1] - mu[k][1]) ** 2;
+    return Math.log(pi[k]) - Math.log(2 * Math.PI * sig2[k]) - d2 / (2 * sig2[k]);
+  })), 0);
   return { mu, sig2, pi, ll: ll / n };
 }
 

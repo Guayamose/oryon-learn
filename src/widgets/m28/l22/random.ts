@@ -1,0 +1,1 @@
+export function random(seed:number){let x=seed>>>0;const u=()=>{x=(Math.imul(x,1664525)+1013904223)>>>0;return (x+.5)/4294967296};const n=()=>Math.sqrt(-2*Math.log(u()))*Math.cos(2*Math.PI*u());return {u,n}}

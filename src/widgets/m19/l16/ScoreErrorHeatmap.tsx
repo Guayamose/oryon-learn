@@ -6,7 +6,7 @@ import { mixtureScore } from './math';
 const N=32, LIMIT=20;
 const centers=model.centers as Vec2[], weights=centers.map(()=>1/centers.length);
 function learned(point:Vec2,sigma:number):Vec2{
-  const [w1,b1,w2,b2]=model.weights, input=[point[0],point[1],Math.log(sigma)];
+  const [w1,b1,w2,b2]=model.weights as [number[][],number[],number[][],number[]], input=[point[0],point[1],Math.log(sigma)];
   const hidden=b1.map((bias,j)=>Math.tanh(bias+input.reduce((sum,x,i)=>sum+x*w1[i][j],0)));
   return [0,1].map(k=>(b2[k]+hidden.reduce((sum,h,j)=>sum+h*w2[j][k],0))/sigma) as Vec2;
 }

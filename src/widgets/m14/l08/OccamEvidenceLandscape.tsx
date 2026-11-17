@@ -83,8 +83,8 @@ export default function OccamEvidenceLandscape() {
                 win === 0
                   ? 'Datos cerca de 0: el simple gana porque concentra su masa justo ahí. Los flexibles repartieron la suya y ahora tienen menos que apostar.'
                   : win === 1
-                    ? 'Datos moderados: gana el intermedio. El simple no puede explicarlos y el complejo ha repartido demasiado.'
-                    : 'Datos lejanos: solo el complejo los espera. Sube $\\tau$ y verás que también pierde: cuanto más difuso el prior, menos masa por dato posible.'
+                    ? 'En este punto gana el intermedio: asigna más densidad observada que el simple y el complejo.'
+                    : 'En este punto gana el complejo. Para un dato fijo, si el prior se hace cada vez más difuso, su densidad marginal termina tendiendo a cero.'
               }
             />
           </Callout>

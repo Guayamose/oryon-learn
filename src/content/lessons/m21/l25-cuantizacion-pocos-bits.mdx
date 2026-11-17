@@ -1,0 +1,405 @@
+---
+lesson: m21-l25
+status: completa
+---
+
+import LowBitFormats from '@/widgets/m21/l25/LowBitFormats';
+import Rotation from '@/widgets/m21/l25/Rotation';
+import Ste from '@/widgets/m21/l25/Ste';
+import Kv from '@/widgets/m21/l25/Kv';
+
+## Cuatro bits no son un único formato
+
+Una reducción de BF16 a cuatro bits disminuye el almacenamiento nominal de pesos por un factor de cuatro. Los metadatos, las capas sin cuantizar y la caché KV también ocupan memoria. Además, un formato compacto solo acelera la ejecución si el kernel puede usarlo sin gastar más tiempo en conversiones que el que ahorra al leer memoria.
+
+Los <Concept id="m21.low-bit-number-formats">formatos de pocos bits</Concept> distribuyen sus códigos de forma distinta. INT4 uniforme asigna niveles equiespaciados; NF4 usa una tabla derivada de cuantiles normales; FP4 E2M1 asigna signo, exponente y mantisa. La figura compara una muestra real de 64 pesos de la primera fila de `q_proj` de SmolLM2-135M, revisión `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`. La muestra no garantiza normalidad ni representa el modelo completo.
+
+<Figure title="Tres rejillas para un bloque" interactive caption="Ajusta la escala común y compara los niveles y el error cuadrático sobre los mismos 64 pesos.">
+  <LowBitFormats client:visible />
+</Figure>
+
+NF4 es una tabla de 16 valores, no un campo de exponente. [QLoRA](https://arxiv.org/abs/2305.14314) la construye con cuantiles de una normal, un cero exacto y normalización. La tabla concreta usada aquí es la publicada por [bitsandbytes](https://github.com/bitsandbytes-foundation/bitsandbytes/blob/main/bitsandbytes/functional.py). La hipótesis normal motiva la rejilla, pero no garantiza que gane para cada bloque o que minimizar MSE de pesos minimice la pérdida de la tarea. La figura usa la misma escala máxima para comparar las rejillas; no optimiza una escala distinta para cada una.
+
+En E2M1, los 16 códigos incluyen dos ceros con signo. Sus valores finitos distintos son $0$, $\pm0.5$, $\pm1$, $\pm1.5$, $\pm2$, $\pm3$, $\pm4$ y $\pm6$ antes de aplicar una escala. Esta convención E2M1 no debe confundirse con otras tablas llamadas FP4. [MXFP4](https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf) combina E2M1 con una escala E8M0 compartida por 32 elementos. [NVFP4](https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/nvfp4/nvfp4.html) usa, en su receta unidimensional, escalas E4M3 por 16 elementos y una escala FP32 por tensor; hay variantes para pesos en bloques bidimensionales. Son formatos y recetas distintos, con requisitos de hardware distintos.
+
+Un grupo NF4 de 64 pesos con una escala FP32 cuesta idealmente $4+32/64=4.5$ bits por peso. Si se guarda una escala cuantizada de 8 bits por grupo y otra FP32 por cada 256 escalas, el coste ideal es $4+8/64+32/(64\cdot256)\approx4.127$ bits. Esta cuenta ilustra la doble cuantización de escalas; alineación y metadatos adicionales pueden aumentar el tamaño real. Los formatos `k-quants` de [llama.cpp](https://github.com/ggml-org/llama.cpp) agrupan valores y metadatos con diseños propios: el sufijo del formato por sí solo no convierte cada peso en un entero uniforme del mismo número de bits.
+
+La forma de un bloque cambia la comparación. Un máximo absoluto muy grande estira cualquier rejilla que se escale por ese máximo, de modo que muchos pesos pequeños comparten pocos niveles. Al reducir la escala aparecen niveles más densos cerca de cero, pero los valores fuera del intervalo se recortan. El error total combina ambos efectos. Para comparar formatos hay que fijar el tamaño de bloque, la selección de escala, el criterio de redondeo y el conjunto de evaluación; elegir una escala óptima para cada formato responde a una pregunta distinta de aplicar a todos la misma escala máxima.
+
+En la figura, los niveles de FP4 están normalizados dividiendo por seis y multiplicados por la escala del bloque. Esa normalización facilita la comparación visual, pero no define por sí sola un archivo MXFP4 o NVFP4. Sus escalas tienen representación, granularidad y reglas concretas, y también necesitan almacenarse. El laboratorio muestra una manera sencilla de escoger una escala potencia de dos para MXFP4; no maneja todos los casos especiales del estándar.
+
+## Rotar antes de cuantizar
+
+Una <Concept id="m21.incoherence-rotations">rotación de incoherencia</Concept> reparte energía entre coordenadas antes de aplicar una rejilla por bloque. Si $Q$ es ortogonal, $Q^\top Q=I$, y una capa calcula $y=Wx$, entonces $y=(WQ^\top)(Qx)$ en aritmética exacta. Las normas se conservan, pero los máximos por coordenada y el error de redondeo pueden cambiar.
+
+<Figure title="Repartir un atípico" interactive caption="Cambia el atípico de un vector de juguete y compara cuantización e incoherencia de una fila real antes y después de Hadamard.">
+  <Rotation client:visible />
+</Figure>
+
+La matriz de Walsh-Hadamard normalizada se construye recursivamente y puede aplicarse con sumas y restas en $O(d\log d)$ para $d$ potencia de dos. Multiplicar por signos elegidos antes de la transformación cambia la orientación sin cambiar la norma. En la figura se usa un patrón determinista de signos; la incoherencia mostrada es $\sqrt d\|w\|_\infty/\|w\|_2$ para una fila de pesos. La reducción en un ejemplo no es una garantía para cualquier vector. [QuIP#](https://arxiv.org/abs/2402.04396) usa transformaciones de incoherencia y libros de códigos; [QuaRot](https://arxiv.org/abs/2404.00456) y [SpinQuant](https://arxiv.org/abs/2405.16406) exploran rotaciones para cuantización de LLMs, la última con rotaciones aprendidas.
+
+<Theorem title="Invariancia y RMSNorm sin ganancia">
+
+Para $Q$ ortogonal, $WQ^\top Qx=Wx$. Si $\operatorname{RMS}(x)=x/\sqrt{d^{-1}\|x\|_2^2+\epsilon}$, entonces $\operatorname{RMS}(Qx)=Q\operatorname{RMS}(x)$.
+
+</Theorem>
+
+<Proof>
+
+La primera identidad sigue de $Q^\top Q=I$. La norma euclídea de $Qx$ coincide con la de $x$, así que el denominador de ambas normalizaciones es el mismo y la igualdad resulta por linealidad. Una ganancia diagonal arbitraria no conmuta en general con $Q$; debe tratarse o absorberse de forma compatible. Las no linealidades y ramas residuales también imponen restricciones al mover una rotación por un bloque completo.
+
+</Proof>
+
+La igualdad precedente vale antes de cuantizar. Tras cuantizar ambos factores aparece error y hay que medir la función completa. Si la rotación se calcula en cada paso y no se fusiona o implementa eficientemente, su coste puede superar la ganancia. El laboratorio compara un vector y una capa de juguete; no atribuye al modelo real un ahorro de tiempo no medido.
+
+Una señal que solo tiene una componente no nula ilustra el mecanismo: tras una Hadamard normalizada, su magnitud se reparte entre $d$ coordenadas de magnitud $|a|/\sqrt d$. La norma sigue siendo $|a|$, pero el máximo baja. Para un vector general, las sumas pueden interferir de forma constructiva o destructiva; por eso se usan signos aleatorizados y se estudian garantías probabilísticas sobre la dispersión. Un patrón de signos concreto puede producir un resultado mejor o peor en una muestra. La cuantización por grupos también depende de cómo se dividan las coordenadas después de rotar.
+
+Para comprobar una integración, calcula primero el producto original y el rotado sin redondeo, con las mismas dimensiones y el mismo orden de factores. Después cuantiza ambos operandos y compara las salidas, no solo los máximos de activación. Si se rota una representación que alimenta varias ramas, todas deben recibir una transformación coherente. Una operación que no conmuta con $Q$ puede obligar a aplicar la rotación explícitamente o a rediseñar el punto de inserción.
+
+## Entrenar con el redondeo dentro del bucle
+
+La <Concept id="m21.quantization-aware-training">cuantización consciente del entrenamiento</Concept> conserva parámetros latentes de mayor precisión, pero en la pasada hacia delante usa valores cuantizados y descuantizados. Para escala $s>0$, $\hat w=s\,\operatorname{clip}(\operatorname{round}(w/s),q_{\min},q_{\max})$. La derivada real del redondeo es cero casi en todas partes: el estimador straight-through sustituye esa derivada para transportar una señal de entrenamiento. Es una aproximación de gradiente, no la derivada exacta de la función escalonada.
+
+<Figure title="Una derivada sustituta" interactive caption="Compara STE con recorte o identidad y activa el aprendizaje de escala en una pérdida escalar de juguete.">
+  <Ste client:visible />
+</Figure>
+
+Un STE recortado pasa el gradiente del peso dentro de la región representable y lo anula fuera; un STE identidad puede mover un peso saturado aunque el valor cuantizado todavía no cambie. [LSQ](https://arxiv.org/abs/1902.08153) aprende el tamaño de paso mediante una derivada sustituta y escala su gradiente según el número de elementos y el rango. Para una variable $u=w/s$, dentro del rango la contribución aproximada a $\partial\hat w/\partial s$ es $\operatorname{round}(u)-u$; fuera es el extremo de la rejilla. El ejemplo escala ese gradiente para un solo peso, no reproduce una receta de entrenamiento a gran escala.
+
+La escala positiva controla simultáneamente resolución y rango. Reducirla acerca niveles en torno a cero, pero satura antes; aumentarla amplía el intervalo a costa de un paso más grueso. La contribución de LSQ dentro del intervalo resta el valor normalizado a su código redondeado; en saturación la salida cambia proporcionalmente al extremo de la rejilla cuando cambia la escala. El gradiente aproximado de escala se agrega sobre los elementos que la comparten y se normaliza para evitar que su magnitud crezca sin control con el tamaño del tensor.
+
+La figura comienza deliberadamente con un peso fuera del rango. Con escala fija y STE recortado, ese peso no recibe gradiente y queda atrapado; con STE identidad sí puede regresar hacia el intervalo. Si se aprende la escala, la salida cuantizada puede cambiar incluso cuando el peso latente no se mueve. Ninguna trayectoria escalar determina cuál estimador es mejor para una red completa: las activaciones, la inicialización, el optimizador y los demás pesos interactúan.
+
+La calibración, la tasa de aprendizaje y la saturación afectan el resultado. [LLM-QAT](https://arxiv.org/abs/2305.17888) utiliza datos generados por el propio modelo para adaptar cuantizadores cuando los datos originales no están disponibles: eso no significa entrenar sin ningún dato de entrada. La <Concept id="m21.ternary-native-training">cuantización ternaria desde el entrenamiento</Concept> es otra opción: [BitNet b1.58](https://arxiv.org/abs/2402.17764) estudia pesos ternarios $\{-1,0,1\}$ y toma su nombre de $\log_2 3\approx1.585$ bits de información por símbolo. Un almacenamiento práctico puede necesitar más por empaquetado y escalas; el número tampoco implica que las activaciones y demás estados sean ternarios.
+
+## La caché también crece
+
+La <Concept id="m21.kv-cache-quantization">cuantización de caché KV</Concept> reduce la memoria por token y puede permitir más secuencias simultáneas, si la memoria liberada es el recurso limitante. La reducción efectiva incluye escalas, fragmentación, ventana reciente sin cuantizar y demás tensores. [KIVI](https://arxiv.org/abs/2402.02750) estudia claves por canal a través de tokens y valores por token a través de canales, con una región reciente de mayor precisión antes de formar grupos. La elección responde a distribuciones observadas y al efecto de los errores en la atención; no es un teorema universal sobre cada cabeza o prompt.
+
+<Figure title="Ejes de cuantización de KV" interactive caption="Prueba bits y ejes en claves y valores reales; compara la distribución y la salida de atención con la referencia.">
+  <Kv client:visible />
+</Figure>
+
+Los datos son de la capa 0, cabeza de consulta 0 y cabeza KV 0 de SmolLM2-135M, revisión fijada arriba, para el prompt «A quantized neural network maps numbers to a finite grid. The grid is chosen using representative calibration data. A model predicts the next token from the previous context.». Se guardaron 32 tokens, claves y consulta tras RoPE, y valores, en FP32. La figura calcula atención de la última consulta sobre las 64 dimensiones; sus mapas muestran las primeras 32. Cuantiza grupos completos con mínimo y máximo afines y no reproduce la ventana residual ni los kernels de KIVI. MSE de salida y distancia de variación total de las probabilidades son medidas de esta única atención, no calidad de generación general.
+
+La caché FP8 ofrece otro compromiso entre rango, precisión y compatibilidad de hardware. En contexto largo hay que verificar atención y generación sobre secuencias largas, y medir throughput, latencia y memoria en el motor concreto. Ahorrar la mitad de los bytes de la caché no implica necesariamente duplicar concurrencia: pesan también el modelo, la memoria temporal y el presupuesto por solicitud.
+
+El eje de una escala determina qué valores comparten su rango. En una matriz token por canal, cuantizar claves por canal agrupa una misma dimensión a través del tiempo, mientras que cuantizar valores por token agrupa las dimensiones de cada posición. Para la consulta $q$, las claves afectan primero a los logits $qK^\top/\sqrt d$ y, a través del softmax, a qué tokens reciben atención; los valores afectan a la suma ponderada posterior. Por ello se pueden obtener errores distintos con el mismo MSE de entrada. En la figura se muestra tanto la distancia entre distribuciones de atención como el MSE de la salida, que responden a preguntas diferentes.
+
+Durante decodificación se añaden claves y valores de un token cada vez. Un grupo que necesita varios tokens aún no está completo cuando llega el más reciente; mantener temporalmente una región en precisión mayor permite formar el grupo sin volver a cuantizar continuamente el historial. Su tamaño y los metadatos deben incluirse al contar memoria. Una prueba sobre 32 tokens y una cabeza sirve para entender los ejes, pero no valida una política para todo un modelo ni el comportamiento con millones de tokens.
+
+## Multiplicar sin desplegar todos los pesos
+
+Los <Concept id="m21.weight-only-dequant-kernels">kernels de descuantización de pesos</Concept> pueden leer dos códigos de 4 bits por byte, extraer cada nibble y aplicar una escala por grupo mientras calculan el producto con activaciones FP16. [Marlin](https://arxiv.org/abs/2408.11743) combina empaquetado y organización de cómputo para inferencia W4A16. Una implementación didáctica sin sus optimizaciones no hereda sus resultados.
+
+Para un cálculo ideal limitado por lectura de pesos, FP16 necesita 16 bits por peso y W4 con una escala FP16 por 128 pesos necesita $4+16/128=4.125$ bits. El cociente $16/4.125\approx3.88$ es un techo para esa parte del tráfico, no la aceleración total: activaciones, salida, accesos a escalas, desempaquetado y cálculo siguen costando. Al crecer el lote se reutilizan los pesos y puede dominar el cómputo. El laboratorio local mide esa interacción en la máquina disponible; no extrapoles un tiempo de un solo lote o una GPU compartida a producción.
+
+En el código, el primer valor de cada pareja ocupa el nibble bajo y el segundo el alto. Se suma ocho al entero con signo para obtener códigos de cero a quince; el kernel invierte ese desplazamiento antes de multiplicar por la escala. La prueba compara con una matriz reconstruida a partir de los mismos bytes y escalas, lo que permite detectar errores de empaquetado independientemente del error de cuantización frente a pesos originales. La acumulación en FP32 y la salida FP16 no obligan a que el resultado coincida bit a bit con otra implementación de matmul: el orden de operaciones y redondeos puede variar.
+
+La comparación temporal debe sincronizar la GPU, calentar ambos caminos, repetir mediciones y declarar dimensiones y precisión. Conviene medir por separado preparación del formato y ejecución repetida: empaquetar una vez y reutilizar muchas veces responde a una situación distinta de cuantizar en cada llamada. El prototipo enseña el recorrido de los datos, pero no incorpora el diseño especializado de Marlin ni pretende competir con una biblioteca optimizada.
+
+Los <Concept id="m21.eight-bit-optimizer-states">estados de optimizador en 8 bits</Concept> aplican la misma idea al entrenamiento. Adam mantiene medias y segundos momentos por parámetro; cuantizarlos por bloques reduce su almacenamiento, pero hay que reconstruirlos para actualizar y manejar bloques con rangos muy diferentes. [8-bit Optimizers](https://arxiv.org/abs/2110.02861) estudia cuantización por bloques y mecanismos de estabilidad. Los gradientes, parámetros maestros y activaciones siguen ocupando memoria, de modo que el ahorro total no es igual al ahorro de esos dos estados.
+
+## Laboratorio NumPy
+
+Se comparan cuatro rejillas sobre pesos normales simulados, una Hadamard con signos y una red pequeña entrenada con cuantización simulada y escalas aprendibles. Los conjuntos de entrenamiento y test son distintos, aunque proceden de la misma distribución sintética. La implementación MXFP4 usa bloques de 32, E2M1 y una escala potencia de dos redondeada hacia arriba; omite casos especiales de escala y no pretende ser un serializador completo del estándar. La caché de juguete ilustra los ejes y no sustituye la muestra real de la figura.
+
+El último cálculo empaqueta cuatro códigos de dos bits por byte y guarda mínimos y escalas FP32. Comprueba que el desempaquetado reproduce los valores descuantizados, mide el error de una atención y cuenta los bytes de esos arreglos. La capacidad bajo un presupuesto de 64 KiB es una división ideal para esta forma fija de caché: no mide peticiones concurrentes ni incluye modelo, caché reciente, fragmentación o buffers del motor.
+
+```python run title="Formatos, rotación, QAT y caché"
+import numpy as np
+from scipy.special import ndtri
+
+# Cuantiles asimétricos de NF4 con un cero exacto, como la tabla de QLoRA.
+offset=.9677083
+positive=ndtri(np.linspace(.5,offset,9))[1:]
+negative=ndtri(np.linspace(.5,offset,8))[1:]
+nf4=np.r_[-negative[::-1],0.,positive]
+nf4/=np.max(np.abs(nf4))
+fp4=np.array([-6,-4,-3,-2,-1.5,-1,-.5,0,.5,1,1.5,2,3,4,6.])/6
+int4=np.arange(-7,8)/7
+def nearest(x,levels):
+    return levels[np.argmin(np.abs(x[...,None]-levels),axis=-1)]
+def quant_blocks(x,levels,block=64):
+    b=x.reshape(-1,block)
+    scale=np.maximum(np.max(np.abs(b),axis=1,keepdims=True),1e-12)
+    return (nearest(b/scale,levels)*scale).reshape(x.shape)
+def mxfp4(x):
+    b=x.reshape(-1,32)
+    scale=2.**np.ceil(np.log2(np.maximum(np.max(np.abs(b),axis=1,keepdims=True)/6,1e-12)))
+    return (nearest(b/scale,fp4*6)*scale).reshape(x.shape)
+rng=np.random.default_rng(25)
+w=rng.normal(size=(128,64))
+for name,quant in [('INT4',lambda x:quant_blocks(x,int4)),('NF4',lambda x:quant_blocks(x,nf4)),('FP4',lambda x:quant_blocks(x,fp4)),('MXFP4',mxfp4)]:
+    print(name,'MSE',round(np.mean((w-quant(w))**2),6))
+
+def hadamard(x):
+    n=x.shape[-1]
+    if n<1 or n&(n-1): raise ValueError('longitud potencia de dos')
+    y=x.copy().astype(float);h=1
+    while h<n:
+        blocks=y.reshape(*y.shape[:-1],-1,2*h)
+        a=blocks[...,:h].copy();b=blocks[...,h:].copy()
+        blocks[...,:h]=a+b;blocks[...,h:]=a-b;h*=2
+    return y/np.sqrt(n)
+signs=rng.choice([-1.,1.],size=64)
+v=np.zeros(64);v[3]=12.;v+=rng.normal(size=64)*.2
+rot=hadamard(v*signs)
+assert np.allclose(hadamard(rot)*signs,v)
+print('Hadamard norma',round(np.linalg.norm(v),5),round(np.linalg.norm(rot),5),'máximos',round(np.max(np.abs(v)),4),round(np.max(np.abs(rot)),4))
+print('MSE vector original y rotado:',round(np.mean((v-quant_blocks(v,int4))**2),6),round(np.mean((rot-quant_blocks(rot,int4))**2),6))
+
+W=rng.normal(size=(16,64))*.2
+inputs=rng.normal(size=(128,64));inputs[:,3]*=8
+rot_W=hadamard(W*signs);rot_inputs=hadamard(inputs*signs)
+assert np.allclose(inputs@W.T,rot_inputs@rot_W.T)
+before=quant_blocks(inputs,int4)@quant_blocks(W,int4).T
+after=quant_blocks(rot_inputs,int4)@quant_blocks(rot_W,int4).T
+reference=inputs@W.T
+print('W4A4 MSE antes/después de rotar:',round(np.mean((before-reference)**2),6),round(np.mean((after-reference)**2),6))
+
+# QAT de un MLP con activaciones y pesos W4A4; escalas actualizadas mediante LSQ.
+X=rng.normal(size=(384,8)); teacher=rng.normal(size=(8,1)); Y=np.tanh(X@teacher)
+train,xt=X[:320],X[320:]; targets,yt=Y[:320],Y[320:]
+W1=rng.normal(size=(8,16))*.2;W2=rng.normal(size=(16,1))*.2
+s1,s2,sa=.10,.10,.10
+def fake(z,s):return np.clip(np.round(z/s),-7,7)*s
+def scale_derivative(z,s):
+    u=z/s; return np.where(u < -7,-7,np.where(u>7,7,np.round(u)-u))
+def prediction(x):return fake(np.maximum(x@fake(W1,s1),0),sa)@fake(W2,s2)
+def loss(x,y):return float(np.mean((prediction(x)-y)**2))
+initial=(loss(train,targets),loss(xt,yt))
+for step in range(400):
+    w1=fake(W1,s1);w2=fake(W2,s2);h=train@w1;a=np.maximum(h,0);aq=fake(a,sa)
+    dy=2*(aq@w2-targets)/len(train)
+    gw2=aq.T@dy;gaq=dy@w2.T
+    ga=gaq*(np.abs(a/sa)<=7);gh=ga*(h>0);gw1=train.T@gh
+    ds1=np.sum(gw1*scale_derivative(W1,s1))/np.sqrt(W1.size*7)
+    ds2=np.sum(gw2*scale_derivative(W2,s2))/np.sqrt(W2.size*7)
+    dsa=np.sum(gaq*scale_derivative(a,sa))/np.sqrt(a.size*7)
+    W1-=.03*gw1*(np.abs(W1/s1)<=7);W2-=.03*gw2*(np.abs(W2/s2)<=7)
+    s1=max(.002,s1-.003*ds1);s2=max(.002,s2-.003*ds2);sa=max(.002,sa-.003*dsa)
+print('QAT MSE inicial train/test',np.round(initial,5),'final',round(loss(train,targets),5),round(loss(xt,yt),5),'escalas',np.round([s1,s2,sa],4))
+
+# Caché de ejemplo: claves con dos canales amplificados; valores por token.
+K=rng.normal(size=(32,16));K[:,[2,11]]*=8
+V=rng.normal(size=(32,16));q=rng.normal(size=16)
+def affine(x,bits,axis):
+    lo=x.min(axis=axis,keepdims=True);hi=x.max(axis=axis,keepdims=True)
+    scale=np.maximum((hi-lo)/(2**bits-1),1e-12)
+    return np.clip(np.round((x-lo)/scale),0,2**bits-1)*scale+lo
+def attention(k,v):
+    score=k@q/np.sqrt(len(q));p=np.exp(score-score.max());p/=p.sum()
+    return p@v
+reference=attention(K,V)
+for axis,name in [(0,'por canal'),(1,'por token')]:
+    print('KV 2 bits',name,'error atención',round(float(np.mean((attention(affine(K,2,axis),affine(V,2,axis))-reference)**2)),6))
+print('KV ejes distintos: claves por canal, valores por token',round(float(np.mean((attention(affine(K,2,0),affine(V,2,1))-reference)**2)),6))
+
+def pack2(x,axis):
+    lo=x.min(axis=axis,keepdims=True).astype(np.float32)
+    scale=np.maximum((x.max(axis=axis,keepdims=True)-lo)/3,1e-12).astype(np.float32)
+    code=np.clip(np.round((x-lo)/scale),0,3).astype(np.uint8).ravel()
+    assert len(code)%4==0
+    packed=code[0::4] | (code[1::4]<<2) | (code[2::4]<<4) | (code[3::4]<<6)
+    return packed,lo,scale
+kp,klo,ks=pack2(K,0);vp,vlo,vs=pack2(V,1)
+def unpack2(packed,lo,scale,shape):
+    shifts=np.array([0,2,4,6],dtype=np.uint8)
+    codes=((packed[:,None]>>shifts)&3).reshape(shape)
+    return codes*scale+lo
+ku=unpack2(kp,klo,ks,K.shape);vu=unpack2(vp,vlo,vs,V.shape)
+assert np.allclose(ku,affine(K,2,0),atol=1e-6)
+assert np.allclose(vu,affine(V,2,1),atol=1e-6)
+print('MSE atención con caché empaquetada:',round(float(np.mean((attention(ku,vu)-reference)**2)),6))
+fp16_bytes=(K.size+V.size)*2
+packed_bytes=sum(a.nbytes for a in (kp,klo,ks,vp,vlo,vs))
+budget=64*1024
+print('bytes caché FP16 / 2 bits con escalas y mínimos:',fp16_bytes,packed_bytes)
+print('capacidad ideal con 64 KiB reservados solo a estas cachés:',budget//fp16_bytes,budget//packed_bytes)
+```
+
+## Laboratorio local: W4A16 en Triton
+
+Requiere una GPU CUDA y una instalación de PyTorch y Triton que pueda compilar kernels para ella. Se empaquetan dos códigos por byte, con escala FP16 por grupo de 128 y códigos simétricos de $-7$ a $7$. El kernel lee y desempaqueta cada bloque durante la multiplicación. Las dimensiones de entrada deben ser divisibles por 128; se verifica frente a la matriz ya descuantizada en FP16 para lotes de 1, 4, 16 y 64. El código mide con calentamiento y repeticiones, pero los tiempos bajo carga compartida son variables. Después sustituye únicamente `down_proj` del primer bloque de SmolLM2-135M por el kernel y compara logits con la misma matriz cuantizada descuantizada en FP16.
+
+```python run runtime=local title="W4A16 empaquetado en Triton"
+import torch, triton, triton.language as tl
+
+@triton.jit
+def w4a16(A, P, S, C, M:tl.constexpr, N:tl.constexpr, K:tl.constexpr,
+          BM:tl.constexpr, BN:tl.constexpr, BK:tl.constexpr, G:tl.constexpr):
+    row = tl.program_id(0)*BM + tl.arange(0,BM)
+    col = tl.program_id(1)*BN + tl.arange(0,BN)
+    kk = tl.arange(0,BK)
+    acc = tl.full((BM,BN),0,tl.float32)
+    for start in range(0,tl.cdiv(K,BK)):
+        k=start*BK+kk
+        a=tl.load(A+row[:,None]*K+k[None,:],mask=(row[:,None]<M)&(k[None,:]<K),other=0)
+        byte=tl.load(P+col[None,:]*(K//2)+(k[:,None]//2),mask=(col[None,:]<N)&(k[:,None]<K),other=0).to(tl.int32)
+        code=(byte >> ((k[:,None]%2)*4)) & 15
+        scale=tl.load(S+col[None,:]*(K//G)+(k[:,None]//G),mask=(col[None,:]<N)&(k[:,None]<K),other=0)
+        b=((code-8).to(tl.float32)*scale.to(tl.float32)).to(tl.float16)
+        acc += tl.dot(a,b)
+    tl.store(C+row[:,None]*N+col[None,:],acc,mask=(row[:,None]<M)&(col[None,:]<N))
+
+def pack(W,group=128):
+    n,k=W.shape
+    assert k%group==0 and k%2==0
+    blocks=W.float().reshape(n,k//group,group)
+    scales=(blocks.abs().amax(-1)/7).clamp_min(torch.finfo(torch.float16).tiny).half()
+    codes=(blocks/scales.float().unsqueeze(-1)).round().clamp(-7,7).to(torch.int16).reshape(n,k)+8
+    packed=(codes[:,0::2] | (codes[:,1::2]<<4)).to(torch.uint8).contiguous()
+    return packed,scales.contiguous()
+
+def unpack(P,S,group=128):
+    n,k2=P.shape
+    code=torch.empty((n,k2*2),dtype=torch.int16,device=P.device)
+    code[:,0::2]=(P&15).to(torch.int16);code[:,1::2]=(P>>4).to(torch.int16)
+    return ((code.reshape(n,-1,group)-8)*S[:,:,None]).reshape(n,-1).half()
+
+def matmul(A,P,S,group=128):
+    m,k=A.shape;n=P.shape[0];C=torch.empty((m,n),device=A.device,dtype=torch.float16)
+    w4a16[(triton.cdiv(m,16),triton.cdiv(n,32))](A,P,S,C,m,n,k,16,32,32,group)
+    return C
+
+torch.manual_seed(25)
+zero=torch.zeros((1,128),device='cuda',dtype=torch.float16)
+zp,zs=pack(zero)
+assert torch.all(zs>0) and torch.equal(unpack(zp,zs),zero)
+N=K=1024
+W=torch.randn((N,K),device='cuda',dtype=torch.float16)*.1
+P,S=pack(W); Wq=unpack(P,S)
+for M in (1,4,16,64):
+    A=torch.randn((M,K),device='cuda',dtype=torch.float16)
+    actual=matmul(A,P,S); reference=A@Wq.T
+    err=(actual-reference).abs().max().item()
+    assert torch.allclose(actual,reference,rtol=.01,atol=.01)
+    t1=triton.testing.do_bench(lambda:matmul(A,P,S),warmup=100,rep=300)
+    t2=triton.testing.do_bench(lambda:A@Wq.T,warmup=100,rep=300)
+    print('lote',M,'error máximo',err,'triton ms',round(t1,4),'torch FP16 ms',round(t2,4),'razón',round(t2/t1,3),flush=True)
+
+from transformers import AutoModelForCausalLM,AutoTokenizer
+model_id='HuggingFaceTB/SmolLM2-135M'; revision='93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+tokenizer=AutoTokenizer.from_pretrained(model_id,revision=revision)
+model=AutoModelForCausalLM.from_pretrained(model_id,revision=revision,dtype=torch.float16).cuda().eval()
+module=model.model.layers[0].mlp.down_proj
+packed,scale=pack(module.weight.detach())
+with torch.no_grad():module.weight.copy_(unpack(packed,scale))
+ids=tokenizer('A compact model tests a quantized layer.',return_tensors='pt').input_ids.cuda()
+with torch.no_grad():base=model(ids,use_cache=False).logits
+class W4Linear(torch.nn.Module):
+    def __init__(self,packed,scale):
+        super().__init__();self.register_buffer('packed',packed);self.register_buffer('scale',scale)
+    def forward(self,x):
+        shape=x.shape; y=matmul(x.reshape(-1,shape[-1]).contiguous(),self.packed,self.scale)
+        return y.reshape(*shape[:-1],self.packed.shape[0])
+model.model.layers[0].mlp.down_proj=W4Linear(packed,scale)
+with torch.no_grad():test=model(ids,use_cache=False).logits
+print('modelo: máxima diferencia de logits',float((test-base).abs().max()),'mismo argmáximo final',bool(test[0,-1].argmax()==base[0,-1].argmax()),flush=True)
+```
+
+Una ejecución en RTX 3060 comprobó una diferencia máxima de producto de 0.0078125 en los lotes ensayados. Para un prompt corto, la diferencia máxima de logits del modelo fue 0.2109375 y el argmáximo final coincidió. El resultado es una comprobación limitada de esta implementación y precisión, no igualdad bit a bit ni prueba de calidad general. Los tiempos fueron variables y no establecen una aceleración. `bitsandbytes` no estaba instalado en ese entorno, por lo que no se ofrece una medición NF4 de esa biblioteca.
+
+### Contraste con GGUF
+
+La siguiente celda compara calidad de dos artefactos relacionados sobre exactamente los mismos primeros 128 tokens de test de WikiText-2: [SmolLM2-135M FP32](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) y la conversión [Q4_K_M de QuantFactory](https://huggingface.co/QuantFactory/SmolLM2-135M-GGUF), con revisiones fijadas. Requiere `llama-cpp-python` y descarga el GGUF si falta. Comprueba igualdad de los identificadores de token antes de evaluar, usa una ventana independiente y puntúa 127 tokens. El GGUF indica arquitectura Llama y versión de cuantización, pero sus metadatos no especifican la revisión exacta del checkpoint de origen. El archivo cuantiza el modelo completo con sus propias reglas; no es la misma operación que sustituir una proyección en el kernel anterior. La celda compara perplejidad, no tiempos entre CPU y GPU.
+
+```python run runtime=local title="GGUF y FP32 en los mismos tokens"
+import math,torch,numpy as np
+import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
+from datasets import load_dataset
+from transformers import AutoTokenizer,AutoModelForCausalLM
+from llama_cpp import Llama
+
+repo='QuantFactory/SmolLM2-135M-GGUF';revision='d948db3614be18259a175aafd7689a70f1cb4e2f';filename='SmolLM2-135M.Q4_K_M.gguf'
+model_id='HuggingFaceTB/SmolLM2-135M';rev='93efa2f097d58c2a74874c7e644dbc9b0cee75a2';data_rev='b08601e04326c79dfdd32d625aee71d232d685c3'
+path=hf_hub_download(repo,filename,revision=revision)
+llama=Llama(model_path=path,n_ctx=256,n_batch=128,logits_all=True,verbose=False,n_gpu_layers=0)
+for key in ('general.name','general.architecture','general.quantization_version','general.file_type','general.source.url','general.source.repo_url'):
+    print(key,llama.metadata.get(key),flush=True)
+rows=load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split='test',revision=data_rev)
+text='\n\n'.join(t for t in rows['text'] if t.strip())[:12000]
+tokenizer=AutoTokenizer.from_pretrained(model_id,revision=rev)
+hf_ids=tokenizer.encode(text,add_special_tokens=False)[:128]
+llama_ids=llama.tokenize(text.encode('utf8'),add_bos=False)[:128]
+print('mismos primeros 128 tokens:',hf_ids==llama_ids,'cantidad',len(hf_ids),flush=True)
+assert hf_ids==llama_ids
+llama.eval(llama_ids)
+scores=llama.scores[:len(llama_ids)-1,:]
+target=np.asarray(llama_ids[1:]);maximum=scores.max(axis=1)
+loss=np.mean(maximum+np.log(np.exp(scores-maximum[:,None]).sum(axis=1))-scores[np.arange(len(target)),target])
+print('GGUF Q4_K_M CPU PPL:',math.exp(float(loss)),'tokens puntuados',len(target),flush=True)
+llama.close()
+device='cuda' if torch.cuda.is_available() else 'cpu'
+model=AutoModelForCausalLM.from_pretrained(model_id,revision=rev,dtype=torch.float32).to(device).eval()
+x=torch.tensor([hf_ids],device=device)
+with torch.no_grad():logits=model(x,use_cache=False).logits[:,:-1]
+hf_loss=F.cross_entropy(logits.reshape(-1,logits.shape[-1]),x[:,1:].reshape(-1)).item()
+print('HF FP32',device,'PPL:',math.exp(hf_loss),'tokens puntuados',len(target),flush=True)
+```
+
+En una ejecución de ese protocolo la PPL del GGUF Q4_K_M en CPU fue 22.36 y la del modelo HF FP32 en GPU 19.53. La secuencia de 128 identificadores coincidió. Esta muestra es demasiado pequeña para una evaluación de calidad general; además, no se verificó que la conversión GGUF partiera de la misma revisión exacta del modelo de referencia.
+
+<Warning>Comprueba la escala, el orden de nibbles, los extremos y la forma de la matriz antes de medir velocidad. Una prueba de calidad de una capa y un prompt no sustituye evaluación de generación ni de contextos largos.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="bits-doble" question="NF4 usa 64 pesos por escala de 8 bits y una escala FP32 por cada 256 escalas. ¿Cuántos bits ideales por peso necesita?" answer={4.126953125} rtol={0.0000001} solution="4 + 8/64 + 32/(64 × 256) = 4.126953125; no cuenta alineación ni metadatos adicionales." />
+
+<NumericExercise id="limite-ancho-banda" question="Si solo cuenta la lectura de pesos, ¿cuál es el cociente ideal entre FP16 y W4 con escala FP16 por grupo de 128?" answer={3.878787878787879} rtol={0.000001} solution="16 / (4 + 16/128) ≈ 3.8788. No es una predicción de aceleración total." />
+
+<ProofExercise id="rotacion" statement="Demuestra la invariancia de una capa y su relación con RMSNorm sin ganancia." setup="Q es ortogonal y W actúa sobre x." steps={[
+  {prompt:"¿Qué ocurre al transformar W en WQᵀ y x en Qx?",options:[String.raw`$(WQ^\top)(Qx)=Wx$`,String.raw`$(WQ)(Qx)=Wx$`,String.raw`$(WQ^\top)(Qx)=QWx$`],answer:0,optionNotes:["QᵀQ es la identidad.","Q² no tiene por qué ser la identidad.","El factor Q se cancela junto a Qᵀ."]},
+  {prompt:"¿Por qué conmuta una RMSNorm sin ganancia con Q?",options:["Q conserva la norma y el denominador escalar.","Toda matriz diagonal conmuta con Q.","La cuantización es lineal."],answer:0,optionNotes:["El denominador es igual antes y después de rotar.","Una ganancia diagonal arbitraria no tiene esa propiedad.","El redondeo no es lineal."]}
+]} conclusion="La identidad es exacta antes de cuantizar y depende de tratar correctamente el bloque completo." />
+
+<Quiz id="ejes-kv" question="¿Qué configuración estudia KIVI y por qué se conserva una región reciente en precisión mayor?" options={["Claves por canal, valores por token; la región reciente permite formar grupos antes de cuantizarlos.","Claves y valores siempre por tensor; la región reciente elimina la necesidad de escalas.","Valores por canal siempre garantizan error cero." ]} answer={0} optionNotes={["Esa es la estrategia estudiada; sus ventajas son empíricas.","La escala y el agrupamiento siguen importando.","Ningún eje garantiza error cero para datos arbitrarios."]} explanation="El efecto sobre atención y generación debe medirse en el modelo y dominio de interés." />
+
+<CodeExercise id="pack-int4" prompt="Implementa `pack_int4` y `unpack_int4` para enteros de −8 a 7, dos por byte: el primero en el nibble bajo. El número de valores es par." starter={`import numpy as np
+def pack_int4(values):
+    pass
+def unpack_int4(packed):
+    pass`} tests={`import numpy as np
+def test_roundtrip():
+    "Los dieciséis códigos recuperan el valor original"
+    x=np.arange(-8,8,dtype=np.int8)
+    assert np.array_equal(unpack_int4(pack_int4(x)),x)
+def test_order():
+    "El primer valor ocupa el nibble bajo"
+    assert int(pack_int4(np.array([-8,7],dtype=np.int8))[0]) == 240
+`} solution={`import numpy as np
+def pack_int4(values):
+    x=np.asarray(values,dtype=np.int16)
+    codes=x+8
+    return (codes[::2] | (codes[1::2]<<4)).astype(np.uint8)
+def unpack_int4(packed):
+    p=np.asarray(packed,dtype=np.uint8)
+    out=np.empty(p.size*2,dtype=np.int8)
+    out[::2]=(p&15).astype(np.int16)-8
+    out[1::2]=(p>>4).astype(np.int16)-8
+    return out`} hints={["Desplaza los enteros en 8 antes de empaquetar.","Usa AND 15 para el nibble bajo y desplazamiento para el alto."]} />
+
+<CodeExercise id="nf4-bloques" prompt="Implementa `nf4_quantize(blocks, levels)`: cada fila es un bloque, se escala por su máximo absoluto y cada valor se aproxima al nivel más cercano. Devuelve valores descuantizados; el bloque nulo debe seguir siendo nulo." starter={`import numpy as np
+def nf4_quantize(blocks, levels):
+    pass`} tests={`import numpy as np
+def test_zeros():
+    "El bloque nulo no divide por cero"
+    levels=np.array([-1.,0.,1.])
+    assert np.array_equal(nf4_quantize(np.zeros((1,4)),levels),np.zeros((1,4)))
+def test_nearest():
+    "Los bloques comparten su escala solo dentro de cada fila"
+    blocks=np.array([[2.,.8,-2.],[10.,-4.,0.]])
+    result=nf4_quantize(blocks,np.array([-1.,-.5,0.,.5,1.]))
+    assert np.allclose(result,[[2.,1.,-2.],[10.,-5.,0.]])
+`} solution={`import numpy as np
+def nf4_quantize(blocks, levels):
+    blocks=np.asarray(blocks,dtype=float)
+    levels=np.asarray(levels,dtype=float)
+    scale=np.max(np.abs(blocks),axis=1,keepdims=True)
+    safe=np.where(scale>0,scale,1.)
+    indices=np.argmin(np.abs(blocks[...,None]/safe[...,None]-levels),axis=-1)
+    return levels[indices]*scale`} hints={["Normaliza cada fila con su propio máximo absoluto.","Compara cada valor normalizado con todos los niveles."]} />
+
+<KeyIdea>La precisión efectiva depende de la rejilla, las escalas y la distribución; la ganancia práctica depende además de cómo se ejecuta el formato y de lo que se mide.</KeyIdea>

@@ -1,0 +1,390 @@
+---
+lesson: m18-l15
+status: completa
+---
+
+import OnlineSoftmax from '@/widgets/m18/l15/OnlineSoftmax';
+import TileTraffic from '@/widgets/m18/l15/TileTraffic';
+import Published from '@/widgets/m18/l15/Published';
+import Measured from '@/widgets/m18/l15/Measured';
+
+## La matriz que no hace falta guardar
+
+Para una cabeza, $\mat{Q},\mat{K},\mat{V}\in\R^{T\times d}$ y la atención densa calcula $\mat{P}=\softmax(\mat{Q}\mat{K}\T/\sqrt d)$ por filas y $\mat{O}=\mat{P}\mat{V}$. El cálculo dominante cuesta $\bigO(T^2d)$ y la matriz $\mat{P}$ ocupa $\bigO(T^2)$ elementos. Con $T=32768$ y float32, una sola matriz de puntuaciones ocupa $32768^2\cdot4=2^{32}$ bytes, 4 GiB. Eso no cuenta otras cabezas ni intermediarios.
+
+La <Concept id="m18.attention-quadratic-cost">complejidad cuadrática de la atención</Concept> no implica que debas escribir esa matriz entera en memoria externa. El coste en operaciones y el tráfico entre memoria rápida y lenta son preguntas distintas. <Concept id="m18.flash-attention">FlashAttention</Concept> reorganiza la atención densa exacta por bloques y recomputa intermediarios, a cambio de más trabajo en backward; su resultado es el mismo en aritmética exacta y puede diferir por redondeo en coma flotante. La formulación original y sus hipótesis están en [Dao et al.](https://arxiv.org/html/2205.14135).
+
+Para hacer la cuenta, considera una cabeza sin máscara y cuenta dos FLOPs por multiplicación y suma. El producto $QK\T$ tiene $T^2$ salidas y una reducción de longitud $d$, aproximadamente $2T^2d$ FLOPs; $PV$ añade otros $2T^2d$. Softmax añade trabajo de orden $T^2$ que esta aproximación no incluye. Para lote $B$ y $H$ cabezas iguales, multiplica esos dos productos por $BH$. Las proyecciones que producen Q, K y V y la proyección de salida son partidas adicionales, de orden $Td_{\text{modelo}}^2$; cuando $T$ es pequeño pueden dominar aunque la atención crezca cuadráticamente con la longitud.
+
+En una implementación que materializa puntuaciones y probabilidades, cada una tiene $BHT^2$ elementos. Guardarlas para backward puede ser más costoso que los propios vectores Q, K y V, cuyo tamaño crece como $BHTd$. Una máscara causal reduce las posiciones matemáticamente visibles a $T(T+1)/2$ por cabeza, pero una implementación que primero construya el cuadrado entero puede seguir pagando por parte de ese trabajo. Un kernel que omita bloques futuros evita algunas operaciones; en los bloques que cruzan la diagonal aún debe enmascarar las posiciones no válidas.
+
+## Una fila sin ver todos los elementos
+
+Para una colección de puntuaciones $s_j$ y valores $\vb{v}_j$, mantén el máximo $m$, la suma $\ell=\sum_j e^{s_j-m}$ y el numerador $\vb{u}=\sum_j e^{s_j-m}\vb{v}_j$. La salida es $\vb{u}/\ell$. En la <Concept id="m18.online-softmax">softmax online</Concept>, al añadir un bloque con máximo $m_B$, suma $\ell_B$ y numerador $\vb{u}_B$ calculados respecto a $m_B$, se combina con $m'=\max(m,m_B)$:
+
+$$
+\ell'=e^{m-m'}\ell+e^{m_B-m'}\ell_B,\qquad
+\vb{u}'=e^{m-m'}\vb{u}+e^{m_B-m'}\vb{u}_B.
+$$
+
+El reescalado es indispensable: si llega un máximo mayor, los términos antiguos estaban medidos con otra referencia. Inicia $m=-\infty$, $\ell=0$ y $\vb{u}=\vb{0}$, tratando explícitamente el estado vacío para evitar $-\infty-(-\infty)$. La suma estable en streaming se estudia en [Milakov y Gimelshein](https://arxiv.org/abs/1805.02867).
+
+<Figure title="Reescalar al llegar un máximo nuevo" interactive caption="Avanza por los bloques de dos puntuaciones. Las puntuaciones son [2, -1, 4, 0, -2, 3] y los valores son [0, 1, 2, 3, 4, 5]. La segunda pareja cambia el máximo: la suma anterior se reescala antes de añadirla.">
+  <OnlineSoftmax client:visible />
+</Figure>
+
+Al terminar, el máximo es 4 y el normalizador respecto a ese máximo es aproximadamente 1.531; la salida ponderada es aproximadamente 2.555. No confundas esa suma con la suma de exponenciales sin estabilizar: su escala cambió al restar el máximo. Si todas las puntuaciones visibles aumentan por una constante, la salida ponderada permanece igual, aunque cambie el máximo.
+
+El primer bloque de la figura contiene 2 y -1: su máximo es 2 y su normalizador es $1+e^{-3}$. Cuando llega el bloque con 4 y 0, el nuevo máximo es 4. Antes de sumar sus contribuciones, multiplica el estado anterior por $e^{-2}$, porque todo lo que se había expresado respecto a 2 debe expresarse respecto a 4. El numerador necesita exactamente el mismo factor que el denominador. Si solo reescalas la suma, cambias la salida; si reescalas ambos, preservas la contribución de los elementos anteriores.
+
+Cada bloque aporta un resumen de tamaño proporcional a la dimensión de valor, no a la cantidad de puntuaciones ya procesadas. Al final, $m+\log\ell$ es el logsumexp de toda la fila. Conservarlo permite recuperar una probabilidad individual como $e^{s_j-\operatorname{LSE}}$ cuando se recalcule su puntuación. No implica que un kernel concreto guarde únicamente ese escalar: debe conservar también entradas, salida y otros metadatos necesarios para el backward y la integración con el resto del modelo.
+
+Una máscara introduce un caso límite que merece una decisión explícita. Si un bloque no contiene ninguna clave visible, no contribuye ni al numerador ni al denominador: el estado anterior debe permanecer igual. El código inferior representa las puntuaciones excluidas con $-\infty$ y trata el máximo vacío antes de restar; de otro modo, $-\infty-(-\infty)$ produciría un valor indefinido. La aserción final exige al menos una clave válida por consulta. Una fila enteramente enmascarada no define una distribución softmax ordinaria; distintas bibliotecas pueden decidir devolver ceros o propagar valores no finitos. Comprueba ese contrato antes de sustituir un backend por otro.
+
+La estabilidad tampoco significa que cada contribución sea representable. Si una puntuación queda suficientemente lejos del máximo, su exponencial puede redondearse a cero. Restar el máximo evita el desbordamiento de la exponencial positiva y mantiene al menos una contribución de valor uno cuando existe una puntuación finita; no recupera términos demasiado pequeños para el tipo elegido. Para el mismo motivo, el tipo de acumulación del máximo, la suma y el numerador importa además del tipo de Q, K y V. Una implementación real puede mezclar precisiones internas sin cambiar el tipo de su salida.
+
+<Proof>
+Para dos bloques disjuntos, por definición $e^{m_1-m}\ell_1=\sum_{j\in B_1}e^{s_j-m}$ y lo mismo para el segundo. Su suma es exactamente el normalizador de la unión bajo $m=\max(m_1,m_2)$. El argumento componente a componente da el numerador. El estado representa de forma única las sumas de la unión y su máximo, así que fusionar tres bloques en cualquier agrupación da el mismo resultado en aritmética exacta. En coma flotante los órdenes pueden redondear de forma distinta.
+</Proof>
+
+## Bloques y recomputación
+
+La <Concept id="m18.tiled-attention">atención por bloques</Concept> mantiene un bloque de consultas y recorre bloques de claves y valores. Calcula sus puntuaciones temporales, actualiza máximo, normalizador y numerador, y libera las puntuaciones antes de pasar al siguiente bloque. Solo necesita guardar el resultado y $\operatorname{LSE}_i=m_i+\log\ell_i$ por fila para reconstruir probabilidades. Una máscara causal excluye $j>i$ antes de la exponencial; los bloques completamente por encima de la diagonal pueden omitirse.
+
+En la <Concept id="m18.attention-recomputation">recomputación del backward</Concept>, se vuelve a calcular cada bloque de puntuaciones $S_{ij}$ y se obtiene $P_{ij}=e^{S_{ij}-\operatorname{LSE}_i}$. Si $\mat{G}=\partial L/\partial\mat{O}$ y $D_i=\vb{G}_i\T\vb{O}_i$, la derivada de softmax da
+
+$$
+\frac{\partial L}{\partial S_{ij}}=P_{ij}\big(\vb{G}_i\T\vb{V}_j-D_i\big).
+$$
+
+Después se acumulan $\nabla_Q=\nabla_S K/\sqrt d$, $\nabla_K=\nabla_S\T Q/\sqrt d$ y $\nabla_V=P\T G$ por bloques. El cálculo añade productos que se podrían haber evitado guardando $P$, pero ahorra ese almacenamiento y tráfico. No debe confundirse con reducir el orden cuadrático de FLOPs de atención densa.
+
+Para ver de dónde sale $D_i$, la derivada de la salida respecto a $P_{ij}$ es $\vb{G}_i\T\vb{V}_j$. El producto vectorial de softmax resta su media ponderada: $\sum_j P_{ij}(\vb{G}_i\T\vb{V}_j)=\vb{G}_i\T\sum_j P_{ij}\vb{V}_j=\vb{G}_i\T\vb{O}_i$. Por eso basta esa reducción por fila junto con las probabilidades reconstruidas. En una implementación paralela, varias baldosas pueden contribuir al mismo gradiente de K o V; la forma de acumularlas y el orden flotante afectan a rendimiento y redondeo.
+
+## Implementación y comprobación
+
+La celda implementa una versión educativa en NumPy, sin afirmar que reproduzca el kernel de GPU. Se prueban bloques que no dividen la secuencia y máscara causal. Las diferencias se deben al orden de operaciones y se verifican con tolerancia.
+
+```python run title="Forward y backward por bloques"
+import numpy as np
+
+scores = np.array([2.,-1.,4.,0.,-2.,3.])
+weights = np.exp(scores-scores.max())
+print('Figura: máximo, suma, salida:', scores.max(), weights.sum(), (weights @ np.arange(6))/weights.sum())
+
+def flash_forward(Q, K, V, block_q, block_k, causal=False):
+    n, d = Q.shape
+    O = np.empty((n, V.shape[1]))
+    lse = np.empty(n)
+    for i in range(0,n,block_q):
+        ii = np.arange(i,min(i+block_q,n))
+        q = Q[ii]
+        m = np.full(len(ii), -np.inf)
+        l = np.zeros(len(ii))
+        u = np.zeros((len(ii),V.shape[1]))
+        for j in range(0,len(K),block_k):
+            jj = np.arange(j,min(j+block_k,len(K)))
+            s = q @ K[jj].T / np.sqrt(d)
+            if causal:
+                s = np.where(jj[None,:] <= ii[:,None], s, -np.inf)
+            new_m = np.maximum(m, np.max(s,axis=1))
+            safe = np.where(np.isfinite(new_m),new_m,0)
+            alpha = np.where(np.isfinite(m), np.exp(m-safe),0)
+            p = np.exp(s-safe[:,None])
+            u = alpha[:,None]*u + p @ V[jj]
+            l = alpha*l + p.sum(axis=1)
+            m = new_m
+        assert np.all(l > 0), 'cada consulta necesita al menos una clave válida'
+        O[ii] = u/l[:,None]
+        lse[ii] = m + np.log(l)
+    return O, lse
+
+def flash_backward(Q,K,V,O,lse,G,block_q,block_k,causal=False):
+    n,d = Q.shape
+    dQ,dK,dV = np.zeros_like(Q),np.zeros_like(K),np.zeros_like(V)
+    for i in range(0,n,block_q):
+        ii=np.arange(i,min(i+block_q,n))
+        D=np.sum(G[ii]*O[ii],axis=1)
+        for j in range(0,len(K),block_k):
+            jj=np.arange(j,min(j+block_k,len(K)))
+            s=Q[ii] @ K[jj].T/np.sqrt(d)
+            if causal:
+                s=np.where(jj[None,:] <= ii[:,None],s,-np.inf)
+            p=np.exp(s-lse[ii,None])
+            ds=p*(G[ii] @ V[jj].T-D[:,None])
+            dQ[ii] += ds @ K[jj]/np.sqrt(d)
+            dK[jj] += ds.T @ Q[ii]/np.sqrt(d)
+            dV[jj] += p.T @ G[ii]
+    return dQ,dK,dV
+
+rng=np.random.default_rng(9)
+Q,K,V,G=[rng.normal(size=(7,4)) for _ in range(4)]
+for causal in (False,True):
+    S=Q @ K.T/np.sqrt(Q.shape[1])
+    if causal:
+        S=np.where(np.arange(7)[None,:] <= np.arange(7)[:,None],S,-np.inf)
+    P=np.exp(S-np.max(S,axis=1,keepdims=True)); P/=P.sum(axis=1,keepdims=True)
+    O=P @ V
+    ds=P*(G @ V.T-np.sum(G*O,axis=1)[:,None])
+    dense=(ds @ K/2,ds.T @ Q/2,P.T @ G)
+    out,lse=flash_forward(Q,K,V,3,2,causal)
+    back=flash_backward(Q,K,V,out,lse,G,3,2,causal)
+    print('causal:',causal,'error salida:',np.max(np.abs(out-O)),
+          'error backward:',max(np.max(np.abs(a-b)) for a,b in zip(back,dense)))
+    assert np.allclose(out,O,atol=1e-12)
+    assert all(np.allclose(a,b,atol=1e-12) for a,b in zip(back,dense))
+
+    def objective(q,k,v):
+        result,_=flash_forward(q,k,v,3,2,causal)
+        return np.sum(result*G)
+    h=1e-6
+    for index, ix in [(0,(2,1)),(1,(1,0)),(2,(0,2))]:
+        plus=[z.copy() for z in (Q,K,V)]
+        minus=[z.copy() for z in (Q,K,V)]
+        plus[index][ix]+=h; minus[index][ix]-=h
+        numerical=(objective(*plus)-objective(*minus))/(2*h)
+        assert np.isclose(back[index][ix],numerical,rtol=1e-6,atol=1e-7)
+print('Diferencias centrales: correctas para Q, K y V')
+
+# Puntuaciones grandes y negativas: la referencia también debe estabilizar softmax.
+q = np.array([[1000.], [1001.]])
+k = np.array([[-1000.], [-1001.]])
+v = np.array([[1.], [2.]])
+out, lse = flash_forward(q, k, v, 1, 1)
+assert np.isfinite(out).all() and np.isfinite(lse).all()
+assert np.allclose(out, 1.)
+print('Puntuaciones muy negativas: salida y LSE finitos')
+```
+
+## Tráfico y límites del modelo
+
+En el modelo de dos niveles de memoria del [teorema 2 de FlashAttention](https://arxiv.org/html/2205.14135), con $d\le M\le Td$ y $M$ medido en elementos, la atención estándar materializada tiene $\Theta(Td+T^2)$ accesos a HBM y el algoritmo analizado $\Theta(T^2d^2/M)$. La <Concept id="m18.attention-io-complexity">complejidad de entrada y salida</Concept> cuenta transferencias, no bytes ni segundos, y las constantes y órdenes de visita importan. La proposición 3 afirma que ningún algoritmo exacto mejora asintóticamente esa expresión **para todos** los tamaños $M$ del intervalo. No demuestra una cota inferior ajustada para cada valor de $M$ por separado. No puedes obtener un número exacto de bytes únicamente de una notación $\Theta$.
+
+Una intuición para esa dependencia es que, si una baldosa tiene tamaño proporcional a $M/d$, aumentar la memoria rápida permite reutilizar cada carga en más productos. El número de pares de posiciones sigue creciendo como $T^2$; el ahorro proviene de cuántos de esos pares se procesan por cada movimiento de datos. Esta intuición no reemplaza las hipótesis ni la prueba del artículo: SRAM real también tiene límites de registros, ocupación, alineamiento y memoria compartida por bloque. Una baldosa teórica que cabe por bytes puede ser una mala elección práctica, y varios niveles de caché hacen más complicada la correspondencia con el modelo de dos niveles.
+
+Hay tres cantidades diferentes al interpretar una medición. El **pico asignado** indica cuánta memoria administra el asignador de la biblioteca en un instante; el **tráfico** suma datos movidos durante toda la operación; la **capacidad** indica cuánto puede mantenerse disponible simultáneamente. Un tensor puede leerse muchas veces sin aumentar el pico en la misma proporción, y una reserva del asignador puede persistir aunque los tensores ya no estén activos. El contador siguiente describe transferencias previstas por un algoritmo simplificado; el laboratorio de CUDA mide un pico del asignador. Ninguno de los dos es un contador físico de tráfico HBM.
+
+El orden de los bucles también determina qué se reutiliza. Con un bloque de consultas fijo, sus acumuladores viven mientras se visitan los bloques de K y V, pero estos últimos se vuelven a cargar para otro bloque de consultas. Cambiar el reparto puede reutilizar K y V a costa de mantener o combinar más estados de consulta. En backward ocurre además una reducción compartida: cada bloque de consultas aporta a los gradientes de las mismas claves y valores. Un diseño paralelo debe resolver esa suma sin perder contribuciones, y el coste de sincronización puede cambiar la mejor partición.
+
+La figura siguiente usa un modelo propio de tráfico para hacer explícitas esas constantes. En la ruta materializada cuenta lectura de Q, K y V, escritura de O y cuatro transferencias de matrices $T\times T$ (escribir y leer puntuaciones, escribir y leer probabilidades). En la ruta por bloques mantiene cada bloque Q y su acumulador en memoria rápida, recorre K y V, escribe O y un LSE, y vuelve a leer K y V para cada bloque de Q. Para el recuento de K y V, el último bloque se contabiliza completo, como si estuviera rellenado; Q y O solo cuentan posiciones válidas. La máscara causal salta pares de bloques enteramente futuros. Usa dos bytes por elemento también para los acumuladores, una simplificación que no describe la precisión de un kernel real. La capacidad estimada suma Q, K, V, puntuaciones, acumulador y dos escalares por fila. El resultado solo representa ese plan, y no es una medición de HBM.
+
+<Figure title="Un plan de tráfico por bloques" interactive caption="Ajusta T, bloque y SRAM. Si el bloque no cabe, el plan no es realizable con esa capacidad. La ruta materializada calcula el cuadrado completo también en modo causal; la ruta por bloques salta los bloques futuros.">
+  <TileTraffic client:visible />
+</Figure>
+
+El siguiente contador implementa el mismo plan de la figura, no registra lecturas físicas de una GPU. Una visita cuenta K y V completos para ese bloque, incluso si el último se rellenó; una fila causal salta solo los bloques completamente futuros y todavía procesa la diagonal enmascarada. Si otra implementación comparte K y V entre varios bloques Q, usa acumuladores de cuatro bytes o cambia el orden de visita, el recuento cambia. Esto ilustra por qué una cota asintótica no determina los bytes reales.
+
+```python run title="Contar transferencias de un plan explícito"
+import math
+def traffic(T,d,B,causal=False,bytes_per_element=2):
+    n=math.ceil(T/B)
+    pairs=0
+    read_elements=T*d       # Q una vez
+    write_elements=T*d+T   # O y LSE una vez
+    for i in range(n):
+        for j in range(n):
+            if causal and j>i:
+                continue
+            pairs+=1
+            read_elements+=2*B*d  # K y V, último bloque rellenado
+    dense_read=3*T*d+2*T*T    # Q, K, V; puntuaciones y probabilidades
+    dense_write=T*d+2*T*T    # O; puntuaciones y probabilidades
+    return dict(pairs=pairs, read=read_elements*bytes_per_element,
+                write=write_elements*bytes_per_element,
+                dense_read=dense_read*bytes_per_element,
+                dense_write=dense_write*bytes_per_element,
+                workspace=(4*B*d+B*B+2*B)*bytes_per_element)
+
+sample=traffic(4096,64,128)
+print('lecturas por bloques y materializadas, MiB:',sample['read']/2**20,sample['dense_read']/2**20)
+print('espacio estimado por bloque, bytes:',sample['workspace'])
+assert sample['read']/2**20 == 32.5 and sample['dense_read']/2**20 == 65.5
+assert sample['workspace'] == 98816
+assert traffic(512,64,128,True)['pairs'] == 10
+```
+
+[FlashAttention-2](https://arxiv.org/html/2307.08691) retrasa la división del acumulador hasta el final, reparte bloques de consultas entre grupos de hilos y reorganiza el trabajo entre warps para reducir comunicación en memoria compartida. Eso aumenta el paralelismo disponible incluso cuando hay pocas cabezas o secuencias en el lote. No elimina la dependencia del máximo y normalizador por fila. Su artículo informa aproximadamente el doble de velocidad que la primera versión en los experimentos de A100 descritos allí, no en toda GPU.
+
+[FlashAttention-3](https://arxiv.org/html/2407.08608) aprovecha en Hopper transferencias y productos matriciales asíncronos, especializa warps en producir y consumir datos y solapa trabajo. Su variante FP8 añade cuantización por bloques y tratamiento de atípicos: es el mismo objetivo de atención, pero la cuantización introduce errores adicionales respecto de una ejecución de mayor precisión. Estas técnicas dependen de capacidades de hardware y no se deben atribuir automáticamente a cualquier backend llamado «flash».
+
+El backend disponible en `scaled_dot_product_attention` depende de dispositivo, forma, tipo, máscara y versión. Forzar un backend y examinar el profiler permite saber qué se ejecutó; medir solo un nombre de API no basta.
+
+Antes de comparar tiempos, conserva iguales el lote, las longitudes de consulta y clave, las dimensiones, el tipo y la máscara. Compara también forward y las tres derivadas con una referencia, usando tolerancias adecuadas al tipo; una salida cercana por sí sola no valida backward. El calentamiento evita incluir parte de la inicialización en el promedio, y los eventos CUDA miden el trabajo programado en el dispositivo tras sincronizar. En cambio, el tiempo de una aplicación completa incluye proyecciones, optimizador, comunicación y preparación de datos. Una mejora aislada de atención no se convierte automáticamente en la misma mejora de entrenamiento.
+
+Si Flash no está compilado o una combinación concreta no es compatible, el programa debe registrar la excepción y dejar esa combinación sin resultado. Usar silenciosamente math y etiquetarlo como Flash produciría una comparación inválida. Incluso cuando ambos funcionan, el caso corto puede favorecer al kernel con menos sobrecoste de lanzamiento, mientras que uno largo permite amortizarlo y evitar más materialización. Repite mediciones y observa la carga concurrente antes de sacar conclusiones de una diferencia pequeña.
+
+La figura 2 del [artículo original](https://arxiv.org/html/2205.14135) da un ejemplo acotado: para atención de GPT-2 medium con secuencia 1024, 16 cabezas de dimensión 64 y lote 64 en A100, informa 66.6 frente a 75.2 GFLOPs, 40.3 frente a 4.4 GB de tráfico HBM y 41.7 frente a 7.3 ms para la implementación estándar y FlashAttention, respectivamente. Son datos publicados de esa configuración, no una medida de tu GPU ni una garantía universal: muestran cómo más cómputo puede acompañarse de menos tráfico y tiempo.
+
+<Figure title="Una comparación publicada en A100" interactive caption="Cambia entre cómputo, tráfico y tiempo. Los seis valores proceden de la figura 2 del artículo citado, para la configuración descrita arriba; no sustituyen el benchmark local frente a longitud de secuencia.">
+  <Published client:visible />
+</Figure>
+
+Este laboratorio local compara forward y backward con entradas FP16 en la GPU disponible. El selector fuerza cada backend: si no lo admite, informa del fallo en vez de atribuirle el resultado de otro. Calienta, mide con eventos CUDA, descarta gradientes entre iteraciones y registra memoria pico adicional al estado de las entradas. La tasa de FLOPs útil divide por tiempo un conteo ideal de las seis matmuls de forward y backward: dos FLOPs por multiplicación y suma para cada par visible, cabeza y componente. Omite softmax, máscara y recomputación; no es un contador de instrucciones del kernel. La carga de otros procesos y las frecuencias influyen en el tiempo. Se usa una sola semilla y no se considera un benchmark de entrenamiento completo.
+
+La siguiente figura recoge una ejecución real del código en RTX 3060, PyTorch 2.11.0+cu128 bajo WSL, con lote 1, dos cabezas y dimensión 64. El profiler identificó explícitamente los kernels Flash de forward y backward y se compararon salida y gradientes con math. Cada tiempo es la media de cinco pasos de una sola ejecución con GPU compartida: sus oscilaciones muestran por qué repetir y controlar la carga es necesario. La memoria es el pico asignado adicional respecto a las entradas de esa ejecución, no tráfico HBM. Los resultados de tu entorno pueden diferir o Flash puede no estar disponible.
+
+<Figure title="Una ejecución local: math y Flash" interactive caption="Cambia entre tiempo y pico adicional, y entre causal y no causal. Son cuatro longitudes medidas en una sola ejecución, no una garantía de velocidad. El pico se mide con el asignador de PyTorch.">
+  <Measured client:visible />
+</Figure>
+
+```python run runtime=local title="Medir SDPA en la GPU disponible"
+import torch
+import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
+from torch.profiler import profile, ProfilerActivity
+
+assert torch.cuda.is_available(), 'el laboratorio requiere CUDA'
+print('GPU:', torch.cuda.get_device_name(), 'PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda)
+print('Flash incluido en esta compilación:', torch.backends.cuda.is_flash_attention_available())
+torch.manual_seed(9)
+flash_ok_128 = False
+for causal in (False, True):
+    for T in (128, 512, 1024, 2048):
+        q,k,v = [torch.randn(1,2,T,64,device='cuda',dtype=torch.float16,requires_grad=True) for _ in range(3)]
+        reference = None
+        for name, backend in [('math',SDPBackend.MATH),('flash',SDPBackend.FLASH_ATTENTION)]:
+            try:
+                def step():
+                    for x in (q,k,v): x.grad = None
+                    with sdpa_kernel(backend):
+                        out = F.scaled_dot_product_attention(q,k,v,dropout_p=0.0,is_causal=causal)
+                        out.backward(torch.ones_like(out))
+                    return out
+                for _ in range(2): step()
+                torch.cuda.synchronize()
+                for x in (q,k,v): x.grad = None
+                torch.cuda.reset_peak_memory_stats()
+                base = torch.cuda.memory_allocated()
+                start,end = torch.cuda.Event(enable_timing=True),torch.cuda.Event(enable_timing=True)
+                start.record()
+                for _ in range(5): step()
+                end.record(); end.synchronize()
+                if name == 'flash' and T == 128 and not causal: flash_ok_128 = True
+                milliseconds = start.elapsed_time(end)/5
+                visible_pairs = T*(T+1)//2 if causal else T*T
+                useful_flops = 12*1*2*visible_pairs*64
+                print('causal',causal,'T',T,'backend',name,'ms/paso',round(milliseconds,3),
+                      'TFLOP/s útiles aproximados',round(useful_flops/(milliseconds*1e9),4),
+                      'pico adicional MiB',round((torch.cuda.max_memory_allocated()-base)/2**20,2))
+                out = step()
+                sample = [out.detach().float().clone()] + [x.grad.detach().float().clone() for x in (q,k,v)]
+                if name == 'math':
+                    reference = sample
+                elif reference is not None:
+                    errors = [float((a-b).abs().max()) for a,b in zip(sample,reference)]
+                    print('errores máximos salida, dQ, dK, dV:', errors)
+                    assert all(torch.allclose(a,b,rtol=0.03,atol=0.03) for a,b in zip(sample,reference))
+            except RuntimeError as exc:
+                print('causal',causal,'T',T,'backend',name,'no disponible:',str(exc).splitlines()[0])
+        del q,k,v
+
+q,k,v = [torch.randn(1,2,128,64,device='cuda',dtype=torch.float16,requires_grad=True) for _ in range(3)]
+selected = SDPBackend.FLASH_ATTENTION if flash_ok_128 else SDPBackend.MATH
+with profile(activities=[ProfilerActivity.CPU,ProfilerActivity.CUDA]) as prof:
+    with sdpa_kernel(selected):
+        F.scaled_dot_product_attention(q,k,v,dropout_p=0.0).sum().backward()
+torch.cuda.synchronize()
+print('Profiler, backend solicitado:', selected)
+print('Operaciones SDPA observadas:', [e.key for e in prof.key_averages() if 'attention' in e.key.lower()])
+```
+
+Un barrido adicional de math no causal, con la misma forma de lote y cabezas, completó $T=4096$, 8192, 12288 y 16384 en otra ejecución WSL sobre la RTX 3060; el pico asignado adicional fue 536.2, 2064, 4632 y 8224 MiB, respectivamente. Antes de $T=16384$ se informaron 11155 MiB libres. Un intento separado de $T=20480$ también terminó: informó 2243.3 MiB libres al inicio, 12856.2 MiB de pico adicional asignado y 234.313 segundos. Ese pico supera los 12287.5 MiB totales informados por la GPU; no se ha identificado el mecanismo de respaldo y no debe interpretarse como VRAM dedicada. Las condiciones concurrentes cambiaron, y esta malla no observó un fallo ni determina una longitud máxima de la tarjeta.
+
+Para explorar una forma mayor en tu entorno, la siguiente celda está desactivada por defecto. Si estableces `ORYON_LONG_ATTENTION=1`, fuerza math en $T=20480$, informa memoria libre antes del intento y distingue una ejecución completa de un `OutOfMemoryError`. El resultado depende de la memoria disponible, el sistema y las demás tareas; no es un límite universal. Una única pasada con tanta presión de memoria tampoco sirve para comparar tiempos de forma estable.
+
+```python run runtime=local title="Una forma larga opcional"
+import os, gc, time, torch
+import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+if os.environ.get('ORYON_LONG_ATTENTION') != '1':
+    print('Prueba larga omitida; configura ORYON_LONG_ATTENTION=1 para ejecutarla.')
+else:
+    assert torch.cuda.is_available()
+    T=20480
+    gc.collect(); torch.cuda.empty_cache(); torch.cuda.synchronize()
+    free,total=torch.cuda.mem_get_info()
+    print('GPU:',torch.cuda.get_device_name(),'libres/total MiB:',round(free/2**20,1),round(total/2**20,1))
+    q=k=v=out=None
+    try:
+        q,k,v=[torch.randn(1,2,T,64,device='cuda',dtype=torch.float16,requires_grad=True) for _ in range(3)]
+        torch.cuda.reset_peak_memory_stats(); base=torch.cuda.memory_allocated(); start=time.perf_counter()
+        with sdpa_kernel(SDPBackend.MATH):
+            out=F.scaled_dot_product_attention(q,k,v,dropout_p=0.,is_causal=False)
+            out.backward(torch.ones_like(out))
+        torch.cuda.synchronize()
+        print('completo; pico adicional MiB:',round((torch.cuda.max_memory_allocated()-base)/2**20,1),
+              'segundos:',round(time.perf_counter()-start,3))
+    except torch.cuda.OutOfMemoryError as exc:
+        print('memoria insuficiente en esta ejecución:',str(exc).splitlines()[0])
+    finally:
+        del q,k,v,out
+        gc.collect(); torch.cuda.empty_cache()
+```
+
+<Warning>Un máximo inicial de cero puede provocar subdesbordamiento innecesario si todas las puntuaciones son muy negativas. No transformes una máscara de menos infinito en un número finito antes de softmax. Los bloques sin claves válidas requieren tratamiento explícito.</Warning>
+
+## Ejercicios
+
+<Quiz id="exactitud" question="¿Qué cambia FlashAttention respecto a la atención densa materializada?" options={["El orden de cálculo y el tráfico, con el mismo resultado en aritmética exacta", "Aproxima siempre la softmax", "Elimina todos los productos cuadráticos", "Evita cualquier redondeo"]} answer={0} optionNotes={["El backward recomputa intermediarios y las operaciones flotantes pueden redondear distinto.","La variante densa calcula la misma atención matemática.","El cálculo denso sigue siendo cuadrático en secuencia.","Toda implementación flotante redondea."]} explanation="La ventaja principal es de memoria y tráfico, no una reducción del orden de la atención densa." />
+
+<NumericExercise id="memoria" question="¿Cuántos GiB ocupa una matriz 32768 × 32768 float32?" answer={4} hints={["Cada elemento ocupa cuatro bytes y un GiB son 2³⁰ bytes."]} solution="32768² × 4 = 2³² bytes = 4 GiB." />
+
+<NumericExercise id="lecturas-plan" question="En el plan idealizado de la figura, toma T = 4096, d = 64, bloques cuadrados de 128 y elementos de 2 bytes, sin máscara causal. Si las únicas lecturas son Q una vez y K y V completos para cada bloque de Q, ¿cuántos MiB se leen? La SRAM disponible es 100 KiB y el plan requiere 98816 bytes para sus bloques." answer={32.5} hints={["Hay 32 bloques de Q. Lee T × d elementos de Q y, por cada bloque, 2 × T × d de K y V.", "Divide bytes entre 2²⁰ para obtener MiB."]} solution="Se leen 2 × (Td + 2 × 32 × Td) = 34078720 bytes = 32.5 MiB. En el modelo materializado descrito se leen Q, K, V, puntuaciones y probabilidades: 2 × (3Td + 2T²) = 68681728 bytes = 65.5 MiB. Son cifras de este plan y sus supuestos, no una consecuencia exacta de la cota asintótica." />
+
+<ProofExercise id="fusion" statement="Fusionar estados de dos bloques reproduce las sumas de su unión." setup="Cada bloque tiene máximo m, normalizador l y numerador u, todos referidos a su propio máximo." steps={[
+  {prompt:"¿Con qué máximo calculas la unión?",options:["El máximo de los dos máximos", "La suma de máximos", "Siempre cero"],answer:0,optionNotes:["Es el máximo de todos los elementos de ambos bloques.","Sumar máximos no da el máximo de la unión.","Cero no tiene por qué ser una puntuación máxima."]},
+  {prompt:"¿Cómo pasas la suma del primer bloque al máximo nuevo?",options:["Multiplicas por exp(m1-m)", "Multiplicas por exp(m-m1)", "No la cambias"],answer:0,optionNotes:["Cada término pasa de exp(s-m1) a exp(s-m).", "El signo es el contrario.","Solo si ambos máximos coinciden."]},
+  {prompt:"¿Por qué es asociativa en aritmética exacta?",options:["Cada estado representa el máximo y las mismas sumas sobre la unión", "Porque los redondeos flotantes son asociativos", "Porque los máximos siempre son iguales"],answer:0,optionNotes:["Agrupar bloques cambia el orden de cálculo pero no la colección de elementos.","Las sumas flotantes pueden depender del orden.","Los máximos pueden ser distintos."]}
+]} conclusion="La representación de la unión no depende de la agrupación en aritmética exacta; en flotante se compara con tolerancia." />
+
+<CodeExercise id="flash-forward" prompt="Implementa flash_forward(Q, K, V, block_q, block_k, causal), devolviendo salida y logsumexp por fila. Recorre bloques sin construir la matriz completa de atención; las pruebas usan matrices de igual longitud y al menos una clave válida por consulta." starter={`import numpy as np
+def flash_forward(Q, K, V, block_q, block_k, causal):
+    pass`} tests={`import numpy as np
+def test_forward():
+    "Coincide con atención densa, también con bloques incompletos y máscara causal"
+    r=np.random.default_rng(3)
+    for n,d in [(7,4),(1,3),(9,2)]:
+        Q,K,V=[r.normal(size=(n,d)) for _ in range(3)]
+        for causal in [False,True]:
+            s=Q@K.T/np.sqrt(d)
+            if causal: s=np.where(np.arange(n)[None,:]<=np.arange(n)[:,None],s,-np.inf)
+            m=np.max(s,axis=1)
+            p=np.exp(s-m[:,None]); l=p.sum(axis=1)
+            out=flash_forward(Q,K,V,3,2,causal)
+            assert out is not None, 'devuelve salida y logsumexp'
+            O,lse=out
+            assert np.allclose(O,(p/l[:,None])@V,atol=1e-10)
+            assert np.allclose(lse,m+np.log(l),atol=1e-10)
+def test_negativos():
+    "Estabilidad con puntuaciones muy negativas"
+    Q=np.array([[1000.],[1001.]])
+    K=np.array([[-1000.],[-1001.]])
+    V=np.array([[1.],[2.]])
+    O,lse=flash_forward(Q,K,V,1,1,False)
+    assert np.isfinite(O).all() and np.isfinite(lse).all()
+    assert np.allclose(O,1)
+`} solution={`import numpy as np
+def flash_forward(Q, K, V, block_q, block_k, causal):
+    n,d=Q.shape
+    O=np.empty((n,V.shape[1])); lse=np.empty(n)
+    for i in range(0,n,block_q):
+        ii=np.arange(i,min(i+block_q,n))
+        m=np.full(len(ii),-np.inf); l=np.zeros(len(ii))
+        u=np.zeros((len(ii),V.shape[1]))
+        for j in range(0,len(K),block_k):
+            jj=np.arange(j,min(j+block_k,len(K)))
+            s=Q[ii]@K[jj].T/np.sqrt(d)
+            if causal: s=np.where(jj[None,:]<=ii[:,None],s,-np.inf)
+            new_m=np.maximum(m,np.max(s,axis=1))
+            safe=np.where(np.isfinite(new_m),new_m,0)
+            alpha=np.where(np.isfinite(m),np.exp(m-safe),0)
+            p=np.exp(s-safe[:,None])
+            u=alpha[:,None]*u+p@V[jj]
+            l=alpha*l+p.sum(axis=1)
+            m=new_m
+        O[ii]=u/l[:,None]
+        lse[ii]=m+np.log(l)
+    return O,lse`} hints={["Conserva máximo, suma y numerador por fila; reescala los anteriores cuando cambie el máximo.", "Cuando la fila aún no tiene ninguna clave válida, no evalúes menos infinito menos menos infinito."]} />
+
+<KeyIdea>FlashAttention evita materializar la matriz de atención mediante una reducción online estable y bloques en memoria rápida. Conserva la atención densa, con diferencias de redondeo y una compensación entre tráfico y recomputación.</KeyIdea>

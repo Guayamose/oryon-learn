@@ -34,7 +34,7 @@ const CURVE: Vec2[] = Array.from({ length: 301 }, (_, i) => {
 /** Cadena discreta SGD con ruido gaussiano; cada trayectoria conserva la misma semilla entre controles. */
 function trajectories(eta: number, batch: number): number[][] {
   const random = rng(411);
-  let points = Array.from({ length: COUNT }, (_, i) => i < COUNT / 2 ? -1 : 1);
+  let points: number[] = Array.from({ length: COUNT }, (_, i) => i < COUNT / 2 ? -1 : 1);
   const frames = [[...points]];
   const noise = eta * SIGMA / Math.sqrt(batch);
   for (let t = 0; t < STEPS; t++) {

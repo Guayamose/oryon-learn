@@ -1,0 +1,42 @@
+import { useState } from 'react';
+import { Widget, Slider, Readout, fmtCount } from '@/widgets/kit';
+
+const stages = [
+  ['Punto de partida', 'GPT-2 y Llama usan pre-normalización en sus bloques: no hay cambio de orden residual.'],
+  ['Normalización', 'LayerNorm con centrado y sesgo pasa a RMSNorm con escala.'],
+  ['Posición', 'El embedding absoluto aprendido da paso a rotaciones RoPE en Q y K.'],
+  ['Red por posición', 'La MLP GELU de dos matrices pasa a una puerta SiLU con tres matrices.'],
+  ['Sesgos', 'Las proyecciones del bloque Llama de referencia no tienen sesgo.'],
+  ['Cabezas KV', 'Algunas configuraciones posteriores agrupan cabezas KV; el número depende de la versión.'],
+];
+
+const changes = [
+  '  x = x + attention(norm1(x))\n  x = x + ffn(norm2(x))',
+  '- norm = LayerNorm(d, bias=True)\n+ norm = RMSNorm(d)',
+  '- x = token + position[index]\n+ x = token\n+ q, k = rope(q, k, index)',
+  '- h = gelu(fc(x)); y = proj(h)\n+ h = silu(gate(x)) * up(x)\n+ y = down(h)',
+  '- q = Linear(d, d, bias=True)\n+ q = Linear(d, d, bias=False)',
+  '- k, v: H cabezas\n+ k, v: G cabezas; G divide H',
+];
+
+/** Compara decisiones de bloque y el presupuesto FFN bajo un ancho explícito. */
+export default function BlockChanges() {
+  const [stage,setStage] = useState(0);
+  const [d,setD] = useState(4096);
+  const hidden = Math.ceil((8*d/3)/256)*256;
+  const ordinary = 8*d*d, gated=3*d*hidden;
+  return <Widget hint="Recorre los cambios y compara el coste de las matrices FFN. El redondeo altera la igualdad exacta." onReset={() => {setStage(0);setD(4096);}}
+    controls={<><Slider label="Cambio" value={stage} min={0} max={5} step={1} onChange={setStage} /><Slider label="Ancho d" value={d} min={512} max={4096} step={512} onChange={setD} /></>}
+    readouts={<><Readout label="Pesos FFN convencional" value={fmtCount(ordinary)} /><Readout label="Pesos SwiGLU redondeada" value={fmtCount(gated)} /><Readout label="Ancho SwiGLU" value={String(hidden)} /></>}>
+    <div style={{padding:'1rem',color:'var(--ink)',minWidth:0}}>
+      <div style={{fontWeight:600,marginBottom:'0.6rem'}}>{stages[stage][0]}</div>
+      <p style={{margin:'0 0 1rem',color:'var(--ink-2)'}}>{stages[stage][1]}</p>
+      <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',background:'var(--surface-2)',padding:'0.75rem',fontSize:'0.82rem',color:'var(--ink)'}}><code>{changes[stage]}</code></pre>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 220px),1fr))',gap:'0.75rem'}}>
+        <div style={{background:'var(--surface-2)',padding:'0.75rem',minWidth:0}}><strong>GPT-2</strong><br />LayerNorm → atención → residual<br />LayerNorm → GELU → residual</div>
+        <div style={{background:'var(--surface-2)',padding:'0.75rem',minWidth:0}}><strong>Resultado progresivo</strong><br />{stage>=1?'RMSNorm':'LayerNorm'} → atención {stage>=2?'con RoPE':''} → residual<br />{stage>=1?'RMSNorm':'LayerNorm'} → {stage>=3?'SwiGLU':'GELU'} → residual</div>
+      </div>
+      <p style={{margin:'0.75rem 0 0',color:'var(--ink-2)',fontSize:'0.85em'}}>La cuenta de FFN omite sesgos y redondea el ancho gated al múltiplo de 256 superior; no cuenta atención ni embeddings.</p>
+    </div>
+  </Widget>;
+}

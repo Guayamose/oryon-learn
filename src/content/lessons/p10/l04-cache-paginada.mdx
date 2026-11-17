@@ -1,0 +1,320 @@
+---
+lesson: p10-l04
+status: completa
+---
+
+import Allocator from '@/widgets/p10/l04/Allocator';
+
+## Del máximo reservado a los bloques
+
+La caché de p10-l02 reserva una capacidad contigua por petición. Si una respuesta termina pronto, la parte restante sigue ocupando la reserva mientras la petición vive. Cuando las longitudes varían, esa fragmentación interna limita cuántas secuencias caben. Si se asignan y liberan regiones contiguas de distintos tamaños, también pueden aparecer huecos separados que no sirven para una reserva grande: es fragmentación externa.
+
+La <Concept id="p10.paged-kv-cache">caché KV paginada</Concept> divide el depósito en bloques de tamaño fijo. Cada secuencia tiene una lista de identificadores físicos, uno por bloque lógico. La posición $t$ se traduce mediante $j=\lfloor t/b\rfloor$ y $r=t\bmod b$: la tabla da el bloque físico para $j$ y $r$ es el desplazamiento dentro de él. Para bloques de 16, la posición 34 está en el tercer bloque lógico, con desplazamiento 2. La tabla no obliga a que los bloques físicos sean contiguos ni estén ordenados por ID.
+
+Para longitudes 300, 1200 y 2500, reservar 4096 por secuencia ocupa 12288 posiciones para 4000 útiles: sobran 8288. Paginando con bloques de 16 se reservan 304, 1200 y 2512 posiciones, y sobran 16 en total. Cada secuencia desperdicia menos de un bloque en su último bloque, siempre que no se cuenten otras reservas o metadatos. El depósito paginado puede tener espacio libre sin asignar, pero ese espacio no es fragmentación interna de una secuencia.
+
+La traducción se aplica por capa a las claves y valores correspondientes. En un motor real la tabla puede describir bloques que contienen datos de muchas capas o usar depósitos separados por capa; el formato debe especificar exactamente qué representa cada ID. El laboratorio prueba una capa de atención a la vez. Reservar una página de tamaño fijo elimina la necesidad de buscar un hueco contiguo grande dentro de ese depósito, pero introduce tablas, contadores y redondeo del último bloque. La memoria reservada por el asignador de PyTorch tampoco equivale necesariamente a los bytes de tensores útiles.
+
+## Asignar, compartir y liberar
+
+El <Concept id="p10.block-table-allocator">asignador de bloques</Concept> mantiene un conjunto de IDs libres, una tabla por secuencia y un contador de referencias por bloque. Al bifurcar una secuencia, ambas tablas pueden compartir el prefijo; el contador aumenta. Si se escribe en el último bloque parcial compartido, se asigna otro, se copia su contenido y se actualiza solo la tabla que va a escribir. Al terminar una secuencia, sus referencias se decrementan y un bloque vuelve a la lista libre únicamente cuando el contador llega a cero.
+
+<Figure title="Bloques compartidos y copia en escritura" interactive caption="Recorre la llegada, bifurcación, escrituras y liberación. Los bloques son físicos y las tablas pertenecen a cada petición."><Allocator client:visible /></Figure>
+
+En el paso de copia, si la asignación falla por falta de memoria, la tabla anterior debe permanecer válida. El laboratorio reserva el bloque nuevo antes de decrementar la referencia anterior. Una implementación concurrente necesita además sincronización entre la modificación de tablas, el kernel y la liberación; la clase presentada es secuencial. Compartir texto idéntico en otra posición o con otro prefijo no basta: K y V ya dependen del contexto y de sus posiciones.
+
+El ahorro de compartir depende de la estructura de la traza. Los bloques llenos de un prefijo común pueden permanecer compartidos, pero una rama que diverge en un bloque parcial necesita una copia. Si tres secuencias comparten siete tokens en bloques de ocho, al extender dos de ellas se pueden necesitar tres copias físicas del último bloque. Eso no contradice el límite de desperdicio interno por secuencia: la copia en escritura y los metadatos son costes adicionales que deben contarse por separado.
+
+Las pruebas deben incluir fronteras de bloque. Una secuencia de ocho tokens en bloques de ocho crea un bloque nuevo al añadir el noveno; una de siete comparte un bloque parcial y necesita copiarlo antes de una escritura divergente. Bifurcar una secuencia vacía no debe inventar referencias. Tras liberar una rama, la otra debe seguir leyendo los mismos datos; al liberar la última, el ID vuelve a estar disponible una sola vez. También hay que comprobar que una operación rechazada por capacidad o forma no haya alterado parcialmente las tablas.
+
+## Atención sobre la tabla
+
+El <Concept id="p10.paged-attention-kernel">kernel de atención paginada</Concept> usa la tabla para reunir las claves y valores lógicos, calcula los productos con la consulta, normaliza y combina los valores. Con GQA, varias cabezas de consulta comparten una cabeza KV; el índice correcto es `cabeza_consulta // grupo`. Leer una cabeza KV equivocada o usar el desplazamiento del bloque anterior puede producir una salida numérica plausible y errónea.
+
+Primero construimos una referencia contigua y otra versión que reúne K y V a través de la tabla. Deben recuperar exactamente los tensores originales. Después el kernel Triton recibe una consulta por cabeza, sigue los IDs físicos y aplica la máscara de longitud antes de softmax. La máscara evita que el último bloque parcialmente lleno aporte posiciones no escritas. Se compara con `torch.allclose` usando `atol=rtol=2e-5`; no se afirma igualdad bit a bit entre reducciones de distinta implementación.
+
+El kernel didáctico coloca todas las posiciones de una secuencia en una sola reducción, con tamaño redondeado a potencia de dos. Es suficiente para longitudes pequeñas de la prueba, pero no es una implementación escalable de atención paginada larga. Para contextos grandes hay que dividir en bloques, combinar máximos y sumas de un softmax online y controlar memoria y registros. La [documentación de Triton](https://triton-lang.org/main/getting-started/tutorials/02-fused-softmax.html) muestra la estabilización y las reducciones; [PagedAttention](https://arxiv.org/abs/2309.06180) describe la gestión y compartición de KV en un motor real.
+
+Un softmax estable resta el mayor score antes de exponenciar. Si el contexto se parte en trozos, cada trozo produce su máximo local y su suma normalizada; al combinar dos trozos hay que reescalar ambas sumas con respecto al máximo global. Promediar los resultados de atención de cada trozo sin ese reescalado no equivale al softmax del contexto completo. El kernel de esta lección evita esa combinación al cargar todo el contexto de prueba, por lo que no debe aplicarse sin cambios a una longitud arbitraria.
+
+## Medir el depósito y proyectar un presupuesto
+
+El laboratorio asigna realmente en la RTX 3060 un depósito de 40 bloques sintéticos de ocho tokens, con tres cabezas KV y dimensión 64 en FP32. Para longitudes repetidas de 7, 17 y 31, la reserva contigua de 32 posiciones admite 10 secuencias; el depósito paginado admite 15. Se escriben los tensores reales y se liberan todos los bloques al terminar. El resultado es una prueba de capacidad de ese depósito pequeño, no una medición de throughput ni de concurrencia de un modelo completo.
+
+Para comparar un presupuesto de 8 GB decimales, descontamos 1 GB reservado y los pesos BF16. Con 23040 bytes de KV por token para las 30 capas de SmolLM2-135M, una traza repetida de longitudes 300, 1200 y 2500 admite por cuenta 71 reservas contiguas de 4096 posiciones o 218 reservas paginadas de 16. La siguiente prueba verifica esa capacidad con memoria CUDA físicamente asignada, pero no mide tablas GPU, activaciones adicionales ni rendimiento de servicio.
+
+La cuenta depende de si se reserva el máximo, de cuánto tiempo permanecen vivas las peticiones y de cómo crecen. La paginación permite reservar bajo demanda, pero un sistema que admite más de lo que puede sostener puede agotar su depósito más tarde. Debe definir una política de espera, expulsión o rechazo. Para una comparación reproducible se fijan el modelo, precisión, tamaño de bloque, carga y memoria reservada; el número de secuencias aislado no describe latencia ni calidad.
+
+La medición pequeña y el ensayo de 8 GB usan precisiones y formas distintas: el primero guarda una capa sintética FP32, mientras el segundo reserva bytes para las 30 capas BF16 de SmolLM2. No es válido multiplicar una velocidad medida en el depósito pequeño y presentarla como rendimiento del modelo completo. Para medir un servicio hay que atender las peticiones con el modelo y la política reales.
+
+El ensayo siguiente asigna físicamente en la RTX 3060 los pesos BF16 reales de SmolLM2, una reserva de 1 GB y un depósito inicializado con la capacidad para las 30 capas, todo bajo 8 GB decimales de memoria asignada por PyTorch. La misma traza de longitudes 300, 1200 y 2500 mantiene 71 reservas contiguas de 4096 posiciones o 218 paginadas de 16; estas últimas desperdician 1156 posiciones. Se escriben y comprueban los extremos de cada reserva. El contenido es sintético y los índices están en CPU: no se han ejecutado 218 inferencias simultáneas y las tablas GPU y temporales de servicio no están contabilizados.
+
+```python run runtime=local title="Capacidad física de caché en 8 GB"
+import gc, math, random, torch
+from transformers import AutoModelForCausalLM
+
+# Presupuesto decimal: pesos reales, reserva real y depósito KV de 30 capas.
+torch.set_num_threads(1)
+assert torch.cuda.is_available()
+model = AutoModelForCausalLM.from_pretrained(
+    'HuggingFaceTB/SmolLM2-135M', local_files_only=True, dtype=torch.bfloat16
+).eval().cuda()
+torch.cuda.synchronize()
+weights = sum(x.numel() * x.element_size() for x in model.parameters())
+weights += sum(x.numel() * x.element_size() for x in model.buffers())
+budget, reserve, block = 8_000_000_000, 1_000_000_000, 16
+cfg = model.config
+bytes_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * (cfg.hidden_size // cfg.num_attention_heads) * 2
+bytes_block = block * bytes_token
+guard = torch.empty(reserve, dtype=torch.uint8, device='cuda'); guard.fill_(19)
+blocks = (budget - torch.cuda.memory_allocated()) // bytes_block
+print('GPU', torch.cuda.get_device_name(), 'pesos', weights, 'reserva', reserve, 'bytes/token', bytes_token, 'bloques', blocks, flush=True)
+pool = torch.empty(blocks * bytes_block, dtype=torch.uint8, device='cuda'); pool.fill_(23)
+torch.cuda.synchronize()
+print('asignación CUDA real', torch.cuda.memory_allocated(), 'bytes; pico', torch.cuda.max_memory_allocated(), flush=True)
+print('CUDA memoria libre y total', *torch.cuda.mem_get_info(), flush=True)
+assert torch.cuda.memory_allocated() <= budget
+lengths = [300, 1200, 2500]
+for mode in ('contigua', 'paginada'):
+    cursor = 0; tables = []; useful = 0
+    free_pages = list(range(blocks))
+    if mode == 'paginada': random.Random(71).shuffle(free_pages)
+    while True:
+        n = lengths[len(tables) % len(lengths)]
+        need = 4096 // block if mode == 'contigua' else math.ceil(n / block)
+        if cursor + need > blocks: break
+        tables.append((free_pages[cursor:cursor + need], n))
+        cursor += need; useful += n
+    assert len({p for pages, _ in tables for p in pages}) == cursor
+    # Cada secuencia permanece asignada simultáneamente; se tocan sus extremos.
+    for i, (pages, n) in enumerate(tables):
+        pool[pages[0] * bytes_block] = i % 251
+        pool[(pages[-1] + 1) * bytes_block - 1] = i % 251
+    torch.cuda.synchronize()
+    for i, (pages, n) in enumerate(tables):
+        assert pool[pages[0] * bytes_block].item() == i % 251
+        assert pool[(pages[-1] + 1) * bytes_block - 1].item() == i % 251
+    waste = cursor * block - useful
+    if mode == 'paginada': assert waste < len(tables) * block
+    print(mode, 'secuencias simultáneas', len(tables), 'bloques', cursor,
+          'tokens útiles', useful, 'desperdicio tokens', waste,
+          'bytes KV comprometidos', cursor * bytes_block, flush=True)
+del pool, guard, model
+torch.cuda.empty_cache(); gc.collect()
+```
+
+## Laboratorio local
+
+El bloque crea un asignador CUDA con referencias y copia en escritura, verifica tres longitudes sintéticas y prueba tres prompts reales de SmolLM2-135M. Para el modelo recupera la consulta y KV de la última capa, y compara todas las cabezas de consulta con la referencia contigua. En una ejecución en RTX 3060, los errores máximos del kernel fueron 2.38e-7 en datos sintéticos y 8.94e-7 en la capa real; gather coincidió exactamente con los tensores de referencia. Esta prueba de una capa no valida todos los logits ni un motor completo.
+
+Necesita PyTorch con CUDA, Triton, Transformers y el checkpoint en caché. La primera descarga puede hacerse con conexión y `local_files_only=False`. La celda siguiente compara el depósito físico reducido con una cuenta de capacidad; la prueba anterior asigna físicamente el depósito de 8 GB.
+
+```python run runtime=local title="Caché paginada, gather y Triton"
+import math, torch, triton, triton.language as tl
+torch.set_num_threads(1);torch.manual_seed(72);assert torch.cuda.is_available();device='cuda'
+
+class BlockAllocator:
+    def __init__(self,blocks,block_size,heads,dim,dtype=torch.float32):
+        self.b=block_size;self.h=heads;self.d=dim;self.keys=torch.empty((blocks,block_size,heads,dim),device=device,dtype=dtype);self.values=torch.empty_like(self.keys)
+        self.free_ids=list(reversed(range(blocks)));self.refs={};self.tables={};self.lengths={}
+    def allocate(self):
+        if not self.free_ids:raise MemoryError('sin bloques')
+        i=self.free_ids.pop();self.refs[i]=1;return i
+    def free(self,i):
+        if i not in self.refs:raise ValueError('bloque no asignado')
+        self.refs[i]-=1
+        if self.refs[i]==0:del self.refs[i];self.free_ids.append(i)
+    def create(self,name):
+        if name in self.tables:raise ValueError('nombre duplicado')
+        self.tables[name]=[];self.lengths[name]=0
+    def fork(self,source,target):
+        if target in self.tables:raise ValueError('nombre duplicado')
+        self.tables[target]=self.tables[source].copy();self.lengths[target]=self.lengths[source]
+        for i in self.tables[target]:self.refs[i]+=1
+    def copy_on_write(self,name):
+        old=self.tables[name][-1]
+        if self.refs[old]>1:
+            new=self.allocate();self.keys[new].copy_(self.keys[old]);self.values[new].copy_(self.values[old]);self.free(old);self.tables[name][-1]=new
+    def append(self,name,k,v):
+        if tuple(k.shape)!=(self.h,self.d) or tuple(v.shape)!=(self.h,self.d):raise ValueError('forma incorrecta')
+        n=self.lengths[name]
+        if n%self.b==0:self.tables[name].append(self.allocate())
+        else:self.copy_on_write(name)
+        i=self.tables[name][-1];self.keys[i,n%self.b].copy_(k);self.values[i,n%self.b].copy_(v);self.lengths[name]+=1
+    def release(self,name):
+        for i in self.tables.pop(name):self.free(i)
+        del self.lengths[name]
+    def gather(self,name):
+        n=self.lengths[name];positions=torch.arange(n,device=device);table=torch.tensor(self.tables[name],device=device)
+        return self.keys[table[positions//self.b],positions%self.b],self.values[table[positions//self.b],positions%self.b]
+
+@triton.jit
+def paged(Q,K,V,T,L,O, BS:tl.constexpr, HQ:tl.constexpr, HK:tl.constexpr,D:tl.constexpr,NB:tl.constexpr,S:tl.constexpr):
+    row=tl.program_id(0);seq=row//HQ;head=row%HQ;kvhead=head//(HQ//HK)
+    pos=tl.arange(0,S);d=tl.arange(0,D);length=tl.load(L+seq)
+    page=tl.load(T+seq*NB+pos//BS,mask=pos<length,other=0)
+    off=((page[:,None]*BS+(pos%BS)[:,None])*HK+kvhead)*D+d[None,:]
+    key=tl.load(K+off,mask=(pos<length)[:,None],other=0).to(tl.float32);value=tl.load(V+off,mask=(pos<length)[:,None],other=0).to(tl.float32)
+    query=tl.load(Q+row*D+d).to(tl.float32);score=tl.sum(key*query[None,:],1)/tl.sqrt(float(D));score=tl.where(pos<length,score,-float('inf'))
+    p=tl.exp(score-tl.max(score,0));p=p/tl.sum(p,0);out=tl.sum(p[:,None]*value,0);tl.store(O+row*D+d,out)
+
+def compare(pool,names,q,reference):
+    hq=q.shape[1];nb=max(len(pool.tables[x]) for x in names);lengths=[pool.lengths[x] for x in names]
+    tables=torch.tensor([pool.tables[x]+[0]*(nb-len(pool.tables[x])) for x in names],device=device,dtype=torch.int32);lens=torch.tensor(lengths,device=device,dtype=torch.int32)
+    output=torch.empty_like(q);paged[(len(names)*hq,)](q,pool.keys,pool.values,tables,lens,output,BS=pool.b,HQ=hq,HK=pool.h,D=pool.d,NB=nb,S=triton.next_power_of_2(max(lengths)))
+    expected=[];gathered=[]
+    for i,name in enumerate(names):
+        gk,gv=pool.gather(name);rk,rv=reference[name];rows=[];grows=[]
+        assert torch.equal(gk,rk) and torch.equal(gv,rv)
+        for head in range(hq):
+            kv=head//(hq//pool.h);rows.append(torch.softmax(rk[:,kv]@q[i,head]/math.sqrt(pool.d),0)@rv[:,kv]);grows.append(torch.softmax(gk[:,kv]@q[i,head]/math.sqrt(pool.d),0)@gv[:,kv])
+        expected.append(torch.stack(rows));gathered.append(torch.stack(grows))
+    expected=torch.stack(expected);gathered=torch.stack(gathered);torch.cuda.synchronize();e=float((output-expected).abs().max());g=float((gathered-expected).abs().max())
+    assert torch.allclose(output,expected,atol=2e-5,rtol=2e-5) and torch.equal(gathered,expected)
+    return e,g
+
+def synthetic():
+    b=8;hk=3;hq=6;d=64;pool=BlockAllocator(32,b,hk,d);names=['a','b','c'];pool.create('a');ref={}
+    k=torch.randn(7,hk,d,device=device);v=torch.randn_like(k)
+    for x,y in zip(k,v):pool.append('a',x,y)
+    pool.fork('a','b');pool.fork('a','c');assert list(pool.refs.values())==[3]
+    ref['c']=(k.clone(),v.clone())
+    for name,count in [('a',10),('b',24)]:
+        a=torch.randn(count,hk,d,device=device);z=torch.randn_like(a)
+        for x,y in zip(a,z):pool.append(name,x,y)
+        ref[name]=(torch.cat([k,a]),torch.cat([v,z]))
+    assert pool.tables['a'][0]!=pool.tables['b'][0] and pool.tables['c'][0] not in (pool.tables['a'][0],pool.tables['b'][0])
+    q=torch.randn(len(names),hq,d,device=device);e,g=compare(pool,names,q,ref);print('largos',[pool.lengths[x] for x in names],'Triton error',e,'gather error',g,'refs',pool.refs)
+    for name in names:assert (pool.b-pool.lengths[name]%pool.b)%pool.b<pool.b
+    for name in names:pool.release(name)
+    assert len(pool.free_ids)==32 and not pool.refs
+    print('memoria depósito CUDA bytes',pool.keys.numel()*pool.keys.element_size()*2,'todos los bloques liberados')
+
+def measured_small_pool():
+    # Mismo depósito físico en GPU, 40 bloques; longitudes 7, 17 y 31, máximo contiguo 32.
+    lengths=[7,17,31];blocks=40;b=8;hk=3;d=64;k=torch.zeros(hk,d,device=device);v=torch.ones_like(k)
+    fixed=BlockAllocator(blocks,b,hk,d);reserved=[];fixed_useful=0;fixed_count=0
+    while len(fixed.free_ids)>=4:
+        reserved.extend(fixed.allocate() for _ in range(4));fixed_useful+=lengths[fixed_count%3];fixed_count+=1
+    for page in reserved:fixed.keys[page].zero_();fixed.values[page].zero_()
+    paged_pool=BlockAllocator(blocks,b,hk,d);paged_count=0;paged_useful=0
+    while True:
+        n=lengths[paged_count%3];needed=math.ceil(n/b)
+        if len(paged_pool.free_ids)<needed:break
+        name=str(paged_count);paged_pool.create(name)
+        for _ in range(n):paged_pool.append(name,k,v)
+        paged_useful+=n;paged_count+=1
+    torch.cuda.synchronize();fixed_waste=blocks*b-fixed_useful;paged_waste=(blocks-len(paged_pool.free_ids))*b-paged_useful
+    print('depósito real GPU',blocks,'bloques: contiguo',fixed_count,'paginado',paged_count,'desperdicio tokens',fixed_waste,paged_waste)
+    assert paged_count>fixed_count and paged_waste<paged_count*b
+    for page in reserved:fixed.free(page)
+    for name in list(paged_pool.tables):paged_pool.release(name)
+    assert len(fixed.free_ids)==blocks and len(paged_pool.free_ids)==blocks
+
+def actual_model():
+    from transformers import AutoModelForCausalLM,AutoTokenizer
+    from transformers.models.llama.modeling_llama import apply_rotary_pos_emb
+    name='HuggingFaceTB/SmolLM2-135M';tokenizer=AutoTokenizer.from_pretrained(name,local_files_only=True)
+    model=AutoModelForCausalLM.from_pretrained(name,local_files_only=True,dtype=torch.float32).eval().cuda();layer=model.model.layers[-1].self_attn;hk=model.config.num_key_value_heads;hq=model.config.num_attention_heads;d=layer.head_dim
+    pool=BlockAllocator(32,8,hk,d);names=['r0','r1','r2'];reference={};queries=[]
+    for label,text in zip(names,['Short prompt.','Another prompt with several more tokens.','A third example with a different length and context.']):
+        ids=tokenizer(text,return_tensors='pt').input_ids.cuda();captured={}
+        def hook(module,args,kwargs):
+            h=kwargs.get('hidden_states',args[0] if args else None);cos,sin=kwargs['position_embeddings'];shape=(*h.shape[:-1],-1,module.head_dim)
+            q=module.q_proj(h).view(shape).transpose(1,2);k=module.k_proj(h).view(shape).transpose(1,2);q,_=apply_rotary_pos_emb(q,k,cos,sin);captured['q']=q[0,:,-1].detach()
+        handle=layer.register_forward_pre_hook(hook,with_kwargs=True)
+        with torch.inference_mode():out=model(input_ids=ids,use_cache=True)
+        handle.remove();cache=out.past_key_values.layers[-1];k=cache.keys[0].transpose(0,1).contiguous();v=cache.values[0].transpose(0,1).contiguous()
+        pool.create(label)
+        for x,y in zip(k,v):pool.append(label,x,y)
+        reference[label]=(k,v);queries.append(captured['q'])
+    e,g=compare(pool,names,torch.stack(queries),reference)
+    print('SmolLM2 última capa, longitudes',[pool.lengths[x] for x in names],'cabezas consulta/KV',hq,hk,'Triton error',e,'gather error',g)
+    for n in names:pool.release(n)
+    assert len(pool.free_ids)==32
+
+def budget():
+    weights=269030016;available=8_000_000_000-1_000_000_000-weights;kv=23040;b=16;lengths=[300,1200,2500]
+    def count(paged_mode):
+        used=0;n=0
+        while True:
+            length=lengths[n%len(lengths)];allocated=math.ceil(length/b)*b if paged_mode else 4096;need=allocated*kv
+            if used+need>available:return n,used
+            used+=need;n+=1
+    fixed=count(False);paged_count=count(True)
+    print('presupuesto 8 GB decimal, reserva 1 GB y pesos BF16: contiguo',fixed,'paginado',paged_count,'estimación contable, no asignación real')
+    assert paged_count[0]>fixed[0]
+if __name__=='__main__':synthetic();measured_small_pool();actual_model();budget()
+
+```
+
+## Ejercicios
+
+<NumericExercise id="reserva" question="Tres secuencias de 300, 1200 y 2500 tokens reservan 4096 posiciones cada una. ¿Cuántas posiciones quedan sin usar?" answer={8288} solution="3·4096−(300+1200+2500)=8288." />
+
+<NumericExercise id="bloques" question="Con las mismas longitudes y bloques de 16, ¿cuántas posiciones quedan sin usar en los últimos bloques?" answer={16} solution="304−300 + 1200−1200 + 2512−2500 = 16." />
+
+<CodeExercise id="referencias" prompt="Implementa BlockAllocator(n,b) con create(name), allocate(), free(id), fork(source,target), copy_on_write(name), append(name,token) y release(name). Usa free_ids, refs, data y tables como atributos. Cada bloque contiene hasta b tokens. fork comparte IDs e incrementa sus contadores. copy_on_write copia el último bloque si tiene más de una referencia, actualiza solo esa tabla y devuelve su ID. append crea un bloque si el último está lleno y copia antes de escribir si está compartido." starter={`class BlockAllocator:
+    def __init__(self,n,b):
+        ...
+    def create(self,name):
+        ...
+    def allocate(self):
+        ...
+    def free(self,i):
+        ...
+    def fork(self,source,target):
+        ...
+    def copy_on_write(self,name):
+        ...
+    def append(self,name,token):
+        ...
+    def release(self,name):
+        ...`} tests={`def test_bifurcar_y_escribir():
+    a=BlockAllocator(5,4);a.create('x');a.append('x',1);a.append('x',2);a.fork('x','y')
+    old=a.tables['x'][0];assert a.refs[old]==2
+    a.append('y',3);new=a.tables['y'][0]
+    assert new!=old and a.data[old]==[1,2] and a.data[new]==[1,2,3]
+    assert a.refs[old]==1 and a.refs[new]==1
+    a.release('x');assert new in a.refs
+    a.release('y');assert not a.refs and len(a.free_ids)==5
+def test_sin_espacio():
+    a=BlockAllocator(1,4);a.create('x');a.append('x',1);a.fork('x','y')
+    try: a.append('y',2)
+    except MemoryError: pass
+    else: assert False
+    assert a.tables['x']==a.tables['y'] and list(a.refs.values())==[2]`} solution={`class BlockAllocator:
+    def __init__(self,n,b):
+        self.b=b;self.free_ids=list(reversed(range(n)));self.refs={};self.data={};self.tables={}
+    def create(self,name):
+        if name in self.tables: raise ValueError('duplicado')
+        self.tables[name]=[]
+    def allocate(self):
+        if not self.free_ids: raise MemoryError('sin bloques')
+        i=self.free_ids.pop();self.refs[i]=1;self.data[i]=[];return i
+    def free(self,i):
+        self.refs[i]-=1
+        if self.refs[i]==0:
+            del self.refs[i];del self.data[i];self.free_ids.append(i)
+    def fork(self,source,target):
+        if target in self.tables: raise ValueError('duplicado')
+        self.tables[target]=self.tables[source].copy()
+        for i in self.tables[target]: self.refs[i]+=1
+    def copy_on_write(self,name):
+        old=self.tables[name][-1]
+        if self.refs[old]>1:
+            new=self.allocate();self.data[new]=self.data[old].copy();self.free(old);self.tables[name][-1]=new
+        return self.tables[name][-1]
+    def append(self,name,token):
+        table=self.tables[name]
+        if not table or len(self.data[table[-1]])==self.b: table.append(self.allocate())
+        else: self.copy_on_write(name)
+        self.data[table[-1]].append(token)
+    def release(self,name):
+        for i in self.tables.pop(name): self.free(i)`} />
+
+<Quiz id="tamano" question="¿Qué compromiso cambia al reducir el tamaño de bloque?" options={["Menos fragmentación interna potencial, a cambio de más entradas de tabla y posible pérdida de eficiencia del kernel.","Menos fragmentación y siempre mayor velocidad, independientemente del hardware.","Ninguno: el tamaño no afecta a memoria ni acceso."]} answer={0} optionNotes={["Correcto: hay que medir ambas caras en la carga objetivo.","La gestión y el acceso pueden costar más.","Cambian tanto el redondeo como el número de bloques."]} explanation="El tamaño útil depende de longitudes, kernels y dispositivo." />
+
+<Quiz id="escritura" question="Dos secuencias comparten un bloque parcial. ¿Qué puede pasar si una escribe sin copia en escritura?" options={["La otra puede observar el cambio en su prefijo compartido.","Los contadores copian automáticamente todos los datos.","El bloque se vuelve privado por el solo hecho de escribirlo."]} answer={0} optionNotes={["Correcto: ambos IDs físicos apuntan al mismo almacenamiento.","Un contador no realiza una copia.","Hay que asignar y copiar antes de modificar."]} explanation="La copia y la actualización de tabla preservan el estado de las otras referencias." />
+
+<KeyIdea>La tabla separa posición lógica y bloque físico; las referencias y la copia en escritura hacen seguro compartir. La igualdad de atención se comprueba antes de optimizar, y la capacidad estimada se distingue de una medición real.</KeyIdea>

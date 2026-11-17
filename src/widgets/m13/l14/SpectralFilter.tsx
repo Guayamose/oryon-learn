@@ -1,0 +1,9 @@
+import {useState} from 'react';
+import {Widget,Slider,Readout,LineChart,num} from '@/widgets/kit';
+import d from './spectral.json';
+export default function SpectralFilter(){const [logLambda,setLogLambda]=useState(-2),lambda=10**logLambda,n=d.x.length,filters=d.eig.map(v=>Math.max(v,0)/(Math.max(v,0)+n*lambda)),degrees=filters.reduce((a,b)=>a+b,0),c=d.eig.map((_,j)=>d.U.reduce((s,row,i)=>s+row[j]*d.y[i],0)),fit=d.x.map((x,i)=>[x,d.U[i].reduce((s,u,j)=>s+u*filters[j]*c[j],0)] as [number,number]);
+return <Widget onReset={()=>setLogLambda(-2)} hint="40 puntos fijos; λ multiplica la norma en el objetivo con pérdida media. Las curvas se calculan a partir de la matriz Gram, no de una ley inventada." controls={<Slider label="log₁₀ λ" min={-5} max={0} step={.1} value={logLambda} onChange={setLogLambda} format={v=>num(v,1)}/>} readouts={<><Readout label="Dimensión efectiva" value={num(degrees,2)} emphasis/><Readout label="λ" value={num(lambda,5)}/></>}>
+<LineChart height={195} series={[{name:'log₁₀(μᵢ/n)',color:'var(--viz-1)',points:d.eig.map((v,i)=>[i+1,Math.log10(Math.max(v/n,1e-12))] as [number,number])},{name:'log₁₀ λ',color:'var(--viz-2)',dashed:true,points:[[1,logLambda],[n,logLambda]] as [number,number][]}]} x={{label:'índice',domain:[1,n]}} y={{label:'escala logarítmica',domain:[-12,0]}}/>
+<LineChart height={150} series={[{name:'factor de filtro',color:'var(--viz-3)',points:filters.map((v,i)=>[i+1,v] as [number,number])}]} x={{label:'índice',domain:[1,n]}} y={{label:'μᵢ/(μᵢ+nλ)',domain:[0,1]}}/>
+<LineChart height={210} series={[{name:'ajuste KRR',color:'var(--viz-1)',points:fit},{name:'señal',color:'var(--viz-2)',dashed:true,points:d.x.map((x,i)=>[x,d.f[i]] as [number,number])},{name:'datos',color:'var(--viz-3)',points:d.x.map((x,i)=>[x,d.y[i]] as [number,number])}]} x={{label:'x',domain:[-2,2]}} y={{label:'valor',domain:[-1.7,1.7]}}/>
+</Widget>}

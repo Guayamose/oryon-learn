@@ -19,7 +19,7 @@ function transition(kind:Kind):number[][] {
 
 function marginalRows(kind:Kind,initial:number){
   const Q=transition(kind);
-  const rows=[Array.from({length:K},(_,i)=>i===initial?1:0)];
+  const rows:number[][]=[Array.from({length:K},(_,i)=>i===initial?1:0)];
   for(let t=1;t<=steps;t++)rows.push(Array.from({length:K},(_,j)=>rows[t-1].reduce((sum,p,i)=>sum+p*Q[i][j],0)));
   return rows;
 }

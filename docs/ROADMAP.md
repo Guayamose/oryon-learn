@@ -2,6 +2,8 @@
 
 Estado vivo del proyecto. Se actualiza al cerrar cada hito. Si una sesión se corta, se retoma desde aquí.
 
+Actualización del 17 de noviembre de 2026: por petición del usuario se retiraron los límites de RAM y tiempo y el turno obligatorio de GPU del equipo anterior. Las anotaciones históricas del registro que describen esos límites no son instrucciones vigentes.
+
 ## Decisiones fijas
 
 - Plataforma personal (un usuario), en local y, en el futuro, desplegable en Google Cloud (no desplegar sin pedirlo).
@@ -63,7 +65,7 @@ Cada ciclo del bucle hace lo siguiente:
 
 ## Trabajo en paralelo con Codex
 
-Desde el 2026-11-01, tres hilos de Codex, uno por área: Deep Learning (codex1), Procesos estocásticos, cuant y causalidad (codex2) y Grandes modelos, agentes y refuerzo (codex3); Claude hace Matemáticas, Machine Learning y los proyectos finales. Los hilos leen solos `AGENTS.md` (antes `docs/CODEX.md`): hacen sus lecciones en orden, con autor y revisión, sin git. El reparto está en `scripts/production/claims.json`; Claude nunca toca esas áreas, hace los commits de todos y revisa algunas lecciones de cada tema que terminen. Todo lo que usa la GPU pasa por `scripts/qa/gpu_run.py` (un proceso a la vez, corte a 5 GB de RAM, 45 min o menos de 1,5 GB libres en el equipo); `check-lesson.mjs --local` ya lo usa. El servidor de desarrollo es compartido: antes de arrancarlo, comprobar si ya responde.
+Desde el 2026-11-01, tres hilos de Codex, uno por área: Deep Learning (codex1), Procesos estocásticos, cuant y causalidad (codex2) y Grandes modelos, agentes y refuerzo (codex3); Claude hace Matemáticas, Machine Learning y los proyectos finales. Los hilos leen solos `AGENTS.md` (antes `docs/CODEX.md`): hacen sus lecciones en orden, con autor y revisión, sin git. El reparto está en `scripts/production/claims.json`; Claude nunca toca esas áreas, hace los commits de todos y revisa algunas lecciones de cada tema que terminen. Los antiguos límites de recursos y el turno obligatorio de GPU quedaron retirados por petición del usuario el 17 de noviembre. El servidor de desarrollo es compartido: antes de arrancarlo, comprobar si ya responde.
 
 ## Cómo arrancar
 

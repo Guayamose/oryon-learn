@@ -352,7 +352,7 @@ export class WatchEngine {
         const c = this.clauses[ci];
         const w = this.s.watch[ci];
         const side = c[w[0]] === falseLit ? 0 : c[w[1]] === falseLit ? 1 : -1;
-        if (side < 0) continue;
+        if (side === -1) continue;
         const otherPos = w[1 - side];
         const other = c[otherPos];
         if (this.value(other) === 1) {

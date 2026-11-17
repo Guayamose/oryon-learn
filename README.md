@@ -30,6 +30,6 @@ npm run validate:curriculum
 npm test
 ```
 
-Las pruebas de navegador necesitan el servidor. Ejecuta las comprobaciones de GPU o de mucha RAM mediante `scripts/qa/gpu_run.py`, con los límites existentes.
+Las pruebas de navegador necesitan el servidor. Las comprobaciones de GPU y de mucha RAM pueden ejecutarse directamente; no hay un límite de recursos impuesto por el proyecto.
 
 El repositorio conserva el código, los datos integrados en widgets y el historial. Los entornos, modelos descargados, checkpoints, credenciales, resultados temporales y el progreso del navegador se mantienen fuera de Git.

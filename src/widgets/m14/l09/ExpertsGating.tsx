@@ -26,7 +26,7 @@ function Cloud({ resp, K }: { resp: number[][]; K: number }) {
         let kk = 0;
         for (let k = 1; k < K; k++) if (r[k] > r[kk]) kk = k;
         const c = K === 1 ? 'var(--ink-3)' : COLORS[kk];
-        return <circle key={i} cx={sx(x)} cy={sy(DATA.y[i])} r={3.4} fill={c} opacity={0.35 + 0.6 * r[kk]} stroke="var(--viz-surface)" strokeWidth={0.7} />;
+        return <circle key={i} cx={sx(x)} cy={sy(DATA.y[i])} r={3.4} fill={c} opacity={r2(0.35 + 0.6 * r[kk])} stroke="var(--viz-surface)" strokeWidth={0.7} />;
       })}
     </g>
   );
@@ -52,7 +52,7 @@ function LlChart({ ll, step, width }: { ll: number[]; step: number; width: numbe
       <circle cx={sx(step)} cy={sy(ll[step])} r={4} fill={ROLE.w} />
       <text x={L} y={H - 2} fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>iteración 0</text>
       <text x={width - R} y={H - 2} textAnchor="end" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>{ITERS}</text>
-      <text x={r2(width / 2)} y={H - 2} textAnchor="middle" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>log-verosimilitud media por dato</text>
+      {width > 420 && <text x={r2(width / 2)} y={H - 2} textAnchor="middle" fontSize={10} style={{ fill: 'var(--ink-3)', fontFamily: 'var(--font-sans)' }}>log-verosimilitud media por dato</text>}
     </svg>
   );
 }
@@ -88,7 +88,7 @@ export default function ExpertsGating() {
   const expertFaint = (k: number): [number, number][] => GRID.map((x) => [x, m.w[k][0] + m.w[k][1] * x]);
 
   return (
-    <Widget
+    <Widget layout="bottom"
       onReset={() => {
         setK(3);
         setSeed(3);
@@ -118,7 +118,7 @@ export default function ExpertsGating() {
           <Readout label="Log-verosimilitud media" value={num(run.ll[it], 3)} emphasis />
           <Readout label="Error de la media predicha frente a $f$ (RMSE)" value={num(rmse, 3)} color={ROLE.w} />
           <Readout label="Ruido real $\sigma$" value="0.12" />
-          <Readout label="Reparto medio de responsabilidad" value={used.map((u) => num(u, 2)).join(' · ')} />
+          {used.map((u,k)=><Readout key={k} label={`Responsabilidad media, experto ${k+1}`} value={num(u,2)} />)}
           {identical && (
             <Callout tone="warn">
               <RichText text="Los $K$ expertos son idénticos y las responsabilidades valen $1/K$: la simetría se conserva en cada paso y EM nunca los separa." />

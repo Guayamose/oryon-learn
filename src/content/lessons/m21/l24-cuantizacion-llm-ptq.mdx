@@ -1,0 +1,377 @@
+---
+lesson: m21-l24
+status: completa
+---
+
+import Outliers from '@/widgets/m21/l24/Outliers';
+import Compensation from '@/widgets/m21/l24/Compensation';
+import Smooth from '@/widgets/m21/l24/Smooth';
+
+## Una escala común puede perder detalle
+
+Cuantizar una capa entera con una sola escala obliga a la rejilla a cubrir el valor de mayor magnitud. Si unas pocas componentes de activación son mucho mayores que las demás, el paso puede ser demasiado grueso para las componentes habituales. La dificultad depende de la arquitectura, la capa, los datos y el método: no existe un tamaño universal a partir del cual toda cuantización ingenua falle.
+
+Los <Concept id="m21.activation-outliers">canales atípicos de activación</Concept> son dimensiones cuyas magnitudes pueden dominar repetidamente las entradas de una capa. [LLM.int8()](https://arxiv.org/abs/2208.07339) estudia características atípicas sistemáticas en modelos grandes. Activaciones masivas en posiciones concretas son otro fenómeno y no deben identificarse automáticamente con todos los canales de gran magnitud.
+
+Para diagnosticar el primer fenómeno registra, por canal, la distribución de magnitudes a través de muchos tokens y secuencias, no solo el máximo global. Un canal grande en un único token puede ser un evento puntual; uno que destaca en muchas secuencias sugiere una dirección sistemática. La selección de las entradas de calibración importa: un prompt pequeño puede omitir un idioma, formato o longitud que aparezca en producción. Conviene inspeccionar cuantiles y frecuencia de valores grandes por capa, y contrastarlos con datos reservados.
+
+[Massive Activations](https://arxiv.org/abs/2402.17762) estudia activaciones excepcionalmente grandes en posiciones concretas y analiza su función en algunos transformers. No se puede deducir su mecanismo ni extrapolar su incidencia a un modelo distinto solo mirando una figura de máximos. En especial, escoger los canales con máximos más altos y volver a mostrarlos en el mismo prompt es una selección exploratoria, no una medición imparcial de frecuencia.
+
+Esta figura procede de un prompt concreto ejecutado en la capa 0 de SmolLM2-135M, revisión `93efa2f097d58c2a74874c7e644dbc9b0cee75a2`: se seleccionaron los 16 canales con mayor máximo absoluto entre sus 32 tokens. Esa selección deliberada hace visibles las crestas, pero no es representativa ni prueba la existencia de los fenómenos de escala de modelos grandes. La superficie usa interpolación por vecino más cercano; las escalas provienen de esos mismos datos y del máximo de la columna correspondiente de `q_proj.weight`.
+
+<Figure title="Activaciones seleccionadas de un modelo real" interactive caption="Cambia α y examina la superficie o el mapa móvil. Se representa la magnitud de la activación transformada, no el error de la tarea.">
+  <Outliers client:visible />
+</Figure>
+
+## Separar o trasladar la dificultad
+
+La <Concept id="m21.llm-int8-decomposition">descomposición LLM.int8()</Concept> separa las dimensiones problemáticas y calcula su contribución en precisión de 16 bits, mientras cuantiza el resto con escalas vectoriales. Si $O$ es el conjunto de canales escogidos, $XW=X_O W_O+X_{\bar O}W_{\bar O}$. El primer término conserva mayor precisión y el segundo se aproxima con aritmética entera. La partición y sus conversiones tienen coste y deben medirse en el kernel concreto. El trabajo original comunicó que más del 99.9 % de los valores de su procedimiento se multiplicaban en 8 bits, en sus propias condiciones experimentales.
+
+La descomposición es una suma de contribuciones del mismo producto, no una eliminación de los canales grandes. Para el camino entero se cuantizan las activaciones restantes y sus pesos con escalas apropiadas, se acumulan productos enteros y se reescala el resultado; al final se añade la contribución de alta precisión. Elegir un umbral más bajo puede proteger más valores pero aumentar el trabajo de esa rama. Un umbral alto reduce ese coste y puede dejar errores de cuantización mayores. La proporción de valores INT8 no determina por sí sola la latencia: importan la implementación, el tamaño del lote y la sobrecarga de dividir y reunir las rutas.
+
+<Definition title="SmoothQuant">
+
+Para $X\in\R^{n\times d}$ y $W\in\R^{d\times m}$, elige $s_j>0$ y $D=\diag(s)$. La transformación <Concept id="m21.smoothquant">SmoothQuant</Concept> es $X'=XD^{-1}$ y $W'=DW$. Por tanto $X'W'=XW$ en aritmética exacta. Con máximos $a_j=\max_i|X_{ij}|$ y $b_j=\max_k|W_{jk}|$, una elección es $s_j=a_j^\alpha/b_j^{1-\alpha}$ para $0\le\alpha\le1$, con tratamiento explícito de canales nulos.
+
+</Definition>
+
+Si la entrada de la capa sale de una RMSNorm cuya ganancia es $\gamma$, dividir cada componente de $\gamma$ por $s_j$ incorpora $D^{-1}$ antes de la proyección. Si varias proyecciones reciben esa misma salida, todas deben absorber la transformación correspondiente. La identidad vale antes de redondear; tras cuantizar $X'$ y $W'$ aparece error. [SmoothQuant](https://arxiv.org/abs/2211.10438) usa esta migración para W8A8.
+
+Para una entrada $u$, escribe la RMSNorm como $z_j=\gamma_j u_j/r(u)$, donde $r(u)$ es la raíz de la media cuadrática con su término de estabilidad. Sustituir la ganancia por $\gamma_j/s_j$ produce exactamente $z_j/s_j$ sin cambiar $r(u)$, porque el denominador se calcula a partir de $u$, no de la ganancia. Multiplicar después la fila correspondiente de $W$ por $s_j$ cancela esa división. Si la normalización también tiene sesgo por canal, este debe dividirse por la misma escala; no basta cambiar únicamente la ganancia.
+
+Con $\alpha=0$ la escala depende del peso y con $\alpha=1$ depende de la activación. El cambio redistribuye el rango, no elimina información antes de cuantizar. En un canal cuya activación máxima es 20 y peso máximo 0.1, $\alpha=1/2$ da $s=\sqrt{200}$: el máximo de activación dividido por $s$ y el máximo de peso multiplicado por $s$ quedan ambos en $\sqrt 2$. Si una magnitud es cero se debe fijar una escala positiva segura, en lugar de dividir por cero. El mejor reparto depende del cuantizador y de las entradas, no necesariamente es $1/2$.
+
+El plegado en RMSNorm tiene una condición de arquitectura: la salida normalizada se multiplica por una ganancia por canal y todas sus ramas consumidoras deben reescalarse de forma consistente. Una suma residual u otra operación que tome la misma salida sin la transformación correspondiente puede romper la equivalencia del bloque completo. Comprueba primero el resultado flotante y después la pérdida debida al redondeo, para separar un error de implementación de uno de cuantización.
+
+<Figure title="Repartir magnitudes entre activación y peso" interactive caption="Cambia α y compara máximos por canal en la muestra real; la transformación previa a la cuantización conserva el producto.">
+  <Smooth client:visible />
+</Figure>
+
+Los errores mostrados usan solo los 16 canales seleccionados y las primeras 32 filas de salida de la proyección, con los 32 tokens del prompt: calculan el producto parcial de esas contribuciones y lo comparan tras cuantizar ambos factores a INT8 simulado por tensor. El mejor exponente se elige en una rejilla sobre la misma muestra; no es una validación en datos nuevos. Los máximos de peso empleados para las escalas se calcularon sobre todas las filas de salida, mientras que el error del producto usa únicamente las primeras 32.
+
+## Reconstrucción de una capa
+
+La <Concept id="m21.layerwise-reconstruction">reconstrucción por capas</Concept> minimiza el error sobre entradas de calibración. Si $X\in\R^{d\times n}$ y $W\in\R^{m\times d}$, el objetivo es $\|(W-\hat W)X\|_F^2$. Para una fila, con perturbación $\delta=\hat w-w$, es $\delta\T XX\T\delta$ y su hessiana es $H=2XX\T$. Como $H$ puede ser singular, se añade amortiguación positiva antes de invertir o factorizar.
+
+Esta pérdida pondera errores de pesos según su efecto en las salidas observadas. Si dos canales de entrada están correlacionados, cambiar una columna puede compensarse parcialmente con otra; el error de pesos aislado no revela esa posibilidad. Si $n<d$, la matriz $XX^\top$ tiene rango como máximo $n$ y no puede ser invertible. Incluso con más muestras puede estar mal condicionada si algunas dimensiones apenas varían. Se puede añadir $\lambda I$ con $\lambda$ proporcional a la media de la diagonal y comprobar que la factorización sea estable. Un valor excesivo da demasiado peso a la penalización isotrópica y reduce el efecto de las correlaciones.
+
+La pérdida es local: aproximar bien una capa sobre las entradas del modelo original no prueba que el modelo entero conserve la distribución de salida. Al cuantizar capas anteriores cambian las entradas de las siguientes. Una implementación puede capturar todas las estadísticas del modelo original, como la celda local de esta lección, o recalibrar secuencialmente después de cuantizar cada bloque. La segunda estrategia refleja mejor las entradas modificadas, aunque requiere más pasadas y recursos. En ambos casos la medición final del modelo debe usar datos separados de calibración.
+
+<Theorem title="Compensación cuadrática con una coordenada fijada">
+
+Sea $H$ definida positiva y $d=q-w_j$ el cambio impuesto en la coordenada $j$. Entre todas las perturbaciones con $\delta_j=d$, minimiza $\delta\T H\delta$ la solución
+
+$$
+\delta=\frac{d}{[H^{-1}]_{jj}}H^{-1}_{:,j},\qquad
+\delta\T H\delta=\frac{d^2}{[H^{-1}]_{jj}}.
+$$
+
+</Theorem>
+
+<Proof>
+
+Con multiplicador $\lambda$, la condición estacionaria de $\delta\T H\delta-\lambda(e_j\T\delta-d)$ da $2H\delta=\lambda e_j$. Así $\delta=(\lambda/2)H^{-1}e_j$. Imponiendo $e_j\T\delta=d$ se obtiene $\lambda/2=d/[H^{-1}]_{jj}$. Sustituyendo en el objetivo sale la expresión indicada. La positividad definida garantiza mínimo único. Si se usa la pérdida $\tfrac12\delta\T H\delta$, el aumento tiene además factor $1/2$.
+
+</Proof>
+
+La idea de <Concept id="m21.gptq">GPTQ</Concept> aplica compensaciones de segundo orden mientras cuantiza columnas, organiza las actualizaciones en bloques y utiliza factorizaciones para hacerlas eficientes. El orden y las escalas de grupo cambian el problema. La comparación siguiente es un ejemplo de cuatro columnas con rejilla entera, no una implementación completa de GPTQ ni una garantía de que redondear todas las coordenadas mejore siempre frente a redondeo independiente.
+
+En una secuencia de columnas, la restricción ya impuesta a las anteriores debe permanecer fija. El problema restante usa la inversa de la curvatura condicionada a esas coordenadas; no basta aplicar repetidamente la columna correspondiente de la inversa original como si ninguna columna se hubiera fijado. [GPTQ](https://arxiv.org/abs/2210.17323) organiza esa información mediante una factorización triangular de la inversa amortiguada y difiere las actualizaciones hacia el resto de la matriz hasta completar un bloque. Esto cambia la organización del cálculo, no la regla de compensación ideal para la misma rejilla y orden.
+
+Si $U$ es triangular superior y $U^\top U=(H+\lambda I)^{-1}$, el error normalizado de una columna es $(w_i-q_i)/U_{ii}$. Se resta su producto por la fila $U_{i,i:}$ a las columnas aún libres. Dentro de un bloque se actualizan inmediatamente las columnas de ese bloque; las contribuciones hacia los bloques futuros se acumulan y aplican como una multiplicación matricial. La amortiguación $\lambda>0$ estabiliza una hessiana de calibración de rango insuficiente, pero también altera el objetivo optimizado. Una escala por grupo puede fijarse de antemano o recalcularse conforme cambia la matriz: son procedimientos distintos y deben describirse al comparar resultados.
+
+<Figure title="Compensar antes de redondear" interactive caption="Mueve la correlación y avanza cuatro columnas para comparar el error de reconstrucción con el redondeo independiente.">
+  <Compensation client:visible />
+</Figure>
+
+<Concept id="m21.awq">AWQ</Concept> usa estadísticas de activación para identificar pesos sensibles y los protege mediante escalas equivalentes antes de cuantizar solo pesos. [Su artículo](https://arxiv.org/abs/2306.00978) informa de que proteger el 1 % de pesos salientes puede reducir mucho el error; el método evita mantenerlos como una mezcla irregular de precisiones. La elección de escala debe evaluarse con las entradas de calibración y no asegura mejor resultado en cada tarea.
+
+La intuición es que un error en una columna de pesos tiene mayor efecto si la dimensión de entrada correspondiente suele ser grande. Al multiplicar esa columna por una escala antes de cuantizar y deshacer la escala en la activación, cambia la rejilla efectiva de ese canal sin cambiar el producto flotante. La selección de escalas debe tener en cuenta que los pesos comparten rejillas por grupo: favorecer un canal puede perjudicar a sus vecinos. El experimento siguiente busca un exponente sobre una familia sencilla de escalas y elige por error de salida, pero no demuestra que la misma elección generalice fuera de la calibración.
+
+Por ejemplo, si una fila contiene dos pesos pequeños y otro muy grande, una escala compartida debe cubrir el grande y los dos pequeños pueden redondearse a cero. Reescalar uno de los canales sensibles antes de elegir la rejilla cambia sus posiciones relativas. Después de dividir la contribución por la misma escala, se recupera exactamente el producto de pesos sin cuantizar; con pesos cuantizados, el efecto es una redistribución del error. Esa protección no es gratuita: la nueva amplitud puede aumentar el paso de cuantización compartido y empeorar otros canales del grupo. Por eso el criterio observado de reconstrucción es necesario junto a la intuición basada en magnitudes.
+
+## Verifica la identidad
+
+```python run title="Reescalado equivalente"
+import numpy as np
+X = np.array([[20., 1., .5], [3., -.5, .2]])
+W = np.array([[.1, -.04], [.4, .2], [.8, -.3]])
+alpha = .5
+a = np.max(np.abs(X), axis=0)
+b = np.max(np.abs(W), axis=1)
+s = a**alpha / b**(1-alpha)
+print('escalas:', np.round(s, 6))
+print('diferencia máxima:', np.max(np.abs((X/s) @ (s[:, None]*W) - X@W)))
+```
+
+## Laboratorio: reconstrucción por capas
+
+Esta capa sintética tiene entradas correlacionadas y dos canales amplificados. Las primeras 384 columnas se usan para calibración y las últimas 128 para test. El redondeo y GPTQ usan la misma rejilla simétrica W4 y escalas estáticas por fila y grupo. La factorización triangular de la inversa amortiguada permite acumular errores dentro de un bloque y aplicarlos conjuntamente a las columnas futuras. La aserción compara bloques de tamaño uno y ocho; una compensación de segundo orden no garantiza mejorar todos los conjuntos de test.
+
+La búsqueda inspirada en AWQ prueba exponentes para escalas basadas en la media absoluta de las activaciones y elige el menor error de reconstrucción de calibración. Es una versión didáctica de la búsqueda, no la implementación completa del artículo. SmoothQuant compara W8A8 por tensor antes y después de reescalar, manteniendo la identidad en precisión completa. Cada resultado depende de la distribución de este ejemplo.
+
+```python run title="GPTQ, escalas de activación y SmoothQuant"
+import numpy as np
+
+def group_scales(W, bits=4, group=8):
+    limit = 2**(bits-1)-1
+    scales = np.empty_like(W)
+    for start in range(0, W.shape[1], group):
+        end = min(start+group, W.shape[1])
+        maximum = np.max(np.abs(W[:, start:end]), axis=1, keepdims=True)
+        scales[:, start:end] = np.maximum(maximum/limit, 1e-12)
+    return scales
+
+def quantize(W, bits=4, group=8):
+    limit = 2**(bits-1)-1
+    scales = group_scales(W,bits,group)
+    return np.clip(np.round(W/scales),-limit,limit)*scales
+
+def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
+    W = W.copy().astype(float)
+    n = W.shape[1]
+    H = H.copy() + np.eye(n)*damp*np.mean(np.diag(H))
+    inverse = np.linalg.solve(H, np.eye(n))
+    upper = np.linalg.cholesky(inverse).T
+    scales = group_scales(W,bits,group)  # grupos estáticos
+    limit = 2**(bits-1)-1
+    Q = np.empty_like(W)
+    for start in range(0,n,blocksize):
+        end = min(start+blocksize,n)
+        local = W[:,start:end].copy()
+        errors = np.zeros_like(local)
+        for k in range(end-start):
+            i = start+k
+            q = np.clip(np.round(local[:,k]/scales[:,i]),-limit,limit)*scales[:,i]
+            Q[:,i] = q
+            error = (local[:,k]-q)/upper[i,i]
+            errors[:,k] = error
+            local[:,k:] -= error[:,None]*upper[i,i:end][None,:]
+        W[:,end:] -= errors @ upper[start:end,end:]
+    return Q
+
+def awq_search(W, X, bits=4, group=8):
+    magnitude = np.maximum(np.mean(np.abs(X),axis=1),1e-8)
+    target = W@X
+    best = None
+    for alpha in np.linspace(0,1,21):
+        scale = magnitude**alpha
+        scale /= np.sqrt(scale.max()*scale.min())
+        candidate = quantize(W*scale[None,:],bits,group)/scale[None,:]
+        loss = np.mean((candidate@X-target)**2)
+        if best is None or loss < best[0]:
+            best = (loss,alpha,candidate)
+    return best
+
+rng = np.random.default_rng(24)
+d, m = 24, 12
+mix = rng.normal(size=(d,d))
+X = mix @ rng.normal(size=(d,512))/np.sqrt(d)
+X[:2] *= 8
+train, test = X[:,:384], X[:,384:]
+W = rng.normal(size=(m,d))*.2
+H = 2*train@train.T/train.shape[1]
+naive = quantize(W)
+gptq = gptq_quantize(W,H)
+loss, alpha, awq = awq_search(W,train)
+def mse(candidate, inputs): return np.mean(((candidate-W)@inputs)**2)
+for name, candidate in [('redondeo',naive),('GPTQ',gptq),('AWQ simplificado',awq)]:
+    print(name, 'calibración',round(mse(candidate,train),6),'test',round(mse(candidate,test),6))
+print('exponente AWQ:',alpha)
+assert np.allclose(gptq_quantize(W,H,blocksize=1), gptq_quantize(W,H,blocksize=8), atol=1e-10)
+
+a = np.max(np.abs(train),axis=1); b = np.max(np.abs(W),axis=0)
+s = np.sqrt(np.maximum(a,1e-8)/np.maximum(b,1e-8))
+transformed_X = train/s[:,None]; transformed_W = W*s[None,:]
+assert np.allclose(transformed_W@transformed_X,W@train)
+def quant_tensor(x,bits=8):
+    limit=2**(bits-1)-1
+    scale=max(np.max(np.abs(x))/limit,1e-12)
+    return np.clip(np.round(x/scale),-limit,limit)*scale
+direct = quant_tensor(W)@quant_tensor(train)
+smooth = quant_tensor(transformed_W)@quant_tensor(transformed_X)
+print('W8A8 directo y SmoothQuant:',round(np.mean((direct-W@train)**2),6),round(np.mean((smooth-W@train)**2),6))
+```
+
+<Warning>Una calibración fuera de dominio, una hessiana singular o una comparación de perplejidad con particiones y contextos distintos puede invalidar la conclusión. Mide también el tiempo del kernel y el coste de las escalas.</Warning>
+
+## Laboratorio local: aplicar GPTQ a un modelo
+
+Este experimento usa [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) y [WikiText-2 raw](https://huggingface.co/datasets/Salesforce/wikitext), con revisiones fijadas. Necesita PyTorch, Transformers y Datasets; descarga los datos y el modelo si faltan. Usa 256 tokens de entrenamiento para capturar, mediante hooks, las entradas de cada proyección lineal de los bloques. A partir de ellas calcula una matriz de curvatura por módulo, amortiguada antes de Cholesky. Las entradas se capturan con el modelo original: no se recalibran después de cuantizar bloques anteriores.
+
+Se cuantizan las proyecciones lineales internas, sin cambiar la tabla de embeddings ni la cabeza de salida, con 4 bits simétricos y grupos de 128. El valor inicial `BLOCKS=1` limita el experimento al primer bloque; `BLOCKS=None` incluye todos. Las escalas son estáticas y se calculan de los pesos originales; no se aplica orden por activación. Se evalúan el modelo original, el redondeo independiente y la compensación GPTQ sobre los mismos 512 tokens de test en ventanas independientes de 128. Se puntúan 508 tokens: cada ventana pierde el primero. Las matrices cuantizadas se almacenan en flotante para verificar calidad, no son pesos de 4 bits empaquetados ni un kernel de inferencia INT4.
+
+```python run runtime=local title="GPTQ en las proyecciones de SmolLM2"
+import time, math, torch
+import torch.nn.functional as F
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+MODEL = 'HuggingFaceTB/SmolLM2-135M'
+REV = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+DATA_REV = 'b08601e04326c79dfdd32d625aee71d232d685c3'
+BLOCKS = 1  # None cuantiza todas las capas; un entero limita la prueba
+CAL_TOKENS, TEST_TOKENS, CONTEXT = 256, 512, 128
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+tokenizer = AutoTokenizer.from_pretrained(MODEL,revision=REV)
+data = {split:load_dataset('Salesforce/wikitext','wikitext-2-raw-v1',split=split,revision=DATA_REV) for split in ('train','test')}
+ids = {split:tokenizer('\n\n'.join(row for row in data[split]['text'] if row.strip())[:12000],return_tensors='pt').input_ids for split in data}
+model = AutoModelForCausalLM.from_pretrained(MODEL,revision=REV,dtype=torch.float32).to(device).eval()
+BLOCKS = model.config.num_hidden_layers if BLOCKS is None else BLOCKS
+modules = [(name,layer) for name,layer in model.model.layers.named_modules() if isinstance(layer,torch.nn.Linear) and int(name.split('.')[0])<BLOCKS]
+original = {name:module.weight.detach().cpu().clone() for name,module in modules}
+activation = {}
+handles = []
+for name,module in modules:
+    def hook(mod,args,name=name):
+        x = args[0].detach().reshape(-1,args[0].shape[-1]).float()
+        activation[name] = (x.T @ x / len(x)).cpu()
+    handles.append(module.register_forward_pre_hook(hook))
+with torch.no_grad(): model(ids['train'][:,:CAL_TOKENS].to(device),use_cache=False)
+for h in handles: h.remove()
+
+def scales_for(W,group=128):
+    scales=torch.empty_like(W)
+    for start in range(0,W.shape[1],group):
+        end=min(start+group,W.shape[1])
+        scales[:,start:end]=(W[:,start:end].abs().amax(dim=1,keepdim=True)/7).clamp_min(1e-12)
+    return scales
+
+@torch.no_grad()
+def gptq(W,H,group=128,blocksize=128,damp=.01):
+    W=W.float().clone(); n=W.shape[1]
+    H=H.float().clone()
+    H.diagonal().add_(damp*H.diagonal().mean().clamp_min(1e-8))
+    lower=torch.linalg.cholesky(H)
+    U=torch.linalg.cholesky(torch.cholesky_inverse(lower),upper=True)
+    scales=scales_for(W,group)
+    Q=torch.empty_like(W)
+    for start in range(0,n,blocksize):
+        end=min(start+blocksize,n); local=W[:,start:end].clone(); errors=torch.zeros_like(local)
+        for k in range(end-start):
+            i=start+k
+            q=(local[:,k]/scales[:,i]).round().clamp(-7,7)*scales[:,i]
+            Q[:,i]=q
+            error=(local[:,k]-q)/U[i,i]
+            errors[:,k]=error
+            local[:,k:] -= error[:,None]*U[i,i:end][None,:]
+        W[:,end:] -= errors@U[start:end,end:]
+    return Q
+
+@torch.no_grad()
+def evaluate():
+    total=0.; count=0
+    test=ids['test'][0,:TEST_TOKENS]
+    for start in range(0,len(test)-1,CONTEXT):
+        x=test[start:start+CONTEXT].unsqueeze(0).to(device)
+        if x.shape[1]<2: break
+        logits=model(x,use_cache=False).logits[:,:-1]
+        total += F.cross_entropy(logits.reshape(-1,logits.shape[-1]),x[:,1:].reshape(-1),reduction='sum').item()
+        count += x.shape[1]-1
+    return math.exp(total/count),count
+
+print('dispositivo',device,'módulos',len(modules),'calibración tokens',CAL_TOKENS,flush=True)
+print('base:',evaluate(),flush=True)
+with torch.no_grad():
+    for name,module in modules:
+        W=original[name].to(device); scale=scales_for(W)
+        module.weight.copy_((W/scale).round().clamp(-7,7)*scale)
+print('redondeo W4:',evaluate(),flush=True)
+start=time.perf_counter()
+with torch.no_grad():
+    for name,module in modules:
+        module.weight.copy_(gptq(original[name].to(device),activation[name].to(device)))
+        print('cuantizado',name,round(time.perf_counter()-start,1),flush=True)
+print('GPTQ W4:',evaluate(),flush=True)
+```
+
+La prueba es una comprobación de extremo a extremo para un fragmento pequeño, no una evaluación de referencia de WikiText-2. Ampliar calibración, partición de test y longitud de contexto puede cambiar tanto la perplejidad como el orden de los métodos. La variante de AWQ anterior es NumPy didáctico; no se presenta como una comparación con una biblioteca AWQ completa. Para comparar con una implementación de producción hay que fijar además el formato de pesos, la granularidad y los kernels disponibles.
+
+En una ejecución FP32 en una RTX 3060, con los 30 bloques y sus 210 proyecciones internas, los 508 tokens puntuados dieron perplejidades aproximadas de 28.30 para la base, 47.51 para el redondeo W4 y 44.91 para GPTQ W4. En la prueba del primer bloque solamente fueron 28.30, 29.43 y 28.44, respectivamente. Son ejemplos de este protocolo corto y de esta calibración; no prueban una ventaja general de GPTQ ni una perplejidad de todo el corpus. En el entorno de esta ejecución no había instaladas bibliotecas GPTQ o AWQ para una comparación independiente.
+
+## Interpretar la evaluación
+
+La perplejidad es la exponencial de la pérdida media de logaritmo negativo por token puntuado. Para comparar variantes hay que puntuar los mismos tokens con la misma tokenización y el mismo contexto disponible. Dividir un corpus en ventanas independientes descarta el primer token de cada ventana y no da el mismo contexto que una ventana deslizante. Separa calibración y test; informar únicamente del error de reconstrucción en calibración puede ocultar sobreajuste o un dominio de despliegue distinto.
+
+La perplejidad tampoco sustituye las tareas posteriores. Una diferencia pequeña en promedio puede concentrarse en preguntas, código, idiomas o contextos largos que importan al uso. Evalúa esas tareas con prompts, semillas, reglas de puntuación y longitud de contexto fijados; en tareas de generación, la propia regla de decodificación puede afectar el resultado. Para latencia y memoria, cuenta pesos empaquetados, escalas, activaciones y caché, y mide un kernel que realmente consuma el formato anunciado. Sustituir pesos por valores redondeados en tensores flotantes sirve para estudiar calidad, pero no comprime la memoria ni demuestra aceleración W4.
+
+El número de bits anunciado tampoco incluye siempre los metadatos. Si un grupo de 128 pesos comparte una escala almacenada con 16 bits, esa escala añade $16/128=0.125$ bits por peso, además de los cuatro bits del código. A ello pueden sumarse puntos cero, relleno, índices y tensores que permanecen en precisión mayor. Esta cuenta ideal explica la diferencia entre el formato nominal y el tamaño real de un archivo o del modelo en memoria. El experimento local no empaqueta códigos ni guarda esas escalas como formato de despliegue y, por tanto, no proporciona esta medida.
+
+En la celda local la rejilla simétrica usa enteros de $-7$ a $7$: son quince niveles, aunque cada código se podría guardar en cuatro bits. El rango se calcula por fila de salida y grupo de columnas de entrada. Elegir un rango asimétrico, distintos grupos o recalcular escalas durante la compensación cambiaría tanto los valores reconstruidos como los metadatos. Antes de atribuir una diferencia a GPTQ hay que mantener constantes esas decisiones entre la variante compensada y el redondeo independiente, como hace la comparación.
+
+El orden por activación, que prioriza columnas con mayor curvatura estimada, puede mejorar algunas reconstrucciones. Si además las escalas se agrupan tras reordenar, la disposición resultante puede dificultar los accesos de un kernel. Los grupos estáticos mantienen una asignación compatible con el orden original, a costa de resolver un problema de escalas diferente. La decisión depende del par modelo y hardware; comparar solo la pérdida local no informa del coste de ese formato.
+
+## Ejercicios
+
+<NumericExercise id="escalas" question="Para α = 0.5, máximo de activación 20 y máximo de peso 0.1, ¿cuál es la escala de SmoothQuant?" answer={14.142135623730951} rtol={0.00001} solution="s = sqrt(20/0.1) = sqrt(200) ≈ 14.142136." />
+
+<ProofExercise id="identidad" statement="Demuestra la identidad de SmoothQuant." setup="D es diagonal e invertible." steps={[
+  {prompt:"¿Qué producto resulta tras el cambio?",options:[String.raw`$(XD^{-1})(DW)=X(D^{-1}D)W$`,String.raw`$(XD)(DW)=XW$`,String.raw`$D^{-1}XWD=XW$`],answer:0,optionNotes:["La asociatividad permite juntar los dos factores diagonales.","Aparece D², no la identidad.","Las dimensiones y el orden no permiten mover D así."]},
+  {prompt:"¿Qué ocurre después de redondear ambas matrices?",options:["La igualdad exacta ya no está garantizada.","Sigue siendo exacta siempre.","Solo cambia si α es cero."],answer:0,optionNotes:["El redondeo introduce nuevas perturbaciones.","La identidad previa no elimina el error de cuantización.","Cualquier escala puede tener error de redondeo."]}
+]} conclusion="La transformación es exacta antes de cuantizar y aproximada después." />
+
+<ProofExercise id="obs" statement="Deriva el desplazamiento que minimiza el error con una coordenada fijada." setup="H es definida positiva y δ_j = d." steps={[
+  {prompt:"¿Qué condición estacionaria se obtiene?",options:[String.raw`$2H\delta=\lambda e_j$`,String.raw`$H\delta=0$`,String.raw`$\delta=de_j$`],answer:0,optionNotes:["Es la derivada de la función con multiplicador.","Ignora la restricción.","Es factible, pero no siempre minimiza."]},
+  {prompt:"¿Cómo se determina el multiplicador?",options:[String.raw`$\lambda/2=d/[H^{-1}]_{jj}$`,String.raw`$\lambda/2=d[H^{-1}]_{jj}$`,String.raw`$\lambda=0$`],answer:0,optionNotes:["La coordenada j de la solución debe ser d.","El elemento diagonal divide, no multiplica.","No cumple la restricción si d no es cero."]}
+]} conclusion="La perturbación óptima es proporcional a la columna j de la inversa." />
+
+<Quiz id="metodo" question="¿Qué combinación corresponde al objetivo principal de cada método?" options={["SmoothQuant redistribuye magnitud para W8A8; AWQ protege pesos sensibles usando activaciones para cuantización solo de pesos.","SmoothQuant elimina el error de cualquier cuantización; AWQ siempre necesita activaciones en INT4.","GPTQ evita toda información de entradas; LLM.int8 usa únicamente una escala por tensor." ]} answer={0} optionNotes={["Esa distinción recoge sus motivaciones principales.","La identidad solo es exacta antes del redondeo.","GPTQ usa entradas de calibración y LLM.int8 separa dimensiones atípicas."]} explanation="El hardware y la distribución de despliegue aún deben medirse." />
+
+<CodeExercise id="compensar" prompt="Implementa `compensate(H, j, d)` para minimizar δᵀHδ sujeto a δ[j] = d, con H definida positiva." starter={`import numpy as np
+def compensate(H, j, d):
+    pass`} tests={`import numpy as np
+def test_constraint():
+    "La coordenada fijada coincide con d"
+    H = np.array([[2., .6], [.6, 1.]])
+    delta = compensate(H, 0, -.4)
+    assert np.isclose(delta[0], -.4)
+    assert np.isclose(delta[1], .24)
+def test_diagonal():
+    "Con hessiana diagonal no cambia otra coordenada"
+    assert np.allclose(compensate(np.diag([1.,2.,3.]), 1, .5), [0., .5, 0.])
+`} solution={`import numpy as np
+def compensate(H, j, d):
+    unit = np.zeros(len(H))
+    unit[j] = 1.
+    column = np.linalg.solve(H, unit)
+    return d * column / column[j]`} hints={["Resuelve H v = e_j sin invertir la matriz explícitamente."]} />
+
+<CodeExercise id="gptq-bloques" prompt="Implementa `gptq_quantize(W, H, bits, group, blocksize, damp)` con escalas simétricas estáticas por fila y grupo y compensación triangular por bloques." starter={`import numpy as np
+def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
+    pass`} tests={`import numpy as np
+def test_bloques_equivalentes():
+    "El tamaño de bloque no altera la solución con escalas estáticas"
+    rng = np.random.default_rng(4)
+    W = rng.normal(size=(4, 12))
+    X = rng.normal(size=(12, 30)); H = X @ X.T
+    a = gptq_quantize(W,H,4,4,1,.01)
+    b = gptq_quantize(W,H,4,4,5,.01)
+    assert np.allclose(a,b,atol=1e-9)
+def test_cero():
+    "Una matriz nula sigue siendo nula"
+    W = np.zeros((2, 6)); H = np.eye(6)
+    assert np.allclose(gptq_quantize(W,H,4,3,2,.01),W)
+`} solution={`import numpy as np
+def gptq_quantize(W, H, bits=4, group=8, blocksize=8, damp=.01):
+    W = W.copy().astype(float); n = W.shape[1]
+    H = H.copy() + np.eye(n)*damp*np.mean(np.diag(H))
+    U = np.linalg.cholesky(np.linalg.solve(H,np.eye(n))).T
+    limit = 2**(bits-1)-1
+    scales = np.empty_like(W)
+    for start in range(0,n,group):
+        end = min(start+group,n)
+        scales[:,start:end] = np.maximum(np.max(np.abs(W[:,start:end]),axis=1,keepdims=True)/limit,1e-12)
+    Q = np.empty_like(W)
+    for start in range(0,n,blocksize):
+        end = min(start+blocksize,n)
+        local = W[:,start:end].copy(); errors = np.zeros_like(local)
+        for k in range(end-start):
+            i = start+k
+            q = np.clip(np.round(local[:,k]/scales[:,i]),-limit,limit)*scales[:,i]
+            Q[:,i] = q
+            errors[:,k] = (local[:,k]-q)/U[i,i]
+            local[:,k:] -= errors[:,k,None]*U[i,i:end][None,:]
+        W[:,end:] -= errors@U[start:end,end:]
+    return Q`} hints={["Factoriza la inversa amortiguada y acumula errores normalizados por bloque.","La escala de cada grupo se calcula antes de modificar los pesos."]} />
+
+<KeyIdea>Las transformaciones equivalentes redistribuyen magnitud antes de cuantizar; la reconstrucción de segundo orden aprovecha la estructura de las entradas para compensar errores.</KeyIdea>

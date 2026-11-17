@@ -1,0 +1,13 @@
+import { useState } from 'react';
+import { Widget, Slider, Readout, num, r2 } from '@/widgets/kit';
+
+/** Compara dos particiones explícitas, sin afirmar un máximo global. */
+export default function ResolutionLimit(){
+ const [count,setCount]=useState(12),[size,setSize]=useState(4),[gamma,setGamma]=useState(1);
+ const internal=size*(size-1)/2,m=count*(internal+1),single=count*internal/m-gamma/count,pairs=count*(internal+.5)/m-gamma*2/count;
+ const pos=Array.from({length:count},(_,i)=>{const angle=-Math.PI/2+2*Math.PI*i/count;return [r2(160+110*Math.cos(angle)),r2(145+110*Math.sin(angle))];});
+ return <Widget layout="bottom" hint="Cada círculo representa un clique, cada línea una arista entre cliques. Se comparan solo dos particiones concretas, no todas las posibles." onReset={()=>{setCount(12);setSize(4);setGamma(1);}} controls={<><Slider label="Número de cliques" value={count} min={4} max={40} step={2} onChange={setCount}/><Slider label="Nodos por clique" value={size} min={3} max={6} step={1} onChange={setSize}/><Slider label="Resolución γ" value={gamma} min={.1} max={3} step={.1} onChange={setGamma}/></>} readouts={<><Readout label="Q: cliques separadas" value={num(single,4)}/><Readout label="Q: pares vecinas" value={num(pairs,4)}/><Readout label="Mejor de las dos" value={pairs>single?'pares':pairs<single?'separadas':'empate'}/></>}>
+ <svg viewBox="0 0 320 300" width="100%" height="300" role="img" aria-label="Anillo de cliques representadas por círculos">{pos.map(([x,y],i)=><line key={i} x1={x} y1={y} x2={pos[(i+1)%count][0]} y2={pos[(i+1)%count][1]} stroke="var(--line-strong)" strokeWidth="2"/>)}{pos.map(([x,y],i)=><g key={i}><circle cx={x} cy={y} r={count>24?5:8} fill={i%2===0?'var(--viz-1)':'var(--viz-5)'}/></g>)}<text x="160" y="145" textAnchor="middle" fill="var(--ink)" fontSize="12">{count} cliques de {size}</text></svg>
+ <p style={{fontSize:'.85rem',color:'var(--ink-2)'}}>Los colores alternos identifican vecinas; la partición por pares agrupa cada clique par con la siguiente. Hay {m} aristas en total.</p>
+ </Widget>;
+}

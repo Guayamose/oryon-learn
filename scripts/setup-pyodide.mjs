@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { PYODIDE_VERSION } from '../src/lib/runtime/pyodide-version.mjs';
+import { ensurePyodideExtras } from './setup-pyodide-extras.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE = join(ROOT, '.cache');
@@ -21,6 +22,7 @@ const URL_TGZ = `https://github.com/pyodide/pyodide/releases/download/${PYODIDE_
 mkdirSync(CACHE, { recursive: true });
 
 if (existsSync(join(TARGET, 'pyodide.mjs'))) {
+  await ensurePyodideExtras(TARGET);
   console.log(`Pyodide ya está instalado en ${TARGET}`);
   process.exit(0);
 }
@@ -54,3 +56,4 @@ try {
 }
 rmSync(extractDir, { recursive: true, force: true });
 console.log(`Pyodide ${PYODIDE_VERSION} instalado en ${TARGET}`);
+await ensurePyodideExtras(TARGET);

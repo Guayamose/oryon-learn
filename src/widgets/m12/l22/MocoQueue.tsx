@@ -76,7 +76,7 @@ export default function MocoQueue() {
       }
       readouts={
         <>
-          <Readout label="Constante de tiempo $1/(1-m)$" value={`${fmtCount(Math.round(res.timeConstant))} pasos`} />
+          <Readout label="Escala aproximada $1/(1-m)$" value={`${fmtCount(Math.round(res.timeConstant))} pasos`} />
           <Readout label="Edad de la clave más antigua $K/B$" value={`${fmtCount(res.oldest)} pasos`} />
           <Readout label="Consistencia de la cola (coseno medio)" value={num(res.meanCos, 3)} emphasis color="var(--viz-2)" />
           <Readout label="Fidelidad de la clave a la tendencia (coseno medio)" value={num(res.lagCos, 3)} emphasis color="var(--viz-1)" />
@@ -101,7 +101,7 @@ export default function MocoQueue() {
             </g>
           ))}
           <rect x={sx1(t1 - win)} y={mg.t} width={Math.max(2, sx1(t1) - sx1(t1 - win))} height={PH - mg.b - mg.t} fill="var(--viz-2)" opacity={0.12} />
-          <SvgText x={sx1(t1) - 4} y={mg.t + 11} anchor="end" size={10} color="var(--viz-2)">ventana de la cola ({fmtCount(res.oldest)} pasos)</SvgText>
+          <SvgText x={sx1(t1) - 4} y={mg.t + 11} anchor="end" size={10} color="var(--ink-2)">ventana de la cola ({fmtCount(res.oldest)} pasos)</SvgText>
           <polyline points={ser.map((p) => `${sx1(p.t)},${sy1(p.q)}`).join(' ')} fill="none" stroke="var(--viz-1)" strokeWidth={1.25} opacity={0.8} />
           <polyline points={ser.map((p) => `${sx1(p.t)},${sy1(p.k)}`).join(' ')} fill="none" stroke="var(--viz-8)" strokeWidth={2.25} />
           <SvgText x={(mg.l + PW - mg.r) / 2} y={PH - 3} anchor="middle" size={10} weight={500}>paso de entrenamiento</SvgText>
@@ -123,7 +123,7 @@ export default function MocoQueue() {
             </g>
           ))}
           <line x1={mg.l} x2={PW - mg.r} y1={sy2(res.lagCos)} y2={sy2(res.lagCos)} stroke="var(--viz-1)" strokeWidth={1.5} strokeDasharray="5 3" />
-          <SvgText x={PW - mg.r - 2} y={sy2(res.lagCos) - 5} anchor="end" size={10} color="var(--viz-1)">fidelidad a la tendencia</SvgText>
+          <SvgText x={PW - mg.r - 2} y={sy2(res.lagCos) - 5} anchor="end" size={10} color="var(--ink-2)">fidelidad a la tendencia</SvgText>
           <polyline points={curve.map((c) => `${sx2(c.age)},${sy2(c.cos)}`).join(' ')} fill="none" stroke="var(--viz-2)" strokeWidth={2.25} strokeLinejoin="round" />
           {curve.map((c) => (
             <circle key={c.age} cx={sx2(c.age)} cy={sy2(c.cos)} r={2.5} fill="var(--viz-2)" />

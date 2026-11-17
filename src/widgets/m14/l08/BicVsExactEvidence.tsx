@@ -64,7 +64,7 @@ export default function BicVsExactEvidence() {
           <Readout label="Límite $\ln\pi(\hat p) + \tfrac12\ln 2\pi + \tfrac12\ln\hat p(1-\hat p)$" value={num(lim, 4)} />
           <Readout label="Por AIC, $-\Delta\mathrm{AIC}/2$" value={num(aic, 3)} color="var(--viz-7)" />
           <Callout tone="info">
-            <RichText text="Con la proporción fija, $\ln\mathrm{BF}$ crece linealmente en $n$ y los dos coinciden en esa pendiente. Lo que BIC tira es la constante $\ln\pi(\hat\theta) + \tfrac12\ln 2\pi - \tfrac12\ln\det \hat{\mathcal{I}}$, que depende del prior. Es un $O(1)$: no se desvanece." />
+            <RichText text="Con proporción fija distinta de 1/2, el término dominante de $\ln\mathrm{BF}$ crece linealmente en $n$. En 1/2 desaparece esa pendiente y aparece la penalización logarítmica. BIC omite una constante que depende del prior: es $O(1)$ y no se desvanece." />
           </Callout>
         </>
       }

@@ -3,7 +3,7 @@ import {Segmented, Slider, Widget, num, pct, useNarrow} from '@/widgets/kit';
 import data from './wsd-published.json';
 import quick from './checkpoint-quick.json';
 
-type Point = [number,number];
+type Point = number[];
 type Run = 'Cosine (baseline)' | 'WSD, decay 10%' | 'WSD, decay 20%';
 const evaluations = data.eval as Record<Run,Record<string,Point[]>>;
 const metrics = [

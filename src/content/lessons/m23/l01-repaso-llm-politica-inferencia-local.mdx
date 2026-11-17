@@ -1,0 +1,400 @@
+---
+lesson: m23-l01
+status: completa
+---
+
+import VramBudget from '@/widgets/m23/l01/VramBudget';
+import ChatXray from '@/widgets/m23/l01/ChatXray';
+import TokenTree from '@/widgets/m23/l01/TokenTree';
+
+## Una llamada es un experimento
+
+Un agente que consulta un modelo no llama a una función matemática fija que devuelve siempre la misma respuesta. La salida depende de una distribución, de la transformación que aplicas a sus logits y de decisiones de ejecución. Para comparar dos estrategias de razonamiento necesitas saber qué se ha generado, con qué configuración y a qué coste. La <Ref to="m20.causal-language-modeling">factorización causal</Ref> proporciona la distribución; el muestreo y el arnés convierten esa distribución en una llamada medible.
+
+<Definition title="Modelo como política">
+
+Para un prompt tokenizado $x$ y una continuación $y=(y_1,\ldots,y_T)$, el <Concept id="m23.llm-as-stochastic-policy">modelo de lenguaje como política estocástica</Concept> asigna
+
+$$
+p_\theta(y\mid x)=\prod_{t=1}^T p_\theta(y_t\mid x,y_{<t}),\qquad
+\log p_\theta(y\mid x)=\sum_{t=1}^T \log p_\theta(y_t\mid x,y_{<t}).
+$$
+
+Si se incluye el token de parada en $y$, la expresión describe la probabilidad de terminar con esa secuencia. Para comparar secuencias de distinta longitud se usa a veces la media de los logaritmos, $T^{-1}\log p_\theta(y\mid x)$: no es la probabilidad de la secuencia, sino una puntuación normalizada.
+
+</Definition>
+
+Para logits $z_i$ del siguiente token, $\log p_i=z_i-\operatorname{logsumexp}(\vb z)$. Restar el máximo antes de exponentiar evita desbordamientos sin cambiar el resultado. El índice importa: los logits de la última posición del prompt predicen el primer token generado. Los logits de un token generado predicen el siguiente, no al propio token.
+
+Con $m=\max_i z_i$, se obtiene $\operatorname{logsumexp}(\vb z)=m+\log\sum_i e^{z_i-m}$. El máximo de los exponentes desplazados es cero, de modo que ninguno excede uno. Esta identidad también explica por qué sumar la misma constante a todos los logits deja intacta la distribución. En la celda, la segunda fila predice el segundo token y la suma de sus dos log-probabilidades corresponde a la continuación conjunta.
+
+```python run title="Log-probabilidad estable de una continuación"
+import numpy as np
+
+logits = np.array([[2.0, 1.0, 0.0], [0.0, 2.0, 1.0]])
+tokens = np.array([0, 2])
+maximos = logits.max(axis=1, keepdims=True)
+log_norm = maximos[:, 0] + np.log(np.exp(logits - maximos).sum(axis=1))
+por_token = logits[np.arange(len(tokens)), tokens] - log_norm
+print("por token:", np.round(por_token, 6))
+print("total:", round(float(por_token.sum()), 6))
+print("media:", round(float(por_token.mean()), 6))
+```
+
+## La política que se muestrea
+
+Con <Ref to="m21.temperature-sampling">temperatura</Ref> $\tau>0$, la masa del siguiente token es proporcional a $\exp(z_i/\tau)$. Bajarla favorece las diferencias entre logits y subirla aplana la distribución. El <Ref to="m21.top-k-sampling">top-k</Ref> descarta todos salvo los $k$ logits mayores; el <Ref to="m21.nucleus-sampling">top-p</Ref> conserva el menor prefijo ordenado cuya masa acumulada alcanza $p$, y renormaliza. El orden concreto de los transformadores de logits forma parte de la definición de la política de generación.
+
+Por ejemplo, si dos logits difieren en $\Delta$, su cociente de probabilidades después de aplicar temperatura es $e^{\Delta/\tau}$. Al reducir $\tau$ ese cociente crece para $\Delta>0$. Temperatura exactamente cero no se evalúa dividiendo entre cero: normalmente designa una regla voraz. Ante un empate exacto la regla de desempate también importa. El top-p no conserva siempre el mismo número de tokens y debe incluir el token que hace alcanzar el umbral; después de descartar el resto, las probabilidades retenidas se dividen por su masa total.
+
+La probabilidad bajo la política truncada no coincide necesariamente con la probabilidad bajo el modelo sin truncar. Si comparas secuencias por log-verosimilitud, registra cuál de las dos estás usando. Una semilla reproduce una secuencia pseudoaleatoria bajo condiciones de ejecución compatibles; no fija el resultado de operaciones de punto flotante que dependen del dispositivo, el tamaño de lote o la implementación. En decodificación voraz no hay muestreo, pero logits casi empatados pueden cambiar de orden al cambiar esas condiciones.
+
+En Transformers, la [configuración de generación](https://huggingface.co/docs/transformers/main/en/main_classes/text_generation) puede traer valores del checkpoint. Inspecciona también filtros y penalizaciones que no hayas pasado explícitamente. Fijar la semilla, las versiones, el dispositivo y el lote reduce fuentes de variación; la [guía de reproducibilidad de PyTorch](https://docs.pytorch.org/docs/stable/notes/randomness.html) explica por qué no garantiza identidad entre versiones o plataformas. Las operaciones deterministas pueden imponer costes o no estar disponibles para todos los casos.
+
+<Figure title="Dos decisiones, una trayectoria" interactive caption="Ajusta temperatura y top-p, cambia la rama y muestrea. Los logits son de Qwen2.5-0.5B-Instruct en bf16 para el prompt mostrado. Cada nodo se restringe primero a sus cinco logits mayores, después aplica temperatura y top-p: sus probabilidades no son las del vocabulario completo.">
+  <TokenTree client:visible />
+</Figure>
+
+El modelo de la figura es el checkpoint `Qwen/Qwen2.5-0.5B-Instruct`, revisión `7ae557604adf67be50417f59c2c2f167def9a775`. Los logits se extrajeron con Transformers en bf16 en la GPU local: los cinco mayores tras el prompt y después de añadir cada uno de esos cinco tokens. Las palabras «fin» y «salto» representan respectivamente el token especial de fin y saltos de línea. El siguiente código permite repetir la extracción; valores y orden pueden variar ligeramente con el dispositivo o la versión. El objetivo no es medir exactitud con una pregunta, sino observar cómo se compone la política.
+
+```python run runtime=local title="Extraer los logits de la figura"
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+modelo_id = "Qwen/Qwen2.5-0.5B-Instruct"
+revision = "7ae557604adf67be50417f59c2c2f167def9a775"
+tokenizador = AutoTokenizer.from_pretrained(modelo_id, revision=revision)
+modelo = AutoModelForCausalLM.from_pretrained(modelo_id, revision=revision, dtype=torch.bfloat16).to("cuda").eval()
+mensajes = [{"role": "user", "content": "What is 2 + 2? Answer with one number."}]
+entrada = tokenizador.apply_chat_template(mensajes, add_generation_prompt=True, return_tensors="pt")["input_ids"].to("cuda")
+
+def cinco(ids):
+    with torch.inference_mode():
+        logits = modelo(ids).logits[0, -1].float()
+    valores, indices = logits.topk(5)
+    return [(int(i), tokenizador.decode([int(i)]), float(v)) for v, i in zip(valores, indices)]
+
+primero = cinco(entrada)
+print("primer nodo:", primero)
+for indice, texto, _ in primero:
+    siguiente = torch.cat([entrada, torch.tensor([[indice]], device=entrada.device)], dim=1)
+    print("tras", repr(texto), cinco(siguiente))
+del modelo
+torch.cuda.empty_cache()
+```
+
+## Mensajes y tokens
+
+La <Ref to="m20.chat-template">plantilla de chat</Ref> convierte una lista de mensajes y roles en la secuencia que recibe el modelo. La plantilla puede insertar delimitadores, marcadores de fin y un prefijo de asistente para comenzar a generar. Es parte del contrato del checkpoint, no un formato universal. Aplica la plantilla incluida con el tokenizador y revisa sus IDs y su texto serializado; no dupliques tokens especiales al tokenizar una cadena ya formateada. La [documentación de Transformers](https://huggingface.co/docs/transformers/main/en/chat_templating) explica ambas rutas y sus condiciones.
+
+<Figure title="Mensajes, delimitadores y prefijo" interactive caption="Compara mensajes y serialización. La secuencia Qwen procede de aplicar su tokenizador al ejemplo mostrado; Zephyr usa los delimitadores de la documentación enlazada. La visualización muestra texto, no pretende que ambas familias compartan IDs de token.">
+  <ChatXray client:visible />
+</Figure>
+
+Una respuesta de herramienta es dato procedente de una fuente externa. El rol y los delimitadores ayudan al modelo a identificar el formato, pero por sí solos no constituyen una frontera de seguridad. La autorización de herramientas debe vivir fuera del modelo.
+
+## Memoria antes de cargar
+
+La <Concept id="m23.local-inference-stack">pila de inferencia local</Concept> puede usar Transformers con pesos en bf16 o un motor como [llama.cpp](https://github.com/ggml-org/llama.cpp) con un archivo GGUF cuantizado. El formato GGUF es un contenedor; una etiqueta de cuantización no implica que cada parámetro consuma exactamente cuatro u ocho bits. Cabeceras, escalas, tensores no cuantizados y estructuras adicionales también ocupan memoria.
+
+En un catálogo GGUF encontrarás, por ejemplo, `Q8_0` y `Q4_K_M`. Son elecciones de representación y mezcla de tipos de tensor, no promesas de que el archivo completo pese exactamente ocho o cuatro bits por parámetro. El archivo `Q4_K_M` de la práctica tiene 491400032 bytes en disco; al cargarlo también necesitas memoria para el contexto y los buffers. El selector de 8.5 y 4.5 bits de la figura es un modelo de cálculo ajustable, no un tamaño medido para esos formatos. Comprueba el fichero concreto y mide la memoria del proceso.
+
+Si hay $P$ parámetros y $b$ bits efectivos por parámetro, los pesos ideales ocupan $Pb/8$ bytes. Para una <Ref to="m18.kv-cache">caché KV</Ref> con $L$ capas, $H_{KV}$ cabezas de clave y valor, dimensión $d_h$, $S$ tokens, $B$ secuencias y $q$ bytes por elemento, el presupuesto sin metadatos es
+
+$$
+M_{KV}=2L H_{KV}d_h S Bq.
+$$
+
+El factor dos cuenta claves y valores. La fórmula supone que todas las capas almacenan todas las posiciones, sin paginación ni ventana deslizante, y que cada secuencia tiene caché independiente. Comparte prefijos o cuantiza la caché y el coste real cambia. Activaciones temporales, contexto CUDA, fragmentación y otras aplicaciones requieren margen. GB en esta lección significa $10^9$ bytes; GiB significa $2^{30}$ bytes.
+
+Para elegir un punto de partida, consulta la ficha del checkpoint concreto. [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) declara 1.54 mil millones de parámetros, 28 capas y dos cabezas KV. Suponiendo dimensión 128 y fp16 para KV, una secuencia de 8192 tokens necesita 3.08 GB ideales de pesos bf16 y unos 0.235 GB de KV; con 1 GB de margen supuesto, el total ideal es 4.315 GB. Esto es un presupuesto, no una reserva medida ni una garantía de cabida. La ficha de [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) declara 28 capas y ocho cabezas KV: contar solo parámetros ocultaría esa diferencia. [Llama 3.2 1B](https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct) declara 1.23 mil millones de parámetros y un contexto nominal amplio; ese límite del modelo tampoco garantiza que la caché de ese contexto quepa en una GPU de 8 GB. Verifica acceso y licencia, formato exacto, dimensión de cabeza y configuración de ejecución antes de cargar cualquier checkpoint.
+
+<Figure title="Un presupuesto antes de reservar" interactive caption="Mueve el contexto y las secuencias. Los pesos son una estimación por bits efectivos, la caché sigue la fórmula del texto y el margen de 1 GB es una hipótesis. La tasa ideal es ancho de banda supuesto dividido por pesos para una secuencia, sin otros costes ni reutilización; no es velocidad medida ni garantía de cabida.">
+  <VramBudget client:visible />
+</Figure>
+
+La cuantización puede permitir cargar más pesos, pero no determina por sí sola la velocidad. El prefill procesa el prompt y la decodificación produce tokens sucesivos; mide sus tiempos por separado cuando el backend lo permita. Una cifra de tokens por segundo depende de hardware, longitud, lote, configuración y sincronización. Una estimación de FLOPs de multiplicaciones densas puede ayudar a comparar presupuestos, pero no sustituye una medición de latencia ni incluye automáticamente atención, muestreo o movimiento de memoria.
+
+La diferencia entre ambas fases afecta al diseño de una comparación. Prefill puede aprovechar operaciones sobre varios tokens del prompt; durante la decodificación autoregresiva cada token depende de los anteriores y la caché evita recalcular sus claves y valores. En un lote mayor puedes compartir algunas operaciones, pero aumentan la memoria y la posible espera. Una velocidad medida al generar una respuesta de dos tokens incluye costes fijos que pueden dominar; informa el número de tokens, el número de llamadas y si el modelo ya estaba cargado.
+
+Con 7 mil millones de parámetros y 4.5 bits efectivos, la estimación de pesos es $7\cdot 4.5/8=3.9375$ GB. Si el modelo hipotético tiene 32 capas, ocho cabezas KV de dimensión 128, contexto 8192 y una secuencia fp16, la fórmula añade aproximadamente 1.074 GB. Con el margen hipotético de 1 GB el total ronda 6.011 GB. Duplicar las secuencias duplica la caché de esta fórmula, no los pesos; la memoria real depende de la implementación. Por eso un presupuesto que parece holgado con una muestra puede dejar de serlo al muestrear varias en paralelo.
+
+## Contrato experimental
+
+Un <Concept id="m23.llm-call-harness">arnés de llamadas</Concept> recibe mensajes, modelo, plantilla, parámetros y semilla, y devuelve texto, IDs, log-probabilidades disponibles y contadores. La clave de caché debe identificar el contenido exacto y la versión del modelo y del tokenizador, además de la plantilla, los mensajes, los parámetros y la semilla. Serializar JSON con claves ordenadas antes de calcular un hash hace que el orden de los argumentos no cambie la clave; no convierte en equivalentes parámetros que se hayan omitido y valores predeterminados cambiantes.
+
+La <Concept id="m23.token-cost-accounting">contabilidad de tokens y coste</Concept> distingue tokens de entrada y salida, tiempo de carga, prefill y generación, aciertos de caché y uso máximo de memoria. Un registro JSONL por llamada permite vincular configuración y resultado. No mezcles una respuesta recuperada de caché con una inferencia nueva al calcular velocidad: registra ambos casos.
+
+El siguiente arnés usa un lote de una sola secuencia y guarda en `llm_cache` las respuestas de esta práctica. Cada llamada anota también una línea JSON en `calls.jsonl`; ambos archivos pueden contener mensajes privados, así que guárdalos en un lugar adecuado. La latencia medida incluye la llamada de generación completa, no separa prefill y decodificación. Los logaritmos se calculan sobre los logits **sin procesar** devueltos por `generate`, no sobre la distribución posterior a temperatura y top-p. La interfaz deja el tiempo de carga fuera de la llamada. Su clave incluye versión de librerías y tipo de dispositivo, pero no pretende garantizar reproducibilidad entre máquinas o kernels distintos. Es un arnés secuencial de investigación: para llamadas concurrentes necesitarías generadores independientes y escritura atómica con coordinación de la caché y del registro.
+
+```python run runtime=local title="Arnés reproducible con Transformers"
+import hashlib, json, time
+from pathlib import Path
+import torch
+import transformers
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+class LLM:
+    def __init__(self, model_id, revision, cache_dir="llm_cache"):
+        self.model_id, self.revision = model_id, revision
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, dtype=torch.bfloat16).to("cuda").eval()
+        self.parameters = sum(p.numel() for p in self.model.parameters())
+        self.cache = Path(cache_dir)
+        self.cache.mkdir(parents=True, exist_ok=True)
+
+    def chat(self, messages, seed=0, temperature=0.7, top_p=0.9, max_new_tokens=32, use_cache=True):
+        if temperature < 0 or not 0 < top_p <= 1 or max_new_tokens < 1:
+            raise ValueError("Parámetros de muestreo inválidos")
+        config = {"harness_version": 3, "model": self.model_id, "revision": self.revision,
+                  "template": self.tokenizer.chat_template, "messages": messages,
+                  "seed": seed, "temperature": temperature, "top_p": top_p,
+                  "max_new_tokens": max_new_tokens, "top_k": 0, "repetition_penalty": 1.1, "batch_size": 1,
+                  "torch": torch.__version__, "transformers": transformers.__version__,
+                  "device": torch.cuda.get_device_name()}
+        canonical = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        path = self.cache / (key + ".json")
+        cached = use_cache and path.exists()
+        if cached:
+            result = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            encoded = self.tokenizer.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt").to("cuda")
+            torch.manual_seed(seed)
+            kwargs = {"max_new_tokens": max_new_tokens, "do_sample": temperature > 0,
+                      "return_dict_in_generate": True, "output_logits": True, "repetition_penalty": 1.1,
+                      "pad_token_id": self.tokenizer.eos_token_id}
+            if temperature > 0:
+                kwargs.update(temperature=temperature, top_p=top_p, top_k=0)
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            with torch.inference_mode():
+                out = self.model.generate(**encoded, **kwargs)
+            torch.cuda.synchronize()
+            elapsed = time.perf_counter() - start
+            n_in = encoded["input_ids"].shape[1]
+            generated = out.sequences[0, n_in:]
+            logprobs = [float(torch.log_softmax(z[0].float(), dim=-1)[token]) for z, token in zip(out.logits, generated)]
+            result = {"text": self.tokenizer.decode(generated, skip_special_tokens=True),
+                      "token_ids": generated.tolist(), "raw_logprobs": logprobs,
+                      "input_tokens": n_in, "output_tokens": len(generated), "seconds": elapsed,
+                      "approx_dense_flops": 2 * self.parameters * (n_in + len(generated) - 1)}
+            path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        event = {"key": key, "cached": cached, "config": config, "result": result}
+        with (self.cache / "calls.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(event, ensure_ascii=False) + chr(10))
+        return result
+
+llm = LLM(modelo_id, revision)
+pregunta = [{"role": "user", "content": "What is 2 + 2? Answer with one number."}]
+a = llm.chat(pregunta, seed=3, use_cache=False)
+b = llm.chat(pregunta, seed=3, use_cache=False)
+print("Igualdad de IDs en dos ejecuciones:", a["token_ids"] == b["token_ids"])
+print("Tokens de entrada y salida:", a["input_tokens"], a["output_tokens"])
+print("Texto:", repr(a["text"]))
+print("Log-probabilidades del modelo:", a["raw_logprobs"])
+print("FLOPs densos aproximados:", a["approx_dense_flops"])
+```
+
+La igualdad que imprime esta ejecución solo se refiere a esas dos llamadas, con lote y entorno iguales. Para estudiar deriva por tamaño de lote, prepara copias idénticas del prompt, fija la semilla y compara sus IDs con una llamada individual; la correspondencia de sorteos puede cambiar cuando se generan varias secuencias, incluso sin diferencias numéricas. Para aislar el efecto de los logits, compara primero con decodificación voraz y después estudia muestreo con generadores y semillas documentados.
+
+```python run runtime=local title="Tamaño de lote y decodificación voraz"
+encoded = llm.tokenizer.apply_chat_template(pregunta, add_generation_prompt=True, return_tensors="pt").to("cuda")
+batch = {k: v.repeat(2, 1) for k, v in encoded.items()}
+with torch.inference_mode():
+    uno = llm.model.generate(**encoded, max_new_tokens=16, do_sample=False, pad_token_id=llm.tokenizer.eos_token_id)
+    dos = llm.model.generate(**batch, max_new_tokens=16, do_sample=False, pad_token_id=llm.tokenizer.eos_token_id)
+longitud_prompt = encoded["input_ids"].shape[1]
+print("IDs individuales:", uno[0, longitud_prompt:].tolist())
+print("IDs en lote:", [fila[longitud_prompt:].tolist() for fila in dos])
+print("Iguales en esta prueba:", all(torch.equal(uno[0], fila) for fila in dos))
+
+# Vuelve a puntuar los tokens de la primera llamada con teacher forcing.
+continuacion = torch.tensor([a["token_ids"]], device="cuda")
+completa = torch.cat([encoded["input_ids"], continuacion], dim=1)
+with torch.inference_mode():
+    logits_completos = llm.model(completa).logits[0].float()
+filas = logits_completos[longitud_prompt - 1:completa.shape[1] - 1]
+recalculadas = torch.log_softmax(filas, dim=-1).gather(1, continuacion.T).squeeze(1)
+print("Puntuaciones teacher forcing:", recalculadas.tolist())
+print("Coinciden con generate a tolerancia bf16:", torch.allclose(recalculadas.cpu(), torch.tensor(a["raw_logprobs"]), atol=0.02, rtol=0))
+```
+
+Una coincidencia aquí no demuestra determinismo universal: esta entrada, versión, GPU y tamaño de lote son solo un caso. Para muestreo, ejecutar cada secuencia con un generador independiente y semilla explícita ayuda a separar el consumo de números aleatorios de los efectos numéricos del lote, siempre que el backend admita ese contrato.
+
+## El mismo contrato sobre GGUF
+
+El adaptador siguiente usa el GGUF oficial de Qwen y la plantilla incluida en sus metadatos. Instala `llama-cpp-python`, `huggingface-hub` y `psutil` en tu entorno local. Esta ejecución usa cuatro hilos de CPU y ninguna capa en GPU: no compares su latencia con la ejecución bf16 en GPU como si solo cambiara el motor. La implementación devuelve texto, conteos y tiempo con la misma interfaz `chat`; el detalle de puntuaciones puede diferir entre backends y no debe mezclarse sin verificar su definición.
+
+```python run runtime=local title="Adaptador GGUF"
+import hashlib, json, time
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+import llama_cpp
+import psutil
+from llama_cpp import Llama
+
+class LLMGGUF:
+    def __init__(self, filename, revision, cache_dir="llm_cache_gguf"):
+        self.path = hf_hub_download("Qwen/Qwen2.5-0.5B-Instruct-GGUF", filename, revision=revision)
+        self.revision = revision
+        with open(self.path, "rb") as file:
+            self.sha = hashlib.file_digest(file, "sha256").hexdigest()
+        self.file_bytes = Path(self.path).stat().st_size
+        rss_before = psutil.Process().memory_info().rss
+        self.model = Llama(model_path=self.path, n_ctx=2048, n_gpu_layers=0,
+                           n_threads=4, n_threads_batch=4, logits_all=True, verbose=False)
+        self.rss_delta_load = psutil.Process().memory_info().rss - rss_before
+        self.template = self.model.metadata.get("tokenizer.chat_template", "")
+        self.cache = Path(cache_dir)
+        self.cache.mkdir(parents=True, exist_ok=True)
+
+    def chat(self, messages, seed=0, temperature=0.7, top_p=0.9, max_new_tokens=32, use_cache=True):
+        if temperature < 0 or not 0 < top_p <= 1 or max_new_tokens < 1:
+            raise ValueError("Parámetros de muestreo inválidos")
+        config = {"harness_version": 3, "sha256": self.sha, "revision": self.revision, "template": self.template,
+                  "messages": messages, "seed": seed, "temperature": temperature,
+                  "top_p": top_p, "max_new_tokens": max_new_tokens,
+                  "llama_cpp": llama_cpp.__version__, "n_ctx": 2048, "n_threads": 4,
+                  "n_gpu_layers": 0, "top_k": 0, "min_p": 0, "repeat_penalty": 1.1}
+        canonical = json.dumps(config, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        path = self.cache / (key + ".json")
+        cached = use_cache and path.exists()
+        if cached:
+            result = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            start = time.perf_counter()
+            output = self.model.create_chat_completion(messages=messages, seed=seed,
+                temperature=temperature, top_p=top_p, top_k=0, min_p=0, repeat_penalty=1.1,
+                max_tokens=max_new_tokens, logprobs=True, top_logprobs=1)
+            elapsed = time.perf_counter() - start
+            choice = output["choices"][0]
+            scores = choice.get("logprobs") or {}
+            result = {"text": choice["message"]["content"], "token_ids": None,
+                      "raw_logprobs": [float(x["logprob"]) for x in scores.get("content", [])],
+                      "input_tokens": output["usage"]["prompt_tokens"],
+                      "output_tokens": output["usage"]["completion_tokens"], "seconds": elapsed}
+            path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        with (self.cache / "calls.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps({"key": key, "cached": cached, "config": config, "result": result}, ensure_ascii=False) + chr(10))
+        return result
+
+gguf = LLMGGUF("qwen2.5-0.5b-instruct-q4_k_m.gguf", "9217f5db79a29953eb74d5343926648285ec7e67")
+respuesta_gguf = gguf.chat(pregunta, temperature=0, max_new_tokens=16, use_cache=False)
+print("Texto GGUF:", repr(respuesta_gguf["text"]))
+print("Tokens de entrada y salida:", respuesta_gguf["input_tokens"], respuesta_gguf["output_tokens"])
+print("Log-probabilidades disponibles:", respuesta_gguf["raw_logprobs"])
+print("Archivo GGUF (bytes) y variación RSS al cargar:", gguf.file_bytes, gguf.rss_delta_load)
+```
+
+La interfaz de chat usada aquí no devuelve los IDs de salida: el adaptador marca `token_ids` como `None` en vez de reconstruirlos a partir del texto. La cuenta de salida de llama.cpp puede excluir el token especial de parada que Transformers incluye en su secuencia generada. Para comparar exactamente IDs y regla de parada hace falta instrumentar una interfaz de generación que los exponga; no des por equivalentes las cifras de ambos contadores. Una cuantización cambia los pesos y, con ellos, potencialmente los logits y la respuesta; una concordancia alta o baja sobre un conjunto concreto no demuestra equivalencia general.
+
+La variación de RSS al cargar el GGUF es una observación del proceso, no el máximo durante generación: las páginas del archivo pueden mapearse y cargarse bajo demanda. El archivo GGUF tampoco es VRAM. Compara esa lectura con el máximo de memoria asignada por PyTorch que imprime el experimento, teniendo presente que son recursos y criterios diferentes. Para comparar dos backends de manera justa necesitarías repetir ambos en procesos aislados, en el mismo dispositivo y con métodos equivalentes de medida.
+
+El siguiente experimento compara 100 sumas de un dígito, con el mismo texto, límite de salida, penalización de repetición y decodificación voraz. Es una prueba de integración fácil, no un benchmark de razonamiento. Cuenta coincidencia exacta tras quitar espacios y exactitud contra la suma conocida. La latencia agregada incluye prefill y generación; dividir los tokens de salida por ella da un rendimiento de extremo a extremo, no una tasa separada de decodificación. El resultado depende de la carga de la máquina y de que un backend usa GPU y el otro CPU. El bucle completo se deja como ejecución local explícita por su duración.
+
+En una ejecución de este bucle con una RTX 3060 en bf16 y el GGUF Q4 en CPU, los textos coincidieron en 58 de las 100 preguntas. La comparación exacta con el número esperado contó 63 aciertos para Transformers y 44 para GGUF. Esa métrica considera incorrecta una respuesta como `8 + 3 = 11`, aunque el cálculo sea correcto: mide el formato exigido además de la aritmética. Los tiempos varían con la carga compartida y no permiten atribuir una diferencia al motor, la cuantización o el dispositivo por separado.
+
+```python run runtime=local norun-test title="Comparar 100 preguntas"
+import statistics
+filas = []
+for i in range(100):
+    a, b = divmod(i, 10)
+    mensajes = [{"role": "user", "content": f"What is {a} + {b}? Answer with one number."}]
+    t = llm.chat(mensajes, temperature=0, max_new_tokens=8, use_cache=False)
+    g = gguf.chat(mensajes, temperature=0, max_new_tokens=8, use_cache=False)
+    filas.append((a + b, t, g))
+
+print("Coincidencias de texto:", sum(t["text"].strip() == g["text"].strip() for _, t, g in filas), "/", len(filas))
+print("Aciertos exactos Transformers:", sum(t["text"].strip() == str(y) for y, t, _ in filas))
+print("Aciertos exactos GGUF:", sum(g["text"].strip() == str(y) for y, _, g in filas))
+for nombre, pos in [("Transformers", 1), ("GGUF", 2)]:
+    resultados = [fila[pos] for fila in filas]
+    tokens = sum(r["output_tokens"] for r in resultados)
+    segundos = sum(r["seconds"] for r in resultados)
+    print(nombre, "tokens de salida medios:", statistics.mean(r["output_tokens"] for r in resultados),
+          "tokens/s de extremo a extremo:", tokens / segundos)
+print("GPU PyTorch, máximo asignado (bytes):", torch.cuda.max_memory_allocated())
+gguf.model.close()
+```
+
+La salida `max_memory_allocated` cuenta memoria gestionada por PyTorch en este proceso, no toda la VRAM ocupada por el sistema. Para comparar memoria total entre motores, toma medidas separadas en procesos aislados e incluye contexto, reservas y RAM del host. El bucle cierra explícitamente el modelo GGUF al terminar; vuelve a ejecutar la celda del adaptador si quieres usarlo de nuevo. Como aproximación grosera de operaciones de matrices densas, $2P(S+T-1)$ FLOPs para $P$ parámetros, $S$ tokens de prompt y $T$ generados ayuda a contar cómputo: el último token generado no necesita procesarse para generar otro. Esta cuenta omite costes de atención, embeddings, caché, cuantización y operaciones de control. No la presentes como FLOPs medidos.
+
+Para estudiar una técnica, fija primero el motor que usarás en todas las condiciones. Transformers bf16 es útil cuando necesitas logits del modelo y una pila PyTorch para instrumentar el experimento; GGUF permite ensayar formatos cuantizados con llama.cpp, incluida una ejecución en CPU. Si cambias formato, plantilla o dispositivo a la vez que cambias la técnica, una diferencia de respuesta no identifica su causa. Comprueba concordancia, presupuesto y exactitud en tu propia muestra y vuelve a medir antes de elegir para una tarea de producción.
+
+<Warning>
+
+Una caché que ignora la semilla convierte muestras que deberían ser independientes en copias. Una comparación que omite los tokens generados favorece inadvertidamente al método que gasta más cómputo. Fija versión, plantilla, prompt y presupuesto, registra el tamaño de lote y conserva los datos de cada repetición.
+
+</Warning>
+
+## Ejercicios
+
+<NumericExercise id="pesos-bf16" question="¿Cuántos GB decimales ocupan idealmente 1.5 mil millones de parámetros en bf16?" answer={3} solution="Cada parámetro ocupa dos bytes: 1.5 por 10 elevado a 9 por 2 son 3 por 10 elevado a 9 bytes, es decir, 3 GB." />
+
+<NumericExercise id="pesos-cuantizados" question="Para los mismos parámetros, calcula los GB decimales con 4.5 bits efectivos por peso." answer={0.84375} solution="1.5 por 4.5 dividido entre 8 da 0.84375 GB." />
+
+<NumericExercise id="kv" question="En MB decimales, calcula la caché fp16 de una secuencia de 8192 tokens con 28 capas, 4 cabezas KV y dimensión 128." answer={469.762048} rtol={0.00001} solution="Dos tensores, 28 capas, 4 cabezas, 128 componentes, 8192 posiciones y 2 bytes por componente dan 469762048 bytes, o 469.762048 MB." />
+
+<Quiz id="determinismo" question="¿Por qué dos generaciones voraces pueden diferir en GPU?" options={["Cambios de lote o de implementación pueden alterar el orden de logits casi empatados.", "El algoritmo voraz siempre introduce un sorteo aleatorio.", "La semilla cambia los pesos del modelo."]} answer={0} explanation="Las operaciones en punto flotante pueden variar entre rutas de ejecución; un pequeño cambio cerca de un empate puede alterar el siguiente token y toda la continuación." optionNotes={["Correcto: fijar entorno y lote reduce fuentes de variación, sin prometer identidad universal.", "Voraz elige un máximo, sin muestreo.", "La semilla controla generadores pseudoaleatorios, no modifica por sí misma los pesos."]} />
+
+<CodeExercise id="sequence-logprob" prompt="Implementa sequence_logprob(logits, tokens, prompt_len). logits tiene una fila por token de la secuencia completa y cada fila predice el token siguiente; tokens contiene prompt y generación. Devuelve suma y media de log-probabilidades de los tokens generados. Exige prompt no vacío y al menos un token generado." starter={`def sequence_logprob(logits, tokens, prompt_len):
+    pass`} tests={`import numpy as np
+
+def test_ajuste_causal():
+    "La última fila del prompt predice el primer token generado"
+    z = np.array([[10., 0.], [0., 0.], [0., 10.]])
+    total, media = sequence_logprob(z, [0, 0, 1], 1)
+    esperado = -np.log1p(np.exp(-10.)) - np.log(2.)
+    assert np.isclose(total, esperado)
+    assert np.isclose(media, esperado / 2)
+
+def test_grandes():
+    "El cálculo es estable para logits grandes"
+    total, media = sequence_logprob(np.array([[1000., 1001.], [0., 0.]]), [0, 1], 1)
+    assert np.isfinite(total) and np.isclose(total, -np.log1p(np.exp(-1.)))
+    assert np.isclose(media, total)
+
+def test_invalidos():
+    "Rechaza una continuación vacía"
+    try:
+        sequence_logprob(np.zeros((2, 2)), [0, 1], 2)
+    except ValueError:
+        return
+    assert False, "Debe rechazar una continuación vacía"
+`} solution={`def sequence_logprob(logits, tokens, prompt_len):
+    import numpy as np
+    z = np.asarray(logits, dtype=float)
+    tokens = np.asarray(tokens, dtype=int)
+    if not 1 <= prompt_len < len(tokens) or z.ndim != 2 or len(z) < len(tokens) - 1:
+        raise ValueError("Se requieren prompt y continuación no vacíos y logits suficientes")
+    filas = z[prompt_len - 1:len(tokens) - 1]
+    maximos = filas.max(axis=1)
+    log_norm = maximos + np.log(np.exp(filas - maximos[:, None]).sum(axis=1))
+    valores = filas[np.arange(len(filas)), tokens[prompt_len:]] - log_norm
+    return float(valores.sum()), float(valores.mean())`} hints={["La fila de índice prompt_len - 1 predice el primer token generado.", "Resta el máximo de cada fila antes de exponentiar."]} />
+
+<CodeExercise id="clave-cache" prompt="Implementa cache_key(model, template, messages, params, seed): devuelve un hash SHA-256 del JSON canónico, independiente del orden de las claves de los diccionarios. Las entradas son valores JSON finitos." starter={`def cache_key(model, template, messages, params, seed):
+    pass`} tests={`def test_orden():
+    "El orden de claves no altera la clave"
+    a = cache_key("m", "t", [{"role": "user", "content": "hola"}], {"top_p": 0.9, "temperature": 0.7}, 1)
+    b = cache_key("m", "t", [{"content": "hola", "role": "user"}], {"temperature": 0.7, "top_p": 0.9}, 1)
+    assert a == b and len(a) == 64
+
+def test_dependencias():
+    "Semilla, plantilla y modelo forman parte de la clave"
+    base = cache_key("m", "t", [], {}, 1)
+    assert base != cache_key("m", "t", [], {}, 2)
+    assert base != cache_key("m", "otra", [], {}, 1)
+    assert base != cache_key("otro", "t", [], {}, 1)
+    assert base != cache_key("m", "t", [], {"top_p": 0.5}, 1)
+`} solution={`def cache_key(model, template, messages, params, seed):
+    import hashlib, json
+    contenido = {"model": model, "template": template, "messages": messages,
+                 "params": params, "seed": seed}
+    datos = json.dumps(contenido, sort_keys=True, ensure_ascii=False,
+                       separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return hashlib.sha256(datos).hexdigest()`} hints={["Ordena las claves recursivamente al serializar JSON.", "La codificación de texto debe ser explícita antes de calcular el hash."]} />
+
+<KeyIdea>Una llamada reproducible identifica tanto la distribución y su política de muestreo como la plantilla, el entorno y el presupuesto que produjeron la respuesta.</KeyIdea>

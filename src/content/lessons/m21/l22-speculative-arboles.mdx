@@ -1,0 +1,472 @@
+---
+lesson: m21-l22
+status: completa
+---
+
+import TreeMask from '@/widgets/m21/l22/TreeMask';
+import TreeBudget from '@/widgets/m21/l22/TreeBudget';
+import Jacobi from '@/widgets/m21/l22/Jacobi';
+
+## Una verificación, muchos caminos
+
+En la <Ref to="m21-l21">cadena especulativa</Ref>, al rechazar un token se descarta el resto de la cadena. Un árbol reserva varias continuaciones para un mismo prefijo: si una rama no coincide, otra puede contener el token elegido por el objetivo. La oportunidad tiene un precio: más nodos implican más trabajo y memoria en la verificación. [SpecInfer](https://arxiv.org/abs/2305.09781) organiza propuestas de modelos pequeños en un árbol y verifica sus caminos en paralelo.
+
+<Figure title="Quién puede atender a quién" interactive caption="Cambia la ramificación y la profundidad y elige el extremo de un camino aceptado hipotético; cada fila revela sus ancestros. Los hermanos tienen la misma posición pero no se ven entre sí.">
+  <TreeMask client:visible />
+</Figure>
+
+## La máscara conserva cada camino
+
+La <Concept id="m21.token-tree-verification">verificación en árbol</Concept> aplana los nodos en un lote de posiciones y sustituye la máscara causal lineal por otra que permite a cada nodo ver únicamente el prefijo común, sus ancestros y a sí mismo. La posición de un nodo es la longitud del prefijo común más su profundidad, no su índice en el arreglo aplanado. Los hermanos tienen igual posición, pero son contextos diferentes.
+
+Para un árbol con padre $\pi(i)$, la entrada de máscara $M_{ij}$ es cero si $j$ es ancestro de $i$ o $j=i$, y $-\infty$ en otro caso. Se añade a los logits de atención antes del softmax, como en el <Ref to="m18.additive-attention-bias">sesgo aditivo de atención</Ref>. La posición correcta también es imprescindible para la <Ref to="m18.rope">codificación rotatoria</Ref>: dos nodos de igual profundidad deben tener la misma posición relativa.
+
+<Theorem title="Equivalencia de caminos">
+
+Para un transformer causal en evaluación, sin operaciones que mezclen posiciones fuera de la atención enmascarada y con las mismas posiciones, la representación y los logits de cada nodo coinciden, salvo precisión numérica, con los obtenidos al ejecutar por separado el camino desde la raíz hasta ese nodo.
+
+</Theorem>
+
+<Proof>
+
+En la entrada, cada nodo y su copia en el camino separado tienen el mismo token y posición. Supón que sus representaciones coinciden al principio de una capa para todos sus ancestros. Las proyecciones de consulta, clave y valor son idénticas. La máscara deja exactamente las mismas claves y valores que la ejecución separada, por lo que los pesos de atención y su suma coinciden. Las operaciones por posición, residuos y normalización también coinciden. Por inducción se mantiene en todas las capas y en la proyección a logits. La condición sobre operaciones por posición excluye, por ejemplo, una normalización que mezcle nodos de ramas distintas.
+
+</Proof>
+
+Para ver el fallo de una máscara triangular ordinaria, aplana la raíz, sus dos hijos A y B y después los descendientes de A. Si B aparece antes que un descendiente de A, la triangular deja que ese descendiente atienda a B, aunque B no forma parte de su contexto. El resultado puede cambiar incluso cuando los tokens de ambas ramas son iguales: la atención incluiría una clave adicional y modificaría el denominador del softmax. Ordenar el árbol de otra manera no elimina el problema para todos los caminos; la máscara debe representar la relación de ascendencia.
+
+Con una caché, el prefijo común ocupa las primeras posiciones de claves y valores. Cada nodo del árbol necesita acceso a todo ese prefijo y a las claves de sus ancestros dentro del bloque actual. Una máscara 4D explícita suele tener dimensiones de lote, cabeza compartida, consultas y claves. Hay que comprobar la convención concreta de la biblioteca: una máscara booleana puede interpretar `True` como permitido o como bloqueado, mientras que una máscara aditiva usa cero para permitir y un valor negativo grande para bloquear. Tras aceptar una rama, solo sus estados pueden permanecer en la caché lógica; los de las ramas rechazadas no deben pasar a formar parte del siguiente contexto.
+
+La prueba también explica qué medir al depurar. Compara primero las posiciones y las entradas visibles por nodo; después contrasta estados o logits de cada camino con ejecuciones separadas, en precisión suficiente. La identidad matemática no exige bit a bit en hardware real: distintos tamaños de lote y kernels cambian el orden de las operaciones de coma flotante. Para generación voraz, una pequeña diferencia puede cambiar el token si los dos logits máximos están muy próximos; por eso el laboratorio comprueba tanto las distribuciones como la secuencia resultante.
+
+## Construye la máscara
+
+En este ejemplo los índices son desde cero y el padre de la raíz es -1. La función exige que cada padre aparezca antes que su hijo; eso evita ciclos y permite calcular las profundidades en una sola pasada.
+
+```python run title="Máscara de ancestros"
+import numpy as np
+
+def build_tree_mask(parents):
+    n = len(parents)
+    if not n or parents[0] != -1:
+        raise ValueError('la raíz debe ser el primer nodo')
+    mask = np.zeros((n, n), dtype=bool)
+    depth = np.zeros(n, dtype=int)
+    for i in range(n):
+        if i and not 0 <= parents[i] < i:
+            raise ValueError('cada padre debe preceder al hijo')
+        if i:
+            depth[i] = depth[parents[i]] + 1
+        j = i
+        while j >= 0:
+            mask[i, j] = True
+            j = parents[j]
+    return mask, depth
+
+mask, depth = build_tree_mask([-1, 0, 0, 1, 1, 2, 2])
+print('posiciones relativas:', depth)
+print('máscara permitida:')
+print(mask.astype(int))
+```
+
+La máscara no basta si los hermanos usan posiciones distintas. El siguiente transformer de juguete usa dos capas de atención causal y operaciones por posición. Compara la pasada sobre el árbol con la ejecución independiente de cada camino: mismo token, misma posición relativa y mismos parámetros. Es una verificación de esta implementación pequeña, no una prueba empírica de todas las arquitecturas.
+
+```python run title="Un árbol y cada camino por separado"
+rng = np.random.default_rng(32)
+parents = [-1, 0, 0, 1, 1, 2, 2]
+tokens = np.array([0, 1, 2, 3, 4, 3, 4])
+mask, positions = build_tree_mask(parents)
+d = 8
+embedding = rng.normal(size=(5, d))
+position = rng.normal(size=(3, d))
+weights = [(rng.normal(size=(d,d))*.2, rng.normal(size=(d,d))*.2,
+            rng.normal(size=(d,d))*.2) for _ in range(2)]
+def forward_tree(token_ids, pos_ids, visible):
+    h = embedding[token_ids]+position[pos_ids]
+    for Wq, Wk, Wv in weights:
+        score = (h@Wq)@(h@Wk).T/np.sqrt(d)
+        score = np.where(visible, score, -np.inf)
+        exp = np.exp(score-np.max(score, axis=1, keepdims=True))
+        attention = exp/exp.sum(axis=1, keepdims=True)
+        h = np.tanh(h+attention@(h@Wv))
+    return h
+
+tree_out = forward_tree(tokens, positions, mask)
+errors = []
+for node in range(len(tokens)):
+    path = []
+    j = node
+    while j >= 0:
+        path.append(j); j = parents[j]
+    path = path[::-1]
+    causal = np.tri(len(path), dtype=bool)
+    separate = forward_tree(tokens[path], positions[path], causal)
+    errors.append(np.max(np.abs(tree_out[node]-separate[-1])))
+print('máxima diferencia por camino:', float(max(errors)))
+assert max(errors) < 1e-10
+```
+
+La aserción comprueba la mayor diferencia. La equivalencia depende de que ninguna operación mezcle ramas fuera de la máscara: por ejemplo, una normalización que use estadísticas del conjunto completo de nodos invalidaría la inducción. Ahora usa una proyección de juguete al vocabulario y sigue el argmáximo hasta que no haya un hijo coincidente. Comprueba cada token emitido contra el cálculo separado de su prefijo.
+
+```python run title="Verificar el camino voraz"
+unembedding = rng.normal(size=(d, 5))
+logits = tree_out @ unembedding
+node = 0
+path = [0]
+emitted = []
+while True:
+    chosen = int(np.argmax(logits[node]))
+    emitted.append(chosen)
+    path_tokens = tokens[path]
+    separate = forward_tree(path_tokens, np.arange(len(path)), np.tri(len(path), dtype=bool))
+    assert chosen == int(np.argmax(separate[-1] @ unembedding))
+    child = next((i for i in range(len(parents)) if parents[i] == node and tokens[i] == chosen), None)
+    if child is None:
+        break
+    node = child
+    path.append(child)
+print('nodos recorridos:', path, 'tokens emitidos:', emitted)
+```
+
+El último token puede no tener un hijo en el árbol: es la corrección voraz y cierra el bloque. Si se alcanza una hoja, funciona de la misma manera y ese último token es el extra. La comparación separada usa el mismo desempate `argmax` y las mismas posiciones.
+
+## Varios candidatos y exactitud
+
+El <Concept id="m21.multi-draft-speculative-sampling">muestreo con varios borradores</Concept> requiere una regla de acoplamiento que conserve la distribución objetivo. No basta aceptar el primer candidato que parezca plausible: seleccionar entre propuestas cambia su distribución. Una construcción secuencial puede aplicar la regla de aceptación y residual de la lección anterior, actualizando la distribución residual tras cada rechazo y utilizando la distribución realmente usada para cada propuesta. [SpecTr](https://arxiv.org/abs/2310.15141) formula la elección con transporte óptimo. Que las probabilidades de aceptación sean independientes no se sigue de tener varias ramas.
+
+Una construcción concreta usa candidatos independientes de la misma distribución $q$. Parte de la distribución pendiente $r_0=p$. Para cada candidato aplica aceptación con $\min(1,r_i(x)/q(x))$; si se rechaza, sustituye $r_i$ por $(r_i-q)_+$ normalizada. Tras agotar los candidatos, extrae de la residual vigente. Condicionado a cada rechazo, la prueba de la lección anterior se aplica a la distribución pendiente. Induciendo hacia atrás, la salida tiene distribución $p$. Se requiere que cada propuesta siguiente siga la distribución indicada aun condicionado a la historia, algo que la independencia satisface. Esta regla no es necesariamente el transporte óptimo de SpecTr.
+
+```python run title="Rechazo recursivo con varios candidatos"
+from scipy.stats import chisquare
+
+def multi_candidate(p, q, k, random):
+    residual = p.copy()
+    for attempt in range(k):
+        x = random.choice(len(q), p=q)
+        if random.random() < min(1., residual[x]/q[x]):
+            return x, True
+        residual = np.maximum(residual-q, 0.)
+        residual /= residual.sum()
+    return int(random.choice(len(p), p=residual)), False
+
+p = np.array([.6, .3, .1]); q = np.array([.2, .5, .3])
+random = np.random.default_rng(48)
+for k in (1, 3):
+    samples = [multi_candidate(p,q,k,random) for _ in range(6000)]
+    counts = np.bincount([x for x,_ in samples], minlength=3)
+    stat, pv = chisquare(counts, 6000*p)
+    print('k', k, 'frecuencia', np.round(counts/6000, 4),
+          'aceptación de alguna propuesta', round(np.mean([a for _,a in samples]), 4),
+          'chi cuadrado', round(stat,3), 'valor p', round(pv,4))
+```
+
+La salida empírica solo contrasta una distribución de tres símbolos con este número de muestras. Los valores dependen de la semilla y una prueba sin rechazo no demuestra exactitud. Fíjate en que la aceptación de alguna propuesta y la distribución final son cantidades distintas.
+
+La distribución pendiente tiene una interpretación útil. Tras un intento, la masa aceptada para un símbolo $x$ es $\min(r_i(x),q(x))$. La masa aún no emitida es $(r_i(x)-q(x))_+$; al dividirla por su suma se obtiene la distribución condicional que debe usarse si se ha rechazado. En el siguiente intento se repite el argumento sobre esa distribución condicional. Si la masa residual total es cero, el rechazo tiene probabilidad cero y la rama de normalización no se alcanza en aritmética exacta. En una implementación numérica conviene vigilar sumas casi nulas y usar una precisión adecuada.
+
+Más candidatos no implican un producto de probabilidades de rechazo calculado con la aceptación inicial. Después de cada rechazo cambia la distribución pendiente y, con propuestas dependientes, también puede cambiar la distribución de la propuesta siguiente. Usar de nuevo $p$ en el numerador o emplear una $q$ distinta de la que generó el candidato rompe el argumento. El ejemplo usa candidatos independientes para hacer explícita esa condición; no pretende ser la solución de transporte óptimo de SpecTr.
+
+## Cabezas y características
+
+Las <Concept id="m21.draft-heads-medusa">cabezas de borrador Medusa</Concept> predicen varios tokens futuros desde las características del modelo. Sus combinaciones forman candidatos en árbol, verificados por el modelo. [Medusa](https://arxiv.org/abs/2401.10774) distingue una variante con tronco congelado de otra que ajusta tronco y cabezas; su aceptación típica es una alternativa aproximada y no implica preservar exactamente la distribución original.
+
+La cabeza base predice $t+1$ a partir de $h_t$; la cabeza adicional $j$ predice $t+j+1$. En el diseño del artículo, cada cabeza incorpora una transformación residual con SiLU y una proyección propia al vocabulario, inicializada a partir de la cabeza original. Las predicciones de cada posición se combinan en un árbol de candidatos. La máscara evita que una rama lea otra y cada nodo comparte el cálculo de su prefijo. Medusa-1 congela el tronco; Medusa-2 también lo ajusta y usa una receta para mantener su capacidad de predicción. En ambos casos hay que distinguir el modelo resultante de la regla de aceptación: el tronco congelado no convierte cualquier selección aproximada en muestreo exacto.
+
+La aceptación típica del artículo elige continuaciones consideradas suficientemente plausibles y toma un prefijo largo; su objetivo es conservar calidad empírica, no igualar necesariamente la distribución original. En cambio, una regla de rechazo correcta puede conservar la distribución del objetivo. La verificación voraz conserva la **salida voraz** con un desempate fijo, lo cual no equivale a preservar una distribución con temperatura positiva.
+
+Entrenar cabezas adicionales requiere alinear correctamente los objetivos. Si el estado $h_t$ resume el prefijo hasta $t$, la cabeza base predice $x_{t+1}$ y la primera adicional predice $x_{t+2}$. El último par de posiciones no tiene etiquetas para todas las cabezas y debe excluirse de la pérdida correspondiente. Cuando el tronco está congelado, sus representaciones se pueden calcular sin gradiente; aun así, la proyección y las cabezas deben seguir formando un camino diferenciable hasta los parámetros entrenables. Congelar el tronco ahorra gradientes y evita modificar sus pesos, pero no asegura por sí solo que las propuestas futuras sean buenas.
+
+Para medir aceptación sin contaminar la evaluación, separa las secuencias de ajuste de las usadas para evaluar. Registra cuántos prefijos llegan a cada profundidad, cuántas veces coincide cada rango de candidato y la longitud del prefijo aceptado. A mayor profundidad sobreviven solo los casos que acertaron antes: dividir por el total inicial en lugar de por los que llegaron responde a una pregunta distinta. Una media sobre pocos prefijos tampoco distingue una mejora general de una variación particular de esos textos.
+
+La <Concept id="m21.feature-level-drafting-eagle">propuesta de EAGLE</Concept> utiliza características internas para anticipar continuaciones. [EAGLE](https://arxiv.org/abs/2401.15077) hace autoregresión en características de la penúltima capa e incorpora una secuencia de tokens adelantada para reducir la incertidumbre de esa predicción. [EAGLE-2](https://arxiv.org/abs/2406.16858) construye árboles dinámicos dependientes del contexto, usando confianza del borrador para priorizar candidatos. [EAGLE-3](https://arxiv.org/abs/2503.01840) abandona la predicción directa de características, fusiona características de varias capas y entrena para reducir la diferencia entre el entrenamiento y las entradas que encuentra en inferencia. Sus aceleraciones publicadas dependen de modelos, tareas y hardware: no se comparan directamente con las de otro trabajo sin igualar esas condiciones.
+
+El cambio de una forma estática a una dinámica responde a una decisión de presupuesto. Una forma estática reserva siempre las mismas ramas por profundidad; una dinámica asigna más nodos a caminos que parecen prometedores en el contexto actual. La confianza del borrador es una señal para ordenar, no una probabilidad de aceptación garantizada por definición. EAGLE-2 informa que esa señal estaba bien calibrada en sus experimentos. EAGLE-3 utiliza fusión de características de distintas capas y un procedimiento de entrenamiento que expone el borrador a entradas semejantes a las que genera durante inferencia; ya no impone la predicción directa de la característica como objetivo principal. Las distribuciones de salida siguen dependiendo de la verificación y selección posterior.
+
+La siguiente comparación usa un modelo binario explícito: en cada nodo el objetivo escoge una rama con probabilidad $p$ y la otra con $1-p$, igual en todos los niveles. La probabilidad de un camino es el producto de sus aristas. La longitud cubierta esperada suma las probabilidades de todos los nodos del árbol excepto la raíz. En este caso la expansión por probabilidad maximiza esa suma entre árboles de igual presupuesto, ya que la probabilidad de un descendiente nunca supera la de su padre. Esto no demuestra que un árbol dinámico real sea óptimo: las probabilidades estimadas y el coste de cada forma también importan.
+
+La identidad utilizada es $\mathbb{E}[L]=\sum_{d\geq 1}\Pr(L\geq d)$. En un nivel, los caminos posibles son disjuntos y sus probabilidades se suman; al sumar los niveles se obtiene la contribución de cada nodo. Por ejemplo, con dos niveles completos y probabilidades binarias que suman uno en cada nivel, la longitud cubierta es exactamente dos. Con un presupuesto limitado, una rama estrecha puede ser preferible si concentra mucha probabilidad; con distribuciones menos concentradas, cubrir hermanos gana peso. El token de corrección o extra no se cuenta en esta figura.
+
+La figura también ofrece un perfil registrado en el laboratorio posterior, antes del ajuste, sobre cuatro prefijos de test. A cada profundidad divide los aciertos de cada rango por los prefijos que llegaron allí: en los tres niveles hay respectivamente 4, 4 y 1 intentos, y los aciertos por rango son $(4,0)$, $(1,0)$ y $(0,0)$. Para calcular caminos hipotéticos se reutilizan esas proporciones para todos los contextos de un nivel, una hipótesis adicional que esos cuatro ejemplos no justifican por sí solos. El tercer nivel contiene un solo intento y no informa de profundidades posteriores. Úsalo para explorar el cálculo, no como predicción de aceptación del modelo.
+
+<Figure title="Un presupuesto, tres formas" interactive caption="Compara una cadena, expansión por niveles y expansión por probabilidad con un modelo binario o el perfil limitado del laboratorio. Cambia el presupuesto.">
+  <TreeBudget client:visible />
+</Figure>
+
+## Punto fijo y predicción de varios tokens
+
+La <Concept id="m21.jacobi-lookahead-decoding">decodificación de Jacobi</Concept> escribe la generación voraz como un punto fijo: cada posición se actualiza en paralelo a partir de las posiciones previas de la iteración anterior. La primera posición queda correcta tras una iteración; por inducción, al menos una posición adicional queda correcta en cada iteración. En el peor caso se necesitan tantas iteraciones como tokens y no hay ganancia de pasos. [Lookahead decoding](https://arxiv.org/abs/2402.02057) reutiliza n-gramas de las iteraciones como propuestas verificadas. El resultado depende de la regla de verificación, no solo de llamar al método Jacobi.
+
+Si $F_i$ devuelve el token voraz en la posición $i$ a partir de un prefijo, la actualización es $x_i^{(k+1)}=F_i(x_1^{(k)},\ldots,x_{i-1}^{(k)})$. Todas las posiciones de la derecha pertenecen a la iteración anterior. La primera no depende de ninguna incógnita y queda correcta inmediatamente; una vez correctas las primeras $j$ posiciones, la siguiente actualización fija también la $j+1$. Algunas posiciones posteriores pueden acertar antes, pero esa coincidencia no garantiza que permanezcan correctas mientras su prefijo cambie. En la figura solo se considera estable el prefijo que coincide con la solución voraz.
+
+<Figure title="Actualizaciones paralelas" interactive caption="Avanza las iteraciones de una regla causal de juguete y compara cada estado con su solución voraz.">
+  <Jacobi client:visible />
+</Figure>
+
+La <Concept id="m21.mtp-speculation">predicción multi-token</Concept> añade durante el entrenamiento objetivos para varias posiciones futuras, como estudian [Gloeckle et al.](https://arxiv.org/abs/2404.19737). Esas predicciones pueden servir de borrador, siempre que la verificación posterior preserve la regla de salida deseada. Añadir cabezas o una rama auxiliar no garantiza una mejora de tiempo: su coste, el árbol, la caché y el lote deben medirse juntos.
+
+En entrenamiento, un objetivo a distancia dos compara la salida asociada al prefijo hasta $t$ con el token $x_{t+2}$; una cabeza a distancia tres se compara con $x_{t+3}$. Los desplazamientos deben excluir las posiciones sin etiqueta al final de cada secuencia. Durante inferencia, esos tokens futuros aún no existen: una propuesta se alimenta con el contexto y las predicciones disponibles, y después el objetivo las verifica. Confundir una etiqueta futura usada en entrenamiento con información disponible en generación introduciría una fuga de información.
+
+[DeepSeek-V3](https://arxiv.org/abs/2412.19437) usa módulos MTP secuenciales para extender el objetivo de entrenamiento a tokens adicionales y señala que también pueden reutilizarse para especulación. Esa arquitectura no es idéntica a las cabezas paralelas simplificadas del laboratorio siguiente. El objetivo adicional puede influir en el modelo aprendido, mientras que la propiedad de exactitud de una ejecución concreta corresponde a su verificador y regla de aceptación.
+
+## Qué comparar y qué sigue abierto
+
+Un prefijo aceptado más largo no es una latencia menor por sí solo. El tiempo de una iteración incluye la propuesta, la construcción de máscara y árbol, la verificación y la selección, además de la gestión de caché. Si el árbol genera en promedio $L$ tokens por iteración y tarda $T$, la razón relevante es $L/T$; cambiar de forma puede aumentar ambas cantidades. La memoria también importa: duplicar estados o construir una máscara densa puede anular el ahorro de compartir caminos.
+
+En un lote grande, el objetivo ya puede aprovechar mejor el acelerador y la verificación adicional compite por recursos con otras solicitudes. Para contexto largo, la lectura de caché y la forma de la atención cambian el balance. En modelos de mezcla de expertos, la distribución de tokens por experto y la comunicación entre dispositivos añaden costes que una media de aceptación no describe. Son hipótesis de rendimiento que hay que medir para cada sistema, no una regla universal de que especular siempre ayuda o perjudica.
+
+Una comparación justa fija modelo objetivo y revisión, tokenizador, prompts, longitud de entrada y salida, precisión, lote, temperatura, hardware y configuración de caché. Conviene informar latencia por solicitud y throughput, calentamiento, número de repeticiones, memoria y distribución de longitudes aceptadas, además de la regla de selección. Si un método cambia el modelo o usa aceptación aproximada, también hay que medir la calidad o la diferencia de distribución pertinente. Una sola medición de ocho tokens puede detectar que funciona el flujo, pero no permite establecer un resultado de producción.
+
+## Laboratorio local: cabezas sobre un modelo congelado
+
+Este experimento construye dos cabezas residuales simplificadas sobre [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M), con el tronco y su proyección de vocabulario congelados. Cada cabeza aprende una corrección lineal del estado oculto y predice respectivamente los tokens a dos y tres posiciones. Es una variante didáctica inspirada en Medusa, no una reproducción de su receta completa. El entrenamiento usa una porción de la partición de entrenamiento de [WikiText-2 raw](https://huggingface.co/datasets/Salesforce/wikitext), y la evaluación usa prefijos de test separados.
+
+En cada paso, el modelo base propone dos candidatos para el primer token y las cabezas proponen dos para cada posición posterior. Su producto cartesiano produce un árbol de 14 nodos. La máscara 4D deja ver el prefijo común y los ancestros de cada nodo, y las posiciones dependen de la profundidad. La primera verificación compara todos los caminos con pasadas independientes, en FP32. Después el verificador sigue el argmáximo del objetivo entre los hijos, hasta que falta ese hijo, y emite el argmáximo que falta. Si llega a una hoja, emite uno adicional. En aritmética exacta esto reproduce la secuencia voraz; en la máquina se comprueba la igualdad de los tokens generados.
+
+El prototipo vuelve a procesar el prefijo completo y calcula primero logits y cabezas antes de la pasada en árbol. Es deliberadamente sencillo, no un kernel de serving optimizado: la comparación de tiempo con la línea base sin caché cuantifica **esta implementación**, no una aceleración intrínseca de Medusa. El borrador de 135M de la lección anterior se compara también mediante `generate` con el mismo objetivo de 360M y su línea base de biblioteca. Son rutas distintas y la carga compartida puede cambiar los cocientes. El bucle de entrenamiento corto sirve para verificar el flujo; aumenta `steps` y los tokens de entrenamiento para un estudio, con validación independiente y varias semillas.
+
+```python run runtime=local title="Entrenar cabezas y verificar un árbol real"
+import time
+import torch
+from torch import nn
+from torch.nn import functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from datasets import load_dataset
+
+torch.manual_seed(29)
+torch.set_num_threads(4)
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+model_id = 'HuggingFaceTB/SmolLM2-360M'
+revision = 'f8027fd0eaeea54caa13c31d31b9fdc459c38b49'
+tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
+model = AutoModelForCausalLM.from_pretrained(model_id, revision=revision,
+                    dtype=torch.float32, attn_implementation='eager').to(device).eval()
+for parameter in model.parameters():
+    parameter.requires_grad_(False)
+hidden_size = model.config.hidden_size
+heads = nn.ModuleList([nn.Linear(hidden_size, hidden_size, bias=False) for _ in range(2)]).to(device)
+for head in heads:
+    nn.init.zeros_(head.weight)
+optimizer = torch.optim.AdamW(heads.parameters(), lr=1e-3)
+dataset_rev = 'b08601e04326c79dfdd32d625aee71d232d685c3'
+train = load_dataset('Salesforce/wikitext', 'wikitext-2-raw-v1', split='train', revision=dataset_rev)
+test = load_dataset('Salesforce/wikitext', 'wikitext-2-raw-v1', split='test', revision=dataset_rev)
+def tokenize_rows(rows, limit):
+    text = chr(10).join(r['text'] for r in rows if r['text'].strip())
+    return tokenizer(text, return_tensors='pt', truncation=True, max_length=limit).input_ids[0]
+train_ids, test_ids = tokenize_rows(train, 8192), tokenize_rows(test, 1024)
+
+def candidates(h, logits):
+    choices = [torch.topk(logits, 2).indices.tolist()]
+    for head in heads:
+        choices.append(torch.topk(model.lm_head(h+head(h)), 2).indices.tolist())
+    nodes, parents, depth, frontier = [], [], [], [-1]
+    for level, options in enumerate(choices, 1):
+        new = []
+        for parent in frontier:
+            for token in options:
+                new.append(len(nodes)); nodes.append(token); parents.append(parent); depth.append(level)
+        frontier = new
+    return nodes, parents, depth
+
+@torch.no_grad()
+def tree_pass(prefix, nodes, parents, depth):
+    n = prefix.shape[1]; size = n+len(nodes)
+    ids = torch.cat((prefix, torch.tensor([nodes], device=device)), dim=1)
+    visible = torch.zeros((size,size), dtype=torch.bool, device=device)
+    visible[:n,:n] = torch.tril(torch.ones((n,n), dtype=torch.bool, device=device))
+    for i in range(len(nodes)):
+        visible[n+i,:n] = True
+        j = i
+        while j >= 0:
+            visible[n+i,n+j] = True
+            j = parents[j]
+    additive = torch.where(visible, 0., torch.finfo(torch.float32).min)[None,None,:,:]
+    positions = torch.tensor([list(range(n))+[n+d-1 for d in depth]], device=device)
+    return model(ids, attention_mask=additive, position_ids=positions, use_cache=False).logits[0]
+
+@torch.no_grad()
+def step(prefix, verify=False):
+    output = model(prefix, output_hidden_states=True, use_cache=False)
+    h, logits = output.hidden_states[-1][0,-1], output.logits[0,-1]
+    nodes, parents, depth = candidates(h, logits)
+    tree_logits = tree_pass(prefix, nodes, parents, depth)
+    if verify:
+        max_tv = 0.
+        for node in range(len(nodes)):
+            path=[]; j=node
+            while j>=0:
+                path.append(j); j=parents[j]
+            path.reverse()
+            seq = torch.cat((prefix, torch.tensor([[nodes[j] for j in path]],device=device)),dim=1)
+            separate = model(seq, use_cache=False).logits[0,-1]
+            tv = (F.softmax(separate.float(),dim=-1)-F.softmax(tree_logits[prefix.shape[1]+node].float(),dim=-1)).abs().sum()/2
+            max_tv = max(max_tv, tv.item())
+        print('TV máxima entre árbol y caminos:', max_tv)
+        assert max_tv < 1e-4
+    selected, parent = [], -1
+    next_token = int(logits.argmax())
+    while True:
+        matching = next((i for i,p in enumerate(parents) if p == parent and nodes[i] == next_token), None)
+        if matching is None:
+            break
+        selected.append(nodes[matching]); parent = matching
+        next_token = int(tree_logits[prefix.shape[1]+matching].argmax())
+    return selected+[next_token], len(selected)
+
+@torch.no_grad()
+def heldout_acceptance():
+    lengths = []
+    for start in (0,64,128,192):
+        prefix = test_ids[start:start+32][None,:].to(device)
+        _, accepted = step(prefix)
+        lengths.append(accepted)
+    return lengths
+
+@torch.no_grad()
+def heldout_rank_profile():
+    attempts = [0,0,0]
+    hits = [[0,0] for _ in range(3)]
+    for start in (0,64,128,192):
+        prefix = test_ids[start:start+32][None,:].to(device)
+        output = model(prefix, output_hidden_states=True, use_cache=False)
+        nodes, parents, depth = candidates(output.hidden_states[-1][0,-1], output.logits[0,-1])
+        logits = tree_pass(prefix, nodes, parents, depth)
+        target_token = int(output.logits[0,-1].argmax()); parent = -1
+        for level in range(3):
+            attempts[level] += 1
+            siblings = [i for i,p in enumerate(parents) if p == parent]
+            found = next((rank for rank,i in enumerate(siblings) if nodes[i] == target_token), None)
+            if found is None:
+                break
+            hits[level][found] += 1
+            parent = siblings[found]
+            target_token = int(logits[prefix.shape[1]+parent].argmax())
+    return attempts, hits
+
+sample = test_ids[:32][None,:].to(device)
+step(sample, verify=True)
+print('longitudes aceptadas antes:', heldout_acceptance())
+print('perfil antes: intentos y aciertos por rango:', heldout_rank_profile())
+seq, batch, steps = 48, 4, 16
+losses = []
+for t in range(steps):
+    starts = [(t*batch+i)*seq for i in range(batch)]
+    x = torch.stack([train_ids[start:start+seq] for start in starts]).to(device)
+    with torch.no_grad():
+        h = model.model(x, use_cache=False).last_hidden_state
+    optimizer.zero_grad(set_to_none=True)
+    loss = 0.
+    for index, offset in enumerate((2,3)):
+        h0 = h[:,:-offset]
+        prediction = model.lm_head(h0+heads[index](h0))
+        loss = loss + F.cross_entropy(prediction.reshape(-1,prediction.shape[-1]),x[:,offset:].reshape(-1))
+    loss.backward(); optimizer.step(); losses.append(loss.item())
+print('pérdida primer y último lote:', round(losses[0],4), round(losses[-1],4))
+print('longitudes aceptadas después:', heldout_acceptance())
+print('perfil: intentos por profundidad y aciertos por rango:', heldout_rank_profile())
+
+@torch.no_grad()
+def tree_generate(prefix, count):
+    ids = prefix.clone(); accepted_total = calls = 0
+    while ids.shape[1] < prefix.shape[1]+count:
+        emitted, accepted = step(ids)
+        ids = torch.cat((ids,torch.tensor([emitted],device=device)),dim=1)
+        accepted_total += accepted; calls += 1
+    return ids, accepted_total, calls
+
+@torch.no_grad()
+def greedy_generate(prefix,count):
+    ids = prefix.clone()
+    for _ in range(count):
+        token = model(ids,use_cache=False).logits[0,-1].argmax().reshape(1,1)
+        ids = torch.cat((ids,token),dim=1)
+    return ids
+
+def measured(fn):
+    if device=='cuda': torch.cuda.synchronize()
+    start=time.perf_counter(); result=fn()
+    if device=='cuda': torch.cuda.synchronize()
+    return result,time.perf_counter()-start
+
+tree_generate(sample,2); greedy_generate(sample,2)
+(out,accepted,calls),elapsed = measured(lambda:tree_generate(sample,8))
+baseline,elapsed_base = measured(lambda:greedy_generate(sample,8))
+same = torch.equal(out[:,:sample.shape[1]+8],baseline)
+print('árbol: tokens',out.shape[1]-sample.shape[1],'aceptados',accepted,'llamadas',calls,
+      'igual al voraz',same,'tokens/s',(out.shape[1]-sample.shape[1])/elapsed,
+      'base tokens/s',8/elapsed_base)
+
+draft_id = 'HuggingFaceTB/SmolLM2-135M'
+draft_rev = '93efa2f097d58c2a74874c7e644dbc9b0cee75a2'
+draft_tokenizer = AutoTokenizer.from_pretrained(draft_id, revision=draft_rev)
+assert tokenizer.get_vocab() == draft_tokenizer.get_vocab()
+draft = AutoModelForCausalLM.from_pretrained(draft_id,revision=draft_rev,dtype=torch.float32).to(device).eval()
+draft.generation_config.num_assistant_tokens = 4
+draft.generation_config.num_assistant_tokens_schedule = 'constant'
+draft.generation_config.assistant_confidence_threshold = 0.0
+@torch.no_grad()
+def library_generate(assistant=None):
+    kwargs = {'assistant_model':assistant} if assistant is not None else {}
+    return model.generate(sample,max_new_tokens=8,do_sample=False,pad_token_id=tokenizer.eos_token_id,**kwargs)
+library_generate(); library_generate(draft)
+base, tb = measured(library_generate)
+assisted, ta = measured(lambda:library_generate(draft))
+print('biblioteca: igual al voraz',torch.equal(base,assisted),
+      'tokens base',base.shape[1]-sample.shape[1], 'tokens asistida',assisted.shape[1]-sample.shape[1],
+      'velocidad relativa',((assisted.shape[1]-sample.shape[1])/ta)/((base.shape[1]-sample.shape[1])/tb))
+```
+
+No interpretes la pérdida del primer y último lote como una curva de aprendizaje: son lotes diferentes. Las cuatro longitudes de test son una comprobación de flujo, insuficiente para afirmar mejora o empeoramiento general. Guarda las cabezas y amplía datos, entrenamiento y evaluación antes de decidir; no hay un checkpoint preentrenado de este experimento incluido en la lección.
+
+En una ejecución corta en RTX 3060 con FP32, la máxima TV entre las distribuciones de los 14 nodos y las de sus caminos independientes fue aproximadamente $3.9\cdot10^{-6}$. Las longitudes aceptadas para los cuatro prefijos de test fueron $[1,2,1,1]$ antes del ajuste y $[1,1,1,1]$ después. En el prefijo usado para la generación, el árbol emitió ocho tokens en cuatro bloques y coincidió con la línea voraz. La biblioteca también produjo la misma secuencia con el borrador de 135M para ese ejemplo. No hay evidencia aquí de que el ajuste mejore la aceptación general: cuatro prefijos y 16 pasos de entrenamiento son demasiado pocos. La prueba de igualdad de caminos es una validación limitada de la máscara y de las posiciones en este modelo y entorno, no una garantía sobre otra implementación.
+
+<Warning>
+
+Un árbol grande puede agotar la holgura de cómputo que hacía barata la verificación. Compara latencia, throughput, memoria, longitud de contexto, lote y temperatura en la misma máquina. No extrapoles un número publicado entre configuraciones distintas.
+
+</Warning>
+
+## Ejercicios
+
+<ProofExercise id="equivalencia-camino" statement="Justifica la equivalencia de un nodo con su camino separado." setup="La atención usa la máscara de ancestros y la posición de cada nodo es su profundidad más la longitud del prefijo." steps={[
+  {prompt:"¿Qué claves puede usar un nodo?", options:["Las de sus ancestros, el prefijo común y él mismo.","Las de todos los nodos anteriores en el aplanado.","Las de todos los nodos de menor profundidad."], answer:0, optionNotes:["Son exactamente las que aparecen en el camino separado.","Eso incluye hermanos ajenos al camino.","Una rama distinta también puede contener nodos menos profundos."]},
+  {prompt:"¿Cómo se extiende la igualdad a todas las capas?", options:["Por inducción: las entradas coinciden y cada capa calcula la misma atención y operaciones por posición.","Porque la máscara es triangular en cualquier orden.","Porque todos los nodos tienen distinto índice aplanado."], answer:0, optionNotes:["Cada capa recibe los mismos vectores y posiciones de su camino.","La máscara de ancestros no equivale a una triangular ordinaria.","Los índices aplanados no determinan las posiciones semánticas."]}
+]} conclusion="La igualdad se propaga hasta los logits, bajo las hipótesis de operaciones por posición." />
+
+<NumericExercise id="jacobi-peor-caso" question="Para una secuencia de 12 tokens, ¿cuántas iteraciones de Jacobi bastan en el peor caso para fijar toda la secuencia voraz?" answer={12} solution="La primera iteración fija el primer token; cada iteración siguiente fija al menos otro. En el peor caso hacen falta 12." hints={["Aplica la inducción por posición."]} />
+
+<NumericExercise id="longitud-arbol" question="En un modelo de juguete, en el primer nivel los rangos 0 y 1 aciertan con probabilidades 0.6 y 0.2. Condicionado a alcanzar el segundo nivel, sus dos rangos aciertan con probabilidades 0.4 y 0.2. ¿Cuál es la longitud esperada del prefijo cubierto, sin contar ningún token adicional?" answer={1.28} rtol={0.00001} solution="Los aciertos de los rangos son disjuntos. La longitud supera cero con probabilidad 0.6 + 0.2 = 0.8 y supera uno con probabilidad 0.8 × (0.4 + 0.2) = 0.48. La suma de probabilidades de cola es 1.28." hints={["Usa la probabilidad de alcanzar cada profundidad."]} />
+
+<Quiz id="exactitud" question="¿Qué afirmación distingue verificación exacta y aceptación típica?" options={["La aceptación típica preserva siempre la distribución objetivo.","La máscara de árbol por sí sola garantiza cualquier regla de selección.","Una regla especulativa exacta preserva la distribución objetivo; una aceptación típica puede alterarla.","La verificación voraz reproduce cualquier distribución con temperatura positiva."]} answer={2} optionNotes={["La aceptación típica es una regla aproximada.","La máscara calcula logits correctos por camino; aún hay que escoger una regla de salida correcta.","La propiedad depende de la regla de selección, no solo del árbol.","Voraz selecciona un argmáximo y no reproduce una muestra general."]} explanation="La verificación de logits y el muestreo son pasos distintos." />
+
+<Quiz id="clasificar-verificacion" question="¿Qué clasificación corresponde a estas reglas de salida?" options={["Medusa con aceptación típica conserva siempre la distribución; lookahead voraz conserva cualquier muestreo.","EAGLE con muestreo especulativo correcto conserva la distribución objetivo; verificación en árbol voraz y lookahead voraz conservan la secuencia voraz.","Toda propuesta por características es aproximada, incluso con rechazo correcto.","Una máscara correcta convierte la aceptación típica en exacta."]} answer={1} optionNotes={["La aceptación típica puede alterar la distribución y voraz es un caso particular de regla de salida.","La propiedad se atribuye a la regla aplicada con probabilidades y verificación correctas.","El mecanismo de propuesta no impide usar un acoplamiento exacto.","La máscara y la regla de selección resuelven problemas distintos."]} explanation="Al comparar métodos hay que especificar tanto el modelo objetivo como la regla de aceptación." />
+
+<CodeExercise id="mascara" prompt="Implementa `tree_mask(parents)`: recibe padres con raíz -1 y cada padre anterior a su hijo. Devuelve la máscara booleana de ancestros y profundidades." starter={`import numpy as np
+def tree_mask(parents):
+    pass`} tests={`import numpy as np
+def test_ramas():
+    "Los hermanos no se ven y comparten profundidad"
+    mask, depth = tree_mask([-1, 0, 0, 1])
+    assert np.array_equal(depth, [0, 1, 1, 2])
+    assert np.array_equal(mask[3], [True, True, False, True])
+    assert not mask[1, 2] and not mask[2, 1]
+def test_cadena():
+    "Una cadena produce la máscara causal triangular"
+    mask, depth = tree_mask([-1, 0, 1])
+    assert np.array_equal(mask, np.tri(3, dtype=bool))
+    assert np.array_equal(depth, [0, 1, 2])
+`} solution={`import numpy as np
+def tree_mask(parents):
+    n = len(parents)
+    mask = np.zeros((n, n), dtype=bool)
+    depth = np.zeros(n, dtype=int)
+    for i in range(n):
+        if i:
+            depth[i] = depth[parents[i]] + 1
+        j = i
+        while j >= 0:
+            mask[i, j] = True
+            j = parents[j]
+    return mask, depth`} hints={["Para cada fila recorre los padres hasta la raíz."]} />
+
+<KeyIdea>El árbol comparte cálculo entre caminos, pero preservar la distribución exige tanto una máscara correcta como una regla de selección correcta.</KeyIdea>

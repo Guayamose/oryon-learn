@@ -84,11 +84,11 @@ export default function SinkhornBalance() {
       }
       readouts={
         <>
-          <Readout label="Paso" value={stepLabel(step)} />
-          <Readout label="Masa de cada prototipo ($K \cdot$ suma de fila; 1 = equilibrio)" value={L.map((v) => num(v, 2)).join('  ')} emphasis />
+          <Readout label="Paso" value={String(step)} />
+          <Readout label="Mayor masa normalizada (1 = equilibrio)" value={num(Math.max(...L), 2)} emphasis />
           <Readout label="Muestras por prototipo (máximo del código)" value={counts.join('  ')} />
           <Readout label="Mayor desviación de las marginales" value={num(dev(Q), 4)} />
-          <Readout label="Entropía media de los códigos" value={`${num(ent, 3)} nats (máx. ${num(Math.log(K), 3)})`} />
+          <Readout label="Entropía media / máximo (nats)" value={`${num(ent, 3)} / ${num(Math.log(K), 3)}`} />
           {step === 0 && Math.max(...L0) > 2 && (
             <Callout tone="warn">
               <RichText text={`Sin equipartición, el prototipo 1 se lleva ${num((Math.max(...L0) / K) * 100, 0)} % de la masa: entrenar a predecir estos códigos empuja todo el lote hacia el mismo prototipo.`} />
@@ -112,7 +112,7 @@ export default function SinkhornBalance() {
                   <g key={k}>
                     <line x1={cx} y1={cy} x2={x0} y2={y0} stroke={PCOL[k]} strokeDasharray="3 3" opacity={0.5} />
                     <rect x={p2(x - 6)} y={p2(y - 6)} width={12} height={12} transform={`rotate(45 ${x} ${y})`} fill={PCOL[k]} />
-                    <SvgText x={x + (Math.cos(ph) > 0.5 ? 12 : Math.cos(ph) < -0.5 ? -12 : 0)} y={y + (Math.sin(ph) > 0.5 ? -10 : Math.sin(ph) < -0.5 ? 20 : 4)} anchor={Math.cos(ph) > 0.5 ? 'start' : Math.cos(ph) < -0.5 ? 'end' : 'middle'} size={11} color={PCOL[k]}>
+                    <SvgText x={x + (Math.cos(ph) > 0.5 ? 12 : Math.cos(ph) < -0.5 ? -12 : 0)} y={y + (Math.sin(ph) > 0.5 ? -10 : Math.sin(ph) < -0.5 ? 20 : 4)} anchor={Math.cos(ph) > 0.5 ? 'start' : Math.cos(ph) < -0.5 ? 'end' : 'middle'} size={11} color="var(--ink-2)">
                       {`c${k + 1}`}
                     </SvgText>
                   </g>
@@ -122,7 +122,7 @@ export default function SinkhornBalance() {
                 const [x, y] = at(t);
                 const c = codes[b];
                 const pm = Math.max(...c) / colSum[b];
-                return <circle key={b} cx={x} cy={y} r={5} fill={PCOL[arg[b]]} opacity={0.35 + 0.65 * pm} stroke="var(--viz-surface)" strokeWidth={1} />;
+                return <circle key={b} cx={x} cy={y} r={5} fill={PCOL[arg[b]]} opacity={p2(0.35 + 0.65 * pm)} stroke="var(--viz-surface)" strokeWidth={1} />;
               })}
             </svg>
           </div>
@@ -154,7 +154,7 @@ export default function SinkhornBalance() {
                     <SvgText x={k * bw + bw / 2} y={barH - 20 - Math.max(hh, h0) - 4} anchor="middle" size={10} weight={500}>
                       {num(v, 2)}
                     </SvgText>
-                    <SvgText x={k * bw + bw / 2} y={barH - 5} anchor="middle" size={11} color={PCOL[k]}>{`c${k + 1}`}</SvgText>
+                    <SvgText x={k * bw + bw / 2} y={barH - 5} anchor="middle" size={11} color="var(--ink-2)">{`c${k + 1}`}</SvgText>
                   </g>
                 );
               })}
@@ -167,7 +167,7 @@ export default function SinkhornBalance() {
         <svg viewBox={`0 0 ${p2(W)} ${p2(K * ch + 8)}`} width={p2(W)} height={p2(K * ch + 8)} role="img" aria-label="Matriz de códigos" style={{ display: 'block', maxWidth: '100%' }}>
           {PHI.map((_, k) => (
             <g key={k}>
-              <SvgText x={2} y={k * ch + ch / 2 + 8} size={10} color={PCOL[k]}>{`c${k + 1}`}</SvgText>
+              <SvgText x={2} y={k * ch + ch / 2 + 8} size={10} color="var(--ink-2)">{`c${k + 1}`}</SvgText>
               {order.map((b, i) => (
                 <rect key={b} x={p2(28 + i * cw)} y={p2(4 + k * ch)} width={p2(Math.max(1, cw - 1))} height={ch - 2} fill={seqColor(codes[b][k], PCOL[k])} rx={1.5} />
               ))}

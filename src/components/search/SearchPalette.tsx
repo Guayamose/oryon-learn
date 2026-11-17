@@ -94,7 +94,8 @@ export default function SearchPalette() {
     listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [active]);
 
-  if (!open) return null;
+  // Astro reconoce el fragmento como React y evita probar este componente con MDX durante SSR.
+  if (!open) return <></>;
 
   const go = (item: SearchItem | undefined) => {
     if (item) window.location.href = item.url;

@@ -1,0 +1,22 @@
+import { useMemo, useState } from 'react';
+import { Widget, Slider, Readout, LineChart, rng, num } from '@/widgets/kit';
+export default function ClassifierLottery(){
+  const [n,setN]=useState(100),[logk,setLogk]=useState(2),k=10**logk,delta=.05;
+  const result=useMemo(()=>{
+    const cdf=[2**(-n)];let p=cdf[0];
+    for(let j=1;j<=n;j++){p*=((n-j+1)/j);cdf.push(Math.min(1,cdf[j-1]+p));}
+    const g=rng(1304), samples:number[]=[];
+    for(let r=0;r<600;r++){
+      const u=-Math.expm1(Math.log1p(-g.uniform())/k);let lo=0,hi=n;
+      while(lo<hi){const m=(lo+hi)>>1;if(cdf[m]>=u)hi=m;else lo=m+1;}samples.push(lo/n);
+    }
+    const bins=Array.from({length:21},(_,i)=>{const a=i/21,b=(i+1)/21;const v=samples.filter(x=>x>=a&&(x<b||i===20)).length/samples.length;return [[a,v],[b,v]] as [number,number][];}).flat();
+    return {bins,mean:samples.reduce((a,b)=>a+b,0)/samples.length};
+  },[n,k]);
+  const single=Math.sqrt(Math.log(1/delta)/(2*n)),union=Math.sqrt(Math.log(k/delta)/(2*n));
+  return <Widget onReset={()=>{setN(100);setLogk(2);}} hint="600 repeticiones con semilla fija. Cada clasificador tiene pérdidas Bernoulli independientes de probabilidad 1/2; el mínimo se muestrea por su distribución exacta."
+    controls={<><Slider label="Tamaño n" min={20} max={500} step={20} value={n} onChange={setN}/><Slider label="Número de clasificadores" min={0} max={4} step={1} value={logk} onChange={setLogk} format={v=>String(10**v)}/></>}
+    readouts={<><Readout label="Riesgo real" value="0.500"/><Readout label="Mejor error medio observado" value={num(result.mean,3)}/><Readout label="Margen unilateral de uno" value={num(single,3)}/><Readout label="Margen unilateral de la unión" value={num(union,3)} emphasis/></>}>
+    <LineChart height={250} endDots={false} series={[{name:'frecuencia del mejor',points:result.bins,color:'var(--viz-1)'},{name:'umbral para uno',points:[[Math.max(0,.5-single),0],[Math.max(0,.5-single),1]],color:'var(--viz-2)',dashed:true},{name:'umbral de unión',points:[[Math.max(0,.5-union),0],[Math.max(0,.5-union),1]],color:'var(--viz-3)',dashed:true}]} x={{label:'mínimo del error observado',domain:[0,1]}} y={{label:'frecuencia por intervalo',domain:[0,1]}}/>
+  </Widget>;
+}

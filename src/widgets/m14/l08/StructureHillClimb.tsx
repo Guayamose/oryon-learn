@@ -132,6 +132,7 @@ export default function StructureHillClimb() {
       }
       readouts={
         <>
+          <Readout label="Semilla del conjunto" value={String(seed)} />
           <Readout label="Paso" value={`${t} de ${T - 1}`} />
           <Readout label="Último movimiento" value={st.move ? moveText(st.move) : 'estructura vacía'} />
           <Readout label="Mejora de la puntuación" value={st.move ? `+${num(st.delta, 1)}` : '0'} emphasis />
@@ -147,7 +148,7 @@ export default function StructureHillClimb() {
                     ? 'Óptimo local: ningún movimiento mejora. Has recuperado exactamente la clase de equivalencia verdadera.'
                     : run.steps[T - 1].total < run.trueTotal - 1e-6
                       ? 'Óptimo local por debajo de la estructura verdadera: la puntuación de esta es mayor, pero ningún movimiento de una arista llega a ella. Prueba otro orden o más filas.'
-                      : 'Óptimo local: ningún movimiento mejora. Con tan pocos datos la puntuación prefiere esta estructura a la verdadera: no es un fallo de la búsqueda, sino de la información.'
+                      : 'Óptimo local: ningún movimiento mejora. Su puntuación no es menor que la de la estructura verdadera en esta muestra; eso no prueba que la estructura aprendida sea verdadera.'
                 }
               />
             </Callout>

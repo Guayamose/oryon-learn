@@ -1,0 +1,735 @@
+---
+lesson: m18-l14
+status: completa
+---
+
+import CacheBudget from '@/widgets/m18/l14/CacheBudget';
+import Groups from '@/widgets/m18/l14/Groups';
+import GQAMeasured from '@/widgets/m18/l14/GQAMeasured';
+import ModelBudgets from '@/widgets/m18/l14/ModelBudgets';
+import CacheSteps from '@/widgets/m18/l14/CacheSteps';
+import Roofline from '@/widgets/m18/l14/Roofline';
+
+## Guardar lo que el futuro no cambia
+
+En generación autorregresiva, cada paso incorpora un token y predice el siguiente. Si recalculas todas las proyecciones y estados del prefijo, repites trabajo. Con una <Ref to="m18.causal-mask">máscara causal</Ref>, el estado de una posición anterior no depende de tokens posteriores: en evaluación, con pesos fijos, su clave y valor pueden reutilizarse. Esa es la <Concept id="m18.kv-cache">caché KV</Concept>. Para cada capa y secuencia guarda las claves y valores ya producidos; una consulta nueva solo necesita su propia fila y las columnas previas.
+
+Esta reutilización requiere la misma secuencia, posiciones, pesos, máscara y configuración de evaluación. Cambiar el prefijo o el adaptador invalida el estado que dependa de ellos. La caché no reduce el trabajo necesario para procesar el prompt inicial, y guardar tensores no evita leerlos en cada paso posterior.
+
+La justificación se puede seguir capa por capa. En la primera, el embedding y la posición de un token anterior no cambian al añadir un token futuro; la máscara impide que su atención vea ese token. Por tanto su salida y las K y V calculadas a partir de ella permanecen iguales. Si eso se cumple en una capa, la entrada anterior a la siguiente también permanece igual y el argumento se repite. La conclusión presupone evaluación determinista y que ninguna operación de la arquitectura introduzca una dependencia futura fuera de la atención causal.
+
+Sin caché, recalcular todos los prefijos de longitudes 1 a $T$ repite las filas antiguas de atención. En una cabeza, contar todos los pares causales de cada prefijo da $\sum_{t=1}^T t(t+1)/2$, de orden $T^3$. Con caché solo se calcula la fila nueva en cada paso, con $\sum_{t=1}^T t=T(T+1)/2$ pares, de orden $T^2$. Esta cuenta compara recorridos concretos y solo incluye productos QK; proyectar, aplicar V y ejecutar la FFN tienen costes adicionales. No implica que una implementación real mejore exactamente por un factor $T$.
+
+<Figure title="Cada consulta nueva reutiliza las claves" interactive caption="Avanza por las posiciones. El contador compara productos escalares causales QK de una cabeza cuando se genera desde un token, con caché o recalculando cada prefijo. Omite proyecciones y el producto por V.">
+  <CacheSteps client:visible />
+</Figure>
+
+## La cuenta de memoria
+
+La <Concept id="m18.kv-cache-memory">memoria de la caché KV</Concept> para lote $B$, $L$ capas, $H_{\text{kv}}$ cabezas de claves y valores de dimensión $d_k$, contexto $T$ y $b$ bytes por componente es
+
+$$
+M_{\text{KV}}=2BLH_{\text{kv}}d_kTb.
+$$
+
+El dos cuenta claves y valores. La fórmula supone la misma dimensión para ambas, longitudes iguales y almacenamiento denso sin metadatos. No incluye paginación, fragmentación, activaciones, pesos o caché de prefijos compartida. Con $B=4$, $L=32$, $H_{\text{kv}}=8$, $d_k=128$, $T=8192$ y BF16 de dos bytes, son $2^{32}$ bytes o 4 GiB. Es una cuenta de capacidad, no un tiempo medido.
+
+Si una secuencia crece de $T$ a $T+1$, cada capa añade una clave y un valor por cabeza KV: el incremento es $2LH_{\text{kv}}d_kb$ bytes por secuencia. El lote multiplica ese incremento si todas las secuencias guardan estados separados. En un servidor real las longitudes pueden diferir y el asignador puede reservar bloques parcialmente vacíos; usar la longitud máxima para todo el lote es una cota de un almacenamiento denso, no necesariamente el consumo de una caché paginada. Compartir un prefijo también cambia el número de copias físicas.
+
+<Figure title="El coste de conservar el contexto" interactive caption="Compara el número elegido de cabezas KV con 32. Las curvas usan la fórmula explícita de la sección; el contexto seleccionado determina la lectura numérica.">
+  <CacheBudget client:visible />
+</Figure>
+
+Para comparar arquitecturas concretas, la figura siguiente usa las dimensiones del [GPT-2 pequeño](https://github.com/openai/gpt-2/blob/master/src/model.py), [Llama 2 7B](https://arxiv.org/html/2307.09288), [Llama 3 8B](https://github.com/meta-llama/llama-models/blob/main/models/sku_list.py) y [DeepSeek-V2](https://huggingface.co/deepseek-ai/DeepSeek-V2/blob/d7341000df4bf20ca2b0935b29c929305e7ece6e/config.json). Para MLA cuenta $L(d_c+d_h^R)$ valores por token: en la configuración citada son 60 capas y $512+64$ componentes. No aplica la fórmula MHA a ese estado comprimido. Los parámetros de pesos se aproximan por 124 millones, 7, 8 y 236 mil millones; se supone que todos los pesos y la caché usan el número elegido de bytes. El presupuesto de 8 GiB es una referencia hipotética, no una medición de la GPU actual.
+
+<Figure title="Cuatro presupuestos de caché" interactive caption="Elige arquitectura, longitud, lote y bytes por valor. El control se limita a 8192 tokens aunque un modelo admita más. Los pesos son aproximados; la cuenta omite temporales, metadatos, cuantización y reparto entre dispositivos, de modo que caber en esta suma no garantiza ejecutar el modelo.">
+  <ModelBudgets client:visible />
+</Figure>
+
+## Dos fases y un límite que cambia
+
+En <Concept id="m18.prefill-decode-phases">prefill y decodificación</Concept>, el mismo modelo tiene formas de trabajo distintas. Prefill procesa muchas posiciones del prompt en paralelo y puede reutilizar pesos en productos matriciales grandes. Decodificación genera pocas posiciones nuevas por secuencia y lee repetidamente pesos y caché; con lote pequeño suele tener menor <Ref to="m09.arithmetic-intensity">intensidad aritmética</Ref>. El <Ref to="m09.roofline-model">roofline</Ref> sugiere cuándo el tráfico limita el rendimiento, pero el régimen efectivo depende de lote, contexto, kernel y hardware. No toda decodificación está necesariamente limitada por ancho de banda, ni todo prefill por cómputo.
+
+En una capa lineal BF16 de $d\times d$, un vector requiere aproximadamente $2d^2$ FLOPs y leer $2d^2$ bytes de pesos, si cada peso se lee una vez desde memoria externa y se ignoran entradas y salidas: la intensidad ideal es un FLOP por byte. Al agrupar $r$ vectores, los mismos pesos pueden servir a $r$ filas y el numerador se multiplica por $r$; el tráfico de activaciones y la capacidad de caché impiden extrapolar esa mejora sin límites. Para la atención incremental hay además que leer K y V del contexto, por lo que el coste cambia al crecer $T$ aunque la matriz de pesos sea la misma.
+
+El techo siguiente es un modelo ilustrativo con dos cifras de la ejecución en RTX 4060 portátil documentada en <Ref to="m00-l16">el laboratorio de memoria y precisión</Ref>: aproximadamente 18 TFLOP/s en matmul BF16 grande y 205 GB/s de memoria. Son tasas medidas en operaciones distintas y condiciones concretas, no máximos garantizados ni medidas actuales de la máquina. Para una lineal de $4096\times4096$, el modelo cuenta $2rd^2$ FLOPs y $2(d^2+2rd)$ bytes con $r$ filas, leyendo cada entrada y peso y escribiendo la salida una vez. Para atención usa una cabeza de dimensión 64: en prefill supone dos productos completos y materialización de puntuaciones y probabilidades; en decodificación cuenta una consulta y la lectura de K y V. Omite cachés y sobrecostes: los puntos solo son cotas de ese modelo.
+
+<Figure title="Dos intensidades sobre un techo" interactive caption="Compara las cotas del modelo para una lineal y una cabeza de atención. Aumenta las filas y cambia de fase. Las tasas de referencia proceden de m00-l16; los puntos no son mediciones de estos kernels.">
+  <Roofline client:visible />
+</Figure>
+
+```python run title="Comprobar las intensidades del modelo"
+d, dk, rows, T = 4096, 64, 8, 2048
+linear_i = (2*rows*d*d)/(2*(d*d+2*rows*d))
+decode_i = (4*T*dk)/(2*(2*T*dk+2*dk))
+prefill_i = (4*T*T*dk)/(2*(4*T*T+4*T*dk))
+ridge = 18000/205  # GFLOP/s dividido entre GB/s
+print('lineal, decode, prefill, cruce (FLOP/byte):', linear_i, decode_i, prefill_i, ridge)
+```
+
+La posición de la consulta nueva debe ser la longitud del prefijo antes de añadirla, respetando la convención de índices del modelo. Con RoPE se rota cada consulta y clave con su posición absoluta correcta; se puede guardar la clave ya rotada. Reiniciar la posición en cada paso cambia los logits aunque el programa siga ejecutándose. Concatenar un tensor nuevo por token puede copiar todo el prefijo repetidamente; preasignar capacidad y llevar una longitud válida evita esas copias, a cambio de reservar espacio.
+
+## Compartir cabezas
+
+La <Concept id="m18.multi-query-attention">atención multi-query</Concept> (MQA) conserva múltiples consultas, pero comparte una cabeza de claves y valores entre ellas. [Shazeer](https://arxiv.org/abs/1911.02150) la propone para reducir tráfico de KV durante inferencia incremental. La <Concept id="m18.grouped-query-attention">atención grouped-query</Concept> (GQA) usa $G$ cabezas KV para $H$ consultas, normalmente con $H$ divisible por $G$: cada grupo de $H/G$ consultas comparte una clave y un valor. $G=1$ es MQA y $G=H$ es MHA.
+
+Al pasar de $H$ a $G$ cabezas KV, con el resto fijo, el tamaño de caché baja por $G/H$. No se sigue de ahí que el tiempo baje por el mismo factor: pesos, proyecciones, implementación y lote también cuentan. [Ainslie et al.](https://arxiv.org/html/2305.13245) convierten un checkpoint MHA promediando proyecciones K y V dentro de cada grupo y continúan el entrenamiento. Esa conversión no conserva exactamente la función original; sus comparaciones de calidad y velocidad corresponden a los modelos y tareas evaluados, no a una ley general.
+
+Por ejemplo, con 32 consultas y 8 cabezas KV, cada grupo contiguo de cuatro consultas comparte una proyección de clave y otra de valor. Las consultas siguen siendo distintas, de modo que sus distribuciones de atención pueden diferir aunque lean los mismos valores. La memoria KV es una cuarta parte de la alternativa con 32 cabezas KV si capas, dimensiones, longitud y formato coinciden. El promedio de cuatro matrices es un punto de partida para cada cabeza compartida, no una identidad matemática que conserve los cuatro productos originales: el ajuste posterior debe medirse sobre datos y presupuesto explícitos.
+
+Para ver la operación de conversión sin atribuirle un resultado de calidad, esta celda usa proyecciones sintéticas con una cabeza por primer eje. Las cuatro cabezas se agrupan en dos pares contiguos; las consultas y la proyección de salida se mantienen aparte.
+
+```python run title="Agrupar proyecciones sintéticas"
+import numpy as np
+rg = np.random.default_rng(4)
+Wk_mha = rg.normal(size=(4,2,8))
+Wv_mha = rg.normal(size=(4,2,8))
+Wk_gqa = Wk_mha.reshape(2,2,2,8).mean(axis=1)
+Wv_gqa = Wv_mha.reshape(2,2,2,8).mean(axis=1)
+assert np.allclose(Wk_gqa[0], (Wk_mha[0]+Wk_mha[1])/2)
+assert np.allclose(Wv_gqa[1], (Wv_mha[2]+Wv_mha[3])/2)
+print('formas MHA y GQA:', Wk_mha.shape, Wk_gqa.shape)
+```
+
+<Figure title="Qué cabeza comparte cada consulta" interactive caption="Elige entre una y ocho cabezas KV. Las ocho consultas permanecen; las conexiones muestran qué cabeza KV comparte cada grupo contiguo. La proporción de caché supone el mismo tamaño por cabeza.">
+  <Groups client:visible />
+</Figure>
+
+## Un control de igualdad incremental
+
+Esta celda construye una atención causal GQA de una capa con matrices y entradas sintéticas deterministas. La ruta completa y la incremental comparten los mismos pesos; no carga ni sustituye el GPT del curso. Compara con tolerancia numérica, pues distintos órdenes de cálculo pueden redondear de forma diferente. Los índices de Python empiezan en cero.
+
+```python run title="Caché preasignada y atención GQA"
+import numpy as np
+
+rng = np.random.default_rng(8)
+T, d, H, G, dk = 6, 8, 4, 2, 2
+X = rng.normal(size=(T, d))
+Wq = rng.normal(size=(H, dk, d))
+Wk = rng.normal(size=(G, dk, d))
+Wv = rng.normal(size=(G, dk, d))
+
+def attention(q, k, v):
+    score = (k @ q)/np.sqrt(q.size)
+    p = np.exp(score-score.max())
+    p /= p.sum()
+    return p @ v
+
+def full(x):
+    q = np.einsum('hdm,tm->thd', Wq, x)
+    k = np.einsum('gdm,tm->tgd', Wk, x)
+    v = np.einsum('gdm,tm->tgd', Wv, x)
+    return np.array([[attention(q[t,h], k[:t+1,h//(H//G)], v[:t+1,h//(H//G)])
+                      for h in range(H)] for t in range(len(x))])
+
+def incremental(x):
+    keys = np.empty((len(x),G,dk))
+    values = np.empty_like(keys)
+    out = []
+    for t, xt in enumerate(x):
+        q = np.einsum('hdm,m->hd', Wq, xt)
+        keys[t] = np.einsum('gdm,m->gd', Wk, xt)
+        values[t] = np.einsum('gdm,m->gd', Wv, xt)
+        out.append([attention(q[h], keys[:t+1,h//(H//G)], values[:t+1,h//(H//G)])
+                    for h in range(H)])
+    return np.array(out)
+
+a, b = full(X), incremental(X)
+print('error máximo:', np.max(np.abs(a-b)))
+assert np.allclose(a,b,rtol=1e-12,atol=1e-12)
+print('caché del ejercicio, GiB:', 2*4*32*8*128*8192*2/2**30)
+```
+
+Este GPT pequeño ejecutable en el navegador usa dos bloques causales, posiciones aprendidas, LayerNorm, GELU y cabeza de salida atada. Inicializa pesos sintéticos con semilla y no pretende ser el checkpoint entrenado de la lección 11. Compara todos los logits de los prefijos reconstruidos con la caché preasignada y cronometra ambos recorridos. Una sola medición pequeña en Pyodide depende del navegador; el siguiente laboratorio local usa el checkpoint real.
+
+```python run title="GPT NumPy con caché en el navegador"
+import time
+import numpy as np
+rng=np.random.default_rng(4)
+d,h,L,V,T=16,4,2,24,16; dh=d//h
+token=rng.normal(0,0.1,(V,d)); position=rng.normal(0,0.1,(T,d))
+blocks=[]
+for _ in range(L):
+    blocks.append({name:rng.normal(0,0.1,shape) for name,shape in (
+        ('q',(d,d)),('k',(d,d)),('v',(d,d)),('o',(d,d)),
+        ('fc',(d,4*d)),('proj',(4*d,d)))})
+
+def norm(x):
+    z=x-x.mean(axis=-1,keepdims=True)
+    return z/np.sqrt((z*z).mean(axis=-1,keepdims=True)+1e-5)
+def mlp(x,b):
+    z=x@b['fc']
+    return (0.5*z*(1+np.tanh(np.sqrt(2/np.pi)*(z+0.044715*z**3))))@b['proj']
+def full(ids):
+    n=len(ids); x=token[ids]+position[:n]
+    for b in blocks:
+        a=norm(x)
+        q,k,v=[(a@b[name]).reshape(n,h,dh) for name in ('q','k','v')]
+        scores=np.einsum('thd,shd->hts',q,k)/np.sqrt(dh)
+        scores=np.where(np.arange(n)[None,None,:]<=np.arange(n)[None,:,None],scores,-np.inf)
+        p=np.exp(scores-scores.max(axis=-1,keepdims=True)); p/=p.sum(axis=-1,keepdims=True)
+        x=x+np.einsum('hts,shd->thd',p,v).reshape(n,d)@b['o']
+        x=x+mlp(norm(x),b)
+    return norm(x)@token.T
+def cached(ids):
+    keys=np.empty((L,len(ids),h,dh)); values=np.empty_like(keys); out=[]
+    for t,idx in enumerate(ids):
+        x=token[idx]+position[t]
+        for layer,b in enumerate(blocks):
+            a=norm(x); q=(a@b['q']).reshape(h,dh)
+            keys[layer,t]=(a@b['k']).reshape(h,dh)
+            values[layer,t]=(a@b['v']).reshape(h,dh)
+            scores=np.einsum('hd,shd->hs',q,keys[layer,:t+1])/np.sqrt(dh)
+            p=np.exp(scores-scores.max(axis=-1,keepdims=True)); p/=p.sum(axis=-1,keepdims=True)
+            x=x+np.einsum('hs,shd->hd',p,values[layer,:t+1]).reshape(d)@b['o']
+            x=x+mlp(norm(x),b)
+        out.append(norm(x)@token.T)
+    return np.stack(out)
+
+ids=np.arange(T)%V
+start=time.perf_counter()
+reference=np.stack([full(ids[:i+1])[-1] for i in range(T)])
+dense_seconds=time.perf_counter()-start
+start=time.perf_counter(); reused=cached(ids); cached_seconds=time.perf_counter()-start
+error=np.max(np.abs(reference-reused))
+print('error máximo:',error,'segundos prefijos/caché:',dense_seconds,cached_seconds)
+assert np.allclose(reference,reused,atol=1e-10,rtol=1e-10)
+```
+
+Para conectar esa idea con el GPT real de <Ref to="m18-l11">la lección 11</Ref>, descarga su `gpt-numpy.npz` desde el panel y coloca el archivo en el directorio del laboratorio local, o indica su ruta mediante la variable de entorno `ORYON_GPT_NUMPY`. La celda siguiente carga sus pesos sin pickle. Reconstruye el forward del modelo con posiciones aprendidas y compara todos los logits de una ventana con el cálculo incremental que preasigna K y V por capa. Usa evaluación sin dropout, como esa implementación. El archivo es el tuyo; el laboratorio no depende de los archivos de revisión del curso.
+
+```python run runtime=local title="Caché incremental para el GPT exportado"
+import json, os
+import time
+from pathlib import Path
+import numpy as np
+
+path = Path(os.environ.get('ORYON_GPT_NUMPY', 'gpt-numpy.npz'))
+if not path.is_file():
+    raise FileNotFoundError(f'Descarga gpt-numpy.npz de m18-l11 e indica su ruta: {path}')
+with np.load(path, allow_pickle=False) as archive:
+    cfg = json.loads(str(archive['config']))
+    chars = archive['characters'].tolist()
+    p = {key: archive[key].copy() for key in archive.files if key not in ('config','characters')}
+assert len(chars) == cfg['vocab'] and cfg['width'] % cfg['heads'] == 0
+
+def ln(x,g,b):
+    z=x-x.mean(axis=-1,keepdims=True)
+    return z/np.sqrt(np.mean(z*z,axis=-1,keepdims=True)+1e-5)*g+b
+
+def mlp(x, pre):
+    z=x @ p[pre+'fc.w'] + p[pre+'fc.b']
+    z=.5*z*(1+np.tanh(np.sqrt(2/np.pi)*(z+.044715*z**3)))
+    return z @ p[pre+'proj.w'] + p[pre+'proj.b']
+
+def full_logits(ids):
+    n=len(ids); h=cfg['heads']; d=cfg['width']; dh=d//h
+    x=p['token'][ids]+p['position'][:n]
+    for layer in range(cfg['layers']):
+        pre=f'block.{layer}.'
+        a=ln(x,p[pre+'n1.g'],p[pre+'n1.b'])
+        q,k,v=[(a @ p[pre+name+'.w'] + p[pre+name+'.b']).reshape(n,h,dh) for name in ('q','k','v')]
+        score=np.einsum('thd,shd->hts',q,k)/np.sqrt(dh)
+        score=np.where(np.arange(n)[None,None,:] <= np.arange(n)[None,:,None],score,-np.inf)
+        prob=np.exp(score-score.max(axis=-1,keepdims=True)); prob/=prob.sum(axis=-1,keepdims=True)
+        joined=np.einsum('hts,shd->thd',prob,v).reshape(n,d)
+        u=x+joined @ p[pre+'o.w']+p[pre+'o.b']
+        x=u+mlp(ln(u,p[pre+'n2.g'],p[pre+'n2.b']),pre)
+    return ln(x,p['final.g'],p['final.b']) @ p['token'].T
+
+def incremental_logits(ids):
+    n=len(ids); h=cfg['heads']; d=cfg['width']; dh=d//h
+    if not 1 <= n <= cfg['context']: raise ValueError('longitud fuera del contexto')
+    keys=np.empty((cfg['layers'],n,h,dh)); values=np.empty_like(keys)
+    outputs=[]
+    for t, token in enumerate(ids):
+        x=p['token'][token]+p['position'][t]
+        for layer in range(cfg['layers']):
+            pre=f'block.{layer}.'
+            a=ln(x,p[pre+'n1.g'],p[pre+'n1.b'])
+            q=(a @ p[pre+'q.w']+p[pre+'q.b']).reshape(h,dh)
+            keys[layer,t]=(a @ p[pre+'k.w']+p[pre+'k.b']).reshape(h,dh)
+            values[layer,t]=(a @ p[pre+'v.w']+p[pre+'v.b']).reshape(h,dh)
+            score=np.einsum('hd,shd->hs',q,keys[layer,:t+1])/np.sqrt(dh)
+            prob=np.exp(score-score.max(axis=-1,keepdims=True)); prob/=prob.sum(axis=-1,keepdims=True)
+            joined=np.einsum('hs,shd->hd',prob,values[layer,:t+1]).reshape(d)
+            u=x+joined @ p[pre+'o.w']+p[pre+'o.b']
+            x=u+mlp(ln(u,p[pre+'n2.g'],p[pre+'n2.b']),pre)
+        outputs.append(ln(x,p['final.g'],p['final.b']) @ p['token'].T)
+    return np.stack(outputs)
+
+ids=np.arange(min(5,cfg['context'])) % cfg['vocab']
+full, cached=full_logits(ids), incremental_logits(ids)
+print('Configuración:',cfg,'tokens de prueba:',ids.tolist())
+print('Máximo error entre logits:',np.max(np.abs(full-cached)))
+assert np.allclose(full,cached,rtol=1e-10,atol=1e-10)
+long_ids=np.arange(min(cfg['context'],32)) % cfg['vocab']
+def repeated_prefixes():
+    return np.stack([full_logits(long_ids[:t+1])[-1] for t in range(len(long_ids))])
+start=time.perf_counter(); repeated=repeated_prefixes(); dense_time=time.perf_counter()-start
+start=time.perf_counter(); reused=incremental_logits(long_ids); cache_time=time.perf_counter()-start
+assert np.allclose(repeated,reused,rtol=1e-10,atol=1e-10)
+print('Tiempo de una pasada, recalcular prefijos / caché, segundos:',dense_time,cache_time)
+```
+
+La comparación cubre una ventana dentro del contexto máximo. El cronómetro compara una sola pasada en CPU sobre esa ventana: úsalo para comprobar el flujo, no como una estimación estable ni como medida de GPU. El GPT de la lección 11 reinicia posiciones al recortar la ventana cuando se llena; no basta con expulsar una entrada de la caché y conservar las anteriores, porque al cambiar sus posiciones sus estados también cambian. Para esa política debes reconstruir la caché de la ventana recortada. Esta celda verifica MHA, mientras que el control anterior ejercita GQA.
+
+Ahora convierte las proyecciones K y V del archivo real por promedio de cabezas contiguas y calcula un forward GQA. Es una conversión inicial sin reentrenamiento: la diferencia de logits para esta ventana no es una medida de calidad de lenguaje. Con tantos grupos como cabezas, el resultado debe coincidir con MHA; con menos grupos no se espera igualdad.
+
+```python run runtime=local title="Convertir las cabezas del GPT exportado"
+def grouped_projection(weight, bias, groups):
+    d=cfg['width']; heads=cfg['heads']; dh=d//heads
+    if heads % groups: raise ValueError('grupos deben dividir las cabezas')
+    w=weight.reshape(d,groups,heads//groups,dh).mean(axis=2).reshape(d,groups*dh)
+    b=bias.reshape(groups,heads//groups,dh).mean(axis=1).reshape(groups*dh)
+    return w,b
+
+def gqa_logits(ids,groups):
+    n=len(ids); h=cfg['heads']; d=cfg['width']; dh=d//h; repeat=h//groups
+    x=p['token'][ids]+p['position'][:n]
+    for layer in range(cfg['layers']):
+        pre=f'block.{layer}.'
+        a=ln(x,p[pre+'n1.g'],p[pre+'n1.b'])
+        q=(a @ p[pre+'q.w']+p[pre+'q.b']).reshape(n,h,dh)
+        wk,bk=grouped_projection(p[pre+'k.w'],p[pre+'k.b'],groups)
+        wv,bv=grouped_projection(p[pre+'v.w'],p[pre+'v.b'],groups)
+        k=np.repeat((a @ wk+bk).reshape(n,groups,dh),repeat,axis=1)
+        v=np.repeat((a @ wv+bv).reshape(n,groups,dh),repeat,axis=1)
+        score=np.einsum('thd,shd->hts',q,k)/np.sqrt(dh)
+        score=np.where(np.arange(n)[None,None,:]<=np.arange(n)[None,:,None],score,-np.inf)
+        prob=np.exp(score-score.max(axis=-1,keepdims=True)); prob/=prob.sum(axis=-1,keepdims=True)
+        joined=np.einsum('hts,shd->thd',prob,v).reshape(n,d)
+        u=x+joined @ p[pre+'o.w']+p[pre+'o.b']
+        x=u+mlp(ln(u,p[pre+'n2.g'],p[pre+'n2.b']),pre)
+    return ln(x,p['final.g'],p['final.b']) @ p['token'].T
+
+reference=full_logits(ids)
+same=gqa_logits(ids,cfg['heads'])
+assert np.allclose(reference,same,rtol=1e-10,atol=1e-10)
+for groups in [g for g in (1,2,cfg['heads']) if g<=cfg['heads'] and cfg['heads']%g==0]:
+    difference=np.max(np.abs(gqa_logits(ids,groups)-reference))
+    print('grupos KV:',groups,'diferencia máxima de logits en la ventana:',difference)
+```
+
+## Comprimir y absorber
+
+La <Concept id="m18.multi-head-latent-attention">atención latente multi-head</Concept> (MLA) proyecta cada entrada a un vector latente $\vb{c}_j$ compartido, del que pueden recuperarse claves y valores de cada cabeza. Sin posición, si $\vb{k}_{j,h}=\mat{W}^K_h\vb{c}_j$, entonces
+
+$$
+\vb{q}_{i,h}\T\vb{k}_{j,h}=\vb{q}_{i,h}\T\mat{W}^K_h\vb{c}_j=(\mat{W}^{K\T}_h\vb{q}_{i,h})\T\vb{c}_j.
+$$
+
+La consulta transformada se calcula una vez por paso y cabeza; no hace falta reconstruir cada clave anterior. Análogamente, una proyección lineal de salida se puede componer con la proyección de valores después de sumar las contribuciones latentes, preservando las dimensiones y pesos de cada cabeza. La compresión no equivale automáticamente a un ahorro de tiempo: cambia formas de matmul y cómputo.
+
+Para la vía de valores, si $\vb{v}_{j,h}=W^V_h\vb{c}_j$, la salida de la cabeza es $\sum_j p_{ij,h}W^V_h\vb{c}_j=W^V_h\sum_j p_{ij,h}\vb{c}_j$. La suma se hace en el espacio latente y la proyección se aplica una vez a ese resultado. Esta reordenación requiere que la proyección sea lineal y común a las posiciones de la cabeza; una transformación no lineal o dependiente de $j$ entre el latente y el valor impediría esa igualdad general. El espacio latente reduce lo almacenado solo si sus dimensiones compensan la vía posicional y el resto del estado.
+
+RoPE introduce $\mat{R}_i\T\mat{R}_j$ entre consulta y proyección de clave; depende de $j$ y, en general, no conmuta con $\mat{W}^K_h$. No existe una única matriz fija que puedas absorber para todas las posiciones. [DeepSeek-V2](https://arxiv.org/html/2405.04434) separa una parte de contenido comprimida de una parte posicional con clave compartida que también se guarda. Su tabla 1 cuenta $(d_c+d_h^R)L$ elementos de caché por token para esa variante. MLA y MQA no tienen un orden universal de memoria sin especificar sus dimensiones.
+
+El control siguiente compara ambas formas de calcular el producto sin posición y muestra un contraejemplo al reordenamiento con rotaciones. Es solo álgebra con matrices pequeñas, no una implementación ni una medición de DeepSeek-V2.
+
+```python run title="Absorción y orden de RoPE"
+import numpy as np
+rng = np.random.default_rng(21)
+q = rng.normal(size=2)
+c = rng.normal(size=2)
+W = rng.normal(size=(2,2))
+direct = q @ (W @ c)
+absorbed = (W.T @ q) @ c
+assert np.allclose(direct,absorbed)
+def rotation(angle):
+    return np.array([[np.cos(angle),-np.sin(angle)],
+                     [np.sin(angle), np.cos(angle)]])
+Ri, Rj = rotation(0.3), rotation(1.1)
+actual = (Ri @ q) @ (Rj @ W @ c)
+naive = (W.T @ q) @ (Ri.T @ Rj @ c)
+print('diferencia de absorción sin posición:', abs(direct-absorbed))
+print('diferencia al permutar W y RoPE:', abs(actual-naive))
+assert not np.isclose(actual,naive)
+```
+
+En esta capa educativa completa, cada token deja en caché un latente de contenido y una clave posicional compartida rotada. Las consultas tienen una parte de contenido y otra posicional por cabeza. Se contrasta reconstruir K y V frente a absorber las proyecciones de contenido y acumular directamente latentes. Es una construcción pequeña con pesos aleatorios, no el modelo ni los pesos de DeepSeek-V2; tampoco mide calidad o velocidad.
+
+```python run title="Una capa latente con posición desacoplada"
+import numpy as np
+rng = np.random.default_rng(12)
+T, width, heads, d, latent, rope = 5, 8, 4, 4, 3, 2
+x = rng.normal(size=(T,width))
+down = rng.normal(size=(width,latent))
+wq = rng.normal(size=(width,heads,d))
+wqr = rng.normal(size=(width,heads,rope))
+wkr = rng.normal(size=(width,rope))
+wk = rng.normal(size=(heads,latent,d))
+wv = rng.normal(size=(heads,latent,d))
+wo = rng.normal(size=(heads*d,width))
+cache_c = x @ down
+q = np.einsum('tw,whd->thd', x, wq)
+qr = np.einsum('tw,whr->thr', x, wqr)
+kr = x @ wkr
+
+def rotate(z, position):
+    angle = position * 0.2
+    c,s = np.cos(angle),np.sin(angle)
+    return np.stack((c*z[...,0]-s*z[...,1], s*z[...,0]+c*z[...,1]),axis=-1)
+
+qr = np.stack([rotate(qr[i],i) for i in range(T)])
+kr = np.stack([rotate(kr[i],i) for i in range(T)])
+keys = np.einsum('tc,hcd->thd',cache_c,wk)
+values = np.einsum('tc,hcd->thd',cache_c,wv)
+
+def softmax(z):
+    e = np.exp(z-z.max(axis=-1,keepdims=True))
+    return e/e.sum(axis=-1,keepdims=True)
+
+for i in range(T):
+    # Referencia: reconstruye cada clave y valor de contenido por cabeza.
+    logits = (np.einsum('hd,jhd->hj',q[i],keys[:i+1]) + qr[i] @ kr[:i+1].T)/np.sqrt(d+rope)
+    p = softmax(logits)
+    direct = np.einsum('hj,jhd->hd',p,values[:i+1]).reshape(-1) @ wo
+    # La clave proyectada se absorbe en q y la suma de valores se hace en el espacio latente.
+    q_latent = np.einsum('hd,hcd->hc',q[i],wk)
+    logits_abs = (q_latent @ cache_c[:i+1].T + qr[i] @ kr[:i+1].T)/np.sqrt(d+rope)
+    latent_sum = softmax(logits_abs) @ cache_c[:i+1]
+    absorbed = np.einsum('hc,hcd->hd',latent_sum,wv).reshape(-1) @ wo
+    assert np.allclose(logits,logits_abs,atol=1e-12)
+    assert np.allclose(direct,absorbed,atol=1e-12)
+print('cinco prefijos: logits y salidas coinciden')
+print('elementos de caché latente por token:', latent+rope,
+      'frente a K y V reconstruidos:', 2*heads*d)
+```
+
+## Convertir y ajustar el GPT PyTorch pequeño
+
+La siguiente prueba toma el checkpoint pequeño de la lección 12, agrupa las proyecciones K y V por promedio y sigue entrenando cada variante sobre el mismo corpus. Copia la celda «GPT PyTorch y cargadores» a `gpt_pytorch.py`, genera `gpt-pytorch-small.pt` y guarda el texto de la lección 11 como `corpus.txt`; puedes dar otras rutas con las variables de entorno. La caché se construye paso a paso y se compara con el cálculo completo antes de entrenar. Las celdas PyTorch concatenan por claridad y copian el prefijo en cada paso: no son cachés optimizadas; el laboratorio NumPy anterior muestra preasignación. Se cronometra una pasada paralela del prefijo frente a una pasada secuencial con caché: ambas devuelven todos sus logits, pero son patrones de trabajo distintos y una pasada no es un benchmark estable. Los tiempos y pérdidas se generan en tu máquina: un conjunto pequeño, una semilla y pocos pasos no prueban equivalencia de calidad. Con posiciones aprendidas, al desplazar la ventana hay que reconstruir la caché.
+
+```python run runtime=local title="GQA en el GPT del curso"
+import os, math, time
+from pathlib import Path
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+assert torch.cuda.is_available(), 'el laboratorio requiere CUDA'
+scope={}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'),scope)
+path=Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt'))
+text=Path(os.environ.get('ORYON_CORPUS','corpus.txt')).read_text(encoding='utf-8')
+reference,chars=scope['load_checkpoint'](path,map_location='cpu')
+stoi={c:i for i,c in enumerate(chars)}
+assert len(text)>4000 and all(c in stoi for c in text)
+data=torch.tensor([stoi[c] for c in text],dtype=torch.long)
+split=int(0.8*len(data)); train,valid=data[:split],data[split:]
+length=reference.config['context']; heads=reference.config['heads']
+assert len(valid)>length+1
+
+class GroupedAttention(nn.Module):
+    def __init__(self,old,width,heads,groups):
+        super().__init__(); assert heads%groups==0
+        self.heads=heads; self.groups=groups; self.dh=width//heads
+        self.q=nn.Linear(width,width); self.o=nn.Linear(width,width)
+        self.k=nn.Linear(width,groups*self.dh); self.v=nn.Linear(width,groups*self.dh)
+        self.q.load_state_dict(old.q.state_dict()); self.o.load_state_dict(old.o.state_dict())
+        for name in ('k','v'):
+            source=getattr(old,name); dest=getattr(self,name)
+            with torch.no_grad():
+                dest.weight.copy_(source.weight.reshape(groups,heads//groups,self.dh,width).mean(1).reshape_as(dest.weight))
+                dest.bias.copy_(source.bias.reshape(groups,heads//groups,self.dh).mean(1).reshape_as(dest.bias))
+    def projected(self,x):
+        b,t,_=x.shape
+        q=self.q(x).view(b,t,self.heads,self.dh).transpose(1,2)
+        k=self.k(x).view(b,t,self.groups,self.dh).transpose(1,2)
+        v=self.v(x).view(b,t,self.groups,self.dh).transpose(1,2)
+        return q,k,v
+    def attend(self,q,k,v,causal):
+        k=k.repeat_interleave(self.heads//self.groups,dim=1)
+        v=v.repeat_interleave(self.heads//self.groups,dim=1)
+        z=F.scaled_dot_product_attention(q,k,v,is_causal=causal,dropout_p=0.)
+        return self.o(z.transpose(1,2).contiguous().view(z.shape[0],z.shape[2],-1))
+    def forward(self,x,diagnostics=False):
+        q,k,v=self.projected(x)
+        return self.attend(q,k,v,True),None
+    def decode(self,x,cache):
+        q,k,v=self.projected(x)
+        if cache is not None:
+            k=torch.cat((cache[0],k),dim=2); v=torch.cat((cache[1],v),dim=2)
+        return self.attend(q,k,v,False),(k,v)
+
+def convert(groups):
+    model,_=scope['load_checkpoint'](path,map_location='cpu')
+    model=model.float()
+    for block in model.blocks:
+        block.attn=GroupedAttention(block.attn,model.config['width'],heads,groups)
+    return model.cuda()
+
+@torch.no_grad()
+def incremental(model,ids):
+    caches=[None]*len(model.blocks); outputs=[]
+    for pos in range(ids.shape[1]):
+        x=model.token(ids[:,pos:pos+1])+model.position(torch.tensor([pos],device=ids.device))[None,:,:]
+        for i,block in enumerate(model.blocks):
+            a,caches[i]=block.attn.decode(block.n1(x),caches[i])
+            x=x+a; x=x+block.mlp(block.n2(x))
+        outputs.append(F.linear(model.final(x),model.token.weight))
+    return torch.cat(outputs,dim=1)
+
+probe=valid[:length].unsqueeze(0).cuda(); target=valid[1:length+1].unsqueeze(0).cuda()
+reference=reference.float().cuda().eval()
+with torch.no_grad(): original,_,_=reference(probe,target)
+steps=int(os.environ.get('ORYON_STEPS','20')); assert steps>0
+print('GPU:',torch.cuda.get_device_name(),'pasos por variante:',steps)
+for groups in (heads,heads//2,1):
+    model=convert(groups).eval()
+    with torch.no_grad():
+        # Una pasada de calentamiento antes de la comparación de tiempo.
+        model(probe,target); incremental(model,probe)
+        torch.cuda.synchronize(); start=time.perf_counter()
+        full,loss_before,_=model(probe,target)
+        torch.cuda.synchronize(); full_seconds=time.perf_counter()-start
+        start=time.perf_counter()
+        cached=incremental(model,probe)
+        torch.cuda.synchronize(); cached_seconds=time.perf_counter()-start
+    error=float((full-cached).abs().max())
+    assert torch.allclose(full,cached,atol=2e-5,rtol=2e-5)
+    if groups==heads: assert torch.allclose(full,original,atol=2e-5,rtol=2e-5)
+    optimizer=torch.optim.AdamW(model.parameters(),lr=3e-4)
+    gen=torch.Generator().manual_seed(19); model.train()
+    # No actualiza parámetros ni consume el generador de lotes.
+    optimizer.zero_grad(set_to_none=True)
+    _,warm_loss,_=model(probe,target); warm_loss.backward()
+    optimizer.zero_grad(set_to_none=True)
+    torch.cuda.synchronize(); start=time.perf_counter()
+    for _ in range(steps):
+        starts=torch.randint(len(train)-length,(4,),generator=gen).tolist()
+        xx=torch.stack([train[i:i+length] for i in starts]).cuda()
+        yy=torch.stack([train[i+1:i+length+1] for i in starts]).cuda()
+        optimizer.zero_grad(set_to_none=True); _,loss,_=model(xx,yy); loss.backward(); optimizer.step()
+    torch.cuda.synchronize(); elapsed=time.perf_counter()-start
+    model.eval()
+    with torch.no_grad(): _,loss_after,_=model(probe,target)
+    print('grupos',groups,'parámetros',sum(p.numel() for p in model.parameters()),
+          'error caché',error,'validación antes/después',float(loss_before),float(loss_after),
+          'segundos una pasada completa/caché',full_seconds,cached_seconds,
+          'tokens/s de entrenamiento',round(steps*4*length/elapsed))
+    del model,optimizer
+```
+
+Para comprobar también RoPE sobre el mini Llama de la lección 13, ejecuta allí su laboratorio para generar `mini-llama.pt`. Guarda las definiciones desde `class RMS` hasta el final de `class MiniLlama` en `mini_llama_classes.py`, precedidas por `import math`, `import torch`, `from torch import nn` y `from torch.nn import functional as F`. La celda carga ese archivo y `gpt_pytorch.py` de la lección 12, y reconstruye el modelo a partir de la configuración guardada. Agrupa K y V por promedio y compara la salida de cada prefijo con la decodificación incremental, aplicando RoPE a la posición absoluta de cada token. Después ajusta cada variante con los mismos lotes y compara una ventana de validación antes y después. Menos grupos reducen parámetros de K y V, de modo que no se iguala la capacidad; una semilla y una ventana no permiten concluir calidad general.
+
+```python run runtime=local title="Caché con RoPE en mini Llama"
+from pathlib import Path
+import os, math, torch
+from torch import nn
+from torch.nn import functional as F
+
+mini_scope={}
+exec(Path(os.environ.get('ORYON_MINI_CODE','mini_llama_classes.py')).read_text(encoding='utf-8'),mini_scope)
+gpt_scope={}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'),gpt_scope)
+state=torch.load(Path(os.environ.get('ORYON_MINI','mini-llama.pt')),map_location='cpu',weights_only=True)
+assert not state['qknorm'], 'este control usa el checkpoint sin QK-norm'
+mini_chars=state['characters']; config=state['config']
+corpus=Path(os.environ.get('ORYON_CORPUS','corpus.txt')).read_text(encoding='utf-8')
+stoi={c:i for i,c in enumerate(mini_chars)}
+assert len(corpus)>4000 and all(c in stoi for c in corpus)
+all_ids=torch.tensor([stoi[c] for c in corpus],dtype=torch.long)
+split=int(len(all_ids)*0.8); mini_train,mini_valid=all_ids[:split],all_ids[split:]
+length=min(config['context'],32); steps=int(os.environ.get('ORYON_STEPS','20'))
+assert steps>0 and len(mini_valid)>length+1
+vx=mini_valid[:length].unsqueeze(0).cuda(); vy=mini_valid[1:length+1].unsqueeze(0).cuda()
+
+def load_mini():
+    original=gpt_scope['TorchGPT'](**config)
+    model=mini_scope['MiniLlama'](original,False)
+    model.load_state_dict(state['state_dict'],strict=True)
+    return model.cuda().eval()
+
+def rotate_at(z,start):
+    d=z.shape[-1]
+    freq=torch.exp(-math.log(10000)*torch.arange(0,d,2,device=z.device,dtype=z.dtype)/d)
+    angle=(torch.arange(z.shape[-2],device=z.device,dtype=z.dtype)+start)[:,None]*freq
+    c,s=angle.cos(),angle.sin(); even,odd=z[...,0::2],z[...,1::2]
+    return torch.stack((even*c-odd*s,even*s+odd*c),dim=-1).flatten(-2)
+
+class RotaryGrouped(nn.Module):
+    def __init__(self,old,groups):
+        super().__init__(); self.heads=old.heads; self.groups=groups
+        width=old.q.in_features; self.dh=width//self.heads
+        assert self.heads%groups==0 and self.dh%2==0
+        self.q=old.q; self.o=old.o
+        self.k=nn.Linear(width,groups*self.dh,bias=False,device=old.k.weight.device)
+        self.v=nn.Linear(width,groups*self.dh,bias=False,device=old.v.weight.device)
+        for name in ('k','v'):
+            src=getattr(old,name).weight; dst=getattr(self,name).weight
+            with torch.no_grad():
+                dst.copy_(src.reshape(groups,self.heads//groups,self.dh,width).mean(1).reshape_as(dst))
+    def project(self,x,pos):
+        b,t,_=x.shape
+        q=self.q(x).view(b,t,self.heads,self.dh).transpose(1,2)
+        k=self.k(x).view(b,t,self.groups,self.dh).transpose(1,2)
+        v=self.v(x).view(b,t,self.groups,self.dh).transpose(1,2)
+        return rotate_at(q,pos),rotate_at(k,pos),v
+    def attend(self,q,k,v,causal):
+        k=k.repeat_interleave(self.heads//self.groups,dim=1)
+        v=v.repeat_interleave(self.heads//self.groups,dim=1)
+        z=F.scaled_dot_product_attention(q,k,v,is_causal=causal,dropout_p=0.)
+        return self.o(z.transpose(1,2).contiguous().view(z.shape[0],z.shape[2],-1))
+    def forward(self,x):
+        q,k,v=self.project(x,0)
+        return self.attend(q,k,v,True)
+    def decode(self,x,pos,cache):
+        q,k,v=self.project(x,pos)
+        if cache is not None:
+            k=torch.cat((cache[0],k),dim=2); v=torch.cat((cache[1],v),dim=2)
+        return self.attend(q,k,v,False),(k,v)
+
+@torch.no_grad()
+def mini_decode(model,ids):
+    cache=[None]*len(model.blocks); result=[]
+    for pos in range(ids.shape[1]):
+        x=model.token(ids[:,pos:pos+1])
+        for i,block in enumerate(model.blocks):
+            attn,cache[i]=block.attn.decode(block.n1(x),pos,cache[i])
+            x=x+attn; z=block.n2(x)
+            x=x+block.down(F.silu(block.gate(z))*block.up(z))
+        result.append(F.linear(model.final(x),model.token.weight))
+    return torch.cat(result,dim=1)
+
+tokens=torch.tensor([list(range(min(16,len(mini_chars))))],device='cuda')
+reference=load_mini()
+with torch.no_grad(): expected=reference.logits(tokens)
+for groups in (config['heads'],config['heads']//2,1):
+    model=load_mini()
+    for block in model.blocks: block.attn=RotaryGrouped(block.attn,groups)
+    with torch.no_grad():
+        full=model.logits(tokens); cached=mini_decode(model,tokens)
+    error=float((full-cached).abs().max())
+    assert torch.allclose(full,cached,atol=2e-5,rtol=2e-5)
+    if groups==config['heads']: assert torch.allclose(full,expected,atol=2e-5,rtol=2e-5)
+    with torch.no_grad(): before=float(F.cross_entropy(model.logits(vx).reshape(-1,len(mini_chars)),vy.reshape(-1)))
+    optimizer=torch.optim.AdamW(model.parameters(),lr=3e-4)
+    gen=torch.Generator().manual_seed(19); model.train()
+    for _ in range(steps):
+        starts=torch.randint(len(mini_train)-length,(4,),generator=gen).tolist()
+        xx=torch.stack([mini_train[i:i+length] for i in starts]).cuda()
+        yy=torch.stack([mini_train[i+1:i+length+1] for i in starts]).cuda()
+        optimizer.zero_grad(set_to_none=True)
+        loss=F.cross_entropy(model.logits(xx).reshape(-1,len(mini_chars)),yy.reshape(-1))
+        loss.backward(); optimizer.step()
+    model.eval()
+    with torch.no_grad(): after=float(F.cross_entropy(model.logits(vx).reshape(-1,len(mini_chars)),vy.reshape(-1)))
+    print('grupos',groups,'parámetros',sum(p.numel() for p in model.parameters()),
+          'error caché RoPE',error,'validación antes/después',round(before,4),round(after,4),'pasos',steps)
+```
+
+La figura recoge una ejecución de esa celda en RTX 3060, PyTorch 2.11.0+cu128, con el mini Llama de la lección 13, semilla 19 para los lotes y 20 pasos por configuración. El checkpoint usado tiene SHA-256 `c0c99c8e304b40113aab1a5ec4136cafa5cc0df453e297dcb720c37553995413`; tu archivo puede ser diferente. Muestra la misma ventana de validación antes y después del ajuste. Las diferencias de parámetros y la escasa duración impiden atribuir una ventaja general de calidad a un número de grupos; la celda permite regenerar los resultados con tu propio checkpoint.
+
+<Figure title="Un ajuste breve tras agrupar cabezas" interactive caption="Elige 1, 2 o 4 grupos KV. Compara pérdida antes y después y observa que el número de parámetros cambia. Es una medición de una ejecución corta y una ventana.">
+  <GQAMeasured client:visible />
+</Figure>
+
+Esta última medición lleva la capa latente educativa a CUDA. Las matrices y entradas son aleatorias y no se entrenan: la tasa de tokens describe solo este bucle de una capa, no el mini Llama completo ni DeepSeek. Se preasignan las dos cachés y se compara el último resultado absorbido con la reconstrucción explícita de K y V. El recuento teórico de bytes de caché es distinto del pico total que incluye temporales y el redondeo de reservas del asignador. La concatenación de cabezas y su proyección de salida se omiten en ambas rutas.
+
+```python run runtime=local title="Una capa latente en CUDA"
+import math, time, torch
+assert torch.cuda.is_available()
+torch.manual_seed(12)
+device='cuda'; T=128; width=64; heads=4; d=16; latent=32; rope=4
+x=torch.randn(T,width,device=device)
+wd=torch.randn(width,latent,device=device)*0.1
+wq=torch.randn(width,heads,d,device=device)*0.1
+wqr=torch.randn(width,heads,rope,device=device)*0.1
+wkr=torch.randn(width,rope,device=device)*0.1
+wk=torch.randn(heads,latent,d,device=device)*0.1
+wv=torch.randn(heads,latent,d,device=device)*0.1
+
+def rotary(z,pos):
+    freq=torch.exp(-math.log(10000)*torch.arange(0,rope,2,device=z.device)/rope)
+    angle=pos*freq; c,s=angle.cos(),angle.sin()
+    a,b=z[...,0::2],z[...,1::2]
+    return torch.stack((a*c-b*s,a*s+b*c),dim=-1).flatten(-2)
+
+torch.cuda.synchronize(); before=torch.cuda.memory_allocated()
+cache_c=torch.empty(T,latent,device=device); cache_r=torch.empty(T,rope,device=device)
+allocated=torch.cuda.memory_allocated()-before
+def run():
+    for i in range(T):
+        cache_c[i]=x[i]@wd; cache_r[i]=rotary(x[i]@wkr,i)
+        q=torch.einsum('w,whd->hd',x[i],wq)
+        qr=rotary(torch.einsum('w,whr->hr',x[i],wqr),i)
+        qlat=torch.einsum('hd,hcd->hc',q,wk)
+        scores=(qlat@cache_c[:i+1].T+qr@cache_r[:i+1].T)/math.sqrt(d+rope)
+        p=scores.softmax(-1)
+        z=torch.einsum('hc,hcd->hd',p@cache_c[:i+1],wv)
+    return z,q,qr
+with torch.no_grad():
+    run(); torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats(); start=time.perf_counter()
+    z,q,qr=run(); torch.cuda.synchronize(); elapsed=time.perf_counter()-start
+    peak=torch.cuda.max_memory_allocated()
+    keys=torch.einsum('tc,hcd->thd',cache_c,wk)
+    values=torch.einsum('tc,hcd->thd',cache_c,wv)
+    scores=(torch.einsum('hd,thd->ht',q,keys)+qr@cache_r.T)/math.sqrt(d+rope)
+    direct=torch.einsum('ht,thd->hd',scores.softmax(-1),values)
+    error=float((z-direct).abs().max())
+    assert torch.allclose(z,direct,atol=1e-5,rtol=1e-5)
+print('GPU:',torch.cuda.get_device_name(),'error máximo:',error)
+print('bytes teóricos de caché:',T*(latent+rope)*4,'incremento asignado:',allocated,
+      'pico total asignado MiB:',round(peak/2**20,2),'tokens/s de una pasada:',round(T/elapsed))
+```
+
+<Warning>No compares calidad de variantes sin controlar parámetros, datos y presupuesto de entrenamiento. No sustituyas por una caché sin desplazamiento posicional correcto ni presentes como mejora de prefill una optimización de decodificación.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="memoria" question="Para 32 capas, 8 cabezas KV, dimensión 128, 8192 tokens, lote 4 y BF16 de dos bytes, ¿cuántos GiB ocupa la caché?" answer={4} hints={["Cuenta por separado K y V y divide por 2³⁰."]} solution="2 × 4 × 32 × 8 × 128 × 8192 × 2 = 2³² bytes = 4 GiB." />
+
+<NumericExercise id="intensidad" question="Una capa lineal de 4096 × 4096 aplica un solo vector. Cuenta 2 FLOPs por peso y lee cada peso BF16 una vez desde memoria externa. Ignorando tráfico de entrada y salida, ¿cuántos FLOPs por byte da esta estimación?" answer={1} hints={["Cada peso contribuye una multiplicación y una suma, y ocupa dos bytes."]} solution="El trabajo es 2 × 4096² FLOPs y los pesos son 2 × 4096² bytes; el cociente es 1 FLOP por byte. Tráfico adicional reduce la intensidad; reutilización y agrupación de varias solicitudes pueden aumentarla." />
+
+<ProofExercise id="absorcion" statement="Sin RoPE, una proyección de claves puede absorberse en la consulta." setup="Sea k = Wc, con q y k de la misma dimensión y c de dimensión latente." steps={[
+  {prompt:"¿Cómo reescribes q transpuesta por Wc?",options:["Como (W transpuesta por q) transpuesta por c", "Como q transpuesta por c sin cambiar q", "Como W por q transpuesta por c"],answer:0,optionNotes:["Es asociatividad y traspuesta del producto.","La matriz W no desaparece.","Las formas no coinciden en general."]},
+  {prompt:"¿Por qué una rotación posicional de clave dificulta esa absorción?",options:["La rotación depende de la posición de cada clave y se interpone en el producto", "Las rotaciones son siempre iguales", "La multiplicación de matrices conmuta"],answer:0,optionNotes:["No hay una sola proyección fija absorbida que sirva para todas las posiciones en general.","RoPE cambia con la posición.","El producto matricial no conmuta en general."]}
+]} conclusion="Se puede mantener una vía de contenido absorbible y otra posicional explícita, como en MLA desacoplada." />
+
+<Quiz id="orden" question="¿Se puede ordenar siempre MHA, GQA, MQA y MLA por memoria solo por sus nombres?" options={["No: MLA depende de las dimensiones latente y posicional", "Sí: MLA siempre ocupa menos que MQA", "Sí: MHA siempre ocupa menos que GQA para el mismo modelo", "Sí: la memoria no depende del número de capas"]} answer={0} optionNotes={["La fórmula de MLA debe compararse con las dimensiones concretas de cada alternativa.","Una dimensión latente puede superar el tamaño de la caché MQA.","Con el resto igual, GQA tiene menos cabezas KV que MHA.","Cada capa almacena su propia caché."]} explanation="MHA, GQA y MQA se ordenan por cabezas KV si los demás factores coinciden; MLA necesita una cuenta aparte." />
+
+<CodeExercise id="paso-gqa" prompt="Implementa decode_step(q, k, v, keys, values, pos). q tiene forma H × d, k y v tienen forma G × d y las cachés preasignadas tienen forma T × G × d. Guarda k y v en pos y devuelve H × d con atención sobre posiciones 0 a pos. H es divisible por G y cada grupo contiguo de H/G consultas comparte cabeza KV. Usa softmax estable." starter={`import numpy as np
+def decode_step(q, k, v, keys, values, pos):
+    pass`} tests={`import numpy as np
+def test_incremental():
+    "Iguala la atención causal completa en cada posición"
+    r = np.random.default_rng(12)
+    T,H,G,d = 5,4,2,3
+    q = r.normal(size=(T,H,d))
+    k = r.normal(size=(T,G,d))
+    v = r.normal(size=(T,G,d))
+    keys, values = np.zeros_like(k), np.zeros_like(v)
+    for t in range(T):
+        got = decode_step(q[t], k[t], v[t], keys, values, t)
+        assert got is not None and np.asarray(got).shape == (H,d)
+        for h in range(H):
+            g = h//(H//G)
+            z = k[:t+1,g] @ q[t,h] / np.sqrt(d)
+            p = np.exp(z-z.max()); p /= p.sum()
+            assert np.allclose(got[h], p @ v[:t+1,g]), 'revisa grupo, máscara y escala'
+    assert np.allclose(keys,k) and np.allclose(values,v), 'debe actualizar las cachés'
+def test_estabilidad():
+    "El softmax no desborda con logits grandes"
+    keys = np.zeros((2,1,2)); values = np.zeros_like(keys)
+    decode_step(np.ones((2,2))*100, np.ones((1,2))*100, np.ones((1,2)), keys, values, 0)
+    out = decode_step(np.ones((2,2))*100, np.ones((1,2))*200, np.ones((1,2))*2, keys, values, 1)
+    assert np.isfinite(out).all() and np.allclose(out, 2)
+`} solution={`import numpy as np
+def decode_step(q, k, v, keys, values, pos):
+    keys[pos] = k
+    values[pos] = v
+    H, d = q.shape
+    G = k.shape[0]
+    out = np.empty((H,d))
+    for h in range(H):
+        g = h//(H//G)
+        z = keys[:pos+1,g] @ q[h] / np.sqrt(d)
+        p = np.exp(z-z.max())
+        p /= p.sum()
+        out[h] = p @ values[:pos+1,g]
+    return out`} hints={["Agrupa las consultas contiguas y utiliza solo el prefijo válido de la caché.", "Resta el máximo antes de exponenciar los logits."]} />
+
+<KeyIdea>La caché KV evita recalcular el pasado causal, pero ocupa memoria y debe leerse. Compartir o comprimir reduce ese estado con compromisos arquitectónicos y exige respetar las posiciones.</KeyIdea>

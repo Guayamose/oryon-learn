@@ -12,7 +12,7 @@ export default function DegradationCurves() {
   const [depth,setDepth]=useState<18|34>(34);
   const row=data.find(x=>x.depth===depth)!;
   return <Widget layout="bottom" hint="Compara arquitecturas de 18 y 34 capas en la evaluación publicada." onReset={()=>{setFamily('ambas');setDepth(34);}}
-    controls={<><Segmented<Family> label="Familia" value={family} onChange={setFamily} options={[{value:'ambas',label:'Ambas'},{value:'plana',label:'Plana'},{value:'residual',label:'Residual'}]}/><Segmented<18|34> label="Capas seleccionadas" value={depth} onChange={setDepth} options={[{value:18,label:'18'},{value:34,label:'34'}]}/></>}
+    controls={<><Segmented<Family> label="Familia" value={family} onChange={setFamily} options={[{value:'ambas',label:'Ambas'},{value:'plana',label:'Plana'},{value:'residual',label:'Residual'}]}/><Segmented<'18'|'34'> label="Capas seleccionadas" value={String(depth) as '18'|'34'} onChange={v=>setDepth(v==='18'?18:34)} options={[{value:'18',label:'18'},{value:'34',label:'34'}]}/></>}
     readouts={<><Readout label="Error top-1 plano" value={`${row.plana} %`} emphasis/><Readout label="Error top-1 residual" value={`${row.residual} %`}/><Readout label="Diferencia plana menos residual" value={`${r2(row.plana-row.residual)} puntos`}/></>}>
     <p style={{fontSize:'var(--text-sm)',color:'var(--ink-2)'}}>ImageNet, validación de diez recortes y atajo A. Son errores de validación de la tabla 2, no curvas de entrenamiento ni una medición propia.</p>
     <svg viewBox="0 0 500 220" role="img" aria-label="Error de validación para redes planas y residuales de 18 y 34 capas" style={{width:'100%',height:'auto',maxHeight:260}}>

@@ -1,0 +1,13 @@
+import { useState } from 'react';
+import { Widget, Slider, Readout, Histogram, BarChart } from '@/widgets/kit';
+import result from './nsw_results.json';
+
+export default function OverlapTrim(){const [threshold,setThreshold]=useState(0);const row=result.trim_curve.find(x=>Math.abs(x.threshold-threshold)<1e-9)!;
+ const treated=result.psid_propensity.treated.filter(e=>e>=threshold&&e<=1-threshold);const controls=result.psid_propensity.controls.filter(e=>e>=threshold&&e<=1-threshold);
+ return <Widget layout="bottom" hint="Muestra NSW tratado y PSID; la selección usa propensity estimado y modifica la población. AIPW se vuelve a calcular para cada umbral, sin bandas para la curva." onReset={()=>setThreshold(0)} controls={<Slider label="Umbral simétrico" value={threshold} min={0} max={.2} step={.05} onChange={setThreshold}/>} readouts={<><Readout label="Tratados retenidos" value={String(row.treated)}/><Readout label="Controles retenidos" value={String(row.controls)}/><Readout label="ESS de controles" value={row.ess.toFixed(1)}/><Readout label="Media |SMD| ponderada" value={row.mean_abs_smd.toFixed(3)}/></>}>
+ <p>Propensity estimado: tratados retenidos</p><Histogram values={treated} bins={20} domain={[0,1]} density x={{label:'Propensity'}} height={150} color="var(--viz-1)"/>
+ <p>Propensity estimado: controles retenidos</p><Histogram values={controls} bins={20} domain={[0,1]} density x={{label:'Propensity'}} height={150} color="var(--viz-2)"/>
+ <BarChart data={[{label:'ATT AIPW',value:row.aipw},{label:'Benchmark experimental',value:result.benchmark.estimate}]} y={{label:'Dólares de 1978'}} height={190}/>
+ <p>Referencia experimental: {result.benchmark.estimate.toFixed(0)} dólares; intervalo bootstrap percentil {result.benchmark.interval.map(x=>x.toFixed(0)).join(' a ')}. Comparar tras recorte es descriptivo: el ATT retenido puede ser otra población. Las densidades se normalizan por grupo.</p>
+ </Widget>;
+}

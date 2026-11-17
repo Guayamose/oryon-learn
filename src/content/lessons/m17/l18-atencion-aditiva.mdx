@@ -1,0 +1,680 @@
+---
+lesson: m17-l18
+status: completa
+---
+
+import ScoreField from '@/widgets/m17/l18/ScoreField';
+import SoftHard from '@/widgets/m17/l18/SoftHard';
+import DateAlignment from '@/widgets/m17/l18/DateAlignment';
+import GradientPaths from '@/widgets/m17/l18/GradientPaths';
+
+## Consultar toda la fuente
+
+En el <Ref to="m17.context-vector-bottleneck">encoder-decoder de contexto fijo</Ref>, cada palabra de salida depende de un resumen que debe atravesar toda la frase. Al crecer la entrada, ese camino se hace más exigente. La <Concept id="m17.attention-mechanism">atención</Concept> ofrece al decoder una lectura distinta en cada paso: compara su estado con todas las anotaciones del encoder y combina las pertinentes. El artículo de [Bahdanau, Cho y Bengio](https://arxiv.org/abs/1409.0473) aprendió esas comparaciones junto con la traducción, sin etiquetas de alineamiento para cada pareja de palabras.
+
+Un antecedente es la ventana gaussiana que [Graves](https://arxiv.org/abs/1308.0850) usó para condicionar la generación de escritura a un texto. Allí la ventana avanza por el texto; aquí una red puntúa todas las posiciones de la fuente y puede volver a consultarlas. Son mecanismos relacionados, no el mismo modelo.
+
+## Formas y orden del cálculo
+
+Un encoder bidireccional produce $h_j=[\overrightarrow h_j;\overleftarrow h_j]\in\R^{d_h}$. En el paso $i$, la consulta es el estado anterior $s_{i-1}\in\R^{d_s}$. La <Concept id="m17.additive-attention">atención aditiva</Concept> usa $W\in\R^{d_a\times d_s}$, $U\in\R^{d_a\times d_h}$ y $v\in\R^{d_a}$:
+
+$$
+e_{ij}=v^\top\tanh(Ws_{i-1}+Uh_j),\qquad
+\alpha_{ij}=\frac{\exp e_{ij}}{\sum_{k\in\mathrm{válidos}}\exp e_{ik}},\qquad
+c_i=\sum_j\alpha_{ij}h_j.
+$$
+
+En un lote, $s$ tiene forma $(B,d_s)$ y las anotaciones $(B,T_x,d_h)$; las puntuaciones y pesos son $(B,T_x)$ y el contexto $(B,d_h)$. La softmax actúa sobre la fuente, no sobre el lote. Antes de aplicarla se enmascara el relleno; cada fila debe contener al menos una posición válida. Las anotaciones se reutilizan durante toda la salida, por lo que $Uh_j$ puede calcularse una vez por frase. El siguiente paso usa $s_i=f(s_{i-1},y_{i-1},c_i)$ y produce logits a partir de su nuevo estado. Si la puntuación pidiera $s_i$ mientras este necesita $c_i$, habría una dependencia circular: usar $s_i$ requiere otra organización del paso.
+
+El encoder puede recorrer la fuente en ambos sentidos porque toda la frase de entrada está disponible antes de generar. Sus dos estados para una posición reúnen información de ambos lados; el decoder, en cambio, solo dispone de palabras de salida anteriores. Durante entrenamiento se usa la palabra anterior de referencia y durante generación la predicción anterior. Esa diferencia puede acumular errores incluso cuando los alineamientos de entrenamiento parecen correctos.
+
+Al construir un lote con longitudes distintas, calcula primero un indicador válido para cada posición. Asignar $-\infty$ a los logits de relleno antes de la softmax asegura que su exponencial sea cero. En cambio, poner el peso a cero después de normalizar deja de sumar uno salvo que se renormalice. Una fila sin palabras válidas no tiene distribución definida: rechazarla es más claro que convertir una división cero en una respuesta aparentemente válida. Restar el máximo válido antes de exponenciar evita desbordamientos sin alterar los pesos.
+
+Si $Uh$ ya está guardado, cada consulta calcula $Ws$ una vez y $v^\top q_j$ para cada posición. El coste de esas multiplicaciones es $d_s d_a+T_xd_a$ por paso; todavía hay que sumar vectores, aplicar tanh y formar el contexto, cuyo coste también crece con $T_xd_h$. Sin caché, las proyecciones $Uh_j$ añaden $T_xd_hd_a$ por paso. La caché ocupa memoria y debe recalcularse si cambian los parámetros o las anotaciones; durante una sola frase y una misma pasada del modelo, ambas permanecen fijas.
+
+Los pesos constituyen un <Concept id="m17.soft-alignment">alineamiento suave</Concept>: cada fila suma uno y el contexto pertenece a la envolvente convexa de las anotaciones válidas. Es una distribución de lectura aprendida, no una prueba causal de que una palabra haya determinado otra. Una posición puede recibir mucho peso y, aun así, una intervención sobre ella tener un efecto distinto por el contenido de los vectores y el resto de la red.
+
+<Figure title="El campo de puntuaciones" interactive caption="Un perceptrón fijo de dos unidades puntúa tres anotaciones. Arrastra la consulta o usa los deslizadores; el fondo muestra puntuaciones posibles y el triángulo la envolvente de los tres valores.">
+  <ScoreField client:visible />
+</Figure>
+
+
+## Derivar el recorrido hacia atrás
+
+Sea $g=\partial L/\partial c_i$. La suma ponderada entrega una contribución directa $\alpha_{ij}g$ a cada $h_j$ y $\partial L/\partial\alpha_{ij}=g^\top h_j$. El producto vector-Jacobiano de softmax da
+
+$$
+\frac{\partial L}{\partial e_{ij}}=\alpha_{ij}\,g^\top(h_j-c_i),
+\qquad \sum_j\frac{\partial L}{\partial e_{ij}}=0.
+$$
+
+La igualdad se obtiene sustituyendo $c_i=\sum_j\alpha_{ij}h_j$ y $\sum_j\alpha_{ij}=1$. Las posiciones enmascaradas reciben peso y gradiente cero. El <Concept id="m17.additive-attention-backward">backward aditivo</Concept> continúa por $q_j=\tanh(Ws+Uh_j)$: $\bar q_j=\bar e_jv$, $\bar z_j=\bar q_j\odot(1-q_j^2)$; se acumulan $\bar W$, $\bar U$, $\bar v$, la consulta y una segunda contribución a cada anotación. El gradiente hacia el encoder suma esta vía a las demás rutas del modelo.
+
+La suma cero tiene una interpretación útil: añadir la misma constante a todas las puntuaciones válidas no cambia la softmax. Por tanto, la pérdida tampoco cambia en esa dirección común. Esto no significa que todos los gradientes individuales sean cero; pueden ser positivos para unas posiciones y negativos para otras. Si una anotación coincide con el contexto en la dirección de $g$, su contribución a $\bar e_j$ es cero para esa pérdida concreta.
+
+La comprobación de diferencias centrales perturba cada componente de consulta, anotaciones y parámetros manteniendo fija la máscara. Es una prueba independiente de la derivada analítica, pero depende de la escala y del tamaño de perturbación. También se verifican suma uno, ceros del relleno y suma cero de $\bar e$. En un modelo real conviene repetirla en dimensiones pequeñas y contrastar después la pérdida y los gradientes de un lote completo; una prueba de forma no detecta todos los errores de índice.
+
+```python run title="Atención aditiva y gradiente con máscara"
+import numpy as np
+
+def attention_forward(s, h, mask, W, U, v, uh=None):
+    if not np.all(mask.any(axis=1)): raise ValueError('cada fila necesita una fuente válida')
+    if uh is None: uh = h @ U.T
+    z = (s @ W.T)[:, None, :] + uh
+    q = np.tanh(z)
+    e = q @ v
+    e = np.where(mask, e, -np.inf)
+    a = np.exp(e - e.max(axis=1, keepdims=True))
+    a /= a.sum(axis=1, keepdims=True)
+    c = np.einsum('bt,bth->bh', a, h)
+    return c, a, (s, h, W, U, v, q, a, c)
+
+def attention_backward(dc, cache):
+    s, h, W, U, v, q, a, c = cache
+    de = a * np.einsum('bh,bth->bt', dc, h-c[:, None, :])
+    dz = de[:, :, None] * v * (1-q*q)
+    ds = dz.sum(axis=1) @ W
+    dh = a[:, :, None]*dc[:, None, :] + dz @ U
+    dW = dz.sum(axis=1).T @ s
+    dU = np.einsum('bta,bth->ah', dz, h)
+    dv = np.einsum('bt,bta->a', de, q)
+    return ds, dh, dW, dU, dv, de
+
+rng = np.random.default_rng(18)
+s = rng.normal(size=(2,3)); h = rng.normal(size=(2,4,5))
+W = rng.normal(size=(6,3)); U = rng.normal(size=(6,5)); v = rng.normal(size=6)
+mask = np.array([[1,1,1,0], [1,1,0,0]], dtype=bool)
+dc = rng.normal(size=(2,5))
+c, a, cache = attention_forward(s,h,mask,W,U,v)
+grads = attention_backward(dc,cache)
+def objective(): return float((attention_forward(s,h,mask,W,U,v)[0]*dc).sum())
+largest = 0.
+for array, grad in zip((s,h,W,U,v), grads[:5]):
+    for idx in np.ndindex(array.shape):
+        old = array[idx]; array[idx] = old+1e-5; plus = objective()
+        array[idx] = old-1e-5; minus = objective(); array[idx] = old
+        largest = max(largest, abs((plus-minus)/2e-5-grad[idx]))
+assert np.allclose(a.sum(1),1) and np.all(a[~mask] == 0)
+assert np.allclose(grads[-1].sum(1),0) and largest < 1e-7
+print('Error absoluto máximo de diferencias centrales:', largest)
+```
+
+## Leer una media o muestrear una posición
+
+En la <Concept id="m17.soft-vs-hard-attention">atención suave y dura</Concept>, el mismo vector de probabilidades admite dos operaciones diferentes. La primera usa $c=\sum_j\alpha_jh_j$ y permite derivar la pérdida a través de esa suma. La segunda extrae una posición discreta $J\sim\alpha$ y usa $h_J$; no se puede derivar ordinariamente a través del índice muestreado. Un estimador de score function, conocido como REINFORCE, usa $\ell(h_J)\nabla_\theta\log\alpha_J$ para estimar el gradiente de $\E[\ell(h_J)]$. Una línea base que no dependa de $J$ puede reducir varianza sin cambiar la esperanza. [Xu y colaboradores](https://arxiv.org/abs/1502.03044) estudiaron ambas variantes para generar descripciones de imágenes.
+
+Hay que distinguir $\ell(\E[h_J])$ de $\E[\ell(h_J)]$: con una pérdida no lineal suelen diferir. En el experimento siguiente se usa $h=(-1,0,2)$, $e_j=\theta h_j$ y pérdida cuadrática respecto a un objetivo. Se calcula por enumeración el gradiente de la pérdida dura esperada y se compara con la media de muestras; el gradiente suave corresponde a otro objetivo. La varianza de la media se divide por $N$ bajo muestreo independiente. Una secuencia pseudoaleatoria con semilla permite repetir la demostración.
+
+<Figure title="Esperanza frente a muestra" interactive caption="Modelo explícito de tres posiciones. Cambia puntuaciones, objetivo y número de muestras; compara dos objetivos distintos y la varianza del estimador duro.">
+  <SoftHard client:visible />
+</Figure>
+
+## Un modelo secuencial completo
+
+El laboratorio mantiene dos GRU independientes para recorrer la fuente en sentidos opuestos; concatena sus estados y calcula un contexto antes de cada actualización del decoder. La entrada del decoder une el símbolo anterior y el contexto. El backward acumula los gradientes de todas las consultas sobre cada anotación y recorre ambas GRU en el orden inverso al de su cómputo. Las preactivaciones sigmoides se recortan a ±60 para evitar desbordamientos; el backward anula la derivada fuera de ese intervalo y toma cero en el borde. La salida usa una cabeza lineal y pérdida por símbolo. La comprobación siguiente recorre todos los parámetros de un modelo pequeño por diferencias centrales; es una prueba numérica del código, no una medición de calidad.
+
+```python run title="Encoder bidireccional, decoder y backward"
+import numpy as np
+
+def init_gru(rng, din, width):
+    return {'wx':rng.normal(0,.12,(din,3*width)), 'wh':rng.normal(0,.12,(width,3*width)),
+            'bi':np.zeros(3*width), 'bh':np.zeros(3*width)}
+
+def gru(x,h,p):
+    xr,xz,xn=np.split(x@p['wx']+p['bi'],3)
+    hr,hz,hn=np.split(h@p['wh']+p['bh'],3)
+    ar=xr+hr; az=xz+hz
+    r=1/(1+np.exp(-np.clip(ar,-60,60)))
+    z=1/(1+np.exp(-np.clip(az,-60,60)))
+    n=np.tanh(xn+r*hn)
+    return (1-z)*n+z*h,(x,h,r,z,n,hn,p,abs(ar)<60,abs(az)<60)
+
+def gru_back(dh,cache):
+    x,h,r,z,n,hn,p,active_r,active_z=cache
+    dan=dh*(1-z)*(1-n*n); dar=dan*hn*r*(1-r)*active_r; daz=dh*(h-n)*z*(1-z)*active_z
+    di=np.concatenate((dar,daz,dan)); dr=np.concatenate((dar,daz,dan*r))
+    grads={'wx':np.outer(x,di),'wh':np.outer(h,dr),'bi':di,'bh':dr}
+    return di@p['wx'].T, dh*z+dr@p['wh'].T, grads
+
+def zeros(p): return {k:np.zeros_like(v) for k,v in p.items()}
+def add(a,b):
+    for k in a: a[k]+=b[k]
+
+class AttentionSeq2Seq:
+    def __init__(self, vocab, width=12, align=12, seed=18):
+        rng=np.random.default_rng(seed); self.vocab=vocab; self.width=width; self.eye=np.eye(vocab)
+        self.enc_f=init_gru(rng,vocab,width); self.enc_b=init_gru(rng,vocab,width)
+        self.dec=init_gru(rng,vocab+2*width,width)
+        self.att={'W':rng.normal(0,.12,(align,width)), 'U':rng.normal(0,.12,(align,2*width)), 'v':rng.normal(0,.12,align)}
+        self.out={'w':rng.normal(0,.12,(width,vocab)), 'b':np.zeros(vocab)}
+    def params(self): return (self.enc_f,self.enc_b,self.dec,self.att,self.out)
+    def encode(self,src):
+        width=self.width; states_f=[]; states_b=[None]*len(src); caches_f=[]; caches_b=[None]*len(src)
+        h=np.zeros(width)
+        for token in src:
+            h,cache=gru(self.eye[token],h,self.enc_f); states_f.append(h); caches_f.append(cache)
+        h=np.zeros(width)
+        for i in range(len(src)-1,-1,-1):
+            h,cache=gru(self.eye[src[i]],h,self.enc_b); states_b[i]=h; caches_b[i]=cache
+        return np.concatenate((np.array(states_f),np.array(states_b)),axis=1),caches_f,caches_b
+    def loss_grad(self,src,target,bos):
+        ann,cf,cb=self.encode(src); state=np.zeros(self.width); previous=bos; steps=[]; loss=0.
+        mask=np.ones((1,len(src)),dtype=bool); projected=(ann@self.att['U'].T)[None,:,:]
+        for token in target:
+            context,alpha,ac=attention_forward(state[None,:],ann[None,:,:],mask,**self.att,uh=projected)
+            state,dc=gru(np.concatenate((self.eye[previous],context[0])),state,self.dec)
+            logits=state@self.out['w']+self.out['b']; p=np.exp(logits-logits.max()); p/=p.sum()
+            loss-=np.log(p[token])/len(target); steps.append((state,p,token,dc,ac)); previous=token
+        gf,gb,gd,ga,go=(zeros(p) for p in self.params()); dann=np.zeros_like(ann); dh=np.zeros(self.width)
+        for state,p,token,dc,ac in reversed(steps):
+            dl=p.copy(); dl[token]-=1; dl/=len(target)
+            go['w']+=np.outer(state,dl); go['b']+=dl; dh+=dl@self.out['w'].T
+            dx,dh,g=gru_back(dh,dc); add(gd,g)
+            ds,da,dW,dU,dv,_=attention_backward(dx[self.vocab:][None,:],ac)
+            dh+=ds[0]; dann+=da[0]; ga['W']+=dW; ga['U']+=dU; ga['v']+=dv
+        dh=np.zeros(self.width)
+        for i in range(len(src)-1,-1,-1):
+            _,dh,g=gru_back(dh+dann[i,:self.width],cf[i]); add(gf,g)
+        dh=np.zeros(self.width)
+        for i in range(len(src)):
+            _,dh,g=gru_back(dh+dann[i,self.width:],cb[i]); add(gb,g)
+        return loss,(gf,gb,gd,ga,go)
+    def predict(self,src,bos,eos,limit=24):
+        ann,_,_=self.encode(src); state=np.zeros(self.width); previous=bos; out=[]; weights=[]
+        mask=np.ones((1,len(src)),dtype=bool); projected=(ann@self.att['U'].T)[None,:,:]
+        for _ in range(limit):
+            context,alpha,_=attention_forward(state[None,:],ann[None,:,:],mask,**self.att,uh=projected)
+            state,_=gru(np.concatenate((self.eye[previous],context[0])),state,self.dec)
+            previous=int(np.argmax(state@self.out['w']+self.out['b'])); weights.append(alpha[0].copy())
+            if previous==eos: break
+            out.append(previous)
+        return out,np.array(weights)
+    def update(self,grads,lr=.05):
+        norm=np.sqrt(sum((x*x).sum() for g in grads for x in g.values()))
+        scale=min(1.,1./max(norm,1e-12))
+        for p,g in zip(self.params(),grads):
+            for name in p: p[name]-=lr*scale*g[name]
+
+def check_model():
+    m=AttentionSeq2Seq(8,width=3,align=3); src=[0,2,3]; target=[3,2,0,7]
+    loss,grads=m.loss_grad(src,target,6); worst=0.
+    for p,g in zip(m.params(),grads):
+        for name in p:
+            a=p[name]
+            for index in np.ndindex(a.shape):
+                old=a[index]; a[index]=old+1e-5; plus=m.loss_grad(src,target,6)[0]
+                a[index]=old-1e-5; minus=m.loss_grad(src,target,6)[0]; a[index]=old
+                worst=max(worst,abs((plus-minus)/2e-5-g[name][index]))
+    assert worst<1e-7
+    return worst
+
+print('Error máximo del modelo secuencial:', check_model())
+```
+
+## Normalizar fechas y observar alineamientos
+
+El ejemplo siguiente tokeniza una fecha española en tres categorías: día, mes y año. El decoder aprende a devolver año, mes y día, con un token de parada. Solo admite los años 2024 a 2026 y fechas válidas; no pretende analizar cualquier texto. Se separan combinaciones de entrenamiento y validación con una semilla fija, aunque sus componentes individuales aparecen en ambos conjuntos. La celda hace 30 pasos para comprobar el flujo; puedes continuar con bloques mediante `train_dates_block` y evaluar la coincidencia completa mediante `evaluate_dates`.
+
+```python run title="Entrenar fechas por bloques"
+import calendar
+MONTHS=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre']
+BOS,EOS,VOCAB=46,47,48
+def date_tokens(day,month,year): return [day-1,31+month-1,43+year-2024]
+def date_pair(day,month,year):
+    source=date_tokens(day,month,year)
+    return source,[source[2],source[1],source[0],EOS]
+dates=[(d,m,y) for y in range(2024,2027) for m in range(1,13) for d in range(1,calendar.monthrange(y,m)[1]+1)]
+split_rng=np.random.default_rng(1818); order=split_rng.permutation(len(dates)); cut=int(.8*len(dates))
+train_dates=[dates[i] for i in order[:cut]]; test_dates=[dates[i] for i in order[cut:]]
+date_rng=np.random.default_rng(1819); date_model=AttentionSeq2Seq(VOCAB,width=24,align=24,seed=18); date_steps=0; optimizer_steps=0
+first=[zeros(p) for p in date_model.params()]; second=[zeros(p) for p in date_model.params()]
+def train_dates_block(n=100):
+    global date_steps,optimizer_steps
+    last=0.
+    for _ in range(n):
+        day,month,year=train_dates[int(date_rng.integers(len(train_dates)))]
+        src,target=date_pair(day,month,year); last,g=date_model.loss_grad(src,target,BOS); date_steps+=1; optimizer_steps+=1
+        norm=np.sqrt(sum((x*x).sum() for group in g for x in group.values())); scale=min(1.,1./max(norm,1e-12))
+        for p,grad,m,v in zip(date_model.params(),g,first,second):
+            for name in p:
+                d=grad[name]*scale; m[name]=.9*m[name]+.1*d; v[name]=.999*v[name]+.001*d*d
+                p[name]-=.003*(m[name]/(1-.9**optimizer_steps))/(np.sqrt(v[name]/(1-.999**optimizer_steps))+1e-8)
+    return {'step':date_steps,'last_loss':float(last)}
+def evaluate_dates(rows=test_dates):
+    correct=0
+    for day,month,year in rows:
+        src,target=date_pair(day,month,year); result,_=date_model.predict(src,BOS,EOS,limit=4)
+        correct+=result==target[:-1]
+    return {'correct':correct,'total':len(rows)}
+def infer_date(day,month,year):
+    if year not in range(2024,2027) or month not in range(1,13) or day not in range(1,calendar.monthrange(year,month)[1]+1):
+        raise ValueError('fecha fuera del vocabulario o no válida')
+    src=date_tokens(day,month,year); result,weights=date_model.predict(src,BOS,EOS,limit=4)
+    names=[str(day),MONTHS[month-1],str(year)]
+    def render(token):
+        if 0<=token<31: return str(token+1).zfill(2)
+        if 31<=token<43: return str(token-30).zfill(2)
+        if 43<=token<46: return str(token-43+2024)
+        return '<otro>'
+    words=[render(token) for token in result]
+    text='-'.join(words) if len(words)==3 else ' '.join(words)
+    labels=words+(['<eos>'] if len(words)<len(weights) else [])
+    return {'input':names,'output':labels,'text':text,'weights':weights.tolist(),'steps':date_steps,'finished':len(words)<len(weights)}
+
+def load_date_weights(data):
+    global date_steps,optimizer_steps,first,second
+    for group,saved in zip(date_model.params(),data['weights']):
+        if set(group)!=set(saved): raise ValueError('parámetros incompatibles')
+        for key in group:
+            value=np.asarray(saved[key],dtype=float)
+            if value.shape!=group[key].shape or not np.isfinite(value).all(): raise ValueError('forma o valor inválido')
+            group[key][...]=value
+    date_steps=int(data['steps']); optimizer_steps=0
+    first=[zeros(p) for p in date_model.params()]; second=[zeros(p) for p in date_model.params()]
+    return {'step':date_steps}
+print('Comprobación corta:', train_dates_block(30))
+```
+
+En una ejecución de 10 000 actualizaciones, con semilla de modelo 18 y partición 1818, el modelo acertó las 220 combinaciones reservadas de 2024 a 2026. Todas comparten categorías con el entrenamiento: no es una prueba de generalización a años, palabras o formatos nuevos. Para `25 de octubre de 2026`, el modelo produjo `2026-10-25`; sus tres primeras filas asignaron el mayor peso al año, al mes y al día, respectivamente. La figura puede cargar esos pesos grabados en el mismo código NumPy o consultar el modelo que has entrenado en tu sesión. Al cargar se reinician los momentos de Adam; continuar desde ahí no reproduce exactamente la trayectoria original.
+
+<Figure title="Alineamientos en vivo" interactive caption="Tras ejecutar las tres celdas, carga los pesos grabados de 10 000 pasos o consulta tu propio modelo. El analizador solo admite el formato mostrado y años 2024 a 2026.">
+  <DateAlignment client:visible />
+</Figure>
+
+## Un camino directo, con cautela
+
+La atención permite que la pérdida de un paso alcance cada anotación directamente a través del contexto, además de las rutas recurrentes. En el grafo simplificado siguiente, una entrada pasa a su estado del encoder, de ahí al contexto, al estado del decoder y a los logits: cuatro aristas. La línea base pasa por el estado final del encoder y la cadena del decoder. Contar aristas no asegura la magnitud del gradiente: los pesos de atención, los jacobianos recurrentes y las cancelaciones importan. Tampoco significa que desaparezcan todas las limitaciones de capacidad.
+
+La medición adjunta compara un encoder-decoder de contexto fijo de la familia de la lección anterior con el modelo bidireccional de esta lección, ambos sin entrenar, en una sola secuencia sintética y con semillas distintas. Se calcula el gradiente de la pérdida de un paso respecto al vector one-hot de cada posición de fuente. Es una inspección de esa inicialización, no una comparación controlada de calidad ni una demostración de superioridad. La celda reproduce los valores mediante los backward manuales.
+
+<Figure title="Atajos para el gradiente" interactive caption="Selecciona las posiciones. Las distancias corresponden al grafo descrito y las normas a dos modelos inicializados, sin entrenamiento, sobre una muestra sintética.">
+  <GradientPaths client:visible />
+</Figure>
+
+```python run title="Medir gradientes hacia la fuente"
+def baseline_input_grad(src,target,output_index,enc,dec,head,eye):
+    width=enc['wh'].shape[0]; state=np.zeros(width); ec=[]; dc=[]; logits_list=[]; previous=14
+    for token in src:
+        state,cache=gru(eye[token],state,enc); ec.append(cache)
+    for token in target:
+        state,cache=gru(eye[previous],state,dec); logits=state@head['w']+head['b']
+        p=np.exp(logits-logits.max());p/=p.sum();dc.append(cache);logits_list.append(p);previous=token
+    dh=np.zeros(width)
+    for i in range(len(target)-1,-1,-1):
+        dl=np.zeros_like(logits_list[i])
+        if i==output_index: dl=logits_list[i].copy();dl[target[i]]-=1
+        dh+=dl@head['w'].T; _,dh,_=gru_back(dh,dc[i])
+    dx=np.zeros((len(src),eye.shape[1]))
+    for i in range(len(src)-1,-1,-1): dx[i],dh,_=gru_back(dh,ec[i])
+    return np.linalg.norm(dx,axis=1)
+
+def attentive_input_grad(model,src,target,output_index):
+    ann,cf,cb=model.encode(src); state=np.zeros(model.width); previous=14; steps=[]
+    mask=np.ones((1,len(src)),dtype=bool); projected=(ann@model.att['U'].T)[None,:,:]
+    for token in target:
+        context,_,ac=attention_forward(state[None,:],ann[None,:,:],mask,**model.att,uh=projected)
+        state,cache=gru(np.concatenate((model.eye[previous],context[0])),state,model.dec)
+        logits=state@model.out['w']+model.out['b'];p=np.exp(logits-logits.max());p/=p.sum()
+        steps.append((p,token,cache,ac));previous=token
+    dh=np.zeros(model.width);dann=np.zeros_like(ann)
+    for i in range(len(target)-1,-1,-1):
+        p,token,cache,ac=steps[i]; dl=np.zeros_like(p)
+        if i==output_index:dl=p.copy();dl[token]-=1
+        dh+=dl@model.out['w'].T;dx,dh,_=gru_back(dh,cache)
+        ds,da,*_=attention_backward(dx[model.vocab:][None,:],ac);dh+=ds[0];dann+=da[0]
+    dx=np.zeros((len(src),model.vocab));dh=np.zeros(model.width)
+    for i in range(len(src)-1,-1,-1):
+        part,dh,_=gru_back(dh+dann[i,:model.width],cf[i]);dx[i]+=part
+    dh=np.zeros(model.width)
+    for i in range(len(src)):
+        part,dh,_=gru_back(dh+dann[i,model.width:],cb[i]);dx[i]+=part
+    return np.linalg.norm(dx,axis=1)
+
+def measure_paths():
+    rng=np.random.default_rng(1718); width=12; size=16; eye=np.eye(size)
+    enc=init_gru(rng,size,width); dec=init_gru(rng,size,width)
+    head={'w':rng.normal(0,.12,(width,size)),'b':np.zeros(size)}
+    attentive=AttentionSeq2Seq(size,width=width,align=width,seed=1818)
+    src=[0,1,2,3,4]; target=[4,3,2,1,0]
+    fixed=np.array([baseline_input_grad(src,target,i,enc,dec,head,eye) for i in range(5)])
+    bypass=np.array([attentive_input_grad(attentive,src,target,i) for i in range(5)])
+    return {'fixed':fixed.tolist(),'attention':bypass.tolist(),'source':src,'target':target,
+            'description':'Inicialización de modelos sin entrenar, una muestra y semillas 1718 y 1818.'}
+path_measurements=measure_paths()
+print('Normas para fuente 1 y salida 1:', path_measurements['fixed'][0][0], path_measurements['attention'][0][0])
+```
+
+## Invertir secuencias largas
+
+En este experimento se compara el modelo manual con atención con una línea base de contexto fijo de la familia de la lección anterior. Ambos reciben las mismas secuencias y actualizaciones con Adam; sus arquitecturas y semillas son distintas, así que el resultado no separa todos los efectos. Se entrena con longitudes 2 a 5 y se reservan secuencias distintas en esas longitudes; las longitudes 6 a 9 son una extrapolación. El acierto exige reproducir la secuencia invertida completa y detenerse. La ejecución por defecto hace 50 pasos para comprobar el flujo; llama a `train_reversal(10000)` para un ensayo más largo y registra sus resultados.
+
+```python run title="Inversión con y sin atención"
+import itertools
+class FixedSeq2Seq:
+    def __init__(self,vocab=16,width=12,seed=18):
+        rng=np.random.default_rng(seed); self.eye=np.eye(vocab);self.width=width
+        self.enc=init_gru(rng,vocab,width);self.dec=init_gru(rng,vocab,width)
+        self.out={'w':rng.normal(0,.12,(width,vocab)),'b':np.zeros(vocab)}
+    def params(self):return (self.enc,self.dec,self.out)
+    def loss_grad(self,src,target,bos=14):
+        h=np.zeros(self.width);ec=[];dc=[];states=[];prob=[];previous=bos;loss=0.
+        for token in src:h,cache=gru(self.eye[token],h,self.enc);ec.append(cache)
+        for token in target:
+            h,cache=gru(self.eye[previous],h,self.dec);logit=h@self.out['w']+self.out['b'];p=np.exp(logit-logit.max());p/=p.sum()
+            loss-=np.log(p[token])/len(target);states.append(h);prob.append(p);dc.append(cache);previous=token
+        ge,gd,go=(zeros(p) for p in self.params());dh=np.zeros(self.width)
+        for i in range(len(target)-1,-1,-1):
+            dl=prob[i].copy();dl[target[i]]-=1;dl/=len(target)
+            go['w']+=np.outer(states[i],dl);go['b']+=dl;dh+=dl@self.out['w'].T
+            _,dh,g=gru_back(dh,dc[i]);add(gd,g)
+        for cache in reversed(ec):_,dh,g=gru_back(dh,cache);add(ge,g)
+        return loss,(ge,gd,go)
+    def predict(self,src,bos=14,eos=15,limit=12):
+        h=np.zeros(self.width)
+        for token in src:h,_=gru(self.eye[token],h,self.enc)
+        prev=bos;out=[]
+        for _ in range(limit):
+            h,_=gru(self.eye[prev],h,self.dec);prev=int(np.argmax(h@self.out['w']+self.out['b']))
+            if prev==eos:break
+            out.append(prev)
+        return out
+
+def reversal_split():
+    rng=np.random.default_rng(1718); training=[];test={}
+    for length in range(2,10):
+        if length<=5:
+            population=list(itertools.product(range(5),repeat=length)); order=rng.permutation(len(population))
+            count={2:15,3:80,4:300,5:600}[length]
+            training.extend([population[i] for i in order[:count]])
+            test[length]=[population[i] for i in order[count:count+min(100,len(population)-count)]]
+        else:
+            seen=set()
+            while len(seen)<100:seen.add(tuple(rng.integers(0,5,size=length)))
+            test[length]=sorted(seen)
+    return training,test
+
+def train_reversal(steps=50):
+    training,test=reversal_split(); models=[FixedSeq2Seq(seed=1718),AttentionSeq2Seq(16,width=12,align=12,seed=1818)]
+    moments=[[zeros(p) for p in m.params()] for m in models]; variances=[[zeros(p) for p in m.params()] for m in models]
+    rng=np.random.default_rng(1918)
+    for step_index in range(1,steps+1):
+        src=training[int(rng.integers(len(training)))]; target=list(src[::-1])+[15]
+        for model,first,second in zip(models,moments,variances):
+            loss,grads=model.loss_grad(src,target,14)
+            norm=np.sqrt(sum((x*x).sum() for g in grads for x in g.values()));scale=min(1.,1./max(norm,1e-12))
+            for p,g,m,v in zip(model.params(),grads,first,second):
+                for key in p:
+                    d=g[key]*scale;m[key]=.9*m[key]+.1*d;v[key]=.999*v[key]+.001*d*d
+                    p[key]-=.003*(m[key]/(1-.9**step_index))/(np.sqrt(v[key]/(1-.999**step_index))+1e-8)
+    scores=[]
+    for model in models:
+        per_length={}
+        for length,items in test.items():
+            correct=0
+            for src in items:
+                if isinstance(model,FixedSeq2Seq):out=model.predict(src,limit=length+1)
+                else:out,_=model.predict(src,14,15,limit=length+1)
+                correct+=out==list(src[::-1])
+            per_length[length]={'correct':correct,'total':len(items)}
+        scores.append(per_length)
+    return scores
+
+print('Prueba breve de inversión:',train_reversal(50))
+```
+
+En una ejecución NumPy local de 10 000 actualizaciones, la línea base acertó 74 de 100 secuencias reservadas de longitud 5 y 17 de 100 de longitud 6; el modelo con atención acertó 100 y 90, respectivamente. En longitud 8 ambos acertaron 0 de 100. Son resultados de una semilla y esta partición, no una garantía de extrapolación: la diferencia incluye también bidireccionalidad e inicialización. Las longitudes mayores no aparecieron en entrenamiento.
+
+Al repetir el mismo código y semillas en Pyodide, la base acertó 82/100 y 18/100 en longitudes 5 y 6, y el modelo con atención 100/100 y 69/100; en longitud 8 ambos volvieron a 0/100. Las trayectorias de optimización pueden divergir por diferencias numéricas del entorno. La comparación ilustra la importancia de registrar el entorno y repetir semillas, incluso cuando los generadores de ejemplos usan la misma semilla.
+
+## Traducción con atención en PyTorch
+
+Para comparar con el modelo fijo de la lección anterior se usa el mismo archivo [español-inglés de ManyThings/Tatoeba](https://www.manythings.org/anki/), particiones por fuente, vocabulario de entrenamiento y BLEU con `tok:none`. Instala PyTorch y `sacrebleu==2.5.1`, descarga `spa-eng.zip` y colócalo en el directorio del laboratorio o configura `SEQ_DATA`. La celda registra el SHA-256 y las firmas. `SEQ2SEQ_FULL=1` amplía las particiones a 30 000/2 000/2 000; `ATT_STEPS` fija el presupuesto, con cinco pasos por modelo por defecto. Esa prueba breve solo verifica el flujo.
+
+La línea base tiene un encoder LSTM y el modelo con atención usa un encoder bidireccional con el mismo ancho total y un decoder LSTM que recibe el contexto en cada paso. Son arquitecturas distintas: una diferencia de calidad no aísla únicamente la atención. Ambas reciben los mismos ejemplos y pasos, y se evalúan de forma autoregresiva. Para inspeccionar un posible reordenamiento se busca en test `Boston es una ciudad grande` y su referencia `Boston is a big city`, de Tatoeba #4811756 y #5752621. Si esa fuente no está en test con la partición o versión elegida, se usa `tengo un coche rojo nuevo`, registros #259020 y #949045, y se informa si aparece en entrenamiento y cuántos tokens son desconocidos. Un mapa de una frase vista en entrenamiento no es una evaluación independiente.
+
+```python run runtime=local title="Traducción y alineamientos reales"
+import hashlib, io, os, random, re, zipfile
+from pathlib import Path
+from collections import Counter
+import torch
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence
+from sacrebleu.metrics import BLEU, CHRF
+
+torch.manual_seed(1717); random.seed(1717)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+archive = Path(os.environ.get('SEQ_DATA', 'spa-eng.zip')).read_bytes()
+print('SHA-256 del archivo:', hashlib.sha256(archive).hexdigest())
+with zipfile.ZipFile(io.BytesIO(archive)) as z:
+    rows = z.read('spa.txt').decode('utf-8').splitlines()
+def tokenize(s):
+    return re.findall(r'\w+|[^\w\s]', s.lower(), flags=re.UNICODE)
+groups = {}
+for row in rows:
+    parts = row.split('\t')
+    if len(parts) < 3: continue
+    en, es = tokenize(parts[0]), tokenize(parts[1])
+    if 2 <= len(es) <= 18 and 2 <= len(en) <= 18:
+        groups.setdefault(tuple(es), []).append(tuple(en))
+keys = list(groups); random.shuffle(keys)
+full = os.environ.get('SEQ2SEQ_FULL') == '1'
+ntrain, nval, ntest = (30000, 2000, 2000) if full else (512, 64, 64)
+assert len(keys) >= ntrain+nval+ntest
+train_keys = keys[:ntrain]
+val_keys = keys[ntrain:ntrain+nval]
+test_keys = keys[ntrain+nval:ntrain+nval+ntest]
+train = [(s, groups[s][0]) for s in train_keys]
+valid = [(s, groups[s][0]) for s in val_keys]
+test = [(s, groups[s][0]) for s in test_keys]
+special = ['<pad>', '<bos>', '<eos>', '<unk>']
+def vocab(seqs):
+    counts = Counter(token for seq in seqs for token in seq)
+    return special + sorted(token for token, count in counts.items() if count >= 2)
+sv = vocab(s for s, t in train); tv = vocab(t for s, t in train)
+si = {w:i for i,w in enumerate(sv)}; ti = {w:i for i,w in enumerate(tv)}
+PAD, BOS, EOS, UNK = range(4)
+def ids(seq, vocab): return [vocab.get(w, UNK) for w in seq]
+def batch(examples, reverse):
+    sources = [list(reversed(s)) if reverse else list(s) for s, _ in examples]
+    x = [torch.tensor(ids(s, si), dtype=torch.long) for s in sources]
+    y = [torch.tensor(ids(t, ti)+[EOS], dtype=torch.long) for _, t in examples]
+    lengths = torch.tensor([len(s) for s in x], dtype=torch.long)
+    return pad_sequence(x, batch_first=True, padding_value=PAD).to(device), lengths, pad_sequence(y, batch_first=True, padding_value=PAD).to(device)
+
+class Seq2Seq(nn.Module):
+    def __init__(self, hidden, context_each=False):
+        super().__init__()
+        self.context_each = context_each
+        self.src_emb = nn.Embedding(len(sv), hidden, padding_idx=PAD)
+        self.tgt_emb = nn.Embedding(len(tv), hidden, padding_idx=PAD)
+        self.encoder = nn.LSTM(hidden, hidden, 2, batch_first=True)
+        self.decoder = nn.LSTM(hidden*(2 if context_each else 1), hidden, 2, batch_first=True)
+        self.head = nn.Linear(hidden, len(tv))
+    def encode(self, x, lengths):
+        packed = pack_padded_sequence(self.src_emb(x), lengths.cpu(), batch_first=True, enforce_sorted=False)
+        _, state = self.encoder(packed)
+        return state
+    def forward(self, x, lengths, target):
+        state = self.encode(x, lengths); context = state[0][-1]
+        bos = torch.full((len(x), 1), BOS, dtype=torch.long, device=x.device)
+        shifted = torch.cat((bos, target[:, :-1]), dim=1)
+        inp = self.tgt_emb(shifted)
+        if self.context_each: inp = torch.cat((inp, context[:, None, :].expand(-1, inp.shape[1], -1)), dim=-1)
+        out, _ = self.decoder(inp, state)
+        return self.head(out)
+    @torch.no_grad()
+    def generate(self, x, lengths, limit=24, return_finished=False):
+        state = self.encode(x, lengths); context = state[0][-1]
+        token = torch.full((len(x),), BOS, dtype=torch.long, device=x.device)
+        done = torch.zeros(len(x), dtype=torch.bool, device=x.device)
+        result = [[] for _ in range(len(x))]
+        for _ in range(limit):
+            inp = self.tgt_emb(token)[:, None, :]
+            if self.context_each: inp = torch.cat((inp, context[:, None, :]), dim=-1)
+            out, state = self.decoder(inp, state)
+            token = self.head(out[:, 0]).argmax(-1)
+            token = torch.where(done, torch.full_like(token, EOS), token)
+            for i, k in enumerate(token.tolist()):
+                if not done[i] and k != EOS: result[i].append(k)
+            done |= token == EOS
+            if done.all(): break
+        return (result, done.tolist()) if return_finished else result
+
+def metrics(model, examples, reverse):
+    model.eval(); hypotheses = []; references = []
+    for start in range(0, len(examples), 32):
+        group = examples[start:start+32]; x, lengths, _ = batch(group, reverse)
+        predictions = model.generate(x, lengths)
+        hypotheses.extend(' '.join(tv[k] for k in p) for p in predictions)
+        references.extend(' '.join(t) for _, t in group)
+    bleu, chrf = BLEU(tokenize='none', force=True), CHRF()
+    b = bleu.corpus_score(hypotheses, [references])
+    c = chrf.corpus_score(hypotheses, [references])
+    return b.score, c.score, str(bleu.get_signature()), str(chrf.get_signature())
+
+from torch.nn.utils.rnn import pad_packed_sequence
+
+class AttentiveTranslator(nn.Module):
+    def __init__(self, hidden=128):
+        super().__init__()
+        self.hidden=hidden
+        self.src_emb=nn.Embedding(len(sv),hidden,padding_idx=PAD)
+        self.tgt_emb=nn.Embedding(len(tv),hidden,padding_idx=PAD)
+        self.encoder=nn.LSTM(hidden,hidden//2,2,batch_first=True,bidirectional=True)
+        self.decoder=nn.LSTM(hidden*2,hidden,2,batch_first=True)
+        self.W=nn.Linear(hidden,hidden,bias=False); self.U=nn.Linear(hidden,hidden,bias=False); self.v=nn.Linear(hidden,1,bias=False)
+        self.head=nn.Linear(hidden,len(tv))
+    def encode(self,x,lengths):
+        packed=pack_padded_sequence(self.src_emb(x),lengths.cpu(),batch_first=True,enforce_sorted=False)
+        out,_=self.encoder(packed); out,_=pad_packed_sequence(out,batch_first=True,total_length=x.shape[1])
+        valid=torch.arange(x.shape[1],device=x.device)[None,:]<lengths.to(x.device)[:,None]
+        return out,valid,self.U(out)
+    def attend(self,query,annotations,valid,pre):
+        e=self.v(torch.tanh(self.W(query)[:,None,:]+pre)).squeeze(-1).masked_fill(~valid,float('-inf'))
+        a=e.softmax(dim=1);return torch.bmm(a[:,None,:],annotations).squeeze(1),a
+    def forward(self,x,lengths,target):
+        ann,valid,pre=self.encode(x,lengths); B=x.shape[0]
+        state=(ann.new_zeros((2,B,self.hidden)),ann.new_zeros((2,B,self.hidden)))
+        token=torch.full((B,),BOS,dtype=torch.long,device=x.device); logits=[]
+        for i in range(target.shape[1]):
+            context,_=self.attend(state[0][-1],ann,valid,pre)
+            out,state=self.decoder(torch.cat((self.tgt_emb(token),context),dim=-1)[:,None,:],state)
+            logits.append(self.head(out[:,0]));token=target[:,i]
+        return torch.stack(logits,dim=1)
+    @torch.no_grad()
+    def generate(self,x,lengths,limit=24,return_attention=False):
+        ann,valid,pre=self.encode(x,lengths);B=x.shape[0]
+        state=(ann.new_zeros((2,B,self.hidden)),ann.new_zeros((2,B,self.hidden)))
+        token=torch.full((B,),BOS,dtype=torch.long,device=x.device);done=torch.zeros(B,dtype=torch.bool,device=x.device)
+        outputs=[[] for _ in range(B)]; alignments=[[] for _ in range(B)]
+        for _ in range(limit):
+            context,a=self.attend(state[0][-1],ann,valid,pre)
+            out,state=self.decoder(torch.cat((self.tgt_emb(token),context),dim=-1)[:,None,:],state)
+            token=self.head(out[:,0]).argmax(-1);token=torch.where(done,torch.full_like(token,EOS),token)
+            for i,k in enumerate(token.tolist()):
+                if not done[i]:
+                    alignments[i].append(a[i,:lengths[i]].cpu().tolist())
+                    if k!=EOS:outputs[i].append(k)
+            done |= token==EOS
+            if done.all():break
+        return (outputs,alignments,done.tolist()) if return_attention else outputs
+
+def train_translation(attention,steps):
+    torch.manual_seed(1818);rng=random.Random(1818)
+    model=(AttentiveTranslator(128) if attention else Seq2Seq(128)).to(device)
+    optimizer=torch.optim.Adam(model.parameters(),lr=.001)
+    for step_index in range(steps):
+        sample=rng.sample(train,32); x,lengths,y=batch(sample,False); model.train()
+        logits=model(x,lengths,y);loss=nn.functional.cross_entropy(logits.reshape(-1,len(tv)),y.reshape(-1),ignore_index=PAD)
+        optimizer.zero_grad();loss.backward();nn.utils.clip_grad_norm_(model.parameters(),1.);optimizer.step()
+        if (step_index+1)%500==0: print('atención',attention,'paso',step_index+1,'pérdida',round(loss.item(),4),flush=True)
+    return model
+
+steps=int(os.environ.get('ATT_STEPS','5'))
+models_attention={False:train_translation(False,steps),True:train_translation(True,steps)}
+for condition,model in models_attention.items():
+    print('Condición',condition,'pasos',steps,'validación',metrics(model,valid,False),flush=True)
+    for low,high in [(2,5),(6,9),(10,13),(14,18)]:
+        subset=[(s,t) for s,t in test if low<=len(s)<=high]
+        if subset:print('test',low,high,'n',len(subset),'BLEU',metrics(model,subset,False)[0],flush=True)
+model=models_attention[True];model.eval()
+probe=tuple(tokenize('boston es una ciudad grande .'))
+chosen=next(((s,t) for s,t in test if s==probe), (tuple(tokenize('tengo un coche rojo nuevo .')),tuple(tokenize('i have a new red car .'))))
+x,lengths,_=batch([chosen],False)
+out,alignment,done=model.generate(x,lengths,return_attention=True)
+print('Fuente:', ' '.join(chosen[0]),'referencia:', ' '.join(chosen[1]))
+print('Fuente en entrenamiento:', chosen[0] in train_keys, 'tokens fuente desconocidos:',sum(t not in si for t in chosen[0]))
+print('Hipótesis:', ' '.join(tv[k] for k in out[0]),'terminó:',done[0])
+print('Alineamiento:',alignment[0])
+import matplotlib.pyplot as plt
+labels=[tv[k] for k in out[0]]+(['<eos>'] if done[0] else [])
+fig,ax=plt.subplots(figsize=(max(5,len(chosen[0])*.8),max(2,len(labels)*.4)),constrained_layout=True)
+image=ax.imshow(alignment[0],aspect='auto',vmin=0,vmax=1,cmap='Blues')
+ax.set_xticks(range(len(chosen[0])),chosen[0],rotation=45,ha='right')
+ax.set_yticks(range(len(labels)),labels);ax.set(xlabel='fuente',ylabel='salida')
+fig.colorbar(image,ax=ax,label='peso');plt.show()
+```
+
+En una ejecución de 1 000 pasos por modelo con 30 000 fuentes de entrenamiento y la firma `tok:none` de sacreBLEU 2.5.1, la línea base obtuvo BLEU 5.063 en validación y la variante con atención 0.600. En test, la cubeta de 6 a 9 tokens contiene 1 092 frases y dio 4.207 frente a 0.640. Es un presupuesto corto y una semilla; no demuestra una comparación definitiva de las arquitecturas. La frase del coche estaba en entrenamiento y la hipótesis del modelo con atención fue incorrecta, de modo que su mapa no demuestra que haya aprendido el reordenamiento. Para estudiar ese fenómeno hacen falta más entrenamiento, frases reservadas y controles adicionales.
+
+En otro ensayo, de 5 000 pasos por modelo y el mismo reparto, la validación dio BLEU 13.764 para la base y 13.346 para atención; en la cubeta de 6 a 9 tokens dio 14.247 y 13.220. Para la frase del coche, que pertenecía al entrenamiento, la salida fue `i have a new car .`: omite el color, y el mapa de atención tampoco asigna necesariamente cada palabra a su traducción intuitiva. Este ejemplo sirve para examinar un fallo, no para afirmar que el reordenamiento se haya aprendido de forma fiable.
+
+Una repetición de 5 000 pasos del modelo con atención examinó también la frase reservada `boston es una ciudad grande .`. La referencia contiene `big city`, pero la hipótesis fue `a <unk> is a <unk> .`; el mapa correspondiente se pudo dibujar, aunque no demuestra el reordenamiento esperado. El modelo emitió `<unk>` pese a que las palabras de esa referencia están en el vocabulario de salida. El alineamiento de fechas anterior, por su parte, corresponde a otra tarea y no debe interpretarse como resultado de traducción inglés-español.
+
+## Ejercicios
+
+<ProofExercise id="suma-gradientes-softmax" statement="Para cada consulta, los gradientes de las puntuaciones suman cero." setup="Sea g el gradiente de la pérdida respecto al contexto y c la media ponderada de las anotaciones válidas." steps={[
+  {prompt:"¿Cuál es el gradiente respecto al peso de una posición j?",options:["gᵀh_j","gᵀc para todo j","h_j sin multiplicar por g"],answer:0,optionNotes:["Deriva la suma ponderada respecto a ese peso.","El contexto es la media, no cada derivada individual.","Falta la regla de la cadena para la pérdida."]},
+  {prompt:"¿Qué resta la VJP de softmax?",options:["La media ponderada de los gradientes respecto a los pesos", "El máximo de las puntuaciones", "La suma de los estados sin pesos"],answer:0,optionNotes:["Esa media es gᵀc.","Restar el máximo estabiliza el forward, pero no es esta derivada.","La media utiliza los pesos de atención."]},
+  {prompt:"¿Por qué suman cero los gradientes de las puntuaciones?",options:["Porque Σ α_j(h_j−c)=c−c=0", "Porque cada puntuación tiene gradiente cero", "Porque todas las anotaciones son iguales"],answer:0,optionNotes:["La suma ponderada de anotaciones es el propio contexto.","Pueden existir gradientes individuales positivos y negativos.","No se necesita esa hipótesis."]}
+]} conclusion="La suma de las derivadas es cero incluso cuando los gradientes individuales no lo son." />
+
+<NumericExercise id="peso-central" question="Para puntuaciones (1, 2, 0.5), calcula el segundo peso de softmax." answer={0.6285317192117624} rtol={0.001} hints={["Resta el máximo antes de exponenciar para estabilizar."]} solution="Las exponenciales normalizadas dan aproximadamente (0.231224, 0.628532, 0.140244)." />
+
+<NumericExercise id="contexto-x" question="Con esos pesos y anotaciones h₁=(1,0), h₂=(0,2), h₃=(1,1), calcula la primera coordenada del contexto." answer={0.3714682807882376} rtol={0.001} hints={["Multiplica cada primera coordenada por su peso y suma."]} solution="c₁ = 0.231224 × 1 + 0.628532 × 0 + 0.140244 × 1 = 0.371468 aproximadamente." />
+
+<NumericExercise id="coste-precomputado" question="Con T=50 y dimensiones dₛ=dₕ=512, dₐ=256, ¿cuántas multiplicaciones por paso usan Ws y vᵀq para las 50 posiciones si Uh ya está calculado? Cuenta solo multiplicaciones de esas proyecciones y puntuaciones." answer={143872} hints={["Ws usa 512 × 256; cada producto con v usa 256 multiplicaciones."]} solution="512 × 256 + 50 × 256 = 143872. La suma, tanh y el cálculo del contexto no están incluidos." />
+
+<NumericExercise id="coste-sin-precomputar" question="En las mismas condiciones, añade el coste de recalcular U hⱼ para todas las posiciones en cada paso. ¿Cuántas multiplicaciones suman las proyecciones y puntuaciones?" answer={6697472} hints={["Añade 50 × 512 × 256 a la cuenta anterior."]} solution="143872 + 50 × 512 × 256 = 6697472 multiplicaciones por paso. Precomputar desplaza ese último coste a una sola vez por frase." />
+
+<Quiz id="estado-anterior" question="¿Por qué este decoder puntúa con sᵢ₋₁ en lugar de sᵢ?" options={["Porque sᵢ se calcula usando el contexto que producen esas puntuaciones; usarlo exigiría reorganizar el paso.","Porque sᵢ nunca contiene información del pasado.","Porque la softmax necesita siempre un vector de longitud uno."]} answer={0} explanation="La consulta anterior evita una dependencia circular en el orden definido aquí." optionNotes={["Correcto: primero se obtiene el contexto y después el nuevo estado.","El estado sí resume el pasado.","La softmax se aplica sobre las posiciones de fuente."]} />
+
+<CodeExercise id="atencion-lotes" prompt="Implementa attention_forward(s,h,mask,W,U,v) y attention_backward(dc,cache). Usa formas s=(B,ds), h=(B,T,dh), W=(da,ds), U=(da,dh), v=(da,). El forward devuelve contexto, pesos y caché; el backward devuelve gradientes de s, h, W, U y v. Rechaza filas sin posiciones válidas y anula el peso del relleno." starter={`import numpy as np
+def attention_forward(s,h,mask,W,U,v):
+    pass
+def attention_backward(dc,cache):
+    pass`} tests={`import numpy as np
+def test_mask_and_sum():
+    rng=np.random.default_rng(18); s=rng.normal(size=(2,3)); h=rng.normal(size=(2,4,5))
+    W=rng.normal(size=(6,3)); U=rng.normal(size=(6,5)); v=rng.normal(size=6)
+    mask=np.array([[1,1,1,0],[1,1,0,0]],dtype=bool)
+    c,a,cache=attention_forward(s,h,mask,W,U,v)
+    assert c.shape==(2,5) and np.allclose(a.sum(1),1) and np.all(a[~mask]==0)
+    ds,dh,dW,dU,dv=attention_backward(np.ones_like(c),cache)
+    assert np.allclose(dh[~mask],0)
+    empty=mask.copy();empty[0]=False
+    try: attention_forward(s,h,empty,W,U,v)
+    except ValueError: pass
+    else: raise AssertionError('Debe rechazar una fila sin posiciones válidas')
+def test_numerical():
+    rng=np.random.default_rng(19); arrays=[rng.normal(size=shape) for shape in [(2,2),(2,3,2),(3,2),(3,2),(3,)]]
+    s,h,W,U,v=arrays; mask=np.array([[1,1,0],[1,1,1]],dtype=bool); dc=rng.normal(size=(2,2))
+    c,a,cache=attention_forward(s,h,mask,W,U,v); grads=attention_backward(dc,cache)
+    for array,grad in zip(arrays,grads):
+        for idx in np.ndindex(array.shape):
+            old=array[idx]; array[idx]=old+1e-5; plus=(attention_forward(s,h,mask,W,U,v)[0]*dc).sum()
+            array[idx]=old-1e-5; minus=(attention_forward(s,h,mask,W,U,v)[0]*dc).sum(); array[idx]=old
+            assert abs((plus-minus)/2e-5-grad[idx]) < 1e-6
+`} solution={`import numpy as np
+def attention_forward(s,h,mask,W,U,v):
+    if not np.all(mask.any(axis=1)): raise ValueError('fila vacía')
+    q=np.tanh((s@W.T)[:,None,:]+h@U.T)
+    e=np.where(mask,q@v,-np.inf); a=np.exp(e-e.max(axis=1,keepdims=True)); a/=a.sum(axis=1,keepdims=True)
+    c=np.einsum('bt,bth->bh',a,h)
+    return c,a,(s,h,W,U,v,q,a,c)
+def attention_backward(dc,cache):
+    s,h,W,U,v,q,a,c=cache
+    de=a*np.einsum('bh,bth->bt',dc,h-c[:,None,:]); dz=de[:,:,None]*v*(1-q*q)
+    return dz.sum(axis=1)@W, a[:,:,None]*dc[:,None,:]+dz@U, dz.sum(axis=1).T@s, np.einsum('bta,bth->ah',dz,h), np.einsum('bt,bta->a',de,q)
+`} hints={["Calcula primero de a partir de dc y h-c.","Acumula las contribuciones de cada posición y lote al calcular W, U y v."]} />
+

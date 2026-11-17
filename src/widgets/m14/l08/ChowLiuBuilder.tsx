@@ -96,13 +96,14 @@ export default function ChowLiuBuilder() {
       }
       readouts={
         <>
-          <Readout label="Par examinado" value={`${spec.labels[cur.i]} – ${spec.labels[cur.j]}`} />
+          <Readout label="Semilla del conjunto" value={String(seed)} />
+          <Readout label="Par examinado" value={`${spec.labels[cur.i]} ↔ ${spec.labels[cur.j]}`} />
           <Readout label="Información mutua (nats)" value={num(cur.w, 4)} color="var(--viz-1)" emphasis />
           <Readout label="Decisión" value={cur.accepted ? 'se acepta' : 'se rechaza: cierra un ciclo'} color={cur.accepted ? OK : BAD} emphasis />
           <Readout label="Aristas aceptadas / aristas del árbol" value={`${accepted.length} / ${d - 1}`} />
           <Readout label="Aristas que están en el esqueleto verdadero" value={`${nCorrect} de ${accepted.length}`} color={OK} />
-          <Readout label="Suma de información mutua del árbol" value={num(sumMI, 3)} />
-          {loglik !== null && <Readout label="Log-verosimilitud media del árbol (nats/fila)" value={num(loglik, 3)} />}
+          <Readout label="Suma de información mutua del bosque actual" value={num(sumMI, 3)} />
+          {loglik !== null && <Readout label="Log-verosimilitud media del bosque actual (nats/fila)" value={num(loglik, 3)} />}
           {mode === 'emp' && <Readout label="Sesgo típico de la MI empírica sin dependencia, $1/2n$" value={num(1 / (2 * n), 4)} />}
           {final && (
             <Callout tone={nCorrect === possible ? 'good' : 'warn'}>
@@ -112,7 +113,7 @@ export default function ChowLiuBuilder() {
                     ? `El esqueleto de Asia tiene ${trueSkel.size} aristas y un ciclo: un árbol cabe a lo sumo ${possible}. Chow-Liu no puede recuperar la estructura, solo el mejor árbol: aquí acierta ${nCorrect} de ${possible} posibles.`
                     : nCorrect === possible
                       ? `Árbol recuperado: las ${possible} aristas verdaderas. Baja $n$ hasta que alguna arista débil desaparezca.`
-                      : `Acierta ${nCorrect} de ${possible} aristas. Las que faltan son las débiles: su información mutua verdadera es pequeña y el ruido de muestreo la supera.`
+                      : `Acierta ${nCorrect} de ${possible} aristas. El ruido de muestreo puede cambiar el orden de las informaciones mutuas, especialmente en aristas débiles.`
                 }
               />
             </Callout>

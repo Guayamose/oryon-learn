@@ -1,0 +1,472 @@
+---
+lesson: m21-l10
+status: completa
+---
+
+import Sharding from '@/widgets/m21/l10/Sharding';
+import Timeline from '@/widgets/m21/l10/Timeline';
+import Fit from '@/widgets/m21/l10/Fit';
+
+## Una réplica no necesita guardar todo
+
+Con <Ref to="m21.data-parallelism">paralelismo de datos</Ref>, cada GPU contiene los mismos pesos, gradientes y estados del optimizador. Con 7 mil millones de parámetros, la cuenta convencional de precisión mixta y AdamW suma 112 GB decimales por GPU antes de activaciones y temporales: más de lo que cabe en muchas tarjetas. Si cada rango actualiza solo una parte, ¿por qué mantener todos los estados allí?
+
+<Figure title="La redundancia desaparece por etapas" interactive caption="Cambia la etapa de 0 a 3 y observa qué parte de cada barra permanece en cada GPU. El modelo supone cuatro rangos, pesos y gradientes de dos bytes y 12 bytes de estado del optimizador por parámetro. Offloading solo traslada el estado de AdamW a CPU. Las barras no incluyen activaciones ni picos temporales."><Sharding client:visible /></Figure>
+
+El dibujo cuenta la cantidad residente, no la ubicación física de cada fragmento. En etapas fragmentadas, cada GPU posee una cuarta parte distinta del componente correspondiente. Para ejemplificar la comunicación supone transferencias del mismo tamaño y tipo de dato para pesos y gradientes, un anillo ideal y sin padding. Offloading añade tráfico hacia y desde CPU que la lectura de red no incluye.
+
+## La cuenta antes de elegir
+
+Llama $\Psi$ al número de parámetros y $p$ al número de rangos. En la receta convencional del artículo de [ZeRO](https://arxiv.org/html/1910.02054), los pesos de cálculo y gradientes ocupan dos bytes cada uno; pesos maestros FP32 y los dos momentos FP32 de Adam suman doce bytes. No todas las implementaciones conservan exactamente estas copias: consulta la política concreta. Las <Ref to="m21.training-memory-anatomy">activaciones, buffers y memoria reservada</Ref> se añaden aparte.
+
+| Etapa | Parámetros | Gradientes | Estado AdamW | Total por rango |
+|---|---:|---:|---:|---:|
+| DDP | $2\Psi$ | $2\Psi$ | $12\Psi$ | $16\Psi$ |
+| ZeRO-1 | $2\Psi$ | $2\Psi$ | $12\Psi/p$ | $(4+12/p)\Psi$ |
+| ZeRO-2 | $2\Psi$ | $2\Psi/p$ | $12\Psi/p$ | $(2+14/p)\Psi$ |
+| ZeRO-3 | $2\Psi/p$ | $2\Psi/p$ | $12\Psi/p$ | $16\Psi/p$ |
+
+Cada entrada está en bytes; las igualdades son una contabilidad ideal con fragmentos iguales. Durante el forward y backward de ZeRO-3 se materializan parámetros de la unidad activa, y el prefetch puede mantener más de una. Los gradientes pueden existir temporalmente completos antes de su reducción. ZeRO por sí solo no reduce las activaciones: <Ref to="m21.gradient-checkpointing">checkpointing</Ref> cambia ese término a costa de recomputación.
+
+<Definition title="Etapa 1">
+
+En <Concept id="m21.zero-stage-1">ZeRO-1</Concept>, cada rango conserva solo su fragmento de los estados del optimizador y actualiza el fragmento correspondiente de pesos. El gradiente se reduce entre rangos y los fragmentos actualizados se reúnen para que todas las réplicas vuelvan a tener los pesos completos.
+
+</Definition>
+
+En <Concept id="m21.zero-stage-2">ZeRO-2</Concept> el gradiente también queda fragmentado: reduce-scatter suma los gradientes de todos los rangos y entrega a cada propietario su segmento. El optimizador local opera sobre ese segmento y all-gather reconstruye los pesos para el siguiente forward. Reducir cada bucket cuando está listo permite liberar gradientes antes; en el laboratorio pequeño de abajo un hook reduce cada gradiente al quedar listo durante backward, pero el ejemplo no pretende demostrar un ahorro de memoria pico.
+
+<Definition title="Etapa 3 y FSDP">
+
+En <Concept id="m21.zero-stage-3-fsdp">ZeRO-3 y FSDP</Concept>, también los parámetros se guardan fragmentados. Cada unidad reúne su peso antes de usarlo, puede liberarlo después del forward y volver a reunirlo para backward. Tras calcular su gradiente, reduce-scatter entrega cada segmento al dueño. Esto cambia comunicación por memoria.
+
+</Definition>
+
+## Cuántos bytes se mueven
+
+Cuenta **bytes enviados por rango**, no tráfico agregado del clúster. Para una matriz de $M$ bytes y un anillo equilibrado, reduce-scatter y all-gather envían cada uno $(p-1)M/p$ bytes por rango. La suma de ambos es el coste de un all-reduce en anillo. ZeRO-1 y ZeRO-2 usan una reducción de gradientes y una reunión de parámetros actualizados. Si pesos y gradientes tienen el mismo tamaño $M$, ambas etapas envían $2(p-1)M/p$, igual que DDP. Si sus tipos difieren, hay que contar los bytes de cada operación por separado.
+
+Con reshard después de forward, ZeRO-3 usa all-gather de pesos en forward, otro en backward y reduce-scatter de gradientes: $3(p-1)M/p$ en el mismo supuesto. La razón respecto a DDP es $3/2$, no tres veces: la notación $2\Psi$ y $3\Psi$ que a veces se usa cuenta elementos en el límite de muchos rangos, no bytes independientemente del tipo. Si conservas los pesos completos entre forward y backward evitas una reunión, pero crece la memoria. La latencia, el solapamiento, las topologías y el padding no están en esta cuenta.
+
+<Figure title="Reunir solo la unidad activa" interactive caption="La línea temporal contiene tres unidades idénticas: cada all-gather tarda una unidad, cada cálculo dos y cada reduce-scatter una. Activa prefetch para reunir la siguiente unidad durante el forward anterior. El backward y la red son seriales en este modelo simplificado; no es un perfil medido."><Timeline client:visible /></Figure>
+
+El <Concept id="m21.fsdp-prefetch-wrapping">tamaño de unidad y prefetch de FSDP</Concept> deciden el equilibrio. Una sola unidad para todo el modelo reúne todo a la vez: el pico puede seguir siendo demasiado alto. Muchas unidades pequeñas aumentan el número de colectivas y su latencia. Con prefetch, una unidad próxima puede coexistir con la actual, aumentando el pico a cambio de solapamiento. La figura usa un límite de dos unidades completas durante forward, más fragmentos persistentes y otras memorias no dibujadas.
+
+En [FSDP2](https://docs.pytorch.org/docs/2.8/distributed.fsdp.fully_shard.html), aplica `fully_shard` de abajo arriba a submódulos y después a la raíz. Los parámetros fragmentados son `DTensor`; el optimizador se construye después de fragmentar. `reshard_after_forward=True` libera parámetros completos y requiere otra reunión en backward; `False` los conserva. `MixedPrecisionPolicy` distingue el tipo de cálculo del de reducción. Para medir el pico real registra memoria asignada y reservada, no solo el modelo ideal.
+
+## Mover estados fuera de la GPU
+
+<Concept id="m21.zero-offload-infinity">ZeRO-Offload y ZeRO-Infinity</Concept> usan CPU y, en Infinity, también NVMe para ampliar el almacenamiento efectivo. Los pesos, gradientes y estados trasladados deben viajar a través de enlaces con ancho de banda limitado. La memoria fijada permite copias asíncronas, pero ocupa RAM física; no se debe reutilizar el buffer antes de que termine la copia. El optimizador en CPU necesita pesos maestros y momentos, y compite por ancho de banda de memoria y núcleos.
+
+Por ejemplo, mover un gradiente BF16 de $1$ mil millones de parámetros hacia CPU y devolver pesos BF16 son 2 GB en cada dirección. Con 20 GB/s efectivos por dirección, si las dos transferencias se serializan y no se solapan con cómputo, el mínimo del modelo es $0.2$ s por paso. El dato es una estimación, no una medida de PCIe. El artículo de [ZeRO-Offload](https://arxiv.org/abs/2101.06840) comunica resultados de otros modelos y hardware; no son tiempos de este ordenador.
+
+<Figure title="¿Cabe con este presupuesto?" interactive caption="Elige parámetros, GPUs, memoria y etapa. El cálculo usa GB decimales, 2 bytes para pesos y gradientes y 12 para el optimizador. La RAM es un presupuesto total en una máquina. Checkpointing reduce a la mitad el término de activaciones solo como supuesto del modelo; los picos temporales quedan fuera."><Fit client:visible /></Figure>
+
+La lectura de «cabe» es necesaria bajo el modelo, no suficiente en la práctica: faltan contexto CUDA, fragmentación, activaciones distintas de la estimación, comunicaciones y el pico de cada unidad. Con offloading, suma además todos los fragmentos alojados en una misma RAM y deja espacio para el sistema y los datos. Para una máquina con 32 GB de RAM y una RTX 4060 de 8 GB puedes poner esos valores en el control; no son las características del equipo usado para validar esta lección.
+
+## Híbrido y checkpoints
+
+El <Concept id="m21.hybrid-sharded-data-parallel">paralelismo híbrido fragmentado</Concept> (HSDP) divide los estados dentro de grupos locales y replica entre grupos. Así las reuniones grandes pueden usar enlaces rápidos dentro del nodo, mientras se sincronizan gradientes entre réplicas equivalentes por la red entre nodos. La ventaja depende de la topología, el modelo y las colectivas disponibles. La malla bidimensional de FSDP2 usa una dimensión de réplica y otra de fragmentación.
+
+Para recortar gradientes calcula la suma global de cuadrados de fragmentos únicos, reducida sobre la dimensión de fragmentación y evitando contar copias replicadas más de una vez; usa después el mismo factor de recorte en todos. Un checkpoint completo requiere reunir estados correctamente; uno fragmentado conserva metadatos de distribución y necesita re-fragmentación si cambia la malla. Consulta <Ref to="m00.training-checkpoint">checkpoints de entrenamiento</Ref> y guarda también optimizador, planificador y estados aleatorios.
+
+## Laboratorio: tres etapas con cuatro procesos
+
+El programa siguiente utiliza Gloo en CPU, dos matrices de $4\times4$, AdamW y dos pasos. En etapa 1 reduce gradientes completos y actualiza fragmentos; en etapa 2 un hook reduce cada gradiente al quedar listo y libera su copia completa. En etapa 3 cada unidad usa hooks para reunir antes de forward y backward y liberar después; una función de autograd calcula el gradiente y reduce-scatter. Todos los rangos reconstruyen el resultado y lo comparan con una referencia monolítica y DDP. El ejemplo es didáctico: supone el mismo orden de hooks en todos los rangos y no implementa parámetros compartidos, gradientes ausentes, fallos, prefetch real, padding ni un optimizador de producción.
+
+```python run runtime=local title="ZeRO mínimo con cuatro rangos"
+import os, subprocess, sys, tempfile
+from pathlib import Path
+
+program = r'''
+import os, socket, subprocess, sys
+import torch
+import torch.distributed as dist
+
+WORLD = 4
+
+def worker(rank, port):
+    torch.set_num_threads(1)
+    dist.init_process_group('gloo', init_method='tcp://127.0.0.1:'+port, rank=rank, world_size=WORLD)
+    traffic = [0]
+    def gather(shard):
+        parts = [torch.empty_like(shard) for _ in range(WORLD)]
+        traffic[0] += shard.numel() * shard.element_size()
+        dist.all_gather(parts, shard.contiguous())
+        return torch.cat(parts)
+
+    class ShardedMatmul(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x, shard, unit):
+            weight = unit.full
+            ctx.save_for_backward(x, shard)
+            ctx.unit = unit
+            return x @ weight
+        @staticmethod
+        def backward(ctx, grad_out):
+            x, shard = ctx.saved_tensors
+            weight = ctx.unit.full
+            grad_x = grad_out @ weight.T
+            grad_full = (x.T @ grad_out).reshape(-1).contiguous()
+            grad_shard = torch.empty_like(shard)
+            traffic[0] += grad_full.numel() * grad_full.element_size()
+            dist.reduce_scatter_tensor(grad_shard, grad_full)
+            return grad_x, grad_shard / WORLD, None
+
+    class Unit(torch.nn.Module):
+        def __init__(self, shard):
+            super().__init__()
+            self.shard = torch.nn.Parameter(shard.clone())
+            self.full = None
+            self.register_forward_pre_hook(lambda mod, args: mod.unshard())
+            self.register_forward_hook(lambda mod, args, output: mod.release())
+            self.register_full_backward_pre_hook(lambda mod, grad: mod.unshard())
+            self.register_full_backward_hook(lambda mod, grad_in, grad_out: mod.release())
+        def unshard(self):
+            self.full = gather(self.shard.detach()).view(4,4)
+        def release(self):
+            self.full = None
+        def forward(self, x):
+            return ShardedMatmul.apply(x, self.shard, self)
+
+    x = torch.arange(32, dtype=torch.float32).view(8,4)/32
+    y = torch.arange(8, dtype=torch.float32).view(8,1).expand(-1,4)/8
+    initial = [torch.linspace(-.2,.2,16), torch.linspace(.15,-.15,16)]
+    ref = [torch.nn.Parameter(v.clone().view(4,4)) for v in initial]
+    ref_opt = torch.optim.AdamW(ref, lr=.01)
+    for _ in range(2):
+        ref_opt.zero_grad(set_to_none=True)
+        ((torch.tanh(x @ ref[0]) @ ref[1]-y)**2).mean().backward()
+        ref_opt.step()
+    reference = [p.detach().reshape(-1) for p in ref]
+
+    class Net(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Parameter(initial[0].clone())
+            self.b = torch.nn.Parameter(initial[1].clone())
+        def forward(self, x):
+            return torch.tanh(x @ self.a.view(4,4)) @ self.b.view(4,4)
+    net = Net()
+    ddp = torch.nn.parallel.DistributedDataParallel(net)
+    ddp_opt = torch.optim.AdamW(ddp.parameters(), lr=.01)
+    for _ in range(2):
+        ddp_opt.zero_grad(set_to_none=True)
+        xb, yb = x[rank*2:(rank+1)*2], y[rank*2:(rank+1)*2]
+        ((ddp(xb)-yb)**2).mean().backward()
+        ddp_opt.step()
+    ddp_error = max((a-b).abs().max().item() for a,b in zip(net.parameters(),reference))
+    assert ddp_error < 1e-6, (rank, ddp_error)
+    if rank == 0: print('DDP: dos pasos coinciden con referencia:', ddp_error < 1e-6, flush=True)
+
+    for stage in (1,2,3):
+        traffic[0] = 0
+        if stage == 3:
+            units = [Unit(v[rank*4:(rank+1)*4]) for v in initial]
+            params = [u.shard for u in units]
+        else:
+            params = [torch.nn.Parameter(v.clone()) for v in initial]
+        local = [torch.nn.Parameter(v.detach()[rank*4:(rank+1)*4].clone()) if stage < 3 else v for v in params]
+        optim = torch.optim.AdamW(local, lr=.01)
+        hooks = []
+        if stage == 2:
+            def make_hook(part):
+                def reduce_ready(full):
+                    grad = torch.empty(4)
+                    traffic[0] += full.grad.numel() * full.grad.element_size()
+                    dist.reduce_scatter_tensor(grad, full.grad.contiguous())
+                    part.grad = grad / WORLD
+                    full.grad = None
+                return reduce_ready
+            hooks = [full.register_post_accumulate_grad_hook(make_hook(part)) for full,part in zip(params,local)]
+        for step in range(2):
+            optim.zero_grad(set_to_none=True)
+            for p in params: p.grad = None
+            xb, yb = x[rank*2:(rank+1)*2], y[rank*2:(rank+1)*2]
+            if stage == 3:
+                xb = xb.requires_grad_()
+                z = units[1](torch.tanh(units[0](xb)))
+            else:
+                z = torch.tanh(xb @ params[0].view(4,4)) @ params[1].view(4,4)
+            ((z-yb)**2).mean().backward()
+            if stage == 3: assert all(u.full is None for u in units)
+            if stage == 1:
+                for full, part in zip(params,local):
+                    traffic[0] += full.grad.numel() * full.grad.element_size()
+                    dist.all_reduce(full.grad)
+                    part.grad = full.grad[rank*4:(rank+1)*4].clone() / WORLD
+            optim.step()
+            if stage < 3:
+                with torch.no_grad():
+                    for full,part in zip(params,local): full.copy_(gather(part.detach()))
+        for hook in hooks: hook.remove()
+        payload = traffic[0]  # antes de la reunión para verificar
+        tensors = list(params) + list(local) + [p.grad for p in params if p.grad is not None]
+        tensors += [p.grad for p in local if p.grad is not None]
+        tensors += [value for state in optim.state.values() for value in state.values() if torch.is_tensor(value)]
+        storages = {t.untyped_storage().data_ptr(): t.untyped_storage().nbytes() for t in tensors}
+        resident = sum(storages.values())
+        full_results = [gather(v.detach()) for v in local]
+        error = max((a-b).abs().max().item() for a,b in zip(full_results,reference))
+        assert error < 1e-6, (rank,stage,error)
+        print('rango', rank, 'etapa', stage, 'equivalente:', error < 1e-6,
+              'bytes estados observados:', resident, 'bytes de entrada a colectivas:', payload, flush=True)
+    dist.destroy_process_group()
+
+if len(sys.argv) == 3:
+    worker(int(sys.argv[1]),sys.argv[2])
+else:
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); port=str(sock.getsockname()[1])
+    env=dict(os.environ,PYTHONUTF8='1',OMP_NUM_THREADS='1')
+    ps=[subprocess.Popen([sys.executable,__file__,str(r),port], stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                         text=True,encoding='utf-8',errors='replace',env=env) for r in range(WORLD)]
+    try:
+        for proc in ps:
+            out,err=proc.communicate(timeout=120)
+            if proc.returncode: raise RuntimeError(err or out)
+            if out.strip(): print(out.strip())
+    finally:
+        for proc in ps:
+            if proc.poll() is None: proc.kill()
+        for proc in ps: proc.wait()
+'''
+with tempfile.TemporaryDirectory() as directory:
+    script = Path(directory) / 'laboratorio.py'
+    script.write_text(program, encoding='utf-8')
+    env = dict(os.environ, PYTHONUTF8='1', OMP_NUM_THREADS='1')
+    result = subprocess.run([sys.executable, str(script)], capture_output=True,
+                            text=True, encoding='utf-8', errors='replace',
+                            env=env, timeout=180)
+    if result.returncode:
+        raise RuntimeError(result.stderr or result.stdout)
+    print(result.stdout.strip())
+```
+
+El programa cuenta los bytes de almacenamiento de parámetros, gradientes y estado del optimizador que siguen vivos al finalizar cada etapa, eliminando duplicados por almacenamiento compartido. También suma los bytes de tensores presentados como entrada a colectivas, excluida la reunión final de comprobación. Esa segunda cifra es una medida de la API, no bytes medidos en el enlace: no incluye outputs ni determina qué algoritmo usa Gloo. La memoria tampoco es el pico del proceso y excluye activaciones y buffers temporales. La etapa 1 comunica un all-reduce completo **más** all-gather, una implementación ingenua que no alcanza el volumen ideal de reduce-scatter más all-gather de la derivación.
+
+## Laboratorio: FSDP2 y offloading en una GPU
+
+El primer programa prueba `fully_shard` de abajo arriba con cuatro procesos CPU/Gloo y compara dos pasos con una referencia monolítica. Usa los mismos datos y pesos iniciales del laboratorio anterior, traspuestos porque `nn.Linear` almacena la matriz en la convención contraria. La API y la compatibilidad dependen de la versión; en la instalación local PyTorch 2.11 la prueba terminó. Después comprobarás la actualización manual de AdamW frente a PyTorch y ejecutarás dos pasos de ajuste del modelo preentrenado [TinyLlama-1.1B](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0) sobre el conjunto de entrenamiento [WikiText-2](https://huggingface.co/datasets/Salesforce/wikitext). Son dos pasos cortos para verificar el flujo, no una prueba de convergencia ni una evaluación de calidad.
+
+```python run runtime=local title="FSDP2 sobre CPU"
+import os, subprocess, sys, tempfile
+from pathlib import Path
+
+program = r'''
+import os
+import socket
+import subprocess
+import sys
+import torch
+import torch.distributed as dist
+from torch.distributed.device_mesh import init_device_mesh
+from torch.distributed.fsdp import fully_shard
+
+if len(sys.argv) == 3:
+    rank, port = int(sys.argv[1]), sys.argv[2]
+    torch.set_num_threads(1)
+    dist.init_process_group('gloo', init_method='tcp://127.0.0.1:' + port, rank=rank, world_size=4)
+    torch.manual_seed(1)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 4, bias=False), torch.nn.Tanh(), torch.nn.Linear(4, 4, bias=False))
+    # Los pesos coinciden con los del laboratorio anterior, traspuestos por la convención de Linear.
+    with torch.no_grad():
+        model[0].weight.copy_(torch.linspace(-.2,.2,16).view(4,4).T)
+        model[2].weight.copy_(torch.linspace(.15,-.15,16).view(4,4).T)
+    reference = torch.nn.Sequential(torch.nn.Linear(4, 4, bias=False), torch.nn.Tanh(), torch.nn.Linear(4, 4, bias=False))
+    reference.load_state_dict(model.state_dict())
+    x = torch.arange(32, dtype=torch.float32).view(8,4)/32
+    y = torch.arange(8, dtype=torch.float32).view(8,1).expand(-1,4)/8
+    ref_opt = torch.optim.AdamW(reference.parameters(),lr=.01)
+    for _ in range(2):
+        ref_opt.zero_grad(set_to_none=True)
+        ((reference(x)-y)**2).mean().backward()
+        ref_opt.step()
+    mesh = init_device_mesh('cpu', (4,))
+    fully_shard(model[0], mesh=mesh)
+    fully_shard(model[2], mesh=mesh)
+    fully_shard(model, mesh=mesh)
+    opt = torch.optim.AdamW(model.parameters(),lr=.01)
+    for _ in range(2):
+        opt.zero_grad(set_to_none=True)
+        ((model(x[rank*2:(rank+1)*2])-y[rank*2:(rank+1)*2])**2).mean().backward()
+        opt.step()
+    full = [p.full_tensor() for p in model.parameters()]
+    error = max((a-b).abs().max().item() for a,b in zip(full, reference.parameters()))
+    assert error < 1e-6, (rank, error)
+    if rank == 0: print('FSDP2 CPU: dos pasos coinciden con referencia:', error < 1e-6, flush=True)
+    dist.destroy_process_group()
+else:
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = str(sock.getsockname()[1])
+    env = dict(os.environ, PYTHONUTF8='1', OMP_NUM_THREADS='1')
+    procs = [subprocess.Popen([sys.executable, __file__, str(r), port], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', env=env) for r in range(4)]
+    try:
+        for proc in procs:
+            out, err = proc.communicate(timeout=90)
+            if proc.returncode: raise RuntimeError(err or out)
+            if out.strip(): print(out.strip())
+    finally:
+        for proc in procs:
+            if proc.poll() is None: proc.kill()
+        for proc in procs: proc.wait()
+'''
+with tempfile.TemporaryDirectory() as directory:
+    script = Path(directory) / 'laboratorio.py'
+    script.write_text(program, encoding='utf-8')
+    env = dict(os.environ, PYTHONUTF8='1', OMP_NUM_THREADS='1')
+    result = subprocess.run([sys.executable, str(script)], capture_output=True,
+                            text=True, encoding='utf-8', errors='replace',
+                            env=env, timeout=180)
+    if result.returncode:
+        raise RuntimeError(result.stderr or result.stdout)
+    print(result.stdout.strip())
+```
+
+El programa grande se excluye del verificador automático por sus requisitos de memoria. Necesitas PyTorch con CUDA y BF16, `transformers`, `datasets`, `accelerate`, suficiente RAM y el modelo en caché. Para descargarlo previamente ejecuta `from huggingface_hub import snapshot_download` y `snapshot_download("TinyLlama/TinyLlama-1.1B-Chat-v1.0")`; `datasets` obtiene WikiText-2 si no está en caché. Los pesos BF16 viven en GPU; los pesos maestros y ambos momentos FP32 viven en memoria fijada de CPU. Un buffer fijado recibe gradientes por bloques y las copias se sincronizan antes de reutilizarlo o modificar los pesos. El primer paso crea los estados, por lo que su tiempo incluye esa inicialización. Mide throughput en tokens de entrada por segundo y pico de memoria asignada por PyTorch.
+
+La ejecución de validación usó PyTorch 2.11, una RTX 3060 de 12 GiB y 1.100.048.384 parámetros entrenables. Completó ambos pasos con pérdidas finitas y un pico asignado de 4.36 GiB. Son dos fragmentos diferentes del conjunto de entrenamiento: sus pérdidas no miden mejora. Los tiempos varían con la carga compartida; se imprimen en tu ejecución. Una RTX 4060 no estaba disponible para esta comprobación. La cuenta convencional de $16\Psi$ bytes para ese modelo supera la capacidad total de esta GPU incluso antes de activaciones, pero el pico real depende de la implementación.
+
+```python run runtime=local title="AdamW por bloques frente a PyTorch"
+import math
+import torch
+ref = torch.nn.Parameter(torch.tensor([.2, -.4, .7]))
+mine = ref.detach().clone()
+moment, variance = torch.zeros_like(mine), torch.zeros_like(mine)
+opt = torch.optim.AdamW([ref],lr=1e-5,betas=(.9,.999),eps=1e-8,weight_decay=.01)
+for step,grad in enumerate([torch.tensor([.1,-.3,0.]),torch.tensor([-.2,.4,.7])],1):
+    ref.grad=grad.clone(); opt.step()
+    moment.mul_(.9).add_(grad,alpha=.1)
+    variance.mul_(.999).addcmul_(grad,grad,value=.001)
+    bias1,bias2=1-.9**step,1-.999**step
+    denominator=variance.sqrt().add_(1e-8*math.sqrt(bias2))
+    mine.mul_(1-1e-5*.01).addcdiv_(moment,denominator,value=-1e-5*math.sqrt(bias2)/bias1)
+    assert torch.allclose(mine,ref.detach(),atol=1e-7,rtol=1e-6)
+print('AdamW por bloques: dos pasos coinciden con torch.optim.AdamW')
+```
+
+```python run runtime=local norun-test title="TinyLlama con AdamW fijado en CPU"
+import math
+import os
+import time
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+torch.manual_seed(7)
+torch.set_num_threads(4)
+assert torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+name = os.environ.get('ORYON_MODEL', 'TinyLlama/TinyLlama-1.1B-Chat-v1.0')
+tokenizer = AutoTokenizer.from_pretrained(name, local_files_only=True)
+dataset = load_dataset('Salesforce/wikitext', 'wikitext-2-raw-v1', split='train')
+text = '\n'.join(s for s in dataset['text'][:300] if s.strip())
+ids = tokenizer(text, return_tensors='pt', truncation=True, max_length=256)['input_ids'][0]
+assert len(ids) >= 256
+batches = [ids[i:i+128].unsqueeze(0).to('cuda') for i in (0,128)]
+model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16,
+                                              device_map='cuda', local_files_only=True)
+model.train()
+model.config.use_cache = False
+model.gradient_checkpointing_enable()
+params = [p for p in model.parameters() if p.requires_grad]
+print('parámetros:', sum(p.numel() for p in params), flush=True)
+torch.cuda.reset_peak_memory_stats()
+# Optimizer state stays on CPU. Small pinned buffers are reused only after synchronization.
+states = {}
+block = 2*1024*1024
+g_buffer = torch.empty(block, dtype=torch.bfloat16, pin_memory=True)
+b1,b2,eps,lr,wd = .9,.999,1e-8,1e-5,.01
+for step, batch in enumerate(batches, 1):
+    model.zero_grad(set_to_none=True)
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    loss = model(input_ids=batch, labels=batch).loss
+    assert torch.isfinite(loss)
+    loss.backward()
+    torch.cuda.synchronize()
+    with torch.no_grad():
+        for p in params:
+            if p.grad is None: continue
+            key = id(p)
+            if key not in states:
+                master = torch.empty(p.numel(), dtype=torch.float32, pin_memory=True)
+                master.copy_(p.detach().reshape(-1), non_blocking=True)
+                torch.cuda.synchronize()
+                states[key] = (master, torch.zeros(p.numel(), dtype=torch.float32, pin_memory=True),
+                               torch.zeros(p.numel(), dtype=torch.float32, pin_memory=True))
+            master,m,v = states[key]
+            flat_g,flat_p = p.grad.reshape(-1),p.data.reshape(-1)
+            for begin in range(0,p.numel(),block):
+                end=min(begin+block,p.numel()); count=end-begin
+                gb=g_buffer[:count]
+                gb.copy_(flat_g[begin:end], non_blocking=True)
+                torch.cuda.synchronize()
+                g=gb.float()
+                mm,vv,ww=m[begin:end],v[begin:end],master[begin:end]
+                mm.mul_(b1).add_(g,alpha=1-b1)
+                vv.mul_(b2).addcmul_(g,g,value=1-b2)
+                bias1,bias2=1-b1**step,1-b2**step
+                denom=vv.sqrt().add_(eps*math.sqrt(bias2))
+                ww.mul_(1-lr*wd).addcdiv_(mm,denom,value=-lr*math.sqrt(bias2)/bias1)
+                flat_p[begin:end].copy_(ww,non_blocking=True)
+                torch.cuda.synchronize()
+            p.grad = None
+    elapsed=time.perf_counter()-start
+    print('paso',step,'pérdida',float(loss.detach()),'tokens/s',round(128/elapsed,2),flush=True)
+print('GPU:',torch.cuda.get_device_name(),flush=True)
+print('pico asignado GiB:',round(torch.cuda.max_memory_allocated()/2**30,3),flush=True)
+```
+
+## Ejercicios
+
+<NumericExercise id="memoria" question="Para 7.5 mil millones de parámetros y 64 rangos, calcula en GB decimales los estados ideales por rango con ZeRO-2, con la contabilidad de la tabla." answer={16.640625} rtol={0.0001} solution="ZeRO-2 usa (2 + 14/64) bytes por parámetro. Multiplicado por 7.5 mil millones da 16.640625 GB, sin activaciones ni temporales." />
+
+<NumericExercise id="memoria-ddp" question="Para los mismos 7.5 mil millones y 64 rangos, ¿cuántos GB decimales de estados guarda cada GPU con DDP?" answer={120} solution="DDP replica los 16 bytes por parámetro: 7.5 por 16 son 120 GB por GPU." />
+
+<NumericExercise id="memoria-zero1" question="Con esos mismos parámetros y rangos, ¿cuántos GB por GPU usa ZeRO-1 en la cuenta ideal?" answer={31.40625} rtol={0.0001} solution="Los pesos y gradientes suman 4 bytes y el estado fragmentado 12/64 bytes por parámetro. Por 7.5 mil millones son 31.40625 GB." />
+
+<NumericExercise id="memoria-zero3" question="Con esos mismos parámetros y rangos, ¿cuántos GB por GPU usa ZeRO-3 en estados persistentes ideales?" answer={1.875} solution="Los 16 bytes por parámetro se dividen entre 64 rangos: 7.5 por 16/64 son 1.875 GB. El pico real incluye unidades reunidas y otros tensores." />
+
+<ProofExercise id="comunicacion" statement="Compara el tráfico por rango de DDP, ZeRO-1/2 y ZeRO-3 en un anillo equilibrado, con pesos y gradientes de igual tamaño M." steps={[
+ {prompt:"¿Cuánto envía un reduce-scatter seguido de un all-gather?",options:[String.raw`$2(p-1)M/p$`,String.raw`$(p-1)M/p$`,String.raw`$2pM$`],answer:0,optionNotes:["Cada colectiva envía (p-1)M/p.","Solo has contado una de las dos colectivas.","El factor correcto es una fracción del mensaje por fase, no p mensajes completos."]},
+ {prompt:"¿Cuántas transferencias equivalentes requiere ZeRO-3 con reshard en forward?",options:["Dos all-gather y un reduce-scatter.","Un solo all-reduce.","Tres all-reduce."],answer:0,optionNotes:["Una reunión antes de cada pasada y reducción de gradientes.","No recupera los parámetros fragmentados antes de cada pasada.","Un all-reduce contiene dos fases; aquí solo hay tres fases equivalentes."]},
+ {prompt:"¿Cuál es la razón de volúmenes bajo estos supuestos?",options:["3/2 respecto a DDP.","3 respecto a DDP.","Siempre 1 independientemente del tipo."],answer:0,optionNotes:["Tres fases frente a dos.","DDP ya paga dos fases equivalentes.","Cambiar tipos y reshard cambia la cuenta."]}
+]} conclusion="La razón depende de contar los bytes de pesos y gradientes y de liberar los pesos entre pasadas." />
+
+<CodeExercise id="fragmentos" prompt="Implementa shard_flat_params(values, rank, world) y gather_flat_params(shards, length) para listas de números. Divide en fragmentos contiguos iguales y rellena con ceros el último; la inversa recorta a length." starter={`def shard_flat_params(values, rank, world):
+    ...
+def gather_flat_params(shards, length):
+    ...`} tests={`def test_resto():
+    x = [1, 2, 3, 4, 5]
+    parts = [shard_flat_params(x, r, 3) for r in range(3)]
+    assert parts == [[1, 2], [3, 4], [5, 0]]
+    assert gather_flat_params(parts, len(x)) == x
+def test_mas_rangos():
+    parts = [shard_flat_params([8, 9], r, 4) for r in range(4)]
+    assert parts == [[8], [9], [0], [0]]
+    assert gather_flat_params(parts, 2) == [8, 9]
+def test_vacio():
+    assert gather_flat_params([shard_flat_params([], r, 2) for r in range(2)], 0) == []`} solution={`def shard_flat_params(values, rank, world):
+    n = (len(values) + world - 1) // world
+    padded = list(values) + [0] * (n * world - len(values))
+    return padded[rank*n:(rank+1)*n]
+def gather_flat_params(shards, length):
+    return [x for shard in shards for x in shard][:length]`} />
+
+<NumericExercise id="pcie" question="Un modelo de mil millones de parámetros mueve gradientes BF16 a CPU y pesos BF16 de vuelta. Si las copias se serializan y cada una alcanza 20 GB/s, ¿cuánto tardan como mínimo, en segundos?" answer={0.2} solution="Cada dirección transporta 2 GB, o 0.1 s. Serializadas suman 0.2 s, sin contar cómputo ni latencias." />
+
+<Quiz id="eleccion" question="Si ZeRO-2 no cabe en cada GPU, pero ZeRO-3 sí, ¿qué cambio es coherente?" options={["Usar ZeRO-3 y medir el coste de reunir pesos.","Usar DDP porque reduce más memoria que ZeRO-2.","Usar HSDP sin comprobar el tamaño de los grupos ni la red."]} answer={0} optionNotes={["Fragmentar parámetros reduce memoria persistente, a cambio de comunicaciones y picos.","DDP replica los estados en cada rango.","La capacidad y el coste dependen de los grupos y la topología."]} explanation="El presupuesto es una condición necesaria; confirma picos y rendimiento con el perfil real." />
+
+<Quiz id="eleccion-local" question="Un modelo cabe con ZeRO-2 y la red entre nodos es lenta. ¿Qué opción merece probar primero si el perfil muestra que la reunión extra de pesos domina?" options={["ZeRO-2, que conserva parámetros completos y evita esa reunión adicional.","ZeRO-3 siempre será más rápido por usar menos memoria.","Hacer una unidad FSDP única para eliminar todo el tráfico."]} answer={0} optionNotes={["Si cabe, puede evitar la segunda reunión de parámetros; hay que medir la ejecución completa.","La menor memoria no garantiza menor tiempo.","Una unidad grande todavía comunica y eleva el pico."]} explanation="La decisión combina capacidad y rendimiento; un perfil real determina el ganador." />
+
+<Quiz id="eleccion-hibrida" question="Hay enlaces rápidos dentro de cada nodo y lentos entre nodos. ¿Qué configuración puede limitar las reuniones de pesos al enlace local si cada grupo local tiene capacidad suficiente?" options={["HSDP, con fragmentación local y réplicas entre nodos.","ZeRO-3 en un único grupo global necesariamente evita la red entre nodos.","DDP fragmenta los estados por nodo automáticamente."]} answer={0} optionNotes={["La fragmentación local usa el grupo rápido, mientras se sincronizan réplicas entre nodos.","Un grupo global puede necesitar comunicar por la red entre nodos.","DDP mantiene estados replicados."]} explanation="HSDP aprovecha la jerarquía de enlaces, siempre que los grupos locales tengan suficiente memoria." />
+
+```python run title="Comprobar la aritmética"
+psi, p = 7.5, 64
+print('GB por GPU:', [psi*k for k in (16, 4+12/p, 2+14/p, 16/p)])
+print('segundos PCIe:', 2*2/20)
+```
+
+<KeyIdea>Fragmentar estados elimina redundancia persistente, pero intercambia memoria por comunicación y picos temporales. La mejor etapa depende del tamaño de cada unidad, la topología y el presupuesto tanto de GPU como de CPU.</KeyIdea>

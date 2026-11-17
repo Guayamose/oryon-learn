@@ -33,7 +33,7 @@ interface View {
 }
 
 function build(it: number, phase: number, seed: number): View {
-  const m = new MCTS(tttGame, { b: START.slice(), p: 2 }, C, rng(seed));
+  const m = new MCTS<TTT>(tttGame, { b: START.slice(), p: 2 }, C, rng(seed));
   m.run(it);
   const tr = m.iterate(true)!;
   // contribución de esta iteración a cada nodo del camino

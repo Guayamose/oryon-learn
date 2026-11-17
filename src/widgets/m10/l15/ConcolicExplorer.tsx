@@ -83,6 +83,7 @@ const LABEL_IS_NEGATED: Record<number, boolean> = { 3: true };
 
 function buildTrie(runs: Map<string, Run>, infeasible: { prefix: Atom[]; neg: Atom }[]): TNode | null {
   let root: TNode | null = null;
+  const getRoot = (): TNode | null => root;
   const nodeFor = (parent: TNode | null, dir: 'T' | 'F' | null, a: Atom): TNode => {
     if (!parent) {
       root = root ?? { line: a.line, label: COND_LABEL[a.line] ?? `l. ${a.line + 1}`, kids: {} };
@@ -105,7 +106,7 @@ function buildTrie(runs: Map<string, Run>, infeasible: { prefix: Atom[]; neg: At
     if (cur && d) cur.kids[d] = { leaf: LEAF_LABEL(r), key };
   }
   for (const { prefix, neg } of infeasible) {
-    let cur: TNode | null = root;
+    let cur: TNode | null = getRoot();
     for (let i = 1; i < prefix.length && cur; i++) {
       const nx: TNode | TLeaf | undefined = cur.kids[dirOf(prefix[i - 1])];
       cur = nx && !isLeaf(nx) ? nx : null;

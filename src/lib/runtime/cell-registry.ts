@@ -14,9 +14,11 @@ export interface CellHandle {
 }
 
 const cells = new Map<number, CellHandle>();
+const registrationListeners = new Set<() => void>();
 
 export function registerCell(h: CellHandle) {
   cells.set(h.index, h);
+  for (const notify of registrationListeners) notify();
   return () => {
     if (cells.get(h.index) === h) cells.delete(h.index);
   };
@@ -39,13 +41,41 @@ async function runAll(list: CellHandle[]): Promise<boolean> {
   return true;
 }
 
-/** Ejecuta, en orden, las celdas anteriores (por índice) pendientes. Devuelve false si alguna falla. */
-export function runPrerequisites(index: number, runtime: Runtime): Promise<boolean> {
+/** Espera los handles de las celdas presentes en HTML, no solo las ya hidratadas. */
+async function waitForRegistration(runtime: Runtime, include: (el: HTMLElement, index: number) => boolean): Promise<void> {
+  const expected = Array.from(document.querySelectorAll<HTMLElement>('[data-atlas-cell-index][data-atlas-cell-runtime]'))
+    .filter((el) => el.dataset.atlasCellRuntime === runtime)
+    .map((el) => ({ el, index: Number(el.dataset.atlasCellIndex) }))
+    .filter(({ el, index }) => Number.isFinite(index) && include(el, index));
+  if (new Set(expected.map(({ index }) => index)).size !== expected.length) throw new Error('Hay índices de celdas duplicados. Recarga la página.');
+  await new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      if (!expected.every(({ el, index }) => {
+        const handle = cells.get(index), root = handle?.getEl();
+        return handle?.runtime === runtime && !!root && el.contains(root);
+      })) return;
+      clearTimeout(timer); registrationListeners.delete(check); resolve();
+    };
+    registrationListeners.add(check);
+    timer = setTimeout(() => {
+      registrationListeners.delete(check);
+      reject(new Error('No se han cargado todas las celdas anteriores. Recarga la página e inténtalo de nuevo.'));
+    }, 15000);
+    check();
+  });
+}
+
+/** Espera registro y ejecuta, en orden, las celdas anteriores pendientes. */
+export async function runPrerequisites(index: number, runtime: Runtime): Promise<boolean> {
+  await waitForRegistration(runtime, (_el, i) => i < index);
   return runAll(pending((c) => c.index < index && c.runtime === runtime));
 }
 
-/** Igual, pero para un elemento cualquiera de la página (ejercicios): celdas situadas antes en el documento. */
-export function runCellsBefore(el: HTMLElement | null, runtime: Runtime): Promise<boolean> {
+/** Igual para un elemento cualquiera de la página, como un ejercicio. */
+export async function runCellsBefore(el: HTMLElement | null, runtime: Runtime): Promise<boolean> {
+  if (!el) throw new Error('El ejercicio todavía no está listo. Inténtalo de nuevo.');
+  await waitForRegistration(runtime, (wrapper) => precedes(wrapper, el));
   return runAll(pending((c) => c.runtime === runtime && precedes(c.getEl(), el)));
 }
 

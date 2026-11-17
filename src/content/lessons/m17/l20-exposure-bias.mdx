@@ -1,0 +1,417 @@
+---
+lesson: m17-l20
+status: completa
+---
+
+import ErrorPropagation from '@/widgets/m17/l20/ErrorPropagation';
+import SamplingCurves from '@/widgets/m17/l20/SamplingCurves';
+import StateDrift from '@/widgets/m17/l20/StateDrift';
+
+## Dos distribuciones de prefijos
+
+Un traductor que comienza «the museum is...» puede producir después una repetición o una palabra incorrecta. Durante <Ref to="m17.teacher-forcing">teacher forcing</Ref>, el decoder recibe el token anterior de referencia. Cuando genera, recibe el que él mismo eligió. El <Concept id="m17.exposure-bias">exposure bias</Concept> designa ese desajuste de contextos: la distribución de prefijos reales $p_*(y_{<t}\mid x)$ no tiene por qué coincidir con $p_\theta(y_{<t}\mid x)$. El modelo se evalúa sobre contextos que su entrenamiento puede haber visitado poco. Sin embargo, una continuación inesperada no demuestra que ese desajuste sea la única causa: también importan los datos, la capacidad y la regla de decodificación.
+
+El peor caso ayuda a entender el riesgo. Si mientras el prefijo es correcto se comete un primer error con probabilidad $\varepsilon$ por paso y, después, todos los pasos fallan, la probabilidad de que el paso $t$ sea erróneo es $1-(1-\varepsilon)^t$. Sumando sobre $T$ pasos se obtiene $\sum_{t=1}^{T}[1-(1-\varepsilon)^t]$. Para $\varepsilon T$ pequeño, la expansión de primer orden es $\varepsilon T(T+1)/2$: el orden cuadrático es una cota ilustrativa bajo hipótesis extremas, no una ley de toda generación. Con prefijos siempre correctos el número esperado es $\varepsilon T$. En tareas abiertas puede haber varias continuaciones válidas, por lo que no basta comparar cada token con una única referencia para declarar error.
+
+## Un mundo cuya verdad se puede calcular
+
+Para <Concept id="m17.exposure-bias-measurement">medir el desajuste</Concept> usamos un HMM de tres estados y tres símbolos. La transición tiene persistencia alta y la emisión favorece un símbolo distinto en cada estado. Con el <Ref to="m14.forward-algorithm">algoritmo forward</Ref> conocemos $q_t(y)=p_*(y_t=y\mid y_{<t})$ incluso para prefijos generados. Comparamos con la distribución $p_\theta$ de una GRU mediante $D_{KL}(q_t\Vert p_\theta)$ en nats. La comparación condiciona ambos modelos en **el mismo prefijo**, no confunde calidad del prefijo con calidad de su continuación. Como todas las probabilidades del HMM son positivas, cualquier prefijo del alfabeto tiene probabilidad positiva.
+
+Si $b_t$ es la distribución de estado antes de observar el símbolo $y_t$, la predicción exacta es $q_t=b_t E$, con matriz de emisión $E$. Después se multiplica cada componente de $b_t$ por su probabilidad de emitir $y_t$, se normaliza y se aplica la matriz de transición para obtener $b_{t+1}$. La KL vale cero solo si coinciden ambas distribuciones sobre los tres símbolos; es asimétrica y aquí la verdad aparece como primer argumento. Para verificar el filtro se pueden enumerar todas las trayectorias ocultas en prefijos cortos y comparar las probabilidades normalizadas.
+
+La KL media en cada posición depende también de cómo se eligieron los prefijos. Con referencias provienen del HMM; en modo libre provienen de la GRU, que puede visitar otros contextos. La comparación entre esas medias no es una comparación token a token de la misma frase. La intervención libre, en cambio, usa las mismas semillas para comparar recorridos con y sin sustitución, aunque una divergencia posterior puede hacer que los símbolos elegidos cambien en ambos. Ni el promedio ni una sola trayectoria bastan para inferir incertidumbre en otro dominio.
+
+La intervención sustituye un símbolo generado por el siguiente del alfabeto circular. No pretende identificar una única respuesta verdadera en un proceso aleatorio: es una perturbación controlada. Se sigue generando desde el prefijo modificado y se compara con otra trayectoria sin intervención, usando la misma semilla. La KL puede disminuir después del cambio: eso es compatible con recuperación de la condicional en este mundo, pero no demuestra recuperación universal. Cambiar la posición final solo puede afectar predicciones posteriores, que aquí no se dibujan.
+
+<Figure title="Inyectar una perturbación" interactive caption="Resultados calculados por dos GRU entrenadas sobre el mismo HMM. La curva de prefijos reales y las dos curvas libres usan el filtro exacto como referencia.">
+  <ErrorPropagation client:visible />
+</Figure>
+
+La celda implementa los pasos GRU y su backward en NumPy, sin un framework de autodiferenciación. Para cada lote hace BPTT sobre doce símbolos y actualiza con Adam. La variante programada elige de forma independiente si usar el símbolo real o uno muestreado; el índice discreto no transmite gradiente. Las figuras registran una ejecución local de 1 200 actualizaciones por condición, lote 32 y 128 trayectorias de evaluación. Es un HMM pequeño y una semilla. La ejecución por defecto de la celda es una prueba corta de diez pasos: cambia el argumento de `fit` para repetir un ensayo más largo.
+
+```python run title="GRU y HMM conocido"
+import os, json, numpy as np
+
+transition=np.array([[.88,.08,.04],[.06,.88,.06],[.05,.1,.85]])
+emission=np.array([[.82,.12,.06],[.10,.8,.10],[.08,.12,.8]])
+prior=np.array([1/3]*3)
+
+def data(rng,n,T=12):
+    z=rng.choice(3,size=n,p=prior); out=np.empty((n,T),int)
+    for t in range(T):
+        u=rng.random(n);out[:,t]=(u[:,None]>np.cumsum(emission[z],axis=1)).sum(1)
+        u=rng.random(n);z=(u[:,None]>np.cumsum(transition[z],axis=1)).sum(1)
+    return out
+
+def sigmoid(x):return 1/(1+np.exp(-np.clip(x,-40,40)))
+def softmax(x):
+    q=np.exp(x-x.max(axis=-1,keepdims=True));return q/q.sum(axis=-1,keepdims=True)
+
+class Model:
+    def __init__(self,seed=20,H=12):
+        r=np.random.default_rng(seed);self.H=H
+        self.p={'wx':r.normal(0,.12,(4,3*H)), 'wh':r.normal(0,.12,(H,3*H)), 'bi':np.zeros(3*H), 'bh':np.zeros(3*H), 'w':r.normal(0,.12,(H,3)), 'b':np.zeros(3)}
+        self.m={k:np.zeros_like(v) for k,v in self.p.items()};self.v={k:np.zeros_like(v) for k,v in self.p.items()};self.step=0
+    def call(self,tok,h):
+        p=self.p;x=np.eye(4)[tok];xr,xz,xn=np.split(x@p['wx']+p['bi'],3,axis=-1);hr,hz,hn=np.split(h@p['wh']+p['bh'],3,axis=-1)
+        ar=xr+hr;az=xz+hz;r=sigmoid(ar);z=sigmoid(az);n=np.tanh(xn+r*hn);h1=(1-z)*n+z*h
+        return h1,(x,h,r,z,n,hn,abs(ar)<40,abs(az)<40),softmax(h1@p['w']+p['b'])
+    def train(self,truth,rng,eps):
+        p=self.p;B,T=truth.shape;h=np.zeros((B,self.H));token=np.full(B,3);caches=[];probs=[];loss=0.
+        for t in range(T):
+            h,c,prob=self.call(token,h);caches.append((c,h));probs.append(prob)
+            loss-=np.log(prob[np.arange(B),truth[:,t]]+1e-15).mean()/T
+            sampled=(rng.random(B)[:,None]>np.cumsum(prob,axis=1)).sum(1)
+            token=np.where(rng.random(B)<eps,truth[:,t],sampled)
+        g={k:np.zeros_like(v) for k,v in p.items()};dh=np.zeros_like(h)
+        for t in range(T-1,-1,-1):
+            c,h1=caches[t];x,h,r,z,n,hn,active_r,active_z=c;d=probs[t].copy();d[np.arange(B),truth[:,t]]-=1;d/=B*T
+            g['w']+=h1.T@d;g['b']+=d.sum(0);dh+=d@p['w'].T
+            dan=dh*(1-z)*(1-n*n);dar=dan*hn*r*(1-r)*active_r;daz=dh*(h-n)*z*(1-z)*active_z
+            di=np.concatenate((dar,daz,dan),axis=1);dr=np.concatenate((dar,daz,dan*r),axis=1)
+            g['wx']+=x.T@di;g['wh']+=h.T@dr;g['bi']+=di.sum(0);g['bh']+=dr.sum(0);dh=dh*z+dr@p['wh'].T
+        self.step+=1
+        for k in p:
+            self.m[k]=.9*self.m[k]+.1*g[k];self.v[k]=.999*self.v[k]+.001*g[k]**2
+            p[k]-=.01*(self.m[k]/(1-.9**self.step))/(np.sqrt(self.v[k]/(1-.999**self.step))+1e-8)
+        return loss
+
+def fit(steps=10):
+    models=[]
+    for mode in (0,1):
+        m=Model();r=np.random.default_rng(2020)
+        for i in range(steps):
+            batch=data(r,32);eps=1. if not mode else max(.5,1-.5*(i+1)/max(1,steps))
+            loss=m.train(batch,r,eps)
+        models.append(m)
+        print('modelo',mode,'pasos',steps,'pérdida del último lote',round(loss,5),flush=True)
+    return models
+
+def assess(models,n=128,T=12):
+    curves=[];ordinary=[];real=[];all_states=[]
+    for model in models:
+        modecurves=[]
+        for inject in range(-2,T):
+            r=np.random.default_rng(3000);truth=data(r,n,T);h=np.zeros((n,model.H));token=np.full(n,3);belief=np.tile(prior,(n,1));kl=[]
+            for t in range(T):
+                q=belief@emission;h,_,p=model.call(token,h);kl.append(float(np.mean(np.sum(q*np.log(q/p),axis=1))))
+                token=truth[:,t] if inject==-2 else (r.random(n)[:,None]>np.cumsum(p,axis=1)).sum(1)
+                if t==inject:token=(token+1)%3
+                belief=belief*emission[:,token].T;belief/=belief.sum(1,keepdims=True);belief=belief@transition
+            if inject==-2:real.append(kl)
+            elif inject==-1:ordinary.append(kl)
+            else:modecurves.append(kl)
+        curves.append(modecurves)
+        r=np.random.default_rng(4400);truth=data(r,80,T);group=[]
+        for free in (False,True):
+            h=np.zeros((len(truth),model.H));token=np.full(len(truth),3);states=[]
+            for t in range(T):
+                h,_,p=model.call(token,h);states.append(h.copy())
+                token=(r.random(len(truth))[:,None]>np.cumsum(p,axis=1)).sum(1) if free else truth[:,t]
+            group.append(np.stack(states,axis=1))
+        all_states.append(group)
+    # Same PCA basis for all regimes and conditions, fitted on their pooled hidden states.
+    flat=np.concatenate([x.reshape(-1,models[0].H) for pair in all_states for x in pair]);center=flat.mean(0);_,_,v=np.linalg.svd(flat-center,full_matrices=False);basis=v[:2].T
+    clouds=[[(x-center)@basis for x in pair] for pair in all_states]
+    return {'curves':curves,'ordinary':ordinary,'real':real,'clouds':[[a.tolist() for a in pair] for pair in clouds], 'n':n,'T':T}
+
+models=fit(10)
+res=assess(models,n=10)
+print('KL final tras perturbar paso 4:', [round(res['curves'][i][3][-1],5) for i in range(2)])
+```
+
+En esa ejecución, al intervenir después del cuarto símbolo, la KL media final fue 0.00067 nats para teacher forcing y 0.01820 para scheduled sampling. Las diferencias describen estas dos ejecuciones y ese calendario, no una clasificación general de métodos. Las curvas tienen incertidumbre de muestreo y ambas condiciones comparten inicialización, generador y presupuesto, pero sus recorridos de optimización divergen.
+
+## Programar la entrada
+
+En <Concept id="m17.scheduled-sampling">scheduled sampling</Concept> se comienza con alta probabilidad $\varepsilon_i$ de usar la referencia y se reduce según la iteración $i$. [Bengio y colaboradores](https://arxiv.org/abs/1506.03099) propusieron ese currículo para acercar algunos contextos de entrenamiento a los de generación. Se puede elegir un calendario lineal, exponencial o sigmoide inverso. En la figura la escala es ajustable; para el último se usa $\varepsilon_i=k/(k+\exp(i/k))$. La decisión se toma por elemento y paso; el primer símbolo sigue siendo BOS. Se pueden muestrear los logits o escoger el máximo, pero ambas son decisiones discretas que no permiten una derivada ordinaria a través del índice.
+
+<Figure title="Calendarios y decisiones" interactive caption="La tira usa cuantiles fijos para hacer visible el cambio de proporciones; no representa un lote de entrenamiento observado.">
+  <SamplingCurves client:visible />
+</Figure>
+
+La idea intuitiva no garantiza un estimador estadísticamente consistente. En el contraejemplo de dos pasos de [Huszár](https://arxiv.org/abs/1511.05101), si el primer símbolo que entra al modelo se genera independientemente de la pareja real, el segundo objetivo procede de otra secuencia. Cuando siempre se sustituye el primer símbolo, el óptimo de esa pérdida aprende la marginal del segundo símbolo, no la condicional verdadera que conserva su dependencia del primero. Mezclar referencias y muestras puede mejorar una métrica concreta, pero ya no es simplemente máxima verosimilitud de las secuencias observadas.
+
+Por ejemplo, si en los datos los pares son siempre `AA` o `BB` con igual frecuencia, la condicional verdadera copia el primer símbolo. Al combinar un primer símbolo generado independientemente con el segundo de una pareja real, observar `A` como entrada no informa sobre ese segundo símbolo: tanto `A` como `B` siguen teniendo probabilidad 1/2. Un modelo suficientemente flexible puede minimizar esta pérdida sin aprender la dependencia que generó los datos. Esta observación sobre el objetivo no descarta beneficios empíricos en una tarea o presupuesto concretos; pide medirlos frente a una línea base comparable.
+
+## ¿Qué pasa dentro del estado?
+
+En <Concept id="m17.professor-forcing">professor forcing</Concept>, un discriminador intenta distinguir trayectorias ocultas con referencias de trayectorias libres; la red generadora se entrena también para dificultar esa distinción. El objetivo adversario añade complejidad y no demuestra por sí solo que dos distribuciones completas coincidan. [Lamb y colaboradores](https://arxiv.org/abs/1610.09038) lo estudiaron en varios dominios. Aquí solo visualizamos estados de las dos GRU anteriores; **no** hemos entrenado un discriminador.
+
+<Figure title="Deriva del estado" interactive caption="PCA ajustada conjuntamente sobre estados reales y libres de ambos modelos, 80 secuencias por nube. Se muestran dos dimensiones de un estado de doce.">
+  <StateDrift client:visible />
+</Figure>
+
+Una proyección PCA puede ocultar diferencias en dimensiones descartadas o mostrar separación sin que implique una pérdida funcional. La nube es un diagnóstico descriptivo. Para examinar recuperación conviene añadir métricas sobre las condicionales y sobre secuencias generadas, y no concluir a partir de la distancia entre centroides proyectados.
+
+## Comparar en traducción
+
+La siguiente celda reutiliza la arquitectura de atención de la lección anterior y el archivo real [ManyThings/Tatoeba](https://www.manythings.org/anki/). Instala PyTorch y `sacrebleu==2.5.1`, descarga `spa-eng.zip` y configura `SEQ_DATA`. Con `SEQ2SEQ_FULL=1` el reparto por fuente usa 30 000/2 000/2 000 fuentes; de lo contrario se usa un subconjunto para comprobar el flujo. Por cada semilla se emparejan inicialización, ejemplos y presupuesto: teacher forcing puro frente a un calendario lineal que desciende hasta 0.5. El valor por defecto de `SCHEDULE_STEPS` es cinco pasos por condición, una prueba técnica, no una conclusión de calidad.
+
+La evaluación usa decodificación voraz idéntica, BLEU de corpus por longitud de fuente y fracción de hipótesis con algún bigrama repetido. BLEU depende del corpus y la tokenización; la repetición tampoco identifica su causa. Tres semillas permiten observar variación, pero no ofrecen por sí solas evidencia robusta de significación. El emparejamiento permite calcular diferencias por semilla y repetir con más semillas e intervalos; no se debe escoger solo la mejor.
+
+Una ejecución en RTX 3060 usó 1 000 actualizaciones por condición, el archivo SHA-256 `07bb8aaaf1458abbcdc8a3a51ce5b9f8a2643c829dcb7c2a63b3fec8dde934dc` y 2 000 fuentes reservadas. En la tabla, TF significa teacher forcing y SS el calendario programado; la repetición es la fracción con al menos un bigrama repetido. El BLEU usa sacreBLEU 2.5.1 con `tok:none`.
+
+| Semilla | BLEU total TF | BLEU total SS | Repetición TF | Repetición SS | BLEU TF / SS, 6-9 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 20 | 0.463 | 0.489 | 18.1 % | 27.5 % | 0.538 / 0.571 |
+| 21 | 1.271 | 0.603 | 8.1 % | 26.8 % | 1.122 / 0.722 |
+| 22 | 0.476 | 0.658 | 4.2 % | 27.0 % | 0.557 / 0.767 |
+
+La cubeta de 6 a 9 tokens contiene 1 092 frases. Los valores son bajos y el presupuesto es corto: no se trata de un traductor competitivo. Las diferencias de BLEU total SS menos TF son aproximadamente +0.026, -0.668 y +0.182; el contraste bilateral exacto de cambios de signo entre las tres semillas da $p=1$ bajo sus hipótesis. La repetición fue mayor con SS en las tres ejecuciones, pero eso no identifica la causa ni demuestra que suceda con otros calendarios, modelos o presupuestos.
+
+Un contraste bilateral por cambios de signo de tres diferencias emparejadas solo tiene ocho asignaciones posibles; sin empates, su menor valor p alcanzable es 0.25. Por tanto, tres semillas no permiten rechazar al 5 % con ese contraste, incluso si las tres diferencias apuntan en la misma dirección. El contraste supone intercambiabilidad de los signos bajo la hipótesis nula; no convierte tres modelos en miles de ensayos independientes porque el test contenga miles de frases. Un bootstrap emparejado de frases responde a otra fuente de incertidumbre y tampoco reemplaza la variación entre entrenamientos.
+
+```python run runtime=local title="Comparar scheduled sampling en traducción"
+import hashlib, io, os, random, re, zipfile
+from pathlib import Path
+from collections import Counter
+import torch
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence, pack_padded_sequence
+from sacrebleu.metrics import BLEU, CHRF
+
+torch.set_num_threads(1)
+torch.manual_seed(1717); random.seed(1717)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+archive = Path(os.environ.get('SEQ_DATA', 'spa-eng.zip')).read_bytes()
+print('SHA-256 del archivo:', hashlib.sha256(archive).hexdigest())
+with zipfile.ZipFile(io.BytesIO(archive)) as z:
+    rows = z.read('spa.txt').decode('utf-8').splitlines()
+def tokenize(s):
+    return re.findall(r'\w+|[^\w\s]', s.lower(), flags=re.UNICODE)
+groups = {}
+for row in rows:
+    parts = row.split('\t')
+    if len(parts) < 3: continue
+    en, es = tokenize(parts[0]), tokenize(parts[1])
+    if 2 <= len(es) <= 18 and 2 <= len(en) <= 18:
+        groups.setdefault(tuple(es), []).append(tuple(en))
+keys = list(groups); random.shuffle(keys)
+full = os.environ.get('SEQ2SEQ_FULL') == '1'
+ntrain, nval, ntest = (30000, 2000, 2000) if full else (512, 64, 64)
+assert len(keys) >= ntrain+nval+ntest
+train_keys = keys[:ntrain]
+val_keys = keys[ntrain:ntrain+nval]
+test_keys = keys[ntrain+nval:ntrain+nval+ntest]
+train = [(s, groups[s][0]) for s in train_keys]
+valid = [(s, groups[s][0]) for s in val_keys]
+test = [(s, groups[s][0]) for s in test_keys]
+special = ['<pad>', '<bos>', '<eos>', '<unk>']
+def vocab(seqs):
+    counts = Counter(token for seq in seqs for token in seq)
+    return special + sorted(token for token, count in counts.items() if count >= 2)
+sv = vocab(s for s, t in train); tv = vocab(t for s, t in train)
+si = {w:i for i,w in enumerate(sv)}; ti = {w:i for i,w in enumerate(tv)}
+PAD, BOS, EOS, UNK = range(4)
+def ids(seq, vocab): return [vocab.get(w, UNK) for w in seq]
+def batch(examples, reverse):
+    sources = [list(reversed(s)) if reverse else list(s) for s, _ in examples]
+    x = [torch.tensor(ids(s, si), dtype=torch.long) for s in sources]
+    y = [torch.tensor(ids(t, ti)+[EOS], dtype=torch.long) for _, t in examples]
+    lengths = torch.tensor([len(s) for s in x], dtype=torch.long)
+    return pad_sequence(x, batch_first=True, padding_value=PAD).to(device), lengths, pad_sequence(y, batch_first=True, padding_value=PAD).to(device)
+
+class Seq2Seq(nn.Module):
+    def __init__(self, hidden, context_each=False):
+        super().__init__()
+        self.context_each = context_each
+        self.src_emb = nn.Embedding(len(sv), hidden, padding_idx=PAD)
+        self.tgt_emb = nn.Embedding(len(tv), hidden, padding_idx=PAD)
+        self.encoder = nn.LSTM(hidden, hidden, 2, batch_first=True)
+        self.decoder = nn.LSTM(hidden*(2 if context_each else 1), hidden, 2, batch_first=True)
+        self.head = nn.Linear(hidden, len(tv))
+    def encode(self, x, lengths):
+        packed = pack_padded_sequence(self.src_emb(x), lengths.cpu(), batch_first=True, enforce_sorted=False)
+        _, state = self.encoder(packed)
+        return state
+    def forward(self, x, lengths, target):
+        state = self.encode(x, lengths); context = state[0][-1]
+        bos = torch.full((len(x), 1), BOS, dtype=torch.long, device=x.device)
+        shifted = torch.cat((bos, target[:, :-1]), dim=1)
+        inp = self.tgt_emb(shifted)
+        if self.context_each: inp = torch.cat((inp, context[:, None, :].expand(-1, inp.shape[1], -1)), dim=-1)
+        out, _ = self.decoder(inp, state)
+        return self.head(out)
+    @torch.no_grad()
+    def generate(self, x, lengths, limit=24, return_finished=False):
+        state = self.encode(x, lengths); context = state[0][-1]
+        token = torch.full((len(x),), BOS, dtype=torch.long, device=x.device)
+        done = torch.zeros(len(x), dtype=torch.bool, device=x.device)
+        result = [[] for _ in range(len(x))]
+        for _ in range(limit):
+            inp = self.tgt_emb(token)[:, None, :]
+            if self.context_each: inp = torch.cat((inp, context[:, None, :]), dim=-1)
+            out, state = self.decoder(inp, state)
+            token = self.head(out[:, 0]).argmax(-1)
+            token = torch.where(done, torch.full_like(token, EOS), token)
+            for i, k in enumerate(token.tolist()):
+                if not done[i] and k != EOS: result[i].append(k)
+            done |= token == EOS
+            if done.all(): break
+        return (result, done.tolist()) if return_finished else result
+
+def metrics(model, examples, reverse):
+    model.eval(); hypotheses = []; references = []
+    for start in range(0, len(examples), 32):
+        group = examples[start:start+32]; x, lengths, _ = batch(group, reverse)
+        predictions = model.generate(x, lengths)
+        hypotheses.extend(' '.join(tv[k] for k in p) for p in predictions)
+        references.extend(' '.join(t) for _, t in group)
+    bleu, chrf = BLEU(tokenize='none', force=True), CHRF()
+    b = bleu.corpus_score(hypotheses, [references])
+    c = chrf.corpus_score(hypotheses, [references])
+    return b.score, c.score, str(bleu.get_signature()), str(chrf.get_signature())
+
+from torch.nn.utils.rnn import pad_packed_sequence
+
+class AttentiveTranslator(nn.Module):
+    def __init__(self, hidden=128):
+        super().__init__()
+        self.hidden=hidden
+        self.src_emb=nn.Embedding(len(sv),hidden,padding_idx=PAD)
+        self.tgt_emb=nn.Embedding(len(tv),hidden,padding_idx=PAD)
+        self.encoder=nn.LSTM(hidden,hidden//2,2,batch_first=True,bidirectional=True)
+        self.decoder=nn.LSTM(hidden*2,hidden,2,batch_first=True)
+        self.W=nn.Linear(hidden,hidden,bias=False); self.U=nn.Linear(hidden,hidden,bias=False); self.v=nn.Linear(hidden,1,bias=False)
+        self.head=nn.Linear(hidden,len(tv))
+    def encode(self,x,lengths):
+        packed=pack_padded_sequence(self.src_emb(x),lengths.cpu(),batch_first=True,enforce_sorted=False)
+        out,_=self.encoder(packed); out,_=pad_packed_sequence(out,batch_first=True,total_length=x.shape[1])
+        valid=torch.arange(x.shape[1],device=x.device)[None,:]<lengths.to(x.device)[:,None]
+        return out,valid,self.U(out)
+    def attend(self,query,annotations,valid,pre):
+        e=self.v(torch.tanh(self.W(query)[:,None,:]+pre)).squeeze(-1).masked_fill(~valid,float('-inf'))
+        a=e.softmax(dim=1);return torch.bmm(a[:,None,:],annotations).squeeze(1),a
+    def forward(self,x,lengths,target):
+        ann,valid,pre=self.encode(x,lengths); B=x.shape[0]
+        state=(ann.new_zeros((2,B,self.hidden)),ann.new_zeros((2,B,self.hidden)))
+        token=torch.full((B,),BOS,dtype=torch.long,device=x.device); logits=[]
+        for i in range(target.shape[1]):
+            context,_=self.attend(state[0][-1],ann,valid,pre)
+            out,state=self.decoder(torch.cat((self.tgt_emb(token),context),dim=-1)[:,None,:],state)
+            logits.append(self.head(out[:,0]));token=target[:,i]
+        return torch.stack(logits,dim=1)
+    @torch.no_grad()
+    def generate(self,x,lengths,limit=24,return_attention=False):
+        ann,valid,pre=self.encode(x,lengths);B=x.shape[0]
+        state=(ann.new_zeros((2,B,self.hidden)),ann.new_zeros((2,B,self.hidden)))
+        token=torch.full((B,),BOS,dtype=torch.long,device=x.device);done=torch.zeros(B,dtype=torch.bool,device=x.device)
+        outputs=[[] for _ in range(B)]; alignments=[[] for _ in range(B)]
+        for _ in range(limit):
+            context,a=self.attend(state[0][-1],ann,valid,pre)
+            out,state=self.decoder(torch.cat((self.tgt_emb(token),context),dim=-1)[:,None,:],state)
+            token=self.head(out[:,0]).argmax(-1);token=torch.where(done,torch.full_like(token,EOS),token)
+            for i,k in enumerate(token.tolist()):
+                if not done[i]:
+                    alignments[i].append(a[i,:lengths[i]].cpu().tolist())
+                    if k!=EOS:outputs[i].append(k)
+            done |= token==EOS
+            if done.all():break
+        return (outputs,alignments,done.tolist()) if return_attention else outputs
+
+import json
+
+class ScheduledTranslator(AttentiveTranslator):
+    def mixed(self,x,lengths,target,eps,generator):
+        ann,valid,pre=self.encode(x,lengths);B=len(x)
+        state=(ann.new_zeros((2,B,self.hidden)),ann.new_zeros((2,B,self.hidden)))
+        token=torch.full((B,),BOS,dtype=torch.long,device=x.device);logits=[]
+        for i in range(target.shape[1]):
+            context,_=self.attend(state[0][-1],ann,valid,pre)
+            out,state=self.decoder(torch.cat((self.tgt_emb(token),context),dim=-1)[:,None,:],state)
+            pred=self.head(out[:,0]);logits.append(pred)
+            # Both random choices are discrete; no gradient passes through sampled IDs.
+            if eps>=1:
+                token=target[:,i]
+            else:
+                sampled=torch.multinomial(pred.detach().softmax(-1),1,generator=generator).squeeze(1)
+                use_real=torch.rand(B,device=device,generator=generator)<eps
+                token=torch.where(use_real,target[:,i],sampled)
+        return torch.stack(logits,1)
+
+def train_scheduled(seed,steps,scheduled):
+    torch.manual_seed(seed);rng=random.Random(seed);generator=torch.Generator(device=device).manual_seed(seed+999)
+    model=ScheduledTranslator(128).to(device);optimizer=torch.optim.Adam(model.parameters(),lr=.001)
+    for i in range(steps):
+        examples=rng.sample(train,32);x,lengths,y=batch(examples,False);model.train()
+        eps=max(.5,1-.5*(i+1)/max(1,steps)) if scheduled else 1.
+        logits=model.mixed(x,lengths,y,eps,generator)
+        loss=nn.functional.cross_entropy(logits.reshape(-1,len(tv)),y.reshape(-1),ignore_index=PAD)
+        optimizer.zero_grad();loss.backward();nn.utils.clip_grad_norm_(model.parameters(),1.);optimizer.step()
+        if (i+1)%500==0:print('semilla',seed,'scheduled',scheduled,'paso',i+1,'loss',round(loss.item(),4),flush=True)
+    return model
+
+def evaluate(model,examples):
+    model.eval();pred=[];ref=[];length=[]
+    for start in range(0,len(examples),32):
+        group=examples[start:start+32];x,l,_=batch(group,False)
+        pred += [[tv[k] for k in row] for row in model.generate(x,l)]
+        ref += [list(t) for _,t in group];length += [len(s) for s,t in group]
+    def repeated(xs):
+        pairs=list(zip(xs,xs[1:]));return len(pairs)!=len(set(pairs))
+    def scores(idx):
+        if not idx:return {'n':0}
+        metric=BLEU(tokenize='none',force=True);b=metric.corpus_score([' '.join(pred[i]) for i in idx],[[' '.join(ref[i]) for i in idx]])
+        return {'n':len(idx),'bleu':b.score,'repetition':sum(repeated(pred[i]) for i in idx)/len(idx),'signature':str(metric.get_signature())}
+    return {'total':scores(list(range(len(ref)))),'2-5':scores([i for i,n in enumerate(length) if 2<=n<=5]),'6-9':scores([i for i,n in enumerate(length) if 6<=n<=9]),'10-13':scores([i for i,n in enumerate(length) if 10<=n<=13]),'14-18':scores([i for i,n in enumerate(length) if 14<=n<=18])}
+
+steps=int(os.environ.get('SCHEDULE_STEPS','5'));runs=[]
+for seed in (20,21,22):
+    item={'seed':seed}
+    for scheduled in (False,True):
+        model=train_scheduled(seed,steps,scheduled)
+        item['scheduled' if scheduled else 'teacher']=evaluate(model,test)
+    runs.append(item)
+    print(json.dumps(item,ensure_ascii=False),flush=True)
+from itertools import product
+deltas=[r['scheduled']['total']['bleu']-r['teacher']['total']['bleu'] for r in runs]
+observed=abs(sum(deltas));permuted=[abs(sum(d*s for d,s in zip(deltas,signs))) for signs in product((-1,1),repeat=len(deltas))]
+p=sum(x>=observed-1e-12 for x in permuted)/len(permuted)
+print('Diferencias pareadas de BLEU:',deltas,'p bilateral por cambios de signo:',p)
+if os.environ.get('SCHEDULE_OUT'):
+    with open(os.environ['SCHEDULE_OUT'],'w',encoding='utf-8') as f:json.dump(runs,f,ensure_ascii=False,indent=2)
+
+```
+
+## Optimizar secuencias completas
+
+El <Concept id="m17.sequence-level-training">entrenamiento a nivel de secuencia</Concept> puede optimizar una recompensa como BLEU mediante REINFORCE: $\nabla_\theta\mathbb E[R(Y)]=\mathbb E[(R(Y)-b)\nabla_\theta\log p_\theta(Y)]$, con una línea base $b$ que no dependa de la acción evaluada. La recompensa de secuencia reduce el desajuste con la métrica final, pero el estimador puede tener varianza alta y la métrica puede no captar toda la calidad. [MIXER](https://arxiv.org/abs/1511.06732) parte de entropía cruzada y cede progresivamente pasos finales a REINFORCE para no empezar con recompensas casi inútiles. [Minimum risk training](https://aclanthology.org/P16-1159/) aproxima el riesgo esperado sobre candidatos; beam search optimization incorpora la búsqueda en el aprendizaje de puntuaciones globales. [Wiseman y Rush](https://arxiv.org/abs/1606.02960) estudiaron esta última para tareas secuencia a secuencia. Su coste y dependencia de la métrica deben justificarse frente a una base fuerte.
+
+[He y colaboradores](https://arxiv.org/abs/1905.10617) encontraron en sus experimentos de generación abierta que la distorsión atribuida al prefijo era limitada y no parecía crecer de forma acumulativa; observaron indicios de autorrecuperación. [Schmidt](https://arxiv.org/abs/1910.00292) plantea el problema en términos de generalización a contextos. Son resultados bajo configuraciones concretas, no una prueba de que el desajuste sea irrelevante para todos los modelos. En textos largos de LLM reaparece la diferencia entre prefijos observados y generados; comparar prefijos, decodificadores y semillas ayuda a distinguirla de repetición inducida por búsqueda o por capacidad insuficiente.
+
+## Ejercicios
+
+<ProofExercise id="cota-acumulacion" statement="Deriva el peor caso de acumulación de errores." setup="Mientras el prefijo sea correcto, aparece un primer error con probabilidad ε independiente por paso; después todos los pasos fallan." steps={[
+  {prompt:"¿Cuál es la probabilidad de que no haya habido ningún error hasta el paso t?",options:["(1−ε)^t","1−t siempre","ε^t"],answer:0,optionNotes:["Se multiplican las probabilidades de mantener el prefijo correcto.","Solo es una aproximación si se incluye ε y es pequeño.","Eso sería una sucesión de errores, no de aciertos."]},
+  {prompt:"¿Cuál es el número esperado de pasos erróneos?",options:["Σₜ₌₁ᵀ [1−(1−ε)^t]","ε para cualquier T","T² exactamente para cualquier ε"],answer:0,optionNotes:["Suma las probabilidades de error por linealidad de la esperanza.","Depende del horizonte.","La aproximación cuadrática necesita hipótesis y un factor ε."]},
+  {prompt:"Para εT pequeño, ¿qué término aparece primero?",options:["εT(T+1)/2","ε²T","T/ε"],answer:0,optionNotes:["Expande 1−(1−ε)^t ≈ tε y suma t.","El término de primer orden es lineal en ε.","No es la expansión alrededor de ε=0."]}
+]} conclusion="El crecimiento cuadrático describe este peor caso; la autorrecuperación puede cambiarlo." />
+
+<NumericExercise id="sigmoide-inverso" question="Con εᵢ = k/(k + exp(i/k)), k=100 e i=500, calcula la probabilidad de usar el token real." answer={0.4025551639907581} rtol={0.001} hints={["Calcula exp(5) y divide 100 entre 100 + exp(5)."]} solution="ε = 100/(100+exp(5)) ≈ 0.4026." />
+
+El ejercicio siguiente mezcla predicciones ya dadas para practicar índices y muestreo. Para entrenar realmente, las predicciones deben obtenerse paso a paso con el estado producido por las entradas mezcladas, como hace el laboratorio; preparar toda la secuencia de predicciones con teacher forcing no equivale a ese recorrido.
+
+<CodeExercise id="entradas-programadas" prompt="Implementa scheduled_sampling_inputs(targets, model_preds, eps, rng). Ambos arrays son (B,T); targets contiene las entradas de referencia ya desplazadas, con BOS en la primera columna, y model_preds[:,t−1] predice la entrada t. Preserva BOS y elige independientemente la entrada real o la predicción en cada posición posterior." starter={`import numpy as np
+def scheduled_sampling_inputs(targets, model_preds, eps, rng):
+    pass`} tests={`import numpy as np
+def test_extremos():
+    t=np.tile([0,1,2,3],(100,1));p=np.tile([7,8,9,10],(100,1))
+    assert np.array_equal(scheduled_sampling_inputs(t,p,1,np.random.default_rng(1)),t)
+    assert np.array_equal(scheduled_sampling_inputs(t,p,0,np.random.default_rng(1)),np.column_stack((t[:,0],p[:,:-1])))
+def test_proporcion():
+    t=np.ones((5000,5),int);t[:,0]=0;p=np.full_like(t,7)
+    x=scheduled_sampling_inputs(t,p,.3,np.random.default_rng(2))
+    assert np.all(x[:,0]==0) and abs(np.mean(x[:,1:]==t[:,1:])-.3)<.02
+`} solution={`import numpy as np
+def scheduled_sampling_inputs(targets, model_preds, eps, rng):
+    if not 0 <= eps <= 1: raise ValueError('eps fuera de [0,1]')
+    result=np.empty_like(targets);result[:,0]=targets[:,0]
+    mask=rng.random(targets[:,1:].shape)<eps
+    result[:,1:]=np.where(mask,targets[:,1:],model_preds[:,:-1])
+    return result
+`} hints={["La primera columna no se muestrea.","Usa una máscara Bernoulli de forma (B,T−1)."]} />
+
+<Quiz id="mixer" question="¿Por qué MIXER empieza con entropía cruzada y cede gradualmente pasos a REINFORCE?" options={["Para iniciar desde una política que produce secuencias útiles antes de optimizar una recompensa de alta varianza.","Porque REINFORCE deriva directamente los índices discretos.","Porque BLEU es una pérdida diferenciable por token."]} answer={0} explanation="El currículo reduce la dificultad de explorar desde un modelo sin entrenar; no elimina la varianza." optionNotes={["Correcto.","El estimador usa gradientes de log probabilidad, no de los índices.","BLEU es una métrica de secuencia, no una función suave de cada índice."]} />
+
+<Quiz id="repeticion" question="Si una generación repite frases, ¿qué experimento ayuda a distinguir causas?" options={["Comparar prefijos reales y generados, varios decodificadores y modelos de distinta capacidad con las mismas semillas.","Atribuir toda repetición al exposure bias sin controles.","Medir solo la pérdida de un lote de entrenamiento."]} answer={0} explanation="Los controles separan hipótesis; una sola repetición no identifica la causa." optionNotes={["Correcto.","La búsqueda y la capacidad también pueden contribuir.","La pérdida de entrenamiento no muestra por sí sola el comportamiento libre."]} />
