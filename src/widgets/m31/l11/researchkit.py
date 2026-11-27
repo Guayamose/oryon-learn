@@ -8,6 +8,7 @@ from datetime import date
 import hashlib
 import json
 import math
+import numpy as np
 
 
 def _text(value, name):

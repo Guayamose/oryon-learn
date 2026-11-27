@@ -1,0 +1,754 @@
+---
+lesson: m21-l06
+status: completa
+---
+
+import TileRoofline from '@/widgets/m21/l06/TileRoofline';
+import CacheOrder from '@/widgets/m21/l06/CacheOrder';
+import LogitsMemory from '@/widgets/m21/l06/LogitsMemory';
+
+## Las tres matrices que no quieres mover de más
+
+Un producto matricial reutiliza entradas si cada programa mantiene una tesela de salida mientras recorre la dimensión interior. Una normalización puede combinar estadística, escalado y derivada en pocas pasadas. La cabeza de un modelo de lenguaje presenta otro problema: una matriz de logits de tokens por vocabulario puede ocupar más memoria que los estados de un modelo pequeño. El ahorro depende de la forma y de la implementación; no es una propiedad automática de llamar «fusionado» a un kernel.
+
+En el <Concept id="m21.triton-tiled-matmul">matmul por teselas de Triton</Concept>, $A\in\R^{M\times K}$ y $B\in\R^{K\times N}$ producen $C\in\R^{M\times N}$. Cada programa elige una tesela $B_M\times B_N$ de $C$, recorre $K$ en bloques $B_K$ y acumula productos parciales en FP32 antes de convertir la salida. Las máscaras protegen bordes no divisibles. Esta es la <Ref to="m09.shared-memory-tiling">reutilización por teselas</Ref> expresada con el <Ref to="m21.triton-programming-model">modelo de programas</Ref> y las <Ref to="m21.triton-memory-ops">operaciones de memoria</Ref> de Triton. `tl.dot` puede usar <Ref to="m09.tensor-cores">Tensor Cores</Ref> para tipos y formas compatibles; comprueba el código y el dispositivo en vez de suponerlo.
+
+<Figure title="Una tesela y sus techos" interactive caption="Cambia las tres dimensiones. La intensidad cuenta una carga FP16 de cada tesela por iteración y dos FLOPs por multiplicación-suma. Los techos son hipótesis editables; no son un perfil del kernel.">
+  <TileRoofline client:visible />
+</Figure>
+
+Una iteración completa hace aproximadamente $2B_MB_NB_K$ FLOPs y lee $2(B_MB_K+B_KB_N)$ bytes de entradas FP16, si no hay otros accesos y cada tesela se lee una vez. El cociente es $B_MB_N/(B_M+B_N)$ FLOP/byte: $B_K$ se cancela en este modelo. No cuenta escritura de $C$, escala, bordes ni tráfico entre programas. El acumulador lógico tiene $B_MB_N$ valores FP32; su distribución en registros reales depende del compilador y de la arquitectura.
+
+La cancelación de $B_K$ no significa que su elección sea irrelevante. Un bloque interior mayor cambia el número de iteraciones, la cantidad de datos temporales y las posibilidades de solapar carga y cómputo. Una tesela de salida mayor reutiliza más cada elemento de entrada, pero también mantiene más acumuladores vivos y puede reducir la ocupación o provocar derrames a memoria. Los bordes incompletos ejecutan carriles enmascarados que no contribuyen a la salida. Por eso la intensidad ideal es un primer diagnóstico y el tiempo real debe medirse en las formas que usará el modelo.
+
+Cada programa calcula índices de filas, columnas y la dimensión interior. Las máscaras de lectura sustituyen por cero los elementos fuera de la matriz; la máscara de escritura evita tocar posiciones que no pertenecen a $C$. Los strides se expresan en elementos, de manera que una vista transpuesta puede usar el mismo kernel con otra dirección de acceso. La corrección con matrices cuadradas contiguas no prueba que esos strides ni los bordes funcionen. La comparación de rendimiento con `torch.matmul` debe incluir los mismos tipos, forma y epílogo; si el epílogo de una versión está separado, hay que cronometrar también esa operación.
+
+## Orden y epílogo
+
+El <Concept id="m21.l2-cache-swizzling">orden agrupado de programas</Concept> numera varias teselas de filas para la misma columna antes de avanzar. Esto puede favorecer la reutilización de una tesela de $B$ que sigue en caché; un orden por filas favorece una secuencia distinta de accesos. La numeración no fuerza que los programas se ejecuten exactamente en ese orden, y el reemplazo y la concurrencia de una L2 real no son LRU simple.
+
+<Figure title="Orden y reutilización de teselas" interactive caption="Compara órdenes en una caché LRU explícita de teselas unitarias. Reproduce los 16 programas y cambia GROUP_M y capacidad. La figura no representa contadores de una GPU real.">
+  <CacheOrder client:visible />
+</Figure>
+
+La <Concept id="m21.epilogue-fusion">fusión del epílogo</Concept> añade sesgo, activación o conversión al final de la acumulación antes de escribir $C$. El cálculo evita materializar una salida intermedia, pero puede aumentar registros o limitar combinaciones de tipos. El epílogo debe aplicarse una vez, después de sumar todos los bloques $K$: añadir el sesgo en cada iteración lo multiplica por el número de bloques. El autotuning debe incluir dimensiones relevantes en su clave, como viste en <Ref to="m21.triton-autotuning">Triton I</Ref>.
+
+Agrupar programas es una propuesta de orden lógico, no una barrera ni una promesa del scheduler. Para observar su efecto en un dispositivo hacen falta al menos dos clases de medida: tiempo bajo condiciones comparables y un contador de aciertos o tráfico L2 de una herramienta de perfilado compatible. El cociente de tiempos por sí solo no demuestra que la caché causó el cambio. Si el contador no está disponible o los permisos de perfilado están deshabilitados, se informa esa ausencia; la figura LRU sigue siendo útil para razonar pero no se convierte en una lectura de hardware.
+
+El autotuner ejecuta varias configuraciones antes de escoger una. La primera llamada incluye ese coste y no representa el tiempo estacionario. Si una configuración es válida para una forma pero no para otra, una clave incompleta puede reutilizar una elección mala; para variantes con epílogo o strides diferentes también hay que considerar si esas propiedades cambian la mejor configuración. La elección es específica de compilador, dispositivo y carga. Una forma bien servida por cuBLAS puede no justificar mantener un kernel propio aunque este sea matemáticamente correcto.
+
+## RMSNorm y su backward
+
+La <Ref to="m18.rmsnorm">RMSNorm</Ref> de una fila $\vb{x}\in\R^D$ con escala $\vb{g}$ y $\eps>0$ define $r=(D^{-1}\sum_j x_j^2+\eps)^{-1/2}$ y $y_j=g_jx_jr$. El <Concept id="m21.fused-normalization-backward">backward fusionado de normalización</Concept> combina la reducción de la fila con la derivada. Si $u_j=(\partial L/\partial y_j)g_j$, entonces
+
+$$
+\frac{\partial L}{\partial x_j}=r u_j-\frac{r^3x_j}{D}\sum_i u_i x_i,
+\qquad
+\frac{\partial L}{\partial g_j}=\sum_{\text{filas}}\frac{\partial L}{\partial y_j}x_jr.
+$$
+
+En efecto, $\partial r/\partial x_j=-r^3x_j/D$. La primera expresión suma el término directo y el efecto de $x_j$ sobre el denominador común. La segunda acumula contribuciones de todas las filas. Una implementación puede escribir contribuciones parciales por fila y reducirlas en una segunda fase sin atomics; su buffer y su orden de reducción también cuestan memoria y cómputo. Sin $\eps>0$, la fila nula necesitaría una política especial.
+
+Una ruta concreta guarda $r$ en el forward. En backward, cada programa de fila lee $x,g,dy,r$, reduce $\sum_i u_i x_i$ y escribe $dx$ y un vector parcial $dy\odot x\,r$. Un segundo kernel recorre las filas y suma parciales por canal para producir $dg$. No hay dos programas escribiendo el mismo elemento de $dg$, así que no necesita atomics. La reducción en FP32 y la conversión final a BF16 dan un resultado cercano, no necesariamente idéntico bit a bit, a una referencia que reduzca en otro orden. El buffer parcial de tamaño filas por canales es un coste real de esta estrategia.
+
+## La cabeza sin matriz de logits
+
+Para una fila oculta $\vb{x}$ y peso de vocabulario $W$, la <Ref to="m07.softmax-cross-entropy">entropía cruzada</Ref> es $\ell=\log\sum_v e^{z_v}-z_y$, con $z_v=\vb{x}\T\vb{w}_v$. En una <Concept id="m21.fused-linear-cross-entropy">cabeza lineal fusionada con entropía cruzada</Concept> se recorren bloques de vocabulario y se mantienen solo un máximo y una suma normalizada por fila. Si $(m,s)$ resume los bloques anteriores y $(m_b,s_b)$ el nuevo, entonces
+
+$$
+m'=\max(m,m_b),\qquad s'=s e^{m-m'}+s_b e^{m_b-m'}.
+$$
+
+La identidad sale de factorizar $e^{m'}$ en la suma de exponentiales. Al terminar, $\operatorname{LSE}=m+\log s$. El logit objetivo puede calcularse directamente con su fila de $W$. En backward se reconstruye cada bloque de logits, se calcula $p_v=e^{z_v-\operatorname{LSE}}$ y se usa $\partial\ell/\partial z_v=p_v-\ind[v=y]$. Se acumulan las contribuciones a $dX$ y se reducen filas para $dW$. No es necesario conservar la matriz completa, aunque los pesos, sus gradientes y otros buffers siguen ocupando memoria.
+
+El máximo inicial es $-\infty$ y la suma inicial cero. En el primer bloque no vacío, el factor que reescala la suma anterior vale cero y la suma nueva es positiva. Es importante comprobar que la etiqueta está dentro del vocabulario y que la secuencia de bloques cubre todos los índices, incluido el último bloque parcial. Para una pérdida media de $M$ filas, la derivada de cada logit lleva además un factor $1/M$; si hay posiciones ignoradas o pesos por token, el denominador debe corresponder a la definición exacta de pérdida. El ejemplo de esta lección usa etiquetas válidas y peso uniforme para que esa convención sea visible.
+
+Evitar logits no elimina automáticamente todos los objetos de tamaño grande. Los pesos de vocabulario y su gradiente siguen siendo $V\times D$, y el backward vuelve a calcular productos para no conservar $M\times V$ probabilidades. En algunos regímenes se intercambia cómputo por capacidad de memoria; en otros los logits son pequeños y un kernel general ya es suficientemente rápido. Una gráfica de memoria de logits aislada no es el pico de entrenamiento, que también incluye activaciones, estados del optimizador y asignaciones temporales.
+
+<Figure title="El muro de los logits" interactive caption="Cambia lote, longitud, vocabulario, tamaño de tesela y bytes por elemento. El modelo cuenta logits y gradiente completos frente a dos teselas más LSE; no es un pico medido de un kernel.">
+  <LogitsMemory client:visible />
+</Figure>
+
+Con $8\times4096$ tokens y vocabulario 128256, una matriz FP32 de logits ocupa 16810770432 bytes, 15.65625 GiB. Su gradiente del mismo tamaño duplicaría esa cuenta si ambos convivieran; las implementaciones pueden liberar o reutilizar memoria. El trabajo de [Cut Cross-Entropy](https://arxiv.org/html/2411.09009) estudia la cabeza sin materialización completa y técnicas adicionales: el procedimiento exacto de este laboratorio no presupone su filtrado de gradientes ni reproduce su benchmark.
+
+## Laboratorio NumPy: comparar pérdida, gradientes y memoria
+
+Primero calcula la referencia densa. Las entradas y los pesos se crean antes de medir; `tracemalloc` mide las asignaciones rastreadas durante cada función en el runtime presente, no toda la memoria de proceso ni GPU. La versión por bloques conserva el gradiente de pesos de tamaño $V\times D$, necesario para la actualización, pero evita guardar logits $M\times V$ completos.
+
+```python run title="Cabeza densa y cabeza por bloques"
+import numpy as np, tracemalloc
+def dense(x,w,y):
+    logits=x@w.T
+    maximum=logits.max(axis=1)
+    lse=maximum+np.log(np.exp(logits-maximum[:,None]).sum(axis=1))
+    loss=np.mean(lse-logits[np.arange(len(y)),y])
+    p=np.exp(logits-lse[:,None]);p[np.arange(len(y)),y]-=1;p/=len(y)
+    return loss,p@w,p.T@x
+
+def tiled(x,w,y,block=128):
+    rows=len(y);m=np.full(rows,-np.inf);s=np.zeros(rows);truth=np.empty(rows)
+    for start in range(0,len(w),block):
+        z=x@w[start:start+block].T
+        new=np.maximum(m,z.max(axis=1))
+        s=s*np.exp(m-new)+np.exp(z-new[:,None]).sum(axis=1);m=new
+        chosen=(y>=start)&(y<start+z.shape[1])
+        truth[chosen]=z[np.arange(rows)[chosen],y[chosen]-start]
+    lse=m+np.log(s);loss=np.mean(lse-truth)
+    dx=np.zeros_like(x);dw=np.zeros_like(w)
+    for start in range(0,len(w),block):
+        end=min(start+block,len(w));z=x@w[start:end].T
+        p=np.exp(z-lse[:,None]);chosen=(y>=start)&(y<end)
+        p[np.arange(rows)[chosen],y[chosen]-start]-=1;p/=rows
+        dx+=p@w[start:end];dw[start:end]=p.T@x
+    return loss,dx,dw
+
+def measure(fn):
+    tracemalloc.start();out=fn();_,peak=tracemalloc.get_traced_memory();tracemalloc.stop()
+    return out,peak
+rng=np.random.default_rng(6)
+x=rng.normal(size=(32,32));w=rng.normal(size=(2048,32));y=rng.integers(len(w),size=len(x))
+dense_result,dense_peak=measure(lambda:dense(x,w,y))
+tile_result,tile_peak=measure(lambda:tiled(x,w,y,128))
+print('pérdidas:',dense_result[0],tile_result[0])
+print('error máximo dx:',np.max(np.abs(dense_result[1]-tile_result[1])))
+print('error máximo dw:',np.max(np.abs(dense_result[2]-tile_result[2])))
+print('picos rastreados, bytes:',dense_peak,tile_peak)
+assert np.allclose(dense_result[0],tile_result[0],rtol=1e-12)
+assert np.allclose(dense_result[1],tile_result[1],atol=1e-12)
+assert np.allclose(dense_result[2],tile_result[2],atol=1e-12)
+```
+
+Una ejecución CPython local de este ejemplo rastreó 2107403 bytes para la versión densa y 667568 para bloques. Los valores dependen de la versión y el runtime; no extrapoles esas cantidades a memoria de dispositivo. Ambas funciones generan exactamente los gradientes completos para este objetivo, salvo redondeo.
+
+## Integración de operadores
+
+La <Concept id="m21.custom-op-registration">inscripción de un operador personalizado</Concept> declara contrato de entradas, salidas y mutaciones para PyTorch. Una implementación de forma ficticia (fake) permite propagar formas y tipos sin ejecutar el dispositivo; el backward inscrito debe respetar el contrato. `torch.library.opcheck` verifica propiedades del operador, no demuestra por sí solo que la fórmula matemática sea correcta. `gradcheck`, comparación con una referencia y ensayos de extremos aportan comprobaciones distintas. Una <Ref to="m00.custom-autograd-function">función autograd personalizada</Ref> puede servir de puente, pero no garantiza por sí sola que `torch.compile` capture todo el grafo.
+
+En una prueba de gradiente por diferencias finitas, se perturba cada entrada en doble precisión y se contrasta la derivada numérica con la del operador. Ese ensayo descubre signos o factores incorrectos, pero no sustituye una comparación BF16 de formas y tolerancias representativas. `opcheck` comprueba, entre otras propiedades, el registro y la propagación de metadatos; una operación mal definida podría pasar si su fórmula y su contrato son coherentes entre sí. Finalmente, una llamada compilada debe verificar tanto la salida como el backward y dejar claro si se capturó el grafo completo o hubo rupturas.
+
+[Liger Kernel](https://arxiv.org/abs/2410.10989) reúne kernels de entrenamiento y [Cut Cross-Entropy](https://arxiv.org/html/2411.09009) estudia una cabeza sin materialización de logits con optimizaciones adicionales. Son referencias para comparar diseño y mantenimiento, no pruebas de que este código educativo alcance sus cifras. Una comparación local justa usa el mismo modelo, entradas, tipo, precisión y semilla; incluye calentamiento y distingue el tiempo de compilación del de ejecución. Si una biblioteca no puede instalarse en el entorno, registra la ausencia en lugar de atribuirle un resultado.
+
+## Laboratorio local: kernels y un paso de GPT
+
+Las cuatro celdas siguientes requieren CUDA, PyTorch y Triton compatibles. La ejecución documentada usa Ubuntu en WSL, Torch 2.11.0+cu128, Triton 3.6.0 y una RTX 3060 de 12 GiB. La variable `TRITON_DISABLE_LINE_INFO` evita que una ruta virtual con caracteres no ASCII llegue a `ptxas` en este entorno; desactiva información de línea para depuración. Las pruebas comprueban valores y gradientes antes de los tiempos. El ajuste de bloques compila y calienta kernels; no confundas ese coste inicial con el tiempo estacionario.
+
+### Matmul con epílogo y autotuning
+
+La rejilla del kernel admite strides, bordes y orden por filas o agrupado. El acumulador es FP32 y el epílogo sesgo/ReLU es opcional. El autotuning explora tres teselas para cada forma y el contraste usa FP16 y BF16. La comparación con `torch.matmul` mide solo el producto sin epílogo en ambos caminos.
+
+```python run runtime=local title="Matmul por teselas, autotuning y comparación"
+"""Matmul por teselas con dos órdenes, autotuning y epílogo sesgo/ReLU."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import torch, triton
+import triton.language as tl
+import triton.testing
+
+@triton.jit
+def mm_kernel(A,B,Bias,C,M,N,K,ASM:tl.constexpr,ASK:tl.constexpr,BSK:tl.constexpr,BSN:tl.constexpr,
+              BM:tl.constexpr,BN:tl.constexpr,BK:tl.constexpr,GROUP:tl.constexpr,FUSE:tl.constexpr):
+    pid=tl.program_id(0); pm=tl.cdiv(M,BM);pn=tl.cdiv(N,BN)
+    if GROUP == 1:
+        im=pid//pn;jn=pid%pn
+    else:
+        per=GROUP*pn; group=pid//per; first=group*GROUP
+        gm=tl.minimum(pm-first,GROUP); within=pid%per
+        im=first+within%gm;jn=within//gm
+    m=im*BM+tl.arange(0,BM); n=jn*BN+tl.arange(0,BN); kk=tl.arange(0,BK)
+    acc=tl.zeros((BM,BN),dtype=tl.float32)
+    for start in range(0,tl.cdiv(K,BK)):
+        k=start*BK+kk
+        a=tl.load(A+m[:,None]*ASM+k[None,:]*ASK,(m[:,None]<M)&(k[None,:]<K),other=0)
+        b=tl.load(B+k[:,None]*BSK+n[None,:]*BSN,(k[:,None]<K)&(n[None,:]<N),other=0)
+        acc=tl.dot(a,b,acc)
+    if FUSE:
+        bias=tl.load(Bias+n,n<N,other=0).to(tl.float32)
+        acc=tl.maximum(acc+bias[None,:],0)
+    tl.store(C+m[:,None]*N+n[None,:],acc,(m[:,None]<M)&(n[None,:]<N))
+
+@triton.autotune(configs=[triton.Config({'BM':32,'BN':64,'BK':32},num_warps=4),
+                         triton.Config({'BM':64,'BN':32,'BK':32},num_warps=4),
+                         triton.Config({'BM':32,'BN':32,'BK':32},num_warps=4)],key=['M','N','K'])
+@triton.jit
+def tuned_mm(A,B,Bias,C,M,N,K,ASM:tl.constexpr,ASK:tl.constexpr,BSK:tl.constexpr,BSN:tl.constexpr,
+             BM:tl.constexpr,BN:tl.constexpr,BK:tl.constexpr,GROUP:tl.constexpr,FUSE:tl.constexpr):
+    mm_kernel(A,B,Bias,C,M,N,K,ASM,ASK,BSK,BSN,BM,BN,BK,GROUP,FUSE)
+
+def matmul(a,b,group=4,fuse=False,tune=False):
+    m,k=a.shape; kk,n=b.shape; assert k==kk
+    bias=torch.randn(n,device=a.device,dtype=a.dtype) if fuse else torch.zeros(n,device=a.device,dtype=a.dtype)
+    c=torch.empty((m,n),device=a.device,dtype=a.dtype)
+    if tune:
+        grid=lambda meta:(triton.cdiv(m,meta['BM'])*triton.cdiv(n,meta['BN']),)
+        tuned_mm[grid](a,b,bias,c,m,n,k,*a.stride(),*b.stride(),GROUP=group,FUSE=fuse)
+    else:
+        grid=(triton.cdiv(m,32)*triton.cdiv(n,64),)
+        mm_kernel[grid](a,b,bias,c,m,n,k,*a.stride(),*b.stride(),32,64,32,group,fuse,num_warps=4)
+    return c,bias
+
+if __name__=='__main__':
+    torch.manual_seed(42)
+    for dtype in (torch.float16,torch.bfloat16):
+        a=torch.randn(257,129,device='cuda',dtype=dtype).T
+        b=torch.randn(187,257,device='cuda',dtype=dtype).T
+        for group in (1,4):
+            c,bias=matmul(a,b,group,True)
+            ref=torch.relu(a.float()@b.float()+bias.float()).to(dtype)
+            torch.testing.assert_close(c,ref,rtol=.03,atol=.05)
+        c,_=matmul(a,b,4,False,True)
+        torch.testing.assert_close(c,(a.float()@b.float()).to(dtype),rtol=.03,atol=.05)
+        print(dtype,'formas irregulares y strides comprobados; autotune',tuned_mm.best_config,flush=True)
+    for dtype in (torch.float16,torch.bfloat16):
+        for size in (256,512,1024):
+            a=torch.randn(size,size,device='cuda',dtype=dtype);b=torch.randn_like(a)
+            outputs={}
+            for group in (1,4):
+                c=torch.empty_like(a);bias=torch.zeros(size,device='cuda',dtype=dtype)
+                def call():
+                    mm_kernel[(triton.cdiv(size,32)*triton.cdiv(size,64),)](a,b,bias,c,size,size,size,
+                        *a.stride(),*b.stride(),32,64,32,group,False,num_warps=4)
+                call();torch.testing.assert_close(c,a@b,rtol=.03,atol=.05)
+                ms=triton.testing.do_bench(call,warmup=20,rep=50,return_mode='median')
+                outputs[group]=ms
+            refms=triton.testing.do_bench(lambda:a@b,warmup=20,rep=50,return_mode='median')
+            print(dtype,'n',size,'fila/agrupado/cublas ms',outputs[1],outputs[4],refms,flush=True)
+```
+
+En una campaña compartida sobre la RTX 3060, con matrices cuadradas 1024 FP16, la mediana por filas fue 0.1157 ms, agrupada 0.1193 ms y `torch.matmul` 0.1137 ms. Es una muestra con otros procesos activos, no una tasa garantizada. El orden agrupado no ganó aquí; no se midió L2 para esa forma y no se atribuye la diferencia a la caché.
+
+También se perfiló por separado una multiplicación FP16 de 2048 × 2048 en la misma RTX 3060, con Nsight Compute 2025.1.1 y la métrica `lts__t_sector_hit_rate.pct`. El kernel por filas, `GROUP=1`, obtuvo **52.60 %** de aciertos de sectores L2; el orden agrupado, `GROUP=4`, obtuvo **81.58 %**, una diferencia de 28.98 puntos porcentuales. Cada medición usó tres pasadas del perfilador y comprobó el resultado frente a `torch.matmul`. La métrica es una razón agregada de sectores L2 del kernel bajo las condiciones de replay del perfilador, no una medida de bytes leídos de memoria global ni una garantía de velocidad. Las dos medidas son de una forma distinta a los tiempos 1024 del párrafo anterior; no se puede explicar la diferencia de aquellos tiempos a partir de estas cifras. Consulta la [definición de métricas de NVIDIA](https://docs.nvidia.com/nsight-compute/pdf/NsightComputeCli.pdf).
+
+Para repetirlo guarda la celda anterior como `matmul.py` y el siguiente programa como `perfil_l2.py` en el mismo directorio. La prueba usa la misma semilla, configuración de tesela y tipos; requiere `ncu` y permiso de acceso a contadores de la GPU. En WSL ese permiso depende también del host Windows. Los dos comandos se ejecutan por separado; el perfilador puede repetir el kernel y modificar las condiciones de caché.
+
+```python title="Programa para perfilar L2"
+import sys
+import torch, triton
+from matmul import mm_kernel
+group=int(sys.argv[1])
+assert group in (1,4)
+torch.manual_seed(61);n=2048
+a=torch.randn(n,n,device='cuda',dtype=torch.float16);b=torch.randn_like(a)
+bias=torch.zeros(n,device='cuda',dtype=a.dtype);c=torch.empty_like(a)
+mm_kernel[(triton.cdiv(n,32)*triton.cdiv(n,64),)](
+    a,b,bias,c,n,n,n,*a.stride(),*b.stride(),32,64,32,group,False,num_warps=4)
+torch.cuda.synchronize()
+torch.testing.assert_close(c,a@b,rtol=.03,atol=.05)
+print('GPU',torch.cuda.get_device_name(),'GROUP_M',group,'comparación correcta')
+```
+
+```bash title="Dos perfiles de la misma tesela"
+ncu --kernel-name regex:mm_kernel --launch-count 1 --metrics lts__t_sector_hit_rate.pct python perfil_l2.py 1
+ncu --kernel-name regex:mm_kernel --launch-count 1 --metrics lts__t_sector_hit_rate.pct python perfil_l2.py 4
+```
+
+### RMSNorm con dos reducciones y registro
+
+El forward guarda la raíz inversa. El backward escribe `dx` y un parcial por fila; un segundo kernel reduce el gradiente de la escala sin atomics. El operador registra un resultado ficticio y una regla autograd. El camino FP64 se usa para `gradcheck`; la comprobación BF16 contrasta contra autograd FP32.
+
+```python run runtime=local title="RMSNorm Triton y operador PyTorch"
+"""RMSNorm Triton y registro de operadores; pruebas reales y gradcheck."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import torch, triton
+import triton.language as tl
+
+@triton.jit
+def rms_fwd(X,G,Y,R,M:tl.constexpr,D:tl.constexpr,EPS:tl.constexpr,B:tl.constexpr,DOUBLE:tl.constexpr):
+    row=tl.program_id(0); j=tl.arange(0,B); mask=j<D
+    if DOUBLE:
+        x=tl.load(X+row*D+j,mask,other=0).to(tl.float64)
+        g=tl.load(G+j,mask,other=0).to(tl.float64)
+    else:
+        x=tl.load(X+row*D+j,mask,other=0).to(tl.float32)
+        g=tl.load(G+j,mask,other=0).to(tl.float32)
+    r=tl.rsqrt(tl.sum(x*x,0)/D+EPS)
+    tl.store(R+row,r);tl.store(Y+row*D+j,x*r*g,mask)
+
+@triton.jit
+def rms_back(DY,X,G,R,DX,P,M:tl.constexpr,D:tl.constexpr,B:tl.constexpr,DOUBLE:tl.constexpr):
+    row=tl.program_id(0);j=tl.arange(0,B);mask=j<D
+    if DOUBLE:
+        x=tl.load(X+row*D+j,mask,other=0).to(tl.float64)
+        g=tl.load(G+j,mask,other=0).to(tl.float64)
+        dy=tl.load(DY+row*D+j,mask,other=0).to(tl.float64)
+        r=tl.load(R+row).to(tl.float64)
+    else:
+        x=tl.load(X+row*D+j,mask,other=0).to(tl.float32)
+        g=tl.load(G+j,mask,other=0).to(tl.float32)
+        dy=tl.load(DY+row*D+j,mask,other=0).to(tl.float32)
+        r=tl.load(R+row).to(tl.float32)
+    u=dy*g; dot=tl.sum(u*x,0)
+    tl.store(DX+row*D+j,r*u-x*r*r*r*dot/D,mask)
+    tl.store(P+row*D+j,dy*x*r,mask)
+
+@triton.jit
+def reduce_g(P,DG,M:tl.constexpr,D:tl.constexpr,BR:tl.constexpr,BC:tl.constexpr):
+    cols=tl.program_id(0)*BC+tl.arange(0,BC); rr=tl.arange(0,BR)
+    if P.dtype.element_ty==tl.float64:
+        accum=tl.full((BC,),0.,tl.float64)
+    else:
+        accum=tl.full((BC,),0.,tl.float32)
+    for start in range(0,M,BR):
+        rows=start+rr
+        vals=tl.load(P+rows[:,None]*D+cols[None,:],(rows[:,None]<M)&(cols[None,:]<D),other=0)
+        accum+=tl.sum(vals,axis=0)
+    tl.store(DG+cols,accum,cols<D)
+
+@torch.library.custom_op('oryon06::rms_back',mutates_args=())
+def backward_op(dy:torch.Tensor,x:torch.Tensor,g:torch.Tensor,r:torch.Tensor)->tuple[torch.Tensor,torch.Tensor]:
+    m,d=x.shape
+    dx=torch.empty_like(x); partial=torch.empty((m,d),device=x.device,dtype=r.dtype); dg=torch.empty_like(g)
+    rms_back[(m,)](dy.contiguous(),x,g,r,dx,partial,m,d,triton.next_power_of_2(d),x.dtype==torch.float64)
+    reduce_g[(triton.cdiv(d,32),)](partial,dg,m,d,32,32)
+    return dx,dg
+
+@backward_op.register_fake
+def _(dy,x,g,r): return torch.empty_like(x),torch.empty_like(g)
+
+@torch.library.custom_op('oryon06::rms',mutates_args=())
+def rms_op(x:torch.Tensor,g:torch.Tensor,eps:float)->tuple[torch.Tensor,torch.Tensor]:
+    if x.ndim != 2 or not x.is_contiguous() or not g.is_contiguous(): raise ValueError('x 2D y g contiguos')
+    m,d=x.shape
+    y=torch.empty_like(x); r=torch.empty((m,),device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32)
+    rms_fwd[(m,)](x,g,y,r,m,d,eps,triton.next_power_of_2(d),x.dtype==torch.float64)
+    return y,r
+
+@rms_op.register_fake
+def _(x,g,eps):
+    return torch.empty_like(x),torch.empty((x.shape[0],),device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32)
+
+def setup(ctx,inputs,output):
+    x,g,eps=inputs; y,r=output
+    ctx.save_for_backward(x,g,r);ctx.mark_non_differentiable(r)
+
+def backward(ctx,dy,dr):
+    x,g,r=ctx.saved_tensors
+    dx,dg=backward_op(dy,x,g,r)
+    return dx,dg,None
+
+rms_op.register_autograd(backward,setup_context=setup)
+
+if __name__=='__main__':
+    torch.manual_seed(12)
+    for dtype in (torch.float32,torch.bfloat16):
+        x=torch.randn(7,37,device='cuda',dtype=dtype,requires_grad=True)
+        g=torch.randn(37,device='cuda',dtype=dtype,requires_grad=True)
+        dy=torch.randn_like(x); y,r=rms_op(x,g,1e-5); (y*dy).sum().backward()
+        dx=x.grad.detach().clone();dg=g.grad.detach().clone()
+        x2=x.detach().float().requires_grad_();g2=g.detach().float().requires_grad_()
+        ref=x2*torch.rsqrt(x2.square().mean(-1,keepdim=True)+1e-5)*g2
+        (ref*dy.float()).sum().backward()
+        tol=.03 if dtype==torch.bfloat16 else 1e-5
+        print(dtype,'max errors y/dx/dg',float((y.float()-ref).abs().max().detach()),float((dx.float()-x2.grad).abs().max()),float((dg.float()-g2.grad).abs().max()),flush=True)
+        torch.testing.assert_close(y.float(),ref,rtol=tol,atol=tol)
+        torch.testing.assert_close(dx.float(),x2.grad,rtol=tol,atol=tol)
+        torch.testing.assert_close(dg.float(),g2.grad,rtol=tol,atol=tol)
+    x=torch.randn(2,4,device='cuda',dtype=torch.float64,requires_grad=True)
+    g=torch.randn(4,device='cuda',dtype=torch.float64,requires_grad=True)
+    print('gradcheck:',torch.autograd.gradcheck(lambda a,b:rms_op(a,b,1e-5)[0],(x,g),eps=1e-6,atol=1e-5,rtol=1e-4),flush=True)
+    z=torch.randn(3,8,device='cuda',requires_grad=True);w=torch.randn(8,device='cuda',requires_grad=True)
+    print('opcheck:',torch.library.opcheck(rms_op,(z,w,1e-5)),flush=True)
+    compiled=torch.compile(lambda a,b:rms_op(a,b,1e-5)[0],fullgraph=True)
+    torch.testing.assert_close(compiled(z,w),rms_op(z,w,1e-5)[0])
+    compiled(z,w).sum().backward()
+    print('torch.compile forward/backward correct',flush=True)
+```
+
+### Cabeza lineal y pérdida sin logits completos
+
+El siguiente operador calcula por fila el máximo y la suma online, y reconstruye bloques para `dx` y `dw`. La reducción de filas para `dw` se hace por bloques y tiene un propietario por término. El ejemplo usa etiquetas válidas, matrices contiguas y pérdida media; no implementa etiquetas ignoradas ni pérdidas ponderadas.
+
+```python run runtime=local title="Entropía cruzada fusionada y sus gradientes"
+"""Cabeza lineal + entropía cruzada sin almacenar logits (prototipo)."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import torch, triton
+import triton.language as tl
+
+@triton.jit
+def acc_type(x,DOUBLE:tl.constexpr):
+    if DOUBLE: y=x.to(tl.float64)
+    else: y=x.to(tl.float32)
+    return y
+
+@triton.jit
+def ce_forward(X,W,T,LOSS,LSE,M:tl.constexpr,D:tl.constexpr,V:tl.constexpr,BD:tl.constexpr,BV:tl.constexpr,DOUBLE:tl.constexpr):
+    row=tl.program_id(0);d=tl.arange(0,BD);mask=d<D
+    x=acc_type(tl.load(X+row*D+d,mask,other=0),DOUBLE)
+    label=tl.load(T+row)
+    correct=acc_type(tl.load(W+label*D+d,mask,other=0),DOUBLE)
+    target=tl.sum(x*correct,0)
+    if DOUBLE:
+        maximum=tl.full((),-float('inf'),tl.float64);total=tl.full((),0,tl.float64)
+    else:
+        maximum=tl.full((),-float('inf'),tl.float32);total=tl.full((),0,tl.float32)
+    for start in range(0,V,BV):
+        v=start+tl.arange(0,BV)
+        w=acc_type(tl.load(W+v[:,None]*D+d[None,:],(v[:,None]<V)&mask[None,:],other=0),DOUBLE)
+        z=tl.sum(w*x[None,:],1);z=tl.where(v<V,z,-float('inf'))
+        mx=tl.maximum(maximum,tl.max(z,0))
+        total=total*tl.exp(maximum-mx)+tl.sum(tl.exp(z-mx),0);maximum=mx
+    lse=maximum+tl.log(total)
+    tl.store(LSE+row,lse);tl.store(LOSS+row,lse-target)
+
+@triton.jit
+def ce_dx(X,W,T,LSE,DL,DX,M:tl.constexpr,D:tl.constexpr,V:tl.constexpr,BD:tl.constexpr,BV:tl.constexpr,DOUBLE:tl.constexpr):
+    row=tl.program_id(0);d=tl.arange(0,BD);mask=d<D
+    x=acc_type(tl.load(X+row*D+d,mask,other=0),DOUBLE)
+    label=tl.load(T+row);lse=tl.load(LSE+row);dl=tl.load(DL+row)
+    if DOUBLE: accum=tl.zeros((BD,),tl.float64)
+    else: accum=tl.zeros((BD,),tl.float32)
+    for start in range(0,V,BV):
+        v=start+tl.arange(0,BV)
+        w=acc_type(tl.load(W+v[:,None]*D+d[None,:],(v[:,None]<V)&mask[None,:],other=0),DOUBLE)
+        z=tl.sum(w*x[None,:],1);p=tl.where(v<V,tl.exp(z-lse)-tl.cast(v==label,tl.float32),0)
+        accum+=tl.sum(p[:,None]*w,axis=0)*dl
+    tl.store(DX+row*D+d,accum,mask)
+
+@triton.jit
+def ce_dw(X,W,T,LSE,DL,DW,M:tl.constexpr,D:tl.constexpr,V:tl.constexpr,BD:tl.constexpr,BR:tl.constexpr,DOUBLE:tl.constexpr):
+    v=tl.program_id(0);d=tl.arange(0,BD);rr=tl.arange(0,BR)
+    w=acc_type(tl.load(W+v*D+d,d<D,other=0),DOUBLE)
+    if DOUBLE: grad=tl.zeros((BD,),tl.float64)
+    else: grad=tl.zeros((BD,),tl.float32)
+    for start in range(0,M,BR):
+        row=start+rr
+        x=acc_type(tl.load(X+row[:,None]*D+d[None,:],(row[:,None]<M)&(d[None,:]<D),other=0),DOUBLE)
+        labels=tl.load(T+row,row<M,other=0);lse=tl.load(LSE+row,row<M,other=0)
+        dl=tl.load(DL+row,row<M,other=0)
+        z=tl.sum(x*w[None,:],axis=1)
+        p=tl.where(row<M,(tl.exp(z-lse)-tl.cast(labels==v,tl.float32))*dl,0)
+        grad+=tl.sum(p[:,None]*x,axis=0)
+    tl.store(DW+v*D+d,grad,d<D)
+
+@torch.library.custom_op('oryon06::ce_back',mutates_args=())
+def ce_back_op(dl:torch.Tensor,x:torch.Tensor,w:torch.Tensor,t:torch.Tensor,lse:torch.Tensor)->tuple[torch.Tensor,torch.Tensor]:
+    m,d=x.shape;v=w.shape[0];dx=torch.empty_like(x);dw=torch.empty_like(w)
+    ce_dx[(m,)](x,w,t,lse,dl.contiguous(),dx,m,d,v,triton.next_power_of_2(d),64,x.dtype==torch.float64)
+    ce_dw[(v,)](x,w,t,lse,dl.contiguous(),dw,m,d,v,triton.next_power_of_2(d),32,x.dtype==torch.float64)
+    return dx,dw
+
+@ce_back_op.register_fake
+def _(dl,x,w,t,lse): return torch.empty_like(x),torch.empty_like(w)
+
+@torch.library.custom_op('oryon06::ce',mutates_args=())
+def ce_op(x:torch.Tensor,w:torch.Tensor,t:torch.Tensor)->tuple[torch.Tensor,torch.Tensor]:
+    if x.ndim!=2 or w.ndim!=2 or not x.is_contiguous() or not w.is_contiguous(): raise ValueError('matrices contiguas')
+    m,d=x.shape;v=w.shape[0]
+    loss=torch.empty(m,device=x.device,dtype=torch.float64 if x.dtype==torch.float64 else torch.float32);lse=torch.empty_like(loss)
+    ce_forward[(m,)](x,w,t,loss,lse,m,d,v,triton.next_power_of_2(d),64,x.dtype==torch.float64)
+    return loss,lse
+
+@ce_op.register_fake
+def _(x,w,t):
+    shape=(x.shape[0],)
+    dtype=torch.float64 if x.dtype==torch.float64 else torch.float32
+    return (torch.empty(shape,device=x.device,dtype=dtype),torch.empty(shape,device=x.device,dtype=dtype))
+
+def setup(ctx,inputs,output):
+    x,w,t=inputs;loss,lse=output
+    ctx.save_for_backward(x,w,t,lse);ctx.mark_non_differentiable(lse)
+
+def backward(ctx,dl,dlse):
+    x,w,t,lse=ctx.saved_tensors
+    dx,dw=ce_back_op(dl,x,w,t,lse)
+    return dx,dw,None
+
+ce_op.register_autograd(backward,setup_context=setup)
+
+if __name__=='__main__':
+    torch.manual_seed(4)
+    for dtype in (torch.float32,torch.bfloat16):
+        x=torch.randn(13,33,device='cuda',dtype=dtype,requires_grad=True)
+        w=torch.randn(259,33,device='cuda',dtype=dtype,requires_grad=True)
+        t=torch.randint(259,(13,),device='cuda')
+        loss=ce_op(x,w,t)[0].mean();loss.backward();dx=x.grad.clone();dw=w.grad.clone()
+        a=x.detach().float().requires_grad_();b=w.detach().float().requires_grad_()
+        ref=torch.nn.functional.cross_entropy(a@b.T,t);ref.backward()
+        tol=.04 if dtype==torch.bfloat16 else 2e-4
+        print(dtype,'loss',float(loss.detach()),'ref',float(ref.detach()),'max dx/dw',float((dx.float()-a.grad).abs().max()),float((dw.float()-b.grad).abs().max()),flush=True)
+        torch.testing.assert_close(loss,ref,rtol=tol,atol=tol)
+        torch.testing.assert_close(dx.float(),a.grad,rtol=tol,atol=tol)
+        torch.testing.assert_close(dw.float(),b.grad,rtol=tol,atol=tol)
+    xd=torch.randn(2,4,device='cuda',dtype=torch.float64,requires_grad=True);wd=torch.randn(5,4,device='cuda',dtype=torch.float64,requires_grad=True);td=torch.tensor([0,4],device='cuda')
+    print('gradcheck',torch.autograd.gradcheck(lambda a,b:ce_op(a,b,td)[0],(xd,wd),eps=1e-6,atol=1e-5,rtol=1e-4),flush=True)
+    x=torch.randn(3,8,device='cuda',requires_grad=True);w=torch.randn(17,8,device='cuda',requires_grad=True);t=torch.tensor([0,3,16],device='cuda')
+    print('opcheck',torch.library.opcheck(ce_op,(x,w,t)),flush=True)
+    compiled=torch.compile(lambda a,b,c:ce_op(a,b,c)[0].mean(),fullgraph=True)
+    torch.testing.assert_close(compiled(x,w,t),ce_op(x,w,t)[0].mean())
+    compiled(x,w,t).backward(); print('torch.compile forward/backward passed',flush=True)
+```
+
+### Integración en el GPT del curso
+
+Esta celda incluye el contrato de la clase GPT de m18 para que sea autocontenida. En ambos brazos reemplaza LayerNorm por RMSNorm: compara la misma arquitectura y los mismos parámetros iniciales, no pretende reproducir un checkpoint entrenado con LayerNorm. La cabeza usa los pesos ligados del embedding. Los datos son sintéticos, con lote 2, contexto 128, ancho 128, dos bloques y vocabulario 4096; son una prueba de integración, no una evaluación de calidad de un modelo entrenado.
+
+```python run runtime=local title="Paso de entrenamiento denso y fusionado"
+"""GPT del curso con RMSNorm y cabeza densa o Triton, pendiente de ejecutar."""
+import os,time
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+from pathlib import Path
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+source = r'''
+import io, json, math
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+class Attention(nn.Module):
+    def __init__(self, width, heads, dropout):
+        super().__init__()
+        assert width % heads == 0
+        self.heads = heads; self.dropout_p = dropout
+        self.q = nn.Linear(width, width); self.k = nn.Linear(width, width)
+        self.v = nn.Linear(width, width); self.o = nn.Linear(width, width)
+        self.residual_dropout = nn.Dropout(dropout)
+    def forward(self, x, diagnostics=False):
+        b, t, d = x.shape; dh = d // self.heads
+        def split(linear): return linear(x).view(b, t, self.heads, dh).transpose(1, 2)
+        q, k, v = split(self.q), split(self.k), split(self.v)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=True, dropout_p=self.dropout_p if self.training else 0.)
+        entropy = None
+        if diagnostics:
+            scores = (q @ k.transpose(-2, -1)) / math.sqrt(dh)
+            mask = torch.ones((t,t), dtype=torch.bool, device=x.device).tril()
+            probs = scores.masked_fill(~mask, float('-inf')).softmax(-1)
+            entropy = -(probs * probs.clamp_min(1e-30).log()).sum(-1).mean().detach()
+        out = out.transpose(1,2).contiguous().view(b,t,d)
+        return self.residual_dropout(self.o(out)), entropy
+
+class MLP(nn.Module):
+    def __init__(self, width, dropout):
+        super().__init__()
+        self.fc = nn.Linear(width, 4*width); self.proj = nn.Linear(4*width, width)
+        self.dropout = nn.Dropout(dropout)
+    def forward(self, x):
+        return self.dropout(self.proj(F.gelu(self.fc(x), approximate='tanh')))
+
+class Block(nn.Module):
+    def __init__(self, width, heads, dropout):
+        super().__init__()
+        self.n1 = nn.LayerNorm(width, eps=1e-5); self.n2 = nn.LayerNorm(width, eps=1e-5)
+        self.attn = Attention(width, heads, dropout); self.mlp = MLP(width, dropout)
+    def forward(self, x, diagnostics=False):
+        a, entropy = self.attn(self.n1(x), diagnostics)
+        x = x + a
+        return x + self.mlp(self.n2(x)), entropy
+
+class TorchGPT(nn.Module):
+    def __init__(self, vocab, context, width, layers, heads, dropout=0.):
+        super().__init__()
+        if width % heads: raise ValueError('width debe ser divisible por heads')
+        self.config = dict(vocab=vocab, context=context, width=width, layers=layers, heads=heads, dropout=dropout)
+        self.token = nn.Embedding(vocab, width); self.position = nn.Embedding(context, width)
+        self.embedding_dropout = nn.Dropout(dropout)
+        self.blocks = nn.ModuleList([Block(width, heads, dropout) for _ in range(layers)])
+        self.final = nn.LayerNorm(width, eps=1e-5)
+        self.apply(self._init)
+        for block in self.blocks:
+            nn.init.normal_(block.attn.o.weight, mean=0, std=.02/math.sqrt(2*layers))
+            nn.init.normal_(block.mlp.proj.weight, mean=0, std=.02/math.sqrt(2*layers))
+    @staticmethod
+    def _init(module):
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0, std=.02)
+            if isinstance(module, nn.Linear) and module.bias is not None: nn.init.zeros_(module.bias)
+    def forward(self, ids, targets=None, diagnostics=False):
+        b, t = ids.shape
+        if t < 1 or t > self.config['context']: raise ValueError('contexto fuera de rango')
+        pos = torch.arange(t, device=ids.device)
+        x = self.embedding_dropout(self.token(ids) + self.position(pos)[None,:,:])
+        entropies = []
+        for block in self.blocks:
+            x, entropy = block(x, diagnostics)
+            if diagnostics: entropies.append(entropy)
+        logits = F.linear(self.final(x), self.token.weight)
+        loss = None if targets is None else F.cross_entropy(logits.reshape(-1, logits.shape[-1]), targets.reshape(-1))
+        return logits, loss, entropies
+    @torch.no_grad()
+    def generate(self, ids, count, generator):
+        self.eval()
+        for _ in range(count):
+            logits, _, _ = self(ids[:, -self.config['context']:])
+            probs = logits[:, -1].softmax(-1)
+            token = torch.multinomial(probs, 1, generator=generator)
+            ids = torch.cat((ids, token), dim=1)
+        return ids
+
+def load_numpy_checkpoint(path, dtype=torch.float64):
+    with np.load(path, allow_pickle=False) as z:
+        cfg = json.loads(str(z['config'])); chars = z['characters'].tolist()
+        model = TorchGPT(**cfg, dropout=0.).to(dtype=dtype)
+        if len(chars) != cfg['vocab'] or len(set(chars)) != len(chars): raise ValueError('vocabulario inválido')
+        expected = {'config', 'characters', 'token', 'position', 'final.g', 'final.b'}
+        for i in range(cfg['layers']):
+            for n in ('n1', 'n2'):
+                expected.update({f'block.{i}.{n}.g', f'block.{i}.{n}.b'})
+            for n in ('q', 'k', 'v', 'o', 'fc', 'proj'):
+                expected.update({f'block.{i}.{n}.w', f'block.{i}.{n}.b'})
+        if set(z.files) != expected: raise ValueError('nombres de tensores incompatibles')
+        with torch.no_grad():
+            def copy(parameter, name, transpose=False):
+                a = z[name]
+                if transpose: a = a.T
+                if tuple(a.shape) != tuple(parameter.shape) or not np.isfinite(a).all(): raise ValueError('tensor inválido: '+name)
+                parameter.copy_(torch.as_tensor(a.copy(), dtype=dtype))
+            copy(model.token.weight, 'token'); copy(model.position.weight, 'position')
+            copy(model.final.weight, 'final.g'); copy(model.final.bias, 'final.b')
+            for i, block in enumerate(model.blocks):
+                pre = f'block.{i}.'
+                for name in ('n1','n2'):
+                    layer = getattr(block, name)
+                    copy(layer.weight, pre+name+'.g'); copy(layer.bias, pre+name+'.b')
+                for name in ('q','k','v','o'):
+                    layer = getattr(block.attn, name)
+                    copy(layer.weight, pre+name+'.w', True); copy(layer.bias, pre+name+'.b')
+                for name in ('fc','proj'):
+                    layer = getattr(block.mlp, name)
+                    copy(layer.weight, pre+name+'.w', True); copy(layer.bias, pre+name+'.b')
+    return model, chars
+
+def configure_optimizers(model, weight_decay, lr=.0003):
+    decay, no_decay = [], []
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad: continue
+        if parameter.ndim >= 2 and name not in ('token.weight','position.weight'): decay.append(parameter)
+        else: no_decay.append(parameter)
+    return torch.optim.AdamW([{'params': decay, 'weight_decay': weight_decay},
+                              {'params': no_decay, 'weight_decay': 0.}], lr=lr, betas=(.9,.95))
+
+def save_checkpoint(path, model, characters):
+    if len(characters) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    torch.save({'config': model.config, 'characters': list(characters), 'state_dict': model.state_dict()}, path)
+
+def load_checkpoint(path, map_location='cpu'):
+    state = torch.load(path, map_location=map_location, weights_only=True)
+    model = TorchGPT(**state['config']).to(device=map_location, dtype=state['state_dict']['token.weight'].dtype)
+    model.load_state_dict(state['state_dict'], strict=True)
+    if len(state['characters']) != model.config['vocab']: raise ValueError('vocabulario inconsistente')
+    return model, state['characters']
+'''
+scope={};exec(compile(source,'gpt_pytorch.py','exec'),scope)
+
+class RMS(nn.Module):
+    def __init__(self,d,fused):
+        super().__init__();self.weight=nn.Parameter(torch.ones(d));self.fused=fused
+    def forward(self,x):
+        shape=x.shape;flat=x.reshape(-1,shape[-1]).contiguous()
+        if self.fused: y=rms_op(flat,self.weight,1e-5)[0]
+        else: y=flat*torch.rsqrt(flat.square().mean(-1,keepdim=True)+1e-5)*self.weight
+        return y.reshape(shape)
+
+def make(fused):
+    net=scope['TorchGPT'](vocab=4096,context=128,width=128,layers=2,heads=4,dropout=0).cuda()
+    for block in net.blocks:
+        block.n1=RMS(128,fused).cuda();block.n2=RMS(128,fused).cuda()
+    net.final=RMS(128,fused).cuda()
+    return net
+
+def loss(net,ids,targets,fused):
+    b,t=ids.shape
+    x=net.embedding_dropout(net.token(ids)+net.position(torch.arange(t,device=ids.device))[None,:,:])
+    for block in net.blocks:x=block(x)[0]
+    x=net.final(x).reshape(-1,net.config['width']).contiguous(); y=targets.reshape(-1).contiguous()
+    if fused:return ce_op(x,net.token.weight,y)[0].mean()
+    return F.cross_entropy(F.linear(x,net.token.weight),y)
+
+def run(fused,state,ids,targets):
+    net=make(fused);net.load_state_dict(state);opt=torch.optim.AdamW(net.parameters(),lr=1e-4)
+    timings=[];peaks=[];values=[]
+    for step in range(4):
+        opt.zero_grad(set_to_none=True);torch.cuda.synchronize();torch.cuda.reset_peak_memory_stats()
+        start=time.perf_counter();value=loss(net,ids,targets,fused);value.backward();opt.step();torch.cuda.synchronize()
+        if step:
+            timings.append(time.perf_counter()-start);peaks.append(torch.cuda.max_memory_allocated());values.append(value.item())
+    print('fused',fused,'losses',values,'tokens/s',ids.numel()/(sum(timings)/len(timings)),
+          'peak allocated bytes',max(peaks),flush=True)
+    return values
+
+if __name__=='__main__':
+    torch.manual_seed(61);baseline=make(False);state={k:v.detach().clone() for k,v in baseline.state_dict().items()};del baseline
+    ids=torch.randint(4096,(2,128),device='cuda');targets=torch.randint(4096,(2,128),device='cuda')
+    print('device',torch.cuda.get_device_name(),'torch',torch.__version__,'FP32',flush=True)
+    reference=run(False,state,ids,targets);fused=run(True,state,ids,targets)
+    for a,b in zip(reference,fused):
+        assert abs(a-b)<0.02,(a,b)
+```
+
+Una ejecución compartida dio pérdidas iguales en los tres pasos medidos. El pico asignado fue 50791424 bytes en el brazo denso y 40576512 bytes con los operadores fusionados; las tasas observadas fueron aproximadamente 18422 y 7064 tokens/s. Este kernel educativo ahorró memoria en ese caso y fue más lento; no se generaliza a otras formas. El pico medido incluye las asignaciones vivas del proceso y los pesos ligados, no solo logits.
+
+<Warning>La acumulación FP16 de un producto largo puede perder precisión; usa y verifica el acumulador deseado. Reducir $dW$ con atomics flotantes puede cambiar el orden de suma entre ejecuciones. La selección de configuración debe depender de las formas que afectan a la mejor elección, y una comparación de tiempos sin calentar incluye compilación.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="bytes-logits" question="¿Cuántos bytes ocupa una matriz FP32 de logits para lote 8, longitud 4096 y vocabulario 128256?" answer={16810770432} solution="8 × 4096 × 128256 × 4 = 16810770432 bytes, equivalentes a 15.65625 GiB." />
+
+<NumericExercise id="intensidad" question="Calcula FLOP/byte para una iteración FP16 de una tesela con BLOCK_M = BLOCK_N = 128 y BLOCK_K = 32, contando dos FLOPs por multiplicación-suma y solo las lecturas de A y B." answer={64} solution="El trabajo es 2 × 128 × 128 × 32 y las lecturas suman 2 × (128 × 32 + 32 × 128) bytes: el cociente es 64." />
+
+<ProofExercise id="rms-derivada" statement="El backward de RMSNorm contiene un término directo y otro que acopla toda la fila." setup="Sea r = (media de x² + ε)^(-1/2), y_j = g_j x_j r y u_j = g_j dL/dy_j." steps={[
+  {prompt:"¿Cuál es dr/dx_j?",options:["-r³ x_j / D", "r x_j", "-r² / D"],answer:0,optionNotes:["Deriva la raíz inversa y la media cuadrática.","Faltan signo, potencia y normalización.","Faltan x_j y una potencia de r."]},
+  {prompt:"¿Qué contribución indirecta aparece en dL/dx_j?",options:["-r³ x_j por la suma de u_i x_i, dividida por D", "Solo u_j", "Cero porque r es constante"],answer:0,optionNotes:["Todas las salidas dependen de r.","Es el término directo salvo el factor r.","r depende de toda la fila."]},
+  {prompt:"¿Cómo se obtiene el gradiente de g_j compartido entre filas?",options:["Sumando dy_j x_j r sobre las filas", "Usando solo la primera fila", "Dividiendo por D sin sumar filas"],answer:0,optionNotes:["Cada uso del parámetro contribuye por la regla de la cadena.","Todas las filas usan el mismo parámetro.","El factor 1/D aparece en la derivada de r, no aquí."]}
+]} conclusion="El backward de cada fila necesita una reducción escalar; el gradiente de escala necesita una reducción entre filas." />
+
+<Quiz id="cuando-fusionar" question="¿En qué situación es más probable que evitar logits completos ayude a la capacidad de memoria?" options={["Muchos tokens y vocabulario grande, con el resto del modelo aún cabiendo", "Un token y vocabulario pequeño", "Cuando el mayor consumo son exclusivamente estados del optimizador", "Cuando no se calcula ninguna pérdida"]} answer={0} optionNotes={["La matriz crece como tokens por vocabulario.","La matriz pequeña puede no dominar el pico.","La cabeza no elimina por sí sola los estados del optimizador.","No hay matriz de pérdida que fusionar en ese paso."]} explanation="Compara el pico completo y no solo la fórmula de logits." />
+
+<CodeExercise id="rms-triton" runtime="local" prompt="Implementa los kernels `rmsnorm_fwd` y `rmsnorm_bwd` de una fila contigua. El primero escribe salida y raíz inversa; el segundo escribe dx y una contribución parcial a dg por fila. Los tests suman esas contribuciones en una segunda fase y comparan con autograd para BF16." starter={`import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import triton
+import triton.language as tl
+@triton.jit
+def rmsnorm_fwd(X,G,Y,R,D:tl.constexpr,E:tl.constexpr,B:tl.constexpr):
+    pass
+@triton.jit
+def rmsnorm_bwd(DY,X,G,R,DX,P,D:tl.constexpr,B:tl.constexpr):
+    pass`} tests={`import torch, triton
+def check_rms(rows,d):
+    torch.manual_seed(rows+d)
+    x=torch.randn(rows,d,device='cuda',dtype=torch.bfloat16)
+    g=torch.randn(d,device='cuda',dtype=torch.bfloat16)
+    dy=torch.randn_like(x); y=torch.full_like(x,float('nan'))
+    r=torch.full((rows,),float('nan'),device='cuda')
+    dx=torch.full_like(x,float('nan'));p=torch.full((rows,d),float('nan'),device='cuda')
+    block=triton.next_power_of_2(d)
+    rmsnorm_fwd[(rows,)](x,g,y,r,d,1e-5,block)
+    rmsnorm_bwd[(rows,)](dy,x,g,r,dx,p,d,block)
+    a=x.float().requires_grad_();b=g.float().requires_grad_()
+    ref=a*torch.rsqrt(a.square().mean(-1,keepdim=True)+1e-5)*b
+    (ref*dy.float()).sum().backward()
+    torch.testing.assert_close(y.float(),ref,atol=.03,rtol=.03)
+    torch.testing.assert_close(dx.float(),a.grad,atol=.03,rtol=.03)
+    torch.testing.assert_close(p.sum(0),b.grad,atol=.03,rtol=.03)
+def test_bordes():
+    "Dimensión no potencia de dos y varias filas"
+    check_rms(7,37)
+def test_otra_forma():
+    "Segunda forma y reducción de escala"
+    check_rms(3,64)
+`} solution={`import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import triton
+import triton.language as tl
+@triton.jit
+def rmsnorm_fwd(X,G,Y,R,D:tl.constexpr,E:tl.constexpr,B:tl.constexpr):
+    row=tl.program_id(0);j=tl.arange(0,B);mask=j<D
+    x=tl.load(X+row*D+j,mask,other=0).to(tl.float32)
+    g=tl.load(G+j,mask,other=0).to(tl.float32)
+    r=tl.rsqrt(tl.sum(x*x,0)/D+E)
+    tl.store(R+row,r);tl.store(Y+row*D+j,x*r*g,mask)
+@triton.jit
+def rmsnorm_bwd(DY,X,G,R,DX,P,D:tl.constexpr,B:tl.constexpr):
+    row=tl.program_id(0);j=tl.arange(0,B);mask=j<D
+    x=tl.load(X+row*D+j,mask,other=0).to(tl.float32)
+    g=tl.load(G+j,mask,other=0).to(tl.float32)
+    dy=tl.load(DY+row*D+j,mask,other=0).to(tl.float32)
+    r=tl.load(R+row);u=dy*g
+    dx=r*u-x*r*r*r*tl.sum(u*x,0)/D
+    tl.store(DX+row*D+j,dx,mask);tl.store(P+row*D+j,dy*x*r,mask)`} hints={["La reducción de u*x es escalar por fila; los carriles inválidos deben cargar cero.","El gradiente de la escala compartida suma dy*x*r de todas las filas."]} />
+
+<KeyIdea>La fusión ahorra tráfico o materialización cuando conserva el resultado y las derivadas; cada ventaja depende de formas, acumulación, registro del operador y medición real.</KeyIdea>

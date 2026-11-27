@@ -1,0 +1,306 @@
+---
+lesson: p04-l01
+status: completa
+---
+
+import ScatterGather from '@/widgets/p04/l01/ScatterGather';
+
+## Un mensaje por arista, no una matriz por grafo
+
+Una red de citas puede tener miles de nodos pero solo una pequeña fracción de todas las parejas posibles conectadas. Si la adyacencia densa ocupa $4N^2$ bytes en `float32`, duplicar $N$ cuadruplica la memoria aunque el número de citas por artículo no cambie. En cambio, una lista de aristas necesita espacio proporcional a $E$. La <Ref to="m01.graph-representation">representación</Ref> condiciona tanto la memoria como las operaciones que podemos realizar.
+
+La figura hace visible la operación central. Un mensaje toma el valor del nodo de origen y lo deposita en el destino. Al procesar todas las aristas entrantes, la suma del destino coincide con su agregación de vecinos. Fíjate en que un nodo sin entradas recibe cero, no desaparece del resultado.
+
+<Figure title="Recoger, enviar y sumar" interactive caption="Avanza por las cuatro aristas. Cada mensaje copia el valor de su origen y se suma en su destino; compara las sumas parciales con los índices de cada flecha.">
+  <ScatterGather client:visible />
+</Figure>
+
+## El contrato de datos
+
+Un <Concept id="p04.graph-data-pipeline">pipeline de datos de grafos</Concept> conserva conectividad, características y metadatos con una convención explícita. Aquí `edge_index` tiene forma `(2, E)`, enteros de 64 bits, con origen en la fila 0 y destino en la fila 1. `x` tiene forma `(N, F)`; `edge_attr`, si existe, tiene primera dimensión `E` y está alineado con las columnas de `edge_index`. El orden de las aristas no cambia una suma exacta, pero sí la correspondencia con sus atributos.
+
+La adyacencia para multiplicar por `x` tiene $A_{ij}$ igual al número de aristas de $j$ a $i$. Así $(AX)_i$ suma características de los orígenes que llegan a $i$. Un grafo no dirigido se representa normalmente con ambas direcciones; una única columna solo envía un mensaje en un sentido. Los bucles y aristas duplicadas tienen significado: el siguiente código los cuenta tantas veces como aparecen.
+
+COO almacena los dos índices por arista. CSR agrupa columnas por fila y añade punteros de fila, por lo que favorece operaciones por destino una vez construida y ordenada la estructura. La conversión tiene coste y, para mensajes que dependen de atributos arbitrarios, una multiplicación dispersa genérica puede no expresar la operación deseada. Repasa los <Ref to="m09.sparse-matrix-formats">formatos dispersos</Ref> y la orientación antes de comparar resultados.
+
+Para concretar el coste, con $N$ nodos, $E$ aristas y ancho $F$, `edge_index` usa $16E$ bytes si cada índice es `int64`, y las características `float32` usan $4NF$ bytes. El arreglo explícito de mensajes de esta implementación añade $4EF$ bytes: en un grafo grande puede superar tanto a los índices como a las características. El resultado añade $4NF$ bytes y el backward puede guardar tensores adicionales. Estas cuentas excluyen sobrecarga del asignador, atributos, pesos y buffers temporales. No basta con afirmar que la adyacencia es dispersa para asegurar que todo el entrenamiento cabe en memoria.
+
+En COO no existe una exigencia matemática de ordenar columnas. Si ordenas, aplica la misma permutación a `edge_attr` y a cualquier peso por arista. La coalescencia combina coordenadas repetidas: puede ser válida si la operación suma pesos linealmente, pero no equivale en general a aplicar una función no lineal independiente a dos atributos de arista y sumar después. El contrato debe decir si las repeticiones son datos, errores o multiaristas reales.
+
+Las particiones son parte del contrato: guarda los índices de entrenamiento, validación y prueba, la semilla y la versión del conjunto. En clasificación transductiva una máscara de nodos puede convivir con el grafo completo, pero las etiquetas de validación y prueba no entran en la pérdida de entrenamiento. PyG ofrece `Planetoid(root, name="Cora")`, que descarga datos públicos y proporciona máscaras; la siguiente lección utilizará su protocolo. Nunca generes una partición nueva al evaluar sin identificarla como tal.
+
+## Gather, mensaje y scatter
+
+El <Concept id="p04.scatter-message-passing">message passing con scatter</Concept> aplica una función compartida a cada arista y después reduce por destino. Para una capa general, con arista $j\to i$ y atributo $\vb{e}_{ji}$,
+
+$$
+\vb{m}_{ji}=\phi(\vb{x}_i,\vb{x}_j,\vb{e}_{ji}),\qquad
+\vb{a}_i=\sum_{j\to i}\vb{m}_{ji},\qquad
+\vb{x}'_i=\gamma(\vb{x}_i,\vb{a}_i).
+$$
+
+Esta descomposición es el marco de [Gilmer y colaboradores](https://arxiv.org/abs/1704.01212). `index_select` reúne (`gather`) las filas de origen y destino para cada columna COO; `index_add_` dispersa y suma (`scatter`) las filas de mensajes en el acumulador de destino. Las funciones $\phi$ y $\gamma$ comparten parámetros entre nodos y aristas, no entre posiciones de una lista ordenada. El <Ref to="m25.message-passing-framework">marco general</Ref> admite agregaciones distintas; comenzamos por suma para tener un oráculo denso exacto en aritmética real.
+
+En coma flotante, sumar en distinto orden puede dar pequeñas diferencias. En GPU las operaciones paralelas pueden usar atómicas y el orden puede variar. Para depurar activa `torch.use_deterministic_algorithms(True)` y comprueba el comportamiento de tu versión y dispositivo: puede elegir otra implementación o rechazar una operación sin alternativa determinista. La tolerancia numérica no autoriza diferencias sistemáticas de orientación.
+
+La distinción entre agregación y actualización evita un error de diseño: un nodo aislado produce agregado cero, pero $\gamma(\vb{x}_i,\vb{0})$ puede conservar o transformar su propia característica. Añadir bucles propios es otra forma de incluir esa información, y cambia el grafo efectivo. No hagas ambas cosas por accidente cuando compares dos capas. Tampoco presupongas que una suma y una media sean intercambiables: la suma conserva información de multiplicidad y la media normaliza por grado. En un nodo de grado cero la media necesita una convención; en el ejercicio devuelve cero.
+
+Si las entradas son $N\times F$ y hay $E$ aristas, gather produce $E\times F$ y scatter devuelve $N\times F$. Si $\phi$ cambia el ancho a $D$, el acumulador debe ser $N\times D$, no $N\times F$. Los índices son discretos y no reciben gradiente; las características y parámetros sí. El backward de una suma por destino distribuye a cada mensaje el gradiente de su destino, y el backward de gather vuelve a acumular en sus orígenes. Por eso un test de gradientes detecta errores que una comprobación visual de una única salida podría pasar por alto.
+
+## Laboratorio: núcleo y pruebas
+
+Necesitas Python local con PyTorch y PyTorch Geometric; elige CUDA si está disponible. Las celdas comparten estado y se ejecutan en orden. La clase comprueba formas e índices antes de enviar los tensores al dispositivo; en producción validarías una vez al cargar, no en cada paso del entrenamiento. `index_add_` es diferenciable respecto a los mensajes. La interfaz deja sobrescribir `message` y `update` sin confundir la suma con la transformación aprendida.
+
+```python run runtime=local title="Estructura y propagación"
+from dataclasses import dataclass
+import torch
+from torch import nn
+
+@dataclass
+class Graph:
+    x: torch.Tensor
+    edge_index: torch.Tensor
+    edge_attr: torch.Tensor | None = None
+
+    def validate(self):
+        assert self.x.ndim == 2
+        e = self.edge_index
+        assert e.dtype == torch.long and e.ndim == 2 and e.shape[0] == 2
+        assert e.device == self.x.device
+        assert e.numel() == 0 or (int(e.min()) >= 0 and int(e.max()) < len(self.x))
+        assert self.edge_attr is None or (self.edge_attr.shape[0] == e.shape[1] and self.edge_attr.device == self.x.device)
+        return self
+
+class MessagePassing(nn.Module):
+    def message(self, x_src, x_dst, edge_attr):
+        return x_src
+
+    def update(self, x, aggregate):
+        return aggregate
+
+    def forward(self, graph):
+        x, edges = graph.x, graph.edge_index
+        src, dst = edges[0], edges[1]
+        msg = self.message(x.index_select(0, src), x.index_select(0, dst), graph.edge_attr)
+        out = msg.new_zeros((x.shape[0], msg.shape[1]))
+        out.index_add_(0, dst, msg)
+        return self.update(x, out)
+
+print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())
+```
+
+Una carga pública concreta sirve para comprobar el contrato antes de entrenar. `root` es una caché elegida por ti y PyG descarga los archivos si faltan. Las máscaras incluidas en `split="public"` son la partición pública de Planetoid; no sustituyen otras particiones ni convierten un resultado en inductivo. La [documentación de Planetoid en PyG](https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.datasets.Planetoid.html) identifica estas máscaras y el tamaño del conjunto. `edge_index` sigue la convención origen a destino. Conserva `y` y las máscaras por separado de `Graph`, pues la capa no debe acceder a las etiquetas.
+
+```python run runtime=local title="Cargar Cora y comprobar la partición"
+from pathlib import Path
+from torch_geometric.datasets import Planetoid
+root = Path.home() / '.cache' / 'oryon' / 'datasets' / 'Planetoid'
+cora = Planetoid(str(root), name='Cora', split='public')[0]
+public_graph = Graph(cora.x, cora.edge_index).validate()
+train, valid, test = cora.train_mask, cora.val_mask, cora.test_mask
+assert not (train & valid).any() and not (train & test).any() and not (valid & test).any()
+print('nodos, aristas, características:', cora.num_nodes, cora.num_edges, cora.num_node_features)
+print('máscaras train, validación, prueba:', int(train.sum()), int(valid.sum()), int(test.sum()))
+```
+
+Ahora construimos una referencia densa que **acumula** duplicados. Asignar `A[dst, src] = 1` los perdería y falsearía el test. Comprobamos grafos aleatorios, un grafo vacío y gradientes. El cálculo denso sirve como oráculo pequeño, no como solución escalable.
+
+```python run runtime=local title="Equivalencia y gradientes"
+torch.manual_seed(14)
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+layer = MessagePassing().to(device)
+errors = []
+for n, e in [(5, 0), (17, 75), (64, 300), (128, 500)]:
+    x = torch.randn(n, 7, device=device, requires_grad=True)
+    edges = torch.randint(n, (2, e), device=device)
+    graph = Graph(x, edges).validate()
+    dense = x.new_zeros((n, n))
+    dense.index_put_((edges[1], edges[0]), x.new_ones(e), accumulate=True)
+    sparse_out = layer(graph)
+    dense_out = dense @ x
+    errors.append((sparse_out - dense_out).abs().max().item())
+    gs, = torch.autograd.grad(sparse_out.square().sum(), x, retain_graph=True)
+    gd, = torch.autograd.grad(dense_out.square().sum(), x)
+    assert torch.allclose(gs, gd, atol=1e-5, rtol=1e-5)
+print('error máximo:', max(errors))
+assert max(errors) < 1e-5
+```
+
+La comparación densa prueba un caso concreto de mensaje. La siguiente prueba comprueba otra propiedad del contrato: al permutar las filas de `x`, los extremos deben transformarse con la inversa de la permutación. `perm[new] = old`, de modo que `inverse[old] = new`. Además reordenamos las columnas de aristas, sin alterar su multiplicidad.
+
+```python run runtime=local title="Renumeración de nodos y orden de aristas"
+n, e = 23, 130
+x = torch.randn(n, 5, device=device)
+edges = torch.randint(n, (2, e), device=device)
+perm = torch.randperm(n, device=device)
+inverse = torch.empty_like(perm)
+inverse[perm] = torch.arange(n, device=device)
+edge_order = torch.randperm(e, device=device)
+old = layer(Graph(x, edges))
+new = layer(Graph(x[perm], inverse[edges[:, edge_order]]))
+print('error de equivariancia:', (new - old[perm]).abs().max().item())
+assert torch.allclose(new, old[perm], atol=1e-5, rtol=1e-5)
+```
+
+### Una función de mensaje que usa atributos
+
+El oráculo $AX$ solo comprueba mensajes idénticos a la característica de origen. Para comprobar la interfaz general, considera ahora el mensaje escalar $m_{ji}=e_{ji}(x_j-x_i)$ y la actualización $x'_i=x_i+\sum_jm_{ji}$. En una red aprendida podrías sustituir esa expresión por una MLP compartida; aquí elegimos una función explícita para que el resultado se pueda verificar a mano. Con `x=[2,3,5]`, aristas `0→1`, `2→1`, `1→2` y pesos `1, 2, 0.5`, los mensajes son `-1, 4, -1`, las sumas `0, 3, -1` y la salida `2, 6, 4`.
+
+```python run runtime=local title="Mensajes que dependen de ambos extremos"
+class WeightedDifference(MessagePassing):
+    def message(self, x_src, x_dst, edge_attr):
+        return edge_attr * (x_src - x_dst)
+    def update(self, x, aggregate):
+        return x + aggregate
+
+gx = torch.tensor([[2.], [3.], [5.]], device=device, requires_grad=True)
+ge = torch.tensor([[0, 2, 1], [1, 1, 2]], device=device)
+weights = torch.tensor([[1.], [2.], [0.5]], device=device)
+wg = Graph(gx, ge, weights).validate()
+out = WeightedDifference()(wg)
+assert torch.allclose(out, torch.tensor([[2.], [6.], [4.]], device=device))
+out.sum().backward()
+assert torch.allclose(gx.grad.flatten(), torch.tensor([2., -1.5, 2.5], device=device))
+print('salida:', out.detach().flatten().cpu().tolist())
+print('gradiente:', gx.grad.flatten().cpu().tolist())
+```
+
+El gradiente de la suma de salidas es `[2, -1.5, 2.5]`: derivando las tres salidas, $x'_0=x_0$, $x'_1=x_0-2x_1+2x_2$ y $x'_2=0.5x_1+0.5x_2$. Un error que intercambia origen y destino puede conservar las formas de todos los tensores y pasar desapercibido; este ejemplo dirigido detecta la inversión. El atributo es por arista, no por nodo. Si reordenas `ge`, reordena `weights` con la misma permutación.
+
+## Unión disjunta y lectura por grafo
+
+El <Concept id="p04.graph-minibatching">minibatch de grafos</Concept> concatena las características y desplaza los índices de cada grafo por la suma de sus tamaños anteriores. El vector `batch` asigna cada nodo a su grafo; no crea aristas entre grafos. El resultado es una matriz de adyacencia diagonal por bloques, pero nunca hace falta materializarla. Un `scatter` sobre `batch` obtiene la suma de nodos de cada grafo. Para una media, divide por el número de nodos, con una convención explícita para grafos vacíos.
+
+```python run runtime=local title="Batch como unión disjunta"
+def batch_graphs(graphs):
+    if not graphs:
+        raise ValueError('Se requiere al menos un grafo')
+    for g in graphs:
+        g.validate()
+    attrs = [g.edge_attr is not None for g in graphs]
+    if any(attrs) and not all(attrs):
+        raise ValueError('Todos los grafos deben tener atributos de arista o ninguno')
+    offsets, total = [], 0
+    for g in graphs:
+        offsets.append(total)
+        total += len(g.x)
+    x = torch.cat([g.x for g in graphs])
+    edges = torch.cat([g.edge_index + offset for g, offset in zip(graphs, offsets)], dim=1)
+    batch = torch.cat([torch.full((len(g.x),), i, dtype=torch.long, device=x.device)
+                       for i, g in enumerate(graphs)])
+    ea = torch.cat([g.edge_attr for g in graphs]) if all(attrs) else None
+    return Graph(x, edges, ea).validate(), batch
+
+g1 = Graph(torch.tensor([[2.], [3.]], device=device), torch.tensor([[0], [1]], device=device))
+g2 = Graph(torch.tensor([[5.], [7.], [11.]], device=device), torch.tensor([[1, 2], [0, 1]], device=device))
+bg, membership = batch_graphs([g1, g2])
+joined = layer(bg)
+assert torch.equal(joined, torch.cat([layer(g1), layer(g2)]))
+readout = bg.x.new_zeros((2, 1)).index_add_(0, membership, joined)
+print('aristas desplazadas:', bg.edge_index.cpu().tolist(), 'sumas:', readout.flatten().cpu().tolist())
+```
+
+El segundo grafo empieza en el índice 2. Sin el desplazamiento, su mensaje terminaría en el primer grafo y la comprobación de concatenación fallaría. El vector de pertenencia sirve para leer por grafo, no para determinar qué nodos son vecinos.
+
+Para invertir el batching hacen falta también los tamaños o punteros de cada grafo. Los identificadores de `batch` son posiciones dentro del lote, no identidades globales. Si hay un grafo sin nodos, el vector de pertenencia por sí solo no permite distinguirlo de uno ausente: guarda el número de grafos y una convención para su readout. La función anterior acepta tensores vacíos siempre que sus dimensiones y dispositivos sean compatibles, pero exige al menos un objeto `Graph`.
+
+Con una reducción por suma, la salida por grafo es invariante al orden de sus nodos, mientras que las salidas intermedias por nodo son equivariantes. Invariante significa que el vector final no cambia al renumerar; equivariante significa que las filas de salida se renumeran de la misma forma. Confundir ambos términos lleva a pruebas equivocadas: comparar las filas sin aplicar la permutación correspondiente rechazaría una implementación correcta.
+
+## Comparación con PyG y benchmark
+
+La [interfaz de PyG](https://pytorch-geometric.readthedocs.io/en/latest/generated/torch_geometric.nn.conv.MessagePassing.html) usa el mismo flujo `source_to_target` para COO. Comparamos exactamente la misma operación, sin pesos, autolazos ni normalización adicionales. El benchmark mide solo el forward con datos ya en dispositivo: creación de datos, transferencia y preparación no se cuentan. Incluye calentamiento y sincronización explícita porque CUDA ejecuta de forma asíncrona; consulta la <Ref to="m00.benchmarking-methodology">metodología de benchmark</Ref>. El resultado depende de GPU, versión y carga concurrente, y no garantiza un factor fijo en otras máquinas.
+
+```python run runtime=local title="Misma suma en PyG y medición"
+from torch_geometric.nn import MessagePassing as PyGMessagePassing
+import time
+
+class PyGSum(PyGMessagePassing):
+    def __init__(self):
+        super().__init__(aggr='add')
+    def forward(self, x, edge_index):
+        return self.propagate(edge_index, x=x, size=(len(x), len(x)))
+    def message(self, x_j):
+        return x_j
+
+pyg = PyGSum().to(device)
+n, e, f = 10000, 200000, 32
+torch.manual_seed(14)
+x = torch.randn(n, f, device=device)
+edges = torch.randint(n, (2, e), device=device)
+g = Graph(x, edges).validate()
+with torch.no_grad():
+    a, b = layer(g), pyg(x, edges)
+    delta = (a - b).abs().max().item()
+    assert torch.allclose(a, b, atol=1e-5, rtol=1e-5)
+    def measure(fn, warm=5, repeats=20):
+        for _ in range(warm):
+            fn()
+        if device.type == 'cuda': torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(repeats):
+            fn()
+        if device.type == 'cuda': torch.cuda.synchronize()
+        return (time.perf_counter() - t0) / repeats
+    own = measure(lambda: layer(g))
+    reference = measure(lambda: pyg(x, edges))
+print('dispositivo:', device, 'error PyG:', delta)
+print('aristas/s propias y PyG:', round(e / own), round(e / reference))
+print('cociente tiempos propio/PyG:', round(own / reference, 3))
+```
+
+El siguiente benchmark reduce el tamaño para que la matriz densa quepa cómodamente. Su construcción queda fuera de la medida, igual que la construcción del COO, y se comprueba primero la igualdad de salidas. Es una comparación del kernel de agregación en este tamaño, no de la carga o de una tarea entrenada.
+
+```python run runtime=local title="Producto denso frente a scatter"
+small_n, small_e, small_f = 2048, 30000, 32
+sx = torch.randn(small_n, small_f, device=device)
+se = torch.randint(small_n, (2, small_e), device=device)
+sg = Graph(sx, se).validate()
+adj = sx.new_zeros((small_n, small_n))
+adj.index_put_((se[1], se[0]), sx.new_ones(small_e), accumulate=True)
+with torch.no_grad():
+    assert torch.allclose(layer(sg), adj @ sx, atol=1e-5, rtol=1e-5)
+    sparse_t = measure(lambda: layer(sg))
+    dense_t = measure(lambda: adj @ sx)
+print('bytes adyacencia densa:', adj.numel() * adj.element_size())
+print('bytes índices COO:', se.numel() * se.element_size())
+print('aristas/s scatter y denso:', round(small_e / sparse_t), round(small_e / dense_t))
+```
+
+Una matriz densa puede ser más rápida a tamaño moderado porque usa multiplicación matricial muy optimizada, aunque almacene y multiplique muchos ceros. Sus aristas por segundo son una unidad de comparación para esta entrada, no el número de operaciones ejecutadas por el producto denso. Al cambiar densidad o ancho, cambian la amortización y el punto de cruce. Mide siempre en la configuración de interés y registra también memoria y construcción si forman parte del flujo que quieres optimizar.
+
+Las comparaciones de throughput solo tienen sentido con los mismos $N$, $E$, $F$, tipo y operación. Una versión más lenta puede hacer trabajo adicional, por ejemplo reunir destinos que este mensaje identidad no utiliza. No confundas el tiempo del lanzamiento en CPU con el trabajo de GPU. El experimento registra un cociente, no convierte la meta de estar dentro de un factor dos en una ley universal. Si no se cumple en tu ejecución, investiga con un perfilador y conserva el resultado.
+
+## Ejercicios
+
+<CodeExercise id="scatter-mean" runtime="local" prompt="Implementa scatter_mean(src, index, dim_size) en PyTorch para una matriz flotante de mensajes y un índice long de destino por fila. Devuelve ceros en nodos sin mensajes. No uses bucles Python." starter={`import torch
+def scatter_mean(src, index, dim_size):
+    ...`} tests={`import torch
+def test_repetidos_y_aislado():
+    x = torch.tensor([[2., 4.], [4., 8.], [9., 3.]])
+    y = scatter_mean(x, torch.tensor([1, 1, 2]), 4)
+    assert torch.allclose(y, torch.tensor([[0., 0.], [3., 6.], [9., 3.], [0., 0.]]))
+def test_vacio():
+    assert torch.equal(scatter_mean(torch.empty((0, 2)), torch.tensor([], dtype=torch.long), 2), torch.zeros((2, 2)))
+def test_gradiente():
+    x = torch.tensor([[2.], [4.]], requires_grad=True)
+    scatter_mean(x, torch.tensor([0, 0]), 1).sum().backward()
+    assert torch.allclose(x.grad, torch.tensor([[0.5], [0.5]]))`} solution={`import torch
+def scatter_mean(src, index, dim_size):
+    sums = src.new_zeros((dim_size, src.shape[1])).index_add_(0, index, src)
+    counts = src.new_zeros((dim_size,)).index_add_(0, index, src.new_ones(len(index)))
+    return sums / counts.clamp_min(1)[:, None]`} hints={["Acumula sumas y cuentas por separado."]} />
+
+<NumericExercise id="memoria-densa" question="Para 170000 nodos, ¿cuántos GB decimales ocupa una adyacencia densa float32? Usa 1 GB = 10^9 bytes." answer={115.6} rtol={1e-6} solution="Son 170000² entradas por 4 bytes: 115600000000 bytes, es decir 115.6 GB. COO con 1.2 millones de aristas y dos índices int64 ocupa 19.2 MB, sin atributos ni estructuras adicionales." />
+
+<Quiz id="indexacion" question="¿Qué error rompe la equivariancia al renumerar nodos?" options={["Usar la suma para agregar los mensajes entrantes.", "Añadir al resultado un sesgo que depende del índice numérico original del nodo.", "Aplicar la misma función a todas las aristas."]} answer={1} explanation="El sesgo debe permutarse junto con los datos; si se reconstruye a partir del índice, cambia la función." optionNotes={["La suma no depende del orden de los vecinos.", "Correcto: el identificador de almacenamiento no es una propiedad intrínseca del nodo.", "Compartir la función mantiene la correspondencia bajo permutación."]} />
+
+<ProofExercise id="permutacion" statement="La suma de mensajes es equivariante a una renumeración de nodos." setup="Sea una biyección de nodos y permuta tanto las características como los extremos de cada arista." steps={[
+  {prompt: "¿Qué ocurre con las aristas entrantes a un nodo renumerado?", options: ["Son exactamente las imágenes de las aristas entrantes al nodo original.", "Se convierten en aristas salientes.", "Se eliminan las aristas duplicadas."], answer: 0, optionNotes: ["La biyección conserva cada incidencia y su multiplicidad.", "La orientación se conserva al transformar ambos extremos.", "Una renumeración no elimina columnas COO."]},
+  {prompt: "¿Por qué coincide el agregado?", options: ["Porque la función de mensaje se aplica con los mismos datos y la suma no depende del orden.", "Porque todos los nodos tienen el mismo grado.", "Porque el grafo es necesariamente no dirigido."], answer: 0, optionNotes: ["La suma del multiconjunto transformado es la misma en el nuevo índice.", "Los grados pueden ser diferentes.", "El argumento también vale para grafos dirigidos."]}
+]} conclusion="El resultado se permuta con los nodos. La igualdad matemática puede diferir en los últimos bits por el orden de suma en coma flotante." />
+
+<Warning>
+Desplaza los índices en cada unión disjunta, conserva los atributos alineados al reordenar aristas y representa ambas direcciones si el grafo es no dirigido. En una GPU, investiga la reproducibilidad de la reducción antes de interpretar diferencias pequeñas como errores de modelo.
+</Warning>
+
+<KeyIdea>COO separa la topología de las características: gather lleva los datos a las aristas, una función compartida forma mensajes y scatter los reduce por destino. La unión disjunta conserva ese contrato para un lote de grafos.</KeyIdea>

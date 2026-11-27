@@ -1,0 +1,424 @@
+---
+lesson: m21-l03
+status: completa
+---
+
+import FP8Grid from '@/widgets/m21/l03/FP8Grid';
+import DelayedScaling from '@/widgets/m21/l03/DelayedScaling';
+import BlockScaling from '@/widgets/m21/l03/BlockScaling';
+
+## Ocho bits no son una receta completa
+
+El <Ref to="m21.mixed-precision-training">entrenamiento de precisión mixta</Ref> separa el formato de almacenamiento del cálculo y de la acumulación. Con ocho bits también hay que elegir la escala: un valor atípico puede determinarla para todo un tensor y hacer que valores pequeños se representen con poca resolución. Un producto de dos matrices cuantizadas necesita además saber cómo deshacer las escalas. El error de una conversión aislada y el efecto acumulado en el entrenamiento son preguntas diferentes.
+
+La figura toma 4096 valores de la salida de la primera capa del MLP de un GPT pequeño inicializado, calculados con PyTorch y la clase de m18-l12. No es un tensor de un modelo entrenado. Cambiar la escala desplaza la rejilla de valores representables respecto a esa muestra fija. Los valores fuera del intervalo finito se saturan y los próximos a cero pueden redondearse a cero. El código de captura está en el laboratorio local más abajo.
+
+<Figure title="La rejilla de FP8" interactive caption="Elige E4M3 o E5M2 y mueve la escala de desescalado. La búsqueda prueba una rejilla finita de escalas y muestra cuál minimiza el error cuadrático en esta muestra, no en cualquier tensor.">
+  <FP8Grid client:visible />
+</Figure>
+
+<Definition title="Dos formatos de ocho bits">
+
+Los <Concept id="m21.fp8-formats-training">formatos FP8 de entrenamiento</Concept> E4M3 y E5M2 reparten sus ocho bits entre signo, exponente y fracción. E4M3 usa cuatro bits de exponente y tres de fracción, sesgo 7 y máximo finito 448; no tiene infinitos y reserva el patrón de fracción 111 del exponente máximo para NaN. E5M2 usa cinco y dos, sesgo 15 y máximo 57344; sí representa infinitos. Sus mínimos normales positivos son respectivamente $2^{-6}$ y $2^{-14}$. Ambos tienen subnormales y ceros con signo. La [tabla 1 de Micikevicius et al.](https://arxiv.org/html/2209.05433) precisa los patrones.
+
+</Definition>
+
+E4M3 da más resolución dentro de un intervalo de exponente; E5M2 da más rango. Una receta habitual emplea E4M3 para activaciones y pesos del forward y E5M2 para gradientes. No es una ley: [DeepSeek-V3](https://arxiv.org/html/2412.19437) utiliza E4M3 en todos los operandos de sus productos de baja precisión con escalado fino. El <Ref to="m21.loss-scaling">escalado de la pérdida</Ref> de la lección anterior y el escalado de cuantización de esta lección resuelven problemas relacionados pero son factores distintos.
+
+## La escala es parte de la representación
+
+El <Concept id="m21.per-tensor-scaling">escalado por tensor</Concept> elige, para un máximo absoluto $a$ no nulo y máximo finito $F$, el factor de desescalado $s=a/F$. Se calcula $q=Q(x/s)$ y se reconstruye $\hat{x}=s q$. Alternativamente se llama escala al recíproco $F/a$: siempre comprueba la convención. Una escala con margen mayor reduce saturaciones futuras a costa de resolución. Si $a=0$, se puede tomar $s=1$ y conservar los ceros.
+
+El escalado actual calcula el máximo del tensor que va a cuantizar. El diferido reutiliza estadísticas anteriores para evitar que la reducción actual quede en el camino crítico. Si aparece un pico nuevo, su magnitud puede superar $sF$ y saturar sin producir NaN. Un historial máximo más largo protege de un pico pasado, pero puede dejar una escala excesiva después; ninguno predice el futuro. Cuenta saturaciones y error, no solo valores finitos.
+
+En la receta documentada de [Transformer Engine](https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/fp8_delayed_scaling/fp8_delayed_scaling.html), el escalado actual lee el tensor para obtener el máximo y vuelve a leerlo para convertir; el diferido obtiene la escala del historial y registra el máximo para un paso posterior. La reducción puede implementarse de otras formas: no extrapoles ese conteo a cualquier kernel.
+
+<Figure title="Cuando la escala llega tarde" interactive caption="Un modelo explícito multiplica la misma muestra de activación en el paso 8. Compara el máximo observado con el umbral obtenido del historial y las relaciones señal-ruido de ambas estrategias.">
+  <DelayedScaling client:visible />
+</Figure>
+
+La receta de una <Concept id="m21.fp8-gemm-recipe">GEMM FP8</Concept> convierte ambos operandos, calcula el producto con la acumulación que garantice el kernel y desescala. Si ambas escalas son escalares, $\hat{Y}=s_A s_B(Q(A/s_A)Q(B/s_B))$. Con escalas distintas a lo largo de la dimensión de reducción, cada producto parcial necesita su propia pareja de factores antes de sumarse. La precisión de acumulación y el tipo de salida no se infieren del nombre FP8. El informe de DeepSeek describe promoción de sumas parciales a FP32 cada 128 productos en su implementación H800; no es una propiedad de todas las GEMM.
+
+Una política concreta ayuda a distinguir mecanismo y elección. DeepSeek-V3 conserva en precisión superior embeddings, cabeza de salida, compuertas del MoE, normalizaciones y operadores de atención; también mantiene pesos maestros, gradientes de pesos y estados del optimizador en mayor precisión. Es una receta publicada para ese entrenamiento, no una demostración de que todas esas operaciones deban permanecer en BF16 para cualquier arquitectura. Para otra red, prueba cada exclusión con la misma semilla, datos y presupuesto, y observa pérdida, gradientes y saturación.
+
+La velocidad depende de la forma y del coste de convertir. En el [benchmark de NVIDIA para un modelo de 5B en H200](https://docs.nvidia.com/deeplearning/transformer-engine/features/low_precision_training/speedups.html), la receta de escalado diferido alcanza aproximadamente 1.69 veces la velocidad BF16 de sus GEMM, mientras la comparación de datos ya cuantizados alcanza 1.92. Son resultados publicados para esa configuración, no mediciones de la RTX 3060 ni garantía para matrices pequeñas.
+
+## Grupos pequeños, metadatos y atípicos
+
+El <Concept id="m21.fine-grained-block-scaling">escalado fino por bloques</Concept> asigna una escala a cada grupo. DeepSeek-V3 describe activaciones en teselas de $1\times128$ y pesos en bloques de $128\times128$. En [MX](https://arxiv.org/html/2310.10537), MXFP8 agrupa 32 elementos FP8 con una escala E8M0, potencia de dos, de 8 bits. Una escala por grupo cuesta memoria y trabajo, pero deja que un grupo de valores pequeños no comparta escala con un atípico de otro grupo. Si ambos coinciden en el mismo grupo, el problema persiste.
+
+Un grupo MXFP8 completo ocupa 32 bytes de elementos más uno de escala: sobrecarga del 3.125 % respecto a los datos, sin contar alineación. Una escala FP32 por 128 elementos FP8 añade 4 bytes a 128, también 3.125 %. Estos números son de almacenamiento y no incluyen temporales, empaquetado ni acceso a memoria.
+
+<Figure title="Un atípico arruina el bloque" interactive caption="La matriz usa 2048 valores de la activación capturada y multiplica una columna por el control. Compara escala global, por fila, teselas de 128 y bloques de 32 con escala potencia de dos; el mapa agrupa cuatro columnas por píxel.">
+  <BlockScaling client:visible />
+</Figure>
+
+## Laboratorio: representar y reconstruir
+
+Este simulador enumera magnitudes finitas por su patrón de bits y redondea al vecino más próximo, resolviendo empates hacia el patrón par. Saturamos al máximo finito antes de convertir; no simulamos propagación de NaN ni infinito. `scale` es el factor de desescalado. Los valores cuantizados se almacenan en NumPy de mayor precisión para poder estudiar el error: el programa no empaqueta bits ni ejecuta operaciones FP8 nativas.
+
+```python run title="Rejillas y redondeo FP8"
+import numpy as np
+
+def grid(fmt):
+    if fmt == 'e4m3':
+        mb,bias,last = 3,7,126
+    elif fmt == 'e5m2':
+        mb,bias,last = 2,15,123
+    else:
+        raise ValueError('formato desconocido')
+    values = []
+    for bits in range(last+1):
+        exponent,mantissa = divmod(bits,1 << mb)
+        v = ((mantissa/(1 << mb))*2.**(1-bias) if exponent == 0 else
+             (1+mantissa/(1 << mb))*2.**(exponent-bias))
+        values.append(v)
+    return np.asarray(values)
+
+def quantize(x,fmt='e4m3'):
+    vals = grid(fmt)
+    x = np.asarray(x,dtype=np.float64)
+    if not np.all(np.isfinite(x)):
+        raise ValueError('solo entradas finitas')
+    mag = np.abs(x)
+    hi = np.minimum(np.searchsorted(vals,mag,side='left'),len(vals)-1)
+    lo = np.maximum(hi-1,0)
+    dl,dh = mag-vals[lo],vals[hi]-mag
+    idx = np.where((dh < dl) | ((dh == dl) & (hi%2 == 0)),hi,lo)
+    return np.copysign(vals[idx],x)
+
+print('máximos:',grid('e4m3')[-1],grid('e5m2')[-1])
+print('empates E4M3:',quantize([1.0625,1.1875]))
+assert grid('e4m3')[-1] == 448 and grid('e5m2')[-1] == 57344
+assert np.array_equal(quantize([1.0625,1.1875]),[1.,1.25])
+```
+
+El siguiente convertidor agrupa valores consecutivos y usa una escala por grupo. Para el caso MX elige la menor potencia de dos que evita saturar el máximo, dentro de exponentes E8M0 de -127 a 127; esta es una receta explícita de conversión y no la única permitida por la especificación. Para teselas $1\times128$ agrupa cada fila de 128; una matriz con otra anchura necesita respetar sus fronteras. Los bloques $128\times128$ de pesos exigen agrupar por ambas dimensiones, no aplanar arbitrariamente. En el ejemplo de abajo comparamos global y grupos planos de 32 para matrices concretas.
+
+```python run title="Escalas por tensor y por bloque"
+def scaled(x,fmt='e4m3',block=None,power2=False):
+    x = np.asarray(x,dtype=np.float64)
+    flat = x.ravel()
+    block = len(flat) if block is None else block
+    out = np.empty_like(flat); scales = []
+    maximum = grid(fmt)[-1]
+    for start in range(0,len(flat),block):
+        part = flat[start:start+block]
+        amax = np.max(np.abs(part),initial=0)
+        scale = amax/maximum if amax else 1.
+        if power2:
+            scale = 2.**np.clip(np.ceil(np.log2(scale)),-127,127)
+        scales.append(scale)
+        out[start:start+block] = quantize(part/scale,fmt)
+    return out.reshape(x.shape),np.asarray(scales)
+
+def dequant(q,scales,block=None):
+    q = np.asarray(q); flat = q.ravel()
+    block = len(flat) if block is None else block
+    out = np.empty_like(flat)
+    for i,start in enumerate(range(0,len(flat),block)):
+        out[start:start+block] = flat[start:start+block]*scales[i]
+    return out.reshape(q.shape)
+
+def qdq(x,fmt='e4m3',block=None,power2=False):
+    q,s = scaled(x,fmt,block,power2)
+    return dequant(q,s,block)
+
+def bf16(x):
+    x = np.asarray(x,dtype=np.float32)
+    bits = x.view(np.uint32)
+    rounded = bits+np.uint32(0x7fff)+((bits >> 16)&1)
+    return (rounded & np.uint32(0xffff0000)).view(np.float32)
+
+rng = np.random.default_rng(21)
+a = rng.standard_normal((64,128)).astype(np.float32)
+w = rng.standard_normal((128,64)).astype(np.float32)
+a[:,3] *= 30
+ref = a @ w
+for name,aa,ww in [('BF16',bf16(a),bf16(w)),('FP8 global',qdq(a),qdq(w)),
+                   ('FP8 bloque 32',qdq(a,block=32,power2=True),qdq(w,block=32,power2=True))]:
+    print(name,'error relativo Frobenius:',np.linalg.norm(aa@ww-ref)/np.linalg.norm(ref))
+```
+
+Con esa semilla, el error observado es aproximadamente 0.00247 para operandos BF16, 0.03532 para escala global FP8 y 0.03872 para grupos planos de 32. El bloque no gana en esta muestra: depende de dónde caen los atípicos, de la disposición y de las escalas potencia de dos. No hay que elegir un resultado para que la granularidad parezca siempre mejor. Todos estos productos se acumulan con NumPy, no con un Tensor Core FP8.
+
+Ahora cuantiza la activación por teselas $1\times128$ y el peso por bloques $128\times128$. La operación trata correctamente los bordes incompletos. Desescala cada bloque antes de multiplicar para estudiar el error de cuantización; un kernel eficiente integraría el tratamiento de escalas con el producto parcial y su acumulación.
+
+```python run title="Teselas de activación y bloques de peso"
+def tiled_qdq(matrix,rows,cols):
+    matrix = np.asarray(matrix)
+    result = np.empty_like(matrix,dtype=float)
+    for i in range(0,matrix.shape[0],rows):
+        for j in range(0,matrix.shape[1],cols):
+            sl = (slice(i,i+rows),slice(j,j+cols))
+            result[sl] = qdq(matrix[sl])
+    return result
+
+at = tiled_qdq(a,1,128)
+wt = tiled_qdq(w,128,128)
+print('error relativo teselas:',np.linalg.norm(at@wt-ref)/np.linalg.norm(ref))
+assert at.shape == a.shape and wt.shape == w.shape
+```
+
+El escalado diferido usa solo los máximos previos. En este ejemplo un pico de amplitud 10 en el paso 8 rebasa el umbral calculado antes de verlo. Una vez que entra en el historial, la escala se mantiene grande durante varios pasos y reduce resolución para los valores pequeños. La siguiente celda muestra cuándo hay saturación; la figura calcula además el error y la relación señal-ruido de la muestra capturada.
+
+```python run title="Una escala que se retrasa"
+amax = [1.]*8+[10.]+[1.]*6
+history = 4
+for i,current in enumerate(amax):
+    previous = max(amax[max(0,i-history):i],default=1.)
+    print(i,'amax actual:',current,'umbral diferido:',previous,'satura:',current>previous)
+```
+
+## Un MLP con FP8 simulado
+
+Esta regresión pequeña aplica la cuantización y reconstrucción de operandos en las multiplicaciones de forward y backward, con E5M2 para el gradiente propagado y E4M3 para otros operandos. Las derivadas son manuales: los pesos siguen en precisión alta y se actualizan allí. La evaluación usa los mismos datos de entrenamiento; es una comprobación numérica corta, no una prueba de generalización ni de estabilidad prolongada.
+
+```python run title="Entrenamiento simulado y referencia"
+rng = np.random.default_rng(7)
+x = rng.standard_normal((64,16))
+target = np.maximum(x @ rng.standard_normal((16,8)),0) @ rng.standard_normal((8,4))/4
+initial = (rng.standard_normal((16,32))/4,rng.standard_normal((32,4))/np.sqrt(32))
+for mode in ('float64','fp8_simulado'):
+    w1,w2 = (v.copy() for v in initial)
+    losses = []
+    def mm(a,b,fmt='e4m3'):
+        return a@b if mode == 'float64' else qdq(a,fmt)@qdq(b,'e4m3')
+    for step in range(200):
+        z = mm(x,w1); h = np.maximum(z,0); y = mm(h,w2)
+        dy = 2*(y-target)/target.size
+        dw2 = mm(h.T,dy); dh = mm(dy,w2.T,'e5m2')
+        dw1 = mm(x.T,dh*(z>0))
+        w1 -= .03*dw1; w2 -= .03*dw2
+        if step in (0,49,99,199): losses.append(float(np.mean((y-target)**2)))
+    print(mode,'pérdidas pasos 0, 49, 99 y 199:',np.round(losses,6))
+```
+
+## Por qué una prueba corta no demuestra estabilidad
+
+Las <Concept id="m21.low-precision-instabilities">inestabilidades de baja precisión</Concept> pueden aparecer tras una campaña prolongada. [Fishman et al.](https://arxiv.org/abs/2409.12517) estudian la amplificación de atípicos asociada a <Ref to="m18.gated-ffn">SwiGLU</Ref> y proponen Smooth-SwiGLU. En su estudio también cuantizan los dos momentos de Adam; esto no implica que cualquier implementación de Adam en FP8 sea estable. Compara pérdidas y normas, saturaciones por tensor, gradientes y muestras de validación durante todo el entrenamiento. Una curva corta solo verifica ese caso.
+
+Smooth-SwiGLU introduce un factor por canal antes de la cuantización y lo compensa en la proyección siguiente. Sin cuantización, multiplicar y deshacer esa escala deja la función compuesta igual; con cuantización cambia la posición de los valores respecto a la rejilla. El artículo comunica que una configuración FP8 estándar divergió después de 200 mil millones de tokens, mientras su variante llegó a converger en el experimento indicado. La duración, arquitectura y hardware son parte de esa evidencia: no se ha repetido aquí.
+
+[Kumar et al.](https://arxiv.org/abs/2411.04330) ajustan leyes empíricas que relacionan precisión, tamaño, datos y pérdida, interpretando parte de la degradación como reducción del número efectivo de parámetros. Su ajuste no convierte una reducción de bits en una pérdida universal fija, y sus condiciones de entrenamiento e inferencia deben mantenerse explícitas.
+
+Para ver qué significa perder rango útil, imagina que un pico multiplica el máximo por 32 y que la escala sigue ese máximo. El umbral absoluto por debajo del cual un valor redondea a cero también se multiplica por 32, cinco potencias de dos. No significa que todos los valores normales hayan perdido cinco bits de significando: la coma flotante conserva resolución relativa por binada mientras no caiga en subnormales ni sature. La pérdida de calidad del modelo depende de qué valores sufren ese cambio y de cómo se propaga, no solo de contar bits.
+
+La <Concept id="m21.fp4-training">frontera del entrenamiento FP4</Concept> exige todavía más cuidado. [NVIDIA](https://arxiv.org/html/2509.25149) estudia NVFP4 con escalado en dos niveles, transformadas de Hadamard aleatorias, escalado bidimensional y redondeo estocástico de gradientes. La transformación ortogonal distribuye magnitudes antes de cuantizar, pero no elimina por sí sola el error. [Quartet](https://arxiv.org/abs/2505.14669) estudia otra receta y kernels en Blackwell. No confundas estas operaciones con cuantización posterior al entrenamiento para inferencia.
+
+Si $H$ es ortogonal, $(\mat{A}H)(H\T\mat{B})=\mat{A}\mat{B}$ en aritmética exacta. La rotación aleatoria aplicada a ambos operandos puede repartir un atípico entre varias coordenadas antes de cuantizar, pero se paga su cálculo y la cuantización posterior sigue introduciendo error. El estudio NVFP4 usa transformaciones en entradas del gradiente de pesos bajo su receta, escalas locales y una escala global, y redondeo estocástico para reducir sesgo; no significa que todos los componentes del entrenamiento sean FP4.
+
+<Warning>La máquina de este laboratorio es una RTX 3060 de capacidad 8.6. PyTorch 2.11 puede convertir tensores a float8, pero su `torch._scaled_mm` requiere capacidad 8.9 o 9.0 en CUDA. Una conversión seguida de una matmul en BF16 o FP32 es una simulación y no mide Tensor Cores FP8 nativos. La comparación nativa requiere un dispositivo compatible y sigue pendiente de verificación en él.</Warning>
+
+## Laboratorio local: conversión, matmul y autograd
+
+Guarda la celda «GPT PyTorch y cargadores» de m18-l12 como `gpt_pytorch.py`. Esta captura reproduce los valores de las figuras: el GPT se inicializa desde la semilla, no carga un checkpoint entrenado. Se usa CPU para la captura; el archivo JSON es opcional para que puedas inspeccionarlo. Las cifras del histograma proceden de esta ejecución concreta y pueden variar con la versión de PyTorch.
+
+```python run runtime=local title="Capturar una activación del GPT"
+import os, json, torch
+from pathlib import Path
+scope = {}
+exec(compile(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'),
+             'gpt_pytorch.py','exec'),scope)
+torch.manual_seed(21); torch.set_num_threads(1)
+net = scope['TorchGPT'](vocab=128,context=128,width=128,layers=2,heads=4,dropout=0).eval()
+captured = []
+handle = net.blocks[0].mlp.fc.register_forward_hook(lambda module,args,output: captured.append(output.detach()))
+ids = torch.randint(128,(1,128))
+with torch.no_grad(): net(ids)
+handle.remove()
+values = captured[0].reshape(-1)[:4096].tolist()
+Path('activacion-fp8.json').write_text(json.dumps(values),encoding='utf-8')
+print('forma:',tuple(captured[0].shape),'muestras:',len(values),'máximo absoluto:',max(map(abs,values)))
+```
+
+El siguiente código comprueba conversión frente a una rejilla NumPy independiente, mide error de una matmul emulada y BF16 frente a FP32 y prueba el operador privado `torch._scaled_mm`. Si este falla en una GPU anterior a 8.9, informa de la limitación y usa una matmul FP32 para la emulación del entrenamiento. En hardware compatible debe ejecutar el operador nativo, y un error allí se propaga en lugar de ocultarse. La API privada, restricciones de alineación y soporte pueden cambiar con PyTorch: revisa la versión. En un sistema compatible, el bucle compara BF16 con FP8 **incluyendo** cálculo de escala y conversión. Se cronometra con eventos CUDA tras calentamiento; no compares una cifra aislada bajo carga compartida como si fuera una propiedad del hardware.
+
+La capa `FP8Linear` guarda entrada y pesos, y en backward emplea E5M2 para el gradiente de salida. El ejemplo usa matrices de dimensiones múltiplos de 16, GELU y los mismos pesos iniciales para una MLP de dos matrices, con SGD y diez pasos. Pesos y actualizaciones siguen en FP32. Esa receta didáctica no reproduce toda la política de un GPT ni garantiza convergencia a gran escala.
+
+```python run runtime=local title="FP8 nativo si existe, emulación si no"
+import numpy as np, torch
+from torch.nn import functional as F
+assert torch.cuda.is_available()
+torch.manual_seed(21)
+device = 'cuda'
+capability = torch.cuda.get_device_capability()
+print('GPU:',torch.cuda.get_device_name(),'capacidad:',capability,'PyTorch:',torch.__version__)
+
+def fp8_grid(fmt):
+    mb,bias,last = (3,7,126) if fmt == 'e4m3' else (2,15,123)
+    out = []
+    for bits in range(last+1):
+        e,m = divmod(bits,1 << mb)
+        out.append((m/(1 << mb))*2.**(1-bias) if e == 0 else (1+m/(1 << mb))*2.**(e-bias))
+    return np.asarray(out)
+
+def np_quant(x,fmt):
+    vals=fp8_grid(fmt); mag=np.abs(x)
+    hi=np.minimum(np.searchsorted(vals,mag),len(vals)-1); lo=np.maximum(hi-1,0)
+    dl,dh=mag-vals[lo],vals[hi]-mag
+    idx=np.where((dh<dl)|((dh==dl)&(hi%2==0)),hi,lo)
+    return np.copysign(vals[idx],x)
+
+# La búsqueda que alimenta el botón de la figura usa la muestra capturada antes.
+sample=np.asarray(values,dtype=np.float64)
+for fmt in ('e4m3','e5m2'):
+    scores=[]
+    for i in range(161):
+        log_scale=-5+i*.025; scale=10.**log_scale
+        scores.append((float(np.mean((scale*np_quant(sample/scale,fmt)-sample)**2)),log_scale))
+    error,log_scale=min(scores)
+    print('mejor escala de la rejilla',fmt,'log10:',round(log_scale,3),'MSE:',error)
+
+def prepare(x,fmt):
+    dtype,maximum = ((torch.float8_e4m3fn,448.) if fmt == 'e4m3' else (torch.float8_e5m2,57344.))
+    scale = x.detach().float().abs().amax().clamp_min(torch.finfo(torch.float32).tiny)/maximum
+    return (x.float()/scale).clamp(-maximum,maximum).to(dtype),scale
+
+def native_mm(a,b,afmt='e4m3',bfmt='e4m3'):
+    qa,sa=prepare(a,afmt); qb,sb=prepare(b,bfmt)
+    qa=qa.contiguous(); qb=qb.T.contiguous().T
+    return torch._scaled_mm(qa,qb,scale_a=sa,scale_b=sb,out_dtype=torch.bfloat16)
+
+def emulated_mm(a,b,afmt='e4m3',bfmt='e4m3'):
+    qa,sa=prepare(a,afmt); qb,sb=prepare(b,bfmt)
+    return ((qa.float()@qb.float())*(sa*sb)).bfloat16()
+
+a=torch.randn(256,256,device=device); b=torch.randn(256,256,device=device)
+for fmt,dtype,maximum in [('e4m3',torch.float8_e4m3fn,448.),('e5m2',torch.float8_e5m2,57344.)]:
+    raw=torch.linspace(-maximum,maximum,100000,device=device,dtype=torch.float32)
+    gpu=raw.to(dtype).float().cpu().numpy(); cpu=np_quant(raw.cpu().numpy(),fmt)
+    error=float(np.max(np.abs(cpu-gpu)))
+    print(fmt,'error máximo de conversión:',error)
+    assert error == 0
+torch.backends.cuda.matmul.allow_tf32=False
+reference=a@b; emulated=emulated_mm(a,b)
+bf=(a.bfloat16()@b.bfloat16()).float()
+def rel(v): return float(torch.linalg.vector_norm(v.float()-reference)/torch.linalg.vector_norm(reference))
+print('error relativo BF16:',rel(bf),'FP8 emulado:',rel(emulated))
+try:
+    probe=native_mm(a,b)
+except RuntimeError as exc:
+    print('scaled_mm nativa no disponible:',str(exc).splitlines()[0])
+    if capability >= (8,9): raise
+    mm=emulated_mm; label='FP8 emulado con matmul FP32'
+else:
+    print('error relativo FP8 nativo:',rel(probe))
+    mm=native_mm; label='FP8 nativo'
+
+class FP8Linear(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,x,w):
+        ctx.save_for_backward(x,w)
+        return mm(x,w)
+    @staticmethod
+    def backward(ctx,dy):
+        x,w=ctx.saved_tensors
+        dx=mm(dy,w.T,'e5m2','e4m3').to(x.dtype)
+        dw=mm(x.T,dy,'e4m3','e5m2').to(w.dtype)
+        return dx,dw
+
+def bench(fn):
+    for _ in range(3): fn()
+    start=torch.cuda.Event(enable_timing=True); end=torch.cuda.Event(enable_timing=True)
+    start.record()
+    for _ in range(10): fn()
+    end.record(); end.synchronize()
+    return start.elapsed_time(end)/10
+
+for n in (256,512,1024):
+    x=torch.randn(n,n,device=device); w=torch.randn(n,n,device=device)
+    x16=x.bfloat16(); w16=w.bfloat16()
+    t16=bench(lambda:x16@w16)
+    print('n:',n,'BF16 TFLOP/s:',2*n**3/(t16*1e9))
+    if mm is native_mm:
+        t8=bench(lambda:native_mm(x,w))
+        print('FP8 nativo con conversión TFLOP/s:',2*n**3/(t8*1e9))
+
+x=torch.randn(128,256,device=device,dtype=torch.bfloat16)
+target=torch.randn(128,256,device=device)
+initial=(torch.randn(256,1024,device=device)*.02,torch.randn(1024,256,device=device)*.02)
+for mode in ('BF16',label):
+    w1,w2=[torch.nn.Parameter(v.clone()) for v in initial]
+    opt=torch.optim.SGD([w1,w2],lr=.02); losses=[]
+    for step in range(10):
+        opt.zero_grad(set_to_none=True)
+        h=FP8Linear.apply(x,w1) if mode == label else x@w1.bfloat16()
+        h=F.gelu(h)
+        y=FP8Linear.apply(h,w2) if mode == label else h@w2.bfloat16()
+        loss=(y.float()-target).square().mean(); loss.backward(); opt.step()
+        assert torch.isfinite(loss) and all(torch.isfinite(w.grad).all() for w in (w1,w2))
+        losses.append(float(loss.detach()))
+    print(mode,'pérdidas inicial y final:',losses[0],losses[-1])
+```
+
+En RTX 3060 y PyTorch 2.11.0+cu128, ambos formatos coincidieron con la rejilla NumPy en 100000 valores y `_scaled_mm` informó que el dispositivo no está soportado. En una ejecución del control de matmul, el error relativo Frobenius fue aproximadamente 0.00288 para BF16 y 0.03720 para la emulación FP8, con TF32 desactivado. El entrenamiento emulado y BF16 terminaron diez pasos con pérdidas próximas, pero esto no prueba la rama nativa ni el comportamiento de una campaña larga. La rama nativa y sus tiempos deben ejecutarse y verificarse en hardware compatible.
+
+## Ejercicios
+
+<NumericExercise id="escala-e4m3" question="Con amax 0.02, ¿por qué factor multiplicas los valores para llevar el máximo a 448?" answer={22400} solution="Con la convención de multiplicador de cuantización, 448 / 0.02 = 22400. El factor de desescalado es su recíproco." />
+
+<NumericExercise id="escala-e5m2" question="Con amax 0.02, ¿por qué factor multiplicas los valores para llevar el máximo a 57344?" answer={2867200} solution="57344 / 0.02 = 2867200." />
+
+<NumericExercise id="coste-escalas" question="¿Qué porcentaje de bytes extra añade una escala E8M0 por 32 valores FP8?" answer={3.125} solution="Un byte extra por 32 bytes de datos equivale a 100 / 32 = 3.125 %." />
+
+<Quiz id="pico" question="Un pico de activación aparece por primera vez con escalado diferido. ¿Qué puede ocurrir?" options={["Saturación silenciosa antes de actualizar la escala", "El historial conoce el pico antes de observarlo", "Todo valor se convierte necesariamente en NaN"]} answer={0} optionNotes={["El máximo pasado no acota el valor nuevo.", "El historial solo contiene observaciones anteriores.", "La saturación puede producir un valor finito máximo."]} explanation="Inspecciona saturaciones además de finitud y loss." />
+
+<NumericExercise id="coste-tesela" question="Una escala FP32 por cada tesela de 128 elementos FP8, ¿qué porcentaje añade a los bytes de datos, sin alineación?" answer={3.125} solution="La escala añade 4 bytes a los 128 bytes de elementos: 100 × 4 / 128 = 3.125 %." />
+
+<ProofExercise id="potencias-dos" statement="Multiplicar un valor binario normal por una potencia de dos es exacto si el resultado permanece normal y finito; el error relativo de redondeo E4M3 en rango normal es como máximo 1/16." setup="E4M3 tiene tres bits de fracción, por lo que hay cuatro bits de significando contando el bit inicial implícito. Supón redondeo al vecino más cercano y ausencia de saturación." steps={[
+  {prompt:"¿Qué cambia al multiplicar por 2 elevado a un entero?",options:["El exponente; los bits del significando no cambian", "El número de bits de fracción", "El signo de cualquier valor"],answer:0,optionNotes:["Mientras el resultado sea normal y finito, solo se desplaza el exponente.","El formato conserva su precisión.","La potencia de dos es positiva."]},
+  {prompt:"¿Cuál es el espaciado en una binada de exponente e?",options:["2 elevado a e-3", "2 elevado a e+3", "Uno para todas las magnitudes"],answer:0,optionNotes:["Hay ocho intervalos entre 2 elevado a e y 2 elevado a e+1.","Ese valor crece en la dirección equivocada.","El espaciado cambia con el exponente."]},
+  {prompt:"¿Qué cota ajustada tiene el error absoluto de redondeo?",options:["La mitad del espaciado", "Es exactamente un espaciado completo", "Es cero para cualquier entrada"],answer:0,optionNotes:["Se elige el vecino más próximo.","El vecino más próximo está como máximo a medio espaciado.","Los valores no representables sí se redondean."]},
+  {prompt:"¿Qué ocurre al dividir por una magnitud al menos 2 elevado a e?",options:["El error relativo es como máximo 2 elevado a -4", "El error relativo es como máximo 1", "El error relativo es siempre cero"],answer:0,optionNotes:["La mitad de 2 elevado a e-3 dividida por 2 elevado a e es 2 elevado a -4.","La cota pedida es más precisa.","El redondeo puede desplazar el valor."]}
+]} conclusion="El cambio de exponente es exacto bajo las hipótesis indicadas y el error relativo de cuantización es a lo sumo 1/16 en el rango normal sin saturación. En subnormales o desbordamiento la misma cota relativa no está garantizada." />
+
+<Quiz id="receta-bf16" question="En una receta FP8 conservadora, ¿qué operaciones conviene evaluar primero como candidatas a mantenerse en BF16 o mayor precisión?" options={["Embeddings, cabeza de salida, normalizaciones, salida de atención y cálculos sensibles del router", "Todas las matmuls por definición deben ser FP8", "Los acumuladores deben ser siempre FP8", "El optimizador puede descartarse sin medir estabilidad"]} answer={0} optionNotes={["Son puntos sensibles que se suelen mantener con mayor precisión en recetas concretas; la decisión final requiere ablaciones.","El nombre de la receta no obliga a cuantizar cada operación.","Acumular en mayor precisión suele ser esencial para controlar error.","Los momentos y las actualizaciones importan para la trayectoria del entrenamiento."]} explanation="Una receta de precisión es una política por operación y tensor, no un interruptor global." />
+
+<CodeExercise id="quantize-mx" prompt="Implementa `quantize_mx(x, block=32, fmt='e4m3')` para un vector finito. Devuelve `(q, scales)`, donde q contiene magnitudes con signo representables en el formato y cada escala positiva es una potencia de dos de exponente entre -127 y 127. Por bloque usa la menor potencia de dos que evita saturación si existe, redondeo al vecino más próximo con empate par y saturación finita si no basta el máximo E8M0. Un bloque todo cero usa escala 1." starter={`import numpy as np
+def quantize_mx(x, block=32, fmt='e4m3'):
+    pass`} tests={`import numpy as np
+def test_ida_vuelta():
+    "Los valores reconstruidos coinciden en este bloque exacto"
+    x=np.array([0.,1.,2.,3.])
+    q,s=quantize_mx(x,32,'e4m3')
+    assert np.allclose(q*s[0],x) and s[0] == 1/128
+def test_bloques():
+    "Cada bloque recibe su escala, incluido el resto"
+    x=np.r_[np.ones(32),np.full(3,128.)]
+    q,s=quantize_mx(x,32,'e4m3')
+    assert len(s)==2 and s[1]>s[0]
+    assert np.allclose(q[:32]*s[0],1.) and np.allclose(q[32:]*s[1],128.)
+def test_cero_y_saturacion():
+    "El cero es seguro y el límite de escala satura"
+    q,s=quantize_mx(np.array([0.,0.,1e42]),2,'e4m3')
+    assert s[0]==1 and np.all(q[:2]==0)
+    assert s[1]==2.**127 and q[2]==448
+def test_e5m2():
+    "El otro formato utiliza su rango"
+    q,s=quantize_mx(np.array([0.,57344.]),32,'e5m2')
+    assert s[0]==1 and np.array_equal(q,[0.,57344.])
+`} solution={`import numpy as np
+def quantize_mx(x, block=32, fmt='e4m3'):
+    x=np.asarray(x,dtype=np.float64)
+    if x.ndim != 1 or block <= 0 or not np.isfinite(x).all():
+        raise ValueError('vector finito y bloque positivo')
+    if fmt == 'e4m3': mb,bias,last=3,7,126
+    elif fmt == 'e5m2': mb,bias,last=2,15,123
+    else: raise ValueError('formato')
+    vals=[]
+    for bits in range(last+1):
+        e,m=divmod(bits,1 << mb)
+        vals.append((m/(1 << mb))*2.**(1-bias) if e==0 else (1+m/(1 << mb))*2.**(e-bias))
+    vals=np.asarray(vals); q=np.empty_like(x); scales=[]
+    for start in range(0,len(x),block):
+        part=x[start:start+block]; amax=np.max(np.abs(part),initial=0)
+        scale=2.**np.clip(np.ceil(np.log2(amax/vals[-1])),-127,127) if amax else 1.
+        scales.append(scale); mag=np.abs(part/scale)
+        hi=np.minimum(np.searchsorted(vals,mag),len(vals)-1); lo=np.maximum(hi-1,0)
+        dl=mag-vals[lo]; dh=vals[hi]-mag
+        idx=np.where((dh<dl)|((dh==dl)&(hi%2==0)),hi,lo)
+        q[start:start+block]=np.copysign(vals[idx],part)
+    return q,np.asarray(scales)`} hints={["Construye los valores finitos en orden de patrón de bits, busca los dos vecinos y usa el índice par en un empate.", "Para reconstruir, multiplica cada bloque de q por su escala correspondiente."]} />
+
+<KeyIdea>Formato, escala, granularidad y acumulación forman una receta; hay que medir el error y la estabilidad de esa receta, no atribuir al nombre FP8 una precisión o velocidad universal.</KeyIdea>

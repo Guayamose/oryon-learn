@@ -1,0 +1,198 @@
+---
+lesson: p13-l04
+status: completa
+---
+
+import SpatialKeypoints from '@/widgets/p13/l04/SpatialKeypoints';
+import VisionEpisode from '@/widgets/p13/l04/VisionEpisode';
+
+## Cuando el estado ya no viene etiquetado
+
+La política de <Ref to="p13.behavior-cloning-baseline">clonación de comportamiento</Ref> anterior recibía los vértices exactos de la T. En un robot físico no hay una variable del simulador que entregue esa geometría: una cámara ofrece píxeles afectados por oclusiones, iluminación y calibración. El problema deja de ser solo elegir una acción a partir de un estado conocido. Antes hay que aprender una representación visual que conserve lo necesario para controlar.
+
+La propiocepción, como la posición del empujador, sigue siendo útil. La imagen puede mostrar el objeto y la meta, mientras que un sensor propioceptivo dice dónde está el actuador incluso si queda oculto. Esa combinación no elimina la observabilidad parcial: una imagen instantánea puede ser compatible con varias velocidades o historias de contacto. En esta lección mantenemos el mismo contrato de acciones y evaluación para que la comparación con el estado privilegiado sea interpretable.
+
+<Figure title="Una coordenada para cada mapa" interactive caption="Las curvas son un mapa artificial de activación con dos picos. El punto magenta es la coordenada esperada de una distribución softmax en una rejilla. Cambia la temperatura y la intensidad relativa: con dos picos semejantes el punto puede caer entre ellos, donde no hay un máximo.">
+  <SpatialKeypoints client:visible />
+</Figure>
+
+## De activaciones a posiciones
+
+<Definition title="Codificador visuomotor">
+
+Un <Concept id="p13.visuomotor-encoder">codificador visuomotor</Concept> transforma una o varias imágenes en características que se fusionan con la propiocepción antes de predecir la acción. Una <Ref to="m16.resnet-architecture">ResNet</Ref> produce mapas $F\in\R^{B\times C\times H\times W}$. Para cada ejemplo y canal, el softmax espacial asigna una distribución a las posiciones:
+
+$$
+p_{cij}=\frac{\exp(F_{cij}/\tau)}{\sum_{u=1}^{H}\sum_{v=1}^{W}\exp(F_{cuv}/\tau)},\qquad
+\vb{k}_c=\sum_{i,j}p_{cij}\begin{bmatrix}x_j\\y_i\end{bmatrix}.
+$$
+
+Las coordenadas $x_j,y_i$ están normalizadas a $[-1,1]$ y $\tau>0$ es la temperatura. Cada canal aporta dos números, de modo que $C$ canales producen un vector de dimensión $2C$ por cámara. En el código los índices empiezan en cero; la fórmula usa índices matemáticos desde uno.
+
+</Definition>
+
+Si una activación domina y la temperatura es baja, su coordenada atrae la esperanza. Si dos picos tienen peso parecido, la media puede quedar entre ambos: el punto no tiene por qué coincidir con una característica visible ni seguir el mismo objeto en todos los fotogramas. Con un mapa constante, la media está en el centro de una rejilla simétrica, pero no indica que el modelo haya encontrado nada. El gradiente sí se propaga a todas las posiciones, a diferencia de un argmáximo discreto. [Levine et al.](https://arxiv.org/abs/1504.00702) usan una representación espacial diferenciable en políticas visuomotoras; el mapa artificial de arriba ilustra el cálculo, no es una activación medida en un robot.
+
+La derivada precisa aclara ese gradiente. Para una coordenada horizontal $\bar x_c=\sum_{i,j}p_{cij}x_j$, derivando el softmax se obtiene
+
+$$
+\frac{\partial\bar x_c}{\partial F_{cuv}}=\frac{p_{cuv}}{\tau}(x_v-\bar x_c).
+$$
+
+Una activación a la derecha de la media la desplaza hacia la derecha si aumenta, y otra a la izquierda la desplaza hacia la izquierda. Añadir una constante a todo el mapa no cambia $p$, porque ese factor se cancela entre numerador y denominador. Una temperatura muy baja puede concentrar la distribución, pero también dejar gradientes casi nulos en posiciones de probabilidad muy pequeña; no hay un valor que sea óptimo para todas las escenas.
+
+El laboratorio usa una ResNet18 inicializada con los pesos públicos ImageNet de torchvision. Sustituye cada BatchNorm por GroupNorm de 32 grupos y copia sus parámetros afines, pero **no** sus medias y varianzas móviles: el resultado ya no es exactamente la red preentrenada original. Ajustamos la red completa con datos de la tarea. GroupNorm no calcula estadísticas entre ejemplos del lote, lo que evita que los lotes pequeños cambien las estadísticas de otros ejemplos, aunque no asegura por sí sola que la transferencia funcione. [Wu y He (2018)](https://arxiv.org/abs/1803.08494) definen esa normalización por grupos. Registramos la decisión con el checkpoint; una comparación con BatchNorm congelada sería una ablación adicional.
+
+Cada cámara pasa por el mismo codificador. Se concatenan sus coordenadas con la posición normalizada del empujador y una cabeza MLP predice dos coordenadas de acción normalizadas. La primera cámara mira desde arriba; la segunda mira oblicuamente. Las dos se renderizan antes de actuar desde el mismo estado. Compartir los pesos reduce parámetros, pero no convierte cámaras distintas en idénticas: sus marcos y oclusiones deben conocerse. La fusión es una forma de <Ref to="m24.sensor-fusion-architectures">integración de sensores</Ref>, no una calibración geométrica explícita.
+
+La transferencia desde ImageNet tiene dos partes. Los pesos de convolución aportan filtros aprendidos en imágenes naturales, mientras que la cabeza original de clasificación se descarta. La política no recibe etiquetas de ImageNet: actualiza esos filtros con la pérdida de imitación de la tarea. Un cambio de cámara, color o iluminación puede desplazar la distribución de entrada y no hay garantía de que el preentrenamiento resuelva esa diferencia. Conviene comparar con una inicialización aleatoria y con un codificador congelado si se quiere atribuir una mejora al preentrenamiento; ninguna de esas dos ablaciones se confunde con la de recorte de este laboratorio.
+
+La sincronización también es parte del contrato. Aquí las dos vistas representan exactamente el mismo estado simulado. En una instalación física, diferencias de adquisición o latencia entre cámaras pueden mostrar posiciones distintas del objeto, sobre todo durante un contacto rápido. Alinear marcas de tiempo y medir el retraso evita presentar como geometría lo que es movimiento. Si una cámara pierde el objeto, la otra puede ayudar solo si lo ve y si el modelo ha encontrado ejemplos de esa oclusión; concatenar dos vectores no garantiza redundancia útil.
+
+La operación tiene una limitación deliberada. Dos números por canal resumen su distribución y descartan su forma: dos mapas con picos diferentes pueden tener la misma esperanza. Una red posterior no puede recuperar la dispersión ni decidir si había dos objetos solo a partir de esa media. Conservar mapas completos mediante pooling o atención ofrece más información, a costa de una representación mayor. En cualquiera de los dos casos, inspeccionar una coordenada aprendida no demuestra que el canal haya descubierto un concepto semántico estable.
+
+Para una convolución es tentador convertir el máximo de cada canal en una posición. Sin embargo, el índice del máximo cambia de forma discontinua cuando dos valores intercambian su orden y su gradiente no indica cómo modificar los demás píxeles. La esperanza bajo softmax reparte la contribución según probabilidades y permite entrenar de extremo a extremo con la pérdida de acción. La pérdida sigue supervisando acciones, no coordenadas: el aprendizaje puede usar un canal como referencia de fondo, codificar iluminación o concentrarse en un borde, siempre que ello ayude a reducir el error en el conjunto observado.
+
+Una prueba rápida del gradiente puede hacerse sin ningún robot: crea un mapa uniforme, calcula la coordenada y comprueba que está en el centro; después aumenta una celda a la derecha y observa que la coordenada horizontal se mueve hacia ella. Sumar la misma constante a todas las activaciones debe conservar la salida. El ejercicio de código comprueba estas propiedades junto a un pico en una esquina. Para tamaños de imagen de una sola fila o columna, la convención de coordenadas debe especificarse aparte, ya que el centro geométrico y el extremo de una malla degenerada pueden no coincidir con una implementación basada en `linspace`.
+
+El coste de la representación puede contarse antes de ejecutarla. Para 512 canales, cada cámara aporta 1024 coordenadas; dos cámaras y dos coordenadas propioceptivas forman 2050 entradas para la primera capa de la cabeza. Esa cifra no incluye los parámetros compartidos de ResNet ni los búferes de activación del entrenamiento. Compartir el codificador evita duplicar sus pesos, pero las dos imágenes aún requieren sendas pasadas convolucionales y ocupan memoria. Medir el tiempo del bucle real permite decidir si esta arquitectura cabe en el periodo de control.
+
+<Figure title="Coordenadas sobre un episodio real" interactive caption="Episodio de evaluación 20000 de la primera política visual entrenada, sin recorte y con semilla de entrenamiento 0. Se muestra un fotograma cada diez pasos y las expectativas espaciales de tres canales; se seleccionaron por su variación en la cámara superior a lo largo de este episodio, no por significado semántico. Cambia de cámara y recorre el episodio.">
+  <VisionEpisode client:visible />
+</Figure>
+
+Las marcas provienen del codificador entrenado y se superponen a los píxeles que recibió la política. Como hemos elegido los canales más variables para poder verlos, esta vista no es una muestra imparcial de los 512 canales. La misma selección se presenta en ambas cámaras: que un punto siga un borde o una región no demuestra que el canal haya aprendido un objeto. El episodio mostrado no alcanzó el umbral de éxito; no representa por sí solo la tasa de toda la evaluación.
+
+## Cambiar píxeles sin cambiar la tarea
+
+<Definition title="Aumento en robótica">
+
+El <Concept id="p13.image-augmentation-robotics">aumento de imágenes en robótica</Concept> modifica las entradas de entrenamiento con transformaciones que se espera que conserven la acción correcta. Esa hipótesis se comprueba: no basta con que la imagen transformada parezca plausible.
+
+</Definition>
+
+El código desplaza ligeramente las imágenes mediante un recorte con relleno en el borde y cambia el brillo. El mismo desplazamiento y factor de brillo se aplican a las dos cámaras de un mismo ejemplo. Esa decisión evita que una cámara se altere al azar de forma distinta de la otra, aunque un mismo desplazamiento en píxeles no representa necesariamente una transformación física coherente en cámaras con perspectivas diferentes. El aumento se usa solo al entrenar, no al evaluar. Una meta junto al borde puede quedar fuera del encuadre; si se pierde información necesaria, la acción original ya no es una etiqueta válida para lo que ve el modelo.
+
+El experimento que sigue controla una pregunta concreta: ¿qué ocurre al añadir desplazamientos por recorte cuando las dos variantes ya tienen la misma variación de brillo? No mide por separado el efecto del brillo. Para probar robustez visual frente a condiciones nuevas, define antes un conjunto de pruebas por condición: por ejemplo, fondo y luz de entrenamiento frente a una luz alterada, sin transformar las etiquetas ni seleccionar hiperparámetros con ese conjunto. Informa éxito por condición y su intervalo, además del éxito agregado. Un aumento puede reducir la pérdida supervisada y aun así empeorar el control si desplaza la atención hacia partes irrelevantes de la escena.
+
+Un volteo horizontal tampoco es seguro por defecto. Si se refleja la imagen pero se mantiene la acción en el marco original de la mesa, una orden hacia la izquierda puede quedar emparejada con la escena de una orden hacia la derecha. Para usar un reflejo hay que transformar coherentemente imagen, calibración, propiocepción y acción, y verificar que la física y la tarea tienen esa simetría. Una variación de color también puede borrar la identidad de un objeto si el color determina la tarea. La <Ref to="m16.geometric-photometric-augmentation">aumentación geométrica y fotométrica</Ref> es una hipótesis sobre invariancias, no una receta universal.
+
+La comparación por episodios requiere cuidado con el denominador. Si un episodio tiene muchos más fotogramas que otro, el promedio por fotograma da más peso al primero, aunque ambos cuenten como una demostración. Los subconjuntos de 10, 40 y 80 son prefijos anidados de las mismas demostraciones; su tamaño cuenta episodios, pero el entrenamiento consume todos sus fotogramas. La partición de validación queda fuera de los tres prefijos y las semillas finales quedan fuera de la selección. Esto facilita comparar las curvas, sin convertir sus puntos en muestras independientes.
+
+## Laboratorio: reconstruir las cámaras y evaluar
+
+Descarga [p13_vision.py](/data/p13/l04/p13_vision.py), [p13_bc_subsets.py](/data/p13/l04/p13_bc_subsets.py), [p13_pusht.py](/data/p13/l02/p13_pusht.py) y [p13_bc.py](/data/p13/l02/p13_bc.py) al directorio del kernel. Necesitas el conjunto completo de <Ref to="p13-l01">la primera lección</Ref>, PyTorch, torchvision y MuJoCo con renderizado. La primera ejecución descarga los pesos `ResNet18_Weights.IMAGENET1K_V1` desde la URL que declara [torchvision](https://github.com/pytorch/vision/blob/main/torchvision/models/resnet.py). Los pesos de la política resultante y sus estadísticas se guardan localmente.
+
+El conjunto de la lección anterior guarda una cámara. Para obtener la segunda sin inventar imágenes, el laboratorio restaura el estado inicial de cada episodio, aplica sus acciones registradas y renderiza ambas cámaras antes de cada acción. Antes de guardar un fotograma comprueba que los vértices calculados coinciden exactamente con los registrados. Añadir una cámara al MJCF no modifica las fuerzas ni el estado dinámico. En otra versión de MuJoCo la reproducción puede divergir por diferencias numéricas: el código se detiene para que investigues esa diferencia, no la oculta.
+
+La evaluación vuelve a usar las mismas dos cámaras, resolución, orientación y conversión de píxeles que el entrenamiento sin aumento. Esta correspondencia importa: invertir verticalmente solo la cámara evaluada o cambiar su encuadre sin registrar el cambio puede producir un fallo de interfaz que no mide generalización visual. El código de reconstrucción comprueba la coincidencia de estado antes de cada render y usa la misma función de cámara para desplegar. En una revisión independiente de cuatro episodios y tres instantes por episodio, al repetir el render tras reiniciar el ordenador los estados coincidieron, pero algunas componentes RGB variaron: la diferencia absoluta media fue entre 0.0032 y 0.0086 niveles de 255 en la vista superior, y entre 0.0119 y 0.0137 en la oblicua. El máximo observado en la oblicua fue de 18 niveles. La causa no está identificada y esta muestra no permite descartar un efecto en control. Por ello, misma función y geometría no significan identidad de todos los píxeles. Esto tampoco valida automáticamente una cámara real distinta; esa transferencia requiere calibración y un conjunto de prueba propio.
+
+Entrenamos dos variantes, con y sin recorte, con las mismas semillas y particiones por episodio. Ambas reciben la misma clase de variación de brillo, de manera que la ablación cambia el recorte y no confunde simultáneamente las dos transformaciones. Cada una usa 20 épocas, AdamW y precisión mixta cuando hay CUDA; el lote efectivo de 64 se divide en microlotes de hasta 16, cuyas pérdidas se ponderan por su número de ejemplos y acumulan antes de cada actualización. GroupNorm no usa estadísticas entre ejemplos, pero el orden de sumas y de números aleatorios puede cambiar resultados numéricos respecto a un lote único; se elige el checkpoint por pérdida de validación y después se evalúa con las 100 semillas reservadas 20000 a 20099. La máquina donde se obtienen las medidas debe identificarse: la disponible aquí es una RTX 3060, por lo que sus latencias no son medidas de la RTX 4060 mencionada en el diseño. La selección por pérdida tiene la limitación vista en la lección anterior. La latencia se mide tras calentamiento y con sincronización CUDA: incluye inferencia, no renderizado ni comunicación con un robot. El pico de memoria registrado corresponde al proceso PyTorch durante ese benchmark de inferencia, incluido el modelo ya cargado; no es el pico de entrenamiento ni toda la memoria de la GPU. Los tiempos dependen de la máquina y de otras cargas.
+
+```python run runtime=local title="Entrenar percepción y control"
+import os, sys
+from pathlib import Path
+for variable, fallback in [('P13_BC_CODE_DIR', 'public/data/p13/l02'),
+                           ('P13_VISION_CODE_DIR', 'public/data/p13/l04')]:
+    directory = Path(os.environ.get(variable, fallback))
+    if directory.exists():
+        sys.path.insert(0, str(directory.resolve()))
+from p13_vision import experimento
+
+base = Path(os.environ.get('ATLAS_LAB_DIR', Path.home() / 'atlas-lab'))
+dataset = base / 'p13-l01' / 'completo' / 'empuje_t_programadas'
+assert (dataset / 'meta' / 'info.json').exists(), 'Ejecuta primero p13-l01 en modo completo.'
+salida = Path(os.environ.get('P13_VISION_OUTPUT_DIR', base / 'p13-l04' / 'entrenamientos'))
+resultados = experimento(dataset, base / 'p13-l04' / 'camaras', salida,
+                         seeds=(0, 1, 2), epochs=20)
+```
+
+```python run runtime=local title="Comparar aumento, éxito y latencia"
+import numpy as np
+for r in resultados:
+    e = r['rollouts']
+    print('semilla', r['seed'], 'recorte', r['augment'], 'MSE validación', round(r['validation_mse'], 5),
+          'éxito', e['successes'], '/', e['n'], 'Wilson', np.round(e['wilson'], 3),
+          'latencia', r['latency'])
+```
+
+El control también debe observar qué se pierde. Si la predicción de acción parece correcta en una imagen estática pero el objeto acaba fuera de cámara, los siguientes fotogramas ya no contienen la información que sostenía aquella predicción. Un análisis de fallos útil alinea imagen, acción aplicada, cobertura del objetivo y paso temporal; así se distingue una percepción equivocada de una acción que falla por dinámica o contacto. La expectativa espacial se puede seguir sobre cada cámara, pero un punto que se mueve junto al objeto no demuestra por sí solo que el canal lo represente de forma causal: una oclusión controlada o una intervención sobre las activaciones permitiría poner a prueba esa hipótesis.
+
+Para estudiar eficiencia de datos, compara subconjuntos anidados de 10, 40 y 80 episodios con `n_train=10`, `40` y `80`, guardando las salidas en directorios distintos. La validación sigue siendo la partición reservada, y las estadísticas se recalculan solo sobre el subconjunto elegido. Entrena la política de estado con los mismos subconjuntos y semillas durante 20 épocas: así comparas la selección por pérdida de ambos métodos con un presupuesto de épocas común, aunque sus costes por época sean distintos. El conjunto de 80 con visión ya se entrenó en la primera celda. Este barrido es mucho más costoso que una prueba rápida.
+
+En la campaña visual completa, cada número siguiente cuenta éxitos en 100 episodios finales de una política; las listas siguen el orden de semillas de entrenamiento 0, 1 y 2:
+
+| Demostraciones | Sin recorte | Con recorte |
+|---|---|---|
+| 10 | 0, 0, 0 | 0, 0, 0 |
+| 40 | 1, 1, 0 | 0, 0, 0 |
+| 80 | 0, 0, 0 | 0, 0, 0 |
+
+Para 0/100, Wilson al 95 % es [0, 0.037]; para 1/100 es [0.0018, 0.0545]. Las dos políticas con 1/100 resolvieron semillas distintas (20004 y 20071). Sus intervalos se solapan ampliamente y esta muestra no demuestra una ventaja del control sin recorte; tampoco aparece una mejora monótona al añadir demostraciones. Las mismas 100 condiciones se reutilizan entre políticas para permitir comparaciones emparejadas, por lo que no se deben sumar los éxitos como si fueran 1800 episodios independientes de una sola política.
+
+Las 18 medianas de inferencia variaron entre 4.94 y 33.22 ms, y sus percentiles 95 entre 7.07 y 46.95 ms. Todas esas mediciones aisladas quedaron por debajo de los 100 ms del periodo de la tarea en esta máquina, pero se hicieron con cargas concurrentes variables y no incluyen captura, renderizado ni comunicación. El pico asignado por PyTorch durante el benchmark de inferencia osciló entre unos 218 y 410 MB; incluye el modelo ya cargado, no es el pico de entrenamiento. Para afirmar que se cumple la frecuencia en un sistema concreto hay que medir la cadena completa con su propia distribución de carga.
+
+En una ejecución propia de la línea base con estado, las tres semillas de cada prefijo dieron **0/100** en prueba, con intervalo de Wilson del 95 % [0, 0.037] para cada política. Los modelos de 10 y 40 se entrenaron en CPU; los de 80 reutilizan la época 20 de la campaña de la lección anterior, con el mismo conjunto, arquitectura, semillas y optimizador. Estas cifras no muestran una curva creciente de éxito ni establecen por sí solas qué pasará con imágenes. Las semillas de prueba son iguales entre políticas y permiten analizar los episodios emparejados; no se deben tratar como 900 casos independientes de una sola política.
+
+```python run runtime=local title="Curvas de datos con estado y visión"
+from p13_bc_subsets import experimento as entrenar_estado
+barrido = Path(os.environ.get('P13_VISION_SWEEP_DIR', base / 'p13-l04' / 'barrido'))
+comparacion = {}
+for n in (10, 40, 80):
+    vis = resultados if n == 80 else experimento(dataset, base / 'p13-l04' / 'camaras',
+                                                  barrido / f'vision-{n}', seeds=(0, 1, 2),
+                                                  epochs=20, n_train=n)
+    estado = entrenar_estado(dataset, barrido / f'estado-{n}', n_epochs=20,
+                             seeds=(0, 1, 2), n_train=n)
+    comparacion[n] = {'vision': vis, 'estado': estado}
+    print('demostraciones', n, 'estado', [r['val']['successes'] for r in estado],
+          'visión sin recorte', [r['rollouts']['successes'] for r in vis if not r['augment']],
+          'visión con recorte', [r['rollouts']['successes'] for r in vis if r['augment']])
+```
+
+Para interpretar una tasa pequeña, el intervalo y los fallos aportan más que una cifra redondeada. Las dos políticas de 40 demostraciones que resolvieron un episodio son distintas y sus éxitos aparecen en semillas diferentes; la comparación con estado comparte las condiciones iniciales pero no demuestra qué modalidad causó la diferencia. En las trazas, algunas políticas que no alcanzan el umbral sí se acercan a la meta: por ejemplo, la mejor cobertura observada entre las 100 semillas de la política visual de 80 demostraciones y semilla 0 sin recorte fue 0.914, por debajo de 0.95. Revisa el recorrido antes de concluir que todos los fallos fueron iguales.
+
+<Warning>
+
+Una latencia de inferencia inferior al periodo de control no garantiza que el bucle llegue a tiempo. Hay que sumar captura, renderizado o adquisición, transferencia, inferencia, comunicación y margen para variaciones. Mide toda la cadena en el dispositivo de destino y revisa el percentil alto, no solo la media. En esta tarea a 10 Hz el periodo es 100 ms; no confundas el presupuesto restante de una etapa con una medida de rendimiento real.
+
+</Warning>
+
+La lectura de una tasa de éxito también depende de cuándo se detiene el episodio. Aquí el evaluador limita cada despliegue a 300 pasos y registra éxito si se alcanzó el umbral de cobertura antes de terminar. Un fallo incluye tanto una trayectoria que nunca se acerca como otra que se aproxima pero no alcanza el umbral; inspeccionar la cobertura a lo largo del tiempo distingue ambos casos. El intervalo de Wilson resume la incertidumbre de una proporción bajo su modelo estadístico; no cubre automáticamente cambios de iluminación, otras cámaras o errores sistemáticos del simulador.
+
+La métrica por episodio es una función del entorno y del criterio elegido, no una propiedad aislada de la red. En la tarea de empuje se usa la cobertura geométrica de la meta y el mismo horizonte para todas las variantes. Cambiar el umbral o el horizonte cambia la pregunta: un controlador que se aproxima lentamente podría contarse como fallo a 300 pasos y éxito con un horizonte mayor. Para decidir si una mejora es consistente, conviene mirar los éxitos emparejados en las mismas semillas, las trayectorias que cambia cada variante y la variación entre entrenamientos. Tres semillas de entrenamiento no describen toda la incertidumbre de inicialización o de selección de datos.
+
+En despliegue físico, la reducción de latencia puede competir con el tamaño de entrada y la precisión. Antes de bajar la resolución o convertir pesos a menor precisión, mide cómo cambia el éxito con la misma partición de prueba y verifica que la propia captura y conversión no eclipsan el tiempo de la red. Una mediana rápida no resuelve una cola lenta: si el percentil alto de toda la cadena supera los 100 ms, el controlador necesita una estrategia para tratar observaciones tardías, o bien una implementación más rápida. La latencia de inferencia aislada es una pieza del presupuesto, no una garantía de frecuencia.
+
+## Ejercicios
+
+<NumericExercise id="latencia" title="Presupuesto de inferencia" difficulty={1} question="A 10 Hz cada paso dispone de 100 ms. Si simulación y renderizado consumen 20 ms y no reservas margen adicional, ¿cuántos milisegundos quedan para inferencia y el resto del bucle?" answer={80} hints={["Resta del periodo el tiempo ya consumido."]} solution="100 − 20 = 80 ms. En un sistema real también hay que restar comunicación, transferencias y un margen para variación." />
+
+<Quiz id="volteo" title="Reflejar una imagen" difficulty={2} question="¿Por qué un volteo horizontal de la imagen puede ser un aumento incorrecto para la política?" options={["Porque modifica la escena en píxeles, pero no transforma necesariamente la acción ni la propiocepción en el marco de la mesa.", "Porque cualquier volteo cambia siempre la masa del robot.", "Porque softmax espacial no puede procesar imágenes reflejadas.", "Porque el aumento siempre debe aplicarse también en evaluación."]} answer={0} optionNotes={["Correcto: la escena y su etiqueta pueden dejar de corresponder.", "Un volteo de píxeles no cambia la masa física.", "La operación matemática sigue definida; el problema es la correspondencia de la tarea.", "La evaluación mide la distribución especificada y no necesita copiar el aumento de entrenamiento."]} explanation="Solo usa una simetría si todas las modalidades y acciones se transforman de forma coherente y la tarea conserva su significado." />
+
+<Quiz id="borde" title="El objeto sale de cámara" difficulty={2} question="Una política funciona con el objeto centrado pero falla en el borde. ¿Qué conclusión es más prudente?" options={["La arquitectura es incapaz de controlar cualquier objeto.", "Puede haber pérdida de información o distribución insuficiente en los bordes; inspecciona imágenes, activaciones y episodios y evalúa recortes controlados.", "El intervalo de Wilson es necesariamente incorrecto.", "Más épocas garantizan solucionar el fallo."]} answer={1} optionNotes={["El resultado solo muestra un fallo bajo esa condición.", "Correcto: una evaluación controlada distingue hipótesis antes de elegir una intervención.", "El intervalo puede ser válido para la distribución que se evaluó.", "Más épocas no restauran un objeto fuera del campo visual."]} explanation="La cobertura del sensor y de los datos importa tanto como la capacidad de la red." />
+
+<CodeExercise id="spatial-softmax" title="Softmax espacial" difficulty={3} runtime="local" prompt="Implementa spatial_softmax(features), con tensor PyTorch (B,C,H,W). Devuelve (B,C,2), coordenadas esperadas (x,y) en una rejilla de −1 a 1. Usa softmax por canal sobre H×W y torch.meshgrid con indexing='ij'." starter={`import torch
+def spatial_softmax(features):
+    pass`} solution={`import torch
+def spatial_softmax(features):
+    b, c, h, w = features.shape
+    p = features.reshape(b, c, h*w).softmax(dim=-1)
+    yy, xx = torch.meshgrid(torch.linspace(-1, 1, h, device=features.device, dtype=features.dtype),
+                            torch.linspace(-1, 1, w, device=features.device, dtype=features.dtype), indexing='ij')
+    return torch.stack(((p*xx.flatten()).sum(-1), (p*yy.flatten()).sum(-1)), dim=-1)`} tests={`import torch
+def test_uniforme():
+    out = spatial_softmax(torch.zeros(2,3,3,5))
+    assert out.shape == (2,3,2) and torch.allclose(out, torch.zeros_like(out), atol=1e-6)
+def test_pico_y_desplazamiento():
+    x = torch.full((1,1,3,3), -20.)
+    x[0,0,0,2] = 20.
+    out = spatial_softmax(x)
+    assert torch.allclose(out, torch.tensor([[[1.,-1.]]]), atol=1e-5)
+    assert torch.allclose(out, spatial_softmax(x+100), atol=1e-5)`} />
+
+<KeyIdea>
+
+Una política visual aprende qué información extraer de las cámaras, pero las imágenes pueden ocultar estado relevante. Softmax espacial devuelve expectativas diferenciables, no objetos garantizados; la fusión y los aumentos deben respetar los marcos y la geometría. Evalúa en bucle cerrado, con cámaras y latencia de despliegue, frente a la línea base con estado privilegiado.
+
+</KeyIdea>

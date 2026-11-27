@@ -1,0 +1,164 @@
+---
+lesson: p10-l09
+status: completa
+---
+
+import TokenMask from '@/widgets/p10/l09/TokenMask';
+
+## Un motor es también un protocolo
+
+El planificador de <Ref to="p10.continuous-batching-scheduler">lotes continuos</Ref> acepta trabajo y administra cachés, pero un cliente no habla con sus estructuras internas. Necesita una interfaz que convierta mensajes en tokens, entregue fragmentos en orden y termine o cancele la petición. Esa conversión forma parte de la corrección: una respuesta rápida que pierde una llamada de herramienta o no libera páginas al desconectar no equivale a una respuesta correcta.
+
+Un <Concept id="p10.openai-compatible-server">servidor compatible con una API de chat</Concept> declara qué subconjunto implementa: ruta, campos admitidos, formato de respuesta y errores. La compatibilidad no se deduce del nombre de una ruta. Por ejemplo, el agente de <Ref to="p05-l06">p05-l06</Ref> usa `/api/chat` y `/api/tags` de Ollama, con `tool_calls`; no consume automáticamente una ruta `/v1/chat/completions`. Para ejecutarlo sin cambiar su código se necesita además un adaptador de ese protocolo, incluida la identidad del modelo y la semántica de herramientas. Una plantilla de chat incorrecta puede convertir la misma lista de mensajes en un prompt distinto y cambiar la salida aunque el modelo sea idéntico.
+
+La <Ref to="m21.serving-engine-architecture">arquitectura de serving</Ref> separa el transporte de red del motor que mantiene solicitudes y cachés. El <Ref to="p05.react-agent-loop">bucle del agente</Ref> puede pedir herramientas varias veces, y su <Ref to="p05.tool-calling-protocol">protocolo de llamadas</Ref> enlaza cada resultado con la conversación. La API no debe convertir esos objetos en texto opaco si el cliente espera campos estructurados.
+
+En la ruta de chat compatible con OpenAI, el streaming usa eventos SSE con `data:` y un delimitador de línea en blanco, como especifica el [estándar de eventos](https://html.spec.whatwg.org/multipage/server-sent-events.html). El streaming de la API nativa de [Ollama](https://docs.ollama.com/api/streaming) usa JSON delimitado por saltos de línea: el adaptador debe distinguir ambos formatos. Un evento puede fragmentarse en varios paquetes de red: el cliente debe ensamblar bytes, no suponer que cada lectura es un evento. Un campo de terminación distingue límite de tokens, parada y error. La desconexión activa cancelación; el planificador retira la petición y libera las páginas después de que termine cualquier kernel que todavía las lea. La inferencia bloqueante tampoco debe monopolizar el bucle asíncrono: un trabajador dedicado puede recibir trabajo y devolver eventos, manteniendo explícita la propiedad de la GPU y de la caché.
+
+El ciclo de vida tiene cuatro momentos: validar y tokenizar la petición, admitirla en el planificador, emitir cero o más fragmentos y cerrar con un motivo. Una solicitud inválida debe fallar antes de reservar caché; una admitida debe conservar su identidad aunque cambie la composición del lote. Si el cliente se desconecta después de recibir dos tokens, esos dos ya son observables y no se deben volver a emitir al liberar o recomputar. Las operaciones de GPU que aún usan una página deben terminar antes de devolverla al reservorio: cancelar la tarea de Python no detiene automáticamente un kernel ya lanzado.
+
+Una arquitectura sencilla asigna la propiedad del motor a un único hilo y comunica las solicitudes con una cola. El hilo de red espera eventos sin ejecutar el cálculo pesado; el hilo del motor procesa admisiones, pasos y cancelaciones. Las colas deben conservar el identificador de cada petición, incluso cuando varias comparten un paso de decodificación. Si el cliente abandona, el servidor comunica la cancelación al propietario de la caché y espera la finalización segura del trabajo en curso. Una prueba con un motor simulado puede verificar el protocolo de desconexión, pero no prueba que una implementación CUDA libere memoria correctamente.
+
+Devolver una página al reservorio significa que otra petición puede reutilizarla; no implica que el asignador de CUDA devuelva de inmediato esa memoria al sistema operativo. Por eso conviene registrar tanto páginas ocupadas y libres como memoria reservada del proceso. Una prueba de cancelación debería comprobar que la petición desaparece, que sus páginas vuelven a estar disponibles y que otra solicitud puede completarse, incluso cuando la desconexión ocurre durante un prefill largo.
+
+La compatibilidad también incluye casos negativos. Un campo desconocido o una opción no implementada debe rechazarse o documentarse, no ignorarse como si se hubiera aplicado. Una llamada de herramienta requiere conservar nombre, argumentos y su relación con el resultado posterior; una respuesta que solo contiene texto pierde esa estructura. La plantilla debe delimitar roles y tokens especiales del modelo concreto, incluyendo el marcador que inicia la respuesta del asistente, como en <Ref to="m20.chat-template">las plantillas de chat</Ref>. Cambiar el modelo o el tokenizador obliga a verificar esa plantilla de nuevo.
+
+## Una máscara que consume tokens completos
+
+Una <Concept id="p10.fsm-constrained-decoding">decodificación restringida mediante un autómata finito</Concept> mantiene un estado $q$ después del texto emitido. Para cada token de vocabulario, simula sus bytes o caracteres completos desde $q$: si alguna transición falla, se descarta; si termina en un estado del que todavía puede alcanzarse aceptación, se permite. Las transiciones se pueden precalcular una vez por estado y token, como en el índice de [Willard y Louf](https://arxiv.org/abs/2307.09702). La máscara se aplica a los logits antes de muestrear y se actualiza el estado con el token elegido.
+
+Una <Ref to="m01.regular-expression">expresión regular</Ref> puede compilarse a un <Ref to="m01.dfa">autómata determinista finito</Ref> para el lenguaje que describe. El mecanismo de <Ref to="m21.constrained-decoding">decodificación restringida</Ref> añade una capa al muestreador: traduce las transiciones por símbolo a transiciones por token. Los <Ref to="m20.special-tokens">tokens especiales</Ref> requieren tratamiento separado porque su significado no tiene por qué ser el de sus caracteres visibles.
+
+Escribe $\delta^*(q,t)$ para la transición extendida que recorre todos los símbolos del token $t$. Se define por recursión: $\delta^*(q,\epsilon)=q$ y $\delta^*(q,ct)=\delta^*(\delta(q,c),t)$ cuando existe la primera transición. La tabla guarda $T[q,i]=\delta^*(q,t_i)$ o un marcador inválido. Si el estado destino no puede alcanzar una aceptación, esa entrada también se descarta. Antes de la softmax ponemos $-\infty$ en los logits de entradas descartadas; no basta ponerlos a cero, porque cero puede superar logits negativos válidos.
+
+<Theorem title="Qué garantiza la máscara">
+Si el estado inicial corresponde al prefijo vacío, cada token emitido actualiza el estado mediante la transición extendida, y EOS solo se permite en un estado de aceptación, toda generación que termina en EOS produce una palabra aceptada por el autómata.
+</Theorem>
+
+<Proof>
+Por inducción, tras cada token el estado es el que obtiene el autómata al leer la concatenación de todos los tokens emitidos. La base es el estado inicial. En el paso inductivo, aplicar $\delta^*$ al texto completo del token añade exactamente sus símbolos a la lectura anterior. Si se emite EOS, la regla exige que ese estado sea de aceptación, así que la concatenación pertenece al lenguaje. La demostración no garantiza que el proceso llegue a EOS ni que haya un token válido en cada estado: un vocabulario puede no poder expresar una continuación aunque esta exista como secuencia de caracteres.
+</Proof>
+
+<Figure title="Un token puede cruzar varios caracteres" interactive caption="Alterna el recorrido y mueve el paso. El vocabulario es pequeño y el lenguaje solo contiene dos documentos JSON. Observa el token compuesto y cuándo puede terminar la generación."><TokenMask client:visible /></Figure>
+
+El ejemplo tiene exactamente dos documentos: `{"ok":true}` y `{"ok":false}`. El autómata es un trie de sus prefijos; todos sus estados son coaccesibles porque cada prefijo pertenece a alguna palabra completa. En un DFA arbitrario hay que calcular coaccesibilidad por recorrido inverso desde los estados finales, pues una transición existente puede llevar a un callejón sin salida. El fin de secuencia (EOS) se permite solamente en aceptación y no se trata como texto vacío que se puede repetir indefinidamente.
+
+Las cadenas de un tokenizador real no siempre son caracteres Unicode completos: un token puede terminar en medio de una secuencia UTF-8. El diseño seguro trabaja con bytes y un autómata definido sobre bytes, o incorpora el estado del decodificador incremental. Además, tokens especiales no son texto ordinario. Una expresión regular restringe un lenguaje regular concreto; un esquema JSON general, con anidamiento arbitrario o restricciones semánticas entre campos, no se reduce sin más a un DFA finito. Se necesita una gramática o un subconjunto acotado, y validar el objeto al final sigue siendo necesario.
+
+También hay que decidir qué ocurre si se agota el presupuesto antes de aceptar. Una respuesta parcial como `{"ok":` es un prefijo válido, pero no es JSON completo: el servidor debe informar un límite de longitud y el cliente no debe tratarla como éxito de esquema. Si todos los logits permitidos son no finitos, la softmax no define una distribución válida; devuelve un error explícito en lugar de elegir un token arbitrario. La máscara solo asegura pertenencia al lenguaje implementado, no que el valor sea verdadero ni que satisfaga reglas externas no incluidas en el autómata.
+
+El siguiente laboratorio construye la tabla para el lenguaje finito de la figura. Es una prueba ejecutable del mecanismo, no un benchmark del servidor ni una implementación general de JSON Schema.
+
+```python run title="Transiciones sobre tokens completos"
+words = (b'{"ok":true}', b'{"ok":false}')
+prefixes = sorted({w[:i] for w in words for i in range(len(w)+1)}, key=lambda x:(len(x),x))
+state = {p:i for i,p in enumerate(prefixes)}
+delta = {(state[p],c):state[p+bytes([c])] for p in prefixes for c in range(256) if p+bytes([c]) in state}
+vocab = [b'{', b'"ok"', b':', b'true', b'false', b'}', b'{"ok":', b'true}', b'x']
+
+def build_token_transitions(states, delta, vocab):
+    result = {}
+    for q in states:
+        for token_id, token in enumerate(vocab):
+            if not token:
+                continue
+            dest = q
+            for byte in token:
+                dest = delta.get((dest, byte))
+                if dest is None:
+                    break
+            if dest is not None:
+                result[q, token_id] = dest
+    return result
+
+table = build_token_transitions(range(len(prefixes)), delta, vocab)
+q = state[b'']
+for token in (b'{"ok":', b'false', b'}'):
+    q = table[q, vocab.index(token)]
+assert prefixes[q] == words[1]
+assert (state[b''], vocab.index(b'x')) not in table
+print('estados:', len(prefixes), 'transiciones de token:', len(table))
+print('documento aceptado:', prefixes[q].decode())
+print('tabla densa de 200 × 151000 enteros de 16 bits:', 200*151000*2, 'bytes')
+```
+
+Una tabla densa de $|Q|\,|V|$ destinos de 16 bits ocupa 60 400 000 bytes, unos 57.60 MiB. Hace falta reservar un valor para «inválido», comprobar que todos los estados caben y considerar el coste de construir y transferir la tabla. Una representación dispersa guarda solo transiciones válidas, pero índices y búsquedas también ocupan espacio; su ventaja depende de la densidad y de la implementación. [SGLang](https://arxiv.org/abs/2312.07104) estudia, entre otras optimizaciones, autómatas comprimidos para generación estructurada.
+
+## Qué compara el informe
+
+Un <Concept id="p10.engine-benchmark-report">informe de benchmark del motor</Concept> fija modelo y revisión, tokenizador y plantilla, precisión y cuantización, contexto y longitud de salida, política de muestreo y condiciones de carga. Compara los mismos prompts y el mismo presupuesto, informa fallos y cancelaciones, no solo peticiones exitosas, y describe calentamiento, dispositivo y versiones. Mide tiempo hasta el primer token, latencia total, intervalos entre tokens, tokens y peticiones por segundo, memoria máxima y proporción que cumple el objetivo de servicio; da percentiles y número de observaciones. La <Ref to="p10.load-testing">prueba de carga</Ref> distingue llegadas abiertas de clientes que esperan cada respuesta.
+
+Para el agente, una tasa puntual no prueba equivalencia. Usa las mismas tareas y verificador en ambos servidores, conserva cada fallo en el denominador, informa intervalos y resultados emparejados. La coincidencia de intervalos tampoco demuestra equivalencia: fija un margen aceptable y una prueba de equivalencia antes de observar los resultados. Mide validez sintáctica y conformidad con el esquema por separado de la corrección de las respuestas. Un 100 % en una muestra finita no garantiza validez futura.
+
+Las métricas tienen denominadores distintos. TTFT comienza cuando el cliente envía o programa la petición y termina con el primer token visible; el intervalo entre tokens excluye el prefill y puede resumirse por petición antes de agregarlo. El throughput de salida cuenta tokens entregados durante un intervalo definido, mientras que el throughput de peticiones incluye las que terminan y debe informar el drenaje de la cola. La memoria máxima requiere indicar si procede del asignador del proceso, del dispositivo completo o del sistema operativo; no son instrumentos equivalentes.
+
+Una comparación justa mantiene modelo, revisión, cuantización, tokenizador, plantilla, longitud de contexto, límites y muestreo. Si una implementación usa CPU y la otra GPU, los datos siguen siendo observaciones válidas de dos configuraciones, pero no aíslan el coste del servidor. Conserva la traza de cada petición y registra errores, cancelaciones, tiempos de espera y pasos de calentamiento. La <Ref to="p10.speculative-sampling-implementation">decodificación especulativa</Ref> o la <Ref to="p10.weight-only-quantization">cuantización de pesos</Ref> son condiciones experimentales, no detalles que puedas cambiar en una sola columna sin señalarlo.
+
+Fijar el mismo entero como semilla no obliga a dos bibliotecas a generar la misma secuencia aleatoria. Pueden usar generadores distintos, consumir números en otro orden o redondear los logits de forma diferente. Una comparación greedy ayuda a localizar discrepancias de implementación; con muestreo, conserva repeticiones y empareja por tarea sin confundir semillas del mismo nombre con ruido idéntico. También conviene comparar los IDs del prompt, no solo la plantilla en texto: un token especial o un BOS añadido en una ruta cambia el problema que ve el modelo.
+
+El tamaño del archivo no es el presupuesto de memoria del proceso. Un archivo GGUF cuantizado puede estar mapeado en memoria y, a la vez, convertirse a una representación más ancha antes de ejecutarse. Para el archivo [Qwen2.5 3B Q4_K_M](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) usado en el proyecto, el índice declara 3397103616 valores; una copia de todos ellos en FP16 ocupa $2\times3397103616$ bytes, aproximadamente 6.33 GiB, antes de contar cachés, activaciones o memoria reservada por el asignador. El archivo cuantizado ocupa aproximadamente 1.96 GiB. La ficha del modelo indica la licencia Qwen Research. Son cálculos de almacenamiento a partir de las dimensiones, no una medición de pico ni una promesa de que el modelo quepa en una GPU concreta.
+
+Para la caché, el cálculo por token de 36 capas, dos cabezas KV, dimensión 128, dos tensores K/V y dos bytes por valor da $36\times2\times2\times128\times2=36864$ bytes. Con páginas de 16 posiciones, cada página de una petición ocupa 589824 bytes. La reserva real depende de las páginas usadas, la fragmentación de la última página y los lotes temporales; si el planificador copia una caché paginada a un tensor contiguo para atención, esa copia también consume memoria. Mide el máximo observado y el método de muestreo: dos muestras al inicio y al final pueden pasar por alto el pico.
+
+En una comprobación exploratoria del checkpoint fijado, el motor propio en CUDA y llama.cpp en CPU dieron ambos `2+2 is 4.` con 39 tokens de entrada y 8 de salida. Ante `Hello.`, ambas respuestas comenzaron igual, pero la referencia terminó antes. El experimento no establece paridad general: el propio materializa pesos descomprimidos FP16, llama.cpp opera con cuantización y las rutas de cómputo y dispositivos difieren. Una prueba del motor propio devolvió un error al analizar una herramienta y, más tarde, CUDA informó un error no diagnosticado; esos fallos tampoco son resultados válidos del benchmark final.
+
+En otra comprobación sobre la referencia CPU, cerrar el streaming tras el primer fragmento provocó una cancelación registrada por llama.cpp y la liberación posterior del slot; una petición distinta recibió respuesta. Esa observación verifica esa ruta y esa ejecución, no la cancelación del motor CUDA propio. El protocolo del agente exige registrar también los tiempos agotados: en una prueba parcial de cuatro ejecuciones, las dos de un documento completaron la tarea y las dos de tres documentos agotaron el plazo del cliente. Las doce ejecuciones restantes de esa prueba reducida se interrumpieron y no entran en una tasa de éxito.
+
+## Laboratorio: servidor y comparación reproducible
+
+El laboratorio usa [Qwen2.5-3B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF) Q4_K_M en la revisión `7dabda4d13d513e3e842b20f0d435c732f172cbe`, con SHA-256 `626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d`. El tokenizador procede de la revisión `aa8e72537993ba99e69dfaafa59ed015b17504d1` de [Qwen2.5-3B-Instruct](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct). Revisa la licencia indicada en la ficha antes de usar los pesos. La primera descarga es de unos 2 GB, aparte del entorno y la caché. El ejemplo requiere Python, PyTorch con CUDA, Transformers, NumPy, `gguf`, FastAPI, Uvicorn, aiohttp, requests y psutil; se probó con PyTorch 2.11.0, Transformers 5.23 y gguf 0.17.1.
+
+Descarga en una misma carpeta los archivos [descarga](/downloads/p10/l09/download.py), [forward](/downloads/p10/l09/qwen_forward.py), [planificador](/downloads/p10/l09/qwen_batch.py), [DFA](/downloads/p10/l09/token_dfa.py), [servidor](/downloads/p10/l09/server.py), [arranque](/downloads/p10/l09/launch.py), [sonda opcional](/downloads/p10/l09/probe.py), [adaptador de referencia](/downloads/p10/l09/reference.py) y [benchmark](/downloads/p10/l09/benchmark.py). `download.py` imprime las rutas del archivo verificado y del tokenizador. La GPU necesita bastante más espacio que el archivo: el motor descomprime los pesos a FP16, usa caché paginada y agrupa decodes por longitud copiando las páginas a un lote temporal. No es un kernel de atención paginada optimizado y no implementa todas las opciones de Ollama ni todos los esquemas JSON.
+
+En una terminal ejecuta `python download.py` y usa las rutas impresas en `python launch.py --gguf RUTA_GGUF --tokenizer RUTA_TOKENIZADOR --device cuda`. El servidor escucha solo en `127.0.0.1:11434`. En otra terminal, solicita `GET /api/tags` y compara el digest antes de ejecutar el cliente de [evaluación de p05](/p05-agente-rag-local/07-evaluacion-de-agentes/): establece `P05_L07_DIGEST` con el SHA anterior, de modo que el cliente original registre la identidad real. La etiqueta aceptada por este adaptador es `qwen2.5:3b-instruct`; el digest identifica este GGUF, no el digest histórico de Ollama. El agente conserva sus dos configuraciones, 60 tareas y dos semillas. Cierra el proceso al terminar para liberar los pesos.
+
+Para la referencia, inicia por separado llama.cpp b9354 con el **mismo archivo**, contexto total 8192 y dos slots, en `127.0.0.1:11442`; usa `--n-gpu-layers 99 --ctx-size 8192 --parallel 2 --jinja`. Después ejecuta `python reference.py --gguf RUTA_GGUF --tokenizer RUTA_TOKENIZADOR`. El adaptador verifica el SHA y la ruta servida, utiliza la plantilla del GGUF y envía los mismos IDs a `/completion`, sin añadir una gramática de herramientas que el motor propio no usa. No ejecutes simultáneamente ambos modelos en una GPU sin verificar memoria. El muestreo usa temperatura y semilla, top-p 1 y sin penalización de repetición; las implementaciones pueden seguir consumiendo números aleatorios distintos.
+
+Para medir, ejecuta `python benchmark.py --backend propio --pid PID_DEL_MOTOR --output propio.json` con el servidor propio y repite con `--backend llama-cpp --pid PID_DE_LLAMA --output referencia.json` durante la fase de referencia. El script calienta cada servidor y envía los mismos cuatro prompts, con un máximo de 32 tokens, primero con un cliente y después con dos. Registra resultados y fallos, TTFT, latencia, duración total y RSS muestreado del proceso. Guarda las trazas de p05, el protocolo y las versiones: no sustituyas un fallo por una respuesta posterior exitosa.
+
+En la ejecución medida, ambos usaron la misma RTX 3060 y los mismos prompts. Se muestran medianas sobre cuatro peticiones por fila, no percentiles robustos. La referencia se midió mientras otra campaña ocupaba GPU; la del motor propio se midió en una fase distinta. Sus tiempos describen estas condiciones y no aíslan exclusivamente el coste del servidor.
+
+| Motor | Clientes | TTFT (s) | Latencia (s) | Tokens/s |
+| --- | ---: | ---: | ---: | ---: |
+| Propio FP16 | 1 | 0.119 | 3.592 | 8.88 |
+| Propio FP16 | 2 | 0.252 | 6.579 | 9.65 |
+| llama.cpp Q4 | 1 | 0.079 | 0.652 | 49.38 |
+| llama.cpp Q4 | 2 | 0.278 | 0.967 | 66.12 |
+
+El denominador del throughput es el tiempo de pared de las cuatro peticiones, incluido el drenaje; se contabilizaron 128 tokens por fila y no hubo errores en esta muestra. El RSS máximo muestreado del proceso propio fue 1.69 GB en ambas filas; el de llama.cpp, 2.39 GB con un cliente y 2.40 GB con dos. El RSS se muestreó cada 0.5 s, puede perder picos y no incluye el proxy ni equivale a VRAM. En la campaña más larga, los picos **globales** de GPU observados fueron 8456 MiB para la fase propia y 7155 MiB para la referencia, con otros procesos activos: no son memorias exclusivas de cada modelo.
+
+La batería completa del agente produjo 32/120 éxitos con un documento y 37/120 con tres en el motor propio, frente a 37/120 y 42/120 en la referencia. El bootstrap pareado por tarea, con 10000 réplicas, dio diferencias propio menos referencia de -4.17 puntos en ambas configuraciones; los intervalos al 95 % fueron [-10.0, 1.67] y [-11.67, 2.5] puntos. Ambos exceden el margen previamente fijado de ±5 puntos, así que esta muestra **no demuestra equivalencia**. Las 240 ejecuciones por servidor incluyen los fallos de búsqueda, formato, abstención y veredicto.
+
+Para el esquema acotado `{"ok":true}` / `{"ok":false}`, cuatro peticiones del motor propio produjeron 4/4 objetos válidos; una salida interrumpida por longitud no debe contarse como válida. La prueba de herramienta aislada emitió un objeto malformado y el servidor lo conservó como texto, sin inventar una llamada. Streaming devolvió un primer evento y una solicitud posterior respondió tras cerrar la conexión. Estas observaciones no prueban que todos los esquemas, herramientas o cancelaciones sean correctos.
+
+<Warning>El motor de p10-l05 usa pesos sintéticos y eventos en proceso. No es el modelo Qwen ni un servidor HTTP, y sus mediciones no sustituyen la comparación del agente de p05. Cambiar de cuantización, plantilla o contexto entre servidores confunde la comparación. Una petición desconectada que sigue ocupando caché también falsea tanto la memoria como el throughput.</Warning>
+
+## Ejercicios
+
+<NumericExercise id="memoria-dfa" question="¿Cuántos MiB ocupa una tabla densa de 200 estados por 151000 tokens con un entero de 16 bits por entrada? Usa 1 MiB = 1048576 bytes." answer={57.6019287109375} rtol={1e-5} solution="200 × 151000 × 2 = 60400000 bytes; al dividir por 1048576 se obtienen 57.60193 MiB." />
+
+<Quiz id="token-bpe" question="¿Por qué no basta comprobar solo el primer carácter del token?" options={["Cada token BPE contiene siempre un carácter.", "El resto del token puede llevar el autómata a un estado inválido aunque su primer carácter sea válido.", "Porque el vocabulario no contiene puntuación."]} answer={1} optionNotes={["Un token puede contener varios bytes o caracteres.", "Correcto: hay que recorrer el token completo desde el estado actual.", "Los tokenizadores pueden incluir puntuación y fragmentos que la combinan con texto."]} explanation="Una máscara correcta aplica la transición extendida al token entero." />
+
+<Quiz id="comparacion" question="¿Qué comparación permite interpretar mejor la diferencia entre dos servidores?" options={["Prompts, modelo, cuantización, contexto y muestreo iguales; latencia, throughput, memoria y errores documentados.", "Un prompt distinto y solo la mejor latencia de cada servidor.", "La media de tokens por segundo sin informar fallos ni duración."]} answer={0} optionNotes={["Correcto: controla las condiciones y conserva los fallos.", "Cambiar los prompts cambia el trabajo y elegir mínimos oculta variación.", "La media aislada no revela cola, memoria ni peticiones fallidas."]} explanation="El benchmark describe el trabajo y sus condiciones, además de los resultados." />
+
+<CodeExercise id="transiciones-token" prompt="Implementa build_token_transitions(states, delta, vocab). delta asigna (estado, byte entero) a estado destino. Devuelve un diccionario (estado, índice de token) a destino para los tokens no vacíos que se consumen por completo; omite las transiciones que fallan." starter={`def build_token_transitions(states, delta, vocab):
+    pass`} tests={`def test_tokens_compuestos():
+    d={(0,97):1,(1,98):2,(0,98):2}
+    assert build_token_transitions([0,1,2],d,[b'a',b'ab',b'ac',b'']) == {(0,0):1,(0,1):2}
+def test_estado_inicial_distinto():
+    assert build_token_transitions([4],{(4,120):7,(7,121):8},[b'xy']) == {(4,0):8}`} solution={`def build_token_transitions(states, delta, vocab):
+    out = {}
+    for q in states:
+        for i, token in enumerate(vocab):
+            if not token:
+                continue
+            dest = q
+            for byte in token:
+                dest = delta.get((dest, byte))
+                if dest is None:
+                    break
+            if dest is not None:
+                out[q, i] = dest
+    return out`} hints={["Reinicia el estado para cada token y abandona el recorrido al primer byte sin transición."]} />
+
+<KeyIdea>La máscara de tokens es una transición extendida del autómata; la validez del servicio depende también del protocolo, la cancelación y una comparación reproducible bajo la misma carga.</KeyIdea>

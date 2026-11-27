@@ -1,0 +1,17 @@
+import { useState } from 'react';
+import { Widget, Select, Slider, Readout, BarChart, fmtCount } from '@/widgets/kit';
+
+const types=['0e','0o','1e','1o','2e','2o','3e','3o','4e','4o','5e','5o','6e','6o'];
+const options=types.map(v=>({value:v,label:v}));
+type Term={type:string;copies:number};
+const presets:Record<string,{input:Term[];filter:Term[];output:Term[]}>= {
+  mixto:{input:[{type:'0e',copies:2},{type:'1o',copies:1},{type:'2e',copies:1}],filter:[{type:'0e',copies:1},{type:'1o',copies:1},{type:'2e',copies:1}],output:[{type:'0e',copies:2},{type:'1o',copies:1},{type:'2e',copies:1}]},
+  vectores:{input:[{type:'1o',copies:2}],filter:[{type:'1o',copies:1}],output:[{type:'0e',copies:1},{type:'1e',copies:1},{type:'2e',copies:1}]}
+};
+function allowed(a:string,b:string,o:string){const l1=Number(a[0]),l2=Number(b[0]),l=Number(o[0]);return Math.abs(l1-l2)<=l&&l<=l1+l2&&o[1]===(a[1]===b[1]?'e':'o');}
+/** Reglas de triángulo y paridad y conteo de caminos con multiplicidades. */
+export default function Caminos(){const [a,setA]=useState('1o'),[b,setB]=useState('2e'),[o,setO]=useState('2o'),[ca,setCa]=useState(2),[cb,setCb]=useState(2),[co,setCo]=useState(2),[preset,setPreset]=useState('mixto');const l1=Number(a[0]),l2=Number(b[0]),l=Number(o[0]),parity=a[1]===b[1]?'e':'o',ok=allowed(a,b,o),paths=ok?ca*cb*co:0;
+ const upper=(2*l1+1)*(2*l2+1)*(2*l+1)*paths;
+ const data=Array.from({length:7},(_,j)=>({label:String(j),value:Math.abs(l1-l2)<=j&&j<=l1+l2?(2*l1+1)*(2*l2+1)*(2*j+1)*ca*cb*co:0}));
+ const recipe=presets[preset];const mixture=recipe.input.flatMap(x=>recipe.filter.flatMap(y=>recipe.output.filter(z=>allowed(x.type,y.type,z.type)).map(z=>({x,y,z,weights:x.copies*y.copies*z.copies}))));
+ return <Widget layout="bottom" hint="Elige tipos y multiplicidades. El gráfico cuenta un límite superior denso de productos, antes de explotar ceros de Clebsch-Gordan." onReset={()=>{setA('1o');setB('2e');setO('2o');setCa(2);setCb(2);setCo(2);setPreset('mixto');}} controls={<><Select label="Primera irrep" value={a} onChange={setA} options={options}/><Select label="Segunda irrep" value={b} onChange={setB} options={options}/><Select label="Salida" value={o} onChange={setO} options={options}/><Slider label="Multiplicidad de entrada 1" value={ca} min={1} max={8} step={1} onChange={setCa}/><Slider label="Multiplicidad de entrada 2" value={cb} min={1} max={8} step={1} onChange={setCb}/><Slider label="Multiplicidad de salida" value={co} min={1} max={8} step={1} onChange={setCo}/><Select label="Ejemplo de mezcla" value={preset} onChange={setPreset} options={[{value:'mixto',label:'Escalares, vectores y tensores'},{value:'vectores',label:'Dos vectores'}]}/></>} readouts={<><Readout label="Camino permitido" value={ok?'Sí':'No'}/><Readout label="Pesos escalares" value={String(paths)}/><Readout label="Productos densos, cota" value={fmtCount(upper)}/></>}><p>Para las entradas elegidas, el gráfico muestra grados de salida que satisfacen el triángulo con paridad {parity}; cada barra cuenta operaciones densas posibles, no FLOPs medidos.</p><BarChart data={data}/><p>Descomposición de la mezcla: {mixture.length} caminos de tipos y {mixture.reduce((sum,p)=>sum+p.weights,0)} pesos entre copias.</p><ul>{mixture.map(({x,y,z,weights})=><li key={`${x.type}-${y.type}-${z.type}`}>{x.copies}×{x.type} ⊗ {y.copies}×{y.type} → {z.copies}×{z.type}: {weights} {weights===1?'peso':'pesos'}</li>)}</ul></Widget>;}

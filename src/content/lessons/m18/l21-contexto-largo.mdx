@@ -1,0 +1,499 @@
+---
+lesson: m18-l21
+status: completa
+---
+
+import Angles from '@/widgets/m18/l21/Angles';
+import LengthLab from '@/widgets/m18/l21/LengthLab';
+import Sink from '@/widgets/m18/l21/Sink';
+
+## El contexto es una distribución, no solo una cifra
+
+Un modelo entrenado con 2048 tokens puede recibir un documento de 32768 sin que una multiplicación matricial lo impida. Eso no significa que haya aprendido a usarlo: las distancias relativas, la cantidad de competidores en el softmax y las relaciones entre pistas y respuestas son distintas. La <Concept id="m18.length-generalization">generalización en longitud</Concept> pregunta por el comportamiento fuera del rango de entrenamiento; ampliar la ventana declarada no la garantiza.
+
+En RoPE, el par $j$ gira con frecuencia $\omega_j=\theta^{-2j/d}$ y posición $m$. Al comparar consulta y clave, el producto depende del desplazamiento $m-n$. Si el entrenamiento cubre posiciones $0,\dots,L-1$, las distancias alcanzan como máximo $L-1$. Para frecuencias lentas, distancias mayores pueden introducir fases que no aparecieron en entrenamiento; para frecuencias rápidas hay muchas vueltas y la fase se repite. No es correcto afirmar que todo ángulo nuevo causa un fallo ni que todos los pares distinguen posiciones de forma única. La distribución conjunta de puntuaciones y el entrenamiento importan.
+
+<Figure title="Ángulos y frecuencias" interactive caption="Compara la fase máxima en entrenamiento y en el contexto ampliado. Los ángulos no están reducidos módulo 2π; una fase mayor no demuestra por sí sola un error del modelo.">
+  <Angles client:visible />
+</Figure>
+
+## Comprimir sin tratar todas las frecuencias igual
+
+La <Concept id="m18.position-interpolation">interpolación de posiciones</Concept> aplica $m'=m/s$, equivalente a $\omega'_j=\omega_j/s$. En una extensión entera $sL$, la última posición es $sL-1$ y se transforma en $L-1/s$: queda dentro del intervalo continuo $[0,L)$, aunque supera la última posición discreta $L-1$ cuando $s>1$. Si necesitas que ambos extremos discretos coincidan exactamente, usa $m'=m(L-1)/(sL-1)$. La interpolación estándar comprime distancias y reduce resolución, sobre todo en patrones locales rápidos. [Chen et al.](https://arxiv.org/abs/2306.15595) combinan interpolación y ajuste posterior; aplicar una fórmula sin afinar no reproduce automáticamente sus resultados.
+
+El <Concept id="m18.ntk-aware-rope-scaling">escalado NTK-aware</Concept> cambia la base a $\theta'=\theta s^{d/(d-2)}$ para $d>2$ y calcula las frecuencias con esa base. El par más rápido mantiene frecuencia uno, mientras los pares más lentos se comprimen más. El nombre no implica que la función aprendida preserve exactamente su kernel en cualquier red.
+
+El exponente se obtiene al exigir que la frecuencia del último par se reduzca por $s$. Como su exponente es $(d-2)/d$, la condición es $(\theta')^{-(d-2)/d}=\theta^{-(d-2)/d}/s$. Despejar da la base indicada. En contraste con PI, el par de índice cero conserva $\omega_0=1$: se preserva esa escala local, pero las frecuencias intermedias cambian de forma gradual. La comparación solo controla el espectro; no controla lo que aprendieron las proyecciones de consultas y claves.
+
+<Concept id="m18.yarn">YaRN</Concept> mezcla interpolación y extrapolación según la cantidad de vueltas que cada frecuencia realiza en el contexto original. Si $r_j=L\omega_j/(2\pi)$, con umbrales $\alpha<\beta$ define
+
+$$
+\gamma_j=\operatorname{clip}\!\left(\frac{r_j-\alpha}{\beta-\alpha},0,1\right),\qquad
+\omega'_j=(1-\gamma_j)\frac{\omega_j}{s}+\gamma_j\omega_j.
+$$
+
+Las frecuencias de pocas vueltas se interpolan; las de muchas vueltas conservan su frecuencia. Una parametrización publicada usa $\alpha=1$, $\beta=32$ y multiplica los logits por $(1+0.1\ln s)^2$: es la forma equivalente a escalar cada una de Q y K por $1+0.1\ln s$. Es una receta empírica para los modelos estudiados, no un teorema de mejora universal. Es indispensable aplicar la misma variante y escala durante el afinado y la evaluación. [YaRN](https://arxiv.org/abs/2309.00071) describe tanto la rampa como la temperatura.
+
+Para entender la temperatura, fija unos logits $z$ y define $p_i(\beta)=e^{\beta z_i}/\sum_j e^{\beta z_j}$. Su entropía satisface $H(\beta)=\log Z-\beta\mathbb{E}_p[z]$ y $dH/d\beta=-\beta\operatorname{Var}_p(z)\le 0$ cuando $\beta\ge0$. Aumentar el multiplicador concentra esa misma fila o la deja igual si todos los logits coinciden. Cambiar las frecuencias modifica también los propios logits: por eso esta derivación no demuestra que YaRN completo tenga siempre menor entropía ni mejor pérdida que otra variante.
+
+## Caché, sumideros y evaluación
+
+En algunos modelos se observa mucha masa de atención en tokens iniciales incluso cuando no parecen transportar contenido semántico útil: son <Concept id="m18.attention-sinks">sumideros de atención</Concept>. Una hipótesis es que ofrecen un destino estable cuando el softmax debe asignar toda su masa, pero su presencia e intensidad dependen de modelo, cabeza y contexto. [StreamingLLM](https://arxiv.org/abs/2309.17453) conserva unos pocos tokens iniciales y una ventana reciente en la caché KV; elimina los intermedios y mantiene memoria acotada. Puede procesar un flujo más largo que la ventana, pero no recupera información arbitraria ya expulsada. Tampoco debe confundirse procesar indefinidamente con conservar memoria ilimitada.
+
+En una caché convencional con $B$ secuencias, $H$ cabezas KV, $N$ posiciones, dimensión por cabeza $d_h$ y $b$ bytes por escalar, claves y valores ocupan aproximadamente $2BHN d_h b$ bytes por capa, antes de metadatos y alineación. Limitar $N$ acota esa parte de memoria; no elimina el coste de calcular el token actual. Al comparar retención del inicio con una ventana reciente, iguala el número total de posiciones y evita atribuir una mejora simplemente a disponer de más memoria. La forma de asignar posiciones a claves conservadas también debe ser coherente con el esquema posicional empleado.
+
+El experimento local guarda atención de la primera cabeza de la primera capa del mini Llama y compara una caché de 64 posiciones que conserva el inicio con otra que conserva solo posiciones recientes. En esta ejecución la perplejidad fue 14.1855 y 14.1976 respectivamente sobre 512 predicciones. La diferencia es pequeña: no demuestra un colapso al expulsar el primer token ni que esta cabeza sea un sumidero. Las posiciones de la caché conservan sus índices absolutos originales.
+
+<Figure title="Atención inicial y ventana acotada" interactive caption="Explora mapas medidos antes y después de afinar, y compara las dos cachés con igual presupuesto. El color usa raíz cuadrada para revelar pesos pequeños.">
+  <Sink client:visible />
+</Figure>
+
+Un modelo <Concept id="m18.nope">sin codificación posicional explícita</Concept> conserva una máscara causal: las posiciones tienen historias disponibles distintas y pueden inferir información posicional indirecta. Eso no asegura generalización en cualquier tarea. Comparar copia y suma exige especificar distribución, longitudes vistas, criterio de acierto, tamaño de muestra y semilla. Un resultado con longitud 60 no demuestra extrapolación indefinida. [Haviv et al.](https://arxiv.org/abs/2203.16634) y [Kazemnejad et al.](https://arxiv.org/abs/2305.19466) estudian estos efectos; [RASP-L](https://arxiv.org/abs/2310.16028) plantea una hipótesis sobre algoritmos que generalizan, no una garantía sobre todo entrenamiento.
+
+En este ensayo se entrenaron ocho modelos pequeños, uno por combinación de tarea y esquema posicional, 400 pasos cada uno, con entradas de longitud 4 a 20 y semilla 51. Cada punto evalúa 32 ejemplos nuevos con generación voraz. En esta receta ninguno produjo una secuencia completa correcta en las longitudes evaluadas: no sería legítimo atribuir a extrapolación un fallo que también aparece en longitud 20. La precisión por token muestra información adicional, pero no convierte una secuencia parcial en solución correcta. Las posiciones absolutas fuera del entrenamiento son embeddings inicializados sin actualizar.
+
+<Figure title="¿Generaliza a más longitud?" interactive caption="Elige copia o suma, y compara exactitud completa y por token de los ocho modelos realmente entrenados. La terminación EOS cuenta en ambas métricas.">
+  <LengthLab client:visible />
+</Figure>
+
+Una pérdida media baja puede coexistir con una respuesta equivocada que depende de un dato situado al principio. Evalúa pérdida por bandas de posición, recuperación de claves con la pista en varias posiciones y un distractor, y generación real. Acompaña exactitud con número de ejemplos e intervalos de incertidumbre. Una tarea de aguja mide la distribución elegida, no toda comprensión de documentos; mantener el token inicial en caché no equivale a mantener la aguja.
+
+Una prueba de recuperación útil controla la distancia entre pista y consulta, el tamaño del vocabulario de valores y la coincidencia accidental con el relleno. Compara contra azar y contra una versión sin la pista; cambia la ubicación de la pista sin cambiar la respuesta esperada. Si la aguja se ha desalojado de la caché, una respuesta correcta podría venir de patrones o conocimiento previo, de modo que conviene usar valores aleatorios y mantener separados entrenamiento y evaluación. El ejemplo local es deliberadamente mínimo: mide probabilidad y acierto sobre marcadores sintéticos, sin fingir que equivale a responder preguntas sobre un documento real.
+
+## Laboratorio: las frecuencias
+
+La siguiente celda inspecciona frecuencias y una única fila de atención sintética. Se usan vectores aleatorios fijos para aislar la geometría; la entropía obtenida no es la de un modelo entrenado y no predice por sí sola su pérdida.
+
+```python run
+import numpy as np
+
+def frequencies(theta, d, scale, context, method, alpha=1, beta=32):
+    if d < 4 or d % 2 or theta <= 1 or scale < 1 or context < 1:
+        raise ValueError('parámetros inválidos')
+    f = theta ** (-2 * np.arange(d // 2) / d)
+    multiplier = 1.
+    if method == 'pi':
+        f = f / scale
+    elif method == 'ntk':
+        f = (theta * scale ** (d / (d - 2))) ** (-2 * np.arange(d // 2) / d)
+    elif method == 'yarn':
+        if not 0 <= alpha < beta:
+            raise ValueError('umbrales inválidos')
+        turns = context * f / (2 * np.pi)
+        gamma = np.clip((turns - alpha) / (beta - alpha), 0, 1)
+        f = (1 - gamma) * f / scale + gamma * f
+        multiplier = (1 + .1 * np.log(scale)) ** 2
+    elif method != 'base':
+        raise ValueError('método desconocido')
+    return f, multiplier
+
+def diagnostic(method, scale, context=256, d=32, theta=10000):
+    f, temperature = frequencies(theta, d, scale, context, method)
+    n = int(scale * context)
+    rng = np.random.default_rng(5)
+    q, k = rng.normal(size=d).reshape(-1, 2), rng.normal(size=d).reshape(-1, 2)
+    delta = np.arange(n) - (n - 1)
+    angles = delta[:, None] * f[None, :]
+    c, s = np.cos(angles), np.sin(angles)
+    score = (q[:, 0] * (k[:, 0] * c - k[:, 1] * s)
+           + q[:, 1] * (k[:, 0] * s + k[:, 1] * c)).sum(-1) / np.sqrt(d)
+    score *= temperature
+    p = np.exp(score - score.max()); p /= p.sum()
+    entropy = -(p * np.log(np.maximum(p, 1e-300))).sum()
+    return round(float((n-1) * f[-1]), 6), round(float(entropy / np.log(n)), 6)
+
+for scale in (2, 4):
+    for method in ('base', 'pi', 'ntk', 'yarn'):
+        print(scale, method, diagnostic(method, scale))
+```
+
+## Laboratorio local: copia y suma
+
+Para reproducir el barrido, la celda local siguiente entrena desde cero y guarda sus ocho resultados. Con `ORYON_LENGTH_DEVICE=cpu` y `ORYON_LENGTH_THREADS=1` se reproduce la ejecución registrada; por defecto usa CUDA. En copia, los bits de salida usan símbolos distintos de los bits de entrada. En suma, cada símbolo de entrada codifica dos bits y el acarreo se propaga en orden de menor a mayor peso.
+
+```python run runtime=local
+import json, math, os, random
+from pathlib import Path
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+DEVICE=os.environ.get('ORYON_LENGTH_DEVICE','cuda')
+assert DEVICE in ('cpu','cuda') and (DEVICE=='cpu' or torch.cuda.is_available())
+if DEVICE=='cpu' and 'ORYON_LENGTH_THREADS' in os.environ:
+    torch.set_num_threads(int(os.environ['ORYON_LENGTH_THREADS']))
+SEP=4;ZERO=5;ONE=6;EOS=7;VOCAB=8
+
+def make_examples(n,B,task,generator):
+    a=torch.randint(0,2,(B,n),generator=generator);b=torch.randint(0,2,(B,n),generator=generator)
+    if task=='copy': source=a;out=a+ZERO
+    elif task=='addition':
+        source=a+2*b;carry=torch.zeros(B,dtype=torch.long);values=[]
+        for i in range(n):
+            z=a[:,i]+b[:,i]+carry;values.append(z%2+ZERO);carry=z//2
+        values.append(carry+ZERO);out=torch.stack(values,1)
+    else:raise ValueError(task)
+    target=torch.cat((out,torch.full((B,1),EOS)),1)
+    inp=torch.cat((source,torch.full((B,1),SEP),target[:,:-1]),1)
+    labels=torch.cat((torch.full((B,n),-100),target),1)
+    return inp.to(DEVICE),labels.to(DEVICE),source.to(DEVICE),target.to(DEVICE)
+
+def rotary(x):
+    dh=x.shape[-1];freq=10000**(-torch.arange(0,dh,2,device=x.device,dtype=torch.float32)/dh)
+    angle=torch.arange(x.shape[-2],device=x.device,dtype=torch.float32)[:,None]*freq[None,:]
+    c,s=angle.cos(),angle.sin();a,b=x[...,::2],x[...,1::2]
+    return torch.stack((a*c-b*s,a*s+b*c),dim=-1).flatten(-2)
+
+class Block(nn.Module):
+    def __init__(self,d=32,h=2,mode='rope'):
+        super().__init__();self.h=h;self.mode=mode;self.n1=nn.LayerNorm(d);self.n2=nn.LayerNorm(d)
+        self.qkv=nn.Linear(d,3*d);self.o=nn.Linear(d,d);self.ff=nn.Sequential(nn.Linear(d,4*d),nn.GELU(),nn.Linear(4*d,d))
+    def forward(self,x):
+        b,t,d=x.shape;h=self.h;z=self.n1(x);q,k,v=self.qkv(z).chunk(3,-1)
+        q,k,v=[a.reshape(b,t,h,d//h).transpose(1,2) for a in (q,k,v)]
+        if self.mode=='rope':q,k=rotary(q),rotary(k)
+        scores=q@k.transpose(-1,-2)/math.sqrt(d//h)
+        i=torch.arange(t,device=x.device)[:,None];j=torch.arange(t,device=x.device)[None,:]
+        if self.mode=='alibi':
+            slopes=torch.tensor([2**-4,2**-8],device=x.device)[None,:,None,None]
+            scores=scores-slopes*(i-j).clamp(min=0)
+        scores=scores.masked_fill(j>i,float('-inf'));a=scores.softmax(-1)
+        hval=(a@v).transpose(1,2).contiguous().reshape(b,t,d);x=x+self.o(hval)
+        return x+self.ff(self.n2(x))
+
+class Model(nn.Module):
+    def __init__(self,mode,d=32):
+        super().__init__();self.mode=mode;self.emb=nn.Embedding(VOCAB,d);self.pos=nn.Embedding(122,d) if mode=='absolute' else None
+        self.blocks=nn.ModuleList([Block(d,2,mode) for _ in range(2)]);self.final=nn.LayerNorm(d);self.head=nn.Linear(d,VOCAB)
+    def forward(self,x):
+        z=self.emb(x)
+        if self.pos is not None:z=z+self.pos(torch.arange(x.shape[1],device=x.device))[None,:,:]
+        for block in self.blocks:z=block(z)
+        return self.head(self.final(z))
+
+@torch.no_grad()
+def evaluate(model,task,n,B=32):
+    model.eval();g=torch.Generator().manual_seed(4000+n);_,_,source,target=make_examples(n,B,task,g)
+    x=torch.cat((source,torch.full((B,1),SEP,device=DEVICE,dtype=torch.long)),1);generated=[];done=torch.zeros(B,device=DEVICE,dtype=torch.bool)
+    for _ in range(target.shape[1]):
+        token=model(x)[:,-1].argmax(-1);token=torch.where(done,EOS,token);generated.append(token);done|=token==EOS;x=torch.cat((x,token[:,None]),1)
+    pred=torch.stack(generated,1);return {'n':n,'token_accuracy':float((pred==target).float().mean()),'exact':float((pred==target).all(-1).float().mean()),'examples':B}
+
+def train_one(task,mode,steps=400):
+    torch.manual_seed(51)
+    if DEVICE=='cuda':torch.cuda.manual_seed_all(51)
+    rng=random.Random(51);g=torch.Generator().manual_seed(51)
+    model=Model(mode).to(DEVICE);opt=torch.optim.AdamW(model.parameters(),lr=.001)
+    for step in range(steps):
+        n=rng.randint(4,20);x,y,_,_=make_examples(n,16,task,g);model.train()
+        logits=model(x);loss=F.cross_entropy(logits.reshape(-1,VOCAB),y.reshape(-1),ignore_index=-100)
+        opt.zero_grad(set_to_none=True);loss.backward();nn.utils.clip_grad_norm_(model.parameters(),1.0);opt.step()
+        if (step+1)%100==0:print(task,mode,'paso',step+1,'pérdida',float(loss.detach()))
+    metrics=[evaluate(model,task,n) for n in (20,30,40,50,60)]
+    return {'task':task,'mode':mode,'steps':steps,'device':DEVICE,
+            'threads':torch.get_num_threads() if DEVICE=='cpu' else None,
+            'metrics':metrics,'parameters':sum(p.numel() for p in model.parameters())}
+
+results=[]
+for task in ('copy','addition'):
+    for mode in ('absolute','rope','alibi','nope'):
+        row=train_one(task,mode);results.append(row);print(row)
+Path('algorithm-results.json').write_text(json.dumps(results,indent=2),encoding='utf8')
+
+```
+
+## Laboratorio local: extender el mini Llama
+
+Parte de los archivos de las lecciones 11 a 13: `corpus.txt`, `gpt_pytorch.py`, `gpt-pytorch-small.pt` y `mini-llama.pt`, todos en el directorio de trabajo, o usa las variables de entorno indicadas en la lección 13. La semilla 11, tasa 0.001 y variante sin QK-norm determinan el checkpoint inicial. Por defecto usa CUDA; con `ORYON_EXTEND_DEVICE=cpu` y `ORYON_EXTEND_THREADS=1` reproduce la ejecución CPU. Guarda los resultados y los checkpoints en el directorio actual. Entrena con longitud 256 y compara contextos 512 y 1024 antes y después de 20 pasos de afinado. Las pruebas de recuperación usan un marcador, un valor y relleno sintético; no se entrenó específicamente para ellas. La comparación de caché usa las mismas 64 posiciones y comprueba primero que el cálculo incremental sin desalojos coincide con el completo.
+
+```python run runtime=local
+import os, math, json
+from pathlib import Path
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+scope = {}
+exec(Path(os.environ.get('ORYON_GPT_TORCH_CODE','gpt_pytorch.py')).read_text(encoding='utf-8'),scope)
+path = Path(os.environ.get('ORYON_GPT_TORCH','gpt-pytorch-small.pt'))
+corpus = Path(os.environ.get('ORYON_CORPUS','corpus.txt')).read_text(encoding='utf-8')
+base, chars = scope['load_checkpoint'](path, map_location='cpu')
+stoi = {c:i for i,c in enumerate(chars)}
+assert all(c in stoi for c in corpus) and len(corpus)>4000
+ids = torch.tensor([stoi[c] for c in corpus],dtype=torch.long)
+split = int(len(ids)*0.8); train, valid = ids[:split],ids[split:]
+
+class RMS(nn.Module):
+    def __init__(self, weight):
+        super().__init__(); self.weight = nn.Parameter(weight.detach().float().clone())
+    def forward(self,x):
+        return x*torch.rsqrt(x.float().square().mean(-1,keepdim=True)+1e-5)*self.weight
+
+def rotate(z):
+    d = z.shape[-1]
+    assert d % 2 == 0
+    freq = torch.exp(-math.log(10000)*torch.arange(0,d,2,device=z.device,dtype=z.dtype)/d)
+    angles = torch.arange(z.shape[-2],device=z.device,dtype=z.dtype)[:,None]*freq
+    c,s = angles.cos(),angles.sin()
+    even,odd = z[...,0::2],z[...,1::2]
+    return torch.stack((even*c-odd*s,even*s+odd*c),dim=-1).flatten(-2)
+
+class ModernAttention(nn.Module):
+    def __init__(self, original, width, heads, qknorm):
+        super().__init__(); self.heads=heads; self.qknorm=qknorm; self.use_rope=True; self.cap=None
+        for name in ('q','k','v','o'):
+            layer = nn.Linear(width,width,bias=False)
+            layer.weight.data.copy_(getattr(original,name).weight.detach().float())
+            setattr(self,name,layer)
+    def forward(self,x):
+        b,t,d=x.shape; dh=d//self.heads
+        def proj(layer): return layer(x).view(b,t,self.heads,dh).transpose(1,2)
+        q,k,v=proj(self.q),proj(self.k),proj(self.v)
+        if self.use_rope: q,k=rotate(q),rotate(k)
+        if self.qknorm:
+            q=F.normalize(q,dim=-1); k=F.normalize(k,dim=-1)
+            scores=q@k.transpose(-2,-1)*math.sqrt(dh)
+        else:
+            scores=q@k.transpose(-2,-1)/math.sqrt(dh)
+        if self.cap is not None: scores=self.cap*torch.tanh(scores/self.cap)
+        mask=torch.ones((t,t),device=x.device,dtype=torch.bool).tril()
+        scores=scores.masked_fill(~mask,float('-inf'))
+        probs=scores.softmax(-1)
+        self.max_logit=scores.masked_select(mask).abs().max().detach()
+        self.entropy=-(probs*probs.clamp_min(1e-30).log()).sum(-1).mean().detach()
+        out=(probs@v).transpose(1,2).contiguous().view(b,t,d)
+        return self.o(out)
+
+class ModernBlock(nn.Module):
+    def __init__(self, old, width, heads, qknorm):
+        super().__init__(); self.n1=RMS(old.n1.weight); self.n2=RMS(old.n2.weight)
+        self.attn=ModernAttention(old.attn,width,heads,qknorm)
+        hidden=math.ceil((8*width/3)/8)*8
+        self.gate=nn.Linear(width,hidden,bias=False); self.up=nn.Linear(width,hidden,bias=False)
+        self.down=nn.Linear(hidden,width,bias=False)
+        for layer in (self.gate,self.up,self.down): nn.init.normal_(layer.weight,std=0.02)
+    def forward(self,x):
+        x=x+self.attn(self.n1(x)); z=self.n2(x)
+        return x+self.down(F.silu(self.gate(z))*self.up(z))
+
+class MiniLlama(nn.Module):
+    def __init__(self, old, qknorm):
+        super().__init__(); c=old.config
+        self.token=nn.Embedding(c['vocab'],c['width'])
+        self.token.weight.data.copy_(old.token.weight.detach().float())
+        self.blocks=nn.ModuleList([ModernBlock(b,c['width'],c['heads'],qknorm) for b in old.blocks])
+        self.final=RMS(old.final.weight)
+        self.register_buffer('position_table',None)
+    def logits(self,x):
+        h=self.token(x)
+        if self.position_table is not None: h=h+self.position_table[:x.shape[1]][None,:,:]
+        for block in self.blocks: h=block(h)
+        return F.linear(self.final(h),self.token.weight)
+    def forward(self,x,y):
+        logits=self.logits(x)
+        return F.cross_entropy(logits.reshape(-1,logits.shape[-1]),y.reshape(-1))
+
+
+import hashlib, time
+import numpy as np
+device=os.environ.get('ORYON_EXTEND_DEVICE','cuda')
+assert device in ('cpu','cuda') and (device=='cpu' or torch.cuda.is_available())
+if device=='cpu' and 'ORYON_EXTEND_THREADS' in os.environ:torch.set_num_threads(int(os.environ['ORYON_EXTEND_THREADS']))
+rotate_original=rotate; globals13=ModernAttention.forward.__globals__
+
+state=torch.load('mini-llama.pt',map_location='cpu',weights_only=True)
+assert state['characters']==chars and not state['qknorm'] and state['config']==base.config
+torch.manual_seed(101)
+net=MiniLlama(base,False).to(device);net.load_state_dict(state['state_dict'],strict=True)
+train=train.to(device);valid=valid.to(device);gen=torch.Generator(device=device).manual_seed(101)
+print('checkpoint SHA256',hashlib.sha256(Path('mini-llama.pt').read_bytes()).hexdigest(),flush=True)
+
+def set_rope(method,scale,context=256):
+    def rotate(z):
+        d=z.shape[-1]; j=torch.arange(0,d,2,device=z.device,dtype=z.dtype)
+        freq=torch.exp(-math.log(10000)*j/d)
+        if method=='pi':freq=freq/scale
+        if method=='ntk':freq=torch.exp(-math.log(10000*scale**(d/(d-2)))*j/d)
+        if method=='yarn':
+            ramp=((context*freq/(2*math.pi)-1)/31).clamp(0,1)
+            freq=freq*((1-ramp)/scale+ramp)
+        angle=torch.arange(z.shape[-2],device=z.device,dtype=z.dtype)[:,None]*freq
+        c,s=angle.cos(),angle.sin(); a,b=z[...,0::2],z[...,1::2]
+        return torch.stack((a*c-b*s,a*s+b*c),dim=-1).flatten(-2)
+    globals13['rotate']=rotate
+    # La escala de logits equivale a multiplicar Q por el factor de temperatura.
+    mult=(1+.1*math.log(scale))**2 if method=='yarn' else 1.
+    for block in net.blocks:
+        block.attn._temperature=mult
+    return mult
+
+def modify_temperature():
+    original=ModernAttention.forward
+    def forward(attn,x):
+        b,t,d=x.shape;dh=d//attn.heads
+        def project(layer):return layer(x).view(b,t,attn.heads,dh).transpose(1,2)
+        q,k,v=project(attn.q),project(attn.k),project(attn.v)
+        q,k=globals13['rotate'](q),globals13['rotate'](k)
+        scores=q@k.transpose(-2,-1)/math.sqrt(dh)*attn._temperature
+        mask=torch.ones((t,t),device=x.device,dtype=torch.bool).tril();probs=scores.masked_fill(~mask,float('-inf')).softmax(-1)
+        attn.last_probs=probs.detach()
+        return attn.o((probs@v).transpose(1,2).contiguous().view(b,t,d))
+    ModernAttention.forward=forward
+modify_temperature()
+
+def train_steps(model,n,steps,lr,seed,stage):
+    rng=torch.Generator(device=device).manual_seed(seed);opt=torch.optim.AdamW(model.parameters(),lr=lr)
+    checkpoint=Path('checkpoint-'+stage+'.pt');model.train();losses=[];start=0
+    if checkpoint.exists():
+        saved=torch.load(checkpoint,map_location=device,weights_only=False)
+        model.load_state_dict(saved['model']);opt.load_state_dict(saved['optimizer'])
+        rng.set_state(saved['generator'].cpu());losses=saved['losses'];start=saved['step']
+        print('reanuda',stage,start,flush=True)
+    for step in range(start,steps):
+        starts=torch.randint(len(train)-n-1,(2,),generator=rng,device=device)
+        x=torch.stack([train[s:s+n] for s in starts]);y=torch.stack([train[s+1:s+n+1] for s in starts])
+        loss=model(x,y);opt.zero_grad(set_to_none=True);loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.);opt.step();losses.append(float(loss.detach()))
+        if (step+1)%min(50,steps)==0:
+            print('longitud',n,'paso',step+1,'loss',losses[-1],flush=True)
+            temporary=checkpoint.with_suffix('.tmp')
+            torch.save({'step':step+1,'model':model.state_dict(),'optimizer':opt.state_dict(),
+                        'generator':rng.get_state(),'losses':losses},temporary)
+            temporary.replace(checkpoint)
+            if Path('pause').exists():print('pausa tras guardar',checkpoint,flush=True);raise SystemExit(0)
+    return losses
+
+@torch.no_grad()
+def evaluate(n):
+    net.eval();x=valid[:n][None,:];y=valid[1:n+1][None,:];logits=net.logits(x)
+    per=F.cross_entropy(logits.reshape(-1,len(chars)),y.reshape(-1),reduction='none').reshape(n)
+    sections=[float(v.mean()) for v in torch.tensor_split(per,8)]
+    matrix=net.blocks[0].attn.last_probs[0,0].float().cpu().numpy()
+    return {'loss':float(per.mean()),'bins':sections,'attention':matrix[::max(1,n//32),:32].tolist()}
+
+@torch.no_grad()
+def retrieval(distance, trials=16):
+    # Un marcador de clave, valor y separador; el relleno no contiene marcadores.
+    # La tarea no formó parte del entrenamiento y se mide sin prometer éxito.
+    key,sep=0,1
+    values=torch.arange(2,2+trials,device=device)
+    filler=torch.full((trials,distance),len(chars)-1,device=device,dtype=torch.long)
+    prompt=torch.cat((torch.full((trials,1),key,device=device),values[:,None],
+                      torch.full((trials,1),sep,device=device),filler,
+                      torch.full((trials,1),key,device=device)),1)
+    net.eval(); logits=torch.cat([net.logits(prompt[i:i+4])[:,-1] for i in range(0,trials,4)],0);p=logits.softmax(-1)
+    return {'distance':distance,'trials':trials,'accuracy':float((p.argmax(-1)==values).float().mean()),
+            'mean_probability':float(p.gather(1,values[:,None]).mean())}
+
+@torch.no_grad()
+def streaming(keep_sink,window=64,limit=512):
+    # Caché KV real por capa, con índices globales y mismo presupuesto total.
+    # Se conserva el primer token solo en la variante sink; el resto es reciente.
+    net.eval(); caches=[{'k':None,'v':None,'positions':[]} for _ in net.blocks];losses=[]
+    for t in range(limit):
+        h=net.token(valid[t].reshape(1,1));pos=torch.tensor([t],device=device)
+        for idx,block in enumerate(net.blocks):
+            a=block.attn;z=block.n1(h);d=z.shape[-1];dh=d//a.heads
+            def project(layer):return layer(z).view(1,1,a.heads,dh).transpose(1,2)
+            q,k,v=project(a.q),project(a.k),project(a.v)
+            f=torch.exp(-math.log(10000)*torch.arange(0,dh,2,device=device,dtype=q.dtype)/dh)
+            ang=pos[:,None]*f;c,s=ang.cos(),ang.sin()
+            def rotation(x):
+                even,odd=x[...,0::2],x[...,1::2]
+                return torch.stack((even*c-odd*s,even*s+odd*c),dim=-1).flatten(-2)
+            q,k=rotation(q),rotation(k);cache=caches[idx]
+            K=k if cache['k'] is None else torch.cat((cache['k'],k),-2)
+            V=v if cache['v'] is None else torch.cat((cache['v'],v),-2)
+            positions=cache['positions']+[t]
+            if len(positions)>window:
+                selected=([0]+list(range(len(positions)-(window-1),len(positions)))) if keep_sink else list(range(len(positions)-window,len(positions)))
+                K,V=K[:,:,selected],V[:,:,selected];positions=[positions[i] for i in selected]
+            cache.update(k=K,v=V,positions=positions)
+            p=(q@K.transpose(-2,-1)/math.sqrt(dh)).softmax(-1)
+            out=a.o((p@V).transpose(1,2).contiguous().view(1,1,d));h=h+out
+            z=block.n2(h);h=h+block.down(F.silu(block.gate(z))*block.up(z))
+        logits=F.linear(net.final(h),net.token.weight)
+        losses.append(float(F.cross_entropy(logits.reshape(1,-1),valid[t+1].reshape(1))))
+    return {'keep_sink':keep_sink,'window':window,'n':limit,'loss':sum(losses)/len(losses),
+            'perplexity':math.exp(sum(losses)/len(losses)),'final_positions':caches[0]['positions']}
+
+if __name__=='__main__':
+    set_rope('base',1); history=train_steps(net,256,200,.0003,101,'base-256')
+    base_state={k:v.detach().cpu().clone() for k,v in net.state_dict().items()}
+    torch.save(base_state,'mini-llama-256.pt')
+    print('SHA256 T256',hashlib.sha256(Path('mini-llama-256.pt').read_bytes()).hexdigest(),flush=True)
+    result_path=Path('extension-results.json')
+    results=json.loads(result_path.read_text(encoding='utf8')) if result_path.exists() else {'training':history,'rows':[]}
+    # La comparación de cachés utiliza RoPE base y el mismo presupuesto de 64 claves.
+    if 'streaming' not in results:
+        full=evaluate(32)['loss'];cache=streaming(False,window=32,limit=32)['loss']
+        assert abs(full-cache)<1e-4,(full,cache)
+        print('KV frente a cálculo completo',full,cache,flush=True)
+        results['streaming']=[streaming(True),streaming(False)]
+        result_path.write_text(json.dumps(results),encoding='utf8')
+    for scale in (2,4):
+        for method in ('base','pi','ntk','yarn'):
+            if any(row['scale']==scale and row['method']==method for row in results['rows']):continue
+            net.load_state_dict(base_state);mult=set_rope(method,scale)
+            before=evaluate(256*scale)
+            before['retrieval']=[retrieval(distance) for distance in (32,128,256*scale-4)]
+            finetune=train_steps(net,256*scale,20,.0001,201+scale,f'{method}-{scale}')
+            after=evaluate(256*scale)
+            after['retrieval']=[retrieval(distance) for distance in (32,128,256*scale-4)]
+            row={'method':method,'scale':scale,'logit_multiplier':mult,'before':before,'after':after,'finetune':finetune}
+            results['rows'].append(row)
+            result_path.write_text(json.dumps(results),encoding='utf8')
+            print(method,scale,'loss antes/después',before['loss'],after['loss'],flush=True)
+
+```
+
+La ejecución CPU partió del checkpoint regenerado de la lección 13, entrenó 200 pasos con $T=256$ y afinó 20 pasos por método y escala. El hash SHA-256 del checkpoint de contexto 256 fue `63964d3a85e4c99137a456d385d69717c2b5104056e678c271812e2da53c5d93`. La pérdida se mide sobre una ventana fija reservada, en nats por carácter; se guardan además ocho bandas por posición.
+
+| Método | 512 antes | 512 después | 1024 antes | 1024 después |
+| --- | ---: | ---: | ---: | ---: |
+| Sin escalar | 2.6604 | 2.6386 | 2.6778 | 2.6523 |
+| PI | 2.6732 | 2.6522 | 2.6942 | 2.6701 |
+| NTK-aware | 2.6611 | 2.6385 | 2.6770 | 2.6523 |
+| YaRN | 2.6568 | 2.6346 | 2.6850 | 2.6528 |
+
+Las diferencias son pequeñas en un modelo y corpus de juguete; el orden no establece una clasificación general. La recuperación sintética obtuvo 0 de 16 en todas las distancias y variantes, antes y después del afinado. El modelo no fue entrenado en ese formato de clave, por lo que ese resultado no separa olvido de falta de aprendizaje de la tarea. La verificación incremental sin expulsiones coincidió con el cálculo completo: pérdidas 2.5759269 y 2.5759268. El resultado ilustra por qué pérdida y recuperación deben medirse por separado, no que esta receta resuelva contextos largos.
+
+## Ejercicios
+
+<NumericExercise id="base-ntk" question="Para θ=10000, d=128 y una extensión de 4096 a 16384, calcula la nueva base NTK-aware. Redondea a dos decimales." answer={40889.94} solution="s=4; θ′=10000 × 4^(128/126)=40889.942 aproximadamente." />
+
+<Quiz id="metodos" question="¿Qué estrategia expresa mejor las condiciones de una extensión?" options={["Sin afinado se puede probar un escalado y medirlo; con afinado se emplea la misma escala; con recursos mayores se puede entrenar con contextos largos", "Cambiar la escala entre afinado y evaluación siempre mejora", "PI garantiza resolución local idéntica", "La perplejidad media demuestra recuperación de cualquier dato"]} answer={0} optionNotes={["Cada decisión requiere evaluación bajo la distribución de uso.","Cambiar las posiciones introduce una distribución distinta.","Las distancias se comprimen.","Una prueba específica de recuperación ofrece evidencia adicional."]} explanation="La disponibilidad de cómputo cambia las opciones, pero ninguna garantiza el resultado sin medir." />
+
+<CodeExercise id="frecuencias-yarn" prompt="Implementa yarn_frequencies(theta, d, scale, context, alpha=1, beta=32). Devuelve las d/2 frecuencias con la rampa descrita en el texto. context es la longitud original, necesaria para calcular el número de vueltas. Rechaza parámetros inválidos." starter={`import numpy as np
+def yarn_frequencies(theta,d,scale,context,alpha=1,beta=32):
+    pass`} tests={`import numpy as np
+def test_unidad():
+    "Con escala 1 se recuperan las frecuencias originales"
+    f=yarn_frequencies(10000,32,1,256)
+    assert f is not None and np.allclose(f,10000**(-2*np.arange(16)/32))
+def test_rampa():
+    "Una frecuencia rápida se conserva y la lenta se comprime"
+    f=yarn_frequencies(10000,128,4,4096)
+    base=10000**(-2*np.arange(64)/128)
+    assert np.isclose(f[0],base[0]) and np.isclose(f[-1],base[-1]/4)
+def test_invalido():
+    "Los umbrales y la dimensión deben ser válidos"
+    for d,a,b in [(3,1,32),(32,2,1)]:
+        try: yarn_frequencies(10000,d,4,4096,a,b)
+        except ValueError: continue
+        assert False
+`} solution={`import numpy as np
+def yarn_frequencies(theta,d,scale,context,alpha=1,beta=32):
+    if d<4 or d%2 or theta<=1 or scale<1 or context<1 or not 0<=alpha<beta:
+        raise ValueError('parámetros inválidos')
+    f=theta**(-2*np.arange(d//2)/d)
+    gamma=np.clip((context*f/(2*np.pi)-alpha)/(beta-alpha),0,1)
+    return (1-gamma)*f/scale+gamma*f`} hints={["Calcula primero las frecuencias originales y el número de vueltas durante el contexto original.","La rampa vale cero para pocas vueltas y uno para muchas."]} />
+
+<ProofExercise id="rango-pi" statement="Demuestra la cota continua de la interpolación estándar y explica su coste local." setup="El contexto original usa índices 0 a L−1 y el ampliado 0 a sL−1, con s entero mayor que 1." steps={[
+  {prompt:"¿Cuál es la mayor posición interpolada?",options:["L−1/s", "L−1", "sL−1"],answer:0,optionNotes:["Se divide el mayor índice ampliado por s.","Es el máximo discreto original, no el de m/s.","Ese es el índice antes de interpolar."]},
+  {prompt:"¿Qué intervalo contiene todos los valores interpolados?",options:["[0,L)", "[0,L−1] exactamente", "[L,sL)"],answer:0,optionNotes:["L−1/s es menor que L.","El máximo supera L−1 si s>1.","El mínimo es cero."]},
+  {prompt:"¿Qué pasa con una distancia de un token?",options:["Pasa a 1/s y reduce la separación angular", "Se multiplica por s", "No cambia"],answer:0,optionNotes:["Cada fase se calcula en una posición comprimida.","Es la operación inversa.","Solo si s=1."]}
+]} conclusion="La cota es continua; para coincidir exactamente con los extremos discretos puede usarse (L−1)/(sL−1). Menor separación angular implica menos resolución local." />
+
+<KeyIdea>Una ventana más larga y una pérdida menor son resultados distintos de recuperar información lejana. Compara métodos bajo las mismas condiciones, incluyendo afinado, posiciones, caché y tarea.</KeyIdea>

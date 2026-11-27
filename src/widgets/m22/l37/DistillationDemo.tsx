@@ -1,0 +1,17 @@
+import { useState } from 'react';
+import { Widget, Slider, Segmented, Select, Readout, num } from '@/widgets/kit';
+import data from './ad-results.json';
+type Task='bandit'|'grid';type Context='1'|'64';
+type Row={seed:number;task:Task;context:number;rewards:number[];goal:number|null;probabilities:number[]|null;episodes:{action:number;path:number[]}[]};
+const records=data as Row[];
+export default function DistillationDemo(){
+ const [task,setTask]=useState<Task>('bandit'),[context,setContext]=useState<Context>('64'),[seed,setSeed]=useState('0'),[episode,setEpisode]=useState(1);
+ const row=records.find(r=>r.task===task&&r.context===Number(context)&&r.seed===200000+Number(seed))!;
+ const first=row.rewards.slice(0,10).reduce((a,b)=>a+b,0)/10,last=row.rewards.slice(-10).reduce((a,b)=>a+b,0)/10,shown=row.episodes[episode-1],path=shown.path;
+ return <Widget hint="Elige evaluación retenida, longitud de contexto y episodio. Son trayectorias guardadas del modelo real con pesos fijos." onReset={()=>{setTask('bandit');setContext('64');setSeed('0');setEpisode(1)}}
+ controls={<><Segmented label="Tarea" value={task} onChange={setTask} options={[{value:'bandit',label:'Bandit'},{value:'grid',label:'Grid'}]}/><Segmented label="Contexto" value={context} onChange={setContext} options={[{value:'1',label:'1 paso'},{value:'64',label:'64 pasos'}]}/><Select label="Evaluación retenida" value={seed} onChange={setSeed} options={Array.from({length:32},(_,i)=>({value:String(i),label:`Evaluación ${i+1}`}))}/><Slider label="Episodio" min={1} max={40} step={1} value={episode} onChange={setEpisode}/></>}
+ readouts={<><Readout label="Recompensa en episodio" value={String(row.rewards[episode-1])}/><Readout label="Media episodios 1 a 10" value={num(first,2)}/><Readout label="Media episodios 31 a 40" value={num(last,2)}/><Readout label="Pesos" value="fijos"/></>}>
+ {task==='bandit'?<div style={{padding:'1rem',color:'var(--ink)',lineHeight:1.8}}><div>Acción elegida: brazo {shown.action+1}</div><div>Probabilidades reales, ocultas al agente: {row.probabilities!.map(x=>num(x,2)).join(' / ')}</div><div>Se representa una tarea retenida; cada recompensa es una muestra Bernoulli.</div></div>:<><div style={{display:'grid',gridTemplateColumns:'repeat(4,minmax(0,1fr))',gap:3,maxWidth:260,margin:'1rem auto'}}>{Array.from({length:16},(_,i)=><div key={i} style={{textAlign:'center',padding:'.6rem .1rem',border:'1px solid var(--line)',borderRadius:'var(--r-sm)',background:i===row.goal?'var(--brand-soft)':path.includes(i)?'var(--surface-3)':'var(--surface)',color:'var(--ink)',fontSize:'var(--text-xs)'}}>{i===row.goal?'Meta':i===path[path.length-1]?'Agente':i===0?'Inicio':path.includes(i)?'·':''}</div>)}</div><p style={{padding:'0 .7rem',fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>La ruta se reconstruye con las acciones reales guardadas. La meta se muestra para evaluar, pero el actor no la recibe.</p></>}
+ <div style={{display:'grid',gridTemplateColumns:'repeat(40,minmax(0,1fr))',gap:2,alignItems:'end',height:56,padding:'.4rem .7rem'}}>{row.rewards.map((r,i)=><span key={i} title={`Episodio ${i+1}: ${r}`} style={{height:r?'100%':'8%',background:r?'var(--viz-1)':'var(--surface-3)',outline:i===episode-1?'2px solid var(--viz-8)':'none'}}/>)}</div><p style={{padding:'0 .7rem .4rem',fontSize:'var(--text-xs)',color:'var(--ink-2)'}}>Barras: recompensa por episodio. No se prometen mejoras en cada trayectoria ni al promediar tareas.</p>
+ </Widget>;
+}

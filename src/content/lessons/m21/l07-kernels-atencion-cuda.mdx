@@ -1,0 +1,495 @@
+---
+lesson: m21-l07
+status: completa
+---
+
+import FlashPrograms from '@/widgets/m21/l07/FlashPrograms';
+import BackwardFlow from '@/widgets/m21/l07/BackwardFlow';
+import MaskBlocks from '@/widgets/m21/l07/MaskBlocks';
+
+## Del algoritmo al programa de GPU
+
+En <Ref to="m18.flash-attention">FlashAttention</Ref> aprendiste que la atención exacta puede procesarse por bloques sin guardar la matriz cuadrática de probabilidades. El kernel debe además asignar trabajo a programas, manejar máscaras y bordes, acumular con suficiente precisión y decidir qué información guardar para el backward. El primer artículo de [FlashAttention](https://arxiv.org/abs/2205.14135) optimiza el tráfico entre memoria y SRAM; [FlashAttention-2](https://arxiv.org/abs/2307.08691) mejora el reparto de trabajo y el paralelismo. Una nueva versión no garantiza siempre mayor velocidad para toda forma y GPU.
+
+El <Concept id="m21.triton-flash-attention">forward por bloques en Triton</Concept> asigna un programa a un bloque de consultas de una cabeza y un elemento del lote. El programa lee su tesela de $Q$ y recorre teselas de $K,V$. Para cada bloque calcula puntuaciones $S=QK\T/\sqrt d$, aplica la máscara y actualiza el máximo $m$, la suma $\ell$ y el acumulador de salida. Con $m'$ el nuevo máximo, reescala los acumuladores antiguos por $e^{m-m'}$ antes de añadir el bloque. Al final escribe $O$ y $\operatorname{LSE}=m+\log\ell$ por fila. Esta es la <Ref to="m18.online-softmax">softmax online</Ref> aplicada al <Ref to="m21.triton-programming-model">modelo de programas</Ref> de Triton.
+
+<Figure title="Programas y bloques de atención" interactive caption="Cada fila es un programa de consultas y cada columna una tesela de claves. Los bloques por encima de la diagonal causal pueden saltarse por completo.">
+  <FlashPrograms client:visible />
+</Figure>
+
+Con bloques cuadrados del mismo tamaño, un bloque de claves estrictamente posterior al bloque de consultas es completamente inválido y no necesita producto matricial. El bloque diagonal contiene posiciones válidas e inválidas y necesita máscara por elemento. Para $T=4096$ y bloques de 128, hay 32 bloques por eje: se saltan $32\cdot31/2=496$ de 1024, el 48.4375 %. El conteo incluye bloques diagonales completos en el trabajo ejecutado y no afirma que su coste aritmético sea exactamente el de un bloque lleno.
+
+Las filas sin ninguna clave válida necesitan una política explícita. Si se comienza con $m=-\infty$ y se actualiza con otro $-\infty$, la resta produce NaN. En una máscara causal cuadrada usual cada consulta válida puede verse a sí misma; al mezclar longitudes, documentos o padding esa hipótesis puede fallar. El kernel debe elegir y comprobar qué salida y gradiente espera para filas vacías.
+
+La actualización online merece una comprobación concreta. Supón que los bloques procesados tienen máximo $m$ y suma $\ell=\sum_j e^{S_j-m}$, y que el bloque nuevo tiene máximo $m_b$. Al elegir $m'=\max(m,m_b)$, la contribución antigua pasa a ser $e^{m-m'}\ell$. Los nuevos términos son $e^{S_j-m'}$. El mismo factor reescala el acumulador $A=\sum_j e^{S_j-m}V_j$. Después de incorporar todos los bloques, $O=A/\ell$. El LSE conserva la escala perdida por los desplazamientos y permite reconstruir $P$ en backward.
+
+Una implementación real usa acumuladores de precisión y unidades matriciales compatibles con el tipo de entrada. En BF16, por ejemplo, convertir probabilidades para alimentar un producto matricial introduce redondeo aunque la suma y el máximo se mantengan en FP32. Es normal contrastar con una referencia de mayor precisión y fijar tolerancias acordes, pero una tolerancia grande no debe esconder un índice causal equivocado. Prueba secuencias no divisibles por el tamaño de bloque y valores extremos, además de un caso pequeño que permita inspeccionar la matriz densa.
+
+La diferencia de memoria se ve con una cuenta concreta. Para lote uno, 16 cabezas y $T=4096$, una matriz completa de puntuaciones FP32 necesita $16\cdot4096^2\cdot4=1073741824$ bytes, exactamente 1 GiB. Guardar un LSE FP32 por fila necesita 262144 bytes; una salida BF16 con $d=64$ necesita 8388608 bytes. Estas cifras no incluyen $Q,K,V$, gradientes ni otros temporales, y el sistema puede materializar matrices adicionales. El algoritmo evita la matriz cuadrática persistente, pero no hace que el trabajo de atención densa deje de crecer cuadráticamente.
+
+La tesela también afecta al paralelismo. Si cada programa posee un bloque de consultas, el número de programas es lote por cabezas por $\lceil T/B_M\rceil$. Para pocas cabezas o secuencias cortas puede haber muy pocos programas para ocupar la GPU; para secuencias largas y máscara causal, los primeros programas recorren menos claves que los últimos. Aumentar $B_M$ reduce el número de programas y amortiza parte de las cargas, pero aumenta el acumulador y puede reducir la ocupación. La forma más rápida depende de la arquitectura y debe medirse, no se deduce solo de una fórmula de FLOPs.
+
+## Recalcular probabilidades en backward
+
+Sea $P=\operatorname{softmax}(S)$ y $O=PV$. Con gradiente $dO$, las fórmulas son $dV=P\T dO$, $dP=dO V\T$ y $dS=P\odot(dP-D)$, donde $D_i=\sum_j P_{ij}dP_{ij}$. Como $O_i=\sum_jP_{ij}V_j$,
+
+$$
+D_i=\sum_k dO_{ik}O_{ik}=\sum_jP_{ij}\sum_k dO_{ik}V_{jk}
+=\sum_jP_{ij}dP_{ij}.
+$$
+
+La igualdad permite calcular $D$ a partir de $O,dO$ sin guardar $P$. Después se reconstruye cada bloque mediante $P_{ij}=\exp(S_{ij}-\operatorname{LSE}_i)$ y se obtiene $dQ=dS K/\sqrt d$, $dK=dS\T Q/\sqrt d$. El <Concept id="m21.flash-attention-backward-kernel">backward del kernel</Concept> puede usar un programa por bloque de claves para $dK,dV$ y otro por bloque de consultas para $dQ$. Ambas pasadas recomputan probabilidades, pero cada salida tiene un propietario y evita conflictos. Una alternativa usa atomics o un buffer de parciales para sumar contribuciones a $dQ$: cambia memoria, tráfico, coste y orden de suma.
+
+El factor $1/\sqrt d$ aparece en $dQ$ y $dK$ porque deriva la escala aplicada a $QK\T$; no se aplica a $dV$. Las posiciones enmascaradas tienen probabilidad y derivada cero. Un kernel por bloque de claves recorre todos los bloques de consultas que pueden atender a esas claves; uno por bloque de consultas hace el recorrido opuesto. En ambos casos la suma debe incluir todos los bloques válidos, incluso el último parcial. Si un programa omite una región futura causal, debe mantener la misma condición de frontera en forward y backward.
+
+Con atomics flotantes, las contribuciones pueden llegar en órdenes distintos, y la no asociatividad de la suma puede cambiar los últimos bits. Sin atomics, un buffer temporal permite escribir un parcial por par de bloques y reducirlo después; esa estrategia puede consumir una fracción importante de la memoria que se intentaba ahorrar. La alternativa de recomputar en un kernel separado reduce conflictos y buffer, pero vuelve a leer entradas y hacer productos. El mejor reparto depende de longitud, número de cabezas, dimensión y arquitectura.
+
+<Figure title="Quién escribe cada gradiente" interactive caption="Compara una cuenta lógica de escrituras dQ para atomics y para un kernel separado. No es una medición de transacciones físicas.">
+  <BackwardFlow client:visible />
+</Figure>
+
+En GQA varias cabezas de consulta comparten una cabeza de claves y valores. Si $H_q$ es divisible por $H_{kv}$, la cabeza $h$ usa $\lfloor h/(H_q/H_{kv})\rfloor$. Los gradientes de $K,V$ deben sumar las contribuciones de todas las cabezas de consulta que comparten esa cabeza. Una ventana causal restringe además $j\le i$ y $i-j<w$; si hay longitudes variables, se combinan las condiciones por posición. Verifica la semántica elegida antes de comparar contra otro backend.
+
+Por ejemplo, con ocho cabezas de consulta y dos de claves y valores, las consultas 0 a 3 usan la cabeza KV 0 y las consultas 4 a 7 usan KV 1. En forward cada programa puede seleccionar esa cabeza sin duplicar físicamente sus tensores. En backward, un propietario de la cabeza KV 0 debe sumar los cuatro gradientes parciales correspondientes. Una referencia que repite $K,V$ para cada cabeza de consulta es útil para comprobar la semántica, aunque consume más memoria; autograd acumula después las contribuciones en los tensores originales compartidos.
+
+Las longitudes de consulta y de clave pueden ser diferentes. El índice de una posición acolchada debe impedir tanto la lectura de datos inválidos como la escritura de contribuciones a gradientes. Una fila con consulta válida pero cero claves exige una convención definida: por ejemplo, salida y gradientes cero, con un valor auxiliar de LSE que no se use sin la máscara de validez. Compara esa convención con la del backend de referencia antes de asumir que ambas implementaciones son equivalentes. El código causal más simple con una diagonal siempre válida no cubre por sí solo ese caso.
+
+## Comprobar la recomputación en pequeño
+
+Este control CPU calcula atención causal en bloques y reconstruye $P$ en el backward usando solo el LSE guardado. No ejecuta un kernel de GPU ni demuestra su velocidad. La referencia densa conserva $P$ para que puedas comparar ambos gradientes.
+
+```python run title="Softmax online y backward por bloques"
+import numpy as np
+rng=np.random.default_rng(7);t,d=11,8
+q=rng.normal(size=(t,d));k=rng.normal(size=(t,d));v=rng.normal(size=(t,d));do=rng.normal(size=(t,d))
+scores=q@k.T/np.sqrt(d);valid=np.arange(t)[:,None]>=np.arange(t)[None,:]
+masked=np.where(valid,scores,-np.inf);mx=masked.max(axis=1)
+p=np.exp(masked-mx[:,None]);p/=p.sum(axis=1,keepdims=True)
+ref=p@v;delta=(do*ref).sum(axis=1)
+dp=do@v.T;ds=p*(dp-delta[:,None]);refdq=ds@k/np.sqrt(d);refdk=ds.T@q/np.sqrt(d);refdv=p.T@do
+m=np.full(t,-np.inf);den=np.zeros(t);acc=np.zeros((t,d))
+for start in range(0,t,4):
+    end=min(t,start+4);z=masked[:,start:end];new=np.maximum(m,z.max(axis=1))
+    safe=np.where(np.isfinite(new),new,0.)
+    old=np.exp(m-safe);prob=np.exp(z-safe[:,None])
+    acc=acc*old[:,None]+prob@v[start:end];den=den*old+prob.sum(axis=1);m=new
+out=acc/den[:,None];lse=m+np.log(den);delta=(do*out).sum(axis=1)
+dq=np.zeros_like(q);dk=np.zeros_like(k);dv=np.zeros_like(v)
+for start in range(0,t,4):
+    end=min(t,start+4);prob=np.exp(masked[:,start:end]-lse[:,None])
+    dp=do@v[start:end].T;ds=prob*(dp-delta[:,None])
+    dq+=ds@k[start:end]/np.sqrt(d);dk[start:end]=ds.T@q/np.sqrt(d);dv[start:end]=prob.T@do
+for name,a,b in [('O',out,ref),('dQ',dq,refdq),('dK',dk,refdk),('dV',dv,refdv)]:
+    print(name,'error máximo',np.max(np.abs(a-b)))
+    np.testing.assert_allclose(a,b,atol=1e-12,rtol=1e-12)
+```
+
+## Laboratorio local: forward y backward Triton
+
+El kernel educativo ejecuta un programa por bloque de consultas en forward y dQ, y otro por bloque de claves en dK/dV. Guarda salida y LSE, recalcula probabilidades, y suma las cabezas de consulta que comparten KV. Admite máscara causal, ventana, documentos de longitud fija, sesgo lineal y longitudes por lote. Las filas sin claves válidas producen salida y gradientes cero. La ruta asume Q, K y V contiguos, igual longitud física y dimensión de cabeza hasta 128; no implementa dropout.
+
+La celda compara salida y gradientes BF16 con una referencia FP32 densa, incluyendo GQA y una fila vacía, y contrasta el caso estándar con los backends SDPA MATH y FLASH que estén disponibles. Un backend rechazado se registra explícitamente. Mide forward y forward más backward después de compilar y calentar. Como en la lección anterior, se desactiva la información de línea de Triton para evitar nombres virtuales no ASCII que esta versión de ptxas rechaza.
+
+```python run runtime=local title="FlashAttention causal, GQA y backward por teselas"
+"""Prototipo de atención exacta por bloques; pendiente de ejecutar en CUDA."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import math
+import torch
+import triton
+import triton.language as tl
+import triton.testing
+import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+@triton.jit
+def fwd(Q,K,V,O,LSE,QL,KL,HQ:tl.constexpr,HK:tl.constexpr,T:tl.constexpr,
+        D:tl.constexpr,CAUSAL:tl.constexpr,WINDOW:tl.constexpr,DOC:tl.constexpr,ALIBI:tl.constexpr,
+        BM:tl.constexpr,BN:tl.constexpr,BD:tl.constexpr):
+    bi=tl.program_id(0); h=tl.program_id(1); b=tl.program_id(2)
+    hk=h//(HQ//HK); mi=bi*BM+tl.arange(0,BM); nj=tl.arange(0,BN); dd=tl.arange(0,BD)
+    ql=tl.load(QL+b);kl=tl.load(KL+b)
+    q=tl.load(Q+((b*HQ+h)*T+mi[:,None])*D+dd[None,:],(mi[:,None]<ql)&(dd[None,:]<D),0)
+    m=tl.full((BM,),-float('inf'),tl.float32);s=tl.full((BM,),0,tl.float32)
+    acc=tl.full((BM,BD),0,tl.float32)
+    for start in range(0,T,BN):
+        j=start+nj
+        # Salto de bloques estrictamente futuros; el diagonal se enmascara por posición.
+        if not CAUSAL or start < (bi+1)*BM:
+            k=tl.load(K+((b*HK+hk)*T+j[:,None])*D+dd[None,:],(j[:,None]<kl)&(dd[None,:]<D),0)
+            v=tl.load(V+((b*HK+hk)*T+j[:,None])*D+dd[None,:],(j[:,None]<kl)&(dd[None,:]<D),0)
+            scores=tl.dot(q,tl.trans(k))*tl.rsqrt(float(D))
+            if ALIBI: scores=scores-(h+1)*0.01*(mi[:,None]-j[None,:])
+            mask=(mi[:,None]<ql)&(j[None,:]<kl)
+            if CAUSAL: mask=mask&(j[None,:]<=mi[:,None])
+            if WINDOW>0: mask=mask&(j[None,:]>mi[:,None]-WINDOW)
+            if DOC>0: mask=mask&(mi[:,None]//DOC==j[None,:]//DOC)
+            scores=tl.where(mask,scores,-float('inf'))
+            nm=tl.maximum(m,tl.max(scores,1));safe=tl.where(nm==-float('inf'),0.,nm)
+            old=tl.exp(m-safe);p=tl.exp(scores-safe[:,None])
+            acc=acc*old[:,None]+tl.dot(p.to(v.dtype),v)
+            s=s*old+tl.sum(p,1);m=nm
+    valid=s>0;denom=tl.where(valid,s,1.)
+    out=acc/denom[:,None];lse=tl.where(valid,m+tl.log(denom),0.)
+    tl.store(O+((b*HQ+h)*T+mi[:,None])*D+dd[None,:],out,(mi[:,None]<T)&(dd[None,:]<D))
+    tl.store(LSE+(b*HQ+h)*T+mi,lse,mi<T)
+
+@triton.jit
+def dq_kernel(Q,K,V,O,DO,LSE,DQ,QL,KL,HQ:tl.constexpr,HK:tl.constexpr,T:tl.constexpr,
+              D:tl.constexpr,CAUSAL:tl.constexpr,WINDOW:tl.constexpr,DOC:tl.constexpr,ALIBI:tl.constexpr,
+              BM:tl.constexpr,BN:tl.constexpr,BD:tl.constexpr):
+    bi=tl.program_id(0);h=tl.program_id(1);b=tl.program_id(2);hk=h//(HQ//HK)
+    i=bi*BM+tl.arange(0,BM);jj=tl.arange(0,BN);d=tl.arange(0,BD)
+    ql=tl.load(QL+b);kl=tl.load(KL+b);qmask=(i[:,None]<ql)&(d[None,:]<D)
+    q=tl.load(Q+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0)
+    o=tl.load(O+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0).to(tl.float32)
+    do=tl.load(DO+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0)
+    lse=tl.load(LSE+(b*HQ+h)*T+i,i<T,0);delta=tl.sum(o*do.to(tl.float32),1)
+    dq=tl.full((BM,BD),0,tl.float32)
+    for start in range(0,T,BN):
+        j=start+jj
+        if not CAUSAL or start<(bi+1)*BM:
+            kmask=(j[:,None]<kl)&(d[None,:]<D)
+            k=tl.load(K+((b*HK+hk)*T+j[:,None])*D+d[None,:],kmask,0)
+            v=tl.load(V+((b*HK+hk)*T+j[:,None])*D+d[None,:],kmask,0)
+            z=tl.dot(q,tl.trans(k))*tl.rsqrt(float(D));mask=(i[:,None]<ql)&(j[None,:]<kl)
+            if ALIBI: z=z-(h+1)*0.01*(i[:,None]-j[None,:])
+            if CAUSAL: mask=mask&(j[None,:]<=i[:,None])
+            if WINDOW>0: mask=mask&(j[None,:]>i[:,None]-WINDOW)
+            if DOC>0: mask=mask&(i[:,None]//DOC==j[None,:]//DOC)
+            p=tl.where(mask,tl.exp(z-lse[:,None]),0.)
+            dp=tl.dot(do,tl.trans(v));ds=p*(dp-delta[:,None])*tl.rsqrt(float(D))
+            dq+=tl.dot(ds.to(k.dtype),k)
+    tl.store(DQ+((b*HQ+h)*T+i[:,None])*D+d[None,:],dq,(i[:,None]<T)&(d[None,:]<D))
+
+@triton.jit
+def dkv_kernel(Q,K,V,O,DO,LSE,DK,DV,QL,KL,HQ:tl.constexpr,HK:tl.constexpr,T:tl.constexpr,
+               D:tl.constexpr,CAUSAL:tl.constexpr,WINDOW:tl.constexpr,DOC:tl.constexpr,ALIBI:tl.constexpr,
+               BM:tl.constexpr,BN:tl.constexpr,BD:tl.constexpr):
+    bj=tl.program_id(0);hk=tl.program_id(1);b=tl.program_id(2)
+    j=bj*BN+tl.arange(0,BN);ii=tl.arange(0,BM);d=tl.arange(0,BD)
+    ql=tl.load(QL+b);kl=tl.load(KL+b);kmask=(j[:,None]<kl)&(d[None,:]<D)
+    k=tl.load(K+((b*HK+hk)*T+j[:,None])*D+d[None,:],kmask,0)
+    v=tl.load(V+((b*HK+hk)*T+j[:,None])*D+d[None,:],kmask,0)
+    dk=tl.full((BN,BD),0,tl.float32);dv=tl.full((BN,BD),0,tl.float32)
+    for group in range(HQ//HK):
+        h=hk*(HQ//HK)+group
+        for start in range(0,T,BM):
+            i=start+ii;qmask=(i[:,None]<ql)&(d[None,:]<D)
+            q=tl.load(Q+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0)
+            o=tl.load(O+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0).to(tl.float32)
+            do=tl.load(DO+((b*HQ+h)*T+i[:,None])*D+d[None,:],qmask,0)
+            lse=tl.load(LSE+(b*HQ+h)*T+i,i<T,0);delta=tl.sum(o*do.to(tl.float32),1)
+            z=tl.dot(q,tl.trans(k))*tl.rsqrt(float(D));mask=(i[:,None]<ql)&(j[None,:]<kl)
+            if ALIBI: z=z-(h+1)*0.01*(i[:,None]-j[None,:])
+            if CAUSAL: mask=mask&(j[None,:]<=i[:,None])
+            if WINDOW>0: mask=mask&(j[None,:]>i[:,None]-WINDOW)
+            if DOC>0: mask=mask&(i[:,None]//DOC==j[None,:]//DOC)
+            p=tl.where(mask,tl.exp(z-lse[:,None]),0.)
+            dp=tl.dot(do,tl.trans(v));ds=p*(dp-delta[:,None])*tl.rsqrt(float(D))
+            dv+=tl.dot(tl.trans(p.to(do.dtype)),do)
+            dk+=tl.dot(tl.trans(ds.to(q.dtype)),q)
+    dst=((b*HK+hk)*T+j[:,None])*D+d[None,:];outmask=(j[:,None]<T)&(d[None,:]<D)
+    tl.store(DK+dst,dk,outmask);tl.store(DV+dst,dv,outmask)
+
+class Flash(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,q,k,v,ql,kl,causal,window,doc,alibi):
+        assert q.is_contiguous() and k.is_contiguous() and v.is_contiguous()
+        b,hq,t,d=q.shape;hk=k.shape[1]
+        assert hq%hk==0 and k.shape==v.shape==(b,hk,t,d) and d<=128
+        out=torch.empty_like(q);lse=torch.empty((b,hq,t),device=q.device,dtype=torch.float32)
+        bm,bn,bd=16,32,triton.next_power_of_2(d)
+        fwd[(triton.cdiv(t,bm),hq,b)](q,k,v,out,lse,ql,kl,hq,hk,t,d,causal,window,doc,alibi,bm,bn,bd)
+        ctx.save_for_backward(q,k,v,out,lse,ql,kl);ctx.args=(causal,window,doc,alibi,bm,bn,bd)
+        return out
+    @staticmethod
+    def backward(ctx,do):
+        q,k,v,out,lse,ql,kl=ctx.saved_tensors;do=do.contiguous();b,hq,t,d=q.shape;hk=k.shape[1]
+        causal,window,doc,alibi,bm,bn,bd=ctx.args
+        dq=torch.empty_like(q);dk=torch.empty_like(k);dv=torch.empty_like(v)
+        dq_kernel[(triton.cdiv(t,bm),hq,b)](q,k,v,out,do,lse,dq,ql,kl,hq,hk,t,d,causal,window,doc,alibi,bm,bn,bd)
+        dkv_kernel[(triton.cdiv(t,bn),hk,b)](q,k,v,out,do,lse,dk,dv,ql,kl,hq,hk,t,d,causal,window,doc,alibi,bm,bn,bd)
+        return dq,dk,dv,None,None,None,None,None,None
+
+def attention(q,k,v,ql,kl,causal=False,window=0,doc=0,alibi=False):
+    return Flash.apply(q,k,v,ql,kl,causal,window,doc,alibi)
+
+def reference(q,k,v,ql,kl,causal,window,doc=0,alibi=False):
+    b,h,t,d=q.shape;group=h//k.shape[1]
+    kk=k.repeat_interleave(group,dim=1).float();vv=v.repeat_interleave(group,dim=1).float()
+    scores=q.float()@kk.transpose(-2,-1)/math.sqrt(d)
+    i=torch.arange(t,device=q.device);j=i
+    mask=(i[None,:,None]<ql[:,None,None])&(j[None,None,:]<kl[:,None,None])
+    if causal: mask=mask&(j[None,None,:]<=i[None,:,None])
+    if window: mask=mask&(j[None,None,:]>i[None,:,None]-window)
+    if doc: mask=mask&(i[None,:,None]//doc==j[None,None,:]//doc)
+    if alibi: scores=scores-(torch.arange(h,device=q.device)[None,:,None,None]+1)*.01*(i[None,None,:,None]-j[None,None,None,:])
+    scores=scores.masked_fill(~mask[:,None],-torch.inf)
+    has=mask.any(-1);scores=torch.where(has[:,None,:,None],scores,torch.zeros_like(scores))
+    p=torch.softmax(scores,dim=-1)*mask[:,None]
+    return p@vv
+
+if __name__=='__main__':
+    torch.manual_seed(7);print(torch.__version__,triton.__version__,torch.cuda.get_device_name())
+    for causal,window,heads,empty,doc,alibi in [(False,0,4,False,0,False),(True,0,4,False,0,False),(True,13,2,True,0,False),(True,13,2,False,32,True)]:
+        b,h,t,d=2,4,65,32;ql=torch.tensor([65,53],device='cuda',dtype=torch.int32);kl=torch.tensor([0 if empty else 65,42],device='cuda',dtype=torch.int32)
+        q=torch.randn(b,h,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True)
+        k=torch.randn(b,heads,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True)
+        v=torch.randn_like(k,requires_grad=True);up=torch.randn_like(q)
+        y=attention(q,k,v,ql,kl,causal,window,doc,alibi);grads=torch.autograd.grad(y,(q,k,v),up)
+        ref=reference(q,k,v,ql,kl,causal,window,doc,alibi);rg=torch.autograd.grad(ref,(q,k,v),up.float())
+        torch.testing.assert_close(y.float(),ref,rtol=.04,atol=.04)
+        for actual,expected in zip(grads,rg):torch.testing.assert_close(actual.float(),expected.float(),rtol=.06,atol=.06)
+        print('causal/window/Hkv/keys-empty/doc/alibi',causal,window,heads,empty,doc,alibi,'max forward error',(y.float()-ref).abs().max().item(),flush=True)
+    for causal in (False,True):
+        b,h,t,d=1,4,128,64
+        q=torch.randn(b,h,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True)
+        k=torch.randn_like(q,requires_grad=True);v=torch.randn_like(q,requires_grad=True)
+        lens=torch.full((b,),t,device='cuda',dtype=torch.int32);up=torch.randn_like(q)
+        ours=attention(q,k,v,lens,lens,causal,0);og=torch.autograd.grad(ours,(q,k,v),up)
+        for backend in (SDPBackend.MATH,SDPBackend.FLASH_ATTENTION):
+            try:
+                with sdpa_kernel(backend):
+                    ref=F.scaled_dot_product_attention(q,k,v,is_causal=causal)
+                    rg=torch.autograd.grad(ref,(q,k,v),up)
+                    torch.testing.assert_close(ours.float(),ref.float(),rtol=.04,atol=.04)
+                    for x,y in zip(og,rg):torch.testing.assert_close(x.float(),y.float(),rtol=.06,atol=.06)
+                    ms=triton.testing.do_bench(lambda:F.scaled_dot_product_attention(q,k,v,is_causal=causal),warmup=20,rep=50,return_mode='median')
+                    print('backend disponible',backend,'causal',causal,'forward ms',ms,flush=True)
+            except RuntimeError as exc:
+                print('backend no disponible',backend,str(exc).splitlines()[0],flush=True)
+        ms=triton.testing.do_bench(lambda:attention(q,k,v,lens,lens,causal,0),warmup=20,rep=50,return_mode='median')
+        pairs=t*(t+1)/2 if causal else t*t
+        flop=4*b*h*pairs*d
+        print('propio causal',causal,'forward ms',ms,'TFLOP/s efectivos',flop/(ms*1e9),flush=True)
+        def forward_backward():
+            out=attention(q,k,v,lens,lens,causal,0)
+            return torch.autograd.grad(out,(q,k,v),up)
+        whole=triton.testing.do_bench(forward_backward,warmup=20,rep=50,return_mode='median')
+        print('propio causal',causal,'forward+backward ms',whole,flush=True)
+    b,h,hk,t,d=1,4,2,64,32
+    q=torch.randn(b,h,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True)
+    k=torch.randn(b,hk,t,d,device='cuda',dtype=torch.bfloat16,requires_grad=True);v=torch.randn_like(k,requires_grad=True)
+    lens=torch.full((b,),t,device='cuda',dtype=torch.int32);up=torch.randn_like(q)
+    own=attention(q,k,v,lens,lens,True,0);own_grad=torch.autograd.grad(own,(q,k,v),up)
+    with sdpa_kernel(SDPBackend.MATH):
+        reference_gqa=F.scaled_dot_product_attention(q,k,v,is_causal=True,enable_gqa=True)
+        expected_grad=torch.autograd.grad(reference_gqa,(q,k,v),up)
+    torch.testing.assert_close(own.float(),reference_gqa.float(),atol=.04,rtol=.04)
+    for actual,expected in zip(own_grad,expected_grad):torch.testing.assert_close(actual.float(),expected.float(),atol=.06,rtol=.06)
+    print('GQA versus SDPA MATH: forward y gradientes correctos',flush=True)
+```
+
+En una ejecución con Torch 2.11.0, Triton 3.6.0 y RTX 3060, el error máximo del forward fue 0.00393 a 0.00930 en los cuatro casos probados y los gradientes pasaron las tolerancias. Para lote 1, cuatro cabezas, T=128 y d=64, la mediana propia fue 0.009216 ms sin máscara causal y 0.011264 ms con ella. Los datos corresponden a una GPU compartida, no a una constante de rendimiento. La tasa causal cuenta únicamente pares válidos, aunque un bloque diagonal parcial pueda ejecutar más operaciones.
+
+## Máscaras programables
+
+<Concept id="m21.flex-attention-programming">FlexAttention</Concept> separa una función `score_mod`, que transforma cada puntuación, de una máscara por bloques que indica qué pares de posiciones pueden existir. Por ejemplo, un sesgo lineal por distancia puede expresarse con `score_mod`, mientras una ventana causal y límites de documento producen una máscara que permite saltar bloques vacíos. Los bloques parciales siguen evaluando la condición elemento a elemento. La máscara puede tener coste de construcción y debe reutilizarse solo si las longitudes y condiciones siguen siendo válidas. La [publicación de FlexAttention](https://arxiv.org/abs/2412.05496) describe el modelo y su compilación; la API concreta depende de la versión de PyTorch.
+
+En documentos empaquetados, dos tokens adyacentes en memoria pueden pertenecer a documentos distintos. La máscara debe exigir igualdad del identificador de documento además de la restricción causal. Con una ventana, también limita la distancia, por ejemplo $0\le i-j<w$. Un sesgo tipo ALiBi puede restar una pendiente dependiente de la cabeza multiplicada por la distancia: modifica los valores permitidos, pero no vuelve válidas posiciones enmascaradas. Conviene contrastar la composición con una implementación densa pequeña que aplique exactamente las tres condiciones y compare salida y gradientes.
+
+Los bloques completos permiten omitir parte de las comprobaciones por posición; los vacíos pueden saltarse. Un bloque parcial sigue necesitando una máscara interna, y una máscara que cambie en cada lote puede tener un coste de preparación apreciable. Medir solo el kernel después de construir una máscara una vez responde a una pregunta distinta de medir un paso completo que la reconstruye cada vez. La figura expresa un límite ideal de trabajo por bloques, no predice el rendimiento de `torch.compile`.
+
+<Figure title="De la máscara a los bloques" interactive caption="Compara máscaras sobre 16 posiciones con bloques de varios tamaños. El cociente ideal solo cuenta bloques activos y excluye costes de construcción y control.">
+  <MaskBlocks client:visible />
+</Figure>
+
+La siguiente celda usa `create_block_mask` con bloques de 128, una ventana causal de 64, documentos de 128 posiciones y un sesgo dependiente de la cabeza. Compara salida y gradientes con la referencia densa y con el kernel anterior. Para separar el efecto de saltar bloques, compara también una versión que aplica la misma máscara dentro de `score_mod` sin una máscara de bloques. La construcción de la máscara se realiza antes de medir y no está incluida en las medianas.
+
+```python run runtime=local title="FlexAttention, documentos y sesgo"
+"""FlexAttention: documentos, ventana causal y sesgo lineal; pendiente de ejecutar."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import torch
+import triton.testing
+from torch.nn.attention.flex_attention import flex_attention,create_block_mask
+
+def run():
+    torch.manual_seed(7);device='cuda';b,h,t,d=2,4,256,64;window=64
+    q=torch.randn(b,h,t,d,device=device,dtype=torch.bfloat16,requires_grad=True)
+    k=torch.randn_like(q,requires_grad=True);v=torch.randn_like(q,requires_grad=True)
+    def mask_mod(batch,head,qi,ki):
+        return (qi//128==ki//128)&(ki<=qi)&(ki>qi-window)
+    def score_mod(score,batch,head,qi,ki):
+        return score-(head+1)*0.01*(qi-ki)
+    def dense_score(score,batch,head,qi,ki):
+        return torch.where(mask_mod(batch,head,qi,ki),score_mod(score,batch,head,qi,ki),-float('inf'))
+    mask=create_block_mask(mask_mod,B=b,H=h,Q_LEN=t,KV_LEN=t,device=device,BLOCK_SIZE=128)
+    compiled=torch.compile(flex_attention)
+    out=compiled(q,k,v,score_mod=score_mod,block_mask=mask)
+    grad=torch.randn_like(out);g=torch.autograd.grad(out,(q,k,v),grad)
+    a=q.detach().float().requires_grad_();c=k.detach().float().requires_grad_();e=v.detach().float().requires_grad_()
+    pos=torch.arange(t,device=device);qi=pos[:,None];ki=pos[None,:]
+    allowed=(qi//128==ki//128)&(ki<=qi)&(ki>qi-window)
+    heads=torch.arange(1,h+1,device=device)[None,:,None,None]
+    z=(a@c.transpose(-2,-1))/d**.5-heads*.01*(qi-ki)
+    reference=z.masked_fill(~allowed,-torch.inf).softmax(-1)@e
+    expected=torch.autograd.grad(reference,(a,c,e),grad.float())
+    torch.testing.assert_close(out.float(),reference,atol=.04,rtol=.04)
+    for x,y in zip(g,expected):torch.testing.assert_close(x.float(),y,atol=.06,rtol=.06)
+    lengths=torch.full((b,),t,device=device,dtype=torch.int32)
+    own=attention(q,k,v,lengths,lengths,True,window,128,True)
+    own_grad=torch.autograd.grad(own,(q,k,v),grad)
+    torch.testing.assert_close(own.float(),reference,atol=.04,rtol=.04)
+    for x,y in zip(own_grad,expected):torch.testing.assert_close(x.float(),y,atol=.06,rtol=.06)
+    dense=compiled(q,k,v,score_mod=dense_score)
+    torch.testing.assert_close(dense.float(),reference,atol=.04,rtol=.04)
+    ms=triton.testing.do_bench(lambda:compiled(q,k,v,score_mod=score_mod,block_mask=mask),warmup=20,rep=50,return_mode='median')
+    own_ms=triton.testing.do_bench(lambda:attention(q,k,v,lengths,lengths,True,window,128,True),warmup=20,rep=50,return_mode='median')
+    dense_ms=triton.testing.do_bench(lambda:compiled(q,k,v,score_mod=dense_score),warmup=20,rep=50,return_mode='median')
+    print('GPU',torch.cuda.get_device_name(),'torch',torch.__version__,'Flex bloques/Flex denso/propio ms',ms,dense_ms,own_ms,'max abs err',float((out.float()-reference).abs().max().detach()),flush=True)
+
+if __name__=='__main__':run()
+```
+
+Para una ejecución BF16 con lote 2, cuatro cabezas, T=256 y d=64 en la RTX 3060, las medianas fueron 0.014336 ms con máscara de bloques, 0.029696 ms con máscara densa y 0.019456 ms para el kernel propio. El máximo error absoluto de Flex frente a la referencia fue 0.008185. Son resultados de esta forma y esta carga, no una garantía de aceleración; ambas rutas Flex comparten la misma semántica y excluyen la construcción de la máscara.
+
+## C++ CUDA y hardware distinto
+
+Una <Concept id="m21.cuda-extension-kernels">extensión CUDA</Concept> puede compilar código C++ y CUDA y exponerlo a PyTorch, por ejemplo mediante `torch.utils.cpp_extension.load_inline`. El kernel implementa índices, lanzamientos, comprobaciones de dispositivo y tipos; la extensión también debe respetar streams y vida de los tensores. RoPE es un ejemplo útil: gira pares de canales mediante seno y coseno, y fusionar lectura, rotación y escritura puede evitar intermedios. Antes de bajar de nivel compara con una versión Triton y una referencia PyTorch, incluyendo la compilación por separado. CUTLASS y CuTe ofrecen componentes de multiplicación matricial y organización de teselas; elegirlos no garantiza que una forma concreta sea rápida.
+
+Para un par adyacente $(a,b)$ con coseno $c$ y seno $s$, la rotación es $(ac-bs,as+bc)$. Ambos valores originales se leen antes de escribir la salida. El índice de posición selecciona el seno y coseno adecuados, mientras el índice de par selecciona su frecuencia. Las convenciones de emparejamiento cambian entre implementaciones: algunas emparejan canales adyacentes y otras las dos mitades de la dimensión. Una prueba debe usar la misma convención y comprobar las dos coordenadas de cada par, no solo la norma que una rotación ideal preserva.
+
+El wrapper anfitrión valida que todos los tensores estén en el mismo dispositivo, tengan el tipo y tamaño esperados y usen la disposición que el kernel presupone. El lanzamiento usa el stream CUDA actual de PyTorch: lanzar en otro stream sin establecer una dependencia podría leer entradas todavía no producidas. Comprobar el error del lanzamiento ayuda a localizar configuraciones inválidas, pero algunas fallas asíncronas solo aparecen al sincronizar. La compilación de la extensión puede tardar mucho más que una llamada y se mide por separado del bucle de benchmarking.
+
+El siguiente ejemplo requiere toolkit CUDA, compilador C++ y Ninja compatibles con la versión de PyTorch. Configura `CUDA_HOME` antes de arrancar Python y deja que la extensión compile para tu arquitectura. La comparación verifica antes ambas salidas contra la referencia PyTorch y usa buffers de salida preasignados; la compilación se excluye de los tiempos. El ejemplo implementa el forward para FP32, no registra un backward.
+
+```python run runtime=local title="RoPE CUDA C++ y Triton"
+"""RoPE de pares adyacentes, CUDA C++ frente a Triton; pendiente de compilación."""
+import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import torch,triton
+import triton.language as tl
+import triton.testing
+from torch.utils.cpp_extension import load_inline
+
+cpp='''#include <torch/extension.h>
+torch::Tensor rope_cuda(torch::Tensor x, torch::Tensor c, torch::Tensor s, torch::Tensor out, int64_t T);'''
+cuda='''#include <torch/extension.h>
+#include <c10/cuda/CUDAStream.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
+__global__ void rope_kernel(const float* x,const float* c,const float* s,float* out,
+                            int rows,int D,int T){
+  int n=blockIdx.x*blockDim.x+threadIdx.x;
+  int pairs=D/2;
+  if(n<rows*pairs){
+    int row=n/pairs, j=n%pairs; int pos=row%T;
+    float a=x[row*D+2*j], b=x[row*D+2*j+1];
+    float co=c[pos*pairs+j], si=s[pos*pairs+j];
+    out[row*D+2*j]=a*co-b*si; out[row*D+2*j+1]=a*si+b*co;
+  }
+}
+torch::Tensor rope_cuda(torch::Tensor x,torch::Tensor c,torch::Tensor s,torch::Tensor out,int64_t T){
+  TORCH_CHECK(x.is_cuda() && c.is_cuda() && s.is_cuda() && out.is_cuda(),"CUDA tensors required");
+  TORCH_CHECK(x.device()==c.device() && x.device()==s.device() && x.device()==out.device(),"same device required");
+  TORCH_CHECK(x.is_contiguous() && c.is_contiguous() && s.is_contiguous() && out.is_contiguous(),"contiguous required");
+  TORCH_CHECK(x.scalar_type()==torch::kFloat32 && c.scalar_type()==torch::kFloat32 && s.scalar_type()==torch::kFloat32 && out.scalar_type()==torch::kFloat32,"float32 required");
+  TORCH_CHECK(x.dim()==2 && x.size(-1)>0,"expected 2D rows x channels");
+  c10::cuda::CUDAGuard guard(x.device());
+  int D=x.size(-1), rows=x.numel()/D; TORCH_CHECK(D%2==0 && T>0 && c.numel()==T*D/2 && s.numel()==T*D/2,"shape mismatch");
+  TORCH_CHECK(out.sizes()==x.sizes(),"output shape mismatch"); int total=rows*D/2;
+  rope_kernel<<<(total+255)/256,256,0,c10::cuda::getCurrentCUDAStream()>>>(x.data_ptr<float>(),c.data_ptr<float>(),s.data_ptr<float>(),out.data_ptr<float>(),rows,D,T);
+  C10_CUDA_KERNEL_LAUNCH_CHECK(); return out;
+}'''
+
+@triton.jit
+def rope_triton(X,C,S,O,ROWS:tl.constexpr,D:tl.constexpr,T:tl.constexpr,B:tl.constexpr):
+    n=tl.program_id(0)*B+tl.arange(0,B);pairs=D//2;row=n//pairs;j=n%pairs;mask=n<ROWS*pairs
+    a=tl.load(X+row*D+2*j,mask,0);b=tl.load(X+row*D+2*j+1,mask,0)
+    c=tl.load(C+(row%T)*pairs+j,mask,0);s=tl.load(S+(row%T)*pairs+j,mask,0)
+    tl.store(O+row*D+2*j,a*c-b*s,mask);tl.store(O+row*D+2*j+1,a*s+b*c,mask)
+
+def run():
+    ext=load_inline(name='oryon_m21_rope',cpp_sources=cpp,cuda_sources=cuda,functions=['rope_cuda'],verbose=False)
+    torch.manual_seed(7);rows,t,d=2048,256,64
+    x=torch.randn(rows,d,device='cuda');angles=torch.randn(t,d//2,device='cuda');c=angles.cos();s=angles.sin()
+    o=torch.empty_like(x);out=torch.empty_like(x);grid=(triton.cdiv(rows*d//2,256),)
+    def tri():rope_triton[grid](x,c,s,o,rows,d,t,256)
+    tri();ext.rope_cuda(x,c,s,out,t)
+    cc=c[torch.arange(rows,device='cuda')%t];ss=s[torch.arange(rows,device='cuda')%t]
+    ref=torch.stack((x[:,0::2]*cc-x[:,1::2]*ss,x[:,0::2]*ss+x[:,1::2]*cc),-1).reshape(rows,d)
+    torch.testing.assert_close(o,ref,rtol=1e-5,atol=1e-5);torch.testing.assert_close(out,ref,rtol=1e-5,atol=1e-5)
+    print('GPU',torch.cuda.get_device_name(),'torch',torch.__version__)
+    for name,fn in [('Triton',tri),('CUDA C++',lambda:ext.rope_cuda(x,c,s,out,t))]:
+        print(name,'ms',triton.testing.do_bench(fn,warmup=20,rep=50,return_mode='median'),flush=True)
+
+if __name__=='__main__':run()
+```
+
+En Ubuntu 24.04 con CUDA 12.8, g++ 13.3, Torch 2.11.0 y RTX 3060, ambas rutas coincidieron con la referencia y sus medianas fueron 0.008192 ms en esa campaña compartida. El pequeño tamaño y la resolución de la medición no permiten concluir que una ruta sea universalmente más rápida. El compilador y los headers son requisitos del lector; si faltan, instala una combinación compatible antes de ejecutar y registra el error en vez de simular un resultado.
+
+Las <Concept id="m21.datacenter-gpu-features">características de GPU de centro de datos</Concept> influyen en la estrategia. En Hopper, TMA puede transferir teselas de forma asíncrona, `wgmma` coordina operaciones matriciales de un grupo de warps y la especialización asigna a unos warps producción de datos y a otros consumo. [FlashAttention-3](https://arxiv.org/html/2407.08608) estudia ese solapamiento y FP8 en H100; son resultados de su hardware y no una medición de la RTX 3060 local. La programación debe comprobar arquitectura y disponibilidad, no suponer que todas las GPU exponen las mismas instrucciones. [ThunderKittens](https://arxiv.org/abs/2410.20399) ofrece otra forma de expresar kernels por teselas.
+
+Para comparar kernels, fija semilla, forma, tipo, máscara y tolerancia; verifica salida y gradientes antes de cronometrar. SDPA selecciona entre implementaciones disponibles y puede permitir o rechazar backends concretos según entrada y hardware: registra el que se solicitó y el que realmente pudo ejecutarse. Separa compilación y calentamiento de las repeticiones. Para atención densa completa, la cuenta aproximada de los dos productos de matrices del forward es $4BHT^2d$ FLOPs, excluyendo softmax y otras operaciones. Para una máscara causal se debe ajustar la cuenta al trabajo válido o ejecutado y declarar la convención.
+
+Una tasa de FLOP/s efectivos usa el trabajo matemático que se declara dividido por el tiempo; no mide directamente las instrucciones ejecutadas. Para atención causal hay $T(T+1)/2$ pares válidos por cabeza, pero un kernel con bloques diagonales parciales puede realizar productos adicionales. Contar solo pares válidos facilita comparar semánticas y subestima el trabajo físico de ese kernel. Contar todos los productos de bloque puede sobreestimar el trabajo útil. Publica la convención junto a los tiempos, y compara forward separado del backward, que realiza más productos y recomputaciones.
+
+Una ruta CUDA C++ también necesita un compilador y toolkit compatibles, además del controlador. Una compilación fallida por ausencia del toolkit no prueba que el algoritmo sea incorrecto ni proporciona un tiempo de kernel. Del mismo modo, un backend SDPA no disponible para una forma debe registrarse como tal. Un resultado obtenido en la RTX 3060 informa de esa máquina; no valida TMA, `wgmma` o FP8 nativo de Hopper. Esas instrucciones se estudian mediante sus fuentes y se ejecutan únicamente en hardware que las soporte.
+
+## Ejercicios
+
+<NumericExercise id="causal-bloques" question="Para T=4096 y bloques de 128 × 128, ¿qué porcentaje de bloques completos salta una máscara causal?" answer={48.4375} solution="Hay 32 bloques por eje y 32×31/2 = 496 por encima de la diagonal. 100×496/1024 = 48.4375 %." />
+
+<NumericExercise id="flops" question="Para B=4, H=16, T=2048 y d=64, ¿cuántos TFLOP/s efectivos representan 4BHT²d FLOPs en 3 ms?" answer={22.9064922453} atol={0.001} rtol={0} solution="Los productos QKᵀ y PV suman 68719476736 FLOPs en esta convención densa. Dividir por 0.003 s y 10¹² da 22.90649 TFLOP/s." />
+
+<ProofExercise id="d-identidad" statement="Demuestra D_i = Σ_k dO_ik O_ik = Σ_j P_ij dP_ij." setup="O=PV y dP=dO Vᵀ." steps={[
+ {prompt:"¿Cómo se expande O_ik?",options:["Σ_j P_ij V_jk", "Σ_j P_ij dO_jk", "P_ik + V_ik"],answer:0,optionNotes:["Es el producto de matrices PV.","dO no aparece en el forward.","La operación es un producto y suma."]},
+ {prompt:"Al intercambiar las sumas, ¿qué vale Σ_k dO_ik V_jk?",options:["dP_ij", "P_ij", "O_ij"],answer:0,optionNotes:["Es el producto dO Vᵀ.","P es la probabilidad del forward.","O es PV."]}
+]} conclusion="D puede calcularse por fila a partir de O y dO y permite reconstruir cada bloque P desde las puntuaciones y el LSE." />
+
+<Quiz id="herramienta" question="¿Qué opciones son razonables como primer paso?" options={["SDPA para una máscara estándar soportada", "FlexAttention para componer máscaras de documentos", "Un kernel propio cuando se necesita un backward especial", "Suponer que una RTX 3060 dispone de las instrucciones Hopper"]} answer={[0,1,2]} optionNotes={["Deja que el backend compatible gestione el caso estándar.","Comprueba la compatibilidad y el coste de la máscara.","Valida numéricamente y mide antes de mantener código propio.","Las instrucciones dependen de la arquitectura."]} explanation="La decisión depende de semántica, soporte, mediciones y coste de mantenimiento." />
+
+<CodeExercise id="flash-forward" runtime="local" prompt="Implementa `flash_causal` para Q, K y V contiguos con forma [H,T,D]. La rejilla es (ceil(T/BM), H). Un programa procesa BM consultas y recorre claves en bloques BN, salta bloques futuros completos, aplica máscara causal por posición y escribe salida O y LSE por fila. Acumula softmax en FP32." starter={`import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import triton
+import triton.language as tl
+@triton.jit
+def flash_causal(Q,K,V,O,L,T:tl.constexpr,D:tl.constexpr,BM:tl.constexpr,BN:tl.constexpr,BD:tl.constexpr):
+    pass`} tests={`import math, torch, triton
+import torch.nn.functional as F
+def check(t,d,h):
+    torch.manual_seed(t+d);q=torch.randn(h,t,d,device='cuda',dtype=torch.bfloat16)
+    k=torch.randn_like(q);v=torch.randn_like(q)
+    out=torch.full_like(q,float('nan'));lse=torch.full((h,t),float('nan'),device='cuda')
+    flash_causal[(triton.cdiv(t,16),h)](q,k,v,out,lse,t,d,16,32,triton.next_power_of_2(d))
+    reference=F.scaled_dot_product_attention(q,k,v,is_causal=True)
+    scores=q.float()@k.float().transpose(-2,-1)/math.sqrt(d)
+    mask=torch.ones(t,t,device='cuda',dtype=torch.bool).tril()
+    expected=torch.logsumexp(scores.masked_fill(~mask,-torch.inf),-1)
+    torch.testing.assert_close(out.float(),reference.float(),atol=.04,rtol=.04)
+    torch.testing.assert_close(lse,expected,atol=.04,rtol=.04)
+def test_bordes():
+    "Secuencia no divisible y dos cabezas"
+    check(37,32,2)
+def test_mas_larga():
+    "Varias teselas de claves"
+    check(65,64,1)
+`} solution={`import os
+os.environ['TRITON_DISABLE_LINE_INFO']='1'
+import triton
+import triton.language as tl
+@triton.jit
+def flash_causal(Q,K,V,O,L,T:tl.constexpr,D:tl.constexpr,BM:tl.constexpr,BN:tl.constexpr,BD:tl.constexpr):
+    b=tl.program_id(0);h=tl.program_id(1)
+    i=b*BM+tl.arange(0,BM);jj=tl.arange(0,BN);d=tl.arange(0,BD)
+    q=tl.load(Q+(h*T+i[:,None])*D+d[None,:],(i[:,None]<T)&(d[None,:]<D),0)
+    m=tl.full((BM,),-float('inf'),tl.float32);s=tl.full((BM,),0,tl.float32)
+    acc=tl.full((BM,BD),0,tl.float32)
+    for start in range(0,T,BN):
+        if start<(b+1)*BM:
+            j=start+jj
+            k=tl.load(K+(h*T+j[:,None])*D+d[None,:],(j[:,None]<T)&(d[None,:]<D),0)
+            v=tl.load(V+(h*T+j[:,None])*D+d[None,:],(j[:,None]<T)&(d[None,:]<D),0)
+            z=tl.dot(q,tl.trans(k))*tl.rsqrt(float(D))
+            z=tl.where((i[:,None]<T)&(j[None,:]<T)&(j[None,:]<=i[:,None]),z,-float('inf'))
+            nm=tl.maximum(m,tl.max(z,1));safe=tl.where(nm==-float('inf'),0.,nm)
+            old=tl.exp(m-safe);p=tl.exp(z-safe[:,None])
+            acc=acc*old[:,None]+tl.dot(p.to(v.dtype),v)
+            s=s*old+tl.sum(p,1);m=nm
+    denom=tl.where(s>0,s,1.)
+    tl.store(O+(h*T+i[:,None])*D+d[None,:],acc/denom[:,None],(i[:,None]<T)&(d[None,:]<D))
+    tl.store(L+h*T+i,m+tl.log(denom),i<T)`} hints={["Guarda el máximo, la suma de exponenciales y el acumulador; cada uno se reescala cuando cambia el máximo.","Las filas de relleno no tienen claves válidas: evita -infinito menos -infinito antes de aplicar máscaras de escritura."]} />
+
+<KeyIdea>La atención fusionada ahorra materializaciones mediante softmax online y recomputación. El diseño de programas, la máscara y el reparto de gradientes determinan su corrección y su rendimiento.</KeyIdea>

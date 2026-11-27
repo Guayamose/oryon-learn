@@ -1,0 +1,23 @@
+import { useState } from 'react';
+import { Widget, Plot, Arrow, Curve, Slider, Readout, Legend, num } from '@/widgets/kit';
+
+/** Composición de rotaciones y límites algebraicos de traslación y producto diagonal. */
+export default function RelationRotation(){
+  const [phi,setPhi]=useState(90),[psi,setPsi]=useState(-45);
+  const p=phi*Math.PI/180,q=psi*Math.PI/180;
+  const a:[number,number]=[1,0], b:[number,number]=[Math.cos(p),Math.sin(p)], c:[number,number]=[Math.cos(p+q),Math.sin(p+q)];
+  const circle=Array.from({length:97},(_,i):[number,number]=>[Math.cos(2*Math.PI*i/96),Math.sin(2*Math.PI*i/96)]);
+  const translationError=2*Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const rotateError=2*Math.abs(Math.sin(p));
+  return <Widget hint="Mueve ambas fases. Compara la composición y el error al exigir simetría exacta." onReset={()=>{setPhi(90);setPsi(-45);}}
+    controls={<><Slider label="Fase de r₁ (grados)" value={phi} min={-180} max={180} step={15} onChange={setPhi}/><Slider label="Fase de r₂ (grados)" value={psi} min={-180} max={180} step={15} onChange={setPsi}/></>}
+    readouts={<><Readout label="Fase compuesta" value={`${phi+psi}°`}/><Readout label="Error simétrico RotatE" value={num(rotateError,3)}/><Readout label="Error simétrico TransE" value={num(translationError,3)}/><Readout label="DistMult: ambos órdenes" value={num(Math.cos(p),3)}/></>}>
+    <Legend items={[{label:'Entidad h',color:'var(--viz-1)',kind:'line'},{label:'h después de r₁',color:'var(--viz-2)',kind:'line'},{label:'h después de r₁ y r₂',color:'var(--viz-3)',kind:'line'}]}/>
+    <div style={{maxWidth:320,marginInline:'auto'}}>
+      <Plot x={[-1.4,1.4]} y={[-1.4,1.4]} height={280} grid="major" ticks={false} xStep={1} yStep={1} ariaLabel="Rotaciones en el plano complejo; circunferencia de radio uno">
+        <Curve points={circle} color="var(--ink-3)" dashed width={1}/>
+        <Arrow to={a} color="var(--viz-1)" width={2.5}/><Arrow to={b} color="var(--viz-2)" width={2.5}/><Arrow to={c} color="var(--viz-3)" width={2.5}/>
+      </Plot>
+    </div>
+  </Widget>;
+}

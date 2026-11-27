@@ -1,0 +1,621 @@
+---
+lesson: p12-l07
+status: completa
+---
+
+import HalvingRaiz from '@/widgets/p12/l07/HalvingRaiz';
+import GumbelCurves from '@/widgets/p12/l07/GumbelCurves';
+
+## El presupuesto es una decisión
+
+La <Ref to="p12.puct-neural-mcts">búsqueda neuronal</Ref> de la lección anterior convierte una política previa en una decisión usando simulaciones. Pero con pocas simulaciones no llega a visitar todas las jugadas legales. La ausencia de visitas no demuestra que una acción sea mala: quizá la red le dio poca probabilidad antes de que el árbol pudiera examinarla. Además, normalizar las visitas asigna probabilidad cero a esas acciones y entrena a la red para que siga ignorándolas.
+
+La pregunta de esta lección no es si una búsqueda mayor gana a una menor. Es qué mejora se obtiene **por evaluación de red**, cuando dos métodos reciben el mismo presupuesto. La <Ref to="p12.solver-based-evaluation">evaluación contra el solucionador</Ref> proporciona una referencia independiente: una jugada es óptima si conserva el mejor resultado teórico de la posición. Un resultado de una sola semilla no describe la variación entre entrenamientos.
+
+<Figure title="Eliminar candidatos sin esconder el reparto" interactive caption="Avanza las tres rondas y cambia la semilla. El ejemplo fija valores Q explícitos para enseñar el reparto, no representa el resultado de una política entrenada. Observa que una jugada eliminada conserva sus visitas y que la ganadora recibe 11 de las 32 simulaciones.">
+  <HalvingRaiz client:visible />
+</Figure>
+
+En esta figura hay ocho acciones, 32 simulaciones y tres rondas. Primero cada acción recibe una simulación; quedan cuatro. Cada superviviente recibe dos más; quedan dos. Cada una recibe ocho más y se elige una. El gasto es $8 + 8 + 16 = 32$. Las puntuaciones ilustrativas usan valores fijos, de modo que el gráfico muestra el algoritmo de asignación, no incertidumbre estadística ni una medición de Conecta 4.
+
+## Muestrear sin reemplazo
+
+La <Concept id="p12.gumbel-root-selection">selección Gumbel en la raíz</Concept> añade una perturbación independiente a cada logit legal y toma los mayores. Si $U_a$ son uniformes independientes en $(0,1)$, define $G_a=-\log(-\log U_a)$. Ordenar $\ell_a+G_a$ produce una muestra sin reemplazo; el primero tiene la distribución softmax de los logits. Usa una máscara antes de ordenar: una acción ilegal no debe entrar aunque su ruido sea grande.
+
+<Theorem title="La primera acción sigue la política">
+
+Para un conjunto finito no vacío de acciones, logits finitos $\ell_a$ y variables Gumbel estándar independientes $G_a$,
+
+$$
+\Pr\!\left(a=\argmax_b (\ell_b+G_b)\right)=\frac{e^{\ell_a}}{\sum_b e^{\ell_b}}.
+$$
+
+Los empates tienen probabilidad cero.
+
+</Theorem>
+
+<Proof>
+
+Si $E_a=e^{-G_a}$, entonces $E_a$ es exponencial de tasa uno. Maximizar $\ell_a+G_a$ equivale a minimizar $T_a=E_a e^{-\ell_a}$. La variable $T_a$ es exponencial de tasa $e^{\ell_a}$ y las variables siguen siendo independientes. Por tanto, integrando la densidad de $T_a$ y la probabilidad de que las demás excedan $t$,
+
+$$
+\Pr(T_a=\min_b T_b)=\int_0^\infty e^{\ell_a} e^{-t\sum_b e^{\ell_b}}\,\dd t
+=\frac{e^{\ell_a}}{\sum_b e^{\ell_b}}.
+$$
+
+La transformación es estrictamente monótona. La densidad continua hace que los empates tengan probabilidad cero.
+
+</Proof>
+
+La propiedad vale para la primera acción. Las siguientes, condicionadas a las ya elegidas, siguen la softmax entre las restantes. Por eso el conjunto top-k no se obtiene haciendo $k$ sorteos independientes y eliminando duplicados al final: ese procedimiento consume un número variable de sorteos y puede dejar menos de $k$ acciones.
+
+```python run title="Comprobar Gumbel-max"
+import numpy as np
+rng = np.random.default_rng(2026)
+logits = np.array([0.0, 0.7, -0.3])
+u = np.clip(rng.random((100000, len(logits))), 1e-12, 1 - 1e-12)
+chosen = np.argmax(logits - np.log(-np.log(u)), axis=1)
+observed = np.bincount(chosen, minlength=len(logits)) / len(chosen)
+expected = np.exp(logits - logits.max())
+expected /= expected.sum()
+print('observado:', np.round(observed, 3))
+print('softmax: ', np.round(expected, 3))
+```
+
+Esta comprobación es Monte Carlo, no una prueba del teorema. La semilla fija permite reproducirla y el error observado cambia si cambias el tamaño de la muestra.
+
+La forma de carrera exponencial también explica el orden completo. Una vez retirada la primera acción, la propiedad de falta de memoria deja una nueva carrera entre las acciones restantes con sus mismas tasas. Por eso, condicionado al primer resultado, la probabilidad de la segunda es proporcional a $e^{\ell_a}$ entre las acciones que quedan. Esta propiedad no afirma que todas las acciones del conjunto top-k tengan la misma probabilidad marginal: las acciones con logits mayores tienden a aparecer antes y con mayor frecuencia.
+
+En código numérico, los extremos $U=0$ y $U=1$ producen logaritmos infinitos. Un generador de coma flotante puede devolver cero, de modo que se restringe el uniforme a un intervalo interior como en la celda. La restricción introduce una diferencia numérica despreciable para este ejemplo, pero hay que declararla si se contrastan implementaciones al nivel de sus valores extremos. Restar el máximo antes de calcular una softmax evita desbordamientos sin cambiar sus probabilidades; las acciones ilegales deben seguir excluidas de la normalización.
+
+## Halving y valores completados
+
+En <Ref to="m22.best-arm-identification">identificación del mejor brazo</Ref>, interesa el coste de la elección final, no solo la suma de recompensas durante la exploración. Halving secuencial reparte simulaciones entre candidatos activos, ordena y descarta aproximadamente la mitad; repite hasta que queda uno. Si el número de acciones no es potencia de dos o el presupuesto no se divide exactamente, hay que especificar cómo se reparten los restos y cómo se desempata. Para conservar la interpretación de una ronda, reparte las visitas antes de eliminar candidatos.
+
+Gumbel AlphaZero conserva el mismo ruido de cada acción a lo largo de las rondas y usa una puntuación que combina ruido, logit y valor de acción transformado. El trabajo original de [Danihelka y colaboradores](https://mlanthology.org/iclr/2022/danihelka2022iclr-policy/) describe el algoritmo, sus hipótesis y la completación de valores. La búsqueda real estima $Q$ mediante retornos de simulaciones; el valor fijo de la figura permite aislar la aritmética del reparto.
+
+La decisión de guardar el ruido importa. Si se vuelve a sortear en cada ronda, una acción puede ganar o perder por un nuevo número aleatorio en vez de por la evidencia acumulada y ya no se reproduce el procedimiento descrito. También importa qué se cuenta: una acción eliminada no pierde las simulaciones que ya recibió, aunque no reciba más. Si el presupuesto es menor que el número de acciones candidatas, el algoritmo debe reducir el conjunto considerado o declarar una regla para visitas incompletas; una tabla que supone una visita a cada acción no puede gastar menos que su número.
+
+Un objetivo de política necesita una distribución sobre **todas** las acciones legales. Para una acción visitada se usa su valor estimado; para una no visitada se completa con una estimación derivada del valor del estado y de las acciones observadas. Después se combina el logit original con una transformación de esos valores y se normaliza. Así, «no visitada» no significa automáticamente «probabilidad cero». La garantía de mejora del artículo depende de las condiciones de sus resultados, incluida la exactitud de los valores considerados: una red aproximada y un presupuesto finito no garantizan que cada decisión empírica mejore.
+
+Una forma de entender la mejora ideal es fijar un estado, sus acciones legales, una política $p$ positiva y valores exactos $q(a)$. Para $\tau>0$, define $p'(a) \propto p(a)e^{q(a)/\tau}$. Esta política maximiza la utilidad esperada penalizada por distancia a la previa,
+
+$$
+\sum_a r(a)q(a)-\tau\KL(r\,\|\,p),
+$$
+
+entre las distribuciones $r$ sobre esas acciones. La identidad se comprueba desarrollando $\KL(r\,\|\,p')$: la expresión es $\tau\log Z-\tau\KL(r\,\|\,p')$, con $Z=\sum_a p(a)e^{q(a)/\tau}$. Al comparar el máximo con $r=p$, se obtiene $\sum_a p'(a)q(a)\geq\sum_a p(a)q(a)$. La desigualdad es para los mismos valores exactos $q$ y no demuestra mejora cuando se sustituyen por estimaciones erróneas.
+
+La implementación abierta [mctx](https://github.com/google-deepmind/mctx/blob/main/mctx/_src/qtransforms.py) documenta una completación concreta. Si $N=\sum_a N_a$, $v$ es el valor predicho en la raíz y $\bar q$ es la media de los $Q$ visitados ponderada por sus probabilidades previas renormalizadas, usa $v_{\rm mix}=(v+N\bar q)/(1+N)$ cuando hay visitas; sin visitas toma $v$. Cada acción no visitada recibe ese valor. La escala posterior y el reparto de simulaciones son decisiones del algoritmo, no una propiedad de la softmax.
+
+```python run title="Completar valores sin confundir ausencia con cero"
+import numpy as np
+prior = np.array([0.5, 0.3, 0.2])
+visits = np.array([3, 1, 0])
+q = np.array([0.4, -0.2, 0.0])  # el último cero es un marcador, no una observación
+v = 0.1
+visited = visits > 0
+weighted_q = np.dot(prior[visited], q[visited]) / prior[visited].sum()
+mix = (v + visits.sum() * weighted_q) / (1 + visits.sum())
+completed = np.where(visited, q, mix)
+logits = np.log(prior) + completed
+target = np.exp(logits - logits.max())
+target /= target.sum()
+print('valor mixto:', round(mix, 3))
+print('valores completados:', np.round(completed, 3))
+print('objetivo ilustrativo:', np.round(target, 3))
+```
+
+La tercera acción conserva masa positiva. La celda usa la identidad como transformación de $Q$ para hacer visible el cálculo; no presenta esta salida como una ejecución de Gumbel AlphaZero ni como una medida de juego.
+
+La completación es una estimación, no una observación oculta. En el ejemplo, la tercera acción hereda el valor mixto 0.16; si su valor real fuera mucho peor o mejor, la distribución objetivo sería distinta. Completar evita interpretar la ausencia de visitas como certeza de valor cero, pero no elimina la incertidumbre sobre las acciones no visitadas. Evalúa el algoritmo final frente al solucionador y conserva los casos en que la selección cambia: una distribución más suave por sí sola no demuestra mejores decisiones.
+
+<Warning>
+
+No confundas el ruido que selecciona candidatos con el objetivo que se enseña a la red. El ruido hace que distintas búsquedas examinen acciones diferentes; el objetivo de política mejorada se calcula a partir de logits y valores completados. Tampoco combines una máscara de acciones ilegales solo con el desempate final: ya debe impedir que entren en la selección y en la normalización.
+
+</Warning>
+
+## Más datos de valor sin fingir que toda búsqueda es profunda
+
+Los <Concept id="p12.katago-efficiency-tricks">trucos de eficiencia de KataGo</Concept> responden a un desequilibrio: entrenar valor necesita muchos desenlaces, mientras que una política objetivo útil se beneficia de búsquedas más profundas. [Wu](https://arxiv.org/html/1902.10565) propone aleatorizar el límite de simulaciones: algunas decisiones reciben una búsqueda completa y otras una búsqueda barata. Estas últimas permiten terminar más partidas y obtener más desenlaces para valor. En el protocolo descrito en el artículo solo se registran para entrenamiento los turnos de búsqueda completa; durante las búsquedas baratas también se desactiva el ruido exploratorio. Si se mezclan sin distinguir las visitas escasas con las profundas, se cambia la calidad del objetivo de política.
+
+Un objetivo auxiliar predice una señal adicional disponible en el autojuego, por ejemplo una jugada futura. Debe transformarse junto con el tablero en la aumentación por simetría y no debe filtrar información al evaluar. Añadir una cabeza cambia parámetros, cómputo y gradientes; una mejora observada no prueba por sí sola cuál de esos cambios la causó. En una <Ref to="m31.ablation-study">ablación</Ref>, compara cada intervención por separado y la combinación, con semillas independientes, protocolo de evaluación fijo y el coste de todas las evaluaciones de red contabilizado.
+
+Si la búsqueda realiza una evaluación de la raíz más 16 simulaciones, el coste no es necesariamente 16: hay que contar también la raíz y distinguir hojas terminales, que no necesitan inferencia. Contabiliza estados realmente evaluados, no llamadas por lote, porque una llamada puede contener muchas posiciones. Para comparar curvas de aprendizaje, incluye tanto autojuego como evaluaciones de entrenamiento, indica si también cuentas validación y evita alterar el conjunto de prueba para ajustar hiperparámetros.
+
+La igualdad de simulaciones tampoco implica igualdad de forwards útiles. Por ejemplo, en cuatro raíces con 16 simulaciones cada una hay como máximo 68 posiciones evaluadas si se incluye la raíz; si seis hojas son terminales, esa búsqueda puede necesitar solo 62. Otra búsqueda con menos hojas terminales puede gastar 68. Es posible completar la primera hasta 68 evaluando seis copias de raíces, pero esas seis pasadas no aportan información a su decisión: identifica el relleno y no lo confundas con búsqueda productiva. Para estudiar eficiencia, muestra el coste útil medido de cada método y el acierto frente a él, además de cualquier comparación con un techo común.
+
+Los checkpoints de una curva se guardan en instantes discretos. Si fijas un techo común y eliges en cada ejecución el último checkpoint que no lo supera, los costes realmente gastados pueden diferir por la separación entre checkpoints. Publica esas cifras junto al techo y evita afirmar que son idénticas. Interpolar visualmente entre dos puntos puede ayudar a leer la curva, pero no crea una evaluación de un checkpoint intermedio. Una prueba a presupuesto exacto necesita un protocolo que haga explícito cómo asigna las evaluaciones y qué hace al encontrar un terminal.
+
+## Preparar la búsqueda local
+
+El siguiente laboratorio reutiliza el paquete `az4` generado por las celdas de la <Ref to="p12-l06">lección anterior</Ref>. Ejecuta allí las celdas que escriben motor, red, búsqueda, evaluación y entrenador antes de continuar. La carpeta predeterminada es `~/atlas-lab/p12-l06`, o `ATLAS_LAB_DIR/p12-l06` si configuraste otra raíz. No requiere un checkpoint previo: las ejecuciones de esta lección entrenan redes nuevas.
+
+Primero escribe el calendario de visitas y la completación de valores. La secuencia sigue la [implementación pública de mctx](https://github.com/google-deepmind/mctx/blob/main/mctx/_src/seq_halving.py): su número de visitas considerado restringe las acciones elegibles en cada simulación. El número efectivo de candidatos no supera el de jugadas legales. Para cada nodo, la completación mezcla el valor de la red con la media de los valores visitados ponderada por sus probabilidades previas; las no visitadas reciben esa mezcla. Después se reescala y multiplica por un factor que crece con la visita máxima.
+
+```python run runtime=local title="Calendario y valores completados"
+import math, os, sys
+from pathlib import Path
+import numpy as np
+
+LAB = Path(os.environ.get('ATLAS_LAB_DIR', Path.home() / 'atlas-lab')).expanduser() / 'p12-l06'
+if str(LAB) not in sys.path: sys.path.insert(0, str(LAB))
+from az4.engine import FULL, won_np, legal_np, bits_np
+
+def schedule(m, budget):
+    if m <= 1: return list(range(budget))
+    rounds = math.ceil(math.log2(m))
+    sequence, visits, active = [], [0] * m, m
+    while len(sequence) < budget:
+        extra = max(1, budget // (rounds * active))
+        for _ in range(extra):
+            sequence.extend(visits[:active])
+            for i in range(active): visits[i] += 1
+        active = max(2, active // 2)
+    return sequence[:budget]
+
+def completed(prior, raw, visits, wins, legal):
+    visited = visits > 0
+    q = wins / np.maximum(visits, 1)
+    prob = np.where(visited, prior, 0)
+    weighted = (prob * q).sum(1) / np.maximum(prob.sum(1), 1e-30)
+    total = visits.sum(1)
+    mix = (raw + total * weighted) / (1 + total)
+    q = np.where(visited, q, mix[:, None])
+    qmin = np.where(legal, q, np.inf).min(1, keepdims=True)
+    qmax = np.where(legal, q, -np.inf).max(1, keepdims=True)
+    return (q - qmin) / np.maximum(qmax - qmin, 1e-8) * (0.1 * (50 + visits.max(1, keepdims=True)))
+
+assert len(schedule(7, 16)) == 16
+print('visitas consideradas, 7 candidatas y 16 simulaciones:', schedule(7, 16))
+```
+
+Ahora modifica la búsqueda sin alterar el motor de Conecta 4. En la raíz combina Gumbel, logit y valor completado; en el interior selecciona para aproximar la política mejorada. Cada arista conserva el valor desde quien la elige y la propagación invierte su signo. La normalización se calcula restando el máximo de los **logits legales** antes de exponenciar: restar solo el máximo de los valores puede causar subdesbordamiento si los priors son muy pequeños.
+
+```python run runtime=local title="Búsqueda Gumbel por lotes"
+def gumbel_search(evaluate, p, mask, sims=16, rng=None, noise=True, considered=7):
+    rng = np.random.default_rng(0) if rng is None else rng
+    p, mask = np.asarray(p, np.int64), np.asarray(mask, np.int64)
+    G, M = len(p), sims + 1
+    gi = np.arange(G)
+    P = np.zeros((G, M, 7), np.float32)
+    V = np.zeros((G, M), np.float32)
+    N = np.zeros((G, M, 7), np.float32)
+    W = np.zeros((G, M, 7), np.float32)
+    child = np.full((G, M, 7), -1, np.int32)
+    legal = np.zeros((G, M, 7), bool)
+    pos, msk = np.zeros((G, M), np.int64), np.zeros((G, M), np.int64)
+    terminal = np.full((G, M), np.nan, np.float32)
+    expanded, count = np.zeros((G, M), bool), np.ones(G, np.int64)
+    pos[:, 0], msk[:, 0] = p, mask
+    P[:, 0], V[:, 0] = evaluate(p, mask)
+    legal[:, 0] = legal_np(mask)
+    expanded[:, 0] = True
+    prior = P[:, 0].copy()
+    noise_g = rng.gumbel(size=(G, 7)) if noise else np.zeros((G, 7))
+    tables = np.array([schedule(k, sims) for k in range(8)])
+    num = np.minimum(considered, legal[:, 0].sum(1)).astype(int)
+    for simulation in range(sims):
+        node = np.zeros(G, np.int64)
+        path_g, path_n, path_a = [], [], []
+        g = gi
+        while len(g):
+            nd, n = node[g], N[g, node[g]]
+            q = completed(P[g, nd], V[g, nd], n, W[g, nd], legal[g, nd])
+            logits = np.where(legal[g, nd], np.log(np.maximum(P[g, nd], 1e-30)) + q, -np.inf)
+            if not np.isfinite(logits).any(axis=1).all():
+                raise RuntimeError('nodo sin logits legales finitos')
+            probs = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+            probs /= probs.sum(1, keepdims=True)
+            score = probs - n / (1 + n.sum(1, keepdims=True))
+            root = nd == 0
+            if root.any():
+                gr = g[root]
+                limit = tables[num[gr], simulation]
+                root_score = noise_g[gr] + np.log(np.maximum(P[gr, 0], 1e-30)) + q[root]
+                score[root] = np.where(N[gr, 0] == limit[:, None], root_score, -np.inf)
+            a = np.where(legal[g, nd], score, -np.inf).argmax(1)
+            path_g.append(g); path_n.append(nd); path_a.append(a)
+            ch = child[g, nd, a]
+            fresh = ch < 0
+            if fresh.any():
+                gn, pn, an = g[fresh], nd[fresh], a[fresh]
+                ix = count[gn]
+                count[gn] += 1
+                bit = bits_np(msk[gn, pn], an)
+                mover = pos[gn, pn] | bit
+                pos[gn, ix] = pos[gn, pn] ^ msk[gn, pn]
+                msk[gn, ix] = msk[gn, pn] | bit
+                terminal[gn, ix] = np.where(won_np(mover), -1., np.where(msk[gn, ix] == FULL, 0., np.nan))
+                child[gn, pn, an] = ix
+                ch = ch.copy(); ch[fresh] = ix
+            node[g] = ch
+            g = g[expanded[g, ch] & np.isnan(terminal[g, ch])]
+        value = terminal[gi, node].astype(np.float64)
+        need = np.isnan(value)
+        if need.any():
+            gl, nl = gi[need], node[need]
+            P[gl, nl], V[gl, nl] = evaluate(pos[gl, nl], msk[gl, nl])
+            legal[gl, nl] = legal_np(msk[gl, nl])
+            expanded[gl, nl] = True
+            value[need] = V[gl, nl]
+        for gg, nn, aa in zip(reversed(path_g), reversed(path_n), reversed(path_a)):
+            value[gg] = -value[gg]
+            N[gg, nn, aa] += 1
+            W[gg, nn, aa] += value[gg]
+    visits = N[:, 0]
+    q = completed(prior, V[:, 0], visits, W[:, 0], legal[:, 0])
+    z = np.where(legal[:, 0], np.log(np.maximum(prior, 1e-30)) + q, -np.inf)
+    exp = np.exp(z - np.max(z, axis=1, keepdims=True))
+    improved = exp / exp.sum(1, keepdims=True)
+    final = np.where(legal[:, 0] & (visits == visits.max(1, keepdims=True)), z + noise_g, -np.inf).argmax(1)
+    rootq = W[:, 0].sum(1) / np.maximum(visits.sum(1), 1)
+    return final, improved, rootq, prior, visits.astype(np.int64)
+
+def uniform(p, mask):
+    legal = legal_np(mask).astype(np.float32)
+    return legal / legal.sum(1, keepdims=True), np.zeros(len(p), np.float32)
+
+choice, improved, _, _, visits = gumbel_search(uniform, np.array([0, 0]), np.array([0, 0]), 16)
+assert np.all(visits.sum(1) == 16) and np.allclose(improved.sum(1), 1)
+print('simulaciones:', visits.sum(1).tolist(), 'políticas normalizadas:', improved.sum(1).round(6).tolist())
+```
+
+El test anterior verifica presupuesto y normalización en dos raíces vacías. No demuestra que la búsqueda aprenda, ni sustituye el experimento con autojuego y solucionador. Las acciones no visitadas pueden conservar probabilidad en `improved`; la acción ejecutada sale de las más visitadas, con desempate por Gumbel, prior y valor completado. En evaluación de juegos con información perfecta se puede fijar ruido Gumbel a cero, como hace la implementación de referencia.
+
+La integración cambia dos partes del autojuego: la acción ejecutada sale de la búsqueda Gumbel y el objetivo de política es `improved`, no la distribución de visitas. El código conserva el resto del entrenador anterior para que arquitectura, búfer y actualizaciones sean comparables. La evaluación usa siempre la misma lista de posiciones, sin ruido, y la implementación Gumbel usa 16 simulaciones también al evaluar.
+
+```python run runtime=local title="Conectar autojuego y solucionador"
+import inspect
+from dataclasses import replace
+from az4 import train
+from az4.engine import from_moves
+from az4.evaluate import solver_eval as puct_eval, build_positions, save_jsonl, load_jsonl
+
+original_selfplay = train.self_play
+original_eval = puct_eval
+source = inspect.getsource(original_selfplay)
+before = '''        visits, rootq, prior = search(evaluate, p, m, cfg.sims, cfg.c_puct, cfg.noise_frac,
+                                      cfg.dirichlet_alpha, rng)
+        pi = visits / visits.sum(1, keepdims=True)'''
+after = '''        picks, pi, rootq, prior, visits = gumbel_search(evaluate, p, m, cfg.sims, rng=rng)'''
+choice_before = '''            if g['ply'] < cfg.temp_plies:
+                c = int(rng.choice(W, p=pi[j]))
+            else:
+                best = np.flatnonzero(visits[j] == visits[j].max())
+                c = int(rng.choice(best))'''
+choice_after = '''            c = int(picks[j])'''
+if before not in source or choice_before not in source:
+    raise RuntimeError('El contrato de autojuego ha cambiado: revisa la integración')
+train.gumbel_search = gumbel_search
+exec(compile(source.replace(before, after).replace(choice_before, choice_after),
+             'autojuego_gumbel', 'exec'), train.__dict__)
+gumbel_selfplay = train.self_play
+train.self_play = original_selfplay
+
+def gumbel_eval(evaluate, positions, sims, c_puct=1.5, batch=1024):
+    if sims == 0: return original_eval(evaluate, positions, 0, c_puct, batch)
+    rows = []
+    for start in range(0, len(positions), batch):
+        chunk = positions[start:start + batch]
+        pm = [from_moves(x['moves']) for x in chunk]
+        p = np.array([x[0] for x in pm], np.int64)
+        mask = np.array([x[1] for x in pm], np.int64)
+        choice, _, _, prior, visits = gumbel_search(evaluate, p, mask, sims=sims, noise=False)
+        for x, a, pr, vi in zip(chunk, choice, prior, visits):
+            best = max(v for v in x['values'] if v is not None)
+            v = x['values'][int(a)]
+            rows.append({'moves': x['moves'], 'phase': x['phase'], 'ply': x['ply'], 'decisive': x['decisive'],
+                         'choice': int(a), 'optimal': v == best, 'drop': int(best - v),
+                         'policy': [round(float(t), 4) for t in pr], 'visits': [int(t) for t in vi],
+                         'values': x['values'], 'sims': sims})
+    return rows
+
+# No se activa el antiguo límite de memoria del entrenador histórico.
+train.guard = lambda cfg, where: train.rss_gb()
+print('contrato de autojuego conectado; aún no se ha iniciado un entrenamiento')
+```
+
+La generación de datos y los cuatro entrenamientos pueden durar mucho más que una celda ordinaria, por eso no se ejecutan automáticamente al abrir la página. El conjunto de prueba contiene 50 posiciones por fase, 150 en total: es más pequeño que el de la lección anterior y sus intervalos serán más amplios. Las claves canónicas de validación y prueba se excluyen del búfer. Las dos semillas son entrenamientos distintos, no dos reinicios de una misma política. El contador de evaluaciones de inferencia de `az4` registra posiciones, no llamadas por lote; suma también $300\times512$ ejemplos de entrenamiento por generación y conserva por separado el coste del backward si quieres comparar FLOPs o tiempo total.
+
+El conjunto de prueba de la ejecución incluida en este repositorio ya se consultó de forma exploratoria en experimentos anteriores. Por ello sus resultados describen esa muestra, pero no constituyen una evaluación ciega final. Para una evaluación independiente genera otro conjunto con claves canónicas nuevas, fija antes el protocolo y no lo uses para elegir configuraciones.
+
+```python run runtime=local norun-test title="Datos separados y cuatro entrenamientos"
+DATA = LAB.parent / 'p12-l07' / 'data'
+DATA.mkdir(parents=True, exist_ok=True)
+validation_file, test_file = DATA / 'validation.jsonl', DATA / 'test.jsonl'
+if not validation_file.exists() or not test_file.exists():
+    rng = np.random.default_rng(841)
+    validation = build_positions(50, rng)
+    test = build_positions(50, rng, exclude={x['key'] for x in validation})
+    save_jsonl(validation, validation_file)
+    save_jsonl(test, test_file)
+else:
+    validation, test = load_jsonl(validation_file), load_jsonl(test_file)
+assert len(validation) == len(test) == 150
+assert not ({x['key'] for x in validation} & {x['key'] for x in test})
+
+template = train.PRESETS['corta']
+try:
+    for method in ('puct', 'gumbel'):
+        train.self_play = original_selfplay if method == 'puct' else gumbel_selfplay
+        train.solver_eval = original_eval if method == 'puct' else gumbel_eval
+        for seed in (0, 1):
+            train.PRESETS['corta'] = replace(template, sims=16, val_sims=16, val_positions=150, seed=seed)
+            run = DATA.parent / f'{method}-seed{seed}'
+            train.main(['--preset', 'corta', '--run', str(run), '--data', str(DATA), '--resume'])
+finally:
+    train.self_play, train.solver_eval = original_selfplay, original_eval
+    train.PRESETS['corta'] = template
+```
+
+En cada generación se evalúa validación y se guarda el estado, por lo que un corte no obliga a empezar desde cero. El eje de cómputo y la evaluación final deben construirse a partir de los registros de **cada ejecución**, no asignando por igual el coste de una partida: hay duraciones y hojas terminales distintas. El campo `evals_cumulative` cuenta posiciones evaluadas por la red durante autojuego y validación, incluida la validación inicial en la primera generación, pero el laboratorio anterior reinicia ese contador al reanudar y no lo registra en la fila inicial. Antes de cada reanudación anota la cifra de la generación guardada; suma esa cifra como desplazamiento a las filas nuevas y conserva también los desplazamientos anteriores. Si el corte ocurre entre guardar el estado y escribir su fila de métricas, no se conoce ese contador con exactitud: regístralo como dato faltante, sin inventarlo. Cuenta por separado los ejemplos procesados por el optimizador, que ese campo no incluye: comparar solo partidas o ese contador no iguala el cómputo completo. Mantén el conjunto de prueba reservado hasta terminar el ajuste.
+
+### Curvas observadas
+
+Las ejecuciones registradas incluyen nueve generaciones de PUCT para cada semilla y cinco y cuatro de Gumbel. La gráfica muestra todos esos puntos, sin presentar como terminada la receta de veinte generaciones de la celda anterior. Cada generación usa 400 partidas, 16 simulaciones por jugada y 300 lotes de 512 ejemplos. Los puntos son aciertos frente al solucionador en las mismas 150 posiciones de validación; no son una medición ciega de generalización. Las primeras generaciones se ejecutaron en GPU y la quinta de Gumbel, semilla 0, se reanudó en CPU: no se afirma identidad numérica entre dispositivos. Al reevaluar en CPU los cuatro checkpoints de generación 4, PUCT semilla 0 acertó 118/150 frente a los 119/150 registrados originalmente en GPU; los otros tres coincidieron. Se muestran los registros originales en la curva y no se atribuye una causa a esa discrepancia. El estado inicial se omite del eje porque su registro no conserva el contador de coste.
+
+<Figure title="Acierto de búsqueda frente al coste registrado" interactive caption="El selector fija un techo común y cada lectura muestra el checkpoint anterior y su gasto real. Los gastos pueden diferir: no se interpola un checkpoint ni se afirma igualdad exacta de entrenamiento.">
+  <GumbelCurves client:visible />
+</Figure>
+
+Hay otra comparación puntual del coste **útil de búsqueda**, distinta del entrenamiento. En la generación 4, se seleccionaron, usando solo los contadores de inferencia y sin utilizar los aciertos para seleccionar, 142 de las 150 posiciones de validación para que los cuatro modelos gastaran exactamente 1991 evaluaciones útiles. La submuestra conserva 48 posiciones tempranas, 46 medias y 48 finales, frente a 50 de cada fase en el conjunto original. Los aciertos de PUCT fueron 111 y 118 de 142 para las semillas 0 y 1; los de Gumbel fueron 117 y 118. Se repitieron las búsquedas en esa submuestra y se verificaron las mismas decisiones y costes. La selección depende del coste de cada modelo, por lo que la submuestra no representa necesariamente la distribución inicial; tampoco iguala lo gastado en entrenar los modelos. Dos semillas y una muestra condicionada no justifican una conclusión general sobre cuál algoritmo es mejor.
+
+Como preparación para la ablación de KataGo, separa explícitamente el presupuesto de búsqueda y la máscara de pérdida de política. La cabeza auxiliar del ejemplo predice la siguiente acción del rival cuando existe; en el último turno no se inventa una acción. El muestreo y la máscara siguientes son piezas del laboratorio, no resultados de una ablación ya ejecutada.
+
+```python run title="Máscaras para presupuesto variable y objetivo auxiliar"
+import numpy as np
+
+def sample_budget(rng, high=16, low=4, probability=0.25):
+    full = bool(rng.random() < probability)
+    return (high if full else low), full
+
+def next_action_targets(actions, n_actions=7):
+    target = np.zeros((len(actions), n_actions), dtype=float)
+    valid = np.zeros(len(actions), dtype=bool)
+    for i in range(len(actions) - 1):
+        target[i, actions[i + 1]] = 1.0
+        valid[i] = True
+    return target, valid
+
+aux, valid = next_action_targets([2, 3, 2])
+assert valid.tolist() == [True, True, False]
+assert aux.argmax(1)[:2].tolist() == [3, 2] and aux[-1].sum() == 0
+expected = 0.25 * 16 + 0.75 * 4
+print('simulaciones esperadas por decisión:', expected)
+print('objetivos auxiliares válidos:', valid.tolist())
+```
+
+Una variante para experimentar conserva también las posiciones de búsquedas baratas para entrenar valor, aunque enmascara en ellas la pérdida de política. Es una decisión distinta del protocolo del artículo y debe identificarse como tal. Elige el presupuesto antes de cada búsqueda y guarda la marca `full` junto a la posición. La acción futura debe transformarse con la misma simetría que el estado. Para medir la aportación de cada pieza, ejecuta controles y variantes por separado con el mismo presupuesto total contabilizado; sin esas ejecuciones no se puede atribuir una mejora observada a la aleatorización o a la cabeza auxiliar.
+
+### Ablación ejecutable de las dos ideas
+
+La siguiente variante implementa una comparación factorial: presupuesto fijo o aleatorio, con o sin pérdida auxiliar para la respuesta del rival. Todas las variantes tienen la misma arquitectura con una cabeza auxiliar; cuando no se usa, su peso de pérdida es cero. Esto mantiene comparable el coste de las capas y evita atribuir a la técnica una diferencia de arquitectura. En la variante de presupuesto aleatorio, solo se guardan los turnos de búsqueda completa, como en el protocolo del artículo. Las posiciones de validación y prueba, y la siguiente posición cuando aporta una etiqueta auxiliar, se excluyen del entrenamiento.
+
+Ejecuta primero las celdas de preparación de `az4` y de los conjuntos separados de esta lección. La siguiente celda define el experimento; la segunda lo inicia. La cabeza auxiliar aquí predice una acción realmente jugada por el rival, una simplificación del objetivo de distribución de política empleado en el trabajo original. Cada generación fija de antemano un objetivo de 100 000 inferencias de autojuego y 300 actualizaciones de 512 ejemplos; se terminan las partidas ya iniciadas. Como una partida de Conecta 4 tiene como máximo 42 turnos y cada turno con 16 simulaciones cuesta como máximo 17 evaluaciones de red, el exceso del último juego es menor que 714 evaluaciones, es decir, menor que el 0,714 % del objetivo. La validación evalúa la política una sola vez por posición y cuesta exactamente 150 inferencias; sus resultados no usan búsqueda de 16 simulaciones. El checkpoint se guarda por generación con optimizador, búfer y generadores. Una interrupción a mitad de fase repite esa fase.
+
+```python run runtime=local norun-test title="Implementar las variantes de eficiencia"
+import hashlib, json, os, sys
+from pathlib import Path
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+from az4 import engine, mcts
+from az4.net import PolicyValueNet, Evaluator
+from az4.evaluate import load_jsonl, solver_eval, summarize
+HERE = LAB.parent / 'p12-l07'
+HERE.mkdir(parents=True, exist_ok=True)
+class Net(PolicyValueNet):
+    def __init__(self):
+        super().__init__(channels=64,blocks=4)
+        self.aux=nn.Linear(64,7)
+    def all_heads(self,x,legal):
+        h=self.tower(self.stem(x))
+        policy=self.pol(h).masked_fill(~legal,-1e9)
+        value=self.val(h).squeeze(-1)
+        return policy,value,self.aux(h.mean((2,3)))
+    def forward(self,x,legal):
+        policy,value,_=self.all_heads(x,legal)
+        return policy,value
+
+def selfplay(evaluate,rng,n_games,variable,excluded):
+    active=[{'p':0,'mask':0,'hist':[]} for _ in range(n_games)]
+    rows=[];played=0;fulls=0
+    while active:
+        p=np.array([g['p'] for g in active],np.int64)
+        masks=np.array([g['mask'] for g in active],np.int64)
+        full=(rng.random(len(active))<.25) if variable else np.ones(len(active),bool)
+        visits=np.zeros((len(active),7),np.int32)
+        for mark in (True,False):
+            ids=np.flatnonzero(full==mark)
+            if len(ids):
+                result,_,_=mcts.search(evaluate,p[ids],masks[ids],16 if mark else 4,
+                                       1.5,.25 if mark else 0.,1.,rng)
+                visits[ids]=result
+        survivors=[]
+        for i,g in enumerate(active):
+            pi=visits[i]/visits[i].sum()
+            if len(g['hist'])<12:a=int(rng.choice(7,p=pi))
+            else:
+                best=np.flatnonzero(visits[i]==visits[i].max());a=int(rng.choice(best))
+            g['hist'].append((g['p'],g['mask'],pi.astype(np.float32),a,bool(full[i])))
+            g['p'],g['mask'],won=engine.play(g['p'],g['mask'],a)
+            if won or g['mask']==engine.FULL:
+                hist=g['hist'];n=len(hist)
+                for t,(hp,hm,policy,action,is_full) in enumerate(hist):
+                    if not is_full or engine.canonical_key(hp,hm) in excluded:continue
+                    if t+1<n and engine.canonical_key(hist[t+1][0],hist[t+1][1]) in excluded:continue
+                    z=0. if not won else (1. if (n-1-t)%2==0 else -1.)
+                    next_action=hist[t+1][3] if t+1<n else -1
+                    rows.append((hp,hm,policy,z,next_action))
+                played+=n;fulls+=sum(int(x[4]) for x in hist)
+            else:survivors.append(g)
+        active=survivors
+    return rows,played,fulls
+
+def update(net,opt,replay,rng,device,steps=300,batch=512,aux_weight=0.):
+    net.train();losses=[]
+    for _ in range(steps):
+        rows=[replay[int(i)] for i in rng.integers(len(replay),size=batch)]
+        p=np.array([x[0] for x in rows],np.int64);mask=np.array([x[1] for x in rows],np.int64)
+        x=engine.encode_np(p,mask);pi=np.stack([x[2] for x in rows]);z=np.array([x[3] for x in rows],np.float32)
+        auxiliary=np.array([x[4] for x in rows],np.int64);flip=rng.random(batch)<.5
+        x=np.where(flip[:,None,None,None],x[...,::-1],x)
+        pi=np.where(flip[:,None],pi[:,::-1],pi)
+        auxiliary=np.where(flip & (auxiliary>=0),6-auxiliary,auxiliary)
+        legal=(x.sum(axis=(1,2))<6)
+        xt=torch.as_tensor(np.ascontiguousarray(x),dtype=torch.float32,device=device)
+        lt=torch.as_tensor(np.ascontiguousarray(legal),device=device)
+        pt=torch.as_tensor(np.ascontiguousarray(pi),device=device)
+        zt=torch.as_tensor(z,device=device);at=torch.as_tensor(auxiliary,device=device)
+        logits,value,reply=net.all_heads(xt,lt)
+        lp=-(pt*F.log_softmax(logits,dim=1)).sum(1).mean();lv=F.mse_loss(value,zt)
+        valid=at>=0
+        la=F.cross_entropy(reply[valid],at[valid]) if valid.any() else reply.sum()*0
+        loss=lp+lv+aux_weight*la
+        opt.zero_grad(set_to_none=True);loss.backward();torch.nn.utils.clip_grad_norm_(net.parameters(),10.);opt.step()
+        losses.append([float(lp.detach()),float(lv.detach()),float(la.detach())])
+    return np.mean(losses,axis=0).tolist()
+
+def run_ablacion(variable,auxiliary,seed,generations=4,search_budget=100000,max_parallel_games=400,
+        updates=300,batch=512,resume=True,stop_after=None,folder_root='katago-search-budget-runs',val_n=150):
+    device='cuda' if torch.cuda.is_available() else 'cpu'
+    torch.backends.cudnn.benchmark=False;torch.backends.cudnn.deterministic=True
+    torch.manual_seed(seed);rng=np.random.default_rng(seed)
+    net=Net().to(device);opt=torch.optim.AdamW(net.parameters(),lr=1e-3,weight_decay=1e-4)
+    evaluate=Evaluator(net,device)
+    data=LAB.parent/'p12-l07'/'data';all_val=load_jsonl(data/'validation.jsonl');test=load_jsonl(data/'test.jsonl')
+    excluded={x['key'] for x in all_val+test};val=all_val[:val_n]
+    name=f'cap{int(variable)}-aux{int(auxiliary)}-seed{seed}'
+    folder=HERE/folder_root/name;folder.mkdir(parents=True,exist_ok=True)
+    path=folder/'state.pt';replay=[];records=[];start=1
+    contract={'variable':variable,'auxiliary':auxiliary,'seed':seed,'search_budget':search_budget,
+              'max_parallel_games':max_parallel_games,'updates':updates,'batch':batch,'val_n':val_n,
+              'validation_sha256':hashlib.sha256((data/'validation.jsonl').read_bytes()).hexdigest(),
+              'test_sha256':hashlib.sha256((data/'test.jsonl').read_bytes()).hexdigest()}
+    if path.exists():
+        if not resume:raise FileExistsError(path)
+        st=torch.load(path,map_location=device,weights_only=False)
+        if st['contract']!=contract:raise ValueError('Contrato distinto')
+        net.load_state_dict(st['net']);opt.load_state_dict(st['optimizer']);replay=st['replay'];records=st['records'];start=st['generation']+1
+        rng.bit_generator.state=st['numpy_rng'];torch.set_rng_state(st['torch_rng'].cpu())
+        if torch.cuda.is_available() and st['cuda_rng'] is not None:torch.cuda.set_rng_state_all([x.cpu() for x in st['cuda_rng']])
+        (folder/'metrics.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in records),encoding='utf-8')
+    for generation in range(start,generations+1):
+        evaluate.positions=0
+        net.eval();new=[];played=fulls=games=0
+        while evaluate.positions<search_budget:
+            count=max(1,min(max_parallel_games,(search_budget-evaluate.positions)//714))
+            chunk,plies,full=selfplay(evaluate,rng,count,variable,excluded)
+            new.extend(chunk);played+=plies;fulls+=full;games+=count
+        search_cost=evaluate.positions
+        assert search_budget<=search_cost<search_budget+714
+        if not new:raise RuntimeError('Sin posiciones de entrenamiento')
+        replay=(replay+new)[-60000:]
+        losses=update(net,opt,replay,rng,device,steps=updates,batch=batch,aux_weight=.15 if auxiliary else 0.)
+        from az4.engine import from_moves
+        pm=[from_moves(row['moves']) for row in val]
+        p=np.array([x[0] for x in pm],np.int64);mask=np.array([x[1] for x in pm],np.int64)
+        prior,_=evaluate(p,mask);picks=prior.argmax(axis=1)
+        optimal=sum(int(row['values'][int(a)]==max(v for v in row['values'] if v is not None))
+                    for row,a in zip(val,picks))
+        assert evaluate.positions==search_cost+len(val)
+        record={'generation':generation,'seed':seed,'variable':variable,'auxiliary':auxiliary,
+                'games':games,'played_plies':played,'full_plies':fulls,'replay':len(replay),
+                'policy_loss':losses[0],'value_loss':losses[1],'aux_loss':losses[2],
+                'val_policy':optimal/len(val),'val_n':len(val),'search_examples':search_cost,
+                'validation_examples':len(val),'train_examples':updates*batch,
+                'total_forward_examples':evaluate.positions+updates*batch}
+        records.append(record)
+        state={'contract':contract,'generation':generation,'net':net.state_dict(),'optimizer':opt.state_dict(),
+               'replay':replay,'records':records,'numpy_rng':rng.bit_generator.state,'torch_rng':torch.get_rng_state(),
+               'cuda_rng':torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+        tmp=folder/'state.tmp';torch.save(state,tmp);os.replace(tmp,path)
+        torch.save(net.state_dict(),folder/f'gen_{generation:03d}.pt')
+        (folder/'metrics.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in records),encoding='utf-8')
+        print(json.dumps(record),flush=True)
+        if stop_after is not None and generation>=stop_after:break
+
+```
+
+```python run runtime=local norun-test title="Entrenar las cuatro variantes con dos semillas"
+for variable in (False, True):
+    for auxiliary in (False, True):
+        for seed in (0, 1):
+            run_ablacion(variable, auxiliary, seed, resume=True)
+```
+
+Esta ejecución puede durar mucho. La fila registra el coste real de autojuego, validación y entrenamiento en cada generación: las variantes usan el mismo número de actualizaciones y su coste de búsqueda difiere como máximo por la última partida completa. El coste del backward debe añadirse o medirse por separado; igual número de ejemplos de red no garantiza igualdad de tiempo o FLOPs. El número esperado de simulaciones no es el número exacto de inferencias porque las hojas terminales no siempre requieren una evaluación. La selección de hiperparámetros se hace con validación; los resultados reservados para prueba se calculan una vez fijado el protocolo.
+
+### Resultado de la ablación
+
+Se ejecutaron las cuatro combinaciones, con dos semillas y cuatro generaciones por ejecución. Cada casilla contiene el número de jugadas óptimas elegidas por la **política sin búsqueda** en las mismas 150 posiciones de validación, después de cada generación. La columna de búsqueda suma las inferencias reales de autojuego de las cuatro generaciones; cada ejecución añadió exactamente 614 400 ejemplos de entrenamiento y 600 inferencias de validación. El coste de backward no está incluido. La primera generación de los seis primeros brazos se hizo en CPU y se reanudó en CUDA; los dos últimos se ejecutaron íntegramente en CUDA. Una migración de dispositivo no garantiza una trayectoria numéricamente idéntica.
+
+| Límite, auxiliar, semilla | Búsqueda | Óptimas en generaciones 1 a 4 |
+| --- | ---: | --- |
+| Fijo, no, 0 | 400567 | 103, 108, 110, 112 |
+| Fijo, no, 1 | 400275 | 109, 117, 115, 120 |
+| Fijo, sí, 0 | 400561 | 106, 107, 102, 112 |
+| Fijo, sí, 1 | 400450 | 101, 108, 115, 117 |
+| Variable, no, 0 | 400179 | 105, 108, 106, 111 |
+| Variable, no, 1 | 400210 | 105, 111, 113, 108 |
+| Variable, sí, 0 | 400589 | 108, 119, 114, 106 |
+| Variable, sí, 1 | 400406 | 97, 105, 102, 107 |
+
+Las inferencias de autojuego oscilaron entre 400 179 y 400 589 por ejecución: el máximo desajuste respecto a 400 000 fue del 0,148 %. Las cuatro generaciones usaron igual número de pasos y ejemplos de optimización. En el último punto, el límite variable sin auxiliar obtuvo 111 y 108 aciertos frente a 112 y 120 del límite fijo sin auxiliar. No se observa una ventaja uniforme en esta muestra; la variación entre semillas, la partición de validación, la migración de dispositivo y la duración corta limitan la conclusión. Esta tabla describe un experimento factorial concreto y no demuestra que esas técnicas funcionen peor en otros juegos o presupuestos.
+
+## Ejercicios
+
+<ProofExercise id="gumbel-prueba" title="La carrera exponencial" difficulty={3} statement="Demuestra que el máximo de logits perturbados por Gumbel selecciona según la softmax." setup="Sean independientes las variables uniformes U en (0,1), G = -log(-log U) y E = exp(-G)." steps={[
+  { prompt: "¿Qué distribución tiene E?", options: ["Exponencial de tasa 1.", "Uniforme en (0,1).", "Normal estándar."], answer: 0, optionNotes: ["Correcto: E = -log U.", "Su soporte no está acotado por 1.", "E es positiva y su cola es exponencial."] },
+  { prompt: "¿Qué variable se minimiza al maximizar logit más G?", options: ["E multiplicada por exp(-logit).", "E multiplicada por exp(logit).", "E más el logit."], answer: 0, optionNotes: ["Correcto: exp es monótona y cambia el máximo en mínimo por el signo negativo.", "El signo del logit queda invertido.", "La transformación es exponencial, no una suma."] },
+  { prompt: "¿Cuál es la tasa de esa exponencial escalada?", options: ["exp(logit).", "exp(-logit).", "Siempre 1."], answer: 0, optionNotes: ["Al dividir una exponencial por exp(logit), su tasa se multiplica por ese factor.", "Esa sería la escala, no la tasa.", "Escalar cambia la tasa salvo cuando el logit es cero."] }
+]} conclusion="La probabilidad de que una exponencial independiente sea la primera es su tasa dividida por la suma de las tasas: la softmax." />
+
+<CodeExercise id="repartir-rondas" title="Una ronda completa antes de eliminar" difficulty={3} prompt="Implementa halving(root, rounds). root.actions es una lista no vacía de acciones y root.simulate(a) incrementa la cuenta de esa acción; root.score(a) devuelve su puntuación. Para cada número de rounds, simula ese número de veces cada acción que siga activa y conserva la mitad superior, redondeando hacia arriba. Desempata por el orden inicial. Devuelve la acción superviviente; si tras las rondas queda más de una, lanza ValueError." starter={`def halving(root, rounds):
+    pass`} tests={`class Root:
+    def __init__(self, scores):
+        self.actions = list(scores)
+        self.scores = scores
+        self.counts = {a: 0 for a in scores}
+    def simulate(self, a):
+        self.counts[a] += 1
+    def score(self, a):
+        return self.scores[a]
+def test_presupuesto():
+    r = Root({i: i for i in range(8)})
+    assert halving(r, [1, 2, 8]) == 7
+    assert sum(r.counts.values()) == 32
+    assert r.counts[7] == 11
+def test_empates():
+    r = Root({'a': 1, 'b': 1, 'c': 1})
+    assert halving(r, [1, 1]) == 'a'
+def test_no_termina():
+    r = Root({0: 1, 1: 2, 2: 3, 3: 4})
+    try:
+        halving(r, [1])
+    except ValueError:
+        return
+    assert False, 'faltó detectar candidatos sin resolver'`} solution={`def halving(root, rounds):
+    active = list(root.actions)
+    if not active:
+        raise ValueError('sin acciones')
+    for n in rounds:
+        for a in active:
+            for _ in range(n):
+                root.simulate(a)
+        active.sort(key=root.score, reverse=True)
+        active = active[:(len(active) + 1) // 2]
+    if len(active) != 1:
+        raise ValueError('quedan candidatos')
+    return active[0]`} hints={["Ordena solo después de completar las simulaciones de la ronda.", "El orden estable de Python conserva el orden original en los empates."]} />
+
+<NumericExercise id="presupuesto-halving" title="Reparto con ocho candidatos" difficulty={2} question="Con ocho candidatos y 32 simulaciones, reparte 8, 8 y 16 simulaciones en tres rondas, equitativamente entre los supervivientes. ¿Cuántas simulaciones acumula la acción ganadora al final?" answer={11} atol={0} hints={["Cuenta las visitas de la misma acción en las tres rondas."]} solution="Recibe 8/8 = 1, luego 8/4 = 2 y finalmente 16/2 = 8. En total acumula 11." />
+
+<Quiz id="visitas-escasas" title="Una ausencia ambigua" difficulty={2} question="Con 16 simulaciones, una jugada legal no recibe ninguna visita. ¿Qué conclusión está justificada?" options={["La búsqueda no la ha evaluado; no se sabe si es mala solo por su cuenta de visitas.", "La acción tiene valor negativo con certeza.", "La acción es ilegal.", "El objetivo de política debe ponerle cero en cualquier algoritmo."]} answer={0} optionNotes={["Correcto: no observar una acción no equivale a medir su valor.", "El valor no se ha observado.", "La legalidad la determina el motor del juego, no el recuento.", "La completación puede mantener probabilidad para acciones no visitadas."]} explanation="El presupuesto limita lo que puede inferirse del árbol; el objetivo debe especificar cómo tratar acciones no observadas." />
+
+<Quiz id="computo-comparable" title="Contar el coste" difficulty={2} question="Una variante juega el doble de partidas con búsquedas más baratas. ¿Qué comparación informa mejor de la eficiencia?" options={["Acierto frente al solucionador como función del número total de posiciones evaluadas por la red, con el mismo protocolo y semillas independientes.", "Acierto frente al número de partidas, ignorando el coste por jugada.", "Solo la mejor semilla de cada variante.", "Pérdida de política de cada variante, aunque use objetivos diferentes."]} answer={0} optionNotes={["Correcto: fija una unidad de cómputo y una referencia externa.", "Una partida puede costar mucho más que otra.", "Elegir la mejor semilla introduce sesgo de selección.", "Pérdidas con objetivos diferentes no miden directamente fuerza de juego."]} explanation="Cuenta también las evaluaciones de raíz y documenta el coste de entrenamiento y validación." />
+
+<KeyIdea>Con pocas simulaciones, una acción sin visitas sigue siendo una incógnita. La selección sin reemplazo, la asignación explícita y los valores completados permiten aprovechar mejor el presupuesto, pero una comparación real exige contar el cómputo y medir varias semillas contra una referencia independiente.</KeyIdea>

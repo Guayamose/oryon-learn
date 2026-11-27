@@ -1,0 +1,29 @@
+import {useState} from 'react';
+import {Widget, Slider, Readout} from '@/widgets/kit';
+
+export default function CompressionBudget(){
+ const [frames,setFrames]=useState(121),[time,setTime]=useState(4),[space,setSpace]=useState(8),[channels,setChannels]=useState(16);
+ const temporal=1+Math.ceil((frames-1)/time),h=Math.ceil(480/space),w=Math.ceil(640/space);
+ const positions=temporal*h*w,values=positions*channels;
+ const fps=24, positionsPerSecond=positions/(frames/fps), scoresGiB=positions**2*2/1024**3;
+ // Movimiento sintético de vaivén: cada grupo se reconstruye con su posición media.
+ const motion=Array.from({length:8},(_,i)=>.5+.4*Math.sin(i*Math.PI/2));
+ const reconstructed=motion.map((_,i)=>{if(i===0)return motion[0];const start=1+Math.floor((i-1)/time)*time;const group=motion.slice(start,Math.min(8,start+time));return group.reduce((a,b)=>a+b,0)/group.length;});
+ return <Widget hint="La primera imagen se codifica aparte y los fotogramas restantes se rellenan hasta completar grupos. El cálculo supone fp16 y excluye activaciones intermedias."
+  onReset={()=>{setFrames(121);setTime(4);setSpace(8);setChannels(16);}}
+  controls={<><Slider label="Fotogramas" value={frames} min={1} max={241} step={4} onChange={setFrames}/><Slider label="Compresión temporal" value={time} min={1} max={8} step={1} onChange={setTime}/><Slider label="Compresión espacial" value={space} min={4} max={16} step={4} onChange={setSpace}/><Slider label="Canales" value={channels} min={4} max={32} step={4} onChange={setChannels}/></>}
+  readouts={<><Readout label="Forma temporal × alto × ancho × canales" value={`${temporal} × ${h} × ${w} × ${channels}`} /><Readout label="Valores latentes" value={values.toLocaleString('es-ES')}/><Readout label="Latente fp16" value={`${(values*2/1024**2).toFixed(1)} MiB`}/><Readout label="Posiciones/s a 24 fps" value={positionsPerSecond.toLocaleString('es-ES',{maximumFractionDigits:0})}/><Readout label="Matriz por cabeza fp16" value={`${scoresGiB.toFixed(2)} GiB`}/></>}>
+  <svg viewBox="0 0 440 190" role="img" aria-label="Fotogramas comprimidos en una rejilla latente espacio-temporal" style={{display:'block',width:'100%',height:'auto',maxHeight:230}}>
+   {[0,1,2].map(i=><g key={i}><rect x={30+i*20} y={35-i*9} width="86" height="95" rx="4" fill="var(--viz-surface)" stroke="var(--viz-1)" strokeWidth="2"/><path d={`M ${43+i*20} ${105-i*9} l 20 -30 20 15 25 -35`} fill="none" stroke="var(--viz-1)"/></g>)}
+   <path d="M 155 90 H 230 M 220 82 L 230 90 L 220 98" fill="none" stroke="var(--ink-2)" strokeWidth="2"/>
+   {[0,1,2].map(i=><g key={i}><rect x={260+i*18} y={38-i*9} width="80" height="85" fill="var(--viz-surface)" stroke="var(--viz-2)" strokeWidth="2"/>{[1,2,3].map(k=><g key={k}><line x1={260+i*18+k*20} y1={38-i*9} x2={260+i*18+k*20} y2={123-i*9} stroke="var(--viz-grid)"/><line x1={260+i*18} y1={38-i*9+k*21} x2={340+i*18} y2={38-i*9+k*21} stroke="var(--viz-grid)"/></g>)}</g>)}
+   <text x="30" y="160" fill="var(--ink-2)" fontSize="13">{frames} fotogramas</text><text x="260" y="160" fill="var(--ink-2)" fontSize="13">{temporal} posiciones en tiempo</text>
+  </svg>
+  <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>A 24 fps se supone una duración de {frames}/24 segundos. La matriz corresponde a atención global materializada: {positions.toLocaleString('es-ES')}² puntuaciones por cabeza; no es la memoria total del modelo.</p>
+  <svg viewBox="0 0 440 130" role="img" aria-label="Movimiento sintético y reconstrucción por promedio temporal" style={{display:'block',width:'100%',height:'auto'}}>
+   <text x="8" y="20" fill="var(--ink)" fontSize="12">Original sintético</text><text x="8" y="75" fill="var(--ink)" fontSize="12">Promedio por grupo</text>
+   {[motion,reconstructed].map((row,r)=>row.map((x,i)=><g key={`${r}-${i}`}><rect x={8+i*53} y={27+r*55} width="46" height="27" fill="var(--viz-surface)" stroke="var(--viz-grid)"/><circle cx={12+i*53+x*38} cy={40+r*55} r="4" fill={r?'var(--viz-2)':'var(--viz-1)'}/></g>))}
+  </svg>
+  <p style={{padding:'0 1rem',color:'var(--ink-2)'}}>Ejemplo construido: el punto se mueve y la segunda fila reemplaza cada grupo por su posición media, manteniendo la primera imagen aparte. Ilustra pérdida de movimiento; no es la reconstrucción de un VAE.</p>
+ </Widget>;
+}

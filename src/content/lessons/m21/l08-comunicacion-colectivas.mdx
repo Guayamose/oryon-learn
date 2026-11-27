@@ -1,0 +1,267 @@
+---
+lesson: m21-l08
+status: completa
+---
+
+import Collectives from '@/widgets/m21/l08/Collectives';
+import CostModel from '@/widgets/m21/l08/CostModel';
+import Topology from '@/widgets/m21/l08/Topology';
+
+## Datos que cruzan fronteras
+
+En un ordenador con memoria compartida, los hilos pueden leer la misma dirección. Con varios dispositivos, cada rango tiene su propia memoria y debe comunicar explícitamente los datos necesarios. Un modelo puede emplear cientos de gigabytes de tráfico por paso cuando suma gradientes, reúne parámetros y redistribuye activaciones; esa cantidad depende del modelo y de su paralelismo. Sin contar bytes y latencias es imposible interpretar la <Ref to="m21.scaling-bottleneck-taxonomy">pérdida de eficiencia al escalar</Ref>.
+
+Una <Concept id="m21.collective-primitives">colectiva</Concept> define el resultado que obtiene cada rango, no un único algoritmo para obtenerlo. Sea $x_r$ el vector del rango $r$: `broadcast` copia la entrada de una raíz a todos; `reduce` combina todas las entradas en una raíz; `all-reduce` entrega esa reducción a todos. `all-gather` concatena un fragmento de cada rango en todos. `reduce-scatter` reduce vectores completos y distribuye un fragmento distinto del resultado a cada rango. `all-to-all` intercambia fragmentos distintos entre todos los pares. Las dimensiones y el orden de los rangos forman parte del contrato.
+
+La identidad `all-reduce = reduce-scatter + all-gather` describe los resultados cuando ambas operaciones usan la misma reducción, partición y orden. En diferenciación, el adjunto de all-gather es reduce-scatter con suma: las contribuciones a un fragmento procedentes de todas las copias se suman para su propietario. En sentido inverso, el adjunto de reduce-scatter con suma es all-gather. Esta dualidad supone que cada copia contribuye a la pérdida y no sustituye un análisis de escala del gradiente.
+
+<Figure title="Un anillo, fragmento a fragmento" interactive caption="Cada celda enumera las contribuciones que contiene. En las primeras p-1 rondas se reduce un fragmento por rango; en las siguientes se reúnen todos.">
+  <Collectives client:visible />
+</Figure>
+
+## El modelo de coste y el anillo
+
+El <Concept id="m21.alpha-beta-model">modelo alfa-beta</Concept> aproxima un mensaje de $n$ bytes por $\alpha+n/\beta$ segundos: $\alpha$ es latencia por mensaje y $\beta$ es ancho de banda en bytes por segundo. Se supone un enlace dedicado, transmisión uniforme y sin contención. El cómputo de la reducción, la topología, las colas y el lanzamiento pueden importar; el modelo es una hipótesis medible, no una garantía.
+
+En el <Concept id="m21.ring-all-reduce">all-reduce en anillo</Concept> divide cada vector de $n$ bytes en $p$ fragmentos iguales. Cada ronda envía un fragmento al vecino siguiente y recibe del anterior. En reduce-scatter, el receptor suma el fragmento recibido al suyo; tras $p-1$ rondas posee una suma completa. En all-gather transmite esa suma, sin volver a sumarla, durante otras $p-1$ rondas. Si enviar y recibir se solapan y cada paso cuesta $\alpha+n/(p\beta)$,
+
+$$
+T_{\rm ring}=2(p-1)\left(\alpha+\frac{n}{p\beta}\right),\qquad
+V_{\rm rank}=\frac{2(p-1)}{p}n.
+$$
+
+Para seguir un ejemplo, numera los rangos 0 a 3 y haz que cada rango envíe al siguiente módulo 4. El rango 0 recibe sucesivamente los fragmentos 3, 2 y 1 del rango 3. En cada recepción suma su contribución; al terminar posee completo el fragmento 1. En la fase de reunión recibe los fragmentos 0, 3 y 2, ya reducidos, y los copia. La propiedad importante es que cada envío de una ronda se prepara a partir del estado **anterior** a esa ronda; actualizar todos los rangos en secuencia usando valores recién escritos simularía una comunicación distinta.
+
+Por ejemplo, para $p=8$, $n=2\cdot10^9$ bytes, $\alpha=10\,\mu s$ y $\beta=100\cdot10^9$ bytes/s, el modelo predice $14(10^{-5}+0.0025)=0.03514$ s. El tamaño es decimal; 2 GiB produciría otro resultado. La fórmula supone que el vector se divide uniformemente y que el ancho de cada enlace permite ambas direcciones asumidas.
+
+La cota de tráfico requiere cuidado. En el modelo de sumas y copias punto a punto, cada elemento necesita al menos $p-1$ transferencias para reunir sus $p$ contribuciones y $p-1$ para distribuir el resultado. Son al menos $2(p-1)n$ bytes agregados si cada elemento tiene el mismo tamaño y no se comprimen ni codifican los datos. El promedio enviado por rango es al menos $2(p-1)n/p$; por tanto, al menos un rango envía esa cantidad o más. El anillo la iguala **en cada rango**, equilibrando el tráfico, y alcanza esa cota de ancho de banda bajo los supuestos del modelo. La afirmación de que *cada rango de cualquier algoritmo* deba enviar esa cantidad es falsa: en reducción y difusión en estrella, una hoja solo envía $n$ bytes y recibe el resultado, mientras la raíz soporta mucho más tráfico. La documentación de [nccl-tests](https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md) deriva el mismo factor desde las transferencias agregadas.
+
+## Mensajes pequeños y jerarquía
+
+Un <Concept id="m21.tree-hierarchical-collectives">árbol</Concept> binario realiza una reducción hacia la raíz y una difusión hacia las hojas. Con profundidad $\log_2 p$, potencia de dos y un vector completo por mensaje, el modelo simple es $2\log_2 p(\alpha+n/\beta)$. Recursive doubling intercambia y reduce el vector completo con el compañero que difiere en un bit durante $\log_2p$ rondas; cuesta $\log_2p(\alpha+n/\beta)$. Reduce-scatter recursivo seguido de all-gather recursivo reduce el volumen para mensajes grandes. Sus restricciones de potencia de dos y su coste detallado requieren gestionar rangos sobrantes cuando $p$ no la es. Una implementación de doble árbol segmentado es distinta de este árbol simple y puede solapar trabajo; consulta [Thakur, Rabenseifner y Gropp](https://web.cels.anl.gov/~thakur/papers/mpi-coll.pdf).
+
+En los [dobles árboles complementarios de NCCL](https://developer.nvidia.com/blog/massively-scale-deep-learning-training-nccl-2-4/), un rango que actúa como nodo interno en un árbol es hoja en el otro y cada árbol procesa parte de los datos. La figura usa la aproximación optimista $2\log_2(p)\alpha+2(p-1)n/(p\beta)$: combina profundidad logarítmica con el tráfico equilibrado mínimo. Es un modelo ilustrativo, no una fórmula exacta de NCCL ni una garantía de que ambos términos se solapen así en una red concreta.
+
+En recursive halving, cada par intercambia y reduce la mitad del vector que conserva; en la ronda siguiente intercambia la mitad de lo que queda. Para $p=8$ los tamaños enviados por rango son $n/2,n/4,n/8$. El resultado de la suma geométrica es $7n/8$: cada rango conserva un octavo reducido. El all-gather recursivo invierte la secuencia y envía otros $n/8+n/4+n/2$. Si los intercambios se realizan por separado, con enlaces ideales, el coste es $2\log_2(p)\alpha+2(p-1)n/(p\beta)$. Este análisis explica por qué una latencia logarítmica y volumen equilibrado pueden coexistir sin demostrar que una implementación concreta o una topología arbitraria alcancen simultáneamente esos términos.
+
+Recursive doubling, en cambio, manda el vector completo en cada ronda. Para ocho rangos envía $3n$ por rango, frente a $7n/4$ del anillo. La menor cantidad de rondas favorece mensajes cortos; el mayor volumen puede perjudicar mensajes largos. El orden de los compañeros también define qué enlaces se comparten: una mariposa lógica puede mapearse mal a una red física si muchos pares atraviesan el mismo enlace. Por eso un selector de NCCL puede preferir otra estrategia o diferentes protocolos aunque el modelo simple sugiera un ganador.
+
+<Figure title="Latencia o ancho de banda" interactive caption="Compara modelos ideales para rangos potencia de dos. Los ejes transformados log₂ y log₁₀ muestran varios órdenes de magnitud.">
+  <CostModel client:visible />
+</Figure>
+
+Para mensajes pequeños dominan las rondas: el anillo paga $2(p-1)\alpha$. Para mensajes grandes importa más el volumen por rango y el anillo puede ganar. El cruce depende de la red y del algoritmo real, no solo de $n$. La suma en coma flotante tampoco es asociativa: cambiar el orden de reducción puede cambiar los últimos bits aunque ambas colectivas sean matemáticamente correctas.
+
+Los <Concept id="m21.gpu-interconnects">enlaces</Concept> pueden ser PCIe o NVLink dentro de un nodo, NVSwitch para interconectar varias GPU, y redes como InfiniBand o RoCE entre nodos. GPUDirect RDMA permite, en configuraciones compatibles, transferencias entre memoria de GPU y red evitando una copia intermedia por CPU; su disponibilidad depende de plataforma y configuración. Una colectiva jerárquica puede reducir dentro de cada nodo, comunicar entre nodos y difundir localmente, pero su rendimiento depende de cómo se asignan enlaces y de si las fases se solapan.
+
+La topología tiene más información que un único número de ancho de banda. Dos GPU pueden compartir un switch PCIe, tener que atravesar la CPU o disponer de un enlace directo; varias tarjetas de red pueden compartir un cuello de botella. El ancho de una dirección, el agregado bidireccional y la velocidad nominal del enlace no son cantidades intercambiables. En una prueba real conviene registrar la colocación de procesos, la afinidad CPU, la ruta entre dispositivos, la versión del controlador y la concurrencia de otros trabajos. Un valor publicado de NVLink no convierte una máquina PCIe en una máquina con ese enlace.
+
+Para una reducción jerárquica se puede escoger un representante por nodo: primero combina los vectores locales, después reduce y distribuye entre representantes, y por último difunde dentro del nodo. Es fácil de razonar, pero el representante puede convertirse en cuello de botella. Otra organización reparte fragmentos entre varias GPU o tarjetas para utilizar más enlaces en paralelo. Ambas tienen la misma semántica final si la partición y la operación coinciden; no necesariamente tienen el mismo tiempo ni el mismo orden numérico de suma.
+
+<Figure title="Dos niveles de conexión" interactive caption="Construye una topología y compara dos modelos secuenciales deliberadamente simples. Ninguna cifra de la figura es una medición física.">
+  <Topology client:visible />
+</Figure>
+
+## Simular rondas y contar tráfico
+
+Cada matriz `a[r,c]` contiene el fragmento $c$ que posee el rango $r$. Las rondas leen una copia del estado anterior, como si todos los envíos ocurrieran simultáneamente. El contador es tráfico **enviado agregado**, sin contar también la recepción. La segunda función implementa recursive doubling para potencias de dos.
+
+```python run title="Anillo y recursive doubling en NumPy"
+import numpy as np
+def ring(inputs):
+    p,n=inputs.shape
+    assert n%p==0
+    a=np.stack([np.stack(np.split(row,p)) for row in inputs])
+    sent=0
+    for s in range(p-1):
+        old=a.copy()
+        for r in range(p):
+            c=(r-s-1)%p
+            a[r,c]+=old[(r-1)%p,c]
+            sent+=old[(r-1)%p,c].nbytes
+    reduced=a.copy()
+    for s in range(p-1):
+        old=a.copy()
+        for r in range(p):
+            c=(r-s)%p
+            a[r,c]=old[(r-1)%p,c]
+            sent+=old[(r-1)%p,c].nbytes
+    return a.reshape(p,n),reduced,sent
+def doubling(inputs):
+    p,n=inputs.shape
+    assert p>0 and p&(p-1)==0
+    a=inputs.copy();sent=0;step=1
+    while step<p:
+        old=a.copy()
+        for r in range(p): a[r]+=old[r^step];sent+=old[r].nbytes
+        step*=2
+    return a,sent
+for p in (3,4,5,8):
+    x=np.arange(p*p*3,dtype=np.float64).reshape(p,p*3)
+    y,rs,traffic=ring(x)
+    np.testing.assert_array_equal(y,np.broadcast_to(x.sum(axis=0),x.shape))
+    for r in range(p):
+        np.testing.assert_array_equal(rs[r,(r+1)%p],np.split(x.sum(axis=0),p)[(r+1)%p])
+    assert traffic==2*(p-1)*x[0].nbytes
+    print('p:',p,'rondas anillo:',2*(p-1),'bytes agregados:',traffic)
+    if p&(p-1)==0:
+        d,dt=doubling(x);np.testing.assert_array_equal(d,y)
+        print('  doubling: rondas',int(np.log2(p)),'bytes',dt)
+```
+
+El anillo funciona para tres y cinco rangos, no solo potencias de dos. En el modelo anterior los fragmentos tienen igual longitud; un vector que no es divisible requiere relleno o particiones de tamaño variable. Los datos de `rs` permiten comprobar qué fragmento queda completo antes de la segunda fase, no solo el resultado final.
+
+## NCCL, procesos y mediciones
+
+Un <Concept id="m21.process-groups-launch">grupo de procesos</Concept> asigna un rango único y un tamaño de mundo. `torchrun` puede iniciar procesos, y `torch.distributed` ofrece colectivas y envíos punto a punto. Todos los rangos deben ejecutar colectivas compatibles en el mismo orden; una discrepancia puede bloquearlos. Una llamada asíncrona devuelve un objeto de trabajo: espera antes de consumir la salida o reutilizar su memoria. En CUDA hay que respetar también las dependencias entre streams. Véanse las [API de PyTorch](https://docs.pytorch.org/docs/stable/distributed.html) y la [guía NCCL](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/).
+
+En paralelismo de datos, cada réplica calcula un gradiente local y una reducción global permite que todas apliquen una actualización coherente. Si los lotes tienen cantidades distintas de tokens válidos, hay que ponderar las sumas por el número de tokens y no promediar ciegamente medias locales. En paralelismo de tensores, una proyección puede producir salidas parciales que se suman con all-reduce; al repartir parámetros, all-gather puede reconstruir temporalmente los fragmentos necesarios. En una capa de expertos, all-to-all distribuye tokens a sus destinos y una segunda redistribución devuelve los resultados. Estas son elecciones habituales, no identidades que fijen toda implementación.
+
+El orden de las operaciones punto a punto también importa. Si todos hacen un envío bloqueante y nadie publica una recepción, el programa puede quedar esperando recursos o al vecino. El laboratorio publica envío y recepción no bloqueantes en cada ronda y espera ambos antes de modificar o reutilizar los buffers. Una barrera antes de cada muestra alinea aproximadamente el inicio, pero no elimina el coste del sistema operativo ni garantiza que todos arranquen en el mismo ciclo. Medir el máximo del tiempo local de los rangos refleja al participante más lento; la mediana de varias repeticiones reduce la influencia de alguna interrupción aislada.
+
+Un ajuste lineal de tiempo frente a bytes devuelve una pendiente y una ordenada en el origen. Solo si los datos se comportan como el anillo ideal tiene sentido interpretarlas como $2(p-1)/(p\beta)$ y $2(p-1)\alpha$. Una ordenada negativa, una pendiente no positiva o residuos sistemáticos muestran que el modelo o el rango de tamaños no describe la muestra. La tasa del ajuste incluye librería, copias, planificación y transporte usados en esa ejecución: en Gloo sobre CPU no se puede convertir directamente en ancho de NVLink o de una red de producción.
+
+NCCL usa una GPU exclusiva por proceso para este caso; compartirla entre rangos puede causar uso inválido o bloqueo. Este equipo dispone de una RTX 3060, así que el laboratorio siguiente usa cuatro procesos **CPU** con Gloo. Es una comprobación de semántica y una medición del software y transporte locales, no una medición de NCCL, NVLink ni de cuatro GPU. Para una prueba real de NCCL hacen falta cuatro GPU distintas y un entorno configurado para ellas.
+
+En `nccl-tests`, `algbw=n/T` mide bytes del vector original por tiempo. Para all-reduce, `busbw=algbw\,2(p-1)/p` es una normalización basada en el tráfico agregado mínimo; no es una lectura directa del contador de un enlace. Con ocho rangos y `algbw=40 GB/s`, `busbw=70 GB/s`. Compararla con un enlace nominal de 100 GB/s da 70 %, siempre que la topología y unidades sean comparables. El calentamiento, varias repeticiones, sincronización, tamaños distintos y máximo entre rangos importan al medir.
+
+## Laboratorio local: cuatro procesos Gloo
+
+El siguiente programa ejecuta cuatro procesos CPU reales en un solo ordenador. El archivo de encuentro `FileStore` evita depender de un servidor TCP de rendezvous; cada proceso usa loopback para comunicarse. La interfaz de loopback tiene aquí el nombre predeterminado de Windows o Linux y se puede sustituir mediante `GLOO_SOCKET_IFNAME` antes de lanzar el proceso. Escribe un programa temporal porque el método de arranque de procesos de Windows necesita importar un archivo real con una cláusula `if __name__ == '__main__'`.
+
+Cada ronda publica envío y recepción, espera a que ambos terminen y solo entonces modifica el fragmento recibido. El ensayo verifica la suma esperada y la colectiva de la biblioteca, calienta, realiza cinco repeticiones por tamaño y ajusta una recta. El código imprime pares que puedes pegar en la figura. El ajuste es descriptivo: observa su R² y los residuos antes de interpretar α y β.
+
+```python run runtime=local title="Anillo real con cuatro procesos CPU"
+import os, sys, subprocess, tempfile
+from pathlib import Path
+source = r'''
+"""All-reduce en anillo con cuatro procesos CPU y Gloo; ninguna GPU virtual."""
+import os, sys, tempfile, time
+from pathlib import Path
+import numpy as np
+import torch
+import torch.distributed as dist
+import torch.multiprocessing as mp
+
+def ring_allreduce(x):
+    rank=dist.get_rank();p=dist.get_world_size()
+    if x.numel()%p: raise ValueError('longitud divisible por número de rangos')
+    chunks=list(x.chunk(p)); prev=(rank-1)%p; nxt=(rank+1)%p
+    for step in range(p-1):
+        send=(rank-step)%p; recv=(rank-step-1)%p
+        buf=torch.empty_like(chunks[recv])
+        tx=dist.isend(chunks[send],dst=nxt);rx=dist.irecv(buf,src=prev)
+        tx.wait();rx.wait();chunks[recv].add_(buf)
+    for step in range(p-1):
+        send=(rank+1-step)%p;recv=(rank-step)%p
+        buf=torch.empty_like(chunks[recv])
+        tx=dist.isend(chunks[send],dst=nxt);rx=dist.irecv(buf,src=prev)
+        tx.wait();rx.wait();chunks[recv].copy_(buf)
+    return x
+
+def worker(rank,p,store_uri):
+    os.environ.setdefault('GLOO_SOCKET_IFNAME','Loopback Pseudo-Interface 1' if sys.platform=='win32' else 'lo')
+    torch.set_num_threads(1)
+    dist.init_process_group('gloo',init_method=store_uri,rank=rank,world_size=p)
+    try:
+        sizes=[256,1024,4096,16384,65536,262144,1048576]
+        times=[]
+        for nbytes in sizes:
+            n=nbytes//4;base=torch.arange(n,dtype=torch.float32)
+            expected=p*base+p*(p-1)/2
+            for _ in range(2):
+                x=base+rank;ring_allreduce(x)
+                assert torch.equal(x,expected)
+            x=base+rank; dist.all_reduce(x)
+            assert torch.equal(x,expected)
+            samples=[]
+            for _ in range(5):
+                x=base+rank; dist.barrier()
+                start=time.perf_counter();ring_allreduce(x); elapsed=time.perf_counter()-start
+                worst=torch.tensor(elapsed,dtype=torch.float64);dist.all_reduce(worst,op=dist.ReduceOp.MAX)
+                samples.append(worst.item())
+                assert torch.equal(x,expected)
+            med=float(np.median(samples));times.append(med)
+            if rank==0: print('bytes',nbytes,'mediana del máximo por rango ms',med*1e3,flush=True)
+        if rank==0:
+            slope,intercept=np.polyfit(np.asarray(sizes,dtype=float),times,1)
+            alpha=intercept/(2*(p-1));beta=2*(p-1)/(p*slope) if slope>0 else float('nan')
+            print('ajuste descriptivo alpha segundos',alpha,'beta bytes/s',beta,flush=True)
+            predicted=slope*np.asarray(sizes)+intercept
+            residual=np.sum((np.asarray(times)-predicted)**2);total=np.sum((np.asarray(times)-np.mean(times))**2)
+            print('R2 del ajuste lineal:',1-residual/total if total else float('nan'),flush=True)
+            print('para pegar en el gráfico: bytes milisegundos',flush=True)
+            for size,elapsed in zip(sizes,times): print(size,elapsed*1000,flush=True)
+            if alpha<0 or slope<=0:print('ajuste no físico: no interpretar como parámetros de red',flush=True)
+    finally:
+        dist.destroy_process_group()
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory(prefix='oryon-gloo-') as d:
+        uri=(Path(d)/'rendezvous').as_uri()
+        print('PyTorch',torch.__version__,'procesos CPU Gloo 4, FileStore',flush=True)
+        mp.spawn(worker,args=(4,uri),nprocs=4,join=True)
+'''
+with tempfile.TemporaryDirectory(prefix='oryon-gloo-lab-') as directory:
+    script=Path(directory)/'gloo_anillo.py'
+    script.write_text(source,encoding='utf-8')
+    env=os.environ.copy();env['PYTHONUTF8']='1'
+    result=subprocess.run([sys.executable,str(script)],env=env,text=True,encoding='utf-8',capture_output=True)
+    print(result.stdout,end='')
+    if result.returncode:
+        print(result.stderr)
+        raise RuntimeError(f'El proceso Gloo terminó con código {result.returncode}')
+```
+
+En una ejecución Windows con PyTorch 2.11.0 y Gloo, los tiempos medianos máximos para 256, 1024, 4096, 16384, 65536, 262144 y 1048576 bytes fueron respectivamente 3.7042, 1.5228, 5.2972, 3.5102, 2.5431, 2.7332 y 4.2255 ms. La recta dio R² = 0.0596: en esta campaña con carga compartida, la dispersión es demasiado alta para tratar sus parámetros como una propiedad fiable de la red. Otra campaña dio R² = 0.9133 y un ancho ajustado de 0.920 GB/s, lo que ilustra la sensibilidad a las condiciones. Ambas son comunicaciones entre procesos CPU locales, no medidas de NCCL ni de GPU.
+
+## Ejercicios
+
+<NumericExercise id="tiempo-anillo" question="En milisegundos, ¿qué predice el anillo para 2 GB decimales, 8 rangos, latencia 10 µs y 100 GB por segundo por enlace?" answer={35.14} atol={0.001} rtol={0} solution="Cada uno de 14 pasos cuesta 0.01 ms + 2e9/(8×100e9) s = 2.51 ms; el total es 35.14 ms." />
+
+<NumericExercise id="busbw" question="Para ocho rangos, ¿cuál es busbw en GB/s cuando algbw es 40 GB/s?" answer={70} solution="El factor de all-reduce es 2×7/8 = 1.75; 40×1.75 = 70 GB/s." />
+
+<ProofExercise id="cota-trafico" statement="En el modelo de sumas y copias punto a punto, demuestra la cota agregada y explica qué garantiza sobre el rango más cargado." setup="Hay p entradas independientes por elemento y el resultado debe llegar a todos los rangos." steps={[
+ {prompt:"¿Cuántas transferencias al menos reúnen p contribuciones en una sola suma?",options:["p-1", "1", "p²"],answer:0,optionNotes:["Cada transferencia puede unir como mucho dos grupos de contribuciones.","Una transferencia no reúne p contribuciones si p es mayor que dos.","No se necesita tráfico cuadrático para reunirlas."]},
+ {prompt:"¿Cuántas transferencias adicionales difunden el resultado a los demás?",options:["p-1", "0", "p"],answer:0,optionNotes:["Cada una puede dar el resultado a un rango nuevo.","Los demás rangos deben recibirlo.","La primera copia ya existe en el rango que completó la suma."]},
+ {prompt:"¿Qué implica la cota agregada para cada rango de un algoritmo arbitrario?",options:["Solo que al menos uno alcanza o supera el promedio", "Que cada rango envía al menos el promedio", "Que todos envían exactamente el promedio"],answer:0,optionNotes:["El máximo no puede ser menor que la media.","Una estrella concentra tráfico en la raíz y sus hojas envían menos.","La igualdad individual requiere equilibrio adicional."]}
+]} conclusion="El anillo balanceado alcanza la cota media en cada rango; un algoritmo arbitrario puede repartir desigualmente el tráfico." />
+
+<Quiz id="seleccionar-colectiva" question="¿Qué asociaciones son correctas para estas operaciones habituales?" options={["DDP suma gradientes con all-reduce", "Reunir fragmentos de parámetros usa all-gather", "Despachar tokens a expertos puede usar all-to-all", "All-gather reduce las entradas por suma"]} answer={[0,1,2]} optionNotes={["La implementación puede agrupar gradientes en buckets.","Cada rango recibe los fragmentos de los demás.","Los destinos de tokens pueden ser distintos.","All-gather concatena; reduce-scatter realiza una reducción."]} explanation="La colectiva concreta y la escala de gradiente dependen de la implementación." />
+
+<CodeExercise id="simular-anillo" prompt="Implementa `ring_allreduce(x)` para una matriz NumPy de p filas y n columnas, con n divisible por p. Simula p-1 rondas de reduce-scatter y p-1 de all-gather leyendo una copia por ronda. Devuelve una matriz nueva con la suma en cada rango; no uses una suma global como implementación." starter={`import numpy as np
+def ring_allreduce(x):
+    pass`} tests={`import numpy as np
+def test_tres():
+    "Tres rangos y fragmentos de dos valores"
+    x=np.arange(18).reshape(3,6)
+    y=ring_allreduce(x)
+    assert y is not None and np.array_equal(y,np.tile(x.sum(axis=0),(3,1)))
+def test_cinco():
+    "Cinco rangos, valores negativos y entradas conservadas"
+    x=np.arange(50).reshape(5,10)-20; old=x.copy()
+    y=ring_allreduce(x)
+    assert np.array_equal(y,np.tile(old.sum(axis=0),(5,1)))
+    assert np.array_equal(x,old)
+def test_uno():
+    "Un rango no necesita rondas"
+    x=np.array([[3,4]])
+    assert np.array_equal(ring_allreduce(x),x)
+`} solution={`import numpy as np
+def ring_allreduce(x):
+    p,n=x.shape
+    if p<1 or n%p: raise ValueError('partición incompatible')
+    a=np.stack([np.stack(np.split(row,p)) for row in x])
+    for s in range(p-1):
+        old=a.copy()
+        for r in range(p):
+            c=(r-s-1)%p
+            a[r,c]+=old[(r-1)%p,c]
+    for s in range(p-1):
+        old=a.copy()
+        for r in range(p):
+            c=(r-s)%p
+            a[r,c]=old[(r-1)%p,c]
+    return a.reshape(p,n)`} hints={["En la primera fase el rango r recibe del anterior el fragmento (r-s-1) módulo p.","En la segunda fase se copia sin volver a sumar; lee siempre el estado anterior de la ronda."]} />
+
+<KeyIdea>Cuenta rondas, bytes y enlaces con supuestos explícitos. Una simulación de rangos, una medición Gloo en CPU y un benchmark NCCL en varias GPU contestan preguntas distintas.</KeyIdea>

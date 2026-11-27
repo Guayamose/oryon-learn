@@ -1,0 +1,298 @@
+---
+lesson: p08-l05
+status: completa
+---
+
+import BestOfNToy from '@/widgets/p08/l05/BestOfNToy';
+import BestOfNRun from '@/widgets/p08/l05/BestOfNRun';
+
+## La recompensa no es la respuesta correcta
+
+El clasificador de <Ref to="p08-l04">la lección anterior</Ref> responde con un identificador CWE. Una salida puede tener el formato correcto y, aun así, nombrar la debilidad equivocada. Si pedimos varias respuestas al modelo SFT, un verificador puede comparar cada identificador con el conjunto de etiquetas admitidas para ese aviso. Esa comparación produce preferencias concretas: ante el mismo aviso, una respuesta correcta gana a una incorrecta. No hace falta fingir que son juicios humanos, ni inventar un experto que los haya revisado.
+
+La <Concept id="p08.on-policy-preference-generation">generación de preferencias on-policy</Concept> toma las candidatas de la política que queremos mejorar. Su distribución depende de la plantilla, la temperatura, los filtros de muestreo, el límite de generación y el checkpoint. Guarda todo ello, así como la semilla, el identificador del aviso y el texto de cada salida. El conjunto de entrenamiento de preferencias se separa por aviso antes de formar pares: si dos respuestas del mismo aviso acaban en entrenamiento y prueba, el resultado deja de medir generalización a avisos nuevos. Con temperatura o top-p, la distribución de muestreo no es la distribución de logits sin transformar; la cota de best-of-n se refiere a la primera.
+
+Para CWE, el verificador solo sabe si el identificador extraído pertenece a las etiquetas válidas. No sabe si una explicación libre es fiel, útil o segura. Exige una única respuesta en el formato acordado, trata las salidas ambiguas como inválidas y conserva los empates sin convertirlos arbitrariamente en preferencias. Si empleas un juez para criterios que el verificador no cubre, evalúa ambos órdenes de presentación, conserva desacuerdos y compara una muestra con etiquetas independientes. Entre los <Ref to="m20.llm-judge-biases">sesgos del juez</Ref> están favorecer la posición o la longitud incluso cuando su exactitud global parece alta.
+
+Si un aviso tiene más de una etiqueta válida en el catálogo, no conviertas una alternativa válida en respuesta rechazada solo porque el SFT eligió la etiqueta más específica como objetivo. La regla del etiquetador y la de evaluación deben registrarse por separado: un etiquetador estricto puede rechazar texto adicional, mientras que el protocolo de p08-l04 extrae la primera mención CWE para puntuar. La comparación con aquella línea base exige conservar su extractor y su plantilla.
+
+Una separación adicional importa: si los prompts de preferencias salen del conjunto de entrenamiento SFT, una partición por prompt protege la prueba del modelo de recompensa frente a memorizar sus pares, pero no convierte esos prompts en ejemplos inéditos para el SFT. Además, en CWE varios avisos pueden pertenecer a una misma componente conexa de CVE y texto, tal como construiste en p08-l04: asigna la componente entera a entrenamiento o validación de recompensa. No basta el identificador mínimo de cada aviso, que puede diferir dentro de una componente. El desarrollo de CWE sirve para elegir configuraciones y el examen de prueba, separado en p08-l04, se reserva para el informe final. En cada etapa guarda qué partición has usado y no conviertas la prueba en un selector de hiperparámetros.
+
+La siguiente celda reconstruye las componentes y todas las etiquetas válidas a partir del catálogo que guardó p08-l04. Define `P08_L04_DIR` como el directorio de aquella ejecución antes de iniciar el laboratorio. La comprobación de separación vuelve a calcularse aquí, independientemente de los IDs de cada fila.
+
+```python run runtime=local title="Recuperar componentes y etiquetas del catálogo"
+import collections, hashlib, json, os, re, zipfile
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+folder = os.environ.get('P08_L04_DIR')
+if not folder:
+    print('Define P08_L04_DIR con el directorio de p08-l04.')
+else:
+    root = Path(folder)
+    archive = root / 'cwec_v5.0.xml.zip'
+    expected = 'bcda44c9abf61ff977f50c3c6649eea5a97a7b0626b0396c2c3ec4bfb973a3dc'
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected:
+        raise ValueError('El catálogo no coincide con la versión fijada en p08-l04')
+    with zipfile.ZipFile(archive) as z:
+        catalog = ET.fromstring(z.read('cwec_v5.0.xml'))
+    ns = {'c': 'http://cwe.mitre.org/cwe-8'}
+    tokens = lambda s: re.findall(r'\w+', s.casefold())
+    norm = lambda s: ' '.join(tokens(s))
+    leak = re.compile(r'\s*\(?\bCWE-\d+\)?', re.IGNORECASE)
+    observed, usage = [], {}
+    for entry in catalog.findall('c:Weaknesses/c:Weakness', ns):
+        if entry.get('Status') == 'Deprecated':
+            continue
+        cid = int(entry.get('ID'))
+        usage[cid] = entry.findtext('c:Mapping_Notes/c:Usage', default='', namespaces=ns).strip()
+        for item in entry.findall('c:Observed_Examples/c:Observed_Example', ns):
+            ref = item.findtext('c:Reference', namespaces=ns).strip()
+            description = item.find('c:Description', ns)
+            text = ' '.join(''.join(description.itertext()).split()) if description is not None else ''
+            text = ' '.join(leak.sub('', text).split())
+            if len(tokens(text)) >= 4:
+                observed.append((ref, text, cid))
+    counts = collections.Counter(cid for _, _, cid in observed)
+    labels = {cid for cid, count in counts.items() if count >= 8
+              and usage[cid] in ('Allowed', 'Allowed-with-Review')}
+    observed = [(ref, text, cid) for ref, text, cid in observed if cid in labels]
+    parent = {}
+    def find(key):
+        parent.setdefault(key, key)
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+    for ref, text, _ in observed:
+        parent[find(('cve', ref))] = find(('txt', norm(text)))
+    groups = collections.defaultdict(list)
+    for ref, text, cid in observed:
+        groups[find(('cve', ref))].append((ref, text, cid))
+    component, gold = {}, collections.defaultdict(set)
+    for group in groups.values():
+        name = min(ref for ref, _, _ in group)
+        for _, text, cid in group:
+            component[norm(text)] = name
+            gold[norm(text)].add(cid)
+    train = json.loads((root / 'train.json').read_text(encoding='utf-8'))
+    dev = json.loads((root / 'dev.json').read_text(encoding='utf-8'))
+    test = json.loads((root / 'test.json').read_text(encoding='utf-8'))
+    def fingerprint(value):
+        data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        return hashlib.sha256(data).hexdigest()
+    expected_dev = '81526ee6b5e425359590190d36d9440a22d2ae106d1a24ac22a9542a525c23cf'
+    expected_test = 'fa0bd7c5a680bcb1e41e52de25863d84ad608b7507d9fd882eb05cf28340a407'
+    if fingerprint(dev) != expected_dev or fingerprint(test) != expected_test:
+        raise ValueError('El examen congelado no coincide con el protocolo de p08-l04')
+    train_groups = {component[norm(row['evidence'])] for row in train if row['kind'] == 'clasificar'}
+    dev_groups = {component[norm(row['text'])] for row in dev}
+    test_groups = {component[norm(row['text'])] for row in test}
+    assert not (train_groups & dev_groups or train_groups & test_groups or dev_groups & test_groups)
+    (root / 'componentes.json').write_text(json.dumps(component, ensure_ascii=False), encoding='utf-8')
+    (root / 'multi-gold.json').write_text(json.dumps({k: sorted(v) for k, v in gold.items()}, ensure_ascii=False), encoding='utf-8')
+    print('componentes de clasificación:', len(train_groups), '· desarrollo:', len(dev_groups), '· prueba:', len(test_groups))
+    print('separación por componentes: correcta')
+```
+
+En la reconstrucción del catálogo fijado se obtienen 823 componentes de clasificación, 116 de desarrollo y 233 de prueba. Algunas componentes contienen más de un aviso, de modo que los intervalos del modelo de recompensa y de best-of-n deben remuestrear componentes completas. Los datos de entrenamiento para el modelo de recompensa contienen solo respuestas que el SFT generó para esas entradas; no se añaden ejemplos de desarrollo o prueba a los pares de entrenamiento.
+
+Una nueva ejecución de la generación, usando el SFT reconstruido y 16 candidatas por aviso, produjo 13 456 respuestas para los 841 avisos de clasificación. Con el verificador estricto, 484 avisos tenían tanto respuestas correctas como incorrectas, 336 tenían solo correctas y 21 solo incorrectas. Son recuentos de avisos, no de componentes ni de parejas independientes. El adaptador empleado es una repetición corta de la configuración elegida en p08-l04, no el checkpoint histórico perdido. Los resultados posteriores del modelo de recompensa deben obtenerse de su propio entrenamiento y no pueden deducirse de estos recuentos.
+
+## Laboratorio local: preferencias y recompensa
+
+Primero completa p08-l04, conserva su directorio con el adaptador `adaptadores/r64-att-0.0002` y ejecuta la celda anterior para crear `componentes.json` y `multi-gold.json`. Descarga [preferencias.py](/data/p08/l05/preferencias.py) y usa un directorio de salida nuevo. El script necesita una GPU CUDA y busca en la caché local `Qwen/Qwen2.5-0.5B-Instruct` en la revisión `7ae557604adf67be50417f59c2c2f167def9a775`; si falta, descárgala previamente con `huggingface_hub.snapshot_download` indicando esa revisión. La ejecución medida usó Python 3.12, PyTorch 2.11.0+cu128, transformers 5.23.0 y peft 0.21.3; conserva las versiones reales de tu entorno.
+
+En PowerShell, sustituye las rutas por las tuyas y ejecuta el archivo descargado:
+
+```powershell
+$env:P08_L04_DIR = 'C:\ruta\a\salida-p08-l04'
+$env:P08_PREFERENCES_DIR = 'C:\ruta\a\preferencias-nuevas'
+python preferencias.py
+```
+
+La generación guarda lotes parciales y su manifiesto para reanudarlos con el mismo código, adaptador y datos. El ajuste crea `reward_adapter`, `reward_head.pt` y `losses.json`; no sobrescribe un modelo de recompensa existente. `results.json` contiene validación, análisis de longitud y curva de desarrollo para cargarla en la figura. El ajuste de este script no guarda checkpoints intermedios: conserva sus salidas y reserva tiempo para completar la época. Tu resultado dependerá de tu SFT y del entorno; el JSON publicado corresponde a la ejecución descrita aquí, no a una promesa de coincidencia exacta.
+
+## De comparaciones a puntuaciones
+
+Un <Concept id="p08.bradley-terry-reward-model">modelo de recompensa de Bradley-Terry</Concept> asigna un escalar $r_\theta(x,y)$ a una respuesta $y$ para el prompt $x$. Para dos respuestas propone
+
+$$
+\Pr(y_a \succ y_b \given x) = \sigmoid(r_\theta(x,y_a)-r_\theta(x,y_b)).
+$$
+
+La cabeza escalar lee la representación del último token válido del diálogo, no una posición de relleno. El cuerpo puede llevar LoRA y el resto permanecer congelado. Para cada par elegido y rechazado, la pérdida negativa de log-verosimilitud es $\operatorname{softplus}(r_- - r_+)$; minimizar su media es un ajuste por <Ref to="m05.maximum-likelihood-estimator">máxima verosimilitud</Ref>. Esta forma evita desbordamientos cuando el margen es grande. Sumar una constante dependiente de $x$ a ambas puntuaciones no cambia ninguna probabilidad: el origen de las puntuaciones no queda identificado por las comparaciones. En cambio, multiplicar los márgenes cambia las probabilidades Bradley-Terry si se mantiene fija la escala logística.
+
+Deriva la actualización para ver qué aprende. Si $\Delta=r_+-r_-$, entonces $\ell(\Delta)=\log(1+e^{-\Delta})$ y $\partial\ell/\partial\Delta=\sigmoid(\Delta)-1$. Un par mal ordenado tiene derivada próxima a $-1$ y empuja con fuerza para aumentar el margen. Un par bien ordenado con margen grande tiene derivada cercana a cero. Una etiqueta errónea pero segura sigue empujando hacia la dirección equivocada, por lo que la limpieza de pares importa especialmente.
+
+Por ejemplo, puntuaciones 1.2 y 0.4 dan margen 0.8, probabilidad de preferencia 0.689974 y pérdida 0.371101 nats. La derivada respecto al margen vale aproximadamente -0.310026. Cambiar ambas puntuaciones a 11.2 y 10.4 conserva los tres valores: el modelo de comparación solo ve su diferencia. En cambio, doblar el margen con la escala logística fija aumenta la confianza y reduce la pérdida. Por eso conviene distinguir el desplazamiento no identificable por prompt de la escala de los márgenes, que sí afecta a la probabilidad predicha.
+
+La exactitud por par pierde una parte de la información. Dos cabezas pueden ordenar correctamente los mismos pares y producir probabilidades 0.55 y 0.99 respectivamente; la primera es menos segura y la segunda recibe una penalización mucho mayor si se equivoca. El logaritmo de la verosimilitud premia tanto el orden como la confianza. Una puntuación muy extrema puede mejorar la pérdida de un par que esté correctamente etiquetado y empeorar mucho la de otro con etiqueta ruidosa. Esto motiva separar entrenamiento, validación y evaluación, en vez de elegir la cabeza únicamente porque obtiene la menor pérdida sobre los pares usados para ajustarla.
+
+La forma en que se crean pares también cambia el objetivo efectivo. De dieciséis respuestas de un aviso con una correcta y quince incorrectas pueden construirse quince parejas distintas, pero todas comparten la misma respuesta positiva. Tratarlas como quince observaciones independientes exageraría la cantidad de evidencia. Limitar o ponderar parejas por aviso reduce que un prompt domine el entrenamiento; para estimar incertidumbre sigue siendo necesario remuestrear el grupo original, no sus parejas individuales. Si dos avisos pertenecen a la misma componente del catálogo, la agrupación de evaluación debe abarcar la componente completa.
+
+La cabeza necesita gradientes propios: congelar accidentalmente sus parámetros deja solo un proyector aleatorio fijo. A la vez, inspecciona qué partes del transformer están entrenables, porque una configuración PEFT que deje embeddings o normalizaciones abiertos cambia el presupuesto del experimento. Un par comparte prompt entre ambas ramas, pero cada rama tiene sus tokens de respuesta y su máscara de atención. Si se rellenan a la derecha, el índice de lectura es la última posición no rellenada de cada secuencia, no necesariamente la última columna del lote.
+
+Si la cabeza es $r=w^\top h+b$, su sesgo $b$ se cancela exactamente al restar puntuaciones del mismo par; Bradley-Terry no puede identificarlo a partir de esas comparaciones. Inicializar $w$ a cero hace que todos los márgenes iniciales sean cero y la pérdida sea $\log 2$. En ese primer paso el gradiente hacia la representación $h$ pasa por $w$ y es cero, aunque la cabeza pueda recibir gradiente si las representaciones de elegida y rechazada son diferentes. Después de actualizar $w$, el gradiente hacia el cuerpo puede ser no nulo. Un primer gradiente nulo en LoRA bajo esta inicialización no basta por sí solo para concluir que el adaptador esté desconectado: comprueba la cabeza y los pasos siguientes.
+
+```python run title="Gradiente inicial de la cabeza"
+import numpy as np
+
+chosen_h = np.array([1., 2.])
+rejected_h = np.array([0., 1.])
+w = np.zeros(2)
+margin = w @ (chosen_h - rejected_h)
+dmargin = 1 / (1 + np.exp(-margin)) - 1
+grad_w = dmargin * (chosen_h - rejected_h)
+grad_chosen_h = dmargin * w
+grad_bias = dmargin * (1 - 1)
+print('cabeza:', grad_w, '· representación:', grad_chosen_h, '· sesgo:', grad_bias)
+assert np.allclose(grad_w, [-0.5, -0.5]) and np.allclose(grad_chosen_h, 0) and grad_bias == 0
+```
+
+Antes de entrenar el modelo completo, compara la pérdida con `RewardTrainer` de TRL 1.19.0 sobre dos pares fijados. Usa un entorno local aislado con PyTorch y esa versión de TRL; la prueba se ejecutó con PyTorch 2.11.0 y transformers 5.23.0. El modelo de esta prueba devuelve puntuaciones conocidas; la clase de TRL solo calcula la pérdida y sus métricas. El acceso directo a `compute_loss` aísla la aritmética y no reemplaza un entrenamiento real.
+
+```python run runtime=local title="Bradley-Terry frente a TRL"
+import importlib.metadata
+from collections import defaultdict
+from types import SimpleNamespace
+import torch
+import torch.nn.functional as F
+from trl import RewardTrainer
+
+if importlib.metadata.version('trl') != '1.19.0':
+    raise RuntimeError('Esta comprobación usa TRL 1.19.0')
+
+class IdentityAccelerator:
+    def gather(self, value): return value
+    def gather_for_metrics(self, value): return value
+
+class Fixed(torch.nn.Module):
+    def forward(self, **inputs):
+        # TRL espera primero las elegidas y después las rechazadas.
+        return SimpleNamespace(logits=torch.tensor([[1.2], [0.5], [0.4], [-0.2]], dtype=torch.float64))
+
+model = Fixed().eval()
+trainer = RewardTrainer.__new__(RewardTrainer)
+trainer.model = model
+trainer.args = SimpleNamespace(center_rewards_coefficient=None)
+trainer.accelerator = IdentityAccelerator()
+trainer._metrics = {'train': defaultdict(list), 'eval': defaultdict(list)}
+trainer._total_train_tokens = 0
+trainer._tp_size = 1
+actual = trainer.compute_loss(model, {'attention_mask': torch.ones(4, 2, dtype=torch.long)})
+own = F.softplus(torch.tensor([0.4 - 1.2, -0.2 - 0.5], dtype=torch.float64)).mean()
+print('TRL:', actual.item(), '· propia:', own.item(), '· diferencia:', abs(actual.item() - own.item()))
+assert torch.allclose(actual, own, atol=1e-12, rtol=0)
+```
+
+La pérdida es aproximadamente 0.387143 en ambas implementaciones. Esta comprobación usa una API interna y una versión fijada; después hay que comparar el entrenamiento y la evaluación con datos reales.
+
+La exactitud cuenta la fracción con $r_+ > r_-$ en avisos de prueba. Un empate debe tener una convención explícita, no contarse como acierto por accidente. También hay que medir calibración, por ejemplo agrupando probabilidades predichas y comparándolas con las frecuencias observadas. Un intervalo calculado por pares puede ser demasiado estrecho si varios pares comparten prompt o componente; remuestrea componentes completas y conserva juntos todos sus pares. Distingue la exactitud global por par de la media que da igual peso a cada componente. Para el sesgo de longitud, registra longitud de ambas respuestas, correlación con recompensa y exactitud en subconjuntos donde la elegida es más corta o más larga. Correlación por sí sola no demuestra causalidad.
+
+[RewardBench](https://arxiv.org/abs/2403.13787) reúne comparaciones de conversación, razonamiento y seguridad, incluidas parejas con errores verificables sutiles. Es un recordatorio de que la exactitud en un conjunto de pares no basta para caracterizar un modelo de recompensa. Nuestro conjunto CWE evalúa otra distribución concreta y no hereda las puntuaciones de ese benchmark.
+
+La calibración requiere una convención para el orden. Si siempre presentas primero la respuesta elegida, todas las etiquetas observadas son uno y un gráfico ingenuo no representa una mezcla de victorias y derrotas. Puedes invertir también cada par, con probabilidad predicha $1-p$ y etiqueta cero; al calcular incertidumbre, las dos orientaciones siguen perteneciendo al mismo prompt. Un juez generativo necesita además pasar el mismo par en ambos órdenes: un desacuerdo al invertirlos es un resultado no resuelto, no una victoria que puedas repartir arbitrariamente.
+
+Un modelo puede ordenar bien y aun así estar mal calibrado. Imagina que acierta ocho de cada diez comparaciones a las que asigna probabilidad 0.99: su orden puede ser útil, pero su confianza declarada es excesiva. Agrupa predicciones de una partición reservada y compara, en cada grupo, confianza media y frecuencia observada. Da también el número de pares y componentes de cada intervalo: un pequeño grupo con frecuencia extrema puede ser simplemente ruidoso. La calibración queda referida al proceso que produjo esos pares y sus etiquetas; no promete la misma fiabilidad sobre respuestas de otro modelo o sobre un criterio que el verificador no mide.
+
+Para analizar longitud, una correlación entre puntuación y número de tokens mezcla diferencias entre prompts y respuestas. Mira también diferencias de longitud dentro de cada pareja, la exactitud cuando la elegida es más corta y cuando es más larga, y ejemplos con puntuación alta pero etiqueta incorrecta. Si el modelo recompensa una cadena repetitiva, best-of-n puede encontrar esa debilidad con más frecuencia al aumentar $n$. Este análisis no identifica por sí solo una causa: la respuesta más larga podría contener información útil, además de activar una preferencia espuria del juez.
+
+Un control más directo conserva la respuesta esencial y modifica solo una característica que quieras investigar, por ejemplo añadir una frase neutra que no cambie el identificador CWE. Evalúa ambas versiones bajo el mismo prompt y registra la diferencia de puntuación. Si la puntuación cambia de forma consistente, has encontrado sensibilidad a esa modificación concreta; no has demostrado que toda preferencia por respuestas largas sea incorrecta ni que el mismo efecto se mantenga con otras frases. La comparación debe usar ejemplos reservados o controles preparados aparte y especificar exactamente qué texto se añadió.
+
+El etiquetador y el modelo de recompensa pueden equivocarse de maneras distintas. En CWE, una respuesta ambigua o malformada se marca como no válida por la regla estricta de construcción de pares, incluso si contiene después una etiqueta correcta. El extractor histórico de evaluación, en cambio, busca la primera mención CWE. Esta diferencia es deliberada y se declara para evitar confundir la limpieza de la señal de entrenamiento con la métrica de dominio comparable con SFT. Una mejora bajo uno de los dos criterios no implica necesariamente una mejora bajo el otro; guarda las salidas crudas para poder aplicar ambos sin regenerarlas.
+
+Al inspeccionar una curva de selección, compara el punto de partida $n=1$ con los valores mayores en los mismos avisos. La puntuación media de la respuesta elegida puede crecer por construcción, pero la exactitud depende de cómo ordene la cabeza los aciertos y los errores. El intervalo calculado sobre componentes refleja variación entre los avisos de desarrollo; no incluye automáticamente variación por volver a entrenar el modelo de recompensa con otra semilla. Si quieres cuantificar esta segunda fuente de incertidumbre, repite ajustes independientes y registra ambos niveles, sin presentar muchas permutaciones de una misma muestra como si fueran nuevos avisos.
+
+La cobertura de pares explica para qué población se entrena la cabeza. Si para un aviso las muestras son todas correctas, todas incorrectas o idénticas, no existe una pareja con una victoria verificable bajo este criterio. Conviene contar esos grupos por separado y publicar la fracción que sí genera un par. La exactitud del modelo de recompensa en las parejas retenidas no describe automáticamente los avisos descartados. También puede haber muchas parejas derivadas de un solo aviso: mostrar la media por componente además de la media por par evita que un grupo prolífico domine la interpretación.
+
+## Elegir entre varias muestras
+
+La línea base <Concept id="p08.best-of-n-baseline">best-of-n</Concept> genera $n$ respuestas independientes de la misma política y devuelve la de mayor recompensa. Es una política nueva aunque no haya gradientes ni actualización de pesos. Para comparar sus resultados con una política entrenada, incluye el coste de generar y puntuar las $n$ respuestas, mantén el mismo conjunto de prompts y usa una evaluación externa al modelo de recompensa.
+
+Si acoplas los experimentos usando una misma secuencia infinita de muestras y tomas sus primeros $n$, el máximo de la recompensa nunca disminuye al añadir una muestra. Esta monotonicidad es una propiedad de la regla de selección, no una prueba de mejora del comportamiento. Una recompensa imperfecta puede ordenar por encima una respuesta incorrecta y hacer que, al crecer $n$, el selector encuentre más oportunidades de explotarla. Con empates hay que fijar también cómo se elige: desempatar al azar, tomar la primera o usar longitud pueden producir distribuciones distintas.
+
+<Theorem label="Proposición" title="KL de best-of-n y empates">
+
+Para un prompt fijo, sean $n$ muestras independientes de $P$ y selecciona la puntuación máxima. Si la distribución de esa puntuación es continua, la KL entre la distribución de la muestra seleccionada y $P$ es $\log n - (n-1)/n$. Con empates resueltos independientemente del contenido entre las muestras empatadas, esta expresión es una cota superior.
+
+</Theorem>
+
+<Proof>
+
+En el caso continuo, $U=F(r(Y))$ es uniforme en $[0,1]$. La probabilidad de que las otras $n-1$ puntuaciones sean menores es $U^{n-1}$, así que la densidad de la salida seleccionada respecto a $P$ es $nU^{n-1}$. La variable seleccionada tiene densidad $n u^{n-1}$ y, por integración, $\E[\log U_{\max}]=-1/n$. Por tanto, la KL es $\log n+(n-1)\E[\log U_{\max}]=\log n-(n-1)/n$.
+
+Con átomos, añade a cada muestra un desempate uniforme independiente y ordena lexicográficamente por puntuación y desempate. El rango aleatorizado es uniforme, y la misma cuenta da la expresión para la distribución conjunta de respuesta y desempate. Al descartar el desempate, la desigualdad de procesamiento de datos para KL no puede aumentar la divergencia. Esto demuestra la cota, no necesariamente la igualdad, para la respuesta sola.
+
+</Proof>
+
+Esta cota no es una medida de calidad. [Gao, Schulman y Hilton](https://arxiv.org/abs/2210.10760) estudiaron una recompensa proxy y una recompensa de referencia sintética: al optimizar demasiado la primera, la segunda puede empeorar. No eran anotaciones humanas, y ese resultado no demuestra que nuestra curva CWE deba tener la misma forma. La curva de esta lección debe salir de la ejecución propia y mostrar tanto la recompensa aprendida como la exactitud verificable.
+
+<Figure title="Un selector imperfecto" interactive caption="Este modelo probabilístico explícito tiene una puntuación alta o baja y desempata al azar. Cambia sensibilidad y falsos positivos, y compara el ascenso de puntuación con el acierto. No son datos del entrenamiento CWE.">
+  <BestOfNToy client:visible />
+</Figure>
+
+El gráfico calcula exactamente un modelo de cuatro casos: acierto o fallo, cada uno con puntuación alta o baja. Si la probabilidad de puntuación alta es $h$, una selección de $n$ muestras tiene puntuación alta con probabilidad $1-(1-h)^n$. Condicionado a que exista alguna puntuación alta, el acierto es la proporción de aciertos entre las muestras con puntuación alta; si no existe, es la proporción entre las de puntuación baja. El desempate es uniforme. Así puedes incluso crear un juez invertido: si puntúa alto con más frecuencia los fallos que los aciertos, seleccionar más muestras reduce la calidad.
+
+La siguiente figura empieza con los resultados de una ejecución propia y permite cargar el `results.json` de otra. La cota que aparece al seleccionar $n$ es analítica; no es una estimación de KL a partir de respuestas. El [archivo de resultados](/data/p08/l05/resultados.json) y su [procedencia](/data/p08/l05/procedencia.json) conservan los valores, revisiones y huellas utilizados por la figura.
+
+<Figure title="Curva medida de best-of-n" interactive caption="La curva inicial procede de una época del modelo de recompensa y 117 avisos de desarrollo. El intervalo remuestrea componentes; puedes cargar otra ejecución para compararla.">
+  <BestOfNRun client:visible />
+</Figure>
+
+El modelo de recompensa se ajustó durante una época sobre 1532 pares y se evaluó en 404 pares de 100 componentes reservadas. Su exactitud media por componente fue 65.5 %, con intervalo bootstrap del 95 % [56.3 %, 74.5 %]; la exactitud por par fue 65.8 %. Estos avisos proceden del conjunto usado para construir el SFT, aunque sus componentes estén separadas del ajuste de la cabeza. La correlación entre puntuación y longitud de las candidatas de desarrollo fue -0.166: describe esta muestra y no identifica una causa.
+
+En los 117 avisos de desarrollo de CWE, la recompensa seleccionada creció de -0.152 para $n=1$ a 0.200 para $n=16$, mientras la exactitud pasó aproximadamente de 66.7 % a 59.8 %. La curva se estima promediando 64 permutaciones de las 16 candidatas por aviso y por valor de $n$; los intervalos remuestrean las 116 componentes de desarrollo. La exactitud exacta de una candidata elegida uniformemente entre las 1872 generadas es 1253/1872, o 66.93 %; la pequeña diferencia con el punto de $n=1$ se debe a la aproximación Monte Carlo. El descenso observado ilustra la necesidad de una métrica externa, pero esta ejecución por sí sola no demuestra que la diferencia sea estadísticamente significativa ni que el mismo patrón se repita en prueba o con otras semillas.
+
+```python run title="La cota y una política binaria"
+import math
+
+def best_binary(p, n):
+    q = 1 - (1 - p) ** n
+    kl = q * math.log(q / p) + (1 - q) * math.log((1 - q) / (1 - p)) if q < 1 else math.log(1 / p)
+    return q, kl, math.log(n) - (n - 1) / n
+
+for n in (1, 2, 4, 8, 16):
+    q, kl, bound = best_binary(0.25, n)
+    print(f'n={n:2d}: éxito={q:.4f}, KL={kl:.4f}, cota={bound:.4f}')
+```
+
+Este ejemplo es un modelo analítico: cada muestra acierta con probabilidad 0.25 y el selector reconoce perfectamente el acierto. La recompensa real no tiene por qué reconocerlo, y la igualdad no se cumple aquí por los empates binarios. No sustituye la medición del laboratorio.
+
+## Ejercicios
+
+<CodeExercise id="bt-estable" title="Pérdida y exactitud de pares" difficulty={2} prompt="Implementa bt_loss(chosen, rejected): devuelve la media de softplus(rejected - chosen) y la fracción de márgenes estrictamente positivos. Las entradas son arrays NumPy del mismo tamaño no vacío. Debe funcionar con márgenes de magnitud 1000 sin overflow." starter={`import numpy as np
+
+def bt_loss(chosen, rejected):
+    ...`} tests={`import numpy as np
+
+def test_iguales():
+    "Un empate tiene pérdida log(2) y no es acierto"
+    loss, accuracy = bt_loss(np.array([0.0]), np.array([0.0]))
+    assert np.isclose(loss, np.log(2)) and accuracy == 0
+
+def test_extremos():
+    "Márgenes extremos sin desbordamiento"
+    loss, accuracy = bt_loss(np.array([1000., -1000.]), np.array([0., 0.]))
+    assert np.isfinite(loss) and np.isclose(loss, 500.) and accuracy == 0.5
+
+def test_pares():
+    "La media se calcula por pareja"
+    loss, accuracy = bt_loss(np.array([1., 2., -1.]), np.array([0., 3., -2.]))
+    expected = np.logaddexp(0, np.array([-1., 1., -1.])).mean()
+    assert np.isclose(loss, expected) and np.isclose(accuracy, 2 / 3)`} solution={`import numpy as np
+
+def bt_loss(chosen, rejected):
+    margin = np.asarray(chosen) - np.asarray(rejected)
+    return np.logaddexp(0, -margin).mean(), np.mean(margin > 0)`} hints={["NumPy ofrece logaddexp para evaluar log(exp(a) + exp(b)) de manera estable.", "Un empate tiene margen cero y no se cuenta como victoria estricta."]} />
+
+<ProofExercise id="cota-kl" title="Por qué aparece la cota" difficulty={3} statement="La KL de best-of-n frente a la política original no excede log(n) - (n-1)/n si los empates se resuelven de forma independiente." setup="Añade un desempate uniforme independiente a cada respuesta y ordena por puntuación, después por desempate." steps={[
+  { prompt: "¿Qué distribución tiene el rango aleatorizado de una muestra?", options: ["Uniforme en [0, 1], al romper los átomos con el desempate independiente.", "Bernoulli con probabilidad 1/n.", "Siempre igual a 1."], answer: 0, optionNotes: ["Correcto: dentro de cada átomo el desempate reparte su masa uniformemente.", "El evento de ser el máximo tiene probabilidad 1/n, pero el rango no es binario.", "Solo el máximo de infinitas muestras tendería a 1; una muestra individual tiene rango uniforme."] },
+  { prompt: "¿Qué ocurre al descartar el desempate?", options: ["La KL puede aumentar porque se pierde información.", "La KL no aumenta por procesamiento de datos.", "La KL siempre se anula."], answer: 1, optionNotes: ["La desigualdad tiene el sentido contrario.", "Correcto: la proyección a la respuesta sola es un procesamiento medible.", "La distribución seleccionada puede seguir siendo distinta de la original."] }
+]} conclusion="La expresión es exacta en el espacio aumentado y una cota para la respuesta. Sin átomos no hace falta el desempate y se obtiene igualdad." />
+
+<NumericExercise id="probabilidad-bt" title="Probabilidad de preferencia" difficulty={1} question="Las recompensas de dos respuestas son 1.2 y 0.4. ¿Qué probabilidad de preferir la primera asigna Bradley-Terry?" answer={0.6899744811} rtol={0.00001} hints={["Calcula la sigmoide de la diferencia, no la diferencia de sigmoides."]} solution="La diferencia es 0.8 y la probabilidad es 1 / (1 + exp(-0.8)) = 0.6899744811." />
+
+<Quiz id="sesgo-longitud" title="Exactitud y longitud" difficulty={2} question="Un modelo de recompensa acierta el 85 % de sus pares, pero casi siempre prefiere la respuesta más larga. ¿Qué conclusión está justificada?" options={["Hay que separar la exactitud por relación de longitudes y probar ejemplos controlados; la exactitud global puede ocultar un atajo.", "El 85 % prueba que la longitud no afecta a la evaluación.", "Toda correlación con longitud demuestra que el modelo ignora el contenido.", "Basta con seleccionar respuestas todavía más largas."]} answer={0} optionNotes={["Correcto: hacen falta subconjuntos y controles que separen longitud y contenido.", "La distribución de etiquetas puede favorecer la respuesta larga.", "La correlación no identifica por sí sola el mecanismo causal.", "Eso puede explotar el sesgo sin mejorar la calidad."]} explanation="Una métrica agregada no revela qué características usa el modelo." />
+
+<KeyIdea>La señal de preferencia es una medición con una procedencia y un alcance. Mantén los prompts separados, mide el sesgo del modelo de recompensa y evalúa best-of-n con una señal independiente.</KeyIdea>

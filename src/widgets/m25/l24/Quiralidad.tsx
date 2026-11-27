@@ -1,0 +1,10 @@
+import { useState } from 'react';
+import { Widget, Slider, Segmented, Readout, num, r2 } from '@/widgets/kit';
+
+type Mode='e3'|'se3';
+const coords=[[1,0,0],[0,1,0],[0,0,1]];
+function project(v:number[],angle:number,mirror:boolean):[number,number]{const a=angle*Math.PI/180,x=(mirror?-1:1)*v[0],y=v[1],z=v[2];const xx=Math.cos(a)*x-Math.sin(a)*y, yy=Math.sin(a)*x+Math.cos(a)*y;return [r2(110+65*xx),r2(100-50*(.55*yy+.83*z))];}
+/** El producto triple cambia de signo en una reflexión, las distancias no. */
+export default function Quiralidad(){const [angle,setAngle]=useState(25),[mode,setMode]=useState<Mode>('e3');return <Widget layout="bottom" hint="Gira las dos estructuras y cambia el descriptor: solo el producto triple cambia de signo en el espejo." onReset={()=>{setAngle(25);setMode('e3');}} controls={<><Slider label="Giro en grados" value={angle} min={-180} max={180} step={1} onChange={setAngle}/><Segmented label="Modelo ilustrativo" value={mode} onChange={setMode} options={[{value:'e3',label:'Invariante E(3)'},{value:'se3',label:'Invariante SE(3)'}]}/></>} readouts={<><Readout label="Salida original" value={num(mode==='e3'?3:1,1)}/><Readout label="Salida espejo" value={num(mode==='e3'?3:-1,1)}/></>}>
+ <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%, 220px),1fr))',gap:'1rem'}}>{[false,true].map(mirror=><div key={String(mirror)} style={{minWidth:0,textAlign:'center'}}><strong>{mirror?'Imagen especular':'Original'}</strong><svg viewBox="0 0 220 200" role="img" aria-label={mirror?'Imagen especular de tres vectores':'Tres vectores orientados'} style={{width:'100%',maxWidth:260}}>{coords.map((v,i)=>{const [x,y]=project(v,angle,mirror);return <g key={i}><line x1="110" y1="100" x2={x} y2={y} stroke={`var(--viz-${i+1})`} strokeWidth="3"/><circle cx={x} cy={y} r={7} fill={`var(--viz-${i+1})`}/><text x={x+9} y={y-7} fill="var(--ink)" fontSize="12">{i+1}</text></g>;})}<circle cx="110" cy="100" r="6" fill="var(--ink)"/></svg></div>)}</div>
+ </Widget>;}

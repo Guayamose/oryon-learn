@@ -1,0 +1,267 @@
+---
+lesson: p04-l03
+status: completa
+---
+
+import NeighborTree from '@/widgets/p04/l03/NeighborTree';
+
+## El precio de ver más lejos
+
+Para calcular una representación a dos saltos no basta con leer los vecinos del nodo objetivo: hacen falta también los vecinos de esos vecinos. El número de ocurrencias puede crecer muy deprisa aunque el número de nodos distintos sea menor por solapamiento. El <Concept id="p04.neighbor-sampling">muestreo de vecinos</Concept> limita cuántas relaciones se consultan en cada salto. Mueve los controles para ver la expansión de un árbol idealizado y su coste parcial.
+
+<Figure title="El árbol de dependencias" interactive caption="El dibujo muestra una raíz y un fan-out uniforme. El contador multiplica las ocurrencias por el tamaño del lote; nodos repetidos y grados menores reducen el número de nodos únicos.">
+  <NeighborTree client:visible />
+</Figure>
+
+Para un lote de $B$ semillas y fan-outs $s_1,\ldots,s_K$ contados desde la salida hacia fuera, la cota de ocurrencias es $B(1+s_1+s_1s_2+\cdots+\prod_{j=1}^Ks_j)$. No es una cota del número de bytes del entrenamiento completo: faltan índices, activaciones, parámetros, gradientes y temporales. Si dos ramas alcanzan el mismo nodo, sus ocurrencias pueden compartir almacenamiento dentro de un bloque; sus estados en capas distintas siguen siendo objetos diferentes.
+
+[GraphSAGE](https://arxiv.org/abs/1706.02216) aprende una función compartida de características y vecindad en lugar de una tabla libre por identificador. Esto permite aplicar el modelo a nodos no vistos si se conocen atributos y aristas compatibles. No hace inductiva por sí sola una evaluación que utiliza el grafo completo de test durante entrenamiento. ogbn-arxiv tiene división temporal de etiquetas, pero mantener el grafo completo visible es un protocolo transductivo.
+
+## Bloques, estimación y varianza
+
+Un bloque bipartito guarda nodos destino, nodos fuente y aristas locales. Se empieza por los destinos finales y se expande hacia atrás por capa; el cálculo avanza después en sentido inverso. Los destinos se guardan al principio de las fuentes para poder conservar la rama propia. El agregado vacío se define como cero. La capa de media calcula
+
+$$
+\begin{aligned}
+\vb{h}'_i={}&\mat{W}_{\rm self}\vb{h}_i\\
+&+\mat{W}_{\rm neigh}\frac{1}{|N(i)|}\sum_{j\in N(i)}\vb{h}_j+\vb{b}.
+\end{aligned}
+$$
+
+Si se eligen $s$ de $d$ vecinos uniformemente sin reemplazo, la media muestral es insesgada para la media de una capa lineal. Su varianza en una coordenada es $(1-s/d)S^2/s$, con $S^2$ la varianza muestral de la población de vecinos, $d>1$ y $s\le d$. Si $s=d$ es cero. Una no linealidad posterior no conmuta en general con la esperanza: muestrear uno de $\{-1,1\}$ da media cero, pero la media de su ReLU es 0.5. Repetir capas tampoco convierte automáticamente la red completa en un estimador insesgado.
+
+La razón del primer resultado es que cada uno de los $d$ vecinos tiene probabilidad $s/d$ de entrar en la muestra. Si $I_j$ indica su inclusión, $\widehat\mu=s^{-1}\sum_j I_j h_j$ tiene esperanza $s^{-1}\sum_j(s/d)h_j=d^{-1}\sum_jh_j$. La corrección $1-s/d$ de la varianza aparece porque las inclusiones sin reemplazo no son independientes. Si se muestrea con reemplazo, una misma arista puede aparecer varias veces y esa fórmula cambia; si el grado es menor que el fan-out, hay que documentar si se usan todos los vecinos o se repiten.
+
+Para comprobar las unidades, toma los cuatro valores $1,2,3,4$ y muestras de dos vecinos. La media poblacional es $2.5$ y $S^2=5/3$. La fórmula da $(1-2/4)(5/3)/2=5/12$. Las seis parejas posibles tienen medias $1.5,2,2.5,2.5,3,3.5$; su media también es $2.5$ y la media de sus desviaciones cuadradas es $5/12$. La corrección finita no es una heurística de regularización: describe exactamente esta distribución de muestras bajo los supuestos indicados.
+
+Una estimación insesgada tampoco significa que cada paso de optimización sea idéntico al full batch. La pérdida y su gradiente se calculan tras agregaciones y funciones no lineales, y el ruido de muestreo interactúa con el ruido de los nodos elegidos para supervisión. Aumentar fan-out suele reducir una parte de la varianza de vecindario, pero también aumenta cómputo y memoria. La comparación relevante mide calidad, tiempo y pico con el mismo criterio de validación, en vez de elegir el mayor fan-out por intuición.
+
+En una implementación por bloques conviene distinguir índices locales de identificadores globales. Un destino local 0 puede corresponder al nodo global 812, y el mismo nodo global puede reaparecer en bloques de diferentes capas. La capa usa índices locales para reunir y sumar mensajes; las etiquetas de entrenamiento corresponden únicamente a las semillas supervisadas. Entrenar sobre todos los nodos auxiliares del bloque sin máscara cambia la distribución de ejemplos y puede incluir etiquetas que el protocolo no autoriza.
+
+La orientación de los índices es igual de importante. Aquí una arista $u\to v$ lleva el mensaje de $u$ a $v$: el índice cero de `edge_index` es origen y el uno es destino. La CSR usada para muestrear guarda en la fila de $v$ los posibles orígenes $u$. Si se construye la matriz con la convención inversa y se consulta sin transponer, el programa puede ejecutar sin error pero agregar vecinos salientes donde se esperaban entrantes. En un grafo simetrizado la diferencia queda oculta; una prueba pequeña con una sola arista dirigida permite detectarla.
+
+La siguiente implementación acepta fan-out `-1` como todos los vecinos. `csr` indexa vecinos fuente por fila de destino. El ejemplo usa un grafo pequeño fijo y compara las salidas de sus bloques con la inferencia completa y `NeighborLoader`, ambos con todos los vecinos. Esa igualdad prueba el contrato; para fan-out finito las muestras pueden ser distintas y no se exige igualdad punto a punto.
+
+```python run runtime=local title="Bloques propios y NeighborLoader"
+import numpy as np
+from scipy import sparse
+import torch
+from torch_geometric.data import Data
+from torch_geometric.loader import NeighborLoader
+from torch_geometric.nn import SAGEConv, GATConv
+
+def sample_blocks(csr, seeds, fanouts, rng):
+    targets = list(dict.fromkeys(map(int, seeds))); blocks = []
+    for fan in fanouts:
+        sources = targets.copy(); lookup = {v:i for i,v in enumerate(sources)}; es = []; et = []
+        for t,node in enumerate(targets):
+            candidates = csr.indices[csr.indptr[node]:csr.indptr[node+1]]
+            take = len(candidates) if fan < 0 else min(fan,len(candidates))
+            for v in rng.choice(candidates, size=take, replace=False):
+                v = int(v)
+                if v not in lookup: lookup[v] = len(sources); sources.append(v)
+                es.append(lookup[v]); et.append(t)
+        blocks.append((np.asarray(sources), np.asarray(targets), np.asarray([es,et],dtype=np.int64).reshape(2,-1)))
+        targets = sources
+    return blocks[::-1]
+
+def sage_block(features, block, conv):
+    source, target, edge = block; index = torch.from_numpy(edge)
+    msg = features[index[0]]; n = len(target)
+    aggregate = features.new_zeros((n,features.shape[1])); aggregate.index_add_(0,index[1],msg)
+    degree = torch.bincount(index[1],minlength=n).clamp_min(1).to(features.dtype)
+    return conv.lin_l(aggregate/degree[:,None]) + conv.lin_r(features[:n])
+
+torch.manual_seed(14)
+A = sparse.csr_matrix([[0,1,1,0,0],[1,0,1,1,0],[1,1,0,1,1],[0,1,1,0,1],[0,0,1,1,0]])
+dst,src = A.nonzero(); edge = torch.tensor(np.stack([src,dst]),dtype=torch.long)
+x = torch.randn(5,4); graph = Data(x=x,edge_index=edge)
+layers = [SAGEConv(4,3),SAGEConv(3,2)]
+blocks = sample_blocks(A,[0,3],[-1,-1],np.random.default_rng(14))
+z = x[blocks[0][0]]
+for block,conv in zip(blocks,layers): z = sage_block(z,block,conv)
+full = layers[1](layers[0](x,edge),edge)[torch.tensor([0,3])]
+batch = next(iter(NeighborLoader(graph,num_neighbors=[-1,-1],input_nodes=torch.tensor([0,3]),batch_size=2,shuffle=False)))
+pyg = layers[1](layers[0](batch.x,batch.edge_index),batch.edge_index)[:batch.batch_size]
+print('error propio',float((z-full).detach().abs().max()),'error NeighborLoader',float((pyg-full).detach().abs().max()))
+assert torch.allclose(z,full,atol=1e-6) and torch.allclose(pyg,full,atol=1e-6)
+```
+
+## Atención por destino
+
+La <Concept id="p04.graph-attention-implementation">atención en grafos</Concept> calcula una puntuación para cada arista y cabeza. En la GAT original, con representación proyectada $\vb{z}_i$,
+
+$$
+\begin{aligned}
+e_{ji}&=\operatorname{LeakyReLU}\bigl(\vb{a}_{\rm dst}\T\vb{z}_i\\
+&\qquad+\vb{a}_{\rm src}\T\vb{z}_j\bigr),\\
+\alpha_{ji}&=\frac{e^{e_{ji}-m_i}}{\sum_{k\to i}e^{e_{ki}-m_i}},\\
+m_i&=\max_{k\to i}e_{ki}.
+\end{aligned}
+$$
+
+La resta del máximo no cambia el cociente, pero evita desbordamiento. Se calcula un máximo y una suma por destino y cabeza; normalizar sobre todas las aristas mezclaría vecindarios distintos. La salida de una cabeza es $\sum_{j\to i}\alpha_{ji}\vb{z}_j$. Un nodo sin aristas recibe cero en esta implementación; si necesitas conservarlo, añade explícitamente sus lazos o una rama propia. Concatenar cabezas multiplica el ancho de salida; promediarlas produce otra forma.
+
+La puntuación separa un término dependiente del destino y otro del origen. Si dos vecinos son comunes a dos consultas, sumar el mismo término de consulta y aplicar una LeakyReLU estrictamente creciente conserva el orden de sus puntuaciones. Por eso [GATv2](https://arxiv.org/abs/2105.14491) llama estática a esa ordenación; eso no significa que los valores numéricos de atención o los conjuntos de vecinos sean iguales. La variante cambia el orden de las operaciones para permitir que la consulta altere el ranking.
+
+Muestrear vecinos antes de calcular una atención también modifica el denominador. Si dos vecinos tienen logits $0$ y $\log 3$ y mensajes escalares $0$ y $1$, la atención completa devuelve $3/4$. Si se elige uno de los dos uniformemente y se aplica softmax solo a ese vecino, el resultado es 0 o 1 con igual probabilidad, de esperanza $1/2$. La normalización aleatoria impide trasladar sin más la insesgadez de la media lineal a esta atención. Otra distribución de muestreo o una corrección de importancia define un estimador distinto y debe describirse.
+
+Un coeficiente de atención alto es un peso dentro del vecindario y de una cabeza concretos. No demuestra por sí solo que esa arista cause la predicción: el mensaje también depende de su representación y de las capas posteriores, y quitar una arista renormaliza las restantes. Para estudiar sensibilidad se pueden comparar intervenciones controladas, manteniendo claro qué información se cambia y si el grafo resultante sigue siendo una entrada válida para la tarea.
+
+El softmax se normaliza por nodo destino y por cabeza, no sobre todas las aristas del grafo. Restar el máximo de cada segmento antes de exponenciar evita desbordamientos sin cambiar el cociente. Un destino sin aristas no tiene un denominador que calcular; se define su agregado como cero o se añade un bucle propio, según el contrato de la capa. Si se añaden bucles, deben añadirse de forma coherente en la versión propia y la de referencia antes de comparar salidas.
+
+Las cabezas pueden concatenarse en capas intermedias o promediarse al final. Concatenar cuatro cabezas de 32 canales produce 128 canales por nodo; no son 32 canales totales. La representación de mensajes por arista suele ser el coste dominante de memoria en un grafo grande: multiplicar cabezas puede duplicar o cuadruplicar activaciones aunque el vector de salida tenga dimensión fijada. Por ello la comparación de velocidad debe incluir el número de cabezas y el pico de memoria, además de la precisión.
+
+En la copia de ogbn-arxiv simetrizada de este laboratorio hay 2 315 598 aristas dirigidas. Si GAT añade como máximo un lazo por cada uno de sus 169 343 nodos, un tensor materializado de mensajes con cuatro cabezas, 32 canales y `float32` puede alcanzar unos 1 272 289 792 bytes, aproximadamente 1.185 GiB. Los lazos ya existentes se sustituyen y reducen ligeramente esa cuenta. Se trata de una sola matriz hipotética, no del pico real: las capas, temporales, gradientes y el optimizador también ocupan memoria, y un kernel puede evitar materializarla.
+
+```python run runtime=local title="Softmax por segmentos y GAT multicabeza"
+def segment_softmax(scores,index,n):
+    expanded = index[:,None].expand_as(scores)
+    maxima = scores.new_full((n,scores.shape[1]),-torch.inf)
+    maxima.scatter_reduce_(0,expanded,scores,reduce='amax',include_self=True)
+    ex = (scores-maxima[index]).exp()
+    denom = scores.new_zeros((n,scores.shape[1])); denom.index_add_(0,index,ex)
+    return ex/denom[index]
+
+def gat(x,edge,linear,att_src,att_dst,heads,channels):
+    src,dst = edge; h = linear(x).reshape(len(x),heads,channels)
+    score = torch.nn.functional.leaky_relu((h[src]*att_src).sum(-1)+(h[dst]*att_dst).sum(-1),negative_slope=.2)
+    alpha = segment_softmax(score,dst,len(x))
+    out = h.new_zeros(h.shape); out.index_add_(0,dst,h[src]*alpha[...,None])
+    return out.reshape(len(x),heads*channels),alpha
+
+conv = GATConv(4,3,heads=2,add_self_loops=False,bias=False,dropout=0)
+own,alpha = gat(x,edge,conv.lin,conv.att_src,conv.att_dst,2,3)
+ref = conv(x,edge)
+print('error GAT frente a PyG',float((own-ref).detach().abs().max()))
+assert torch.allclose(own,ref,atol=1e-6)
+large = torch.tensor([[1000.,-1000.],[1001.,-999.],[3.,4.]],requires_grad=True)
+i = torch.tensor([0,0,2]); a = segment_softmax(large,i,4)
+print('softmax estable',a.detach().tolist()); assert torch.isfinite(a).all()
+
+# Contraste también del backward en un grafo dirigido con duplicados y aislados.
+torch.manual_seed(31)
+xd = torch.randn(6,4,dtype=torch.float64,requires_grad=True)
+ed = torch.tensor([[0,2,2,3,0,4,2],[1,1,1,2,2,3,2]])
+cd = GATConv(4,3,heads=2,add_self_loops=False,bias=False,dropout=0).double()
+own_d,ad = gat(xd,ed,cd.lin,cd.att_src,cd.att_dst,2,3); ref_d = cd(xd,ed)
+upstream = torch.randn_like(ref_d); inputs = [xd,cd.lin.weight,cd.att_src,cd.att_dst]
+g_own = torch.autograd.grad((own_d*upstream).sum(),inputs,retain_graph=True)
+g_ref = torch.autograd.grad((ref_d*upstream).sum(),inputs)
+grad_error = max(float((u-v).abs().max()) for u,v in zip(g_own,g_ref))
+assert torch.allclose(own_d,ref_d,atol=1e-10,rtol=1e-10) and grad_error < 1e-10
+assert torch.equal(own_d[[0,4,5]],torch.zeros_like(own_d[[0,4,5]]))
+print('error backward GAT',grad_error)
+```
+
+La última prueba incluye un bucle, una arista repetida y destinos sin entrada. Contrasta salida y gradientes de atributos y parámetros con los mismos pesos de PyG; no demuestra igualdad para todas las entradas ni compara redes entrenadas.
+
+## Presupuesto de memoria y evaluación
+
+El <Concept id="p04.large-graph-training">entrenamiento en grafos grandes</Concept> obliga a decidir dónde viven los datos y qué activaciones guarda el backward. El full batch carga todas las características y aristas y calcula todos los estados en cada época. El muestreo de vecinos carga bloques y puede repetir trabajo entre lotes. [Cluster-GCN](https://arxiv.org/abs/1905.07953) agrupa nodos y entrena sobre subgrafos, sacrificando aristas entre particiones cuando no coinciden en el mismo lote. Agrupar varias particiones recupera parte de esas aristas, sin convertir cada lote en el grafo completo.
+
+Para hacer concreto ese compromiso, imagina 128 particiones colocadas uniformemente en grupos de ocho durante una época. Una arista cuyos extremos están en la misma partición siempre aparece cuando se carga esa partición. Para extremos en particiones distintas, fijada la primera, la segunda comparte grupo con probabilidad $7/127$: hay siete plazas disponibles entre las otras 127 particiones. La cifra depende de esa agrupación aleatoria y no supone que el corte METIS distribuya aristas uniformemente. Cambiar el orden de las particiones entre épocas puede exponer algunas aristas de frontera, pero cada lote sigue viendo solo un subgrafo.
+
+El muestreo y el particionado afectan tanto a la señal como al trabajo. Si un nodo de alto grado aparece en varios lotes, sus características o mensajes pueden transferirse varias veces; un lote pequeño no garantiza menos tiempo total que una sola pasada completa. En Cluster-GCN el coste de construir la partición se paga antes de entrenar y puede amortizarse en varias épocas, pero también ocupa memoria y depende de la versión del particionador. Comparar solo el tiempo de la primera época sin separar esa preparación mezcla dos costes de naturaleza distinta.
+
+Una partición estructural con pocos cortes no garantiza que cada lote contenga el mismo número de etiquetas de entrenamiento ni que sus clases estén equilibradas. El programa calcula la pérdida únicamente en nodos de entrenamiento y omite un lote sin ninguno; los nodos restantes pueden aportar mensajes sin aportar etiquetas. Registrar estas decisiones ayuda a distinguir la información usada para propagar estados de la información usada para supervisar la pérdida.
+
+El pico `torch.cuda.max_memory_allocated()` cuenta memoria asignada por PyTorch al proceso; no es la memoria total de la GPU ni incluye necesariamente todo el coste de CPU. Sincroniza antes de medir tiempo CUDA y registra carga de datos y particionamiento por separado. Inferencia completa por capas evita el ruido del muestreo en test. Si hay varias semillas, selecciona cada checkpoint con validación y comunica media y desviación de test, no la mejor semilla.
+
+La inferencia por capas requiere un orden preciso: primero calcula la primera capa para todos los nodos con todos sus vecinos, guarda esos resultados, y solo después calcula la segunda a partir de ese vector completo. Si se calculan ambas capas de forma aislada para cada lote, los vecinos de una semilla pueden necesitar estados que no se calcularon con su propia vecindad completa. Guardar una matriz intermedia en CPU reduce la memoria de GPU a costa de transferencias y tiempo; esa elección debe contarse en la evaluación, aunque la tabla de entrenamiento separe su coste.
+
+Con pesos de una prueba corta de SAGE por vecinos, se compararon ambas rutas en CPU sobre los 169 343 nodos de ogbn-arxiv simetrizado. La discrepancia máxima entre logits fue $2.39\times10^{-7}$ y las predicciones coincidieron en todos los nodos. Es una comprobación de equivalencia para esos pesos y ese grafo, no una medida de convergencia ni una garantía de coincidencia exacta en cualquier dispositivo.
+
+Según [OGB](https://ogb.stanford.edu/docs/nodeprop/#ogbn-arxiv), ogbn-arxiv contiene 169343 nodos, 1166243 citas dirigidas, 128 atributos y 40 clases. La división entrena hasta 2017, valida en 2018 y prueba desde 2019. Simetrizar las aristas para una GNN no dirigida cambia la entrada y debe declararse. El evaluador oficial recibe etiquetas y predicciones de la partición correcta; una precisión calculada sobre los nodos de un lote muestreado no es la exactitud de todo test.
+
+La fecha de la etiqueta supervisada y la visibilidad de la estructura son decisiones separadas. En este protocolo se limita qué etiquetas participan en la pérdida, pero se permite que el grafo completo aporte características y aristas a la agregación. Por tanto, una evaluación temporal de etiquetas no equivale por sí misma a simular un sistema que solo conociera documentos y citas disponibles en una fecha histórica. Para esa pregunta habría que construir vistas temporales del grafo y declarar cómo aparecen nodos, atributos y aristas nuevos; sus resultados no serían automáticamente comparables con el benchmark transductivo.
+
+El [leaderboard de OGB](https://ogb.stanford.edu/docs/leader_nodeprop/) recoge como referencias de test 0.7174 ± 0.0029 para GCN y 0.7149 ± 0.0027 para GraphSAGE, con 110120 y 218664 parámetros respectivamente. Son resultados publicados de configuraciones concretas, no mediciones del programa de esta lección; al cambiar profundidad, anchura, optimizador o criterio de selección solo sirven como contexto, no como una comparación controlada.
+
+### Resultados de la campaña
+
+Se entrenaron cinco semillas con el evaluador y las particiones oficiales, hasta 100 épocas y paciencia 15. La columna de test muestra media y desviación muestral, tras seleccionar cada modelo con validación. Las ejecuciones usaron PyTorch 2.11.0, PyG 2.8.1 y OGB 1.3.6; la GPU fue una RTX 3060. [Los datos medidos y sus huellas](/downloads/p04/l03/results.json) permiten comprobar las cifras.
+
+| Modelo y estrategia | Entrenamiento | Exactitud de test |
+| --- | --- | --- |
+| GraphSAGE, completo | CUDA | 0.6546 ± 0.0018 |
+| GraphSAGE, vecinos | CPU | 0.6647 ± 0.0054 |
+| GraphSAGE, clústeres | CPU | 0.6389 ± 0.0023 |
+| GCN, completo | CUDA | 0.6501 ± 0.0015 |
+| GAT, completo | CPU por bloques | 0.6530 ± 0.0035 |
+
+Las mejores épocas de cada semilla están en el JSON. En GraphSAGE completo, GCN y GAT muchas quedan junto al límite: estas corridas no prueban convergencia. En GAT, la primera época de la semilla 0 usó el kernel habitual y las siguientes el kernel por bloques; las otras cuatro semillas usaron bloques desde el inicio. Los resultados del leaderboard emplean otras configuraciones y son más altos; no se debe atribuir la diferencia únicamente al método de agregación. Cambiar CPU por CUDA puede alterar el orden de operaciones y los números aleatorios, de modo que el backend también forma parte del protocolo.
+
+Para comparar costes de GPU con un contrato común, la siguiente tabla mide la **primera época de la semilla 0 en CUDA**, con entrenamiento y validación separados. En las filas entrenadas en CPU es un perfil CUDA independiente y reanudable, no una campaña completa de cinco semillas en GPU. El pico es el máximo asignado por PyTorch durante esas dos fases; no incluye la preparación, el particionado ni la inferencia final de test. Los tiempos son observaciones bajo carga compartida, no constantes de la tarjeta.
+
+| Modelo y estrategia | Entrenar, s | Validar, s | Pico, GiB |
+| --- | ---: | ---: | ---: |
+| GraphSAGE, completo | 0.531 | 0.090 | 1.737 |
+| GraphSAGE, vecinos | 3.362 | 2.350 | 0.173 |
+| GraphSAGE, clústeres | 0.611 | 2.406 | 0.129 |
+| GCN, completo | 0.784 | 0.088 | 2.786 |
+| GAT, completo | 0.903 | 0.077 | 5.286 |
+
+Los cinco perfiles medidos quedan por debajo de 8 GiB de memoria asignada en esas fases, pero el proceso también necesita memoria de CPU y otros componentes de CUDA; esa cifra por sí sola no garantiza que quepa en cualquier máquina. Los clústeres reutilizaron una partición METIS cuya generación tardó 8.00 s en otra preparación, más 0.16 s de preparación en la campaña CPU. En las dos estrategias muestreadas la validación por capas usa todos los vecinos y puede costar más que la época de entrenamiento. Una época completa hace una actualización de parámetros; una época por lotes hace varias, por lo que estos segundos no comparan un número igual de pasos.
+
+### Campaña reproducible
+
+Descarga [el programa de benchmark](/downloads/p04/l03/benchmark.py). Requiere PyTorch, PyTorch Geometric, `pyg-lib` con muestreo y METIS, NumPy y OGB. La primera ejecución descarga ogbn-arxiv en la raíz que especifiques. El programa conserva la división oficial, simetriza las citas, fija 100 épocas máximas y paciencia 15, selecciona por exactitud de validación y evalúa test solo tras restaurar el checkpoint. Informa la precisión mediante `Evaluator`, los segundos y el pico asignado de CUDA por separado para entrenamiento, validación y evaluación final. El tiempo de particionamiento se informa aparte. Los resultados JSON de cada ejecución permiten auditar semillas, versiones y presupuesto.
+
+Para GraphSAGE ejecuta las tres estrategias; para GCN y GAT ejecuta el full batch. Las dos capas usan 128 canales ocultos y dropout 0.5; GAT construye cuatro cabezas de 32 canales. En las estrategias por lote, el script usa PyG para el muestreo escalable o METIS, mientras que el muestreador propio anterior expone el mecanismo y se contrasta con PyG. La inferencia de SAGE por lotes usa todos los vecinos de una capa, escribe todos sus resultados y solo entonces pasa a la siguiente; no muestrea test. Como la topología es fija, reutiliza un cargador de solo aristas y reúne los estados de cada capa por separado. Los tiempos de entrenamiento por época incluyen el muestreo y la transferencia del lote, pero excluyen la validación. El cronómetro de validación y test cubre la inferencia y la transferencia de predicciones, no el cálculo posterior de exactitud en CPU.
+
+En esta configuración las redes tienen 43 176 parámetros para SAGE, 21 672 para GCN y 22 008 para GAT. Estas cantidades cuentan parámetros entrenables de las capas y son menores que las de las referencias OGB citadas arriba. El número de pasos del optimizador por época también difiere: full batch realiza uno y las estrategias por lote realizan uno por cada lote con etiquetas. Por ello igualar épocas no iguala actualizaciones ni cómputo; consulta los tiempos y la precisión conjuntamente, sin atribuir toda diferencia a la estrategia de partición.
+
+Para entrenar GAT en CPU con menos memoria temporal, guarda en el mismo directorio [la entrada por bloques](/downloads/p04/l03/gat_blocked_cpu_fresh.py), [su kernel](/downloads/p04/l03/gat_blocked_kernel.py) y el benchmark. Ejecuta `python gat_blocked_cpu_fresh.py --checkpoint gat-cpu.pt --output gat-cpu.json`; añade `--resume` para continuar un checkpoint creado por esa misma entrada. La agregación divide las aristas en bloques y recomputa los mensajes durante backward, manteniendo la normalización de atención sobre todas las aristas de cada destino. Cambian el orden de algunas sumas y el coste computacional: con pesos reales y un subgrafo exclusivamente de entrenamiento de 8192 nodos, la diferencia máxima en logits `float32` fue $2.99\times10^{-7}$ y en gradientes $3.73\times10^{-9}$. La validación usa la implementación completa habitual. Un proceso de una época con bloques alcanzó 6.21 GB de memoria privada de CPU frente a 9.21 GB en una época con la implementación habitual, en ejecuciones distintas bajo carga compartida; estas cifras no son picos CUDA ni límites universales.
+
+Si METIS no está disponible en tu plataforma, descarga [el generador de particiones](/downloads/p04/l03/partition_pymetis.py) e instala `pymetis==2025.2.2` en un entorno compatible. Por ejemplo, la compilación probada de `pyg-lib` declaraba METIS disponible pero su llamada falló en Windows; preparar la asignación en Linux evitó esa limitación. El generador lee las aristas originales, las simetriza y genera 128 grupos con semilla 14; el JSON incluye el hash del archivo fuente y el coste de preparación. Pasa ese archivo con `--assignment` al comando de clústeres. El benchmark verifica que corresponde al conjunto y usa la asignación en `ClusterData`.
+
+```text
+python partition_pymetis.py --output arxiv-metis.json
+python benchmark.py --model sage --strategy clusters --epochs 100 --seeds 5 --assignment arxiv-metis.json --checkpoint sage-clusters.pt --output sage-clusters.json
+```
+
+```text
+python benchmark.py --model sage --strategy full --epochs 100 --seeds 5 --checkpoint sage-full.pt --output sage-full.json
+python benchmark.py --model sage --strategy neighbors --epochs 100 --seeds 5 --checkpoint sage-neighbors.pt --output sage-neighbors.json
+python benchmark.py --model sage --strategy clusters --epochs 100 --seeds 5 --assignment arxiv-metis.json --checkpoint sage-clusters.pt --output sage-clusters.json
+python benchmark.py --model gcn --strategy full --epochs 100 --seeds 5 --checkpoint gcn-full.pt --output gcn-full.json
+python benchmark.py --model gat --strategy full --epochs 100 --seeds 5 --checkpoint gat-full.pt --output gat-full.json
+```
+
+Cada archivo de checkpoint guarda estado de entrenamiento al final de cada época, incluido el optimizador, el RNG y la identidad de datos y división. El programa conserva además el mejor modelo de cada semilla en un archivo `.seed-N.best`, y registra versiones, dispositivo y huellas de datos y código. Tras una interrupción, repite el mismo comando con `--resume`; un checkpoint de otra configuración, código, dispositivo o conjunto se rechaza. Usa rutas separadas para cada estrategia. Si cambias el programa, inicia otra campaña o conserva el archivo original para reanudar la anterior.
+
+Una ventana de paciencia puede parar antes de la época 100; cambiarla, usar menos épocas o menos semillas define otra ejecución y debe indicarse al comparar. El programa registra por separado el pico de entrenamiento y el de inferencia completa, que puede ser distinto. Los presupuestos de activaciones, el coste de particionar y los parámetros difieren entre arquitecturas, de modo que la tabla describe una configuración concreta y no establece una clasificación universal.
+
+## Ejercicios
+
+<NumericExercise id="arbol-dos-saltos" question="Un lote de 1024 semillas usa fan-outs 15 y 10 desde la salida hacia fuera. ¿Cuántas ocurrencias hay como máximo contando las semillas?" answer={169984} solution="1024 × (1 + 15 + 15×10) = 169984. Es una cota de ocurrencias, no el número de nodos únicos." />
+
+<Quiz id="memoria" question="Las activaciones de una pasada completa ocupan 12 GB y dispones de 8 GB para el proceso. ¿Qué decisión inicial es razonable?" options={["Probar minibatches con muestreo y medir el pico total.","Usar la pasada completa sin cambios porque los parámetros son pequeños.","Suponer que las activaciones desaparecen en backward."]} answer={0} optionNotes={["Es una opción que reduce el conjunto de trabajo, aunque requiere medir memoria e inferencia.","Las activaciones ya superan el presupuesto.","Backward necesita estados o recomputación; no son gratuitos."]} explanation="Un cálculo parcial detecta que esa configuración completa no cabe en el presupuesto declarado, pero no garantiza que cualquier muestreo sí quepa." />
+
+<Quiz id="atencion-estatica" question="¿Qué significa que una cabeza GAT original tenga atención estática?" options={["El orden de dos claves compartidas no depende de la consulta.","Todos los coeficientes son iguales.","La atención no depende de las características."]} answer={0} optionNotes={["La monotonía preserva el orden de los términos de clave compartidos.","Las magnitudes pueden diferir y cambiar con la consulta.","Las puntuaciones sí usan características proyectadas."]} explanation="La limitación se refiere al ranking de claves comunes, no a la igualdad de todos los coeficientes." />
+
+<CodeExercise id="softmax-por-destino" runtime="local" prompt="Implementa segment_softmax(scores,index,n) para una matriz flotante E×H e índices long de destino. Usa una normalización estable por destino y cabeza; puede haber destinos vacíos." starter={`import torch
+def segment_softmax(scores,index,n):
+    ...`} tests={`import torch
+def test_grandes():
+    s=torch.tensor([[1000.,-1000.],[1001.,-999.],[3.,4.]])
+    a=segment_softmax(s,torch.tensor([0,0,2]),4)
+    assert torch.isfinite(a).all()
+    assert torch.allclose(a[:2].sum(0),torch.ones(2))
+    assert torch.allclose(a[2],torch.ones(2))
+def test_orden():
+    s=torch.tensor([[1.],[2.],[3.]])
+    i=torch.tensor([0,1,0]); p=torch.tensor([2,0,1])
+    assert torch.allclose(segment_softmax(s[p],i[p],2),segment_softmax(s,i,2)[p])`} solution={`import torch
+def segment_softmax(scores,index,n):
+    expanded=index[:,None].expand_as(scores)
+    maximum=scores.new_full((n,scores.shape[1]),-torch.inf)
+    maximum.scatter_reduce_(0,expanded,scores,reduce='amax',include_self=True)
+    ex=(scores-maximum[index]).exp()
+    total=scores.new_zeros((n,scores.shape[1])); total.index_add_(0,index,ex)
+    return ex/total[index]`} hints={["Resta el máximo de cada destino y cabeza antes de exponenciar.","El denominador se reúne por el mismo índice de destino."]} />
+
+<Warning>Una evaluación con vecinos muestreados mide una estimación adicional, no equivale a inferencia completa. El grafo temporal y la dirección de las citas forman parte del protocolo; conservar las etiquetas de test fuera de selección sigue siendo imprescindible.</Warning>
+
+<KeyIdea>Muestrear controla el coste de vecindades, pero cambia el cálculo. GAT normaliza por destino y cabeza; la calidad y el presupuesto deben medirse con un protocolo reproducible y una inferencia definida.</KeyIdea>

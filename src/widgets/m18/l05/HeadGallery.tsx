@@ -1,0 +1,12 @@
+import {useState} from 'react';
+import {Widget,Slider,Select,Toggle,Readout,fmt} from '@/widgets/kit';
+import data from './gpt2-results.json';
+
+/** Patrones y ablaciones medidos en GPT-2 sobre dos fragmentos de validación. */
+export default function HeadGallery(){const [ex,setEx]=useState('0'),[layer,setLayer]=useState(0),[head,setHead]=useState(0),[query,setQuery]=useState(0),[key,setKey]=useState(0),[ablated,setAblated]=useState(false);const sample=data.examples[Number(ex)],weights=sample.weights[layer][head],delta=sample.delta_loss[layer][head],p=weights[query][key];
+ return <Widget hint="Selecciona una celda por sus índices y compara la pérdida base con la ablación. Los pesos dibujados son del modelo intacto." onReset={()=>{setEx('0');setLayer(0);setHead(0);setQuery(0);setKey(0);setAblated(false)}} controls={<><Select label="Fragmento" value={ex} onChange={setEx} options={[{value:'0',label:'Validación 1'},{value:'1',label:'Validación 2'}]}/><Slider label="Capa" value={layer+1} min={1} max={12} step={1} onChange={v=>setLayer(v-1)}/><Slider label="Cabeza" value={head+1} min={1} max={12} step={1} onChange={v=>setHead(v-1)}/><Slider label="Consulta" value={query+1} min={1} max={16} step={1} onChange={v=>setQuery(v-1)}/><Slider label="Clave" value={key+1} min={1} max={16} step={1} onChange={v=>setKey(v-1)}/><Toggle label="Ablacionar para la pérdida" checked={ablated} onChange={setAblated}/></>} readouts={<><Readout label="Peso de la celda" value={fmt(p,4)}/><Readout label="Pérdida de siguiente token" value={fmt(sample.base_loss+(ablated?delta:0),4)} emphasis/><Readout label="Cambio por ablación" value={ablated?fmt(delta,4):'sin ablación'}/></>}>
+ <div style={{padding:'.5rem',fontSize:'.78rem',color:'var(--ink-2)'}}>Filas: consultas. Columnas: claves. Celda seleccionada: {query+1} → {key+1}.</div>
+ <div style={{display:'grid',gridTemplateColumns:'repeat(16,minmax(0,1fr))',gap:1,padding:'.5rem'}}>{weights.flatMap((row,i)=>row.map((v,j)=><div key={`${i}-${j}`} title={`consulta ${i+1}, clave ${j+1}: ${fmt(v,4)}`} aria-label={`consulta ${i+1}, clave ${j+1}: ${fmt(v,4)}`} style={{aspectRatio:'1',outline:i===query&&j===key?'2px solid var(--ink)':'none',background:`color-mix(in srgb, var(--viz-1) ${Math.round(v*85)}%, var(--viz-surface))`}}/>))}</div>
+ <div style={{padding:'.5rem',fontSize:'.76rem',color:'var(--ink-2)',lineHeight:1.6,overflowWrap:'anywhere'}}>{sample.tokens.map((token,i)=><span key={i} style={{marginRight:'.45rem'}}>{i+1}: {token.replace(/ /g,'␠')}</span>)}</div>
+ </Widget>;
+}

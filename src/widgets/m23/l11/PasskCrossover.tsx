@@ -1,0 +1,25 @@
+import { useEffect, useState } from 'react';
+import { Widget, Slider, Segmented, LineChart, Readout } from '@/widgets/kit';
+
+type Point={k:number; base:number; trained:number; base_ci:[number,number]; trained_ci:[number,number]; difference_ci:[number,number]};
+type Group={problems:number; samples_per_problem:number; crossing_interval:[number,number]|null; curve:Point[]};
+type Results={all:Group; easy:Group|null; hard:Group|null; partition_rule:string};
+const coverage=(value:number)=>`${(100*value).toFixed(value>0 && value<.001?4:2)} %`;
+
+/** Curvas calculadas a partir de muestras registradas; no extrapola a k mayor que n. */
+export default function PasskCrossover(){
+  const [data,setData]=useState<Results|null>(null),[error,setError]=useState(false);
+  const [group,setGroup]=useState<'all'|'easy'|'hard'>('all'),[position,setPosition]=useState(0);
+  useEffect(()=>{ fetch('/data/m23/l11/passk.json').then(r=>{if(!r.ok)throw new Error('sin datos'); return r.json();}).then(setData).catch(()=>setError(true)); },[]);
+  const selected=data?.[group] ?? null, max=selected?.samples_per_problem ?? 256;
+  const k=Math.min(max,Math.max(1,Math.round(2**position)));
+  const row=selected?.curve.find(x=>x.k===k);
+  const make=(key:'base'|'trained',color:string,name:string)=>({name,color,
+    points:(selected?.curve ?? []).map(p=>[Math.log2(p.k),p[key]] as [number,number]),
+    band:(selected?.curve ?? []).map(p=>[Math.log2(p.k),...p[key==='base'?'base_ci':'trained_ci']] as [number,number,number])});
+  return <Widget layout="bottom" hint="Selecciona un conjunto y mueve k. El eje horizontal es log₂(k); las bandas remuestrean problemas completos." onReset={()=>{setGroup('all');setPosition(0);}}
+    controls={<><Segmented label="Problemas" value={group} onChange={v=>{setGroup(v);setPosition(0);}} options={[{value:'all',label:'Todos'},{value:'easy',label:'Fáciles'},{value:'hard',label:'Difíciles'}]}/><Slider label="log₂(k)" value={position} min={0} max={Math.log2(max)} step={.05} onChange={setPosition}/></>}
+    readouts={<><Readout label="Intentos k" value={String(k)}/><Readout label="Base / GRPO" value={row?`${coverage(row.base)} / ${coverage(row.trained)}`:'sin datos'}/><Readout label="Problemas" value={selected?String(selected.problems):'sin datos'}/></>}>
+    {selected ? <><LineChart series={[make('base','var(--viz-1)','Base'),make('trained','var(--viz-2)','GRPO')]} x={{label:'log₂(k)',domain:[0,Math.log2(max)]}} y={{label:'pass@k',domain:[0,1]}} marker={Math.log2(k)} height={270}/><p style={{padding:'0 1rem',color:'var(--ink-2)'}}>Cruce observado: {selected.crossing_interval?`entre k=${selected.crossing_interval[0]} y ${selected.crossing_interval[1]}`:'ninguno en los valores evaluados'}. Las bandas individuales no son el intervalo de la diferencia pareada. {data?.partition_rule}.</p></> : <p style={{padding:'1rem',color:'var(--ink-2)'}}>{error?'Aún no se ha publicado la campaña completa.':'No hay datos para este grupo.'}</p>}
+  </Widget>;
+}
