@@ -13,7 +13,8 @@ import { readLessonFrontmatter as header } from './frontmatter.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const sourceRoot = path.join(root, 'src/content/lessons');
 const englishRoot = path.join(root, 'src/content/lessons-en');
-const paused = new Set(['m23-l29', 'm30-l28', 'm30-l36']);
+// Las tres lecciones de seguridad que estaban pausadas se escribieron el 28/11 y ya se pueden traducir.
+const paused = new Set();
 const processor = unified().use(remarkParse).use(remarkMdx).use(remarkMath);
 const unchangedStrings = new Set([
   'id', 'to', 'href', 'src', 'runtime', 'answer', 'correct', 'starter',

@@ -13,7 +13,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const draftRoot = path.join(root, '.reports/codex/english-drafts');
 const parser = unified().use(remarkParse).use(remarkMdx).use(remarkMath);
 const markerPattern = /ORYON_KEEP_\d{4,}_END/g;
-const paused = new Set(['m23-l29', 'm30-l28', 'm30-l36']);
+// Las tres lecciones de seguridad que estaban pausadas se escribieron el 28/11 y ya se pueden traducir.
+const paused = new Set();
 
 function hash(source) {
   return createHash('sha256').update(source).digest('hex');
