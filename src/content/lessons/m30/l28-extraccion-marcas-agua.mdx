@@ -1,0 +1,756 @@
+---
+lesson: m30-l28
+status: completa
+---
+
+import StealBoundary from '@/widgets/m30/l28/StealBoundary';
+import LogitSvd from '@/widgets/m30/l28/LogitSvd';
+import DefenseCost from '@/widgets/m30/l28/DefenseCost';
+import GreenList from '@/widgets/m30/l28/GreenList';
+
+## Entrenar cuesta, consultar es barato
+
+Un modelo desplegado detrás de una API es una propiedad con dos dueños incómodos: el que lo entrenó, que pagó datos, cómputo y tiempo, y cualquiera que pueda hacerle preguntas. Cada respuesta es información sobre los pesos. La <Concept id="m30.model-extraction">extracción de modelos</Concept> consiste en reconstruir, a partir de consultas, un sustituto que copia la función del modelo (o, en el mejor caso, sus parámetros). Es el ataque a la confidencialidad del propio modelo, distinto de los que vimos en <Ref to="m30.ml-threat-model">el modelo de amenaza del módulo</Ref>, que apuntaban a la integridad de las predicciones o a la privacidad de los datos de entrenamiento.
+
+Hay dos razones para tomarlo en serio. La primera es económica: si copiar cuesta menos que entrenar, desaparece la ventaja del propietario. [Orekondy y colaboradores](https://arxiv.org/abs/1812.02766) construyen una copia razonable de un servicio de análisis de imágenes por unos 30 dólares, según su resumen, y [Carlini y colaboradores](https://arxiv.org/abs/2403.06634) recuperan por menos de 20 dólares la matriz de proyección final de los modelos Ada y Babbage de OpenAI. La segunda es técnica: un sustituto con pesos accesibles es la puerta de entrada a los ataques de caja blanca. Los <Ref to="m30.transfer-attacks">ataques por transferencia</Ref> de la lección de ejemplos adversarios necesitan justamente eso, un modelo propio que se comporte como la víctima.
+
+Esta lección es defensiva: te interesa el atacante para medir cuánto cuesta, qué salidas de la API lo facilitan, qué defensas lo encarecen de verdad y cómo demostrar después que un modelo es tuyo. Todos los experimentos atacan modelos propios, pequeños y locales; ninguno toca un servicio ajeno.
+
+## Modelo de amenaza: presupuesto y salidas
+
+Un modelo de amenaza de extracción se declara con tres cosas. Qué sabe el atacante (arquitectura, tipo de datos, distribución de entradas). Cuántas consultas puede hacer, que se traduce en dinero y en tiempo. Y sobre todo qué devuelve la API, porque la información por consulta crece mucho de una salida a otra:
+
+- La **etiqueta** (un bit en binario, $\log_2 K$ bits en $K$ clases).
+- Las **probabilidades** (o log-probabilidades) de todas las clases: un número real por clase.
+- Las **$k$ mayores** log-probabilidades, que es lo que ofrecen muchas APIs de LLM.
+- Los **logits** completos o las probabilidades con control del usuario sobre la decodificación (sesgos por token, temperatura).
+
+Y hay dos objetivos distintos del atacante, que [Jagielski y colaboradores](https://arxiv.org/abs/1909.01838) separan con claridad. Con **exactitud** quiere un modelo que rinda bien en la tarea subyacente; con **fidelidad** quiere uno que coincida con la víctima en cada entrada, errores incluidos. Para quien roba un modelo de producción para usarlo basta la exactitud; para quien lo roba para fabricar ejemplos adversarios que transfieran, o para evitar pagar sin diferencias de comportamiento, importa la fidelidad. La misma extracción puede ser un éxito con una métrica y un fracaso con la otra, y por eso en esta lección medimos siempre las dos.
+
+## Resolver ecuaciones: el caso lineal
+
+Empieza por el caso donde el atacante no necesita aprender nada. Una regresión logística calcula $p(\vb{x})=\sigmoid(\vb{w}\T\vb{x}+b)$ y la API devuelve $p$. Si $0<p<1$, el logit $\operatorname{logit}(p)=\ln\frac{p}{1-p}=\vb{w}\T\vb{x}+b$ es una función **lineal** de la entrada. Cada consulta es una ecuación lineal en las $d+1$ incógnitas $(\vb{w},b)$:
+
+$$
+\ln\frac{p(\vb{0})}{1-p(\vb{0})}=b,\qquad
+\ln\frac{p(\vb{e}_i)}{1-p(\vb{e}_i)}-b=w_i,\quad i=1,\dots,d.
+$$
+
+Con $d+1$ consultas (el origen y los $d$ vectores canónicos) se resuelve el <Ref to="m02.linear-system">sistema lineal</Ref> y se obtienen $\vb{w}$ y $b$ **exactamente**, salvo el redondeo de la aritmética. Para $K$ clases con softmax, $\ln\frac{p_c}{p_K}=(\vb{w}_c-\vb{w}_K)\T\vb{x}+(b_c-b_K)$ da $K-1$ ecuaciones por consulta, y las mismas $d+1$ consultas recuperan todos los parámetros diferencia, que es lo único que el softmax distingue. [Tramèr y colaboradores](https://arxiv.org/abs/1609.02943) aplicaron este razonamiento a regresión logística, redes y árboles de decisión sobre los servicios de BigML y Amazon Machine Learning, y obtuvieron copias de fidelidad casi perfecta. Su resumen añade un resultado clave para el diseño de APIs: omitir los valores de confianza, que parece la contramedida natural, no impide la extracción dañina.
+
+Ejecuta el caso base y comprueba las dos propiedades: el número de consultas es $d+1$ y el error es del orden del épsilon de máquina.
+
+```python run title="Extracción exacta de una logística con d + 1 consultas"
+import numpy as np
+
+rs = np.random.RandomState(3)
+d = 8
+w_true, b_true = rs.randn(d), 0.7
+
+
+class PredictionAPI:
+    """Víctima: una regresión logística. Cuenta las consultas y puede degradar la salida."""
+
+    def __init__(self, w, b, decimals=None):
+        self.w, self.b, self.decimals, self.queries = w, b, decimals, 0
+
+    def prob(self, x):
+        self.queries += 1
+        p = 1 / (1 + np.exp(-(x @ self.w + self.b)))
+        return p if self.decimals is None else np.round(p, self.decimals)
+
+    def label(self, x):
+        self.queries += 1
+        return int(x @ self.w + self.b > 0)
+
+
+def log_odds(api):
+    def f(x):
+        p = api.prob(x)
+        return np.log(p / (1 - p))  # log-odds = w.x + b
+    return f
+
+
+def extract_logistic(query_fn, d):
+    """d + 1 consultas: b = f(0) y w_i = f(e_i) - b."""
+    b = query_fn(np.zeros(d))
+    w = np.array([query_fn(e) - b for e in np.eye(d)])
+    return w, b
+
+
+api = PredictionAPI(w_true, b_true)
+w_hat, b_hat = extract_logistic(log_odds(api), d)
+print("consultas:", api.queries, "| error máximo en w:", np.abs(w_hat - w_true).max(), "| error en b:", abs(b_hat - b_true))
+```
+
+Las 9 consultas recuperan $\vb{w}$ y $b$ con un error máximo de $5\cdot10^{-16}$. Ninguna aproximación: es álgebra lineal. Ahora degrada la salida como lo haría una defensa ingenua: redondea la probabilidad a $k$ decimales. El sistema exacto deja de dar la respuesta, pero puedes **compensar el ruido con más consultas**, resolviendo por mínimos cuadrados un sistema sobredeterminado:
+
+```python run title="Redondeo de la salida y mínimos cuadrados"
+def lstsq_extract(api, n, scale=0.5, seed=0):
+    """Con n > d + 1 consultas aleatorias, mínimos cuadrados sobre el log-odds (promedia el ruido de redondeo)."""
+    r = np.random.RandomState(seed)
+    X = scale * r.randn(n, d)
+    y, keep = [], []
+    for i, x in enumerate(X):
+        p = api.prob(x)
+        if 0 < p < 1:  # una probabilidad saturada no informa
+            y.append(np.log(p / (1 - p)))
+            keep.append(i)
+    A = np.hstack([X[keep], np.ones((len(keep), 1))])
+    c = np.linalg.lstsq(A, np.array(y), rcond=None)[0]
+    return c[:-1], c[-1]
+
+
+def angle_error(w_hat):
+    u, v = w_hat / np.linalg.norm(w_hat), w_true / np.linalg.norm(w_true)
+    return np.linalg.norm(u - v)
+
+
+print("decimales | d+1 consultas (e_i) | 100 consultas | 1000 consultas")
+for k in [2, 3, 4, 6]:
+    a1 = PredictionAPI(w_true, b_true, k)
+    w1, _ = extract_logistic(log_odds(a1), d)
+    w2, _ = lstsq_extract(PredictionAPI(w_true, b_true, k), 100)
+    w3, _ = lstsq_extract(PredictionAPI(w_true, b_true, k), 1000)
+    print(f"{k:9d} | {angle_error(w1):19.1e} | {angle_error(w2):13.1e} | {angle_error(w3):.1e}")
+```
+
+Mira la tabla por filas. Con dos decimales, el error de la dirección de $\vb{w}$ con $d+1=9$ consultas es $1.9\cdot10^{-2}$ y baja a $1.4\cdot10^{-3}$ con mil consultas; con cuatro decimales ya es $2.7\cdot10^{-4}$ con 9. El redondeo hace crecer el error, y por eso es una defensa, pero el atacante lo recupera pagando consultas. Esa es la forma general de casi todas las defensas de API que verás abajo: **encarecen** el ataque en un factor, no lo cierran.
+
+Y la etiqueta sola tampoco protege. El hiperplano $\{\vb{x}:\vb{w}\T\vb{x}+b=0\}$ se puede localizar por bisección: dados dos puntos con etiquetas distintas, cada consulta en el punto medio reduce a la mitad el segmento que contiene la frontera. Con $m\ge d$ puntos frontera se ajusta el hiperplano. Cada punto cuesta unas $b+2$ consultas para una precisión de $b$ bits:
+
+```python run title="Solo la etiqueta: bisección hacia la frontera"
+def boundary_point(api, a, c, label_a, bits):
+    """Bisección sobre el segmento a-c, cuyos extremos tienen etiquetas distintas: una consulta por paso."""
+    lo, hi = a, c
+    for _ in range(bits):
+        mid = (lo + hi) / 2
+        if api.label(mid) == label_a:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def steal_with_labels(api, m, bits, seed=0):
+    """Busca m puntos de la frontera w.x + b = 0 y ajusta w/b por mínimos cuadrados sobre w'.p = -1 (supone b = 1 conocido)."""
+    r = np.random.RandomState(seed)
+    pts = []
+    while len(pts) < m:
+        a, c = 2 * r.randn(d), 2 * r.randn(d)
+        la, lc = api.label(a), api.label(c)
+        if la != lc:  # solo sirven pares con etiquetas distintas; los demás se descartan, pero cuentan como consultas
+            pts.append(boundary_point(api, a, c, la, bits))
+    return np.linalg.lstsq(np.array(pts), -np.ones(m), rcond=None)[0]
+
+
+for bits in [8, 16, 30]:
+    api = PredictionAPI(w_true, 1.0)  # sesgo 1: la frontera no pasa por el origen
+    w_hat = steal_with_labels(api, 20, bits)
+    print(f"bits = {bits:2d} | consultas = {api.queries:4d} | error de dirección de w = {angle_error(w_hat):.1e}")
+```
+
+Con 20 puntos frontera y 16 pasos de bisección el error angular es $4.7\cdot10^{-6}$ con 428 consultas (las que descartamos por no cruzar la frontera cuentan). Compara con la tabla del redondeo: con salida **solo de etiqueta** (428 consultas, error $4.7\cdot10^{-6}$) el atacante obtiene más precisión que con probabilidades redondeadas a 4 decimales y 1000 consultas (error $1.9\cdot10^{-5}$). La intuición contraria, que quitar información protege más, falla porque la bisección es un procedimiento adaptativo: usa la salida de cada consulta para elegir la siguiente.
+
+<Warning>Creer que devolver solo la etiqueta protege el modelo es el error más común. Para modelos lineales y para los de frontera simple, el coste pasa de $d+1$ a $\bigO(d\,b)$ consultas, un cambio de constante, no de naturaleza.</Warning>
+
+## Extracción por aprendizaje: cuando no hay ecuaciones
+
+Un MLP no es lineal en la entrada: no hay sistema que resolver. Pero la víctima sigue siendo un oráculo, y se puede entrenar un sustituto sobre las parejas (entrada, salida de la API). Es la misma operación que la <Ref to="m21.knowledge-distillation">destilación de conocimiento</Ref>, con una diferencia de permisos: aquí quien destila no tiene los datos ni los pesos del profesor, solo el derecho (o la forma) de preguntarle. Las probabilidades equivalen a los objetivos blandos de la destilación; la etiqueta equivale a la destilación con objetivos duros.
+
+Las decisiones del atacante son dos. Qué consultar: puntos aleatorios del dominio, o puntos **cerca de la frontera** del sustituto actual (muestreo por incertidumbre), que es donde una nueva respuesta cambia más el ajuste. Y qué pedir: etiqueta o probabilidad. La figura muestra ambas cosas sobre una víctima 2D que puedes ver entera, con una tercera estrategia que mezcla las dos primeras: en cada ronda de 8 consultas, 4 van a los puntos más cercanos a la frontera del sustituto y 4 a puntos al azar.
+
+<Figure title="Robar una frontera de decisión" interactive caption="Víctima: un MLP 2-16-1 con ReLU entrenado sobre 160 puntos del círculo punteado, con un 8 % de etiquetas cambiadas. Eliges estrategia de consultas, salida de la API, presupuesto y ejecución; el sustituto (2-12-1 con tanh) de esa ejecución se entrena en el navegador sobre lo que has consultado. Abajo, la fidelidad (o la exactitud) frente al presupuesto: media de 6 ejecuciones calculadas con el mismo código, con la banda de la peor a la mejor.">
+  <StealBoundary client:visible />
+</Figure>
+
+Qué observar, con las medias de las 6 ejecuciones de la figura. Primero, la salida. Con probabilidades cada consulta aporta un número real, no un bit: con consultas aleatorias, 64 probabilidades dan una fidelidad de 0.952 y hacen falta 256 etiquetas para llegar a lo mismo (0.955). Cuatro veces menos consultas para la misma copia.
+
+Segundo, la estrategia. Las consultas **solo frontera** con probabilidades son las mejores a partir de 128 consultas (0.981, frente a 0.956 de las aleatorias, cuya curva se estanca porque casi nunca caen junto a la frontera). Pero con etiquetas pasa algo que la media esconde: elige la ejecución 3. Sus 8 consultas iniciales caen todas fuera del círculo, el sustituto predice clase 0 en todo el plano, y los puntos de "menor $\lvert\text{logit}\rvert$" de un sustituto sin frontera siguen cayendo fuera: la fidelidad se queda clavada en 0.794 (la fracción de clase 0) de 8 a 256 consultas. Es el **sesgo de muestreo** del aprendizaje activo: las consultas las elige un modelo que puede estar equivocado, y nada le obliga a descubrir que lo está. La mezcla lo corrige con exploración: con etiquetas, su peor ejecución a 128 consultas da 0.935 y la media 0.959, por encima de la aleatoria con 256 (0.955).
+
+Tercero, la métrica. Cambia la curva a **exactitud**. Las aleatorias con 64 probabilidades aciertan 0.955 de la tarea, **más** que la propia víctima (0.937), con una fidelidad de solo 0.952: un sustituto suave no reproduce las islas que el ruido de etiquetas dejó en la víctima y acierta justo donde ella se equivoca. En el otro extremo, las mixtas con 256 etiquetas tienen fidelidad 0.983 y exactitud 0.936, la de la víctima: copian también sus errores. Las dos métricas miden cosas distintas, y el atacante que busca fidelidad es el más peligroso, porque su copia se comporta como la víctima incluso donde ella falla.
+
+Esto es lo que reproduce el laboratorio, con una víctima y un sustituto en numpy puro:
+
+```python run title="Víctima: un MLP entrenado con etiquetas ruidosas"
+def sigmoid(z):
+    return 1 / (1 + np.exp(-z))
+
+
+def truth(X):
+    """La tarea: la clase 1 es el interior de un círculo."""
+    return (((X[:, 0] - 0.2) ** 2 + X[:, 1] ** 2) < 1.0).astype(float)
+
+
+class Net:
+    """MLP 2-H-1 con ReLU o tanh y Adam sobre la entropía cruzada con objetivos en [0, 1]."""
+
+    def __init__(self, H, act, rs, s1, s2):
+        self.act = act
+        self.p = [rs.randn(2, H) * s1, np.zeros(H), rs.randn(H) * s2, np.zeros(())]
+
+    def forward(self, X):
+        W1, b1, w2, b2 = self.p
+        z = X @ W1 + b1
+        a = np.maximum(z, 0) if self.act == "relu" else np.tanh(z)
+        return a @ w2 + b2, z, a
+
+    def logit(self, X):
+        return self.forward(X)[0]
+
+    def fit(self, X, y, steps, lr):
+        m = [np.zeros_like(q) for q in self.p]
+        v = [np.zeros_like(q) for q in self.p]
+        for t in range(1, steps + 1):
+            out, z, a = self.forward(X)
+            dz = (sigmoid(out) - y) / len(X)
+            da = np.outer(dz, self.p[2]) * ((z > 0) if self.act == "relu" else (1 - a * a))
+            for i, g in enumerate([X.T @ da, da.sum(0), a.T @ dz, dz.sum()]):
+                m[i] = 0.9 * m[i] + 0.1 * g
+                v[i] = 0.999 * v[i] + 0.001 * g * g
+                self.p[i] -= lr * (m[i] / (1 - 0.9**t)) / (np.sqrt(v[i] / (1 - 0.999**t)) + 1e-8)
+        return self
+
+
+# La víctima: 160 puntos del círculo con un 8 % de etiquetas cambiadas
+rs = np.random.RandomState(0)
+Xtr = rs.uniform(-2, 2, (160, 2))
+ytr = np.where(rs.rand(160) < 0.08, 1 - truth(Xtr), truth(Xtr))
+victim = Net(16, "relu", rs, 0.7, 0.3).fit(Xtr, ytr, 1500, 0.01)
+
+Xtest = np.random.RandomState(1).uniform(-2, 2, (5000, 2))
+v_label = victim.logit(Xtest) > 0
+print("exactitud de la víctima frente a la tarea:", round(float((v_label == truth(Xtest)).mean()), 3))
+print("primeros pesos de la capa 1:", np.round(victim.p[0][0, :4], 4), "| b2 =", round(float(victim.p[3]), 4))
+```
+
+La víctima acierta el 93.7 % de la tarea. Ahora ejecuta las seis combinaciones (estrategia por salida), con dos semillas y presupuestos de 32 y 128:
+
+```python run title="Extracción por aprendizaje: aleatoria frente a activa"
+def extract(strategy, output, budget, seed):
+    """Extrae la víctima con `budget` consultas, en rondas de 8. strategy: random (al azar), active (los 8 candidatos
+    más cercanos a la frontera del sustituto) o mixed (los 4 más cercanos y 4 al azar)."""
+    r = np.random.RandomState(100 + seed)
+
+    def api(X):
+        p = sigmoid(victim.logit(X))
+        return (p > 0.5).astype(float) if output == "label" else p
+
+    X = r.uniform(-2, 2, (8, 2))
+    y = api(X)
+    S = Net(12, "tanh", np.random.RandomState(seed), 0.8, 0.3).fit(X, y, 300, 0.03)
+    while len(X) < budget:
+        if strategy == "random":
+            Xn = r.uniform(-2, 2, (8, 2))
+        else:
+            pool = r.uniform(-2, 2, (320, 2))
+            near = pool[np.argsort(np.abs(S.logit(pool)))[: 8 if strategy == "active" else 4]]
+            Xn = near if strategy == "active" else np.vstack([near, pool[-4:]])
+        X, y = np.vstack([X, Xn]), np.concatenate([y, api(Xn)])
+        S.fit(X, y, 120, 0.03)
+    S.fit(X, y, 200, 0.03)
+    s_label = S.logit(Xtest) > 0
+    return (s_label == v_label).mean(), (s_label == truth(Xtest)).mean()
+
+
+def table(strategy, output, budgets=(32, 128), seeds=(0, 1)):
+    res = {b: np.mean([extract(strategy, output, b, s) for s in seeds], axis=0) for b in budgets}
+    cols = "  ".join(f"B={b}: fidelidad {res[b][0]:.3f}, exactitud {res[b][1]:.3f}" for b in budgets)
+    print(f"{strategy:8s} {output:5s} {cols}")
+
+
+table("random", "label")
+table("random", "prob")
+```
+
+```python run title="Extracción por aprendizaje: consultas cerca de la frontera"
+table("active", "label")
+table("active", "prob")
+```
+
+```python run title="Extracción por aprendizaje: frontera y exploración"
+table("mixed", "label")
+table("mixed", "prob")
+```
+
+Lee las tres tablas con cuidado, porque son dos semillas. Lo que se mantiene en todas las filas es la ventaja de la probabilidad: con cualquier estrategia y presupuesto, la fidelidad con probabilidades supera a la de etiquetas (0.905 frente a 0.852 con 32 consultas aleatorias, 0.978 frente a 0.956 con 128 solo frontera). El orden entre estrategias, en cambio, se mueve: con etiquetas y 128 consultas, solo frontera da 0.956, la mixta 0.933 y la aleatoria 0.921, y con 32 etiquetas la aleatoria es la mejor (0.852 frente a 0.800 y 0.789). Con dos semillas eso es ruido; para separarlo de la señal están las seis ejecuciones de la figura y su banda, y la lección que dan es la de arriba: la frontera rinde más, y la exploración la protege del caso en que el sustituto no ve una clase. Las exactitudes con probabilidades y 128 consultas (0.933, 0.948 y 0.949) quedan alrededor del 0.937 de la víctima.
+
+[Jagielski y colaboradores](https://arxiv.org/abs/1909.01838) formalizan lo que ves: argumentan analítica y empíricamente que las estrategias basadas en aprendizaje no pueden producir una copia de fidelidad realmente alta, porque entrenar solo ajusta la función cerca de los puntos consultados. Para ir más allá hay que leer los parámetros.
+
+<Warning>Medir una extracción solo por la exactitud engaña: un clon que acierta la tarea tanto como la víctima (0.944 frente a 0.937 con 32 consultas solo frontera y probabilidades en la celda) discrepa de ella en el 6 % de las entradas, porque su fidelidad es 0.939; y en la figura, uno con más exactitud que la víctima (0.955) es menos fiel que otro con la misma exactitud que ella. Si el atacante quiere fabricar ejemplos adversarios que transfieran o evitar diferencias de comportamiento, lo que cuenta es la fidelidad.</Warning>
+
+### Extracción criptoanalítica de redes ReLU
+
+Una red ReLU es lineal a trozos, y los trozos delatan los pesos. Considera la víctima de arriba y recorre la recta $y=0$ con muchas consultas al logit. Cada neurona $j$ de la capa oculta aporta $w_{2,j}\max(0,a_j(x))$ con $a_j(x)=W_{1,j}\,x+b_{1,j}$ en esa recta; al cruzar $a_j=0$ la pendiente del logit cambia **bruscamente**, en $x_j=-b_{1,j}/W_{1,j}$ y con un salto de $w_{2,j}\,\lvert W_{1,j}\rvert$. Detectar esos puntos críticos revela, neurona a neurona, dónde está su hiperplano y cuánto pesa; repetir por otra recta da el otro componente. Ese es el principio de la extracción criptoanalítica de [Carlini, Jagielski y Mironov](https://arxiv.org/abs/2003.04884): un ataque diferencial que recupera los parámetros de una red ReLU hasta la precisión de coma flotante. Según su resumen, una red de 100 000 parámetros entrenada en MNIST se extrajo con $2^{21.5}$ consultas en menos de una hora, coincidiendo con el oráculo con error máximo $2^{-25}$, y una de 4 000 parámetros con $2^{18.5}$ consultas y error máximo $2^{-40.4}$; reportan copias $2^{20}$ veces más precisas con 100 veces menos consultas que el estado del arte previo.
+
+```python run title="Puntos críticos de una red ReLU a lo largo de una recta"
+def kinks_along_x(f, y0, lo=-2.0, hi=2.0, n=40001, tol=1e-6):
+    """Recorre la recta y = y0 con n consultas al logit y devuelve las abscisas donde cambia la pendiente y el salto."""
+    t = np.linspace(lo, hi, n)
+    slope = np.diff(f(np.stack([t, np.full(n, y0)], 1))) / np.diff(t)
+    jump = np.diff(slope)
+    idx = np.where(np.abs(jump) > tol)[0]
+    groups = np.split(idx, np.where(np.diff(idx) > 1)[0] + 1)  # un cambio de pendiente puede repartirse entre dos celdas vecinas
+    xs = [np.average(t[1:-1][g], weights=np.abs(jump[g])) for g in groups]
+    return np.array(xs), np.array([jump[g].sum() for g in groups])
+
+
+W1, b1, w2, b2 = victim.p
+found_x, found_jump = kinks_along_x(victim.logit, y0=0.0)
+# teoría: la neurona j cruza cero en x_j = -b1_j / W1[0, j] y el salto de pendiente es w2_j * |W1[0, j]|
+x_th = -b1 / W1[0]
+inside = (x_th > -2) & (x_th < 2)
+order = np.argsort(x_th[inside])
+th_x, th_jump = x_th[inside][order], (w2 * np.abs(W1[0]))[inside][order]
+print("neuronas cuyo cruce cae en [-2, 2]:", int(inside.sum()), "| cambios de pendiente hallados:", len(found_x))
+print("error máximo en la abscisa: %.1e | error máximo en el salto: %.1e" % (np.abs(found_x - th_x).max(), np.abs(found_jump - th_jump).max()))
+```
+
+Los 14 cruces que caen en $[-2,2]$ se encuentran como 14 cambios de pendiente, con errores del orden de $10^{-14}$ en la posición y $10^{-11}$ en el salto: leídos exactamente. El ataque real tiene que lidiar con profundidad, con signos y con neuronas cuyo hiperplano no cruza la región que se explora (aquí, 2 de las 16 no aparecen en la recta); aquí lo que importa es la idea: con acceso a los logits en precisión completa, la linealidad a trozos es un canal por el que se leen los pesos.
+
+## Robar parte de un LLM: la dimensión oculta en el rango
+
+Una API de LLM devuelve, para un prompt, las log-probabilidades del siguiente token sobre un vocabulario de $V$ tokens. La capa final es una proyección lineal: si $\vb{h}(x)\in\R^{h}$ es el estado oculto tras la última normalización, los logits son $\vb{\ell}(x)=\mat{W}\vb{h}(x)$ con $\mat{W}\in\R^{V\times h}$. Pero $h$ (del orden de miles) es mucho menor que $V$ (decenas o cientos de miles). Todos los vectores de logits viven en un subespacio de dimensión $\le h$ de $\R^V$, y eso se ve por el <Ref to="m02.rank">rango</Ref>.
+
+<Theorem title="Los logits tienen rango a lo sumo h">
+
+Sea $\mat{H}\in\R^{N\times h}$ la matriz cuya fila $i$ es $\vb{h}(x_i)\T$ y $\mat{L}\in\R^{N\times V}$ la de los logits de $N$ prompts. Entonces $\mat{L}=\mat{H}\mat{W}\T$ y $\rank\mat{L}\le\min\{\rank\mat{H},\rank\mat{W}\}\le h$. Si la proyección tiene un sesgo $\vb{b}\in\R^V$, $\mat{L}=\mat{H}\mat{W}\T+\vb{1}\vb{b}\T$ y el rango es a lo sumo $h+1$. Las **log-probabilidades** restan a cada fila su log-sumexp, $\mat{L}-\vb{c}\vb{1}\T$ con $\vb{c}\in\R^N$, otra matriz de rango $\le1$.
+
+</Theorem>
+
+<Proof>
+
+El producto de matrices no aumenta el rango: $\rank(\mat{A}\mat{B})\le\min\{\rank\mat{A},\rank\mat{B}\}$, y $\mat{H}$ tiene $h$ columnas, luego $\rank\mat{H}\le h$. El sesgo añade $\vb{1}\vb{b}\T$, que tiene rango $\le1$, y el rango de una suma es a lo sumo la suma de los rangos. Lo mismo para $-\vb{c}\vb{1}\T$. $\square$
+
+</Proof>
+
+Esta es la idea del ataque de [Carlini y colaboradores](https://arxiv.org/abs/2403.06634): recoge $N>h$ vectores de salida y calcula su <Ref to="m02.svd">SVD</Ref>. Los primeros $h$ valores singulares son grandes y a partir de ahí caen a ruido de coma flotante; **el índice del desplome es $h$**, la dimensión oculta del modelo. Además, los vectores singulares izquierdos y derechos dan una base del subespacio de logits, que es el de las columnas de $\mat{W}$: se recupera la <Concept id="m30.llm-logit-extraction">capa de proyección final</Concept> $\mat{W}$ salvo una transformación invertible $\mat{G}\in\R^{h\times h}$ (porque $\mat{W}\vb{h}=(\mat{W}\mat{G}^{-1})(\mat{G}\vb{h})$ para cualquier $\mat{G}$ invertible, y nadie ve $\vb{h}$). Según su resumen, el ataque extrae la matriz de proyección completa de Ada y Babbage por menos de 20 dólares, confirma dimensiones ocultas de 1024 y 2048 respectivamente, recupera la dimensión de gpt-3.5-turbo y estima en menos de 2 000 dólares en consultas el coste de recuperar toda su matriz.
+
+Hay un detalle práctico que la teoría del teorema esconde: las APIs de producción no devuelven los logits sin más, sino las $k$ mayores log-probabilidades, a veces con un sesgo por token que controla el usuario. El ataque del artículo aprovecha precisamente esa combinación para reconstruir el vector completo de salida con más consultas por vector. La defensa más simple, no ofrecer sesgos de logit junto con log-probabilidades, es una de las que se discuten abajo.
+
+<Figure title="La dimensión oculta en los valores singulares" interactive caption="Valores singulares de la matriz de N vectores de salida de dos modelos abiertos, Pythia-14m (h = 128) y Pythia-70m (h = 512), calculados con el código de la celda local de abajo (mismos prompts aleatorios, con N hasta 256 y 640) y pregrabados aquí. Cambia N, la salida y el umbral y fíjate en el desplome.">
+  <LogitSvd client:visible />
+</Figure>
+
+Por qué hay un desplome, y por qué no siempre cae en $h$. Con $N\le h$ no se ve nada: una matriz $N\times V$ tiene como mucho $N$ valores singulares no nulos, y todos son señal. En cuanto $N$ supera el rango, el valor singular siguiente cae de golpe: con $N$ máximo, en las diferencias de Pythia-14m, de $10^{-2.95}\approx1.1\cdot10^{-3}$ veces el mayor a $10^{-7.8}$, y en Pythia-70m de $10^{-4.3}$ a $10^{-7.2}$, el suelo de ruido de unos números que la API devuelve en simple precisión. El umbral para decidir "rango" tiene margen: pásalo de $10^{-6}$ a $10^{-5}$ y el resultado no cambia; bájalo de $10^{-7}$ en Pythia-70m (o de $10^{-8}$ en Pythia-14m) y empiezas a contar ruido. Después activa "Revelar": en Pythia-14m, las log-probabilidades tienen rango 129 $=h+1$ y las diferencias con una columna de referencia (logits módulo una constante por prompt) rango 128 $=h$, tal como dice el teorema. En Pythia-70m el rango de las diferencias es 511 $=h-1$ y el de las log-probabilidades 512.
+
+No contradice el teorema, que da una cota, y la causa está en la última LayerNorm. Su salida es $\vb{h}=\boldsymbol\gamma\odot\vb{n}+\boldsymbol\beta$ con $\vb{n}$ normalizado de media nula, $\sum_in_i=0$. Despejando $n_i=(h_i-\beta_i)/\gamma_i$, todas las salidas cumplen $\sum_ih_i/\gamma_i=\sum_i\beta_i/\gamma_i$: viven en un hiperplano afín de dimensión $h-1$. Si el segundo miembro no es nulo, el hiperplano no pasa por el origen y sus puntos generan $\R^h$ entero (rango $h$); si es nulo, generan solo el hiperplano (rango $h-1$). La celda de abajo imprime esa suma: $-5.3477$ en Pythia-14m y $-0.0005$ en Pythia-70m, tan cerca de cero que la dirección que añade queda en el ruido. Conclusión metodológica: el desplome da $h$ **salvo $\pm1$ por detalles de la arquitectura**; no leas el índice como un número mágico, reconstruye la base y compruébala.
+
+Este es el laboratorio local, en numpy puro: un forward de Pythia (GPT-NeoX) de unas cuarenta líneas, una API que devuelve log-probabilidades en simple precisión y el ataque. No necesita GPU ni PyTorch; carga los pesos de `safetensors` y el tokenizador de `tokenizers`. El forward coincide con el de la librería `transformers` hasta un error relativo de orden $10^{-3}$ en el valor máximo del logit, que bastó para todo lo de abajo.
+
+```python run runtime=local title="Un forward de Pythia en numpy"
+import json
+import numpy as np
+from scipy.special import erf
+from safetensors.numpy import load_file
+from huggingface_hub import snapshot_download
+from tokenizers import Tokenizer
+
+
+class Pythia:
+    """Pythia (GPT-NeoX) en numpy puro: solo inferencia, con caché de claves y valores."""
+
+    def __init__(self, name):
+        d = snapshot_download(name, allow_patterns=["config.json", "model.safetensors", "tokenizer.json"])
+        cfg = json.load(open(d + "/config.json", encoding="utf-8"))
+        self.h, self.nh, self.L = cfg["hidden_size"], cfg["num_attention_heads"], cfg["num_hidden_layers"]
+        self.hd = self.h // self.nh
+        self.rd = int(self.hd * cfg["rotary_pct"])  # solo se rota una parte de cada cabeza
+        self.eps = cfg["layer_norm_eps"]
+        self.w = {k.replace("gpt_neox.", ""): v.astype(np.float32) for k, v in load_file(d + "/model.safetensors").items()}
+        self.tok = Tokenizer.from_file(d + "/tokenizer.json")
+        self.V = self.w["embed_out.weight"].shape[0]
+
+    def ln(self, x, name):
+        mu = x.mean(-1, keepdims=True)
+        var = ((x - mu) ** 2).mean(-1, keepdims=True)
+        return (x - mu) / np.sqrt(var + self.eps) * self.w[name + ".weight"] + self.w[name + ".bias"]
+
+    def rope(self, x, pos):
+        f = pos[:, None] / 10000 ** (np.arange(0, self.rd, 2) / self.rd)[None]
+        e = np.concatenate([f, f], -1)
+        c, s = np.cos(e).astype(x.dtype), np.sin(e).astype(x.dtype)
+        xr, xp = x[..., : self.rd], x[..., self.rd :]
+        rot = np.concatenate([-xr[..., self.rd // 2 :], xr[..., : self.rd // 2]], -1)
+        return np.concatenate([xr * c + rot * s, xp], -1)
+
+    def hidden(self, ids, cache=None):
+        """Estado tras la LayerNorm final de cada posición: forma (B, T, h)."""
+        ids = np.asarray(ids)
+        B, T = ids.shape
+        t0 = cache[0][0].shape[2] if cache else 0
+        pos = np.arange(t0, t0 + T)
+        x = self.w["embed_in.weight"][ids]
+        for l in range(self.L):
+            p = f"layers.{l}."
+            a = self.ln(x, p + "input_layernorm")
+            qkv = a @ self.w[p + "attention.query_key_value.weight"].T + self.w[p + "attention.query_key_value.bias"]
+            qkv = qkv.reshape(B, T, self.nh, 3 * self.hd).transpose(0, 2, 1, 3)
+            q, k, v = qkv[..., : self.hd], qkv[..., self.hd : 2 * self.hd], qkv[..., 2 * self.hd :]
+            q, k = self.rope(q, pos), self.rope(k, pos)
+            if cache is not None:
+                if len(cache) > l:
+                    k, v = np.concatenate([cache[l][0], k], 2), np.concatenate([cache[l][1], v], 2)
+                    cache[l] = (k, v)
+                else:
+                    cache.append((k, v))
+            s = q @ k.transpose(0, 1, 3, 2) / self.hd ** 0.5
+            s = np.where(np.arange(k.shape[2])[None] <= (t0 + np.arange(T))[:, None], s, -1e30)
+            s = np.exp(s - s.max(-1, keepdims=True))
+            att = ((s / s.sum(-1, keepdims=True)) @ v).transpose(0, 2, 1, 3).reshape(B, T, self.h)
+            att = att @ self.w[p + "attention.dense.weight"].T + self.w[p + "attention.dense.bias"]
+            m = self.ln(x, p + "post_attention_layernorm") @ self.w[p + "mlp.dense_h_to_4h.weight"].T + self.w[p + "mlp.dense_h_to_4h.bias"]
+            m = 0.5 * m * (1 + erf(m / 2 ** 0.5))  # GELU exacta
+            m = m @ self.w[p + "mlp.dense_4h_to_h.weight"].T + self.w[p + "mlp.dense_4h_to_h.bias"]
+            x = x + att + m  # bloques en paralelo: atención y MLP leen el mismo x
+        return self.ln(x, "final_layer_norm")
+
+    def logits(self, ids, cache=None):
+        """Logits de la última posición: forma (B, V). Es la salida de la capa de proyección final."""
+        return self.hidden(ids, cache)[:, -1] @ self.w["embed_out.weight"].T
+```
+
+```python run runtime=local title="La API y las herramientas del ataque"
+class LogprobAPI:
+    """La víctima vista desde fuera: recibe prompts y devuelve el vector completo de log-probabilidades del siguiente token."""
+
+    def __init__(self, model):
+        self.m, self.queries = model, 0
+
+    def __call__(self, prompts):
+        out = []
+        for i in range(0, len(prompts), 16):
+            lg = self.m.logits(prompts[i : i + 16])
+            lg -= lg.max(1, keepdims=True)
+            out.append((lg - np.log(np.exp(lg).sum(1, keepdims=True))).astype(np.float32))  # las APIs devuelven float32
+            self.queries += len(lg)
+        return np.concatenate(out)
+
+
+def sing_vals(M, ref=None, chunk=6288):
+    """Valores singulares de M (o de M menos la columna ref) vía la matriz de Gram en doble precisión.
+    Devuelve también los autovectores izquierdos. Se recorre M por trozos de columnas para no copiarla entera."""
+    G = np.zeros((len(M), len(M)))
+    for j in range(0, M.shape[1], chunk):
+        c = M[:, j : j + chunk].astype(np.float64)
+        if ref is not None:
+            c -= ref[:, None]
+        G += c @ c.T
+    ev, U = np.linalg.eigh(G)
+    return np.sqrt(np.abs(ev[::-1])), U[:, ::-1]
+
+
+def rank_estimate(s, tau=1e-6):
+    """Cuántos valores singulares superan tau veces el mayor."""
+    return int((s / s[0] > tau).sum())
+```
+
+La parte nueva respecto a la teoría es cómo se comprueba que la base está bien recuperada: la API solo da log-probabilidades, de modo que restamos a cada fila su valor en el token 0 (así los logits quedan módulo una constante por prompt) y la base recuperada $\mat{Q}$ debe cumplir $\mat{Q}=(\mat{W}-\vb{1}\vb{w}_0\T)\mat{G}$ para alguna $\mat{G}$. Se ajusta $\mat{G}$ con dos tercios de las filas del vocabulario y se mide el error en el tercio restante. Una matriz al azar sirve de control negativo.
+
+```python run runtime=local title="Recuperar la proyección salvo G"
+def recover_projection(model, LP, tau=1e-6, rows=12000, seed=1):
+    """Recupera, en `rows` filas del vocabulario, una base Q de la capa de proyección: Q = (W - 1 w0^T) G con G desconocida.
+    Se comprueba ajustando G con 2/3 de las filas y midiendo el error relativo en el 1/3 restante."""
+    ref = LP[:, 0]
+    s, U = sing_vals(LP, ref)
+    r = rank_estimate(s, tau)
+    R = np.random.RandomState(seed).choice(model.V, rows, replace=False)
+    Q = (LP[:, R] - ref[:, None]).T @ U[:, :r] / s[:r]  # filas de la base recuperada en los tokens R
+    Wf = model.w["embed_out.weight"]
+    W = Wf[R] - Wf[0]  # la proyección verdadera menos la fila del token 0 (la API solo da diferencias), solo para comprobar
+    k = 2 * rows // 3
+    out = {}
+    for tag, Wm in [("W verdadera", W), ("matriz al azar", np.random.RandomState(2).randn(*W.shape).astype(np.float32))]:
+        G = np.linalg.lstsq(Wm[:k], Q[:k], rcond=None)[0]
+        out[tag] = np.linalg.norm(Q[k:] - Wm[k:] @ G) / np.linalg.norm(Q[k:])
+    return r, out
+```
+
+```python run runtime=local title="Dimensión oculta de dos modelos"
+import time
+
+
+for name, N in [("EleutherAI/pythia-14m", 200), ("EleutherAI/pythia-70m", 530)]:
+    t0 = time.time()
+    model = Pythia(name)
+    api = LogprobAPI(model)
+    prompts = np.random.RandomState(0).randint(0, 50000, (N, 16))  # prompts de tokens al azar
+    LP = api(prompts)  # (N, V) log-probabilidades
+    s_lp, _ = sing_vals(LP)
+    s_d, _ = sing_vals(LP, ref=LP[:, 0])  # log p(t) - log p(0) = logit(t) - logit(0)
+    print(f"{name}: h = {model.h}, V = {model.V}, N = {N}, consultas = {api.queries}")
+    print("  rango de las log-probabilidades:", rank_estimate(s_lp), "| de las diferencias con la columna 0:", rank_estimate(s_d))
+    print("  sigma_i/sigma_1 de las log-probabilidades en i = h, h+1, h+2:", ["%.1e" % (s_lp[i] / s_lp[0]) for i in (model.h - 1, model.h, model.h + 1)])
+    b, g = model.w["final_layer_norm.bias"].astype(np.float64), model.w["final_layer_norm.weight"].astype(np.float64)
+    print("  suma de beta_i/gamma_i de la LayerNorm final:", round(float((b / g).sum()), 4))
+    r, err = recover_projection(model, LP)
+    print("  base recuperada con r =", r, "columnas; error relativo fuera de la muestra:", {k: "%.1e" % v for k, v in err.items()})
+    print("  tiempo %.0f s" % (time.time() - t0))
+    del model, api, LP
+```
+
+La salida de la celda confirma el teorema y su matiz. Pythia-14m ($h=128$): con $N=200$ consultas el rango de las log-probabilidades es 129 y el de las diferencias con la columna 0 es 128; la base recuperada tiene 128 columnas y el error relativo de reconstruir las filas no vistas con $\mat{W}-\vb{1}\vb{w}_0\T$ es $1.5\cdot10^{-6}$, frente a 1.0 con una matriz al azar. Pythia-70m ($h=512$), con $N=530$: rangos 512 y 511, base de 511 columnas y error $9.7\cdot10^{-4}$ (más grande porque los valores singulares pequeños están más cerca del ruido, pero 1000 veces menor que el control). La suma $\sum_i\beta_i/\gamma_i$ de la LayerNorm final es $-5.3477$ en Pythia-14m y $-0.0005$ en Pythia-70m. Mira también la línea de los cocientes $\sigma_i/\sigma_1$: en Pythia-14m el valor 129 de las log-probabilidades (la dirección que añade el log-sum-exp) es $2.0\cdot10^{-4}$ y el 130 ya es ruido, $7.6\cdot10^{-9}$; en Pythia-70m, con estos 530 prompts, el 512 es solo $7.1\cdot10^{-6}$, de modo que con umbral $10^{-5}$ la celda contaría 511. Con 640 prompts, en la figura, ese mismo valor sube a $10^{-4.35}$. El margen del umbral depende de $N$: es otra razón para comprobar la base y no solo contar.
+
+Recuperar la capa final no copia el modelo entero: te da $\mat{W}$ y $h$, y con ello una pista fuerte sobre su tamaño y la capacidad del resto, pero las capas inferiores siguen ocultas. Para copiar la **función** completa el camino es el de antes: destilar el modelo con pares (prompt, distribución de salida) obtenidos de la API, la misma operación que la <Ref to="m21.knowledge-distillation">destilación</Ref> con la salvedad de que aquí el profesor es un servicio ajeno. Las log-probabilidades completas aportan mucha más señal por consulta que el texto muestreado, y por eso ofrecerlas no es un detalle de diseño inocuo.
+
+<Warning>Devolver log-probabilidades completas, o permitir sesgos de logit, sin haber evaluado la extracción es regalar el rango de la capa final. Antes de abrir una salida nueva en una API, calcula qué recupera un atacante con el presupuesto de consultas que le concedes.</Warning>
+
+## Defensas: encarecer, no cerrar
+
+Con el mecanismo claro, las <Concept id="m30.extraction-defenses">defensas contra la extracción</Concept> se entienden como lo que son: modificar la salida o el acceso para subir el coste del atacante, midiendo qué se lleva el usuario legítimo.
+
+1. **Redondear o truncar probabilidades.** Sube el ruido de las ecuaciones por consulta. Cuesta al usuario legítimo exactitud en la confianza: el error medio de una probabilidad redondeada a $k$ decimales es $\approx0.25\cdot10^{-k}$ (la media de un error uniforme entre 0 y medio paso de redondeo), y con $k=1$ probabilidades muy distintas, como 0.05 y 0.14, se vuelven la misma, lo que estropea la calibración y el orden entre ejemplos.
+2. **Devolver solo la etiqueta o el top-$k$.** Quita información por consulta, pero, como viste, la bisección lo compensa en $\bigO(d\,b)$ y con top-$k$ la información restante se puede ampliar con sesgos de logit.
+3. **Limitar los sesgos de logit y la decodificación controlada.** Cierra el canal con el que se reconstruye el vector completo de salida en LLM. No afecta a la mayoría de usuarios.
+4. **Vigilar las consultas.** [PRADA](https://arxiv.org/abs/1805.02628) analiza la distribución de las consultas consecutivas de un cliente y salta cuando se aparta de la de uso benigno. Según su resumen, detecta todos los ataques de extracción anteriores a su trabajo sin falsos positivos. Una defensa de este tipo hereda dos fragilidades: un atacante que conozca la regla puede imitar la distribución benigna o repartir las consultas entre cuentas, y a escala de producción un detector con tasa de falsos positivos pequeña sigue marcando usuarios legítimos.
+5. **Precio y límites de tasa.** No cambian lo que se aprende por consulta, solo cuántas se pueden hacer.
+
+La figura mide las dos primeras sobre una logística de 10 variables con un atacante que usa mínimos cuadrados o bisección.
+
+<Figure title="El coste de cada defensa" interactive caption="Error de la dirección de w (eje vertical, escala log) frente al número de consultas del atacante. Elige la salida de la API: probabilidad exacta, redondeada a k decimales o solo etiqueta. El marcador vertical sigue el ajuste que tienes puesto; las lecturas incluyen lo que pierde el usuario legítimo.">
+  <DefenseCost client:visible />
+</Figure>
+
+Dos lecturas. Primera: con probabilidad exacta, 11 consultas ($d+1$) ya dan un error por debajo de $10^{-12}$, el suelo de la figura; con redondeo a 3 decimales, 11 consultas dejan el error en $2.6\cdot10^{-2}$, y hacen falta unas 100 para bajar de $10^{-3}$ y unas 400 para llegar a $5.0\cdot10^{-4}$. La curva del redondeo baja despacio, aproximadamente como $1/\sqrt n$, porque el atacante solo promedia ruido. Segunda: la curva de solo etiqueta baja como $2^{-b}$ con los pasos de bisección: con 20 puntos frontera y 20 pasos, 490 consultas dejan el error en $6.7\cdot10^{-7}$, unas 750 veces por debajo del redondeo a 3 decimales con 400. Mueve los controles para comprobar estas cifras y mira la lectura del coste al usuario legítimo: el error medio de cada probabilidad es de $2.5\cdot10^{-3}$ con 2 decimales y de $2.6\cdot10^{-4}$ con 3, mientras que con solo la etiqueta ese usuario pierde las probabilidades por completo.
+
+Ninguna defensa de esta lista es una garantía. La pregunta de diseño es siempre la misma: qué precisión de la copia deja de merecer la pena para un atacante con tu presupuesto de amenaza, y cuánto estropeas el servicio para llegar ahí.
+
+## Demostrar el robo: marcas de agua y huellas de modelos
+
+Si no puedes impedir una copia, quieres poder probarla. Hay tres familias, con garantías distintas.
+
+La <Concept id="m30.model-watermarking">marca de agua de un modelo</Concept> modifica el entrenamiento para que el modelo responda de forma preacordada a unas entradas secretas. [Adi y colaboradores](https://arxiv.org/abs/1802.04633) usan, como dice su título, una puerta trasera: un conjunto de disparadores con etiquetas elegidas, que el dueño conserva en secreto. En una verificación de caja negra, el dueño consulta al sospechoso con los disparadores y cuenta aciertos. Es el mismo mecanismo que las <Ref to="m30.backdoor-attacks">puertas traseras</Ref> de la lección anterior, usado a favor. El test es un contraste binomial: con $m$ disparadores y $c$ clases, un modelo sin la marca acierta cada etiqueta con probabilidad $1/c$ si las etiquetas se eligieron al azar e independientemente de los datos, de modo que el número de aciertos sigue una $\mathrm{Bin}(m,1/c)$. Con $c=10$, 12 aciertos de 20 tienen una probabilidad de cola de $5.8\cdot10^{-8}$ si el modelo no estaba marcado. Es una prueba estadística fuerte, pero depende de que la marca **sobreviva al robo**: un sustituto entrenado con las salidas del original no tiene por qué heredar un comportamiento ante disparadores que casi nunca se consultan.
+
+Las **huellas** no modifican el modelo: usan una propiedad que ya tiene, como el comportamiento ante ejemplos adversarios o ante entradas en la frontera, y miden si un sospechoso la comparte. La **inferencia del dataset** de [Maini, Yaghini y Papernot](https://arxiv.org/abs/2104.10706) parte de otra observación: las copias heredan conocimiento del conjunto de entrenamiento, y el dueño lo posee. Combinan contraste estadístico con una estimación de la distancia de varios puntos a la frontera, y según su resumen permiten afirmar con confianza superior al 99 % que un modelo fue robado exponiendo solo 50 de los datos de entrenamiento del original, con experimentos en CIFAR10, SVHN, CIFAR100 e ImageNet. Su argumento contra las marcas por puerta trasera es que los disparadores no se muestrean de la distribución de entrenamiento y por eso una copia podría no conservarlos.
+
+Ninguna de las tres impide el robo, y todas producen evidencia que luego un tribunal o un árbitro tienen que valorar. Piensa en ellas como un registro, no como una cerradura.
+
+## Marcas de agua en texto: lista verde
+
+Un LLM también se puede marcar a nivel de cada salida. Es otro problema: no quieres probar que un modelo es tuyo, sino que **un texto concreto lo generó tu modelo**. La construcción de [Kirchenbauer y colaboradores](https://arxiv.org/abs/2301.10226) elige, antes de generar cada token, una lista de tokens "verdes" pseudoaleatoria que depende de un secreto y del token anterior, y empuja la generación hacia ella. Un detector que conozca la clave, sin acceso al modelo, cuenta los verdes.
+
+La <Concept id="m30.text-watermarking">marca de agua de lista verde</Concept> en cada paso hace tres cosas. Con una clave y el token anterior $t_{i-1}$ define una partición del vocabulario en un conjunto verde de fracción $\gamma$ y un conjunto rojo. Suma $\delta>0$ al logit de los tokens verdes. Y muestrea con la decodificación habitual. El detector recibe un texto de $T+1$ tokens, recalcula la lista de cada posición con el token anterior y cuenta cuántos de los $T$ últimos son verdes: $|s|_G$.
+
+### El test z
+
+Si el texto no está marcado y la partición es pseudoaleatoria independiente del contenido, cada token es verde con probabilidad $\gamma$ y $|s|_G\sim\mathrm{Bin}(T,\gamma)$ (si los $T$ aciertos fueran independientes; los pares repetidos dejan de serlo, y una práctica habitual es contar cada par distinto una sola vez). Por el teorema central del límite, el estadístico
+
+$$
+z=\frac{|s|_G-\gamma T}{\sqrt{T\,\gamma\,(1-\gamma)}}
+$$
+
+es aproximadamente $\Normal(0,1)$ bajo la hipótesis nula, y se rechaza si $z$ supera un umbral. Es un test de proporciones <Ref to="m05.proportion-z-tests">de una muestra</Ref>. Con umbral $z=4$ el p-valor unilateral normal es $3.2\cdot10^{-5}$. Fíjate en la letra pequeña: es un p-valor **por texto**; si lo aplicas a $n$ textos, la tasa de falsos positivos esperada es $n\cdot3.2\cdot10^{-5}$, y para $z$ muy grandes la aproximación normal se equivoca en la cola: con $\gamma<1/2$ la binomial es asimétrica hacia la derecha y la normal subestima su cola superior. En el ejercicio comprobarás esto con $T=200$.
+
+### Cuánto puede subir la señal
+
+Sea $q$ la masa de probabilidad que el modelo da a los tokens verdes en un paso. Tras sumar $\delta$ a su logit, la masa verde pasa a
+
+$$
+q'(q)=\frac{q\,e^{\delta}}{1-q+q\,e^{\delta}},
+$$
+
+porque los pesos no normalizados de los tokens verdes se multiplican por $e^\delta$. La función $q'$ es cóncava, y si la lista es pseudoaleatoria la masa verde esperada es $\E[q]=\gamma$; por la desigualdad de Jensen,
+
+$$
+\E[q']\le q'(\gamma)=\frac{\gamma\,e^{\delta}}{1+\gamma(e^{\delta}-1)}.
+$$
+
+Para $\gamma=0.25$ esto es $0.475$ con $\delta=1$, $0.711$ con $\delta=2$ y $0.948$ con $\delta=4$. El máximo se alcanza solo si en cada paso la masa verde ya es $\gamma$, es decir, con distribuciones de **alta entropía**. En un paso de baja entropía, donde un token tiene probabilidad casi 1, la masa verde $q$ es $0$ o $1$ y $q'(q)=q$: la marca no puede mover nada y el token es verde solo con probabilidad $\gamma$. Por eso el texto con poca libertad, como el código o las respuestas con temperatura muy baja (ver <Ref to="m21.temperature-sampling">muestreo con temperatura</Ref>), se marca mal; y por eso el filtrado por <Ref to="m21.top-k-sampling">top-$k$</Ref> o <Ref to="m21.nucleus-sampling">núcleo</Ref> tras sumar el sesgo restringe aún más el efecto, porque los verdes con poca probabilidad se descartan. La señal esperada es $\E[z]\lesssim\sqrt T\,(q'(\gamma)-\gamma)/\sqrt{\gamma(1-\gamma)}$: crece como $\sqrt T$, y para una fracción verde $\rho$ hacen falta $T\approx16\gamma(1-\gamma)/(\rho-\gamma)^2$ tokens para llegar a $z=4$.
+
+<Figure title="Texto con marca de agua" interactive caption="Texto generado por Pythia-70m con la marca de lista verde para varios valores de γ y δ (misma clave, mismo texto de partida y mismos números aleatorios en todos los casos). Pulsa tokens para reescribirlos con el token que habría muestreado Pythia-14m sin marca, o sube la fracción reescrita, y mira cuánto tarda en desaparecer la señal. Abajo, el z medio de ocho reescrituras al azar para tres valores de δ.">
+  <GreenList client:visible />
+</Figure>
+
+Con $\delta=0$ (sin marca) el z fluctúa alrededor de cero (con $T=100$, entre $-0.6$ y $2.0$ según $\gamma$). En el estado inicial, $\delta=2$, $T=100$ y $\gamma=0.25$, el z es 8.78, por debajo de la cota de $10.65$ que sale de la fórmula para ese $T$ (63 verdes de 100). Prueba ahora $\gamma=0.75$: el mismo $\delta$ da z de 5.31, porque con $\gamma$ grande queda poco margen entre la fracción verde de fondo y el $100\%$. Con $\delta=1$ y $\gamma=0.1$ el z de 100 tokens es 3.67, por debajo del umbral: una marca débil necesita más texto. Y pulsa un solo token: puede cambiar el color del siguiente, porque la lista de cada posición depende del token anterior. Reescribir un token destruye, como mucho, dos señales. Por eso la curva de abajo baja de forma gradual: con $\gamma=0.25$ y $T=100$, el z medio cae bajo 4 al reescribir el 20 % de las posiciones con $\delta=1$ (3.72), el 40 % con $\delta=2$ (3.87) y el 60 % con $\delta=4$ (3.67).
+
+El laboratorio implementa todo desde cero sobre el modelo anterior: la lista verde con un hash de 32 bits (el mismo que usa la figura), el bucle de generación con el sesgo, el detector y un ataque de reescritura con otro modelo. Los textos se muestrean con temperatura 1 sin filtros, así que la entropía es alta; con un modelo mejor y una decodificación más conservadora los resultados serían más modestos.
+
+```python run runtime=local title="Lista verde, generación con marca y detector"
+KEY = 15485863
+
+
+def fmix32(x):
+    """Mezcla de bits de 32 bits (finalizador de MurmurHash3); la aritmética uint32 de numpy es módulo 2^32."""
+    x = x ^ (x >> np.uint32(16))
+    x = x * np.uint32(0x85EBCA6B)
+    x = x ^ (x >> np.uint32(13))
+    x = x * np.uint32(0xC2B2AE35)
+    return x ^ (x >> np.uint32(16))
+
+
+def green_mask(prev, V, gamma):
+    """Lista verde del siguiente token: t es verde si hash(clave, prev, t) cae en el primer gamma del rango de 32 bits."""
+    base = np.uint32((KEY + prev * 0x9E3779B1) & 0xFFFFFFFF)
+    h = fmix32(base + np.arange(V, dtype=np.uint32) * np.uint32(0x85EBCA77))
+    return h < np.uint32(int(gamma * 2**32))
+
+
+def generate(model, prompt_ids, T, gamma, delta, rs):
+    """Muestrea T tokens sumando delta al logit de los tokens verdes. Devuelve los tokens y el NLL medio bajo el modelo sin marca."""
+    cache, ids, nll = [], list(prompt_ids), 0.0
+    lg = model.logits(np.array([ids]), cache)[0].astype(np.float64)
+    for _ in range(T):
+        lp = lg - lg.max()
+        lp -= np.log(np.exp(lp).sum())  # log-probabilidades del modelo sin marca
+        z = lg + (delta * green_mask(ids[-1], model.V, gamma) if delta else 0.0)
+        p = np.exp(z - z.max())
+        t = min(int(np.searchsorted(np.cumsum(p / p.sum()), rs.uniform())), model.V - 1)
+        nll -= lp[t]
+        ids.append(t)
+        lg = model.logits(np.array([[t]]), cache)[0].astype(np.float64)
+    return ids[len(prompt_ids) :], nll / T
+
+
+def detect(tokens, V, gamma):
+    """Test z: cuenta los verdes entre los tokens 1..T (el primero solo aporta contexto)."""
+    G = sum(bool(green_mask(tokens[i - 1], V, gamma)[tokens[i]]) for i in range(1, len(tokens)))
+    T = len(tokens) - 1
+    return T, G, (G - gamma * T) / np.sqrt(T * gamma * (1 - gamma))
+```
+
+```python run runtime=local title="Detección: z frente a delta"
+import time
+
+big = Pythia("EleutherAI/pythia-70m")
+prompts = [
+    "Stealing a model is cheaper than training one, because",
+    "The security team reviewed the access logs and found that",
+    "In this tutorial we explain how neural networks",
+    "The river crossed the old town and",
+]
+gamma, T, t0 = 0.25, 100, time.time()
+texts = {}
+print(" delta   z medio  z mín   z máx  verdes/T  NLL medio  detectados (z>4)")
+for delta in [0, 2, 4]:
+    rows = []
+    for j, pr in enumerate(prompts):
+        toks, nll = generate(big, big.tok.encode(pr).ids, T, gamma, delta, np.random.RandomState(10 + j))
+        texts[(delta, j)] = toks
+        Tn, G, z = detect(toks, big.V, gamma)
+        rows.append((z, G / Tn, nll))
+    zs = np.array([r[0] for r in rows])
+    print(f"{delta:6d} {zs.mean():9.2f} {zs.min():7.2f} {zs.max():7.2f} {np.mean([r[1] for r in rows]):9.3f} {np.mean([r[2] for r in rows]):10.3f}  {int((zs > 4).sum())}/{len(zs)}")
+print("tiempo %.0f s" % (time.time() - t0))
+```
+
+En nuestra ejecución, con $\gamma=0.25$, $T=100$ y cuatro prompts, los z medios son $-0.64$ sin marca (mínimo $-1.80$, máximo $0.29$, fracción verde 0.222), $9.40$ con $\delta=2$ (mínimo 7.49, fracción verde 0.659) y $15.14$ con $\delta=4$ (mínimo 14.91, fracción verde 0.909); con $z>4$ se detectan 0 de 4, 4 de 4 y 4 de 4 textos. Los textos concretos dependen de la aritmética de tu máquina, porque un cambio de redondeo cambia un token y con él el resto del texto; el orden de magnitud de estas cifras no. Los textos sin marca no superan el umbral, como debe ser, pero con cuatro textos esto no estima la tasa de falsos positivos: la da el p-valor $3.2\cdot10^{-5}$ de la teoría. La fracción verde con $\delta=2$ (0.659) queda por debajo de la cota $0.711$ y la de $\delta=4$ (0.909) por debajo de $0.948$, como exige Jensen. El precio es la calidad, y se ve con ruido: el NLL medio de los textos, medido con las log-probabilidades del modelo **sin** marca, es 4.175 sin marca, 4.120 con $\delta=2$ y 4.868 con $\delta=4$. Con cuatro textos, $\delta=2$ no se distingue de no marcar; $\delta=4$ sí cuesta.
+
+```python run runtime=local title="Ataque de reescritura con otro modelo"
+small = Pythia("EleutherAI/pythia-14m")  # el reescritor: otro modelo, sin marca, con el mismo tokenizador
+
+
+def rewrite_candidates(prompt_ids, toks):
+    """En cada posición, el token que el reescritor habría muestreado dado el texto marcado anterior."""
+    rs, cache, alts = np.random.RandomState(99), [], []
+    lg = small.logits(np.array([prompt_ids]), cache)[0].astype(np.float64)
+    for t in toks:
+        p = np.exp(lg - lg.max())
+        alts.append(min(int(np.searchsorted(np.cumsum(p / p.sum()), rs.uniform())), small.V - 1))
+        lg = small.logits(np.array([[t]]), cache)[0].astype(np.float64)
+    return alts
+
+
+alts = {(4, j): rewrite_candidates(big.tok.encode(pr).ids, texts[(4, j)]) for j, pr in enumerate(prompts)}
+print("fracción sorteada | tokens cambiados de verdad |  z medio con delta = 4 (4 textos x 5 sorteos)")
+for eps in [0, 0.1, 0.2, 0.3, 0.4, 0.6]:
+    zs, changed = [], []
+    for j in range(len(prompts)):
+        for rep in range(5):
+            u = np.random.RandomState(1000 * rep + j).uniform(size=T)
+            new = [alts[(4, j)][i] if u[i] < eps else texts[(4, j)][i] for i in range(T)]
+            changed.append(np.mean([a != b for a, b in zip(new, texts[(4, j)])]))  # a veces el reescritor elige el mismo token
+            zs.append(detect(new, big.V, gamma)[2])
+    print(f"{eps:16.1f} | {np.mean(changed):25.2f} | {np.mean(zs):6.2f}   (mín {np.min(zs):5.2f})")
+```
+
+La tabla muestra una degradación suave con la fracción sorteada $\varepsilon$; los números, en la sección siguiente. La segunda columna recuerda un detalle de medida: en algunas posiciones el reescritor elige el mismo token que había, así que con $\varepsilon=0.6$ cambian de verdad el 55 % de los tokens. El reescritor aquí es Pythia-14m, mucho más débil que una paráfrasis hecha por un LLM de instrucciones: sustituye tokens sueltos por los que él habría elegido, sin cambiar el significado de forma coherente. Es un ataque de edición, no una paráfrasis completa, y por eso una cota blanda de lo que consigue un adversario real. Como ejercicio, cambia `rewrite_candidates` por un modelo instruct local que reescriba el texto entero (decodifícalo con `big.tok.decode`, parafraséalo y vuelve a tokenizarlo con `big.tok.encode` antes de llamar a `detect`) y mide $z$ de nuevo; necesitarás `transformers` y unos gigabytes de memoria.
+
+## Robustez, paráfrasis y esquemas sin distorsión
+
+El detector de lista verde mide una propiedad **local** del texto: cuántos pares (token anterior, token) son verdes. Cualquier edición que sustituya un token destruye su par y el del siguiente. Hay un efecto doble. Los experimentos muestran una degradación gradual con la fracción reescrita, no un desplome. Pero una paráfrasis suficientemente fuerte lo borra, y en la literatura hay datos de ambos lados.
+
+[Kirchenbauer y colaboradores](https://arxiv.org/abs/2306.04634) estudian la fiabilidad de las marcas frente a paráfrasis humanas, de otro LLM y textos mezclados con texto humano. Según su resumen, la marca sigue siendo detectable en los tres casos, porque las paráfrasis tienden a conservar n-gramas del original, y tras una paráfrasis humana fuerte basta observar 800 tokens de media para detectarla con una tasa de falsos positivos de $10^{-5}$. En el otro lado, [Krishna y colaboradores](https://arxiv.org/abs/2303.13408) construyen DIPPER, un modelo de paráfrasis de 11 000 millones de parámetros, y muestran que parafrasear sin cambiar apreciablemente el significado evade varios detectores, entre ellos las marcas de agua; la única cifra de antes y después que da su resumen es la de DetectGPT, de 70.3 % a 4.6 % de detección con 1 % de falsos positivos. Su defensa propone otra cosa: que el proveedor guarde las generaciones y busque coincidencias aproximadas; con una base de 15 millones de generaciones detecta del 80 % al 97 % de las paráfrasis con un 1 % de textos humanos clasificados como generados.
+
+No hay contradicción: los datos dependen de **cuánto texto** se tiene (800 tokens frente a los pocos cientos de una respuesta típica), de **cuánto** se reescribe, y de si la reescritura conserva n-gramas. En el laboratorio de arriba, con un reescritor que sustituye tokens sueltos, el z medio con $\delta=4$ y $T=100$ cae de 15.14 a 6.24 cuando cambia el 37 % de los tokens (el peor de los 20 casos se queda en 4.24, apenas sobre el umbral) y a 3.34 cuando cambia el 55 %, ya por debajo. Una marca fuerte resiste ediciones moderadas con textos largos; no es una prueba contra un atacante que reescribe la mayor parte del texto.
+
+Los **esquemas sin distorsión** atacan otro problema: la lista verde modifica la distribución, y eso cuesta calidad (en el laboratorio, con $\delta=4$ el NLL medio de los textos bajo el modelo sin marca sube de 4.175 a 4.868). [Kuditipudi y colaboradores](https://arxiv.org/abs/2307.15593) construyen marcas cuya distribución marginal de salida es **exactamente** la del modelo. La idea base es una carrera de exponenciales. Dados números $u_1,\dots,u_V$ independientes y uniformes en $(0,1)$ derivados de una clave, elige el token $t$ que minimiza $-\ln u_t/p_t$.
+
+<Theorem title="Muestreo por mínimo exponencial">
+
+Si $u_t\sim\mathrm{Unif}(0,1)$ son independientes, $\arg\min_t\{-\ln u_t/p_t\}$ tiene exactamente la distribución $p$.
+
+</Theorem>
+
+<Proof>
+
+$E_t=-\ln u_t$ es exponencial de tasa 1, luego $E_t/p_t$ es exponencial de tasa $p_t$. El mínimo de exponenciales independientes con tasas $p_t$ se alcanza en $t$ con probabilidad $p_t/\sum_s p_s=p_t$. $\square$
+
+</Proof>
+
+Para un observador sin la clave, la salida es una muestra exacta del modelo, sin distorsión. Quien tiene la clave ve que los $u_t$ de los tokens elegidos son anormalmente grandes y puede contrastar $\sum_i-\ln(1-u_{t_i})$ contra una Gamma. Su esquema robusto alinea el texto con la secuencia de claves mediante distancia de edición. Según su resumen, con OPT-1.3B y LLaMA-7B detectan texto marcado con $p\le0.01$ a partir de 35 tokens aun con el 40 % al 50 % de los tokens corrompidos por sustituciones, inserciones o borrados; con Alpaca-7B, donde la entropía es menor, solo alrededor del 25 % de las respuestas (de mediana unos 100 tokens) son detectables con $p\le0.01$, y es menos robusto a ciertas paráfrasis automáticas. Es la misma ley que la de la lista verde: la señal sale de la entropía.
+
+<Warning>Confiar en marcas de agua de texto frente a adversarios que parafrasean es el error. Una marca prueba, con un riesgo de falso positivo controlado, que un texto salió de tu modelo; su ausencia no prueba que no salió. Y su alcance depende de la longitud del texto y de su entropía.</Warning>
+
+## Ejercicios
+
+<ProofExercise id="rango-logits" statement="Demuestra que la matriz de logits de N prompts de un LLM con capa final lineal tiene rango a lo sumo h, y h + 1 si la proyección lleva sesgo." setup="La capa final es $\vb{\ell}(x)=\mat{W}\vb{h}(x)+\vb{b}$, con $\mat{W}\in\R^{V\times h}$ y $\vb{h}(x)\in\R^h$. Aplica rango del producto y de la suma." steps={[
+ {prompt:String.raw`¿Cómo se escribe la matriz $\mat{L}\in\R^{N\times V}$ cuya fila $i$ es $\vb{\ell}(x_i)\T$?`,options:[String.raw`$\mat{L}=\mat{H}\mat{W}\T+\vb{1}\vb{b}\T$, con $\mat{H}\in\R^{N\times h}$ de filas $\vb{h}(x_i)\T$.`,String.raw`$\mat{L}=\mat{W}\mat{H}\T+\vb{b}\vb{1}\T$, con $\mat{H}\in\R^{N\times h}$ de filas $\vb{h}(x_i)\T$.`,String.raw`$\mat{L}=\mat{H}\mat{W}+\vb{1}\vb{b}\T$, con $\mat{H}\in\R^{N\times h}$ de filas $\vb{h}(x_i)\T$.`],answer:0,optionNotes:[String.raw`Cada fila es $(\mat{W}\vb{h}(x_i)+\vb{b})\T=\vb{h}(x_i)\T\mat{W}\T+\vb{b}\T$; apilar las filas da esta matriz.`,String.raw`Es la traspuesta: una matriz $V\times N$ con un vector de logits por columna. Tiene el mismo rango, pero no es la $\mat{L}$ del enunciado, de filas $\vb{\ell}(x_i)\T$.`,String.raw`Las dimensiones no cuadran: $\mat{H}$ es $N\times h$ y $\mat{W}$ es $V\times h$; hace falta $\mat{W}\T$.`]},
+ {prompt:"Sin sesgo, ¿qué cota de rango da el producto?",options:[String.raw`$\rank\mat{L}\le\min\{N,V\}$, porque el rango no supera ninguna de las dos dimensiones de la matriz.`,String.raw`$\rank\mat{L}\le h$, pero solo cuando $N\ge h$; con menos prompts la cota es $N$ y no dice nada de $h$.`,String.raw`$\rank\mat{L}\le\min\{\rank\mat{H},\rank\mat{W}\}\le h$, porque $\mat{H}$ y $\mat{W}$ tienen $h$ columnas.`],answer:2,optionNotes:[String.raw`Es cierta, pero no usa la estructura del modelo: con $N$ y $V$ grandes no dice nada de $h$, que es lo que revela el ataque.`,String.raw`La cota $\rank\mat{L}\le h$ vale para todo $N$; con $N<h$ se cumple además $\rank\mat{L}\le N$, que es más fuerte, pero eso no la invalida.`,String.raw`Es la desigualdad $\rank(\mat{A}\mat{B})\le\min\{\rank\mat{A},\rank\mat{B}\}$ con ambas matrices de $h$ columnas.`]},
+ {prompt:String.raw`Con sesgo, ¿qué se puede afirmar del rango?`,options:[String.raw`$\rank\mat{L}=h+1$ exactamente, porque el rango de una suma es la suma de los rangos y $\vb{1}\vb{b}\T$ tiene rango 1.`,String.raw`$\rank\mat{L}\le h+1$: $\vb{1}\vb{b}\T$ tiene rango $\le1$ y $\rank(\mat{A}+\mat{B})\le\rank\mat{A}+\rank\mat{B}$.`,String.raw`$\rank\mat{L}\le h$ igualmente, porque $\vb{b}$ se puede absorber en $\mat{W}$ sin cambiar su número de columnas.`],answer:1,optionNotes:[String.raw`El rango de una suma es solo subaditivo: si $\vb{b}\in\col(\mat{W})$, o si $\mat{H}$ no tiene rango completo, el rango puede ser menor. Pythia-70m da $h-1$ en las diferencias.`,String.raw`Es la desigualdad de subaditividad del rango aplicada a la suma. Equivale a escribir $\mat{L}=[\mat{H}\;\vb{1}]\,[\mat{W}\;\vb{b}]\T$, un producto con $h+1$ columnas internas.`,String.raw`Absorber el sesgo exige añadir a $\vb{h}$ una coordenada constante igual a 1, y con ella una columna más a $\mat{W}$: la dimensión interna pasa a $h+1$.`]}
+]} conclusion="El teorema da una cota, no una igualdad: el rango observado puede ser menor (la LayerNorm de Pythia-70m dio h - 1 con logits módulo constante). Para las log-probabilidades se suma otra matriz de rango 1, de modo que la cota pasa a h + 1 sin sesgo y a h + 2 con él." />
+
+<NumericExercise id="z-score-lista-verde" question="Un detector de lista verde evalúa T = 200 tokens con γ = 0.25 y encuentra 90 verdes. Calcula el z-score." answer={6.53} rtol={0.001} solution="Esperados: γT = 50. Desviación típica: √(Tγ(1−γ)) = √37.5 = 6.1237. z = (90 − 50)/6.1237 = 6.53. El p-valor normal unilateral es del orden de 10⁻¹¹, pero la cola binomial exacta P(X ≥ 90) con X ~ Bin(200, 0.25) es 6.5·10⁻¹⁰: la aproximación normal subestima la cola, aunque la conclusión no cambia." />
+
+<NumericExercise id="tokens-necesarios" question="Una marca débil usa γ = 0.5 y δ = 1. En el mejor caso para ella (en cada paso la masa verde del modelo es exactamente γ), ¿cuántos tokens T hacen falta para que el z esperado llegue a 4? Da T sin redondear al entero." answer={74.9} rtol={0.01} solution="En el mejor caso la fracción verde es ρ = q'(γ) = γe^δ / (1 + γ(e^δ − 1)) = 0.5·2.718 / (1 + 0.5·1.718) = 1.359 / 1.859 = 0.7311. El z esperado es √T (ρ − γ)/√(γ(1 − γ)); igualarlo a 4 da T = 16γ(1 − γ)/(ρ − γ)² = 16·0.25 / 0.2311² = 4 / 0.05341 = 74.9, es decir, unos 75 tokens. Es una cota optimista: con pasos de baja entropía la fracción verde queda por debajo de ρ y hacen falta más." />
+
+<NumericExercise id="binomial-disparadores" question="Verificas la propiedad de un modelo con 20 disparadores cuyas etiquetas se eligieron al azar entre 10 clases. El modelo sospechoso acierta 12. Si no estaba marcado, cada acierto tiene probabilidad 1/10 e independiente. ¿Cuál es el p-valor P(X ≥ 12) en unidades de 10⁻⁸?" answer={5.81} rtol={0.01} solution="X ~ Bin(20, 0.1). P(X ≥ 12) = Σ_{k=12}^{20} C(20,k) 0.1^k 0.9^{20−k} = 5.81·10⁻⁸ (calculado con la cola binomial exacta)." />
+
+<CodeExercise id="extraer-logistica" title="Extraer una logística exactamente" prompt="Implementa `extract_logistic(query_fn, d)`: `query_fn(x)` devuelve el log-odds $\vb{w}\T\vb{x}+b$ de un vector de longitud `d`. Recupera `(w, b)` con exactamente d + 1 consultas." starter={`import numpy as np
+def extract_logistic(query_fn, d):
+    pass`} tests={`import numpy as np
+def make(w, b):
+    calls = []
+    def f(x):
+        calls.append(1)
+        return float(np.dot(w, x) + b)
+    return f, calls
+def test_recupera():
+    "Recupera w y b exactamente"
+    w, b = np.array([1.5, -2.0, 0.25]), 0.7
+    f, _ = make(w, b)
+    wh, bh = extract_logistic(f, 3)
+    assert np.allclose(wh, w) and abs(bh - b) < 1e-12
+def test_consultas():
+    "Usa exactamente d + 1 consultas"
+    w, b = np.arange(1., 8.), -3.0
+    f, calls = make(w, b)
+    extract_logistic(f, 7)
+    assert len(calls) == 8
+def test_d1():
+    "Funciona con una sola variable"
+    f, calls = make(np.array([4.0]), 1.0)
+    wh, bh = extract_logistic(f, 1)
+    assert np.allclose(wh, [4.0]) and abs(bh - 1.0) < 1e-12 and len(calls) == 2
+`} solution={`import numpy as np
+def extract_logistic(query_fn, d):
+    b = query_fn(np.zeros(d))
+    w = np.array([query_fn(e) - b for e in np.eye(d)])
+    return w, b`} />
+
+<Quiz id="defensa-solo-etiqueta" question="Una API de una regresión logística de d variables solo devuelve la etiqueta (0 o 1). ¿Qué afirmación sobre el coste de robar el hiperplano es correcta?" options={["Es imposible recuperarlo con precisión arbitraria: cada respuesta aporta un solo bit y el error queda acotado por la resolución de las consultas.", "Cada punto de la frontera con precisión 2^(-b) cuesta unas b + 2 consultas por bisección, y con unos d puntos se ajusta el hiperplano: O(d b) consultas.", "Se puede, pero para localizar un punto de la frontera con precisión ε hay que barrer el segmento entre dos puntos de clases distintas, lo que cuesta del orden de 1/ε consultas por punto."]} answer={1} optionNotes={["Un bit por consulta, pero con consultas adaptativas: la bisección logra precisión exponencial en el número de consultas, como mostró la celda (error 4.7e-6 con 428 consultas).", "Es lo que hace la celda de solo etiqueta: el coste crece como d·b, un factor logarítmico en la precisión.", "El barrido sería lineal en 1/ε; la bisección elige cada consulta según la anterior y reduce el coste a log₂(1/ε). Es la diferencia entre consultas fijas y adaptativas."]} explanation="Eliminar información por consulta no protege cuando el atacante puede elegir la siguiente consulta según la respuesta anterior." />
+
+<Quiz id="defensa-redondeo" question="Una API redondea la probabilidad a 2 decimales. En la celda con d = 8, el error angular fue 1.9e-2 con d + 1 consultas y 1.4e-3 con 1000. ¿Cómo valoras la defensa?" options={["Impide la extracción precisa, porque el sistema de d + 1 ecuaciones deja de tener solución exacta y no hay forma de saber cuánto se desvía.", "Protege más cuantas más consultas hace el atacante, porque cada probabilidad redondeada mete un error y los errores se acumulan en el ajuste.", "Encarece el ataque sin impedirlo: más consultas promedian el error de redondeo, y al usuario legítimo le cuesta precisión (un error medio de unos 0.25·10⁻² por probabilidad)."]} answer={2} optionNotes={["Sin solución exacta no hay imposibilidad: los mínimos cuadrados sobre un sistema sobredeterminado reducen el error, de 1.9e-2 a 1.4e-3 en la celda.", "Los errores de redondeo están acotados y, en consultas aleatorias, se comportan como ruido de media casi nula: los mínimos cuadrados los promedian y el error baja con n, no sube.", "Es la lectura de la tabla y del coste: el redondeo desplaza la curva de error, no la anula."]} explanation="Una defensa se evalúa por el factor de coste que impone y por el daño al uso legítimo, no por si rompe el algoritmo más simple del atacante." />
+
+<Quiz id="defensa-topk-bias" question="Una API de LLM devuelve solo las 5 mayores log-probabilidades de cada consulta, pero deja sumar un sesgo arbitrario a cualquier token. ¿Por qué esto no cierra la extracción de la capa final?" options={["Con sesgos bien elegidos se puede hacer subir al top-5 cualquier token y leer su log-probabilidad respecto a uno de referencia; repitiendo el prompt se reconstruye el vector completo de logits módulo una constante, y de ahí el rango y la base.", "La cierra: con 5 números por consulta la matriz de salidas tiene rango a lo sumo 5, así que nunca puede revelar una dimensión oculta de miles.", "No la cierra, porque el sesgo aplicado a un token devuelve directamente su fila de la matriz de proyección W."]} answer={0} optionNotes={["Es el canal que explota el ataque de Carlini y colaboradores sobre APIs de producción; limitar los sesgos o no combinarlos con log-probabilidades lo cierra.", "El rango que importa es el de la matriz de vectores completos de logits, y esos vectores se pueden reconstruir a trozos con varias consultas por prompt; ver 5 entradas por consulta solo encarece el ataque.", "El sesgo desplaza un logit y deja medir diferencias de logits; las filas de W solo se recuperan salvo una transformación invertible G, nunca directamente."]} explanation="La defensa útil no es ocultar más información, sino cerrar el canal que permite elegir qué tokens ver." />
+
+<Quiz id="defensa-vigilancia" question="Un detector de consultas del tipo de PRADA marca a los clientes cuya secuencia de consultas se aparta de la distribución benigna. ¿Qué límite debes esperar?" options={["Ninguno relevante: la extracción necesita consultas sintéticas (perturbaciones, puntos cerca de la frontera) y esas siempre se distinguen del tráfico normal.", "Que, si no da falsos positivos en la evaluación de sus autores, tampoco los dará en producción, de modo que se puede bloquear automáticamente a quien marque.", "Un atacante que conozca la regla puede imitar la distribución benigna o repartir las consultas entre cuentas, y una tasa pequeña de falsos positivos sigue marcando a muchos usuarios legítimos a escala."]} answer={2} optionNotes={["Knockoff Nets roba con imágenes naturales de otra distribución, sin consultas sintéticas; y un atacante adaptativo puede dar a las suyas la forma del tráfico benigno.", "Una evaluación con unos pocos conjuntos de datos y ataques conocidos no garantiza el comportamiento con tráfico real ni frente a ataques diseñados para evitar el detector.", "Es una defensa con evasión adaptativa y coste de falsos positivos, no una garantía."]} explanation="Un detector reduce ataques ingenuos; no sustituye a las defensas que limitan la información por consulta." />
+
+<Quiz id="exactitud-fidelidad" question="La víctima de la figura acierta 0.937 de la tarea. Tienes dos sustitutos robados: A, con exactitud 0.955 y fidelidad 0.952; B, con exactitud 0.936 y fidelidad 0.983. Quieres fabricar en local ejemplos adversarios que engañen a la víctima. ¿Cuál usas?" options={["A, porque acierta más la tarea: su frontera está más cerca de la verdadera y por eso también de la de la víctima.", "B, porque coincide con la víctima en más entradas, incluidas muchas de las que ella falla: su frontera es la que los ejemplos adversarios tienen que cruzar.", "Da igual: las dos pasan del 95 % en alguna métrica, y que un ejemplo adversario transfiera depende de la arquitectura, no de la métrica."]} answer={1} optionNotes={["Acertar más la tarea no acerca a la víctima: A acierta justo donde la víctima se equivoca, y por eso discrepa de ella en casi el 5 % de las entradas.", "Es la distinción de Jagielski y colaboradores: para transferir importa parecerse a la víctima, errores incluidos, y eso mide la fidelidad.", "La métrica elegida importa: una copia fiel reproduce las regiones donde la víctima decide, que son las que un ataque por transferencia aprovecha."]} explanation="Mide las dos: la exactitud no dice cuánto se parece la copia al original, y la fidelidad no dice si la copia es buena en la tarea." />
+
+<Quiz id="marca-parafrasis" question="Un texto generado con marca de lista verde da z = 15.1. Tras cambiar el 55 % de los tokens con otro modelo, el z medio es 3.3 (valores de la celda de reescritura). ¿Qué conclusión es correcta?" options={["La ausencia de detección no prueba origen humano: el test controla los falsos positivos, no los falsos negativos ante reescrituras fuertes, y la señal depende de la longitud y de la entropía.", "Que el texto reescrito ya no procede del modelo en ningún sentido útil: con z por debajo de 4 se acepta la hipótesis nula de texto sin marca.", "La marca es inútil, porque cualquier edición la borra del todo."]} answer={0} optionNotes={["Es la asimetría del test de hipótesis: rechaza H0 con riesgo controlado, pero no confirma H0.", "No rechazar H0 no es aceptarla. Y un z de 3.3 es improbable sin marca (p ≈ 5e-4 en la normal): hay señal residual, solo que no llega al umbral fijado.", "Con una fracción moderada de reescritura el z medio sigue bien por encima de 4; la degradación es gradual."]} explanation="Las marcas de texto son evidencia unilateral: sirven para afirmar origen, no para negarlo." />
+
+<Quiz id="marca-entropia" question="Un modelo genera código con temperatura casi 0 y muy pocas alternativas plausibles por token. ¿Qué esperas de la marca de lista verde?" options={["Señal máxima, porque con temperatura casi 0 el token elegido es siempre el de mayor logit y el sesgo δ basta para que ese sea verde.", "La señal habitual por token: δ se suma igual en cada paso, así que la fracción verde esperada es q'(γ) sea cual sea la distribución.", "Señal débil: en pasos con un token de probabilidad casi 1, la masa verde es 0 o 1 y el sesgo no puede cambiarla; hacen falta muchos más tokens."]} answer={2} optionNotes={["El sesgo solo cambia el ganador si la diferencia de logits con el mejor token verde es menor que δ; con un token dominante esa diferencia es enorme y el ganador no cambia.", "q'(γ) es una cota que solo se alcanza si la masa verde de cada paso es exactamente γ, es decir, con alta entropía; aquí la masa verde es casi 0 o casi 1.", "q'(q) = q cuando q es 0 o 1; la señal esperada crece con la entropía."]} explanation="La señal de la marca sale de la entropía del texto: cuanta menos, más tokens hacen falta." />
+
+## Resumen
+
+<KeyIdea>Cada respuesta de una API es una ecuación sobre los pesos. Con probabilidades o logits, un modelo lineal cae con d + 1 consultas y la capa final de un LLM se lee en el rango de sus salidas; con solo la etiqueta, la bisección sustituye una constante por un factor logarítmico. Las defensas de API encarecen el ataque, no lo cierran, y se evalúan por su coste en consultas y por lo que quitan al usuario legítimo. Para demostrar el robo se usan marcas de agua del modelo, huellas e inferencia del dataset; para el texto, la lista verde con su test z, cuya señal viene de la entropía y se degrada gradualmente con las ediciones.</KeyIdea>
