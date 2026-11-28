@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, RotateCcw } from 'lucide-react';
 import { RichText } from '@/components/math/Tex';
 import { ExerciseShell, Feedback, Hints, useExerciseRecord, exerciseStyles as s } from './shared';
+import { quizOptionOrder } from './quizOrder';
 import type { Locale } from '@/lib/i18n';
 
 export interface ProofStep {
@@ -94,12 +95,13 @@ export default function ProofExercise({ id, statement, setup, steps, conclusion,
             {locale === 'en' ? `Step ${current + 1} of ${steps.length}. ` : `Paso ${current + 1} de ${steps.length}. `}{step.prompt ? <RichText text={step.prompt} /> : locale === 'en' ? 'What is the next valid step?' : '¿Cuál es el siguiente paso válido?'}
           </p>
           <ul className={s.options}>
-            {step.options.map((opt, i) => {
+            {quizOptionOrder(`${id}#${current}`, step.prompt ?? '', step.options, step.optionNotes ?? [], locale).map((i, displayIndex) => {
+              const opt = step.options[i];
               const res = picked === i ? (i === step.answer ? 'correct' : 'wrong') : undefined;
               return (
                 <li key={`${current}-${i}`}>
                   <button type="button" className={s.option} data-result={res} onClick={() => pick(i)}>
-                    <span className={s.marker}>{'ABCDEFGH'[i]}</span>
+                    <span className={s.marker}>{'ABCDEFGH'[displayIndex]}</span>
                     <span>
                       <RichText text={opt} />
                       {res && step.optionNotes?.[i] && <RichText text={step.optionNotes[i]} as="span" className={s.optionNote} />}

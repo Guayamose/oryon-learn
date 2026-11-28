@@ -25,8 +25,8 @@ const LETTERS = 'ABCDEFGH';
 
 export default function Quiz({ id, question, options, answer, explanation, optionNotes, hints, title, difficulty, locale = 'es' }: QuizProps) {
   const correctSet = new Set(Array.isArray(answer) ? answer : [answer]);
-  // English translations can contain references to option positions that the Spanish detector does not recognise.
-  const order = locale === 'en' ? options.map((_, i) => i) : quizOptionOrder(id, question, options, [...(optionNotes ?? []), explanation ?? '', ...(hints ?? [])]);
+  // Cada edición detecta en su idioma los textos que citan una opción por su posición y, en ese caso, conserva el orden.
+  const order = quizOptionOrder(id, question, options, [...(optionNotes ?? []), explanation ?? '', ...(hints ?? [])], locale);
   const multi = correctSet.size > 1;
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [checked, setChecked] = useState<null | boolean>(null);
